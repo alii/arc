@@ -907,3 +907,23 @@ console.log(run(sw(1)), run(heads(1)), run(keys(1)));",
     "18,true 4,true 5,true\n",
   )
 }
+
+pub fn rest_parameters_that_inner_functions_share_diff_test() {
+  diff(
+    "function read(x, ...a) { function h() { return x + a.length } return h }
+console.log(read(1, 2, 3)());
+function written(...a) { function h() { a = a.concat(9) } a.push(3); h(); return a.join() }
+console.log(written(1, 2));
+function patterns(x, ...[a, b = () => a, ...{ length: c }]) { function h() { return [x, a, b(), c++].join() } a++; h(); return h() }
+console.log(patterns(1, 2, undefined, 4));
+var arrow = (x, ...a) => { var h = () => a++; a = 5; h(); return a };
+console.log(arrow(1));
+function* gen(x, ...a) { function h() { return a++ } a = x; h(); yield a; h(); yield a }
+console.log([...gen(1)].join());
+async function late(x, ...a) { function h() { return a.length } await 0; a = [x]; console.log(h()) }
+late(1, 2, 3);
+class C { constructor(...a) { function h() { return a.length } this.n = h() } m(...a) { a = [this.n, a]; return () => a.join() } }
+console.log(new C(1, 2).m(3, 4)());",
+    "3\n1,2,3,9\n1,3,3,2\n6\n2,3\n2,3,4\n1\n",
+  )
+}
