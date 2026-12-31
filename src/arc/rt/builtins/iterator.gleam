@@ -21,19 +21,19 @@ import arc/rt/types.{
   type GeneratorState, type Handle, type HelperBody, type IteratorHelperKind,
   type IteratorNative, type IteratorRecord, type JsVal, type NativeToken,
   type ObjKind, type ObjectKey, type Undersized, type ZipMember, type ZipMode,
-  AllowPartial, ArgumentsObj, ArrayIterEntries, ArrayIterKeys, ArrayIterValues,
-  ArrayIterator, ArrayObj, AsyncFromSyncClose, AsyncFromSyncNext,
-  AsyncFromSyncReturn, AsyncFromSyncThrow, AsyncFromSyncUnwrap, ClassicHelper,
-  ConcatHelper, ConcatItem, GenCompleted, GenExecuting, GenSuspendedStart,
-  GenSuspendedYield, HelperChunks, HelperDrop, HelperFilter, HelperFlatMap,
-  HelperMap, HelperTake, HelperWindows, IteratorConstructor, IteratorHelperObj,
-  IteratorN, JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr,
-  KUndef, MapIterator, NoElements, OnlyFull, Ordinary, PromiseFinallyValueThunk,
-  PromiseN, ReturnThis, SObject, SetIterator, StringIterator, StringKey,
-  SymbolKey, TypedArrayObj, WrapForValidIteratorObj, ZipExhausted, ZipHelper,
-  ZipLongest, ZipOpen, ZipShortest, ZipStrict, classify, mk_bool, mk_int,
-  mk_object, mk_string, mk_undefined, symbol_async_dispose,
-  symbol_async_iterator, symbol_dispose, symbol_iterator, symbol_to_string_tag,
+  AllowPartial, ArrayIterEntries, ArrayIterKeys, ArrayIterValues, ArrayIterator,
+  ArrayObj, AsyncFromSyncClose, AsyncFromSyncNext, AsyncFromSyncReturn,
+  AsyncFromSyncThrow, AsyncFromSyncUnwrap, ClassicHelper, ConcatHelper,
+  ConcatItem, GenCompleted, GenExecuting, GenSuspendedStart, GenSuspendedYield,
+  HelperChunks, HelperDrop, HelperFilter, HelperFlatMap, HelperMap, HelperTake,
+  HelperWindows, IteratorConstructor, IteratorHelperObj, IteratorN, JFloat, JInt,
+  JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr, KUndef, MapIterator,
+  NoElements, OnlyFull, Ordinary, PromiseFinallyValueThunk, PromiseN, ReturnThis,
+  SObject, SetIterator, StringIterator, StringKey, SymbolKey, TypedArrayObj,
+  WrapForValidIteratorObj, ZipExhausted, ZipHelper, ZipLongest, ZipOpen,
+  ZipShortest, ZipStrict, classify, mk_bool, mk_int, mk_object, mk_string,
+  mk_undefined, symbol_async_dispose, symbol_async_iterator, symbol_dispose,
+  symbol_iterator, symbol_to_string_tag,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -414,7 +414,6 @@ fn require_array_iter(
 fn array_source_length(st: Agent, target: Handle) -> #(Int, Agent) {
   case rt_store.cell_get(st, target) {
     SObject(kind: ArrayObj(length:), ..) -> #(length, st)
-    SObject(kind: ArgumentsObj(length:, ..), ..) -> #(length, st)
     SObject(kind: TypedArrayObj(buffer:, elem_kind:, byte_offset:, length:), ..) ->
       case
         buffer.typed_array_iter_length(

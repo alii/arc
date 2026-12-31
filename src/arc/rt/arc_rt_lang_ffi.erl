@@ -121,6 +121,21 @@ iter_step_with(?TOKEN_ARRAY_ITER_NEXT,
                         V -> ?ADVANCE_PAIR(Index + 1, Index, V)
                     end
             end;
+        %% its length is a property like any other, and mapped ones read elsewhere
+        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, Mapped}, _,
+         #{?KEY_ID(?LENGTH_KEY) := {_, {?DATAPROPERTY_TAG, Len, _, _, _, _}}} = Props,
+         _, Els, _}
+          when is_integer(Len), Kind =:= ?ARRAYITER_VALUES,
+               (Mapped =:= ?NONE orelse Mapped =:= {?SOME, []}) ->
+            if
+                Index >= Len -> ?ADVANCE(-1, true, undefined);
+                is_map_key(?INDEX_SLOT(Index), Props) -> iter_miss;
+                true ->
+                    case elem_at(Els, Index) of
+                        ?ELEMS_HOLE -> iter_miss;
+                        V -> ?ADVANCE(Index + 1, false, V)
+                    end
+            end;
         _ -> iter_miss
     end;
 iter_step_with(?TOKEN_MAP_ITER_NEXT,

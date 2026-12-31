@@ -2060,8 +2060,9 @@ fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(ObjectKey), Agent) {
     int.range(from: n - 1, to: -1, with: [], run: fn(acc, i) { [i, ..acc] })
   }
   let elem_idx = case kind {
-    ArrayObj(length:) | ArgumentsObj(length:, ..) ->
+    ArrayObj(length:) ->
       elements.indices(elements) |> list.filter(fn(i) { i < length })
+    ArgumentsObj(..) -> elements.indices(elements)
     StringObj(value: s) -> ascending(utf8.length(s))
     TypedArrayObj(buffer: buf, elem_kind:, byte_offset:, length:) ->
       ascending(buffer.typed_array_live_count(
