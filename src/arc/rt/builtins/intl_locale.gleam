@@ -1,4 +1,5 @@
 import arc/internal/digits
+import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -1013,19 +1014,72 @@ pub fn titlecase(s: String) -> String {
 }
 
 pub fn canonicalize_tag(tag: String) -> Result(String, Nil) {
+  use <- bool.guard(is_available(tag), Ok(tag))
   use lid <- result.map(parse(tag))
   to_string(canonicalize(lid))
 }
 
-fn available_locales() -> List(String) {
-  [
-    "ar", "bg", "cs", "da", "de", "de-AT", "de-CH", "el", "en", "en-AU", "en-CA",
-    "en-GB", "en-IN", "en-NZ", "en-US", "es", "es-419", "es-ES", "es-MX", "fa",
-    "fi", "fil", "fr", "fr-CA", "he", "hi", "hr", "hu", "id", "it", "ja", "ko",
-    "lt", "lv", "ms", "nb", "nl", "pl", "pt", "pt-BR", "pt-PT", "ro", "ru", "sk",
-    "sl", "sr", "sv", "th", "tr", "uk", "vi", "zh", "zh-CN", "zh-Hans",
-    "zh-Hant", "zh-TW",
-  ]
+// each is how it would be written after canonicalize
+fn is_available(tag: String) -> Bool {
+  case tag {
+    "ar"
+    | "bg"
+    | "cs"
+    | "da"
+    | "de"
+    | "de-AT"
+    | "de-CH"
+    | "el"
+    | "en"
+    | "en-AU"
+    | "en-CA"
+    | "en-GB"
+    | "en-IN"
+    | "en-NZ"
+    | "en-US"
+    | "es"
+    | "es-419"
+    | "es-ES"
+    | "es-MX"
+    | "fa"
+    | "fi"
+    | "fil"
+    | "fr"
+    | "fr-CA"
+    | "he"
+    | "hi"
+    | "hr"
+    | "hu"
+    | "id"
+    | "it"
+    | "ja"
+    | "ko"
+    | "lt"
+    | "lv"
+    | "ms"
+    | "nb"
+    | "nl"
+    | "pl"
+    | "pt"
+    | "pt-BR"
+    | "pt-PT"
+    | "ro"
+    | "ru"
+    | "sk"
+    | "sl"
+    | "sr"
+    | "sv"
+    | "th"
+    | "tr"
+    | "uk"
+    | "vi"
+    | "zh"
+    | "zh-CN"
+    | "zh-Hans"
+    | "zh-Hant"
+    | "zh-TW" -> True
+    _ -> False
+  }
 }
 
 pub fn default_locale() -> String {
@@ -1033,7 +1087,7 @@ pub fn default_locale() -> String {
 }
 
 pub fn best_available_locale(candidate: String) -> Option(String) {
-  case list.contains(available_locales(), candidate) {
+  case is_available(candidate) {
     True -> Some(candidate)
     False -> {
       let parts = string.split(candidate, "-")
@@ -1050,6 +1104,7 @@ pub fn best_available_locale(candidate: String) -> Option(String) {
 }
 
 pub fn strip_extensions(tag: String) -> String {
+  use <- bool.guard(is_available(tag), tag)
   case parse(tag) {
     Ok(lid) -> base_name(lid)
     Error(Nil) -> tag
@@ -1057,9 +1112,13 @@ pub fn strip_extensions(tag: String) -> String {
 }
 
 pub fn language_of(tag: String) -> String {
-  case parse(tag) {
-    Ok(lid) -> lid.language
-    Error(Nil) -> "en"
+  case is_available(tag), string.split_once(tag, "-") {
+    True, Ok(#(language, _)) -> language
+    True, Error(Nil) -> tag
+    False, _ ->
+      parse(tag)
+      |> result.map(fn(lid) { lid.language })
+      |> result.unwrap("en")
   }
 }
 

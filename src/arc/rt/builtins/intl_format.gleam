@@ -19,6 +19,7 @@ import arc/rt/intl_data.{
   TrailingZeroStripIfInteger, UnitList, UnitLong, UnitNarrow, UnitShort,
   WidthLong, WidthNarrow, WidthShort,
 }
+import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bool
 import gleam/float
@@ -26,6 +27,7 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/order.{type Order}
+import gleam/pair
 import gleam/result
 import gleam/string
 
@@ -180,11 +182,11 @@ pub type UnitPart {
 }
 
 pub fn parts_to_string(parts: List(Part)) -> String {
-  parts |> list.map(fn(p) { p.value }) |> string.join("")
+  parts |> list.map(fn(p) { p.value }) |> string.concat
 }
 
 pub fn unit_parts_to_string(parts: List(UnitPart)) -> String {
-  parts |> list.map(fn(p) { p.value }) |> string.join("")
+  parts |> list.map(fn(p) { p.value }) |> string.concat
 }
 
 // like icu, shared affixes collapse unless they're exactly one code point
@@ -249,7 +251,7 @@ fn split_range_affixes(
 }
 
 fn range_sep(key: LocaleKey, spaced spaced: Bool) -> String {
-  case base_language(key) {
+  case key.language {
     "pt" -> " - "
     _ ->
       case spaced {
@@ -282,7 +284,7 @@ pub type NumberFormatOptions {
 
 pub fn default_number_format_options() -> NumberFormatOptions {
   NumberFormatOptions(
-    locale: locale_key("en"),
+    locale: english,
     style: StyleDecimal,
     min_int: 1,
     frac: Some(Precision(min: 0, max: 3)),
@@ -298,29 +300,30 @@ pub fn default_number_format_options() -> NumberFormatOptions {
 }
 
 pub opaque type LocaleKey {
-  LocaleKey(base_tag: String)
+  LocaleKey(base_tag: String, language: String)
 }
+
+const english = LocaleKey(base_tag: "en", language: "en")
 
 pub fn locale_key(tag: String) -> LocaleKey {
-  case string.split_once(tag, "-u-") {
-    Ok(#(base, _)) -> LocaleKey(base)
-    Error(Nil) ->
-      case string.split_once(tag, "-x-") {
-        Ok(#(base, _)) -> LocaleKey(base)
-        Error(Nil) -> LocaleKey(tag)
-      }
+  case tag {
+    "en" -> english
+    "en-US" -> LocaleKey(base_tag: "en-US", language: "en")
+    _ -> {
+      let base_tag = tag |> before("-u-") |> before("-x-")
+      LocaleKey(base_tag:, language: before(base_tag, "-"))
+    }
   }
 }
 
-fn base_language(key: LocaleKey) -> String {
-  case string.split_once(key.base_tag, "-") {
-    Ok(#(language, _)) -> language
-    Error(Nil) -> key.base_tag
-  }
+fn before(text: String, separator: String) -> String {
+  string.split_once(text, separator)
+  |> result.map(pair.first)
+  |> result.unwrap(text)
 }
 
 fn decimal_sep(key: LocaleKey) -> String {
-  case base_language(key) {
+  case key.language {
     "de" | "pt" | "it" | "nl" -> ","
     _ -> "."
   }
@@ -330,7 +333,7 @@ fn group_sep(key: LocaleKey) -> String {
   case key.base_tag {
     "pt-PT" -> "\u{00A0}"
     _ ->
-      case base_language(key) {
+      case key.language {
         "de" | "pt" | "it" | "nl" -> "."
         _ -> ","
       }
@@ -347,19 +350,19 @@ fn nan_text(key: LocaleKey) -> String {
 fn indian_grouping(key: LocaleKey) -> Bool {
   case key.base_tag {
     "en-IN" -> True
-    _ -> base_language(key) == "hi"
+    _ -> key.language == "hi"
   }
 }
 
 fn currency_suffixed(key: LocaleKey) -> Bool {
-  case base_language(key) {
+  case key.language {
     "de" | "pt" -> True
     _ -> False
   }
 }
 
 fn accounting_parens(key: LocaleKey) -> Bool {
-  base_language(key) != "de"
+  key.language != "de"
 }
 
 pub fn format_number_parts(opts: NumberFormatOptions, x: Float) -> List(Part) {
@@ -372,8 +375,8 @@ pub fn format_decimal_string_parts(
   opts: NumberFormatOptions,
   s: String,
 ) -> List(Part) {
-  let #(negative, rest) = case string.pop_grapheme(s) {
-    Ok(#("-", rest)) -> #(True, rest)
+  let #(negative, rest) = case s {
+    "-" <> rest -> #(True, rest)
     _ -> #(False, s)
   }
   format_decimal_parts(opts, negative, parse_decimal(rest))
@@ -460,7 +463,7 @@ fn compact_suffix(
   use <- bool.lazy_guard(key.base_tag == "en-IN", fn() {
     indian_compact(e, display)
   })
-  case base_language(key) {
+  case key.language {
     "ja" ->
       cjk_compact(
         e,
@@ -676,7 +679,7 @@ fn unit_affixes(
   display: UnitDisplay,
   one one: Bool,
 ) -> #(List(Part), List(Part)) {
-  let lang = base_language(key)
+  let lang = key.language
   let hant = key.base_tag == "zh-TW" || key.base_tag == "zh-Hant"
   case unit, lang {
     "kilometer-per-hour", "de" ->
@@ -759,7 +762,7 @@ fn is_one_parts(parts: List(Part)) -> Bool {
 fn is_zero_parts(parts: List(Part)) -> Bool {
   let #(int_digits, frac_digits) = plural_operands(parts)
   let digits = int_digits <> frac_digits
-  digits != "" && string.to_graphemes(digits) |> list.all(fn(c) { c == "0" })
+  digits != "" && only_zeros(digits)
 }
 
 fn currency_text(
@@ -982,6 +985,7 @@ pub fn is_well_formed_unit(unit: String) -> Bool {
 }
 
 // value = 0.digits * 10^exponent, digits "" is zero
+// digits are ascii, so their strings are cut and measured by the byte
 type Decimal {
   Decimal(digits: String, exponent: Int)
 }
@@ -1006,13 +1010,13 @@ fn parse_decimal(s: String) -> Decimal {
     Error(Nil) -> #(base, "")
   }
   let digits = int_part <> frac_part
-  let exponent = string.length(int_part) + e
+  let exponent = string.byte_size(int_part) + e
   normalize(Decimal(digits:, exponent:))
 }
 
 fn parse_exp(s: String) -> Int {
-  case string.pop_grapheme(s) {
-    Ok(#("+", rest)) -> parse_int_or_zero(rest)
+  case s {
+    "+" <> rest -> parse_int_or_zero(rest)
     _ -> parse_int_or_zero(s)
   }
 }
@@ -1027,15 +1031,16 @@ fn normalize(dec: Decimal) -> Decimal {
 }
 
 fn strip_leading(digits: String, exp: Int) -> #(String, Int) {
-  case string.pop_grapheme(digits) {
-    Ok(#("0", rest)) -> strip_leading(rest, exp - 1)
+  case digits {
+    "0" <> rest -> strip_leading(rest, exp - 1)
     _ -> #(digits, exp)
   }
 }
 
 fn strip_trailing(digits: String) -> String {
   case string.ends_with(digits, "0") {
-    True -> strip_trailing(string.slice(digits, 0, string.length(digits) - 1))
+    True ->
+      strip_trailing(utf8.byte_slice(digits, 0, string.byte_size(digits) - 1))
     False -> digits
   }
 }
@@ -1046,20 +1051,20 @@ fn round_to_leading_digits(
   mode mode: RoundingMode,
   negative negative: Bool,
 ) -> Decimal {
-  let n_digits = string.length(dec.digits)
+  let n_digits = string.byte_size(dec.digits)
   use <- bool.guard(dec.digits == "" || keep >= n_digits, dec)
   let #(kept, dropped) = case keep <= 0 {
     True -> #("", dec.digits)
     False -> #(
-      string.slice(dec.digits, 0, keep),
-      string.slice(dec.digits, keep, n_digits - keep),
+      utf8.byte_slice(dec.digits, 0, keep),
+      utf8.byte_slice(dec.digits, keep, n_digits - keep),
     )
   }
   let n = parse_int_or_zero(kept)
   let lead_zeros = int.max(-keep, 0)
-  let rounded = case has_nonzero_digit(dropped) {
-    False -> n
-    True -> {
+  let rounded = case only_zeros(dropped) {
+    True -> n
+    False -> {
       let vs_half = compare_remainder_to_half(dropped, lead_zeros)
       case rounds_up(mode, negative, vs_half, odd: n % 2 == 1) {
         True -> n + 1
@@ -1092,23 +1097,24 @@ fn rounds_up(
   }
 }
 
-fn has_nonzero_digit(digits: String) -> Bool {
-  string.to_graphemes(digits) |> list.any(fn(c) { c != "0" })
+fn only_zeros(digits: String) -> Bool {
+  case digits {
+    "0" <> rest -> only_zeros(rest)
+    _ -> digits == ""
+  }
 }
 
 // compares 0.{lead_zeros zeros}{dropped} against one half
 fn compare_remainder_to_half(dropped: String, lead_zeros: Int) -> Order {
-  use <- bool.guard(lead_zeros > 0 || !has_nonzero_digit(dropped), order.Lt)
-  case string.pop_grapheme(dropped) {
-    Error(Nil) -> order.Lt
-    Ok(#(first, rest)) ->
-      int.compare(parse_int_or_zero(first), 5)
-      |> order.lazy_break_tie(fn() {
-        case has_nonzero_digit(rest) {
-          True -> order.Gt
-          False -> order.Eq
-        }
-      })
+  use <- bool.guard(lead_zeros > 0, order.Lt)
+  case dropped {
+    "5" <> rest ->
+      case only_zeros(rest) {
+        True -> order.Eq
+        False -> order.Gt
+      }
+    "6" <> _ | "7" <> _ | "8" <> _ | "9" <> _ -> order.Gt
+    _ -> order.Lt
   }
 }
 
@@ -1117,8 +1123,7 @@ fn rebuild_rounded(dec: Decimal, keep: Int, rounded: Int) -> Decimal {
     True -> zero_decimal
     False -> {
       let s = int.to_string(rounded)
-      let kept_len = int.max(keep, 0)
-      let exponent = dec.exponent - kept_len + string.length(s)
+      let exponent = dec.exponent - keep + string.byte_size(s)
       normalize(Decimal(digits: s, exponent:))
     }
   }
@@ -1135,7 +1140,7 @@ fn round_fraction(
   use <- bool.lazy_guard(inc == 1, fn() {
     round_to_leading_digits(dec, keep:, mode:, negative:)
   })
-  let n_digits = string.length(dec.digits)
+  let n_digits = string.byte_size(dec.digits)
   let dropped = dropped_digits(dec, keep)
   let #(n, remainder_nonzero) = case keep >= n_digits, keep <= 0 {
     True, _ -> #(
@@ -1144,8 +1149,8 @@ fn round_fraction(
     )
     False, True -> #(0, dec.digits != "")
     False, False -> #(
-      parse_int_or_zero(string.slice(dec.digits, 0, keep)),
-      has_nonzero_digit(dropped),
+      parse_int_or_zero(utf8.byte_slice(dec.digits, 0, keep)),
+      !only_zeros(dropped),
     )
   }
   let r = n % inc
@@ -1164,7 +1169,10 @@ fn round_fraction(
     True -> zero_decimal
     False -> {
       let s = int.to_string(rounded)
-      normalize(Decimal(digits: s, exponent: string.length(s) - fraction_digits))
+      normalize(Decimal(
+        digits: s,
+        exponent: string.byte_size(s) - fraction_digits,
+      ))
     }
   }
 }
@@ -1191,11 +1199,11 @@ fn remainder_vs_half_increment(
 }
 
 fn dropped_digits(dec: Decimal, keep: Int) -> String {
-  let n = string.length(dec.digits)
+  let n = string.byte_size(dec.digits)
   case keep >= n, keep <= 0 {
     True, _ -> ""
     False, True -> dec.digits
-    False, False -> string.slice(dec.digits, keep, n - keep)
+    False, False -> utf8.byte_slice(dec.digits, keep, n - keep)
   }
 }
 
@@ -1204,18 +1212,18 @@ fn parse_int_or_zero(s: String) -> Int {
 }
 
 fn split_integer_fraction(dec: Decimal, frac_len: Int) -> #(String, String) {
-  let n = string.length(dec.digits)
+  let n = string.byte_size(dec.digits)
   let exponent = dec.exponent
   let #(int_text, frac_text) = case dec.digits, exponent <= 0, n <= exponent {
     "", _, _ -> #("0", "")
     _, True, _ -> #("0", string.repeat("0", -exponent) <> dec.digits)
     _, False, True -> #(dec.digits <> string.repeat("0", exponent - n), "")
     _, False, False -> #(
-      string.slice(dec.digits, 0, exponent),
-      string.slice(dec.digits, exponent, n - exponent),
+      utf8.byte_slice(dec.digits, 0, exponent),
+      utf8.byte_slice(dec.digits, exponent, n - exponent),
     )
   }
-  let flen = string.length(frac_text)
+  let flen = string.byte_size(frac_text)
   let frac_text = case flen < frac_len {
     True -> frac_text <> string.repeat("0", frac_len - flen)
     False -> frac_text
@@ -1245,14 +1253,15 @@ fn format_digits(
   }
   let frac_text = case opts.trailing_zero_display {
     TrailingZeroStripIfInteger ->
-      case string.to_graphemes(frac_text) |> list.all(fn(c) { c == "0" }) {
+      case only_zeros(frac_text) {
         True -> ""
         False -> frac_text
       }
     TrailingZeroAuto -> frac_text
   }
   let key = opts.locale
-  let int_text = string.pad_start(int_text, opts.min_int, "0")
+  let int_text =
+    string.repeat("0", opts.min_int - string.byte_size(int_text)) <> int_text
   let int_parts = group_integer(opts, int_text)
   case frac_text {
     "" -> int_parts
@@ -1295,7 +1304,7 @@ fn render_sig(
       let rounded =
         round_to_leading_digits(dec, keep: sig.max, mode:, negative:)
       let frac_len =
-        int.max(0, string.length(rounded.digits) - rounded.exponent)
+        int.max(0, string.byte_size(rounded.digits) - rounded.exponent)
       let #(i, f) = split_integer_fraction(rounded, frac_len)
       let count = count_sig(i, f)
       let f = case count < sig.min {
@@ -1324,20 +1333,23 @@ fn render_frac(
 fn count_sig(int_text: String, frac_text: String) -> Int {
   let all = int_text <> frac_text
   let #(stripped, _) = strip_leading(all, 0)
-  string.length(stripped)
+  string.byte_size(stripped)
 }
 
 fn strip_frac_to_min(frac: String, min: Int) -> String {
-  case string.length(frac) > min && string.ends_with(frac, "0") {
+  case string.byte_size(frac) > min && string.ends_with(frac, "0") {
     True ->
-      strip_frac_to_min(string.slice(frac, 0, string.length(frac) - 1), min)
-    False -> string.pad_end(frac, min, "0")
+      strip_frac_to_min(
+        utf8.byte_slice(frac, 0, string.byte_size(frac) - 1),
+        min,
+      )
+    False -> frac <> string.repeat("0", min - string.byte_size(frac))
   }
 }
 
 fn group_integer(opts: NumberFormatOptions, int_text: String) -> List(Part) {
   let key = opts.locale
-  let n = string.length(int_text)
+  let n = string.byte_size(int_text)
   let grouped = case opts.use_grouping {
     GroupingNever -> False
     GroupingAlways -> n > 3
@@ -1361,43 +1373,43 @@ fn group_integer(opts: NumberFormatOptions, int_text: String) -> List(Part) {
 }
 
 fn split_groups(s: String) -> List(String) {
-  let n = string.length(s)
+  let n = string.byte_size(s)
   let first = { n - 1 } % 3 + 1
-  let head = string.slice(s, 0, first)
-  split_groups_loop(string.slice(s, first, n - first), [head])
+  let head = utf8.byte_slice(s, 0, first)
+  split_groups_loop(utf8.byte_slice(s, first, n - first), [head])
 }
 
 fn split_groups_loop(s: String, acc: List(String)) -> List(String) {
   case s {
     "" -> list.reverse(acc)
     _ ->
-      split_groups_loop(string.slice(s, 3, string.length(s) - 3), [
-        string.slice(s, 0, 3),
+      split_groups_loop(utf8.byte_slice(s, 3, string.byte_size(s) - 3), [
+        utf8.byte_slice(s, 0, 3),
         ..acc
       ])
   }
 }
 
 fn split_groups_indian(s: String) -> List(String) {
-  let n = string.length(s)
+  let n = string.byte_size(s)
   case n <= 3 {
     True -> [s]
     False -> {
-      let head = string.slice(s, 0, n - 3)
-      let tail = string.slice(s, n - 3, 3)
+      let head = utf8.byte_slice(s, 0, n - 3)
+      let tail = utf8.byte_slice(s, n - 3, 3)
       list.append(split_pairs(head), [tail])
     }
   }
 }
 
 fn split_pairs(s: String) -> List(String) {
-  let n = string.length(s)
+  let n = string.byte_size(s)
   case n <= 2 {
     True -> [s]
     False -> {
       let first = { n - 1 } % 2 + 1
-      let head = string.slice(s, 0, first)
-      split_pairs_loop(string.slice(s, first, n - first), [head])
+      let head = utf8.byte_slice(s, 0, first)
+      split_pairs_loop(utf8.byte_slice(s, first, n - first), [head])
     }
   }
 }
@@ -1406,8 +1418,8 @@ fn split_pairs_loop(s: String, acc: List(String)) -> List(String) {
   case s {
     "" -> list.reverse(acc)
     _ ->
-      split_pairs_loop(string.slice(s, 2, string.length(s) - 2), [
-        string.slice(s, 0, 2),
+      split_pairs_loop(utf8.byte_slice(s, 2, string.byte_size(s) - 2), [
+        utf8.byte_slice(s, 0, 2),
         ..acc
       ])
   }

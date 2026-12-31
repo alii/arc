@@ -989,6 +989,7 @@ fn resolve_locale(
 }
 
 fn u_keywords_of(tag: String) -> List(#(String, String)) {
+  use <- bool.guard(!string.contains(tag, "-u-"), [])
   intl_locale.parse(tag)
   |> result.map(lid_u_keywords)
   |> result.unwrap([])
@@ -1514,6 +1515,38 @@ fn collator_state(
     ),
     st,
   )
+}
+
+// what number_format_state makes of no locales and no options
+fn default_number_format() -> NumberFormatState {
+  NumberFormatState(
+    locale: intl_locale.default_locale(),
+    numbering_system: "latn",
+    style: StyleDecimal,
+    digits: IntlDigitOptions(
+      minimum_integer_digits: 1,
+      fraction_digits: Some(DigitRange(0, 3)),
+      significant_digits: None,
+      rounding_increment: 1,
+      rounding_mode: RoundHalfExpand,
+      rounding_priority: PriorityAuto,
+      trailing_zero_display: TrailingZeroAuto,
+    ),
+    use_grouping: GroupingAuto,
+    notation: NotationStandard,
+    sign_display: SignAuto,
+  )
+}
+
+fn number_format_for(
+  st: Agent,
+  locales: JsVal,
+  options: JsVal,
+) -> #(NumberFormatState, Agent) {
+  case rt_val.is_undef(locales) && rt_val.is_undef(options) {
+    True -> #(default_number_format(), st)
+    False -> number_format_state(st, locales, options)
+  }
 }
 
 fn number_format_state(
@@ -4596,7 +4629,7 @@ fn host_number_to_locale_string(
       }
     _ -> not_number()
   }
-  let #(nf, st) = number_format_state(st, locales, options)
+  let #(nf, st) = number_format_for(st, locales, options)
   let #(parts, st) = number_format_parts(st, nf, mk_number(n))
   #(mk_string(intl_format.parts_to_string(parts)), st)
 }
@@ -4622,8 +4655,14 @@ fn host_bigint_to_locale_string(
       }
     _ -> not_bigint()
   }
-  let #(nf, st) = number_format_state(st, locales, options)
-  let #(parts, st) = number_format_parts(st, nf, mk_string(int.to_string(n)))
+  let #(nf, st) = number_format_for(st, locales, options)
+  let parts =
+    number_format_options(nf)
+    |> intl_format.format_decimal_string_parts(int.to_string(n))
+    |> intl_format.apply_numbering_system(
+      nf.numbering_system,
+      intl_format.is_number_digit,
+    )
   #(mk_string(intl_format.parts_to_string(parts)), st)
 }
 
