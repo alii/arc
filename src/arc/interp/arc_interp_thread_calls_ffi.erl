@@ -131,6 +131,7 @@ call(Fn, St, ?ENV, ?SITE, Args, This) ->
         _ -> call_general(Fn, St, ?ENV, ?SITE, Args, This)
     end.
 
+-compile({inline, [call_bytecode/17]}).
 call_bytecode(Fn, St, ?ENV, ?SITE, Args, This,
               #bytecode_fn{template = Template, env = Env, home_object = Home,
                            realm = Realm, unit_id = Unit}) ->

@@ -27,45 +27,21 @@ birth_plain(Birth, K) -> ?LAZY_KEY_IS_PLAIN(Birth, K).
              _ -> element(Off + 1, Slots)
          end)).
 
-%% a site is built with the shape it has seen and where in that its key is, -1
-%% for nowhere
--define(SEEN, Seen, At).
--define(AT_SLOT(I, Found), I -> V = element(I + 1, Slots), Found).
-
 %% §10.1.8.1 ordinary get of key K, whose id is Id, from Recv. Found is what to
 %% do with V and Missed what to do when the lookup could be observed; More is
 %% whatever those need. ShapeKey and PropText say an entry under Id is K's
 -define(GET(Name, Walk, More, ShapeKey, PropText, Found, Missed),
-Name(Recv, St, ?ENV, More, Id, K, ?SEEN) ->
+Name(Recv, St, ?ENV, More, Id, K) ->
     case Recv of
         {?HANDLE_TAG, H} ->
             Cells = ?CELLS(A),
             case arena_get(H, Cells) of
-                {?SSHAPEDOBJECT_TAG, Seen, Proto, Slots, _} ->
-                    case At of
-                        -1 -> Walk(Recv, St, ?ENV, More, Id, K, Proto, Cells, ?MAX_PROTO_HOPS);
-                        ?AT_SLOT(0, Found);
-                        ?AT_SLOT(1, Found);
-                        ?AT_SLOT(2, Found);
-                        ?AT_SLOT(3, Found);
-                        ?AT_SLOT(4, Found);
-                        ?AT_SLOT(5, Found);
-                        ?AT_SLOT(6, Found);
-                        ?AT_SLOT(7, Found);
-                        ?AT_SLOT(8, Found);
-                        ?AT_SLOT(9, Found);
-                        ?AT_SLOT(10, Found);
-                        ?AT_SLOT(11, Found);
-                        _ ->
-                            V = element(At + 1, Slots),
-                            Found
-                    end;
                 {?SSHAPEDOBJECT_TAG, _, Proto, Slots, Offs} ->
                     case Offs of
                         #{Id := {SK, Off}} when ShapeKey ->
                             V = ?SLOT(Slots, Off),
                             Found;
-                        _ -> Walk(Recv, St, ?ENV, More, Id, K, Proto, Cells, ?MAX_PROTO_HOPS)
+                        _ -> Walk(Recv, St, ?ENV, More, Id, K, Cells, Proto, ?MAX_PROTO_HOPS)
                     end;
                 {?SOBJECT_TAG, Kind, Proto, Props, _, _, _} ->
                     case named_plain(Kind, K) of
@@ -76,7 +52,7 @@ Name(Recv, St, ?ENV, More, Id, K, ?SEEN) ->
                                     Found;
                                 #{Id := _} -> Missed;
                                 _ ->
-                                    Walk(Recv, St, ?ENV, More, Id, K, Proto, Cells,
+                                    Walk(Recv, St, ?ENV, More, Id, K, Cells, Proto,
                                          ?MAX_PROTO_HOPS)
                             end;
                         false ->
@@ -93,39 +69,40 @@ Name(Recv, St, ?ENV, More, Id, K, ?SEEN) ->
         {?STR_TAG, _, V, _} when Id =:= ?KEY_ID(?LENGTH_KEY) -> Found;
         _ when ?IS_STR(Recv) ->
             Pair = element(?REALM_STRING, A#agent.realm),
-            Walk(Recv, St, ?ENV, More, Id, K,
-                 {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, ?CELLS(A), ?MAX_PROTO_HOPS);
+            Walk(Recv, St, ?ENV, More, Id, K, ?CELLS(A),
+                 {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, ?MAX_PROTO_HOPS);
         _ when is_number(Recv) ->
             Pair = element(?REALM_NUMBER, A#agent.realm),
-            Walk(Recv, St, ?ENV, More, Id, K,
-                 {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, ?CELLS(A), ?MAX_PROTO_HOPS);
+            Walk(Recv, St, ?ENV, More, Id, K, ?CELLS(A),
+                 {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, ?MAX_PROTO_HOPS);
         _ -> Missed
     end).
 
+%% what an object with Kind, Proto and Props on the way up has for K
+-define(ON_PLAIN(Walk, More, PropText, Found, Missed, Left),
+        case named_plain(Kind, K) of
+            true ->
+                case Props of
+                    #{Id := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}} when PropText -> Found;
+                    #{Id := _} -> Missed;
+                    _ -> Walk(Recv, St, ?ENV, More, Id, K, Cells, Proto, Left)
+                end;
+            false -> Missed
+        end).
+
 -define(WALK(Walk, More, ShapeKey, PropText, Found, Missed),
-Walk(Recv, St, ?ENV, More, Id, K, From, Cells, Fuel) ->
+Walk(Recv, St, ?ENV, More, Id, K, Cells, From, Fuel) ->
     case From of
         {?SOME, {?HANDLE_TAG, H}} when Fuel > 1 ->
             case arena_get(H, Cells) of
                 {?SOBJECT_TAG, Kind, Proto, Props, _, _, _} ->
-                    case named_plain(Kind, K) of
-                        true ->
-                            case Props of
-                                #{Id := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}}
-                                  when PropText ->
-                                    Found;
-                                #{Id := _} -> Missed;
-                                _ ->
-                                    Walk(Recv, St, ?ENV, More, Id, K, Proto, Cells, Fuel - 1)
-                            end;
-                        false -> Missed
-                    end;
+                    ?ON_PLAIN(Walk, More, PropText, Found, Missed, Fuel - 1);
                 {?SSHAPEDOBJECT_TAG, _, Proto, Slots, Offs} ->
                     case Offs of
                         #{Id := {SK, Off}} when ShapeKey ->
                             V = ?SLOT(Slots, Off),
                             Found;
-                        _ -> Walk(Recv, St, ?ENV, More, Id, K, Proto, Cells, Fuel - 1)
+                        _ -> Walk(Recv, St, ?ENV, More, Id, K, Cells, Proto, Fuel - 1)
                     end;
                 _ -> Missed
             end;
@@ -169,51 +146,229 @@ call_missed(Recv, St, ?ENV, N, Pc1, Line, Mode, Args, K) ->
     end,
     get_missed(Recv, [Recv | St], ?ENV, Call, Pc1 - 1, K).
 
-get_field({_, Id, _} = K, {?SEEN}, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
-    ?FN -> get_exact(T, St, ?ENV, N, Pc, Id, K, ?SEEN) end;
-get_field({_, Id, _} = K, {?SEEN}, N, Pc) when ?IS_OP(N) ->
-    ?FN -> get_hashed(T, St, ?ENV, N, Pc, Id, K, ?SEEN) end.
+%% A site is built with the shape it has seen and where in that its key is, -1
+%% for nowhere. One that has seen a shape looks for it in its own closure, which
+%% saves a call when it is there, and leaves any other to Slow
 
-get_field_keep({_, Id, _} = K, {?SEEN}, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
-    ?FN -> get_exact(T, [T | St], ?ENV, N, Pc, Id, K, ?SEEN) end;
-get_field_keep({_, Id, _} = K, {?SEEN}, N, Pc) when ?IS_OP(N) ->
-    ?FN -> get_hashed(T, [T | St], ?ENV, N, Pc, Id, K, ?SEEN) end.
+%% the slot is the object's own
+-define(OWN_SLOT(Found, Slow),
+        case Recv of
+            {?HANDLE_TAG, H} ->
+                case arena_get(H, ?CELLS(A)) of
+                    {?SSHAPEDOBJECT_TAG, Seen, _, Slots, _} ->
+                        V = element(Slot, Slots),
+                        Found;
+                    _ -> Slow
+                end;
+            _ -> Slow
+        end).
+%% the object hasn't the key, so its prototype likely has, as with a method
+-define(ON_PROTO(Walk, More, PropText, Found, Missed, Slow),
+        case Recv of
+            {?HANDLE_TAG, H} ->
+                Cells = ?CELLS(A),
+                case arena_get(H, Cells) of
+                    {?SSHAPEDOBJECT_TAG, Seen, {?SOME, {?HANDLE_TAG, P}} = Above, _, _} ->
+                        case arena_get(P, Cells) of
+                            {?SOBJECT_TAG, Kind, Proto, Props, _, _, _} ->
+                                ?ON_PLAIN(Walk, More, PropText, Found, Missed,
+                                          ?MAX_PROTO_HOPS - 1);
+                            _ -> Walk(Recv, St, ?ENV, More, Id, K, Cells, Above, ?MAX_PROTO_HOPS)
+                        end;
+                    _ -> Slow
+                end;
+            _ -> Slow
+        end).
+-define(HAS_SLOT(Seen, At), is_integer(Seen), is_integer(At), At >= 0).
+-define(GET_ON_PROTO,
+        case ?ID_IS_EXACT(Id) of
+            true ->
+                ?ON_PROTO(walk_exact, ?PUSH_MORE, true, ?PUSH_FOUND, ?PUSH_MISSED,
+                          get_exact(Recv, St, ?ENV, ?PUSH_MORE, Id, K));
+            false ->
+                ?ON_PROTO(walk_hashed, ?PUSH_MORE, ?SAME_NAME, ?PUSH_FOUND, ?PUSH_MISSED,
+                          get_hashed(Recv, St, ?ENV, ?PUSH_MORE, Id, K))
+        end).
+-define(CALL_ON_PROTO,
+        case ?ID_IS_EXACT(Id) of
+            true ->
+                ?ON_PROTO(call_walk_exact, ?CALL_MORE, true, ?CALL_FOUND, ?CALL_MISSED,
+                          call_exact(Recv, St, ?ENV, ?CALL_MORE, Id, K));
+            false ->
+                ?ON_PROTO(call_walk_hashed, ?CALL_MORE, ?SAME_NAME, ?CALL_FOUND, ?CALL_MISSED,
+                          call_hashed(Recv, St, ?ENV, ?CALL_MORE, Id, K))
+        end).
 
-get_local_field(I, {_, Id, _} = K, {?SEEN}, S, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
-    ?PLACED(I, S, X, get_exact(X, St, ?ENV, N, Pc, Id, K, ?SEEN));
-get_local_field(I, {_, Id, _} = K, {?SEEN}, S, N, Pc) when ?IS_OP(N) ->
-    ?PLACED(I, S, X, get_hashed(X, St, ?ENV, N, Pc, Id, K, ?SEEN)).
+%% a local operand, with fewer closures than ?PLACED for ones this large
+-define(PLACED_FEW(I, S, X, Body),
+        case I of
+            ?IN_R0 -> ?PUSHING(S, begin X = R0, Body end);
+            ?IN_R1 -> ?PUSHING(S, begin X = R1, Body end);
+            ?IN_R2 -> ?PUSHING(S, begin X = R2, Body end);
+            ?IN_R3 -> ?PUSHING(S, begin X = R3, Body end);
+            1 -> ?PUSHING(S, begin X = element(1, L), Body end);
+            _ -> ?PUSHING(S, begin X = element(I, L), Body end)
+        end).
 
-get_local_field_keep(I, {_, Id, _} = K, {?SEEN}, S, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
-    ?PLACED(I, S, X, get_exact(X, [X | St], ?ENV, N, Pc, Id, K, ?SEEN));
-get_local_field_keep(I, {_, Id, _} = K, {?SEEN}, S, N, Pc) when ?IS_OP(N) ->
-    ?PLACED(I, S, X, get_hashed(X, [X | St], ?ENV, N, Pc, Id, K, ?SEEN)).
+get_field({_, Id, _} = K, {Seen, At}, N, Pc) when ?IS_OP(N), ?HAS_SLOT(Seen, At) ->
+    Slot = At + 1,
+    fun(Recv, St, ?ENV) -> ?OWN_SLOT(?PUSH_FOUND, get(Recv, St, ?ENV, N, Pc, Id, K)) end;
+get_field({_, Id, _} = K, {Seen, -1}, N, Pc) when ?IS_OP(N), is_integer(Seen) ->
+    fun(Recv, St, ?ENV) -> ?GET_ON_PROTO end;
+get_field({_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
+    ?FN -> get_exact(T, St, ?ENV, N, Pc, Id, K) end;
+get_field({_, Id, _} = K, _, N, Pc) when ?IS_OP(N) ->
+    ?FN -> get_hashed(T, St, ?ENV, N, Pc, Id, K) end.
 
-field_call({_, Id, _} = K, {?SEEN}, N, Pc1, {Line, Mode}) when ?ID_IS_EXACT(Id) ->
-    ?FN -> call_exact(T, St, ?ENV, N, Pc1, Line, Mode, [], Id, K, ?SEEN) end;
-field_call({_, Id, _} = K, {?SEEN}, N, Pc1, {Line, Mode}) ->
-    ?FN -> call_hashed(T, St, ?ENV, N, Pc1, Line, Mode, [], Id, K, ?SEEN) end.
+get_field_keep({_, Id, _} = K, {Seen, At}, N, Pc) when ?IS_OP(N), ?HAS_SLOT(Seen, At) ->
+    Slot = At + 1,
+    fun(Recv, St0, ?ENV) ->
+        St = [Recv | St0],
+        ?OWN_SLOT(?PUSH_FOUND, get(Recv, St, ?ENV, N, Pc, Id, K))
+    end;
+get_field_keep({_, Id, _} = K, {Seen, -1}, N, Pc) when ?IS_OP(N), is_integer(Seen) ->
+    fun(Recv, St0, ?ENV) ->
+        St = [Recv | St0],
+        ?GET_ON_PROTO
+    end;
+get_field_keep({_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
+    ?FN -> get_exact(T, [T | St], ?ENV, N, Pc, Id, K) end;
+get_field_keep({_, Id, _} = K, _, N, Pc) when ?IS_OP(N) ->
+    ?FN -> get_hashed(T, [T | St], ?ENV, N, Pc, Id, K) end.
+
+get_local_field(I, {_, Id, _} = K, {Seen, At}, S, N, Pc) when ?IS_OP(N), ?HAS_SLOT(Seen, At) ->
+    Slot = At + 1,
+    ?PLACED_FEW(I, S, Recv, ?OWN_SLOT(?PUSH_FOUND, get(Recv, St, ?ENV, N, Pc, Id, K)));
+get_local_field(I, {_, Id, _} = K, {Seen, -1}, S, N, Pc) when ?IS_OP(N), is_integer(Seen) ->
+    ?PUSHING(S, begin Recv = ?RD(I), ?GET_ON_PROTO end);
+get_local_field(I, {_, Id, _} = K, _, S, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
+    ?PLACED(I, S, X, get_exact(X, St, ?ENV, N, Pc, Id, K));
+get_local_field(I, {_, Id, _} = K, _, S, N, Pc) when ?IS_OP(N) ->
+    ?PLACED(I, S, X, get_hashed(X, St, ?ENV, N, Pc, Id, K)).
+
+get_local_field_keep(I, {_, Id, _} = K, {Seen, At}, S, N, Pc)
+  when ?IS_OP(N), ?HAS_SLOT(Seen, At) ->
+    Slot = At + 1,
+    ?PLACED_FEW(I, S, Recv,
+                ?OWN_SLOT(?GO(N, V, [Recv | St]), get(Recv, [Recv | St], ?ENV, N, Pc, Id, K)));
+get_local_field_keep(I, {_, Id, _} = K, {Seen, -1}, S, N, Pc) when ?IS_OP(N), is_integer(Seen) ->
+    case S of
+        e ->
+            fun(_, St0, ?ENV) ->
+                Recv = ?RD(I),
+                St = [Recv | St0],
+                ?GET_ON_PROTO
+            end;
+        c ->
+            fun(T, St0, ?ENV) ->
+                Recv = ?RD(I),
+                St = [Recv, T | St0],
+                ?GET_ON_PROTO
+            end
+    end;
+get_local_field_keep(I, {_, Id, _} = K, _, S, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
+    ?PLACED(I, S, X, get_exact(X, [X | St], ?ENV, N, Pc, Id, K));
+get_local_field_keep(I, {_, Id, _} = K, _, S, N, Pc) when ?IS_OP(N) ->
+    ?PLACED(I, S, X, get_hashed(X, [X | St], ?ENV, N, Pc, Id, K)).
+
+-compile({inline, [get/14]}).
+get(Recv, St, ?ENV, N, Pc, Id, K) when ?ID_IS_EXACT(Id) ->
+    get_exact(Recv, St, ?ENV, N, Pc, Id, K);
+get(Recv, St, ?ENV, N, Pc, Id, K) -> get_hashed(Recv, St, ?ENV, N, Pc, Id, K).
+
+-compile({inline, [call/17]}).
+call(Recv, St, ?ENV, N, Pc1, Line, Mode, Args, Id, K) when ?ID_IS_EXACT(Id) ->
+    call_exact(Recv, St, ?ENV, N, Pc1, Line, Mode, Args, Id, K);
+call(Recv, St, ?ENV, N, Pc1, Line, Mode, Args, Id, K) ->
+    call_hashed(Recv, St, ?ENV, N, Pc1, Line, Mode, Args, Id, K).
+
+field_call({_, Id, _} = K, {Seen, At}, N, Pc1, {Line, Mode}) when ?HAS_SLOT(Seen, At) ->
+    Slot = At + 1,
+    Args = [],
+    fun(Recv, St, ?ENV) -> ?OWN_SLOT(?CALL_FOUND, call(Recv, St, ?ENV, ?CALL_MORE, Id, K)) end;
+field_call({_, Id, _} = K, {Seen, -1}, N, Pc1, {Line, Mode}) when is_integer(Seen) ->
+    Args = [],
+    fun(Recv, St, ?ENV) -> ?CALL_ON_PROTO end;
+field_call({_, Id, _} = K, _, N, Pc1, {Line, Mode}) when ?ID_IS_EXACT(Id) ->
+    ?FN -> call_exact(T, St, ?ENV, N, Pc1, Line, Mode, [], Id, K) end;
+field_call({_, Id, _} = K, _, N, Pc1, {Line, Mode}) ->
+    ?FN -> call_hashed(T, St, ?ENV, N, Pc1, Line, Mode, [], Id, K) end.
 
 %% the method is read before the argument can throw
-field_call1({_, Id, _} = K, {?SEEN}, J, N, Pc1, {Line, Mode}) when ?ID_IS_EXACT(Id) ->
-    ?FN ->
+-define(WITH_ARG(Call),
         case ?RD(J) of
-            js_tdz -> ?CORE:via_flushed([T | St], ?ENV, N, Pc1 - 1, c);
-            Arg -> call_exact(T, St, ?ENV, N, Pc1, Line, Mode, [Arg], Id, K, ?SEEN)
-        end
+            js_tdz -> ?CORE:via_flushed([Recv | St], ?ENV, N, Pc1 - 1, c);
+            Arg ->
+                Args = [Arg],
+                Call
+        end).
+field_call1({_, Id, _} = K, {Seen, At}, J, N, Pc1, {Line, Mode}) when ?HAS_SLOT(Seen, At) ->
+    Slot = At + 1,
+    fun(Recv, St, ?ENV) ->
+        ?WITH_ARG(?OWN_SLOT(?CALL_FOUND, call(Recv, St, ?ENV, ?CALL_MORE, Id, K)))
     end;
-field_call1({_, Id, _} = K, {?SEEN}, J, N, Pc1, {Line, Mode}) ->
-    ?FN ->
-        case ?RD(J) of
-            js_tdz -> ?CORE:via_flushed([T | St], ?ENV, N, Pc1 - 1, c);
-            Arg -> call_hashed(T, St, ?ENV, N, Pc1, Line, Mode, [Arg], Id, K, ?SEEN)
-        end
+field_call1({_, Id, _} = K, {Seen, -1}, J, N, Pc1, {Line, Mode}) when is_integer(Seen) ->
+    fun(Recv, St, ?ENV) -> ?WITH_ARG(?CALL_ON_PROTO) end;
+field_call1({_, Id, _} = K, _, J, N, Pc1, {Line, Mode}) when ?ID_IS_EXACT(Id) ->
+    fun(Recv, St, ?ENV) ->
+        ?WITH_ARG(call_exact(Recv, St, ?ENV, N, Pc1, Line, Mode, Args, Id, K))
+    end;
+field_call1({_, Id, _} = K, _, J, N, Pc1, {Line, Mode}) ->
+    fun(Recv, St, ?ENV) ->
+        ?WITH_ARG(call_hashed(Recv, St, ?ENV, N, Pc1, Line, Mode, Args, Id, K))
     end.
 
-local_field_call(I, {_, Id, _} = K, {?SEEN}, S, N, Pc1, {Line, Mode}) when ?ID_IS_EXACT(Id) ->
-    ?PLACED(I, S, X, call_exact(X, St, ?ENV, N, Pc1, Line, Mode, [], Id, K, ?SEEN));
-local_field_call(I, {_, Id, _} = K, {?SEEN}, S, N, Pc1, {Line, Mode}) ->
-    ?PLACED(I, S, X, call_hashed(X, St, ?ENV, N, Pc1, Line, Mode, [], Id, K, ?SEEN)).
+local_field_call(I, {_, Id, _} = K, {Seen, At}, S, N, Pc1, {Line, Mode})
+  when ?HAS_SLOT(Seen, At) ->
+    Slot = At + 1,
+    Args = [],
+    ?PUSHING(S, begin
+        Recv = ?RD(I),
+        ?OWN_SLOT(?CALL_FOUND, call(Recv, St, ?ENV, ?CALL_MORE, Id, K))
+    end);
+local_field_call(I, {_, Id, _} = K, {Seen, -1}, S, N, Pc1, {Line, Mode}) when is_integer(Seen) ->
+    Args = [],
+    ?PUSHING(S, begin Recv = ?RD(I), ?CALL_ON_PROTO end);
+local_field_call(I, {_, Id, _} = K, _, S, N, Pc1, {Line, Mode}) when ?ID_IS_EXACT(Id) ->
+    ?PLACED(I, S, X, call_exact(X, St, ?ENV, N, Pc1, Line, Mode, [], Id, K));
+local_field_call(I, {_, Id, _} = K, _, S, N, Pc1, {Line, Mode}) ->
+    ?PLACED(I, S, X, call_hashed(X, St, ?ENV, N, Pc1, Line, Mode, [], Id, K)).
+
+-define(SIZED(Of, At), {Of} -> case D of At end).
+-define(WITH_SLOT(D, Slots, V),
+        case Slots of
+            ?SIZED(?OF1, ?AT1(Slots, V));
+            ?SIZED(?OF2, ?AT2(Slots, V));
+            ?SIZED(?OF3, ?AT3(Slots, V));
+            ?SIZED(?OF4, ?AT4(Slots, V));
+            ?SIZED(?OF5, ?AT5(Slots, V));
+            ?SIZED(?OF6, ?AT6(Slots, V));
+            ?SIZED(?OF7, ?AT7(Slots, V));
+            ?SIZED(?OF8, ?AT8(Slots, V));
+            ?SIZED(?OF9, ?AT9(Slots, V));
+            ?SIZED(?OF10, ?AT10(Slots, V));
+            _ -> setelement(D, Slots, V)
+        end).
+
+%% the write that goes with ?OWN_SLOT. It leaves the arena to set_cell unless it
+%% is to the cell last touched
+-define(OVER_SLOT,
+        case Recv of
+            {?HANDLE_TAG, H} ->
+                case arena_get(H, ?CELLS(A)) of
+                    {?SSHAPEDOBJECT_TAG, Seen, Proto, Slots, Offs} ->
+                        Cell = {?SSHAPEDOBJECT_TAG, Seen, Proto, ?WITH_SLOT(D, Slots, V), Offs},
+                        case ?CELLS(A) of
+                            ?ARENA(H, _, HotIx, Hot, WarmIx, Warm, Low, Shift, Root) ->
+                                Cells = ?ARENA(H, Cell, HotIx, Hot, WarmIx, Warm, Low, Shift,
+                                               Root),
+                                ?GO(N, V, St, A#agent{cells = Cells});
+                            _ -> set_cell(V, St, ?ENV, N, H, Cell)
+                        end;
+                    _ -> put(V, St, ?ENV, N, Pc, Out, Id, K, Recv)
+                end;
+            _ -> put(V, St, ?ENV, N, Pc, Out, Id, K, Recv)
+        end).
 
 %% §10.1.9.2 ordinary set. The value stays in T for whoever wants it, and Out
 %% says whether N does
@@ -221,10 +376,18 @@ put_field(K, Hint, N, Pc) when ?IS_OP(N) -> put_top(K, Hint, N, Pc, c).
 
 put_field_pop(K, Hint, N, Pc) when ?IS_OP(N) -> put_top(K, Hint, N, Pc, e).
 
-put_top({_, Id, _} = K, {?SEEN}, N, Pc, Out) when ?ID_IS_EXACT(Id) ->
-    fun(T, [Recv | St], ?ENV) -> put_exact(T, St, ?ENV, N, Pc, Out, Id, K, ?SEEN, Recv) end;
-put_top({_, Id, _} = K, {?SEEN}, N, Pc, Out) ->
-    fun(T, [Recv | St], ?ENV) -> put_hashed(T, St, ?ENV, N, Pc, Out, Id, K, ?SEEN, Recv) end.
+put_top({_, Id, _} = K, {Seen, At}, N, Pc, Out) when ?HAS_SLOT(Seen, At) ->
+    D = At + 1,
+    fun(V, [Recv | St], ?ENV) -> ?OVER_SLOT end;
+put_top({_, Id, _} = K, _, N, Pc, Out) when ?ID_IS_EXACT(Id) ->
+    fun(T, [Recv | St], ?ENV) -> put_exact(T, St, ?ENV, N, Pc, Out, Id, K, Recv) end;
+put_top({_, Id, _} = K, _, N, Pc, Out) ->
+    fun(T, [Recv | St], ?ENV) -> put_hashed(T, St, ?ENV, N, Pc, Out, Id, K, Recv) end.
+
+-compile({inline, [put/16]}).
+put(V, St, ?ENV, N, Pc, Out, Id, K, Recv) when ?ID_IS_EXACT(Id) ->
+    put_exact(V, St, ?ENV, N, Pc, Out, Id, K, Recv);
+put(V, St, ?ENV, N, Pc, Out, Id, K, Recv) -> put_hashed(V, St, ?ENV, N, Pc, Out, Id, K, Recv).
 
 -define(UNLESS_TDZ(X, Body),
         case X of
@@ -232,7 +395,7 @@ put_top({_, Id, _} = K, {?SEEN}, N, Pc, Out) ->
             V -> Body
         end).
 -define(PUT_FROM(Put, From, Recv),
-        ?OP(?UNLESS_TDZ(From, Put(V, St, ?ENV, N, Pc, e, Id, K, ?SEEN, Recv)))).
+        ?OP(?UNLESS_TDZ(From, Put(V, St, ?ENV, N, Pc, e, Id, K, Recv)))).
 %% the object is nearly always this, and the value an early parameter
 -define(PUT_LOCAL_LOCAL(Put),
         case {I, J} of
@@ -244,16 +407,29 @@ put_top({_, Id, _} = K, {?SEEN}, N, Pc, Out) ->
         end).
 
 %% built with nothing in T
-put_local_field(local, I, J, {_, Id, _} = K, {?SEEN}, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
+put_local_field(local, I, J, {_, Id, _} = K, {Seen, At}, N, Pc)
+  when ?IS_OP(N), ?HAS_SLOT(Seen, At) ->
+    D = At + 1,
+    Out = e,
+    ?FN -> ?UNLESS_TDZ(?RD(J), begin Recv = ?RD(I), ?OVER_SLOT end) end;
+put_local_field(const, I, V, {_, Id, _} = K, {Seen, At}, N, Pc)
+  when ?IS_OP(N), ?HAS_SLOT(Seen, At) ->
+    D = At + 1,
+    Out = e,
+    ?FN ->
+        Recv = ?RD(I),
+        ?OVER_SLOT
+    end;
+put_local_field(local, I, J, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
     ?PUT_LOCAL_LOCAL(put_exact);
-put_local_field(local, I, J, {_, Id, _} = K, {?SEEN}, N, Pc) when ?IS_OP(N) ->
+put_local_field(local, I, J, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N) ->
     ?PUT_LOCAL_LOCAL(put_hashed);
-put_local_field(const, 1, V, {_, Id, _} = K, {?SEEN}, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
-    ?FN -> put_exact(V, St, ?ENV, N, Pc, e, Id, K, ?SEEN, element(1, L)) end;
-put_local_field(const, I, V, {_, Id, _} = K, {?SEEN}, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
-    ?FN -> put_exact(V, St, ?ENV, N, Pc, e, Id, K, ?SEEN, ?RD(I)) end;
-put_local_field(const, I, V, {_, Id, _} = K, {?SEEN}, N, Pc) when ?IS_OP(N) ->
-    ?FN -> put_hashed(V, St, ?ENV, N, Pc, e, Id, K, ?SEEN, ?RD(I)) end.
+put_local_field(const, 1, V, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
+    ?FN -> put_exact(V, St, ?ENV, N, Pc, e, Id, K, element(1, L)) end;
+put_local_field(const, I, V, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
+    ?FN -> put_exact(V, St, ?ENV, N, Pc, e, Id, K, ?RD(I)) end;
+put_local_field(const, I, V, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N) ->
+    ?FN -> put_hashed(V, St, ?ENV, N, Pc, e, Id, K, ?RD(I)) end.
 
 -define(FILLING(This, Slots, Unset),
         ?FN ->
@@ -307,12 +483,10 @@ fill(T, St, ?ENV, OneByOne, N, {?HANDLE_TAG, H}, Ids, Shape, Offs, Slots) ->
 fill(T, St, ?ENV, OneByOne, _, _, _, _, _, _) -> ?GO(OneByOne, T, St).
 
 -define(PUT(Name, ShapeKey, Step),
-Name(V, St, ?ENV, N, Pc, Out, Id, K, ?SEEN, Recv) ->
+Name(V, St, ?ENV, N, Pc, Out, Id, K, Recv) ->
     case Recv of
         {?HANDLE_TAG, H} ->
             case arena_get(H, ?CELLS(A)) of
-                {?SSHAPEDOBJECT_TAG, Seen, Proto, Slots, Offs} ->
-                    put_slot(V, St, ?ENV, N, H, Seen, Proto, Slots, Offs, At + 1);
                 {?SSHAPEDOBJECT_TAG, Shape, Proto, Slots, Offs} ->
                     case Offs of
                         #{Id := {SK, Off}} when ShapeKey ->
@@ -329,27 +503,9 @@ Name(V, St, ?ENV, N, Pc, Out, Id, K, ?SEEN, Recv) ->
 ?PUT(put_exact, true, Id).
 ?PUT(put_hashed, ?SAME_KEY, ?KEY_TEXT(K)).
 
--define(SIZED(Of, At),
-        {Of} ->
-            Cell = {?SSHAPEDOBJECT_TAG, Shape, Proto, case D of At end, Offs},
-            set_cell(V, St, ?ENV, N, H, Cell)).
-
 put_slot(V, St, ?ENV, N, H, Shape, Proto, Slots, Offs, D) ->
-    case Slots of
-        ?SIZED(?OF1, ?AT1(Slots, V));
-        ?SIZED(?OF2, ?AT2(Slots, V));
-        ?SIZED(?OF3, ?AT3(Slots, V));
-        ?SIZED(?OF4, ?AT4(Slots, V));
-        ?SIZED(?OF5, ?AT5(Slots, V));
-        ?SIZED(?OF6, ?AT6(Slots, V));
-        ?SIZED(?OF7, ?AT7(Slots, V));
-        ?SIZED(?OF8, ?AT8(Slots, V));
-        ?SIZED(?OF9, ?AT9(Slots, V));
-        ?SIZED(?OF10, ?AT10(Slots, V));
-        _ ->
-            Cell = {?SSHAPEDOBJECT_TAG, Shape, Proto, setelement(D, Slots, V), Offs},
-            set_cell(V, St, ?ENV, N, H, Cell)
-    end.
+    set_cell(V, St, ?ENV, N, H,
+             {?SSHAPEDOBJECT_TAG, Shape, Proto, ?WITH_SLOT(D, Slots, V), Offs}).
 
 %% along a transition already taken, under a prototype known not to interfere
 add_slot(V, St, ?ENV, N, Pc, Out, Id, K, {_, H} = Recv, Shape, Proto, Slots, Step) ->
