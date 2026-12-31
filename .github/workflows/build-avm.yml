@@ -3,7 +3,7 @@ name: build-avm
 on:
   push:
     branches: [master]
-    paths:
+    paths: &paths
       - 'src/**'
       - 'aot/src/**'
       - 'aot/gleam.toml'
@@ -11,6 +11,8 @@ on:
       - 'website/atomvm_shims/**'
       - 'website/scripts/**'
       - '.github/workflows/build-avm.yml'
+  pull_request:
+    paths: *paths
   workflow_dispatch:
 
 permissions:
@@ -34,6 +36,7 @@ jobs:
       - run: website/scripts/build-avm.sh
 
       - name: commit artifacts
+        if: github.event_name != 'pull_request'
         run: |
           git config user.name 'alistair-bot'
           git config user.email 'alistair-bot@users.noreply.github.com'
