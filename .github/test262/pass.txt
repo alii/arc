@@ -13779,6 +13779,7 @@ built-ins/RegExp/S15.10.2.7_A1_T6.js
 built-ins/RegExp/S15.10.2.7_A1_T7.js
 built-ins/RegExp/S15.10.2.7_A1_T8.js
 built-ins/RegExp/S15.10.2.7_A1_T9.js
+built-ins/RegExp/S15.10.2.7_A2_T1.js
 built-ins/RegExp/S15.10.2.7_A2_T2.js
 built-ins/RegExp/S15.10.2.7_A2_T3.js
 built-ins/RegExp/S15.10.2.7_A2_T4.js
@@ -49920,6 +49921,7 @@ language/statements/for/let-identifier-with-newline.js
 language/statements/for/scope-body-lex-boundary-continue-outer.js
 language/statements/for/scope-body-lex-boundary-continue.js
 language/statements/for/scope-body-lex-boundary.js
+language/statements/for/scope-body-lex-open.js
 language/statements/for/scope-body-var-none.js
 language/statements/for/scope-head-lex-close.js
 language/statements/for/scope-head-lex-open.js
@@ -52478,6 +52480,7 @@ staging/sm/RegExp/replace-local-tolength-recompilation.js
 staging/sm/RegExp/replace-sticky-lastIndex.js
 staging/sm/RegExp/replace-sticky.js
 staging/sm/RegExp/replace-this.js
+staging/sm/RegExp/replace-twoBytes.js
 staging/sm/RegExp/replace.js
 staging/sm/RegExp/search-this.js
 staging/sm/RegExp/search-trace.js
@@ -52943,6 +52946,7 @@ staging/sm/lexical-environment/catch-body.js
 staging/sm/lexical-environment/const-declaration-in-for-loop.js
 staging/sm/lexical-environment/eval-has-lexical-environment.js
 staging/sm/lexical-environment/for-loop-with-bindings-added-at-runtime.js
+staging/sm/lexical-environment/for-loop.js
 staging/sm/lexical-environment/implicit-this-in-with.js
 staging/sm/lexical-environment/unscopables-basics.js
 staging/sm/lexical-environment/unscopables-closures.js
