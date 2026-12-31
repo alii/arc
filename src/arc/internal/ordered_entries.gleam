@@ -9,13 +9,22 @@ import gleam/result
 pub opaque type OrderedEntries(k, v) {
   OrderedEntries(
     entries: Dict(k, #(Int, v)),
+    // or a TreeArray(k), which has less to it but keeps room for the deleted
     order: Dict(Int, k),
     next_seq: Int,
+    first_seq: Int,
+    base: Int,
   )
 }
 
 pub fn new() -> OrderedEntries(k, v) {
-  OrderedEntries(entries: dict.new(), order: dict.new(), next_seq: 0)
+  OrderedEntries(
+    entries: dict.new(),
+    order: dict.new(),
+    next_seq: 0,
+    first_seq: 0,
+    base: 0,
+  )
 }
 
 @external(erlang, "arc_ordered_entries_ffi", "insert")
@@ -25,31 +34,14 @@ pub fn insert(
   val: v,
 ) -> OrderedEntries(k, v)
 
+@external(erlang, "arc_ordered_entries_ffi", "delete")
 pub fn delete(
   table: OrderedEntries(k, v),
   key: k,
-) -> #(Bool, OrderedEntries(k, v)) {
-  let OrderedEntries(entries:, order:, next_seq:) = table
-  case dict.get(entries, key) {
-    Error(Nil) -> #(False, table)
-    Ok(#(seq, _)) -> #(
-      True,
-      OrderedEntries(
-        entries: dict.delete(entries, key),
-        order: dict.delete(order, seq),
-        next_seq:,
-      ),
-    )
-  }
-}
+) -> #(Bool, OrderedEntries(k, v))
 
-pub fn clear(table: OrderedEntries(k, v)) -> OrderedEntries(k, v) {
-  OrderedEntries(
-    entries: dict.new(),
-    order: dict.new(),
-    next_seq: table.next_seq,
-  )
-}
+@external(erlang, "arc_ordered_entries_ffi", "clear")
+pub fn clear(table: OrderedEntries(k, v)) -> OrderedEntries(k, v)
 
 pub fn get(table: OrderedEntries(k, v), key: k) -> Option(v) {
   dict.get(table.entries, key)

@@ -684,11 +684,14 @@ enc(_, _, _, _) -> throw(json_miss).
 plain_pairs(Props) ->
     L = maps:to_list(Props),
     Idx = lists:sort([{-1 - Slot, element(2, E)} || {Slot, E} <- L, Slot < 0]),
-    Named = lists:sort(fun({_, A}, {_, B}) ->
-                element(?DATAPROPERTY_SEQ, A) =< element(?DATAPROPERTY_SEQ, B) end,
-                       [{element(1, E), element(2, E)}
-                        || {Slot, E} <- L, Slot >= 0, Slot band 1 =:= 0]),
-    [{key_text(K), value_of(P)} || {K, P} <- Idx ++ Named, enumerable(P)].
+    Named = lists:keysort(1, [named_entry(E) || {Slot, E} <- L, Slot >= 0, Slot band 1 =:= 0]),
+    [{key_text(K), value_of(P)}
+     || {K, P} <- Idx ++ [{K, P} || {_, K, P} <- Named], enumerable(P)].
+
+%% anything else is two names in one slot, or an accessor
+named_entry({K, P}) when element(1, P) =:= ?DATAPROPERTY_TAG ->
+    {element(?DATAPROPERTY_SEQ, P), K, P};
+named_entry(_) -> throw(json_miss).
 
 key_text(N) when is_integer(N) -> integer_to_binary(N);
 key_text(B) -> B.
@@ -703,6 +706,11 @@ enumerable(_) -> throw(json_miss).
 elems(_, 0) -> [];
 elems({?ELEMS_DENSE, A}, Len) ->
     case arc_tree_array_ffi:dense_list(A, Len) of
+        {?SOME, L} -> L;
+        ?NONE -> throw(json_miss)
+    end;
+elems({?ELEMS_SHIFTED, Off, A}, Len) ->
+    case arc_tree_array_ffi:range_list(A, Off, Len) of
         {?SOME, L} -> L;
         ?NONE -> throw(json_miss)
     end;

@@ -49,7 +49,7 @@ diff_changed(_, New, Acc) when tuple_size(New) =:= ?FUNCTEMPLATE_SIZE,
                                element(1, New) =:= ?FUNCTEMPLATE_TAG ->
     Acc;
 %% the order has only keys the entries have too
-diff_changed({ordered_entries, Old, _, _}, {ordered_entries, New, _, _}, Acc) ->
+diff_changed({ordered_entries, Old, _, _, _, _}, {ordered_entries, New, _, _, _, _}, Acc) ->
     diff_refs(Old, New, Acc);
 diff_changed(Old, New, Acc) when is_tuple(Old), is_tuple(New),
                           tuple_size(Old) =:= tuple_size(New) ->
@@ -156,6 +156,8 @@ weight({?SOBJECT_TAG, {Tag, Table}, _, _, _, _, _}) when Tag =:= ?MAPOBJ_TAG; Ta
     1 + (map_size(element(?ORDERED_ENTRIES, Table)) bsr (?ELEMENTS_PER_CELL_BITS - 2));
 weight({?SOBJECT_TAG, _, _, _, _, {?ELEMS_DENSE, {?VEC_TAG, Size, _, _, _, _}}, _}) ->
     1 + (Size bsr ?ELEMENTS_PER_CELL_BITS);
+weight({?SOBJECT_TAG, _, _, _, _, {?ELEMS_SHIFTED, _, Slots}, _}) ->
+    1 + (arc_tree_array_ffi:size(Slots) bsr ?ELEMENTS_PER_CELL_BITS);
 weight(_) -> 1.
 
 proto({?SOME, {?HANDLE_TAG, Id}}, W, Acc) when Id >= W -> [Id | Acc];

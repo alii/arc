@@ -54,6 +54,8 @@ elements_have_index({?ELEMS_DENSE, A}, Start, Count) ->
 elements_have_index({?ELEMS_SPARSE, M}, Start, Count) ->
     map_size(M) > 0
         andalso (Count > 64 orelse probe_sparse(M, Start, Start + Count));
+elements_have_index({?ELEMS_SHIFTED, Off, A}, Start, Count) ->
+    elements_have_index({?ELEMS_DENSE, A}, Off + Start, Count);
 elements_have_index(_, _, _) -> false.
 
 probe_dense(_, Idx, End) when Idx >= End -> false;
@@ -161,6 +163,11 @@ append({?ELEMS_DENSE, A}, Len, Args) ->
         Size when Size =< Len, Len - Size =< ?MAX_GAP ->
             {?ELEMS_DENSE, set_each(Args, Len, A)};
         _ -> miss
+    end;
+append({?ELEMS_SHIFTED, Off, A}, Len, Args) ->
+    case append({?ELEMS_DENSE, A}, Off + Len, Args) of
+        {?ELEMS_DENSE, A1} -> {?ELEMS_SHIFTED, Off, A1};
+        miss -> miss
     end;
 append(_, _, _) -> miss.
 

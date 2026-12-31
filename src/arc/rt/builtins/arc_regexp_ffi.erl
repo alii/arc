@@ -1,6 +1,6 @@
 -module(arc_regexp_ffi).
 -export([regexp_compile/2, is_compiled/1, regexp_exec_compiled/4,
-         regexp_exec_short/4, can_trust/1, trusting/1]).
+         regexp_exec_short/4, checked_value/1, trusting/1]).
 -export([pair_trail/1, has_flag/2, take_hex/1]).
 
 has_flag(<<C, _/binary>>, <<C>>) -> true;
@@ -536,13 +536,21 @@ run_compiled({Subject, {MP, GroupCount, Names, _}}, String, Offset, Sticky) ->
     end.
 
 %% pcre checks the subject from the offset on at every run. this is for a
-%% subject can_trust/1 passed: internal_run/4 is how re's own global loop says
+%% subject checked_value/1 passed: internal_run/4 is how re's own global loop says
 %% the check has been made
-trusting({ok, Compiled}) -> {trusted, Compiled};
+%% internal_run/4 is not documented, so only in the release it was read in
+trusting({ok, Compiled} = Checking) ->
+    case erlang:system_info(otp_release) of
+        "29" -> {trusted, Compiled};
+        _ -> Checking
+    end;
 trusting(Failed) -> Failed.
 
-%% internal_run/4 is not documented, so only in the release it was read in
-can_trust(Subject) -> erlang:system_info(otp_release) =:= "29" andalso is_utf8(Subject).
+checked_value(Subject) ->
+    case is_utf8(Subject) of
+        true -> {some, arc_rt_js_string_ffi:from_text(Subject)};
+        false -> none
+    end.
 
 -define(ASCII_HI_MASK, 16#80808080808080).
 is_utf8(<<W1:56, W2:56, W3:56, W4:56, R/binary>>)

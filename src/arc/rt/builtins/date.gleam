@@ -40,7 +40,6 @@ import arc/time_zone.{
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/string
 
 // the one sign flip, because js wants utc minus local
 fn js_get_timezone_offset_minutes(zone: TimeZone, epoch_ms: Int) -> Int {
@@ -847,14 +846,13 @@ fn format_date(format: DateFormat, f: DateFields) -> String {
 
 fn format_iso(f: DateFields) -> String {
   let year = case f.year >= 0 && f.year <= 9999 {
-    True -> string.pad_start(int.to_string(f.year), 4, "0")
+    True -> digits.pad_zeros(int.to_string(f.year), 4)
     False -> {
       let sign = case f.year < 0 {
         True -> "-"
         False -> "+"
       }
-      sign
-      <> string.pad_start(int.to_string(int.absolute_value(f.year)), 6, "0")
+      sign <> digits.pad_zeros(int.to_string(int.absolute_value(f.year)), 6)
     }
   }
   year
@@ -946,8 +944,8 @@ fn format_locale(part: DatePart, f: DateFields) -> String {
 
 fn format_year_signed(y: Int) -> String {
   case y < 0 {
-    True -> "-" <> string.pad_start(int.to_string(0 - y), 4, "0")
-    False -> string.pad_start(int.to_string(y), 4, "0")
+    True -> "-" <> digits.pad_zeros(int.to_string(0 - y), 4)
+    False -> digits.pad_zeros(int.to_string(y), 4)
   }
 }
 

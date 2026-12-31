@@ -1,0 +1,110 @@
+import arc/engine.{Returned}
+
+fn run(source: String) -> String {
+  let eng = engine.new()
+  let assert Ok(#(Returned(value), eng)) = engine.eval(eng, source)
+  engine.inspect(eng, value)
+}
+
+// an array taken from and added to at the front keeps its elements at an
+// offset. Every way in and out of it is checked against one that is never
+// shifted, only rebuilt by a plain loop
+pub fn a_shifted_array_is_like_any_other_test() {
+  assert run(
+      "
+  var seed = 7;
+  function rnd(n) { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; }
+  function rebuilt(a, start, removed, items) {
+    var out = [];
+    for (var i = 0; i < start; i++) if (i in a) out[i] = a[i];
+    for (var j = 0; j < items.length; j++) out[start + j] = items[j];
+    for (var k = start + removed; k < a.length; k++)
+      if (k in a) out[k - removed + items.length] = a[k];
+    out.length = a.length - removed + items.length;
+    return out;
+  }
+  function same(a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < b.length; i++) if ((i in a) !== (i in b) || a[i] !== b[i]) return false;
+    return Object.keys(a).join() === Object.keys(b).join();
+  }
+  var wrong = [];
+  for (var size of [0, 3, 64, 65, 80, 400]) {
+    var a = [], b = [];
+    for (var i = 0; i < size; i++) { a.push(i); b.push(i); }
+    for (var step = 0; step < 150; step++) {
+      var op = rnd(9), at = rnd(a.length + 1), n = rnd(a.length - at + 1), v = 'v' + step;
+      if (op < 3) { if (a.shift() !== b[0]) wrong.push('shifted'); if (b.length) b = rebuilt(b, 0, 1, []); }
+      else if (op === 3) { a.unshift(v, step); b = rebuilt(b, 0, 0, [v, step]); }
+      else if (op === 4) { a.splice(at, n >> 2, v); b = rebuilt(b, at, n >> 2, [v]); }
+      else if (op === 5) { a.splice(0, n >> 2); b = rebuilt(b, 0, n >> 2, []); }
+      else if (op === 6) { a.push(v); b[b.length] = v; }
+      else if (op === 7 && at < a.length) { a[at] = v; b[at] = v; }
+      else if (op === 8 && at < a.length) { delete a[at]; delete b[at]; }
+      if (!same(a, b)) { wrong.push(size + ' step ' + step + ' op ' + op); break; }
+    }
+    if (a.concat([1]).length !== b.length + 1 || [...a].join() !== b.join() || a.slice(1, 9).join() !== b.slice(1, 9).join()
+      || JSON.stringify(a) !== JSON.stringify(b) || a.indexOf(b[9]) !== b.indexOf(b[9])
+      || String.apply(null, a) !== String.apply(null, b)
+      || a.reverse().join() !== b.reverse().join()) wrong.push('reading ' + size);
+    a.length = 2; b.length = 2;
+    if (a.pop() !== b.pop() || a.join() !== b.join()) wrong.push('pop ' + size);
+  }
+  var far = []; for (var i = 0; i < 200; i++) far.push(i);
+  far.shift(); far[5000000] = 'far';
+  wrong.push(far.length, far[0], far[198], far[199], far[5000000]);
+  var proto = []; for (var i = 0; i < 100; i++) proto.push(i);
+  proto.shift();
+  var heir = [, , 3]; Object.setPrototypeOf(heir, proto);
+  wrong.push(heir.shift(), heir[0]);
+  wrong.join()
+  ",
+    )
+    == "'5000001,1,199,,far,1,2'"
+}
+
+pub fn a_long_queue_test() {
+  assert run(
+      "
+  var q = [], sum = 0;
+  for (var i = 0; i < 50000; i++) q.push(i);
+  for (var i = 0; i < 50000; i++) { sum += q.shift(); if (i % 2) q.push(1); }
+  while (q.length) sum += q.shift();
+  for (var i = 0; i < 50000; i++) q.unshift(i);
+  [sum, q.length, q[0], q[49999]].join()
+  ",
+    )
+    == "'1250000000,50000,49999,0'"
+}
+
+pub fn a_map_emptied_from_the_front_test() {
+  assert run(
+      "
+  var m = new Map(), sum = 0;
+  for (var i = 0; i < 50000; i++) m.set(i, i);
+  var it = m.keys(); it.next();
+  for (var i = 0; i < 49990; i++) { var k = m.keys().next().value; sum += k; m.delete(k); }
+  m.delete(49995); m.set('new', 1);
+  var rest = it.next().value + ':' + [...m.keys()].join(' ');
+  m.clear(); m.set('again', 1);
+  [sum, rest, [...m.keys()].join(), it.next().value].join()
+  ",
+    )
+    == "'1249475055,49990:49990 49991 49992 49993 49994 49996 49997 49998 49999 new,again,again'"
+}
+
+pub fn a_regexp_going_through_a_long_string_test() {
+  assert run(
+      "
+  var out = [];
+  for (var [part, len] of [['ab,', 60000], ['é日,', 60000]]) {
+    var t = part.repeat(len / 3), re = /([^,]+),/g, m, n = 0, last;
+    while ((m = re.exec(t))) { n++; last = m; }
+    out.push(n, last[1], last.input === t, last.input.length);
+    out.push(t.replace(/,/g, (c, at, all) => all === t ? ';' : '?') === t.replaceAll(',', ';'));
+  }
+  out.join()
+  ",
+    )
+    == "'20000,ab,true,60000,true,20000,é日,true,60000,true'"
+}

@@ -42,3 +42,30 @@ pub fn append_list(arr: TreeArray(a), items: List(a)) -> TreeArray(a)
 // count values from index from when none is unset
 @external(erlang, "arc_tree_array_ffi", "range_list")
 pub fn range_list(arr: TreeArray(a), from: Int, count: Int) -> Option(List(a))
+
+// the rest take and give values that begin at slot offset, with holes before it
+
+// without the first count values
+@external(erlang, "arc_tree_array_ffi", "drop_first")
+pub fn drop_first(
+  offset: Int,
+  arr: TreeArray(a),
+  count: Int,
+) -> #(Int, TreeArray(a))
+
+@external(erlang, "arc_tree_array_ffi", "prepend")
+pub fn prepend(
+  offset: Int,
+  arr: TreeArray(a),
+  items: List(a),
+) -> #(Int, TreeArray(a))
+
+// items in place of the count values from start on, moving every value
+@external(erlang, "arc_tree_array_ffi", "splice")
+pub fn splice(
+  offset: Int,
+  arr: TreeArray(a),
+  start: Int,
+  count: Int,
+  items: List(a),
+) -> #(Int, TreeArray(a))

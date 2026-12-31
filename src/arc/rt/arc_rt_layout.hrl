@@ -312,6 +312,9 @@
 -define(ELEMS_NONE, no_elements).
 -define(ELEMS_DENSE, dense).
 -define(ELEMS_SPARSE, sparse).
+%% dense, with element 0 at an offset
+-define(ELEMS_SHIFTED, shifted).
+-define(IS_DENSE(Els), (element(1, Els) =:= ?ELEMS_DENSE orelse element(1, Els) =:= ?ELEMS_SHIFTED)).
 -define(ELEMS_HOLE, js_hole).
 -define(VEC_TAG, js_vec).
 %% a step down its trie, as arc_tree_array_ffi lays it out
@@ -346,6 +349,8 @@
 -define(MAX_SAFE_INT, 9007199254740991).
 %% proto chain hops a kernel walks before it answers miss
 -define(MAX_PROTO_HOPS, 64).
+%% limits.max_shape_slots
+-define(MAX_SHAPE_SLOTS, 64).
 %% dense promotion policy, mirrors rt/elements
 -define(MAX_GAP, 1024).
 -define(MAX_DENSE_INDEX, 10000000).
@@ -404,6 +409,8 @@
                      #{Idx := ElemAtV} -> ElemAtV;
                      _ -> ?ELEMS_HOLE
                  end;
+             {?ELEMS_SHIFTED, ElemAtOff, ElemAtVec} ->
+                 arc_tree_array_ffi:get_or_hole(ElemAtOff + (Idx), ElemAtVec);
              _ -> ?ELEMS_HOLE
          end)).
 
@@ -417,6 +424,14 @@
                      false -> miss
                  end;
              {?ELEMS_SPARSE, GrowMap} -> {?ELEMS_SPARSE, GrowMap#{Idx => V}};
+             {?ELEMS_SHIFTED, GrowOff, GrowVec} ->
+                 case GrowOff + (Idx) - arc_tree_array_ffi:size(GrowVec) =< ?MAX_GAP
+                      andalso Idx < ?MAX_DENSE_INDEX of
+                     true ->
+                         {?ELEMS_SHIFTED, GrowOff,
+                          arc_tree_array_ffi:set(GrowOff + (Idx), V, GrowVec)};
+                     false -> miss
+                 end;
              ?ELEMS_NONE when Idx =< ?MAX_GAP ->
                  {?ELEMS_DENSE, arc_tree_array_ffi:set(Idx, V, {})};
              _ -> miss

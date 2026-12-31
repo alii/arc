@@ -247,14 +247,13 @@ pub fn epoch_ns_to_iso(epoch_ns: Int, offset_ns: Int) -> #(IsoDate, IsoTime) {
 
 pub fn format_iso_year(y: Int) -> String {
   case y >= 0 && y <= 9999 {
-    True -> int.to_string(y) |> string.pad_start(4, "0")
+    True -> int.to_string(y) |> digits.pad_zeros(4)
     False -> {
       let sign = case y < 0 {
         True -> "-"
         False -> "+"
       }
-      sign
-      <> { int.to_string(int.absolute_value(y)) |> string.pad_start(6, "0") }
+      sign <> { int.to_string(int.absolute_value(y)) |> digits.pad_zeros(6) }
     }
   }
 }
@@ -274,7 +273,7 @@ pub type SecondsPrecision {
 }
 
 pub fn format_fraction(sub_ns: Int, precision: SecondsPrecision) -> String {
-  let digits9 = int.to_string(sub_ns) |> string.pad_start(9, "0")
+  let digits9 = int.to_string(sub_ns) |> digits.pad_zeros(9)
   case precision {
     AutoPrecision ->
       case sub_ns == 0 {

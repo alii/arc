@@ -91,7 +91,7 @@ pub fn new() -> Store {
       import_hook: None,
       waiters: [],
       tz_zones: dict.new(),
-      checked_subject: "",
+      checked_subject: types.mk_string(""),
     ),
   )
 }

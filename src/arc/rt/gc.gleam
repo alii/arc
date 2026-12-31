@@ -279,6 +279,8 @@ fn push_elements_refs(elems: JsElements, acc: List(Int)) -> List(Int) {
     NoElements -> acc
     Dense(arr) ->
       tree_array.sparse_fold(fn(_, v, a) { push_refs(v, a) }, acc, arr)
+    types.Shifted(slots:, ..) ->
+      tree_array.sparse_fold(fn(_, v, a) { push_refs(v, a) }, acc, slots)
     Sparse(d) -> push_refs(d, acc)
   }
 }
@@ -461,7 +463,7 @@ fn collect_above_kept(
         threaded_before: meta.threaded,
         thread_keys: dict.new(),
         draft_runs: dict.new(),
-        checked_subject: "",
+        checked_subject: types.mk_string(""),
       ),
     ),
   )
@@ -511,7 +513,7 @@ fn collect_minor(st: Agent, extra_roots: List(Handle)) -> Agent {
         old_gen: cells,
         young_start: st.next_id,
         minors_since_major: meta.minors_since_major + thresholds,
-        checked_subject: "",
+        checked_subject: types.mk_string(""),
       ),
     ),
   )

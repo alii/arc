@@ -493,6 +493,10 @@ pub fn keys_and_elements_test() {
   let sparse = dict.from_list([#(0, types.mk_string("s"))])
   assert tag_of(Sparse(sparse)) == tag("ELEMS_SPARSE")
   assert element_of(2, dyn(Sparse(sparse))) == dyn(sparse)
+  let shifted = types.Shifted(offset: 1, slots: arr)
+  assert tag_of(shifted) == tag("ELEMS_SHIFTED")
+  assert element_of(2, dyn(shifted)) == dyn(1)
+  assert element_of(3, dyn(shifted)) == dyn(arr)
   assert dyn(types.mk_hole()) == tag("ELEMS_HOLE")
 }
 
@@ -506,9 +510,15 @@ pub fn kernel_macros_test() {
   assert elem_at(sparse, 3) == a
   assert elem_at(sparse, 0) == hole
   assert elem_at(NoElements, 0) == hole
+  let shifted = types.Shifted(1, tree_array.from_list([hole, a]))
+  assert elem_at(shifted, 0) == a
+  assert elem_at(shifted, 1) == hole
+  assert elem_write_grow(shifted, 1, a)
+    == dyn(types.Shifted(1, tree_array.from_list([hole, a, a])))
   assert elem_write_grow(dense, 1, a)
     == dyn(Dense(tree_array.from_list([a, a])))
   assert elem_write_grow(dense, idx("MAX_GAP") + 2, a) == dyn(Miss)
+  assert idx("MAX_SHAPE_SLOTS") == limits.max_shape_slots
   assert elem_write_grow(NoElements, 0, a)
     == dyn(Dense(tree_array.from_list([a])))
   assert elem_write_grow(sparse, 9, a)

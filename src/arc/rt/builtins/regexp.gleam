@@ -10,6 +10,7 @@ import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/call as rt_call
 import arc/rt/elements
+import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
@@ -619,7 +620,7 @@ fn is_line_terminator(c: Int) -> Bool {
 }
 
 fn lower_hex(n: Int, width: Int) -> String {
-  int.to_base16(n) |> string.lowercase |> string.pad_start(width, "0")
+  int.to_base16(n) |> string.lowercase |> digits.pad_zeros(width)
 }
 
 fn get_flags(st: Agent, this: JsVal) -> #(JsVal, Agent) {
@@ -830,8 +831,9 @@ fn regexp_exec_short(
   sticky: Bool,
 ) -> Option(ExecResult)
 
-@external(erlang, "arc_regexp_ffi", "can_trust")
-fn can_trust(s: String) -> Bool
+// the value of a string that is well formed
+@external(erlang, "arc_regexp_ffi", "checked_value")
+fn checked_value(s: String) -> Option(JsVal)
 
 @external(erlang, "arc_regexp_ffi", "trusting")
 fn trusting(compiled: types.CompiledRegExp) -> types.CompiledRegExp
@@ -848,29 +850,37 @@ pub fn run_matcher(
   case regexp_exec_short(compiled, s, offset, sticky) {
     Some(result) -> #(result, st)
     None -> {
-      let #(compiled, st) = trusting_checked(st, compiled, s)
+      let #(checked, st) = check_subject(st, s)
+      let compiled = case checked {
+        Some(_) -> trusting(compiled)
+        None -> compiled
+      }
       #(regexp_exec_compiled(compiled, s, offset, sticky), st)
     }
   }
 }
 
-fn trusting_checked(
-  st: Agent,
-  compiled: types.CompiledRegExp,
-  s: String,
-) -> #(types.CompiledRegExp, Agent) {
-  use <- bool.guard(string.byte_size(s) < 96, #(compiled, st))
+/// the value of a long subject if it is well formed. It is remembered, so a loop
+/// over the matches in one goes through it once and not at every match
+fn check_subject(st: Agent, s: String) -> #(Option(JsVal), Agent) {
+  use <- bool.guard(string.byte_size(s) < 96, #(None, st))
   let meta = st.store.meta
-  use <- bool.lazy_guard(s == meta.checked_subject, fn() {
-    #(trusting(compiled), st)
-  })
-  case can_trust(s) {
-    True -> #(
-      trusting(compiled),
-      rt_store.with_meta(st, types.StoreMeta(..meta, checked_subject: s)),
+  use <- bool.guard(s == js_string.text(meta.checked_subject), #(
+    Some(meta.checked_subject),
+    st,
+  ))
+  case checked_value(s) {
+    Some(checked) -> #(
+      Some(checked),
+      rt_store.with_meta(st, types.StoreMeta(..meta, checked_subject: checked)),
     )
-    False -> #(compiled, st)
+    None -> #(None, st)
   }
+}
+
+pub fn subject_value(st: Agent, s: String) -> #(JsVal, Agent) {
+  let #(checked, st) = check_subject(st, s)
+  #(option.lazy_unwrap(checked, fn() { mk_string(s) }), st)
 }
 
 pub fn set_last_index(st: Agent, h: Handle, v: JsVal) -> Agent {
@@ -1082,10 +1092,11 @@ fn build_exec_result(
     KUndef -> []
     _ -> [#(named("indices"), indices_val)]
   }
+  let #(input, st) = subject_value(st, s)
   let #(arr_h, st) =
     alloc_array_with_props(st, match_values, [
       #(names.index, mk_int(match_start)),
-      #(names.input, mk_string(s)),
+      #(names.input, input),
       #(names.groups, groups_val),
       ..extra
     ])
