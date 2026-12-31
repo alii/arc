@@ -1,4 +1,5 @@
-//// what spark is told about the machine it runs on, and every builtin it ships
+//// every builtin the cli gives a program, and what it answers when one asks
+//// about the machine
 
 import spark/assertion
 import spark/async_hooks
@@ -16,17 +17,20 @@ import spark/domain
 import spark/domexception
 import spark/encoding
 import spark/events
+import spark/facts.{
+  type Facts, type User, BigEndian, Certificates, LittleEndian, Os, Process,
+}
 import spark/fetch
 import spark/fs
 import spark/global
 import spark/io.{type Stream, Stderr, Stdout}
 import spark/module
 import spark/net
-import spark/os.{type Os, type User, BigEndian, LittleEndian, Os}
+import spark/os
 import spark/path
 import spark/perf_hooks
 import spark/platform.{type Platform}
-import spark/process.{type Process, Process}
+import spark/process
 import spark/punycode
 import spark/querystring
 import spark/readline
@@ -36,7 +40,7 @@ import spark/string_decoder
 import spark/structured_clone
 import spark/sys
 import spark/timers
-import spark/tls.{Certificates}
+import spark/tls
 import spark/tty
 import spark/url
 import spark/util
@@ -44,22 +48,16 @@ import spark/web_streams
 import spark/worker_threads
 import spark/zlib
 
-/// every builtin spark ships. `argv` is the whole of process.argv
-pub fn builtins(
-  platform platform: Platform,
-  options options: List(String),
-  argv argv: List(String),
-  env env: List(#(String, String)),
-  cwd cwd: String,
-) -> List(Builtin(Nil)) {
+/// every builtin spark ships
+pub fn builtins() -> List(Builtin(Nil)) {
   [
     async_hooks.builtin(),
     timers.builtin(),
     timers.promises_builtin(),
     fs.builtin(),
     fs.promises_builtin(),
-    process.builtin(this_process(platform, options, argv, env, cwd)),
-    os.builtin(this_os(platform)),
+    process.builtin(),
+    os.builtin(),
     global.builtin(),
     encoding.builtin(),
     perf_hooks.builtin(),
@@ -100,15 +98,8 @@ pub fn builtins(
     cluster.builtin(),
     child_process.builtin(),
     worker_threads.builtin(),
-    tty.builtin(terminals()),
-    // the cli ships no roots of its own, so the machine's stand in for both
-    tls.builtin(
-      Certificates(
-        bundled: read_certificates(),
-        system: read_certificates(),
-        extra: [],
-      ),
-    ),
+    tty.builtin(),
+    tls.builtin(),
   ]
 }
 
@@ -140,12 +131,18 @@ fn user() -> User
 fn read_certificates() -> List(String)
 
 @external(erlang, "spark_cli_ffi", "terminals")
-fn terminals() -> List(Int)
+pub fn terminals() -> List(Int)
+
+// the cli ships no roots of its own, so the machine's stand in for both
+pub fn certificates() -> Facts {
+  let machine_own = read_certificates()
+  Certificates(bundled: machine_own, system: machine_own, extra: [])
+}
 
 @external(erlang, "spark_cli_ffi", "parallelism")
 pub fn parallelism() -> Int
 
-fn this_os(platform: Platform) -> Os {
+pub fn this_os(platform: Platform) -> Facts {
   Os(
     platform:,
     arch: arch(),
@@ -194,13 +191,14 @@ pub fn exec_path() -> String
 @external(erlang, "spark_cli_ffi", "openssl_version")
 fn openssl_version() -> String
 
-fn this_process(
-  platform: Platform,
-  options: List(String),
-  argv: List(String),
-  env: List(#(String, String)),
-  cwd: String,
-) -> Process {
+/// `argv` is the whole of process.argv
+pub fn this_process(
+  platform platform: Platform,
+  options options: List(String),
+  argv argv: List(String),
+  env env: List(#(String, String)),
+  cwd cwd: String,
+) -> Facts {
   let user = user()
   Process(
     env:,

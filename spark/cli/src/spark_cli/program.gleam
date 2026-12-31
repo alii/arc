@@ -1,19 +1,25 @@
 //// runs one program to its end
 
-import arc/engine.{Returned, Threw}
+import arc/engine.{type Engine, Returned, Threw}
+import arc/host_hooks
 import arc/module/specifier
+import arc/zoneinfo
 import gleam/bit_array
 import gleam/erlang/process.{type Subject}
+import gleam/float
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import spark.{type Compiled, type Runtime, EsModule, Finished, Script, WakeIn}
 import spark/io.{
   type Answer, type Failure, type Io, type ReplySlip, type Stream, type Want,
-  Access, Bytes, Clock, Close, CpuTime, DropBody, Exit, Fetch, Io, Kill, Link,
-  MakeSymlink, Memory, Mkdir, Number, Open, Random, Read, ReadBody, ReadFile,
-  Readdir, Readlink, Realpath, Rename, Rmdir, SetMode, SetOwner, SetTimes, Stat,
-  StatFs, StatOpen, Stderr, Stdout, Sync, Truncate, Unlink, Write, WriteAt,
+  AboutOs, AboutProcess, Access, AnyFraction, Bytes, Clock, Close, CpuTime,
+  DropBody, Exit, Facts, Fetch, Fraction, Io, Kill, Link, LocalTimeZone,
+  MakeSymlink, Memory, Mkdir, Names, Number, Numbers, Open, Random, Read,
+  ReadBody, ReadFile, Readdir, Readlink, Realpath, Rename, Rmdir, SetMode,
+  SetOwner, SetTimes, Stat, StatFs, StatOpen, Stderr, Stdout, Sync, Terminals,
+  TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink, Write,
+  WriteAt, Zone, ZoneRules,
 }
 import spark/platform.{type Platform}
 import spark_cli/files.{type Files}
@@ -27,9 +33,9 @@ pub type Program {
     options: List(String),
     script: String,
     args: List(String),
-    env: List(#(String, String)),
+    env: fn() -> List(#(String, String)),
     /// where relative paths start from
-    cwd: String,
+    cwd: fn() -> String,
     write: fn(Stream, BitArray) -> Result(Answer, Failure),
     /// sends a process a signal
     kill: fn(Int, Int) -> Result(Answer, Failure),
@@ -67,20 +73,13 @@ pub fn run(
 ) -> Result(Nil, ProgramError) {
   let running = Running(program:, inbox: process.new_subject())
   let path = absolute(program, program.script)
-  let builtins =
-    machine.builtins(
-      platform: program.platform,
-      options: program.options,
-      argv: [machine.exec_path(), path, ..program.args],
-      env: program.env,
-      cwd: program.cwd,
-    )
+  let builtins = machine.builtins()
   let io = real_io(running, files.start())
   use source <- result.try(read_source(io, path))
   use rt <- result.try(
     case compiled {
       Some(compiled) -> spark.start_compiled(compiled, builtins, io)
-      None -> spark.start(engine.new(), builtins, io)
+      None -> spark.start(blank_engine(), builtins, io)
     }
     |> result.map_error(StartFailed),
   )
@@ -88,10 +87,15 @@ pub fn run(
   finish(rt, running)
 }
 
+/// an engine that has read nothing of the machine. Spark asks for all it needs
+pub fn blank_engine() -> Engine(host) {
+  engine.new_with_hooks(host_hooks.none())
+}
+
 fn absolute(program: Program, path: String) -> String {
   case path {
     "/" <> _ -> path
-    _ -> program.cwd <> "/" <> path
+    _ -> program.cwd() <> "/" <> path
   }
 }
 
@@ -227,6 +231,28 @@ fn perform(
     CpuTime -> cpu_time()
     Memory -> memory()
     Clock -> clock()
+    TimeOfDay -> Ok(Number(now_ms()))
+    LocalTimeZone -> Ok(Zone(zoneinfo.system_time_zone()))
+    TimeZoneRules(name:) -> Ok(ZoneRules(zoneinfo.load(name)))
+    TimeZoneNames -> Ok(Names(zoneinfo.available_ids()))
+    AnyFraction -> Ok(Fraction(float.random()))
+    AboutProcess ->
+      machine.this_process(
+        platform: program.platform,
+        options: program.options,
+        argv: [
+          machine.exec_path(),
+          absolute(program, program.script),
+          ..program.args
+        ],
+        env: program.env(),
+        cwd: program.cwd(),
+      )
+      |> Facts
+      |> Ok
+    AboutOs -> Ok(Facts(machine.this_os(program.platform)))
+    TrustedRoots -> Ok(Facts(machine.certificates()))
+    Terminals -> Ok(Numbers(machine.terminals()))
     Exit(code:) -> {
       program.exit(code)
       Ok(io.Done)
@@ -248,6 +274,9 @@ fn cpu_time() -> Result(Answer, Failure)
 
 @external(erlang, "spark_cli_ffi", "memory")
 fn memory() -> Result(Answer, Failure)
+
+@external(erlang, "spark_cli_ffi", "now_ms")
+fn now_ms() -> Int
 
 @external(erlang, "spark_cli_ffi", "clock")
 fn clock() -> Result(Answer, Failure)

@@ -2,9 +2,11 @@ import arc/host
 import arc/rt/types.{
   type JsVal, JFloat, mk_int, mk_number, mk_string, mk_undefined,
 }
+import arc/time_zone.{type Rules, type TimeZone, type TzError}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option}
+import spark/facts.{type Facts}
 
 /// everything a script can ask the outside world for
 ///
@@ -107,6 +109,29 @@ pub type Want {
   Memory
   /// a clock that never goes back. The answer is Number, its nanoseconds
   Clock
+  /// the time of day. The answer is Number, its milliseconds since the start of
+  /// 1970
+  TimeOfDay
+  /// the time zone that the program is in, which a runtime asks for once as it
+  /// starts. The answer is Zone
+  LocalTimeZone
+  /// what the tz database says about the zone with this name, such as
+  /// "Europe/Paris". The answer is ZoneRules
+  TimeZoneRules(name: String)
+  /// every name that TimeZoneRules has rules for. The answer is Names
+  TimeZoneNames
+  /// any number from 0 up to but not including 1, for Math.random. The answer is
+  /// Fraction
+  AnyFraction
+  /// what `process` shows. The answer is Facts with a Process
+  AboutProcess
+  /// what `os` shows. The answer is Facts with an Os
+  AboutOs
+  /// what `tls` trusts. The answer is Facts with Certificates
+  TrustedRoots
+  /// the file descriptors that are terminals, such as 1 and 2. The answer is
+  /// Numbers
+  Terminals
   /// the program is over, for process.exit and for an error nobody caught.
   /// `now` must not return from this. An embedder that can't stop answers with
   /// a Failure, and then the script carries on
@@ -133,6 +158,11 @@ pub type Answer {
   Entries(List(Entry))
   Number(Int)
   Numbers(List(Int))
+  Names(List(String))
+  Fraction(Float)
+  Zone(TimeZone)
+  ZoneRules(Result(Rules, TzError))
+  Facts(Facts)
   /// the answer to a Fetch: the status code and reason, the headers in the
   /// order they came, and a number the embedder picks for the body, which
   /// ReadBody and DropBody then use
@@ -239,6 +269,17 @@ fn encode(
     Ok(Numbers(ns)) -> {
       let #(array, ctx) = host.array(ctx, list.map(ns, number))
       #(Ok(array), ctx)
+    }
+    Ok(Names(names)) -> {
+      let #(array, ctx) = host.array(ctx, list.map(names, mk_string))
+      #(Ok(array), ctx)
+    }
+    Ok(Fraction(fraction)) -> #(Ok(mk_number(JFloat(fraction))), ctx)
+    // only the engine asks for these, and it takes them as they are
+    Ok(Zone(_)) | Ok(ZoneRules(_)) -> #(Ok(mk_undefined()), ctx)
+    Ok(Facts(facts)) -> {
+      let #(object, ctx) = facts.encode(ctx, facts)
+      #(Ok(object), ctx)
     }
     Ok(Bytes(bytes)) -> {
       let #(buffer, ctx) = host.array_buffer(ctx, bytes)

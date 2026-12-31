@@ -1,5 +1,6 @@
 import arc/engine.{ModuleReturned, Returned}
 import arc/host.{Context}
+import arc/host_hooks
 import arc/module/import_hook
 import arc/module/loader
 import arc/rt/builtins/console as b_console
@@ -901,4 +902,13 @@ pub fn generator_child_preserves_symbol_tables_test() {
        s1.description + '|' + Symbol.keyFor(s2)",
     )
     == KStr("gd|gk")
+}
+
+pub fn an_engine_without_hooks_sees_nothing_of_the_machine_test() {
+  assert assert_eval(
+      engine.new_with_hooks(host_hooks.none()),
+      "[Date.now(), Math.random(), new Date(0).getTimezoneOffset(),
+        Temporal.Now.timeZoneId(), Intl.supportedValuesOf('timeZone')].join()",
+    )
+    == KStr("0,0,0,UTC,UTC")
 }
