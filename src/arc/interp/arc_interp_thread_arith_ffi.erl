@@ -513,7 +513,7 @@ step_general(T, St, ?ENV, N, P, I, By, X) ->
 
 post_step_general(X, St, ?ENV, N, Pc, I, By) ->
     case arc_rt_ops_ffi:step(X, By) of
-        miss -> ?CORE:via_flushed(St, ?ENV, N, Pc, c);
+        miss -> ?CORE:via_flushed(undefined, St, ?ENV, N, Pc, c);
         V -> ?WR(I, V, N, X, St)
     end.
 

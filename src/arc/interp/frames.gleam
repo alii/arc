@@ -1,6 +1,7 @@
 import arc/internal/tuple_array
 import arc/interp/state.{
-  type Frame, Direct, Outermost, SavedCont, SavedFrame, SavedRegs, SavedThread,
+  type Frame, Direct, Outermost, SavedAllRegs, SavedCont, SavedFrame, SavedRegs,
+  SavedThread,
 }
 import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/types.{type Agent, type FrameInfo, Agent, FrameInfo, Unlisted}
@@ -81,6 +82,7 @@ pub fn pending_frames(
     _, SavedFrame(caller:, pc:, ..)
     | _, SavedThread(caller:, pc:, ..)
     | _, SavedRegs(caller:, pc:, ..)
+    | _, SavedAllRegs(caller:, pc:, ..)
     | _, SavedCont(caller:, pc:, ..)
     -> [
       frame_info_at(frame.func, line),

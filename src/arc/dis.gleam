@@ -60,10 +60,12 @@ fn header(template: FuncTemplate, label: String, path: String) -> String {
 fn regs(template: FuncTemplate) -> String {
   case template.regs {
     bytecode.NoRegs -> ""
-    bytecode.Regs(a, b, c, d) ->
+    bytecode.Regs(a, b, c, d, e, f, g, h) ->
       " [regs "
       <> string.join(
-        list.filter([a, b, c, d], fn(r) { r != bytecode.no_register })
+        list.filter([a, b, c, d, e, f, g, h], fn(r) {
+          r != bytecode.no_register
+        })
           |> list.map(int.to_string),
         " ",
       )

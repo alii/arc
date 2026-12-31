@@ -8,7 +8,7 @@ import arc/interp/guard
 import arc/interp/kernel
 import arc/interp/state.{
   type ReturnTo, type State, type StepExit, Direct, Frame, Outermost, Resumption,
-  SavedCont, SavedFrame, SavedRegs, SavedThread, State, Threw,
+  SavedAllRegs, SavedCont, SavedFrame, SavedRegs, SavedThread, State, Threw,
 }
 import arc/interp/thread
 import arc/rt/abstract_ops as rt_abstract_ops
@@ -283,6 +283,7 @@ fn gives_up_frame(state: State, callee: FuncTemplate) -> Bool {
     [], SavedFrame(constructor_this: None, ..)
     | [], SavedThread(constructor_this: None, ..)
     | [], SavedRegs(constructor_this: None, ..)
+    | [], SavedAllRegs(constructor_this: None, ..)
     -> !callee.is_generator && !callee.is_async
     _, _ -> False
   }
@@ -772,16 +773,44 @@ pub fn restore_frame(
   }
   case saved {
     Outermost | Direct -> None
-    SavedRegs(caller:, pc:, stack:, locals:, r0:, r1:, r2:, r3:, ..)
+    SavedRegs(caller:, pc:, stack:, locals:, r0:, r1:, r2:, r3:, ..) ->
+      kernel.flush_few_registers(locals, caller.func.regs, r0, r1, r2, r3)
+      |> restored(caller, pc, stack, _)
+    SavedAllRegs(
+      caller:,
+      pc:,
+      stack:,
+      locals:,
+      r0:,
+      r1:,
+      r2:,
+      r3:,
+      r4:,
+      r5:,
+      r6:,
+      r7:,
+      ..,
+    )
     | SavedCont(
         caller:,
         pc:,
         stack:,
         locals:,
-        resume: Some(Resumption(r0:, r1:, r2:, r3:, ..)),
+        resume: Some(Resumption(r0:, r1:, r2:, r3:, r4:, r5:, r6:, r7:, ..)),
         ..,
       ) ->
-      kernel.flush_registers(locals, caller.func.regs, r0, r1, r2, r3)
+      kernel.flush_registers(
+        locals,
+        caller.func.regs,
+        r0,
+        r1,
+        r2,
+        r3,
+        r4,
+        r5,
+        r6,
+        r7,
+      )
       |> restored(caller, pc, stack, _)
     SavedFrame(caller:, pc:, stack:, locals:, ..)
     | SavedThread(caller:, pc:, stack:, locals:, ..)

@@ -473,6 +473,25 @@ pub fn slot_uses(op: Op) -> List(#(Int, Bool)) {
   }
 }
 
+// ops that save the registers when they enter bytecode
+pub fn is_call(op: Op) -> Bool {
+  case op {
+    Call(..)
+    | CallEval(..)
+    | CallMethod(..)
+    | CallConstructor(..)
+    | CallNew(..)
+    | CallApply
+    | CallMethodApply
+    | ApplyArguments(..)
+    | CallConstructorApply
+    | GetFieldCall(..)
+    | GetFieldCall1(..)
+    | GetLocalFieldCall(..) -> True
+    _ -> False
+  }
+}
+
 // slots these ops name can never live outside the tuple
 pub fn pinned_slots(op: Op) -> List(Int) {
   case op {

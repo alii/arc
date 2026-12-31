@@ -57,22 +57,39 @@ pub type ReturnTo {
     stack: List(JsVal),
     locals: TupleArray(JsVal),
     constructor_this: Option(JsVal),
-    next: Code,
     code: TupleArray(Code),
+    next: Code,
   )
-  // the same with the locals held in registers, which `locals` has stale
+  // the same with up to four locals held in registers, which `locals` has stale
   SavedRegs(
     caller: Frame,
     pc: Int,
     stack: List(JsVal),
     locals: TupleArray(JsVal),
     constructor_this: Option(JsVal),
-    next: Code,
     code: TupleArray(Code),
     r0: JsVal,
     r1: JsVal,
     r2: JsVal,
     r3: JsVal,
+    next: Code,
+  )
+  SavedAllRegs(
+    caller: Frame,
+    pc: Int,
+    stack: List(JsVal),
+    locals: TupleArray(JsVal),
+    constructor_this: Option(JsVal),
+    code: TupleArray(Code),
+    r0: JsVal,
+    r1: JsVal,
+    r2: JsVal,
+    r3: JsVal,
+    r4: JsVal,
+    r5: JsVal,
+    r6: JsVal,
+    r7: JsVal,
+    next: Code,
   )
   // an op paused on user code; cont finishes it
   SavedCont(
@@ -96,6 +113,10 @@ pub type Resumption {
     r1: JsVal,
     r2: JsVal,
     r3: JsVal,
+    r4: JsVal,
+    r5: JsVal,
+    r6: JsVal,
+    r7: JsVal,
   )
 }
 
@@ -166,8 +187,40 @@ fn push_caller_roots(acc: List(Int), saved: ReturnTo) -> List(Int) {
       r2:,
       r3:,
     ) ->
+      kernel.flush_few_registers(locals, caller.func.regs, r0, r1, r2, r3)
+      |> push_frame_roots(acc, caller, stack, _)
+      |> push_optional_val(constructor_this)
+      |> push_caller_roots(caller.return_to)
+    SavedAllRegs(
+      caller:,
+      pc: _,
+      stack:,
+      locals:,
+      constructor_this:,
+      next: _,
+      code: _,
+      r0:,
+      r1:,
+      r2:,
+      r3:,
+      r4:,
+      r5:,
+      r6:,
+      r7:,
+    ) ->
       // what locals has where a register is may be long dead
-      kernel.flush_registers(locals, caller.func.regs, r0, r1, r2, r3)
+      kernel.flush_registers(
+        locals,
+        caller.func.regs,
+        r0,
+        r1,
+        r2,
+        r3,
+        r4,
+        r5,
+        r6,
+        r7,
+      )
       |> push_frame_roots(acc, caller, stack, _)
       |> push_optional_val(constructor_this)
       |> push_caller_roots(caller.return_to)
@@ -194,8 +247,30 @@ fn resumed_locals(
   resume: Option(Resumption),
 ) -> TupleArray(JsVal) {
   case resume {
-    Some(Resumption(next: _, takes_top: _, r0:, r1:, r2:, r3:)) ->
-      kernel.flush_registers(locals, caller.func.regs, r0, r1, r2, r3)
+    Some(Resumption(
+      next: _,
+      takes_top: _,
+      r0:,
+      r1:,
+      r2:,
+      r3:,
+      r4:,
+      r5:,
+      r6:,
+      r7:,
+    )) ->
+      kernel.flush_registers(
+        locals,
+        caller.func.regs,
+        r0,
+        r1,
+        r2,
+        r3,
+        r4,
+        r5,
+        r6,
+        r7,
+      )
     None -> locals
   }
 }
