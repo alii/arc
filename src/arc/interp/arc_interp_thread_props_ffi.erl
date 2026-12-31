@@ -776,16 +776,16 @@ get_elem_post_inc(I, J, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I), ?IS_PLACE(J) ->
             _ -> Missed
         end).
 
+%% An element that isn't a hole is what its index reads: only an array and arguments
+%% have elements, none past their length, and an index that has a property has a hole
 elem(Key, St, ?ENV, N, Pc, Recv) ->
     case Recv of
         {?HANDLE_TAG, H} when is_integer(Key), Key >= 0, Key =< ?MAX_ARRAY_INDEX ->
             ?LOOKING(H, case Near1 of
-                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, _, {?ELEMS_DENSE, Els}, _}
-                  when Key < Length, Props =:= #{} ->
+                {?SOBJECT_TAG, _, _, _, _, {?ELEMS_DENSE, Els}, _} ->
                     ?READ_SLOT(Key, Els, ?GO1(N, V, St),
                                elem_general(Key, St, ?ENV1, N, Pc, Recv));
-                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, _, {?ELEMS_SHIFTED, Off, Els}, _}
-                  when Key < Length, Props =:= #{} ->
+                {?SOBJECT_TAG, _, _, _, _, {?ELEMS_SHIFTED, Off, Els}, _} ->
                     I = Off + Key,
                     ?READ_SLOT(I, Els, ?GO1(N, V, St),
                                elem_general(Key, St, ?ENV1, N, Pc, Recv));
@@ -800,8 +800,8 @@ elem(Key, St, ?ENV, N, Pc, Recv) ->
 next_value(Record, St, ?ENV, More, Done, Pc) ->
     {?ARC_ITER, {?HANDLE_TAG, H}, I, _, _} = Record,
     ?LOOKING(H, case Near1 of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, _, {?ELEMS_DENSE, Els}, _}
-          when is_integer(I), 0 =< I, I < Length, Props =:= #{} ->
+        {?SOBJECT_TAG, _, _, _, _, {?ELEMS_DENSE, Els}, _}
+          when is_integer(I), 0 =< I, I =< ?MAX_ARRAY_INDEX ->
             ?READ_SLOT(I, Els, ?GO1(More, V, [setelement(3, Record, I + 1) | St]),
                        ?CORE:iterator_next(Record, St, ?ENV1, More, Done, Pc));
         _ -> ?CORE:iterator_next(Record, St, ?ENV1, More, Done, Pc)
@@ -842,9 +842,8 @@ put_elem(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
         {?HANDLE_TAG, H} when is_integer(Key), Key >= 0, Key =< ?MAX_ARRAY_INDEX ->
             ?LOOK(H),
             case Near1 of
-                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length} = Kind, Proto, Props, Symbols,
-                 {?ELEMS_DENSE, Els}, true}
-                  when Key < Length, Props =:= #{} ->
+                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _} = Kind, Proto, Props, Symbols,
+                 {?ELEMS_DENSE, Els}, true} ->
                     case Els of
                         {?VEC_TAG, Size, Shift, Root, HotIx, {?OF16} = Hot}
                           when Key bsr 4 =:= HotIx, ?IN_NODE(Key, 0, Hot) =/= ?ELEMS_HOLE ->
@@ -859,9 +858,8 @@ put_elem(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
                             ?WITH_ELEMENTS({?ELEMS_DENSE, setelement(Key + 1, Els, V)});
                         _ -> put_elem_general(V, St, ?ENV1, N, Pc, Out, Key, Recv)
                     end;
-                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length} = Kind, Proto, Props, Symbols,
-                 {?ELEMS_SHIFTED, Off, Els}, true}
-                  when Key < Length, Props =:= #{} ->
+                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _} = Kind, Proto, Props, Symbols,
+                 {?ELEMS_SHIFTED, Off, Els}, true} ->
                     case arc_tree_array_ffi:overwrite(Off + Key, V, Els) of
                         hole -> put_elem_general(V, St, ?ENV1, N, Pc, Out, Key, Recv);
                         Els1 -> ?WITH_ELEMENTS({?ELEMS_SHIFTED, Off, Els1})
