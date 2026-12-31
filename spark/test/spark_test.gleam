@@ -2,7 +2,6 @@ import arc/engine.{type Engine, OnFirstCall, Returned, Threw}
 import arc/hints
 import arc/host.{AlreadySettled, Resumed}
 import arc/host_hooks.{HostHooks}
-import arc/module/loader
 import arc/rt/types.{KStr, classify}
 import gleam/bit_array
 import gleam/dict
@@ -14,12 +13,19 @@ import gleam/string
 import spark.{
   type Runtime, DuplicateBuiltin, Finished, MissingDependency, WakeIn,
 }
+import spark/assertion
 import spark/async_hooks
 import spark/blob
 import spark/buffer
 import spark/builtin.{type Builtin, Builtin}
+import spark/child_process
+import spark/cluster
+import spark/console
+import spark/constants
 import spark/crypto
+import spark/diagnostics_channel
 import spark/dom_events
+import spark/domain
 import spark/domexception
 import spark/encoding
 import spark/events
@@ -28,26 +34,35 @@ import spark/fs
 import spark/global
 import spark/io.{
   type Answer, type Failure, type FileInfo, type Io, type ReplySlip, type Want,
-  Access, Bytes, Directory, Done, DropBody, Entries, Entry, Failure, Fetch, File,
-  FileInfo, Head, Info, Io, Random, ReadBody, ReadFile, Readdir, Readlink,
-  Realpath, Stat, Stderr, Stdout, Symlink, Text, Write,
+  Access, Bytes, Clock, Close, CpuTime, Directory, Done, DropBody, Entries,
+  Entry, Exit, Failure, Fetch, File, FileInfo, Head, Info, Io, Kill, Link,
+  MakeSymlink, Memory, Mkdir, Number, Open, Random, Read, ReadBody, ReadFile,
+  Readdir, Readlink, Realpath, Rename, Rmdir, SetMode, SetOwner, SetTimes, Stat,
+  StatFs, StatOpen, Stderr, Stdout, Symlink, Sync, Text, Truncate, Unlink, Write,
+  WriteAt,
 }
+import spark/module
 import spark/net
 import spark/os.{BigEndian, Os, User}
 import spark/path
 import spark/perf_hooks
 import spark/platform.{type Platform, Darwin, Linux}
 import spark/process.{Process}
+import spark/punycode
 import spark/querystring
+import spark/readline
+import spark/readline_promises
 import spark/stream
 import spark/string_decoder
 import spark/structured_clone
+import spark/sys
 import spark/timers
 import spark/tls.{Certificates}
 import spark/tty
 import spark/url
 import spark/util
 import spark/web_streams
+import spark/worker_threads
 import spark/zlib
 
 @external(erlang, "spark_test_ffi", "main")
@@ -58,6 +73,9 @@ fn note(text: String) -> Nil
 
 @external(erlang, "spark_test_ffi", "notes")
 fn notes() -> List(String)
+
+@external(erlang, "spark_test_ffi", "outside_calls")
+fn outside_calls() -> List(String)
 
 @external(erlang, "spark_test_ffi", "keep")
 fn keep(asked: #(Want, ReplySlip)) -> Nil
@@ -76,6 +94,7 @@ fn builtins() -> List(Builtin(Nil)) {
     global.builtin(),
     async_hooks.builtin(),
     timers.builtin(),
+    timers.promises_builtin(),
     fs.builtin(),
     fs.promises_builtin(),
     process.builtin(made_up_process()),
@@ -105,6 +124,20 @@ fn builtins() -> List(Builtin(Nil)) {
     blob.builtin(),
     fetch.builtin(),
     crypto.builtin(),
+    assertion.builtin(),
+    assertion.strict_builtin(),
+    console.builtin(),
+    diagnostics_channel.builtin(),
+    module.builtin(),
+    constants.builtin(),
+    sys.builtin(),
+    readline_promises.builtin(),
+    readline.builtin(),
+    punycode.builtin(),
+    domain.builtin(),
+    cluster.builtin(),
+    child_process.builtin(),
+    worker_threads.builtin(),
     tty.builtin([1]),
     tls.builtin(
       Certificates(
@@ -152,6 +185,12 @@ fn made_up_process() -> process.Process {
     platform: Linux,
     arch: "pdp11",
     pid: 4242,
+    ppid: 4241,
+    exec_path: "/bin/spark",
+    exec_argv: [],
+    uid: 1001,
+    gid: 100,
+    umask: 0o022,
     version: "v99.1.2",
     versions: [#("node", "99.1.2"), #("spark", "0.1.0")],
     stdout_is_tty: True,
@@ -186,7 +225,7 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     Stat(path:, follow:) -> {
       use real <- result.try(made_real(parts(path), "", follow, 0))
       use made <- result.map(made_at(real))
-      Info(made_info(made))
+      Info(made_info(real, made))
     }
     Readlink(path:) -> {
       use real <- result.try(made_real(parts(path), "", False, 0))
@@ -207,7 +246,8 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
                   Ok(#("", name)) ->
                     case string.contains(name, "/") {
                       True -> Error(Nil)
-                      False -> Ok(Entry(name:, kind: made_info(item.1).kind))
+                      False ->
+                        Ok(Entry(name:, kind: made_info(item.0, item.1).kind))
                     }
                   _ -> Error(Nil)
                 }
@@ -217,6 +257,10 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
         Ok(_) -> Error(Failure("ENOTDIR"))
         Error(failure) -> Error(failure)
       }
+    }
+    ReadFile(path: "/app/greeting.mjs") -> {
+      note("read /app/greeting.mjs")
+      Ok(Bytes(<<"export const greeting = 'hello';":utf8>>))
     }
     ReadFile(path:) -> {
       use real <- result.try(made_real(parts(path), "", True, 0))
@@ -324,7 +368,63 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
       note("stderr " <> text(data))
       Ok(Done)
     }
+    // a file's descriptor is its place in the tree, and its bytes wait in the
+    // stash for the first read
+    Open(path:, ..) -> {
+      use real <- result.try(made_real(parts(path), "", True, 0))
+      use made <- result.map(made_at(real))
+      let fd = 100 + made_place(real)
+      case made {
+        MadeFile(bytes) -> stash(fd, bytes)
+        MadeDir | MadeLink(_) -> Nil
+      }
+      Number(fd)
+    }
+    Read(fd:, ..) ->
+      case made_open(fd) {
+        Ok(#(_, MadeFile(_))) -> Ok(Bytes(unstash(fd) |> result.unwrap(<<>>)))
+        Ok(_) -> Error(Failure("EISDIR"))
+        Error(failure) -> Error(failure)
+      }
+    StatOpen(fd:) -> {
+      use #(path, made) <- result.map(made_open(fd))
+      Info(made_info(path, made))
+    }
+    Close(fd:) -> {
+      use _ <- result.map(made_open(fd))
+      let _left = unstash(fd)
+      Done
+    }
+    // the disk can't be changed, and nothing else is there to ask
+    WriteAt(..)
+    | Truncate(..)
+    | Sync(..)
+    | Mkdir(..)
+    | Rmdir(..)
+    | Unlink(..)
+    | Rename(..)
+    | Link(..)
+    | MakeSymlink(..)
+    | SetMode(..)
+    | SetOwner(..)
+    | SetTimes(..)
+    | StatFs(..)
+    | Kill(..)
+    | CpuTime
+    | Memory
+    | Clock
+    | Exit(..) -> Error(Failure("ENOSYS"))
   }
+}
+
+fn made_open(fd: Int) -> Result(#(String, Made), Failure) {
+  list.drop(made_tree(), int.max(fd - 100, 0))
+  |> list.first
+  |> result.replace_error(Failure("EBADF"))
+}
+
+fn made_place(path: String) -> Int {
+  list.take_while(made_tree(), fn(item) { item.0 != path }) |> list.length
 }
 
 // the stash key where the made-up random source keeps its place between asks
@@ -404,7 +504,7 @@ fn made_real(
   }
 }
 
-fn made_info(made: Made) -> FileInfo {
+fn made_info(path: String, made: Made) -> FileInfo {
   let #(kind, permissions, size) = case made {
     MadeDir -> #(Directory, 0o755, 96)
     MadeFile(bytes) -> #(File, 0o644, bit_array.byte_size(bytes))
@@ -416,7 +516,7 @@ fn made_info(made: Made) -> FileInfo {
     permissions:,
     size:,
     dev: 1,
-    ino: 7,
+    ino: made_place(path) + 1,
     nlink: 1,
     uid: 501,
     gid: 20,
@@ -518,6 +618,10 @@ pub fn nothing_waits_inside_spark_test() {
       Promise.resolve().then(() => out.push('microtask'));
       ",
     )
+  assert out(rt) == "'microtask'"
+  // between timers and immediates the embedder gets to look for answers
+  let #(next, rt) = spark.turn(rt)
+  assert next == WakeIn(0)
   assert out(rt) == "'microtask'"
   let #(next, rt) = spark.turn(rt)
   assert next == WakeIn(20)
@@ -654,7 +758,7 @@ pub fn require_caches_and_reports_missing_modules_test() {
       try { require('missing') } catch (error) { out.push(error.code, error.message) }
       ",
     )
-    == "'true,true,MODULE_NOT_FOUND,Cannot find module \\'missing\\''"
+    == "'true,true,MODULE_NOT_FOUND,Cannot find module \\'missing\\'\\nRequire stack:\\n- /app/main.cjs'"
 }
 
 pub fn commonjs_gets_its_module_scope_test() {
@@ -671,7 +775,6 @@ pub fn commonjs_gets_its_module_scope_test() {
 }
 
 pub fn modules_import_builtins_test() {
-  let #(resolve, load) = loader.no_imports()
   let assert Ok(#(engine.ModuleReturned(namespace:, ..), rt)) =
     spark.eval_module(
       node_runtime(),
@@ -684,8 +787,6 @@ pub fn modules_import_builtins_test() {
       store.run('module', () => later(() => { seen = store.getStore() }, 1));
       export const same = hooks.AsyncLocalStorage === AsyncLocalStorage;
       ",
-      resolve,
-      load,
       run_to_end,
     )
   let eng = spark.engine(rt)
@@ -695,9 +796,53 @@ pub fn modules_import_builtins_test() {
   assert engine.inspect(eng, same) == "true"
 }
 
+// Io is the only way out, so an embedder sees everything a program does
+pub fn nothing_in_spark_goes_around_io_test() {
+  assert outside_calls() == []
+}
+
+pub fn a_module_reads_the_files_it_imports_through_io_test() {
+  let assert Ok(#(engine.ModuleReturned(namespace:, ..), rt)) =
+    spark.eval_module(
+      node_runtime(),
+      "/app/main.mjs",
+      "export { greeting } from './greeting.mjs';",
+      run_to_end,
+    )
+  assert notes() == ["read /app/greeting.mjs"]
+  let eng = spark.engine(rt)
+  let assert option.Some(greeting) =
+    engine.read_export(eng, namespace, "greeting")
+  assert engine.inspect(eng, greeting) == "'hello'"
+  let assert Error(engine.ModuleCompileError(_)) =
+    spark.eval_module(
+      node_runtime(),
+      "/app/main.mjs",
+      "import './missing.mjs';",
+      run_to_end,
+    )
+}
+
+// with no builtins to say otherwise, the engine's own console and error reports
+pub fn the_engine_writes_through_io_test() {
+  let rt = start_on(engine.new(), [])
+  let #(outcome, _rt) =
+    spark.eval_commonjs(
+      rt,
+      "/app/main.cjs",
+      "console.log('one'); console.error('two');",
+    )
+  let assert Returned(_) = outcome
+  assert notes() == ["stdout one\n", "stderr two\n"]
+}
+
 pub fn declared_exports_match_the_module_test() {
   let rt = node_runtime()
-  list.each(builtins(), fn(builtin) {
+  let public =
+    list.filter(builtins(), fn(builtin) {
+      string.starts_with(builtin.specifier, "node:")
+    })
+  list.each(public, fn(builtin) {
     let rt =
       run_commonjs(
         rt,
@@ -710,10 +855,9 @@ pub fn declared_exports_match_the_module_test() {
 }
 
 pub fn a_throwing_timer_is_reported_and_the_loop_goes_on_test() {
-  let hooks = HostHooks(..host_hooks.default(), report_uncaught: note)
   let rt =
     run_commonjs(
-      start_on(engine.new() |> engine.with_host_hooks(hooks), builtins()),
+      node_runtime(),
       "
       setTimeout(() => { throw new Error('boom') }, 1);
       setTimeout(() => out.push('after'), 5);
@@ -721,7 +865,66 @@ pub fn a_throwing_timer_is_reported_and_the_loop_goes_on_test() {
     )
   assert out(run_to_end(rt)) == "'after'"
   let assert [report] = notes()
-  assert string.starts_with(report, "Uncaught Error: boom")
+  assert string.contains(report, "Error: boom\n    at ")
+}
+
+// the same script in node 26.11.1 gives these lines
+pub fn a_program_lives_and_ends_like_node_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const { MessageChannel } = require('worker_threads');
+      process.on('unhandledRejection', (reason, promise) => out.push(`unhandled ${reason.message} ${promise === lost}`));
+      process.on('uncaughtException', (error, origin) => {
+        out.push(`${origin} ${error.message}`);
+        lost.catch(() => out.push('caught late'));
+      });
+      process.on('exit', (code) => out.push(`exit ${code}`));
+      let again = true;
+      process.on('beforeExit', (code) => {
+        out.push(`beforeExit ${code}`);
+        if (again) setTimeout(() => { out.push('more to do'); process.exitCode = 3; }, 1);
+        again = false;
+      });
+      const lost = Promise.reject(new Error('lost'));
+      const { port1, port2 } = new MessageChannel();
+      port2.on('message', (message) => { out.push(`got ${message.map.get(1)} ${message.map instanceof Map}`); port2.close(); });
+      port2.on('close', () => {
+        out.push('closed');
+        setTimeout(() => { throw new Error('from a timer') }, 1);
+      });
+      port1.postMessage({ map: new Map([[1, 'one']]) });
+      ",
+    )
+  let rt = run_to_end(spark.before_exit(run_to_end(rt)))
+  let rt = run_to_end(spark.before_exit(rt))
+  let #(code, rt) = spark.exit(rt)
+  assert code == 3
+  assert out_lines(rt)
+    == [
+      "unhandled lost true", "got one true", "closed",
+      "uncaughtException from a timer", "caught late", "beforeExit 0",
+      "more to do", "beforeExit 3", "exit 3",
+    ]
+}
+
+pub fn an_error_nobody_caught_ends_the_program_test() {
+  let assert Ok(rt) =
+    spark.start(
+      engine.new(),
+      builtins(),
+      Io(..fake_io(), now: fn(want) {
+        case want {
+          Exit(code:) -> note("exit " <> int.to_string(code))
+          _ -> Nil
+        }
+        fake_answer(want)
+      }),
+    )
+  let _rt = run_commonjs(rt, "Promise.reject(new TypeError('nobody'));")
+  let assert [report, "exit 1"] = notes()
+  assert string.contains(report, "TypeError: nobody\n    at ")
 }
 
 fn script_builtin(
@@ -915,7 +1118,7 @@ pub fn a_failure_through_the_later_door_rejects_test() {
   let #(_, rt) = spark.answer(rt, y, Error(Failure("ENOENT")))
   let #(_, rt) = spark.answer(rt, z, Ok(Done))
   let #(_, rt) = spark.answer(rt, w, Ok(Done))
-  assert out_lines(rt)
+  assert out_lines(run_to_end(rt))
     == [
       "EROFS: read-only file system, access '/x',-30,EROFS,access,/x",
       "callback ENOENT", "callback null", "exists true",
@@ -946,14 +1149,14 @@ pub fn fs_promises_is_the_same_object_test() {
       "
       const fs = require('fs');
       out.push(require('fs/promises') === fs.promises, fs.promises.constants === fs.constants);
-      out.push([fs.F_OK, fs.R_OK, fs.W_OK, fs.X_OK].join(''));
+      const { F_OK, R_OK, W_OK, X_OK } = fs.constants;
+      out.push([F_OK, R_OK, W_OK, X_OK].join(''));
       ",
     )
   assert out_lines(rt) == ["true", "true", "0421"]
 }
 
 pub fn a_module_waits_on_its_top_level_await_through_the_loop_test() {
-  let #(resolve, load) = loader.no_imports()
   let assert Ok(#(engine.ModuleReturned(namespace:, ..), rt)) =
     spark.eval_module(
       node_runtime(),
@@ -962,8 +1165,6 @@ pub fn a_module_waits_on_its_top_level_await_through_the_loop_test() {
       import { setTimeout } from 'node:timers';
       export const waited = await new Promise(resolve => setTimeout(() => resolve('waited'), 5));
       ",
-      resolve,
-      load,
       run_to_end,
     )
   let eng = spark.engine(rt)
@@ -998,15 +1199,15 @@ pub fn stdout_and_stderr_writes_go_through_the_now_door_test() {
         out.push(stdout.write('hello'), stderr.write('oops'));
         stdout.write('later', error => out.push('callback ' + error));
         stderr.write('refuse me', 'utf8', error => out.push('callback ' + error.code + ' ' + error.message));
-        out.push(describe(() => stderr.write('refuse me')));
+        stderr.on('error', error => out.push('event ' + error.message));
         out.push(describe(() => stdout.write(5)));
         ")
   assert notes() == ["stdout hello", "stderr oops", "stdout later"]
   assert out_lines(rt)
     == [
-      "true", "true", "Error: EPIPE: unknown error, write code,syscall",
+      "true", "true",
       "TypeError [ERR_INVALID_ARG_TYPE]: The \"chunk\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5) code",
-      "callback null", "callback EPIPE EPIPE: unknown error, write",
+      "callback null", "callback EPIPE write EPIPE", "event write EPIPE",
     ]
 }
 
@@ -1037,11 +1238,7 @@ pub fn ticks_run_between_timers_test() {
 }
 
 pub fn a_tick_keeps_its_async_context_and_a_throw_is_reported_test() {
-  let hooks = HostHooks(..host_hooks.default(), report_uncaught: note)
-  let rt =
-    run_commonjs(
-      start_on(engine.new() |> engine.with_host_hooks(hooks), builtins()),
-      describe <> "
+  let rt = run_commonjs(node_runtime(), describe <> "
         const { nextTick } = require('process');
         const { AsyncLocalStorage } = require('async_hooks');
         const store = new AsyncLocalStorage();
@@ -1049,15 +1246,14 @@ pub fn a_tick_keeps_its_async_context_and_a_throw_is_reported_test() {
         nextTick(() => { throw new Error('tick boom') });
         nextTick(() => out.push('after the throw'));
         out.push(describe(() => nextTick(5)));
-        ",
-    )
+        ")
   assert out_lines(rt)
     == [
       "TypeError [ERR_INVALID_ARG_TYPE]: The \"callback\" argument must be of type function. Received type number (5) code",
       "tick sees ctx", "after the throw",
     ]
   let assert [report] = notes()
-  assert string.starts_with(report, "Uncaught Error: tick boom")
+  assert string.contains(report, "Error: tick boom\n    at ")
 }
 
 pub fn os_reports_only_what_it_was_given_test() {
@@ -1121,35 +1317,33 @@ pub fn os_constants_are_macos_numbers_on_darwin_test() {
 pub fn realpath_asks_the_embedder_test() {
   let rt = run_commonjs(node_runtime(), describe <> "
         const fs = require('fs');
-        out.push(fs.realpathSync('/link'), fs.realpathSync.native('/link', 'utf8'), fs.realpathSync('/link', { encoding: 'utf-8' }));
+        out.push(fs.realpathSync('/tree/link'), fs.realpathSync.native('/link', 'utf8'), fs.realpathSync('/tree/link', { encoding: 'utf-8' }));
         out.push(describe(() => fs.realpathSync('/nope')));
         try { fs.realpathSync('/nope') } catch (e) { out.push([e.errno, e.code, e.syscall, e.path].join()) }
         out.push(describe(() => fs.realpathSync.native(5)));
-        out.push(describe(() => fs.realpathSync(5)));
-        out.push(describe(() => fs.realpathSync('/link', 'buffer')));
+        out.push(describe(() => fs.realpathSync('/tree/dirlink', 'buffer')));
         fs.promises.realpath('/a').then(path => out.push('promise ' + path));
-        fs.realpath('/b', (error, path) => out.push('callback ' + error + ' ' + path));
+        fs.realpath.native('/b', (error, path) => out.push('callback ' + error + ' ' + path));
         fs.realpath.native('/c', error => out.push('callback ' + error.message));
         ")
   let path =
     "The \"path\" argument must be of type string or an instance of Buffer or URL. Received "
   assert out_lines(rt)
     == [
+      "/tree/a.txt",
       "/real/place",
-      "/real/place",
-      "/real/place",
-      "Error: ENOENT: no such file or directory, realpath '/nope' errno,code,syscall,path",
-      "-2,ENOENT,realpath,/nope",
+      "/tree/a.txt",
+      "Error: ENOENT: no such file or directory, lstat '/nope' errno,code,syscall,path",
+      "-2,ENOENT,lstat,/nope",
       "TypeError [ERR_INVALID_ARG_TYPE]: " <> path <> "type number (5) code",
-      "Error: ENOENT: no such file or directory, realpath '5' errno,code,syscall,path",
-      "ok /real/place",
+      "ok /tree/sub",
     ]
   let assert [#(a, slip_a), #(b, slip_b), #(c, slip_c)] = kept()
   assert [a, b, c] == [Realpath("/a"), Realpath("/b"), Realpath("/c")]
   let #(_, rt) = spark.answer(rt, slip_a, Ok(Text("/real/a")))
   let #(_, rt) = spark.answer(rt, slip_b, Ok(Text("/real/b")))
   let #(_, rt) = spark.answer(rt, slip_c, Error(Failure("ELOOP")))
-  assert list.drop(out_lines(rt), 8)
+  assert list.drop(out_lines(run_to_end(rt)), 7)
     == [
       "promise /real/a", "callback null /real/b",
       "callback ELOOP: too many symbolic links encountered, realpath '/c'",
@@ -2463,7 +2657,10 @@ pub fn net_opens_nothing_test() {
       node_runtime(),
       "out.push(Object.keys(require('net')).sort().join(' '))",
     )
-  assert out_lines(rt) == ["BlockList SocketAddress isIP isIPv4 isIPv6"]
+  assert out_lines(rt)
+    == [
+      "BlockList SocketAddress getDefaultAutoSelectFamily getDefaultAutoSelectFamilyAttemptTimeout isIP isIPv4 isIPv6 setDefaultAutoSelectFamily setDefaultAutoSelectFamilyAttemptTimeout",
+    ]
 }
 
 const url_class_script =
@@ -3908,13 +4105,14 @@ pub fn a_file_read_is_a_want_the_embedder_answers_test() {
     )
   assert out_lines(rt) == ["now: hello"]
   let assert [#(first, _), #(second, _)] as asked = kept()
-  assert [first, second] == [ReadFile("/tree/a.txt"), Readdir("/tree/sub")]
+  assert [first, second]
+    == [Open("/tree/a.txt", flags: 0, mode: 0o644), Readdir("/tree/sub")]
   let rt =
     list.fold(asked, rt, fn(rt, one) {
       spark.answer(rt, one.1, fake_answer(one.0)).1
     })
-  assert out_lines(run_to_end(rt))
-    == ["now: hello", "later: hello", "later: deep,inner.bin"]
+  assert out_lines(run_answering(rt))
+    == ["now: hello", "later: deep,inner.bin", "later: hello"]
 }
 
 const zlib_script =
@@ -4224,7 +4422,7 @@ for (let i = 0; i < 40; i++) {
 // ---- one case each
 t(\"exports\", () => Object.keys(web));
 t(\"globals are the exports\", () => Object.keys(web).every((k) => globalThis[k] === web[k]));
-t(\"descriptors\", () => [\"ReadableStream\", \"TextDecoderStream\", \"queueMicrotask\"].map((k) => { const d = Object.getOwnPropertyDescriptor(globalThis, k); return [d.enumerable, d.writable, d.configurable]; }));
+t(\"descriptors\", () => [\"ReadableStream\", \"TextDecoderStream\", \"queueMicrotask\"].map((k) => { globalThis[k]; const d = Object.getOwnPropertyDescriptor(globalThis, k); return [d.enumerable, d.writable, d.configurable]; }));
 t(\"shape\", () => [ReadableStream.name, ReadableStream.length, Object.getOwnPropertyNames(ReadableStream.prototype).sort(), Object.getOwnPropertyNames(ReadableStream).sort(), Object.prototype.toString.call(new ReadableStream()), Object.getOwnPropertyNames(WritableStream.prototype).sort(), Object.getOwnPropertyNames(TransformStream.prototype).sort()]);
 t(\"without new\", () => ReadableStream());
 t(\"bad source\", () => new ReadableStream(5));

@@ -154,8 +154,8 @@ pub fn builtin() -> Builtin(host) {
       ]
     },
     dependencies: [
-      "spark:errors", "node:path", "node:buffer", "node:querystring",
-      "spark:querystring", "node:process",
+      "spark:errors", "spark:internal", "node:path", "node:buffer",
+      "node:querystring", "spark:querystring", "node:process",
     ],
     optional: [],
     exports: [

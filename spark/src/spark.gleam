@@ -4,6 +4,10 @@ import arc/engine.{
   Returned, Threw,
 }
 import arc/host
+import arc/host_hooks.{
+  DebugLevel, ErrorLevel, HostHooks, InfoLevel, LogLevel, WarnLevel,
+}
+import arc/module/file_loader
 import arc/module/loader
 import arc/rt/async as rt_async
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
@@ -11,19 +15,23 @@ import arc/rt/inspect as rt_inspect
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type JsVal, JFloat, JInt, KBool, KNum, StringKey, classify,
+  type Agent, type JsVal, JFloat, JInt, KBool, KNum, KUndef, StringKey, classify,
   mk_bool, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
+import gleam/bit_array
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/float
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import spark/async_hooks
 import spark/builtin.{type Builtin, Builtin}
 import spark/inspect_natives
-import spark/io.{type Answer, type Failure, type Io, type ReplySlip}
+import spark/io.{type Answer, type Failure, type Io, type ReplySlip, Failure}
 import spark/js
 
 /// an engine plus a registry of builtin modules
@@ -37,6 +45,7 @@ pub opaque type Runtime(host) {
     core: Core,
     // specifier to export names
     builtins: Dict(String, List(String)),
+    io: Io,
   )
 }
 
@@ -46,10 +55,16 @@ type Core {
     require: JsVal,
     install_globals: JsVal,
     run_commonjs: JsVal,
+    run_main: JsVal,
     run_tick: JsVal,
     step: JsVal,
     wait: JsVal,
     alive: JsVal,
+    uncaught: JsVal,
+    rejected: JsVal,
+    die: JsVal,
+    before_exit: JsVal,
+    exit: JsVal,
   )
 }
 
@@ -92,6 +107,7 @@ const shipped_sources = [
   js.internal,
   js.async_hooks,
   js.timers,
+  js.timers_promises,
   js.fs,
   js.fs_promises,
   js.process,
@@ -124,6 +140,20 @@ const shipped_sources = [
   js.blob,
   js.fetch,
   js.crypto,
+  js.assertion,
+  js.assertion_strict,
+  js.console,
+  js.diagnostics_channel,
+  js.module,
+  js.constants,
+  js.sys,
+  js.readline_promises,
+  js.readline,
+  js.punycode,
+  js.domain,
+  js.cluster,
+  js.child_process,
+  js.worker_threads,
 ]
 
 /// compiles the js of every builtin spark ships, without installing or
@@ -190,7 +220,7 @@ pub fn start_compiled(
   io: Io,
 ) -> Result(Runtime(host), StartError) {
   use Nil <- result.try(check(builtins))
-  use rt <- result.try(boot(compiled))
+  use rt <- result.try(boot(compiled, io))
   let register = fn(rt, builtin, hidden) {
     register(rt, builtin, io, compiled.factories, hidden:)
   }
@@ -221,11 +251,13 @@ fn internal_builtin() -> Builtin(host) {
   Builtin(
     specifier: "spark:internal",
     source: js.internal,
-    natives: fn(_io) { inspect_natives.natives() },
+    natives: fn(_io) {
+      list.append(inspect_natives.natives(), async_hooks.context_natives())
+    },
     dependencies: ["spark:loop"],
     optional: [
-      "node:process", "node:buffer", "node:path", "node:url", "spark:dom_events",
-      "spark:domexception",
+      "node:process", "node:buffer", "node:path", "node:url", "node:os",
+      "spark:dom_events", "spark:domexception",
     ],
     exports: [],
     globals: [],
@@ -261,7 +293,7 @@ fn duplicate(specifiers: List(String)) -> Option(String) {
   }
 }
 
-fn boot(compiled: Compiled(host)) -> Result(Runtime(host), StartError) {
+fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
   use #(core, eng) <- result.try(
     case engine.call(compiled.engine, compiled.bootstrap, mk_undefined(), []) {
       #(Returned(core), eng) -> Ok(#(core, eng))
@@ -282,20 +314,32 @@ fn boot(compiled: Compiled(host)) -> Result(Runtime(host), StartError) {
       let #(require, st) = get(st, "require")
       let #(install_globals, st) = get(st, "installGlobals")
       let #(run_commonjs, st) = get(st, "runCommonJs")
+      let #(run_main, st) = get(st, "runMain")
       let #(run_tick, st) = get(st, "runTick")
       let #(step, st) = get(st, "step")
       let #(wait, st) = get(st, "wait")
       let #(alive, st) = get(st, "alive")
+      let #(uncaught, st) = get(st, "uncaught")
+      let #(rejected, st) = get(st, "rejected")
+      let #(die, st) = get(st, "die")
+      let #(before_exit, st) = get(st, "beforeExit")
+      let #(exit, st) = get(st, "exit")
       let core =
         Core(
           register:,
           require:,
           install_globals:,
           run_commonjs:,
+          run_main:,
           run_tick:,
           step:,
           wait:,
           alive:,
+          uncaught:,
+          rejected:,
+          die:,
+          before_exit:,
+          exit:,
         )
       #(core, host.Context(..ctx, agent: st))
     })
@@ -303,7 +347,28 @@ fn boot(compiled: Compiled(host)) -> Result(Runtime(host), StartError) {
     engine.register_host_module(eng, runtime_specifier, [
       #("require", core.require),
     ])
-  Ok(Runtime(engine: eng, core:, builtins: dict.new()))
+  Ok(Runtime(engine: write_through(eng, io), core:, builtins: dict.new(), io:))
+}
+
+// what the engine itself writes goes through `Io` like everything else
+fn write_through(eng: Engine(host), io: Io) -> Engine(host) {
+  let write = fn(stream, line) {
+    // there's nowhere left to say that this failed
+    let _written = io.now(io.Write(stream, bit_array.from_string(line <> "\n")))
+    Nil
+  }
+  let hooks =
+    HostHooks(
+      ..engine.host_hooks(eng),
+      report_uncaught: write(io.Stderr, _),
+      print: fn(level, line) {
+        case level {
+          LogLevel | InfoLevel | DebugLevel -> write(io.Stdout, line)
+          WarnLevel | ErrorLevel -> write(io.Stderr, line)
+        }
+      },
+    )
+  engine.with_host_hooks(eng, hooks)
 }
 
 // nothing runs yet; the source is compiled on first require
@@ -431,34 +496,126 @@ pub fn turn(rt: Runtime(host)) -> #(Next, Runtime(host)) {
 }
 
 // runs at the end of every call into js: all queued ticks, then all promise
-// jobs, repeating until a pass runs no tick. This is node's order
+// jobs, repeating until a pass runs no tick, then the rejections nobody
+// handled. This is node's order
 fn drain(rt: Runtime(host)) -> rt_async.Drain {
-  let run_tick = rt.core.run_tick
-  fn(st) { run_ticks(st, run_tick) }
+  let core = rt.core
+  fn(st) { run_ticks(st, core) }
 }
 
-fn run_ticks(st: Agent, run_tick: JsVal) -> Agent {
-  let #(ran, st) = each_tick(st, run_tick, False)
-  let st = rt_async.drain(st)
-  case ran {
-    True -> run_ticks(st, run_tick)
-    False -> st
+fn run_ticks(st: Agent, core: Core) -> Agent {
+  let #(ran, st) = each_tick(st, core, False)
+  let st = rt_async.drain_only(st)
+  use <- bool.lazy_guard(ran, fn() { run_ticks(st, core) })
+  case rt_async.take_unhandled(st) {
+    #([], st) -> st
+    #(rejections, st) ->
+      list.fold(rejections, st, fn(st, rejection) {
+        rejected(st, core, rejection)
+      })
+      |> run_ticks(core)
   }
 }
 
-fn each_tick(st: Agent, run_tick: JsVal, ran: Bool) -> #(Bool, Agent) {
-  case rt_call.try_call(st, run_tick, mk_undefined(), []) {
+fn each_tick(st: Agent, core: Core, ran: Bool) -> #(Bool, Agent) {
+  case rt_call.try_call(st, core.run_tick, mk_undefined(), []) {
     #(NormalCompletion(more), st) ->
       case classify(more) {
         KBool(False) -> #(ran, st)
-        _ -> each_tick(st, run_tick, True)
+        _ -> each_tick(st, core, True)
       }
-    #(ThrowCompletion(thrown), st) -> {
-      st.hooks.report_uncaught(
-        "Uncaught " <> rt_inspect.format_error(st, thrown),
-      )
-      each_tick(st, run_tick, True)
-    }
+    #(ThrowCompletion(thrown), st) ->
+      each_tick(uncaught_in(st, core, thrown), core, True)
+  }
+}
+
+// asks node:process about an error nobody caught, then reports it and ends
+// the program if no listener took it
+fn uncaught_in(st: Agent, core: Core, thrown: JsVal) -> Agent {
+  rt_call.try_call(st, core.uncaught, mk_undefined(), [thrown, mk_bool(False)])
+  |> end_unless_taken(core, "Uncaught ")
+}
+
+fn rejected(st: Agent, core: Core, rejection: #(JsVal, JsVal)) -> Agent {
+  let #(promise, reason) = rejection
+  rt_call.try_call(st, core.rejected, mk_undefined(), [promise, reason])
+  |> end_unless_taken(core, "Uncaught (in promise) ")
+}
+
+// the answer is undefined, or an array of the error left over, an exit code and
+// whether node:process has already written the error to stderr
+fn end_unless_taken(
+  answer: #(rt_call.Completion(JsVal), Agent),
+  core: Core,
+  prefix: String,
+) -> Agent {
+  case answer {
+    #(NormalCompletion(left), st) ->
+      case classify(left) {
+        KUndef -> st
+        _ -> {
+          let #(thrown, st) = rt_obj.get_prop(st, left, element(0))
+          let #(code, st) = rt_obj.get_prop(st, left, element(1))
+          let #(reported, st) = rt_obj.get_prop(st, left, element(2))
+          case classify(reported) {
+            KBool(True) -> die(st, core, code)
+            _ -> end(st, core, prefix, thrown, code)
+          }
+        }
+      }
+    #(ThrowCompletion(thrown), st) ->
+      end(st, core, "Uncaught ", thrown, mk_undefined())
+  }
+}
+
+fn element(index: Int) {
+  StringKey(key.canonical(int.to_string(index)))
+}
+
+fn end(
+  st: Agent,
+  core: Core,
+  prefix: String,
+  thrown: JsVal,
+  code: JsVal,
+) -> Agent {
+  st.hooks.report_uncaught(prefix <> rt_inspect.format_error(st, thrown))
+  die(st, core, code)
+}
+
+// only returns if the embedder can't end the program
+fn die(st: Agent, core: Core, code: JsVal) -> Agent {
+  rt_call.try_call(st, core.die, mk_undefined(), [code]).1
+}
+
+/// what to do with an error the program's own script threw, as with any other
+/// nobody caught: `process.on("uncaughtException")` listeners get it first,
+/// and without one it's reported and the program ends
+pub fn uncaught(rt: Runtime(host), thrown: JsVal) -> Runtime(host) {
+  let #(Nil, eng) =
+    engine.with_context_with(
+      rt.engine,
+      fn(ctx) {
+        let agent = uncaught_in(ctx.agent, rt.core, thrown)
+        #(Nil, host.Context(..ctx, agent:))
+      },
+      drain(rt),
+    )
+  Runtime(..rt, engine: eng)
+}
+
+/// call this once when `turn` answers Finished and no want is waiting for an
+/// answer, then turn again, since its listeners can start more work
+pub fn before_exit(rt: Runtime(host)) -> Runtime(host) {
+  ask(rt, rt.core.before_exit).1
+}
+
+/// tells the program it's over and returns the exit code it asked for
+pub fn exit(rt: Runtime(host)) -> #(Int, Runtime(host)) {
+  let #(code, rt) = ask(rt, rt.core.exit)
+  case classify(code) {
+    KNum(JInt(code)) -> #(code, rt)
+    _ -> #(1, rt)
   }
 }
 
@@ -473,12 +630,10 @@ fn wait_ms(wait: JsVal) -> Option(Int) {
 fn ask(rt: Runtime(host), source: JsVal) -> #(JsVal, Runtime(host)) {
   case engine.call_with(rt.engine, source, mk_undefined(), [], drain(rt)) {
     #(Returned(value), eng) -> #(value, Runtime(..rt, engine: eng))
-    #(Threw(thrown), eng) -> {
-      engine.host_hooks(eng).report_uncaught(
-        "Uncaught " <> engine.format_error(eng, thrown),
-      )
-      #(mk_undefined(), Runtime(..rt, engine: eng))
-    }
+    #(Threw(thrown), eng) -> #(
+      mk_undefined(),
+      uncaught(Runtime(..rt, engine: eng), thrown),
+    )
   }
 }
 
@@ -557,7 +712,38 @@ pub fn eval_commonjs(
   ])
 }
 
-/// run an es module whose imports may name builtins
+/// what kind of program eval_main found
+pub type Main {
+  Script(Outcome)
+  /// it's an es module and hasn't run, so pass it to eval_module
+  EsModule
+}
+
+/// run the file a program starts from. Like eval_commonjs, but node:module
+/// reads the file's extension, its package.json and at last its syntax to
+/// tell whether it's an es module
+pub fn eval_main(
+  rt: Runtime(host),
+  filename: String,
+  source: String,
+) -> #(Main, Runtime(host)) {
+  let #(outcome, rt) =
+    call(rt, rt.core.run_main, mk_undefined(), [
+      mk_string(filename),
+      mk_string(dirname(filename)),
+      mk_string(source),
+    ])
+  case outcome {
+    Returned(is_module) ->
+      case classify(is_module) {
+        KBool(True) -> #(EsModule, rt)
+        _ -> #(Script(outcome), rt)
+      }
+    Threw(_) -> #(Script(outcome), rt)
+  }
+}
+
+/// run an es module whose imports may name builtins, or files by their path
 ///
 /// a module is not done until its top-level awaits settle, so the embedder's
 /// loop (turn, wait, answer) is passed in and runs while they are pending
@@ -565,21 +751,22 @@ pub fn eval_module(
   rt: Runtime(host),
   specifier: String,
   source: String,
-  resolve: loader.ResolveFn,
-  load: loader.LoadFn,
   loop: fn(Runtime(host)) -> Runtime(host),
 ) -> Result(#(engine.EvaluatedModule, Runtime(host)), EvalError(host)) {
   let builtins = rt.builtins
   let resolve = fn(raw, referrer) {
     case builtin_specifier(builtins, raw) {
       Some(found) -> Ok(found)
-      None -> resolve(raw, referrer)
+      None -> file_loader.file_resolve(raw, referrer)
     }
   }
   let load = fn(resolved, attributes) {
     case dict.get(builtins, resolved) {
       Ok(exports) -> Ok(loader.SourceText(import_shim(resolved, exports)))
-      Error(Nil) -> load(resolved, attributes)
+      Error(Nil) -> {
+        use bytes <- result.try(read_module(rt.io, resolved))
+        file_loader.source_of(bytes, attributes)
+      }
     }
   }
   let ticks = drain(rt)
@@ -598,6 +785,15 @@ pub fn eval_module(
     drain,
   ))
   #(evaluated, Runtime(..rt, engine: eng))
+}
+
+fn read_module(io: Io, path: String) -> Result(BitArray, loader.LoadError) {
+  case io.now(io.ReadFile(path:)) {
+    Ok(io.Bytes(bytes)) -> Ok(bytes)
+    Ok(answer) -> Error(loader.ReadFailed(string.inspect(answer)))
+    Error(Failure(code: "ENOENT")) -> Error(loader.LoadNotFound)
+    Error(Failure(code:)) -> Error(loader.ReadFailed(code))
+  }
 }
 
 fn builtin_specifier(

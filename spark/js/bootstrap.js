@@ -15,6 +15,26 @@
     nextTick(callback) {
       ticks.push(callback);
     },
+    // node:process puts its answers to these here once it loads. Each has the
+    // answer of a program that never loaded it
+    uncaught: (error) => ({ taken: false, error }),
+    rejected: (promise, reason) => ({ taken: false, error: reason }),
+    handled() {},
+    die() {},
+    beforeExit() {},
+    exit: () => 0,
+    // what keeps the loop going, under node's names for it
+    resources: () => sources.flatMap((source) => source.resources?.() ?? []),
+    // the modules scripts can require, for node:module and process
+    modules: {
+      names: () => [...registry.keys()].filter((name) => !registry.get(name).hidden),
+      find(specifier) {
+        const name = lookup(specifier);
+        return name === undefined || registry.get(name).hidden ? undefined : name;
+      },
+      load: (name) => load(name),
+      has: (name) => registry.has(name),
+    },
   };
 
   // one tick per call, so a throwing tick leaves the rest queued
@@ -84,7 +104,10 @@
 
   // the require a builtin gets, which only loads its declared dependencies
   function requireWithin(owner, dependencies) {
-    return function require(specifier) {
+    require.reaches = (specifier) => dependencies.includes(lookup(specifier));
+    return require;
+
+    function require(specifier) {
       const name = lookup(String(specifier));
       if (name === undefined || !dependencies.includes(name)) {
         throw new Error(
@@ -92,10 +115,14 @@
         );
       }
       return load(name);
-    };
+    }
   }
 
   function runCommonJs(filename, dirname, source) {
+    if (registry.has("node:module")) {
+      load("node:module");
+      return loop.runSource(filename, source);
+    }
     const module = { id: ".", filename, exports: {}, loaded: false };
     const factory = compile(
       "exports",
@@ -108,6 +135,17 @@
     factory.call(module.exports, module.exports, require, module, filename, dirname);
     module.loaded = true;
     return module.exports;
+  }
+
+  // true if the program turned out to be an es module, which the embedder has
+  // to run itself
+  function runMain(filename, dirname, source) {
+    if (registry.has("node:module")) {
+      load("node:module");
+      return loop.runMain(filename, source);
+    }
+    runCommonJs(filename, dirname, source);
+    return false;
   }
 
   function step() {
@@ -133,27 +171,92 @@
     return false;
   }
 
+  // node has getters for these for good. Classes are getters too, up to when
+  // something first reads them
+  const accessors = ["process", "Buffer"];
+  // and these are the whole of their module's exports
+  const wholeModules = ["process", "console"];
+
+  const isClass = (name) => name[0] !== name[0].toLowerCase();
+
+  function installLazily(specifier, name) {
+    let value;
+    let known = false;
+    const settle = () =>
+      Object.defineProperty(globalThis, name, {
+        value,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
+    Object.defineProperty(globalThis, name, {
+      get() {
+        if (!known) {
+          value = load(specifier);
+          if (!wholeModules.includes(name)) value = value[name];
+          known = true;
+          if (!accessors.includes(name)) settle();
+        }
+        return value;
+      },
+      set(replacement) {
+        value = replacement;
+        known = true;
+        if (!accessors.includes(name)) settle();
+      },
+      enumerable: false,
+      configurable: true,
+    });
+  }
+
   function installGlobals(specifier, names) {
+    const isLazy = (name) => isClass(name) || wholeModules.includes(name);
+    for (const name of names) if (isLazy(name)) installLazily(specifier, name);
+    names = names.filter((name) => !isLazy(name));
+    if (names.length === 0) return;
     const exports = load(specifier);
     for (let i = 0; i < names.length; i++) {
       Object.defineProperty(globalThis, names[i], {
         value: exports[names[i]],
         writable: true,
         // like node, list functions and objects but not classes
-        enumerable: names[i][0] === names[i][0].toLowerCase(),
+        enumerable: true,
         configurable: true,
       });
     }
+  }
+
+  const left = ({ taken, error, code, reported = false }) =>
+    taken ? undefined : [error, code, reported];
+
+  // what to do about errors nobody caught is up to node:process. The embedder
+  // reports whatever `error` says these left untaken, then calls `die`
+  function withProcess(ask) {
+    return function (...args) {
+      if (registry.has("node:process")) load("node:process");
+      return ask(...args);
+    };
   }
 
   return {
     register,
     require,
     runCommonJs,
+    runMain,
     runTick,
     step,
     wait,
     alive,
     installGlobals,
+    uncaught: withProcess((error, fromPromise) => {
+      return left(loop.uncaught(error, fromPromise));
+    }),
+    rejected: withProcess((promise, reason) => {
+      return left(loop.rejected(promise, reason) ?? { taken: true });
+    }),
+    handled: (promise) => loop.handled(promise),
+    die: (code) => loop.die(code),
+    beforeExit: () => loop.beforeExit(),
+    exit: () => loop.exit(),
   };
 })

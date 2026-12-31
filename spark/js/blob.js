@@ -81,18 +81,7 @@ const shims = {
   },
   fallback: internal.find,
   timers: () => require("node:timers"),
-  "internal/encoding": () => {
-    const { TextEncoder, TextDecoder } = require("spark:encoding");
-    return { TextEncoder, TextDecoder, getUtf8Decoder: () => new TextDecoder() };
-  },
   "internal/url": () => require("node:url"),
-  "internal/worker/js_transferable": () => ({
-    kClone: Symbol("kClone"),
-    kDeserialize: Symbol("kDeserialize"),
-    kTransfer: Symbol("kTransfer"),
-    kTransferList: Symbol("kTransferList"),
-    markTransferMode() {},
-  }),
 };
 
 const files = {

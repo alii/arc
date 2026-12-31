@@ -1,100 +1,107 @@
 -module(spark_cli_ffi).
 -export([roomy_binaries/0]).
--export([access/2, realpath/1, write/2, env/0, cwd/0, platform/0, arch/0, pid/0, is_tty/1]).
--export([stat/2, readlink/1, readdir/1, read_file/1]).
--export([user/0, certificates/0, terminals/0]).
--export([preload/0]).
+-export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, memory/0, clock/0]).
+-export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0, is_tty/1]).
+-export([openssl_version/0, user/0, certificates/0, terminals/0]).
+-export([preload/0, text/1]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
          homedir/0, tmpdir/0, little_endian/0, parallelism/0]).
 
 -include_lib("kernel/include/file.hrl").
 
-%% node's access modes: 4 read, 2 write, 1 execute, 0 exists
-access(Path, Mode) ->
-    case file:read_file_info(Path) of
-        {ok, Info} ->
-            case allowed(Info, Mode) of
-                true -> {ok, done};
-                false -> {error, {failure, <<"EACCES">>}}
-            end;
-        {error, Reason} when is_atom(Reason) ->
-            Code = string:uppercase(atom_to_binary(Reason, utf8)),
+%% bytes go out through ports of our own, since erlang's own standard output
+%% takes text and may lose the end of it when the program halts
+start_output() ->
+    Self = self(),
+    Ready = make_ref(),
+    spawn(fun() ->
+        Ports = {open_port({fd, 1, 1}, [out, binary]), open_port({fd, 2, 2}, [out, binary])},
+        persistent_term:put({?MODULE, output}, Ports),
+        Self ! Ready,
+        receive never -> ok end
+    end),
+    receive Ready -> nil end.
+
+write(Stream, Data) ->
+    {Out, Err} = persistent_term:get({?MODULE, output}),
+    Port = case Stream of stdout -> Out; stderr -> Err end,
+    try port_command(Port, Data) of
+        true -> {ok, done}
+    catch
+        error:badarg -> {error, {failure, <<"EPIPE">>}}
+    end.
+
+stop(Code) -> erlang:halt(Code, [{flush, true}]).
+
+kill(Pid, Signal) ->
+    Args = ["-c", "kill -" ++ integer_to_list(Signal) ++ " \"$0\"", integer_to_list(Pid)],
+    Port = open_port({spawn_executable, "/bin/sh"},
+                     [binary, exit_status, stderr_to_stdout, {args, Args}]),
+    killed(Port, <<>>).
+
+killed(Port, Out) ->
+    receive
+        {Port, {data, More}} -> killed(Port, <<Out/binary, More/binary>>);
+        {Port, {exit_status, 0}} -> {ok, done};
+        {Port, {exit_status, _}} ->
+            Code = case re:run(Out, "permitted") of
+                nomatch -> case re:run(Out, "process") of
+                    nomatch -> <<"EINVAL">>;
+                    _ -> <<"ESRCH">>
+                end;
+                _ -> <<"EPERM">>
+            end,
             {error, {failure, Code}}
     end.
 
-allowed(#file_info{access = Access, mode = Bits}, Mode) ->
-    (Mode band 4 =:= 0 orelse Access =:= read orelse Access =:= read_write)
-        andalso
-        (Mode band 2 =:= 0 orelse Access =:= write orelse Access =:= read_write)
-        andalso
-        (Mode band 1 =:= 0 orelse Bits band 8#111 =/= 0).
+%% erlang doesn't split this into its own time and the system's
+cpu_time() ->
+    {Ms, _} = erlang:statistics(runtime),
+    {ok, {numbers, [Ms * 1000, 0]}}.
 
-failure(Reason) when is_atom(Reason) ->
-    {error, {failure, string:uppercase(atom_to_binary(Reason, utf8))}}.
+memory() ->
+    {ok, {numbers, [erlang:memory(total), erlang:memory(processes),
+                    erlang:memory(binary)]}}.
 
-%% erlang reports times in whole seconds and has no block counts or birth
-%% time, so those are filled in: blocks from the size, birth as the change time
-stat(Path, Follow) ->
-    Read = case Follow of
-        true -> fun file:read_file_info/2;
-        false -> fun file:read_link_info/2
-    end,
-    case Read(Path, [{time, posix}]) of
-        {ok, #file_info{size = Size, mode = Mode, links = Links,
-                        major_device = Dev, minor_device = Rdev, inode = Ino,
-                        uid = Uid, gid = Gid,
-                        atime = Atime, mtime = Mtime, ctime = Ctime}} ->
-            Second = 1000000000,
-            {ok, {info, {file_info, kind(Mode), Mode band 8#7777, Size, Dev,
-                         Ino, Links, Uid, Gid, Rdev, 4096, (Size + 511) div 512,
-                         Atime * Second, Mtime * Second, Ctime * Second,
-                         Ctime * Second}}};
-        {error, Reason} -> failure(Reason)
+clock() ->
+    Up = erlang:monotonic_time() - erlang:system_info(start_time),
+    {ok, {number, erlang:convert_time_unit(Up, native, nanosecond)}}.
+
+umask() ->
+    case file:read_file("/proc/self/status") of
+        {ok, Status} ->
+            case re:run(Status, "Umask:\\s*([0-7]+)", [{capture, all_but_first, list}]) of
+                {match, [Mask]} -> list_to_integer(Mask, 8);
+                nomatch -> 8#022
+            end;
+        {error, _} -> 8#022
     end.
 
-kind(Mode) ->
-    case Mode band 8#170000 of
-        8#040000 -> directory;
-        8#120000 -> symlink;
-        8#010000 -> fifo;
-        8#140000 -> socket;
-        8#020000 -> char_device;
-        8#060000 -> block_device;
-        _ -> file
+ppid() ->
+    case file:read_file("/proc/self/stat") of
+        {ok, Stat} ->
+            [_, After] = binary:split(Stat, <<") ">>),
+            [_, Parent | _] = binary:split(After, <<" ">>, [global]),
+            binary_to_integer(Parent);
+        {error, _} -> 1
     end.
 
-readlink(Path) ->
-    case file:read_link_all(Path) of
-        {ok, Target} -> {ok, {text, unicode:characters_to_binary(Target)}};
-        {error, Reason} -> failure(Reason)
+%% the launcher that started this program, or erlang itself without one
+exec_path() ->
+    case os:getenv("SPARK_EXEC_PATH") of
+        false ->
+            unicode:characters_to_binary(filename:join(
+                [code:root_dir(), "bin", "erl"]));
+        Path -> text(Path)
     end.
 
-readdir(Path) ->
-    case file:list_dir_all(Path) of
-        {ok, Names} ->
-            {ok, {entries, [entry(Path, Name) || Name <- Names]}};
-        {error, Reason} -> failure(Reason)
-    end.
-
-entry(Dir, Name) ->
-    Text = unicode:characters_to_binary(Name),
-    Kind = case file:read_link_info(filename:join(Dir, Name)) of
-        {ok, #file_info{mode = Mode}} -> kind(Mode);
-        {error, _} -> file
-    end,
-    {entry, Text, Kind}.
-
-read_file(Path) ->
-    case file:read_file(Path) of
-        {ok, Bytes} -> {ok, {bytes, Bytes}};
-        {error, Reason} -> failure(Reason)
-    end.
-
-write(Stream, Data) ->
-    try io:put_chars(device(Stream), Data) of
-        ok -> {ok, done}
-    catch
-        error:_ -> {error, {failure, <<"EIO">>}}
+%% erlang gives names from the system as one number for each byte, unless it
+%% was started in a utf-8 locale
+text(Name) when is_binary(Name) -> Name;
+text(Name) ->
+    case file:native_name_encoding() of
+        latin1 -> list_to_binary(Name);
+        utf8 -> unicode:characters_to_binary(Name)
     end.
 
 device(stdout) -> standard_io;
@@ -102,7 +109,7 @@ device(stderr) -> standard_error.
 
 env() ->
     lists:map(fun(Entry) ->
-        case binary:split(unicode:characters_to_binary(Entry), <<"=">>) of
+        case binary:split(text(Entry), <<"=">>) of
             [Name, Value] -> {Name, Value};
             [Name] -> {Name, <<>>}
         end
@@ -110,7 +117,7 @@ env() ->
 
 cwd() ->
     {ok, Dir} = file:get_cwd(),
-    unicode:characters_to_binary(Dir).
+    text(Dir).
 
 platform() ->
     case os:type() of
@@ -199,7 +206,7 @@ terminals() ->
 homedir() ->
     case os:getenv("HOME") of
         false -> <<"/">>;
-        Home -> unicode:characters_to_binary(Home)
+        Home -> text(Home)
     end.
 
 %% the first of node's temp variables that is set, else /tmp
@@ -210,7 +217,7 @@ tmpdir() ->
         [First | _] -> First;
         [] -> "/tmp"
     end,
-    unicode:characters_to_binary(drop_trailing_slash(Dir)).
+    text(drop_trailing_slash(Dir)).
 
 drop_trailing_slash(Dir) ->
     case lists:reverse(Dir) of
@@ -226,44 +233,13 @@ parallelism() ->
         _ -> erlang:system_info(schedulers_online)
     end.
 
-%% follows every symlink, one path part at a time
-realpath(Path) ->
-    Absolute = filename:absname(unicode:characters_to_list(Path)),
-    follow(filename:split(Absolute), [], 0).
-
-follow(_Parts, _Done, Hops) when Hops > 40 ->
-    {error, {failure, <<"ELOOP">>}};
-follow([], Done, _Hops) ->
-    {ok, {text, unicode:characters_to_binary(filename:join(Done))}};
-follow(["." | Rest], Done, Hops) ->
-    follow(Rest, Done, Hops);
-follow([".." | Rest], Done, Hops) ->
-    follow(Rest, parent(Done), Hops);
-follow([Part | Rest], Done, Hops) ->
-    Here = filename:join(Done ++ [Part]),
-    case file:read_link_info(Here) of
-        {ok, #file_info{type = symlink}} ->
-            case file:read_link_all(Here) of
-                {ok, Target} ->
-                    Text = unicode:characters_to_list(Target),
-                    case filename:pathtype(Text) of
-                        absolute -> follow(filename:split(Text) ++ Rest, [], Hops + 1);
-                        _ -> follow(filename:split(Text) ++ Rest, Done, Hops + 1)
-                    end;
-                {error, Reason} ->
-                    {error, {failure, posix(Reason)}}
-            end;
-        {ok, _Info} ->
-            follow(Rest, Done ++ [Part], Hops);
-        {error, Reason} ->
-            {error, {failure, posix(Reason)}}
+openssl_version() ->
+    try crypto:info_lib() of
+        [{_, _, <<"OpenSSL ", Rest/binary>>} | _] -> hd(binary:split(Rest, <<" ">>));
+        [{_, _, Text} | _] -> Text
+    catch
+        _:_ -> <<>>
     end.
-
-parent([Root]) -> [Root];
-parent(Done) -> lists:droplast(Done).
-
-posix(Reason) when is_atom(Reason) ->
-    string:uppercase(atom_to_binary(Reason, utf8)).
 
 %% loads every module of this program now, as a release does when it boots.
 %% A module loaded on first use costs the process that first calls it a full

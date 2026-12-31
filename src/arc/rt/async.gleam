@@ -125,6 +125,12 @@ pub fn no_drain(st: Agent) -> Agent {
 // gc safepoint between jobs only; called by name from arc_aot_run_ffi
 pub fn drain(st: Agent) -> Agent {
   use <- rt_store.with_room
+  finish_drain(drain_jobs(st))
+}
+
+// drain, leaving unhandled rejections listed for `take_unhandled`
+pub fn drain_only(st: Agent) -> Agent {
+  use <- rt_store.with_room
   drain_jobs(st)
 }
 
@@ -138,7 +144,7 @@ fn drain_jobs(st: Agent) -> Agent {
     None ->
       case earliest_deadline(st) {
         Some(deadline) -> drain_jobs(idle_until(st, deadline))
-        None -> finish_drain(st)
+        None -> st
       }
     Some(#(job, rest)) -> {
       let st = Agent(..st, store: Store(..store, microtasks: rest))
@@ -281,22 +287,32 @@ fn earliest_deadline(st: Agent) -> Option(Int) {
 }
 
 fn finish_drain(st: Agent) -> Agent {
-  let store = st.store
-  list.each(store.meta.unhandled_rejections, fn(id) {
-    case rt_store.cell_get(st, Handle(id)) {
-      SPromiseData(state: PromiseRejected(reason), is_handled: False) ->
-        st.hooks.report_uncaught(
-          "Uncaught (in promise) " <> describe_thrown(st, reason),
-        )
-      _ -> Nil
-    }
+  let #(unhandled, st) = take_unhandled(st)
+  list.each(unhandled, fn(rejection) {
+    st.hooks.report_uncaught(
+      "Uncaught (in promise) " <> describe_thrown(st, rejection.1),
+    )
   })
-  Agent(
-    ..st,
-    store: Store(
-      ..store,
-      meta: StoreMeta(..store.meta, unhandled_rejections: []),
-    ),
+  st
+}
+
+/// every promise that was rejected with nobody listening since the last take,
+/// oldest first, each with its reason
+pub fn take_unhandled(st: Agent) -> #(List(#(JsVal, JsVal)), Agent) {
+  let meta = st.store.meta
+  let unhandled =
+    list.fold(meta.unhandled_rejections, [], fn(acc, id) {
+      case promise_data(st, Handle(id)) {
+        PromiseRecord(state: PromiseRejected(reason), is_handled: False, ..) -> [
+          #(mk_object(Handle(id)), reason),
+          ..acc
+        ]
+        _ -> acc
+      }
+    })
+  #(
+    unhandled,
+    rt_store.with_meta(st, StoreMeta(..meta, unhandled_rejections: [])),
   )
 }
 
@@ -701,7 +717,7 @@ pub fn promise_reject(st: Agent, promise_h: Handle, reason: JsVal) -> Agent {
             store: Store(
               ..store,
               meta: StoreMeta(..store.meta, unhandled_rejections: [
-                data.id,
+                promise_h.id,
                 ..store.meta.unhandled_rejections
               ]),
             ),
@@ -905,7 +921,7 @@ fn perform_then_handlers(
       let st =
         rt_store.cell_set(st, data, SPromiseData(state, is_handled: True))
       let st = case is_handled {
-        False -> untrack_rejection(st, data)
+        False -> untrack_rejection(st, promise_h)
         True -> st
       }
       enqueue_job(
@@ -934,10 +950,10 @@ fn to_handler(
 }
 
 // one further back stays listed, as handled, until the drain or a full gc
-fn untrack_rejection(st: Agent, data: Handle) -> Agent {
+fn untrack_rejection(st: Agent, promise_h: Handle) -> Agent {
   let meta = st.store.meta
   case meta.unhandled_rejections {
-    [newest, ..rest] if newest == data.id ->
+    [newest, ..rest] if newest == promise_h.id ->
       rt_store.with_meta(st, StoreMeta(..meta, unhandled_rejections: rest))
     _ -> st
   }

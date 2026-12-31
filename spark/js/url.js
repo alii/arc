@@ -9,7 +9,6 @@ const {
   invalidArgType,
   invalidArgValue,
   inspect: describe,
-  markUncloneable,
   validateFunction,
   validateString,
 } = require("spark:errors");
@@ -18,6 +17,7 @@ const { Buffer } = require("node:buffer");
 const querystring = require("node:querystring");
 const { encodeStr, hexTable, isHexTable } = require("spark:querystring");
 const process = require("node:process");
+const { markTransferMode } = require("spark:internal").transferable;
 
 const CHAR_TAB = 9;
 const CHAR_LINE_FEED = 10;
@@ -77,10 +77,6 @@ function getConstructorOf(obj) {
     obj = Object.getPrototypeOf(obj);
   }
   return null;
-}
-
-function markTransferMode(object, cloneable) {
-  if (!cloneable) markUncloneable(object);
 }
 
 function spliceOne(list, index) {
@@ -2421,6 +2417,37 @@ function pathToFileURL(path, options) {
 
   return _pathToFileURL(path, options);
 }
+
+// what node's own files ask of lib/internal/url.js
+const internalUrl = {
+  fileURLToPath,
+  fileURLToPathBuffer,
+  pathToFileURL,
+  toPathIfFileURL,
+  URL,
+  URLSearchParams,
+  URLParse: URL.parse,
+  domainToASCII,
+  domainToUnicode,
+  urlToHttpOptions,
+  encodeStr,
+  isURL,
+  isURLInstance: (value) => isURLInstance(value),
+  getURLHref: (url) => url.href,
+  getURLOrigin,
+  unsafeProtocol,
+  hostlessProtocol,
+  slashedProtocol,
+};
+require("spark:internal").addLoader(
+  (id) => {
+    if (id !== "internal/url") throw new Error("no module " + id + " here");
+    return internalUrl;
+  },
+  (id) => {
+    throw new Error("no module " + id + " here");
+  },
+);
 
 module.exports = {
   Url,

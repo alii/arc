@@ -474,7 +474,11 @@ fn drop_handled_rejections(st: Agent) -> Agent {
   let unhandled_rejections = {
     use id <- list.filter(meta.unhandled_rejections)
     case arena.get_option(id, st.cells) {
-      Some(SPromiseData(is_handled:, ..)) -> !is_handled
+      Some(SObject(kind: PromiseObj(data:), ..)) ->
+        case arena.get_option(data.id, st.cells) {
+          Some(SPromiseData(is_handled:, ..)) -> !is_handled
+          _ -> False
+        }
       _ -> False
     }
   }

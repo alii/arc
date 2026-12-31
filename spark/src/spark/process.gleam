@@ -2,9 +2,11 @@ import arc/host.{type Context, HostMethod}
 import arc/rt/types.{type JsVal, mk_bool, mk_int, mk_string}
 import gleam/bit_array
 import gleam/list
+import gleam/option.{None, Some}
+import gleam/result
 import spark/async_hooks
 import spark/builtin.{type Builtin, Builtin}
-import spark/io.{Stderr, Stdout, Write}
+import spark/io.{Clock, CpuTime, Exit, Kill, Memory, Stderr, Stdout, Write}
 import spark/js
 import spark/platform.{type Platform}
 
@@ -17,6 +19,15 @@ pub type Process {
     platform: Platform,
     arch: String,
     pid: Int,
+    ppid: Int,
+    /// the program that runs scripts, which child_process starts again
+    exec_path: String,
+    /// the options given before the script, such as "--expose-internals"
+    exec_argv: List(String),
+    uid: Int,
+    gid: Int,
+    /// the permissions new files don't get, such as 0o022
+    umask: Int,
     /// what `process.version` reports, such as "v26.11.1"
     version: String,
     versions: List(#(String, String)),
@@ -25,11 +36,8 @@ pub type Process {
   )
 }
 
-/// node:process, which so far has env, argv, cwd, platform, arch, pid,
-/// version, versions, uptime (from the engine's clock hook), nextTick, and
-/// stdout and stderr with write, which asks through the Write want. Like
-/// node's, it's an EventEmitter, so you must pass the events module with it.
-/// Nothing here emits an event of its own yet
+/// node:process and the `process` global. It ends the program through the
+/// Exit want, so an embedder that can't end it answers that with a Failure
 pub fn builtin(process: Process) -> Builtin(host) {
   Builtin(
     specifier: "node:process",
@@ -51,34 +59,157 @@ pub fn builtin(process: Process) -> Builtin(host) {
             1,
             2,
           )
-          use text, ctx <- host.validate_string(
-            ctx,
-            host.arg_at(args, 1),
-            "chunk",
-          )
           let stream = case fd {
             1 -> Stdout
             _ -> Stderr
           }
-          io.ask(io, ctx, Write(stream:, data: bit_array.from_string(text)))
+          let chunk = host.arg_at(args, 1)
+          case host.bytes(ctx, chunk) {
+            Some(data) -> io.ask(io, ctx, Write(stream:, data:))
+            None -> {
+              use text, ctx <- host.validate_string(ctx, chunk, "chunk")
+              io.ask(io, ctx, Write(stream:, data: bit_array.from_string(text)))
+            }
+          }
+        }),
+        HostMethod("exit", 1, fn(ctx, args, _this) {
+          use code, ctx <- host.validate_integer(
+            ctx,
+            host.arg_at(args, 0),
+            "code",
+            0,
+            255,
+          )
+          io.ask(io, ctx, Exit(code:))
+        }),
+        HostMethod("kill", 2, fn(ctx, args, _this) {
+          let most = 2_147_483_647
+          use pid, ctx <- host.validate_integer(
+            ctx,
+            host.arg_at(args, 0),
+            "pid",
+            -most,
+            most,
+          )
+          use signal, ctx <- host.validate_integer(
+            ctx,
+            host.arg_at(args, 1),
+            "signal",
+            -most,
+            most,
+          )
+          io.ask(io, ctx, Kill(pid:, signal:))
+        }),
+        HostMethod("clock", 0, fn(ctx, _args, _this) { io.ask(io, ctx, Clock) }),
+        HostMethod("cpuTime", 0, fn(ctx, _args, _this) {
+          io.ask(io, ctx, CpuTime)
+        }),
+        HostMethod("memory", 0, fn(ctx, _args, _this) {
+          io.ask(io, ctx, Memory)
         }),
         ..async_hooks.context_natives()
       ]
     },
-    dependencies: ["spark:errors", "spark:loop", "node:events"],
-    optional: [],
-    exports: [
-      "env", "argv", "platform", "arch", "pid", "version", "versions", "cwd",
-      "uptime", "nextTick", "stdout", "stderr", "_events", "_eventsCount",
-      "_maxListeners",
+    dependencies: ["spark:internal", "spark:loop", "node:events"],
+    optional: [
+      "node:buffer", "node:diagnostics_channel", "node:fs", "node:os",
+      "node:path", "node:stream", "node:util",
     ],
-    globals: [],
+    exports: [
+      "_debugEnd",
+      "_debugProcess",
+      "_events",
+      "_eventsCount",
+      "_exiting",
+      "_fatalException",
+      "_getActiveHandles",
+      "_getActiveRequests",
+      "_kill",
+      "_linkedBinding",
+      "_maxListeners",
+      "_rawDebug",
+      "_startProfilerIdleNotifier",
+      "_stopProfilerIdleNotifier",
+      "_tickCallback",
+      "abort",
+      "addUncaughtExceptionCaptureCallback",
+      "allowedNodeEnvironmentFlags",
+      "arch",
+      "argv",
+      "argv0",
+      "availableMemory",
+      "binding",
+      "chdir",
+      "config",
+      "constrainedMemory",
+      "cpuUsage",
+      "cwd",
+      "debugPort",
+      "dlopen",
+      "domain",
+      "emitWarning",
+      "env",
+      "execArgv",
+      "execPath",
+      "execve",
+      "exit",
+      "exitCode",
+      "features",
+      "finalization",
+      "getActiveResourcesInfo",
+      "getBuiltinModule",
+      "getegid",
+      "geteuid",
+      "getgid",
+      "getgroups",
+      "getuid",
+      "hasUncaughtExceptionCaptureCallback",
+      "hrtime",
+      "initgroups",
+      "kill",
+      "loadEnvFile",
+      "mainModule",
+      "memoryUsage",
+      "moduleLoadList",
+      "nextTick",
+      "openStdin",
+      "pid",
+      "platform",
+      "ppid",
+      "reallyExit",
+      "ref",
+      "release",
+      "report",
+      "resourceUsage",
+      "setSourceMapsEnabled",
+      "setUncaughtExceptionCaptureCallback",
+      "setegid",
+      "seteuid",
+      "setgid",
+      "setgroups",
+      "setuid",
+      "sourceMapsEnabled",
+      "stderr",
+      "stdin",
+      "stdout",
+      "threadCpuUsage",
+      "title",
+      "umask",
+      "unref",
+      "uptime",
+      "version",
+      "versions",
+    ],
+    globals: ["process"],
   )
 }
 
 fn facts(ctx: Context(host), process: Process) -> #(JsVal, Context(host)) {
   let #(env, ctx) = host.object(ctx, strings(process.env))
   let #(argv, ctx) = host.array(ctx, list.map(process.argv, mk_string))
+  let #(exec_argv, ctx) =
+    host.array(ctx, list.map(process.exec_argv, mk_string))
+  let argv0 = list.first(process.argv) |> result.unwrap("node") |> mk_string
   let #(versions, ctx) = host.object(ctx, strings(process.versions))
   host.object(ctx, [
     #("env", env),
@@ -87,6 +218,13 @@ fn facts(ctx: Context(host), process: Process) -> #(JsVal, Context(host)) {
     #("platform", mk_string(platform.name(process.platform))),
     #("arch", mk_string(process.arch)),
     #("pid", mk_int(process.pid)),
+    #("ppid", mk_int(process.ppid)),
+    #("execPath", mk_string(process.exec_path)),
+    #("execArgv", exec_argv),
+    #("argv0", argv0),
+    #("uid", mk_int(process.uid)),
+    #("gid", mk_int(process.gid)),
+    #("umask", mk_int(process.umask)),
     #("version", mk_string(process.version)),
     #("versions", versions),
     #("stdoutIsTTY", mk_bool(process.stdout_is_tty)),

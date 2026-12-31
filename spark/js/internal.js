@@ -350,6 +350,72 @@ const zlibConstants = {
   ZSTD_error_noForwardProgress_inputEmpty: 82,
 };
 
+// node's fs constants, with linux's numbers, which are also what an Open want
+// carries
+const fsConstants = {
+  __proto__: null,
+  UV_FS_SYMLINK_DIR: 1,
+  UV_FS_SYMLINK_JUNCTION: 2,
+  O_RDONLY: 0,
+  O_WRONLY: 1,
+  O_RDWR: 2,
+  UV_DIRENT_UNKNOWN: 0,
+  UV_DIRENT_FILE: 1,
+  UV_DIRENT_DIR: 2,
+  UV_DIRENT_LINK: 3,
+  UV_DIRENT_FIFO: 4,
+  UV_DIRENT_SOCKET: 5,
+  UV_DIRENT_CHAR: 6,
+  UV_DIRENT_BLOCK: 7,
+  S_IFMT: 0o170000,
+  S_IFREG: 0o100000,
+  S_IFDIR: 0o040000,
+  S_IFCHR: 0o020000,
+  S_IFBLK: 0o060000,
+  S_IFIFO: 0o010000,
+  S_IFLNK: 0o120000,
+  S_IFSOCK: 0o140000,
+  O_CREAT: 0o100,
+  O_EXCL: 0o200,
+  UV_FS_O_FILEMAP: 0,
+  UV_FS_O_TEMPORARY: 0,
+  UV_FS_O_SHORT_LIVED: 0,
+  UV_FS_O_SEQUENTIAL: 0,
+  UV_FS_O_RANDOM: 0,
+  O_NOCTTY: 0o400,
+  O_TRUNC: 0o1000,
+  O_APPEND: 0o2000,
+  O_DIRECTORY: 0o200000,
+  O_NOATIME: 0o1000000,
+  O_NOFOLLOW: 0o400000,
+  O_SYNC: 0o4010000,
+  O_DSYNC: 0o10000,
+  O_DIRECT: 0o40000,
+  O_NONBLOCK: 0o4000,
+  S_IRWXU: 0o700,
+  S_IRUSR: 0o400,
+  S_IWUSR: 0o200,
+  S_IXUSR: 0o100,
+  S_IRWXG: 0o070,
+  S_IRGRP: 0o040,
+  S_IWGRP: 0o020,
+  S_IXGRP: 0o010,
+  S_IRWXO: 0o007,
+  S_IROTH: 0o004,
+  S_IWOTH: 0o002,
+  S_IXOTH: 0o001,
+  F_OK: 0,
+  R_OK: 4,
+  W_OK: 2,
+  X_OK: 1,
+  UV_FS_COPYFILE_EXCL: 1,
+  COPYFILE_EXCL: 1,
+  UV_FS_COPYFILE_FICLONE: 2,
+  COPYFILE_FICLONE: 2,
+  UV_FS_COPYFILE_FICLONE_FORCE: 4,
+  COPYFILE_FICLONE_FORCE: 4,
+};
+
 const ALL_PROPERTIES = 0;
 const ONLY_ENUMERABLE = 2;
 
@@ -476,15 +542,25 @@ const bindings = {
     getSystemErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
     sleep() {},
     shouldAbortOnUncaughtToggle: [0],
-    privateSymbols: {
-      arrow_message_private_symbol: Symbol("node:arrowMessage"),
-      decorated_private_symbol: Symbol("node:decorated"),
-      untransferable_object_private_symbol: Symbol("node:untransferableObject"),
-      transfer_mode_private_symbol: Symbol("node:transfer_mode"),
-      entry_point_module_private_symbol: Symbol("node:entry_point_module"),
-      host_defined_option_symbol: Symbol("node:host_defined_option_symbol"),
-      module_first_parent_private_symbol: Symbol("node:module_first_parent"),
-    },
+    privateSymbols: Object.fromEntries(
+      [
+        "arrow_message",
+        "contextify_context",
+        "decorated",
+        "entry_point_module",
+        "entry_point_promise",
+        "exit_info",
+        "module_circular_visited",
+        "module_export",
+        "module_export_names",
+        "module_first_parent",
+        "module_last_parent",
+        "module_source",
+        "source_map_data",
+        "transfer_mode",
+        "untransferable_object",
+      ].map((name) => [`${name}_private_symbol`, Symbol(`node:${name}`)]),
+    ),
   }),
   uv: () => ({
     errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
@@ -514,7 +590,13 @@ const bindings = {
     },
   }),
   os: () => ({}),
-  constants: () => ({ os: { signals: {}, errno: {} }, fs: {}, crypto: {}, zlib: zlibConstants, trace: {} }),
+  constants: () => ({
+    os: optional("node:os")?.constants ?? { signals: {}, errno: {}, priority: {} },
+    fs: fsConstants,
+    crypto: {},
+    zlib: zlibConstants,
+    trace: {},
+  }),
   config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
   icu: () => ({}),
   messaging: () => ({
@@ -526,7 +608,21 @@ const bindings = {
   string_decoder: () => ({
     encodings: ["ascii", "utf8", "base64", "utf16le", "latin1", "hex", "buffer", "base64url"],
   }),
-  symbols: () => ({}),
+  symbols: () => ({
+    messaging_clone_symbol: transferable.kClone,
+    messaging_deserialize_symbol: transferable.kDeserialize,
+    messaging_transfer_symbol: transferable.kTransfer,
+    messaging_transfer_list_symbol: transferable.kTransferList,
+    ...Object.fromEntries(
+      [
+        "async_id_symbol", "async_local_storage_context_symbol", "handle_onclose", "imported_cjs_symbol",
+        "no_message_symbol", "oninit", "onpskexchange", "owner_symbol",
+        "resource_symbol", "trigger_async_id_symbol", "vm_context_no_contextify",
+        "vm_dynamic_import_default_internal", "vm_dynamic_import_main_context_default",
+        "vm_dynamic_import_missing_flag", "vm_dynamic_import_no_callback",
+      ].map((name) => [name, Symbol(name)]),
+    ),
+  }),
   errors: () => ({ exitCodes: { kNoFailure: 0, kGenericUserError: 1 } }),
 };
 
@@ -573,10 +669,53 @@ const uvErrors = new Map([
   [-29, ["ESPIPE", "invalid seek"]],
   [-3, ["ESRCH", "no such process"]],
   [-110, ["ETIMEDOUT", "connection timed out"]],
+  [-6, ["ENXIO", "no such device or address"]],
+  [-19, ["ENODEV", "no such device"]],
+  [-25, ["ENOTTY", "inappropriate ioctl for device"]],
+  [-27, ["EFBIG", "file too large"]],
+  [-31, ["EMLINK", "too many links"]],
+  [-61, ["ENODATA", "no data available"]],
+  [-71, ["EPROTO", "protocol error"]],
+  [-75, ["EOVERFLOW", "value too large for defined data type"]],
+  [-84, ["EILSEQ", "illegal byte sequence"]],
+  [-89, ["EDESTADDRREQ", "destination address required"]],
+  [-90, ["EMSGSIZE", "message too long"]],
+  [-91, ["EPROTOTYPE", "protocol wrong type for socket"]],
+  [-92, ["ENOPROTOOPT", "protocol not available"]],
+  [-93, ["EPROTONOSUPPORT", "protocol not supported"]],
+  [-94, ["ESOCKTNOSUPPORT", "socket type not supported"]],
+  [-97, ["EAFNOSUPPORT", "address family not supported"]],
+  [-105, ["ENOBUFS", "no buffer space available"]],
+  [-108, ["ESHUTDOWN", "cannot send after transport endpoint shutdown"]],
+  [-112, ["EHOSTDOWN", "host is down"]],
+  [-114, ["EALREADY", "connection already in progress"]],
+  [-49, ["EUNATCH", "protocol driver not attached"]],
+  [-121, ["EREMOTEIO", "remote I/O error"]],
+  [-3000, ["EAI_ADDRFAMILY", "address family not supported"]],
+  [-3001, ["EAI_AGAIN", "temporary failure"]],
+  [-3002, ["EAI_BADFLAGS", "bad ai_flags value"]],
+  [-3003, ["EAI_CANCELED", "request canceled"]],
+  [-3004, ["EAI_FAIL", "permanent failure"]],
+  [-3005, ["EAI_FAMILY", "ai_family not supported"]],
+  [-3006, ["EAI_MEMORY", "out of memory"]],
+  [-3007, ["EAI_NODATA", "no address"]],
+  [-3008, ["EAI_NONAME", "unknown node or service"]],
+  [-3009, ["EAI_OVERFLOW", "argument buffer overflow"]],
+  [-3010, ["EAI_SERVICE", "service not available for socket type"]],
+  [-3011, ["EAI_SOCKTYPE", "socket type not supported"]],
+  [-3013, ["EAI_BADHINTS", "invalid value for hints"]],
+  [-3014, ["EAI_PROTOCOL", "resolved protocol is unknown"]],
+  [-4080, ["ECHARSET", "invalid Unicode character"]],
+  [-4094, ["UNKNOWN", "unknown error"]],
   [-26, ["ETXTBSY", "text file is busy"]],
   [-18, ["EXDEV", "cross-device link not permitted"]],
   [-4095, ["EOF", "end of file"]],
 ]);
+
+const uvNumbers = new Map([...uvErrors].map(([errno, [name]]) => [name, errno]));
+
+// libuv's number for an error's code, which is what node's errors carry
+const errnoOf = (code) => uvNumbers.get(code) ?? -4094;
 
 // every other port's files, and its stand-ins for modules it has no file for,
 // so we can find a name in whichever port holds it. We try other ports' files,
@@ -597,7 +736,7 @@ function missing(error) {
 // the same name
 const asking = new Set();
 
-function loadAnywhere(id) {
+function fromFiles(id) {
   for (let i = fileLoaders.length - 1; i >= 0; i--) {
     try {
       return fileLoaders[i](id);
@@ -605,6 +744,26 @@ function loadAnywhere(id) {
       if (!missing(error)) throw error;
     }
   }
+  return undefined;
+}
+
+function fromHolder(id) {
+  const holder = holders.get(id);
+  if (holder === undefined || asking.has(id) || !loop.modules.has(holder)) {
+    return undefined;
+  }
+  asking.add(id);
+  try {
+    loop.modules.load(holder);
+  } finally {
+    asking.delete(id);
+  }
+  return fromFiles(id);
+}
+
+function loadAnywhere(id) {
+  const found = fromFiles(id) ?? fromHolder(id);
+  if (found !== undefined) return found;
   try {
     return own(id);
   } catch (error) {
@@ -625,9 +784,82 @@ function loadAnywhere(id) {
   throw new Error("no module " + id + " in any port");
 }
 
+// which builtin holds each of node's files, for the ones that haven't loaded
+const holders = new Map(
+  Object.entries({
+    "node:assert": ["assert", "internal/assert/assertion_error", "internal/assert/utils"],
+    "node:console": [
+      "console", "internal/cli_table", "internal/console/constructor",
+      "internal/console/global",
+    ],
+    "node:events": [
+      "events", "internal/events/abort_listener", "internal/events/symbols",
+      "internal/fixed_queue",
+    ],
+    "node:fs": [
+      "fs", "internal/fs/cp/cp", "internal/fs/dir", "internal/fs/glob",
+      "internal/fs/promises", "internal/fs/read/context",
+      "internal/fs/recursive_watch", "internal/fs/rimraf",
+      "internal/fs/streams", "internal/fs/sync_write_stream",
+      "internal/fs/utils", "internal/fs/watchers",
+    ],
+    "node:module": [
+      "internal/modules/cjs/loader", "internal/modules/customization_hooks",
+      "internal/modules/esm/get_format", "internal/modules/esm/resolve",
+      "internal/modules/helpers", "internal/modules/package_json_reader",
+      "internal/modules/package_map",
+    ],
+    "node:process": ["internal/process/per_thread", "internal/process/warning"],
+    "node:stream": [
+      "stream", "stream/consumers", "stream/promises",
+      ...[
+        "compose", "destroy", "duplex", "duplexify", "duplexpair", "from",
+        "lazy_transform", "legacy", "operators", "passthrough", "pipeline",
+        "readable", "state", "transform", "utils", "writable",
+      ].map((name) => `internal/streams/${name}`),
+    ],
+    "node:stream/web": [
+      "stream/web",
+      ...[
+        "adapters", "compression", "encoding", "queuingstrategies",
+        "readablestream", "transfer", "transformstream", "util",
+        "writablestream",
+      ].map((name) => `internal/webstreams/${name}`),
+    ],
+    "node:timers": [
+      "timers", "timers/promises", "internal/timers", "internal/linkedlist",
+      "internal/priority_queue",
+    ],
+    "node:url": ["internal/url"],
+    "node:util": [
+      "util", "internal/assert/myers_diff", "internal/mime",
+      "internal/util/comparisons", "internal/util/debounce",
+      "internal/util/diff", "internal/util/parse_args/parse_args",
+      "internal/util/parse_args/utils", "internal/util/throttle",
+    ],
+    "node:worker_threads": ["internal/worker/io"],
+    "node:crypto": [
+      "crypto", "internal/crypto/hash", "internal/crypto/hashnames",
+      "internal/crypto/random", "internal/crypto/util",
+    ],
+    "node:zlib": ["zlib"],
+    "spark:blob": ["blob", "internal/blob", "internal/file"],
+    "spark:dom_events": ["internal/abort_controller", "internal/event_target"],
+  }).flatMap(([holder, ids]) => ids.map((id) => [id, holder])),
+);
+
+const madeBindings = new Map();
+
 function internalBinding(name) {
-  if (!(name in bindings)) throw new Error("no binding " + name + " here");
-  return bindings[name]();
+  if (madeBindings.has(name)) return madeBindings.get(name);
+  if (!(name in bindings)) {
+    const error = new Error("No such binding: " + name);
+    error.code = "ERR_INVALID_MODULE";
+    throw error;
+  }
+  const made = bindings[name]();
+  madeBindings.set(name, made);
+  return made;
 }
 
 // the `process` the files see, built on the real one if it was passed
@@ -635,6 +867,7 @@ let seenProcess;
 function processForFiles() {
   if (seenProcess !== undefined) return seenProcess;
   const real = optional("node:process");
+  if (real?.emitWarning !== undefined) return (seenProcess = real);
   seenProcess = {
     __proto__: real ?? null,
     env: real?.env ?? {},
@@ -652,6 +885,28 @@ function processForFiles() {
   return seenProcess;
 }
 
+// how node's own objects are cloned and transferred. Node marks them with a
+// property that scripts can't see, and we keep the marks here
+const transferable = {
+  modes: new WeakMap(),
+  pinned: new WeakSet(),
+  kTransferable: 1,
+  kCloneable: 2,
+  kClone: Symbol("messaging_clone_symbol"),
+  kDeserialize: Symbol("messaging_deserialize_symbol"),
+  kTransfer: Symbol("messaging_transfer_symbol"),
+  kTransferList: Symbol("messaging_transfer_list_symbol"),
+  setup() {},
+  markTransferMode(object, cloneable = false, moves = false) {
+    if (object === null) return;
+    if (typeof object !== "object" && typeof object !== "function") return;
+    transferable.modes.set(object, (cloneable ? 2 : 0) | (moves ? 1 : 0));
+  },
+  isPinned: (object) => transferable.pinned.has(object),
+  structuredClone: (...args) =>
+    loop.modules.load("spark:structured_clone").structuredClone(...args),
+};
+
 const shims = {
   // node runs this once at startup
   afterLoad: {
@@ -666,20 +921,29 @@ const shims = {
   vm: () => {
     throw new Error("vm is not here");
   },
-  util: () => load("internal/util/inspect"),
-  "internal/url": () => ({
-    ...optional("node:url"),
-    isURL: (self) =>
-      Boolean(
-        self?.href &&
-        self.protocol &&
-        self.auth === undefined &&
-        self.path === undefined,
-      ),
+  util: () => ({
+    ...load("internal/util/inspect"),
+    getSystemErrorName: (error) => load("internal/util").getSystemErrorName(error),
   }),
+  "internal/encoding": () => {
+    const has = loop.modules.has("spark:encoding");
+    const { TextEncoder, TextDecoder } = has ? loop.modules.load("spark:encoding") : {};
+    return {
+      TextEncoder,
+      TextDecoder,
+      getUtf8Decoder: () => new TextDecoder("utf-8", { ignoreBOM: true }),
+    };
+  },
+  "internal/url": () => {
+    optional("node:url");
+    return fromFiles("internal/url") ?? {};
+  },
   "internal/options": () => ({
-    getOptionValue: (name) => optionDefaults[name],
+    getOptionValue,
     getEmbedderOptions: () => ({}),
+    refreshOptions() {},
+    getAllowUnauthorized: () =>
+      processForFiles().env.NODE_TLS_REJECT_UNAUTHORIZED === "0",
   }),
   "internal/process/task_queues": () => ({
     queueMicrotask: (callback) => {
@@ -693,9 +957,55 @@ const shims = {
   "internal/process/execution": () => ({}),
   "internal/source_map/source_map_cache": () => ({ findSourceMap: () => undefined }),
   "internal/trace_events": () => ({
+    usePerfetto: false,
     isTraceCategoryEnabled: () => false,
+    categoryEnabledChecker: () => () => false,
+    nodeTraceEventCategory: (category) => `node,${category}`,
+    kAsyncBegin: 98,
+    kAsyncEnd: 101,
+    kSyncBegin: 66,
+    kSyncEnd: 69,
+    kTraceCount: 67,
+    kTraceInstant: 110,
     trace() {},
   }),
+  // async hooks never fire here, so ids are only given out, not followed
+  "internal/async_hooks": () => {
+    const none = () => {};
+    let last = 1;
+    const { async_id_symbol: id } = internalBinding("symbols");
+    const never = () => false;
+    return {
+      executionAsyncId: () => 0,
+      triggerAsyncId: () => 0,
+      executionAsyncResource: () => ({}),
+      symbols: internalBinding("symbols"),
+      newAsyncId: () => ++last,
+      getOrSetAsyncId: (object) => (object[id] ??= ++last),
+      getDefaultTriggerAsyncId: () => 0,
+      defaultTriggerAsyncIdScope: (asyncId, block, ...args) => block(...args),
+      clearDefaultTriggerAsyncId: none,
+      clearAsyncIdStack: none,
+      hasAsyncIdStack: never,
+      enabledHooksExist: never,
+      initHooksExist: never,
+      afterHooksExist: never,
+      destroyHooksExist: never,
+      emitInit: none,
+      emitBefore: none,
+      emitAfter: none,
+      emitDestroy: none,
+      registerDestroyHook: none,
+      useDomainTrampoline: none,
+    };
+  },
+  "internal/async_context_frame": () => ({
+    enabled: true,
+    current: native.getContext,
+    exchange: native.setContext,
+    set: native.setContext,
+  }),
+  "internal/worker/js_transferable": () => transferable,
   "internal/tty": () => ({ getColorDepth: () => 1, hasColors: () => false }),
   "internal/bootstrap/realm": () => ({
     BuiltinModule: { exists: () => false, canBeRequiredByUsers: () => false },
@@ -714,17 +1024,117 @@ const shims = {
   }),
 };
 
+// node's command line options that aren't plain switches that start off
 const optionDefaults = {
   __proto__: null,
-  "--eval": "",
-  "--pending-deprecation": false,
-  "--no-deprecation": false,
-  "--trace-deprecation": false,
-  "--throw-deprecation": false,
-  "--experimental-require-module": false,
-  "--enable-source-maps": false,
   "--stack-trace-limit": 10,
+  "--max-http-header-size": 16384,
+  "--network-family-autoselection-attempt-timeout": 500,
+  "--secure-heap": 0,
+  "--secure-heap-min": 2,
+  "--heapsnapshot-near-heap-limit": 0,
+  "--test-concurrency": 0,
+  "--test-timeout": 0,
+  "--test-random-seed": 0,
+  "--test-coverage-lines": 0,
+  "--test-coverage-branches": 0,
+  "--test-coverage-functions": 0,
+  "--test-isolation": "process",
+  "--watch-kill-signal": "SIGTERM",
+  "--tls-cipher-list": [
+    "TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256",
+    "TLS_AES_128_GCM_SHA256", "ECDHE-RSA-AES128-GCM-SHA256",
+    "ECDHE-ECDSA-AES128-GCM-SHA256", "ECDHE-RSA-AES256-GCM-SHA384",
+    "ECDHE-ECDSA-AES256-GCM-SHA384", "DHE-RSA-AES128-GCM-SHA256",
+    "ECDHE-RSA-AES128-SHA256", "DHE-RSA-AES128-SHA256",
+    "ECDHE-RSA-AES256-SHA384", "DHE-RSA-AES256-SHA384",
+    "ECDHE-RSA-AES256-SHA256", "DHE-RSA-AES256-SHA256", "HIGH", "!aNULL",
+    "!eNULL", "!EXPORT", "!DES", "!RC4", "!MD5", "!PSK", "!SRP", "!CAMELLIA",
+  ].join(":"),
 };
+for (const name of [
+  "addons", "async-context-frame", "deprecation", "experimental-detect-module",
+  "experimental-global-navigator", "experimental-repl-await",
+  "experimental-require-module", "experimental-websocket",
+  "global-search-paths", "network-family-autoselection", "require-module",
+  "warnings",
+]) {
+  optionDefaults[`--${name}`] = true;
+}
+for (const name of [
+  "diagnostic-dir", "disable-proto", "dns-result-order", "eval",
+  "experimental-config-file", "experimental-package-map",
+  "heapsnapshot-signal", "icu-data-dir", "input-type", "localstorage-file",
+  "openssl-config", "redirect-warnings", "report-dir", "report-filename",
+  "test-global-setup", "test-rerun-failures", "test-shard", "title",
+  "tls-keylog", "trace-event-categories", "trace-require-module",
+  "unhandled-rejections", "vfs-load",
+]) {
+  optionDefaults[`--${name}`] = "";
+}
+for (const name of [
+  "conditions", "disable-warning", "env-file", "env-file-if-exists",
+  "experimental-loader", "import", "require", "security-revert",
+  "test-coverage-exclude", "test-coverage-include", "test-name-pattern",
+  "test-reporter", "test-reporter-destination", "test-skip-pattern",
+  "watch-path",
+]) {
+  optionDefaults[`--${name}`] = [];
+}
+
+const optionAliases = {
+  __proto__: null,
+  "-C": "--conditions",
+  "-e": "--eval",
+  "-p": "--print",
+  "-r": "--require",
+  "--es-module-specifier-resolution": "--experimental-specifier-resolution",
+  "--loader": "--experimental-loader",
+};
+
+// reads options as node's own parser does
+function parseOptions(args) {
+  const values = { __proto__: null };
+  for (let i = 0; i < args.length; i++) {
+    let name = args[i];
+    let value;
+    const equals = name.startsWith("--") ? name.indexOf("=") : -1;
+    if (equals !== -1) {
+      value = name.slice(equals + 1);
+      name = name.slice(0, equals);
+    }
+    if (name.startsWith("--")) name = "--" + name.slice(2).replaceAll("_", "-");
+    name = optionAliases[name] ?? name;
+    if (name.startsWith("--no-")) {
+      values["--" + name.slice(5)] = false;
+      continue;
+    }
+    const initial = optionDefaults[name];
+    if (initial === undefined || typeof initial === "boolean") {
+      values[name] = true;
+      continue;
+    }
+    value ??= args[++i] ?? "";
+    if (Array.isArray(initial)) {
+      (values[name] ??= []).push(value);
+    } else {
+      values[name] = typeof initial === "number" ? Number(value) : value;
+    }
+  }
+  return values;
+}
+
+let givenOptions;
+
+function getOptionValue(name) {
+  if (givenOptions === undefined) {
+    const real = optional("node:process");
+    const fromEnv = real?.env?.NODE_OPTIONS?.match(/\S+/g) ?? [];
+    givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
+  }
+  if (name.startsWith("--no-")) return !getOptionValue("--" + name.slice(5));
+  return givenOptions[name] ?? optionDefaults[name] ?? false;
+}
 
 const files = {
   "internal/errors": function (module, exports, require, process, primordials, internalBinding) {
@@ -6744,6 +7154,694 @@ const files = {
       isZeroWidthCodePoint,
     };
   },
+  "internal/webidl": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayBufferIsView,
+      ArrayBufferPrototypeGetResizable,
+      ArrayIsArray,
+      ArrayPrototypePush,
+      ArrayPrototypeToSorted,
+      BigInt,
+      DataViewPrototypeGetBuffer,
+      FunctionPrototypeCall,
+      MathAbs,
+      MathMax,
+      MathMin,
+      MathPow,
+      MathSign,
+      MathTrunc,
+      Number,
+      NumberIsFinite,
+      NumberIsNaN,
+      NumberMAX_SAFE_INTEGER,
+      NumberMIN_SAFE_INTEGER,
+      ObjectPrototypeHasOwnProperty,
+      SafeArrayIterator,
+      SafeSet,
+      String,
+      StringPrototypeToWellFormed,
+      SymbolIterator,
+      TypeError,
+      TypedArrayPrototypeGetBuffer,
+      TypedArrayPrototypeGetSymbolToStringTag,
+    } = primordials;
+
+    const { kEmptyObject, setOwnProperty } = require('internal/util');
+    const {
+      isSharedArrayBuffer,
+      isTypedArray,
+    } = require('internal/util/types');
+
+    const { getSharedArrayBufferGrowable } = internalBinding('util');
+
+    const BIGINT_2_63 = 1n << 63n;
+    const BIGINT_2_64 = 1n << 64n;
+
+    const converters = { __proto__: null };
+
+    function codedTypeError(message, code) {
+      const err = new TypeError(message);
+      setOwnProperty(err, 'code', code);
+      return err;
+    }
+
+    function makeException(message, options = kEmptyObject) {
+      const prefix = options.prefix ? options.prefix + ': ' : '';
+      const context = options.context?.length === 0 ?
+        '' : (options.context ?? 'Value') + ' ';
+      return codedTypeError(
+        `${prefix}${context}${message}`,
+        options.code || 'ERR_INVALID_ARG_TYPE',
+      );
+    }
+
+    function makeOptions(options, context = options.context, code = options.code) {
+      return {
+        prefix: options.prefix,
+        context,
+        code,
+        enforceRange: options.enforceRange,
+        clamp: options.clamp,
+        allowShared: options.allowShared,
+        allowResizable: options.allowResizable,
+      };
+    }
+
+    function type(V) {
+      switch (typeof V) {
+        case 'undefined':
+          return 'Undefined';
+        case 'boolean':
+          return 'Boolean';
+        case 'string':
+          return 'String';
+        case 'symbol':
+          return 'Symbol';
+        case 'number':
+          return 'Number';
+        case 'bigint':
+          return 'BigInt';
+        case 'object':
+        case 'function':
+        default:
+          if (V === null) {
+            return 'Null';
+          }
+          return 'Object';
+      }
+    }
+
+    function integerPart(n) {
+      const integer = Math.trunc(n);
+      return integer === 0 ? 0 : integer;
+    }
+
+    function evenRound(x) {
+      const i = integerPart(x);
+      const remainder = Math.abs(x % 1);
+      const sign = MathSign(x);
+      if (remainder === 0.5) {
+        return i % 2 === 0 ? i : i + sign;
+      }
+      const r = remainder < 0.5 ? i : i + sign;
+      if (r === 0) {
+        return 0;
+      }
+      return r;
+    }
+
+    function pow2(exponent) {
+      if (exponent < 31) {
+        return 1 << exponent;
+      }
+      if (exponent === 31) {
+        return 0x8000_0000;
+      }
+      if (exponent === 32) {
+        return 0x1_0000_0000;
+      }
+      return Math.pow(2, exponent);
+    }
+
+    function modulo(x, y) {
+      const r = x % y;
+      if (r === 0) {
+        return 0;
+      }
+      return r > 0 ? r : r + y;
+    }
+
+    function bigIntModulo(x, y) {
+      const r = x % y;
+      return r >= 0n ? r : r + y;
+    }
+
+    function toNumber(V, options = kEmptyObject) {
+      if (typeof V === 'bigint') {
+        throw makeException(
+          'is a BigInt and cannot be converted to a number.',
+          options);
+      }
+      if (typeof V === 'symbol') {
+        throw makeException(
+          'is a Symbol and cannot be converted to a number.',
+          options);
+      }
+
+      return +V;
+    }
+
+    function toString(V, options = kEmptyObject) {
+      if (typeof V === 'symbol') {
+        throw makeException(
+          'is a Symbol and cannot be converted to a string.',
+          options);
+      }
+
+      return String(V);
+    }
+
+    function convertToInt(
+      V,
+      bitLength,
+      signedness = 'unsigned',
+      options = kEmptyObject,
+    ) {
+      const signed = signedness === 'signed';
+      let upperBound;
+      let lowerBound;
+
+      if (bitLength === 64) {
+        upperBound = NumberMAX_SAFE_INTEGER;
+        lowerBound = signed ? NumberMIN_SAFE_INTEGER : 0;
+      } else if (!signed) {
+        lowerBound = 0;
+        if (bitLength === 8) {
+          upperBound = 0xff;
+        } else if (bitLength === 16) {
+          upperBound = 0xffff;
+        } else if (bitLength === 32) {
+          upperBound = 0xffff_ffff;
+        } else {
+          upperBound = pow2(bitLength) - 1;
+        }
+      } else if (bitLength === 8) {
+        lowerBound = -0x80;
+        upperBound = 0x7f;
+      } else if (bitLength === 16) {
+        lowerBound = -0x8000;
+        upperBound = 0x7fff;
+      } else if (bitLength === 32) {
+        lowerBound = -0x8000_0000;
+        upperBound = 0x7fff_ffff;
+      } else {
+        lowerBound = -pow2(bitLength - 1);
+        upperBound = pow2(bitLength - 1) - 1;
+      }
+
+      let x;
+      if (typeof V === 'number') {
+        if (V >= lowerBound && V <= upperBound) {
+          const integer = Math.trunc(V);
+          if (integer === V) {
+            return V === 0 ? 0 : V;
+          }
+          if (options !== kEmptyObject && options.clamp) {
+            return evenRound(V);
+          }
+          return integer === 0 ? 0 : integer;
+        }
+        if (options !== kEmptyObject && options.enforceRange) {
+          if (!Number.isFinite(V)) {
+            throw makeException(
+              'is not a finite number.',
+              options);
+          }
+
+          const integer = integerPart(V);
+          if (integer < lowerBound || integer > upperBound) {
+            throw makeException(
+              `is outside the expected range of ${lowerBound} to ${upperBound}.`,
+              makeOptions(options, options.context, 'ERR_OUT_OF_RANGE'));
+          }
+
+          return integer;
+        }
+        if (options !== kEmptyObject && options.clamp && !Number.isNaN(V)) {
+          if (V <= lowerBound) {
+            return lowerBound === 0 ? 0 : lowerBound;
+          }
+          if (V >= upperBound) {
+            return upperBound === 0 ? 0 : upperBound;
+          }
+        }
+        x = V;
+      } else {
+        x = toNumber(V, options);
+      }
+      if (x === 0) {
+        x = 0;
+      }
+
+      if (options.enforceRange) {
+        if (!Number.isFinite(x)) {
+          throw makeException(
+            'is not a finite number.',
+            options);
+        }
+
+        x = integerPart(x);
+
+        if (x < lowerBound || x > upperBound) {
+          throw makeException(
+            `is outside the expected range of ${lowerBound} to ${upperBound}.`,
+            makeOptions(options, options.context, 'ERR_OUT_OF_RANGE'));
+        }
+
+        return x;
+      }
+
+      if (options.clamp && !Number.isNaN(x)) {
+        x = Math.min(Math.max(x, lowerBound), upperBound);
+        return evenRound(x);
+      }
+
+      if (!Number.isFinite(x) || x === 0) {
+        return 0;
+      }
+
+      x = integerPart(x);
+
+      if (x >= lowerBound && x <= upperBound) {
+        return x;
+      }
+
+      if (bitLength === 64) {
+        let xBigInt = BigInt(x);
+        xBigInt = bigIntModulo(xBigInt, BIGINT_2_64);
+
+        if (signed && xBigInt >= BIGINT_2_63) {
+          return Number(xBigInt - BIGINT_2_64);
+        }
+
+        return Number(xBigInt);
+      }
+
+      if (bitLength === 8) {
+        return signed ? (x << 24) >> 24 : x & 0xff;
+      }
+      if (bitLength === 16) {
+        return signed ? (x << 16) >> 16 : x & 0xffff;
+      }
+      if (bitLength === 32) {
+        return signed ? x | 0 : x >>> 0;
+      }
+
+      const twoToTheBitLength = pow2(bitLength);
+      x = modulo(x, twoToTheBitLength);
+
+      if (signed && x >= pow2(bitLength - 1)) {
+        return x - twoToTheBitLength;
+      }
+
+      return x;
+    }
+
+    function createIntegerConverter(bitLength, signedness = 'unsigned') {
+      return (V, options = kEmptyObject) => {
+        return convertToInt(V, bitLength, signedness, options);
+      };
+    }
+
+    converters.boolean = (V) => {
+      return !!V;
+    };
+
+    converters.object = (V, options = kEmptyObject) => {
+      if (type(V) !== 'Object') {
+        throw makeException(
+          'is not an object.',
+          options,
+        );
+      }
+      return V;
+    };
+
+    converters.octet = createIntegerConverter(8);
+
+    converters['unsigned short'] = createIntegerConverter(16);
+
+    converters['unsigned long'] = createIntegerConverter(32);
+
+    converters['long long'] = createIntegerConverter(64, 'signed');
+
+    converters.DOMString = function DOMString(V, options = kEmptyObject) {
+      return toString(V, options);
+    };
+
+    converters.USVString = function USVString(V, options = kEmptyObject) {
+      return converters.DOMString(V, options).toWellFormed();
+    };
+
+    function requiredArguments(length, required, options = kEmptyObject) {
+      if (length < required) {
+        throw makeException(
+          `${required} argument${
+            required === 1 ? '' : 's'
+          } required, but only ${length} present.`,
+          makeOptions(options, '', 'ERR_MISSING_ARGS'));
+      }
+    }
+
+    function createEnumConverter(name, values) {
+      const E = new SafeSet(new SafeArrayIterator(values));
+
+      return function(V, options = kEmptyObject) {
+        const S = toString(V, options);
+
+        if (!E.has(S)) {
+          throw makeException(
+            `'${S}' is not a valid enum value of type ${name}.`,
+            makeOptions(options, options.context, 'ERR_INVALID_ARG_VALUE'));
+        }
+
+        return S;
+      };
+    }
+
+    function dictionaryMemberContext(key, options) {
+      return options.context ? `${key} in ${options.context}` : key;
+    }
+
+    function sequenceElementContext(index, options) {
+      return `${options.context ?? 'Value'}[${index}]`;
+    }
+
+    function missingDictionaryMemberMessage(dictionaryName, key) {
+      return `cannot be converted to '${dictionaryName}' because ` +
+        `'${key}' is required in '${dictionaryName}'.`;
+    }
+
+    function createDictionaryConverter(
+      dictionaryName,
+      members,
+    ) {
+      const compareMembers = (a, b) => {
+        if (a.key === b.key) {
+          return 0;
+        }
+        return a.key < b.key ? -1 : 1;
+      };
+
+      const dictionaries = Array.isArray(members[0]) ? members : [members];
+      const sortedMembers = [];
+
+      function ownMember(member, key) {
+        return ObjectPrototypeHasOwnProperty(member, key) ? member[key] : undefined;
+      }
+
+      let anyMissingMemberHandling = false;
+
+      for (let i = 0; i < dictionaries.length; i++) {
+        const sortedDictionary = dictionaries[i].toSorted(compareMembers);
+        for (let j = 0; j < sortedDictionary.length; j++) {
+          const member = sortedDictionary[j];
+          const defaultValue = ownMember(member, 'defaultValue');
+          const required = ownMember(member, 'required');
+          if (typeof defaultValue === 'function' || required) {
+            anyMissingMemberHandling = true;
+          }
+          setOwnProperty(sortedMembers, sortedMembers.length, {
+            key: ownMember(member, 'key'),
+            converter: ownMember(member, 'converter'),
+            defaultValue,
+            required,
+            validator: ownMember(member, 'validator'),
+          });
+        }
+      }
+
+      const hasMissingMemberHandling = anyMissingMemberHandling;
+
+      return function(jsDict, options = kEmptyObject) {
+        if (jsDict != null && type(jsDict) !== 'Object') {
+          throw makeException(
+            'cannot be converted to a dictionary',
+            options,
+          );
+        }
+
+        const idlDict = { __proto__: null };
+        if (jsDict == null && !hasMissingMemberHandling) return idlDict;
+
+        for (let i = 0; i < sortedMembers.length; i++) {
+          const member = sortedMembers[i];
+          const key = member.key;
+          const jsMemberValue = jsDict == null ? undefined : jsDict[key];
+
+          if (jsMemberValue !== undefined) {
+            const converter = member.converter;
+            const idlMemberValue = converter(
+              jsMemberValue,
+              makeOptions(options, dictionaryMemberContext(key, options)),
+            );
+            member.validator?.(idlMemberValue, jsDict);
+            idlDict[key] = idlMemberValue;
+          } else if (hasMissingMemberHandling) {
+            if (typeof member.defaultValue === 'function') {
+              idlDict[key] = member.defaultValue();
+            } else if (member.required) {
+              throw makeException(
+                missingDictionaryMemberMessage(dictionaryName, key),
+                makeOptions(options, options.context, 'ERR_MISSING_OPTION'));
+            }
+          }
+        }
+
+        return idlDict;
+      };
+    }
+
+    function createSequenceConverter(converter) {
+      return function(V, options = kEmptyObject, method = undefined) {
+        if (type(V) !== 'Object') {
+          throw makeException(
+            'cannot be converted to sequence.',
+            options);
+        }
+
+        if (method === undefined) {
+          method = V[SymbolIterator];
+        }
+        if (typeof method !== 'function') {
+          throw makeException(
+            'cannot be converted to sequence.',
+            options);
+        }
+
+        const iterator = FunctionPrototypeCall(method, V);
+        if (type(iterator) !== 'Object') {
+          throw makeException(
+            'cannot be converted to sequence.',
+            options);
+        }
+        const nextMethod = iterator.next;
+        if (typeof nextMethod !== 'function') {
+          throw makeException(
+            'cannot be converted to sequence.',
+            options);
+        }
+
+        const idlSequence = [];
+        while (true) {
+          const next = FunctionPrototypeCall(nextMethod, iterator);
+          if (type(next) !== 'Object') {
+            throw makeException(
+              'cannot be converted to sequence.',
+              options);
+          }
+          if (next.done) {
+            break;
+          }
+          const idlValue = converter(
+            next.value,
+            makeOptions(options, sequenceElementContext(idlSequence.length, options)),
+          );
+          idlSequence.push(idlValue);
+        }
+        return idlSequence;
+      };
+    }
+
+    function createInterfaceConverter(name, brandCheck) {
+      return (V, options = kEmptyObject) => {
+        if (brandCheck(V)) {
+          return V;
+        }
+        throw makeException(
+          `is not of type ${name}.`,
+          options);
+      };
+    }
+
+    function getViewedArrayBuffer(V) {
+      return isTypedArray(V) ?
+        V.buffer : DataViewPrototypeGetBuffer(V);
+    }
+
+    converters.ArrayBufferView = (V, options = kEmptyObject) => {
+      if (!ArrayBuffer.isView(V)) {
+        throw makeException('is not an ArrayBufferView.', options);
+      }
+      validateBufferSourceBacking(getViewedArrayBuffer(V), options);
+      return V;
+    };
+
+    function validateBufferSourceBacking(buffer, options) {
+      let resizable;
+      try {
+        resizable = ArrayBufferPrototypeGetResizable(buffer);
+      } catch {
+        if (!options.allowShared) {
+          throw makeException(
+            'is a view on a SharedArrayBuffer, which is not allowed.',
+            options);
+        }
+        validateAllowGrowableSharedArrayBuffer(buffer, options);
+        return;
+      }
+
+      validateAllowResizableArrayBuffer(resizable, options);
+    }
+
+    function validateAllowGrowableSharedArrayBuffer(buffer, options) {
+      if (!options.allowResizable &&
+          FunctionPrototypeCall(getSharedArrayBufferGrowable, buffer)) {
+        throw makeException(
+          'is backed by a growable SharedArrayBuffer, which is not allowed.',
+          options);
+      }
+    }
+
+    function validateAllowResizableArrayBuffer(resizable, options) {
+      if (resizable && !options.allowResizable) {
+        throw makeException(
+          'is backed by a resizable ArrayBuffer, which is not allowed.',
+          options);
+      }
+    }
+
+    converters.Uint8Array = (V, options = kEmptyObject) => {
+      if (!ArrayBuffer.isView(V) ||
+        TypedArrayPrototypeGetSymbolToStringTag(V) !== 'Uint8Array') {
+        throw makeException(
+          'is not an Uint8Array object.',
+          options);
+      }
+      validateBufferSourceBacking(V.buffer, options);
+
+      return V;
+    };
+
+    converters.BufferSource = (V, options = kEmptyObject) => {
+      if (ArrayBuffer.isView(V)) {
+        const buffer = getViewedArrayBuffer(V);
+        let resizable;
+        try {
+          resizable = ArrayBufferPrototypeGetResizable(buffer);
+        } catch {
+          throw makeException(
+            'is a view on a SharedArrayBuffer, which is not allowed.',
+            options);
+        }
+        if (resizable && !options.allowResizable) {
+          throw makeException(
+            'is backed by a resizable ArrayBuffer, which is not allowed.',
+            options);
+        }
+        return V;
+      }
+
+      let resizable;
+      try {
+        resizable = ArrayBufferPrototypeGetResizable(V);
+      } catch {
+        throw makeException(
+          'is not instance of ArrayBuffer, Buffer, TypedArray, or DataView.',
+          options);
+      }
+
+      if (resizable && !options.allowResizable) {
+        throw makeException(
+          'is backed by a resizable ArrayBuffer, which is not allowed.',
+          options);
+      }
+
+      return V;
+    };
+
+    converters.AllowSharedBufferSource = (V, options = kEmptyObject) => {
+      if (ArrayBuffer.isView(V)) {
+        const buffer = getViewedArrayBuffer(V);
+        let resizable;
+        try {
+          resizable = ArrayBufferPrototypeGetResizable(buffer);
+        } catch {
+          validateAllowGrowableSharedArrayBuffer(buffer, options);
+          return V;
+        }
+        validateAllowResizableArrayBuffer(resizable, options);
+        return V;
+      }
+
+      let resizable;
+      try {
+        resizable = ArrayBufferPrototypeGetResizable(V);
+      } catch {
+        if (isSharedArrayBuffer(V)) {
+          validateAllowGrowableSharedArrayBuffer(V, options);
+          return V;
+        }
+        throw makeException(
+          'is not instance of ArrayBuffer, SharedArrayBuffer, Buffer, ' +
+          'TypedArray, or DataView.',
+          options);
+      }
+
+      validateAllowResizableArrayBuffer(resizable, options);
+      return V;
+    };
+
+    converters['sequence<DOMString>'] =
+      createSequenceConverter(converters.DOMString);
+
+    converters['sequence<object>'] =
+      createSequenceConverter(converters.object);
+
+    converters.StructuredSerializeOptions = createDictionaryConverter(
+      'StructuredSerializeOptions',
+      [
+        {
+          key: 'transfer',
+          converter: converters['sequence<object>'],
+          defaultValue: () => [],
+        },
+      ],
+    );
+
+    module.exports = {
+      converters,
+      convertToInt,
+      createDictionaryConverter,
+      createEnumConverter,
+      createInterfaceConverter,
+      createSequenceConverter,
+      requiredArguments,
+      type,
+    };
+  },
   "internal/assert": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 
@@ -7324,13 +8422,16 @@ function own(name) {
   if (!Object.hasOwn(files, name)) {
     throw new Error("no module " + name + " in this port");
   }
+  // loading process can ask for this same file
+  const process = shims.process();
+  if (loaded.has(name)) return loaded.get(name).exports;
   const made = { exports: {} };
   loaded.set(name, made);
   files[name](
     made,
     made.exports,
     load,
-    shims.process(),
+    process,
     shims.primordials,
     shims.internalBinding,
   );
@@ -7361,11 +8462,85 @@ function load(name) {
   return shims.fallback(name);
 }
 
+// runs files taken from node. A file's requires are answered from `standIns`,
+// then `files`, then the public modules the port's own `require` reaches, then
+// whatever other ports hold
+function port(require, files, standIns = {}) {
+  const loaded = new Map();
+
+  function own(name) {
+    if (loaded.has(name)) return loaded.get(name).exports;
+    if (Object.hasOwn(standIns, name)) {
+      const made = { exports: undefined };
+      made.exports = standIns[name](name);
+      loaded.set(name, made);
+      return made.exports;
+    }
+    if (!Object.hasOwn(files, name)) {
+      throw new Error("no module " + name + " in this port");
+    }
+    const process = processForFiles();
+    if (loaded.has(name)) return loaded.get(name).exports;
+    const made = { exports: {} };
+    loaded.set(name, made);
+    try {
+      files[name](
+        made,
+        made.exports,
+        load,
+        process,
+        primordials,
+        internalBinding,
+      );
+    } catch (error) {
+      loaded.delete(name);
+      throw error;
+    }
+    return made.exports;
+  }
+
+  function shared(name) {
+    if (!Object.hasOwn(files, name)) {
+      throw new Error("no module " + name + " in this port");
+    }
+    return own(name);
+  }
+
+  function load(name) {
+    if (Object.hasOwn(standIns, name) || Object.hasOwn(files, name)) {
+      return own(name);
+    }
+    if (require.reaches(name)) return require(name);
+    return loadAnywhere(name);
+  }
+
+  addLoader(shared, own);
+  return load;
+}
+
+// a stand-in for a file that a public module's port holds
+function within(require, specifier) {
+  return (name) => {
+    require(specifier);
+    return loadAnywhere(name);
+  };
+}
+
+function addBinding(name, make) {
+  madeBindings.delete(name);
+  bindings[name] = make;
+}
+
 module.exports = {
+  transferable,
   load,
   find: loadAnywhere,
   addLoader,
+  addBinding,
+  port,
+  within,
   primordials,
   internalBinding,
+  errnoOf,
   process: processForFiles,
 };

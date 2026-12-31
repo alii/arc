@@ -12,7 +12,11 @@ pub fn builtin() -> Builtin(host) {
     natives: fn(_io: Io) { [] },
     dependencies: ["spark:errors"],
     optional: [],
-    exports: ["BlockList", "SocketAddress", "isIP", "isIPv4", "isIPv6"],
+    exports: [
+      "BlockList", "SocketAddress", "getDefaultAutoSelectFamily",
+      "getDefaultAutoSelectFamilyAttemptTimeout", "isIP", "isIPv4", "isIPv6",
+      "setDefaultAutoSelectFamily", "setDefaultAutoSelectFamilyAttemptTimeout",
+    ],
     globals: [],
   )
 }

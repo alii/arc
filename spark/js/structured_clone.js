@@ -5,7 +5,7 @@
 // references, and throws a DataCloneError for anything it can't copy
 
 const { kind, tracksLength } = native;
-const { typeError, isUncloneable } = require("spark:errors");
+const { typeError } = require("spark:errors");
 const { DOMException } = require("spark:domexception");
 
 const TypedArray = Object.getPrototypeOf(Uint8Array);
@@ -48,6 +48,19 @@ const viewBufferOf = getter(DataView.prototype, "buffer");
 const viewOffsetOf = getter(DataView.prototype, "byteOffset");
 const viewLengthOf = getter(DataView.prototype, "byteLength");
 const objectToString = Object.prototype.toString;
+
+// node's own classes say how they are cloned and transferred through methods
+// that spark:internal names, so it's only needed once one of those shows up
+let transferable;
+function modeOf(value) {
+  transferable ??= require("spark:internal").transferable;
+  return transferable.modes.get(value);
+}
+
+// the native-like things that can move to a clone, such as a MessagePort. Each
+// has `is` and `move`, which gives the object that takes the old one's place
+const movers = [];
+const moverOf = (value) => movers.find((mover) => mover.is(value));
 
 function refused(message) {
   return new DOMException(message, "DataCloneError");
@@ -158,6 +171,9 @@ function cloned(value, memory) {
   const before = memory.get(value);
   if (before !== undefined) return before;
 
+  const mode = modeOf(value);
+  if (mode !== undefined) return clonedHost(value, mode, memory);
+
   const itsKind = kind(value);
   let copy;
   switch (itsKind) {
@@ -226,8 +242,8 @@ function cloned(value, memory) {
       copyProperties(value, copy, memory);
       return copy;
     case "object":
-      if (isUncloneable(value)) {
-        throw refused("Cannot clone object of unsupported type.");
+      if (moverOf(value) !== undefined) {
+        throw refused("Object that needs transfer was found in message but not listed in transferList");
       }
       copy = {};
       memory.set(value, copy);
@@ -238,6 +254,111 @@ function cloned(value, memory) {
   }
   memory.set(value, copy);
   return copy;
+}
+
+function rebuilt({ data, deserializeInfo }, memory) {
+  const [file, name] = deserializeInfo.split(":");
+  const Kind = require("spark:internal").find(file)[name];
+  const copy = new Kind();
+  copy[transferable.kDeserialize](cloned(data, memory));
+  return copy;
+}
+
+function clonedHost(value, mode, memory) {
+  const { kCloneable, kTransferable, kClone } = transferable;
+  let copy;
+  if (mode & kCloneable) {
+    const parts = value[kClone]?.();
+    if (parts === undefined) return clonedPlain(value, memory);
+    copy = rebuilt(parts, memory);
+  } else if (mode & kTransferable) {
+    throw refused("Object that needs transfer was found in message but not listed in transferList");
+  } else {
+    throw refused("Cannot clone object of unsupported type.");
+  }
+  memory.set(value, copy);
+  return copy;
+}
+
+function clonedPlain(value, memory) {
+  const copy = {};
+  memory.set(value, copy);
+  copyProperties(value, copy, memory);
+  return copy;
+}
+
+// checks everything that is to move, then gives what to do for each before and
+// after the rest of the value is cloned
+function transferring(items, memory) {
+  const seen = new Set();
+  const buffers = [];
+  const others = [];
+  const add = (item) => {
+    if (seen.has(item)) {
+      throw refused(
+        kind(item) === "array_buffer"
+          ? "Transfer list contains duplicate ArrayBuffer"
+          : "Transfer list contains duplicate host object",
+      );
+    }
+    const mode = item !== null && typeof item === "object" ? modeOf(item) : undefined;
+    if (kind(item) === "array_buffer") {
+      if (item.detached || transferable?.isPinned(item)) {
+        throw refused("Cannot transfer object of unsupported type.");
+      }
+      buffers.push(item);
+    } else if (moverOf(item) !== undefined) {
+      if (transferable?.isPinned(item)) {
+        throw refused("Cannot transfer object of unsupported type.");
+      }
+      others.push(item);
+    } else if (mode !== undefined && mode & transferable.kTransferable) {
+      for (const inner of item[transferable.kTransferList]?.() ?? []) add(inner);
+      others.push(item);
+    } else {
+      throw refused("Found invalid value in transferList.");
+    }
+    seen.add(item);
+  };
+  for (const item of items) add(item);
+  const ports = [];
+  for (const item of others) {
+    const mover = moverOf(item);
+    if (mover === undefined) continue;
+    const port = mover.check?.(item);
+    if (port !== undefined) throw refused(port);
+  }
+  return {
+    ports,
+    before() {
+      for (const item of others) {
+        const mover = moverOf(item);
+        if (mover !== undefined) {
+          const moved = mover.move(item);
+          ports.push(moved);
+          memory.set(item, moved);
+        } else {
+          memory.set(item, rebuilt(item[transferable.kTransfer](), memory));
+        }
+      }
+    },
+    // the clone holds copies of the buffers' bytes. The originals only give
+    // them up now that the whole of it is made
+    after() {
+      for (const buffer of buffers) buffer.transfer(0);
+    },
+  };
+}
+
+// the value as its receiver sees it, and the ports that moved along with it
+function clone(value, items) {
+  const memory = new Map();
+  if (items.length === 0) return { value: cloned(value, memory), ports: [] };
+  const { before, after, ports } = transferring(items, memory);
+  before();
+  const copy = cloned(value, memory);
+  after();
+  return { value: copy, ports };
 }
 
 function transferList(options) {
@@ -260,23 +381,7 @@ function transferList(options) {
       "Failed to execute 'structuredClone': transfer in Options cannot be converted to sequence.",
     );
   }
-  const buffers = [...list];
-  const seen = new Set();
-  for (const buffer of buffers) {
-    if (kind(buffer) !== "array_buffer") {
-      throw refused("Found invalid value in transferList.");
-    }
-    if (seen.has(buffer)) {
-      throw refused("Transfer list contains duplicate ArrayBuffer");
-    }
-    seen.add(buffer);
-  }
-  for (const buffer of buffers) {
-    if (buffer.detached) {
-      throw refused("Cannot transfer object of unsupported type.");
-    }
-  }
-  return buffers;
+  return [...list];
 }
 
 function structuredClone(value, options) {
@@ -286,12 +391,7 @@ function structuredClone(value, options) {
       'The "The value argument must be specified" argument must be specified',
     );
   }
-  const buffers = transferList(options);
-  const copy = cloned(value, new Map());
-  // we copied the transferred buffers' bytes above. The originals only give
-  // them up now that the whole clone is made
-  for (const buffer of buffers) buffer.transfer(0);
-  return copy;
+  return clone(value, transferList(options)).value;
 }
 
-module.exports = { structuredClone };
+module.exports = { structuredClone, clone, movers };
