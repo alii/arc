@@ -9,34 +9,44 @@ import gleam/erlang/process.{type Subject}
 import gleam/float
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/string
-import spark.{type Compiled, type Runtime, EsModule, Finished, Script, WakeIn}
+import spark.{
+  type Compiled, type Runtime, EsModule, Finished, Script, Waiting, WakeIn,
+}
 import spark/io.{
   type Answer, type Failure, type Io, type ReplySlip, type Stream, type Want,
-  AboutOs, AboutProcess, Access, AnyFraction, Bytes, Clock, Close, CpuTime,
-  DropBody, Exit, Facts, Fetch, Fraction, Io, Kill, Link, LocalTimeZone,
-  MakeSymlink, Memory, Mkdir, Names, Number, Numbers, Open, Random, Read,
-  ReadBody, ReadFile, Readdir, Readlink, Realpath, Rename, Rmdir, SetMode,
-  SetOwner, SetTimes, Stat, StatFs, StatOpen, Stderr, Stdout, Sync, Terminals,
-  TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink, Write,
-  WriteAt, Zone, ZoneRules,
+  AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction, Bind,
+  BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect, CpuTime,
+  DropBody, Exit, Facts, Fetch, Fraction, Hangup, Io, Kill, KindOf, Link, Listen,
+  LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf, NameServers, Names,
+  NextSignal, Number, Offer, Open, ParentChannel, Pass, Random, Read, ReadBody,
+  ReadFile, Readdir, Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed,
+  Rename, Reset, Rmdir, Run, Send, SendTo, SetMode, SetOwner, SetRawMode,
+  SetTimes, Shutdown, Spawn, Stat, StatFs, StatOpen, Stderr, Stdout, Sync, Text,
+  TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink,
+  WaitFor, WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
 }
 import spark/platform.{type Platform}
 import spark_cli/files.{type Files}
+import spark_cli/handles.{type Handles, type Vm, Vm}
 import spark_cli/machine
+import spark_cli/terminal
 
-/// a script to run and what it runs with
+/// what to run and what it runs with
 pub type Program {
   Program(
     platform: Platform,
-    /// the options before the script, for process.execArgv
+    /// node's options, for process.execArgv
     options: List(String),
-    script: String,
-    args: List(String),
+    /// the script and what comes after it
+    arguments: List(String),
     env: fn() -> List(#(String, String)),
     /// where relative paths start from
     cwd: fn() -> String,
     write: fn(Stream, BitArray) -> Result(Answer, Failure),
+    /// whether it has the erlang vm to itself: `write` goes to the vm's own
+    /// streams, so that a child can have those, and its signals are the
+    /// program's
+    owns_vm: Bool,
     /// sends a process a signal
     kill: fn(Int, Int) -> Result(Answer, Failure),
     /// ends the program and never returns
@@ -46,20 +56,20 @@ pub type Program {
 
 pub type ProgramError {
   StartFailed(error: spark.StartError)
-  ReadFailed(path: String, reason: String)
   EvalFailed(message: String)
 }
 
 pub fn error_message(error: ProgramError) -> String {
   case error {
     StartFailed(error:) -> spark.start_error_message(error)
-    ReadFailed(path:, reason:) -> "Cannot read " <> path <> ": " <> reason
     EvalFailed(message:) -> message
   }
 }
 
 type Message {
   Asked
+  // these don't keep the program going
+  Overheard(slip: ReplySlip, result: Result(Answer, Failure))
   Answered(slip: ReplySlip, result: Result(Answer, Failure))
 }
 
@@ -72,10 +82,8 @@ pub fn run(
   program: Program,
 ) -> Result(Nil, ProgramError) {
   let running = Running(program:, inbox: process.new_subject())
-  let path = absolute(program, program.script)
   let builtins = machine.builtins()
-  let io = real_io(running, files.start())
-  use source <- result.try(read_source(io, path))
+  let io = real_io(running, files.start(), handles.start())
   use rt <- result.try(
     case compiled {
       Some(compiled) -> spark.start_compiled(compiled, builtins, io)
@@ -83,7 +91,7 @@ pub fn run(
     }
     |> result.map_error(StartFailed),
   )
-  use rt <- result.map(run_file(rt, running, path, source))
+  use rt <- result.map(run_main(rt, running))
   finish(rt, running)
 }
 
@@ -117,37 +125,15 @@ fn compiled_js(
   load: fn(BitArray) -> Compiled(Nil),
 ) -> Compiled(Nil)
 
-fn absolute(program: Program, path: String) -> String {
-  case path {
-    "/" <> _ -> path
-    _ -> program.cwd() <> "/" <> path
-  }
-}
-
-fn read_source(io: Io, path: String) -> Result(String, ProgramError) {
-  case io.now(ReadFile(path:)) {
-    Ok(Bytes(bytes)) ->
-      bit_array.to_string(bytes)
-      |> result.replace_error(ReadFailed(path:, reason: "it isn't UTF-8 text"))
-    Ok(_) -> Error(ReadFailed(path:, reason: "it isn't a file"))
-    Error(failure) -> Error(ReadFailed(path:, reason: failure.code))
-  }
-}
-
-fn run_file(
+fn run_main(
   rt: Runtime(Nil),
   running: Running,
-  path: String,
-  source: String,
 ) -> Result(Runtime(Nil), ProgramError) {
-  let #(main, rt) = case string.ends_with(path, ".mjs") {
-    True -> #(EsModule, rt)
-    False -> spark.eval_main(rt, path, source)
-  }
+  let #(main, rt) = spark.run_main(rt)
   case main {
     Script(Returned(_)) -> Ok(rt)
     Script(Threw(thrown)) -> Ok(spark.uncaught(rt, thrown))
-    EsModule -> {
+    EsModule(path:, source:) -> {
       let evaluated =
         spark.eval_module(rt, specifier.normalize(path), source, run_loop(
           _,
@@ -164,11 +150,11 @@ fn run_file(
 }
 
 fn finish(rt: Runtime(Nil), running: Running) -> Nil {
-  let rt = spark.before_exit(run_loop(rt, running, 0))
-  case spark.turn(rt), process.receive(running.inbox, 0) {
-    #(Finished, rt), Error(Nil) -> running.program.exit(spark.exit(rt).0)
-    #(_, rt), Ok(message) -> finish(handle(rt, running, 0, message), running)
-    #(_, rt), Error(Nil) -> finish(rt, running)
+  let #(more, rt) = spark.before_exit(run_loop(rt, running, 0))
+  case more, process.receive(running.inbox, 0) {
+    False, Error(Nil) -> running.program.exit(spark.exit(rt).0)
+    True, Error(Nil) -> finish(rt, running)
+    _, Ok(message) -> finish(handle(rt, running, 0, message), running)
   }
 }
 
@@ -179,7 +165,7 @@ fn run_loop(rt: Runtime(Nil), running: Running, pending: Int) -> Runtime(Nil) {
   case process.receive(inbox, 0), next, pending {
     Ok(message), _, _ -> handle(rt, running, pending, message)
     Error(Nil), Finished, 0 -> rt
-    Error(Nil), Finished, _ ->
+    Error(Nil), Finished, _ | Error(Nil), Waiting, _ ->
       handle(rt, running, pending, process.receive_forever(inbox))
     Error(Nil), WakeIn(ms:), _ ->
       case process.receive(inbox, ms) {
@@ -201,15 +187,25 @@ fn handle(
       let #(_outcome, rt) = spark.answer(rt, slip, result)
       run_loop(rt, running, pending - 1)
     }
+    Overheard(slip:, result:) -> {
+      let #(_outcome, rt) = spark.answer(rt, slip, result)
+      run_loop(rt, running, pending)
+    }
   }
 }
 
-fn real_io(running: Running, files: Files) -> Io {
-  let perform = perform(_, running.program, files)
+fn real_io(running: Running, files: Files, handles: Handles) -> Io {
+  let perform = perform(_, running.program, files, handles)
   Io(now: perform, later: fn(want, slip) {
-    process.send(running.inbox, Asked)
+    let reply = case io.holds_program(want) {
+      True -> {
+        process.send(running.inbox, Asked)
+        Answered(slip, _)
+      }
+      False -> Overheard(slip, _)
+    }
     process.spawn_unlinked(fn() {
-      process.send(running.inbox, Answered(slip, perform(want)))
+      process.send(running.inbox, reply(perform(want)))
     })
     Nil
   })
@@ -220,6 +216,7 @@ fn perform(
   want: Want,
   program: Program,
   files: Files,
+  handles: Handles,
 ) -> Result(Answer, Failure) {
   case want {
     Access(path:, mode:) -> files.access(path, mode)
@@ -252,7 +249,19 @@ fn perform(
     DropBody(body:) -> drop_body(body)
     Random(bytes:) -> Ok(Bytes(strong_random(bytes)))
     Write(stream:, data:) -> program.write(stream, data)
-    Kill(pid:, signal:) -> program.kill(pid, signal)
+    Kill(pid:, signal:) -> {
+      let taken = case pid == machine.pid() {
+        True -> handles.take_signal(handles, signal)
+        False -> handles.hold_signal(handles, pid, signal)
+      }
+      case taken {
+        True -> Ok(io.Done)
+        False -> program.kill(pid, signal)
+      }
+    }
+    WatchSignal(signal:) ->
+      handles.watch_signal(handles, signal, program.owns_vm)
+    NextSignal(fd:) -> handles.next_signal(handles, fd)
     CpuTime -> cpu_time()
     Memory -> memory()
     Clock -> clock()
@@ -265,20 +274,54 @@ fn perform(
       machine.this_process(
         platform: program.platform,
         options: program.options,
-        argv: [
-          machine.exec_path(),
-          absolute(program, program.script),
-          ..program.args
-        ],
+        argv: [machine.exec_path(), ..program.arguments],
         env: program.env(),
         cwd: program.cwd(),
       )
       |> Facts
       |> Ok
     AboutOs -> Ok(Facts(machine.this_os(program.platform)))
+    AboutNetwork -> Ok(Facts(machine.this_network()))
+    NameServers -> Ok(Names(machine.name_servers()))
     TrustedRoots -> Ok(Facts(machine.certificates()))
-    Terminals -> Ok(Numbers(machine.terminals()))
+    KindOf(fd:) -> Ok(Text(kind_of(program, files, handles, fd)))
+    WindowSize(fd:) -> terminal.size(fd)
+    SetRawMode(fd:, raw:) -> terminal.set_raw(fd, raw)
+    ParentChannel -> Ok(Text(machine.parent_channel(program.env())))
+    Spawn(command:) -> handles.spawn(handles, command, vm(program, files))
+    WaitFor(pid:) -> handles.wait_for(handles, pid)
+    Run(command:, input:, timeout:, limit:, kill_signal:) ->
+      vm(program, files)
+      |> handles.run(handles, command, input, timeout, limit, kill_signal, _)
+    Bind(at:, how:) -> handles.bind(handles, at, how)
+    Listen(fd:, backlog:) -> handles.listen(handles, fd, backlog)
+    Accept(fd:) -> handles.accept(handles, fd)
+    Connect(from:, to:, timeout:) -> handles.connect(handles, from, to, timeout)
+    NameOf(fd:, peer:) -> handles.name_of(handles, fd, peer)
+    Receive(fd: 0) -> files.read(files, 0, 65_536, None)
+    Receive(fd:) -> handles.receive_some(handles, fd)
+    Offer(fd:, data:) -> handles.offer(handles, fd, data)
+    Send(fd:, data:) -> handles.send(handles, fd, data)
+    Pass(fd:, data:, socket:, timeout:) ->
+      handles.pass(handles, fd, data, socket, timeout)
+    ReceivePassed(fd:) -> handles.receive_passed(handles, fd)
+    Configure(fd:, setting:) -> handles.configure(handles, fd, setting)
+    BufferSize(fd:, receiving:) -> handles.buffer_size(handles, fd, receiving)
+    Reset(fd:) -> handles.reset(handles, fd)
+    Shutdown(fd:) -> handles.shutdown(handles, fd)
+    Hangup(fd:) -> handles.close(handles, fd)
+    BindDatagram(at:, how:) -> handles.bind_datagram(handles, at, how)
+    SendTo(fd:, data:, to:) -> handles.send_to(handles, fd, data, to)
+    ReceiveFrom(fd:) -> handles.receive_from(handles, fd)
+    Lookup(host:, family:) -> handles.lookup(host, family)
     Exit(code:) -> {
+      case program.owns_vm {
+        True -> {
+          terminal.restore()
+          handles.clean(handles)
+        }
+        False -> Nil
+      }
       program.exit(code)
       Ok(io.Done)
     }
@@ -292,6 +335,30 @@ fn written(
 ) -> Result(Answer, Failure) {
   use _done <- result.map(program.write(stream, data))
   Number(bit_array.byte_size(data))
+}
+
+fn kind_of(
+  program: Program,
+  files: Files,
+  handles: Handles,
+  fd: Int,
+) -> String {
+  case fd, program.owns_vm {
+    0, True | 1, True | 2, True -> terminal.kind(fd)
+    0, False -> "FILE"
+    1, False | 2, False -> "PIPE"
+    _, _ ->
+      files.path(files, fd)
+      |> option.map(fn(_path) { "FILE" })
+      |> option.lazy_unwrap(fn() { handles.kind(handles, fd) })
+  }
+}
+
+fn vm(program: Program, files: Files) -> Vm {
+  Vm(owns_stdio: program.owns_vm, write: program.write, file_path: files.path(
+    files,
+    _,
+  ))
 }
 
 @external(erlang, "spark_cli_ffi", "cpu_time")

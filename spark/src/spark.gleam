@@ -16,8 +16,8 @@ import arc/rt/obj as rt_obj
 import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type JsVal, JFloat, JInt, KBool, KNum, KUndef, StringKey, classify,
-  mk_bool, mk_string, mk_undefined,
+  type Agent, type JsVal, JFloat, JInt, KBool, KHandle, KNum, KStr, KUndef,
+  StringKey, classify, mk_bool, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import arc/time_zone
@@ -35,6 +35,7 @@ import spark/builtin.{type Builtin, Builtin}
 import spark/inspect_natives
 import spark/io.{type Answer, type Failure, type Io, type ReplySlip, Failure}
 import spark/js
+import spark/natives
 
 /// an engine plus a registry of builtin modules
 ///
@@ -84,6 +85,9 @@ pub type Next {
   Finished
   /// a timer is due in this many ms; call `turn` again then
   WakeIn(ms: Int)
+  /// there's nothing to do until a want is answered, and the program isn't over
+  /// before then
+  Waiting
 }
 
 const runtime_specifier = "spark:runtime"
@@ -147,6 +151,10 @@ const shipped_sources = [
   js.console,
   js.diagnostics_channel,
   js.module,
+  js.dns_promises,
+  js.dns,
+  js.dns_packets,
+  js.dgram,
   js.constants,
   js.sys,
   js.readline_promises,
@@ -155,6 +163,7 @@ const shipped_sources = [
   js.domain,
   js.cluster,
   js.child_process,
+  js.handles,
   js.worker_threads,
 ]
 
@@ -287,8 +296,12 @@ fn internal_builtin() -> Builtin(host) {
   Builtin(
     specifier: "spark:internal",
     source: js.internal,
-    natives: fn(_io) {
-      list.append(inspect_natives.natives(), async_hooks.context_natives())
+    natives: fn(io) {
+      list.flatten([
+        inspect_natives.natives(),
+        async_hooks.context_natives(),
+        natives.kind_of(io),
+      ])
     },
     dependencies: ["spark:loop"],
     optional: [
@@ -559,6 +572,7 @@ pub fn turn(rt: Runtime(host)) -> #(Next, Runtime(host)) {
       let #(wait, rt) = ask(rt, rt.core.wait)
       case classify(alive), wait_ms(wait) {
         KBool(True), Some(ms) -> #(WakeIn(ms:), rt)
+        KBool(True), None -> #(Waiting, rt)
         _, _ -> #(Finished, rt)
       }
     }
@@ -676,9 +690,12 @@ pub fn uncaught(rt: Runtime(host), thrown: JsVal) -> Runtime(host) {
 }
 
 /// call this once when `turn` answers Finished and no want is waiting for an
-/// answer, then turn again, since its listeners can start more work
-pub fn before_exit(rt: Runtime(host)) -> Runtime(host) {
-  ask(rt, rt.core.before_exit).1
+/// answer. True if its listeners started more work: then turn again, but if not
+/// the program is over, even with a timer due that holds nothing up
+pub fn before_exit(rt: Runtime(host)) -> #(Bool, Runtime(host)) {
+  let #(_undefined, rt) = ask(rt, rt.core.before_exit)
+  let #(alive, rt) = ask(rt, rt.core.alive)
+  #(classify(alive) == KBool(True), rt)
 }
 
 /// tells the program it's over and returns the exit code it asked for
@@ -783,35 +800,48 @@ pub fn eval_commonjs(
   ])
 }
 
-/// what kind of program eval_main found
+/// what kind of program run_main found
 pub type Main {
   Script(Outcome)
   /// it's an es module and hasn't run, so pass it to eval_module
-  EsModule
+  EsModule(path: String, source: String)
 }
 
-/// run the file a program starts from. Like eval_commonjs, but node:module
-/// reads the file's extension, its package.json and at last its syntax to
-/// tell whether it's an es module
-pub fn eval_main(
-  rt: Runtime(host),
-  filename: String,
-  source: String,
-) -> #(Main, Runtime(host)) {
-  let #(outcome, rt) =
-    call(rt, rt.core.run_main, mk_undefined(), [
-      mk_string(filename),
-      mk_string(dirname(filename)),
-      mk_string(source),
-    ])
+/// run what the process' argv and options ask for, as node would: the file
+/// they name, the code after `--eval`, or a script on stdin. This takes
+/// node:module, which finds and reads the files
+pub fn run_main(rt: Runtime(host)) -> #(Main, Runtime(host)) {
+  let #(outcome, rt) = call(rt, rt.core.run_main, mk_undefined(), [])
   case outcome {
-    Returned(is_module) ->
-      case classify(is_module) {
-        KBool(True) -> #(EsModule, rt)
+    Returned(value) ->
+      case classify(value) {
+        KHandle(_) -> {
+          let #(path, rt) = string_at(rt, value, "0")
+          let #(source, rt) = string_at(rt, value, "1")
+          #(EsModule(path:, source:), rt)
+        }
         _ -> #(Script(outcome), rt)
       }
     Threw(_) -> #(Script(outcome), rt)
   }
+}
+
+fn string_at(
+  rt: Runtime(host),
+  value: JsVal,
+  name: String,
+) -> #(String, Runtime(host)) {
+  let #(found, eng) =
+    engine.with_context(rt.engine, fn(ctx) {
+      let #(found, agent) =
+        rt_obj.get_prop(ctx.agent, value, StringKey(key.canonical(name)))
+      #(found, host.Context(..ctx, agent:))
+    })
+  let text = case classify(found) {
+    KStr(text) -> text
+    _ -> ""
+  }
+  #(text, Runtime(..rt, engine: eng))
 }
 
 /// run an es module whose imports may name builtins, or files by their path

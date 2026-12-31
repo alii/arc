@@ -1266,7 +1266,7 @@ const load = internal.port(require, {
   "internal/assert/myers_diff": internal.within(require, "node:util"),
   // arc doesn't keep source text to quote from
   "internal/errors/error_source": () => ({
-    getErrorSourceExpression: () => undefined,
+    getErrorSourceExpression: () => "assert(...)",
   }),
 });
 

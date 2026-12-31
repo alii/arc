@@ -1,6 +1,8 @@
 //// every builtin the cli gives a program, and what it answers when one asks
 //// about the machine
 
+import gleam/list
+import gleam/result
 import spark/assertion
 import spark/async_hooks
 import spark/blob
@@ -11,19 +13,24 @@ import spark/cluster
 import spark/console
 import spark/constants
 import spark/crypto
+import spark/dgram
 import spark/diagnostics_channel
+import spark/dns
+import spark/dns_packets
+import spark/dns_promises
 import spark/dom_events
 import spark/domain
 import spark/domexception
 import spark/encoding
 import spark/events
 import spark/facts.{
-  type Facts, type User, BigEndian, Certificates, LittleEndian, Os, Process,
+  type Facts, type Interface, type User, BigEndian, Certificates, Interfaces,
+  LittleEndian, Os, Process,
 }
 import spark/fetch
 import spark/fs
 import spark/global
-import spark/io.{type Stream, Stderr, Stdout}
+import spark/handles
 import spark/module
 import spark/net
 import spark/os
@@ -89,6 +96,10 @@ pub fn builtins() -> List(Builtin(Nil)) {
     console.builtin(),
     diagnostics_channel.builtin(),
     module.builtin(),
+    dns_promises.builtin(),
+    dns.builtin(),
+    dns_packets.builtin(),
+    dgram.builtin(),
     constants.builtin(),
     sys.builtin(),
     readline_promises.builtin(),
@@ -97,6 +108,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     domain.builtin(),
     cluster.builtin(),
     child_process.builtin(),
+    handles.builtin(),
     worker_threads.builtin(),
     tty.builtin(),
     tls.builtin(),
@@ -130,9 +142,6 @@ fn user() -> User
 @external(erlang, "spark_cli_ffi", "certificates")
 fn read_certificates() -> List(String)
 
-@external(erlang, "spark_cli_ffi", "terminals")
-pub fn terminals() -> List(Int)
-
 // the cli ships no roots of its own, so the machine's stand in for both
 pub fn certificates() -> Facts {
   let machine_own = read_certificates()
@@ -161,6 +170,17 @@ pub fn this_os(platform: Platform) -> Facts {
   )
 }
 
+pub fn this_network() -> Facts {
+  Interfaces(interfaces())
+}
+
+@external(erlang, "spark_cli_network_ffi", "interfaces")
+fn interfaces() -> List(Interface)
+
+/// the ones in /etc/resolv.conf
+@external(erlang, "spark_cli_network_ffi", "name_servers")
+pub fn name_servers() -> List(String)
+
 @external(erlang, "spark_cli_ffi", "env")
 pub fn env() -> List(#(String, String))
 
@@ -176,9 +196,6 @@ fn arch() -> String
 @external(erlang, "spark_cli_ffi", "pid")
 pub fn pid() -> Int
 
-@external(erlang, "spark_cli_ffi", "is_tty")
-fn is_tty(stream: Stream) -> Bool
-
 @external(erlang, "spark_cli_ffi", "ppid")
 fn ppid() -> Int
 
@@ -191,6 +208,18 @@ pub fn exec_path() -> String
 @external(erlang, "spark_cli_ffi", "openssl_version")
 fn openssl_version() -> String
 
+// how a program that fork started is told where to find the other end
+const channel_variable = "SPARK_CHANNEL"
+
+// how a program that a spark program started is told what it's called, if that
+// isn't its path
+const name_variable = "SPARK_ARGV0"
+
+/// nothing if this program wasn't forked
+pub fn parent_channel(env: List(#(String, String))) -> String {
+  list.key_find(env, channel_variable) |> result.unwrap("")
+}
+
 /// `argv` is the whole of process.argv
 pub fn this_process(
   platform platform: Platform,
@@ -201,8 +230,11 @@ pub fn this_process(
 ) -> Facts {
   let user = user()
   Process(
-    env:,
+    env: list.filter(env, fn(variable) {
+      variable.0 != channel_variable && variable.0 != name_variable
+    }),
     argv:,
+    argv0: list.key_find(env, name_variable) |> result.unwrap(exec_path()),
     cwd:,
     platform:,
     arch: arch(),
@@ -220,7 +252,5 @@ pub fn this_process(
       #("modules", "147"),
       #("openssl", openssl_version()),
     ],
-    stdout_is_tty: is_tty(Stdout),
-    stderr_is_tty: is_tty(Stderr),
   )
 }

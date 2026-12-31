@@ -1,11 +1,13 @@
 import argv
 import gleam/bit_array
-import gleam/list
 import gleam/option.{Some}
 import gleam/result
 import spark/io.{type Answer, type Failure, type Stream, Stderr}
+import spark_cli/handles
 import spark_cli/machine
+import spark_cli/options
 import spark_cli/program.{Program}
+import spark_cli/terminal
 
 type CliError {
   Usage
@@ -40,30 +42,22 @@ fn preload() -> Nil
 @external(erlang, "spark_cli_ffi", "roomy_binaries")
 fn roomy_binaries() -> Nil
 
-// node options come before the script and look like options
-fn is_option(argument: String) -> Bool {
-  case argument {
-    "-" <> _ -> True
-    _ -> False
-  }
-}
-
 fn run(arguments: List(String)) -> Result(Nil, CliError) {
   use platform <- result.try(
     machine.platform() |> result.map_error(UnsupportedPlatform),
   )
-  let #(options, rest) = list.split_while(arguments, is_option)
-  case rest {
-    [] -> Error(Usage)
-    [script, ..args] ->
+  let #(options, arguments) = options.split(arguments)
+  case options, arguments, terminal.kind(0) {
+    [], [], "TTY" -> Error(Usage)
+    _, _, _ ->
       Program(
         platform:,
         options:,
-        script:,
-        args:,
+        arguments:,
         env: machine.env,
         cwd: machine.cwd,
         write:,
+        owns_vm: True,
         kill:,
         exit: stop,
       )
@@ -73,6 +67,7 @@ fn run(arguments: List(String)) -> Result(Nil, CliError) {
 }
 
 pub fn main() -> Nil {
+  handles.plain_signals()
   roomy_binaries()
   preload()
   start_output()

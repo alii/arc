@@ -16,6 +16,10 @@ pub fn start() -> Files
 @external(erlang, "spark_cli_files_ffi", "open")
 pub fn open(files: Files, path: String, flags: Int, mode: Int) -> Answered
 
+/// where the file is that a descriptor is open on
+@external(erlang, "spark_cli_files_ffi", "path")
+pub fn path(files: Files, fd: Int) -> Option(String)
+
 @external(erlang, "spark_cli_files_ffi", "close")
 pub fn close(files: Files, fd: Int) -> Answered
 

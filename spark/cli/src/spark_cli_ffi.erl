@@ -1,8 +1,8 @@
 -module(spark_cli_ffi).
 -export([roomy_binaries/0]).
 -export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, memory/0, clock/0, now_ms/0]).
--export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0, is_tty/1]).
--export([openssl_version/0, user/0, certificates/0, terminals/0]).
+-export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0]).
+-export([openssl_version/0, user/0, certificates/0]).
 -export([preload/0, compiled_js/3, text/1]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
          homedir/0, tmpdir/0, little_endian/0, parallelism/0]).
@@ -15,6 +15,8 @@ start_output() ->
     Self = self(),
     Ready = make_ref(),
     spawn(fun() ->
+        %% one of them can close without the other
+        process_flag(trap_exit, true),
         Ports = {open_port({fd, 1, 1}, [out, binary]), open_port({fd, 2, 2}, [out, binary])},
         persistent_term:put({?MODULE, output}, Ports),
         Self ! Ready,
@@ -106,9 +108,6 @@ text(Name) ->
         utf8 -> unicode:characters_to_binary(Name)
     end.
 
-device(stdout) -> standard_io;
-device(stderr) -> standard_error.
-
 env() ->
     lists:map(fun(Entry) ->
         case binary:split(text(Entry), <<"=">>) of
@@ -139,12 +138,6 @@ arch() ->
     end.
 
 pid() -> list_to_integer(os:getpid()).
-
-is_tty(Stream) ->
-    case io:columns(device(Stream)) of
-        {ok, _} -> true;
-        {error, _} -> false
-    end.
 
 os_release() ->
     case os:version() of
@@ -201,9 +194,6 @@ pem(Der) ->
 lines(<<Line:64/binary, Rest/binary>>) -> [Line, $\n | lines(Rest)];
 lines(<<>>) -> [];
 lines(Last) -> [Last, $\n].
-
-terminals() ->
-    [Fd || {Fd, Stream} <- [{1, stdout}, {2, stderr}], is_tty(Stream)].
 
 homedir() ->
     case os:getenv("HOME") of

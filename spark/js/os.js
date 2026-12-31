@@ -311,6 +311,44 @@ function userInfo(options) {
   return user;
 }
 
+// how many bits of an address are the network's, or null if its mask has a hole
+function prefixLength(netmask) {
+  const isV6 = netmask.includes(":");
+  const width = isV6 ? 16 : 8;
+  let words = netmask.split(isV6 ? ":" : ".");
+  if (isV6) {
+    const [before, after = ""] = netmask.split("::");
+    const head = before === "" ? [] : before.split(":");
+    const tail = after === "" ? [] : after.split(":");
+    words = [...head, ...new Array(8 - head.length - tail.length).fill("0"), ...tail];
+  }
+  const bits = words
+    .map((word) => Number.parseInt(word, isV6 ? 16 : 10).toString(2).padStart(width, "0"))
+    .join("");
+  const length = bits.indexOf("0");
+  if (length === -1) return bits.length;
+  return bits.includes("1", length) ? null : length;
+}
+
+function networkInterfaces() {
+  const found = {};
+  for (const { name, address, netmask, mac, internal, scope } of native.interfaces()) {
+    const family = address.includes(":") ? "IPv6" : "IPv4";
+    const length = prefixLength(netmask);
+    const entry = {
+      address,
+      netmask,
+      family,
+      mac,
+      internal,
+      cidr: length === null ? null : `${address}/${length}`,
+    };
+    if (family === "IPv6") entry.scopeid = scope;
+    (found[name] ??= []).push(entry);
+  }
+  return found;
+}
+
 module.exports = {
   arch: fact(given.arch),
   availableParallelism: fact(given.parallelism),
@@ -324,6 +362,7 @@ module.exports = {
   type: fact(given.platform === "darwin" ? "Darwin" : "Linux"),
   version: fact(given.version),
   machine: fact(given.machine),
+  networkInterfaces,
 };
 
 Object.defineProperties(module.exports, {

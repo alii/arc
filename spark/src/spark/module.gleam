@@ -6,7 +6,7 @@ import spark/builtin.{type Builtin, Builtin}
 import spark/js
 
 /// node:module, which is node's `require` for files. With it, eval_commonjs
-/// and eval_main run a program as node would: it can require other files,
+/// and run_main run a program as node would: it can require other files,
 /// json and packages from node_modules
 pub fn builtin() -> Builtin(host) {
   Builtin(

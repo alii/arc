@@ -504,7 +504,7 @@ const bindings = {
         return false;
       }
     },
-    guessHandleType: () => "UNKNOWN",
+    guessHandleType: (fd) => handleKinds.indexOf(native.kindOf(fd)),
     // defines getters that load a module the first time one of its names is read
     defineLazyProperties(target, id, keys, enumerable = true) {
       const descriptors = { __proto__: null };
@@ -566,11 +566,7 @@ const bindings = {
     errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
     getErrorMap: () => uvErrors,
     getErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
-    UV_EOF: -4095,
-    UV_EAI_MEMORY: -3006,
-    UV_EAI_NODATA: -3007,
-    UV_EAI_NONAME: -3008,
-    UV_ENOTFOUND: -3008,
+    ...Object.fromEntries(Array.from(uvErrors, ([code, [name]]) => [`UV_${name}`, code])),
   }),
   buffer: () => ({
     copyArrayBuffer(destination, destinationOffset, source, sourceOffset, count) {
@@ -781,6 +777,10 @@ function loadAnywhere(id) {
       asking.delete(key);
     }
   }
+  if (!id.startsWith("internal/")) {
+    const name = loop.modules.find("node:" + id);
+    if (name !== undefined) return loop.modules.load(name);
+  }
   throw new Error("no module " + id + " in any port");
 }
 
@@ -788,6 +788,26 @@ function loadAnywhere(id) {
 const holders = new Map(
   Object.entries({
     "node:assert": ["assert", "internal/assert/assertion_error", "internal/assert/utils"],
+    "node:child_process": [
+      "internal/child_process", "internal/child_process/serialization",
+      "internal/socket_list",
+    ],
+    "node:cluster": [
+      "internal/cluster/child", "internal/cluster/primary",
+      "internal/cluster/round_robin_handle", "internal/cluster/shared_handle",
+      "internal/cluster/utils", "internal/cluster/worker",
+    ],
+    "node:dgram": ["internal/dgram"],
+    "node:dns": [
+      "internal/dns/callback_resolver", "internal/dns/promises",
+      "internal/dns/utils",
+    ],
+    "node:net": ["internal/net", "internal/stream_base_commons"],
+    "node:readline": [
+      "internal/readline/callbacks", "internal/readline/emitKeypressEvents",
+      "internal/readline/interface", "internal/readline/promises",
+      "internal/readline/utils", "internal/repl/history",
+    ],
     "node:console": [
       "console", "internal/cli_table", "internal/console/constructor",
       "internal/console/global",
@@ -848,6 +868,7 @@ const holders = new Map(
   }).flatMap(([holder, ids]) => ids.map((id) => [id, holder])),
 );
 
+const handleKinds = ["TCP", "TTY", "UDP", "FILE", "PIPE", "UNKNOWN"];
 const madeBindings = new Map();
 
 function internalBinding(name) {
@@ -924,6 +945,11 @@ const shims = {
   util: () => ({
     ...load("internal/util/inspect"),
     getSystemErrorName: (error) => load("internal/util").getSystemErrorName(error),
+  }),
+  "internal/perf/observe": () => ({
+    hasObserver: () => false,
+    startPerf() {},
+    stopPerf() {},
   }),
   "internal/encoding": () => {
     const has = loop.modules.has("spark:encoding");
@@ -1006,7 +1032,6 @@ const shims = {
     set: native.setContext,
   }),
   "internal/worker/js_transferable": () => transferable,
-  "internal/tty": () => ({ getColorDepth: () => 1, hasColors: () => false }),
   "internal/bootstrap/realm": () => ({
     BuiltinModule: { exists: () => false, canBeRequiredByUsers: () => false },
   }),
@@ -1027,6 +1052,7 @@ const shims = {
 // node's command line options that aren't plain switches that start off
 const optionDefaults = {
   __proto__: null,
+  "--eval": null,
   "--stack-trace-limit": 10,
   "--max-http-header-size": 16384,
   "--network-family-autoselection-attempt-timeout": 500,
@@ -1062,7 +1088,7 @@ for (const name of [
   optionDefaults[`--${name}`] = true;
 }
 for (const name of [
-  "diagnostic-dir", "disable-proto", "dns-result-order", "eval",
+  "diagnostic-dir", "disable-proto", "dns-result-order",
   "experimental-config-file", "experimental-package-map",
   "heapsnapshot-signal", "icu-data-dir", "input-type", "localstorage-file",
   "openssl-config", "redirect-warnings", "report-dir", "report-filename",
@@ -1085,9 +1111,11 @@ for (const name of [
 const optionAliases = {
   __proto__: null,
   "-C": "--conditions",
+  "-c": "--check",
   "-e": "--eval",
   "-p": "--print",
   "-r": "--require",
+  "-v": "--version",
   "--es-module-specifier-resolution": "--experimental-specifier-resolution",
   "--loader": "--experimental-loader",
 };
@@ -1105,6 +1133,10 @@ function parseOptions(args) {
     }
     if (name.startsWith("--")) name = "--" + name.slice(2).replaceAll("_", "-");
     name = optionAliases[name] ?? name;
+    if (name === "-pe" || (name === "--print" && /^[^-]/.test(args[i + 1] ?? ""))) {
+      values["--print"] = true;
+      name = "--eval";
+    }
     if (name.startsWith("--no-")) {
       values["--" + name.slice(5)] = false;
       continue;
@@ -1502,6 +1534,21 @@ const files = {
       return HideStackFramesError;
     }
 
+    // arc writes a stack's first line when the error is made, which is before it
+    // has its code and its message
+    function headStack(error) {
+      const { stack } = error;
+      if (typeof stack !== 'string') return;
+      const frames = stack.indexOf('\n    at ');
+      Object.defineProperty(error, 'stack', {
+        __proto__: null,
+        value: `${error.name} [${error.code}]: ${error.message}${frames === -1 ? '' : stack.slice(frames)}`,
+        enumerable: false,
+        writable: true,
+        configurable: true,
+      });
+    }
+
     function makeNodeErrorWithCode(Base, key) {
       const msg = messages.get(key);
       const expectedLength = typeof msg !== 'string' ? -1 : getExpectedArgumentLength(msg);
@@ -1518,6 +1565,7 @@ const files = {
                   `match the required ones (${expectedLength}).`,
               );
               super(msg);
+              headStack(this);
             }
 
             get ['constructor']() {
@@ -1547,6 +1595,7 @@ const files = {
                 writable: true,
                 configurable: true,
               });
+              headStack(this);
             }
 
             get ['constructor']() {
@@ -1577,6 +1626,7 @@ const files = {
 
               args.unshift(msg);
               super(Reflect.apply(lazyInternalUtilInspect().format, null, args));
+              headStack(this);
             }
 
             get ['constructor']() {
@@ -1601,7 +1651,12 @@ const files = {
         try {
           return Reflect.apply(fn, this, args);
         } catch (error) {
-          Error.stackTraceLimit && Error.captureStackTrace(error, wrappedFn);
+          if (Error.stackTraceLimit) {
+            const ofNode = error !== null && typeof error === 'object' && kIsNodeError in error;
+            if (ofNode) delete error.stack;
+            Error.captureStackTrace(error, wrappedFn);
+            if (ofNode) headStack(error);
+          }
           throw error;
         }
       }
@@ -7921,6 +7976,230 @@ const files = {
       CHAR_9: 57, /* 9 */
 
       EOL: isWindows ? '\r\n' : '\n',
+    };
+  },
+  "internal/tty": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypeSome,
+      ObjectEntries,
+      ObjectPrototypeHasOwnProperty: hasOwn,
+      RegExpPrototypeExec,
+      SafeMap,
+      StringPrototypeSplit,
+      StringPrototypeToLowerCase,
+    } = primordials;
+
+    const { validateInteger } = require('internal/validators');
+
+    let OSRelease;
+
+    const COLORS_2 = 1;
+    const COLORS_16 = 4;
+    const COLORS_256 = 8;
+    const COLORS_16m = 24;
+
+    const TERM_ENVS = {
+      'eterm': COLORS_16,
+      'cons25': COLORS_16,
+      'console': COLORS_16,
+      'cygwin': COLORS_16,
+      'dtterm': COLORS_16,
+      'gnome': COLORS_16,
+      'hurd': COLORS_16,
+      'jfbterm': COLORS_16,
+      'konsole': COLORS_16,
+      'kterm': COLORS_16,
+      'mlterm': COLORS_16,
+      'mosh': COLORS_16m,
+      'putty': COLORS_16,
+      'st': COLORS_16,
+
+      'rxvt-unicode-24bit': COLORS_16m,
+
+      'terminator': COLORS_16m,
+      'xterm-kitty': COLORS_16m,
+    };
+
+    const CI_ENVS_MAP = new SafeMap(ObjectEntries({
+      APPVEYOR: COLORS_256,
+      BUILDKITE: COLORS_256,
+      CIRCLECI: COLORS_16m,
+      DRONE: COLORS_256,
+      GITEA_ACTIONS: COLORS_16m,
+      GITHUB_ACTIONS: COLORS_16m,
+      GITLAB_CI: COLORS_256,
+      TRAVIS: COLORS_256,
+    }));
+
+    const TERM_ENVS_REG_EXP = [
+      /ansi/,
+      /color/,
+      /linux/,
+      /direct/,
+      /^con[0-9]*x[0-9]/,
+      /^rxvt/,
+      /^screen/,
+      /^xterm/,
+      /^vt100/,
+      /^vt220/,
+    ];
+
+    let warned = false;
+    function warnOnDeactivatedColors(env) {
+      if (warned)
+        return;
+      let name = '';
+      if (env.NODE_DISABLE_COLORS !== undefined && env.NODE_DISABLE_COLORS !== '')
+        name = 'NODE_DISABLE_COLORS';
+      if (env.NO_COLOR !== undefined && env.NO_COLOR !== '') {
+        if (name !== '') {
+          name += "' and '";
+        }
+        name += 'NO_COLOR';
+      }
+
+      if (name !== '') {
+        process.emitWarning(
+          `The '${name}' env is ignored due to the 'FORCE_COLOR' env being set.`,
+          'Warning',
+        );
+        warned = true;
+      }
+    }
+
+    function getColorDepth(env = process.env) {
+
+      if (env.FORCE_COLOR !== undefined) {
+        switch (env.FORCE_COLOR) {
+          case '':
+          case '1':
+          case 'true':
+            warnOnDeactivatedColors(env);
+            return COLORS_16;
+          case '2':
+            warnOnDeactivatedColors(env);
+            return COLORS_256;
+          case '3':
+            warnOnDeactivatedColors(env);
+            return COLORS_16m;
+          default:
+            return COLORS_2;
+        }
+      }
+
+      if ((env.NODE_DISABLE_COLORS !== undefined && env.NODE_DISABLE_COLORS !== '') ||
+
+          (env.NO_COLOR !== undefined && env.NO_COLOR !== '') ||
+
+          env.TERM === 'dumb') {
+        return COLORS_2;
+      }
+
+      if (process.platform === 'win32') {
+
+        if (OSRelease === undefined) {
+          const { release } = require('os');
+          OSRelease = StringPrototypeSplit(release(), '.', 3);
+        }
+
+        if (+OSRelease[0] >= 10) {
+          const build = +OSRelease[2];
+          if (build >= 14931)
+            return COLORS_16m;
+          if (build >= 10586)
+            return COLORS_256;
+        }
+
+        return COLORS_16;
+      }
+
+      if (env.TMUX) {
+        return COLORS_16m;
+      }
+
+      if (hasOwn(env, 'TF_BUILD') && hasOwn(env, 'AGENT_NAME')) {
+        return COLORS_16;
+      }
+
+      if (hasOwn(env, 'CI')) {
+        for (const { 0: envName, 1: colors } of CI_ENVS_MAP) {
+          if (hasOwn(env, envName)) {
+            return colors;
+          }
+        }
+        if (env.CI_NAME === 'codeship') {
+          return COLORS_256;
+        }
+        return COLORS_2;
+      }
+
+      if ('TEAMCITY_VERSION' in env) {
+        return RegExpPrototypeExec(/^(9\.(0*[1-9]\d*)\.|\d{2,}\.)/, env.TEAMCITY_VERSION) !== null ?
+          COLORS_16 : COLORS_2;
+      }
+
+      switch (env.TERM_PROGRAM) {
+        case 'iTerm.app':
+          if (!env.TERM_PROGRAM_VERSION ||
+            RegExpPrototypeExec(/^[0-2]\./, env.TERM_PROGRAM_VERSION) !== null
+          ) {
+            return COLORS_256;
+          }
+          return COLORS_16m;
+        case 'HyperTerm':
+        case 'MacTerm':
+          return COLORS_16m;
+        case 'Apple_Terminal':
+          return COLORS_256;
+      }
+
+      if (env.COLORTERM === 'truecolor' || env.COLORTERM === '24bit') {
+        return COLORS_16m;
+      }
+
+      if (env.TERM) {
+        if (RegExpPrototypeExec(/truecolor/, env.TERM) !== null) {
+          return COLORS_16m;
+        }
+
+        if (RegExpPrototypeExec(/^xterm-256/, env.TERM) !== null) {
+          return COLORS_256;
+        }
+
+        const termEnv = StringPrototypeToLowerCase(env.TERM);
+
+        if (TERM_ENVS[termEnv]) {
+          return TERM_ENVS[termEnv];
+        }
+        if (ArrayPrototypeSome(TERM_ENVS_REG_EXP,
+                               (term) => RegExpPrototypeExec(term, termEnv) !== null)) {
+          return COLORS_16;
+        }
+      }
+
+      if (env.COLORTERM) {
+        return COLORS_16;
+      }
+      return COLORS_2;
+    }
+
+    function hasColors(count, env) {
+      if (env === undefined &&
+          (count === undefined || (typeof count === 'object' && count !== null))) {
+        env = count;
+        count = 16;
+      } else {
+        validateInteger(count, 'count', 2);
+      }
+
+      return count <= 2 ** getColorDepth(env);
+    }
+
+    module.exports = {
+      getColorDepth,
+      hasColors,
     };
   },
   "internal/util/colors": function (module, exports, require, process, primordials, internalBinding) {

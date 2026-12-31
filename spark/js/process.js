@@ -698,6 +698,62 @@ const load = internal.port(require, {
     };
   },
 
+  "internal/process/signal": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      FunctionPrototypeBind,
+      SafeMap,
+    } = primordials;
+
+    const {
+      ErrnoException,
+    } = require('internal/errors');
+
+    const { signals } = internalBinding('constants').os;
+
+    let Signal;
+    const signalWraps = new SafeMap();
+
+    function isSignal(event) {
+      return typeof event === 'string' && signals[event] !== undefined;
+    }
+
+    function startListeningIfSignal(type) {
+      if (isSignal(type) && !signalWraps.has(type)) {
+        if (Signal === undefined)
+          Signal = internalBinding('signal_wrap').Signal;
+        const wrap = new Signal();
+
+        wrap.unref();
+
+        wrap.onsignal = FunctionPrototypeBind(process.emit, process, type, type);
+
+        const signum = signals[type];
+        const err = wrap.start(signum);
+        if (err) {
+          wrap.close();
+          throw new ErrnoException(err, 'uv_signal_start');
+        }
+
+        signalWraps.set(type, wrap);
+      }
+    }
+
+    function stopListeningIfSignal(type) {
+      const wrap = signalWraps.get(type);
+      if (wrap !== undefined && process.listenerCount(type) === 0) {
+        wrap.close();
+        signalWraps.delete(type);
+      }
+    }
+
+    module.exports = {
+      startListeningIfSignal,
+      stopListeningIfSignal,
+    };
+  },
+
   "internal/process/warning": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 
@@ -1391,10 +1447,12 @@ function dummyDestroy(error, callback) {
   }
 }
 
-function plainStream(fd, isTTY) {
-  const out = {
+// without node:stream there is only this
+function plainStream(fd) {
+  return {
     fd,
     writable: true,
+    isTTY: kindOf(fd) === "TTY" || undefined,
     write(chunk, encoding, callback) {
       if (typeof encoding === "function") callback = encoding;
       if (typeof chunk !== "string") {
@@ -1419,14 +1477,11 @@ function plainStream(fd, isTTY) {
       return true;
     },
   };
-  if (isTTY) out.isTTY = true;
-  return out;
 }
 
-function outputStream(fd, isTTY) {
-  const stream = optional("node:stream");
-  if (stream === undefined) return plainStream(fd, isTTY);
-  const out = new stream.Writable({
+function fileOutput(fd) {
+  const { Writable } = require("node:stream");
+  return new Writable({
     decodeStrings: false,
     autoDestroy: true,
     write(chunk, encoding, callback) {
@@ -1442,33 +1497,75 @@ function outputStream(fd, isTTY) {
       callback();
     },
   });
+}
+
+const { kindOf } = native;
+const isPipe = (kind) => kind === "PIPE" || kind === "TCP";
+
+function outputStream(fd) {
+  if (optional("node:stream") === undefined) return plainStream(fd);
+  const kind = kindOf(fd);
+  let out;
+  if (kind === "TTY" && optional("node:tty") !== undefined) {
+    const { WriteStream } = require("node:tty");
+    out = new WriteStream(fd);
+    out._type = "tty";
+    process.on("SIGWINCH", () => out._refreshSize());
+  } else if (isPipe(kind) && optional("node:net") !== undefined) {
+    const { Socket } = require("node:net");
+    out = new Socket({ fd, readable: false, writable: true });
+    out._type = "pipe";
+  } else {
+    out = fileOutput(fd);
+    out._type = "fs";
+  }
   out.fd = fd;
-  out._type = isTTY ? "tty" : "fs";
   out._isStdio = true;
-  if (isTTY) out.isTTY = true;
   out.destroySoon = out.destroy;
   out._destroy = dummyDestroy;
   return out;
 }
 
 function inputStream() {
-  const fs = optional("node:fs");
-  if (fs !== undefined) {
-    const input = new fs.ReadStream(null, { fd: 0, autoClose: false });
-    input.fd = 0;
-    return input;
+  const kind = kindOf(0);
+  let input;
+  if (kind === "TTY" && optional("node:tty") !== undefined) {
+    const { ReadStream } = require("node:tty");
+    input = new ReadStream(0);
+  } else if (isPipe(kind) && optional("node:net") !== undefined) {
+    const { Socket } = require("node:net");
+    input = new Socket({ fd: 0, readable: true, writable: false, manualStart: true });
+    // so that nothing can end it
+    input._writableState.ended = true;
+  } else if (kind !== "UNKNOWN" && optional("node:fs") !== undefined) {
+    const { ReadStream } = require("node:fs");
+    input = new ReadStream(null, { fd: 0, autoClose: false });
+  } else {
+    const { Readable } = require("node:stream");
+    input = new Readable({ read() {} });
+    input.push(null);
   }
-  const { Readable } = require("node:stream");
-  const input = new Readable({ read() {} });
-  input.push(null);
   input.fd = 0;
+  const stopReading = () => {
+    input._handle.reading = false;
+    input._readableState.reading = false;
+    input._handle.readStop();
+  };
+  // it starts out paused
+  if (input._handle?.readStop) stopReading();
+  // once paused it lets the program end
+  input.on("pause", () => {
+    process.nextTick(() => {
+      if (input._handle?.reading && !input.readableFlowing) stopReading();
+    });
+  });
   return input;
 }
 
 const streams = {
-  stdout: () => outputStream(1, given.stdoutIsTTY),
+  stdout: () => outputStream(1),
   stdin: inputStream,
-  stderr: () => outputStream(2, given.stderrIsTTY),
+  stderr: () => outputStream(2),
 };
 for (const name of Object.keys(streams)) {
   let stream;
@@ -1547,6 +1644,19 @@ process.setgroups = function setgroups(groups) {
     } else throw new codes.ERR_UNKNOWN_CREDENTIAL("Group", id);
   });
 };
+
+// a listener for a signal keeps it from ending the program
+for (const [event, name] of [
+  ["newListener", "startListeningIfSignal"],
+  ["removeListener", "stopListeningIfSignal"],
+]) {
+  process.on(event, (type) => {
+    if (typeof type !== "string" || !type.startsWith("SIG")) return;
+    if (!loop.modules.has("spark:handles")) return;
+    loop.modules.load("spark:handles");
+    load("internal/process/signal")[name](type);
+  });
+}
 
 process.binding = function binding(name) {
   return internal.internalBinding(String(name));
