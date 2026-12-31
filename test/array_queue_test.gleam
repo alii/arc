@@ -108,3 +108,21 @@ pub fn a_regexp_going_through_a_long_string_test() {
     )
     == "'20000,ab,true,60000,true,20000,é日,true,60000,true'"
 }
+
+pub fn a_long_shifted_array_is_read_and_written_in_place_test() {
+  assert run(
+      "
+  var a = [], wrong = [];
+  for (var i = 0; i < 9000; i++) a.push(i);
+  a.shift(); a.shift();
+  for (var i = 0; i < a.length; i++) if (a[i] !== i + 2) wrong.push(i);
+  for (var i = 0; i < a.length; i += 3) a[i] = -i;
+  delete a[4000];
+  for (var i = 0; i < a.length; i++)
+    if (a[i] !== (i === 4000 ? undefined : i % 3 ? i + 2 : -i)) wrong.push(i);
+  wrong.push(a.length, a[a.length], a[-1], 4000 in a);
+  wrong.join()
+",
+    )
+    == "'8998,,,false'"
+}

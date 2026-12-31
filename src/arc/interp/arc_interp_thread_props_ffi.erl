@@ -468,32 +468,36 @@ get_elem_post_inc(I, J, S, N, Pc) when ?IS_OP(N) ->
             V -> ?GO(N, V, St)
         end).
 
+-define(READ_SLOT(I, Els),
+        case Els of
+            {?VEC_TAG, _, _, _, HotIx, Hot} when I bsr 4 =:= HotIx ->
+                ?UNLESS_HOLE(?IN_NODE(I, 0, Hot));
+            {?VEC_TAG, Size, Shift, Root, _, _} when I < Size ->
+                case Shift of
+                    4 -> ?UNLESS_HOLE(?IN_NODE(I, 0, ?IN_NODE(I, 4, Root)));
+                    8 -> ?UNLESS_HOLE(?IN_NODE(I, 0, ?IN_NODE(I, 4, ?IN_NODE(I, 8, Root))));
+                    12 ->
+                        ?UNLESS_HOLE(?IN_NODE(I, 0, ?IN_NODE(I, 4,
+                                     ?IN_NODE(I, 8, ?IN_NODE(I, 12, Root)))));
+                    _ -> elem_general(Key, St, ?ENV, N, Pc, Recv)
+                end;
+            {?VEC_TAG, _, _, _, _, _} -> elem_general(Key, St, ?ENV, N, Pc, Recv);
+            %% past the end of the tuple fails the guard
+            _ when element(I + 1, Els) =/= ?ELEMS_HOLE -> ?GO(N, element(I + 1, Els), St);
+            _ -> elem_general(Key, St, ?ENV, N, Pc, Recv)
+        end).
+
 elem(Key, St, ?ENV, N, Pc, Recv) ->
     case Recv of
         {?HANDLE_TAG, H} when is_integer(Key), Key >= 0, Key =< ?MAX_ARRAY_INDEX ->
             case arena_get(H, ?CELLS(A)) of
                 {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, _, {?ELEMS_DENSE, Els}, _}
                   when Key < Length, Props =:= #{} ->
-                    case Els of
-                        {?VEC_TAG, _, _, _, HotIx, Hot} when Key bsr 4 =:= HotIx ->
-                            ?UNLESS_HOLE(?IN_NODE(Key, 0, Hot));
-                        {?VEC_TAG, Size, Shift, Root, _, _} when Key < Size ->
-                            case Shift of
-                                4 -> ?UNLESS_HOLE(?IN_NODE(Key, 0, ?IN_NODE(Key, 4, Root)));
-                                8 ->
-                                    ?UNLESS_HOLE(?IN_NODE(Key, 0, ?IN_NODE(Key, 4,
-                                                 ?IN_NODE(Key, 8, Root))));
-                                12 ->
-                                    ?UNLESS_HOLE(?IN_NODE(Key, 0, ?IN_NODE(Key, 4,
-                                                 ?IN_NODE(Key, 8, ?IN_NODE(Key, 12, Root)))));
-                                _ -> elem_general(Key, St, ?ENV, N, Pc, Recv)
-                            end;
-                        {?VEC_TAG, _, _, _, _, _} -> elem_general(Key, St, ?ENV, N, Pc, Recv);
-                        %% past the end of the tuple fails the guard
-                        _ when element(Key + 1, Els) =/= ?ELEMS_HOLE ->
-                            ?GO(N, element(Key + 1, Els), St);
-                        _ -> elem_general(Key, St, ?ENV, N, Pc, Recv)
-                    end;
+                    ?READ_SLOT(Key, Els);
+                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, _, {?ELEMS_SHIFTED, Off, Els}, _}
+                  when Key < Length, Props =:= #{} ->
+                    I = Off + Key,
+                    ?READ_SLOT(I, Els);
                 {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = View, _, _, _, _, _} ->
                     typed_elem(Key, St, ?ENV, N, Pc, Recv, View);
                 _ -> elem_general(Key, St, ?ENV, N, Pc, Recv)
@@ -525,9 +529,9 @@ put_elem(N, Pc) when ?IS_OP(N) ->
 put_elem_pop(N, Pc) when ?IS_OP(N) ->
     fun(T, [Key, Recv | St], ?ENV) -> put_elem(T, St, ?ENV, N, Pc, e, Key, Recv) end.
 
--define(WITH_ELEMENTS(Els),
+-define(WITH_ELEMENTS(Elements),
         set_cell(V, St, ?ENV, N, H,
-                 {?SOBJECT_TAG, Kind, Proto, Props, Symbols, {?ELEMS_DENSE, Els}, true})).
+                 {?SOBJECT_TAG, Kind, Proto, Props, Symbols, Elements, true})).
 
 %% over a value already there
 put_elem(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
@@ -541,15 +545,22 @@ put_elem(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
                         {?VEC_TAG, Size, Shift, Root, HotIx, {?OF16} = Hot}
                           when Key bsr 4 =:= HotIx, ?IN_NODE(Key, 0, Hot) =/= ?ELEMS_HOLE ->
                             Hot1 = ?IN_LEAF_SET(Hot, Key, V),
-                            ?WITH_ELEMENTS({?VEC_TAG, Size, Shift, Root, HotIx, Hot1});
+                            ?WITH_ELEMENTS({?ELEMS_DENSE, {?VEC_TAG, Size, Shift, Root, HotIx, Hot1}});
                         {?VEC_TAG, _, _, _, _, _} ->
                             case arc_tree_array_ffi:overwrite(Key, V, Els) of
                                 hole -> put_elem_general(V, St, ?ENV, N, Pc, Out, Key, Recv);
-                                Els1 -> ?WITH_ELEMENTS(Els1)
+                                Els1 -> ?WITH_ELEMENTS({?ELEMS_DENSE, Els1})
                             end;
                         _ when element(Key + 1, Els) =/= ?ELEMS_HOLE ->
-                            ?WITH_ELEMENTS(setelement(Key + 1, Els, V));
+                            ?WITH_ELEMENTS({?ELEMS_DENSE, setelement(Key + 1, Els, V)});
                         _ -> put_elem_general(V, St, ?ENV, N, Pc, Out, Key, Recv)
+                    end;
+                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length} = Kind, Proto, Props, Symbols,
+                 {?ELEMS_SHIFTED, Off, Els}, true}
+                  when Key < Length, Props =:= #{} ->
+                    case arc_tree_array_ffi:overwrite(Off + Key, V, Els) of
+                        hole -> put_elem_general(V, St, ?ENV, N, Pc, Out, Key, Recv);
+                        Els1 -> ?WITH_ELEMENTS({?ELEMS_SHIFTED, Off, Els1})
                     end;
                 {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = View, _, _, _, _, _} ->
                     put_typed_elem(V, St, ?ENV, N, Pc, Out, Key, Recv, View);

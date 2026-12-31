@@ -21,9 +21,12 @@ insert({ordered_entries, Entries, Order, NextSeq, First, Base}, K, V) ->
         _ when Order =:= #{} ->
             {ordered_entries, Entries#{K => {NextSeq, V}}, {K}, NextSeq + 1, NextSeq, NextSeq};
         _ ->
-            Order1 = case is_map(Order) of
-                false -> arc_tree_array_ffi:set(NextSeq - Base, K, Order);
-                true -> Order#{NextSeq => K}
+            I = NextSeq - Base,
+            Order1 = case Order of
+                {?VEC_TAG, I, S, N, HotIx, Hot} when I bsr 4 =:= HotIx ->
+                    {?VEC_TAG, I + 1, S, N, HotIx, setelement((I band 15) + 1, Hot, K)};
+                #{} -> Order#{NextSeq => K};
+                _ -> arc_tree_array_ffi:set(I, K, Order)
             end,
             {ordered_entries, Entries#{K => {NextSeq, V}}, Order1, NextSeq + 1, First, Base}
     end.

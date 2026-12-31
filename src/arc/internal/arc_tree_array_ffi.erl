@@ -80,6 +80,10 @@ set(I, V, {?VEC_TAG, Size, S, N, HotIx, Hot}) when I < Size, I >= 0 ->
     {S1, N1} = put_leaf(HotIx bsl ?LEVEL_BITS, Hot, S, N),
     {?VEC_TAG, Size, S1, N1, I bsr ?LEVEL_BITS,
      setelement((I band ?MASK) + 1, leaf(I, S1, N1), V)};
+%% the first slot of a new last leaf
+set(Size, V, {?VEC_TAG, Size, S, N, HotIx, Hot}) when Size band ?MASK =:= 0 ->
+    {S1, N1} = put_leaf(HotIx bsl ?LEVEL_BITS, Hot, S, N),
+    {?VEC_TAG, Size + 1, S1, N1, Size bsr ?LEVEL_BITS, setelement(1, ?EMPTY, V)};
 set(I, V, {?VEC_TAG, Size, S, N, HotIx, Hot}) when I >= Size ->
     {S1, N1} = put_leaf(HotIx bsl ?LEVEL_BITS, Hot, S, N),
     {S2, N2} = fill(((Size - 1) bsr ?LEVEL_BITS) + 1, I bsr ?LEVEL_BITS, S1, N1),
