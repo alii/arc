@@ -20,7 +20,7 @@
 -compile([nowarn_unused_vars, nowarn_unused_record]).
 
 %% gleam records, checked by arc_rt_layout_test
--record(agent, {cells, next_id, gc_at, prop_seq, call_depth, frames, realm, store, hooks,
+-record(agent, {cells, next_id, gc_at, prop_seq, call_depth, frames, realm, store, callees,
                 globals}).
 -record(store, {regexp_statics, shapes, next_shape, ics, plain_write_protos, global_epoch, ops,
                 microtasks, pinned_roots, meta}).
@@ -28,7 +28,7 @@
                      unhandled_rejections, old_gen, young_start,
                      major_live, minors_since_major, plain_index_protos,
                      async_context_mapping, lazy_code, threaded, threaded_before,
-                     thread_keys, draft_runs, callees, next_template_id, unit_texts, kept,
+                     thread_keys, draft_runs, hooks, next_template_id, unit_texts, kept,
                      template_objects, host_fns, realms, import_hook, waiters, tz_zones,
                      checked_subject}).
 -record(state, {agent, pc, stack, locals, frame}).
@@ -166,7 +166,25 @@
 -define(IN_R5, -3).
 -define(IN_R6, -2).
 -define(IN_R7, -1).
--define(RD(I),
+-define(RD(I), ?RD(I, element(I, L))).
+%% finds one in L faster than ?RD, in more code
+-define(RD_AT_ONCE(I),
+        ?RD(I, case I of
+                   1 -> element(1, L);
+                   2 -> element(2, L);
+                   3 -> element(3, L);
+                   4 -> element(4, L);
+                   5 -> element(5, L);
+                   6 -> element(6, L);
+                   7 -> element(7, L);
+                   8 -> element(8, L);
+                   9 -> element(9, L);
+                   10 -> element(10, L);
+                   11 -> element(11, L);
+                   12 -> element(12, L);
+                   _ -> element(I, L)
+               end)).
+-define(RD(I, InL),
         (case I of
              ?IN_R0 -> R0;
              ?IN_R1 -> R1;
@@ -174,7 +192,7 @@
              ?IN_R3 -> R3;
              _ ->
                  case I > 0 of
-                     true -> element(I, L);
+                     true -> InL;
                      false ->
                          case I of
                              ?IN_R4 -> R4;
@@ -315,7 +333,7 @@
              #frame{outer_depth = Outer, depth = Depth, realm = Realm}
                when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
                     ?MODE < ?KEEP_NOTHING ->
-                 case element(Place, (?META(A))#store_meta.callees) of
+                 case element(Place, A#agent.callees) of
                      {Id, H, Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table} ->
                          Enter;
                      _ -> Other
@@ -325,7 +343,7 @@
 %% as that, for the method known as Id at Place: Slow when no longer found there, and
 %% Fast when it is but takes more than entering it
 -define(KNOWN_METHOD(IsAt, Place, Id, Enter, Fast, Slow),
-        (case element(Place, (?META(A))#store_meta.callees) of
+        (case element(Place, A#agent.callees) of
              {Id, _, _, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsAt ->
                  case F of
                      #frame{outer_depth = Outer, depth = Depth, realm = Realm}

@@ -207,7 +207,7 @@ pub fn add_waiter(
 }
 
 fn service_waiters(st: Agent) -> Agent {
-  fire_due_waiters(apply_pending_wakes(st), st.hooks.monotonic_now())
+  fire_due_waiters(apply_pending_wakes(st), st.store.meta.hooks.monotonic_now())
 }
 
 fn pending_refs(st: Agent) -> List(WaiterRef) {
@@ -223,7 +223,7 @@ fn apply_pending_wakes(st: Agent) -> Agent {
 
 // waits in real time so a frozen host clock cannot stall the drain
 fn idle_until(st: Agent, deadline: Int) -> Agent {
-  let wait_ms = int.max(deadline - st.hooks.monotonic_now(), 0) + 1
+  let wait_ms = int.max(deadline - st.store.meta.hooks.monotonic_now(), 0) + 1
   case take_wake(pending_refs(st), wait_ms) {
     Some(ref) -> wake_waiter(st, ref)
     None if wait_ms <= max_receive_ms -> fire_due_waiters(st, deadline)
@@ -289,7 +289,7 @@ fn earliest_deadline(st: Agent) -> Option(Int) {
 fn finish_drain(st: Agent) -> Agent {
   let #(unhandled, st) = take_unhandled(st)
   list.each(unhandled, fn(rejection) {
-    st.hooks.report_uncaught(
+    st.store.meta.hooks.report_uncaught(
       "Uncaught (in promise) " <> describe_thrown(st, rejection.1),
     )
   })
@@ -368,7 +368,7 @@ fn report_job_throw(outcome: #(Completion(JsVal), Agent)) -> Agent {
   case outcome {
     #(NormalCompletion(_), st) -> st
     #(ThrowCompletion(thrown), st) -> {
-      st.hooks.report_uncaught(
+      st.store.meta.hooks.report_uncaught(
         "Uncaught (in promise job) " <> describe_thrown(st, thrown),
       )
       st

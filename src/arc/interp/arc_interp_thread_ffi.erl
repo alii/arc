@@ -267,15 +267,10 @@ draft_ran(#frame{func = #func_template{id = Id} = Draft} = F, L, A, ?RS) ->
 with_meta(#agent{store = Store} = A, Meta) -> A#agent{store = Store#store{meta = Meta}}.
 
 %% Fn has its last code now, for the sites that knew it before
-completed(A, Fn, Kind) ->
-    #store_meta{callees = Callees} = Meta = ?META(A),
+completed(#agent{callees = Callees} = A, Fn, Kind) ->
     case ?CALLS:callee(Kind) of
         none -> A;
-        Facts ->
-            case arc_rt_callees_ffi:fill(Fn, Facts, Callees) of
-                Callees -> A;
-                Callees1 -> with_meta(A, Meta#store_meta{callees = Callees1})
-            end
+        Facts -> A#agent{callees = arc_rt_callees_ffi:fill(Fn, Facts, Callees)}
     end.
 
 round_again(Pc, S) ->
@@ -356,15 +351,12 @@ placed_one({Seen, P, {found, K, V, Facts, Through}}, A) ->
     {{Seen, P, {V, Place, Id}}, A1};
 placed_one(Hint, A) -> {Hint, A}.
 
-remembered(A, Sought, Through, Found, Facts) ->
-    #store_meta{callees = Callees} = Meta = ?META(A),
-    case arc_rt_callees_ffi:add(Sought, Through, Found, Facts, Callees) of
-        {Place, Id, Callees} -> {Place, Id, A};
-        {Place, Id, Callees1} -> {Place, Id, with_meta(A, Meta#store_meta{callees = Callees1})}
-    end.
+remembered(#agent{callees = Callees} = A, Sought, Through, Found, Facts) ->
+    {Place, Id, Callees1} = arc_rt_callees_ffi:add(Sought, Through, Found, Facts, Callees),
+    {Place, Id, A#agent{callees = Callees1}}.
 
 %% has every write to the prototype H noticed from now on
-watched(H, #agent{cells = Cells} = A) ->
+watched(H, #agent{cells = Cells, callees = Callees} = A) ->
     Cell = arc_rt_arena_ffi:get(H, Cells),
     case Cell of
         {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _, _} -> A;
@@ -374,9 +366,8 @@ watched(H, #agent{cells = Cells} = A) ->
                 _ -> none
             end,
             Cell1 = setelement(?SOBJECT_KIND, 'arc@rt@obj':as_sobject(Cell), ?WATCHEDOBJ),
-            #store_meta{callees = Callees} = Meta = ?META(A),
-            with_meta(A#agent{cells = arc_rt_arena_ffi:set(H, Cell1, Cells)},
-                      Meta#store_meta{callees = arc_rt_callees_ffi:watch(H, Was, Callees)})
+            A#agent{cells = arc_rt_arena_ffi:set(H, Cell1, Cells),
+                    callees = arc_rt_callees_ffi:watch(H, Was, Callees)}
     end.
 
 %% what a call at Pc would call now, or none

@@ -7,6 +7,7 @@ import arc/bytecode/key.{
 import arc/bytecode/names
 import arc/bytecode/opcode
 import arc/compiler
+import arc/host_hooks
 import arc/internal/ordered_entries
 import arc/internal/tree_array
 import arc/internal/unsafe
@@ -181,7 +182,7 @@ pub fn agent_test() {
   assert at(st, "AGENT_NEXT_ID") == dyn(13)
   assert at(st, "AGENT_GC_AT") == dyn(14)
   assert at(st, "AGENT_PROP_SEQ") == dyn(16)
-  assert at(st, "AGENT_HOOKS") == dyn(st.hooks)
+  assert at(st, "AGENT_CALLEES") == dyn(st.callees)
   assert at(st, "AGENT_GLOBALS") == dyn(st.globals)
   assert dyn(arena.get(3, arena.free(3, st.cells))) == tag("STORE_FREE_CELL")
   assert tag_of(at(st, "AGENT_STORE")) == tag("STORE_TAG")
@@ -190,7 +191,7 @@ pub fn agent_test() {
 }
 
 pub fn store_test() {
-  let base = rt_store.new()
+  let base = rt_store.new(host_hooks.default())
   let desc =
     ShapeDesc(
       slot_count: 1,
@@ -208,7 +209,7 @@ pub fn store_test() {
       ]),
       plain_write_protos: dict.from_list([#(17, plain_memo(Nil))]),
       meta: types.StoreMeta(
-        ..rt_store.new().meta,
+        ..rt_store.new(host_hooks.default()).meta,
         plain_index_protos: dict.from_list([#(18, Nil)]),
       ),
     )

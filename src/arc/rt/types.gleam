@@ -2201,7 +2201,7 @@ pub type StoreMeta {
     // a full gc drops both
     thread_keys: Dict(Int, PropertyKey),
     draft_runs: Dict(Int, Int),
-    callees: Callees,
+    hooks: HostHooks,
     next_template_id: Int,
     // the text of each unit that left functions for their first calls
     unit_texts: Dict(Int, UnitText),
@@ -2255,7 +2255,8 @@ pub type Agent {
     frames: List(FrameInfo),
     realm: Realm,
     store: Store,
-    hooks: HostHooks,
+    // what threaded code goes straight to, see arc_rt_callees_ffi
+    callees: Callees,
     // what the running realm's global names were last read as, by key id;
     // emptied by whatever could change an answer
     globals: Dict(Int, #(String, JsVal)),

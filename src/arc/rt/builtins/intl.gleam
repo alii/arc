@@ -919,7 +919,8 @@ fn supported_values_of(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
         "MXN", "RUB", "SEK", "USD",
       ])
     "numberingSystem" -> Some(intl_format.numbering_systems())
-    "timeZone" -> Some(time_zone.available_ids(st.hooks.time_zone_ids()))
+    "timeZone" ->
+      Some(time_zone.available_ids(st.store.meta.hooks.time_zone_ids()))
     "unit" -> Some(intl_format.sanctioned_units())
     _ -> None
   }
@@ -2058,7 +2059,7 @@ fn date_time_format_state_required(
     ])
   let #(tz_v, st) = get_option(st, opts, "timeZone")
   let #(time_zone, st) = case classify(tz_v) {
-    KUndef -> #(HostZone(st.hooks.time_zone), st)
+    KUndef -> #(HostZone(st.store.meta.hooks.time_zone), st)
     _ -> {
       let #(s, st) = rt_val.to_string(st, tz_v)
       case intl_timezone.lookup(st, s) {
@@ -3867,7 +3868,11 @@ fn date_time_format_parts(
       let d = date_time_format_temporal_state(st, d, t)
       let accepted = accept_temporal(st, t)
       let #(fields, offset) =
-        date_time_format_temporal_fields(d, accepted, st.hooks.wall_clock_ms)
+        date_time_format_temporal_fields(
+          d,
+          accepted,
+          st.store.meta.hooks.wall_clock_ms,
+        )
       let parts = build_date_time_parts(d, fields, offset)
       #(
         intl_format.apply_numbering_system(
@@ -4398,7 +4403,11 @@ fn date_time_format_fields(
     Some(t) -> {
       let accepted = accept_temporal(st, t)
       let #(fields, _offset) =
-        date_time_format_temporal_fields(d, accepted, st.hooks.wall_clock_ms)
+        date_time_format_temporal_fields(
+          d,
+          accepted,
+          st.store.meta.hooks.wall_clock_ms,
+        )
       #(fields, st)
     }
     None -> {
@@ -4414,7 +4423,7 @@ fn date_time_format_fields_number(
   date_v: JsVal,
 ) -> #(intl_format.DateFields, Int, Agent) {
   let #(tv, st) = case classify(date_v) {
-    KUndef -> #(JInt(st.hooks.wall_clock_ms()), st)
+    KUndef -> #(JInt(st.store.meta.hooks.wall_clock_ms()), st)
     _ -> rt_val.to_number(st, date_v)
   }
   let tv_f = case tv {

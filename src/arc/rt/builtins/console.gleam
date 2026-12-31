@@ -42,7 +42,7 @@ pub fn dispatch(
 
 fn print(st: Agent, level: ConsoleLevel, args: List(JsVal)) -> #(JsVal, Agent) {
   let #(line, st) = format(st, args)
-  st.hooks.print(level, line)
+  st.store.meta.hooks.print(level, line)
   #(mk_undefined(), st)
 }
 

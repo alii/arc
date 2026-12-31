@@ -21,7 +21,8 @@
 
 %% X op Y onto the stack. The operands are the top two of the stack, or the top
 %% and a constant or local, or a local and a constant or local
--define(BINOP(Op, Guard, Expr, General),
+-define(BINOP(Op, Guard, Expr, General), ?BINOP(Op, Guard, Expr, General, ?RD(I), ?RD(J))).
+-define(BINOP(Op, Guard, Expr, General, LocalI, LocalJ),
 binop(Op, stack, _, _, N, Pc) when ?IS_OP(N) ->
     ?FN ->
         [X | St1] = St,
@@ -40,22 +41,22 @@ binop(Op, const, Y, _, N, Pc) when ?IS_OP(N) ->
 binop(Op, local, J, _, N, Pc) when ?IS_OP(N), ?IS_PLACE(J) ->
     ?FN ->
         X = T,
-        Y = ?RD(J),
+        Y = LocalJ,
         if Guard -> ?GO(N, Expr, St);
            true -> General(X, St, ?ENV, N, Pc, Y, Op)
         end
     end;
 binop(Op, local_local, {I, J}, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I), ?IS_PLACE(J) ->
     ?PUSHING(S, begin
-        X = ?RD(I),
-        Y = ?RD(J),
+        X = LocalI,
+        Y = LocalJ,
         if Guard -> ?GO(N, Expr, St);
            true -> General(X, St, ?ENV, N, Pc, Y, Op)
         end
     end);
 binop(Op, local_const, {I, Y}, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I) ->
     ?PUSHING(S, begin
-        X = ?RD(I),
+        X = LocalI,
         if Guard -> ?GO(N, Expr, St);
            true -> General(X, St, ?ENV, N, Pc, Y, Op)
         end
@@ -85,9 +86,9 @@ binop(Op, local_const, {I, Y}, S, N, Pc) when ?IS_OP(N), Known, ?IS_PLACE(I) ->
 ?BINOP_INT(bit_and, ?WITHIN(Y, 31) andalso Y >= 0, ?WITHIN(X, 52), X band Y, general);
 ?BINOP_INT(shift_right, ?WITHIN(Y, 5) andalso Y >= 0, ?WITHIN(X, 31), X bsr Y, bits);
 ?BINOP_INT(shift_left, ?WITHIN(Y, 4) andalso Y >= 0, ?WITHIN(X, 31), ?INT32(X bsl Y), general);
-?BINOP(add, ?HALVES, X + Y, add);
-?BINOP(sub, ?HALVES, X - Y, sub);
-?BINOP(mul, ?FACTORS, X * Y, mul);
+?BINOP(add, ?HALVES, X + Y, add, ?RD_AT_ONCE(I), ?RD_AT_ONCE(J));
+?BINOP(sub, ?HALVES, X - Y, sub, ?RD_AT_ONCE(I), ?RD_AT_ONCE(J));
+?BINOP(mul, ?FACTORS, X * Y, mul, ?RD_AT_ONCE(I), ?RD_AT_ONCE(J));
 ?BINOP('div', ?INTS andalso X > 0 andalso Y > 0 andalso X rem Y =:= 0, X div Y, divide);
 ?BINOP(mod, ?INTS andalso X >= 0 andalso Y > 0, X rem Y, general);
 ?BINOP(bit_and, ?INT32S, X band Y, bits);

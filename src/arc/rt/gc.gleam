@@ -82,8 +82,7 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
       threaded_before: _,
       thread_keys: _,
       draft_runs: _,
-      // a dead one is dropped from it
-      callees: _,
+      hooks: _,
       next_template_id: _,
       unit_texts: _,
       kept: _,
@@ -449,6 +448,7 @@ fn collect_above_kept(
     cells:,
     next_id:,
     gc_at: next_id + meta.gc_threshold,
+    callees: keep_callees(st.callees, cells),
     store: Store(
       ..store,
       ics: dict.filter(store.ics, fn(_, entry) { is_read_ic(entry) }),
@@ -466,7 +466,6 @@ fn collect_above_kept(
         threaded_before: meta.threaded,
         thread_keys: dict.new(),
         draft_runs: dict.new(),
-        callees: keep_callees(meta.callees, cells),
         checked_subject: types.mk_string(""),
       ),
     ),

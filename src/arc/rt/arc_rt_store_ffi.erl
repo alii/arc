@@ -61,7 +61,9 @@ shared() ->
 %% putting one over another costs every process a collection, so one that some
 %% other process has put there in the meantime stays
 share_start(Make) ->
-    St = set_stored(?STORE_OPS, setelement(?AGENT_HOOKS, Make(), none), none),
+    Made = Make(),
+    Meta = setelement(?STOREMETA_HOOKS, ?STORED(?STORE_META, Made), none),
+    St = set_stored(?STORE_OPS, set_stored(?STORE_META, Made, Meta), none),
     case shared() of
         none ->
             Modules = [M || M <- erlang:loaded(), is_runtime(atom_to_list(M))],
@@ -151,12 +153,10 @@ global_written(St) when tuple_size(St) =:= ?AGENT_SIZE ->
 %% the object goes back to the shape it had, where it still fits that
 watched_written(St, Id) when tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    Meta = ?STORED(?STORE_META, St),
-    {Shape, Callees} =
-        arc_rt_callees_ffi:forget(Id, element(?STOREMETA_CALLEES, Meta)),
+    {Shape, Callees} = arc_rt_callees_ffi:forget(Id, element(?AGENT_CALLEES, St)),
     Cell = setelement(?SOBJECT_KIND, arena_get(Id, Cells), ?ORDINARY),
-    St1 = with_cells(St, arc_rt_arena_ffi:set(Id, reshaped(Cell, Shape), Cells)),
-    ?SET_STORED(?STORE_META, St1, setelement(?STOREMETA_CALLEES, Meta, Callees)).
+    setelement(?AGENT_CALLEES,
+               with_cells(St, arc_rt_arena_ffi:set(Id, reshaped(Cell, Shape), Cells)), Callees).
 
 reshaped({?SOBJECT_TAG, _, Proto, Props, [], ?ELEMS_NONE, true} = Cell, {Shape, Offs})
   when map_size(Props) =:= map_size(Offs) ->

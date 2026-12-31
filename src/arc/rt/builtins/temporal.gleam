@@ -425,7 +425,7 @@ pub fn dispatch_construct(
 }
 
 fn now_epoch_ns(st: Agent) -> Int {
-  st.hooks.wall_clock_ms() * ns_per_ms
+  st.store.meta.hooks.wall_clock_ms() * ns_per_ms
 }
 
 fn now_dispatch(

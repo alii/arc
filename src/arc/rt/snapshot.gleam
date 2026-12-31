@@ -79,7 +79,7 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
     frames: _,
     realm:,
     store:,
-    hooks: _,
+    callees: _,
     globals: _,
   ) = st
   let Store(
@@ -110,7 +110,7 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
       threaded_before: _,
       thread_keys: _,
       draft_runs: _,
-      callees: _,
+      hooks: _,
       next_template_id:,
       unit_texts:,
       kept: _,
@@ -189,7 +189,7 @@ fn restore(image: StoreImage, realms: RealmImage, hooks: HostHooks) -> Agent {
     unit_texts:,
     regexp_statics:,
   ) = image
-  let fresh = rt_store.new()
+  let fresh = rt_store.new(hooks)
   let store =
     Store(
       ..fresh,
@@ -226,7 +226,7 @@ fn restore(image: StoreImage, realms: RealmImage, hooks: HostHooks) -> Agent {
     frames: [],
     realm:,
     store:,
-    hooks:,
+    callees: rt_store.no_callees(),
     globals: dict.new(),
   )
 }

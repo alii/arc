@@ -17,7 +17,7 @@
 -define(AGENT_PROP_SEQ, 5).
 -define(AGENT_REALM, 8).
 -define(AGENT_STORE, 9).
--define(AGENT_HOOKS, 10).
+-define(AGENT_CALLEES, 10).
 -define(AGENT_GLOBALS, 11).
 -define(AGENT_SIZE, 11).
 
@@ -33,7 +33,7 @@
 -define(STORE_META, 11).
 -define(STORE_SIZE, 11).
 -define(STOREMETA_PLAIN_INDEX_PROTOS, 12).
--define(STOREMETA_CALLEES, 19).
+-define(STOREMETA_HOOKS, 19).
 -define(STOREMETA_SIZE, 29).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).

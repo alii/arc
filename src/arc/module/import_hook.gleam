@@ -303,7 +303,7 @@ fn call_import_settle_fn(st: Agent, settle_fn: JsVal, arg: JsVal) -> Agent {
   case rt_call.try_call(st, settle_fn, mk_undefined(), [arg]) {
     #(rt_call.NormalCompletion(_), st) -> st
     #(rt_call.ThrowCompletion(thrown), st) -> {
-      st.hooks.report_uncaught(
+      st.store.meta.hooks.report_uncaught(
         "arc: import.defer settling function threw: "
         <> module.error_message(st, module.EvaluationError(thrown)),
       )

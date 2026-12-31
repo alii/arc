@@ -260,7 +260,7 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
                                 ?ON_ABOVE(call_walk_hashed, ?CALL_MORE, ?CALL_FOUND, ?CALL_MISSED)),
                   call(Recv, St, ?ENV1, ?CALL_MORE, Id, K))).
 -define(GET_ON_KNOWN,
-        ?ON_KNOWN(case element(Place, (?META(A))#store_meta.callees) of
+        ?ON_KNOWN(case element(Place, A#agent.callees) of
                       Left when P =:= At, element(1, Left) =:= Id1 -> ?GO1(N, Known, St);
                       _ -> ?ON_ABOVE(walk_hashed, ?PUSH_MORE, ?PUSH_FOUND, ?PUSH_MISSED)
                   end,
@@ -715,11 +715,11 @@ get_elem_keep(N, Pc) when ?IS_OP(N) ->
     end.
 
 get_elem_locals(I, J, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I), ?IS_PLACE(J) ->
-    ?PUSHING(S, elem(?RD(J), St, ?ENV, N, Pc, ?RD(I))).
+    ?PUSHING(S, elem(?RD_AT_ONCE(J), St, ?ENV, N, Pc, ?RD_AT_ONCE(I))).
 
 get_elem_post_inc(I, J, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I), ?IS_PLACE(J) ->
     ?PUSHING(S, begin
-        Recv = ?RD(I),
+        Recv = ?RD_AT_ONCE(I),
         case ?RD(J) of
             X when is_integer(X), X < ?MAX_SAFE_INT, Recv =/= js_tdz ->
                 Y = X + 1,

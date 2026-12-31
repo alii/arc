@@ -25,8 +25,8 @@ pub fn new_agent(hooks: HostHooks) -> Agent {
     call_depth: 0,
     frames: [],
     realm: types.unset_realm(),
-    store: new(),
-    hooks:,
+    store: new(hooks),
+    callees: no_callees(),
     globals: dict.new(),
   )
 }
@@ -42,7 +42,7 @@ pub fn new_iter_result(st: Agent, value: JsVal, done: JsVal) -> #(Handle, Agent)
 @external(erlang, "arc_rt_store_ffi", "with_room")
 pub fn with_room(run: fn() -> a) -> a
 
-pub fn new() -> Store {
+pub fn new(hooks: HostHooks) -> Store {
   Store(
     regexp_statics: dict.new(),
     // 0 is where `new` receivers start, 1 where `{}` starts, and 2 is an
@@ -77,7 +77,7 @@ pub fn new() -> Store {
       threaded_before: dict.new(),
       thread_keys: dict.new(),
       draft_runs: dict.new(),
-      callees: no_callees(),
+      hooks:,
       next_template_id: 1,
       unit_texts: dict.new(),
       kept: types.Kept(
@@ -99,7 +99,12 @@ pub fn new() -> Store {
 }
 
 @external(erlang, "arc_rt_callees_ffi", "new")
-fn no_callees() -> Callees
+pub fn no_callees() -> Callees
+
+pub fn with_hooks(st: Agent, hooks: HostHooks) -> Agent {
+  let store = st.store
+  Agent(..st, store: Store(..store, meta: StoreMeta(..store.meta, hooks:)))
+}
 
 fn unseeded_ops() -> JsOps {
   JsOps(

@@ -72,7 +72,7 @@ pub fn new_agent(hooks: HostHooks) -> Agent {
     let #(_realm, st) = init_realm(seed_ops(rt_store.new_agent(hooks)))
     rt_gc.keep_all(st)
   }
-  seed_ops(Agent(..st, hooks:))
+  seed_ops(rt_store.with_hooks(st, hooks))
 }
 
 // every agent starts out the same, so where the vm can share a term between

@@ -67,7 +67,13 @@ pub fn lookup_zone(
   st: Agent,
   name: String,
 ) -> #(Result(time_zone.Zone, time_zone.ZoneLookupError), Agent) {
-  case time_zone.lookup(name, st.store.meta.tz_zones, st.hooks.load_time_zone) {
+  case
+    time_zone.lookup(
+      name,
+      st.store.meta.tz_zones,
+      st.store.meta.hooks.load_time_zone,
+    )
+  {
     Ok(#(zone, tz_zones)) -> #(
       Ok(zone),
       rt_store.with_meta(st, types.StoreMeta(..st.store.meta, tz_zones:)),
@@ -231,7 +237,7 @@ pub fn to_temporal_time_zone(st: Agent, v: JsVal) -> #(TemporalZone, Agent) {
 }
 
 pub fn system_time_zone(st: Agent) -> #(TemporalZone, Agent) {
-  case time_zone.time_zone_id(st.hooks.time_zone) {
+  case time_zone.time_zone_id(st.store.meta.hooks.time_zone) {
     Some(id) ->
       case parse_time_zone_identifier(st, id) {
         #(Ok(tz), st) -> #(tz, st)
