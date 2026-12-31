@@ -57,6 +57,42 @@ pub fn inherited_read_sees_later_changes_test() {
   assert out == "old,new,own"
 }
 
+pub fn sites_answer_the_same_warm_as_cold_test() {
+  let source = fn(runs, own) {
+    "class A { constructor(v) { this.v = v; this.w = 1 }
+       m(a, b) { return 'A' + this.v + a + b } get g() { return 'g' + this.v } }
+     class B extends A { n() { return 'B' + this.v } }
+     A.prototype.k = 'k'; A.prototype.nonsenseName = function (a) { return 'N' + a };
+     const own = { v: 1, w: 2, m: (a, b) => 'own' + a + b, n: () => 'n', k: 3, g: 4,
+                   nonsenseName: a => 'z' + a };
+     const uses = {
+       m0(o) { return o.m() }, m1(o, a) { return o.m(a) }, m2(o, a) { return o.m(a, 2) },
+       n0(o) { return o.n() }, far(o, a) { return o.self.nonsenseName(a) },
+       top0(o) { return o.self.m() }, k(o) { return o.k }, topK(o) { return o.self.k },
+       g(o) { return o.g }, v(o) { return o.v },
+       late(o) { const r = o.self.m(x); let x = 1; return r },
+       put(o, a) { o.v = a; o.self.w = a; return o.v + o.self.w },
+       one(o) { o.w = 1; return o.w }, chain(o, a) { return (o.w = o.v = a) + o.w } };
+     const say = f => { try { return String(f()) } catch (e) { return e.name } };
+     const make = " <> own <> ";
+     for (const name in uses) for (let i = 0; i < " <> runs <> "; i++) {
+       const o = make(); o.self = o; say(() => uses[name](o, i)) }
+     const others = [() => new A(5), () => new B(6), () => ({ ...own }),
+       () => Object.create(new B(7)), () => Object.create(null), () => [8],
+       () => Object.freeze({ v: 9, w: 9, m: () => 'f' }), () => new Proxy(new B(3), {}),
+       () => { const a = new A(4); a.m = () => 'mine'; return a },
+       () => ({ get m() { return () => 'got' }, set v(x) {}, get v() { return 'gv' } }),
+       () => 'str', () => 10, () => null, () => undefined];
+     others.map(f => Object.keys(uses).map(name => {
+       const o = f(); try { o.self = o } catch {} return say(() => uses[name](o, 1)) })
+       .join()).join(';')"
+  }
+  use own <- list.each([
+    "() => new A(1)", "() => new B(2)", "() => ({ ...own })", "() => ({ v: 1 })",
+  ])
+  assert eval_string(source("40", own)) == eval_string(source("0", own))
+}
+
 pub fn loop_goes_on_in_its_second_form_test() {
   let out =
     eval_string(
