@@ -142,3 +142,46 @@ pub fn subclass_error_has_stack_test() {
   assert string.contains(s, "boom")
   assert string.contains(s, "at ")
 }
+
+// the text is written when stack is read, of the error as it was made
+pub fn stack_shows_the_error_as_it_was_made_test() {
+  assert eval_string(
+      "function make() { return new Error('first'); }
+       const e = make();
+       e.name = 'Other'; e.message = 'second'; Error.stackTraceLimit = 0;
+       e.stack.split('\\n').slice(0, 2).join('|')",
+    )
+    == "Error: first|    at make (script:1)"
+  assert eval_string(
+      "class MyError extends Error { constructor(m) { super(m); this.name = 'MyError' } }
+       MyError.prototype.name = 'Named';
+       const e = new MyError('boom');
+       MyError.prototype.name = 'Later';
+       e.stack.split('\\n')[0]",
+    )
+    == "Named: boom"
+  assert eval_string("const e = new Error(''); e.stack.split('\\n')[0]")
+    == "Error"
+}
+
+pub fn stack_can_be_replaced_test() {
+  assert eval_string(
+      "const e = new Error('a'); const before = typeof e.stack; e.stack = 'mine';
+       [before, e.stack].join()",
+    )
+    == "string,mine"
+}
+
+pub fn a_builtin_makes_what_new_target_asks_for_test() {
+  assert eval_string(
+      "class M extends Map { size2() { return this.size * 2 } }
+       class E extends TypeError {}
+       function F() {} F.prototype = Array.prototype;
+       const m = new M([[1, 2]]), e = new E('x');
+       [m.size2(), m instanceof M, e instanceof E, e instanceof TypeError,
+        Object.getPrototypeOf(Reflect.construct(Map, [], F)) === Array.prototype,
+        Object.getPrototypeOf(new Map()) === Map.prototype,
+        new Error('y', { cause: 3 }).cause].join()",
+    )
+    == "2,true,true,true,true,true,3"
+}

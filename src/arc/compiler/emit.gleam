@@ -2993,11 +2993,19 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
           #([], emit_op(e, opcode.Pop))
         }
         Some(ast.ForInitDeclaration(kind:, declarations:)) -> {
+          let functions_before = e.child_fn_cursor
           use e <- result.map(emit_stmt(
             e,
             ast.VariableDeclaration(kind:, declarations:),
           ))
-          #(ast_util.for_let_names(kind, declarations), e)
+          let names = ast_util.for_let_names(kind, declarations)
+          // §14.7.4.3 step 2: the first round has its own copy too, which only
+          // a function made in the head can tell
+          let e = case e.child_fn_cursor == functions_before {
+            True -> e
+            False -> list.fold(names, e, emit_var_rebox)
+          }
+          #(names, e)
         }
         Some(ast.ForInitPattern(_)) | None -> Ok(#([], e))
       })

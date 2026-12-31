@@ -243,9 +243,10 @@ pub fn a_waiting_function_s_insides_are_forgotten_at_once_test() {
   // what's kept is what it does to the names around it. The other read is
   // tiny's read of its own a, and they're listed newest first
   assert list.map(scopes.raw_refs, fn(ref) { ref.name }) == ["a", "outer"]
-  // its write of outer is filed on the function itself, after the script's own
+  // its write of outer is filed on the function itself, after the script's own.
+  // The script writes the name of each function it declares
   assert list.map(scopes.assign_refs, fn(ref) { #(ref.name, ref.scope) })
-    == [#("outer", 1), #("outer", 0)]
+    == [#("tiny", 0), #("waits", 0), #("outer", 1), #("outer", 0)]
 }
 
 pub fn what_a_waiting_function_does_outside_itself_still_counts_test() {

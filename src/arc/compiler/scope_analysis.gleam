@@ -610,9 +610,15 @@ type Outward {
   )
 }
 
+// a name, and the scope that declares it
+type Declared =
+  #(ScopeId, String)
+
 type WriteFacts {
   WriteFacts(
-    assigned: Dict(ScopeId, Dict(String, ScopeId)),
+    // per function, when the latest write to each of its names has been made,
+    // as an order stamp
+    assigned: Dict(ScopeId, Dict(Declared, ScopeId)),
     try_assigned: Dict(ScopeId, Set(String)),
     refs_arguments: Set(ScopeId),
     outward: Dict(ScopeId, Outward),
@@ -672,20 +678,35 @@ fn collect_write_facts(
     |> result.unwrap(Outward(writes: dict.new(), try_writes: []))
   }
 
+  // names this function declares, and names it passes outward
   let writes = {
-    use filed, OwnWrite(start:, ref:) <- list.fold(
+    use #(here, out) as filed, OwnWrite(start:, ref:) <- list.fold(
       dict.get(writes_by_fn, fn_id) |> result.unwrap([]),
       #(dict.new(), dict.new()),
     )
-    file_write(tree, fn_id, start, ref.name, ref.order_stamp, filed)
+    case declared_within(tree, start, ref.name, fn_id), children {
+      None, _ -> #(here, file_write(out, ref.name, ref.order_stamp))
+      // nothing inside could capture it
+      Some(_), [] -> filed
+      Some(scope), _ -> {
+        let stamp = scope_builder.settled_stamp(builder, ref, scope.id)
+        #(file_write(here, #(scope.id, ref.name), stamp), out)
+      }
+    }
   }
   let #(assigned_here, writes_out) = {
     use filed, child_id <- list.fold(children, writes)
     case get(tree, child_id).parent {
       None -> filed
       Some(site) -> {
-        use filed, name, stamp <- dict.fold(outward_of(child_id).writes, filed)
-        file_write(tree, fn_id, site, name, stamp, filed)
+        use #(here, out), name, stamp <- dict.fold(
+          outward_of(child_id).writes,
+          filed,
+        )
+        case declared_within(tree, site, name, fn_id) {
+          None -> #(here, file_write(out, name, stamp))
+          Some(scope) -> #(file_write(here, #(scope.id, name), stamp), out)
+        }
       }
     }
   }
@@ -754,22 +775,14 @@ fn collect_write_facts(
   )
 }
 
-// filed is #(names this function declares, names it passes outward), each
-// with the latest order stamp
+// keeps the latest order stamp
 fn file_write(
-  tree: ScopeTree,
-  fn_id: ScopeId,
-  start: ScopeId,
-  name: String,
+  filed: Dict(name, ScopeId),
+  name: name,
   stamp: ScopeId,
-  filed: #(Dict(String, ScopeId), Dict(String, ScopeId)),
-) -> #(Dict(String, ScopeId), Dict(String, ScopeId)) {
-  let #(here, out) = filed
-  let latest = fn(prev) { int.max(stamp, option.unwrap(prev, 0)) }
-  case declared_within(tree, start, name, fn_id) {
-    Some(_) -> #(dict.upsert(here, name, latest), out)
-    None -> #(here, dict.upsert(out, name, latest))
-  }
+) -> Dict(name, ScopeId) {
+  use prev <- dict.upsert(filed, name)
+  int.max(stamp, option.unwrap(prev, 0))
 }
 
 // a guarded write counts when the name's declaration is outside the try: the
@@ -835,8 +848,8 @@ type CaptureAnalysis {
     own_by_fn: Dict(ScopeId, OwnFacts),
     subtree_by_fn: Dict(ScopeId, SubtreeFacts),
     scopes_by_fn: Dict(ScopeId, List(ScopeId)),
-    // per function and name, the order stamp of the latest write
-    assigned: Dict(ScopeId, Dict(String, ScopeId)),
+    // see WriteFacts
+    assigned: Dict(ScopeId, Dict(Declared, ScopeId)),
     try_assigned: Dict(ScopeId, Set(String)),
     refs_arguments: Set(ScopeId),
     fn_decls: Set(ScopeId),
@@ -869,7 +882,7 @@ type CapturePlan {
   CapturePlan(
     name_captures: NameCaptures,
     layout: LexicalLayout,
-    vars_to_box: Set(String),
+    vars_to_box: Set(Declared),
     fallthrough: GlobalFallthrough,
   )
 }
@@ -1352,14 +1365,22 @@ fn derive_vars_to_box(
   tree: ScopeTree,
   analysis: CaptureAnalysis,
   fn_id: ScopeId,
-) -> Set(String) {
+) -> Set(Declared) {
   let subtree = subtree_facts(analysis.subtree_by_fn, fn_id)
   let children = child_function_scopes(tree, fn_id)
-  let own_scopes = fn() {
-    fn_member_scopes(analysis.scopes_by_fn, fn_id)
-    |> list.map(get(tree, _))
+  let declared = fn(keep: fn(String) -> Bool) {
+    use found, scope_id <- list.fold(
+      fn_member_scopes(analysis.scopes_by_fn, fn_id),
+      set.new(),
+    )
+    use found, name, _ <- dict.fold(get(tree, scope_id).bindings, found)
+    use <- bool.guard(!keep(name), found)
+    set.insert(found, #(scope_id, name))
   }
-  let forced_box =
+  use <- bool.lazy_guard(subtree.eval_in_subtree, fn() {
+    declared(fn(_) { True })
+  })
+  let forced =
     case fn_id == root_scope_id {
       True -> tree.linker_seeded_exports
       False -> set.new()
@@ -1367,114 +1388,96 @@ fn derive_vars_to_box(
     |> set.union(
       dict.get(analysis.try_assigned, fn_id) |> result.unwrap(set.new()),
     )
-  let vars_to_box = case subtree.eval_in_subtree, children {
-    True, _ -> declared_in(own_scopes())
-    // nothing below to capture anything
-    False, [] -> set.new()
-    False, _ -> {
-      let own_scopes = own_scopes()
-      let declared = declared_in(own_scopes)
-      let never_box = never_box_names(analysis, fn_id, own_scopes, children)
-      let free_in_children = {
-        use free, child_id <- list.fold(children, set.new())
-        let child = subtree_facts(analysis.subtree_by_fn, child_id)
-        case child.eval_in_subtree {
-          True -> set.union(free, declared)
-          False ->
-            set.intersection(child.transitive_free, declared)
-            |> set.union(free)
-        }
-      }
-      set.difference(free_in_children, never_box)
-    }
+  let forced = case set.is_empty(forced) {
+    True -> set.new()
+    False -> declared(set.contains(forced, _))
   }
-  set.union(vars_to_box, forced_box)
+  use boxed, at, capture <- dict.fold(
+    captured_names(tree, analysis, fn_id, children),
+    forced,
+  )
+  case capture_can_copy(tree, analysis, fn_id, at, capture) {
+    True -> boxed
+    False -> set.insert(boxed, at)
+  }
 }
 
-type ByValueClass {
-  NeverWritten
-  SettledConst
-  Rewritten
-  MustBox
+// how the functions inside a function capture one of its names
+type Capture {
+  Capture(
+    // the first of them in the order of the text
+    first: ScopeId,
+    // one of them is a declaration, made when its scope is entered
+    hoisted: Bool,
+  )
 }
 
-// names safe to capture by value, deliberately conservative
-fn never_box_names(
+fn captured_names(
+  tree: ScopeTree,
   analysis: CaptureAnalysis,
   fn_id: ScopeId,
-  own_scopes: List(Scope),
   children: List(ScopeId),
-) -> Set(String) {
-  let own = own_facts(analysis.own_by_fn, fn_id)
-  let assigned_here =
-    dict.get(analysis.assigned, fn_id) |> result.unwrap(dict.new())
-  // sloppy + arguments referenced: arguments[i]=v may write params
-  let may_map_args =
-    !own.is_strict && set.contains(analysis.refs_arguments, fn_id)
-  let #(hoisted_free, first_capturer) = {
-    use #(hoisted, first), child_id <- list.fold(children, #(
-      set.new(),
-      dict.new(),
-    ))
-    let free = subtree_facts(analysis.subtree_by_fn, child_id).transitive_free
-    case set.contains(analysis.fn_decls, child_id) {
-      True -> #(set.union(hoisted, free), first)
-      False -> {
-        let first = {
-          use first, name <- set.fold(free, first)
-          use <- bool.guard(!dict.has_key(assigned_here, name), first)
-          use prev <- dict.upsert(first, name)
-          option.map(prev, int.min(_, child_id)) |> option.unwrap(child_id)
+) -> Dict(Declared, Capture) {
+  use found, child_id <- list.fold(children, dict.new())
+  let free = subtree_facts(analysis.subtree_by_fn, child_id).transitive_free
+  let hoisted = set.contains(analysis.fn_decls, child_id)
+  case get(tree, child_id).parent {
+    None -> found
+    Some(site) -> {
+      use found, name <- set.fold(free, found)
+      case declared_within(tree, site, name, fn_id) {
+        None -> found
+        Some(scope) -> {
+          use prev <- dict.upsert(found, #(scope.id, name))
+          case prev {
+            None -> Capture(first: child_id, hoisted:)
+            Some(Capture(first:, hoisted: before)) ->
+              Capture(
+                first: int.min(first, child_id),
+                hoisted: before || hoisted,
+              )
+          }
         }
-        #(hoisted, first)
       }
     }
   }
-  // const by value only if every capturer opens after its write
-  let const_settled = fn(name) {
-    case dict.get(assigned_here, name) {
-      Error(Nil) -> False
-      Ok(last_write) ->
-        !set.contains(hoisted_free, name)
-        && dict.get(first_capturer, name)
-        |> result.map(fn(first) { first >= last_write })
-        |> result.unwrap(True)
+}
+
+// A closure may hold the value of a name, and not the variable, when nothing
+// writes the name once the closure exists. What this can't tell is boxed.
+fn capture_can_copy(
+  tree: ScopeTree,
+  analysis: CaptureAnalysis,
+  fn_id: ScopeId,
+  at: Declared,
+  capture: Capture,
+) -> Bool {
+  let #(scope_id, name) = at
+  let last_write =
+    dict.get(analysis.assigned, fn_id)
+    |> result.try(dict.get(_, at))
+    |> option.from_result
+  // a name with no write on record may have one that the parser didn't see
+  let settled = case last_write {
+    Some(last_write) -> !capture.hoisted && capture.first >= last_write
+    None -> False
+  }
+  case dict.get(get(tree, scope_id).bindings, name) {
+    Ok(Binding(kind: ParamBinding, ..)) -> {
+      // sloppy code that uses arguments can write a parameter through it
+      let is_strict = own_facts(analysis.own_by_fn, fn_id).is_strict
+      { is_strict || !set.contains(analysis.refs_arguments, fn_id) }
+      && { last_write == None || settled }
     }
+    Ok(Binding(kind: FnNameBinding, ..)) -> last_write == None
+    Ok(Binding(kind: ConstBinding, ..)) | Ok(Binding(kind: LetBinding, ..)) ->
+      settled
+    // annex B §B.3.2: a function in a block is copied out to its var
+    Ok(Binding(kind: VarBinding, ..)) ->
+      settled
+      && !list.contains(function_info(tree, fn_id).annexb_candidates, name)
+    Ok(Binding(kind: CaptureBinding, ..)) | Error(Nil) -> False
   }
-  let classified = {
-    use acc, scope <- list.fold(own_scopes, [])
-    use acc, name, b <- dict.fold(scope.bindings, acc)
-    let assigned = dict.has_key(assigned_here, name)
-    let class = case b.kind {
-      ParamBinding ->
-        case may_map_args || assigned {
-          False -> NeverWritten
-          True -> Rewritten
-        }
-      FnNameBinding ->
-        case assigned {
-          False -> NeverWritten
-          True -> Rewritten
-        }
-      ConstBinding ->
-        case const_settled(name) {
-          True -> SettledConst
-          False -> MustBox
-        }
-      VarBinding | LetBinding | CaptureBinding -> MustBox
-    }
-    [#(name, class), ..acc]
-  }
-  let names = fn(class: ByValueClass) {
-    list.filter(classified, fn(entry) { entry.1 == class })
-    |> list.map(fn(entry) { entry.0 })
-    |> set.from_list
-  }
-  set.union(
-    names(NeverWritten),
-    set.difference(names(SettledConst), names(Rewritten)),
-  )
-  |> set.difference(names(MustBox))
 }
 
 fn derive_fallthrough(
@@ -1581,7 +1584,7 @@ fn captured_declared_kind(
 fn apply_boxing(
   tree: ScopeTree,
   own_scope_ids: List(ScopeId),
-  vars_to_box: Set(String),
+  vars_to_box: Set(Declared),
 ) -> ScopeTree {
   use <- bool.guard(set.is_empty(vars_to_box), tree)
   let scopes =
@@ -1590,7 +1593,9 @@ fn apply_boxing(
       let bindings =
         dict.map_values(scope.bindings, fn(name, b) {
           // a captured name stays held the way it arrived
-          case b.kind != CaptureBinding && set.contains(vars_to_box, name) {
+          case
+            b.kind != CaptureBinding && set.contains(vars_to_box, #(sid, name))
+          {
             True -> Binding(..b, boxed: True)
             False -> b
           }
