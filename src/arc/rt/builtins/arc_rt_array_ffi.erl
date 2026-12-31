@@ -1,6 +1,6 @@
 %% array kernels. an export may return miss
 -module(arc_rt_array_ffi).
--export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, pop/2,
+-export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, pop/2, join/3,
          scan_whole_array/4]).
 
 -include("../arc_rt_layout.hrl").
@@ -194,3 +194,29 @@ pop(St, {?HANDLE_TAG, Id}) ->
         _ -> pop_miss
     end;
 pop(_, _) -> pop_miss.
+
+%% the string of some values between Sep, missing on any whose own string might
+%% take running code
+join([], _, _) -> {joined, <<>>};
+join([First | Rest], Sep, MaxBytes) ->
+    try [text(First) | texts(Rest, arc_rt_js_string_ffi:text(Sep))] of
+        Texts ->
+            case iolist_size(Texts) > MaxBytes of
+                true -> too_long;
+                false -> {joined, arc_rt_js_string_ffi:from_text(iolist_to_binary(Texts))}
+            end
+    catch
+        throw:join_miss -> join_miss
+    end.
+
+texts([V | Rest], Sep) -> [Sep, text(V) | texts(Rest, Sep)];
+texts([], _) -> [].
+
+text(V) when is_binary(V) -> V;
+text(V) when is_integer(V) -> integer_to_binary(V);
+text(V) when ?IS_NULLISH(V) -> <<>>;
+text(V) when is_float(V) -> arc_rt_val_ffi:js_format_float(V);
+text({?STR_TAG, Text, _, _}) -> Text;
+text(true) -> <<"true">>;
+text(false) -> <<"false">>;
+text(_) -> throw(join_miss).

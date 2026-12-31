@@ -2,9 +2,10 @@
 %% crumbs are the byte offsets of codepoints 0, stride, 2 stride .., or none for long strings
 %% TODO(Deviation): indexes by codepoint, js wants utf-16 code units
 -module(arc_rt_js_string_ffi).
--export([from_text/1, from_texts/1, text/1, length/1, is_str/1,
+-export([from_text/1, from_text_of/3, text/1, length/1, is_str/1,
          codepoint_at/2, char_at/2, substring/3, concat/2, concat_loose/2,
-         index_of/3, byte_offset/2, index_at/2, byte_slice/3]).
+         index_of/3, byte_offset/2, index_at/2, byte_slice/3,
+         chars/1, from_ascii_codes/1, split/3, normalize/2, compare/2]).
 -compile({no_auto_import, [length/1]}).
 
 -include("arc_rt_layout.hrl").
@@ -19,7 +20,9 @@ from_text(Bin) when is_binary(Bin) ->
         false -> tag(Bin)
     end.
 
-from_texts(L) -> [from_text(B) || B <- L].
+%% every character of Bin is one of A's or of B's
+from_text_of(Bin, A, B) when is_binary(A), is_binary(B) -> Bin;
+from_text_of(Bin, _, _) -> from_text(Bin).
 
 tag(Bin) ->
     {Len, Crumbs} = build_crumbs(Bin, 0, 0, []),
@@ -46,25 +49,29 @@ build_crumbs(Bin, Off, N, Acc) ->
         {Got, _, _} -> {N + Got, list_to_tuple(lists:reverse(Acc1))}
     end.
 
+%% a bit for each byte of a word that begins a codepoint, as every byte but
+%% 2#10xxxxxx does. The remainder by 255 of such words is how many bits they have
+-define(STARTS(W), (((bnot (W)) bor ((W) bsl 1)) band ?ASCII_HI_MASK) bsr 7).
+
 %% consumes up to N codepoints, giving {consumed, byte offset after, rest}
 advance(Bin, N, Off) -> advance(Bin, N, Off, 0).
-advance(<<W1:56, W2:56, W3:56, W4:56, R/binary>>, N, Off, Got)
-    when N - Got >= 28, (W1 bor W2 bor W3 bor W4) band ?ASCII_HI_MASK =:= 0 ->
-    advance(R, N, Off + 28, Got + 28);
-advance(<<W:56, R/binary>>, N, Off, Got)
-    when N - Got >= 7, W band ?ASCII_HI_MASK =:= 0 ->
-    advance(R, N, Off + 7, Got + 7);
-advance(Bin, N, Off, Got) when Got >= N -> {Got, Off, Bin};
+advance(<<W1:56, W2:56, W3:56, W4:56, R/binary>>, N, Off, Got) when N - Got >= 28 ->
+    Starts = (?STARTS(W1)) + (?STARTS(W2)) + (?STARTS(W3)) + (?STARTS(W4)),
+    advance(R, N, Off + 28, Got + Starts rem 255);
+advance(<<W:56, R/binary>>, N, Off, Got) when N - Got >= 7 ->
+    advance(R, N, Off + 7, Got + (?STARTS(W)) rem 255);
+advance(<<C, R/binary>>, N, Off, Got) when C band 16#C0 =:= 16#80 ->
+    advance(R, N, Off + 1, Got);
+advance(Bin, N, Off, N) -> {N, Off, Bin};
 advance(<<C, R/binary>>, N, Off, Got) when C < 16#80 ->
     advance(R, N, Off + 1, Got + 1);
-advance(<<C, _, R/binary>>, N, Off, Got) when C >= 16#C0, C < 16#E0 ->
+advance(<<C, _, R/binary>>, N, Off, Got) when C < 16#E0 ->
     advance(R, N, Off + 2, Got + 1);
-advance(<<C, _, _, R/binary>>, N, Off, Got) when C >= 16#E0, C < 16#F0 ->
+advance(<<C, _, _, R/binary>>, N, Off, Got) when C < 16#F0 ->
     advance(R, N, Off + 3, Got + 1);
-advance(<<C, _, _, _, R/binary>>, N, Off, Got) when C >= 16#F0 ->
+advance(<<_, _, _, _, R/binary>>, N, Off, Got) ->
     advance(R, N, Off + 4, Got + 1);
-advance(<<>>, _, Off, Got) -> {Got, Off, <<>>};
-advance(Bin, _, _, _) -> erlang:error({invalid_utf8, Bin}).
+advance(<<>>, _, Off, Got) -> {Got, Off, <<>>}.
 
 text(B) when is_binary(B) -> B;
 text({?STR_TAG, B, _, _}) -> B.
@@ -126,10 +133,63 @@ codepoint_at(_, _) -> ?NONE.
 
 char_at(S, I) ->
     case codepoint_at(S, I) of
-        {?SOME, C} when C < 16#80 -> {?SOME, <<C>>};
-        {?SOME, C} -> {?SOME, {?STR_TAG, <<C/utf8>>, 1, {0}}};
+        {?SOME, C} -> {?SOME, char(C)};
         ?NONE -> ?NONE
     end.
+
+char(C) when C < 16#80 -> ?ASCII_CHAR(C);
+char(C) -> {?STR_TAG, <<C/utf8>>, 1, {0}}.
+
+%% every character as a string of its own
+chars({?STR_TAG, B, _, _}) -> chars(B);
+chars(<<A, B, C, D, R/binary>>) when (A bor B bor C bor D) < 16#80 ->
+    [?ASCII_CHAR(A), ?ASCII_CHAR(B), ?ASCII_CHAR(C), ?ASCII_CHAR(D) | chars(R)];
+chars(<<C/utf8, R/binary>>) -> [char(C) | chars(R)];
+chars(<<>>) -> [].
+
+from_ascii_codes([C]) when is_integer(C), C >= 0, C < 16#80 -> {?SOME, ?ASCII_CHAR(C)};
+from_ascii_codes(Codes) ->
+    case lists:all(fun(C) -> is_integer(C) andalso C >= 0 andalso C < 16#80 end, Codes) of
+        true -> {?SOME, list_to_binary(Codes)};
+        false -> ?NONE
+    end.
+
+%% the first Lim pieces between occurrences of the text Sep
+split(S, <<>>, Lim) ->
+    B = text(S),
+    chars(case byte_size(B) > Lim of
+        true -> arc_rt_utf8_ffi:slice(B, 0, Lim);
+        false -> B
+    end);
+split(S, Sep, Lim) when is_binary(S) -> arc_rt_utf8_ffi:split(S, Sep, Lim);
+split({?STR_TAG, B, _, _}, Sep, Lim) ->
+    [from_text(Part) || Part <- arc_rt_utf8_ffi:split(B, Sep, Lim)].
+
+%% no form changes ascii
+normalize(S, _) when is_binary(S) -> S;
+normalize({?STR_TAG, B, _, _} = S, <<"NFC">>) ->
+    case is_composed(B) of
+        true -> S;
+        false -> from_text(unicode:characters_to_nfc_binary(B))
+    end;
+normalize({?STR_TAG, B, _, _}, <<"NFD">>) -> from_text(unicode:characters_to_nfd_binary(B));
+normalize({?STR_TAG, B, _, _}, <<"NFKC">>) -> from_text(unicode:characters_to_nfkc_binary(B));
+normalize({?STR_TAG, B, _, _}, <<"NFKD">>) -> from_text(unicode:characters_to_nfkd_binary(B)).
+
+%% the first character that nfc can move or join to another is U+0300, whose
+%% lead byte is 0xCC
+is_composed(<<C, R/binary>>) when C < 16#CC -> is_composed(R);
+is_composed(<<>>) -> true;
+is_composed(_) -> false.
+
+%% the order of two strings with canonically equal ones the same, as -1, 0 or 1
+compare(S, S) -> 0;
+compare(A, B) when is_binary(A), is_binary(B) -> order(A, B);
+compare(A, B) -> order(text(normalize(A, <<"NFC">>)), text(normalize(B, <<"NFC">>))).
+
+order(A, B) when A < B -> -1;
+order(A, B) when A > B -> 1;
+order(_, _) -> 0.
 
 %% caller clamps: 0 =< Start, 0 =< N, Start + N =< len
 substring(_, _, N) when N =< 0 -> <<>>;

@@ -319,7 +319,7 @@ pub type PlainSpread {
   SpreadMiss
 }
 
-// a plain array whose iteration observes nothing, holes excluded
+// a string or a plain array whose iteration observes nothing, holes excluded
 @external(erlang, "arc_rt_lang_ffi", "array_spread")
 pub fn array_spread(st: Agent, iterable: JsVal) -> PlainSpread
 

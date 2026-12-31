@@ -29,8 +29,26 @@ pub fn substring(s: JsVal, start: Int, len: Int) -> JsVal
 @external(erlang, "arc_rt_js_string_ffi", "index_of")
 pub fn index_of(hay: JsVal, needle: JsVal, from: Int) -> Option(Int)
 
-@external(erlang, "arc_rt_js_string_ffi", "from_texts")
-pub fn from_texts(parts: List(String)) -> List(JsVal)
+/// every character as a string of its own
+@external(erlang, "arc_rt_js_string_ffi", "chars")
+pub fn chars(s: JsVal) -> List(JsVal)
+
+/// the string of some char codes, if they are integers and all ascii
+@external(erlang, "arc_rt_js_string_ffi", "from_ascii_codes")
+pub fn from_ascii_codes(codes: List(JsVal)) -> Option(JsVal)
+
+/// the pieces between occurrences of a text, up to the limit. Between the
+/// characters if it is empty
+@external(erlang, "arc_rt_js_string_ffi", "split")
+pub fn split(s: JsVal, separator: String, limit: Int) -> List(JsVal)
+
+/// `form` is one of NFC, NFD, NFKC and NFKD
+@external(erlang, "arc_rt_js_string_ffi", "normalize")
+pub fn normalize(s: JsVal, form: String) -> JsVal
+
+/// by code point, except that canonically equal strings are equal. -1, 0 or 1
+@external(erlang, "arc_rt_js_string_ffi", "compare")
+pub fn compare(a: JsVal, b: JsVal) -> Int
 
 /// the index of the character at a byte offset into the text
 @external(erlang, "arc_rt_js_string_ffi", "index_at")
@@ -43,3 +61,7 @@ pub fn byte_offset(s: JsVal, idx: Int) -> Int
 /// a substring by where it is in the text, with both ends on a character's edge
 @external(erlang, "arc_rt_js_string_ffi", "byte_slice")
 pub fn byte_slice(s: JsVal, byte_offset: Int, size: Int) -> JsVal
+
+// text that only has characters of a and b, so that ascii need not be checked
+@external(erlang, "arc_rt_js_string_ffi", "from_text_of")
+pub fn from_text_of(text: String, a: JsVal, b: JsVal) -> JsVal

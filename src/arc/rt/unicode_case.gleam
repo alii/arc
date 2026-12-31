@@ -3,11 +3,11 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 
-// final sigma rule, which string.lowercase lacks
+// final sigma rule, which utf8.lowercase lacks
 pub fn to_lower_case(s: String) -> String {
   use <- option.lazy_unwrap(utf8.ascii_lower(s))
   case utf8.index_of(s, "\u{03A3}", 0) {
-    None -> string.lowercase(s)
+    None -> utf8.lowercase(s)
     Some(_) -> {
       let cps =
         string.to_utf_codepoints(s) |> list.map(string.utf_codepoint_to_int)
@@ -18,7 +18,7 @@ pub fn to_lower_case(s: String) -> String {
 
 pub fn to_upper_case(s: String) -> String {
   use <- option.lazy_unwrap(utf8.ascii_upper(s))
-  string.uppercase(s)
+  utf8.uppercase(s)
 }
 
 fn split_cps_on_sigma(
@@ -63,7 +63,7 @@ fn lowercase_cps(cps: List(Int)) -> String {
   cps
   |> list.filter_map(string.utf_codepoint)
   |> string.from_utf_codepoints
-  |> string.lowercase
+  |> utf8.lowercase
 }
 
 fn first_non_ignorable_cased(cps: List(Int)) -> Option(Bool) {

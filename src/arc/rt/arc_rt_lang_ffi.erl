@@ -333,10 +333,11 @@ array_iter_next(St, {?ARC_ITER, {?HANDLE_TAG, T}, I, _, View} = R) ->
     end;
 array_iter_next(_, {?ARC_ITER, S, Off, _, _} = R) when ?IS_STR(S) ->
     case arc_rt_js_string_ffi:text(S) of
+        <<_:Off/binary, C, _/binary>> when C < 16#80 ->
+            {iter_step, false, ?ASCII_CHAR(C), setelement(3, R, Off + 1)};
         <<_:Off/binary, C/utf8, _/binary>> ->
             Ch = <<C/utf8>>,
-            {iter_step, false,
-             case C < 16#80 of true -> Ch; false -> arc_rt_js_string_ffi:from_text(Ch) end,
+            {iter_step, false, arc_rt_js_string_ffi:from_text(Ch),
              setelement(3, R, Off + byte_size(Ch))};
         _ -> {iter_step, true, undefined, undefined}
     end;
@@ -430,9 +431,11 @@ lacks_return(Cells, {?SOME, {?HANDLE_TAG, Id}}) ->
         _ -> false
     end.
 
-%% every element of a plain hole-free array, when iterating it observes nothing
+%% every element of a plain hole-free array or character of a string, when
+%% iterating it observes nothing
 array_spread(St, V) ->
     case array_iter_start(St, V) of
+        {?ARC_ITER, S, _, _, _} when ?IS_STR(S) -> {spread, arc_rt_js_string_ffi:chars(S)};
         {?ARC_ITER, {?HANDLE_TAG, T}, _, _, _} ->
             Cells = element(?AGENT_CELLS, St),
             case arc_rt_arena_ffi:get(T, Cells) of

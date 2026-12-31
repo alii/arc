@@ -1,0 +1,210 @@
+// string built-ins that have a short path for ascii or for plain arrays, on
+// both sides of it. The expectations are what Node prints
+
+import arc/engine.{Returned}
+
+fn eval_string(source: String) -> String {
+  let assert Ok(#(Returned(value), eng)) = engine.eval(engine.new(), source)
+  engine.inspect(eng, value)
+}
+
+pub fn characters_test() {
+  assert eval_string(
+      "JSON.stringify(['', 'abcdefg', 'aé', 'éab한c'].map(s =>
+         [[...s], Array.from(s), s.split(''), s.split('', 2), s.split('', 0)]
+           .map(l => l.join('|')).join()))",
+    )
+    == "'[\",,,,\",\"a|b|c|d|e|f|g,a|b|c|d|e|f|g,a|b|c|d|e|f|g,a|b,\",\"a|é,a|é,a|é,a|é,\",\"é|a|b|한|c,é|a|b|한|c,é|a|b|한|c,é|a,\"]'"
+}
+
+pub fn spread_runs_a_replaced_iterator_test() {
+  assert eval_string(
+      "var next = Object.getPrototypeOf(''[Symbol.iterator]());
+       var was = next.next, seen = 0;
+       next.next = function () { seen++; return was.call(this) };
+       var a = [...'ab'], b = Array.from('é'); next.next = was;
+       String.prototype[Symbol.iterator] = function* () { yield 'x' };
+       [a, b, seen, [...'ab'], Array.from('é')].join(';')",
+    )
+    == "'a,b;é;5;x;x'"
+}
+
+pub fn split_test() {
+  assert eval_string(
+      "JSON.stringify(['a,b,,c'.split(','), 'a,b,,c'.split(',', 2),
+         'a,b'.split(',', -1), 'é,한'.split(','), 'aéb'.split('é'),
+         ''.split(','), ''.split(''), 'ab'.split(), 'ab'.split(undefined, 0),
+         'aaa'.split('aa'), 'a1b'.split(1), 'anullb'.split(null)])",
+    )
+    == "'[[\"a\",\"b\",\"\",\"c\"],[\"a\",\"b\"],[\"a\",\"b\"],[\"é\",\"한\"],[\"a\",\"b\"],[\"\"],[],[\"ab\"],[],[\"\",\"a\"],[\"a\",\"b\"],[\"a\",\"b\"]]'"
+}
+
+pub fn join_test() {
+  assert eval_string(
+      "JSON.stringify([[1, -0, 1.5, 1e21, NaN, 'é', true, null, undefined, 'x'].join(),
+         [1, 2].join('é'), [].join('x'), [null].join('x'), [1, , 2].join('-'),
+         [1, [2, [3]], { toString() { return 'o' } }, 10n].join('+'),
+         [1, 2].join(undefined), [1, 2].join(null), String([1, 'b'])])",
+    )
+    == "'[\"1,0,1.5,1e+21,NaN,é,true,,,x\",\"1é2\",\"\",\"\",\"1--2\",\"1+2,3+o+10\",\"1,2\",\"1null2\",\"1,b\"]'"
+}
+
+pub fn join_sees_what_its_elements_do_test() {
+  assert eval_string(
+      "var a = [1, { toString() { a[2] = 'new'; return 'o' } }, 3];
+       var b = [1, 2, 3], out = [a.join()];
+       out.push(b.join({ toString() { b[1] = 'new'; return '-' } }));
+       try { [1, Symbol()].join() } catch (e) { out.push(e.name) }
+       Array.prototype[1] = 'p'; out.push([1, , 3].join());
+       out.join(';')",
+    )
+    == "'1,o,new;1-new-3;TypeError;1,p,3'"
+}
+
+pub fn join_too_long_test() {
+  assert eval_string(
+      "var s = 'x'.repeat(1 << 20), a = Array(2000).fill(s);
+       try { a.join().length } catch (e) { e.name }",
+    )
+    == "'RangeError'"
+}
+
+pub fn positions_and_padding_test() {
+  assert eval_string(
+      "JSON.stringify(['abcab', 'éбcéb'].map(s => [
+         s.at(0), s.at(-1), s.at(5), s.at(-6), s.at(1.5), s.at('2'), s.at(),
+         s.lastIndexOf('b'), s.lastIndexOf('z'), s.lastIndexOf(''),
+         s.lastIndexOf('b', 2), s.concat('é'), s.concat('x', 1, null),
+         s.repeat(0), s.repeat(2), s.padStart(8), s.padStart(8, 'xy'),
+         s.padStart(8, 'é'), s.padStart(8, ''), s.padStart(2, 'x'),
+         s.padEnd(6), s.padEnd(9, 'xyz'), s.padEnd('7', 1), s.padEnd(-1)].join('|')))",
+    )
+    == "'[\"a|b|||b|c|a|4|-1|5|1|abcabé|abcabx1null||abcababcab|   abcab|xyxabcab|éééabcab|abcab|abcab|abcab |abcabxyzx|abcab11|abcab\",\"é|b|||б|c|é|4|-1|5|-1|éбcébé|éбcébx1null||éбcébéбcéb|   éбcéb|xyxéбcéb|ééééбcéb|éбcéb|éбcéb|éбcéb |éбcébxyzx|éбcéb11|éбcéb\"]'"
+}
+
+pub fn too_long_a_string_is_refused_test() {
+  assert eval_string(
+      "[() => 'a'.repeat(-1), () => 'a'.repeat(2 ** 40), () => 'a'.padEnd(2 ** 40)]
+         .map(f => { try { return f().length } catch (e) { return e.name } }).join()",
+    )
+    == "'RangeError,RangeError,RangeError'"
+}
+
+pub fn normalize_test() {
+  assert eval_string(
+      "['abc', 'é', 'e\\u0301', 'ﬁ', '한', '\\u0344', 'ſ\\u0307'].map(s =>
+         [undefined, 'NFC', 'NFD', 'NFKC', 'NFKD'].map(f =>
+           [...s.normalize(f)].map(c => c.codePointAt().toString(16)).join('.'))
+           .join()).join(';')",
+    )
+    == "'61.62.63,61.62.63,61.62.63,61.62.63,61.62.63;e9,e9,65.301,e9,65.301;e9,e9,65.301,e9,65.301;fb01,fb01,fb01,66.69,66.69;d55c,d55c,1112.1161.11ab,d55c,1112.1161.11ab;308.301,308.301,308.301,308.301,308.301;1e9b,1e9b,17f.307,1e61,73.307'"
+}
+
+pub fn locale_compare_test() {
+  assert eval_string(
+      "[['a', 'b'], ['a', 'B'], ['a', 'A'], ['Ab', 'aB'], ['a', 'a'], ['ab', 'a'],
+        ['', 'a'], ['é', 'e\\u0301'], ['e', 'é'], ['é', 'f'], ['z', 'é'],
+        ['1', 'a'], ['item10', 'item9'],
+        ['é', 'É'], ['Zoé', 'zoe'], ['ño10', 'ño9']].map(([a, b]) => [
+          a.localeCompare(b), b.localeCompare(a),
+          a.localeCompare(b, 'en', { sensitivity: 'base' }),
+          a.localeCompare(b, 'en', { numeric: true }),
+          a.localeCompare(b, 'en', { caseFirst: 'upper' })].join()).join(';')",
+    )
+    == "'-1,1,-1,-1,-1;-1,1,-1,-1,-1;-1,1,0,-1,1;1,-1,0,1,-1;0,0,0,0,0;1,-1,1,1,1;-1,1,-1,-1,-1;0,0,0,0,0;-1,1,0,-1,-1;-1,1,-1,-1,-1;1,-1,1,1,1;-1,1,-1,-1,-1;-1,1,-1,1,-1;-1,1,0,-1,1;1,-1,0,1,1;-1,1,-1,1,-1'"
+}
+
+pub fn change_case_test() {
+  assert eval_string(
+      "['Straße', 'ÀÉ×Þ àé÷þ', 'ÿŸ µ', 'aÉ日Ωb', 'ΑΣ Σ', 'İ']
+         .map(s => s.toLowerCase() + '|' + s.toUpperCase()).join()",
+    )
+    == "'straße|STRASSE,àé×þ àé÷þ|ÀÉ×Þ ÀÉ÷Þ,ÿÿ µ|ŸŸ Μ,aé日ωb|AÉ日ΩB,ας σ|ΑΣ Σ,i̇|İ'"
+}
+
+pub fn positions_in_text_of_every_width_test() {
+  assert eval_string(
+      "var s = 'aé한'.repeat(40) + 'x' + 'é'.repeat(50) + 'yz', out = [], n = 0;
+       for (var i = 0; i < s.length; i++) n = (n * 31 + s.charCodeAt(i)) % 1000003;
+       [s.length, n, s.indexOf('x'), s.indexOf('y'), s.slice(118, 123), s.at(-2),
+        s.substring(60, 64), s.codePointAt(95)].join()",
+    )
+    == "'173,903534,120,171,é한xéé,y,aé한a,54620'"
+}
+
+pub fn from_char_code_test() {
+  assert eval_string(
+      "JSON.stringify([String.fromCharCode(), String.fromCharCode(97),
+         String.fromCharCode(97, 98, 99), String.fromCharCode(233, 97),
+         String.fromCharCode('65', 66.7, 65536 + 67), String.fromCharCode(0)])",
+    )
+    == "'[\"\",\"a\",\"abc\",\"éa\",\"ABC\",\"\\\\u0000\"]'"
+}
+
+pub fn encode_uri_test() {
+  assert eval_string(
+      "var s = \"aZ09-_.!~*'();/?:@&=+$,# %\\\"<é한😀\";
+       [encodeURI(s), encodeURIComponent(s), encodeURI(''),
+        decodeURIComponent(encodeURIComponent(s)) === s].join(' ')
+         .replaceAll(\"'\", '´')",
+    )
+    == "'aZ09-_.!~*´();/?:@&=+$,#%20%25%22%3C%C3%A9%ED%95%9C%F0%9F%98%80 aZ09-_.!~*´()%3B%2F%3F%3A%40%26%3D%2B%24%2C%23%20%25%22%3C%C3%A9%ED%95%9C%F0%9F%98%80  true'"
+}
+
+pub fn decode_uri_test() {
+  assert eval_string(
+      "['%3b%2F%23%41%c3%A9é', '%', '%4', '%4g', 'a%', '%80', '%C3', '%C3x',
+        '%C3%41', '%C0%80', '%ED%A0%80', '%F4%90%80%80', '%F8%80%80%80%80',
+        '%é1', '%F0%9F%98%80!'].map(s => [decodeURI, decodeURIComponent].map(f => {
+          try { return f(s) } catch (e) { return e.name } }).join()).join(' ')",
+    )
+    == "'%3b%2F%23Aéé,;/#Aéé URIError,URIError URIError,URIError URIError,URIError URIError,URIError URIError,URIError URIError,URIError URIError,URIError URIError,URIError URIError,URIError URIError,URIError URIError,URIError URIError,URIError URIError,URIError 😀!,😀!'"
+}
+
+pub fn replace_test() {
+  assert eval_string(
+      "var out = [], see = (...a) => { out.push(a.slice(0, 2).join('@'), a[2].length); return '<' + a[0] + '>' };
+       var s = 'aéb한b', t = 'xy'.repeat(40) + 'é';
+       [s.replaceAll('b', see), s.replaceAll('', see), s.replace('한', see), s.replace('q', see),
+        t.replaceAll('é', see), ''.replaceAll('', see), 'aaa'.replaceAll('aa', see),
+        'ab'.replaceAll('b', () => undefined), 'ab'.replace('b', () => '$&'),
+        s.replaceAll('b', \"[$&|$`|$'|$$|$1]\"), s.replaceAll('', '-'), s.replace('', '$`-'),
+        s.replaceAll('b', '$&$&'), s.replace('b', '한'), 'ab'.replaceAll('b', 'é').length,
+        out.join()].join(' ; ')",
+    )
+    == "'aé<b>한<b> ; <>a<>é<>b<>한<>b<> ; aéb<한>b ; aéb한b ; xyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxy<é> ; <> ; <aa>a ; aundefined ; a$& ; aé[b|aé|한b|$|$1]한[b|aéb한||$|$1] ; -a-é-b-한-b- ; -aéb한b ; aébb한bb ; aé한한b ; 2 ; b@2,5,b@4,5,@0,5,@1,5,@2,5,@3,5,@4,5,@5,5,한@3,5,é@80,81,@0,0,aa@0,3'"
+}
+
+pub fn replace_function_that_throws_test() {
+  assert eval_string(
+      "var n = 0; try { 'aaa'.replaceAll('a', () => { if (n++) throw 1; return '' }) } catch (e) { n + ' ' + e }",
+    )
+    == "'2 1'"
+}
+
+pub fn split_with_a_limit_test() {
+  assert eval_string(
+      "var s = 'é,b,'.repeat(30);
+       JSON.stringify([s.split(',', 3), s.split(',', 16).length, s.split(',', 17).length,
+         s.split(',', 60).length, s.split(',', 61).length, s.split(',', 62).length,
+         s.split(',', 2 ** 32), s.split(',', 2 ** 32 + 2), s.split('', 3), s.split('', 500).length,
+         'ab'.split('', 9), 'ab'.split('b', 1), 'ab'.split('b', 2), 'ab'.split('b', 3)])",
+    )
+    == "'[[\"é\",\"b\",\"é\"],16,17,60,61,61,[],[\"é\",\"b\"],[\"é\",\",\",\"b\"],120,[\"a\",\"b\"],[\"a\"],[\"a\",\"\"],[\"a\",\"\"]]'"
+}
+
+pub fn escape_test() {
+  assert eval_string(
+      "[escape('aZ09@*_+-./ ~%\\n\\0é한😀'), escape(''), escape('é'),
+        unescape(escape('aZ09@*_+-./ ~%\\né한😀'))].join('|')",
+    )
+    == "'aZ09@*_+-./%20%7E%25%0A%00%E9%uD55C%uD83D%uDE00||%E9|aZ09@*_+-./ ~%\\né한😀'"
+}
+
+pub fn unescape_test() {
+  assert eval_string(
+      "['%41%e9%E9', '%u0041%uD55c', '%uD83D%uDE00!', '%ud83d%ude00', '%', '%u', '%4', '%4g', '%%41',
+        '%u12', '%u004', '%uG123', '%+1', '%u+123', '%u00%41', 'é%C3%A9', '%25%34%31', ''].map(unescape).join('|')",
+    )
+    == "'Aéé|A한|😀!|😀|%|%u|%4|%4g|%A|%u12|%u004|%uG123|%+1|%u+123|%u00A|éÃ©|%41|'"
+}

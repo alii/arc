@@ -10,6 +10,7 @@ import arc/rt/builtins/object as b_object
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
 import arc/rt/elements
+import arc/rt/js_string
 import arc/rt/lang as rt_lang
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -687,11 +688,44 @@ fn array_join(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
       }
     [] -> mk_string(",")
   }
-  let #(separator, st) = rt_val.to_string(st, sep_val)
+  let #(separator, st) = rt_val.to_js_string(st, sep_val)
   use <- within_budget(st, length)
-  let #(joined, st) = join_elements(st, this, length, separator)
-  #(mk_string(joined), st)
+  case join_plain(st, this, length, separator) {
+    Joined(s) -> #(s, st)
+    TooLong -> rt_val.throw_range_error(st, "Invalid string length")
+    JoinMiss -> {
+      let separator = js_string.text(separator)
+      let #(joined, st) = join_elements(st, this, length, separator)
+      #(mk_string(joined), st)
+    }
+  }
 }
+
+type PlainJoin {
+  Joined(JsVal)
+  TooLong
+  JoinMiss
+}
+
+// of an array without holes whose elements are all primitives
+fn join_plain(
+  st: Agent,
+  this: JsVal,
+  length: Int,
+  separator: JsVal,
+) -> PlainJoin {
+  dense_snapshot(st, this)
+  |> option.then(fn(snapshot) { elements.dense_list(snapshot.0, length) })
+  |> option.map(join_values(_, separator, limits.max_string_bytes))
+  |> option.unwrap(JoinMiss)
+}
+
+@external(erlang, "arc_rt_array_ffi", "join")
+fn join_values(
+  values: List(JsVal),
+  separator: JsVal,
+  max_bytes: Int,
+) -> PlainJoin
 
 fn finish_join(
   st: Agent,

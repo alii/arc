@@ -1,75 +1,64 @@
 import arc/rt/intl_data.{
-  type CaseFirst, type CollatorSensitivity, type CollatorState, CaseFirstFalse,
-  CaseFirstLower, CaseFirstUpper, SensAccent, SensBase, SensCase, SensVariant,
+  type CollatorState, CaseFirstUpper, SensAccent, SensBase, SensVariant,
 }
+import arc/rt/utf8
+import gleam/bit_array
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/order
+import gleam/order.{type Order}
 import gleam/result
 import gleam/string
 
 // ecma-402 §10.3.3 using a simplified root-locale uca
 pub fn collator_compare(c: CollatorState, a: String, b: String) -> Int {
-  let sensitivity = c.sensitivity
-  let numeric = c.numeric
-  let ignore_punct = c.ignore_punctuation
-  let prep = fn(s: String) {
-    case ignore_punct {
-      True -> strip_punctuation(s)
-      False -> s
-    }
+  use <- bool.guard(a == b, 0)
+  let #(a, b) = case c.ignore_punctuation {
+    True -> #(strip_punctuation(a), strip_punctuation(b))
+    False -> #(a, b)
   }
-  let a = prep(a)
-  let b = prep(b)
-  let pa = collation_primary(a)
-  let pb = collation_primary(b)
-  let levels = fn() { collator_levels(sensitivity, c.case_first, a, b) }
-  case numeric {
-    True ->
-      case numeric_compare(string.to_graphemes(pa), string.to_graphemes(pb)) {
-        0 -> levels()
-        n -> n
-      }
-    False ->
-      case simple_compare(pa, pb) {
-        0 -> levels()
-        n -> n
-      }
+  order.to_int(case utf8.ascii_lower(a), utf8.ascii_lower(b) {
+    Some(lower_a), Some(lower_b) -> {
+      use <- order.lazy_break_tie(compare_letters(c, lower_a, lower_b))
+      compare_accents_and_case(c, a, b, lower_a, lower_b)
+    }
+    _, _ -> {
+      use <- order.lazy_break_tie(compare_letters(
+        c,
+        base_letters(utf8.lowercase(a)),
+        base_letters(utf8.lowercase(b)),
+      ))
+      let a = fold_combining(a)
+      let b = fold_combining(b)
+      compare_accents_and_case(c, a, b, utf8.lowercase(a), utf8.lowercase(b))
+    }
+  })
+}
+
+fn compare_letters(c: CollatorState, a: String, b: String) -> Order {
+  case c.numeric {
+    True -> numeric_compare(<<a:utf8>>, <<b:utf8>>)
+    False -> string.compare(a, b)
   }
 }
 
-fn collator_levels(
-  sensitivity: CollatorSensitivity,
-  case_first: CaseFirst,
+fn compare_accents_and_case(
+  c: CollatorState,
   a: String,
   b: String,
-) -> Int {
-  let secondary = fn() {
-    simple_compare(
-      string.lowercase(fold_combining(a)),
-      string.lowercase(fold_combining(b)),
-    )
-  }
-  let tertiary = fn() {
-    case case_first {
-      CaseFirstUpper -> simple_compare(fold_combining(a), fold_combining(b))
-      CaseFirstLower | CaseFirstFalse ->
-        simple_compare(
-          swap_case(fold_combining(a)),
-          swap_case(fold_combining(b)),
-        )
-    }
-  }
-  case sensitivity {
-    SensBase -> 0
-    SensAccent -> secondary()
-    SensCase -> tertiary()
-    SensVariant ->
-      case secondary() {
-        0 -> tertiary()
-        n -> n
-      }
+  lower_a: String,
+  lower_b: String,
+) -> Order {
+  let accents = string.compare(lower_a, lower_b)
+  case c.sensitivity, accents, c.case_first {
+    SensBase, _, _ -> order.Eq
+    SensAccent, _, _ -> accents
+    SensVariant, order.Lt, _ | SensVariant, order.Gt, _ -> accents
+    _, _, CaseFirstUpper -> string.compare(a, b)
+    // where only case differs the capital has the lower codepoint
+    _, order.Eq, _ -> string.compare(b, a)
+    _, _, _ -> string.compare(swap_case(a), swap_case(b))
   }
 }
 
@@ -88,14 +77,24 @@ fn strip_punctuation(s: String) -> String {
   |> string.from_utf_codepoints
 }
 
-fn collation_primary(s: String) -> String {
-  string.lowercase(s)
-  |> string.to_graphemes
-  |> list.map(deaccent)
-  |> string.join("")
+// lowercase text without its accents
+fn base_letters(text: String) -> String {
+  let letters = base_letters_loop(<<text:utf8>>, <<>>)
+  bit_array.to_string(letters) |> result.unwrap(text)
+}
+
+fn base_letters_loop(text: BitArray, acc: BitArray) -> BitArray {
+  case text {
+    <<c, rest:bits>> if c < 0x80 -> base_letters_loop(rest, <<acc:bits, c>>)
+    <<c:utf8_codepoint, rest:bits>> ->
+      base_letters_loop(rest, <<acc:bits, base_letter(c):utf8>>)
+    _ -> acc
+  }
 }
 
 fn fold_combining(s: String) -> String {
+  // what begins U+0300 to U+033F
+  use <- bool.guard(!utf8.has_byte(s, 0xcc), s)
   string.to_graphemes(s)
   |> list.map(compose_grapheme)
   |> string.join("")
@@ -161,14 +160,8 @@ fn precomposed(base: String, mark: Int) -> Option(String) {
   }
 }
 
-fn deaccent(g: String) -> String {
-  let cps =
-    string.to_utf_codepoints(g)
-    |> list.filter(fn(cp) {
-      let c = string.utf_codepoint_to_int(cp)
-      !{ c >= 0x300 && c <= 0x36f }
-    })
-  let base = string.from_utf_codepoints(cps)
+fn base_letter(c: UtfCodepoint) -> String {
+  let base = string.from_utf_codepoints([c])
   case base {
     "à" | "á" | "â" | "ã" | "ä" | "å" | "ā" -> "a"
     "è" | "é" | "ê" | "ë" | "ē" -> "e"
@@ -181,7 +174,11 @@ fn deaccent(g: String) -> String {
     "ß" -> "ss"
     "æ" -> "ae"
     "œ" -> "oe"
-    _ -> base
+    _ ->
+      case string.utf_codepoint_to_int(c) {
+        mark if mark >= 0x300 && mark <= 0x36f -> ""
+        _ -> base
+      }
   }
 }
 
@@ -202,55 +199,41 @@ fn swap_case(s: String) -> String {
   |> string.from_utf_codepoints
 }
 
-fn simple_compare(a: String, b: String) -> Int {
-  string.compare(a, b) |> order.to_int
+// text with each run of digits compared by its value
+fn numeric_compare(a: BitArray, b: BitArray) -> Order {
+  case a, b {
+    <<x, _:bits>>, <<y, _:bits>>
+      if x >= 0x30 && x <= 0x39 && y >= 0x30 && y <= 0x39
+    -> {
+      let #(number_a, a) = take_number(a)
+      let #(number_b, b) = take_number(b)
+      use <- order.lazy_break_tie(int.compare(
+        bit_array.byte_size(number_a),
+        bit_array.byte_size(number_b),
+      ))
+      use <- order.lazy_break_tie(bit_array.compare(number_a, number_b))
+      numeric_compare(a, b)
+    }
+    <<x, a:bits>>, <<y, b:bits>> if x == y -> numeric_compare(a, b)
+    _, _ -> bit_array.compare(a, b)
+  }
 }
 
-fn numeric_compare(a: List(String), b: List(String)) -> Int {
-  case a, b {
-    [], [] -> 0
-    [], _ -> -1
-    _, [] -> 1
-    [ca, ..ta], [cb, ..tb] -> {
-      let da = is_digit_text(ca)
-      let db = is_digit_text(cb)
-      case da, db {
-        True, True -> {
-          let #(na, rest_a) = take_digits(a, "")
-          let #(nb, rest_b) = take_digits(b, "")
-          let ia = int.parse(na) |> result.unwrap(0)
-          let ib = int.parse(nb) |> result.unwrap(0)
-          case int.compare(ia, ib) {
-            order.Eq -> numeric_compare(rest_a, rest_b)
-            unequal -> order.to_int(unequal)
-          }
-        }
-        _, _ ->
-          case string.compare(ca, cb) {
-            order.Eq -> numeric_compare(ta, tb)
-            unequal -> order.to_int(unequal)
-          }
-      }
+// the digits at the front from the first that isn't 0, and what follows them
+fn take_number(text: BitArray) -> #(BitArray, BitArray) {
+  case text {
+    <<0x30, rest:bits>> -> take_number(rest)
+    _ -> {
+      let size = count_digits(text, 0)
+      let assert <<number:bytes-size(size), rest:bits>> = text
+      #(number, rest)
     }
   }
 }
 
-fn take_digits(gs: List(String), acc: String) -> #(String, List(String)) {
-  case gs {
-    [g, ..rest] ->
-      case is_digit_text(g) {
-        True -> take_digits(rest, acc <> g)
-        False -> #(acc, gs)
-      }
-    [] -> #(acc, [])
+fn count_digits(text: BitArray, n: Int) -> Int {
+  case text {
+    <<c, rest:bits>> if c >= 0x30 && c <= 0x39 -> count_digits(rest, n + 1)
+    _ -> n
   }
-}
-
-fn is_digit_text(s: String) -> Bool {
-  s != ""
-  && string.to_utf_codepoints(s)
-  |> list.all(fn(cp) {
-    let c = string.utf_codepoint_to_int(cp)
-    c >= 0x30 && c <= 0x39
-  })
 }
