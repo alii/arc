@@ -65,7 +65,7 @@ fn limit(st: Agent) -> Int {
 }
 
 /// what reading `stack` gives, or nothing for an error made without one
-pub fn text(stack: ErrorStack) -> option.Option(String) {
+pub fn text(st: Agent, stack: ErrorStack) -> option.Option(String) {
   case stack {
     NoStack -> None
     Stack(name:, message:, frames:) -> {
@@ -74,17 +74,20 @@ pub fn text(stack: ErrorStack) -> option.Option(String) {
         KStr(message) -> name <> ": " <> message
         _ -> name
       }
-      Some(string.join([header, ..list.map(frames, frame_line)], "\n"))
+      Some(string.join([header, ..list.map(frames, frame_line(st, _))], "\n"))
     }
   }
 }
 
-fn frame_line(frame: FrameInfo) -> String {
+fn frame_line(st: Agent, frame: FrameInfo) -> String {
   case frame {
-    FrameInfo(name:, script:, line:) -> {
+    FrameInfo(name:, unit_id:, line:) -> {
+      let origin = rt_store.unit_origin(st, unit_id)
+      let unit = option.map(origin, fn(origin) { origin.name })
+      let unit = option.unwrap(unit, "script")
       let location = case line {
-        0 -> script
-        _ -> script <> ":" <> int.to_string(line)
+        0 -> unit
+        _ -> unit <> ":" <> int.to_string(line)
       }
       case name {
         "" -> "    at " <> location

@@ -144,6 +144,7 @@ pub type ParseError {
   UnaryBeforeExponentiation(pos: Int)
   TemplateInOptionalChain(pos: Int)
   ImportMetaOutsideModule(pos: Int)
+  ImportStatementOutsideModule(pos: Int)
   PrivateNameNotInBrandCheck(pos: Int)
 }
 
@@ -163,9 +164,9 @@ pub fn to_string(error: ParseError) -> String {
     ExpectedImportSpecifierName(_) -> "Expected import specifier name"
     ExpectedExportSpecifierName(_) -> "Expected export specifier name"
     ExpectedCaseDefaultOrBrace(_) -> "Expected 'case', 'default', or '}'"
-    UnexpectedCloseBrace(_) -> "Unexpected '}'"
-    UnexpectedExport(_) -> "Unexpected 'export'"
-    UnexpectedSuper(_) -> "Unexpected 'super'"
+    UnexpectedCloseBrace(_) -> "Unexpected token '}'"
+    UnexpectedExport(_) -> "Unexpected token 'export'"
+    UnexpectedSuper(_) -> "'super' keyword unexpected here"
     UnexpectedCloseParen(_) -> "Unexpected token ')'"
     UnexpectedToken(kind:, ..) ->
       "Unexpected token: " <> token.kind_to_string(kind)
@@ -361,6 +362,8 @@ pub fn to_string(error: ParseError) -> String {
     CoalesceMixedWithLogical(_) ->
       "Nullish coalescing operator '??' requires parentheses when mixed with '||' or '&&'"
     ImportMetaOutsideModule(_) -> "Cannot use 'import.meta' outside a module"
+    ImportStatementOutsideModule(_) ->
+      "Cannot use import statement outside a module"
     PrivateNameNotInBrandCheck(_) ->
       "Private name must be the left operand of 'in'"
     TemplateInOptionalChain(_) ->

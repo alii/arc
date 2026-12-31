@@ -134,13 +134,33 @@ function makePrimordials() {
   };
   primordials.SafePromiseAll = (promises, mapFn) =>
     Promise.all(mapFn ? Array.from(promises, mapFn) : promises);
+  // these three never resolve a promise with an array, whose `then` a program
+  // can define by way of Object.prototype
+  const allReturn = (promises, mapFn, returned, settle) =>
+    new Promise((resolve, reject) => {
+      const { length } = promises;
+      let pending = length;
+      if (pending === 0) resolve(returned);
+      const done = () => {
+        if (--pending === 0) resolve(returned);
+      };
+      for (let i = 0; i < length; i++) {
+        const promise = mapFn ? mapFn(promises[i], i) : promises[i];
+        const keep = (value) => {
+          if (returned !== undefined) returned[i] = value;
+          done();
+        };
+        Promise.resolve(promise).then(keep, settle ? done : reject);
+      }
+    });
   primordials.SafePromiseAllReturnVoid = (promises, mapFn) =>
-    Promise.all(mapFn ? Array.from(promises, mapFn) : promises).then(() => {});
-  primordials.SafePromiseAllReturnArrayLike = primordials.SafePromiseAll;
+    allReturn(promises, mapFn, undefined, false);
+  primordials.SafePromiseAllReturnArrayLike = (promises, mapFn) =>
+    allReturn(promises, mapFn, Object.setPrototypeOf(Array(promises.length), null), false);
   primordials.SafePromiseAllSettled = (promises, mapFn) =>
     Promise.allSettled(mapFn ? Array.from(promises, mapFn) : promises);
   primordials.SafePromiseAllSettledReturnVoid = (promises, mapFn) =>
-    primordials.SafePromiseAllSettled(promises, mapFn).then(() => {});
+    allReturn(promises, mapFn, undefined, true);
   primordials.SafePromiseAny = (promises, mapFn) =>
     Promise.any(mapFn ? Array.from(promises, mapFn) : promises);
   primordials.SafePromiseRace = (promises, mapFn) =>
@@ -494,7 +514,25 @@ const bindings = {
     getConstructorName: () => "Object",
     getExternalValue: () => 0n,
     getSharedArrayBufferGrowable: (buffer) => buffer.growable,
-    getCallSites: () => [],
+    // this engine doesn't say how far into its line a call is
+    getCallSites(count) {
+      const lines = new Error().stack.split("\n").slice(2);
+      const sites = [];
+      for (const line of lines) {
+        const [, functionName = "", scriptName, lineNumber = "0"] =
+          /^    at (?:(.*) \()?(.*?)(?::(\d+))?\)?$/.exec(line) ?? [];
+        if (scriptName === undefined || sites.length === count) break;
+        sites.push({
+          functionName,
+          scriptId: "0",
+          scriptName,
+          lineNumber: Number(lineNumber),
+          columnNumber: 1,
+          column: 1,
+        });
+      }
+      return sites;
+    },
     isInsideNodeModules: () => false,
     isConstructor(value) {
       try {
@@ -542,25 +580,28 @@ const bindings = {
     getSystemErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
     sleep() {},
     shouldAbortOnUncaughtToggle: [0],
-    privateSymbols: Object.fromEntries(
-      [
-        "arrow_message",
-        "contextify_context",
-        "decorated",
-        "entry_point_module",
-        "entry_point_promise",
-        "exit_info",
-        "module_circular_visited",
-        "module_export",
-        "module_export_names",
-        "module_first_parent",
-        "module_last_parent",
-        "module_source",
-        "source_map_data",
-        "transfer_mode",
-        "untransferable_object",
-      ].map((name) => [`${name}_private_symbol`, Symbol(`node:${name}`)]),
-    ),
+    privateSymbols: {
+      host_defined_option_symbol: Symbol("node:host_defined_option_symbol"),
+      ...Object.fromEntries(
+        [
+          "arrow_message",
+          "contextify_context",
+          "decorated",
+          "entry_point_module",
+          "entry_point_promise",
+          "exit_info",
+          "module_circular_visited",
+          "module_export",
+          "module_export_names",
+          "module_first_parent",
+          "module_last_parent",
+          "module_source",
+          "source_map_data",
+          "transfer_mode",
+          "untransferable_object",
+        ].map((name) => [`${name}_private_symbol`, Symbol(`node:${name}`)]),
+      ),
+    },
   }),
   uv: () => ({
     errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
@@ -611,15 +652,22 @@ const bindings = {
     messaging_transfer_list_symbol: transferable.kTransferList,
     ...Object.fromEntries(
       [
-        "async_id_symbol", "async_local_storage_context_symbol", "handle_onclose", "imported_cjs_symbol",
-        "no_message_symbol", "oninit", "onpskexchange", "owner_symbol",
-        "resource_symbol", "trigger_async_id_symbol", "vm_context_no_contextify",
+        "async_id_symbol", "async_local_storage_context_symbol", "embedder_module_hdo",
+        "handle_onclose", "imported_cjs_symbol", "no_message_symbol", "oninit",
+        "onpskexchange", "owner_symbol", "resource_symbol", "source_text_module_default_hdo",
+        "trigger_async_id_symbol", "vm_context_no_contextify",
         "vm_dynamic_import_default_internal", "vm_dynamic_import_main_context_default",
         "vm_dynamic_import_missing_flag", "vm_dynamic_import_no_callback",
       ].map((name) => [name, Symbol(name)]),
     ),
   }),
-  errors: () => ({ exitCodes: { kNoFailure: 0, kGenericUserError: 1 } }),
+  errors: () => ({
+    exitCodes: { kNoFailure: 0, kGenericUserError: 1 },
+    triggerUncaughtException(error, fromPromise) {
+      const result = loop.uncaught(error, fromPromise);
+      if (!result.taken) loop.die(result.code);
+    },
+  }),
 };
 
 // maps errno to [name, message], using libuv's numbering on linux
@@ -716,7 +764,7 @@ const errnoOf = (code) => uvNumbers.get(code) ?? -4094;
 // every other port's files, and its stand-ins for modules it has no file for,
 // so we can find a name in whichever port holds it. We try other ports' files,
 // then this port, then other ports' stand-ins
-const fileLoaders = [];
+const fileLoaders = (loop.fileLoaders ??= []);
 const standInLoaders = [];
 
 function addLoader(files, standIns) {
@@ -957,7 +1005,7 @@ const shims = {
     return {
       TextEncoder,
       TextDecoder,
-      getUtf8Decoder: () => new TextDecoder("utf-8", { ignoreBOM: true }),
+      getUtf8Decoder: () => new TextDecoder(),
     };
   },
   "internal/url": () => {
@@ -981,6 +1029,12 @@ const shims = {
     emitWarningSync: (...args) => processForFiles().emitWarning(...args),
   }),
   "internal/process/execution": () => ({}),
+  "internal/util/trace_sigint": () => ({
+    setTraceSigInt() {
+      throw new (load("internal/errors").codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM)("util.setTraceSigInt()");
+    },
+  }),
+  "internal/deps/minimatch/index": () => require("spark:minimatch"),
   "internal/source_map/source_map_cache": () => ({ findSourceMap: () => undefined }),
   "internal/trace_events": () => ({
     usePerfetto: false,
@@ -1035,7 +1089,10 @@ const shims = {
   "internal/bootstrap/realm": () => ({
     BuiltinModule: { exists: () => false, canBeRequiredByUsers: () => false },
   }),
-  "internal/modules/helpers": () => ({}),
+  "internal/modules/helpers": () => ({
+    getRequireStack: (parent) => loadAnywhere("internal/modules/helpers").getRequireStack(parent),
+    urlToFilename: (url) => loadAnywhere("internal/modules/helpers").urlToFilename(url),
+  }),
   "internal/crypto/keys": () => ({
     isCryptoKey: () => false,
     isKeyObject: () => false,
@@ -1081,7 +1138,7 @@ const optionDefaults = {
 for (const name of [
   "addons", "async-context-frame", "deprecation", "experimental-detect-module",
   "experimental-global-navigator", "experimental-repl-await",
-  "experimental-require-module", "experimental-websocket",
+  "experimental-websocket",
   "global-search-paths", "network-family-autoselection", "require-module",
   "warnings",
 ]) {
@@ -1117,6 +1174,7 @@ const optionAliases = {
   "-r": "--require",
   "-v": "--version",
   "--es-module-specifier-resolution": "--experimental-specifier-resolution",
+  "--experimental-require-module": "--require-module",
   "--loader": "--experimental-loader",
 };
 
@@ -1138,7 +1196,8 @@ function parseOptions(args) {
       name = "--eval";
     }
     if (name.startsWith("--no-")) {
-      values["--" + name.slice(5)] = false;
+      const turnedOff = "--" + name.slice(5);
+      values[optionAliases[turnedOff] ?? turnedOff] = false;
       continue;
     }
     const initial = optionDefaults[name];

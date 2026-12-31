@@ -700,7 +700,7 @@ pub fn compile_source(
         parser.parse_module(source) |> result.map_error(Syntax),
       )
       use compiled <- result.map(
-        compile_module(items, scopes, summary.analyze(items))
+        compile_module(items, scopes, summary.of_module(items, scopes))
         |> result.map_error(Compile),
       )
       compiled.template

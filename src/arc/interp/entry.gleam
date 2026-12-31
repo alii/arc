@@ -13,12 +13,12 @@ import arc/rt/realm as rt_realm
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type EvalKind, type Handle, type JsOps, type JsVal, type Step,
-  Agent, BytecodeFn, JsOps, KHandle, SObject, StepThrow, Store, classify,
-  mk_undefined,
+  type UnitOrigin, Agent, BytecodeFn, JsOps, KHandle, SObject, StepThrow, Store,
+  classify, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
-import gleam/option.{type Option}
+import gleam/option.{type Option, None}
 
 pub fn link(agent: Agent) -> Agent {
   let store = agent.store
@@ -38,7 +38,8 @@ fn linked_ops(ops: JsOps) -> JsOps {
 
 fn run(state: State) -> #(Result(JsVal, JsVal), Agent) {
   let m = frames.mark(state.agent)
-  let agent = frames.push_frame_info(state.agent, state.frame.func)
+  let state.Frame(func:, unit_id:, ..) = state.frame
+  let agent = frames.push_frame_info(state.agent, func, unit_id)
   let body = fn(agent) {
     let #(res, state) = resume.complete(State(..state, agent:), "run")
     #(res, state.agent)
@@ -57,8 +58,16 @@ pub fn run_script(
   agent: Agent,
   template: FuncTemplate,
 ) -> #(Completion(JsVal), Agent) {
+  run_script_from(agent, template, None)
+}
+
+pub fn run_script_from(
+  agent: Agent,
+  template: FuncTemplate,
+  origin: Option(UnitOrigin),
+) -> #(Completion(JsVal), Agent) {
   use <- rt_store.with_room
-  let #(res, agent) = run(eval.script_activation(agent, template))
+  let #(res, agent) = run(eval.script_activation(agent, template, origin))
   #(to_completion(res), agent)
 }
 
@@ -328,7 +337,8 @@ fn eval_source(
 
 pub fn run_turn(state: State) -> #(Step, Agent) {
   let m = frames.mark(state.agent)
-  let agent = frames.push_frame_info(state.agent, state.frame.func)
+  let state.Frame(func:, unit_id:, ..) = state.frame
+  let agent = frames.push_frame_info(state.agent, func, unit_id)
   let turn = fn(agent) {
     resume.step_of(resume.executed(State(..state, agent:)))
   }

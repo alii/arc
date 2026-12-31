@@ -1,6 +1,6 @@
 "use strict";
 
-// node's lib/path.js. matchesGlob is not here yet
+// node's lib/path.js
 
 const { error, validateObject, validateString } = require("spark:errors");
 const process = require("node:process");
@@ -17,11 +17,16 @@ const CHAR_QUESTION_MARK = 63;
 
 const isWindows = process.platform === "win32";
 
-function matchesGlobMissing() {
-  return error(
-    "ERR_METHOD_NOT_IMPLEMENTED",
-    "The matchesGlob() method is not implemented",
-  );
+// node:fs holds what knows about globs, and the embedder may not have passed it
+function matchesGlob(path, pattern, windows) {
+  if (!require.reaches("node:fs")) {
+    throw error(
+      "ERR_METHOD_NOT_IMPLEMENTED",
+      "The matchesGlob() method is not implemented",
+    );
+  }
+  const { find } = require("spark:internal");
+  return find("internal/fs/glob").matchGlobPattern(path, pattern, windows);
 }
 
 function isPathSeparator(code) {
@@ -871,7 +876,7 @@ const win32 = {
   },
 
   matchesGlob(path, pattern) {
-    throw matchesGlobMissing();
+    return matchesGlob(path, pattern, true);
   },
 
   sep: "\\",
@@ -1239,7 +1244,7 @@ const posix = {
   },
 
   matchesGlob(path, pattern) {
-    throw matchesGlobMissing();
+    return matchesGlob(path, pattern, false);
   },
 
   sep: "/",

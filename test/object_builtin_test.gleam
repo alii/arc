@@ -86,3 +86,29 @@ pub fn group_by_ignores_object_prototype_get_pollution_test() {
     )
     == KStr("{\"k\":[1,2]}")
 }
+
+pub fn a_property_that_cannot_be_defined_says_why_test() {
+  assert eval_js(
+      "var frozen = Object.freeze({ a: 1 });
+       var refusing = new Proxy({}, { defineProperty: () => false });
+       [
+         () => Object.defineProperty(frozen, 'a', { value: 2 }),
+         () => Object.defineProperties(frozen, { b: { value: 2 } }),
+         () => Object.defineProperty(refusing, 'c', { value: 2 }),
+       ].map((define) => { try { define(); } catch (e) { return e.message; } }).join('|');",
+    )
+    == KStr(
+      "Cannot redefine property: a|Cannot define property b, object is not extensible|'defineProperty' on proxy: trap returned falsish for property 'c'",
+    )
+}
+
+pub fn module_syntax_in_a_script_is_named_test() {
+  assert eval_js(
+      "['import a from \"a\"', 'export {}', 'import.meta'].map((source) => {
+         try { new Function(source); } catch (e) { return e.message; }
+       }).join('|');",
+    )
+    == KStr(
+      "Cannot use import statement outside a module|Unexpected token 'export'|Cannot use 'import.meta' outside a module",
+    )
+}

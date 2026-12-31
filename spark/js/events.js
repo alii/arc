@@ -1238,4 +1238,8 @@ function load(name) {
   return shims.fallback(name);
 }
 
+// this module has to work without spark:internal, so it leaves its files where
+// that looks
+(loop.fileLoaders ??= []).push(shared);
+
 module.exports = load("events");

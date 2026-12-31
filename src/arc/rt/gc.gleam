@@ -84,6 +84,7 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
       draft_runs: _,
       next_template_id: _,
       unit_texts: _,
+      unit_origins: _,
       kept: _,
       // pinned when made
       template_objects: _,

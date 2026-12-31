@@ -1,5 +1,6 @@
 "use strict";
 
+const internal = require("spark:internal");
 const given = native.facts();
 
 // what node reports for os.constants on each platform. The numbers are that
@@ -285,10 +286,48 @@ const constantsFor = {
 const constants = constantsFor[given.platform];
 
 // node lets these be used where a string is wanted: `${os.platform}`
-function fact(value) {
-  const read = () => value;
-  read[Symbol.toPrimitive] = read;
+function reader(read) {
+  read[Symbol.toPrimitive] = () => read();
   return read;
+}
+const fact = (value) => reader(() => value);
+
+// a program can say with its environment where some folders are
+const setTo = (...names) => {
+  if (!require.reaches("node:process")) return undefined;
+  const { env } = require("node:process");
+  return names.map((name) => env[name]).find(Boolean);
+};
+
+function tmpdir() {
+  const path = setTo("TMPDIR", "TMP", "TEMP") ?? given.tmpdir;
+  return path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+}
+
+function asked(syscall, ask) {
+  try {
+    return ask();
+  } catch (code) {
+    const errno = internal.errnoOf(code);
+    const message = internal.internalBinding("uv").getErrorMessage(errno);
+    const { ERR_SYSTEM_ERROR } = internal.load("internal/errors").codes;
+    throw new ERR_SYSTEM_ERROR({ syscall, code, errno, message });
+  }
+}
+
+// these files may be the ones that are loading this one
+const validateInt32 = (...args) => internal.load("internal/validators").validateInt32(...args);
+
+function getPriority(pid = 0) {
+  validateInt32(pid, "pid");
+  return asked("uv_os_getpriority", () => native.priority(pid));
+}
+
+function setPriority(pid, priority) {
+  if (priority === undefined) [pid, priority] = [0, pid];
+  validateInt32(pid, "pid");
+  validateInt32(priority, "priority", -20, 19);
+  asked("uv_os_setpriority", () => native.setPriority(pid, priority));
 }
 
 // with the encoding "buffer" the strings come back as Buffers, which needs the
@@ -352,17 +391,24 @@ function networkInterfaces() {
 module.exports = {
   arch: fact(given.arch),
   availableParallelism: fact(given.parallelism),
+  cpus: () => native.load().cpus,
   endianness: fact(given.endianness),
-  homedir: fact(given.homedir),
+  freemem: reader(() => native.load().free),
+  getPriority,
+  homedir: reader(() => setTo("HOME") ?? given.homedir),
   hostname: fact(given.hostname),
+  loadavg: () => native.load().averages,
+  networkInterfaces,
   platform: fact(given.platform),
   release: fact(given.release),
-  tmpdir: fact(given.tmpdir),
-  userInfo,
+  setPriority,
+  tmpdir: reader(tmpdir),
+  totalmem: reader(() => native.load().total),
   type: fact(given.platform === "darwin" ? "Darwin" : "Linux"),
+  userInfo,
+  uptime: reader(() => native.load().uptime),
   version: fact(given.version),
   machine: fact(given.machine),
-  networkInterfaces,
 };
 
 Object.defineProperties(module.exports, {

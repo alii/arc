@@ -16,8 +16,8 @@ import arc/rt/obj as rt_obj
 import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type JsVal, JFloat, JInt, KBool, KHandle, KNum, KStr, KUndef,
-  StringKey, classify, mk_bool, mk_string, mk_undefined,
+  type Agent, type JsVal, JFloat, JInt, KBool, KNum, KUndef, StringKey, classify,
+  mk_bool, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import arc/time_zone
@@ -109,62 +109,65 @@ pub opaque type Compiled(host) {
 }
 
 const shipped_sources = [
-  js.errors,
-  js.internal,
-  js.async_hooks,
-  js.timers,
-  js.timers_promises,
-  js.fs,
-  js.fs_promises,
-  js.process,
-  js.os,
-  js.encoding,
-  js.perf_hooks,
-  js.global,
-  js.domexception,
-  js.dom_events,
-  js.buffer,
-  js.path,
-  js.path_posix,
-  js.path_win32,
-  js.net,
-  js.querystring_internal,
-  js.querystring,
-  js.url,
-  js.events,
-  js.string_decoder,
-  js.util,
-  js.stream,
-  js.stream_promises,
-  js.stream_consumers,
-  js.structured_clone,
-  js.zlib,
-  js.util_types,
-  js.tty,
-  js.tls,
-  js.web_streams,
-  js.blob,
-  js.fetch,
-  js.crypto,
-  js.assertion,
-  js.assertion_strict,
-  js.console,
-  js.diagnostics_channel,
-  js.module,
-  js.dns_promises,
-  js.dns,
-  js.dns_packets,
-  js.dgram,
-  js.constants,
-  js.sys,
-  js.readline_promises,
-  js.readline,
-  js.punycode,
-  js.domain,
-  js.cluster,
-  js.child_process,
-  js.handles,
-  js.worker_threads,
+  #("spark:errors", js.errors),
+  #("spark:internal", js.internal),
+  #("node:async_hooks", js.async_hooks),
+  #("node:timers", js.timers),
+  #("node:timers/promises", js.timers_promises),
+  #("node:fs", js.fs),
+  #("node:fs/promises", js.fs_promises),
+  #("node:process", js.process),
+  #("node:os", js.os),
+  #("spark:encoding", js.encoding),
+  #("node:perf_hooks", js.perf_hooks),
+  #("spark:global", js.global),
+  #("spark:domexception", js.domexception),
+  #("spark:dom_events", js.dom_events),
+  #("node:buffer", js.buffer),
+  #("node:path", js.path),
+  #("node:path/posix", js.path_posix),
+  #("node:path/win32", js.path_win32),
+  #("node:net", js.net),
+  #("spark:querystring", js.querystring_internal),
+  #("node:querystring", js.querystring),
+  #("node:url", js.url),
+  #("node:events", js.events),
+  #("node:string_decoder", js.string_decoder),
+  #("node:util", js.util),
+  #("node:stream", js.stream),
+  #("node:stream/promises", js.stream_promises),
+  #("node:stream/consumers", js.stream_consumers),
+  #("spark:structured_clone", js.structured_clone),
+  #("node:zlib", js.zlib),
+  #("node:util/types", js.util_types),
+  #("node:tty", js.tty),
+  #("node:tls", js.tls),
+  #("node:stream/web", js.web_streams),
+  #("spark:blob", js.blob),
+  #("spark:fetch", js.fetch),
+  #("node:crypto", js.crypto),
+  #("node:assert", js.assertion),
+  #("node:assert/strict", js.assertion_strict),
+  #("node:console", js.console),
+  #("node:diagnostics_channel", js.diagnostics_channel),
+  #("node:module", js.module),
+  #("node:dns/promises", js.dns_promises),
+  #("node:dns", js.dns),
+  #("node:dgram", js.dgram),
+  #("node:constants", js.constants),
+  #("node:sys", js.sys),
+  #("node:readline/promises", js.readline_promises),
+  #("node:readline", js.readline),
+  #("node:punycode", js.punycode),
+  #("node:domain", js.domain),
+  #("node:cluster", js.cluster),
+  #("node:child_process", js.child_process),
+  #("spark:handles", js.handles),
+  #("node:worker_threads", js.worker_threads),
+  #("spark:dns_packets", js.dns_packets),
+  #("spark:module_wrap", js.module_wrap),
+  #("spark:cjs_lexer", js.cjs_lexer),
+  #("spark:minimatch", js.minimatch),
 ]
 
 @external(erlang, "erlang", "term_to_binary")
@@ -180,7 +183,9 @@ pub fn save(
 ) -> Result(BitArray, snapshot.SnapshotError) {
   use image <- result.map(engine.serialize(compiled.engine))
   let factories =
-    list.filter_map(shipped_sources, dict.get(compiled.factories, _))
+    list.filter_map(shipped_sources, fn(shipped) {
+      dict.get(compiled.factories, shipped.1)
+    })
   pack(#(image, [compiled.bootstrap, ..factories]))
 }
 
@@ -194,7 +199,11 @@ pub fn load(
     image,
     host_hooks.none(),
   ))
-  let factories = list.zip(shipped_sources, factories) |> dict.from_list
+  let factories =
+    list.map2(shipped_sources, factories, fn(shipped, factory) {
+      #(shipped.1, factory)
+    })
+    |> dict.from_list
   Compiled(engine:, bootstrap:, factories:)
 }
 
@@ -202,9 +211,10 @@ pub fn load(
 /// running any of it
 pub fn compile(eng: Engine(host)) -> Result(Compiled(host), StartError) {
   use compiled <- result.try(compile_bootstrap(eng))
-  use compiled, source <- list.try_fold(shipped_sources, compiled)
+  use compiled, #(name, source) <- list.try_fold(shipped_sources, compiled)
   use #(factory, eng) <- result.map(compile_function(
     compiled.engine,
+    name,
     "(function (exports, require, module, native) {\n" <> source <> "\n})",
   ))
   Compiled(
@@ -215,17 +225,30 @@ pub fn compile(eng: Engine(host)) -> Result(Compiled(host), StartError) {
 }
 
 fn compile_bootstrap(eng: Engine(host)) -> Result(Compiled(host), StartError) {
-  use #(bootstrap, eng) <- result.map(compile_function(eng, js.bootstrap))
+  use #(bootstrap, eng) <- result.map(compile_function(
+    eng,
+    "spark:bootstrap",
+    js.bootstrap,
+  ))
   Compiled(engine: eng, bootstrap:, factories: dict.new())
 }
 
 // source is one function expression, and the engine keeps the function alive
 fn compile_function(
   eng: Engine(host),
+  name: String,
   source: String,
 ) -> Result(#(JsVal, Engine(host)), StartError) {
-  case engine.eval(eng, source) {
-    Ok(#(Returned(function), eng)) -> {
+  let evaluated =
+    engine.eval_script(
+      eng,
+      source,
+      called: name,
+      compile_functions: engine.AtLoad,
+      drain: rt_async.drain,
+    )
+  case evaluated {
+    Ok(#(Returned(function), _script, eng)) -> {
       let #(Nil, eng) =
         engine.with_context(eng, fn(ctx) {
           let st = case rt_val.handle_of(function) {
@@ -236,7 +259,7 @@ fn compile_function(
         })
       Ok(#(function, eng))
     }
-    Ok(#(Threw(thrown), eng)) ->
+    Ok(#(Threw(thrown), _script, eng)) ->
       Error(BootstrapFailed(engine.format_error(eng, thrown)))
     Error(err) -> Error(BootstrapFailed(engine.eval_error_message(err)))
   }
@@ -306,7 +329,7 @@ fn internal_builtin() -> Builtin(host) {
     dependencies: ["spark:loop"],
     optional: [
       "node:process", "node:buffer", "node:path", "node:url", "node:os",
-      "spark:dom_events", "spark:domexception",
+      "spark:dom_events", "spark:domexception", "spark:minimatch",
     ],
     exports: [],
     globals: [],
@@ -757,18 +780,21 @@ pub fn eval(
   #(outcome, Runtime(..rt, engine: eng))
 }
 
-/// eval, but you choose when the script's functions are compiled. This helps
+/// eval, but you choose what stack traces call the script, and when its
+/// functions are compiled. This helps
 /// a large script where little of the code runs. Afterwards,
 /// `engine.learned_hints(engine(rt), script)` says what to compile at load
 /// next time
 pub fn eval_script(
   rt: Runtime(host),
   source: String,
+  called name: String,
   compile_functions functions: FunctionCompile,
 ) -> Result(#(Outcome, Script, Runtime(host)), EvalError(host)) {
   use #(outcome, script, eng) <- result.map(engine.eval_script(
     rt.engine,
     source,
+    called: name,
     compile_functions: functions,
     drain: drain(rt),
   ))
@@ -800,48 +826,11 @@ pub fn eval_commonjs(
   ])
 }
 
-/// what kind of program run_main found
-pub type Main {
-  Script(Outcome)
-  /// it's an es module and hasn't run, so pass it to eval_module
-  EsModule(path: String, source: String)
-}
-
 /// run what the process' argv and options ask for, as node would: the file
 /// they name, the code after `--eval`, or a script on stdin. This takes
 /// node:module, which finds and reads the files
-pub fn run_main(rt: Runtime(host)) -> #(Main, Runtime(host)) {
-  let #(outcome, rt) = call(rt, rt.core.run_main, mk_undefined(), [])
-  case outcome {
-    Returned(value) ->
-      case classify(value) {
-        KHandle(_) -> {
-          let #(path, rt) = string_at(rt, value, "0")
-          let #(source, rt) = string_at(rt, value, "1")
-          #(EsModule(path:, source:), rt)
-        }
-        _ -> #(Script(outcome), rt)
-      }
-    Threw(_) -> #(Script(outcome), rt)
-  }
-}
-
-fn string_at(
-  rt: Runtime(host),
-  value: JsVal,
-  name: String,
-) -> #(String, Runtime(host)) {
-  let #(found, eng) =
-    engine.with_context(rt.engine, fn(ctx) {
-      let #(found, agent) =
-        rt_obj.get_prop(ctx.agent, value, StringKey(key.canonical(name)))
-      #(found, host.Context(..ctx, agent:))
-    })
-  let text = case classify(found) {
-    KStr(text) -> text
-    _ -> ""
-  }
-  #(text, Runtime(..rt, engine: eng))
+pub fn run_main(rt: Runtime(host)) -> #(Outcome, Runtime(host)) {
+  call(rt, rt.core.run_main, mk_undefined(), [])
 }
 
 /// run an es module whose imports may name builtins, or files by their path

@@ -375,7 +375,7 @@ fn attach_stack(st: Agent, h: Handle) -> Agent {
         ErrorObj(..) ->
           rt_store.cell_set(st, h, SObject(..object, kind: ErrorObj(stack:)))
         _ -> {
-          let text = error_stack.text(stack) |> option.unwrap("")
+          let text = error_stack.text(st, stack) |> option.unwrap("")
           let #(property, st) = rt_store.builtin_property(st, mk_string(text))
           let props = prop_map.insert(props, names.stack, property)
           rt_store.cell_set(st, h, SObject(..object, props:))
@@ -418,7 +418,7 @@ fn stack_getter(st: Agent, this: JsVal) -> #(JsVal, Agent) {
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
         SObject(kind: ErrorObj(stack:), ..) -> #(
-          mk_string(error_stack.text(stack) |> option.unwrap("")),
+          mk_string(error_stack.text(st, stack) |> option.unwrap("")),
           st,
         )
         _ -> #(mk_undefined(), st)

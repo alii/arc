@@ -257,11 +257,7 @@ fn define_property(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
           let #(ok, st) = rt_obj.define_own_prop(st, h, key, parsed)
           case ok {
             True -> #(obj, st)
-            False ->
-              rt_val.throw_type_error(
-                st,
-                "Cannot define property " <> key_text(key),
-              )
+            False -> refuse_definition(st, h, key)
           }
         }
         _ ->
@@ -343,8 +339,7 @@ fn apply_descriptors(
       let #(ok, st) = rt_obj.define_own_prop(st, target_h, k, parsed)
       case ok {
         True -> apply_descriptors(st, target_h, rest)
-        False ->
-          rt_val.throw_type_error(st, "Cannot define property " <> key_text(k))
+        False -> refuse_definition(st, target_h, k)
       }
     }
   }
@@ -1090,11 +1085,7 @@ fn define_getter_setter(
         )
       case ok {
         True -> #(mk_undefined(), st)
-        False ->
-          rt_val.throw_type_error(
-            st,
-            "Cannot define property " <> key_text(key),
-          )
+        False -> refuse_definition(st, h, key)
       }
     }
   }
@@ -1149,6 +1140,24 @@ fn string_index_object_keys(i: Int, len: Int) -> List(ObjectKey) {
     True -> []
     False -> [StringKey(Index(i)), ..string_index_object_keys(i + 1, len)]
   }
+}
+
+// the same words as v8, which programs test for
+fn refuse_definition(st: Agent, h: Handle, key: ObjectKey) -> a {
+  let name = key_text(key)
+  let message = case rt_store.cell_get(st, h) {
+    SObject(kind: ProxyObj(..), ..) ->
+      "'defineProperty' on proxy: trap returned falsish for property '"
+      <> name
+      <> "'"
+    _ ->
+      case rt_obj.get_own_property(st, h, key).0 {
+        Some(_) -> "Cannot redefine property: " <> name
+        None ->
+          "Cannot define property " <> name <> ", object is not extensible"
+      }
+  }
+  rt_val.throw_type_error(st, message)
 }
 
 fn key_text(key: ObjectKey) -> String {

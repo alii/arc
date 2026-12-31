@@ -1178,7 +1178,7 @@ Object.defineProperty(process, "features", {
       return true;
     },
     get require_module() {
-      return true;
+      return internal.load("internal/options").getOptionValue("--require-module");
     },
     get dtls() {
       return false;
@@ -1277,11 +1277,17 @@ function die(code) {
 // writes an error the way node does when it ends a program, or gives false if
 // there's nowhere to write to
 function reportFatal(error) {
+  const {
+    arrow_message_private_symbol: arrow,
+    decorated_private_symbol: decorated,
+  } = internal.internalBinding("util").privateSymbols;
+  const place = (error) =>
+    error[arrow] === undefined || error[decorated] ? "" : `${error[arrow]}\n`;
   const { inspect } = internal.load("internal/util/inspect");
   let text;
   try {
     text = isErrorLike(error)
-      ? inspect(error)
+      ? `${place(error)}${inspect(error)}`
       : `Uncaught:\n${inspect(error)}\n(Use \`node --trace-uncaught ...\` to show where the exception was thrown)`;
   } catch {
     text = String(error?.stack);
@@ -1417,6 +1423,15 @@ loop.beforeExit = () => {
 loop.exit = () => {
   if (!process._exiting) {
     process._exiting = true;
+    if (!process.exitCode) {
+      const unsettled = loop.unsettled?.();
+      if (unsettled !== undefined) {
+        process.exitCode = 13;
+        for (const place of unsettled) {
+          native.write(2, `Warning: Detected unsettled top-level await at ${place}\n\n\n`);
+        }
+      }
+    }
     process.emit("exit", process.exitCode || 0);
   }
   return process.exitCode || 0;

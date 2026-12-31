@@ -21,6 +21,7 @@ fn load(source: String, except: Hints) -> #(Script, Engine(Nil)) {
     engine.eval_script(
       engine.new(),
       source,
+      called: "script",
       compile_functions: OnFirstCall(except:),
       drain: rt_async.drain,
     )
@@ -124,6 +125,7 @@ pub fn a_script_compiled_at_load_learns_nothing_test() {
     engine.eval_script(
       engine.new(),
       source,
+      called: "script",
       compile_functions: AtLoad,
       drain: rt_async.drain,
     )

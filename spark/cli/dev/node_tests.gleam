@@ -27,6 +27,10 @@ import spark_cli/program.{type Program, Program}
 
 const default_tests = "../../vendor/node/test"
 
+/// a test in the first of these goes by its file's name, and one in any other
+/// by that folder's name too
+const folders = ["parallel", "es-module"]
+
 const pass_list = "../../.github/node/pass.txt"
 
 const timeout_ms = 20_000
@@ -78,11 +82,16 @@ pub fn main() -> Nil {
   let #(flags, names) =
     list.partition(argv.load().arguments, string.starts_with(_, "--"))
   let folder = get_env("NODE_TESTS", default_tests)
-  let assert Ok(files) = simplifile.read_directory(folder <> "/parallel")
-    as "node's tests aren't there. .github/scripts/fetch-node-tests.sh gets them"
   let tests =
-    files
-    |> list.filter(is_test)
+    list.flat_map(folders, fn(name) {
+      let assert Ok(files) = simplifile.read_directory(folder <> "/" <> name)
+        as "node's tests aren't there. .github/scripts/fetch-node-tests.sh gets them"
+      let files = list.filter(files, is_test)
+      case name {
+        "parallel" -> files
+        _ -> list.map(files, fn(file) { name <> "/" <> file })
+      }
+    })
     |> list.filter(fn(file) {
       names == [] || list.any(names, string.contains(file, _))
     })
@@ -116,13 +125,15 @@ fn suite(folder: String) -> Suite {
   let assert Ok(platform) = machine.platform()
   let assert Ok(folder) = absolute(folder)
   let assert Ok(compiled) = spark.compile(program.blank_engine())
+  let root = string.drop_end(folder, string.length("/test"))
   Suite(folder:, compiled: share(compiled), program: fn(script) {
     Program(
       platform:,
       options: [],
       arguments: [script],
       env: machine.env,
-      cwd: fn() { folder },
+      // where node runs them from
+      cwd: fn() { root },
       write: fn(_stream, _data) { Ok(Done) },
       owns_vm: False,
       kill:,
@@ -197,7 +208,10 @@ fn work(suite: Suite, worker: Int, inbox: Subject(Message)) -> Nil {
 }
 
 fn run_test(suite: Suite, worker: Int, name: String) -> Ran {
-  let path = suite.folder <> "/parallel/" <> name
+  let path = case string.contains(name, "/") {
+    True -> suite.folder <> "/" <> name
+    False -> suite.folder <> "/parallel/" <> name
+  }
   let source = simplifile.read(path) |> result.unwrap("")
   let events = process.new_subject()
   let program =
@@ -242,7 +256,7 @@ fn run_test(suite: Suite, worker: Int, name: String) -> Ran {
       case program.run(Some(suite.compiled()), program) {
         Ok(Nil) -> Nil
         Error(error) -> {
-          let message = program.error_message(error)
+          let message = spark.start_error_message(error)
           process.send(events, Wrote(bit_array.from_string(message)))
           process.send(events, Exited(1))
         }
@@ -328,8 +342,12 @@ fn count(so_far: Count, test_: Ran) -> Count {
   }
 }
 
-// the word after "test-", which is mostly the module it's about
+// the word after "test-", which is mostly the module it's about, or the folder
+// for a test that isn't in test/parallel
 fn area(name: String) -> String {
+  use <- result.lazy_unwrap(
+    string.split_once(name, "/") |> result.map(fn(parts) { parts.0 }),
+  )
   string.drop_start(name, 5)
   |> string.split("-")
   |> list.first

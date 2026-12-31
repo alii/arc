@@ -71,9 +71,11 @@ pub fn bytes(ctx, args, at: Int, next) {
 /// what an operating system takes can hold one
 pub fn texts(ctx, args, at: Int, next) {
   use joined, ctx <- text(ctx, args, at)
-  next(string.split(joined, "\u{0}") |> list.take(ended(joined)), ctx)
+  next(ended(joined), ctx)
 }
 
-fn ended(joined: String) -> Int {
-  list.length(string.split(joined, "\u{0}")) - 1
+/// the strings that each end in a zero byte here
+pub fn ended(joined: String) -> List(String) {
+  let pieces = string.split(joined, "\u{0}")
+  list.take(pieces, list.length(pieces) - 1)
 }

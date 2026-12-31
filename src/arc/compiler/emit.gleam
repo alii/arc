@@ -3501,7 +3501,7 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
       Ok(emit_lexical_get(e, lexical.NewTargetRef))
 
     ast.MetaProperty(_, ast.ImportMeta) ->
-      Error(UnsupportedFeature("import.meta"))
+      Ok(emit_var_get(e, summary.import_meta))
 
     // spread form keeps [args, new_target, ctor], so dup the ctor
     ast.NewExpression(_, callee, args) -> {

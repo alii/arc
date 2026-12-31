@@ -18,7 +18,7 @@ import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type Realm, Agent, Handle, KHandle,
-  mk_object,
+  UnitOrigin, mk_object,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -275,11 +275,12 @@ pub fn eval_with(
   settle(engine, completion, st, drain)
 }
 
-/// like eval_with, but you choose when the script's functions are compiled.
-/// Pass the returned Script to `learned_hints`
+/// like eval_with, but you choose what stack traces call the script and when
+/// its functions are compiled. Pass the returned Script to `learned_hints`
 pub fn eval_script(
   engine: Engine(host),
   source: String,
+  called name: String,
   compile_functions functions: FunctionCompile,
   drain drain: Drain,
 ) -> Result(#(Outcome, Script, Engine(host)), EvalError(host)) {
@@ -303,7 +304,9 @@ pub fn eval_script(
     |> result.map(bytecode.shared),
   )
   let unit_id = rt_store.upcoming_unit_id(engine.agent)
-  let #(completion, st) = entry.run_script(engine.agent, template)
+  let origin = UnitOrigin(name:, referrer: name)
+  let #(completion, st) =
+    entry.run_script_from(engine.agent, template, Some(origin))
   let #(outcome, engine) = settle(engine, completion, st, drain)
   let compiled_at_load = option.unwrap(compile_now, set.new())
   #(outcome, Script(unit_id:, fingerprint:, compiled_at_load:), engine)

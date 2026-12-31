@@ -439,6 +439,11 @@ pub fn delay_writes(
   ScopeBuilder(..sb, assign_refs: list.flatten([later, delayed, earlier]))
 }
 
+/// whether anything in the whole program refers to a name
+pub fn mentions(sb: ScopeBuilder, name: String) -> Bool {
+  list.any(sb.raw_refs, fn(reference) { reference.name == name })
+}
+
 pub fn assign_ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
   assign_ref_at(sb, name, sb.next_id)
 }
