@@ -41,7 +41,7 @@ Name(Recv, St, ?ENV, More, Id, K) ->
                         #{Id := {SK, Off}} when ShapeKey ->
                             V = ?SLOT(Slots, Off),
                             Found;
-                        _ -> Walk(Recv, St, ?ENV, More, Id, K, Proto, Cells, ?MAX_PROTO_HOPS)
+                        _ -> Walk(Recv, St, ?ENV, More, Id, K, Cells, Proto, ?MAX_PROTO_HOPS)
                     end;
                 {?SOBJECT_TAG, Kind, Proto, Props, _, _, _} ->
                     case named_plain(Kind, K) of
@@ -52,7 +52,7 @@ Name(Recv, St, ?ENV, More, Id, K) ->
                                     Found;
                                 #{Id := _} -> Missed;
                                 _ ->
-                                    Walk(Recv, St, ?ENV, More, Id, K, Proto, Cells,
+                                    Walk(Recv, St, ?ENV, More, Id, K, Cells, Proto,
                                          ?MAX_PROTO_HOPS)
                             end;
                         false ->
@@ -69,12 +69,12 @@ Name(Recv, St, ?ENV, More, Id, K) ->
         {?STR_TAG, _, V, _} when Id =:= ?KEY_ID(?LENGTH_KEY) -> Found;
         _ when ?IS_STR(Recv) ->
             Pair = element(?REALM_STRING, A#agent.realm),
-            Walk(Recv, St, ?ENV, More, Id, K,
-                 {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, ?CELLS(A), ?MAX_PROTO_HOPS);
+            Walk(Recv, St, ?ENV, More, Id, K, ?CELLS(A),
+                 {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, ?MAX_PROTO_HOPS);
         _ when is_number(Recv) ->
             Pair = element(?REALM_NUMBER, A#agent.realm),
-            Walk(Recv, St, ?ENV, More, Id, K,
-                 {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, ?CELLS(A), ?MAX_PROTO_HOPS);
+            Walk(Recv, St, ?ENV, More, Id, K, ?CELLS(A),
+                 {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, ?MAX_PROTO_HOPS);
         _ -> Missed
     end).
 
@@ -85,13 +85,13 @@ Name(Recv, St, ?ENV, More, Id, K) ->
                 case Props of
                     #{Id := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}} when PropText -> Found;
                     #{Id := _} -> Missed;
-                    _ -> Walk(Recv, St, ?ENV, More, Id, K, Proto, Cells, Left)
+                    _ -> Walk(Recv, St, ?ENV, More, Id, K, Cells, Proto, Left)
                 end;
             false -> Missed
         end).
 
 -define(WALK(Walk, More, ShapeKey, PropText, Found, Missed),
-Walk(Recv, St, ?ENV, More, Id, K, From, Cells, Fuel) ->
+Walk(Recv, St, ?ENV, More, Id, K, Cells, From, Fuel) ->
     case From of
         {?SOME, {?HANDLE_TAG, H}} when Fuel > 1 ->
             case arena_get(H, Cells) of
@@ -102,7 +102,7 @@ Walk(Recv, St, ?ENV, More, Id, K, From, Cells, Fuel) ->
                         #{Id := {SK, Off}} when ShapeKey ->
                             V = ?SLOT(Slots, Off),
                             Found;
-                        _ -> Walk(Recv, St, ?ENV, More, Id, K, Proto, Cells, Fuel - 1)
+                        _ -> Walk(Recv, St, ?ENV, More, Id, K, Cells, Proto, Fuel - 1)
                     end;
                 _ -> Missed
             end;
@@ -173,7 +173,7 @@ call_missed(Recv, St, ?ENV, N, Pc1, Line, Mode, Args, K) ->
                             {?SOBJECT_TAG, Kind, Proto, Props, _, _, _} ->
                                 ?ON_PLAIN(Walk, More, PropText, Found, Missed,
                                           ?MAX_PROTO_HOPS - 1);
-                            _ -> Walk(Recv, St, ?ENV, More, Id, K, Above, Cells, ?MAX_PROTO_HOPS)
+                            _ -> Walk(Recv, St, ?ENV, More, Id, K, Cells, Above, ?MAX_PROTO_HOPS)
                         end;
                     _ -> Slow
                 end;
