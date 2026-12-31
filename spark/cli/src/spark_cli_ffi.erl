@@ -256,17 +256,26 @@ modules() ->
      || Beam <- filelib:wildcard(filename:join(Packages, "*/ebin/*.beam"))].
 
 %% spark's own js, compiled once for each build and kept in that build's folder.
-%% One that can't be written there is compiled every time
+%% One that can't be written there is compiled every time, and so is one that
+%% another build or erlang made or that isn't as it was written. That's no guard
+%% against someone who can write to the folder, who could change its modules too
 compiled_js(Compile, Save, Load) ->
     Path = filename:join(filename:dirname(filename:dirname(code:which(?MODULE))), "compiled_js"),
-    Build = crypto:hash(md5, [M:module_info(md5) || M <- modules()]),
-    case file:read_file(Path) of
-        {ok, <<Build:16/binary, Saved/binary>>} -> Load(Saved);
+    Build = [erlang:system_info(version) | [M:module_info(md5) || M <- modules()]],
+    Kept = case file:read_file(Path) of
+        {ok, <<Seal:32/binary, Saved/binary>>} -> {Seal =:= seal(Build, Saved), Saved};
+        _ -> none
+    end,
+    case Kept of
+        {true, Bytes} -> Load(Bytes);
         _ ->
             Compiled = Compile(),
-            keep(Path, [Build, Save(Compiled)]),
+            New = Save(Compiled),
+            keep(Path, [seal(Build, New), New]),
             Compiled
     end.
+
+seal(Build, Saved) -> crypto:hash(sha256, [Build, Saved]).
 
 %% other programs that start now see all of the file or none of it
 keep(Path, Bytes) ->
