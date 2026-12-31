@@ -13,7 +13,7 @@
 %% continuation byte is a plain no_match.
 -module(arc_regexp_ffi).
 -export([regexp_compile/2, is_compiled/1, regexp_exec_compiled/4,
-         regexp_exec_short/4, can_trust/1, trusting/1, has_flag/2]).
+         regexp_exec_short/4, checked_value/1, trusting/1, has_flag/2]).
 
 -define(RS, 30).   %% U+001E record separator inside a payload
 
@@ -42,7 +42,7 @@ has_flag(<<>>, _) -> false.
 
 %% the browser's engine runs everything, and has no check to skip
 regexp_exec_short(_, _, _, _) -> none.
-can_trust(_) -> false.
+checked_value(_) -> none.
 trusting(Compiled) -> Compiled.
 
 %% regexp_exec_compiled(Compiled, String, Offset, Sticky) ->
