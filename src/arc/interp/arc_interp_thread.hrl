@@ -5,6 +5,7 @@
 %%   T   the top of the operand stack, when the op is built to find it there
 %%   St  the rest of the operand stack
 %%   F   the frame, L its locals, A the agent
+%%   NearId, Near, PastId, Past  the two objects last touched, see ?NEAR
 %%   C   the function's table of the closures that more than one place goes to
 %%   R0..R7  the locals held in registers, which L has stale
 %% Whether T holds the top (c) or nothing (e) is fixed for each closure when it
@@ -91,10 +92,16 @@
 -define(CALLS, arc_interp_thread_calls_ffi).
 
 -define(RS, R0, R1, R2, R3, R4, R5, R6, R7).
--define(ENV, F, L, A, C, ?RS).
+%% Near is the cell of NearId, the object last looked at or written, and Past that
+%% of the one before, so that another look at either needs no lookup. An op that
+%% may have changed any other cell says ?FAR
+-define(NEAR, NearId, Near, PastId, Past).
+-define(FAR, -1, undefined, -1, undefined).
+-define(ENV, F, L, A, ?NEAR, C, ?RS).
 %% what stays through an op the general path runs, each in the place it has in a
 %% closure's arguments, so that none has to move
--define(KEPT, undefined, F, undefined, undefined, C, ?RS).
+-define(KEPT,
+        undefined, F, undefined, undefined, undefined, undefined, undefined, undefined, C, ?RS).
 %% what #saved_regs and #saved_all_regs keep
 -define(FEW_REGS, r0 = R0, r1 = R1, r2 = R2, r3 = R3).
 -define(ALL_REGS, ?FEW_REGS, r4 = R4, r5 = R5, r6 = R6, r7 = R7).
@@ -103,7 +110,41 @@
 %% ?FN can't be handed to another macro
 -define(OP(Body), ?FN -> Body end).
 -define(GO(N, Top, Stack), N(Top, Stack, ?ENV)).
--define(GO(N, Top, Stack, Agent), N(Top, Stack, F, L, Agent, C, ?RS)).
+-define(GO(N, Top, Stack, Agent), N(Top, Stack, F, L, Agent, ?FAR, C, ?RS)).
+%% these go on with what an op has made of ?NEAR, by one of the macros below
+-define(NEAR1, NearId1, Near1, PastId1, Past1).
+-define(ENV1, F, L, A, ?NEAR1, C, ?RS).
+-define(GO1(N, Top, Stack), N(Top, Stack, ?ENV1)).
+-define(GO1(N, Top, Stack, Agent), N(Top, Stack, F, L, Agent, ?NEAR1, C, ?RS)).
+%% no change
+-define(STAY, NearId1 = NearId, Near1 = Near, PastId1 = PastId, Past1 = Past).
+%% Near1 is the cell at H
+-define(LOOK(H),
+        case H of
+            NearId -> ?STAY;
+            _ -> ?LOOK_PAST(H)
+        end).
+-define(LOOK_PAST(H),
+        PastId1 = NearId,
+        Past1 = Near,
+        case H of
+            PastId -> NearId1 = PastId, Near1 = Past;
+            _ -> NearId1 = H, Near1 = arena_get(H, ?CELLS(A))
+        end).
+%% ?LOOK with what follows it compiled twice, so that finding H near moves nothing
+-define(LOOKING(H, Body),
+        case H of
+            NearId -> ?STAY, Body;
+            _ -> ?LOOK_PAST(H), Body
+        end).
+%% Near1 is Cell, just written to H
+-define(BRING(H, Cell),
+        NearId1 = H,
+        Near1 = Cell,
+        case H of
+            NearId -> PastId1 = PastId, Past1 = Past;
+            _ -> PastId1 = NearId, Past1 = Near
+        end).
 
 %% an op that leaves a value in T, for either way of finding the stack
 -define(PUSHING(S, Body),
@@ -145,19 +186,23 @@
          end)).
 -define(WR(D, V, N, Top, Stack),
         case D of
-            ?IN_R0 -> N(Top, Stack, F, L, A, C, V, R1, R2, R3, R4, R5, R6, R7);
-            ?IN_R1 -> N(Top, Stack, F, L, A, C, R0, V, R2, R3, R4, R5, R6, R7);
-            ?IN_R2 -> N(Top, Stack, F, L, A, C, R0, R1, V, R3, R4, R5, R6, R7);
-            ?IN_R3 -> N(Top, Stack, F, L, A, C, R0, R1, R2, V, R4, R5, R6, R7);
+            ?IN_R0 -> N(Top, Stack, F, L, A, ?NEAR, C, V, R1, R2, R3, R4, R5, R6, R7);
+            ?IN_R1 -> N(Top, Stack, F, L, A, ?NEAR, C, R0, V, R2, R3, R4, R5, R6, R7);
+            ?IN_R2 -> N(Top, Stack, F, L, A, ?NEAR, C, R0, R1, V, R3, R4, R5, R6, R7);
+            ?IN_R3 -> N(Top, Stack, F, L, A, ?NEAR, C, R0, R1, R2, V, R4, R5, R6, R7);
             _ ->
                 case D > 0 of
                     true -> ?CORE:put_local(Top, Stack, ?ENV, N, D, V);
                     false ->
                         case D of
-                            ?IN_R4 -> N(Top, Stack, F, L, A, C, R0, R1, R2, R3, V, R5, R6, R7);
-                            ?IN_R5 -> N(Top, Stack, F, L, A, C, R0, R1, R2, R3, R4, V, R6, R7);
-                            ?IN_R6 -> N(Top, Stack, F, L, A, C, R0, R1, R2, R3, R4, R5, V, R7);
-                            ?IN_R7 -> N(Top, Stack, F, L, A, C, R0, R1, R2, R3, R4, R5, R6, V)
+                            ?IN_R4 ->
+                                N(Top, Stack, F, L, A, ?NEAR, C, R0, R1, R2, R3, V, R5, R6, R7);
+                            ?IN_R5 ->
+                                N(Top, Stack, F, L, A, ?NEAR, C, R0, R1, R2, R3, R4, V, R6, R7);
+                            ?IN_R6 ->
+                                N(Top, Stack, F, L, A, ?NEAR, C, R0, R1, R2, R3, R4, R5, V, R7);
+                            ?IN_R7 ->
+                                N(Top, Stack, F, L, A, ?NEAR, C, R0, R1, R2, R3, R4, R5, R6, V)
                         end
                 end
         end).
@@ -200,7 +245,7 @@
         end).
 
 %% a builder that checks this hands its closures an N they can call unchecked
--define(IS_OP(N), is_function(N, 14)).
+-define(IS_OP(N), is_function(N, 18)).
 
 %% a literal position in a tuple of known size is a copy, not a bif call
 -define(AT1(Tuple, V), 1 -> setelement(1, Tuple, V)).
@@ -274,7 +319,7 @@
          end)).
 %% runs that callee, in the caller's own run
 -define(ENTER(Fn, This),
-        Entry(This, Args, ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A, Table, Fn, Home,
-              undefined, Start)).
+        Entry(This, Args, ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A, ?NEAR1, Table, Fn,
+              Home, undefined, Start)).
 
 -endif.

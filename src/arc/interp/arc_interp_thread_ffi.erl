@@ -1,9 +1,9 @@
 %% builds a function's threaded code and runs it; see arc_interp_thread.hrl
 -module(arc_interp_thread_ffi).
 -export([enter/1, build/2]).
--export([put_local/17, store_top/2, fill/1, via/17, via_op/17, via_flushed/17,
-         via_local/18, stepped/17, tdz/15, threw/15,
-         resume_generator/6, redrafted/2, collected/14]).
+-export([put_local/21, store_top/2, fill/1, via/21, via_op/21, via_flushed/21,
+         via_local/22, stepped/21, tdz/19, threw/19, iterator_next/21,
+         resume_generator/6, redrafted/2, collected/18]).
 
 -include("arc_interp_thread.hrl").
 
@@ -43,6 +43,7 @@ enter(#state{agent = A, pc = Pc, stack = St, locals = L, frame = F} = State) ->
 enter(Pc, St, F, L, A) ->
     #func_template{code = ?CODE(_, _, Start, C), regs = Regs} = F#frame.func,
     ?LOAD(Regs, L),
+    {?NEAR} = {?FAR},
     case Pc of
         1 when element(?TABLE_FIRST, C) =:= none -> ?GO(Start, undefined, St);
         1 -> ?GO((element(?TABLE_FIRST, C)), undefined, St);
@@ -120,22 +121,22 @@ via_jumping(Op, St, ?ENV, Pc) ->
 %% goes on from what the general path made of the op at Pc of frame F. What it
 %% keeps comes in the places N takes it, as ?KEPT
 stepped({ok, #state{agent = A, pc = Pc1, stack = St, locals = L, frame = F1} = State}, _,
-        F, _, _, C, ?RS, N, Pc, Out) ->
+        F, _, _, _, _, _, _, C, ?RS, N, Pc, Out) ->
     Depth = F#frame.depth,
     case F1 of
         #frame{depth = Depth} when Pc1 =:= Pc + 1 ->
             case Out of
-                e -> N(undefined, St, F1, L, A, C, ?RS);
+                e -> N(undefined, St, F1, L, A, ?FAR, C, ?RS);
                 c ->
                     [T | St1] = St,
-                    N(T, St1, F1, L, A, C, ?RS)
+                    N(T, St1, F1, L, A, ?FAR, C, ?RS)
             end;
         #frame{depth = Inner, return_to = Saved} when Inner =:= Depth + 1 ->
             enter(State#state{frame = F1#frame{return_to = resumable(Saved, C, ?RS, N, Out)}});
         %% a tail call, or a stub that became the real function
         _ -> enter(State)
     end;
-stepped({error, Exit}, _, F, _, _, _, ?RS, _, _, _) ->
+stepped({error, Exit}, _, F, _, _, _, _, _, _, _, ?RS, _, _, _) ->
     Flush = fun(#state{locals = L} = State) -> State#state{locals = flushed(F, L, ?RS)} end,
     'arc@interp@interpreter':after_exit('arc@interp@state':map_exit(Exit, Flush)).
 
@@ -163,7 +164,7 @@ threw(Thrown, St, ?ENV, Pc) ->
     State = #state{agent = A, pc = Pc, stack = St, locals = flushed(F, L, ?RS), frame = F},
     'arc@interp@interpreter':after_exit({threw, Thrown, State}).
 
--define(SIZED(Of, At), {Of} -> N(T, St, F, case D of At end, A, C, ?RS)).
+-define(SIZED(Of, At), {Of} -> N(T, St, F, case D of At end, A, ?NEAR, C, ?RS)).
 
 put_local(T, St, ?ENV, N, D, V) ->
     case L of
@@ -183,7 +184,7 @@ put_local(T, St, ?ENV, N, D, V) ->
         ?SIZED(?OF14, ?AT14(L, V));
         ?SIZED(?OF15, ?AT15(L, V));
         ?SIZED(?OF16, ?AT16(L, V));
-        _ -> N(T, St, F, setelement(D, L, V), A, C, ?RS)
+        _ -> N(T, St, F, setelement(D, L, V), A, ?NEAR, C, ?RS)
     end.
 
 %% building
@@ -268,12 +269,16 @@ with_meta(#agent{store = Store} = A, Meta) -> A#agent{store = Store#store{meta =
 round_again(Pc, S) ->
     ?PUSHING(S,
              case draft_ran(F, L, A, ?RS) of
-                 {none, A1} -> resume(Pc, St, F, L, A1, C, ?RS);
+                 {none, A1} -> resume(Pc, St, F, L, A1, ?NEAR, C, ?RS);
                  {#func_template{code = ?CODE(_, _, _, C1)} = Template, A1} ->
-                     resume(Pc, St, F#frame{func = Template}, L, A1, C1, ?RS)
+                     resume(Pc, St, F#frame{func = Template}, L, A1, ?NEAR, C1, ?RS)
              end).
 
-leaving(N) when ?IS_OP(N) -> ?FN -> ?GO(N, T, St, element(2, draft_ran(F, L, A, ?RS))) end.
+leaving(N) when ?IS_OP(N) ->
+    ?FN ->
+        ?STAY,
+        ?GO1(N, T, St, element(2, draft_ran(F, L, A, ?RS)))
+    end.
 
 on_shapes({new_object_shaped, _, _}) -> true;
 on_shapes(Op) -> field_use(Op) =/= none.
@@ -818,7 +823,7 @@ load_all(P0, P1, P2, P3, P4, P5, P6, P7) ->
         Q0 = reg(P0, L), Q1 = reg(P1, L), Q2 = reg(P2, L), Q3 = reg(P3, L),
         Q4 = reg(P4, L), Q5 = reg(P5, L), Q6 = reg(P6, L), Q7 = reg(P7, L),
         N = ?FIRST(C),
-        N(T, St, F, L, A, C, Q0, Q1, Q2, Q3, Q4, Q5, Q6, Q7)
+        N(T, St, F, L, A, ?NEAR, C, Q0, Q1, Q2, Q3, Q4, Q5, Q6, Q7)
     end.
 
 load_one(I, Slot) ->
@@ -919,21 +924,21 @@ place(I, #cx{regs = Regs}) ->
     end.
 
 store_top(?IN_R0, N) when ?IS_OP(N) ->
-    ?FN -> N(T, St, F, L, A, C, T, R1, R2, R3, R4, R5, R6, R7) end;
+    ?FN -> N(T, St, F, L, A, ?NEAR, C, T, R1, R2, R3, R4, R5, R6, R7) end;
 store_top(?IN_R1, N) when ?IS_OP(N) ->
-    ?FN -> N(T, St, F, L, A, C, R0, T, R2, R3, R4, R5, R6, R7) end;
+    ?FN -> N(T, St, F, L, A, ?NEAR, C, R0, T, R2, R3, R4, R5, R6, R7) end;
 store_top(?IN_R2, N) when ?IS_OP(N) ->
-    ?FN -> N(T, St, F, L, A, C, R0, R1, T, R3, R4, R5, R6, R7) end;
+    ?FN -> N(T, St, F, L, A, ?NEAR, C, R0, R1, T, R3, R4, R5, R6, R7) end;
 store_top(?IN_R3, N) when ?IS_OP(N) ->
-    ?FN -> N(T, St, F, L, A, C, R0, R1, R2, T, R4, R5, R6, R7) end;
+    ?FN -> N(T, St, F, L, A, ?NEAR, C, R0, R1, R2, T, R4, R5, R6, R7) end;
 store_top(?IN_R4, N) when ?IS_OP(N) ->
-    ?FN -> N(T, St, F, L, A, C, R0, R1, R2, R3, T, R5, R6, R7) end;
+    ?FN -> N(T, St, F, L, A, ?NEAR, C, R0, R1, R2, R3, T, R5, R6, R7) end;
 store_top(?IN_R5, N) when ?IS_OP(N) ->
-    ?FN -> N(T, St, F, L, A, C, R0, R1, R2, R3, R4, T, R6, R7) end;
+    ?FN -> N(T, St, F, L, A, ?NEAR, C, R0, R1, R2, R3, R4, T, R6, R7) end;
 store_top(?IN_R6, N) when ?IS_OP(N) ->
-    ?FN -> N(T, St, F, L, A, C, R0, R1, R2, R3, R4, R5, T, R7) end;
+    ?FN -> N(T, St, F, L, A, ?NEAR, C, R0, R1, R2, R3, R4, R5, T, R7) end;
 store_top(?IN_R7, N) when ?IS_OP(N) ->
-    ?FN -> N(T, St, F, L, A, C, R0, R1, R2, R3, R4, R5, R6, T) end;
+    ?FN -> N(T, St, F, L, A, ?NEAR, C, R0, R1, R2, R3, R4, R5, R6, T) end;
 store_top(D, N) -> ?FN -> put_local(T, St, ?ENV, N, D, T) end.
 
 %% the line and mode of a call at Pc
@@ -996,9 +1001,10 @@ compared(V) -> V.
             Kind = #bytecode_fn{template = ?THREADED(Id, Name, Child), env = Env, home_object = ?NONE,
                                 flags = Flags, fields_init = ?NONE, realm = Realm,
                                 unit_id = Unit, birth = Birth},
-            ?PROPS:new_cell(T, St, ?ENV, N,
-                            {?SOBJECT_TAG, Kind, element(?REALMSHARED_FUNCTION_PROTO, Shared),
-                             #{}, [], ?ELEMS_NONE, true})
+            ?PROPS:new_function(T, St, F, L, A, ?FAR, C, ?RS, N,
+                                {?SOBJECT_TAG, Kind,
+                                 element(?REALMSHARED_FUNCTION_PROTO, Shared), #{}, [],
+                                 ?ELEMS_NONE, true})
         end).
 
 %% ops that take the stack as they find it
@@ -1180,7 +1186,7 @@ op(pop_try, Pc, S, X) ->
     N = ?ON(S),
     ?FN ->
         [_ | Tries] = F#frame.try_stack,
-        N(T, St, F#frame{try_stack = Tries}, L, A, C, ?RS)
+        N(T, St, F#frame{try_stack = Tries}, L, A, ?NEAR, C, ?RS)
     end;
 op(yield, Pc, S, _) -> ?PUSHING(S, park(yield, St, ?ENV, Pc));
 op(await, Pc, S, _) -> ?PUSHING(S, park(await, St, ?ENV, Pc));
@@ -1189,7 +1195,7 @@ op({push_try, Catch, Kind}, Pc, S, X) ->
     N = ?ON(e),
     ?PUSHING(S, begin
         Tries = [{try_frame, Catch, length(St), Kind} | F#frame.try_stack],
-        N(T, St, F#frame{try_stack = Tries}, L, A, C, ?RS)
+        N(T, St, F#frame{try_stack = Tries}, L, A, ?NEAR, C, ?RS)
     end);
 op(safepoint, Pc, S, X) ->
     N = ?ON(e),
@@ -1446,7 +1452,13 @@ taking(for_in_next, Pc, X) ->
     end;
 taking(iterator_next, Pc, X) ->
     {More, Done} = after_next(Pc, X),
-    ?FN -> iterator_next(T, St, ?ENV, More, Done, Pc) end;
+    ?FN ->
+        case T of
+            {?ARC_ITER, {?HANDLE_TAG, _}, _, _, ?VIEW_VALUES} ->
+                ?PROPS:next_value(T, St, ?ENV, More, Done, Pc);
+            _ -> iterator_next(T, St, ?ENV, More, Done, Pc)
+        end
+    end;
 taking(Op, Pc, X) -> general(Op, Pc, c, X).
 
 on_nullish(Yes, No) when ?IS_OP(Yes), ?IS_OP(No) ->
@@ -1491,11 +1503,11 @@ iterator_next(Record, St, ?ENV, More, Done, Pc) ->
             case resume_generator(A, F, Pc, Generator, undefined, 0) of
                 {false, V, A1} -> ?GO(More, V, [Record | St], A1);
                 {true, V, A1} -> ?GO(Done, V, [undefined | St], A1);
-                {threw, Thrown, A1} -> threw(Thrown, [undefined | St], F, L, A1, C, ?RS, Pc);
-                miss -> next_by(Plan, Record, St, ?ENV, More, Done, Pc);
+                {threw, Thrown, A1} -> threw(Thrown, [undefined | St], F, L, A1, ?FAR, C, ?RS, Pc);
+                miss -> next_by(Plan, Record, St, F, L, A, ?FAR, C, ?RS, More, Done, Pc);
                 Failed -> Failed
             end;
-        Plan -> next_by(Plan, Record, St, ?ENV, More, Done, Pc)
+        Plan -> next_by(Plan, Record, St, F, L, A, ?FAR, C, ?RS, More, Done, Pc)
     end.
 
 next_by(Plan, Record, St, ?ENV, More, Done, Pc) ->
@@ -1536,7 +1548,7 @@ resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames} = A
                 parked_op -> [Sent | St];
                 parked_start -> St
             end,
-            try resume(At, St1, F1, L, A1, C, ?RS) of
+            try resume(At, St1, F1, L, A1, ?FAR, C, ?RS) of
                 {ok, {{suspended, yield, V},
                       #state{agent = A2, pc = At1, stack = St2, locals = L1,
                              frame = #frame{try_stack = Tries1, eval_env = ?NONE}}}} ->
