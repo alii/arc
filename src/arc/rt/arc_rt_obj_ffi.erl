@@ -863,9 +863,38 @@ live_cell(St, Id) ->
 plain_copy_data_props(St, {?HANDLE_TAG, TId}, {?HANDLE_TAG, SId})
   when tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(TId, Cells) of
+    Target = arc_rt_arena_ffi:get(TId, Cells),
+    Source = arc_rt_arena_ffi:get(SId, Cells),
+    case shared_copy(Target, Source) of
+        miss -> copy_each(St, Cells, TId, Target, Source);
+        NewCell -> {copied, with_cells(St, arc_rt_arena_ffi:set(TId, NewCell, Cells))}
+    end;
+plain_copy_data_props(_, _, _) -> copy_miss.
+
+%% a copy that is all there is to its object can have the same map, when that has
+%% more properties than a shape holds
+shared_copy(Target, {?SOBJECT_TAG, ?ORDINARY, _, Props, [], ?ELEMS_NONE, _})
+  when map_size(Props) > ?MAX_SHAPE_SLOTS ->
+    Proto = case Target of
+        {?SSHAPEDOBJECT_TAG, _, P, _, Offs} when Offs =:= #{} -> P;
+        {?SOBJECT_TAG, ?ORDINARY, P, TProps, [], ?ELEMS_NONE, true} when TProps =:= #{} -> P;
+        _ -> miss
+    end,
+    case Proto =/= miss andalso all_as_assigned(maps:next(maps:iterator(Props))) of
+        true -> {?SOBJECT_TAG, ?ORDINARY, Proto, Props, [], ?ELEMS_NONE, true};
+        false -> miss
+    end;
+shared_copy(_, _) -> miss.
+
+%% every entry is a string-keyed property as an assignment makes them
+all_as_assigned({Slot, {_, ?PLAIN_PROPERTY(_, _)}, Rest}) when Slot < 0; Slot band 1 =:= 0 ->
+    all_as_assigned(maps:next(Rest));
+all_as_assigned(End) -> End =:= none.
+
+copy_each(St, Cells, TId, Target, Source) ->
+    case Target of
         {?SOBJECT_TAG, ?ORDINARY, _, TProps, _, _, true} = TCell ->
-            case source_pairs(arc_rt_arena_ffi:get(SId, Cells)) of
+            case source_pairs(Source) of
                 miss -> copy_miss;
                 Pairs ->
                     case merge_pairs(Pairs, TProps, element(?AGENT_PROP_SEQ, St)) of
@@ -877,7 +906,7 @@ plain_copy_data_props(St, {?HANDLE_TAG, TId}, {?HANDLE_TAG, SId})
                     end
             end;
         {?SSHAPEDOBJECT_TAG, TSid, TProto, TSlots, TOffs} ->
-            case source_pairs(arc_rt_arena_ffi:get(SId, Cells)) of
+            case source_pairs(Source) of
                 miss -> copy_miss;
                 Pairs ->
                     case shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St), TSid,
@@ -890,8 +919,7 @@ plain_copy_data_props(St, {?HANDLE_TAG, TId}, {?HANDLE_TAG, SId})
                     end
             end;
         _ -> copy_miss
-    end;
-plain_copy_data_props(_, _, _) -> copy_miss.
+    end.
 
 %% follows shape transitions that exist already; the long way makes new ones
 shaped_merge([], _, Sid, Offs, Slots) -> {Sid, Offs, Slots};
@@ -914,10 +942,10 @@ source_pairs({?SOBJECT_TAG, ?ORDINARY, _, Props, [], ?ELEMS_NONE, _}) ->
     case lists:all(fun plain_named/1, L) of
         false -> miss;
         true ->
-            Sorted = lists:sort(fun({_, {_, A}}, {_, {_, B}}) ->
-                element(?DATAPROPERTY_SEQ, A) =< element(?DATAPROPERTY_SEQ, B) end, L),
-            [{{?KEY_NAMED, Slot, Text}, element(?DATAPROPERTY_VALUE, P)}
-             || {Slot, {Text, P}} <- Sorted, element(?DATAPROPERTY_ENUMERABLE, P) =:= true]
+            Pairs = [{element(?DATAPROPERTY_SEQ, P), {?KEY_NAMED, Slot, Text},
+                      element(?DATAPROPERTY_VALUE, P)}
+                     || {Slot, {Text, P}} <- L, element(?DATAPROPERTY_ENUMERABLE, P) =:= true],
+            [{K, V} || {_, K, V} <- lists:keysort(1, Pairs)]
     end;
 source_pairs({?SSHAPEDOBJECT_TAG, _, _, Slots, Offs}) ->
     [{K, ?SLOT_AT(Slots, Off)} || {K, Off} <- lists:keysort(2, maps:values(Offs))];
@@ -975,8 +1003,7 @@ for_in_add(Cells, Proto, Enum, Hidden, Seen, Acc, Fuel) ->
 
 %% enumerable named keys by seq plus hidden; both records share those positions
 for_in_named([], Enum, Hidden) ->
-    Sorted = lists:sort(fun({A, _}, {B, _}) -> A =< B end, Enum),
-    {[K || {_, K} <- Sorted], Hidden};
+    {[K || {_, K} <- lists:keysort(1, Enum)], Hidden};
 for_in_named([{Slot, {K, P}} | Rest], Enum, Hidden) when Slot >= 0, Slot band 1 =:= 0 ->
     case element(?DATAPROPERTY_ENUMERABLE, P) of
         true ->
@@ -996,12 +1023,10 @@ plain_own_enum_pairs(St, {?HANDLE_TAG, Id}) when tuple_size(St) =:= ?AGENT_SIZE 
             case lists:all(fun plain_named/1, maps:to_list(Props)) of
                 false -> miss;
                 true ->
-                    L = lists:sort(fun({_, A}, {_, B}) ->
-                            element(?DATAPROPERTY_SEQ, A) =< element(?DATAPROPERTY_SEQ, B)
-                        end, maps:values(Props)),
-                    {plain_pairs, [{KB, element(?DATAPROPERTY_VALUE, P)}
-                                  || {KB, P} <- L,
-                                     element(?DATAPROPERTY_ENUMERABLE, P) =:= true]}
+                    L = [{element(?DATAPROPERTY_SEQ, P), KB, element(?DATAPROPERTY_VALUE, P)}
+                         || {KB, P} <- maps:values(Props),
+                            element(?DATAPROPERTY_ENUMERABLE, P) =:= true],
+                    {plain_pairs, [{KB, V} || {_, KB, V} <- lists:keysort(1, L)]}
             end;
         _ -> miss
     end;

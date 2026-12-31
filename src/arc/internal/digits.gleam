@@ -61,9 +61,17 @@ fn take_loop(s: String, n: Int, acc: Int) -> Option(#(Int, String)) {
 }
 
 pub fn pad2(n: Int) -> String {
-  int.to_string(int.absolute_value(n)) |> string.pad_start(2, "0")
+  int.to_string(int.absolute_value(n)) |> pad_zeros(2)
 }
 
 pub fn pad3(n: Int) -> String {
-  int.to_string(int.absolute_value(n)) |> string.pad_start(3, "0")
+  int.to_string(int.absolute_value(n)) |> pad_zeros(3)
+}
+
+/// string.pad_start would look for graphemes, which digits have no need of
+pub fn pad_zeros(digits: String, width: Int) -> String {
+  case string.byte_size(digits) < width {
+    True -> pad_zeros("0" <> digits, width)
+    False -> digits
+  }
 }

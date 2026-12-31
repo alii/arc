@@ -349,6 +349,8 @@
 -define(MAX_SAFE_INT, 9007199254740991).
 %% proto chain hops a kernel walks before it answers miss
 -define(MAX_PROTO_HOPS, 64).
+%% limits.max_shape_slots
+-define(MAX_SHAPE_SLOTS, 64).
 %% dense promotion policy, mirrors rt/elements
 -define(MAX_GAP, 1024).
 -define(MAX_DENSE_INDEX, 10000000).

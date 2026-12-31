@@ -53,3 +53,30 @@ pub fn spread_agrees_with_a_copy_written_out_test() {
     )
     == "'1,xy,10,xyw'"
 }
+
+// one with more properties than a shape holds shares them with its copy
+pub fn a_copy_of_a_large_object_is_its_own_test() {
+  let eng = engine.new()
+  let assert Ok(#(Returned(value), eng)) =
+    engine.eval(
+      eng,
+      "
+  var big = {}; for (var i = 0; i < 100; i++) big['k' + i] = i;
+  big[7] = 'seven'; delete big.k3; big.k3 = 'late';
+  var copy = { ...big, k5: 'five', added: 1 };
+  copy.k0 = 'zero'; delete copy.k1; big.k2 = 'two';
+  var hidden = { ...big }; Object.defineProperty(hidden, 'k9', { enumerable: false });
+  var frozen = { ...Object.freeze({ ...big }) }; frozen.k4 = 'thawed'; frozen.more = 1;
+  var getter = { ...big }; Object.defineProperty(getter, 'k6', { get() { return this === getter; }, enumerable: true });
+  var from = { ...getter }; delete getter.k6;
+  var typed = { ...Object.setPrototypeOf({ ...big }, { up: 1 }) };
+  [big.k0, big.k1, big.k5, 'added' in big, copy.k0, 'k1' in copy, copy.k2, copy.k5,
+    Object.keys(copy).slice(-3), Object.keys(copy)[0], Object.keys(copy).length,
+    'k9' in { ...hidden }, Object.keys({ ...hidden }).length, frozen.k4, frozen.more, Object.isFrozen(frozen),
+    from.k6, Object.getOwnPropertyDescriptor(from, 'k6').value, typed.up,
+    Object.keys(Object.assign({}, big)).length].join()
+  ",
+    )
+  assert engine.inspect(eng, value)
+    == "'0,1,5,false,zero,false,2,five,k99,k3,added,7,101,false,100,thawed,1,false,true,true,,101'"
+}
