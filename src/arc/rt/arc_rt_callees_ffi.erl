@@ -4,17 +4,19 @@
 %% the first place is never a function's: it holds the next number, the places by
 %% function and the free ones
 -module(arc_rt_callees_ffi).
--export([new/0, add/3, keep/2]).
+-export([new/0, add/3, fill/3, keep/2]).
 
 -include("arc_rt_layout.hrl").
 
 new() -> {{1, #{}, []}}.
 
-%% {place, number, callees} for a function and a tuple of what calling it takes
-add({?HANDLE_TAG, H}, Facts, Callees) ->
+%% {place, number, callees} for a function and a tuple of what calling it takes,
+%% or {} while that isn't known
+add({?HANDLE_TAG, H} = Fn, Facts, Callees) ->
     {Next, Places, Free} = element(1, Callees),
     case Places of
-        #{H := Place} -> {Place, element(1, element(Place, Callees)), Callees};
+        #{H := Place} ->
+            {Place, element(1, element(Place, Callees)), fill(Fn, Facts, Callees)};
         _ ->
             Callee = list_to_tuple([Next, H | tuple_to_list(Facts)]),
             {Place, Free1, Callees1} = case Free of
@@ -22,6 +24,20 @@ add({?HANDLE_TAG, H}, Facts, Callees) ->
                 [] -> {tuple_size(Callees) + 1, [], erlang:append_element(Callees, Callee)}
             end,
             {Place, Next, setelement(1, Callees1, {Next + 1, Places#{H => Place}, Free1})}
+    end.
+
+%% what calling a function takes, for the place it may have been left without
+fill({?HANDLE_TAG, H}, Facts, Callees) ->
+    {_, Places, _} = element(1, Callees),
+    case Places of
+        #{H := Place} when Facts =/= {} ->
+            case element(Place, Callees) of
+                {_, _} = Callee ->
+                    setelement(Place, Callees,
+                               list_to_tuple(tuple_to_list(Callee) ++ tuple_to_list(Facts)));
+                _ -> Callees
+            end;
+        _ -> Callees
     end.
 
 %% only those whose cells are still there

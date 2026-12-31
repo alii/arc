@@ -3,7 +3,7 @@
 -export([enter/1, build/2]).
 -export([put_local/21, store_top/2, fill/1, via/21, via_op/21, via_flushed/21,
          via_local/22, stepped/21, tdz/19, threw/19, iterator_next/21,
-         resume_generator/6, redrafted/2, collected/18]).
+         resume_generator/6, redrafted/2, completed/3, collected/18]).
 
 -include("arc_interp_thread.hrl").
 
@@ -266,6 +266,18 @@ draft_ran(#frame{func = #func_template{id = Id} = Draft} = F, L, A, ?RS) ->
 
 with_meta(#agent{store = Store} = A, Meta) -> A#agent{store = Store#store{meta = Meta}}.
 
+%% Fn has its last code now, for the sites that knew it before
+completed(A, Fn, Kind) ->
+    #store_meta{callees = Callees} = Meta = ?META(A),
+    case ?CALLS:callee(Kind) of
+        none -> A;
+        Facts ->
+            case arc_rt_callees_ffi:fill(Fn, Facts, Callees) of
+                Callees -> A;
+                Callees1 -> with_meta(A, Meta#store_meta{callees = Callees1})
+            end
+    end.
+
 round_again(Pc, S) ->
     ?PUSHING(S,
              case draft_ran(F, L, A, ?RS) of
@@ -500,7 +512,8 @@ held({?SSHAPEDOBJECT_TAG, _, Above, Slots, Offs}, K) ->
     end;
 held(_, _) -> none.
 
-%% what arc_rt_callees_ffi keeps of a function that has its last code, or none
+%% what arc_rt_callees_ffi keeps of a function, {} when it has yet to get its last
+%% code, or none
 callee(A, Fn) ->
     case arc_interp_ffi:cell_of(A, Fn) of
         {?SOBJECT_TAG, #bytecode_fn{template = Template} = Kind, _, _, _, _, _} ->
@@ -508,7 +521,7 @@ callee(A, Fn) ->
                 none ->
                     case Template#func_template.code of
                         ?CODE(_, _, _, C) when not element(?TABLE_DRAFT, C) -> ?CALLS:callee(Kind);
-                        _ -> none
+                        _ -> {}
                     end;
                 Final -> ?CALLS:callee(Kind#bytecode_fn{template = Final})
             end;

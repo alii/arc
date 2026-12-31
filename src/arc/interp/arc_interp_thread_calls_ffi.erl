@@ -156,7 +156,7 @@ call(Fn, St, ?ENV, Site, Args, This) -> ?CALL_ANY.
 -compile({inline, [call_bytecode/22]}).
 call_bytecode(Fn, St, ?ENV, Site, Args, This,
               #bytecode_fn{template = Template, env = Env, home_object = Home,
-                           realm = Realm, unit_id = Unit}) ->
+                           realm = Realm, unit_id = Unit} = Kind) ->
     case F of
         #frame{outer_depth = Outer, depth = Depth, realm = Realm}
           when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
@@ -182,8 +182,13 @@ call_bytecode(Fn, St, ?ENV, Site, Args, This,
                             end
                     end;
                 {} ->
-                    {_, A1} = 'arc@interp@thread':first_call(A, Fn, Template),
-                    call(Fn, St, F, L, A1, ?FAR, C, ?RS, Site, Args, This)
+                    {#func_template{code = ?CODE(_, _, _, Table)} = Threaded, A1} =
+                        'arc@interp@thread':first_call(A, Fn, Template),
+                    A2 = case element(?TABLE_DRAFT, Table) of
+                        true -> A1;
+                        false -> ?CORE:completed(A1, Fn, Kind#bytecode_fn{template = Threaded})
+                    end,
+                    call(Fn, St, F, L, A2, ?FAR, C, ?RS, Site, Args, This)
             end;
         _ -> call_general(Fn, St, ?ENV, Site, Args, This)
     end.
@@ -681,7 +686,8 @@ draft_entry(Draft) ->
                 A1 = case element(?SOBJECT_KIND, Cell) of
                     #bytecode_fn{template = #func_template{code = ?CODE(_, _, _, Has)}} = Kind
                       when element(?TABLE_DRAFT, Has) ->
-                        with_kind(A, H, Cell, Kind#bytecode_fn{template = Template});
+                        Kind1 = Kind#bytecode_fn{template = Template},
+                        ?CORE:completed(with_kind(A, H, Cell, Kind1), Fn, Kind1);
                     %% a builtin that prepared its call goes on coming in here
                     _ -> A
                 end,
