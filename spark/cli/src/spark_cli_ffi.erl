@@ -1,6 +1,6 @@
 -module(spark_cli_ffi).
 -export([roomy_binaries/0]).
--export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, memory/0, clock/0]).
+-export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, memory/0, clock/0, now_ms/0]).
 -export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0, is_tty/1]).
 -export([openssl_version/0, user/0, certificates/0, terminals/0]).
 -export([preload/0, text/1]).
@@ -66,6 +66,8 @@ memory() ->
 clock() ->
     Up = erlang:monotonic_time() - erlang:system_info(start_time),
     {ok, {number, erlang:convert_time_unit(Up, native, nanosecond)}}.
+
+now_ms() -> erlang:system_time(millisecond).
 
 umask() ->
     case file:read_file("/proc/self/status") of

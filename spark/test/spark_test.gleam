@@ -1,8 +1,9 @@
 import arc/engine.{type Engine, OnFirstCall, Returned, Threw}
 import arc/hints
 import arc/host.{AlreadySettled, Resumed}
-import arc/host_hooks.{HostHooks}
+import arc/host_hooks
 import arc/rt/types.{KStr, classify}
+import arc/time_zone.{type TimeZone}
 import gleam/bit_array
 import gleam/dict
 import gleam/int
@@ -29,25 +30,28 @@ import spark/domain
 import spark/domexception
 import spark/encoding
 import spark/events
+import spark/facts.{type Facts, BigEndian, Certificates, Os, Process, User}
 import spark/fetch
 import spark/fs
 import spark/global
 import spark/io.{
   type Answer, type Failure, type FileInfo, type Io, type ReplySlip, type Want,
-  Access, Bytes, Clock, Close, CpuTime, Directory, Done, DropBody, Entries,
-  Entry, Exit, Failure, Fetch, File, FileInfo, Head, Info, Io, Kill, Link,
-  MakeSymlink, Memory, Mkdir, Number, Open, Random, Read, ReadBody, ReadFile,
+  AboutOs, AboutProcess, Access, AnyFraction, Bytes, Clock, Close, CpuTime,
+  Directory, Done, DropBody, Entries, Entry, Exit, Facts, Failure, Fetch, File,
+  FileInfo, Fraction, Head, Info, Io, Kill, Link, LocalTimeZone, MakeSymlink,
+  Memory, Mkdir, Names, Number, Numbers, Open, Random, Read, ReadBody, ReadFile,
   Readdir, Readlink, Realpath, Rename, Rmdir, SetMode, SetOwner, SetTimes, Stat,
-  StatFs, StatOpen, Stderr, Stdout, Symlink, Sync, Text, Truncate, Unlink, Write,
-  WriteAt,
+  StatFs, StatOpen, Stderr, Stdout, Symlink, Sync, Terminals, Text, TimeOfDay,
+  TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink, Write, WriteAt,
+  Zone, ZoneRules,
 }
 import spark/module
 import spark/net
-import spark/os.{BigEndian, Os, User}
+import spark/os
 import spark/path
 import spark/perf_hooks
 import spark/platform.{type Platform, Darwin, Linux}
-import spark/process.{Process}
+import spark/process
 import spark/punycode
 import spark/querystring
 import spark/readline
@@ -57,7 +61,7 @@ import spark/string_decoder
 import spark/structured_clone
 import spark/sys
 import spark/timers
-import spark/tls.{Certificates}
+import spark/tls
 import spark/tty
 import spark/url
 import spark/util
@@ -76,6 +80,16 @@ fn notes() -> List(String)
 
 @external(erlang, "spark_test_ffi", "outside_calls")
 fn outside_calls() -> List(String)
+
+@external(erlang, "spark_test_ffi", "sleep")
+fn sleep(ms: Int) -> Nil
+
+/// a function's result, and what it and all it calls asked the machine
+@external(erlang, "spark_test_ffi", "asked_of_machine")
+fn asked_of_machine(run: fn() -> a) -> #(a, List(String))
+
+@external(erlang, "arc_time_zone_ffi", "posix_zone")
+fn posix_zone(rule: String) -> option.Option(TimeZone)
 
 @external(erlang, "spark_test_ffi", "keep")
 fn keep(asked: #(Want, ReplySlip)) -> Nil
@@ -97,8 +111,8 @@ fn builtins() -> List(Builtin(Nil)) {
     timers.promises_builtin(),
     fs.builtin(),
     fs.promises_builtin(),
-    process.builtin(made_up_process()),
-    os.builtin(made_up_os(Linux)),
+    process.builtin(),
+    os.builtin(),
     encoding.builtin(),
     perf_hooks.builtin(),
     domexception.builtin(),
@@ -138,24 +152,26 @@ fn builtins() -> List(Builtin(Nil)) {
     cluster.builtin(),
     child_process.builtin(),
     worker_threads.builtin(),
-    tty.builtin([1]),
-    tls.builtin(
-      Certificates(
-        bundled: [
-          "-----BEGIN CERTIFICATE-----\nbundled one\n-----END CERTIFICATE-----",
-        ],
-        system: [
-          "-----BEGIN CERTIFICATE-----\nsystem one\n-----END CERTIFICATE-----",
-        ],
-        extra: [
-          "-----BEGIN CERTIFICATE-----\nextra one\n-----END CERTIFICATE-----",
-        ],
-      ),
-    ),
+    tty.builtin(),
+    tls.builtin(),
   ]
 }
 
-fn made_up_os(platform: Platform) -> os.Os {
+fn made_up_roots() -> Facts {
+  Certificates(
+    bundled: [
+      "-----BEGIN CERTIFICATE-----\nbundled one\n-----END CERTIFICATE-----",
+    ],
+    system: [
+      "-----BEGIN CERTIFICATE-----\nsystem one\n-----END CERTIFICATE-----",
+    ],
+    extra: [
+      "-----BEGIN CERTIFICATE-----\nextra one\n-----END CERTIFICATE-----",
+    ],
+  )
+}
+
+fn made_up_os(platform: Platform) -> Facts {
   Os(
     platform:,
     arch: "pdp11",
@@ -177,7 +193,7 @@ fn made_up_os(platform: Platform) -> os.Os {
 }
 
 // nothing here comes from the machine running the tests
-fn made_up_process() -> process.Process {
+fn made_up_process() -> Facts {
   Process(
     env: [#("HOME", "/home/spark"), #("EMPTY", "")],
     argv: ["spark", "/app/main.cjs", "--flag"],
@@ -202,7 +218,11 @@ fn made_up_process() -> process.Process {
 // tree below and nothing else exists. Wants sent to `later` are kept until the
 // test answers them
 fn fake_io() -> Io {
-  Io(now: fake_answer, later: fn(want, slip) { keep(#(want, slip)) })
+  io_answering(fake_answer)
+}
+
+fn io_answering(answer: fn(Want) -> Result(Answer, Failure)) -> Io {
+  Io(now: answer, later: fn(want, slip) { keep(#(want, slip)) })
 }
 
 fn fake_answer(want: Want) -> Result(Answer, Failure) {
@@ -412,8 +432,18 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     | Kill(..)
     | CpuTime
     | Memory
-    | Clock
     | Exit(..) -> Error(Failure("ENOSYS"))
+    // the tests wait for real, so this clock has to move
+    Clock -> Ok(Number(host_hooks.default().monotonic_now() * 1_000_000))
+    TimeOfDay -> Ok(Number(1_700_000_000_000))
+    LocalTimeZone -> Ok(Zone(time_zone.utc_time_zone()))
+    TimeZoneRules(..) -> Ok(ZoneRules(Error(time_zone.NoZoneinfo)))
+    TimeZoneNames -> Ok(Names([]))
+    AnyFraction -> Ok(Fraction(0.25))
+    AboutProcess -> Ok(Facts(made_up_process()))
+    AboutOs -> Ok(Facts(made_up_os(Linux)))
+    TrustedRoots -> Ok(Facts(made_up_roots()))
+    Terminals -> Ok(Numbers([1]))
   }
 }
 
@@ -555,14 +585,31 @@ fn start_on(eng: Engine(Nil), builtins: List(Builtin(Nil))) -> Runtime(Nil) {
   rt
 }
 
+// an engine that has read nothing of the machine that runs the tests
+fn blank_engine() -> Engine(Nil) {
+  engine.new_with_hooks(host_hooks.none())
+}
+
+fn runtime_answering(
+  builtins: List(Builtin(Nil)),
+  answer: fn(Want) -> Result(Answer, Failure),
+) -> Runtime(Nil) {
+  let assert Ok(rt) =
+    spark.start(blank_engine(), builtins, io_answering(answer))
+  rt
+}
+
 fn node_runtime() -> Runtime(Nil) {
-  start_on(engine.new(), builtins())
+  start_on(blank_engine(), builtins())
 }
 
 // a clock that never moves, so no timer ever comes due
 fn frozen_runtime() -> Runtime(Nil) {
-  let hooks = HostHooks(..host_hooks.default(), monotonic_now: fn() { 0 })
-  start_on(engine.new() |> engine.with_host_hooks(hooks), builtins())
+  use want <- runtime_answering(builtins())
+  case want {
+    Clock -> Ok(Number(0))
+    _ -> fake_answer(want)
+  }
 }
 
 // runs the loop as an embedder would. Spark says how long to wait and the
@@ -571,7 +618,7 @@ fn run_to_end(rt: Runtime(Nil)) -> Runtime(Nil) {
   case spark.turn(rt) {
     #(Finished, rt) -> rt
     #(WakeIn(ms:), rt) -> {
-      host_hooks.default().sleep_ms(ms)
+      sleep(ms)
       run_to_end(rt)
     }
   }
@@ -801,6 +848,81 @@ pub fn nothing_in_spark_goes_around_io_test() {
   assert outside_calls() == []
 }
 
+const ask_everything =
+  "
+  const os = require('os');
+  out.push(Date.now(), new Date().toISOString(), new Date(0).getTimezoneOffset());
+  out.push(Temporal.Now.instant().toString(), Intl.supportedValuesOf('timeZone').join());
+  out.push(performance.now(), process.hrtime().join(), process.uptime());
+  out.push(Math.random(), crypto.randomUUID(), crypto.getRandomValues(new Uint8Array(3)).join());
+  out.push(process.pid, process.cwd(), process.argv.join(), process.env.HOME, process.platform);
+  out.push(process.memoryUsage().rss, process.cpuUsage().user);
+  out.push(os.hostname(), os.availableParallelism(), os.userInfo().username);
+  out.push(require('tls').rootCertificates.length, require('tty').isatty(1), require('tty').isatty(2));
+  out.push(require('fs').existsSync('/there'), require('fs').existsSync('/etc/passwd'));
+  setImmediate(() => out.push('immediate'));
+  console.log('written');
+"
+
+// the engine is traced along with spark, so this is about the two together
+pub fn a_program_sees_only_what_its_host_says_test() {
+  let assert option.Some(zone) = posix_zone("MADE-5:45")
+  let assert Ok(compiled) = spark.compile(blank_engine())
+  let host =
+    io_answering(fn(want) {
+      case want {
+        Clock -> Ok(Number(5_000_000_000))
+        Memory -> Ok(Numbers([3, 2, 1]))
+        CpuTime -> Ok(Numbers([7, 0]))
+        Random(bytes:) -> Ok(Bytes(<<0:size({ bytes * 8 })>>))
+        LocalTimeZone -> Ok(Zone(zone))
+        TimeZoneNames -> Ok(Names(["Europe/Paris"]))
+        _ -> fake_answer(want)
+      }
+    })
+  let #(rt, asked) =
+    asked_of_machine(fn() {
+      let assert Ok(rt) = spark.start_compiled(compiled, builtins(), host)
+      run_to_end(run_commonjs(rt, ask_everything))
+    })
+  assert asked == []
+  assert notes() == ["stdout written\n"]
+  assert out_lines(rt)
+    == [
+      "1700000000000",
+      "2023-11-14T22:13:20.000Z",
+      "-345",
+      "2023-11-14T22:13:20Z",
+      "Europe/Paris,UTC",
+      "0",
+      "5,0",
+      "0",
+      "0.25",
+      "00000000-0000-4000-8000-000000000000",
+      "0,0,0",
+      "4242",
+      "/work",
+      "spark,/app/main.cjs,--flag",
+      "/home/spark",
+      "linux",
+      "3",
+      "7",
+      "spark-host",
+      "3",
+      "glenda",
+      "1",
+      "true",
+      "false",
+      "true",
+      "false",
+      "immediate",
+    ]
+
+  // the engine's own hooks do ask, and that is heard
+  let #(_, asked) = asked_of_machine(host_hooks.default)
+  assert asked != []
+}
+
 pub fn a_module_reads_the_files_it_imports_through_io_test() {
   let assert Ok(#(engine.ModuleReturned(namespace:, ..), rt)) =
     spark.eval_module(
@@ -825,7 +947,7 @@ pub fn a_module_reads_the_files_it_imports_through_io_test() {
 
 // with no builtins to say otherwise, the engine's own console and error reports
 pub fn the_engine_writes_through_io_test() {
-  let rt = start_on(engine.new(), [])
+  let rt = start_on(blank_engine(), [])
   let #(outcome, _rt) =
     spark.eval_commonjs(
       rt,
@@ -912,7 +1034,7 @@ pub fn a_program_lives_and_ends_like_node_test() {
 pub fn an_error_nobody_caught_ends_the_program_test() {
   let assert Ok(rt) =
     spark.start(
-      engine.new(),
+      blank_engine(),
       builtins(),
       Io(..fake_io(), now: fn(want) {
         case want {
@@ -953,7 +1075,7 @@ fn delay_builtin() -> Builtin(Nil) {
 }
 
 pub fn a_builtin_requires_its_declared_dependency_test() {
-  let rt = start_on(engine.new(), [timers.builtin(), delay_builtin()])
+  let rt = start_on(blank_engine(), [timers.builtin(), delay_builtin()])
   let rt =
     run_commonjs(rt, "require('test:delay').delay(() => out.push('ran'));")
   assert out(run_to_end(rt)) == "'ran'"
@@ -968,7 +1090,7 @@ pub fn a_builtin_reaches_only_its_declared_dependencies_test() {
     )
   let rt =
     run_commonjs(
-      start_on(engine.new(), [timers.builtin(), greedy]),
+      start_on(blank_engine(), [timers.builtin(), greedy]),
       "try { require('test:greedy') } catch (error) { out.push(error.message) }",
     )
   assert out(rt) == "'test:greedy has no dependency on \\'node:timers\\''"
@@ -985,14 +1107,14 @@ pub fn the_loop_module_is_hidden_from_scripts_test() {
 
 pub fn a_dependency_must_be_passed_too_test() {
   let assert Error(MissingDependency(specifier:, dependency:)) =
-    spark.start(engine.new(), [delay_builtin()], fake_io())
+    spark.start(blank_engine(), [delay_builtin()], fake_io())
   assert specifier == "test:delay"
   assert dependency == "node:timers"
 }
 
 pub fn a_builtin_is_passed_once_test() {
   let assert Error(DuplicateBuiltin(specifier:)) =
-    spark.start(engine.new(), [timers.builtin(), timers.builtin()], fake_io())
+    spark.start(blank_engine(), [timers.builtin(), timers.builtin()], fake_io())
   assert specifier == "node:timers"
 }
 
@@ -1290,10 +1412,7 @@ const read_constants =
 
 pub fn os_constants_are_linux_numbers_on_linux_test() {
   let rt =
-    run_commonjs(
-      start_on(engine.new(), [os.builtin(made_up_os(Linux))]),
-      read_constants,
-    )
+    run_commonjs(start_on(blank_engine(), [os.builtin()]), read_constants)
   assert out_lines(rt)
     == [
       "Linux", "UV_UDP_REUSEADDR,dlopen,errno,signals,priority", "2,9,15,10,17",
@@ -1304,7 +1423,12 @@ pub fn os_constants_are_linux_numbers_on_linux_test() {
 pub fn os_constants_are_macos_numbers_on_darwin_test() {
   let rt =
     run_commonjs(
-      start_on(engine.new(), [os.builtin(made_up_os(Darwin))]),
+      runtime_answering([os.builtin()], fn(want) {
+        case want {
+          AboutOs -> Ok(Facts(made_up_os(Darwin)))
+          _ -> fake_answer(want)
+        }
+      }),
       read_constants,
     )
   assert out_lines(rt)
@@ -1351,10 +1475,10 @@ pub fn realpath_asks_the_embedder_test() {
 }
 
 pub fn global_is_the_global_object_only_when_asked_for_test() {
-  let with = start_on(engine.new(), [global.builtin()])
+  let with = start_on(blank_engine(), [global.builtin()])
   assert run(with, "global === globalThis && global.global === global").0
     == "true"
-  let without = start_on(engine.new(), [])
+  let without = start_on(blank_engine(), [])
   assert run(without, "typeof global").0 == "'undefined'"
 }
 
@@ -1438,21 +1562,20 @@ pub fn text_decoder_streams_across_chunks_test() {
 }
 
 pub fn encoding_globals_exist_only_when_asked_for_test() {
-  let without = start_on(engine.new(), [])
+  let without = start_on(blank_engine(), [])
   assert run(without, "typeof TextEncoder + typeof TextDecoder").0
     == "'undefinedundefined'"
 }
 
-pub fn performance_reads_the_engine_clocks_test() {
-  let hooks =
-    HostHooks(
-      ..host_hooks.default(),
-      monotonic_now: fn() { 5000 },
-      wall_clock_ms: fn() { 1_700_000_000_000 },
-    )
+pub fn performance_reads_the_hosts_clocks_test() {
   let rt =
     run_commonjs(
-      start_on(engine.new() |> engine.with_host_hooks(hooks), builtins()),
+      runtime_answering(builtins(), fn(want) {
+        case want {
+          Clock -> Ok(Number(5_000_000_000))
+          _ -> fake_answer(want)
+        }
+      }),
       describe <> "
         const hooks = require('perf_hooks');
         out.push(hooks.performance === performance, performance.now(), performance.timeOrigin);
@@ -1481,7 +1604,7 @@ pub fn performance_now_moves_with_real_time_test() {
 }
 
 fn compiled_runtime(builtins: List(Builtin(Nil))) -> Runtime(Nil) {
-  let assert Ok(compiled) = spark.compile(engine.new())
+  let assert Ok(compiled) = spark.compile(blank_engine())
   let assert Ok(rt) = spark.start_compiled(compiled, builtins, fake_io())
   rt
 }
@@ -1515,7 +1638,7 @@ pub fn compiling_installs_nothing_test() {
 }
 
 pub fn runtimes_from_one_compiled_engine_share_no_state_test() {
-  let assert Ok(compiled) = spark.compile(engine.new())
+  let assert Ok(compiled) = spark.compile(blank_engine())
   let assert Ok(first) = spark.start_compiled(compiled, builtins(), fake_io())
   let assert Ok(second) = spark.start_compiled(compiled, builtins(), fake_io())
   let first =
@@ -1835,7 +1958,7 @@ pub fn performance_marks_and_measures_match_node_test() {
 
 pub fn web_globals_exist_only_when_asked_for_test() {
   assert run(
-      start_on(engine.new(), []),
+      start_on(blank_engine(), []),
       "[typeof DOMException, typeof QuotaExceededError, typeof Event, typeof EventTarget, typeof AbortController, typeof AbortSignal].join()",
     ).0
     == "'undefined,undefined,undefined,undefined,undefined,undefined'"
@@ -2435,7 +2558,7 @@ pub fn buffer_module_exports_test() {
 
 pub fn buffer_globals_exist_only_when_asked_for_test() {
   assert run(
-      start_on(engine.new(), []),
+      start_on(blank_engine(), []),
       "[typeof Buffer, typeof atob, typeof btoa].join()",
     ).0
     == "'undefined,undefined,undefined'"
@@ -2956,7 +3079,7 @@ pub fn url_module_and_querystring_match_node_test() {
 
 pub fn url_globals_exist_only_when_asked_for_test() {
   assert run(
-      start_on(engine.new(), []),
+      start_on(blank_engine(), []),
       "[typeof URL, typeof URLSearchParams].join()",
     ).0
     == "'undefined,undefined'"
@@ -3131,7 +3254,7 @@ pub fn events_match_node_test() {
 pub fn events_work_without_the_modules_they_can_use_test() {
   let rt =
     run_to_end(run_commonjs(
-      start_on(engine.new(), [events.builtin()]),
+      start_on(blank_engine(), [events.builtin()]),
       "const events = require('events');
       const e = new events.EventEmitter();
       e.setMaxListeners(1);

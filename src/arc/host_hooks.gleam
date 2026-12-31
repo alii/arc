@@ -40,6 +40,24 @@ fn default_print(level: ConsoleLevel, line: String) -> Nil {
   }
 }
 
+/// a host with nothing to offer: its clocks stand still, it's in utc and what
+/// is printed goes nowhere
+pub fn none() -> HostHooks {
+  HostHooks(
+    can_block: False,
+    monotonic_now: fn() { 0 },
+    sleep_ms: fn(_ms) { Nil },
+    report_uncaught: fn(_report) { Nil },
+    wall_clock_ms: fn() { 0 },
+    time_zone: time_zone.utc_time_zone(),
+    load_time_zone: fn(_id) { Error(time_zone.NoZoneinfo) },
+    time_zone_ids: fn() { [] },
+    random: fn() { 0.0 },
+    print: fn(_level, _line) { Nil },
+  )
+}
+
+/// the machine's own clocks, time zones, randomness and output
 pub fn default() -> HostHooks {
   HostHooks(
     can_block: False,

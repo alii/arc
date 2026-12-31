@@ -19,6 +19,7 @@ import arc/rt/types.{
   mk_bool, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
+import arc/time_zone
 import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -200,7 +201,10 @@ fn compile_function(
   }
 }
 
-/// an engine plus exactly these builtins, with all their io going through `io`
+/// an engine plus exactly these builtins, with all their io going through `io`,
+/// and the engine's own: its clocks, time zone, random numbers and output. To
+/// have it read nothing before that either, make it with
+/// `engine.new_with_hooks(host_hooks.none())`
 ///
 /// a builtin never brings another one with it, so a dependency that isn't in
 /// the list is a MissingDependency error
@@ -294,8 +298,9 @@ fn duplicate(specifiers: List(String)) -> Option(String) {
 }
 
 fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
+  let eng = ask_host(compiled.engine, io)
   use #(core, eng) <- result.try(
-    case engine.call(compiled.engine, compiled.bootstrap, mk_undefined(), []) {
+    case engine.call(eng, compiled.bootstrap, mk_undefined(), []) {
       #(Returned(core), eng) -> Ok(#(core, eng))
       #(Threw(thrown), eng) ->
         Error(BootstrapFailed(engine.format_error(eng, thrown)))
@@ -347,19 +352,53 @@ fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
     engine.register_host_module(eng, runtime_specifier, [
       #("require", core.require),
     ])
-  Ok(Runtime(engine: write_through(eng, io), core:, builtins: dict.new(), io:))
+  Ok(Runtime(engine: eng, core:, builtins: dict.new(), io:))
 }
 
-// what the engine itself writes goes through `Io` like everything else
-fn write_through(eng: Engine(host), io: Io) -> Engine(host) {
+// the engine reads and writes through `Io` too, whatever hooks it came with.
+// Whether Atomics.wait may block stays as the embedder made it
+fn ask_host(eng: Engine(host), io: Io) -> Engine(host) {
   let write = fn(stream, line) {
     // there's nowhere left to say that this failed
     let _written = io.now(io.Write(stream, bit_array.from_string(line <> "\n")))
     Nil
   }
+  let number = fn(want) {
+    case io.now(want) {
+      Ok(io.Number(n)) -> n
+      // a clock that the host doesn't have stands still
+      Ok(_) | Error(Failure(_)) -> 0
+    }
+  }
   let hooks =
     HostHooks(
-      ..engine.host_hooks(eng),
+      can_block: engine.host_hooks(eng).can_block,
+      sleep_ms: fn(_ms) { Nil },
+      monotonic_now: fn() { number(io.Clock) / 1_000_000 },
+      wall_clock_ms: fn() { number(io.TimeOfDay) },
+      time_zone: case io.now(io.LocalTimeZone) {
+        Ok(io.Zone(zone)) -> zone
+        Ok(_) | Error(Failure(_)) -> time_zone.utc_time_zone()
+      },
+      load_time_zone: fn(name) {
+        case io.now(io.TimeZoneRules(name)) {
+          Ok(io.ZoneRules(rules)) -> rules
+          Ok(answer) -> Error(time_zone.Unreadable(string.inspect(answer)))
+          Error(Failure(code:)) -> Error(time_zone.Unreadable(code))
+        }
+      },
+      time_zone_ids: fn() {
+        case io.now(io.TimeZoneNames) {
+          Ok(io.Names(names)) -> names
+          Ok(_) | Error(Failure(_)) -> []
+        }
+      },
+      random: fn() {
+        case io.now(io.AnyFraction) {
+          Ok(io.Fraction(fraction)) -> fraction
+          Ok(_) | Error(Failure(_)) -> 0.0
+        }
+      },
       report_uncaught: write(io.Stderr, _),
       print: fn(level, line) {
         case level {

@@ -7,7 +7,6 @@
 //// printed. `--update` writes the list of passing tests, which a run without it
 //// compares against
 
-import arc/engine
 import argv
 import gleam/bit_array
 import gleam/bool
@@ -113,15 +112,15 @@ fn is_test(file: String) -> Bool {
 fn suite(folder: String) -> Suite {
   let assert Ok(platform) = machine.platform()
   let assert Ok(folder) = absolute(folder)
-  let assert Ok(compiled) = spark.compile(engine.new())
+  let assert Ok(compiled) = spark.compile(program.blank_engine())
   Suite(folder:, compiled: share(compiled), program: fn(script) {
     Program(
       platform:,
       options: [],
       script:,
       args: [],
-      env: machine.env(),
-      cwd: folder,
+      env: machine.env,
+      cwd: fn() { folder },
       write: fn(_stream, _data) { Ok(Done) },
       kill:,
       exit: fn(_code) { Nil },
@@ -203,13 +202,14 @@ fn run_test(suite: Suite, worker: Int, name: String) -> Ran {
       ..suite.program(path),
       options: words_after("// Flags:", source),
       // each worker's tests have a temporary folder to themselves
-      env: list.append(
-        list.filter_map(words_after("// Env:", source), string.split_once(
-          _,
-          "=",
-        )),
-        [#("TEST_THREAD_ID", int.to_string(worker)), ..machine.env()],
-      ),
+      env: fn() {
+        words_after("// Env:", source)
+        |> list.filter_map(string.split_once(_, "="))
+        |> list.append([
+          #("TEST_THREAD_ID", int.to_string(worker)),
+          ..machine.env()
+        ])
+      },
       write: fn(_stream, data) {
         process.send(events, Wrote(data:))
         Ok(Done)

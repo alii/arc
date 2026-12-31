@@ -80,7 +80,14 @@ pub type EvaluatedModule {
 /// about 370KB, and puts it back after. The builtins are made once for the
 /// whole VM and kept in `persistent_term`, where every engine shares them.
 pub fn new() -> Engine(host) {
-  from_agent(rt_builtins.new_agent(host_hooks.default()))
+  new_with_hooks(host_hooks.default())
+}
+
+/// `new`, for a host that decides what the engine sees of the machine.
+/// `host_hooks.default` finds the machine's time zone, so don't build on it to
+/// keep an engine from reading anything
+pub fn new_with_hooks(hooks: host_hooks.HostHooks) -> Engine(host) {
+  from_agent(rt_builtins.new_agent(hooks))
 }
 
 /// Keeps everything that is alive now for good, so later garbage collections

@@ -1,5 +1,6 @@
 -module(spark_test_ffi).
--export([main/0, note/1, notes/0, keep/1, kept/0, stash/2, unstash/1, outside_calls/0]).
+-export([main/0, note/1, notes/0, keep/1, kept/0, stash/2, unstash/1, outside_calls/0,
+         asked_of_machine/1, sleep/1]).
 
 main() ->
     Modules = [list_to_atom(filename:rootname(F))
@@ -24,8 +25,8 @@ main() ->
         _ -> erlang:halt(1)
     end.
 
-%% the calls in spark's own modules that would touch the machine without asking
-%% through Io
+%% the calls in spark's own modules that would touch the machine, or read
+%% anything from it, without asking through Io
 outside_calls() ->
     Names = [begin
         Path = filename:rootname(File),
@@ -34,19 +35,73 @@ outside_calls() ->
             ".gleam" -> string:replace(Path, "/", "@", all)
         end
     end || File <- filelib:wildcard("**/*.{gleam,erl}", "src")],
-    Outside = [file, prim_file, filelib, os, socket, gen_tcp, gen_udp, ssl,
-               httpc, inet, inet_res, io, simplifile, 'gleam@io',
-               'arc@module@file_loader'],
     lists:append([begin
         Module = list_to_atom(lists:flatten(Name)),
         {ok, {_, [{imports, Imports}]}} =
             beam_lib:chunks(code:which(Module), [imports]),
         [iolist_to_binary(io_lib:format("~s calls ~s:~s", [Module, M, F]))
-         || {M, F, _} <- Imports,
-            lists:member(M, Outside) orelse {M, F} =:= {erlang, open_port},
-            {M, F} =/= {'arc@module@file_loader', file_resolve},
-            {M, F} =/= {'arc@module@file_loader', source_of}]
+         || {M, F, _} <- Imports, outside(M, F)]
     end || Name <- Names]).
+
+outside('arc@module@file_loader', F) -> not lists:member(F, [file_resolve, source_of]);
+outside('arc@host_hooks', default) -> true;
+outside('arc@engine', new) -> true;
+outside('gleam@list', F) -> lists:member(F, [shuffle, sample]);
+outside(M, random) when M =:= 'gleam@float'; M =:= 'gleam@int' -> true;
+outside(erlang, F) -> lists:member(F, [open_port, halt | erlang_reads()]);
+outside(crypto, F) -> not lists:member(F, [hash, hash_xof, mac]);
+outside(M, _) ->
+    lists:member(M, [application, code, init, io, ssl, httpc, simplifile, 'gleam@io',
+                     'gleam@erlang@process', 'arc@zoneinfo', 'arc@internal@clock'
+                     | machine_modules()]).
+
+machine_modules() ->
+    [file, prim_file, filelib, os, socket, gen_tcp, gen_udp, inet, inet_res, rand, timer].
+
+erlang_reads() ->
+    [system_time, monotonic_time, timestamp, now, date, time, localtime,
+     universaltime, memory, statistics, node].
+
+sleep(Ms) -> receive after Ms -> nil end.
+
+%% runs a function and says what it and all it calls, the engine too, asked the
+%% machine
+asked_of_machine(Fun) ->
+    Program = self(),
+    Listener = spawn_link(fun() -> heard(Program, []) end),
+    %% loading a module reads its file, so they are all loaded before
+    ok = load_everything(),
+    Patterns = [{M, '_', '_'} || M <- machine_modules()]
+        ++ [{crypto, strong_rand_bytes, '_'}]
+        ++ [{erlang, F, '_'} || F <- erlang_reads()],
+    [begin
+        code:ensure_loaded(M),
+        erlang:trace_pattern(Pattern, true, [global])
+     end || {M, _, _} = Pattern <- Patterns],
+    erlang:trace(self(), true, [call, set_on_spawn, {tracer, Listener}]),
+    Result = Fun(),
+    erlang:trace(self(), false, [call, set_on_spawn]),
+    [erlang:trace_pattern(Pattern, false, [global]) || Pattern <- Patterns],
+    Done = erlang:trace_delivered(self()),
+    receive {trace_delivered, Program, Done} -> ok end,
+    Listener ! {finish, Program},
+    receive {Listener, Calls} -> {Result, lists:usort(Calls)} end.
+
+load_everything() ->
+    Built = filename:dirname(filename:dirname(filename:dirname(code:which(?MODULE)))),
+    Beams = filelib:wildcard(filename:join(Built, "*/ebin/*.beam")),
+    lists:foreach(fun(Beam) ->
+        code:ensure_loaded(list_to_atom(filename:basename(Beam, ".beam")))
+    end, Beams).
+
+heard(Program, Calls) ->
+    receive
+        {trace, _, call, {M, F, Args}} ->
+            Arity = case Args of N when is_integer(N) -> N; _ -> length(Args) end,
+            heard(Program, [iolist_to_binary(io_lib:format("~s:~s/~b", [M, F, Arity])) | Calls]);
+        {finish, Program} -> Program ! {self(), Calls};
+        _ -> heard(Program, Calls)
+    end.
 
 %% every test runs in this process, so it starts without what the last one left
 empty_mailbox() ->
