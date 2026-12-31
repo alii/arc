@@ -21,7 +21,7 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
     Id = element(?AGENT_NEXT_ID, St),
     St1 = ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell),
     case Cell of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, {?ELEMS_DENSE, _}, _} when Len > 64 ->
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, Els, _} when Len > 64, ?IS_DENSE(Els) ->
             {{?HANDLE_TAG, Id}, weighed(St1, Len)};
         {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {bytes, Bytes, _}}, _, _, _, _, _} ->
             {{?HANDLE_TAG, Id}, weighed(St1, byte_size(Bytes) bsr 3)};
@@ -103,9 +103,9 @@ cell_set(St, {?HANDLE_TAG, Id}, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
     Store = element(?AGENT_STORE, St),
     case Cell of
         {?SOBJECT_TAG, ?GLOBALOBJ, _, _, _, _, _} -> global_written(forget(St1, Store, Id));
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, {?ELEMS_DENSE, _}, _} when Len > 64 ->
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, Els, _} when Len > 64, ?IS_DENSE(Els) ->
             St2 = case arena_get(Id, element(?AGENT_CELLS, St)) of
-                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Was}, _, _, _, {?ELEMS_DENSE, _}, _} ->
+                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Was}, _, _, _, Els1, _} when ?IS_DENSE(Els1) ->
                     weighed(St1, max(Len - Was, 0));
                 _ -> weighed(St1, Len)
             end,

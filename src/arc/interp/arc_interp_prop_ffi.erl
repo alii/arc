@@ -382,6 +382,11 @@ elem_read({?ELEMS_SPARSE, M}, Idx) ->
         #{Idx := V} -> V;
         _ -> miss
     end;
+elem_read({?ELEMS_SHIFTED, Off, A}, Idx) ->
+    case arc_tree_array_ffi:get_or_hole(Off + Idx, A) of
+        ?ELEMS_HOLE -> miss;
+        V -> V
+    end;
 elem_read(_, _) -> miss.
 
 %% §10.1.9.2 ordinary set, plain writable data only
@@ -663,6 +668,8 @@ index_kind_is_plain(Kind) ->
 
 elem_has({?ELEMS_DENSE, A}, Idx) -> arc_tree_array_ffi:get_or_hole(Idx, A) =/= ?ELEMS_HOLE;
 elem_has({?ELEMS_SPARSE, M}, Idx) -> is_map_key(Idx, M);
+elem_has({?ELEMS_SHIFTED, Off, A}, Idx) ->
+    arc_tree_array_ffi:get_or_hole(Off + Idx, A) =/= ?ELEMS_HOLE;
 elem_has(_, _) -> false.
 
 elem_overwrite({?ELEMS_DENSE, A}, Idx, V) ->
@@ -674,6 +681,11 @@ elem_overwrite({?ELEMS_SPARSE, M}, Idx, V) ->
     case M of
         #{Idx := _} -> {?ELEMS_SPARSE, M#{Idx := V}};
         _ -> hole
+    end;
+elem_overwrite({?ELEMS_SHIFTED, Off, A}, Idx, V) ->
+    case arc_tree_array_ffi:overwrite(Off + Idx, V, A) of
+        hole -> hole;
+        A1 -> {?ELEMS_SHIFTED, Off, A1}
     end;
 elem_overwrite(_, _, _) -> hole.
 

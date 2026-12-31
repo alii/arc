@@ -5,7 +5,10 @@
 -compile({no_auto_import, [size/1]}).
 -export([new/0, from_list/1, trie_from_list/1, get_or_hole/2, get/2, set/3, overwrite/3, size/1, resize/2,
          reset/2, sparse_fold/3, to_list/1, dense_list/2, append_list/2,
-         range_list/3]).
+         range_list/3, drop_first/3, moved/2, prepend/3, splice/5]).
+
+%% how many empty slots to leave in front of N values, for the next to go in
+-define(ROOM_BEFORE(N), (((N) bsr 7) + 1) bsl ?LEVEL_BITS).
 
 -include("../rt/arc_rt_layout.hrl").
 
@@ -238,16 +241,42 @@ range_list(_, _, 0) -> {?SOME, []};
 range_list(A, From, Count) when From >= 0 ->
     case From + Count =< size(A) of
         false -> ?NONE;
-        true -> range_acc(A, From, From + Count - 1, [])
+        true ->
+            L = between(A, From, From + Count - 1),
+            case lists:member(?HOLE, L) of
+                true -> ?NONE;
+                false -> {?SOME, L}
+            end
     end;
 range_list(_, _, _) -> ?NONE.
 
-range_acc(_, From, I, Acc) when I < From -> {?SOME, Acc};
-range_acc(A, From, I, Acc) ->
-    case get_or_hole(I, A) of
-        ?HOLE -> ?NONE;
-        V -> range_acc(A, From, I - 1, [V | Acc])
-    end.
+% every slot from Lo to Hi, which are both within the size
+between({?VEC_TAG, _, _, _, HotIx, Hot}, Lo, Hi)
+  when Lo bsr ?LEVEL_BITS =:= HotIx, Hi bsr ?LEVEL_BITS =:= HotIx ->
+    slots(Hot, Lo band ?MASK, Hi band ?MASK, []);
+between({?VEC_TAG, _, _, _, _, _} = V, Lo, Hi) ->
+    {?VEC_TAG, _, S, N, _, _} = settle(V),
+    between(N, S, Lo, Hi, []);
+between(T, Lo, Hi) when Lo =:= 0, Hi + 1 =:= tuple_size(T) -> tuple_to_list(T);
+between(T, Lo, Hi) -> slots(T, Lo, Hi, []).
+
+% Lo and Hi count from the subtree's first slot
+between({V1, V2, V3, V4, V5, V6, V7, V8,
+         V9, V10, V11, V12, V13, V14, V15, V16}, 0, 0, ?MASK, Acc) ->
+    [V1, V2, V3, V4, V5, V6, V7, V8,
+     V9, V10, V11, V12, V13, V14, V15, V16 | Acc];
+between(N, 0, Lo, Hi, Acc) -> slots(N, Lo, Hi, Acc);
+between(N, S, Lo, Hi, Acc) -> between(N, S, Lo, Hi, Hi bsr S, Acc).
+
+between(_, S, Lo, _, Ix, Acc) when Ix < Lo bsr S -> Acc;
+between(N, S, Lo, Hi, Ix, Acc) ->
+    Base = Ix bsl S,
+    Acc1 = between(element(Ix + 1, N), S - ?LEVEL_BITS, max(Lo - Base, 0),
+                   min(Hi - Base, (1 bsl S) - 1), Acc),
+    between(N, S, Lo, Hi, Ix - 1, Acc1).
+
+slots(_, Lo, I, Acc) when I < Lo -> Acc;
+slots(T, Lo, I, Acc) -> slots(T, Lo, I - 1, [element(I + 1, T) | Acc]).
 
 %% values written at size, size + 1, ..
 append_list({?VEC_TAG, Size, _, _, _, _} = V, L) ->
@@ -257,32 +286,83 @@ append_list({?VEC_TAG, Size, _, _, _, _} = V, L) ->
 append_list(T, L) ->
     from_list(tuple_to_list(T) ++ L).
 
-to_list({?VEC_TAG, Size, _, _, _, _} = V) ->
-    {?VEC_TAG, _, S, N, _, _} = settle(V),
-    lists:sublist(leaves(N, S, []), Size);
+%% the rest is for values that begin at slot Off, with only holes before it, and
+%% gives {Off, A} again
+
+%% without the first Count. They are only let go of, until there are as many
+%% empty slots as values; so each value is moved about once at most
+drop_first(Off, {?VEC_TAG, Size, _, _, _, _} = A, Count)
+  when Size - Off - Count > ?FLAT_MAX, Off + Count =< Size - Off - Count ->
+    {Off + Count, clear(Off, Off + Count, A)};
+drop_first(Off, {?VEC_TAG, _, _, _, _, _} = A, Count) -> moved(Off + Count, A);
+drop_first(0, T, 1) when tuple_size(T) > 0 -> {0, erlang:delete_element(1, T)};
+drop_first(Off, T, Count) -> {0, list_to_tuple(drop(Off + Count, tuple_to_list(T)))}.
+
+%% to begin at slot 0
+moved(Off, A) ->
+    case size(A) of
+        Size when Off >= Size -> {0, {}};
+        Size -> {0, from_list(between(A, Off, Size - 1))}
+    end.
+
+clear(I, End, A) when I < End -> clear(I + 1, End, set(I, ?HOLE, A));
+clear(_, _, A) -> A.
+
+drop(_, []) -> [];
+drop(0, L) -> L;
+drop(N, [_ | L]) -> drop(N - 1, L).
+
+%% with the values of L before the first
+prepend(Off, A, L) ->
+    case Off - length(L) of
+        Off1 when Off1 >= 0 -> {Off1, set_all(L, Off1, A)};
+        _ ->
+            Values = L ++ drop(Off, to_list(A)),
+            case length(Values) of
+                N when N =< ?FLAT_MAX -> {0, list_to_tuple(Values)};
+                N ->
+                    Room = ?ROOM_BEFORE(N),
+                    Empty = lists:duplicate(Room bsr ?LEVEL_BITS, ?EMPTY),
+                    {Room, build_leaves(Empty ++ chunks(Values, []), Room + N)}
+            end
+    end.
+
+set_all([V | Vs], I, A) -> set_all(Vs, I + 1, set(I, V, A));
+set_all([], _, A) -> A.
+
+%% with Items in place of the Count values from Start on
+splice(Off, A, Start, Count, Items) ->
+    {Before, Rest} = split(Start, drop(Off, to_list(A)), []),
+    {0, from_list(Before ++ Items ++ drop(Count, Rest))}.
+
+%% a list that ends early is filled up with holes
+split(0, L, Acc) -> {lists:reverse(Acc), L};
+split(N, [V | L], Acc) -> split(N - 1, L, [V | Acc]);
+split(N, [], Acc) -> split(N - 1, [], [?HOLE | Acc]).
+
+to_list({?VEC_TAG, 0, _, _, _, _}) -> [];
+to_list({?VEC_TAG, Size, _, _, _, _} = V) -> between(V, 0, Size - 1);
 to_list(T) -> tuple_to_list(T).
-
-leaves(N, _, Acc) when not is_tuple(N) -> Acc;
-leaves(N, 0, Acc) -> tuple_to_list(N) ++ Acc;
-leaves(N, S, Acc) -> leaves_node(N, S, ?FANOUT, Acc).
-
-leaves_node(_, _, 0, Acc) -> Acc;
-leaves_node(N, S, Ix, Acc) ->
-    leaves_node(N, S, Ix - 1, leaves(element(Ix, N), S - ?LEVEL_BITS, Acc)).
 
 %% builds a settled trie from a list longer than ?FLAT_MAX
 build([], _) -> {?VEC_TAG, 0, 0, ?EMPTY, 0, ?EMPTY};
-build(L, N) ->
-    {S, Root} = levels(chunks(L, []), 0),
+build(L, N) -> build_leaves(chunks(L, []), N).
+
+build_leaves(Leaves, N) ->
+    {S, Root} = levels(Leaves, 0),
     Last = N - 1,
     {?VEC_TAG, N, S, Root, Last bsr ?LEVEL_BITS, leaf(Last, S, Root)}.
 
 chunks([], Acc) -> lists:reverse(Acc);
+chunks([V1, V2, V3, V4, V5, V6, V7, V8,
+        V9, V10, V11, V12, V13, V14, V15, V16 | Rest], Acc) ->
+    chunks(Rest, [{V1, V2, V3, V4, V5, V6, V7, V8,
+                    V9, V10, V11, V12, V13, V14, V15, V16} | Acc]);
 chunks(L, Acc) ->
     {Chunk, Rest} = take(L, ?FANOUT, []),
     chunks(Rest, [Chunk | Acc]).
 
-%% takes exactly ?FANOUT items, padding with holes
+%% the last few items, padded with holes
 take(Rest, 0, Acc) -> {list_to_tuple(lists:reverse(Acc)), Rest};
 take([], K, Acc) -> take([], K - 1, [?HOLE | Acc]);
 take([X | Rest], K, Acc) -> take(Rest, K - 1, [X | Acc]).

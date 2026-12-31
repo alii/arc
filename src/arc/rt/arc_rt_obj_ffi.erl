@@ -515,6 +515,11 @@ index_read(Cell, Idx) when element(1, Cell) =:= ?SOBJECT_TAG ->
                                 V -> V
                             end;
                         {?ELEMS_SPARSE, #{Idx := V}} -> V;
+                        {?ELEMS_SHIFTED, Off, A} ->
+                            case arc_tree_array_ffi:get_or_hole(Off + Idx, A) of
+                                ?ELEMS_HOLE -> miss;
+                                V -> V
+                            end;
                         _ -> miss
                     end
             end;
@@ -723,6 +728,11 @@ elem_write({?ELEMS_SPARSE, M}, Idx, V) ->
         #{Idx := _} -> {?ELEMS_SPARSE, M#{Idx := V}};
         _ -> miss
     end;
+elem_write({?ELEMS_SHIFTED, Off, A}, Idx, V) ->
+    case arc_tree_array_ffi:overwrite(Off + Idx, V, A) of
+        hole -> miss;
+        A1 -> {?ELEMS_SHIFTED, Off, A1}
+    end;
 elem_write(_, _, _) -> miss.
 
 remembering(true, St) -> St;
@@ -732,6 +742,8 @@ elem_append({?ELEMS_DENSE, A}, Idx, V) ->
     {?ELEMS_DENSE, arc_tree_array_ffi:set(Idx, V, A)};
 elem_append({?ELEMS_SPARSE, M}, Idx, V) ->
     {?ELEMS_SPARSE, M#{Idx => V}};
+elem_append({?ELEMS_SHIFTED, Off, A}, Idx, V) ->
+    {?ELEMS_SHIFTED, Off, arc_tree_array_ffi:set(Off + Idx, V, A)};
 elem_append(_, _, _) -> miss.
 
 shape_slots_get(Slots, Off) -> ?SLOT_AT(Slots, Off).

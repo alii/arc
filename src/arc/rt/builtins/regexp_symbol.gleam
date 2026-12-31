@@ -455,11 +455,12 @@ fn compute_replacement(
 ) -> #(String, Agent) {
   case replacer {
     FunctionalReplacer(fun) -> {
+      let #(subject, st) = regexp.subject_value(st, s)
       let base =
         list.flatten([
           [mk_string(matched)],
           captures,
-          [mk_int(position), mk_string(s)],
+          [mk_int(position), subject],
         ])
       let call_args = case classify(named_captures) {
         KUndef -> base

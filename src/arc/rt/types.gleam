@@ -362,6 +362,8 @@ pub type ParsedDesc {
 pub type JsElements {
   NoElements
   Dense(TreeArray(JsVal))
+  /// dense, with element 0 at `offset`. Every slot before that is a hole
+  Shifted(offset: Int, slots: TreeArray(JsVal))
   Sparse(Dict(Int, JsVal))
 }
 
@@ -2191,8 +2193,9 @@ pub type StoreMeta {
     waiters: List(AsyncWaiter),
     // zones loaded through hooks.load_time_zone, by proper id
     tz_zones: Dict(String, time_zone.Zone),
-    // the long string a regexp last ran on, known to be well formed
-    checked_subject: String,
+    // the long string a regexp last ran on, known to be well formed. It takes
+    // a look at all of a string's text to make its value
+    checked_subject: JsVal,
   )
 }
 

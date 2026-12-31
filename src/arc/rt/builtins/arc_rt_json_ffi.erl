@@ -706,6 +706,11 @@ elems({?ELEMS_DENSE, A}, Len) ->
         {?SOME, L} -> L;
         ?NONE -> throw(json_miss)
     end;
+elems({?ELEMS_SHIFTED, Off, A}, Len) ->
+    case arc_tree_array_ffi:range_list(A, Off, Len) of
+        {?SOME, L} -> L;
+        ?NONE -> throw(json_miss)
+    end;
 elems(_, _) -> throw(json_miss).
 
 enc_object(Pairs, {_, _, _, Gap} = Cx, Ind, Seen) ->

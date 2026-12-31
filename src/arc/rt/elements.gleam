@@ -1,7 +1,7 @@
 import arc/internal/tree_array
 import arc/rt/limits
 import arc/rt/types.{
-  type Agent, type JsElements, type JsVal, Dense, NoElements, Sparse,
+  type Agent, type JsElements, type JsVal, Dense, NoElements, Shifted, Sparse,
 }
 import gleam/dict.{type Dict}
 import gleam/int
@@ -37,6 +37,7 @@ pub fn get_option(elements: JsElements, i: Int) -> Option(JsVal) {
     NoElements -> option.None
     Dense(data) -> tree_array.get(i, data)
     Sparse(data) -> dict.get(data, i) |> option.from_result
+    Shifted(offset:, slots:) -> tree_array.get(offset + i, slots)
   }
 }
 
@@ -55,6 +56,14 @@ pub fn set(elements: JsElements, i: Int, v: JsVal) -> JsElements {
       }
     }
     Sparse(data) -> Sparse(dict.insert(data, i, v))
+    Shifted(offset:, slots:) ->
+      case
+        offset + i - tree_array.size(slots) > limits.max_gap
+        || i >= limits.max_dense_index
+      {
+        True -> Sparse(shifted_to_sparse(offset, slots) |> dict.insert(i, v))
+        False -> Shifted(offset, tree_array.set(offset + i, v, slots))
+      }
   }
 }
 
@@ -63,6 +72,8 @@ pub fn delete(elements: JsElements, i: Int) -> JsElements {
     NoElements -> NoElements
     Dense(data) -> Dense(tree_array.reset(i, data))
     Sparse(data) -> Sparse(dict.delete(data, i))
+    Shifted(offset:, slots:) ->
+      Shifted(offset, tree_array.reset(offset + i, slots))
   }
 }
 
@@ -70,6 +81,62 @@ fn put_option(elements: JsElements, i: Int, val: Option(JsVal)) -> JsElements {
   case val {
     option.Some(v) -> set(elements, i, v)
     option.None -> delete(elements, i)
+  }
+}
+
+fn from_offset(at: #(Int, tree_array.TreeArray(JsVal))) -> JsElements {
+  case at {
+    #(0, data) -> Dense(data)
+    #(offset, slots) -> Shifted(offset:, slots:)
+  }
+}
+
+fn dense_at(
+  elements: JsElements,
+) -> Option(#(Int, tree_array.TreeArray(JsVal))) {
+  case elements {
+    NoElements -> option.Some(#(0, tree_array.new()))
+    Dense(data) -> option.Some(#(0, data))
+    Shifted(offset:, slots:) -> option.Some(#(offset, slots))
+    Sparse(_) -> option.None
+  }
+}
+
+/// `items` in place of the `removed` elements from `start` on, in an array of
+/// length `len`; the caller truncates after
+pub fn splice(
+  elements: JsElements,
+  len: Int,
+  start: Int,
+  removed: Int,
+  items: List(JsVal),
+) -> JsElements {
+  let added = list.length(items)
+  let after = start + removed
+  let moved = len - after
+  let in_place = fn() {
+    case added == removed {
+      True -> elements
+      False -> move_range(elements, after, len, added - removed)
+    }
+    |> write_list(start, items)
+  }
+  case dense_at(elements) {
+    option.Some(#(offset, data))
+      if added != removed && len + added < limits.max_dense_index
+    -> {
+      case start, items {
+        0, [] -> tree_array.drop_first(offset, data, removed) |> from_offset
+        0, _ if removed == 0 ->
+          tree_array.prepend(offset, data, items) |> from_offset
+        // moving one element costs what several do when all of them move
+        _, _ if moved * 8 < len -> in_place()
+        _, _ ->
+          tree_array.splice(offset, data, start, removed, items)
+          |> from_offset
+      }
+    }
+    _ -> in_place()
   }
 }
 
@@ -188,6 +255,8 @@ pub fn range_list(
   case elements {
     _ if count == 0 -> option.Some([])
     Dense(data) -> tree_array.range_list(data, from, count)
+    Shifted(offset:, slots:) if from >= 0 ->
+      tree_array.range_list(slots, offset + from, count)
     _ -> option.None
   }
 }
@@ -197,6 +266,11 @@ pub fn dense_list(elements: JsElements, len: Int) -> Option(List(JsVal)) {
   case elements {
     NoElements if len == 0 -> option.Some([])
     Dense(data) -> tree_array.dense_list(data, len)
+    Shifted(offset:, slots:) if len >= 0 ->
+      case tree_array.size(slots) - offset == len {
+        True -> tree_array.range_list(slots, offset, len)
+        False -> option.None
+      }
     _ -> option.None
   }
 }
@@ -208,6 +282,9 @@ pub fn indices(elements: JsElements) -> List(Int) {
       tree_array.sparse_fold(fn(i, _v, acc) { [i, ..acc] }, [], data)
       |> list.reverse
     Sparse(data) -> dict.keys(data) |> list.sort(int.compare)
+    Shifted(offset:, slots:) ->
+      tree_array.sparse_fold(fn(i, _v, acc) { [i - offset, ..acc] }, [], slots)
+      |> list.reverse
   }
 }
 
@@ -220,12 +297,25 @@ pub fn truncate(elements: JsElements, new_len: Int) -> JsElements {
         False -> Dense(tree_array.resize(data, new_len))
       }
     Sparse(data) -> Sparse(dict.filter(data, fn(idx, _v) { idx < new_len }))
+    Shifted(..) if new_len == 0 -> NoElements
+    Shifted(offset:, slots:) ->
+      case offset + new_len >= tree_array.size(slots) {
+        True -> elements
+        False -> Shifted(offset, tree_array.resize(slots, offset + new_len))
+      }
   }
 }
 
 fn dense_to_sparse(data: tree_array.TreeArray(JsVal)) -> Dict(Int, JsVal) {
+  shifted_to_sparse(0, data)
+}
+
+fn shifted_to_sparse(
+  offset: Int,
+  data: tree_array.TreeArray(JsVal),
+) -> Dict(Int, JsVal) {
   tree_array.sparse_fold(
-    fn(i, v, acc) { dict.insert(acc, i, v) },
+    fn(i, v, acc) { dict.insert(acc, i - offset, v) },
     dict.new(),
     data,
   )

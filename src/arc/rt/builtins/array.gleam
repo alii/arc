@@ -911,7 +911,7 @@ fn array_shift(st: Agent, this: JsVal, _args: List(JsVal)) -> #(JsVal, Agent) {
         use els, len <- with_plain_elements(st, h, length, 0, length)
         let first = elements.get(els, 0)
         let els =
-          elements.move_range(els, 1, len, -1) |> elements.truncate(len - 1)
+          elements.splice(els, len, 0, 1, []) |> elements.truncate(len - 1)
         #(els, len - 1, first)
       }
       case dense {
@@ -977,10 +977,7 @@ fn array_unshift(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use <- guard_safe_length(st, new_len)
   let dense = {
     use els, len <- with_plain_elements(st, h, length, 0, new_len)
-    let els =
-      elements.move_range(els, 0, len, arg_count)
-      |> elements.write_list(0, args)
-    #(els, len + arg_count, Nil)
+    #(elements.splice(els, len, 0, 0, args), len + arg_count, Nil)
   }
   case dense {
     Some(#(Nil, st)) -> #(mk_int(new_len), st)
@@ -2575,13 +2572,8 @@ fn array_splice(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
       actual_start,
       int.max(length, new_length),
     )
-    let move_from = actual_start + actual_delete_count
-    let els = case shift == 0 {
-      True -> els
-      False -> elements.move_range(els, move_from, len, shift)
-    }
     let els =
-      elements.write_list(els, actual_start, items)
+      elements.splice(els, len, actual_start, actual_delete_count, items)
       |> elements.truncate(new_length)
     #(els, new_length, Nil)
   }

@@ -455,4 +455,9 @@ dense_list({?ELEMS_DENSE, A}, Len) ->
             end;
         _ -> spread_miss
     end;
+dense_list({?ELEMS_SHIFTED, Off, A}, Len) ->
+    case arc_tree_array_ffi:range_list(A, Off, Len) of
+        {?SOME, L} -> {spread, L};
+        ?NONE -> spread_miss
+    end;
 dense_list(_, _) -> spread_miss.
