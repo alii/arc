@@ -63,7 +63,6 @@ const shims = {
   },
   "internal/abort_controller": () => optional("spark:dom_events") ?? {},
   "internal/event_target": () => optional("spark:dom_events")?.internals ?? {},
-  "internal/encoding": () => optional("spark:encoding") ?? {},
   // there's no Blob yet, so this holds bytes for the consumers that use one
   "internal/blob": () => ({ Blob: Bytes, isBlob: () => false }),
   "internal/webstreams/adapters": () => {

@@ -736,4 +736,21 @@ class BlockList {
   }
 }
 
-module.exports = { BlockList, SocketAddress, isIP, isIPv4, isIPv6 };
+let autoSelectFamily = true;
+let autoSelectFamilyAttemptTimeout = 500;
+
+module.exports = {
+  BlockList,
+  SocketAddress,
+  isIP,
+  isIPv4,
+  isIPv6,
+  getDefaultAutoSelectFamily: () => autoSelectFamily,
+  setDefaultAutoSelectFamily(value) {
+    autoSelectFamily = value;
+  },
+  getDefaultAutoSelectFamilyAttemptTimeout: () => autoSelectFamilyAttemptTimeout,
+  setDefaultAutoSelectFamilyAttemptTimeout(value) {
+    autoSelectFamilyAttemptTimeout = value;
+  },
+};

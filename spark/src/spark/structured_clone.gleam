@@ -13,7 +13,7 @@ pub fn builtin() -> Builtin(host) {
     source: js.structured_clone,
     natives: fn(_io: Io) { inspect_natives.natives() },
     dependencies: ["spark:errors", "spark:domexception"],
-    optional: [],
+    optional: ["spark:internal"],
     exports: ["structuredClone"],
     globals: ["structuredClone"],
   )

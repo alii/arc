@@ -1,0 +1,5 @@
+#!/bin/sh
+# runs spark from its build folder, after `gleam build`
+export SPARK_EXEC_PATH="$(readlink -f "$0")"
+build="${SPARK_EXEC_PATH%/bin/spark}/build/dev/erlang"
+exec erl +fnu +Bd -noinput -pa "$build"/*/ebin -eval 'spark_cli:main()' -extra "$@"

@@ -20,7 +20,6 @@ pub fn file_resolve(
   }
 }
 
-// the type attribute alone picks the module kind, never the extension
 pub fn file_load(
   resolved: String,
   attributes: List(ImportAttribute),
@@ -30,6 +29,15 @@ pub fn file_load(
     Error(simplifile.Enoent) -> Error(loader.LoadNotFound)
     Error(err) -> Error(loader.ReadFailed(simplifile.describe_error(err)))
   })
+  source_of(bytes, attributes)
+}
+
+/// what the bytes of a file are as a module, for a host that reads files
+/// itself. The type attribute alone picks the kind, never the extension
+pub fn source_of(
+  bytes: BitArray,
+  attributes: List(ImportAttribute),
+) -> Result(ModuleSource, LoadError) {
   let text = fn(wrap: fn(String) -> ModuleSource) {
     bit_array.to_string(bytes)
     |> result.map(wrap)

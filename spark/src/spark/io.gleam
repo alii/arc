@@ -4,6 +4,7 @@ import arc/rt/types.{
 }
 import gleam/int
 import gleam/list
+import gleam/option.{type Option}
 
 /// everything a script can ask the outside world for
 ///
@@ -51,6 +52,72 @@ pub type Want {
   /// write these bytes to the process's standard output or error, for
   /// process.stdout.write and process.stderr.write
   Write(stream: Stream, data: BitArray)
+  /// open the file at `path`, for node:fs open. `flags` holds linux's O_
+  /// bits. A file this creates gets exactly the permissions in `mode`: any
+  /// umask was already taken off. The answer is Number, a descriptor for the
+  /// wants below. 0, 1 and 2 are the standard streams and are open already
+  Open(path: String, flags: Int, mode: Int)
+  /// The answer is Done
+  Close(fd: Int)
+  /// up to `length` bytes from an open file, at `position` or else where the
+  /// last read or write stopped. The answer is Bytes, and none means the end
+  Read(fd: Int, length: Int, position: Option(Int))
+  /// write to an open file, at `position` or else where the last read or
+  /// write stopped. The answer is Number, how many bytes were written
+  WriteAt(fd: Int, data: BitArray, position: Option(Int))
+  /// what Stat gives, for an open file
+  StatOpen(fd: Int)
+  /// cut an open file down to `length` bytes, or fill it up to that with
+  /// zeros. The answer is Done
+  Truncate(fd: Int, length: Int)
+  /// hand everything written to an open file over to the disk. The answer is
+  /// Done
+  Sync(fd: Int)
+  /// make one directory with exactly these permissions. The answer is Done
+  Mkdir(path: String, mode: Int)
+  /// The answer is Done
+  Rmdir(path: String)
+  /// The answer is Done
+  Unlink(path: String)
+  /// The answer is Done
+  Rename(from: String, to: String)
+  /// make `path` a second name for the file at `existing`. The answer is Done
+  Link(existing: String, path: String)
+  /// make a symlink at `path` that holds `target` as written. The answer is
+  /// Done
+  MakeSymlink(target: String, path: String)
+  /// The answer is Done
+  SetMode(of: Target, mode: Int)
+  /// The answer is Done
+  SetOwner(of: Target, uid: Int, gid: Int)
+  /// both times are nanoseconds since the start of 1970. The answer is Done
+  SetTimes(of: Target, atime: Int, mtime: Int)
+  /// the filesystem that holds `path`. The answer is Numbers: its type, then
+  /// the block size, the blocks in all, free, and free to this user, then the
+  /// inodes in all and free
+  StatFs(path: String)
+  /// send a posix signal to a process, or with 0 only ask if it's there. The
+  /// answer is Done
+  Kill(pid: Int, signal: Int)
+  /// how long the program has used the processor for. The answer is Numbers:
+  /// microseconds in its own code, then in the system's
+  CpuTime
+  /// The answer is Numbers, all in bytes: what the whole program takes, then its heap,
+  /// then the binary data outside it
+  Memory
+  /// a clock that never goes back. The answer is Number, its nanoseconds
+  Clock
+  /// the program is over, for process.exit and for an error nobody caught.
+  /// `now` must not return from this. An embedder that can't stop answers with
+  /// a Failure, and then the script carries on
+  Exit(code: Int)
+}
+
+/// the file a want changes. When `follow` is false that can be a symlink
+/// itself
+pub type Target {
+  AtPath(path: String, follow: Bool)
+  OpenFile(fd: Int)
 }
 
 pub type Stream {
@@ -64,6 +131,8 @@ pub type Answer {
   Bytes(BitArray)
   Info(FileInfo)
   Entries(List(Entry))
+  Number(Int)
+  Numbers(List(Int))
   /// the answer to a Fetch: the status code and reason, the headers in the
   /// order they came, and a number the embedder picks for the body, which
   /// ReadBody and DropBody then use
@@ -166,6 +235,11 @@ fn encode(
   case result {
     Ok(Done) -> #(Ok(mk_undefined()), ctx)
     Ok(Text(text)) -> #(Ok(mk_string(text)), ctx)
+    Ok(Number(n)) -> #(Ok(number(n)), ctx)
+    Ok(Numbers(ns)) -> {
+      let #(array, ctx) = host.array(ctx, list.map(ns, number))
+      #(Ok(array), ctx)
+    }
     Ok(Bytes(bytes)) -> {
       let #(buffer, ctx) = host.array_buffer(ctx, bytes)
       #(Ok(buffer), ctx)

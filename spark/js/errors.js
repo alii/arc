@@ -333,17 +333,6 @@ function genericNodeError(message, errorProperties) {
 
 const kEnhanceStackBeforeInspector = Symbol("kEnhanceStackBeforeInspector");
 
-// objects that structuredClone must refuse. Node marks its URL this way
-const uncloneable = new WeakSet();
-
-function markUncloneable(object) {
-  uncloneable.add(object);
-}
-
-function isUncloneable(object) {
-  return uncloneable.has(object);
-}
-
 // node's error classes by code, for ported code that says `new ERR_X(...)`.
 // Each returns the error, which `new` then hands back
 const codes = {
@@ -410,8 +399,6 @@ module.exports = {
   kEnhanceStackBeforeInspector,
   validateAbortSignal,
   validateBoolean,
-  markUncloneable,
-  isUncloneable,
   invalidArgType,
   invalidArgValue,
   outOfRange,

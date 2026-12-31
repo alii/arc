@@ -10,6 +10,7 @@ const names = [
   "internal",
   "async_hooks",
   "timers",
+  "timers_promises",
   "fs",
   "process",
   "os",
@@ -42,6 +43,20 @@ const names = [
   "blob",
   "fetch",
   "crypto",
+  "assertion",
+  "assertion_strict",
+  "console",
+  "diagnostics_channel",
+  "module",
+  "constants",
+  "sys",
+  "readline_promises",
+  "readline",
+  "punycode",
+  "domain",
+  "cluster",
+  "child_process",
+  "worker_threads",
 ]
 
 const target = "src/spark/js.gleam"

@@ -38,7 +38,6 @@ const shims = {
     transferableAbortController: missing("transferableAbortController"),
     aborted: missing("aborted"),
   }),
-  "internal/encoding": () => optional("spark:encoding") ?? {},
 };
 
 const files = {
