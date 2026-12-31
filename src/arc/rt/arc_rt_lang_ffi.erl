@@ -425,8 +425,8 @@ unpack(Els, Len, I, Acc) ->
 lacks_return(_, ?NONE) -> true;
 lacks_return(Cells, {?SOME, {?HANDLE_TAG, Id}}) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, ?ORDINARY, Proto, Props, _, _, _}
-          when not is_map_key(?KEY_ID(?RETURN_KEY), Props) ->
+        {?SOBJECT_TAG, Kind, Proto, Props, _, _, _}
+          when ?IS_PLAIN_KIND(Kind), not is_map_key(?KEY_ID(?RETURN_KEY), Props) ->
             lacks_return(Cells, Proto);
         _ -> false
     end.

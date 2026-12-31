@@ -317,6 +317,21 @@
                  end;
              _ -> Other
          end)).
+%% as that, for the method known as Id at Place: Slow when no longer found there, and
+%% Fast when it is but takes more than entering it
+-define(KNOWN_METHOD(IsAt, Place, Id, Enter, Fast, Slow),
+        (case element(Place, (?META(A))#store_meta.callees) of
+             {Id, _, _, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsAt ->
+                 case F of
+                     #frame{outer_depth = Outer, depth = Depth, realm = Realm}
+                       when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
+                            ?MODE < ?KEEP_NOTHING ->
+                         Enter;
+                     _ -> Fast
+                 end;
+             {Id, _} when IsAt -> Fast;
+             _ -> Slow
+         end)).
 %% runs that callee, in the caller's own run
 -define(ENTER(Fn, This),
         Entry(This, Args, ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A, ?NEAR1, Table, Fn,

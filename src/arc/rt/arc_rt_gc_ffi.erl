@@ -130,7 +130,7 @@ visit(Id, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
           when Props =:= #{} ->
             mark(dense(Els, W, proto(Proto, W, Rest)), Cells, W, Ix, Bits, Marks,
                  N + weight(Cell), Weak);
-        {?SOBJECT_TAG, ?ORDINARY, Proto, Props, [], ?ELEMS_NONE, _} ->
+        {?SOBJECT_TAG, Kind, Proto, Props, [], ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
             Rest1 = push_props_refs(Props, proto(Proto, W, Rest)),
             mark(Rest1, Cells, W, Ix, Bits, Marks, N + 1, Weak);
         {?SOBJECT_TAG, {?BYTECODEFN_TAG, _, Env, Home, _, ?NONE, _, _, {_, Parent}}, Proto, Props,

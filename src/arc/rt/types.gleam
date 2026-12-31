@@ -1669,6 +1669,9 @@ pub type ObjKind {
   Ordinary
   // a realm's global object, plain but writes bump the store's global_epoch
   GlobalObj
+  // an ordinary object that calls go straight past, once it is known what they
+  // find through it. A write makes it Ordinary again, see arc_rt_callees_ffi
+  WatchedObj
   ArrayObj(length: Int)
   ArgumentsObj(length: Int, mapped: Option(List(Handle)))
   StringObj(value: String)

@@ -1,59 +1,107 @@
-%% the functions threaded code goes straight to when it calls. A site keeps a place
-%% in this tuple and the number of who it left there, and a full gc empties the places
-%% of dead functions, so neither a site nor its function keeps the other's code alive
-%% the first place is never a function's: it holds the next number, the places by
-%% function and the free ones
+%% what threaded code remembers of the functions it calls and of what it finds on
+%% prototypes. A site keeps a place in this tuple and the number of what it left
+%% there. A place is emptied when what is there may no longer hold: a write to one
+%% of the prototypes it was found through, or a full gc that finds the function or
+%% prototype dead. So neither a site nor its function keeps the other's code alive
+%%
+%% A place holds {number, function} and then all that calling it takes, if known.
+%% The first place is no site's. It holds
+%%   the next number
+%%   places by what was looked up: a function, or {prototype, key}
+%%   places by function
+%%   by prototype, what was looked up through it, and the shape it had before
+%%   the free places
 -module(arc_rt_callees_ffi).
--export([new/0, add/3, fill/3, keep/2]).
+-export([new/0, add/5, fill/3, watch/3, forget/2, keep/2]).
 
 -include("arc_rt_layout.hrl").
 
-new() -> {{1, #{}, []}}.
+new() -> {{1, #{}, #{}, #{}, []}}.
 
-%% {place, number, callees} for a function and a tuple of what calling it takes,
-%% or {} while that isn't known
-add({?HANDLE_TAG, H} = Fn, Facts, Callees) ->
-    {Next, Places, Free} = element(1, Callees),
+%% {place, number, callees} for a value found by looking up Sought, by way of the
+%% prototypes Through. Facts are what calling it takes, {} while that isn't known
+add(Sought, Through, Found, Facts, Callees) ->
+    {Next, Places, ByFn, Watched, Free} = element(1, Callees),
     case Places of
-        #{H := Place} ->
-            {Place, element(1, element(Place, Callees)), fill(Fn, Facts, Callees)};
+        #{Sought := Place} ->
+            {Place, element(1, element(Place, Callees)), fill(Found, Facts, Callees)};
         _ ->
-            Callee = list_to_tuple([Next, H | tuple_to_list(Facts)]),
+            Fn = case Found of
+                {?HANDLE_TAG, H} -> H;
+                _ -> none
+            end,
+            Callee = list_to_tuple([Next, Fn | tuple_to_list(Facts)]),
             {Place, Free1, Callees1} = case Free of
                 [Empty | Rest] -> {Empty, Rest, setelement(Empty, Callees, Callee)};
                 [] -> {tuple_size(Callees) + 1, [], erlang:append_element(Callees, Callee)}
             end,
-            {Place, Next, setelement(1, Callees1, {Next + 1, Places#{H => Place}, Free1})}
+            Watched1 = lists:foldl(
+                fun(P, W) ->
+                    #{P := {Was, Soughts}} = W,
+                    W#{P := {Was, [Sought | Soughts]}}
+                end, Watched, Through),
+            {Place, Next,
+             setelement(1, Callees1,
+                        {Next + 1, Places#{Sought => Place},
+                         ByFn#{Fn => [Place | maps:get(Fn, ByFn, [])]}, Watched1, Free1})}
     end.
 
-%% what calling a function takes, for the place it may have been left without
-fill({?HANDLE_TAG, H}, Facts, Callees) ->
-    {_, Places, _} = element(1, Callees),
-    case Places of
-        #{H := Place} when Facts =/= {} ->
-            case element(Place, Callees) of
-                {_, _} = Callee ->
-                    setelement(Place, Callees,
-                               list_to_tuple(tuple_to_list(Callee) ++ tuple_to_list(Facts)));
-                _ -> Callees
-            end;
+%% what calling a function takes, for the places it was left at without
+fill({?HANDLE_TAG, H}, Facts, Callees) when Facts =/= {} ->
+    case element(3, element(1, Callees)) of
+        #{H := Places} -> lists:foldl(fun(Place, C) -> fill_place(Place, Facts, C) end,
+                                      Callees, Places);
+        _ -> Callees
+    end;
+fill(_, _, Callees) -> Callees.
+
+fill_place(Place, Facts, Callees) ->
+    case element(Place, Callees) of
+        {_, _} = Callee ->
+            setelement(Place, Callees,
+                       list_to_tuple(tuple_to_list(Callee) ++ tuple_to_list(Facts)));
         _ -> Callees
     end.
 
-%% only those whose cells are still there
-keep(Callees, Cells) ->
-    [{Next, Places, Free} | All] = tuple_to_list(Callees),
-    case maps:filter(fun(H, _) -> arc_rt_arena_ffi:probe(H, Cells) =/= ?STORE_FREE_CELL end,
-                     Places) of
-        Kept when map_size(Kept) =:= map_size(Places) -> Callees;
-        Kept ->
-            Emptied = maps:values(maps:without(maps:keys(Kept), Places)),
-            list_to_tuple([{Next, Kept, Emptied ++ Free} | [kept(Callee, Kept) || Callee <- All]])
+%% P has become ?WATCHEDOBJ, and was of the shape Was or none
+watch(P, Was, Callees) ->
+    {Next, Places, ByFn, Watched, Free} = element(1, Callees),
+    setelement(1, Callees, {Next, Places, ByFn, Watched#{P => {Was, []}}, Free}).
+
+%% {the shape P had or none, callees without what was found through P}
+forget(P, Callees) ->
+    case element(1, Callees) of
+        {_, _, _, #{P := {Was, Soughts}}, _} ->
+            {Next, Places, ByFn, Watched, Free} = element(1, Callees),
+            Watched1 = maps:remove(P, Watched),
+            {Was, without(Soughts, setelement(1, Callees, {Next, Places, ByFn, Watched1, Free}))};
+        _ -> {none, Callees}
     end.
 
-kept(none, _) -> none;
-kept(Callee, Kept) ->
-    case is_map_key(element(2, Callee), Kept) of
-        true -> Callee;
-        false -> none
+without(Soughts, Callees) ->
+    {Next, Places, ByFn, Watched, Free} = element(1, Callees),
+    Emptied = maps:with(Soughts, Places),
+    Gone = maps:values(Emptied),
+    Callees1 = lists:foldl(fun(Place, C) -> setelement(Place, C, none) end, Callees, Gone),
+    ByFn1 = lists:foldl(
+        fun(Place, Fns) ->
+            Fn = element(2, element(Place, Callees)),
+            case maps:get(Fn, Fns) -- [Place] of
+                [] -> maps:remove(Fn, Fns);
+                Left -> Fns#{Fn := Left}
+            end
+        end, ByFn, Gone),
+    setelement(1, Callees1,
+               {Next, maps:without(Soughts, Places), ByFn1, Watched, Gone ++ Free}).
+
+%% only what is of cells still there
+keep(Callees, Cells) ->
+    {Next, Places, ByFn, Watched, Free} = element(1, Callees),
+    Lives = fun(H) -> arc_rt_arena_ffi:probe(H, Cells) =/= ?STORE_FREE_CELL end,
+    Dead = [Sought || Sought <- maps:keys(Places),
+                      not Lives(case Sought of {P, _} -> P; _ -> Sought end)],
+    case {Dead, maps:filter(fun(P, _) -> Lives(P) end, Watched)} of
+        {[], Watched} -> Callees;
+        {_, Watched1} ->
+            without(Dead, setelement(1, Callees, {Next, Places, ByFn, Watched1, Free}))
     end.

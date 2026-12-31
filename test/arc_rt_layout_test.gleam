@@ -425,6 +425,7 @@ pub fn sobject_test() {
   assert tag_of(wrapper) == tag("STRINGOBJ_TAG")
   assert at(wrapper, "STRINGOBJ_VALUE") == dyn("s")
   assert dyn(GlobalObj) == tag("GLOBALOBJ")
+  assert dyn(types.WatchedObj) == tag("WATCHEDOBJ")
   let bound =
     BoundFn(
       target: proto,

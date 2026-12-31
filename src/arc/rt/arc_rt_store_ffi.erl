@@ -1,7 +1,7 @@
 -module(arc_rt_store_ffi).
 -export([throw/2, is_handle/1, as_object_key/1,
          cell_get/2, cell_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
-         global_written/1, new_iter_result/3, iter_result_offsets/0,
+         global_written/1, watched_written/2, new_iter_result/3, iter_result_offsets/0,
          shared_start/1, with_room/1, weighed/2]).
 
 -include("arc_rt_layout.hrl").
@@ -103,6 +103,7 @@ cell_set(St, {?HANDLE_TAG, Id}, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
     Store = element(?AGENT_STORE, St),
     case Cell of
         {?SOBJECT_TAG, ?GLOBALOBJ, _, _, _, _, _} -> global_written(forget(St1, Store, Id));
+        {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _, _} -> watched_written(forget(St1, Store, Id), Id);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, Els, _} when Len > 64, ?IS_DENSE(Els) ->
             St2 = case arena_get(Id, element(?AGENT_CELLS, St)) of
                 {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Was}, _, _, _, Els1, _} when ?IS_DENSE(Els1) ->
@@ -146,6 +147,31 @@ global_written(St) when tuple_size(St) =:= ?AGENT_SIZE ->
                                   setelement(?STORE_GLOBAL_EPOCH, Store, Epoch)),
                        #{})
     end.
+
+%% the object goes back to the shape it had, where it still fits that
+watched_written(St, Id) when tuple_size(St) =:= ?AGENT_SIZE ->
+    Cells = element(?AGENT_CELLS, St),
+    Meta = ?STORED(?STORE_META, St),
+    {Shape, Callees} =
+        arc_rt_callees_ffi:forget(Id, element(?STOREMETA_CALLEES, Meta)),
+    Cell = setelement(?SOBJECT_KIND, arena_get(Id, Cells), ?ORDINARY),
+    St1 = with_cells(St, arc_rt_arena_ffi:set(Id, reshaped(Cell, Shape), Cells)),
+    ?SET_STORED(?STORE_META, St1, setelement(?STOREMETA_CALLEES, Meta, Callees)).
+
+reshaped({?SOBJECT_TAG, _, Proto, Props, [], ?ELEMS_NONE, true} = Cell, {Shape, Offs})
+  when map_size(Props) =:= map_size(Offs) ->
+    try
+        Slots = [begin
+                     #{Id := {Text, ?PLAIN_PROPERTY(V, _)}} = Props,
+                     Text = ?KEY_TEXT(K),
+                     {Off, V}
+                 end || {Id, {K, Off}} <- maps:to_list(Offs)],
+        {?SSHAPEDOBJECT_TAG, Shape, Proto,
+         list_to_tuple([V || {_, V} <- lists:sort(Slots)]), Offs}
+    catch
+        error:{badmatch, _} -> Cell
+    end;
+reshaped(Cell, _) -> Cell.
 
 set_stored(Field, St, V) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_STORE, St, setelement(Field, element(?AGENT_STORE, St), V)).

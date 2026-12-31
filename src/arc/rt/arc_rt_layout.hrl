@@ -33,6 +33,7 @@
 -define(STORE_META, 11).
 -define(STORE_SIZE, 11).
 -define(STOREMETA_PLAIN_INDEX_PROTOS, 12).
+-define(STOREMETA_CALLEES, 19).
 -define(STOREMETA_SIZE, 29).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
@@ -151,6 +152,9 @@
 %% ObjKind
 -define(ORDINARY, ordinary).
 -define(GLOBALOBJ, global_obj).
+-define(WATCHEDOBJ, watched_obj).
+%% neither has anything to it but its properties
+-define(IS_PLAIN_KIND(Kind), (Kind =:= ?ORDINARY orelse Kind =:= ?WATCHEDOBJ)).
 
 -define(COMPILEDFN_TAG, compiled_fn).
 -define(COMPILEDFN_CODE, 2).
@@ -380,6 +384,8 @@
 
 %% the agent after a write to a global object, which its readers have to hear of
 -define(GLOBAL_WRITTEN(St), arc_rt_store_ffi:global_written(St)).
+%% and after one to a prototype that calls go straight past
+-define(WATCHED_WRITTEN(St, Id), arc_rt_store_ffi:watched_written(St, Id)).
 
 %% this many elements count as one cell towards the next collection
 -define(ELEMENTS_PER_CELL_BITS, 4).

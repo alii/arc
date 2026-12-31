@@ -179,7 +179,7 @@ fn push_request_refs(acc: List(Int), req: AsyncGenRequest) -> List(Int) {
 // exhaustive; weak keys not traced, see prune_weak_cell
 fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
   case kind {
-    Ordinary | types.GlobalObj -> acc
+    Ordinary | types.GlobalObj | types.WatchedObj -> acc
     ArrayObj(length: _) -> acc
     ArgumentsObj(length: _, mapped:) ->
       case mapped {

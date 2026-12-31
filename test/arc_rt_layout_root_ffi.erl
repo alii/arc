@@ -217,6 +217,7 @@ tag(<<"MODULENS_TAG">>) -> ?MODULENS_TAG;
 tag(<<"MAPOBJ_TAG">>) -> ?MAPOBJ_TAG;
 tag(<<"SETOBJ_TAG">>) -> ?SETOBJ_TAG;
 tag(<<"GLOBALOBJ">>) -> ?GLOBALOBJ;
+tag(<<"WATCHEDOBJ">>) -> ?WATCHEDOBJ;
 tag(<<"ITERATORRECORD_TAG">>) -> ?ITERATORRECORD_TAG;
 tag(<<"LENGTH_KEY">>) -> ?LENGTH_KEY;
 tag(<<"NAME_KEY">>) -> ?NAME_KEY;

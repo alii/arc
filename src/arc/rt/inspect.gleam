@@ -179,7 +179,7 @@ fn inspect_object(
         FinalizationRegistryObj(..) -> "FinalizationRegistry {}"
         types.WeakRefObj(..) -> "WeakRef {}"
         types.ShadowRealmObj(..) -> "ShadowRealm {}"
-        Ordinary | types.GlobalObj | HostObj(_) -> {
+        Ordinary | types.GlobalObj | types.WatchedObj | HostObj(_) -> {
           let body = inspect_plain_object(st, props, depth, visited)
           case list.key_find(symbol_props, types.symbol_to_string_tag) {
             Ok(DataProperty(value:, ..)) ->

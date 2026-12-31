@@ -245,7 +245,7 @@ redrafted(A, #func_template{id = Id, name = Name}) ->
     end.
 
 %% counts a draft's way out or trip round a loop, and after a few of them builds
-%% it again for what its locals then hold
+%% it again for what its locals then hold, which can write to any prototype's cell
 draft_ran(#frame{func = #func_template{id = Id} = Draft} = F, L, A, ?RS) ->
     #store_meta{draft_runs = Runs} = Meta = ?META(A),
     case {redrafted(A, Draft), maps:get(Id, Runs, 1)} of
@@ -283,13 +283,17 @@ round_again(Pc, S) ->
              case draft_ran(F, L, A, ?RS) of
                  {none, A1} -> resume(Pc, St, F, L, A1, ?NEAR, C, ?RS);
                  {#func_template{code = ?CODE(_, _, _, C1)} = Template, A1} ->
-                     resume(Pc, St, F#frame{func = Template}, L, A1, ?NEAR, C1, ?RS)
+                     resume(Pc, St, F#frame{func = Template}, L, A1, ?FAR, C1, ?RS)
              end).
 
 leaving(N) when ?IS_OP(N) ->
     ?FN ->
-        ?STAY,
-        ?GO1(N, T, St, element(2, draft_ran(F, L, A, ?RS)))
+        case draft_ran(F, L, A, ?RS) of
+            {none, A1} ->
+                ?STAY,
+                ?GO1(N, T, St, A1);
+            {_, A1} -> ?GO(N, T, St, A1)
+        end
     end.
 
 on_shapes({new_object_shaped, _, _}) -> true;
@@ -334,35 +338,46 @@ hints(A, #func_template{bytecode = Ops}, L) ->
                           Name =:= call orelse Name =:= call_method,
                           {callee, _, _} = Hint <- [called(A, Pc, Arity, Ops, L)]].
 
-%% the hints by pc, with {callee, Fn, Facts} now {Fn, Place, Id} on a prototype
-%% and {known, Place, Id} for any other call
+%% the hints by pc, with {callee, Fn, Facts} now {known, Place, Id}, and what is on
+%% a prototype {the receiver's shape, its prototype, {the value, Place, Id}}
 placed(Hints, A) ->
+    {Placed, A1} = lists:mapfoldl(fun({Pc, Hint}, Acc) ->
+                                      {Hint1, Acc1} = placed_one(Hint, Acc),
+                                      {{Pc, Hint1}, Acc1}
+                                  end, A, Hints),
+    {maps:from_list(Placed), A1}.
+
+placed_one({callee, {?HANDLE_TAG, H} = Fn, Facts}, A) ->
+    {Place, Id, A1} = remembered(A, H, [], Fn, Facts),
+    {{known, Place, Id}, A1};
+placed_one({Seen, P, {found, K, V, Facts, Through}}, A) ->
+    {Place, Id, A1} = remembered(lists:foldl(fun watched/2, A, Through), {P, K}, Through, V,
+                                 Facts),
+    {{Seen, P, {V, Place, Id}}, A1};
+placed_one(Hint, A) -> {Hint, A}.
+
+remembered(A, Sought, Through, Found, Facts) ->
     #store_meta{callees = Callees} = Meta = ?META(A),
-    case lists:mapfoldl(fun({Pc, Hint}, Acc) ->
-                            {Hint1, Acc1} = placed_one(Hint, Acc),
-                            {{Pc, Hint1}, Acc1}
-                        end, Callees, Hints) of
-        {Same, Callees} -> {maps:from_list(Same), A};
-        {Placed, Callees1} ->
-            {maps:from_list(Placed), with_meta(A, Meta#store_meta{callees = Callees1})}
+    case arc_rt_callees_ffi:add(Sought, Through, Found, Facts, Callees) of
+        {Place, Id, Callees} -> {Place, Id, A};
+        {Place, Id, Callees1} -> {Place, Id, with_meta(A, Meta#store_meta{callees = Callees1})}
     end.
 
-placed_one({callee, Fn, Facts}, Callees) ->
-    {Place, Id, Callees1} = arc_rt_callees_ffi:add(Fn, Facts, Callees),
-    {{known, Place, Id}, Callees1};
-placed_one({Seen, At, Holder, Known}, Callees) ->
-    {Known1, Callees1} = placed_known(Known, Callees),
-    {{Seen, At, Holder, Known1}, Callees1};
-placed_one(Hint, Callees) -> {Hint, Callees}.
-
-%% the first place is no function's
-placed_known({callee, Fn, none}, Callees) -> {{Fn, 1, none}, Callees};
-placed_known({callee, Fn, Facts}, Callees) ->
-    {Place, Id, Callees1} = arc_rt_callees_ffi:add(Fn, Facts, Callees),
-    {{Fn, Place, Id}, Callees1};
-placed_known({Holder, Known}, Callees) ->
-    {Known1, Callees1} = placed_known(Known, Callees),
-    {{Holder, Known1}, Callees1}.
+%% has every write to the prototype H noticed from now on
+watched(H, #agent{cells = Cells} = A) ->
+    Cell = arc_rt_arena_ffi:get(H, Cells),
+    case Cell of
+        {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _, _} -> A;
+        _ ->
+            Was = case Cell of
+                {?SSHAPEDOBJECT_TAG, Shape, _, _, Offs} -> {Shape, Offs};
+                _ -> none
+            end,
+            Cell1 = setelement(?SOBJECT_KIND, 'arc@rt@obj':as_sobject(Cell), ?WATCHEDOBJ),
+            #store_meta{callees = Callees} = Meta = ?META(A),
+            with_meta(A#agent{cells = arc_rt_arena_ffi:set(H, Cell1, Cells)},
+                      Meta#store_meta{callees = arc_rt_callees_ffi:watch(H, Was, Callees)})
+    end.
 
 %% what a call at Pc would call now, or none
 called(A, Pc, Arity, Ops, L) ->
@@ -463,41 +478,38 @@ met(A, V, K) ->
         _ -> none
     end.
 
-%% for a call that would find its method on a prototype, that method and where
-known(A, Op, Recv, K, {_, -1} = Hint) ->
-    case Op of
-        {Name, _, _} when Name =:= get_local_field_call; Name =:= get_field_call1 ->
-            known(A, Recv, K, Hint);
-        {get_field_call, _} -> known(A, Recv, K, Hint);
+%% for a read or call that would find K on a prototype, {shape, the prototype, what
+%% is there and by way of which prototypes}
+known(A, Op, Recv, K, {Shape, -1} = Hint) ->
+    case element(1, Op) of
+        Name when Name =:= get_local_field_call; Name =:= get_field_call;
+                  Name =:= get_field_call1; Name =:= get_local_field; Name =:= get_field;
+                  Name =:= get_local_field_keep; Name =:= get_field_keep ->
+            {?SSHAPEDOBJECT_TAG, _, Above, _, _} = arc_interp_ffi:cell_of(A, Recv),
+            case found(A, Above, K, 3, []) of
+                none -> Hint;
+                Found ->
+                    {?SOME, {?HANDLE_TAG, P}} = Above,
+                    {Shape, P, Found}
+            end;
         _ -> Hint
     end;
 known(_, _, _, _, Hint) -> Hint.
 
-%% {shape, its prototype, the cell of that, the callee}. One that prototype hasn't got
-%% itself comes with the cells of the prototypes further up to its own around it
-known(A, Recv, K, {Shape, -1} = Hint) ->
-    {?SSHAPEDOBJECT_TAG, _, Above, _, _} = arc_interp_ffi:cell_of(A, Recv),
-    case holders(A, Above, K, 3) of
-        none -> Hint;
-        {Holder, Known} ->
-            {?SOME, {?HANDLE_TAG, P}} = Above,
-            {Shape, P, Holder, Known}
-    end.
-
-holders(A, {?SOME, {?HANDLE_TAG, _} = Proto}, K, Left) when Left > 0 ->
-    Cell = arc_interp_ffi:cell_of(A, Proto),
-    case held(Cell, K) of
-        {found, Method} -> {Cell, {callee, Method, callee(A, Method)}};
-        {above, Above} ->
-            case holders(A, Above, K, Left - 1) of
-                none -> none;
-                Known -> {Cell, Known}
-            end;
+found(A, {?SOME, {?HANDLE_TAG, H} = Proto}, K, Left, Through) when Left > 0 ->
+    case held(arc_interp_ffi:cell_of(A, Proto), K) of
+        {found, V} ->
+            Facts = case callee(A, V) of
+                none -> {};
+                Known -> Known
+            end,
+            {found, K, V, Facts, [H | Through]};
+        {above, Above} -> found(A, Above, K, Left - 1, [H | Through]);
         none -> none
     end;
-holders(_, _, _, _) -> none.
+found(_, _, _, _, _) -> none.
 
-held({?SOBJECT_TAG, ?ORDINARY, Above, Props, _, _, _}, K) ->
+held({?SOBJECT_TAG, Kind, Above, Props, _, _, _}, K) when ?IS_PLAIN_KIND(Kind) ->
     case Props of
         #{?KEY_ID(K) := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}} when Text =:= ?KEY_TEXT(K) ->
             {found, V};
