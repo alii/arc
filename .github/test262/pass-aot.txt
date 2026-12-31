@@ -48673,6 +48673,7 @@ staging/sm/JSON/cyclic-stringify-unrelated.js
 staging/sm/JSON/cyclic-stringify.js
 staging/sm/JSON/parse-arguments.js
 staging/sm/JSON/parse-crockford-01.js
+staging/sm/JSON/parse-mega-huge-array.js
 staging/sm/JSON/parse-number-syntax.js
 staging/sm/JSON/parse-octal-syntax-error.js
 staging/sm/JSON/parse-primitives.js
