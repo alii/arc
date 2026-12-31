@@ -32,8 +32,8 @@
 -define(STORE_PINNED_ROOTS, 10).
 -define(STORE_META, 11).
 -define(STORE_SIZE, 11).
--define(STOREMETA_PLAIN_INDEX_PROTOS, 11).
--define(STOREMETA_SIZE, 27).
+-define(STOREMETA_PLAIN_INDEX_PROTOS, 12).
+-define(STOREMETA_SIZE, 28).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
 -define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).
@@ -305,6 +305,10 @@
 -define(VALUES_KEY, {?KEY_NAMED, 1646543120995790, <<"values">>}).
 -define(ENTRIES_KEY, {?KEY_NAMED, 402432052401903054, <<"entries">>}).
 -define(RETURN_KEY, {?KEY_NAMED, 1629020191312314, <<"return">>}).
+-define(LAST_INDEX_KEY, {?KEY_NAMED, 122191974842836450, <<"lastIndex">>}).
+-define(INDEX_KEY, {?KEY_NAMED, 6209341068770, <<"index">>}).
+-define(INPUT_KEY, {?KEY_NAMED, 6209344230866, <<"input">>}).
+-define(GROUPS_KEY, {?KEY_NAMED, 1580864682443214, <<"groups">>}).
 %% SymbolId for Symbol.iterator
 -define(SYMBOL_ITERATOR, {well_known_symbol, sym_iterator}).
 

@@ -430,6 +430,10 @@ pub fn prim_to_number(v: JsVal) -> Result(JsNum, CoerceError) {
 @external(erlang, "arc_rt_val_ffi", "to_string")
 pub fn to_string(st: Agent, v: JsVal) -> #(String, Agent)
 
+/// `to_string` giving the js string, which keeps what is known of one
+@external(erlang, "arc_rt_val_ffi", "to_js_string")
+pub fn to_js_string(st: Agent, v: JsVal) -> #(JsVal, Agent)
+
 // called by name from arc_rt_val_ffi
 pub fn to_string_general(st: Agent, v: JsVal) -> #(String, Agent) {
   case classify(v) {

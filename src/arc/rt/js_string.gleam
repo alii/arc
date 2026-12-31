@@ -31,3 +31,15 @@ pub fn index_of(hay: JsVal, needle: JsVal, from: Int) -> Option(Int)
 
 @external(erlang, "arc_rt_js_string_ffi", "from_texts")
 pub fn from_texts(parts: List(String)) -> List(JsVal)
+
+/// the index of the character at a byte offset into the text
+@external(erlang, "arc_rt_js_string_ffi", "index_at")
+pub fn index_at(s: JsVal, byte_offset: Int) -> Int
+
+/// where in the text the character at an index is, `length` being the end
+@external(erlang, "arc_rt_js_string_ffi", "byte_offset")
+pub fn byte_offset(s: JsVal, idx: Int) -> Int
+
+/// a substring by where it is in the text, with both ends on a character's edge
+@external(erlang, "arc_rt_js_string_ffi", "byte_slice")
+pub fn byte_slice(s: JsVal, byte_offset: Int, size: Int) -> JsVal

@@ -8,23 +8,24 @@ import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/builtins/realm_ops
 import arc/rt/builtins/regexp.{
-  type MatchRanges, MatchArray, NoMatch, OffsetOutOfRange, PatternCompileFailed,
-  RangesHit, RangesMiss, builtin_exec_mode, builtin_exec_ranges,
-  capture_to_value, groups_object, has_flag, is_handle, pristine_exec,
-  read_flags, require_object, run_matcher, set_last_index, species_constructor,
-  update_legacy_statics,
+  type Match, type Subject, Match, NoMatch, exec_ready, groups_object, has_flag,
+  is_handle, plain_matcher, read_flags, ready_to_run, require_object,
+  reset_last_index, set_last_index, species_constructor, update_legacy_statics,
 }
 import arc/rt/builtins/substitution
 import arc/rt/call as rt_call
+import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, KHandle, KNull, KUndef, Ordinary, RegExpN,
+  type Agent, type CompiledRegExp, type Handle, type JsVal, CompiledRegExp,
+  KHandle, KNull, KUndef, NotCompiled, Ordinary, RegExpN,
   RegExpStringIteratorNext, SObject, StringKey, classify, mk_bool, mk_int,
   mk_null, mk_object, mk_string, mk_undefined, plain_object,
 }
+import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bool
 import gleam/int
@@ -38,82 +39,87 @@ pub fn symbol_match(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let h = require_object(st, this, "[Symbol.match]")
-  let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
-  let #(flags, st) = read_flags(st, this)
-  let #(pristine, st) = pristine_exec(st, h)
-  case has_flag(flags, "g"), pristine {
-    False, True -> builtin_exec_mode(st, h, s, MatchArray)
-    False, False -> regexp.exec_abstract(st, this, s)
-    True, pristine -> {
-      let st = set_last_index(st, h, mk_int(0))
-      case pristine {
-        True -> match_global_pristine(st, h, s)
-        False -> collect_global_matches(st, this, h, s, [], 0)
+  let #(s, st) = rt_val.to_js_string(st, helpers.first_arg_or_undefined(args))
+  let #(plain, st) = plain_matcher(st, h)
+  case plain {
+    Some(CompiledRegExp(global: True, ..) as compiled) -> {
+      let #(hits, subject, st) = all_matches(st, h, compiled, s)
+      case hits {
+        [] -> #(mk_null(), st)
+        _ -> realm_ops.new_array(st, matched_texts(hits, subject.value, []))
+      }
+    }
+    Some(_) -> {
+      let #(compiled, last_index, st) = ready_to_run(st, h)
+      exec_ready(st, h, compiled, last_index, s)
+    }
+    None -> {
+      let #(flags, st) = read_flags(st, this)
+      case has_flag(flags, "g") {
+        False -> regexp.exec_abstract(st, this, s)
+        True -> {
+          let st = set_last_index(st, h, mk_int(0))
+          collect_global_matches(st, this, h, s, [])
+        }
       }
     }
   }
 }
 
-// no user code can run mid-loop, so lastIndex and statics land once
-fn match_global_pristine(st: Agent, h: Handle, s: String) -> #(JsVal, Agent) {
-  let #(hits, st) = global_hits(st, h, s)
-  case hits {
-    [] -> #(mk_null(), st)
-    _ ->
-      realm_ops.new_array(
-        st,
-        list.map(hits, fn(hit) {
-          mk_string(bytes.unsafe_slice(s, hit.start, hit.length))
-        }),
-      )
-  }
-}
-
-type GlobalHit {
-  GlobalHit(
-    start: Int,
-    length: Int,
-    groups: List(#(Int, Int)),
-    names: List(#(String, Int)),
-  )
-}
-
-// §22.2.7.2 iterated with the global flag until the first miss
-fn global_hits(st: Agent, h: Handle, s: String) -> #(List(GlobalHit), Agent) {
-  let #(flags, compiled, st) = regexp.matcher(st, h)
-  let #(rev, st) =
-    scan_hits(st, compiled, s, sticky: has_flag(flags, "y"), from: 0, acc: [])
-  let st = case rev {
-    [GlobalHit(start:, length:, groups:, ..), ..] ->
-      update_legacy_statics(st, s, #(start, length), groups)
+// every match of a plain regexp with the g flag, last first. No user code can
+// run on the way, so lastIndex and the statics are only written for the end
+fn all_matches(
+  st: Agent,
+  h: Handle,
+  compiled: CompiledRegExp,
+  s: JsVal,
+) -> #(List(Match), Subject, Agent) {
+  let st = reset_last_index(st, h)
+  let #(subject, st) = regexp.subject(st, s)
+  let hits =
+    scan(compiled, subject, sticky: is_sticky(compiled), from: 0, acc: [])
+  let st = case hits {
+    [last, ..] -> update_legacy_statics(st, subject.text, last)
     [] -> st
   }
-  let st = set_last_index(st, h, mk_int(0))
-  #(list.reverse(rev), st)
+  #(hits, subject, st)
 }
 
-fn scan_hits(
-  st: Agent,
-  compiled: types.CompiledRegExp,
-  s: String,
+fn is_sticky(compiled: CompiledRegExp) -> Bool {
+  case compiled {
+    CompiledRegExp(sticky:, ..) -> sticky
+    NotCompiled -> False
+  }
+}
+
+fn scan(
+  compiled: CompiledRegExp,
+  subject: Subject,
   sticky sticky: Bool,
   from from: Int,
-  acc acc: List(GlobalHit),
-) -> #(List(GlobalHit), Agent) {
-  let #(result, st) = run_matcher(st, compiled, s, from, sticky)
-  case result {
-    Error(NoMatch) | Error(OffsetOutOfRange) | Error(PatternCompileFailed(_)) -> #(
-      acc,
-      st,
-    )
-    Ok(#(#(ms, ml), groups, _gc, names)) -> {
-      let next = case ml {
-        0 -> bytes.next_char_boundary(s, ms)
-        _ -> ms + ml
-      }
-      let hit = GlobalHit(start: ms, length: ml, groups:, names:)
-      scan_hits(st, compiled, s, sticky:, from: next, acc: [hit, ..acc])
+  acc acc: List(Match),
+) -> List(Match) {
+  case regexp.find(compiled, subject, from:, sticky:) {
+    NoMatch -> acc
+    Match(whole: #(start, 0), ..) as hit -> {
+      let from = bytes.next_char_boundary(subject.text, start)
+      scan(compiled, subject, sticky:, from:, acc: [hit, ..acc])
     }
+    Match(whole: #(start, size), ..) as hit ->
+      scan(compiled, subject, sticky:, from: start + size, acc: [hit, ..acc])
+  }
+}
+
+fn matched_texts(
+  last_first: List(Match),
+  s: JsVal,
+  acc: List(JsVal),
+) -> List(JsVal) {
+  case last_first {
+    [Match(whole: #(start, size), ..), ..rest] ->
+      matched_texts(rest, s, [js_string.byte_slice(s, start, size), ..acc])
+    [NoMatch, ..rest] -> matched_texts(rest, s, acc)
+    [] -> acc
   }
 }
 
@@ -121,45 +127,29 @@ fn collect_global_matches(
   st: Agent,
   rx: JsVal,
   h: Handle,
-  s: String,
+  s: JsVal,
   acc: List(JsVal),
-  n: Int,
 ) -> #(JsVal, Agent) {
   let #(result, st) = regexp.exec_abstract(st, rx, s)
-  case classify(result) {
-    KNull ->
-      case n {
-        0 -> #(mk_null(), st)
-        _ -> realm_ops.new_array(st, list.reverse(acc))
-      }
-    _ -> {
+  case classify(result), acc {
+    KNull, [] -> #(mk_null(), st)
+    KNull, _ -> realm_ops.new_array(st, list.reverse(acc))
+    _, _ -> {
       let #(m_v, st) = rt_obj.get_prop(st, result, StringKey(Index(0)))
-      let #(match_text, st) = rt_val.to_string(st, m_v)
-      let st = advance_if_empty(st, h, s, match_text)
-      collect_global_matches(
-        st,
-        rx,
-        h,
-        s,
-        [mk_string(match_text), ..acc],
-        n + 1,
-      )
+      let #(match_text, st) = rt_val.to_js_string(st, m_v)
+      let st = advance_if_empty(st, h, match_text)
+      collect_global_matches(st, rx, h, s, [match_text, ..acc])
     }
   }
 }
 
-fn advance_if_empty(
-  st: Agent,
-  h: Handle,
-  s: String,
-  match_text: String,
-) -> Agent {
-  case match_text {
-    "" -> {
+fn advance_if_empty(st: Agent, h: Handle, match_text: JsVal) -> Agent {
+  case js_string.length(match_text) {
+    0 -> {
       let #(li_v, st) =
         rt_val.get_named(st, mk_object(h), names.last_index, None)
       let #(this_index, st) = rt_val.to_length(st, li_v)
-      set_last_index(st, h, mk_int(bytes.next_char_boundary(s, this_index)))
+      set_last_index(st, h, mk_int(this_index + 1))
     }
     _ -> st
   }
@@ -171,20 +161,24 @@ pub fn symbol_search(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let h = require_object(st, this, "[Symbol.search]")
-  let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
-  let #(previous, st) = rt_val.get_named(st, this, names.last_index, None)
-  let st = set_unless_same_value(st, h, previous, mk_int(0))
-  let #(pristine, st) = pristine_exec(st, h)
-  case pristine {
-    True -> {
-      let #(ranges, _flags, st) = builtin_exec_ranges(st, h, s)
-      let st = restore_last_index(st, h, previous)
-      case ranges {
-        RangesMiss -> #(mk_int(-1), st)
-        RangesHit(whole: #(ms, _), ..) -> #(mk_int(ms), st)
+  let #(s, st) = rt_val.to_js_string(st, helpers.first_arg_or_undefined(args))
+  let #(plain, st) = plain_matcher(st, h)
+  case plain {
+    // lastIndex would be put back to what it was
+    Some(CompiledRegExp(sticky: False, ..) as compiled) -> {
+      let #(found, s, st) = regexp.run_once(st, compiled, s, 0, False)
+      let st = update_legacy_statics(st, js_string.text(s), found)
+      case found {
+        NoMatch -> #(mk_int(-1), st)
+        Match(whole: #(start, _), ..) -> #(
+          mk_int(js_string.index_at(s, start)),
+          st,
+        )
       }
     }
-    False -> {
+    _ -> {
+      let #(previous, st) = rt_val.get_named(st, this, names.last_index, None)
+      let st = set_unless_same_value(st, h, previous, mk_int(0))
       let #(result, st) = regexp.exec_abstract(st, this, s)
       let st = restore_last_index(st, h, previous)
       case classify(result) {
@@ -215,10 +209,30 @@ fn set_unless_same_value(
 
 type Replacer {
   FunctionalReplacer(fun: JsVal)
+  // a template with no $ in it
+  LiteralReplacer(text: String)
   TemplateReplacer(
     with_named: List(substitution.NamedSegment),
     without_named: List(substitution.PlainSegment),
   )
+}
+
+fn read_replacer(st: Agent, replace_value: JsVal) -> #(Replacer, Agent) {
+  case rt_val.is_callable(st, replace_value) {
+    True -> #(FunctionalReplacer(replace_value), st)
+    False -> {
+      let #(template, st) = rt_val.to_string(st, replace_value)
+      let replacer = case utf8.has_byte(template, 0x24) {
+        False -> LiteralReplacer(template)
+        True ->
+          TemplateReplacer(
+            substitution.tokenize_named(template),
+            substitution.tokenize_plain(template),
+          )
+      }
+      #(replacer, st)
+    }
+  }
 }
 
 pub fn symbol_replace(
@@ -227,37 +241,29 @@ pub fn symbol_replace(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let h = require_object(st, this, "[Symbol.replace]")
-  let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
-  let length_s = string.byte_size(s)
-  let replace_value = helpers.arg_at(args, 1)
-  let #(replacer, st) = case rt_val.is_callable(st, replace_value) {
-    True -> #(FunctionalReplacer(replace_value), st)
-    False -> {
-      let #(tpl, st) = rt_val.to_string(st, replace_value)
-      #(
-        TemplateReplacer(
-          substitution.tokenize_named(tpl),
-          substitution.tokenize_plain(tpl),
-        ),
-        st,
-      )
+  let #(s, st) = rt_val.to_js_string(st, helpers.first_arg_or_undefined(args))
+  let #(replacer, st) = read_replacer(st, helpers.arg_at(args, 1))
+  let #(plain, st) = plain_matcher(st, h)
+  case plain {
+    Some(CompiledRegExp(global: True, ..) as compiled) -> {
+      let #(hits, subject, st) = all_matches(st, h, compiled, s)
+      replace_matches(st, compiled, list.reverse(hits), subject.value, replacer)
     }
-  }
-  let #(flags, st) = read_flags(st, this)
-  let global = has_flag(flags, "g")
-  let st = case global {
-    True -> set_last_index(st, h, mk_int(0))
-    False -> st
-  }
-  let #(pristine, st) = pristine_exec(st, h)
-  case pristine {
-    True -> {
-      let #(hits, st) = collect_raw_results(st, h, s, global)
-      process_raw_results(st, hits, s, replacer, 0, "")
+    Some(_) -> {
+      let #(compiled, last_index, st) = ready_to_run(st, h)
+      let #(found, s, st) = regexp.run_ready(st, h, compiled, last_index, s)
+      case found {
+        NoMatch -> #(s, st)
+        Match(..) -> replace_matches(st, compiled, [found], s, replacer)
+      }
     }
-    False -> {
-      let #(results, st) = case global {
-        True -> collect_replace_results(st, this, h, s, [])
+    None -> {
+      let #(flags, st) = read_flags(st, this)
+      let #(results, st) = case has_flag(flags, "g") {
+        True -> {
+          let st = set_last_index(st, h, mk_int(0))
+          collect_replace_results(st, this, h, s, [])
+        }
         False -> {
           let #(result, st) = regexp.exec_abstract(st, this, s)
           case classify(result) {
@@ -266,90 +272,61 @@ pub fn symbol_replace(
           }
         }
       }
-      process_replace_results(st, results, s, length_s, replacer, 0, "")
+      process_replace_results(st, results, s, replacer, 0, "")
     }
   }
 }
 
-fn collect_raw_results(
+fn replace_matches(
   st: Agent,
-  h: Handle,
-  s: String,
-  global global: Bool,
-) -> #(List(MatchRanges), Agent) {
-  case global {
-    True -> {
-      let #(hits, st) = global_hits(st, h, s)
-      #(
-        list.map(hits, fn(hit) {
-          RangesHit(
-            whole: #(hit.start, hit.length),
-            groups: hit.groups,
-            names: hit.names,
-          )
-        }),
-        st,
-      )
-    }
-    False -> {
-      let #(ranges, _flags, st) = builtin_exec_ranges(st, h, s)
-      case ranges {
-        RangesMiss -> #([], st)
-        RangesHit(..) -> #([ranges], st)
-      }
-    }
-  }
-}
-
-fn process_raw_results(
-  st: Agent,
-  hits: List(MatchRanges),
-  s: String,
+  compiled: CompiledRegExp,
+  hits: List(Match),
+  s: JsVal,
   replacer: Replacer,
-  next_pos: Int,
-  acc: String,
 ) -> #(JsVal, Agent) {
-  case hits {
-    [] | [RangesMiss, ..] -> #(
-      mk_string(acc <> bytes.drop_start(s, next_pos)),
+  case hits, replacer {
+    [], _ -> #(s, st)
+    _, LiteralReplacer(replacement) -> #(
+      mk_string(replace_spans(js_string.text(s), hits, replacement)),
       st,
     )
-    [RangesHit(whole: #(ms, ml), groups:, names:), ..rest] -> {
-      let matched = bytes.unsafe_slice(s, ms, ml)
-      let captures = list.map(groups, capture_to_value(s, _))
-      let #(named_captures, st) = groups_object(st, s, groups, names)
+    _, _ -> replace_each(st, compiled, hits, s, replacer, 0, "")
+  }
+}
+
+@external(erlang, "arc_rt_regexp_ffi", "replace_spans")
+fn replace_spans(text: String, hits: List(Match), replacement: String) -> String
+
+// `from` is a byte offset
+fn replace_each(
+  st: Agent,
+  compiled: CompiledRegExp,
+  hits: List(Match),
+  s: JsVal,
+  replacer: Replacer,
+  from: Int,
+  acc: String,
+) -> #(JsVal, Agent) {
+  let text = js_string.text(s)
+  case hits {
+    [] | [NoMatch, ..] -> #(mk_string(acc <> bytes.drop_start(text, from)), st)
+    [Match(whole: #(start, size), groups:), ..rest] -> {
+      let captures = regexp.captures(s, groups)
+      let #(named_captures, st) = groups_object(st, compiled, captures)
       let #(replacement, st) =
         compute_replacement(
           st,
-          matched,
+          js_string.byte_slice(s, start, size),
           s,
-          ms,
+          js_string.index_at(s, start),
           captures,
-          list.length(groups),
           named_captures,
           replacer,
         )
-      let #(acc, next_pos) =
-        splice_replacement(acc, s, next_pos, ms, matched, replacement)
-      process_raw_results(st, rest, s, replacer, next_pos, acc)
+      let kept = bytes.unsafe_slice(text, from, start - from)
+      let acc = acc <> kept <> replacement
+      replace_each(st, compiled, rest, s, replacer, start + size, acc)
     }
-  }
-}
-
-fn splice_replacement(
-  acc: String,
-  s: String,
-  next_pos: Int,
-  position: Int,
-  matched: String,
-  replacement: String,
-) -> #(String, Int) {
-  case position >= next_pos {
-    True -> #(
-      acc <> bytes.unsafe_slice(s, next_pos, position - next_pos) <> replacement,
-      position + string.byte_size(matched),
-    )
-    False -> #(acc, next_pos)
   }
 }
 
@@ -357,7 +334,7 @@ fn collect_replace_results(
   st: Agent,
   rx: JsVal,
   h: Handle,
-  s: String,
+  s: JsVal,
   acc: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   let #(result, st) = regexp.exec_abstract(st, rx, s)
@@ -365,33 +342,33 @@ fn collect_replace_results(
     KNull -> #(list.reverse(acc), st)
     _ -> {
       let #(m_v, st) = rt_obj.get_prop(st, result, StringKey(Index(0)))
-      let #(match_text, st) = rt_val.to_string(st, m_v)
-      let st = advance_if_empty(st, h, s, match_text)
+      let #(match_text, st) = rt_val.to_js_string(st, m_v)
+      let st = advance_if_empty(st, h, match_text)
       collect_replace_results(st, rx, h, s, [result, ..acc])
     }
   }
 }
 
+// `next_pos` is an index, as the results' own are
 fn process_replace_results(
   st: Agent,
   results: List(JsVal),
-  s: String,
-  length_s: Int,
+  s: JsVal,
   replacer: Replacer,
   next_pos: Int,
   acc: String,
 ) -> #(JsVal, Agent) {
   case results {
-    [] -> #(mk_string(acc <> bytes.drop_start(s, next_pos)), st)
+    [] -> #(mk_string(acc <> text_from(s, next_pos)), st)
     [result, ..rest] -> {
       let #(len_v, st) = rt_val.get_named(st, result, names.length, None)
       let #(result_length, st) = rt_val.to_length(st, len_v)
       let n_captures = int.max(result_length - 1, 0)
       let #(m_v, st) = rt_obj.get_prop(st, result, StringKey(Index(0)))
-      let #(matched, st) = rt_val.to_string(st, m_v)
+      let #(matched, st) = rt_val.to_js_string(st, m_v)
       let #(pos_v, st) = rt_val.get_named(st, result, names.index, None)
       let #(pos_raw, st) = rt_val.to_integer_or_infinity(st, pos_v)
-      let position = int.clamp(pos_raw, 0, length_s)
+      let position = int.clamp(pos_raw, 0, js_string.length(s))
       let #(captures, st) =
         collect_coerced_captures(st, result, 1, n_captures, [])
       let #(named_captures, st) =
@@ -403,15 +380,29 @@ fn process_replace_results(
           s,
           position,
           captures,
-          n_captures,
           named_captures,
           replacer,
         )
-      let #(acc, next_pos) =
-        splice_replacement(acc, s, next_pos, position, matched, replacement)
-      process_replace_results(st, rest, s, length_s, replacer, next_pos, acc)
+      case position >= next_pos {
+        True -> {
+          let kept = js_string.substring(s, next_pos, position - next_pos)
+          process_replace_results(
+            st,
+            rest,
+            s,
+            replacer,
+            position + js_string.length(matched),
+            acc <> js_string.text(kept) <> replacement,
+          )
+        }
+        False -> process_replace_results(st, rest, s, replacer, next_pos, acc)
+      }
     }
   }
+}
+
+fn text_from(s: JsVal, index: Int) -> String {
+  js_string.substring(s, index, js_string.length(s) - index) |> js_string.text
 }
 
 fn collect_coerced_captures(
@@ -425,61 +416,48 @@ fn collect_coerced_captures(
     True -> #(list.reverse(acc), st)
     False -> {
       let #(cap, st) = rt_obj.get_prop(st, result, StringKey(Index(n)))
-      case classify(cap) {
-        KUndef ->
-          collect_coerced_captures(st, result, n + 1, n_captures, [
-            mk_undefined(),
-            ..acc
-          ])
-        _ -> {
-          let #(cap_text, st) = rt_val.to_string(st, cap)
-          collect_coerced_captures(st, result, n + 1, n_captures, [
-            mk_string(cap_text),
-            ..acc
-          ])
-        }
+      let #(cap, st) = case classify(cap) {
+        KUndef -> #(cap, st)
+        _ -> rt_val.to_js_string(st, cap)
       }
+      collect_coerced_captures(st, result, n + 1, n_captures, [cap, ..acc])
     }
   }
 }
 
 fn compute_replacement(
   st: Agent,
-  matched: String,
-  s: String,
+  matched: JsVal,
+  s: JsVal,
   position: Int,
   captures: List(JsVal),
-  n_captures: Int,
   named_captures: JsVal,
   replacer: Replacer,
 ) -> #(String, Agent) {
   case replacer {
     FunctionalReplacer(fun) -> {
-      let #(subject, st) = regexp.subject_value(st, s)
-      let base =
-        list.flatten([
-          [mk_string(matched)],
-          captures,
-          [mk_int(position), subject],
-        ])
-      let call_args = case classify(named_captures) {
-        KUndef -> base
-        _ -> list.append(base, [named_captures])
+      let last = case classify(named_captures) {
+        KUndef -> [mk_int(position), s]
+        _ -> [mk_int(position), s, named_captures]
       }
+      let call_args = [matched, ..list.append(captures, last)]
       let store = st.store
       let #(result, st) = store.ops.call(st, fun, mk_undefined(), call_args)
       rt_val.to_string(st, result)
     }
+    LiteralReplacer(text) ->
+      case classify(named_captures) {
+        KNull -> null_groups(st)
+        _ -> #(text, st)
+      }
     TemplateReplacer(with_named, without_named) -> {
       let ctx =
         substitution.MatchContext(
-          matched:,
-          before: fn() { bytes.unsafe_slice(s, 0, position) },
-          after: fn() {
-            bytes.drop_start(s, position + string.byte_size(matched))
-          },
+          matched: js_string.text(matched),
+          before: fn() { js_string.text(js_string.substring(s, 0, position)) },
+          after: fn() { text_from(s, position + js_string.length(matched)) },
           capture: fn(idx) { capture_or_empty(captures, idx) },
-          capture_count: n_captures,
+          capture_count: list.length(captures),
         )
       case classify(named_captures) {
         KUndef ->
@@ -487,11 +465,15 @@ fn compute_replacement(
             st,
             list.reverse(substitution.expand_plain_parts(without_named, ctx)),
           )
-        KNull -> rt_val.throw_type_error(st, "Cannot convert null to object")
+        KNull -> null_groups(st)
         _ -> expand_segments(st, with_named, ctx, named_captures, [])
       }
     }
   }
+}
+
+fn null_groups(st: Agent) -> a {
+  rt_val.throw_type_error(st, "Cannot convert null to object")
 }
 
 fn expand_segments(
@@ -551,135 +533,157 @@ pub fn symbol_split(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let h = require_object(st, this, "[Symbol.split]")
-  let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
-  let realm = st.realm
-  let #(c, st) = species_constructor(st, mk_object(h), realm.regexp.constructor)
-  let #(flags, st) = read_flags(st, this)
-  let new_flags = case has_flag(flags, "y") {
-    True -> flags
-    False -> flags <> "y"
-  }
-  let #(sp_h, st) = rt_call.construct(st, c, [this, mk_string(new_flags)], c)
-  let splitter = mk_object(sp_h)
+  let #(s, st) = rt_val.to_js_string(st, helpers.first_arg_or_undefined(args))
   let limit_arg = helpers.arg_at(args, 1)
-  let #(lim, st) = case classify(limit_arg) {
-    KUndef -> #(4_294_967_295, st)
-    _ -> rt_val.to_uint32(st, limit_arg)
+  let regexp_ctor = st.realm.regexp.constructor
+  let #(c, st) = species_constructor(st, mk_object(h), regexp_ctor)
+  let unwatched =
+    is_handle(c, regexp_ctor)
+    && !rt_val.is_object(limit_arg)
+    && regexp.inherits_plain_match(st)
+  let #(plain, st) = case unwatched {
+    True -> plain_matcher(st, h)
+    False -> #(None, st)
   }
-  let size = string.byte_size(s)
-  case lim, size {
-    0, _ -> realm_ops.new_array(st, [])
-    _, 0 -> {
-      let #(z, st) = regexp.exec_abstract(st, splitter, s)
-      case classify(z) {
-        KNull -> realm_ops.new_array(st, [mk_string(s)])
-        _ -> realm_ops.new_array(st, [])
-      }
+  case plain {
+    // nobody could tell the splitter the spec makes from this regexp
+    Some(compiled) -> {
+      let #(lim, st) = split_limit(st, limit_arg)
+      use <- bool.lazy_guard(lim == 0, fn() { realm_ops.new_array(st, []) })
+      let #(subject, st) = regexp.subject(st, s)
+      let #(pieces, last) = split_plain(compiled, subject, lim)
+      let st = update_legacy_statics(st, subject.text, last)
+      realm_ops.new_array(st, list.reverse(pieces))
     }
-    _, _ -> {
-      let #(pristine, st) = case is_handle(c, realm.regexp.constructor) {
-        True -> pristine_exec(st, sp_h)
-        False -> #(False, st)
+    None -> {
+      let #(flags, st) = read_flags(st, this)
+      let new_flags = case has_flag(flags, "y") {
+        True -> flags
+        False -> flags <> "y"
       }
-      case pristine {
-        True -> {
-          let #(_flags, compiled, st) = regexp.matcher(st, sp_h)
-          split_pristine(st, compiled, s, size, lim, 0, 0, [], 0)
-        }
-        False ->
-          symbol_split_loop(st, splitter, sp_h, s, size, lim, 0, 0, [], 0)
-      }
-    }
-  }
-}
-
-// §22.2.6.4 result when rx is plain and the proto getters are intrinsic
-// an unanchored search replaces the per-index sticky probe and finds the same matches
-fn split_pristine(
-  st: Agent,
-  compiled: types.CompiledRegExp,
-  s: String,
-  size: Int,
-  lim: Int,
-  p: Int,
-  q: Int,
-  acc: List(JsVal),
-  count: Int,
-) -> #(JsVal, Agent) {
-  let rest = fn(st) {
-    realm_ops.new_array(
-      st,
-      list.reverse([mk_string(bytes.drop_start(s, p)), ..acc]),
-    )
-  }
-  use <- bool.lazy_guard(q >= size, fn() { rest(st) })
-  let #(result, st) = run_matcher(st, compiled, s, q, sticky: False)
-  case result {
-    Error(NoMatch) | Error(OffsetOutOfRange) | Error(PatternCompileFailed(_)) ->
-      rest(st)
-    // the spec never probes at size itself, so a match there is a miss
-    Ok(#(#(ms, _), _, _, _)) if ms >= size -> rest(st)
-    Ok(#(whole, groups, _gc, _names)) -> {
-      let #(ms, ml) = whole
-      let e = int.min(ms + ml, size)
-      let st = update_legacy_statics(st, s, whole, groups)
-      case e == p {
-        True ->
-          split_pristine(
-            st,
-            compiled,
-            s,
-            size,
-            lim,
-            p,
-            bytes.next_char_boundary(s, ms),
-            acc,
-            count,
-          )
-        False -> {
-          let acc = [mk_string(bytes.unsafe_slice(s, p, ms - p)), ..acc]
-          let count = count + 1
-          use <- bool.lazy_guard(count == lim, fn() {
-            realm_ops.new_array(st, list.reverse(acc))
-          })
-          let #(acc, count, hit) =
-            split_pristine_captures(s, groups, acc, count, lim)
-          case hit {
-            True -> realm_ops.new_array(st, list.reverse(acc))
-            False ->
-              split_pristine(st, compiled, s, size, lim, e, e, acc, count)
+      let #(sp_h, st) =
+        rt_call.construct(st, c, [this, mk_string(new_flags)], c)
+      let splitter = mk_object(sp_h)
+      let #(lim, st) = split_limit(st, limit_arg)
+      let size = js_string.length(s)
+      case lim, size {
+        0, _ -> realm_ops.new_array(st, [])
+        _, 0 -> {
+          let #(z, st) = regexp.exec_abstract(st, splitter, s)
+          case classify(z) {
+            KNull -> realm_ops.new_array(st, [s])
+            _ -> realm_ops.new_array(st, [])
           }
         }
+        _, _ -> symbol_split_loop(st, splitter, sp_h, s, size, lim, 0, 0, [], 0)
       }
     }
   }
 }
 
-fn split_pristine_captures(
-  s: String,
-  groups: List(#(Int, Int)),
+fn split_limit(st: Agent, limit: JsVal) -> #(Int, Agent) {
+  case classify(limit) {
+    KUndef -> #(4_294_967_295, st)
+    _ -> rt_val.to_uint32(st, limit)
+  }
+}
+
+// the pieces, last first, and the last match there was. An unanchored search
+// replaces the spec's sticky one at every index and finds the same matches
+fn split_plain(
+  compiled: CompiledRegExp,
+  subject: Subject,
+  lim: Int,
+) -> #(List(JsVal), Match) {
+  case string.byte_size(subject.text) {
+    0 ->
+      case regexp.find(compiled, subject, from: 0, sticky: True) {
+        NoMatch -> #([subject.value], NoMatch)
+        found -> #([], found)
+      }
+    size -> split_from(compiled, subject, size, lim, 0, 0, [], 0, NoMatch)
+  }
+}
+
+// the piece being read starts at `start`, both it and `from` being byte offsets
+fn split_from(
+  compiled: CompiledRegExp,
+  subject: Subject,
+  size: Int,
+  lim: Int,
+  start: Int,
+  from: Int,
+  acc: List(JsVal),
+  count: Int,
+  last: Match,
+) -> #(List(JsVal), Match) {
+  let found = case from < size {
+    True -> regexp.find(compiled, subject, from:, sticky: False)
+    False -> NoMatch
+  }
+  case found {
+    // the spec never tries the very end, so a match there is none
+    Match(whole: #(at, _), ..) if at >= size -> #(
+      [rest_of(subject, start, size), ..acc],
+      last,
+    )
+    NoMatch -> #([rest_of(subject, start, size), ..acc], last)
+    Match(whole: #(at, 0), ..) if at == start -> {
+      let from = bytes.next_char_boundary(subject.text, at)
+      split_from(compiled, subject, size, lim, start, from, acc, count, found)
+    }
+    Match(whole: #(at, taken), groups:) -> {
+      let piece = js_string.byte_slice(subject.value, start, at - start)
+      let #(acc, count) =
+        add_captures(
+          regexp.captures(subject.value, groups),
+          [piece, ..acc],
+          count + 1,
+          lim,
+        )
+      let next = at + taken
+      case count == lim {
+        True -> #(acc, found)
+        False ->
+          split_from(
+            compiled,
+            subject,
+            size,
+            lim,
+            next,
+            next,
+            acc,
+            count,
+            found,
+          )
+      }
+    }
+  }
+}
+
+fn rest_of(subject: Subject, start: Int, size: Int) -> JsVal {
+  js_string.byte_slice(subject.value, start, size - start)
+}
+
+fn add_captures(
+  captures: List(JsVal),
   acc: List(JsVal),
   count: Int,
   lim: Int,
-) -> #(List(JsVal), Int, Bool) {
-  case groups {
-    [] -> #(acc, count, False)
-    [cap, ..groups] -> {
-      let acc = [capture_to_value(s, cap), ..acc]
-      let count = count + 1
-      case count == lim {
-        True -> #(acc, count, True)
-        False -> split_pristine_captures(s, groups, acc, count, lim)
-      }
-    }
+) -> #(List(JsVal), Int) {
+  case captures {
+    [capture, ..rest] if count < lim ->
+      add_captures(rest, [capture, ..acc], count + 1, lim)
+    _ -> #(acc, count)
   }
 }
 
+// `p` and `q` are indexes, as lastIndex is
 fn symbol_split_loop(
   st: Agent,
   splitter: JsVal,
   sp_h: Handle,
-  s: String,
+  s: JsVal,
   size: Int,
   lim: Int,
   p: Int,
@@ -687,82 +691,33 @@ fn symbol_split_loop(
   acc: List(JsVal),
   count: Int,
 ) -> #(JsVal, Agent) {
-  case q >= size {
-    True ->
-      realm_ops.new_array(
-        st,
-        list.reverse([mk_string(bytes.drop_start(s, p)), ..acc]),
-      )
-    False -> {
-      let st = set_last_index(st, sp_h, mk_int(q))
-      let #(z, st) = regexp.exec_abstract(st, splitter, s)
-      case classify(z) {
-        KNull ->
-          symbol_split_loop(
-            st,
-            splitter,
-            sp_h,
-            s,
-            size,
-            lim,
-            p,
-            bytes.next_char_boundary(s, q),
-            acc,
-            count,
-          )
-        _ -> {
-          let #(li_v, st) =
-            rt_val.get_named(st, splitter, names.last_index, None)
-          let #(e0, st) = rt_val.to_length(st, li_v)
-          let e = int.min(e0, size)
-          case e == p {
-            True ->
-              symbol_split_loop(
-                st,
-                splitter,
-                sp_h,
-                s,
-                size,
-                lim,
-                p,
-                bytes.next_char_boundary(s, q),
-                acc,
-                count,
-              )
-            False -> {
-              let acc = [mk_string(bytes.unsafe_slice(s, p, q - p)), ..acc]
-              let count = count + 1
-              case count == lim {
-                True -> realm_ops.new_array(st, list.reverse(acc))
-                False -> {
-                  let #(len_v, st) = rt_val.get_named(st, z, names.length, None)
-                  let #(z_len, st) = rt_val.to_length(st, len_v)
-                  let n_caps = int.max(z_len - 1, 0)
-                  let #(acc, count, hit, st) =
-                    split_captures(st, z, 1, n_caps, acc, count, lim)
-                  case hit {
-                    True -> realm_ops.new_array(st, list.reverse(acc))
-                    False ->
-                      symbol_split_loop(
-                        st,
-                        splitter,
-                        sp_h,
-                        s,
-                        size,
-                        lim,
-                        e,
-                        e,
-                        acc,
-                        count,
-                      )
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
+  let next_index = fn(st) {
+    symbol_split_loop(st, splitter, sp_h, s, size, lim, p, q + 1, acc, count)
+  }
+  use <- bool.lazy_guard(q >= size, fn() {
+    let last = js_string.substring(s, p, size - p)
+    realm_ops.new_array(st, list.reverse([last, ..acc]))
+  })
+  let st = set_last_index(st, sp_h, mk_int(q))
+  let #(z, st) = regexp.exec_abstract(st, splitter, s)
+  use <- bool.lazy_guard(classify(z) == KNull, fn() { next_index(st) })
+  let #(li_v, st) = rt_val.get_named(st, splitter, names.last_index, None)
+  let #(e, st) = rt_val.to_length(st, li_v)
+  let e = int.min(e, size)
+  use <- bool.lazy_guard(e == p, fn() { next_index(st) })
+  let acc = [js_string.substring(s, p, q - p), ..acc]
+  let count = count + 1
+  use <- bool.lazy_guard(count == lim, fn() {
+    realm_ops.new_array(st, list.reverse(acc))
+  })
+  let #(len_v, st) = rt_val.get_named(st, z, names.length, None)
+  let #(z_len, st) = rt_val.to_length(st, len_v)
+  let n_caps = int.max(z_len - 1, 0)
+  let #(acc, count, hit, st) = split_captures(st, z, 1, n_caps, acc, count, lim)
+  case hit {
+    True -> realm_ops.new_array(st, list.reverse(acc))
+    False ->
+      symbol_split_loop(st, splitter, sp_h, s, size, lim, e, e, acc, count)
   }
 }
 
@@ -795,7 +750,7 @@ pub fn symbol_match_all(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let h = require_object(st, this, "[Symbol.matchAll]")
-  let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
+  let #(s, st) = rt_val.to_js_string(st, helpers.first_arg_or_undefined(args))
   let realm = st.realm
   let #(c, st) = species_constructor(st, mk_object(h), realm.regexp.constructor)
   let #(flags, st) = read_flags(st, this)
@@ -811,7 +766,7 @@ pub fn symbol_match_all(
 fn create_regexp_string_iterator(
   st: Agent,
   matcher: Handle,
-  s: String,
+  s: JsVal,
   global global: Bool,
 ) -> #(JsVal, Agent) {
   let realm = st.realm
@@ -826,7 +781,7 @@ fn create_regexp_string_iterator(
     )
   let #(next_prop, st) = rt_store.builtin_property(st, mk_object(next_h))
   let #(matcher_prop, st) = rt_store.frozen_property(st, mk_object(matcher))
-  let #(string_prop, st) = rt_store.frozen_property(st, mk_string(s))
+  let #(string_prop, st) = rt_store.frozen_property(st, s)
   let #(global_prop, st) = rt_store.frozen_property(st, mk_bool(global))
   let #(done_prop, st) = rt_store.plain_property(st, mk_bool(False))
   let #(iter_h, st) =
@@ -891,8 +846,8 @@ pub fn string_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
             }
             True -> {
               let #(m_v, st) = rt_obj.get_prop(st, match, StringKey(Index(0)))
-              let #(match_text, st) = rt_val.to_string(st, m_v)
-              let st = advance_if_empty(st, matcher, s, match_text)
+              let #(match_text, st) = rt_val.to_js_string(st, m_v)
+              let st = advance_if_empty(st, matcher, match_text)
               iter_result(st, match, done: False)
             }
           }
@@ -902,7 +857,7 @@ pub fn string_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 }
 
 type RegExpIterState {
-  RegExpIterState(matcher: Handle, subject: String, global: Bool, done: Bool)
+  RegExpIterState(matcher: Handle, subject: JsVal, global: Bool, done: Bool)
 }
 
 fn read_iter_state(st: Agent, h: Handle) -> Option(RegExpIterState) {
@@ -918,9 +873,9 @@ fn read_iter_state(st: Agent, h: Handle) -> Option(RegExpIterState) {
       })
       use s <- option.then(case prop_map.get(props, named(iter_subject_key)) {
         Ok(types.DataProperty(value:, ..)) ->
-          case classify(value) {
-            types.KStr(s) -> Some(s)
-            _ -> None
+          case js_string.is_str(value) {
+            True -> Some(value)
+            False -> None
           }
         _ -> None
       })

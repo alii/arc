@@ -1,6 +1,5 @@
 -module(arc_regexp_ffi).
--export([regexp_compile/2, is_compiled/1, regexp_exec_compiled/4,
-         regexp_exec_short/4, checked_value/1, trusting/1]).
+-export([compile/2, find/6, find_short/5, is_well_formed/1]).
 -export([pair_trail/1, has_flag/2, take_hex/1]).
 
 has_flag(<<C, _/binary>>, <<C>>) -> true;
@@ -25,7 +24,8 @@ newline_mode(<<"m", Rest/binary>>, _M, S) -> newline_mode(Rest, true, S);
 newline_mode(<<"s", Rest/binary>>, M, _S) -> newline_mode(Rest, M, true);
 newline_mode(<<_, Rest/binary>>, M, S) -> newline_mode(Rest, M, S).
 
-get_compiled(Pattern, Flags) ->
+%% {Program, how many groups, [{Name, Group}]}
+compile(Pattern, Flags) ->
     Opts = flags_to_opts(Flags),
     Mode = unicode_mode(Flags),
     NL = newline_mode(Flags),
@@ -34,17 +34,12 @@ get_compiled(Pattern, Flags) ->
     Env = {Mode, CI, index_by_name(Names)},
     Body = tr(Pattern, false, [NL], Env, []),
     Translated = iolist_to_binary([leading_star_prefix(Pattern, NL) | Body]),
-    case re:compile(Translated, Opts) of
-        {ok, MP} ->
-            {ok, {MP, GroupCount, Names, arc_regexp_short_ffi:compile(Pattern, Flags)}};
-        {error, Reason} ->
-            {error, {pattern_compile_failed, compile_reason(Reason)}}
-    end.
-
-compile_reason({Msg, Pos}) when is_list(Msg), is_integer(Pos) ->
-    unicode:characters_to_binary(io_lib:format("~ts at ~b", [Msg, Pos]));
-compile_reason(Other) ->
-    unicode:characters_to_binary(io_lib:format("~tp", [Other])).
+    Program = case re:compile(Translated, Opts) of
+        {ok, MP} -> {MP, arc_regexp_short_ffi:compile(Pattern, Flags), can_skip_check()};
+        %% a pattern pcre won't take matches nothing
+        {error, _Reason} -> never
+    end,
+    {Program, GroupCount, Names}.
 
 count_groups(<<>>, _InClass, N, Names) ->
     {N, lists:reverse(Names)};
@@ -190,6 +185,9 @@ tr(<<$-, C, _/binary>> = In, atom, MS, Env, Acc) when C =/= $] ->
     translate_range_hi(R, MS, Env, Acc);
 tr(<<$-, R/binary>>, IC, MS, Env, Acc) when ?IN_CLASS(IC) ->
     tr(R, atom, MS, Env, [<<"\\-">> | Acc]);
+%% pcre's own knows only ascii words, as js does when neither u nor v is set
+tr(<<$\\, B, R/binary>>, false, MS, {none, _, _} = Env, Acc) when B =:= $b; B =:= $B ->
+    tr(R, false, MS, Env, [<<$\\, B>> | Acc]);
 tr(<<$\\, $b, R/binary>>, false, MS, {Mode, _, _} = Env, Acc) ->
     W = word_atom(Mode),
     Src = ["(?:(?<=", W, ")(?!", W, ")|(?<!", W, ")(?=", W, "))"],
@@ -476,90 +474,59 @@ pair_trail(<<$\\, $u, E, F, G, H, Rest/binary>>) ->
     end;
 pair_trail(_) -> none.
 
-regexp_compile(Pattern, Flags) ->
-    get_compiled(Pattern, Flags).
-
-is_compiled({ok, {_MP, _GroupCount, _Names, _Short}}) -> true;
-is_compiled({error, {pattern_compile_failed, _Reason}}) -> true;
-is_compiled(_) -> false.
-
-regexp_exec_compiled(Compiled, String, Offset, Sticky) ->
-    case check_offset(String, Offset) of
-        {ok, Offset1} -> run_compiled(Compiled, String, Offset1, Sticky);
-        {error, _} = Err -> Err
+%% The first match at or after a byte offset, or right there if Sticky, as
+%% {match, {Start, Length}, Groups} in bytes, or no_match. Checked says that
+%% is_well_formed/1 passed String
+find(Program, GroupCount, String, Offset, Sticky, Checked) ->
+    case find_short(Program, GroupCount, String, Offset, Sticky) of
+        {ok, Found} -> Found;
+        {error, nil} -> run(Program, GroupCount, String, Offset, Sticky, Checked)
     end.
 
-%% the same answer in some, or none when it is pcre's to give
-regexp_exec_short({ok, {_, GroupCount, Names, Short}}, String, Offset, Sticky)
-  when Short =/= none ->
-    case check_offset(String, Offset) of
-        {ok, Offset1} ->
-            case arc_regexp_short_ffi:run(Short, String, Offset1, Sticky, GroupCount) of
-                {match, [Whole | Groups]} -> {some, {ok, {Whole, Groups, GroupCount, Names}}};
-                nomatch -> {some, {error, no_match}};
-                give_up -> none
-            end;
-        {error, _} = Err -> {some, Err}
-    end;
-regexp_exec_short(_, _, _, _) -> none.
+%% the same in ok, or an error when it is pcre's to give
+find_short(never, _, _, _, _) -> {ok, no_match};
+find_short({_, Short, _}, GroupCount, String, Offset, Sticky) ->
+    case is_boundary(String, Offset) of
+        false -> {ok, no_match};
+        true when Short =:= none -> {error, nil};
+        true ->
+            case arc_regexp_short_ffi:run(Short, String, Offset, Sticky, GroupCount) of
+                give_up -> {error, nil};
+                Found -> {ok, Found}
+            end
+    end.
 
-%% byte offsets. a mid-char offset is no_match, never badarg
-check_offset(String, Offset) when Offset < 0 ->
-    check_offset(String, 0);
-check_offset(String, Offset) when Offset > byte_size(String) ->
-    {error, offset_out_of_range};
-check_offset(String, Offset) when Offset < byte_size(String) ->
-    case (binary:at(String, Offset) band 16#C0) =:= 16#80 of
-        true -> {error, no_match};
-        false -> {ok, Offset}
-    end;
-check_offset(_String, Offset) ->
-    {ok, Offset}.
+is_boundary(String, Offset) when Offset < byte_size(String) ->
+    binary:at(String, Offset) band 16#C0 =/= 16#80;
+is_boundary(String, Offset) -> Offset =:= byte_size(String).
 
-run_compiled({error, {pattern_compile_failed, _Reason}} = Err, _S, _O, _St) ->
-    Err;
-run_compiled({Subject, {MP, GroupCount, Names, _}}, String, Offset, Sticky) ->
+run({MP, _, CanSkipCheck}, GroupCount, String, Offset, Sticky, Checked) ->
     Opts0 = [{offset, Offset}, {capture, all, index}],
     Opts = case Sticky of
-               true -> [anchored | Opts0];
-               false -> Opts0
-           end,
-    Run = case Subject of
-        ok -> re:run(String, MP, Opts);
-        trusted -> re:internal_run(String, MP, Opts, false)
+        true -> [anchored | Opts0];
+        false -> Opts0
     end,
-    case Run of
-        {match, [Whole | Groups]} ->
-            Padded = pad_captures(Groups, GroupCount),
-            {ok, {Whole, Padded, GroupCount, Names}};
-        nomatch -> {error, no_match}
+    Found = case Checked andalso CanSkipCheck of
+        true -> re:internal_run(String, MP, Opts, false);
+        false -> re:run(String, MP, Opts)
+    end,
+    case Found of
+        {match, [Whole | Groups]} -> {match, Whole, pad_captures(Groups, GroupCount)};
+        nomatch -> no_match
     end.
 
-%% pcre checks the subject from the offset on at every run. this is for a
-%% subject checked_value/1 passed: internal_run/4 is how re's own global loop says
-%% the check has been made
-%% internal_run/4 is not documented, so only in the release it was read in
-trusting({ok, Compiled} = Checking) ->
-    case erlang:system_info(otp_release) of
-        "29" -> {trusted, Compiled};
-        _ -> Checking
-    end;
-trusting(Failed) -> Failed.
+%% pcre checks the subject from the offset on at every run, and internal_run/4 is
+%% how re's own global loop says the check has been made. It is not documented,
+%% so only in the release it was read in
+can_skip_check() -> erlang:system_info(otp_release) =:= "29".
 
-checked_value(Subject) ->
-    case is_utf8(Subject) of
-        true -> {some, arc_rt_js_string_ffi:from_text(Subject)};
-        false -> none
-    end.
-
--define(ASCII_HI_MASK, 16#80808080808080).
-is_utf8(<<W1:56, W2:56, W3:56, W4:56, R/binary>>)
-  when (W1 bor W2 bor W3 bor W4) band ?ASCII_HI_MASK =:= 0 ->
-    is_utf8(R);
-is_utf8(<<W:56, R/binary>>) when W band ?ASCII_HI_MASK =:= 0 -> is_utf8(R);
-is_utf8(<<_/utf8, R/binary>>) -> is_utf8(R);
-is_utf8(<<>>) -> true;
-is_utf8(_) -> false.
+is_well_formed(<<W1:56, W2:56, W3:56, W4:56, R/binary>>)
+  when (W1 bor W2 bor W3 bor W4) band 16#80808080808080 =:= 0 ->
+    is_well_formed(R);
+is_well_formed(<<W:56, R/binary>>) when W band 16#80808080808080 =:= 0 -> is_well_formed(R);
+is_well_formed(<<_/utf8, R/binary>>) -> is_well_formed(R);
+is_well_formed(<<>>) -> true;
+is_well_formed(_) -> false.
 
 pad_captures(Caps, N) when length(Caps) >= N -> Caps;
 pad_captures(Caps, N) -> Caps ++ lists:duplicate(N - length(Caps), {-1, 0}).
