@@ -1,11 +1,13 @@
 %% builds a function's threaded code and runs it; see arc_interp_thread.hrl
 -module(arc_interp_thread_ffi).
 -export([enter/1, build/2]).
--export([put_local/13, store_top/2, fill/1, via/13, via_op/12, via_flushed/12,
-         via_local/14, stepped/10, tdz/11, threw/11,
-         resume_generator/6, redrafted/2, collected/10]).
+-export([put_local/17, store_top/2, fill/1, via/17, via_op/17, via_flushed/17,
+         via_local/18, stepped/17, tdz/15, threw/15,
+         resume_generator/6, redrafted/2, collected/14]).
 
 -include("arc_interp_thread.hrl").
+
+-compile({inline, [reg/2]}).
 
 %% what building needs of the function. pcs is the table's
 -record(cx, {ops, lines, pcs, regs, keys, template, returns, shapes, fields, draft, hints,
@@ -30,9 +32,18 @@ enter(#state{agent = A, pc = Pc, stack = St, locals = L, frame = F} = State) ->
             enter(State#state{agent = A1, frame = F#frame{func = Threaded}})
     end.
 
+%% binds each register to what its slot has, with no tuple made to say it
+-define(LOAD(Regs, L),
+        {_, I0, I1, I2, I3, I4, I5, I6, I7} = case Regs of
+            no_regs -> {regs, 0, 0, 0, 0, 0, 0, 0, 0};
+            _ -> Regs
+        end,
+        R0 = reg(I0, L), R1 = reg(I1, L), R2 = reg(I2, L), R3 = reg(I3, L),
+        R4 = reg(I4, L), R5 = reg(I5, L), R6 = reg(I6, L), R7 = reg(I7, L)).
+
 enter(Pc, St, F, L, A) ->
     #func_template{code = ?CODE(_, _, Start, C), regs = Regs} = F#frame.func,
-    {R0, R1, R2, R3} = load(Regs, L),
+    ?LOAD(Regs, L),
     case Pc of
         1 when element(?TABLE_FIRST, C) =:= none -> ?GO(Start, undefined, St);
         1 -> ?GO((element(?TABLE_FIRST, C)), undefined, St);
@@ -50,9 +61,6 @@ resume(Pc, St, ?ENV) ->
             ?GO((from(Pc, e, cx(A, F#frame.func, Pcs, #{}))), undefined, St)
     end.
 
-load(no_regs, _) -> {undefined, undefined, undefined, undefined};
-load({regs, A, B, C, D}, L) -> {reg(A, L), reg(B, L), reg(C, L), reg(D, L)}.
-
 reg(0, _) -> undefined;
 reg(I, L) -> element(I, L).
 
@@ -66,13 +74,13 @@ state(Pc, St, F, L, A) ->
 %% has the general path run Op, which mustn't look at a local that may be in a
 %% register, then goes on to N. Out says where N looks for the top
 via(Op, St, ?ENV, N, Pc, Out) ->
-    stepped('arc@interp@interpreter':step(state(Pc, St, F, L, A), Op), F, C, ?RS, N, Pc, Out).
+    stepped('arc@interp@interpreter':step(state(Pc, St, F, L, A), Op), ?KEPT, N, Pc, Out).
 
-via_op(St, ?ENV, N, Pc, Out) ->
+via_op(_, St, ?ENV, N, Pc, Out) ->
     via(element(Pc, (F#frame.func)#func_template.bytecode), St, ?ENV, N, Pc, Out).
 
 %% the same for the op at Pc when it does look
-via_flushed(St, ?ENV, N, Pc, Out) ->
+via_flushed(_, St, ?ENV, N, Pc, Out) ->
     Op = element(Pc, (F#frame.func)#func_template.bytecode),
     flushing(Op, St, ?ENV, N, Pc, Out).
 
@@ -95,10 +103,13 @@ flushing(Op, St, ?ENV, N, Pc, Out) ->
                 #frame{depth = Depth} when Depth =:= F#frame.depth -> L1;
                 #frame{return_to = Saved} -> element(#saved_frame.locals, Saved)
             end,
-            {Q0, Q1, Q2, Q3} = load((F#frame.func)#func_template.regs, Mine),
-            stepped(Stepped, F, C, Q0, Q1, Q2, Q3, N, Pc, Out);
+            reloaded(Stepped, F, C, Mine, N, Pc, Out);
         {error, Exit} -> 'arc@interp@interpreter':after_exit(Exit)
     end.
+
+reloaded(Stepped, F, C, L, N, Pc, Out) ->
+    ?LOAD((F#frame.func)#func_template.regs, L),
+    stepped(Stepped, ?KEPT, N, Pc, Out).
 
 %% for an op that may go somewhere other than on
 via_jumping(Op, St, ?ENV, Pc) ->
@@ -107,9 +118,10 @@ via_jumping(Op, St, ?ENV, Pc) ->
         {error, Exit} -> 'arc@interp@interpreter':after_exit(Exit)
     end.
 
-%% goes on from what the general path made of the op at Pc of frame F
-stepped({ok, #state{agent = A, pc = Pc1, stack = St, locals = L, frame = F1} = State},
-        F, C, ?RS, N, Pc, Out) ->
+%% goes on from what the general path made of the op at Pc of frame F. What it
+%% keeps comes in the places N takes it, as ?KEPT
+stepped({ok, #state{agent = A, pc = Pc1, stack = St, locals = L, frame = F1} = State}, _,
+        F, _, _, C, ?RS, N, Pc, Out) ->
     Depth = F#frame.depth,
     case F1 of
         #frame{depth = Depth} when Pc1 =:= Pc + 1 ->
@@ -124,17 +136,23 @@ stepped({ok, #state{agent = A, pc = Pc1, stack = St, locals = L, frame = F1} = S
         %% a tail call, or a stub that became the real function
         _ -> enter(State)
     end;
-stepped({error, Exit}, F, _, ?RS, _, _, _) ->
+stepped({error, Exit}, _, F, _, _, _, ?RS, _, _, _) ->
     Flush = fun(#state{locals = L} = State) -> State#state{locals = flushed(F, L, ?RS)} end,
     'arc@interp@interpreter':after_exit('arc@interp@state':map_exit(Exit, Flush)).
 
 resumable(#saved_frame{caller = F, pc = Pc, stack = St, locals = L,
                        constructor_this = CtorThis}, C, ?RS, N, c) ->
-    #saved_regs{caller = F, pc = Pc, stack = St, locals = L, constructor_this = CtorThis,
-                next = N, code = C, r0 = R0, r1 = R1, r2 = R2, r3 = R3};
+    case (F#frame.func)#func_template.regs of
+        Regs when ?FEW(Regs) ->
+            #saved_regs{caller = F, pc = Pc, stack = St, locals = L, constructor_this = CtorThis,
+                        code = C, ?FEW_REGS, next = N};
+        _ ->
+            #saved_all_regs{caller = F, pc = Pc, stack = St, locals = L,
+                            constructor_this = CtorThis, code = C, ?ALL_REGS, next = N}
+    end;
 resumable(#saved_frame{} = Saved, C, ?RS, N, e) -> resumable(Saved, C, ?RS, spill(N), c);
 resumable(#saved_cont{} = Saved, _, ?RS, N, Out) ->
-    Resume = #resumption{next = N, takes_top = Out =:= c, r0 = R0, r1 = R1, r2 = R2, r3 = R3},
+    Resume = #resumption{next = N, takes_top = Out =:= c, ?ALL_REGS},
     Saved#saved_cont{resume = {?SOME, Resume}}.
 
 tdz(T, St, ?ENV, P) when P < 0 -> tdz(T, [T | St], ?ENV, -P);
@@ -606,24 +624,40 @@ wants(Op) ->
         _ -> e
     end.
 
--define(LOADED(I), (case I of 0 -> undefined; _ -> element(I, L) end)).
-
--define(FIRST(Q0, Q1, Q2, Q3), (element(?TABLE_FIRST, C))(T, St, F, L, A, C, Q0, Q1, Q2, Q3)).
+-define(FIRST(C), (element(?TABLE_FIRST, C))).
 
 %% a call starts the registers out undefined, as it does the locals past the
 %% parameters
 loader(#func_template{regs = no_regs}) -> none;
-loader(#func_template{regs = {regs, P0, P1, P2, P3}} = Template) ->
+loader(#func_template{regs = {regs, P0, P1, P2, P3, P4, P5, P6, P7}} = Template) ->
     Given = given(Template),
     case {unless_unset(P0, Given), unless_unset(P1, Given), unless_unset(P2, Given),
           unless_unset(P3, Given)} of
+        _ when P4 > 0, P4 =< Given; P5 > 0, P5 =< Given; P6 > 0, P6 =< Given;
+               P7 > 0, P7 =< Given ->
+            load_all(P0, P1, P2, P3, P4, P5, P6, P7);
         {0, 0, 0, 0} -> none;
-        {I, 0, 0, 0} -> ?FN -> ?FIRST(element(I, L), R1, R2, R3) end;
-        {0, J, 0, 0} -> ?FN -> ?FIRST(R0, element(J, L), R2, R3) end;
-        {0, 0, K, 0} -> ?FN -> ?FIRST(R0, R1, element(K, L), R3) end;
-        {0, 0, 0, M} -> ?FN -> ?FIRST(R0, R1, R2, element(M, L)) end;
-        {I, J, K, M} -> ?FN -> ?FIRST(?LOADED(I), ?LOADED(J), ?LOADED(K), ?LOADED(M)) end
+        {I, 0, 0, 0} -> load_one(?IN_R0, I);
+        {0, J, 0, 0} -> load_one(?IN_R1, J);
+        {0, 0, K, 0} -> load_one(?IN_R2, K);
+        {0, 0, 0, M} -> load_one(?IN_R3, M);
+        {I, J, K, M} -> load_all(I, J, K, M, 0, 0, 0, 0)
     end.
+
+load_all(P0, P1, P2, P3, P4, P5, P6, P7) ->
+    ?FN ->
+        Q0 = reg(P0, L), Q1 = reg(P1, L), Q2 = reg(P2, L), Q3 = reg(P3, L),
+        Q4 = reg(P4, L), Q5 = reg(P5, L), Q6 = reg(P6, L), Q7 = reg(P7, L),
+        N = ?FIRST(C),
+        N(T, St, F, L, A, C, Q0, Q1, Q2, Q3, Q4, Q5, Q6, Q7)
+    end.
+
+load_one(I, Slot) ->
+    ?BY_REGISTER(I, Here, ?OP(begin
+        V = element(Slot, L),
+        N = ?FIRST(C),
+        ?WR(Here, V, N, T, St)
+    end)).
 
 given(#func_template{lexical = {owned_lexical_slots, Base}, arity = Arity}) ->
     Base + 4 + Arity;
@@ -704,28 +738,45 @@ fill(N) when ?IS_OP(N) -> fun(_, [T | St], ?ENV) -> ?GO(N, T, St) end.
 %% a local's place: a register if it has one
 place(I, #cx{regs = Regs}) ->
     case Regs of
-        {regs, I, _, _, _} -> ?IN_R0;
-        {regs, _, I, _, _} -> ?IN_R1;
-        {regs, _, _, I, _} -> ?IN_R2;
-        {regs, _, _, _, I} -> ?IN_R3;
+        {regs, I, _, _, _, _, _, _, _} -> ?IN_R0;
+        {regs, _, I, _, _, _, _, _, _} -> ?IN_R1;
+        {regs, _, _, I, _, _, _, _, _} -> ?IN_R2;
+        {regs, _, _, _, I, _, _, _, _} -> ?IN_R3;
+        {regs, _, _, _, _, I, _, _, _} -> ?IN_R4;
+        {regs, _, _, _, _, _, I, _, _} -> ?IN_R5;
+        {regs, _, _, _, _, _, _, I, _} -> ?IN_R6;
+        {regs, _, _, _, _, _, _, _, I} -> ?IN_R7;
         _ -> I
     end.
 
-store_top(?IN_R0, N) when ?IS_OP(N) -> ?FN -> N(T, St, F, L, A, C, T, R1, R2, R3) end;
-store_top(?IN_R1, N) when ?IS_OP(N) -> ?FN -> N(T, St, F, L, A, C, R0, T, R2, R3) end;
-store_top(?IN_R2, N) when ?IS_OP(N) -> ?FN -> N(T, St, F, L, A, C, R0, R1, T, R3) end;
-store_top(?IN_R3, N) when ?IS_OP(N) -> ?FN -> N(T, St, F, L, A, C, R0, R1, R2, T) end;
+store_top(?IN_R0, N) when ?IS_OP(N) ->
+    ?FN -> N(T, St, F, L, A, C, T, R1, R2, R3, R4, R5, R6, R7) end;
+store_top(?IN_R1, N) when ?IS_OP(N) ->
+    ?FN -> N(T, St, F, L, A, C, R0, T, R2, R3, R4, R5, R6, R7) end;
+store_top(?IN_R2, N) when ?IS_OP(N) ->
+    ?FN -> N(T, St, F, L, A, C, R0, R1, T, R3, R4, R5, R6, R7) end;
+store_top(?IN_R3, N) when ?IS_OP(N) ->
+    ?FN -> N(T, St, F, L, A, C, R0, R1, R2, T, R4, R5, R6, R7) end;
+store_top(?IN_R4, N) when ?IS_OP(N) ->
+    ?FN -> N(T, St, F, L, A, C, R0, R1, R2, R3, T, R5, R6, R7) end;
+store_top(?IN_R5, N) when ?IS_OP(N) ->
+    ?FN -> N(T, St, F, L, A, C, R0, R1, R2, R3, R4, T, R6, R7) end;
+store_top(?IN_R6, N) when ?IS_OP(N) ->
+    ?FN -> N(T, St, F, L, A, C, R0, R1, R2, R3, R4, R5, T, R7) end;
+store_top(?IN_R7, N) when ?IS_OP(N) ->
+    ?FN -> N(T, St, F, L, A, C, R0, R1, R2, R3, R4, R5, R6, T) end;
 store_top(D, N) -> ?FN -> put_local(T, St, ?ENV, N, D, T) end.
 
 %% the line and mode of a call at Pc
-site(Pc, #cx{lines = Lines, regs = Regs} = X) ->
+site(N, Pc, #cx{lines = Lines, regs = Regs} = X) ->
     Keep = case Regs of
         no_regs -> ?KEEP_PLAIN;
-        _ -> ?KEEP_REGS
+        _ when ?FEW(Regs) -> ?KEEP_REGS;
+        _ -> ?KEEP_ALL_REGS
     end,
     case in_tail_position(Pc, X) of
-        true -> {element(Pc, Lines), Keep + ?KEEP_NOTHING};
-        false -> {element(Pc, Lines), Keep}
+        true -> {N, Pc + 1, element(Pc, Lines), Keep + ?KEEP_NOTHING};
+        false -> {N, Pc + 1, element(Pc, Lines), Keep}
     end.
 
 in_tail_position(Pc, #cx{ops = Ops, template = Template}) ->
@@ -824,7 +875,7 @@ op({get_local_field, I, K}, Pc, S, X) when ?IS_NAMED(K) ->
 op({get_local_field_keep, I, K}, Pc, S, X) when ?IS_NAMED(K) ->
     ?PROPS:get_local_field_keep(place(I, X), key(K, X), hint(Pc, X), S, ?ON(c), Pc);
 op({get_local_field_call, I, K}, Pc, S, X) when ?IS_NAMED(K) ->
-    ?PROPS:local_field_call(place(I, X), key(K, X), hint(Pc, X), S, ?ON(c), Pc + 1, site(Pc, X));
+    ?PROPS:local_field_call(place(I, X), key(K, X), hint(Pc, X), S, site(?ON(c), Pc, X));
 op({bin_op_local_field, Op, I, K}, Pc, c, X) when ?IS_NAMED(K) ->
     N = ?ARITH:binop(Op, stack, none, c, ?ON(c), Pc),
     ?PROPS:get_local_field(place(I, X), key(K, X), hint(Pc, X), c, N, Pc);
@@ -1020,20 +1071,20 @@ taking({put_field, K}, Pc, X) when ?IS_NAMED(K) ->
 taking({put_field_pop, K}, Pc, X) when ?IS_NAMED(K) ->
     ?PROPS:put_field_pop(key(K, X), put_hint(Pc, X), ?ON(e), Pc);
 taking({get_field_call, K}, Pc, X) when ?IS_NAMED(K) ->
-    ?PROPS:field_call(key(K, X), hint(Pc, X), ?ON(c), Pc + 1, site(Pc, X));
+    ?PROPS:field_call(key(K, X), hint(Pc, X), site(?ON(c), Pc, X));
 taking({get_field_call1, K, J}, Pc, X) when ?IS_NAMED(K) ->
-    ?PROPS:field_call1(key(K, X), hint(Pc, X), place(J, X), ?ON(c), Pc + 1, site(Pc, X));
+    ?PROPS:field_call1(key(K, X), hint(Pc, X), place(J, X), site(?ON(c), Pc, X));
 taking(get_elem, Pc, X) -> ?PROPS:get_elem(?ON(c), Pc);
 taking(get_elem_keep, Pc, X) -> ?PROPS:get_elem_keep(?ON(c), Pc);
 taking(put_elem, Pc, X) -> ?PROPS:put_elem(?ON(c), Pc);
 taking(put_elem_pop, Pc, X) -> ?PROPS:put_elem_pop(?ON(e), Pc);
-taking({call, Arity}, Pc, X) -> ?CALLS:call(Arity, ?ON(c), Pc + 1, site(Pc, X));
-taking({call_method, Arity}, Pc, X) -> ?CALLS:call_method(Arity, ?ON(c), Pc + 1, site(Pc, X));
-taking({call_new, Arity}, Pc, X) -> ?CALLS:call_new(Arity, ?ON(c), Pc + 1, site(Pc, X));
+taking({call, Arity}, Pc, X) -> ?CALLS:call(Arity, site(?ON(c), Pc, X));
+taking({call_method, Arity}, Pc, X) -> ?CALLS:call_method(Arity, site(?ON(c), Pc, X));
+taking({call_new, Arity}, Pc, X) -> ?CALLS:call_new(Arity, site(?ON(c), Pc, X));
 taking({call_constructor, Arity}, Pc, X) ->
-    ?CALLS:call_constructor(Arity, ?ON(c), Pc + 1, site(Pc, X));
+    ?CALLS:call_constructor(Arity, site(?ON(c), Pc, X));
 taking({apply_arguments, Slot, _}, Pc, X) ->
-    ?CALLS:apply_arguments(Slot, ?ON(c), Pc + 1, site(Pc, X));
+    ?CALLS:apply_arguments(Slot, site(?ON(c), Pc, X));
 taking({bin_op, Op}, Pc, X) -> ?ARITH:binop(Op, stack, none, c, ?ON(c), Pc);
 taking({bin_op_const, Op, V}, Pc, X) ->
     ?ARITH:binop(Op, const, compared(V), c, ?ON(c), Pc);
@@ -1279,7 +1330,7 @@ next_by(Plan, Record, St, ?ENV, More, Done, Pc) ->
     case 'arc@interp@interpreter':iterator_next_general(State, Record, St, Plan) of
         {ok, #state{agent = A1, stack = [false, V | St1]}} -> ?GO(More, V, St1, A1);
         {ok, #state{agent = A1, stack = [true, V | St1]}} -> ?GO(Done, V, St1, A1);
-        Exit -> stepped(Exit, F, C, ?RS, none, Pc, c)
+        Exit -> stepped(Exit, ?KEPT, none, Pc, c)
     end.
 
 %% §27.5.3.3 for the op at Pc of frame F, as {Done, value, agent} or {threw,
@@ -1307,7 +1358,7 @@ resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames} = A
             F1 = #frame{func = Template, unit_id = Unit, return_to = outermost,
                         outer_depth = From + 1, depth = From + 1, try_stack = Tries,
                         call_args = Args, eval_env = ?NONE, realm = Realm},
-            {R0, R1, R2, R3} = load(Template#func_template.regs, L),
+            ?LOAD(Template#func_template.regs, L),
             St1 = case Parked of
                 parked_op -> [Sent | St];
                 parked_start -> St

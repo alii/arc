@@ -1,78 +1,76 @@
 %% threaded code for calls and returns
 -module(arc_interp_thread_calls_ffi).
--export([call/4, call_method/4, call_new/4, call_constructor/4, apply_arguments/4,
+-export([call/2, call_method/2, call_new/2, call_constructor/2, apply_arguments/2,
          return/2, entry/1, draft_entry/1]).
--export([call/16, call_at/14, prepare/4]).
+-export([call/17, call_at/18, prepare/4]).
 
 -include("arc_interp_thread.hrl").
 
--define(SITE, N, Pc1, Line, Mode).
-
-call(0, N, Pc1, {Line, Mode}) ->
-    ?FN -> call(T, St, ?ENV, ?SITE, [], undefined) end;
-call(1, N, Pc1, {Line, Mode}) ->
+call(0, Site) ->
+    ?FN -> call(T, St, ?ENV, Site, [], undefined) end;
+call(1, Site) ->
     ?FN ->
         [Fn | St1] = St,
-        call(Fn, St1, ?ENV, ?SITE, [T], undefined)
+        call(Fn, St1, ?ENV, Site, [T], undefined)
     end;
-call(2, N, Pc1, {Line, Mode}) ->
+call(2, Site) ->
     ?FN ->
         [X, Fn | St1] = St,
-        call(Fn, St1, ?ENV, ?SITE, [X, T], undefined)
+        call(Fn, St1, ?ENV, Site, [X, T], undefined)
     end;
-call(3, N, Pc1, {Line, Mode}) ->
+call(3, Site) ->
     ?FN ->
         [Y, X, Fn | St1] = St,
-        call(Fn, St1, ?ENV, ?SITE, [X, Y, T], undefined)
+        call(Fn, St1, ?ENV, Site, [X, Y, T], undefined)
     end;
-call(Arity, N, Pc1, {Line, Mode}) ->
-    ?FN -> call_popping(T, St, ?ENV, ?SITE, [T], Arity - 1) end.
+call(Arity, Site) ->
+    ?FN -> call_popping(T, St, ?ENV, Site, [T], Arity - 1) end.
 
-call_popping(T, [Fn | St], ?ENV, ?SITE, Args, 0) ->
-    call(Fn, St, ?ENV, ?SITE, Args, undefined);
-call_popping(T, [X | St], ?ENV, ?SITE, Args, Left) ->
-    call_popping(T, St, ?ENV, ?SITE, [X | Args], Left - 1).
+call_popping(T, [Fn | St], ?ENV, Site, Args, 0) ->
+    call(Fn, St, ?ENV, Site, Args, undefined);
+call_popping(T, [X | St], ?ENV, Site, Args, Left) ->
+    call_popping(T, St, ?ENV, Site, [X | Args], Left - 1).
 
-call_method(0, N, Pc1, {Line, Mode}) ->
+call_method(0, Site) ->
     ?FN ->
         [This | St1] = St,
-        call(T, St1, ?ENV, ?SITE, [], This)
+        call(T, St1, ?ENV, Site, [], This)
     end;
-call_method(1, N, Pc1, {Line, Mode}) ->
+call_method(1, Site) ->
     ?FN ->
         [Fn, This | St1] = St,
-        call(Fn, St1, ?ENV, ?SITE, [T], This)
+        call(Fn, St1, ?ENV, Site, [T], This)
     end;
-call_method(2, N, Pc1, {Line, Mode}) ->
+call_method(2, Site) ->
     ?FN ->
         [X, Fn, This | St1] = St,
-        call(Fn, St1, ?ENV, ?SITE, [X, T], This)
+        call(Fn, St1, ?ENV, Site, [X, T], This)
     end;
-call_method(3, N, Pc1, {Line, Mode}) ->
+call_method(3, Site) ->
     ?FN ->
         [Y, X, Fn, This | St1] = St,
-        call(Fn, St1, ?ENV, ?SITE, [X, Y, T], This)
+        call(Fn, St1, ?ENV, Site, [X, Y, T], This)
     end;
-call_method(Arity, N, Pc1, {Line, Mode}) ->
-    ?FN -> method_popping(T, St, ?ENV, ?SITE, [T], Arity - 1) end.
+call_method(Arity, Site) ->
+    ?FN -> method_popping(T, St, ?ENV, Site, [T], Arity - 1) end.
 
-method_popping(T, [Fn, This | St], ?ENV, ?SITE, Args, 0) ->
-    call(Fn, St, ?ENV, ?SITE, Args, This);
-method_popping(T, [X | St], ?ENV, ?SITE, Args, Left) ->
-    method_popping(T, St, ?ENV, ?SITE, [X | Args], Left - 1).
+method_popping(T, [Fn, This | St], ?ENV, Site, Args, 0) ->
+    call(Fn, St, ?ENV, Site, Args, This);
+method_popping(T, [X | St], ?ENV, Site, Args, Left) ->
+    method_popping(T, St, ?ENV, Site, [X | Args], Left - 1).
 
 %% f.apply(this, arguments) while nothing has needed the arguments object
-apply_arguments(Slot, N, Pc1, {Line, Mode}) ->
+apply_arguments(Slot, {N, Pc1, _, _} = Site) ->
     ?FN ->
         [Apply, Fn | St1] = St,
         case element(Slot, L) of
-            {?HANDLE_TAG, _} -> ?CORE:via_op([T | St], ?ENV, N, Pc1 - 1, c);
+            {?HANDLE_TAG, _} -> ?CORE:via_op(undefined, [T | St], ?ENV, N, Pc1 - 1, c);
             _ ->
                 case arc_interp_ffi:cell_of(A, Apply) of
                     {?SOBJECT_TAG, {?NATIVEFN_TAG, {function_n, function_apply}, _, _, _},
                      _, _, _, _, _} ->
-                        call(Fn, St1, ?ENV, ?SITE, F#frame.call_args, T);
-                    _ -> ?CORE:via_op([T | St], ?ENV, N, Pc1 - 1, c)
+                        call(Fn, St1, ?ENV, Site, F#frame.call_args, T);
+                    _ -> ?CORE:via_op(undefined, [T | St], ?ENV, N, Pc1 - 1, c)
                 end
         end
     end.
@@ -82,9 +80,10 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
     #func_template{lines = Lines, regs = Regs} = F#frame.func,
     Mode = case Regs of
         no_regs -> ?KEEP_PLAIN;
-        _ -> ?KEEP_REGS
+        _ when ?FEW(Regs) -> ?KEEP_REGS;
+        _ -> ?KEEP_ALL_REGS
     end,
-    call(Fn, St, ?ENV, N, Pc + 1, element(Pc, Lines), Mode, Args, This).
+    call(Fn, St, ?ENV, {N, Pc + 1, element(Pc, Lines), Mode}, Args, This).
 
 -define(CALLEE_FRAME(ReturnTo, Depth),
         #frame{func = Template, unit_id = Unit, return_to = ReturnTo, outer_depth = Outer,
@@ -104,35 +103,39 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
              special -> miss
          end)).
 -define(SAVED(CtorThis),
-        (case Mode band ?KEEP_REGS of
+        (case ?MODE band (?KEEP_NOTHING - 1) of
              ?KEEP_PLAIN ->
-                 #saved_thread{caller = F, pc = Pc1, stack = St, locals = L,
-                               constructor_this = CtorThis, next = N, code = C};
+                 #saved_thread{caller = F, pc = ?PC1, stack = St, locals = L,
+                               constructor_this = CtorThis, next = ?NEXT, code = C};
+             ?KEEP_REGS ->
+                 #saved_regs{caller = F, pc = ?PC1, stack = St, locals = L,
+                             constructor_this = CtorThis, next = ?NEXT, code = C,
+                             ?FEW_REGS};
              _ ->
-                 #saved_regs{caller = F, pc = Pc1, stack = St, locals = L,
-                             constructor_this = CtorThis, next = N, code = C,
-                             r0 = R0, r1 = R1, r2 = R2, r3 = R3}
+                 #saved_all_regs{caller = F, pc = ?PC1, stack = St, locals = L,
+                                 constructor_this = CtorThis, next = ?NEXT, code = C,
+                                 ?ALL_REGS}
          end)).
 
 %% §10.2.1 call, in the caller's own run when the callee is bytecode of its realm
-call(Fn, St, ?ENV, ?SITE, Args, This) ->
+call(Fn, St, ?ENV, Site, Args, This) ->
     case Fn of
         {?HANDLE_TAG, H} ->
             case arena_get(H, ?CELLS(A)) of
                 {?SOBJECT_TAG, #bytecode_fn{} = Kind, _, _, _, _, _} ->
-                    call_bytecode(Fn, St, ?ENV, ?SITE, Args, This, Kind);
+                    call_bytecode(Fn, St, ?ENV, Site, Args, This, Kind);
                 {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _}, _, _, _, _, _} ->
-                    call_native(Fn, St, ?ENV, ?SITE, Args, This, Token);
+                    call_native(Fn, St, ?ENV, Site, Args, This, Token);
                 {?SOBJECT_TAG, {?BOUNDFN_TAG, Target, BoundThis, BoundArgs, _, _, _},
                  _, _, _, _, _} ->
-                    call(Target, St, ?ENV, ?SITE, BoundArgs ++ Args, BoundThis);
-                _ -> call_general(Fn, St, ?ENV, ?SITE, Args, This)
+                    call(Target, St, ?ENV, Site, BoundArgs ++ Args, BoundThis);
+                _ -> call_general(Fn, St, ?ENV, Site, Args, This)
             end;
-        _ -> call_general(Fn, St, ?ENV, ?SITE, Args, This)
+        _ -> call_general(Fn, St, ?ENV, Site, Args, This)
     end.
 
--compile({inline, [call_bytecode/17]}).
-call_bytecode(Fn, St, ?ENV, ?SITE, Args, This,
+-compile({inline, [call_bytecode/18]}).
+call_bytecode(Fn, St, ?ENV, Site, Args, This,
               #bytecode_fn{template = Template, env = Env, home_object = Home,
                            realm = Realm, unit_id = Unit}) ->
     case F of
@@ -141,18 +144,10 @@ call_bytecode(Fn, St, ?ENV, ?SITE, Args, This,
             case Template#func_template.code of
                 ?CODE(Takes, Entry, Start, Table) ->
                     case ?BOUND_THIS(Takes, This) of
-                        miss -> call_general(Fn, St, ?ENV, ?SITE, Args, This);
-                        This1 when Mode =:= ?KEEP_PLAIN ->
-                            Saved = #saved_thread{caller = F, pc = Pc1, stack = St, locals = L,
-                                                  constructor_this = ?NONE, next = N, code = C},
-                            Entry(This1, Args, ?CALLEE_FRAME(Saved, Depth + 1), Env, A, Table,
-                                  Fn, Home, undefined, Start);
-                        This1 when Mode =:= ?KEEP_REGS ->
-                            Saved = #saved_regs{caller = F, pc = Pc1, stack = St, locals = L,
-                                                constructor_this = ?NONE, next = N, code = C,
-                                                r0 = R0, r1 = R1, r2 = R2, r3 = R3},
-                            Entry(This1, Args, ?CALLEE_FRAME(Saved, Depth + 1), Env, A, Table,
-                                  Fn, Home, undefined, Start);
+                        miss -> call_general(Fn, St, ?ENV, Site, Args, This);
+                        This1 when ?MODE < ?KEEP_NOTHING ->
+                            Entry(This1, Args, ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A,
+                                  Table, Fn, Home, undefined, Start);
                         This1 ->
                             case F of
                                 #frame{try_stack = [], return_to = Saved}
@@ -161,83 +156,84 @@ call_bytecode(Fn, St, ?ENV, ?SITE, Args, This,
                                     Entry(This1, Args, ?CALLEE_FRAME(Saved, Depth), Env,
                                           leave(A, Depth), Table, Fn, Home, undefined, Start);
                                 _ ->
-                                    call(Fn, St, ?ENV, N, Pc1, Line, Mode - ?KEEP_NOTHING,
-                                         Args, This)
+                                    Entry(This1, Args,
+                                          ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A,
+                                          Table, Fn, Home, undefined, Start)
                             end
                     end;
                 {} ->
                     {_, A1} = 'arc@interp@thread':first_call(A, Fn, Template),
-                    call(Fn, St, F, L, A1, C, ?RS, ?SITE, Args, This)
+                    call(Fn, St, F, L, A1, C, ?RS, Site, Args, This)
             end;
-        _ -> call_general(Fn, St, ?ENV, ?SITE, Args, This)
+        _ -> call_general(Fn, St, ?ENV, Site, Args, This)
     end.
 
 %% §20.2.3.3 function.prototype.call
-call_native(_, St, ?ENV, ?SITE, Args, This, {function_n, function_call}) ->
+call_native(_, St, ?ENV, Site, Args, This, {function_n, function_call}) ->
     case Args of
-        [This1 | Args1] -> call(This, St, ?ENV, ?SITE, Args1, This1);
-        [] -> call(This, St, ?ENV, ?SITE, [], undefined)
+        [This1 | Args1] -> call(This, St, ?ENV, Site, Args1, This1);
+        [] -> call(This, St, ?ENV, Site, [], undefined)
     end;
 %% §20.2.3.1 function.prototype.apply
-call_native(Fn, St, ?ENV, ?SITE, Args, This, {function_n, function_apply}) ->
+call_native(Fn, St, ?ENV, Site, Args, This, {function_n, function_apply}) ->
     case Args of
         [This1, List | _] ->
             case arc_interp_ffi:list_from_array_like(A, List) of
-                miss -> call_general(Fn, St, ?ENV, ?SITE, Args, This);
-                Args1 -> call(This, St, ?ENV, ?SITE, Args1, This1)
+                miss -> call_general(Fn, St, ?ENV, Site, Args, This);
+                Args1 -> call(This, St, ?ENV, Site, Args1, This1)
             end;
-        _ -> call_general(Fn, St, ?ENV, ?SITE, Args, This)
+        _ -> call_general(Fn, St, ?ENV, Site, Args, This)
     end;
-call_native(Fn, St, ?ENV, ?SITE, Args, This, {reflect_n, reflect_apply}) ->
-    call_general(Fn, St, ?ENV, ?SITE, Args, This);
+call_native(Fn, St, ?ENV, Site, Args, This, {reflect_n, reflect_apply}) ->
+    call_general(Fn, St, ?ENV, Site, Args, This);
 %% §27.5.1.2 generator.prototype.next
-call_native(Fn, St, ?ENV, ?SITE, Args, This, ?TOKEN_GENERATOR_NEXT = Token) ->
+call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_GENERATOR_NEXT = Token) ->
     Sent = case Args of
         [First | _] -> First;
         [] -> undefined
     end,
     case arc_interp_ffi:cell_of(A, This) of
         _ when A#agent.next_id >= A#agent.gc_at, F#frame.outer_depth =:= 0 ->
-            call_general(Fn, St, ?ENV, ?SITE, Args, This);
+            call_general(Fn, St, ?ENV, Site, Args, This);
         {?SOBJECT_TAG, {?GENERATOROBJ_TAG, Generator}, _, _, _, _, _} ->
-            case ?CORE:resume_generator(A, F, Pc1 - 1, Generator, Sent, 1) of
-                {threw, Thrown, A1} -> ?CORE:threw(Thrown, St, F, L, A1, C, ?RS, Pc1 - 1);
+            case ?CORE:resume_generator(A, F, ?PC1 - 1, Generator, Sent, 1) of
+                {threw, Thrown, A1} -> ?CORE:threw(Thrown, St, F, L, A1, C, ?RS, ?PC1 - 1);
                 {Done, V, A1} ->
-                    ?PROPS:new_cell(V, St, F, L, A1, C, ?RS, N, ?ITER_RESULT(A1, V, Done));
-                miss -> dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token);
+                    ?PROPS:new_cell(V, St, F, L, A1, C, ?RS, ?NEXT, ?ITER_RESULT(A1, V, Done));
+                miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
                 Failed -> Failed
             end;
-        _ -> dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token)
+        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
 %% the builtins that mostly answer without running or observing anything
-call_native(Fn, St, ?ENV, ?SITE, Args, This, {string_n, string_prototype_char_code_at} = Token) ->
+call_native(Fn, St, ?ENV, Site, Args, This, {string_n, string_prototype_char_code_at} = Token) ->
     case Args of
         [I] when is_binary(This), is_integer(I), I >= 0, I < byte_size(This) ->
             <<_:I/binary, Code, _/binary>> = This,
-            ?GO(N, Code, St);
-        _ -> call_plain(Fn, St, ?ENV, ?SITE, Args, This, Token)
+            ?GO(?NEXT, Code, St);
+        _ -> call_plain(Fn, St, ?ENV, Site, Args, This, Token)
     end;
-call_native(Fn, St, ?ENV, ?SITE, Args, This, {string_n, Which} = Token) when is_binary(This) ->
+call_native(Fn, St, ?ENV, Site, Args, This, {string_n, Which} = Token) when is_binary(This) ->
     case arc_rt_string_ffi:ascii_method(Which, This, Args) of
-        miss -> dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token);
-        V -> ?GO(N, V, St)
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        V -> ?GO(?NEXT, V, St)
     end;
-call_native(Fn, St, ?ENV, ?SITE, Args, This, {math_n, Which} = Token) ->
+call_native(Fn, St, ?ENV, Site, Args, This, {math_n, Which} = Token) ->
     case arc_rt_math_ffi:math_kernel(Which, Args) of
-        miss -> dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token);
-        V -> ?GO(N, V, St)
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        V -> ?GO(?NEXT, V, St)
     end;
-call_native(Fn, St, ?ENV, ?SITE, Args, This, {array_n, array_prototype_push} = Token) ->
+call_native(Fn, St, ?ENV, Site, Args, This, {array_n, array_prototype_push} = Token) ->
     case arc_rt_array_ffi:push(A, This, Args) of
-        {pushed, Length, A1} -> ?GO(N, Length, St, A1);
-        push_miss -> dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token)
+        {pushed, Length, A1} -> ?GO(?NEXT, Length, St, A1);
+        push_miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
-call_native(Fn, St, ?ENV, ?SITE, Args, This, {array_n, array_prototype_pop} = Token) ->
+call_native(Fn, St, ?ENV, Site, Args, This, {array_n, array_prototype_pop} = Token) ->
     case arc_rt_array_ffi:pop(A, This) of
-        {popped, V, A1} -> ?GO(N, V, St, A1);
-        pop_miss -> dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token)
+        {popped, V, A1} -> ?GO(?NEXT, V, St, A1);
+        pop_miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
-call_native(Fn, St, ?ENV, ?SITE, [Key | More] = Args, {?HANDLE_TAG, H} = This,
+call_native(Fn, St, ?ENV, Site, [Key | More] = Args, {?HANDLE_TAG, H} = This,
             {Group, Which} = Token)
   when Group =:= map_n; Group =:= set_n ->
     case arena_get(H, ?CELLS(A)) of
@@ -246,55 +242,56 @@ call_native(Fn, St, ?ENV, ?SITE, [Key | More] = Args, {?HANDLE_TAG, H} = This,
             case Which of
                 map_get ->
                     case element(?ORDERED_ENTRIES, Table) of
-                        #{K := {_, V}} -> ?GO(N, V, St);
-                        _ -> ?GO(N, undefined, St)
+                        #{K := {_, V}} -> ?GO(?NEXT, V, St);
+                        _ -> ?GO(?NEXT, undefined, St)
                     end;
-                map_has -> ?GO(N, is_map_key(K, element(?ORDERED_ENTRIES, Table)), St);
+                map_has -> ?GO(?NEXT, is_map_key(K, element(?ORDERED_ENTRIES, Table)), St);
                 map_set when More =/= [] ->
                     Table1 = arc_ordered_entries_ffi:insert(Table, K, hd(More)),
-                    ?GO(N, This, St, with_table(A, H, Cell, Table1));
-                _ -> dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token)
+                    ?GO(?NEXT, This, St, with_table(A, H, Cell, Table1));
+                _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
             end;
         {?SOBJECT_TAG, {?SETOBJ_TAG, Table}, _, _, _, _, _} = Cell when Group =:= set_n ->
             K = arc_rt_val_ffi:map_key(Key),
             case Which of
-                set_has -> ?GO(N, is_map_key(K, element(?ORDERED_ENTRIES, Table)), St);
-                set_add when is_map_key(K, element(?ORDERED_ENTRIES, Table)) -> ?GO(N, This, St);
+                set_has -> ?GO(?NEXT, is_map_key(K, element(?ORDERED_ENTRIES, Table)), St);
+                set_add when is_map_key(K, element(?ORDERED_ENTRIES, Table)) ->
+                    ?GO(?NEXT, This, St);
                 set_add when not is_float(Key) ->
                     Table1 = arc_ordered_entries_ffi:insert(Table, K, Key),
-                    ?GO(N, This, St, with_table(A, H, Cell, Table1));
-                _ -> dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token)
+                    ?GO(?NEXT, This, St, with_table(A, H, Cell, Table1));
+                _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
             end;
-        _ -> dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token)
+        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
-call_native(_, St, ?ENV, N, _, _, _, [], This, {number_n, number_prototype_to_string})
+call_native(_, St, ?ENV, Site, [], This, {number_n, number_prototype_to_string})
   when is_number(This) ->
-    ?GO(N, arc_rt_ops_ffi:str_of(This), St);
-call_native(_, St, ?ENV, N, _, _, _, [V | _], _, {string_n, string_constructor})
+    ?GO(?NEXT, arc_rt_ops_ffi:str_of(This), St);
+call_native(_, St, ?ENV, Site, [V | _], _, {string_n, string_constructor})
   when is_number(V); is_binary(V) ->
-    ?GO(N, arc_rt_ops_ffi:str_of(V), St);
-call_native(_, St, ?ENV, N, _, _, _, [V | _], _, {number_n, number_constructor})
+    ?GO(?NEXT, arc_rt_ops_ffi:str_of(V), St);
+call_native(_, St, ?ENV, Site, [V | _], _, {number_n, number_constructor})
   when is_number(V) ->
-    ?GO(N, V, St);
-call_native(_, St, ?ENV, N, _, _, _, [V | _], _, {number_n, number_constructor})
+    ?GO(?NEXT, V, St);
+call_native(_, St, ?ENV, Site, [V | _], _, {number_n, number_constructor})
   when is_binary(V) ->
-    ?GO(N, arc_rt_val_ffi:mk_number(arc_rt_val_ffi:string_to_number(V)), St);
-call_native(_, St, ?ENV, N, _, _, _, [{?HANDLE_TAG, _} = Object | _], _,
+    ?GO(?NEXT, arc_rt_val_ffi:mk_number(arc_rt_val_ffi:string_to_number(V)), St);
+call_native(_, St, ?ENV, Site, [{?HANDLE_TAG, _} = Object | _], _,
             {object_n, object_constructor}) ->
-    ?GO(N, Object, St);
-call_native(Fn, St, ?ENV, ?SITE, [Key] = Args, This,
+    ?GO(?NEXT, Object, St);
+call_native(Fn, St, ?ENV, Site, [Key] = Args, This,
             {object_n, object_prototype_has_own_property} = Token) ->
     case arc_interp_prop_ffi:has_own(A, This, Key) of
-        miss -> dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token);
-        Has -> ?GO(N, Has, St)
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        Has -> ?GO(?NEXT, Has, St)
     end;
-call_native(Fn, St, ?ENV, ?SITE, Args, This, {Group, Which} = Token)
+call_native(Fn, St, ?ENV, Site, Args, This, {Group, Which} = Token)
   when Group =:= map_n; Group =:= set_n; Group =:= weak_n;
        Which =:= array_prototype_includes; Which =:= array_prototype_index_of;
        Which =:= array_is_array; Which =:= typed_array_get_length ->
-    call_plain(Fn, St, ?ENV, ?SITE, Args, This, Token);
-call_native(Fn, St, ?ENV, ?SITE, Args, This, Token) ->
-    dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token).
+    call_plain(Fn, St, ?ENV, Site, Args, This, Token);
+call_native(Fn, St, ?ENV, Site, Args, This, Token) ->
+    dispatch(Fn, St, ?ENV, Site, Args, This, Token).
 
 with_kind(#agent{cells = Cells} = A, H, {Tag, _, Proto, Props, Symbols, Els, Extensible}, Kind) ->
     Cell = {Tag, Kind, Proto, Props, Symbols, Els, Extensible},
@@ -303,16 +300,17 @@ with_kind(#agent{cells = Cells} = A, H, {Tag, _, Proto, Props, Symbols, Els, Ext
 with_table(A, H, {_, {Tag, Was}, _, _, _, _, _} = Cell, Table) ->
     ?TABLE_GROWN(with_kind(A, H, Cell, {Tag, Table}), Was, Table).
 
-call_plain(Fn, St, ?ENV, ?SITE, Args, This, Token) ->
+call_plain(Fn, St, ?ENV, Site, Args, This, Token) ->
     case 'arc@rt@builtins':plain_answer(A, Token, This, Args) of
-        {?SOME, V} -> ?GO(N, V, St);
-        ?NONE -> dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token)
+        {?SOME, V} -> ?GO(?NEXT, V, St);
+        ?NONE -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end.
 
-dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token) ->
+dispatch(Fn, St, ?ENV, Site, Args, This, Token) ->
     case F#frame.depth of
         Depth when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
             #agent{call_depth = Synced, frames = Frames} = A,
+            Line = ?AT_LINE,
             Frames1 = case Frames of
                 [#frame_info{line = Line} | _] when Synced =:= Depth -> Frames;
                 _ -> [{unlisted, F, Line, Depth - Synced} | Frames]
@@ -322,66 +320,67 @@ dispatch(Fn, St, ?ENV, ?SITE, Args, This, Token) ->
                 {V, #agent{next_id = Id, gc_at = Due} = A2}
                   when Id >= Due, F#frame.outer_depth =:= 0 ->
                     A3 = A2#agent{call_depth = Synced, frames = Frames},
-                    ?GO(N, V, St, ?CORE:collected([V | St], F, L, A3, C, ?RS, Pc1 - 1));
+                    ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A3, C, ?RS, ?PC1 - 1));
                 {V, #agent{} = A2} ->
-                    ?GO(N, V, St, A2#agent{call_depth = Synced, frames = Frames})
+                    ?GO(?NEXT, V, St, A2#agent{call_depth = Synced, frames = Frames})
             catch
                 error:?JS_THROW(A2, Thrown) ->
                     ?CORE:threw(Thrown, St, F, L, A2#agent{call_depth = Synced, frames = Frames},
-                                C, ?RS, Pc1 - 1)
+                                C, ?RS, ?PC1 - 1)
             end;
-        _ -> call_general(Fn, St, ?ENV, ?SITE, Args, This)
+        _ -> call_general(Fn, St, ?ENV, Site, Args, This)
     end.
 
 %% a loop that only calls has no safepoint, and neither has every callee
-call_general(Fn, St, ?ENV, ?SITE, Args, This)
+call_general(Fn, St, ?ENV, Site, Args, This)
   when A#agent.next_id >= A#agent.gc_at, F#frame.outer_depth =:= 0 ->
-    A1 = ?CORE:collected([Fn, This | Args] ++ St, ?ENV, Pc1 - 1),
-    step_into(Fn, St, F, L, A1, C, ?RS, N, Pc1 - 1, Mode, Args, This);
-call_general(Fn, St, ?ENV, ?SITE, Args, This) ->
-    step_into(Fn, St, ?ENV, N, Pc1 - 1, Mode, Args, This).
+    A1 = ?CORE:collected([Fn, This | Args] ++ St, ?ENV, ?PC1 - 1),
+    step_into(Fn, St, F, L, A1, C, ?RS, Site, Args, This);
+call_general(Fn, St, ?ENV, Site, Args, This) ->
+    step_into(Fn, St, ?ENV, Site, Args, This).
 
-step_into(Fn, St, ?ENV, N, Pc, Mode, Args, This) ->
+step_into(Fn, St, ?ENV, Site, Args, This) ->
+    Pc = ?PC1 - 1,
     State = #state{agent = 'arc@interp@frames':sync(F, A, Pc), pc = Pc, stack = St,
                    locals = L, frame = F},
-    Called = 'arc@interp@call':call_from(State, Fn, This, Args, St, Mode >= ?KEEP_NOTHING),
-    ?CORE:stepped(Called, F, C, ?RS, N, Pc, c).
+    Called = 'arc@interp@call':call_from(State, Fn, This, Args, St, ?MODE >= ?KEEP_NOTHING),
+    ?CORE:stepped(Called, ?KEPT, ?NEXT, Pc, c).
 
-call_new(0, N, Pc1, {_, Mode}) ->
-    ?FN -> construct(T, St, ?ENV, N, Pc1, Mode, [], T) end;
-call_new(1, N, Pc1, {_, Mode}) ->
+call_new(0, Site) ->
+    ?FN -> construct(T, St, ?ENV, Site, [], T) end;
+call_new(1, Site) ->
     ?FN ->
         [Fn | St1] = St,
-        construct(Fn, St1, ?ENV, N, Pc1, Mode, [T], Fn)
+        construct(Fn, St1, ?ENV, Site, [T], Fn)
     end;
-call_new(2, N, Pc1, {_, Mode}) ->
+call_new(2, Site) ->
     ?FN ->
         [X, Fn | St1] = St,
-        construct(Fn, St1, ?ENV, N, Pc1, Mode, [X, T], Fn)
+        construct(Fn, St1, ?ENV, Site, [X, T], Fn)
     end;
-call_new(3, N, Pc1, {_, Mode}) ->
+call_new(3, Site) ->
     ?FN ->
         [Y, X, Fn | St1] = St,
-        construct(Fn, St1, ?ENV, N, Pc1, Mode, [X, Y, T], Fn)
+        construct(Fn, St1, ?ENV, Site, [X, Y, T], Fn)
     end;
-call_new(Arity, N, Pc1, {_, Mode}) ->
-    ?FN -> new_popping(T, St, ?ENV, N, Pc1, Mode, [T], Arity - 1) end.
+call_new(Arity, Site) ->
+    ?FN -> new_popping(T, St, ?ENV, Site, [T], Arity - 1) end.
 
-new_popping(_, [Fn | St], ?ENV, N, Pc1, Mode, Args, 0) ->
-    construct(Fn, St, ?ENV, N, Pc1, Mode, Args, Fn);
-new_popping(T, [X | St], ?ENV, N, Pc1, Mode, Args, Left) ->
-    new_popping(T, St, ?ENV, N, Pc1, Mode, [X | Args], Left - 1).
+new_popping(_, [Fn | St], ?ENV, Site, Args, 0) ->
+    construct(Fn, St, ?ENV, Site, Args, Fn);
+new_popping(T, [X | St], ?ENV, Site, Args, Left) ->
+    new_popping(T, St, ?ENV, Site, [X | Args], Left - 1).
 
-call_constructor(Arity, N, Pc1, {_, Mode}) ->
-    ?FN -> constructor_popping(T, [T | St], ?ENV, N, Pc1, Mode, [], Arity) end.
+call_constructor(Arity, Site) ->
+    ?FN -> constructor_popping(T, [T | St], ?ENV, Site, [], Arity) end.
 
-constructor_popping(_, [NewTarget, Fn | St], ?ENV, N, Pc1, Mode, Args, 0) ->
-    construct(Fn, St, ?ENV, N, Pc1, Mode, Args, NewTarget);
-constructor_popping(T, [X | St], ?ENV, N, Pc1, Mode, Args, Left) ->
-    constructor_popping(T, St, ?ENV, N, Pc1, Mode, [X | Args], Left - 1).
+constructor_popping(_, [NewTarget, Fn | St], ?ENV, Site, Args, 0) ->
+    construct(Fn, St, ?ENV, Site, Args, NewTarget);
+constructor_popping(T, [X | St], ?ENV, Site, Args, Left) ->
+    constructor_popping(T, St, ?ENV, Site, [X | Args], Left - 1).
 
 %% §10.2.2 construct
-construct({?HANDLE_TAG, H} = Fn, St, ?ENV, N, Pc1, Mode, Args, NewTarget) ->
+construct({?HANDLE_TAG, H} = Fn, St, ?ENV, Site, Args, NewTarget) ->
     #frame{outer_depth = Outer, depth = Depth, realm = Realm} = F,
     #agent{cells = Cells, next_id = Id} = A,
     case arena_get(H, Cells) of
@@ -412,18 +411,18 @@ construct({?HANDLE_TAG, H} = Fn, St, ?ENV, N, Pc1, Mode, Args, NewTarget) ->
                             Entry(This, Args, F1, Env, A1, Table, Fn, Home, NewTarget, Start);
                         {?HANDLE_TAG, _}
                           when not Template#func_template.is_class_constructor ->
-                            construct(Fn, St, F, L, at_home(A, H, Made), C, ?RS, N, Pc1, Mode,
+                            construct(Fn, St, F, L, at_home(A, H, Made), C, ?RS, Site,
                                       Args, NewTarget);
-                        _ -> construct_general(Fn, St, ?ENV, N, Pc1, Args, NewTarget)
+                        _ -> construct_general(Fn, St, ?ENV, Site, Args, NewTarget)
                     end;
                 {} ->
                     {_, A1} = 'arc@interp@thread':first_call(A, Fn, Template),
-                    construct(Fn, St, F, L, A1, C, ?RS, N, Pc1, Mode, Args, NewTarget)
+                    construct(Fn, St, F, L, A1, C, ?RS, Site, Args, NewTarget)
             end;
-        _ -> construct_general(Fn, St, ?ENV, N, Pc1, Args, NewTarget)
+        _ -> construct_general(Fn, St, ?ENV, Site, Args, NewTarget)
     end;
-construct(Fn, St, ?ENV, N, Pc1, _, Args, NewTarget) ->
-    construct_general(Fn, St, ?ENV, N, Pc1, Args, NewTarget).
+construct(Fn, St, ?ENV, Site, Args, NewTarget) ->
+    construct_general(Fn, St, ?ENV, Site, Args, NewTarget).
 
 %% a class constructor's home object is its prototype, so what it makes can all
 %% share the one term. any other constructor has no use for a home object, and
@@ -459,12 +458,11 @@ at_home(#agent{cells = Cells} = A, H, Proto) ->
     Cell = arc_rt_arena_ffi:get(H, Cells),
     with_kind(A, H, Cell, (element(?SOBJECT_KIND, Cell))#bytecode_fn{home_object = {?SOME, Proto}}).
 
-construct_general(Fn, St, ?ENV, N, Pc1, Args, NewTarget) ->
-    Pc = Pc1 - 1,
+construct_general(Fn, St, ?ENV, Site, Args, NewTarget) ->
+    Pc = ?PC1 - 1,
     State = #state{agent = 'arc@interp@frames':sync(F, A, Pc), pc = Pc, stack = St,
                    locals = L, frame = F},
-    ?CORE:stepped('arc@interp@call':construct(State, Fn, Args, St, NewTarget),
-                  F, C, ?RS, N, Pc, c).
+    ?CORE:stepped('arc@interp@call':construct(State, Fn, Args, St, NewTarget), ?KEPT, ?NEXT, Pc, c).
 
 %% calls from a builtin, each a run of its own that never collects
 prepare(Fn, #bytecode_fn{template = Template, env = Env, home_object = Home, realm = Realm,
@@ -518,12 +516,17 @@ leave(A, _) -> A.
                 direct -> [V | A];
                 _ when Eventful -> return(V, St, ?ENV, Pc);
                 #saved_thread{caller = F1, stack = St1, locals = L1,
-                              constructor_this = CtorThis, next = N, code = C1} ->
+                              constructor_this = CtorThis, code = C1, next = N} ->
                     N(?RESULT(CtorThis), St1, F1, L1, A, C1, ?RS);
                 #saved_regs{caller = F1, stack = St1, locals = L1,
-                            constructor_this = CtorThis, next = N, code = C1,
-                            r0 = Q0, r1 = Q1, r2 = Q2, r3 = Q3} ->
-                    N(?RESULT(CtorThis), St1, F1, L1, A, C1, Q0, Q1, Q2, Q3);
+                            constructor_this = CtorThis, code = C1,
+                            r0 = Q0, r1 = Q1, r2 = Q2, r3 = Q3, next = N} ->
+                    N(?RESULT(CtorThis), St1, F1, L1, A, C1, Q0, Q1, Q2, Q3, R4, R5, R6, R7);
+                #saved_all_regs{caller = F1, stack = St1, locals = L1,
+                                constructor_this = CtorThis, code = C1,
+                                r0 = Q0, r1 = Q1, r2 = Q2, r3 = Q3, r4 = Q4, r5 = Q5, r6 = Q6,
+                                r7 = Q7, next = N} ->
+                    N(?RESULT(CtorThis), St1, F1, L1, A, C1, Q0, Q1, Q2, Q3, Q4, Q5, Q6, Q7);
                 _ -> return(V, St, ?ENV, Pc)
             end
         end).
@@ -571,11 +574,10 @@ return_to(V, #saved_cont{caller = F, pc = Pc1, stack = St, locals = L, cont = Co
     State = #state{agent = 'arc@interp@frames':sync(F, A, Pc), pc = Pc, stack = St,
                    locals = L, frame = F},
     case Resume of
-        {?SOME, #resumption{next = N, takes_top = TakesTop, r0 = R0, r1 = R1, r2 = R2,
-                            r3 = R3}} ->
+        {?SOME, #resumption{next = N, takes_top = TakesTop, ?ALL_REGS}} ->
             ?CODE(_, _, _, C) = (F#frame.func)#func_template.code,
             Out = case TakesTop of true -> c; false -> e end,
-            ?CORE:stepped(Cont(V, State), F, C, ?RS, N, Pc, Out);
+            ?CORE:stepped(Cont(V, State), ?KEPT, N, Pc, Out);
         ?NONE ->
             case Cont(V, State) of
                 {ok, State1} -> ?CORE:enter(State1);
@@ -592,10 +594,14 @@ return_to(V, Saved, A, Outer) ->
         _ -> A
     end,
     case Saved of
-        #saved_thread{caller = F, stack = St, locals = L, next = N, code = C} ->
-            N(V, St, F, L, A1, C, undefined, undefined, undefined, undefined);
-        #saved_regs{caller = F, stack = St, locals = L, next = N, code = C,
-                    r0 = R0, r1 = R1, r2 = R2, r3 = R3} ->
+        #saved_thread{caller = F, stack = St, locals = L, code = C, next = N} ->
+            N(V, St, F, L, A1, C, undefined, undefined, undefined, undefined, undefined,
+              undefined, undefined, undefined);
+        #saved_regs{caller = F, stack = St, locals = L, code = C,
+                    ?FEW_REGS, next = N} ->
+            N(V, St, F, L, A1, C, R0, R1, R2, R3, undefined, undefined, undefined, undefined);
+        #saved_all_regs{caller = F, stack = St, locals = L, code = C,
+                        ?ALL_REGS, next = N} ->
             N(V, St, F, L, A1, C, ?RS);
         #saved_frame{caller = F, pc = Pc, stack = St, locals = L} ->
             ?CORE:enter(#state{agent = A1, pc = Pc, stack = [V | St], locals = L, frame = F})
@@ -624,7 +630,7 @@ draft_entry(Draft) ->
 %% how a call comes into a function: lays out the locals, as
 %% arc_interp_locals_ffi:frame_locals/9 would, and starts
 -define(U, undefined).
--define(START(Locals), Start(This, [], F, Locals, A, C, ?U, ?U, ?U, ?U)).
+-define(START(Locals), Start(This, [], F, Locals, A, C, ?U, ?U, ?U, ?U, ?U, ?U, ?U, ?U)).
 -define(ENTRY(EnvPattern, ArgsPattern, Locals),
         fun(This, ArgsPattern, F, EnvPattern, A, C, Fn, Home, NewTarget, Start) ->
                 ?START(Locals);

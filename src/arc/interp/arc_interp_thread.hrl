@@ -6,7 +6,7 @@
 %%   St  the rest of the operand stack
 %%   F   the frame, L its locals, A the agent
 %%   C   the function's table of the closures that more than one place goes to
-%%   R0..R3  the locals held in registers, which L has stale
+%%   R0..R7  the locals held in registers, which L has stale
 %% Whether T holds the top (c) or nothing (e) is fixed for each closure when it
 %% is built.
 
@@ -34,11 +34,16 @@
 -record(frame, {func, unit_id, return_to, outer_depth, depth, try_stack, call_args, eval_env,
                 realm}).
 -record(saved_frame, {caller, pc, stack, locals, constructor_this}).
--record(saved_thread, {caller, pc, stack, locals, constructor_this, next, code}).
--record(saved_regs, {caller, pc, stack, locals, constructor_this, next, code,
-                     r0, r1, r2, r3}).
+%% a return binds these fields in order into the registers N is called with, so
+%% they come in the order N takes them, with N last. Any other order has the
+%% compiler swap them one by one, which costs more than the rest of the return
+-record(saved_thread, {caller, pc, stack, locals, constructor_this, code, next}).
+-record(saved_regs, {caller, pc, stack, locals, constructor_this, code,
+                     r0, r1, r2, r3, next}).
+-record(saved_all_regs, {caller, pc, stack, locals, constructor_this, code,
+                         r0, r1, r2, r3, r4, r5, r6, r7, next}).
 -record(saved_cont, {caller, pc, stack, locals, constructor_this, cont, resume}).
--record(resumption, {next, takes_top, r0, r1, r2, r3}).
+-record(resumption, {next, takes_top, r0, r1, r2, r3, r4, r5, r6, r7}).
 -record(func_template, {name, arity, length, local_count, bytecode, lines, functions,
                         env_descriptors, is_strict, is_arrow, is_derived_constructor,
                         is_generator, is_async, is_constructor, is_class_constructor,
@@ -65,19 +70,35 @@
 -define(TABLE_FIRST, 2).
 -define(TABLE_DRAFT, 3).
 
-%% a call site's mode says what to keep of the caller
+%% a call site's mode says what to keep of the caller: no registers, the first
+%% four for a function that uses no more, or all of them
 -define(KEEP_PLAIN, 0).
 -define(KEEP_REGS, 1).
-%% added to either in §15.10 tail position, where the frame may allow it
--define(KEEP_NOTHING, 2).
+-define(KEEP_ALL_REGS, 2).
+%% added to any of those in §15.10 tail position, where the frame may allow it
+-define(KEEP_NOTHING, 4).
+
+%% a call site is {N, Pc1, Line, Mode}: one argument to hand along in place of
+%% four, when most ways a call can go look at no more than N
+-define(NEXT, (element(1, Site))).
+-define(PC1, (element(2, Site))).
+-define(AT_LINE, (element(3, Site))).
+-define(MODE, (element(4, Site))).
 
 -define(CORE, arc_interp_thread_ffi).
 -define(ARITH, arc_interp_thread_arith_ffi).
 -define(PROPS, arc_interp_thread_props_ffi).
 -define(CALLS, arc_interp_thread_calls_ffi).
 
--define(RS, R0, R1, R2, R3).
+-define(RS, R0, R1, R2, R3, R4, R5, R6, R7).
 -define(ENV, F, L, A, C, ?RS).
+%% what stays through an op the general path runs, each in the place it has in a
+%% closure's arguments, so that none has to move
+-define(KEPT, undefined, F, undefined, undefined, C, ?RS).
+%% what #saved_regs and #saved_all_regs keep
+-define(FEW_REGS, r0 = R0, r1 = R1, r2 = R2, r3 = R3).
+-define(ALL_REGS, ?FEW_REGS, r4 = R4, r5 = R5, r6 = R6, r7 = R7).
+-define(FEW(Regs), element(6, Regs) =:= 0).
 -define(FN, fun(T, St, ?ENV)).
 %% ?FN can't be handed to another macro
 -define(OP(Body), ?FN -> Body end).
@@ -94,27 +115,51 @@
 %% an op that leaves T be carries its pc negated when T holds the top
 -define(SIGNED(Pc, S), (case S of e -> Pc; c -> -(Pc) end)).
 
-%% a local operand is a position in L, or one of these; a match tries the
-%% lowest first, and R0 is the hottest
--define(IN_R0, -4).
--define(IN_R1, -3).
--define(IN_R2, -2).
--define(IN_R3, -1).
+%% a local operand is a position in L, or one of these. R0 is the hottest, and a
+%% match tries the first four, then L, then the rest
+-define(IN_R0, -8).
+-define(IN_R1, -7).
+-define(IN_R2, -6).
+-define(IN_R3, -5).
+-define(IN_R4, -4).
+-define(IN_R5, -3).
+-define(IN_R6, -2).
+-define(IN_R7, -1).
 -define(RD(I),
         (case I of
              ?IN_R0 -> R0;
              ?IN_R1 -> R1;
              ?IN_R2 -> R2;
              ?IN_R3 -> R3;
-             _ -> element(I, L)
+             _ ->
+                 case I > 0 of
+                     true -> element(I, L);
+                     false ->
+                         case I of
+                             ?IN_R4 -> R4;
+                             ?IN_R5 -> R5;
+                             ?IN_R6 -> R6;
+                             ?IN_R7 -> R7
+                         end
+                 end
          end)).
 -define(WR(D, V, N, Top, Stack),
         case D of
-            ?IN_R0 -> N(Top, Stack, F, L, A, C, V, R1, R2, R3);
-            ?IN_R1 -> N(Top, Stack, F, L, A, C, R0, V, R2, R3);
-            ?IN_R2 -> N(Top, Stack, F, L, A, C, R0, R1, V, R3);
-            ?IN_R3 -> N(Top, Stack, F, L, A, C, R0, R1, R2, V);
-            _ -> ?CORE:put_local(Top, Stack, ?ENV, N, D, V)
+            ?IN_R0 -> N(Top, Stack, F, L, A, C, V, R1, R2, R3, R4, R5, R6, R7);
+            ?IN_R1 -> N(Top, Stack, F, L, A, C, R0, V, R2, R3, R4, R5, R6, R7);
+            ?IN_R2 -> N(Top, Stack, F, L, A, C, R0, R1, V, R3, R4, R5, R6, R7);
+            ?IN_R3 -> N(Top, Stack, F, L, A, C, R0, R1, R2, V, R4, R5, R6, R7);
+            _ ->
+                case D > 0 of
+                    true -> ?CORE:put_local(Top, Stack, ?ENV, N, D, V);
+                    false ->
+                        case D of
+                            ?IN_R4 -> N(Top, Stack, F, L, A, C, R0, R1, R2, R3, V, R5, R6, R7);
+                            ?IN_R5 -> N(Top, Stack, F, L, A, C, R0, R1, R2, R3, R4, V, R6, R7);
+                            ?IN_R6 -> N(Top, Stack, F, L, A, C, R0, R1, R2, R3, R4, R5, V, R7);
+                            ?IN_R7 -> N(Top, Stack, F, L, A, C, R0, R1, R2, R3, R4, R5, R6, V)
+                        end
+                end
         end).
 
 %% Closure once for each register local I can be in, with Here bound to it, so
@@ -125,6 +170,10 @@
             ?IN_R1 -> Here = ?IN_R1, Closure;
             ?IN_R2 -> Here = ?IN_R2, Closure;
             ?IN_R3 -> Here = ?IN_R3, Closure;
+            ?IN_R4 -> Here = ?IN_R4, Closure;
+            ?IN_R5 -> Here = ?IN_R5, Closure;
+            ?IN_R6 -> Here = ?IN_R6, Closure;
+            ?IN_R7 -> Here = ?IN_R7, Closure;
             Here when is_integer(Here), Here > 0 -> Closure
         end).
 
@@ -135,6 +184,10 @@
             ?IN_R1 -> ?PUSHING(S, begin X = R1, Body end);
             ?IN_R2 -> ?PUSHING(S, begin X = R2, Body end);
             ?IN_R3 -> ?PUSHING(S, begin X = R3, Body end);
+            ?IN_R4 -> ?PUSHING(S, begin X = R4, Body end);
+            ?IN_R5 -> ?PUSHING(S, begin X = R5, Body end);
+            ?IN_R6 -> ?PUSHING(S, begin X = R6, Body end);
+            ?IN_R7 -> ?PUSHING(S, begin X = R7, Body end);
             1 -> ?PUSHING(S, begin X = element(1, L), Body end);
             2 -> ?PUSHING(S, begin X = element(2, L), Body end);
             3 -> ?PUSHING(S, begin X = element(3, L), Body end);
@@ -147,7 +200,7 @@
         end).
 
 %% a builder that checks this hands its closures an N they can call unchecked
--define(IS_OP(N), is_function(N, 10)).
+-define(IS_OP(N), is_function(N, 14)).
 
 %% a literal position in a tuple of known size is a copy, not a bif call
 -define(AT1(Tuple, V), 1 -> setelement(1, Tuple, V)).

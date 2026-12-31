@@ -1,6 +1,7 @@
 import arc/bytecode/key
 import arc/compiler
 import arc/dis
+import gleam/list
 import gleam/string
 
 fn dis_js(source: String) -> String {
@@ -35,6 +36,24 @@ pub fn disassemble_fused_ops_test() {
   assert string.contains(text, "GetLocalField(2, " <> named("size") <> ")")
   assert string.contains(text, "PutFieldPop(" <> named("count") <> ")")
   assert string.contains(text, "GetLocalFieldKeep(2, " <> named("run") <> ")")
+}
+
+pub fn calls_limit_the_locals_in_registers_test() {
+  let looping = fn(body) {
+    dis_js(
+      "function f() { let a, b, c, d, e; for (let i = 0; i < 9; i++) { a = b = c = d = e = i; "
+      <> body
+      <> " } }",
+    )
+  }
+  let registers = fn(text) {
+    let assert Ok(#(_, rest)) = string.split_once(text, "[regs ")
+    let assert Ok(#(slots, _)) = string.split_once(rest, "]")
+    string.split(slots, " ") |> list.length
+  }
+  assert registers(looping("")) == 6
+  assert registers(looping("g()")) == 6
+  assert registers(looping("g(); g(); g()")) == 4
 }
 
 fn named(name: String) -> String {

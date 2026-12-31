@@ -58,6 +58,16 @@ pub fn frame_locals(
 pub fn sloppy_this(this: JsVal, global: Handle) -> JsVal
 
 @external(erlang, "arc_interp_locals_ffi", "flush_registers")
+pub fn flush_few_registers(
+  locals: TupleArray(JsVal),
+  regs: Regs,
+  r0: JsVal,
+  r1: JsVal,
+  r2: JsVal,
+  r3: JsVal,
+) -> TupleArray(JsVal)
+
+@external(erlang, "arc_interp_locals_ffi", "flush_registers")
 pub fn flush_registers(
   locals: TupleArray(JsVal),
   regs: Regs,
@@ -65,6 +75,10 @@ pub fn flush_registers(
   r1: JsVal,
   r2: JsVal,
   r3: JsVal,
+  r4: JsVal,
+  r5: JsVal,
+  r6: JsVal,
+  r7: JsVal,
 ) -> TupleArray(JsVal)
 
 // hd([atom]) folds to a constant, not a call

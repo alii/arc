@@ -378,7 +378,7 @@ pub type SuspendedFrame {
 // positions of the hot locals threaded code passes along as arguments
 pub type Regs {
   NoRegs
-  Regs(a: Int, b: Int, c: Int, d: Int)
+  Regs(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int)
 }
 
 // in Regs, past the slots that were picked

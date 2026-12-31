@@ -342,3 +342,53 @@ pub fn a_value_a_caller_has_dropped_is_collected_test() {
     )
   assert types.classify(value) == KStr("undefined")
 }
+
+pub fn many_changing_locals_keep_their_values_test() {
+  let out =
+    eval_string(
+      "function step(a, b) { return a + b } function pair(x) { return [x, x + 1] }
+       function* mix(n) {
+         let a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, g = 7, h = 8, k = 9, l = 10;
+         for (let i = 0; i < n; i++) {
+           a = step(a, i); b = b + a & 1023; c = step(c, b) & 1023; d ^= c;
+           e = e + d & 1023; f = pair(e)[1]; g = g + f & 1023; h ^= g;
+           try { if (h & 1) throw k; k++ } catch (x) { k = x + 2 }
+           l = (yield l) + k & 1023;
+           [a, h] = [h, a]
+         }
+         return [a, b, c, d, e, f, g, h, k, l].join()
+       }
+       function drive(n) {
+         const it = mix(n); let r = it.next();
+         while (!r.done) r = it.next(r.value);
+         return r.value
+       }
+       for (let i = 0; i < 20; i++) drive(i);
+       [drive(0), drive(1), drive(50)].join(';')",
+    )
+  assert out
+    == "1,2,3,4,5,6,7,8,9,10;7,3,6,2,7,8,15,1,11,21;"
+    <> "1677,288,219,849,1019,1020,505,1813,88,459"
+}
+
+pub fn a_collection_sees_every_local_of_a_caller_test() {
+  let #(Nil, eng) = {
+    use ctx <- engine.with_context(engine.new())
+    #(Nil, host.Context(..ctx, agent: rt_gc.set_threshold(ctx.agent, 16)))
+  }
+  let assert Ok(#(Returned(value:), _)) =
+    engine.eval(
+      eng,
+      "function churn() { for (let i = 0; i < 500; i++) [i] }
+       function hold() {
+         let a, b, c, d, e, f, g, h;
+         for (let i = 0; i < 12; i++) {
+           a = [i]; b = [a]; c = [i]; d = [c]; e = [i]; f = [e]; g = [i]; h = [g];
+           a = c = e = g = null; churn()
+         }
+         return [b, d, f, h].join()
+       }
+       hold()",
+    )
+  assert types.classify(value) == KStr("11,11,11,11")
+}

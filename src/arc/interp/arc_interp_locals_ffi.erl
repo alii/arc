@@ -1,8 +1,10 @@
 %% frame locals and registers; sloppy_this may answer miss
 -module(arc_interp_locals_ffi).
--export([frame_locals/9, sloppy_this/2, flush_registers/6, captured/2]).
+-export([frame_locals/9, sloppy_this/2, flush_registers/6, flush_registers/10, captured/2]).
 
 -include("../rt/arc_rt_layout.hrl").
+
+-compile({inline, [put_reg/3]}).
 
 %% locals tuple: [env..., this, fnobj, home, nt, args to arity..., undefined...]
 frame_locals({}, {owned_lexical_slots, _}, This, FnObj, Home, NT, _, 0, 4) ->
@@ -274,9 +276,18 @@ sloppy_this(null, Global) -> Global;
 sloppy_this(js_tdz, _Global) -> js_tdz;
 sloppy_this(_, _) -> miss.
 
+%% puts registers back in their slots, given only the first four when a function
+%% uses no more
 flush_registers(L, no_regs, _, _, _, _) -> L;
-flush_registers(L, {regs, A, B, C, D}, R0, R1, R2, R3) ->
-    put_reg(put_reg(put_reg(put_reg(L, A, R0), B, R1), C, R2), D, R3).
+flush_registers(L, {regs, I0, I1, I2, I3, _, _, _, _}, R0, R1, R2, R3) ->
+    put_reg(put_reg(put_reg(put_reg(L, I0, R0), I1, R1), I2, R2), I3, R3).
+
+flush_registers(L, no_regs, _, _, _, _, _, _, _, _) -> L;
+flush_registers(L, {regs, I0, I1, I2, I3, 0, _, _, _}, R0, R1, R2, R3, _, _, _, _) ->
+    put_reg(put_reg(put_reg(put_reg(L, I0, R0), I1, R1), I2, R2), I3, R3);
+flush_registers(L, {regs, I0, I1, I2, I3, I4, I5, I6, I7}, R0, R1, R2, R3, R4, R5, R6, R7) ->
+    L1 = put_reg(put_reg(put_reg(put_reg(L, I0, R0), I1, R1), I2, R2), I3, R3),
+    put_reg(put_reg(put_reg(put_reg(L1, I4, R4), I5, R5), I6, R6), I7, R7).
 
 %% a register that was only read still holds what its slot does; floats are
 %% always written, since not every vm tells 0.0 from -0.0 with =:=
