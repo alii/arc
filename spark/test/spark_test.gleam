@@ -1628,6 +1628,17 @@ pub fn a_runtime_from_compiled_js_behaves_like_a_started_one_test() {
   assert list.length(started) == 10
 }
 
+pub fn saved_js_behaves_like_compiled_js_test() {
+  let assert Ok(compiled) = spark.compile(blank_engine())
+  let assert Ok(saved) = spark.save(compiled)
+  let assert Ok(loaded) = spark.load(saved)
+  let run_tour = fn(compiled) {
+    let assert Ok(rt) = spark.start_compiled(compiled, builtins(), fake_io())
+    out_lines(run_to_end(run_commonjs(rt, tour)))
+  }
+  assert run_tour(loaded) == run_tour(compiled)
+}
+
 pub fn compiling_installs_nothing_test() {
   let rt = compiled_runtime([])
   assert run(rt, "typeof setTimeout + typeof TextEncoder + typeof performance").0

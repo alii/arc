@@ -13,6 +13,7 @@ import arc/rt/async as rt_async
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/inspect as rt_inspect
 import arc/rt/obj as rt_obj
+import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type JsVal, JFloat, JInt, KBool, KNum, KUndef, StringKey, classify,
@@ -156,6 +157,37 @@ const shipped_sources = [
   js.child_process,
   js.worker_threads,
 ]
+
+@external(erlang, "erlang", "term_to_binary")
+fn pack(saved: #(BitArray, List(JsVal))) -> BitArray
+
+@external(erlang, "erlang", "binary_to_term")
+fn unpack(data: BitArray) -> #(BitArray, List(JsVal))
+
+/// a Compiled as bytes, which `load` reads back much faster than `compile`
+/// makes a new one
+pub fn save(
+  compiled: Compiled(host),
+) -> Result(BitArray, snapshot.SnapshotError) {
+  use image <- result.map(engine.serialize(compiled.engine))
+  let factories =
+    list.filter_map(shipped_sources, dict.get(compiled.factories, _))
+  pack(#(image, [compiled.bootstrap, ..factories]))
+}
+
+/// `data` has to come from `save` in the very same build of spark and arc. As
+/// with any erlang term, never load what someone else could have written
+pub fn load(
+  data: BitArray,
+) -> Result(Compiled(host), snapshot.DeserializeError) {
+  let assert #(image, [bootstrap, ..factories]) = unpack(data)
+  use engine <- result.map(engine.deserialize_with_hooks(
+    image,
+    host_hooks.none(),
+  ))
+  let factories = list.zip(shipped_sources, factories) |> dict.from_list
+  Compiled(engine:, bootstrap:, factories:)
+}
 
 /// compiles the js of every builtin spark ships, without installing or
 /// running any of it

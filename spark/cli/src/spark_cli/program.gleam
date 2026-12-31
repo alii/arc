@@ -92,6 +92,31 @@ pub fn blank_engine() -> Engine(host) {
   engine.new_with_hooks(host_hooks.none())
 }
 
+/// spark's own js, which only the first program of each build has to compile
+pub fn compiled() -> Compiled(Nil) {
+  compiled_js(
+    fn() {
+      let assert Ok(compiled) = spark.compile(blank_engine())
+      compiled
+    },
+    fn(compiled) {
+      let assert Ok(data) = spark.save(compiled)
+      data
+    },
+    fn(data) {
+      let assert Ok(compiled) = spark.load(data)
+      compiled
+    },
+  )
+}
+
+@external(erlang, "spark_cli_ffi", "compiled_js")
+fn compiled_js(
+  compile: fn() -> Compiled(Nil),
+  save: fn(Compiled(Nil)) -> BitArray,
+  load: fn(BitArray) -> Compiled(Nil),
+) -> Compiled(Nil)
+
 fn absolute(program: Program, path: String) -> String {
   case path {
     "/" <> _ -> path
