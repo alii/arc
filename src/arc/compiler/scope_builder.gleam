@@ -423,7 +423,7 @@ fn settle(
 }
 
 /// Moves the writes recorded between two earlier readings of this builder to
-/// where it is now, for code that what is written after it runs before.
+/// where it is now. That suits code that runs after what is written behind it.
 pub fn delay_writes(
   sb: ScopeBuilder,
   from from: ScopeBuilder,

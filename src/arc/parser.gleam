@@ -2065,7 +2065,15 @@ fn parse_for_declaration(
         _ ->
           case is_destr {
             True -> Error(DestructuringMissingInitializer(pos_of(p3)))
-            False -> finish_for_classic_decl(p3, p, p3, kind, pattern, None)
+            False ->
+              finish_for_classic_decl(
+                p3,
+                kind,
+                pattern,
+                None,
+                outer: p,
+                at_equal: p3,
+              )
           }
       }
     Equal -> {
@@ -2080,7 +2088,14 @@ fn parse_for_declaration(
           Error(ForInInitializer(pos_of(p5)))
         Of -> Error(ForOfInitializer(pos_of(p5)))
         Semicolon | Comma ->
-          finish_for_classic_decl(p5, p, p3, kind, pattern, Some(init_expr))
+          finish_for_classic_decl(
+            p5,
+            kind,
+            pattern,
+            Some(init_expr),
+            outer: p,
+            at_equal: p3,
+          )
         _ -> Error(ExpectedForHeadSeparator(pos_of(p5)))
       }
     }
@@ -2091,12 +2106,13 @@ fn parse_for_declaration(
 // §14.7.4: the whole declarator list is [~In]
 fn finish_for_classic_decl(
   p: Parser,
-  outer: Parser,
-  // past the pattern
-  at_equal: Parser,
   kind: ast.VariableKind,
   pattern: ast.Pattern,
   init: Option(ast.Expression),
+  // where the head starts
+  outer outer: Parser,
+  // where the pattern ends
+  at_equal at_equal: Parser,
 ) -> Result(#(Parser, ast.Statement), ParseError) {
   let first = ast.VariableDeclarator(id: pattern, init:)
   let p = case init {

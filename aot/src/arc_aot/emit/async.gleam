@@ -2438,7 +2438,7 @@ fn emit_closure_alloc(
   is_strict is_strict: Bool,
   js_name js_name: Option(String),
   params params: List(ast.Pattern),
-  captures captures: List(ir.Value),
+  captures captures: List(state.Capture),
 ) -> #(ir.Expr, Emitter) {
   let consts = e.consts
   let flags = [
@@ -2460,7 +2460,8 @@ fn emit_closure_alloc(
   let exp_len = func.expected_length(fixed)
   anf.run(
     {
-      use fun <- anf.then(anf.let_(ir.MakeClosure(outer_name, captures, 2)))
+      use capture_vals <- anf.then(anf.read_captures(captures))
+      use fun <- anf.then(anf.let_(ir.MakeClosure(outer_name, capture_vals, 2)))
       use flags_t <- anf.then(anf.make_tuple(flags))
       anf.host("new_closure", [
         fun,
@@ -3271,7 +3272,7 @@ fn emit_seg_tail(
               iter_idx,
               inner_idx,
             )
-          Ok(#(ir.Let([v_n], operand_tree, setup), e))
+          Ok(#(state.bind_let(operand_tree, v_n, setup), e))
         }
         AwaitSplit | YieldSplit -> {
           let step = fn(v, loc) {
@@ -3284,7 +3285,7 @@ fn emit_seg_tail(
             use loc, e <- repack_live_locals(e, ctx, dict.new())
             #(step(ir.Var(v_n), loc), e)
           }
-          Ok(anf.wrap(suspend, ir.Let([v_n], operand_tree, _)))
+          Ok(anf.wrap(suspend, state.bind_let(operand_tree, v_n, _)))
         }
       }
     }
@@ -3392,7 +3393,7 @@ fn emit_iterator_setup(
   let over = dict.from_list([#(iter_idx, ir.Var(iter_n))])
   use t <- anf.wrap(jump_state_leaf(e, ctx, head, over))
   let get_iter = ir.CallHost("js", "get_iterator", [ir.Var(rhs_n), hint])
-  ir.Let([rhs_n], rhs_tree, ir.Let([iter_n], get_iter, t))
+  state.bind_let(rhs_tree, rhs_n, ir.Let([iter_n], get_iter, t))
 }
 
 fn emit_for_of_step(
@@ -3465,7 +3466,7 @@ fn emit_for_in_setup(
     dict.from_list([#(extra_idx(ctx.layout, iter_key), ir.Var(keys_n))])
   use t <- anf.wrap(jump_state_leaf(e, ctx, head, over))
   let keys = ir.CallHost("js", "for_in_keys", [ir.Var(rhs_n)])
-  ir.Let([rhs_n], rhs_tree, ir.Let([keys_n], keys, t))
+  state.bind_let(rhs_tree, rhs_n, ir.Let([keys_n], keys, t))
 }
 
 fn emit_for_in_step(
@@ -3563,7 +3564,7 @@ fn emit_switch_dispatch(
   let #(dv_n, e) = state.fresh_var(e)
   let dv = ir.Var(dv_n)
   use #(chain, e) <- result.try(switch_chain(e, ctx, dv, tests, after))
-  Ok(#(ir.Let([dv_n], discriminant_tree, chain), e))
+  Ok(#(state.bind_let(discriminant_tree, dv_n, chain), e))
 }
 
 fn switch_chain(
@@ -3581,12 +3582,13 @@ fn switch_chain(
       let #(tv_n, e) = state.fresh_var(e)
       let #(eq_n, e) = state.fresh_var(e)
       let #(eqi_n, e) = state.fresh_var(e)
-      use #(else_tree, e) <- result.try(switch_chain(e, ctx, dv, rest, after))
+      // before the later tests, which can write to locals
       let #(hit, e) = jump_state_leaf(e, ctx, target, dict.new())
+      use #(else_tree, e) <- result.try(switch_chain(e, ctx, dv, rest, after))
       Ok(#(
-        ir.Let(
-          [tv_n],
+        state.bind_let(
           test_tree,
+          tv_n,
           ir.Let(
             [eq_n],
             ir.CallHost("js", "strict_eq", [dv, ir.Var(tv_n)]),
@@ -3832,7 +3834,7 @@ pub fn emit_coroutine_fn(
   params: List(ast.Pattern),
   body: state.FnBody,
   fn_scope_id: ScopeId,
-  captures: List(ir.Value),
+  captures: List(state.Capture),
 ) -> EmitResult {
   let assert Some(kind) = func.shape_coroutine(shape)
     as "emit_coroutine_fn: shape is not a coroutine"

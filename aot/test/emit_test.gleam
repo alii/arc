@@ -866,3 +866,44 @@ pub fn generator_object_prototypes_diff_test() {
     "true true true true\ntrue true\ntrue\ntrue true\n",
   )
 }
+
+pub fn closures_made_after_a_try_wrote_to_what_they_copy_diff_test() {
+  diff(
+    "function made(n) { let x = 1; try { x = n; if (n == 2) throw 0; } catch (e) { return [() => x, (function () { return x + 1 }), class { y = x; static z = x }, function* () { yield x }, async () => x, (() => x)()]; } finally { var last = () => x; } return [last, (() => last)()]; }
+var [f, g, C, h, k, v] = made(2), [l, m] = made(5);
+console.log(f(), g(), new C().y, C.z, [...h()].join(), v, l(), m());
+function p(x) { try { x = x * 2; x.y.z } catch (e) { return () => x } }
+console.log(p(4)());
+k().then(v => console.log('async', v));",
+    "2 3 2 2 2 2 5 5\n8\nasync 2\n",
+  )
+}
+
+pub fn writes_in_case_tests_and_class_keys_diff_test() {
+  diff(
+    "function sw(a, b) { switch (b) { case (a = 5): break; case 1: b = 7; break; default: b = 8 } return [a, b].join() }
+console.log(sw(0, 5), sw(0, 1), sw(0, 2));
+function two(a) { switch (3) { case (a = 3): break; case (a = 4): } return a }
+console.log(two(0));
+function key(d, c) { class A { [(d += 1, 'x')]() {} static [(c = d, 'y')] = 1 } return [d, c].join() }
+console.log(key(1, 0));
+function up(d) { class A extends (d = Object) {} return d === Object }
+console.log(up(0));
+function thrown(d) { try { class A { [(d = 2, 'x')]() {} [(() => { throw 0 })()]() {} } } catch (e) { return d } }
+console.log(thrown(1));
+function loop(d) { for (var i = 0; i < 3; i++) (class { [(d += i, 'x')]() {} }); return d }
+console.log(loop(1));",
+    "5,5 5,7 5,8\n3\n2,2\ntrue\n2\n4\n",
+  )
+}
+
+pub fn writes_in_the_heads_of_a_generator_diff_test() {
+  diff(
+    "function run(g) { let last; for (let r; !(r = g.next(1)).done;) last = r.value; return [last, g.next().done].join() }
+function* sw(d) { switch (yield 2) { case (d = 4): break; case 1: d += 5; default: yield d } let k = () => d; yield k() + d }
+function* heads(d) { for (var x of (d++, [1])) yield x; for (var y in (d++, { a: 1 })) yield y; yield (d++, 7); yield (() => d)() }
+function* keys(d) { yield (class { [(d++, 'x')]() {} static s = () => 5 }).s(); while ((class {}), d < 5) d++; yield () => 1; yield d }
+console.log(run(sw(1)), run(heads(1)), run(keys(1)));",
+    "18,true 4,true 5,true\n",
+  )
+}

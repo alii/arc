@@ -1014,8 +1014,8 @@ fn stmt_assigned_names(s: ast.Statement, acc: List(String)) -> List(String) {
       ..,
     ) -> [name, ..acc]
     ast.FunctionDeclaration(..) -> acc
-    ast.ClassDeclaration(super_class:, ..) ->
-      opt_expr_assigned_names(super_class, acc)
+    ast.ClassDeclaration(super_class:, body:, ..) ->
+      class_assigned_names(super_class, body, acc)
     ast.ExpressionStatement(expression:, ..) ->
       expr_assigned_names(expression, acc)
     ast.BlockStatement(body:) -> stmts_assigned_names(body, acc)
@@ -1195,8 +1195,8 @@ fn expr_assigned_names(ex: ast.Expression, acc: List(String)) -> List(String) {
     ast.UpdateExpression(argument:, ..) ->
       expr_assigned_names(argument, assign_target_names(argument, acc))
     ast.FunctionExpression(..) | ast.ArrowFunctionExpression(..) -> acc
-    ast.ClassExpression(super_class:, ..) ->
-      opt_expr_assigned_names(super_class, acc)
+    ast.ClassExpression(super_class:, body:, ..) ->
+      class_assigned_names(super_class, body, acc)
     ast.Identifier(..)
     | ast.NumberLiteral(..)
     | ast.BigIntLiteral(..)
@@ -1260,6 +1260,19 @@ fn expr_assigned_names(ex: ast.Expression, acc: List(String)) -> List(String) {
       )
     ast.ImportExpression(source:, options:, ..) ->
       opt_expr_assigned_names(options, expr_assigned_names(source, acc))
+  }
+}
+
+fn class_assigned_names(
+  super_class: Option(ast.Expression),
+  body: List(ast.ClassElement),
+  acc: List(String),
+) -> List(String) {
+  use acc, element <- list.fold(body, opt_expr_assigned_names(super_class, acc))
+  case element {
+    ast.ClassMethod(key:, ..) | ast.ClassField(key:, ..) ->
+      prop_key_assigned_names(key, acc)
+    ast.StaticBlock(..) -> acc
   }
 }
 
@@ -1931,8 +1944,11 @@ fn emit_switch(
 ) -> EmitResult {
   use d, e <- expr_(e, disc)
   let all_stmts = ast_util.switch_case_stmts(cases)
-  let assigned =
-    assigned_unboxed_slots_all(e, list.map(all_stmts, fn(s) { s.statement }))
+  let assigned = {
+    use acc, c <- list.fold(cases, stmts_assigned_names(all_stmts, []))
+    opt_expr_assigned_names(c.condition, acc)
+  }
+  let assigned = unboxed_slots_named(e, assigned)
   let #(break_lbl, e) = state.fresh_label(e)
   let #(save, e) = state.enter_scope(e, in_block: True)
   use e <- func.binding_prologue(e, e.cur_scope)
@@ -2007,6 +2023,8 @@ fn switch_test_chain(
     [CaseEntry(lbl:, cond: Some(test_expr), ..), ..rest] -> {
       let #(eq_tree, e) = anf.run(expr.emit_case_test_i32(d, test_expr), e)
       use eqi, e <- cps.let_(e, eq_tree)
+      // before the later tests, which can write to these slots
+      let hit = ir.Break(lbl, carried_values(e, carried))
       use #(else_chain, e) <- result.map(switch_test_chain(
         e,
         d,
@@ -2014,7 +2032,6 @@ fn switch_test_chain(
         carried,
         no_match,
       ))
-      let hit = ir.Break(lbl, carried_values(e, carried))
       #(ir.If(eqi, [], hit, else_chain), e)
     }
   }

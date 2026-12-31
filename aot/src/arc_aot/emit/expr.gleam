@@ -51,7 +51,7 @@ pub fn bridge(call: Next) -> Build(ir.Value) {
     case call(e) {
       Ok(#(tree, e)) -> {
         let #(name, e) = state.fresh_var(e)
-        anf.wrap(k(ir.Var(name), e), ir.Let([name], tree, _))
+        anf.wrap(k(ir.Var(name), e), state.bind_let(tree, name, _))
       }
       Error(err) ->
         throw_at_rt("throw_type_error", state.describe_error(err))(e, k)
@@ -2332,6 +2332,7 @@ fn emit_iife(
   })
   case callee {
     state.DirectCallable(name:, captures:, arity:, takes_this:, strict:) -> {
+      use capture_vals <- anf.then(anf.read_captures(captures))
       use pos <- anf.then(anf.seq(list.map(args, expr)))
       use this <- anf.then(case takes_this, strict {
         False, _ -> anf.pure([])
@@ -2340,7 +2341,10 @@ fn emit_iife(
       })
       let passed = list.take(pos, arity)
       let pad = list.repeat(consts.undef, arity - list.length(passed))
-      anf.let_(ir.CallDirect(name, list.flatten([captures, this, passed, pad])))
+      anf.let_(ir.CallDirect(
+        name,
+        list.flatten([capture_vals, this, passed, pad]),
+      ))
     }
     state.ClosureExpr(tree) -> {
       use f <- anf.then(anf.let_(tree))
