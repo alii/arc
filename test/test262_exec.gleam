@@ -23,7 +23,7 @@ import arc/rt/realm as rt_realm
 import arc/rt/sab
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type BufferStorage, type Handle, type JsVal, type WaiterRef, Agent,
+  type Agent, type BufferStorage, type Handle, type JsVal, type WaiterRef,
   ArrayBufferObj, ArrayObj, DataProperty, Detached, JFloat, JInt, KHandle, KStr,
   KUndef, Ordinary, ProxyObj, SObject, SShapedObject, Shared, StringKey,
   classify, mk_int, mk_null, mk_object, mk_string, mk_undefined, plain_object,

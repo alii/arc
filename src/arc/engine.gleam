@@ -17,8 +17,7 @@ import arc/rt/inspect as rt_inspect
 import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type Realm, Agent, Handle, KHandle,
-  mk_object,
+  type Agent, type Handle, type JsVal, type Realm, Handle, KHandle, mk_object,
 }
 import gleam/dict.{type Dict}
 import gleam/list
