@@ -25,6 +25,12 @@ on:
 permissions:
   contents: write
 
+# Two runs on master would both commit results and the second push would
+# conflict, so a newer push cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # The full suite is ~2 CPU-hours (~30 min on one 4-vCPU runner), so it is
   # fanned out across parallel jobs. Each shard runs a disjoint slice of the
