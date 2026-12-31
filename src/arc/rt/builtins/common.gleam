@@ -8,10 +8,10 @@ import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type BuiltinPair, type Handle, type JsVal, type NativeToken,
-  type ObjKind, type Property, type SymbolId, AccessorProperty, ArrayObj,
-  BuiltinPair, DataProperty, Dense, ErrorObj, NativeFn, NoElements, Ordinary,
-  SObject, mk_int, mk_object, mk_string, plain_object,
+  type Agent, type BuiltinPair, type ErrorStack, type Handle, type JsVal,
+  type NativeToken, type ObjKind, type Property, type SymbolId, AccessorProperty,
+  ArrayObj, BuiltinPair, DataProperty, Dense, ErrorObj, NativeFn, NoElements,
+  Ordinary, SObject, mk_int, mk_object, mk_string, plain_object,
 }
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -436,12 +436,10 @@ fn is_return_this(st: Agent, f: JsVal) -> Bool {
 pub fn alloc_error_object(
   st: Agent,
   proto: Handle,
-  props: List(#(String, Property)),
+  props: PropMap(Property),
+  stack: ErrorStack,
 ) -> #(Handle, Agent) {
-  rt_store.cell_new(
-    st,
-    plain_object(ErrorObj(stack: ""), Some(proto), named_props(props)),
-  )
+  rt_store.cell_new(st, plain_object(ErrorObj(stack:), Some(proto), props))
 }
 
 pub fn alloc_array(

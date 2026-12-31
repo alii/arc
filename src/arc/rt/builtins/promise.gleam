@@ -18,7 +18,7 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type IteratorRecord, type JsVal,
   type ObjectKey, type PromiseKeyedKind, type PromiseNative, ArrayObj, Dense,
-  JInt, KHandle, KeyedFulfilled, KeyedRejected, KeyedValue,
+  JInt, KHandle, KeyedFulfilled, KeyedRejected, KeyedValue, NoStack,
   PromiseAllKeyedStatic, PromiseAllResolveElement, PromiseAllSettledElement,
   PromiseAllSettledKeyedStatic, PromiseAllSettledStatic, PromiseAllStatic,
   PromiseAnyRejectElement, PromiseAnyStatic, PromiseCapabilityExecutor,
@@ -1156,10 +1156,14 @@ fn make_aggregate_error(st: Agent, errors_h: Handle) -> #(JsVal, Agent) {
     rt_store.builtin_property(st, mk_string("All promises were rejected"))
   let #(errs_p, st) = rt_store.builtin_property(st, mk_object(errors_h))
   let #(h, st) =
-    common.alloc_error_object(st, realm.aggregate_error.prototype, [
-      #("message", msg_p),
-      #("errors", errs_p),
-    ])
+    common.alloc_error_object(
+      st,
+      realm.aggregate_error.prototype,
+      prop_map.new()
+        |> prop_map.insert(names.message, msg_p)
+        |> prop_map.insert(key.named("errors"), errs_p),
+      NoStack,
+    )
   #(mk_object(h), st)
 }
 

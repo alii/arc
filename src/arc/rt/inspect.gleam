@@ -3,6 +3,7 @@ import arc/bytecode/names
 import arc/internal/ordered_entries
 import arc/rt/buffer
 import arc/rt/elements
+import arc/rt/error_stack
 import arc/rt/intl_data
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
@@ -327,11 +328,10 @@ fn temporal_label(data: TemporalData) -> String {
 fn error_display(st: Agent, h: Handle) -> Option(String) {
   case rt_store.cell_get(st, h) {
     SObject(kind: ErrorObj(stack:), ..) -> {
-      let own_stack = case stack {
-        "" -> None
-        s -> Some(s)
-      }
-      Some(case option.or(own_stack, error_property(st, h, "stack", 100)) {
+      let stack =
+        error_stack.text(stack)
+        |> option.lazy_or(fn() { error_property(st, h, "stack", 100) })
+      Some(case stack {
         Some(s) -> s
         None -> {
           let name =

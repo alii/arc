@@ -2,8 +2,9 @@ import arc/bytecode/error_kind.{
   type ErrorKind, EvalError, RangeError, ReferenceError, SyntaxError, TypeError,
   UriError,
 }
+import arc/bytecode/names
 import arc/rt/builtins/common
-import arc/rt/builtins/error as b_error
+import arc/rt/error_stack
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -33,9 +34,15 @@ pub fn new_error(
 ) -> #(JsVal, Agent) {
   let proto = error_kind_prototype(st.realm, kind)
   let name = error_kind.name(kind)
-  let #(msg_prop, st) = rt_store.builtin_property(st, mk_string(message))
-  let #(h, st) = common.alloc_error_object(st, proto, [#("message", msg_prop)])
-  let st = b_error.attach_stack(st, h, name, message)
+  let message = mk_string(message)
+  let #(msg_prop, st) = rt_store.builtin_property(st, message)
+  let #(h, st) =
+    common.alloc_error_object(
+      st,
+      proto,
+      prop_map.insert(prop_map.new(), names.message, msg_prop),
+      error_stack.capture(st, name, message),
+    )
   #(mk_object(h), st)
 }
 

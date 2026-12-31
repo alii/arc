@@ -562,15 +562,35 @@ pub fn get_prototype_from_constructor(
   intrinsic: fn(Realm) -> Handle,
 ) -> #(Handle, Agent) {
   case classify(constructor) {
-    KHandle(ctor_h) -> {
-      let #(proto, st) =
-        rt_obj.get_prop(st, constructor, StringKey(names.prototype))
-      case classify(proto) {
-        KHandle(h) -> #(h, st)
-        _ -> #(intrinsic(function_realm(st, ctor_h)), st)
+    KHandle(ctor_h) ->
+      case own_prototype(st, ctor_h) {
+        Some(proto) -> #(proto, st)
+        None -> {
+          let #(proto, st) =
+            rt_obj.get_prop(st, constructor, StringKey(names.prototype))
+          case classify(proto) {
+            KHandle(h) -> #(h, st)
+            _ -> #(intrinsic(function_realm(st, ctor_h)), st)
+          }
+        }
       }
-    }
     _ -> #(intrinsic(st.realm), st)
+  }
+}
+
+// what nearly every constructor has. A proxy keeps no properties of its own
+fn own_prototype(st: Agent, ctor: Handle) -> Option(Handle) {
+  case rt_store.cell_get(st, ctor) {
+    SObject(props:, ..) ->
+      case prop_map.get(props, names.prototype) {
+        Ok(DataProperty(value:, ..)) ->
+          case classify(value) {
+            KHandle(proto) -> Some(proto)
+            _ -> None
+          }
+        _ -> None
+      }
+    _ -> None
   }
 }
 
