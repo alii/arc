@@ -1,7 +1,7 @@
 import argv
 import gleam/bit_array
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{Some}
 import gleam/result
 import spark/io.{type Answer, type Failure, type Stream, Stderr}
 import spark_cli/machine
@@ -67,7 +67,7 @@ fn run(arguments: List(String)) -> Result(Nil, CliError) {
         kill:,
         exit: stop,
       )
-      |> program.run(None, _)
+      |> program.run(Some(program.compiled()), _)
       |> result.map_error(ProgramFailed)
   }
 }

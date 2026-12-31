@@ -3,7 +3,7 @@
 -export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, memory/0, clock/0, now_ms/0]).
 -export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0, is_tty/1]).
 -export([openssl_version/0, user/0, certificates/0, terminals/0]).
--export([preload/0, text/1]).
+-export([preload/0, compiled_js/3, text/1]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
          homedir/0, tmpdir/0, little_endian/0, parallelism/0]).
 
@@ -247,11 +247,43 @@ openssl_version() ->
 %% A module loaded on first use costs the process that first calls it a full
 %% garbage collection, which is slow once a big script is in memory
 preload() ->
-    Packages = filename:dirname(filename:dirname(filename:dirname(code:which(?MODULE)))),
-    Modules = [list_to_atom(filename:basename(Beam, ".beam"))
-               || Beam <- filelib:wildcard(filename:join(Packages, "*/ebin/*.beam"))],
-    _ = code:ensure_modules_loaded(Modules),
+    _ = code:ensure_modules_loaded(modules()),
     nil.
+
+modules() ->
+    Packages = filename:dirname(filename:dirname(filename:dirname(code:which(?MODULE)))),
+    [list_to_atom(filename:basename(Beam, ".beam"))
+     || Beam <- filelib:wildcard(filename:join(Packages, "*/ebin/*.beam"))].
+
+%% spark's own js, compiled once for each build and kept in that build's folder.
+%% One that can't be written there is compiled every time, and so is one that
+%% another build or erlang made or that isn't as it was written. That's no guard
+%% against someone who can write to the folder, who could change its modules too
+compiled_js(Compile, Save, Load) ->
+    Path = filename:join(filename:dirname(filename:dirname(code:which(?MODULE))), "compiled_js"),
+    Build = [erlang:system_info(version) | [M:module_info(md5) || M <- modules()]],
+    Kept = case file:read_file(Path) of
+        {ok, <<Seal:32/binary, Saved/binary>>} -> {Seal =:= seal(Build, Saved), Saved};
+        _ -> none
+    end,
+    case Kept of
+        {true, Bytes} -> Load(Bytes);
+        _ ->
+            Compiled = Compile(),
+            New = Save(Compiled),
+            keep(Path, [seal(Build, New), New]),
+            Compiled
+    end.
+
+seal(Build, Saved) -> crypto:hash(sha256, [Build, Saved]).
+
+%% other programs that start now see all of the file or none of it
+keep(Path, Bytes) ->
+    New = [Path, $., os:getpid()],
+    case file:write_file(New, Bytes, [raw]) of
+        ok -> file:rename(New, Path);
+        _ -> file:delete(New)
+    end.
 
 %% script text and strings soon pass the vm's own floor of 46422 words of
 %% long-lived off-heap binaries, and past it every other collection is full

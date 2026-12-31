@@ -454,7 +454,15 @@ pub fn serialize(
 pub fn deserialize(
   data: BitArray,
 ) -> Result(Engine(host), snapshot.DeserializeError) {
-  snapshot.deserialize(data, host_hooks.default())
+  deserialize_with_hooks(data, host_hooks.default())
+}
+
+/// `deserialize`, for a host that made its engine by `new_with_hooks`
+pub fn deserialize_with_hooks(
+  data: BitArray,
+  hooks: host_hooks.HostHooks,
+) -> Result(Engine(host), snapshot.DeserializeError) {
+  snapshot.deserialize(data, hooks)
   |> result.map(from_agent)
 }
 
