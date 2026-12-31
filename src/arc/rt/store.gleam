@@ -44,7 +44,7 @@ pub fn with_room(run: fn() -> a) -> a
 
 pub fn new() -> Store {
   Store(
-    gc_threshold:,
+    regexp_statics: dict.new(),
     // 0 is where `new` receivers start, 1 where `{}` starts, and 2 is an
     // iterator result's
     shapes: dict.from_list([
@@ -60,6 +60,7 @@ pub fn new() -> Store {
     microtasks: types.job_queue_new(),
     pinned_roots: set.new(),
     meta: StoreMeta(
+      gc_threshold:,
       live_count: 0,
       next_private_id: 0,
       next_symbol_id: 0,

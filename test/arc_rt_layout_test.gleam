@@ -472,6 +472,10 @@ pub fn keys_and_elements_test() {
       #("VALUES_KEY", "values"),
       #("ENTRIES_KEY", "entries"),
       #("RETURN_KEY", "return"),
+      #("LAST_INDEX_KEY", "lastIndex"),
+      #("INDEX_KEY", "index"),
+      #("INPUT_KEY", "input"),
+      #("GROUPS_KEY", "groups"),
     ],
     fn(pair) {
       assert tag(pair.0) == dyn(named(pair.1))

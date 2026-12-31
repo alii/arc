@@ -21,9 +21,9 @@
 %% gleam records, checked by arc_rt_layout_test
 -record(agent, {cells, next_id, gc_at, prop_seq, call_depth, frames, realm, store, hooks,
                 globals}).
--record(store, {gc_threshold, shapes, next_shape, ics, plain_write_protos, global_epoch, ops,
+-record(store, {regexp_statics, shapes, next_shape, ics, plain_write_protos, global_epoch, ops,
                 microtasks, pinned_roots, meta}).
--record(store_meta, {live_count, next_private_id, next_symbol_id, next_unit_id,
+-record(store_meta, {gc_threshold, live_count, next_private_id, next_symbol_id, next_unit_id,
                      unhandled_rejections, old_gen, young_start,
                      major_live, minors_since_major, plain_index_protos,
                      async_context_mapping, lazy_code, threaded, threaded_before,

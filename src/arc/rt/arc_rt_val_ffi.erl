@@ -11,7 +11,7 @@
     strict_eq/2, same_value_zero/2,
     property_key_of/1, map_key/1, map_key_value/1,
     js_format_float/1,
-    to_string/2, to_number/2, to_integer_or_infinity/2, to_length/2,
+    to_string/2, to_js_string/2, to_number/2, to_integer_or_infinity/2, to_length/2,
     string_to_number/1,
     is_neg_zero/1, float_same_term/2, is_miss/1
 ]).
@@ -187,6 +187,12 @@ to_string(St, {?STR_TAG, B, _, _}) -> {B, St};
 to_string(St, V) when is_integer(V) -> {integer_to_binary(V), St};
 to_string(St, V) when is_float(V) -> {js_format_float(V), St};
 to_string(St, V) -> 'arc@rt@val':to_string_general(St, V).
+
+%% to_string/2, but the js string itself, so what is known of one is kept
+to_js_string(St, V) when ?IS_STR(V) -> {V, St};
+to_js_string(St, V) ->
+    {S, St1} = to_string(St, V),
+    {mk_string(S), St1}.
 
 to_number(St, V) when is_integer(V) -> {{j_int, V}, St};
 to_number(St, V) when is_float(V) -> {{j_float, V}, St};

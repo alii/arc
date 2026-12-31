@@ -277,7 +277,21 @@ pub type DirectEntry {
   DirectEntry(code: CompiledCode, arity: Int, takes_this: Bool)
 }
 
-pub type CompiledRegExp
+// what matching a pattern takes, as the regexp ffi makes it
+pub type RegExpProgram
+
+pub type CompiledRegExp {
+  // until its first match
+  NotCompiled
+  CompiledRegExp(
+    program: RegExpProgram,
+    group_count: Int,
+    names: List(#(String, Int)),
+    global: Bool,
+    sticky: Bool,
+    has_indices: Bool,
+  )
+}
 
 pub type Property {
   DataProperty(
@@ -782,7 +796,6 @@ pub fn empty_legacy_statics() -> LegacyStatics {
 pub type RegExpNative {
   // per-realm regexp caches: pristine prototype props and compiled patterns
   RegExpConstructor(
-    legacy: LegacyStatics,
     proto_props: Option(PropMap(Property)),
     compiled: Dict(String, CompiledRegExp),
   )
@@ -2134,8 +2147,10 @@ pub type JsOps {
 // what a heap write leaves alone, kept out of the record it copies
 pub type Store {
   Store(
-    // how many cells may be made between collections
-    gc_threshold: Int,
+    // `RegExp.$1` and the like, by the id of the constructor they are read from.
+    // Every match writes them, and a write to the constructor's own cell would
+    // copy the table it is in
+    regexp_statics: Dict(Int, LegacyStatics),
     shapes: Dict(Int, ShapeDesc),
     next_shape: Int,
     ics: Dict(Int, IcEntry),
@@ -2153,6 +2168,8 @@ pub type Store {
 // written even less often
 pub type StoreMeta {
   StoreMeta(
+    // how many cells may be made between collections
+    gc_threshold: Int,
     // in cells, a long array or a large map or set counting as many
     live_count: Int,
     next_private_id: Int,

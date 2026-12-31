@@ -54,7 +54,7 @@ pub fn agent_roots(st: Agent) -> List(Int) {
 // exhaustive destructure: a new store field must be rooted here
 fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
   let Store(
-    gc_threshold: _,
+    regexp_statics: _,
     shapes: _,
     next_shape: _,
     // ics are validated on use, so weak
@@ -65,6 +65,7 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
     microtasks:,
     pinned_roots:,
     meta: types.StoreMeta(
+      gc_threshold: _,
       live_count: _,
       next_private_id: _,
       next_symbol_id: _,
@@ -342,10 +343,11 @@ pub fn is_due(st: Agent) -> Bool {
 
 /// how many cells may be made between collections
 pub fn set_threshold(st: Agent, gc_threshold: Int) -> Agent {
+  let meta = st.store.meta
   Agent(
     ..st,
-    gc_at: st.gc_at - st.store.gc_threshold + gc_threshold,
-    store: Store(..st.store, gc_threshold:),
+    gc_at: st.gc_at - meta.gc_threshold + gc_threshold,
+    store: Store(..st.store, meta: types.StoreMeta(..meta, gc_threshold:)),
   )
 }
 
@@ -374,10 +376,9 @@ pub fn collect_some(st: Agent, extra_roots: List(Handle)) -> Agent {
   let floor = meta.major_live / 2
   case
     meta.young_start > 0
-    && meta.live_count - meta.major_live
-    < int.max(2 * store.gc_threshold, floor)
-    && meta.minors_since_major * store.gc_threshold
-    < int.max(minors_per_major * store.gc_threshold, floor)
+    && meta.live_count - meta.major_live < int.max(2 * meta.gc_threshold, floor)
+    && meta.minors_since_major * meta.gc_threshold
+    < int.max(minors_per_major * meta.gc_threshold, floor)
   {
     True -> collect_minor(st, extra_roots)
     False -> collect(st, extra_roots)
@@ -445,7 +446,7 @@ fn collect_above_kept(
     ..st,
     cells:,
     next_id:,
-    gc_at: next_id + store.gc_threshold,
+    gc_at: next_id + meta.gc_threshold,
     store: Store(
       ..store,
       ics: dict.filter(store.ics, fn(_, entry) { is_read_ic(entry) }),
@@ -503,11 +504,11 @@ fn collect_minor(st: Agent, extra_roots: List(Handle)) -> Agent {
       fn(_) { None },
     )
   // the next one will likely walk as much, so as much has to be made first
-  let thresholds = int.max(1, walked / { 2 * store.gc_threshold })
+  let thresholds = int.max(1, walked / { 2 * meta.gc_threshold })
   Agent(
     ..st,
     cells:,
-    gc_at: st.next_id + thresholds * store.gc_threshold,
+    gc_at: st.next_id + thresholds * meta.gc_threshold,
     store: Store(
       ..store,
       microtasks: job_queue_aged(store.microtasks),

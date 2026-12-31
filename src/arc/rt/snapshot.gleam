@@ -1,15 +1,15 @@
 import arc/host_hooks.{type HostHooks}
 import arc/rt/arena
 import arc/rt/builtins as rt_builtins
-import arc/rt/builtins/regexp as b_regexp
 import arc/rt/bytecode
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Cell, type Handle, type Job, type Realm, type ShapeDesc,
-  type UnitText, Agent, BytecodeFn, CompiledFn, Handle, HostJob, NativeFn,
-  ReactionJob, RegExpConstructor, RegExpN, RegExpObj, ResolveThenableJob,
-  ResumeCompiled, ResumeFrame, SAsyncContext, SAsyncGen, SBox,
-  SDisposeCapability, SGenerator, SObject, SPromiseData, SShapedObject, Store,
+  type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
+  type ShapeDesc, type UnitText, Agent, BytecodeFn, CompiledFn, Handle, HostJob,
+  NativeFn, NotCompiled, ReactionJob, RegExpConstructor, RegExpN, RegExpObj,
+  ResolveThenableJob, ResumeCompiled, ResumeFrame, SAsyncContext, SAsyncGen,
+  SBox, SDisposeCapability, SGenerator, SObject, SPromiseData, SShapedObject,
+  Store,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -18,7 +18,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 24
+pub const abi_version = 25
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -48,6 +48,7 @@ type StoreImage {
     next_unit_id: Int,
     next_template_id: Int,
     unit_texts: Dict(Int, UnitText),
+    regexp_statics: Dict(Int, LegacyStatics),
   )
 }
 
@@ -82,7 +83,7 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
     globals: _,
   ) = st
   let Store(
-    gc_threshold:,
+    regexp_statics:,
     shapes:,
     next_shape:,
     ics: _,
@@ -92,6 +93,7 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
     microtasks:,
     pinned_roots:,
     meta: types.StoreMeta(
+      gc_threshold:,
       live_count: _,
       next_private_id:,
       next_symbol_id:,
@@ -152,6 +154,7 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
       next_unit_id:,
       next_template_id:,
       unit_texts:,
+      regexp_statics:,
     )
   let realms = RealmImage(current: realm, realms:, template_objects:)
   Ok(encode(abi_version, store, realms))
@@ -183,12 +186,13 @@ fn restore(image: StoreImage, realms: RealmImage, hooks: HostHooks) -> Agent {
     next_unit_id:,
     next_template_id:,
     unit_texts:,
+    regexp_statics:,
   ) = image
   let fresh = rt_store.new()
   let store =
     Store(
       ..fresh,
-      gc_threshold:,
+      regexp_statics:,
       shapes:,
       next_shape:,
       microtasks: list.fold(
@@ -199,6 +203,7 @@ fn restore(image: StoreImage, realms: RealmImage, hooks: HostHooks) -> Agent {
       pinned_roots:,
       meta: types.StoreMeta(
         ..fresh.meta,
+        gc_threshold:,
         next_private_id:,
         next_symbol_id:,
         next_unit_id:,
@@ -255,18 +260,19 @@ fn holds_compiled_code(cell: Cell) -> Bool {
 fn drop_regexp_matcher(cell: Cell) -> Cell {
   case cell {
     SObject(kind: RegExpObj(..) as kind, ..) ->
-      SObject(..cell, kind: RegExpObj(..kind, compiled: b_regexp.uncompiled()))
+      SObject(..cell, kind: RegExpObj(..kind, compiled: NotCompiled))
     SObject(
-      kind: NativeFn(token: RegExpN(RegExpConstructor(..) as ctor), ..) as kind,
+      kind: NativeFn(token: RegExpN(RegExpConstructor(..)), ..) as kind,
       ..,
     ) ->
       SObject(
         ..cell,
         kind: NativeFn(
           ..kind,
-          token: RegExpN(
-            RegExpConstructor(..ctor, proto_props: None, compiled: dict.new()),
-          ),
+          token: RegExpN(RegExpConstructor(
+            proto_props: None,
+            compiled: dict.new(),
+          )),
         ),
       )
     _ -> cell

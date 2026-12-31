@@ -100,7 +100,7 @@ pub fn regexp_matcher_is_dropped_and_rebuilt_test() {
   let matcher_cached = fn(st) {
     let assert SObject(kind: RegExpObj(compiled:, ..), ..) =
       rt_store.cell_get(st, h)
-    compiled != b_regexp.uncompiled()
+    compiled != types.NotCompiled
   }
   assert !matcher_cached(st)
   let #(hit, st) = rt_helpers.call_method(st, re, "test", [mk_string("caab")])

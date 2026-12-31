@@ -4,7 +4,7 @@
 -module(arc_rt_js_string_ffi).
 -export([from_text/1, from_texts/1, text/1, length/1, is_str/1,
          codepoint_at/2, char_at/2, substring/3, concat/2, concat_loose/2,
-         index_of/3]).
+         index_of/3, byte_offset/2, index_at/2, byte_slice/3]).
 -compile({no_auto_import, [length/1]}).
 
 -include("arc_rt_layout.hrl").
@@ -88,11 +88,15 @@ byte_offset({?STR_TAG, B, _, Cr}, I) ->
     {_, Off, _} = advance(Rest, I - J * ?CRUMB_STRIDE, Base),
     Off.
 
+%% the text from a byte offset, both ends on a boundary
+byte_slice(B, Off, Size) when is_binary(B) -> binary:part(B, Off, Size);
+byte_slice({?STR_TAG, B, _, _}, Off, Size) -> from_text(binary:part(B, Off, Size)).
+
 %% codepoint index of byte offset Off, Off on a boundary
-codepoint_index(B, Off) when is_binary(B) -> Off;
-codepoint_index({?STR_TAG, B, L, none}, Off) ->
+index_at(B, Off) when is_binary(B) -> Off;
+index_at({?STR_TAG, B, L, none}, Off) ->
     L - count(binary:part(B, Off, byte_size(B) - Off));
-codepoint_index({?STR_TAG, B, _, Cr}, Off) ->
+index_at({?STR_TAG, B, _, Cr}, Off) ->
     J = seek(Cr, Off, 1, tuple_size(Cr)),
     Base = element(J, Cr),
     (J - 1) * ?CRUMB_STRIDE + count(binary:part(B, Base, Off - Base)).
@@ -176,7 +180,7 @@ index_of(Hay, Needle, From) ->
         _ ->
             case arc_rt_utf8_ffi:find(HB, NB, Start) of
                 nomatch -> ?NONE;
-                Pos -> {?SOME, codepoint_index(Hay, Pos)}
+                Pos -> {?SOME, index_at(Hay, Pos)}
             end
     end.
 

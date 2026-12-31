@@ -464,16 +464,17 @@ upcoming(L) -> stop(L).
 is_word(C) when C >= $a, C =< $z; C >= $A, C =< $Z; C >= $0, C =< $9; C =:= $_ -> true;
 is_word(_) -> false.
 
-%% running. {match, [whole | groups]} as re:run/3 has it, nomatch, or give_up
+%% running. {match, Whole, Groups} as arc_regexp_ffi:find/6 has it, no_match, or
+%% give_up
 
-run({true, _, _}, _, Offset, _, _) when Offset > 0 -> nomatch;
+run({true, _, _}, _, Offset, _, _) when Offset > 0 -> no_match;
 run({Anchored, Match, First}, Bin, Offset, Sticky, Groups) when Anchored; Sticky ->
     case {First, Bin} of
-        {{W0, W1, W2}, <<_:Offset/binary, C, _/binary>>} when C < 128, not ?IN(C) -> nomatch;
+        {{W0, W1, W2}, <<_:Offset/binary, C, _/binary>>} when C < 128, not ?IN(C) -> no_match;
         _ -> within(?GLANCE, Match, Bin, Offset, Groups)
     end;
 run({_, Match, First}, Bin, Offset, _, Groups) when byte_size(Bin) - Offset =< ?WINDOW ->
-    try search(window(Bin, Offset, ?WINDOW), Offset, Bin, Match, First, Groups, ?FUEL)
+    try seek(Offset, Bin, Match, First, Groups, ?FUEL)
     catch throw:give_up -> give_up
     end;
 run(_, _, _, _, _) -> give_up.
@@ -497,9 +498,34 @@ stop(_) -> throw(give_up).
 
 at(Match, L, P, Bin, Groups) ->
     case Match(L, P, Bin, [], ?FUEL, []) of
-        [End | Caps] -> {match, [{P, End - P} | groups(1, Groups, Caps)]};
-        _ -> nomatch
+        [End | Caps] -> matched(P, End, Groups, Caps);
+        _ -> no_match
     end.
+
+matched(Start, End, Groups, Caps) -> {match, {Start, End - Start}, groups(1, Groups, Caps)}.
+
+%% what no match can start with is passed over in the binary, so only the bytes
+%% from a likely start on are made a list of
+seek(P, Bin, Match, any, Groups, Fuel) ->
+    search(window(Bin, P, ?WINDOW), P, Bin, Match, any, Groups, Fuel);
+seek(P, Bin, Match, {W0, W1, W2} = First, Groups, Fuel) ->
+    <<_:P/binary, Rest/binary>> = Bin,
+    case start(Rest, P, W0, W1, W2) of
+        none -> no_match;
+        Start ->
+            try search(window(Bin, Start, ?GLANCE), Start, Bin, Match, First, Groups, Fuel)
+            catch throw:more ->
+                search(window(Bin, Start, ?WINDOW), Start, Bin, Match, First, Groups, Fuel)
+            end
+    end.
+
+start(<<C, Rest/binary>>, P, W0, W1, W2) when C < 128 ->
+    case ?IN(C) of
+        true -> P;
+        false -> start(Rest, P + 1, W0, W1, W2)
+    end;
+start(<<>>, _, _, _, _) -> none;
+start(_, _, _, _, _) -> throw(give_up).
 
 search([C | L1] = L, P, Bin, Match, {W0, W1, W2} = First, Groups, Fuel)
   when is_integer(C), C >= 0, C < 128 ->
@@ -507,14 +533,15 @@ search([C | L1] = L, P, Bin, Match, {W0, W1, W2} = First, Groups, Fuel)
         true -> attempt(L, P, Bin, Match, First, Groups, Fuel);
         false -> search(L1, P + 1, Bin, Match, First, Groups, Fuel)
     end;
-search([], _, _, _, {_, _, _}, _, _) -> nomatch;
+search([], _, _, _, {_, _, _}, _, _) -> no_match;
 search([C | _], _, _, _, _, _, _) when C >= 128 -> throw(give_up);
+search(more, P, Bin, Match, First, Groups, Fuel) -> seek(P, Bin, Match, First, Groups, Fuel);
 search(L, P, Bin, Match, First, Groups, Fuel) -> attempt(L, P, Bin, Match, First, Groups, Fuel).
 
 attempt(L, P, Bin, Match, First, Groups, Fuel) ->
     case Match(L, P, Bin, [], Fuel, []) of
-        [End | Caps] -> {match, [{P, End - P} | groups(1, Groups, Caps)]};
-        _ when L =:= [] -> nomatch;
+        [End | Caps] -> matched(P, End, Groups, Caps);
+        _ when L =:= [] -> no_match;
         Left -> search(tl(L), P + 1, Bin, Match, First, Groups, Left)
     end.
 
