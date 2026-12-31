@@ -376,9 +376,18 @@ pub fn native_step(
       Some(set_iterator_step(st, iter_h, cell))
     types.StringIteratorNext, SObject(kind: StringIterator(..), ..) ->
       Some(string_iterator_step(st, iter_h, cell))
+    types.RegExpStringIteratorNext, _ -> match_all_step(st, iter_h, cell)
     _, _ -> None
   }
 }
+
+// by name, since it reaches this module through what it imports
+@external(erlang, "arc@rt@builtins@regexp_symbol", "unwatched_step")
+fn match_all_step(
+  st: Agent,
+  iter_h: Handle,
+  cell: Cell,
+) -> Option(#(Option(JsVal), Agent))
 
 fn array_iterator_step(
   st: Agent,

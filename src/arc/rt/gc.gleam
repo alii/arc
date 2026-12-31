@@ -17,13 +17,13 @@ import arc/rt/types.{
   IdentityPassThrough, IntlObj, IteratorHelperObj, KHandle, Kept, MapIterator,
   MapObj, ModuleNamespace, NativeFn, NoElements, NumberObj, Ordinary,
   PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejected,
-  ProxyObj, RawJsonObj, RegExpObj, Registration, ResumeCompiled, ResumeFrame,
-  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather, SGenerator,
-  SObject, SShapedObject, SetIterator, SetObj, Sparse, Store, StringIterator,
-  StringObj, SymbolObj, TemporalObj, ThrowerPassThrough, TypedArrayObj,
-  WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
-  WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
-  job_queue_push, job_queue_to_list,
+  ProxyObj, RawJsonObj, RegExpObj, RegExpStringIterator, Registration,
+  ResumeCompiled, ResumeFrame, SAsyncContext, SAsyncGen, SBox,
+  SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, SetIterator,
+  SetObj, Sparse, Store, StringIterator, StringObj, SymbolObj, TemporalObj,
+  ThrowerPassThrough, TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj,
+  WeakSetObj, WeakSymKey, WrapForValidIteratorObj, classify, job_queue_aged,
+  job_queue_fresh, job_queue_push, job_queue_to_list,
 }
 import gleam/bit_array
 import gleam/bool
@@ -267,6 +267,7 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
     MapIterator(target:, index: _, kind: _) -> [target.id, ..acc]
     SetIterator(target:, index: _, kind: _) -> [target.id, ..acc]
     StringIterator(source: _, index: _) -> acc
+    RegExpStringIterator(matcher:, subject: _, step: _) -> [matcher.id, ..acc]
     PromiseObj(state:, is_handled: _) -> push_promise_state_refs(state, acc)
     GeneratorObj(data:) -> [data.id, ..acc]
     AsyncGeneratorObj(data:) -> [data.id, ..acc]

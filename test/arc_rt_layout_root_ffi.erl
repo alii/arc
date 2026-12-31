@@ -118,6 +118,7 @@ idx(<<"MAX_SAFE_INT">>) -> ?MAX_SAFE_INT;
 idx(<<"MAX_DENSE_INDEX">>) -> ?MAX_DENSE_INDEX;
 idx(<<"MAX_GAP">>) -> ?MAX_GAP;
 idx(<<"MAX_SHAPE_SLOTS">>) -> ?MAX_SHAPE_SLOTS;
+idx(<<"SHAPES_TO_SPARE">>) -> ?SHAPES_TO_SPARE;
 idx(<<"AGENT_GC_AT">>) -> ?AGENT_GC_AT;
 idx(<<"AGENT_CALLEES">>) -> ?AGENT_CALLEES;
 idx(<<"AGENT_GLOBALS">>) -> ?AGENT_GLOBALS;

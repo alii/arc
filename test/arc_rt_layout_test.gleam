@@ -551,6 +551,7 @@ pub fn kernel_macros_test() {
     == dyn(Dense(tree_array.from_list([a, a])))
   assert elem_write_grow(dense, idx("MAX_GAP") + 2, a) == dyn(Miss)
   assert idx("MAX_SHAPE_SLOTS") == limits.max_shape_slots
+  assert idx("SHAPES_TO_SPARE") == limits.shapes_to_spare
   assert elem_write_grow(NoElements, 0, a)
     == dyn(Dense(tree_array.from_list([a])))
   assert elem_write_grow(sparse, 9, a)

@@ -11,7 +11,7 @@
 %% JS half converts to and from UTF-16 indices. As in the real FFI, an offset
 %% past the end or inside a character matches nothing.
 -module(arc_regexp_ffi).
--export([compile/2, find/6, find_short/5, is_well_formed/1, has_flag/2]).
+-export([compile/2, find/6, find_short/5, run/6, is_well_formed/1, has_flag/2]).
 
 -define(RS, 30).   %% U+001E record separator inside a payload
 
@@ -36,6 +36,8 @@ has_flag(<<>>, _) -> false.
 %% the browser's engine runs everything, and has no check to skip
 find_short(_, _, _, _, _) -> {error, nil}.
 is_well_formed(_) -> false.
+run(Program, GroupCount, String, Offset, Sticky, Checked) ->
+    find(Program, GroupCount, String, Offset, Sticky, Checked).
 
 %% {match, {Start, Length}, Groups} in bytes, or no_match
 find(never, _, _, _, _, _) ->

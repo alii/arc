@@ -151,6 +151,17 @@ pub fn cell_new_with(
   )
 }
 
+/// `cell_new` that sets the store in the same go
+pub fn cell_new_storing(
+  st: Agent,
+  store: Store,
+  cell: Cell,
+) -> #(Handle, Agent) {
+  let id = st.next_id
+  let cells = arena.set(id, cell, st.cells)
+  #(Handle(id), Agent(..st, cells:, next_id: id + 1, store:))
+}
+
 pub fn cell_new_pair(
   st: Agent,
   build: fn(Handle, Handle) -> #(Cell, Cell),

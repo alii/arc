@@ -25,6 +25,10 @@ pub const max_call_depth = 10_000
 // an object growing past this many slots is being used as a table
 pub const max_shape_slots = 64
 
+// a shape is there for good. This many are enough to stop giving them to names
+// that come from data, which could go on for ever
+pub const shapes_to_spare = 4096
+
 // bounds proto walks against trap loops
 pub const max_prototype_depth = 1000
 

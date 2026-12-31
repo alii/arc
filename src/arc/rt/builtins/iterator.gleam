@@ -53,6 +53,7 @@ pub type IteratorProtos {
     iterator: BuiltinPair,
     iterator_helper_proto: Handle,
     wrap_for_valid_proto: Handle,
+    regexp_string_iter_proto: Handle,
   )
 }
 
@@ -227,6 +228,14 @@ pub fn init(
       Some(iterator_proto),
       common.named_props(wrap_methods),
     )
+  let #(regexp_string_iter_proto, st) =
+    alloc_iter_proto(
+      st,
+      fn_proto,
+      iterator_proto,
+      IteratorN(types.RegExpStringIteratorNext),
+      "RegExp String Iterator",
+    )
   #(
     IteratorProtos(
       iterator_proto:,
@@ -239,6 +248,7 @@ pub fn init(
       iterator:,
       iterator_helper_proto:,
       wrap_for_valid_proto:,
+      regexp_string_iter_proto:,
     ),
     st,
   )
@@ -294,7 +304,9 @@ pub fn dispatch(
     | AsyncFromSyncReturn
     | AsyncFromSyncThrow
     | AsyncFromSyncUnwrap(..)
-    | AsyncFromSyncClose(..) -> panic as "routed by builtins.dispatch_native"
+    | AsyncFromSyncClose(..)
+    | types.RegExpStringIteratorNext ->
+      panic as "routed by builtins.dispatch_native"
     IteratorConstructor ->
       rt_val.throw_type_error(
         st,
