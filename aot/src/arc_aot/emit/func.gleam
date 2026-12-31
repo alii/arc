@@ -132,13 +132,16 @@ fn capture_count(info: FunctionInfo) -> Int {
   list.length(info.captures) + dict.size(info.lexical_captures)
 }
 
-pub fn build_capture_values(
+pub fn build_captures(
   e: Emitter,
   child_info: FunctionInfo,
-) -> List(ir.Value) {
+) -> List(state.Capture) {
   let named =
     list.map(child_info.captures, fn(c) {
-      ir.Var(state.get_slot_var(e, c.parent_slot))
+      state.Capture(
+        held: ir.Var(state.get_slot_var(e, c.parent_slot)),
+        boxed: state.in_region_box(e, c.parent_slot),
+      )
     })
   let parent_info = state.fn_info(e)
   let lex =
@@ -147,7 +150,11 @@ pub fn build_capture_values(
         False -> Error(Nil)
         True ->
           case lexical.slot_of(parent_info.lexical, ref) {
-            Some(pslot) -> Ok(ir.Var(state.get_slot_var(e, pslot)))
+            Some(pslot) ->
+              Ok(state.Capture(
+                held: ir.Var(state.get_slot_var(e, pslot)),
+                boxed: False,
+              ))
             None ->
               panic as "aot/func: lexical capture parent slot missing (analyzer invariant)"
           }
@@ -1584,7 +1591,7 @@ fn emit_closure_alloc(
   is_strict is_strict: Bool,
   js_name js_name: Option(String),
   expected_length expected_length: Int,
-  capture_vals capture_vals: List(ir.Value),
+  captures captures: List(state.Capture),
   direct_entry direct_entry: Option(DirectEntryFn),
 ) -> #(ir.Expr, Emitter) {
   let consts = e.consts
@@ -1605,6 +1612,7 @@ fn emit_closure_alloc(
   }
   anf.run(
     {
+      use capture_vals <- anf.then(anf.read_captures(captures))
       use fun <- anf.then(anf.let_(ir.MakeClosure(fn_name, capture_vals, 2)))
       use flags_t <- anf.then(anf.make_tuple(flags))
       use direct_entry_v <- anf.then(case direct_entry {
@@ -1668,7 +1676,7 @@ fn compile_function(
   let child_strict = e.strict || ast_util.has_use_strict_directive(stmts)
   let child_info = scope.function_info(e.scope_tree, fn_scope_id)
   // capture values read from parent before enter_function
-  let capture_vals = build_capture_values(e, child_info)
+  let captures = build_captures(e, child_info)
   let #(fixed, _) = ast_util.split_trailing_rest(params)
   let exp_len = expected_length(fixed)
 
@@ -1681,7 +1689,7 @@ fn compile_function(
         params,
         body,
         fn_scope_id,
-        capture_vals,
+        captures,
       ))
       #(EmittedClosure(fn(e) { #(tree, e) }, None), e)
     }
@@ -1802,7 +1810,7 @@ fn compile_function(
           child_strict,
           js_name,
           exp_len,
-          capture_vals,
+          captures,
           direct_entry,
         )
       }
@@ -1813,7 +1821,7 @@ fn compile_function(
               alloc,
               Some(state.DirectCallable(
                 name:,
-                captures: capture_vals,
+                captures:,
                 arity:,
                 takes_this:,
                 strict: child_strict,

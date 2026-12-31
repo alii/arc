@@ -319,7 +319,17 @@ pub fn emit(
   }
   use e <- with_fields_init(e)
   use e <- emit_static_init(e, parts, ctor)
-  let e = Emitter(..state.leave_scope(e, save), strict: saved_strict)
+  // the superclass and the computed keys can write to locals from outside
+  let own =
+    dict.values(scope.get(e.scope_tree, e.cur_scope).bindings)
+    |> list.map(fn(binding) { binding.slot })
+  let outer = dict.drop(e.slot_vars, own)
+  let slot_vars =
+    dict.map_values(save.slot_vars, fn(slot, held) {
+      dict.get(outer, slot) |> result.unwrap(held)
+    })
+  let e =
+    Emitter(..state.leave_scope(e, save), slot_vars:, strict: saved_strict)
   done(ir.Values([ctor]), e)
 }
 
@@ -528,7 +538,7 @@ fn build_class_init_closure(
   k: NextWith(ir.Value),
 ) -> EmitResult {
   let child_info = scope.function_info(e.scope_tree, child_id)
-  let capture_vals = func.build_capture_values(e, child_info)
+  let captures = func.build_captures(e, child_info)
   let #(fn_name, e) = state.fresh_fn_name(e, None)
   let #(save, e_child) =
     state.enter_function(
@@ -578,7 +588,15 @@ fn build_class_init_closure(
       ),
     )
   let e = state.leave_function(e_child, save)
-  use fun, e <- cps.let_(e, ir.MakeClosure(fn_name, capture_vals, 2))
+  let #(tree, e) =
+    anf.run(
+      {
+        use capture_vals <- anf.then(anf.read_captures(captures))
+        anf.let_(ir.MakeClosure(fn_name, capture_vals, 2))
+      },
+      e,
+    )
+  use fun, e <- cps.let_(e, tree)
   use flags_t, e <- cps.let_(
     e,
     ir.TermOp(ir.MakeTuple, init_fn_flags(e.consts)),

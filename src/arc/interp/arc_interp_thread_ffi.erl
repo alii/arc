@@ -862,7 +862,10 @@ op(return, Pc, S, X) ->
     end;
 op({get_env, I}, Pc, S, X) ->
     N = ?ON(c),
-    ?PUSHING(S, ?GO(N, element(I, element(1, L)), St));
+    ?PUSHING(S, case element(I, element(1, L)) of
+                    js_tdz -> tdz(js_tdz, St, ?ENV, Pc);
+                    V -> ?GO(N, V, St)
+                end);
 op({get_boxed, I}, Pc, S, X) -> ?PROPS:get_boxed(I, S, ?ON(c), Pc);
 op({get_env_boxed, I}, Pc, S, X) -> ?PROPS:get_env_boxed(I, S, ?ON(c), Pc);
 op({box_local, I}, Pc, S, X) -> ?PROPS:box_local(I, ?ON(S));

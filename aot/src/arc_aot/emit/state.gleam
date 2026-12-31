@@ -173,10 +173,16 @@ pub type FnBody {
   ExprBody(ast.Expression)
 }
 
+// what a closure takes from its parent when it is made. `boxed` is a local held
+// in a box for the length of a try statement, which the closure doesn't know of
+pub type Capture {
+  Capture(held: ir.Value, boxed: Bool)
+}
+
 pub type EmittedFn {
   DirectCallable(
     name: String,
-    captures: List(ir.Value),
+    captures: List(Capture),
     arity: Int,
     takes_this: Bool,
     strict: Bool,
@@ -232,7 +238,7 @@ pub type EmitDispatch {
       List(ast.Pattern),
       FnBody,
       ScopeId,
-      List(ir.Value),
+      List(Capture),
     ) -> EmitResult,
     emit_destructure: fn(Emitter, ast.Pattern, ir.Value, BindMode) -> EmitResult,
   )
@@ -327,6 +333,16 @@ pub fn splice_let(rhs: ir.Expr, drop: String, body: ir.Expr) -> ir.Expr {
       ir.Let(names, inner, splice_let(rest, drop, body))
     ir.Values([_]) -> body
     _ -> ir.Let([drop], rhs, body)
+  }
+}
+
+// names the value of rhs, with the names that rhs binds still in scope for body.
+// An expression that writes to a local binds the local's new name
+pub fn bind_let(rhs: ir.Expr, name: String, body: ir.Expr) -> ir.Expr {
+  case rhs {
+    ir.Let(names, inner, rest) ->
+      ir.Let(names, inner, bind_let(rest, name, body))
+    _ -> ir.Let([name], rhs, body)
   }
 }
 

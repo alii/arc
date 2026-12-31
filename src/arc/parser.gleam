@@ -1169,11 +1169,7 @@ fn parse_variable_declarator(
         parse_assignment_expression(advance(p2)),
       )
       use Nil <- result.try(check_cover_grammar_errors(p3, init_start))
-      let p3 =
-        Parser(
-          ..p3,
-          scopes: class_scopes.mark_pattern_assigned(p3.scopes, pattern),
-        )
+      let p3 = declarator_done(p3, before: p, pattern:, at_equal: p2)
       Ok(#(p3, ast.VariableDeclarator(id: pattern, init: Some(init_expr))))
     }
     _ -> {
@@ -1185,8 +1181,55 @@ fn parse_variable_declarator(
         is_destructuring,
         Error(DestructuringMissingInitializer(pos_of(p2))),
       )
-      Ok(#(p2, ast.VariableDeclarator(id: pattern, init: None)))
+      Ok(#(
+        uninitialized_done(p2, kind, pattern),
+        ast.VariableDeclarator(id: pattern, init: None),
+      ))
     }
+  }
+}
+
+// p is past the initializer, which runs before the pattern written ahead of it
+fn declarator_done(
+  p: Parser,
+  before before: Parser,
+  at_equal at_equal: Parser,
+  pattern pattern: ast.Pattern,
+) -> Parser {
+  let p = case pattern {
+    ast.IdentifierPattern(..) -> p
+    _ -> right_side_first(p, before:, at_equal:)
+  }
+  Parser(..p, scopes: class_scopes.mark_pattern_assigned(p.scopes, pattern))
+}
+
+// p is past a pattern, from before to at_equal, and its right side. That side
+// is emitted and runs first
+fn right_side_first(
+  p: Parser,
+  before before: Parser,
+  at_equal at_equal: Parser,
+) -> Parser {
+  let p = later_scopes_first(p, before:, mid: at_equal)
+  let scopes =
+    scope_builder.delay_writes(
+      p.scopes,
+      from: before.scopes,
+      to: at_equal.scopes,
+    )
+  Parser(..p, scopes:)
+}
+
+// let x; stores undefined where it stands, var x; does nothing
+fn uninitialized_done(
+  p: Parser,
+  kind: ast.VariableKind,
+  pattern: ast.Pattern,
+) -> Parser {
+  case kind {
+    ast.Let ->
+      Parser(..p, scopes: class_scopes.mark_pattern_assigned(p.scopes, pattern))
+    ast.Var | ast.Const | ast.Using | ast.AwaitUsing -> p
   }
 }
 
@@ -1437,7 +1480,9 @@ fn register_function_name(
   // §16.1.1 script vs §16.2.1.1 module top-level functions
   case p.ctx.in_block, p.ctx.module_top_level {
     // having no hoisted_vars entry is what marks a module function
-    False, True -> register_lexical_name(p, name, scope.VarBinding, name_pos)
+    False, True ->
+      register_lexical_name(p, name, scope.VarBinding, name_pos)
+      |> result.map(mark_hoisted_function(_, name))
     // §14.2.2 lexical; annex b §B.3.2 var-hoist candidate
     True, _ -> {
       use p2 <- result.map(register_lexical_name(
@@ -1446,6 +1491,7 @@ fn register_function_name(
         scope.LetBinding,
         name_pos,
       ))
+      let p2 = mark_hoisted_function(p2, name)
       case !p.ctx.strict && is_plain {
         False -> p2
         True ->
@@ -1458,9 +1504,15 @@ fn register_function_name(
           || scope_builder.current_has_kind(p.scopes, name, scope.ConstBinding),
         Error(IdentifierAlreadyDeclared(name_pos, name)),
       )
-      Ok(Parser(..p, scopes: scope_builder.declare_var(p.scopes, name)))
+      Parser(..p, scopes: scope_builder.declare_var(p.scopes, name))
+      |> mark_hoisted_function(name)
+      |> Ok
     }
   }
+}
+
+fn mark_hoisted_function(p: Parser, name: String) -> Parser {
+  Parser(..p, scopes: scope_builder.hoisted_ref(p.scopes, name))
 }
 
 fn declare_export_name(p: Parser, name: String) -> Result(Parser, ParseError) {
@@ -1778,26 +1830,21 @@ fn parse_if_statement(
 fn parse_while_statement(
   p: Parser,
 ) -> Result(#(Parser, ast.Statement), ParseError) {
-  let p2 = advance(p)
+  let p2 = enter_loop(advance(p))
   use p3 <- result.try(expect(p2, LeftParen))
   use #(p4, condition) <- result.try(parse_expression(p3))
   use p5 <- result.try(expect(p4, RightParen))
-  let p5 = set_loop_depth(p5, p5.ctx.loop_depth + 1)
   use #(p6, body) <- result.try(parse_single_statement(
     p5,
     allow_annex_b_function: False,
   ))
-  Ok(#(
-    set_loop_depth(p6, p.ctx.loop_depth),
-    ast.WhileStatement(condition:, body:),
-  ))
+  Ok(#(leave_loop(p6, outer: p), ast.WhileStatement(condition:, body:)))
 }
 
 fn parse_do_while_statement(
   p: Parser,
 ) -> Result(#(Parser, ast.Statement), ParseError) {
-  let p2 = advance(p)
-  let p2 = set_loop_depth(p2, p2.ctx.loop_depth + 1)
+  let p2 = enter_loop(advance(p))
   use #(p3, body) <- result.try(parse_single_statement(
     p2,
     allow_annex_b_function: False,
@@ -1811,10 +1858,7 @@ fn parse_do_while_statement(
     Semicolon -> advance(p7)
     _ -> p7
   }
-  Ok(#(
-    set_loop_depth(p8, p.ctx.loop_depth),
-    ast.DoWhileStatement(condition:, body:),
-  ))
+  Ok(#(leave_loop(p8, outer: p), ast.DoWhileStatement(condition:, body:)))
 }
 
 fn parse_for_statement(
@@ -1825,14 +1869,35 @@ fn parse_for_statement(
     Await -> #(advance(p2), True)
     _ -> #(p2, False)
   }
-  let p2 = set_loop_depth(p2, p2.ctx.loop_depth + 1)
+  // the scope of the head opens inside, since its names are new in each round
+  let p2 = enter_loop(p2)
   use p3 <- result.try(expect(p2, LeftParen))
   use #(p4, stmt) <- result.try(parse_for_head(p3, is_await:))
-  Ok(#(set_loop_depth(p4, p.ctx.loop_depth), stmt))
+  Ok(#(leave_loop(p4, outer: p), stmt))
 }
 
-fn set_loop_depth(p: Parser, depth: Int) -> Parser {
-  Parser(..p, ctx: GrammarContext(..p.ctx, loop_depth: depth))
+fn enter_region(p: Parser) -> Parser {
+  Parser(..p, scopes: scope_builder.enter_region(p.scopes))
+}
+
+fn leave_region(p: Parser) -> Parser {
+  Parser(..p, scopes: scope_builder.leave_region(p.scopes))
+}
+
+fn enter_loop(p: Parser) -> Parser {
+  Parser(
+    ..p,
+    scopes: scope_builder.enter_region(p.scopes),
+    ctx: GrammarContext(..p.ctx, loop_depth: p.ctx.loop_depth + 1),
+  )
+}
+
+fn leave_loop(p: Parser, outer outer: Parser) -> Parser {
+  Parser(
+    ..p,
+    scopes: scope_builder.leave_region(p.scopes),
+    ctx: GrammarContext(..p.ctx, loop_depth: outer.ctx.loop_depth),
+  )
 }
 
 fn parse_for_head(
@@ -2000,7 +2065,15 @@ fn parse_for_declaration(
         _ ->
           case is_destr {
             True -> Error(DestructuringMissingInitializer(pos_of(p3)))
-            False -> finish_for_classic_decl(p3, p, kind, pattern, None)
+            False ->
+              finish_for_classic_decl(
+                p3,
+                kind,
+                pattern,
+                None,
+                outer: p,
+                at_equal: p3,
+              )
           }
       }
     Equal -> {
@@ -2015,7 +2088,14 @@ fn parse_for_declaration(
           Error(ForInInitializer(pos_of(p5)))
         Of -> Error(ForOfInitializer(pos_of(p5)))
         Semicolon | Comma ->
-          finish_for_classic_decl(p5, p, kind, pattern, Some(init_expr))
+          finish_for_classic_decl(
+            p5,
+            kind,
+            pattern,
+            Some(init_expr),
+            outer: p,
+            at_equal: p3,
+          )
         _ -> Error(ExpectedForHeadSeparator(pos_of(p5)))
       }
     }
@@ -2026,12 +2106,19 @@ fn parse_for_declaration(
 // §14.7.4: the whole declarator list is [~In]
 fn finish_for_classic_decl(
   p: Parser,
-  outer: Parser,
   kind: ast.VariableKind,
   pattern: ast.Pattern,
   init: Option(ast.Expression),
+  // where the head starts
+  outer outer: Parser,
+  // where the pattern ends
+  at_equal at_equal: Parser,
 ) -> Result(#(Parser, ast.Statement), ParseError) {
   let first = ast.VariableDeclarator(id: pattern, init:)
+  let p = case init {
+    Some(_) -> declarator_done(p, before: outer, pattern:, at_equal:)
+    None -> uninitialized_done(p, kind, pattern)
+  }
   use #(p2, rest) <- result.try({
     use p <- disallowing_in(p)
     parse_remaining_declarators(p, kind, [])
@@ -2437,6 +2524,7 @@ fn parse_catch_parameter(
     scope_builder.update_current(p2.scopes, fn(s) {
       scope_builder.RawScope(..s, catch_param_simple: simple)
     })
+    |> class_scopes.mark_pattern_assigned(param)
   let ctx =
     GrammarContext(
       ..p2.ctx,
@@ -2471,7 +2559,7 @@ fn parse_switch_statement(
       ),
     )
   use #(p7, cases) <- result.try(
-    parse_switch_cases(p_inner, has_default: False, acc: []),
+    parse_switch_cases(p_inner, NoDefault, acc: []),
   )
   // never pruned: emit_switch always enters this scope
   let scopes =
@@ -2491,14 +2579,29 @@ fn parse_switch_statement(
   ))
 }
 
+// The clauses from default on are a region of the scope builder: the tests of
+// the cases after it run before it does.
+type DefaultClause {
+  NoDefault
+  // whether such a test makes a function, which could capture a name
+  HasDefault(captured_after: Bool)
+}
+
 // acc is newest first; the caller reverses
 fn parse_switch_cases(
   p: Parser,
-  has_default has_default: Bool,
+  default: DefaultClause,
   acc acc: List(ast.SwitchCase),
 ) -> Result(#(Parser, List(ast.SwitchCase)), ParseError) {
   case peek(p) {
-    RightBrace -> Ok(#(advance(p), acc))
+    RightBrace -> {
+      let scopes = case default {
+        NoDefault -> p.scopes
+        HasDefault(captured_after: True) -> scope_builder.leave_region(p.scopes)
+        HasDefault(captured_after: False) -> scope_builder.drop_region(p.scopes)
+      }
+      Ok(#(advance(Parser(..p, scopes:)), acc))
+    }
     Case -> {
       let p2 = advance(p)
       // §14.12.4: case tests run before any case body
@@ -2515,18 +2618,31 @@ fn parse_switch_cases(
             scope_builder.SwitchTestSource,
           ),
         )
+      let default = case default {
+        NoDefault -> NoDefault
+        HasDefault(captured_after:) ->
+          HasDefault(
+            captured_after: captured_after
+            || p3.scopes.next_id > p2.scopes.next_id,
+          )
+      }
       use p4 <- result.try(expect(p3, Colon))
       use #(p5, consequent) <- result.try(parse_case_clause_body(p4, []))
-      parse_switch_cases(p5, has_default:, acc: [
+      parse_switch_cases(p5, default, acc: [
         ast.SwitchCase(condition: Some(condition), consequent:),
         ..acc
       ])
     }
     Default -> {
-      use <- bool.guard(has_default, Error(DuplicateDefaultCase(pos_of(p))))
+      use <- bool.guard(
+        default != NoDefault,
+        Error(DuplicateDefaultCase(pos_of(p))),
+      )
       use p3 <- result.try(expect(advance(p), Colon))
-      use #(p4, consequent) <- result.try(parse_case_clause_body(p3, []))
-      parse_switch_cases(p4, has_default: True, acc: [
+      use #(p4, consequent) <- result.try(
+        parse_case_clause_body(enter_region(p3), []),
+      )
+      parse_switch_cases(p4, HasDefault(captured_after: False), acc: [
         ast.SwitchCase(condition: None, consequent:),
         ..acc
       ])
@@ -3002,7 +3118,12 @@ fn parse_formal_parameters(
       )
       // parameter defaults owe their cover-grammar errors now
       use Nil <- result.map(check_cover_grammar_errors(p2, start))
-      #(p2, params)
+      // simple ones are there from the start, and need no mark
+      let scopes = case p2.ctx.has_non_simple_param {
+        True -> list.fold(params, p2.scopes, class_scopes.mark_pattern_assigned)
+        False -> p2.scopes
+      }
+      #(Parser(..p2, scopes:), params)
     }
   }
 }
@@ -3149,6 +3270,10 @@ fn parse_class_head_and_tail(
         advance(p3),
         Some(name),
       ))
+      let p4 = case register_name {
+        True -> Parser(..p4, scopes: scope_builder.assign_ref(p4.scopes, name))
+        False -> p4
+      }
       let name = Some(ast.NamedBinding(name:, span: name_span))
       #(p4, ClassSyntax(name:, super_class:, body:))
     }
@@ -3213,9 +3338,10 @@ fn parse_class_tail(
   // §15.7.14: heritage uses the outer private depth
   let outer_depth = p3.class_body_depth
   let p3 = Parser(..p3, scopes:, class_body_depth: outer_depth + 1)
+  // the constructor and static parts do not run in the order of the text
   use #(p4, rev_parsed, declared) <- result.try(
     parse_class_body(
-      p3,
+      enter_region(p3),
       ids,
       has_extends:,
       has_constructor: False,
@@ -3223,7 +3349,11 @@ fn parse_class_tail(
       acc: [],
     ),
   )
-  use p4 <- result.try(resolve_private_refs(p4, outer_depth, declared))
+  use p4 <- result.try(resolve_private_refs(
+    leave_region(p4),
+    outer_depth,
+    declared,
+  ))
   let parsed = list.reverse(rev_parsed)
   let elements = list.map(parsed, fn(el) { el.element })
   // child order must match class_scope_finalize for emit's cursor
@@ -3854,7 +3984,7 @@ fn parse_assignment_or_conditional(
         lhs,
         lhs_start,
       ))
-      finish_assignment(p2, lhs, ast.Assign, kind)
+      finish_assignment(p2, p, lhs, ast.Assign, kind)
     }
     _, Some(op) -> {
       // annex b call targets ok for op= but not logical assignment
@@ -3869,7 +3999,7 @@ fn parse_assignment_or_conditional(
         Error(InvalidAssignmentLhs(pos_of(p2))),
       )
       use Nil <- result.try(check_strict_restricted_target(p2, lhs))
-      finish_assignment(p2, lhs, op, CompoundAssign)
+      finish_assignment(p2, p, lhs, op, CompoundAssign)
     }
     // clear so it does not leak from a sibling
     _, None ->
@@ -3918,29 +4048,35 @@ fn check_plain_assignment_target(
   }
 }
 
-// p is at the operator; PlainAssign lets {a: b = 1} cover a pattern
+// p is at the operator, before at the start of lhs; PlainAssign lets
+// {a: b = 1} cover a pattern
 fn finish_assignment(
   p: Parser,
+  before: Parser,
   lhs: ast.Expression,
   op: ast.AssignmentOp,
   kind: AssignmentKind,
 ) -> Result(#(Parser, ast.Expression), ParseError) {
   let p =
-    Parser(
-      ..p,
-      scopes: class_scopes.mark_assign_targets(p.scopes, lhs),
-      ctx: GrammarContext(..p.ctx, has_cover_initializer: False),
-    )
+    Parser(..p, ctx: GrammarContext(..p.ctx, has_cover_initializer: False))
   use #(p2, rhs) <- result.map(parse_assignment_expression(advance(p)))
-  let p_out = case kind {
-    PlainAssign ->
-      Parser(..p2, last_expr_assignable: False, last_expr_is_assignment: True)
-    CallTargetAssign ->
-      Parser(..p2, last_expr_assignable: False, last_expr_is_assignment: False)
-    CompoundAssign -> Parser(..p2, last_expr_assignable: False)
+  let p2 = case lhs {
+    ast.ArrayExpression(..) | ast.ObjectExpression(..) ->
+      right_side_first(p2, before:, at_equal: p)
+    _ -> p2
+  }
+  let last_expr_is_assignment = case kind {
+    PlainAssign -> True
+    CallTargetAssign -> False
+    CompoundAssign -> p2.last_expr_is_assignment
   }
   #(
-    p_out,
+    Parser(
+      ..p2,
+      scopes: class_scopes.mark_assign_targets(p2.scopes, lhs),
+      last_expr_assignable: False,
+      last_expr_is_assignment:,
+    ),
     ast.AssignmentExpression(
       operator: op,
       left: lhs,

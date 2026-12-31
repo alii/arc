@@ -392,6 +392,16 @@ pub fn seq(bs: List(Build(a))) -> Build(List(a)) {
   }
 }
 
+pub fn read_captures(captures: List(state.Capture)) -> Build(List(ir.Value)) {
+  list.map(captures, fn(capture) {
+    case capture.boxed {
+      True -> host("box_get", [capture.held])
+      False -> pure(capture.held)
+    }
+  })
+  |> seq
+}
+
 fn number_guard(v: ir.Value) -> Build(#(ir.Value, Bool)) {
   fn(e, k) {
     case is_known_number(e, v) {

@@ -10,6 +10,7 @@ import arc/compiler/scope.{
 }
 import gleam/bool
 import gleam/dict.{type Dict}
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -106,7 +107,29 @@ pub type NameRef {
 
 // order_stamp is next_id at the write, so later scopes compare greater
 pub type AssignRef {
-  AssignRef(scope: ScopeId, name: String, order_stamp: ScopeId)
+  AssignRef(
+    scope: ScopeId,
+    name: String,
+    order_stamp: ScopeId,
+    // the innermost region the write is in, 0 for none
+    region: Int,
+  )
+}
+
+/// Code that may run again, or in another order than it is written in: a loop
+/// or a class body. A write in it may run after anything else in it.
+pub type Region {
+  // scopes opened in it have an id from opens until closes
+  Region(outer: Int, opens: ScopeId, closes: ScopeId)
+}
+
+pub type Regions {
+  Regions(
+    // numbered from 1
+    all: Dict(Int, Region),
+    // the innermost open one, 0 for none
+    current: Int,
+  )
 }
 
 pub type TryAssignRef {
@@ -128,6 +151,7 @@ pub type ScopeBuilder {
     assign_refs: List(AssignRef),
     // the length of assign_refs
     assign_count: Int,
+    regions: Regions,
     try_scopes: List(ScopeId),
     try_assign_refs: List(TryAssignRef),
     // the length of try_assign_refs
@@ -163,6 +187,7 @@ pub fn init(root_kind: ScopeKind, source: BitArray) -> ScopeBuilder {
     ref_count: 0,
     assign_refs: [],
     assign_count: 0,
+    regions: Regions(all: dict.new(), current: 0),
     try_scopes: [],
     try_assign_refs: [],
     try_assign_count: 0,
@@ -349,7 +374,85 @@ pub fn ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
   )
 }
 
+pub fn enter_region(sb: ScopeBuilder) -> ScopeBuilder {
+  let Regions(all:, current: outer) = sb.regions
+  let current = dict.size(all) + 1
+  let region = Region(outer:, opens: sb.next_id, closes: sb.next_id)
+  let all = dict.insert(all, current, region)
+  ScopeBuilder(..sb, regions: Regions(all:, current:))
+}
+
+pub fn leave_region(sb: ScopeBuilder) -> ScopeBuilder {
+  let Regions(all:, current:) = sb.regions
+  let assert Ok(region) = dict.get(all, current)
+    as "scope_builder.leave_region: no region is open"
+  let all = dict.insert(all, current, Region(..region, closes: sb.next_id))
+  ScopeBuilder(..sb, regions: Regions(all:, current: region.outer))
+}
+
+/// leaves a region that turned out to run once and in order
+pub fn drop_region(sb: ScopeBuilder) -> ScopeBuilder {
+  let Regions(all:, current:) = sb.regions
+  let assert Ok(region) = dict.get(all, current)
+    as "scope_builder.drop_region: no region is open"
+  ScopeBuilder(..sb, regions: Regions(all:, current: region.outer))
+}
+
+/// The order stamp of a write to a name that the scope `declared_in` declares.
+/// A region that the name comes from outside of is over only where it closes.
+/// One that the name is declared inside makes a new binding each time round.
+pub fn settled_stamp(
+  sb: ScopeBuilder,
+  write: AssignRef,
+  declared_in: ScopeId,
+) -> ScopeId {
+  settle(sb.regions.all, write.region, declared_in, write.order_stamp)
+}
+
+fn settle(
+  regions: Dict(Int, Region),
+  region: Int,
+  declared_in: ScopeId,
+  stamp: ScopeId,
+) -> ScopeId {
+  case dict.get(regions, region) {
+    Ok(Region(outer:, opens:, closes:)) if declared_in < opens ->
+      settle(regions, outer, declared_in, int.max(stamp, closes))
+    Ok(_) | Error(Nil) -> stamp
+  }
+}
+
+/// Moves the writes recorded between two earlier readings of this builder to
+/// where it is now. That suits code that runs after what is written behind it.
+pub fn delay_writes(
+  sb: ScopeBuilder,
+  from from: ScopeBuilder,
+  to to: ScopeBuilder,
+) -> ScopeBuilder {
+  use <- bool.guard(to.assign_count == from.assign_count, sb)
+  let #(later, rest) =
+    list.split(sb.assign_refs, sb.assign_count - to.assign_count)
+  let #(delayed, earlier) =
+    list.split(rest, to.assign_count - from.assign_count)
+  let delayed =
+    list.map(delayed, fn(write) { AssignRef(..write, order_stamp: sb.next_id) })
+  ScopeBuilder(..sb, assign_refs: list.flatten([later, delayed, earlier]))
+}
+
 pub fn assign_ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
+  assign_ref_at(sb, name, sb.next_id)
+}
+
+/// a function declaration is written when its scope is entered
+pub fn hoisted_ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
+  assign_ref_at(sb, name, 0)
+}
+
+fn assign_ref_at(
+  sb: ScopeBuilder,
+  name: String,
+  order_stamp: ScopeId,
+) -> ScopeBuilder {
   let #(try_assign_refs, try_assign_count) = case sb.try_scopes {
     [try_scope, ..] -> #(
       [TryAssignRef(scope: sb.current, name:, try_scope:), ..sb.try_assign_refs],
@@ -357,7 +460,13 @@ pub fn assign_ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
     )
     [] -> #(sb.try_assign_refs, sb.try_assign_count)
   }
-  let assign_ref = AssignRef(scope: sb.current, name:, order_stamp: sb.next_id)
+  let assign_ref =
+    AssignRef(
+      scope: sb.current,
+      name:,
+      order_stamp:,
+      region: sb.regions.current,
+    )
   ScopeBuilder(
     ..sb,
     assign_refs: [assign_ref, ..sb.assign_refs],
@@ -972,9 +1081,13 @@ pub fn forget_inside(
     }),
     ref_count: before.ref_count + list.length(free),
     assign_refs: list.fold(writes, before.assign_refs, fn(refs, write) {
-      [AssignRef(scope: fn_id, name: write.0, order_stamp: write.1), ..refs]
+      [
+        AssignRef(scope: fn_id, name: write.0, order_stamp: write.1, region: 0),
+        ..refs
+      ]
     }),
     assign_count: before.assign_count + list.length(writes),
+    regions: before.regions,
     try_assign_refs: list.fold(
       try_writes,
       before.try_assign_refs,

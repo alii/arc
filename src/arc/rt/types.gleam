@@ -1695,7 +1695,7 @@ pub type ObjKind {
     birth: FnBirth,
   )
   HostObj(payload: HostTerm)
-  ErrorObj(stack: String)
+  ErrorObj(stack: ErrorStack)
   MapObj(entries: OrderedEntries(MapKey, JsVal))
   SetObj(entries: OrderedEntries(MapKey, JsVal))
   WeakMapObj(entries: Dict(WeakKey, JsVal))
@@ -2251,6 +2251,13 @@ pub type FrameInfo {
   FrameInfo(name: String, script: String, line: Int)
   // the interpreter's `behind` innermost frames, which nothing has looked at yet
   Unlisted(innermost: RunningFrame, line: Int, behind: Int)
+}
+
+/// see arc/rt/error_stack
+pub type ErrorStack {
+  /// the message is a string, and every frame a FrameInfo
+  Stack(name: String, message: JsVal, frames: List(FrameInfo))
+  NoStack
 }
 
 pub type RunningFrame

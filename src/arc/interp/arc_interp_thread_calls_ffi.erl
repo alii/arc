@@ -306,30 +306,37 @@ call_plain(Fn, St, ?ENV, Site, Args, This, Token) ->
         ?NONE -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end.
 
+%% Call runs a builtin on A1, which tells it what is running, and General is for
+%% when the calls are nested too deep
+-define(NATIVELY(A1, Call, General),
+        case F#frame.depth of
+            Depth when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
+                #agent{call_depth = Synced, frames = Frames} = A,
+                Line = ?AT_LINE,
+                Frames1 = case Frames of
+                    [#frame_info{line = Line} | _] when Synced =:= Depth -> Frames;
+                    _ -> [{unlisted, F, Line, Depth - Synced} | Frames]
+                end,
+                A1 = A#agent{call_depth = Depth + 1, frames = Frames1},
+                try Call of
+                    {V, #agent{next_id = Id, gc_at = Due} = A2}
+                      when Id >= Due, F#frame.outer_depth =:= 0 ->
+                        A3 = A2#agent{call_depth = Synced, frames = Frames},
+                        ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A3, C, ?RS, ?PC1 - 1));
+                    {V, #agent{} = A2} ->
+                        ?GO(?NEXT, V, St, A2#agent{call_depth = Synced, frames = Frames})
+                catch
+                    error:?JS_THROW(A2, Thrown) ->
+                        ?CORE:threw(Thrown, St, F, L,
+                                    A2#agent{call_depth = Synced, frames = Frames}, C, ?RS,
+                                    ?PC1 - 1)
+                end;
+            _ -> General
+        end).
+
 dispatch(Fn, St, ?ENV, Site, Args, This, Token) ->
-    case F#frame.depth of
-        Depth when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
-            #agent{call_depth = Synced, frames = Frames} = A,
-            Line = ?AT_LINE,
-            Frames1 = case Frames of
-                [#frame_info{line = Line} | _] when Synced =:= Depth -> Frames;
-                _ -> [{unlisted, F, Line, Depth - Synced} | Frames]
-            end,
-            A1 = A#agent{call_depth = Depth + 1, frames = Frames1},
-            try 'arc@rt@builtins':dispatch_native(A1, Token, This, Args) of
-                {V, #agent{next_id = Id, gc_at = Due} = A2}
-                  when Id >= Due, F#frame.outer_depth =:= 0 ->
-                    A3 = A2#agent{call_depth = Synced, frames = Frames},
-                    ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A3, C, ?RS, ?PC1 - 1));
-                {V, #agent{} = A2} ->
-                    ?GO(?NEXT, V, St, A2#agent{call_depth = Synced, frames = Frames})
-            catch
-                error:?JS_THROW(A2, Thrown) ->
-                    ?CORE:threw(Thrown, St, F, L, A2#agent{call_depth = Synced, frames = Frames},
-                                C, ?RS, ?PC1 - 1)
-            end;
-        _ -> call_general(Fn, St, ?ENV, Site, Args, This)
-    end.
+    ?NATIVELY(A1, 'arc@rt@builtins':dispatch_native(A1, Token, This, Args),
+              call_general(Fn, St, ?ENV, Site, Args, This)).
 
 %% a loop that only calls has no safepoint, and neither has every callee
 call_general(Fn, St, ?ENV, Site, Args, This)
@@ -419,6 +426,8 @@ construct({?HANDLE_TAG, H} = Fn, St, ?ENV, Site, Args, NewTarget) ->
                     {_, A1} = 'arc@interp@thread':first_call(A, Fn, Template),
                     construct(Fn, St, F, L, A1, C, ?RS, Site, Args, NewTarget)
             end;
+        {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, true}, _, _, _, _, _} ->
+            construct_native(Fn, St, ?ENV, Site, Args, NewTarget, Token);
         _ -> construct_general(Fn, St, ?ENV, Site, Args, NewTarget)
     end;
 construct(Fn, St, ?ENV, Site, Args, NewTarget) ->
@@ -457,6 +466,10 @@ made_for(A, {?HANDLE_TAG, H} = NewTarget) ->
 at_home(#agent{cells = Cells} = A, H, Proto) ->
     Cell = arc_rt_arena_ffi:get(H, Cells),
     with_kind(A, H, Cell, (element(?SOBJECT_KIND, Cell))#bytecode_fn{home_object = {?SOME, Proto}}).
+
+construct_native(Fn, St, ?ENV, Site, Args, NewTarget, Token) ->
+    ?NATIVELY(A1, 'arc@rt@builtins':dispatch_native_construct(A1, Token, Args, NewTarget),
+              construct_general(Fn, St, ?ENV, Site, Args, NewTarget)).
 
 construct_general(Fn, St, ?ENV, Site, Args, NewTarget) ->
     Pc = ?PC1 - 1,
