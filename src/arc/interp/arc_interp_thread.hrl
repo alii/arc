@@ -219,7 +219,7 @@
             ?IN_R5 -> Here = ?IN_R5, Closure;
             ?IN_R6 -> Here = ?IN_R6, Closure;
             ?IN_R7 -> Here = ?IN_R7, Closure;
-            Here when is_integer(Here), Here > 0 -> Closure
+            Here when ?IS_PLACE(Here) -> Closure
         end).
 
 %% one closure for each place a local operand can be, found with no test
@@ -244,8 +244,13 @@
             _ -> ?PUSHING(S, begin X = element(I, L), Body end)
         end).
 
-%% a builder that checks this hands its closures an N they can call unchecked
+%% what a builder checks of what it hands to its closures needs no check in them:
+%% an N to call, a local operand, a call site
 -define(IS_OP(N), is_function(N, 18)).
+-define(IS_PLACE(I), is_integer(I), I >= ?IN_R0, I =< 16#FFFFFF).
+-define(IS_SITE(Site),
+        tuple_size(Site) =:= 4, is_integer(element(4, Site)), element(4, Site) >= 0,
+        element(4, Site) =< ?KEEP_NOTHING + ?KEEP_ALL_REGS).
 
 %% a literal position in a tuple of known size is a copy, not a bif call
 -define(AT1(Tuple, V), 1 -> setelement(1, Tuple, V)).

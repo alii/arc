@@ -195,7 +195,8 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
                 ?STAY,
                 Slow
         end).
--define(HAS_SLOT(Seen, At), is_integer(Seen), is_integer(At), At >= 0).
+-define(HAS_SLOT(Seen, At), is_integer(Seen), is_integer(At), At >= 0,
+        At < ?MAX_SHAPE_SLOTS).
 -define(GET_ON_PROTO,
         case ?ID_IS_EXACT(Id) of
             true ->
@@ -296,22 +297,26 @@ get_field_keep({_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
 get_field_keep({_, Id, _} = K, _, N, Pc) when ?IS_OP(N) ->
     ?FN -> get_hashed(T, [T | St], ?ENV, N, Pc, Id, K) end.
 
-get_local_field(I, {_, Id, _} = K, {Seen, At}, S, N, Pc) when ?IS_OP(N), ?HAS_SLOT(Seen, At) ->
+get_local_field(I, {_, Id, _} = K, {Seen, At}, S, N, Pc)
+  when ?IS_OP(N), ?HAS_SLOT(Seen, At), ?IS_PLACE(I) ->
     ?PLACED_FEW(I, S, Recv, ?OWN_SLOT(?PUSH_FOUND, get(Recv, St, ?ENV1, N, Pc, Id, K)));
-get_local_field(I, {_, Id, _} = K, {Seen, -1}, S, N, Pc) when ?IS_OP(N), is_integer(Seen) ->
+get_local_field(I, {_, Id, _} = K, {Seen, -1}, S, N, Pc)
+  when ?IS_OP(N), is_integer(Seen), ?IS_PLACE(I) ->
     ?PUSHING(S, begin Recv = ?RD(I), ?GET_ON_PROTO end);
-get_local_field(I, {_, Id, _} = K, {Seen, At, {Known, Place, Id1}}, S, N, Pc) when ?IS_OP(N) ->
+get_local_field(I, {_, Id, _} = K, {Seen, At, {Known, Place, Id1}}, S, N, Pc)
+  when ?IS_OP(N), ?IS_PLACE(I) ->
     ?PUSHING(S, begin Recv = ?RD(I), ?GET_ON_KNOWN end);
-get_local_field(I, {_, Id, _} = K, _, S, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
+get_local_field(I, {_, Id, _} = K, _, S, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id), ?IS_PLACE(I) ->
     ?PLACED(I, S, X, get_exact(X, St, ?ENV, N, Pc, Id, K));
-get_local_field(I, {_, Id, _} = K, _, S, N, Pc) when ?IS_OP(N) ->
+get_local_field(I, {_, Id, _} = K, _, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I) ->
     ?PLACED(I, S, X, get_hashed(X, St, ?ENV, N, Pc, Id, K)).
 
 get_local_field_keep(I, {_, Id, _} = K, {Seen, At}, S, N, Pc)
-  when ?IS_OP(N), ?HAS_SLOT(Seen, At) ->
+  when ?IS_OP(N), ?HAS_SLOT(Seen, At), ?IS_PLACE(I) ->
     ?PLACED_FEW(I, S, Recv,
                 ?OWN_SLOT(?GO1(N, V, [Recv | St]), get(Recv, [Recv | St], ?ENV1, N, Pc, Id, K)));
-get_local_field_keep(I, {_, Id, _} = K, {Seen, -1}, S, N, Pc) when ?IS_OP(N), is_integer(Seen) ->
+get_local_field_keep(I, {_, Id, _} = K, {Seen, -1}, S, N, Pc)
+  when ?IS_OP(N), is_integer(Seen), ?IS_PLACE(I) ->
     case S of
         e ->
             fun(_, St0, ?ENV) ->
@@ -327,7 +332,7 @@ get_local_field_keep(I, {_, Id, _} = K, {Seen, -1}, S, N, Pc) when ?IS_OP(N), is
             end
     end;
 get_local_field_keep(I, {_, Id, _} = K, {Seen, At, {Known, Place, Id1}}, S, N, Pc)
-  when ?IS_OP(N) ->
+  when ?IS_OP(N), ?IS_PLACE(I) ->
     case S of
         e ->
             fun(_, St0, ?ENV) ->
@@ -342,9 +347,10 @@ get_local_field_keep(I, {_, Id, _} = K, {Seen, At, {Known, Place, Id1}}, S, N, P
                 ?GET_ON_KNOWN
             end
     end;
-get_local_field_keep(I, {_, Id, _} = K, _, S, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
+get_local_field_keep(I, {_, Id, _} = K, _, S, N, Pc)
+  when ?IS_OP(N), ?ID_IS_EXACT(Id), ?IS_PLACE(I) ->
     ?PLACED(I, S, X, get_exact(X, [X | St], ?ENV, N, Pc, Id, K));
-get_local_field_keep(I, {_, Id, _} = K, _, S, N, Pc) when ?IS_OP(N) ->
+get_local_field_keep(I, {_, Id, _} = K, _, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I) ->
     ?PLACED(I, S, X, get_hashed(X, [X | St], ?ENV, N, Pc, Id, K)).
 
 -compile({inline, [get/22]}).
@@ -358,18 +364,18 @@ call(Recv, St, ?ENV, Site, Args, Id, K) when ?ID_IS_EXACT(Id) ->
 call(Recv, St, ?ENV, Site, Args, Id, K) ->
     call_hashed(Recv, St, ?ENV, Site, Args, Id, K).
 
-field_call({_, Id, _} = K, {Seen, At}, Site) when ?HAS_SLOT(Seen, At) ->
+field_call({_, Id, _} = K, {Seen, At}, Site) when ?HAS_SLOT(Seen, At), ?IS_SITE(Site) ->
     Args = [],
     fun(Recv, St, ?ENV) -> ?OWN_SLOT(?CALL_FOUND, call(Recv, St, ?ENV1, ?CALL_MORE, Id, K)) end;
-field_call({_, Id, _} = K, {Seen, -1}, Site) when is_integer(Seen) ->
+field_call({_, Id, _} = K, {Seen, -1}, Site) when is_integer(Seen), ?IS_SITE(Site) ->
     Args = [],
     fun(Recv, St, ?ENV) -> ?CALL_ON_PROTO end;
-field_call({_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, Site) ->
+field_call({_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, Site) when ?IS_SITE(Site) ->
     Args = [],
     fun(Recv, St, ?ENV) -> ?CALL_ON_KNOWN end;
-field_call({_, Id, _} = K, _, Site) when ?ID_IS_EXACT(Id) ->
+field_call({_, Id, _} = K, _, Site) when ?ID_IS_EXACT(Id), ?IS_SITE(Site) ->
     ?FN -> call_exact(T, St, ?ENV, Site, [], Id, K) end;
-field_call({_, Id, _} = K, _, Site) ->
+field_call({_, Id, _} = K, _, Site) when ?IS_SITE(Site) ->
     ?FN -> call_hashed(T, St, ?ENV, Site, [], Id, K) end.
 
 %% the method is read before the argument can throw
@@ -380,39 +386,45 @@ field_call({_, Id, _} = K, _, Site) ->
                 Args = [Arg],
                 Call
         end).
-field_call1({_, Id, _} = K, {Seen, At}, J, Site) when ?HAS_SLOT(Seen, At) ->
+field_call1({_, Id, _} = K, {Seen, At}, J, Site)
+  when ?HAS_SLOT(Seen, At), ?IS_PLACE(J), ?IS_SITE(Site) ->
     fun(Recv, St, ?ENV) ->
         ?WITH_ARG(?OWN_SLOT(?CALL_FOUND, call(Recv, St, ?ENV1, ?CALL_MORE, Id, K)))
     end;
-field_call1({_, Id, _} = K, {Seen, -1}, J, Site) when is_integer(Seen) ->
+field_call1({_, Id, _} = K, {Seen, -1}, J, Site)
+  when is_integer(Seen), ?IS_PLACE(J), ?IS_SITE(Site) ->
     fun(Recv, St, ?ENV) -> ?WITH_ARG(?CALL_ON_PROTO) end;
-field_call1({_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, J, Site) ->
+field_call1({_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, J, Site)
+  when ?IS_PLACE(J), ?IS_SITE(Site) ->
     fun(Recv, St, ?ENV) -> ?WITH_ARG(?CALL_ON_KNOWN) end;
-field_call1({_, Id, _} = K, _, J, Site) when ?ID_IS_EXACT(Id) ->
+field_call1({_, Id, _} = K, _, J, Site) when ?ID_IS_EXACT(Id), ?IS_PLACE(J), ?IS_SITE(Site) ->
     fun(Recv, St, ?ENV) ->
         ?WITH_ARG(call_exact(Recv, St, ?ENV, Site, Args, Id, K))
     end;
-field_call1({_, Id, _} = K, _, J, Site) ->
+field_call1({_, Id, _} = K, _, J, Site) when ?IS_PLACE(J), ?IS_SITE(Site) ->
     fun(Recv, St, ?ENV) ->
         ?WITH_ARG(call_hashed(Recv, St, ?ENV, Site, Args, Id, K))
     end.
 
 local_field_call(I, {_, Id, _} = K, {Seen, At}, S, Site)
-  when ?HAS_SLOT(Seen, At) ->
+  when ?HAS_SLOT(Seen, At), ?IS_PLACE(I), ?IS_SITE(Site) ->
     Args = [],
     ?PUSHING(S, begin
         Recv = ?RD(I),
         ?OWN_SLOT(?CALL_FOUND, call(Recv, St, ?ENV1, ?CALL_MORE, Id, K))
     end);
-local_field_call(I, {_, Id, _} = K, {Seen, -1}, S, Site) when is_integer(Seen) ->
+local_field_call(I, {_, Id, _} = K, {Seen, -1}, S, Site)
+  when is_integer(Seen), ?IS_PLACE(I), ?IS_SITE(Site) ->
     Args = [],
     ?PUSHING(S, begin Recv = ?RD(I), ?CALL_ON_PROTO end);
-local_field_call(I, {_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, S, Site) ->
+local_field_call(I, {_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, S, Site)
+  when ?IS_PLACE(I), ?IS_SITE(Site) ->
     Args = [],
     ?PUSHING(S, begin Recv = ?RD(I), ?CALL_ON_KNOWN end);
-local_field_call(I, {_, Id, _} = K, _, S, Site) when ?ID_IS_EXACT(Id) ->
+local_field_call(I, {_, Id, _} = K, _, S, Site)
+  when ?ID_IS_EXACT(Id), ?IS_PLACE(I), ?IS_SITE(Site) ->
     ?PLACED(I, S, X, call_exact(X, St, ?ENV, Site, [], Id, K));
-local_field_call(I, {_, Id, _} = K, _, S, Site) ->
+local_field_call(I, {_, Id, _} = K, _, S, Site) when ?IS_PLACE(I), ?IS_SITE(Site) ->
     ?PLACED(I, S, X, call_hashed(X, St, ?ENV, Site, [], Id, K)).
 
 -define(SIZED(Of, At), {Of} -> case D of At end).
@@ -492,27 +504,29 @@ put(V, St, ?ENV, N, Pc, Out, Id, K, Recv) -> put_hashed(V, St, ?ENV, N, Pc, Out,
 
 %% built with nothing in T
 put_local_field(local, I, J, {_, Id, _} = K, {Seen, At}, N, Pc)
-  when ?IS_OP(N), ?HAS_SLOT(Seen, At) ->
+  when ?IS_OP(N), ?HAS_SLOT(Seen, At), ?IS_PLACE(I), ?IS_PLACE(J) ->
     D = At + 1,
     Out = e,
     ?FN -> ?UNLESS_TDZ(?RD(J), begin Recv = ?RD(I), ?OVER_SLOT end) end;
 put_local_field(const, I, V, {_, Id, _} = K, {Seen, At}, N, Pc)
-  when ?IS_OP(N), ?HAS_SLOT(Seen, At) ->
+  when ?IS_OP(N), ?HAS_SLOT(Seen, At), ?IS_PLACE(I) ->
     D = At + 1,
     Out = e,
     ?FN ->
         Recv = ?RD(I),
         ?OVER_SLOT
     end;
-put_local_field(local, I, J, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
+put_local_field(local, I, J, {_, Id, _} = K, _, N, Pc)
+  when ?IS_OP(N), ?ID_IS_EXACT(Id), ?IS_PLACE(I), ?IS_PLACE(J) ->
     ?PUT_LOCAL_LOCAL(put_exact);
-put_local_field(local, I, J, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N) ->
+put_local_field(local, I, J, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?IS_PLACE(I), ?IS_PLACE(J) ->
     ?PUT_LOCAL_LOCAL(put_hashed);
 put_local_field(const, 1, V, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
     ?FN -> put_exact(V, St, ?ENV, N, Pc, e, Id, K, element(1, L)) end;
-put_local_field(const, I, V, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
+put_local_field(const, I, V, {_, Id, _} = K, _, N, Pc)
+  when ?IS_OP(N), ?ID_IS_EXACT(Id), ?IS_PLACE(I) ->
     ?FN -> put_exact(V, St, ?ENV, N, Pc, e, Id, K, ?RD(I)) end;
-put_local_field(const, I, V, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N) ->
+put_local_field(const, I, V, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?IS_PLACE(I) ->
     ?FN -> put_hashed(V, St, ?ENV, N, Pc, e, Id, K, ?RD(I)) end.
 
 -define(FILLING(This, Slots, Unset),
@@ -536,7 +550,8 @@ first_fields(1, Ids, [2, 3], Shape, Offs, OneByOne, N) when ?IS_OP(OneByOne), ?I
 first_fields(1, Ids, [2, 3, 4], Shape, Offs, OneByOne, N) when ?IS_OP(OneByOne), ?IS_OP(N) ->
     ?FILLING(element(1, L), {element(2, L), element(3, L), element(4, L)},
              {V1, V2, V3} when not (?SET(V1) andalso ?SET(V2) andalso ?SET(V3)));
-first_fields(I, Ids, Sources, Shape, Offs, OneByOne, N) when ?IS_OP(OneByOne), ?IS_OP(N) ->
+first_fields(I, Ids, Sources, Shape, Offs, OneByOne, N)
+  when ?IS_OP(OneByOne), ?IS_OP(N), ?IS_PLACE(I) ->
     ?FILLING(?RD(I), gather(Sources, L, ?RS, []), unset).
 
 gather([{V} | Sources], L, ?RS, Acc) -> gather(Sources, L, ?RS, [V | Acc]);
@@ -699,10 +714,10 @@ get_elem_keep(N, Pc) when ?IS_OP(N) ->
         end
     end.
 
-get_elem_locals(I, J, S, N, Pc) when ?IS_OP(N) ->
+get_elem_locals(I, J, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I), ?IS_PLACE(J) ->
     ?PUSHING(S, elem(?RD(J), St, ?ENV, N, Pc, ?RD(I))).
 
-get_elem_post_inc(I, J, S, N, Pc) when ?IS_OP(N) ->
+get_elem_post_inc(I, J, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I), ?IS_PLACE(J) ->
     ?PUSHING(S, begin
         Recv = ?RD(I),
         case ?RD(J) of
