@@ -27,7 +27,7 @@
                      unhandled_rejections, old_gen, young_start,
                      major_live, minors_since_major, plain_index_protos,
                      async_context_mapping, lazy_code, threaded, threaded_before,
-                     thread_keys, draft_runs, next_template_id, unit_texts, kept,
+                     thread_keys, draft_runs, callees, next_template_id, unit_texts, kept,
                      template_objects, host_fns, realms, import_hook, waiters, tz_zones,
                      checked_subject}).
 -record(state, {agent, pc, stack, locals, frame}).
@@ -236,7 +236,45 @@
 -define(OF15, ?OF14, _).
 -define(OF16, ?OF15, _).
 
+-define(META(A), ((A#agent.store)#store.meta)).
 -define(CELLS(A), A#agent.cells).
 -define(SAFE(N), ((N) =< ?MAX_SAFE_INT andalso (N) >= -?MAX_SAFE_INT)).
+
+-define(CALLEE_FRAME(ReturnTo, Depth),
+        #frame{func = Template, unit_id = Unit, return_to = ReturnTo, outer_depth = Outer,
+               depth = Depth, try_stack = [], call_args = Args, eval_env = ?NONE,
+               realm = Realm}).
+-define(SAVED(CtorThis),
+        (case ?MODE band (?KEEP_NOTHING - 1) of
+             ?KEEP_PLAIN ->
+                 #saved_thread{caller = F, pc = ?PC1, stack = St, locals = L,
+                               constructor_this = CtorThis, next = ?NEXT, code = C};
+             ?KEEP_REGS ->
+                 #saved_regs{caller = F, pc = ?PC1, stack = St, locals = L,
+                             constructor_this = CtorThis, next = ?NEXT, code = C,
+                             ?FEW_REGS};
+             _ ->
+                 #saved_all_regs{caller = F, pc = ?PC1, stack = St, locals = L,
+                                 constructor_this = CtorThis, next = ?NEXT, code = C,
+                                 ?ALL_REGS}
+         end)).
+
+%% the callee known as Id at Place when that is still there, and else is Other
+-define(KNOWN_CALLEE(Place, Id, H, Takes, Enter, Other),
+        (case F of
+             #frame{outer_depth = Outer, depth = Depth, realm = Realm}
+               when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
+                    ?MODE < ?KEEP_NOTHING ->
+                 case element(Place, (?META(A))#store_meta.callees) of
+                     {Id, H, Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table} ->
+                         Enter;
+                     _ -> Other
+                 end;
+             _ -> Other
+         end)).
+%% runs that callee, in the caller's own run
+-define(ENTER(Fn, This),
+        Entry(This, Args, ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A, Table, Fn, Home,
+              undefined, Start)).
 
 -endif.

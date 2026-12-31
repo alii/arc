@@ -110,6 +110,7 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
       threaded_before: _,
       thread_keys: _,
       draft_runs: _,
+      callees: _,
       next_template_id:,
       unit_texts:,
       kept: _,

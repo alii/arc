@@ -275,6 +275,56 @@ get_local_field_keep(I, {_, Id, _} = K, _, S, N, Pc) when ?IS_OP(N), ?ID_IS_EXAC
 get_local_field_keep(I, {_, Id, _} = K, _, S, N, Pc) when ?IS_OP(N) ->
     ?PLACED(I, S, X, get_hashed(X, [X | St], ?ENV, N, Pc, Id, K)).
 
+%% ?CALL_ON_PROTO where the call before went to Known. A method found on the way
+%% up stays the one to call while each object up to its own is the same term
+-define(ON_KNOWN(Walk, PropText, Hit),
+        case Recv of
+            {?HANDLE_TAG, H} ->
+                Cells = ?CELLS(A),
+                case arena_get(H, Cells) of
+                    {?SSHAPEDOBJECT_TAG, Seen, {?SOME, {?HANDLE_TAG, P}} = Above, _, _} ->
+                        case arena_get(P, Cells) of
+                            Cell when P =:= At, Cell =:= Holder -> Hit;
+                            {?SOBJECT_TAG, Kind, Proto, Props, _, _, _} ->
+                                ?ON_PLAIN(Walk, ?CALL_MORE, PropText, ?CALL_FOUND, ?CALL_MISSED,
+                                          ?MAX_PROTO_HOPS - 1);
+                            _ ->
+                                Walk(Recv, St, ?ENV, ?CALL_MORE, Id, K, Cells, Above,
+                                     ?MAX_PROTO_HOPS)
+                        end;
+                    _ -> call(Recv, St, ?ENV, ?CALL_MORE, Id, K)
+                end;
+            _ -> call(Recv, St, ?ENV, ?CALL_MORE, Id, K)
+        end).
+-define(CALL_ON_KNOWN(Hit),
+        case ?ID_IS_EXACT(Id) of
+            true -> ?ON_KNOWN(call_walk_exact, true, Hit);
+            false -> ?ON_KNOWN(call_walk_hashed, ?SAME_NAME, Hit)
+        end).
+%% Known says who the method was, as {Method, Place, Id}, when Holder has it
+%% itself, and else is {the next holder, Known}
+-define(CALL_METHOD,
+        ?KNOWN_CALLEE(Place, Id1, _, _, ?ENTER(Method, Recv),
+                      ?CALLS:call(Method, St, ?ENV, Site, Args, Recv))).
+-define(FURTHER(Known), call_walk_known(Recv, St, ?ENV, ?CALL_MORE, Id, K, Cells, Next, Known)).
+call_walk_known(Recv, St, ?ENV, ?CALL_MORE, Id, K, Cells, From, {Holder, Known}) ->
+    {?SOME, {?HANDLE_TAG, H}} = From,
+    case arena_get(H, Cells) of
+        Holder ->
+            case Known of
+                {Method, Place, Id1} -> ?CALL_METHOD;
+                _ -> call_walk_known(Recv, St, ?ENV, ?CALL_MORE, Id, K, Cells, above(Holder), Known)
+            end;
+        {?SOBJECT_TAG, Kind, Proto, Props, _, _, _} ->
+            ?ON_PLAIN(call_walk_hashed, ?CALL_MORE, ?SAME_NAME, ?CALL_FOUND, ?CALL_MISSED,
+                      ?MAX_PROTO_HOPS - 1);
+        _ -> call_walk_hashed(Recv, St, ?ENV, ?CALL_MORE, Id, K, Cells, From, ?MAX_PROTO_HOPS)
+    end.
+
+-compile({inline, [above/1]}).
+above({?SOBJECT_TAG, _, Above, _, _, _, _}) -> Above;
+above({?SSHAPEDOBJECT_TAG, _, Above, _, _}) -> Above.
+
 -compile({inline, [get/18]}).
 get(Recv, St, ?ENV, N, Pc, Id, K) when ?ID_IS_EXACT(Id) ->
     get_exact(Recv, St, ?ENV, N, Pc, Id, K);
@@ -293,6 +343,13 @@ field_call({_, Id, _} = K, {Seen, At}, Site) when ?HAS_SLOT(Seen, At) ->
 field_call({_, Id, _} = K, {Seen, -1}, Site) when is_integer(Seen) ->
     Args = [],
     fun(Recv, St, ?ENV) -> ?CALL_ON_PROTO end;
+field_call({_, Id, _} = K, {Seen, At, Holder, {Method, Place, Id1}}, Site) ->
+    Args = [],
+    fun(Recv, St, ?ENV) -> ?CALL_ON_KNOWN(?CALL_METHOD) end;
+field_call({_, Id, _} = K, {Seen, At, Holder, Known}, Site) ->
+    Args = [],
+    Next = above(Holder),
+    fun(Recv, St, ?ENV) -> ?CALL_ON_KNOWN(?FURTHER(Known)) end;
 field_call({_, Id, _} = K, _, Site) when ?ID_IS_EXACT(Id) ->
     ?FN -> call_exact(T, St, ?ENV, Site, [], Id, K) end;
 field_call({_, Id, _} = K, _, Site) ->
@@ -313,6 +370,11 @@ field_call1({_, Id, _} = K, {Seen, At}, J, Site) when ?HAS_SLOT(Seen, At) ->
     end;
 field_call1({_, Id, _} = K, {Seen, -1}, J, Site) when is_integer(Seen) ->
     fun(Recv, St, ?ENV) -> ?WITH_ARG(?CALL_ON_PROTO) end;
+field_call1({_, Id, _} = K, {Seen, At, Holder, {Method, Place, Id1}}, J, Site) ->
+    fun(Recv, St, ?ENV) -> ?WITH_ARG(?CALL_ON_KNOWN(?CALL_METHOD)) end;
+field_call1({_, Id, _} = K, {Seen, At, Holder, Known}, J, Site) ->
+    Next = above(Holder),
+    fun(Recv, St, ?ENV) -> ?WITH_ARG(?CALL_ON_KNOWN(?FURTHER(Known))) end;
 field_call1({_, Id, _} = K, _, J, Site) when ?ID_IS_EXACT(Id) ->
     fun(Recv, St, ?ENV) ->
         ?WITH_ARG(call_exact(Recv, St, ?ENV, Site, Args, Id, K))
@@ -333,6 +395,13 @@ local_field_call(I, {_, Id, _} = K, {Seen, At}, S, Site)
 local_field_call(I, {_, Id, _} = K, {Seen, -1}, S, Site) when is_integer(Seen) ->
     Args = [],
     ?PUSHING(S, begin Recv = ?RD(I), ?CALL_ON_PROTO end);
+local_field_call(I, {_, Id, _} = K, {Seen, At, Holder, {Method, Place, Id1}}, S, Site) ->
+    Args = [],
+    ?PUSHING(S, begin Recv = ?RD(I), ?CALL_ON_KNOWN(?CALL_METHOD) end);
+local_field_call(I, {_, Id, _} = K, {Seen, At, Holder, Known}, S, Site) ->
+    Args = [],
+    Next = above(Holder),
+    ?PUSHING(S, begin Recv = ?RD(I), ?CALL_ON_KNOWN(?FURTHER(Known)) end);
 local_field_call(I, {_, Id, _} = K, _, S, Site) when ?ID_IS_EXACT(Id) ->
     ?PLACED(I, S, X, call_exact(X, St, ?ENV, Site, [], Id, K));
 local_field_call(I, {_, Id, _} = K, _, S, Site) ->

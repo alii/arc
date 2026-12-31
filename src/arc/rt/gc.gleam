@@ -5,24 +5,24 @@ import arc/rt/bytecode.{type SuspendedFrame, SuspendedFrame}
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type AsyncGenRequest, type Cell, type Handle, type IcEntry,
-  type Job, type JobQueue, type JsElements, type JsVal, type Kept, type ObjKind,
-  type PromiseReaction, type PromiseState, type Property, type ReactionHandler,
-  type Resume, type WeakKey, Agent, ArgumentsObj, ArrayBufferObj, ArrayIterator,
-  ArrayObj, AsyncFromSyncIterator, AsyncGenRequest, AsyncGeneratorObj, BigIntObj,
-  BooleanObj, BoundFn, BytecodeFn, CompiledFn, DataViewObj, DateObj, Dense,
-  DisposableStackObj, ErrorObj, FinalizationRegistryObj, GeneratorObj, Handle,
-  Handler, HostObj, IcCall, IcGlobal, IcInit, IcLiteral, IcOff, IcRead,
-  IdentityPassThrough, IntlObj, IteratorHelperObj, KHandle, Kept, MapIterator,
-  MapObj, ModuleNamespace, NativeFn, NoElements, NumberObj, Ordinary,
-  PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejected,
-  ProxyObj, RawJsonObj, RegExpObj, Registration, ResumeCompiled, ResumeFrame,
-  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGenerator, SObject,
-  SPromiseData, SShapedObject, SetIterator, SetObj, Sparse, Store,
-  StringIterator, StringObj, SymbolObj, TemporalObj, ThrowerPassThrough,
-  TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
-  WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
-  job_queue_to_list,
+  type Agent, type AsyncGenRequest, type Callees, type Cell, type Handle,
+  type IcEntry, type Job, type JobQueue, type JsElements, type JsVal, type Kept,
+  type ObjKind, type PromiseReaction, type PromiseState, type Property,
+  type ReactionHandler, type Resume, type WeakKey, Agent, ArgumentsObj,
+  ArrayBufferObj, ArrayIterator, ArrayObj, AsyncFromSyncIterator,
+  AsyncGenRequest, AsyncGeneratorObj, BigIntObj, BooleanObj, BoundFn, BytecodeFn,
+  CompiledFn, DataViewObj, DateObj, Dense, DisposableStackObj, ErrorObj,
+  FinalizationRegistryObj, GeneratorObj, Handle, Handler, HostObj, IcCall,
+  IcGlobal, IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
+  IteratorHelperObj, KHandle, Kept, MapIterator, MapObj, ModuleNamespace,
+  NativeFn, NoElements, NumberObj, Ordinary, PromiseFulfilled, PromiseObj,
+  PromisePending, PromiseReaction, PromiseRejected, ProxyObj, RawJsonObj,
+  RegExpObj, Registration, ResumeCompiled, ResumeFrame, SAsyncContext, SAsyncGen,
+  SBox, SDisposeCapability, SGenerator, SObject, SPromiseData, SShapedObject,
+  SetIterator, SetObj, Sparse, Store, StringIterator, StringObj, SymbolObj,
+  TemporalObj, ThrowerPassThrough, TypedArrayObj, WeakMapObj, WeakObjKey,
+  WeakRefObj, WeakSetObj, WeakSymKey, WrapForValidIteratorObj, classify,
+  job_queue_aged, job_queue_fresh, job_queue_to_list,
 }
 import gleam/dict
 import gleam/int
@@ -82,6 +82,8 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
       threaded_before: _,
       thread_keys: _,
       draft_runs: _,
+      // a dead one is dropped from it
+      callees: _,
       next_template_id: _,
       unit_texts: _,
       kept: _,
@@ -464,11 +466,15 @@ fn collect_above_kept(
         threaded_before: meta.threaded,
         thread_keys: dict.new(),
         draft_runs: dict.new(),
+        callees: keep_callees(meta.callees, cells),
         checked_subject: types.mk_string(""),
       ),
     ),
   )
 }
+
+@external(erlang, "arc_rt_callees_ffi", "keep")
+fn keep_callees(callees: Callees, cells: Arena(Cell)) -> Callees
 
 fn drop_handled_rejections(st: Agent) -> Agent {
   let meta = st.store.meta

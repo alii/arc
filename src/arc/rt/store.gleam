@@ -3,9 +3,9 @@ import arc/host_hooks.{type HostHooks}
 import arc/rt/arena
 import arc/rt/limits
 import arc/rt/types.{
-  type Agent, type Cell, type Handle, type JsOps, type JsVal, type ObjectKey,
-  type Property, type Store, type StoreMeta, Agent, DataProperty, Handle, JsOps,
-  SBox, Store, StoreMeta,
+  type Agent, type Callees, type Cell, type Handle, type JsOps, type JsVal,
+  type ObjectKey, type Property, type Store, type StoreMeta, Agent, DataProperty,
+  Handle, JsOps, SBox, Store, StoreMeta,
 }
 import gleam/dict
 import gleam/option.{None}
@@ -77,6 +77,7 @@ pub fn new() -> Store {
       threaded_before: dict.new(),
       thread_keys: dict.new(),
       draft_runs: dict.new(),
+      callees: no_callees(),
       next_template_id: 1,
       unit_texts: dict.new(),
       kept: types.Kept(
@@ -96,6 +97,9 @@ pub fn new() -> Store {
     ),
   )
 }
+
+@external(erlang, "arc_rt_callees_ffi", "new")
+fn no_callees() -> Callees
 
 fn unseeded_ops() -> JsOps {
   JsOps(

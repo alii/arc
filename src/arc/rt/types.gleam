@@ -2198,6 +2198,7 @@ pub type StoreMeta {
     // a full gc drops both
     thread_keys: Dict(Int, PropertyKey),
     draft_runs: Dict(Int, Int),
+    callees: Callees,
     next_template_id: Int,
     // the text of each unit that left functions for their first calls
     unit_texts: Dict(Int, UnitText),
@@ -2215,6 +2216,9 @@ pub type StoreMeta {
     checked_subject: JsVal,
   )
 }
+
+/// the functions that threaded code goes straight to, see arc_rt_callees_ffi
+pub type Callees
 
 /// cells an embedder asked to keep for good: ids below `below`, as `cells`
 /// held them then; a full gc leaves them alone. `below` 0 is nothing kept

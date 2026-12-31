@@ -1,29 +1,46 @@
 %% threaded code for calls and returns
 -module(arc_interp_thread_calls_ffi).
--export([call/2, call_method/2, call_new/2, call_constructor/2, apply_arguments/2,
+-export([call/3, call_method/3, call_new/2, call_constructor/2, apply_arguments/2,
          return/2, entry/1, draft_entry/1]).
--export([call/17, call_at/18, prepare/4]).
+-export([call/17, call_at/18, callee/1, prepare/4]).
 
 -include("arc_interp_thread.hrl").
 
-call(0, Site) ->
+call(0, Site, {none, _}) ->
     ?FN -> call(T, St, ?ENV, Site, [], undefined) end;
-call(1, Site) ->
+call(1, Site, {none, _}) ->
     ?FN ->
         [Fn | St1] = St,
         call(Fn, St1, ?ENV, Site, [T], undefined)
     end;
-call(2, Site) ->
+call(2, Site, {none, _}) ->
     ?FN ->
         [X, Fn | St1] = St,
         call(Fn, St1, ?ENV, Site, [X, T], undefined)
     end;
-call(3, Site) ->
+call(3, Site, {none, _}) ->
     ?FN ->
         [Y, X, Fn | St1] = St,
         call(Fn, St1, ?ENV, Site, [X, Y, T], undefined)
     end;
-call(Arity, Site) ->
+call(0, Site, {known, Place, Id}) ->
+    ?FN -> call_same(T, St, ?ENV, Site, [], undefined, Place, Id) end;
+call(1, Site, {known, Place, Id}) ->
+    ?FN ->
+        [Fn | St1] = St,
+        call_same(Fn, St1, ?ENV, Site, [T], undefined, Place, Id)
+    end;
+call(2, Site, {known, Place, Id}) ->
+    ?FN ->
+        [X, Fn | St1] = St,
+        call_same(Fn, St1, ?ENV, Site, [X, T], undefined, Place, Id)
+    end;
+call(3, Site, {known, Place, Id}) ->
+    ?FN ->
+        [Y, X, Fn | St1] = St,
+        call_same(Fn, St1, ?ENV, Site, [X, Y, T], undefined, Place, Id)
+    end;
+call(Arity, Site, _) ->
     ?FN -> call_popping(T, St, ?ENV, Site, [T], Arity - 1) end.
 
 call_popping(T, [Fn | St], ?ENV, Site, Args, 0) ->
@@ -31,27 +48,47 @@ call_popping(T, [Fn | St], ?ENV, Site, Args, 0) ->
 call_popping(T, [X | St], ?ENV, Site, Args, Left) ->
     call_popping(T, St, ?ENV, Site, [X | Args], Left - 1).
 
-call_method(0, Site) ->
+call_method(0, Site, {none, _}) ->
     ?FN ->
         [This | St1] = St,
         call(T, St1, ?ENV, Site, [], This)
     end;
-call_method(1, Site) ->
+call_method(1, Site, {none, _}) ->
     ?FN ->
         [Fn, This | St1] = St,
         call(Fn, St1, ?ENV, Site, [T], This)
     end;
-call_method(2, Site) ->
+call_method(2, Site, {none, _}) ->
     ?FN ->
         [X, Fn, This | St1] = St,
         call(Fn, St1, ?ENV, Site, [X, T], This)
     end;
-call_method(3, Site) ->
+call_method(3, Site, {none, _}) ->
     ?FN ->
         [Y, X, Fn, This | St1] = St,
         call(Fn, St1, ?ENV, Site, [X, Y, T], This)
     end;
-call_method(Arity, Site) ->
+call_method(0, Site, {known, Place, Id}) ->
+    ?FN ->
+        [This | St1] = St,
+        call_same(T, St1, ?ENV, Site, [], This, Place, Id)
+    end;
+call_method(1, Site, {known, Place, Id}) ->
+    ?FN ->
+        [Fn, This | St1] = St,
+        call_same(Fn, St1, ?ENV, Site, [T], This, Place, Id)
+    end;
+call_method(2, Site, {known, Place, Id}) ->
+    ?FN ->
+        [X, Fn, This | St1] = St,
+        call_same(Fn, St1, ?ENV, Site, [X, T], This, Place, Id)
+    end;
+call_method(3, Site, {known, Place, Id}) ->
+    ?FN ->
+        [Y, X, Fn, This | St1] = St,
+        call_same(Fn, St1, ?ENV, Site, [X, Y, T], This, Place, Id)
+    end;
+call_method(Arity, Site, _) ->
     ?FN -> method_popping(T, St, ?ENV, Site, [T], Arity - 1) end.
 
 method_popping(T, [Fn, This | St], ?ENV, Site, Args, 0) ->
@@ -85,10 +122,6 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
     end,
     call(Fn, St, ?ENV, {N, Pc + 1, element(Pc, Lines), Mode}, Args, This).
 
--define(CALLEE_FRAME(ReturnTo, Depth),
-        #frame{func = Template, unit_id = Unit, return_to = ReturnTo, outer_depth = Outer,
-               depth = Depth, try_stack = [], call_args = Args, eval_env = ?NONE,
-               realm = Realm}).
 %% §10.2.1.2 what the callee gets as this, or miss
 -define(BOUND_THIS(Takes, This),
         (case Takes of
@@ -102,37 +135,23 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
                  end;
              special -> miss
          end)).
--define(SAVED(CtorThis),
-        (case ?MODE band (?KEEP_NOTHING - 1) of
-             ?KEEP_PLAIN ->
-                 #saved_thread{caller = F, pc = ?PC1, stack = St, locals = L,
-                               constructor_this = CtorThis, next = ?NEXT, code = C};
-             ?KEEP_REGS ->
-                 #saved_regs{caller = F, pc = ?PC1, stack = St, locals = L,
-                             constructor_this = CtorThis, next = ?NEXT, code = C,
-                             ?FEW_REGS};
-             _ ->
-                 #saved_all_regs{caller = F, pc = ?PC1, stack = St, locals = L,
-                                 constructor_this = CtorThis, next = ?NEXT, code = C,
-                                 ?ALL_REGS}
-         end)).
-
 %% §10.2.1 call, in the caller's own run when the callee is bytecode of its realm
-call(Fn, St, ?ENV, Site, Args, This) ->
-    case Fn of
-        {?HANDLE_TAG, H} ->
-            case arena_get(H, ?CELLS(A)) of
-                {?SOBJECT_TAG, #bytecode_fn{} = Kind, _, _, _, _, _} ->
-                    call_bytecode(Fn, St, ?ENV, Site, Args, This, Kind);
-                {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _}, _, _, _, _, _} ->
-                    call_native(Fn, St, ?ENV, Site, Args, This, Token);
-                {?SOBJECT_TAG, {?BOUNDFN_TAG, Target, BoundThis, BoundArgs, _, _, _},
-                 _, _, _, _, _} ->
-                    call(Target, St, ?ENV, Site, BoundArgs ++ Args, BoundThis);
-                _ -> call_general(Fn, St, ?ENV, Site, Args, This)
-            end;
-        _ -> call_general(Fn, St, ?ENV, Site, Args, This)
-    end.
+-define(CALL_ANY,
+        case Fn of
+            {?HANDLE_TAG, H} ->
+                case arena_get(H, ?CELLS(A)) of
+                    {?SOBJECT_TAG, #bytecode_fn{} = Kind, _, _, _, _, _} ->
+                        call_bytecode(Fn, St, ?ENV, Site, Args, This, Kind);
+                    {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _}, _, _, _, _, _} ->
+                        call_native(Fn, St, ?ENV, Site, Args, This, Token);
+                    {?SOBJECT_TAG, {?BOUNDFN_TAG, Target, BoundThis, BoundArgs, _, _, _},
+                     _, _, _, _, _} ->
+                        call(Target, St, ?ENV, Site, BoundArgs ++ Args, BoundThis);
+                    _ -> call_general(Fn, St, ?ENV, Site, Args, This)
+                end;
+            _ -> call_general(Fn, St, ?ENV, Site, Args, This)
+        end).
+call(Fn, St, ?ENV, Site, Args, This) -> ?CALL_ANY.
 
 -compile({inline, [call_bytecode/18]}).
 call_bytecode(Fn, St, ?ENV, Site, Args, This,
@@ -167,6 +186,28 @@ call_bytecode(Fn, St, ?ENV, Site, Args, This,
             end;
         _ -> call_general(Fn, St, ?ENV, Site, Args, This)
     end.
+
+%% call/17 when it is likely the callee known as Id
+call_same(Fn, St, ?ENV, Site, Args, This, Place, Id) ->
+    case Fn of
+        {?HANDLE_TAG, Same} ->
+            ?KNOWN_CALLEE(Place, Id, Same, Takes,
+                          case ?BOUND_THIS(Takes, This) of
+                              miss -> call_general(Fn, St, ?ENV, Site, Args, This);
+                              Recv -> ?ENTER(Fn, Recv)
+                          end,
+                          ?CALL_ANY);
+        _ -> call_general(Fn, St, ?ENV, Site, Args, This)
+    end.
+
+%% what ?KNOWN_CALLEE needs of a function past its number, or none when calls of
+%% it aren't plain
+callee(#bytecode_fn{template = #func_template{code = ?CODE(Takes, Entry, Start, Table)}
+                                   = Template,
+                    env = Env, home_object = Home, realm = Realm, unit_id = Unit})
+  when Takes =/= special ->
+    {Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table};
+callee(_) -> none.
 
 %% §20.2.3.3 function.prototype.call
 call_native(_, St, ?ENV, Site, Args, This, {function_n, function_call}) ->

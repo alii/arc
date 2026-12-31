@@ -15,7 +15,6 @@
 
 -define(DRAFT_RUNS, 8).
 -define(OPS_PER_CELL, 4).
--define(META(A), ((A#agent.store)#store.meta)).
 
 %% running
 
@@ -252,13 +251,14 @@ draft_ran(#frame{func = #func_template{id = Id} = Draft} = F, L, A, ?RS) ->
         {none, Run} when Run < ?DRAFT_RUNS ->
             {none, with_meta(A, Meta#store_meta{draft_runs = Runs#{Id => Run + 1}})};
         {none, _} ->
-            {Template, A1} = build(A, Draft, false, hints(A, Draft, flushed(F, L, ?RS))),
-            #store_meta{threaded = Threaded} = Meta1 = ?META(A1),
+            {Hints, A1} = placed(hints(A, Draft, flushed(F, L, ?RS)), A),
+            {Template, A2} = build(A1, Draft, false, Hints),
+            #store_meta{threaded = Threaded} = Meta1 = ?META(A2),
             Threaded1 = case Id of
                 0 -> Threaded;
                 _ -> Threaded#{Id => Template}
             end,
-            {Template, with_meta(A1, Meta1#store_meta{threaded = Threaded1,
+            {Template, with_meta(A2, Meta1#store_meta{threaded = Threaded1,
                                                       draft_runs = maps:remove(Id, Runs)})};
         {Template, _} -> {Template, A}
     end.
@@ -301,13 +301,117 @@ field_use(Op) ->
 hints(A, #func_template{bytecode = Ops}, L) ->
     Uses = [{Pc, From, K} || Pc <- lists:seq(1, tuple_size(Ops)),
                              {From, {?KEY_NAMED, _, _} = K} <- [field_use(element(Pc, Ops))]],
-    Met = [{Pc, K, met(A, receiver(From, Pc, Ops, A, L), K)} || {Pc, From, K} <- Uses],
+    Met = [begin
+               Recv = receiver(From, Pc, Ops, A, L),
+               {Pc, K, known(A, element(Pc, Ops), Recv, K, met(A, Recv, K))}
+           end || {Pc, From, K} <- Uses],
     ByKey = maps:from_list([{K, Hint} || {_, K, {_, At} = Hint} <- Met, At >= 0]),
-    maps:from_list([{Pc, Hint} || {Pc, K, Own} <- Met,
-                                  {_, _} = Hint <- [case Own of
-                                                        none -> maps:get(K, ByKey, none);
-                                                        _ -> Own
-                                                    end]]).
+    [{Pc, Hint} || {Pc, K, Own} <- Met,
+                   Hint <- [case Own of
+                                none -> maps:get(K, ByKey, none);
+                                _ -> Own
+                            end],
+                   Hint =/= none]
+        ++ [{Pc, Hint} || Pc <- lists:seq(1, tuple_size(Ops)),
+                          {Name, Arity} <- [element(Pc, Ops)],
+                          Name =:= call orelse Name =:= call_method,
+                          {callee, _, _} = Hint <- [called(A, Pc, Arity, Ops, L)]].
+
+%% the hints by pc, with {callee, Fn, Facts} now {Fn, Place, Id} on a prototype
+%% and {known, Place, Id} for any other call
+placed(Hints, A) ->
+    #store_meta{callees = Callees} = Meta = ?META(A),
+    case lists:mapfoldl(fun({Pc, Hint}, Acc) ->
+                            {Hint1, Acc1} = placed_one(Hint, Acc),
+                            {{Pc, Hint1}, Acc1}
+                        end, Callees, Hints) of
+        {Same, Callees} -> {maps:from_list(Same), A};
+        {Placed, Callees1} ->
+            {maps:from_list(Placed), with_meta(A, Meta#store_meta{callees = Callees1})}
+    end.
+
+placed_one({callee, Fn, Facts}, Callees) ->
+    {Place, Id, Callees1} = arc_rt_callees_ffi:add(Fn, Facts, Callees),
+    {{known, Place, Id}, Callees1};
+placed_one({Seen, At, Holder, Known}, Callees) ->
+    {Known1, Callees1} = placed_known(Known, Callees),
+    {{Seen, At, Holder, Known1}, Callees1};
+placed_one(Hint, Callees) -> {Hint, Callees}.
+
+%% the first place is no function's
+placed_known({callee, Fn, none}, Callees) -> {{Fn, 1, none}, Callees};
+placed_known({callee, Fn, Facts}, Callees) ->
+    {Place, Id, Callees1} = arc_rt_callees_ffi:add(Fn, Facts, Callees),
+    {{Fn, Place, Id}, Callees1};
+placed_known({Holder, Known}, Callees) ->
+    {Known1, Callees1} = placed_known(Known, Callees),
+    {{Holder, Known1}, Callees1}.
+
+%% what a call at Pc would call now, or none
+called(A, Pc, Arity, Ops, L) ->
+    case maker(Pc - 1, Arity, Ops) of
+        none -> none;
+        From ->
+            case pushed(From, Ops, A, L, 8) of
+                miss -> none;
+                Fn ->
+                    case callee(A, Fn) of
+                        none -> none;
+                        Facts -> {callee, Fn, Facts}
+                    end
+            end
+    end.
+
+%% the op, at Pc or before, that pushed what lies under Depth others, or none
+%% when an op on the way back isn't a plain one
+maker(0, _, _) -> none;
+maker(Pc, Depth, Ops) ->
+    case moves(element(Pc, Ops)) of
+        none -> none;
+        {_, Leaves} when Depth =:= 0, Leaves > 0 -> Pc;
+        {_, 2} when Depth =:= 1 -> none;
+        {Takes, Leaves} -> maker(Pc - 1, Depth - Leaves + Takes, Ops)
+    end.
+
+%% how much an op takes off the stack and how much it leaves there
+moves(Op) ->
+    case Op of
+        {push_const, _} -> {0, 1};
+        {get_local, _} -> {0, 1};
+        {get_env, _} -> {0, 1};
+        {get_boxed, _} -> {0, 1};
+        {get_env_boxed, _} -> {0, 1};
+        {get_global, _} -> {0, 1};
+        {get_local_field, _, _} -> {0, 1};
+        {get_local_field_call, _, _} -> {0, 1};
+        {bin_op_local_local, _, _, _} -> {0, 1};
+        {bin_op_local_const, _, _, _} -> {0, 1};
+        {post_inc_local, _} -> {0, 1};
+        {post_dec_local, _} -> {0, 1};
+        {get_elem_locals, _, _} -> {0, 1};
+        {get_elem_post_inc, _, _} -> {0, 1};
+        {make_closure, _} -> {0, 1};
+        {get_local_field_keep, _, _} -> {0, 2};
+        {inc_local, _} -> {0, 0};
+        {dec_local, _} -> {0, 0};
+        {get_field, _} -> {1, 1};
+        {get_field_call, _} -> {1, 1};
+        {get_field_call1, _, _} -> {1, 1};
+        {bin_op_const, _, _} -> {1, 1};
+        {bin_op_local, _, _} -> {1, 1};
+        {bin_op_local_field, _, _, _} -> {1, 1};
+        {unary_op, _} -> {1, 1};
+        {get_field_keep, _} -> {1, 2};
+        {put_local, _} -> {1, 0};
+        {bin_op, _} -> {2, 1};
+        get_elem -> {2, 1};
+        {array_from, Count} -> {Count, 1};
+        {new_object_shaped, _, Count} -> {Count, 1};
+        {call, Arity} -> {Arity + 1, 1};
+        {call_new, Arity} -> {Arity + 1, 1};
+        {call_method, Arity} -> {Arity + 2, 1};
+        _ -> none
+    end.
 
 receiver(below, _, _, _, _) -> miss;
 receiver(top, Pc, Ops, A, L) -> pushed(Pc - 1, Ops, A, L, 4);
@@ -319,7 +423,8 @@ pushed(Pc, Ops, A, L, Back) ->
     case element(Pc, Ops) of
         {get_local, I} -> element(I, L);
         {get_local_field, I, K} -> arc_interp_prop_ffi:get_field(A, element(I, L), K);
-        {get_field, K} ->
+        {get_local_field_keep, I, K} -> arc_interp_prop_ffi:get_field(A, element(I, L), K);
+        {Get, K} when Get =:= get_field; Get =:= get_field_keep ->
             arc_interp_prop_ffi:get_field(A, pushed(Pc - 1, Ops, A, L, Back - 1), K);
         {get_elem_locals, I, J} -> arc_interp_prop_ffi:get_elem(A, element(I, L), element(J, L));
         {get_env, I} -> element(I, element(1, L));
@@ -337,6 +442,70 @@ met(A, V, K) ->
                 #{?KEY_ID(K) := {SK, At}} when ?SAME_TEXT(SK, K) -> {Shape, At};
                 #{?KEY_ID(K) := _} -> none;
                 _ -> {Shape, -1}
+            end;
+        _ -> none
+    end.
+
+%% for a call that would find its method on a prototype, that method and where
+known(A, Op, Recv, K, {_, -1} = Hint) ->
+    case Op of
+        {Name, _, _} when Name =:= get_local_field_call; Name =:= get_field_call1 ->
+            known(A, Recv, K, Hint);
+        {get_field_call, _} -> known(A, Recv, K, Hint);
+        _ -> Hint
+    end;
+known(_, _, _, _, Hint) -> Hint.
+
+%% {shape, its prototype, the cell of that, the callee}. One that prototype hasn't got
+%% itself comes with the cells of the prototypes further up to its own around it
+known(A, Recv, K, {Shape, -1} = Hint) ->
+    {?SSHAPEDOBJECT_TAG, _, Above, _, _} = arc_interp_ffi:cell_of(A, Recv),
+    case holders(A, Above, K, 3) of
+        none -> Hint;
+        {Holder, Known} ->
+            {?SOME, {?HANDLE_TAG, P}} = Above,
+            {Shape, P, Holder, Known}
+    end.
+
+holders(A, {?SOME, {?HANDLE_TAG, _} = Proto}, K, Left) when Left > 0 ->
+    Cell = arc_interp_ffi:cell_of(A, Proto),
+    case held(Cell, K) of
+        {found, Method} -> {Cell, {callee, Method, callee(A, Method)}};
+        {above, Above} ->
+            case holders(A, Above, K, Left - 1) of
+                none -> none;
+                Known -> {Cell, Known}
+            end;
+        none -> none
+    end;
+holders(_, _, _, _) -> none.
+
+held({?SOBJECT_TAG, ?ORDINARY, Above, Props, _, _, _}, K) ->
+    case Props of
+        #{?KEY_ID(K) := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}} when Text =:= ?KEY_TEXT(K) ->
+            {found, V};
+        #{?KEY_ID(K) := _} -> none;
+        _ -> {above, Above}
+    end;
+held({?SSHAPEDOBJECT_TAG, _, Above, Slots, Offs}, K) ->
+    case Offs of
+        #{?KEY_ID(K) := {SK, At}} when ?SAME_TEXT(SK, K) -> {found, element(At + 1, Slots)};
+        #{?KEY_ID(K) := _} -> none;
+        _ -> {above, Above}
+    end;
+held(_, _) -> none.
+
+%% what arc_rt_callees_ffi keeps of a function that has its last code, or none
+callee(A, Fn) ->
+    case arc_interp_ffi:cell_of(A, Fn) of
+        {?SOBJECT_TAG, #bytecode_fn{template = Template} = Kind, _, _, _, _, _} ->
+            case redrafted(A, Template) of
+                none ->
+                    case Template#func_template.code of
+                        ?CODE(_, _, _, C) when not element(?TABLE_DRAFT, C) -> ?CALLS:callee(Kind);
+                        _ -> none
+                    end;
+                Final -> ?CALLS:callee(Kind#bytecode_fn{template = Final})
             end;
         _ -> none
     end.
@@ -1081,8 +1250,9 @@ taking(get_elem, Pc, X) -> ?PROPS:get_elem(?ON(c), Pc);
 taking(get_elem_keep, Pc, X) -> ?PROPS:get_elem_keep(?ON(c), Pc);
 taking(put_elem, Pc, X) -> ?PROPS:put_elem(?ON(c), Pc);
 taking(put_elem_pop, Pc, X) -> ?PROPS:put_elem_pop(?ON(e), Pc);
-taking({call, Arity}, Pc, X) -> ?CALLS:call(Arity, site(?ON(c), Pc, X));
-taking({call_method, Arity}, Pc, X) -> ?CALLS:call_method(Arity, site(?ON(c), Pc, X));
+taking({call, Arity}, Pc, X) -> ?CALLS:call(Arity, site(?ON(c), Pc, X), hint(Pc, X));
+taking({call_method, Arity}, Pc, X) ->
+    ?CALLS:call_method(Arity, site(?ON(c), Pc, X), hint(Pc, X));
 taking({call_new, Arity}, Pc, X) -> ?CALLS:call_new(Arity, site(?ON(c), Pc, X));
 taking({call_constructor, Arity}, Pc, X) ->
     ?CALLS:call_constructor(Arity, site(?ON(c), Pc, X));
