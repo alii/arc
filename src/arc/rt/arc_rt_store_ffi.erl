@@ -25,6 +25,8 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
             {{?HANDLE_TAG, Id}, weighed(St1, Len)};
         {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {bytes, Bytes, _}}, _, _, _, _, _} ->
             {{?HANDLE_TAG, Id}, weighed(St1, byte_size(Bytes) bsr 3)};
+        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {chunked, _, Size, _}}, _, _, _, _, _} ->
+            {{?HANDLE_TAG, Id}, weighed(St1, Size bsr 3)};
         {?SOBJECT_TAG, {Tag, Table}, _, _, _, _, _}
           when ?IS_TABLE(Tag), element(?ORDERED_NEXT_SEQ, Table) > 0 ->
             {{?HANDLE_TAG, Id}, weighed(St1, element(?ORDERED_NEXT_SEQ, Table) bsl 2)};

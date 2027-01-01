@@ -131,3 +131,45 @@ pub fn range_methods_on_a_buffer_in_pieces_match_node_test() {
       [reversed, sorted, wide, copied, overlap, hex, a.toReversed()[100000 - 1 - 997], a.toSorted()[99999],
         a.with(1024, 250)[1024], a[1024]].join(' | ')") == "'4 6 0 7 2 8 1 9 3 5 | 0 1 2 3 4 5 6 7 8 9 | 0 1 2 3 | 002222222222000000000000 | 1 0 0 | 000102030405,{\"read\":8,\"written\":4},00cafebabe00,AgMEBQY= | 1 | 254 | 250 | 4'"
 }
+
+pub fn writes_of_any_size_match_a_plain_array_test() {
+  assert eval_string(
+      "var seed = 7, next = n => (seed = (seed * 16807) % 2147483647) % n;
+      [64, 65, 1024, 9000, 65535, 65536, 65537, 263000].map(size => {
+        var a = new Uint8Array(size), model = new Array(size).fill(0), wrong = 0;
+        for (var round = 1; round < 12; round++) {
+          var length = next(round % 3 ? size >> 3 : size) + 1;
+          var part = new Uint8Array(length).fill(round), at = next(size - length + 1);
+          a.set(part, at);
+          model.fill(round, at, at + length);
+          part.fill(99);
+          var i = next(size);
+          a[i] = model[i] = round;
+        }
+        for (var i = 0; i < size; i++) if (a[i] !== model[i]) wrong++;
+        a.set(part = new Uint8Array(size).fill(3));
+        part[0] = 4;
+        return wrong + a[0] + a[size - 1] + new Uint8Array(a.buffer.slice(1)).length - size;
+      }).join()",
+    )
+    == "'5,5,5,5,5,5,5,5'"
+}
+
+type Memory {
+  Binary
+}
+
+@external(erlang, "erlang", "memory")
+fn memory(kind: Memory) -> Int
+
+pub fn a_big_buffer_takes_no_memory_until_it_is_written_test() {
+  let before = memory(Binary)
+  let assert Ok(#(Returned(value), eng)) =
+    engine.eval(
+      engine.new(),
+      "var a = new Uint8Array(400_000_001); a[300_000_000] = 1;
+       [a.length, a[0], a[300_000_000], a[400_000_000], a[400_000_001]].join()",
+    )
+  assert memory(Binary) - before < 300_000_000
+  assert engine.inspect(eng, value) == "'400000001,0,1,0,'"
+}
