@@ -98,6 +98,12 @@ pub type Want {
   /// the block size, the blocks in all, free, and free to this user, then the
   /// inodes in all and free
   StatFs(path: String)
+  /// look out for changes to a file, or to a directory and the files in it. The
+  /// answer is Number, for NextChanges and Hangup
+  Watch(path: String)
+  /// what changed since the last time this was asked, or if nothing did, what
+  /// changes next. The answer is Changes
+  NextChanges(fd: Int)
   /// send a posix signal to a process, or with 0 only ask if it's there. The
   /// answer is Done
   Kill(pid: Int, signal: Int)
@@ -240,12 +246,6 @@ pub type Want {
   /// zlib's name, such as "Z_DATA_ERROR", or "trailing" if it's all after the
   /// end of something whole
   FeedZlib(fd: Int, data: BitArray, flush: Int)
-  /// look out for changes to a file, or to a directory and the files in it. The
-  /// answer is Number, for NextChanges and Hangup
-  Watch(path: String)
-  /// what changed since the last time this was asked, or if nothing did, what
-  /// changes next. The answer is Changes
-  NextChanges(fd: Int)
   /// the program is over, for process.exit and for an error nobody caught.
   /// `now` must not return from this. An embedder that can't stop answers with
   /// a Failure, and then the script carries on
