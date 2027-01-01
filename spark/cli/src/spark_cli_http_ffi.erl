@@ -179,20 +179,11 @@ framing(Method, Status, Headers) ->
 %% ---- the body, a piece for each time it is asked for
 
 body(Socket, none, _Buffer) ->
-    close(Socket),
-    ended();
+    close(Socket);
 body(Socket, Framing, Buffer) ->
     receive
         {read, From} -> piece(Socket, Framing, Buffer, From);
         drop -> close(Socket)
-    end.
-
-%% the body is over; say so to whoever still asks
-ended() ->
-    receive
-        {read, From} -> From ! {self(), {ok, done}}, ended();
-        drop -> ok
-    after 60000 -> ok
     end.
 
 piece(Socket, Framing, Buffer, From) ->
@@ -202,8 +193,7 @@ piece(Socket, Framing, Buffer, From) ->
             body(Socket, Next, Rest);
         done ->
             close(Socket),
-            From ! {self(), {ok, done}},
-            ended();
+            From ! {self(), {ok, done}};
         more ->
             arm(Socket),
             receive
@@ -214,8 +204,7 @@ piece(Socket, Framing, Buffer, From) ->
                     case Framing of
                         until_close -> From ! {self(), {ok, done}};
                         _ -> From ! {self(), {error, {failure, <<"ECONNRESET">>}}}
-                    end,
-                    ended();
+                    end;
                 {Failed, _, Reason} when Failed =:= tcp_error; Failed =:= ssl_error ->
                     close(Socket),
                     From ! {self(), {error, {failure, failure(Reason)}}};
@@ -270,7 +259,7 @@ take({chunked, trailers}, Buffer) ->
         [_] -> more
     end.
 
-%% ---- for the script's side
+%% ---- for the script's side. Once its process has gone, a body is over
 
 read_body(Body) ->
     case find_body(Body) of
@@ -293,7 +282,6 @@ drop_body(Body) ->
         {ok, Owner} -> Owner ! drop;
         error -> ok
     end,
-    bodies() ! {forget, Body},
     {ok, done}.
 
 register_body() ->
@@ -322,11 +310,12 @@ bodies() ->
 bodies(Owners, Next) ->
     receive
         {add, Owner} ->
+            monitor(process, Owner, [{tag, {ended, Next}}]),
             Owner ! {body, Next},
             bodies(Owners#{Next => Owner}, Next + 1);
         {find, From, Body} ->
             From ! {found, maps:find(Body, Owners)},
             bodies(Owners, Next);
-        {forget, Body} ->
+        {{ended, Body}, _, process, _, _} ->
             bodies(maps:remove(Body, Owners), Next)
     end.

@@ -1,16 +1,14 @@
 -module(spark_cli_ffi).
--export([roomy_binaries/0]).
+-export([roomy_binaries/0, room_to_grow/0]).
 -export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, memory/0, clock/0, now_ms/0]).
 -export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0]).
 -export([openssl_version/0, user/0, certificates/0]).
--export([preload/0, compiled_js/3, in_a_process_of_its_own/1, text/1]).
+-export([compiled_js/3, in_a_process_of_its_own/1, text/1]).
 -export([worth_tidying/0, tidied/1]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
          homedir/0, tmpdir/0, little_endian/0, parallelism/0]).
 
 -include_lib("kernel/include/file.hrl").
-
--define(JS_TEXT, 'spark@js').
 
 %% bytes go out through ports of our own, since erlang's own standard output
 %% takes text and may lose the end of it when the program halts
@@ -228,7 +226,28 @@ parallelism() ->
         _ -> erlang:system_info(schedulers_online)
     end.
 
+%% openssl has to be in memory to say what version it is, which takes 4 MB that
+%% few programs have another use for. So what it said is kept next to spark's
+%% compiled js, with the files it came from
 openssl_version() ->
+    Path = kept("openssl_version"),
+    Crypto = code:lib_dir(crypto),
+    try
+        {ok, Bytes} = file:read_file(Path, [raw]),
+        {Crypto, Files, Version} = binary_to_term(Bytes),
+        Files = stamped([File || {File, _, _} <- Files]),
+        Version
+    catch
+        error:_ ->
+            Asked = ask_openssl(),
+            case stamped(openssl_files()) of
+                [] -> ok;
+                From -> keep(Path, term_to_binary({Crypto, From, Asked}))
+            end,
+            Asked
+    end.
+
+ask_openssl() ->
     try crypto:info_lib() of
         [{_, _, <<"OpenSSL ", Rest/binary>>} | _] -> hd(binary:split(Rest, <<" ">>));
         [{_, _, Text} | _] -> Text
@@ -236,39 +255,37 @@ openssl_version() ->
         _:_ -> <<>>
     end.
 
-%% loads every module of this program now, as a release does when it boots.
-%% A module loaded on first use costs the process that first calls it a full
-%% garbage collection, which is slow once a big script is in memory
-%%
-%% What the vm allocates to load a module is freed once all those loaded with it
-%% are in place, but seldom goes back to the system. So only a few go together
-preload() -> load(modules()).
+%% what of it this vm has loaded, or none where the system doesn't say
+openssl_files() ->
+    case file:read_file("/proc/self/maps") of
+        {ok, Maps} ->
+            case re:run(Maps, "/.*crypto.*", [global, {capture, first, binary}]) of
+                {match, Files} -> lists:usort(lists:append(Files));
+                nomatch -> []
+            end;
+        {error, _} -> []
+    end.
 
-load([]) -> nil;
-load(Modules) ->
-    {Now, Later} = lists:split(min(32, length(Modules)), Modules),
-    _ = code:ensure_modules_loaded(Now),
-    load(Later).
+stamped(Files) ->
+    [{File, Size, Changed}
+     || File <- Files,
+        {ok, #file_info{size = Size, mtime = Changed}} <-
+            [file:read_file_info(File, [raw, {time, posix}])]].
 
-%% all but the text of spark's own js, which only its compiler reads
-modules() ->
-    Packages = filename:dirname(filename:dirname(filename:dirname(code:which(?MODULE)))),
-    [list_to_atom(filename:basename(Beam, ".beam"))
-     || Beam <- filelib:wildcard(filename:join(Packages, "*/ebin/*.beam"))] -- [?JS_TEXT].
+%% a file in the folder of this build
+kept(Name) -> filename:join(filename:dirname(filename:dirname(code:which(?MODULE))), Name).
 
 %% spark's own js, compiled once for each build and kept in that build's folder.
 %% One that can't be written there is compiled every time, and so is one that
 %% another build or erlang made or that isn't as it was written. That's no guard
 %% against someone who can write to the folder, who could change its modules too
 compiled_js(Compile, Save, Load) ->
-    Path = filename:join(filename:dirname(filename:dirname(code:which(?MODULE))), "compiled_js"),
-    {ok, Text} = file:read_file_info(code:which(?JS_TEXT), [{time, posix}]),
-    Build = [erlang:system_info(version), integer_to_list(Text#file_info.size),
-             integer_to_list(Text#file_info.mtime) | [M:module_info(md5) || M <- modules()]],
+    Path = kept("compiled_js"),
+    Build = spark_cli_modules_ffi:build(),
     %% read any other way, the whole file would stay in memory with the process that
     %% reads files for the others
     Kept = case file:read_file(Path, [raw]) of
-        {ok, <<Seal:32/binary, Saved/binary>>} -> {Seal =:= seal(Build, Saved), Saved};
+        {ok, <<Seal:16/binary, Saved/binary>>} -> {Seal =:= seal(Build, Saved), Saved};
         _ -> none
     end,
     case Kept of
@@ -314,7 +331,7 @@ tidied(Collect) ->
     put({?MODULE, tidied}, Done),
     Result.
 
-seal(Build, Saved) -> crypto:hash(sha256, [Build, Saved]).
+seal(Build, Saved) -> erlang:md5([Build, Saved]).
 
 %% other programs that start now see all of the file or none of it
 keep(Path, Bytes) ->
@@ -325,7 +342,20 @@ keep(Path, Bytes) ->
     end.
 
 %% script text and strings soon pass the vm's own floor of 46422 words of
-%% long-lived off-heap binaries, and past it every other collection is full
+%% long-lived off-heap binaries, and past it every other collection is full. This
+%% much can be garbage, though, and arc asks for more when a program keeps more
 roomy_binaries() ->
-    erlang:process_flag(min_bin_vheap_size, 8000000),
+    erlang:process_flag(min_bin_vheap_size, 2000000),
+    nil.
+
+%% What lives on moves to an old heap, which is made as big as the young one was
+%% full. Once that is full too, everything is copied to a bigger one, and node's
+%% library would have that done while it sets up, at a cost of up to 8 MB. So this
+%% fills the young heap once, and the engine is then loaded where that was
+room_to_grow() ->
+    Was = process_flag(min_heap_size, 1100000),
+    erlang:garbage_collect(),
+    _ = erlang:make_tuple(1040000, []),
+    _ = process_flag(min_heap_size, Was),
+    erlang:garbage_collect(self(), [{type, minor}]),
     nil.

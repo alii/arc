@@ -1,6 +1,7 @@
 -module(spark_test_ffi).
 -export([main/0, note/1, notes/0, keep/1, kept/0, stash/2, unstash/1, outside_calls/0,
          asked_of_machine/1, sleep/1]).
+-export([start_zlib/1, feed_zlib/3, tune_zlib/3, close_zlib/1]).
 
 main() ->
     Modules = [list_to_atom(filename:rootname(F))
@@ -49,7 +50,9 @@ outside('arc@engine', new) -> true;
 outside('gleam@list', F) -> lists:member(F, [shuffle, sample]);
 outside(M, random) when M =:= 'gleam@float'; M =:= 'gleam@int' -> true;
 outside(erlang, F) -> lists:member(F, [open_port, halt | erlang_reads()]);
-outside(crypto, F) -> not lists:member(F, [hash, hash_xof, mac]);
+outside(crypto, F) ->
+    not lists:member(F, [hash, hash_xof, mac, hash_info, hash_init, hash_update,
+                         hash_final, hash_final_xof]);
 outside(M, _) ->
     lists:member(M, [application, code, init, io, ssl, httpc, simplifile, 'gleam@io',
                      'gleam@erlang@process', 'arc@zoneinfo', 'arc@internal@clock'
@@ -135,3 +138,21 @@ unstash(Key) ->
     receive {spark_test_stash, Key, Term} -> {ok, Term}
     after 0 -> {error, nil}
     end.
+
+%% compressed streams, numbered from 200
+start_zlib(Stream) ->
+    {ok, Opened} = spark_zlib_ffi:open(Stream),
+    Fd = 200 + length([open || {{zlib, _}, _} <- get()]),
+    put({zlib, Fd}, Opened),
+    Fd.
+
+feed_zlib(Fd, Data, Flush) -> spark_zlib_ffi:feed(get({zlib, Fd}), Data, Flush).
+
+tune_zlib(Fd, Level, Strategy) ->
+    ok = spark_zlib_ffi:tune(get({zlib, Fd}), Level, Strategy),
+    nil.
+
+close_zlib(Fd) ->
+    ok = spark_zlib_ffi:close(get({zlib, Fd})),
+    put({zlib, Fd}, closed),
+    nil.

@@ -2,7 +2,6 @@ import arc/bytecode/key.{Index}
 import arc/bytecode/names
 import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/buffer
-import arc/rt/builtins/array_buffer as b_array_buffer
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/builtins/iter_protocol
@@ -10,20 +9,23 @@ import arc/rt/builtins/realm_ops
 import arc/rt/builtins/sorting
 import arc/rt/builtins/uint8_codec
 import arc/rt/call as rt_call
+import arc/rt/iteration.{HeldBytes, HeldElements, when_observable}
 import arc/rt/limits
 import arc/rt/obj as rt_obj
+import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/typed_array_bytes.{zeroed}
+import arc/rt/typed_elements.{Joined, TooLong}
 import arc/rt/types.{
-  type Agent, type ArrayIterKind, type BuiltinPair, type Handle, type JsNum,
-  type JsVal, type Realm, type TypedArrayKind, type TypedArrayNative,
-  type TypedArrays, ArrayIterEntries, ArrayIterKeys, ArrayIterValues,
-  ArrayIterator, BigKind, JFloat, JInt, JNan, JNegInf, JPosInf, KBig, KHandle,
-  KNull, KNum, KUndef, NumKind, SObject, StringKey, SymbolKey,
-  TypedArrayConstructor, TypedArrayFrom, TypedArrayGetBuffer,
-  TypedArrayGetByteLength, TypedArrayGetByteOffset, TypedArrayGetLength,
-  TypedArrayGetToStringTag, TypedArrayIntrinsicConstructor, TypedArrayN,
-  TypedArrayObj, TypedArrayOf, TypedArrayPrototypeAt,
+  type Agent, type ArrayIterKind, type BufferStorage, type BuiltinPair,
+  type Handle, type JsVal, type Realm, type TypedArrayKind,
+  type TypedArrayNative, type TypedArrays, ArrayBufferObj, ArrayIterEntries,
+  ArrayIterKeys, ArrayIterValues, ArrayIterator, ArrayObj, BigKind, Bytes,
+  JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, KNull, KUndef, NativeFn,
+  NumKind, SObject, StringKey, SymbolKey, TypedArrayConstructor, TypedArrayFrom,
+  TypedArrayGetBuffer, TypedArrayGetByteLength, TypedArrayGetByteOffset,
+  TypedArrayGetLength, TypedArrayGetToStringTag, TypedArrayIntrinsicConstructor,
+  TypedArrayN, TypedArrayObj, TypedArrayOf, TypedArrayPrototypeAt,
   TypedArrayPrototypeCopyWithin, TypedArrayPrototypeEntries,
   TypedArrayPrototypeEvery, TypedArrayPrototypeFill, TypedArrayPrototypeFilter,
   TypedArrayPrototypeFind, TypedArrayPrototypeFindIndex,
@@ -50,7 +52,6 @@ import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/order.{type Order}
 import gleam/string
 
 fn same_content_type(a: TypedArrayKind, b: TypedArrayKind) -> Bool {
@@ -366,12 +367,28 @@ fn from(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use <- bool.lazy_guard(rt_val.is_nullish(source), fn() {
     rt_val.throw_type_error(st, "Cannot convert undefined or null to object")
   })
+  let whole = case mapping, intrinsic_kind(st, this) {
+    None, Some(kind) ->
+      from_whole(st, kind, default_proto_for(st, kind), source)
+    _, _ -> None
+  }
+  case whole {
+    Some(#(fresh, st)) -> #(fresh.value, st)
+    None -> from_each(st, this, source, mapping, this_arg)
+  }
+}
+
+fn from_each(
+  st: Agent,
+  this: JsVal,
+  source: JsVal,
+  mapping: Option(JsVal),
+  this_arg: JsVal,
+) -> #(JsVal, Agent) {
   let #(iter_fn, st) = rt_obj.get_prop(st, source, SymbolKey(symbol_iterator))
   case rt_val.is_callable(st, iter_fn) {
     True -> {
-      let #(rec, st) =
-        iter_protocol.get_iterator_from_method(st, source, iter_fn)
-      let #(values, st) = iter_protocol.iterator_to_list(st, rec)
+      let #(values, st) = iterated(st, source, iter_fn)
       let #(target, target_h, st) = create(st, this, list.length(values))
       let bulk = case mapping {
         None -> try_bulk_store(st, target_h, 0, values)
@@ -386,9 +403,7 @@ fn from(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
       let #(len, st) = rt_abstract_ops.length_of_array_like(st, source)
       let #(target, target_h, st) = create(st, this, len)
       let bulk = case mapping, classify(source) {
-        None, KHandle(src_h) ->
-          buffer.plain_indexed_values(st, src_h, len)
-          |> option.then(try_bulk_store(st, target_h, 0, _))
+        None, KHandle(src_h) -> store_plain(st, target_h, 0, src_h, len)
         _, _ -> None
       }
       case bulk {
@@ -407,6 +422,62 @@ fn from(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
       }
     }
   }
+}
+
+/// the kind that a constructor of this realm makes
+fn intrinsic_kind(st: Agent, ctor: JsVal) -> Option(TypedArrayKind) {
+  use h <- option.then(as_handle(ctor))
+  case rt_store.cell_get(st, h) {
+    SObject(
+      kind: NativeFn(token: TypedArrayN(TypedArrayConstructor(kind:)), ..),
+      ..,
+    ) ->
+      case typed_array_pair(st, kind).constructor == h {
+        True -> Some(kind)
+        False -> None
+      }
+    _ -> None
+  }
+}
+
+fn as_handle(v: JsVal) -> Option(Handle) {
+  case classify(v) {
+    KHandle(h) -> Some(h)
+    _ -> None
+  }
+}
+
+/// a new one of all that iterating `source` gives, when neither the iterating
+/// nor the conversions can be observed
+fn from_whole(
+  st: Agent,
+  kind: TypedArrayKind,
+  proto: Handle,
+  source: JsVal,
+) -> Option(#(FreshTypedArray, Agent)) {
+  use #(held, st) <- option.then(iteration.held(st, source))
+  use bytes <- option.map(held_bytes(kind, held))
+  alloc_holding(st, kind, proto, bytes)
+}
+
+fn held_bytes(kind: TypedArrayKind, held: iteration.Held) -> Option(BitArray) {
+  case held {
+    HeldElements(elements:, length:) ->
+      typed_elements.encode_elements(kind, elements, length)
+    HeldBytes(kind: from, bytes:) ->
+      case same_content_type(from, kind) {
+        True -> Some(typed_elements.converted(from, kind, bytes))
+        False -> None
+      }
+  }
+}
+
+fn iterated(st: Agent, source: JsVal, iter_fn: JsVal) -> #(List(JsVal), Agent) {
+  use <- when_observable(iteration.values(st, source), fn(st, values) {
+    #(values, st)
+  })
+  let #(rec, st) = iter_protocol.get_iterator_from_method(st, source, iter_fn)
+  iter_protocol.iterator_to_list(st, rec)
 }
 
 fn fill_target(
@@ -560,18 +631,44 @@ fn alloc_with_length(
   use <- bool.lazy_guard(byte_len > limits.max_buffer_byte_length, fn() {
     rt_val.throw_range_error(st, "Invalid typed array length")
   })
-  alloc_fresh_typed_array(st, kind, proto, byte_len, len)
+  alloc_fresh_typed_array(
+    st,
+    kind,
+    proto,
+    buffer.zeroed_storage(byte_len, None),
+    len,
+  )
+}
+
+/// whose elements are all of `bytes`
+fn alloc_holding(
+  st: Agent,
+  kind: TypedArrayKind,
+  proto: Handle,
+  bytes: BitArray,
+) -> #(FreshTypedArray, Agent) {
+  let byte_len = bit_array.byte_size(bytes)
+  use <- bool.lazy_guard(byte_len > limits.max_buffer_byte_length, fn() {
+    rt_val.throw_range_error(st, "Invalid typed array length")
+  })
+  let storage = Bytes(bytes: buffer.kept(bytes), max_byte_length: None)
+  let len = byte_len / typed_array_bytes.elem_size(kind)
+  alloc_fresh_typed_array(st, kind, proto, storage, len)
 }
 
 fn alloc_fresh_typed_array(
   st: Agent,
   kind: TypedArrayKind,
   proto: Handle,
-  byte_len: Int,
+  storage: BufferStorage,
   len: Int,
 ) -> #(FreshTypedArray, Agent) {
   let #(buf, st) =
-    b_array_buffer.alloc_buffer(st, st.realm.array_buffer.prototype, byte_len)
+    realm_ops.alloc_object(
+      st,
+      ArrayBufferObj(storage:),
+      st.realm.array_buffer.prototype,
+    )
   let #(ta, st) =
     realm_ops.alloc_object(
       st,
@@ -722,78 +819,13 @@ fn from_typed_array(
           )
         },
       )
-      let new_data = case kind == src_kind {
-        // bounds are proved above, so crash rather than zero-fill
-        True -> {
-          let assert Some(bytes) =
-            buffer.read_region(st, src_buf, src_off, byte_len)
-          bytes
-        }
-        False ->
-          convert_elements(st, src_buf, src_kind, src_off, src_len, kind, size)
-      }
+      // bounds are proved above, so crash rather than zero-fill
+      let assert Some(bytes) =
+        buffer.read_region(st, src_buf, src_off, src_len * src_size)
       let #(fresh, st) =
-        alloc_fresh_typed_array(st, kind, proto, byte_len, src_len)
-      let st = buffer.store_region(st, fresh.buffer, new_data, 0, byte_len)
+        typed_elements.converted(src_kind, kind, bytes)
+        |> alloc_holding(st, kind, proto, _)
       #(fresh.ta, st)
-    }
-  }
-}
-
-fn convert_elements(
-  st: Agent,
-  src_buf: Handle,
-  src_kind: TypedArrayKind,
-  src_off: Int,
-  src_len: Int,
-  dst_kind: TypedArrayKind,
-  dst_size: Int,
-) -> BitArray {
-  convert_elements_loop(
-    st,
-    src_buf,
-    src_kind,
-    src_off,
-    src_len,
-    dst_kind,
-    dst_size,
-    0,
-    [],
-  )
-}
-
-fn convert_elements_loop(
-  st: Agent,
-  src_buf: Handle,
-  src_kind: TypedArrayKind,
-  src_off: Int,
-  src_len: Int,
-  dst_kind: TypedArrayKind,
-  dst_size: Int,
-  i: Int,
-  acc: List(BitArray),
-) -> BitArray {
-  case i >= src_len {
-    True -> bit_array.concat(list.reverse(acc))
-    False -> {
-      let seg = case
-        buffer.typed_array_element(st, src_buf, src_kind, src_off, src_len, i)
-        |> option.then(buffer.decoded_element(dst_kind, _))
-      {
-        Some(el) -> buffer.typed_array_encode_value(zeroed(dst_size), 0, el)
-        None -> zeroed(dst_size)
-      }
-      convert_elements_loop(
-        st,
-        src_buf,
-        src_kind,
-        src_off,
-        src_len,
-        dst_kind,
-        dst_size,
-        i + 1,
-        [seg, ..acc],
-      )
     }
   }
 }
@@ -806,12 +838,23 @@ fn from_object(
   obj_val: JsVal,
   obj_h: Handle,
 ) -> #(Handle, Agent) {
+  case from_whole(st, kind, proto, obj_val) {
+    Some(#(fresh, st)) -> #(fresh.ta, st)
+    None -> from_object_each(st, kind, proto, obj_val, obj_h)
+  }
+}
+
+fn from_object_each(
+  st: Agent,
+  kind: TypedArrayKind,
+  proto: Handle,
+  obj_val: JsVal,
+  obj_h: Handle,
+) -> #(Handle, Agent) {
   let #(iter_fn, st) = rt_obj.get_prop(st, obj_val, SymbolKey(symbol_iterator))
   case rt_val.is_callable(st, iter_fn) {
     True -> {
-      let #(rec, st) =
-        iter_protocol.get_iterator_from_method(st, obj_val, iter_fn)
-      let #(values, st) = iter_protocol.iterator_to_list(st, rec)
+      let #(values, st) = iterated(st, obj_val, iter_fn)
       let #(fresh, st) = alloc_with_length(st, kind, proto, list.length(values))
       case try_bulk_store(st, fresh.ta, 0, values) {
         Some(st) -> #(fresh.ta, st)
@@ -821,10 +864,7 @@ fn from_object(
     False -> {
       let #(len, st) = rt_abstract_ops.length_of_array_like(st, obj_val)
       let #(fresh, st) = alloc_with_length(st, kind, proto, len)
-      let bulk =
-        buffer.plain_indexed_values(st, obj_h, len)
-        |> option.then(try_bulk_store(st, fresh.ta, 0, _))
-      case bulk {
+      case store_plain(st, fresh.ta, 0, obj_h, len) {
         Some(st) -> #(fresh.ta, st)
         None -> #(fresh.ta, store_array_like(st, fresh, obj_val, 0, len))
       }
@@ -944,10 +984,21 @@ fn try_bulk_store(
   values: List(JsVal),
 ) -> Option(Agent) {
   use view <- option.then(view_of(st, typed_array_h))
+  use region <- option.map(typed_elements.encode(view.kind, values))
+  store_elements(st, view, start, region)
+}
+
+// the elements that are in `region`, from index `start` on. Those past the end
+// are dropped
+fn store_elements(
+  st: Agent,
+  view: TypedArrayView,
+  start: Int,
+  region: BitArray,
+) -> Agent {
   let TypedArrayView(buffer: buf, kind:, byte_offset:, length:, ..) = view
-  use region <- option.then(buffer.typed_array_encode_primitives(kind, values))
   case buffer.is_detached(st, buf) {
-    True -> Some(st)
+    True -> st
     False -> {
       let size = typed_array_bytes.elem_size(kind)
       let byte_size = buffer.live_byte_size(st, buf)
@@ -955,9 +1006,9 @@ fn try_bulk_store(
         Some(n) -> n
         None -> int.max(0, { byte_size - byte_offset } / size)
       }
-      use <- bool.guard(byte_offset + len * size > byte_size, Some(st))
+      use <- bool.guard(byte_offset + len * size > byte_size, st)
       let count = int.clamp(len - start, 0, bit_array.byte_size(region) / size)
-      use <- bool.guard(count <= 0, Some(st))
+      use <- bool.guard(count <= 0, st)
       let region = case count * size == bit_array.byte_size(region) {
         True -> region
         False -> {
@@ -966,7 +1017,7 @@ fn try_bulk_store(
         }
       }
       let off = byte_offset + start * size
-      Some(buffer.write_region_clamped(st, buf, off, region))
+      buffer.write_region_clamped(st, buf, off, region)
     }
   }
 }
@@ -1255,11 +1306,10 @@ fn set_from_typed_array(
     rt_val.throw_range_error(st, "offset is out of bounds")
   })
   let size = typed_array_bytes.elem_size(kind)
-  let region = case kind == src_kind {
-    True -> copy_region(st, src_buf, src_off, src_len * size)
-    False ->
-      convert_elements(st, src_buf, src_kind, src_off, src_len, kind, size)
-  }
+  let src_bytes = src_len * typed_array_bytes.elem_size(src_kind)
+  let region =
+    copy_region(st, src_buf, src_off, src_bytes)
+    |> typed_elements.converted(src_kind, kind, _)
   let start = dst_off + offset * size
   let avail = { int.clamp(dst_size - start, 0, src_len * size) / size } * size
   let region = case avail == src_len * size {
@@ -1284,9 +1334,7 @@ fn set_from_array_like(
     rt_val.throw_range_error(st, "offset is out of bounds")
   })
   let bulk = case classify(src) {
-    KHandle(src_h) ->
-      buffer.plain_indexed_values(st, src_h, src_len)
-      |> option.then(try_bulk_store(st, view.ta, offset, _))
+    KHandle(src_h) -> store_plain(st, view.ta, offset, src_h, src_len)
     _ -> None
   }
   case bulk {
@@ -1296,6 +1344,39 @@ fn set_from_array_like(
       set_from_array_like_loop(st, view, offset, src, 0, src_len),
     )
   }
+}
+
+// try_bulk_store for the first len elements of an array-like
+fn store_plain(
+  st: Agent,
+  typed_array_h: Handle,
+  start: Int,
+  src: Handle,
+  len: Int,
+) -> Option(Agent) {
+  use view <- option.then(view_of(st, typed_array_h))
+  use region <- option.map(plain_bytes(st, view.kind, src, len))
+  store_elements(st, view, start, region)
+}
+
+// own data elements 0..len-1 converted without user code, else none
+fn plain_bytes(
+  st: Agent,
+  kind: TypedArrayKind,
+  h: Handle,
+  len: Int,
+) -> Option(BitArray) {
+  let whole = case rt_store.cell_get(st, h) {
+    SObject(kind: ArrayObj(_), props:, elements:, ..) ->
+      case prop_map.is_empty(props) {
+        True -> typed_elements.encode_elements(kind, elements, len)
+        False -> None
+      }
+    _ -> None
+  }
+  use <- option.lazy_or(whole)
+  buffer.plain_indexed_values(st, h, len)
+  |> option.then(typed_elements.encode(kind, _))
 }
 
 fn set_from_array_like_loop(
@@ -1436,15 +1517,29 @@ fn proto_slice(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
           }
         }
         False -> {
-          let elements =
-            join_collect(st, view, start, [])
-            |> list.reverse
-            |> list.take(count)
-          #(target, write_values(st, target, target_h, elements, 0))
+          let size = typed_array_bytes.elem_size(kind)
+          let copied = int.clamp(live_length(st, this) - start, 0, count)
+          let elements = copy_region(st, buf, off + start * size, copied * size)
+          #(target, store_converted(st, target_h, kind, elements))
         }
       }
     None -> #(target, st)
   }
+}
+
+// elements of another kind written from index 0 on
+fn store_converted(
+  st: Agent,
+  target: Handle,
+  from: TypedArrayKind,
+  elements: BitArray,
+) -> Agent {
+  let stored = {
+    use view <- option.map(view_of(st, target))
+    typed_elements.converted(from, view.kind, elements)
+    |> store_elements(st, view, 0, _)
+  }
+  option.unwrap(stored, st)
 }
 
 // copies bytes in ascending order within one buffer, so an overlap repeats leading bytes
@@ -1492,29 +1587,33 @@ fn proto_join(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
   let sep_arg = helpers.first_arg_or_undefined(args)
   let #(sep, st) = case classify(sep_arg) {
-    KUndef -> #(",", st)
-    _ -> rt_val.to_string(st, sep_arg)
+    KUndef -> #(mk_string(","), st)
+    _ -> rt_val.to_js_string(st, sep_arg)
   }
-  let parts = join_parts(st, view, 0, []) |> list.reverse
-  #(mk_string(string.join(parts, sep)), st)
+  // read after the separator, whose tostring may have shrunk the buffer
+  let bytes = first_elements(st, view)
+  let missing =
+    view.length
+    - bit_array.byte_size(bytes)
+    / typed_array_bytes.elem_size(view.kind)
+  case
+    typed_elements.join(view.kind, bytes, missing, sep, limits.max_string_bytes)
+  {
+    Joined(joined) -> #(joined, st)
+    TooLong -> rt_val.throw_range_error(st, "Invalid string length")
+  }
 }
 
-fn join_parts(
-  st: Agent,
-  view: TypedArrayWitness,
-  i: Int,
-  acc: List(String),
-) -> List(String) {
-  case i >= view.length {
-    True -> acc
-    False -> {
-      // read live because separator tostring may have shrunk the buffer
-      let s = case option.map(read_element(st, view.ta, i), classify) {
-        Some(KNum(n)) -> rt_val.jsnum_to_string(n)
-        Some(KBig(b)) -> int.to_string(b)
-        _ -> ""
+// those of the elements there were at the time of the witness that are left
+fn first_elements(st: Agent, view: TypedArrayWitness) -> BitArray {
+  case buffer.view_bytes(st, view.ta) {
+    None -> <<>>
+    Some(#(kind, bytes)) -> {
+      let most = view.length * typed_array_bytes.elem_size(kind)
+      case bit_array.slice(bytes, 0, most) {
+        Ok(bytes) -> bytes
+        Error(Nil) -> bytes
       }
-      join_parts(st, view, i + 1, [s, ..acc])
     }
   }
 }
@@ -1614,23 +1713,6 @@ fn proto_iter(
       st.realm.array_iter_proto,
     )
   #(mk_object(iter_h), st)
-}
-
-// returns elements reversed and stops at the first invalid index, where user code shrank the buffer
-fn join_collect(
-  st: Agent,
-  view: TypedArrayWitness,
-  i: Int,
-  acc: List(JsVal),
-) -> List(JsVal) {
-  case i >= view.length {
-    True -> acc
-    False ->
-      case read_element(st, view.ta, i) {
-        Some(v) -> join_collect(st, view, i + 1, [v, ..acc])
-        None -> acc
-      }
-  }
 }
 
 fn require_cb(st: Agent, args: List(JsVal)) -> #(JsVal, JsVal) {
@@ -1865,11 +1947,20 @@ fn proto_map_loop(
 fn proto_filter(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
   let #(cb, this_arg) = require_cb(st, args)
-  let #(kept_rev, st) = filter_collect(st, view, 0, cb, this_arg, [])
-  let kept = list.reverse(kept_rev)
+  let #(Kept(bytes, rest_rev), st) =
+    filter_collect(st, view, 0, cb, this_arg, Kept(<<>>, []))
+  let count =
+    bit_array.byte_size(bytes) / typed_array_bytes.elem_size(view.kind)
   let #(#(target, target_h), st) =
-    species_create(st, this, view.kind, list.length(kept))
-  #(target, write_values(st, target, target_h, kept, 0))
+    species_create(st, this, view.kind, count + list.length(rest_rev))
+  let st = store_converted(st, target_h, view.kind, bytes)
+  #(target, write_values(st, target, target_h, list.reverse(rest_rev), count))
+}
+
+// what a filter lets through: elements, and then whatever comes from the first
+// one on that was gone when its turn came, last one first
+type Kept {
+  Kept(bytes: BitArray, rest_rev: List(JsVal))
 }
 
 fn filter_collect(
@@ -1878,8 +1969,8 @@ fn filter_collect(
   k: Int,
   cb: JsVal,
   this_arg: JsVal,
-  acc: List(JsVal),
-) -> #(List(JsVal), Agent) {
+  acc: Kept,
+) -> #(Kept, Agent) {
   use <- bool.guard(k >= view.length, #(acc, st))
   let el = get_element(st, view.ta, k)
   let #(res, st) =
@@ -1889,8 +1980,12 @@ fn filter_collect(
       mk_object(view.ta),
     ])
   let acc = case rt_val.to_boolean(res) {
-    True -> [el, ..acc]
     False -> acc
+    True ->
+      case acc.rest_rev == [] && !rt_val.is_undef(el) {
+        True -> Kept(typed_elements.append(view.kind, acc.bytes, el), [])
+        False -> Kept(acc.bytes, [el, ..acc.rest_rev])
+      }
   }
   filter_collect(st, view, k + 1, cb, this_arg, acc)
 }
@@ -2000,27 +2095,6 @@ fn proto_copy_within(
   #(this, buffer.write_region_clamped(st, buf, off + to * size, region))
 }
 
-fn reversed_bytes(data: BitArray, off: Int, len: Int, size: Int) -> BitArray {
-  reversed_bytes_loop(data, off, len, size, 0, [])
-}
-
-fn reversed_bytes_loop(
-  data: BitArray,
-  off: Int,
-  len: Int,
-  size: Int,
-  i: Int,
-  acc: List(BitArray),
-) -> BitArray {
-  case i >= len {
-    True -> bit_array.concat(acc)
-    False -> {
-      let assert Ok(elem) = bit_array.slice(data, off + i * size, size)
-      reversed_bytes_loop(data, off, len, size, i + 1, [elem, ..acc])
-    }
-  }
-}
-
 fn proto_reverse(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
   let TypedArrayWitness(buffer: buf, kind:, byte_offset: off, length: len, ..) =
@@ -2030,7 +2104,7 @@ fn proto_reverse(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   case buffer.read_region(st, buf, off, len * size) {
     None -> #(this, st)
     Some(view_bytes) -> {
-      let region = reversed_bytes(view_bytes, 0, len, size)
+      let region = typed_elements.reversed(size, view_bytes)
       #(this, buffer.write_region_clamped(st, buf, off, region))
     }
   }
@@ -2045,16 +2119,13 @@ fn same_type_create(
   alloc_with_length(st, kind, default_proto_for(st, kind), len)
 }
 
-fn write_fresh_buffer(
+fn same_type_holding(
   st: Agent,
-  new_buf: Handle,
-  new_data: BitArray,
-  typed_array_val: JsVal,
+  kind: TypedArrayKind,
+  bytes: BitArray,
 ) -> #(JsVal, Agent) {
-  #(
-    typed_array_val,
-    buffer.store_region(st, new_buf, new_data, 0, bit_array.byte_size(new_data)),
-  )
+  let #(fresh, st) = alloc_holding(st, kind, default_proto_for(st, kind), bytes)
+  #(fresh.value, st)
 }
 
 fn proto_to_reversed(st: Agent, this: JsVal) -> #(JsVal, Agent) {
@@ -2062,11 +2133,9 @@ fn proto_to_reversed(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   let TypedArrayWitness(buffer: buf, kind:, byte_offset: off, length: len, ..) =
     view
   let size = typed_array_bytes.elem_size(kind)
-  let #(fresh, st) = same_type_create(st, kind, len)
-  let FreshTypedArray(value: typed_array_val, buffer: new_buf, ..) = fresh
-  let src = copy_region(st, buf, off, len * size)
-  let new_data = reversed_bytes(src, 0, len, size)
-  write_fresh_buffer(st, new_buf, new_data, typed_array_val)
+  copy_region(st, buf, off, len * size)
+  |> typed_elements.reversed(size, _)
+  |> same_type_holding(st, kind, _)
 }
 
 // §23.2.3.36 with
@@ -2094,14 +2163,12 @@ fn proto_with(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
     rt_val.throw_range_error(st, "Invalid typed array index")
   })
   // snapshot the length. the value lands only if the index is inside it
-  let #(fresh, st) = same_type_create(st, kind, len)
-  let FreshTypedArray(value: typed_array_val, buffer: new_buf, ..) = fresh
   let data = copy_region(st, buf, off, len * size)
   let new_data = case actual < len {
     True -> buffer.typed_array_encode_value(data, actual * size, converted)
     False -> data
   }
-  write_fresh_buffer(st, new_buf, new_data, typed_array_val)
+  same_type_holding(st, kind, new_data)
 }
 
 fn proto_last_index_of(
@@ -2151,84 +2218,12 @@ fn search_down(st: Agent, typed_array_h: Handle, k: Int, search: JsVal) -> Int {
   }
 }
 
-// §23.2.4.7 default compare: nan last, -0 before +0
-fn default_compare(x: JsVal, y: JsVal) -> Order {
-  case classify(x), classify(y) {
-    KNum(a), KNum(b) -> compare_numbers(a, b)
-    KBig(a), KBig(b) -> int.compare(a, b)
-    _, _ -> order.Eq
-  }
-}
-
-fn compare_numbers(a: JsNum, b: JsNum) -> Order {
-  case a, b {
-    JNan, JNan | JNegInf, JNegInf | JPosInf, JPosInf -> order.Eq
-    JNan, _ -> order.Gt
-    _, JNan -> order.Lt
-    JNegInf, _ | _, JPosInf -> order.Lt
-    _, JNegInf | JPosInf, _ -> order.Gt
-    _, _ -> {
-      let fa = finite_to_float(a)
-      let fb = finite_to_float(b)
-      case fa <. fb, fa >. fb {
-        True, _ -> order.Lt
-        _, True -> order.Gt
-        False, False ->
-          case rt_val.is_neg_zero(fa), rt_val.is_neg_zero(fb) {
-            True, False -> order.Lt
-            False, True -> order.Gt
-            _, _ -> order.Eq
-          }
-      }
-    }
-  }
-}
-
-fn finite_to_float(n: JsNum) -> Float {
-  case n {
-    JInt(i) -> int.to_float(i)
-    JFloat(f) -> f
-    JNan | JPosInf | JNegInf -> 0.0
-  }
-}
-
-fn sort_values(
-  st: Agent,
-  items: List(JsVal),
-  cmp: JsVal,
-) -> #(List(JsVal), Agent) {
-  case classify(cmp) {
-    KUndef -> {
-      let sorted =
-        option.lazy_unwrap(sorting.numbers(items), fn() {
-          list.sort(items, default_compare)
-        })
-      #(sorted, st)
-    }
-    _ -> sorting.by_comparator(st, items, cmp)
-  }
-}
-
-fn encode_region(
-  kind: TypedArrayKind,
-  size: Int,
-  values: List(JsVal),
-) -> BitArray {
-  list.map(values, fn(v) {
-    case buffer.decoded_element(kind, v) {
-      Some(el) -> buffer.typed_array_encode_value(zeroed(size), 0, el)
-      None -> zeroed(size)
-    }
-  })
-  |> bit_array.concat
-}
-
 // comparefn validated before validatetypedarray
 fn sorted_snapshot(
   st: Agent,
   this: JsVal,
   args: List(JsVal),
-) -> #(TypedArrayWitness, List(JsVal), Agent) {
+) -> #(TypedArrayWitness, BitArray, Agent) {
   let cmp = helpers.first_arg_or_undefined(args)
   use <- bool.lazy_guard(
     classify(cmp) != KUndef && !rt_val.is_callable(st, cmp),
@@ -2240,9 +2235,16 @@ fn sorted_snapshot(
     },
   )
   let view = validate_typed_array(st, this)
-  let items = join_collect(st, view, 0, []) |> list.reverse
-  let #(sorted, st) = sort_values(st, items, cmp)
-  #(view, sorted, st)
+  let bytes = first_elements(st, view)
+  case classify(cmp) {
+    KUndef -> #(view, typed_elements.sorted(view.kind, bytes), st)
+    _ -> {
+      let items = typed_elements.values(view.kind, bytes)
+      let #(items, st) = sorting.by_comparator(st, items, cmp)
+      let assert Some(sorted) = typed_elements.encode(view.kind, items)
+      #(view, sorted, st)
+    }
+  }
 }
 
 fn proto_sort(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
@@ -2257,12 +2259,11 @@ fn proto_sort(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
     False -> {
       let size = typed_array_bytes.elem_size(kind)
       // clamp to currently valid indices because comparefn may have shrunk the buffer
-      let region = encode_region(kind, size, sorted)
       let avail = int.min(len, live_length(st, this)) * size
       let region = case avail == len * size {
-        True -> region
+        True -> sorted
         False -> {
-          let assert Ok(region) = bit_array.slice(region, 0, avail)
+          let assert Ok(region) = bit_array.slice(sorted, 0, avail)
           region
         }
       }
@@ -2277,15 +2278,7 @@ fn proto_to_sorted(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let #(view, sorted, st) = sorted_snapshot(st, this, args)
-  let TypedArrayWitness(kind:, length: len, ..) = view
-  let #(fresh, st) = same_type_create(st, kind, len)
-  let FreshTypedArray(value: typed_array_val, buffer: new_buf, ..) = fresh
-  let size = typed_array_bytes.elem_size(kind)
-  let new_data = case buffer.is_detached(st, new_buf) {
-    False -> encode_region(kind, size, sorted)
-    True -> zeroed(len * size)
-  }
-  write_fresh_buffer(st, new_buf, new_data, typed_array_val)
+  same_type_holding(st, view.kind, sorted)
 }
 
 // ecma-402 §18.5.1, calls each element's toLocaleString

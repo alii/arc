@@ -4,7 +4,7 @@ import arc/rt/builtins/array.{
   not_a_function, require_array, with_plain_elements, within_budget,
 }
 import arc/rt/builtins/helpers
-import arc/rt/builtins/sorting
+import arc/rt/builtins/sorting.{Sorted, Unsorted}
 import arc/rt/elements
 import arc/rt/types.{
   type Agent, type Handle, type JsElements, type JsVal, KUndef, classify,
@@ -293,9 +293,9 @@ fn to_sorted_with(
 }
 
 fn sort_by_text(st: Agent, items: List(JsVal)) -> #(List(JsVal), Agent) {
-  case sorting.strings(items) {
-    Some(sorted) -> #(sorted, st)
-    None -> {
+  case sorting.plain(items) {
+    Sorted(sorted) -> #(sorted, st)
+    Unsorted(items) -> {
       let #(pairs, st) = stringify_elements(st, items, [])
       #(sorting.by_text(pairs), st)
     }

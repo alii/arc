@@ -8,7 +8,8 @@
 %%   {that number, the realm's id, what is known of each way to iterate}
 %% where each is none or {prototype of what is iterated, what it had there, next}
 -module(arc_rt_iteration_ffi).
--export([start/2, start_view/3, of_array/2, learn/2, values/2, entries/2, engine_method/4]).
+-export([start/2, start_view/3, of_array/2, learn/2, values/2, held/2, entries/2,
+         engine_method/4]).
 
 -include("arc_rt_layout.hrl").
 
@@ -119,6 +120,12 @@ values(St, {?HANDLE_TAG, Id}) ->
                 {Tag, _, _, _} when Props =:= #{}, Tag =:= ?MAPITERATOR_TAG;
                                     Props =:= #{}, Tag =:= ?SETITERATOR_TAG ->
                     rest(St, Id, Cell);
+                {?TYPEDARRAYOBJ_TAG, _, _, _, _} ->
+                    case typed_array_bytes(St, Id, Cell) of
+                        {?SOME, {ElemKind, Bytes}} ->
+                            {plain, arc_rt_typed_elements_ffi:values(ElemKind, Bytes), St};
+                        ?NONE -> observable
+                    end;
                 _ -> observable
             end;
         _ -> observable
@@ -130,6 +137,48 @@ values(St, S) when ?IS_STR(S) ->
         St1 -> {plain, arc_rt_js_string_ffi:chars(S), St1}
     end;
 values(_, _) -> observable.
+
+%% {some, {what holds every value that iterating V gives, agent}} for an array, which
+%% may still have holes in it, and a typed array, else none
+held(St, {?HANDLE_TAG, Id}) ->
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, [], Els, _} when Props =:= #{} ->
+            case known(St, ?ARRAY, Proto) of
+                miss -> ?NONE;
+                St1 -> {?SOME, {{held_elements, Els, Len}, St1}}
+            end;
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _}, _, _, [], _, _} = Cell ->
+            case typed_array_bytes(St, Id, Cell) of
+                {?SOME, {Kind, Bytes}} -> {?SOME, {{held_bytes, Kind, Bytes}, St}};
+                ?NONE -> ?NONE
+            end;
+        _ -> ?NONE
+    end;
+held(_, _) -> ?NONE.
+
+%% those that iterating a typed array goes through, none when that can be observed
+%% or throws
+typed_array_bytes(St, Id, Cell) ->
+    {?TYPEDARRAYOBJ_TAG, _, Kind, _, _} = element(?SOBJECT_KIND, Cell),
+    Cells = element(?AGENT_CELLS, St),
+    Realm = element(?AGENT_REALM, St),
+    {_, #{Kind := Pair}} = element(?REALM_TYPED_ARRAYS, Realm),
+    {?HANDLE_TAG, P} = element(?BUILTINPAIR_PROTOTYPE, Pair),
+    {?HANDLE_TAG, I} = element(?REALM_ARRAY_ITER_PROTO, Realm),
+    %% the iterator method is one prototype further up
+    case {element(?SOBJECT_PROTO, Cell), arc_rt_arena_ffi:get(P, Cells),
+          arc_rt_arena_ffi:get(I, Cells)} of
+        {{?SOME, {?HANDLE_TAG, P}}, {?SOBJECT_TAG, _, {?SOME, {?HANDLE_TAG, Up}}, _, [], _, _},
+         {?SOBJECT_TAG, _, _, #{?KEY_ID(?NEXT_KEY) := {_, Next}}, _, _, _}} ->
+            Syms = element(?SOBJECT_SYMBOL_PROPS, arc_rt_arena_ffi:get(Up, Cells)),
+            case is_list(Syms)
+                 andalso token_of(Cells, symbol_iterator(Syms)) =:= ?TOKEN_TYPED_ARRAY_VALUES
+                 andalso token_of(Cells, value(Next)) =:= ?TOKEN_ARRAY_ITER_NEXT of
+                true -> 'arc@rt@buffer':view_bytes(St, {?HANDLE_TAG, Id});
+                false -> ?NONE
+            end;
+        _ -> ?NONE
+    end.
 
 %% the same when every value is an array that starts with a key and a value
 entries(St, V) ->

@@ -10,6 +10,12 @@ fn least_binary_room() -> Int
 @external(erlang, "rt_helpers_ffi", "collect")
 fn collect() -> Nil
 
+@external(erlang, "rt_helpers_ffi", "old_garbage")
+fn old_garbage() -> Nil
+
+@external(erlang, "rt_helpers_ffi", "in_another_process")
+fn in_another_process(work: fn() -> a) -> a
+
 pub fn a_run_that_keeps_a_long_text_has_room_for_it_test() {
   let before = least_binary_room()
   let text = string.repeat("0123456789abcdef", 65_536)
@@ -60,4 +66,16 @@ pub fn a_big_compile_has_room_for_its_source_test() {
     least_binary_room()
   }
   assert inside >= 2 * bytes / 8
+}
+
+pub fn a_run_gets_no_room_for_what_it_has_let_go_of_test() {
+  let #(before, after) = {
+    use <- in_another_process
+    use <- store.with_room
+    let before = least_binary_room()
+    old_garbage()
+    store.room_for_binaries()
+    #(before, least_binary_room())
+  }
+  assert after == before
 }

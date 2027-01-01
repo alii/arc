@@ -2,6 +2,7 @@ import arc/engine.{type Engine, OnFirstCall, Returned, Threw}
 import arc/hints
 import arc/host.{AlreadySettled, Resumed}
 import arc/host_hooks
+import arc/rt/gc as rt_gc
 import arc/rt/types.{KStr, classify}
 import arc/time_zone.{type TimeZone}
 import gleam/bit_array
@@ -503,6 +504,9 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     | Hangup(..)
     | BindDatagram(..)
     | SendTo(..)
+    | io.OfferTo(..)
+    | io.StartZlib(..)
+    | io.FeedZlib(..)
     | ReceiveFrom(..)
     | Lookup(..)
     | Pass(..)
@@ -1508,6 +1512,40 @@ pub fn a_tick_keeps_its_async_context_and_a_throw_is_reported_test() {
     ]
   let assert [report] = notes()
   assert string.contains(report, "Error: tick boom\n    at ")
+}
+
+// how many objects and the like the engine has, whether or not they're in use
+fn cells_builtin() -> Builtin(Nil) {
+  Builtin(
+    ..script_builtin("test:cells", "exports.cells = native.cells;", []),
+    globals: ["cells"],
+    natives: fn(_io) {
+      [
+        host.HostMethod("cells", 0, fn(ctx, _args, _this) {
+          let stats = rt_gc.stats(ctx.agent)
+          #(Ok(types.mk_int(stats.live_count)), ctx)
+        }),
+      ]
+    },
+  )
+}
+
+pub fn what_a_tick_leaves_behind_is_freed_before_the_last_one_runs_test() {
+  let rt = start_on(blank_engine(), [cells_builtin(), ..builtins()])
+  let rt =
+    run_commonjs(
+      rt,
+      "
+      let left = 30000;
+      let before;
+      process.nextTick(function again() {
+        before ??= cells();
+        if (left-- > 0) process.nextTick(again);
+        else out.push(cells() - before < 20000);
+      });
+      ",
+    )
+  assert out(rt) == "'true'"
 }
 
 pub fn os_reports_only_what_it_was_given_test() {
@@ -3014,6 +3052,52 @@ pub fn sockets_go_through_the_wants_test() {
       ",
     )
     == ["10.0.0.1 5000", "ECONNREFUSED", "got hello", "closed"]
+}
+
+// one that can go at once leaves nothing to wait for. Behind one that can't,
+// the rest wait too, so that they go in order
+pub fn a_datagram_goes_at_once_if_it_can_test() {
+  let answer = fn(want) {
+    case want {
+      io.OfferTo(data:, ..) -> {
+        note("offer " <> text(data))
+        case data {
+          <<"full":utf8, _:bits>> -> Error(Failure("EAGAIN"))
+          <<"bad":utf8>> -> Error(Failure("EINVAL"))
+          _ -> Ok(Done)
+        }
+      }
+      SendTo(data:, ..) -> {
+        note("send " <> text(data))
+        Ok(Done)
+      }
+      ReceiveFrom(..) -> Error(Failure("ECANCELED"))
+      _ -> network_answer(want)
+    }
+  }
+  let rt =
+    runtime_answering(builtins(), answer)
+    |> run_commonjs(
+      "
+      const socket = require('dgram').createSocket('udp4');
+      socket.on('error', () => {});
+      const send = (text) => socket.send(text, 9, '10.0.0.7', (error, size) => out.push(text + ' ' + (error?.code ?? size)));
+      socket.bind(0, '10.0.0.1', () => {
+        for (const text of ['one', 'bad', 'full', 'two', 'six']) send(text);
+      });
+      ",
+    )
+    |> run_answering_with(answer)
+  assert notes()
+    == [
+      "offer one",
+      "offer bad",
+      "offer full",
+      "send full",
+      "send two",
+      "send six",
+    ]
+  assert out_lines(rt) == ["one 3", "bad EINVAL", "full 4", "two 3", "six 3"]
 }
 
 pub fn name_servers_are_asked_through_the_wants_test() {
@@ -4668,6 +4752,184 @@ pub fn zlib_matches_node_test() {
     ]
 }
 
+const a_stream_in_small_pieces_script =
+  "
+  const zlib = require(\"zlib\");
+  const crypto = require(\"crypto\");
+  const sha = (bytes) => crypto.createHash(\"sha1\").update(bytes).digest(\"hex\").slice(0, 12);
+  let seed = 7;
+  const words = Array.from({ length: 9000 }, () => \"w\" + ((seed = (seed * 75 + 74) % 65537) % 997));
+  const plain = Buffer.from(words.join(\" \"));
+
+  // writes the input in pieces, each flushed if asked to, and says what came out
+  function through(label, stream, input, size, flush) {
+    return new Promise((done) => {
+      const pieces = [];
+      const end = (how) => {
+        const all = Buffer.concat(pieces);
+        if (!flush) out.push([label, how, all.length, sha(all)].join(\" \"));
+        done(all);
+      };
+      stream.on(\"data\", (piece) => pieces.push(piece));
+      stream.on(\"end\", () => end(\"ended\"));
+      stream.on(\"error\", (error) => end(error.code + \" \" + error.message));
+      let at = 0;
+      const next = () => {
+        if (at >= input.length) return stream.end();
+        stream.write(input.subarray(at, (at += size)));
+        if (flush) stream.flush(next);
+        else setImmediate(next);
+      };
+      next();
+    });
+  }
+
+  (async () => {
+    const flushed = await through(\"deflate\", zlib.createDeflate(), plain, 1500, true);
+    await through(\"inflate\", zlib.createInflate(), flushed, 301);
+    const dictionary = Buffer.from(\"w1 w2 w3 w4 w5\");
+    const known = await through(\"dictionary\", zlib.createDeflate({ dictionary }), plain, 4000, true);
+    await through(\"with it\", zlib.createInflate({ dictionary }), known, 777);
+    const raw = await through(\"raw\", zlib.createDeflateRaw(), plain, 4000, true);
+    await through(\"raw back\", zlib.createInflateRaw(), raw, 777);
+    const members = Buffer.concat([zlib.gzipSync(plain), zlib.gzipSync(\"and more\")]);
+    await through(\"gunzip\", zlib.createGunzip(), members, 500);
+    await through(\"unzip\", zlib.createUnzip({ chunkSize: 64 }), members, 2000);
+  })();
+  "
+
+pub fn a_compressed_stream_in_small_pieces_matches_node_test() {
+  let rt =
+    run_to_end(run_commonjs(node_runtime(), a_stream_in_small_pieces_script))
+  assert out_lines(rt)
+    == [
+      "inflate ended 44018 945a5993fa67",
+      "with it ended 44018 945a5993fa67",
+      "raw back ended 44018 945a5993fa67",
+      "gunzip ended 44026 4892d9d49822",
+      "unzip ended 44026 4892d9d49822",
+    ]
+}
+
+// answers the wants for compressed streams as an embedder would, and notes when one
+// begins, ends, or is given a lot at once
+fn zlib_answer(want: Want) -> Result(Answer, Failure) {
+  case want {
+    io.StartZlib(stream:) -> {
+      note("start")
+      Ok(Number(start_zlib(stream)))
+    }
+    io.FeedZlib(fd:, data:, flush:) -> {
+      case bit_array.byte_size(data) > 50_000 {
+        True -> note("much")
+        False -> Nil
+      }
+      feed_zlib(fd, data, flush)
+      |> result.map(Bytes)
+      |> result.map_error(Failure)
+    }
+    Configure(fd:, setting: io.ZlibParams(level:, strategy:)) -> {
+      note("params")
+      tune_zlib(fd, level, strategy)
+      Ok(Done)
+    }
+    Hangup(fd:) -> {
+      note("hangup")
+      close_zlib(fd)
+      Ok(Done)
+    }
+    _ -> fake_answer(want)
+  }
+}
+
+@external(erlang, "spark_test_ffi", "start_zlib")
+fn start_zlib(stream: io.ZlibStream) -> Int
+
+@external(erlang, "spark_test_ffi", "feed_zlib")
+fn feed_zlib(fd: Int, data: BitArray, flush: Int) -> Result(BitArray, String)
+
+@external(erlang, "spark_test_ffi", "tune_zlib")
+fn tune_zlib(fd: Int, level: Int, strategy: Int) -> Nil
+
+@external(erlang, "spark_test_ffi", "close_zlib")
+fn close_zlib(fd: Int) -> Nil
+
+// what comes out is node's. Each of these streams is handed over once, and let go
+// of at its end
+pub fn a_long_compressed_stream_goes_through_the_wants_test() {
+  let rt =
+    runtime_answering(builtins(), zlib_answer)
+    |> run_commonjs(
+      "
+      const zlib = require(\"zlib\");
+      const crypto = require(\"crypto\");
+      const plain = Buffer.alloc(640000);
+      for (let at = 0, hash = \"a\"; at < plain.length; at += 64) {
+        hash = crypto.createHash(\"sha512\").update(hash).digest();
+        hash.copy(plain, at);
+      }
+      const same = (bytes) => bytes.length + \" \" + bytes.equals(plain);
+
+      function through(stream, input) {
+        return new Promise((done) => {
+          const pieces = [];
+          stream.on(\"data\", (piece) => pieces.push(piece));
+          stream.on(\"end\", () => done(Buffer.concat(pieces)));
+          stream.on(\"error\", (error) => done(Buffer.from(error.code + \" \" + error.message)));
+          for (let at = 0; at < input.length; at += 50000) stream.write(input.subarray(at, at + 50000));
+          stream.end();
+        });
+      }
+
+      (async () => {
+        for (const [pack, unpack] of [[\"Deflate\", \"Inflate\"], [\"Gzip\", \"Gunzip\"], [\"DeflateRaw\", \"InflateRaw\"]]) {
+          const packed = await through(zlib[\"create\" + pack](), plain);
+          out.push(pack, same(await through(zlib[\"create\" + unpack](), packed)));
+        }
+        const member = zlib.gzipSync(plain);
+        const two = await through(zlib.createUnzip(), Buffer.concat([member, member]));
+        out.push(\"two\", two.length, same(two.subarray(640000)));
+        const after = Buffer.concat([member, Buffer.from(\"junk\")]);
+        out.push(\"junk\", await through(zlib.createGunzip(), after) + \"\");
+        out.push(\"cut\", await through(zlib.createGunzip(), member.subarray(0, 600000)) + \"\");
+        // a level that changes early, when what was made with the old one is out
+        const gzip = zlib.createGzip();
+        const pieces = [];
+        gzip.on(\"data\", (piece) => pieces.push(piece));
+        const text = \"so it goes \".repeat(2000);
+        gzip.on(\"end\", () => out.push(\"params\", zlib.gunzipSync(Buffer.concat(pieces)) + \"\" === text + text));
+        gzip.write(text);
+        gzip.params(1, zlib.constants.Z_HUFFMAN_ONLY, () => gzip.end(text));
+      })();
+      ",
+    )
+    |> run_answering_with(zlib_answer)
+  assert out_lines(rt)
+    == [
+      "Deflate",
+      "640000 true",
+      "Gzip",
+      "640000 true",
+      "DeflateRaw",
+      "640000 true",
+      "two",
+      "1280000",
+      "640000 true",
+      "junk",
+      "Z_DATA_ERROR incorrect header check",
+      "cut",
+      "Z_BUF_ERROR unexpected end of file",
+      "params",
+      "true",
+    ]
+  assert list.sort(notes(), string.compare)
+    == list.flatten([
+      list.repeat("hangup", 10),
+      ["params"],
+      list.repeat("start", 10),
+    ])
+}
+
 pub fn brotli_says_it_is_not_here_test() {
   let rt =
     run_commonjs(
@@ -5129,6 +5391,22 @@ pub fn a_fetch_is_wants_the_embedder_answers_test() {
     ]
 }
 
+pub fn a_response_nobody_reads_lets_go_of_its_body_test() {
+  let rt =
+    run_answering(run_commonjs(
+      node_runtime(),
+      "(async () => {
+        globalThis.held = await fetch('http://made.up/endless');
+        out.push((await fetch('http://made.up/endless')).status);
+      })();",
+    ))
+  let drops = fn() { list.filter(notes(), string.starts_with(_, "drop ")) }
+  assert drops() == []
+  let rt = run_answering(spark.collect_garbage(rt))
+  assert drops() == ["drop 6"]
+  assert out(rt) == "'200'"
+}
+
 const crypto_matches_node_script =
   "
 const crypto = require(\"crypto\");
@@ -5209,6 +5487,80 @@ pub fn crypto_matches_node_test() {
       "hmac 1 4214654828",
       "finished",
     ]
+}
+
+// more than it keeps before it starts to work the digest out. The answers are node's
+pub fn a_long_digest_matches_node_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const crypto = require(\"crypto\");
+      const bytes = Buffer.alloc(300001);
+      for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + (i >> 8)) & 255;
+      const fed = (digest, size) => {
+        for (let at = 0; at < bytes.length; at += size) digest.update(bytes.subarray(at, at + size));
+        return digest;
+      };
+      for (const name of [\"md5\", \"sha1\", \"sha256\", \"sha512\", \"sha3-256\", \"blake2b512\", \"shake128\"]) {
+        const short = (d) => d.digest(\"hex\").slice(0, 16);
+        const key = \"k\".repeat(150);
+        const size = name === \"shake128\" ? { outputLength: 16 } : undefined;
+        out.push(
+          [
+            name,
+            short(fed(crypto.createHash(name, size), 7000)),
+            short(fed(crypto.createHash(name, size), 65536)),
+            short(crypto.createHash(name, size).update(bytes)),
+            size ? \"\" : short(fed(crypto.createHmac(name, key), 65535)),
+          ].join(\" \"),
+        );
+      }
+      // a copy goes its own way, and a chunk can be written over once it's been given
+      const hash = crypto.createHash(\"sha256\"), chunk = Buffer.alloc(70000, 1);
+      hash.update(chunk);
+      chunk.fill(2);
+      const copy = hash.copy();
+      hash.update(\"a\");
+      copy.update(chunk);
+      out.push(hash.digest(\"hex\").slice(0, 16), copy.digest(\"hex\").slice(0, 16));
+      out.push(crypto.createHash(\"shake256\", { outputLength: 5 }).update(bytes).digest(\"hex\"));
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "md5 fc2796cace75f793 fc2796cace75f793 fc2796cace75f793 379cbb8db3e76c09",
+      "sha1 1a493e2764541b16 1a493e2764541b16 1a493e2764541b16 1c855ee16690a34e",
+      "sha256 a039d2f9c75cbcb9 a039d2f9c75cbcb9 a039d2f9c75cbcb9 0537e226bb2eb8de",
+      "sha512 043f0b7f49c3bf08 043f0b7f49c3bf08 043f0b7f49c3bf08 457586983cf6360b",
+      "sha3-256 5bd83ded778f9bef 5bd83ded778f9bef 5bd83ded778f9bef fde8512dca2fab7f",
+      "blake2b512 6d81965610406662 6d81965610406662 6d81965610406662 d8e920c7175e2f3d",
+      "shake128 929fcd99e034f17f 929fcd99e034f17f 929fcd99e034f17f ",
+      "db00915fdb6529c8",
+      "46523698e047beed",
+      "82e5db9d74",
+    ]
+}
+
+pub fn a_long_digest_does_not_keep_what_it_was_given_test() {
+  let rt = start_on(blank_engine(), [cells_builtin(), ..builtins()])
+  let rt =
+    run_commonjs(
+      rt,
+      "
+      const hash = require('crypto').createHash('sha256');
+      const chunk = Buffer.alloc(100);
+      let left = 30000;
+      let before;
+      process.nextTick(function again() {
+        before ??= cells();
+        hash.update(chunk);
+        if (left-- > 0) process.nextTick(again);
+        else out.push(cells() - before < 20000);
+      });
+      ",
+    )
+  assert out(rt) == "'true'"
 }
 
 const blob_file_formdata_match_node_script =
