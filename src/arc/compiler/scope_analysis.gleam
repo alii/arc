@@ -18,7 +18,7 @@ import arc/compiler/scope.{
 }
 import arc/compiler/scope_builder.{
   type Node, type RawBinding, type RawScope, type Region, type ScopeBuilder,
-  type Write, FnDeclSource, Left, Node, RawFunctionInfo, Write,
+  type Write, FnDeclSource, Left, Node, RawFunctionInfo, Ready, Write,
 }
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -48,6 +48,8 @@ type Facts {
     // its own names that are written in a try statement they are declared
     // outside of
     guarded: List(NameId),
+    // its lets and consts that it reads ahead of their declarations, or may
+    early: Set(Int),
     // it holds a direct eval itself
     own_eval: Bool,
     eval_inside: Bool,
@@ -98,6 +100,7 @@ type Gathered {
     // the declaration and the order stamp of each write to a name of its own
     own_writes: List(#(Int, ScopeId)),
     guarded: List(NameId),
+    early: List(Int),
     own_eval: Bool,
     eval_inside: Bool,
     uses_arguments: Bool,
@@ -198,6 +201,7 @@ fn settle_function(
         captured: dict.new(),
         own_writes: [],
         guarded: [],
+        early: [],
         own_eval: False,
         eval_inside: False,
         uses_arguments: False,
@@ -226,6 +230,7 @@ fn settle_function(
       writes: last_writes(gathered.writes),
       captured:,
       guarded: gathered.guarded,
+      early: set.from_list(gathered.early),
       own_eval: gathered.own_eval,
       eval_inside: gathered.own_eval || gathered.eval_inside,
       uses_arguments: gathered.uses_arguments,
@@ -261,18 +266,21 @@ fn gather(
       stamps_from: int.max(around.stamps_from, stamps_from),
       guards_from: int.max(around.guards_from, guards_from),
     )
-  let #(free, uses_arguments) =
+  let #(free, early, uses_arguments) =
     gather_reads(
       reads,
       read_count,
+      scope.id,
       declared,
       gathered.free,
+      gathered.early,
       gathered.uses_arguments,
     )
   let gathered =
     Gathered(
       ..gathered,
       free:,
+      early:,
       uses_arguments:,
       own_eval: gathered.own_eval || scope.contains_direct_eval,
     )
@@ -338,34 +346,64 @@ fn gather(
   }
 }
 
+// goes through the first `left` of these reads in the scope `scope_id`, the
+// last one first
 fn gather_reads(
   reads: List(NameId),
-  count: Int,
+  left: Int,
+  scope_id: ScopeId,
   declared: Dict(NameId, RawBinding),
   free: List(NameId),
+  early: List(Int),
   uses_arguments: Bool,
-) -> #(List(NameId), Bool) {
+) -> #(List(NameId), List(Int), Bool) {
   case reads {
-    [name, ..reads] if count > 0 ->
-      case dict.has_key(declared, name) {
-        False ->
+    [name, ..reads] if left > 0 ->
+      case dict.get(declared, name) {
+        Error(Nil) -> {
+          let free = [name, ..free]
           gather_reads(
             reads,
-            count - 1,
-            declared,
-            [name, ..free],
-            uses_arguments,
-          )
-        True ->
-          gather_reads(
-            reads,
-            count - 1,
+            left - 1,
+            scope_id,
             declared,
             free,
-            uses_arguments || name_id.is_arguments(name),
+            early,
+            uses_arguments,
           )
+        }
+        Ok(binding) -> {
+          let early = case is_early(binding, scope_id, left) {
+            True -> [binding.declaration, ..early]
+            False -> early
+          }
+          let uses_arguments = uses_arguments || name_id.is_arguments(name)
+          gather_reads(
+            reads,
+            left - 1,
+            scope_id,
+            declared,
+            free,
+            early,
+            uses_arguments,
+          )
+        }
       }
-    _ -> #(free, uses_arguments)
+    _ -> #(free, early, uses_arguments)
+  }
+}
+
+// Whether the `nth` read of a scope comes ahead of a declaration in that scope
+// or one around it. A function inside that reads the name doesn't matter here:
+// one made ahead of the declaration has the name boxed
+fn is_early(binding: RawBinding, scope_id: ScopeId, nth: Int) -> Bool {
+  case binding.ready {
+    None -> False
+    Some(Ready(reads:, next_id:)) ->
+      case scope_builder.declared_in(binding) == scope_id {
+        True -> nth <= reads
+        False -> scope_id < next_id
+      }
   }
 }
 
@@ -1152,7 +1190,8 @@ fn declaration(
   Declaration(
     name:,
     binding: Binding(slot:, kind:, boxed:, declared_kind: kind),
-    declared_before_use: raw.declared_before_use,
+    declared_before_use: option.is_some(raw.ready)
+      && !set.contains(frame.facts.early, raw.declaration),
   )
 }
 

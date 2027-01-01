@@ -25,9 +25,18 @@ pub type RawBinding {
     // says which scope declares it and in what order (see declaration)
     declaration: Int,
     origin: Origin,
-    // a let or const that no code can reach before its declaration has run,
-    // unless a closure made earlier does
-    declared_before_use: Bool,
+    // for a let or const, where the parse was when its declaration had ended
+    // (see declaration_done)
+    ready: Option(Ready),
+  )
+}
+
+pub type Ready {
+  Ready(
+    // how many names its scope had read, not counting the scopes inside it
+    reads: Int,
+    // scopes opened since have this id or a higher one
+    next_id: ScopeId,
   )
 }
 
@@ -193,8 +202,6 @@ pub type ScopeBuilder {
     // that declares nothing has nothing to hand over when it closes
     reads: List(NameId),
     read_count: Int,
-    // how many names the whole program has read
-    mentions: Int,
     writes: List(Write),
     write_count: Int,
     children: List(Node),
@@ -233,7 +240,6 @@ pub fn init(root_kind: ScopeKind, source: BitArray) -> ScopeBuilder {
   ScopeBuilder(
     reads: [],
     read_count: 0,
-    mentions: 0,
     writes: [],
     write_count: 0,
     children: [],
@@ -280,7 +286,6 @@ pub fn push(sb: ScopeBuilder, kind: ScopeKind) -> #(ScopeBuilder, ScopeId) {
       ScopeBuilder(
         reads: [],
         read_count: 0,
-        mentions: sb.mentions,
         writes: [],
         write_count: 0,
         children: [],
@@ -360,13 +365,11 @@ fn close(sb: ScopeBuilder, around: ScopeBuilder) -> ScopeBuilder {
         ClassShellSource ->
           ScopeBuilder(
             ..around,
-            mentions: sb.mentions,
             unit: Unit(..sb.unit, shells: [node, ..sb.unit.shells]),
           )
         FnDeclSource | SwitchTestSource | OtherSource ->
           ScopeBuilder(
             ..around,
-            mentions: sb.mentions,
             children: [node, ..around.children],
             child_count: around.child_count + 1,
             unit: sb.unit,
@@ -388,7 +391,6 @@ fn close(sb: ScopeBuilder, around: ScopeBuilder) -> ScopeBuilder {
         )
       ScopeBuilder(
         ..around,
-        mentions: sb.mentions,
         children: [node, ..around.children],
         child_count: around.child_count + 1,
         here: take_vars(around.here, here.vars),
@@ -435,7 +437,6 @@ fn reopen(sb: ScopeBuilder, id: ScopeId) -> ScopeBuilder {
   ScopeBuilder(
     reads:,
     read_count:,
-    mentions: sb.mentions,
     writes:,
     write_count:,
     children:,
@@ -545,8 +546,7 @@ fn bind(
   case dict.get(bindings, name) {
     Error(Nil) -> {
       let declaration = declaration(scope.id, dict.size(bindings))
-      let binding =
-        RawBinding(kind:, declaration:, origin:, declared_before_use: False)
+      let binding = RawBinding(kind:, declaration:, origin:, ready: None)
       RawScope(
         ..scope,
         bindings: dict.insert(bindings, name, binding),
@@ -662,7 +662,7 @@ pub fn later_var(scope: RawScope, index: Int) -> RawBinding {
     kind: VarBinding,
     declaration: declaration(scope.id, dict.size(scope.bindings) + index),
     origin: ByVar,
-    declared_before_use: False,
+    ready: None,
   )
 }
 
@@ -683,50 +683,21 @@ pub fn insert_param_shims(sb: ScopeBuilder, count: Int) -> ScopeBuilder {
   )
 }
 
-// how far back declaration_done looks before it gives up
-const furthest_look_back = 128
-
 /// Call this when a let or const statement of the current scope has been
-/// parsed to its end. It notes which of its names nothing in the scope has
-/// mentioned yet, counting the statement's own initializers.
+/// parsed to its end. What its scope reads from here on runs after it.
 pub fn declaration_done(sb: ScopeBuilder, names: List(String)) -> ScopeBuilder {
-  let mentions_before =
-    option.map(sb.around, fn(around) { around.mentions }) |> option.unwrap(0)
-  use <- bool.guard(
-    sb.here.entered_midway || sb.mentions - mentions_before > furthest_look_back,
-    sb,
-  )
-  let recent =
-    list.take(sb.reads, sb.read_count - first_read(sb))
-    |> mentioned_inside(
-      list.take(sb.children, sb.child_count - first_child(sb)),
-      _,
-    )
+  use <- bool.guard(sb.here.entered_midway, sb)
+  let ready =
+    Some(Ready(reads: sb.read_count - first_read(sb), next_id: sb.unit.next_id))
   let bindings = {
     use bindings, name <- list.fold(names, sb.here.bindings)
     let id = name_id.of(name)
-    use <- bool.guard(list.contains(recent, id), bindings)
     case dict.get(bindings, id) {
-      Ok(binding) ->
-        dict.insert(
-          bindings,
-          id,
-          RawBinding(..binding, declared_before_use: True),
-        )
+      Ok(binding) -> dict.insert(bindings, id, RawBinding(..binding, ready:))
       Error(Nil) -> bindings
     }
   }
   ScopeBuilder(..sb, here: RawScope(..sb.here, bindings:))
-}
-
-fn mentioned_inside(nodes: List(Node), names: List(NameId)) -> List(NameId) {
-  use names, node <- list.fold(nodes, names)
-  case node {
-    Left(free:, ..) -> list.append(free, names)
-    Node(reads:, read_count:, children:, ..) ->
-      list.append(list.take(reads, read_count), names)
-      |> mentioned_inside(children, _)
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -737,7 +708,6 @@ pub fn ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
     ..sb,
     reads: [name_id.of(name), ..sb.reads],
     read_count: sb.read_count + 1,
-    mentions: sb.mentions + 1,
   )
 }
 
@@ -1192,7 +1162,6 @@ pub fn leave_for_later(
     )
   ScopeBuilder(
     ..sb,
-    mentions: before.mentions + list.length(free),
     children: [left, ..rest],
     unit: Unit(
       ..sb.unit,
