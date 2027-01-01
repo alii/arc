@@ -29,12 +29,13 @@ pub fn char_at(s: JsVal, idx: Int) -> Option(JsVal)
 @external(erlang, "arc_rt_js_string_ffi", "substring")
 pub fn substring(s: JsVal, start: Int, len: Int) -> JsVal
 
+/// the index of the first `needle` at `from` or after it, or -1
 @external(erlang, "arc_rt_js_string_ffi", "index_of")
-pub fn index_of(hay: JsVal, needle: String, from: Int) -> Option(Int)
+pub fn index_of(hay: JsVal, needle: String, from: Int) -> Int
 
-/// the last one at an index or before it
+/// the index of the last one at `from` or before it, or -1
 @external(erlang, "arc_rt_js_string_ffi", "last_index_of")
-pub fn last_index_of(hay: JsVal, needle: String, from: Int) -> Option(Int)
+pub fn last_index_of(hay: JsVal, needle: String, from: Int) -> Int
 
 @external(erlang, "arc_rt_js_string_ffi", "trim")
 pub fn trim(s: JsVal) -> JsVal
@@ -49,9 +50,9 @@ pub fn trim_end(s: JsVal) -> JsVal
 @external(erlang, "arc_rt_js_string_ffi", "chars")
 pub fn chars(s: JsVal) -> List(JsVal)
 
-/// the string of some char codes, if they are integers and all ascii
-@external(erlang, "arc_rt_js_string_ffi", "from_ascii_codes")
-pub fn from_ascii_codes(codes: List(JsVal)) -> Option(JsVal)
+/// the string of some numbers taken as utf-16 code units
+@external(erlang, "arc_rt_js_string_ffi", "from_char_codes")
+pub fn from_char_codes(codes: List(Int)) -> JsVal
 
 /// the pieces between occurrences of a text, up to the limit. Between the
 /// characters if it is empty

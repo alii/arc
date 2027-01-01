@@ -141,6 +141,10 @@ add(X, St, ?ENV, N, _, Y, _) when is_binary(X), is_binary(Y) -> ?GO(N, ?JOINED(X
 add(X, St, ?ENV, N, _, Y, _) when is_binary(X), is_integer(Y) ->
     Digits = integer_to_binary(Y),
     ?GO(N, ?JOINED(X, Digits), St);
+add(X, St, ?ENV, N, _, Y, _) when ?IS_STR(X), ?IS_STR(Y) ->
+    ?GO(N, arc_rt_js_string_ffi:concat(X, Y), St);
+add(X, St, ?ENV, N, _, Y, _) when ?IS_STR(X), is_integer(Y) ->
+    ?GO(N, arc_rt_js_string_ffi:concat(X, integer_to_binary(Y)), St);
 add(X, St, ?ENV, N, Pc, Y, Op) -> general(X, St, ?ENV, N, Pc, Y, Op).
 
 ?FLOATS(sub, X - Y);
@@ -278,6 +282,12 @@ Name(X, St, ?ENV, N, Pc, Y, Op, D) when is_integer(X), is_float(Y) ->
 ?FLOATS_PUT(add_put, X + Y);
 add_put(X, St, ?ENV, N, _, Y, _, D) when is_binary(X), is_binary(Y) ->
     V = ?JOINED(X, Y),
+    ?WR(D, V, N, X, St);
+add_put(X, St, ?ENV, N, _, Y, _, D) when ?IS_STR(X), ?IS_STR(Y) ->
+    V = arc_rt_js_string_ffi:concat(X, Y),
+    ?WR(D, V, N, X, St);
+add_put(X, St, ?ENV, N, _, Y, _, D) when ?IS_STR(X), is_integer(Y) ->
+    V = arc_rt_js_string_ffi:concat(X, integer_to_binary(Y)),
     ?WR(D, V, N, X, St);
 add_put(X, St, ?ENV, N, Pc, Y, Op, D) -> general_put(X, St, ?ENV, N, Pc, Y, Op, D).
 

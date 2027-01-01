@@ -19,14 +19,15 @@
 -define(AGENT_PROP_SEQ, 5).
 -define(AGENT_REALM, 8).
 -define(AGENT_STORE, 9).
--define(AGENT_CALLEES, 10).
-%% the place in them that arc_rt_iteration_ffi keeps
--define(CALLEES_ITERATION, 2).
+-define(AGENT_REGEXP_STATICS, 10).
 -define(AGENT_GLOBALS, 11).
 -define(AGENT_SIZE, 11).
 
 %% Store
 -define(STORE_TAG, store).
+-define(STORE_CALLEES, 2).
+%% the place in them that arc_rt_iteration_ffi keeps
+-define(CALLEES_ITERATION, 2).
 -define(STORE_SHAPES, 3).
 -define(STORE_NEXT_SHAPE, 4).
 -define(STORE_ICS, 5).
@@ -56,6 +57,7 @@
 -define(REALM_MAP, 18).
 -define(REALM_SET, 19).
 -define(REALM_DATE, 24).
+-define(REALM_REGEXP, 25).
 -define(REALM_TYPED_ARRAYS, 30).
 -define(REALM_ITERATOR_PROTO, 36).
 -define(REALM_ARRAY_ITER_PROTO, 37).
@@ -66,6 +68,8 @@
 -define(REALM_ID, 53).
 -define(REALM_LEXICAL_GLOBALS, 54).
 -define(REALM_SHARED, 56).
+%% the prototype of what matchAll gives
+-define(REALM_MATCHES_PROTO, 57).
 -define(REALM_SIZE, 57).
 
 %% RealmShared
@@ -134,6 +138,8 @@
         (case Size of
              1 -> ?ASCII_CHAR(binary:at(B, From));
              0 -> <<>>;
+             %% the vm copies a shorter one by itself, and this may too
+             Long when Long > 64 -> arc_bytes_ffi:part(B, From, Long);
              _ -> binary_part(B, From, Size)
          end)).
 -define(IS_INF(V), (V =:= js_inf orelse V =:= js_neg_inf)).
@@ -281,6 +287,22 @@
 -define(ORDERED_NEXT_SEQ, 4).
 -define(DATEOBJ_TAG, date_obj).
 -define(PROXYOBJ_TAG, proxy_obj).
+-define(REGEXPOBJ_TAG, reg_exp_obj).
+-define(NOT_COMPILED, not_compiled).
+-define(COMPILED_REGEXP(Program, Groups, Names, Global, Sticky, HasIndices),
+        {compiled_reg_exp, Program, Groups, Names, Global, Sticky, HasIndices}).
+-define(NO_GROUP_NAMES, no_group_names).
+-define(REGEXPSTRINGITERATOR_TAG, reg_exp_string_iterator).
+-define(MATCH_FROM(Offset, Matcher), {match_from, Offset, Matcher}).
+-define(MATCHES_DONE, matches_done).
+%% the kind of RegExp itself, once its prototype has been found to be untouched
+-define(REGEXP_CONSTRUCTOR(Seen, Symbols),
+        {?NATIVEFN_TAG,
+         {reg_exp_n, {reg_exp_constructor,
+                      {reg_exp_memo, {?SOME, {untouched_proto, Seen, Symbols}}, _}}},
+         _, _, _}).
+-define(LEGACY_STATICS(Constructor, Input, Subject, Found, Others),
+        {legacy_statics, Constructor, Input, Subject, Found, Others}).
 -define(STRINGOBJ_TAG, string_obj).
 -define(STRINGOBJ_VALUE, 2).
 -define(TYPEDARRAYOBJ_TAG, typed_array_obj).
@@ -314,12 +336,15 @@
 -define(TOKEN_DATE_TO_STRING, {date_n, date_prototype_to_string}).
 -define(TOKEN_DATE_TO_PRIMITIVE, {date_n, date_prototype_symbol_to_primitive}).
 -define(TOKEN_ERROR_TO_STRING, {error_n, error_prototype_to_string}).
+-define(TOKEN_ARRAY_TO_STRING, {array_n, array_prototype_to_string}).
+-define(TOKEN_ARRAY_JOIN, {array_n, array_prototype_join}).
 -define(TOKEN_ARRAY_KEYS, {array_n, array_prototype_keys}).
 -define(TOKEN_ARRAY_VALUES, {array_n, array_prototype_values}).
 -define(TOKEN_ARRAY_ENTRIES, {array_n, array_prototype_entries}).
 -define(TOKEN_TYPED_ARRAY_VALUES, {typed_array_n, typed_array_prototype_values}).
 -define(TOKEN_STRING_ITER, {string_n, string_prototype_symbol_iterator}).
 -define(TOKEN_STRING_ITER_NEXT, {?ITERATORN_TAG, string_iterator_next}).
+-define(TOKEN_MATCHES_NEXT, {?ITERATORN_TAG, reg_exp_string_iterator_next}).
 -define(TOKEN_MAP_KEYS, {map_n, map_keys}).
 -define(TOKEN_MAP_VALUES, {map_n, map_values}).
 -define(TOKEN_MAP_ENTRIES, {map_n, map_entries}).
@@ -377,6 +402,7 @@
 -define(TO_STRING_KEY, {?KEY_NAMED, 3179597896773278, <<"toString">>}).
 -define(VALUE_OF_KEY, {?KEY_NAMED, 421515038974885274, <<"valueOf">>}).
 -define(MESSAGE_KEY, {?KEY_NAMED, 411399652123188630, <<"message">>}).
+-define(JOIN_KEY, {?KEY_NAMED, 24322614714, <<"join">>}).
 -define(DONE_KEY, {?KEY_NAMED, 23919966614, <<"done">>}).
 -define(VALUE_KEY, {?KEY_NAMED, 6431809066390, <<"value">>}).
 -define(ITERATOR_KEY, {?KEY_NAMED, 2987535397367754, <<"iterator">>}).
@@ -434,6 +460,8 @@
 %% constants
 %% bytecode key.max_array_index, 2^32 - 2
 -define(MAX_ARRAY_INDEX, 4294967294).
+%% limits.max_string_bytes
+-define(MAX_STRING_BYTES, 268435456).
 %% limits.max_safe_integer, 2^53 - 1
 -define(MAX_SAFE_INT, 9007199254740991).
 %% proto chain hops a kernel walks before it answers miss

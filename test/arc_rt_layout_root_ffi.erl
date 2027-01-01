@@ -2,7 +2,7 @@
 -export([idx/1, tag/1, element_of/2, size_of/1, slots/1,
          compiled_fn_parts/1, direct_entry/3, is_plain_fn/1, plain_property/2,
          slot_at/2, slot_set/3, frame/4, is_js_number/1, is_inf/1, is_str/1,
-         is_nullish/1, elem_at/2, elem_write_grow/3, native_token/1,
+         is_nullish/1, elem_at/2, elem_write_grow/3, native_token/1, fields/1,
          named_plain/2, birth_plain/2, shaped_next/3, thread_records/0,
          gleam_record/1, unit_site/2]).
 
@@ -40,11 +40,13 @@ idx(<<"REALM_ARRAY_ITER_PROTO">>) -> ?REALM_ARRAY_ITER_PROTO;
 idx(<<"REALM_STRING_ITER_PROTO">>) -> ?REALM_STRING_ITER_PROTO;
 idx(<<"REALM_MAP">>) -> ?REALM_MAP;
 idx(<<"REALM_DATE">>) -> ?REALM_DATE;
+idx(<<"REALM_REGEXP">>) -> ?REALM_REGEXP;
 idx(<<"REALM_SET">>) -> ?REALM_SET;
 idx(<<"REALM_MAP_ITER_PROTO">>) -> ?REALM_MAP_ITER_PROTO;
 idx(<<"REALM_SET_ITER_PROTO">>) -> ?REALM_SET_ITER_PROTO;
 idx(<<"REALM_GLOBAL_OBJECT">>) -> ?REALM_GLOBAL_OBJECT;
 idx(<<"REALM_ID">>) -> ?REALM_ID;
+idx(<<"REALM_MATCHES_PROTO">>) -> ?REALM_MATCHES_PROTO;
 idx(<<"REALM_SIZE">>) -> ?REALM_SIZE;
 idx(<<"BUILTINPAIR_PROTOTYPE">>) -> ?BUILTINPAIR_PROTOTYPE;
 idx(<<"BUILTINPAIR_CONSTRUCTOR">>) -> ?BUILTINPAIR_CONSTRUCTOR;
@@ -119,12 +121,14 @@ idx(<<"CELL_PROTO">>) -> ?CELL_PROTO;
 idx(<<"MAX_ARRAY_INDEX">>) -> ?MAX_ARRAY_INDEX;
 idx(<<"MAX_SAFE_INT">>) -> ?MAX_SAFE_INT;
 idx(<<"MAX_DENSE_INDEX">>) -> ?MAX_DENSE_INDEX;
+idx(<<"MAX_STRING_BYTES">>) -> ?MAX_STRING_BYTES;
 idx(<<"MAX_GAP">>) -> ?MAX_GAP;
 idx(<<"MAX_SHAPE_SLOTS">>) -> ?MAX_SHAPE_SLOTS;
 idx(<<"SHAPES_TO_SPARE">>) -> ?SHAPES_TO_SPARE;
 idx(<<"AGENT_GC_AT">>) -> ?AGENT_GC_AT;
 idx(<<"NESTED_ROOM">>) -> ?NESTED_ROOM;
-idx(<<"AGENT_CALLEES">>) -> ?AGENT_CALLEES;
+idx(<<"AGENT_REGEXP_STATICS">>) -> ?AGENT_REGEXP_STATICS;
+idx(<<"STORE_CALLEES">>) -> ?STORE_CALLEES;
 idx(<<"AGENT_GLOBALS">>) -> ?AGENT_GLOBALS;
 idx(<<"STORE_OPS">>) -> ?STORE_OPS;
 idx(<<"REALM_LEXICAL_GLOBALS">>) -> ?REALM_LEXICAL_GLOBALS;
@@ -188,6 +192,8 @@ tag(<<"MAPITERATOR_TAG">>) -> ?MAPITERATOR_TAG;
 tag(<<"MAPITER_KEYS">>) -> ?MAPITER_KEYS;
 tag(<<"MAPITER_VALUES">>) -> ?MAPITER_VALUES;
 tag(<<"SETITERATOR_TAG">>) -> ?SETITERATOR_TAG;
+tag(<<"REGEXPSTRINGITERATOR_TAG">>) -> ?REGEXPSTRINGITERATOR_TAG;
+tag(<<"MATCHES_DONE">>) -> ?MATCHES_DONE;
 tag(<<"SETITER_VALUES">>) -> ?SETITER_VALUES;
 tag(<<"GENERATOROBJ_TAG">>) -> ?GENERATOROBJ_TAG;
 tag(<<"TOKEN_ARRAY_ITER_NEXT">>) -> ?TOKEN_ARRAY_ITER_NEXT;
@@ -206,11 +212,14 @@ tag(<<"TOKEN_DATE_GET_TIME">>) -> ?TOKEN_DATE_GET_TIME;
 tag(<<"TOKEN_DATE_TO_STRING">>) -> ?TOKEN_DATE_TO_STRING;
 tag(<<"TOKEN_DATE_TO_PRIMITIVE">>) -> ?TOKEN_DATE_TO_PRIMITIVE;
 tag(<<"TOKEN_ERROR_TO_STRING">>) -> ?TOKEN_ERROR_TO_STRING;
+tag(<<"TOKEN_ARRAY_TO_STRING">>) -> ?TOKEN_ARRAY_TO_STRING;
+tag(<<"TOKEN_ARRAY_JOIN">>) -> ?TOKEN_ARRAY_JOIN;
 tag(<<"VIEW_KEYS">>) -> ?VIEW_KEYS;
 tag(<<"VIEW_VALUES">>) -> ?VIEW_VALUES;
 tag(<<"VIEW_ENTRIES">>) -> ?VIEW_ENTRIES;
 tag(<<"TOKEN_STRING_ITER">>) -> ?TOKEN_STRING_ITER;
 tag(<<"TOKEN_STRING_ITER_NEXT">>) -> ?TOKEN_STRING_ITER_NEXT;
+tag(<<"TOKEN_MATCHES_NEXT">>) -> ?TOKEN_MATCHES_NEXT;
 tag(<<"TOKEN_MAP_ENTRIES">>) -> ?TOKEN_MAP_ENTRIES;
 tag(<<"TOKEN_MAP_ITER_NEXT">>) -> ?TOKEN_MAP_ITER_NEXT;
 tag(<<"TOKEN_SET_VALUES">>) -> ?TOKEN_SET_VALUES;
@@ -244,6 +253,9 @@ tag(<<"MAPOBJ_TAG">>) -> ?MAPOBJ_TAG;
 tag(<<"WEAKMAPOBJ_TAG">>) -> ?WEAKMAPOBJ_TAG;
 tag(<<"WEAKOBJKEY_TAG">>) -> ?WEAKOBJKEY_TAG;
 tag(<<"DATEOBJ_TAG">>) -> ?DATEOBJ_TAG;
+tag(<<"REGEXPOBJ_TAG">>) -> ?REGEXPOBJ_TAG;
+tag(<<"NOT_COMPILED">>) -> ?NOT_COMPILED;
+tag(<<"NO_GROUP_NAMES">>) -> ?NO_GROUP_NAMES;
 tag(<<"SETOBJ_TAG">>) -> ?SETOBJ_TAG;
 tag(<<"GLOBALOBJ">>) -> ?GLOBALOBJ;
 tag(<<"WATCHEDOBJ">>) -> ?WATCHEDOBJ;
@@ -258,6 +270,7 @@ tag(<<"DONE_KEY">>) -> ?DONE_KEY;
 tag(<<"TO_STRING_KEY">>) -> ?TO_STRING_KEY;
 tag(<<"VALUE_OF_KEY">>) -> ?VALUE_OF_KEY;
 tag(<<"MESSAGE_KEY">>) -> ?MESSAGE_KEY;
+tag(<<"JOIN_KEY">>) -> ?JOIN_KEY;
 tag(<<"VALUE_KEY">>) -> ?VALUE_KEY;
 tag(<<"ITERATOR_KEY">>) -> ?ITERATOR_KEY;
 tag(<<"NEXT_KEY">>) -> ?NEXT_KEY;
@@ -350,6 +363,12 @@ elem_at(Els, Idx) -> ?ELEM_AT(Els, Idx).
 elem_write_grow(Els, Idx, V) -> ?ELEM_WRITE_GROW(Els, Idx, V).
 
 native_token(Cell) -> ?NATIVE_TOKEN(Cell).
+
+fields(?COMPILED_REGEXP(Program, Groups, Names, Global, Sticky, HasIndices)) ->
+    [Program, Groups, Names, Global, Sticky, HasIndices];
+fields(?LEGACY_STATICS(Constructor, Input, Subject, Found, Others)) ->
+    [Constructor, Input, Subject, Found, Others];
+fields(?REGEXP_CONSTRUCTOR(Seen, Symbols)) -> [Seen, Symbols].
 
 named_plain(Kind, K) -> ?NAMED_KEY_IS_PLAIN(Kind, K).
 

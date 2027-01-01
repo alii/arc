@@ -260,7 +260,7 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
                                 ?ON_ABOVE(call_walk_hashed, ?CALL_MORE, ?CALL_FOUND, ?CALL_MISSED)),
                   call(Recv, St, ?ENV1, ?CALL_MORE, Id, K))).
 -define(GET_ON_KNOWN,
-        ?ON_KNOWN(case element(Place, A#agent.callees) of
+        ?ON_KNOWN(case element(Place, ?CALLEES(A)) of
                       Left when P =:= At, element(1, Left) =:= Id1 -> ?GO1(N, Known, St);
                       _ -> ?ON_ABOVE(walk_hashed, ?PUSH_MORE, ?PUSH_FOUND, ?PUSH_MISSED)
                   end,
@@ -818,7 +818,7 @@ typed_elem(Key, St, ?ENV, N, Pc, Recv, {_, {?HANDLE_TAG, Buf}, Kind, Offset, Len
 elem_general(Key, St, ?ENV, N, _, Recv)
   when is_binary(Recv), is_integer(Key), Key >= 0, Key < byte_size(Recv) ->
     <<_:Key/binary, Code, _/binary>> = Recv,
-    ?GO(N, <<Code>>, St);
+    ?GO(N, ?ASCII_CHAR(Code), St);
 elem_general(Key, St, ?ENV, N, Pc, Recv) ->
     case arc_interp_prop_ffi:get_elem(A, Recv, Key) of
         miss when Recv =:= js_tdz; Key =:= js_tdz -> ?CORE:tdz(Key, St, ?ENV, Pc);

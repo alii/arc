@@ -2,7 +2,7 @@
 %% write copies only one. A block is its bytes or, once written, a tuple of
 %% pieces of them
 -module(arc_rt_buffer_ffi).
--export([split/1, zeros/1, kept/1, join/1, locate/3, read_region/3, write_region/4, update/5,
+-export([split/1, zeros/1, join/1, locate/3, read_region/3, write_region/4, update/5,
          element_at/5, with_element/6]).
 
 -include("arc_rt_layout.hrl").
@@ -35,17 +35,6 @@ zeros(Size) ->
         0 -> Tree;
         Last -> ?WITH_BLOCK(Size - 1, binary:part(Block, 0, Last), Tree)
     end.
-
-kept(Bin) ->
-    case shares_little(Bin) of
-        true -> Bin;
-        false -> binary:copy(Bin)
-    end.
-
-shares_little(Bin) ->
-    %% atomvm can't tell
-    erlang:system_info(machine) =:= "BEAM"
-        andalso binary:referenced_byte_size(Bin) =< 2 * byte_size(Bin).
 
 pieces(Block) when is_binary(Block) -> list_to_tuple(cut(Block, 1 bsl ?PIECE_BITS));
 pieces(Block) -> Block.
@@ -81,7 +70,7 @@ parts(Tree, Off, End) ->
 
 %% whole blocks of Bin go in as they are
 write_region(Tree, Total, Off, Bin) when byte_size(Bin) >= 1 bsl ?BLOCK_BITS ->
-    write_blocks(Tree, Total, Off, kept(Bin));
+    write_blocks(Tree, Total, Off, arc_bytes_ffi:kept(Bin));
 write_region(Tree, Total, Off, Bin) -> write_blocks(Tree, Total, Off, Bin).
 
 write_blocks(Tree, _, _, <<>>) -> Tree;

@@ -1,5 +1,5 @@
 -module(arc_regexp_ffi).
--export([compile/2, find/6, find_short/5, find_all/6, run/6, is_well_formed/1]).
+-export([compile/2, find_short/5, find_all/6, run/6, is_well_formed/1]).
 -export([pair_trail/1, has_flag/2, take_hex/1]).
 
 %% for find_all/6
@@ -488,22 +488,17 @@ pair_trail(_) -> none.
 %% is_well_formed/1 passed String
 find(Program, GroupCount, String, Offset, Sticky, Checked) ->
     case find_short(Program, GroupCount, String, Offset, Sticky) of
-        {ok, Found} -> Found;
-        {error, nil} -> run(Program, GroupCount, String, Offset, Sticky, Checked)
+        give_up -> run(Program, GroupCount, String, Offset, Sticky, Checked);
+        Found -> Found
     end.
 
-%% the same in ok, or an error when it is pcre's to give
-find_short(never, _, _, _, _) -> {ok, no_match};
+%% the same, or give_up when it is pcre's to find. Offset is where a character begins,
+%% or past the end
+find_short(never, _, _, _, _) -> no_match;
+find_short(_, _, String, Offset, _) when Offset > byte_size(String) -> no_match;
+find_short({_, none, _}, _, _, _, _) -> give_up;
 find_short({_, Short, _}, GroupCount, String, Offset, Sticky) ->
-    case is_boundary(String, Offset) of
-        false -> {ok, no_match};
-        true when Short =:= none -> {error, nil};
-        true ->
-            case arc_regexp_short_ffi:run(Short, String, Offset, Sticky, GroupCount) of
-                give_up -> {error, nil};
-                Found -> {ok, Found}
-            end
-    end.
+    arc_regexp_short_ffi:run(Short, String, Offset, Sticky, GroupCount).
 
 %% every match, the last first, up to AtMost of them
 find_all(never, _, _, _, _, _) -> [];
@@ -549,10 +544,6 @@ far({Program, GroupCount, String, Sticky, Checked} = Task, From, Left, Found, Pa
 
 past({Start, 0}, String) -> arc_bytes_ffi:next_char_boundary(String, Start);
 past({Start, Length}, _) -> Start + Length.
-
-is_boundary(String, Offset) when Offset < byte_size(String) ->
-    binary:at(String, Offset) band 16#C0 =/= 16#80;
-is_boundary(String, Offset) -> Offset =:= byte_size(String).
 
 run({MP, _, CanSkipCheck}, GroupCount, String, Offset, Sticky, Checked) ->
     Opts0 = [{offset, Offset}, {capture, all, index}],

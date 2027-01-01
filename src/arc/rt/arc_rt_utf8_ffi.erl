@@ -17,6 +17,8 @@
 -define(LAST_CHUNK, 65536).
 -define(SHORT_SEARCH, 64).
 -define(FEW_PARTS, 16).
+%% a few parts of a text longer than this don't keep all of it
+-define(WORTH_LETTING_GO, 1024).
 
 char_at(Bin, Idx) ->
     case string_codepoint_at(Bin, Idx) of
@@ -191,9 +193,11 @@ split(Hay, Sep, Lim) when byte_size(Hay) =< ?SHORT_SEARCH; Lim =< ?FEW_PARTS ->
     parts(Hay, Sep, 0, Lim);
 split(Hay, Sep, Lim) ->
     Parts = binary:split(Hay, Sep, [global]),
-    case erlang:length(Parts) > Lim of
-        true -> lists:sublist(Parts, Lim);
-        false -> Parts
+    case erlang:length(Parts) of
+        N when N > Lim -> lists:sublist(Parts, Lim);
+        N when N =< ?FEW_PARTS, byte_size(Hay) > ?WORTH_LETTING_GO ->
+            [arc_bytes_ffi:own(Part) || Part <- Parts];
+        _ -> Parts
     end.
 
 parts(_, _, _, 0) -> [];

@@ -17,7 +17,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 35
+pub const abi_version = 37
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -45,7 +45,7 @@ type Image {
     next_unit_id: Int,
     next_template_id: Int,
     unit_texts: Dict(Int, UnitText),
-    regexp_statics: Dict(Int, LegacyStatics),
+    regexp_statics: LegacyStatics,
     realm: Realm,
     unit_origins: Dict(Int, UnitOrigin),
     realms: Dict(Int, Realm),
@@ -115,11 +115,11 @@ fn image(st: Agent) -> Image {
     frames: _,
     realm:,
     store:,
-    callees: _,
+    regexp_statics:,
     globals: _,
   ) = st
   let Store(
-    regexp_statics:,
+    callees: _,
     shapes: _,
     next_shape:,
     ics: _,
@@ -234,7 +234,6 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
   let store =
     Store(
       ..start.store,
-      regexp_statics:,
       shapes:,
       next_shape:,
       microtasks: list.fold(
@@ -257,7 +256,16 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
         realms:,
       ),
     )
-  Agent(..start, cells:, next_id:, gc_at:, prop_seq:, realm:, store:)
+  Agent(
+    ..start,
+    cells:,
+    next_id:,
+    gc_at:,
+    prop_seq:,
+    realm:,
+    store:,
+    regexp_statics:,
+  )
 }
 
 fn check_cells(cells: List(#(Int, Cell))) -> Result(Nil, SnapshotError) {
