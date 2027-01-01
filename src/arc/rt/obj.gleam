@@ -1148,11 +1148,19 @@ pub fn literal_shape(
   st: Agent,
   keys: List(PropertyKey),
 ) -> #(types.HeldShape, Agent) {
+  shape_of_step(st, literal_step(keys), keys)
+}
+
+// step is literal_step(keys)
+fn shape_of_step(
+  st: Agent,
+  step: types.ShapeStep,
+  keys: List(PropertyKey),
+) -> #(types.HeldShape, Agent) {
   let store = st.store
   let assert Ok(ShapeDesc(transitions:, ..) as empty) =
     dict.get(store.shapes, 0)
     as "rt_obj: the empty shape is missing (engine invariant)"
-  let step = literal_step(keys)
   let known = dict.get(transitions, step) |> result.map(fn(to) { #(to, st) })
   use <- result.lazy_unwrap(known)
   let to = store.next_shape
@@ -3487,6 +3495,7 @@ pub fn to_property_descriptor(st: Agent, obj: JsVal) -> #(ParsedDesc, Agent) {
     KHandle(_) -> Nil
     _ -> rt_val.throw_type_error(st, "Property description must be an object")
   }
+  use <- option.lazy_unwrap(plain_descriptor(st, obj))
   let #(enumerable, st) = read_desc_bool(st, obj, "enumerable")
   let #(configurable, st) = read_desc_bool(st, obj, "configurable")
   let #(value, st) = read_desc_field(st, obj, "value")
@@ -3504,6 +3513,135 @@ pub fn to_property_descriptor(st: Agent, obj: JsVal) -> #(ParsedDesc, Agent) {
         "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute",
       )
     False -> #(desc, st)
+  }
+}
+
+// the same when it runs no code and ends well, else none
+fn plain_descriptor(st: Agent, obj: JsVal) -> Option(#(ParsedDesc, Agent)) {
+  case plain_fields(st, obj, descriptor_keys) {
+    Some([enumerable, configurable, value, writable, get, set]) -> {
+      let is_data = value != None || writable != None
+      let is_accessor = get != None || set != None
+      let is_fine =
+        !is_accessor
+        || !is_data
+        && may_be_accessor(st, get)
+        && may_be_accessor(st, set)
+      let flag = fn(field) { option.map(field, rt_val.to_boolean) }
+      case is_fine {
+        True ->
+          Some(#(
+            ParsedDesc(
+              get:,
+              set:,
+              value:,
+              writable: flag(writable),
+              enumerable: flag(enumerable),
+              configurable: flag(configurable),
+            ),
+            st,
+          ))
+        False -> None
+      }
+    }
+    _ -> None
+  }
+}
+
+const descriptor_keys = [
+  names.enumerable,
+  names.configurable,
+  names.value,
+  names.writable,
+  names.get,
+  names.set,
+]
+
+fn may_be_accessor(st: Agent, field: Option(JsVal)) -> Bool {
+  case field {
+    None -> True
+    Some(f) -> types.classify(f) == KUndef || rt_val.is_callable(st, f)
+  }
+}
+
+// what reading each of the keys gives, none for one that is nowhere on the chain.
+// None at all where a getter or a trap may have to run
+fn plain_fields(
+  st: Agent,
+  obj: JsVal,
+  keys: List(PropertyKey),
+) -> Option(List(Option(JsVal))) {
+  use h <- option.then(rt_val.handle_of(obj))
+  let cell = read_object(st, h)
+  let own = case cell {
+    SShapedObject(shape:, slots:, ..) ->
+      Some(shaped_fields(keys, shape_offsets(shape), slots))
+    SObject(kind: Ordinary, props:, ..)
+    | SObject(kind: WatchedObj, props:, ..) -> plain_props_fields(keys, props)
+    _ -> None
+  }
+  use fields <- option.then(own)
+  case chain_lacks(st, proto_of(cell), keys, fields) {
+    True -> own
+    False -> None
+  }
+}
+
+@external(erlang, "arc_rt_fields_ffi", "of_shaped")
+fn shaped_fields(
+  keys: List(PropertyKey),
+  offsets: types.ShapeOffsets,
+  slots: ShapeSlots,
+) -> List(Option(JsVal))
+
+@external(erlang, "arc_rt_fields_ffi", "of_props")
+fn plain_props_fields(
+  keys: List(PropertyKey),
+  props: PropMap(Property),
+) -> Option(List(Option(JsVal)))
+
+// whether no prototype has any of the keys that were not found
+fn chain_lacks(
+  st: Agent,
+  proto: Option(Handle),
+  keys: List(PropertyKey),
+  fields: List(Option(JsVal)),
+) -> Bool {
+  case proto {
+    None -> True
+    Some(h) -> {
+      let cell = read_object(st, h)
+      let lacks = case cell {
+        SShapedObject(shape:, ..) ->
+          shape_lacks(shape_offsets(shape), keys, fields)
+        SObject(kind: Ordinary, props:, ..)
+        | SObject(kind: WatchedObj, props:, ..) ->
+          props_lack(props, keys, fields)
+        _ -> False
+      }
+      lacks && chain_lacks(st, proto_of(cell), keys, fields)
+    }
+  }
+}
+
+@external(erlang, "arc_rt_fields_ffi", "lacks")
+fn shape_lacks(
+  offsets: types.ShapeOffsets,
+  keys: List(PropertyKey),
+  fields: List(Option(JsVal)),
+) -> Bool
+
+@external(erlang, "arc_rt_fields_ffi", "lacks")
+fn props_lack(
+  props: PropMap(Property),
+  keys: List(PropertyKey),
+  fields: List(Option(JsVal)),
+) -> Bool
+
+fn proto_of(cell: Cell) -> Option(Handle) {
+  case cell {
+    SObject(proto:, ..) | SShapedObject(proto:, ..) -> proto
+    _ -> None
   }
 }
 
@@ -3553,11 +3691,50 @@ fn require_callable_accessor(
   }
 }
 
-// §6.2.6.4 on a partial desc, present fields only
-pub fn from_property_descriptor(
+/// §6.2.6.4 of a whole property
+pub fn describe_property(st: Agent, prop: Property) -> #(Handle, Agent) {
+  case prop {
+    DataProperty(value:, writable:, enumerable:, configurable:, ..) -> {
+      let writable = types.mk_bool(writable)
+      description(st, data_keys, value, writable, enumerable, configurable)
+    }
+    AccessorProperty(get:, set:, enumerable:, configurable:, ..) -> {
+      let get = option.unwrap(get, types.mk_undefined())
+      let set = option.unwrap(set, types.mk_undefined())
+      description(st, accessor_keys, get, set, enumerable, configurable)
+    }
+  }
+}
+
+fn description(
   st: Agent,
-  desc: ParsedDesc,
+  keys: #(BitArray, List(PropertyKey)),
+  first: JsVal,
+  second: JsVal,
+  enumerable: Bool,
+  configurable: Bool,
 ) -> #(Handle, Agent) {
+  let #(shape, st) = shape_of_step(st, joined_step(keys.0), keys.1)
+  let enumerable = types.mk_bool(enumerable)
+  let configurable = types.mk_bool(configurable)
+  let slots = shape_slots_from([first, second, enumerable, configurable])
+  let proto = Some(st.realm.object.prototype)
+  rt_store.cell_new(st, SShapedObject(shape:, proto:, slots:))
+}
+
+// what literal_step joins, and the keys
+const data_keys = #(
+  <<255, "value", 255, "writable", 255, "enumerable", 255, "configurable">>,
+  [names.value, names.writable, names.enumerable, names.configurable],
+)
+
+const accessor_keys = #(
+  <<255, "get", 255, "set", 255, "enumerable", 255, "configurable">>,
+  [names.get, names.set, names.enumerable, names.configurable],
+)
+
+// §6.2.6.4 on a partial desc, present fields only
+fn from_property_descriptor(st: Agent, desc: ParsedDesc) -> #(Handle, Agent) {
   let field = fn(name, v: Option(JsVal)) {
     option.map(v, fn(x) { [#(name, x)] }) |> option.unwrap([])
   }
@@ -3577,7 +3754,7 @@ pub fn from_property_descriptor(
   )
 }
 
-pub fn parsed_of_property(prop: Property) -> ParsedDesc {
+fn parsed_of_property(prop: Property) -> ParsedDesc {
   case prop {
     DataProperty(value:, writable:, enumerable:, configurable:, ..) ->
       ParsedDesc(

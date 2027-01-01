@@ -175,8 +175,7 @@ fn reflect_get_own_property_descriptor(
   let #(desc, st) = rt_obj.get_own_property(st, h, pk)
   case desc {
     Some(prop) -> {
-      let #(dh, st) =
-        rt_obj.from_property_descriptor(st, rt_obj.parsed_of_property(prop))
+      let #(dh, st) = rt_obj.describe_property(st, prop)
       #(mk_object(dh), st)
     }
     None -> #(mk_undefined(), st)
