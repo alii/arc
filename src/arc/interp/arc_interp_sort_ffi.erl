@@ -3,7 +3,7 @@
 %% followed here once for each way that two such parts can compare, and then each item is
 %% asked for its parts once.
 -module(arc_interp_sort_ffi).
--export([sorted/3]).
+-export([sorted/3, by/3]).
 
 -include("../rt/arc_rt_layout.hrl").
 -include("../rt/arc_rt_arena.hrl").
@@ -22,35 +22,46 @@
 %% code, and so each item is asked for all of them
 -record(run, {st, ops, env, slots, known = [], reads = [], compared = []}).
 
-%% the items in order, or none when the comparator has to be called. Following it costs
-%% about as much as the calls for five items
-sorted(St, Cell, [_, _, _, _, _, _ | _] = Items) ->
+%% the items in order, or none when the comparator has to be called
+sorted(St, Cell, Items) ->
     case arc_interp_thread_calls_ffi:closure_in(Cell) of
-        #s_closure{template = #func_template{arity = 2, length = 2, bytecode = Ops,
-                                             is_class_constructor = false, is_async = false,
-                                             is_generator = false} = Template, env = Env}
-          when tuple_size(Ops) < ?MAX_OPS ->
-            case arc_interp_thread_calls_ffi:laid_out(Template) of
-                {owned, _} -> ?NONE;
-                {Before, N} ->
-                    First = case Before of
-                        nothing -> N + 1;
-                        this -> N + 2
-                    end,
-                    Slots = [{First, {part, 1, []}}, {First + 1, {part, 2, []}}],
-                    Run = #run{st = St, ops = Ops, env = Env, slots = Slots},
-                    case parts(follow(1, [], Run), []) of
-                        none -> ?NONE;
-                        {Parts, Later, Reads, Compared} ->
-                            case all_are_in(Parts, Reads, Compared) of
-                                true -> by_parts(St, Items, Parts, Later, Compared);
-                                false -> ?NONE
-                            end
-                    end
-            end;
+        #s_closure{} = Closure -> by(St, Closure, Items);
         _ -> ?NONE
+    end.
+
+by(St, #s_closure{template = #func_template{arity = 2, length = 2, bytecode = Ops,
+                                            is_class_constructor = false, is_async = false,
+                                            is_generator = false} = Template, env = Env}, Items)
+  when tuple_size(Ops) < ?MAX_OPS ->
+    case arc_interp_thread_calls_ffi:laid_out(Template) of
+        {owned, _} -> ?NONE;
+        {nothing, N} -> by_ops(St, Ops, Env, N + 1, Items);
+        {this, N} -> by_ops(St, Ops, Env, N + 2, Items)
     end;
-sorted(_, _, _) -> ?NONE.
+by(_, _, _) -> ?NONE.
+
+%% most are (a, b) => a - b or (a, b) => a.name - b.name. Following any other costs about
+%% as much as the calls for five items
+by_ops(St, {{bin_op_local_local, sub, I, J}, return}, _, First, Items)
+  when I + J =:= First + First + 1 ->
+    case numbers(Items, J - I) of
+        ?NONE -> by_keys(St, Items, [{number, [], J - I}], 1, false);
+        Sorted -> Sorted
+    end;
+by_ops(St, {{get_local_field, I, K}, {bin_op_local_field, sub, J, K}, return}, _, First, Items)
+  when I + J =:= First + First + 1 ->
+    by_keys(St, Items, [{number, [{field, K}], J - I}], 1, false);
+by_ops(St, Ops, Env, First, [_, _, _, _, _, _ | _] = Items) ->
+    Slots = [{First, {part, 1, []}}, {First + 1, {part, 2, []}}],
+    case parts(follow(1, [], #run{st = St, ops = Ops, env = Env, slots = Slots}), []) of
+        none -> ?NONE;
+        {Parts, Later, Reads, Compared} ->
+            case all_are_in(Parts, Reads, Compared) of
+                true -> by_parts(St, Items, Parts, Later, Compared);
+                false -> ?NONE
+            end
+    end;
+by_ops(_, _, _, _, _) -> ?NONE.
 
 %% {ends, whether the first argument comes first, reads, compared} or {split, Part, what
 %% it is for less, equal and greater}
