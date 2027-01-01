@@ -348,7 +348,8 @@ fn check_jobs(jobs: List(Job)) -> Result(Nil, SnapshotError) {
         ReactionJob(..)
         | ResolveThenableJob(..)
         | types.AdoptJob(..)
-        | types.CleanupJob(..) -> False
+        | types.CleanupJob(..)
+        | types.CallJob(..) -> False
       }
     })
   case has_host_job {
