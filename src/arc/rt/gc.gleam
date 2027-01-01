@@ -251,7 +251,7 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Handle)) -> List(Handle) {
       let acc = push_birth_refs(birth, acc)
       push_refs(env, acc)
     }
-    NativeFn(token:, name: _, length: _, constructible: _) ->
+    NativeFn(token:, name: _, length: _, constructible: _, birth: _) ->
       push_refs(token, acc)
     BoundFn(target:, bound_this:, bound_args:, ..) -> {
       let acc = push_refs(bound_this, [target, ..acc])

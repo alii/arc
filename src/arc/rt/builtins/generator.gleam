@@ -112,7 +112,13 @@ fn init_function_intrinsic(
     rt_store.cell_new(
       st,
       plain_object(
-        NativeFn(token: ctor_token, name:, length: 1, constructible: True),
+        NativeFn(
+          token: ctor_token,
+          name:,
+          length: 1,
+          constructible: True,
+          birth: types.BirthSettled,
+        ),
         Some(fn_ctor),
         common.named_props([
           #("length", len_p),

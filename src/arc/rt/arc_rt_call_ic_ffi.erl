@@ -250,7 +250,7 @@ call_kind(St, ?COMPILEDFN(Code, Home, _, _, DirectEntry), Fn, Recv, N, A, B, C) 
             Code(St, ?FRAME(Recv, Fn, home_or_undefined(Home), undefined),
                  arg_list(N, A, B, C))
     end;
-call_kind(St, {?NATIVEFN_TAG, Token, _, _, _}, _, Recv, N, A, B, C) ->
+call_kind(St, {?NATIVEFN_TAG, Token, _, _, _, _}, _, Recv, N, A, B, C) ->
     native(St, Token, Recv, arg_list(N, A, B, C)).
 
 %% {hit, Fn, Kind} | miss | stale (chain changed) | spent (own way mismatch)
@@ -461,7 +461,7 @@ call_kind_list(St, ?COMPILEDFN(Code, Home, _, _, DirectEntry), Fn, Recv, Args) -
             erlang:apply(DirectCode, [St | Args]);
         _ -> Code(St, ?FRAME(Recv, Fn, home_or_undefined(Home), undefined), Args)
     end;
-call_kind_list(St, {?NATIVEFN_TAG, Token, _, _, _}, _, Recv, Args) ->
+call_kind_list(St, {?NATIVEFN_TAG, Token, _, _, _, _}, _, Recv, Args) ->
     native(St, Token, Recv, Args).
 
 native(St, {array_n, Which} = Token, Recv, Args) ->

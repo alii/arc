@@ -301,6 +301,8 @@ pub fn realm_shared_test() {
   assert at(shared, "REALMSHARED_ASYNC_PROTO") == dyn(shared.async_proto)
   assert at(shared, "REALMSHARED_CONSTRUCTOR_BIRTH")
     == dyn(shared.constructor_birth)
+  assert at(shared, "REALMSHARED_PROMISE_PROTO")
+    == dyn(Some(realm.promise.prototype))
   assert at(shared, "REALMSHARED_ARRAY_VALUES") == dyn(shared.array_values)
   assert at(shared, "REALMSHARED_THROW_TYPE_ERROR")
     == dyn(shared.throw_type_error)
@@ -361,6 +363,11 @@ pub fn kind_tags_test() {
     ))
     == dyn(#(tag("ADOPTJOB_TAG"), object_at(1), object_at(2), 3, 4))
   assert dyn(types.PromiseN(types.PromiseThen)) == tag("TOKEN_PROMISE_THEN")
+  assert dyn(types.PromiseN(types.PromiseConstructor)) == tag("TOKEN_PROMISE")
+  assert dyn(types.PromiseResolveFn(object_at(1), 2))
+    == dyn(#(tag("PROMISERESOLVEFN_TAG"), object_at(1), 2))
+  assert dyn(types.PromiseRejectFn(object_at(1), 2))
+    == dyn(#(tag("PROMISEREJECTFN_TAG"), object_at(1), 2))
   assert tag_of(types.ArrayBufferObj(unsafe.coerce(Nil)))
     == tag("ARRAYBUFFEROBJ_TAG")
   let appended = ordered_entries.insert(ordered_entries.new(), "k", 1)
@@ -655,6 +662,7 @@ pub fn kernel_macros_test() {
         name: "n",
         length: 0,
         constructible: False,
+        birth: types.BirthSettled,
       ),
       proto: None,
       props: prop_map.new(),
@@ -980,13 +988,20 @@ pub fn compiled_fn_test() {
 
 pub fn native_fn_test() {
   let kn =
-    NativeFn(token: ReturnThis, name: "nm", length: 3, constructible: True)
+    NativeFn(
+      token: ReturnThis,
+      name: "nm",
+      length: 3,
+      constructible: True,
+      birth: types.BirthSettled,
+    )
   assert tag_of(kn) == tag("NATIVEFN_TAG")
   assert size_of(kn) == idx("NATIVEFN_SIZE")
   assert at(kn, "NATIVEFN_TOKEN") == dyn(ReturnThis)
   assert at(kn, "NATIVEFN_NAME") == dyn("nm")
   assert at(kn, "NATIVEFN_LENGTH") == dyn(3)
   assert at(kn, "NATIVEFN_CONSTRUCTIBLE") == dyn(True)
+  assert at(kn, "NATIVEFN_BIRTH") == tag("BIRTH_SETTLED")
 }
 
 // the map itself, which only kernels see

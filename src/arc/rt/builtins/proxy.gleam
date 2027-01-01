@@ -37,6 +37,7 @@ pub fn init(
           name: "Proxy",
           length: 2,
           constructible: True,
+          birth: types.BirthSettled,
         ),
         Some(fn_proto),
         common.named_props([

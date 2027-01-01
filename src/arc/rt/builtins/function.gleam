@@ -48,6 +48,7 @@ pub fn init(
           name: "",
           length: 0,
           constructible: False,
+          birth: types.BirthSettled,
         ),
         proto: Some(func_proto),
         props: common.named_props([#("length", len_p), #("name", name_p)]),
@@ -115,6 +116,7 @@ pub fn init(
               name: "",
               length: 0,
               constructible: False,
+              birth: types.BirthSettled,
             ),
           )
         other -> other

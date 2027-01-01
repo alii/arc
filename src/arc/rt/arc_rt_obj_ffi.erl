@@ -951,7 +951,7 @@ symbol_next(Cells, {?SOME, Id}, K, Recv, Fuel) ->
 
 getter_returns_this(Cells, G, Recv) when ?IS_HANDLE(G) ->
     case arc_rt_arena_ffi:get(G, Cells) of
-        {?SOBJECT_TAG, {?NATIVEFN_TAG, ?TOKEN_RETURN_THIS, _, _, _}, _, _, _, _} -> Recv;
+        {?SOBJECT_TAG, {?NATIVEFN_TAG, ?TOKEN_RETURN_THIS, _, _, _, _}, _, _, _, _} -> Recv;
         _ -> miss
     end;
 getter_returns_this(_, _, _) -> miss.
