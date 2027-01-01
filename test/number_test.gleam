@@ -211,6 +211,18 @@ pub fn eval_legacy_octal_escape_above_7f_test() {
   assert eval("'\\251'.length") == KNum(JFloat(1.0))
 }
 
+pub fn eval_to_fixed_of_tiny_numbers_test() {
+  assert eval(
+      "[[0, 2], [-0, 1], [5e-324, 3], [0.0049, 2], [0.005, 2], [-0.004, 2], [1e-20, 20], [4e-21, 20], [1e-90, 90]]
+        .map(([n, d]) => n.toFixed(d)).join()",
+    )
+    == KStr(
+      "0.00,0.0,0.000,0.00,0.01,-0.00,0.00000000000000000001,0.00000000000000000000,0."
+      <> string.repeat("0", 89)
+      <> "1",
+    )
+}
+
 pub fn eval_number_to_string_fractional_radix_test() {
   assert eval("(3.5).toString(16)") == KStr("3.8")
   assert eval("(-255.5).toString(16)") == KStr("-ff.8")
