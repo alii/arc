@@ -416,7 +416,7 @@ call_native(Fn, St, ?ENV, Site, Args, This, {Group, Which} = Token) ->
             end;
         map_n -> of_keyed(Fn, St, ?ENV, Site, Args, This, Token, Which);
         set_n -> of_keyed(Fn, St, ?ENV, Site, Args, This, Token, Which);
-        weak_n -> call_plain(Fn, St, ?ENV, Site, Args, This, Token);
+        weak_n -> of_weak(Fn, St, ?ENV, Site, Args, This, Token, Which);
         number_n -> of_number(Fn, St, ?ENV, Site, Args, This, Token, Which);
         global_n
           when Which =:= global_parse_int; Which =:= global_parse_float;
@@ -584,6 +584,44 @@ of_keyed(Fn, St, ?ENV, Site, [Key | More] = Args, This, Token, Which) when ?IS_H
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
 of_keyed(Fn, St, ?ENV, Site, Args, This, Token, _) ->
+    call_plain(Fn, St, ?ENV, Site, Args, This, Token).
+
+of_weak(Fn, St, ?ENV, Site, [Key | More] = Args, This, Token, Which)
+  when ?IS_HANDLE(This), ?IS_HANDLE(Key) ->
+    case arena_get(This, ?CELLS(A)) of
+        {?SOBJECT_TAG, {?WEAKMAPOBJ_TAG, Entries}, _, _, _, _} = Cell ->
+            case Which of
+                weak_map_get ->
+                    case Entries of
+                        #{Key := V} -> ?GO(?NEXT, V, St);
+                        _ -> ?GO(?NEXT, undefined, St)
+                    end;
+                weak_map_has -> ?GO(?NEXT, is_map_key(Key, Entries), St);
+                weak_map_set when More =/= [] ->
+                    Kind = {?WEAKMAPOBJ_TAG, Entries#{Key => hd(More)}},
+                    ?GO(?NEXT, This, St, with_kind(A, This, Cell, Kind));
+                weak_map_delete when is_map_key(Key, Entries) ->
+                    Kind = {?WEAKMAPOBJ_TAG, maps:remove(Key, Entries)},
+                    ?GO(?NEXT, true, St, with_kind(A, This, Cell, Kind));
+                weak_map_delete -> ?GO(?NEXT, false, St);
+                _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+            end;
+        {?SOBJECT_TAG, {?WEAKSETOBJ_TAG, Entries}, _, _, _, _} = Cell ->
+            case Which of
+                weak_set_has -> ?GO(?NEXT, is_map_key(Key, Entries), St);
+                weak_set_add when is_map_key(Key, Entries) -> ?GO(?NEXT, This, St);
+                weak_set_add ->
+                    Kind = {?WEAKSETOBJ_TAG, Entries#{Key => nil}},
+                    ?GO(?NEXT, This, St, with_kind(A, This, Cell, Kind));
+                weak_set_delete when is_map_key(Key, Entries) ->
+                    Kind = {?WEAKSETOBJ_TAG, maps:remove(Key, Entries)},
+                    ?GO(?NEXT, true, St, with_kind(A, This, Cell, Kind));
+                weak_set_delete -> ?GO(?NEXT, false, St);
+                _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+            end;
+        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+    end;
+of_weak(Fn, St, ?ENV, Site, Args, This, Token, _) ->
     call_plain(Fn, St, ?ENV, Site, Args, This, Token).
 
 of_number(Fn, St, ?ENV, Site, Args, This, Token, Which) ->

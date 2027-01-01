@@ -459,7 +459,7 @@
 -define(BODYENDED, body_ended).
 
 -define(WEAKMAPOBJ_TAG, weak_map_obj).
--define(WEAKOBJKEY_TAG, weak_obj_key).
+-define(WEAKSETOBJ_TAG, weak_set_obj).
 -define(MAPOBJ_TAG, map_obj).
 -define(SETOBJ_TAG, set_obj).
 %% the two forms of an OrderedEntries, and where it has its entries by key

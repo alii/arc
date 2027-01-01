@@ -8,25 +8,25 @@ import arc/rt/types.{
   type Handle, type HeldForJob, type IcEntry, type Job, type JobQueue,
   type JsElements, type JsVal, type Kept, type ObjKind, type PromiseReaction,
   type PromiseState, type Property, type ReactionHandler, type Resume,
-  type StoreMeta, type WeakKey, AfterwardsReaction, Agent, ArgumentsObj,
-  ArrayBufferObj, ArrayIterator, ArrayObj, AsyncFromSyncIterator,
-  AsyncGenRequest, AsyncGeneratorObj, BigIntObj, BodyEnded, BodyRuns, BodyWaits,
-  BooleanObj, BoundFn, BytecodeFn, CatchReaction, CleanupJob, CompiledFn,
-  DataViewObj, DateObj, Dense, DisposableStackObj, ErrorObj,
-  FinalizationRegistryObj, FinallyReaction, GatherReaction, GatherReason,
-  GatherValue, GeneratorObj, Handler, HeldForJob, HostObj, IcCall, IcGlobal,
-  IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
-  IteratorHelperObj, KHandle, Kept, LoopReaction, LoopRequest, LoopValueReaction,
-  MapIterator, MapObj, ModuleNamespace, NativeFn, NoElements, NothingHeld,
-  NumberObj, Ordinary, PassReaction, PromiseFulfilled, PromiseObj,
-  PromisePending, PromiseReaction, PromiseRejected, ProxyObj, RawJsonObj,
-  RegExpObj, RegExpStringIterator, Registration, ResumeCompiled, SArguments,
-  SArray, SAsyncContext, SAsyncGen, SBox, SClosure, SDisposeCapability, SGather,
-  SGenerator, SObject, SPromise, SShapedObject, SetIterator, SetObj, Sparse,
-  Store, StringIterator, StringObj, SuspendedFrame, SymbolObj, TemporalObj,
-  ThenReaction, ThrowerPassThrough, TypedArrayObj, WeakMapObj, WeakObjKey,
-  WeakRefObj, WeakSetObj, WeakSymKey, WrapForValidIteratorObj, classify,
-  handle_id, job_queue_aged, job_queue_fresh, job_queue_push, job_queue_to_list,
+  type StoreMeta, AfterwardsReaction, Agent, ArgumentsObj, ArrayBufferObj,
+  ArrayIterator, ArrayObj, AsyncFromSyncIterator, AsyncGenRequest,
+  AsyncGeneratorObj, BigIntObj, BodyEnded, BodyRuns, BodyWaits, BooleanObj,
+  BoundFn, BytecodeFn, CatchReaction, CleanupJob, CompiledFn, DataViewObj,
+  DateObj, Dense, DisposableStackObj, ErrorObj, FinalizationRegistryObj,
+  FinallyReaction, GatherReaction, GatherReason, GatherValue, GeneratorObj,
+  Handler, HeldForJob, HostObj, IcCall, IcGlobal, IcInit, IcLiteral, IcOff,
+  IcRead, IdentityPassThrough, IntlObj, IteratorHelperObj, KHandle, Kept,
+  LoopReaction, LoopRequest, LoopValueReaction, MapIterator, MapObj,
+  ModuleNamespace, NativeFn, NoElements, NothingHeld, NumberObj, Ordinary,
+  PassReaction, PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction,
+  PromiseRejected, ProxyObj, RawJsonObj, RegExpObj, RegExpStringIterator,
+  Registration, ResumeCompiled, SArguments, SArray, SAsyncContext, SAsyncGen,
+  SBox, SClosure, SDisposeCapability, SGather, SGenerator, SObject, SPromise,
+  SShapedObject, SetIterator, SetObj, Sparse, Store, StringIterator, StringObj,
+  SuspendedFrame, SymbolObj, TemporalObj, ThenReaction, ThrowerPassThrough,
+  TypedArrayObj, WeakMapObj, WeakRefObj, WeakSetObj, WrapForValidIteratorObj,
+  classify, handle_id, job_queue_aged, job_queue_fresh, job_queue_push,
+  job_queue_to_list,
 }
 import gleam/bit_array
 import gleam/bool
@@ -1135,14 +1135,14 @@ fn prune_weak_cell(cell: Cell, is_live: fn(Int) -> Bool) -> Cell {
       SObject(
         ..cell,
         kind: WeakMapObj(
-          entries: dict.filter(entries, fn(k, _) { weak_key_live(k, is_live) }),
+          entries: live_entries(entries, weak_key_live(_, is_live)),
         ),
       )
     SObject(kind: WeakSetObj(entries:), ..) ->
       SObject(
         ..cell,
         kind: WeakSetObj(
-          entries: set.filter(entries, fn(k) { weak_key_live(k, is_live) }),
+          entries: live_entries(entries, weak_key_live(_, is_live)),
         ),
       )
     SObject(kind: FinalizationRegistryObj(callback:, registrations:), ..) -> {
@@ -1170,12 +1170,18 @@ fn prune_weak_cell(cell: Cell, is_live: fn(Int) -> Bool) -> Cell {
   }
 }
 
-fn weak_key_live(k: WeakKey, is_live: fn(Int) -> Bool) -> Bool {
-  case k {
-    WeakObjKey(id:) -> is_live(id)
-    WeakSymKey(_) -> True
+fn weak_key_live(k: JsVal, is_live: fn(Int) -> Bool) -> Bool {
+  case classify(k) {
+    KHandle(h) -> is_live(handle_id(h))
+    _ -> True
   }
 }
+
+@external(erlang, "arc_rt_gc_ffi", "live_entries")
+fn live_entries(
+  entries: Dict(JsVal, v),
+  is_live: fn(JsVal) -> Bool,
+) -> Dict(JsVal, v)
 
 fn weak_live(v: JsVal, is_live: fn(Int) -> Bool) -> Option(JsVal) {
   case classify(v) {

@@ -7,24 +7,22 @@ import arc/rt/async as rt_async
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type JsVal, type WeakKey, ArgumentsObj, ArrayBufferObj, ArrayIterator,
-  ArrayObj, AsyncFromSyncIterator, AsyncGeneratorObj, BigIntObj, BooleanObj,
-  BoundFn, BytecodeFn, CompiledFn, DataViewObj, DateObj, DisposableStackObj,
-  ErrorObj, FinalizationRegistryObj, GeneratorObj, GlobalObj, HostObj, IntlObj,
+  type JsVal, ArgumentsObj, ArrayBufferObj, ArrayIterator, ArrayObj,
+  AsyncFromSyncIterator, AsyncGeneratorObj, BigIntObj, BooleanObj, BoundFn,
+  BytecodeFn, CompiledFn, DataViewObj, DateObj, DisposableStackObj, ErrorObj,
+  FinalizationRegistryObj, GeneratorObj, GlobalObj, HostObj, IntlObj,
   IteratorHelperObj, MapIterEntries, MapIterKeys, MapIterValues, MapIterator,
   MapObj, ModuleNamespace, NativeFn, NumberObj, PromiseFulfilled, PromiseObj,
   PromisePending, PromiseRejected, ProxyObj, RawJsonObj, RegExpObj, SObject,
   SetIterEntries, SetIterValues, SetIterator, SetObj, ShadowRealmObj, Shared,
   StringIterator, StringObj, SymbolObj, TemporalObj, TypedArrayObj, WeakMapObj,
-  WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey, WrapForValidIteratorObj,
-  handle_at, map_key_to_js, mk_bool, mk_int, mk_null, mk_object, mk_string,
-  mk_symbol, mk_undefined,
+  WeakRefObj, WeakSetObj, WrapForValidIteratorObj, map_key_to_js, mk_bool,
+  mk_int, mk_null, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict
 import gleam/list
 import gleam/option.{None, Some}
-import gleam/set
 
 type Reply(host) =
   #(Result(JsVal, JsVal), Context(host))
@@ -224,11 +222,10 @@ fn preview(
     Some(WeakMapObj(entries:)) ->
       Some(#(
         dict.to_list(entries)
-          |> list.flat_map(fn(e) { [weak_key_value(e.0), e.1] }),
+          |> list.flat_map(fn(e) { [e.0, e.1] }),
         True,
       ))
-    Some(WeakSetObj(entries:)) ->
-      Some(#(set.to_list(entries) |> list.map(weak_key_value), False))
+    Some(WeakSetObj(entries:)) -> Some(#(dict.keys(entries), False))
     _ -> None
   }
 }
@@ -247,12 +244,5 @@ fn rest(
         Some(#(next, key, value)) ->
           rest(entries, next, [#(key, value), ..found])
       }
-  }
-}
-
-fn weak_key_value(key: WeakKey) -> JsVal {
-  case key {
-    WeakObjKey(id:) -> mk_object(handle_at(id))
-    WeakSymKey(id:) -> mk_symbol(id)
   }
 }

@@ -1,5 +1,5 @@
 -module(arc_rt_gc_ffi).
--export([push_refs/2, push_props_refs/2,
+-export([live_entries/2, push_refs/2, push_props_refs/2,
          cell_refs/2, diff_cells/3, diff_refs/3, diffed/1, mark/4, mark_by_key/4,
          is_marked/2, between_calls/4]).
 
@@ -160,7 +160,7 @@ weak_values({?SOBJECT_TAG, {?WEAKMAPOBJ_TAG, Entries}, _, _, _, _}, W, Marks, Ac
         end, Acc, Entries);
 weak_values(_, _, _, Acc) -> Acc.
 
-weak_value({?WEAKOBJKEY_TAG, Id}, Refs, W, Marks, Ids, Cells) when Id >= W ->
+weak_value(Id, Refs, W, Marks, Ids, Cells) when ?IS_HANDLE(Id), Id >= W ->
     case is_marked(Id, Marks) of
         true -> {Refs ++ Ids, Cells};
         false ->
@@ -172,6 +172,16 @@ weak_value({?WEAKOBJKEY_TAG, Id}, Refs, W, Marks, Ids, Cells) when Id >= W ->
             end
     end;
 weak_value(_, Refs, _, _, Ids, Cells) -> {Refs ++ Ids, Cells}.
+
+%% the same map if no key has died
+live_entries(Entries, IsLive) ->
+    case all_live(maps:next(maps:iterator(Entries)), IsLive) of
+        true -> Entries;
+        false -> maps:filter(fun(Key, _) -> IsLive(Key) end, Entries)
+    end.
+
+all_live({Key, _, Rest}, IsLive) -> IsLive(Key) andalso all_live(maps:next(Rest), IsLive);
+all_live(none, _) -> true.
 
 reach(Ids, Cells, W, Marks, N, Weak) -> mark(Ids, Cells, W, -1, 0, Marks, N, Weak).
 

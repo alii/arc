@@ -125,11 +125,6 @@ pub type ToPrimHint {
   HintNumber
 }
 
-pub type WeakKey {
-  WeakObjKey(id: Int)
-  WeakSymKey(id: SymbolId)
-}
-
 pub type NumberKind {
   Int8Kind
   Uint8Kind
@@ -1711,8 +1706,9 @@ pub type ObjKind {
   ErrorObj(stack: ErrorStack)
   MapObj(entries: OrderedEntries(MapKey, JsVal))
   SetObj(entries: OrderedEntries(MapKey, JsVal))
-  WeakMapObj(entries: Dict(WeakKey, JsVal))
-  WeakSetObj(entries: Set(WeakKey))
+  // the keys are objects and symbols that aren't registered
+  WeakMapObj(entries: Dict(JsVal, JsVal))
+  WeakSetObj(entries: Dict(JsVal, Nil))
   DateObj(ms: JsNum)
   RegExpObj(source: String, flags: String, compiled: CompiledRegExp)
   ArrayBufferObj(storage: BufferStorage)
