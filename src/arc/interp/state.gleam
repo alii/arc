@@ -131,6 +131,23 @@ pub fn frame_roots(state: State) -> List(Handle) {
   push_caller_roots(acc, frame.return_to) |> list.map(Handle)
 }
 
+/// the units of the frames that run now
+pub fn running_units(state: State) -> List(Int) {
+  push_units([], state.frame)
+}
+
+fn push_units(acc: List(Int), frame: Frame) -> List(Int) {
+  let acc = [frame.unit_id, ..acc]
+  case frame.return_to {
+    Outermost | Direct -> acc
+    SavedFrame(caller:, ..)
+    | SavedThread(caller:, ..)
+    | SavedRegs(caller:, ..)
+    | SavedAllRegs(caller:, ..)
+    | SavedCont(caller:, ..) -> push_units(acc, caller)
+  }
+}
+
 fn push_frame_roots(
   acc: List(Int),
   frame: Frame,

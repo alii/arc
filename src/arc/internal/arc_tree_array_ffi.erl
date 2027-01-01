@@ -3,7 +3,7 @@
 %% trie invariant: every leaf below size except the hot one is in the trie
 -module(arc_tree_array_ffi).
 -compile({no_auto_import, [size/1]}).
--export([new/0, from_list/1, trie_from_list/1, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
+-export([new/0, from_list/1, trie_from_list/1, repeated/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
          reset/2, sparse_fold/3, to_list/1, dense_list/2, append_list/2,
          range_list/3, drop_first/3, moved/2, prepend/3, splice/5]).
 
@@ -35,6 +35,17 @@ trie_from_list(L) ->
         N when N =< ?FANOUT -> list_to_tuple(L);
         N -> build(L, N)
     end.
+
+%% N times X, for more than one leaf, in the memory of a leaf a level. X is past
+%% the end too, so this must not grow
+repeated(N, X) ->
+    Leaf = erlang:make_tuple(?FANOUT, X),
+    {S, Root} = repeated(N - 1, Leaf, 0),
+    {?VEC_TAG, N, S, Root, (N - 1) bsr ?LEVEL_BITS, Leaf}.
+
+repeated(Last, Node, S) when Last bsr S < ?FANOUT -> {S, Node};
+repeated(Last, Node, S) ->
+    repeated(Last, erlang:make_tuple(?FANOUT, Node), S + ?LEVEL_BITS).
 
 size({?VEC_TAG, Size, _, _, _, _}) -> Size;
 size(T) -> tuple_size(T).

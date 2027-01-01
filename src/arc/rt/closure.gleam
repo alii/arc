@@ -1,6 +1,7 @@
 import arc/bytecode/names
 import arc/rt/bytecode.{type EnvTuple, type FnFlags, type FuncTemplate}
 import arc/rt/call as rt_call
+import arc/rt/integrity
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
@@ -46,7 +47,7 @@ pub fn new_bytecode_function(
           props: prop_map.new(),
           symbol_props: [],
           elements: types.NoElements,
-          extensible: True,
+          extensible: integrity.True,
         ),
       )
     }
@@ -124,7 +125,7 @@ fn new_with_eager_prototype(
         props: props,
         symbol_props: [],
         elements: types.NoElements,
-        extensible: True,
+        extensible: integrity.True,
       ),
       types.SObject(
         kind: Ordinary,
@@ -132,7 +133,7 @@ fn new_with_eager_prototype(
         props: proto_props(h),
         symbol_props: [],
         elements: types.NoElements,
-        extensible: True,
+        extensible: integrity.True,
       ),
     )
   }

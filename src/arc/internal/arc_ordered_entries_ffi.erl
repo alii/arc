@@ -1,33 +1,45 @@
-%% {ordered_entries, Entries, Order, NextSeq, First, Base}: Entries has each key's
-%% {Seq, Value}. Order has the key at each seq, in an arc_tree_array whose slot 0
-%% is for Base, or in a map when there is none or most would be holes. No live entry is
-%% before First, so a table emptied from the front, as a queue or a cache is,
-%% needn't be searched for its first entry
+%% {Form, Entries, Order, NextSeq, First, Base}: Order has the key at each seq, in
+%% an arc_tree_array whose slot 0 is for Base, or in a map when there is none or
+%% most would be holes. No live entry is before First, so a table emptied from the
+%% front, as a queue or a cache is, needn't be searched for its first entry.
+%%
+%% Entries has each key's value in the form `appended_entries`, and a key's seq has
+%% to be looked for. When that has happened a few times a big table goes over to the
+%% form `ordered_entries`, where Entries has each key's {Seq, Value}, and stays in it
+%% until it is empty
 -module(arc_ordered_entries_ffi).
 -export([insert/3, delete/2, clear/1, next_from/2, from_list/1, to_list/2]).
 
 -include("../rt/arc_rt_layout.hrl").
 
+-compile({inline, [ordered/4, delete_at/7]}).
+
 %% fewer slots than this are not worth moving
 -define(FEW, 64).
+%% how many seqs to look for in more slots than that before writing them all down
+-define(SEARCHES, 4).
 
 %% a cursor from before goes on with what is added next
-clear({ordered_entries, _, _, Seq, _, _}) -> {ordered_entries, #{}, #{}, Seq, Seq, Seq}.
+clear(Table) -> empty(element(?ORDERED_NEXT_SEQ, Table)).
+
+empty(Seq) -> {?APPENDED_TAG, #{}, #{}, Seq, Seq, Seq}.
 
 from_list(KVs) ->
-    {Seqd, N} = lists:mapfoldl(fun({K, V}, Seq) -> {{K, {Seq, V}}, Seq + 1} end, 0, KVs),
-    case maps:from_list(Seqd) of
+    N = length(KVs),
+    case maps:from_list(KVs) of
         Entries when map_size(Entries) =:= N, N > 0 ->
             Order = arc_tree_array_ffi:trie_from_list([K || {K, _} <- KVs]),
-            {ordered_entries, Entries, Order, N, 0, 0};
+            {?APPENDED_TAG, Entries, Order, N, 0, 0};
         _ ->
-            lists:foldl(fun({K, V}, Table) -> insert(Table, K, V) end,
-                        {ordered_entries, #{}, #{}, 0, 0, 0}, KVs)
+            lists:foldl(fun({K, V}, Table) -> insert(Table, K, V) end, empty(0), KVs)
     end.
 
 %% the live entries at or after Cursor, in order
-to_list({ordered_entries, Entries, Order, _, First, Base}, Cursor)
-  when Cursor =< First, First =:= Base, not is_map(Order) ->
+to_list({?APPENDED_TAG, Entries, Order, _, First, _}, Cursor)
+  when Cursor =< First, not is_map(Order) ->
+    [{K, map_get(K, Entries)} || K <- arc_tree_array_ffi:to_list(Order), K =/= ?ELEMS_HOLE];
+to_list({?ORDERED_TAG, Entries, Order, _, First, _}, Cursor)
+  when Cursor =< First, not is_map(Order) ->
     [{K, element(2, map_get(K, Entries))}
      || K <- arc_tree_array_ffi:to_list(Order), K =/= ?ELEMS_HOLE];
 to_list(Table, Cursor) ->
@@ -36,38 +48,101 @@ to_list(Table, Cursor) ->
         {?SOME, {Cursor1, K, V}} -> [{K, V} | to_list(Table, Cursor1)]
     end.
 
-insert({ordered_entries, Entries, Order, NextSeq, First, Base}, K, V) ->
+insert({?APPENDED_TAG, Entries, Order, NextSeq, First, Base}, K, V) ->
+    case Entries of
+        #{K := _} -> {?APPENDED_TAG, Entries#{K := V}, Order, NextSeq, First, Base};
+        _ when Order =:= #{} ->
+            {?APPENDED_TAG, Entries#{K => V}, {K}, NextSeq + 1, NextSeq, NextSeq};
+        _ ->
+            {?APPENDED_TAG, Entries#{K => V}, ordered(K, Order, NextSeq, Base),
+             NextSeq + 1, First, Base}
+    end;
+insert({?ORDERED_TAG, Entries, Order, NextSeq, First, Base}, K, V) ->
     case Entries of
         #{K := {Seq, _}} ->
-            {ordered_entries, Entries#{K := {Seq, V}}, Order, NextSeq, First, Base};
-        _ when Order =:= #{} ->
-            {ordered_entries, Entries#{K => {NextSeq, V}}, {K}, NextSeq + 1, NextSeq, NextSeq};
+            {?ORDERED_TAG, Entries#{K := {Seq, V}}, Order, NextSeq, First, Base};
         _ ->
-            I = NextSeq - Base,
-            Order1 = case Order of
-                {?VEC_TAG, I, S, N, HotIx, Hot} when I bsr 4 =:= HotIx ->
-                    {?VEC_TAG, I + 1, S, N, HotIx, setelement((I band 15) + 1, Hot, K)};
-                #{} -> Order#{NextSeq => K};
-                _ -> arc_tree_array_ffi:set(I, K, Order)
-            end,
-            {ordered_entries, Entries#{K => {NextSeq, V}}, Order1, NextSeq + 1, First, Base}
+            {?ORDERED_TAG, Entries#{K => {NextSeq, V}}, ordered(K, Order, NextSeq, Base),
+             NextSeq + 1, First, Base}
     end.
 
-delete({ordered_entries, Entries, Order, NextSeq, First, Base} = Table, K) ->
-    case Entries of
-        #{K := {Seq, _}} ->
-            Entries1 = maps:remove(K, Entries),
-            Order1 = case is_map(Order) of
-                false -> arc_tree_array_ffi:reset(Seq - Base, Order);
-                true -> maps:remove(Seq, Order)
-            end,
-            First1 = case Seq of
-                First -> first_live(Order1, Seq + 1, NextSeq, Base);
-                _ -> First
-            end,
-            {true, fitted(Entries1, Order1, NextSeq, First1, Base)};
-        _ -> {false, Table}
+ordered(K, Order, NextSeq, Base) ->
+    I = NextSeq - Base,
+    case Order of
+        {?VEC_TAG, I, S, N, HotIx, Hot} when I bsr 4 =:= HotIx ->
+            {?VEC_TAG, I + 1, S, N, HotIx, setelement((I band 15) + 1, Hot, K)};
+        #{} -> Order#{NextSeq => K};
+        _ -> arc_tree_array_ffi:set(I, K, Order)
     end.
+
+delete(Table, K) when not is_map_key(K, element(?ORDERED_ENTRIES, Table)) -> {false, Table};
+delete(Table, _) when map_size(element(?ORDERED_ENTRIES, Table)) =:= 1 -> {true, clear(Table)};
+%% each seq that was looked for has left a hole after First
+delete({?APPENDED_TAG, Entries, Order, NextSeq, First, Base}, K)
+  when NextSeq - First - map_size(Entries) < ?SEARCHES; NextSeq - Base =< ?FEW ->
+    Seq = case key_at(Order, First, Base) of
+        K -> First;
+        _ -> Base + slot_of(K, First - Base, Order)
+    end,
+    delete_at(Seq, ?APPENDED_TAG, maps:remove(K, Entries), Order, NextSeq, First, Base);
+delete({?APPENDED_TAG, _, _, _, _, _} = Table, K) -> delete(numbered(Table), K);
+delete({?ORDERED_TAG, Entries, Order, NextSeq, First, Base}, K) ->
+    #{K := {Seq, _}} = Entries,
+    delete_at(Seq, ?ORDERED_TAG, maps:remove(K, Entries), Order, NextSeq, First, Base).
+
+delete_at(Seq, Form, Entries, Order, NextSeq, First, Base) ->
+    Order1 = case is_map(Order) of
+        false -> arc_tree_array_ffi:reset(Seq - Base, Order);
+        true -> maps:remove(Seq, Order)
+    end,
+    First1 = case Seq of
+        First -> first_live(Order1, Seq + 1, NextSeq, Base);
+        _ -> First
+    end,
+    {true, fitted(Form, Entries, Order1, NextSeq, First1, Base)}.
+
+%% the first slot from I on that has K, and one does
+slot_of(K, I, Order) ->
+    {Start, Run} = arc_tree_array_ffi:run_at(I, Order),
+    case place_in(K, Run) of
+        0 -> slot_of(K, Start + tuple_size(Run), Order);
+        Place -> Start + Place - 1
+    end.
+
+place_in(K, {K, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _}) -> 1;
+place_in(K, {_, K, _, _, _, _, _, _, _, _, _, _, _, _, _, _}) -> 2;
+place_in(K, {_, _, K, _, _, _, _, _, _, _, _, _, _, _, _, _}) -> 3;
+place_in(K, {_, _, _, K, _, _, _, _, _, _, _, _, _, _, _, _}) -> 4;
+place_in(K, {_, _, _, _, K, _, _, _, _, _, _, _, _, _, _, _}) -> 5;
+place_in(K, {_, _, _, _, _, K, _, _, _, _, _, _, _, _, _, _}) -> 6;
+place_in(K, {_, _, _, _, _, _, K, _, _, _, _, _, _, _, _, _}) -> 7;
+place_in(K, {_, _, _, _, _, _, _, K, _, _, _, _, _, _, _, _}) -> 8;
+place_in(K, {_, _, _, _, _, _, _, _, K, _, _, _, _, _, _, _}) -> 9;
+place_in(K, {_, _, _, _, _, _, _, _, _, K, _, _, _, _, _, _}) -> 10;
+place_in(K, {_, _, _, _, _, _, _, _, _, _, K, _, _, _, _, _}) -> 11;
+place_in(K, {_, _, _, _, _, _, _, _, _, _, _, K, _, _, _, _}) -> 12;
+place_in(K, {_, _, _, _, _, _, _, _, _, _, _, _, K, _, _, _}) -> 13;
+place_in(K, {_, _, _, _, _, _, _, _, _, _, _, _, _, K, _, _}) -> 14;
+place_in(K, {_, _, _, _, _, _, _, _, _, _, _, _, _, _, K, _}) -> 15;
+place_in(K, {_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, K}) -> 16;
+place_in(_, Run) when tuple_size(Run) =:= 16 -> 0;
+place_in(K, Run) -> place_in(K, Run, 1).
+
+place_in(_, Run, I) when I > tuple_size(Run) -> 0;
+place_in(K, Run, I) when element(I, Run) =:= K -> I;
+place_in(K, Run, I) when element(I + 1, Run) =:= K -> I + 1;
+place_in(K, Run, I) when element(I + 2, Run) =:= K -> I + 2;
+place_in(K, Run, I) when element(I + 3, Run) =:= K -> I + 3;
+place_in(K, Run, I) -> place_in(K, Run, I + 4).
+
+numbered({?APPENDED_TAG, Entries, Order, NextSeq, First, Base}) ->
+    Numbered = maps:from_list(number(arc_tree_array_ffi:to_list(Order), Base, Entries)),
+    {?ORDERED_TAG, Numbered, Order, NextSeq, First, Base}.
+
+number([?ELEMS_HOLE | Keys], Seq, Entries) -> number(Keys, Seq + 1, Entries);
+number([K | Keys], Seq, Entries) ->
+    [{K, {Seq, map_get(K, Entries)}} | number(Keys, Seq + 1, Entries)];
+number([], _, _) -> [].
 
 first_live(Order, Seq, NextSeq, Base) when Seq < NextSeq ->
     case key_at(Order, Seq, Base) of
@@ -85,24 +160,28 @@ key_at(Order, Seq, _) ->
     end.
 
 %% drops the slots before First when they are as many as the rest
-fitted(Entries, Order, NextSeq, First, Base)
+fitted(Form, Entries, Order, NextSeq, First, Base)
   when First - Base >= ?FEW, First - Base >= NextSeq - First, not is_map(Order) ->
     {0, Order1} = arc_tree_array_ffi:moved(First - Base, Order),
-    {ordered_entries, Entries, Order1, NextSeq, First, First};
-fitted(Entries, Order, NextSeq, First, Base)
+    {Form, Entries, Order1, NextSeq, First, First};
+fitted(?ORDERED_TAG, Entries, Order, NextSeq, First, Base)
   when NextSeq - Base >= ?FEW, map_size(Entries) * 8 < NextSeq - Base, not is_map(Order) ->
-    Seqs = #{Seq => K || K := {Seq, _} <- Entries},
-    {ordered_entries, Entries, Seqs, NextSeq, First, Base};
-fitted(Entries, Order, NextSeq, First, Base) ->
-    {ordered_entries, Entries, Order, NextSeq, First, Base}.
+    %% the playground's vm has no comprehensions over maps
+    Seqs = maps:from_list([{Seq, K} || {K, {Seq, _}} <- maps:to_list(Entries)]),
+    {?ORDERED_TAG, Entries, Seqs, NextSeq, First, Base};
+fitted(Form, Entries, Order, NextSeq, First, Base) ->
+    {Form, Entries, Order, NextSeq, First, Base}.
 
 %% the first live entry at or after Cursor, with the cursor past it
-next_from({ordered_entries, Entries, Order, NextSeq, First, Base}, Cursor) ->
+next_from({Form, Entries, Order, NextSeq, First, Base}, Cursor) ->
     case first_live(Order, max(Cursor, First), NextSeq, Base) of
-        NextSeq -> none;
-        Seq when Seq > NextSeq -> none;
+        NextSeq -> ?NONE;
+        Seq when Seq > NextSeq -> ?NONE;
         Seq ->
             K = key_at(Order, Seq, Base),
-            #{K := {_, V}} = Entries,
-            {some, {Seq + 1, K, V}}
+            V = case Entries of
+                #{K := Value} when Form =:= ?APPENDED_TAG -> Value;
+                #{K := {_, Value}} -> Value
+            end,
+            {?SOME, {Seq + 1, K, V}}
     end.

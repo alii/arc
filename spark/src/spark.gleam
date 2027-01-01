@@ -102,9 +102,9 @@ pub opaque type Compiled(host) {
   Compiled(
     engine: Engine(host),
     bootstrap: JsVal,
-    // keyed by source text. A builtin with any other source compiles on first
-    // use
-    factories: Dict(String, JsVal),
+    // keyed by what gives the source. A builtin with any other source compiles
+    // on first use
+    factories: Dict(fn() -> String, JsVal),
   )
 }
 
@@ -207,6 +207,12 @@ pub fn load(
   Compiled(engine:, bootstrap:, factories:)
 }
 
+/// the same with its engine shared, see `engine.share`. Runtimes started from it
+/// then all use the one copy of spark's js
+pub fn share(compiled: Compiled(host), name: String) -> Compiled(host) {
+  Compiled(..compiled, engine: engine.share(compiled.engine, name))
+}
+
 /// compiles the js of every builtin spark ships, without installing or
 /// running any of it
 pub fn compile(eng: Engine(host)) -> Result(Compiled(host), StartError) {
@@ -215,7 +221,7 @@ pub fn compile(eng: Engine(host)) -> Result(Compiled(host), StartError) {
   use #(factory, eng) <- result.map(compile_function(
     compiled.engine,
     name,
-    "(function (exports, require, module, native) {\n" <> source <> "\n})",
+    "(function (exports, require, module, native) {\n" <> source() <> "\n})",
   ))
   Compiled(
     ..compiled,
@@ -228,7 +234,7 @@ fn compile_bootstrap(eng: Engine(host)) -> Result(Compiled(host), StartError) {
   use #(bootstrap, eng) <- result.map(compile_function(
     eng,
     "spark:bootstrap",
-    js.bootstrap,
+    js.bootstrap(),
   ))
   Compiled(engine: eng, bootstrap:, factories: dict.new())
 }
@@ -239,6 +245,8 @@ fn compile_function(
   name: String,
   source: String,
 ) -> Result(#(JsVal, Engine(host)), StartError) {
+  // every runtime starts from what this makes, so a function compiled here is
+  // one that no runtime has to compile
   let evaluated =
     engine.eval_script(
       eng,
@@ -483,11 +491,13 @@ fn register(
   rt: Runtime(host),
   builtin: Builtin(host),
   io: Io,
-  factories: Dict(String, JsVal),
+  factories: Dict(fn() -> String, JsVal),
   hidden hidden: Bool,
 ) -> Result(Runtime(host), StartError) {
-  let factory =
-    dict.get(factories, builtin.source) |> result.unwrap(mk_undefined())
+  let #(source, factory) = case dict.get(factories, builtin.source) {
+    Ok(factory) -> #(mk_undefined(), factory)
+    Error(Nil) -> #(mk_string(builtin.source()), mk_undefined())
+  }
   let #(args, eng) =
     engine.with_context(rt.engine, fn(ctx) {
       let #(natives, ctx) =
@@ -509,7 +519,7 @@ fn register(
       #(
         [
           mk_string(builtin.specifier),
-          mk_string(builtin.source),
+          source,
           natives,
           dependencies,
           mk_bool(hidden),
@@ -613,7 +623,10 @@ fn drain(rt: Runtime(host)) -> rt_async.Drain {
 
 fn run_ticks(st: Agent, core: Core) -> Agent {
   let #(ran, st) = each_tick(st, core, False)
-  let st = rt_async.drain_only(st)
+  let st = {
+    use st, thrown <- rt_async.drain_only(st)
+    uncaught_in(st, core, thrown)
+  }
   use <- bool.lazy_guard(ran, fn() { run_ticks(st, core) })
   case rt_async.take_unhandled(st) {
     #([], st) -> st

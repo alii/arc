@@ -16,6 +16,7 @@ import arc/parser
 import arc/rt/arena
 import arc/rt/bytecode.{type EnvTuple, type FnFlags, type FuncTemplate, FnFlags}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
+import arc/rt/integrity
 import arc/rt/lang as rt_lang
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -26,15 +27,16 @@ import arc/rt/types.{
   ArgumentsObj, ArrayObj, BirthPending, BirthSettled, BoundFn, BytecodeFn,
   CompiledFn, DataProperty, Dense, DirectEntry, GlobalObj, Handle,
   IteratorRecord, KHandle, MapObj, ModuleNamespace, NativeFn, NoElements,
-  Ordinary, ProxyObj, ResumeCompiled, ResumeFrame, ReturnThis, SBox, SObject,
-  SShapedObject, SetObj, ShapeDesc, Sparse, StepAwait, StepReturn, StepThrow,
-  StepYield, Store, StringKey, StringObj, SymbolKey, TypedArrayObj, mk_int,
-  plain_object,
+  Ordinary, ProxyObj, ResumeCompiled, ResumeFrame, ReturnThis, SAsyncContext,
+  SAsyncGen, SBox, SGenerator, SObject, SShapedObject, SetObj, ShapeDesc, Sparse,
+  StepAwait, StepReturn, StepThrow, StepYield, Store, StringKey, StringObj,
+  SymbolKey, TypedArrayObj, mk_int, plain_object,
 }
 import arc/rt/val as rt_val
 import erlang_kernels
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
+import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/set
@@ -243,7 +245,12 @@ pub fn func_template_test() {
   assert at(script, "FUNCTEMPLATE_NAME") == dyn(script.name)
   assert at(script, "FUNCTEMPLATE_BYTECODE") == dyn(script.bytecode)
   assert at(script, "FUNCTEMPLATE_FUNCTIONS") == dyn(script.functions)
+  assert at(script, "FUNCTEMPLATE_ENV_DESCRIPTORS")
+    == dyn(script.env_descriptors)
   assert at(script, "FUNCTEMPLATE_LEXICAL") == dyn(script.lexical)
+  assert at(script, "FUNCTEMPLATE_REGS") == dyn(script.regs)
+  assert at(script, "FUNCTEMPLATE_CODE") == dyn(script.code)
+  assert at(script, "FUNCTEMPLATE_ID") == dyn(script.id)
   assert bytecode.shared(script) == script
 }
 
@@ -280,10 +287,18 @@ pub fn kind_tags_test() {
     == tag("PROMISEOBJ_TAG")
   assert tag_of(types.ArrayBufferObj(unsafe.coerce(Nil)))
     == tag("ARRAYBUFFEROBJ_TAG")
-  let entries = ordered_entries.insert(ordered_entries.new(), "k", 1)
-  assert at(entries, "ORDERED_ENTRIES")
-    == dyn(dict.from_list([#("k", #(0, 1))]))
-  assert at(entries, "ORDERED_NEXT_SEQ") == dyn(1)
+  let appended = ordered_entries.insert(ordered_entries.new(), "k", 1)
+  assert tag_of(appended) == tag("APPENDED_TAG")
+  assert at(appended, "ORDERED_ENTRIES") == dyn(dict.from_list([#("k", 1)]))
+  assert at(appended, "ORDERED_NEXT_SEQ") == dyn(1)
+  // enough keys gone from the middle for their places to be written down
+  let ordered = {
+    let all = int.range(0, 200, [], fn(all, key) { [#(key, key), ..all] })
+    use table, key <- int.range(50, 60, ordered_entries.from_list(all))
+    ordered_entries.delete(table, key).1
+  }
+  assert tag_of(ordered) == tag("ORDERED_TAG")
+  assert at(ordered, "ORDERED_NEXT_SEQ") == dyn(200)
 }
 
 pub fn realm_test() {
@@ -402,7 +417,7 @@ pub fn sobject_test() {
       props:,
       symbol_props:,
       elements:,
-      extensible: False,
+      extensible: integrity.False,
     )
   assert tag_of(obj) == tag("SOBJECT_TAG")
   assert size_of(obj) == idx("SOBJECT_SIZE")
@@ -450,6 +465,8 @@ pub fn sobject_test() {
   assert tag_of(view) == tag("TYPEDARRAYOBJ_TAG")
   assert tag_of(ModuleNamespace(dict.new())) == tag("MODULENS_TAG")
   assert tag_of(MapObj(ordered_entries.new())) == tag("MAPOBJ_TAG")
+  assert tag_of(types.WeakMapObj(dict.new())) == tag("WEAKMAPOBJ_TAG")
+  assert tag_of(types.WeakObjKey(1)) == tag("WEAKOBJKEY_TAG")
   assert tag_of(SetObj(ordered_entries.new())) == tag("SETOBJ_TAG")
   assert tag_of(types.DateObj(types.JNan)) == tag("DATEOBJ_TAG")
   let box = SBox(types.mk_string("b"))
@@ -496,6 +513,9 @@ pub fn keys_and_elements_test() {
   assert dyn(types.symbol_iterator) == tag("SYMBOL_ITERATOR")
   assert dyn(types.symbol_species) == tag("SYMBOL_SPECIES")
   assert dyn(NoElements) == tag("ELEMS_NONE")
+  assert dyn(integrity.Frozen) == tag("FROZEN")
+  assert dyn(integrity.True) == dyn(True)
+  assert dyn(integrity.False) == dyn(False)
   let arr = tree_array.from_list([types.mk_string("a")])
   assert tag_of(Dense(arr)) == tag("ELEMS_DENSE")
   let deep = tree_array.from_list(list.repeat(types.mk_int(0), 65))
@@ -546,7 +566,7 @@ pub fn kernel_macros_test() {
       props: prop_map.new(),
       symbol_props: [],
       elements: NoElements,
-      extensible: True,
+      extensible: integrity.True,
     )
   assert native_token(native) == dyn(ReturnThis)
   assert native_token(SObject(..native, kind: Ordinary)) == tag("NONE")
@@ -834,6 +854,21 @@ pub fn step_and_resume_test() {
   let parked = ResumeFrame(frame: suspended_frame("F"))
   assert tag_of(parked) == tag("RESUMEFRAME_TAG")
   assert element_of(2, dyn(parked)) == dyn("F")
+  let generator = SGenerator(state: types.GenSuspendedYield, resume: parked)
+  assert tag_of(generator) == tag("SGENERATOR_TAG")
+  assert element_of(3, dyn(generator)) == dyn(parked)
+  let async_generator =
+    SAsyncGen(
+      state: types.AsyncGenSuspendedYield,
+      resume: parked,
+      front: [],
+      back: [],
+    )
+  assert tag_of(async_generator) == tag("SASYNCGEN_TAG")
+  assert element_of(3, dyn(async_generator)) == dyn(parked)
+  let waiting = SAsyncContext(resume: parked, promise: Handle(7))
+  assert tag_of(waiting) == tag("SASYNCCONTEXT_TAG")
+  assert element_of(2, dyn(waiting)) == dyn(parked)
   assert tag_of(StepReturn(v)) == tag("STEP_RETURN")
   assert element_of(2, dyn(StepReturn(v))) == dyn(v)
   assert tag_of(StepThrow(v)) == tag("STEP_THROW")
@@ -962,6 +997,7 @@ pub fn bytecode_function_kernels_miss_test() {
     )
   assert tag_of(kind) == tag("BYTECODEFN_TAG")
   assert size_of(kind) == idx("BYTECODEFN_SIZE")
+  assert at(kind, "BYTECODEFN_TEMPLATE") == dyn(kind.template)
   assert at(kind, "BYTECODEFN_BIRTH") == tag("BIRTH_SETTLED")
   let #(fh, st) =
     rt_store.cell_new(

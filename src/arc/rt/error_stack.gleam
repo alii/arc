@@ -28,17 +28,17 @@ fn innermost(frames: List(FrameInfo), limit: Int) -> List(FrameInfo) {
     _ if limit <= 0 -> []
     [] -> []
     [FrameInfo(..) as frame, ..rest] -> [frame, ..innermost(rest, limit - 1)]
-    [Unlisted(innermost: running, line:, behind:), ..rest] ->
-      innermost(listed(rest, running, line, behind, limit), limit)
+    [Unlisted(innermost: running, pc:, behind:), ..rest] ->
+      innermost(listed(rest, running, pc, behind, limit), limit)
   }
 }
 
 // at least the wanted number of frames, or all there are
-@external(erlang, "arc@interp@frames", "pending_frames")
+@external(erlang, "arc@interp@frames", "listed")
 fn listed(
   below: List(FrameInfo),
   innermost: types.RunningFrame,
-  line: Int,
+  pc: Int,
   behind: Int,
   wanted: Int,
 ) -> List(FrameInfo)
