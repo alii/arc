@@ -225,7 +225,9 @@ past_empty(?COMPILED_REGEXP({_, _, _, units}, _, _, _, _, _), {?STR_TAG, Text, _
 past_empty(_, {?STR_TAG, Text, _, _}, At) -> arc_bytes_ffi:next_char_boundary(Text, At).
 
 %% What a program reads instead of the string S, as arc_rt_wtf8_ffi:stand_ins/2 makes it,
-%% or as_it_is for its text
+%% or as_it_is for its text. The playground's programs, which begin with js, run where
+%% halves can be read
+reading({js, _, _, _}, _) -> as_it_is;
 reading({_, _, _, units}, {?STR_TAG, _, _, {_, _}}) -> units;
 reading({_, _, _, _}, {?STR_TAG, Text, _, {half, _}}) ->
     case arc_rt_wtf8_ffi:half_at(Text, 0) of

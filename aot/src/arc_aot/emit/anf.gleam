@@ -72,7 +72,9 @@ type StringParts {
 type StringIndex {
   IntIndex(ascii: Int)
   Marks(marks: BitArray)
-  WideIndex(ascii: Int, first: Int, base: Int, marks: BitArray)
+  MovedMarks(ascii: Int, first: Int, base: Int, marks: BitArray)
+  // of text that may have codepoints past U+FFFF, or halves of them
+  OfKind(kind: String, index: StringIndex)
 }
 
 @external(erlang, "arc_aot_anf_ffi", "str_parts")
@@ -101,13 +103,17 @@ fn string_index(index: StringIndex) -> Build(ir.Value) {
   case index {
     IntIndex(ascii:) -> pure(ir.ConstI64(ascii))
     Marks(marks:) -> pure(ir.ConstBinary(marks))
-    WideIndex(ascii:, first:, base:, marks:) ->
+    MovedMarks(ascii:, first:, base:, marks:) ->
       make_tuple([
         ir.ConstI64(ascii),
         ir.ConstI64(first),
         ir.ConstI64(base),
         ir.ConstBinary(marks),
       ])
+    OfKind(kind:, index:) -> {
+      use index <- then(string_index(index))
+      make_tuple([ir.ConstAtom(kind), index])
+    }
   }
 }
 

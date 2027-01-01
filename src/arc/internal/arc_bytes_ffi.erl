@@ -20,7 +20,8 @@ byte_at(_, _) -> -1.
 
 ascii_at(Bin, Pos) when Pos >= 0, Pos < byte_size(Bin) ->
     case binary:at(Bin, Pos) of
-        B when B < 128 -> element(B + 1, ?ASCII);
+        %% the playground's vm has bytes from 128 up as negative numbers
+        B when B >= 0, B < 128 -> element(B + 1, ?ASCII);
         _ -> none
     end;
 ascii_at(_, _) -> none.
