@@ -133,7 +133,16 @@ pub fn names_made_while_running_get_a_bounded_number_of_shapes_test() {
   let assert Ok(#(Returned(_), eng)) =
     engine.eval(
       engine.new(),
-      "for (let i = 0; i < 20000; i++) Object.assign({}, { ['k' + i]: i });",
+      "class Keyed { constructor(k) { this.first = 1; this[k] = 2 } }
+      let right = 0;
+      for (let i = 0; i < 2000; i++) {
+        const k = 'k' + i;
+        const all = [{ [k]: 2 }, Object.assign({}, { [k]: 2 }), new Keyed(k),
+          Object.fromEntries([[k, 2]]), { ...{ [k]: 2 } }];
+        if (all.every(o => o[k] === 2 && Object.keys(o).includes(k))) right++;
+      }
+      if (right !== 2000) throw new Error(right)",
     )
-  assert engine.agent(eng).store.next_shape <= limits.max_shapes + 2
+  assert engine.agent(eng).store.next_shape
+    <= 2 * limits.max_keys_after_shape + 20
 }
