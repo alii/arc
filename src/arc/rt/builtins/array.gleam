@@ -362,8 +362,8 @@ fn length_of_properties(
   h: Handle,
   props: PropMap(Property),
 ) -> #(Int, Agent) {
-  case prop_map.get(props, names.length) {
-    Ok(DataProperty(value: len_val, ..)) -> rt_val.to_length(st, len_val)
+  case prop_map.data_value(props, names.length) {
+    Some(len_val) -> rt_val.to_length(st, len_val)
     _ -> {
       rt_abstract_ops.length_of_array_like(st, mk_object(h))
     }

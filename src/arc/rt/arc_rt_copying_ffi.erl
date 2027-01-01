@@ -42,7 +42,8 @@ same_but_proto(_, Proto, {?SOBJECT_TAG, ?ORDINARY, _, Props, ?ELEMS_NONE, _})
 same_but_proto(_, _, _) -> miss.
 
 %% every entry is a property as an assignment makes them
-all_as_assigned({Slot, {_, ?PLAIN_PROPERTY(_, _)}, Rest}) when not ?IS_PRIVATE_SLOT(Slot) ->
+all_as_assigned({Slot, {_, _, Meta}, Rest})
+  when ?IS_PLAIN_META(Meta), not ?IS_PRIVATE_SLOT(Slot) ->
     all_as_assigned(maps:next(Rest));
 all_as_assigned(End) -> End =:= none.
 
@@ -65,17 +66,11 @@ copy_each(_, _, _, _, _) -> copy_miss.
 merge_pairs([], Props, Seq) -> {Props, Seq};
 merge_pairs([{K, V} | Rest], Props, Seq) ->
     case Props of
-        #{?KEY_ID(K) := {T, Old}}
-          when ?IS_TEXT_OF(T, K), element(1, Old) =:= ?DATAPROPERTY_TAG ->
-            merge_pairs(Rest,
-                        Props#{?KEY_ID(K) :=
-                                   {T, ?PLAIN_PROPERTY(V, element(?DATAPROPERTY_SEQ, Old))}},
-                        Seq);
+        #{?KEY_ID(K) := {T, _, Meta}} when ?IS_TEXT_OF(T, K) ->
+            merge_pairs(Rest, Props#{?KEY_ID(K) := {T, V, Meta bor ?PLAIN_FLAGS}}, Seq);
         #{?KEY_ID(K) := _} -> miss;
         _ ->
-            merge_pairs(Rest,
-                        Props#{?KEY_ID(K) => ?NAMED_ENTRY(K, ?PLAIN_PROPERTY(V, Seq))},
-                        Seq + 1)
+            merge_pairs(Rest, Props#{?KEY_ID(K) => ?NAMED_ENTRY(K, V, Seq)}, Seq + 1)
     end.
 
 %% follows shape transitions that exist already; the long way makes new ones
@@ -112,15 +107,12 @@ with_slots([], _, _, Pairs) -> Pairs.
 shape_of(St, Cell) -> map_get(?SHAPE_ID(Cell), ?STORED(?STORE_SHAPES, St)).
 
 %% a key in its own slot has the slot as its id
-plain_entries([{Slot, {Text, P}} | Rest], Acc)
-  when (?IS_NAMED_SLOT(Slot) orelse ?IS_SYMBOL_SLOT(Slot)),
-       element(1, P) =:= ?DATAPROPERTY_TAG ->
-    case element(?DATAPROPERTY_ENUMERABLE, P) of
+plain_entries([{Slot, {Text, V, Meta}} | Rest], Acc)
+  when ?IS_NAMED_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
+    case ?IS_ENUMERABLE(Meta) of
         true ->
             Tag = if Slot < 0 -> ?KEY_SYMBOL; true -> ?KEY_NAMED end,
-            Entry = {element(?DATAPROPERTY_SEQ, P), {Tag, Slot, Text},
-                     element(?DATAPROPERTY_VALUE, P)},
-            plain_entries(Rest, [Entry | Acc]);
+            plain_entries(Rest, [{?META_SEQ(Meta), {Tag, Slot, Text}, V} | Acc]);
         false -> plain_entries(Rest, Acc)
     end;
 plain_entries([{Slot, _} | Rest], Acc) when ?IS_PRIVATE_SLOT(Slot) -> plain_entries(Rest, Acc);
@@ -319,13 +311,11 @@ lists_nothing(Cells, {?SOME, {?HANDLE_TAG, Id}}, Fuel) when Fuel > 0 ->
     end;
 lists_nothing(_, _, _) -> false.
 
-%% both kinds of property have that in the same place
-all_hidden([Entry | Entries]) ->
-    case element(?DATAPROPERTY_ENUMERABLE, element(2, Entry)) of
-        false -> all_hidden(Entries);
-        true -> false
-    end;
-all_hidden([]) -> true.
+all_hidden([{_, _, Meta} | Entries]) when not ?IS_ENUMERABLE(Meta) -> all_hidden(Entries);
+all_hidden([{_, Accessor} | Entries])
+  when not element(?ACCESSORPROPERTY_ENUMERABLE, Accessor) ->
+    all_hidden(Entries);
+all_hidden(Left) -> Left =:= [].
 
 for_in_whole(St, Cells, Obj) ->
     case for_in_chain(St, Cells, {?SOME, Obj}, [], [], ?MAX_PROTO_HOPS) of
@@ -364,13 +354,18 @@ for_in_next(St, Cells, Proto, Own, Hidden, Keys, Below, Fuel) ->
     end,
     for_in_chain(St, Cells, Proto, Keys1, [Own, Hidden | Below], Fuel - 1).
 
-%% enumerable named keys by seq plus hidden; both records share those positions
+%% enumerable named keys by seq plus hidden
 for_in_named([], Enum, Hidden) ->
     {[K || {_, K} <- lists:keysort(1, Enum)], Hidden};
-for_in_named([{Slot, {K, P}} | Rest], Enum, Hidden) when ?IS_NAMED_SLOT(Slot) ->
-    case element(?DATAPROPERTY_ENUMERABLE, P) of
+for_in_named([{Slot, {K, _, Meta}} | Rest], Enum, Hidden) when ?IS_NAMED_SLOT(Slot) ->
+    case ?IS_ENUMERABLE(Meta) of
+        true -> for_in_named(Rest, [{?META_SEQ(Meta), K} | Enum], Hidden);
+        false -> for_in_named(Rest, Enum, [K | Hidden])
+    end;
+for_in_named([{Slot, {K, Accessor}} | Rest], Enum, Hidden) when ?IS_NAMED_SLOT(Slot) ->
+    case element(?ACCESSORPROPERTY_ENUMERABLE, Accessor) of
         true ->
-            for_in_named(Rest, [{element(?DATAPROPERTY_SEQ, P), K} | Enum], Hidden);
+            for_in_named(Rest, [{element(?ACCESSORPROPERTY_SEQ, Accessor), K} | Enum], Hidden);
         false -> for_in_named(Rest, Enum, [K | Hidden])
     end;
 for_in_named([{Slot, _} | Rest], Enum, Hidden) when not ?IS_INDEX_SLOT(Slot), not ?IS_NAMED_SLOT(Slot) ->

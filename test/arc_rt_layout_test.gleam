@@ -2,7 +2,7 @@
 
 import arc/bytecode/binop
 import arc/bytecode/key.{
-  type PropertyKey, Index, max_array_index, named, private,
+  type PropertyKey, Index, Named, max_array_index, named, private,
 }
 import arc/bytecode/names
 import arc/bytecode/opcode
@@ -22,12 +22,12 @@ import arc/rt/integrity
 import arc/rt/lang as rt_lang
 import arc/rt/limits
 import arc/rt/obj as rt_obj
-import arc/rt/prop_map
+import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type CompiledCode, type JsVal, type ShapeSlots, AccessorProperty,
-  ArgumentsObj, ArrayObj, BirthPending, BirthSettled, BoundFn, BytecodeFn,
-  CompiledFn, DataProperty, Dense, DirectEntry, GlobalObj, Handle,
+  type Agent, type CompiledCode, type JsVal, type Property, type ShapeSlots,
+  AccessorProperty, ArgumentsObj, ArrayObj, BirthPending, BirthSettled, BoundFn,
+  BytecodeFn, CompiledFn, DataProperty, Dense, DirectEntry, GlobalObj, Handle,
   IteratorRecord, KHandle, MapObj, ModuleNamespace, NativeFn, NoElements,
   Ordinary, ProxyObj, ResumeCompiled, ResumeFrame, ReturnThis, SArray,
   SAsyncContext, SAsyncGen, SBox, SClosure, SGenerator, SObject, SShapedObject,
@@ -77,8 +77,11 @@ fn direct_entry(
 @external(erlang, "arc_rt_layout_root_ffi", "is_plain_fn")
 fn is_plain_fn(flags: FnFlags) -> Bool
 
-@external(erlang, "arc_rt_layout_root_ffi", "plain_property")
-fn plain_property(v: JsVal, seq: Int) -> Dynamic
+@external(erlang, "arc_rt_layout_root_ffi", "plain_entry")
+fn plain_entry(text: String, v: JsVal, seq: Int) -> Dynamic
+
+@external(erlang, "gleam_stdlib", "identity")
+fn raw_props(props: PropMap(Property)) -> dict.Dict(Int, Dynamic)
 
 @external(erlang, "arc_rt_layout_root_ffi", "slot_at")
 fn slot_at(slots: ShapeSlots, off: Int) -> JsVal
@@ -869,62 +872,41 @@ pub fn native_fn_test() {
   assert at(kn, "NATIVEFN_CONSTRUCTIBLE") == dyn(True)
 }
 
-pub fn data_property_test() {
+// the map itself, which only kernels see
+pub fn property_entries_test() {
   let v = types.mk_string("v")
-  let names = [
-    "DATAPROPERTY_WRITABLE",
-    "DATAPROPERTY_ENUMERABLE",
-    "DATAPROPERTY_CONFIGURABLE",
-  ]
-  let one_hot = [
-    #(
-      "DATAPROPERTY_WRITABLE",
-      DataProperty(
-        value: v,
-        writable: True,
-        enumerable: False,
-        configurable: False,
-        seq: 77,
-      ),
-    ),
-    #(
-      "DATAPROPERTY_ENUMERABLE",
-      DataProperty(
-        value: v,
-        writable: False,
-        enumerable: True,
-        configurable: False,
-        seq: 77,
-      ),
-    ),
-    #(
-      "DATAPROPERTY_CONFIGURABLE",
-      DataProperty(
-        value: v,
-        writable: False,
-        enumerable: False,
-        configurable: True,
-        seq: 77,
-      ),
-    ),
-  ]
-  list.each(one_hot, fn(entry) {
-    let #(set_name, prop) = entry
-    assert tag_of(prop) == tag("DATAPROPERTY_TAG")
-    assert size_of(prop) == idx("DATAPROPERTY_SIZE")
-    assert at(prop, "DATAPROPERTY_VALUE") == dyn(v)
-    assert at(prop, "DATAPROPERTY_SEQ") == dyn(77)
-    use name <- list.each(names)
-    assert at(prop, name) == dyn(name == set_name)
-  })
-  assert plain_property(v, 9)
-    == dyn(DataProperty(
-      value: v,
-      writable: True,
-      enumerable: True,
-      configurable: True,
-      seq: 9,
-    ))
+  let data = fn(writable, enumerable, configurable) {
+    DataProperty(value: v, writable:, enumerable:, configurable:, seq: 77)
+  }
+  let entry = fn(prop) {
+    let assert [#(slot, entry)] =
+      dict.to_list(raw_props(prop_map.from_list([#(Named(8, "k"), prop)])))
+    assert slot == 8
+    entry
+  }
+  use #(prop, flag) <- list.each([
+    #(data(True, False, False), "WRITABLE"),
+    #(data(False, True, False), "ENUMERABLE"),
+    #(data(False, False, True), "CONFIGURABLE"),
+    #(data(True, True, True), "PLAIN_FLAGS"),
+  ])
+  assert entry(prop) == dyn(#("k", v, 77 * 8 + idx(flag)))
+  assert prop_map.get(
+      prop_map.from_list([#(Named(8, "k"), prop)]),
+      Named(8, "k"),
+    )
+    == Ok(prop)
+}
+
+pub fn plain_entry_test() {
+  let v = types.mk_string("v")
+  let prop = types.plain_property(v, 9)
+  let assert [#(-4, entry)] =
+    dict.to_list(raw_props(prop_map.from_list([#(Index(3), prop)])))
+  assert entry == plain_entry("", v, 9)
+}
+
+pub fn accessor_entry_test() {
   let g = types.mk_string("g")
   let s = types.mk_string("s")
   let acc =
@@ -935,10 +917,15 @@ pub fn data_property_test() {
       configurable: False,
       seq: 78,
     )
+  let assert [#(8, entry)] =
+    dict.to_list(raw_props(prop_map.from_list([#(Named(8, "k"), acc)])))
+  assert entry == dyn(#("k", acc))
   assert tag_of(acc) == tag("ACCESSORPROPERTY_TAG")
   assert size_of(acc) == idx("ACCESSORPROPERTY_SIZE")
   assert at(acc, "ACCESSORPROPERTY_GET") == dyn(Some(g))
   assert at(acc, "ACCESSORPROPERTY_SET") == dyn(Some(s))
+  assert at(acc, "ACCESSORPROPERTY_ENUMERABLE") == dyn(True)
+  assert at(acc, "ACCESSORPROPERTY_SEQ") == dyn(78)
 }
 
 pub fn step_and_resume_test() {

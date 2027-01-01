@@ -593,8 +593,8 @@ pub fn get_prototype_from_constructor(
 fn own_prototype(st: Agent, ctor: Handle) -> Option(Handle) {
   case rt_store.cell_get(st, ctor) {
     SObject(props:, ..) ->
-      case prop_map.get(props, names.prototype) {
-        Ok(DataProperty(value:, ..)) ->
+      case prop_map.data_value(props, names.prototype) {
+        Some(value) ->
           case classify(value) {
             KHandle(proto) -> Some(proto)
             _ -> None

@@ -42,9 +42,7 @@ global_get_ic_fill(St, K, Site) ->
 global_plain(Cell, K, V)
   when tuple_size(Cell) =:= ?SOBJECT_SIZE, element(1, Cell) =:= ?SOBJECT_TAG ->
     case element(?SOBJECT_PROPS, Cell) of
-        #{?KEY_ID(K) := {T, Prop}} when ?IS_TEXT_OF(T, K) ->
-            element(1, Prop) =:= ?DATAPROPERTY_TAG
-                andalso element(?DATAPROPERTY_VALUE, Prop) =:= V;
+        #{?KEY_ID(K) := {T, Held, _}} when ?IS_TEXT_OF(T, K) -> Held =:= V;
         _ -> false
     end;
 global_plain(_, _, _) -> false.
@@ -80,12 +78,11 @@ get_named_ic(St, {?HANDLE_TAG, Id}, K, Site) ->
             end;
         ?SOBJECT_TAG ->
             case element(?SOBJECT_PROPS, Cell) of
-                #{?KEY_ID(K) := {T, Prop}}
-                  when ?IS_TEXT_OF(T, K), element(1, Prop) =:= ?DATAPROPERTY_TAG ->
+                #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) ->
                     Kind = element(?SOBJECT_KIND, Cell),
                     case is_atom(Kind)
                          orelse arc_rt_obj_ffi:named_plain(Kind, K) of
-                        true -> element(?DATAPROPERTY_VALUE, Prop);
+                        true -> V;
                         false -> miss
                     end;
                 _ ->
@@ -121,14 +118,9 @@ set_named(St, Obj = {?HANDLE_TAG, Id}, K, V, Strict)
                   element(?SOBJECT_KIND, Cell) =:= ?ORDINARY ->
             Props = element(?SOBJECT_PROPS, Cell),
             case Props of
-                #{?KEY_ID(K) := {T, Prop}}
-                  when ?IS_TEXT_OF(T, K),
-                       element(1, Prop) =:= ?DATAPROPERTY_TAG,
-                       tuple_size(Prop) =:= ?DATAPROPERTY_SIZE,
-                       element(?DATAPROPERTY_WRITABLE, Prop) =:= true ->
+                #{?KEY_ID(K) := {T, _, Meta}} when ?IS_TEXT_OF(T, K), ?IS_WRITABLE(Meta) ->
                     NewCell = setelement(?SOBJECT_PROPS, Cell,
-                                         Props#{?KEY_ID(K) :=
-                                                    {T, setelement(?DATAPROPERTY_VALUE, Prop, V)}}),
+                                         Props#{?KEY_ID(K) := {T, V, Meta}}),
                     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells));
                 _ ->
                     arc_rt_obj_ffi:set_named(St, Obj, K, V,
@@ -339,7 +331,5 @@ alloc_object_props(St, Keys, Vals)
     {{?HANDLE_TAG, Id}, St2}.
 
 props_of([K | Ks], [V | Vs], Seq, Acc) ->
-    props_of(Ks, Vs, Seq + 1,
-             [{?KEY_ID(K), ?NAMED_ENTRY(K, ?PLAIN_PROPERTY(V, Seq))}
-              | Acc]);
+    props_of(Ks, Vs, Seq + 1, [{?KEY_ID(K), ?NAMED_ENTRY(K, V, Seq)} | Acc]);
 props_of([], [], Seq, Acc) -> {maps:from_list(Acc), Seq}.

@@ -259,8 +259,7 @@ engine_method(St, {?HANDLE_TAG, Id}, Key, Token) ->
     Cells = element(?AGENT_CELLS, St),
     Slot = ?KEY_ID(Key),
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, _, _, #{Slot := {_, Prop}}, _, _} ->
-            Fn = value(Prop),
+        {?SOBJECT_TAG, _, _, #{Slot := {_, Fn, _}}, _, _} ->
             case token_of(Cells, Fn) of
                 Token -> {?SOME, Fn};
                 _ -> ?NONE
@@ -309,13 +308,10 @@ by_itself(_, _, ?NONE) -> miss.
 there(Way, {?SOBJECT_TAG, _, _, Props, _, _}) ->
     Key = ?KEY_ID(method(Way)),
     case Props of
-        #{Key := {_, Prop}} -> value(Prop);
+        #{Key := {_, V, _}} -> V;
         _ -> none
     end;
 there(_, _) -> none.
-
-value(Prop) when element(1, Prop) =:= ?DATAPROPERTY_TAG -> element(?DATAPROPERTY_VALUE, Prop);
-value(_) -> none.
 
 prove(Cells, Realm, Way, P) ->
     {Class, IterProto, MethodToken, NextToken} = made_as(Way),
@@ -324,8 +320,7 @@ prove(Cells, Realm, Way, P) ->
             {?HANDLE_TAG, I} = Iter = element(IterProto, Realm),
             Method = there(Way, arc_rt_arena_ffi:get(P, Cells)),
             case arc_rt_arena_ffi:get(I, Cells) of
-                {?SOBJECT_TAG, _, Above, #{?KEY_ID(?NEXT_KEY) := {_, Prop}} = Props, _, _} ->
-                    Next = value(Prop),
+                {?SOBJECT_TAG, _, Above, #{?KEY_ID(?NEXT_KEY) := {_, Next, _}} = Props, _, _} ->
                     case token_of(Cells, Method) =:= MethodToken
                          andalso token_of(Cells, Next) =:= NextToken
                          andalso (Way =< ?STRING

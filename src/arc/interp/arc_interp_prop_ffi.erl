@@ -60,7 +60,7 @@ has_own(St, {?HANDLE_TAG, Id}, Key) ->
                 {?SOBJECT_TAG, Kind, _, Props, _, _} ->
                     case named_plain(Kind, K) andalso Props of
                         false -> miss;
-                        #{?KEY_ID(K) := {T, _}} when ?IS_TEXT_OF(T, K) -> true;
+                        #{?KEY_ID(K) := E} when ?IS_TEXT_OF(element(1, E), K) -> true;
                         #{?KEY_ID(K) := _} -> miss;
                         _ -> false
                     end;
@@ -83,7 +83,7 @@ has_walk(Cells, Cell, K, Fuel) when element(1, Cell) =:= ?SOBJECT_TAG ->
         false -> miss;
         true ->
             case element(?SOBJECT_PROPS, Cell) of
-                #{?KEY_ID(K) := {T, _}} when ?IS_TEXT_OF(T, K) -> true;
+                #{?KEY_ID(K) := E} when ?IS_TEXT_OF(element(1, E), K) -> true;
                 #{?KEY_ID(K) := _} -> miss;
                 _ -> has_next(Cells, element(?SOBJECT_PROTO, Cell), K, Fuel)
             end
@@ -101,9 +101,8 @@ private_define(St, {?HANDLE_TAG, Id}, K, V) when tuple_size(St) =:= ?AGENT_SIZE 
         {?SOBJECT_TAG, Kind, Proto, Props, Elems, true}
           when not is_map_key(?KEY_ID(K), Props) ->
             Seq = element(?AGENT_PROP_SEQ, St),
-            Prop = {?DATAPROPERTY_TAG, V, true, false, true, Seq},
-            Cell = {?SOBJECT_TAG, Kind, Proto,
-                    Props#{?KEY_ID(K) => ?NAMED_ENTRY(K, Prop)}, Elems, true},
+            Entry = {?KEY_TEXT(K), V, ?META(Seq, ?WRITABLE bor ?CONFIGURABLE)},
+            Cell = {?SOBJECT_TAG, Kind, Proto, Props#{?KEY_ID(K) => Entry}, Elems, true},
             setelement(?AGENT_PROP_SEQ, set_plain(St, Id, Cell, Cells, Kind), Seq + 1);
         _ -> miss
     end.
@@ -120,10 +119,9 @@ accessor_walk(Cells, {?SOBJECT_TAG, Kind, Proto, Props, _, _}, K, Fuel) ->
         false -> no_accessor;
         true ->
             case Props of
-                #{?KEY_ID(K) := {T, Prop}}
-                  when ?IS_TEXT_OF(T, K), element(1, Prop) =:= ?ACCESSORPROPERTY_TAG ->
-                    {accessor, element(?ACCESSORPROPERTY_GET, Prop),
-                     element(?ACCESSORPROPERTY_SET, Prop)};
+                #{?KEY_ID(K) := {T, {?ACCESSORPROPERTY_TAG, Get, Set, _, _, _}}}
+                  when ?IS_TEXT_OF(T, K) ->
+                    {accessor, Get, Set};
                 #{?KEY_ID(K) := _} -> no_accessor;
                 _ -> accessor_next(Cells, Proto, K, Fuel)
             end
@@ -179,9 +177,7 @@ object_get(St, Id, K, Absent) ->
             end;
         {?SOBJECT_TAG, Kind, Proto, Props, _, _} when ?IS_PLAIN_KIND(Kind) ->
             case Props of
-                #{?KEY_ID(K) := {T, Prop}}
-                  when ?IS_TEXT_OF(T, K), element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-                    element(?DATAPROPERTY_VALUE, Prop);
+                #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> V;
                 #{?KEY_ID(K) := _} -> miss;
                 _ -> proto_get(Cells, Proto, K, ?MAX_PROTO_HOPS, Absent)
             end;
@@ -203,10 +199,7 @@ chain_get(Cells, Cell, K, Fuel, Absent) ->
                 false -> named_virtual(Kind, K);
                 true ->
                     case element(?SOBJECT_PROPS, Cell) of
-                        #{?KEY_ID(K) := {T, Prop}}
-                          when ?IS_TEXT_OF(T, K),
-                               element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-                            element(?DATAPROPERTY_VALUE, Prop);
+                        #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> V;
                         #{?KEY_ID(K) := _} -> miss;
                         _ ->
                             proto_get(Cells, element(?SOBJECT_PROTO, Cell), K,
@@ -273,11 +266,8 @@ get_elem(St, {?HANDLE_TAG, Id}, Idx) when is_integer(Idx), Idx >= 0 ->
                 false -> miss;
                 true ->
                     case Props of
-                        #{?INDEX_SLOT(Idx) := {_, Prop}} ->
-                            case element(1, Prop) of
-                                ?DATAPROPERTY_TAG -> element(?DATAPROPERTY_VALUE, Prop);
-                                _ -> miss
-                            end;
+                        #{?INDEX_SLOT(Idx) := {_, V, _}} -> V;
+                        #{?INDEX_SLOT(Idx) := _} -> miss;
                         _ ->
                             case chain_lacks_index(Cells, Proto, Idx,
                                                    ?MAX_PROTO_HOPS) of
@@ -366,10 +356,9 @@ put_field(_, _, _, _, _) -> miss.
 put_prop(St, Cells, Id, Cell, K, Slot, Text, V, Create) ->
     {_, Kind, Proto, Props, Elems, Ext} = Cell,
     case Props of
-        #{Slot := {T, {?DATAPROPERTY_TAG, _, true, E, C, Sq}}}
-          when ?ID_IS_EXACT(Slot) orelse T =:= Text ->
-            NewCell = {?SOBJECT_TAG, Kind, Proto,
-                       Props#{Slot := {Text, {?DATAPROPERTY_TAG, V, true, E, C, Sq}}}, Elems, Ext},
+        #{Slot := {T, _, Meta}}
+          when ?IS_WRITABLE(Meta), (?ID_IS_EXACT(Slot) orelse T =:= Text) ->
+            NewCell = {?SOBJECT_TAG, Kind, Proto, Props#{Slot := {Text, V, Meta}}, Elems, Ext},
             set_plain(St, Id, NewCell, Cells, Kind);
         #{Slot := _} -> miss;
         _ when Create, Ext =:= true ->
@@ -393,7 +382,7 @@ put_new(St, Cells, Id, Cell, Slot, Text, V) when tuple_size(St) =:= ?AGENT_SIZE 
     {_, Kind, Proto, Props, Elems, Ext} = Cell,
     Seq = element(?AGENT_PROP_SEQ, St),
     NewCell = {?SOBJECT_TAG, Kind, Proto,
-               Props#{Slot => {Text, ?PLAIN_PROPERTY(V, Seq)}}, Elems, Ext},
+               Props#{Slot => ?PLAIN_ENTRY(Text, V, Seq)}, Elems, Ext},
     setelement(?AGENT_PROP_SEQ, set_plain(St, Id, NewCell, Cells, Kind), Seq + 1).
 
 %% some objects are read past, which a write puts an end to
@@ -423,18 +412,15 @@ define_field(St, {?HANDLE_TAG, Id}, K, V)
         {?SOBJECT_TAG, ?ORDINARY, Proto, Props, Elems, true}
           when element(1, K) =/= ?KEY_INDEX ->
             case Props of
-                #{?KEY_ID(K) := {T, {?DATAPROPERTY_TAG, _, _, _, true, Sq}}}
-                  when ?IS_TEXT_OF(T, K) ->
+                #{?KEY_ID(K) := {T, _, Meta}} when ?IS_TEXT_OF(T, K), ?IS_CONFIGURABLE(Meta) ->
                     NewCell = {?SOBJECT_TAG, ?ORDINARY, Proto,
-                               Props#{?KEY_ID(K) :=
-                                          {T, {?DATAPROPERTY_TAG, V, true, true, true, Sq}}}, Elems, true},
+                               Props#{?KEY_ID(K) := {T, V, Meta bor ?PLAIN_FLAGS}}, Elems, true},
                     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells));
                 #{?KEY_ID(K) := _} -> miss;
                 _ ->
                     Seq = element(?AGENT_PROP_SEQ, St),
                     NewCell = {?SOBJECT_TAG, ?ORDINARY, Proto,
-                               Props#{?KEY_ID(K) =>
-                                          ?NAMED_ENTRY(K, ?PLAIN_PROPERTY(V, Seq))}, Elems, true},
+                               Props#{?KEY_ID(K) => ?NAMED_ENTRY(K, V, Seq)}, Elems, true},
                     setelement(?AGENT_PROP_SEQ,
                                setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
                                Seq + 1)
@@ -455,17 +441,17 @@ new_object(St, Keys, N, Stack) when tuple_size(St) =:= ?AGENT_SIZE ->
 
 %% the compiler only groups names whose ids differ
 literal_props([K1], [V1 | Stack], Seq) ->
-    {#{?KEY_ID(K1) => ?NAMED_ENTRY(K1, ?PLAIN_PROPERTY(V1, Seq))}, Stack};
+    {#{?KEY_ID(K1) => ?NAMED_ENTRY(K1, V1, Seq)}, Stack};
 literal_props([K2, K1], [V2, V1 | Stack], Seq) ->
-    {#{?KEY_ID(K1) => ?NAMED_ENTRY(K1, ?PLAIN_PROPERTY(V1, Seq)),
-       ?KEY_ID(K2) => ?NAMED_ENTRY(K2, ?PLAIN_PROPERTY(V2, Seq + 1))}, Stack};
+    {#{?KEY_ID(K1) => ?NAMED_ENTRY(K1, V1, Seq), ?KEY_ID(K2) => ?NAMED_ENTRY(K2, V2, Seq + 1)},
+     Stack};
 literal_props(Keys, Stack, Seq) ->
     {Pairs, Stack2} = literal_pairs(Keys, Stack, Seq + length(Keys) - 1, []),
     {maps:from_list(Pairs), Stack2}.
 
 literal_pairs([K | Keys], [V | Stack], Seq, Acc) ->
     literal_pairs(Keys, Stack, Seq - 1,
-                  [{?KEY_ID(K), ?NAMED_ENTRY(K, ?PLAIN_PROPERTY(V, Seq))} | Acc]);
+                  [{?KEY_ID(K), ?NAMED_ENTRY(K, V, Seq)} | Acc]);
 literal_pairs([], Stack, _, Acc) -> {Acc, Stack}.
 
 chain_takes_write(St, Cells, Proto, {?KEY_INDEX, Idx}) ->
@@ -558,7 +544,7 @@ put_first_key(St, Id, K, V) when tuple_size(St) =:= ?AGENT_SIZE ->
 put_first_prop(St, Cells, Id, Proto, K, V) when tuple_size(St) =:= ?AGENT_SIZE ->
     Seq = element(?AGENT_PROP_SEQ, St),
     Cell = {?SOBJECT_TAG, ?ORDINARY, Proto,
-            #{?KEY_ID(K) => ?NAMED_ENTRY(K, ?PLAIN_PROPERTY(V, Seq))}, ?ELEMS_NONE, true},
+            #{?KEY_ID(K) => ?NAMED_ENTRY(K, V, Seq)}, ?ELEMS_NONE, true},
     setelement(?AGENT_PROP_SEQ,
                setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)),
                Seq + 1).
@@ -573,9 +559,7 @@ fill_hole(St, Cells, Id, Cell, Proto, Elems, Idx, V) ->
                        arc_rt_arena_ffi:set(Id, NewCell, Cells))
     end.
 
-length_writable(#{?KEY_ID(?LENGTH_KEY) := {_, Prop}})
-  when element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-    element(?DATAPROPERTY_WRITABLE, Prop) =:= true;
+length_writable(#{?KEY_ID(?LENGTH_KEY) := {_, _, Meta}}) -> ?IS_WRITABLE(Meta);
 %% some other name sits where length would be, so let the general path look
 length_writable(#{?KEY_ID(?LENGTH_KEY) := _}) -> false;
 length_writable(_) -> true.

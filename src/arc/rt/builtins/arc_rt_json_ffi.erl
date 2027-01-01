@@ -24,19 +24,17 @@ plain_enumerable_keys(Props) ->
         _ -> [{?KEY_INDEX, I} || I <- lists:sort(Idx)] ++ NamedKeys
     end.
 
-%% enumerable and seq sit at the same positions in both property records
-plain_key(Slot, Entry, {Idx, Named} = Acc) ->
-    Prop = element(2, Entry),
-    case element(?DATAPROPERTY_ENUMERABLE, Prop) of
-        false -> Acc;
-        true ->
-            case arc_rt_prop_map_ffi:key_at(Slot, Entry) of
-                {?KEY_INDEX, I} -> {[I | Idx], Named};
-                {?KEY_NAMED, _, _} = K ->
-                    {Idx, [{element(?DATAPROPERTY_SEQ, Prop), K} | Named]};
-                _ -> Acc
-            end
-    end.
+plain_key(Slot, Entry, Acc) ->
+    plain_key(arc_rt_prop_map_ffi:key_at(Slot, Entry), Entry, Slot, Acc).
+
+plain_key(K, {?MOVED, _, _, Entry}, Slot, Acc) -> plain_key(K, Entry, Slot, Acc);
+plain_key(K, {_, _, Meta}, _, Acc) when ?IS_ENUMERABLE(Meta) -> listed(K, ?META_SEQ(Meta), Acc);
+plain_key(K, {_, {?ACCESSORPROPERTY_TAG, _, _, true, _, Seq}}, _, Acc) -> listed(K, Seq, Acc);
+plain_key(_, _, _, Acc) -> Acc.
+
+listed({?KEY_INDEX, I}, _, {Idx, Named}) -> {[I | Idx], Named};
+listed({?KEY_NAMED, _, _} = K, Seq, {Idx, Named}) -> {Idx, [{Seq, K} | Named]};
+listed(_, _, Acc) -> Acc.
 
 shaped_keys(Offs) ->
     [K || {{?KEY_NAMED, _, _} = K, _} <- lists:keysort(2, maps:values(Offs))].
@@ -136,8 +134,7 @@ hexc(N) -> $a + N - 10.
 
 %% own data props from parsed entries, or props_miss when two keys want one slot
 plain_props([{Name, V} | Rest], Seq, Acc) ->
-    Prop = ?PLAIN_PROPERTY(V, Seq),
-    plain_props(Rest, Seq + 1, [entry(Name, Prop) | Acc]);
+    plain_props(Rest, Seq + 1, [entry(Name, V, Seq) | Acc]);
 plain_props([], Seq, Acc) ->
     Map = maps:from_list(Acc),
     case map_size(Map) =:= length(Acc) of
@@ -145,20 +142,20 @@ plain_props([], Seq, Acc) ->
         false -> props_miss
     end.
 
-entry(<<C, _/binary>> = B, Prop) when ?DIGIT(C) ->
+entry(<<C, _/binary>> = B, V, Seq) when ?DIGIT(C) ->
     try binary_to_integer(B) of
         N when N >= 0, N =< ?MAX_ARRAY_INDEX ->
             case integer_to_binary(N) =:= B of
-                true -> {?INDEX_SLOT(N), ?INDEX_ENTRY(Prop)};
-                false -> named_entry(B, Prop)
+                true -> {?INDEX_SLOT(N), ?PLAIN_ENTRY(<<>>, V, Seq)};
+                false -> named_entry(B, V, Seq)
             end;
-        _ -> named_entry(B, Prop)
+        _ -> named_entry(B, V, Seq)
     catch
-        error:badarg -> named_entry(B, Prop)
+        error:badarg -> named_entry(B, V, Seq)
     end;
-entry(B, Prop) -> named_entry(B, Prop).
+entry(B, V, Seq) -> named_entry(B, V, Seq).
 
-named_entry(B, Prop) -> {arc_bytecode_key_ffi:hash(B) * 2, {B, Prop}}.
+named_entry(B, V, Seq) -> {arc_bytecode_key_ffi:hash(B) * 2, ?PLAIN_ENTRY(B, V, Seq)}.
 -define(PLAIN(C), (C =/= $" andalso C =/= $\\ andalso C >= 16#20)).
 %% Acc with the N bytes of Bin from Start and a character after it. It is a plain
 %% copy for as long as it is short, and then grows in place. Not a function, as a
@@ -866,9 +863,10 @@ picked_entries(Pick, Props, Proto, Cells) ->
     [Entry || K <- Pick, Entry <- picked_entry(K, Props, Proto, Cells)].
 
 picked_entry(K, Props, Proto, Cells) ->
-    case arc_rt_prop_map_ffi:get(Props, K) of
-        {ok, P} -> [{K, picked_text(K), value_of(P)}];
-        {error, nil} ->
+    case arc_rt_prop_map_ffi:data_value(Props, K) of
+        {?SOME, V} -> [{K, picked_text(K), V}];
+        ?NONE ->
+            arc_rt_prop_map_ffi:has_key(Props, K) andalso throw(json_miss),
             not_inherited(K, Proto, Cells),
             []
     end.
@@ -939,23 +937,20 @@ items([], _, _, _, End, _, Acc, Memo, _) -> {<<Acc/binary, End/binary>>, Memo}.
 
 %% place in the order, name and value of each property that is written. Indices
 %% come first, so theirs are below 0
-plain_entries([{Slot, Entry} | Rest]) ->
-    case element(2, Entry) of
-        _ when ?IS_PRIVATE_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) -> plain_entries(Rest);
-        P when element(1, P) =/= ?DATAPROPERTY_TAG -> throw(json_miss);
-        P when element(?DATAPROPERTY_ENUMERABLE, P) =/= true -> plain_entries(Rest);
-        P when Slot < 0 ->
+plain_entries([{Slot, _} | Rest]) when ?IS_PRIVATE_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
+    plain_entries(Rest);
+plain_entries([{Slot, {Text, V, Meta}} | Rest]) ->
+    if
+        not ?IS_ENUMERABLE(Meta) -> plain_entries(Rest);
+        Slot < 0 ->
             I = -1 - Slot,
-            [{I - 16#100000000, integer_to_binary(I), element(?DATAPROPERTY_VALUE, P)}
-             | plain_entries(Rest)];
-        P ->
-            [{element(?DATAPROPERTY_SEQ, P), element(1, Entry), element(?DATAPROPERTY_VALUE, P)}
-             | plain_entries(Rest)]
+            [{I - 16#100000000, integer_to_binary(I), V} | plain_entries(Rest)];
+        true -> [{?META_SEQ(Meta), Text, V} | plain_entries(Rest)]
     end;
-plain_entries([]) -> [].
-
-value_of(P) when element(1, P) =:= ?DATAPROPERTY_TAG -> element(?DATAPROPERTY_VALUE, P);
-value_of(_) -> throw(json_miss).
+plain_entries([{Slot, {?MOVED, _, _, Entry}} | Rest]) -> plain_entries([{Slot, Entry} | Rest]);
+plain_entries([]) -> [];
+%% an accessor
+plain_entries(_) -> throw(json_miss).
 
 elems(_, 0) -> [];
 elems({?ELEMS_DENSE, A}, Len) ->

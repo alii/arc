@@ -503,8 +503,7 @@ found(_, _, _, _, _) -> none.
 
 held({?SOBJECT_TAG, Kind, Above, Props, _, _}, K) when ?IS_PLAIN_KIND(Kind) ->
     case Props of
-        #{?KEY_ID(K) := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}} when Text =:= ?KEY_TEXT(K) ->
-            {found, V};
+        #{?KEY_ID(K) := {Text, V, _}} when Text =:= ?KEY_TEXT(K) -> {found, V};
         #{?KEY_ID(K) := _} -> none;
         _ -> {above, Above}
     end;

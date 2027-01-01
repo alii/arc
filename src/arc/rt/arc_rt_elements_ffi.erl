@@ -234,11 +234,9 @@ arg_list(St, {?HANDLE_TAG, Id}) ->
           when map_size(Props) =:= 0 ->
             dense_prefix(Els, Len);
         {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, _,
-         #{?KEY_ID(?LENGTH_KEY) := {_, LenProp}, ?KEY_ID(?CALLEE_KEY) := {_, _}} = Props, Els, _}
-          when map_size(Props) =:= 2,
-               element(1, LenProp) =:= ?DATAPROPERTY_TAG,
-               is_integer(element(?DATAPROPERTY_VALUE, LenProp)) ->
-            dense_prefix(Els, element(?DATAPROPERTY_VALUE, LenProp));
+         #{?KEY_ID(?LENGTH_KEY) := {_, Len, _}, ?KEY_ID(?CALLEE_KEY) := _} = Props, Els, _}
+          when map_size(Props) =:= 2, is_integer(Len) ->
+            dense_prefix(Els, Len);
         _ -> miss
     end;
 arg_list(_, _) -> miss.

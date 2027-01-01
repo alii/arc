@@ -15,9 +15,9 @@ import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type IteratorNative, type IteratorRecord, type JsVal,
-  Agent, DataProperty, GeneratorN, GeneratorNext, GeneratorObj, IteratorN,
-  IteratorRecord, KHandle, KNull, KUndef, NativeFn, Ordinary, SObject, classify,
-  mk_bool, mk_object, mk_string, mk_undefined,
+  Agent, GeneratorN, GeneratorNext, GeneratorObj, IteratorN, IteratorRecord,
+  KHandle, KNull, KUndef, NativeFn, Ordinary, SObject, classify, mk_bool,
+  mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -115,12 +115,9 @@ fn record_props(st: Agent, rec: JsVal) -> Option(PropMap(types.Property)) {
 }
 
 fn parts_of(props: PropMap(types.Property)) -> Option(IteratorRecord) {
-  case prop_map.get(props, names.iterator), prop_map.get(props, names.next) {
-    Ok(DataProperty(value: iterator, ..)),
-      Ok(DataProperty(value: next_method, ..))
-    -> Some(IteratorRecord(iterator:, next_method:))
-    _, _ -> None
-  }
+  use iterator <- option.then(prop_map.data_value(props, names.iterator))
+  use next_method <- option.map(prop_map.data_value(props, names.next))
+  IteratorRecord(iterator:, next_method:)
 }
 
 type PlainRecord {
@@ -147,15 +144,10 @@ fn read_record(st: Agent, rec: JsVal) -> #(Bool, IteratorRecord, Agent) {
 }
 
 fn record_fields(st: Agent, rec: JsVal) -> Option(#(Bool, IteratorRecord)) {
-  case record_props(st, rec) {
-    Some(props) ->
-      case prop_map.get(props, names.done), parts_of(props) {
-        Ok(DataProperty(value: done, ..)), Some(record) ->
-          Some(#(rt_val.to_boolean(done), record))
-        _, _ -> None
-      }
-    None -> None
-  }
+  use props <- option.then(record_props(st, rec))
+  use done <- option.then(prop_map.data_value(props, names.done))
+  use record <- option.map(parts_of(props))
+  #(rt_val.to_boolean(done), record)
 }
 
 fn mark_done(st: Agent, rec: JsVal) -> Agent {

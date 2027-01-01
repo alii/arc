@@ -1,6 +1,6 @@
 -module(arc_rt_layout_root_ffi).
 -export([idx/1, tag/1, element_of/2, size_of/1,
-         compiled_fn_parts/1, direct_entry/3, is_plain_fn/1, plain_property/2,
+         compiled_fn_parts/1, direct_entry/3, is_plain_fn/1, plain_entry/3,
          slot_at/2, slot_set/3, frame/4, is_js_number/1, is_inf/1, is_str/1,
          is_nullish/1, elem_at/2, elem_write_grow/3, native_token/1,
          named_plain/2, birth_plain/2, shaped_next/3, thread_records/0,
@@ -117,14 +117,14 @@ idx(<<"FNFLAGS_IS_GENERATOR">>) -> ?FNFLAGS_IS_GENERATOR;
 idx(<<"FNFLAGS_IS_ASYNC">>) -> ?FNFLAGS_IS_ASYNC;
 idx(<<"FNFLAGS_IS_STRICT">>) -> ?FNFLAGS_IS_STRICT;
 idx(<<"FNFLAGS_SIZE">>) -> ?FNFLAGS_SIZE;
-idx(<<"DATAPROPERTY_VALUE">>) -> ?DATAPROPERTY_VALUE;
-idx(<<"DATAPROPERTY_WRITABLE">>) -> ?DATAPROPERTY_WRITABLE;
-idx(<<"DATAPROPERTY_ENUMERABLE">>) -> ?DATAPROPERTY_ENUMERABLE;
-idx(<<"DATAPROPERTY_CONFIGURABLE">>) -> ?DATAPROPERTY_CONFIGURABLE;
-idx(<<"DATAPROPERTY_SEQ">>) -> ?DATAPROPERTY_SEQ;
-idx(<<"DATAPROPERTY_SIZE">>) -> ?DATAPROPERTY_SIZE;
+idx(<<"WRITABLE">>) -> ?WRITABLE;
+idx(<<"ENUMERABLE">>) -> ?ENUMERABLE;
+idx(<<"CONFIGURABLE">>) -> ?CONFIGURABLE;
+idx(<<"PLAIN_FLAGS">>) -> ?PLAIN_FLAGS;
 idx(<<"ACCESSORPROPERTY_GET">>) -> ?ACCESSORPROPERTY_GET;
 idx(<<"ACCESSORPROPERTY_SET">>) -> ?ACCESSORPROPERTY_SET;
+idx(<<"ACCESSORPROPERTY_ENUMERABLE">>) -> ?ACCESSORPROPERTY_ENUMERABLE;
+idx(<<"ACCESSORPROPERTY_SEQ">>) -> ?ACCESSORPROPERTY_SEQ;
 idx(<<"ACCESSORPROPERTY_SIZE">>) -> ?ACCESSORPROPERTY_SIZE;
 idx(<<"LEXICAL_GLOBAL_VALUE">>) -> ?LEXICAL_GLOBAL_VALUE;
 idx(<<"MAX_ARRAY_INDEX">>) -> ?MAX_ARRAY_INDEX;
@@ -234,7 +234,6 @@ tag(<<"ORDINARY">>) -> ?ORDINARY;
 tag(<<"PROXYOBJ_TAG">>) -> ?PROXYOBJ_TAG;
 tag(<<"STRINGOBJ_TAG">>) -> ?STRINGOBJ_TAG;
 tag(<<"FNFLAGS_TAG">>) -> ?FNFLAGS_TAG;
-tag(<<"DATAPROPERTY_TAG">>) -> ?DATAPROPERTY_TAG;
 tag(<<"ACCESSORPROPERTY_TAG">>) -> ?ACCESSORPROPERTY_TAG;
 tag(<<"KEY_NAMED">>) -> ?KEY_NAMED;
 tag(<<"KEY_INDEX">>) -> ?KEY_INDEX;
@@ -346,7 +345,7 @@ direct_entry(Code, Arity, TakesThis) -> ?DIRECT_ENTRY(Code, Arity, TakesThis).
 
 is_plain_fn(Flags) -> ?IS_PLAIN_FN(Flags).
 
-plain_property(V, Seq) -> ?PLAIN_PROPERTY(V, Seq).
+plain_entry(Text, V, Seq) -> ?PLAIN_ENTRY(Text, V, Seq).
 
 slot_at(Slots, Off) -> ?SLOT_AT(Slots, Off).
 

@@ -420,9 +420,7 @@ ways_put(K, Ways, Shaped, Match, Way) ->
 %% an own accessor shadows proto, so miss rather than absent
 own_named(Cell, K) ->
     case element(?SOBJECT_PROPS, Cell) of
-        #{?KEY_ID(K) := {T, Prop}}
-          when ?IS_TEXT_OF(T, K), element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-            element(?DATAPROPERTY_VALUE, Prop);
+        #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> V;
         #{?KEY_ID(K) := _} -> miss;
         _ -> absent
     end.
@@ -486,14 +484,8 @@ new_direct(St, Ctor = {?HANDLE_TAG, CId}, Args) ->
                        element(?FNFLAGS_IS_GENERATOR, Flags) =:= false,
                        element(?FNFLAGS_IS_ASYNC, Flags) =:= false ->
                     case element(?SOBJECT_PROPS, Cell) of
-                        #{?KEY_ID(?PROTOTYPE_KEY) := {_, Prop}}
-                          when element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-                            case element(?DATAPROPERTY_VALUE, Prop) of
-                                Proto = {?HANDLE_TAG, _} ->
-                                    new_direct_apply(St, Cells, Ctor,
-                                                     Kind, Proto, Args);
-                                _ -> {miss, St}
-                            end;
+                        #{?KEY_ID(?PROTOTYPE_KEY) := {_, {?HANDLE_TAG, _} = Proto, _}} ->
+                            new_direct_apply(St, Cells, Ctor, Kind, Proto, Args);
                         _ -> {miss, St}
                     end;
                 _ -> {miss, St}

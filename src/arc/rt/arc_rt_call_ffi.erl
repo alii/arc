@@ -49,6 +49,6 @@ new_frame(This, ActiveFunc, HomeObj, NewTarget) ->
 
 birth_props(LengthV, Name) ->
     #{?KEY_ID(?LENGTH_KEY) =>
-          ?NAMED_ENTRY(?LENGTH_KEY, {?DATAPROPERTY_TAG, LengthV, false, false, true, 0}),
+          {?KEY_TEXT(?LENGTH_KEY), LengthV, ?META(0, ?CONFIGURABLE)},
       ?KEY_ID(?NAME_KEY) =>
-          ?NAMED_ENTRY(?NAME_KEY, {?DATAPROPERTY_TAG, Name, false, false, true, 1})}.
+          {?KEY_TEXT(?NAME_KEY), Name, ?META(1, ?CONFIGURABLE)}}.

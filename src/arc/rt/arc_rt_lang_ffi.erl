@@ -16,14 +16,9 @@ plain_iter_record(St, {?HANDLE_TAG, Id}) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, ?ORDINARY, _,
-         #{?KEY_ID(?DONE_KEY) := {_, DoneP}, ?KEY_ID(?ITERATOR_KEY) := {_, IterP}, ?KEY_ID(?NEXT_KEY) := {_, NextP}}, _, _}
-          when element(1, DoneP) =:= ?DATAPROPERTY_TAG,
-               element(1, IterP) =:= ?DATAPROPERTY_TAG,
-               element(1, NextP) =:= ?DATAPROPERTY_TAG ->
-            Iter = element(?DATAPROPERTY_VALUE, IterP),
-            Next = element(?DATAPROPERTY_VALUE, NextP),
-            Done = arc_rt_val_ffi:to_boolean(element(?DATAPROPERTY_VALUE, DoneP)),
-            {plain_record, Done, {?ITERATORRECORD_TAG, Iter, Next},
+         #{?KEY_ID(?DONE_KEY) := {_, Done, _}, ?KEY_ID(?ITERATOR_KEY) := {_, Iter, _},
+           ?KEY_ID(?NEXT_KEY) := {_, Next, _}}, _, _} ->
+            {plain_record, arc_rt_val_ffi:to_boolean(Done), {?ITERATORRECORD_TAG, Iter, Next},
              native(Cells, Iter, Next)};
         _ -> record_miss
     end;
@@ -68,14 +63,9 @@ iter_step(St, {?HANDLE_TAG, RecId}) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(RecId, Cells) of
         {?SOBJECT_TAG, ?ORDINARY, _,
-         #{?KEY_ID(?ITERATOR_KEY) := {_, IP}, ?KEY_ID(?NEXT_KEY) := {_, NP}}, _, _}
-          when element(1, IP) =:= ?DATAPROPERTY_TAG,
-               element(1, NP) =:= ?DATAPROPERTY_TAG ->
-            case {element(?DATAPROPERTY_VALUE, NP), element(?DATAPROPERTY_VALUE, IP)} of
-                {{?HANDLE_TAG, NextId}, {?HANDLE_TAG, IterId}} ->
-                    iter_step_ids(St, Cells, IterId, NextId);
-                _ -> iter_miss
-            end;
+         #{?KEY_ID(?ITERATOR_KEY) := {_, {?HANDLE_TAG, IterId}, _},
+           ?KEY_ID(?NEXT_KEY) := {_, {?HANDLE_TAG, NextId}, _}}, _, _} ->
+            iter_step_ids(St, Cells, IterId, NextId);
         _ -> iter_miss
     end;
 iter_step(_, _) -> iter_miss.
@@ -133,7 +123,7 @@ iter_step_with(?TOKEN_ARRAY_ITER_NEXT,
             end;
         %% its length is a property like any other, and mapped ones read elsewhere
         {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, Mapped}, _,
-         #{?KEY_ID(?LENGTH_KEY) := {_, {?DATAPROPERTY_TAG, Len, _, _, _, _}}} = Props, Els, _}
+         #{?KEY_ID(?LENGTH_KEY) := {_, Len, _}} = Props, Els, _}
           when is_integer(Len), Kind =:= ?ARRAYITER_VALUES,
                (Mapped =:= ?NONE orelse Mapped =:= {?SOME, []}) ->
             if

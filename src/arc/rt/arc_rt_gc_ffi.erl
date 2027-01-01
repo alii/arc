@@ -28,12 +28,11 @@ push_tuple_refs(T, I, Acc) -> push_tuple_refs(T, I - 1, push_refs(element(I, T),
 
 push_props_refs(Props, Acc) -> push_prop_list_refs(maps:values(Props), Acc).
 
-push_prop_list_refs([Entry | T], Acc) ->
-    push_prop_list_refs(T, push_prop_refs(element(2, Entry), Acc));
+push_prop_list_refs([{_, V, _} | T], Acc) -> push_prop_list_refs(T, val(V, 0, Acc));
+push_prop_list_refs([{_, {?ACCESSORPROPERTY_TAG, G, S, _, _, _}} | T], Acc) ->
+    push_prop_list_refs(T, push_refs(G, push_refs(S, Acc)));
+push_prop_list_refs([{?MOVED, _, _, Entry} | T], Acc) -> push_prop_list_refs([Entry | T], Acc);
 push_prop_list_refs([], Acc) -> Acc.
-
-push_prop_refs({?DATAPROPERTY_TAG, V, _, _, _, _}, Acc) -> val(V, 0, Acc);
-push_prop_refs({?ACCESSORPROPERTY_TAG, G, S, _, _, _}, Acc) -> push_refs(G, push_refs(S, Acc)).
 
 %% refs of a cell as the arena has it
 cell_refs(Cell, Acc) when ?IS_SHAPED(Cell) ->

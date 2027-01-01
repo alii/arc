@@ -551,8 +551,7 @@ construct(Fn, St, ?ENV, Site, Args, NewTarget) ->
 -compile({inline, [made_with/2]}).
 made_with(Props, Home) ->
     case Props of
-        #{?KEY_ID(?PROTOTYPE_KEY) :=
-              {_, {?DATAPROPERTY_TAG, {?HANDLE_TAG, P} = Proto, _, _, _, _}}} ->
+        #{?KEY_ID(?PROTOTYPE_KEY) := {_, {?HANDLE_TAG, P} = Proto, _}} ->
             case Home of
                 {?SOME, {?HANDLE_TAG, P}} -> Home;
                 _ -> Proto

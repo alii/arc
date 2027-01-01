@@ -310,7 +310,8 @@ reshaped({?SOBJECT_TAG, _, Proto, Props, ?ELEMS_NONE, true} = Cell, {_, Offs} = 
   when map_size(Props) =:= map_size(Offs) ->
     try
         Slots = [begin
-                     #{Id := {Text, ?PLAIN_PROPERTY(V, _)}} = Props,
+                     #{Id := {Text, V, Meta}} = Props,
+                     true = ?IS_PLAIN_META(Meta),
                      Text = ?KEY_TEXT(K),
                      {Off, V}
                  end || {Id, {K, Off}} <- maps:to_list(Offs)],

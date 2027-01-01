@@ -22,8 +22,7 @@
                    named_plain/2, birth_plain/2, store_put_seq/3, index_read/2,
                    index_write/4, elem_write/3, named_write_walk_next/5,
                    set_prop_new/6, chain_takes_named_write/4,
-                   with_cells/2, with_props/2, with_value/2,
-                   noticed/3]}).
+                   with_cells/2, with_props/2, noticed/3]}).
 
 -define(IC_READ_WAYS, 8).
 
@@ -56,9 +55,9 @@ get_named_site(St, Recv = {?HANDLE_TAG, Id}, K, Site) ->
                     {?SLOT_AT(Cell, Off), St};
                 _ -> read_named(St, Cells, Recv, Cell, K, Site)
             end;
-        {?SOBJECT_TAG, Kind, _, #{?KEY_ID(K) := {T, Prop}}, _, _}
-          when ?IS_PLAIN_KIND(Kind), ?IS_TEXT_OF(T, K), element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-            {element(?DATAPROPERTY_VALUE, Prop), St};
+        {?SOBJECT_TAG, Kind, _, #{?KEY_ID(K) := {T, V, _}}, _, _}
+          when ?IS_PLAIN_KIND(Kind), ?IS_TEXT_OF(T, K) ->
+            {V, St};
         _ -> read_named(St, Cells, Recv, Cell, K, Site)
     end;
 get_named_site(St, Recv, K, _) -> read_prim(St, Recv, K).
@@ -77,9 +76,7 @@ read_named(St, Cells, Recv, Cell, K, _)
     case named_plain(Kind, K) of
         true ->
             case element(?SOBJECT_PROPS, Cell) of
-                #{?KEY_ID(K) := {T, Prop}}
-                  when ?IS_TEXT_OF(T, K), element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-                    {element(?DATAPROPERTY_VALUE, Prop), St};
+                #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> {V, St};
                 #{?KEY_ID(K) := _} -> general_get(St, Recv, K);
                 _ ->
                     read_proto(St, Cells, ?STORED(?STORE_SHAPES, St),
@@ -131,10 +128,7 @@ proto_read(Cells, Shapes, {?SOME, {?HANDLE_TAG, Id}}, K, Fuel) ->
                 false -> miss;
                 true ->
                     case element(?SOBJECT_PROPS, Cell) of
-                        #{?KEY_ID(K) := {T, Prop}}
-                          when ?IS_TEXT_OF(T, K),
-                               element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-                            element(?DATAPROPERTY_VALUE, Prop);
+                        #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> V;
                         #{?KEY_ID(K) := _} -> miss;
                         _ ->
                             proto_read(Cells, Shapes,
@@ -186,9 +180,7 @@ peek_named(_, Cell, K) when element(1, Cell) =:= ?SOBJECT_TAG ->
     case named_plain(element(?SOBJECT_KIND, Cell), K) of
         true ->
             case element(?SOBJECT_PROPS, Cell) of
-                #{?KEY_ID(K) := {T, Prop}}
-                  when ?IS_TEXT_OF(T, K), element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-                    element(?DATAPROPERTY_VALUE, Prop);
+                #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> V;
                 _ -> miss
             end;
         false -> miss
@@ -213,12 +205,9 @@ set_prop_own_data(St, {?HANDLE_TAG, Id}, K, V) ->
                 true ->
                     Props = element(?SOBJECT_PROPS, Cell),
                     case Props of
-                        #{?KEY_ID(K) := {T, Prop}}
-                          when ?IS_TEXT_OF(T, K),
-                               element(1, Prop) =:= ?DATAPROPERTY_TAG,
-                               element(?DATAPROPERTY_WRITABLE, Prop) =:= true ->
-                            NewProp = with_value(Prop, V),
-                            NewCell = with_props(Cell, Props#{?KEY_ID(K) := {T, NewProp}}),
+                        #{?KEY_ID(K) := {T, _, Meta}}
+                          when ?IS_TEXT_OF(T, K), ?IS_WRITABLE(Meta) ->
+                            NewCell = with_props(Cell, Props#{?KEY_ID(K) := {T, V, Meta}}),
                             St1 = with_cells(St,
                                                arc_rt_arena_ffi:set(Id, NewCell, Cells)),
                             noticed(St1, Id, Cell);
@@ -242,8 +231,7 @@ set_prop_new(St, Cells, Id, Cell, K, V)
   when tuple_size(St) =:= ?AGENT_SIZE ->
     Seq = element(?AGENT_PROP_SEQ, St),
     Props = element(?SOBJECT_PROPS, Cell),
-    NewCell = with_props(Cell, Props#{?KEY_ID(K) =>
-                                          ?NAMED_ENTRY(K, ?PLAIN_PROPERTY(V, Seq))}),
+    NewCell = with_props(Cell, Props#{?KEY_ID(K) => ?NAMED_ENTRY(K, V, Seq)}),
     St1 = store_put_seq(St, arc_rt_arena_ffi:set(Id, NewCell, Cells), Seq + 1),
     noticed(St1, Id, Cell).
 
@@ -300,10 +288,9 @@ index_chain_ids(Cells, {?SOME, {?HANDLE_TAG, PId}}, Fuel, Ids) when Fuel > 0 ->
 index_chain_ids(_, _, _, _) -> false.
 
 index_props_writable(none) -> true;
-index_props_writable({Slot, {_, Prop}, I}) when ?IS_INDEX_SLOT(Slot) ->
-    case Prop of
-        {?DATAPROPERTY_TAG, _, true, _, _, _} ->
-            index_props_writable(maps:next(I));
+index_props_writable({Slot, Entry, I}) when ?IS_INDEX_SLOT(Slot) ->
+    case Entry of
+        {_, _, Meta} when ?IS_WRITABLE(Meta) -> index_props_writable(maps:next(I));
         _ -> false
     end;
 index_props_writable({_, _, I}) -> index_props_writable(maps:next(I)).
@@ -326,9 +313,6 @@ noticed(St, Id, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
 
 with_props(Cell, Props) when tuple_size(Cell) =:= ?SOBJECT_SIZE ->
     setelement(?SOBJECT_PROPS, Cell, Props).
-
-with_value(Prop, V) when tuple_size(Prop) =:= ?DATAPROPERTY_SIZE ->
-    setelement(?DATAPROPERTY_VALUE, Prop, V).
 
 set_named(St, Obj, K, V, Strict) ->
     case set_prop_own_data(St, Obj, K, V) of
@@ -379,9 +363,7 @@ plain_define(Cell, Slot, Text, V, St) ->
          element(?SOBJECT_EXTENSIBLE, Cell) =/= true of
         true -> miss;
         false ->
-            {seq, with_props(Cell,
-                             Props#{Slot => {Text, ?PLAIN_PROPERTY(V, Seq)}}),
-             Seq + 1}
+            {seq, with_props(Cell, Props#{Slot => ?PLAIN_ENTRY(Text, V, Seq)}), Seq + 1}
     end.
 
 shaped_define(Shapes, Cell, K, V) ->
@@ -420,12 +402,8 @@ instanceof_i32(St, V, {?HANDLE_TAG, CId}) ->
             case element(?SOBJECT_KIND, Cell) of
                 Kind when element(1, Kind) =:= ?COMPILEDFN_TAG ->
                     case element(?SOBJECT_PROPS, Cell) of
-                        #{?KEY_ID(?PROTOTYPE_KEY) := {_, Prop}}
-                          when element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-                            case element(?DATAPROPERTY_VALUE, Prop) of
-                                {?HANDLE_TAG, PId} -> proto_has(St, V, PId, ?MAX_PROTO_HOPS);
-                                _ -> miss
-                            end;
+                        #{?KEY_ID(?PROTOTYPE_KEY) := {_, {?HANDLE_TAG, PId}, _}} ->
+                            proto_has(St, V, PId, ?MAX_PROTO_HOPS);
                         _ -> miss
                     end;
                 _ -> miss
@@ -546,9 +524,7 @@ index_read(Cell, Idx) when element(1, Cell) =:= ?SOBJECT_TAG ->
             case index_keys_in_props(Kind) of
                 true ->
                     case element(?SOBJECT_PROPS, Cell) of
-                        #{?INDEX_SLOT(Idx) := {_, Prop}}
-                          when element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-                            element(?DATAPROPERTY_VALUE, Prop);
+                        #{?INDEX_SLOT(Idx) := {_, V, _}} -> V;
                         _ -> miss
                     end;
                 false -> miss
@@ -566,9 +542,7 @@ named_read(Cells, Shapes, Cell, K) when element(1, Cell) =:= ?SOBJECT_TAG ->
     case named_plain(Kind, K) of
         true ->
             case element(?SOBJECT_PROPS, Cell) of
-                #{?KEY_ID(K) := {T, Prop}}
-                  when ?IS_TEXT_OF(T, K), element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-                    element(?DATAPROPERTY_VALUE, Prop);
+                #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> V;
                 #{?KEY_ID(K) := _} -> miss;
                 _ ->
                     proto_read(Cells, Shapes, element(?SOBJECT_PROTO, Cell),
@@ -696,9 +670,7 @@ item_append(_, _, _, _, _, _, _) -> miss.
 may_append(Props, Idx) ->
     (not is_map_key(?INDEX_SLOT(Idx), Props))
         andalso case Props of
-            #{?KEY_ID(?LENGTH_KEY) := {_, Prop}} ->
-                element(1, Prop) =:= ?DATAPROPERTY_TAG andalso
-                    element(?DATAPROPERTY_WRITABLE, Prop) =:= true;
+            #{?KEY_ID(?LENGTH_KEY) := {_, _, Meta}} -> ?IS_WRITABLE(Meta);
             %% some other name is where length would be
             #{?KEY_ID(?LENGTH_KEY) := _} -> false;
             _ -> true
@@ -708,11 +680,8 @@ index_prop_write(St, Cells, Id, Cell, Idx, V) ->
     Props = element(?SOBJECT_PROPS, Cell),
     Slot = ?INDEX_SLOT(Idx),
     case Props of
-        #{Slot := {_, Prop}}
-          when element(1, Prop) =:= ?DATAPROPERTY_TAG,
-               element(?DATAPROPERTY_WRITABLE, Prop) =:= true ->
-            NewProp = with_value(Prop, V),
-            NewCell = with_props(Cell, Props#{Slot := ?INDEX_ENTRY(NewProp)}),
+        #{Slot := {Text, _, Meta}} when ?IS_WRITABLE(Meta) ->
+            NewCell = with_props(Cell, Props#{Slot := {Text, V, Meta}}),
             St1 = with_cells(St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
             noticed(St1, Id, Cell);
         #{Slot := _} -> miss;
@@ -722,8 +691,7 @@ index_prop_write(St, Cells, Id, Cell, Idx, V) ->
                 false -> miss;
                 Free ->
                     Seq = element(?AGENT_PROP_SEQ, St),
-                    Prop = ?PLAIN_PROPERTY(V, Seq),
-                    NewCell = with_props(Cell, Props#{Slot => ?INDEX_ENTRY(Prop)}),
+                    NewCell = with_props(Cell, Props#{Slot => ?PLAIN_ENTRY(<<>>, V, Seq)}),
                     St1 = store_put_seq(remembering(Free, St),
                                            arc_rt_arena_ffi:set(Id, NewCell, Cells),
                                            Seq + 1),
@@ -745,9 +713,8 @@ index_write_walk(Cells, {?SOME, {?HANDLE_TAG, PId}}, Idx, Fuel) ->
                 false -> false;
                 true ->
                     case element(?SOBJECT_PROPS, Cell) of
-                        #{?INDEX_SLOT(Idx) := {_, Prop}} ->
-                            element(1, Prop) =:= ?DATAPROPERTY_TAG andalso
-                                element(?DATAPROPERTY_WRITABLE, Prop) =:= true;
+                        #{?INDEX_SLOT(Idx) := {_, _, Meta}} -> ?IS_WRITABLE(Meta);
+                        #{?INDEX_SLOT(Idx) := _} -> false;
                         _ when element(?SOBJECT_EXTENSIBLE, Cell) =:= ?FROZEN,
                                element(?SOBJECT_ELEMENTS, Cell) =/= ?ELEMS_NONE ->
                             false;
@@ -859,10 +826,10 @@ with_ids([Id | Ids], Memo) -> with_ids(Ids, Memo#{Id => nil}).
 
 intercepting([{Slot, Entry} | Rest]) when ?IS_NAMED_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
     case Entry of
-        {_, {?DATAPROPERTY_TAG, _, true, _, _, _}} -> intercepting(Rest);
+        {_, _, Meta} when ?IS_WRITABLE(Meta) -> intercepting(Rest);
         _ when Slot =:= ?KEY_ID(?PROTO_KEY) -> intercepting(Rest);
         %% moved off an id another name had first
-        {_, _, Id} -> [Id | intercepting(Rest)];
+        {?MOVED, Id, _, _} -> [Id | intercepting(Rest)];
         _ -> [Slot | intercepting(Rest)]
     end;
 intercepting([_ | Rest]) -> intercepting(Rest);
@@ -882,9 +849,8 @@ named_write_walk(Cells, Shapes, {?SOME, {?HANDLE_TAG, PId}}, K, Fuel) ->
             case named_plain(element(?SOBJECT_KIND, Cell), K) of
                 true ->
                     case element(?SOBJECT_PROPS, Cell) of
-                        #{?KEY_ID(K) := {T, Prop}} when ?IS_TEXT_OF(T, K) ->
-                            element(1, Prop) =:= ?DATAPROPERTY_TAG andalso
-                                element(?DATAPROPERTY_WRITABLE, Prop) =:= true;
+                        #{?KEY_ID(K) := {T, _, Meta}} when ?IS_TEXT_OF(T, K) ->
+                            ?IS_WRITABLE(Meta);
                         #{?KEY_ID(K) := _} -> false;
                         _ ->
                             named_write_walk_next(Cells, Shapes,
@@ -925,14 +891,10 @@ symbol_walk(Cells, Id, K, Recv, Fuel) ->
         {?SOBJECT_TAG, Kind, Proto, Props, _, _} ->
             case named_plain(Kind, K) andalso Props of
                 false -> miss;
-                #{?KEY_ID(K) := {T, Prop}} when ?IS_TEXT_OF(T, K) ->
-                    case Prop of
-                        _ when element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-                            element(?DATAPROPERTY_VALUE, Prop);
-                        {?ACCESSORPROPERTY_TAG, {?SOME, Getter}, _, _, _, _} ->
-                            getter_returns_this(Cells, Getter, Recv);
-                        _ -> miss
-                    end;
+                #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> V;
+                #{?KEY_ID(K) := {T, {?ACCESSORPROPERTY_TAG, {?SOME, Getter}, _, _, _, _}}}
+                  when ?IS_TEXT_OF(T, K) ->
+                    getter_returns_this(Cells, Getter, Recv);
                 #{?KEY_ID(K) := _} -> miss;
                 _ -> symbol_next(Cells, Proto, K, Recv, Fuel)
             end;

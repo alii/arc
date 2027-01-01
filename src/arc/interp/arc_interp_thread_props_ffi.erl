@@ -45,9 +45,7 @@ Name(Recv, St, ?ENV, More, Id, K) ->
                     case named_plain(Kind, K) of
                         true ->
                             case Props of
-                                #{Id := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}}
-                                  when PropText ->
-                                    Found;
+                                #{Id := {Text, V, _}} when PropText -> Found;
                                 #{Id := _} -> Missed;
                                 _ ->
                                     Walk(Recv, St, ?ENV1, More, Id, K, Cells, Proto,
@@ -104,7 +102,7 @@ Name(Recv, St, ?ENV, More, Id, K) ->
         case named_plain(Kind, K) of
             true ->
                 case Props of
-                    #{Id := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}} when PropText -> Found;
+                    #{Id := {Text, V, _}} when PropText -> Found;
                     #{Id := _} -> Missed;
                     _ -> Walk(Recv, St, ?ENV1, More, Id, K, Cells, Proto, Left)
                 end;
@@ -726,13 +724,10 @@ private({?KEY_PRIVATE, Id, _} = K, St, ?ENV, N, Pc, Op, {?HANDLE_TAG, H} = Recv)
                             #{Id := {_, Off}} -> ?GO1(N, ?SLOT(Near1, Off), St);
                             _ -> private_missed(K, St, ?ENV1, N, Pc, Op, Recv)
                         end;
-                    {?SOBJECT_TAG, _, _, #{Id := {_, Prop}}, _, _} ->
-                        case Prop of
-                            {?DATAPROPERTY_TAG, V, _, _, _, _} -> ?GO1(N, V, St);
-                            {?ACCESSORPROPERTY_TAG, {?SOME, Getter}, _, _, _, _} ->
-                                ?CALLS:call_at(Getter, St, ?ENV1, N, Pc, [], Recv);
-                            _ -> private_missed(K, St, ?ENV1, N, Pc, Op, Recv)
-                        end;
+                    {?SOBJECT_TAG, _, _, #{Id := {_, V, _}}, _, _} -> ?GO1(N, V, St);
+                    {?SOBJECT_TAG, _, _,
+                     #{Id := {_, {?ACCESSORPROPERTY_TAG, {?SOME, Getter}, _, _, _, _}}}, _, _} ->
+                        ?CALLS:call_at(Getter, St, ?ENV1, N, Pc, [], Recv);
                     _ -> private_missed(K, St, ?ENV1, N, Pc, Op, Recv)
                 end);
 private(K, St, ?ENV, N, Pc, Op, Recv) -> private_missed(K, St, ?ENV, N, Pc, Op, Recv).
@@ -754,12 +749,10 @@ put_private({?KEY_PRIVATE, Id, _} = K, St, ?ENV, N, Pc, V, {?HANDLE_TAG, H} = Re
                 _ -> ?CORE:via(put_private_field_dyn, [K, V, Recv | St], ?ENV1, N, Pc, c)
             end;
         {?SOBJECT_TAG, Kind, Proto,
-         #{Id := {Text, {?DATAPROPERTY_TAG, _, true, Enumerable, Configurable, Seq}}} = Props,
-         Els, Extensible}
-          when is_tuple(Kind); Kind =:= ?ORDINARY ->
-            Prop = {?DATAPROPERTY_TAG, V, true, Enumerable, Configurable, Seq},
+         #{Id := {Text, _, Meta}} = Props, Els, Extensible}
+          when ?IS_WRITABLE(Meta), (is_tuple(Kind) orelse Kind =:= ?ORDINARY) ->
             set_cell(V, St, ?ENV1, N, H,
-                     {?SOBJECT_TAG, Kind, Proto, Props#{Id := {Text, Prop}}, Els, Extensible});
+                     {?SOBJECT_TAG, Kind, Proto, Props#{Id := {Text, V, Meta}}, Els, Extensible});
         _ -> ?CORE:via(put_private_field_dyn, [K, V, Recv | St], ?ENV1, N, Pc, c)
     end;
 put_private(K, St, ?ENV, N, Pc, V, Recv) ->
@@ -1062,8 +1055,7 @@ read_global(_, St, ?ENV, N, Pc, {_, Id, Text} = K) ->
         #{Id := _} -> ?CORE:via({get_global, K}, St, ?ENV, N, Pc, c);
         _ ->
             case arc_rt_arena_ffi:get(G, ?CELLS(A)) of
-                {?SOBJECT_TAG, ?GLOBALOBJ, _,
-                 #{Id := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}}, _, _} ->
+                {?SOBJECT_TAG, ?GLOBALOBJ, _, #{Id := {Text, V, _}}, _, _} ->
                     ?GO(N, V, St, A#agent{globals = Globals#{Id => {Text, V}}});
                 _ ->
                     case arc_interp_prop_ffi:get_global(A, Lex, K) of

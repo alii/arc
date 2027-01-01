@@ -9,9 +9,8 @@ makes(St, Pair) -> makes_in(element(?AGENT_CELLS, St), Pair).
 
 makes_in(Cells, {?BUILTINPAIR_TAG, {?HANDLE_TAG, P}, {?HANDLE_TAG, C}}) ->
     case arc_rt_arena_ffi:get(P, Cells) of
-        {?SOBJECT_TAG, _, _, #{?KEY_ID(?CONSTRUCTOR_KEY) := {_, Prop}}, _, _}
-          when element(1, Prop) =:= ?DATAPROPERTY_TAG,
-               element(2, element(?DATAPROPERTY_VALUE, Prop)) =:= C -> true;
+        {?SOBJECT_TAG, _, _, #{?KEY_ID(?CONSTRUCTOR_KEY) := {_, {?HANDLE_TAG, C}, _}}, _, _} ->
+            true;
         _ -> false
     end.
 
@@ -20,8 +19,7 @@ species_intact(St, {?BUILTINPAIR_TAG, _, {?HANDLE_TAG, C}} = Pair) ->
     Cells = element(?AGENT_CELLS, St),
     makes_in(Cells, Pair)
         andalso case arc_rt_arena_ffi:get(C, Cells) of
-            {?SOBJECT_TAG, _, _, #{?KEY_ID(?SYMBOL_SPECIES) := {_, Prop}}, _, _}
-              when element(1, Prop) =:= ?ACCESSORPROPERTY_TAG ->
+            {?SOBJECT_TAG, _, _, #{?KEY_ID(?SYMBOL_SPECIES) := {_, Prop}}, _, _} ->
                 returns_this(Cells, element(?ACCESSORPROPERTY_GET, Prop));
             _ -> false
         end.

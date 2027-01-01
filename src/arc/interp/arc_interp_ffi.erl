@@ -77,11 +77,9 @@ list_from_array_like(St, {?HANDLE_TAG, Id}) ->
          {?ELEMS_DENSE, A}, _}
           when map_size(Props) =:= 2, (Mapped =:= ?NONE orelse Mapped =:= {?SOME, []}) ->
             case Props of
-                #{?KEY_ID(?LENGTH_KEY) := {_, Prop}}
-                  when element(1, Prop) =:= ?DATAPROPERTY_TAG,
-                       is_integer(element(?DATAPROPERTY_VALUE, Prop)),
-                       is_map_key(?KEY_ID(?CALLEE_KEY), Props) ->
-                    dense_list(A, element(?DATAPROPERTY_VALUE, Prop));
+                #{?KEY_ID(?LENGTH_KEY) := {_, Len, _}, ?KEY_ID(?CALLEE_KEY) := _}
+                  when is_integer(Len) ->
+                    dense_list(A, Len);
                 _ -> miss
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, _, Props, _, _}
@@ -134,14 +132,8 @@ instance_of(St, V, {?HANDLE_TAG, CId}) ->
                     case V of
                         {?HANDLE_TAG, VId} ->
                             case element(?SOBJECT_PROPS, Cell) of
-                                #{?KEY_ID(?PROTOTYPE_KEY) := {_, Prop}}
-                                  when element(1, Prop) =:= ?DATAPROPERTY_TAG ->
-                                    case element(?DATAPROPERTY_VALUE, Prop) of
-                                        {?HANDLE_TAG, PId} ->
-                                            chain_reaches(Cells, VId, PId,
-                                                          ?MAX_PROTO_HOPS);
-                                        _ -> miss
-                                    end;
+                                #{?KEY_ID(?PROTOTYPE_KEY) := {_, {?HANDLE_TAG, PId}, _}} ->
+                                    chain_reaches(Cells, VId, PId, ?MAX_PROTO_HOPS);
                                 _ -> miss
                             end;
                         _ -> false

@@ -419,8 +419,8 @@ pub fn proto_pristine(st: Agent) -> #(Bool, Agent) {
 }
 
 fn verify_pristine(st: Agent, props: PropMap(Property)) -> #(Bool, Agent) {
-  let exec = case prop_map.get(props, names.exec) {
-    Ok(DataProperty(value:, ..)) -> is_intrinsic_exec(st, value)
+  let exec = case prop_map.data_value(props, names.exec) {
+    Some(value) -> is_intrinsic_exec(st, value)
     _ -> False
   }
   let pristine =

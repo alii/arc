@@ -382,18 +382,12 @@
 
 %% Property
 -define(DATAPROPERTY_TAG, data_property).
--define(DATAPROPERTY_VALUE, 2).
--define(DATAPROPERTY_WRITABLE, 3).
--define(DATAPROPERTY_ENUMERABLE, 4).
--define(DATAPROPERTY_CONFIGURABLE, 5).
--define(DATAPROPERTY_SEQ, 6).
--define(DATAPROPERTY_SIZE, 6).
 -define(ACCESSORPROPERTY_TAG, accessor_property).
 -define(ACCESSORPROPERTY_GET, 2).
 -define(ACCESSORPROPERTY_SET, 3).
+-define(ACCESSORPROPERTY_ENUMERABLE, 4).
+-define(ACCESSORPROPERTY_SEQ, 6).
 -define(ACCESSORPROPERTY_SIZE, 6).
-%% writable, enumerable, configurable data property
--define(PLAIN_PROPERTY(V, Seq), {?DATAPROPERTY_TAG, V, true, true, true, Seq}).
 
 %% PropertyKey
 -define(KEY_NAMED, named).
@@ -405,19 +399,35 @@
 %% and a symbol as a value is its key
 -define(KEY_ID(K), element(2, K)).
 -define(KEY_TEXT(K), element(3, K)).
-%% an object's props are #{Slot => {Text, Property}}. A name's slot is its id,
-%% or, when another name had that first, the next free one four further on (see
-%% rt/prop_map). Kernels only look in the first place: if some other text is
-%% there they answer miss, and if nothing is there the name is absent.
-%% An index has a slot no id can be, and no text
+%% an object's props are #{Slot => Entry}. A data property's entry is
+%% {Text, Value, Meta}, which are the same four words as the map's own, and an
+%% accessor's {Text, AccessorProperty}. Meta is its seq above three bits that say
+%% what may be done with it. rt/prop_map gives Gleam a Property for either.
+%% A name's slot is its id, or, when another name had that first, the next free
+%% one four further on, where its entry is {moved, Id, Text, Entry}. Kernels only
+%% look in the first place: if some other text is there they answer miss, and if
+%% nothing is there the name is absent. An index has a slot no id can be, and no
+%% text
+-define(MOVED, moved).
+-define(WRITABLE, 1).
+-define(ENUMERABLE, 2).
+-define(CONFIGURABLE, 4).
+-define(META(Seq, Flags), ((Seq) bsl 3 bor (Flags))).
+-define(META_SEQ(Meta), ((Meta) bsr 3)).
+-define(IS_WRITABLE(Meta), ((Meta) band ?WRITABLE =/= 0)).
+-define(IS_ENUMERABLE(Meta), ((Meta) band ?ENUMERABLE =/= 0)).
+-define(IS_CONFIGURABLE(Meta), ((Meta) band ?CONFIGURABLE =/= 0)).
+%% writable, enumerable and configurable, as an assignment makes them
+-define(PLAIN_FLAGS, 7).
+-define(IS_PLAIN_META(Meta), ((Meta) band ?PLAIN_FLAGS =:= ?PLAIN_FLAGS)).
 -define(INDEX_SLOT(Idx), (-1 - (Idx))).
 %% what a slot tells of the key in it
 -define(IS_NAMED_SLOT(Slot), (Slot >= 0 andalso Slot band 1 =:= 0)).
 -define(IS_PRIVATE_SLOT(Slot), (Slot >= 0 andalso Slot band 1 =:= 1)).
 -define(IS_INDEX_SLOT(Slot), (Slot < 0 andalso Slot >= -(1 bsl 33))).
 -define(IS_SYMBOL_SLOT(Slot), (Slot < -(1 bsl 33))).
--define(NAMED_ENTRY(K, Prop), {?KEY_TEXT(K), Prop}).
--define(INDEX_ENTRY(Prop), {<<>>, Prop}).
+-define(PLAIN_ENTRY(Text, V, Seq), {Text, V, ?META(Seq, ?PLAIN_FLAGS)}).
+-define(NAMED_ENTRY(K, V, Seq), ?PLAIN_ENTRY(?KEY_TEXT(K), V, Seq)).
 %% an id with this bit holds its whole text, so equal ids are equal keys
 -define(ID_IS_EXACT(Id), ((Id) band 2 =:= 2)).
 %% T was found under K's id: is it K's text?
