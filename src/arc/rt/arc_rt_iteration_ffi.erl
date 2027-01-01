@@ -8,7 +8,7 @@
 %%   {that number, the realm's id, what is known of each way to iterate}
 %% where each is none or {prototype of what is iterated, what it had there, next}
 -module(arc_rt_iteration_ffi).
--export([start/2, returns_as_made/2, start_view/3, of_array/2, learn/2, spread/2, values/2,
+-export([start/2, start_rows/2, over_array/2, returns_as_made/2, start_view/3, of_array/2, learn/2, spread/2, values/2,
          held/2, entries/2, engine_method/4]).
 
 -include("arc_rt_layout.hrl").
@@ -146,6 +146,23 @@ start_view(St, V, View) when ?IS_HANDLE(V) ->
     end;
 start_view(_, _, _) -> miss.
 
+%% the same for Object.entries(V), whose array nobody gets to see. In its place the
+%% record has the list of {key, value} that are left
+start_rows(St, V) ->
+    case arc_rt_copying_ffi:rows(St, V) of
+        miss -> miss;
+        Rows ->
+            Pair = element(?REALM_ARRAY, element(?AGENT_REALM, St)),
+            Proto = {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)},
+            record(by_itself(St, ?ARRAY, Proto), Rows, ?VIEW_ENTRIES)
+    end.
+
+%% the record with such a list as it is with an array, for when somebody does get to see it
+over_array(St, {?ARC_ITER, Rows, _, Next, _}) when is_list(Rows) ->
+    {made, Array, St1} = arc_rt_copying_ffi:array_of_rows(St, Rows),
+    {{?ARC_ITER, Array, 0, Next, ?VIEW_VALUES}, St1};
+over_array(St, Record) -> {Record, St}.
+
 %% true when neither iterating an array with this prototype nor stopping early can
 %% be observed, or a lesson when it took proving
 of_array(St, {?SOME, P} = Proto) ->
@@ -217,6 +234,7 @@ spread(St, {?ARC_ITER, V, From, _, View}) when ?IS_HANDLE(V) ->
 spread(_, {?ARC_ITER, S, From, _, _}) when ?IS_STR(S) ->
     <<_:From/binary, Left/binary>> = arc_rt_js_string_ffi:text(S),
     arc_rt_js_string_ffi:chars(Left);
+spread(St, {?ARC_ITER, Rows, _, _, _}) when is_list(Rows) -> changed(pairs(Rows, St));
 spread(_, {?ARC_ITER, _, _, _, _}) -> observable;
 spread(St, V) -> changed(values(St, V)).
 

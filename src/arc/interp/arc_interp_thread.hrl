@@ -96,10 +96,13 @@
 %% four, when most ways a call can go look at no more than N
 -define(NEXT, (element(1, Site))).
 -define(PC1, (element(2, Site))).
-%% a call that some other op makes has the function's table of lines there
+%% a call that some other op makes has the function's table of lines there, and one whose
+%% result a loop goes over has {looped, line}
+-define(IS_LOOPED(Site), element(1, element(3, Site)) =:= looped).
 -define(AT_LINE,
         (case element(3, Site) of
              AtLine when is_integer(AtLine) -> AtLine;
+             {looped, AtLine} -> AtLine;
              AtLines -> arc_line_table_ffi:at(?PC1 - 1, AtLines)
          end)).
 -define(MODE, (element(4, Site))).

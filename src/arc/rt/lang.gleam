@@ -453,6 +453,10 @@ pub fn is_array_iter(v: JsVal) -> Bool
 @external(erlang, "arc_rt_lang_ffi", "view_iter_start")
 pub fn view_iter_start(st: Agent, receiver: JsVal, view: IterView) -> JsVal
 
+// a loop over Object.entries(o) does without the array until here
+@external(erlang, "arc_rt_iteration_ffi", "over_array")
+fn over_array(st: Agent, rec: JsVal) -> #(JsVal, Agent)
+
 @external(erlang, "arc_rt_lang_ffi", "array_iter_parts")
 fn array_iter_parts(rec: JsVal) -> #(JsVal, Int, JsVal, IterView)
 
@@ -555,6 +559,7 @@ pub fn array_iter_next_general(
 // gives the record real iterator objects once something may observe them
 pub fn materialize_record(st: Agent, rec: JsVal) -> #(JsVal, Agent) {
   use <- bool.guard(!is_array_iter(rec), #(rec, st))
+  let #(rec, st) = over_array(st, rec)
   let #(target, index, next_fn, view) = array_iter_parts(rec)
   let kind = case classify(target) {
     KHandle(h) ->
