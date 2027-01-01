@@ -3,6 +3,7 @@ import arc/interp/frames
 import arc/interp/kernel
 import arc/interp/state.{type State, Frame, Outermost, State}
 import arc/rt/bytecode.{type ParkedAt, type SuspendedFrame, SuspendedFrame}
+import arc/rt/gc as rt_gc
 import arc/rt/types.{type Agent, type JsVal, Agent, FrameInfo, mk_object}
 import gleam/option
 
@@ -58,7 +59,7 @@ pub fn unpark_with(
       func: template,
       unit_id:,
       return_to: Outermost,
-      outer_depth: agent.call_depth,
+      began: rt_gc.began(agent),
       depth: agent.call_depth,
       try_stack:,
       call_args:,

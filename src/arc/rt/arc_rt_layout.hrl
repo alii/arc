@@ -14,6 +14,8 @@
 -define(AGENT_CELLS, 2).
 -define(AGENT_NEXT_ID, 3).
 -define(AGENT_GC_AT, 4).
+%% as arc@rt@gc:nested_room
+-define(NESTED_ROOM, 4096).
 -define(AGENT_PROP_SEQ, 5).
 -define(AGENT_REALM, 8).
 -define(AGENT_STORE, 9).
@@ -37,7 +39,7 @@
 -define(STOREMETA_PLAIN_INDEX_PROTOS, 12).
 -define(STOREMETA_HOOKS, 21).
 -define(STOREMETA_JSON_KEYS, 34).
--define(STOREMETA_SIZE, 34).
+-define(STOREMETA_SIZE, 37).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
 -define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).

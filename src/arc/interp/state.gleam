@@ -27,7 +27,8 @@ pub type Frame {
     func: FuncTemplate,
     unit_id: Int,
     return_to: ReturnTo,
-    outer_depth: Int,
+    // what rt_gc.began said as the run did
+    began: Int,
     // agent.call_depth may lag this inside threaded code
     depth: Int,
     try_stack: List(TryFrame),
@@ -158,7 +159,7 @@ fn push_frame_roots(
     func: _,
     unit_id: _,
     return_to: _,
-    outer_depth: _,
+    began: _,
     depth: _,
     try_stack: _,
     call_args:,

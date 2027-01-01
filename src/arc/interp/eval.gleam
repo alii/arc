@@ -15,6 +15,7 @@ import arc/rt/bytecode.{
   type FuncTemplate, EvalNameTable, FrameVarEnv, GlobalVarEnv,
 }
 import arc/rt/env as rt_env
+import arc/rt/gc as rt_gc
 import arc/rt/limits
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -113,7 +114,7 @@ fn top_level_activation(
       func: template,
       unit_id:,
       return_to: Outermost,
-      outer_depth: agent.call_depth,
+      began: rt_gc.began(agent),
       depth: agent.call_depth,
       try_stack: [],
       call_args: [],

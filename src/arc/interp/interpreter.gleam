@@ -2839,6 +2839,7 @@ pub fn generator_stopped(
   outcome: guard.Guarded(Result(#(Outcome, State), VmError)),
 ) -> Result(#(#(Bool, JsVal), State), StepExit) {
   let completed = types.SGenerator(state: types.GenCompleted, resume:)
+  let gc_at = state.agent.gc_at
   case outcome {
     Value(value: Ok(#(Suspended(state.Yield, v), post)), ..) -> {
       let parked = types.ResumeFrame(park.park(post, ParkedOp))
@@ -2847,7 +2848,7 @@ pub fn generator_stopped(
         #(False, v),
         State(
           ..state,
-          agent: settle_generator(post.agent, gen_h, depth, frames, gen),
+          agent: settle_generator(post.agent, gen_h, depth, frames, gc_at, gen),
         ),
       ))
     }
@@ -2856,7 +2857,14 @@ pub fn generator_stopped(
         #(True, v),
         State(
           ..state,
-          agent: settle_generator(post.agent, gen_h, depth, frames, completed),
+          agent: settle_generator(
+            post.agent,
+            gen_h,
+            depth,
+            frames,
+            gc_at,
+            completed,
+          ),
         ),
       ))
     Value(value: Ok(#(Completed(ThrowCompletion(e)), post)), ..) ->
@@ -2864,7 +2872,14 @@ pub fn generator_stopped(
         e,
         State(
           ..state,
-          agent: settle_generator(post.agent, gen_h, depth, frames, completed),
+          agent: settle_generator(
+            post.agent,
+            gen_h,
+            depth,
+            frames,
+            gc_at,
+            completed,
+          ),
         ),
       ))
     Value(value: Ok(#(Suspended(state.Await, _), post)), ..) ->
@@ -2872,7 +2887,14 @@ pub fn generator_stopped(
         SuspensionLeak(site: "gen_step", kind: state.Await),
         State(
           ..state,
-          agent: settle_generator(post.agent, gen_h, depth, frames, completed),
+          agent: settle_generator(
+            post.agent,
+            gen_h,
+            depth,
+            frames,
+            gc_at,
+            completed,
+          ),
         ),
       ))
     Value(value: Error(err), agent:) -> {
@@ -2886,7 +2908,14 @@ pub fn generator_stopped(
         e,
         State(
           ..state,
-          agent: settle_generator(state.agent, gen_h, depth, frames, completed),
+          agent: settle_generator(
+            state.agent,
+            gen_h,
+            depth,
+            frames,
+            gc_at,
+            completed,
+          ),
         ),
       ))
     }
@@ -2895,7 +2924,7 @@ pub fn generator_stopped(
         thrown,
         State(
           ..state,
-          agent: settle_generator(agent, gen_h, depth, frames, completed),
+          agent: settle_generator(agent, gen_h, depth, frames, gc_at, completed),
         ),
       ))
   }
@@ -2906,6 +2935,7 @@ fn settle_generator(
   gen_h: Handle,
   depth: Int,
   frames: List(types.FrameInfo),
+  gc_at: Int,
   cell: types.Cell,
 ) -> Agent {
   Agent(
@@ -2913,6 +2943,7 @@ fn settle_generator(
     cells: arena.set(gen_h.id, cell, agent.cells),
     call_depth: depth,
     frames:,
+    gc_at:,
   )
 }
 

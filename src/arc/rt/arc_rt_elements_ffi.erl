@@ -55,14 +55,44 @@ elem_at(Els, Idx) -> ?ELEM_AT(Els, Idx).
 %% Call on each element from Idx on, for as long as they are there to be read without
 %% the caller's help. Answers with where it got to: End, or an element left to the caller
 each(St, Obj, Idx, End, Call) ->
-    {Idx1, _, St1} = walk(St, Obj, Idx, End, 1, each, Call, undefined),
+    {Idx1, _, St1} = stretches(St, Obj, Idx, End, 1, each, Call, undefined),
     {Idx1, St1}.
-map(St, Obj, Idx, End, Call, Acc) -> walk(St, Obj, Idx, End, 1, map, Call, Acc).
-filter(St, Obj, Idx, End, Call, Acc) -> walk(St, Obj, Idx, End, 1, filter, Call, Acc).
-reduce(St, Obj, Idx, End, Step, Call, Acc) -> walk(St, Obj, Idx, End, Step, reduce, Call, Acc).
+map(St, Obj, Idx, End, Call, Acc) -> stretches(St, Obj, Idx, End, 1, map, Call, Acc).
+filter(St, Obj, Idx, End, Call, Acc) -> stretches(St, Obj, Idx, End, 1, filter, Call, Acc).
+reduce(St, Obj, Idx, End, Step, Call, Acc) ->
+    stretches(St, Obj, Idx, End, Step, reduce, Call, Acc).
 %% ends at the first element for which the truth of what Call answers is Wanted
 until(St, Obj, Idx, End, Step, Call, Wanted) ->
-    walk(St, Obj, Idx, End, Step, Wanted, Call, not_found).
+    stretches(St, Obj, Idx, End, Step, Wanted, Call, not_found).
+
+%% between two stretches of a long walk it may collect what the callbacks left behind
+-define(STRETCH, 256).
+
+stretches(St, Obj, Idx, End, Step, How, Call, Acc) when (End - Idx) * Step =< ?STRETCH ->
+    walk(St, Obj, Idx, End, Step, How, Call, Acc);
+stretches(St, Obj, Idx, End, Step, How, Call, Acc) ->
+    stretches(St, Obj, Idx, End, Step, How, Call, Acc, Idx, 'arc@rt@gc':watch(St)).
+
+stretches(St, Obj, Idx, End, Step, How, Call, Acc, _, _) when (End - Idx) * Step =< ?STRETCH ->
+    walk(St, Obj, Idx, End, Step, How, Call, Acc);
+stretches(St, Obj, Idx, End, Step, How, Call, Acc, Seen, Watch) ->
+    Stop = Idx + Step * ?STRETCH,
+    case walk(St, Obj, Idx, Stop, Step, How, Call, Acc) of
+        {Stop, Acc1, St1} ->
+            case 'arc@rt@gc':is_watch_due(St1, Watch) of
+                true ->
+                    Held = case How of
+                        reduce -> [Acc1];
+                        _ when is_list(Acc1) -> Acc1;
+                        _ -> []
+                    end,
+                    {Watch1, St2} =
+                        'arc@rt@gc':collect_watched(St1, Watch, Held, abs(Stop - Seen)),
+                    stretches(St2, Obj, Stop, End, Step, How, Call, Acc1, Stop, Watch1);
+                false -> stretches(St1, Obj, Stop, End, Step, How, Call, Acc1, Seen, Watch)
+            end;
+        Stopped -> Stopped
+    end.
 
 walk(St, {?HANDLE_TAG, Id} = Obj, Idx, End, Step, How, Call, Acc)
   when Idx =/= End, tuple_size(St) =:= ?AGENT_SIZE ->

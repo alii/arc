@@ -31,9 +31,10 @@
                      ran_once, ran_before, thread_keys, draft_runs, hooks, next_template_id,
                      unit_texts, units_kept, unit_origins, kept,
                      template_objects, host_fns, realms, import_hook, waiters, tz_zones,
-                     checked_subject, json_keys}).
+                     checked_subject, json_keys, run_major_live, run_major_minors,
+                     run_major_began}).
 -record(state, {agent, pc, stack, locals, frame}).
--record(frame, {func, unit_id, return_to, outer_depth, depth, try_stack, call_args, eval_env,
+-record(frame, {func, unit_id, return_to, began, depth, try_stack, call_args, eval_env,
                 realm}).
 -record(saved_frame, {caller, pc, stack, locals, constructor_this}).
 %% a return binds these fields in order into the registers N is called with, so
@@ -309,8 +310,13 @@
 -define(CELLS(A), A#agent.cells).
 -define(SAFE(N), ((N) =< ?MAX_SAFE_INT andalso (N) >= -?MAX_SAFE_INT)).
 
+%% as arc@interp@safepoint has it
+-define(MAY_COLLECT(A, F),
+        A#agent.next_id >= A#agent.gc_at,
+        A#agent.next_id - F#frame.began >= ?NESTED_ROOM).
+
 -define(CALLEE_FRAME(ReturnTo, Depth),
-        #frame{func = Template, unit_id = Unit, return_to = ReturnTo, outer_depth = Outer,
+        #frame{func = Template, unit_id = Unit, return_to = ReturnTo, began = Began,
                depth = Depth, try_stack = [], call_args = Args, eval_env = ?NONE,
                realm = Realm}).
 -define(SAVED(CtorThis),
@@ -331,7 +337,7 @@
 %% the callee known as Id at Place when that is still there, and else is Other
 -define(KNOWN_CALLEE(Place, Id, H, Takes, Enter, Other),
         (case F of
-             #frame{outer_depth = Outer, depth = Depth, realm = Realm}
+             #frame{began = Began, depth = Depth, realm = Realm}
                when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
                     ?MODE < ?KEEP_NOTHING ->
                  case element(Place, A#agent.callees) of
@@ -347,7 +353,7 @@
         (case element(Place, A#agent.callees) of
              {Id, _, _, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsAt ->
                  case F of
-                     #frame{outer_depth = Outer, depth = Depth, realm = Realm}
+                     #frame{began = Began, depth = Depth, realm = Realm}
                        when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
                             ?MODE < ?KEEP_NOTHING ->
                          Enter;

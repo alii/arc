@@ -8,8 +8,8 @@ import arc/rt/types.{
   type Agent, type AsyncGenRequest, type Callees, type Cell, type Handle,
   type IcEntry, type Job, type JobQueue, type JsElements, type JsVal, type Kept,
   type ObjKind, type PromiseReaction, type PromiseState, type Property,
-  type ReactionHandler, type Resume, type WeakKey, Agent, ArgumentsObj,
-  ArrayBufferObj, ArrayIterator, ArrayObj, AsyncFromSyncIterator,
+  type ReactionHandler, type Resume, type StoreMeta, type WeakKey, Agent,
+  ArgumentsObj, ArrayBufferObj, ArrayIterator, ArrayObj, AsyncFromSyncIterator,
   AsyncGenRequest, AsyncGeneratorObj, BigIntObj, BooleanObj, BoundFn, BytecodeFn,
   CleanupJob, CompiledFn, DataViewObj, DateObj, Dense, DisposableStackObj,
   ErrorObj, FinalizationRegistryObj, GatherReason, GatherValue, GeneratorObj,
@@ -102,6 +102,9 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
       tz_zones: _,
       checked_subject: _,
       json_keys: _,
+      run_major_live: _,
+      run_major_minors: _,
+      run_major_began: _,
     ),
   ) = st.store
   let acc = push_refs(async_context_mapping, set.to_list(pinned_roots))
@@ -386,22 +389,118 @@ pub fn release_roots(st: Agent, ids: List(Int)) -> Agent {
   Agent(..st, store: Store(..store, pinned_roots: pinned))
 }
 
+/// how many cells a run that something waits for makes before it may collect.
+/// Fewer would have short callbacks walk again and again what they can't free
+pub const nested_room = 4096
+
+// what a run that nothing waits for says it began at, so that it has the room
+const unwaited = -4096
+
+/// Where a run that starts now began: at next_id, or before all ids if nothing
+/// waits for it. Gleam code that waits for a run may hold any cell there was when
+/// the run began, where no collection sees it, so a run frees only those made
+/// since.
+pub fn began(st: Agent) -> Int {
+  case st.call_depth {
+    0 -> unwaited
+    _ -> st.next_id
+  }
+}
+
+pub fn is_due_in_run(st: Agent, began: Int) -> Bool {
+  is_due(st) && st.next_id - began >= nested_room
+}
+
+/// for the run that extra_roots are of
+pub fn collect_in_run(
+  st: Agent,
+  extra_roots: List(Handle),
+  began: Int,
+) -> Agent {
+  case began < 0 {
+    True -> collect_some(st, extra_roots)
+    False ->
+      case is_run_major_due(st.store.meta, began) {
+        True -> collect_run(st, extra_roots, began)
+        False -> collect_run_minor(st, extra_roots, began)
+      }
+  }
+}
+
+fn is_run_major_due(meta: StoreMeta, began: Int) -> Bool {
+  let live = int.max(meta.major_live, meta.run_major_live)
+  let minors = meta.minors_since_major - meta.run_major_minors
+  // what the last one left alone, as it was made before its run
+  let passed_over = meta.run_major_began - began
+  began < meta.young_start
+  && {
+    is_major_due(meta, live, minors)
+    || passed_over >= int.max(2 * meta.gc_threshold, live / 2)
+  }
+}
+
+fn collect_run_minor(
+  st: Agent,
+  extra_roots: List(Handle),
+  began: Int,
+) -> Agent {
+  collect_minor(st, extra_roots, int.max(began, st.store.meta.young_start))
+}
+
+/// How a builtin that calls back again and again collects between two calls,
+/// for callbacks that each make too little to collect by themselves
+pub opaque type Watch {
+  Watch(began: Int, next_at: Int)
+}
+
+/// from before the first call
+pub fn watch(st: Agent) -> Watch {
+  Watch(began: st.next_id, next_at: int.max(st.gc_at, st.next_id + nested_room))
+}
+
+pub fn is_watch_due(st: Agent, watch: Watch) -> Bool {
+  st.next_id >= watch.next_at
+}
+
+/// `held` is all that the builtin got since the watch began and still wants.
+/// Only the first `recent` of it came after the last collection.
+/// It's then still due for what waits for the builtin
+pub fn collect_watched(
+  st: Agent,
+  watch: Watch,
+  held: List(JsVal),
+  recent: Int,
+) -> #(Watch, Agent) {
+  let Watch(began:, next_at: _) = watch
+  let after = case is_run_major_due(st.store.meta, began) {
+    True -> collect_run(st, handles(held), began)
+    False -> collect_run_minor(st, handles(list.take(held, recent)), began)
+  }
+  #(Watch(began:, next_at: after.gc_at), Agent(..after, gc_at: st.gc_at))
+}
+
+fn handles(held: List(JsVal)) -> List(Handle) {
+  list.fold(held, [], fn(acc, v) { push_refs(v, acc) }) |> list.map(Handle)
+}
+
 // majors keep the old full-gc schedule, minors run in between
 pub const minors_per_major: Int = 32
 
 pub fn collect_some(st: Agent, extra_roots: List(Handle)) -> Agent {
-  let store = st.store
-  let meta = store.meta
-  let floor = meta.major_live / 2
-  case
-    meta.young_start > 0
-    && meta.live_count - meta.major_live < int.max(2 * meta.gc_threshold, floor)
-    && meta.minors_since_major * meta.gc_threshold
-    < int.max(minors_per_major * meta.gc_threshold, floor)
-  {
-    True -> collect_minor(st, extra_roots)
+  let meta = st.store.meta
+  let due = is_major_due(meta, meta.major_live, meta.minors_since_major)
+  case meta.young_start > 0 && !due {
+    True -> collect_minor(st, extra_roots, meta.young_start)
     False -> collect(st, extra_roots)
   }
+}
+
+// given live_count after the last one and the minors since
+fn is_major_due(meta: StoreMeta, live: Int, minors: Int) -> Bool {
+  let floor = live / 2
+  meta.live_count - live >= int.max(2 * meta.gc_threshold, floor)
+  || minors * meta.gc_threshold
+  >= int.max(minors_per_major * meta.gc_threshold, floor)
 }
 
 // a full gc; when cells are kept for good it walks only the ids above them
@@ -449,7 +548,7 @@ fn collect_above_kept(
   let store = st.store
   let meta = store.meta
   let Kept(below:, cells: before, weak_ids:, count:, pins: _) = kept
-  let Above(cells:, survivors:, next_id:, walked: _, cleanups:) =
+  let Above(cells:, survivors:, next_id:, cleanups:, ..) =
     collect_above(
       st,
       extra_roots,
@@ -483,6 +582,9 @@ fn collect_above_kept(
         young_start: next_id,
         major_live: live_count,
         minors_since_major: 0,
+        run_major_live: 0,
+        run_major_minors: 0,
+        run_major_began: 0,
         plain_index_protos: dict.new(),
         threaded: dict.new(),
         threaded_before: meta.threaded,
@@ -580,17 +682,18 @@ fn drop_handled_rejections(st: Agent) -> Agent {
   rt_store.with_meta(st, types.StoreMeta(..meta, unhandled_rejections:))
 }
 
-// young ids are young_start and up; old cells reach them only if written since
-fn collect_minor(st: Agent, extra_roots: List(Handle)) -> Agent {
+// frees only ids from w up, which is young_start or later. Older cells reach
+// those only if written or made since the last gc
+fn collect_minor(st: Agent, extra_roots: List(Handle), w: Int) -> Agent {
   let store = st.store
   let meta = store.meta
-  let Above(cells:, survivors:, next_id: _, walked:, cleanups:) =
+  let Above(cells:, survivors:, walked:, cleanups:, ..) =
     collect_above(
       st,
       extra_roots,
       // a job never changes, so an old one holds only old cells
       job_queue_fresh,
-      meta.young_start,
+      w,
       meta.old_gen,
       // what an old one points at is old, or was just found by its change
       [],
@@ -612,7 +715,7 @@ fn collect_minor(st: Agent, extra_roots: List(Handle)) -> Agent {
       ),
       meta: types.StoreMeta(
         ..meta,
-        live_count: meta.live_count + survivors,
+        live_count: meta.live_count + w - meta.young_start + survivors,
         old_gen: cells,
         young_start: st.next_id,
         minors_since_major: meta.minors_since_major + thresholds,
@@ -638,10 +741,62 @@ fn ran(meta: types.StoreMeta) -> Dict(Int, Nil) {
   dict.insert(ids, id, Nil)
 }
 
+// A major gc of what a run has made since next_id was `began`. Any older cell may
+// be alive, so it walks all of those but the kept ones, and since a major of the
+// outermost run may yet free them, ids are not handed out again
+fn collect_run(st: Agent, extra_roots: List(Handle), began: Int) -> Agent {
+  let store = st.store
+  let meta = store.meta
+  let before = case meta.kept.below {
+    0 -> arena.new()
+    _ -> meta.kept.cells
+  }
+  let Above(cells:, survivors:, older:, cleanups:, ..) =
+    collect_above(
+      st,
+      extra_roots,
+      job_queue_to_list,
+      began,
+      before,
+      meta.kept.weak_ids,
+      True,
+      fn(_) { None },
+    )
+  let live_count = meta.kept.count + older + survivors
+  Agent(
+    ..st,
+    cells:,
+    gc_at: st.next_id + meta.gc_threshold,
+    store: Store(
+      ..store,
+      microtasks: list.fold(
+        cleanups,
+        job_queue_aged(store.microtasks),
+        job_queue_push,
+      ),
+      meta: types.StoreMeta(
+        ..meta,
+        live_count:,
+        old_gen: cells,
+        young_start: st.next_id,
+        minors_since_major: meta.minors_since_major + 1,
+        run_major_live: live_count,
+        run_major_minors: meta.minors_since_major + 1,
+        run_major_began: began,
+        ran_once: dict.new(),
+        ran_before: ran(meta),
+        checked_subject: types.mk_string(""),
+      ),
+    ),
+  )
+}
+
 type Above {
   Above(
     cells: Arena(Cell),
     survivors: Int,
+    // how many cells below w differ from before
+    older: Int,
     next_id: Int,
     // how much had to be gone through to find the roots
     walked: Int,
@@ -671,14 +826,24 @@ fn collect_above(
   let held =
     list.length(roots)
     - int.min(st.store.meta.kept.pins, set.size(st.store.pinned_roots))
-  let roots = {
-    use acc, id <- list.fold(arena.diff_below(w, before, cells), roots)
+  let older = arena.diff_below(w, before, cells)
+  let #(roots, weak) = {
+    use #(acc, weak), id <- list.fold(older, #(roots, weak))
     case arena.get_option(id, cells), arena.get_option(id, before) {
-      Some(cell), Some(before) if full ->
-        diff_refs(without_weak_values(before), without_weak_values(cell), acc)
-      Some(cell), Some(before) -> diff_refs(before, cell, acc)
-      Some(cell), None -> push_cell_refs(cell, acc)
-      None, _ -> acc
+      Some(cell), Some(before) if full -> #(
+        diff_refs(without_weak_values(before), without_weak_values(cell), acc),
+        weak,
+      )
+      Some(cell), Some(before) -> #(diff_refs(before, cell, acc), weak)
+      Some(cell), None if full -> #(
+        push_cell_refs(without_weak_values(cell), acc),
+        case is_weak_cell(cell) {
+          True -> [id, ..weak]
+          False -> weak
+        },
+      )
+      Some(cell), None -> #(push_cell_refs(cell, acc), weak)
+      None, _ -> #(acc, weak)
     }
   }
   let walked = held + diffed(roots)
@@ -704,7 +869,14 @@ fn collect_above(
       None -> unchanged
     }
   }
-  Above(cells: kept, survivors:, next_id:, walked:, cleanups:)
+  Above(
+    cells: kept,
+    survivors:,
+    older: list.length(older),
+    next_id:,
+    walked:,
+    cleanups:,
+  )
 }
 
 // how much diff_refs says it went through

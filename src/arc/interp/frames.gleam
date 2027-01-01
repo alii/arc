@@ -5,6 +5,7 @@ import arc/interp/state.{
 }
 import arc/rt/bytecode.{type FuncTemplate, type SuspendedFrame}
 import arc/rt/types.{type Agent, type FrameInfo, Agent, FrameInfo, Unlisted}
+import gleam/int
 import gleam/option
 
 const no_unit = -1
@@ -143,22 +144,38 @@ fn pending_frames(
 }
 
 pub type EntryMark {
-  EntryMark(frames: List(FrameInfo), call_depth: Int)
+  EntryMark(frames: List(FrameInfo), call_depth: Int, gc_at: Int)
 }
 
 pub fn mark(agent: Agent) -> EntryMark {
-  EntryMark(frames: agent.frames, call_depth: agent.call_depth)
+  EntryMark(
+    frames: agent.frames,
+    call_depth: agent.call_depth,
+    gc_at: agent.gc_at,
+  )
 }
 
 // restore entry frames and depth
 pub fn settle(agent: Agent, m: EntryMark) -> Agent {
-  resettle(agent, m.frames, m.call_depth)
+  resettle(agent, m.frames, m.call_depth, m.gc_at)
 }
 
-// a callee that never synced left frames and depth untouched
-pub fn resettle(agent: Agent, frames: List(FrameInfo), depth: Int) -> Agent {
-  case agent.call_depth == depth && agent.frames == frames {
+// a callee that never synced left frames and depth untouched. After one that
+// collected, what waited for it is due to: the callee had to leave cells from
+// before it alone, and each time it put off the next collection
+pub fn resettle(
+  agent: Agent,
+  frames: List(FrameInfo),
+  depth: Int,
+  gc_at: Int,
+) -> Agent {
+  case
+    agent.call_depth == depth && agent.gc_at <= gc_at && agent.frames == frames
+  {
     True -> agent
-    False -> Agent(..agent, frames:, call_depth: depth)
+    False -> {
+      let gc_at = int.min(agent.gc_at, gc_at)
+      Agent(..agent, frames:, call_depth: depth, gc_at:)
+    }
   }
 }

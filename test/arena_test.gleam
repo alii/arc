@@ -80,6 +80,22 @@ pub fn keep_marked_test() {
   assert arena.get(5000, b) == cell(5000)
 }
 
+// an arena grows a level where the other has none
+pub fn diff_of_unlike_depths_test() {
+  let of = fn(ids) {
+    list.fold(ids, arena.new(), fn(a, id) { arena.set(id, id, a) })
+  }
+  let diff = fn(old, new) {
+    arena.diff_below(600_000, old, new)
+    |> list.sort(int.compare)
+  }
+  let low = [3, 2100, 9000]
+  let high = [17_000, 40_000, 530_000]
+  assert diff(of(low), of(list.append(low, high))) == high
+  assert diff(arena.new(), of(list.append(low, high))) == list.append(low, high)
+  assert diff(of([5, 17_000]), of([5, 17_000, 530_000, 700_000])) == [530_000]
+}
+
 pub fn ascending_fold_order_test() {
   let a =
     [900, 1, 300, 16, 0]

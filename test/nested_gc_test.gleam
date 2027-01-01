@@ -1,0 +1,174 @@
+//// collections by code that a builtin, a job or the host waits for
+
+import arc/engine
+import arc/rt/call as rt_call
+import arc/rt/gc as rt_gc
+import arc/rt/types.{
+  type Agent, type JsVal, KHandle, classify, mk_int, mk_undefined,
+}
+import gleam/list
+import rt_helpers
+
+const threshold = 256
+
+// cells a run may leave behind: what it waits for, and a few collections' worth
+const bound = 6000
+
+fn load(source: String) -> Agent {
+  let assert Ok(#(_, eng)) = engine.eval(engine.new(), source)
+  rt_gc.collect(engine.agent(eng), [])
+  |> rt_gc.set_threshold(threshold)
+}
+
+fn run(st: Agent, name: String, args: List(JsVal)) -> #(JsVal, Agent) {
+  let #(f, st) = rt_helpers.global(st, name)
+  let assert #(rt_call.NormalCompletion(v), st) =
+    rt_call.try_call(st, f, mk_undefined(), args)
+  #(v, st)
+}
+
+fn grown(source: String) -> Int {
+  let st = load(source)
+  let before = rt_gc.stats(st).live_count
+  let #(v, st) = run(st, "run", [mk_int(40_000)])
+  let assert types.KNum(_) = classify(v)
+  rt_gc.stats(st).live_count - before
+}
+
+pub fn a_call_from_the_host_frees_its_garbage_test() {
+  assert grown(
+      "function run(n) { let s = 0; for (let i = 0; i < n; i++) s += [i].length; return s; }",
+    )
+    < bound
+}
+
+pub fn a_callback_frees_its_garbage_test() {
+  assert grown(
+      "function run(n) {
+         let s = 0;
+         [1, 2].forEach(() => { for (let i = 0; i < n / 2; i++) s += [i].length; });
+         return s;
+       }",
+    )
+    < bound
+}
+
+pub fn a_generator_frees_its_garbage_test() {
+  assert grown(
+      "function* g(n) { let s = 0; for (let i = 0; i < n; i++) { s += [i].length; if (i % 9000 === 0) yield s; } }
+       function run(n) { let t = 0; for (const v of g(n)) t += v; return t; }",
+    )
+    < bound
+}
+
+pub fn an_async_function_frees_its_garbage_test() {
+  assert grown(
+      "async function f(n) { for (let i = 0; i < n; i++) [i]; }
+       function run(n) { f(n); return 1; }",
+    )
+    < bound
+}
+
+pub fn what_grew_old_in_a_nested_run_is_freed_too_test() {
+  assert grown(
+      "function run(n) {
+         let s = 0;
+         for (let i = 0; i < 20; i++) {
+           let list = null;
+           for (let j = 0; j < n / 20; j++) list = { list };
+           while (list) { s++; list = list.list; }
+         }
+         return s;
+       }",
+    )
+    < bound + 4000
+}
+
+// each callback ends with little to collect, and what it left grew old in it
+pub fn what_callbacks_leave_behind_is_freed_by_the_run_around_them_test() {
+  assert grown(
+      "function part(k) { let list = null; for (let j = 0; j < k; j++) list = { list }; return 1; }
+       function run(n) {
+         let s = 0;
+         for (let i = 0; i < 8; i++) s += [n / 8].map(part)[0];
+         return s;
+       }",
+    )
+    < bound + 2 * 5000
+}
+
+// callbacks that each make far too little to collect by themselves
+pub fn a_long_run_of_short_callbacks_frees_its_garbage_test() {
+  use body <- list.each([
+    "list.forEach(x => [x])", "list.some(x => { [x]; return false; })",
+    "list.findLast(x => { [x]; return false; })",
+    "list.reduce((sum, x) => [sum[0] + x], [0])",
+    "list.reduceRight((sum, x) => [sum[0] + x], [0])",
+    "list.filter(x => [x].length === 2)", "list.map(x => [x].length)",
+    "list.slice(0, 4000).sort((a, b) => [b][0] - [a][0])",
+  ])
+  let source = "function run(n) {
+      const list = Array.from({ length: n }, (_, i) => i); " <> body <> "; return 1; }"
+  assert grown(source) < bound
+}
+
+pub fn a_long_run_of_short_callbacks_keeps_what_it_gave_test() {
+  let st =
+    load(
+      "const list = Array.from({ length: 3000 }, (_, i) => i);
+       const junk = x => { for (let i = 0; i < 8; i++) [x, i]; return x; };
+       function run(n) {
+         const own = list.map(i => ({ i }));
+         const wanted = {
+           map: list.map(i => junk({ v: { i } })).every((o, i) => junk(o).v.i === i),
+           same: list.map(i => junk(own[i % 7])).every((o, i) => o === own[i % 7]),
+           filter: own.filter((o, i) => { own[i] = null; junk(o); return true; }).every((o, i) => o.i === i),
+           reduce: list.reduce((all, i) => junk({ v: { i: all.v.i + i } }), { v: { i: 0 } }).v.i === 4498500,
+           right: list.reduceRight((all, i) => junk([all, i]), null)[0][0][1] === 2,
+           find: list.map(i => ({ i })).find(o => junk(o).i === 2900).i === 2900,
+           sort: list.map(i => ({ v: { i } })).sort((a, b) => junk(b).v.i - junk(a).v.i).every((o, i) => o.v.i === 2999 - i),
+         };
+         return Object.keys(wanted).filter(k => !wanted[k]).join();
+       }",
+    )
+  let #(wrong, _) = run(st, "run", [])
+  assert wrong == types.mk_string("")
+}
+
+pub fn what_waits_for_a_run_keeps_its_values_test() {
+  let st =
+    load(
+      "function make() { return { a: { b: 7 } }; }
+       function busy(n) { for (let i = 0; i < n; i++) ({ i }); return n; }
+       function held() {
+         return [1, 2, 3].map(i => { const o = { i: { i } }; busy(20_000); return o; })
+           .concat([4].flatMap(i => { busy(20_000); return [{ i: { i } }]; }))
+           .map(o => o.i.i).join();
+       }",
+    )
+  let #(v, st) = run(st, "make", [])
+  let #(_, st) = run(st, "busy", [mk_int(50_000)])
+  let assert KHandle(h) = classify(v)
+  assert rt_gc.is_live(st, h)
+  let #(a, st) = rt_helpers.get(st, v, "a")
+  let #(b, st) = rt_helpers.get(st, a, "b")
+  assert b == mk_int(7)
+  let #(all, _) = run(st, "held", [])
+  assert all == types.mk_string("1,2,3,4")
+}
+
+// past the first 16,384 ids, where the heap has grown a level
+pub fn an_older_object_keeps_what_a_callback_gives_it_test() {
+  let assert Ok(#(engine.Returned(value), eng)) =
+    engine.eval(
+      engine.new(),
+      "(function () {
+         const many = [];
+         for (let i = 0; i < 20000; i++) many.push({ i });
+         const holder = {};
+         [1].forEach(() => { holder.x = { v: 7 }; for (let i = 0; i < 100000; i++) ({ i }); });
+         return holder.x.v;
+       })()",
+    )
+  assert engine.inspect(eng, value) == "7"
+}

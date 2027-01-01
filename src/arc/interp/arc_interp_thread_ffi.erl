@@ -1221,7 +1221,7 @@ op(safepoint, Pc, S, X) ->
     N = ?ON(e),
     ?PUSHING(S, case A of
                     #agent{next_id = Id, gc_at = Due}
-                      when Id >= Due, F#frame.outer_depth =:= 0 ->
+                      when Id >= Due, Id - F#frame.began >= ?NESTED_ROOM ->
                         ?GO(N, T, St, collected(St, ?ENV, Pc));
                     _ -> ?GO(N, T, St)
                 end);
@@ -1582,8 +1582,8 @@ next_by(Plan, Record, St, ?ENV, More, Done, Pc) ->
 %% value, agent}, or the error the run ends with; misses unless the body can
 %% just go on from where it parked. Between is how many builtin calls deep the
 %% resumption would have been made from
-resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames} = A, F, Pc,
-                 {?HANDLE_TAG, H} = Generator, Sent, Between) ->
+resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames, gc_at = Due} = A,
+                 F, Pc, {?HANDLE_TAG, H} = Generator, Sent, Between) ->
     #frame{depth = Depth, realm = Realm} = F,
     case arc_rt_arena_ffi:get(H, Cells) of
         {s_generator, Status,
@@ -1601,7 +1601,7 @@ resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames} = A
                          call_depth = From,
                          frames = [{unlisted, F, Pc, Depth - Synced} | Frames]},
             F1 = #frame{func = Template, unit_id = Unit, return_to = outermost,
-                        outer_depth = From + 1, depth = From + 1, try_stack = Tries,
+                        began = A#agent.next_id, depth = From + 1, try_stack = Tries,
                         call_args = Args, eval_env = ?NONE, realm = Realm},
             ?LOAD(Template#func_template.regs, L),
             St1 = case Parked of
@@ -1616,7 +1616,7 @@ resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames} = A
                                                  try_stack = Tries1, parked = parked_op},
                     Cell = {s_generator, gen_suspended_yield, {resume_frame, Body1}},
                     {false, V, A2#agent{cells = arc_rt_arena_ffi:set(H, Cell, ?CELLS(A2)),
-                                        call_depth = Synced, frames = Frames}};
+                                        call_depth = Synced, frames = Frames, gc_at = Due}};
                 Outcome ->
                     generator_stopped(A, F, Pc, Generator, Resume, {value, Outcome, A1})
             catch
@@ -1679,8 +1679,7 @@ park(Kind, St, ?ENV, Pc) ->
 %% the agent after an op that may have run any code, and a collection if one is due.
 %% The code can't collect what it makes, and a loop that only looks things up has no
 %% safepoint. St is all that the frame still wants
-made_room(St, F, L, #agent{next_id = Id, gc_at = Due} = A, ?NEAR, C, ?RS, Pc)
-  when Id >= Due, F#frame.outer_depth =:= 0 ->
+made_room(St, F, L, A, ?NEAR, C, ?RS, Pc) when ?MAY_COLLECT(A, F) ->
     collected(St, ?ENV, Pc);
 made_room(_, _, _, A, _, _, _, _, _, ?RS, _) -> A.
 

@@ -3,15 +3,21 @@ import arc/rt/async as rt_async
 import arc/rt/gc as rt_gc
 import arc/rt/types.{type Agent, type JsVal}
 
-// only the outermost activation can see every frame root
+// the frames go back to where the run began, and what waits for it holds only
+// older cells
 pub fn maybe_collect_at_return(state: State) -> State {
-  case state.frame.outer_depth == 0 && rt_gc.is_due(state.agent) {
-    True ->
-      State(
-        ..state,
-        agent: rt_gc.collect_some(state.agent, state.frame_roots(state))
-          |> rt_gc.forget_dead_units(state.running_units(state)),
-      )
+  let began = state.frame.began
+  case rt_gc.is_due_in_run(state.agent, began) {
+    True -> {
+      let roots = state.frame_roots(state)
+      let agent = rt_gc.collect_in_run(state.agent, roots, began)
+      // only the outermost run can see every frame there is
+      let agent = case began < 0 {
+        True -> rt_gc.forget_dead_units(agent, state.running_units(state))
+        False -> agent
+      }
+      State(..state, agent:)
+    }
     False -> state
   }
 }
