@@ -5,7 +5,10 @@
 str_parts(S) ->
     case arc_rt_js_string_ffi:from_text(S) of
         B when is_binary(B) -> ascii;
-        {js_str, B, Len, Crumbs} -> {tagged, B, Len, tuple_to_list(Crumbs)}
+        {js_str, B, Len, Index} when is_integer(Index) -> {tagged, B, Len, {int_index, Index}};
+        {js_str, B, Len, Index} when is_binary(Index) -> {tagged, B, Len, {marks, Index}};
+        {js_str, B, Len, {Ascii, First, Base, Marks}} ->
+            {tagged, B, Len, {wide_index, Ascii, First, Base, Marks}}
     end.
 
 %% a plain walk over the syntax tree's terms
