@@ -6,6 +6,14 @@
 %% these are not on the heap
 -define(IS_LONG(Text), byte_size(Text) > 64).
 
+%% nearly half of all ops are one of a few with a small number. Those are literals, which
+%% all programs of a node share and no collection looks at
+-define(OPS8(Tag, N), {Tag, (N)}, {Tag, (N) + 1}, {Tag, (N) + 2}, {Tag, (N) + 3},
+        {Tag, (N) + 4}, {Tag, (N) + 5}, {Tag, (N) + 6}, {Tag, (N) + 7}).
+-define(OPS32(Tag, N), ?OPS8(Tag, N), ?OPS8(Tag, (N) + 8), ?OPS8(Tag, (N) + 16),
+        ?OPS8(Tag, (N) + 24)).
+-define(OPS64(Tag, N), ?OPS32(Tag, N), ?OPS32(Tag, (N) + 32)).
+
 %% the template with each op, key and string that is in it more than once made
 %% the one term. The compiler makes them apart, and a copy between processes
 %% would set them apart again
@@ -43,12 +51,43 @@ op({Tag, {?KEY_NAMED, Id, _} = K}, Seen) when ?ID_IS_EXACT(Id) ->
             Op = {Tag, K1},
             {Op, Seen1#{As => Op}}
     end;
+op({Tag, N} = Op, Seen) when is_integer(N), 0 =< N, N < 128 ->
+    case common(Tag, N) of
+        none -> term(Op, Seen);
+        Known -> {Known, Seen}
+    end;
+op({push_const, undefined}, Seen) -> {{push_const, undefined}, Seen};
+op({push_const, true}, Seen) -> {{push_const, true}, Seen};
+op({push_const, false}, Seen) -> {{push_const, false}, Seen};
 op({Tag, Text}, Seen) when ?IS_LONG(Text) -> {{Tag, detached(Text)}, Seen};
 op({keep_unit_text, _, _} = Op, Seen) -> {Op, Seen};
 %% not every vm tells 0.0 from -0.0 as a key, so an op with a float stays as it is
 op(Op, Seen) ->
     try term(Op, Seen)
     catch throw:float -> {Op, Seen}
+    end.
+
+common(Tag, N) ->
+    case Tag of
+        get_local when N < 32 -> element(N + 1, {?OPS32(get_local, 0)});
+        put_local when N < 32 -> element(N + 1, {?OPS32(put_local, 0)});
+        push_const when N < 32 -> element(N + 1, {?OPS32(push_const, 0)});
+        box_local when N < 32 -> element(N + 1, {?OPS32(box_local, 0)});
+        put_boxed when N < 32 -> element(N + 1, {?OPS32(put_boxed, 0)});
+        get_env_boxed when N < 32 -> element(N + 1, {?OPS32(get_env_boxed, 0)});
+        get_boxed when N < 8 -> element(N + 1, {?OPS8(get_boxed, 0)});
+        get_env when N < 8 -> element(N + 1, {?OPS8(get_env, 0)});
+        call when N < 8 -> element(N + 1, {?OPS8(call, 0)});
+        call_method when N < 8 -> element(N + 1, {?OPS8(call_method, 0)});
+        call_new when N < 8 -> element(N + 1, {?OPS8(call_new, 0)});
+        array_from when N < 8 -> element(N + 1, {?OPS8(array_from, 0)});
+        make_closure when N < 8 -> element(N + 1, {?OPS8(make_closure, 0)});
+        jump when N < 128 -> element(N + 1, {?OPS64(jump, 0), ?OPS64(jump, 64)});
+        jump_if_false when N < 128 -> element(N + 1, {?OPS64(jump_if_false, 0), ?OPS64(jump_if_false, 64)});
+        jump_if_true when N < 64 -> element(N + 1, {?OPS64(jump_if_true, 0)});
+        jump_if_false_or_pop when N < 64 -> element(N + 1, {?OPS64(jump_if_false_or_pop, 0)});
+        jump_if_true_or_pop when N < 64 -> element(N + 1, {?OPS64(jump_if_true_or_pop, 0)});
+        _ -> none
     end.
 
 terms([X | Xs], Seen) ->
