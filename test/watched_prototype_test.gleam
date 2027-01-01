@@ -122,3 +122,36 @@ pub fn a_value_found_on_a_prototype_can_be_any_test() {
     )
     == "'0,null,undefined,text,1,5,undefined,1 0,null,undefined,text,1,2,5,undefined,1'"
 }
+
+pub fn a_snapshot_taken_while_prototypes_are_read_past_test() {
+  let run = fn(eng, source) {
+    let assert Ok(#(Returned(value), eng)) = engine.eval(eng, source)
+    #(engine.inspect(eng, value), eng)
+  }
+  let #(_, eng) =
+    run(
+      engine.new(),
+      "
+    var o = new (class extends (class { get() { return 1; } }) { });
+    function look(o) { let sum = 0; for (let i = 0; i < 50; i++) sum += o.get() + (o.missing ?? 0); return sum; }
+    look(o);
+    look(o)
+  ",
+    )
+  let assert Ok(image) = engine.serialize(eng)
+  let assert Ok(eng) = engine.deserialize(image)
+  let again =
+    "
+    function again(o) { let sum = 0; for (let i = 0; i < 50; i++) sum += o.get() + (o.missing ?? 0); return sum; }
+    [look(o), look(o), again(o), again(o)].join()
+  "
+  let #(before, eng) = run(eng, again)
+  assert before == "'50,50,50,50'"
+  let #(after, _) =
+    run(
+      eng,
+      "Object.getPrototypeOf(Object.getPrototypeOf(o)).get = () => 2; Object.prototype.missing = 1;
+    [look(o), look(o), again(o), again(o)].join()",
+    )
+  assert after == "'150,150,150,150'"
+}

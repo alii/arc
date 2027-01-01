@@ -37,8 +37,9 @@ add(Sought, Through, Found, Facts, Callees) ->
             end,
             Watched1 = lists:foldl(
                 fun(P, W) ->
-                    #{P := {Was, Soughts}} = W,
-                    W#{P := {Was, [Sought | Soughts]}}
+                    %% one that a snapshot brought has yet to be listed
+                    {Was, Soughts} = maps:get(P, W, {none, []}),
+                    W#{P => {Was, [Sought | Soughts]}}
                 end, Watched, Through),
             {Place, Next,
              setelement(1, Callees1,
