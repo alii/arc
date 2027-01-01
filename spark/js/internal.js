@@ -106,6 +106,7 @@ function makePrimordials() {
     primordials[`ArrayPrototype${name}Apply`] = (array, items) =>
       Reflect.apply(method, array, items);
   }
+  primordials.SafeArrayPrototypePushApply = primordials.ArrayPrototypePushApply;
   primordials.StringPrototypeConcatApply = (string, items) =>
     Reflect.apply(String.prototype.concat, string, items);
   primordials.MathMaxApply = (numbers) => Reflect.apply(Math.max, undefined, numbers);
@@ -516,7 +517,10 @@ const bindings = {
     // v8 remembers which class made an object, but we only know "Object"
     getConstructorName: () => "Object",
     getExternalValue: () => 0n,
-    getSharedArrayBufferGrowable: (buffer) => buffer.growable,
+    getSharedArrayBufferGrowable: Object.getOwnPropertyDescriptor(
+      SharedArrayBuffer.prototype,
+      "growable",
+    ).get,
     // [line, column, file] of the code that called our caller
     getCallerLocation() {
       const caller = internalBinding("util").getCallSites(3)[2];
@@ -622,6 +626,15 @@ const bindings = {
       new Uint8Array(destination, destinationOffset, count).set(
         new Uint8Array(source, sourceOffset, count),
       );
+    },
+    fill(buffer, value, start, end, encoding) {
+      for (const [name, place] of Object.entries({ start, end })) {
+        if (!(place >= 0 && place <= buffer.byteLength)) {
+          const { ERR_OUT_OF_RANGE } = load("internal/errors").codes;
+          throw new ERR_OUT_OF_RANGE(name, `>= 0 && <= ${buffer.byteLength}`, place);
+        }
+      }
+      require("node:buffer").Buffer.prototype.fill.call(buffer, value, start, end, encoding);
     },
     // compares the bytes of two views and returns -1, 0 or 1
     compare(left, right) {

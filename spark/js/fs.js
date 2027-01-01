@@ -23,8 +23,18 @@ const pieceLength = 512 * 1024;
 function located(path) {
   const text = typeof path === "string" ? path : Buffer.from(path).toString();
   if (text[0] === "/") return text;
-  const process = internal.process();
-  return `${process.cwd()}/${text}`;
+  return `${folder()}/${text}`;
+}
+
+// where the folder is gone, what was asked for fails, and not the question where
+// we are
+function folder() {
+  try {
+    return internal.process().cwd();
+  } catch (error) {
+    if (error.syscall !== "uv_cwd") throw error;
+    return internal.internalBinding("process_methods").directory();
+  }
 }
 
 const unmasked = (mode) => mode & ~internal.process().umask?.();
@@ -111,8 +121,16 @@ function finish(steps, callback) {
 }
 
 class FSReqCallback {
+  #cancelled = false;
   constructor(bigint) {
     this.bigint = bigint;
+  }
+  // only an operation that changes nothing is ever cancelled
+  cancel() {
+    this.#cancelled = true;
+  }
+  isCancelled() {
+    return this.#cancelled;
   }
 }
 
@@ -149,6 +167,7 @@ function perform(steps, request, syscall, path, dest, context) {
     });
   }
   finish(steps, (error, value) => {
+    if (request.isCancelled?.()) error = "ECANCELED";
     if (error) request.oncomplete(failure(error, syscall, path, dest));
     else if (value === undefined) request.oncomplete(null);
     else request.oncomplete(null, value);
@@ -165,7 +184,11 @@ function* quiet(...step) {
 }
 
 const atPath = (path, follow) => [located(path), follow];
-const atFile = (fd) => [fd, false];
+const openFile = (fd) => {
+  internal.load("internal/validators").validateInt32(fd, "fd", 0);
+  return fd;
+};
+const atFile = (fd) => [openFile(fd), false];
 
 const numbers = (values, bigint) =>
   bigint ? BigInt64Array.from(values, BigInt) : Float64Array.from(values);
@@ -231,38 +254,27 @@ const parentOf = (path) => {
   return cut <= 0 ? "/" : path.slice(0, cut);
 };
 
-// makes the directories that are missing on the way to `path`. Returns the
-// first one it made
+// makes the directories that are missing on the way to `path`, whose parts can
+// be "..". Returns the first one it made
 function* directories(path, mode) {
-  const missing = [];
-  let at = require("node:path").resolve(located(path));
-  for (;;) {
+  const paths = [path];
+  const tried = new Set();
+  let first;
+  while (paths.length > 0) {
+    const next = paths.pop();
     try {
-      yield ["mkdir", at, unmasked(mode)];
-      break;
-    } catch (code) {
-      if (code === "ENOENT" && at !== "/") {
-        missing.push(at);
-        at = parentOf(at);
-        continue;
-      }
-      if (code !== "EEXIST" && code !== "EISDIR") throw code;
-      if (yield* isDirectoryAt(at)) {
-        if (missing.length === 0) return undefined;
-        at = undefined;
-        break;
-      }
-      throw missing.length === 0 ? "EEXIST" : "ENOTDIR";
-    }
-  }
-  let first = at;
-  while (missing.length > 0) {
-    const next = missing.pop();
-    try {
-      yield ["mkdir", next, unmasked(mode)];
+      yield ["mkdir", located(next), unmasked(mode)];
       first ??= next;
     } catch (code) {
-      if (code !== "EEXIST") throw code;
+      const end = next.lastIndexOf("/");
+      if (code === "ENOENT" && end >= 0 && !tried.has(next)) {
+        tried.add(next);
+        paths.push(next, next.slice(0, end));
+      } else if (["ENOENT", "EACCES", "ENOSPC", "ENOTDIR", "EPERM"].includes(code)) {
+        throw code;
+      } else if (!isDirectoryMode(yield ["stat", located(next)])) {
+        throw code === "EEXIST" && paths.length > 0 ? "ENOTDIR" : "EEXIST";
+      }
     }
   }
   return first;
@@ -334,7 +346,7 @@ function* removal(path, recursive) {
 }
 
 function* reading(fd, buffer, offset, length, position) {
-  const piece = yield ["read", fd, length, position < 0 ? undefined : Number(position)];
+  const piece = yield ["read", fd, length, position];
   if (piece.byteLength > 0) {
     viewOf(buffer, offset, piece.byteLength).set(new Uint8Array(piece));
   }
@@ -359,19 +371,9 @@ function* everything(fd) {
   }
 }
 
-function* writingAll(path, flags, mode, bytes) {
-  const fd =
-    typeof path === "number"
-      ? path
-      : yield ["open", located(path), flags, unmasked(mode)];
-  try {
-    let at = 0;
-    while (at < bytes.byteLength) {
-      at += yield ["write", fd, viewOf(bytes, at)];
-    }
-  } finally {
-    if (fd !== path) yield ["close", fd];
-  }
+function* writingAll(fd, bytes) {
+  let at = 0;
+  while (at < bytes.byteLength) at += yield ["write", fd, viewOf(bytes, at)];
 }
 
 const openings = (path, flags, mode) =>
@@ -379,148 +381,221 @@ const openings = (path, flags, mode) =>
 
 const { codes } = internal.load("internal/errors");
 
+// node's native side throws plain errors with a code
+const coded = (code, message, Base = Error) => Object.assign(new Base(message), { code });
+
 // what `cp` refuses to do, before it copies anything
 function checkCopy(source, destination, dereference, recursive) {
   const lookup = dereference ? "stat" : "lstat";
-  const from = now(statistics([lookup, located(source)], false, false));
-  const to = now(statistics([lookup, located(destination)], false, true));
-  const refuse = (name, code, message) => {
-    throw new codes[name]({
-      message,
-      path: destination,
-      syscall: "cp",
-      errno: -errnoOf(code),
-      code,
-    });
-  };
-  const { isSrcSubdir } = load("internal/fs/cp/cp");
+  let from;
+  try {
+    from = now(statistics([lookup, located(source)], false, false));
+  } catch (code) {
+    throw failure(code, lookup, source);
+  }
+  let to;
+  try {
+    to = now(statistics([lookup, located(destination)], false, true));
+  } catch {
+    // making it says what's wrong
+  }
+  const isDirectory = isDirectoryMode(from);
+  const isSame = (stats) => from[0] === stats[0] && from[7] === stats[7];
   if (to !== undefined) {
-    if (from[0] === to[0] && from[7] === to[7]) {
-      refuse("ERR_FS_CP_EINVAL", "EINVAL", "src and dest cannot be the same");
+    if (isSame(to)) {
+      throw coded("ERR_FS_CP_EINVAL", `src and dest cannot be the same ${destination}`);
     }
-    if (isDirectoryMode(from) && !isDirectoryMode(to)) {
-      refuse(
+    if (isDirectory && !isDirectoryMode(to)) {
+      throw coded(
         "ERR_FS_CP_DIR_TO_NON_DIR",
-        "EISDIR",
-        `cannot overwrite non-directory ${destination} with directory ${source}`,
+        `Cannot overwrite non-directory ${destination} with directory ${source}`,
       );
     }
-    if (!isDirectoryMode(from) && isDirectoryMode(to)) {
-      refuse(
+    if (!isDirectory && isDirectoryMode(to)) {
+      throw coded(
         "ERR_FS_CP_NON_DIR_TO_DIR",
-        "ENOTDIR",
-        `cannot overwrite directory ${destination} with non-directory ${source}`,
+        `Cannot overwrite directory ${destination} with non-directory ${source}`,
       );
     }
   }
-  if (isDirectoryMode(from)) {
-    if (!recursive) {
-      refuse(
-        "ERR_FS_EISDIR",
-        "EISDIR",
-        `Recursive option not enabled, cannot copy a directory: ${source}`,
-      );
+  const inside = source.endsWith("/") ? source : `${source}/`;
+  const intoSelf = () =>
+    coded("ERR_FS_CP_EINVAL", `Cannot copy ${inside} to a subdirectory of self ${destination}`);
+  if (isDirectory && destination.startsWith(inside)) throw intoSelf();
+  const { dirname } = require("node:path");
+  const above = dirname(destination);
+  for (let at = above; at !== dirname(source) && dirname(at) !== at; at = dirname(at)) {
+    let stats;
+    try {
+      stats = native.stat(located(at));
+    } catch {
+      break;
     }
-    if (isSrcSubdir(source, destination)) {
-      refuse(
-        "ERR_FS_CP_EINVAL",
-        "EINVAL",
-        `cannot copy ${source} to a subdirectory of self ${destination}`,
-      );
-    }
+    if (isSame(stats)) throw intoSelf();
+  }
+  if (isDirectory && !recursive) {
+    throw coded(
+      "ERR_FS_EISDIR",
+      `Recursive option not enabled, cannot copy a directory: ${inside}`,
+    );
   }
   const kind = from[1] & S_IFMT;
   if (kind === constants.S_IFSOCK) {
-    refuse("ERR_FS_CP_SOCKET", "EINVAL", `cannot copy a socket file: ${destination}`);
+    throw coded("ERR_FS_CP_SOCKET", `Cannot copy a socket file: ${destination}`);
   }
   if (kind === constants.S_IFIFO) {
-    refuse("ERR_FS_CP_FIFO_PIPE", "EINVAL", `cannot copy a FIFO pipe: ${destination}`);
+    throw coded("ERR_FS_CP_FIFO_PIPE", `Cannot copy a FIFO pipe: ${destination}`);
   }
-  now(directories(parentOf(require("node:path").resolve(located(destination))), 0o777));
+  try {
+    now(directories(above, 0o777));
+  } catch {
+    // the copy itself says so
+  }
 }
 
-const isAt = (path) => {
+function* statsAt(path, lookup = "stat") {
   try {
-    native.lstat(located(path));
-    return true;
-  } catch {
-    return false;
+    return yield [lookup, located(path)];
+  } catch (code) {
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw code;
   }
-};
+}
 
-function copyTree(source, destination, force, dereference, errorOnExist, verbatim, timestamps) {
-  const fs = module.exports;
-  const { join, isAbsolute, resolve, dirname } = require("node:path");
-  fs.mkdirSync(destination, { recursive: true });
-  for (const name of fs.readdirSync(source)) {
-    const from = join(source, name);
-    const to = join(destination, name);
-    const stats = dereference ? fs.statSync(from) : fs.lstatSync(from);
-    if (stats.isDirectory()) {
-      copyTree(from, to, force, dereference, errorOnExist, verbatim, timestamps);
-      continue;
-    }
-    if (stats.isSocket() || stats.isFIFO()) {
-      const [name, what] = stats.isSocket()
-        ? ["ERR_FS_CP_SOCKET", "a socket file"]
-        : ["ERR_FS_CP_FIFO_PIPE", "a FIFO pipe"];
-      throw new codes[name]({
-        message: `cannot copy ${what}: ${to}`,
-        path: to,
-        syscall: "cp",
-        errno: -errnoOf("EINVAL"),
-        code: "EINVAL",
-      });
-    }
-    if (isAt(to)) {
-      if (!stats.isSymbolicLink() && !force) {
-        if (!errorOnExist) continue;
-        throw new codes.ERR_FS_CP_EEXIST({
-          message: `[ERR_FS_CP_EEXIST]: Target already exists: cp returned EEXIST (${to} already exists) ${to}`,
-          path: to,
-          syscall: "cp",
-          errno: -errnoOf("EEXIST"),
-          code: "EEXIST",
-        });
+// what went wrong while copying a tree, and where
+class CopyFailure {
+  constructor(thrown, syscall, path) {
+    this.thrown = thrown;
+    this.syscall = syscall;
+    this.path = path;
+  }
+  toError() {
+    return failure(this.thrown, this.syscall, this.path);
+  }
+}
+
+// one step of copying a tree, which fails with where it did
+function* at(path, steps, syscall = "cp") {
+  try {
+    return yield* steps;
+  } catch (thrown) {
+    throw thrown instanceof CopyFailure ? thrown : new CopyFailure(thrown, syscall, path);
+  }
+}
+
+function* copyLink(from, to, how) {
+  const { dirname, isAbsolute, resolve } = require("node:path");
+  const { isSrcSubdir } = load("internal/fs/cp/cp");
+  const text = yield* at(dirname(to), one("readlink", located(from)));
+  let target = text;
+  if (!how.verbatim) {
+    const present = (yield* statsAt(to)) && (yield* statsAt(to, "lstat"));
+    if (present && (present[1] & S_IFMT) === S_IFLNK) {
+      const old = yield* at(dirname(to), one("readlink", located(to)));
+      if ((yield* isDirectoryAt(located(text))) && isSrcSubdir(text, old)) {
+        throw coded("ERR_FS_CP_EINVAL", `Cannot copy ${text} to a subdirectory of self ${old}`);
       }
-      if (stats.isSymbolicLink() && fs.lstatSync(to).isSymbolicLink()) {
-        const { isSrcSubdir } = load("internal/fs/cp/cp");
-        const target = resolve(dirname(from), fs.readlinkSync(from));
-        const old = resolve(dirname(to), fs.readlinkSync(to));
-        if (now(isDirectoryAt(target)) && isSrcSubdir(target, old)) {
-          throw new codes.ERR_FS_CP_EINVAL({
-            message: `cannot copy ${target} to a subdirectory of self ${old}`,
-            path: to,
-            syscall: "cp",
-            errno: -errnoOf("EINVAL"),
-            code: "EINVAL",
-          });
+      if ((yield* isDirectoryAt(located(to))) && isSrcSubdir(old, text)) {
+        throw coded("ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY", `cannot overwrite ${old} with ${text}`);
+      }
+      yield* at(dirname(to), quiet("unlink", located(to)));
+    } else if (present && (present[1] & S_IFMT) === S_IFREG) {
+      throw new CopyFailure("EEXIST", "cp", to);
+    }
+    if (!isAbsolute(text)) target = resolve(dirname(from), text);
+  }
+  yield* at(dirname(to), quiet("symlink", target, located(to)));
+}
+
+function* copyTimes(from, to) {
+  const stats = yield* at(from, one("stat", located(from)), "stat");
+  const time = (i) => stats[i] + stats[i + 1] / 1e9;
+  yield* at(to, quiet("setTimes", ...atPath(to, true), time(10), time(12)), "utime");
+}
+
+const occupied = (path) =>
+  coded(
+    "ERR_FS_CP_EEXIST",
+    `[ERR_FS_CP_EEXIST]: Target already exists: cp returned EEXIST (${path} already exists)`,
+  );
+
+function* copyEntry(from, to, how) {
+  const { dirname } = require("node:path");
+  let stats = yield* at(from, one("lstat", located(from)), "lstat");
+  const isLink = (stats[1] & S_IFMT) === S_IFLNK;
+  if (isLink) {
+    if (!how.dereference) {
+      yield* copyLink(from, to, how);
+      return;
+    }
+    stats = yield* at(from, one("stat", located(from)), "stat");
+  }
+  const kind = stats[1] & S_IFMT;
+  const permissions = stats[1] & 0o7777;
+  if (kind === S_IFDIR) {
+    const made = how.fresh || !isLink || !(yield* at(to, statsAt(to)));
+    yield* copyDirectory(from, to, how, made, permissions);
+  } else if (kind === S_IFREG) {
+    if (!how.fresh) {
+      const present = yield* at(to, statsAt(to));
+      if (present !== undefined) {
+        if (!how.force) {
+          if (how.errorOnExist) throw occupied(to);
+          return;
         }
-        if (now(isDirectoryAt(located(to))) && isSrcSubdir(old, target)) {
-          throw new codes.ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY({
-            message: `cannot overwrite ${old} with ${target}`,
-            path: to,
-            syscall: "cp",
-            errno: -errnoOf("EINVAL"),
-            code: "EINVAL",
-          });
+        if (isLink) {
+          yield* at(to, quiet(isDirectoryMode(present) ? "rmdir" : "unlink", located(to)));
         }
       }
-      fs.unlinkSync(to);
     }
-    if (stats.isSymbolicLink()) {
-      const target = fs.readlinkSync(from);
-      fs.symlinkSync(
-        verbatim || isAbsolute(target) ? target : resolve(dirname(from), target),
-        to,
-      );
-      continue;
+    const flags = how.fresh ? how.flags | constants.COPYFILE_EXCL : 0;
+    yield* how.fresh
+      ? at(to, copy(from, to, flags), "copyfile")
+      : at(dirname(to), copy(from, to, flags));
+    if (how.timestamps) yield* copyTimes(from, to);
+    yield* at(to, quiet("setMode", ...atPath(to, true), permissions));
+  } else if (how.fresh) {
+    throw { special: kind, path: to };
+  }
+}
+
+function* copyDirectory(from, to, how, make, permissions) {
+  let made = make;
+  if (make) {
+    try {
+      yield ["mkdir", located(to), unmasked(0o777)];
+    } catch (code) {
+      if (how.fresh) throw new CopyFailure(code, "mkdir", to);
+      if (code !== "EEXIST" || !(yield* isDirectoryAt(located(to)))) {
+        throw new CopyFailure(code, "cp", to);
+      }
+      made = false;
     }
-    fs.copyFileSync(from, to);
-    if (timestamps) {
-      const times = fs.statSync(from);
-      fs.utimesSync(to, times.atime, times.mtime);
-    }
+  }
+  const { join } = require("node:path");
+  for (const name of yield* at(from, listing(from))) {
+    yield* copyEntry(join(from, name), join(to, name), how);
+  }
+  // the source can be read-only, so this waits until all is in it
+  if (made) yield* at(to, quiet("setMode", ...atPath(to, true), permissions));
+  if (how.timestamps) yield* copyTimes(from, to);
+}
+
+function* copyTree(from, to, how) {
+  if (!how.fresh) yield* at(to, directories(parentOf(to), 0o777));
+  const stats = yield* at(from, one("stat", located(from)), "stat");
+  yield* copyDirectory(from, to, how, true, stats[1] & 0o7777);
+}
+
+const copyOptions = (force, dereference, errorOnExist, verbatim, timestamps) => ({
+  force, dereference, errorOnExist, verbatim, timestamps, fresh: false, flags: 0,
+});
+
+function copyTreeNow(source, destination, ...options) {
+  try {
+    now(copyTree(source, destination, copyOptions(...options)));
+  } catch (thrown) {
+    throw thrown instanceof CopyFailure ? thrown.toError() : thrown;
   }
 }
 
@@ -569,25 +644,36 @@ class WriteFileJob extends Job {
     this.path = path;
     this.flags = flags;
     this.mode = mode;
-    this.data = data;
+    // what it holds now, whatever becomes of its buffer
+    this.data = Buffer.from(native.bytesNow(data));
   }
   *steps() {
-    yield* writingAll(this.path, this.flags, this.mode, this.data);
+    const fd = yield ["open", located(this.path), this.flags, unmasked(this.mode)];
+    this.syscall = "write";
+    try {
+      yield* writingAll(fd, this.data);
+    } finally {
+      yield ["close", fd];
+    }
   }
 }
 
+// copies into a directory that isn't there yet
 class CpDirJob {
-  constructor(...args) {
-    this.args = args;
+  constructor(source, destination, ...options) {
+    const flags = options.pop();
+    const how = { ...copyOptions(...options), fresh: true, flags };
+    this.steps = () => copyTree(source, destination, how);
   }
   run() {
-    let error = null;
-    try {
-      copyTree(...this.args);
-    } catch (thrown) {
-      error = thrown;
-    }
-    finish((function* () {})(), () => this.ondone(error));
+    finish(this.steps(), (thrown) => {
+      if (thrown?.special === undefined) {
+        this.ondone(thrown instanceof CopyFailure ? thrown.toError() : thrown);
+        return;
+      }
+      const kinds = { [constants.S_IFSOCK]: "socket", [constants.S_IFIFO]: "fifo" };
+      this.ondone(null, kinds[thrown.special] ?? "unknown", thrown.path);
+    });
   }
 }
 
@@ -671,22 +757,16 @@ class StatWatcher {
   }
 }
 
-function modeError(Base, code, message) {
-  return Object.assign(new Base(message), { code });
-}
-
 function validMode(mode) {
   if (mode === undefined || mode === null) return 0;
   if (typeof mode !== "number") {
-    throw modeError(
-      TypeError, "ERR_INVALID_ARG_TYPE", "mode must be int32 or null/undefined");
+    throw coded("ERR_INVALID_ARG_TYPE", "mode must be int32 or null/undefined", TypeError);
   }
   if (!Number.isFinite(mode)) {
-    throw modeError(RangeError, "ERR_OUT_OF_RANGE", "mode is out of range");
+    throw coded("ERR_OUT_OF_RANGE", "mode is out of range", RangeError);
   }
   if (Math.trunc(mode) < 0 || Math.trunc(mode) > 7) {
-    throw modeError(
-      RangeError, "ERR_OUT_OF_RANGE", "mode is out of range: >= 0 && <= 7");
+    throw coded("ERR_OUT_OF_RANGE", "mode is out of range: >= 0 && <= 7", RangeError);
   }
   return Math.trunc(mode);
 }
@@ -720,9 +800,9 @@ const binding = {
   openFileHandle: (path, flags, mode, request) =>
     perform(handle(path, flags, mode), request, "open", path),
   handleToFd: () => -1,
-  close: (fd, request) => perform(quiet("close", fd), request, "close"),
+  close: (fd, request) => perform(quiet("close", openFile(fd)), request, "close"),
   read: (fd, buffer, offset, length, position, request) =>
-    perform(reading(fd, buffer, offset, length, position), request, "read"),
+    perform(reading(openFile(fd), buffer, offset, length, position), request, "read"),
   readBuffers: (fd, buffers, position, request) =>
     perform(
       (function* () {
@@ -781,19 +861,19 @@ const binding = {
     }
   },
   writeFileUtf8(path, text, flags, mode) {
-    perform(
-      writingAll(path, flags, mode, Buffer.from(text)),
-      undefined,
-      "open",
-      typeof path === "number" ? undefined : path,
-    );
+    const fd = typeof path === "number" ? path : binding.open(path, flags, mode);
+    try {
+      perform(writingAll(fd, Buffer.from(text)), undefined, "write", fd === path ? undefined : path);
+    } finally {
+      if (fd !== path) native.close(fd);
+    }
   },
   stat: (path, bigint, request, throws) =>
     perform(statistics(["stat", located(path)], bigint, throws === false), request, "stat", path),
   lstat: (path, bigint, request, throws) =>
     perform(statistics(["lstat", located(path)], bigint, throws === false), request, "lstat", path),
   fstat: (fd, bigint, request) =>
-    perform(statistics(["fstat", fd], bigint, false), request, "fstat"),
+    perform(statistics(["fstat", openFile(fd)], bigint, false), request, "fstat"),
   statfs: (path, bigint, request) =>
     perform(
       (function* () {
@@ -881,11 +961,11 @@ const binding = {
   lutimes: (path, atime, mtime, request) =>
     perform(quiet("setTimes", ...atPath(path, false), atime, mtime), request, "lutime", path),
   ftruncate: (fd, length, request) =>
-    perform(quiet("truncate", fd, length ?? 0), request, "ftruncate"),
-  fsync: (fd, request) => perform(quiet("sync", fd), request, "fsync"),
-  fdatasync: (fd, request) => perform(quiet("sync", fd), request, "fdatasync"),
+    perform(quiet("truncate", openFile(fd), length ?? 0), request, "ftruncate"),
+  fsync: (fd, request) => perform(quiet("sync", openFile(fd)), request, "fsync"),
+  fdatasync: (fd, request) => perform(quiet("sync", openFile(fd)), request, "fdatasync"),
   cpSyncCheckPaths: checkCopy,
-  cpSyncCopyDir: copyTree,
+  cpSyncCopyDir: copyTreeNow,
   cpSyncOverrideFile(source, destination, mode, timestamps) {
     const fs = module.exports;
     fs.unlinkSync(destination);

@@ -90,7 +90,7 @@ pub type Want {
   MakeSymlink(target: String, path: String)
   /// The answer is Done
   SetMode(of: Target, mode: Int)
-  /// The answer is Done
+  /// -1 leaves one of them as it is. The answer is Done
   SetOwner(of: Target, uid: Int, gid: Int)
   /// both times are nanoseconds since the start of 1970. The answer is Done
   SetTimes(of: Target, atime: Int, mtime: Int)

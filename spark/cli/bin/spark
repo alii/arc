@@ -1,6 +1,8 @@
 #!/bin/sh
 # runs spark from its build folder, after `gleam build`
 export SPARK_EXEC_PATH="$(readlink -f "$0")"
+# a write past the limit on a file's size fails instead of ending the program
+trap '' XFSZ
 # the vm keeps freed memory for later, and by default up to ten pieces of any
 # size, which can come to more than a program uses. It also sets aside 16 bytes
 # for each process and each port there may ever be: a million and, where files

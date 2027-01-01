@@ -16,31 +16,6 @@ function optional(specifier) {
 
 internal.addLoader(shared, own);
 
-class Bytes {
-  #parts;
-
-  constructor(parts) {
-    this.#parts = parts;
-  }
-
-  async arrayBuffer() {
-    const { Buffer } = require("node:buffer");
-    const joined = Buffer.concat(
-      this.#parts.map((part) =>
-        typeof part === "string"
-          ? Buffer.from(part)
-          : ArrayBuffer.isView(part)
-            ? Buffer.from(part.buffer, part.byteOffset, part.byteLength)
-            : Buffer.from(part),
-      ),
-    );
-    return joined.buffer.slice(
-      joined.byteOffset,
-      joined.byteOffset + joined.byteLength,
-    );
-  }
-}
-
 const shims = {
   process: internal.process,
   primordials: internal.primordials,
@@ -63,8 +38,16 @@ const shims = {
   },
   "internal/abort_controller": () => optional("spark:dom_events") ?? {},
   "internal/event_target": () => optional("spark:dom_events")?.internals ?? {},
-  // there's no Blob yet, so this holds bytes for the consumers that use one
-  "internal/blob": () => ({ Blob: Bytes, isBlob: () => false }),
+  // only loaded for programs that use one
+  "internal/blob": () => ({
+    get Blob() {
+      return require("spark:blob").Blob;
+    },
+    isBlob: (object) =>
+      typeof object?.arrayBuffer === "function" &&
+      require.reaches("spark:blob") &&
+      internal.within(require, "spark:blob")("internal/blob").isBlob(object),
+  }),
   "internal/webstreams/adapters": () => {
     require("node:stream/web");
     return internal.find("internal/webstreams/adapters");

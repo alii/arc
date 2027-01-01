@@ -14,7 +14,7 @@ pub fn builtin() -> Builtin(host) {
       "spark:internal", "node:events", "node:buffer", "node:string_decoder",
     ],
     optional: [
-      "spark:dom_events", "spark:encoding", "node:async_hooks",
+      "spark:dom_events", "spark:encoding", "spark:blob", "node:async_hooks",
       "node:stream/web",
     ],
     exports: [
@@ -48,7 +48,7 @@ pub fn consumers_builtin() -> Builtin(host) {
     specifier: "node:stream/consumers",
     source: js.stream_consumers,
     natives: fn(_io: Io) { [] },
-    dependencies: ["node:stream", "spark:internal"],
+    dependencies: ["node:stream", "spark:internal", "spark:blob"],
     optional: [],
     exports: ["arrayBuffer", "blob", "buffer", "bytes", "json", "text"],
     globals: [],

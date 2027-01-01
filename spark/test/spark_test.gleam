@@ -1414,6 +1414,56 @@ pub fn fs_promises_is_the_same_object_test() {
   assert out_lines(rt) == ["true", "true", "0421"]
 }
 
+const fs_refuses_like_node_script =
+  "const fs = require('fs');
+const tries = {
+  close: () => fs.close('', () => {}),
+  fsync: () => fs.fsyncSync({}),
+  ftruncate: () => fs.ftruncateSync(-1),
+  fchmod: () => fs.fchmodSync(1.5, 0o600),
+  futimes: () => fs.futimesSync(2 ** 31, 1, 1),
+  missing: () => fs.cpSync('/tree/none', '/tree/x'),
+  same: () => fs.cpSync('/tree/a.txt', '/tree/a.txt'),
+  overDirectory: () => fs.cpSync('/tree/a.txt', '/tree/sub'),
+  overFile: () => fs.cpSync('/tree/sub', '/tree/a.txt'),
+  intoItself: () => fs.cpSync('/tree', '/tree/sub/x', { recursive: true }),
+  directory: () => fs.cpSync('/tree', '/x'),
+};
+for (const [name, attempt] of Object.entries(tries)) {
+  try {
+    attempt();
+    out.push(name + ' done');
+  } catch (error) {
+    out.push(name + ' ' + error.code + ' ' + error.message);
+  }
+}
+const request = { oncomplete: (error) => out.push('stat ' + error.name + ' ' + error.code) };
+const control = new AbortController();
+fs.stat('/tree/a.txt', { signal: control.signal }, (error) => out.push('stat ' + error.name + ' ' + error.code));
+control.abort();"
+
+// what node 26.11.1 says of bad descriptors, of copies that it refuses, and of a
+// stat that was called off
+pub fn fs_refuses_like_node_test() {
+  let rt =
+    run_answering(run_commonjs(node_runtime(), fs_refuses_like_node_script))
+  assert out_lines(rt)
+    == [
+      "close ERR_INVALID_ARG_TYPE The \"fd\" argument must be of type number. Received type string ('')",
+      "fsync ERR_INVALID_ARG_TYPE The \"fd\" argument must be of type number. Received an instance of Object",
+      "ftruncate ERR_OUT_OF_RANGE The value of \"fd\" is out of range. It must be >= 0 && <= 2147483647. Received -1",
+      "fchmod ERR_OUT_OF_RANGE The value of \"fd\" is out of range. It must be an integer. Received 1.5",
+      "futimes ERR_OUT_OF_RANGE The value of \"fd\" is out of range. It must be >= 0 && <= 2147483647. Received 2147483648",
+      "missing ENOENT ENOENT: no such file or directory, lstat '/tree/none'",
+      "same ERR_FS_CP_EINVAL src and dest cannot be the same /tree/a.txt",
+      "overDirectory ERR_FS_CP_NON_DIR_TO_DIR Cannot overwrite directory /tree/sub with non-directory /tree/a.txt",
+      "overFile ERR_FS_CP_DIR_TO_NON_DIR Cannot overwrite non-directory /tree/a.txt with directory /tree/sub",
+      "intoItself ERR_FS_CP_EINVAL Cannot copy /tree/ to a subdirectory of self /tree/sub/x",
+      "directory ERR_FS_EISDIR Recursive option not enabled, cannot copy a directory: /tree/",
+      "stat AbortError ABORT_ERR",
+    ]
+}
+
 pub fn a_module_waits_on_its_top_level_await_through_the_loop_test() {
   let assert Ok(#(engine.ModuleReturned(namespace:, ..), rt)) =
     spark.eval_module(
@@ -3709,6 +3759,55 @@ pub fn string_decoder_matches_node_test() {
     ]
 }
 
+const buffers_and_string_decoders_match_node_script =
+  "const util = require('util');
+const show = (name, run) => { try { out.push(name + ' ' + util.inspect(run())); } catch (error) { out.push(name + ' ' + error.code + ' ' + error.message); } };
+const two = Buffer.from('12');
+two.inspect = undefined;
+two.prop = new Uint8Array(0);
+show('buffer', () => two);
+show('empty', () => Object.assign(Buffer.alloc(0), { prop: 123 }));
+const given = new ArrayBuffer(2);
+new Uint8Array(given)[0] = 0xff;
+const views = [given, new Uint8Array(given), Buffer.from(given)];
+const { isAscii, isUtf8 } = require('buffer');
+show('ascii', () => views.map(isAscii));
+structuredClone(given, { transfer: [given] });
+show('given away', () => [...views.map(isAscii), ...views.map(isUtf8)]);
+const wide = Buffer.from('\\u6881\\u6882\\u6881', 'utf16le');
+show('indexOf', () => [0, 1, 4, 5, -1, -2, -5].map((at) => wide.indexOf('\\u6881', at, 'utf16le')));
+const { StringDecoder } = require('string_decoder');
+for (const size of [1, 3, 5]) {
+  const decoder = new StringDecoder('utf16le');
+  const bytes = Buffer.from('a\\u{1f44d}b', 'utf16le');
+  let text = '';
+  for (let at = 0; at < bytes.length; at += size) text += decoder.write(bytes.subarray(at, at + size));
+  show('decoder', () => text + decoder.end() === 'a\\u{1f44d}b');
+}"
+
+// small things that node's own tests look at, with what node 26 says
+pub fn buffers_and_string_decoders_match_node_test() {
+  let rt =
+    run_answering(run_commonjs(
+      node_runtime(),
+      buffers_and_string_decoders_match_node_script,
+    ))
+  assert out_lines(rt)
+    == [
+      "buffer <Buffer 31 32, inspect: undefined, prop: Uint8Array(0) []>",
+      "empty <Buffer prop: 123>",
+      "ascii [ false, false, false ]",
+      "given away [ true, true, true, true, true, true ]",
+      "indexOf [",
+      "   0, 4, 4, -1,",
+      "  -1, 4, 4",
+      "]",
+      "decoder true",
+      "decoder true",
+      "decoder true",
+    ]
+}
+
 const util_script =
   "
 const util = require(\"util\");
@@ -4197,9 +4296,12 @@ pub fn stream_modules_share_one_stream_test() {
       const consumers = require('stream/consumers');
       out.push(String(stream.promises === promises));
       consumers.text(stream.Readable.from(['a', 'b'])).then((text) => out.push(text));
-      consumers.blob(stream.Readable.from([])).catch((error) => out.push(error.code));",
+      const later = (name, promise) => promise.then((value) => out.push(name + ' ' + value));
+      later('blob', consumers.blob(stream.Readable.from(['a', 'b'])).then((blob) => [blob instanceof Blob, blob.size]));
+      stream.Duplex.from(new Blob(['of a blob'])).on('data', (chunk) => out.push('duplex ' + Buffer.from(chunk)));",
     ))
-  assert out_lines(rt) == ["true", "ERR_METHOD_NOT_IMPLEMENTED", "ab"]
+  assert out_lines(rt) |> list.sort(string.compare)
+    == ["ab", "blob true,2", "duplex of a blob", "true"]
 }
 
 const process_emitter_script =

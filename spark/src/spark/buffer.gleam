@@ -89,6 +89,11 @@ fn bytes_arg(
   }
 }
 
+/// a buffer whose bytes were given away has none
+fn bytes_or_none(ctx: Context(host), val: JsVal) -> BitArray {
+  host.bytes(ctx, val) |> option.unwrap(<<>>)
+}
+
 fn int_arg(
   ctx: Context(host),
   val: JsVal,
@@ -179,11 +184,11 @@ pub fn builtin() -> Builtin(host) {
           }
         }),
         HostMethod("isAscii", 1, fn(ctx, args, _this) {
-          use bytes, ctx <- bytes_arg(ctx, host.first_arg(args))
+          let bytes = bytes_or_none(ctx, host.first_arg(args))
           #(Ok(mk_bool(is_ascii(bytes))), ctx)
         }),
         HostMethod("isUtf8", 1, fn(ctx, args, _this) {
-          use bytes, ctx <- bytes_arg(ctx, host.first_arg(args))
+          let bytes = bytes_or_none(ctx, host.first_arg(args))
           #(Ok(mk_bool(bit_array.is_utf8(bytes))), ctx)
         }),
         HostMethod("isLatin1", 1, fn(ctx, args, _this) {
@@ -200,7 +205,7 @@ pub fn builtin() -> Builtin(host) {
         }),
       ]
     },
-    dependencies: ["spark:errors", "spark:domexception"],
+    dependencies: ["spark:errors", "spark:domexception", "spark:loop"],
     optional: [],
     exports: [
       "Buffer", "INSPECT_MAX_BYTES", "atob", "btoa", "constants", "isAscii",

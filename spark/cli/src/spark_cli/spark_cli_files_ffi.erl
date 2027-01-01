@@ -398,16 +398,28 @@ path_of(Files, {open_file, Fd}) -> use(Files, Fd, {path}).
 
 set_mode(Files, Of, Mode) ->
     case path_of(Files, Of) of
-        {ok, Path} -> done(file:change_mode(Path, Mode));
+        {ok, Path} -> change(Path, #file_info{mode = Mode});
         {link, _} -> failure(enotsup);
+        {error, Reason} -> failure(Reason)
+    end.
+
+%% erlang sets a file's times to now whenever it changes something else about
+%% it, unless it's told what they are
+change(Path, Info) ->
+    How = [raw, {time, posix}],
+    case file:read_file_info(Path, How) of
+        {ok, #file_info{atime = Atime, mtime = Mtime}} ->
+            New = Info#file_info{atime = Atime, mtime = Mtime},
+            done(file:write_file_info(Path, New, How));
         {error, Reason} -> failure(Reason)
     end.
 
 set_owner(Files, Of, Uid, Gid) ->
     case path_of(Files, Of) of
-        {ok, Path} -> done(file:change_owner(Path, Uid, Gid));
+        {ok, Path} -> change(Path, #file_info{uid = Uid, gid = Gid});
         {link, Path} ->
-            Ids = io_lib:format("~b:~b", [Uid, Gid]),
+            Id = fun(-1) -> ""; (N) -> integer_to_list(N) end,
+            Ids = [Id(Uid), ":", Id(Gid)],
             tool("chown", ["-h", Ids, Path], fun(_) -> {ok, done} end);
         {error, Reason} -> failure(Reason)
     end.
@@ -438,8 +450,9 @@ set_times(Files, Of, Atime, Mtime) ->
 
 at(Time) ->
     Second = 1000000000,
-    Whole = floor(Time / Second),
-    io_lib:format("@~b.~9..0b", [Whole, Time - Whole * Second]).
+    Part = ((Time rem Second) + Second) rem Second,
+    Whole = (Time - Part) div Second,
+    io_lib:format("@~b.~9..0b", [Whole, Part]).
 
 stat_fs(Path) ->
     case file:read_file_info(Path, [raw]) of

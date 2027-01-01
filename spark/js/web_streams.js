@@ -23,20 +23,7 @@ function notHere(what) {
 const shims = {
   process: internal.process,
   primordials: internal.primordials,
-  internalBinding(name) {
-    // stand-ins for node's socket streams, which we don't have
-    if (name === "stream_wrap") {
-      return {
-        WriteWrap: class WriteWrap {},
-        ShutdownWrap: class ShutdownWrap {},
-        kArrayBufferOffset: 0,
-        kReadBytesOrError: 1,
-        kLastWriteWasAsync: 2,
-        streamBaseState: [0, 0, 0],
-      };
-    }
-    return internal.internalBinding(name);
-  },
+  internalBinding: internal.internalBinding,
   fallback: internal.find,
   stream: () => require("node:stream"),
   buffer: () => require("node:buffer"),
@@ -227,14 +214,19 @@ const files = {
       validateOneOf,
     } = require('internal/validators');
 
-    const {
-      WriteWrap,
-      ShutdownWrap,
-      kArrayBufferOffset,
-      kReadBytesOrError,
-      kLastWriteWasAsync,
-      streamBaseState,
-    } = internalBinding('stream_wrap');
+    let WriteWrap, ShutdownWrap, kArrayBufferOffset, kReadBytesOrError, kLastWriteWasAsync, streamBaseState;
+
+    // the sockets only load for a program that makes web streams of them
+    function loadStreamBase() {
+      ({
+        WriteWrap,
+        ShutdownWrap,
+        kArrayBufferOffset,
+        kReadBytesOrError,
+        kLastWriteWasAsync,
+        streamBaseState,
+      } = internalBinding('stream_wrap'));
+    }
 
     const {
       eos,
@@ -977,6 +969,7 @@ const files = {
     }
 
     function newWritableStreamFromStreamBase(streamBase, strategy) {
+      loadStreamBase();
       validateObject(streamBase, 'streamBase');
 
       let current;
@@ -1049,6 +1042,7 @@ const files = {
     }
 
     function newReadableStreamFromStreamBase(streamBase, strategy, options = kEmptyObject) {
+      loadStreamBase();
       validateObject(streamBase, 'streamBase');
       validateObject(options, 'options');
 
