@@ -90,7 +90,7 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
       hooks: _,
       next_template_id: _,
       unit_texts: _,
-      texts_kept: _,
+      units_kept: _,
       unit_origins: _,
       kept: _,
       // pinned when made
@@ -496,18 +496,20 @@ fn collect_above_kept(
 }
 
 // looking for dead units goes through every cell, so there has to be about as
-// much new text as there was left the last time, and at least this many bytes
-const least_new_text = 1_000_000
+// much new as there was left the last time, and at least this many bytes
+const least_new_units = 1_000_000
 
-/// Lets go of the text of each unit that nothing can run a function of any more,
-/// and of what was compiled from it. `running` names the units of the frames
-/// that run now. Does nothing unless a full gc just ended and there is much new
-/// text.
+const origin_bytes = 72
+
+/// Lets go of the text and the origin of each unit that nothing can run a
+/// function of any more, and of what was compiled from it. `running` names the
+/// units of the frames that run now. Does nothing unless a full gc just ended and
+/// there is much that is new.
 pub fn forget_dead_units(st: Agent, running: List(Int)) -> Agent {
   let meta = st.store.meta
-  let texts = text_size(meta.unit_texts)
+  let size = units_size(meta.unit_texts, meta.unit_origins)
   use <- bool.guard(
-    meta.minors_since_major > 0 || texts < 2 * meta.texts_kept + least_new_text,
+    meta.minors_since_major > 0 || size < 2 * meta.units_kept + least_new_units,
     st,
   )
   let live = {
@@ -518,6 +520,14 @@ pub fn forget_dead_units(st: Agent, running: List(Int)) -> Agent {
       | SAsyncGen(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..)
       | SAsyncContext(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..) ->
         set.insert(live, unit_id)
+      // its text is written when something asks for it
+      SObject(kind: ErrorObj(stack: types.Stack(frames:, ..)), ..) ->
+        list.fold(frames, live, fn(live, frame) {
+          case frame {
+            types.FrameInfo(unit_id:, ..) -> set.insert(live, unit_id)
+            types.Unlisted(..) -> live
+          }
+        })
       _ -> live
     }
   }
@@ -525,13 +535,19 @@ pub fn forget_dead_units(st: Agent, running: List(Int)) -> Agent {
     dict.filter(meta.unit_texts, fn(unit, _) { set.contains(live, unit) })
   let lazy_code =
     dict.filter(meta.lazy_code, fn(key, _) { dict.has_key(unit_texts, key.0) })
+  // a host may hold a module that it has yet to run, which no cell shows
+  let unit_origins =
+    dict.filter(meta.unit_origins, fn(unit, origin) {
+      origin.name != types.eval_unit_name || set.contains(live, unit)
+    })
   rt_store.with_meta(
     st,
     types.StoreMeta(
       ..meta,
       unit_texts:,
+      unit_origins:,
       lazy_code:,
-      texts_kept: text_size(unit_texts),
+      units_kept: units_size(unit_texts, unit_origins),
     ),
   )
 }
@@ -540,8 +556,11 @@ fn fold_cells(cells: Arena(Cell), initial: a, f: fn(a, Int, Cell) -> a) -> a {
   arena.fold(fn(id, cell, acc) { f(acc, id, cell) }, initial, cells)
 }
 
-fn text_size(texts: Dict(Int, types.UnitText)) -> Int {
-  use size, _, text <- dict.fold(texts, 0)
+fn units_size(
+  texts: Dict(Int, types.UnitText),
+  origins: Dict(Int, types.UnitOrigin),
+) -> Int {
+  use size, _, text <- dict.fold(texts, origin_bytes * dict.size(origins))
   size + bit_array.byte_size(text.bytes)
 }
 

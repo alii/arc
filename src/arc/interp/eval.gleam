@@ -130,7 +130,7 @@ fn inherited_origin(agent: Agent, unit_id: Int) -> Option(UnitOrigin) {
     agent,
     unit_id,
   ))
-  UnitOrigin(name: "<anonymous>", referrer:)
+  UnitOrigin(name: types.eval_unit_name, referrer:)
 }
 
 pub fn script_activation(

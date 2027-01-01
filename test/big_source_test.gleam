@@ -1,4 +1,5 @@
-import arc/engine.{type Engine, Returned}
+import arc/engine.{type Engine, AtLoad, Returned}
+import arc/rt/async as rt_async
 import arc/rt/bytecode
 import arc/rt/store as rt_store
 import arc/rt/types.{BytecodeFn, KHandle, SObject}
@@ -120,4 +121,22 @@ pub fn dead_text_goes_while_a_script_still_runs_test() {
     )
   assert seen == "'120 from a function that nobody called until now3generator'"
   assert texts(eng) < 40
+}
+
+pub fn names_of_dead_evals_go_test() {
+  let assert Ok(#(Returned(value), _, eng)) =
+    engine.eval_script(
+      engine.new(),
+      "const kept = (0, eval)('() => new Error(\"kept\").stack');
+       const error = (0, eval)('new Error(\"gone\")');
+       let sum = 0;
+       for (let i = 0; i < 40000; i++) sum += (0, eval)('1') + new Function('return 1')();
+       [kept(), error.stack, sum].join().replaceAll('\\n', ' ')",
+      called: "/app.js",
+      compile_functions: AtLoad,
+      drain: rt_async.drain,
+    )
+  assert engine.inspect(eng, value)
+    == "'Error: kept     at <anonymous>     at /app.js:5,Error: gone     at <anonymous>:1     at /app.js:2,80000'"
+  assert dict.size(engine.agent(eng).store.meta.unit_origins) < 40_000
 }

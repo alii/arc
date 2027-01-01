@@ -2156,6 +2156,9 @@ pub type UnitOrigin {
   UnitOrigin(name: String, referrer: String)
 }
 
+/// what stack traces call code that an eval or Function made from text
+pub const eval_unit_name = "<anonymous>"
+
 // late-bound upcalls seeded by builtins.seed_ops and interp entry
 pub type JsOps {
   JsOps(
@@ -2237,8 +2240,9 @@ pub type StoreMeta {
     next_template_id: Int,
     // the text of each unit that left functions for their first calls
     unit_texts: Dict(Int, UnitText),
-    // how many bytes of those there were after the last look for dead ones
-    texts_kept: Int,
+    // how many bytes the texts and origins of units took after the last look for
+    // dead ones
+    units_kept: Int,
     // for the units that came from a file or another place with a name
     unit_origins: Dict(Int, UnitOrigin),
     kept: Kept,
