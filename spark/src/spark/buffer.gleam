@@ -24,7 +24,7 @@ type AtobError {
 }
 
 @external(erlang, "spark_buffer_ffi", "encode")
-fn encode(text: String, encoding: Encoding, max: Int) -> BitArray
+fn encode(text: BitArray, encoding: Encoding, max: Int) -> BitArray
 
 @external(erlang, "spark_buffer_ffi", "decode")
 fn decode(bytes: BitArray, encoding: Encoding) -> String
@@ -78,6 +78,23 @@ fn encoding_arg(
   }
 }
 
+/// the string to encode. Half a surrogate pair is U+FFFD in utf-8 and stays what it is
+/// for the encodings of utf-16 units
+fn text_arg(
+  ctx: Context(host),
+  val: JsVal,
+  encoding: Encoding,
+  cont: fn(BitArray, Context(host)) -> Reply(host),
+) -> Reply(host) {
+  case encoding {
+    Utf16le | Latin1 | Ascii -> host.validate_wtf8(ctx, val, "string", cont)
+    Utf8 | Base64 | Base64url | Hex -> {
+      use text, ctx <- host.validate_string(ctx, val, "string")
+      cont(bit_array.from_string(text), ctx)
+    }
+  }
+}
+
 fn bytes_arg(
   ctx: Context(host),
   val: JsVal,
@@ -107,12 +124,8 @@ pub fn builtin() -> Builtin(host) {
       [
         // (text, encoding, most bytes or undefined) -> ArrayBuffer
         HostMethod("encode", 3, fn(ctx, args, _this) {
-          use text, ctx <- host.validate_string(
-            ctx,
-            host.first_arg(args),
-            "string",
-          )
           use encoding, ctx <- encoding_arg(ctx, host.arg_at(args, 1))
+          use text, ctx <- text_arg(ctx, host.first_arg(args), encoding)
           let max = case classify(host.arg_at(args, 2)) {
             KNum(JInt(n)) -> n
             _ -> no_limit

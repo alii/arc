@@ -3,7 +3,8 @@
          is_ascii/1, is_latin1/1, utf16_units/1]).
 
 %% a string as bytes in one of node's encodings, at most Max of them and
-%% never a split character (utf8) or a split unit (utf16le)
+%% never a split character (utf8) or a split unit (utf16le). Text is wtf-8 for utf16le,
+%% latin1 and ascii, and utf-8 for the others
 encode(Text, Encoding, Max) ->
     fit(Encoding, bytes(Encoding, Text), Max).
 
@@ -21,7 +22,7 @@ utf8_boundary(Bin, At) ->
     end.
 
 bytes(utf8, Text) -> Text;
-bytes(utf16le, Text) -> unicode:characters_to_binary(Text, utf8, {utf16, little});
+bytes(utf16le, Text) -> arc_rt_wtf8_ffi:to_utf16(Text, little);
 bytes(hex, Text) -> unhex(Text, <<>>);
 bytes(base64, Text) -> unbase64(Text, 0, 0, <<>>);
 bytes(base64url, Text) -> unbase64(Text, 0, 0, <<>>);
@@ -80,22 +81,10 @@ decode(Bin, ascii) ->
         true -> Bin;
         false -> << <<(B band 16#7F)>> || <<B>> <= Bin >>
     end;
-decode(Bin, utf16le) -> utf16(Bin, []);
+decode(Bin, utf16le) -> arc_rt_wtf8_ffi:from_utf16(Bin, little);
 decode(Bin, hex) -> binary:encode_hex(Bin, lowercase);
 decode(Bin, base64) -> base64:encode(Bin);
 decode(Bin, base64url) -> base64:encode(Bin, #{mode => urlsafe, padding => false}).
-
-%% a lone surrogate cannot be held in a string here, so it reads as U+FFFD.
-%% A last odd byte is dropped
-utf16(<<High:16/little, Low:16/little, Rest/binary>>, Acc)
-  when High >= 16#D800, High =< 16#DBFF, Low >= 16#DC00, Low =< 16#DFFF ->
-    Point = 16#10000 + ((High - 16#D800) bsl 10) + (Low - 16#DC00),
-    utf16(Rest, [<<Point/utf8>> | Acc]);
-utf16(<<Unit:16/little, Rest/binary>>, Acc) when Unit >= 16#D800, Unit =< 16#DFFF ->
-    utf16(Rest, [<<16#FFFD/utf8>> | Acc]);
-utf16(<<Unit:16/little, Rest/binary>>, Acc) ->
-    utf16(Rest, [<<Unit/utf8>> | Acc]);
-utf16(_, Acc) -> iolist_to_binary(lists:reverse(Acc)).
 
 compare(A, B) when A < B -> -1;
 compare(A, B) when A > B -> 1;

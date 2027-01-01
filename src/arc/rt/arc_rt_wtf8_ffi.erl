@@ -143,12 +143,20 @@ from_units([U | Units], Acc) when ?IS_HALF(U) -> from_units(Units, <<Acc/binary,
 from_units([U | Units], Acc) -> from_units(Units, <<Acc/binary, U/utf8>>);
 from_units([], Acc) -> Acc.
 
-to_utf16(B, little) -> << <<U:16/little>> || U <- units(B) >>;
-to_utf16(B, big) -> << <<U:16>> || U <- units(B) >>.
+to_utf16(B, Endian) ->
+    case half_at(B, 0) of
+        none -> unicode:characters_to_binary(B, utf8, {utf16, Endian});
+        _ when Endian =:= little -> << <<U:16/little>> || U <- units(B) >>;
+        _ -> << <<U:16>> || U <- units(B) >>
+    end.
 
 %% a last odd byte is left out
-from_utf16(Bin, little) -> from_units([U || <<U:16/little>> <= Bin]);
-from_utf16(Bin, big) -> from_units([U || <<U:16>> <= Bin]).
+from_utf16(Bin, Endian) ->
+    case unicode:characters_to_binary(Bin, {utf16, Endian}, utf8) of
+        B when is_binary(B) -> B;
+        _ when Endian =:= little -> from_units([U || <<U:16/little>> <= Bin]);
+        _ -> from_units([U || <<U:16>> <= Bin])
+    end.
 
 %% the order of two texts by unit, as -1, 0 or 1. Their bytes order them by codepoint,
 %% which is the same unless one is past U+FFFF and the other from U+D800 up to there

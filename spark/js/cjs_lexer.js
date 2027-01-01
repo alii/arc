@@ -96,8 +96,6 @@ function decode (str) {
       const decoded = scanStringLiteral(str);
       // Filter to exclude non-matching UTF-16 surrogate strings
       for (let i = 0; i < decoded.length; i++) {
-        // Arc's strings hold whole characters, not halves
-        if (decoded.charCodeAt(i) > 0xFFFF) continue;
         const surrogatePrefix = decoded.charCodeAt(i) & 0xFC00;
         if (surrogatePrefix < 0xD800) {
           // Not a surrogate
@@ -1370,21 +1368,7 @@ function scanHexEscapeSequence (source, index) {
   return String.fromCodePoint(a * 16 + b);
 }
 
-// Arc's strings can't hold half a character, so both halves are read together
 function scanUnicodeEscapeSequence (source, index) {
-  const high = scanCodeUnit(source, index);
-  if ((high & 0xFC00) !== 0xD800 || !source.startsWith('\\u', index.v))
-    return String.fromCodePoint(high);
-  const start = index.v;
-  index.v += 2;
-  const low = scanCodeUnit(source, index);
-  if ((low & 0xFC00) === 0xDC00)
-    return String.fromCharCode(high, low);
-  index.v = start;
-  return String.fromCodePoint(high);
-}
-
-function scanCodeUnit (source, index) {
   let result = 0;
   if (source[index.v] === '{') {
     ++index.v;
@@ -1402,7 +1386,7 @@ function scanCodeUnit (source, index) {
       ++index.v;
     }
   }
-  return result;
+  return String.fromCodePoint(result);
 }
 
 function scanOctalEscapeSequence (char, source, index) {
