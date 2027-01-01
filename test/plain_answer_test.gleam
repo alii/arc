@@ -174,3 +174,92 @@ pub fn weak_collections_agree_with_the_full_call_test() {
     set.has(key), set.delete(key), set.add(key) === set, set.has(key), set.delete(key), set.has(key));
   wrong.concat(answers).join()") == "',false,false,true,1,true,true,false,false,false,true,true,true,false,2142'"
 }
+
+pub fn string_builtins_agree_with_the_full_call_test() {
+  assert run(compare <> "
+  var show = v => Array.isArray(v) ? '[' + v.map(x => typeof x + x).join('|') + ']' + Object.getOwnPropertyNames(v).length : typeof v + String(v);
+  var long = 'a한'.repeat(40);
+  var receivers = ['', 'a', 'abcabc', ' pad\\t', 'héllo wörld', '\\u00a0é ', 'ß한😀x', '$&a', 'BcD', 'x'.repeat(70) + 'b', long, new String('obj'), 5];
+  var texts = ['', 'a', 'bc', 'é', '한', ' ', '$&', undefined, null, 1, { toString() { return 'b'; } }];
+  var places = [0, 1, 2, 5, 33, 79, 100, -1, -3, 1.5, NaN, undefined, '1', -Infinity, 2 ** 32, { valueOf() { return 1; } }];
+  var ones = [[], ...texts.map(t => [t]), ...places.map(p => [p])];
+  var ranges = [], sought = [], padded = [], swapped = [];
+  for (let p of places) for (let q of places) ranges.push([p, q]);
+  for (let t of texts) for (let p of places) { sought.push([t, p]); if (p !== 2 ** 32) padded.push([p, t]); }
+  for (let t of texts) for (let u of texts) swapped.push([t, u]);
+  var groups = { one: [ones, ['charAt', 'at', 'charCodeAt', 'codePointAt', 'trim', 'trimStart', 'trimEnd', 'toLowerCase', 'toUpperCase',
+      'toString', 'valueOf', 'isWellFormed', 'toWellFormed', 'concat', 'indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith', 'split', 'slice', 'substring', 'substr']],
+    range: [ranges, ['slice', 'substring', 'substr']], seek: [sought, ['indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith', 'split']],
+    pad: [padded, ['padStart', 'padEnd']], swap: [swapped, ['replace', 'replaceAll', 'concat']],
+    some: [[[], [0], [3], [-1], [1.5], ['2']], ['repeat']], none: [[[], ['NFD'], ['x'], [undefined]], ['normalize']] };
+  for (let [lists, names] of Object.values(groups)) for (let name of names) {
+    let f = String.prototype[name];
+    for (let s of receivers) for (let args of lists)
+      same(name + ' ' + s + ' ' + args.length, () => show(f.call(s, ...args)), () => show(Reflect.apply(f, s, args)));
+    for (let s of receivers.slice(0, 11)) for (let args of lists.filter(l => l.length < 3).slice(0, 20))
+      same(name + ' of ' + s, () => show(args.length == 0 ? s[name]() : args.length == 1 ? s[name](args[0]) : s[name](args[0], args[1])), () => show(Reflect.apply(f, s, args)));
+  }
+  var codes = [0, 65, 127, 128, 233, 0xd55c, 0xd83d, 0xde00, 0xffff, 65601, 0x1f600, -1, 1.5, NaN, Infinity, '66', undefined, null, { valueOf() { return 66; } }, 2 ** 60];
+  for (let c of codes) for (let f of [String, String.fromCharCode, String.fromCodePoint]) {
+    same(f.name, () => f(c), () => Reflect.apply(f, undefined, [c]));
+    for (let d of codes) same(f.name, () => f(c, d), () => Reflect.apply(f, undefined, [c, d]));
+  }
+  for (let v of [true, [1, [2]], {}, { toString() { return 1; } }, Symbol('s'), 10n]) same('String', () => String(v), () => Reflect.apply(String, undefined, [v]));
+  wrong.slice(0, 9).concat(answers).join()") == "'50739'"
+}
+
+pub fn join_agrees_with_the_full_call_test() {
+  assert run(compare <> "
+  var own = [1, 2]; own.join2 = 1; var shifted = [1, 2, 3, 4]; shifted.shift(); var gone = [1, 2, 3]; delete gone[1];
+  var getter = [1, 2]; Object.defineProperty(getter, 0, { get() { return 'got'; } });
+  var longer = [1, 2]; longer.length = 4; var itself = [1]; itself.push(itself, [itself]);
+  var lists = [[], [1], ['a', 'é', '한'], [1.5, -0, NaN, true, null, undefined, 1e21, 10n], own, shifted, gone, [, ,], getter, longer, itself,
+    [[1, 2], { toString() { return 'o'; } }], [Symbol()], Object.freeze([1, 2]), new (class extends Array {})(3), new Proxy([1, 2], {}),
+    { length: 2, 0: 'x', 1: 'y' }, 'abc', null, new Uint8Array(2), Array.from({ length: 50 }, (_, i) => i)];
+  var join = Array.prototype.join;
+  function check() {
+    for (let l of lists) for (let args of [[], [','], [''], ['é'], [undefined], [null], [0], [{ toString() { return '+'; } }], [Symbol()], ['-', 1]])
+      same('join', () => join.call(l, ...args), () => Reflect.apply(join, l, args));
+  }
+  check(); Array.prototype[1] = 'p'; check(); delete Array.prototype[1];
+  wrong.slice(0, 9).concat(answers).join()") == "'420'"
+}
+
+pub fn arrays_become_strings_as_their_methods_say_test() {
+  assert run(compare <> "
+  function becomes(a, hint) {
+    var own = a[Symbol.toPrimitive];
+    if (own != null) return Reflect.apply(own, a, [hint]);
+    for (let name of hint === 'string' ? ['toString', 'valueOf'] : ['valueOf', 'toString']) {
+      let f = a[name], r = typeof f === 'function' ? Reflect.apply(f, a, []) : a;
+      if (r === null || typeof r !== 'object' && typeof r !== 'function') return r;
+    }
+    throw new TypeError('x');
+  }
+  var own = [1, 2]; own.join = () => 'own join'; var text = [1, 2]; text.toString = () => 'own text'; var symbol = [1, 2]; symbol[Symbol.toPrimitive] = h => 'own ' + h;
+  var bare = Object.setPrototypeOf([1, 2], null), plain = Object.setPrototypeOf([1, 2], Object.prototype), other = Object.setPrototypeOf([1], [2]);
+  var lists = [[], [1], ['a', null, 2.5, 'é'], [, 1], [[1, 2], [3]], [{}], [Symbol()], own, text, symbol, bare, plain, other, Object.freeze([1, 2]), new (class extends Array { join() { return 'sub'; } })(2), new Proxy([1, 2], {})];
+  function check(when) {
+    for (let a of lists) {
+      same(when + ' template', () => `${a}`, () => `${becomes(a, 'string')}`);
+      same(when + ' String', () => String(a), () => String(becomes(a, 'string')));
+      same(when + ' key', () => Object.keys({ [a]: 1 })[0], () => String(becomes(a, 'string')));
+      same(when + ' plus', () => '' + a, () => '' + becomes(a, 'default'));
+      same(when + ' times', () => a * 1, () => becomes(a, 'number') * 1);
+      same(when + ' toString', () => a.toString(), () => Reflect.apply(a.toString, a, []));
+    }
+  }
+  function changed(object, name, value) {
+    var was = Object.getOwnPropertyDescriptor(object, name);
+    Object.defineProperty(object, name, { configurable: true, ...value });
+    check(String(name)); if (was) Object.defineProperty(object, name, was); else delete object[name];
+  }
+  var A = Array.prototype, O = Object.prototype;
+  check('first');
+  changed(A, 'join', { value: () => 'joined' }); changed(A, 'join', { get: () => () => 'got' }); changed(A, 'join', { value: undefined });
+  changed(A, 'toString', { value: () => 'text' }); changed(A, 'toString', { value: 1 }); changed(A, 'toString', { get: () => A.join });
+  changed(A, 'valueOf', { value: () => 7 }); changed(O, 'valueOf', { value: () => 8 }); changed(O, 'valueOf', { value: null });
+  changed(A, Symbol.toPrimitive, { value: h => h }); changed(O, Symbol.toPrimitive, { value: h => 'O' + h }); changed(A, 1, { value: 'hole' });
+  check('last'); var proto = Object.getPrototypeOf(A); Object.setPrototypeOf(A, { __proto__: O, [Symbol.toPrimitive]: () => 'between' }); check('between'); Object.setPrototypeOf(A, proto); check('again');
+  wrong.slice(0, 9).concat(answers).join()") == "'1536'"
+}

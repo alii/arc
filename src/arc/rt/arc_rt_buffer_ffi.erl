@@ -3,7 +3,7 @@
 %% pieces of them. A piece that is written twice in a row is then kept beside
 %% the tree until another one is written
 -module(arc_rt_buffer_ffi).
--export([chunked/2, zeros/1, kept/1, join/1, locate/3, read_region/3, write_region/3, update/4,
+-export([chunked/2, zeros/1, join/1, locate/3, read_region/3, write_region/3, update/4,
          storage/2, stored/3, element_at/5, next_element/3, number_at/3, elements_from/3,
          is_in_bounds/2, size_of/1, with_element/6]).
 
@@ -69,17 +69,6 @@ zeros(Size) ->
         0 -> Tree;
         Last -> arc_tree_array_ffi:set(Blocks - 1, binary:part(Block, 0, Last), Tree)
     end.
-
-kept(Bin) ->
-    case shares_little(Bin) of
-        true -> Bin;
-        false -> binary:copy(Bin)
-    end.
-
-shares_little(Bin) ->
-    %% atomvm can't tell
-    erlang:system_info(machine) =:= "BEAM"
-        andalso binary:referenced_byte_size(Bin) =< 2 * byte_size(Bin).
 
 pieces(Block) when is_binary(Block) -> list_to_tuple(cut(Block, 1 bsl ?PIECE_BITS));
 pieces(Block) -> Block.
@@ -156,7 +145,7 @@ write_region(?CHUNKED(Tree, Total, Max, Written, At, Last), Off, Bin) ->
     {Tree1, Written1} = settled(Tree, Total, Written, At, Last),
     %% whole blocks of it go in as they are
     Bin1 = if
-        byte_size(Bin) >= 1 bsl ?BLOCK_BITS -> kept(Bin);
+        byte_size(Bin) >= 1 bsl ?BLOCK_BITS -> arc_bytes_ffi:kept(Bin);
         true -> Bin
     end,
     ?CHUNKED(write_blocks(Tree1, Total, Off, Bin1), Total, Max, Written1,

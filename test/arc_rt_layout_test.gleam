@@ -687,6 +687,7 @@ pub fn keys_and_elements_test() {
       #("TO_STRING_KEY", "toString"),
       #("VALUE_OF_KEY", "valueOf"),
       #("MESSAGE_KEY", "message"),
+      #("JOIN_KEY", "join"),
       #("DONE_KEY", "done"),
       #("VALUE_KEY", "value"),
       #("WRITABLE_KEY", "writable"),
@@ -1594,6 +1595,9 @@ pub fn iterator_kinds_test() {
     == tag("TOKEN_DATE_TO_PRIMITIVE")
   assert dyn(types.ErrorN(types.ErrorPrototypeToString))
     == tag("TOKEN_ERROR_TO_STRING")
+  assert dyn(types.ArrayN(types.ArrayPrototypeToString))
+    == tag("TOKEN_ARRAY_TO_STRING")
+  assert dyn(types.ArrayN(types.ArrayPrototypeJoin)) == tag("TOKEN_ARRAY_JOIN")
   let v = types.mk_object(h)
   assert tag_of(IteratorRecord(iterator: v, next_method: v))
     == tag("ITERATORRECORD_TAG")

@@ -20,9 +20,6 @@
         (?IS_HANDLE(V) orelse (is_tuple(V) andalso element(1, V) =:= js_bigint)
          orelse V =:= json_get orelse V =:= js_tdz)).
 
-%% as in limits.gleam
--define(MOST_BYTES, 268435456).
-
 %% json_write.gleam's Writer
 -record(writer, {replacer, gap, caller}).
 %% its State. Round goes up when code has run, since that can have changed anything.
@@ -565,7 +562,7 @@ ended(Line, Bracket) -> <<Line:(byte_size(Line))/binary, Bracket>>.
 members(Names, Values, Cx, Line, End, Seen, Acc, State, Before) ->
     members(Names, Values, Cx, Line, End, Seen, Acc, State, Before, none).
 
-members([_ | _], _, _, _, _, _, Acc, #state{st = St}, _, _) when byte_size(Acc) > ?MOST_BYTES ->
+members([_ | _], _, _, _, _, _, Acc, #state{st = St}, _, _) when byte_size(Acc) > ?MAX_STRING_BYTES ->
     ?GENERAL:throw_too_long(St);
 members([Name | Names], [V | Values], Cx, Line, End, Seen, Acc, State, Before, Watch) ->
     case V of
@@ -620,7 +617,7 @@ names_after(Name, Names, #writer{replacer = Replacer}) ->
     end.
 
 %% I is where the next item is
-items([_ | _], _, _, _, _, Acc, #state{st = St}, _, _, _) when byte_size(Acc) > ?MOST_BYTES ->
+items([_ | _], _, _, _, _, Acc, #state{st = St}, _, _, _) when byte_size(Acc) > ?MAX_STRING_BYTES ->
     ?GENERAL:throw_too_long(St);
 items([V | Items], Cx, Line, End, Seen, Acc, State, Before, I, Watch) when ?IS_INT(V) ->
     Acc1 = <<Acc/binary, Before, Line/binary, (integer_to_binary(V))/binary>>,

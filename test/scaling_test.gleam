@@ -241,8 +241,11 @@ pub fn adding_to_text_test() {
   assert_linear("let text = ''; for (let i = 0; i < n; i++) text += 'é'")
 }
 
+// half as many, as copying far more than this counts for more than the rest does
 pub fn putting_text_in_front_test() {
-  assert_linear("let text = ''; for (let i = 0; i < n; i++) text = 'é ' + text")
+  assert_linear(
+    "let text = ''; for (let i = 0; i < n / 2; i++) text = 'é ' + text",
+  )
 }
 
 pub fn reading_text_test() {

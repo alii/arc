@@ -6,6 +6,7 @@
 
 -include("arc_rt_layout.hrl").
 
+-define(REALM_OPS, 'arc@rt@builtins@realm_ops').
 -define(CELL_AT(St, Id), (arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)))).
 -define(UNLESS_MISS(St, Call), (case Call of miss -> miss; V -> {V, St} end)).
 -define(PLAINLY(Call), (case Call of not_plain -> miss; Answer -> Answer end)).
@@ -87,16 +88,25 @@ of_string(St, string_prototype_char_code_at, This, [I], _)
   when is_binary(This), is_integer(I), I >= 0, I < byte_size(This) ->
     <<_:I/binary, Code, _/binary>> = This,
     {Code, St};
-of_string(St, string_prototype_char_code_at, This, Args, Token) -> plain(St, Token, This, Args);
 of_string(St, string_prototype_symbol_iterator = Which, This, _, _) ->
     ?IF_DONE(arc_rt_iterators_ffi:made(St, Which, This));
-of_string(St, string_constructor, _, [V | _], _) when ?IS_NUM(V); is_binary(V) ->
-    {arc_rt_ops_ffi:str_of(V), St};
-of_string(St, Which, This, Args, _) when is_binary(This) ->
-    case arc_rt_string_ffi:ascii_method(Which, This, Args) of
+of_string(St, string_prototype_split = Which, This, Args, _) when ?IS_STR(This) ->
+    case arc_rt_string_ffi:split(This, Args) of
         miss -> of_regexp(St, Which, This, Args);
-        V when is_binary(V), byte_size(V) >= ?LONG_TEXT -> arc_rt_string_ffi:made({V, St}, Which);
+        Pieces -> ?REALM_OPS:new_array_of(St, Pieces)
+    end;
+of_string(St, Which, This, Args, _) when ?IS_STR(This) ->
+    case arc_rt_string_ffi:method(Which, This, Args) of
+        miss -> of_regexp(St, Which, This, Args);
+        V when ?IS_LONG_STR(V) -> arc_rt_string_ffi:made({V, St}, Which);
         V -> {V, St}
+    end;
+of_string(St, Which, _, Args, _)
+  when Which =:= string_constructor; Which =:= string_from_char_code;
+       Which =:= string_from_code_point ->
+    case arc_rt_string_ffi:function(Which, Args) of
+        V when ?IS_LONG_STR(V) -> arc_rt_string_ffi:made({V, St}, Which);
+        V -> ?UNLESS_MISS(St, V)
     end;
 of_string(St, Which, This, Args, _) -> of_regexp(St, Which, This, Args).
 
@@ -153,6 +163,8 @@ of_array(St, Which, This, Args, Token) ->
         array_prototype_values -> ?IF_DONE(arc_rt_iterators_ffi:made(St, Which, This));
         array_prototype_keys -> ?IF_DONE(arc_rt_iterators_ffi:made(St, Which, This));
         array_prototype_entries -> ?IF_DONE(arc_rt_iterators_ffi:made(St, Which, This));
+        array_prototype_to_string when ?IS_HANDLE(This) ->
+            ?IF_DONE(arc_rt_to_primitive_ffi:joined(St, This));
         _ when Which =:= array_prototype_for_each; Which =:= array_prototype_map;
                Which =:= array_prototype_filter; Which =:= array_prototype_reduce;
                Which =:= array_prototype_some; Which =:= array_prototype_every;
