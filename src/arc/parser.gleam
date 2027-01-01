@@ -62,21 +62,23 @@ import arc/parser/lexer
 import arc/parser/number
 import arc/parser/regex
 import arc/parser/token.{
-  type Token, type TokenKind, AmpersandAmpersandEqual, AmpersandEqual, Arrow, As,
-  Async, Await, Bang, Binary, BinaryOperator, Break, CaretEqual, Case, Catch,
-  Class, Coalesce, Colon, Comma, Const, Continue, Debugger, Default, Delete, Do,
-  Dot, DotDotDot, Else, Eof, Equal, Export, Extends, FalseLiteral, Finally, For,
-  From, Function, GreaterThanGreaterThanEqual,
-  GreaterThanGreaterThanGreaterThanEqual, Identifier, If, Illegal, Import, In,
-  LeftBrace, LeftBracket, LeftParen, LessThanLessThanEqual, Let, LexFailure,
-  Minus, MinusEqual, MinusMinus, New, Null, Number, Of, PercentEqual, PipeEqual,
-  PipePipeEqual, Plus, PlusEqual, PlusPlus, Question, QuestionDot,
-  QuestionQuestionEqual, Return, RightBrace, RightBracket, RightParen, Semicolon,
-  ShortCircuit, Slash, SlashEqual, Star, StarEqual, StarStar, StarStarEqual,
-  Static, StringLiteral, Super, Switch, TemplateHead, TemplateLiteral, This,
-  Throw, Tilde, TrueLiteral, Try, Typeof, Undefined, Var, Void, While, With,
-  Yield, assignment_op, binary_operator, is_contextual_keyword,
-  is_identifier_or_keyword, is_keyword_as_identifier, is_reserved_word_kind,
+  type Source, type Spelling, type TokenKind, type Tokens,
+  AmpersandAmpersandEqual, AmpersandEqual, Arrow, As, Async, Await, Bang, Binary,
+  BinaryOperator, Break, CaretEqual, Case, Catch, Class, Coalesce, Colon, Comma,
+  Const, Continue, Debugger, Default, Delete, Do, Dot, DotDotDot, Else, Eof,
+  Equal, Escaped, Export, Extends, FalseLiteral, Finally, For, From, Function,
+  GreaterThanGreaterThanEqual, GreaterThanGreaterThanGreaterThanEqual,
+  Identifier, If, Illegal, Import, In, LeftBrace, LeftBracket, LeftParen, Legacy,
+  LessThanLessThanEqual, Let, LexFailure, Minus, MinusEqual, MinusMinus,
+  ModuleSource, New, Null, Number, Of, PercentEqual, PipeEqual, PipePipeEqual,
+  Plus, PlusEqual, PlusPlus, Question, QuestionDot, QuestionQuestionEqual,
+  Return, RightBrace, RightBracket, RightParen, ScriptSource, Semicolon,
+  ShortCircuit, Slash, SlashEqual, Source, Star, StarEqual, StarStar,
+  StarStarEqual, Static, StringLiteral, Super, Switch, TemplateHead,
+  TemplateLiteral, This, Throw, Tilde, Token, TrueLiteral, Try, Typeof,
+  Undefined, Unread, Var, Void, While, With, Yield, assignment_op,
+  binary_operator, is_contextual_keyword, is_identifier_or_keyword,
+  is_keyword_as_identifier, is_reserved_word_kind,
 }
 import gleam/bit_array
 import gleam/bool
@@ -195,9 +197,8 @@ type GrammarContext {
 
 type Parser {
   Parser(
-    // bounded prefetch window, not the whole file
-    tokens: List(Token),
-    scan: lexer.Scanner,
+    // the current token, which holds those read after it
+    tokens: Tokens,
     mode: ParseMode,
     prev_line: Int,
     prev_end: Int,
@@ -333,13 +334,12 @@ fn init_parser(
 
 // a parser whose first token is the one at pos, which is on this line
 fn parser_at(bytes: BitArray, mode: ParseMode, pos: Int, line: Int) -> Parser {
-  let #(source_kind, code_kind) = case mode {
-    Module -> #(lexer.ModuleSource, scope.Module)
-    Script -> #(lexer.ScriptSource, scope.Script)
+  let code_kind = case mode {
+    Module -> scope.Module
+    Script -> scope.Script
   }
-  ensure_current(Parser(
-    tokens: [],
-    scan: lexer.scanner_at(bytes, pos, line, source_kind),
+  Parser(
+    tokens: tokens_at(bytes, mode, pos, line),
     mode:,
     prev_line: line,
     prev_end: pos,
@@ -387,7 +387,18 @@ fn parser_at(bytes: BitArray, mode: ParseMode, pos: Int, line: Int) -> Parser {
     scopes: scope_builder.init(code_kind, bytes),
     waiting: NoneWait,
     called_now_at: -1,
-  ))
+  )
+}
+
+fn tokens_at(bytes: BitArray, mode: ParseMode, pos: Int, line: Int) -> Tokens {
+  lexer.read(Unread(pos:, line:, source: source_of(bytes, mode)))
+}
+
+fn source_of(bytes: BitArray, mode: ParseMode) -> Source {
+  Source(bytes:, kind: case mode {
+    Module -> ModuleSource
+    Script -> ScriptSource
+  })
 }
 
 /// parses one plain function alone from where it starts in `bytes`, as the
@@ -4200,7 +4211,7 @@ fn try_arrow_function(
       let same_line = token_line_at(p, 1) == token_line_at(p, 0)
       case peek_at(p, 1) {
         LeftParen if same_line ->
-          case paren_arrow_ahead(look_skip(look_skip(look_from(p)))) {
+          case paren_arrow_ahead(token_at(p.tokens, 2)) {
             True -> try_paren_arrow(p, advance(advance(p)), is_async: True)
             False -> Error(NotAnArrow)
           }
@@ -4219,7 +4230,7 @@ fn try_arrow_function(
         _ -> Error(NotAnArrow)
       }
     LeftParen ->
-      case paren_arrow_ahead(look_skip(look_from(p))) {
+      case paren_arrow_ahead(next_token(p.tokens)) {
         True -> try_paren_arrow(p, advance(p), is_async: False)
         False -> Error(NotAnArrow)
       }
@@ -4228,36 +4239,34 @@ fn try_arrow_function(
 }
 
 // cheap bracket-balance scan like quickjs js_parse_skip_parens_token
-fn paren_arrow_ahead(look: Look) -> Bool {
-  let #(first, look) = look_next(look)
-  case first.kind {
+fn paren_arrow_ahead(tokens: Tokens) -> Bool {
+  case kind_of(tokens) {
     RightParen | DotDotDot -> True
-    LeftBracket | LeftBrace -> balanced_arrow_ahead(look, 2, 64)
+    LeftBracket | LeftBrace -> balanced_arrow_ahead(next_token(tokens), 2, 64)
     kind ->
       is_binding_ident_token(kind)
       && {
-        let #(second, look) = look_next(look)
-        case second.kind {
-          RightParen -> { look_next(look).0 }.kind == Arrow
-          Comma | Equal -> balanced_arrow_ahead(look, 1, 64)
+        let second = next_token(tokens)
+        case kind_of(second) {
+          RightParen -> kind_of(next_token(second)) == Arrow
+          Comma | Equal -> balanced_arrow_ahead(next_token(second), 1, 64)
           _ -> False
         }
       }
   }
 }
 
-fn balanced_arrow_ahead(look: Look, depth: Int, budget: Int) -> Bool {
+fn balanced_arrow_ahead(tokens: Tokens, depth: Int, budget: Int) -> Bool {
   use <- bool.guard(budget <= 0, True)
-  let #(token, look) = look_next(look)
-  case token.kind {
+  case kind_of(tokens) {
     LeftParen | LeftBracket | LeftBrace ->
-      balanced_arrow_ahead(look, depth + 1, budget - 1)
-    RightParen if depth == 1 -> { look_next(look).0 }.kind == Arrow
+      balanced_arrow_ahead(next_token(tokens), depth + 1, budget - 1)
+    RightParen if depth == 1 -> kind_of(next_token(tokens)) == Arrow
     RightBracket | RightBrace if depth == 1 -> False
     RightParen | RightBracket | RightBrace ->
-      balanced_arrow_ahead(look, depth - 1, budget - 1)
+      balanced_arrow_ahead(next_token(tokens), depth - 1, budget - 1)
     Slash | SlashEqual | TemplateHead | Illegal | LexFailure(_) | Eof -> True
-    _ -> balanced_arrow_ahead(look, depth, budget - 1)
+    _ -> balanced_arrow_ahead(next_token(tokens), depth, budget - 1)
   }
 }
 
@@ -5329,21 +5338,20 @@ fn parse_template_substitutions(
   }
 }
 
-// the window past } is garbage, so rescan it like a regex
+// only the parser knows that this } ends a substitution
 fn template_continuation(p: Parser) -> Parser {
-  let #(token, scan) =
-    lexer.scan_template_continuation(
-      p.bytes,
-      pos_of(p),
-      line_of(p),
-      p.scan.source_kind,
-    )
-  Parser(..p, tokens: [token], scan:)
+  let source = source_of(p.bytes, p.mode)
+  let tokens = lexer.read_template_continuation(source, pos_of(p), line_of(p))
+  Parser(..p, tokens:)
 }
 
 // raw quasi text with line terminators normalised (§12.9.6 trv)
 fn template_span_raw(p: Parser, trailing: Int) -> String {
-  bytes.unsafe_slice(p.bytes, pos_of(p) + 1, peek_raw_len(p) - 1 - trailing)
+  bytes.unsafe_slice(
+    p.bytes,
+    pos_of(p) + 1,
+    end_of(p) - pos_of(p) - 1 - trailing,
+  )
   |> string.replace("\r\n", "\n")
   |> string.replace("\r", "\n")
 }
@@ -5965,7 +5973,6 @@ fn parse_regex_literal(
   )
   let pattern =
     bytes.unsafe_slice(p.bytes, body_start, end_pos - 1 - body_start)
-  // window past / is garbage; relex after the flags
   let p2 = rescan_from(p, flags_end)
   let span = new_span(start: start_pos, end: flags_end)
   Ok(#(p2, ast.RegExpLiteral(pattern:, flags: flags.text, span:)))
@@ -5974,14 +5981,11 @@ fn parse_regex_literal(
 // pos is on the current line; rescanned constructs never span lines
 fn rescan_from(p: Parser, pos: Int) -> Parser {
   let line = line_of(p)
-  ensure_current(
-    Parser(
-      ..p,
-      tokens: [],
-      scan: lexer.scanner_at(p.bytes, pos, line, p.scan.source_kind),
-      prev_line: line,
-      prev_end: pos,
-    ),
+  Parser(
+    ..p,
+    tokens: tokens_at(p.bytes, p.mode, pos, line),
+    prev_line: line,
+    prev_end: pos,
   )
 }
 
@@ -5998,7 +6002,7 @@ fn parse_module_specifier(
     Error(ExpectedModuleSpecifier(pos_of(p))),
   )
   use value <- result.map(module_specifier_value(p))
-  #(advance(p), ModuleSpecifier(value:, end: pos_of(p) + peek_raw_len(p)))
+  #(advance(p), ModuleSpecifier(value:, end: end_of(p)))
 }
 
 fn expect_from_module_specifier(
@@ -6587,7 +6591,7 @@ fn parse_export_specifier(
 // p is at a body {; apply its directive prologue
 fn apply_body_use_strict(p: Parser) -> Result(Parser, ParseError) {
   use <- bool.guard(peek(p) != LeftBrace, Ok(p))
-  let body = look_skip(look_from(p))
+  let body = next_token(p.tokens)
   case p.ctx.strict, p.ctx.has_non_simple_param {
     False, _ -> scan_directive_prologue(p, body)
     // use strict with non-simple params is an error even if already strict
@@ -6602,76 +6606,64 @@ fn apply_body_use_strict(p: Parser) -> Result(Parser, ParseError) {
   }
 }
 
-// pure lookahead; never advances the real scan (rescan invariant)
-type Look {
-  Look(tokens: List(Token), scan: lexer.Scanner)
-}
-
-fn look_from(p: Parser) -> Look {
-  Look(tokens: p.tokens, scan: p.scan)
-}
-
-// lexer errors surface as Illegal, never accepted here
-fn look_next(look: Look) -> #(Token, Look) {
-  case look.tokens {
-    [token, ..rest] -> #(token, Look(..look, tokens: rest))
-    [] -> {
-      let #(token, scan) = lexer.scan_next(look.scan)
-      #(token, Look(tokens: [], scan:))
-    }
+// pure lookahead: reads on without moving the parser
+fn next_token(tokens: Tokens) -> Tokens {
+  case tokens {
+    Token(rest:, ..) -> lexer.look(rest)
+    Unread(..) -> tokens
   }
 }
 
-fn look_at(look: Look, n: Int) -> Token {
-  let #(token, look) = look_next(look)
-  case n <= 0 || token.kind == Eof {
-    True -> token
-    False -> look_at(look, n - 1)
+fn token_at(tokens: Tokens, n: Int) -> Tokens {
+  case n {
+    0 -> tokens
+    _ -> token_at(next_token(tokens), n - 1)
   }
 }
 
-fn look_skip(look: Look) -> Look {
-  let #(_, look) = look_next(look)
-  look
+fn kind_of(tokens: Tokens) -> TokenKind {
+  case tokens {
+    Token(kind:, ..) -> kind
+    Unread(..) -> Eof
+  }
 }
 
-fn look_skip_semicolon(look: Look) -> Look {
-  let #(token, after) = look_next(look)
-  case token.kind {
-    Semicolon -> after
-    _ -> Look(tokens: [token, ..after.tokens], scan: after.scan)
+fn skip_semicolon(tokens: Tokens) -> Tokens {
+  case kind_of(tokens) {
+    Semicolon -> next_token(tokens)
+    _ -> tokens
   }
 }
 
 // Some(directives before use strict) when present
-fn prologue_use_strict(look: Look, seen: List(Token)) -> Option(List(Token)) {
-  let #(token, look) = look_next(look)
-  case token.kind {
-    StringLiteral ->
-      case token.value {
-        "use strict" -> Some(seen)
-        _ -> prologue_use_strict(look_skip_semicolon(look), [token, ..seen])
-      }
+fn prologue_use_strict(
+  tokens: Tokens,
+  seen: List(Spelling),
+) -> Option(List(Spelling)) {
+  case tokens {
+    Token(kind: StringLiteral, value: "use strict", ..) -> Some(seen)
+    Token(kind: StringLiteral, spelling:, ..) ->
+      prologue_use_strict(skip_semicolon(next_token(tokens)), [spelling, ..seen])
     _ -> None
   }
 }
 
-fn prologue_has_use_strict(look: Look) -> Bool {
-  option.is_some(prologue_use_strict(look, []))
+fn prologue_has_use_strict(tokens: Tokens) -> Bool {
+  option.is_some(prologue_use_strict(tokens, []))
 }
 
 fn apply_directive_prologue(p: Parser) -> Result(Parser, ParseError) {
   case p.ctx.strict {
     True -> Ok(p)
-    False -> scan_directive_prologue(p, look_from(p))
+    False -> scan_directive_prologue(p, p.tokens)
   }
 }
 
 fn scan_directive_prologue(
   p: Parser,
-  look: Look,
+  tokens: Tokens,
 ) -> Result(Parser, ParseError) {
-  case prologue_use_strict(look, []) {
+  case prologue_use_strict(tokens, []) {
     None -> Ok(p)
     Some(seen_directives) -> {
       use Nil <- result.try(check_retroactive_octals(p, seen_directives))
@@ -6689,10 +6681,10 @@ fn scan_directive_prologue(
 // annex b escapes before use strict are retroactively illegal
 fn check_retroactive_octals(
   p: Parser,
-  seen_directives: List(Token),
+  seen_directives: List(Spelling),
 ) -> Result(Nil, ParseError) {
   use <- bool.guard(
-    list.any(seen_directives, fn(token) { token.annex_b_legacy }),
+    list.contains(seen_directives, Legacy),
     Error(OctalEscapeStrictMode(pos_of(p))),
   )
   Ok(Nil)
@@ -6850,84 +6842,54 @@ fn restore_outer_context(p: Parser, outer: Parser) -> Parser {
 }
 
 fn peek(p: Parser) -> TokenKind {
-  case p.tokens {
-    [token.Token(kind: k, ..), ..] -> k
-    [] -> Eof
-  }
+  kind_of(p.tokens)
 }
 
 // bounded pure lookahead; deepest grammar lookahead is 3
-fn peek_token_at(p: Parser, n: Int) -> Token {
-  look_at(look_from(p), n)
-}
-
 fn peek_at(p: Parser, n: Int) -> TokenKind {
-  case n, p.tokens {
-    0, _ -> peek(p)
-    1, [_, token.Token(kind: k, ..), ..] -> k
-    _, _ -> {
-      let token.Token(kind: k, ..) = peek_token_at(p, n)
-      k
-    }
-  }
+  kind_of(token_at(p.tokens, n))
 }
 
 fn peek_value(p: Parser) -> String {
-  case p.tokens {
-    [token.Token(value: v, ..), ..] -> v
-    [] -> ""
-  }
+  peek_value_at(p, 0)
 }
 
 fn peek_value_at(p: Parser, n: Int) -> String {
-  case n {
-    0 -> peek_value(p)
-    _ -> {
-      let token.Token(kind:, value:, ..) = peek_token_at(p, n)
-      case kind {
-        Eof -> ""
-        _ -> value
-      }
-    }
+  case token_at(p.tokens, n) {
+    Token(value:, ..) -> value
+    Unread(..) -> ""
   }
 }
 
 // escaped contextual keywords are not keywords (§12.7.2)
 fn peek_had_escape(p: Parser) -> Bool {
   case p.tokens {
-    [token.Token(had_escape: e, ..), ..] -> e
-    [] -> False
+    Token(spelling: Escaped, ..) -> True
+    _ -> False
   }
 }
 
 // annex b legacy forms that strict code forbids; the lexer decides them
 fn peek_annex_b_legacy(p: Parser) -> Bool {
   case p.tokens {
-    [token.Token(annex_b_legacy: legacy, ..), ..] -> legacy
-    [] -> False
-  }
-}
-
-fn peek_raw_len(p: Parser) -> Int {
-  case p.tokens {
-    [token.Token(raw_len: rl, ..), ..] -> rl
-    [] -> 0
+    Token(spelling: Legacy, ..) -> True
+    _ -> False
   }
 }
 
 fn pos_of(p: Parser) -> Int {
+  p.tokens.pos
+}
+
+fn end_of(p: Parser) -> Int {
   case p.tokens {
-    [token.Token(pos:, ..), ..] -> pos
-    [] -> 0
+    Token(end:, ..) -> end
+    Unread(pos:, ..) -> pos
   }
 }
 
 fn span_of(p: Parser) -> ast.Span {
-  case p.tokens {
-    [token.Token(pos:, raw_len:, ..), ..] ->
-      new_span(start: pos, end: pos + raw_len)
-    [] -> ast.no_span
-  }
+  new_span(start: pos_of(p), end: end_of(p))
 }
 
 // after.prev_end, or next token start when nothing was consumed
@@ -6951,64 +6913,18 @@ fn span_from(start: Int, p_after: Parser) -> ast.Span {
   new_span(start:, end: p_after.prev_end)
 }
 
-// falls back to the previous line at eof
 fn line_of(p: Parser) -> Int {
-  case p.tokens {
-    [token.Token(line:, ..), ..] -> line
-    [] -> p.prev_line
-  }
+  p.tokens.line
 }
 
+// matches on the whole record, so that copying its fields needs no checks
 fn advance(p: Parser) -> Parser {
-  case p.tokens {
-    [token.Token(line:, pos:, raw_len:, ..), ..rest] -> {
-      let prev_end = pos + raw_len
-      case rest {
-        [] -> {
-          let #(token, scan) = lexer.scan_next(p.scan)
-          refill_window(p, token, scan, line, prev_end)
-        }
-        [token] -> refill_window(p, token, p.scan, line, prev_end)
-        _ -> Parser(..p, tokens: rest, prev_line: line, prev_end:)
-      }
-    }
-    [] -> p
-  }
-}
-
-// one token of lookahead, never past a token the parser may rescan
-fn refill_window(
-  p: Parser,
-  token: Token,
-  scan: lexer.Scanner,
-  prev_line: Int,
-  prev_end: Int,
-) -> Parser {
-  case may_rescan(token.kind) {
-    True -> Parser(..p, tokens: [token], scan:, prev_line:, prev_end:)
-    False -> {
-      let #(next, scan) = lexer.scan_next(scan)
-      Parser(..p, tokens: [token, next], scan:, prev_line:, prev_end:)
-    }
-  }
-}
-
-// one token lookahead, never past / /= or }
-fn may_rescan(kind: TokenKind) -> Bool {
-  case kind {
-    Slash | SlashEqual | RightBrace | Eof | LexFailure(_) -> True
-    _ -> False
-  }
-}
-
-// lexer errors arrive as a zero-length LexFailure token
-fn ensure_current(p: Parser) -> Parser {
-  case p.tokens {
-    [] -> {
-      let #(token, scan) = lexer.scan_next(p.scan)
-      Parser(..p, tokens: [token], scan:)
-    }
-    _ -> p
+  case p {
+    Parser(tokens: Token(line:, end:, rest: Token(..) as tokens, ..), ..) ->
+      Parser(..p, tokens:, prev_line: line, prev_end: end)
+    Parser(tokens: Token(line:, end:, rest: Unread(..) as unread, ..), ..) ->
+      Parser(..p, tokens: lexer.read(unread), prev_line: line, prev_end: end)
+    Parser(tokens: Unread(..), ..) -> p
   }
 }
 
@@ -7061,18 +6977,14 @@ fn eat_semicolon(p: Parser) -> Result(Parser, ParseError) {
 }
 
 fn has_line_break_before(p: Parser) -> Bool {
-  case p.tokens {
-    [token.Token(line: current_line, ..), ..] -> current_line > p.prev_line
-    [] -> True
-  }
+  line_of(p) > p.prev_line
 }
 
 fn token_line_at(p: Parser, n: Int) -> Int {
-  let token.Token(kind:, line:, ..) = peek_token_at(p, n)
-  case kind {
+  case token_at(p.tokens, n) {
     // -1 past eof so line comparisons never match
-    Eof -> -1
-    _ -> line
+    Token(kind: Eof, ..) | Unread(..) -> -1
+    Token(line:, ..) -> line
   }
 }
 
