@@ -238,32 +238,29 @@ named_plain(Kind, K) -> ?NAMED_KEY_IS_PLAIN(Kind, K).
 birth_plain(Birth, K) ->
     ?LAZY_KEY_IS_PLAIN(Birth, K).
 
-%% holes miss so the full path walks the proto chain
+-define(NEGATIVE_KEY(N), (arc_bytecode_key_ffi:named(integer_to_binary(N)))).
+
+%% much code reads on until an element is undefined, so what isn't there is looked for
+%% on the proto chain here too
 get_elem(St, Id, Idx) when ?IS_HANDLE(Id), ?IS_INT(Idx), Idx >= 0 ->
     Cells = element(?AGENT_CELLS, St),
     case arena_get(Id, Cells) of
-        {?SARRAY_TAG, Items, _} ->
+        {?SARRAY_TAG, Items, Proto} ->
             case arc_tree_array_ffi:get_or_hole(Idx, Items) of
-                ?ELEMS_HOLE -> miss;
+                ?ELEMS_HOLE -> elem_lacking(Cells, Proto, Idx);
                 V -> V
             end;
-        {?SARGUMENTS_TAG, Items, _, _} ->
+        {?SARGUMENTS_TAG, Items, _, _} = Cell ->
             case arc_tree_array_ffi:get_or_hole(Idx, Items) of
-                ?ELEMS_HOLE -> miss;
+                ?ELEMS_HOLE -> elem_lacking(Cells, ?PROTO_OF(Cell), Idx);
                 V -> V
             end;
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, Elems, _} ->
-            if
-                Idx >= Length -> miss;
-                Props =:= #{} -> elem_read(Elems, Idx);
-                is_map_key(?INDEX_SLOT(Idx), Props) -> miss;
-                true -> elem_read(Elems, Idx)
-            end;
-        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, _, Props, Elems, _} ->
-            case is_map_key(?INDEX_SLOT(Idx), Props) of
-                true -> miss;
-                false -> elem_read(Elems, Idx)
-            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, Proto, _, _, _} when Idx >= Length ->
+            elem_lacking(Cells, Proto, Idx);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, Proto, Props, Elems, _} ->
+            own_elem(Cells, Proto, Props, Elems, Idx);
+        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, Proto, Props, Elems, _} ->
+            own_elem(Cells, Proto, Props, Elems, Idx);
         %% §10.4.5.4 an index out of the view reads undefined, no proto walk
         {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, Buf, ElemKind, Offset, Len},
          _, _, _, _} when ?IS_HANDLE(Buf), Idx =< ?MAX_ARRAY_INDEX ->
@@ -293,10 +290,10 @@ get_elem(St, Id, Idx) when ?IS_HANDLE(Id), ?IS_INT(Idx), Idx >= 0 ->
             end;
         _ -> miss
     end;
-get_elem(_, S, Idx) when ?IS_INT(Idx), ?IS_STR(S) ->
+get_elem(St, S, Idx) when ?IS_INT(Idx), Idx >= 0, ?IS_STR(S) ->
     case arc_rt_js_string_ffi:char_at(S, Idx) of
         {?SOME, Ch} -> Ch;
-        ?NONE -> miss
+        ?NONE -> elem_lacking(element(?AGENT_CELLS, St), {?SOME, string_proto(St)}, Idx)
     end;
 get_elem(St, Obj, Key) when ?IS_HANDLE(Obj), ?IS_STR(Key) ->
     case arc_rt_val_ffi:property_key_of(Key) of
@@ -307,9 +304,34 @@ get_elem(St, Obj, Key) when ?IS_HANDLE(Obj), ?IS_STR(Key) ->
     end;
 get_elem(St, Id, {?KEY_SYMBOL, _, _} = K) when ?IS_HANDLE(Id) ->
     object_get(St, Id, K, undefined);
+%% a negative number is a name like any other
+get_elem(St, Id, Idx) when ?IS_HANDLE(Id), ?IS_INT(Idx) ->
+    object_get(St, Id, ?NEGATIVE_KEY(Idx), undefined);
+get_elem(St, S, Idx) when ?IS_STR(S), ?IS_INT(Idx) ->
+    object_get(St, string_proto(St), ?NEGATIVE_KEY(Idx), undefined);
 get_elem(_, _, _) -> miss.
 
--compile({inline, [elem_read/2, elem_overwrite/3]}).
+string_proto(St) ->
+    element(?BUILTINPAIR_PROTOTYPE, element(?REALM_STRING, element(?AGENT_REALM, St))).
+
+own_elem(Cells, Proto, Props, Elems, Idx) ->
+    case Props =/= #{} andalso is_map_key(?INDEX_SLOT(Idx), Props) of
+        true -> miss;
+        false ->
+            case elem_read(Elems, Idx) of
+                miss -> elem_lacking(Cells, Proto, Idx);
+                V -> V
+            end
+    end.
+
+elem_lacking(Cells, Proto, Idx) when Idx =< ?MAX_ARRAY_INDEX ->
+    case chain_lacks_index(Cells, Proto, Idx, ?MAX_PROTO_HOPS) of
+        true -> undefined;
+        false -> miss
+    end;
+elem_lacking(_, _, _) -> miss.
+
+-compile({inline, [elem_read/2, elem_overwrite/3, string_proto/1]}).
 elem_read({?ELEMS_DENSE, {?VEC_TAG, _, _, _, _, _} = A}, Idx) ->
     case arc_tree_array_ffi:get_or_hole(Idx, A) of
         ?ELEMS_HOLE -> miss;
@@ -367,6 +389,15 @@ put_field(St, Id, K, V, Create)
         {?SCLOSURE_TAG, Template, _, _, _} = Cell when ?CLOSURE_KEY_IS_PLAIN(Template, K) ->
             put_prop(St, Cells, Id, arc_rt_store_ffi:opened(Cell), K, ?KEY_ID(K), ?KEY_TEXT(K), V,
                      Create);
+        {?SARRAY_TAG, Items, Proto}
+          when is_integer(V), V >= 0, ?KEY_ID(K) =:= ?KEY_ID(?LENGTH_KEY) ->
+            case ?ITEM_COUNT(Items) of
+                V -> St;
+                Length when V < Length ->
+                    Cell = {?SARRAY_TAG, arc_tree_array_ffi:resize(Items, V), Proto},
+                    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells));
+                _ -> miss
+            end;
         _ -> miss
     end;
 put_field(_, _, _, _, _) -> miss.
@@ -531,6 +562,8 @@ put_elem(St, Obj, Key, V) when ?IS_HANDLE(Obj), ?IS_STR(Key) ->
     end;
 put_elem(St, Obj, {?KEY_SYMBOL, _, _} = K, V) when ?IS_HANDLE(Obj) ->
     put_field(St, Obj, K, V, true);
+put_elem(St, Obj, Idx, V) when ?IS_HANDLE(Obj), ?IS_INT(Idx) ->
+    put_field(St, Obj, ?NEGATIVE_KEY(Idx), V, true);
 put_elem(_, _, _, _) -> miss.
 
 put_item(St, Cells, Id, Items, Proto, Idx, V) ->
@@ -545,11 +578,27 @@ put_item(St, Cells, Id, Items, Proto, Idx, V) ->
                                      arc_rt_arena_ffi:set(Id, Cell, Cells)),
                     ?GROWN(St1, Length, max(Length, Idx + 1))
             end;
-        false -> miss;
+        false -> put_item_past(St, Cells, Id, Items, Proto, Idx, V);
         Items1 ->
             setelement(?AGENT_CELLS, St,
                        arc_rt_arena_ffi:set(Id, {?SARRAY_TAG, Items1, Proto}, Cells))
     end.
+
+%% leaves a gap
+put_item_past(St, Cells, Id, Items, Proto, Idx, V) when Idx =< ?MAX_DENSE_INDEX ->
+    case arc_rt_obj_ffi:chain_takes_index_write(St, Cells, Proto, Idx) of
+        false -> miss;
+        Free ->
+            Length = ?ITEM_COUNT(Items),
+            case arc_rt_elements_ffi:set({?ELEMS_DENSE, Items}, Idx, V) of
+                {?ELEMS_DENSE, Items1} ->
+                    St1 = setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
+                                     arc_rt_arena_ffi:set(Id, {?SARRAY_TAG, Items1, Proto}, Cells)),
+                    ?GROWN(St1, Length, Idx + 1);
+                _ -> miss
+            end
+    end;
+put_item_past(_, _, _, _, _, _, _) -> miss.
 
 %% an empty `{}` given its first name through a computed key is a dictionary
 put_first_key(St, Id, K, V) when tuple_size(St) =:= ?AGENT_SIZE ->
@@ -599,6 +648,9 @@ chain_lacks_index(Cells, {?SOME, P}, Idx, Fuel) ->
                 andalso chain_lacks_index(Cells, Proto, Idx, Fuel - 1);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, Proto, _, _, _}
           when Idx >= Length ->
+            chain_lacks_index(Cells, Proto, Idx, Fuel - 1);
+        {?SOBJECT_TAG, {?STRINGOBJ_TAG, <<>>}, Proto, Props, ?ELEMS_NONE, _}
+          when not is_map_key(?INDEX_SLOT(Idx), Props) ->
             chain_lacks_index(Cells, Proto, Idx, Fuel - 1);
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             index_kind_is_plain(element(?SOBJECT_KIND, Cell))

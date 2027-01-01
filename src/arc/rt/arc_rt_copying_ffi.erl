@@ -385,6 +385,7 @@ for_in(St, Obj) when ?IS_HANDLE(Obj) ->
             end;
         _ -> for_in_whole(St, Cells, Obj)
     end;
+for_in(St, Nothing) when ?IS_NULLISH(Nothing) -> {plain_keys, [], St};
 for_in(_, _) -> miss.
 
 %% the keys that a loop over Obj has yet to go to. An object that still has the shape

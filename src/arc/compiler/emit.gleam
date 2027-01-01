@@ -4852,7 +4852,7 @@ fn emit_default_if_undefined(
   emit_ir(e, IrLabel(has_val))
 }
 
-// [src, key_n, .., key_1, ..], keys kept only for rest; ToObject first
+// §8.6.2 [src, key_n, .., key_1, ..], keys kept only for rest
 fn emit_object_pattern(
   e: Emitter,
   properties: List(prop),
@@ -4860,7 +4860,7 @@ fn emit_object_pattern(
   emit_prop emit_prop: fn(Emitter, prop, Int) ->
     Result(#(Int, Emitter), EmitError),
 ) -> Result(Emitter, EmitError) {
-  let e = emit_op(e, opcode.ToObject)
+  let e = emit_op(e, opcode.RequireObjectCoercible)
   use #(_excluded_key_count, e) <- result.map(
     list.try_fold(properties, #(0, e), fn(acc, prop) {
       let #(excluded_key_count, e) = acc

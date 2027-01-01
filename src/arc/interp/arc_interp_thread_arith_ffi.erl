@@ -509,6 +509,15 @@ compare(Op, local_const, I, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_PLA
 ?COMPARE_SAME(strict_eq, ?ONE_TERM_EACH);
 ?COMPARE_SAME(loose_eq, ?ALIKE_TERMS).
 
+%% two words are === only when they are one, and so is a word and anything else
+compare_general(T, St, ?ENV, Yes, No, _, X, Y, strict_eq)
+  when X =/= js_tdz, Y =/= js_tdz, (?IS_WORD(X) orelse ?IS_WORD(Y)) ->
+    if X =:= Y -> ?GO(Yes, T, St);
+       true -> ?GO(No, T, St)
+    end;
+compare_general(T, St, ?ENV, Yes, No, _, X, Y, strict_eq)
+  when is_binary(X), ?IS_NUM(Y); ?IS_NUM(X), is_binary(Y) ->
+    ?GO(No, T, St);
 compare_general(T, St, ?ENV, Yes, No, P, X, Y, Op) when Op =:= strict_eq; Op =:= loose_eq ->
     ?ALIKE(?GO(Yes, T, St), ?GO(No, T, St), decide(T, St, ?ENV, Yes, No, P, X, Y, Op));
 compare_general(T, St, ?ENV, Yes, No, P, X, Y, Op) -> decide(T, St, ?ENV, Yes, No, P, X, Y, Op).
