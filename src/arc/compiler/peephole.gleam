@@ -92,66 +92,53 @@ fn peephole(code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
     // postfix update statement on a plain local
     [
       IrFinal(opcode.GetLocal(i)),
-      IrFinal(opcode.UnaryOp(opcode.Pos)),
+      IrFinal(opcode.UnaryOp(opcode.ToNumeric)),
       IrFinal(opcode.Dup),
-      IrFinal(opcode.PushConst(c)),
-      IrBinOp(kind),
+      IrFinal(opcode.UnaryOp(opcode.Increment)),
       IrFinal(opcode.PutLocal(j)),
       IrFinal(opcode.Pop),
       ..rest
     ]
       if i == j
-    -> {
-      let fused = case c == types.mk_int(1), kind {
-        True, binop.Add -> Some(IrFinal(opcode.IncLocal(i)))
-        True, binop.Sub -> Some(IrFinal(opcode.DecLocal(i)))
-        _, _ -> None
-      }
-      case fused {
-        Some(op) -> peephole(rest, [op, ..acc])
-        None ->
-          peephole(rest, [
-            IrFinal(opcode.PutLocal(j)),
-            IrBinOp(kind),
-            IrFinal(opcode.PushConst(c)),
-            IrFinal(opcode.UnaryOp(opcode.Pos)),
-            IrFinal(opcode.GetLocal(i)),
-            ..acc
-          ])
-      }
-    }
+    -> peephole(rest, [IrFinal(opcode.IncLocal(i)), ..acc])
+    [
+      IrFinal(opcode.GetLocal(i)),
+      IrFinal(opcode.UnaryOp(opcode.ToNumeric)),
+      IrFinal(opcode.Dup),
+      IrFinal(opcode.UnaryOp(opcode.Decrement)),
+      IrFinal(opcode.PutLocal(j)),
+      IrFinal(opcode.Pop),
+      ..rest
+    ]
+      if i == j
+    -> peephole(rest, [IrFinal(opcode.DecLocal(i)), ..acc])
 
     // prefix update on a plain local
     [
       IrFinal(opcode.GetLocal(i)) as get,
-      IrFinal(opcode.UnaryOp(opcode.Pos)),
-      IrFinal(opcode.PushConst(c)),
-      IrBinOp(kind),
+      IrFinal(opcode.UnaryOp(opcode.Increment)),
       IrFinal(opcode.Dup),
       IrFinal(opcode.PutLocal(j)),
       ..rest
     ]
       if i == j
-    -> {
-      let fused = case c == types.mk_int(1), kind {
-        True, binop.Add -> Some(IrFinal(opcode.IncLocal(i)))
-        True, binop.Sub -> Some(IrFinal(opcode.DecLocal(i)))
-        _, _ -> None
-      }
-      case fused, rest {
-        Some(op), [IrFinal(opcode.Pop), ..rest] -> peephole(rest, [op, ..acc])
-        Some(op), _ -> peephole([get, ..rest], [op, ..acc])
-        None, _ -> peephole(list.drop(code, 1), [get, ..acc])
-      }
-    }
+    -> prefix_update(get, opcode.IncLocal(i), rest, acc)
+    [
+      IrFinal(opcode.GetLocal(i)) as get,
+      IrFinal(opcode.UnaryOp(opcode.Decrement)),
+      IrFinal(opcode.Dup),
+      IrFinal(opcode.PutLocal(j)),
+      ..rest
+    ]
+      if i == j
+    -> prefix_update(get, opcode.DecLocal(i), rest, acc)
 
     // postfix update on a boxed local, drop dead dup/pop
     [
       IrFinal(opcode.GetBoxed(i)),
-      IrFinal(opcode.UnaryOp(opcode.Pos)),
+      IrFinal(opcode.UnaryOp(opcode.ToNumeric)),
       IrFinal(opcode.Dup),
-      IrFinal(opcode.PushConst(c)),
-      IrBinOp(kind),
+      IrFinal(opcode.UnaryOp(step)),
       IrFinal(opcode.PutBoxed(j)),
       IrFinal(opcode.Pop),
       ..rest
@@ -160,9 +147,7 @@ fn peephole(code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
     ->
       peephole(rest, [
         IrFinal(opcode.PutBoxed(j)),
-        IrBinOp(kind),
-        IrFinal(opcode.PushConst(c)),
-        IrFinal(opcode.UnaryOp(opcode.Pos)),
+        IrFinal(opcode.UnaryOp(step)),
         IrFinal(opcode.GetBoxed(i)),
         ..acc
       ])
@@ -244,31 +229,31 @@ fn peephole(code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
     // postfix update in value position
     [
       IrFinal(opcode.GetLocal(i)),
-      IrFinal(opcode.UnaryOp(opcode.Pos)),
+      IrFinal(opcode.UnaryOp(opcode.ToNumeric)),
       IrFinal(opcode.Dup),
-      IrFinal(opcode.PushConst(c)),
-      IrBinOp(kind),
+      IrFinal(opcode.UnaryOp(opcode.Increment)),
       IrFinal(opcode.PutLocal(j)),
       ..rest
     ]
       if i == j
-    -> {
-      let fused = case c == types.mk_int(1), kind {
-        True, binop.Add -> Some(IrFinal(opcode.PostIncLocal(i)))
-        True, binop.Sub -> Some(IrFinal(opcode.PostDecLocal(i)))
-        _, _ -> None
-      }
-      case fused, acc, rest {
-        Some(IrFinal(opcode.PostIncLocal(_))),
-          [IrFinal(opcode.GetLocal(obj)), ..acc],
+    ->
+      case acc, rest {
+        [IrFinal(opcode.GetLocal(obj)), ..acc],
           [IrFinal(opcode.GetElem), ..rest]
           if obj != i
         -> peephole(rest, [IrFinal(opcode.GetElemPostInc(obj, i)), ..acc])
-        Some(op), _, _ -> peephole(rest, [op, ..acc])
-        None, _, _ ->
-          peephole(list.drop(code, 1), [IrFinal(opcode.GetLocal(i)), ..acc])
+        _, _ -> peephole(rest, [IrFinal(opcode.PostIncLocal(i)), ..acc])
       }
-    }
+    [
+      IrFinal(opcode.GetLocal(i)),
+      IrFinal(opcode.UnaryOp(opcode.ToNumeric)),
+      IrFinal(opcode.Dup),
+      IrFinal(opcode.UnaryOp(opcode.Decrement)),
+      IrFinal(opcode.PutLocal(j)),
+      ..rest
+    ]
+      if i == j
+    -> peephole(rest, [IrFinal(opcode.PostDecLocal(i)), ..acc])
 
     [IrFinal(opcode.GetLocal(i)), IrJumpIfFalse(l), ..rest] ->
       peephole(rest, [IrJumpIfLocal(i, l, when: False), ..acc])
@@ -444,6 +429,18 @@ fn peephole(code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
       peephole(rest, [IrFinal(opcode.PutFieldPop(key.canonical(name))), ..acc])
 
     [op, ..rest] -> peephole(rest, [op, ..acc])
+  }
+}
+
+fn prefix_update(
+  get: IrOp,
+  step: opcode.Op,
+  rest: List(IrOp),
+  acc: List(IrOp),
+) -> List(IrOp) {
+  case rest {
+    [IrFinal(opcode.Pop), ..rest] -> peephole(rest, [IrFinal(step), ..acc])
+    _ -> peephole([get, ..rest], [IrFinal(step), ..acc])
   }
 }
 

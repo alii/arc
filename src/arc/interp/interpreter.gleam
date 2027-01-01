@@ -859,8 +859,8 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
         _ -> underflow(state, "BinOp")
       }
 
-    PostIncLocal(index) -> fused_postfix_local(state, index, increment: True)
-    PostDecLocal(index) -> fused_postfix_local(state, index, increment: False)
+    PostIncLocal(index) -> fused_postfix_local(state, index, by: 1)
+    PostDecLocal(index) -> fused_postfix_local(state, index, by: -1)
 
     BinOpLocalField(kind, index, k) ->
       case state.stack {
@@ -885,8 +885,8 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
         [] -> underflow(state, "UnaryOp")
       }
 
-    IncLocal(index) -> fused_update_local(state, index, increment: True)
-    DecLocal(index) -> fused_update_local(state, index, increment: False)
+    IncLocal(index) -> fused_update_local(state, index, by: 1)
+    DecLocal(index) -> fused_update_local(state, index, by: -1)
     // quickjs op_ret; negative retpc: value below is the return value
     Ret ->
       case state.stack {
@@ -1482,11 +1482,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
 
     GetElemPostInc(obj, key_idx) -> {
       use receiver <- local_or_tdz(state, obj)
-      use stepped <- result.try(fused_postfix_local(
-        state,
-        key_idx,
-        increment: True,
-      ))
+      use stepped <- result.try(fused_postfix_local(state, key_idx, by: 1))
       case stepped.stack {
         [k, ..rest] ->
           get_elem_step(State(..stepped, pc: state.pc), receiver, k, rest)
@@ -2325,6 +2321,9 @@ fn unaryop_general(
   case kind {
     opcode.Neg -> guarded2(state, rt_ops.neg, operand)
     opcode.Pos -> guarded2(state, rt_ops.plus, operand)
+    opcode.ToNumeric -> guarded2(state, rt_val.to_numeric, operand)
+    opcode.Increment -> guarded3(state, rt_ops.step, operand, 1)
+    opcode.Decrement -> guarded3(state, rt_ops.step, operand, -1)
     opcode.BitNot -> guarded2(state, rt_ops.bitnot_general, operand)
     opcode.LogicalNot -> Ok(#(mk_bool(!rt_val.to_boolean(operand)), state))
     opcode.Void -> Ok(#(mk_undefined(), state))
@@ -2335,23 +2334,13 @@ fn unaryop_general(
 fn fused_update_local(
   state: State,
   index: Int,
-  increment increment: Bool,
+  by by: Int,
 ) -> Result(State, StepExit) {
   let next_pc = state.pc + 1
-  let v = tuple_array.element(index, state.locals)
-  case kernel.is(v, kernel.JsTdz) {
-    True -> tdz_reference_error(state)
-    False -> {
-      use #(n, state) <- result.try(guarded2(state, rt_ops.plus, v))
-      let one = mk_int(1)
-      use #(r, state) <- result.map(case increment {
-        True -> guarded3(state, rt_ops.add, n, one)
-        False -> guarded3(state, rt_ops.sub, n, one)
-      })
-      let locals = tuple_array.set_element(index, state.locals, r)
-      State(..state, locals:, pc: next_pc)
-    }
-  }
+  use v <- local_or_tdz(state, index)
+  use #(r, state) <- result.map(guarded3(state, rt_ops.step, v, by))
+  let locals = tuple_array.set_element(index, state.locals, r)
+  State(..state, locals:, pc: next_pc)
 }
 
 fn get_elem_step(
@@ -2430,16 +2419,12 @@ fn put_elem_step(
 fn fused_postfix_local(
   state: State,
   index: Int,
-  increment increment: Bool,
+  by by: Int,
 ) -> Result(State, StepExit) {
   let next_pc = state.pc + 1
   use v <- local_or_tdz(state, index)
-  use #(n, state) <- result.try(guarded2(state, rt_ops.plus, v))
-  let one = mk_int(1)
-  use #(r, state) <- result.map(case increment {
-    True -> guarded3(state, rt_ops.add, n, one)
-    False -> guarded3(state, rt_ops.sub, n, one)
-  })
+  use #(n, state) <- result.try(guarded2(state, rt_val.to_numeric, v))
+  use #(r, state) <- result.map(guarded3(state, rt_ops.step, n, by))
   let locals = tuple_array.set_element(index, state.locals, r)
   State(..state, stack: [n, ..state.stack], locals:, pc: next_pc)
 }
