@@ -2256,11 +2256,41 @@ fn ascending_numbers(numbers: List(Int)) -> List(Int)
 @external(erlang, "lists", "keysort")
 fn by_number(position: Int, pairs: List(#(Int, a))) -> List(#(Int, a))
 
+// the cell of an object that holds all its own properties, so that listing them runs no code
+fn read_listable(st: Agent, obj: Handle) -> Option(#(Cell, Agent)) {
+  case read_object(st, obj) {
+    SObject(kind:, ..) as cell ->
+      case owns_its_properties(kind) {
+        True -> Some(settle(st, obj, cell))
+        False -> None
+      }
+    _ -> None
+  }
+}
+
+// the enumerable keys that are not symbols
+fn listed_keys(st: Agent, cell: Cell) -> List(PropertyKey) {
+  let assert SObject(props:, ..) = cell
+  let #(keys, _st) = sobject_own_keys(st, cell)
+  use key <- list.filter(keys)
+  // what props lacks is an element, a letter of a string or the length of either
+  case key, prop_map.get(props, key) {
+    Symbol(..), _ -> False
+    _, Ok(prop) -> types.prop_enumerable(prop)
+    Index(_), Error(Nil) -> True
+    _, Error(Nil) -> False
+  }
+}
+
 // §7.3.23, per-key descriptor read is observable
 pub fn enumerable_own_keys(
   st: Agent,
   obj: Handle,
 ) -> #(List(PropertyKey), Agent) {
+  use <- option.lazy_unwrap({
+    use #(cell, st) <- option.map(read_listable(st, obj))
+    #(listed_keys(st, cell), st)
+  })
   let #(keys, st) = own_keys(st, obj)
   let #(found, st) =
     list.fold(keys, #([], st), fn(acc, key) {
@@ -2283,11 +2313,33 @@ pub fn enumerable_own_keys(
   #(list.reverse(found), st)
 }
 
+// key and value of each, none when a getter gives one
+fn listed_entries(
+  st: Agent,
+  obj: Handle,
+) -> Option(#(List(#(String, JsVal)), Agent)) {
+  use #(cell, st) <- option.then(read_listable(st, obj))
+  let assert SObject(props:, elements:, ..) = cell
+  listed_keys(st, cell)
+  |> list.try_map(fn(pk) {
+    use value <- result.map(case prop_map.get(props, pk), pk {
+      Ok(DataProperty(value:, ..)), _ -> Ok(value)
+      Error(Nil), Index(i) ->
+        elements.get_option(elements, i) |> option.to_result(Nil)
+      Ok(AccessorProperty(..)), _ | Error(Nil), _ -> Error(Nil)
+    })
+    #(key.to_text(pk), value)
+  })
+  |> option.from_result
+  |> option.map(fn(entries) { #(entries, st) })
+}
+
 // §7.3.23 key+value: descriptor read then get, per key, in order
 pub fn enumerable_own_entries(
   st: Agent,
   obj: Handle,
 ) -> #(List(#(String, JsVal)), Agent) {
+  use <- option.lazy_unwrap(listed_entries(st, obj))
   let #(keys, st) = own_keys(st, obj)
   let #(found, st) =
     list.fold(keys, #([], st), fn(acc, k) {
@@ -2318,7 +2370,8 @@ pub fn for_in_keys(st: Agent, obj: JsVal) -> #(List(JsVal), Agent) {
     KHandle(h) ->
       case plain_for_in_keys(st, obj) {
         PlainKeys(keys, st) -> #(keys, st)
-        Miss ->
+        Miss -> {
+          use <- option.lazy_unwrap(for_in_first_only(st, h))
           for_in_keys_loop(
             st,
             Some(h),
@@ -2326,6 +2379,7 @@ pub fn for_in_keys(st: Agent, obj: JsVal) -> #(List(JsVal), Agent) {
             [],
             limits.max_prototype_depth,
           )
+        }
       }
     _ -> {
       let #(h, st) = st.store.ops.to_object(st, obj)
@@ -2395,6 +2449,33 @@ type PlainKeys {
 
 @external(erlang, "arc_rt_copying_ffi", "for_in")
 fn plain_for_in_keys(st: Agent, obj: JsVal) -> PlainKeys
+
+// what for-in gives when the chain behind the object has nothing to list, as behind an array
+fn for_in_first_only(st: Agent, h: Handle) -> Option(#(List(JsVal), Agent)) {
+  use #(cell, st) <- option.then(read_listable(st, h))
+  let assert SObject(proto:, ..) = cell
+  case lists_nothing(st, proto, limits.max_prototype_depth) {
+    True -> {
+      let text = fn(pk) { types.mk_string(key.to_text(pk)) }
+      Some(#(list.map(listed_keys(st, cell), text), st))
+    }
+    False -> None
+  }
+}
+
+fn lists_nothing(st: Agent, chain: Option(Handle), fuel: Int) -> Bool {
+  case option.map(chain, read_object(st, _)) {
+    None -> True
+    Some(SObject(kind: StringObj(_), ..)) -> False
+    Some(SObject(kind:, proto:, props:, elements:, ..)) ->
+      fuel > 0
+      && owns_its_properties(kind)
+      && elements.indices(elements) == []
+      && !list.any(prop_map.values(props), types.prop_enumerable)
+      && lists_nothing(st, proto, fuel - 1)
+    Some(_) -> False
+  }
+}
 
 // non-enumerable own key still shadows proto keys; fuel bounds trap loops
 fn for_in_keys_loop(
