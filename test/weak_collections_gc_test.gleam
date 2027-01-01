@@ -101,3 +101,37 @@ pub fn a_long_chain_through_a_map_is_followed_in_one_go_test() {
   let #(_, eng) = run(eng, "held.first = null")
   assert live(full_gc(eng)) < held - 49_000
 }
+
+pub fn a_finalization_registry_hears_of_targets_that_are_gone_test() {
+  let #(_, eng) =
+    run(
+      with_map(),
+      "var log = [], registry = new FinalizationRegistry(held => { log.push(held); if (held === 'throws') throw 1; });
+       (function () {
+         for (const held of ['one', 'throws', 'two']) registry.register({}, held);
+         registry.register(held.stays = {}, 'stays');
+         const token = {}; registry.register({}, 'unregistered', token); registry.unregister(token);
+         const cycle = {}; map.set(cycle, { cycle }); registry.register(cycle, 'cycle');
+         new FinalizationRegistry(() => log.push('registry gone')).register({}, 1);
+       })();
+       0",
+    )
+  let eng = full_gc(eng)
+  let #(log, eng) = run(eng, "log.join()")
+  assert log == "'one,throws,two,cycle'"
+  let #(_, eng) = run(eng, "held.stays = null")
+  let #(_, eng) = run(full_gc(eng), "0")
+  let #(log, _) = run(eng, "log.join()")
+  assert log == "'one,throws,two,cycle,stays'"
+}
+
+pub fn a_finalization_registry_is_called_while_a_program_runs_test() {
+  let #(_, eng) =
+    run(
+      with_map(),
+      "var calls = 0, registry = new FinalizationRegistry(() => calls++);
+       (async () => { for (let i = 0; i < 60000; i++) { registry.register({}, i); await null; } })(); 0",
+    )
+  let #(all, _) = run(eng, "calls > 50000")
+  assert all == "true"
+}

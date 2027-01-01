@@ -310,7 +310,10 @@ fn check_jobs(jobs: List(Job)) -> Result(Nil, SnapshotError) {
     list.any(jobs, fn(job) {
       case job {
         HostJob(..) -> True
-        ReactionJob(..) | ResolveThenableJob(..) | types.AdoptJob(..) -> False
+        ReactionJob(..)
+        | ResolveThenableJob(..)
+        | types.AdoptJob(..)
+        | types.CleanupJob(..) -> False
       }
     })
   case has_host_job {

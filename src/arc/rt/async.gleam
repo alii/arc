@@ -20,16 +20,17 @@ import arc/rt/types.{
   type SabOwner, type StateMachine, type Step, type WaiterRef, AdoptJob, Agent,
   AsyncGenAwaitingReturn, AsyncGenCompleted, AsyncGenExecuting, AsyncGenRequest,
   AsyncGenResume, AsyncGenSuspendedStart, AsyncGenSuspendedYield,
-  AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind, DataProperty, GatherErrors,
-  GatherOutcomes, GatherReason, GatherValue, GatherValues, GenCompleted,
-  GenExecuting, GenNext, GenReturn, GenSuspendedStart, GenSuspendedYield,
-  GenThrow, GeneratorObj, Handle, Handler, HostJob, IdentityPassThrough, KHandle,
-  PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejectFn,
-  PromiseRejected, PromiseResolveFn, ReactionJob, ResolveThenableJob,
-  ResumeCompiled, ResumeFrame, ReturnUnwindKind, SAsyncContext, SAsyncGen,
-  SGenerator, SObject, StepAwait, StepReturn, StepThrow, StepYield, Store,
-  StoreMeta, StringKey, ThrowerPassThrough, classify, job_queue_pop,
-  job_queue_push, mk_bool, mk_object, mk_string, mk_undefined,
+  AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind, CleanupJob, DataProperty,
+  GatherErrors, GatherOutcomes, GatherReason, GatherValue, GatherValues,
+  GenCompleted, GenExecuting, GenNext, GenReturn, GenSuspendedStart,
+  GenSuspendedYield, GenThrow, GeneratorObj, Handle, Handler, HostJob,
+  IdentityPassThrough, KHandle, PromiseFulfilled, PromiseObj, PromisePending,
+  PromiseReaction, PromiseRejectFn, PromiseRejected, PromiseResolveFn,
+  ReactionJob, ResolveThenableJob, ResumeCompiled, ResumeFrame, ReturnUnwindKind,
+  SAsyncContext, SAsyncGen, SGenerator, SObject, StepAwait, StepReturn,
+  StepThrow, StepYield, Store, StoreMeta, StringKey, ThrowerPassThrough,
+  classify, job_queue_pop, job_queue_push, mk_bool, mk_object, mk_string,
+  mk_undefined,
 }
 import arc/rt/val.{is_callable} as rt_val
 import gleam/int
@@ -409,7 +410,7 @@ fn run_job(st: Agent, job: Job) -> Agent {
     ReactionJob(snapshot:, ..)
     | ResolveThenableJob(snapshot:, ..)
     | AdoptJob(snapshot:, ..) -> snapshot
-    HostJob(..) -> outer
+    CleanupJob(..) | HostJob(..) -> outer
   }
   case snapshot == outer {
     True -> execute_job(st, job)
@@ -460,6 +461,8 @@ fn execute_job(st: Agent, job: Job) -> Agent {
           execute_job(st, job)
         }
       }
+    CleanupJob(callback:, held:) ->
+      report_job_throw(try_call(st, callback, mk_undefined(), [held]))
     HostJob(run:) ->
       report_job_throw(
         rt_call.try_run(st, fn(st) { #(mk_undefined(), run(st)) }),

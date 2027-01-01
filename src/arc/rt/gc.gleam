@@ -11,9 +11,9 @@ import arc/rt/types.{
   type ReactionHandler, type Resume, type WeakKey, Agent, ArgumentsObj,
   ArrayBufferObj, ArrayIterator, ArrayObj, AsyncFromSyncIterator,
   AsyncGenRequest, AsyncGeneratorObj, BigIntObj, BooleanObj, BoundFn, BytecodeFn,
-  CompiledFn, DataViewObj, DateObj, Dense, DisposableStackObj, ErrorObj,
-  FinalizationRegistryObj, GatherReason, GatherValue, GeneratorObj, Handle,
-  Handler, HostObj, IcCall, IcGlobal, IcInit, IcLiteral, IcOff, IcRead,
+  CleanupJob, CompiledFn, DataViewObj, DateObj, Dense, DisposableStackObj,
+  ErrorObj, FinalizationRegistryObj, GatherReason, GatherValue, GeneratorObj,
+  Handle, Handler, HostObj, IcCall, IcGlobal, IcInit, IcLiteral, IcOff, IcRead,
   IdentityPassThrough, IntlObj, IteratorHelperObj, KHandle, Kept, MapIterator,
   MapObj, ModuleNamespace, NativeFn, NoElements, NumberObj, Ordinary,
   PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejected,
@@ -23,7 +23,7 @@ import arc/rt/types.{
   StringObj, SymbolObj, TemporalObj, ThrowerPassThrough, TypedArrayObj,
   WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
   WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
-  job_queue_to_list,
+  job_queue_push, job_queue_to_list,
 }
 import gleam/bit_array
 import gleam/bool
@@ -447,7 +447,7 @@ fn collect_above_kept(
   let store = st.store
   let meta = store.meta
   let Kept(below:, cells: before, weak_ids:, count:, pins: _) = kept
-  let Above(cells:, survivors:, next_id:, walked: _) =
+  let Above(cells:, survivors:, next_id:, walked: _, cleanups:) =
     collect_above(
       st,
       extra_roots,
@@ -469,7 +469,11 @@ fn collect_above_kept(
       ..store,
       ics: dict.filter(store.ics, fn(_, entry) { is_read_ic(entry) }),
       plain_write_protos: dict.new(),
-      microtasks: job_queue_aged(store.microtasks),
+      microtasks: list.fold(
+        cleanups,
+        job_queue_aged(store.microtasks),
+        job_queue_push,
+      ),
       meta: types.StoreMeta(
         ..meta,
         live_count:,
@@ -559,7 +563,7 @@ fn drop_handled_rejections(st: Agent) -> Agent {
 fn collect_minor(st: Agent, extra_roots: List(Handle)) -> Agent {
   let store = st.store
   let meta = store.meta
-  let Above(cells:, survivors:, next_id: _, walked:) =
+  let Above(cells:, survivors:, next_id: _, walked:, cleanups:) =
     collect_above(
       st,
       extra_roots,
@@ -580,7 +584,11 @@ fn collect_minor(st: Agent, extra_roots: List(Handle)) -> Agent {
     gc_at: st.next_id + thresholds * meta.gc_threshold,
     store: Store(
       ..store,
-      microtasks: job_queue_aged(store.microtasks),
+      microtasks: list.fold(
+        cleanups,
+        job_queue_aged(store.microtasks),
+        job_queue_push,
+      ),
       meta: types.StoreMeta(
         ..meta,
         live_count: meta.live_count + survivors,
@@ -616,6 +624,7 @@ type Above {
     next_id: Int,
     // how much had to be gone through to find the roots
     walked: Int,
+    cleanups: List(Job),
   )
 }
 
@@ -659,23 +668,44 @@ fn collect_above(
   let next_id = restart(past) |> option.unwrap(st.next_id)
   let kept = arena.keep_marked(w, live, next_id, cells)
   // ids are never reused, so stale weak keys only cost memory until a major
-  let kept = {
-    use kept, id <- list.fold(weak, kept)
+  let #(kept, cleanups) = {
+    use #(kept, cleanups) as unchanged, id <- list.fold(weak, #(kept, []))
     case arena.get_option(id, kept) {
       Some(cell) ->
         case full || holds_weak_targets(cell) {
-          True -> arena.set(id, prune_weak_cell(cell, is_live), kept)
-          False -> kept
+          True -> #(
+            arena.set(id, prune_weak_cell(cell, is_live), kept),
+            push_cleanups(cell, is_live, cleanups),
+          )
+          False -> unchanged
         }
-      None -> kept
+      None -> unchanged
     }
   }
-  Above(cells: kept, survivors:, next_id:, walked:)
+  Above(cells: kept, survivors:, next_id:, walked:, cleanups:)
 }
 
 // how much diff_refs says it went through
 @external(erlang, "arc_rt_gc_ffi", "diffed")
 fn diffed(roots: List(Int)) -> Int
+
+// the last registered is the first in the list
+fn push_cleanups(
+  cell: Cell,
+  is_live: fn(Int) -> Bool,
+  cleanups: List(Job),
+) -> List(Job) {
+  case cell {
+    SObject(kind: FinalizationRegistryObj(callback:, registrations:), ..) -> {
+      use cleanups, r <- list.fold(registrations, cleanups)
+      case weak_live(r.target, is_live) {
+        Some(_) -> cleanups
+        None -> [CleanupJob(callback:, held: r.held), ..cleanups]
+      }
+    }
+    _ -> cleanups
+  }
+}
 
 fn holds_weak_targets(cell: Cell) -> Bool {
   case cell {

@@ -1,5 +1,3 @@
-// cleanup callbacks never fire, which the spec permits
-
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers.{can_be_held_weakly}
 import arc/rt/builtins/realm_ops
