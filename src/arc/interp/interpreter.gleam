@@ -32,13 +32,13 @@ import arc/bytecode/opcode.{
   PopTry, PostDecLocal, PostIncLocal, PrivateInDyn, PushConst, PushTry, PutBoxed,
   PutBoxedCheckInit, PutElem, PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit,
   PutEvalVar, PutField, PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit,
-  PutLocalConstField, PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue, Ret,
-  Return, Rot3, Safepoint, SetProto, SetupDerivedClass, Spread, SpreadArguments,
-  SpreadEnd, SpreadPush, SpreadStart, StartAsyncLoop, Swap, Throw,
-  ThrowConstAssign, ThrowReferenceError, ToObject, ToPropertyKey, ToStringVal,
-  TypeOf, TypeofEvalVar, TypeofGlobal, UnaryOp, UnpackArray, WithDeleteVar,
-  WithGetRefValue, WithGetVar, WithGetVarThis, WithMakeRef, WithPutRefValue,
-  WithPutVar, Yield, YieldStar,
+  PutLocalConstField, PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue,
+  RequireObjectCoercible, Ret, Return, Rot3, Safepoint, SetProto,
+  SetupDerivedClass, Spread, SpreadArguments, SpreadEnd, SpreadPush, SpreadStart,
+  StartAsyncLoop, Swap, Throw, ThrowConstAssign, ThrowReferenceError, ToObject,
+  ToPropertyKey, ToStringVal, TypeOf, TypeofEvalVar, TypeofGlobal, UnaryOp,
+  UnpackArray, WithDeleteVar, WithGetRefValue, WithGetVar, WithGetVarThis,
+  WithMakeRef, WithPutRefValue, WithPutVar, Yield, YieldStar,
 }
 import arc/internal/tuple_array
 import arc/internal/unsafe
@@ -718,6 +718,23 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
           State(..state, stack: [mk_object(h), ..rest], pc: state.pc + 1)
         }
         [] -> underflow(state, "ToObject")
+      }
+
+    RequireObjectCoercible ->
+      case state.stack {
+        [val, ..] ->
+          case classify(val) {
+            KNull | KUndef -> {
+              use #(_object, state) <- result.map(guarded2(
+                state,
+                rt_val.to_object,
+                val,
+              ))
+              State(..state, pc: state.pc + 1)
+            }
+            _ -> Ok(State(..state, pc: state.pc + 1))
+          }
+        [] -> underflow(state, "RequireObjectCoercible")
       }
 
     WithGetVar(name, target) ->

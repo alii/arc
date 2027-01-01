@@ -130,14 +130,17 @@ pub fn get_and_put_elem_test() {
   let st = rt_helpers.agent()
   let #(arr, st) = rt_obj.new_array(st, [mk_int(10), mk_int(20)])
   assert classify(erlang_kernels.get_elem(st, arr, mk_int(1))) == KNum(JInt(20))
-  assert is_miss(erlang_kernels.get_elem(st, arr, mk_int(2)))
+  assert classify(erlang_kernels.get_elem(st, arr, mk_int(2))) == types.KUndef
   assert classify(erlang_kernels.get_elem(st, arr, mk_string("0")))
     == KNum(JInt(10))
   let st = erlang_kernels.put_elem(st, arr, mk_int(2), mk_int(30))
   assert !is_miss(st)
   let #(len, st) = rt_obj.get_prop(st, arr, names.length)
   assert classify(len) == KNum(JInt(3))
-  assert is_miss(erlang_kernels.put_elem(st, arr, mk_int(5), mk_int(1)))
+  let st = erlang_kernels.put_elem(st, arr, mk_int(5), mk_int(1))
+  assert !is_miss(st)
+  let #(len, _) = rt_obj.get_prop(st, arr, names.length)
+  assert classify(len) == KNum(JInt(6))
 }
 
 fn handle_of(v: JsVal) -> types.Handle {

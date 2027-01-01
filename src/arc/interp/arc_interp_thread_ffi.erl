@@ -1764,6 +1764,13 @@ taking(to_object, Pc, X) ->
             _ -> via(to_object, [T | St], ?ENV, N, Pc, c)
         end
     end;
+taking(require_object_coercible = Op, Pc, X) ->
+    N = ?ON(c),
+    ?FN ->
+        if ?IS_NULLISH(T); T =:= js_tdz -> via(Op, [T | St], ?ENV, N, Pc, c);
+           true -> ?GO(N, T, St)
+        end
+    end;
 taking(to_string_val, Pc, X) ->
     N = ?ON(c),
     ?FN ->
