@@ -67,37 +67,34 @@ plainly({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, true}, {?KEY_INDEX, 
         ?ELEMS_HOLE -> miss;
         V -> V
     end;
-plainly({?SOBJECT_TAG, Kind, _, Props, ?ELEMS_NONE, _}, K) when ?IS_PLAIN_KIND(Kind) ->
+plainly({?SOBJECT_TAG, Kind, _, _, Els, true}, {?KEY_INDEX, I})
+  when ?IS_PLAIN_KIND(Kind), Els =/= ?ELEMS_NONE ->
+    case ?ELEM_AT(Els, I) of
+        ?ELEMS_HOLE -> miss;
+        V -> V
+    end;
+plainly({?SOBJECT_TAG, Kind, _, Props, _, _}, K) when ?IS_PLAIN_KIND(Kind) ->
     case arc_rt_prop_map_ffi:get(Props, K) of
         {ok, {?DATAPROPERTY_TAG, V, true, true, true, _}} -> V;
         _ -> miss
     end;
 plainly(_, _) -> miss.
 
-%% own data props from parsed entries, or props_miss when two keys want one slot
-plain_props([{Name, V} | Rest], Seq, Acc) ->
-    plain_props(Rest, Seq + 1, [entry(Name, V, Seq) | Acc]);
-plain_props([], Seq, Acc) ->
+%% own data properties from parsed entries, or props_miss when two names want one slot.
+%% For a number given twice the last value counts, as it does for any other
+plain_props([{Name, V} | Rest], Seq, Acc, Els) ->
+    case arc_rt_val_ffi:property_key_of(Name) of
+        {?KEY_INDEX, I} ->
+            plain_props(Rest, Seq, Acc, arc_rt_elements_ffi:set_numbered(Els, I, V));
+        K ->
+            plain_props(Rest, Seq + 1, [{?KEY_ID(K), ?NAMED_ENTRY(K, V, Seq)} | Acc], Els)
+    end;
+plain_props([], Seq, Acc, Els) ->
     Map = maps:from_list(Acc),
     case map_size(Map) =:= length(Acc) of
-        true -> {plain_props, Map, Seq};
+        true -> {plain_props, Map, Els, Seq};
         false -> props_miss
     end.
-
-entry(<<C, _/binary>> = B, V, Seq) when ?DIGIT(C) ->
-    try binary_to_integer(B) of
-        N when N >= 0, N =< ?MAX_ARRAY_INDEX ->
-            case integer_to_binary(N) =:= B of
-                true -> {?INDEX_SLOT(N), ?PLAIN_ENTRY(<<>>, V, Seq)};
-                false -> named_entry(B, V, Seq)
-            end;
-        _ -> named_entry(B, V, Seq)
-    catch
-        error:badarg -> named_entry(B, V, Seq)
-    end;
-entry(B, V, Seq) -> named_entry(B, V, Seq).
-
-named_entry(B, V, Seq) -> {arc_bytecode_key_ffi:hash(B) * 2, ?PLAIN_ENTRY(B, V, Seq)}.
 -define(PLAIN(C), (C =/= $" andalso C =/= $\\ andalso C >= 16#20)).
 %% Acc with the N bytes of Bin from Start and a character after it. It is a plain
 %% copy for as long as it is short, and then grows in place. Not a function, as a
@@ -606,9 +603,9 @@ shaped_cell(St, Shape, Values) ->
 
 dict_cell(St, Seen, Keys, Values) when tuple_size(St) =:= ?AGENT_SIZE ->
     Entries = lists:reverse(lists:zip(Keys, Values)),
-    case plain_props(Entries, element(?AGENT_PROP_SEQ, St), []) of
-        {plain_props, Props, Seq} ->
-            {{?SOBJECT_TAG, ?ORDINARY, object_proto(St), Props, ?ELEMS_NONE, true},
+    case plain_props(Entries, element(?AGENT_PROP_SEQ, St), [], ?ELEMS_NONE) of
+        {plain_props, Props, Els, Seq} ->
+            {{?SOBJECT_TAG, ?ORDINARY, object_proto(St), Props, Els, true},
              setelement(?AGENT_PROP_SEQ, St, Seq), Seen};
         props_miss -> miss
     end.

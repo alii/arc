@@ -181,7 +181,7 @@ fn inspect_object(
         types.WeakRefObj(..) -> "WeakRef {}"
         types.ShadowRealmObj(..) -> "ShadowRealm {}"
         Ordinary | types.GlobalObj | types.WatchedObj | HostObj(_) -> {
-          let body = inspect_plain_object(st, props, depth, visited)
+          let body = inspect_plain_object(st, props, elements, depth, visited)
           case prop_map.data_value(props, names.symbol_to_string_tag) {
             Some(value) ->
               case classify(value) {
@@ -245,6 +245,7 @@ fn inspect_array_loop(
 fn inspect_plain_object(
   st: Agent,
   props: PropMap(Property),
+  elements: JsElements,
   depth: Int,
   visited: Set(Handle),
 ) -> String {
@@ -260,6 +261,10 @@ fn inspect_plain_object(
             _ -> Error(Nil)
           }
         })
+      let visible =
+        elements.numbered(elements)
+        |> list.map(fn(pair) { #(Index(pair.0), pair.1) })
+        |> list.append(visible)
       let total = list.length(visible)
       let entries =
         list.take(visible, max_items)

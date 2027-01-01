@@ -189,8 +189,8 @@ walk(State, Cx, Line, Seen, H, Acc) when is_binary(Acc), is_binary(Line) ->
                     members(Names, values(Picked, Cell), Cx, deeper(Line, Cx), ended(Line, $}),
                             Seen, Acc, State1, ${)
             end;
-        {?SOBJECT_TAG, Kind, Proto, Props, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
-            case entries(Props, Proto, Cx, State) of
+        {?SOBJECT_TAG, Kind, Proto, Props, Els, _} when ?IS_PLAIN_KIND(Kind) ->
+            case entries(Props, Els, Proto, Cx, State) of
                 special -> ?GENERAL:write_generally(State, Cx, Line, Seen, H, Acc);
                 Entries -> unshaped(Entries, Cx, Line, Seen, Acc, State)
             end;
@@ -284,8 +284,8 @@ object({?SOBJECT_TAG, Kind, Proto, Props, Els, _} = Cell, Id, Cx, Line, Seen, Ac
                             array(Items, Cx, Line, entered(Id, Name, Seen, State),
                                   ?OPENED(Acc, Before, Name, Line), State)
                     end;
-                _ when ?IS_PLAIN_KIND(Kind), Els =:= ?ELEMS_NONE ->
-                    case entries(Props, Proto, Cx, State) of
+                _ when ?IS_PLAIN_KIND(Kind) ->
+                    case entries(Props, Els, Proto, Cx, State) of
                         special -> special(Cx, Line, Seen, Acc, State, Before, Name);
                         Entries ->
                             unshaped(Entries, Cx, Line, entered(Id, Name, Seen, State),
@@ -444,18 +444,23 @@ is_inherited(K, {?SOME, Id}, Cells) ->
     end.
 
 %% place in the order, key and value of each property that is written, in order
-entries(Props, Proto, Cx, State) ->
+entries(Props, Els, Proto, Cx, State) ->
     case Cx#writer.replacer of
         {only, Pick} ->
-            Found = [picked_entry(K, Props, Proto, State) || K <- Pick],
+            Found = [picked_entry(K, Props, Els, Proto, State) || K <- Pick],
             case lists:member(special, Found) of
                 true -> special;
                 false -> [Entry || {_, _, _} = Entry <- Found]
             end;
-        _ -> lists:keysort(1, plain_entries(maps:to_list(Props)))
+        _ -> lists:keysort(1, all_entries(Props, Els))
     end.
 
-picked_entry(K, Props, Proto, State) ->
+picked_entry({?KEY_INDEX, I} = K, Props, Els, Proto, State) when Els =/= ?ELEMS_NONE ->
+    case ?ELEM_AT(Els, I) of
+        ?ELEMS_HOLE -> picked_entry(K, Props, ?ELEMS_NONE, Proto, State);
+        V -> {0, K, V}
+    end;
+picked_entry(K, Props, _, Proto, State) ->
     case arc_rt_prop_map_ffi:data_value(Props, K) of
         {?SOME, V} -> {0, K, V};
         ?NONE ->
@@ -464,6 +469,10 @@ picked_entry(K, Props, Proto, State) ->
                 false -> not_own(K, Proto, State)
             end
     end.
+
+all_entries(Props, Els) ->
+    [{I - 16#100000000, {?KEY_INDEX, I}, V} || {I, V} <- arc_rt_elements_ffi:numbered(Els)]
+        ++ plain_entries(maps:to_list(Props)).
 
 %% Indices come first, so their places are below 0. json_get for a getter, which is
 %% no value and so goes to special/7
@@ -661,8 +670,8 @@ held_as(V, Holder, Cells) ->
                   element(1, element(?SOBJECT_KIND, Cell)) =:= ?ARRAYOBJ_TAG ->
             Items = items_of(Cell),
             lists:zip(lists:seq(0, length(Items) - 1), Items);
-        {?SOBJECT_TAG, _, _, Props, _, _} ->
-            [{K, Held} || {_, K, Held} <- lists:keysort(1, plain_entries(maps:to_list(Props)))]
+        {?SOBJECT_TAG, _, _, Props, Els, _} ->
+            [{K, Held} || {_, K, Held} <- lists:keysort(1, all_entries(Props, Els))]
     end,
     case lists:keyfind(V, 2, Held) of
         {K, _} -> key_of(K);
