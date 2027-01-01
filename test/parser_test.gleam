@@ -70,7 +70,8 @@ pub fn early_test() {
 
 fn slice_span(source: String, span: ast.Span) -> Result(String, Nil) {
   let bytes = bit_array.from_string(source)
-  let ast.Span(start:, end:) = span
+  let start = ast.span_start(span)
+  let end = ast.span_end(span)
   use sliced <- result.try(bit_array.slice(bytes, start, end - start))
   bit_array.to_string(sliced)
 }

@@ -234,8 +234,9 @@ call_same(Fn, St, ?ENV, Site, Args, This, Place, Id) ->
         _ -> call_general(Fn, St, ?ENV, Site, Args, This)
     end.
 
-%% what ?KNOWN_CALLEE needs of a function past its number, or none when calls of
-%% it aren't plain
+%% what ?KNOWN_CALLEE needs of a function past its number, {} before its first call
+%% has compiled it, or none when calls of it aren't plain
+callee(#bytecode_fn{template = #func_template{bytecode = {compile_self, _}}}) -> {};
 callee(#bytecode_fn{template = #func_template{code = ?CODE(Takes, Entry, Start, Table)}
                                    = Template,
                     env = Env, home_object = Home, realm = Realm, unit_id = Unit})

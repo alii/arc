@@ -230,7 +230,7 @@ fn default_ctor_body(is_derived: Bool) -> List(ast.StmtWithLine) {
   case is_derived {
     False -> []
     True -> {
-      let span = ast.Span(0, 0)
+      let span = ast.no_span
       [
         ast.StmtWithLine(
           0,
@@ -395,9 +395,9 @@ fn static_inits(elements: List(ast_util.StaticElement)) -> List(FieldInit) {
 
 fn static_block_iife(body: List(ast.StmtWithLine)) -> ast.Expression {
   ast.CallExpression(
-    span: ast.Span(0, 0),
+    span: ast.no_span,
     callee: ast.ArrowFunctionExpression(
-      span: ast.Span(0, 0),
+      span: ast.no_span,
       params: [],
       body: ast.ArrowBodyBlock(body),
       is_async: False,
@@ -487,7 +487,7 @@ fn emit_one_init(
     NamedFieldInit(name:, init:) -> {
       let #(ktree, e) =
         anf.run(
-          anf.object_key_lit(ast.IdentifierName(name:, span: ast.Span(0, 0))),
+          anf.object_key_lit(ast.IdentifierName(name:, span: ast.no_span)),
           e,
         )
       use key_value, e <- cps.let_(e, ktree)
@@ -502,7 +502,7 @@ fn emit_one_init(
     NumericFieldInit(value: n, init:) -> {
       let #(ktree, e) =
         anf.run(
-          anf.object_key_lit(ast.NumberName(value: n, span: ast.Span(0, 0))),
+          anf.object_key_lit(ast.NumberName(value: n, span: ast.no_span)),
           e,
         )
       use key_value, e <- cps.let_(e, ktree)
@@ -513,7 +513,7 @@ fn emit_one_init(
     BigIntFieldInit(value: i, init:) -> {
       let #(ktree, e) =
         anf.run(
-          anf.object_key_lit(ast.BigIntName(value: i, span: ast.Span(0, 0))),
+          anf.object_key_lit(ast.BigIntName(value: i, span: ast.no_span)),
           e,
         )
       use key_value, e <- cps.let_(e, ktree)
