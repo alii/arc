@@ -313,6 +313,7 @@ pub fn realm_test() {
   assert at(realm, "REALM_ARRAY") == dyn(realm.array)
   assert at(realm, "REALM_STRING") == dyn(realm.string)
   assert at(realm, "REALM_NUMBER") == dyn(realm.number)
+  assert at(realm, "REALM_TYPED_ARRAYS") == dyn(realm.typed_arrays)
   assert at(realm, "REALM_ITERATOR_PROTO") == dyn(realm.iterator_proto)
   assert at(realm, "REALM_ARRAY_ITER_PROTO") == dyn(realm.array_iter_proto)
   assert at(realm, "REALM_STRING_ITER_PROTO") == dyn(realm.string_iter_proto)

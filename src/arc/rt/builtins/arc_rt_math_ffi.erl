@@ -16,6 +16,8 @@ math_kernel(math_sqrt, [X | _]) -> math_sqrt(X);
 math_kernel(math_pow, [B, E | _]) -> math_pow(B, E);
 math_kernel(math_max, [A, B]) -> math_max(A, B);
 math_kernel(math_min, [A, B]) -> math_min(A, B);
+math_kernel(math_max, [A | Rest]) -> largest(Rest, num_or_miss(A));
+math_kernel(math_min, [A | Rest]) -> smallest(Rest, num_or_miss(A));
 math_kernel(math_ceil, [X | _]) when is_integer(X) -> X;
 math_kernel(math_round, [X | _]) when is_integer(X) -> X;
 math_kernel(math_trunc, [X | _]) when is_integer(X) -> X;
@@ -183,6 +185,16 @@ math_min(A, B) when is_number(A), is_number(B) ->
        true -> case is_neg_zero(A) of true -> A; false -> B end
     end;
 math_min(_, _) -> miss.
+
+largest(_, miss) -> miss;
+largest([B | Rest], A) when is_number(A), is_number(B), A > B -> largest(Rest, A);
+largest([B | Rest], A) -> largest(Rest, math_max(A, B));
+largest([], A) -> A.
+
+smallest(_, miss) -> miss;
+smallest([B | Rest], A) when is_number(A), is_number(B), A < B -> smallest(Rest, A);
+smallest([B | Rest], A) -> smallest(Rest, math_min(A, B));
+smallest([], A) -> A.
 
 math_max(js_nan, B) when ?IS_JS_NUMBER(B) -> js_nan;
 math_max(A, js_nan) when ?IS_JS_NUMBER(A) -> js_nan;

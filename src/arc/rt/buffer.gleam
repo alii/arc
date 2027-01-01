@@ -4,22 +4,21 @@ import arc/rt/elements
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/typed_array_bytes.{
-  U8, clamp_uint8, get_float, get_int, set_float, set_int, zeroed,
+  U8, clamp_uint8, get_float, get_int, set_float, set_int,
 }
 import arc/rt/types.{
   type Agent, type BigIntKind, type BufferBlock, type BufferStorage, type Handle,
   type JsElements, type JsNum, type JsVal, type NumberKind, type Property,
   type SabOwner, type TypedArrayKind, AccessorProperty, ArgumentsObj,
   ArrayBufferObj, ArrayObj, BigKind, Bytes, Chunked, DataProperty, Detached,
-  Immutable, JFloat, JInt, JNan, JNegInf, JPosInf, KBig, KHandle, KNum,
-  LocalBlock, NumKind, Ordinary, OwnerBlock, SObject, SShapedObject, Shared,
-  classify, mk_bigint, mk_int, mk_number,
+  Immutable, JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, LocalBlock, NumKind,
+  Ordinary, OwnerBlock, SObject, SShapedObject, Shared, TypedArrayObj, classify,
+  mk_bigint, mk_int, mk_number,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
 import gleam/bool
 import gleam/int
-import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 
@@ -83,7 +82,7 @@ fn zeros(byte_length: Int) -> TreeArray(BufferBlock)
 
 // bytes to hold on to, so not a small part of something far bigger
 @external(erlang, "arc_rt_buffer_ffi", "kept")
-fn kept(bytes: BitArray) -> BitArray
+pub fn kept(bytes: BitArray) -> BitArray
 
 const zero_pieces_min = 65_536
 
@@ -367,27 +366,6 @@ pub fn set_storage(st: Agent, buffer: Handle, storage: BufferStorage) -> Agent {
   SObject(..cell, kind: ArrayBufferObj(storage:))
 }
 
-pub fn store_region(
-  st: Agent,
-  buffer: Handle,
-  new_bits: BitArray,
-  byte_offset: Int,
-  count: Int,
-) -> Agent {
-  use cell <- rt_store.cell_update(st, buffer)
-  let assert SObject(kind: ArrayBufferObj(storage:), ..) = cell
-    as "buffer.store_region: handle does not hold an ArrayBuffer"
-  SObject(
-    ..cell,
-    kind: ArrayBufferObj(storage: storage_store_region(
-      storage,
-      new_bits,
-      byte_offset,
-      count,
-    )),
-  )
-}
-
 pub type View {
   View(
     buffer: Handle,
@@ -562,6 +540,29 @@ fn element_of_view(
         Detached(..) -> None
       }
     }
+  }
+}
+
+/// the bytes of every element that a typed array has right now, none when it is
+/// detached or out of bounds; called by name from arc_rt_iteration_ffi
+pub fn view_bytes(
+  st: Agent,
+  typed_array: Handle,
+) -> Option(#(TypedArrayKind, BitArray)) {
+  case rt_store.cell_get(st, typed_array) {
+    SObject(kind: TypedArrayObj(buffer:, elem_kind:, byte_offset:, length:), ..) -> {
+      use storage <- option.then(storage(st, buffer))
+      let view =
+        view_bounds(storage_byte_size(storage), elem_kind, byte_offset, length)
+      use <- bool.guard(!view_in_bounds(view), None)
+      use bytes <- option.map(storage_read_region(
+        storage,
+        byte_offset,
+        view.len * view.elem_size,
+      ))
+      #(elem_kind, bytes)
+    }
+    _ -> None
   }
 }
 
@@ -791,17 +792,6 @@ fn element_size(el: TypedElement) -> Int {
   }
 }
 
-pub fn decoded_element(
-  kind: TypedArrayKind,
-  val: JsVal,
-) -> Option(TypedElement) {
-  case kind, classify(val) {
-    NumKind(k), KNum(n) -> Some(NumberElement(k, n))
-    BigKind(k), KBig(n) -> Some(BigIntElement(k, n))
-    _, _ -> None
-  }
-}
-
 pub fn typed_array_encode_value(
   data: BitArray,
   off: Int,
@@ -812,46 +802,6 @@ pub fn typed_array_encode_value(
     NumberElement(kind:, num:) -> encode_typed_number(data, off, kind, num)
     BigIntElement(kind:, int:) ->
       set_int(data, off, typed_array_bytes.bigint_elem(kind), int)
-  }
-}
-
-// none when any value needs the observable per-element path
-pub fn typed_array_encode_primitives(
-  elem_kind: TypedArrayKind,
-  values: List(JsVal),
-) -> Option(BitArray) {
-  let size = typed_array_bytes.elem_size(elem_kind)
-  typed_array_encode_primitives_loop(elem_kind, size, values, [])
-}
-
-fn typed_array_encode_primitives_loop(
-  elem_kind: TypedArrayKind,
-  size: Int,
-  values: List(JsVal),
-  acc: List(BitArray),
-) -> Option(BitArray) {
-  case values {
-    [] -> Some(bit_array.concat(list.reverse(acc)))
-    [v, ..rest] -> {
-      let seg = case elem_kind, classify(v) {
-        BigKind(k), KBig(n) ->
-          Some(set_int(zeroed(size), 0, typed_array_bytes.bigint_elem(k), n))
-        BigKind(_), _ -> None
-        NumKind(_), KHandle(_) -> None
-        NumKind(k), _ ->
-          case rt_val.prim_to_number(v) {
-            Ok(num) -> Some(encode_typed_number(zeroed(size), 0, k, num))
-            Error(rt_val.BigIntToNumber)
-            | Error(rt_val.SymbolNotCoercible)
-            | Error(rt_val.NeedsToPrimitive) -> None
-          }
-      }
-      case seg {
-        Some(s) ->
-          typed_array_encode_primitives_loop(elem_kind, size, rest, [s, ..acc])
-        None -> None
-      }
-    }
   }
 }
 
