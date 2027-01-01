@@ -1,5 +1,7 @@
+import arc/rt/builtins/intl_locale
 import arc/rt/intl_data.{
-  type CollatorState, CaseFirstUpper, SensAccent, SensBase, SensVariant,
+  type CollatorState, CaseFirstFalse, CaseFirstUpper, CollatorState, SensAccent,
+  SensBase, SensVariant, UsageSort,
 }
 import arc/rt/utf8
 import gleam/bit_array
@@ -8,11 +10,49 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/order.{type Order}
-import gleam/result
 import gleam/string
 
 // ecma-402 §10.3.3 using a simplified root-locale uca
 pub fn collator_compare(c: CollatorState, a: String, b: String) -> Int {
+  case c {
+    CollatorState(
+      sensitivity: SensVariant,
+      ignore_punctuation: False,
+      numeric: False,
+      case_first: CaseFirstFalse,
+      ..,
+    ) -> {
+      use <- compare_plain(a, b)
+      compare_with_options(c, a, b)
+    }
+    _ -> compare_with_options(c, a, b)
+  }
+}
+
+/// what localeCompare answers for two texts alone
+pub fn default_compare(a: String, b: String) -> Int {
+  use <- compare_plain(a, b)
+  compare_with_options(default_collator(), a, b)
+}
+
+// what no locales and no options make
+fn default_collator() -> CollatorState {
+  CollatorState(
+    locale: intl_locale.default_locale(),
+    usage: UsageSort,
+    sensitivity: SensVariant,
+    ignore_punctuation: False,
+    collation: "default",
+    numeric: False,
+    case_first: CaseFirstFalse,
+  )
+}
+
+/// the order with no options set, asking `otherwise` where accents play a part
+@external(erlang, "arc_rt_collate_ffi", "compare")
+fn compare_plain(a: String, b: String, otherwise: fn() -> Int) -> Int
+
+fn compare_with_options(c: CollatorState, a: String, b: String) -> Int {
   use <- bool.guard(a == b, 0)
   let #(a, b) = case c.ignore_punctuation {
     True -> #(strip_punctuation(a), strip_punctuation(b))
@@ -24,14 +64,16 @@ pub fn collator_compare(c: CollatorState, a: String, b: String) -> Int {
       compare_accents_and_case(c, a, b, lower_a, lower_b)
     }
     _, _ -> {
+      let lower_a = utf8.lowercase(a)
+      let lower_b = utf8.lowercase(b)
       use <- order.lazy_break_tie(compare_letters(
         c,
-        base_letters(utf8.lowercase(a)),
-        base_letters(utf8.lowercase(b)),
+        base_letters(lower_a),
+        base_letters(lower_b),
       ))
-      let a = fold_combining(a)
-      let b = fold_combining(b)
-      compare_accents_and_case(c, a, b, utf8.lowercase(a), utf8.lowercase(b))
+      let #(a, lower_a) = fold_combining(a, lower_a)
+      let #(b, lower_b) = fold_combining(b, lower_b)
+      compare_accents_and_case(c, a, b, lower_a, lower_b)
     }
   })
 }
@@ -77,27 +119,19 @@ fn strip_punctuation(s: String) -> String {
   |> string.from_utf_codepoints
 }
 
-// lowercase text without its accents
-fn base_letters(text: String) -> String {
-  let letters = base_letters_loop(<<text:utf8>>, <<>>)
-  bit_array.to_string(letters) |> result.unwrap(text)
-}
+/// lowercase text without its accents
+@external(erlang, "arc_rt_collate_ffi", "base_letters")
+fn base_letters(text: String) -> String
 
-fn base_letters_loop(text: BitArray, acc: BitArray) -> BitArray {
-  case text {
-    <<c, rest:bits>> if c < 0x80 -> base_letters_loop(rest, <<acc:bits, c>>)
-    <<c:utf8_codepoint, rest:bits>> ->
-      base_letters_loop(rest, <<acc:bits, base_letter(c):utf8>>)
-    _ -> acc
-  }
-}
-
-fn fold_combining(s: String) -> String {
+// the text with its accents as part of their letters, and that in lowercase
+fn fold_combining(s: String, lower: String) -> #(String, String) {
   // what begins U+0300 to U+033F
-  use <- bool.guard(!utf8.has_byte(s, 0xcc), s)
-  string.to_graphemes(s)
-  |> list.map(compose_grapheme)
-  |> string.join("")
+  use <- bool.guard(!utf8.has_byte(s, 0xcc), #(s, lower))
+  let folded =
+    string.to_graphemes(s)
+    |> list.map(compose_grapheme)
+    |> string.join("")
+  #(folded, utf8.lowercase(folded))
 }
 
 fn compose_grapheme(g: String) -> String {
@@ -157,28 +191,6 @@ fn precomposed(base: String, mark: Int) -> Option(String) {
     "N", 0x303 -> Some("Ñ")
     "C", 0x327 -> Some("Ç")
     _, _ -> None
-  }
-}
-
-fn base_letter(c: UtfCodepoint) -> String {
-  let base = string.from_utf_codepoints([c])
-  case base {
-    "à" | "á" | "â" | "ã" | "ä" | "å" | "ā" -> "a"
-    "è" | "é" | "ê" | "ë" | "ē" -> "e"
-    "ì" | "í" | "î" | "ï" -> "i"
-    "ò" | "ó" | "ô" | "õ" | "ö" | "ø" -> "o"
-    "ù" | "ú" | "û" | "ü" -> "u"
-    "ý" | "ÿ" -> "y"
-    "ñ" -> "n"
-    "ç" -> "c"
-    "ß" -> "ss"
-    "æ" -> "ae"
-    "œ" -> "oe"
-    _ ->
-      case string.utf_codepoint_to_int(c) {
-        mark if mark >= 0x300 && mark <= 0x36f -> ""
-        _ -> base
-      }
   }
 }
 
