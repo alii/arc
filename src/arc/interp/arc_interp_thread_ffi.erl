@@ -519,6 +519,9 @@ held(_, _) -> none.
 %% code, or none
 callee(A, Fn) ->
     case arc_interp_ffi:cell_of(A, Fn) of
+        {?SOBJECT_TAG, #bytecode_fn{template = #func_template{bytecode = {compile_self, _}}}, _, _, _,
+         _, _} ->
+            {};
         {?SOBJECT_TAG, #bytecode_fn{template = Template} = Kind, _, _, _, _, _} ->
             case redrafted(A, Template) of
                 none ->
