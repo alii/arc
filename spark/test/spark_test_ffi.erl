@@ -40,9 +40,19 @@ outside_calls() ->
         Module = list_to_atom(lists:flatten(Name)),
         {ok, {_, [{imports, Imports}]}} =
             beam_lib:chunks(code:which(Module), [imports]),
-        [iolist_to_binary(io_lib:format("~s calls ~s:~s", [Module, M, F]))
-         || {M, F, _} <- Imports, outside(M, F)]
+        [iolist_to_binary(io_lib:format("~s calls ~s:~s/~b", [Module, M, F, A]))
+         || {M, F, A} <- Imports, outside(M, F), not for_embedder(Module, M, F, A)]
     end || Name <- Names]).
+
+%% `spark/crypto/work.perform` is there for an embedder to answer with, and these
+%% give it random numbers. With a third argument generate_key only works out a
+%% key's public half
+for_embedder('spark@crypto@generate', crypto, strong_rand_bytes, 1) -> true;
+for_embedder('spark@crypto@prime', crypto, strong_rand_bytes, 1) -> true;
+for_embedder(spark_keys_ffi, crypto, generate_key, 2) -> true;
+for_embedder(_, crypto, generate_key, 3) -> true;
+for_embedder(spark_keys_ffi, crypto, sign, _) -> true;
+for_embedder(_, _, _, _) -> false.
 
 outside('arc@module@file_loader', F) -> not lists:member(F, [file_resolve, source_of]);
 outside('arc@host_hooks', default) -> true;
@@ -51,8 +61,10 @@ outside('gleam@list', F) -> lists:member(F, [shuffle, sample]);
 outside(M, random) when M =:= 'gleam@float'; M =:= 'gleam@int' -> true;
 outside(erlang, F) -> lists:member(F, [open_port, halt | erlang_reads()]);
 outside(crypto, F) ->
-    not lists:member(F, [hash, hash_xof, mac, hash_info, hash_init, hash_update,
-                         hash_final, hash_final_xof]);
+    not lists:member(F, [hash, hash_xof, hash_info, hash_init, hash_update, hash_final,
+                         hash_final_xof, hash_equals, mac, pbkdf2_hmac, exor,
+                         crypto_one_time, crypto_one_time_aead, mod_pow, compute_key,
+                         public_encrypt, private_decrypt, verify]);
 outside(M, _) ->
     lists:member(M, [application, code, init, io, ssl, httpc, simplifile, 'gleam@io',
                      'gleam@erlang@process', 'arc@zoneinfo', 'arc@internal@clock'
@@ -75,7 +87,7 @@ asked_of_machine(Fun) ->
     %% loading a module reads its file, so they are all loaded before
     ok = load_everything(),
     Patterns = [{M, '_', '_'} || M <- machine_modules()]
-        ++ [{crypto, strong_rand_bytes, '_'}]
+        ++ [{crypto, strong_rand_bytes, '_'}, {crypto, generate_key, 2}]
         ++ [{erlang, F, '_'} || F <- erlang_reads()],
     [begin
         code:ensure_loaded(M),

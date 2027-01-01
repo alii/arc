@@ -7523,6 +7523,9 @@ function badOption() {
   if (mode !== "" && mode !== false && !rejectionModes.includes(mode)) {
     return "invalid value for --unhandled-rejections";
   }
+  if (![false, true, "provider", "strict"].includes(getOptionValue("--force-fips"))) {
+    return "invalid value for --force-fips; expected 'provider' or 'strict'";
+  }
   // a program that counts on it must not run without it
   if (getOptionValue("--permission")) return "--permission isn't supported";
   if (getOptionValue("--experimental-loader").length > 0) {
@@ -7542,6 +7545,17 @@ function badOption() {
   return undefined;
 }
 
+// there's no such provider here
+function checkFips() {
+  const wanted = ["--enable-fips", "--force-fips"].find(getOptionValue);
+  if (wanted === undefined) return;
+  process._rawDebug(
+    `${process.execPath}: ${wanted} requires an active OpenSSL provider named "fips". ` +
+      "FIPS mode is configured through OpenSSL; see https://nodejs.org/api/crypto.html#fips-mode",
+  );
+  process.reallyExit(1);
+}
+
 // a collection runs once the program is between two calls, not at once
 function addGc() {
   const gc = (options) => {
@@ -7559,6 +7573,7 @@ loop.runMain = () => {
     process._rawDebug(`${process.argv0}: ${problem}`);
     process.reallyExit(9);
   }
+  checkFips();
   if (getOptionValue("--version")) return log(process.version);
   if (getOptionValue("--expose-gc")) addGc();
   const { argv } = process;

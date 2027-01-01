@@ -6,7 +6,7 @@
 
 const { kind, tracksLength } = native;
 const { typeError } = require("spark:errors");
-const { DOMException } = require("spark:domexception");
+const { DOMException, QuotaExceededError } = require("spark:domexception");
 
 const TypedArray = Object.getPrototypeOf(Uint8Array);
 const typedArrayName = Object.getOwnPropertyDescriptor(
@@ -107,7 +107,13 @@ function clonedError(value, memory) {
   const stack = value.stack;
   let copy;
   if (value instanceof DOMException) {
-    copy = new DOMException(value.message, value.name);
+    copy =
+      value instanceof QuotaExceededError
+        ? new QuotaExceededError(value.message, {
+            ...(value.quota !== null && { quota: value.quota }),
+            ...(value.requested !== null && { requested: value.requested }),
+          })
+        : new DOMException(value.message, value.name);
     memory.set(value, copy);
   } else {
     const name = value.name;
@@ -241,14 +247,20 @@ function cloned(value, memory) {
       memory.set(value, copy);
       copyProperties(value, copy, memory);
       return copy;
-    case "object":
+    case "object": {
       if (moverOf(value) !== undefined) {
         throw refused("Object that needs transfer was found in message but not listed in transferList");
+      }
+      const copier = transferable.copiers.find((one) => one.is(value));
+      if (copier !== undefined) {
+        copy = copier.copy(value);
+        break;
       }
       copy = {};
       memory.set(value, copy);
       copyProperties(value, copy, memory);
       return copy;
+    }
     default:
       throw refused(`${described(value, itsKind)} could not be cloned.`);
   }

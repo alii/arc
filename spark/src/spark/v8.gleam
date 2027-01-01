@@ -12,7 +12,9 @@ pub fn builtin() -> Builtin(host) {
     source: js.v8,
     natives: fn(_io) {
       [
+        // erlang's own collection lets go of what the last one of these found
         HostMethod("collect", 0, fn(ctx, _args, _this) {
+          garbage_collect()
           let agent = gc.collect_soon(ctx.agent)
           #(Ok(mk_undefined()), host.Context(..ctx, agent:))
         }),
@@ -50,3 +52,6 @@ pub fn builtin() -> Builtin(host) {
     globals: [],
   )
 }
+
+@external(erlang, "erlang", "garbage_collect")
+fn garbage_collect() -> Bool

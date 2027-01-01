@@ -28,6 +28,9 @@ import spark/console
 import spark/constants
 import spark/contextify
 import spark/crypto
+import spark/crypto/work
+import spark/crypto_binding
+import spark/crypto_jobs
 import spark/dgram
 import spark/diagnostics_channel
 import spark/dns
@@ -50,16 +53,16 @@ import spark/io.{
   type Answer, type Failure, type FileInfo, type Io, type ReplySlip, type Want,
   AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
   Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
-  CpuTime, Directory, Done, DropBody, Entries, Entry, Exit, Facts, Failure,
-  Fetch, File, FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf, Link,
-  Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf, NameServers,
-  Names, NextSignal, Number, Numbers, Offer, Open, ParentChannel, Pass, Priority,
-  Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath, Receive,
-  ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo, SetMode,
-  SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat, StatFs,
-  StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay, TimeZoneNames,
-  TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor, WatchSignal,
-  WindowSize, Write, WriteAt, Zone, ZoneRules,
+  CpuTime, Crypto, Directory, Done, DropBody, Entries, Entry, Exit, Facts,
+  Failure, Fetch, File, FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf,
+  Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf,
+  NameServers, Names, NextSignal, Number, Numbers, Offer, Open, ParentChannel,
+  Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath,
+  Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo,
+  SetMode, SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat,
+  StatFs, StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay,
+  TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor,
+  WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
 }
 import spark/minimatch
 import spark/module
@@ -161,6 +164,9 @@ fn builtins() -> List(Builtin(Nil)) {
     blob.builtin(),
     fetch.builtin(),
     crypto.builtin(),
+    crypto.web_builtin(),
+    crypto_binding.builtin(),
+    crypto_jobs.builtin(),
     assertion.builtin(),
     assertion.strict_builtin(),
     console.builtin(),
@@ -425,6 +431,11 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
       note("drop " <> int.to_string(body))
       Ok(Done)
     }
+    Crypto(work:) ->
+      case work.perform(work) {
+        Ok(bytes) -> Ok(Bytes(bytes))
+        Error(reason) -> Ok(Text(reason))
+      }
     // not random at all, so a test sees the same bytes every time
     Random(bytes:) -> {
       let seed = case unstash(random_seed) {
@@ -981,6 +992,7 @@ const ask_everything =
   out.push(os.hostname(), os.availableParallelism(), os.userInfo().username);
   out.push(require('tls').rootCertificates.length, require('tty').isatty(1), require('tty').isatty(2));
   out.push(require('fs').existsSync('/there'), require('fs').existsSync('/etc/passwd'));
+  out.push(new Uint8Array(require('crypto').generatePrimeSync(8))[0]);
   setImmediate(() => out.push('immediate'));
   console.log('written');
 "
@@ -998,6 +1010,7 @@ pub fn a_program_sees_only_what_its_host_says_test() {
         Random(bytes:) -> Ok(Bytes(<<0:size({ bytes * 8 })>>))
         LocalTimeZone -> Ok(Zone(zone))
         TimeZoneNames -> Ok(Names(["Europe/Paris"]))
+        Crypto(work: work.MakePrime(..)) -> Ok(Bytes(<<211>>))
         _ -> fake_answer(want)
       }
     })
@@ -1036,6 +1049,7 @@ pub fn a_program_sees_only_what_its_host_says_test() {
       "false",
       "true",
       "false",
+      "211",
       "immediate",
     ]
 
@@ -5481,7 +5495,8 @@ globalThis.out.push(\"finished\"); })();
 // and a hash used as a stream. Each line gives a kind of case, how many there
 // were and a hash of what node 26.11.1 printed
 pub fn crypto_matches_node_test() {
-  let rt = run_to_end(run_commonjs(node_runtime(), crypto_matches_node_script))
+  let rt =
+    run_answering(run_commonjs(node_runtime(), crypto_matches_node_script))
   assert out_lines(rt)
     == [
       "digests generated 120 552916550",

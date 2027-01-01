@@ -6,6 +6,7 @@ import arc/time_zone.{type Rules, type TimeZone, type TzError}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import spark/crypto/work.{type Work}
 import spark/facts.{type Facts}
 
 /// everything a script can ask the outside world for
@@ -51,6 +52,10 @@ pub type Want {
   /// randomBytes, randomUUID and the rest use it, and so does the web's
   /// crypto.getRandomValues
   Random(bytes: Int)
+  /// what node:crypto can't do without random numbers of its own, such as a
+  /// signature. The answer is Bytes, or Text with the reason why it can't be
+  /// done. `spark/crypto/work` has a way to do it
+  Crypto(work: Work)
   /// write these bytes to the process's standard output or error, for
   /// process.stdout.write and process.stderr.write
   Write(stream: Stream, data: BitArray)
@@ -457,7 +462,7 @@ pub fn holds_program(want: Want) -> Bool {
 
 /// the right to answer one want that went through the `later` door
 pub opaque type ReplySlip {
-  ReplySlip(ticket: host.Ticket)
+  ReplySlip(ticket: host.Ticket, is_wrapped: Bool)
 }
 
 /// asks through `now`, for a native behind a sync api. A failure is thrown as
@@ -478,7 +483,13 @@ pub fn ask_later(
   want: Want,
 ) -> #(Result(JsVal, JsVal), host.Context(host)) {
   let #(promise, ticket, ctx) = host.suspend(ctx)
-  io.later(want, ReplySlip(ticket:))
+  // a promise looks for a `then` in its value, which a program can give every
+  // object. What node's crypto does on a thread must not find it
+  let is_wrapped = case want {
+    Crypto(..) | Random(..) -> True
+    _ -> False
+  }
+  io.later(want, ReplySlip(ticket:, is_wrapped:))
   #(Ok(promise), ctx)
 }
 
@@ -487,8 +498,14 @@ pub fn settle(
   ctx: host.Context(host),
   result: Result(Answer, Failure),
 ) -> #(host.ResumeOutcome, host.Context(host)) {
-  let #(encoded, ctx) = encode(ctx, result)
-  host.resume(ctx, slip.ticket, encoded)
+  case encode(ctx, result) {
+    #(Ok(answer), ctx) if slip.is_wrapped -> {
+      let #(wrapper, ctx) =
+        host.object(ctx, [#("then", mk_undefined()), #("answer", answer)])
+      host.resume(ctx, slip.ticket, Ok(wrapper))
+    }
+    #(encoded, ctx) -> host.resume(ctx, slip.ticket, encoded)
+  }
 }
 
 fn encode(
