@@ -151,8 +151,8 @@ put_at([I | Path], Term, New) -> setelement(I, Term, put_at(Path, element(I, Ter
 
 unpack_cell(Cell, Shapes, _, _, Seen) when is_integer(element(1, Cell)) ->
     {Proto, Seen1} = once(?SHAPED_PROTO(Cell), Seen),
-    Held = element(?SHAPE_HELD, map_get(element(1, Cell), Shapes)),
-    {list_to_tuple([Held, Proto | ?SLOT_VALUES(Cell)]), Seen1};
+    {Held, Seen2} = once(arc_rt_shapes_ffi:held(map_get(element(1, Cell), Shapes)), Seen1),
+    {list_to_tuple([Held, Proto | ?SLOT_VALUES(Cell)]), Seen2};
 unpack_cell({?SARRAY_TAG, Items, Proto}, _, _, _, Seen) ->
     {Proto1, Seen1} = once(Proto, Seen),
     {{?SARRAY_TAG, Items, Proto1}, Seen1};

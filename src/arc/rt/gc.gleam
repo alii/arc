@@ -114,6 +114,7 @@ fn roots_with(
       run_major_minors: _,
       run_major_began: _,
       held_for_job:,
+      shapes_rested: _,
     ),
   ) = st.store
   let acc = push_refs(async_context_mapping, set.to_list(pinned_roots))
@@ -647,12 +648,14 @@ pub fn keep_all(st: Agent) -> Agent {
       weak_ids: arena.fold(push_weak, [], st.cells),
       count: meta.live_count,
       pins: set.size(st.store.pinned_roots),
+      shapes: st.store.next_shape,
     )
   rt_store.with_meta(st, types.StoreMeta(..meta, kept:))
 }
 
 fn collect_all(st: Agent, extra_roots: List(Handle)) -> Agent {
-  let nothing = Kept(below: 0, cells: st.cells, weak_ids: [], count: 0, pins: 0)
+  let nothing =
+    Kept(below: 0, cells: st.cells, weak_ids: [], count: 0, pins: 0, shapes: 0)
   collect_above_kept(st, extra_roots, nothing)
 }
 
@@ -665,7 +668,7 @@ fn collect_above_kept(
   let st = drop_handled_rejections(st)
   let store = st.store
   let meta = store.meta
-  let Kept(below:, cells: before, weak_ids:, count:, pins: _) = kept
+  let Kept(below:, cells: before, weak_ids:, count:, ..) = kept
   let Above(cells:, survivors:, next_id:, cleanups:, ..) =
     collect_above(
       st,
@@ -678,6 +681,7 @@ fn collect_above_kept(
       Some,
     )
   let live_count = count + survivors
+  let #(shapes, shapes_rested) = rest_shapes(store, cells, kept, live_count)
   Agent(
     ..st,
     cells:,
@@ -686,6 +690,7 @@ fn collect_above_kept(
     callees: keep_callees(st.callees, cells),
     store: Store(
       ..store,
+      shapes:,
       ics: dict.filter(store.ics, fn(_, entry) { is_read_ic(entry) }),
       plain_write_protos: dict.new(),
       microtasks: list.fold(
@@ -713,10 +718,40 @@ fn collect_above_kept(
         names_met: dict.new(),
         checked_subject: types.mk_string(""),
         held_for_job: held_aged(meta.held_for_job),
+        shapes_rested:,
       ),
     ),
   )
 }
+
+// finding the shapes that objects have goes through every cell, so there have to
+// be this many new ones first, and one for this many cells. That also bounds how
+// often it happens, as a program gets only so many
+const least_new_shapes = 16
+
+const cells_per_new_shape = 256
+
+fn rest_shapes(
+  store: types.Store,
+  cells: Arena(Cell),
+  kept: Kept,
+  live_count: Int,
+) -> #(Dict(Int, types.ShapeDesc), Int) {
+  let Kept(below:, cells: before, shapes: first, ..) = kept
+  let rested = store.meta.shapes_rested
+  let enough = int.max(least_new_shapes, live_count / cells_per_new_shape)
+  use <- bool.guard(store.next_shape - rested < enough, #(store.shapes, rested))
+  #(rest(store.shapes, first, cells, below, before), store.next_shape)
+}
+
+@external(erlang, "arc_rt_shapes_ffi", "rest")
+fn rest(
+  shapes: Dict(Int, types.ShapeDesc),
+  first: Int,
+  cells: Arena(Cell),
+  below: Int,
+  before: Arena(Cell),
+) -> Dict(Int, types.ShapeDesc)
 
 // looking for dead units goes through every cell, so there has to be about as
 // much new as there was left the last time, and at least this many bytes

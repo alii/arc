@@ -1149,13 +1149,12 @@ pub fn literal_shape(
   st: Agent,
   keys: List(PropertyKey),
 ) -> #(types.HeldShape, Agent) {
+  let step = literal_step(keys)
+  use <- option.lazy_unwrap(step_taken(st, 0, step))
   let store = st.store
   let assert Ok(ShapeDesc(transitions:, ..) as empty) =
     dict.get(store.shapes, 0)
     as "rt_obj: the empty shape is missing (engine invariant)"
-  let step = literal_step(keys)
-  let known = dict.get(transitions, step) |> result.map(fn(to) { #(to, st) })
-  use <- result.lazy_unwrap(known)
   let to = store.next_shape
   let offsets =
     dict.from_list(
@@ -1225,19 +1224,18 @@ fn shape_after(
 ) -> Option(#(types.HeldShape, Agent)) {
   let pk = detached(pk)
   let step = shape_step(pk)
+  use <- option.lazy_or(step_taken(st, shape_id, step))
   let store = st.store
-  use ShapeDesc(slot_count:, held:, transitions:, keys:, copies:, ..) as from <- option.then(
+  use ShapeDesc(slot_count:, transitions:, keys:, copies:, ..) as from <- option.then(
     dict.get(store.shapes, shape_id) |> option.from_result,
   )
-  let known = dict.get(transitions, step) |> result.map(fn(to) { #(to, st) })
-  use <- option.lazy_or(option.from_result(known))
   let enough =
     store.next_shape >= most_shapes(pk)
     || dict.size(transitions) >= limits.max_keys_after_shape
   use <- bool.guard(enough, None)
   let to = store.next_shape
   let held =
-    shape_offsets(held)
+    shape_offsets(held_by(from))
     |> dict.insert(key.id(pk), #(pk, slot_count))
     |> types.held_shape(to, _)
   let shapes =
@@ -1266,15 +1264,47 @@ pub fn shape_through(
   st: Agent,
   keys: List(PropertyKey),
 ) -> Option(#(types.HeldShape, Agent)) {
-  let too_many =
-    list.length(keys) > limits.max_shape_slots
-    || st.store.next_shape >= limits.shapes_to_spare
-  use <- bool.guard(too_many, None)
+  let many_keys = list.length(keys) > limits.max_shape_slots
+  use <- bool.guard(many_keys, None)
   let empty = types.held_shape(1, dict.new())
   use found, key <- list.fold(keys, Some(#(empty, st)))
   use #(shape, st) <- option.then(found)
-  shape_after(st, shape_id(shape), key)
+  case st.store.next_shape >= limits.shapes_to_spare {
+    True -> step_taken(st, shape_id(shape), shape_step(key))
+    False -> shape_after(st, shape_id(shape), key)
+  }
 }
+
+// the shape that a step was already found to lead to. Nothing may have had it for
+// so long that it has to be put together again
+fn step_taken(
+  st: Agent,
+  from: Int,
+  step: types.ShapeStep,
+) -> Option(#(types.HeldShape, Agent)) {
+  case taken(st.store.shapes, from, step) {
+    NotTaken -> None
+    Taken(shape) -> Some(#(shape, st))
+    Woken(shape, shapes) ->
+      Some(#(shape, Agent(..st, store: Store(..st.store, shapes:))))
+  }
+}
+
+type StepTaken {
+  NotTaken
+  Taken(types.HeldShape)
+  Woken(types.HeldShape, Dict(Int, types.ShapeDesc))
+}
+
+@external(erlang, "arc_rt_shapes_ffi", "taken")
+fn taken(
+  shapes: Dict(Int, types.ShapeDesc),
+  from: Int,
+  step: types.ShapeStep,
+) -> StepTaken
+
+@external(erlang, "arc_rt_shapes_ffi", "held")
+fn held_by(shape: types.ShapeDesc) -> types.HeldShape
 
 /// the shape that objects of this one go to when they are frozen, sealed or can
 /// get no new property. They then share what a property of their own would say
@@ -1289,9 +1319,7 @@ fn locked_shape(
     dict.get(store.shapes, shape_id(before)) |> option.from_result,
   )
   let step = integrity_step(level)
-  let known =
-    dict.get(from.transitions, step) |> result.map(fn(to) { #(to, st) })
-  use <- option.lazy_or(option.from_result(known))
+  use <- option.lazy_or(step_taken(st, shape_id(before), step))
   use <- bool.guard(store.next_shape >= limits.shapes_to_spare, None)
   let to = store.next_shape
   let held = locked_from(to, before, level)
@@ -2070,10 +2098,11 @@ fn shape_without(
 ) -> Option(Agent) {
   let id = shape_id(shape)
   let step = without_step(key)
+  let known = step_taken(st, id, step) |> option.map(fn(taken) { taken.1 })
+  use <- option.lazy_or(known)
   use ShapeDesc(transitions:, keys:, ..) <- option.then(
     dict.get(st.store.shapes, id) |> option.from_result,
   )
-  use <- bool.guard(dict.has_key(transitions, step), Some(st))
   let in_the_way =
     st.store.next_shape >= limits.shapes_for_deletes
     || dict.size(transitions) >= limits.max_keys_after_shape

@@ -1801,6 +1801,8 @@ pub type HeldShape
 @external(erlang, "arc_rt_obj_ffi", "held_shape")
 pub fn held_shape(id: Int, offsets: ShapeOffsets) -> HeldShape
 
+// one that no object has may be at rest, and then `held` and the steps to it have
+// its id alone, see arc_rt_shapes_ffi
 pub type ShapeDesc {
   ShapeDesc(
     slot_count: Int,
@@ -2399,6 +2401,8 @@ pub type StoreMeta {
     // and where that run began
     run_major_began: Int,
     held_for_job: HeldForJob,
+    // next_shape when shapes that nothing has were last put to rest
+    shapes_rested: Int,
   )
 }
 
@@ -2423,6 +2427,8 @@ pub type Kept {
     count: Int,
     // how many roots were pinned then
     pins: Int,
+    // the first shape made after that
+    shapes: Int,
   )
 }
 

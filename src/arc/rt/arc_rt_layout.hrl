@@ -48,7 +48,7 @@
 -define(STOREMETA_NAMES_MET, 21).
 -define(STOREMETA_HOOKS, 22).
 -define(STOREMETA_JSON_KEYS, 36).
--define(STOREMETA_SIZE, 40).
+-define(STOREMETA_SIZE, 41).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
 -define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).
@@ -725,7 +725,8 @@
 %% known successor shape for a step, as its objects hold it, else miss
 -define(SHAPED_NEXT(Shapes, Sid, Step),
         (case Shapes of
-             #{Sid := {?SHAPE_TAG, _, _, #{Step := NextShape}, _, _, _}} -> NextShape;
+             #{Sid := {?SHAPE_TAG, _, _, #{Step := NextShape}, _, _, _}}
+               when is_tuple(NextShape) -> NextShape;
              _ -> miss
          end)).
 

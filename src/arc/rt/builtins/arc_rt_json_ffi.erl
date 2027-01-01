@@ -562,9 +562,12 @@ parsed_object([], St, Keys, Values) ->
 %% are few enough shapes that text nobody vouches for cannot fill memory with them
 object_cell(St, Seen, Keys, Values) when length(Keys) =< ?MAX_SHAPE_SLOTS ->
     Step = iolist_to_binary(joined(Keys, [])),
-    case ?SHAPED_NEXT(?STORED(?STORE_SHAPES, St), 0, Step) of
-        {_, _} = Shape -> {shaped_cell(St, Shape, Values), St, Seen};
-        miss -> new_keys(erlang:crc32(Step), St, Seen, Keys, Values)
+    case arc_rt_shapes_ffi:taken(?STORED(?STORE_SHAPES, St), 0, Step) of
+        {taken, Shape} -> {shaped_cell(St, Shape, Values), St, Seen};
+        {woken, Shape, Shapes} ->
+            St1 = ?SET_STORED(?STORE_SHAPES, St, Shapes),
+            {shaped_cell(St1, Shape, Values), St1, Seen};
+        not_taken -> new_keys(erlang:crc32(Step), St, Seen, Keys, Values)
     end;
 object_cell(St, Seen, Keys, Values) -> dict_cell(St, Seen, Keys, Values).
 
