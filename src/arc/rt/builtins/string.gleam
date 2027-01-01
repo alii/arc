@@ -43,7 +43,6 @@ import arc/rt/val as rt_val
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/order
 import gleam/string
 
 pub fn init(
@@ -547,24 +546,19 @@ fn string_normalize(
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  let #(s, st) = with_this_text(st, this)
-  case classify(helpers.first_arg_or_undefined(args)) {
-    KUndef -> #(mk_string(nfc(s)), st)
-    _ -> {
-      let #(form, st) =
-        rt_val.to_string(st, helpers.first_arg_or_undefined(args))
-      case form {
-        "NFC" -> #(mk_string(nfc(s)), st)
-        "NFD" -> #(mk_string(nfd(s)), st)
-        "NFKC" -> #(mk_string(nfkc(s)), st)
-        "NFKD" -> #(mk_string(nfkd(s)), st)
-        _ ->
-          rt_val.throw_range_error(
-            st,
-            "The normalization form should be one of NFC, NFD, NFKC, NFKD",
-          )
-      }
-    }
+  let #(s, st) = with_this_str(st, this)
+  let form = helpers.first_arg_or_undefined(args)
+  let #(form, st) = case classify(form) {
+    KUndef -> #("NFC", st)
+    _ -> rt_val.to_string(st, form)
+  }
+  case form {
+    "NFC" | "NFD" | "NFKC" | "NFKD" -> #(js_string.normalize(s, form), st)
+    _ ->
+      rt_val.throw_range_error(
+        st,
+        "The normalization form should be one of NFC, NFD, NFKC, NFKD",
+      )
   }
 }
 
@@ -589,20 +583,16 @@ fn string_substr(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   }
 }
 
-// without locale support, nfc-normalise both strings then compare
+// without locale support
 fn string_locale_compare(
   st: Agent,
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  let #(s, st) = with_this_text(st, this)
-  let #(that, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
-  let n = case string.compare(nfc(s), nfc(that)) {
-    order.Lt -> -1
-    order.Eq -> 0
-    order.Gt -> 1
-  }
-  #(mk_int(n), st)
+  let #(s, st) = with_this_str(st, this)
+  let #(that, st) =
+    rt_val.to_js_string(st, helpers.first_arg_or_undefined(args))
+  #(mk_int(js_string.compare(s, that)), st)
 }
 
 fn string_is_well_formed(st: Agent, this: JsVal) -> #(JsVal, Agent) {
@@ -700,9 +690,9 @@ fn string_replace(
   case method_opt {
     Some(method) -> rt_call.call(st, method, search_val, [this, replace_val])
     None -> {
-      let #(s, st) = rt_val.to_string(st, this)
-      let #(search_text, st) = rt_val.to_string(st, search_val)
-      replace_string_search(st, s, search_text, replace_val, all: False)
+      let #(s, st) = rt_val.to_js_string(st, this)
+      let #(search, st) = rt_val.to_js_string(st, search_val)
+      replace_string_search(st, s, search, replace_val, all: False)
     }
   }
 }
@@ -721,9 +711,9 @@ fn string_replace_all(
   case method_opt {
     Some(method) -> rt_call.call(st, method, search_val, [this, replace_val])
     None -> {
-      let #(s, st) = rt_val.to_string(st, this)
-      let #(search_text, st) = rt_val.to_string(st, search_val)
-      replace_string_search(st, s, search_text, replace_val, all: True)
+      let #(s, st) = rt_val.to_js_string(st, this)
+      let #(search, st) = rt_val.to_js_string(st, search_val)
+      replace_string_search(st, s, search, replace_val, all: True)
     }
   }
 }
@@ -761,7 +751,7 @@ fn string_split(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   case method_opt {
     Some(method) -> rt_call.call(st, method, sep_val, [this, limit_val])
     None -> {
-      let #(s, st) = with_this_text(st, this)
+      let #(s, st) = with_this_str(st, this)
       let #(lim, st) = case classify(limit_val) {
         KUndef -> #(4_294_967_295, st)
         _ -> rt_val.to_uint32(st, limit_val)
@@ -773,7 +763,7 @@ fn string_split(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
 
 fn string_split_parts(
   st: Agent,
-  s: String,
+  s: JsVal,
   sep_val: JsVal,
   lim: Int,
 ) -> #(JsVal, Agent) {
@@ -781,20 +771,14 @@ fn string_split_parts(
     KUndef ->
       case lim {
         0 -> realm_ops.new_array(st, [])
-        _ -> realm_ops.new_array(st, [mk_string(s)])
+        _ -> realm_ops.new_array(st, [s])
       }
     _ -> {
       // tostring(separator) runs before the lim=0 check
       let #(sep, st) = rt_val.to_string(st, sep_val)
       case lim {
         0 -> realm_ops.new_array(st, [])
-        _ -> {
-          let parts = case sep {
-            "" -> utf8.explode(s) |> list.take(lim)
-            _ -> utf8.split(s, sep, lim)
-          }
-          realm_ops.new_array(st, js_string.from_texts(parts))
-        }
+        _ -> realm_ops.new_array(st, js_string.split(s, sep, lim))
       }
     }
   }
@@ -803,198 +787,135 @@ fn string_split_parts(
 // string-search path of replace and replaceall
 fn replace_string_search(
   st: Agent,
-  s: String,
-  search_text: String,
+  s: JsVal,
+  search: JsVal,
   replace_val: JsVal,
   all all: Bool,
 ) -> #(JsVal, Agent) {
-  let search_len = utf8.length(search_text)
+  let text = js_string.text(s)
+  let search_text = js_string.text(search)
   case rt_val.is_callable(st, replace_val) {
     True ->
-      replace_each_with_fn(
-        st,
-        s,
-        s,
-        search_text,
-        search_len,
-        0,
-        [],
-        replace_val,
-        all,
-      )
+      case utf8.matches(text, search_text, all:) {
+        [] -> #(s, st)
+        matches ->
+          ReplaceTarget(
+            s:,
+            text:,
+            search:,
+            search_size: string.byte_size(search_text),
+            search_length: js_string.length(search),
+            replace_fn: replace_val,
+          )
+          |> replace_each_with_fn(st, _, matches, 0, 0, [])
+      }
     False -> {
-      let #(template, st) = rt_val.to_string(st, replace_val)
-      let segments = substitution.tokenize_plain(template)
+      let #(template, st) = rt_val.to_js_string(st, replace_val)
+      let segments = substitution.tokenize_plain(js_string.text(template))
       let literal = case segments {
         [] -> Some("")
         [substitution.LiteralSegment(text)] -> Some(text)
         _ -> None
       }
       case literal, search_text {
-        Some(text), _ if search_text != "" ->
-          string_within_limit(
-            st,
-            utf8.replace_literal(s, search_text, text, all),
-          )
-        _, _ -> {
-          let needs_before = list.contains(segments, substitution.BeforeSegment)
-          let parts =
-            replace_each_with_template(
-              s,
-              search_text,
-              search_len,
-              segments,
-              needs_before,
-              "",
-              [],
-              all,
-            )
-          concat_within_limit(st, parts)
+        Some(replacement), _ if search_text != "" -> {
+          let replaced =
+            utf8.replace_literal(text, search_text, replacement, all)
+          case string.byte_size(replaced) > limits.max_string_bytes {
+            True -> rt_val.throw_range_error(st, "Invalid string length")
+            False -> #(js_string.from_text_of(replaced, s, template), st)
+          }
         }
+        _, _ ->
+          utf8.matches(text, search_text, all:)
+          |> replace_each_with_template(text, search_text, segments, _, 0, [])
+          |> concat_within_limit(st, _)
       }
     }
   }
 }
 
-fn string_within_limit(st: Agent, s: String) -> #(JsVal, Agent) {
-  case string.byte_size(s) > limits.max_string_bytes {
-    True -> rt_val.throw_range_error(st, "Invalid string length")
-    False -> #(mk_string(s), st)
-  }
+type ReplaceTarget {
+  ReplaceTarget(
+    s: JsVal,
+    text: String,
+    search: JsVal,
+    search_size: Int,
+    search_length: Int,
+    replace_fn: JsVal,
+  )
 }
 
+// matches and done count bytes, index counts characters up to done
 fn replace_each_with_fn(
   st: Agent,
-  tail: String,
-  s: String,
-  search_text: String,
-  search_len: Int,
-  abs_pos: Int,
+  target: ReplaceTarget,
+  matches: List(Int),
+  done: Int,
+  index: Int,
   acc: List(String),
-  replace_fn: JsVal,
-  all all: Bool,
 ) -> #(JsVal, Agent) {
-  case utf8.index_of(tail, search_text, 0) {
-    None -> concat_within_limit(st, [tail, ..acc])
-    Some(rel) -> {
-      let preserved = utf8.slice(tail, 0, rel)
-      let after = utf8.drop_start(tail, rel + search_len)
-      let p = abs_pos + rel
+  case matches {
+    [] -> concat_within_limit(st, [text_from(target.text, done), ..acc])
+    [at, ..matches] -> {
+      let before = utf8.byte_slice(target.text, done, at - done)
+      let index = index + utf8.length(before)
       let #(result, st) =
-        rt_call.call(st, replace_fn, mk_undefined(), [
-          mk_string(search_text),
-          mk_int(p),
-          mk_string(s),
+        rt_call.call(st, target.replace_fn, mk_undefined(), [
+          target.search,
+          mk_int(index),
+          target.s,
         ])
       let #(replacement, st) = rt_val.to_string(st, result)
-      let acc = [replacement, preserved, ..acc]
-      case all, search_len {
-        False, _ -> concat_within_limit(st, [after, ..acc])
-        True, 0 ->
-          case after {
-            "" -> concat_within_limit(st, acc)
-            _ ->
-              replace_each_with_fn(
-                st,
-                utf8.drop_start(after, 1),
-                s,
-                search_text,
-                search_len,
-                p + 1,
-                [utf8.slice(after, 0, 1), ..acc],
-                replace_fn,
-                all,
-              )
-          }
-        True, _ ->
-          replace_each_with_fn(
-            st,
-            after,
-            s,
-            search_text,
-            search_len,
-            p + search_len,
-            acc,
-            replace_fn,
-            all,
-          )
-      }
+      replace_each_with_fn(
+        st,
+        target,
+        matches,
+        at + target.search_size,
+        index + target.search_length,
+        [replacement, before, ..acc],
+      )
     }
   }
 }
 
 fn replace_each_with_template(
-  tail: String,
+  text: String,
   search_text: String,
-  search_len: Int,
   segments: List(substitution.PlainSegment),
-  needs_before needs_before: Bool,
-  before before: String,
-  acc acc: List(String),
-  all all: Bool,
+  matches: List(Int),
+  done: Int,
+  acc: List(String),
 ) -> List(String) {
-  case utf8.index_of(tail, search_text, 0) {
-    None -> [tail, ..acc]
-    Some(rel) -> {
-      let preserved = utf8.slice(tail, 0, rel)
-      let after = utf8.drop_start(tail, rel + search_len)
+  case matches {
+    [] -> [text_from(text, done), ..acc]
+    [at, ..matches] -> {
+      let end = at + string.byte_size(search_text)
       let replacement = case segments {
-        [substitution.LiteralSegment(text)] -> text
+        [substitution.LiteralSegment(literal)] -> literal
         _ ->
           substitution.expand_without_named(
             segments,
             substitution.MatchContext(
               matched: search_text,
-              before: fn() { before <> preserved },
-              after: fn() { after },
+              before: fn() { utf8.byte_slice(text, 0, at) },
+              after: fn() { text_from(text, end) },
               capture: fn(_) { "" },
               capture_count: 0,
             ),
           )
       }
-      let acc = [replacement, preserved, ..acc]
-      case all, search_len {
-        False, _ -> [after, ..acc]
-        True, 0 ->
-          case after {
-            "" -> acc
-            _ -> {
-              let cp = utf8.slice(after, 0, 1)
-              let before = case needs_before {
-                True -> before <> cp
-                False -> ""
-              }
-              replace_each_with_template(
-                utf8.drop_start(after, 1),
-                search_text,
-                search_len,
-                segments,
-                needs_before,
-                before,
-                [cp, ..acc],
-                all,
-              )
-            }
-          }
-        True, _ -> {
-          let before = case needs_before {
-            True -> before <> preserved <> search_text
-            False -> ""
-          }
-          replace_each_with_template(
-            after,
-            search_text,
-            search_len,
-            segments,
-            needs_before,
-            before,
-            acc,
-            all,
-          )
-        }
-      }
+      replace_each_with_template(text, search_text, segments, matches, end, [
+        replacement,
+        utf8.byte_slice(text, done, at - done),
+        ..acc
+      ])
     }
   }
+}
+
+fn text_from(text: String, start: Int) -> String {
+  utf8.byte_slice(text, start, string.byte_size(text) - start)
 }
 
 fn string_raw(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
@@ -1019,8 +940,7 @@ fn string_raw_loop(
   index: Int,
   acc_rev: List(String),
 ) -> #(JsVal, Agent) {
-  let #(lit_val, st) =
-    rt_obj.get_prop(st, raw_val, StringKey(key.canonical(int.to_string(index))))
+  let #(lit_val, st) = rt_obj.get_prop(st, raw_val, StringKey(key.index(index)))
   let #(lit, st) = rt_val.to_string(st, lit_val)
   let acc_rev = [lit, ..acc_rev]
   case index + 1 == literal_count {
@@ -1041,6 +961,9 @@ fn string_raw_loop(
 }
 
 fn string_from_char_code(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
+  use <- option.lazy_unwrap(
+    option.map(js_string.from_ascii_codes(args), fn(s) { #(s, st) }),
+  )
   let #(codes, st) = from_char_code_coerce(st, args, [])
   #(mk_string(char_codes_to_string(list.reverse(codes), [])), st)
 }
@@ -1278,15 +1201,3 @@ fn codepoint_or_replacement(i: Int) -> UtfCodepoint {
     Error(Nil) -> utf8.replacement_codepoint()
   }
 }
-
-@external(erlang, "unicode", "characters_to_nfc_binary")
-fn nfc(s: String) -> String
-
-@external(erlang, "unicode", "characters_to_nfd_binary")
-fn nfd(s: String) -> String
-
-@external(erlang, "unicode", "characters_to_nfkc_binary")
-fn nfkc(s: String) -> String
-
-@external(erlang, "unicode", "characters_to_nfkd_binary")
-fn nfkd(s: String) -> String

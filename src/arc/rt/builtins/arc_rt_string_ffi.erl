@@ -3,10 +3,21 @@
 -module(arc_rt_string_ffi).
 -export([ascii_method/3]).
 
+-include("../arc_rt_layout.hrl").
+
+%% nothing longer is made here, so no limit on strings can be passed
+-define(MAX_ANSWER, 1048576).
+
 ascii_method(string_prototype_char_at, S, [I]) when is_integer(I), I >= 0 ->
     case S of
-        <<_:I/binary, C, _/binary>> -> <<C>>;
+        <<_:I/binary, C, _/binary>> -> ?ASCII_CHAR(C);
         _ -> <<>>
+    end;
+ascii_method(string_prototype_at, S, [I]) when is_integer(I) ->
+    At = case I < 0 of true -> byte_size(S) + I; false -> I end,
+    case S of
+        <<_:At/binary, C, _/binary>> when At >= 0 -> ?ASCII_CHAR(C);
+        _ -> undefined
     end;
 ascii_method(string_prototype_code_point_at, S, [I]) when is_integer(I), I >= 0 ->
     case S of
@@ -32,6 +43,27 @@ ascii_method(string_prototype_index_of, S, [Search]) when is_binary(Search) ->
 ascii_method(string_prototype_index_of, S, [Search, From])
   when is_binary(Search), is_integer(From) ->
     index_of(S, Search, clamped(From, byte_size(S)));
+ascii_method(string_prototype_last_index_of, S, [Search]) when is_binary(Search) ->
+    case arc_rt_utf8_ffi:last_index_of_all(S, Search) of
+        {?SOME, At} -> At;
+        ?NONE -> -1
+    end;
+ascii_method(string_prototype_concat, S, [B])
+  when is_binary(B), byte_size(S) + byte_size(B) =< ?MAX_ANSWER ->
+    ?JOINED(S, B);
+ascii_method(string_prototype_repeat, S, [N])
+  when is_integer(N), N >= 0, byte_size(S) * N =< ?MAX_ANSWER ->
+    arc_rt_utf8_ffi:repeat(S, N);
+ascii_method(string_prototype_pad_start, S, [To]) when is_integer(To), To =< ?MAX_ANSWER ->
+    <<(filler(To - byte_size(S), <<" ">>))/binary, S/binary>>;
+ascii_method(string_prototype_pad_start, S, [To, With])
+  when is_integer(To), To =< ?MAX_ANSWER, is_binary(With) ->
+    <<(filler(To - byte_size(S), With))/binary, S/binary>>;
+ascii_method(string_prototype_pad_end, S, [To]) when is_integer(To), To =< ?MAX_ANSWER ->
+    <<S/binary, (filler(To - byte_size(S), <<" ">>))/binary>>;
+ascii_method(string_prototype_pad_end, S, [To, With])
+  when is_integer(To), To =< ?MAX_ANSWER, is_binary(With) ->
+    <<S/binary, (filler(To - byte_size(S), With))/binary>>;
 ascii_method(string_prototype_includes, S, [Search]) when is_binary(Search) ->
     index_of(S, Search, 0) >= 0;
 ascii_method(string_prototype_starts_with, S, [Search]) when is_binary(Search) ->
@@ -47,6 +79,12 @@ ascii_method(string_prototype_to_upper_case, S, []) -> element(2, arc_rt_utf8_ff
 ascii_method(string_prototype_to_string, S, _) -> S;
 ascii_method(string_prototype_value_of, S, _) -> S;
 ascii_method(_, _, _) -> miss.
+
+filler(Needed, With) when Needed =< 0; With =:= <<>> -> <<>>;
+filler(Needed, With) when Needed =< byte_size(With) -> binary_part(With, 0, Needed);
+filler(Needed, With) ->
+    Copies = arc_rt_utf8_ffi:repeat(With, Needed div byte_size(With) + 1),
+    binary_part(Copies, 0, Needed).
 
 relative(I, Size) when I < 0 -> max(Size + I, 0);
 relative(I, Size) -> min(I, Size).

@@ -6,14 +6,15 @@
          char_at_offset/2, replacement_codepoint/0]).
 -export([find/3, index_of/3, last_index_of/3, contains/2,
          has_byte/2, last_index_of_all/2]).
--export([slice/3, drop_start/2, explode/1]).
--export([split/3, repeat/2, replace_literal/4]).
--export([ascii_upper/1, ascii_lower/1]).
+-export([slice/3, explode/1]).
+-export([matches/3, split/3, repeat/2, replace_literal/4]).
+-export([ascii_upper/1, ascii_lower/1, uppercase/1, lowercase/1]).
 -export([trim_js_ws/1, trim_leading_js_ws/1, trim_trailing_js_ws/1]).
 
 %% match window bytes per backward step
 -define(LAST_INDEX_CHUNK, 65536).
 -define(SHORT_SEARCH, 64).
+-define(FEW_PARTS, 16).
 
 char_at(Bin, Idx) ->
     case string_codepoint_at(Bin, Idx) of
@@ -155,29 +156,47 @@ slice(Bin, Start, Len) when Start >= 0, Len > 0 ->
     binary:part(Bin, Off, cp_off(Rest, Len));
 slice(_, _, _) -> <<>>.
 
-drop_start(Bin, N) when N > 0 ->
-    Off = cp_off(Bin, N),
-    binary:part(Bin, Off, byte_size(Bin) - Off);
-drop_start(Bin, _) -> Bin.
-
 explode(Bin) -> cp_explode(Bin, []).
 cp_explode(<<>>, Acc) -> lists:reverse(Acc);
 cp_explode(<<C/utf8, Rest/binary>>, Acc) -> cp_explode(Rest, [<<C/utf8>> | Acc]).
 
+%% byte offsets of every occurrence, or of the first alone. The empty text is
+%% before every character and at the end
+matches(_, <<>>, false) -> [0];
+matches(Hay, <<>>, true) -> boundaries(Hay, 0);
+matches(Hay, Needle, false) ->
+    case find(Hay, Needle, 0) of
+        nomatch -> [];
+        At -> [At]
+    end;
+matches(Hay, Needle, true) when byte_size(Hay) =< ?SHORT_SEARCH -> each(Hay, Needle, 0);
+matches(Hay, Needle, true) -> [At || {At, _} <- binary:matches(Hay, Needle)].
+
+each(Hay, Needle, From) ->
+    case find(Hay, Needle, From) of
+        nomatch -> [];
+        At -> [At | each(Hay, Needle, At + byte_size(Needle))]
+    end.
+
+boundaries(<<C, R/binary>>, At) when C < 16#80 -> [At | boundaries(R, At + 1)];
+boundaries(<<C/utf8, R/binary>>, At) -> [At | boundaries(R, At + byte_size(<<C/utf8>>))];
+boundaries(<<>>, At) -> [At].
+
+%% looking for a few parts one at a time beats splitting all of a long text
+split(Hay, Sep, Lim) when byte_size(Hay) =< ?SHORT_SEARCH; Lim =< ?FEW_PARTS ->
+    parts(Hay, Sep, 0, Lim);
 split(Hay, Sep, Lim) ->
-    Parts = case byte_size(Hay) =< ?SHORT_SEARCH of
-        true -> parts(Hay, Sep, 0);
-        false -> binary:split(Hay, Sep, [global])
-    end,
+    Parts = binary:split(Hay, Sep, [global]),
     case erlang:length(Parts) > Lim of
         true -> lists:sublist(Parts, Lim);
         false -> Parts
     end.
 
-parts(Hay, Sep, From) ->
+parts(_, _, _, 0) -> [];
+parts(Hay, Sep, From, Lim) ->
     case find(Hay, Sep, From) of
         nomatch -> [binary:part(Hay, From, byte_size(Hay) - From)];
-        At -> [binary:part(Hay, From, At - From) | parts(Hay, Sep, At + byte_size(Sep))]
+        At -> [binary:part(Hay, From, At - From) | parts(Hay, Sep, At + byte_size(Sep), Lim - 1)]
     end.
 
 %% search is non-empty
@@ -249,6 +268,28 @@ ascii_map(<<C, Rest/binary>>, Lo, Hi, Acc) when C < 16#80 ->
     ascii_map(Rest, Lo, Hi, <<Acc/binary, (C bxor (M bsr 2))>>);
 ascii_map(<<>>, _Lo, _Hi, Acc) -> {some, Acc};
 ascii_map(_Bin, _Lo, _Hi, _Acc) -> none.
+
+%% the case pairs of latin-1 are 32 apart and all begin with 16#C3. From the first
+%% character past it, otp does the rest
+uppercase(Bin) -> upper(Bin, <<>>).
+lowercase(Bin) -> lower(Bin, <<>>).
+
+upper(<<C, R/binary>>, Acc) when C >= $a, C =< $z -> upper(R, <<Acc/binary, (C - 32)>>);
+upper(<<C, R/binary>>, Acc) when C < 16#80 -> upper(R, <<Acc/binary, C>>);
+upper(<<"ß"/utf8, R/binary>>, Acc) -> upper(R, <<Acc/binary, "SS">>);
+upper(<<16#C3, C, R/binary>>, Acc) when C >= 16#A0, C < 16#BF, C =/= 16#B7 ->
+    upper(R, <<Acc/binary, 16#C3, (C - 32)>>);
+upper(<<16#C3, C, R/binary>>, Acc) when C < 16#BF -> upper(R, <<Acc/binary, 16#C3, C>>);
+upper(<<>>, Acc) -> Acc;
+upper(Rest, Acc) -> <<Acc/binary, (string:uppercase(Rest))/binary>>.
+
+lower(<<C, R/binary>>, Acc) when C >= $A, C =< $Z -> lower(R, <<Acc/binary, (C + 32)>>);
+lower(<<C, R/binary>>, Acc) when C < 16#80 -> lower(R, <<Acc/binary, C>>);
+lower(<<16#C3, C, R/binary>>, Acc) when C < 16#9F, C =/= 16#97 ->
+    lower(R, <<Acc/binary, 16#C3, (C + 32)>>);
+lower(<<16#C3, C, R/binary>>, Acc) -> lower(R, <<Acc/binary, 16#C3, C>>);
+lower(<<>>, Acc) -> Acc;
+lower(Rest, Acc) -> <<Acc/binary, (string:lowercase(Rest))/binary>>.
 
 trim_js_ws(Bin) -> trim_trailing_js_ws(trim_leading_js_ws(Bin)).
 

@@ -13,11 +13,7 @@ import arc/rt/types.{
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
-import gleam/bit_array
-import gleam/int
-import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/string
 
 pub type GlobalFns {
   GlobalFns(
@@ -94,17 +90,17 @@ pub fn dispatch(
     }
     GlobalIsNaN -> global_is_nan(st, args)
     GlobalIsFinite -> global_is_finite(st, args)
-    GlobalEncodeUri -> uri_encode_dispatch(st, args, WholeUri)
-    GlobalEncodeUriComponent -> uri_encode_dispatch(st, args, UriComponent)
-    GlobalDecodeUri -> uri_decode_dispatch(st, args, WholeUri)
-    GlobalDecodeUriComponent -> uri_decode_dispatch(st, args, UriComponent)
+    GlobalEncodeUri -> uri_encode_dispatch(st, args, whole: True)
+    GlobalEncodeUriComponent -> uri_encode_dispatch(st, args, whole: False)
+    GlobalDecodeUri -> uri_decode_dispatch(st, args, whole: True)
+    GlobalDecodeUriComponent -> uri_decode_dispatch(st, args, whole: False)
     GlobalEscape -> {
       let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
-      #(mk_string(js_escape(s)), st)
+      #(escape(s), st)
     }
     GlobalUnescape -> {
       let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
-      #(mk_string(js_unescape(s)), st)
+      #(mk_string(unescape(s)), st)
     }
   }
 }
@@ -301,368 +297,36 @@ fn global_is_finite(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   #(mk_bool(result), st)
 }
 
-// whole uris keep the reserved set ;/?:@&=+$,# as is
-type UriKind {
-  WholeUri
-  UriComponent
-}
-
 fn uri_encode_dispatch(
   st: Agent,
   args: List(JsVal),
-  kind: UriKind,
+  whole whole: Bool,
 ) -> #(JsVal, Agent) {
   let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
-  #(mk_string(uri_encode(s, kind)), st)
+  #(uri_encode(s, whole), st)
 }
 
 fn uri_decode_dispatch(
   st: Agent,
   args: List(JsVal),
-  kind: UriKind,
+  whole whole: Bool,
 ) -> #(JsVal, Agent) {
   let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
-  case uri_decode(s, kind) {
+  case uri_decode(s, whole) {
     Ok(decoded) -> #(mk_string(decoded), st)
     Error(Nil) -> rt_val.throw(st, JsError(UriError, "URI malformed"))
   }
 }
 
-fn uri_encode(text: String, kind: UriKind) -> String {
-  string.to_utf_codepoints(text)
-  |> list.map(fn(cp) {
-    let c = string.utf_codepoint_to_int(cp)
-    case is_uri_unescaped(c, kind) {
-      True -> string.from_utf_codepoints([cp])
-      False -> percent_encode_utf8(c)
-    }
-  })
-  |> string.concat
-}
+@external(erlang, "arc_rt_uri_ffi", "encode")
+fn uri_encode(text: String, whole: Bool) -> JsVal
 
-fn is_uri_unescaped(c: Int, kind: UriKind) -> Bool {
-  { c >= 65 && c <= 90 }
-  || { c >= 97 && c <= 122 }
-  || { c >= 48 && c <= 57 }
-  || c == 45
-  || c == 95
-  || c == 46
-  || c == 33
-  || c == 126
-  || c == 42
-  || c == 39
-  || c == 40
-  || c == 41
-  || {
-    kind == WholeUri
-    && {
-      c == 59
-      || c == 47
-      || c == 63
-      || c == 58
-      || c == 64
-      || c == 38
-      || c == 61
-      || c == 43
-      || c == 36
-      || c == 44
-      || c == 35
-    }
-  }
-}
+@external(erlang, "arc_rt_uri_ffi", "decode")
+fn uri_decode(text: String, whole: Bool) -> Result(String, Nil)
 
-fn percent_encode_utf8(cp: Int) -> String {
-  let assert Ok(ucp) = string.utf_codepoint(cp)
-  <<string.from_utf_codepoints([ucp]):utf8>>
-  |> percent_encode_bytes("")
-}
+// §B.2.1.1, the answer is ascii
+@external(erlang, "arc_rt_uri_ffi", "escape")
+fn escape(text: String) -> JsVal
 
-fn percent_encode_bytes(bytes: BitArray, acc: String) -> String {
-  case bytes {
-    <<>> -> acc
-    <<b, rest:bytes>> ->
-      percent_encode_bytes(rest, acc <> "%" <> to_hex_upper(b, 2))
-    _ -> acc
-  }
-}
-
-fn uri_decode(text: String, kind: UriKind) -> Result(String, Nil) {
-  uri_decode_loop(<<text:utf8>>, kind, "")
-}
-
-fn uri_decode_loop(
-  bytes: BitArray,
-  kind: UriKind,
-  acc: String,
-) -> Result(String, Nil) {
-  case bytes {
-    <<>> -> Ok(acc)
-    <<0x25, _:bytes>> ->
-      case decode_utf8_escape(bytes) {
-        Error(Nil) -> Error(Nil)
-        Ok(#(cp, rest)) -> {
-          let reserved =
-            kind == WholeUri && cp < 128 && is_uri_reserved_byte(cp)
-          let sub = case reserved, bytes {
-            True, <<0x25, h1, h2, _:bytes>> -> {
-              let assert Ok(original) = bit_array.to_string(<<0x25, h1, h2>>)
-              original
-            }
-            _, _ -> {
-              let assert Ok(ucp) = string.utf_codepoint(cp)
-              string.from_utf_codepoints([ucp])
-            }
-          }
-          uri_decode_loop(rest, kind, acc <> sub)
-        }
-      }
-    <<cp:utf8_codepoint, rest:bytes>> -> {
-      let ch = string.from_utf_codepoints([cp])
-      uri_decode_loop(rest, kind, acc <> ch)
-    }
-    _ -> Error(Nil)
-  }
-}
-
-fn decode_utf8_escape(bytes: BitArray) -> Result(#(Int, BitArray), Nil) {
-  case take_percent_byte(bytes) {
-    None -> Error(Nil)
-    Some(#(b0, rest)) ->
-      case b0 {
-        _ if b0 < 0x80 -> Ok(#(b0, rest))
-        _ if b0 >= 0xc2 && b0 <= 0xdf ->
-          case take_percent_cont(rest) {
-            Some(#(b1, rest)) ->
-              Ok(#(
-                int.bitwise_and(b0, 0x1f) * 64 + int.bitwise_and(b1, 0x3f),
-                rest,
-              ))
-            None -> Error(Nil)
-          }
-        _ if b0 >= 0xe0 && b0 <= 0xef ->
-          case take_percent_cont(rest) {
-            None -> Error(Nil)
-            Some(#(b1, rest)) ->
-              case take_percent_cont(rest) {
-                None -> Error(Nil)
-                Some(#(b2, rest)) -> {
-                  let cp =
-                    int.bitwise_and(b0, 0x0f)
-                    * 4096
-                    + int.bitwise_and(b1, 0x3f)
-                    * 64
-                    + int.bitwise_and(b2, 0x3f)
-                  case cp >= 0x800 && { cp < 0xd800 || cp > 0xdfff } {
-                    True -> Ok(#(cp, rest))
-                    False -> Error(Nil)
-                  }
-                }
-              }
-          }
-        _ if b0 >= 0xf0 && b0 <= 0xf4 ->
-          case take_percent_cont(rest) {
-            None -> Error(Nil)
-            Some(#(b1, rest)) ->
-              case take_percent_cont(rest) {
-                None -> Error(Nil)
-                Some(#(b2, rest)) ->
-                  case take_percent_cont(rest) {
-                    None -> Error(Nil)
-                    Some(#(b3, rest)) -> {
-                      let cp =
-                        int.bitwise_and(b0, 0x07)
-                        * 262_144
-                        + int.bitwise_and(b1, 0x3f)
-                        * 4096
-                        + int.bitwise_and(b2, 0x3f)
-                        * 64
-                        + int.bitwise_and(b3, 0x3f)
-                      case cp >= 0x10000 && cp <= 0x10ffff {
-                        True -> Ok(#(cp, rest))
-                        False -> Error(Nil)
-                      }
-                    }
-                  }
-              }
-          }
-        _ -> Error(Nil)
-      }
-  }
-}
-
-fn take_percent_byte(bytes: BitArray) -> Option(#(Int, BitArray)) {
-  case bytes {
-    <<0x25, a, b, rest:bytes>> ->
-      case hex2(a, b) {
-        Some(v) -> Some(#(v, rest))
-        None -> None
-      }
-    _ -> None
-  }
-}
-
-fn take_percent_cont(bytes: BitArray) -> Option(#(Int, BitArray)) {
-  case take_percent_byte(bytes) {
-    Some(#(b, rest)) if b >= 0x80 && b <= 0xbf -> Some(#(b, rest))
-    _ -> None
-  }
-}
-
-fn is_uri_reserved_byte(c: Int) -> Bool {
-  c == 59
-  || c == 47
-  || c == 63
-  || c == 58
-  || c == 64
-  || c == 38
-  || c == 61
-  || c == 43
-  || c == 36
-  || c == 44
-  || c == 35
-}
-
-fn js_escape(input: String) -> String {
-  string.to_utf_codepoints(input)
-  |> list.map(fn(cp) {
-    let code = string.utf_codepoint_to_int(cp)
-    case is_escape_safe(code) {
-      True -> string.from_utf_codepoints([cp])
-      False -> escape_code_point(code)
-    }
-  })
-  |> string.concat
-}
-
-fn is_escape_safe(cp: Int) -> Bool {
-  { cp >= 65 && cp <= 90 }
-  || { cp >= 97 && cp <= 122 }
-  || { cp >= 48 && cp <= 57 }
-  || cp == 64
-  || cp == 42
-  || cp == 95
-  || cp == 43
-  || cp == 45
-  || cp == 46
-  || cp == 47
-}
-
-fn escape_code_point(code: Int) -> String {
-  case code {
-    _ if code < 0x100 -> "%" <> to_hex_upper(code, 2)
-    _ if code < 0x10000 -> "%u" <> to_hex_upper(code, 4)
-    _ -> {
-      let u = code - 0x10000
-      let high = 0xd800 + int.bitwise_shift_right(u, 10)
-      let low = 0xdc00 + int.bitwise_and(u, 0x3ff)
-      "%u" <> to_hex_upper(high, 4) <> "%u" <> to_hex_upper(low, 4)
-    }
-  }
-}
-
-fn js_unescape(input: String) -> String {
-  string.to_utf_codepoints(input)
-  |> list.map(string.utf_codepoint_to_int)
-  |> js_unescape_loop([])
-  |> string.from_utf_codepoints
-}
-
-fn js_unescape_loop(
-  codes: List(Int),
-  acc: List(UtfCodepoint),
-) -> List(UtfCodepoint) {
-  case codes {
-    [] -> list.reverse(acc)
-    [0x25, ..after_percent] -> {
-      let escape =
-        option.lazy_or(take_unicode_escape(after_percent), fn() {
-          take_hex_escape(after_percent)
-        })
-      case escape {
-        Some(#(code, rest)) ->
-          js_unescape_loop(rest, [scalar_to_codepoint(code), ..acc])
-        None ->
-          js_unescape_loop(after_percent, [scalar_to_codepoint(0x25), ..acc])
-      }
-    }
-    [code, ..rest] -> js_unescape_loop(rest, [scalar_to_codepoint(code), ..acc])
-  }
-}
-
-fn take_unicode_escape(after_percent: List(Int)) -> Option(#(Int, List(Int))) {
-  case after_percent {
-    [0x75, a, b, c, d, ..rest] -> {
-      use unit <- option.map(hex4(a, b, c, d))
-      case unit >= 0xd800 && unit <= 0xdbff {
-        True ->
-          case take_low_surrogate_escape(rest) {
-            Some(#(low, after_pair)) -> #(
-              0x10000 + { unit - 0xd800 } * 1024 + { low - 0xdc00 },
-              after_pair,
-            )
-            None -> #(0xfffd, rest)
-          }
-        False ->
-          case unit >= 0xdc00 && unit <= 0xdfff {
-            True -> #(0xfffd, rest)
-            False -> #(unit, rest)
-          }
-      }
-    }
-    _ -> None
-  }
-}
-
-fn take_low_surrogate_escape(input: List(Int)) -> Option(#(Int, List(Int))) {
-  case input {
-    [0x25, 0x75, a, b, c, d, ..rest] -> {
-      use unit <- option.then(hex4(a, b, c, d))
-      case unit >= 0xdc00 && unit <= 0xdfff {
-        True -> Some(#(unit, rest))
-        False -> None
-      }
-    }
-    _ -> None
-  }
-}
-
-fn take_hex_escape(after_percent: List(Int)) -> Option(#(Int, List(Int))) {
-  case after_percent {
-    [a, b, ..rest] -> {
-      use code <- option.map(hex2(a, b))
-      #(code, rest)
-    }
-    _ -> None
-  }
-}
-
-fn scalar_to_codepoint(code: Int) -> UtfCodepoint {
-  let assert Ok(cp) = string.utf_codepoint(code)
-  cp
-}
-
-fn to_hex_upper(n: Int, width: Int) -> String {
-  let assert Ok(hex) = int.to_base_string(n, 16)
-  hex |> string.uppercase |> string.pad_start(to: width, with: "0")
-}
-
-fn hex_byte_value(b: Int) -> Option(Int) {
-  case b {
-    _ if b >= 48 && b <= 57 -> Some(b - 48)
-    _ if b >= 65 && b <= 70 -> Some(b - 55)
-    _ if b >= 97 && b <= 102 -> Some(b - 87)
-    _ -> None
-  }
-}
-
-fn hex2(a: Int, b: Int) -> Option(Int) {
-  use high <- option.then(hex_byte_value(a))
-  use low <- option.map(hex_byte_value(b))
-  high * 16 + low
-}
-
-fn hex4(a: Int, b: Int, c: Int, d: Int) -> Option(Int) {
-  use high <- option.then(hex2(a, b))
-  use low <- option.map(hex2(c, d))
-  high * 256 + low
-}
+@external(erlang, "arc_rt_uri_ffi", "unescape")
+fn unescape(text: String) -> String

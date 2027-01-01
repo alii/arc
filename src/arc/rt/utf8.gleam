@@ -13,14 +13,8 @@ pub fn length(s: String) -> Int
 @external(erlang, "arc_rt_utf8_ffi", "slice")
 pub fn slice(s: String, start: Int, len: Int) -> String
 
-@external(erlang, "arc_rt_utf8_ffi", "drop_start")
-pub fn drop_start(s: String, n: Int) -> String
-
 @external(erlang, "arc_rt_utf8_ffi", "explode")
 pub fn explode(s: String) -> List(String)
-
-@external(erlang, "arc_rt_utf8_ffi", "split")
-pub fn split(s: String, sep: String, limit: Int) -> List(String)
 
 @external(erlang, "arc_rt_utf8_ffi", "replace_literal")
 pub fn replace_literal(
@@ -29,6 +23,14 @@ pub fn replace_literal(
   replacement: String,
   all all: Bool,
 ) -> String
+
+// byte offsets of every occurrence, or of the first alone
+@external(erlang, "arc_rt_utf8_ffi", "matches")
+pub fn matches(s: String, search: String, all all: Bool) -> List(Int)
+
+// both count bytes, and the slice starts and ends between characters
+@external(erlang, "binary", "part")
+pub fn byte_slice(s: String, start: Int, size: Int) -> String
 
 @external(erlang, "arc_rt_utf8_ffi", "repeat")
 pub fn repeat(s: String, n: Int) -> String
@@ -60,6 +62,12 @@ pub fn ascii_upper(s: String) -> Option(String)
 
 @external(erlang, "arc_rt_utf8_ffi", "ascii_lower")
 pub fn ascii_lower(s: String) -> Option(String)
+
+@external(erlang, "arc_rt_utf8_ffi", "uppercase")
+pub fn uppercase(s: String) -> String
+
+@external(erlang, "arc_rt_utf8_ffi", "lowercase")
+pub fn lowercase(s: String) -> String
 
 // js whitespace and line terminators, not just ascii
 @external(erlang, "arc_rt_utf8_ffi", "trim_js_ws")

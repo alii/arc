@@ -94,7 +94,7 @@ fn array_from_array_like(
       )
     }
     _ -> {
-      // a plain array under the intrinsic constructor is a copy
+      // a plain array or a string under the intrinsic constructor is spread
       let plain = case classify(ctor), map_fn {
         KHandle(h), None if h == st.realm.array.constructor ->
           rt_lang.array_spread(st, items)

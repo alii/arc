@@ -1401,6 +1401,19 @@ fn resolve_nu_locale(
   #(nu, locale, st)
 }
 
+// what collator_state makes of no locales and no options
+fn default_collator() -> CollatorState {
+  CollatorState(
+    locale: intl_locale.default_locale(),
+    usage: UsageSort,
+    sensitivity: SensVariant,
+    ignore_punctuation: False,
+    collation: "default",
+    numeric: False,
+    case_first: CaseFirstFalse,
+  )
+}
+
 fn collator_state(
   st: Agent,
   locales_v: JsVal,
@@ -4620,7 +4633,10 @@ fn host_locale_compare(
   })
   let #(s, st) = rt_val.to_string(st, this)
   let #(that, st) = rt_val.to_string(st, that_v)
-  let #(c, st) = collator_state(st, locales, options)
+  let #(c, st) = case classify(locales), classify(options) {
+    KUndef, KUndef -> #(default_collator(), st)
+    _, _ -> collator_state(st, locales, options)
+  }
   #(mk_int(collator_compare(c, s, that)), st)
 }
 
