@@ -169,7 +169,7 @@ Walk(Recv, St, ?ENV, More, Id, K, Cells, From, Fuel) ->
 %% goes on with what Getter gives for Recv
 got(Getter, Recv, St, ?ENV, N, Pc) when ?IS_HANDLE(Getter), Recv =:= NearId ->
     case arena_get(Getter, ?CELLS(A)) of
-        {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _}, _, _, _, _} ->
+        {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _, _}, _, _, _, _} ->
             case counted(Token, element(?SOBJECT_KIND, Near), ?CELLS(A)) of
                 miss -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv);
                 Count -> ?GO(N, Count, St)

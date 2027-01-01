@@ -1680,7 +1680,7 @@ iterator_next({?ARC_ITER, _, _, _, _} = Record, St, ?ENV, Site, Done) ->
 iterator_next({?ITERATORRECORD_TAG, Id, Next} = Record, St, ?ENV, Site, Done)
   when ?IS_HANDLE(Id), ?IS_HANDLE(Next) ->
     case arena_get(Next, ?CELLS(A)) of
-        {?SOBJECT_TAG, {?NATIVEFN_TAG, ?TOKEN_GENERATOR_NEXT, _, _, _}, _, _, _, _} ->
+        {?SOBJECT_TAG, {?NATIVEFN_TAG, ?TOKEN_GENERATOR_NEXT, _, _, _, _}, _, _, _, _} ->
             ?LOOK(Id),
             case waiting(Near1, F) of
                 #suspended_frame{} = Waits -> step_of(Id, [Record | St], ?ENV1, Site, Waits);

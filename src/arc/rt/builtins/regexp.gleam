@@ -382,10 +382,8 @@ fn update_constructor(
     SObject(
       kind: NativeFn(
         token: RegExpN(RegExpConstructor(proto_props:, compiled:)),
-        name:,
-        length:,
-        constructible:,
-      ),
+        ..,
+      ) as kind,
       ..,
     ) -> {
       let CtorState(proto_props:, compiled:) =
@@ -393,10 +391,8 @@ fn update_constructor(
       SObject(
         ..cell,
         kind: NativeFn(
+          ..kind,
           token: RegExpN(RegExpConstructor(proto_props:, compiled:)),
-          name:,
-          length:,
-          constructible:,
         ),
       )
     }

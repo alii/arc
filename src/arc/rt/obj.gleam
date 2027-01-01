@@ -15,7 +15,7 @@ import arc/rt/types.{
   type ParsedDesc, type Property, type ShapeSlots, type TypedArrayKind,
   AccessorProperty, Agent, ArgumentsObj, ArrayObj, BirthPending, BirthSettled,
   BoundFn, BytecodeFn, CompiledFn, DataProperty, Dense, KHandle, KNull, KTdz,
-  KUndef, ModuleNamespace, NoElements, Ordinary, ParsedDesc, ProxyObj,
+  KUndef, ModuleNamespace, NativeFn, NoElements, Ordinary, ParsedDesc, ProxyObj,
   SArguments, SArray, SAsyncContext, SAsyncGen, SBox, SClosure,
   SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, ShapeDesc,
   Store, StringObj, TypedArrayObj, mk_undefined,
@@ -347,6 +347,10 @@ fn own_property_of(
       Some(birth_prop(types.mk_int(length), 0))
     CompiledFn(name:, birth: BirthPending(_), ..), Named(_, "name") ->
       Some(birth_prop(types.mk_string(name), 1))
+    NativeFn(length:, birth: BirthPending(_), ..), Named(_, "length") ->
+      Some(birth_prop(types.mk_int(length), 0))
+    NativeFn(name:, birth: BirthPending(_), ..), Named(_, "name") ->
+      Some(birth_prop(types.mk_string(name), 1))
     BoundFn(length:, birth: BirthPending(_), ..), Named(_, "length") ->
       Some(birth_prop(length, 0))
     BoundFn(target_name:, birth: BirthPending(_), ..), Named(_, "name") ->
@@ -570,7 +574,11 @@ fn pending_birth(cell: Cell) -> Option(PendingBirth) {
     SObject(
       kind: CompiledFn(length:, name:, birth: BirthPending(parent), ..),
       ..,
-    ) -> Some(PendingBirth(types.mk_int(length), name, parent))
+    )
+    | SObject(
+        kind: NativeFn(length:, name:, birth: BirthPending(parent), ..),
+        ..,
+      ) -> Some(PendingBirth(types.mk_int(length), name, parent))
     SObject(
       kind: BoundFn(length:, target_name:, birth: BirthPending(parent), ..),
       ..,
@@ -627,6 +635,7 @@ fn settle_birth(
   let kind = case kind {
     BytecodeFn(..) -> BytecodeFn(..kind, birth: BirthSettled)
     CompiledFn(..) -> CompiledFn(..kind, birth: BirthSettled)
+    NativeFn(..) -> NativeFn(..kind, birth: BirthSettled)
     BoundFn(..) -> BoundFn(..kind, birth: BirthSettled)
     _ -> kind
   }
