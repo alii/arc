@@ -3,16 +3,14 @@ import arc/rt/builtins/common
 import arc/rt/builtins/helpers.{arg_at, first_arg_or_undefined}
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
-import arc/rt/typed_array_bytes
 import arc/rt/types.{
-  type Agent, type BuiltinPair, type DataViewNative, type Handle, type JsNum,
-  type JsVal, type ObjKind, type ViewBigElement, type ViewElementType,
-  type ViewNumElement, DataViewConstructor, DataViewGet, DataViewGetBuffer,
-  DataViewGetByteLength, DataViewGetByteOffset, DataViewN, DataViewObj,
-  DataViewSet, Detached, JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, KUndef,
-  ViewBig, ViewBigInt64, ViewBigUint64, ViewFloat16, ViewFloat32, ViewFloat64,
-  ViewInt16, ViewInt32, ViewInt8, ViewNum, ViewUint16, ViewUint32, ViewUint8,
-  classify, mk_bigint, mk_int, mk_number, mk_object, mk_undefined,
+  type Agent, type BuiltinPair, type DataViewNative, type Handle, type JsVal,
+  type ObjKind, type ViewElementType, DataViewConstructor, DataViewGet,
+  DataViewGetBuffer, DataViewGetByteLength, DataViewGetByteOffset, DataViewN,
+  DataViewObj, DataViewSet, Detached, KHandle, KUndef, ViewBig, ViewBigInt64,
+  ViewBigUint64, ViewFloat16, ViewFloat32, ViewFloat64, ViewInt16, ViewInt32,
+  ViewInt8, ViewNum, ViewUint16, ViewUint32, ViewUint8, classify, mk_bigint,
+  mk_int, mk_number, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/int
@@ -195,7 +193,7 @@ fn get_view_value(
   let pos = checked_view_offset(st, view, get_index, elem_size)
   let assert Some(chunk) = buffer.read_region(st, view.buffer, pos, elem_size)
     as "data_view: checked_view_offset let a read run past the buffer"
-  #(decode(element, chunk, little), st)
+  #(decode(element, little:, bytes: chunk, at: 0), st)
 }
 
 // §25.3.1.2 setviewvalue
@@ -208,11 +206,20 @@ fn set_view_value(
   let view0 = require_data_view(st, this)
   require_mutable_buffer(st, view0.buffer)
   let #(view, get_index, st) = view_and_index(st, this, args)
-  let #(encoded, st) = encode_value(st, element, arg_at(args, 1))
+  let #(val, st) = case element {
+    ViewBig(_) -> {
+      let #(n, st) = rt_val.to_bigint(st, arg_at(args, 1))
+      #(mk_bigint(n), st)
+    }
+    ViewNum(_) -> {
+      let #(num, st) = rt_val.to_number(st, arg_at(args, 1))
+      #(mk_number(num), st)
+    }
+  }
   let little = rt_val.to_boolean(arg_at(args, 2))
   let elem_size = element_size(element)
   let pos = checked_view_offset(st, view, get_index, elem_size)
-  let chunk = to_endian(encoded, little, elem_size)
+  let chunk = encode(element, little:, val:)
   #(mk_undefined(), buffer.write_region(st, view.buffer, pos, chunk))
 }
 
@@ -324,121 +331,21 @@ fn size_within(view: ViewRecord, buf_len: Int) -> Option(Int) {
   }
 }
 
-fn element_size(element: ViewElementType) -> Int {
-  case element {
-    ViewNum(ViewInt8) | ViewNum(ViewUint8) -> 1
-    ViewNum(ViewInt16) | ViewNum(ViewUint16) | ViewNum(ViewFloat16) -> 2
-    ViewNum(ViewInt32) | ViewNum(ViewUint32) | ViewNum(ViewFloat32) -> 4
-    ViewNum(ViewFloat64) | ViewBig(ViewBigInt64) | ViewBig(ViewBigUint64) -> 8
-  }
-}
+@external(erlang, "arc_rt_data_view_ffi", "size_of")
+fn element_size(element: ViewElementType) -> Int
 
-fn read_uint(chunk: BitArray, little little: Bool) -> Int {
-  case little, chunk {
-    _, <<v:size(8)>> -> v
-    True, <<v:size(16)-little>> -> v
-    False, <<v:size(16)>> -> v
-    True, <<v:size(32)-little>> -> v
-    False, <<v:size(32)>> -> v
-    True, <<v:size(64)-little>> -> v
-    False, <<v:size(64)>> -> v
-    _, _ -> panic as "data_view: element chunk is not 1, 2, 4 or 8 bytes wide"
-  }
-}
-
-fn to_signed(u: Int, bits: Int) -> Int {
-  let half = int.bitwise_shift_left(1, bits - 1)
-  case u >= half {
-    True -> u - int.bitwise_shift_left(half, 1)
-    False -> u
-  }
-}
-
+@external(erlang, "arc_rt_data_view_ffi", "decode")
 fn decode(
   element: ViewElementType,
-  chunk: BitArray,
   little little: Bool,
-) -> JsVal {
-  let u = read_uint(chunk, little)
-  case element {
-    ViewNum(e) -> decode_number(e, u)
-    ViewBig(e) -> decode_bigint(e, u)
-  }
-}
+  bytes bytes: BitArray,
+  at at: Int,
+) -> JsVal
 
-fn decode_number(element: ViewNumElement, u: Int) -> JsVal {
-  case element {
-    ViewUint8 -> mk_int(u)
-    ViewUint16 -> mk_int(u)
-    ViewUint32 -> mk_int(u)
-    ViewInt8 -> mk_int(to_signed(u, 8))
-    ViewInt16 -> mk_int(to_signed(u, 16))
-    ViewInt32 -> mk_int(to_signed(u, 32))
-    ViewFloat16 -> mk_number(typed_array_bytes.decode_f16_bits(u))
-    ViewFloat32 -> mk_number(typed_array_bytes.decode_f32_bits(u))
-    ViewFloat64 -> mk_number(typed_array_bytes.decode_f64_bits(u))
-  }
-}
-
-fn decode_bigint(element: ViewBigElement, u: Int) -> JsVal {
-  case element {
-    ViewBigUint64 -> mk_bigint(u)
-    ViewBigInt64 -> mk_bigint(to_signed(u, 64))
-  }
-}
-
-fn encode_value(
-  st: Agent,
+/// `val` is a number, or a bigint for an element that is one
+@external(erlang, "arc_rt_data_view_ffi", "encode")
+fn encode(
   element: ViewElementType,
-  val: JsVal,
-) -> #(BitArray, Agent) {
-  case element {
-    ViewBig(e) -> {
-      let #(n, st) = rt_val.to_bigint(st, val)
-      #(encode_bigint(e, n), st)
-    }
-    ViewNum(e) -> {
-      let #(num, st) = rt_val.to_number(st, val)
-      #(encode_number(e, num), st)
-    }
-  }
-}
-
-fn encode_bigint(element: ViewBigElement, n: Int) -> BitArray {
-  case element {
-    ViewBigInt64 | ViewBigUint64 -> <<n:size(64)>>
-  }
-}
-
-fn encode_number(element: ViewNumElement, num: JsNum) -> BitArray {
-  case element {
-    ViewInt8 | ViewUint8 -> <<to_int_wrap(num):size(8)>>
-    ViewInt16 | ViewUint16 -> <<to_int_wrap(num):size(16)>>
-    ViewInt32 | ViewUint32 -> <<to_int_wrap(num):size(32)>>
-    ViewFloat64 -> <<typed_array_bytes.f64_bits(num):size(64)>>
-    ViewFloat32 -> <<typed_array_bytes.f32_bits(num):size(32)>>
-    ViewFloat16 -> <<typed_array_bytes.f16_bits(num):size(16)>>
-  }
-}
-
-fn to_int_wrap(num: JsNum) -> Int {
-  case num {
-    JInt(i) -> i
-    JFloat(f) -> rt_val.float_to_int(f)
-    JNan | JPosInf | JNegInf -> 0
-  }
-}
-
-fn to_endian(chunk: BitArray, little little: Bool, size size: Int) -> BitArray {
-  case little, size {
-    False, _ -> chunk
-    True, 1 -> chunk
-    True, _ ->
-      case chunk {
-        <<v:size(16)>> -> <<v:size(16)-little>>
-        <<v:size(32)>> -> <<v:size(32)-little>>
-        <<v:size(64)>> -> <<v:size(64)-little>>
-        _ -> panic as "data_view: element chunk is not 2, 4 or 8 bytes wide"
-      }
-  }
-}
+  little little: Bool,
+  val val: JsVal,
+) -> BitArray

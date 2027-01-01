@@ -460,6 +460,7 @@
 
 -define(WEAKMAPOBJ_TAG, weak_map_obj).
 -define(WEAKSETOBJ_TAG, weak_set_obj).
+-define(DATAVIEWOBJ_TAG, data_view_obj).
 -define(MAPOBJ_TAG, map_obj).
 -define(SETOBJ_TAG, set_obj).
 %% the two forms of an OrderedEntries, and where it has its entries by key
@@ -490,7 +491,6 @@
 -define(STRINGOBJ_VALUE, 2).
 -define(TYPEDARRAYOBJ_TAG, typed_array_obj).
 -define(ARRAYBUFFEROBJ_TAG, array_buffer_obj).
--define(DATAVIEWOBJ_TAG, data_view_obj).
 -define(MODULENS_TAG, module_namespace).
 
 -define(FNFLAGS_TAG, fn_flags).

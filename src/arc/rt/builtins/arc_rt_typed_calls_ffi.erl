@@ -1,4 +1,4 @@
-%% Methods of typed arrays, ArrayBuffer and DataView, for arguments that need no
+%% Methods of typed arrays and ArrayBuffer, for arguments that need no
 %% conversion and buffers that nobody else writes to. Each gives {value, agent}, or
 %% not_plain where the general method has to run
 -module(arc_rt_typed_calls_ffi).
@@ -11,32 +11,9 @@
 -define(BUFFER, 'arc@rt@buffer').
 -define(ELEMENTS, arc_rt_typed_elements_ffi).
 -define(SEARCH, arc_rt_typed_search_ffi).
-%% the playground's vm has no integers for much bigger numbers
--define(MOST_WRAPPED, 9007199254740992).
 %% a typed array whose length is right, and the storage of its buffer
 -record(view, {id, buffer, storage, kind, size, offset, len, tracks}).
 
-method(St, {data_view_n, {data_view_get, Element}}, Id, [At | More])
-  when ?IS_HANDLE(Id), ?IS_INT(At), At >= 0 ->
-    Little = flag(More),
-    Size = element_size(Element),
-    case place(St, Id, At, Size) of
-        {_, Storage, Pos} -> value(Element, Little, read(Storage, Pos, Size), St);
-        _ -> not_plain
-    end;
-method(St, {data_view_n, {data_view_set, Element}}, Id, [At, V | More])
-  when ?IS_HANDLE(Id), ?IS_INT(At), At >= 0 ->
-    Little = flag(More),
-    case chunk(Element, V) of
-        miss -> not_plain;
-        Chunk ->
-            case place(St, Id, At, byte_size(Chunk)) of
-                {Buffer, Storage, Pos} ->
-                    Ordered = case Little of true -> Chunk; false -> turned(Chunk) end,
-                    {undefined, written(St, Buffer, Storage, Pos, Ordered)};
-                _ -> not_plain
-            end
-    end;
 method(St, {typed_array_n, Which}, Id = This, Args)
   when ?IS_HANDLE(Id),
        (Which =:= typed_array_prototype_set orelse
@@ -76,9 +53,6 @@ method(St, {array_buffer_n, array_buffer_slice}, Id, Args) when ?IS_HANDLE(Id) -
     end;
 method(_, _, _, _) -> not_plain.
 
-flag([]) -> false;
-flag([V | _]) -> arc_rt_val_ffi:to_boolean(V).
-
 %% the views
 
 kind(Cells, Id) ->
@@ -111,27 +85,10 @@ view(St, Id) ->
         _ -> not_plain
     end.
 
-%% where a DataView's element is
-place(St, Id, At, Size) ->
-    Cells = element(?AGENT_CELLS, St),
-    case kind(Cells, Id) of
-        {?DATAVIEWOBJ_TAG, Buffer, Offset, Declared} ->
-            {_, Storage} = kind(Cells, Buffer),
-            case {total(Storage), Declared} of
-                {Total, {?SOME, Len}}
-                  when is_integer(Total), Offset + Len =< Total, At + Size =< Len ->
-                    {Buffer, Storage, Offset + At};
-                {Total, ?NONE} when is_integer(Total), Offset + At + Size =< Total ->
-                    {Buffer, Storage, Offset + At};
-                _ -> not_plain
-            end;
-        _ -> not_plain
-    end.
-
 read(_, _, 0) -> <<>>;
 read({bytes, Bin, _}, From, Count) -> binary:part(Bin, From, Count);
 read(Storage, From, Count) ->
-    {Bin, At} = arc_rt_buffer_ffi:locate(element(2, Storage), From, Count),
+    {Bin, At} = arc_rt_buffer_ffi:locate(Storage, From, Count),
     binary:part(Bin, At, Count).
 
 written(St, _, _, _, <<>>) -> St;
@@ -302,73 +259,3 @@ usual_class(St, #view{id = Id, kind = Kind}) ->
         true -> Pair;
         false -> none
     end.
-
-%% the elements of a DataView
-
-element_size({view_num, Element}) ->
-    case Element of
-        view_float64 -> 8;
-        view_int32 -> 4;
-        view_uint32 -> 4;
-        view_float32 -> 4;
-        view_int8 -> 1;
-        view_uint8 -> 1;
-        _ -> 2
-    end;
-element_size({view_big, _}) -> 8.
-
--define(READ(Segment, LittleSegment),
-        case Little of
-            true -> <<V:LittleSegment>> = Bytes, {V, St};
-            false -> <<V:Segment>> = Bytes, {V, St}
-        end).
-
-value({view_num, Element}, Little, Bytes, St) ->
-    case Element of
-        view_uint8 -> ?READ(8, 8);
-        view_int8 -> ?READ(8/signed, 8/signed);
-        view_uint16 -> ?READ(16, 16/little);
-        view_int16 -> ?READ(16/signed, 16/little-signed);
-        view_uint32 -> ?READ(32, 32/little);
-        view_int32 -> ?READ(32/signed, 32/little-signed);
-        view_float64 -> float_value(ordered(Bytes, Little), St);
-        view_float32 -> float_value(ordered(Bytes, Little), St);
-        view_float16 -> not_plain
-    end;
-value({view_big, view_big_int64}, Little, Bytes, St) ->
-    <<V:64/signed>> = ordered(Bytes, Little),
-    {{js_bigint, V}, St};
-value(_, Little, Bytes, St) ->
-    <<V:64>> = ordered(Bytes, Little),
-    {{js_bigint, V}, St}.
-
-%% nan and the infinities are no floats to erlang
-float_value(<<V:64/float>>, St) -> {V, St};
-float_value(<<V:32/float>>, St) -> {V, St};
-float_value(_, _) -> not_plain.
-
-ordered(Bytes, false) -> Bytes;
-ordered(Bytes, true) -> turned(Bytes).
-
-turned(<<V:64>>) -> <<V:64/little>>;
-turned(<<V:32>>) -> <<V:32/little>>;
-turned(<<V:16>>) -> <<V:16/little>>;
-turned(Byte) -> Byte.
-
-%% V as little-endian bytes, or miss. A segment keeps the low bits, as the
-%% conversions wrap
-chunk({view_num, Element}, V) when ?IS_NUM(V) ->
-    case Element of
-        view_float64 -> <<V:64/little-float>>;
-        view_float32 when abs(V) < 3.0e38 -> <<V:32/little-float>>;
-        view_float32 -> miss;
-        view_float16 -> miss;
-        _ when abs(V) < ?MOST_WRAPPED -> integer_chunk(element_size({view_num, Element}), trunc(V));
-        _ -> miss
-    end;
-chunk({view_big, _}, {js_bigint, N}) -> <<N:64/little>>;
-chunk(_, _) -> miss.
-
-integer_chunk(1, V) -> <<V:8>>;
-integer_chunk(2, V) -> <<V:16/little>>;
-integer_chunk(4, V) -> <<V:32/little>>.

@@ -435,10 +435,11 @@ call_native(Fn, St, ?ENV, Site, Args, This, {Group, Which} = Token) ->
         typed_array_n when Which =:= typed_array_get_length ->
             call_plain(Fn, St, ?ENV, Site, Args, This, Token);
         typed_array_n -> of_bytes(Fn, St, ?ENV, Site, Args, This, Token);
-        data_view_n -> of_bytes(Fn, St, ?ENV, Site, Args, This, Token);
         array_buffer_n -> of_bytes(Fn, St, ?ENV, Site, Args, This, Token);
         intl_n when Which =:= {intl_host_override, string_locale_compare} ->
             locale_compare(Fn, St, ?ENV, Site, Args, This, Token);
+        data_view_n when is_tuple(Which) ->
+            of_data_view(Fn, St, ?ENV, Site, Args, This, Token, Which);
         reflect_n -> of_reflect(Fn, St, ?ENV, Site, Args, This, Token, Which);
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
@@ -624,6 +625,30 @@ of_weak(Fn, St, ?ENV, Site, [Key | More] = Args, This, Token, Which)
 of_weak(Fn, St, ?ENV, Site, Args, This, Token, _) ->
     call_plain(Fn, St, ?ENV, Site, Args, This, Token).
 
+of_data_view(Fn, St, ?ENV, Site, [Idx | More] = Args, This, Token, Which) when ?IS_HANDLE(This) ->
+    case arena_get(This, ?CELLS(A)) of
+        {?SOBJECT_TAG, {?DATAVIEWOBJ_TAG, Buf, _, _} = View, _, _, _, _} ->
+            Held = arena_get(Buf, ?CELLS(A)),
+            case {Which, More} of
+                {{data_view_get, Element}, _} ->
+                    case arc_rt_data_view_ffi:get(Held, View, Element, Idx, More) of
+                        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+                        V -> ?GO(?NEXT, V, St)
+                    end;
+                {{data_view_set, Element}, [V | More1]} ->
+                    case arc_rt_data_view_ffi:set(Held, View, Element, Idx, V, More1) of
+                        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+                        Held1 ->
+                            Cells = arc_rt_arena_ffi:set(Buf, Held1, ?CELLS(A)),
+                            ?GO(?NEXT, undefined, St, A#agent{cells = Cells})
+                    end;
+                _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+            end;
+        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+    end;
+of_data_view(Fn, St, ?ENV, Site, Args, This, Token, _) ->
+    dispatch(Fn, St, ?ENV, Site, Args, This, Token).
+
 of_number(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
     case Which of
         number_prototype_to_string when Args =:= [], ?IS_NUM(This) ->
@@ -723,7 +748,7 @@ of_function(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end.
 
-%% typed arrays, ArrayBuffer and DataView
+%% typed arrays and ArrayBuffer
 of_bytes(Fn, St, ?ENV, Site, Args, This, Token) ->
     ?PLAINLY(arc_rt_typed_calls_ffi:method(A, Token, This, Args)).
 

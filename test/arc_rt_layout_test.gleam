@@ -645,6 +645,8 @@ pub fn sobject_test() {
   assert tag_of(MapObj(ordered_entries.new())) == tag("MAPOBJ_TAG")
   assert tag_of(types.WeakMapObj(dict.new())) == tag("WEAKMAPOBJ_TAG")
   assert tag_of(types.WeakSetObj(dict.new())) == tag("WEAKSETOBJ_TAG")
+  assert tag_of(types.DataViewObj(types.handle_at(1), 0, None))
+    == tag("DATAVIEWOBJ_TAG")
   assert tag_of(SetObj(ordered_entries.new())) == tag("SETOBJ_TAG")
   assert tag_of(types.DateObj(types.JNan)) == tag("DATEOBJ_TAG")
   let box = SBox(types.mk_string("b"))
