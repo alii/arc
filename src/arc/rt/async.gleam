@@ -932,7 +932,11 @@ pub fn new_promise_capability(st: Agent) -> #(PromiseCapability, Agent) {
 }
 
 // §27.2.1.4 fulfillpromise
-fn fulfill_promise(st: Agent, promise_h: Handle, value: JsVal) -> Agent {
+@external(erlang, "arc_rt_async_ffi", "fulfill_promise")
+fn fulfill_promise(st: Agent, promise_h: Handle, value: JsVal) -> Agent
+
+/// fulfill_promise for one that is kept as an SObject. Called by name
+pub fn fulfill_any(st: Agent, promise_h: Handle, value: JsVal) -> Agent {
   case promise_data(st, promise_h) {
     PromiseRecord(cell:, state: PromisePending(reactions:, ..), is_handled:) -> {
       let st =
@@ -1156,6 +1160,14 @@ pub fn await(st: Agent, data_h: Handle, awaited: JsVal) -> Agent {
   let target = mk_object(data_h)
   react(st, awaited, IdentityPassThrough, ThrowerPassThrough, target, target)
 }
+
+/// promise.prototype.then where none of the program's code can tell how it is done
+@external(erlang, "arc_rt_async_ffi", "quick_then")
+pub fn quick_then(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+) -> Option(#(JsVal, Agent))
 
 @external(erlang, "arc_rt_async_ffi", "quick_await")
 fn quick_await(st: Agent, data_h: Handle, awaited: JsVal) -> Option(Agent)

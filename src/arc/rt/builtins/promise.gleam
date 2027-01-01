@@ -208,6 +208,7 @@ pub fn dispatch_construct(
 }
 
 fn then(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
+  use <- option.lazy_unwrap(rt_async.quick_then(st, this, args))
   let #(on_fulfilled, on_rejected) = two_args_or_undefined(args)
   let promise_h = require_promise(st, this)
   let #(c, st) = species_constructor(st, this)
