@@ -843,3 +843,16 @@ pub fn let_as_a_name_test() {
   ]
   |> report("let as a name cases failed")
 }
+
+pub fn member_chain_after_new_test() {
+  [
+    expect_parses("new a[b].c(d)", parser.Script),
+    expect_parses("new a.b", parser.Script),
+    expect_parses("new (a())[b]", parser.Script),
+    expect_parse_error("new a\n[b, c, ]", parser.Script),
+    expect_parse_error("new a\n[...b]", parser.Script),
+    expect_parse_error("new a.]", parser.Script),
+    expect_parse_error("new a?.b()", parser.Script),
+  ]
+  |> report("member chains after new failed")
+}

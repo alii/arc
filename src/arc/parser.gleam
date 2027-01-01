@@ -99,11 +99,20 @@ fn decode_string_escapes(raw: String) -> String
 @external(erlang, "arc_parser_ffi", "cook_template_string")
 fn cook_template_string(raw: String) -> Result(String, Nil)
 
+type Thrown {
+  SyntaxError(error: ParseError)
+}
+
+@external(erlang, "erlang", "throw")
+fn throw(thrown: Thrown) -> a
+
 // leaves the parser with a syntax error, past every function still running.
 // `attempt` is where it lands: around a whole parse, and around what might
-// turn out to be an arrow function's parameters
-@external(erlang, "arc_parser_ffi", "fail")
-fn fail(error: ParseError) -> a
+// turn out to be an arrow function's parameters. erlc sees that it never
+// returns, which it needs to know that a function returns a Parser
+fn fail(error: ParseError) -> a {
+  throw(SyntaxError(error))
+}
 
 @external(erlang, "arc_parser_ffi", "attempt")
 fn attempt(parse: fn() -> a) -> Result(a, ParseError)
@@ -249,6 +258,7 @@ const has_cover_initializer = 0x200000
 // in_case_clause
 const statement_flags = 0x1e000
 
+// whether the flag is on, or one of several added up
 fn has(p: Parser, flag: Int) -> Bool {
   int.bitwise_and(p.flags, flag) != 0
 }
@@ -345,13 +355,8 @@ fn default_export_name(decl: DefaultExportDecl) -> Option(ast.NamedBinding) {
   }
 }
 
-fn init_parser(
-  source: String,
-  mode: ParseMode,
-  cont: fn(Parser) -> a,
-) -> Result(a, ParseError) {
-  use <- attempt
-  cont(parser_at(bit_array.from_string(source), mode, 0, 1))
+fn parser_of(source: String, mode: ParseMode) -> Parser {
+  parser_at(bit_array.from_string(source), mode, 0, 1)
 }
 
 // a parser whose first token is the one at pos, which is on this line
@@ -556,30 +561,28 @@ fn close_fn(p: Parser, fn_id: scope.ScopeId, outer: Parser) -> #(Parser, Bool) {
 // constructors (whose super() runs the field initialisers), because those
 // hand a function more than the note holds
 fn note_fn_source(inner: Parser, outer: Parser, form: scope.FnForm) -> Parser {
-  use <- bool.guard(
-    has(outer, in_class_field_init)
-      || has(outer, in_static_block)
-      || has(outer, allow_super_call)
-      || scope_builder.with_depth(outer.scopes) > 0,
-    inner,
-  )
-  let source =
-    scope.FnSource(
-      start: pos_of(outer),
-      end: 0,
-      line: line_of(outer),
-      form:,
-      strict: has(outer, strict),
-      in_class: outer.unit.class_body_depth > 0,
-    )
-  Parser(
-    ..inner,
-    scopes: scope_builder.set_fn_source(
-      inner.scopes,
-      inner.scopes.current,
-      source,
-    ),
-  )
+  let needs_more =
+    has(outer, in_class_field_init + in_static_block + allow_super_call)
+    || scope_builder.with_depth(outer.scopes) > 0
+  case needs_more {
+    True -> inner
+    False -> {
+      let source =
+        scope.FnSource(
+          start: pos_of(outer),
+          end: 0,
+          line: line_of(outer),
+          form:,
+          strict: has(outer, strict),
+          in_class: outer.unit.class_body_depth > 0,
+        )
+      let scopes = inner.scopes
+      Parser(
+        ..inner,
+        scopes: scope_builder.set_fn_source(scopes, scopes.current, source),
+      )
+    }
+  }
 }
 
 pub fn parse(
@@ -601,8 +604,8 @@ pub fn parse(
 pub fn parse_script(
   source: String,
 ) -> Result(#(List(ast.StmtWithLine), scope_builder.ScopeBuilder), ParseError) {
-  use p <- init_parser(source, Script)
-  script_body(p)
+  use <- attempt
+  script_body(parser_of(source, Script))
 }
 
 /// like parse_script, but marks plain functions to compile on their first
@@ -612,15 +615,16 @@ pub fn parse_script_lazily(
   source: String,
   compile_now compile_now: Set(Int),
 ) -> Result(#(List(ast.StmtWithLine), scope_builder.ScopeBuilder), ParseError) {
-  use p <- init_parser(source, Script)
+  use <- attempt
+  let p = parser_of(source, Script)
   script_body(Parser(..p, unit: Unit(..p.unit, waiting: Wait(compile_now:))))
 }
 
 pub fn parse_module(
   source: String,
 ) -> Result(#(List(ast.ModuleItem), scope_builder.ScopeBuilder), ParseError) {
-  use p <- init_parser(source, Module)
-  module_body(p)
+  use <- attempt
+  module_body(parser_of(source, Module))
 }
 
 /// like parse_module, but leaves plain functions for their first calls, as
@@ -628,7 +632,8 @@ pub fn parse_module(
 pub fn parse_module_lazily(
   source: String,
 ) -> Result(#(List(ast.ModuleItem), scope_builder.ScopeBuilder), ParseError) {
-  use p <- init_parser(source, Module)
+  use <- attempt
+  let p = parser_of(source, Module)
   let waiting = Wait(compile_now: set.new())
   module_body(Parser(..p, unit: Unit(..p.unit, waiting:)))
 }
@@ -642,7 +647,8 @@ pub fn parse_function_body_alone(
   // leave the plain functions inside it for their first calls
   lazy lazy: Bool,
 ) -> Result(#(List(ast.StmtWithLine), scope_builder.ScopeBuilder), ParseError) {
-  use outer <- init_parser(source, Script)
+  use <- attempt
+  let outer = parser_of(source, Script)
   let params = list.map(names, ast.IdentifierPattern(_, ast.no_span))
   let p =
     inside_function(outer.flags, is_generator: False, is_async: False)
@@ -687,7 +693,8 @@ pub fn parse_direct_eval(
   allow_arguments arguments: Bool,
   outer_private_names outer_private_names: List(String),
 ) -> Result(#(List(ast.StmtWithLine), scope_builder.ScopeBuilder), ParseError) {
-  use p <- init_parser(source, Script)
+  use <- attempt
+  let p = parser_of(source, Script)
   let flags =
     flag_if(strict, is_strict)
     |> int.bitwise_or(flag_if(allow_new_target, new_target))
@@ -731,12 +738,21 @@ fn parse_module_body(
   acc: List(ast.ModuleItem),
 ) -> #(Parser, List(ast.ModuleItem)) {
   let p = with_flags(p, switch_flags(p.flags, off: 0, on: module_top_level))
+  case peek(p) {
+    Eof -> #(p, list.reverse(acc))
+    _ -> {
+      let #(p2, item) = parse_module_item(p)
+      parse_module_body(p2, [item, ..acc])
+    }
+  }
+}
+
+fn parse_module_item(p: Parser) -> #(Parser, ast.ModuleItem) {
   let statement_item = fn() {
     let #(p2, stmt) = parse_statement(p)
     #(p2, ast.StatementItem(ast.StmtWithLine(line_of(p), stmt)))
   }
-  use <- bool.guard(peek(p) == Eof, #(p, list.reverse(acc)))
-  let #(p2, item) = case peek(p) {
+  case peek(p) {
     Import ->
       case peek_at(p, 1) {
         Dot | LeftParen -> statement_item()
@@ -745,7 +761,6 @@ fn parse_module_body(
     Export -> parse_export_declaration(p)
     _ -> statement_item()
   }
-  parse_module_body(p2, [item, ..acc])
 }
 
 fn validate_export_local_refs(p: Parser) -> Nil {
@@ -1415,10 +1430,12 @@ fn register_function_name(
   name_pos: Int,
   is_plain is_plain: Bool,
 ) -> Parser {
-  // annex b §B.3.1: synthetic block, never clashes
-  use <- bool.guard(!has(p, strict) && has(p, in_single_stmt_pos), p)
+  let is_sloppy = !has(p, strict)
+  let in_single_stmt_pos = has(p, in_single_stmt_pos)
   // §16.1.1 script vs §16.2.1.1 module top-level functions
   case has(p, in_block), has(p, module_top_level) {
+    // annex b §B.3.1: synthetic block, never clashes
+    _, _ if is_sloppy && in_single_stmt_pos -> p
     // having no hoisted_vars entry is what marks a module function
     False, True ->
       register_lexical_name(p, name, scope.VarBinding, name_pos)
@@ -1452,25 +1469,36 @@ fn mark_hoisted_function(p: Parser, name: String) -> Parser {
 }
 
 fn declare_export_name(p: Parser, name: String) -> Parser {
-  use <- bool.guard(!has(p, module), p)
-  case set.contains(p.unit.export_names, name) {
-    True -> fail(DuplicateExport(pos_of(p), name))
-    False -> Nil
+  case has(p, module), set.contains(p.unit.export_names, name) {
+    False, _ -> p
+    True, True -> fail(DuplicateExport(pos_of(p), name))
+    True, False -> {
+      let export_names = set.insert(p.unit.export_names, name)
+      Parser(..p, unit: Unit(..p.unit, export_names:))
+    }
   }
-  let export_names = set.insert(p.unit.export_names, name)
-  Parser(..p, unit: Unit(..p.unit, export_names:))
 }
 
 fn declare_import_binding(p: Parser, name: String) -> Parser {
-  use <- bool.guard(!has(p, module), p)
-  case set.contains(p.unit.import_bindings, name) {
-    True -> fail(DuplicateImportBinding(pos_of(p), name))
-    False -> Nil
+  let Parser(scopes:, unit:, ..) = p
+  case has(p, module), set.contains(unit.import_bindings, name) {
+    False, _ -> p
+    True, True -> fail(DuplicateImportBinding(pos_of(p), name))
+    True, False ->
+      Parser(
+        ..p,
+        scopes: scope_builder.declare(
+          scopes,
+          name,
+          scope.ConstBinding,
+          synthetic: False,
+        ),
+        unit: Unit(
+          ..unit,
+          import_bindings: set.insert(unit.import_bindings, name),
+        ),
+      )
   }
-  let scopes =
-    scope_builder.declare(p.scopes, name, scope.ConstBinding, synthetic: False)
-  let import_bindings = set.insert(p.unit.import_bindings, name)
-  Parser(..p, scopes:, unit: Unit(..p.unit, import_bindings:))
 }
 
 fn check_import_binding_name(p: Parser) -> Nil {
@@ -1791,7 +1819,8 @@ fn parse_for_head(
   is_await is_await: Bool,
 ) -> #(Parser, ast.Statement) {
   let scoped_declaration = fn() {
-    in_for_head_scope(p, parse_for_declaration(_, is_await:))
+    parse_for_declaration(enter_block_scope(p), is_await:)
+    |> leave_for_head_scope(p)
   }
   case peek(p) {
     Semicolon -> parse_for_classic_rest(advance(p), None)
@@ -1813,11 +1842,9 @@ fn parse_for_head(
         && { peek_at(p, 1) != Of || peek_at(p, 2) == Equal }
       {
         True ->
-          in_for_head_scope(p, parse_for_using_declaration(
-            _,
-            is_await:,
-            is_await_using: False,
-          ))
+          enter_block_scope(p)
+          |> parse_for_using_declaration(is_await:, is_await_using: False)
+          |> leave_for_head_scope(p)
         False -> parse_for_expression(p, is_await:)
       }
     // §14.7.5: literal async of is forbidden here
@@ -1835,11 +1862,9 @@ fn parse_for_head(
     Await ->
       case is_await_using_decl_start(p) {
         True ->
-          in_for_head_scope(p, parse_for_using_declaration(
-            _,
-            is_await:,
-            is_await_using: True,
-          ))
+          enter_block_scope(p)
+          |> parse_for_using_declaration(is_await:, is_await_using: True)
+          |> leave_for_head_scope(p)
         False -> parse_for_expression(p, is_await:)
       }
     _ -> parse_for_expression(p, is_await:)
@@ -1847,12 +1872,12 @@ fn parse_for_head(
 }
 
 // head names get their own scope, so for(let a;;); let a; is valid
-fn in_for_head_scope(
-  p: Parser,
-  parse: fn(Parser) -> #(Parser, ast.Statement),
+fn leave_for_head_scope(
+  parsed: #(Parser, ast.Statement),
+  before: Parser,
 ) -> #(Parser, ast.Statement) {
-  let #(p2, stmt) = parse(enter_block_scope(p))
-  #(restore_block_scope(p2, p), stmt)
+  let #(p, stmt) = parsed
+  #(restore_block_scope(p, before), stmt)
 }
 
 fn parse_for_using_declaration(
@@ -2237,12 +2262,13 @@ fn parse_return_statement(p: Parser) -> #(Parser, ast.Statement) {
     False -> fail(ReturnOutsideFunction(pos_of(p)))
   }
   let p2 = advance(p)
-  let bare = #(p2, ast.ReturnStatement(argument: None))
-  case peek(p2) {
-    Semicolon -> #(advance(p2), ast.ReturnStatement(argument: None))
-    RightBrace | Eof -> bare
-    _ -> {
-      use <- bool.guard(has_line_break_before(p2), bare)
+  case peek(p2), has_line_break_before(p2) {
+    Semicolon, _ -> #(advance(p2), ast.ReturnStatement(argument: None))
+    RightBrace, _ | Eof, _ | _, True -> #(
+      p2,
+      ast.ReturnStatement(argument: None),
+    )
+    _, False -> {
       let start = pos_of(p2)
       let #(p3, expr) = parse_expression(p2)
       check_cover_grammar_errors(p3, start)
@@ -2256,19 +2282,15 @@ fn parse_optional_label(
   p: Parser,
   label_use: LabelUse,
 ) -> #(Parser, Option(String)) {
-  case peek(p) {
-    Semicolon -> #(advance(p), None)
-    Identifier -> {
-      use <- bool.guard(has_line_break_before(p), #(p, None))
+  case peek(p), has_line_break_before(p) {
+    Semicolon, _ -> #(advance(p), None)
+    Identifier, True -> #(p, None)
+    Identifier, False -> {
       let label = peek_value(p)
       check_label_target(p, label, label_use)
-      let p2 = eat_semicolon(advance(p))
-      #(p2, Some(label))
+      #(eat_semicolon(advance(p)), Some(label))
     }
-    _ -> {
-      let p2 = eat_semicolon(p)
-      #(p2, None)
-    }
+    _, _ -> #(eat_semicolon(p), None)
   }
 }
 
@@ -2318,23 +2340,16 @@ fn parse_throw_statement(p: Parser) -> #(Parser, ast.Statement) {
 fn parse_try_statement(p: Parser) -> #(Parser, ast.Statement) {
   let p2 = advance(p)
   let try_scope = p2.scopes.current
-  // only a body that can suspend needs its guarded writes known up front
-  let tracking = fn(p: Parser, f) {
-    case has(p2, in_generator) || has(p2, in_async) {
-      True -> Parser(..p, scopes: f(p.scopes))
-      False -> p
-    }
-  }
-  let p2 = tracking(p2, scope_builder.enter_try)
+  let p2 = note_try(p2, scope_builder.enter_try)
   let #(p3, block) = parse_block_body(p2)
   // what a catch clause throws is not caught by its own try
-  let p3 = tracking(p3, scope_builder.leave_try)
+  let p3 = note_try(p3, scope_builder.leave_try)
   let #(p4, handler) = parse_catch_clause(p3)
   let #(p5, finalizer) = case peek(p4) {
     Finally -> {
-      let p4 = tracking(p4, scope_builder.reenter_try(_, try_scope, p3.scopes))
+      let p4 = note_try(p4, scope_builder.reenter_try(_, try_scope, p3.scopes))
       let #(p, b) = parse_block_body(advance(p4))
-      #(tracking(p, scope_builder.leave_try), Some(b))
+      #(note_try(p, scope_builder.leave_try), Some(b))
     }
     _ -> #(p4, None)
   }
@@ -2347,31 +2362,37 @@ fn parse_try_statement(p: Parser) -> #(Parser, ast.Statement) {
   #(p5, ast.TryStatement(block:, tail:))
 }
 
+// only a body that can suspend needs its guarded writes known up front
+fn note_try(
+  p: Parser,
+  note: fn(scope_builder.ScopeBuilder) -> scope_builder.ScopeBuilder,
+) -> Parser {
+  case has(p, in_generator) || has(p, in_async) {
+    True -> Parser(..p, scopes: note(p.scopes))
+    False -> p
+  }
+}
+
 fn parse_catch_clause(p: Parser) -> #(Parser, Option(ast.CatchClause)) {
-  use <- bool.guard(peek(p) != Catch, #(p, None))
-  let p2 = advance(p)
-  case peek(p2) {
-    LeftParen -> {
-      let p3 = advance(p2)
-      let #(scopes, catch_id) = scope_builder.push(p3.scopes, scope.Catch)
-      let #(p4, param) = parse_catch_parameter(Parser(..p3, scopes:))
-      let p5 = expect(p4, RightParen)
+  case peek(p), peek_at(p, 1) {
+    Catch, LeftParen -> {
+      let p2 = advance(advance(p))
+      let #(scopes, catch_id) = scope_builder.push(p2.scopes, scope.Catch)
+      let #(p3, param) = parse_catch_parameter(Parser(..p2, scopes:))
       // §14.15.2: catch param scope is separate from the block
-      let #(p6, body) = parse_block_body(p5)
-      #(
-        // flip catch children to source order for finalize
-        Parser(
-          ..p6,
-          scopes: scope_builder.reorder_block_children(p6.scopes, catch_id)
-            |> scope_builder.enter(p3.scopes.current),
-        ),
-        Some(ast.CatchClause(param: Some(param), body:)),
-      )
+      let #(p4, body) = parse_block_body(expect(p3, RightParen))
+      // flip catch children to source order for finalize
+      let scopes =
+        scope_builder.reorder_block_children(p4.scopes, catch_id)
+        |> scope_builder.enter(p2.scopes.current)
+      let param = Some(param)
+      #(Parser(..p4, scopes:), Some(ast.CatchClause(param:, body:)))
     }
-    _ -> {
-      let #(p3, body) = parse_block_body(p2)
-      #(p3, Some(ast.CatchClause(param: None, body:)))
+    Catch, _ -> {
+      let #(p2, body) = parse_block_body(advance(p))
+      #(p2, Some(ast.CatchClause(param: None, body:)))
     }
+    _, _ -> #(p, None)
   }
 }
 
@@ -2731,8 +2752,11 @@ fn names_newest_first(params: List(ast.Pattern)) -> List(String) {
 // A non-simple list makes earlier duplicates an error too. `before` is the
 // parameters so far, newest first
 fn mark_non_simple_params(p: Parser, before: List(ast.Pattern)) -> Parser {
-  use <- bool.guard(has(p, has_non_simple_param), p)
-  case first_duplicate(names_newest_first(before)) {
+  let duplicate = case has(p, has_non_simple_param) {
+    True -> None
+    False -> first_duplicate(names_newest_first(before))
+  }
+  case duplicate {
     Some(name) -> fail(DuplicateParameterName(pos_of(p), name))
     None ->
       with_flags(p, switch_flags(p.flags, off: 0, on: has_non_simple_param))
@@ -3231,15 +3255,27 @@ fn parse_class_element(
   has_extends has_extends: Bool,
   has_constructor has_constructor: Bool,
 ) -> #(Parser, class_scopes.ParsedClassElement) {
-  let is_static = peek(p) == Static && !ends_class_element_name(peek_at(p, 1))
+  case peek(p), peek_at(p, 1) {
+    // §15.7.1 static block, not a method named static
+    Static, LeftBrace -> parse_static_block(advance(p), ids)
+    kind, next -> {
+      let is_static = kind == Static && !ends_class_element_name(next)
+      parse_class_member(p, ids, is_static:, has_extends:, has_constructor:)
+    }
+  }
+}
+
+fn parse_class_member(
+  p: Parser,
+  ids: class_scopes.ClassScopeIds,
+  is_static is_static: Bool,
+  has_extends has_extends: Bool,
+  has_constructor has_constructor: Bool,
+) -> #(Parser, class_scopes.ParsedClassElement) {
   let p2 = case is_static {
     True -> advance(p)
     False -> p
   }
-  // §15.7.1 static block, not a method named static
-  use <- bool.lazy_guard(is_static && peek(p2) == LeftBrace, fn() {
-    parse_static_block(p2, ids)
-  })
   // get * is a field named get plus an asi generator
   let #(p3, prefix) =
     parse_method_prefix(p2, ends_class_element_name, star_ends_accessor: True)
@@ -3522,14 +3558,15 @@ fn parse_labeled_statement_body(
     list.map(labels, fn(label) { #(label, kind) })
     |> list.append(outer_labels)
     |> with_labels(p, _)
-  let wrap_label = fn(res) {
-    let #(inner_p, stmt) = res
-    let labeled =
-      list.fold(labels, stmt, fn(body, label) {
-        ast.LabeledStatement(label:, body:)
-      })
-    #(with_labels(inner_p, outer_labels), labeled)
-  }
+  let #(p2, stmt) = parse_labeled_item(p)
+  let labeled =
+    list.fold(labels, stmt, fn(body, label) {
+      ast.LabeledStatement(label:, body:)
+    })
+  #(with_labels(p2, outer_labels), labeled)
+}
+
+fn parse_labeled_item(p: Parser) -> #(Parser, ast.Statement) {
   case peek(p) {
     Const -> fail(LexicalDeclInLabel(pos_of(p)))
     Let -> {
@@ -3538,8 +3575,8 @@ fn parse_labeled_statement_body(
         False -> Nil
       }
       case let_starts_declaration(p) {
-        True -> wrap_label(parse_expression_statement(p))
-        False -> wrap_label(parse_statement(p))
+        True -> parse_expression_statement(p)
+        False -> parse_statement(p)
       }
     }
     Function -> {
@@ -3551,26 +3588,26 @@ fn parse_labeled_statement_body(
         True -> fail(FunctionDeclInLabelBody(pos_of(p)))
         False -> Nil
       }
-      wrap_label(parse_statement(p))
+      parse_statement(p)
     }
     Class -> fail(LexicalDeclInLabel(pos_of(p)))
     // only a plain function may be a labelled item
     Async ->
       case async_function_start(p) {
         True -> fail(FunctionDeclInLabelBody(pos_of(p)))
-        False -> wrap_label(parse_statement(p))
+        False -> parse_statement(p)
       }
     Identifier ->
       case is_using_decl_start(p, 0) {
         True -> fail(LexicalDeclInLabel(pos_of(p)))
-        False -> wrap_label(parse_statement(p))
+        False -> parse_statement(p)
       }
     Await ->
       case is_await_using_decl_start(p) {
         True -> fail(LexicalDeclInLabel(pos_of(p)))
-        False -> wrap_label(parse_statement(p))
+        False -> parse_statement(p)
       }
-    _ -> wrap_label(parse_statement(p))
+    _ -> parse_statement(p)
   }
 }
 
@@ -3955,17 +3992,31 @@ fn try_paren_arrow(
       |> parse_formal_parameters
     #(expect(p, RightParen), params)
   }
-  use #(p, params) <- option.then(option.from_result(attempted))
-  use <- bool.guard(peek(p) != Arrow || has_line_break_before(p), None)
-  let non_simple = int.bitwise_and(p.flags, has_non_simple_param)
-  Parser(
-    ..advance(p),
-    scopes: class_scopes.declare_param_shims(p.scopes, params),
-    flags: int.bitwise_or(body_flags, non_simple),
-  )
-  |> parse_arrow_body(params)
-  |> finish_arrow(outer, is_async:, params:)
-  |> Some
+  case attempted {
+    Ok(#(
+      Parser(
+        tokens: Token(kind: Arrow, line:, ..),
+        prev_line:,
+        flags:,
+        scopes:,
+        ..,
+      ) as p,
+      params,
+    ))
+      if line == prev_line
+    -> {
+      let non_simple = int.bitwise_and(flags, has_non_simple_param)
+      Parser(
+        ..advance(p),
+        scopes: class_scopes.declare_param_shims(scopes, params),
+        flags: int.bitwise_or(body_flags, non_simple),
+      )
+      |> parse_arrow_body(params)
+      |> finish_arrow(outer, is_async:, params:)
+      |> Some
+    }
+    Ok(_) | Error(_not_parameters) -> None
+  }
 }
 
 fn finish_arrow(
@@ -4023,19 +4074,16 @@ fn parse_yield_expression(p: Parser) -> #(Parser, ast.Expression) {
   }
   let start = pos_of(p)
   let p2 = advance(p)
-  let bare =
-    ast.YieldExpression(
-      argument: None,
-      is_delegate: False,
-      span: span_from(start, p2),
-    )
-  // no line terminator between yield and operand
-  use <- bool.guard(has_line_break_before(p2), #(p2, bare))
+  let bare = fn() {
+    let span = span_from(start, p2)
+    #(p2, ast.YieldExpression(argument: None, is_delegate: False, span:))
+  }
+  let is_cut_off = has_line_break_before(p2)
   case peek(p2) {
-    Semicolon | RightParen | RightBracket | RightBrace | Eof | Comma | Colon -> #(
-      p2,
-      bare,
-    )
+    // no line terminator between yield and operand
+    _ if is_cut_off -> bare()
+    Semicolon | RightParen | RightBracket | RightBrace | Eof | Comma | Colon ->
+      bare()
     Star ->
       parse_assignment_expression(advance(p2))
       |> yield_with_arg(start, is_delegate: True)
@@ -4179,60 +4227,16 @@ fn is_unary_operand(expr: ast.Expression) -> Bool {
 }
 
 fn parse_unary_expression(p: Parser) -> #(Parser, ast.Expression) {
-  let start = pos_of(p)
-  let unary = fn(p2, op) {
-    let #(p3, arg) = parse_unary_expression(p2)
-    case ast_util.is_bare_private_name(arg) {
-      True -> fail(PrivateNameNotInBrandCheck(pos_of(p2)))
-      False -> Nil
-    }
-    #(
-      p3,
-      ast.UnaryExpression(
-        operator: op,
-        argument: arg,
-        span: span_from(start, p3),
-      ),
-    )
-  }
   case peek(p) {
-    Delete -> {
-      let p2 = advance(p)
-      let #(p3, expr) = unary(p2, ast.Delete)
-      let operand = delete_operand(expr)
-      // §13.5.1.1 delete early errors, through parens
-      case has(p, strict) && ast_util.is_bare_identifier(operand) {
-        True -> fail(DeleteUnqualifiedStrictMode(start))
-        False -> Nil
-      }
-      case ast_util.is_private_name_access(operand) {
-        True -> fail(DeletePrivateName(start))
-        False -> Nil
-      }
-      #(p3, expr)
-    }
-    Bang -> unary(called_here(advance(p)), ast.LogicalNot)
-    Tilde -> unary(advance(p), ast.BitwiseNot)
-    Typeof -> unary(advance(p), ast.TypeOf)
-    Void -> unary(advance(p), ast.Void)
-    Minus -> unary(advance(p), ast.Negate)
-    Plus -> unary(advance(p), ast.UnaryPlus)
-    PlusPlus | MinusMinus -> {
-      let op = case peek(p) {
-        PlusPlus -> ast.Increment
-        _ -> ast.Decrement
-      }
-      let p2 = advance(p)
-      let #(p3, arg) = parse_unary_expression(p2)
-      finish_update_expr(
-        p3,
-        arg,
-        op,
-        prefix: True,
-        span_start: start,
-        at: start,
-      )
-    }
+    Delete -> parse_delete(p)
+    Bang -> parse_unary_operand(called_here(advance(p)), p, ast.LogicalNot)
+    Tilde -> parse_unary_operand(advance(p), p, ast.BitwiseNot)
+    Typeof -> parse_unary_operand(advance(p), p, ast.TypeOf)
+    Void -> parse_unary_operand(advance(p), p, ast.Void)
+    Minus -> parse_unary_operand(advance(p), p, ast.Negate)
+    Plus -> parse_unary_operand(advance(p), p, ast.UnaryPlus)
+    PlusPlus -> parse_prefix_update(p, ast.Increment)
+    MinusMinus -> parse_prefix_update(p, ast.Decrement)
     Await ->
       case has(p, in_async) || has(p, module) {
         True -> parse_await_expression(p)
@@ -4241,6 +4245,45 @@ fn parse_unary_expression(p: Parser) -> #(Parser, ast.Expression) {
       }
     _ -> parse_postfix_expression(p)
   }
+}
+
+// p is past the operator, which is at p_op
+fn parse_unary_operand(
+  p: Parser,
+  p_op: Parser,
+  operator: ast.UnaryOp,
+) -> #(Parser, ast.Expression) {
+  let #(p2, argument) = parse_unary_expression(p)
+  case ast_util.is_bare_private_name(argument) {
+    True -> fail(PrivateNameNotInBrandCheck(pos_of(p)))
+    False -> Nil
+  }
+  let span = span_from(pos_of(p_op), p2)
+  #(p2, ast.UnaryExpression(operator:, argument:, span:))
+}
+
+// §13.5.1.1 delete early errors, through parens
+fn parse_delete(p: Parser) -> #(Parser, ast.Expression) {
+  let #(p2, expr) = parse_unary_operand(advance(p), p, ast.Delete)
+  let operand = delete_operand(expr)
+  case has(p, strict) && ast_util.is_bare_identifier(operand) {
+    True -> fail(DeleteUnqualifiedStrictMode(pos_of(p)))
+    False -> Nil
+  }
+  case ast_util.is_private_name_access(operand) {
+    True -> fail(DeletePrivateName(pos_of(p)))
+    False -> Nil
+  }
+  #(p2, expr)
+}
+
+fn parse_prefix_update(
+  p: Parser,
+  op: ast.UpdateOp,
+) -> #(Parser, ast.Expression) {
+  let start = pos_of(p)
+  let #(p2, arg) = parse_unary_expression(advance(p))
+  finish_update_expr(p2, arg, op, prefix: True, span_start: start, at: start)
 }
 
 // a function that starts at p is called where it is written
@@ -4359,22 +4402,29 @@ fn check_unresolved_private_refs(
 fn parse_postfix_expression(p: Parser) -> #(Parser, ast.Expression) {
   let #(p2, expr) = parse_left_hand_side_expression(p)
   case peek(p2) {
-    PlusPlus | MinusMinus -> {
-      use <- bool.guard(has_line_break_before(p2), #(p2, expr))
-      let op = case peek(p2) {
-        PlusPlus -> ast.Increment
-        _ -> ast.Decrement
-      }
+    PlusPlus -> finish_postfix(p2, expr, ast.Increment)
+    MinusMinus -> finish_postfix(p2, expr, ast.Decrement)
+    _ -> #(p2, expr)
+  }
+}
+
+// p is at the ++ or --, which belongs to what follows when on a new line
+fn finish_postfix(
+  p: Parser,
+  expr: ast.Expression,
+  op: ast.UpdateOp,
+) -> #(Parser, ast.Expression) {
+  case has_line_break_before(p) {
+    True -> #(p, expr)
+    False ->
       finish_update_expr(
-        advance(p2),
+        advance(p),
         expr,
         op,
         prefix: False,
         span_start: span_start(expr.span),
-        at: pos_of(p2),
+        at: pos_of(p),
       )
-    }
-    _ -> #(p2, expr)
   }
 }
 
@@ -4909,14 +4959,10 @@ fn parse_member_chain(
 ) -> #(Parser, ast.Expression) {
   // no ?. here: new a?.b must fail downstream (§13.3)
   case peek(p) {
-    Dot | LeftBracket ->
-      case
-        attempt(fn() { parse_member_suffix(p, object, span_start(object.span)) })
-      {
-        Ok(#(p2, expr)) -> parse_member_chain(p2, expr)
-        // the caller reparses this suffix and reports it
-        Error(_reported_by_caller) -> #(p, object)
-      }
+    Dot | LeftBracket -> {
+      let #(p2, expr) = parse_member_suffix(p, object, span_start(object.span))
+      parse_member_chain(p2, expr)
+    }
     _ -> #(p, object)
   }
 }
@@ -4924,15 +4970,35 @@ fn parse_member_chain(
 // p is at the (
 fn parse_arguments(p: Parser) -> #(Parser, List(ast.Expression)) {
   // arguments are [+In]
-  let #(p2, arguments) =
-    parse_comma_list(
-      allowing_in(advance(p)),
-      [],
-      RightParen,
-      parse_argument,
-      ExpectedCommaOrCloseParen,
-    )
+  let #(p2, arguments) = parse_argument_list(allowing_in(advance(p)), [])
   #(restore_in(p2, from: p), arguments)
+}
+
+fn parse_argument_list(
+  p: Parser,
+  acc: List(ast.Expression),
+) -> #(Parser, List(ast.Expression)) {
+  case peek(p) {
+    RightParen -> #(advance(p), list.reverse(acc))
+    _ -> {
+      let #(p2, argument) = parse_argument(p)
+      after_list_item(p2, RightParen, ExpectedCommaOrCloseParen)
+      |> parse_argument_list([argument, ..acc])
+    }
+  }
+}
+
+// past the comma after an item, or at the token that closes the list
+fn after_list_item(
+  p: Parser,
+  close: TokenKind,
+  otherwise: fn(Int) -> ParseError,
+) -> Parser {
+  case peek(p) {
+    Comma -> advance(p)
+    kind if kind == close -> p
+    _ -> fail(otherwise(pos_of(p)))
+  }
 }
 
 fn parse_argument(p: Parser) -> #(Parser, ast.Expression) {
@@ -5468,32 +5534,37 @@ fn parse_module_specifier_with_clause(
 
 // withclause; duplicate keys are an early error
 fn parse_with_clause(p: Parser) -> #(Parser, List(ast.ImportAttribute)) {
-  use <- bool.guard(peek(p) != With, #(p, []))
-  let p2 = expect(advance(p), LeftBrace)
-  let #(p3, entries) =
-    parse_comma_list(
-      p2,
-      [],
-      RightBrace,
-      parse_with_entry,
-      ExpectedCommaOrBraceInWithClause,
-    )
-  let attributes =
-    list.fold(entries, [], fn(seen, entry) {
-      let #(pos, attribute) = entry
-      case
-        list.any(seen, fn(a: ast.ImportAttribute) { a.key == attribute.key })
-      {
-        True -> fail(DuplicateImportAttribute(pos, attribute.key))
-        False -> [attribute, ..seen]
-      }
-    })
-  // withclausetoattributes step 2: sorted by key
-  #(p3, list.sort(attributes, fn(a, b) { string.compare(a.key, b.key) }))
+  case peek(p) {
+    With -> {
+      let #(p2, attributes) =
+        parse_with_entries(expect(advance(p), LeftBrace), [])
+      // withclausetoattributes step 2: sorted by key
+      #(p2, list.sort(attributes, fn(a, b) { string.compare(a.key, b.key) }))
+    }
+    _ -> #(p, [])
+  }
 }
 
-// AttributeKey : StringLiteral, with the key position for errors
-fn parse_with_entry(p: Parser) -> #(Parser, #(Int, ast.ImportAttribute)) {
+fn parse_with_entries(
+  p: Parser,
+  acc: List(ast.ImportAttribute),
+) -> #(Parser, List(ast.ImportAttribute)) {
+  case peek(p) {
+    RightBrace -> #(advance(p), acc)
+    _ -> {
+      let #(p2, attribute) = parse_with_entry(p)
+      case list.any(acc, fn(a) { a.key == attribute.key }) {
+        True -> fail(DuplicateImportAttribute(pos_of(p), attribute.key))
+        False -> Nil
+      }
+      after_list_item(p2, RightBrace, ExpectedCommaOrBraceInWithClause)
+      |> parse_with_entries([attribute, ..acc])
+    }
+  }
+}
+
+// AttributeKey : StringLiteral
+fn parse_with_entry(p: Parser) -> #(Parser, ast.ImportAttribute) {
   case is_specifier_name(peek(p)) {
     True -> Nil
     False -> fail(ExpectedImportAttributeKey(pos_of(p)))
@@ -5505,7 +5576,7 @@ fn parse_with_entry(p: Parser) -> #(Parser, #(Int, ast.ImportAttribute)) {
     found ->
       fail(error_at_current(p2, ExpectedToken(pos_of(p2), StringLiteral, found)))
   }
-  #(advance(p2), #(pos_of(p), ast.ImportAttribute(key:, value:)))
+  #(advance(p2), ast.ImportAttribute(key:, value:))
 }
 
 fn finish_import_from(
@@ -5549,28 +5620,21 @@ fn parse_import_declaration(p: Parser) -> #(Parser, ast.ModuleItem) {
   let p2 = advance(p)
   // import source x from, but only when a binding and then from follow
   let is_source_phase =
-    peek(p2) == Identifier
-    && peek_value(p2) == "source"
+    peek_value(p2) == "source"
     && is_identifier_or_keyword(peek_at(p2, 1))
     && peek_at(p2, 2) == From
-  use <- bool.lazy_guard(is_source_phase, fn() {
-    parse_source_phase_import(p2, span_start)
-  })
   // import defer, but only when * follows; escapes are rejected (§5.1.5)
   let is_defer_phase =
-    peek(p2) == Identifier
-    && peek_value(p2) == "defer"
-    && !peek_had_escape(p2)
-    && peek_at(p2, 1) == Star
-  use <- bool.lazy_guard(is_defer_phase, fn() {
-    parse_namespace_import_tail(
-      advance(advance(p2)),
-      span_start,
-      ast.PhaseDefer,
-      [],
-    )
-  })
+    peek_value(p2) == "defer" && !peek_had_escape(p2) && peek_at(p2, 1) == Star
   case peek(p2) {
+    Identifier if is_source_phase -> parse_source_phase_import(p2, span_start)
+    Identifier if is_defer_phase ->
+      parse_namespace_import_tail(
+        advance(advance(p2)),
+        span_start,
+        ast.PhaseDefer,
+        [],
+      )
     StringLiteral -> {
       let #(p3, ModuleSpecifier(value, span_end), attributes) =
         parse_module_specifier_with_clause(p2)
@@ -5593,9 +5657,8 @@ fn parse_import_declaration(p: Parser) -> #(Parser, ast.ModuleItem) {
         [],
       )
     LeftBrace -> {
-      let p3 = advance(p2)
-      let #(p4, specifiers) = parse_import_specifiers(p3)
-      finish_import_from(p4, span_start, ast.PhaseEvaluation, specifiers)
+      let #(p3, specifiers) = parse_import_specifiers(advance(p2), [])
+      finish_import_from(p3, span_start, ast.PhaseEvaluation, specifiers)
     }
     _ -> parse_default_import(p2, span_start)
   }
@@ -5626,9 +5689,8 @@ fn parse_default_import(
         [default_spec],
       )
     Comma, LeftBrace -> {
-      let p5 = advance(advance(p3))
-      let #(p6, named_specs) = parse_import_specifiers(p5)
-      finish_import_from(p6, span_start, ast.PhaseEvaluation, [
+      let #(p4, named_specs) = parse_import_specifiers(advance(advance(p3)), [])
+      finish_import_from(p4, span_start, ast.PhaseEvaluation, [
         default_spec,
         ..named_specs
       ])
@@ -5651,39 +5713,18 @@ fn parse_source_phase_import(
   finish_import_from(advance(p3), span_start, ast.PhaseSource, [])
 }
 
-fn parse_comma_list(
+fn parse_import_specifiers(
   p: Parser,
-  acc: List(a),
-  close: TokenKind,
-  parse_one: fn(Parser) -> #(Parser, a),
-  err: fn(Int) -> ParseError,
-) -> #(Parser, List(a)) {
+  acc: List(ast.ImportSpecifier),
+) -> #(Parser, List(ast.ImportSpecifier)) {
   case peek(p) {
-    t if t == close -> #(advance(p), list.reverse(acc))
+    RightBrace -> #(advance(p), list.reverse(acc))
     _ -> {
-      let #(p2, item) = parse_one(p)
-      let acc = [item, ..acc]
-      case peek(p2) {
-        Comma ->
-          case peek_at(p2, 1) == close {
-            True -> #(advance(advance(p2)), list.reverse(acc))
-            False -> parse_comma_list(advance(p2), acc, close, parse_one, err)
-          }
-        t if t == close -> #(advance(p2), list.reverse(acc))
-        _ -> fail(err(pos_of(p2)))
-      }
+      let #(p2, specifier) = parse_import_specifier(p)
+      after_list_item(p2, RightBrace, ExpectedCommaOrBraceInImport)
+      |> parse_import_specifiers([specifier, ..acc])
     }
   }
-}
-
-fn parse_import_specifiers(p: Parser) -> #(Parser, List(ast.ImportSpecifier)) {
-  parse_comma_list(
-    p,
-    [],
-    RightBrace,
-    parse_import_specifier,
-    ExpectedCommaOrBraceInImport,
-  )
 }
 
 fn is_specifier_name(kind: TokenKind) -> Bool {
@@ -5761,7 +5802,7 @@ fn export_named_decl(
     ast.ExportDeclaration(
       declaration:,
       line: line_of(before),
-      span: new_span(start: pos_of(before), end: consumed_end(before, p)),
+      span: span_since(before, p),
     ),
   )
 }
@@ -5804,13 +5845,12 @@ fn declare_default_export(p: Parser) -> Parser {
 }
 
 fn finish_export_default_decl(
+  parsed: #(Parser, DefaultExportDecl),
   p_export: Parser,
   p_decl: Parser,
-  parse: fn(Parser) -> #(Parser, DefaultExportDecl),
 ) -> #(Parser, ast.ModuleItem) {
-  let decl_start = pos_of(p_decl)
-  let #(p4, decl) = parse(p_decl)
-  let decl_span = span_from(decl_start, p4)
+  let #(p4, decl) = parsed
+  let decl_span = span_from(pos_of(p_decl), p4)
   let p4 = case default_export_name(decl) {
     None -> declare_default_export(p4)
     Some(_) -> p4
@@ -5820,7 +5860,7 @@ fn finish_export_default_decl(
     ast.ExportDefaultDeclaration(
       declaration: default_export_expr(decl, decl_span),
       line: line_of(p_export),
-      span: new_span(start: pos_of(p_export), end: consumed_end(p_export, p4)),
+      span: span_since(p_export, p4),
     ),
   )
 }
@@ -5837,7 +5877,7 @@ fn finish_export_default_expr(
     ast.ExportDefaultDeclaration(
       declaration: expr,
       line: line_of(p_export),
-      span: new_span(start: pos_of(p_export), end: consumed_end(p_export, p5)),
+      span: span_since(p_export, p5),
     ),
   )
 }
@@ -5869,15 +5909,14 @@ fn parse_export_declaration(p: Parser) -> #(Parser, ast.ModuleItem) {
       let p3 = advance(p2b)
       case peek(p3) {
         Function ->
-          finish_export_default_decl(p, p3, parse_default_fn(_, is_async: False))
-        Class -> finish_export_default_decl(p, p3, parse_default_class)
+          parse_default_fn(p3, is_async: False)
+          |> finish_export_default_decl(p, p3)
+        Class -> parse_default_class(p3) |> finish_export_default_decl(p, p3)
         Async ->
           case peek_at(p3, 1) {
             Function ->
-              finish_export_default_decl(p, p3, parse_default_fn(
-                _,
-                is_async: True,
-              ))
+              parse_default_fn(p3, is_async: True)
+              |> finish_export_default_decl(p, p3)
             _ -> finish_export_default_expr(p, p3)
           }
         _ -> finish_export_default_expr(p, p3)
@@ -5926,16 +5965,21 @@ fn parse_export_star(p: Parser, span_start: Int) -> #(Parser, ast.ModuleItem) {
 
 // export { .. } or export { .. } from; p is past the {
 fn parse_export_list(p: Parser, p_export: Parser) -> #(Parser, ast.ModuleItem) {
-  let #(p2, specifiers) = parse_export_specifiers(p)
-  let span = fn(p_end) {
-    new_span(start: pos_of(p_export), end: consumed_end(p_export, p_end))
-  }
+  let #(p2, specifiers) = parse_export_specifiers(p, [])
   case peek(p2) {
     From -> {
       let #(p3, ModuleSpecifier(value:, ..), attributes) =
         parse_module_specifier_with_clause(advance(p2))
       let source = Some(value)
-      #(p3, ast.ExportNamed(specifiers:, source:, attributes:, span: span(p3)))
+      #(
+        p3,
+        ast.ExportNamed(
+          specifiers:,
+          source:,
+          attributes:,
+          span: span_since(p_export, p3),
+        ),
+      )
     }
     _ -> {
       let p3 = eat_semicolon(p2)
@@ -5950,21 +5994,25 @@ fn parse_export_list(p: Parser, p_export: Parser) -> #(Parser, ast.ModuleItem) {
           specifiers:,
           source: None,
           attributes: [],
-          span: span(p3),
+          span: span_since(p_export, p3),
         )
       #(p3, item)
     }
   }
 }
 
-fn parse_export_specifiers(p: Parser) -> #(Parser, List(ast.ExportSpecifier)) {
-  parse_comma_list(
-    p,
-    [],
-    RightBrace,
-    parse_export_specifier,
-    ExpectedCommaOrBraceInExport,
-  )
+fn parse_export_specifiers(
+  p: Parser,
+  acc: List(ast.ExportSpecifier),
+) -> #(Parser, List(ast.ExportSpecifier)) {
+  case peek(p) {
+    RightBrace -> #(advance(p), list.reverse(acc))
+    _ -> {
+      let #(p2, specifier) = parse_export_specifier(p)
+      after_list_item(p2, RightBrace, ExpectedCommaOrBraceInExport)
+      |> parse_export_specifiers([specifier, ..acc])
+    }
+  }
 }
 
 fn parse_export_specifier(p: Parser) -> #(Parser, ast.ExportSpecifier) {
@@ -5994,19 +6042,18 @@ fn parse_export_specifier(p: Parser) -> #(Parser, ast.ExportSpecifier) {
 
 // p is at a body {; apply its directive prologue
 fn apply_body_use_strict(p: Parser, params: List(ast.Pattern)) -> Parser {
-  use <- bool.guard(peek(p) != LeftBrace, p)
-  let body = next_token(p.tokens)
-  case has(p, strict), has(p, has_non_simple_param) {
-    False, _ -> scan_directive_prologue(p, body, params)
+  case peek(p), has(p, strict), has(p, has_non_simple_param) {
+    LeftBrace, False, _ ->
+      scan_directive_prologue(p, next_token(p.tokens), params)
     // use strict with non-simple params is an error even if already strict
-    True, True -> {
-      case prologue_has_use_strict(body) {
+    LeftBrace, True, True -> {
+      case prologue_has_use_strict(next_token(p.tokens)) {
         True -> fail(MisplacedUseStrictDirective(pos_of(p)))
         False -> Nil
       }
       p
     }
-    True, False -> p
+    _, _, _ -> p
   }
 }
 
@@ -6279,6 +6326,11 @@ fn new_span(start start: Int, end end: Int) -> ast.Span {
 
 fn span_start(span: ast.Span) -> Int {
   int.bitwise_shift_right(span, ast.span_shift)
+}
+
+// from the token that `before` is at to the last one read
+fn span_since(before: Parser, after: Parser) -> ast.Span {
+  new_span(start: pos_of(before), end: consumed_end(before, after))
 }
 
 fn span_from(start: Int, p_after: Parser) -> ast.Span {
