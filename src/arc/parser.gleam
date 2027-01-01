@@ -154,12 +154,6 @@ type MethodPrefix {
   MethodPrefix(is_async: Bool, accessor: AccessorPrefix, is_generator: Bool)
 }
 
-type AssignmentKind {
-  PlainAssign
-  CallTargetAssign
-  CompoundAssign
-}
-
 type PrivateNameRef {
   PrivateNameRef(name: String, class_depth: Int, pos: Int)
 }
@@ -219,14 +213,9 @@ type Parser {
     private_refs: List(PrivateNameRef),
     // direct eval only: the caller's private names (§19.2.1.1 step 5)
     outer_private_names: List(String),
-    last_expr_assignable: Bool,
-    // tells {a: b = 1} (pattern ok) from {a: 0}
-    last_expr_is_assignment: Bool,
-    literal_invalid_as_pattern: Bool,
     export_names: Set(String),
     export_local_refs: List(#(String, Int)),
     import_bindings: Set(String),
-    last_expr_name: Option(String),
     scopes: scope_builder.ScopeBuilder,
     waiting: Waiting,
     // the start of a function that is called where it is written, which is the
@@ -265,23 +254,6 @@ fn with_allow_in(
   use <- bool.lazy_guard(saved == allow_in, fn() { then(p) })
   let #(p, parsed) = then(Parser(..p, ctx: GrammarContext(..p.ctx, allow_in:)))
   #(Parser(..p, ctx: GrammarContext(..p.ctx, allow_in: saved)), parsed)
-}
-
-fn set_not_assignable(
-  res: #(Parser, ast.Expression),
-) -> #(Parser, ast.Expression) {
-  let #(p, expr) = res
-  #(
-    Parser(..p, last_expr_assignable: False, last_expr_is_assignment: False),
-    expr,
-  )
-}
-
-fn accept_literal(
-  p: Parser,
-  expr: ast.Expression,
-) -> #(Parser, ast.Expression) {
-  #(Parser(..advance(p), last_expr_assignable: False), expr)
 }
 
 type DefaultExportDecl {
@@ -380,13 +352,9 @@ fn parser_at(bytes: BitArray, mode: ParseMode, pos: Int, line: Int) -> Parser {
     class_body_depth: 0,
     private_refs: [],
     outer_private_names: [],
-    last_expr_assignable: False,
-    last_expr_is_assignment: False,
-    literal_invalid_as_pattern: False,
     export_names: set.new(),
     export_local_refs: [],
     import_bindings: set.new(),
-    last_expr_name: None,
     scopes: scope_builder.init(code_kind, bytes),
     waiting: NoneWait,
     called_now_at: -1,
@@ -2083,6 +2051,62 @@ fn pattern_element_has_eval_args_target(expr: ast.Expression) -> Bool {
   }
 }
 
+// §13.15.1, §13.15.5.1: whether the literal can be read as a pattern
+fn is_pattern_literal(p: Parser, expr: ast.Expression) -> Bool {
+  case expr {
+    ast.ArrayExpression(elements:, ..) -> are_pattern_elements(p, elements)
+    ast.ObjectExpression(properties:, ..) ->
+      are_pattern_properties(p, properties)
+    _ -> False
+  }
+}
+
+fn are_pattern_elements(
+  p: Parser,
+  elements: List(Option(ast.Expression)),
+) -> Bool {
+  case elements {
+    [] -> True
+    [Some(ast.SpreadElement(argument:, span:))] ->
+      { is_reference(argument) || is_pattern_literal(p, argument) }
+      && !is_comma_after(p, span.end)
+    [None, ..rest] -> are_pattern_elements(p, rest)
+    [Some(element), ..rest] ->
+      is_pattern_element(p, element) && are_pattern_elements(p, rest)
+  }
+}
+
+fn are_pattern_properties(p: Parser, properties: List(ast.Property)) -> Bool {
+  case properties {
+    [] -> True
+    // object rest must be a simple target
+    [ast.SpreadProperty(argument:)] ->
+      is_reference(argument) && !is_comma_after(p, argument.span.end)
+    [ast.InitProperty(value:, ..), ..rest] ->
+      is_pattern_element(p, value) && are_pattern_properties(p, rest)
+    [_, ..] -> False
+  }
+}
+
+fn is_pattern_element(p: Parser, expr: ast.Expression) -> Bool {
+  case expr {
+    // a target with a default. The assignment checked its left side, but also
+    // lets sloppy code assign to a call
+    ast.AssignmentExpression(operator: ast.Assign, left:, ..) ->
+      case ast_util.unwrap_parens(left) {
+        ast.CallExpression(..) -> False
+        _ -> True
+      }
+    _ -> is_reference(expr) || is_pattern_literal(p, expr)
+  }
+}
+
+// nothing can follow a rest element, and the tree doesn't show a last comma
+fn is_comma_after(p: Parser, pos: Int) -> Bool {
+  let scan = lexer.scanner_at(p.bytes, pos, 0, p.scan.source_kind)
+  lexer.scan_next(scan).0.kind == Comma
+}
+
 // eval.x stays legal (§13.15.5)
 fn destructuring_target_is_eval_args(expr: ast.Expression) -> Bool {
   case expr {
@@ -2114,14 +2138,12 @@ fn parse_for_expression(
       }
     In | Of -> {
       let is_of = peek(p2) == Of
-      let is_bare_pattern =
-        start_token == LeftBrace || start_token == LeftBracket
       let let_of_forbidden = start_token == Let && is_of
       let valid_target =
         !let_of_forbidden
         && {
-          p2.last_expr_assignable
-          || { is_bare_pattern && !p2.literal_invalid_as_pattern }
+          is_reference(expr)
+          || is_pattern_literal(p2, expr)
           || is_web_compat_call_target(p2, expr)
         }
       case valid_target, is_of {
@@ -2129,9 +2151,7 @@ fn parse_for_expression(
         False, False -> fail(InvalidForInLhs(pos_of(p2)))
         False, True -> fail(InvalidForOfLhs(pos_of(p2)))
       }
-      case
-        is_bare_pattern && p2.ctx.strict && pattern_has_eval_args_target(expr)
-      {
+      case p2.ctx.strict && pattern_has_eval_args_target(expr) {
         True -> fail(EvalArgsAssignStrictMode(pos_of(p2)))
         False -> Nil
       }
@@ -2140,7 +2160,6 @@ fn parse_for_expression(
         Parser(
           ..p2,
           scopes: class_scopes.mark_assign_targets(p2.scopes, expr),
-          literal_invalid_as_pattern: False,
           ctx: GrammarContext(
             ..p2.ctx,
             has_cover_initializer: False,
@@ -3757,7 +3776,7 @@ fn parse_expression(p: Parser) -> #(Parser, ast.Expression) {
           let p3 = advance(p2)
           let #(p4, rest_expr) = parse_expression(p3)
           #(
-            Parser(..p4, last_expr_assignable: False),
+            p4,
             ast.SequenceExpression(
               expressions: [first_expr, rest_expr],
               span: ast.Span(first_expr.span.start, p4.prev_end),
@@ -3823,12 +3842,11 @@ fn parse_arrow_or_assignment(p: Parser) -> #(Parser, ast.Expression) {
 }
 
 fn parse_assignment_or_conditional(p: Parser) -> #(Parser, ast.Expression) {
-  let lhs_start = peek(p)
   let #(p2, lhs) = parse_conditional_expression(p)
   case peek(p2), assignment_op(peek(p2)) {
     Equal, _ -> {
-      let #(p2, kind) = check_plain_assignment_target(p2, lhs, lhs_start)
-      finish_assignment(p2, p, lhs, ast.Assign, kind)
+      let p2 = check_plain_assignment_target(p2, lhs)
+      finish_assignment(p2, p, lhs, ast.Assign)
     }
     _, Some(op) -> {
       // annex b call targets ok for op= but not logical assignment
@@ -3838,89 +3856,65 @@ fn parse_assignment_or_conditional(p: Parser) -> #(Parser, ast.Expression) {
         | ast.NullishCoalesceAssign -> False
         _ -> is_web_compat_call_target(p2, lhs)
       }
-      case !p2.last_expr_assignable && !web_compat_ok {
-        True -> fail(InvalidAssignmentLhs(pos_of(p2)))
-        False -> Nil
+      case is_reference(lhs) || web_compat_ok {
+        True -> Nil
+        False -> fail(InvalidAssignmentLhs(pos_of(p2)))
       }
       check_strict_restricted_target(p2, lhs)
-      finish_assignment(p2, p, lhs, op, CompoundAssign)
+      finish_assignment(p2, p, lhs, op)
     }
-    // clear so it does not leak from a sibling
-    _, None ->
-      case p2.last_expr_is_assignment {
-        True -> #(Parser(..p2, last_expr_is_assignment: False), lhs)
-        False -> #(p2, lhs)
-      }
+    _, None -> #(p2, lhs)
   }
 }
 
 // lhs must be a reference, a literal pattern or an annex b call
-fn check_plain_assignment_target(
-  p: Parser,
-  lhs: ast.Expression,
-  lhs_start: TokenKind,
-) -> #(Parser, AssignmentKind) {
-  use <- bool.lazy_guard(p.last_expr_assignable, fn() {
-    check_strict_restricted_target(p, lhs)
-    #(p, PlainAssign)
-  })
-  case lhs_start {
-    LeftBrace | LeftBracket -> {
-      case p.literal_invalid_as_pattern {
-        True -> fail(InvalidDestructuringTarget(pos_of(p)))
-        False -> Nil
+fn check_plain_assignment_target(p: Parser, lhs: ast.Expression) -> Parser {
+  case lhs {
+    ast.ArrayExpression(..) | ast.ObjectExpression(..) -> {
+      case is_pattern_literal(p, lhs) {
+        True -> Nil
+        False -> fail(InvalidDestructuringTarget(pos_of(p)))
       }
       case p.ctx.strict && pattern_has_eval_args_target(lhs) {
         True -> fail(EvalArgsAssignStrictMode(pos_of(p)))
         False -> Nil
       }
-      let p =
-        Parser(
-          ..p,
-          literal_invalid_as_pattern: False,
-          ctx: GrammarContext(..p.ctx, dup_proto_pos: None),
-        )
-      #(p, PlainAssign)
+      case p.ctx.dup_proto_pos {
+        Some(_) ->
+          Parser(..p, ctx: GrammarContext(..p.ctx, dup_proto_pos: None))
+        None -> p
+      }
     }
     _ -> {
-      case is_web_compat_call_target(p, lhs) {
-        True -> Nil
+      case is_reference(lhs) || is_web_compat_call_target(p, lhs) {
+        True -> check_strict_restricted_target(p, lhs)
         False -> fail(InvalidAssignmentLhs(pos_of(p)))
       }
-      #(p, CallTargetAssign)
+      p
     }
   }
 }
 
-// p is at the operator, before at the start of lhs; PlainAssign lets
-// {a: b = 1} cover a pattern
+// p is at the operator, before at the start of lhs
 fn finish_assignment(
   p: Parser,
   before: Parser,
   lhs: ast.Expression,
   op: ast.AssignmentOp,
-  kind: AssignmentKind,
 ) -> #(Parser, ast.Expression) {
-  let p =
-    Parser(..p, ctx: GrammarContext(..p.ctx, has_cover_initializer: False))
+  let p = case p.ctx.has_cover_initializer {
+    True ->
+      Parser(..p, ctx: GrammarContext(..p.ctx, has_cover_initializer: False))
+    False -> p
+  }
   let #(p2, rhs) = parse_assignment_expression(advance(p))
   let p2 = case lhs {
     ast.ArrayExpression(..) | ast.ObjectExpression(..) ->
       right_side_first(p2, before:, at_equal: p)
     _ -> p2
   }
-  let last_expr_is_assignment = case kind {
-    PlainAssign -> True
-    CallTargetAssign -> False
-    CompoundAssign -> p2.last_expr_is_assignment
-  }
   #(
-    Parser(
-      ..p2,
-      scopes: class_scopes.mark_assign_targets(p2.scopes, lhs),
-      last_expr_assignable: False,
-      last_expr_is_assignment:,
-    ),
+    Parser(..p2, scopes: class_scopes.mark_assign_targets(p2.scopes, lhs)),
     ast.AssignmentExpression(
       operator: op,
       left: lhs,
@@ -3939,6 +3933,15 @@ fn check_strict_restricted_target(p: Parser, lhs: ast.Expression) -> Nil {
         _ -> Nil
       }
     _, _ -> Nil
+  }
+}
+
+// §13.15.1: a name or a property, which any operator can assign to
+fn is_reference(expr: ast.Expression) -> Bool {
+  case expr {
+    ast.Identifier(..) | ast.MemberExpression(..) -> True
+    ast.ParenthesizedExpression(expression:, ..) -> is_reference(expression)
+    _ -> False
   }
 }
 
@@ -4125,14 +4128,8 @@ fn finish_arrow(
     True -> ast.ArrowBodyBlock([])
     False -> body
   }
-  let p_restored = restore_outer_context(p_body, outer)
-  // §13.15.1: (x => x) = 1 is invalid
   #(
-    Parser(
-      ..p_restored,
-      last_expr_assignable: False,
-      last_expr_is_assignment: False,
-    ),
+    restore_outer_context(p_body, outer),
     ast.ArrowFunctionExpression(
       params:,
       body:,
@@ -4225,11 +4222,7 @@ fn parse_conditional_expression(p: Parser) -> #(Parser, ast.Expression) {
       let p5 = expect(p4, Colon)
       let #(p6, alternate) = parse_assignment_expression(p5)
       #(
-        Parser(
-          ..p6,
-          last_expr_assignable: False,
-          last_expr_is_assignment: False,
-        ),
+        p6,
         ast.ConditionalExpression(
           condition: test_expr,
           consequent:,
@@ -4279,11 +4272,7 @@ fn parse_binary_rhs(
       let #(p3, right) = parse_binary_expression(p2, next_min)
       let span = ast.Span(left.span.start, p3.prev_end)
       let expr = binary_node(op, left, right, span, op_pos)
-      parse_binary_rhs(
-        Parser(..p3, last_expr_assignable: False),
-        expr,
-        min_prec,
-      )
+      parse_binary_rhs(p3, expr, min_prec)
     }
     _ -> {
       case bare_private {
@@ -4346,7 +4335,7 @@ fn parse_unary_expression(p: Parser) -> #(Parser, ast.Expression) {
       False -> Nil
     }
     #(
-      Parser(..p3, last_expr_assignable: False, last_expr_is_assignment: False),
+      p3,
       ast.UnaryExpression(
         operator: op,
         argument: arg,
@@ -4418,10 +4407,7 @@ fn parse_await_expression(p: Parser) -> #(Parser, ast.Expression) {
     False -> Nil
   }
   let #(p2, arg) = parse_unary_expression(advance(p))
-  #(
-    Parser(..p2, last_expr_assignable: False, last_expr_is_assignment: False),
-    ast.AwaitExpression(argument: arg, span: span_from(start, p2)),
-  )
+  #(p2, ast.AwaitExpression(argument: arg, span: span_from(start, p2)))
 }
 
 fn delete_operand(expr: ast.Expression) -> ast.Expression {
@@ -4524,7 +4510,6 @@ fn parse_postfix_expression(p: Parser) -> #(Parser, ast.Expression) {
   }
 }
 
-// advance preserves last_expr_*, so postfix callers advance first
 fn finish_update_expr(
   p: Parser,
   arg: ast.Expression,
@@ -4533,19 +4518,16 @@ fn finish_update_expr(
   span_start span_start: Int,
   at err_pos: Int,
 ) -> #(Parser, ast.Expression) {
-  case p.last_expr_assignable || is_web_compat_call_target(p, arg), prefix {
+  case is_reference(arg) || is_web_compat_call_target(p, arg), prefix {
     False, True -> fail(InvalidLhsPrefixOp(err_pos))
     False, False -> fail(InvalidPostfixLhs(err_pos))
     True, _ ->
-      case p.ctx.strict, p.last_expr_name {
-        True, Some("eval" as n) | True, Some("arguments" as n) ->
-          fail(StrictModeModification(err_pos, n))
+      case p.ctx.strict, ast_util.unwrap_parens(arg) {
+        True, ast.Identifier(name: "eval" as n, ..)
+        | True, ast.Identifier(name: "arguments" as n, ..)
+        -> fail(StrictModeModification(err_pos, n))
         _, _ -> #(
-          Parser(
-            ..p,
-            last_expr_assignable: False,
-            scopes: class_scopes.mark_assign_targets(p.scopes, arg),
-          ),
+          Parser(..p, scopes: class_scopes.mark_assign_targets(p.scopes, arg)),
           ast.UpdateExpression(
             operator: op,
             prefix:,
@@ -4625,10 +4607,10 @@ fn finish_new(
       let #(p2, args) = parse_arguments(p)
       let new_expr =
         ast.NewExpression(callee:, arguments: args, span: span_from(start, p2))
-      parse_call_chain(Parser(..p2, last_expr_assignable: False), new_expr)
+      parse_call_chain(p2, new_expr)
     }
     _ -> #(
-      Parser(..p, last_expr_assignable: False),
+      p,
       ast.NewExpression(callee:, arguments: [], span: span_from(start, p)),
     )
   }
@@ -4838,7 +4820,7 @@ fn parse_call_chain(
       }
       let expr =
         ast.CallExpression(callee:, arguments: args, span: span_from(start, p2))
-      parse_call_chain(Parser(..p2, last_expr_assignable: False), expr)
+      parse_call_chain(p2, expr)
     }
     Dot | LeftBracket -> {
       let #(p2, expr) = parse_member_suffix(p, callee, start)
@@ -4856,7 +4838,7 @@ fn parse_call_chain(
               arguments: args,
               span: span_from(start, p3),
             )
-          parse_call_chain(Parser(..p3, last_expr_assignable: False), expr)
+          parse_call_chain(p3, expr)
         }
         _ -> {
           let #(p2, expr) = parse_member_suffix(p, callee, start)
@@ -4927,14 +4909,8 @@ fn parse_bracket_member(
   let span = span_from(start, p4)
   let property = ast.Bracket(expression:)
   case optional {
-    False -> #(
-      Parser(..p4, last_expr_assignable: True),
-      ast.MemberExpression(object:, property:, span:),
-    )
-    True -> #(
-      Parser(..p4, last_expr_assignable: False),
-      ast.OptionalMemberExpression(object:, property:, span:),
-    )
+    False -> #(p4, ast.MemberExpression(object:, property:, span:))
+    True -> #(p4, ast.OptionalMemberExpression(object:, property:, span:))
   }
 }
 
@@ -4955,14 +4931,8 @@ fn finish_dot_member(
   let p2 = advance(p)
   let span = span_from(start, p2)
   case optional {
-    False -> #(
-      Parser(..p2, last_expr_assignable: True),
-      ast.MemberExpression(object:, property:, span:),
-    )
-    True -> #(
-      Parser(..p2, last_expr_assignable: False),
-      ast.OptionalMemberExpression(object:, property:, span:),
-    )
+    False -> #(p2, ast.MemberExpression(object:, property:, span:))
+    True -> #(p2, ast.OptionalMemberExpression(object:, property:, span:))
   }
 }
 
@@ -4985,7 +4955,7 @@ fn parse_tagged_template(
       parts:,
       span: span_from(tag.span.start, p2),
     )
-  #(Parser(..p2, last_expr_assignable: False), expr)
+  #(p2, expr)
 }
 
 // §13.2.8: substitutions are [+In]; spans are rescanned from source
@@ -4995,23 +4965,13 @@ fn parse_template_spans(p: Parser) -> #(Parser, ast.TemplateParts(String)) {
       advance(p),
       ast.TemplateParts(head: template_span_raw(p, 1), tail: []),
     )
-    // restore last-expr flags and [In] after the whole template
     _ -> {
-      let saved_assignable = p.last_expr_assignable
-      let saved_is_assignment = p.last_expr_is_assignment
       let head = template_span_raw(p, 2)
       let #(p, rev_tail) = {
         use p <- allowing_in(advance(p))
         parse_template_substitutions(p, [])
       }
-      #(
-        Parser(
-          ..p,
-          last_expr_assignable: saved_assignable,
-          last_expr_is_assignment: saved_is_assignment,
-        ),
-        ast.TemplateParts(head:, tail: list.reverse(rev_tail)),
-      )
+      #(p, ast.TemplateParts(head:, tail: list.reverse(rev_tail)))
     }
   }
 }
@@ -5020,10 +4980,7 @@ fn parse_template_substitutions(
   p: Parser,
   rev_tail: List(ast.TemplateSpan(String)),
 ) -> #(Parser, List(ast.TemplateSpan(String))) {
-  let #(p, expr) =
-    parse_expression(
-      Parser(..p, last_expr_assignable: False, last_expr_is_assignment: False),
-    )
+  let #(p, expr) = parse_expression(p)
   case peek(p) {
     RightBrace -> {
       let p = template_continuation(p)
@@ -5135,7 +5092,7 @@ fn parse_primary_expression(p: Parser) -> #(Parser, ast.Expression) {
         _ -> identifier_reference(p)
       }
     }
-    _ -> parse_primary_non_identifier(Parser(..p, last_expr_name: None))
+    _ -> parse_primary_non_identifier(p)
   }
 }
 
@@ -5143,14 +5100,7 @@ fn parse_primary_expression(p: Parser) -> #(Parser, ast.Expression) {
 fn identifier_reference(p: Parser) -> #(Parser, ast.Expression) {
   let name = peek_value(p)
   #(
-    advance(
-      Parser(
-        ..p,
-        scopes: scope_builder.ref(p.scopes, name),
-        last_expr_assignable: True,
-        last_expr_name: Some(name),
-      ),
-    ),
+    advance(Parser(..p, scopes: scope_builder.ref(p.scopes, name))),
     ast.Identifier(name:, span: span_of(p)),
   )
 }
@@ -5162,21 +5112,22 @@ fn parse_primary_non_identifier(p: Parser) -> #(Parser, ast.Expression) {
     Number -> {
       check_legacy_octal_literal(p)
       let lit = numeric_literal(p)
-      #(Parser(..advance(p), last_expr_assignable: False), lit)
+      #(advance(p), lit)
     }
     StringLiteral -> {
       let value = string_literal_value(p)
-      #(
-        Parser(..advance(p), last_expr_assignable: False),
-        ast.StringLiteral(value:, span: span_of(p)),
-      )
+      #(advance(p), ast.StringLiteral(value:, span: span_of(p)))
     }
-    TrueLiteral ->
-      accept_literal(p, ast.BooleanLiteral(value: True, span: span_of(p)))
-    FalseLiteral ->
-      accept_literal(p, ast.BooleanLiteral(value: False, span: span_of(p)))
-    Null -> accept_literal(p, ast.NullLiteral(span: span_of(p)))
-    Undefined -> accept_literal(p, ast.UndefinedExpression(span: span_of(p)))
+    TrueLiteral -> #(
+      advance(p),
+      ast.BooleanLiteral(value: True, span: span_of(p)),
+    )
+    FalseLiteral -> #(
+      advance(p),
+      ast.BooleanLiteral(value: False, span: span_of(p)),
+    )
+    Null -> #(advance(p), ast.NullLiteral(span: span_of(p)))
+    Undefined -> #(advance(p), ast.UndefinedExpression(span: span_of(p)))
     TemplateLiteral | TemplateHead -> {
       let start = pos_of(p)
       let #(p, raw_parts) = parse_template_spans(p)
@@ -5188,19 +5139,12 @@ fn parse_primary_non_identifier(p: Parser) -> #(Parser, ast.Expression) {
             Error(Nil) -> fail(InvalidTemplateEscape(start))
           }
         })
-      #(
-        Parser(..p, last_expr_assignable: False),
-        ast.TemplateLiteral(parts:, span: ast.Span(start:, end: p.prev_end)),
-      )
+      #(p, ast.TemplateLiteral(parts:, span: ast.Span(start:, end: p.prev_end)))
     }
-    This ->
-      accept_literal(
-        Parser(
-          ..p,
-          scopes: scope_builder.lexical_ref(p.scopes, lexical.ThisRef),
-        ),
-        ast.ThisExpression(span: span_of(p)),
-      )
+    This -> {
+      let scopes = scope_builder.lexical_ref(p.scopes, lexical.ThisRef)
+      #(advance(Parser(..p, scopes:)), ast.ThisExpression(span: span_of(p)))
+    }
     Super ->
       case peek_at(p, 1) {
         Dot | LeftBracket ->
@@ -5232,8 +5176,8 @@ fn parse_primary_non_identifier(p: Parser) -> #(Parser, ast.Expression) {
         )
       #(p4, expr)
     }
-    LeftBracket -> parse_array_literal(p) |> set_not_assignable
-    LeftBrace -> parse_object_literal(p) |> set_not_assignable
+    LeftBracket -> parse_array_literal(p)
+    LeftBrace -> parse_object_literal(p)
     Function -> parse_function_expression(p, is_async: False)
     Class -> parse_class_expression(p)
     Async ->
@@ -5293,8 +5237,6 @@ fn parse_array_literal(p: Parser) -> #(Parser, ast.Expression) {
   let p2 = advance(p)
   // elements are [+In]
   use p2 <- allowing_in(p2)
-  // pattern flags are per literal, so reset them
-  let p2 = Parser(..p2, literal_invalid_as_pattern: False)
   let #(p3, elems) = parse_array_elements(p2, [])
   #(
     p3,
@@ -5305,62 +5247,26 @@ fn parse_array_literal(p: Parser) -> #(Parser, ast.Expression) {
   )
 }
 
-// whether the element just parsed breaks the enclosing pattern
-fn element_breaks_pattern(
-  p: Parser,
-  start_token: TokenKind,
-  allow_default allow_default: Bool,
-) -> Bool {
-  let valid_target =
-    p.last_expr_assignable || { allow_default && p.last_expr_is_assignment }
-  case valid_target, start_token {
-    True, _ -> False
-    False, LeftBrace | False, LeftBracket -> p.literal_invalid_as_pattern
-    False, _ -> True
-  }
-}
-
-// parses one element and folds its verdict into the literal's flag
-fn parse_cover_element(
-  p: Parser,
-  invalid_before invalid_before: Bool,
-  allow_default allow_default: Bool,
-) -> #(Parser, ast.Expression) {
-  let start_token = peek(p)
-  let #(p2, expr) = parse_assignment_expression(p)
-  let invalid =
-    invalid_before || element_breaks_pattern(p2, start_token, allow_default:)
-  #(Parser(..p2, literal_invalid_as_pattern: invalid), expr)
-}
-
 fn parse_array_elements(
   p: Parser,
   acc: List(Option(ast.Expression)),
 ) -> #(Parser, List(Option(ast.Expression))) {
-  let invalid_before = p.literal_invalid_as_pattern
   case peek(p) {
     RightBracket -> #(advance(p), acc)
     Comma -> parse_array_elements(advance(p), [None, ..acc])
     DotDotDot -> {
       let spread_pos = pos_of(p)
-      // rest cannot take a default
-      let #(p3, expr) =
-        parse_cover_element(advance(p), invalid_before:, allow_default: False)
+      let #(p3, expr) = parse_assignment_expression(advance(p))
       let elem =
         Some(ast.SpreadElement(argument: expr, span: span_from(spread_pos, p3)))
       case peek(p3) {
-        Comma -> {
-          // a spread that isn't last is fine in an expression but not a pattern
-          let p4 = Parser(..advance(p3), literal_invalid_as_pattern: True)
-          parse_array_elements(p4, [elem, ..acc])
-        }
+        Comma -> parse_array_elements(advance(p3), [elem, ..acc])
         RightBracket -> #(advance(p3), [elem, ..acc])
         _ -> fail(ExpectedCommaOrBracketInExpr(pos_of(p3)))
       }
     }
     _ -> {
-      let #(p2, expr) =
-        parse_cover_element(p, invalid_before:, allow_default: True)
+      let #(p2, expr) = parse_assignment_expression(p)
       case peek(p2) {
         Comma -> parse_array_elements(advance(p2), [Some(expr), ..acc])
         RightBracket -> #(advance(p2), [Some(expr), ..acc])
@@ -5375,8 +5281,6 @@ fn parse_object_literal(p: Parser) -> #(Parser, ast.Expression) {
   let p2 = advance(p)
   // values are [+In]
   use p2 <- allowing_in(p2)
-  // pattern flags are per literal, so reset them
-  let p2 = Parser(..p2, literal_invalid_as_pattern: False)
   let #(p3, props) = parse_object_properties(p2, has_proto: False, acc: [])
   #(
     p3,
@@ -5395,24 +5299,11 @@ fn parse_object_properties(
   case peek(p) {
     RightBrace -> #(advance(p), acc)
     DotDotDot -> {
-      // §13.15.5: object rest must be a simple target
-      let invalid_before = p.literal_invalid_as_pattern
-      let p2 = advance(p)
-      let #(p3, expr) = parse_assignment_expression(p2)
-      let p3 =
-        Parser(
-          ..p3,
-          literal_invalid_as_pattern: invalid_before || !p3.last_expr_assignable,
-        )
+      let #(p3, expr) = parse_assignment_expression(advance(p))
       let prop = ast.SpreadProperty(argument: expr)
       case peek(p3) {
-        // anything after spread invalidates the pattern
         Comma ->
-          parse_object_properties(
-            advance(Parser(..p3, literal_invalid_as_pattern: True)),
-            has_proto:,
-            acc: [prop, ..acc],
-          )
+          parse_object_properties(advance(p3), has_proto:, acc: [prop, ..acc])
         RightBrace -> #(advance(p3), [prop, ..acc])
         _ -> fail(ExpectedCommaOrBraceInObject(pos_of(p3)))
       }
@@ -5517,7 +5408,6 @@ fn parse_object_property(p: Parser) -> #(Parser, ast.Property) {
   }
   case peek(p3) {
     LeftParen -> {
-      let p3 = Parser(..p3, literal_invalid_as_pattern: True)
       let #(p4, params, body) =
         parse_method_params_body(
           p3,
@@ -5542,13 +5432,7 @@ fn parse_object_property(p: Parser) -> #(Parser, ast.Property) {
       #(p4, prop)
     }
     Colon -> {
-      // simple target shadows inner invalid-pattern flags
-      let #(p4, value) =
-        parse_cover_element(
-          advance(p3),
-          invalid_before: p3.literal_invalid_as_pattern,
-          allow_default: True,
-        )
+      let #(p4, value) = parse_assignment_expression(advance(p3))
       #(p4, ast.InitProperty(key:, value:, shorthand: False))
     }
     next -> {
