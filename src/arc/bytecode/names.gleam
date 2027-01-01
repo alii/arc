@@ -12,17 +12,23 @@ pub const callee = Named(1_562_980_234_925_462, "callee")
 
 pub const cause = Named(6_105_393_909_142, "cause")
 
+pub const configurable = Named(235_373_970_354_751_756, "configurable")
+
 pub const constructor = Named(194_569_011_983_933_316, "constructor")
 
 pub const done = Named(23_919_966_614, "done")
 
 pub const empty = Named(6, "")
 
+pub const enumerable = Named(175_309_964_748_154_260, "enumerable")
+
 pub const era = Named(93_702_534, "era")
 
 pub const exec = Named(23_989_425_550, "exec")
 
 pub const flags = Named(6_157_666_459_086, "flags")
+
+pub const get = Named(94_213_586, "get")
 
 pub const groups = Named(1_580_864_682_443_214, "groups")
 
@@ -108,17 +114,22 @@ pub const value = Named(6_431_809_066_390, "value")
 
 pub const with = Named(25_193_468_322, "with")
 
+pub const writable = Named(3_233_293_559_966_870, "writable")
+
 pub const all: List(PropertyKey) = [
   add,
   calendar,
   callee,
   cause,
+  configurable,
   constructor,
   done,
   empty,
+  enumerable,
   era,
   exec,
   flags,
+  get,
   groups,
   has,
   index,
@@ -161,4 +172,5 @@ pub const all: List(PropertyKey) = [
   to_string,
   value,
   with,
+  writable,
 ]

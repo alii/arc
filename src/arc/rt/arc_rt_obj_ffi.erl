@@ -13,7 +13,7 @@
          global_peek/2, global_get/2,
          named_write_walk/5, chain_takes_named_write/4, named_plain/2,
          chain_takes_index_write/4, index_chain_plain/3, remembering/2,
-         shape_slots_new/0, shape_slots_get/2, shape_slots_set/3,
+         shape_slots_new/0, shape_slots_from/1, shape_slots_get/2, shape_slots_set/3,
          shape_slots_append/2, shape_step/1, shaped_own_keys/1, get_symbol_data/3]).
 
 -include("arc_rt_layout.hrl").
@@ -758,6 +758,7 @@ elem_append(_, _, _) -> miss.
 shape_slots_get(Slots, Off) -> ?SLOT_AT(Slots, Off).
 
 shape_slots_new() -> {}.
+shape_slots_from(Values) -> list_to_tuple(Values).
 
 shape_slots_set(Slots, Off, V) -> ?SLOT_SET(Slots, Off, V).
 

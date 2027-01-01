@@ -244,8 +244,7 @@ fn own_property_of(
 }
 
 fn from_property_descriptor(st: Agent, prop: Property) -> #(JsVal, Agent) {
-  let #(h, st) =
-    rt_obj.from_property_descriptor(st, rt_obj.parsed_of_property(prop))
+  let #(h, st) = rt_obj.describe_property(st, prop)
   #(mk_object(h), st)
 }
 
