@@ -2892,47 +2892,73 @@ fn proxy_or(
   }
 }
 
-// §10.5.14 + §7.3.10 getmethod, none means forward to target
-fn proxy_trap(st: Agent, p: Proxy, name: String) -> #(Option(JsVal), Agent) {
-  use <- bool.lazy_guard(p.revoked, fn() {
-    rt_val.throw_type_error(
-      st,
-      "Cannot perform '" <> name <> "' on a proxy that has been revoked",
-    )
-  })
-  let #(trap, st) =
-    rt_val.get_named(st, types.mk_object(p.handler), trap_key(name), None)
-  case types.classify(trap) {
-    KUndef | KNull -> #(None, st)
-    _ -> {
-      case rt_val.is_callable(st, trap) {
-        True -> #(Some(trap), st)
-        False ->
-          rt_val.throw_type_error(
-            st,
-            "'" <> name <> "' trap of proxy handler is not a function",
-          )
+// a trap as far as it can be told without running code
+type KnownTrap {
+  Known(trap: Option(JsVal))
+  Unknown
+}
+
+@external(erlang, "arc_rt_proxy_ffi", "known_trap")
+fn known_trap(st: Agent, handler: Handle, name: PropertyKey) -> KnownTrap
+
+/// §10.5.14 and §7.3.10 getmethod, None for what the handler leaves to the target
+pub fn proxy_trap(
+  st: Agent,
+  handler: Handle,
+  revoked revoked: Bool,
+  name name: PropertyKey,
+) -> #(Option(JsVal), Agent) {
+  case revoked {
+    True ->
+      rt_val.throw_type_error(
+        st,
+        "Cannot perform '"
+          <> key.to_text(name)
+          <> "' on a proxy that has been revoked",
+      )
+    False ->
+      case known_trap(st, handler, name) {
+        Known(trap:) -> #(trap, st)
+        Unknown -> read_trap(st, handler, name)
       }
-    }
   }
 }
 
-// its key, for the ones programs mostly have without working out its id
-pub fn trap_key(name: String) -> PropertyKey {
-  case name {
-    "get" -> names.get
-    "set" -> names.set
-    "has" -> names.has
-    "apply" -> names.apply
-    "construct" -> names.construct
-    "ownKeys" -> names.own_keys
-    "deleteProperty" -> names.delete_property
-    "defineProperty" -> names.define_property
-    "getOwnPropertyDescriptor" -> names.get_own_property_descriptor
-    "getPrototypeOf" -> names.get_prototype_of
-    _ -> named(name)
+fn read_trap(
+  st: Agent,
+  handler: Handle,
+  name: PropertyKey,
+) -> #(Option(JsVal), Agent) {
+  let #(trap, st) = get_prop(st, types.mk_object(handler), name)
+  case types.classify(trap), rt_val.is_callable(st, trap) {
+    KUndef, _ | KNull, _ -> #(None, st)
+    _, True -> #(Some(trap), st)
+    _, False ->
+      rt_val.throw_type_error(
+        st,
+        "'" <> key.to_text(name) <> "' trap of proxy handler is not a function",
+      )
   }
 }
+
+// what the target gives for the key when that runs no code
+@external(erlang, "arc_rt_proxy_ffi", "read")
+fn plain_read(st: Agent, target: Handle, key: PropertyKey) -> Option(JsVal)
+
+@external(erlang, "arc_rt_proxy_ffi", "has")
+fn plainly_has(st: Agent, target: Handle, key: PropertyKey) -> Option(Bool)
+
+// what a trap may say about a property of the target. Free: anything, as it is
+// absent or configurable and the target can still get properties. Kept: any value,
+// but that it is there
+type Hold {
+  Free
+  Kept
+  Unclear
+}
+
+@external(erlang, "arc_rt_proxy_ffi", "hold")
+fn hold(st: Agent, target: Handle, key: PropertyKey) -> Hold
 
 fn call_trap(
   st: Agent,
@@ -2945,7 +2971,7 @@ fn call_trap(
 
 // §10.5.1
 fn proxy_get_prototype_of(st: Agent, p: Proxy) -> #(Option(Handle), Agent) {
-  let #(trap, st) = proxy_trap(st, p, "getPrototypeOf")
+  let #(trap, st) = proxy_trap(st, p.handler, p.revoked, names.get_prototype_of)
   case trap {
     None -> get_prototype_of(st, p.target)
     Some(trap_fn) -> {
@@ -2980,7 +3006,7 @@ fn proxy_set_prototype_of(
   p: Proxy,
   new_proto: Option(Handle),
 ) -> #(Bool, Agent) {
-  let #(trap, st) = proxy_trap(st, p, "setPrototypeOf")
+  let #(trap, st) = proxy_trap(st, p.handler, p.revoked, names.set_prototype_of)
   case trap {
     None -> {
       let #(res, st) = set_prototype_of(st, p.target, new_proto)
@@ -3011,7 +3037,7 @@ fn proxy_set_prototype_of(
 
 // §10.5.3
 fn proxy_is_extensible(st: Agent, p: Proxy) -> #(Bool, Agent) {
-  let #(trap, st) = proxy_trap(st, p, "isExtensible")
+  let #(trap, st) = proxy_trap(st, p.handler, p.revoked, names.is_extensible)
   case trap {
     None -> is_extensible(st, p.target)
     Some(trap_fn) -> {
@@ -3037,7 +3063,8 @@ fn proxy_is_extensible(st: Agent, p: Proxy) -> #(Bool, Agent) {
 
 // §10.5.4
 fn proxy_prevent_extensions(st: Agent, p: Proxy) -> #(Bool, Agent) {
-  let #(trap, st) = proxy_trap(st, p, "preventExtensions")
+  let #(trap, st) =
+    proxy_trap(st, p.handler, p.revoked, names.prevent_extensions)
   case trap {
     None -> prevent_extensions(st, p.target)
     Some(trap_fn) -> {
@@ -3062,7 +3089,8 @@ fn proxy_get_own_property(
   p: Proxy,
   key: PropertyKey,
 ) -> #(Option(Property), Agent) {
-  let #(trap, st) = proxy_trap(st, p, "getOwnPropertyDescriptor")
+  let #(trap, st) =
+    proxy_trap(st, p.handler, p.revoked, names.get_own_property_descriptor)
   case trap {
     None -> get_own_property(st, p.target, key)
     Some(trap_fn) -> {
@@ -3174,7 +3202,7 @@ fn proxy_define_own_property(
   key: PropertyKey,
   desc: ParsedDesc,
 ) -> #(Bool, Agent) {
-  let #(trap, st) = proxy_trap(st, p, "defineProperty")
+  let #(trap, st) = proxy_trap(st, p.handler, p.revoked, names.define_property)
   case trap {
     // only validation rejection is false, real throws propagate
     None -> define_own_prop(st, p.target, key, desc)
@@ -3252,9 +3280,13 @@ fn proxy_define_own_property(
 
 // §10.5.7
 fn proxy_has(st: Agent, p: Proxy, key: PropertyKey) -> #(Bool, Agent) {
-  let #(trap, st) = proxy_trap(st, p, "has")
+  let #(trap, st) = proxy_trap(st, p.handler, p.revoked, names.has)
   case trap {
-    None -> has_from(st, p.target, key)
+    None ->
+      case plainly_has(st, p.target, key) {
+        Some(has) -> #(has, st)
+        None -> has_from(st, p.target, key)
+      }
     Some(trap_fn) -> {
       let #(res, st) =
         call_trap(st, p, trap_fn, [
@@ -3262,6 +3294,7 @@ fn proxy_has(st: Agent, p: Proxy, key: PropertyKey) -> #(Bool, Agent) {
           object_key_value(key),
         ])
       use <- bool.guard(rt_val.to_boolean(res), #(True, st))
+      use <- bool.guard(hold(st, p.target, key) == Free, #(False, st))
       let #(target_desc, st) = get_own_property(st, p.target, key)
       case target_desc {
         None -> #(False, st)
@@ -3300,9 +3333,13 @@ fn proxy_get(
   key: PropertyKey,
   receiver: JsVal,
 ) -> #(JsVal, Agent) {
-  let #(trap, st) = proxy_trap(st, p, "get")
+  let #(trap, st) = proxy_trap(st, p.handler, p.revoked, names.get)
   case trap {
-    None -> get_from(st, p.target, key, receiver)
+    None ->
+      case plain_read(st, p.target, key) {
+        Some(v) -> #(v, st)
+        None -> get_from(st, p.target, key, receiver)
+      }
     Some(trap_fn) -> {
       let #(res, st) =
         call_trap(st, p, trap_fn, [
@@ -3310,11 +3347,29 @@ fn proxy_get(
           object_key_value(key),
           receiver,
         ])
-      let #(target_desc, st) = fixed_property(st, p.target, key)
-      case target_desc {
-        Some(DataProperty(value: tv, writable: False, configurable: False, ..)) ->
+      #(res, check_proxy_get(st, p.target, key, res))
+    }
+  }
+}
+
+/// §10.5.8 steps 8-10, for what a get trap returned. called by name from
+/// arc_interp_thread_proxy_ffi
+pub fn check_proxy_get(
+  st: Agent,
+  target: Handle,
+  key: PropertyKey,
+  res: JsVal,
+) -> Agent {
+  case hold(st, target, key) {
+    Free | Kept -> st
+    Unclear -> {
+      let #(target_desc, st) = get_own_property(st, target, key)
+      case target_desc, types.classify(res) {
+        Some(DataProperty(value: tv, writable: False, configurable: False, ..)),
+          _
+        ->
           case same_value(res, tv) {
-            True -> #(res, st)
+            True -> st
             False ->
               rt_val.throw_type_error(
                 st,
@@ -3323,18 +3378,15 @@ fn proxy_get(
                   <> " is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value",
               )
           }
-        Some(AccessorProperty(get: None, configurable: False, ..)) ->
-          case types.classify(res) {
-            KUndef -> #(res, st)
-            _ ->
-              rt_val.throw_type_error(
-                st,
-                "'get' on proxy: property "
-                  <> key_quoted(key)
-                  <> " is a non-configurable accessor property on the proxy target without a getter, but the trap did not return undefined",
-              )
-          }
-        _ -> #(res, st)
+        Some(AccessorProperty(get: None, configurable: False, ..)), KUndef -> st
+        Some(AccessorProperty(get: None, configurable: False, ..)), _ ->
+          rt_val.throw_type_error(
+            st,
+            "'get' on proxy: property "
+              <> key_quoted(key)
+              <> " is a non-configurable accessor property on the proxy target without a getter, but the trap did not return undefined",
+          )
+        _, _ -> st
       }
     }
   }
@@ -3348,9 +3400,13 @@ fn proxy_set(
   v: JsVal,
   receiver: JsVal,
 ) -> #(Bool, Agent) {
-  let #(trap, st) = proxy_trap(st, p, "set")
+  let #(trap, st) = proxy_trap(st, p.handler, p.revoked, names.set)
   case trap {
-    None -> set_from(st, p.target, key, v, receiver)
+    None ->
+      case set_through(st, p.target, key, v, receiver) {
+        Ok(st) -> #(True, st)
+        Error(Nil) -> set_from(st, p.target, key, v, receiver)
+      }
     Some(trap_fn) -> {
       let #(res, st) =
         call_trap(st, p, trap_fn, [
@@ -3359,12 +3415,41 @@ fn proxy_set(
           v,
           receiver,
         ])
-      use <- bool.guard(!rt_val.to_boolean(res), #(False, st))
-      let #(target_desc, st) = fixed_property(st, p.target, key)
+      case rt_val.to_boolean(res) {
+        True -> #(True, check_proxy_set(st, p.target, key, v))
+        False -> #(False, st)
+      }
+    }
+  }
+}
+
+// a write to the target for itself or for a proxy of it, where nothing but the
+// write can be seen. Error if this isn't one
+@external(erlang, "arc_rt_proxy_ffi", "set_through")
+fn set_through(
+  st: Agent,
+  target: Handle,
+  key: PropertyKey,
+  v: JsVal,
+  receiver: JsVal,
+) -> Result(Agent, Nil)
+
+/// §10.5.9 steps 9-11, once a set trap has taken the write. called by name from
+/// arc_interp_thread_proxy_ffi
+pub fn check_proxy_set(
+  st: Agent,
+  target: Handle,
+  key: PropertyKey,
+  v: JsVal,
+) -> Agent {
+  case hold(st, target, key) {
+    Free | Kept -> st
+    Unclear -> {
+      let #(target_desc, st) = get_own_property(st, target, key)
       case target_desc {
         Some(DataProperty(value: tv, writable: False, configurable: False, ..)) ->
           case same_value(v, tv) {
-            True -> #(True, st)
+            True -> st
             False ->
               rt_val.throw_type_error(
                 st,
@@ -3380,10 +3465,19 @@ fn proxy_set(
               <> key_quoted(key)
               <> " which exists in the proxy target as a non-configurable accessor property without a setter",
           )
-        _ -> #(True, st)
+        _ -> st
       }
     }
   }
+}
+
+/// a write in strict code that a set trap didn't take. called by name from
+/// arc_interp_thread_proxy_ffi
+pub fn refused_write(st: Agent, key: PropertyKey) -> a {
+  rt_val.throw_type_error(
+    st,
+    "'set' on proxy: trap returned falsish for property " <> key_quoted(key),
+  )
 }
 
 // §10.1.9.2 steps 2.c-e with a proxy receiver
@@ -3426,7 +3520,7 @@ fn set_on_proxy_receiver(
 
 // §10.5.10
 fn proxy_delete(st: Agent, p: Proxy, key: PropertyKey) -> #(Bool, Agent) {
-  let #(trap, st) = proxy_trap(st, p, "deleteProperty")
+  let #(trap, st) = proxy_trap(st, p.handler, p.revoked, names.delete_property)
   case trap {
     None -> delete_prop(st, p.target, key)
     Some(trap_fn) -> {
@@ -3436,6 +3530,7 @@ fn proxy_delete(st: Agent, p: Proxy, key: PropertyKey) -> #(Bool, Agent) {
           object_key_value(key),
         ])
       use <- bool.guard(!rt_val.to_boolean(res), #(False, st))
+      use <- bool.guard(hold(st, p.target, key) == Free, #(True, st))
       let #(target_desc, st) = get_own_property(st, p.target, key)
       case target_desc {
         None -> #(True, st)
@@ -3467,30 +3562,25 @@ fn proxy_delete(st: Agent, p: Proxy, key: PropertyKey) -> #(Bool, Agent) {
 
 // §10.5.11
 fn proxy_own_keys(st: Agent, p: Proxy) -> #(List(PropertyKey), Agent) {
-  let #(trap, st) = proxy_trap(st, p, "ownKeys")
+  let #(trap, st) = proxy_trap(st, p.handler, p.revoked, names.own_keys)
   case trap {
     None -> own_keys(st, p.target)
     Some(trap_fn) -> {
       let #(res, st) = call_trap(st, p, trap_fn, [types.mk_object(p.target)])
       let #(keys, st) = keys_from_array_like(st, res)
-      let given = set.from_list(keys)
-      let has_duplicates = set.size(given) != list.length(keys)
-      use <- bool.lazy_guard(has_duplicates, fn() {
+      use <- bool.lazy_guard(repeats(keys), fn() {
         rt_val.throw_type_error(
           st,
           "'ownKeys' on proxy: trap returned duplicate entries",
         )
       })
-      use <- bool.guard(nothing_is_fixed(st, p.target), #(keys, st))
+      use <- bool.guard(all_free(st, p.target), #(keys, st))
       let #(ext, st) = is_extensible(st, p.target)
       let #(target_keys, st) = own_keys(st, p.target)
       let #(#(nonconf, conf), st) =
         partition_configurable(st, p.target, target_keys, [], [])
       use <- bool.guard(ext && nonconf == [], #(keys, st))
-      let missing = fn(required) {
-        list.find(required, fn(k) { !set.contains(given, k) })
-      }
-      use <- lazy_guard_found(missing(nonconf), fn(k) {
+      use <- lazy_guard_found(first_not_in(nonconf, keys), fn(k) {
         rt_val.throw_type_error(
           st,
           "'ownKeys' on proxy: trap result did not include "
@@ -3499,7 +3589,7 @@ fn proxy_own_keys(st: Agent, p: Proxy) -> #(List(PropertyKey), Agent) {
         )
       })
       use <- bool.guard(ext, #(keys, st))
-      use <- lazy_guard_found(missing(conf), fn(k) {
+      use <- lazy_guard_found(first_not_in(conf, keys), fn(k) {
         rt_val.throw_type_error(
           st,
           "'ownKeys' on proxy: trap result did not include "
@@ -3507,8 +3597,7 @@ fn proxy_own_keys(st: Agent, p: Proxy) -> #(List(PropertyKey), Agent) {
             <> ", a key of the non-extensible proxy target",
         )
       })
-      let expected = set.from_list(target_keys)
-      case list.find(keys, fn(k) { !set.contains(expected, k) }) {
+      case first_not_in(keys, target_keys) {
         Ok(_) ->
           rt_val.throw_type_error(
             st,
@@ -3554,33 +3643,18 @@ fn partition_configurable(
   }
 }
 
-// whether an object is extensible and all its properties are configurable. False also
-// for one that has to be asked
-fn nothing_is_fixed(st: Agent, h: Handle) -> Bool {
-  case rt_store.cell_get(st, h) {
-    SShapedObject(shape:, ..) -> can_grow(shape)
-    _ -> False
-  }
-}
+// whether the object can get properties and lose any that it has
+@external(erlang, "arc_rt_proxy_ffi", "all_free")
+fn all_free(st: Agent, target: Handle) -> Bool
 
-// what the answer of a get or set trap must agree with, if anything
-fn fixed_property(
-  st: Agent,
-  target: Handle,
-  key: PropertyKey,
-) -> #(Option(Property), Agent) {
-  let all_plain = case rt_store.cell_get(st, target), key {
-    SShapedObject(shape:, ..), _ -> can_grow(shape)
-    // a length that can't be written is in the props
-    SObject(kind: ArrayObj(_), props:, extensible: integrity.True, ..), _ ->
-      prop_map.is_empty(props)
-    _, _ -> False
-  }
-  case all_plain {
-    True -> #(None, st)
-    False -> get_own_property(st, target, key)
-  }
-}
+@external(erlang, "arc_rt_proxy_ffi", "repeats")
+fn repeats(keys: List(PropertyKey)) -> Bool
+
+@external(erlang, "arc_rt_proxy_ffi", "first_not_in")
+fn first_not_in(
+  wanted: List(PropertyKey),
+  keys: List(PropertyKey),
+) -> Result(PropertyKey, Nil)
 
 // §7.3.20 createlistfromarraylike, property-key
 fn keys_from_array_like(st: Agent, v: JsVal) -> #(List(PropertyKey), Agent) {

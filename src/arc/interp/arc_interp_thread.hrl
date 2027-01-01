@@ -115,6 +115,7 @@
 -define(LOCALS, arc_interp_thread_locals_ffi).
 -define(CALLS, arc_interp_thread_calls_ffi).
 -define(ITER, arc_interp_thread_iter_ffi).
+-define(PROXY, arc_interp_thread_proxy_ffi).
 
 -define(RS, R0, R1, R2, R3, R4, R5, R6, R7).
 %% Near is the cell of NearId, the object last looked at or written, and Past that

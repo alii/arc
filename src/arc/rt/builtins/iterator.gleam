@@ -1,9 +1,7 @@
 import arc/bytecode/error_kind.{RangeError, TypeError}
 import arc/bytecode/key.{type PropertyKey}
 import arc/bytecode/names
-import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/async as rt_async
-import arc/rt/buffer
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers.{arg_at, first_arg_or_undefined}
 import arc/rt/builtins/iter_protocol.{
@@ -23,8 +21,7 @@ import arc/rt/types.{
   type Agent, type ArrayIterKind, type BuiltinPair, type ConcatItem,
   type GeneratorState, type Handle, type HelperBody, type IteratorHelperKind,
   type IteratorNative, type IteratorRecord, type JsVal, type NativeToken,
-  type ObjKind, type Undersized, type ZipMember, type ZipMode, AllowPartial,
-  ArrayIterEntries, ArrayIterKeys, ArrayIterValues, ArrayIterator, ArrayObj,
+  type Undersized, type ZipMember, type ZipMode, AllowPartial, ArrayIterator,
   AsyncFromSyncClose, AsyncFromSyncNext, AsyncFromSyncReturn, AsyncFromSyncThrow,
   AsyncFromSyncUnwrap, ClassicHelper, ConcatHelper, ConcatItem, GenCompleted,
   GenExecuting, GenSuspendedStart, GenSuspendedYield, HelperChunks, HelperDrop,
@@ -32,9 +29,9 @@ import arc/rt/types.{
   IteratorConstructor, IteratorHelperObj, IteratorN, JFloat, JInt, JNan, JNegInf,
   JPosInf, KHandle, KNull, KNum, KStr, KUndef, MapIterator, NoElements, OnlyFull,
   Ordinary, PromiseFinallyValueThunk, PromiseN, ReturnThis, SObject, SetIterator,
-  StringIterator, TypedArrayObj, WrapForValidIteratorObj, ZipExhausted,
-  ZipHelper, ZipLongest, ZipOpen, ZipShortest, ZipStrict, classify, mk_bool,
-  mk_int, mk_object, mk_string, mk_undefined,
+  StringIterator, WrapForValidIteratorObj, ZipExhausted, ZipHelper, ZipLongest,
+  ZipOpen, ZipShortest, ZipStrict, classify, mk_bool, mk_int, mk_object,
+  mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -366,41 +363,8 @@ pub fn dispatch(
 // §23.1.5.2.1
 fn array_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   use iter_h, target, index, kind, st <- require_array_iter(st, this)
-  case index < 0 {
-    True -> iter_done(st)
-    False -> {
-      let #(len, st) = array_source_length(st, target)
-      case index >= len {
-        True ->
-          iter_done(set_iter_kind(
-            st,
-            iter_h,
-            ArrayIterator(target:, index: -1, kind:),
-          ))
-        False -> {
-          let #(out, st) = case kind {
-            ArrayIterKeys -> #(mk_int(index), st)
-            _ -> {
-              let #(elem, st) =
-                rt_obj.get_prop(st, mk_object(target), key.index(index))
-              case kind {
-                ArrayIterValues -> #(elem, st)
-                ArrayIterEntries -> alloc_pair(st, mk_int(index), elem)
-                ArrayIterKeys -> #(elem, st)
-              }
-            }
-          }
-          let st =
-            set_iter_kind(
-              st,
-              iter_h,
-              ArrayIterator(target:, index: index + 1, kind:),
-            )
-          iter_yield(st, out)
-        }
-      }
-    }
-  }
+  iter_protocol.array_iterator_next(st, iter_h, target, index, kind)
+  |> yield_step
 }
 
 fn require_array_iter(
@@ -418,30 +382,6 @@ fn require_array_iter(
     _ -> iter_incompatible(st, "Array")
   }
 }
-
-fn array_source_length(st: Agent, target: Handle) -> #(Int, Agent) {
-  case rt_store.cell_get(st, target) {
-    SObject(kind: ArrayObj(length:), ..) -> #(length, st)
-    SObject(
-      kind: TypedArrayObj(buffer: b, elem_kind:, byte_offset:, length:),
-      ..,
-    ) -> #(
-      buffer.typed_array_length_or_throw(st, b, elem_kind, byte_offset, length),
-      st,
-    )
-    _ -> {
-      let #(len, st) =
-        rt_abstract_ops.length_of_array_like(st, mk_object(target))
-      case len > limits.max_iteration {
-        True -> rt_val.throw_range_error(st, iteration_budget_msg)
-        False -> #(len, st)
-      }
-    }
-  }
-}
-
-const iteration_budget_msg =
-  "Array-like length exceeds the maximum supported iteration"
 
 // §24.1.5.2.1
 fn map_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
@@ -501,19 +441,6 @@ fn iter_done(st: Agent) -> #(JsVal, Agent) {
 fn iter_yield(st: Agent, value: JsVal) -> #(JsVal, Agent) {
   let #(h, st) = rt_async.alloc_iter_result(st, value, done: False)
   #(mk_object(h), st)
-}
-
-fn alloc_pair(st: Agent, a: JsVal, b: JsVal) -> #(JsVal, Agent) {
-  let #(h, st) = realm_ops.alloc_array(st, [a, b])
-  #(mk_object(h), st)
-}
-
-// re-reads the cell so getter mutations survive
-fn set_iter_kind(st: Agent, iter_h: Handle, kind: ObjKind) -> Agent {
-  case rt_store.cell_get(st, iter_h) {
-    SObject(..) as obj -> rt_store.cell_set(st, iter_h, SObject(..obj, kind:))
-    _ -> st
-  }
 }
 
 fn iter_incompatible(st: Agent, tag: String) -> a {
@@ -1053,7 +980,7 @@ fn write_waiting(
 ) -> Agent {
   let body = ClassicHelper(kind:, underlying:, counter:)
   let kind = IteratorHelperObj(gen_state: GenSuspendedYield, body:)
-  set_iter_kind(st, helper_h, kind)
+  iter_protocol.set_iter_kind(st, helper_h, kind)
 }
 
 type Stage {

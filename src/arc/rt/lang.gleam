@@ -218,7 +218,7 @@ pub fn iter_next(st: Agent, rec: JsVal) -> #(#(Bool, JsVal), Agent) {
   case stepped {
     Some(#(Some(v), st)) -> #(#(False, v), st)
     Some(#(None, st)) -> #(#(True, mk_undefined()), mark_done(st, rec))
-    None -> protocol_step(st, rec, record)
+    None -> protocol_step(st, rec, record, native)
   }
 }
 
@@ -226,20 +226,19 @@ fn protocol_step(
   st: Agent,
   rec: JsVal,
   record: IteratorRecord,
+  native: NativeIter,
 ) -> #(#(Bool, JsVal), Agent) {
-  let step = fn(st) {
-    use result, done, st <- iter_protocol.iterator_step_result(st, record)
-    case done {
-      True -> #(#(True, mk_undefined()), st)
-      False -> {
-        let #(v, st) = rt_obj.get_prop(st, result, names.value)
-        #(#(False, v), st)
-      }
-    }
+  let native = case native {
+    NativeNext(next, iter_h) -> Some(#(next, iter_h))
+    NativeGenerator(..) | NativeMiss -> None
   }
+  let step = iter_protocol.protocol_step(_, record, native)
   case rt_call.try_run(st, step) {
-    #(NormalCompletion(#(True, _) as pair), st) -> #(pair, mark_done(st, rec))
-    #(NormalCompletion(pair), st) -> #(pair, st)
+    #(NormalCompletion(Some(v)), st) -> #(#(False, v), st)
+    #(NormalCompletion(None), st) -> #(
+      #(True, mk_undefined()),
+      mark_done(st, rec),
+    )
     #(ThrowCompletion(thrown), st) -> rt_store.throw(mark_done(st, rec), thrown)
   }
 }

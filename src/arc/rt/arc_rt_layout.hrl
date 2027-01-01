@@ -628,6 +628,10 @@
 -define(CONSTRUCTOR_KEY, {?KEY_NAMED, 194569011983933316, <<"constructor">>}).
 -define(SIZE_KEY, {?KEY_NAMED, 24925038998, <<"size">>}).
 -define(HAS_KEY, {?KEY_NAMED, 94471630, <<"has">>}).
+-define(APPLY_KEY, {?KEY_NAMED, 6072039485926, <<"apply">>}).
+-define(DESCRIPTOR_TRAP_KEY,
+        {?KEY_NAMED, 471225987528501664, <<"getOwnPropertyDescriptor">>}).
+-define(DEFINE_TRAP_KEY, {?KEY_NAMED, 83510746034852200, <<"defineProperty">>}).
 -define(KEYS_KEY, {?KEY_NAMED, 24387118542, <<"keys">>}).
 -define(VALUES_KEY, {?KEY_NAMED, 1646543120995790, <<"values">>}).
 -define(ENTRIES_KEY, {?KEY_NAMED, 402432052401903054, <<"entries">>}).

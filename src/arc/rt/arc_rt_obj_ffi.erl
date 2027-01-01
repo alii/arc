@@ -14,8 +14,9 @@
          chain_takes_index_write/4, index_chain_plain/3, known_without_index/3, remembering/2,
          shape_slots_new/0, shape_slots_from/1, shape_slots_get/2, shape_slots_set/3,
          shape_slots_append/2, held_shape/2, receiver_shape/0, locked_shape/3, unlocked_shape/1,
-         shape_integrity/1, shape_step/1, without_step/1, slot_dropped/3, delete_named/3, shaped_own_keys/1, shaped_next/3, same_key/2,
-         get_symbol_data/3, get_named_data/3]).
+         shape_integrity/1, shape_step/1, without_step/1, slot_dropped/3, delete_named/3,
+         shaped_own_keys/1, shaped_next/3, same_key/2, get_symbol_data/3, get_named_data/3,
+         get_named/3, has_named/3]).
 
 -include("arc_rt_layout.hrl").
 
@@ -182,6 +183,41 @@ lacks(Cells, {?SOBJECT_TAG, Kind, Proto, Props, _, _}, K, Fuel) ->
         andalso lacks(Cells, Proto, K, Fuel);
 lacks(Cells, {?SARRAY_TAG, _, Proto}, K, Fuel) -> lacks(Cells, Proto, K, Fuel);
 lacks(_, _, _, _) -> false.
+%% a name or a symbol of Id, as plain data or the length of an array, or miss
+get_named(St, Id, K) ->
+    Cells = element(?AGENT_CELLS, St),
+    named_read(Cells, ?STORED(?STORE_SHAPES, St), arc_rt_arena_ffi:get(Id, Cells), K).
+
+%% §7.3.11 over a plain chain, miss when anything exotic is on it
+has_named(St, Id, K) ->
+    Cells = element(?AGENT_CELLS, St),
+    has_walk(Cells, arc_rt_arena_ffi:get(Id, Cells), K, ?MAX_PROTO_HOPS).
+
+has_walk(_, _, _, 0) -> miss;
+has_walk(Cells, Cell, K, Fuel) when ?IS_SHAPED(Cell) ->
+    case ?OFFSETS(Cell) of
+        #{?KEY_ID(K) := {SK, _}} when ?SAME_TEXT(SK, K) -> true;
+        _ -> has_next(Cells, ?SHAPED_PROTO(Cell), K, Fuel)
+    end;
+has_walk(_, {?SARRAY_TAG, _, _}, ?LENGTH_KEY_BY_ID, _) -> true;
+has_walk(Cells, {?SARRAY_TAG, _, Proto}, K, Fuel) -> has_next(Cells, Proto, K, Fuel);
+has_walk(Cells, {?SPROMISE_TAG, _, Proto, _}, K, Fuel) -> has_next(Cells, Proto, K, Fuel);
+has_walk(Cells, Cell, K, Fuel) when element(1, Cell) =:= ?SOBJECT_TAG ->
+    case named_plain(element(?SOBJECT_KIND, Cell), K) of
+        false -> miss;
+        true ->
+            case element(?SOBJECT_PROPS, Cell) of
+                #{?KEY_ID(K) := [_ | _]} -> true;
+                #{?KEY_ID(K) := E} when ?IS_TEXT_OF(element(1, E), K) -> true;
+                #{?KEY_ID(K) := _} -> miss;
+                _ -> has_next(Cells, element(?SOBJECT_PROTO, Cell), K, Fuel)
+            end
+    end;
+has_walk(_, _, _, _) -> miss.
+
+has_next(_, ?NONE, _, _) -> false;
+has_next(Cells, {?SOME, P}, K, Fuel) ->
+    has_walk(Cells, arc_rt_arena_ffi:get(P, Cells), K, Fuel - 1).
 
 birth_plain(Birth, K) ->
     ?LAZY_KEY_IS_PLAIN(Birth, K).

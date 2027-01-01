@@ -196,7 +196,12 @@ get_missed(js_tdz, St, ?ENV, _, Pc, _) -> ?CORE:tdz(js_tdz, St, ?ENV, Pc);
 get_missed(Recv, St, ?ENV, N, Pc, K) ->
     case arc_interp_prop_ffi:find_accessor(A, Recv, K) of
         {accessor, {?SOME, Getter}, _} -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv);
-        _ -> ?CORE:via({get_field, K}, [Recv | St], ?ENV, N, Pc, c)
+        _ ->
+            Op = {get_field, K},
+            case ?PROXY:behind(A, Recv) of
+                none -> ?CORE:via(Op, [Recv | St], ?ENV, N, Pc, c);
+                Behind -> ?PROXY:get(Recv, St, ?ENV, N, Pc, K, Op, [Recv | St], Behind)
+            end
     end.
 
 call_missed(Recv, St, ?ENV, Site, Args, K) ->
@@ -895,8 +900,16 @@ put_general(V, St, ?ENV, N, Pc, Out, K, Recv) ->
                     ?CALLS:call_at(Setter, St, ?ENV, N, Pc, [V], Recv);
                 {accessor, _, {?SOME, Setter}} ->
                     ?CALLS:call_at(Setter, [V | St], ?ENV, popping(N), Pc, [V], Recv);
-                _ when Out =:= e -> ?CORE:via({put_field_pop, K}, [V, Recv | St], ?ENV, N, Pc, e);
-                _ -> ?CORE:via({put_field, K}, [V, Recv | St], ?ENV, N, Pc, c)
+                _ ->
+                    Op = case Out of
+                        e -> {put_field_pop, K};
+                        _ -> {put_field, K}
+                    end,
+                    case ?PROXY:behind(A, Recv) of
+                        none -> ?CORE:via(Op, [V, Recv | St], ?ENV, N, Pc, Out);
+                        Behind ->
+                            ?PROXY:put(V, St, ?ENV, N, Pc, Out, K, Recv, Op, [V, Recv | St], Behind)
+                    end
             end;
         A1 -> ?GO(N, V, St, A1)
     end.
@@ -1242,8 +1255,24 @@ elem_general({?KEY_SYMBOL, Id, _} = K, St, ?ENV, N, Pc, Recv) when ?ID_IS_EXACT(
 elem_general(Key, St, ?ENV, N, Pc, Recv) ->
     case arc_interp_prop_ffi:get_elem(A, Recv, Key) of
         miss when Recv =:= js_tdz; Key =:= js_tdz -> ?CORE:tdz(Key, St, ?ENV, Pc);
-        miss -> ?CORE:via(get_elem, [Key, Recv | St], ?ENV, N, Pc, c);
+        miss ->
+            Operands = [Key, Recv | St],
+            case by_proxy(A, Recv, Key) of
+                {K, Behind} -> ?PROXY:get(Recv, St, ?ENV, N, Pc, K, get_elem, Operands, Behind);
+                _ -> ?CORE:via(get_elem, Operands, ?ENV, N, Pc, c)
+            end;
         V -> ?GO(N, V, St)
+    end.
+
+%% what Key is to a proxy, and what the proxy is for
+by_proxy(A, Recv, Key) ->
+    case ?PROXY:behind(A, Recv) of
+        none -> none;
+        Behind ->
+            case arc_rt_val_ffi:property_key_of(Key) of
+                miss -> none;
+                K -> {K, Behind}
+            end
     end.
 
 put_elem(N, Pc) when ?IS_OP(N) ->
@@ -1316,8 +1345,17 @@ put_elem_general(V, St, ?ENV, N, Pc, Out, {?KEY_SYMBOL, Id, _} = K, Recv)
     put_exact(V, St, ?ENV, N, Pc, Out, Id, K, Recv);
 put_elem_general(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
     case arc_interp_prop_ffi:put_elem(A, Recv, Key, V) of
-        miss when Out =:= c -> ?CORE:via(put_elem, [V, Key, Recv | St], ?ENV, N, Pc, c);
-        miss -> ?CORE:via(put_elem_pop, [V, Key, Recv | St], ?ENV, N, Pc, e);
+        miss ->
+            Operands = [V, Key, Recv | St],
+            Op = case Out of
+                c -> put_elem;
+                e -> put_elem_pop
+            end,
+            case by_proxy(A, Recv, Key) of
+                {K, Behind} ->
+                    ?PROXY:put(V, St, ?ENV, N, Pc, Out, K, Recv, Op, Operands, Behind);
+                _ -> ?CORE:via(Op, Operands, ?ENV, N, Pc, Out)
+            end;
         A1 -> ?GO(N, V, St, A1)
     end.
 

@@ -2441,6 +2441,17 @@ pub fn delete_trailing(st: Agent, h: Handle, idx: Int, length: Int) -> Agent {
   }
 }
 
+// the same from the end, as splice does it
+fn delete_from_end(st: Agent, h: Handle, idx: Int, length: Int) -> Agent {
+  case idx >= length {
+    True -> st
+    False -> {
+      let last = length - 1
+      delete_from_end(generic_delete_index(st, h, last), h, idx, last)
+    }
+  }
+}
+
 fn array_splice(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let array_proto = st.realm.array.prototype
   use this, h, length, st <- require_array(st, this)
@@ -2538,7 +2549,7 @@ fn splice_shift(
               shift,
               limits.max_iteration,
             )
-          delete_trailing(st, h, length + shift, length)
+          delete_from_end(st, h, length + shift, length)
         }
         False -> st
       }

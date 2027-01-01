@@ -22,15 +22,15 @@ get_field(_, _, _) -> miss.
 
 %% §13.10.1 `in` over a plain chain, miss when anything exotic is on it
 has_property(St, Key, Id) when ?IS_HANDLE(Id) ->
-    Cells = element(?AGENT_CELLS, St),
     case arc_rt_val_ffi:property_key_of(Key) of
-        {_, _, _} = K ->
-            has_walk(Cells, arc_rt_arena_ffi:get(Id, Cells), K, ?MAX_PROTO_HOPS);
+        {_, _, _} = K -> arc_rt_obj_ffi:has_named(St, Id, K);
         {?KEY_INDEX, Idx} ->
+            Cells = element(?AGENT_CELLS, St),
             Cell = arc_rt_arena_ffi:get(Id, Cells),
             case owns_index(Cell, Idx) of
                 false ->
-                    case arc_rt_elements_ffi:chain_lacks_index(Cells, ?PROTO_OF(Cell), Idx, ?MAX_PROTO_HOPS) of
+                    case arc_rt_elements_ffi:chain_lacks_index(Cells, ?PROTO_OF(Cell), Idx,
+                                                               ?MAX_PROTO_HOPS) of
                         true -> false;
                         false -> miss
                     end;
@@ -65,6 +65,7 @@ has_own(St, Id, Key) when ?IS_HANDLE(Id) ->
                 {?SOBJECT_TAG, Kind, _, Props, _, _} ->
                     case named_plain(Kind, K) andalso Props of
                         false -> miss;
+                        #{?KEY_ID(K) := [_ | _]} -> true;
                         #{?KEY_ID(K) := E} when ?IS_TEXT_OF(element(1, E), K) -> true;
                         #{?KEY_ID(K) := _} -> miss;
                         _ -> false
@@ -76,31 +77,6 @@ has_own(St, Id, Key) when ?IS_HANDLE(Id) ->
         _ -> miss
     end;
 has_own(_, _, _) -> miss.
-
-has_walk(_, _, _, 0) -> miss;
-has_walk(Cells, Cell, K, Fuel) when ?IS_SHAPED(Cell) ->
-    case ?OFFSETS(Cell) of
-        #{?KEY_ID(K) := {SK, _}} when ?SAME_TEXT(SK, K) -> true;
-        _ -> has_next(Cells, ?SHAPED_PROTO(Cell), K, Fuel)
-    end;
-has_walk(_, {?SARRAY_TAG, _, _}, ?LENGTH_KEY_BY_ID, _) -> true;
-has_walk(Cells, {?SARRAY_TAG, _, Proto}, K, Fuel) -> has_next(Cells, Proto, K, Fuel);
-has_walk(Cells, {?SPROMISE_TAG, _, Proto, _}, K, Fuel) -> has_next(Cells, Proto, K, Fuel);
-has_walk(Cells, Cell, K, Fuel) when element(1, Cell) =:= ?SOBJECT_TAG ->
-    case named_plain(element(?SOBJECT_KIND, Cell), K) of
-        false -> miss;
-        true ->
-            case element(?SOBJECT_PROPS, Cell) of
-                #{?KEY_ID(K) := E} when ?IS_TEXT_OF(element(1, E), K) -> true;
-                #{?KEY_ID(K) := _} -> miss;
-                _ -> has_next(Cells, element(?SOBJECT_PROTO, Cell), K, Fuel)
-            end
-    end;
-has_walk(_, _, _, _) -> miss.
-
-has_next(_, ?NONE, _, _) -> false;
-has_next(Cells, {?SOME, P}, K, Fuel) ->
-    has_walk(Cells, arc_rt_arena_ffi:get(P, Cells), K, Fuel - 1).
 
 %% §7.3.28 privatefieldadd to an extensible dictionary that lacks the name
 private_define(St, Id, K, V) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->

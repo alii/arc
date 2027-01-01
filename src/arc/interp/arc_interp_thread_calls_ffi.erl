@@ -3,8 +3,8 @@
 -export([call/3, call_method/3, call_new/2, call_constructor/2, apply_arguments/2,
          call_spread/2, call_method_spread/2, call_constructor_spread/2,
          return/2, entry/3, draft_entry/3, laid_out/1]).
--export([end_step/9, returned/2, call/21, call_at/22, call_bytecode/5, call_bytecode/22, callee/1, call_native/22,
-         closure_in/1, prepare_call/4]).
+-export([end_step/9, returned/2, call/21, call_at/22, call_bytecode/5, call_bytecode/22, callee/1,
+         call_native/22, call_general/21, closure_in/1, prepare_call/4]).
 
 -include("arc_interp_thread.hrl").
 
@@ -315,6 +315,8 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
                     {?SOBJECT_TAG, {?BOUNDFN_TAG, Target, BoundThis, BoundArgs, _, _, _},
                      _, _, _, _} ->
                         call(Target, St, ?ENV, Site, BoundArgs ++ Args, BoundThis);
+                    {?SOBJECT_TAG, {?PROXYOBJ_TAG, Target, Handler, false}, _, _, _, _} ->
+                        ?PROXY:call(Fn, St, ?ENV, Site, Args, This, {Target, Handler});
                     _ -> call_general(Fn, St, ?ENV, Site, Args, This)
                 end;
             _ -> call_general(Fn, St, ?ENV, Site, Args, This)

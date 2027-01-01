@@ -3,24 +3,28 @@ import arc/bytecode/key.{Index}
 import arc/bytecode/names
 import arc/internal/ordered_entries
 import arc/internal/unsafe
+import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/async as rt_async
+import arc/rt/buffer
 import arc/rt/call.{NormalCompletion, ThrowCompletion, call, try_call} as rt_call
 import arc/rt/elements
 import arc/rt/gc as rt_gc
 import arc/rt/iteration
+import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type IteratorRecord, type JsElements,
-  type JsVal, type Property, ArrayObj, AsyncFromSyncIterator, DataProperty,
-  IteratorRecord, KHandle, KNull, KStr, KUndef, MapIterEntries, MapIterKeys,
-  MapIterValues, MapIterator, MapObj, SObject, SetIterEntries, SetIterValues,
-  SetIterator, SetObj, StringIterator, classify, map_key_to_js, mk_int,
-  mk_object, mk_string, mk_undefined, plain_object,
+  type JsVal, type ObjKind, type Property, ArrayObj, AsyncFromSyncIterator,
+  DataProperty, IteratorRecord, KHandle, KNull, KStr, KUndef, MapIterEntries,
+  MapIterKeys, MapIterValues, MapIterator, MapObj, SObject, SetIterEntries,
+  SetIterValues, SetIterator, SetObj, StringIterator, classify, map_key_to_js,
+  mk_int, mk_object, mk_string, mk_undefined, plain_object,
 }
 import arc/rt/utf8
 import arc/rt/val.{is_callable} as rt_val
+import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
 
@@ -263,18 +267,115 @@ pub fn iterator_step_value(
     }
     iteration.ResumeGenerator(generator) -> generator_step_value(st, generator)
     iteration.IterMiss -> {
+      let native = intrinsic_next(st, rec)
       let step = {
-        use #(next, iter_h) <- option.then(intrinsic_next(st, rec))
+        use #(next, iter_h) <- option.then(native)
         native_step(st, next, iter_h)
       }
       use <- option.lazy_unwrap(step)
-      use result, done, st <- iterator_step_result(st, rec)
-      case done {
-        True -> #(None, st)
-        False -> {
-          let #(v, st) = rt_obj.get_prop(st, result, names.value)
-          #(Some(v), st)
+      protocol_step(st, rec, native)
+    }
+  }
+}
+
+/// the step that native_step leaves, which can run code and throw
+pub fn protocol_step(
+  st: Agent,
+  rec: IteratorRecord,
+  native: Option(#(types.IteratorNative, Handle)),
+) -> #(Option(JsVal), Agent) {
+  use <- option.lazy_unwrap(array_iterator_advance(st, native))
+  use result, done, st <- iterator_step_result(st, rec)
+  case done {
+    True -> #(None, st)
+    False -> {
+      let #(v, st) = rt_obj.get_prop(st, result, names.value)
+      #(Some(v), st)
+    }
+  }
+}
+
+fn array_iterator_advance(
+  st: Agent,
+  native: Option(#(types.IteratorNative, Handle)),
+) -> Option(#(Option(JsVal), Agent)) {
+  case native {
+    Some(#(types.ArrayIteratorNext, iter_h)) ->
+      case rt_store.cell_get(st, iter_h) {
+        SObject(kind: types.ArrayIterator(target:, index:, kind:), ..) ->
+          Some(array_iterator_next(st, iter_h, target, index, kind))
+        _ -> None
+      }
+    _ -> None
+  }
+}
+
+/// §23.1.5.2.1 what an array iterator gives next, over an array or anything else
+pub fn array_iterator_next(
+  st: Agent,
+  iter_h: Handle,
+  target: Handle,
+  index: Int,
+  kind: types.ArrayIterKind,
+) -> #(Option(JsVal), Agent) {
+  use <- bool.guard(index < 0, #(None, st))
+  let #(len, st) = array_source_length(st, target)
+  case index >= len {
+    True -> #(None, set_position(st, iter_h, target, -1, kind))
+    False -> {
+      let #(out, st) = case kind {
+        types.ArrayIterKeys -> #(mk_int(index), st)
+        types.ArrayIterValues ->
+          rt_abstract_ops.get_index(st, mk_object(target), index)
+        types.ArrayIterEntries -> {
+          let #(elem, st) =
+            rt_abstract_ops.get_index(st, mk_object(target), index)
+          rt_obj.new_array(st, [mk_int(index), elem])
         }
+      }
+      #(Some(out), set_position(st, iter_h, target, index + 1, kind))
+    }
+  }
+}
+
+fn set_position(
+  st: Agent,
+  iter_h: Handle,
+  target: Handle,
+  index: Int,
+  kind: types.ArrayIterKind,
+) -> Agent {
+  set_iter_kind(st, iter_h, types.ArrayIterator(target:, index:, kind:))
+}
+
+/// re-reads the cell so getter mutations survive
+pub fn set_iter_kind(st: Agent, iter_h: Handle, kind: ObjKind) -> Agent {
+  case rt_store.cell_get(st, iter_h) {
+    SObject(..) as obj -> rt_store.cell_set(st, iter_h, SObject(..obj, kind:))
+    _ -> st
+  }
+}
+
+fn array_source_length(st: Agent, target: Handle) -> #(Int, Agent) {
+  case rt_store.cell_get(st, target) {
+    SObject(kind: ArrayObj(length:), ..) -> #(length, st)
+    SObject(
+      kind: types.TypedArrayObj(buffer: b, elem_kind:, byte_offset:, length:),
+      ..,
+    ) -> #(
+      buffer.typed_array_length_or_throw(st, b, elem_kind, byte_offset, length),
+      st,
+    )
+    _ -> {
+      let #(len, st) =
+        rt_abstract_ops.length_of_array_like(st, mk_object(target))
+      case len > limits.max_iteration {
+        True ->
+          rt_val.throw_range_error(
+            st,
+            "Array-like length exceeds the maximum supported iteration",
+          )
+        False -> #(len, st)
       }
     }
   }

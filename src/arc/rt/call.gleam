@@ -224,7 +224,7 @@ fn call_proxy(
     use <- bool.lazy_guard(!rt_val.is_callable(st, mk_object(target)), fn() {
       not_a_function_raise(st, callee)
     })
-    let #(trap, st) = proxy_trap(st, handler, revoked, "apply")
+    let #(trap, st) = rt_obj.proxy_trap(st, handler, revoked, names.apply)
     case trap {
       None -> call(st, mk_object(target), this, args)
       Some(trap_fn) -> {
@@ -237,35 +237,6 @@ fn call_proxy(
       }
     }
   })
-}
-
-// §10.5.14 + getmethod; none means forward to target
-fn proxy_trap(
-  st: Agent,
-  handler: Handle,
-  revoked revoked: Bool,
-  name name: String,
-) -> #(Option(JsVal), Agent) {
-  use <- bool.lazy_guard(revoked, fn() {
-    rt_val.throw_type_error(
-      st,
-      "Cannot perform '" <> name <> "' on a proxy that has been revoked",
-    )
-  })
-  let #(trap, st) =
-    rt_val.get_named(st, mk_object(handler), rt_obj.trap_key(name), None)
-  case classify(trap) {
-    KUndef | KNull -> #(None, st)
-    _ ->
-      case rt_val.is_callable(st, trap) {
-        True -> #(Some(trap), st)
-        False ->
-          rt_val.throw_type_error(
-            st,
-            "'" <> name <> "' trap of proxy handler is not a function",
-          )
-      }
-  }
 }
 
 fn not_a_function(st: Agent, callee: JsVal) -> #(Completion(JsVal), Agent) {
@@ -726,7 +697,7 @@ fn construct_proxy(
   args args: List(JsVal),
   new_target new_target: JsVal,
 ) -> #(Handle, Agent) {
-  let #(trap, st) = proxy_trap(st, handler, revoked, "construct")
+  let #(trap, st) = rt_obj.proxy_trap(st, handler, revoked, names.construct)
   case trap {
     None -> construct(st, mk_object(target), args, new_target)
     Some(trap_fn) -> {

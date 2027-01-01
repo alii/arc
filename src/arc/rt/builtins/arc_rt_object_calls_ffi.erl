@@ -88,6 +88,19 @@ reflect_itself(reflect_is_extensible, St, Of, _, _) ->
 reflect_itself(reflect_prevent_extensions, St, Of, _, _) ->
     {Done, St1} = ?OBJ:prevent_extensions(St, Of),
     {done, Done, St1};
+reflect_itself(reflect_set, St, Of, _, [Name, V | More]) ->
+    Receiver = case More of
+        [] -> Of;
+        [R | _] -> R
+    end,
+    case arc_rt_val_ffi:property_key_of(Name) of
+        miss -> miss;
+        K ->
+            case arc_rt_proxy_ffi:sets_through(St, Of, K, V, Receiver) of
+                miss -> miss;
+                St1 -> {done, true, St1}
+            end
+    end;
 reflect_itself(_, _, _, _, _) -> miss.
 
 %% methods that are called on the object
