@@ -10,6 +10,7 @@ import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/builtins/json_callback.{type Callback}
 import arc/rt/builtins/json_keys
+import arc/rt/gc as rt_gc
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
@@ -182,14 +183,16 @@ pub fn write_members(
   text: String,
 ) -> #(String, State) {
   let call = replacer_call(writer, state.st, holder)
-  let #(mark, text, state) = {
-    use #(mark, text, state), name <- list.fold(names, #(mark, text, state))
+  let #(mark, text, state, _) = {
+    let first = #(mark, text, state, rt_gc.watch(state.st))
+    use #(mark, text, state, watch), name <- list.fold(names, first)
     let #(val, state) = read(state, writer, holder, name, call)
     let #(written, state) =
       write_value(state, writer, line, stack, name, val, mark, text)
+    let #(watch, state) = between(state, watch)
     case string.byte_size(written) == string.byte_size(text) {
-      True -> #(mark, text, state)
-      False -> #(",", written, state)
+      True -> #(mark, text, state, watch)
+      False -> #(",", written, state, watch)
     }
   }
   case mark {
@@ -212,8 +215,9 @@ pub fn write_items(
 ) -> #(String, State) {
   use <- bool.guard(len == 0, #(text <> "[]", state))
   let call = replacer_call(writer, state.st, holder)
-  let #(text, state) = {
-    use #(text, state), i <- int.range(from:, to: len, with: #(text, state))
+  let #(text, state, _) = {
+    let first = #(text, state, rt_gc.watch(state.st))
+    use #(text, state, watch), i <- int.range(from:, to: len, with: first)
     let name = item_name(i)
     let mark = case i {
       0 -> "["
@@ -222,12 +226,19 @@ pub fn write_items(
     let #(val, state) = read(state, writer, holder, name, call)
     let #(written, state) =
       write_value(state, writer, line, stack, name, val, mark, text)
+    let #(watch, state) = between(state, watch)
     case string.byte_size(written) == string.byte_size(text) {
-      True -> #(scalar(text, mark, name, line, mk_null()), state)
-      False -> #(written, state)
+      True -> #(scalar(text, mark, name, line, mk_null()), state, watch)
+      False -> #(written, state, watch)
     }
   }
   #(text <> end, state)
+}
+
+// the objects being written were all there before the watch began
+fn between(state: State, watch: rt_gc.Watch) -> #(rt_gc.Watch, State) {
+  let #(watch, st) = rt_gc.between_calls(state.st, watch, held: [], count: 0)
+  #(watch, State(..state, st:))
 }
 
 type Replacing =
@@ -287,7 +298,7 @@ fn changed(
 }
 
 fn name_string(name: Name) -> JsVal {
-  mk_string(key.to_text(key_of(name)))
+  types.mk_key(key_of(name))
 }
 
 fn after(state: State, st: Agent) -> State {

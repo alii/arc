@@ -17,6 +17,10 @@ pub type OwnElement {
 @external(erlang, "arc_rt_elements_ffi", "own_element")
 pub fn own_element(st: Agent, this: JsVal, idx: Int) -> OwnElement
 
+/// what an array with nothing but its items holds, unless it has holes
+@external(erlang, "arc_rt_elements_ffi", "plain_items")
+pub fn plain_items(st: Agent, v: JsVal) -> Option(List(JsVal))
+
 // The loops of the array methods that take a callback. Each goes from idx towards end
 // for as long as own_element would hit, and answers with where it got to
 

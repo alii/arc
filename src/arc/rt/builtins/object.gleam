@@ -36,7 +36,6 @@ import arc/rt/types.{
 import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bool
-import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -378,7 +377,7 @@ fn keys(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
 }
 
 fn key_array(st: Agent, keys: List(PropertyKey)) -> #(JsVal, Agent) {
-  realm_ops.new_array(st, list.map(keys, fn(k) { mk_string(key.to_text(k)) }))
+  realm_ops.new_array(st, list.map(keys, types.mk_key))
 }
 
 fn unless_made(
@@ -999,68 +998,36 @@ fn group_by(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
     False ->
       rt_val.throw_type_error(st, "Object.groupBy callback is not callable")
     True -> {
-      let #(rec, st) = iter_protocol.get_iterator_sync(st, items)
-      group_by_loop(st, rec, callback, 0, dict.new(), [])
-    }
-  }
-}
-
-fn group_by_loop(
-  st: Agent,
-  rec: types.IteratorRecord,
-  callback: JsVal,
-  index: Int,
-  groups: dict.Dict(PropertyKey, List(JsVal)),
-  order: List(PropertyKey),
-) -> #(JsVal, Agent) {
-  case iter_protocol.iterator_step_value(st, rec) {
-    #(None, st) -> group_by_finish(st, groups, list.reverse(order))
-    #(Some(item), st) -> {
-      use key_prim, st <- iter_protocol.or_close(st, rec.iterator, fn(st) {
-        let #(kv, st) =
-          rt_call.call(st, callback, mk_undefined(), [
-            item,
-            mk_int(index),
-          ])
-        let #(key, st) = rt_val.to_property_key(st, kv)
-        #(rt_obj.object_key_value(key), st)
-      })
-      let #(key, st) = rt_val.to_property_key(st, key_prim)
-      let #(groups, order) = case dict.get(groups, key) {
-        Ok(members) -> #(dict.insert(groups, key, [item, ..members]), order)
-        Error(Nil) -> #(dict.insert(groups, key, [item]), [key, ..order])
+      let call = rt_call.prepare_call(st, callback, mk_undefined())
+      let #(walk, st) = iter_protocol.walk(st, items)
+      let #(#(held, _steps), st) = {
+        use st, held, item, k <- iter_protocol.walk_through(st, walk, adds: 2)
+        let #(name, st) = call(st, [item, mk_int(k)])
+        let #(name, st) = rt_val.to_primitive(st, name, types.HintString)
+        #([item, name, ..held], st)
       }
-      group_by_loop(st, rec, callback, index + 1, groups, order)
+      // of a primitive, which nobody sees
+      let groups =
+        helpers.grouped(held, fn(key) { rt_val.to_property_key(st, key).0 })
+      let #(obj_h, st) = rt_obj.new_object(st, None)
+      let st = {
+        use st, #(key, members) <- list.fold(groups, st)
+        let #(arr, st) = realm_ops.new_array(st, members)
+        let #(_ok, st) =
+          rt_obj.define_own_data(
+            st,
+            obj_h,
+            key,
+            arr,
+            writable: True,
+            enumerable: True,
+            configurable: True,
+          )
+        st
+      }
+      #(mk_object(obj_h), st)
     }
   }
-}
-
-fn group_by_finish(
-  st: Agent,
-  groups: dict.Dict(PropertyKey, List(JsVal)),
-  order: List(PropertyKey),
-) -> #(JsVal, Agent) {
-  let array_proto = st.realm.array.prototype
-  let #(obj_h, st) = rt_obj.new_object(st, None)
-  let st =
-    list.fold(order, st, fn(st, key) {
-      let members =
-        dict.get(groups, key) |> option.from_result |> option.unwrap([])
-      let #(arr_h, st) =
-        common.alloc_array(st, list.reverse(members), array_proto)
-      let #(_ok, st) =
-        rt_obj.define_own_data(
-          st,
-          obj_h,
-          key,
-          mk_object(arr_h),
-          writable: True,
-          enumerable: True,
-          configurable: True,
-        )
-      st
-    })
-  #(mk_object(obj_h), st)
 }
 
 type AccessorKind {

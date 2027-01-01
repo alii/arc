@@ -127,6 +127,9 @@ idx(<<"MAX_GAP">>) -> ?MAX_GAP;
 idx(<<"MAX_SHAPE_SLOTS">>) -> ?MAX_SHAPE_SLOTS;
 idx(<<"SHAPES_TO_SPARE">>) -> ?SHAPES_TO_SPARE;
 idx(<<"AGENT_GC_AT">>) -> ?AGENT_GC_AT;
+idx(<<"WATCH_NEXT_AT">>) -> ?WATCH_NEXT_AT;
+idx(<<"WATCH_GC_AT">>) -> ?WATCH_GC_AT;
+idx(<<"WATCH_SIZE">>) -> ?WATCH_SIZE;
 idx(<<"NESTED_ROOM">>) -> ?NESTED_ROOM;
 idx(<<"AGENT_CALLEES">>) -> ?AGENT_CALLEES;
 idx(<<"AGENT_GLOBALS">>) -> ?AGENT_GLOBALS;
@@ -158,6 +161,7 @@ idx(<<"ORDERED_NEXT_SEQ">>) -> ?ORDERED_NEXT_SEQ;
 idx(<<"MAX_CALL_DEPTH">>) -> ?MAX_CALL_DEPTH.
 
 tag(<<"AGENT_TAG">>) -> ?AGENT_TAG;
+tag(<<"WATCH_TAG">>) -> ?WATCH_TAG;
 tag(<<"APPENDED_TAG">>) -> ?APPENDED_TAG;
 tag(<<"ORDERED_TAG">>) -> ?ORDERED_TAG;
 tag(<<"SOME">>) -> ?SOME;

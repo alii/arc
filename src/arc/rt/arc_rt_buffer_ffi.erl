@@ -10,7 +10,8 @@
 -define(BLOCK_BITS, 10).
 -define(IN_BLOCK(Off), ((Off) band 1023)).
 %% a piece of 64 bytes lives on the process heap, so replacing it is cheap. past
-%% some size the collector is better off not copying the bytes around
+%% some size the collector is better off not copying the bytes around, and only
+%% the block that is being written is in pieces
 -define(PIECE_BITS, 6).
 -define(IN_PIECE(Off), ((Off) band 63)).
 -define(PIECE(Off), ((?IN_BLOCK(Off) bsr ?PIECE_BITS) + 1)).
@@ -129,7 +130,7 @@ element_at(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx)
     Off = Offset + (Idx bsl Size),
     case Storage of
         {bytes, Bin, _} when Offset + (Len bsl Size) =< byte_size(Bin) -> decode(Kind, Bin, Off);
-        {chunked, Tree, Total, _} when Offset + (Len bsl Size) =< Total ->
+        {chunked, Tree, Total, _, _} when Offset + (Len bsl Size) =< Total ->
             case ?BLOCK(Off, Tree) of
                 Block when is_binary(Block) -> decode(Kind, Block, ?IN_BLOCK(Off));
                 Block -> decode(Kind, element(?PIECE(Off), Block), ?IN_PIECE(Off))
@@ -165,22 +166,31 @@ with_element(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx, V)
     Size = size_bits(Kind),
     Off = Offset + (Idx bsl Size),
     case Storage of
-        {chunked, Tree, Total, Max} when Offset + (Len bsl Size) =< Total ->
-            Block = case ?BLOCK(Off, Tree) of
-                Whole when not ?TAKES_PIECES(Total) ->
-                    encode(Kind, Whole, ?IN_BLOCK(Off), 1 bsl Size, V);
+        {chunked, Tree, Total, Max, Written} when Offset + (Len bsl Size) =< Total ->
+            Ix = Off bsr ?BLOCK_BITS,
+            case arc_tree_array_ffi:get_or_hole(Ix, Tree) of
+                %% the next write can be anywhere, so this block stays whole for now
+                Whole when is_binary(Whole), Ix =/= Written, not ?TAKES_PIECES(Total) ->
+                    Block = encode(Kind, Whole, ?IN_BLOCK(Off), 1 bsl Size, V),
+                    Tree1 = arc_tree_array_ffi:set(Ix, Block, made_whole(Written, Tree)),
+                    {chunked, Tree1, Total, Max, Ix};
                 Held ->
                     Pieces = pieces(Held),
                     At = ?PIECE(Off),
                     Piece = encode(Kind, element(At, Pieces), ?IN_PIECE(Off), 1 bsl Size, V),
-                    setelement(At, Pieces, Piece)
-            end,
-            {chunked, ?WITH_BLOCK(Off, Block, Tree), Total, Max};
+                    Tree1 = arc_tree_array_ffi:set(Ix, setelement(At, Pieces, Piece), Tree),
+                    {chunked, Tree1, Total, Max, -Ix - 1}
+            end;
         {bytes, Bin, Max} when byte_size(Bin) =< 64, Offset + (Len bsl Size) =< byte_size(Bin) ->
             {bytes, encode(Kind, Bin, Off, 1 bsl Size, V), Max};
         _ -> miss
     end;
 with_element(_, _, _, _, _, _) -> miss.
+
+made_whole(Written, Tree) when Written >= 0 -> Tree;
+made_whole(Written, Tree) ->
+    Ix = -Written - 1,
+    arc_tree_array_ffi:set(Ix, bytes(arc_tree_array_ffi:get_or_hole(Ix, Tree)), Tree).
 
 %% sizing the first segment keeps this from being an append, which would
 %% allocate room to grow
