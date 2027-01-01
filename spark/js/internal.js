@@ -87,6 +87,9 @@ function makePrimordials() {
   const TypedArray = Object.getPrototypeOf(Uint8Array);
   primordials.TypedArray = TypedArray;
   copyStatics(TypedArray, "TypedArray", true);
+  // these take which kind of array to make first
+  primordials.TypedArrayOf = uncurryThis(TypedArray.of);
+  primordials.TypedArrayFrom = uncurryThis(TypedArray.from);
   copyPrototype(TypedArray.prototype, "TypedArray");
 
   const ArrayIteratorPrototype = Object.getPrototypeOf([][Symbol.iterator]());

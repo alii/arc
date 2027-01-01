@@ -13,12 +13,13 @@ import spark/tls/der
 
 pub type Work {
   /// sign with a key that's a PrivateKeyInfo. `data` has been through the digest
-  /// already, and the numbers are openssl's
+  /// already if its kind has one, and the numbers are openssl's
   Sign(
     key: BitArray,
     digest: String,
     padding: Int,
     salt: Option(Int),
+    context: BitArray,
     data: BitArray,
   )
   /// a new key, as a PrivateKeyInfo
@@ -57,11 +58,15 @@ pub type Work {
 /// an error is openssl's reason
 pub fn perform(work: Work) -> Result(BitArray, String) {
   case work {
-    Sign(key:, digest:, padding:, salt:, data:) -> {
+    Sign(key:, digest:, padding:, salt:, context:, data:) -> {
       use key <- result.try(
         key.read_private(key) |> result.replace_error("unsupported"),
       )
-      signing.sign(key, signing.Scheme(digest:, padding:, salt:), data)
+      signing.sign(
+        key,
+        signing.Scheme(digest:, padding:, salt:, context:),
+        data,
+      )
     }
     MakeKey(recipe:) -> {
       use key <- result.try(generate.run(recipe))

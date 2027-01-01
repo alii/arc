@@ -9,6 +9,8 @@ import spark/crypto/derivation
 import spark/crypto/dh
 import spark/crypto/digest
 import spark/crypto/key.{type Key}
+import spark/crypto/mlkem
+import spark/crypto/quantum
 import spark/crypto/rsa
 import spark/tls/der
 
@@ -76,6 +78,8 @@ pub fn decapsulate(
       rsa.run(private, rsa.Decrypt, rsa.Unpadded, ciphertext, <<>>)
       |> result.replace_error(Nil)
     }
+    key.Quantum(kind: quantum.MlKem(kind), private: Some(private), ..) ->
+      mlkem.decapsulate(kind, private.expanded, ciphertext)
     _ -> {
       use sender <- result.try(case private {
         key.Ec(curve:, ..) -> {

@@ -9,6 +9,8 @@ import gleam/string
 import spark/crypto/digest
 import spark/crypto/eddsa
 import spark/crypto/key.{type Key}
+import spark/crypto/prime
+import spark/crypto/quantum
 import spark/crypto/sm2
 import spark/tls/der
 
@@ -22,21 +24,28 @@ pub const pss = 6
 pub const sm2 = 100
 
 /// how a signature is made. A `padding` of 0 is the key's own, and so is no
-/// `salt`, which only counts for pss
+/// `salt`, which only counts for pss. Only some kinds of key take a `context`,
+/// of at most 255 bytes
 pub type Scheme {
-  Scheme(digest: String, padding: Int, salt: option.Option(Int))
+  Scheme(
+    digest: String,
+    padding: Int,
+    salt: option.Option(Int),
+    context: BitArray,
+  )
 }
 
 /// whether making this signature takes random numbers
 pub fn is_random(key: Key, scheme: Scheme) -> Bool {
   case key {
-    key.Dsa(..) | key.Ec(..) -> True
+    key.Dsa(..) | key.Ec(..) | key.Quantum(..) -> True
     key.Rsa(..) -> padding(key, scheme) == pss
     key.Edwards(..) | key.Dh(..) -> False
   }
 }
 
-/// `data` is what to sign for ed25519 and ed448, and its digest for the rest.
+/// `data` is what to sign for the kinds that do all of it themselves, and its
+/// digest for dsa, ecdsa and rsa.
 /// An error is openssl's reason
 pub fn sign(
   key: Key,
@@ -53,6 +62,13 @@ pub fn sign(
       }
       Ok(der.sequence([der.write_integer(r), der.write_integer(s)]))
     }
+    key.Quantum(kind:, private: Some(private), ..) -> {
+      let random = prime.random_bytes(quantum.salt_size(kind))
+      quantum.sign(kind, private, scheme.context, data, random)
+      |> result.replace_error("provider signature failure")
+    }
+    key.Edwards(..) if scheme.context != <<>> ->
+      eddsa.sign(key, scheme.context, data) |> result.replace_error(no_context)
     _ -> {
       let #(how, data) = widened(key, how, data)
       make(key, how, data) |> result.replace_error("provider signature failure")
@@ -66,7 +82,7 @@ pub fn verify(
   data: BitArray,
   signature: BitArray,
 ) -> Result(Bool, String) {
-  use how <- result.map(check(key, scheme, signs: False))
+  use how <- result.try(check(key, scheme, signs: False))
   case key {
     key.Ec(curve:, point:, ..) if curve.name == "SM2" -> {
       let verified = {
@@ -76,11 +92,16 @@ pub fn verify(
           _ -> sm2.verify_ecdsa(curve, point, data, r, s)
         }
       }
-      result.unwrap(verified, False)
+      Ok(result.unwrap(verified, False))
     }
+    key.Quantum(kind:, public:, ..) ->
+      Ok(quantum.verify(kind, public, scheme.context, data, signature))
+    key.Edwards(..) if scheme.context != <<>> ->
+      eddsa.verify(key, scheme.context, data, signature)
+      |> result.replace_error(no_context)
     _ -> {
       let #(how, data) = widened(key, how, data)
-      is_made(key, how, data, signature) && !eddsa.is_weak(key, signature)
+      Ok(is_made(key, how, data, signature) && !eddsa.is_weak(key, signature))
     }
   }
 }
@@ -116,7 +137,7 @@ pub type How {
 pub fn default_digest(key: Key) -> String {
   case key {
     key.Rsa(use_: key.PssOnly(Some(limits)), ..) -> digest.name(limits.hash)
-    key.Edwards(..) -> ""
+    key.Edwards(..) | key.Quantum(..) -> ""
     _ -> "sha256"
   }
 }
@@ -129,15 +150,30 @@ fn padding(key: Key, scheme: Scheme) -> Int {
   }
 }
 
+const no_context = "context not supported"
+
+fn takes_context(key: Key) -> Bool {
+  case key {
+    key.Edwards(..) | key.Quantum(..) -> True
+    key.Rsa(..) | key.Dsa(..) | key.Ec(..) | key.Dh(..) -> False
+  }
+}
+
 fn check(key: Key, scheme: Scheme, signs signs: Bool) -> Result(How, String) {
   let algorithm = digest.algorithm(scheme.digest)
+  use <- bool.guard(
+    scheme.context != <<>> && !takes_context(key),
+    Error(no_context),
+  )
   case key, algorithm {
     key.Edwards(kind: key.X25519, ..), _
     | key.Edwards(kind: key.X448, ..), _
     | key.Dh(..), _
     -> Error("operation not supported for this keytype")
-    key.Edwards(..), Error(Nil) -> Ok(Plain)
-    key.Edwards(..), Ok(_) -> Error("invalid digest")
+    key.Quantum(kind: quantum.MlKem(_), ..), _ ->
+      Error("operation not supported for this keytype")
+    key.Edwards(..), Error(Nil) | key.Quantum(..), Error(Nil) -> Ok(Plain)
+    key.Edwards(..), Ok(_) | key.Quantum(..), Ok(_) -> Error("invalid digest")
     _, Error(Nil) -> Error("invalid digest")
     key.Ec(..), Ok(_) if scheme.padding == sm2 ->
       case string.lowercase(scheme.digest) {

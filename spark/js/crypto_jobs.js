@@ -20,6 +20,8 @@ const {
   privateKeyOf,
   secretOf,
   encodeKey,
+  quantumKinds,
+  quantumKem,
   handleOf,
   cryptoKeyOf,
   isDigest,
@@ -214,7 +216,7 @@ class DhKeyPairGenJob extends KeyPairJob {
   }
 }
 
-const namedKinds = ["ed25519", "ed448", "x25519", "x448"];
+const namedKinds = ["ed25519", "ed448", "x25519", "x448", ...quantumKinds];
 
 class NamedKeyPairGenJob extends KeyPairJob {
   constructor(mode, name, ...rest) {
@@ -518,7 +520,7 @@ class DHBitsJob extends Job {
 
 // ---- a secret that only the owner of a key can find ----
 
-const kemKinds = ["rsa", "ec", "x25519", "x448"];
+const kemKinds = ["rsa", "ec", "x25519", "x448", ...quantumKem];
 
 class KEMEncapsulateJob extends Job {
   constructor(mode, ...args) {
@@ -538,6 +540,7 @@ class KEMEncapsulateJob extends Job {
       (isLater) => {
         if (!kemKinds.includes(data.kind)) throw failed();
         if (data.kind === "rsa") return random(2 * rsaSize(data), isLater);
+        if (quantumKem.includes(data.kind)) return random(32, isLater);
         const recipe = ephemeral(data);
         return isLater ? native.makeKeyLater(...recipe) : native.makeKey(...recipe);
       },
@@ -560,7 +563,7 @@ class KEMDecapsulateJob extends Job {
     this.prepare(mode, () => {
       const secret = kemKinds.includes(data.kind) ? native.decapsulate(data.bytes, ciphertext) : null;
       if (secret === null) throw nodeError("ERR_CRYPTO_OPERATION_FAILED", "Decapsulation failed");
-      return buffer(secret);
+      return mode === kCryptoJobWebCrypto ? secret : buffer(secret);
     });
   }
 }

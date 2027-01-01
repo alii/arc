@@ -17,7 +17,9 @@ import spark/crypto/digest
 import spark/crypto/generate
 import spark/crypto/key.{type Key}
 import spark/crypto/mac
+import spark/crypto/mlkem
 import spark/crypto/prime
+import spark/crypto/quantum
 import spark/crypto/rsa
 import spark/crypto/sponge
 import spark/crypto/work.{type Work}
@@ -156,7 +158,11 @@ fn recipe(
         KStr(curve) -> Ok(generate.Ec(curve:, explicit: truth(args, 1)))
         _ -> Error(Nil)
       }
-    _ -> key.edwards_named(kind) |> result.map(generate.Edwards)
+    _ ->
+      case key.edwards_named(kind) {
+        Ok(kind) -> Ok(generate.Edwards(kind))
+        Error(Nil) -> quantum.named(kind) |> result.map(generate.Quantum)
+      }
   }
 }
 
@@ -184,6 +190,13 @@ fn agreement() -> List(HostMethod(host)) {
             host.bytes(ctx, host.arg_at(args, 1)) |> option.to_result(Nil),
           )
           rsa.encapsulate(public, random)
+        }
+        key.Quantum(kind: quantum.MlKem(kind), public:, ..) -> {
+          use random <- result.map(
+            host.bytes(ctx, host.arg_at(args, 1)) |> option.to_result(Nil),
+          )
+          let #(ciphertext, secret) = mlkem.encapsulate(kind, public, random)
+          #(secret, ciphertext)
         }
         _ -> {
           use der <- result.try(

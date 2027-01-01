@@ -11,9 +11,9 @@ import spark/builtin.{type Builtin, Builtin}
 import spark/crypto/cipher
 import spark/crypto/curve
 import spark/crypto/digest
-import spark/crypto/eddsa
 import spark/crypto/encoding
 import spark/crypto/key.{type Key}
+import spark/crypto/quantum
 import spark/crypto/signing
 import spark/crypto/sm2
 import spark/crypto/work
@@ -163,9 +163,9 @@ fn hash_names() -> List(String)
 fn signatures(io: Io) -> List(HostMethod(host)) {
   [
     // a private key, a digest or "", openssl's padding or 0, how long the salt
-    // is or null, and what the digest made of the message. Gives bytes, or
-    // openssl's reason
-    HostMethod("sign", 5, fn(ctx, args, _this) {
+    // is or null, the context, and what the digest made of the message. Gives
+    // bytes, or openssl's reason
+    HostMethod("sign", 6, fn(ctx, args, _this) {
       use key, der, scheme, data, ctx <- to_sign(ctx, args)
       case signing.is_random(key, scheme) {
         True -> io.ask(io, ctx, signing_want(der, scheme, data))
@@ -177,15 +177,15 @@ fn signatures(io: Io) -> List(HostMethod(host)) {
       }
     }),
     // the same with a promise
-    HostMethod("signLater", 5, fn(ctx, args, _this) {
+    HostMethod("signLater", 6, fn(ctx, args, _this) {
       use _key, der, scheme, data, ctx <- to_sign(ctx, args)
       io.ask_later(io, ctx, signing_want(der, scheme, data))
     }),
     // a public key and the rest as above, then the signature
-    HostMethod("verify", 6, fn(ctx, args, _this) {
+    HostMethod("verify", 7, fn(ctx, args, _this) {
       use der, ctx <- bytes(ctx, args, 0)
       use scheme, data, ctx <- scheme(ctx, args)
-      use signature, ctx <- bytes(ctx, args, 5)
+      use signature, ctx <- bytes(ctx, args, 6)
       case key.read_public(der) {
         Ok(key) ->
           case signing.verify(key, scheme, data, signature) {
@@ -193,34 +193,6 @@ fn signatures(io: Io) -> List(HostMethod(host)) {
             Error(reason) -> #(Ok(mk_string(reason)), ctx)
           }
         Error(Nil) -> host.type_error(ctx, "expected a key")
-      }
-    }),
-    // these take a key, a context and a message, for the keys that can have a
-    // context. Gives the signature, or null for other keys
-    HostMethod("signInContext", 3, fn(ctx, args, _this) {
-      use der, ctx <- bytes(ctx, args, 0)
-      use context, ctx <- bytes(ctx, args, 1)
-      use message, ctx <- bytes(ctx, args, 2)
-      case
-        key.read_private(der) |> result.try(eddsa.sign(_, context, message))
-      {
-        Ok(signature) -> give_bytes(ctx, signature)
-        Error(Nil) -> #(Ok(mk_null()), ctx)
-      }
-    }),
-    // and the signature. Gives whether it's right, or null
-    HostMethod("verifyInContext", 4, fn(ctx, args, _this) {
-      use der, ctx <- bytes(ctx, args, 0)
-      use context, ctx <- bytes(ctx, args, 1)
-      use message, ctx <- bytes(ctx, args, 2)
-      use signature, ctx <- bytes(ctx, args, 3)
-      let verified = {
-        use key <- result.try(key.read_public(der))
-        eddsa.verify(key, context, message, signature)
-      }
-      case verified {
-        Ok(verified) -> #(Ok(mk_bool(verified)), ctx)
-        Error(Nil) -> #(Ok(mk_null()), ctx)
       }
     }),
     HostMethod("isSame", 2, fn(ctx, args, _this) {
@@ -279,13 +251,14 @@ fn scheme(ctx: Context(host), args: List(JsVal), next) {
   use digest, ctx <- text(ctx, args, 1)
   use padding, ctx <- whole(ctx, args, 2)
   let salt = natives.number(host.arg_at(args, 3))
-  use data, ctx <- bytes(ctx, args, 4)
-  next(signing.Scheme(digest:, padding:, salt:), data, ctx)
+  use context, ctx <- bytes(ctx, args, 4)
+  use data, ctx <- bytes(ctx, args, 5)
+  next(signing.Scheme(digest:, padding:, salt:, context:), data, ctx)
 }
 
 fn signing_want(der: BitArray, scheme: signing.Scheme, data: BitArray) {
-  let signing.Scheme(digest:, padding:, salt:) = scheme
-  Crypto(work.Sign(key: der, digest:, padding:, salt:, data:))
+  let signing.Scheme(digest:, padding:, salt:, context:) = scheme
+  Crypto(work.Sign(key: der, digest:, padding:, salt:, context:, data:))
 }
 
 // ---- ciphers. The js holds what one needs between two calls as bytes ----
@@ -520,7 +493,7 @@ fn keys() -> List(HostMethod(host)) {
             mk_int(key.bit_size(der.unsigned_bytes(q))),
           ])
         key.Ec(curve:, ..) -> give_list(ctx, [mk_string(curve.name)])
-        key.Dh(..) | key.Edwards(..) -> give_list(ctx, [])
+        key.Dh(..) | key.Edwards(..) | key.Quantum(..) -> give_list(ctx, [])
       }
     }),
     // the parts of a jwk: the name of the curve or null, and then each number
@@ -593,7 +566,13 @@ fn keys() -> List(HostMethod(host)) {
           give_bytes(ctx, private_half)
         key.Ec(private: Some(private_half), ..) if private ->
           give_bytes(ctx, private_half)
-        key.Edwards(public:, ..) if !private -> give_bytes(ctx, public)
+        key.Quantum(kind:, private: Some(private_half), ..) if private ->
+          case quantum.raw(kind, private_half) {
+            Some(raw) -> give_bytes(ctx, raw)
+            None -> #(Ok(mk_null()), ctx)
+          }
+        key.Edwards(public:, ..) | key.Quantum(public:, ..) if !private ->
+          give_bytes(ctx, public)
         _ -> #(Ok(mk_null()), ctx)
       }
     }),
@@ -758,6 +737,12 @@ fn parts(key: Key) -> #(Option(String), List(BitArray)) {
       ..option.map(private, list.wrap)
       |> option.unwrap([])
     ])
+    key.Quantum(kind:, public:, private:) -> #(None, [
+      public,
+      ..option.then(private, quantum.raw(kind, _))
+      |> option.map(list.wrap)
+      |> option.unwrap([])
+    ])
     key.Dsa(..) | key.Dh(..) -> #(None, [])
   }
 }
@@ -829,14 +814,21 @@ fn raw_key(
       use point <- result.map(curve.whole_point(curve, data))
       key.Ec(curve:, explicit: False, point:, private: None)
     }
-    _, True -> key.edwards_named(kind) |> result.try(key.edwards(_, data))
-    _, False -> {
-      use kind <- result.try(key.edwards_named(kind))
-      case bit_array.byte_size(data) == key.edwards_size(kind) {
-        True -> Ok(key.Edwards(kind:, public: data, private: None))
-        False -> Error(Nil)
+    _, _ ->
+      case key.edwards_named(kind), private {
+        Ok(kind), True -> key.edwards(kind, data)
+        Ok(kind), False ->
+          case bit_array.byte_size(data) == key.edwards_size(kind) {
+            True -> Ok(key.Edwards(kind:, public: data, private: None))
+            False -> Error(Nil)
+          }
+        Error(Nil), True -> {
+          use kind <- result.try(quantum.named(kind))
+          quantum.from_raw(kind, data) |> result.map(key.quantum(kind, _))
+        }
+        Error(Nil), False ->
+          quantum.named(kind) |> result.try(key.quantum_public(_, data))
       }
-    }
   }
 }
 
