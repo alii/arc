@@ -50,7 +50,7 @@ pub fn halves_that_meet_test() {
     is(String.fromCharCode(0xd83c, 0xdf10), globe); is(String.fromCodePoint(0xd83c) + String.fromCodePoint(0xdf10), globe);
     is(String.raw({ raw: [high, low] }), globe); is('XY'.replace('X', high).replace('Y', low), globe);
     is((low + high).repeat(2), low + globe + high); is(('a' + high + 'b').slice(1, 2) + text.slice(3), globe + 'b');
-    is(high === low, false); is(high === '\\ufffd', false); is((high + low).length, 2);
+    is(String.fromCodePoint(0x1d800, 0x1dc00).length, 4); is(high === low, false); is(high === '\\ufffd', false); is((high + low).length, 2);
     let grown = ''; for (let i = 0; i < 300; i++) grown += i % 2 ? low : high;
     is(grown, globe.repeat(150)); is(grown.length, 300); is(grown[151], low);
     let front = ''; for (let i = 0; i < 300; i++) front = (i % 2 ? high : low) + front;

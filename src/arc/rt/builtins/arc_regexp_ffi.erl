@@ -33,7 +33,8 @@ newline_mode(<<_, Rest/binary>>, M, S) -> newline_mode(Rest, M, S).
 %% {Program, how many groups, [{Name, Group}]}. A program is never, or
 %% {Matcher, Short, CanSkipCheck, Wide}, where Wide is units if it has to read each
 %% half of a codepoint past U+FFFF by itself, else the matcher for a text that has
-%% halves by themselves, which is the same one if the pattern can't tell
+%% halves by themselves, which is the same one if the pattern can't tell. Without u or v
+%% it has to unless it passes such a codepoint by anyway, see passes_wide/1
 compile(Written, Flags) ->
     Opts = flags_to_opts(Flags),
     Mode = unicode_mode(Flags),
@@ -47,6 +48,12 @@ compile(Written, Flags) ->
         iolist_to_binary([leading_star_prefix(Pattern, NL) | Body])
     end,
     Program = case matchers(Mode, Translated, Opts) of
+        {ok, MP, units} ->
+            Wide = case passes_wide(Pattern) of
+                true -> MP;
+                false -> units
+            end,
+            {MP, arc_regexp_short_ffi:compile(Pattern, Flags), can_skip_check(), Wide};
         {ok, MP, Wide} ->
             {MP, arc_regexp_short_ffi:compile(Pattern, Flags), can_skip_check(), Wide};
         %% a pattern pcre won't take matches nothing
@@ -70,6 +77,105 @@ matchers(Mode, Translated, Opts) ->
             end;
         {error, _} = Error -> Error
     end.
+
+%% Whether a pattern without u or v has no match in or around the halves of a codepoint
+%% past U+FFFF, so that it is the same to read the two as one character. For that it can't
+%% have anything that takes one, and always has to take something. False if in doubt
+passes_wide(Pattern) -> passes_wide(Pattern, false, true, []).
+
+%% Takes is whether what came before in this alternative has to take something, and All
+%% whether the alternatives before it do. Outer has the same of the groups around it
+passes_wide(<<>>, Takes, All, []) -> Takes andalso All;
+passes_wide(<<$|, R/binary>>, Takes, All, Outer) -> passes_wide(R, false, All andalso Takes, Outer);
+passes_wide(<<$(, R/binary>>, Takes, All, Outer) ->
+    case R of
+        <<"?<", C, R1/binary>> when C =:= $=; C =:= $! ->
+            passes_wide(R1, false, true, [{look, Takes, All} | Outer]);
+        <<"?<", R1/binary>> ->
+            {_, R2} = take_group_name(R1),
+            passes_wide(R2, false, true, [{group, Takes, All} | Outer]);
+        <<$?, C, R1/binary>> when C =:= $=; C =:= $! ->
+            passes_wide(R1, false, true, [{look, Takes, All} | Outer]);
+        <<"?:", R1/binary>> -> passes_wide(R1, false, true, [{group, Takes, All} | Outer]);
+        <<$?, _/binary>> -> false;
+        _ -> passes_wide(R, false, true, [{group, Takes, All} | Outer])
+    end;
+passes_wide(<<$), R/binary>>, Takes, All, [{Kind, Takes1, All1} | Outer]) ->
+    after_item(R, Kind =:= group andalso Takes andalso All, Takes1, All1, Outer);
+passes_wide(<<C, R/binary>>, Takes, All, Outer) when C =:= $^; C =:= $$ ->
+    passes_wide(R, Takes, All, Outer);
+passes_wide(<<$., _/binary>>, _, _, _) -> false;
+passes_wide(<<"[^", _/binary>>, _, _, _) -> false;
+passes_wide(<<$[, R/binary>>, Takes, All, Outer) ->
+    case class_passes_wide(R) of
+        false -> false;
+        R1 -> after_item(R1, true, Takes, All, Outer)
+    end;
+passes_wide(<<$\\, C, R/binary>>, Takes, All, Outer) when C =:= $b; C =:= $B ->
+    passes_wide(R, Takes, All, Outer);
+%% what a group took can be nothing
+passes_wide(<<$\\, C, R/binary>>, Takes, All, Outer) when C >= $0, C =< $9 ->
+    after_item(past_digits(R), false, Takes, All, Outer);
+passes_wide(<<$\\, $k, _/binary>>, _, _, _) -> false;
+passes_wide(Pattern, Takes, All, Outer) ->
+    case narrow_character(Pattern) of
+        false -> false;
+        R -> after_item(R, true, Takes, All, Outer)
+    end.
+
+%% past a quantifier, if there is one
+after_item(<<C, R/binary>>, _, Takes, All, Outer) when C =:= $*; C =:= $? ->
+    passes_wide(past_lazy(R), Takes, All, Outer);
+after_item(<<$+, R/binary>>, Item, Takes, All, Outer) ->
+    passes_wide(past_lazy(R), Takes orelse Item, All, Outer);
+after_item(<<${, C, _/binary>> = Pattern, Item, Takes, All, Outer) when C >= $0, C =< $9 ->
+    <<_, R/binary>> = Pattern,
+    R1 = case past_digits(R) of
+        <<$,, R2/binary>> -> past_digits(R2);
+        R2 -> R2
+    end,
+    case R1 of
+        <<$}, R3/binary>> ->
+            passes_wide(past_lazy(R3), Takes orelse Item andalso C =/= $0, All, Outer);
+        _ -> false
+    end;
+after_item(R, Item, Takes, All, Outer) -> passes_wide(R, Takes orelse Item, All, Outer).
+
+past_lazy(<<$?, R/binary>>) -> R;
+past_lazy(R) -> R.
+
+past_digits(<<C, R/binary>>) when C >= $0, C =< $9 -> past_digits(R);
+past_digits(R) -> R.
+
+%% what follows the class, or false if it has something in it that is past U+D7FF
+class_passes_wide(<<$], R/binary>>) -> R;
+class_passes_wide(<<$\\, C, R/binary>>) when C >= $0, C =< $9; C =:= $k ->
+    class_passes_wide(R);
+class_passes_wide(Pattern) ->
+    case narrow_character(Pattern) of
+        false -> false;
+        R -> class_passes_wide(R)
+    end.
+
+%% what follows a character or an escape for some, or false if one is past U+D7FF
+narrow_character(<<$\\, C, _/binary>>) when C =:= $D; C =:= $W; C =:= $S; C =:= $c -> false;
+narrow_character(<<$\\, $x, A, B, R/binary>> = Pattern) ->
+    case is_hex(A) andalso is_hex(B) of
+        true -> R;
+        false -> binary_part(Pattern, 2, byte_size(Pattern) - 2)
+    end;
+narrow_character(<<$\\, $u, A, B, C, D, R/binary>> = Pattern) ->
+    case is_hex(A) andalso is_hex(B) andalso is_hex(C) andalso is_hex(D) of
+        true ->
+            case list_to_integer([A, B, C, D], 16) < 16#D800 of
+                true -> R;
+                false -> false
+            end;
+        false -> binary_part(Pattern, 2, byte_size(Pattern) - 2)
+    end;
+narrow_character(<<$\\, R/binary>>) when R =/= <<>> -> narrow_character(R);
+narrow_character(<<C/utf8, R/binary>>) when C < 16#D800 -> R;
+narrow_character(_) -> false.
 
 %% a pattern with \u for each half of a surrogate pair, and for both of each codepoint
 %% past U+FFFF when those are two characters

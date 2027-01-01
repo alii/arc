@@ -27,7 +27,7 @@
 -include("arc_rt_wtf8.hrl").
 
 -compile({inline, [place/2, mark/2, whole/1, indexed/4, next_mark/1, is_halfway/2,
-                   index_at/3, unit_at/3, find/3, find_last/3]}).
+                   index_at/3, find/3, find_last/3]}).
 
 -define(STRIDE, ?UNINDEXED_LEN).
 -define(STRIDE_BITS, 5).
@@ -413,6 +413,12 @@ unit_at({?STR_TAG, _, _, {_, _}} = S, I, Otherwise) ->
         C when is_integer(C), C >= 16#10000 -> ?HIGH_HALF(C);
         C -> C
     end;
+%% as in codepoint_at/3, and not by it since this is what loops over a text call
+unit_at({?STR_TAG, B, Len, Index}, I, _) when I >= 0, I < Len ->
+    Place = place(Index, I),
+    Base = ?PLACE_BASE(Place),
+    <<_:Base/binary, R/binary>> = B,
+    codepoint_after(R, ?PLACE_AFTER(Place));
 unit_at(S, I, Otherwise) -> codepoint_at(S, I, Otherwise).
 
 char_at(S, I) ->
@@ -421,6 +427,12 @@ char_at(S, I) ->
         Char -> {?SOME, Char}
     end.
 
+char_at({?STR_TAG, _, _, {_, _}} = S, I, Otherwise) ->
+    case codepoint_at(S, I, -1) of
+        -1 -> Otherwise;
+        C when C >= 16#10000 -> char(?HIGH_HALF(C));
+        C -> char(C)
+    end;
 char_at(S, I, Otherwise) ->
     case unit_at(S, I, -1) of
         -1 -> Otherwise;
@@ -561,6 +573,20 @@ is_less(A, {?STR_TAG, B, _, _}) -> A < B.
 %% caller clamps: 0 =< Start, 0 =< N, Start + N =< len
 substring(_, _, N) when N =< 0 -> <<>>;
 substring(B, Start, N) when is_binary(B) -> ?PIECE(B, Start, N);
+substring({?STR_TAG, B, _, {_, _}} = S, Start, N) when N =< ?STRIDE ->
+    From = byte_offset(S, Start),
+    <<_:From/binary, R/binary>> = B,
+    Size = case R of
+        <<2:2, _:6, _/binary>> -> halfway;
+        _ -> skip(R, N, 0)
+    end,
+    case R of
+        _ when Size =:= N -> ?PIECE(B, From, N);
+        _ when Size =:= halfway -> from_text(arc_rt_wtf8_ffi:part(B, From, byte_offset(S, Start + N)));
+        <<_:Size/binary, 2:2, _:6, _/binary>> ->
+            from_text(arc_rt_wtf8_ffi:part(B, From, From + Size));
+        _ -> short_piece(?PIECE(B, From, Size), N)
+    end;
 substring({?STR_TAG, B, _, {Kind, Index}} = S, Start, N) ->
     From = byte_offset(S, Start),
     To = byte_offset(S, Start + N),
@@ -594,6 +620,18 @@ substring({?STR_TAG, B, _, Index} = S, Start, N) ->
         true -> {?STR_TAG, Part, N, sliced(Index, Start, From, N)}
     end.
 
+%% the N units of a text that isn't all ascii, at most a stride, out of wide text
+short_piece(Text, N) ->
+    Index = case narrow_length(Text, 0) of
+        wide ->
+            short_index(case arc_rt_wtf8_ffi:half_at(Text, 0) of
+                none -> astral;
+                _ -> half
+            end);
+        _ -> 0
+    end,
+    {?STR_TAG, Text, N, Index}.
+
 %% the index of the N units from Start, which is at byte From
 sliced(Ascii, Start, _, _) when is_integer(Ascii) -> Ascii - Start;
 sliced(Index, Start, From, N) ->
@@ -610,6 +648,19 @@ whole(Ascii) when is_integer(Ascii) -> {Ascii, Ascii, 0, <<Ascii:32>>};
 whole(Index) -> Index.
 
 concat(A, B) when is_binary(A), is_binary(B) -> ?JOINED(A, B);
+%% no half can meet another one in ascii
+concat({?STR_TAG, TA, LA, {Kind, Index} = Wide}, B) when is_binary(B) ->
+    Len = LA + byte_size(B),
+    {?STR_TAG, ?JOINED(TA, B), Len, case next_mark(Index) of
+        Next when Len =< ?STRIDE; Next > Len -> Wide;
+        Next -> {Kind, extended(Index, TA, LA, B, Next)}
+    end};
+concat(A, {?STR_TAG, TB, LB, {Kind, Index} = Wide}) when is_binary(A) ->
+    LA = byte_size(A),
+    {?STR_TAG, ?JOINED(A, TB), LA + LB, case LA + LB =< ?STRIDE of
+        true -> Wide;
+        false -> {Kind, after_ascii(LA, Index)}
+    end};
 concat({?STR_TAG, _, _, {_, _}} = A, B) -> wide_concat(A, B);
 concat(A, {?STR_TAG, _, _, {_, _}} = B) -> wide_concat(A, B);
 concat(A, {?STR_TAG, TB, LB, Index}) when is_binary(A) ->

@@ -857,13 +857,13 @@ fn shape_slots(values: List(JsVal)) -> types.ShapeSlots
 @external(erlang, "arc_rt_regexp_ffi", "captures")
 pub fn captures(subject: JsVal, groups: List(#(Int, Int))) -> List(JsVal)
 
-/// a string ready for any number of runs on it
-pub type Subject {
-  Subject(value: JsVal, text: String, well_formed: Bool, places: Places)
+/// what the matcher reads for a string that isn't all ascii
+type Subject {
+  Subject(text: String, well_formed: Bool, places: Places)
 }
 
 /// where the matcher finds in `text` what is in a string's own text
-pub type Places {
+type Places {
   InPlace
   /// `map` tells for a longer string, which this one is without its first `cut`
   /// bytes. Those are the first `cut_there` of what the matcher reads for that
@@ -876,22 +876,16 @@ const long_subject = 96
 
 /// goes through a long string once, and remembers it, so a loop over the matches
 /// in one doesn't do so at every match. Nor does one that cuts off what it matched
-pub fn subject(
+fn subject(
   st: Agent,
   program: types.RegExpProgram,
   value: JsVal,
 ) -> #(Subject, Agent) {
   let text = js_string.wtf8(value)
-  use <- bool.lazy_guard(js_string.is_ascii(value), fn() {
-    #(Subject(value:, text:, well_formed: True, places: InPlace), st)
-  })
   case reading(program, value) {
     AsItIs ->
       case string.byte_size(text) < long_subject {
-        True -> #(
-          Subject(value:, text:, well_formed: False, places: InPlace),
-          st,
-        )
+        True -> #(Subject(text:, well_formed: False, places: InPlace), st)
         False -> long_subject_of(st, value, text)
       }
     reading -> subject_with_stand_ins(st, reading, value, text)
@@ -914,7 +908,7 @@ fn long_subject_of(st: Agent, value: JsVal, text: String) -> #(Subject, Agent) {
       )
     False -> st
   }
-  #(Subject(value:, text:, well_formed:, places: InPlace), st)
+  #(Subject(text:, well_formed:, places: InPlace), st)
 }
 
 fn subject_with_stand_ins(
@@ -931,7 +925,7 @@ fn subject_with_stand_ins(
       let cut_there = there(seen.places, cut)
       let text = bytes.drop_start(seen.text, cut_there)
       let places = Moved(reading:, map: seen.places, cut:, cut_there:)
-      #(Subject(value:, text:, well_formed: True, places:), st)
+      #(Subject(text:, well_formed: True, places:), st)
     }
     False -> {
       let #(text_there, map) = stand_ins(text, reading)
@@ -944,7 +938,7 @@ fn subject_with_stand_ins(
           )
       }
       let places = Moved(reading:, map:, cut: 0, cut_there: 0)
-      #(Subject(value:, text: text_there, well_formed: True, places:), st)
+      #(Subject(text: text_there, well_formed: True, places:), st)
     }
   }
 }
@@ -984,10 +978,14 @@ pub fn find_long(
   s: JsVal,
   from: Int,
 ) -> #(Match, Agent) {
-  case compiled {
-    CompiledRegExp(program:, group_count:, sticky:, ..) -> {
-      let #(Subject(text:, well_formed:, places:, ..), st) =
-        subject(st, program, s)
+  case compiled, js_string.is_ascii(s) {
+    NotCompiled, _ -> #(NoMatch, st)
+    CompiledRegExp(program:, group_count:, sticky:, ..), True -> {
+      let text = js_string.wtf8(s)
+      #(run_on_text(program, group_count, text, from, sticky, True), st)
+    }
+    CompiledRegExp(program:, group_count:, sticky:, ..), False -> {
+      let #(Subject(text:, well_formed:, places:), st) = subject(st, program, s)
       let found = case places {
         InPlace ->
           run_on_text(program, group_count, text, from, sticky, well_formed)
@@ -1000,7 +998,6 @@ pub fn find_long(
       }
       #(found, st)
     }
-    NotCompiled -> #(NoMatch, st)
   }
 }
 
@@ -1013,10 +1010,14 @@ pub fn find_all(
   sticky sticky: Bool,
   at_most at_most: Int,
 ) -> #(List(Match), Agent) {
-  case compiled {
-    CompiledRegExp(program:, group_count:, ..) -> {
-      let #(Subject(text:, well_formed:, places:, ..), st) =
-        subject(st, program, s)
+  case compiled, js_string.is_ascii(s) {
+    NotCompiled, _ -> #([], st)
+    CompiledRegExp(program:, group_count:, ..), True -> {
+      let text = js_string.wtf8(s)
+      #(run_all_on_text(program, group_count, text, sticky, True, at_most), st)
+    }
+    CompiledRegExp(program:, group_count:, ..), False -> {
+      let #(Subject(text:, well_formed:, places:), st) = subject(st, program, s)
       let found = case places {
         InPlace ->
           run_all_on_text(
@@ -1034,7 +1035,6 @@ pub fn find_all(
       }
       #(found, st)
     }
-    NotCompiled -> #([], st)
   }
 }
 

@@ -29,6 +29,7 @@ import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/string
 
 pub fn symbol_match(
   st: Agent,
@@ -416,8 +417,10 @@ pub fn split_known(
   lim: Int,
 ) -> #(JsVal, Agent) {
   use <- bool.lazy_guard(lim == 0, fn() { realm_ops.new_array(st, []) })
-  let #(pieces, last, st) = split_plain(st, compiled, s, lim)
-  let st = update_legacy_statics(st, js_string.wtf8(s), last)
+  let text = js_string.wtf8(s)
+  let #(pieces, last, st) =
+    split_plain(st, compiled, s, string.byte_size(text), lim)
+  let st = update_legacy_statics(st, text, last)
   realm_ops.new_array(st, list.reverse(pieces))
 }
 
@@ -434,11 +437,11 @@ fn split_plain(
   st: Agent,
   compiled: CompiledRegExp,
   s: JsVal,
+  size: Int,
   lim: Int,
 ) -> #(List(JsVal), Match, Agent) {
   // a limit counts pieces, and each match makes one except for an empty one right
   // after the last
-  let size = js_string.byte_size(s)
   let at_most = case size {
     0 -> 1
     _ -> 2 * lim + 1

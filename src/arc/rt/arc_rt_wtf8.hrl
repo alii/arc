@@ -8,8 +8,8 @@
 -define(HIGH_HALF(C), (16#D7C0 + ((C) bsr 10))).
 -define(LOW_HALF(C), (16#DC00 + ((C) band 16#3FF))).
 -define(WHOLE(High, Low), (((High) bsl 10) + (Low) - 16#35FDC00)).
--define(IS_HIGH_HALF(U), ((U) band 16#FC00 =:= 16#D800)).
--define(IS_LOW_HALF(U), ((U) band 16#FC00 =:= 16#DC00)).
+-define(IS_HIGH_HALF(U), ((U) bsr 10 =:= 16#36)).
+-define(IS_LOW_HALF(U), ((U) bsr 10 =:= 16#37)).
 -define(IS_HALF(C), ((C) >= 16#D800 andalso (C) =< 16#DFFF)).
 
 %% half U as the segments of a binary. In a pattern its bits come in two parts, the
