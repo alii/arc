@@ -1031,10 +1031,13 @@ const shims = {
   }),
   "internal/encoding": () => {
     const has = loop.modules.has("spark:encoding");
-    const { TextEncoder, TextDecoder } = has ? loop.modules.load("spark:encoding") : {};
+    const { TextEncoder, TextDecoder, getEncodingFromLabel } = has
+      ? loop.modules.load("spark:encoding")
+      : {};
     return {
       TextEncoder,
       TextDecoder,
+      getEncodingFromLabel,
       getUtf8Decoder: () => new TextDecoder(),
     };
   },
