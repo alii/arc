@@ -77,12 +77,14 @@
 %% when that closure takes the top in T; then, when Start loads registers
 %% first, the closure for pc 1; then whether this is a first draft, to be built
 %% again once a run has shown what its code works on; then whether any op asks for
-%% the call's arguments; then its moved parameters, see moved_parameters/1
+%% the call's arguments; then its moved parameters, see moved_parameters/1; then what
+%% ?LOCALS:runs/1 found
 -define(TABLE_PCS, 1).
 -define(TABLE_FIRST, 2).
 -define(TABLE_DRAFT, 3).
 -define(TABLE_READS_ARGUMENTS, 4).
 -define(TABLE_MOVED, 5).
+-define(TABLE_RUNS, 6).
 
 %% a call site's mode says what to keep of the caller: no registers, the first
 %% four for a function that uses no more, or all of them
@@ -110,6 +112,7 @@
 -define(CORE, arc_interp_thread_ffi).
 -define(ARITH, arc_interp_thread_arith_ffi).
 -define(PROPS, arc_interp_thread_props_ffi).
+-define(LOCALS, arc_interp_thread_locals_ffi).
 -define(CALLS, arc_interp_thread_calls_ffi).
 -define(ITER, arc_interp_thread_iter_ffi).
 

@@ -15,12 +15,23 @@ import gleam/set.{type Set}
 pub fn assign_regs(
   code: tuple_array.TupleArray(Op),
   pinned: Set(Int),
+  // how many slots the tuple has
+  size: Int,
 ) -> bytecode.Regs {
   let ops = tuple_array.to_list(code)
   let depths = loop_depths(ops)
+  let write_cost = int.clamp(size / 4, 8, 64)
   // rewritten is what ops that only know the tuple write
   let #(scores, rewritten) =
-    score_slots(ops, depths, 1, cold_pcs(code), dict.new(), set.new())
+    score_slots(
+      ops,
+      depths,
+      1,
+      cold_pcs(code),
+      write_cost,
+      dict.new(),
+      set.new(),
+    )
   let picked =
     dict.to_list(scores)
     |> list.filter(fn(e) {
@@ -45,23 +56,25 @@ pub fn assign_regs(
     [#(a, _), #(b, _), #(c, _)] ->
       bytecode.Regs(a, b, c, none, none, none, none, none)
     [#(a, _), #(b, _), #(c, _), #(d, _), ..more] -> {
-      let #(e, f, g, h) = more_regs(more, ops, depths)
+      let #(e, f, g, h) = more_regs(more, ops, depths, size)
       bytecode.Regs(a, b, c, d, e, f, g, h)
     }
   }
 }
 
 // a call saves four registers, or all eight for a function that uses more than
-// four, so those have to be written more often than calls are made
+// four, so those have to save more copying of the tuple than calls add
 fn more_regs(
   more: List(#(Int, SlotScore)),
   ops: List(Op),
   depths: List(Int),
+  size: Int,
 ) -> #(Int, Int, Int, Int) {
   let none = bytecode.no_register
   let written = list.filter(more, fn(e) { { e.1 }.writes > 0 }) |> list.take(4)
   let writes = list.fold(written, 0, fn(sum, e) { sum + { e.1 }.writes })
-  use <- bool.lazy_guard(writes <= call_weight(ops, depths, 0), fn() {
+  let saved = writes * int.max(1, size / 8)
+  use <- bool.lazy_guard(saved <= call_weight(ops, depths, 0), fn() {
     #(none, none, none, none)
   })
   case written {
@@ -154,6 +167,7 @@ fn score_slots(
   depths: List(Int),
   pc: Int,
   cold: Set(Int),
+  write_cost: Int,
   scores: Dict(Int, SlotScore),
   rewritten: Set(Int),
 ) -> #(Dict(Int, SlotScore), Set(Int)) {
@@ -171,14 +185,15 @@ fn score_slots(
             dict.get(scores, slot)
             |> result.unwrap(SlotScore(score: 0, writes: 0))
           let score = case is_write, reads_by_literal(op) && slot <= 8 {
-            True, _ -> SlotScore(score: score + w * 8, writes: writes + w)
+            True, _ ->
+              SlotScore(score: score + w * write_cost, writes: writes + w)
             False, True -> SlotScore(score: score + w, writes:)
             False, False -> SlotScore(score: score + w * 3, writes:)
           }
           dict.insert(scores, slot, score)
         })
       let rewritten = list.fold(opcode.pinned_slots(op), rewritten, set.insert)
-      score_slots(ops, depths, pc + 1, cold, scores, rewritten)
+      score_slots(ops, depths, pc + 1, cold, write_cost, scores, rewritten)
     }
     _, _ -> #(scores, rewritten)
   }
