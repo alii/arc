@@ -76,6 +76,16 @@ pub fn getters_run_in_order_and_see_what_came_before_test() {
     == "'b, [[\"a\",1],[\"b\",2],[\"c\",\"changed\"]], b, [[\"a\",1],[\"b\",2],[\"c\",\"changed\"]], b, [[\"b\",2],[\"c\",\"changed\"]], b, 1,2,changed, b, a,1,b,2,c,changed, [[\"a\",1],[\"c\",3]]'"
 }
 
+pub fn an_own_proto_key_among_many_sets_the_prototype_test() {
+  assert logged(
+      "const many = (own) => JSON.parse('{' + own + Array.from({ length: 80 }, (_, i) => '\"k' + i + '\":1').join() + '}');
+  for (let i = 0; i < 3; i++) Object.assign({}, many(''));
+  const from = many('\"__proto__\":{\"z\":1},');
+  for (const o of [Object.assign({}, from), Object.assign({ q: 1 }, from), Object.assign(Object.create(null), from), { ...from }]) log(Object.hasOwn(o, '__proto__'), o.z, Object.keys(o).length);",
+    )
+    == "'false 1 80, false 1 81, true  81, true  81'"
+}
+
 pub fn assign_to_and_from_all_sorts_test() {
   assert logged(
       "log(show(Object.assign([1, 2], { 0: 5, x: 1 })), show(Object.assign({ a: 1 }, null, undefined, 'hi', 5, true, [7, 8, 9])));
