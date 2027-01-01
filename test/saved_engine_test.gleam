@@ -1,0 +1,201 @@
+import arc/engine.{type Engine, Returned}
+import arc/rt/gc as rt_gc
+import arc/rt/snapshot.{IncompatibleSnapshot}
+import gleam/bit_array
+import rt_helpers
+
+fn run(eng: Engine(Nil), source: String) -> #(String, Engine(Nil)) {
+  let assert Ok(#(Returned(value), eng)) = engine.eval(eng, source)
+  #(engine.inspect(eng, value), eng)
+}
+
+fn started(source: String) -> Engine(Nil) {
+  let eng = engine.new() |> engine.with_host_hooks(rt_helpers.quiet_hooks())
+  let #(_, eng) = run(eng, source)
+  eng
+}
+
+fn saved(eng: Engine(Nil)) -> BitArray {
+  let assert Ok(data) = engine.serialize(eng)
+  data
+}
+
+fn loaded(data: BitArray) -> Engine(Nil) {
+  let assert Ok(eng) = engine.deserialize(data)
+  engine.with_host_hooks(eng, rt_helpers.quiet_hooks())
+}
+
+/// what `source` leaves must say `after` the same of itself, saved or not
+fn same_after_saving(source: String, after: String) -> String {
+  let eng = started(source)
+  let #(expected, _) = run(eng, after)
+  let #(seen, _) = run(loaded(saved(eng)), after)
+  assert seen == expected
+  seen
+}
+
+@external(erlang, "erts_debug", "size_shared")
+fn words(term: a) -> Int
+
+/// without the builtins, which every engine has in common
+fn own_words(eng: Engine(Nil)) -> Int {
+  let fresh: Engine(Nil) = engine.new()
+  words(#(fresh, eng)) - words(fresh)
+}
+
+pub fn only_what_an_engine_adds_is_saved_test() {
+  let fresh: Engine(Nil) = engine.new()
+  assert bit_array.byte_size(saved(fresh)) < 500
+  assert own_words(loaded(saved(fresh))) < 500
+  let counter = started("var n = 0; function f() { return ++n } f()")
+  assert bit_array.byte_size(saved(counter)) < 2000
+  assert own_words(loaded(saved(counter))) < 2000
+}
+
+pub fn closures_still_share_their_code_test() {
+  let eng =
+    started(
+      "var all = [];
+       function make(i) {
+         return function (x) { let t = 0; for (let j = 0; j < x; j++) t += j * i; return t }
+       }
+       for (let i = 0; i < 1000; i++) all.push(make(i));
+       0",
+    )
+  let back = loaded(saved(eng))
+  assert own_words(back) < own_words(eng) * 5 / 4
+  let #(seen, _) = run(back, "all[0](4) + ',' + all[3](4) + ',' + all[999](4)")
+  assert seen == "'0,18,5994'"
+}
+
+pub fn saving_again_gives_the_same_bytes_test() {
+  let data = saved(started("var o = { a: [1, 2], f() { return this.a } }; 0"))
+  assert saved(loaded(data)) == data
+}
+
+pub fn functions_named_as_they_run_keep_their_names_test() {
+  assert same_after_saving(
+      "var make = (key) => class { static [key]() { return 1 } }[key];
+       var made = [make('a'), make('b'), make('a'), new Function('return 2')]; 0",
+      "made.map((f) => f.name + f()).join()",
+    )
+    == "'a1,b1,a1,anonymous2'"
+}
+
+pub fn classes_and_control_flow_come_back_test() {
+  let seen =
+    same_after_saving(
+      "class Base { static #n = 1; #x = 1.5; get x() { return this.#x } set x(v) { this.#x = v }
+         static next() { return ++Base.#n } has(o) { return #x in o } }
+       class Sub extends Base { constructor() { super(); this.z = -0 } get x() { return super.x + 1 } set x(v) { super.x = v } }
+       function all(a, { b, ...c }, ...d) {
+         label: for (const k of a) { switch (k) { case 1: continue label; case 'two': break label; default: delete c.q } }
+         try { null.x } catch ({ name }) { return [name, b, Object.keys(c), d, a?.[0], `t${b}`, 10n ** 20n, /r+/g.source, typeof nope] }
+         finally { d.push(a.length) }
+       }
+       var describe = () => {
+         const s = new Sub(); s['y' + 1] = 2; s.x = 5;
+         const tag = (parts, ...vs) => parts.raw.join('|') + vs;
+         return [s.x, Object.is(s.z, -0), s.y1, s.has(s), s.has({}), Base.next(), tag`a${1}b`,
+           all([1, 'two', 3], { b: 2, q: 3, r: 4 }, 7).map(String).join(';')].join();
+       }; 0",
+      "describe()",
+    )
+  assert seen
+    == "'6,true,2,true,false,2,a|b1,TypeError;2;q,r;7,3;1;t2;100000000000000000000;r+;undefined'"
+}
+
+pub fn parked_functions_go_on_test() {
+  let eng =
+    started(
+      "function* count(n) { try { while (true) n += (yield n) ?? 1 } finally { log.push('closed') } }
+       var log = [];
+       var g = count(1); g.next(); g.next(5);
+       async function* pairs() { for (let i = 0; i < 3; i++) yield [i, await i * 2] }
+       var p = pairs(); p.next().then((r) => log.push(String(r.value)));
+       var open; var gate = new Promise((resolve) => { open = resolve });
+       (async () => { const local = 'kept'; log.push(local + await gate) })();
+       0",
+    )
+  let #(_, eng) =
+    run(
+      loaded(saved(eng)),
+      "log.push(g.next(10).value, g.return(3).value);
+       p.next().then((r) => log.push(String(r.value))); open('!'); 0",
+    )
+  let #(seen, _) = run(eng, "log.sort().join(' ')")
+  assert seen == "'0,0 1,2 16 3 closed kept!'"
+}
+
+pub fn changed_builtins_stay_changed_test() {
+  assert same_after_saving(
+      "delete Math.max; delete globalThis.escape; Math.min = () => 'mine';
+       Array.prototype.first = function () { return this[0] };
+       Object.defineProperty(String.prototype, 'loud', { get() { return this.toUpperCase() } });
+       Object.freeze(JSON); Map.prototype.extra = Symbol.for('extra');
+       Object.setPrototypeOf(Reflect, Array.prototype); 0",
+      "[typeof Math.max, typeof escape, Math.min(), [7].first(), 'a'.loud, Object.isFrozen(JSON),
+        new Map().extra === Symbol.for('extra'), Reflect.first === [].first, Math.abs(-2)].join()",
+    )
+    == "'undefined,undefined,mine,7,A,true,true,true,2'"
+}
+
+pub fn a_loaded_engine_grows_and_collects_test() {
+  let back =
+    loaded(saved(started("var keep = { list: [1, 2, 3] }; var made = []; 0")))
+  let #(last, back) =
+    run(
+      back,
+      "for (let i = 0; i < 20000; i++) made = [{ i, pad: [i] }]; made[0].i",
+    )
+  assert last == "19999"
+  let fresh: Engine(Nil) = engine.new()
+  let live = fn(eng) {
+    rt_gc.stats(engine.agent(engine.collect_garbage(eng))).live_count
+  }
+  assert live(back) < live(fresh) + 200
+  let #(seen, _) = run(back, "keep.list.join() + [3, 1, 2].sort()")
+  assert seen == "'1,2,31,2,3'"
+}
+
+pub fn an_engine_saved_over_other_builtins_is_refused_test() {
+  let assert <<"arc-engine":utf8, version:32, print:128, rest:bits>> =
+    saved(started("var n = 1; n"))
+  let other = <<"arc-engine":utf8, version:32, { print + 1 }:128, rest:bits>>
+  let result: Result(Engine(Nil), _) = engine.deserialize(other)
+  assert result == Error(IncompatibleSnapshot)
+}
+
+@external(erlang, "rt_helpers_ffi", "in_another_process")
+fn in_another_process(work: fn() -> a) -> a
+
+pub fn engines_made_from_a_shared_one_go_their_own_ways_test() {
+  let shared =
+    started("var n = 1; function bump() { return ++n } var made = []; 0")
+    |> engine.share("saved_engine_test.ways")
+  let bumped = fn(source) {
+    use <- in_another_process
+    let #(_, eng) =
+      run(shared, "for (let i = 0; i < 20000; i++) made = [{ i }]; 0")
+    run(engine.collect_garbage(eng), source <> "; n").0
+  }
+  assert bumped("bump()") == "2"
+  assert bumped("bump(); bump()") == "3"
+  assert run(shared, "n").0 == "1"
+}
+
+pub fn sharing_another_as_the_same_name_leaves_the_first_working_test() {
+  let name = "saved_engine_test.twice"
+  let first = started("var who = { is: 'first' }; 0") |> engine.share(name)
+  let second = started("var who = { is: 'second' }; 0") |> engine.share(name)
+  assert run(first, "who.is").0 == "'first'"
+  assert run(second, "who.is").0 == "'second'"
+}
+
+pub fn a_shared_engine_can_be_saved_test() {
+  let shared =
+    started("var o = { a: 1 }; function f() { return o.a++ } f()")
+    |> engine.share("saved_engine_test.saved")
+  let #(_, eng) = run(shared, "f()")
+  assert run(loaded(saved(eng)), "f() + ',' + o.a").0 == "'3,4'"
+}

@@ -38,3 +38,8 @@ pub fn keep_marked(
 
 @external(erlang, "arc_rt_arena_ffi", "diff_below")
 pub fn diff_below(watermark: Int, old: Arena(a), new: Arena(a)) -> List(Int)
+
+/// the cells of `new` that are not in `old` just so, by id. One from below the
+/// watermark that has been freed since answers the untyped free marker
+@external(erlang, "arc_rt_arena_ffi", "changes")
+pub fn changes(watermark: Int, old: Arena(a), new: Arena(a)) -> List(#(Int, a))

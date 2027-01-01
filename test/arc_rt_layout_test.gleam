@@ -26,10 +26,10 @@ import arc/rt/types.{
   ArgumentsObj, ArrayObj, BirthPending, BirthSettled, BoundFn, BytecodeFn,
   CompiledFn, DataProperty, Dense, DirectEntry, GlobalObj, Handle,
   IteratorRecord, KHandle, MapObj, ModuleNamespace, NativeFn, NoElements,
-  Ordinary, ProxyObj, ResumeCompiled, ResumeFrame, ReturnThis, SBox, SObject,
-  SShapedObject, SetObj, ShapeDesc, Sparse, StepAwait, StepReturn, StepThrow,
-  StepYield, Store, StringKey, StringObj, SymbolKey, TypedArrayObj, mk_int,
-  plain_object,
+  Ordinary, ProxyObj, ResumeCompiled, ResumeFrame, ReturnThis, SAsyncContext,
+  SAsyncGen, SBox, SGenerator, SObject, SShapedObject, SetObj, ShapeDesc, Sparse,
+  StepAwait, StepReturn, StepThrow, StepYield, Store, StringKey, StringObj,
+  SymbolKey, TypedArrayObj, mk_int, plain_object,
 }
 import arc/rt/val as rt_val
 import erlang_kernels
@@ -243,7 +243,12 @@ pub fn func_template_test() {
   assert at(script, "FUNCTEMPLATE_NAME") == dyn(script.name)
   assert at(script, "FUNCTEMPLATE_BYTECODE") == dyn(script.bytecode)
   assert at(script, "FUNCTEMPLATE_FUNCTIONS") == dyn(script.functions)
+  assert at(script, "FUNCTEMPLATE_ENV_DESCRIPTORS")
+    == dyn(script.env_descriptors)
   assert at(script, "FUNCTEMPLATE_LEXICAL") == dyn(script.lexical)
+  assert at(script, "FUNCTEMPLATE_REGS") == dyn(script.regs)
+  assert at(script, "FUNCTEMPLATE_CODE") == dyn(script.code)
+  assert at(script, "FUNCTEMPLATE_ID") == dyn(script.id)
   assert bytecode.shared(script) == script
 }
 
@@ -832,6 +837,21 @@ pub fn step_and_resume_test() {
   let parked = ResumeFrame(frame: suspended_frame("F"))
   assert tag_of(parked) == tag("RESUMEFRAME_TAG")
   assert element_of(2, dyn(parked)) == dyn("F")
+  let generator = SGenerator(state: types.GenSuspendedYield, resume: parked)
+  assert tag_of(generator) == tag("SGENERATOR_TAG")
+  assert element_of(3, dyn(generator)) == dyn(parked)
+  let async_generator =
+    SAsyncGen(
+      state: types.AsyncGenSuspendedYield,
+      resume: parked,
+      front: [],
+      back: [],
+    )
+  assert tag_of(async_generator) == tag("SASYNCGEN_TAG")
+  assert element_of(3, dyn(async_generator)) == dyn(parked)
+  let waiting = SAsyncContext(resume: parked, promise: Handle(7))
+  assert tag_of(waiting) == tag("SASYNCCONTEXT_TAG")
+  assert element_of(2, dyn(waiting)) == dyn(parked)
   assert tag_of(StepReturn(v)) == tag("STEP_RETURN")
   assert element_of(2, dyn(StepReturn(v))) == dyn(v)
   assert tag_of(StepThrow(v)) == tag("STEP_THROW")
@@ -960,6 +980,7 @@ pub fn bytecode_function_kernels_miss_test() {
     )
   assert tag_of(kind) == tag("BYTECODEFN_TAG")
   assert size_of(kind) == idx("BYTECODEFN_SIZE")
+  assert at(kind, "BYTECODEFN_TEMPLATE") == dyn(kind.template)
   assert at(kind, "BYTECODEFN_BIRTH") == tag("BIRTH_SETTLED")
   let #(fh, st) =
     rt_store.cell_new(

@@ -120,6 +120,10 @@
 -define(SBOX_TAG, s_box).
 -define(SBOX_VALUE, 2).
 
+-define(SGENERATOR_TAG, s_generator).
+-define(SASYNCGEN_TAG, s_async_gen).
+-define(SASYNCCONTEXT_TAG, s_async_context).
+
 -define(SOBJECT_TAG, s_object).
 -define(SOBJECT_KIND, 2).
 -define(SOBJECT_PROTO, 3).
@@ -178,6 +182,7 @@
 -define(DIRECT_ENTRY_SIZE, 4).
 
 -define(BYTECODEFN_TAG, bytecode_fn).
+-define(BYTECODEFN_TEMPLATE, 2).
 -define(BYTECODEFN_BIRTH, 9).
 -define(BYTECODEFN_SIZE, 9).
 
@@ -185,7 +190,11 @@
 -define(FUNCTEMPLATE_NAME, 2).
 -define(FUNCTEMPLATE_BYTECODE, 6).
 -define(FUNCTEMPLATE_FUNCTIONS, 8).
+-define(FUNCTEMPLATE_ENV_DESCRIPTORS, 9).
 -define(FUNCTEMPLATE_LEXICAL, 18).
+-define(FUNCTEMPLATE_REGS, 20).
+-define(FUNCTEMPLATE_CODE, 22).
+-define(FUNCTEMPLATE_ID, 23).
 -define(FUNCTEMPLATE_SIZE, 23).
 
 -define(BIRTH_SETTLED, birth_settled).
@@ -361,6 +370,7 @@
 -define(STEP_AWAIT, step_await).
 -define(RESUMECOMPILED_TAG, resume_compiled).
 -define(RESUMEFRAME_TAG, resume_frame).
+-define(SUSPENDEDFRAME_TEMPLATE, 2).
 -define(ITERATORRECORD_TAG, iterator_record).
 -define(ARC_ITER, arc_iter).
 %% IterView

@@ -1,6 +1,6 @@
 -module(rt_helpers_ffi).
 -export([record/1, recorded/0, counter_state_machine/0, reductions/1,
-         improper_list/1]).
+         improper_list/1, in_another_process/1]).
 
 record(Term) ->
     self() ! {rt_test_record, Term},
@@ -26,3 +26,10 @@ reductions(Run) ->
     After - Before.
 
 improper_list(Head) -> [Head | <<"tail">>].
+
+in_another_process(Work) ->
+    {Pid, Monitor} = spawn_monitor(fun() -> exit({done, Work()}) end),
+    receive
+        {'DOWN', Monitor, process, Pid, {done, Result}} -> Result;
+        {'DOWN', Monitor, process, Pid, Reason} -> exit(Reason)
+    end.
