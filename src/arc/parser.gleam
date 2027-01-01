@@ -159,8 +159,11 @@ type PrivateNameRef {
   PrivateNameRef(name: String, class_depth: Int, pos: Int)
 }
 
-// a new one is made at every token, so it holds only what most tokens need.
-// The rest is in `unit`
+// A new one is made at every token, so it holds only what most tokens need.
+// The rest is in `unit`.
+// erlc reads a field of one fast only while it knows each comes from this
+// module, and forgets that for all of them once a callback takes a parser as
+// its argument, or a function of another module returns one
 type Parser {
   Parser(
     // bounded prefetch window, not the whole file
@@ -5156,10 +5159,17 @@ fn parse_identifier(p: Parser) -> #(Parser, ast.Expression) {
   let name = peek_value(p)
   // §13.1.1 identifier reference early errors
   check_name(p, name, ReferenceName, escaped: peek_had_escape(p))
-  case peek_at(p, 1), name {
-    // the only bare #x
-    In, "#" <> _ -> identifier_reference(note_private_ref(p, name))
-    _, _ -> identifier_reference(p)
+  case peek_at(p, 1) {
+    In -> parse_name_before_in(p, name)
+    _ -> identifier_reference(p)
+  }
+}
+
+// `#x in object` is the only place for a bare #x
+fn parse_name_before_in(p: Parser, name: String) -> #(Parser, ast.Expression) {
+  case name {
+    "#" <> _ -> identifier_reference(note_private_ref(p, name))
+    _ -> identifier_reference(p)
   }
 }
 
