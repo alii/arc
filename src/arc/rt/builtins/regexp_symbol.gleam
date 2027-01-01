@@ -1,17 +1,17 @@
 // §22.2.6 regexp.prototype [symbol.*] methods and the regexp string iterator
 
-import arc/bytecode/key.{type PropertyKey, Index}
+import arc/bytecode/key.{Index}
 import arc/bytecode/names
 import arc/internal/bytes
 import arc/rt/async as rt_async
 import arc/rt/builtins/helpers
 import arc/rt/builtins/realm_ops
 import arc/rt/builtins/regexp.{
-  type Match, type Subject, Match, NoMatch, exec_ready, groups_object, has_flag,
-  is_handle, plain_matcher, read_flags, ready_to_run, require_object,
-  reset_last_index, set_last_index, species_constructor, update_legacy_statics,
+  type Match, type Subject, Match, NoMatch, exec_ready, has_flag, is_handle,
+  plain_matcher, read_flags, ready_to_run, require_object, reset_last_index,
+  set_last_index, species_constructor, update_legacy_statics,
 }
-import arc/rt/builtins/substitution
+import arc/rt/builtins/replace.{type Replacer, Found}
 import arc/rt/call as rt_call
 import arc/rt/js_string
 import arc/rt/limits
@@ -20,18 +20,16 @@ import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type CompiledRegExp, type Handle, type JsVal,
-  type MatchAllStep, CompiledRegExp, GroupNames, KHandle, KNull, KUndef,
-  MatchByExec, MatchFrom, MatchesDone, NoGroupNames, NotCompiled,
-  RegExpStringIterator, SObject, StringKey, classify, mk_built_string, mk_int,
-  mk_null, mk_object, mk_string, mk_undefined, plain_object,
+  type MatchAllStep, CompiledRegExp, KHandle, KNull, KUndef, MatchByExec,
+  MatchFrom, MatchesDone, NotCompiled, RegExpStringIterator, SObject, StringKey,
+  classify, mk_built_string, mk_int, mk_null, mk_object, mk_string, mk_undefined,
+  plain_object,
 }
-import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/result
 import gleam/string
 
 pub fn symbol_match(
@@ -78,7 +76,12 @@ fn all_matches(
   let st = reset_last_index(st, h)
   let #(subject, st) = regexp.subject(st, s)
   let hits =
-    scan(compiled, subject, sticky: is_sticky(compiled), from: 0, acc: [])
+    regexp.find_all(
+      compiled,
+      subject,
+      sticky: is_sticky(compiled),
+      at_most: limits.max_string_bytes,
+    )
   let st = case hits {
     [last, ..] -> update_legacy_statics(st, subject.text, last)
     [] -> st
@@ -97,24 +100,6 @@ fn is_sticky(compiled: CompiledRegExp) -> Bool {
   case compiled {
     CompiledRegExp(sticky:, ..) -> sticky
     NotCompiled -> False
-  }
-}
-
-fn scan(
-  compiled: CompiledRegExp,
-  subject: Subject,
-  sticky sticky: Bool,
-  from from: Int,
-  acc acc: List(Match),
-) -> List(Match) {
-  case regexp.find(compiled, subject, from:, sticky:) {
-    NoMatch -> acc
-    Match(whole: #(start, 0), ..) as hit -> {
-      let from = bytes.next_char_boundary(subject.text, start)
-      scan(compiled, subject, sticky:, from:, acc: [hit, ..acc])
-    }
-    Match(whole: #(start, size), ..) as hit ->
-      scan(compiled, subject, sticky:, from: start + size, acc: [hit, ..acc])
   }
 }
 
@@ -215,36 +200,6 @@ fn set_unless_same_value(
   }
 }
 
-type Replacer {
-  FunctionalReplacer(fun: JsVal)
-  // a template with no $ in it
-  LiteralReplacer(text: String)
-  TemplateReplacer(
-    with_named: List(substitution.NamedSegment),
-    without_named: List(substitution.PlainSegment),
-  )
-  // a template in which every `$<name>` is the number of a group
-  NumberedReplacer(segments: List(substitution.PlainSegment))
-}
-
-fn read_replacer(st: Agent, replace_value: JsVal) -> #(Replacer, Agent) {
-  case rt_val.is_callable(st, replace_value) {
-    True -> #(FunctionalReplacer(replace_value), st)
-    False -> {
-      let #(template, st) = rt_val.to_string(st, replace_value)
-      let replacer = case utf8.has_byte(template, 0x24) {
-        False -> LiteralReplacer(template)
-        True ->
-          TemplateReplacer(
-            substitution.tokenize_named(template),
-            substitution.tokenize_plain(template),
-          )
-      }
-      #(replacer, st)
-    }
-  }
-}
-
 pub fn symbol_replace(
   st: Agent,
   this: JsVal,
@@ -252,12 +207,12 @@ pub fn symbol_replace(
 ) -> #(JsVal, Agent) {
   let h = require_object(st, this, "[Symbol.replace]")
   let #(s, st) = rt_val.to_js_string(st, helpers.first_arg_or_undefined(args))
-  let #(replacer, st) = read_replacer(st, helpers.arg_at(args, 1))
+  let #(replacer, st) = replace.replacer(st, helpers.arg_at(args, 1))
   let #(plain, st) = plain_matcher(st, h)
   case plain {
     Some(CompiledRegExp(global: True, ..) as compiled) -> {
       let #(hits, subject, st) = all_matches(st, h, compiled, s)
-      replace_matches(st, compiled, list.reverse(hits), subject.value, replacer)
+      replace.matches(st, compiled, list.reverse(hits), subject.value, replacer)
     }
     Some(_) -> {
       let #(compiled, last_index, st) = ready_to_run(st, h)
@@ -266,7 +221,7 @@ pub fn symbol_replace(
         NoMatch -> #(s, st)
         Match(..) -> {
           let st = update_legacy_statics(st, js_string.text(s), found)
-          replace_matches(st, compiled, [found], s, replacer)
+          replace.matches(st, compiled, [found], s, replacer)
         }
       }
     }
@@ -286,103 +241,6 @@ pub fn symbol_replace(
         }
       }
       process_replace_results(st, results, s, replacer, 0, "")
-    }
-  }
-}
-
-fn replace_matches(
-  st: Agent,
-  compiled: CompiledRegExp,
-  hits: List(Match),
-  s: JsVal,
-  replacer: Replacer,
-) -> #(JsVal, Agent) {
-  case hits, replacer {
-    [], _ -> #(s, st)
-    _, LiteralReplacer(replacement) -> #(
-      mk_built_string(replace_spans(js_string.text(s), hits, replacement)),
-      st,
-    )
-    _, _ -> {
-      let replacer = with_names_numbered(compiled, replacer)
-      replace_each(st, compiled, hits, s, replacer, 0, "")
-    }
-  }
-}
-
-// a template can do without the `groups` object, unless two groups have a name
-// in it and only the match says which of them it stands for
-fn with_names_numbered(
-  compiled: CompiledRegExp,
-  replacer: Replacer,
-) -> Replacer {
-  case replacer, compiled {
-    TemplateReplacer(without_named:, ..),
-      CompiledRegExp(names: NoGroupNames, ..)
-    -> NumberedReplacer(without_named)
-    TemplateReplacer(with_named:, ..),
-      CompiledRegExp(names: GroupNames(names:, ..), ..)
-    ->
-      list.try_map(with_named, numbered(_, names))
-      |> result.map(NumberedReplacer)
-      |> result.unwrap(replacer)
-    _, _ -> replacer
-  }
-}
-
-fn numbered(
-  segment: substitution.NamedSegment,
-  names: List(#(PropertyKey, List(Int))),
-) -> Result(substitution.PlainSegment, Nil) {
-  case segment {
-    substitution.Plain(segment) -> Ok(segment)
-    substitution.NamedGroupSegment(name) ->
-      case list.key_find(names, key.named(name)) {
-        Ok([group]) -> Ok(substitution.CaptureSegment(group))
-        Ok(_) -> Error(Nil)
-        Error(Nil) -> Ok(substitution.LiteralSegment(""))
-      }
-  }
-}
-
-@external(erlang, "arc_rt_regexp_ffi", "replace_spans")
-fn replace_spans(text: String, hits: List(Match), replacement: String) -> String
-
-// `from` is a byte offset
-fn replace_each(
-  st: Agent,
-  compiled: CompiledRegExp,
-  hits: List(Match),
-  s: JsVal,
-  replacer: Replacer,
-  from: Int,
-  acc: String,
-) -> #(JsVal, Agent) {
-  let text = js_string.text(s)
-  case hits {
-    [] | [NoMatch, ..] -> #(
-      mk_built_string(acc <> bytes.drop_start(text, from)),
-      st,
-    )
-    [Match(whole: #(start, size), groups:), ..rest] -> {
-      let captures = regexp.captures(s, groups)
-      let #(named_captures, st) = case replacer {
-        NumberedReplacer(_) -> #(mk_undefined(), st)
-        _ -> groups_object(st, compiled, captures)
-      }
-      let #(replacement, st) =
-        compute_replacement(
-          st,
-          js_string.byte_slice(s, start, size),
-          s,
-          js_string.index_at(s, start),
-          captures,
-          named_captures,
-          replacer,
-        )
-      let kept = bytes.unsafe_slice(text, from, start - from)
-      let acc = acc <> kept <> replacement
-      replace_each(st, compiled, rest, s, replacer, start + size, acc)
     }
   }
 }
@@ -416,7 +274,10 @@ fn process_replace_results(
   acc: String,
 ) -> #(JsVal, Agent) {
   case results {
-    [] -> #(mk_built_string(acc <> text_from(s, next_pos)), st)
+    [] -> {
+      let text = replace.added(st, acc, text_from(s, next_pos))
+      #(mk_built_string(text), st)
+    }
     [result, ..rest] -> {
       let #(len_v, st) = rt_val.get_named(st, result, names.length, None)
       let #(result_length, st) = rt_val.to_length(st, len_v)
@@ -431,26 +292,20 @@ fn process_replace_results(
       let #(named_captures, st) =
         rt_val.get_named(st, result, names.groups, None)
       let #(replacement, st) =
-        compute_replacement(
+        replace.one(
           st,
-          matched,
-          s,
-          position,
-          captures,
-          named_captures,
+          Found(matched:, s:, position:, captures:, named_captures:),
           replacer,
         )
       case position >= next_pos {
         True -> {
           let kept = js_string.substring(s, next_pos, position - next_pos)
-          process_replace_results(
-            st,
-            rest,
-            s,
-            replacer,
-            position + js_string.length(matched),
-            acc <> js_string.text(kept) <> replacement,
-          )
+          let acc =
+            st
+            |> replace.added(acc, js_string.text(kept))
+            |> replace.added(st, _, replacement)
+          let next_pos = position + js_string.length(matched)
+          process_replace_results(st, rest, s, replacer, next_pos, acc)
         }
         False -> process_replace_results(st, rest, s, replacer, next_pos, acc)
       }
@@ -479,122 +334,6 @@ fn collect_coerced_captures(
       }
       collect_coerced_captures(st, result, n + 1, n_captures, [cap, ..acc])
     }
-  }
-}
-
-fn compute_replacement(
-  st: Agent,
-  matched: JsVal,
-  s: JsVal,
-  position: Int,
-  captures: List(JsVal),
-  named_captures: JsVal,
-  replacer: Replacer,
-) -> #(String, Agent) {
-  case replacer {
-    FunctionalReplacer(fun) -> {
-      let last = case classify(named_captures) {
-        KUndef -> [mk_int(position), s]
-        _ -> [mk_int(position), s, named_captures]
-      }
-      let call_args = [matched, ..list.append(captures, last)]
-      let store = st.store
-      let #(result, st) = store.ops.call(st, fun, mk_undefined(), call_args)
-      rt_val.to_string(st, result)
-    }
-    LiteralReplacer(text) ->
-      case classify(named_captures) {
-        KNull -> null_groups(st)
-        _ -> #(text, st)
-      }
-    NumberedReplacer(segments) ->
-      segments
-      |> substitution.expand_plain_parts(match_context(
-        matched,
-        s,
-        position,
-        captures,
-      ))
-      |> finish_replacement(st, _)
-    TemplateReplacer(with_named, without_named) -> {
-      let ctx = match_context(matched, s, position, captures)
-      case classify(named_captures) {
-        KUndef ->
-          substitution.expand_plain_parts(without_named, ctx)
-          |> finish_replacement(st, _)
-        KNull -> null_groups(st)
-        _ -> expand_segments(st, with_named, ctx, named_captures, [])
-      }
-    }
-  }
-}
-
-fn match_context(
-  matched: JsVal,
-  s: JsVal,
-  position: Int,
-  captures: List(JsVal),
-) -> substitution.MatchContext {
-  substitution.MatchContext(
-    matched: js_string.text(matched),
-    before: fn() { js_string.text(js_string.substring(s, 0, position)) },
-    after: fn() { text_from(s, position + js_string.length(matched)) },
-    capture: fn(idx) { capture_or_empty(captures, idx) },
-    capture_count: list.length(captures),
-  )
-}
-
-fn null_groups(st: Agent) -> a {
-  rt_val.throw_type_error(st, "Cannot convert null to object")
-}
-
-fn expand_segments(
-  st: Agent,
-  segments: List(substitution.NamedSegment),
-  ctx: substitution.MatchContext,
-  nc: JsVal,
-  acc: List(String),
-) -> #(String, Agent) {
-  case segments {
-    [] -> finish_replacement(st, list.reverse(acc))
-    [segment, ..rest] ->
-      case substitution.expand(segment, ctx) {
-        substitution.Text(text) ->
-          expand_segments(st, rest, ctx, nc, [text, ..acc])
-        substitution.NamedGroup(name) -> {
-          let #(cap, st) = rt_val.get_named(st, nc, key.named(name), None)
-          case classify(cap) {
-            KUndef -> expand_segments(st, rest, ctx, nc, ["", ..acc])
-            _ -> {
-              let #(cap_text, st) = rt_val.to_string(st, cap)
-              expand_segments(st, rest, ctx, nc, [cap_text, ..acc])
-            }
-          }
-        }
-      }
-  }
-}
-
-fn finish_replacement(st: Agent, parts: List(String)) -> #(String, Agent) {
-  let total = list.fold(parts, 0, fn(sum, p) { sum + string.byte_size(p) })
-  case total > limits.max_string_bytes {
-    True -> rt_val.throw_range_error(st, "Invalid string length")
-    False -> #(string.concat(parts), st)
-  }
-}
-
-fn capture_or_empty(captures: List(JsVal), idx: Int) -> String {
-  case idx < 1 {
-    True -> ""
-    False ->
-      case helpers.list_at(captures, idx - 1) {
-        Some(v) ->
-          case classify(v) {
-            types.KStr(s) -> s
-            _ -> ""
-          }
-        None -> ""
-      }
   }
 }
 
@@ -668,38 +407,37 @@ fn split_plain(
         NoMatch -> #([subject.value], NoMatch)
         found -> #([], found)
       }
-    size -> split_from(compiled, subject, size, lim, 0, 0, [], 0, NoMatch)
+    size ->
+      // a limit counts pieces, and each match makes one except for an empty one
+      // right after the last
+      compiled
+      |> regexp.find_all(subject, sticky: False, at_most: 2 * lim + 1)
+      |> list.reverse
+      |> split_at(subject, size, lim, _, 0, [], 0, NoMatch)
   }
 }
 
-// the piece being read starts at `start`, both it and `from` being byte offsets
-fn split_from(
-  compiled: CompiledRegExp,
+// `start` is the byte offset of the piece being read
+fn split_at(
   subject: Subject,
   size: Int,
   lim: Int,
+  hits: List(Match),
   start: Int,
-  from: Int,
   acc: List(JsVal),
   count: Int,
   last: Match,
 ) -> #(List(JsVal), Match) {
-  let found = case from < size {
-    True -> regexp.find(compiled, subject, from:, sticky: False)
-    False -> NoMatch
-  }
-  case found {
+  case hits {
     // the spec never tries the very end, so a match there is none
-    Match(whole: #(at, _), ..) if at >= size -> #(
+    [Match(whole: #(at, _), ..), ..] if at >= size -> #(
       [rest_of(subject, start, size), ..acc],
       last,
     )
-    NoMatch -> #([rest_of(subject, start, size), ..acc], last)
-    Match(whole: #(at, 0), ..) if at == start -> {
-      let from = bytes.next_char_boundary(subject.text, at)
-      split_from(compiled, subject, size, lim, start, from, acc, count, found)
-    }
-    Match(whole: #(at, taken), groups:) -> {
+    [] | [NoMatch, ..] -> #([rest_of(subject, start, size), ..acc], last)
+    [Match(whole: #(at, 0), ..) as hit, ..hits] if at == start ->
+      split_at(subject, size, lim, hits, start, acc, count, hit)
+    [Match(whole: #(at, taken), groups:) as hit, ..hits] -> {
       let piece = js_string.byte_slice(subject.value, start, at - start)
       let #(acc, count) =
         add_captures(
@@ -708,21 +446,9 @@ fn split_from(
           count + 1,
           lim,
         )
-      let next = at + taken
       case count == lim {
-        True -> #(acc, found)
-        False ->
-          split_from(
-            compiled,
-            subject,
-            size,
-            lim,
-            next,
-            next,
-            acc,
-            count,
-            found,
-          )
+        True -> #(acc, hit)
+        False -> split_at(subject, size, lim, hits, at + taken, acc, count, hit)
       }
     }
   }

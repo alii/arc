@@ -11,7 +11,7 @@
 %% JS half converts to and from UTF-16 indices. As in the real FFI, an offset
 %% past the end or inside a character matches nothing.
 -module(arc_regexp_ffi).
--export([compile/2, find/6, find_short/5, run/6, is_well_formed/1, has_flag/2]).
+-export([compile/2, find/6, find_short/5, find_all/6, run/6, is_well_formed/1, has_flag/2]).
 
 -define(RS, 30).   %% U+001E record separator inside a payload
 
@@ -64,6 +64,23 @@ find({js, Pattern, Flags}, GroupCount, String, Offset, Sticky, _Checked) ->
                 {error, Reason} ->
                     erlang:error({regexp_bridge_failed, Reason})
             end
+    end.
+
+%% every match, the last first, up to AtMost of them
+find_all(Program, GroupCount, String, Sticky, Checked, AtMost) ->
+    find_all(Program, GroupCount, String, Sticky, Checked, AtMost, 0, []).
+
+find_all(_, _, _, _, _, 0, _, Found) -> Found;
+find_all(Program, GroupCount, String, Sticky, Checked, Left, From, Found) ->
+    case find(Program, GroupCount, String, From, Sticky, Checked) of
+        {match, {Start, Length}, _} = Match ->
+            Next = case Length of
+                0 -> arc_bytes_ffi:next_char_boundary(String, Start);
+                _ -> Start + Length
+            end,
+            find_all(Program, GroupCount, String, Sticky, Checked, Left - 1, Next,
+                     [Match | Found]);
+        no_match -> Found
     end.
 
 parse_span(Bin) ->
