@@ -142,6 +142,7 @@ const shipped_sources = [
   #("spark:structured_clone", js.structured_clone),
   #("node:zlib", js.zlib),
   #("spark:webworker", js.webworker),
+  #("spark:loader_hooks", js.loader_hooks),
   #("node:util/types", js.util_types),
   #("node:tty", js.tty),
   #("node:tls", js.tls),

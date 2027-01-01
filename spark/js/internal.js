@@ -1106,7 +1106,7 @@ const shims = {
   }),
   "internal/process/warning": () => ({
     emitWarning: (...args) => processForFiles().emitWarning(...args),
-    emitWarningSync: (...args) => processForFiles().emitWarning(...args),
+    emitWarningSync: (...args) => fromFiles("internal/process/warning").emitWarningSync(...args),
   }),
   "internal/process/execution": () => ({}),
   "internal/util/trace_sigint": () => ({

@@ -1634,7 +1634,8 @@ loop.exit = () => {
       const unsettled = loop.unsettled?.();
       if (unsettled !== undefined) {
         process.exitCode = 13;
-        for (const place of unsettled) {
+        const told = getOptionValue("--warnings") ? unsettled : [];
+        for (const place of told) {
           native.write(2, `Warning: Detected unsettled top-level await at ${place}\n\n\n`);
         }
       }
