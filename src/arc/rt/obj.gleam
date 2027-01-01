@@ -3461,11 +3461,12 @@ fn require_callable_accessor(
   }
 }
 
+/// §6.2.6.4 on a property that is there
+@external(erlang, "arc_rt_own_props_ffi", "describe")
+pub fn describe_property(st: Agent, prop: Property) -> #(Handle, Agent)
+
 // §6.2.6.4 on a partial desc, present fields only
-pub fn from_property_descriptor(
-  st: Agent,
-  desc: ParsedDesc,
-) -> #(Handle, Agent) {
+fn from_property_descriptor(st: Agent, desc: ParsedDesc) -> #(Handle, Agent) {
   let field = fn(name, v: Option(JsVal)) {
     option.map(v, fn(x) { [#(name, x)] }) |> option.unwrap([])
   }
@@ -3485,7 +3486,7 @@ pub fn from_property_descriptor(
   )
 }
 
-pub fn parsed_of_property(prop: Property) -> ParsedDesc {
+fn parsed_of_property(prop: Property) -> ParsedDesc {
   case prop {
     DataProperty(value:, writable:, enumerable:, configurable:, ..) ->
       ParsedDesc(

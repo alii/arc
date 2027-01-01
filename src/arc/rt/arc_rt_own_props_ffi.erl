@@ -3,7 +3,7 @@
 %% what might is answered with a miss
 -module(arc_rt_own_props_ffi).
 -export([for_in_keys/2, keys/2, pairs/2, fields/3, spread/4, assign/3,
-         nothing_is_fixed/2, is_not_fixed/3, are_distinct/1]).
+         nothing_is_fixed/2, is_not_fixed/3, are_distinct/1, describe/2]).
 
 -include("arc_rt_layout.hrl").
 
@@ -173,6 +173,26 @@ fields(St, {?HANDLE_TAG, Id}, Keys) ->
                 false -> fields_miss
             end
     end.
+
+%% §6.2.6.4 of a whole property
+describe(St, Prop) ->
+    Own = case Prop of
+        {?DATAPROPERTY_TAG, V, W, E, C, _} ->
+            #{?KEY_ID(?VALUE_KEY) => ?NAMED_ENTRY(?VALUE_KEY, ?PLAIN_PROPERTY(V, 0)),
+              ?KEY_ID(?WRITABLE_KEY) => ?NAMED_ENTRY(?WRITABLE_KEY, ?PLAIN_PROPERTY(W, 1)),
+              ?KEY_ID(?ENUMERABLE_KEY) => ?NAMED_ENTRY(?ENUMERABLE_KEY, ?PLAIN_PROPERTY(E, 2)),
+              ?KEY_ID(?CONFIGURABLE_KEY) => ?NAMED_ENTRY(?CONFIGURABLE_KEY, ?PLAIN_PROPERTY(C, 3))};
+        {?ACCESSORPROPERTY_TAG, Get, Set, E, C, _} ->
+            #{?KEY_ID(?GET_KEY) => ?NAMED_ENTRY(?GET_KEY, ?PLAIN_PROPERTY(or_undefined(Get), 0)),
+              ?KEY_ID(?SET_KEY) => ?NAMED_ENTRY(?SET_KEY, ?PLAIN_PROPERTY(or_undefined(Set), 1)),
+              ?KEY_ID(?ENUMERABLE_KEY) => ?NAMED_ENTRY(?ENUMERABLE_KEY, ?PLAIN_PROPERTY(E, 2)),
+              ?KEY_ID(?CONFIGURABLE_KEY) => ?NAMED_ENTRY(?CONFIGURABLE_KEY, ?PLAIN_PROPERTY(C, 3))}
+    end,
+    Proto = ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)),
+    arc_rt_store_ffi:cell_new(St, {?SOBJECT_TAG, ?ORDINARY, Proto, Own, [], ?ELEMS_NONE, true}).
+
+or_undefined({?SOME, V}) -> V;
+or_undefined(?NONE) -> undefined.
 
 own_fields(Keys, {?SSHAPEDOBJECT_TAG, _, _, Slots, Offs}) ->
     [case Offs of
