@@ -701,7 +701,8 @@ fn object_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   }
 }
 
-fn builtin_tag(st: Agent, this: JsVal) -> String {
+// called by name from arc_rt_to_primitive_ffi
+pub fn builtin_tag(st: Agent, this: JsVal) -> String {
   case classify(this) {
     KBool(_) -> "Boolean"
     KNum(_) -> "Number"

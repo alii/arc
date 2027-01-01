@@ -495,6 +495,9 @@ pub fn keys_and_elements_test() {
       #("CALLEE_KEY", "callee"),
       #("PROTO_KEY", "__proto__"),
       #("TO_JSON_KEY", "toJSON"),
+      #("TO_STRING_KEY", "toString"),
+      #("VALUE_OF_KEY", "valueOf"),
+      #("MESSAGE_KEY", "message"),
       #("DONE_KEY", "done"),
       #("VALUE_KEY", "value"),
       #("ITERATOR_KEY", "iterator"),
@@ -521,6 +524,8 @@ pub fn keys_and_elements_test() {
   assert tag_of(SymbolKey(types.symbol_iterator)) == tag("SYMBOLKEY_TAG")
   assert dyn(types.symbol_iterator) == tag("SYMBOL_ITERATOR")
   assert dyn(types.symbol_species) == tag("SYMBOL_SPECIES")
+  assert dyn(types.symbol_to_primitive) == tag("SYMBOL_TO_PRIMITIVE")
+  assert dyn(types.symbol_to_string_tag) == tag("SYMBOL_TO_STRING_TAG")
   assert dyn(NoElements) == tag("ELEMS_NONE")
   assert dyn(integrity.Frozen) == tag("FROZEN")
   assert dyn(integrity.True) == dyn(True)
@@ -1134,6 +1139,20 @@ pub fn iterator_kinds_test() {
   assert dyn(types.IteratorN(types.SetIteratorNext))
     == tag("TOKEN_SET_ITER_NEXT")
   assert dyn(types.ReturnThis) == tag("TOKEN_RETURN_THIS")
+  assert dyn(types.ObjectN(types.ObjectPrototypeValueOf))
+    == tag("TOKEN_OBJECT_VALUE_OF")
+  assert dyn(types.ObjectN(types.ObjectPrototypeToString))
+    == tag("TOKEN_OBJECT_TO_STRING")
+  assert dyn(types.DateN(types.DatePrototypeValueOf))
+    == tag("TOKEN_DATE_VALUE_OF")
+  assert dyn(types.DateN(types.DatePrototypeGetTime))
+    == tag("TOKEN_DATE_GET_TIME")
+  assert dyn(types.DateN(types.DatePrototypeToString))
+    == tag("TOKEN_DATE_TO_STRING")
+  assert dyn(types.DateN(types.DatePrototypeSymbolToPrimitive))
+    == tag("TOKEN_DATE_TO_PRIMITIVE")
+  assert dyn(types.ErrorN(types.ErrorPrototypeToString))
+    == tag("TOKEN_ERROR_TO_STRING")
   let v = types.mk_object(h)
   assert tag_of(IteratorRecord(iterator: v, next_method: v))
     == tag("ITERATORRECORD_TAG")
