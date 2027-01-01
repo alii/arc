@@ -394,4 +394,4 @@ function structuredClone(value, options) {
   return clone(value, transferList(options)).value;
 }
 
-module.exports = { structuredClone, clone, movers };
+module.exports = { structuredClone, clone, described, movers };

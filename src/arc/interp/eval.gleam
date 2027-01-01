@@ -65,6 +65,11 @@ fn compile_global(
   compile_source(agent, source, parse, compile, lazy:)
 }
 
+/// a script whose top-level let and const the realm's later scripts see too
+pub fn compile_script(source: String) -> Result(FuncTemplate, String) {
+  compiled(source, parser.parse_script, compiler.compile_repl, lazy: False)
+}
+
 fn compile_source(
   agent: Agent,
   source: String,
@@ -72,6 +77,16 @@ fn compile_source(
   compile: Compile,
   lazy lazy: Bool,
 ) -> Result(FuncTemplate, #(JsVal, Agent)) {
+  compiled(source, parse, compile, lazy:)
+  |> result.map_error(rt_val.new_error(agent, SyntaxError, _))
+}
+
+fn compiled(
+  source: String,
+  parse: Parse,
+  compile: Compile,
+  lazy lazy: Bool,
+) -> Result(FuncTemplate, String) {
   let compiled = {
     use <- compile_task.run(string.byte_size(source), lazy:)
     use #(body, scopes) <- result.try(
@@ -83,7 +98,6 @@ fn compile_source(
     True -> compiled
     False -> result.map(compiled, bytecode.shared)
   }
-  |> result.map_error(rt_val.new_error(agent, SyntaxError, _))
 }
 
 fn top_level_locals(template: FuncTemplate, this: JsVal) -> TupleArray(JsVal) {
@@ -131,7 +145,7 @@ fn inherited_origin(agent: Agent, unit_id: Int) -> Option(UnitOrigin) {
     agent,
     unit_id,
   ))
-  UnitOrigin(name: types.eval_unit_name, referrer:)
+  UnitOrigin(name: types.eval_unit_name, first_line: 1, referrer:)
 }
 
 pub fn script_activation(

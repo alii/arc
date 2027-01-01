@@ -13,6 +13,7 @@ import spark/cjs_lexer
 import spark/cluster
 import spark/console
 import spark/constants
+import spark/contextify
 import spark/crypto
 import spark/dgram
 import spark/diagnostics_channel
@@ -45,15 +46,20 @@ import spark/punycode
 import spark/querystring
 import spark/readline
 import spark/readline_promises
+import spark/serdes
 import spark/stream
 import spark/string_decoder
 import spark/structured_clone
 import spark/sys
+import spark/test_reporters
+import spark/test_runner
 import spark/timers
 import spark/tls
 import spark/tty
 import spark/url
 import spark/util
+import spark/v8
+import spark/vm
 import spark/web_streams
 import spark/worker_threads
 import spark/zlib
@@ -99,6 +105,12 @@ pub fn builtins() -> List(Builtin(Nil)) {
     console.builtin(),
     diagnostics_channel.builtin(),
     module.builtin(),
+    vm.builtin(),
+    contextify.builtin(),
+    test_reporters.builtin(),
+    test_runner.builtin(),
+    v8.builtin(),
+    serdes.builtin(),
     dns_promises.builtin(),
     dns.builtin(),
     dns_packets.builtin(),

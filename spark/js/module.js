@@ -163,17 +163,19 @@ const homes = {
   "node:events": ["internal/events"],
   "node:fs": ["internal/fs"],
   "node:http": ["internal/http", "_http"],
-  "node:net": ["internal/net", "internal/blocklist", "internal/socketaddress"],
+  "node:net": ["internal/net", "internal/blocklist", "internal/socketaddress", "internal/js_stream_socket"],
   "node:perf_hooks": ["internal/perf", "internal/histogram"],
   "node:querystring": ["internal/querystring"],
   "node:readline": ["internal/readline"],
   "node:stream": ["internal/streams"],
   "node:stream/web": ["internal/webstreams"],
+  "node:test": ["internal/test_runner", "internal/error_serdes", "internal/watch_mode"],
   "node:timers": ["internal/timers", "internal/linkedlist", "internal/priority_queue"],
   "node:url": ["internal/url"],
   "node:util": [
     "internal/util", "internal/mime", "internal/encoding", "internal/error",
   ],
+  "node:v8": ["internal/heap_utils", "internal/v8"],
   "node:vm": ["internal/vm"],
   "node:worker_threads": ["internal/worker"],
 };
@@ -280,6 +282,7 @@ const compiler = {
       if (detectModule && native.isModule(source)) {
         return { canParseAsESM: true, function: undefined, sourceMapURL: undefined };
       }
+      wraps.decorate(error);
       throw error;
     }
     return {
@@ -299,7 +302,7 @@ function wrapped(source) {
   return `${opening}${source}\n})`;
 }
 
-internal.addBinding("contextify", () => compiler);
+internal.addBinding("contextify", () => ({ ...compiler }));
 internal.addBinding("credentials", () => ({
   safeGetenv: (name) => process.env[name],
   implementsPosixCredentials: true,
@@ -6859,7 +6862,7 @@ import.meta.done();
     const moduleRegistries = new SafeWeakMap();
 
     function registerModule(referrer, registry) {
-      const idSymbol = referrer[host_defined_option_symbol];
+      const idSymbol = internalBinding('module_wrap').idOf(referrer);
       if (idSymbol === vm_dynamic_import_no_callback ||
           idSymbol === vm_dynamic_import_missing_flag ||
           idSymbol === vm_dynamic_import_main_context_default ||
@@ -7530,7 +7533,27 @@ function badOption() {
   if (getOptionValue("--experimental-loader").length > 0) {
     return "--experimental-loader isn't supported";
   }
+  if (getOptionValue("--test")) {
+    const isolation = getOptionValue("--test-isolation");
+    if (isolation !== "none" && isolation !== "process") {
+      return "invalid value for --test-isolation";
+    }
+    const other = ["--check", "--eval", "--interactive"].find((name) => getOptionValue(name) !== false);
+    if (other !== undefined) return `either --test or ${other} can be used, not both`;
+    if (getOptionValue("--watch-path").length > 0) {
+      return "--watch-path cannot be used in combination with --test";
+    }
+  }
   return undefined;
+}
+
+// a collection runs once the program is between two calls, not at once
+function addGc() {
+  const gc = (options) => {
+    internal.internalBinding("v8").collect();
+    if (options?.execution === "async") return Promise.resolve();
+  };
+  Object.defineProperty(globalThis, "gc", { value: gc, writable: true, configurable: true });
 }
 
 // runs what the command line asks for
@@ -7542,8 +7565,13 @@ loop.runMain = () => {
     process.reallyExit(9);
   }
   if (getOptionValue("--version")) return log(process.version);
+  if (getOptionValue("--expose-gc")) addGc();
   const { argv } = process;
   const code = getOptionValue("--eval");
+  if (getOptionValue("--test")) {
+    loop.modules.load("node:test");
+    return loop.runTests();
+  }
   const main = argv[1];
   const named = code === false && main !== undefined && main !== "-";
   if (named) argv[1] = path.resolve(main);

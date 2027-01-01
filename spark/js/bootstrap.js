@@ -6,6 +6,7 @@
   const sources = [];
 
   const ticks = [];
+  let unfinished;
 
   const loop = {
     addSource(source) {
@@ -14,6 +15,11 @@
     // runs before promise jobs, once the current js has returned
     nextTick(callback) {
       ticks.push(callback);
+    },
+    // for a source that isn't done, but has to let ticks and promise jobs run
+    // first. Nothing else in the loop runs before it
+    goOn(run) {
+      unfinished = run;
     },
     // node:process puts its answers to these here once it loads. Each has the
     // answer of a program that never loaded it
@@ -150,6 +156,12 @@
   function step() {
     going ||= alive();
     if (!going) return false;
+    if (unfinished !== undefined) {
+      const run = unfinished;
+      unfinished = undefined;
+      run();
+      return true;
+    }
     for (let i = 0; i < sources.length; i++) {
       if (sources[i].step()) return true;
     }
@@ -167,6 +179,7 @@
   }
 
   function alive() {
+    if (unfinished !== undefined) return true;
     for (let i = 0; i < sources.length; i++) {
       if (sources[i].alive()) return true;
     }

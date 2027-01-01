@@ -2233,7 +2233,18 @@ fn global_object_get(
       ))
       case has {
         True -> guarded3(state, rt_obj.get_prop, mk_object(global), k)
-        False -> state.throw_reference_error(state, name <> " is not defined")
+        False -> {
+          use #(value, state) <- result.try(guarded2(
+            state,
+            rt_env.unlisted_global,
+            k,
+          ))
+          case value {
+            Some(value) -> Ok(#(value, state))
+            None ->
+              state.throw_reference_error(state, name <> " is not defined")
+          }
+        }
       }
     }
   }

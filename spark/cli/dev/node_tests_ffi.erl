@@ -17,7 +17,14 @@ end_process() -> exit(normal).
 
 limit_heap(Megabytes) ->
     Words = Megabytes * 1024 * 1024 div erlang:system_info(wordsize),
-    process_flag(max_heap_size, #{size => Words, kill => true, error_logger => false}),
+    %% long strings aren't on the heap, and inspecting a big object can make 10 GB
+    %% of them
+    process_flag(max_heap_size, #{
+        size => Words,
+        include_shared_binaries => true,
+        kill => true,
+        error_logger => false
+    }),
     nil.
 
 %% ends the programs that a test started and left behind. They and whatever they

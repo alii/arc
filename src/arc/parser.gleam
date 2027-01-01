@@ -19,19 +19,18 @@ import arc/parser/error.{
   DuplicateLabel, DuplicateParamNameStrictMode, DuplicateParameterName,
   DuplicatePrivateName, DuplicateProtoProperty, EnumReservedWord,
   EscapedReservedWord, EvalArgsAssignStrictMode, ExpectedAfterOptionalChain,
-  ExpectedAsOrFromAfterExportStar, ExpectedBindingPattern,
-  ExpectedBraceOrStarAfterComma, ExpectedCallOrDotAfterImport,
-  ExpectedCaseDefaultOrBrace, ExpectedCloseAfterSetter,
-  ExpectedCommaOrBraceInExport, ExpectedCommaOrBraceInImport,
-  ExpectedCommaOrBraceInObject, ExpectedCommaOrBraceInWithClause,
-  ExpectedCommaOrBracket, ExpectedCommaOrBracketInExpr,
-  ExpectedCommaOrCloseParen, ExpectedCommaOrObjectClose, ExpectedExportAlias,
-  ExpectedExportSpecifierName, ExpectedForDeclSeparator,
-  ExpectedForHeadSeparator, ExpectedForSeparator, ExpectedFromOrComma,
-  ExpectedFunctionAfterAsync, ExpectedIdentifier, ExpectedIdentifierAfterDot,
-  ExpectedImportAttributeKey, ExpectedImportMeta, ExpectedImportSpecifier,
-  ExpectedImportSpecifierName, ExpectedModuleSpecifier, ExpectedNewTarget,
-  ExpectedPropertyName, ExpectedSemicolon, ExpectedToken, ExportNotTopLevel,
+  ExpectedAsOrFromAfterExportStar, ExpectedBraceOrStarAfterComma,
+  ExpectedCallOrDotAfterImport, ExpectedCaseDefaultOrBrace,
+  ExpectedCloseAfterSetter, ExpectedCommaOrBraceInExport,
+  ExpectedCommaOrBraceInImport, ExpectedCommaOrBraceInObject,
+  ExpectedCommaOrBraceInWithClause, ExpectedCommaOrBracket,
+  ExpectedCommaOrBracketInExpr, ExpectedCommaOrCloseParen,
+  ExpectedCommaOrObjectClose, ExpectedExportAlias, ExpectedExportSpecifierName,
+  ExpectedForDeclSeparator, ExpectedForHeadSeparator, ExpectedForSeparator,
+  ExpectedFromOrComma, ExpectedFunctionAfterAsync, ExpectedIdentifier,
+  ExpectedIdentifierAfterDot, ExpectedImportAttributeKey, ExpectedImportMeta,
+  ExpectedImportSpecifier, ExpectedImportSpecifierName, ExpectedModuleSpecifier,
+  ExpectedNewTarget, ExpectedPropertyName, ExpectedToken, ExportNotTopLevel,
   FieldNamedConstructor, ForInInitializer, ForOfInitializer,
   FunctionDeclInLabelBody, FunctionDeclInSingleStatement, GeneratorDeclLabeled,
   GetterNoParams, IdentifierAlreadyDeclared, ImportMetaOutsideModule,
@@ -899,7 +898,7 @@ fn parse_using_binding(
     kind ->
       case is_binding_ident_token(kind) {
         True -> validate_and_register_binding(p, peek_value(p))
-        False -> Error(error_at_current(p, ExpectedBindingPattern(pos_of(p))))
+        False -> Error(error_at_current(p, UnexpectedToken(pos_of(p), peek(p))))
       }
   }
 }
@@ -1243,7 +1242,7 @@ fn parse_binding_pattern(
     kind ->
       case is_binding_ident_token(kind) {
         True -> validate_and_register_binding(p, peek_value(p))
-        False -> Error(error_at_current(p, ExpectedBindingPattern(pos_of(p))))
+        False -> Error(error_at_current(p, UnexpectedToken(pos_of(p), peek(p))))
       }
   }
 }
@@ -6979,10 +6978,10 @@ fn eat_semicolon(p: Parser) -> Result(Parser, ParseError) {
         True -> Ok(p)
         False -> Error(illegal_token_error(p))
       }
-    _ ->
+    kind ->
       case has_line_break_before(p) {
         True -> Ok(p)
-        False -> Error(ExpectedSemicolon(pos_of(p)))
+        False -> Error(UnexpectedToken(pos_of(p), kind))
       }
   }
 }

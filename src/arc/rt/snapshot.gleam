@@ -40,7 +40,7 @@ type Image {
     next_private_id: Int,
     next_symbol_id: Int,
     microtasks: List(Job),
-    unhandled_rejections: List(Int),
+    unhandled_rejections: List(types.Rejection),
     next_shape: Int,
     next_unit_id: Int,
     next_template_id: Int,

@@ -574,7 +574,7 @@ pub fn rejected_import_promise_reports_nothing_uncaught_test() {
 }
 
 fn alone(name: String, source: String) -> module.CompiledModule {
-  let origin = UnitOrigin(name:, referrer: name)
+  let origin = UnitOrigin(name:, first_line: 1, referrer: name)
   let assert Ok(#(compiled, requests)) =
     module.compile_alone(specifier.resolved(name), origin, source)
   // every request in these tests names its module outright

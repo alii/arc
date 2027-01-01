@@ -9,8 +9,6 @@ pub type ParseError {
   RegExpSyntaxError(pos: Int, error: regex_error.PatternError)
   ExpectedToken(pos: Int, expected: TokenKind, got: TokenKind)
   ExpectedIdentifier(pos: Int)
-  ExpectedSemicolon(pos: Int)
-  ExpectedBindingPattern(pos: Int)
   ExpectedPropertyName(pos: Int)
   ExpectedImportSpecifierName(pos: Int)
   ExpectedExportSpecifierName(pos: Int)
@@ -152,14 +150,8 @@ pub fn to_string(error: ParseError) -> String {
   case error {
     LexError(error:, ..) -> token.lex_error_to_string(error)
     RegExpSyntaxError(error:, ..) -> regex_error.pattern_error_message(error)
-    ExpectedToken(expected:, got:, ..) ->
-      "Expected "
-      <> token.kind_to_string(expected)
-      <> " but got "
-      <> token.kind_to_string(got)
+    ExpectedToken(got:, ..) -> unexpected(got)
     ExpectedIdentifier(_) -> "Expected identifier"
-    ExpectedSemicolon(_) -> "Expected ';'"
-    ExpectedBindingPattern(_) -> "Expected binding pattern"
     ExpectedPropertyName(_) -> "Expected property name"
     ExpectedImportSpecifierName(_) -> "Expected import specifier name"
     ExpectedExportSpecifierName(_) -> "Expected export specifier name"
@@ -168,8 +160,7 @@ pub fn to_string(error: ParseError) -> String {
     UnexpectedExport(_) -> "Unexpected token 'export'"
     UnexpectedSuper(_) -> "'super' keyword unexpected here"
     UnexpectedCloseParen(_) -> "Unexpected token ')'"
-    UnexpectedToken(kind:, ..) ->
-      "Unexpected token: " <> token.kind_to_string(kind)
+    UnexpectedToken(kind:, ..) -> unexpected(kind)
     MalformedNumericLiteral(error:, ..) -> number.parse_error_message(error)
     ReturnOutsideFunction(_) -> "'return' outside of function"
     BreakOutsideLoopOrSwitch(_) -> "'break' outside of loop or switch"
@@ -288,7 +279,7 @@ pub fn to_string(error: ParseError) -> String {
     ExpectedIdentifierAfterDot(_) -> "Expected identifier after '.'"
     ExpectedAfterOptionalChain(_) ->
       "Expected identifier, '[', or '(' after '?.'"
-    ExpectedCommaOrCloseParen(_) -> "Expected ',' or ')' in arguments"
+    ExpectedCommaOrCloseParen(_) -> "missing ) after argument list"
     ExpectedCommaOrBracketInExpr(_) -> "Expected ',' or ']'"
     ExpectedCommaOrBraceInObject(_) -> "Expected ',' or '}' in object literal"
     ExpectedBraceOrStarAfterComma(_) -> "Expected '{' or '*' after ','"
@@ -370,6 +361,18 @@ pub fn to_string(error: ParseError) -> String {
       "Tagged template cannot be used in optional chain"
     UnaryBeforeExponentiation(_) ->
       "Unary operator used immediately before exponentiation expression; parenthesize the operand"
+  }
+}
+
+// in v8's words, which programs look for
+fn unexpected(kind: TokenKind) -> String {
+  case kind {
+    token.Number -> "Unexpected number"
+    token.StringLiteral -> "Unexpected string"
+    token.TemplateLiteral | token.TemplateHead -> "Unexpected template string"
+    token.Identifier -> "Unexpected identifier"
+    token.Eof -> "Unexpected end of input"
+    _ -> "Unexpected token " <> token.kind_to_string(kind)
   }
 }
 

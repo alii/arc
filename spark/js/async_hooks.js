@@ -89,6 +89,28 @@ class AsyncResource {
   }
 }
 
+class RunScope {
+  #storage;
+  #previousStore;
+  #disposed = false;
+
+  constructor(storage, store) {
+    this.#storage = storage;
+    this.#previousStore = storage.getStore();
+    storage.enterWith(store);
+  }
+
+  dispose() {
+    if (this.#disposed) return;
+    this.#disposed = true;
+    this.#storage.enterWith(this.#previousStore);
+  }
+
+  [Symbol.dispose]() {
+    this.dispose();
+  }
+}
+
 class AsyncLocalStorage {
   #defaultValue = undefined;
   #name = undefined;
@@ -145,6 +167,10 @@ class AsyncLocalStorage {
       return this.#defaultValue;
     }
     return frame.get(this);
+  }
+
+  withScope(store) {
+    return new RunScope(this, store);
   }
 }
 

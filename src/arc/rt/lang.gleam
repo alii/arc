@@ -6,6 +6,7 @@ import arc/rt/async as rt_async
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/object as b_object
 import arc/rt/call.{NormalCompletion, ThrowCompletion, call} as rt_call
+import arc/rt/env as rt_env
 import arc/rt/integrity
 import arc/rt/iteration.{Observable, Plain}
 import arc/rt/js_string
@@ -586,10 +587,14 @@ pub fn global_get(st: Agent, name: BitArray) -> #(JsVal, Agent) {
   let #(has, st) = rt_obj.has_prop(st, g, key)
   case has {
     True -> rt_obj.get_prop(st, g, key)
-    False -> {
-      let text = bit_array.to_string(name) |> result.unwrap("")
-      rt_val.throw_reference_error(st, text <> " is not defined")
-    }
+    False ->
+      case rt_env.unlisted_global(st, key) {
+        #(Some(value), st) -> #(value, st)
+        #(None, st) -> {
+          let text = bit_array.to_string(name) |> result.unwrap("")
+          rt_val.throw_reference_error(st, text <> " is not defined")
+        }
+      }
   }
 }
 
@@ -633,7 +638,11 @@ pub fn global_typeof(st: Agent, name: BitArray) -> #(String, Agent) {
   let key = StringKey(binary_key(name))
   let #(has, st) = rt_obj.has_prop(st, types.mk_object(g), key)
   case has {
-    False -> #("undefined", st)
+    False -> {
+      let #(value, st) = rt_env.unlisted_global(st, key)
+      let value = option.unwrap(value, mk_undefined())
+      #(rt_val.type_of(st, value), st)
+    }
     True -> {
       let #(v, st) = rt_obj.get_prop(st, types.mk_object(g), key)
       #(rt_val.type_of(st, v), st)

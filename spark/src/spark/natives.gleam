@@ -1,7 +1,8 @@
 //// what builtins share for making natives that ask the embedder for something
 
 import arc/host.{type Context, type HostMethod, HostMethod}
-import arc/rt/types.{type JsVal, JFloat, JInt, KNum, classify}
+import arc/rt/realm as rt_realm
+import arc/rt/types.{type Agent, type JsVal, JFloat, JInt, KNum, classify}
 import gleam/float
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -54,6 +55,16 @@ pub fn number(value: JsVal) -> Option(Int) {
     KNum(JFloat(n)) -> Some(float.truncate(n))
     _ -> None
   }
+}
+
+/// does something in the realm that js knows by this number
+pub fn in_realm(
+  ctx: Context(host),
+  realm: Int,
+  body: fn(Agent) -> #(a, Agent),
+) -> #(a, Context(host)) {
+  let #(result, agent) = rt_realm.with_realm(ctx.agent, realm, body)
+  #(result, host.Context(..ctx, agent:))
 }
 
 pub fn text(ctx, args, at: Int, next) {
