@@ -2645,6 +2645,8 @@ type ParamLayout {
     non_simple_fixed: Bool,
     // the names it declares plus the implicit arguments binding for non-arrows
     bindings: List(String),
+    // §10.2.11 step 17: then arguments is that parameter, and not the object
+    declares_arguments: Bool,
   )
 }
 
@@ -2663,6 +2665,7 @@ fn param_layout(
     rest:,
     non_simple_fixed: !ast_util.all_simple_params(fixed),
     bindings:,
+    declares_arguments: list.contains(declared_names, "arguments"),
   )
 }
 
@@ -2990,7 +2993,10 @@ fn splice_arguments_setup(
   layout: ParamLayout,
   pre_args_code: List(IrOp),
 ) -> Emitter {
-  let uses_args = !e.function.is_arrow && e.made.references_arguments
+  let uses_args =
+    !e.function.is_arrow
+    && !layout.declares_arguments
+    && e.made.references_arguments
   let put_args = case
     scope.lookup(e.function.tree, e.place.scope, "arguments")
   {
@@ -4006,6 +4012,8 @@ fn emit_call(
       case ast_util.has_spread_arg(args) {
         False -> {
           use e <- result.map(list.try_fold(args, e, emit_expr))
+          // what it runs may use them
+          let e = track_arguments_ref(e, "arguments")
           emit_op(
             e,
             opcode.CallEval(

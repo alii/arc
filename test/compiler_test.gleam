@@ -1749,6 +1749,21 @@ pub fn eval_sees_the_names_around_it_test() -> Nil {
   )
 }
 
+pub fn arguments_in_an_eval_test() -> Nil {
+  use #(function, expected) <- list.each([
+    #("function () { return eval('arguments.length'); }", "2"),
+    #("function () { return (() => eval('arguments.length'))(); }", "2"),
+    #("function () { return eval('() => arguments.length')(); }", "2"),
+    #("function (a = eval('arguments.length')) { return a; }", "7"),
+    #("function (a, b, c = eval('arguments.length')) { return c; }", "2"),
+    #("function (arguments) { return eval('arguments'); }", "7"),
+    #("function (arguments) { return arguments; }", "7"),
+    #("function () { let arguments = 1; return eval('arguments'); }", "1"),
+    #("function () { eval('var arguments = 1'); return arguments; }", "1"),
+  ])
+  assert_normal("(" <> function <> ")(7, 8) + ''", KStr(expected))
+}
+
 // names the body declares are not in scope where defaults run
 pub fn function_expression_name_in_a_default_test() -> Nil {
   use body <- list.each([
