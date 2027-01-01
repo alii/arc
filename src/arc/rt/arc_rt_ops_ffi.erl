@@ -1,7 +1,7 @@
 %% kernels answer miss when the general path is needed
 %% float ops raise badarith past 1.8e308, which we catch and turn into infinity
 -module(arc_rt_ops_ffi).
--export([add/2, sub/2, mul/2, 'div'/2, mod/2, neg/1, plus/1, step/2,
+-export([add/2, sub/2, mul/2, 'div'/2, mod/2, neg/1, plus/1, numeric/1, step/2,
          lt/2, eq/2, neq/2, binop/3, str_of/1,
          add_general/3, sub_general/3, mul_general/3, div_general/3,
          mod_general/3, neg_general/2,
@@ -199,9 +199,14 @@ plus(N) when is_number(N) -> N;
 plus(A) when A =:= js_nan; ?IS_INF(A) -> A;
 plus(_) -> miss.
 
+%% §7.1.3 tonumeric
+numeric({js_bigint, _} = A) -> A;
+numeric(A) -> plus(A).
+
 step(A, D) when is_integer(A) -> norm(A + D);
 step(A, D) when is_float(A) -> A + D;
 step(A, _) when A =:= js_nan; ?IS_INF(A) -> A;
+step({js_bigint, A}, D) -> {js_bigint, A + D};
 step(_, _) -> miss.
 
 lt(A, B) when is_number(A), is_number(B) -> A < B;
