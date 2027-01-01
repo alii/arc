@@ -296,8 +296,9 @@ call_native(Fn, St, ?ENV, Site, [Key | More] = Args, {?HANDLE_TAG, H} = This,
             K = arc_rt_val_ffi:map_key(Key),
             case Which of
                 map_get ->
-                    case element(?ORDERED_ENTRIES, Table) of
-                        #{K := {_, V}} -> ?GO(?NEXT, V, St);
+                    case Table of
+                        {?APPENDED_TAG, #{K := V}, _, _, _, _} -> ?GO(?NEXT, V, St);
+                        {?ORDERED_TAG, #{K := {_, V}}, _, _, _, _} -> ?GO(?NEXT, V, St);
                         _ -> ?GO(?NEXT, undefined, St)
                     end;
                 map_has -> ?GO(?NEXT, is_map_key(K, element(?ORDERED_ENTRIES, Table)), St);

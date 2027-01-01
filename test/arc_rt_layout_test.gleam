@@ -35,6 +35,7 @@ import arc/rt/val as rt_val
 import erlang_kernels
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
+import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/set
@@ -285,10 +286,18 @@ pub fn kind_tags_test() {
     == tag("PROMISEOBJ_TAG")
   assert tag_of(types.ArrayBufferObj(unsafe.coerce(Nil)))
     == tag("ARRAYBUFFEROBJ_TAG")
-  let entries = ordered_entries.insert(ordered_entries.new(), "k", 1)
-  assert at(entries, "ORDERED_ENTRIES")
-    == dyn(dict.from_list([#("k", #(0, 1))]))
-  assert at(entries, "ORDERED_NEXT_SEQ") == dyn(1)
+  let appended = ordered_entries.insert(ordered_entries.new(), "k", 1)
+  assert tag_of(appended) == tag("APPENDED_TAG")
+  assert at(appended, "ORDERED_ENTRIES") == dyn(dict.from_list([#("k", 1)]))
+  assert at(appended, "ORDERED_NEXT_SEQ") == dyn(1)
+  // enough keys gone from the middle for their places to be written down
+  let ordered = {
+    let all = int.range(0, 200, [], fn(all, key) { [#(key, key), ..all] })
+    use table, key <- int.range(50, 60, ordered_entries.from_list(all))
+    ordered_entries.delete(table, key).1
+  }
+  assert tag_of(ordered) == tag("ORDERED_TAG")
+  assert at(ordered, "ORDERED_NEXT_SEQ") == dyn(200)
 }
 
 pub fn realm_test() {

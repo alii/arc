@@ -49,7 +49,8 @@ diff_changed(_, New, Acc) when tuple_size(New) =:= ?FUNCTEMPLATE_SIZE,
                                element(1, New) =:= ?FUNCTEMPLATE_TAG ->
     Acc;
 %% the order has only keys the entries have too
-diff_changed({ordered_entries, Old, _, _, _, _}, {ordered_entries, New, _, _, _, _}, Acc) ->
+diff_changed({Form, Old, _, _, _, _}, {Form, New, _, _, _, _}, Acc)
+  when Form =:= ?APPENDED_TAG; Form =:= ?ORDERED_TAG ->
     diff_refs(Old, New, Acc);
 diff_changed(Old, New, Acc) when is_tuple(Old), is_tuple(New),
                           tuple_size(Old) =:= tuple_size(New) ->

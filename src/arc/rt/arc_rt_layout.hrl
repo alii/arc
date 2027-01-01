@@ -242,7 +242,9 @@
 
 -define(MAPOBJ_TAG, map_obj).
 -define(SETOBJ_TAG, set_obj).
-%% where an OrderedEntries has its entries by key
+%% the two forms of an OrderedEntries, and where it has its entries by key
+-define(ORDERED_TAG, ordered_entries).
+-define(APPENDED_TAG, appended_entries).
 -define(ORDERED_ENTRIES, 2).
 %% and how many it has ever been given
 -define(ORDERED_NEXT_SEQ, 4).
