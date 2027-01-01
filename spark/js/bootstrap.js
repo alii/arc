@@ -32,6 +32,8 @@
     exit: () => 0,
     // what keeps the loop going, under node's names for it
     resources: () => sources.flatMap((source) => source.resources?.() ?? []),
+    handles: () => sources.flatMap((source) => source.handles?.() ?? []),
+    requests: () => sources.flatMap((source) => source.requests?.() ?? []),
     // the modules scripts can require, for node:module and process
     modules: {
       names: () => [...registry.keys()].filter((name) => !registry.get(name).hidden),

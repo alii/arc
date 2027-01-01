@@ -10,6 +10,7 @@ const { Buffer } = require("node:buffer");
 
 const { errnoOf } = internal;
 const { signals } = internal.internalBinding("constants").os;
+const { owner_symbol } = internal.internalBinding("symbols");
 const UV_EOF = -4095;
 const UV_EBADF = errnoOf("EBADF");
 const UV_EINVAL = errnoOf("EINVAL");
@@ -21,6 +22,8 @@ const UV_ENOSYS = errnoOf("ENOSYS");
 const arrived = [];
 // handles that are open, doing something and not unrefed
 const active = new Set();
+// every handle that isn't closed
+const opened = new Set();
 // answers that the program waits for whatever its handles say
 let requests = 0;
 
@@ -37,10 +40,13 @@ loop.addSource({
   wait: () => (arrived.length > 0 ? 0 : -1),
   alive: () => arrived.length > 0 || requests > 0 || active.size > 0,
   resources: () => [
-    ...Array.from(active, (handle) => handle.constructor.name),
+    ...refedHandles().map((handle) => handle.kind),
     ...new Array(requests).fill("Request"),
   ],
+  handles: () => refedHandles().map((handle) => handle[owner_symbol] ?? handle),
 });
+
+const refedHandles = () => [...opened].filter((handle) => handle.hasRef());
 
 const arrive = (frame, run) => arrived.push({ frame, run });
 
@@ -117,6 +123,7 @@ class HandleWrap extends AsyncWrap {
     Object.defineProperty(this, kState, {
       value: { refed: true, closed: false, busy: false },
     });
+    if (this.kind !== undefined) opened.add(this);
   }
   ref() {
     this[kState].refed = true;
@@ -142,6 +149,7 @@ class HandleWrap extends AsyncWrap {
     const state = this[kState];
     if (state.closed) return;
     state.closed = true;
+    opened.delete(this);
     this.settle();
     this.release();
     arrive(this.frame, () => {
@@ -493,6 +501,11 @@ class TCP extends LibuvStreamWrap {
   constructor(type) {
     super();
     if (type !== 0 && type !== 1) throw new TypeError("type is not a number");
+    this[kState].isServer = type === 1;
+  }
+  // what node calls it in process.getActiveResourcesInfo
+  get kind() {
+    return this[kState].isServer ? "TCPServerWrap" : "TCPSocketWrap";
   }
   bind(address, port, flags = 0) {
     if (this.fd >= 0) return UV_EINVAL;
@@ -563,6 +576,10 @@ class Pipe extends LibuvStreamWrap {
     this.pendingHandle = undefined;
     Object.defineProperty(this, "path", hidden(undefined));
     Object.defineProperty(this, "isChannel", hidden(type === 2));
+    this[kState].isServer = type === 1;
+  }
+  get kind() {
+    return this[kState].isServer ? "PipeServerWrap" : "PipeWrap";
   }
   // for a channel, `fd` stands for the program's end of the one to the program
   // that forked it
@@ -666,6 +683,9 @@ const signalName = (number) =>
   number === 0 ? null : (signalNames.get(number) ?? `SIG${number}`);
 
 class Process extends HandleWrap {
+  get kind() {
+    return "ProcessWrap";
+  }
   spawn(file, args, cwd, envPairs, stdio) {
     const { answer, status } = attempt(
       "spawn",
@@ -704,6 +724,9 @@ class Process extends HandleWrap {
 }
 
 class Signal extends HandleWrap {
+  get kind() {
+    return "SignalWrap";
+  }
   start(signal) {
     const { answer, status } = attempt("watchSignal", signal);
     if (status !== 0) return status;
@@ -853,6 +876,9 @@ exports.later = later;
 class SendWrap extends Request {}
 
 class UDP extends HandleWrap {
+  get kind() {
+    return "UDPWrap";
+  }
   constructor() {
     super();
     Object.defineProperties(this, {
@@ -1391,6 +1417,9 @@ const dnsErrors = new Map([
 
 const isTTY = (fd) => native.kindOf(fd) === "TTY";
 class TTY extends LibuvStreamWrap {
+  get kind() {
+    return "TTYWrap";
+  }
   constructor(fd, context) {
     super();
     if (isTTY(fd)) {

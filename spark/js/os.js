@@ -284,6 +284,8 @@ const constantsFor = {
 };
 
 const constants = constantsFor[given.platform];
+// node's can't be changed, other than the objects they're in
+Object.freeze(constants.signals);
 
 // node lets these be used where a string is wanted: `${os.platform}`
 function reader(read) {

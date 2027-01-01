@@ -247,7 +247,8 @@ fn run_test(suite: Suite, worker: Int, name: String) -> Ran {
       // the test
       kill: fn(pid, signal) {
         let to_itself = pid == machine.pid() || pid == 0 || pid == -1
-        case to_itself && signal != 0 {
+        // what no system has for a signal is for the real kill to refuse
+        case to_itself && signal > 0 && signal <= 64 {
           False -> kill(pid, signal)
           True -> {
             process.send(events, Exited(code: 128 + signal))

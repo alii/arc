@@ -1,4 +1,6 @@
 import arc/host.{HostMethod}
+import arc/host_hooks
+import arc/rt/store
 import arc/rt/types.{mk_int}
 import gleam/bit_array
 import gleam/list
@@ -6,7 +8,8 @@ import gleam/option.{None, Some}
 import spark/async_hooks
 import spark/builtin.{type Builtin, Builtin}
 import spark/io.{
-  AboutProcess, Clock, CpuTime, Exit, Kill, Memory, Stderr, Stdout, Write,
+  AboutProcess, Clock, CpuTime, Exit, Failure, Kill, LocalTimeZone, Memory,
+  Stderr, Stdout, TimeZoneOf, Write, Zone,
 }
 import spark/js
 import spark/natives
@@ -76,6 +79,21 @@ pub fn builtin() -> Builtin(host) {
           io.ask(io, ctx, Kill(pid:, signal:))
         }),
         HostMethod("clock", 0, fn(ctx, _args, _this) { io.ask(io, ctx, Clock) }),
+        HostMethod("setTimeZone", 1, fn(ctx, args, _this) {
+          let want = case types.classify(host.first_arg(args)) {
+            types.KStr(setting) -> TimeZoneOf(setting:)
+            _ -> LocalTimeZone
+          }
+          let ctx = case io.now(want) {
+            Ok(Zone(time_zone)) -> {
+              let hooks = ctx.agent.store.meta.hooks
+              let hooks = host_hooks.HostHooks(..hooks, time_zone:)
+              host.Context(..ctx, agent: store.with_hooks(ctx.agent, hooks))
+            }
+            Ok(_) | Error(Failure(_)) -> ctx
+          }
+          #(Ok(types.mk_undefined()), ctx)
+        }),
         HostMethod("cpuTime", 0, fn(ctx, _args, _this) {
           io.ask(io, ctx, CpuTime)
         }),

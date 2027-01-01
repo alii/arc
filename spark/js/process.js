@@ -59,32 +59,64 @@ Object.defineProperty(process, Symbol.toStringTag, {
   value: "process",
 });
 
+function refusedProperty(message) {
+  const error = new TypeError(message);
+  error.code = "ERR_INVALID_OBJECT_DEFINE_PROPERTY";
+  return error;
+}
+
+function textOfVariable(value) {
+  if (!["string", "number", "boolean"].includes(typeof value)) {
+    warnOfPending(
+      "DEP0104",
+      "Assigning any value other than a string, number, or boolean to a process.env property " +
+        "is deprecated. Please make sure to convert the value to a string before setting " +
+        "process.env with it.",
+    );
+  }
+  return `${value}`;
+}
+
+// its time zone is the program's from then on
+function zoneChanged(name) {
+  if (name === "TZ") native.setTimeZone(given.env.TZ);
+}
+
 // like node's, setting a variable turns its value into a string
 process.env = new Proxy(given.env, {
   set(target, name, value) {
     if (typeof name === "symbol" || typeof value === "symbol") {
       throw new TypeError("Cannot convert a Symbol value to a string");
     }
-    target[name] = `${value}`;
+    const text = textOfVariable(value);
+    // the system has no variables with names like these, and node says nothing
+    if (name === "" || name.includes("=")) return true;
+    target[name] = text;
+    zoneChanged(name);
+    return true;
+  },
+  deleteProperty(target, name) {
+    delete target[name];
+    zoneChanged(name);
     return true;
   },
   defineProperty(target, name, descriptor) {
-    const { ERR_INVALID_OBJECT_DEFINE_PROPERTY } = errors().codes;
     if ("value" in descriptor) {
       if (!descriptor.configurable || !descriptor.writable || !descriptor.enumerable) {
-        throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+        throw refusedProperty(
           "'process.env' only accepts a configurable, writable, and enumerable data descriptor",
         );
       }
-      target[name] = `${descriptor.value}`;
+      target[name] = textOfVariable(descriptor.value);
+      zoneChanged(name);
       return true;
     }
     if ("get" in descriptor || "set" in descriptor) {
-      throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+      throw refusedProperty(
         "'process.env' does not accept an accessor(getter/setter) descriptor",
       );
     }
-    throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+    throw refusedProperty(
       "'process.env' only accepts a configurable, writable, and enumerable data descriptor",
     );
   },
@@ -128,6 +160,8 @@ function optional(specifier) {
 // the directory and umask the program sees. Only scripts can change them, so
 // they live here and node:fs takes them into account
 let directory = given.cwd;
+// once it was there, node doesn't look again until it changes
+let isDirectoryKnown = true;
 let umask = given.umask;
 
 function lost(syscall, code) {
@@ -154,7 +188,18 @@ const cpu = (values) => {
   values[1] = system;
 };
 
+const pending = new Set();
+// what node only warns of with --pending-deprecation, and once
+function warnOfPending(code, message) {
+  if (pending.has(code)) return;
+  if (!internal.find("internal/options").getOptionValue("--pending-deprecation")) return;
+  pending.add(code);
+  process.emitWarning(message, "DeprecationWarning", code);
+}
+
 const processMethods = {
+  // where the program is, whether or not that's still there
+  directory: () => directory,
   hrtimeBuffer: new Uint32Array(3),
   hrtime() {
     const time = nanoseconds();
@@ -196,6 +241,51 @@ const processMethods = {
 internal.addBinding("process_methods", () => processMethods);
 
 const load = internal.port(require, {
+  "internal/legacy/processbinding": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+    const {
+      ArrayPrototypeFilter,
+      ArrayPrototypeIncludes,
+      ObjectEntries,
+      ObjectFromEntries,
+      SafeArrayIterator,
+    } = primordials;
+    const { types } = require('util');
+
+    module.exports = {
+      util() {
+        return ObjectFromEntries(new SafeArrayIterator(ArrayPrototypeFilter(
+          ObjectEntries(types),
+          ({ 0: key }) => {
+            return ArrayPrototypeIncludes([
+              'isArrayBuffer',
+              'isArrayBufferView',
+              'isAsyncFunction',
+              'isDataView',
+              'isDate',
+              'isExternal',
+              'isMap',
+              'isMapIterator',
+              'isNativeError',
+              'isPromise',
+              'isRegExp',
+              'isSet',
+              'isSetIterator',
+              'isTypedArray',
+              'isUint8Array',
+              'isAnyArrayBuffer',
+            ], key);
+          })));
+      },
+      natives() {
+        const { natives: result, configs } = internalBinding('builtins');
+
+        result.configs = configs;
+        return result;
+      },
+    };
+  },
+
   "internal/process/per_thread": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 
@@ -1069,8 +1159,8 @@ process.dlopen = function dlopen() {
 process.uptime = function uptime() {
   return (native.now() - startedAt) / 1000;
 };
-process._getActiveRequests = () => [];
-process._getActiveHandles = () => [];
+process._getActiveRequests = () => loop.requests();
+process._getActiveHandles = () => loop.handles();
 process.getActiveResourcesInfo = function getActiveResourcesInfo() {
   return loop.resources();
 };
@@ -1449,8 +1539,8 @@ process.setSourceMapsEnabled = function setSourceMapsEnabled(value) {
 };
 process.getBuiltinModule = function getBuiltinModule(id) {
   validators().validateString(id, "id");
-  const name = loop.modules.find(id);
-  return name === undefined ? undefined : loop.modules.load(name);
+  if (!loop.modules.load("node:module").isBuiltin(id)) return undefined;
+  return loop.modules.load(loop.modules.find(id));
 };
 process._debugProcess = () => {};
 process._debugEnd = () => {};
@@ -1596,9 +1686,11 @@ for (const name of Object.keys(streams)) {
   });
 }
 
-process.abort = function abort() {
-  native.exit(134);
-};
+process.abort = {
+  abort() {
+    native.exit(134);
+  },
+}.abort;
 process.umask = function (mask) {
   const old = umask;
   if (mask !== undefined) umask = validators().parseFileMode(mask, "mask") & 0o777;
@@ -1611,19 +1703,22 @@ process.chdir = function (path) {
   try {
     if (!require("node:fs").statSync(resolved).isDirectory()) throw { code: "ENOTDIR" };
     directory = require("node:fs").realpathSync(resolved);
+    isDirectoryKnown = false;
   } catch (error) {
-    const failed = new ErrnoException(
-      internal.errnoOf(error.code),
-      "chdir",
-      undefined,
-    );
-    failed.message += ` ${before} -> '${path}'`;
-    failed.path = before;
-    failed.dest = path;
-    throw failed;
+    const { UVException } = errors();
+    const errno = internal.errnoOf(error.code);
+    throw new UVException({ errno, syscall: "chdir", path: before, dest: path });
   }
 };
 process.cwd = function () {
+  if (!isDirectoryKnown && !require("node:fs").existsSync(directory)) {
+    const { UVException } = errors();
+    const message =
+      "process.cwd failed with error no such file or directory, the current working " +
+      "directory was likely removed without changing the working directory";
+    throw new UVException({ errno: internal.errnoOf("ENOENT"), syscall: "uv_cwd", message });
+  }
+  isDirectoryKnown = true;
   return directory;
 };
 
@@ -1678,10 +1773,23 @@ for (const [event, name] of [
   });
 }
 
-process.binding = function binding(name) {
-  return internal.internalBinding(String(name));
+const publicBindings = new Set([
+  "buffer", "cares_wrap", "config", "constants", "contextify", "fs", "fs_event_wrap", "icu",
+  "inspector", "js_stream", "os", "pipe_wrap", "process_wrap", "spawn_sync", "stream_wrap",
+  "tcp_wrap", "tls_wrap", "tty_wrap", "udp_wrap", "uv", "zlib",
+]);
+process.binding = function binding(module) {
+  warnOfPending("DEP0111", "process.binding() is deprecated. Please use public APIs instead.");
+  module = String(module);
+  if (module === "util" || module === "natives") {
+    return load("internal/legacy/processbinding")[module]();
+  }
+  if (publicBindings.has(module)) return internal.internalBinding(module);
+  throw new Error(`No such module: ${module}`);
 };
-process._linkedBinding = process.binding;
+process._linkedBinding = function _linkedBinding(module) {
+  throw Object.assign(new Error(`No such binding was linked: ${module}`), { code: "ERR_INVALID_MODULE" });
+};
 
 if (
   process.env.NODE_NO_WARNINGS !== "1" &&

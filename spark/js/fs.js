@@ -23,8 +23,7 @@ const pieceLength = 512 * 1024;
 function located(path) {
   const text = typeof path === "string" ? path : Buffer.from(path).toString();
   if (text[0] === "/") return text;
-  const process = internal.process();
-  return `${process.cwd()}/${text}`;
+  return `${internal.internalBinding("process_methods").directory()}/${text}`;
 }
 
 const unmasked = (mode) => mode & ~internal.process().umask?.();
@@ -99,6 +98,7 @@ loop.addSource({
   },
   wait: () => (finished.length > 0 ? 0 : -1),
   alive: () => finished.length > 0,
+  requests: () => Array.from({ length: waiting }, () => new FSReqCallback(false)),
   resources: () => new Array(waiting).fill("FSReqCallback"),
 });
 
