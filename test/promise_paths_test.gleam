@@ -148,3 +148,27 @@ pub fn a_call_of_an_async_function_test() {
     )
     == "'object object undefined number, threw 1, threw 5, 1,2,0,1,true 1,2,2,4,true, RangeError true, 20100'"
 }
+
+// what is fulfilled already is counted in one turn for all of them, and every
+// other job still sees the order that a turn for each of them gives
+pub fn many_settled_promises_among_other_jobs_test() {
+  assert logged(
+      "const P=Promise, tick=(n,name)=>{let p=P.resolve();for(let i=0;i<n;i++)p=p.then(()=>{log(name,i)})};
+const late=(v,n,bad)=>new P((f,r)=>{let p=P.resolve();for(let i=0;i<n;i++)p=p.then(()=>{});p.then(()=>bad?r(v):f(v))});
+tick(4,'before');
+P.all([1,P.resolve(2),'x',P.resolve({a:1})]).then(v=>log('all',JSON.stringify(v)));
+tick(4,'mid');
+P.all([1,P.resolve(2),late(3,2),P.resolve(4)]).then(v=>log('late',v));
+P.all([1,P.reject('no'),P.resolve(2),P.reject('later')]).then(v=>log('?',v),e=>log('rejected',e));
+P.all([late(1,3),P.resolve(2),P.reject('no2')]).catch(e=>log('rejected',e));
+P.allSettled([1,P.reject('no'),P.resolve(2),late(5,3),late(6,1,true)]).then(v=>log('settled',JSON.stringify(v)));
+P.allSettled([1,2]).then(v=>log('settled2',JSON.stringify(v)));
+P.any([P.reject(1),P.resolve(2),3]).then(v=>log('any',v)); P.race([late(1,1),P.resolve(2),3]).then(v=>log('race',v));
+tick(4,'after'); P.all([]).then(v=>log('none',v.length));
+P.all(new Set([1,P.resolve(2)])).then(v=>log('set',v)); P.all([{then(f){log('then called');f(9)}},1]).then(v=>log('thenable',v));
+class Q extends P{}; Q.all([1,2]).then(v=>log('sub',v)); P.all([Q.resolve(1),2]).then(v=>log('subvalue',v));
+(async()=>{for(let i=0;i<3;i++){const r=await P.all([1,2,3].map(async x=>{if(x==2)await null;return x*i}));log('loop',r)}})();
+(async()=>{try{await P.all([1,2,3].map(async x=>{if(x==2)throw new Error('e'+x);return x}))}catch(e){log('caught',e.message)}})();",
+    )
+    == "'before 0, mid 0, after 0, none 0, then called, before 1, all [1,2,\"x\",{\"a\":1}], mid 1, rejected no, rejected no2, settled2 [{\"status\":\"fulfilled\",\"value\":1},{\"status\":\"fulfilled\",\"value\":2}], any 2, race 2, after 1, set 1,2, sub 1,2, caught e2, before 2, mid 2, after 2, thenable 9,1, loop 0,0,0, before 3, mid 3, after 3, subvalue 1,2, late 1,2,3,4, settled [{\"status\":\"fulfilled\",\"value\":1},{\"status\":\"rejected\",\"reason\":\"no\"},{\"status\":\"fulfilled\",\"value\":2},{\"status\":\"fulfilled\",\"value\":5},{\"status\":\"rejected\",\"reason\":6}], loop 1,2,3, loop 2,4,6'"
+}

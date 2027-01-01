@@ -2026,16 +2026,74 @@ fn has_from(st: Agent, h: Handle, key: PropertyKey) -> #(Bool, Agent) {
 pub fn delete_prop(st: Agent, obj: Handle, key: PropertyKey) -> #(Bool, Agent) {
   case rt_store.cell_get(st, obj) {
     SShapedObject(shape:, ..) as s ->
-      case stays_configurable(shape_integrity(shape)) {
-        True ->
+      case
+        look_up_shape(shape, key),
+        stays_configurable(shape_integrity(shape))
+      {
+        NoSlot, _ | IdTaken, _ -> #(True, st)
+        SlotAt(..), False -> #(False, st)
+        SlotAt(..), True -> {
+          use <- option.lazy_unwrap(
+            option.map(drop_slot(st, obj, shape, key), fn(st) { #(True, st) }),
+          )
           delete_entry(rt_store.cell_set(st, obj, as_sobject(s)), obj, key)
-        False ->
-          case look_up_shape(shape, key) {
-            SlotAt(..) -> #(False, st)
-            NoSlot | IdTaken -> #(True, st)
-          }
+        }
       }
     _ -> delete_entry(st, obj, key)
+  }
+}
+
+// None when the object is better off as a dictionary
+fn drop_slot(
+  st: Agent,
+  obj: Handle,
+  shape: types.HeldShape,
+  key: PropertyKey,
+) -> Option(Agent) {
+  use <- bool.guard(!can_grow(shape), None)
+  use st <- option.then(shape_without(st, shape, key))
+  slot_dropped(st, obj, key)
+}
+
+/// takes a slot away when it is known what shape the object then has
+@external(erlang, "arc_rt_obj_ffi", "slot_dropped")
+fn slot_dropped(st: Agent, obj: Handle, key: PropertyKey) -> Option(Agent)
+
+@external(erlang, "arc_rt_obj_ffi", "without_step")
+fn without_step(key: PropertyKey) -> types.ShapeStep
+
+// files what shape objects of this one have once they lose a name
+fn shape_without(
+  st: Agent,
+  shape: types.HeldShape,
+  key: PropertyKey,
+) -> Option(Agent) {
+  let id = shape_id(shape)
+  let step = without_step(key)
+  use ShapeDesc(transitions:, keys:, ..) <- option.then(
+    dict.get(st.store.shapes, id) |> option.from_result,
+  )
+  use <- bool.guard(dict.has_key(transitions, step), Some(st))
+  let in_the_way =
+    st.store.next_shape >= limits.shapes_for_deletes
+    || dict.size(transitions) >= limits.max_keys_after_shape
+    || !list.all(keys, is_listed_name)
+  use <- bool.guard(in_the_way, None)
+  let #(held, st) = case list.filter(keys, fn(k) { k != key }) {
+    [] -> #(types.held_shape(1, dict.new()), st)
+    left -> literal_shape(st, list.reverse(left))
+  }
+  use from <- option.map(dict.get(st.store.shapes, id) |> option.from_result)
+  let transitions = dict.insert(from.transitions, step, held)
+  let shapes = dict.insert(st.store.shapes, id, ShapeDesc(..from, transitions:))
+  Agent(..st, store: Store(..st.store, shapes:))
+}
+
+// its text alone tells it from others, and so does a list of such texts
+fn is_listed_name(key: PropertyKey) -> Bool {
+  case key {
+    Named(_, text) -> text != "__proto__"
+    _ -> False
   }
 }
 

@@ -76,6 +76,16 @@ pub fn getters_run_in_order_and_see_what_came_before_test() {
     == "'b, [[\"a\",1],[\"b\",2],[\"c\",\"changed\"]], b, [[\"a\",1],[\"b\",2],[\"c\",\"changed\"]], b, [[\"b\",2],[\"c\",\"changed\"]], b, 1,2,changed, b, a,1,b,2,c,changed, [[\"a\",1],[\"c\",3]]'"
 }
 
+pub fn an_own_proto_key_among_many_sets_the_prototype_test() {
+  assert logged(
+      "const many = (own) => JSON.parse('{' + own + Array.from({ length: 80 }, (_, i) => '\"k' + i + '\":1').join() + '}');
+  for (let i = 0; i < 3; i++) Object.assign({}, many(''));
+  const from = many('\"__proto__\":{\"z\":1},');
+  for (const o of [Object.assign({}, from), Object.assign({ q: 1 }, from), Object.assign(Object.create(null), from), { ...from }]) log(Object.hasOwn(o, '__proto__'), o.z, Object.keys(o).length);",
+    )
+    == "'false 1 80, false 1 81, true  81, true  81'"
+}
+
 pub fn assign_to_and_from_all_sorts_test() {
   assert logged(
       "log(show(Object.assign([1, 2], { 0: 5, x: 1 })), show(Object.assign({ a: 1 }, null, undefined, 'hi', 5, true, [7, 8, 9])));
@@ -110,6 +120,26 @@ pub fn for_in_goes_up_the_chain_test() {
   G.prototype.late = 1; log(keys(new G)); log(keys({ 3: 1, a: 2, 1: 3 }), keys([4, 5]), keys('ab'), keys(null));",
     )
     == "'a;b;m; x;y;, a;, z;w;r;, x;added; a;added; a;b;m;added;, x;, x;y;, a;late;, 1;3;a; 0;1; 0;1; '"
+}
+
+pub fn for_in_leaves_out_what_was_deleted_on_the_way_test() {
+  assert logged(
+      "const t = (o, f) => { const seen = []; for (const k in o) { seen.push(k); f(o, k); } log(seen); };
+  t({ a: 1, b: 2, c: 3 }, (o) => { delete o.b; }); t({ a: 1, b: 2 }, (o) => { delete o.a; o.a = 1; }); t([1, 2, 3, 4], (o) => { delete o[2]; }); t([1, 2, 3, 4], (o) => { o.pop(); });
+  const p = { x: 1, y: 2 }; t({ b: 1, y: 5, __proto__: p }, (o) => { delete o.y; }); t({ b: 1, __proto__: p }, () => { delete p.x; }); t({ 1: 1, 2: 2, a: 3 }, (o) => { delete o[2]; delete o.a; });
+  t({ a: 1, b: 2, c: 3 }, (o, k) => { o[k] = 5; o['n' + k] = 1; delete o.c; }); t({ get a() { return 1; }, b: 2 }, (o) => { delete o.b; }); t('abc', () => {});",
+    )
+    == "'a,c, a,b, 0,1,3, 0,1, b,y,x, b,y, 1, a,b, a, 0,1,2'"
+}
+
+pub fn deleted_names_leave_small_objects_as_they_are_test() {
+  assert logged(
+      "const o = { a: 1, b: 2, c: 3 }; log(delete o.b, delete o.zz, show(o)); o.b = 5; log(show(o)); delete o.a; delete o.b; delete o.c; log(show(o)); o.c = 1; log(show(o));
+  class C { #p = 1; a = 2; b = 3; get() { return this.#p; } } const c = new C; delete c.a; log(show(c), c.get()); const k = Symbol('k'), s = { a: 1, [k]: 2, b: 3 }; delete s.a; log(show(s)); delete s[k]; log(show(s));
+  const e = Object.preventExtensions({ a: 1, b: 2 }); log(delete e.a, show(e), Object.isExtensible(e)); const z = Object.seal({ a: 1 }); log(Reflect.deleteProperty(z, 'a'), Reflect.deleteProperty(z, 'q'), show(z));
+  const top = { m: 1 }, low = Object.create(top); log(low.m); delete top.m; log(low.m); const i = { a: 1 }; log(delete i[0], delete i['a'], show(i));",
+    )
+    == "'true true [[\"a\",1],[\"c\",3]], [[\"a\",1],[\"c\",3],[\"b\",5]], [], [[\"c\",1]], [[\"b\",3]] 1, [[\"b\",3],[\"Symbol(k)\",2]], [[\"b\",3]], true [[\"b\",2]] false, false true [[\"a\",1]], 1, , true true []'"
 }
 
 pub fn names_made_while_running_test() {
