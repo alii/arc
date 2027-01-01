@@ -44,7 +44,7 @@ op({Tag, {?KEY_NAMED, Id, _} = K}, Seen) when ?ID_IS_EXACT(Id) ->
             {Op, Seen1#{As => Op}}
     end;
 op({Tag, Text}, Seen) when ?IS_LONG(Text) -> {{Tag, detached(Text)}, Seen};
-op({keep_unit_text, _, _} = Op, Seen) -> {Op, Seen};
+op({keep_unit_text, _, _, _} = Op, Seen) -> {Op, Seen};
 %% not every vm tells 0.0 from -0.0 as a key, so an op with a float stays as it is
 op(Op, Seen) ->
     try term(Op, Seen)

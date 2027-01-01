@@ -22,3 +22,19 @@ pub fn take(packed: BitArray) -> Result(#(Int, BitArray), Nil) {
     _ -> Error(Nil)
   }
 }
+
+/// `bytes` with those of `number` in front of them
+pub fn prepend(bytes: List(Int), number: Int) -> List(Int) {
+  case number < 128 {
+    True -> [number, ..bytes]
+    False -> [number % 128 + 128, ..prepend(bytes, number / 128)]
+  }
+}
+
+/// how many bytes a number takes
+pub fn width(number: Int) -> Int {
+  case number < 128 {
+    True -> 1
+    False -> 1 + width(number / 128)
+  }
+}

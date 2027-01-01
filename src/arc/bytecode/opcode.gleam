@@ -183,7 +183,7 @@ pub type Op {
   // names from its unit's text, then runs it
   CompileSelf
   // comes first in a script that leaves functions for later and keeps its text
-  KeepUnitText(bytes: BitArray, is_module: Bool)
+  KeepUnitText(bytes: BitArray, notes: BitArray, is_module: Bool)
   BoxLocal(index: Int)
   // slots ascending; an uninit box holds tdz, else the slot's value
   BoxLocals(slots: List(Int), uninit: Bool)

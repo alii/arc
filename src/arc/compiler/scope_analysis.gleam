@@ -12,8 +12,8 @@ import arc/compiler/scope.{
   child_function_scopes, function_info, get, is_function_kind, root_scope_id,
 }
 import arc/compiler/scope_builder.{
-  type RawFunctionInfo, type RawScope, type ScopeBuilder, FnDeclSource,
-  OtherSource, RawScope, SwitchTestSource,
+  type RawFunctionInfo, type RawScope, type ScopeBuilder, type Seen,
+  FnDeclSource, OtherSource, RawScope, Seen, SwitchTestSource,
 }
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -67,17 +67,17 @@ pub fn lone_free_names(
   |> list.sort(string.compare)
 }
 
-/// Forgets everything inside the function `fn_id`, whose parse began at the
-/// reading `before` of the builder and has just ended. It keeps only what the
-/// code around it can see: the outer names it reads and writes, and its use of
-/// this, new.target and the like. The code around it then analyses the same
-/// as it would with the function whole. Don't use it on a function that holds
-/// a direct eval.
-pub fn forget_inside(
+/// What the code around the function `fn_id` can see of it, when its parse
+/// began at the reading `before` of the builder and has just ended. That is the
+/// outer names it reads and writes, and its use of this, new.target and the
+/// like. With no more than that in its place, the code around it analyses the
+/// same as it would with the function whole. Don't use it on a function that
+/// holds a direct eval.
+pub fn seen_outside(
   builder: ScopeBuilder,
   fn_id: ScopeId,
   before before: ScopeBuilder,
-) -> ScopeBuilder {
+) -> Seen {
   let opts = scope.default_analyze_opts()
   let acc =
     finalize_scope(
@@ -94,7 +94,7 @@ pub fn forget_inside(
   let acc = hoist_annexb_block_functions(builder, acc, opts)
   // nothing outside the function is in this tree, so it is the top of it
   let assert Ok(top) = dict.get(acc.scopes, fn_id)
-    as "scope_analysis.forget_inside: the function was not finalized"
+    as "scope_analysis.seen_outside: the function was not finalized"
   let tree =
     ScopeTree(
       scopes: dict.insert(acc.scopes, fn_id, Scope(..top, parent: None)),
@@ -142,20 +142,72 @@ pub fn forget_inside(
   let outward =
     dict.get(facts.outward, fn_id)
     |> result.unwrap(Outward(writes: dict.new(), try_writes: []))
-  scope_builder.forget_inside(
-    builder,
-    fn_id,
-    before:,
-    free: set.to_list(subtree_facts(subtree_by_fn, fn_id).transitive_free),
-    writes: dict.to_list(outward.writes),
-    try_writes: list.map(outward.try_writes, fn(write) {
-      case write.1 {
-        TryAbove(try_scope) -> #(write.0, Some(try_scope))
-        TryHere(_) | TryBelow -> #(write.0, None)
-      }
+  let is_arrow = scope_builder.fn_info_at(builder, fn_id).is_arrow
+  Seen(
+    is_arrow:,
+    // a body block that takes the vars of a function with non-simple
+    // parameters is where its use strict directive lands
+    is_strict: top.is_strict
+      || list.any(scope_builder.children_newest_first(builder, fn_id), fn(id) {
+      let child = scope_builder.scope_at(builder, id)
+      child.is_var_boundary && child.is_strict
     }),
-    lexical_refs: own_facts(own_by_fn, fn_id).lexical_refs,
+    free: placed(
+      set.to_list(subtree_facts(subtree_by_fn, fn_id).transitive_free),
+      refs,
+    ),
+    writes: list.map(dict.keys(outward.writes), fn(name) {
+      let guarded = fn(by: fn(TrySide) -> Bool) {
+        list.any(outward.try_writes, fn(write) {
+          write.0 == name && by(write.1)
+        })
+      }
+      scope_builder.OuterWrite(
+        name:,
+        in_own_try: guarded(fn(side) { !is_above(side) }),
+        in_outer_try: guarded(is_above),
+      )
+    }),
+    lexical_refs: case is_arrow {
+      True -> own_facts(own_by_fn, fn_id).lexical_refs
+      False -> lexical.no_lexical_refs
+    },
   )
+}
+
+fn is_above(side: TrySide) -> Bool {
+  case side {
+    TryAbove(_) -> True
+    TryHere(_) | TryBelow -> False
+  }
+}
+
+// each name with a place where one of the refs says it
+fn placed(
+  names: List(String),
+  refs: List(scope_builder.NameRef),
+) -> List(#(String, Int)) {
+  let places =
+    list.fold(names, dict.new(), fn(places, name) {
+      dict.insert(places, name, -1)
+    })
+  place_all(places, refs, dict.size(places)) |> dict.to_list
+}
+
+fn place_all(
+  places: Dict(String, Int),
+  refs: List(scope_builder.NameRef),
+  missing: Int,
+) -> Dict(String, Int) {
+  case refs {
+    [scope_builder.NameRef(name:, at:, ..), ..rest] if missing > 0 ->
+      case dict.get(places, name) {
+        Ok(-1) if at >= 0 ->
+          place_all(dict.insert(places, name, at), rest, missing - 1)
+        Ok(_) | Error(Nil) -> place_all(places, rest, missing)
+      }
+    _ -> places
+  }
 }
 
 pub fn finalize(builder: ScopeBuilder, opts: AnalyzeOpts) -> ScopeTree {
@@ -560,36 +612,30 @@ fn resolve_own_reads(
   builder: ScopeBuilder,
   refs: List(scope_builder.NameRef),
 ) -> OwnReads {
-  let #(_seen, reads) = {
-    use #(seen, reads) as acc, ref <- list.fold(refs, #(
-      set.new(),
-      OwnReads(free: dict.new(), arguments: set.new()),
-    ))
-    let seen_before = set.size(seen)
-    let seen = set.insert(seen, ref)
-    use <- bool.guard(set.size(seen) == seen_before, acc)
-    // ref.scope may be a pruned tombstone; start from a live ancestor
-    let assert Ok(raw) = dict.get(builder.scopes, ref.scope)
-      as "scope_analysis.resolve_own_reads: dangling raw_ref"
-    let ref_fn = raw.function_scope
-    let declared =
-      nearest_finalized(tree, builder, ref.scope)
-      |> option.then(declared_within(tree, _, ref.name, ref_fn))
-    let reads = case declared, ref.name {
-      Some(_), "arguments" ->
-        OwnReads(..reads, arguments: set.insert(reads.arguments, ref_fn))
-      Some(_), _ -> reads
-      None, _ ->
-        OwnReads(
-          ..reads,
-          free: dict.upsert(reads.free, ref_fn, fn(prev) {
-            option.unwrap(prev, set.new()) |> set.insert(ref.name)
-          }),
-        )
+  use reads, ref <- list.fold(
+    refs,
+    OwnReads(free: dict.new(), arguments: set.new()),
+  )
+  // ref.scope may be a pruned tombstone; start from a live ancestor
+  let assert Ok(raw) = dict.get(builder.scopes, ref.scope)
+    as "scope_analysis.resolve_own_reads: dangling raw_ref"
+  let ref_fn = raw.function_scope
+  let declared =
+    nearest_finalized(tree, builder, ref.scope)
+    |> option.then(declared_within(tree, _, ref.name, ref_fn))
+  case declared, ref.name {
+    Some(_), "arguments" ->
+      OwnReads(..reads, arguments: set.insert(reads.arguments, ref_fn))
+    Some(_), _ -> reads
+    None, _ -> {
+      let free = dict.get(reads.free, ref_fn) |> result.lazy_unwrap(set.new)
+      use <- bool.guard(set.contains(free, ref.name), reads)
+      OwnReads(
+        ..reads,
+        free: dict.insert(reads.free, ref_fn, set.insert(free, ref.name)),
+      )
     }
-    #(seen, reads)
   }
-  reads
 }
 
 // where the try block of a guarded write is, seen from one function

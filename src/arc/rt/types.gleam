@@ -2316,7 +2316,12 @@ pub type Kept {
 
 /// what a function left for its first call is compiled from
 pub type UnitText {
-  UnitText(bytes: BitArray, is_module: Bool)
+  UnitText(
+    bytes: BitArray,
+    // what its parse kept of them (see parser/notes)
+    notes: BitArray,
+    is_module: Bool,
+  )
 }
 
 // every heap write copies this, so it holds little; field order is abi

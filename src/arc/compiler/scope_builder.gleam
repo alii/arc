@@ -102,7 +102,12 @@ fn new_raw_scope(
 }
 
 pub type NameRef {
-  NameRef(scope: ScopeId, name: String)
+  NameRef(
+    scope: ScopeId,
+    name: String,
+    // the byte offset where the text says the name, or -1 if it says it nowhere
+    at: Int,
+  )
 }
 
 // order_stamp is next_id at the write, so later scopes compare greater
@@ -161,8 +166,9 @@ pub type ScopeBuilder {
     source: BitArray,
     // how many direct evals have been seen
     eval_marks: Int,
-    // some function was left for its first call
-    any_waits: Bool,
+    // notes on the functions left for their first calls (see parser/notes), or
+    // None if none was. The parser fills them in when it is done
+    waiting: Option(BitArray),
   )
 }
 
@@ -194,7 +200,7 @@ pub fn init(root_kind: ScopeKind, source: BitArray) -> ScopeBuilder {
     own_lexical_refs: dict.new(),
     source:,
     eval_marks: 0,
-    any_waits: False,
+    waiting: None,
   )
 }
 
@@ -367,9 +373,13 @@ fn mark_hoisted_var(
 }
 
 pub fn ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
+  ref_at(sb, name, -1)
+}
+
+pub fn ref_at(sb: ScopeBuilder, name: String, at: Int) -> ScopeBuilder {
   ScopeBuilder(
     ..sb,
-    raw_refs: [NameRef(sb.current, name), ..sb.raw_refs],
+    raw_refs: [NameRef(sb.current, name, at), ..sb.raw_refs],
     ref_count: sb.ref_count + 1,
   )
 }
@@ -816,19 +826,6 @@ pub fn set_fn_end(sb: ScopeBuilder, fn_id: ScopeId, end: Int) -> ScopeBuilder {
   }
 }
 
-pub fn set_fn_waits(sb: ScopeBuilder, fn_id: ScopeId) -> ScopeBuilder {
-  let info = fn_info_at(sb, fn_id)
-  ScopeBuilder(
-    ..sb,
-    functions: dict.insert(
-      sb.functions,
-      fn_id,
-      RawFunctionInfo(..info, waits: True),
-    ),
-    any_waits: True,
-  )
-}
-
 pub fn mark_entered_midway(sb: ScopeBuilder) -> ScopeBuilder {
   update_current(sb, fn(s) { RawScope(..s, entered_midway: True) })
 }
@@ -1032,84 +1029,102 @@ pub fn recorded_since(
   )
 }
 
-/// Forgets everything inside the function `fn_id`, whose parse began at the
-/// reading `before` and has just ended. In its place it leaves only what the
-/// code around it can see. The function has no names of its own, reads each
-/// of `free` and uses `lexical_refs`. It writes each of `writes` (with its
-/// latest order stamp) and each of `try_writes` (under the try block given,
-/// or one of its own when None).
-pub fn forget_inside(
-  sb: ScopeBuilder,
-  fn_id: ScopeId,
-  before before: ScopeBuilder,
-  free free: List(String),
-  writes writes: List(#(String, Int)),
-  try_writes try_writes: List(#(String, Option(ScopeId))),
-  lexical_refs lexical_refs: LexicalRefs,
-) -> ScopeBuilder {
-  let own = scope_at(sb, fn_id)
-  // a body block that takes the vars of a function with non-simple
-  // parameters is where its use strict directive lands
-  let is_strict =
-    own.is_strict
-    || list.any(children_newest_first(sb, fn_id), fn(id) {
-      let child = scope_at(sb, id)
-      child.is_var_boundary && child.is_strict
-    })
-  let inside = inside_ids(fn_id + 1, sb.next_id, [])
-  let scopes =
-    list.fold(inside, sb.scopes, dict.delete)
-    |> dict.insert(
-      fn_id,
-      RawScope(
-        ..new_raw_scope(
-          fn_id,
-          own.parent,
-          fn_id,
-          own.kind,
-          is_strict:,
-          opened_at_ref: own.opened_at_ref,
-        ),
-        source_tag: own.source_tag,
-      ),
-    )
-  let info = fn_info_at(sb, fn_id)
-  ScopeBuilder(
-    ..sb,
-    scopes:,
-    functions: list.fold(inside, sb.functions, dict.delete)
-      |> dict.insert(fn_id, RawFunctionInfo(..info, annexb_candidates: [])),
-    children_at: list.fold(inside, sb.children_at, dict.delete)
-      |> dict.insert(fn_id, []),
-    raw_refs: list.fold(free, before.raw_refs, fn(refs, name) {
-      [NameRef(fn_id, name), ..refs]
-    }),
-    ref_count: before.ref_count + list.length(free),
-    assign_refs: list.fold(writes, before.assign_refs, fn(refs, write) {
-      [
-        AssignRef(scope: fn_id, name: write.0, order_stamp: write.1, region: 0),
-        ..refs
-      ]
-    }),
-    assign_count: before.assign_count + list.length(writes),
-    regions: before.regions,
-    try_assign_refs: list.fold(
-      try_writes,
-      before.try_assign_refs,
-      fn(refs, write) {
-        let try_scope = option.unwrap(write.1, fn_id)
-        [TryAssignRef(scope: fn_id, name: write.0, try_scope:), ..refs]
-      },
-    ),
-    try_assign_count: before.try_assign_count + list.length(try_writes),
-    own_lexical_refs: list.fold(inside, sb.own_lexical_refs, dict.delete)
-      |> dict.insert(fn_id, lexical_refs),
+/// what the code around a function can see of it
+pub type Seen {
+  Seen(
+    is_arrow: Bool,
+    is_strict: Bool,
+    // the outer names it reads, each with a place in its text that says it
+    free: List(#(String, Int)),
+    writes: List(OuterWrite),
+    // of an arrow, what it takes from the code around it
+    lexical_refs: LexicalRefs,
   )
 }
 
-fn inside_ids(from: Int, until: Int, ids: List(Int)) -> List(Int) {
-  case from >= until {
-    True -> ids
-    False -> inside_ids(from + 1, until, [from, ..ids])
+/// a write to an outer name
+pub type OuterWrite {
+  OuterWrite(
+    name: String,
+    // in a try block inside the function
+    in_own_try: Bool,
+    // in the innermost try block around the function, if there is one
+    in_outer_try: Bool,
+  )
+}
+
+/// Adds a function that waits for its first call to the current scope. Nothing
+/// of what is inside it is there, only what the code around it can see.
+pub fn add_waiting(
+  sb: ScopeBuilder,
+  source: FnSource,
+  source_tag: SourceTag,
+  seen: Seen,
+) -> ScopeBuilder {
+  let Seen(is_arrow:, is_strict:, free:, writes:, lexical_refs:) = seen
+  let id = sb.next_id
+  let scope =
+    RawScope(
+      ..new_raw_scope(
+        id,
+        Some(sb.current),
+        id,
+        Function,
+        is_strict:,
+        opened_at_ref: sb.ref_count,
+      ),
+      source_tag:,
+    )
+  let info =
+    RawFunctionInfo(
+      ..blank_raw_fn_info,
+      is_arrow:,
+      source: Some(source),
+      waits: True,
+    )
+  // whenever it writes, that is after it was made
+  let order_stamp = id + 1
+  let guarded = {
+    use refs, OuterWrite(name:, in_own_try:, in_outer_try:) <- list.fold(
+      writes,
+      [],
+    )
+    let refs = case in_own_try {
+      True -> [TryAssignRef(scope: id, name:, try_scope: id), ..refs]
+      False -> refs
+    }
+    case in_outer_try, sb.try_scopes {
+      True, [try_scope, ..] -> [
+        TryAssignRef(scope: id, name:, try_scope:),
+        ..refs
+      ]
+      _, _ -> refs
+    }
   }
+  ScopeBuilder(
+    ..sb,
+    scopes: dict.insert(sb.scopes, id, scope),
+    functions: dict.insert(sb.functions, id, info),
+    children_at: dict.insert(sb.children_at, sb.current, [
+        id,
+        ..children_newest_first(sb, sb.current)
+      ])
+      |> dict.insert(id, []),
+    next_id: id + 1,
+    raw_refs: list.fold(free, sb.raw_refs, fn(refs, read) {
+      [NameRef(id, read.0, read.1), ..refs]
+    }),
+    ref_count: sb.ref_count + list.length(free),
+    assign_refs: list.fold(writes, sb.assign_refs, fn(refs, write) {
+      [AssignRef(scope: id, name: write.name, order_stamp:, region: 0), ..refs]
+    }),
+    assign_count: sb.assign_count + list.length(writes),
+    try_assign_refs: list.append(guarded, sb.try_assign_refs),
+    try_assign_count: sb.try_assign_count + list.length(guarded),
+    own_lexical_refs: case lexical_refs == lexical.no_lexical_refs {
+      True -> sb.own_lexical_refs
+      False -> dict.insert(sb.own_lexical_refs, id, lexical_refs)
+    },
+    waiting: Some(<<>>),
+  )
 }

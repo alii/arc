@@ -130,6 +130,8 @@ pub type FnSource {
     strict: Bool,
     // written inside a class body, whose #names it may use
     in_class: Bool,
+    // where its unit's notes tell of it, or 0 if they don't (see parser/notes)
+    note: Int,
   )
 }
 

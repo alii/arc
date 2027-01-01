@@ -13,6 +13,7 @@ import arc/internal/tuple_array
 import arc/module/summary
 import arc/parser
 import arc/parser/ast
+import arc/parser/notes
 import arc/rt/bytecode.{
   type EvalNameTable, type FuncTemplate, type VarEnvKind, EvalNameTable,
   FrameVarEnv, FuncTemplate, GlobalVarEnv,
@@ -37,6 +38,8 @@ pub type AloneError {
 /// functions inside it wait for their own first calls
 pub fn compile_function_alone(
   bytes: BitArray,
+  // what the unit's parse kept of the functions in it that wait
+  notes notes: BitArray,
   is_module is_module: Bool,
   function function: LazyFunction,
   // compile the plain functions inside it on their first calls
@@ -56,8 +59,20 @@ pub fn compile_function_alone(
     True -> parser.Module
     False -> parser.Script
   }
+  let noted = case source.note {
+    0 -> None
+    at ->
+      notes.read(notes, text: bytes, at:, start: source.start)
+      |> option.from_result
+  }
   use #(literal, scopes) <- result.try(
-    parser.parse_function_at(bytes, mode, source, lazy:)
+    parser.parse_function_at(
+      bytes,
+      mode,
+      source,
+      inside: option.map(noted, fn(noted) { noted.1 }),
+      lazy:,
+    )
     |> result.map_error(AloneParseError),
   )
   let unseeded =
@@ -66,13 +81,13 @@ pub fn compile_function_alone(
       strict: source.strict,
       root_may_own_lexical: False,
     )
-  // its text gives the names it uses, and the stub kept which of them the
-  // parent supplies and how
+  let free_names = case noted {
+    Some(#(note, _inside)) -> notes.free_names(note)
+    None -> scope_analysis.lone_free_names(scopes, unseeded)
+  }
+  // the stub kept which of them the parent supplies and how
   let captures =
-    list.zip(
-      scope_analysis.lone_free_names(scopes, unseeded),
-      lazy.unpack_free(free),
-    )
+    list.zip(free_names, lazy.unpack_free(free))
     |> list.filter_map(fn(name) {
       option.map(name.1, fn(seed) { #(name.0, seed) }) |> option.to_result(Nil)
     })
@@ -348,13 +363,17 @@ fn compile_top_level(
   use out <- result.map(emit.program(stmts, tree, deletable_global_vars:))
   // functions left for later are compiled from the script's text, so the
   // script hands it over before anything else
-  let out = case scopes.any_waits {
-    True ->
+  let out = case scopes.waiting {
+    Some(notes) ->
       emit.EmitOutput(..out, code: [
-        opcode.IrFinal(opcode.KeepUnitText(scopes.source, is_module: False)),
+        opcode.IrFinal(opcode.KeepUnitText(
+          scopes.source,
+          notes:,
+          is_module: False,
+        )),
         ..out.code
       ])
-    False -> out
+    None -> out
   }
   finish_top_level(out, lexical.ScriptCode, eval_var_env: Some(GlobalVarEnv))
 }

@@ -2519,18 +2519,6 @@ fn param_layout(
   )
 }
 
-// §15.1.5 length: params before the first default, rest excluded
-fn expected_argument_count(fixed_params: List(ast.Pattern)) -> Int {
-  fixed_params
-  |> list.take_while(fn(p) {
-    case p {
-      ast.AssignmentPattern(..) -> False
-      _ -> True
-    }
-  })
-  |> list.length
-}
-
 fn compile_function_body(
   parent: Emitter,
   name: Option(String),
@@ -2632,7 +2620,7 @@ fn waiting_record(
       parent_slots:,
       name:,
       arity: list.length(layout.fixed),
-      length: expected_argument_count(layout.fixed),
+      length: ast_util.expected_argument_count(layout.fixed),
       free: lazy.pack_free(free),
       lexical: {
         use ref <- lazy.pack_lexical
@@ -2793,7 +2781,7 @@ fn compile_function_now(
       scope_id: e.fn_scope,
       name:,
       arity: list.length(layout.fixed),
-      length: expected_argument_count(layout.fixed),
+      length: ast_util.expected_argument_count(layout.fixed),
       code:,
       functions: children,
       is_strict: child_strict,

@@ -60,6 +60,7 @@ import arc/parser/error.{
   regexp_syntax_error,
 }
 import arc/parser/lexer
+import arc/parser/notes
 import arc/parser/number
 import arc/parser/regex
 import arc/parser/token.{
@@ -230,7 +231,15 @@ type Waiting {
   NoneWait
   // every plain function waits except short ones, ones called where they are
   // written, and ones that start at these byte offsets
-  Wait(compile_now: Set(Int))
+  Wait(compile_now: Set(Int), notes: Notes)
+}
+
+// notes on the functions that wait. The first parse of a text writes them, and
+// a later one goes by them
+type Notes {
+  Writing(written: notes.Written)
+  Reading(reading: notes.Reading)
+  NoNotes
 }
 
 // what a short function compiles to is smaller than what stands in for it
@@ -397,6 +406,8 @@ pub fn parse_function_at(
   bytes: BitArray,
   mode: ParseMode,
   source: scope.FnSource,
+  // what the parse that left it for later noted of the functions inside it
+  inside inside: Option(notes.Reading),
   // leave the plain functions inside it for their first calls
   lazy lazy: Bool,
 ) -> Result(#(ast.FunctionLiteral, scope_builder.ScopeBuilder), ParseError) {
@@ -413,7 +424,11 @@ pub fn parse_function_at(
       },
       // the function asked for never waits, only the ones inside it
       waiting: case lazy {
-        True -> Wait(compile_now: set.from_list([source.start]))
+        True ->
+          Wait(
+            compile_now: set.from_list([source.start]),
+            notes: option.map(inside, Reading) |> option.unwrap(NoNotes),
+          )
         False -> NoneWait
       },
     )
@@ -539,26 +554,18 @@ fn arrow_inherits(outer: Parser) -> scope.ArrowInherits {
   )
 }
 
-// runs once the fn_id function is parsed to its last token, with `outer` at
-// its first. Decides whether it waits for its first call. If it does, this
-// forgets what is inside it and returns true, and the caller drops its body
-fn close_fn(p: Parser, fn_id: scope.ScopeId, outer: Parser) -> #(Parser, Bool) {
+// Runs once the fn_id function is parsed to its last token, with `outer` at
+// its first. Decides whether it waits for its first call. If it does, of its
+// scopes only what the code around it can see is left, and the caller drops its
+// body and takes these parameters, which stand in for the real ones.
+fn close_fn(
+  p: Parser,
+  fn_id: scope.ScopeId,
+  outer: Parser,
+  params: List(ast.Pattern),
+  is_async is_async: Bool,
+) -> #(Parser, Option(List(ast.Pattern))) {
   let scopes = scope_builder.set_fn_end(p.scopes, fn_id, p.prev_end)
-  let waits = case p.waiting, scope_builder.fn_info_at(scopes, fn_id).source {
-    Wait(compile_now:), Some(source) ->
-      source.end - source.start >= wait_min_bytes
-      && !set.contains(compile_now, source.start)
-      && source.start != outer.called_now_at
-      // a direct eval inside it sees its names as they are laid out
-      && scopes.eval_marks == outer.scopes.eval_marks
-    NoneWait, _ | _, None -> False
-  }
-  let scopes = case waits {
-    False -> scopes
-    True ->
-      scope_builder.set_fn_waits(scopes, fn_id)
-      |> scope_analysis.forget_inside(fn_id, before: outer.scopes)
-  }
   // what its last expression was says nothing about the function
   let p =
     Parser(
@@ -569,7 +576,147 @@ fn close_fn(p: Parser, fn_id: scope.ScopeId, outer: Parser) -> #(Parser, Bool) {
       literal_invalid_as_pattern: outer.literal_invalid_as_pattern,
       last_expr_name: None,
     )
-  #(p, waits)
+  case p.waiting, scope_builder.fn_info_at(scopes, fn_id).source {
+    Wait(compile_now:, notes:), Some(source) -> {
+      let waits =
+        source.end - source.start >= wait_min_bytes
+        && !set.contains(compile_now, source.start)
+        && source.start != outer.called_now_at
+        // a direct eval inside it sees its names as they are laid out
+        && scopes.eval_marks == outer.scopes.eval_marks
+      use <- bool.guard(!waits, #(p, None))
+      let #(fixed, _rest) = ast_util.split_trailing_rest(params)
+      let arity = list.length(fixed)
+      let length = ast_util.expected_argument_count(fixed)
+      let seen =
+        scope_analysis.seen_outside(scopes, fn_id, before: outer.scopes)
+      let noted = case outer.waiting, notes {
+        Wait(notes: Writing(before), ..), Writing(now) ->
+          notes.add(
+            before,
+            now:,
+            text: p.bytes,
+            start: source.start,
+            note: notes.Note(
+              end: source.end,
+              lines: p.prev_line - source.line,
+              last_spans: last_token_spans(p),
+              is_async:,
+              arity:,
+              length:,
+              seen:,
+            ),
+          )
+        _, _ -> Error(Nil)
+      }
+      let #(notes, note) = case noted {
+        Ok(#(written, at)) -> #(Writing(written), at)
+        Error(Nil) -> #(notes, 0)
+      }
+      let scopes =
+        scope_builder.add_waiting(
+          outer.scopes,
+          scope.FnSource(..source, note:),
+          scope_builder.scope_at(scopes, fn_id).source_tag,
+          seen,
+        )
+      #(
+        Parser(..p, scopes:, waiting: Wait(compile_now:, notes:)),
+        Some(stand_in_params(arity, length)),
+      )
+    }
+    NoneWait, _ | _, None -> #(p, None)
+  }
+}
+
+// how many lines the token before the one p is at spans below the line it
+// starts on
+fn last_token_spans(p: Parser) -> Int {
+  case bytes.byte_at(p.bytes, p.prev_end - 1) {
+    // only a string or a template can, and those end in " or ' or `
+    0x22 | 0x27 | 0x60 -> {
+      let #(next, _scan) =
+        lexer.scanner_at(p.bytes, p.prev_end, 0, p.scan.source_kind)
+        |> lexer.scan_next
+      line_of(p) - next.line - p.prev_line
+    }
+    _ -> 0
+  }
+}
+
+// the code that makes a closure of a function that waits asks no more of its
+// parameters than how many there are, and how many before the first default
+fn stand_in_params(arity: Int, length: Int) -> List(ast.Pattern) {
+  let nowhere = ast.Span(0, 0)
+  let plain = ast.IdentifierPattern(name: "", span: nowhere)
+  let defaulted =
+    ast.AssignmentPattern(left: plain, right: ast.UndefinedExpression(nowhere))
+  list.repeat(defaulted, arity - length)
+  |> list.append(list.repeat(plain, length), _)
+}
+
+// The parser after the function that starts where `p` is, and the note that
+// lets it go there straight away, if an earlier parse left one. The function
+// waits for its first call, as it did then.
+fn skip_noted(
+  p: Parser,
+  form: scope.FnForm,
+  source_tag: scope_builder.SourceTag,
+) -> Option(#(Parser, notes.Note)) {
+  case p.waiting {
+    Wait(compile_now:, notes: Reading(reading)) -> {
+      let is_arrow = case form {
+        scope.FnArrow(_) -> True
+        scope.FnDeclaration | scope.FnExpression | scope.FnMethod(..) -> False
+      }
+      use #(note, at, reading) <- option.map(
+        notes.take(reading, p.bytes, pos_of(p), is_arrow:)
+        |> option.from_result,
+      )
+      let notes.Note(end:, lines:, last_spans:, seen:, ..) = note
+      let prev_line = line_of(p) + lines
+      let source = scope.FnSource(..fn_source(p, form), end:, note: at)
+      let after =
+        ensure_current(
+          Parser(
+            ..p,
+            tokens: [],
+            scan: lexer.scanner_at(
+              p.bytes,
+              end,
+              prev_line + last_spans,
+              p.scan.source_kind,
+            ),
+            prev_line:,
+            prev_end: end,
+            last_expr_assignable: False,
+            last_expr_is_assignment: False,
+            last_expr_name: None,
+            scopes: scope_builder.add_waiting(
+              p.scopes,
+              source,
+              source_tag,
+              seen,
+            ),
+            waiting: Wait(compile_now:, notes: Reading(reading)),
+          ),
+        )
+      #(after, note)
+    }
+    Wait(..) | NoneWait -> None
+  }
+}
+
+fn fn_source(outer: Parser, form: scope.FnForm) -> scope.FnSource {
+  scope.FnSource(
+    start: pos_of(outer),
+    end: 0,
+    line: line_of(outer),
+    form:,
+    strict: outer.ctx.strict,
+    in_class: outer.class_body_depth > 0,
+    note: 0,
+  )
 }
 
 // notes where a function starts so it can be parsed again alone. It skips
@@ -584,21 +731,12 @@ fn note_fn_source(inner: Parser, outer: Parser, form: scope.FnForm) -> Parser {
       || scope_builder.with_depth(outer.scopes) > 0,
     inner,
   )
-  let source =
-    scope.FnSource(
-      start: pos_of(outer),
-      end: 0,
-      line: line_of(outer),
-      form:,
-      strict: outer.ctx.strict,
-      in_class: outer.class_body_depth > 0,
-    )
   Parser(
     ..inner,
     scopes: scope_builder.set_fn_source(
       inner.scopes,
       inner.scopes.current,
-      source,
+      fn_source(outer, form),
     ),
   )
 }
@@ -634,7 +772,12 @@ pub fn parse_script_lazily(
   compile_now compile_now: Set(Int),
 ) -> Result(#(List(ast.StmtWithLine), scope_builder.ScopeBuilder), ParseError) {
   use p <- init_parser(source, Script)
-  script_body(Parser(..p, waiting: Wait(compile_now:)))
+  script_body(
+    Parser(
+      ..p,
+      waiting: Wait(compile_now:, notes: Writing(notes.nothing_written)),
+    ),
+  )
 }
 
 pub fn parse_module(
@@ -680,6 +823,14 @@ fn script_body(
   use Nil <- result.try(check_unresolved_private_refs(p_final))
   let scopes =
     scope_builder.reorder_block_children(p_final.scopes, scope.root_scope_id)
+  let scopes = case p_final.waiting {
+    Wait(notes: Writing(written), ..) ->
+      scope_builder.ScopeBuilder(
+        ..scopes,
+        waiting: option.map(scopes.waiting, fn(_) { notes.pack(written) }),
+      )
+    Wait(..) | NoneWait -> scopes
+  }
   Ok(#(stmts, scopes))
 }
 
@@ -2764,30 +2915,28 @@ fn parse_function_declaration(
     Error(ExpectedIdentifier(name_span.start)),
   )
   // tag only what emit's collect_hoisted_funcs hoists
-  let is_hoisted_decl = option.is_some(name) && !p4.ctx.in_single_stmt_pos
-  let p_fn =
-    enter_function_context(p4, is_generator:, is_async:, strict_name: name)
-  let p_fn = case is_hoisted_decl {
-    True ->
-      Parser(
-        ..p_fn,
-        scopes: scope_builder.set_source_tag(
-          p_fn.scopes,
-          p_fn.scopes.current,
-          scope_builder.FnDeclSource,
-        ),
-      )
-    False -> p_fn
+  let source_tag = case option.is_some(name) && !p4.ctx.in_single_stmt_pos {
+    True -> scope_builder.FnDeclSource
+    False -> scope_builder.OtherSource
   }
-  let p_fn = note_fn_source(p_fn, p, scope.FnDeclaration)
-  use #(p5, params, body) <- result.try(
-    parse_function_params_and_body(p_fn) |> restore_context_fn(p),
-  )
-  let #(p5, forgotten) = close_fn(p5, p_fn.scopes.current, p)
-  let body = case forgotten {
-    True -> []
-    False -> body
-  }
+  use #(p5, params, body) <- result.try({
+    use <- noted_or_parsed(p, scope.FnDeclaration, source_tag, is_async:)
+    let p_fn =
+      enter_function_context(p4, is_generator:, is_async:, strict_name: name)
+    let fn_id = p_fn.scopes.current
+    let scopes = case source_tag {
+      scope_builder.FnDeclSource ->
+        scope_builder.set_source_tag(p_fn.scopes, fn_id, source_tag)
+      _ -> p_fn.scopes
+    }
+    use #(p5, params, body) <- result.map(
+      Parser(..p_fn, scopes:)
+      |> note_fn_source(p, scope.FnDeclaration)
+      |> parse_function_params_and_body
+      |> restore_context_fn(p),
+    )
+    #(p5, fn_id, params, body)
+  })
   use p6 <- result.map(case name, declares_name {
     None, _ | _, False -> Ok(p5)
     Some(name), True ->
@@ -2807,6 +2956,32 @@ fn parse_function_declaration(
       is_async:,
     )
   #(p6, function)
+}
+
+// A function that starts where `outer` is. Goes by the note on it if there is
+// one, and else runs `parse`, which gives the parser back in the context around
+// the function, and the function's scope. One that waits has no body.
+fn noted_or_parsed(
+  outer: Parser,
+  form: scope.FnForm,
+  source_tag: scope_builder.SourceTag,
+  is_async is_async: Bool,
+  parse parse: fn() ->
+    Result(
+      #(Parser, scope.ScopeId, List(ast.Pattern), List(ast.StmtWithLine)),
+      ParseError,
+    ),
+) -> Result(#(Parser, List(ast.Pattern), List(ast.StmtWithLine)), ParseError) {
+  case skip_noted(outer, form, source_tag) {
+    Some(#(p, note)) -> Ok(#(p, stand_in_params(note.arity, note.length), []))
+    None -> {
+      use #(p, fn_id, params, body) <- result.map(parse())
+      case close_fn(p, fn_id, outer, params, is_async:) {
+        #(p, Some(stand_ins)) -> #(p, stand_ins, [])
+        #(p, None) -> #(p, params, body)
+      }
+    }
+  }
 }
 
 fn parse_function_params_and_body(
@@ -3068,42 +3243,39 @@ fn parse_method_params_body(
   let is_plain = prefix.accessor == NoAccessor
   let is_generator = prefix.is_generator && is_plain
   let is_async = prefix.is_async && is_plain
-  let ctx =
-    enter_method_context(
-      p,
+  let form =
+    scope.FnMethod(
+      params: case prefix.accessor {
+        GetPrefix -> scope.GetterParams
+        SetPrefix -> scope.SetterParams
+        NoAccessor -> scope.AnyParams
+      },
       is_generator:,
       is_async:,
-      is_constructor: is_constructor && is_plain,
-      has_super_class: has_extends,
     )
-  // a constructor is compiled with its class; any other method can be
-  // parsed again alone
-  let ctx = case is_constructor && is_plain {
-    True -> ctx
-    False ->
-      note_fn_source(
-        ctx,
+  {
+    use <- noted_or_parsed(p, form, scope_builder.OtherSource, is_async:)
+    let ctx =
+      enter_method_context(
         p,
-        scope.FnMethod(
-          params: case prefix.accessor {
-            GetPrefix -> scope.GetterParams
-            SetPrefix -> scope.SetterParams
-            NoAccessor -> scope.AnyParams
-          },
-          is_generator:,
-          is_async:,
-        ),
+        is_generator:,
+        is_async:,
+        is_constructor: is_constructor && is_plain,
+        has_super_class: has_extends,
       )
+    // a constructor is compiled with its class; any other method can be
+    // parsed again alone
+    let ctx = case is_constructor && is_plain {
+      True -> ctx
+      False -> note_fn_source(ctx, p, form)
+    }
+    use #(p_done, params, body) <- result.map(method_params_and_body(
+      ctx,
+      prefix.accessor,
+    ))
+    #(p_done, ctx.scopes.current, params, body)
   }
-  let fn_id = ctx.scopes.current
-  use #(p_done, params, body) <- result.map(
-    method_params_and_body(ctx, prefix.accessor) |> restore_context_fn(outer),
-  )
-  let #(p_done, forgotten) = close_fn(p_done, fn_id, p)
-  #(p_done, params, case forgotten {
-    True -> []
-    False -> body
-  })
+  |> restore_context_fn(outer)
 }
 
 fn method_params_and_body(
@@ -4145,11 +4317,13 @@ fn try_arrow_function(
     Async -> {
       let same_line = token_line_at(p, 1) == token_line_at(p, 0)
       case peek_at(p, 1) {
-        LeftParen if same_line ->
+        LeftParen if same_line -> {
+          use <- option.lazy_unwrap(skip_noted_arrow(p))
           case paren_arrow_ahead(look_skip(look_skip(look_from(p)))) {
             True -> try_paren_arrow(p, advance(advance(p)), is_async: True)
             False -> Error(NotAnArrow)
           }
+        }
         Arrow -> try_single_ident_arrow(p, p, is_async: False)
         next if same_line ->
           case is_arrow_param_name(next), peek_at(p, 2) {
@@ -4164,13 +4338,35 @@ fn try_arrow_function(
         Arrow -> try_single_ident_arrow(p, p, is_async: False)
         _ -> Error(NotAnArrow)
       }
-    LeftParen ->
+    LeftParen -> {
+      use <- option.lazy_unwrap(skip_noted_arrow(p))
       case paren_arrow_ahead(look_skip(look_from(p))) {
         True -> try_paren_arrow(p, advance(p), is_async: False)
         False -> Error(NotAnArrow)
       }
+    }
     _ -> Error(NotAnArrow)
   }
+}
+
+// the arrow function that starts where p is, when a note tells of it
+fn skip_noted_arrow(
+  p: Parser,
+) -> Option(Result(#(Parser, ast.Expression), ArrowAttempt)) {
+  use #(after, note) <- option.map(skip_noted(
+    p,
+    scope.FnArrow(arrow_inherits(p)),
+    scope_builder.OtherSource,
+  ))
+  Ok(#(
+    after,
+    ast.ArrowFunctionExpression(
+      params: stand_in_params(note.arity, note.length),
+      body: ast.ArrowBodyBlock([]),
+      is_async: note.is_async,
+      span: ast.Span(start: pos_of(p), end: note.end),
+    ),
+  ))
 }
 
 // cheap bracket-balance scan like quickjs js_parse_skip_parens_token
@@ -4219,6 +4415,7 @@ fn try_single_ident_arrow(
   ident_p: Parser,
   is_async is_async: Bool,
 ) -> Result(#(Parser, ast.Expression), ArrowAttempt) {
+  use <- option.lazy_unwrap(skip_noted_arrow(outer))
   let name = peek_value(ident_p)
   // async arrow params are [+Await]
   let check_p = case is_async {
@@ -4314,19 +4511,19 @@ fn finish_arrow(
   params params: List(ast.Pattern),
 ) -> Result(#(Parser, ast.Expression), ArrowAttempt) {
   use #(p_body, body) <- result.try(result.map_error(body_result, ArrowError))
-  let body_end = p_body.prev_end
-  let #(p_body, forgotten) = close_fn(p_body, p_body.scopes.current_fn, outer)
-  let body = case forgotten {
-    True -> ast.ArrowBodyBlock([])
-    False -> body
+  let #(p_done, params, body) = case
+    close_fn(p_body, p_body.scopes.current_fn, outer, params, is_async:)
+  {
+    #(p_done, Some(stand_ins)) -> #(p_done, stand_ins, ast.ArrowBodyBlock([]))
+    #(p_done, None) -> #(p_done, params, body)
   }
   Ok(#(
-    restore_outer_context(p_body, outer),
+    restore_outer_context(p_done, outer),
     ast.ArrowFunctionExpression(
       params:,
       body:,
       is_async:,
-      span: ast.Span(start: pos_of(outer), end: body_end),
+      span: ast.Span(start: pos_of(outer), end: p_done.prev_end),
     ),
   ))
 }
@@ -5166,7 +5363,8 @@ fn finish_dot_member(
   let p = note_private_ref(p, prop_name)
   // obj.#x is a ref to the class-scope #x const
   let p = case prop_name {
-    "#" <> _ -> Parser(..p, scopes: scope_builder.ref(p.scopes, prop_name))
+    "#" <> _ ->
+      Parser(..p, scopes: scope_builder.ref_at(p.scopes, prop_name, pos_of(p)))
     _ -> p
   }
   let property = ast.Dot(name: prop_name, span: span_of(p))
@@ -5375,7 +5573,7 @@ fn identifier_reference(
     advance(
       Parser(
         ..p,
-        scopes: scope_builder.ref(p.scopes, name),
+        scopes: scope_builder.ref_at(p.scopes, name, pos_of(p)),
         last_expr_assignable: True,
         last_expr_name: Some(name),
       ),
@@ -5799,8 +5997,9 @@ fn parse_shorthand_property(
 ) -> Result(#(Parser, ast.Property), ParseError) {
   // shorthand is an identifier reference (§13.1.1)
   use Nil <- result.try(check_identifier_reference(p, name))
-  let p = Parser(..p, scopes: scope_builder.ref(p.scopes, name))
   let key_span = ast.property_name_span(key)
+  let scopes = scope_builder.ref_at(p.scopes, name, key_span.start)
+  let p = Parser(..p, scopes:)
   let key_ident = ast.Identifier(name:, span: key_span)
   use #(p2, value) <- result.map(case has_default {
     True -> {
@@ -5831,34 +6030,38 @@ fn parse_function_expression(
     name_binds_inside: True,
   ))
   let FunctionHead(after_name: p4, is_generator:, name:, ..) = head
-  let p_inner =
-    enter_function_context(p4, is_generator:, is_async:, strict_name: name)
-    |> note_fn_source(p, scope.FnExpression)
-  let fn_scope = p_inner.scopes.current
-  use #(p5, params, body) <- result.map(
-    parse_function_params_and_body(p_inner) |> restore_context_fn(p),
-  )
-  // §15.2.6 a named function expression's name has its own scope and is
-  // declared after the body, where the first declaration wins
-  let p5 = case name {
-    None -> p5
-    Some(name) ->
-      Parser(
-        ..p5,
-        scopes: scope_builder.declare_in(
-          p5.scopes,
-          fn_scope,
-          name,
-          scope.FnNameBinding,
-          synthetic: True,
-        ),
-      )
-  }
-  let #(p5, forgotten) = close_fn(p5, fn_scope, p)
-  let body = case forgotten {
-    True -> []
-    False -> body
-  }
+  use #(p5, params, body) <- result.map({
+    use <- noted_or_parsed(
+      p,
+      scope.FnExpression,
+      scope_builder.OtherSource,
+      is_async:,
+    )
+    let p_inner =
+      enter_function_context(p4, is_generator:, is_async:, strict_name: name)
+      |> note_fn_source(p, scope.FnExpression)
+    let fn_scope = p_inner.scopes.current
+    use #(p5, params, body) <- result.map(
+      parse_function_params_and_body(p_inner) |> restore_context_fn(p),
+    )
+    // §15.2.6 a named function expression's name has its own scope and is
+    // declared after the body, where the first declaration wins
+    let p5 = case name {
+      None -> p5
+      Some(name) ->
+        Parser(
+          ..p5,
+          scopes: scope_builder.declare_in(
+            p5.scopes,
+            fn_scope,
+            name,
+            scope.FnNameBinding,
+            synthetic: True,
+          ),
+        )
+    }
+    #(p5, fn_scope, params, body)
+  })
   let function =
     ast.FunctionExpression(
       name: function_head_binding(head),

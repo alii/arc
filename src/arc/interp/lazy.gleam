@@ -87,7 +87,7 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
     state.frame.func.lexical
     as "interp: a stub's frame is not laid out as one"
   let agent = state.agent
-  use UnitText(bytes:, is_module:) <- result.try(
+  use UnitText(bytes:, notes:, is_module:) <- result.try(
     case dict.get(agent.store.meta.unit_texts, state.frame.unit_id) {
       Ok(text) -> Ok(text)
       Error(Nil) ->
@@ -115,6 +115,7 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
             use <- compile_task.run(end - start, lazy: True)
             compiler.compile_function_alone(
               bytes,
+              notes:,
               is_module:,
               function:,
               lazy: True,

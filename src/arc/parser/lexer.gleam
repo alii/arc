@@ -1140,6 +1140,15 @@ fn read_ascii_identifier(
   }
 }
 
+/// the identifier or #name at `start`, up to its first escape if it has one
+pub fn name_at(bytes: BitArray, start: Int) -> String {
+  let length = case drop_start(bytes, start) {
+    <<0x23, rest:bytes>> -> 1 + skip_identifier_bytes(rest, 0).consumed
+    rest -> skip_identifier_bytes(rest, 0).consumed
+  }
+  unsafe_slice(bytes, start, length)
+}
+
 // start..backslash_pos is a plain prefix such as #
 fn read_escaped_identifier(
   bytes: BitArray,

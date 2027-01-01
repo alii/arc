@@ -665,7 +665,7 @@ fn units_size(
   origins: Dict(Int, types.UnitOrigin),
 ) -> Int {
   use size, _, text <- dict.fold(texts, origin_bytes * dict.size(origins))
-  size + bit_array.byte_size(text.bytes)
+  size + bit_array.byte_size(text.bytes) + bit_array.byte_size(text.notes)
 }
 
 @external(erlang, "arc_rt_callees_ffi", "keep")

@@ -614,3 +614,15 @@ pub fn fixed_params_non_simple(params: List(ast.Pattern)) -> Bool {
   let #(fixed, _rest) = split_trailing_rest(params)
   !all_simple_params(fixed)
 }
+
+// §15.1.5 length: params before the first default, rest excluded
+pub fn expected_argument_count(fixed_params: List(ast.Pattern)) -> Int {
+  fixed_params
+  |> list.take_while(fn(p) {
+    case p {
+      ast.AssignmentPattern(..) -> False
+      _ -> True
+    }
+  })
+  |> list.length
+}

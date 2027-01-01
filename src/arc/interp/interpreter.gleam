@@ -235,14 +235,14 @@ fn underflow(state: State, op: String) -> Result(a, StepExit) {
 pub fn step(state: State, op: Op) -> Result(State, StepExit) {
   case op {
     CompileSelf -> lazy.first_call(state)
-    KeepUnitText(bytes, is_module) ->
+    KeepUnitText(bytes, notes, is_module) ->
       Ok(
         State(
           ..state,
           agent: lazy.keep_unit_text(
             state.agent,
             state.frame.unit_id,
-            types.UnitText(bytes:, is_module:),
+            types.UnitText(bytes:, notes:, is_module:),
           ),
           pc: state.pc + 1,
         ),

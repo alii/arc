@@ -44,6 +44,7 @@ fn alone(
   let assert Ok(template) =
     compiler.compile_function_alone(
       bit_array.from_string(source),
+      notes: <<>>,
       is_module: False,
       function: LazyFunction(
         source: scope.FnSource(
@@ -53,6 +54,7 @@ fn alone(
           form:,
           strict:,
           in_class: False,
+          note: 0,
         ),
         parent_slots:,
         name:,
