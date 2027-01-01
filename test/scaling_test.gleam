@@ -210,3 +210,44 @@ pub fn writing_objects_that_were_used_test() {
   assert writing(rows <> "for (let i = 0; i < n; i++) v[i].m();") < unused * 2
   assert writing(rows <> "for (const p of v) p;") < unused * 2
 }
+
+// every other character of a tenth of these is not ascii, which takes an index to read
+const text_of_n =
+  "let text = 'é'; for (let i = 0; i < n; i += 10) text += 'word and é';"
+
+pub fn adding_to_text_test() {
+  assert_linear("let text = ''; for (let i = 0; i < n; i++) text += 'é'")
+}
+
+pub fn putting_text_in_front_test() {
+  assert_linear("let text = ''; for (let i = 0; i < n; i++) text = 'é ' + text")
+}
+
+pub fn reading_text_test() {
+  assert_linear(
+    text_of_n
+    <> "let sum = 0; for (let i = 0; i < text.length; i++) sum += text.charCodeAt(i)",
+  )
+}
+
+pub fn cutting_text_short_test() {
+  assert_linear(text_of_n <> "while (text.length > 3) text = text.slice(3)")
+}
+
+pub fn matching_the_start_of_what_is_left_test() {
+  assert_linear(text_of_n <> "const word = /^(?:\\w+|\\W+)(?<!x)/;
+        while (text) text = text.slice(word.exec(text)[0].length)")
+}
+
+pub fn looking_at_a_place_in_text_test() {
+  assert_linear(text_of_n <> "for (let i = 0; i < text.length; i++) {
+          text.startsWith('word', i); text.endsWith('word', i); text.indexOf('é', i);
+        }")
+}
+
+pub fn searching_backwards_test() {
+  let search =
+    "for (let at = text.length; at > 0;) at = text.lastIndexOf('a', at - 1)"
+  assert_linear(text_of_n <> search)
+  assert_linear("let text = 'word and '.repeat(n / 9);" <> search)
+}

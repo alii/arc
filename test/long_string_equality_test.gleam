@@ -11,7 +11,7 @@ pub fn equal_long_strings_are_equal_however_they_were_made_test() {
   assert run(
       "
   var wrong = [];
-  for (var n of [4000, 4096, 4097, 5000, 20000]) {
+  for (var n of [1, 10, 16, 17, 40, 130, 4097, 20000]) {
     var once = '\\u2026'.repeat(n * 2), joined = '\\u2026'.repeat(n) + '\\u2026'.repeat(n);
     var other = once.slice(1) + 'x';
     var literal = (0, eval)('(s) => [s === \"' + once + '\", s !== \"' + once + '\", s == \"' + once + '\"].join()');
