@@ -2348,6 +2348,9 @@ pub type StoreMeta {
     // a full gc drops both
     thread_keys: Dict(Int, PropertyKey),
     draft_runs: Dict(Int, Int),
+    // names that data gave to an object, and the shape it had, where no shape
+    // comes after that. A full gc drops them
+    names_met: Dict(#(Int, ShapeStep), Nil),
     hooks: HostHooks,
     next_template_id: Int,
     // the text of each unit that left functions for their first calls

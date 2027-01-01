@@ -45,9 +45,10 @@
 -define(STORE_SIZE, 11).
 -define(STOREMETA_PLAIN_INDEX_PROTOS, 12).
 -define(STOREMETA_ASYNC_CONTEXT, 13).
--define(STOREMETA_HOOKS, 21).
--define(STOREMETA_JSON_KEYS, 35).
--define(STOREMETA_SIZE, 39).
+-define(STOREMETA_NAMES_MET, 21).
+-define(STOREMETA_HOOKS, 22).
+-define(STOREMETA_JSON_KEYS, 36).
+-define(STOREMETA_SIZE, 40).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
 -define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).
@@ -180,6 +181,7 @@
 -define(SOBJECT_EXTENSIBLE, 6).
 %% what that holds besides a boolean, where it matters here
 -define(FROZEN, frozen).
+-define(SEALED, sealed).
 -define(SOBJECT_SIZE, 6).
 
 %% an object with a shape is {{ShapeId, Offsets}, Prototype, V1, .., Vn}, its values
@@ -619,6 +621,8 @@
 -define(MAX_PROTO_HOPS, 64).
 %% limits.shapes_to_spare
 -define(SHAPES_TO_SPARE, 4096).
+%% limits.max_names_met
+-define(MAX_NAMES_MET, 256).
 %% limits.max_shape_slots
 -define(MAX_SHAPE_SLOTS, 64).
 %% an index up to here, or this far past the end, needs no map to hold it

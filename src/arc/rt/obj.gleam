@@ -192,27 +192,23 @@ fn typed_array_absorbs(cell: Cell, key: PropertyKey) -> Bool {
   }
 }
 
+// shaped_property of each
+@external(erlang, "arc_rt_obj_ffi", "shaped_props")
+fn shaped_props(
+  shape: types.HeldShape,
+  slots: types.ShapeSlots,
+) -> PropMap(Property)
+
 pub fn as_sobject(cell: Cell) -> Cell {
   case cell {
-    SShapedObject(shape:, proto:, slots:) -> {
-      let extensible = shape_integrity(shape)
-      let props =
-        dict.fold(shape_offsets(shape), prop_map.new(), fn(acc, _id, slot) {
-          let #(key, off) = slot
-          prop_map.insert(
-            acc,
-            key,
-            shaped_property(key, slots, off, extensible),
-          )
-        })
+    SShapedObject(shape:, proto:, slots:) ->
       types.SObject(
         kind: Ordinary,
-        proto: proto,
-        props: props,
+        proto:,
+        props: shaped_props(shape, slots),
         elements: types.NoElements,
-        extensible:,
+        extensible: shape_integrity(shape),
       )
-    }
     _ -> cell
   }
 }
@@ -225,8 +221,8 @@ pub fn devolve(st: Agent, h: Handle) -> Agent {
   }
 }
 
-// a plain object given a new name through a computed key is a dictionary:
-// it leaves its shape so each new key does not mint another one
+// a plain object given a new name through a computed key leaves its shape, unless
+// that name has come after that shape before
 pub fn devolve_dictionary(
   st: Agent,
   receiver: JsVal,
@@ -239,8 +235,12 @@ pub fn devolve_dictionary(
           if proto == st.realm.object.prototype
         ->
           case look_up_shape(shape, key), can_grow(shape) {
-            NoSlot, True | IdTaken, True ->
-              rt_store.cell_set(st, h, as_sobject(s))
+            NoSlot, True ->
+              case met_before(st, shape_id(shape), key) {
+                #(True, st) -> st
+                #(False, st) -> rt_store.cell_set(st, h, as_sobject(s))
+              }
+            IdTaken, True -> rt_store.cell_set(st, h, as_sobject(s))
             _, _ -> st
           }
         _ -> st
@@ -248,6 +248,13 @@ pub fn devolve_dictionary(
     _, _ -> st
   }
 }
+
+/// whether an object of this shape should go on to a shape with this name too,
+/// when the name comes from data. The first time it shouldn't: the object may be a
+/// dictionary, whose names no other object has, and a shape is there for good. A
+/// name that comes again is more like a column
+@external(erlang, "arc_rt_obj_ffi", "met_before")
+fn met_before(st: Agent, shape_id: Int, key: PropertyKey) -> #(Bool, Agent)
 
 // props dict wins over dense elements, check it first
 fn own_property_of(
@@ -1203,6 +1210,10 @@ pub fn literal_step(keys: List(PropertyKey)) -> types.ShapeStep {
 @external(erlang, "gleam_stdlib", "identity")
 fn joined_step(joined_keys: BitArray) -> types.ShapeStep
 
+// a name cut from a long text may keep all of it, and a shape has its names for good
+@external(erlang, "arc_bytecode_key_ffi", "detached")
+fn detached(key: PropertyKey) -> PropertyKey
+
 @external(erlang, "arc_rt_obj_ffi", "shape_step")
 pub fn shape_step(key: PropertyKey) -> types.ShapeStep
 
@@ -1212,6 +1223,7 @@ fn shape_after(
   shape_id: Int,
   pk: PropertyKey,
 ) -> Option(#(types.HeldShape, Agent)) {
+  let pk = detached(pk)
   let step = shape_step(pk)
   let store = st.store
   use ShapeDesc(slot_count:, held:, transitions:, keys:, copies:, ..) as from <- option.then(

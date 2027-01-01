@@ -250,6 +250,7 @@ pub fn store_test() {
   assert at(store.meta, "STOREMETA_PLAIN_INDEX_PROTOS")
     == dyn(store.meta.plain_index_protos)
   assert at(store.meta, "STOREMETA_JSON_KEYS") == dyn(store.meta.json_keys)
+  assert at(store.meta, "STOREMETA_NAMES_MET") == dyn(store.meta.names_met)
   assert at(store, "STORE_GLOBAL_EPOCH") == dyn(store.global_epoch)
   assert at(store, "STORE_OPS") == dyn(store.ops)
   let mapped = types.StoreMeta(..store.meta, async_context_mapping: mk_int(7))
@@ -660,6 +661,7 @@ pub fn kernel_macros_test() {
     == dyn(Sparse(dict.from_list([#(0, a), #(far, a)])))
   assert idx("MAX_SHAPE_SLOTS") == limits.max_shape_slots
   assert idx("SHAPES_TO_SPARE") == limits.shapes_to_spare
+  assert idx("MAX_NAMES_MET") == limits.max_names_met
   assert elem_write_grow(NoElements, 0, a)
     == dyn(Dense(tree_array.from_list([a])))
   assert elem_write_grow(sparse, 9, a)

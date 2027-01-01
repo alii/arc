@@ -15,6 +15,7 @@
          shape_slots_new/0, shape_slots_from/1, shape_slots_get/2, shape_slots_set/3,
          shape_slots_append/2, held_shape/2, receiver_shape/0, locked_shape/3, unlocked_shape/1,
          shape_integrity/1, shape_step/1, shaped_own_keys/1, shaped_next/3, same_key/2,
+         met_before/3, shaped_props/2,
          get_symbol_data/3, get_named_data/3]).
 
 -include("arc_rt_layout.hrl").
@@ -404,6 +405,44 @@ shaped_next(Shapes, Sid, K) ->
     ?SHAPED_NEXT(Shapes, Sid, Step).
 
 shape_step(K) -> ?SHAPE_STEP(K).
+
+met_before(St, Sid, K) ->
+    Store = element(?AGENT_STORE, St),
+    Step = ?SHAPE_STEP(K),
+    #{Sid := Shape} = element(?STORE_SHAPES, Store),
+    case element(?SHAPE_TRANSITIONS, Shape) of
+        #{Step := _} -> {true, St};
+        Transitions ->
+            Meta = element(?STORE_META, Store),
+            Met = element(?STOREMETA_NAMES_MET, Meta),
+            Name = {Sid, Step},
+            if
+                is_map_key(Name, Met) ->
+                    {element(?STORE_NEXT_SHAPE, Store) < ?SHAPES_TO_SPARE
+                     andalso map_size(Transitions) < ?MAX_NAMES_MET, St};
+                map_size(Met) >= ?MAX_NAMES_MET -> {false, St};
+                true ->
+                    Own = {Sid, shape_step(arc_bytecode_key_ffi:detached(K))},
+                    Meta1 = setelement(?STOREMETA_NAMES_MET, Meta, Met#{Own => nil}),
+                    {false, ?SET_STORED(?STORE_META, St, Meta1)}
+            end
+    end.
+
+%% a shape has no two names with one id, so each has its first place
+shaped_props(Shape, Slots) ->
+    Plain = case shape_integrity(Shape) of
+        ?FROZEN -> ?ENUMERABLE;
+        ?SEALED -> ?ENUMERABLE bor ?WRITABLE;
+        _ -> ?PLAIN_FLAGS
+    end,
+    maps:map(
+        fun(_, {K, Off}) ->
+            {?KEY_TEXT(K), ?SLOT_AT(Slots, Off), ?META(Off, held_flags(K, Plain))}
+        end, element(2, Shape)).
+
+held_flags(K, _) when element(1, K) =:= ?KEY_PRIVATE -> ?WRITABLE bor ?CONFIGURABLE;
+held_flags(K, _) when element(1, K) =:= ?KEY_PRIVATE_METHOD -> ?CONFIGURABLE;
+held_flags(_, Plain) -> Plain.
 
 %% for two keys with the same id
 same_key(A, B) -> ?SAME_TEXT(A, B).

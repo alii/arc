@@ -136,3 +136,63 @@ pub fn names_made_while_running_get_a_bounded_number_of_shapes_test() {
   assert engine.agent(eng).store.next_shape
     <= 2 * limits.max_keys_after_shape + 20
 }
+
+fn shapes_made_by(source: String) -> Int {
+  let assert Ok(#(Returned(_), eng)) = engine.eval(engine.new(), "0")
+  let before = engine.agent(eng).store.next_shape
+  let assert Ok(#(Returned(_), eng)) = engine.eval(eng, source)
+  engine.agent(eng).store.next_shape - before
+}
+
+pub fn names_from_data_get_a_shape_once_they_come_again_test() {
+  let rows = fn(n) { "for (let i = 0; i < " <> n <> "; i++) {
+      const o = {}; for (const k of ['ka', 'kb', 'kc']) o[k] = i;
+    }" }
+  assert shapes_made_by(rows("1")) == 0
+  assert shapes_made_by(rows("20")) == 3
+  // those of a dictionary don't come again
+  assert shapes_made_by(
+      "for (let i = 0; i < 2000; i++) { const o = {}; o['k' + i] = o['l' + i] = i; }",
+    )
+    == 0
+  assert shapes_made_by(
+      "const all = {}; for (let i = 0; i < 2000; i++) all['k' + i] = i;
+      for (let i = 0; i < 9; i++) ({ head: i, ...all });",
+    )
+    == 1
+  // and words of a text make no more shapes than are remembered
+  assert shapes_made_by(
+      "for (let i = 0; i < 9000; i++) { const o = {}; o['k' + i % 3000] = i; }",
+    )
+    <= limits.max_names_met
+}
+
+pub fn a_literal_keeps_its_shape_past_a_spread_a_method_or_a_computed_name_test() {
+  assert shapes_made_by(
+      "const rest = { c: 3, d: 4 };
+      for (let i = 0; i < 9; i++) ({ head: i, ...rest, last() {}, ['x']: 1 });",
+    )
+    == 6
+  assert logged(
+      "const s = Symbol('s'), rest = { c: 3, a: 4, [s]: 5 }, dict = {}; for (let i = 9; i > 6; i--) dict['k' + i] = i; dict.a = 'd'; dict[2] = 'two';
+  for (let i = 0; i < 3; i++) log(show({ a: 1, b: 2, ...rest, b: 6, ['c']: 7, ...dict }), show({ b: i, ...dict, a: 0 }), show({ b: i, ...'hi', ...null }));
+  const o = { a: 1, ...rest, get g() { return this.a; }, 7: 'n' }; log(show(o), Object.getOwnPropertyDescriptor(o, 'a').writable);
+  const p = { a: 1, __proto__: { z: 1 } }, q = { a: 1, ['__proto__']: 2, ...p }, r = { a: 1, ...{ ['__proto__']: 3 } };
+  log(p.z, show(p), show(q), q.z, show(r), Object.getPrototypeOf(r) === Object.prototype);",
+    )
+    == "'[[\"2\",\"two\"],[\"a\",\"d\"],[\"b\",6],[\"c\",7],[\"k9\",9],[\"k8\",8],[\"k7\",7],[\"Symbol(s)\",5]] [[\"2\",\"two\"],[\"b\",0],[\"k9\",9],[\"k8\",8],[\"k7\",7],[\"a\",0]] [[\"0\",\"h\"],[\"1\",\"i\"],[\"b\",0]], [[\"2\",\"two\"],[\"a\",\"d\"],[\"b\",6],[\"c\",7],[\"k9\",9],[\"k8\",8],[\"k7\",7],[\"Symbol(s)\",5]] [[\"2\",\"two\"],[\"b\",1],[\"k9\",9],[\"k8\",8],[\"k7\",7],[\"a\",0]] [[\"0\",\"h\"],[\"1\",\"i\"],[\"b\",1]], [[\"2\",\"two\"],[\"a\",\"d\"],[\"b\",6],[\"c\",7],[\"k9\",9],[\"k8\",8],[\"k7\",7],[\"Symbol(s)\",5]] [[\"2\",\"two\"],[\"b\",2],[\"k9\",9],[\"k8\",8],[\"k7\",7],[\"a\",0]] [[\"0\",\"h\"],[\"1\",\"i\"],[\"b\",2]], [[\"7\",\"n\"],[\"a\",4],[\"c\",3],[\"g\",4],[\"Symbol(s)\",5]] true, 1 [[\"a\",1]] [[\"a\",1],[\"__proto__\",2]]  [[\"a\",1],[\"__proto__\",3]] true'"
+}
+
+pub fn objects_with_names_from_data_act_the_same_with_and_without_a_shape_test() {
+  assert logged(
+      "const make = (...keys) => { const o = {}; for (const k of keys) o[k] = k; return o; };
+  for (let i = 0; i < 4; i++) {
+    const o = make('b', 'a', 'c'); delete o.a; o.a = 1; o[1] = 2; log(show(o));
+    const f = Object.freeze(make('b', 'a')); try { (() => { 'use strict'; f.b = 1; })(); } catch (e) { log(e.name); } log(show(f), Object.isFrozen({ ...f }), show({ h: 1, ...f }));
+  }
+  const p = make('y', 'x', 'z'), many = {}; for (let i = 0; i < 100; i++) many['m' + i] = i;
+  for (let i = 0; i < 3; i++) { const m = {}; for (let j = 0; j < 100; j++) m['m' + j] = j; if (show(m) !== show(many)) log('differs'); }
+  log(show(p), Object.keys(many).length, many.m63, many.m64, many.m99);",
+    )
+    == "'[[\"1\",2],[\"b\",\"b\"],[\"c\",\"c\"],[\"a\",1]], TypeError, [[\"b\",\"b\"],[\"a\",\"a\"]] false [[\"h\",1],[\"b\",\"b\"],[\"a\",\"a\"]], [[\"1\",2],[\"b\",\"b\"],[\"c\",\"c\"],[\"a\",1]], TypeError, [[\"b\",\"b\"],[\"a\",\"a\"]] false [[\"h\",1],[\"b\",\"b\"],[\"a\",\"a\"]], [[\"1\",2],[\"b\",\"b\"],[\"c\",\"c\"],[\"a\",1]], TypeError, [[\"b\",\"b\"],[\"a\",\"a\"]] false [[\"h\",1],[\"b\",\"b\"],[\"a\",\"a\"]], [[\"1\",2],[\"b\",\"b\"],[\"c\",\"c\"],[\"a\",1]], TypeError, [[\"b\",\"b\"],[\"a\",\"a\"]] false [[\"h\",1],[\"b\",\"b\"],[\"a\",\"a\"]], [[\"y\",\"y\"],[\"x\",\"x\"],[\"z\",\"z\"]] 100 63 64 99'"
+}

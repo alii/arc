@@ -106,6 +106,7 @@ pub fn new(hooks: HostHooks) -> Store {
       ran_before: dict.new(),
       thread_keys: dict.new(),
       draft_runs: dict.new(),
+      names_met: dict.new(),
       hooks:,
       next_template_id: 1,
       unit_texts: dict.new(),

@@ -151,6 +151,7 @@ fn image(st: Agent) -> Image {
       ran_before: _,
       thread_keys: _,
       draft_runs: _,
+      names_met: _,
       hooks: _,
       next_template_id:,
       unit_texts:,

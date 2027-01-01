@@ -3474,16 +3474,16 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
             }),
           )
           let count = list.length(keys)
-          case rest, count <= limits.max_shape_slots {
-            [], True -> {
+          let e = case
+            count <= limits.max_shape_slots && list.all(rest, keeps_shape)
+          {
+            True -> {
               let names = list.map(members, fn(m) { key.named(m.name) })
-              Ok(emit_op(e, opcode.NewObjectShaped(names, count)))
+              emit_op(e, opcode.NewObjectShaped(names, count))
             }
-            // what follows would only take the shape apart again
-            _, _ ->
-              emit_op(e, opcode.NewObjectWith(keys, count))
-              |> list.try_fold(rest, _, emit_object_property)
+            False -> emit_op(e, opcode.NewObjectWith(keys, count))
           }
+          list.try_fold(rest, e, emit_object_property)
         }
       }
     }
@@ -4235,6 +4235,22 @@ fn literal_head(
         None -> done
       }
     _ -> done
+  }
+}
+
+// an object has no shape once it has an accessor, a number for a key or another
+// prototype
+fn keeps_shape(property: ast.Property) -> Bool {
+  case property {
+    ast.AccessorProperty(..) -> False
+    ast.SpreadProperty(..) -> True
+    ast.InitProperty(key: ast.IdentifierName(name: "__proto__", ..), ..)
+    | ast.InitProperty(key: ast.StringName(value: "__proto__", ..), ..) -> False
+    ast.InitProperty(key:, ..) | ast.MethodProperty(key:, ..) ->
+      case key {
+        ast.NumberName(..) | ast.BigIntName(..) -> False
+        _ -> True
+      }
   }
 }
 
