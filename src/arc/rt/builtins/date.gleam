@@ -32,15 +32,14 @@ import arc/rt/types.{
   DatePrototypeToLocaleString, DatePrototypeToLocaleTimeString,
   DatePrototypeToString, DatePrototypeToTimeString, DatePrototypeToUTCString,
   DatePrototypeValueOf, DateUTC, HintDefault, HintNumber, HintString, JFloat,
-  JInt, JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr, KUndef, StringKey,
-  classify, mk_int, mk_null, mk_number, mk_object, mk_string,
+  JInt, JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr, KUndef, classify,
+  mk_int, mk_null, mk_number, mk_object, mk_string,
 }
 import arc/rt/val as rt_val
 import arc/time_zone.{
   type TimeZone, utc_time_zone, zone_offset_at_local_ms, zone_offset_at_utc_ms,
 }
 import gleam/int
-import gleam/list
 import gleam/option.{type Option, None, Some}
 
 pub fn init(
@@ -130,7 +129,7 @@ pub fn init(
     common.add_symbol_property(
       st,
       bt.prototype,
-      types.symbol_to_primitive,
+      names.symbol_to_primitive,
       common.make_configurable(prop),
     )
 
@@ -150,28 +149,6 @@ pub fn dispatch(
     DateNow -> #(mk_int(now_ms(st)), st)
     DateParse -> date_parse(st, args, zone)
     DateUTC -> date_utc(st, args)
-    DatePrototypeValueOf | DatePrototypeGetTime -> #(
-      mk_number(time_value(st, this, native).1),
-      st,
-    )
-    DatePrototypeGetTimezoneOffset -> get_zone_offset(st, this, native, zone)
-    DatePrototypeGetFullYear -> get_field(st, this, native, zone, year)
-    DatePrototypeGetUTCFullYear -> get_field(st, this, native, utc, year)
-    DatePrototypeGetMonth -> get_field(st, this, native, zone, month)
-    DatePrototypeGetUTCMonth -> get_field(st, this, native, utc, month)
-    DatePrototypeGetDate -> get_field(st, this, native, zone, day)
-    DatePrototypeGetUTCDate -> get_field(st, this, native, utc, day)
-    DatePrototypeGetDay -> get_field(st, this, native, zone, weekday)
-    DatePrototypeGetUTCDay -> get_field(st, this, native, utc, weekday)
-    DatePrototypeGetHours -> get_field(st, this, native, zone, hours)
-    DatePrototypeGetUTCHours -> get_field(st, this, native, utc, hours)
-    DatePrototypeGetMinutes -> get_field(st, this, native, zone, minutes)
-    DatePrototypeGetUTCMinutes -> get_field(st, this, native, utc, minutes)
-    DatePrototypeGetSeconds -> get_field(st, this, native, zone, seconds)
-    DatePrototypeGetUTCSeconds -> get_field(st, this, native, utc, seconds)
-    DatePrototypeGetMilliseconds -> get_field(st, this, native, zone, ms)
-    DatePrototypeGetUTCMilliseconds -> get_field(st, this, native, utc, ms)
-    DatePrototypeGetYear -> get_field(st, this, native, zone, years_since_1900)
     DatePrototypeSetTime -> date_set_time(st, this, native, args)
     DatePrototypeSetMilliseconds ->
       set_fields(st, this, native, args, zone, from: 6)
@@ -194,18 +171,90 @@ pub fn dispatch(
     DatePrototypeSetUTCFullYear ->
       set_fields(st, this, native, args, utc, from: 0)
     DatePrototypeSetYear -> date_set_year(st, this, native, args, zone)
-    DatePrototypeToString -> to_text(st, this, native, zone, local_text)
-    DatePrototypeToDateString -> to_text(st, this, native, zone, date_text)
-    DatePrototypeToTimeString -> to_text(st, this, native, zone, clock_text)
-    DatePrototypeToISOString -> to_iso_string(st, this, native)
-    DatePrototypeToUTCString -> to_text(st, this, native, utc, utc_text)
-    DatePrototypeToLocaleString -> to_text(st, this, native, zone, locale_text)
-    DatePrototypeToLocaleDateString ->
-      to_text(st, this, native, zone, locale_date_text)
-    DatePrototypeToLocaleTimeString ->
-      to_text(st, this, native, zone, locale_clock_text)
     DatePrototypeToJSON -> date_to_json(st, this)
     DatePrototypeSymbolToPrimitive -> date_to_primitive(st, this, args)
+    _ ->
+      case plain_answer(st, native, this) {
+        Some(answer) -> #(answer, st)
+        None -> #(answer_of_invalid(st, native, this), st)
+      }
+  }
+}
+
+/// what a method that reads a valid date gives, or None
+pub fn plain_answer(
+  st: Agent,
+  native: DateNative,
+  this: JsVal,
+) -> Option(JsVal) {
+  case this_time_value(st, this) {
+    Some(#(_, JInt(t))) ->
+      read_by(native, t, st.store.meta.hooks.time_zone, utc_time_zone())
+    _ -> None
+  }
+}
+
+fn read_by(
+  native: DateNative,
+  t: Int,
+  zone: TimeZone,
+  utc: TimeZone,
+) -> Option(JsVal) {
+  case native {
+    DatePrototypeValueOf | DatePrototypeGetTime -> Some(mk_int(t))
+    DatePrototypeGetTimezoneOffset ->
+      Some(mk_int(0 - zone_offset_at_utc_ms(zone, t)))
+    DatePrototypeGetFullYear -> field(t, zone, year)
+    DatePrototypeGetUTCFullYear -> field(t, utc, year)
+    DatePrototypeGetMonth -> field(t, zone, month)
+    DatePrototypeGetUTCMonth -> field(t, utc, month)
+    DatePrototypeGetDate -> field(t, zone, day)
+    DatePrototypeGetUTCDate -> field(t, utc, day)
+    DatePrototypeGetDay -> field(t, zone, weekday)
+    DatePrototypeGetUTCDay -> field(t, utc, weekday)
+    DatePrototypeGetHours -> field(t, zone, hours)
+    DatePrototypeGetUTCHours -> field(t, utc, hours)
+    DatePrototypeGetMinutes -> field(t, zone, minutes)
+    DatePrototypeGetUTCMinutes -> field(t, utc, minutes)
+    DatePrototypeGetSeconds -> field(t, zone, seconds)
+    DatePrototypeGetUTCSeconds -> field(t, utc, seconds)
+    DatePrototypeGetMilliseconds -> field(t, zone, ms)
+    DatePrototypeGetUTCMilliseconds -> field(t, utc, ms)
+    DatePrototypeGetYear -> field(t, zone, years_since_1900)
+    DatePrototypeToString -> text(t, zone, local_text)
+    DatePrototypeToDateString -> text(t, zone, date_text)
+    DatePrototypeToTimeString -> text(t, zone, clock_text)
+    DatePrototypeToISOString -> Some(mk_string(iso_text(t)))
+    DatePrototypeToUTCString -> text(t, utc, utc_text)
+    DatePrototypeToLocaleString -> text(t, zone, locale_text)
+    DatePrototypeToLocaleDateString -> text(t, zone, locale_date_text)
+    DatePrototypeToLocaleTimeString -> text(t, zone, locale_clock_text)
+    _ -> None
+  }
+}
+
+fn field(t: Int, zone: TimeZone, of: fn(Int) -> Int) -> Option(JsVal) {
+  Some(mk_int(of(local_time(t, zone))))
+}
+
+fn text(t: Int, zone: TimeZone, format: Format) -> Option(JsVal) {
+  Some(mk_string(text_in(zone, t, format)))
+}
+
+// what those methods give for an invalid date. throws if `this` is no date
+fn answer_of_invalid(st: Agent, native: DateNative, this: JsVal) -> JsVal {
+  let #(_, _) = time_value(st, this, native)
+  case native {
+    DatePrototypeToISOString ->
+      rt_val.throw_range_error(st, "Invalid time value")
+    DatePrototypeToString
+    | DatePrototypeToDateString
+    | DatePrototypeToTimeString
+    | DatePrototypeToUTCString
+    | DatePrototypeToLocaleString
+    | DatePrototypeToLocaleDateString
+    | DatePrototypeToLocaleTimeString -> mk_string("Invalid Date")
+    _ -> mk_number(JNan)
   }
 }
 
@@ -559,32 +608,6 @@ fn date_utc(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   #(mk_number(tv), st)
 }
 
-fn get_zone_offset(
-  st: Agent,
-  this: JsVal,
-  method: DateNative,
-  zone: TimeZone,
-) -> #(JsVal, Agent) {
-  case time_value(st, this, method).1 {
-    // js wants utc minus local
-    JInt(t) -> #(mk_int(0 - zone_offset_at_utc_ms(zone, t)), st)
-    _ -> #(mk_number(JNan), st)
-  }
-}
-
-fn get_field(
-  st: Agent,
-  this: JsVal,
-  method: DateNative,
-  zone: TimeZone,
-  of field: fn(Int) -> Int,
-) -> #(JsVal, Agent) {
-  case time_value(st, this, method).1 {
-    JInt(t) -> #(mk_int(field(local_time(t, zone))), st)
-    _ -> #(mk_number(JNan), st)
-  }
-}
-
 fn date_set_time(
   st: Agent,
   this: JsVal,
@@ -692,30 +715,6 @@ fn text_in(zone: TimeZone, t: Int, format: Format) -> String {
   format(days, local - days * ms_per_day, offset)
 }
 
-fn to_text(
-  st: Agent,
-  this: JsVal,
-  method: DateNative,
-  zone: TimeZone,
-  format: Format,
-) -> #(JsVal, Agent) {
-  case time_value(st, this, method).1 {
-    JInt(t) -> #(mk_string(text_in(zone, t, format)), st)
-    _ -> #(mk_string("Invalid Date"), st)
-  }
-}
-
-fn to_iso_string(
-  st: Agent,
-  this: JsVal,
-  method: DateNative,
-) -> #(JsVal, Agent) {
-  case time_value(st, this, method).1 {
-    JInt(t) -> #(mk_string(iso_text(t)), st)
-    _ -> rt_val.throw_range_error(st, "Invalid time value")
-  }
-}
-
 // called by name from arc_rt_json_ffi
 pub fn iso_text(t: Int) -> String {
   let days = floor_div(t, ms_per_day)
@@ -738,6 +737,14 @@ fn local_text(days: Int, time: Int, offset: Int) -> String {
   write_local(weekday_from_days(days), civil_from_days(days), time, offset)
 }
 
+// called by name from arc_rt_to_primitive_ffi
+pub fn usual_text(st: Agent, ms: JsNum) -> String {
+  case ms {
+    JInt(t) -> text_in(st.store.meta.hooks.time_zone, t, local_text)
+    _ -> "Invalid Date"
+  }
+}
+
 // the locale formats are for a realm without Intl
 
 fn locale_date_text(days: Int, _time: Int, _offset: Int) -> String {
@@ -757,7 +764,7 @@ fn locale_text(days: Int, time: Int, _offset: Int) -> String {
 // from arc_rt_json_ffi
 pub fn json_is_iso_text(st: Agent) -> Bool {
   case rt_store.cell_get(st, st.realm.date.prototype) {
-    types.SObject(props:, symbol_props:, ..) ->
+    types.SObject(props:, ..) ->
       is_date_native(
         st,
         prop_map.get(props, names.to_iso_string),
@@ -775,7 +782,7 @@ pub fn json_is_iso_text(st: Agent) -> Bool {
       )
       && is_date_native(
         st,
-        list.key_find(symbol_props, types.symbol_to_primitive),
+        prop_map.get(props, names.symbol_to_primitive),
         DatePrototypeSymbolToPrimitive,
       )
     _ -> False
@@ -808,12 +815,12 @@ fn date_to_primitive(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   case classify(this) {
-    KHandle(h) -> {
+    KHandle(_) -> {
       let hint_arg = helpers.first_arg_or_undefined(args)
       case classify(hint_arg) {
         KStr("string") | KStr("default") ->
-          rt_val.ordinary_to_primitive(st, h, HintString)
-        KStr("number") -> rt_val.ordinary_to_primitive(st, h, HintNumber)
+          rt_val.ordinary_to_primitive(st, this, HintString)
+        KStr("number") -> rt_val.ordinary_to_primitive(st, this, HintNumber)
         _ -> rt_val.throw_type_error(st, "Invalid hint")
       }
     }
@@ -850,13 +857,7 @@ fn date_to_json(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 fn plain_time_value(st: Agent, h: Handle) -> Option(JsNum) {
   let date = st.realm.date.prototype
   case rt_store.cell_get(st, h) {
-    types.SObject(
-      kind: DateObj(ms:),
-      proto: Some(proto),
-      props:,
-      symbol_props: [],
-      ..,
-    )
+    types.SObject(kind: DateObj(ms:), proto: Some(proto), props:, ..)
       if proto == date
     ->
       case prop_map.is_empty(props) && json_is_iso_text(st) {
@@ -876,7 +877,7 @@ fn object_to_json(st: Agent, obj: JsVal) -> #(JsVal, Agent) {
 }
 
 fn invoke_to_iso_string(st: Agent, obj: JsVal) -> #(JsVal, Agent) {
-  let #(method, st) = rt_obj.get_prop(st, obj, StringKey(names.to_iso_string))
+  let #(method, st) = rt_obj.get_prop(st, obj, names.to_iso_string)
   case rt_val.is_callable(st, method) {
     True -> rt_call.call(st, method, obj, [])
     False -> rt_val.throw_type_error(st, "toISOString is not a function")

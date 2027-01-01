@@ -2256,10 +2256,24 @@ fn step_throw(v: ir.Value) -> ir.Expr {
 }
 
 fn step_yield(v: ir.Value, resume_state: Int, loc: ir.Value) -> ir.Expr {
+  step_out("yield", v, resume_state, loc)
+}
+
+// yield* giving the result of the iterator it runs as it got it
+fn step_hand_on(result: ir.Value, resume_state: Int, loc: ir.Value) -> ir.Expr {
+  step_out("hand_on", result, resume_state, loc)
+}
+
+fn step_out(
+  how: String,
+  v: ir.Value,
+  resume_state: Int,
+  loc: ir.Value,
+) -> ir.Expr {
   ir.Let(
     [step_var],
     ir.TermOp(ir.MakeTuple, [
-      ir.ConstAtom("yield"),
+      ir.ConstAtom(how),
       v,
       ir.ConstI32(resume_state),
       loc,
@@ -2657,11 +2671,6 @@ fn resume_state_term(n: Int) -> anf.Build(ir.Value) {
   anf.let_(ir.Convert(ir.BoxInt(ir.W32), ir.ConstI32(n)))
 }
 
-fn key_named(s: String) -> anf.Build(ir.Value) {
-  use inner <- anf.then(anf.let_(anf.wire_named(s)))
-  anf.make_tuple([ir.ConstAtom("string_key"), inner])
-}
-
 fn get_named(obj: ir.Value, name: String) -> anf.Build(ir.Value) {
   use site <- anf.then(fn(e: Emitter, k) {
     k(e.next_ic_site, state.Emitter(..e, next_ic_site: e.next_ic_site + 1))
@@ -2690,8 +2699,8 @@ fn emit_delegate_setup(
     use iterator <- anf.then(
       anf.host("get_iterator", [iterable, iter_hint(ctx.kind)]),
     )
-    use k_iter <- anf.then(key_named("iterator"))
-    use inner <- anf.then(anf.host("get_prop_untyped_key", [iterator, k_iter]))
+    use k_iter <- anf.then(anf.let_(anf.wire_named("iterator")))
+    use inner <- anf.then(anf.host("get_prop", [iterator, k_iter]))
     let ov =
       dict.from_list([
         #(iter_idx, iterator),
@@ -2755,8 +2764,7 @@ fn emit_delegate_arm(
             anf.wire_named("next"),
           )),
         )
-        use key <- anf.then(anf.make_tuple([ir.ConstAtom("string_key"), mname]))
-        anf.host("get_prop_untyped_key", [inner, key])
+        anf.host("get_prop", [inner, mname])
       },
       get_named(iterator, "next"),
     ))
@@ -2854,21 +2862,23 @@ fn delegate_result(
     {
       use done_t <- anf.then(get_named(res, "done"))
       use done <- anf.then(anf.host("to_boolean_i32", [done_t]))
-      use v <- anf.then(get_named(res, "value"))
       if_terminal(
         done,
-        if_terminal(
-          is_return,
-          anf.pure(route_return(ctx, current_try(ctx), v)),
-          {
-            use loc2 <- anf.then(repack_saved_locals(
-              ctx,
-              dict.from_list([#(result_idx, v)]),
-            ))
-            use rs <- anf.then(resume_state_term(delegate_spec.next_state))
-            anf.pure(ir.Continue(ctx.resume_loop_label, [rs, loc2]))
-          },
-        ),
+        {
+          use v <- anf.then(get_named(res, "value"))
+          if_terminal(
+            is_return,
+            anf.pure(route_return(ctx, current_try(ctx), v)),
+            {
+              use loc2 <- anf.then(repack_saved_locals(
+                ctx,
+                dict.from_list([#(result_idx, v)]),
+              ))
+              use rs <- anf.then(resume_state_term(delegate_spec.next_state))
+              anf.pure(ir.Continue(ctx.resume_loop_label, [rs, loc2]))
+            },
+          )
+        },
         {
           use loc2 <- anf.then(anf.let_if(
             first,
@@ -2878,7 +2888,13 @@ fn delegate_result(
             ),
             anf.pure(ctx.saved_locals),
           ))
-          anf.pure(step_yield(v, delegate_spec.state_id, loc2))
+          case delegate_spec.await_state {
+            None -> anf.pure(step_hand_on(res, delegate_spec.state_id, loc2))
+            Some(_) -> {
+              use v <- anf.then(get_named(res, "value"))
+              anf.pure(step_yield(v, delegate_spec.state_id, loc2))
+            }
+          }
         },
       )
     },
@@ -3435,10 +3451,10 @@ fn emit_for_of_step(
           ir.CallHost("js", "iter_next", [ir.Var(iter_n)]),
           ir.Let(
             [dk_n],
-            named_key_tuple("done"),
+            anf.wire_named("done"),
             ir.Let(
               [vk_n],
-              named_key_tuple("value"),
+              anf.wire_named("value"),
               ir.Let(
                 [done_t],
                 ir.TermOp(ir.TupleGet(0), [ir.Var(res_n)]),
@@ -3510,15 +3526,6 @@ fn emit_for_in_step(
       ),
     ),
     e,
-  )
-}
-
-fn named_key_tuple(s: String) -> ir.Expr {
-  let inner_n = "_nk_" <> s
-  ir.Let(
-    [inner_n],
-    anf.wire_named(s),
-    ir.TermOp(ir.MakeTuple, [ir.ConstAtom("string_key"), ir.Var(inner_n)]),
   )
 }
 

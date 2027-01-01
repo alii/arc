@@ -91,7 +91,13 @@ pub fn zeroed_storage(
   max_byte_length: Option(Int),
 ) -> BufferStorage {
   case byte_length >= zero_pieces_min {
-    True -> Chunked(pieces: zeros(byte_length), byte_length:, max_byte_length:)
+    True ->
+      Chunked(
+        pieces: zeros(byte_length),
+        byte_length:,
+        max_byte_length:,
+        written: 0,
+      )
     False -> {
       let bits = byte_length * 8
       Bytes(bytes: <<0:size(bits)>>, max_byte_length:)
@@ -213,9 +219,9 @@ fn region_written(
   let size = bit_array.byte_size(region)
   let byte_length = storage_byte_size(storage)
   let at_once = byte_length <= chunking_min || is_most_of(size, byte_length)
-  let in_pieces = fn(pieces, max_byte_length) {
+  let in_pieces = fn(pieces, max_byte_length, written) {
     let pieces = write_pieces(pieces, byte_length, off, region)
-    Some(Chunked(pieces:, byte_length:, max_byte_length:))
+    Some(Chunked(pieces:, byte_length:, max_byte_length:, written:))
   }
   case storage {
     Bytes(max_byte_length:, ..)
@@ -223,9 +229,9 @@ fn region_written(
       if size == byte_length
     -> Some(Bytes(bytes: kept(region), max_byte_length:))
     Bytes(bytes:, max_byte_length:) if !at_once ->
-      in_pieces(split(bytes), max_byte_length)
-    Chunked(pieces:, max_byte_length:, ..) if !at_once ->
-      in_pieces(pieces, max_byte_length)
+      in_pieces(split(bytes), max_byte_length, 0)
+    Chunked(pieces:, max_byte_length:, written:, ..) if !at_once ->
+      in_pieces(pieces, max_byte_length, written)
     Chunked(pieces:, max_byte_length:, ..) -> {
       let after = off + size
       let bytes =
@@ -290,7 +296,7 @@ pub fn storage_store_region(
   case storage {
     Bytes(bytes: _, max_byte_length:) ->
       Bytes(bytes: new_bits, max_byte_length:)
-    Chunked(pieces:, byte_length:, max_byte_length:) ->
+    Chunked(pieces:, byte_length:, max_byte_length:, ..) ->
       // a same-size image only differs in the region, so the pieces stay
       case
         bit_array.byte_size(new_bits) == byte_length
@@ -600,6 +606,20 @@ pub fn typed_array_iter_length(
   }
 }
 
+// §23.1.5.1 step 1.b.iii, which throws for a view that is out of bounds
+pub fn typed_array_length_or_throw(
+  st: Agent,
+  buffer: Handle,
+  elem_kind: TypedArrayKind,
+  byte_offset: Int,
+  length: Option(Int),
+) -> Int {
+  case typed_array_iter_length(st, buffer, elem_kind, byte_offset, length) {
+    Ok(len) -> len
+    Error(err) -> rt_val.throw_type_error(st, view_witness_error_message(err))
+  }
+}
+
 pub fn typed_array_live_count(
   st: Agent,
   buffer: Handle,
@@ -745,6 +765,7 @@ fn element_written(
             pieces: update(split(bytes), byte_length, off, size, write),
             byte_length:,
             max_byte_length:,
+            written: 0,
           ))
       }
     }

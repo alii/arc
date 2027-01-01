@@ -3,22 +3,21 @@
 
 import arc/host.{type Context, type HostMethod, HostMethod}
 import arc/internal/ordered_entries
-import arc/rt/bytecode.{type FnFlags}
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type JsVal, type WeakKey, ArgumentsObj, ArrayBufferObj, ArrayIterator,
   ArrayObj, AsyncFromSyncIterator, AsyncGeneratorObj, BigIntObj, BooleanObj,
   BoundFn, BytecodeFn, CompiledFn, DataViewObj, DateObj, DisposableStackObj,
-  ErrorObj, FinalizationRegistryObj, GeneratorObj, GlobalObj, Handle, HostObj,
-  IntlObj, IteratorHelperObj, MapIterEntries, MapIterKeys, MapIterValues,
-  MapIterator, MapObj, ModuleNamespace, NativeFn, NumberObj, PromiseFulfilled,
-  PromiseObj, PromisePending, PromiseRejected, ProxyObj, RawJsonObj, RegExpObj,
-  SObject, SetIterEntries, SetIterValues, SetIterator, SetObj, ShadowRealmObj,
-  Shared, StringIterator, StringObj, SymbolObj, TemporalObj, TypedArrayObj,
-  WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
-  WrapForValidIteratorObj, map_key_to_js, mk_bool, mk_int, mk_null, mk_object,
-  mk_string, mk_symbol, mk_undefined,
+  ErrorObj, FinalizationRegistryObj, GeneratorObj, GlobalObj, HostObj, IntlObj,
+  IteratorHelperObj, MapIterEntries, MapIterKeys, MapIterValues, MapIterator,
+  MapObj, ModuleNamespace, NativeFn, NumberObj, PromiseFulfilled, PromiseObj,
+  PromisePending, PromiseRejected, ProxyObj, RawJsonObj, RegExpObj, SObject,
+  SetIterEntries, SetIterValues, SetIterator, SetObj, ShadowRealmObj, Shared,
+  StringIterator, StringObj, SymbolObj, TemporalObj, TypedArrayObj, WeakMapObj,
+  WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey, WrapForValidIteratorObj,
+  handle_at, map_key_to_js, mk_bool, mk_int, mk_null, mk_object, mk_string,
+  mk_symbol, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict
@@ -85,9 +84,8 @@ fn only_indices(ctx: Context(host), value: JsVal) -> Bool {
   let cell =
     rt_val.handle_of(value) |> option.map(rt_store.cell_get(ctx.agent, _))
   case cell {
-    Some(SObject(kind: TypedArrayObj(..), props:, symbol_props: [], ..))
-    | Some(SObject(kind: ArrayObj(..), props:, symbol_props: [], ..)) ->
-      prop_map.is_empty(props)
+    Some(SObject(kind: TypedArrayObj(..), props:, ..))
+    | Some(SObject(kind: ArrayObj(..), props:, ..)) -> prop_map.is_empty(props)
     _ -> False
   }
 }
@@ -138,7 +136,9 @@ fn kind_name(kind: types.ObjKind) -> String {
     BooleanObj(..) -> "boolean_object"
     BigIntObj(..) -> "bigint_object"
     SymbolObj(..) -> "symbol_object"
-    BytecodeFn(flags:, ..) | CompiledFn(flags:, ..) -> function_name(flags)
+    BytecodeFn(template:, ..) ->
+      function_name(template.is_async, template.is_generator)
+    CompiledFn(flags:, ..) -> function_name(flags.is_async, flags.is_generator)
     NativeFn(..) | BoundFn(..) -> "function"
     ErrorObj(..) -> "error"
     MapObj(..) -> "map"
@@ -175,8 +175,8 @@ fn kind_name(kind: types.ObjKind) -> String {
   }
 }
 
-fn function_name(flags: FnFlags) -> String {
-  case flags.is_async, flags.is_generator {
+fn function_name(is_async: Bool, is_generator: Bool) -> String {
+  case is_async, is_generator {
     True, True -> "async_generator_function"
     True, False -> "async_function"
     False, True -> "generator_function"
@@ -244,7 +244,7 @@ fn rest(
 
 fn weak_key_value(key: WeakKey) -> JsVal {
   case key {
-    WeakObjKey(id:) -> mk_object(Handle(id))
+    WeakObjKey(id:) -> mk_object(handle_at(id))
     WeakSymKey(id:) -> mk_symbol(id)
   }
 }

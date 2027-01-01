@@ -1,4 +1,4 @@
-import arc/bytecode/key
+import arc/bytecode/key.{type PropertyKey}
 import arc/bytecode/names
 import arc/internal/tree_array
 import arc/rt/async as rt_async
@@ -18,17 +18,17 @@ import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type IteratorRecord, type JsVal,
-  type ObjectKey, type PromiseKeyedKind, type PromiseNative, ArrayObj, Dense,
-  GatherErrors, GatherOutcomes, GatherValues, JInt, KHandle, KeyedFulfilled,
-  KeyedRejected, KeyedValue, PromiseAllKeyedStatic, PromiseAllResolveElement,
+  type PromiseKeyedKind, type PromiseNative, ArrayObj, Dense, GatherErrors,
+  GatherOutcomes, GatherValues, JInt, KHandle, KeyedFulfilled, KeyedRejected,
+  KeyedValue, PromiseAllKeyedStatic, PromiseAllResolveElement,
   PromiseAllSettledElement, PromiseAllSettledKeyedStatic,
   PromiseAllSettledStatic, PromiseAllStatic, PromiseAnyRejectElement,
   PromiseAnyStatic, PromiseCapabilityExecutor, PromiseCatch, PromiseConstructor,
   PromiseFinally, PromiseFinallyFn, PromiseFinallyThrower,
   PromiseFinallyValueThunk, PromiseKeyedElement, PromiseN, PromiseRaceStatic,
   PromiseRejectStatic, PromiseResolveStatic, PromiseThen, PromiseTryStatic,
-  PromiseWithResolversStatic, SObject, StringKey, SymbolKey, classify, mk_bool,
-  mk_int, mk_object, mk_undefined,
+  PromiseWithResolversStatic, SObject, classify, mk_bool, mk_int, mk_object,
+  mk_undefined,
 }
 import arc/rt/val.{is_callable} as rt_val
 import gleam/int
@@ -87,7 +87,8 @@ pub fn dispatch(
     PromiseThen -> then(st, this, args)
     PromiseCatch -> {
       let on_rejected = first_arg_or_undefined(args)
-      call_method(st, this, StringKey(names.then), [
+      use <- option.lazy_unwrap(rt_async.quick_catch(st, this, on_rejected))
+      call_method(st, this, names.then, [
         mk_undefined(),
         on_rejected,
       ])
@@ -188,7 +189,7 @@ pub fn dispatch_construct(
         rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
           r.promise.prototype
         })
-      let #(promise_h, st) = rt_async.new_promise_with_proto(st, Some(proto))
+      let #(promise_h, st) = rt_async.new_promise_with_proto(st, proto)
       let #(rt_async.ResolvingFunctions(resolve_h, reject_h), st) =
         rt_async.alloc_resolving_fns(st, promise_h)
       let resolve = mk_object(resolve_h)
@@ -208,6 +209,7 @@ pub fn dispatch_construct(
 }
 
 fn then(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
+  use <- option.lazy_unwrap(rt_async.quick_then(st, this, args))
   let #(on_fulfilled, on_rejected) = two_args_or_undefined(args)
   let promise_h = require_promise(st, this)
   let #(c, st) = species_constructor(st, this)
@@ -235,6 +237,7 @@ fn then(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
 
 fn finally(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let on_finally = first_arg_or_undefined(args)
+  use <- option.lazy_unwrap(rt_async.quick_finally(st, this, on_finally))
   case classify(this) {
     KHandle(_) -> Nil
     _ ->
@@ -270,7 +273,7 @@ fn finally(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
       #(tf, cf, st)
     }
   }
-  call_method(st, this, StringKey(names.then), [
+  call_method(st, this, names.then, [
     then_finally,
     catch_finally,
   ])
@@ -300,7 +303,7 @@ fn finally_wrapper(
         0,
       )
   }
-  call_method(st, p, StringKey(names.then), [handler])
+  call_method(st, p, names.then, [handler])
 }
 
 fn resolve_static(
@@ -318,7 +321,7 @@ fn resolve_static(
 fn promise_resolve(st: Agent, c: JsVal, x: JsVal) -> #(JsVal, Agent) {
   case rt_async.as_promise(st, x) {
     Some(_) -> {
-      let #(ctor, st) = rt_obj.get_prop(st, x, StringKey(names.constructor))
+      let #(ctor, st) = rt_obj.get_prop(st, x, names.constructor)
       case ctor == c {
         True -> #(x, st)
         False -> resolve_with_constructor(st, c, x)
@@ -645,7 +648,7 @@ fn combinator_loop(
       let #(next_promise, st) = call(st, promise_resolve, c, [v])
       let #(on_fulfilled, on_rejected, st) = make_handlers(st, index)
       let #(_, st) =
-        call_method(st, next_promise, StringKey(names.then), [
+        call_method(st, next_promise, names.then, [
           on_fulfilled,
           on_rejected,
         ])
@@ -768,7 +771,7 @@ fn perform_all_keyed(
 fn perform_all_keyed_loop(
   st: Agent,
   loop: KeyedLoop,
-  all_keys: List(ObjectKey),
+  all_keys: List(PropertyKey),
   index: Int,
 ) -> #(JsVal, Agent) {
   case all_keys {
@@ -825,7 +828,7 @@ fn perform_all_keyed_loop(
           }
           let st = increment_counter(st, loop.remaining_h)
           let #(_, st) =
-            call_method(st, next_promise, StringKey(names.then), [
+            call_method(st, next_promise, names.then, [
               on_fulfilled,
               on_rejected,
             ])
@@ -885,10 +888,10 @@ fn create_keyed_result(
   #(h, st)
 }
 
-fn key_of_value(v: JsVal) -> option.Option(ObjectKey) {
+fn key_of_value(v: JsVal) -> option.Option(PropertyKey) {
   case classify(v) {
-    types.KStr(s) -> Some(StringKey(key.canonical(s)))
-    types.KSym(sym) -> Some(SymbolKey(sym))
+    types.KStr(s) -> Some(key.canonical(s))
+    types.KSym(sym) -> Some(key.symbol(sym))
     _ -> None
   }
 }
@@ -1057,7 +1060,7 @@ fn capability_executor(
 }
 
 fn get_promise_resolve(st: Agent, c: JsVal) -> #(JsVal, Agent) {
-  let #(resolve_fn, st) = rt_obj.get_prop(st, c, StringKey(names.resolve))
+  let #(resolve_fn, st) = rt_obj.get_prop(st, c, names.resolve)
   case is_callable(st, resolve_fn) {
     True -> #(resolve_fn, st)
     False -> rt_val.throw_type_error(st, "Promise resolve is not a function")
@@ -1085,12 +1088,11 @@ fn species_constructor_generic(
   o: JsVal,
   default: JsVal,
 ) -> #(JsVal, Agent) {
-  let #(c, st) = rt_obj.get_prop(st, o, StringKey(names.constructor))
+  let #(c, st) = rt_obj.get_prop(st, o, names.constructor)
   case classify(c) {
     types.KUndef -> #(default, st)
     KHandle(_) -> {
-      let #(s, st) =
-        rt_obj.get_prop(st, c, types.SymbolKey(types.symbol_species))
+      let #(s, st) = rt_obj.get_prop(st, c, names.symbol_species)
       case classify(s) {
         types.KUndef | types.KNull -> #(default, st)
         _ ->

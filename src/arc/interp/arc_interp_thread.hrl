@@ -34,44 +34,55 @@
                      date_formatters, checked_subject, json_keys, run_major_live,
                      run_major_minors, run_major_began, held_for_job}).
 -record(state, {agent, pc, stack, locals, frame}).
--record(frame, {func, unit_id, return_to, began, depth, try_stack, call_args, eval_env,
-                realm}).
--record(saved_frame, {caller, pc, stack, locals, constructor_this}).
+-record(frame, {func, unit, return_to, began, depth, try_stack, call_args, eval_env}).
+-record(unit, {id, realm, shared}).
+%% what a frame that was called ends with goes to one of these. expects is any_value,
+%% {instance, this} or {step_of, generator, wants, site}, see state.Expects
+-record(saved_frame, {caller, pc, stack, locals, expects}).
 %% a return binds these fields in order into the registers N is called with, so
 %% they come in the order N takes them, with N last. Any other order has the
 %% compiler swap them one by one, which costs more than the rest of the return
--record(saved_thread, {caller, pc, stack, locals, constructor_this, code, next}).
--record(saved_regs, {caller, pc, stack, locals, constructor_this, code,
+-record(saved_thread, {caller, pc, stack, locals, expects, code, next}).
+-record(saved_regs, {caller, pc, stack, locals, expects, code,
                      r0, r1, r2, r3, next}).
--record(saved_all_regs, {caller, pc, stack, locals, constructor_this, code,
+-record(saved_all_regs, {caller, pc, stack, locals, expects, code,
                          r0, r1, r2, r3, r4, r5, r6, r7, next}).
--record(saved_cont, {caller, pc, stack, locals, constructor_this, cont, resume}).
+-record(saved_cont, {caller, pc, stack, locals, expects, cont, resume}).
 -record(resumption, {next, takes_top, r0, r1, r2, r3, r4, r5, r6, r7}).
 -record(func_template, {name, arity, length, local_count, bytecode, lines, functions,
                         env_descriptors, is_strict, is_arrow, is_derived_constructor,
                         is_generator, is_async, is_constructor, is_class_constructor,
                         eval_var_env, lexical, code_kind, regs, nested_captures, code,
                         id}).
--record(bytecode_fn, {template, env, home_object, flags, fields_init, realm, unit_id,
-                      birth}).
+-record(bytecode_fn, {template, env, home_object, fields_init, unit, birth}).
+%% also what a call is given of any function of the interpreter's
+-record(s_closure, {template, env, home_object, unit}).
 -record(suspended_frame, {template, pc, locals, stack, try_stack, eval_env, parked, call_args,
-                          realm, unit_id}).
+                          unit}).
 -record(frame_info, {name, unit_id, line}).
 
 %% limits.max_call_depth
 -define(MAX_CALL_DEPTH, 10000).
 
+-define(CLOSURE_OF(Kind),
+        #s_closure{template = Kind#bytecode_fn.template, env = Kind#bytecode_fn.env,
+                   home_object = Kind#bytecode_fn.home_object, unit = Kind#bytecode_fn.unit}).
+
 %% a template's code once threaded. This says what a plain call does about
 %% this: as_given, coerced, or special for a function no plain call just enters.
+%% An async function has {async, one of those}.
 %% Entry lays out a call's locals and goes to Start
 -define(CODE(This, Entry, Start, Table), {This, Entry, Start, Table}).
 %% the table starts with where each pc that can be resumed at is in it, negated
 %% when that closure takes the top in T; then, when Start loads registers
 %% first, the closure for pc 1; then whether this is a first draft, to be built
-%% again once a run has shown what its code works on
+%% again once a run has shown what its code works on; then whether any op asks for
+%% the call's arguments; then its moved parameters, see moved_parameters/1
 -define(TABLE_PCS, 1).
 -define(TABLE_FIRST, 2).
 -define(TABLE_DRAFT, 3).
+-define(TABLE_READS_ARGUMENTS, 4).
+-define(TABLE_MOVED, 5).
 
 %% a call site's mode says what to keep of the caller: no registers, the first
 %% four for a function that uses no more, or all of them
@@ -85,13 +96,22 @@
 %% four, when most ways a call can go look at no more than N
 -define(NEXT, (element(1, Site))).
 -define(PC1, (element(2, Site))).
--define(AT_LINE, (element(3, Site))).
+%% a call that some other op makes has the function's table of lines there, and one whose
+%% result a loop goes over has {looped, line}
+-define(IS_LOOPED(Site), element(1, element(3, Site)) =:= looped).
+-define(AT_LINE,
+        (case element(3, Site) of
+             AtLine when is_integer(AtLine) -> AtLine;
+             {looped, AtLine} -> AtLine;
+             AtLines -> arc_line_table_ffi:at(?PC1 - 1, AtLines)
+         end)).
 -define(MODE, (element(4, Site))).
 
 -define(CORE, arc_interp_thread_ffi).
 -define(ARITH, arc_interp_thread_arith_ffi).
 -define(PROPS, arc_interp_thread_props_ffi).
 -define(CALLS, arc_interp_thread_calls_ffi).
+-define(ITER, arc_interp_thread_iter_ffi).
 
 -define(RS, R0, R1, R2, R3, R4, R5, R6, R7).
 %% Near is the cell of NearId, the object last looked at or written, and Past that
@@ -133,6 +153,14 @@
             PastId -> NearId1 = PastId, Near1 = Past;
             _ -> NearId1 = H, Near1 = arena_get(H, ?CELLS(A))
         end).
+%% the cell of a generator with its body so
+-define(WITH_BODY(Cell, Body),
+        (case Cell of
+             {?SGENERATOR_TAG, Proto, _} -> {?SGENERATOR_TAG, Proto, Body};
+             {?SOBJECT_TAG, _, GenProto, GenProps, GenElems, GenExtensible} ->
+                 {?SOBJECT_TAG, {?GENERATOROBJ_TAG, Body}, GenProto, GenProps,
+                  GenElems, GenExtensible}
+         end)).
 %% ?LOOK with what follows it compiled twice, so that finding H near moves nothing
 -define(LOOKING(H, Body),
         case H of
@@ -310,34 +338,40 @@
 -define(CELLS(A), A#agent.cells).
 -define(SAFE(N), ((N) =< ?MAX_SAFE_INT andalso (N) >= -?MAX_SAFE_INT)).
 
-%% as arc@interp@safepoint has it
+%% as arc@rt@gc:is_due_in_run has it
+-define(DUE_IN_RUN(Id, Due, Began),
+        (Id >= Due andalso (Id - (Began) >= ?NESTED_ROOM orelse (Began) - Due >= ?NESTED_ROOM))).
+%% as arc@interp@frames:resettle has it
+-define(DUE_AFTER(Due, A),
+        (if A#agent.gc_at =:= Due -> Due;
+            true -> min(A#agent.gc_at, max(Due, A#agent.next_id))
+         end)).
 -define(MAY_COLLECT(A, F),
-        A#agent.next_id >= A#agent.gc_at,
-        A#agent.next_id - F#frame.began >= ?NESTED_ROOM).
+        ?DUE_IN_RUN(A#agent.next_id, A#agent.gc_at, F#frame.began)).
 
+%% the Entry of a function that reads its arguments puts them there
 -define(CALLEE_FRAME(ReturnTo, Depth),
-        #frame{func = Template, unit_id = Unit, return_to = ReturnTo, began = Began,
-               depth = Depth, try_stack = [], call_args = Args, eval_env = ?NONE,
-               realm = Realm}).
--define(SAVED(CtorThis),
+        #frame{func = Template, unit = Unit, return_to = ReturnTo, began = Began,
+               depth = Depth, try_stack = [], call_args = [], eval_env = ?NONE}).
+-define(SAVED(Expects),
         (case ?MODE band (?KEEP_NOTHING - 1) of
              ?KEEP_PLAIN ->
                  #saved_thread{caller = F, pc = ?PC1, stack = St, locals = L,
-                               constructor_this = CtorThis, next = ?NEXT, code = C};
+                               expects = Expects, next = ?NEXT, code = C};
              ?KEEP_REGS ->
                  #saved_regs{caller = F, pc = ?PC1, stack = St, locals = L,
-                             constructor_this = CtorThis, next = ?NEXT, code = C,
+                             expects = Expects, next = ?NEXT, code = C,
                              ?FEW_REGS};
              _ ->
                  #saved_all_regs{caller = F, pc = ?PC1, stack = St, locals = L,
-                                 constructor_this = CtorThis, next = ?NEXT, code = C,
+                                 expects = Expects, next = ?NEXT, code = C,
                                  ?ALL_REGS}
          end)).
 
 %% the callee known as Id at Place when that is still there, and else is Other
 -define(KNOWN_CALLEE(Place, Id, H, Takes, Enter, Other),
         (case F of
-             #frame{began = Began, depth = Depth, realm = Realm}
+             #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
                when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
                     ?MODE < ?KEEP_NOTHING ->
                  case element(Place, A#agent.callees) of
@@ -353,7 +387,7 @@
         (case element(Place, A#agent.callees) of
              {Id, _, _, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsAt ->
                  case F of
-                     #frame{began = Began, depth = Depth, realm = Realm}
+                     #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
                        when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
                             ?MODE < ?KEEP_NOTHING ->
                          Enter;
@@ -364,7 +398,7 @@
          end)).
 %% runs that callee, in the caller's own run
 -define(ENTER(Fn, This),
-        Entry(This, Args, ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A, ?NEAR1, Table, Fn,
+        Entry(This, Args, ?CALLEE_FRAME(?SAVED(any_value), Depth + 1), Env, A, ?NEAR1, Table, Fn,
               Home, undefined, Start)).
 
 -endif.

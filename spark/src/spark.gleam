@@ -17,7 +17,7 @@ import arc/rt/obj as rt_obj
 import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type JsVal, JFloat, JInt, KBool, KNum, KUndef, StringKey, classify,
+  type Agent, type JsVal, JFloat, JInt, KBool, KNum, KUndef, classify,
   mk_bool, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
@@ -384,8 +384,15 @@ fn duplicate(specifiers: List(String)) -> Option(String) {
 
 fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
   let eng = ask_host(compiled.engine, io)
+  let #(enqueue_microtask, eng) =
+    engine.with_context(eng, fn(ctx) {
+      use ctx, args, _this <- host.function(ctx, "enqueueMicrotask", 1)
+      #(Ok(mk_undefined()), host.queue_microtask(ctx, host.first_arg(args)))
+    })
   use #(core, eng) <- result.try(
-    case engine.call(eng, compiled.bootstrap, mk_undefined(), []) {
+    case
+      engine.call(eng, compiled.bootstrap, mk_undefined(), [enqueue_microtask])
+    {
       #(Returned(core), eng) -> Ok(#(core, eng))
       #(Threw(thrown), eng) ->
         Error(BootstrapFailed(engine.format_error(eng, thrown)))
@@ -398,7 +405,7 @@ fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
         None -> ctx.agent
       }
       let get = fn(st, name) {
-        rt_obj.get_prop(st, core, StringKey(key.canonical(name)))
+        rt_obj.get_prop(st, core, key.canonical(name))
       }
       let #(register, st) = get(st, "register")
       let #(require, st) = get(st, "require")
@@ -631,7 +638,8 @@ fn drain(rt: Runtime(host)) -> rt_async.Drain {
 }
 
 fn run_ticks(st: Agent, core: Core) -> Agent {
-  let #(ran, st) = each_tick(st, core, False)
+  let collected_at = st.next_id - rt_gc.alloc_since_gc(st)
+  let #(ran, st) = each_tick(st, core, collected_at, False)
   let st = {
     use st, thrown <- rt_async.drain_only(st)
     uncaught_in(st, core, thrown)
@@ -648,22 +656,30 @@ fn run_ticks(st: Agent, core: Core) -> Agent {
 }
 
 // how many cells ticks may make between collections. The first collection walks
-// all of spark's own js, which a short program should not pay for
-const tick_room = 6_000
+// all of spark's own js, which a short program should not pay for. With more room
+// than this the ticks start to collect for themselves, which frees nothing of what
+// the ticks before them left
+const tick_room = 5000
 
-fn each_tick(st: Agent, core: Core, ran: Bool) -> #(Bool, Agent) {
-  let st = case rt_gc.alloc_since_gc(st) >= tick_room {
-    True -> rt_gc.maybe_collect(st)
-    False -> st
-  }
+// collected_at is where the last collection between ticks was
+fn each_tick(
+  st: Agent,
+  core: Core,
+  collected_at: Int,
+  ran: Bool,
+) -> #(Bool, Agent) {
+  let is_time = st.next_id - collected_at >= tick_room
+  use <- bool.lazy_guard(is_time, fn() {
+    each_tick(rt_gc.maybe_collect(st), core, st.next_id, ran)
+  })
   case rt_call.try_call(st, core.run_tick, mk_undefined(), []) {
     #(NormalCompletion(more), st) ->
       case classify(more) {
         KBool(False) -> #(ran, st)
-        _ -> each_tick(st, core, True)
+        _ -> each_tick(st, core, collected_at, True)
       }
     #(ThrowCompletion(thrown), st) ->
-      each_tick(uncaught_in(st, core, thrown), core, True)
+      each_tick(uncaught_in(st, core, thrown), core, collected_at, True)
   }
 }
 
@@ -710,7 +726,7 @@ fn end_unless_taken(
 }
 
 fn element(index: Int) {
-  StringKey(key.canonical(int.to_string(index)))
+  key.canonical(int.to_string(index))
 }
 
 fn end(

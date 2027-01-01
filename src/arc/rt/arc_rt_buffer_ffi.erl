@@ -3,14 +3,15 @@
 %% pieces of them
 -module(arc_rt_buffer_ffi).
 -export([split/1, zeros/1, kept/1, join/1, locate/3, read_region/3, write_region/4, update/5,
-         element_at/5, with_element/6]).
+         element_at/5, next_element/3, elements_from/3, is_in_bounds/2, with_element/6]).
 
 -include("arc_rt_layout.hrl").
 
 -define(BLOCK_BITS, 10).
 -define(IN_BLOCK(Off), ((Off) band 1023)).
 %% a piece of 64 bytes lives on the process heap, so replacing it is cheap. past
-%% some size the collector is better off not copying the bytes around
+%% some size the collector is better off not copying the bytes around, and only
+%% the block that is being written is in pieces
 -define(PIECE_BITS, 6).
 -define(IN_PIECE(Off), ((Off) band 63)).
 -define(PIECE(Off), ((?IN_BLOCK(Off) bsr ?PIECE_BITS) + 1)).
@@ -30,7 +31,7 @@ cut(Bin, Size) ->
 zeros(Size) ->
     Blocks = ((Size - 1) bsr ?BLOCK_BITS) + 1,
     Block = <<0:(8 bsl ?BLOCK_BITS)>>,
-    Tree = arc_tree_array_ffi:repeated(Blocks, Block),
+    Tree = arc_tree_array_ffi:filled(Blocks, Block),
     case ?IN_BLOCK(Size) of
         0 -> Tree;
         Last -> ?WITH_BLOCK(Size - 1, binary:part(Block, 0, Last), Tree)
@@ -129,7 +130,7 @@ element_at(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx)
     Off = Offset + (Idx bsl Size),
     case Storage of
         {bytes, Bin, _} when Offset + (Len bsl Size) =< byte_size(Bin) -> decode(Kind, Bin, Off);
-        {chunked, Tree, Total, _} when Offset + (Len bsl Size) =< Total ->
+        {chunked, Tree, Total, _, _} when Offset + (Len bsl Size) =< Total ->
             case ?BLOCK(Off, Tree) of
                 Block when is_binary(Block) -> decode(Kind, Block, ?IN_BLOCK(Off));
                 Block -> decode(Kind, element(?PIECE(Off), Block), ?IN_PIECE(Off))
@@ -137,6 +138,53 @@ element_at(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx)
         _ -> miss
     end;
 element_at(_, _, _, _, _) -> miss.
+
+%% for a typed array of this kind, {ok, its element at Idx}, done when it has fewer,
+%% or miss
+next_element(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len} = Length} = Array, Idx) ->
+    case element_at(storage_at(Cells, Buf), Kind, Offset, Length, Idx) of
+        miss when Idx >= Len ->
+            case is_in_bounds(Cells, Array) of
+                true -> done;
+                false -> miss
+            end;
+        miss -> miss;
+        V -> {ok, V}
+    end;
+next_element(_, _, _) -> miss.
+
+%% all its elements from Idx on, or miss
+elements_from(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len} = Length} = Array, Idx) ->
+    case is_in_bounds(Cells, Array) andalso storage_at(Cells, Buf) of
+        false -> miss;
+        {bytes, Bin, _} when Kind =:= {num_kind, uint8_kind}, Idx =< Len ->
+            binary_to_list(binary:part(Bin, Offset + Idx, Len - Idx));
+        Storage -> elements(Storage, Kind, Offset, Length, Idx, Len - 1, [])
+    end;
+elements_from(_, _, _) -> miss.
+
+elements(_, _, _, _, From, Idx, Acc) when Idx < From -> Acc;
+elements(Storage, Kind, Offset, Length, From, Idx, Acc) ->
+    case element_at(Storage, Kind, Offset, Length, Idx) of
+        miss -> miss;
+        V -> elements(Storage, Kind, Offset, Length, From, Idx - 1, [V | Acc])
+    end.
+
+%% whether it has a fixed length, all of it within its buffer, and numbers in it
+is_in_bounds(Cells, {?TYPEDARRAYOBJ_TAG, Buf, {num_kind, Kind}, Offset, {?SOME, Len}}) ->
+    End = Offset + (Len bsl size_bits(Kind)),
+    case storage_at(Cells, Buf) of
+        {bytes, Bin, _} -> End =< byte_size(Bin);
+        {chunked, _, Total, _} -> End =< Total;
+        _ -> false
+    end;
+is_in_bounds(_, _) -> false.
+
+storage_at(Cells, Buf) ->
+    case arc_rt_arena_ffi:get(Buf, Cells) of
+        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, _, _, _, _} -> Storage;
+        _ -> none
+    end.
 
 -define(AT(Segment), begin <<_:Off/binary, Segment, _/binary>> = Bin, V end).
 decode(uint8_kind, Bin, Off) -> ?AT(V:8);
@@ -161,26 +209,35 @@ decode(float32_kind, Bin, Off) ->
 %% §10.4.5.18 likewise, for a finite number; the storage after, else miss
 with_element(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx, V)
   when is_integer(Offset), is_integer(Len), is_integer(Idx), 0 =< Idx, Idx < Len,
-       is_number(V) ->
+       ?IS_NUM(V) ->
     Size = size_bits(Kind),
     Off = Offset + (Idx bsl Size),
     case Storage of
-        {chunked, Tree, Total, Max} when Offset + (Len bsl Size) =< Total ->
-            Block = case ?BLOCK(Off, Tree) of
-                Whole when not ?TAKES_PIECES(Total) ->
-                    encode(Kind, Whole, ?IN_BLOCK(Off), 1 bsl Size, V);
+        {chunked, Tree, Total, Max, Written} when Offset + (Len bsl Size) =< Total ->
+            Ix = Off bsr ?BLOCK_BITS,
+            case arc_tree_array_ffi:get_or_hole(Ix, Tree) of
+                %% the next write can be anywhere, so this block stays whole for now
+                Whole when is_binary(Whole), Ix =/= Written, not ?TAKES_PIECES(Total) ->
+                    Block = encode(Kind, Whole, ?IN_BLOCK(Off), 1 bsl Size, V),
+                    Tree1 = arc_tree_array_ffi:set(Ix, Block, made_whole(Written, Tree)),
+                    {chunked, Tree1, Total, Max, Ix};
                 Held ->
                     Pieces = pieces(Held),
                     At = ?PIECE(Off),
                     Piece = encode(Kind, element(At, Pieces), ?IN_PIECE(Off), 1 bsl Size, V),
-                    setelement(At, Pieces, Piece)
-            end,
-            {chunked, ?WITH_BLOCK(Off, Block, Tree), Total, Max};
+                    Tree1 = arc_tree_array_ffi:set(Ix, setelement(At, Pieces, Piece), Tree),
+                    {chunked, Tree1, Total, Max, -Ix - 1}
+            end;
         {bytes, Bin, Max} when byte_size(Bin) =< 64, Offset + (Len bsl Size) =< byte_size(Bin) ->
             {bytes, encode(Kind, Bin, Off, 1 bsl Size, V), Max};
         _ -> miss
     end;
 with_element(_, _, _, _, _, _) -> miss.
+
+made_whole(Written, Tree) when Written >= 0 -> Tree;
+made_whole(Written, Tree) ->
+    Ix = -Written - 1,
+    arc_tree_array_ffi:set(Ix, bytes(arc_tree_array_ffi:get_or_hole(Ix, Tree)), Tree).
 
 %% sizing the first segment keeps this from being an append, which would
 %% allocate room to grow

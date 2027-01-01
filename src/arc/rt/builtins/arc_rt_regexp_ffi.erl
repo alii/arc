@@ -7,22 +7,21 @@
 -include("../arc_rt_layout.hrl").
 
 %% a regexp's own lastIndex when reading it can run nobody's code, else -1
-last_index(#{?KEY_ID(?LAST_INDEX_KEY) := {_, {?DATAPROPERTY_TAG, N, _, _, _, _}}})
-  when is_integer(N), N >= 0 -> N;
+last_index(#{?KEY_ID(?LAST_INDEX_KEY) := {_, N, _}}) when ?IS_INT(N), N >= 0 -> N;
 last_index(_) -> -1.
 
 %% §22.2.7.2 from step 20, with no indices. Values are the match and its groups.
 %% No seq handed out since is below 3, so what gets added later comes after these
 exec_result(St, Values, Index, Subject, GroupsValue) ->
     Groups = case GroupsValue of
-        undefined -> ?NAMED_ENTRY(?GROUPS_KEY, ?PLAIN_PROPERTY(undefined, 2));
-        _ -> ?NAMED_ENTRY(?GROUPS_KEY, ?PLAIN_PROPERTY(GroupsValue, 2))
+        undefined -> ?NAMED_ENTRY(?GROUPS_KEY, undefined, 2);
+        _ -> ?NAMED_ENTRY(?GROUPS_KEY, GroupsValue, 2)
     end,
-    Props = #{?KEY_ID(?INDEX_KEY) => ?NAMED_ENTRY(?INDEX_KEY, ?PLAIN_PROPERTY(Index, 0)),
-              ?KEY_ID(?INPUT_KEY) => ?NAMED_ENTRY(?INPUT_KEY, ?PLAIN_PROPERTY(Subject, 1)),
+    Props = #{?KEY_ID(?INDEX_KEY) => ?NAMED_ENTRY(?INDEX_KEY, Index, 0),
+              ?KEY_ID(?INPUT_KEY) => ?NAMED_ENTRY(?INPUT_KEY, Subject, 1),
               ?KEY_ID(?GROUPS_KEY) => Groups},
     {?SOBJECT_TAG, {?ARRAYOBJ_TAG, length(Values)},
-     ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)), Props, [],
+     ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)), Props,
      {?ELEMS_DENSE, arc_tree_array_ffi:from_list(Values)}, true}.
 
 %% Subject is a js string and the spans are in bytes

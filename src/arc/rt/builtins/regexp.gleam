@@ -29,8 +29,8 @@ import arc/rt/types.{
   RegExpPrototypeExec, RegExpPrototypeTest, RegExpPrototypeToString,
   RegExpSymbolMatch, RegExpSymbolMatchAll, RegExpSymbolReplace,
   RegExpSymbolSearch, RegExpSymbolSplit, SObject, StickyFlag, Store, UnicodeFlag,
-  UnicodeSetsFlag, classify, mk_bool, mk_built_string, mk_int, mk_null,
-  mk_object, mk_string, mk_undefined, plain_object,
+  UnicodeSetsFlag, classify, handle_id, mk_bool, mk_built_string, mk_int,
+  mk_null, mk_object, mk_string, mk_undefined, plain_object,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -89,11 +89,11 @@ pub fn init(
   let st =
     list.fold(
       [
-        #(types.symbol_match, RegExpSymbolMatch, "[Symbol.match]", 1),
-        #(types.symbol_match_all, RegExpSymbolMatchAll, "[Symbol.matchAll]", 1),
-        #(types.symbol_replace, RegExpSymbolReplace, "[Symbol.replace]", 2),
-        #(types.symbol_search, RegExpSymbolSearch, "[Symbol.search]", 1),
-        #(types.symbol_split, RegExpSymbolSplit, "[Symbol.split]", 2),
+        #(names.symbol_match, RegExpSymbolMatch, "[Symbol.match]", 1),
+        #(names.symbol_match_all, RegExpSymbolMatchAll, "[Symbol.matchAll]", 1),
+        #(names.symbol_replace, RegExpSymbolReplace, "[Symbol.replace]", 2),
+        #(names.symbol_search, RegExpSymbolSearch, "[Symbol.search]", 1),
+        #(names.symbol_split, RegExpSymbolSplit, "[Symbol.split]", 2),
       ],
       st,
       fn(st, spec) {
@@ -273,7 +273,7 @@ pub fn create(st: Agent, p: JsVal, f: JsVal) -> #(JsVal, Agent) {
 pub fn is_regexp(st: Agent, val: JsVal) -> #(Bool, Agent) {
   case classify(val) {
     KHandle(_) -> {
-      let #(matcher, st) = rt_val.get_symbol(st, val, types.symbol_match)
+      let #(matcher, st) = rt_val.get_symbol(st, val, names.symbol_match)
       case classify(matcher) {
         KUndef -> #(is_regexp_object(st, val), st)
         _ -> #(rt_val.to_boolean(matcher), st)
@@ -337,7 +337,7 @@ pub fn is_handle(v: JsVal, h: Handle) -> Bool {
 }
 
 fn legacy_statics(st: Agent, ctor: Handle) -> LegacyStatics {
-  dict.get(st.store.regexp_statics, ctor.id)
+  dict.get(st.store.regexp_statics, handle_id(ctor))
   |> result.lazy_unwrap(types.empty_legacy_statics)
 }
 
@@ -347,7 +347,8 @@ fn set_legacy_statics(
   statics: LegacyStatics,
 ) -> Agent {
   let store = st.store
-  let regexp_statics = dict.insert(store.regexp_statics, ctor.id, statics)
+  let regexp_statics =
+    dict.insert(store.regexp_statics, handle_id(ctor), statics)
   Agent(..st, store: Store(..store, regexp_statics:))
 }
 
@@ -381,10 +382,8 @@ fn update_constructor(
     SObject(
       kind: NativeFn(
         token: RegExpN(RegExpConstructor(proto_props:, compiled:)),
-        name:,
-        length:,
-        constructible:,
-      ),
+        ..,
+      ) as kind,
       ..,
     ) -> {
       let CtorState(proto_props:, compiled:) =
@@ -392,10 +391,8 @@ fn update_constructor(
       SObject(
         ..cell,
         kind: NativeFn(
+          ..kind,
           token: RegExpN(RegExpConstructor(proto_props:, compiled:)),
-          name:,
-          length:,
-          constructible:,
         ),
       )
     }
@@ -420,8 +417,8 @@ pub fn proto_pristine(st: Agent) -> #(Bool, Agent) {
 }
 
 fn verify_pristine(st: Agent, props: PropMap(Property)) -> #(Bool, Agent) {
-  let exec = case prop_map.get(props, names.exec) {
-    Ok(DataProperty(value:, ..)) -> is_intrinsic_exec(st, value)
+  let exec = case prop_map.data_value(props, names.exec) {
+    Some(value) -> is_intrinsic_exec(st, value)
     _ -> False
   }
   let pristine =
@@ -881,9 +878,6 @@ fn by_name(
   values: List(JsVal),
 ) -> List(JsVal)
 
-@external(erlang, "erlang", "list_to_tuple")
-fn shape_slots(values: List(JsVal)) -> types.ShapeSlots
-
 /// the substrings some groups took
 @external(erlang, "arc_rt_regexp_ffi", "captures")
 pub fn captures(subject: JsVal, groups: List(#(Int, Int))) -> List(JsVal)
@@ -1253,7 +1247,7 @@ pub fn build_exec_result(
       let regexp_statics =
         dict.insert(
           st.store.regexp_statics,
-          st.realm.regexp.constructor.id,
+          handle_id(st.realm.regexp.constructor),
           statics,
         )
       let store = Store(..st.store, regexp_statics:)
@@ -1282,17 +1276,14 @@ pub fn groups_object(
 fn named_values_object(
   st: Agent,
   names: List(#(PropertyKey, List(Int))),
-  shape: Option(#(Int, types.ShapeOffsets)),
+  shape: Option(types.HeldShape),
   values: List(JsVal),
 ) -> #(JsVal, Agent) {
   case shape {
-    Some(#(shape_id, offsets)) -> {
-      let slots = shape_slots(by_name(names, values))
+    Some(shape) -> {
+      let slots = rt_obj.shape_slots_from(by_name(names, values))
       let #(h, st) =
-        rt_store.cell_new(
-          st,
-          types.SShapedObject(shape_id:, proto: None, slots:, offsets:),
-        )
+        rt_store.cell_new(st, types.SShapedObject(shape:, proto: None, slots:))
       #(mk_object(h), st)
     }
     None -> {
@@ -1367,7 +1358,6 @@ fn alloc_array_with_props(
     kind: ArrayObj(list.length(values)),
     proto: array_proto,
     props: prop_map.from_list(props),
-    symbol_props: [],
     elements: elements.from_list(values),
     extensible: integrity.True,
   )
@@ -1480,11 +1470,11 @@ pub fn plain_matcher(st: Agent, h: Handle) -> #(Option(CompiledRegExp), Agent) {
 }
 
 /// whether asking if a regexp is one, as `new RegExp(it)` does, runs no code.
-/// proto_pristine doesn't see a prototype's symbols
+/// proto_pristine doesn't ask about a prototype's symbols
 pub fn inherits_plain_match(st: Agent) -> Bool {
   case rt_store.cell_get(st, st.realm.regexp.prototype) {
-    SObject(symbol_props:, ..) ->
-      case list.key_find(symbol_props, types.symbol_match) {
+    SObject(props:, ..) ->
+      case prop_map.get(props, names.symbol_match) {
         Ok(DataProperty(..)) -> True
         Ok(types.AccessorProperty(..)) | Error(Nil) -> False
       }
@@ -1496,13 +1486,7 @@ pub fn inherits_plain_match(st: Agent) -> Bool {
 fn plain_flags(st: Agent, h: Handle) -> #(Option(String), Agent) {
   let proto = st.realm.regexp.prototype
   case rt_store.cell_get(st, h) {
-    SObject(
-      kind: RegExpObj(flags:, ..),
-      proto: Some(p),
-      props:,
-      symbol_props: [],
-      ..,
-    )
+    SObject(kind: RegExpObj(flags:, ..), proto: Some(p), props:, ..)
       if p == proto
     ->
       case prop_map.size(props), prop_map.get(props, names.last_index) {
@@ -1579,7 +1563,7 @@ pub fn species_constructor(
   case classify(c) {
     KUndef -> #(mk_object(default_ctor), st)
     KHandle(_) -> {
-      let #(s, st) = rt_val.get_symbol(st, c, types.symbol_species)
+      let #(s, st) = rt_val.get_symbol(st, c, names.symbol_species)
       case classify(s) {
         KUndef | KNull -> #(mk_object(default_ctor), st)
         KHandle(_) -> #(s, st)

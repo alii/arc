@@ -18,8 +18,8 @@ import arc/rt/inspect as rt_inspect
 import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type Realm, type UnitOrigin, Handle,
-  KHandle, UnitOrigin, mk_object,
+  type Agent, type Handle, type JsVal, type Realm, type UnitOrigin, KHandle,
+  UnitOrigin, mk_object,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -229,7 +229,7 @@ pub fn with_context_with(
   let #(result, ctx) = body(host_context(engine))
   let held =
     rt_gc.push_refs(result, [])
-    |> list.map(fn(id) { mk_object(Handle(id)) })
+    |> list.map(mk_object)
   let st = safepoint.finish_turn(ctx.agent, held, drain)
   #(result, Engine(..engine, agent: st))
 }

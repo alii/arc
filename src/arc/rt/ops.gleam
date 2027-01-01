@@ -6,8 +6,8 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsNum, type JsVal, BoundFn, HintDefault,
   HintNumber, JFloat, JInt, JNan, JNegInf, JPosInf, KBig, KBool, KHandle, KNull,
-  KNum, KStr, KSym, KUndef, SObject, StringKey, SymbolKey, classify, mk_bigint,
-  mk_int, mk_number, mk_object, mk_string, symbol_has_instance,
+  KNum, KStr, KSym, KUndef, SObject, classify, mk_bigint, mk_int, mk_number,
+  mk_object, mk_string,
 }
 import arc/rt/val as rt_val
 import gleam/float
@@ -21,8 +21,7 @@ pub fn instance_of(st: Agent, v: JsVal, target: JsVal) -> #(Bool, Agent) {
   case classify(target) {
     KHandle(ctor_h) -> {
       let ops = st.store.ops
-      let #(handler, st) =
-        ops.get_prop(st, target, SymbolKey(symbol_has_instance))
+      let #(handler, st) = ops.get_prop(st, target, names.symbol_has_instance)
       case rt_val.is_nullish(handler) {
         True -> {
           case rt_val.is_callable(st, target) {
@@ -70,11 +69,7 @@ pub fn ordinary_has_instance(
       case classify(v) {
         KHandle(obj_h) -> {
           let #(proto_val, st) =
-            st.store.ops.get_prop(
-              st,
-              mk_object(ctor),
-              StringKey(names.prototype),
-            )
+            st.store.ops.get_prop(st, mk_object(ctor), names.prototype)
           case classify(proto_val) {
             KHandle(proto_h) -> proto_walk(st, obj_h, proto_h, 10_000)
             _ ->
@@ -103,7 +98,7 @@ fn proto_walk(
       case next {
         None -> #(False, st)
         Some(proto_h) ->
-          case proto_h.id == target_proto.id {
+          case proto_h == target_proto {
             True -> #(True, st)
             False -> proto_walk(st, proto_h, target_proto, fuel - 1)
           }
@@ -660,6 +655,13 @@ fn exp_is_positive(exp: JsNum) -> Bool {
     JPosInf -> True
     JNegInf | JNan -> False
   }
+}
+
+/// the power of two numbers. Called by name from arc_rt_ops_ffi
+pub fn power(base: JsVal, exp: JsVal) -> JsVal {
+  let assert KNum(base) = classify(base)
+  let assert KNum(exp) = classify(exp)
+  mk_number(num_exp(base, exp))
 }
 
 // §6.1.6.1.3 number exponentiate

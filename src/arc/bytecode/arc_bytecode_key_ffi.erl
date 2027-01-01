@@ -1,11 +1,60 @@
 %% works out the 58-bit number a property name is filed under from its bytes
 -module(arc_bytecode_key_ffi).
--export([hash/1, named/1, private/1]).
+-export([hash/1, named/1, unless_digit/1, symbol/1]).
 
-%% these build the same keys as key.named and key.private
+%% builds the same key as key.named
 named(Bin) -> {named, hash(Bin) * 2, Bin}.
 
-private(Bin) -> {private, hash(Bin) * 2 + 1, Bin}.
+-define(SHORT(Bits), (((1 bsl Bits) bor N) bsl 1) bor 1).
+-define(SHORT_KEY(Bits),
+        case N bsr (Bits - 8) of
+            C when C >= $0, C =< $9 -> digit;
+            _ -> {named, (?SHORT(Bits)) * 2, Bin}
+        end).
+
+%% and the same for text that came from running code. Where that begins with a
+%% digit it can stand for an index
+unless_digit(Bin) ->
+    case byte_size(Bin) of
+        0 -> named(Bin);
+        1 -> <<N:8>> = Bin, ?SHORT_KEY(8);
+        2 -> <<N:16>> = Bin, ?SHORT_KEY(16);
+        3 -> <<N:24>> = Bin, ?SHORT_KEY(24);
+        4 -> <<N:32>> = Bin, ?SHORT_KEY(32);
+        5 -> <<N:40>> = Bin, ?SHORT_KEY(40);
+        6 -> <<N:48>> = Bin, ?SHORT_KEY(48);
+        7 -> <<N:56>> = Bin, ?SHORT_KEY(56);
+        _ ->
+            <<C, _/bits>> = Bin,
+            if
+                C >= $0, C =< $9 -> digit;
+                true -> named(Bin)
+            end
+    end.
+
+%% an index's slot is never below this
+-define(SYMBOLS, -(1 bsl 33)).
+
+%% only a registered symbol needs its text looked at, and its number is odd
+symbol({user_symbol, Uid, _} = S) -> {symbol, ?SYMBOLS + 2 - 4 * (Uid + 16), S};
+symbol({well_known_symbol, Which} = S) -> {symbol, ?SYMBOLS + 2 - 4 * place(Which), S};
+symbol({registered_symbol, Text} = S) -> {symbol, ?SYMBOLS - 3 - 4 * (hash(Text) bsr 1), S}.
+
+place(sym_to_string_tag) -> 1;
+place(sym_iterator) -> 2;
+place(sym_has_instance) -> 3;
+place(sym_is_concat_spreadable) -> 4;
+place(sym_to_primitive) -> 5;
+place(sym_species) -> 6;
+place(sym_async_iterator) -> 7;
+place(sym_match) -> 8;
+place(sym_match_all) -> 9;
+place(sym_replace) -> 10;
+place(sym_search) -> 11;
+place(sym_split) -> 12;
+place(sym_unscopables) -> 13;
+place(sym_dispose) -> 14;
+place(sym_async_dispose) -> 15.
 
 -define(MASK, 16#1FFFFFFF).
 %% four bytes from @ up, which takes in a-z, A-Z and _
@@ -19,15 +68,24 @@ private(Bin) -> {private, hash(Bin) * 2 + 1, Bin}.
 %% multiplies by an odd constant and folds the top bits back down, because a
 %% multiply only carries upwards. Every product stays under 2^59, so nothing here
 %% is ever a bignum
-hash(Bin) when byte_size(Bin) =< 7 ->
-    Bits = bit_size(Bin),
-    <<N:Bits>> = Bin,
-    (((1 bsl Bits) bor N) bsl 1) bor 1;
-hash(<<A:32, B:32>>) when ?LETTERS(A), ?LETTERS(B) ->
+hash(Bin) ->
+    case byte_size(Bin) of
+        0 -> 3;
+        1 -> <<N:8>> = Bin, ?SHORT(8);
+        2 -> <<N:16>> = Bin, ?SHORT(16);
+        3 -> <<N:24>> = Bin, ?SHORT(24);
+        4 -> <<N:32>> = Bin, ?SHORT(32);
+        5 -> <<N:40>> = Bin, ?SHORT(40);
+        6 -> <<N:48>> = Bin, ?SHORT(48);
+        7 -> <<N:56>> = Bin, ?SHORT(56);
+        _ -> hash_long(Bin)
+    end.
+
+hash_long(<<A:32, B:32>>) when ?LETTERS(A), ?LETTERS(B) ->
     (((1 bsl 49) bor (packed(A) bsl 24) bor packed(B)) bsl 1) bor 1;
-hash(<<A:32, B:32, C>>) when ?LETTERS(A), ?LETTERS(B), C band 16#C0 =:= 16#40 ->
+hash_long(<<A:32, B:32, C>>) when ?LETTERS(A), ?LETTERS(B), C band 16#C0 =:= 16#40 ->
     (((1 bsl 54) bor (packed(A) bsl 30) bor (packed(B) bsl 6) bor (C band 16#3F)) bsl 1) bor 1;
-hash(Bin) -> hash(Bin, 16#11C9DC5 + byte_size(Bin), 16#1747B28C).
+hash_long(Bin) -> hash(Bin, 16#11C9DC5 + byte_size(Bin), 16#1747B28C).
 
 hash(<<W:24, Rest/binary>>, A, B) -> hash(Rest, mix_a(A bxor W), mix_b(B bxor W));
 hash(<<W:16>>, A, B) -> done(mix_a(A bxor W), mix_b(B bxor W));

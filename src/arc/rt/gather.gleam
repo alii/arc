@@ -13,6 +13,7 @@ import arc/rt/types.{
   GatherErrors, GatherOutcomes, GatherValues, NoStack, SGather, SObject,
   mk_object, mk_string, mk_undefined,
 }
+import gleam/bool
 import gleam/list
 
 pub type Gathered {
@@ -41,12 +42,42 @@ pub fn add(
 ) -> #(Gathered, Agent) {
   let assert SGather(kind:, promise:, remaining:, values:) =
     rt_store.cell_get(st, gather)
+  use <- bool.lazy_guard(!fulfilled && kind == GatherValues, fn() {
+    #(Reject(promise:, reason: value), st)
+  })
   let #(value, st) = case kind {
     GatherOutcomes -> settled_record(st, fulfilled:, value:)
     GatherValues | GatherErrors -> #(value, st)
   }
   let values = tree_array.set(index, value, values)
   let remaining = remaining - 1
+  let st =
+    rt_store.cell_set(st, gather, SGather(kind:, promise:, remaining:, values:))
+  case remaining {
+    0 -> finish(st, kind, promise, values)
+    _ -> #(Waiting, st)
+  }
+}
+
+/// add for several that were fulfilled, in any order
+pub fn add_all(
+  st: Agent,
+  gather: Handle,
+  added: List(#(Int, JsVal)),
+) -> #(Gathered, Agent) {
+  let assert SGather(kind:, promise:, remaining:, values:) =
+    rt_store.cell_get(st, gather)
+  let #(values, st) =
+    list.fold(added, #(values, st), fn(acc, one) {
+      let #(values, st) = acc
+      let #(index, value) = one
+      let #(value, st) = case kind {
+        GatherOutcomes -> settled_record(st, fulfilled: True, value:)
+        GatherValues | GatherErrors -> #(value, st)
+      }
+      #(tree_array.set(index, value, values), st)
+    })
+  let remaining = remaining - list.length(added)
   let st =
     rt_store.cell_set(st, gather, SGather(kind:, promise:, remaining:, values:))
   case remaining {
@@ -87,7 +118,6 @@ fn array_of(st: Agent, values: TreeArray(JsVal)) -> #(JsVal, Agent) {
         kind: ArrayObj(tree_array.size(values)),
         proto: st.realm.shared.array_proto,
         props: prop_map.new(),
-        symbol_props: [],
         elements: Dense(values),
         extensible: integrity.True,
       ),

@@ -4,13 +4,15 @@
 
 import arc/bytecode/error_kind.{type ErrorKind}
 import arc/bytecode/key.{type PropertyKey}
+import arc/bytecode/symbol.{type SymbolId}
 import arc/host_hooks.{type ConsoleLevel, type HostHooks}
 import arc/internal/ordered_entries.{type OrderedEntries}
 import arc/internal/tree_array.{type TreeArray}
+import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/arena.{type Arena}
 import arc/rt/bytecode.{
-  type CallView, type EnvTuple, type FnFlags, type FuncTemplate,
-  type SuspendedFrame,
+  type CallView, type EnvTuple, type FnFlags, type FuncTemplate, type ParkedAt,
+  type TryFrame,
 }
 import arc/rt/integrity.{type Integrity}
 import arc/rt/intl_data.{
@@ -22,7 +24,7 @@ import arc/rt/temporal_data.{type TemporalData}
 import arc/rt/wire
 import arc/time_zone
 import gleam/dict.{type Dict}
-import gleam/option.{type Option, Some}
+import gleam/option.{type Option}
 import gleam/set.{type Set}
 import glintl/date_time
 
@@ -37,9 +39,15 @@ pub type JsNum {
   JNegInf
 }
 
-pub type Handle {
-  Handle(id: Int)
-}
+/// a reference to a cell, which is its id as the arena has it, and the JsVal of
+/// an object. Ids start far above every integer that is a number in JS
+pub type Handle
+
+@external(erlang, "gleam_stdlib", "identity")
+pub fn handle_id(h: Handle) -> Int
+
+@external(erlang, "gleam_stdlib", "identity")
+pub fn handle_at(id: Int) -> Handle
 
 pub type JsValKind {
   KUndef
@@ -82,6 +90,18 @@ pub fn mk_int(n: Int) -> JsVal
 @external(erlang, "arc_rt_val_ffi", "mk_string")
 pub fn mk_string(s: String) -> JsVal
 
+/// the string that a property key is to a program
+pub fn mk_key(key: PropertyKey) -> JsVal {
+  case key {
+    key.Index(n) -> mk_digits(n)
+    _ -> mk_string(key.to_text(key))
+  }
+}
+
+// digits are ascii, which mk_string would have to look for
+@external(erlang, "erlang", "integer_to_binary")
+fn mk_digits(n: Int) -> JsVal
+
 /// for text just built with `<>`. That leaves room to append more, which a
 /// short string is smaller without
 @external(erlang, "arc_rt_val_ffi", "mk_built_string")
@@ -93,7 +113,7 @@ pub fn mk_bigint(n: Int) -> JsVal
 @external(erlang, "arc_rt_val_ffi", "mk_symbol")
 pub fn mk_symbol(id: SymbolId) -> JsVal
 
-@external(erlang, "arc_rt_val_ffi", "mk_object")
+@external(erlang, "gleam_stdlib", "identity")
 pub fn mk_object(h: Handle) -> JsVal
 
 @external(erlang, "arc_rt_val_ffi", "mk_tdz")
@@ -105,107 +125,9 @@ pub type ToPrimHint {
   HintNumber
 }
 
-pub type ObjectKey {
-  StringKey(PropertyKey)
-  SymbolKey(SymbolId)
-}
-
-pub type WellKnown {
-  SymToStringTag
-  SymIterator
-  SymHasInstance
-  SymIsConcatSpreadable
-  SymToPrimitive
-  SymSpecies
-  SymAsyncIterator
-  SymMatch
-  SymMatchAll
-  SymReplace
-  SymSearch
-  SymSplit
-  SymUnscopables
-  SymDispose
-  SymAsyncDispose
-}
-
-pub type SymbolId {
-  WellKnownSymbol(which: WellKnown)
-  UserSymbol(uid: Int, description: Option(String))
-  RegisteredSymbol(key: String)
-}
-
-pub const symbol_to_string_tag = WellKnownSymbol(SymToStringTag)
-
-pub const symbol_iterator = WellKnownSymbol(SymIterator)
-
-pub const symbol_has_instance = WellKnownSymbol(SymHasInstance)
-
-pub const symbol_is_concat_spreadable = WellKnownSymbol(SymIsConcatSpreadable)
-
-pub const symbol_to_primitive = WellKnownSymbol(SymToPrimitive)
-
-pub const symbol_species = WellKnownSymbol(SymSpecies)
-
-pub const symbol_async_iterator = WellKnownSymbol(SymAsyncIterator)
-
-pub const symbol_match = WellKnownSymbol(SymMatch)
-
-pub const symbol_match_all = WellKnownSymbol(SymMatchAll)
-
-pub const symbol_replace = WellKnownSymbol(SymReplace)
-
-pub const symbol_search = WellKnownSymbol(SymSearch)
-
-pub const symbol_split = WellKnownSymbol(SymSplit)
-
-pub const symbol_unscopables = WellKnownSymbol(SymUnscopables)
-
-pub const symbol_dispose = WellKnownSymbol(SymDispose)
-
-pub const symbol_async_dispose = WellKnownSymbol(SymAsyncDispose)
-
-fn well_known_description(which: WellKnown) -> String {
-  case which {
-    SymToStringTag -> "Symbol.toStringTag"
-    SymIterator -> "Symbol.iterator"
-    SymHasInstance -> "Symbol.hasInstance"
-    SymIsConcatSpreadable -> "Symbol.isConcatSpreadable"
-    SymToPrimitive -> "Symbol.toPrimitive"
-    SymSpecies -> "Symbol.species"
-    SymAsyncIterator -> "Symbol.asyncIterator"
-    SymMatch -> "Symbol.match"
-    SymMatchAll -> "Symbol.matchAll"
-    SymReplace -> "Symbol.replace"
-    SymSearch -> "Symbol.search"
-    SymSplit -> "Symbol.split"
-    SymUnscopables -> "Symbol.unscopables"
-    SymDispose -> "Symbol.dispose"
-    SymAsyncDispose -> "Symbol.asyncDispose"
-  }
-}
-
-pub fn symbol_description(id: SymbolId) -> Option(String) {
-  case id {
-    WellKnownSymbol(which) -> Some(well_known_description(which))
-    UserSymbol(description:, ..) -> description
-    RegisteredSymbol(key:) -> Some(key)
-  }
-}
-
-pub fn is_registered_symbol(id: SymbolId) -> Bool {
-  case id {
-    RegisteredSymbol(..) -> True
-    WellKnownSymbol(_) | UserSymbol(..) -> False
-  }
-}
-
 pub type WeakKey {
   WeakObjKey(id: Int)
   WeakSymKey(id: SymbolId)
-}
-
-pub fn symbol_descriptive_string(id: SymbolId) -> String {
-  "Symbol(" <> option.unwrap(symbol_description(id), "") <> ")"
 }
 
 pub type NumberKind {
@@ -261,6 +183,8 @@ pub type BufferStorage {
     pieces: TreeArray(BufferBlock),
     byte_length: Int,
     max_byte_length: Option(Int),
+    // the block an element was last written to, or -1 - it if that is in pieces
+    written: Int,
   )
   Immutable(bytes: BitArray)
   Shared(block: SharedBlock, max_byte_length: Option(Int))
@@ -293,10 +217,7 @@ pub type GroupNames {
   NoGroupNames
   // each name once, in order, with the numbers of the groups that have it, and
   // the shape of an object with those for its keys if it can have one
-  GroupNames(
-    names: List(#(PropertyKey, List(Int))),
-    shape: Option(#(Int, ShapeOffsets)),
-  )
+  GroupNames(names: List(#(PropertyKey, List(Int))), shape: Option(HeldShape))
 }
 
 pub type CompiledRegExp {
@@ -1690,7 +1611,7 @@ pub type HelperBody {
   ZipHelper(
     members: List(ZipMember),
     mode: ZipMode,
-    keys: Option(List(ObjectKey)),
+    keys: Option(List(PropertyKey)),
   )
   ConcatHelper(remaining: List(ConcatItem), inner: Option(IteratorRecord))
 }
@@ -1723,13 +1644,19 @@ pub type ObjKind {
     template: FuncTemplate,
     env: EnvTuple,
     home_object: Option(Handle),
-    flags: FnFlags,
     fields_init: Option(Handle),
-    realm: Int,
-    unit_id: Int,
+    unit: Unit,
     birth: FnBirth,
   )
-  NativeFn(token: NativeToken, name: String, length: Int, constructible: Bool)
+  // one that can't construct starts with no props: length and name turn into them
+  // the first time something needs them there
+  NativeFn(
+    token: NativeToken,
+    name: String,
+    length: Int,
+    constructible: Bool,
+    birth: FnBirth,
+  )
   // length and the target's name are fixed when bound; they turn into props
   // the first time something needs them there
   BoundFn(
@@ -1767,7 +1694,7 @@ pub type ObjKind {
   StringIterator(source: String, index: Int)
   RegExpStringIterator(matcher: Handle, subject: JsVal, step: MatchAllStep)
   PromiseObj(state: PromiseState, is_handled: Bool)
-  GeneratorObj(data: Handle)
+  GeneratorObj(body: GeneratorBody)
   AsyncGeneratorObj(data: Handle)
   AsyncFromSyncIterator(sync_rec: Handle)
   IteratorHelperObj(gen_state: GeneratorState, body: HelperBody)
@@ -1786,12 +1713,10 @@ pub type Cell {
     kind: ObjKind,
     proto: Option(Handle),
     props: PropMap(Property),
-    symbol_props: List(#(SymbolId, Property)),
     elements: JsElements,
     extensible: Integrity,
   )
   SBox(value: JsVal)
-  SGenerator(state: GeneratorState, resume: Resume)
   SAsyncGen(
     state: AsyncGenState,
     resume: Resume,
@@ -1806,14 +1731,42 @@ pub type Cell {
     remaining: Int,
     values: TreeArray(JsVal),
   )
-  // offsets mirrors the shape so reads skip the table
-  SShapedObject(
-    shape_id: Int,
-    proto: Option(Handle),
-    slots: ShapeSlots,
-    offsets: ShapeOffsets,
+  // an object whose properties are all plain, or as Object.freeze and its like
+  // leave plain ones. The heap keeps one in fewer words, see arc_rt_layout.hrl,
+  // and cell_get gives this
+  SShapedObject(shape: HeldShape, proto: Option(Handle), slots: ShapeSlots)
+  // an extensible array with no properties but its items, as long as those are.
+  // The heap keeps every such array this way, and cell_get gives an SObject
+  SArray(items: TreeArray(JsVal), proto: Option(Handle))
+  // a BytecodeFn nothing has changed since it was made, unless it was born with
+  // a prototype. All but these fields follow from them
+  SClosure(
+    template: FuncTemplate,
+    env: EnvTuple,
+    home_object: Option(Handle),
+    unit: Unit,
   )
+  // an arguments object nothing but its elements has changed in since it was
+  // made. callee is undefined when it is not to be told (§10.4.4.6)
+  SArguments(items: TreeArray(JsVal), callee: JsVal, shared: RealmShared)
+  // a generator without properties of its own. The heap keeps every such one
+  // this way, and cell_get gives an SObject
+  SGenerator(proto: Handle, body: GeneratorBody)
+  // an extensible promise with no properties that no thenable is settling. The heap
+  // keeps every such promise this way, and cell_get gives an SObject
+  SPromise(stage: PromiseStage, proto: Option(Handle), held: PromiseHeld)
 }
+
+pub type PromiseStage {
+  StagePending
+  StageFulfilled
+  StageRejected
+  // rejected, and something reacts to it
+  StageCaught
+}
+
+/// the reactions to a promise that is pending, and what any other came to
+pub type PromiseHeld
 
 // extensible ordinary-shaped cell with no symbol props or elements
 pub fn plain_object(
@@ -1825,12 +1778,12 @@ pub fn plain_object(
     kind:,
     proto:,
     props:,
-    symbol_props: [],
     elements: NoElements,
     extensible: integrity.True,
   )
 }
 
+/// the values of an object with a shape, for rt/obj's functions alone
 pub type ShapeSlots
 
 /// which slot each name has, filed under the key's id. No two names in one
@@ -1838,16 +1791,40 @@ pub type ShapeSlots
 pub type ShapeOffsets =
   Dict(Int, #(PropertyKey, Int))
 
+/// what an object holds of its shape: the id, and the offsets so that reads
+/// skip the table. That of an object that is frozen, sealed or takes no new
+/// property says so as well, and its shape is another. Take it from the table or
+/// from another object, since a new one would be the object's own to keep
+pub type HeldShape
+
+/// for a shape that objects can grow from
+@external(erlang, "arc_rt_obj_ffi", "held_shape")
+pub fn held_shape(id: Int, offsets: ShapeOffsets) -> HeldShape
+
 pub type ShapeDesc {
   ShapeDesc(
     slot_count: Int,
-    offsets: ShapeOffsets,
-    transitions: Dict(ShapeStep, #(Int, ShapeOffsets)),
+    held: HeldShape,
+    transitions: Dict(ShapeStep, HeldShape),
+    // the one added last comes first, so the rest of the list is the list of
+    // the shape this one came from
+    keys: List(PropertyKey),
+    // whether an object that gets all of it gets this shape. Private names
+    // stay behind, and __proto__ may be a setter
+    copies: Bool,
+    // kept from the first time that an object of this shape has its keys listed
+    names: Option(ListedNames),
   )
 }
 
-// what a shape files a transition under
+/// a tuple of the keys that are names, as strings, see arc_rt_copying_ffi
+pub type ListedNames
+
+// what a shape files a transition under: a key, or what an object is locked to
 pub type ShapeStep
+
+// the properties a prototype had when none of them was an index
+pub type IndexMemo
 
 // what of a prototype chain gets in the way of a plain named write
 pub type WriteMemo
@@ -1896,6 +1873,7 @@ pub type GatherKind {
   GatherErrors
 }
 
+/// made by async.reaction, which picks the smallest that will do
 pub type PromiseReaction {
   PromiseReaction(
     on_fulfill: ReactionHandler,
@@ -1905,6 +1883,47 @@ pub type PromiseReaction {
     // async context mapping when the reaction was made
     snapshot: JsVal,
   )
+  // the others were made under no async context. This one settles child with what fun
+  // makes of the value, or rejects it
+  ThenReaction(fun: JsVal, child: JsVal)
+  // the same for a promise that is rejected
+  CatchReaction(fun: JsVal, child: JsVal)
+  // runs fun and then hands the outcome on to child (§27.2.5.3)
+  FinallyReaction(fun: JsVal, child: JsVal)
+  // what comes of what such a fun gave: unless that is a promise that was rejected,
+  // value fulfills child or is the reason to reject it
+  AfterwardsReaction(fulfills: Bool, value: JsVal, child: JsVal)
+  // hands the outcome on to target, which is a promise or a coroutine
+  PassReaction(target: JsVal)
+  // tells a gather cell about the promise at index
+  GatherReaction(into: Handle, index: Int)
+  // gives a `for await` in the coroutine context its next value, or says that there
+  // are no more
+  LoopReaction(context: Handle, done: Bool, snapshot: JsVal)
+  // does that a turn later with a value of a sync iterator (§27.1.6.4). Closes that
+  // iterator if the value rejects, unless it was the last
+  LoopValueReaction(
+    context: Handle,
+    done: Bool,
+    iterator: JsVal,
+    snapshot: JsVal,
+  )
+}
+
+/// what a coroutine waits for in a `for await`, where that isn't a promise some code
+/// can tell from others. Its place is that of the value an await has
+pub type LoopWait {
+  // the next value of an async generator, whose cell this is
+  LoopAsks(generator: Handle)
+  // what a sync iterator gave. iterator is the record it is stepped by
+  LoopValue(done: Bool, value: JsVal, iterator: JsVal)
+  // stepping that iterator threw
+  LoopThrew(reason: JsVal)
+}
+
+/// what the loop gets for it, in the place of an iterator's result object
+pub type LoopStep {
+  LoopStep(done: Bool, value: JsVal)
 }
 
 pub type PromiseState {
@@ -1915,13 +1934,8 @@ pub type PromiseState {
 }
 
 pub type Job {
-  ReactionJob(
-    handler: ReactionHandler,
-    arg: JsVal,
-    resolve: JsVal,
-    reject: JsVal,
-    snapshot: JsVal,
-  )
+  FulfilledJob(reaction: PromiseReaction, value: JsVal)
+  RejectedJob(reaction: PromiseReaction, reason: JsVal)
   ResolveThenableJob(
     thenable: JsVal,
     then_fn: JsVal,
@@ -1933,6 +1947,11 @@ pub type Job {
   AdoptJob(promise: Handle, by: Handle, then_fn: JsVal, snapshot: JsVal)
   // for a registration in a FinalizationRegistry whose target is gone
   CleanupJob(callback: JsVal, held: JsVal)
+  // the jobs of several promises that something waits for, one right after the
+  // other in the queue and with none of the program's code in between
+  GatherJob(into: Handle, values: List(#(Int, JsVal)))
+  // a call of its own, for queueMicrotask
+  CallJob(callback: JsVal, snapshot: JsVal)
   HostJob(run: fn(Agent) -> Agent)
 }
 
@@ -1958,12 +1977,9 @@ pub type AsyncGenState {
 }
 
 pub type AsyncGenRequest {
-  AsyncGenRequest(
-    completion: GeneratorCompletion,
-    value: JsVal,
-    resolve: JsVal,
-    reject: JsVal,
-  )
+  AsyncGenRequest(completion: GeneratorCompletion, value: JsVal, promise: JsVal)
+  // next() from a `for await`, with the coroutine the loop is in to tell
+  LoopRequest(context: Handle, snapshot: JsVal)
 }
 
 // aot coroutine body compiled to a resumable state machine
@@ -1972,15 +1988,34 @@ pub type StateMachine
 // the state machine's saved locals tuple
 pub type Locals
 
+/// how to go on with the body of a generator or async function that waits
 pub type Resume {
   ResumeCompiled(machine: StateMachine, resume_point: Int, locals: Locals)
-  ResumeFrame(frame: SuspendedFrame)
+  SuspendedFrame(
+    template: FuncTemplate,
+    pc: Int,
+    locals: TupleArray(JsVal),
+    stack: List(JsVal),
+    try_stack: List(TryFrame),
+    eval_env: Option(Handle),
+    parked: ParkedAt,
+    call_args: List(JsVal),
+    unit: Unit,
+  )
+}
+
+pub type GeneratorBody {
+  BodyWaits(resume: Resume)
+  BodyRuns
+  BodyEnded
 }
 
 pub type Step {
   StepReturn(JsVal)
   StepThrow(JsVal)
   StepYield(value: JsVal, resume: Resume)
+  // §27.5.3.8 yield* gives the result of another iterator as it got it
+  StepHandOn(result: JsVal, resume: Resume)
   StepAwait(value: JsVal, resume: Resume)
 }
 
@@ -2093,6 +2128,12 @@ pub type Realm {
   )
 }
 
+/// one run of some source in a realm. Built once, so that its frames and closures
+/// all point at it
+pub type Unit {
+  Unit(id: Int, realm: Int, shared: RealmShared)
+}
+
 // built once per realm, so that the cells made most often all point at these
 pub type RealmShared {
   RealmShared(
@@ -2101,11 +2142,15 @@ pub type RealmShared {
     function_proto: Option(Handle),
     async_proto: Option(Handle),
     constructor_birth: FnBirth,
+    // %Array.prototype.values% and %ThrowTypeError%, for arguments objects
+    array_values: JsVal,
+    throw_type_error: JsVal,
+    promise_proto: Option(Handle),
   )
 }
 
 pub fn unset_realm() -> Realm {
-  let h = Handle(-1)
+  let h = handle_at(-1)
   let p = BuiltinPair(prototype: h, constructor: h)
   Realm(
     object: p,
@@ -2168,6 +2213,9 @@ pub fn unset_realm() -> Realm {
       function_proto: option.None,
       async_proto: option.None,
       constructor_birth: BirthPending(option.None),
+      array_values: mk_undefined(),
+      throw_type_error: mk_undefined(),
+      promise_proto: option.None,
     ),
     regexp_string_iter_proto: h,
   )
@@ -2202,19 +2250,32 @@ pub const eval_unit_name = "<anonymous>"
 // late-bound upcalls seeded by builtins.seed_ops and interp entry
 pub type JsOps {
   JsOps(
-    get_prop: fn(Agent, JsVal, ObjectKey) -> #(JsVal, Agent),
+    get_prop: fn(Agent, JsVal, PropertyKey) -> #(JsVal, Agent),
     call: fn(Agent, JsVal, JsVal, List(JsVal)) -> #(JsVal, Agent),
     to_object: fn(Agent, JsVal) -> #(Handle, Agent),
     new_error: fn(Agent, ErrorKind, String) -> #(JsVal, Agent),
     eval_hook: fn(Agent, String, EvalKind) -> #(JsVal, Agent),
-    call_bytecode: fn(Agent, Handle, ObjKind, JsVal, List(JsVal)) ->
-      #(Result(JsVal, JsVal), Agent),
-    prepare_call: fn(Agent, Handle, ObjKind, JsVal) ->
+    // the cell is an SClosure
+    call_bytecode: fn(Agent, Handle, Cell, JsVal, List(JsVal)) ->
+      #(JsVal, Agent),
+    prepare_call: fn(Agent, Handle, Cell, JsVal) ->
       fn(Agent, List(JsVal)) -> #(JsVal, Agent),
+    // what the comparator in the cell would sort the items into, where none of the
+    // program's code can tell that it is not called
+    sorted: fn(Agent, Cell, List(JsVal)) -> Option(List(JsVal)),
     settle: fn(Agent, Handle) -> #(CallView, Agent),
     construct_bytecode: fn(Agent, Handle, List(JsVal), JsVal) ->
       #(Handle, Agent),
-    resume_frame: fn(Agent, SuspendedFrame, #(Int, JsVal)) -> #(Step, Agent),
+    resume_frame: fn(Agent, Resume, #(Int, JsVal)) -> #(Step, Agent),
+    // the whole turn of an async function, by its context's id, resume and
+    // promise and the value its await ended with. None if that takes the long way
+    resume_async: fn(Agent, Handle, Resume, Handle, JsVal) -> Option(Agent),
+    // the same for the body of the async generator with that cell, which is asked for
+    // something and says that it is executing
+    resume_asyncgen: fn(Agent, Handle, Resume, JsVal) -> Option(Agent),
+    // runs the jobs at the front of the queue, for as long as each is that and no
+    // collection is due
+    resume_turns: fn(Agent) -> Agent,
   )
 }
 
@@ -2235,21 +2296,21 @@ pub type Store {
     global_epoch: Int,
     ops: JsOps,
     microtasks: JobQueue,
-    pinned_roots: Set(Int),
+    pinned_roots: Set(Handle),
     meta: StoreMeta,
   )
 }
 
-/// a promise by its id, and the async context it was rejected in
+/// a promise, and the async context it was rejected in
 pub type Rejection {
-  Rejection(promise: Int, context: JsVal)
+  Rejection(promise: Handle, context: JsVal)
 }
 
 /// what was compiled for the closures of a function that waited
 pub type LazyCode {
-  /// Just one of them, the function object at this id, has run it. Much of what
-  /// a bundle runs at load is made and called once, so the code goes with it
-  RanBy(function: Int, template: FuncTemplate)
+  /// Just one of them, this function object, has run it. Much of what a bundle
+  /// runs at load is made and called once, so the code goes with it
+  RanBy(function: Handle, template: FuncTemplate)
   /// it went
   LetGo
   /// several use it, or it was let go too early, so it stays
@@ -2275,8 +2336,8 @@ pub type StoreMeta {
     major_live: Int,
     // one put off for longer counts for more
     minors_since_major: Int,
-    // proto id to whether its chain takes plain index writes
-    plain_index_protos: Dict(Int, Nil),
+    // the protos whose chain takes plain index writes, see arc_rt_obj_ffi
+    plain_index_protos: Dict(Int, IndexMemo),
     // embedder value carried across promise jobs, undefined until a host sets it
     async_context_mapping: JsVal,
     // functions compiled on first call, by unit and where in what it keeps
@@ -2337,7 +2398,7 @@ pub type StoreMeta {
 /// last gc
 pub type HeldForJob {
   NothingHeld
-  HeldForJob(ids: Dict(Int, Nil), fresh: List(Int))
+  HeldForJob(ids: Dict(Handle, Nil), fresh: List(Handle))
 }
 
 /// the functions that threaded code goes straight to, see arc_rt_callees_ffi

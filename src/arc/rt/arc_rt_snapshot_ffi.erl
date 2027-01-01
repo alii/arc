@@ -16,22 +16,23 @@
 %% how many templates a part has
 -define(BLOCK, 64).
 
-%% Start and Image are {Cells, NextId, Shapes, Rest}, Start's cells an arena and
+%% Start and Image are {Cells, NextId, Shapes, Realms, Rest}, Start's cells an arena and
 %% the image's the ones that differ, as {Id, Cell}
-encode(Version, Start, {Cells, NextId, Shapes, Rest}) when is_integer(Version) ->
-    {StartCells, StartNext, StartShapes, StartRest} = Start,
+encode(Version, Start, {Cells, NextId, Shapes, Realms, Rest}) when is_integer(Version) ->
+    {StartCells, StartNext, StartShapes, StartRealms, StartRest} = Start,
     {Packed, {Places, Values, _, Templates}} =
         lists:mapfoldl(
             fun({Id, Cell}, Code) when Id < StartNext ->
                    {{Id, changes(Cell, arc_rt_arena_ffi:probe(Id, StartCells))}, Code};
                ({Id, Cell}, Code) ->
-                   {Cell1, Code1} = pack_cell(Cell, Shapes, Code),
+                   {Cell1, Code1} = pack_cell(Cell, Code),
                    {{Id, Cell1}, Code1}
             end, {#{}, #{}, #{}, []}, Cells),
     {Ops, Keys} = lists:mapfoldl(fun pack_op/2, #{}, in_order(Places)),
     Blocks = blocks(lists:reverse(Templates)),
     Parts = [{?TERM_TAG, in_order(Keys), Ops, in_order(Values), length(Blocks)}
-             | Blocks] ++ [{Packed, NextId, changes(Shapes, StartShapes), changes(Rest, StartRest)}],
+             | Blocks] ++ [{Packed, NextId, changes(Shapes, StartShapes), changes(Realms, StartRealms),
+                         changes(Rest, StartRest)}],
     iolist_to_binary([?TAG, <<Version:32>>, fingerprint(Start) | [part(Part) || Part <- Parts]]).
 
 blocks([]) -> [];
@@ -57,23 +58,24 @@ decode(Version, Start, <<?TAG, Version:32, Print:16/binary, Bytes/binary>>) ->
 decode(_, _, <<?TAG, _/binary>>) -> {error, incompatible_snapshot};
 decode(_, _, _) -> {error, malformed_binary}.
 
-unpack({StartCells, StartNext, StartShapes, StartRest}, Bytes) ->
+unpack({StartCells, StartNext, StartShapes, StartRealms, StartRest}, Bytes) ->
     {Code, Last} = unpack_code(read_part(Bytes)),
-    {{Packed, NextId, Shapes, Rest}, _} = read_part(Last),
+    {{Packed, NextId, Shapes, Realms, Rest}, _} = read_part(Last),
     Shapes1 = with_changes(StartShapes, Shapes),
+    Realms1 = with_changes(StartRealms, Realms),
     {Cells, _} = lists:foldl(
         fun({Id, Changes}, {Arena, Seen}) when Id < StartNext ->
                Cell = with_changes(arc_rt_arena_ffi:probe(Id, StartCells), Changes),
                {arc_rt_arena_ffi:set(Id, Cell, Arena), Seen};
            ({Id, Packed1}, {Arena, Seen}) ->
-               {Cell, Seen1} = unpack_cell(Packed1, Shapes1, Code, Seen),
+               {Cell, Seen1} = unpack_cell(Packed1, Shapes1, Realms1, Code, Seen),
                {arc_rt_arena_ffi:set(Id, Cell, Arena), Seen1}
         end, {StartCells, #{}}, Packed),
-    {Cells, NextId, Shapes1, with_changes(StartRest, Rest)}.
+    {Cells, NextId, Shapes1, Realms1, with_changes(StartRest, Rest)}.
 
 %% of everything in an engine that has run nothing. One without builtins has
 %% nothing that could differ
-fingerprint({_, 0, _, _}) -> <<0:128>>;
+fingerprint({_, ?FIRST_ID, _, _, _}) -> <<0:128>>;
 fingerprint(Start) ->
     arc_rt_store_ffi:once_for_start(
         ?MODULE, fun() -> erlang:md5(term_to_binary(Start, [deterministic])) end).
@@ -104,59 +106,96 @@ with_changes(Old, {entries, Gone, Put}) ->
     maps:fold(fun(K, Change, M) -> M#{K => with_changes(maps:get(K, M, none), Change)} end,
               maps:without(Gone, Old), Put).
 
-pack_cell({?SSHAPEDOBJECT_TAG, Shape, Proto, Slots, Offsets} = Cell, Shapes, Code) ->
-    case Shapes of
-        #{Shape := Desc} when element(?SHAPE_OFFSETS, Desc) =:= Offsets ->
-            {[Shape, Proto | Slots], Code};
-        _ -> {Cell, Code}
-    end;
-pack_cell({?SOBJECT_TAG, Kind, _, _, _, _, _} = Cell, _, Code)
+pack_cell(Cell, Code) when ?IS_SHAPED(Cell) -> {setelement(1, Cell, ?SHAPE_ID(Cell)), Code};
+pack_cell({?SOBJECT_TAG, Kind, _, _, _, _} = Cell, Code)
   when element(1, Kind) =:= ?BYTECODEFN_TAG ->
     {Ref, Code1} = pack_template(element(?BYTECODEFN_TEMPLATE, Kind), Code),
-    {setelement(?SOBJECT_KIND, Cell, setelement(?BYTECODEFN_TEMPLATE, Kind, Ref)), Code1};
-pack_cell(Cell, _, Code) ->
-    case resume_at(Cell) of
+    Kind1 = setelement(?BYTECODEFN_UNIT, setelement(?BYTECODEFN_TEMPLATE, Kind, Ref),
+                       pack_unit(element(?BYTECODEFN_UNIT, Kind))),
+    {setelement(?SOBJECT_KIND, Cell, Kind1), Code1};
+pack_cell({?SCLOSURE_TAG, Template, Env, Home, Unit}, Code) ->
+    {Ref, Code1} = pack_template(Template, Code),
+    {{?SCLOSURE_TAG, Ref, Env, Home, pack_unit(Unit)}, Code1};
+pack_cell(Cell, Code) ->
+    case frame_at(Cell) of
         none -> {Cell, Code};
-        At ->
-            {?RESUMEFRAME_TAG, Frame} = element(At, Cell),
+        Path ->
+            Frame = at(Path, Cell),
             {Ref, Code1} = pack_template(element(?SUSPENDEDFRAME_TEMPLATE, Frame), Code),
-            {with_frame_template(At, Cell, Ref), Code1}
+            {with_frame(Path, Cell, Ref, pack_unit(element(?SUSPENDEDFRAME_UNIT, Frame))), Code1}
     end.
 
-%% where a parked function's cell has its frame
-resume_at({?SGENERATOR_TAG, _, {?RESUMEFRAME_TAG, _}}) -> 3;
-resume_at({?SASYNCGEN_TAG, _, {?RESUMEFRAME_TAG, _}, _, _}) -> 3;
-resume_at({?SASYNCCONTEXT_TAG, {?RESUMEFRAME_TAG, _}, _}) -> 2;
-resume_at(_) -> none.
+%% the rest of it is the realm's
+pack_unit({?UNIT_TAG, Id, Realm, _}) -> {Id, Realm}.
 
-with_frame_template(At, Cell, Template) ->
-    {?RESUMEFRAME_TAG, Frame} = element(At, Cell),
-    setelement(At, Cell, {?RESUMEFRAME_TAG, setelement(?SUSPENDEDFRAME_TEMPLATE, Frame, Template)}).
+%% the way to where a parked function's cell has its frame
+frame_at({?SOBJECT_TAG, {?GENERATOROBJ_TAG, {?BODYWAITS_TAG, Resume}}, _, _, _, _})
+  when element(1, Resume) =:= ?SUSPENDEDFRAME_TAG ->
+    [?SOBJECT_KIND, ?GENERATOROBJ_BODY, ?BODYWAITS_RESUME];
+frame_at({?SGENERATOR_TAG, _, {?BODYWAITS_TAG, Resume}})
+  when element(1, Resume) =:= ?SUSPENDEDFRAME_TAG ->
+    [?SGENERATOR_BODY, ?BODYWAITS_RESUME];
+frame_at({?SASYNCGEN_TAG, _, Resume, _, _}) when element(1, Resume) =:= ?SUSPENDEDFRAME_TAG -> [3];
+frame_at({?SASYNCCONTEXT_TAG, Resume, _}) when element(1, Resume) =:= ?SUSPENDEDFRAME_TAG -> [2];
+frame_at(_) -> none.
 
-unpack_cell([Shape, Proto | Slots], Shapes, _, Seen) ->
+with_frame(Path, Cell, Template, Unit) ->
+    Frame = setelement(?SUSPENDEDFRAME_TEMPLATE, at(Path, Cell), Template),
+    put_at(Path, Cell, setelement(?SUSPENDEDFRAME_UNIT, Frame, Unit)).
+
+at([], Term) -> Term;
+at([I | Path], Term) -> at(Path, element(I, Term)).
+
+put_at([], _, New) -> New;
+put_at([I | Path], Term, New) -> setelement(I, Term, put_at(Path, element(I, Term), New)).
+
+unpack_cell(Cell, Shapes, _, _, Seen) when is_integer(element(1, Cell)) ->
+    {Proto, Seen1} = once(?SHAPED_PROTO(Cell), Seen),
+    Held = element(?SHAPE_HELD, map_get(element(1, Cell), Shapes)),
+    {list_to_tuple([Held, Proto | ?SLOT_VALUES(Cell)]), Seen1};
+unpack_cell({?SARRAY_TAG, Items, Proto}, _, _, _, Seen) ->
     {Proto1, Seen1} = once(Proto, Seen),
-    Offsets = element(?SHAPE_OFFSETS, map_get(Shape, Shapes)),
-    {{?SSHAPEDOBJECT_TAG, Shape, Proto1, Slots, Offsets}, Seen1};
-unpack_cell({?SOBJECT_TAG, Kind, Proto, Props, Symbols, Els, Extensible}, _, Code, Seen) ->
+    {{?SARRAY_TAG, Items, Proto1}, Seen1};
+unpack_cell({?SPROMISE_TAG, Stage, Proto, Held}, _, _, _, Seen) ->
     {Proto1, Seen1} = once(Proto, Seen),
-    {Kind1, Seen2} = unpack_kind(Kind, Code, Seen1),
-    {{?SOBJECT_TAG, Kind1, Proto1, Props, Symbols, Els, Extensible}, Seen2};
-unpack_cell(Cell, _, Code, Seen) ->
-    case resume_at(Cell) of
-        none -> {Cell, Seen};
-        At ->
-            {?RESUMEFRAME_TAG, Frame} = element(At, Cell),
-            {Template, Seen1} = template_at(element(?SUSPENDEDFRAME_TEMPLATE, Frame), Code, Seen),
-            {with_frame_template(At, Cell, Template), Seen1}
-    end.
-
-unpack_kind({?BYTECODEFN_TAG, Ref, Env, Home, Flags, Init, Realm, Unit, Birth}, Code, Seen) ->
+    {{?SPROMISE_TAG, Stage, Proto1, Held}, Seen1};
+unpack_cell({?SCLOSURE_TAG, Ref, Env, Home, Unit}, _, Realms, Code, Seen) ->
     {Template, Seen1} = template_at(Ref, Code, Seen),
-    {Flags1, Seen2} = once(Flags, Seen1),
-    {Birth1, Seen3} = once(Birth, Seen2),
-    {{?BYTECODEFN_TAG, Template, Env, Home, Flags1, Init, Realm, Unit, Birth1}, Seen3};
-unpack_kind(Kind, _, Seen) ->
+    {Unit1, Seen2} = unit_at(Unit, Realms, Seen1),
+    {{?SCLOSURE_TAG, Template, Env, Home, Unit1}, Seen2};
+unpack_cell({?SOBJECT_TAG, Kind, Proto, Props, Els, Extensible}, _, Realms, Code, Seen) ->
+    {Proto1, Seen1} = once(Proto, Seen),
+    {Kind1, Seen2} = unpack_kind(Kind, Realms, Code, Seen1),
+    unpack_frame({?SOBJECT_TAG, Kind1, Proto1, Props, Els, Extensible}, Realms, Code, Seen2);
+unpack_cell(Cell, _, Realms, Code, Seen) -> unpack_frame(Cell, Realms, Code, Seen).
+
+unpack_frame(Cell, Realms, Code, Seen) ->
+    case frame_at(Cell) of
+        none -> {Cell, Seen};
+        Path ->
+            Frame = at(Path, Cell),
+            {Template, Seen1} = template_at(element(?SUSPENDEDFRAME_TEMPLATE, Frame), Code, Seen),
+            {Unit, Seen2} = unit_at(element(?SUSPENDEDFRAME_UNIT, Frame), Realms, Seen1),
+            {with_frame(Path, Cell, Template, Unit), Seen2}
+    end.
+
+unpack_kind({?BYTECODEFN_TAG, Ref, Env, Home, Init, Unit, Birth}, Realms, Code, Seen) ->
+    {Template, Seen1} = template_at(Ref, Code, Seen),
+    {Birth1, Seen2} = once(Birth, Seen1),
+    {Unit1, Seen3} = unit_at(Unit, Realms, Seen2),
+    {{?BYTECODEFN_TAG, Template, Env, Home, Init, Unit1, Birth1}, Seen3};
+unpack_kind(Kind, _, _, Seen) ->
     {Kind, Seen}.
+
+%% every cell of a unit points at the same one again
+unit_at({Id, Realm}, Realms, Seen) ->
+    Key = {?UNIT_TAG, Id, Realm},
+    case Seen of
+        #{Key := Unit} -> {Unit, Seen};
+        _ ->
+            Unit = {?UNIT_TAG, Id, Realm, element(?REALM_SHARED, map_get(Realm, Realms))},
+            {Unit, Seen#{Key => Unit}}
+    end.
 
 once(Term, Seen) ->
     case Seen of

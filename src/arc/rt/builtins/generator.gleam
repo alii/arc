@@ -112,7 +112,13 @@ fn init_function_intrinsic(
     rt_store.cell_new(
       st,
       plain_object(
-        NativeFn(token: ctor_token, name:, length: 1, constructible: True),
+        NativeFn(
+          token: ctor_token,
+          name:,
+          length: 1,
+          constructible: True,
+          birth: types.BirthSettled,
+        ),
         Some(fn_ctor),
         common.named_props([
           #("length", len_p),
@@ -137,13 +143,12 @@ fn init_function_intrinsic(
     }
     None -> #([#("constructor", ctor_prop)], st)
   }
-  let #(tag_pair, st) = common.string_tag_property(st, name)
+  let #(#(tag_key, tag), st) = common.string_tag_property(st, name)
   let st =
     rt_store.cell_update(st, gfn_proto, fn(cell) {
       let assert SObject(..) = cell
-      SObject(..cell, props: common.named_props(proto_props), symbol_props: [
-        tag_pair,
-      ])
+      let props = common.named_props(proto_props)
+      SObject(..cell, props: prop_map.insert(props, tag_key, tag))
     })
   let st = case generator_proto {
     Some(gp) -> {
@@ -170,17 +175,17 @@ pub fn dispatch(
   case n {
     GeneratorNext -> {
       let #(h, st) =
-        rt_async.gen_next(st, rt_async.generator_data(st, this), arg)
+        rt_async.gen_next(st, rt_async.validate_generator(st, this), arg)
       #(mk_object(h), st)
     }
     GeneratorReturn -> {
       let #(h, st) =
-        rt_async.gen_return(st, rt_async.generator_data(st, this), arg)
+        rt_async.gen_return(st, rt_async.validate_generator(st, this), arg)
       #(mk_object(h), st)
     }
     GeneratorThrow -> {
       let #(h, st) =
-        rt_async.gen_throw(st, rt_async.generator_data(st, this), arg)
+        rt_async.gen_throw(st, rt_async.validate_generator(st, this), arg)
       #(mk_object(h), st)
     }
     AsyncGeneratorNext -> {

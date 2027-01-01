@@ -55,7 +55,7 @@ import arc/rt/types.{
   GlobalN, HostFn, HostFnEntry, IntlN, IteratorN, JInt, JNan, JPosInf, JsOps,
   JsonN, KHandle, MapN, MathN, NumberConstructor, NumberN, NumberObj, ObjectN,
   PromiseN, PromiseRejectFn, PromiseResolveFn, ProxyN, Realm, ReflectN, RegExpN,
-  ReturnThis, SetN, Store, StringConstructor, StringKey, StringN, StringObj,
+  ReturnThis, SetN, Store, StringConstructor, StringN, StringObj,
   SymbolConstructor, SymbolN, TemporalN, Test262N, TypedArrayN, WeakN, WeakRefN,
   classify, mk_number, mk_object, mk_undefined, plain_object,
 }
@@ -92,7 +92,7 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
   let fn_proto = function.prototype
   let fn_ctor = function.constructor
   let #(object, st) = b_object.init(st, object_proto, fn_proto)
-  let #(array, st) = b_array.init(st, object_proto, fn_proto)
+  let #(#(array, array_values), st) = b_array.init(st, object_proto, fn_proto)
   let #(errors, st) = b_error.init(st, object_proto, fn_proto, id)
   let #(math, st) = b_math.init(st, object_proto, fn_proto)
   let #(json, st) = b_json.init(st, object_proto, fn_proto, id)
@@ -258,10 +258,14 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
         function_proto: Some(function.prototype),
         async_proto: Some(async_fn.prototype),
         constructor_birth: types.BirthPending(Some(object.prototype)),
+        array_values:,
+        throw_type_error: types.mk_object(throw_type_error),
+        promise_proto: Some(promise.prototype),
       ),
       regexp_string_iter_proto: iters.regexp_string_iter_proto,
     )
-  let st = list.fold(realm_handles(realm), st, rt_store.pin_root)
+  let assert KHandle(values) = classify(array_values)
+  let st = list.fold([values, ..realm_handles(realm)], st, rt_store.pin_root)
   let realms = dict.insert(st.store.meta.realms, id, realm)
   let st = rt_store.with_meta(st, types.StoreMeta(..st.store.meta, realms:))
   let st = Agent(..st, realm:, globals: dict.new())
@@ -354,11 +358,15 @@ pub fn seed_ops(st: Agent) -> Agent {
           interpreter_not_linked("call_bytecode")
         },
         prepare_call: fn(_, _, _, _) { interpreter_not_linked("prepare_call") },
+        sorted: fn(_, _, _) { interpreter_not_linked("sorted") },
         settle: fn(_, _) { interpreter_not_linked("settle") },
         construct_bytecode: fn(_, _, _, _) {
           interpreter_not_linked("construct_bytecode")
         },
         resume_frame: fn(_, _, _) { interpreter_not_linked("resume_frame") },
+        resume_async: fn(_, _, _, _, _) { None },
+        resume_asyncgen: fn(_, _, _, _) { None },
+        resume_turns: fn(st) { st },
       ),
     ),
   )
@@ -536,9 +544,9 @@ pub fn plain_answer(
       b_array.plain_includes(st, this, search)
     ArrayN(types.ArrayPrototypeIndexOf), [search] ->
       b_array.plain_index_of(st, this, search)
-    ArrayN(types.ArrayIsArray), [v] -> b_array.plain_is_array(st, v)
     TypedArrayN(types.TypedArrayGetLength), [] ->
       typed_array.plain_length(st, this)
+    DateN(n), _ -> b_date.plain_answer(st, n, this)
     _, _ -> None
   }
 }
@@ -793,7 +801,7 @@ fn own_data_prototype(st: Agent, ctor: JsVal) -> #(Option(Handle), Agent) {
   case rt_val.handle_of(ctor) {
     None -> #(None, st)
     Some(h) -> {
-      let #(prop, st) = rt_obj.own_property(st, h, StringKey(names.prototype))
+      let #(prop, st) = rt_obj.own_property(st, h, names.prototype)
       case prop {
         Some(DataProperty(value:, ..)) -> #(rt_val.handle_of(value), st)
         _ -> #(None, st)

@@ -33,8 +33,6 @@ pub type Op {
   Swap
   // [a, b, c] -> [c, a, b]
   Rot3
-  // [a, b, c, d] -> [b, c, d, a]
-  Unrot4
 
   GetLocal(index: Int)
   PutLocal(index: Int)
@@ -115,21 +113,23 @@ pub type Op {
   // [src, key_n .. key_1] -> [rest_obj]
   ObjectRestCopy(excluded_count: Int)
   ArrayFrom(count: Int)
-  // holes sorted ascending
-  ArrayFromWithHoles(count: Int, holes: List(Int))
 
-  // an array literal or a call that spreads gathers its values in a list, which
-  // no program can see, and the array is made or the call done with all of them
-  // [v_n .. v_1] -> [list]
-  ListFrom(count: Int)
-  // [v_n .. v_1, list] -> [list]
-  ListAdd(count: Int)
-  // [iterable, list] -> [list]
-  ListSpread
-  // what the running function was called with
-  ListOfArguments
-  // [v_n .. v_1, list] -> [arr], holes stay holes
-  ArrayFromList(count: Int)
+  // ...iterable leaves all its values as one item of the stack, which the ops
+  // with a count of items below take apart. [iterable] -> [values], then on to
+  // done, when no code could notice. It also takes an iterator that is under way.
+  // An array made of it can share the items of the one that is spread
+  Spread(done: Pc, shares: Bool)
+  // [iterator] -> [iterator, values], with none so far
+  SpreadStart
+  // [value, iterator, values] -> [iterator, values]
+  SpreadPush
+  // [undefined, iterator, values] -> [values]
+  SpreadEnd
+  // [] -> [values], all that the running call was given
+  SpreadArguments
+  ArrayFromItems(items: Int)
+  // holes sorted ascending, and not on the stack. Each other one is an item
+  ArrayFromWithHoles(count: Int, holes: List(Int))
 
   Call(arity: Int)
   // direct eval if callee is intrinsic eval, else call
@@ -147,14 +147,14 @@ pub type Op {
   CallConstructor(arity: Int)
   // [arg_n .. arg_1, ctor] -> [instance]
   CallNew(arity: Int)
-  // [args_list, callee] -> [result]
-  CallApply
-  // [args_list, callee, receiver] -> [result]
-  CallMethodApply
+  // [item_n .. item_1, callee] -> [result]
+  CallSpread(items: Int)
+  // [item_n .. item_1, callee, receiver] -> [result]
+  CallMethodSpread(items: Int)
   // lazy f.apply(t, arguments): [t, apply_fn, f] -> [result]
   ApplyArguments(slot: Int, simple_params: Bool)
-  // [args_list, new_target, ctor] -> [instance]
-  CallConstructorApply
+  // [item_n .. item_1, new_target, ctor] -> [instance]
+  CallConstructorSpread(items: Int)
   Return
 
   // gc check at the head of loops that can allocate
@@ -294,17 +294,29 @@ pub type Op {
   ForInNext
   GetIterator
   GetAsyncIterator
+  // `for await`, whose iterator is one of rt/async_loop's: [iterable] -> [iterator]
+  StartAsyncLoop
+  // has it make a step and waits for that: [iterator] -> [got, iterator]
+  AsyncLoopNext
+  // [got, iterator] -> [value, iterator] with a try around the iterator, whose kind is
+  // Finally(close), or [iterator] and jump to done
+  AsyncLoopTake(done: Pc, catch_target: Pc, close: Pc)
+  // [iterator] -> [the object it stands for]
+  AsyncLoopObject
   // caches next method for async yield*
   IteratorRecord
   IteratorNext
+  // around an IteratorNext under `over` operands, which a throw has to find undefined:
+  // [..over, iter] -> [iter, ..over, undefined]
+  LiftIterator(over: Int)
+  // [value, iter, ..over, undefined] -> [value, ..over, iter]
+  LowerIterator(over: Int)
   // §7.4.11 normal close: [iter] -> []
   IteratorClose
   // §7.4.11 throw close: [thrown, iter], rethrows thrown
   IteratorCloseThrow
   // typeerror if top is not an object, stack unchanged
   IteratorCheckObject
-  // [iter] -> [arr], drains without re-getting iterator
-  IteratorRest
 
   // [parent, ctor] -> [ctor]
   SetupDerivedClass
@@ -318,6 +330,8 @@ pub type Op {
 
   InitialYield
   Yield
+  // §27.6.3.8 awaits the value first
+  AsyncYield
   // [arg, iter]; loops on itself until inner is done
   YieldStar
   AsyncYieldStarNext
@@ -394,7 +408,9 @@ pub type IrOp {
   IrJumpUndefinedIfNullish(label: LabelId)
   IrIterateView(view: IterView, hit: LabelId)
   IrUnpackArray(count: Int, miss: LabelId)
+  IrSpread(done: LabelId, shares: Bool)
   IrPushTry(catch_label: LabelId, kind: TryKind(LabelId))
+  IrAsyncLoopTake(done: LabelId, catch_label: LabelId, close: LabelId)
   IrGosub(label: LabelId)
   IrAsyncYieldStarResume(next_label: LabelId)
 
@@ -498,10 +514,10 @@ pub fn is_call(op: Op) -> Bool {
     | CallMethod(..)
     | CallConstructor(..)
     | CallNew(..)
-    | CallApply
-    | CallMethodApply
+    | CallSpread(..)
+    | CallMethodSpread(..)
     | ApplyArguments(..)
-    | CallConstructorApply
+    | CallConstructorSpread(..)
     | GetFieldCall(..)
     | GetFieldCall1(..)
     | GetLocalFieldCall(..) -> True

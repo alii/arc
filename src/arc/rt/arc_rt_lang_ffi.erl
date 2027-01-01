@@ -1,7 +1,7 @@
 %% iterator kernels for aot and the interpreter; exports may answer miss
 -module(arc_rt_lang_ffi).
--export([plain_iter_record/2, array_iter_start/2, array_iter_next/2, is_array_iter/1,
-         array_iter_parts/1, array_iter_record/4, array_iter_proto/2,
+-export([plain_iter_record/2, array_iter_start/2, is_started/1, array_iter_next/2,
+         is_array_iter/1, array_iter_parts/1, array_iter_record/4, array_iter_proto/2,
          view_iter_start/3,
          stack_record/1, iter_step/2, for_of_next/2, unpack_array/3,
          unpack_array/4, unpack_pair/5]).
@@ -12,38 +12,29 @@
 plain_iter_record(St, {?ITERATORRECORD_TAG, Iter, Next} = R) ->
     {plain_record, false, R,
      native(element(?AGENT_CELLS, St), Iter, Next)};
-plain_iter_record(St, {?HANDLE_TAG, Id}) ->
+plain_iter_record(St, Id) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, ?ORDINARY, _,
-         #{?KEY_ID(?DONE_KEY) := {_, DoneP}, ?KEY_ID(?ITERATOR_KEY) := {_, IterP}, ?KEY_ID(?NEXT_KEY) := {_, NextP}},
-         _, _, _}
-          when element(1, DoneP) =:= ?DATAPROPERTY_TAG,
-               element(1, IterP) =:= ?DATAPROPERTY_TAG,
-               element(1, NextP) =:= ?DATAPROPERTY_TAG ->
-            Iter = element(?DATAPROPERTY_VALUE, IterP),
-            Next = element(?DATAPROPERTY_VALUE, NextP),
-            Done = arc_rt_val_ffi:to_boolean(element(?DATAPROPERTY_VALUE, DoneP)),
-            {plain_record, Done, {?ITERATORRECORD_TAG, Iter, Next},
+         #{?KEY_ID(?DONE_KEY) := {_, Done, _}, ?KEY_ID(?ITERATOR_KEY) := {_, Iter, _},
+           ?KEY_ID(?NEXT_KEY) := {_, Next, _}}, _, _} ->
+            {plain_record, arc_rt_val_ffi:to_boolean(Done), {?ITERATORRECORD_TAG, Iter, Next},
              native(Cells, Iter, Next)};
         _ -> record_miss
     end;
 plain_iter_record(_, _) -> record_miss.
 
-native(Cells, {?HANDLE_TAG, IId} = IterH, {?HANDLE_TAG, NId}) ->
+native(Cells, IterH, NId) when ?IS_HANDLE(NId), ?IS_HANDLE(IterH) ->
     case arc_rt_arena_ffi:probe(NId, Cells) of
         NCell when element(1, NCell) =:= ?SOBJECT_TAG ->
             case element(?SOBJECT_KIND, NCell) of
-                {?NATIVEFN_TAG, {?ITERATORN_TAG, Which}, _, _, _} ->
+                {?NATIVEFN_TAG, {?ITERATORN_TAG, Which}, _, _, _, _} ->
                     {native_next, Which, IterH};
-                {?NATIVEFN_TAG, ?TOKEN_GENERATOR_NEXT, _, _, _} ->
-                    case arc_rt_arena_ffi:probe(IId, Cells) of
-                        ICell when element(1, ICell) =:= ?SOBJECT_TAG,
-                                   element(1, element(?SOBJECT_KIND, ICell))
-                                       =:= ?GENERATOROBJ_TAG ->
-                            {native_generator,
-                             element(?GENERATOROBJ_DATA,
-                                     element(?SOBJECT_KIND, ICell))};
+                {?NATIVEFN_TAG, ?TOKEN_GENERATOR_NEXT, _, _, _, _} ->
+                    case arc_rt_arena_ffi:probe(IterH, Cells) of
+                        {?SGENERATOR_TAG, _, _} -> {native_generator, IterH};
+                        {?SOBJECT_TAG, {?GENERATOROBJ_TAG, _}, _, _, _, _} ->
+                            {native_generator, IterH};
                         _ -> native_miss
                     end;
                 _ -> native_miss
@@ -63,20 +54,15 @@ native(_, _, _) -> native_miss.
 -define(ADVANCE_PAIR(Index, K, V), {pair_advanced, K, V, ?AT_INDEX(Index)}).
 
 %% steps a native iterator object in place when that observes nothing; -1 is done
-iter_step(St, {?ITERATORRECORD_TAG, {?HANDLE_TAG, IterId}, {?HANDLE_TAG, NextId}}) ->
+iter_step(St, {?ITERATORRECORD_TAG, IterId, NextId}) when ?IS_HANDLE(NextId), ?IS_HANDLE(IterId) ->
     iter_step_ids(St, element(?AGENT_CELLS, St), IterId, NextId);
-iter_step(St, {?HANDLE_TAG, RecId}) ->
+iter_step(St, RecId) when ?IS_HANDLE(RecId) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(RecId, Cells) of
         {?SOBJECT_TAG, ?ORDINARY, _,
-         #{?KEY_ID(?ITERATOR_KEY) := {_, IP}, ?KEY_ID(?NEXT_KEY) := {_, NP}}, _, _, _}
-          when element(1, IP) =:= ?DATAPROPERTY_TAG,
-               element(1, NP) =:= ?DATAPROPERTY_TAG ->
-            case {element(?DATAPROPERTY_VALUE, NP), element(?DATAPROPERTY_VALUE, IP)} of
-                {{?HANDLE_TAG, NextId}, {?HANDLE_TAG, IterId}} ->
-                    iter_step_ids(St, Cells, IterId, NextId);
-                _ -> iter_miss
-            end;
+         #{?KEY_ID(?ITERATOR_KEY) := {_, IterId, _},
+           ?KEY_ID(?NEXT_KEY) := {_, NextId, _}}, _, _} when ?IS_HANDLE(NextId), ?IS_HANDLE(IterId) ->
+            iter_step_ids(St, Cells, IterId, NextId);
         _ -> iter_miss
     end;
 iter_step(_, _) -> iter_miss.
@@ -87,11 +73,16 @@ iter_step_ids(St, Cells, IterId, NextId) ->
             iter_step_with(native_token(arc_rt_arena_ffi:get(NextId, Cells)),
                            element(?SOBJECT_KIND, IterCell),
                            St, Cells, IterId, IterCell);
+        {?SGENERATOR_TAG, _, _} ->
+            case native_token(arc_rt_arena_ffi:get(NextId, Cells)) of
+                ?TOKEN_GENERATOR_NEXT -> {resume_generator, IterId};
+                _ -> iter_miss
+            end;
         _ -> iter_miss
     end.
 
-iter_step_with(?TOKEN_GENERATOR_NEXT, {?GENERATOROBJ_TAG, DataH}, _, _, _, _) ->
-    {resume_generator, DataH};
+iter_step_with(?TOKEN_GENERATOR_NEXT, {?GENERATOROBJ_TAG, _}, _, _, IterId, _) ->
+    {resume_generator, IterId};
 iter_step_with(?TOKEN_ARRAY_ITER_NEXT, {?ARRAYITERATOR_TAG, _, Index, _}, St, _, _, _)
   when Index < 0 ->
     {advanced, true, undefined, St};
@@ -102,14 +93,39 @@ iter_step_with(?TOKEN_SET_ITER_NEXT, {?SETITERATOR_TAG, _, Index, _}, St, _, _, 
   when Index < 0 ->
     {advanced, true, undefined, St};
 iter_step_with(?TOKEN_ARRAY_ITER_NEXT,
-               {?ARRAYITERATOR_TAG = Tag, {?HANDLE_TAG, T} = Target, Index, Kind},
-               St, Cells, IterId, IterCell) ->
-    case arc_rt_arena_ffi:get(T, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _, _} when Index >= Len ->
+               {?ARRAYITERATOR_TAG = Tag, Target, Index, Kind},
+               St, Cells, IterId, IterCell) when ?IS_HANDLE(Target) ->
+    case arc_rt_arena_ffi:get(Target, Cells) of
+        {?SARGUMENTS_TAG, Items, _, _} when Kind =:= ?ARRAYITER_VALUES ->
+            case Index < ?ITEM_COUNT(Items) of
+                true -> ?ADVANCE(Index + 1, false, arc_tree_array_ffi:get_or_hole(Index, Items));
+                false -> ?ADVANCE(-1, true, undefined)
+            end;
+        {?SARRAY_TAG, Items, _} ->
+            case arc_tree_array_ffi:get_or_hole(Index, Items) of
+                ?ELEMS_HOLE ->
+                    case Index >= ?ITEM_COUNT(Items) of
+                        true -> ?ADVANCE(-1, true, undefined);
+                        false when Kind =:= ?ARRAYITER_KEYS -> ?ADVANCE(Index + 1, false, Index);
+                        false -> iter_miss
+                    end;
+                _ when Kind =:= ?ARRAYITER_KEYS -> ?ADVANCE(Index + 1, false, Index);
+                V when Kind =:= ?ARRAYITER_VALUES -> ?ADVANCE(Index + 1, false, V);
+                V -> ?ADVANCE_PAIR(Index + 1, Index, V)
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _} when Index >= Len ->
             ?ADVANCE(-1, true, undefined);
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _, _} when Kind =:= ?ARRAYITER_KEYS ->
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} when Kind =:= ?ARRAYITER_KEYS ->
             ?ADVANCE(Index + 1, false, Index);
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, _, Els, _} ->
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = Array, _, _, _, _} ->
+            case arc_rt_buffer_ffi:next_element(Cells, Array, Index) of
+                {ok, _} when Kind =:= ?ARRAYITER_KEYS -> ?ADVANCE(Index + 1, false, Index);
+                {ok, V} when Kind =:= ?ARRAYITER_VALUES -> ?ADVANCE(Index + 1, false, V);
+                {ok, V} -> ?ADVANCE_PAIR(Index + 1, Index, V);
+                done -> ?ADVANCE(-1, true, undefined);
+                miss -> iter_miss
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, Els, _} ->
             case map_size(Props) =/= 0
                  andalso is_map_key(?INDEX_SLOT(Index), Props) of
                 true -> iter_miss;
@@ -122,9 +138,8 @@ iter_step_with(?TOKEN_ARRAY_ITER_NEXT,
             end;
         %% its length is a property like any other, and mapped ones read elsewhere
         {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, Mapped}, _,
-         #{?KEY_ID(?LENGTH_KEY) := {_, {?DATAPROPERTY_TAG, Len, _, _, _, _}}} = Props,
-         _, Els, _}
-          when is_integer(Len), Kind =:= ?ARRAYITER_VALUES,
+         #{?KEY_ID(?LENGTH_KEY) := {_, Len, _}} = Props, Els, _}
+          when ?IS_INT(Len), Kind =:= ?ARRAYITER_VALUES,
                (Mapped =:= ?NONE orelse Mapped =:= {?SOME, []}) ->
             if
                 Index >= Len -> ?ADVANCE(-1, true, undefined);
@@ -138,10 +153,10 @@ iter_step_with(?TOKEN_ARRAY_ITER_NEXT,
         _ -> iter_miss
     end;
 iter_step_with(?TOKEN_MAP_ITER_NEXT,
-               {?MAPITERATOR_TAG = Tag, {?HANDLE_TAG, T} = Target, Index, Kind},
-               St, Cells, IterId, IterCell) ->
-    case arc_rt_arena_ffi:get(T, Cells) of
-        {?SOBJECT_TAG, {?MAPOBJ_TAG, Entries}, _, _, _, _, _} ->
+               {?MAPITERATOR_TAG = Tag, Target, Index, Kind},
+               St, Cells, IterId, IterCell) when ?IS_HANDLE(Target) ->
+    case arc_rt_arena_ffi:get(Target, Cells) of
+        {?SOBJECT_TAG, {?MAPOBJ_TAG, Entries}, _, _, _, _} ->
             case arc_ordered_entries_ffi:next_from(Entries, Index) of
                 ?NONE -> ?ADVANCE(-1, true, undefined);
                 {?SOME, {Next, _, V}} when Kind =:= ?MAPITER_VALUES ->
@@ -154,10 +169,10 @@ iter_step_with(?TOKEN_MAP_ITER_NEXT,
         _ -> iter_miss
     end;
 iter_step_with(?TOKEN_SET_ITER_NEXT,
-               {?SETITERATOR_TAG = Tag, {?HANDLE_TAG, T} = Target, Index, Kind},
-               St, Cells, IterId, IterCell) ->
-    case arc_rt_arena_ffi:get(T, Cells) of
-        {?SOBJECT_TAG, {?SETOBJ_TAG, Entries}, _, _, _, _, _} ->
+               {?SETITERATOR_TAG = Tag, Target, Index, Kind},
+               St, Cells, IterId, IterCell) when ?IS_HANDLE(Target) ->
+    case arc_rt_arena_ffi:get(Target, Cells) of
+        {?SOBJECT_TAG, {?SETOBJ_TAG, Entries}, _, _, _, _} ->
             case arc_ordered_entries_ffi:next_from(Entries, Index) of
                 ?NONE -> ?ADVANCE(-1, true, undefined);
                 {?SOME, {Next, _, V}} when Kind =:= ?SETITER_VALUES ->
@@ -168,9 +183,11 @@ iter_step_with(?TOKEN_SET_ITER_NEXT,
     end;
 iter_step_with(_, _, _, _, _, _) -> iter_miss.
 
-%% unobserved for-of state {arc_iter, Target, Index, NextFn, View}; strings index by
-%% byte. {record or miss, agent}
+%% unobserved for-of state {arc_iter, Target, Index, NextFn, View}, where strings index
+%% by byte, or a generator's record. {record or miss, agent}
 array_iter_start(St, V) -> started(St, arc_rt_iteration_ffi:start(St, V)).
+
+is_started(Record) -> Record =/= miss.
 
 %% the record for V.keys(), V.values() or V.entries(), when the call and
 %% GetIterator on its result observe nothing
@@ -194,11 +211,31 @@ is_array_iter({?ARC_ITER, _, _, _, _}) -> true;
 is_array_iter(_) -> false.
 
 %% holes and index props go the long way
-array_iter_next(St, {?ARC_ITER, {?HANDLE_TAG, T}, I, _, View} = R) ->
+array_iter_next(St, {?ARC_ITER, T, I, _, View} = R) when ?IS_HANDLE(T) ->
     case arc_rt_arena_ffi:get(T, element(?AGENT_CELLS, St)) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _, _} when I >= Len ->
+        {?SARGUMENTS_TAG, Items, _, _} when View =:= ?VIEW_VALUES ->
+            case I < ?ITEM_COUNT(Items) of
+                true ->
+                    V = arc_tree_array_ffi:get_or_hole(I, Items),
+                    {iter_step, false, V, setelement(3, R, I + 1)};
+                false -> {iter_step, true, undefined, undefined}
+            end;
+        {?SARRAY_TAG, Items, _} ->
+            case arc_tree_array_ffi:get_or_hole(I, Items) of
+                ?ELEMS_HOLE ->
+                    case I >= ?ITEM_COUNT(Items) of
+                        true -> {iter_step, true, undefined, undefined};
+                        false when View =:= ?VIEW_KEYS ->
+                            {iter_step, false, I, setelement(3, R, I + 1)};
+                        false -> iter_miss
+                    end;
+                _ when View =:= ?VIEW_KEYS -> {iter_step, false, I, setelement(3, R, I + 1)};
+                V when View =:= ?VIEW_VALUES -> {iter_step, false, V, setelement(3, R, I + 1)};
+                V -> {iter_pair, I, V, setelement(3, R, I + 1)}
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _} when I >= Len ->
             {iter_step, true, undefined, undefined};
-        {?SOBJECT_TAG, {Tag, Entries}, _, _, _, _, _}
+        {?SOBJECT_TAG, {Tag, Entries}, _, _, _, _}
           when Tag =:= ?MAPOBJ_TAG; Tag =:= ?SETOBJ_TAG ->
             case arc_ordered_entries_ffi:next_from(Entries, I) of
                 ?NONE -> {iter_step, true, undefined, undefined};
@@ -213,9 +250,16 @@ array_iter_next(St, {?ARC_ITER, {?HANDLE_TAG, T}, I, _, View} = R) ->
                     {iter_pair, arc_rt_val_ffi:map_key_value(MK), V,
                      setelement(3, R, Next)}
             end;
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _, _} when View =:= ?VIEW_KEYS ->
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} when View =:= ?VIEW_KEYS ->
             {iter_step, false, I, setelement(3, R, I + 1)};
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, _, Els, _} ->
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = Array, _, _, _, _}
+          when View =:= ?VIEW_VALUES ->
+            case arc_rt_buffer_ffi:next_element(element(?AGENT_CELLS, St), Array, I) of
+                {ok, V} -> {iter_step, false, V, setelement(3, R, I + 1)};
+                done -> {iter_step, true, undefined, undefined};
+                miss -> iter_miss
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, Els, _} ->
             case map_size(Props) =/= 0
                  andalso is_map_key(?INDEX_SLOT(I), Props) of
                 true -> iter_miss;
@@ -239,6 +283,9 @@ array_iter_next(_, {?ARC_ITER, S, Off, _, _} = R) when ?IS_STR(S) ->
              setelement(3, R, Off + byte_size(Ch))};
         _ -> {iter_step, true, undefined, undefined}
     end;
+array_iter_next(_, {?ARC_ITER, [{K, V} | Rows], _, _, _} = R) ->
+    {iter_pair, K, V, setelement(2, R, Rows)};
+array_iter_next(_, {?ARC_ITER, [], _, _, _}) -> {iter_step, true, undefined, undefined};
 array_iter_next(_, _) -> iter_miss.
 
 for_of_next(St, {?ARC_ITER, _, _, _, _} = R) ->
@@ -257,8 +304,8 @@ for_of_next(St, R) ->
         {pair_advanced, K, V, St1} ->
             {Pair, St2} = 'arc@rt@obj':new_array(St1, [K, V]),
             {{false, Pair, R}, St2};
-        {resume_generator, DataH} ->
-            case 'arc@rt@lang':generator_step(St, R, DataH) of
+        {resume_generator, Generator} ->
+            case 'arc@rt@lang':generator_step(St, R, Generator) of
                 {{?SOME, V}, St2} -> {{false, V, R}, St2};
                 {?NONE, St2} -> {{true, undefined, undefined}, St2}
             end;
@@ -274,7 +321,8 @@ array_iter_proto(St, R) ->
     element(iter_proto_ix(St, R), element(?AGENT_REALM, St)).
 
 iter_proto_ix(_, {?ARC_ITER, S, _, _, _}) when ?IS_STR(S) -> ?REALM_STRING_ITER_PROTO;
-iter_proto_ix(St, {?ARC_ITER, {?HANDLE_TAG, T}, _, _, _}) ->
+iter_proto_ix(_, {?ARC_ITER, Rows, _, _, _}) when is_list(Rows) -> ?REALM_ARRAY_ITER_PROTO;
+iter_proto_ix(St, {?ARC_ITER, T, _, _, _}) when ?IS_HANDLE(T) ->
     Cells = element(?AGENT_CELLS, St),
     case element(?SOBJECT_KIND, arc_rt_arena_ffi:get(T, Cells)) of
         {?MAPOBJ_TAG, _} -> ?REALM_MAP_ITER_PROTO;
@@ -295,20 +343,27 @@ unpack_array(St, V, N) ->
 
 %% the first N elements pushed onto Tail, when destructuring observes nothing, and
 %% a lesson when it took proving that
-unpack_array(St, {?HANDLE_TAG, Id}, N, Tail) ->
+unpack_array(St, Id, N, Tail) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, [], Els, _} when Props =:= #{} ->
-            case arc_rt_iteration_ffi:of_array(St, Proto) of
-                false -> miss;
-                Lesson ->
-                    case unpack(Els, Len, N - 1, Tail) of
-                        miss -> miss;
-                        L -> {L, Lesson}
-                    end
-            end;
+        {?SARRAY_TAG, {A, B}, Proto} when N =:= 2, A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
+            unpacked([A, B | Tail], St, Proto);
+        {?SARRAY_TAG, Items, Proto} ->
+            unpacked(unpack({?ELEMS_DENSE, Items}, ?ITEM_COUNT(Items), N - 1, Tail), St, Proto);
+        {?SARGUMENTS_TAG, Items, _, Shared} ->
+            unpacked(unpack({?ELEMS_DENSE, Items}, ?ITEM_COUNT(Items), N - 1, Tail), St,
+                     element(?REALMSHARED_ARRAY_PROTO, Shared));
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, _} when Props =:= #{} ->
+            unpacked(unpack(Els, Len, N - 1, Tail), St, Proto);
         _ -> miss
     end;
 unpack_array(_, _, _, _) -> miss.
+
+unpacked(miss, _, _) -> miss;
+unpacked(Values, St, Proto) ->
+    case arc_rt_iteration_ffi:of_array(St, Proto) of
+        false -> miss;
+        Lesson -> {Values, Lesson}
+    end.
 
 %% the same of the array [Key, V], which then needs no making
 unpack_pair(St, Key, V, N, Tail) ->

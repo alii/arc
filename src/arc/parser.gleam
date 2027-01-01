@@ -885,7 +885,7 @@ fn parse_single_statement_in_position(
           let flags =
             switch_flags(p.flags, off: in_single_stmt_pos, on: in_block)
           let #(p2, stmt) = parse_statement(Parser(..p, scopes:, flags:))
-          #(leave_block(p2, block_id, before: p), stmt)
+          #(leave_block(p2, block_id, declares: True, before: p), stmt)
         }
         False -> fail(FunctionDeclInSingleStatement(pos_of(p)))
       }
@@ -919,10 +919,11 @@ fn restore_block_scope(after p: Parser, before saved: Parser) -> Parser {
 fn leave_block(
   p: Parser,
   block_id: scope.ScopeId,
+  declares declares: Bool,
   before before: Parser,
 ) -> Parser {
   let scopes =
-    scope_builder.close_block(p.scopes, block_id)
+    scope_builder.close_block(p.scopes, block_id, declares:)
     |> scope_builder.enter(before.scopes.here.id)
   Parser(..p, scopes:, flags: flags_as_in(p.flags, before, statement_flags))
 }
@@ -950,7 +951,9 @@ fn parse_scoped_block_body(p: Parser) -> #(Parser, List(ast.StmtWithLine)) {
       top_level: False,
       acc: [],
     )
-  #(leave_block(expect(p3, RightBrace), block_id, before: p), stmts)
+  let p4 = expect(p3, RightBrace)
+  let declares = ast_util.block_has_declarations(stmts)
+  #(leave_block(p4, block_id, declares:, before: p), stmts)
 }
 
 fn parse_variable_declaration(p: Parser) -> #(Parser, ast.Statement) {

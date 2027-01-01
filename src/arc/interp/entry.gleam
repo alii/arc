@@ -14,7 +14,7 @@ import arc/rt/realm as rt_realm
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type EvalKind, type Handle, type JsOps, type JsVal, type Step,
-  type UnitOrigin, Agent, BytecodeFn, JsOps, KHandle, SObject, StepThrow, Store,
+  type Unit, type UnitOrigin, Agent, JsOps, KHandle, SClosure, StepThrow, Store,
   classify, mk_undefined,
 }
 import arc/rt/val as rt_val
@@ -30,18 +30,22 @@ fn linked_ops(ops: JsOps) -> JsOps {
   JsOps(
     ..ops,
     eval_hook: eval_source,
-    call_bytecode:,
-    prepare_call:,
+    call_bytecode: thread.call_bytecode,
+    prepare_call: thread.prepare_call,
+    sorted: thread.sorted,
     settle: lazy.settle,
     construct_bytecode:,
     resume_frame: resume.resume_frame,
+    resume_async: thread.resume_async,
+    resume_asyncgen: thread.resume_asyncgen,
+    resume_turns: thread.resume_turns,
   )
 }
 
 fn run(state: State) -> #(Result(JsVal, JsVal), Agent) {
   let m = frames.mark(state.agent)
-  let state.Frame(func:, unit_id:, ..) = state.frame
-  let agent = frames.push_frame_info(state.agent, func, unit_id)
+  let state.Frame(func:, unit:, ..) = state.frame
+  let agent = frames.push_frame_info(state.agent, func, unit.id)
   let body = fn(agent) {
     let #(res, state) = resume.complete(State(..state, agent:), "run")
     #(res, state.agent)
@@ -73,88 +77,28 @@ pub fn run_script_from(
   #(to_completion(res), agent)
 }
 
-fn call_bytecode(
+/// a call that threaded code can't make by itself, which calls this by name
+pub fn call_general(
   agent: Agent,
   fn_h: Handle,
-  kind: types.ObjKind,
   this: JsVal,
   args: List(JsVal),
-) -> #(Result(JsVal, JsVal), Agent) {
-  let assert BytecodeFn(
-    template:,
-    env:,
-    home_object:,
-    flags:,
-    realm:,
-    unit_id:,
-    ..,
-  ) = kind
-    as "call_bytecode: not a BytecodeFn kind"
-  case agent.call_depth >= limits.max_call_depth, realm == agent.realm.id {
+) -> #(JsVal, Agent) {
+  let assert SClosure(template:, env:, home_object:, unit:) =
+    rt_store.callee_get(agent, fn_h)
+    as "call_general: handle is not a BytecodeFn cell"
+  let outcome = case
+    agent.call_depth >= limits.max_call_depth,
+    unit.realm == agent.realm.id
+  {
     True, _ -> depth_exceeded(agent)
     False, True ->
-      run_call(
-        agent,
-        fn_h,
-        template,
-        env,
-        home_object,
-        flags,
-        unit_id,
-        this,
-        args,
-      )
+      run_call(agent, fn_h, template, env, home_object, unit, this, args)
     False, False -> {
-      use agent <- rt_realm.with_realm(agent, realm)
-      run_call(
-        agent,
-        fn_h,
-        template,
-        env,
-        home_object,
-        flags,
-        unit_id,
-        this,
-        args,
-      )
+      use agent <- rt_realm.with_realm(agent, unit.realm)
+      run_call(agent, fn_h, template, env, home_object, unit, this, args)
     }
   }
-}
-
-fn prepare_call(
-  agent: Agent,
-  fn_h: Handle,
-  kind: types.ObjKind,
-  this: JsVal,
-) -> fn(Agent, List(JsVal)) -> #(JsVal, Agent) {
-  let assert BytecodeFn(template:, realm:, ..) = kind
-    as "prepare_call: not a BytecodeFn kind"
-  let general = fn(kind) {
-    fn(agent, args) { raised(call_bytecode(agent, fn_h, kind, this, args)) }
-  }
-  let settled = bytecode.is_threaded(template) && !bytecode.is_stub(template)
-  case
-    realm == agent.realm.id
-    && !template.is_generator
-    && !template.is_async
-    && !template.is_class_constructor
-  {
-    // its first call leaves the function with the code to run from then on
-    True if !settled -> fn(agent, args) {
-      let assert SObject(kind: BytecodeFn(template:, ..) as kind, ..) =
-        rt_store.cell_get(agent, fn_h)
-        as "prepare_call: the function's cell went away"
-      case bytecode.is_threaded(template) && !bytecode.is_stub(template) {
-        True -> thread.prepare(fn_h, kind, this, general(kind))(agent, args)
-        False -> general(kind)(agent, args)
-      }
-    }
-    True -> thread.prepare(fn_h, kind, this, general(kind))
-    False -> general(kind)
-  }
-}
-
-fn raised(outcome: #(Result(JsVal, JsVal), Agent)) -> #(JsVal, Agent) {
   case outcome {
     #(Ok(v), agent) -> #(v, agent)
     #(Error(e), agent) -> rt_store.throw(agent, e)
@@ -172,15 +116,13 @@ fn run_call(
   template: FuncTemplate,
   env: bytecode.EnvTuple,
   home_object: Option(Handle),
-  flags: bytecode.FnFlags,
-  unit_id: Int,
+  unit: Unit,
   this: JsVal,
   args: List(JsVal),
 ) -> #(Result(JsVal, JsVal), Agent) {
   let #(template, agent) = thread.for_call(agent, fn_h, template)
-  let callee =
-    call.root_callee(fn_h, template, env, home_object, flags, unit_id)
-  case template.is_generator || template.is_async {
+  let callee = call.root_callee(fn_h, template, env, home_object, unit)
+  case template.is_async && !template.is_generator {
     False -> run_plain_call(agent, callee, this, args)
     True -> {
       let m = frames.mark(agent)
@@ -192,7 +134,7 @@ fn run_call(
             let #(res, state) =
               resume.start_coroutine_root(
                 State(..state, agent:),
-                call.root_coroutine(state, fn_h),
+                call.root_coroutine(state),
               )
             #(res, state.agent)
           }
@@ -263,19 +205,9 @@ fn run_construct(
   args: List(JsVal),
   new_target: JsVal,
 ) -> #(Completion(JsVal), Agent) {
-  let assert SObject(
-    kind: BytecodeFn(
-      template:,
-      env:,
-      home_object:,
-      flags:,
-      realm:,
-      unit_id:,
-      ..,
-    ),
-    ..,
-  ) = rt_store.cell_get(agent, callee_h)
-    as "construct_bytecode: handle is not a BytecodeFn cell"
+  let assert SClosure(template:, env:, home_object:, unit:) =
+    rt_store.callee_get(agent, callee_h)
+    as "construct_bytecode: not a function in bytecode"
   let #(template, agent) = thread.for_call(agent, callee_h, template)
   let m = frames.mark(agent)
   case call.root_this(agent, template, new_target) {
@@ -285,9 +217,9 @@ fn run_construct(
     )
     Ok(#(this, kind, agent)) -> {
       let #(outcome, agent) = {
-        use agent <- rt_realm.with_realm(agent, realm)
+        use agent <- rt_realm.with_realm(agent, unit.realm)
         let callee =
-          call.root_callee(callee_h, template, env, home_object, flags, unit_id)
+          call.root_callee(callee_h, template, env, home_object, unit)
         case call.enter_root(agent, callee, this, args, new_target) {
           Error(#(thrown, agent)) -> #(
             ActivationSettled(rt_call.ThrowCompletion(thrown)),
@@ -340,8 +272,8 @@ fn eval_source(
 
 pub fn run_turn(state: State) -> #(Step, Agent) {
   let m = frames.mark(state.agent)
-  let state.Frame(func:, unit_id:, ..) = state.frame
-  let agent = frames.push_frame_info(state.agent, func, unit_id)
+  let state.Frame(func:, unit:, ..) = state.frame
+  let agent = frames.push_frame_info(state.agent, func, unit.id)
   let turn = fn(agent) {
     resume.step_of(resume.executed(State(..state, agent:)))
   }

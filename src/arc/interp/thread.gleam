@@ -5,28 +5,93 @@ import arc/interp/state.{type Outcome, type State, type VmError}
 import arc/rt/bytecode.{type FuncTemplate, FuncTemplate}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type ObjKind, BytecodeFn, SObject,
-  StoreMeta,
+  type Agent, type Cell, type Handle, type JsVal, type Resume, BytecodeFn,
+  SObject, StoreMeta,
 }
 import gleam/dict
+import gleam/option.{type Option}
 import gleam/result
 
 /// runs from state.pc until the outermost frame finishes or parks
 @external(erlang, "arc_interp_thread_ffi", "enter")
 pub fn enter(state: State) -> Result(#(Outcome, State), VmError)
 
+/// ends the step of the generator whose body parked as `state`, and goes on with
+/// what took it if that is of this run
+@external(erlang, "arc_interp_thread_ffi", "yielded")
+pub fn yielded(state: State, value: JsVal) -> Result(#(Outcome, State), VmError)
+
+/// the same for a yield* that hands on the result of another iterator
+@external(erlang, "arc_interp_thread_ffi", "handed_on")
+pub fn handed_on(
+  state: State,
+  result: JsVal,
+) -> Result(#(Outcome, State), VmError)
+
+/// the same for a body that returned
+@external(erlang, "arc_interp_thread_calls_ffi", "returned")
+pub fn returned(
+  state: State,
+  value: JsVal,
+) -> Result(#(Outcome, State), VmError)
+
+/// what the frame of a call keeps of its arguments: all of them, unless it is
+/// known that the function never asks for them
+@external(erlang, "arc_interp_thread_ffi", "kept_arguments")
+pub fn kept_arguments(template: FuncTemplate, args: List(JsVal)) -> List(JsVal)
+
 @external(erlang, "arc_interp_thread_ffi", "build")
 fn build(agent: Agent, template: FuncTemplate) -> #(FuncTemplate, Agent)
 
-/// calls to a threaded plain function of the running realm; `general` takes
-/// the ones it can't
-@external(erlang, "arc_interp_thread_calls_ffi", "prepare")
-pub fn prepare(
+/// JsOps.call_bytecode
+@external(erlang, "arc_interp_thread_calls_ffi", "call_bytecode")
+pub fn call_bytecode(
+  agent: Agent,
   fn_h: Handle,
-  kind: ObjKind,
+  cell: Cell,
   this: JsVal,
-  general: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
+  args: List(JsVal),
+) -> #(JsVal, Agent)
+
+/// JsOps.prepare_call
+@external(erlang, "arc_interp_thread_calls_ffi", "prepare_call")
+pub fn prepare_call(
+  agent: Agent,
+  fn_h: Handle,
+  closure: Cell,
+  this: JsVal,
 ) -> fn(Agent, List(JsVal)) -> #(JsVal, Agent)
+
+/// JsOps.sorted
+@external(erlang, "arc_interp_sort_ffi", "sorted")
+pub fn sorted(
+  agent: Agent,
+  comparator: Cell,
+  items: List(JsVal),
+) -> Option(List(JsVal))
+
+/// JsOps.resume_async
+@external(erlang, "arc_interp_thread_ffi", "resume_async")
+pub fn resume_async(
+  agent: Agent,
+  context: Handle,
+  resume: Resume,
+  promise: Handle,
+  value: JsVal,
+) -> Option(Agent)
+
+/// JsOps.resume_asyncgen
+@external(erlang, "arc_interp_thread_ffi", "resume_asyncgen")
+pub fn resume_asyncgen(
+  agent: Agent,
+  generator: Handle,
+  resume: Resume,
+  value: JsVal,
+) -> Option(Agent)
+
+/// JsOps.resume_turns
+@external(erlang, "arc_interp_thread_ffi", "resume_turns")
+pub fn resume_turns(agent: Agent) -> Agent
 
 /// the template of the function at `fn_h`, ready to run. From the second call of
 /// its code on, the function keeps it

@@ -486,7 +486,7 @@ fn loose_eq(l: ir.Value, r: ir.Value) -> Build(ir.Value) {
 }
 
 fn loose_eq_int_const(v: ir.Value, c: ir.Value) -> Build(ir.Value) {
-  use is_i <- anf.then(anf.let_(ir.TermTest(ir.IsInt, v)))
+  use is_i <- anf.then(anf.is_int(v))
   anf.let_if(is_i, anf.let_(ir.NumTerm(ir.NEq, v, c)), loose_eq_general(v, c))
 }
 
@@ -1075,7 +1075,7 @@ fn bitop_with_const(
   v: ir.Value,
   c: ir.Value,
 ) -> Build(ir.Value) {
-  use is_i <- anf.then(anf.let_(ir.TermTest(ir.IsInt, v)))
+  use is_i <- anf.then(anf.is_int(v))
   anf.let_if(is_i, anf.host(bif, [v, c]), with_kernel(kernel, general, v, c))
 }
 
@@ -1093,7 +1093,7 @@ fn shift_small_const(
         "bsl" -> int.bitwise_shift_left(1, 31 - c) - 1
         _ -> 0x7FFFFFFF
       }
-      use is_i <- anf.then(anf.let_(ir.TermTest(ir.IsInt, l)))
+      use is_i <- anf.then(anf.is_int(l))
       anf.let_if(
         is_i,
         {
@@ -1394,7 +1394,7 @@ pub fn get_pattern_prop(
   case key {
     ast.IdentifierName(name:, ..) ->
       get_named("get_named_ic", source, bit_array.from_string(name))
-    _ -> anf.host("get_prop_untyped_key", [source, emitted_key])
+    _ -> anf.host("get_prop", [source, emitted_key])
   }
 }
 
@@ -1639,8 +1639,8 @@ pub fn emit_prop_write_run(run: PropWriteRun) -> Build(ir.Value) {
 // §13.15.2 step 6.b.iv strict failed set throws
 pub fn set_prop_op_name(strict: Bool) -> String {
   case strict {
-    True -> "set_prop_strict_untyped_key"
-    False -> "set_prop_untyped_key"
+    True -> "set_prop_strict"
+    False -> "set_prop"
   }
 }
 
@@ -1694,7 +1694,7 @@ fn emit_member_get(obj: ir.Value, prop: ast.MemberProperty) -> Build(ir.Value) {
           use k <- anf.then(emit_key_from_prop(prop))
           case is_private_prop(prop) {
             True -> anf.host("private_get", [obj, k])
-            False -> anf.host("get_prop_untyped_key", [obj, k])
+            False -> anf.host("get_prop", [obj, k])
           }
         }
       }
@@ -2543,7 +2543,7 @@ fn target_get(lhs: AssignTarget) -> Build(ir.Value) {
     IndexedTarget(obj:, idx:, key:) ->
       get_elem(obj, idx, case key {
         None -> anf.host("get_elem_general", [obj, idx])
-        Some(k) -> anf.host("get_prop_untyped_key", [obj, k])
+        Some(k) -> anf.host("get_prop", [obj, k])
       })
     SuperTarget(home:, this:, key:) -> anf.host("super_get", [home, this, key])
   }
@@ -3001,7 +3001,7 @@ fn emit_update(
           }
         }
         False -> {
-          use is_num <- anf.then(anf.let_(ir.TermTest(ir.IsNumber, old)))
+          use is_num <- anf.then(anf.is_number(old))
           use #(old_n, new) <- anf.then(
             anf.let_if_pair(
               is_num,

@@ -1,15 +1,21 @@
+import arc/bytecode/names
+import arc/bytecode/symbol.{
+  type SymbolId, type WellKnown, RegisteredSymbol, SymAsyncDispose,
+  SymAsyncIterator, SymDispose, SymHasInstance, SymIsConcatSpreadable,
+  SymIterator, SymMatch, SymMatchAll, SymReplace, SymSearch, SymSpecies,
+  SymSplit, SymToPrimitive, SymToStringTag, SymUnscopables, UserSymbol,
+  WellKnownSymbol,
+}
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type BuiltinPair, type Handle, type JsVal, type SymbolId,
-  type SymbolNative, BuiltinPair, KHandle, KSym, KUndef, NativeFn, Ordinary,
-  RegisteredSymbol, SObject, SymbolConstructor, SymbolDescriptionGetter,
-  SymbolFor, SymbolKeyFor, SymbolN, SymbolObj, SymbolToPrimitive, SymbolToString,
-  SymbolValueOf, UserSymbol, classify, mk_built_string, mk_object, mk_string,
-  mk_symbol, mk_undefined, plain_object, symbol_description,
-  symbol_descriptive_string,
+  type Agent, type BuiltinPair, type Handle, type JsVal, type SymbolNative,
+  BuiltinPair, KHandle, KSym, KUndef, NativeFn, Ordinary, SObject,
+  SymbolConstructor, SymbolDescriptionGetter, SymbolFor, SymbolKeyFor, SymbolN,
+  SymbolObj, SymbolToPrimitive, SymbolToString, SymbolValueOf, classify,
+  mk_built_string, mk_object, mk_string, mk_symbol, mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/option.{type Option, None, Some}
@@ -38,21 +44,21 @@ pub fn init(
   let #(key_for_p, st) = rt_store.builtin_property(st, mk_object(key_for_h))
   let #(wk_props, st) =
     well_known_properties(st, [
-      #("toStringTag", types.symbol_to_string_tag),
-      #("iterator", types.symbol_iterator),
-      #("hasInstance", types.symbol_has_instance),
-      #("isConcatSpreadable", types.symbol_is_concat_spreadable),
-      #("toPrimitive", types.symbol_to_primitive),
-      #("species", types.symbol_species),
-      #("asyncIterator", types.symbol_async_iterator),
-      #("match", types.symbol_match),
-      #("matchAll", types.symbol_match_all),
-      #("replace", types.symbol_replace),
-      #("search", types.symbol_search),
-      #("split", types.symbol_split),
-      #("unscopables", types.symbol_unscopables),
-      #("dispose", types.symbol_dispose),
-      #("asyncDispose", types.symbol_async_dispose),
+      #("toStringTag", SymToStringTag),
+      #("iterator", SymIterator),
+      #("hasInstance", SymHasInstance),
+      #("isConcatSpreadable", SymIsConcatSpreadable),
+      #("toPrimitive", SymToPrimitive),
+      #("species", SymSpecies),
+      #("asyncIterator", SymAsyncIterator),
+      #("match", SymMatch),
+      #("matchAll", SymMatchAll),
+      #("replace", SymReplace),
+      #("search", SymSearch),
+      #("split", SymSplit),
+      #("unscopables", SymUnscopables),
+      #("dispose", SymDispose),
+      #("asyncDispose", SymAsyncDispose),
     ])
   let ctor_props =
     common.named_props([
@@ -72,6 +78,7 @@ pub fn init(
           name: "Symbol",
           length: 0,
           constructible: True,
+          birth: types.BirthSettled,
         ),
         Some(fn_proto),
         ctor_props,
@@ -115,7 +122,7 @@ pub fn init(
   let #(vo_p, st) = rt_store.builtin_property(st, mk_object(value_of_h))
   let #(desc_p, st) =
     common.accessor_property(st, get: mk_object(description_get_h), set: None)
-  let #(tag_pair, st) = common.string_tag_property(st, "Symbol")
+  let #(#(tag_key, tag), st) = common.string_tag_property(st, "Symbol")
   let #(to_prim_p, st) = rt_store.frozen_property(st, mk_object(to_primitive_h))
   let st =
     rt_store.cell_update(st, prototype, fn(cell) {
@@ -124,15 +131,16 @@ pub fn init(
         ..cell,
         kind: Ordinary,
         props: common.named_props([
-          #("constructor", ctor_p),
-          #("toString", ts_p),
-          #("valueOf", vo_p),
-          #("description", desc_p),
-        ]),
-        symbol_props: [
-          tag_pair,
-          #(types.symbol_to_primitive, common.make_configurable(to_prim_p)),
-        ],
+            #("constructor", ctor_p),
+            #("toString", ts_p),
+            #("valueOf", vo_p),
+            #("description", desc_p),
+          ])
+          |> prop_map.insert(tag_key, tag)
+          |> prop_map.insert(
+            names.symbol_to_primitive,
+            common.make_configurable(to_prim_p),
+          ),
       )
     })
   #(BuiltinPair(constructor:, prototype:), st)
@@ -140,12 +148,13 @@ pub fn init(
 
 fn well_known_properties(
   st: Agent,
-  specs: List(#(String, SymbolId)),
+  specs: List(#(String, WellKnown)),
 ) -> #(List(#(String, types.Property)), Agent) {
   case specs {
     [] -> #([], st)
-    [#(name, id), ..rest] -> {
-      let #(prop, st) = rt_store.frozen_property(st, mk_symbol(id))
+    [#(name, which), ..rest] -> {
+      let #(prop, st) =
+        rt_store.frozen_property(st, mk_symbol(WellKnownSymbol(which)))
       let #(tail, st) = well_known_properties(st, rest)
       #([#(name, prop), ..tail], st)
     }
@@ -206,12 +215,12 @@ fn symbol_key_for(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
 
 fn to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   let id = this_symbol_value(st, this, "toString")
-  #(mk_built_string(symbol_descriptive_string(id)), st)
+  #(mk_built_string(symbol.descriptive_string(id)), st)
 }
 
 fn description_getter(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   let id = this_symbol_value(st, this, "description")
-  case symbol_description(id) {
+  case symbol.description(id) {
     Some(s) -> #(mk_string(s), st)
     None -> #(mk_undefined(), st)
   }

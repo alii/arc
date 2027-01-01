@@ -18,25 +18,25 @@ plain_enumerable_keys(Props) ->
         _ -> [{?KEY_INDEX, I} || I <- lists:sort(Idx)] ++ NamedKeys
     end.
 
-%% enumerable and seq sit at the same positions in both property records
-plain_key(Slot, Entry, {Idx, Named} = Acc) ->
-    Prop = element(2, Entry),
-    case element(?DATAPROPERTY_ENUMERABLE, Prop) of
-        false -> Acc;
-        true ->
-            case arc_rt_prop_map_ffi:key_at(Slot, Entry) of
-                {?KEY_INDEX, I} -> {[I | Idx], Named};
-                {?KEY_NAMED, _, _} = K ->
-                    {Idx, [{element(?DATAPROPERTY_SEQ, Prop), K} | Named]};
-                _ -> Acc
-            end
-    end.
+plain_key(Slot, Entry, Acc) ->
+    plain_key(arc_rt_prop_map_ffi:key_at(Slot, Entry), Entry, Slot, Acc).
 
-shaped_keys(Offs) -> [K || {K, _} <- lists:keysort(2, maps:values(Offs))].
+plain_key(K, {?MOVED, _, _, Entry}, Slot, Acc) -> plain_key(K, Entry, Slot, Acc);
+plain_key(K, {_, _, Meta}, _, Acc) when ?IS_ENUMERABLE(Meta) -> listed(K, ?META_SEQ(Meta), Acc);
+plain_key(K, {_, {?ACCESSORPROPERTY_TAG, _, _, true, _, Seq}}, _, Acc) -> listed(K, Seq, Acc);
+plain_key(_, _, _, Acc) -> Acc.
+
+listed({?KEY_INDEX, I}, _, {Idx, Named}) -> {[I | Idx], Named};
+listed({?KEY_NAMED, _, _} = K, Seq, {Idx, Named}) -> {Idx, [{Seq, K} | Named]};
+listed(_, _, Acc) -> Acc.
+
+shaped_keys(Shape) ->
+    Offs = element(2, Shape),
+    [K || {{?KEY_NAMED, _, _} = K, _} <- lists:keysort(2, maps:values(Offs))].
 
 %% gives a property that is already plain another value
-put_plainly(St, {?HANDLE_TAG, Id} = Holder, K, V) ->
-    case plainly(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)), K) of
+put_plainly(St, Holder, K, V) when ?IS_HANDLE(Holder) ->
+    case plainly(arc_rt_arena_ffi:get(Holder, element(?AGENT_CELLS, St)), K) of
         miss -> {error, nil};
         Was when Was =:= V -> {ok, St};
         _ ->
@@ -51,18 +51,23 @@ put_plainly(St, {?HANDLE_TAG, Id} = Holder, K, V) ->
     end.
 
 %% the value an object holds as a writable, enumerable and configurable property
-plainly({?SSHAPEDOBJECT_TAG, _, _, Slots, Offs}, {?KEY_NAMED, KId, _} = K) ->
-    case Offs of
-        #{KId := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Slots, Off);
+plainly(Cell, {?KEY_NAMED, KId, _} = K) when ?IS_SHAPED(Cell), ?CAN_GROW(Cell) ->
+    case ?OFFSETS(Cell) of
+        #{KId := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Cell, Off);
         _ -> miss
     end;
-plainly({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Els, true}, {?KEY_INDEX, I})
+plainly({?SARRAY_TAG, Items, _}, {?KEY_INDEX, I}) ->
+    case arc_tree_array_ffi:get_or_hole(I, Items) of
+        ?ELEMS_HOLE -> miss;
+        V -> V
+    end;
+plainly({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, true}, {?KEY_INDEX, I})
   when I < Len, map_size(Props) =:= 0 ->
     case ?ELEM_AT(Els, I) of
         ?ELEMS_HOLE -> miss;
         V -> V
     end;
-plainly({?SOBJECT_TAG, Kind, _, Props, _, ?ELEMS_NONE, _}, K) when ?IS_PLAIN_KIND(Kind) ->
+plainly({?SOBJECT_TAG, Kind, _, Props, ?ELEMS_NONE, _}, K) when ?IS_PLAIN_KIND(Kind) ->
     case arc_rt_prop_map_ffi:get(Props, K) of
         {ok, {?DATAPROPERTY_TAG, V, true, true, true, _}} -> V;
         _ -> miss
@@ -71,8 +76,7 @@ plainly(_, _) -> miss.
 
 %% own data props from parsed entries, or props_miss when two keys want one slot
 plain_props([{Name, V} | Rest], Seq, Acc) ->
-    Prop = ?PLAIN_PROPERTY(V, Seq),
-    plain_props(Rest, Seq + 1, [entry(Name, Prop) | Acc]);
+    plain_props(Rest, Seq + 1, [entry(Name, V, Seq) | Acc]);
 plain_props([], Seq, Acc) ->
     Map = maps:from_list(Acc),
     case map_size(Map) =:= length(Acc) of
@@ -80,20 +84,20 @@ plain_props([], Seq, Acc) ->
         false -> props_miss
     end.
 
-entry(<<C, _/binary>> = B, Prop) when ?DIGIT(C) ->
+entry(<<C, _/binary>> = B, V, Seq) when ?DIGIT(C) ->
     try binary_to_integer(B) of
         N when N >= 0, N =< ?MAX_ARRAY_INDEX ->
             case integer_to_binary(N) =:= B of
-                true -> {?INDEX_SLOT(N), ?INDEX_ENTRY(Prop)};
-                false -> named_entry(B, Prop)
+                true -> {?INDEX_SLOT(N), ?PLAIN_ENTRY(<<>>, V, Seq)};
+                false -> named_entry(B, V, Seq)
             end;
-        _ -> named_entry(B, Prop)
+        _ -> named_entry(B, V, Seq)
     catch
-        error:badarg -> named_entry(B, Prop)
+        error:badarg -> named_entry(B, V, Seq)
     end;
-entry(B, Prop) -> named_entry(B, Prop).
+entry(B, V, Seq) -> named_entry(B, V, Seq).
 
-named_entry(B, Prop) -> {arc_bytecode_key_ffi:hash(B) * 2, {B, Prop}}.
+named_entry(B, V, Seq) -> {arc_bytecode_key_ffi:hash(B) * 2, ?PLAIN_ENTRY(B, V, Seq)}.
 -define(PLAIN(C), (C =/= $" andalso C =/= $\\ andalso C >= 16#20)).
 %% Acc with the N bytes of Bin from Start and a character after it. It is a plain
 %% copy for as long as it is short, and then grows in place. Not a function, as a
@@ -481,7 +485,7 @@ p_first_item(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) -> ?SKIP_SPAC
 p_first_item(R, Bin, P, Stack, St, Seen) -> p_value(R, Bin, P, [item, [] | Stack], St, Seen).
 
 p_first_key(<<$}, R/binary>>, Bin, P, Stack, St, Seen) ->
-    Cell = {?SSHAPEDOBJECT_TAG, ?PLAIN_EMPTY_SHAPE, object_proto(St), {}, #{}},
+    Cell = {?PLAIN_EMPTY_HELD, object_proto(St)},
     p_made(R, Bin, P + 1, Stack, St, Seen, Cell);
 p_first_key(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) -> ?SKIP_SPACE(p_first_key);
 p_first_key(R, Bin, P, Stack, St, Seen) -> p_key(R, Bin, P, [[], [] | Stack], St, Seen).
@@ -528,21 +532,17 @@ p_made(<<R/binary>>, Bin, P, Stack, St, Seen, Cell) when tuple_size(St) =:= ?AGE
     Id = element(?AGENT_NEXT_ID, St),
     St1 = ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell),
     St2 = case Cell of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _, _} when Len > 64 ->
+        {?SARRAY_TAG, {?VEC_TAG, Len, _, _, _, _}, _} when Len > 64 ->
             arc_rt_store_ffi:weighed(St1, Len);
         _ -> St1
     end,
-    p_next(R, Bin, P, Stack, St2, Seen, {?HANDLE_TAG, Id}).
+    p_next(R, Bin, P, Stack, St2, Seen, Id).
 
 object_proto(St) -> ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)).
 
 array_cell(St, Items) ->
-    Els = case Items of
-        [] -> ?ELEMS_NONE;
-        _ -> {?ELEMS_DENSE, arc_tree_array_ffi:from_list(Items)}
-    end,
-    {?SOBJECT_TAG, {?ARRAYOBJ_TAG, length(Items)},
-     ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)), #{}, [], Els, true}.
+    {?SARRAY_TAG, arc_tree_array_ffi:from_list(Items),
+     ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St))}.
 
 %% the cell for an object of entries that were read some other way
 parsed_object(St, Entries) -> parsed_object(Entries, St, [], []).
@@ -563,7 +563,7 @@ parsed_object([], St, Keys, Values) ->
 object_cell(St, Seen, Keys, Values) when length(Keys) =< ?MAX_SHAPE_SLOTS ->
     Step = iolist_to_binary(joined(Keys, [])),
     case ?SHAPED_NEXT(?STORED(?STORE_SHAPES, St), 0, Step) of
-        {Shape, Offs} -> {shaped_cell(St, Shape, Offs, Values), St, Seen};
+        {_, _} = Shape -> {shaped_cell(St, Shape, Values), St, Seen};
         miss -> new_keys(erlang:crc32(Step), St, Seen, Keys, Values)
     end;
 object_cell(St, Seen, Keys, Values) -> dict_cell(St, Seen, Keys, Values).
@@ -574,7 +574,7 @@ new_keys(Sum, St, Seen, Keys, Values) ->
     case Seen of
         #{Sum := true} ->
             case new_shape(St, Keys) of
-                {Shape, Offs, St1} -> {shaped_cell(St1, Shape, Offs, Values), St1, Seen};
+                {Shape, St1} -> {shaped_cell(St1, Shape, Values), St1, Seen};
                 miss -> dict_cell(St, Seen#{Sum := false}, Keys, Values)
             end;
         #{Sum := false} -> dict_cell(St, Seen, Keys, Values);
@@ -601,14 +601,14 @@ shape_keys([Text | Texts], Acc, Ids) ->
     end;
 shape_keys([], Acc, _) -> Acc.
 
-shaped_cell(St, Shape, Offs, Values) ->
-    {?SSHAPEDOBJECT_TAG, Shape, object_proto(St), list_to_tuple(lists:reverse(Values)), Offs}.
+shaped_cell(St, Shape, Values) ->
+    list_to_tuple([Shape, object_proto(St) | lists:reverse(Values)]).
 
 dict_cell(St, Seen, Keys, Values) when tuple_size(St) =:= ?AGENT_SIZE ->
     Entries = lists:reverse(lists:zip(Keys, Values)),
     case plain_props(Entries, element(?AGENT_PROP_SEQ, St), []) of
         {plain_props, Props, Seq} ->
-            {{?SOBJECT_TAG, ?ORDINARY, object_proto(St), Props, [], ?ELEMS_NONE, true},
+            {{?SOBJECT_TAG, ?ORDINARY, object_proto(St), Props, ?ELEMS_NONE, true},
              setelement(?AGENT_PROP_SEQ, St, Seq), Seen};
         props_miss -> miss
     end.

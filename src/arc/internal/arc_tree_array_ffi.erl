@@ -3,9 +3,9 @@
 %% trie invariant: every leaf below size except the hot one is in the trie
 -module(arc_tree_array_ffi).
 -compile({no_auto_import, [size/1]}).
--compile({inline, [in_map/2]}).
--export([new/0, from_list/1, from_map/2, from_lists/2, trie_from_list/1, repeated/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
-         reset/2, holds/2, sparse_fold/3, to_list/1, dense_list/2, append_list/2,
+-compile({inline, [in_map/2, in_node/2]}).
+-export([new/0, from_list/1, from_map/2, trie_from_list/1, filled/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
+         reset/2, holds/2, sparse_fold/3, to_list/1, settled/1, is_whole/1, dense_list/2, append_list/2, joined/2,
          range_list/3, drop_first/3, moved/2, prepend/3, splice/5]).
 
 %% how many empty slots to leave in front of N values, for the next to go in
@@ -50,14 +50,6 @@ in_map(I, M) ->
         _ -> ?HOLE
     end.
 
-%% with the values of both. A long list isn't copied for a few more to follow it
-from_lists(L, []) -> from_list(L);
-from_lists(L, More) ->
-    case length(L) of
-        N when N > ?FLAT_MAX, length(More) =< ?FANOUT -> append_list(build(L, N), More);
-        _ -> from_list(L ++ More)
-    end.
-
 %% for a list whose slots are written far more often than it is read whole
 trie_from_list(L) ->
     case length(L) of
@@ -65,16 +57,32 @@ trie_from_list(L) ->
         N -> build(L, N)
     end.
 
-%% N times X, for more than one leaf, in the memory of a leaf a level. X is past
-%% the end too, so this must not grow
-repeated(N, X) ->
-    Leaf = erlang:make_tuple(?FANOUT, X),
-    {S, Root} = repeated(N - 1, Leaf, 0),
-    {?VEC_TAG, N, S, Root, (N - 1) bsr ?LEVEL_BITS, Leaf}.
+%% Size times V, sharing all nodes that are alike. For slots that are written far
+%% more often than all of it is read, so it is flat only up to one leaf
+filled(Size, V) when Size =< ?FANOUT -> erlang:make_tuple(Size, V);
+filled(Size, V) ->
+    Full = erlang:make_tuple(?FANOUT, V),
+    Last = Size - 1,
+    {S, Root} = filled_root(Size, 0, Full, V),
+    {?VEC_TAG, Size, S, Root, Last bsr ?LEVEL_BITS, leaf(Last, S, Root)}.
 
-repeated(Last, Node, S) when Last bsr S < ?FANOUT -> {S, Node};
-repeated(Last, Node, S) ->
-    repeated(Last, erlang:make_tuple(?FANOUT, Node), S + ?LEVEL_BITS).
+filled_root(Size, S, Full, V) when Size > 1 bsl (S + ?LEVEL_BITS) ->
+    filled_root(Size, S + ?LEVEL_BITS, erlang:make_tuple(?FANOUT, Full), V);
+filled_root(Size, S, Full, V) -> {S, filled_node(Size, S, Full, V)}.
+
+%% the first Size slots under a node of which Full is a full one
+filled_node(Size, S, Full, _) when Size =:= 1 bsl (S + ?LEVEL_BITS) -> Full;
+filled_node(Size, 0, _, V) ->
+    erlang:make_tuple(?FANOUT, ?HOLE, [{I, V} || I <- lists:seq(1, Size)]);
+filled_node(Size, S, Full, V) ->
+    Child = element(1, Full),
+    Whole = [{I, Child} || I <- lists:seq(1, Size bsr S)],
+    case Size band ((1 bsl S) - 1) of
+        0 -> erlang:make_tuple(?FANOUT, ?HOLE, Whole);
+        Rest ->
+            Part = filled_node(Rest, S - ?LEVEL_BITS, Child, V),
+            erlang:make_tuple(?FANOUT, ?HOLE, [{(Size bsr S) + 1, Part} | Whole])
+    end.
 
 size({?VEC_TAG, Size, _, _, _, _}) -> Size;
 size(T) -> tuple_size(T).
@@ -101,10 +109,19 @@ get(I, V) ->
 %% the tuple that holds slot I, and the slot that it starts with
 run_at(I, {?VEC_TAG, _, _, _, HotIx, Hot}) when I bsr ?LEVEL_BITS =:= HotIx ->
     {HotIx bsl ?LEVEL_BITS, Hot};
+run_at(I, {?VEC_TAG, Size, 8, N, _, _}) when I < Size, I >= 0 ->
+    {I band bnot ?MASK, in_node((I bsr 4) band ?MASK, in_node(I bsr 8, N))};
 run_at(I, {?VEC_TAG, Size, S, N, _, _}) when I < Size, I >= 0 ->
     {I band bnot ?MASK, leaf(I, S, N)};
 run_at(I, T) when element(1, T) =/= ?VEC_TAG, I < tuple_size(T), I >= 0 -> {0, T};
 run_at(_, _) -> none.
+
+%% nodes with nothing in them may be a hole
+in_node(Ix, N) when is_tuple(N) ->
+    case element(Ix + 1, N) of
+        ?HOLE -> ?EMPTY;
+        Below -> Below
+    end.
 
 vget(I, 0, N) -> element((I band ?MASK) + 1, N);
 vget(I, 4, N) ->
@@ -240,7 +257,8 @@ resize({?VEC_TAG, Size, S, N, HotIx, Hot}, NewSize) when NewSize > 0 ->
     Ix = Last bsr ?LEVEL_BITS,
     case (Size - 1) bsr ?LEVEL_BITS of
         Ix when Ix =:= HotIx ->
-            {?VEC_TAG, NewSize, S, N, HotIx, clear_from(Hot, (Last band ?MASK) + 1)};
+            {?VEC_TAG, NewSize, S, N, HotIx,
+             clear_between(Hot, (Last band ?MASK) + 2, ((Size - 1) band ?MASK) + 1)};
         OldHi ->
             {S1, N1} = put_leaf(HotIx bsl ?LEVEL_BITS, Hot, S, N),
             N2 = case OldHi of
@@ -251,8 +269,13 @@ resize({?VEC_TAG, Size, S, N, HotIx, Hot}, NewSize) when NewSize > 0 ->
              clear_from(leaf(Last, S1, N2), (Last band ?MASK) + 1)}
     end;
 resize(T, NewSize) when NewSize >= tuple_size(T) -> T;
+resize(T, NewSize) when NewSize =:= tuple_size(T) - 1, NewSize >= 0 ->
+    erlang:delete_element(NewSize + 1, T);
 resize(T, NewSize) when NewSize >= 0 ->
     list_to_tuple(lists:sublist(tuple_to_list(T), NewSize)).
+
+clear_between(T, Ix, To) when Ix > To -> T;
+clear_between(T, Ix, To) -> clear_between(setelement(Ix, T, ?HOLE), Ix + 1, To).
 
 %% fills every slot from K + 1 on with holes
 clear_from(T, K) when K >= ?FANOUT -> T;
@@ -348,11 +371,19 @@ range_list(_, _, _) -> ?NONE.
 between({?VEC_TAG, _, _, _, HotIx, Hot}, Lo, Hi)
   when Lo bsr ?LEVEL_BITS =:= HotIx, Hi bsr ?LEVEL_BITS =:= HotIx ->
     slots(Hot, Lo band ?MASK, Hi band ?MASK, []);
+between({?VEC_TAG, _, _, _, _, _} = V, Lo, Hi) when Hi - Lo < ?FLAT_MAX ->
+    leaf_by_leaf(V, Lo, Hi, []);
 between({?VEC_TAG, _, _, _, _, _} = V, Lo, Hi) ->
     {?VEC_TAG, _, S, N, _, _} = settle(V),
     between(N, S, Lo, Hi, []);
 between(T, Lo, Hi) when Lo =:= 0, Hi + 1 =:= tuple_size(T) -> tuple_to_list(T);
 between(T, Lo, Hi) -> slots(T, Lo, Hi, []).
+
+leaf_by_leaf(V, Lo, Hi, Acc) when Lo =< Hi ->
+    {Start, Leaf} = run_at(Hi, V),
+    Acc1 = slots(Leaf, max(Lo - Start, 0), Hi - Start, Acc),
+    leaf_by_leaf(V, Lo, Start - 1, Acc1);
+leaf_by_leaf(_, _, _, Acc) -> Acc.
 
 % Lo and Hi count from the subtree's first slot
 between({V1, V2, V3, V4, V5, V6, V7, V8,
@@ -379,6 +410,55 @@ append_list({?VEC_TAG, Size, _, _, _, _} = V, L) ->
     V1;
 append_list(T, L) ->
     from_list(tuple_to_list(T) ++ L).
+
+%% A with the values of L after its own
+joined(A, []) -> A;
+joined({?VEC_TAG, Size, _, _, _, _} = A, L) ->
+    case is_shorter(L, Size bsr 3) of
+        true -> append_list(A, L);
+        false -> from_list(to_list(A) ++ L)
+    end;
+joined(T, [V]) when tuple_size(T) < ?FLAT_MAX -> erlang:append_element(T, V);
+joined(A, L) -> from_list(tuple_to_list(A) ++ L).
+
+is_shorter(_, 0) -> false;
+is_shorter([_ | L], Most) -> is_shorter(L, Most - 1);
+is_shorter([], _) -> true.
+
+%% whether no slot is a hole
+is_whole({?VEC_TAG, Size, S, N, HotIx, Hot}) ->
+    {S1, N1} = put_leaf(HotIx bsl ?LEVEL_BITS, Hot, S, N),
+    is_whole(N1, S1, Size);
+is_whole(T) -> is_set(T, tuple_size(T)).
+
+%% the first Size slots under a node
+is_whole(_, _, Size) when Size =< 0 -> true;
+is_whole(N, _, _) when not is_tuple(N) -> false;
+is_whole(N, ?LEVEL_BITS, Size) -> are_set(tuple_to_list(N), Size);
+is_whole(N, 0, Size) -> is_set(N, min(Size, ?FANOUT));
+is_whole(N, S, Size) ->
+    is_whole(element(1, N), S - ?LEVEL_BITS, min(Size, 1 bsl S))
+        andalso are_whole(N, 2, S, Size - (1 bsl S)).
+
+are_whole(N, Ix, S, Size) when Ix =< ?FANOUT, Size > 0 ->
+    is_whole(element(Ix, N), S - ?LEVEL_BITS, min(Size, 1 bsl S))
+        andalso are_whole(N, Ix + 1, S, Size - (1 bsl S));
+are_whole(_, _, _, _) -> true.
+
+%% the first Size slots of leaves side by side
+are_set([{V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16} | Leaves], Size)
+  when Size >= ?FANOUT,
+       V1 =/= ?HOLE, V2 =/= ?HOLE, V3 =/= ?HOLE, V4 =/= ?HOLE,
+       V5 =/= ?HOLE, V6 =/= ?HOLE, V7 =/= ?HOLE, V8 =/= ?HOLE,
+       V9 =/= ?HOLE, V10 =/= ?HOLE, V11 =/= ?HOLE, V12 =/= ?HOLE,
+       V13 =/= ?HOLE, V14 =/= ?HOLE, V15 =/= ?HOLE, V16 =/= ?HOLE ->
+    are_set(Leaves, Size - ?FANOUT);
+are_set([Leaf | _], Size) when Size > 0, Size < ?FANOUT, is_tuple(Leaf) -> is_set(Leaf, Size);
+are_set(_, Size) -> Size =< 0.
+
+is_set(T, I) when I > 8, I =:= tuple_size(T) -> not lists:member(?HOLE, tuple_to_list(T));
+is_set(_, 0) -> true;
+is_set(T, I) -> element(I, T) =/= ?HOLE andalso is_set(T, I - 1).
 
 %% the rest is for values that begin at slot Off, with only holes before it, and
 %% gives {Off, A} again
@@ -433,6 +513,9 @@ splice(Off, A, Start, Count, Items) ->
 split(0, L, Acc) -> {lists:reverse(Acc), L};
 split(N, [V | L], Acc) -> split(N - 1, L, [V | Acc]);
 split(N, [], Acc) -> split(N - 1, [], [?HOLE | Acc]).
+
+%% how far to shift an index for the root of a trie with every leaf in it, and that
+settled({?VEC_TAG, _, S, N, HotIx, Hot}) -> put_leaf(HotIx bsl ?LEVEL_BITS, Hot, S, N).
 
 to_list({?VEC_TAG, 0, _, _, _, _}) -> [];
 to_list({?VEC_TAG, Size, _, _, _, _} = V) -> between(V, 0, Size - 1);

@@ -1,5 +1,5 @@
 import arc/bytecode/error_kind.{RangeError, TypeError}
-import arc/bytecode/key
+import arc/bytecode/key.{type PropertyKey}
 import arc/bytecode/names
 import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/async as rt_async
@@ -21,20 +21,18 @@ import arc/rt/types.{
   type Agent, type ArrayIterKind, type BuiltinPair, type ConcatItem,
   type GeneratorState, type Handle, type HelperBody, type IteratorHelperKind,
   type IteratorNative, type IteratorRecord, type JsVal, type NativeToken,
-  type ObjKind, type ObjectKey, type Undersized, type ZipMember, type ZipMode,
-  AllowPartial, ArrayIterEntries, ArrayIterKeys, ArrayIterValues, ArrayIterator,
-  ArrayObj, AsyncFromSyncClose, AsyncFromSyncNext, AsyncFromSyncReturn,
-  AsyncFromSyncThrow, AsyncFromSyncUnwrap, ClassicHelper, ConcatHelper,
-  ConcatItem, GenCompleted, GenExecuting, GenSuspendedStart, GenSuspendedYield,
-  HelperChunks, HelperDrop, HelperFilter, HelperFlatMap, HelperMap, HelperTake,
-  HelperWindows, IteratorConstructor, IteratorHelperObj, IteratorN, JFloat, JInt,
-  JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr, KUndef, MapIterator,
-  NoElements, OnlyFull, Ordinary, PromiseFinallyValueThunk, PromiseN, ReturnThis,
-  SObject, SetIterator, StringIterator, StringKey, SymbolKey, TypedArrayObj,
-  WrapForValidIteratorObj, ZipExhausted, ZipHelper, ZipLongest, ZipOpen,
-  ZipShortest, ZipStrict, classify, mk_bool, mk_int, mk_object, mk_string,
-  mk_undefined, symbol_async_dispose, symbol_async_iterator, symbol_dispose,
-  symbol_iterator, symbol_to_string_tag,
+  type ObjKind, type Undersized, type ZipMember, type ZipMode, AllowPartial,
+  ArrayIterEntries, ArrayIterKeys, ArrayIterValues, ArrayIterator, ArrayObj,
+  AsyncFromSyncClose, AsyncFromSyncNext, AsyncFromSyncReturn, AsyncFromSyncThrow,
+  AsyncFromSyncUnwrap, ClassicHelper, ConcatHelper, ConcatItem, GenCompleted,
+  GenExecuting, GenSuspendedStart, GenSuspendedYield, HelperChunks, HelperDrop,
+  HelperFilter, HelperFlatMap, HelperMap, HelperTake, HelperWindows,
+  IteratorConstructor, IteratorHelperObj, IteratorN, JFloat, JInt, JNan, JNegInf,
+  JPosInf, KHandle, KNull, KNum, KStr, KUndef, MapIterator, NoElements, OnlyFull,
+  Ordinary, PromiseFinallyValueThunk, PromiseN, ReturnThis, SObject, SetIterator,
+  StringIterator, TypedArrayObj, WrapForValidIteratorObj, ZipExhausted,
+  ZipHelper, ZipLongest, ZipOpen, ZipShortest, ZipStrict, classify, mk_bool,
+  mk_int, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -80,8 +78,8 @@ pub fn init(
     )
   let #(iterator_proto, st) =
     alloc_proto_with_symbols(st, object_proto, [
-      #(symbol_iterator, iter_sym_fn),
-      #(symbol_dispose, dispose_fn),
+      #(names.symbol_iterator, iter_sym_fn),
+      #(names.symbol_dispose, dispose_fn),
     ])
   let #(array_iter_proto, st) =
     alloc_iter_proto(
@@ -133,8 +131,8 @@ pub fn init(
     )
   let #(async_iterator_proto, st) =
     alloc_proto_with_symbols(st, object_proto, [
-      #(symbol_async_iterator, async_sym_fn),
-      #(symbol_async_dispose, async_dispose_fn),
+      #(names.symbol_async_iterator, async_sym_fn),
+      #(names.symbol_async_dispose, async_dispose_fn),
     ])
   let #(async_from_sync_methods, st) =
     common.alloc_methods(st, fn_proto, [
@@ -207,7 +205,7 @@ pub fn init(
     common.add_symbol_property(
       st,
       iterator_proto,
-      symbol_to_string_tag,
+      names.symbol_to_string_tag,
       tag_acc,
     )
   let #(helper_methods, st) =
@@ -257,9 +255,9 @@ pub fn init(
 fn alloc_proto_with_symbols(
   st: Agent,
   parent: Handle,
-  methods: List(#(types.SymbolId, Handle)),
+  methods: List(#(PropertyKey, Handle)),
 ) -> #(Handle, Agent) {
-  let #(st, symbol_props) = {
+  let #(st, props) = {
     use st, #(sym, fn_h) <- list.map_fold(methods, st)
     let #(prop, st) = rt_store.builtin_property(st, mk_object(fn_h))
     #(st, #(sym, prop))
@@ -270,8 +268,7 @@ fn alloc_proto_with_symbols(
       SObject(
         kind: Ordinary,
         proto: Some(parent),
-        props: prop_map.new(),
-        symbol_props:,
+        props: prop_map.from_list(props),
         elements: NoElements,
         extensible: integrity.True,
       ),
@@ -383,11 +380,7 @@ fn array_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
             ArrayIterKeys -> #(mk_int(index), st)
             _ -> {
               let #(elem, st) =
-                rt_obj.get_prop(
-                  st,
-                  mk_object(target),
-                  StringKey(key.index(index)),
-                )
+                rt_obj.get_prop(st, mk_object(target), key.index(index))
               case kind {
                 ArrayIterValues -> #(elem, st)
                 ArrayIterEntries -> alloc_pair(st, mk_int(index), elem)
@@ -427,20 +420,13 @@ fn require_array_iter(
 fn array_source_length(st: Agent, target: Handle) -> #(Int, Agent) {
   case rt_store.cell_get(st, target) {
     SObject(kind: ArrayObj(length:), ..) -> #(length, st)
-    SObject(kind: TypedArrayObj(buffer:, elem_kind:, byte_offset:, length:), ..) ->
-      case
-        buffer.typed_array_iter_length(
-          st,
-          buffer,
-          elem_kind,
-          byte_offset,
-          length,
-        )
-      {
-        Ok(len) -> #(len, st)
-        Error(err) ->
-          rt_val.throw_type_error(st, buffer.view_witness_error_message(err))
-      }
+    SObject(
+      kind: TypedArrayObj(buffer: b, elem_kind:, byte_offset:, length:),
+      ..,
+    ) -> #(
+      buffer.typed_array_length_or_throw(st, b, elem_kind, byte_offset, length),
+      st,
+    )
     _ -> {
       let #(len, st) =
         rt_abstract_ops.length_of_array_like(st, mk_object(target))
@@ -499,6 +485,10 @@ fn yield_step(step: #(Option(JsVal), Agent)) -> #(JsVal, Agent) {
     #(Some(v), st) -> iter_yield(st, v)
     #(None, st) -> iter_done(st)
   }
+}
+
+fn yielding(step: fn() -> #(Option(JsVal), Agent)) -> #(JsVal, Agent) {
+  yield_step(step())
 }
 
 fn iter_done(st: Agent) -> #(JsVal, Agent) {
@@ -564,7 +554,7 @@ pub fn dispatch_construct(
 
 fn same_handle(a: JsVal, b: JsVal) -> Bool {
   case classify(a), classify(b) {
-    KHandle(ha), KHandle(hb) -> ha.id == hb.id
+    KHandle(ha), KHandle(hb) -> ha == hb
     _, _ -> False
   }
 }
@@ -723,6 +713,24 @@ const helper_running_err = "Iterator Helper is currently being iterated"
 // §27.1.4.1
 fn helper_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   use helper_h, gen_state, body <- require_helper(st, this)
+  use <- yielding
+  helper_resumed(st, helper_h, gen_state, body)
+}
+
+// the same for who wouldn't show anyone the result; called by name from iter_protocol
+pub fn helper_step(st: Agent, helper_h: Handle) -> #(Option(JsVal), Agent) {
+  let assert SObject(kind: IteratorHelperObj(gen_state:, body:), ..) =
+    rt_store.cell_get(st, helper_h)
+    as "helper_step: handle is not an iterator helper"
+  helper_resumed(st, helper_h, gen_state, body)
+}
+
+fn helper_resumed(
+  st: Agent,
+  helper_h: Handle,
+  gen_state: GeneratorState,
+  body: HelperBody,
+) -> #(Option(JsVal), Agent) {
   use st <- resume(st, helper_h, gen_state)
   case body {
     ClassicHelper(kind:, underlying:, counter:) ->
@@ -755,11 +763,11 @@ fn resume(
   st: Agent,
   helper_h: Handle,
   gen_state: GeneratorState,
-  body: fn(Agent) -> #(JsVal, Agent),
-) -> #(JsVal, Agent) {
+  body: fn(Agent) -> #(Option(JsVal), Agent),
+) -> #(Option(JsVal), Agent) {
   case gen_state {
     GenExecuting -> rt_val.throw_type_error(st, helper_running_err)
-    GenCompleted -> iter_done(st)
+    GenCompleted -> #(None, st)
     GenSuspendedStart | GenSuspendedYield -> {
       let st = set_gen_state(st, helper_h, GenExecuting)
       let #(out, st) = rt_call.try_run(st, body)
@@ -777,11 +785,11 @@ fn resume_abrupt(
   st: Agent,
   helper_h: Handle,
   gen_state: GeneratorState,
-  body: fn(Agent) -> #(JsVal, Agent),
-) -> #(JsVal, Agent) {
+  body: fn(Agent) -> #(Option(JsVal), Agent),
+) -> #(Option(JsVal), Agent) {
   case gen_state {
     GenExecuting -> rt_val.throw_type_error(st, helper_running_err)
-    GenCompleted -> iter_done(st)
+    GenCompleted -> #(None, st)
     GenSuspendedStart -> body(set_gen_state(st, helper_h, GenCompleted))
     GenSuspendedYield -> body(set_gen_state(st, helper_h, GenExecuting))
   }
@@ -821,7 +829,7 @@ fn classic_helper_next(
   kind: IteratorHelperKind,
   underlying: IteratorRecord,
   counter: Int,
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   case kind {
     HelperMap(func:) -> step_map(st, helper_h, underlying, func, counter)
     HelperFilter(func:) -> step_filter(st, helper_h, underlying, func, counter)
@@ -840,6 +848,7 @@ fn classic_helper_next(
 // §27.1.4.2
 fn helper_return(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   use helper_h, gen_state, body <- require_helper(st, this)
+  use <- yielding
   use st <- resume_abrupt(st, helper_h, gen_state)
   case body {
     ClassicHelper(kind:, underlying:, counter: _) ->
@@ -854,7 +863,7 @@ fn classic_helper_return(
   helper_h: Handle,
   kind: IteratorHelperKind,
   underlying: IteratorRecord,
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   let #(inner_res, st) = case kind {
     HelperFlatMap(inner: Some(inner), func: _) ->
       close_normal_catch(st, inner.iterator)
@@ -871,7 +880,7 @@ fn classic_helper_return(
   case inner_res, outer_res {
     Error(e), _ -> rt_store.throw(st, e)
     _, Error(e) -> rt_store.throw(st, e)
-    Ok(Nil), Ok(Nil) -> iter_done(st)
+    Ok(Nil), Ok(Nil) -> #(None, st)
   }
 }
 
@@ -881,7 +890,7 @@ fn step_map(
   underlying: IteratorRecord,
   func: JsVal,
   count: Int,
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   use step, st <- after_step(st, helper_h, underlying)
   case step {
     None -> finish(st, helper_h)
@@ -889,7 +898,7 @@ fn step_map(
       let st = write_counter(st, helper_h, count + 1)
       let idx = mk_int(count)
       case rt_call.try_call(st, func, mk_undefined(), [v, idx]) {
-        #(rt_call.NormalCompletion(mapped), st) -> iter_yield(st, mapped)
+        #(rt_call.NormalCompletion(mapped), st) -> #(Some(mapped), st)
         #(rt_call.ThrowCompletion(thrown), st) ->
           close_throw_done(st, helper_h, underlying, thrown)
       }
@@ -903,7 +912,7 @@ fn step_filter(
   underlying: IteratorRecord,
   func: JsVal,
   count: Int,
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   use step, st <- after_step(st, helper_h, underlying)
   case step {
     None -> finish(st, helper_h)
@@ -915,7 +924,7 @@ fn step_filter(
           close_throw_done(st, helper_h, underlying, thrown)
         #(rt_call.NormalCompletion(selected), st) ->
           case rt_val.to_boolean(selected) {
-            True -> iter_yield(st, v)
+            True -> #(Some(v), st)
             False -> step_filter(st, helper_h, underlying, func, count + 1)
           }
       }
@@ -928,7 +937,7 @@ fn step_take(
   helper_h: Handle,
   underlying: IteratorRecord,
   remaining: Int,
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   case remaining <= 0 {
     True -> {
       let #(close_res, st) = close_normal_catch(st, underlying.iterator)
@@ -940,7 +949,7 @@ fn step_take(
         None -> finish(st, helper_h)
         Some(v) -> {
           let st = write_kind(st, helper_h, HelperTake(remaining - 1))
-          iter_yield(st, v)
+          #(Some(v), st)
         }
       }
     }
@@ -952,7 +961,7 @@ fn step_drop(
   helper_h: Handle,
   underlying: IteratorRecord,
   remaining: Int,
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   use step, st <- after_step(st, helper_h, underlying)
   case step {
     None -> finish(st, helper_h)
@@ -962,7 +971,7 @@ fn step_drop(
           let st = write_kind(st, helper_h, HelperDrop(remaining - 1))
           step_drop(st, helper_h, underlying, remaining - 1)
         }
-        False -> iter_yield(st, v)
+        False -> #(Some(v), st)
       }
   }
 }
@@ -974,7 +983,7 @@ fn step_flat_map(
   func: JsVal,
   inner: Option(IteratorRecord),
   count: Int,
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   case inner {
     Some(inner_rec) -> {
       let #(step, st) =
@@ -984,7 +993,7 @@ fn step_flat_map(
       case step {
         ThrowCompletion(thrown) ->
           close_throw_done(st, helper_h, underlying, thrown)
-        NormalCompletion(Some(v)) -> iter_yield(st, v)
+        NormalCompletion(Some(v)) -> #(Some(v), st)
         NormalCompletion(None) -> {
           let st = write_kind(st, helper_h, HelperFlatMap(func:, inner: None))
           step_flat_map(st, helper_h, underlying, func, None, count)
@@ -1047,7 +1056,7 @@ fn step_chunks(
   size: Int,
   buffer: List(JsVal),
   filled: Int,
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   use step, st <- after_step(st, helper_h, underlying)
   case step, buffer {
     None, [] -> finish(st, helper_h)
@@ -1067,7 +1076,7 @@ fn step_windows(
   undersized: Undersized,
   buffer: List(JsVal),
   filled: Int,
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   use step, st <- after_step(st, helper_h, underlying)
   case step, undersized {
     None, AllowPartial if 0 < filled && filled < size ->
@@ -1096,9 +1105,9 @@ fn step_windows(
   }
 }
 
-fn yield_list(st: Agent, values: List(JsVal)) -> #(JsVal, Agent) {
+fn yield_list(st: Agent, values: List(JsVal)) -> #(Option(JsVal), Agent) {
   let #(arr, st) = realm_ops.alloc_array(st, values)
-  iter_yield(st, mk_object(arr))
+  #(Some(mk_object(arr)), st)
 }
 
 fn wrap_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
@@ -1413,7 +1422,7 @@ fn ignore_proto_setter(
   let proto = st.realm.iterator.prototype
   case classify(this) {
     KHandle(h) ->
-      case h.id == proto.id {
+      case h == proto {
         True ->
           rt_val.throw_type_error(
             st,
@@ -1422,8 +1431,8 @@ fn ignore_proto_setter(
         False -> {
           let val = first_arg_or_undefined(args)
           let key = case which {
-            IgnoreSetCtor -> StringKey(names.constructor)
-            IgnoreSetTag -> SymbolKey(symbol_to_string_tag)
+            IgnoreSetCtor -> names.constructor
+            IgnoreSetTag -> names.symbol_to_string_tag
           }
           let #(ok, st) =
             rt_obj.define_own_data(
@@ -1517,8 +1526,8 @@ fn after_step(
   st: Agent,
   helper_h: Handle,
   rec: IteratorRecord,
-  cont: fn(Option(JsVal), Agent) -> #(JsVal, Agent),
-) -> #(JsVal, Agent) {
+  cont: fn(Option(JsVal), Agent) -> #(Option(JsVal), Agent),
+) -> #(Option(JsVal), Agent) {
   let #(step, st) =
     rt_call.try_run(st, fn(st) { iter_protocol.iterator_step_value(st, rec) })
   case step {
@@ -1527,8 +1536,8 @@ fn after_step(
   }
 }
 
-fn finish(st: Agent, helper_h: Handle) -> #(JsVal, Agent) {
-  iter_done(mark_done(st, helper_h))
+fn finish(st: Agent, helper_h: Handle) -> #(Option(JsVal), Agent) {
+  #(None, mark_done(st, helper_h))
 }
 
 fn close_throw_done(
@@ -1600,11 +1609,11 @@ fn finish_after_close(
   st: Agent,
   helper_h: Handle,
   close_res: Result(Nil, JsVal),
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   let st = mark_done(st, helper_h)
   case close_res {
     Error(e) -> rt_store.throw(st, e)
-    Ok(Nil) -> iter_done(st)
+    Ok(Nil) -> #(None, st)
   }
 }
 
@@ -1670,14 +1679,13 @@ fn zip_options(
   case classify(options) {
     KUndef -> #(ShortestOption, st)
     KHandle(_) -> {
-      let #(mode_v, st) = rt_obj.get_prop(st, options, StringKey(names.mode))
+      let #(mode_v, st) = rt_obj.get_prop(st, options, names.mode)
       case classify(mode_v) {
         KUndef -> #(ShortestOption, st)
         KStr("shortest") -> #(ShortestOption, st)
         KStr("strict") -> #(StrictOption, st)
         KStr("longest") -> {
-          let #(pad, st) =
-            rt_obj.get_prop(st, options, StringKey(names.padding))
+          let #(pad, st) = rt_obj.get_prop(st, options, names.padding)
           case classify(pad) {
             KUndef | KHandle(_) -> #(LongestOption(padding: pad), st)
             _ ->
@@ -1796,10 +1804,10 @@ fn zip_keyed_collect(
   st: Agent,
   iterables: JsVal,
   iterables_h: Handle,
-  keys_left: List(ObjectKey),
-  keys_acc: List(ObjectKey),
+  keys_left: List(PropertyKey),
+  keys_acc: List(PropertyKey),
   iters_acc: List(IteratorRecord),
-) -> #(#(List(ObjectKey), List(IteratorRecord)), Agent) {
+) -> #(#(List(PropertyKey), List(IteratorRecord)), Agent) {
   case keys_left {
     [] -> #(#(list.reverse(keys_acc), list.reverse(iters_acc)), st)
     [key, ..rest] -> {
@@ -1863,7 +1871,7 @@ fn zip_keyed_collect(
 fn zip_keyed_padding(
   st: Agent,
   padding_option: JsVal,
-  keys: List(ObjectKey),
+  keys: List(PropertyKey),
   iters: List(IteratorRecord),
 ) -> #(List(JsVal), Agent) {
   case classify(padding_option) {
@@ -1879,7 +1887,7 @@ fn zip_keyed_padding_loop(
   st: Agent,
   padding_option: JsVal,
   opened: List(JsVal),
-  keys_left: List(ObjectKey),
+  keys_left: List(PropertyKey),
   acc: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   case keys_left {
@@ -1898,7 +1906,7 @@ fn alloc_zip(
   iters: List(IteratorRecord),
   mode: ZipMode,
   padding: List(JsVal),
-  keys: Option(List(ObjectKey)),
+  keys: Option(List(PropertyKey)),
 ) -> #(JsVal, Agent) {
   let assert Ok(paired) = list.strict_zip(iters, padding)
     as "Iterator.zip padding must have one entry per iterator"
@@ -1915,8 +1923,8 @@ fn zip_next(
   helper_h: Handle,
   members: List(ZipMember),
   mode: ZipMode,
-  keys: Option(List(ObjectKey)),
-) -> #(JsVal, Agent) {
+  keys: Option(List(PropertyKey)),
+) -> #(Option(JsVal), Agent) {
   case members {
     [] -> finish(st, helper_h)
     _ -> zip_round(st, helper_h, mode, keys, [], members, [])
@@ -1927,11 +1935,11 @@ fn zip_round(
   st: Agent,
   helper_h: Handle,
   mode: ZipMode,
-  keys: Option(List(ObjectKey)),
+  keys: Option(List(PropertyKey)),
   prev: List(ZipMember),
   rest: List(ZipMember),
   results: List(JsVal),
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   case rest {
     [] ->
       zip_emit(st, helper_h, keys, list.reverse(prev), list.reverse(results))
@@ -1997,7 +2005,7 @@ fn zip_strict_check(
   st: Agent,
   helper_h: Handle,
   rest: List(ZipMember),
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   case rest {
     [] -> finish(st, helper_h)
     [ZipExhausted(padding: _), ..tail] -> zip_strict_check(st, helper_h, tail)
@@ -2021,7 +2029,7 @@ fn zip_strict_throw(
   st: Agent,
   helper_h: Handle,
   open: List(JsVal),
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   let #(terr, st) =
     rt_val.new_error(
       st,
@@ -2034,26 +2042,26 @@ fn zip_strict_throw(
 fn zip_emit(
   st: Agent,
   helper_h: Handle,
-  keys: Option(List(ObjectKey)),
+  keys: Option(List(PropertyKey)),
   members: List(ZipMember),
   results: List(JsVal),
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   let st = zip_write_members(st, helper_h, members)
   case keys {
     None -> {
       let #(arr, st) = realm_ops.alloc_array(st, results)
-      iter_yield(st, mk_object(arr))
+      #(Some(mk_object(arr)), st)
     }
     Some(ks) -> {
       let #(obj, st) = alloc_zip_keyed_result(st, ks, results)
-      iter_yield(st, mk_object(obj))
+      #(Some(mk_object(obj)), st)
     }
   }
 }
 
 fn alloc_zip_keyed_result(
   st: Agent,
-  keys: List(ObjectKey),
+  keys: List(PropertyKey),
   results: List(JsVal),
 ) -> #(Handle, Agent) {
   let #(h, st) = rt_obj.new_object(st, None)
@@ -2080,7 +2088,7 @@ fn zip_return(
   st: Agent,
   helper_h: Handle,
   members: List(ZipMember),
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   let #(close_res, st) = close_all_normal(st, open_members(members))
   finish_after_close(st, helper_h, close_res)
 }
@@ -2179,8 +2187,7 @@ fn concat_validate(
     [item, ..rest] ->
       case classify(item) {
         KHandle(_) -> {
-          let #(method, st) =
-            rt_obj.get_prop(st, item, SymbolKey(symbol_iterator))
+          let #(method, st) = rt_obj.get_prop(st, item, names.symbol_iterator)
           case classify(method) {
             KUndef | KNull ->
               rt_val.throw_type_error(
@@ -2216,7 +2223,7 @@ fn concat_next(
   helper_h: Handle,
   remaining: List(ConcatItem),
   inner: Option(IteratorRecord),
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   case inner {
     Some(inner_rec) -> {
       let #(step, st) =
@@ -2226,7 +2233,7 @@ fn concat_next(
       case step {
         ThrowCompletion(thrown) ->
           rt_store.throw(concat_mark_done(st, helper_h), thrown)
-        NormalCompletion(Some(v)) -> iter_yield(st, v)
+        NormalCompletion(Some(v)) -> #(Some(v), st)
         NormalCompletion(None) -> {
           let st = concat_write(st, helper_h, remaining, None)
           concat_open_next(st, helper_h, remaining)
@@ -2241,9 +2248,9 @@ fn concat_open_next(
   st: Agent,
   helper_h: Handle,
   remaining: List(ConcatItem),
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   case remaining {
-    [] -> iter_done(concat_mark_done(st, helper_h))
+    [] -> #(None, concat_mark_done(st, helper_h))
     [ConcatItem(open_method: method, iterable:), ..rest] ->
       case rt_call.try_call(st, method, iterable, []) {
         #(rt_call.ThrowCompletion(thrown), st) ->
@@ -2274,7 +2281,7 @@ fn concat_return(
   st: Agent,
   helper_h: Handle,
   inner: Option(IteratorRecord),
-) -> #(JsVal, Agent) {
+) -> #(Option(JsVal), Agent) {
   let #(close_res, st) = case inner {
     Some(inner_rec) -> close_normal_catch(st, inner_rec.iterator)
     None -> #(Ok(Nil), st)

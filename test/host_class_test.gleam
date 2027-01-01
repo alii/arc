@@ -4,8 +4,7 @@ import arc/host.{type Context, Context}
 import arc/module/loader
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
-  type JsVal, JFloat, KNum, KStr, StringKey, mk_int, mk_object, mk_string,
-  mk_undefined,
+  type JsVal, JFloat, KNum, KStr, mk_int, mk_object, mk_string, mk_undefined,
 }
 import gleam/option.{Some}
 import rt_helpers
@@ -15,7 +14,7 @@ fn get(
   recv: JsVal,
   name: String,
 ) -> #(JsVal, Context(host)) {
-  let #(v, st) = rt_obj.get_prop(ctx.agent, recv, StringKey(named(name)))
+  let #(v, st) = rt_obj.get_prop(ctx.agent, recv, named(name))
   #(v, Context(..ctx, agent: st))
 }
 

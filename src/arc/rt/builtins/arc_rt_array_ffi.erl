@@ -1,48 +1,72 @@
 %% array kernels. an export may return miss
 -module(arc_rt_array_ffi).
 -export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, pop/2, join/3, join_long/4,
-         scan_whole_array/4]).
+         scan_whole_array/4, chain_free/5, chain_index_range_plain/4]).
 
 -include("../arc_rt_layout.hrl").
 -compile({inline, [elem_at/2]}).
+
+%% a number that == compares right with any value. A whole float past the safe
+%% integers could be equal to an object's id
+-define(IS_NEAR(S),
+        (is_number(S) andalso S >= -?MAX_SAFE_INT andalso S =< ?MAX_SAFE_INT)).
+%% the slots of a leaf of arc_tree_array_ffi
+-define(RUN, 16).
+-define(ENDS(V, Equals, S), (V =:= ?ELEMS_HOLE orelse V Equals S)).
+-define(ANY_ENDS(Equals, S),
+        (?ENDS(A, Equals, S) orelse ?ENDS(B, Equals, S) orelse ?ENDS(C, Equals, S)
+         orelse ?ENDS(D, Equals, S) orelse ?ENDS(E, Equals, S) orelse ?ENDS(F, Equals, S)
+         orelse ?ENDS(G, Equals, S) orelse ?ENDS(H, Equals, S) orelse ?ENDS(I, Equals, S)
+         orelse ?ENDS(J, Equals, S) orelse ?ENDS(K, Equals, S) orelse ?ENDS(L, Equals, S)
+         orelse ?ENDS(M, Equals, S) orelse ?ENDS(N, Equals, S) orelse ?ENDS(O, Equals, S)
+         orelse ?ENDS(P, Equals, S))).
 
 elem_at(Els, Idx) -> ?ELEM_AT(Els, Idx).
 
 index_range_plain(St, Props, Proto, Start, Count) ->
     (not props_have_index(Props, Start, Count))
-        andalso chain_index_range_plain(element(?AGENT_CELLS, St),
-                           Proto, Start, Count).
+        andalso chain_index_range_plain(St, Proto, Start, Count).
 
-chain_index_range_plain(_, ?NONE, _, _) -> true;
-chain_index_range_plain(Cells, {?SOME, {?HANDLE_TAG, Id}}, Start, Count) ->
+chain_index_range_plain(St, Proto, Start, Count) ->
+    Memo = element(?STOREMETA_PLAIN_INDEX_PROTOS, ?STORED(?STORE_META, St)),
+    chain_plain(element(?AGENT_CELLS, St), Memo, Proto, Start, Count).
+
+chain_plain(_, _, ?NONE, _, _) -> true;
+chain_plain(Cells, Memo, {?SOME, Id}, Start, Count) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, Proto, _, _, _, _}
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, Proto, _, _, _}
           when Start >= Length ->
-            chain_index_range_plain(Cells, Proto, Start, Count);
-        {?SOBJECT_TAG, Kind, Proto, Props, _, Els, _} ->
+            chain_plain(Cells, Memo, Proto, Start, Count);
+        {?SOBJECT_TAG, Kind, Proto, Props, Els, _} ->
             case Kind of
                 _ when element(1, Kind) =:= ?PROXYOBJ_TAG -> false;
                 {?STRINGOBJ_TAG, S} when S =/= <<>> -> false;
                 _ ->
                     (Els =:= ?ELEMS_NONE
                         orelse not elements_have_index(Els, Start, Count))
-                    andalso (not props_have_index(Props, Start, Count))
-                    andalso chain_index_range_plain(Cells, Proto, Start, Count)
+                    andalso (arc_rt_obj_ffi:known_without_index(Memo, Id, Props)
+                        orelse not props_have_index(Props, Start, Count))
+                    andalso chain_plain(Cells, Memo, Proto, Start, Count)
             end;
-        Shaped when element(1, Shaped) =:= ?SSHAPEDOBJECT_TAG ->
-            chain_index_range_plain(Cells, element(?SSHAPEDOBJECT_PROTO, Shaped), Start, Count);
-        _ -> true
+        Shaped when ?IS_SHAPED(Shaped) ->
+            chain_plain(Cells, Memo, ?SHAPED_PROTO(Shaped), Start, Count);
+        {?SARRAY_TAG, Items, Proto} ->
+            (Start >= ?ITEM_COUNT(Items)
+                orelse not elements_have_index({?ELEMS_DENSE, Items}, Start, Count))
+            andalso chain_plain(Cells, Memo, Proto, Start, Count);
+        %% arguments and functions have a cell of their own, and may have indices
+        _ -> false
     end.
 
 props_have_index(Props, Start, 1) -> is_map_key(?INDEX_SLOT(Start), Props);
 props_have_index(_, _, Count) when Count =< 0 -> false;
 props_have_index(Props, _, _) when map_size(Props) =:= 0 -> false;
-props_have_index(Props, _, Count) when Count > 4 -> any_index_key(maps:next(maps:iterator(Props)));
+props_have_index(Props, _, Count) when Count > 4 -> any_index_key(maps:keys(Props));
 props_have_index(Props, Start, Count) -> probe_keys(Props, Start, Start + Count).
 
-any_index_key(none) -> false;
-any_index_key({Slot, _, _}) when Slot < 0 -> true;
-any_index_key({_, _, I}) -> any_index_key(maps:next(I)).
+any_index_key([Slot | _]) when ?IS_INDEX_SLOT(Slot) -> true;
+any_index_key([_ | Slots]) -> any_index_key(Slots);
+any_index_key([]) -> false.
 
 probe_keys(_, Idx, End) when Idx >= End -> false;
 probe_keys(Props, Idx, End) ->
@@ -67,9 +91,11 @@ probe_sparse(M, Idx, End) ->
     is_map_key(Idx, M) orelse probe_sparse(M, Idx + 1, End).
 
 %% a whole array with no properties of its own; a hole means take the long way
-scan_whole_array(St, {?HANDLE_TAG, Id}, Search, Eq) ->
+scan_whole_array(St, Id, Search, Eq) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, _, Els, _}
+        {?SARRAY_TAG, Items, _} ->
+            scan_forward({?ELEMS_DENSE, Items}, Search, 0, ?ITEM_COUNT(Items), Eq);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, Els, _}
           when map_size(Props) =:= 0 ->
             scan_forward(Els, Search, 0, Length, Eq);
         _ -> {hole_at, 0}
@@ -78,21 +104,58 @@ scan_whole_array(_, _, _, _) -> {hole_at, 0}.
 
 %% how Search compares is settled once: a number by ==, nan by the mode,
 %% anything else by =:=, save long text
-scan_forward(Els, Search, Idx, End, _) when is_number(Search) ->
-    forward_number(Els, Search, Idx, End);
 scan_forward(Els, js_nan, Idx, End, strict) ->
     forward_hole(Els, Idx, End);
 scan_forward(Els, {?STR_TAG, Text, _, _} = Search, Idx, End, _) when not ?IS_ONE_TERM(Search) ->
     forward_text(Els, Text, Idx, End);
+scan_forward({?ELEMS_DENSE, Slots}, Search, Idx, End, _) ->
+    forward(Slots, Search, Idx, End);
+scan_forward({?ELEMS_SHIFTED, Off, Slots}, Search, Idx, End, _) ->
+    case forward(Slots, Search, Off + Idx, Off + End) of
+        {Found, At} -> {Found, At - Off};
+        absent -> absent
+    end;
 scan_forward(Els, Search, Idx, End, _) ->
-    forward_exact(Els, Search, Idx, End).
+    forward_each(Els, Search, Idx, End).
 
-forward_exact(_, _, Idx, End) when Idx >= End -> absent;
-forward_exact(Els, Search, Idx, End) ->
+%% goes over a run of slots at a time, and over each slot only where one of them
+%% ends the search
+forward(Slots, Search, Idx, End) when Idx < End ->
+    case arc_tree_array_ffi:run_at(Idx, Slots) of
+        none -> {hole_at, Idx};
+        {Idx, Run} when End - Idx >= ?RUN, tuple_size(Run) =:= ?RUN ->
+            case ends_search(Run, Search) of
+                false -> forward(Slots, Search, Idx + ?RUN, End);
+                true -> in_run(tuple_to_list(Run), Search, Idx, End)
+            end;
+        {Start, Run} ->
+            Next = Start + tuple_size(Run),
+            case in_run(lists:nthtail(Idx - Start, tuple_to_list(Run)), Search, Idx,
+                        min(Next, End)) of
+                absent -> forward(Slots, Search, Next, End);
+                Found -> Found
+            end
+    end;
+forward(_, _, _, _) -> absent.
+
+ends_search({A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P}, S) when ?IS_NEAR(S) ->
+    ?ANY_ENDS(==, S);
+ends_search({A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P}, S) ->
+    ?ANY_ENDS(=:=, S).
+
+in_run(_, _, Idx, End) when Idx >= End -> absent;
+in_run([?ELEMS_HOLE | _], _, Idx, _) -> {hole_at, Idx};
+in_run([V | _], Search, Idx, _) when V =:= Search -> {match, Idx};
+in_run([V | _], Search, Idx, _) when V == Search, ?IS_NEAR(Search) -> {match, Idx};
+in_run([_ | Vs], Search, Idx, End) -> in_run(Vs, Search, Idx + 1, End).
+
+forward_each(_, _, Idx, End) when Idx >= End -> absent;
+forward_each(Els, Search, Idx, End) ->
     case elem_at(Els, Idx) of
         ?ELEMS_HOLE -> {hole_at, Idx};
         V when V =:= Search -> {match, Idx};
-        _ -> forward_exact(Els, Search, Idx + 1, End)
+        V when V == Search, ?IS_NEAR(Search) -> {match, Idx};
+        _ -> forward_each(Els, Search, Idx + 1, End)
     end.
 
 forward_text(_, _, Idx, End) when Idx >= End -> absent;
@@ -101,14 +164,6 @@ forward_text(Els, Text, Idx, End) ->
         ?ELEMS_HOLE -> {hole_at, Idx};
         {?STR_TAG, Text, _, _} -> {match, Idx};
         _ -> forward_text(Els, Text, Idx + 1, End)
-    end.
-
-forward_number(_, _, Idx, End) when Idx >= End -> absent;
-forward_number(Els, Search, Idx, End) ->
-    case elem_at(Els, Idx) of
-        ?ELEMS_HOLE -> {hole_at, Idx};
-        V when is_number(V), V == Search -> {match, Idx};
-        _ -> forward_number(Els, Search, Idx + 1, End)
     end.
 
 forward_hole(_, Idx, End) when Idx >= End -> absent;
@@ -133,10 +188,23 @@ eq(strict, A, B) -> arc_rt_val_ffi:strict_eq(A, B);
 eq(same_value_zero, A, B) -> arc_rt_val_ffi:same_value_zero(A, B).
 
 %% only for a plain extensible array with no own props and a free proto chain
-push(St, {?HANDLE_TAG, Id}, Args) ->
+push(St, Id, Args) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Sym, Els, true}
+        {?SARRAY_TAG, Items, Proto} ->
+            Len = ?ITEM_COUNT(Items),
+            N = length(Args),
+            NewLen = Len + N,
+            case NewLen =< ?MAX_DENSE_INDEX
+                 andalso chain_free(St, Cells, Proto, Len, N) of
+                false -> push_miss;
+                Free ->
+                    Cell = {?SARRAY_TAG, set_each(Args, Len, Items), Proto},
+                    St1 = setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
+                                     arc_rt_arena_ffi:set(Id, Cell, Cells)),
+                    {pushed, NewLen, ?GROWN(St1, Len, NewLen)}
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, true}
           when Props =:= #{} ->
             N = length(Args),
             NewLen = Len + N,
@@ -147,8 +215,7 @@ push(St, {?HANDLE_TAG, Id}, Args) ->
                     case append(Els, Len, Args) of
                         miss -> push_miss;
                         NewEls ->
-                            Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, NewLen}, Proto, Props,
-                                    Sym, NewEls, true},
+                            Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, NewLen}, Proto, Props, NewEls, true},
                             St1 = setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
                                              arc_rt_arena_ffi:set(Id, Cell, Cells)),
                             {pushed, NewLen, ?GROWN(St1, Len, NewLen)}
@@ -161,7 +228,7 @@ push(_, _, _) -> push_miss.
 %% true | false | {true, St1}
 chain_free(St, Cells, Proto, Start, Count) ->
     case arc_rt_obj_ffi:index_chain_plain(St, Cells, Proto) of
-        false -> chain_index_range_plain(Cells, Proto, Start, Count);
+        false -> chain_index_range_plain(St, Proto, Start, Count);
         Plain -> Plain
     end.
 
@@ -189,19 +256,15 @@ append(_, _, _) -> miss.
 set_each([V | Vs], I, A) -> set_each(Vs, I + 1, arc_tree_array_ffi:set(I, V, A));
 set_each([], _, A) -> A.
 
-pop(St, {?HANDLE_TAG, Id}) ->
+pop(St, Id) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Sym, {?ELEMS_DENSE, A}, true}
-          when Props =:= #{}, Len > 0 ->
-            Last = Len - 1,
-            case arc_tree_array_ffi:size(A) =:= Len
-                 andalso arc_tree_array_ffi:get_or_hole(Last, A) of
-                false -> pop_miss;
+        {?SARRAY_TAG, Items, Proto} when Items =/= {} ->
+            Last = ?ITEM_COUNT(Items) - 1,
+            case arc_tree_array_ffi:get_or_hole(Last, Items) of
                 ?ELEMS_HOLE -> pop_miss;
                 V ->
-                    Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Last}, Proto, Props, Sym,
-                            {?ELEMS_DENSE, arc_tree_array_ffi:resize(A, Last)}, true},
+                    Cell = {?SARRAY_TAG, arc_tree_array_ffi:resize(Items, Last), Proto},
                     {popped, V,
                      setelement(?AGENT_CELLS, St,
                                            arc_rt_arena_ffi:set(Id, Cell, Cells))}
@@ -274,7 +337,7 @@ texts([V | Rest], Sep) -> [Sep, text(V) | texts(Rest, Sep)];
 texts([], _) -> [].
 
 text(V) when is_binary(V) -> V;
-text(V) when is_integer(V) -> integer_to_binary(V);
+text(V) when ?IS_INT(V) -> integer_to_binary(V);
 text(V) when ?IS_NULLISH(V) -> <<>>;
 text(V) when is_float(V) -> arc_rt_val_ffi:js_format_float(V);
 text({?STR_TAG, Text, _, _}) -> Text;

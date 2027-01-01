@@ -474,15 +474,14 @@ pub fn discard(sb: ScopeBuilder, shell_id: ScopeId) -> ScopeBuilder {
 
 /// Closes a block. One that declares nothing leaves nothing behind, and what
 /// is in it is then in the scope around it.
-pub fn close_block(sb: ScopeBuilder, block_id: ScopeId) -> ScopeBuilder {
+pub fn close_block(
+  sb: ScopeBuilder,
+  block_id: ScopeId,
+  declares declares: Bool,
+) -> ScopeBuilder {
   let here = sb.here
-  let prunable =
-    here.kind == Block
-    && here.id == block_id
-    && !here.is_var_boundary
-    && dict.is_empty(here.bindings)
-  case prunable, sb.around {
-    True, Some(around) -> {
+  case declares, sb.around {
+    False, Some(around) -> {
       // keep the eval flag or eval() silently goes indirect
       let outer = case here.contains_direct_eval {
         True -> RawScope(..around.here, contains_direct_eval: True)
@@ -785,6 +784,11 @@ pub fn assign_ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
 /// a function declaration is written when its scope is entered
 pub fn hoisted_ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
   write_at(sb, name, 0)
+}
+
+/// the current scope gives the name its value before anything inside it runs
+pub fn set_on_entry(sb: ScopeBuilder, name: String) -> ScopeBuilder {
+  write_at(sb, name, sb.here.id)
 }
 
 fn write_at(

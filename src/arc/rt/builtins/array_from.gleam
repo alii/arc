@@ -1,3 +1,4 @@
+import arc/bytecode/names
 import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/builtins/array.{
   alloc_array, generic_set_length, not_a_function, within_budget,
@@ -8,18 +9,20 @@ import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
 import arc/rt/elements
+import arc/rt/gc as rt_gc
 import arc/rt/iteration.{Observable, when_observable}
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, KHandle, KNull, KUndef, SymbolKey,
-  classify, mk_int, mk_object, mk_undefined, symbol_iterator,
+  type Agent, type Handle, type JsVal, KHandle, KNull, KUndef, classify, mk_int,
+  mk_object,
 }
 import arc/rt/val as rt_val
 import gleam/list
-import gleam/option.{type Option, None, Some}
+import gleam/option.{None, Some}
 
 type FromTarget {
-  FreshArray(acc: List(JsVal))
+  // made at the end from what is held until then
+  FreshArray
   Constructed(target: Handle)
 }
 
@@ -35,29 +38,35 @@ fn from_target(
           let #(a, st) = rt_call.construct(st, ctor, ctor_args, ctor)
           #(Constructed(a), st)
         }
-        False -> #(FreshArray([]), st)
+        False -> #(FreshArray, st)
       }
-    _ -> #(FreshArray([]), st)
+    _ -> #(FreshArray, st)
   }
 }
 
 fn from_put(
   st: Agent,
   t: FromTarget,
+  held: List(JsVal),
   idx: Int,
   v: JsVal,
-) -> #(FromTarget, Agent) {
+) -> #(List(JsVal), Agent) {
   case t {
-    FreshArray(acc) -> #(FreshArray([v, ..acc]), st)
-    Constructed(target) -> #(t, write_species_element(st, target, idx, v))
+    FreshArray -> #([v, ..held], st)
+    Constructed(target) -> #(held, write_species_element(st, target, idx, v))
   }
 }
 
-fn from_finish(st: Agent, t: FromTarget, len: Int) -> #(JsVal, Agent) {
+fn from_finish(
+  st: Agent,
+  t: FromTarget,
+  held: List(JsVal),
+  len: Int,
+) -> #(JsVal, Agent) {
   case t {
-    FreshArray(acc) -> {
+    FreshArray -> {
       let array_proto = st.realm.array.prototype
-      alloc_array(st, len, elements.from_list(list.reverse(acc)), array_proto)
+      alloc_array(st, len, elements.from_list(list.reverse(held)), array_proto)
     }
     Constructed(target) -> {
       let st = generic_set_length(st, target, len)
@@ -67,144 +76,121 @@ fn from_finish(st: Agent, t: FromTarget, len: Int) -> #(JsVal, Agent) {
 }
 
 pub fn from(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
-  let #(items_val, map_fn, this_arg) = helpers.three_args_or_undefined(args)
+  let #(items, map_fn, this_arg) = helpers.three_args_or_undefined(args)
   case classify(map_fn) {
-    KUndef -> array_from_array_like(st, this, items_val, None, this_arg)
+    KUndef -> {
+      // a plain array or a string under the intrinsic constructor is spread
+      let plain = case is_array_constructor(st, this) {
+        True -> iteration.values(st, items)
+        False -> Observable
+      }
+      use <- when_observable(plain, realm_ops.new_array)
+      from_items(st, this, items, fn(st, v, _k) { #(v, st) })
+    }
     _ -> {
-      use mf <- helpers.require_callable(st, map_fn, fn() {
+      use map_fn <- helpers.require_callable(st, map_fn, fn() {
         not_a_function(st, map_fn)
       })
-      array_from_array_like(st, this, items_val, Some(mf), this_arg)
+      let call = rt_call.prepare_call(st, map_fn, this_arg)
+      from_items(st, this, items, fn(st, v, k) { call(st, [v, mk_int(k)]) })
     }
   }
 }
 
-fn array_from_array_like(
+type Mapping =
+  fn(Agent, JsVal, Int) -> #(JsVal, Agent)
+
+fn is_array_constructor(st: Agent, ctor: JsVal) -> Bool {
+  case classify(ctor) {
+    KHandle(h) -> h == st.realm.array.constructor
+    _ -> False
+  }
+}
+
+fn from_items(
   st: Agent,
   ctor: JsVal,
   items: JsVal,
-  map_fn: Option(JsVal),
-  this_arg: JsVal,
+  mapping: Mapping,
+) -> #(JsVal, Agent) {
+  let unseen = case is_array_constructor(st, ctor) {
+    True -> iter_protocol.unseen_walk(st, items)
+    False -> None
+  }
+  case unseen {
+    Some(#(walk, st)) -> from_walk(st, walk, mapping, FreshArray)
+    None -> from_seen(st, ctor, items, mapping)
+  }
+}
+
+fn from_seen(
+  st: Agent,
+  ctor: JsVal,
+  items: JsVal,
+  mapping: Mapping,
 ) -> #(JsVal, Agent) {
   case classify(items) {
-    KNull | KUndef -> {
+    KNull | KUndef ->
       rt_val.throw_type_error(
         st,
         "Cannot create array from " <> rt_val.type_of(st, items),
       )
-    }
     _ -> {
-      // a plain array or a string under the intrinsic constructor is spread
-      let plain = case classify(ctor), map_fn {
-        KHandle(h), None if h == st.realm.array.constructor ->
-          iteration.values(st, items)
-        _, _ -> Observable
-      }
-      use <- when_observable(plain, realm_ops.new_array)
-      let #(iter_method, st) =
-        rt_obj.get_prop(st, items, SymbolKey(symbol_iterator))
+      let #(iter_method, st) = rt_obj.get_prop(st, items, names.symbol_iterator)
       case classify(iter_method) {
         KUndef | KNull -> {
           let #(length, st) = rt_abstract_ops.length_of_array_like(st, items)
           use <- within_budget(st, length)
           let #(target, st) = from_target(st, ctor, [mk_int(length)])
-          array_from_array_like_loop(
-            st,
-            items,
-            0,
-            length,
-            map_fn,
-            this_arg,
-            target,
-          )
+          let watch = rt_gc.watch(st)
+          from_array_like(st, items, 0, length, mapping, target, [], watch)
         }
         _ -> {
           use m <- helpers.require_callable(st, iter_method, fn() {
             not_a_function(st, iter_method)
           })
           let #(target, st) = from_target(st, ctor, [])
-          array_from_iterator(st, items, m, map_fn, this_arg, target)
+          let #(rec, st) = iter_protocol.get_iterator_from_method(st, items, m)
+          from_walk(st, iter_protocol.walk_from(rec), mapping, target)
         }
       }
     }
   }
 }
 
-fn array_from_iterator(
+fn from_walk(
   st: Agent,
-  items: JsVal,
-  iter_method: JsVal,
-  map_fn: Option(JsVal),
-  this_arg: JsVal,
+  walk: iter_protocol.Walk,
+  mapping: Mapping,
   target: FromTarget,
 ) -> #(JsVal, Agent) {
-  let #(rec, st) =
-    iter_protocol.get_iterator_from_method(st, items, iter_method)
-  array_from_iterator_loop(st, rec, map_fn, this_arg, 0, target)
-}
-
-fn array_from_iterator_loop(
-  st: Agent,
-  rec: types.IteratorRecord,
-  map_fn: Option(JsVal),
-  this_arg: JsVal,
-  k: Int,
-  target: FromTarget,
-) -> #(JsVal, Agent) {
-  let #(step, st) = iter_protocol.iterator_step_value(st, rec)
-  case step {
-    None -> from_finish(st, target, k)
-    Some(item) -> {
-      let #(mapped, st) = case map_fn {
-        Some(mf) -> {
-          use mapped, st <- iter_protocol.or_close(st, rec.iterator, fn(st) {
-            rt_call.call(st, mf, this_arg, [item, mk_int(k)])
-          })
-          #(mapped, st)
-        }
-        None -> #(item, st)
-      }
-      let #(target, st) = case target {
-        FreshArray(_) -> from_put(st, target, k, mapped)
-        Constructed(t) -> {
-          use _undef, st <- iter_protocol.or_close(st, rec.iterator, fn(st) {
-            #(mk_undefined(), write_species_element(st, t, k, mapped))
-          })
-          #(target, st)
-        }
-      }
-      array_from_iterator_loop(st, rec, map_fn, this_arg, k + 1, target)
-    }
+  let #(#(held, len), st) = {
+    use st, held, item, k <- iter_protocol.walk_through(st, walk, adds: 1)
+    let #(mapped, st) = mapping(st, item, k)
+    from_put(st, target, held, k, mapped)
   }
+  from_finish(st, target, held, len)
 }
 
-fn array_from_array_like_loop(
+fn from_array_like(
   st: Agent,
   items: JsVal,
   idx: Int,
   length: Int,
-  map_fn: Option(JsVal),
-  this_arg: JsVal,
+  mapping: Mapping,
   target: FromTarget,
+  held: List(JsVal),
+  watch: rt_gc.Watch,
 ) -> #(JsVal, Agent) {
   case idx >= length {
-    True -> from_finish(st, target, length)
+    True -> from_finish(st, target, held, length)
     False -> {
       let #(elem, st) = rt_abstract_ops.get_index(st, items, idx)
-      let #(mapped, st) = case map_fn {
-        None -> #(elem, st)
-        Some(mf) -> rt_call.call(st, mf, this_arg, [elem, mk_int(idx)])
-      }
-      let #(target, st) = from_put(st, target, idx, mapped)
-      array_from_array_like_loop(
-        st,
-        items,
-        idx + 1,
-        length,
-        map_fn,
-        this_arg,
-        target,
-      )
+      let #(mapped, st) = mapping(st, elem, idx)
+      let #(held, st) = from_put(st, target, held, idx, mapped)
+      let idx = idx + 1
+      let #(watch, st) = rt_gc.between_calls(st, watch, held:, count: idx)
+      from_array_like(st, items, idx, length, mapping, target, held, watch)
     }
   }
 }
@@ -212,10 +198,15 @@ fn array_from_array_like_loop(
 pub fn of(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let len = list.length(args)
   let #(target, st) = from_target(st, this, [mk_int(len)])
-  let #(target, st) =
-    list.index_fold(args, #(target, st), fn(acc, item, k) {
-      let #(target, st) = acc
-      from_put(st, target, k, item)
-    })
-  from_finish(st, target, len)
+  case target {
+    FreshArray -> realm_ops.new_array(st, args)
+    Constructed(_) -> {
+      let #(held, st) =
+        list.index_fold(args, #([], st), fn(acc, item, k) {
+          let #(held, st) = acc
+          from_put(st, target, held, k, item)
+        })
+      from_finish(st, target, held, len)
+    }
+  }
 }

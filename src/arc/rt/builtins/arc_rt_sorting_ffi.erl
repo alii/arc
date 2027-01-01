@@ -1,6 +1,6 @@
 %% sorts by the vm's own order of terms
 -module(arc_rt_sorting_ffi).
--export([plain/1, numbers/1, by_text/1]).
+-export([plain/1, by_text/1]).
 
 -include("../arc_rt_layout.hrl").
 -compile({inline, [digits_key/1, number/1]}).
@@ -58,12 +58,5 @@ digits_key(N) -> ?KEY(N, 16, 1).
 
 number(Key) when Key < 0 -> -(((Key + ?BELOW_0) bsr 5) div element((Key + ?BELOW_0) band 31, ?SCALES));
 number(Key) -> (Key bsr 5) div element(Key band 31, ?SCALES).
-
-%% the vm takes -0.0 and 0.0 for equal
-numbers(Items) ->
-    case lists:all(fun(N) -> is_number(N) andalso N =/= -0.0 end, Items) of
-        true -> {?SOME, lists:sort(Items)};
-        false -> ?NONE
-    end.
 
 by_text(Pairs) -> [Value || {_, Value} <- lists:keysort(1, Pairs)].

@@ -25,6 +25,12 @@
 -define(AGENT_GLOBALS, 11).
 -define(AGENT_SIZE, 11).
 
+%% arc@rt@gc:watch
+-define(WATCH_TAG, watch).
+-define(WATCH_NEXT_AT, 3).
+-define(WATCH_GC_AT, 4).
+-define(WATCH_SIZE, 5).
+
 %% Store
 -define(STORE_TAG, store).
 -define(STORE_SHAPES, 3).
@@ -33,10 +39,12 @@
 -define(STORE_PLAIN_WRITE_PROTOS, 6).
 -define(STORE_GLOBAL_EPOCH, 7).
 -define(STORE_OPS, 8).
+-define(STORE_MICROTASKS, 9).
 -define(STORE_PINNED_ROOTS, 10).
 -define(STORE_META, 11).
 -define(STORE_SIZE, 11).
 -define(STOREMETA_PLAIN_INDEX_PROTOS, 12).
+-define(STOREMETA_ASYNC_CONTEXT, 13).
 -define(STOREMETA_HOOKS, 21).
 -define(STOREMETA_JSON_KEYS, 35).
 -define(STOREMETA_SIZE, 39).
@@ -56,12 +64,14 @@
 -define(REALM_MAP, 18).
 -define(REALM_SET, 19).
 -define(REALM_DATE, 24).
+-define(REALM_PROMISE, 26).
 -define(REALM_TYPED_ARRAYS, 30).
 -define(REALM_ITERATOR_PROTO, 36).
 -define(REALM_ARRAY_ITER_PROTO, 37).
 -define(REALM_STRING_ITER_PROTO, 38).
 -define(REALM_MAP_ITER_PROTO, 39).
 -define(REALM_SET_ITER_PROTO, 40).
+-define(REALM_GENERATOR, 46).
 -define(REALM_GLOBAL_OBJECT, 51).
 -define(REALM_ID, 53).
 -define(REALM_LEXICAL_GLOBALS, 54).
@@ -74,6 +84,9 @@
 -define(REALMSHARED_FUNCTION_PROTO, 4).
 -define(REALMSHARED_ASYNC_PROTO, 5).
 -define(REALMSHARED_CONSTRUCTOR_BIRTH, 6).
+-define(REALMSHARED_ARRAY_VALUES, 7).
+-define(REALMSHARED_THROW_TYPE_ERROR, 8).
+-define(REALMSHARED_PROMISE_PROTO, 9).
 -define(REALM_SHARES(Field, Realm), element(Field, element(?REALM_SHARED, Realm))).
 -define(BUILTINPAIR_TAG, builtin_pair).
 -define(BUILTINPAIR_PROTOTYPE, 2).
@@ -85,8 +98,21 @@
 -define(LEXICAL_GLOBAL_VALUE, 2).
 
 %% JsVal
--define(HANDLE_TAG, handle).
--define(HANDLE_ID, 2).
+%% a reference to an object is its cell's id, and ids start far above every
+%% integer that is a number in JS, which is how the two are told apart
+-define(FIRST_ID, 16#400000000000000).
+-define(LAST_ID, 16#403FFFFFFFFFFFF).
+%% two bounds are one test on the beam. atomvm makes a box for each use of a constant
+%% past 28 bits, so there the top bits are read instead
+-ifdef(ATOMVM).
+-define(IS_HANDLE(V), (is_integer(V) andalso V bsr 58 =:= 1)).
+-define(IS_INT(V), (is_integer(V) andalso V bsr 58 < 1)).
+-else.
+-define(IS_HANDLE(V), (is_integer(V) andalso V >= ?FIRST_ID andalso V =< ?LAST_ID)).
+-define(IS_INT(V),
+        (is_integer(V) andalso V >= -?MAX_SAFE_INT andalso V =< ?MAX_SAFE_INT)).
+-endif.
+-define(IS_NUM(V), (?IS_INT(V) orelse is_float(V))).
 -define(STR_TAG, js_str).
 -define(IS_STR(V), (is_binary(V) orelse
                     (is_tuple(V) andalso tuple_size(V) =:= 4
@@ -132,50 +158,151 @@
 -define(IS_INF(V), (V =:= js_inf orelse V =:= js_neg_inf)).
 -define(IS_NULLISH(V), (V =:= undefined orelse V =:= null)).
 -define(IS_JS_NUMBER(V),
-        (is_number(V) orelse V =:= js_nan orelse ?IS_INF(V))).
+        (?IS_NUM(V) orelse V =:= js_nan orelse ?IS_INF(V))).
 %% a primitive that tonumber takes: no object, symbol or bigint
--define(IS_COERCIBLE(V), (not is_tuple(V) orelse element(1, V) =:= ?STR_TAG)).
+-define(IS_COERCIBLE(V),
+        ((not is_tuple(V) andalso not ?IS_HANDLE(V)) orelse element(1, V) =:= ?STR_TAG)).
 
 %% cells
 -define(SBOX_TAG, s_box).
 -define(SBOX_VALUE, 2).
 
--define(SGENERATOR_TAG, s_generator).
 -define(SASYNCGEN_TAG, s_async_gen).
+-define(SASYNCGEN_RESUME, 3).
+-define(ASYNCGEN_SUSPENDED_YIELD, async_gen_suspended_yield).
 -define(SASYNCCONTEXT_TAG, s_async_context).
 
 -define(SOBJECT_TAG, s_object).
 -define(SOBJECT_KIND, 2).
 -define(SOBJECT_PROTO, 3).
 -define(SOBJECT_PROPS, 4).
--define(SOBJECT_SYMBOL_PROPS, 5).
--define(SOBJECT_ELEMENTS, 6).
--define(SOBJECT_EXTENSIBLE, 7).
+-define(SOBJECT_ELEMENTS, 5).
+-define(SOBJECT_EXTENSIBLE, 6).
 %% what that holds besides a boolean, where it matters here
 -define(FROZEN, frozen).
--define(SOBJECT_SIZE, 7).
+-define(SOBJECT_SIZE, 6).
+
+%% an object with a shape is {{ShapeId, Offsets}, Prototype, V1, .., Vn}, its values
+%% in the order the keys were added. The pair is one term for all objects of the
+%% shape, and no other cell has a tuple there. Only kernels that read the arena
+%% themselves see this: cell_get gives an SShapedObject, with the cell as its slots
+-define(IS_SHAPED(Cell), is_tuple(element(1, Cell))).
+-define(HELD_SHAPE(Cell), element(1, Cell)).
+-define(SHAPE_ID(Cell), element(1, element(1, Cell))).
+-define(OFFSETS(Cell), element(2, element(1, Cell))).
+-define(SHAPED_PROTO(Cell), element(2, Cell)).
+-define(SLOT_AT(Cell, Off), element((Off) + 3, Cell)).
+-define(SLOT_SET(Cell, Off, V), setelement((Off) + 3, Cell, V)).
+-define(SLOT_COUNT(Cell), (tuple_size(Cell) - 2)).
+-define(SLOT_VALUES(Cell), tl(tl(tuple_to_list(Cell)))).
+%% the cell once it has one more, which takes it to Shape
+-define(SLOT_ADDED(Cell, Shape, V), erlang:append_element(setelement(1, Cell, Shape), V)).
+%% and once it has one less
+-define(SLOT_DROPPED(Cell, Shape, Off),
+        erlang:delete_element((Off) + 3, setelement(1, Cell, Shape))).
+%% an object that is frozen, sealed or takes no new property has {ShapeId, Offsets,
+%% Integrity, Shape} there, a shape of its own beside the pair it had before. That is
+%% a shape like any other to read. Nothing may add to it, nor write to a frozen one:
+%% what writes matches the pair
+-define(CAN_GROW(Cell), tuple_size(element(1, Cell)) =:= 2).
+-define(IS_FROZEN(Cell), element(3, element(1, Cell)) =:= ?FROZEN).
 
 -define(SSHAPEDOBJECT_TAG, s_shaped_object).
--define(SSHAPEDOBJECT_SHAPE_ID, 2).
+-define(SSHAPEDOBJECT_SHAPE, 2).
 -define(SSHAPEDOBJECT_PROTO, 3).
 -define(SSHAPEDOBJECT_SLOTS, 4).
--define(SSHAPEDOBJECT_OFFSETS, 5).
--define(SSHAPEDOBJECT_SIZE, 5).
+-define(SSHAPEDOBJECT_SIZE, 4).
 
-%% proto sits at the same position in both object cells
--define(CELL_PROTO, ?SOBJECT_PROTO).
+%% an array that is as long as its items, can grow and has no other property. Only
+%% kernels that read the arena themselves see one: cell_get gives it as an SObject
+-define(SARRAY_TAG, s_array).
+-define(SARRAY_ITEMS, 2).
+-define(SARRAY_PROTO, 3).
+-define(SARRAY_SIZE, 3).
+-define(ITEM_COUNT(Items),
+        (case Items of
+             {?VEC_TAG, ItemCount, _, _, _, _} -> ItemCount;
+             _ -> tuple_size(Items)
+         end)).
+
+%% a function of the interpreter's that is as it was made, and made without a
+%% prototype property. What is not here follows from these. Only kernels that read
+%% the arena themselves see one: cell_get gives it as an SObject
+-define(SCLOSURE_TAG, s_closure).
+-define(SCLOSURE_TEMPLATE, 2).
+-define(SCLOSURE_ENV, 3).
+-define(SCLOSURE_HOME_OBJECT, 4).
+-define(SCLOSURE_UNIT, 5).
+-define(SCLOSURE_SIZE, 5).
+-define(CLOSURE_PROTO(Template, Unit),
+        (case element(?FUNCTEMPLATE_IS_ASYNC, Template) of
+             true -> element(?REALMSHARED_ASYNC_PROTO, element(?UNIT_SHARED, Unit));
+             false -> element(?REALMSHARED_FUNCTION_PROTO, element(?UNIT_SHARED, Unit))
+         end)).
+-define(CLOSURE_BIRTH(Template, Unit),
+        (case element(?FUNCTEMPLATE_IS_CONSTRUCTOR, Template) of
+             true -> element(?REALMSHARED_CONSTRUCTOR_BIRTH, element(?UNIT_SHARED, Unit));
+             false -> {?BIRTHPENDING_TAG, ?NONE}
+         end)).
+
+%% an arguments object of which nothing but elements has changed since it was made.
+%% Its callee is undefined when it is not to be told
+-define(SARGUMENTS_TAG, s_arguments).
+-define(SARGUMENTS_ITEMS, 2).
+-define(SARGUMENTS_CALLEE, 3).
+-define(SARGUMENTS_SHARED, 4).
+-define(SARGUMENTS_SIZE, 4).
+-define(ARGUMENTS_KEY_IS_PLAIN(K),
+        (?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) andalso ?KEY_ID(K) =/= ?KEY_ID(?CALLEE_KEY) andalso
+         ?KEY_ID(K) =/= ?KEY_ID(?SYMBOL_ITERATOR))).
+
+%% a generator of which nothing but how far its body has come has changed since it
+%% was made. Its proto is always an object, and is held bare
+-define(SGENERATOR_TAG, s_generator).
+-define(SGENERATOR_PROTO, 2).
+-define(SGENERATOR_BODY, 3).
+-define(SGENERATOR_SIZE, 3).
+
+-define(UNIT_TAG, unit).
+-define(UNIT_ID, 2).
+-define(UNIT_REALM, 3).
+-define(UNIT_SHARED, 4).
+-define(UNIT_SIZE, 4).
+
+%% {s_promise, Stage, Proto, Held}: a promise that can grow, has no properties and that
+%% no thenable is settling. cell_get gives it as an SObject too
+-define(SPROMISE_TAG, s_promise).
+-define(STAGE_PENDING, stage_pending).
+-define(STAGE_FULFILLED, stage_fulfilled).
+-define(STAGE_REJECTED, stage_rejected).
+-define(STAGE_CAUGHT, stage_caught).
+
+%% the prototype of any kind of object
+-define(PROTO_OF(Cell),
+        (case element(1, Cell) of
+             Tag when is_tuple(Tag) -> ?SHAPED_PROTO(Cell);
+             ?SCLOSURE_TAG ->
+                 ?CLOSURE_PROTO(element(?SCLOSURE_TEMPLATE, Cell), element(?SCLOSURE_UNIT, Cell));
+             ?SARGUMENTS_TAG ->
+                 element(?REALMSHARED_OBJECT_PROTO, element(?SARGUMENTS_SHARED, Cell));
+             ?SGENERATOR_TAG -> {?SOME, element(?SGENERATOR_PROTO, Cell)};
+             _ -> element(?SOBJECT_PROTO, Cell)
+         end)).
 
 %% the shape an empty `{}` is born on; `new` receivers are born on 0
 -define(PLAIN_EMPTY_SHAPE, 1).
+-define(PLAIN_EMPTY_HELD, {?PLAIN_EMPTY_SHAPE, #{}}).
+-define(RECEIVER_HELD, {0, #{}}).
 -define(ITER_RESULT_SHAPE, 2).
-%% ShapeDesc and the shape slots tuple
+%% ShapeDesc
 -define(SHAPE_TAG, shape_desc).
 -define(SHAPE_SLOT_COUNT, 2).
--define(SHAPE_OFFSETS, 3).
+-define(SHAPE_HELD, 3).
 -define(SHAPE_TRANSITIONS, 4).
--define(SHAPE_SIZE, 4).
--define(SLOT_AT(Slots, Off), element((Off) + 1, Slots)).
--define(SLOT_SET(Slots, Off, V), setelement((Off) + 1, Slots, V)).
+-define(SHAPE_KEYS, 5).
+-define(SHAPE_COPIES, 6).
+-define(SHAPE_NAMES, 7).
+-define(SHAPE_SIZE, 7).
 
 %% ObjKind
 -define(ORDINARY, ordinary).
@@ -205,14 +332,17 @@
 
 -define(BYTECODEFN_TAG, bytecode_fn).
 -define(BYTECODEFN_TEMPLATE, 2).
--define(BYTECODEFN_BIRTH, 9).
--define(BYTECODEFN_SIZE, 9).
+-define(BYTECODEFN_UNIT, 6).
+-define(BYTECODEFN_BIRTH, 7).
+-define(BYTECODEFN_SIZE, 7).
 
 -define(FUNCTEMPLATE_TAG, func_template).
 -define(FUNCTEMPLATE_NAME, 2).
 -define(FUNCTEMPLATE_BYTECODE, 6).
 -define(FUNCTEMPLATE_FUNCTIONS, 8).
 -define(FUNCTEMPLATE_ENV_DESCRIPTORS, 9).
+-define(FUNCTEMPLATE_IS_ASYNC, 14).
+-define(FUNCTEMPLATE_IS_CONSTRUCTOR, 15).
 -define(FUNCTEMPLATE_LEXICAL, 18).
 -define(FUNCTEMPLATE_REGS, 20).
 -define(FUNCTEMPLATE_CODE, 22).
@@ -228,7 +358,8 @@
 -define(NATIVEFN_NAME, 3).
 -define(NATIVEFN_LENGTH, 4).
 -define(NATIVEFN_CONSTRUCTIBLE, 5).
--define(NATIVEFN_SIZE, 5).
+-define(NATIVEFN_BIRTH, 6).
+-define(NATIVEFN_SIZE, 6).
 
 -define(BOUNDFN_TAG, bound_fn).
 -define(BOUNDFN_BIRTH, 7).
@@ -256,11 +387,45 @@
 -define(SETITER_VALUES, set_iter_values).
 
 -define(PROMISEOBJ_TAG, promise_obj).
+-define(PROMISEPENDING_TAG, promise_pending).
 -define(PROMISEFULFILLED_TAG, promise_fulfilled).
+-define(PROMISEREJECTED_TAG, promise_rejected).
+-define(PROMISEREACTION_TAG, promise_reaction).
+-define(THENREACTION_TAG, then_reaction).
+-define(CATCHREACTION_TAG, catch_reaction).
+-define(FINALLYREACTION_TAG, finally_reaction).
+-define(PASSREACTION_TAG, pass_reaction).
+-define(LOOPREACTION_TAG, loop_reaction).
+-define(LOOPVALUEREACTION_TAG, loop_value_reaction).
+-define(LOOPASKS_TAG, loop_asks).
+-define(LOOPVALUE_TAG, loop_value).
+-define(LOOPTHREW_TAG, loop_threw).
+-define(LOOPSTEP_TAG, loop_step).
+-define(LOOPREQUEST_TAG, loop_request).
+%% async_loop's LoopIterator
+-define(ITERATOR_TAG, iterator).
+-define(OWNGENERATOR_TAG, own_generator).
+-define(FROMSYNC_TAG, from_sync).
+-define(HANDLER_TAG, handler).
+-define(FULFILLEDJOB_TAG, fulfilled_job).
+-define(REJECTEDJOB_TAG, rejected_job).
+-define(ADOPTJOB_TAG, adopt_job).
+-define(TOKEN_PROMISE_THEN, {promise_n, promise_then}).
+-define(TOKEN_PROMISE_CATCH, {promise_n, promise_catch}).
+-define(TOKEN_PROMISE, {promise_n, promise_constructor}).
+-define(PROMISERESOLVEFN_TAG, promise_resolve_fn).
+-define(PROMISEREJECTFN_TAG, promise_reject_fn).
+-define(IDENTITY_PASS_THROUGH, identity_pass_through).
+-define(THROWER_PASS_THROUGH, thrower_pass_through).
 
 -define(GENERATOROBJ_TAG, generator_obj).
--define(GENERATOROBJ_DATA, 2).
+-define(GENERATOROBJ_BODY, 2).
 -define(GENERATOROBJ_SIZE, 2).
+%% GeneratorBody
+-define(BODYWAITS_TAG, body_waits).
+-define(BODYWAITS_RESUME, 2).
+-define(BODYRUNS, body_runs).
+-define(BODYENDED, body_ended).
 
 -define(WEAKMAPOBJ_TAG, weak_map_obj).
 -define(WEAKOBJKEY_TAG, weak_obj_key).
@@ -300,6 +465,14 @@
 -define(TOKEN_RETURN_THIS, return_this).
 -define(TOKEN_ARRAY_ITER_NEXT, {?ITERATORN_TAG, array_iterator_next}).
 -define(TOKEN_GENERATOR_NEXT, {generator_n, generator_next}).
+-define(TOKEN_OBJECT_VALUE_OF, {object_n, object_prototype_value_of}).
+-define(TOKEN_OBJECT_TO_STRING, {object_n, object_prototype_to_string}).
+-define(TOKEN_DATE_VALUE_OF, {date_n, date_prototype_value_of}).
+-define(TOKEN_DATE_GET_TIME, {date_n, date_prototype_get_time}).
+-define(TOKEN_DATE_TO_STRING, {date_n, date_prototype_to_string}).
+-define(TOKEN_DATE_TO_PRIMITIVE, {date_n, date_prototype_symbol_to_primitive}).
+-define(TOKEN_ERROR_TO_STRING, {error_n, error_prototype_to_string}).
+-define(TOKEN_GENERATOR_RETURN, {generator_n, generator_return}).
 -define(TOKEN_ARRAY_KEYS, {array_n, array_prototype_keys}).
 -define(TOKEN_ARRAY_VALUES, {array_n, array_prototype_values}).
 -define(TOKEN_ARRAY_ENTRIES, {array_n, array_prototype_entries}).
@@ -316,36 +489,54 @@
 
 %% Property
 -define(DATAPROPERTY_TAG, data_property).
--define(DATAPROPERTY_VALUE, 2).
--define(DATAPROPERTY_WRITABLE, 3).
--define(DATAPROPERTY_ENUMERABLE, 4).
--define(DATAPROPERTY_CONFIGURABLE, 5).
--define(DATAPROPERTY_SEQ, 6).
--define(DATAPROPERTY_SIZE, 6).
 -define(ACCESSORPROPERTY_TAG, accessor_property).
 -define(ACCESSORPROPERTY_GET, 2).
 -define(ACCESSORPROPERTY_SET, 3).
+-define(ACCESSORPROPERTY_ENUMERABLE, 4).
+-define(ACCESSORPROPERTY_SEQ, 6).
 -define(ACCESSORPROPERTY_SIZE, 6).
-%% writable, enumerable, configurable data property
--define(PLAIN_PROPERTY(V, Seq), {?DATAPROPERTY_TAG, V, true, true, true, Seq}).
 
-%% PropertyKey and ObjectKey
+%% PropertyKey
 -define(KEY_NAMED, named).
 -define(KEY_INDEX, index).
 -define(KEY_PRIVATE, private).
--define(STRINGKEY_TAG, string_key).
--define(SYMBOLKEY_TAG, symbol_key).
-%% named and private keys are {Tag, Id, Text}
+-define(KEY_PRIVATE_METHOD, private_method).
+-define(KEY_SYMBOL, symbol).
+%% every key but an index is {Tag, Id, Text}. A symbol's "text" is its SymbolId,
+%% and a symbol as a value is its key
 -define(KEY_ID(K), element(2, K)).
 -define(KEY_TEXT(K), element(3, K)).
-%% an object's props are #{Slot => {Text, Property}}. A name's slot is its id,
-%% or, when another name had that first, the next free one four further on (see
-%% rt/prop_map). Kernels only look in the first place: if some other text is
-%% there they answer miss, and if nothing is there the name is absent.
-%% An index has a slot no id can be, and no text
+%% an object's props are #{Slot => Entry}. A data property's entry is
+%% {Text, Value, Meta}, which are the same four words as the map's own, and an
+%% accessor's {Text, AccessorProperty}. Meta is its seq above three bits that say
+%% what may be done with it. rt/prop_map gives Gleam a Property for either.
+%% A name's slot is its id, or, when another name had that first, the next free
+%% one four further on, where its entry is {moved, Id, Text, Entry}. Kernels only
+%% look in the first place: if some other text is there they answer miss, and if
+%% nothing is there the name is absent. An index has a slot no id can be, and no
+%% text
+-define(MOVED, moved).
+-define(WRITABLE, 1).
+-define(ENUMERABLE, 2).
+-define(CONFIGURABLE, 4).
+-define(META(Seq, Flags), ((Seq) bsl 3 bor (Flags))).
+-define(META_SEQ(Meta), ((Meta) bsr 3)).
+-define(IS_WRITABLE(Meta), ((Meta) band ?WRITABLE =/= 0)).
+-define(IS_ENUMERABLE(Meta), ((Meta) band ?ENUMERABLE =/= 0)).
+-define(IS_CONFIGURABLE(Meta), ((Meta) band ?CONFIGURABLE =/= 0)).
+%% writable, enumerable and configurable, as an assignment makes them
+-define(PLAIN_FLAGS, 7).
+-define(IS_PLAIN_META(Meta), ((Meta) band ?PLAIN_FLAGS =:= ?PLAIN_FLAGS)).
 -define(INDEX_SLOT(Idx), (-1 - (Idx))).
--define(NAMED_ENTRY(K, Prop), {?KEY_TEXT(K), Prop}).
--define(INDEX_ENTRY(Prop), {<<>>, Prop}).
+%% what a slot tells of the key in it
+-define(IS_NAMED_SLOT(Slot), (Slot >= 0 andalso Slot band 1 =:= 0)).
+-define(IS_PRIVATE_SLOT(Slot), (Slot >= 0 andalso Slot band 1 =:= 1)).
+-define(IS_INDEX_SLOT(Slot), (Slot < 0 andalso Slot >= -(1 bsl 33))).
+-define(IS_SYMBOL_SLOT(Slot), (Slot < -(1 bsl 33))).
+-define(PLAIN_ENTRY(Text, V, Seq), {Text, V, ?META(Seq, ?PLAIN_FLAGS)}).
+-define(NAMED_ENTRY(K, V, Seq), ?PLAIN_ENTRY(?KEY_TEXT(K), V, Seq)).
+%% and one that listing an object's keys leaves out
+-define(HIDDEN_ENTRY(K, V, Seq), {?KEY_TEXT(K), V, ?META(Seq, ?WRITABLE bor ?CONFIGURABLE)}).
 %% an id with this bit holds its whole text, so equal ids are equal keys
 -define(ID_IS_EXACT(Id), ((Id) band 2 =:= 2)).
 %% T was found under K's id: is it K's text?
@@ -360,6 +551,9 @@
 -define(CALLEE_KEY, {?KEY_NAMED, 1562980234925462, <<"callee">>}).
 -define(PROTO_KEY, {?KEY_NAMED, 107519261014744958, <<"__proto__">>}).
 -define(TO_JSON_KEY, {?KEY_NAMED, 1637985255505210, <<"toJSON">>}).
+-define(TO_STRING_KEY, {?KEY_NAMED, 3179597896773278, <<"toString">>}).
+-define(VALUE_OF_KEY, {?KEY_NAMED, 421515038974885274, <<"valueOf">>}).
+-define(MESSAGE_KEY, {?KEY_NAMED, 411399652123188630, <<"message">>}).
 -define(DONE_KEY, {?KEY_NAMED, 23919966614, <<"done">>}).
 -define(VALUE_KEY, {?KEY_NAMED, 6431809066390, <<"value">>}).
 -define(ITERATOR_KEY, {?KEY_NAMED, 2987535397367754, <<"iterator">>}).
@@ -373,9 +567,14 @@
 -define(INDEX_KEY, {?KEY_NAMED, 6209341068770, <<"index">>}).
 -define(INPUT_KEY, {?KEY_NAMED, 6209344230866, <<"input">>}).
 -define(GROUPS_KEY, {?KEY_NAMED, 1580864682443214, <<"groups">>}).
-%% SymbolId
--define(SYMBOL_ITERATOR, {well_known_symbol, sym_iterator}).
--define(SYMBOL_SPECIES, {well_known_symbol, sym_species}).
+-define(THEN_KEY, {?KEY_NAMED, 24991864250, <<"then">>}).
+-define(WELL_KNOWN(N, Which), {?KEY_SYMBOL, -(1 bsl 33) + 2 - 4 * (N), {well_known_symbol, Which}}).
+-define(SYMBOL_TO_STRING_TAG, ?WELL_KNOWN(1, sym_to_string_tag)).
+-define(SYMBOL_ITERATOR, ?WELL_KNOWN(2, sym_iterator)).
+-define(SYMBOL_HAS_INSTANCE, ?WELL_KNOWN(3, sym_has_instance)).
+-define(SYMBOL_IS_CONCAT_SPREADABLE, ?WELL_KNOWN(4, sym_is_concat_spreadable)).
+-define(SYMBOL_TO_PRIMITIVE, ?WELL_KNOWN(5, sym_to_primitive)).
+-define(SYMBOL_SPECIES, ?WELL_KNOWN(6, sym_species)).
 
 %% Elements
 -define(ELEMS_NONE, no_elements).
@@ -395,10 +594,12 @@
 -define(STEP_RETURN, step_return).
 -define(STEP_THROW, step_throw).
 -define(STEP_YIELD, step_yield).
+-define(STEP_HAND_ON, step_hand_on).
 -define(STEP_AWAIT, step_await).
 -define(RESUMECOMPILED_TAG, resume_compiled).
--define(RESUMEFRAME_TAG, resume_frame).
+-define(SUSPENDEDFRAME_TAG, suspended_frame).
 -define(SUSPENDEDFRAME_TEMPLATE, 2).
+-define(SUSPENDEDFRAME_UNIT, 10).
 -define(ITERATORRECORD_TAG, iterator_record).
 -define(ARC_ITER, arc_iter).
 %% IterView
@@ -419,13 +620,14 @@
 -define(MAX_SAFE_INT, 9007199254740991).
 %% proto chain hops a kernel walks before it answers miss
 -define(MAX_PROTO_HOPS, 64).
-%% limits.max_shape_slots
--define(MAX_SHAPE_SLOTS, 64).
 %% limits.shapes_to_spare
 -define(SHAPES_TO_SPARE, 4096).
+%% limits.max_shape_slots
+-define(MAX_SHAPE_SLOTS, 64).
 %% an index up to here, or this far past the end, needs no map to hold it
 -define(MAX_GAP, 1024).
 -define(MAX_DENSE_INDEX, 10000000).
+-define(MAX_STRING_BYTES, 268435456).
 
 %% the agent after a write to a global object, which its readers have to hear of
 -define(GLOBAL_WRITTEN(St), arc_rt_store_ffi:global_written(St)).
@@ -458,12 +660,12 @@
                    Id + 1)).
 
 %% §7.4.16 the cell createiteratorresultobject makes
--define(ITER_RESULT_OFFSETS,
-        #{?KEY_ID(?VALUE_KEY) => {?VALUE_KEY, 0}, ?KEY_ID(?DONE_KEY) => {?DONE_KEY, 1}}).
+-define(ITER_RESULT_HELD,
+        {?ITER_RESULT_SHAPE,
+         #{?KEY_ID(?VALUE_KEY) => {?VALUE_KEY, 0}, ?KEY_ID(?DONE_KEY) => {?DONE_KEY, 1}}}).
 -define(ITER_RESULT(St, V, Done),
-        {?SSHAPEDOBJECT_TAG, ?ITER_RESULT_SHAPE,
-         ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)), {V, Done},
-         ?ITER_RESULT_OFFSETS}).
+        {?ITER_RESULT_HELD,
+         ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)), V, Done}).
 
 %% which builtin a native fn cell dispatches to, else none
 -define(NATIVE_TOKEN(Cell),
@@ -504,12 +706,14 @@
 -define(SHAPE_STEP(K),
         (case ?ID_IS_EXACT(?KEY_ID(K)) of
              true -> ?KEY_ID(K);
-             false -> ?KEY_TEXT(K)
+             false when element(1, K) =:= ?KEY_NAMED -> ?KEY_TEXT(K);
+             false -> K
          end)).
-%% known successor shape for a step, as {To, ToOffsets}, else miss
+-define(WITHOUT_STEP(K), (bnot ?KEY_ID(K))).
+%% known successor shape for a step, as its objects hold it, else miss
 -define(SHAPED_NEXT(Shapes, Sid, Step),
         (case Shapes of
-             #{Sid := {?SHAPE_TAG, _, _, #{Step := NextShape}}} -> NextShape;
+             #{Sid := {?SHAPE_TAG, _, _, #{Step := NextShape}, _, _, _}} -> NextShape;
              _ -> miss
          end)).
 
@@ -535,7 +739,7 @@
                          case K of
                              {?KEY_NAMED, _, <<KeyC, _/binary>>}
                                when KeyC >= $a, KeyC =< $z -> true;
-                             _ -> false
+                             _ -> element(1, K) =/= ?KEY_NAMED
                          end;
                      ?ARRAYOBJ_TAG -> ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY);
                      ?STRINGOBJ_TAG -> ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY);
@@ -543,6 +747,8 @@
                          birth_plain(element(?BYTECODEFN_BIRTH, Kind), K);
                      ?COMPILEDFN_TAG ->
                          birth_plain(element(?COMPILEDFN_BIRTH, Kind), K);
+                     ?NATIVEFN_TAG ->
+                         birth_plain(element(?NATIVEFN_BIRTH, Kind), K);
                      ?BOUNDFN_TAG ->
                          birth_plain(element(?BOUNDFN_BIRTH, Kind), K);
                      _ -> true
@@ -559,6 +765,12 @@
                  element(?BIRTHPENDING_PROTOTYPE_PARENT, Birth) =:= ?NONE;
              _ -> true
          end)).
+
+%% the same for a small closure, none of whose properties are in it
+-define(CLOSURE_KEY_IS_PLAIN(Template, K),
+        (?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) andalso ?KEY_ID(K) =/= ?KEY_ID(?NAME_KEY) andalso
+         (?KEY_ID(K) =/= ?KEY_ID(?PROTOTYPE_KEY) orelse
+          element(?FUNCTEMPLATE_IS_CONSTRUCTOR, Template) =:= false))).
 
 %% inline cache entry tags in store ics
 -define(IC_READ, ic_read).

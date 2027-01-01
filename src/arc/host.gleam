@@ -19,8 +19,8 @@ import arc/rt/types.{
   type Agent, type EvalKind, type Handle, type HostTerm, type JsVal,
   type Property, type UnitOrigin, ArrayBufferObj, Bytes, DataViewObj,
   FunctionBody, HostFnEntry, HostJob, HostObj, JFloat, JInt, KBool, KNum, KStr,
-  NoElements, OriginEval, PromiseObj, SObject, StringKey, TypedArrayObj,
-  classify, mk_object, mk_undefined,
+  NoElements, OriginEval, PromiseObj, SObject, TypedArrayObj, classify,
+  mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -303,7 +303,7 @@ pub fn resume(
     Stale -> #(StaleTicket, ctx)
     Spent -> #(AlreadySettled, ctx)
     Live -> {
-      let st = rt_gc.release_roots(ctx.agent, [root.id])
+      let st = rt_gc.release_roots(ctx.agent, [root])
       let st = rt_store.cell_free(st, root)
       let settle = fn(st) {
         case outcome {
@@ -315,6 +315,12 @@ pub fn resume(
       #(Resumed, Context(..ctx, agent: st))
     }
   }
+}
+
+/// what queueMicrotask does: calls `callback` with nothing after the jobs that
+/// are already waiting, in the async context of now
+pub fn queue_microtask(ctx: Context(host), callback: JsVal) -> Context(host) {
+  Context(..ctx, agent: rt_async.queue_call(ctx.agent, callback))
 }
 
 type TicketState {
@@ -424,7 +430,6 @@ fn host_cell(
     kind: HostObj(payload:),
     proto:,
     props: prop_map.new(),
-    symbol_props: [],
     elements: NoElements,
     extensible:,
   )
@@ -541,7 +546,7 @@ pub fn define_global(
     rt_obj.define_own_data(
       st,
       st.realm.global_object,
-      StringKey(key.canonical(name)),
+      key.canonical(name),
       val,
       writable: True,
       enumerable: False,

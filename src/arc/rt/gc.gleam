@@ -1,30 +1,32 @@
 import arc/internal/ordered_entries
 import arc/internal/tree_array
 import arc/rt/arena.{type Arena}
-import arc/rt/bytecode.{type SuspendedFrame, SuspendedFrame}
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type AsyncGenRequest, type Callees, type Cell, type Handle,
-  type HeldForJob, type IcEntry, type Job, type JobQueue, type JsElements,
-  type JsVal, type Kept, type ObjKind, type PromiseReaction, type PromiseState,
-  type Property, type ReactionHandler, type Resume, type StoreMeta, type WeakKey,
-  Agent, ArgumentsObj, ArrayBufferObj, ArrayIterator, ArrayObj,
-  AsyncFromSyncIterator, AsyncGenRequest, AsyncGeneratorObj, BigIntObj,
-  BooleanObj, BoundFn, BytecodeFn, CleanupJob, CompiledFn, DataViewObj, DateObj,
-  Dense, DisposableStackObj, ErrorObj, FinalizationRegistryObj, GatherReason,
-  GatherValue, GeneratorObj, Handle, Handler, HeldForJob, HostObj, IcCall,
-  IcGlobal, IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
-  IteratorHelperObj, KHandle, Kept, MapIterator, MapObj, ModuleNamespace,
-  NativeFn, NoElements, NothingHeld, NumberObj, Ordinary, PromiseFulfilled,
-  PromiseObj, PromisePending, PromiseReaction, PromiseRejected, ProxyObj,
-  RawJsonObj, RegExpObj, RegExpStringIterator, Registration, ResumeCompiled,
-  ResumeFrame, SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather,
-  SGenerator, SObject, SShapedObject, SetIterator, SetObj, Sparse, Store,
-  StringIterator, StringObj, SymbolObj, TemporalObj, ThrowerPassThrough,
-  TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
-  WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
-  job_queue_push, job_queue_to_list,
+  type Agent, type AsyncGenRequest, type Callees, type Cell, type GeneratorBody,
+  type Handle, type HeldForJob, type IcEntry, type Job, type JobQueue,
+  type JsElements, type JsVal, type Kept, type ObjKind, type PromiseReaction,
+  type PromiseState, type Property, type ReactionHandler, type Resume,
+  type StoreMeta, type WeakKey, AfterwardsReaction, Agent, ArgumentsObj,
+  ArrayBufferObj, ArrayIterator, ArrayObj, AsyncFromSyncIterator,
+  AsyncGenRequest, AsyncGeneratorObj, BigIntObj, BodyEnded, BodyRuns, BodyWaits,
+  BooleanObj, BoundFn, BytecodeFn, CatchReaction, CleanupJob, CompiledFn,
+  DataViewObj, DateObj, Dense, DisposableStackObj, ErrorObj,
+  FinalizationRegistryObj, FinallyReaction, GatherReaction, GatherReason,
+  GatherValue, GeneratorObj, Handler, HeldForJob, HostObj, IcCall, IcGlobal,
+  IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
+  IteratorHelperObj, KHandle, Kept, LoopReaction, LoopRequest, LoopValueReaction,
+  MapIterator, MapObj, ModuleNamespace, NativeFn, NoElements, NothingHeld,
+  NumberObj, Ordinary, PassReaction, PromiseFulfilled, PromiseObj,
+  PromisePending, PromiseReaction, PromiseRejected, ProxyObj, RawJsonObj,
+  RegExpObj, RegExpStringIterator, Registration, ResumeCompiled, SArguments,
+  SArray, SAsyncContext, SAsyncGen, SBox, SClosure, SDisposeCapability, SGather,
+  SGenerator, SObject, SPromise, SShapedObject, SetIterator, SetObj, Sparse,
+  Store, StringIterator, StringObj, SuspendedFrame, SymbolObj, TemporalObj,
+  ThenReaction, ThrowerPassThrough, TypedArrayObj, WeakMapObj, WeakObjKey,
+  WeakRefObj, WeakSetObj, WeakSymKey, WrapForValidIteratorObj, classify,
+  handle_id, job_queue_aged, job_queue_fresh, job_queue_push, job_queue_to_list,
 }
 import gleam/bit_array
 import gleam/bool
@@ -36,22 +38,20 @@ import gleam/set
 
 // every handle id inside any term, fun envs included
 @external(erlang, "arc_rt_gc_ffi", "push_refs")
-pub fn push_refs(term: a, acc: List(Int)) -> List(Int)
+pub fn push_refs(term: a, acc: List(Handle)) -> List(Handle)
+
+// push_cell_refs for a cell as the arena has it
+@external(erlang, "arc_rt_gc_ffi", "cell_refs")
+fn cell_refs(cell: Cell, acc: List(Handle)) -> List(Handle)
 
 // refs only in what changed since the old copy, since unchanged parts were already seen
-@external(erlang, "arc_rt_gc_ffi", "diff_refs")
-fn diff_refs(before: a, now: a, acc: List(Int)) -> List(Int)
+@external(erlang, "arc_rt_gc_ffi", "diff_cells")
+fn diff_cells(before: Cell, now: Cell, acc: List(Handle)) -> List(Handle)
 
 @external(erlang, "arc_rt_gc_ffi", "push_props_refs")
-fn push_props_refs(props: PropMap(Property), acc: List(Int)) -> List(Int)
+fn push_props_refs(props: PropMap(Property), acc: List(Handle)) -> List(Handle)
 
-@external(erlang, "arc_rt_gc_ffi", "push_symbol_props_refs")
-fn push_symbol_props_refs(
-  props: List(#(k, Property)),
-  acc: List(Int),
-) -> List(Int)
-
-pub fn agent_roots(st: Agent) -> List(Int) {
+pub fn agent_roots(st: Agent) -> List(Handle) {
   roots_with(st, job_queue_to_list, full: True)
 }
 
@@ -60,7 +60,7 @@ fn roots_with(
   st: Agent,
   jobs: fn(JobQueue) -> List(Job),
   full full: Bool,
-) -> List(Int) {
+) -> List(Handle) {
   let Store(
     regexp_statics: _,
     shapes: _,
@@ -140,81 +140,89 @@ fn roots_with(
 
 // exhaustive, no wildcard: a new variant must be traced; called by name from
 // arc_rt_gc_ffi
-pub fn push_cell_refs(cell: Cell, acc: List(Int)) -> List(Int) {
+pub fn push_cell_refs(cell: Cell, acc: List(Handle)) -> List(Handle) {
   case cell {
-    SObject(kind:, proto:, props:, symbol_props:, elements:, extensible: _) ->
+    SObject(kind:, proto:, props:, elements:, extensible: _) ->
       push_objkind_refs(kind, push_optional_handle(proto, acc))
       |> push_props_refs(props, _)
-      |> push_symbol_props_refs(symbol_props, _)
       |> push_elements_refs(elements, _)
-    SShapedObject(shape_id: _, proto:, slots:, offsets: _) ->
+    SShapedObject(shape: _, proto:, slots:) ->
       push_refs(slots, push_optional_handle(proto, acc))
+    SArray(items:, proto:) ->
+      push_elements_refs(Dense(items), push_optional_handle(proto, acc))
+    // what its realm has is pinned
+    SClosure(template: _, env:, home_object:, unit: _) ->
+      push_refs(env, push_optional_handle(home_object, acc))
+    SArguments(items:, callee:, shared: _) ->
+      push_elements_refs(Dense(items), push_refs(callee, acc))
+    SGenerator(proto:, body:) -> push_body_refs(body, [proto, ..acc])
+    SPromise(stage: _, proto:, held:) ->
+      push_refs(held, push_optional_handle(proto, acc))
     SBox(value:) -> push_refs(value, acc)
-    SGenerator(state: _, resume:) -> push_resume_refs(resume, acc)
     SAsyncGen(state: _, resume:, front:, back:) -> {
       let acc = push_resume_refs(resume, acc)
       let acc = list.fold(front, acc, push_request_refs)
       list.fold(back, acc, push_request_refs)
     }
     SAsyncContext(resume:, promise:) ->
-      push_resume_refs(resume, [promise.id, ..acc])
+      push_resume_refs(resume, [promise, ..acc])
     SDisposeCapability(resources:) -> push_refs(resources, acc)
     SGather(kind: _, promise:, remaining: _, values:) ->
       tree_array.sparse_fold(
         fn(_, v, acc) { push_refs(v, acc) },
-        [promise.id, ..acc],
+        [promise, ..acc],
         values,
       )
   }
 }
 
-fn push_resume_refs(resume: Resume, acc: List(Int)) -> List(Int) {
+fn push_resume_refs(resume: Resume, acc: List(Handle)) -> List(Handle) {
   case resume {
     ResumeCompiled(machine:, locals:, ..) ->
       push_refs(locals, push_refs(machine, acc))
-    ResumeFrame(frame:) -> push_suspended_frame_refs(frame, acc)
+    SuspendedFrame(
+      // compiled code holds primitives only
+      template: _,
+      pc: _,
+      locals:,
+      stack:,
+      try_stack: _,
+      eval_env:,
+      parked: _,
+      call_args:,
+      unit: _,
+    ) -> {
+      let acc = push_refs(locals, acc)
+      let acc = list.fold(stack, acc, fn(a, v) { push_refs(v, a) })
+      let acc = list.fold(call_args, acc, fn(a, v) { push_refs(v, a) })
+      push_refs(eval_env, acc)
+    }
   }
 }
 
-fn push_suspended_frame_refs(
-  frame: SuspendedFrame,
-  acc: List(Int),
-) -> List(Int) {
-  let SuspendedFrame(
-    // compiled code holds primitives only
-    template: _,
-    pc: _,
-    locals:,
-    stack:,
-    try_stack: _,
-    eval_env:,
-    parked: _,
-    call_args:,
-    realm: _,
-    unit_id: _,
-  ) = frame
-  let acc = push_refs(locals, acc)
-  let acc = list.fold(stack, acc, fn(a, v) { push_refs(v, a) })
-  let acc = list.fold(call_args, acc, fn(a, v) { push_refs(v, a) })
-  push_refs(eval_env, acc)
+fn push_body_refs(body: GeneratorBody, acc: List(Handle)) -> List(Handle) {
+  case body {
+    BodyWaits(resume:) -> push_resume_refs(resume, acc)
+    BodyRuns | BodyEnded -> acc
+  }
 }
 
-fn push_request_refs(acc: List(Int), req: AsyncGenRequest) -> List(Int) {
-  let AsyncGenRequest(completion: _, value:, resolve:, reject:) = req
-  acc
-  |> push_refs(value, _)
-  |> push_refs(resolve, _)
-  |> push_refs(reject, _)
+fn push_request_refs(acc: List(Handle), req: AsyncGenRequest) -> List(Handle) {
+  case req {
+    AsyncGenRequest(completion: _, value:, promise:) ->
+      push_refs(value, push_refs(promise, acc))
+    LoopRequest(context:, snapshot:) -> push_refs(snapshot, [context, ..acc])
+  }
 }
 
 // exhaustive; weak keys not traced, see prune_weak_cell
-fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
+fn push_objkind_refs(kind: ObjKind, acc: List(Handle)) -> List(Handle) {
   case kind {
     Ordinary | types.GlobalObj | types.WatchedObj -> acc
     ArrayObj(length: _) -> acc
     ArgumentsObj(length: _, mapped:) ->
       case mapped {
-        Some(hs) -> list.fold(hs, acc, fn(a, h) { [h.id, ..a] })
+        Some(hs) -> list.fold(hs, acc, fn(a, h) { [h, ..a] })
         None -> acc
       }
     StringObj(value: _) -> acc
@@ -238,25 +246,16 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
       let acc = push_refs(code, acc)
       push_refs(direct_entry, acc)
     }
-    BytecodeFn(
-      template: _,
-      env:,
-      home_object:,
-      flags: _,
-      fields_init:,
-      realm: _,
-      unit_id: _,
-      birth:,
-    ) -> {
+    BytecodeFn(template: _, env:, home_object:, fields_init:, unit: _, birth:) -> {
       let acc = push_optional_handle(home_object, acc)
       let acc = push_optional_handle(fields_init, acc)
       let acc = push_birth_refs(birth, acc)
       push_refs(env, acc)
     }
-    NativeFn(token:, name: _, length: _, constructible: _) ->
+    NativeFn(token:, name: _, length: _, constructible: _, birth: _) ->
       push_refs(token, acc)
     BoundFn(target:, bound_this:, bound_args:, ..) -> {
-      let acc = push_refs(bound_this, [target.id, ..acc])
+      let acc = push_refs(bound_this, [target, ..acc])
       list.fold(bound_args, acc, fn(a, v) { push_refs(v, a) })
     }
     HostObj(payload:) -> push_refs(payload, acc)
@@ -274,29 +273,29 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
     RegExpObj(source: _, flags: _, compiled: _) -> acc
     ArrayBufferObj(storage: _) -> acc
     TypedArrayObj(buffer:, elem_kind: _, byte_offset: _, length: _) -> [
-      buffer.id,
+      buffer,
       ..acc
     ]
-    DataViewObj(buffer:, byte_offset: _, byte_length: _) -> [buffer.id, ..acc]
+    DataViewObj(buffer:, byte_offset: _, byte_length: _) -> [buffer, ..acc]
     RawJsonObj(raw: _) -> acc
     ModuleNamespace(exports:) ->
-      dict.fold(exports, acc, fn(a, _, h) { [h.id, ..a] })
-    ProxyObj(target:, handler:, revoked: _) -> [target.id, handler.id, ..acc]
-    ArrayIterator(target:, index: _, kind: _) -> [target.id, ..acc]
-    MapIterator(target:, index: _, kind: _) -> [target.id, ..acc]
-    SetIterator(target:, index: _, kind: _) -> [target.id, ..acc]
+      dict.fold(exports, acc, fn(a, _, h) { [h, ..a] })
+    ProxyObj(target:, handler:, revoked: _) -> [target, handler, ..acc]
+    ArrayIterator(target:, index: _, kind: _) -> [target, ..acc]
+    MapIterator(target:, index: _, kind: _) -> [target, ..acc]
+    SetIterator(target:, index: _, kind: _) -> [target, ..acc]
     StringIterator(source: _, index: _) -> acc
-    RegExpStringIterator(matcher:, subject: _, step: _) -> [matcher.id, ..acc]
+    RegExpStringIterator(matcher:, subject: _, step: _) -> [matcher, ..acc]
     PromiseObj(state:, is_handled: _) -> push_promise_state_refs(state, acc)
-    GeneratorObj(data:) -> [data.id, ..acc]
-    AsyncGeneratorObj(data:) -> [data.id, ..acc]
-    AsyncFromSyncIterator(sync_rec:) -> [sync_rec.id, ..acc]
+    GeneratorObj(body:) -> push_body_refs(body, acc)
+    AsyncGeneratorObj(data:) -> [data, ..acc]
+    AsyncFromSyncIterator(sync_rec:) -> [sync_rec, ..acc]
     IteratorHelperObj(gen_state: _, body:) -> push_refs(body, acc)
     WrapForValidIteratorObj(record:) -> push_refs(record, acc)
     IntlObj(data: _, bound:) -> push_optional_handle(bound, acc)
     TemporalObj(data: _) -> acc
     DisposableStackObj(async: _, state: types.Pending(capability:)) -> [
-      capability.id,
+      capability,
       ..acc
     ]
     DisposableStackObj(async: _, state: types.Disposed) -> acc
@@ -309,7 +308,7 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
   }
 }
 
-fn push_elements_refs(elems: JsElements, acc: List(Int)) -> List(Int) {
+fn push_elements_refs(elems: JsElements, acc: List(Handle)) -> List(Handle) {
   case elems {
     NoElements -> acc
     Dense(arr) ->
@@ -320,7 +319,10 @@ fn push_elements_refs(elems: JsElements, acc: List(Int)) -> List(Int) {
   }
 }
 
-fn push_promise_state_refs(state: PromiseState, acc: List(Int)) -> List(Int) {
+fn push_promise_state_refs(
+  state: PromiseState,
+  acc: List(Handle),
+) -> List(Handle) {
   case state {
     PromisePending(reactions:, turn: _) ->
       list.fold(reactions, acc, push_reaction_refs)
@@ -329,38 +331,58 @@ fn push_promise_state_refs(state: PromiseState, acc: List(Int)) -> List(Int) {
   }
 }
 
-fn push_reaction_refs(acc: List(Int), r: PromiseReaction) -> List(Int) {
-  let PromiseReaction(
-    on_fulfill:,
-    on_reject:,
-    child_resolve:,
-    child_reject:,
-    snapshot:,
-  ) = r
-  let acc = push_reaction_handler_refs(on_fulfill, acc)
-  let acc = push_reaction_handler_refs(on_reject, acc)
-  push_refs(snapshot, push_refs(child_reject, push_refs(child_resolve, acc)))
+fn push_reaction_refs(acc: List(Handle), r: PromiseReaction) -> List(Handle) {
+  case r {
+    PromiseReaction(
+      on_fulfill:,
+      on_reject:,
+      child_resolve:,
+      child_reject:,
+      snapshot:,
+    ) -> {
+      let acc = push_reaction_handler_refs(on_fulfill, acc)
+      let acc = push_reaction_handler_refs(on_reject, acc)
+      push_refs(
+        snapshot,
+        push_refs(child_reject, push_refs(child_resolve, acc)),
+      )
+    }
+    ThenReaction(fun:, child:)
+    | CatchReaction(fun:, child:)
+    | FinallyReaction(fun:, child:)
+    | AfterwardsReaction(fulfills: _, value: fun, child:) ->
+      push_refs(fun, push_refs(child, acc))
+    PassReaction(target:) -> push_refs(target, acc)
+    GatherReaction(into:, index: _) -> [into, ..acc]
+    LoopReaction(context:, done: _, snapshot:) ->
+      push_refs(snapshot, [context, ..acc])
+    LoopValueReaction(context:, done: _, iterator:, snapshot:) ->
+      push_refs(iterator, push_refs(snapshot, [context, ..acc]))
+  }
 }
 
-fn push_reaction_handler_refs(h: ReactionHandler, acc: List(Int)) -> List(Int) {
+fn push_reaction_handler_refs(
+  h: ReactionHandler,
+  acc: List(Handle),
+) -> List(Handle) {
   case h {
     Handler(fun:) -> push_refs(fun, acc)
     GatherValue(into:, index: _) | GatherReason(into:, index: _) -> [
-      into.id,
+      into,
       ..acc
     ]
     IdentityPassThrough | ThrowerPassThrough -> acc
   }
 }
 
-fn push_optional_handle(oh: Option(Handle), acc: List(Int)) -> List(Int) {
+fn push_optional_handle(oh: Option(Handle), acc: List(Handle)) -> List(Handle) {
   case oh {
-    Some(h) -> [h.id, ..acc]
+    Some(h) -> [h, ..acc]
     None -> acc
   }
 }
 
-fn push_birth_refs(birth: types.FnBirth, acc: List(Int)) -> List(Int) {
+fn push_birth_refs(birth: types.FnBirth, acc: List(Handle)) -> List(Handle) {
   case birth {
     types.BirthPending(prototype_parent:) ->
       push_optional_handle(prototype_parent, acc)
@@ -390,8 +412,8 @@ pub fn hold_for_job(st: Agent, target: JsVal) -> Agent {
     rt_store.with_meta(st, types.StoreMeta(..meta, held_for_job:))
   }
   case classify(target), meta.held_for_job {
-    KHandle(Handle(id)), NothingHeld -> hold(dict.from_list([#(id, Nil)]), [id])
-    KHandle(Handle(id)), HeldForJob(ids:, fresh:) ->
+    KHandle(id), NothingHeld -> hold(dict.from_list([#(id, Nil)]), [id])
+    KHandle(id), HeldForJob(ids:, fresh:) ->
       case dict.has_key(ids, id) {
         True -> st
         False -> hold(dict.insert(ids, id, Nil), [id, ..fresh])
@@ -436,7 +458,7 @@ pub fn set_threshold(st: Agent, gc_threshold: Int) -> Agent {
   )
 }
 
-pub fn hold_roots(st: Agent, held: List(JsVal)) -> #(List(Int), Agent) {
+pub fn hold_roots(st: Agent, held: List(JsVal)) -> #(List(Handle), Agent) {
   let store = st.store
   let ids =
     list.fold(held, [], fn(acc, v) { push_refs(v, acc) })
@@ -446,7 +468,7 @@ pub fn hold_roots(st: Agent, held: List(JsVal)) -> #(List(Int), Agent) {
   #(ids, Agent(..st, store: Store(..store, pinned_roots: pinned)))
 }
 
-pub fn release_roots(st: Agent, ids: List(Int)) -> Agent {
+pub fn release_roots(st: Agent, ids: List(Handle)) -> Agent {
   let store = st.store
   let pinned = list.fold(ids, store.pinned_roots, set.delete)
   Agent(..st, store: Store(..store, pinned_roots: pinned))
@@ -470,8 +492,11 @@ pub fn began(st: Agent) -> Int {
   }
 }
 
+/// Whether a run that has made enough, or so much that is big, may collect. What
+/// is big lowers gc_at, so gc_at far below where the run began tells of that
 pub fn is_due_in_run(st: Agent, began: Int) -> Bool {
-  is_due(st) && st.next_id - began >= nested_room
+  is_due(st)
+  && { st.next_id - began >= nested_room || began - st.gc_at >= nested_room }
 }
 
 /// for the run that extra_roots are of
@@ -513,37 +538,65 @@ fn collect_run_minor(
 /// How a builtin that calls back again and again collects between two calls,
 /// for callbacks that each make too little to collect by themselves
 pub opaque type Watch {
-  Watch(began: Int, next_at: Int)
+  // seen is how many values were held at the last collection
+  Watch(began: Int, next_at: Int, gc_at: Int, seen: Int)
 }
 
 /// from before the first call
 pub fn watch(st: Agent) -> Watch {
-  Watch(began: st.next_id, next_at: int.max(st.gc_at, st.next_id + nested_room))
+  let next_at = int.max(st.gc_at, st.next_id + nested_room)
+  Watch(began: st.next_id, next_at:, gc_at: st.gc_at, seen: 0)
 }
 
-pub fn is_watch_due(st: Agent, watch: Watch) -> Bool {
-  st.next_id >= watch.next_at
-}
-
-/// `held` is all that the builtin got since the watch began and still wants.
-/// Only the first `recent` of it came after the last collection.
+/// Between two calls, collects if that is due. `held` is all that the builtin got
+/// since the watch began and still wants, the newest first, and `count` at least
+/// how many values it has held so far.
 /// It's then still due for what waits for the builtin
-pub fn collect_watched(
+@external(erlang, "arc_rt_gc_ffi", "between_calls")
+pub fn between_calls(
+  st: Agent,
+  watch: Watch,
+  held held: List(JsVal),
+  count count: Int,
+) -> #(Watch, Agent)
+
+/// for when the ids have got to where the watch is due, or gc_at isn't what it was.
+/// Called by name from arc_rt_gc_ffi
+pub fn between_calls_when_near(
   st: Agent,
   watch: Watch,
   held: List(JsVal),
-  recent: Int,
+  count: Int,
 ) -> #(Watch, Agent) {
-  let Watch(began:, next_at: _) = watch
+  // what is big lowers gc_at
+  let next_at = watch.next_at - int.max(0, watch.gc_at - st.gc_at)
+  let watch = Watch(..watch, next_at:, gc_at: st.gc_at)
+  case st.next_id < next_at {
+    True -> #(watch, st)
+    False -> collect_between(st, watch, held, count)
+  }
+}
+
+fn collect_between(
+  st: Agent,
+  watch: Watch,
+  held: List(JsVal),
+  count: Int,
+) -> #(Watch, Agent) {
+  let Watch(began:, seen:, ..) = watch
   let after = case is_run_major_due(st.store.meta, began) {
     True -> collect_run(st, handles(held), began)
-    False -> collect_run_minor(st, handles(list.take(held, recent)), began)
+    False ->
+      collect_run_minor(st, handles(list.take(held, count - seen)), began)
   }
-  #(Watch(began:, next_at: after.gc_at), Agent(..after, gc_at: st.gc_at))
+  #(
+    Watch(began:, next_at: after.gc_at, gc_at: st.gc_at, seen: count),
+    Agent(..after, gc_at: st.gc_at),
+  )
 }
 
 fn handles(held: List(JsVal)) -> List(Handle) {
-  list.fold(held, [], fn(acc, v) { push_refs(v, acc) }) |> list.map(Handle)
+  list.fold(held, [], fn(acc, v) { push_refs(v, acc) })
 }
 
 // majors keep the old full-gc schedule, minors run in between
@@ -675,8 +728,9 @@ pub fn forget_gone_code(st: Agent) -> Agent {
     use codes, key, code <- dict.fold(meta.lazy_code, meta.lazy_code)
     case code {
       types.RanBy(function:, template:) ->
-        case arena.get_option(function, st.cells) {
-          Some(SObject(kind: BytecodeFn(template: now, ..), ..))
+        case arena.get_option(handle_id(function), st.cells) {
+          Some(SClosure(template: now, ..))
+            | Some(SObject(kind: BytecodeFn(template: now, ..), ..))
             if now.id == template.id
           -> codes
           _ -> dict.insert(codes, key, types.LetGo)
@@ -707,11 +761,13 @@ pub fn forget_dead_units(st: Agent, running: List(Int)) -> Agent {
   let live = {
     use live, _, cell <- fold_cells(st.cells, set.from_list(running))
     case cell {
-      SObject(kind: BytecodeFn(unit_id:, ..), ..)
-      | SGenerator(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..)
-      | SAsyncGen(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..)
-      | SAsyncContext(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..) ->
-        set.insert(live, unit_id)
+      SClosure(unit:, ..)
+      | SObject(kind: BytecodeFn(unit:, ..), ..)
+      | SGenerator(body: BodyWaits(SuspendedFrame(unit:, ..)), ..)
+      | SObject(kind: GeneratorObj(BodyWaits(SuspendedFrame(unit:, ..))), ..)
+      | SAsyncGen(resume: SuspendedFrame(unit:, ..), ..)
+      | SAsyncContext(resume: SuspendedFrame(unit:, ..), ..) ->
+        set.insert(live, unit.id)
       // its text is written when something asks for it
       SObject(kind: ErrorObj(stack: types.Stack(frames:, ..)), ..) ->
         list.fold(frames, live, fn(live, frame) {
@@ -763,7 +819,8 @@ fn drop_handled_rejections(st: Agent) -> Agent {
   let meta = st.store.meta
   let unhandled_rejections = {
     use rejection <- list.filter(meta.unhandled_rejections)
-    case arena.get_option(rejection.promise, st.cells) {
+    case arena.get_option(handle_id(rejection.promise), st.cells) {
+      Some(SPromise(stage: types.StageRejected, ..)) -> True
       Some(SObject(kind: PromiseObj(is_handled:, ..), ..)) -> !is_handled
       _ -> False
     }
@@ -912,7 +969,7 @@ fn collect_above(
   let Nil = rt_store.room_for_binaries()
   let cells = st.cells
   let roots =
-    list.fold(extra_roots, roots_with(st, jobs, full:), fn(a, h) { [h.id, ..a] })
+    list.fold(extra_roots, roots_with(st, jobs, full:), fn(a, h) { [h, ..a] })
   // less the pins from before keeping, which every engine has
   let held =
     list.length(roots)
@@ -922,18 +979,18 @@ fn collect_above(
     use #(acc, weak), id <- list.fold(older, #(roots, weak))
     case arena.get_option(id, cells), arena.get_option(id, before) {
       Some(cell), Some(before) if full -> #(
-        diff_refs(without_weak_values(before), without_weak_values(cell), acc),
+        diff_cells(without_weak_values(before), without_weak_values(cell), acc),
         weak,
       )
-      Some(cell), Some(before) -> #(diff_refs(before, cell, acc), weak)
+      Some(cell), Some(before) -> #(diff_cells(before, cell, acc), weak)
       Some(cell), None if full -> #(
-        push_cell_refs(without_weak_values(cell), acc),
+        cell_refs(without_weak_values(cell), acc),
         case is_weak_cell(cell) {
           True -> [id, ..weak]
           False -> weak
         },
       )
-      Some(cell), None -> #(push_cell_refs(cell, acc), weak)
+      Some(cell), None -> #(cell_refs(cell, acc), weak)
       None, _ -> #(acc, weak)
     }
   }
@@ -943,7 +1000,8 @@ fn collect_above(
     False -> mark(cells, roots, w, weak)
   }
   let is_live = fn(id) { id < w || is_marked(id, live) }
-  let next_id = restart(past) |> option.unwrap(st.next_id)
+  // a bigint that a cell keeps can look like an id that was never handed out
+  let next_id = restart(int.min(past, st.next_id)) |> option.unwrap(st.next_id)
   let kept = arena.keep_marked(w, live, next_id, cells)
   // ids are never reused, so stale weak keys only cost memory until a major
   let #(kept, cleanups) = {
@@ -970,9 +1028,9 @@ fn collect_above(
   )
 }
 
-// how much diff_refs says it went through
+// how much diff_cells says it went through
 @external(erlang, "arc_rt_gc_ffi", "diffed")
-fn diffed(roots: List(Int)) -> Int
+fn diffed(roots: List(Handle)) -> Int
 
 // the last registered is the first in the list
 fn push_cleanups(
@@ -1035,7 +1093,7 @@ fn is_read_ic(entry: IcEntry) -> Bool {
 @external(erlang, "arc_rt_gc_ffi", "mark")
 fn mark(
   cells: Arena(Cell),
-  roots: List(Int),
+  roots: List(Handle),
   w: Int,
   weak: List(Int),
 ) -> #(arena.Marks, Int, List(Int), Int)
@@ -1045,7 +1103,7 @@ fn mark(
 @external(erlang, "arc_rt_gc_ffi", "mark_by_key")
 fn mark_by_key(
   cells: Arena(Cell),
-  roots: List(Int),
+  roots: List(Handle),
   w: Int,
   weak: List(Int),
 ) -> #(arena.Marks, Int, List(Int), Int)
@@ -1104,8 +1162,8 @@ fn weak_key_live(k: WeakKey, is_live: fn(Int) -> Bool) -> Bool {
 
 fn weak_live(v: JsVal, is_live: fn(Int) -> Bool) -> Option(JsVal) {
   case classify(v) {
-    KHandle(Handle(id)) ->
-      case is_live(id) {
+    KHandle(h) ->
+      case is_live(handle_id(h)) {
         True -> Some(v)
         False -> None
       }
@@ -1130,6 +1188,5 @@ pub fn stats(st: Agent) -> GcStats {
 }
 
 pub fn is_live(st: Agent, h: Handle) -> Bool {
-  let Handle(id) = h
-  option.is_some(arena.get_option(id, st.cells))
+  option.is_some(arena.get_option(handle_id(h), st.cells))
 }

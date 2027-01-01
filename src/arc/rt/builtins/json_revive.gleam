@@ -7,17 +7,17 @@ import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/builtins/common
 import arc/rt/builtins/json_callback.{type Call, type Callback}
 import arc/rt/builtins/json_keys
+import arc/rt/gc as rt_gc
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, KHandle, KUndef, StringKey, classify,
-  mk_object, mk_string,
+  type Agent, type Handle, type JsVal, KHandle, KUndef, classify, mk_object,
+  mk_string,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
-import gleam/list
 import gleam/option.{type Option, None, Some}
 
 /// what a value was parsed from, for a reviver that asks. Source stays raw bytes
@@ -60,7 +60,7 @@ fn revive_property(
     KHandle(h) -> revive_members(st, reviver, h, record, depth + 1)
     _ -> st
   }
-  let name = mk_string(key.to_text(pk))
+  let name = types.mk_key(pk)
   case sees_context(reviver) {
     True -> {
       let #(context, st) = alloc_context(st, record)
@@ -94,16 +94,37 @@ fn revive_members(
         len,
         record_elements(record),
         depth,
+        rt_gc.watch(st),
       )
     }
     False -> {
       let #(keys, st) = json_keys.enumerable(st, h)
       let call = reviver.on(st, h)
       let records = record_entries(record)
-      use st, pk <- list.fold(keys, st)
+      revive_keys(st, reviver, call, h, keys, records, depth, rt_gc.watch(st))
+    }
+  }
+}
+
+fn revive_keys(
+  st: Agent,
+  reviver: Callback,
+  call: Call,
+  h: Handle,
+  keys: List(PropertyKey),
+  records: Dict(String, ParseRecord),
+  depth: Int,
+  watch: rt_gc.Watch,
+) -> Agent {
+  case keys {
+    [] -> st
+    [pk, ..keys] -> {
       let record = dict.get(records, key.to_text(pk)) |> option.from_result
       let #(new, st) = revive_property(st, reviver, call, h, pk, record, depth)
-      put(st, h, pk, new)
+      let st = put(st, h, pk, new)
+      // all that is held here was there before this object's turn came
+      let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
+      revive_keys(st, reviver, call, h, keys, records, depth, watch)
     }
   }
 }
@@ -117,6 +138,7 @@ fn revive_elements(
   len: Int,
   records: List(ParseRecord),
   depth: Int,
+  watch: rt_gc.Watch,
 ) -> Agent {
   case i >= len {
     True -> st
@@ -128,7 +150,8 @@ fn revive_elements(
       let pk = key.index(i)
       let #(new, st) = revive_property(st, reviver, call, h, pk, record, depth)
       let st = put(st, h, pk, new)
-      revive_elements(st, reviver, call, h, i + 1, len, records, depth)
+      let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
+      revive_elements(st, reviver, call, h, i + 1, len, records, depth, watch)
     }
   }
 }
@@ -136,7 +159,7 @@ fn revive_elements(
 // false delete/define results deliberately discarded per spec
 fn put(st: Agent, h: Handle, pk: PropertyKey, new: JsVal) -> Agent {
   case classify(new) {
-    KUndef -> rt_obj.delete_prop(st, h, StringKey(pk)).1
+    KUndef -> rt_obj.delete_prop(st, h, pk).1
     _ ->
       case put_plainly(st, h, pk, new) {
         Ok(st) -> st
@@ -150,7 +173,7 @@ fn put(st: Agent, h: Handle, pk: PropertyKey, new: JsVal) -> Agent {
               enumerable: Some(True),
               configurable: Some(True),
             )
-          rt_obj.define_own_prop(st, h, StringKey(pk), desc).1
+          rt_obj.define_own_prop(st, h, pk, desc).1
         }
       }
   }

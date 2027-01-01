@@ -1,8 +1,9 @@
-import arc/bytecode/key.{named}
+import arc/bytecode/key.{type PropertyKey, named}
 import arc/bytecode/names
 import arc/internal/tree_array
 import arc/internal/unsafe
 import arc/rt/bytecode.{type CallView, type FnFlags, FnFlags}
+import arc/rt/elements.{type Callback}
 import arc/rt/integrity
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -13,7 +14,7 @@ import arc/rt/types.{
   type NativeToken, type ObjKind, type Property, type Realm, Agent, ArrayObj,
   BirthPending, BirthSettled, BoundFn, BytecodeFn, CompiledFn, DataProperty,
   Dense, JInt, JPosInf, KHandle, KNull, KNum, KStr, KTdz, KUndef, NativeFn,
-  NoElements, ProxyObj, SObject, StringKey, classify, mk_int, mk_number,
+  NoElements, ProxyObj, SClosure, SObject, classify, mk_int, mk_number,
   mk_object, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
@@ -76,14 +77,6 @@ fn dispatch_native_construct(
   new_target: JsVal,
 ) -> #(Handle, Agent)
 
-fn read_obj_kind(st: Agent, h: Handle) -> Option(ObjKind) {
-  case rt_store.cell_get(st, h) {
-    SObject(kind:, ..) -> Some(kind)
-    types.SShapedObject(..) -> Some(types.Ordinary)
-    _ -> None
-  }
-}
-
 // §7.2.4 isconstructor
 pub fn is_constructor(st: Agent, v: JsVal) -> Bool {
   case classify(v) {
@@ -93,13 +86,14 @@ pub fn is_constructor(st: Agent, v: JsVal) -> Bool {
 }
 
 fn handle_is_constructor(st: Agent, h: Handle) -> Bool {
-  case read_obj_kind(st, h) {
-    Some(CompiledFn(flags:, ..)) | Some(BytecodeFn(flags:, ..)) ->
-      flags.is_constructor
-    Some(NativeFn(constructible:, ..)) -> constructible
-    Some(BoundFn(target:, ..)) -> handle_is_constructor(st, target)
+  case rt_store.callee_get(st, h) {
+    SClosure(template:, ..) -> template.is_constructor
+    SObject(kind: CompiledFn(flags:, ..), ..) -> flags.is_constructor
+    SObject(kind: NativeFn(constructible:, ..), ..) -> constructible
+    SObject(kind: BoundFn(target:, ..), ..) -> handle_is_constructor(st, target)
     // §10.5.15 step 7: stays installed after revocation
-    Some(ProxyObj(target:, ..)) -> handle_is_constructor(st, target)
+    SObject(kind: ProxyObj(target:, ..), ..) ->
+      handle_is_constructor(st, target)
     _ -> False
   }
 }
@@ -113,13 +107,10 @@ pub fn try_call(
 ) -> #(Completion(JsVal), Agent) {
   case classify(callee) {
     KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: BytecodeFn(..) as kind, ..) -> {
-          let #(res, st) = st.store.ops.call_bytecode(st, h, kind, this, args)
-          case res {
-            Ok(v) -> #(NormalCompletion(v), st)
-            Error(e) -> #(ThrowCompletion(e), st)
-          }
+      case rt_store.callee_get(st, h) {
+        SClosure(..) as closure -> {
+          use st <- try_run(st)
+          st.store.ops.call_bytecode(st, h, closure, this, args)
         }
         cell -> call_cell(st, callee, h, cell, this, args)
       }
@@ -202,17 +193,20 @@ fn try_call_compiled(
 pub fn callee_this(st: Agent, flags: FnFlags, this: JsVal) -> #(JsVal, Agent) {
   case flags.is_arrow || flags.is_strict {
     True -> #(this, st)
-    False ->
-      case classify(this) {
-        KUndef | KNull -> #(mk_object(st.realm.global_object), st)
-        KHandle(_) -> #(this, st)
-        // tdz sentinel must not escape as this
-        KTdz -> panic as "TDZ sentinel escaped as `this` in callee_this"
-        _ -> {
-          let #(h, st) = st.store.ops.to_object(st, this)
-          #(mk_object(h), st)
-        }
-      }
+    False -> sloppy_this(st, this)
+  }
+}
+
+pub fn sloppy_this(st: Agent, this: JsVal) -> #(JsVal, Agent) {
+  case classify(this) {
+    KUndef | KNull -> #(mk_object(st.realm.global_object), st)
+    KHandle(_) -> #(this, st)
+    // tdz sentinel must not escape as this
+    KTdz -> panic as "TDZ sentinel escaped as `this` in sloppy_this"
+    _ -> {
+      let #(h, st) = st.store.ops.to_object(st, this)
+      #(mk_object(h), st)
+    }
   }
 }
 
@@ -258,8 +252,7 @@ fn proxy_trap(
       "Cannot perform '" <> name <> "' on a proxy that has been revoked",
     )
   })
-  let #(trap, st) =
-    rt_obj.get_prop(st, mk_object(handler), StringKey(named(name)))
+  let #(trap, st) = rt_obj.get_prop(st, mk_object(handler), named(name))
   case classify(trap) {
     KUndef | KNull -> #(None, st)
     _ ->
@@ -294,42 +287,20 @@ pub fn call(
 ) -> #(JsVal, Agent) {
   case classify(callee) {
     KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: BytecodeFn(..) as kind, ..) ->
-          case st.store.ops.call_bytecode(st, h, kind, this, args) {
-            #(Ok(v), st) -> #(v, st)
-            #(Error(e), st) -> rt_store.throw(st, e)
-          }
+      case rt_store.callee_get(st, h) {
+        SClosure(..) as closure ->
+          st.store.ops.call_bytecode(st, h, closure, this, args)
         cell -> rethrown(call_cell(st, callee, h, cell, this, args))
       }
     _ -> rethrown(bracketed(st, fn(st) { not_a_function(st, callee) }))
   }
 }
 
-pub fn prepare_call(
-  st: Agent,
-  callee: JsVal,
-  this: JsVal,
-) -> fn(Agent, List(JsVal)) -> #(JsVal, Agent) {
-  let generic = fn(st, args) { call(st, callee, this, args) }
-  case classify(callee) {
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: BytecodeFn(..) as kind, ..) ->
-          st.store.ops.prepare_call(st, h, kind, this)
-        SObject(kind: NativeFn(token:, ..), ..) -> fn(st, args) {
-          call_native(st, token, this, args)
-        }
-        SObject(kind: CompiledFn(code:, home_object:, flags:, ..), ..) -> fn(
-          st,
-          args,
-        ) {
-          call_compiled(st, h, code, home_object, flags, this, args)
-        }
-        _ -> generic
-      }
-    _ -> generic
-  }
+/// for a builtin that calls back again and again. One that can't be called
+/// throws at the first call
+pub fn prepare_call(st: Agent, callee: JsVal, this: JsVal) -> Callback {
+  use <- option.lazy_unwrap(try_prepare_call(st, callee, this))
+  fn(st, args) { call(st, callee, this, args) }
 }
 
 fn call_compiled(
@@ -366,8 +337,8 @@ fn rethrown_bracket(
 pub fn settle(st: Agent, callee: JsVal) -> #(CallView, Agent) {
   case classify(callee) {
     KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: BytecodeFn(..), ..) -> st.store.ops.settle(st, h)
+      case rt_store.callee_get(st, h) {
+        SClosure(..) -> st.store.ops.settle(st, h)
         _ -> #(bytecode.full_view, st)
       }
     _ -> #(bytecode.full_view, st)
@@ -378,22 +349,44 @@ pub fn try_prepare_call(
   st: Agent,
   callee: JsVal,
   this: JsVal,
-) -> Option(fn(Agent, List(JsVal)) -> #(JsVal, Agent)) {
+) -> Option(Callback) {
+  try_prepare(st, callee, this, counted: True)
+}
+
+/// for the array methods. Calls of a compiled function don't count towards how
+/// deep calls may go
+pub fn try_prepare_element_call(
+  st: Agent,
+  callee: JsVal,
+  this: JsVal,
+) -> Option(Callback) {
+  try_prepare(st, callee, this, counted: False)
+}
+
+fn try_prepare(
+  st: Agent,
+  callee: JsVal,
+  this: JsVal,
+  counted counted: Bool,
+) -> Option(Callback) {
   let generic = fn(st, args) { call(st, callee, this, args) }
   case classify(callee) {
     KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: BytecodeFn(..) as kind, ..) ->
-          Some(st.store.ops.prepare_call(st, h, kind, this))
+      case rt_store.callee_get(st, h) {
+        SClosure(..) as closure ->
+          Some(st.store.ops.prepare_call(st, h, closure, this))
         SObject(kind: NativeFn(token:, ..), ..) ->
           Some(fn(st, args) { call_native(st, token, this, args) })
-        SObject(kind: CompiledFn(code:, home_object:, flags:, ..) as kind, ..) ->
-          prepare_compiled_call(st, callee, kind, this)
-          |> option.or(
-            Some(fn(st, args) {
-              call_compiled(st, h, code, home_object, flags, this, args)
-            }),
-          )
+        SObject(kind: CompiledFn(code:, home_object:, flags:, ..) as kind, ..) -> {
+          let uncounted = case counted {
+            True -> None
+            False -> prepare_compiled_call(st, callee, kind, this)
+          }
+          use <- option.lazy_or(uncounted)
+          Some(fn(st, args) {
+            call_compiled(st, h, code, home_object, flags, this, args)
+          })
+        }
         SObject(kind: BoundFn(..), ..) -> Some(generic)
         SObject(kind: ProxyObj(target:, ..), ..) ->
           case rt_val.is_callable(st, mk_object(target)) {
@@ -424,7 +417,7 @@ fn rethrown(outcome: #(Completion(JsVal), Agent)) -> #(JsVal, Agent) {
 pub fn call_method(
   st: Agent,
   recv: JsVal,
-  key: types.ObjectKey,
+  key: PropertyKey,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let #(callee, st) = rt_obj.get_prop(st, recv, key)
@@ -461,8 +454,8 @@ fn construct_by_kind(
   args: List(JsVal),
   new_target: JsVal,
 ) -> #(Handle, Agent) {
-  case read_obj_kind(st, callee_h) {
-    Some(CompiledFn(code:, home_object:, flags:, fields_init:, ..)) ->
+  case rt_store.callee_get(st, callee_h) {
+    SObject(kind: CompiledFn(code:, home_object:, flags:, fields_init:, ..), ..) ->
       construct_compiled(
         st,
         callee_h,
@@ -473,18 +466,18 @@ fn construct_by_kind(
         args,
         new_target,
       )
-    Some(BytecodeFn(..)) ->
+    SClosure(..) ->
       st.store.ops.construct_bytecode(st, callee_h, args, new_target)
-    Some(NativeFn(token:, ..)) ->
+    SObject(kind: NativeFn(token:, ..), ..) ->
       dispatch_native_construct(st, token, args, new_target)
-    Some(BoundFn(target:, bound_args:, ..)) -> {
+    SObject(kind: BoundFn(target:, bound_args:, ..), ..) -> {
       let nt = case classify(new_target) {
         KHandle(nt_h) if nt_h == callee_h -> mk_object(target)
         _ -> new_target
       }
       construct(st, mk_object(target), list.append(bound_args, args), nt)
     }
-    Some(ProxyObj(target:, handler:, revoked:)) ->
+    SObject(kind: ProxyObj(target:, handler:, revoked:), ..) ->
       construct_proxy(st, target, handler, revoked, args, new_target)
     _ -> panic as "construct: IsConstructor passed but ObjKind not constructible"
   }
@@ -579,8 +572,7 @@ pub fn get_prototype_from_constructor(
       case own_prototype(st, ctor_h) {
         Some(proto) -> #(proto, st)
         None -> {
-          let #(proto, st) =
-            rt_obj.get_prop(st, constructor, StringKey(names.prototype))
+          let #(proto, st) = rt_obj.get_prop(st, constructor, names.prototype)
           case classify(proto) {
             KHandle(h) -> #(h, st)
             _ -> #(intrinsic(function_realm(st, ctor_h)), st)
@@ -595,8 +587,8 @@ pub fn get_prototype_from_constructor(
 fn own_prototype(st: Agent, ctor: Handle) -> Option(Handle) {
   case rt_store.cell_get(st, ctor) {
     SObject(props:, ..) ->
-      case prop_map.get(props, names.prototype) {
-        Ok(DataProperty(value:, ..)) ->
+      case prop_map.data_value(props, names.prototype) {
+        Some(value) ->
           case classify(value) {
             KHandle(proto) -> Some(proto)
             _ -> None
@@ -627,7 +619,7 @@ pub fn function_realm(st: Agent, obj: Handle) -> Realm {
 // §7.3.24 getfunctionrealm as a realm id
 fn get_function_realm(st: Agent, obj: Handle) -> Int {
   case rt_store.cell_get(st, obj) {
-    SObject(kind: BytecodeFn(realm:, ..), ..) -> realm
+    SObject(kind: BytecodeFn(unit:, ..), ..) -> unit.realm
     SObject(kind: BoundFn(target:, ..), ..) -> get_function_realm(st, target)
     SObject(kind: ProxyObj(revoked: True, ..), ..) ->
       rt_val.throw_type_error(
@@ -697,7 +689,7 @@ pub fn async_generator_fn_prototype(st: Agent, realm: types.Realm) -> Handle {
     rt_obj.ordinary_own_property(
       st,
       realm.async_gen.constructor,
-      StringKey(names.prototype),
+      names.prototype,
     )
   {
     Some(DataProperty(value:, ..)) ->
@@ -768,7 +760,6 @@ fn alloc_args_array(st: Agent, items: List(JsVal)) -> #(Handle, Agent) {
       kind: ArrayObj(length: len),
       proto: st.realm.shared.array_proto,
       props: prop_map.new(),
-      symbol_props: [],
       elements:,
       extensible: integrity.True,
     ),
@@ -792,7 +783,6 @@ fn alloc_fn_cell(
       kind: kind,
       proto: proto,
       props: birth_props(length_v, name),
-      symbol_props: [],
       elements: types.NoElements,
       extensible: integrity.True,
     ),
@@ -889,7 +879,6 @@ pub fn new_closure(
         ),
         proto: Some(proto),
         props: prop_map.new(),
-        symbol_props: [],
         elements: types.NoElements,
         extensible: integrity.True,
       ),
@@ -906,7 +895,7 @@ pub fn new_closure(
         rt_obj.define_own_data(
           st,
           h,
-          StringKey(names.prototype),
+          names.prototype,
           mk_object(own_proto),
           writable: True,
           enumerable: False,
@@ -927,13 +916,18 @@ pub fn native_new(
   len: Int,
   constructible constructible: Bool,
 ) -> #(Handle, Agent) {
-  alloc_fn_cell(
-    st,
-    proto,
-    NativeFn(token:, name:, length: len, constructible:),
-    mk_int(len),
-    name,
-  )
+  case constructible {
+    True -> {
+      let birth = BirthSettled
+      let kind = NativeFn(token:, name:, length: len, constructible:, birth:)
+      alloc_fn_cell(st, proto, kind, mk_int(len), name)
+    }
+    False -> {
+      let birth = BirthPending(None)
+      let kind = NativeFn(token:, name:, length: len, constructible:, birth:)
+      rt_store.cell_new(st, types.plain_object(kind, proto, prop_map.new()))
+    }
+  }
 }
 
 // length may be +infinity (wrappedfunctioncreate)
@@ -951,10 +945,43 @@ pub fn native_new_computed_length(
   alloc_fn_cell(
     st,
     Some(proto),
-    NativeFn(token:, name:, length:, constructible: False),
+    NativeFn(token:, name:, length:, constructible: False, birth: BirthSettled),
     length_v,
     name,
   )
+}
+
+// what a bound function takes over from its target
+fn bound_from(
+  st: Agent,
+  target: Handle,
+) -> #(Option(Handle), JsVal, String, Agent) {
+  case rt_store.cell_kept(st, target) {
+    // nothing has changed it, so no getter or proxy can have a say
+    SClosure(template:, env:, unit:, ..) -> {
+      let #(name, length) = bytecode.birth_name_and_length(template, env)
+      let proto = case template.is_async {
+        True -> unit.shared.async_proto
+        False -> unit.shared.function_proto
+      }
+      #(proto, mk_int(length), name, st)
+    }
+    _ -> {
+      let target_v = mk_object(target)
+      let #(proto, st) = rt_obj.get_prototype_of(st, target)
+      let #(own_length, st) = rt_obj.get_own_property(st, target, names.length)
+      let #(length, st) = case own_length {
+        Some(_) -> rt_obj.get_prop(st, target_v, names.length)
+        None -> #(mk_undefined(), st)
+      }
+      let #(name, st) = rt_obj.get_prop(st, target_v, names.name)
+      let name = case classify(name) {
+        KStr(s) -> s
+        _ -> ""
+      }
+      #(proto, length, name, st)
+    }
+  }
 }
 
 // §20.2.3.2 bind steps 3-10; caller checks iscallable
@@ -964,24 +991,13 @@ pub fn bound_new(
   bound_this: JsVal,
   bound_args: List(JsVal),
 ) -> #(Handle, Agent) {
-  let target_v = mk_object(target)
-  let #(own_length, st) =
-    rt_obj.get_own_property(st, target, StringKey(names.length))
-  let #(target_len, st) = case own_length {
-    Some(_) -> rt_obj.get_prop(st, target_v, StringKey(names.length))
-    None -> #(mk_undefined(), st)
-  }
+  let #(proto, target_len, target_name, st) = bound_from(st, target)
   let n_args = list.length(bound_args)
   let length_v = case classify(target_len) {
     KNum(JPosInf) -> mk_number(JPosInf)
     KNum(n) ->
       mk_int(int.max(rt_val.jsnum_to_integer_or_infinity(n) - n_args, 0))
     _ -> mk_int(0)
-  }
-  let #(target_name, st) = rt_obj.get_prop(st, target_v, StringKey(names.name))
-  let target_name = case classify(target_name) {
-    KStr(s) -> s
-    _ -> ""
   }
   let kind =
     BoundFn(
@@ -992,6 +1008,5 @@ pub fn bound_new(
       target_name:,
       birth: BirthPending(None),
     )
-  let proto = Some(st.realm.function.prototype)
   rt_store.cell_new(st, types.plain_object(kind, proto, prop_map.new()))
 }

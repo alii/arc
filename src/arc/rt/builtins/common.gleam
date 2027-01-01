@@ -1,6 +1,7 @@
 // helpers to allocate and install builtin objects
 
-import arc/bytecode/key.{named}
+import arc/bytecode/key.{type PropertyKey, named}
+import arc/bytecode/names
 import arc/internal/tree_array
 import arc/rt/call as rt_call
 import arc/rt/integrity
@@ -8,9 +9,9 @@ import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type ErrorStack, type Handle, type JsVal,
-  type NativeToken, type ObjKind, type Property, type SymbolId, AccessorProperty,
-  ArrayObj, BuiltinPair, DataProperty, Dense, ErrorObj, NativeFn, NoElements,
-  Ordinary, SObject, mk_int, mk_object, mk_string, plain_object,
+  type NativeToken, type ObjKind, type Property, AccessorProperty, ArrayObj,
+  BuiltinPair, DataProperty, Dense, ErrorObj, NativeFn, NoElements, Ordinary,
+  SObject, mk_int, mk_object, mk_string, plain_object,
 }
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -278,15 +279,14 @@ pub fn init_namespace(
   tag: String,
   props: List(#(String, Property)),
 ) -> #(Handle, Agent) {
-  let #(tag_pair, st) = string_tag_property(st, tag)
+  let #(#(tag_key, tag), st) = string_tag_property(st, tag)
   let #(h, st) =
     rt_store.cell_new(
       st,
       SObject(
         kind: Ordinary,
         proto: Some(object_proto),
-        props: named_props(props),
-        symbol_props: [tag_pair],
+        props: named_props(props) |> prop_map.insert(tag_key, tag),
         elements: NoElements,
         extensible: integrity.True,
       ),
@@ -317,6 +317,7 @@ pub fn init_type_on(
           name:,
           length: arity,
           constructible:,
+          birth: types.BirthSettled,
         ),
         Some(ctor_parent),
         named_props(ctor_all_props),
@@ -360,21 +361,21 @@ pub fn add_named_property(
 pub fn add_symbol_property(
   st: Agent,
   h: Handle,
-  sym: SymbolId,
+  sym: PropertyKey,
   prop: Property,
 ) -> Agent {
   rt_store.cell_update(st, h, fn(cell) {
-    let assert SObject(symbol_props:, ..) = cell
-    SObject(..cell, symbol_props: list.key_set(symbol_props, sym, prop))
+    let assert SObject(props:, ..) = cell
+    SObject(..cell, props: prop_map.insert(props, sym, prop))
   })
 }
 
 pub fn string_tag_property(
   st: Agent,
   name: String,
-) -> #(#(SymbolId, Property), Agent) {
+) -> #(#(PropertyKey, Property), Agent) {
   let #(prop, st) = rt_store.frozen_property(st, mk_string(name))
-  #(#(types.symbol_to_string_tag, make_configurable(prop)), st)
+  #(#(names.symbol_to_string_tag, make_configurable(prop)), st)
 }
 
 pub fn add_string_tag(st: Agent, h: Handle, name: String) -> Agent {
@@ -396,7 +397,7 @@ pub fn add_species_accessor(
       0,
     )
   let #(prop, st) = accessor_property(st, get: mk_object(getter), set: None)
-  add_symbol_property(st, ctor_h, types.symbol_species, prop)
+  add_symbol_property(st, ctor_h, names.symbol_species, prop)
 }
 
 // true when a species lookup on pair still yields its ctor without running user code
@@ -435,7 +436,6 @@ pub fn alloc_array(
         _ -> Some(array_proto)
       },
       props: prop_map.new(),
-      symbol_props: [],
       elements:,
       extensible: integrity.True,
     ),

@@ -5,11 +5,12 @@ import arc/rt/bytecode
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
-  type ShapeDesc, type TemplateSite, type UnitOrigin, Agent, BytecodeFn,
-  CompiledFn, Handle, HostJob, NativeFn, NotCompiled, ReactionJob,
-  RegExpConstructor, RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled,
-  ResumeFrame, SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather,
-  SGenerator, SObject, SShapedObject, Store,
+  type ShapeDesc, type TemplateSite, type UnitOrigin, Agent, BodyWaits,
+  BytecodeFn, CompiledFn, FulfilledJob, GeneratorObj, HostJob, NativeFn,
+  NotCompiled, RegExpConstructor, RegExpN, RegExpObj, RejectedJob,
+  ResolveThenableJob, ResumeCompiled, SArguments, SArray, SAsyncContext,
+  SAsyncGen, SBox, SClosure, SDisposeCapability, SGather, SGenerator, SObject,
+  SShapedObject, Store, handle_at,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -18,7 +19,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 38
+pub const abi_version = 44
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -34,7 +35,7 @@ pub type DeserializeError {
 
 type Image {
   Image(
-    pinned_roots: Set(Int),
+    pinned_roots: Set(Handle),
     gc_at: Int,
     gc_threshold: Int,
     prop_seq: Int,
@@ -49,15 +50,14 @@ type Image {
     regexp_statics: Dict(Int, LegacyStatics),
     realm: Realm,
     unit_origins: Dict(Int, UnitOrigin),
-    realms: Dict(Int, Realm),
     template_objects: Dict(#(Int, TemplateSite), Handle),
   )
 }
 
-// cells, next_id, shapes and the image. The cells of a saved agent are only
+// cells, next_id, shapes, realms and the image. The cells of a saved agent are only
 // those a new one doesn't have just so
 type Parts(cells) =
-  #(cells, Int, Dict(Int, ShapeDesc), Image)
+  #(cells, Int, Dict(Int, ShapeDesc), Dict(Int, Realm), Image)
 
 @external(erlang, "arc_rt_snapshot_ffi", "encode")
 fn encode(
@@ -99,11 +99,13 @@ fn apart_from(start: Agent, st: Agent) -> Result(BitArray, SnapshotError) {
   })
   use Nil <- result.try(check_cells(cells))
   use Nil <- result.map(check_jobs(image.microtasks))
-  encode(abi_version, parts(start), #(cells, st.next_id, st.store.shapes, image))
+  let realms = st.store.meta.realms
+  let saved = #(cells, st.next_id, st.store.shapes, realms, image)
+  encode(abi_version, parts(start), saved)
 }
 
 fn parts(st: Agent) -> Parts(Arena(Cell)) {
-  #(st.cells, st.next_id, st.store.shapes, image(st))
+  #(st.cells, st.next_id, st.store.shapes, st.store.meta.realms, image(st))
 }
 
 fn image(st: Agent) -> Image {
@@ -157,7 +159,7 @@ fn image(st: Agent) -> Image {
       kept: _,
       template_objects:,
       host_fns: _,
-      realms:,
+      realms: _,
       import_hook: _,
       waiters: _,
       tz_zones: _,
@@ -186,7 +188,6 @@ fn image(st: Agent) -> Image {
     unit_origins:,
     regexp_statics:,
     realm:,
-    realms:,
     template_objects:,
   )
 }
@@ -212,7 +213,7 @@ fn onto(start: Agent, data: BitArray) -> Result(Agent, DeserializeError) {
 
 // as far as the collector knows, all that was saved was just made
 fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
-  let #(cells, next_id, shapes, image) = restored
+  let #(cells, next_id, shapes, realms, image) = restored
   let Image(
     pinned_roots:,
     gc_at:,
@@ -228,7 +229,6 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
     unit_syntax:,
     regexp_statics:,
     realm:,
-    realms:,
     template_objects:,
     unit_origins:,
   ) = image
@@ -263,8 +263,8 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
 
 fn check_cells(cells: List(#(Int, Cell))) -> Result(Nil, SnapshotError) {
   use #(id, cell) <- list.try_each(cells)
-  case holds_compiled_code(cell) {
-    True -> Error(SnapshotContainsCompiledCode(Handle(id)))
+  case holds_compiled_code(rt_store.opened(cell)) {
+    True -> Error(SnapshotContainsCompiledCode(handle_at(id)))
     False -> Ok(Nil)
   }
 }
@@ -272,14 +272,18 @@ fn check_cells(cells: List(#(Int, Cell))) -> Result(Nil, SnapshotError) {
 fn holds_compiled_code(cell: Cell) -> Bool {
   case cell {
     SObject(kind: CompiledFn(..), ..) -> True
-    SGenerator(resume: ResumeCompiled(..), ..)
+    SObject(kind: GeneratorObj(body: BodyWaits(ResumeCompiled(..))), ..)
     | SAsyncGen(resume: ResumeCompiled(..), ..)
     | SAsyncContext(resume: ResumeCompiled(..), ..) -> True
-    SGenerator(resume: ResumeFrame(..), ..)
-    | SAsyncGen(resume: ResumeFrame(..), ..)
-    | SAsyncContext(resume: ResumeFrame(..), ..) -> False
+    SAsyncGen(resume: types.SuspendedFrame(..), ..)
+    | SAsyncContext(resume: types.SuspendedFrame(..), ..) -> False
     SObject(..)
+    | SArray(..)
+    | SClosure(..)
+    | SArguments(..)
+    | types.SPromise(..)
     | SBox(..)
+    | SGenerator(..)
     | SShapedObject(..)
     | SDisposeCapability(..)
     | SGather(..) -> False
@@ -312,13 +316,18 @@ fn drop_regexp_matcher(cell: Cell) -> Cell {
 // closures don't outlive the module they were made in
 fn drop_threaded_code(cell: Cell) -> Cell {
   case cell {
+    // what its realm shares would be written out again for each of these
+    SArguments(..) -> rt_store.opened(cell)
     SObject(kind: BytecodeFn(template:, ..) as kind, ..) ->
       SObject(
         ..cell,
         kind: BytecodeFn(..kind, template: bytecode.unthreaded(template)),
       )
-    SGenerator(resume:, ..) ->
-      SGenerator(..cell, resume: unthreaded_resume(resume))
+    SClosure(template:, ..) ->
+      SClosure(..cell, template: bytecode.unthreaded(template))
+    SGenerator(body:, ..) -> SGenerator(..cell, body: unthreaded_body(body))
+    SObject(kind: GeneratorObj(body:), ..) ->
+      SObject(..cell, kind: GeneratorObj(unthreaded_body(body)))
     SAsyncGen(resume:, ..) ->
       SAsyncGen(..cell, resume: unthreaded_resume(resume))
     SAsyncContext(resume:, ..) ->
@@ -327,15 +336,17 @@ fn drop_threaded_code(cell: Cell) -> Cell {
   }
 }
 
+fn unthreaded_body(body: types.GeneratorBody) -> types.GeneratorBody {
+  case body {
+    BodyWaits(resume:) -> BodyWaits(resume: unthreaded_resume(resume))
+    types.BodyRuns | types.BodyEnded -> body
+  }
+}
+
 fn unthreaded_resume(resume: types.Resume) -> types.Resume {
   case resume {
-    ResumeFrame(frame:) ->
-      ResumeFrame(
-        bytecode.SuspendedFrame(
-          ..frame,
-          template: bytecode.unthreaded(frame.template),
-        ),
-      )
+    types.SuspendedFrame(template:, ..) ->
+      types.SuspendedFrame(..resume, template: bytecode.unthreaded(template))
     ResumeCompiled(..) -> resume
   }
 }
@@ -345,10 +356,13 @@ fn check_jobs(jobs: List(Job)) -> Result(Nil, SnapshotError) {
     list.any(jobs, fn(job) {
       case job {
         HostJob(..) -> True
-        ReactionJob(..)
+        FulfilledJob(..)
+        | RejectedJob(..)
         | ResolveThenableJob(..)
         | types.AdoptJob(..)
-        | types.CleanupJob(..) -> False
+        | types.CleanupJob(..)
+        | types.GatherJob(..)
+        | types.CallJob(..) -> False
       }
     })
   case has_host_job {

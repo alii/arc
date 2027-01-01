@@ -5,6 +5,8 @@ import arc/rt/builtins/helpers.{first_arg_or_undefined}
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
+import arc/rt/elements
+import arc/rt/gc as rt_gc
 import arc/rt/iteration.{Observable, when_observable}
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
@@ -15,8 +17,8 @@ import arc/rt/types.{
   SetDifference, SetEntries, SetForEach, SetGetSize, SetHas, SetIntersection,
   SetIsDisjointFrom, SetIsSubsetOf, SetIsSupersetOf, SetIterEntries,
   SetIterValues, SetIterator, SetN, SetObj, SetSymmetricDifference, SetUnion,
-  SetValues, StringKey, classify, js_to_map_key, mk_bool, mk_int, mk_number,
-  mk_object, mk_undefined, symbol_iterator,
+  SetValues, classify, js_to_map_key, mk_bool, mk_int, mk_number, mk_object,
+  mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -70,7 +72,12 @@ pub fn init(
   let st = common.add_string_tag(st, bt.prototype, "Set")
   let #(iter_prop, st) = common.restamp(st, values_prop)
   let st =
-    common.add_symbol_property(st, bt.prototype, symbol_iterator, iter_prop)
+    common.add_symbol_property(
+      st,
+      bt.prototype,
+      names.symbol_iterator,
+      iter_prop,
+    )
   #(bt, st)
 }
 
@@ -138,7 +145,7 @@ fn set_constructor(
   case classify(iterable) {
     KUndef | KNull -> #(set_h, st)
     _ -> {
-      let #(adder, st) = rt_obj.get_prop(st, set_v, StringKey(names.add))
+      let #(adder, st) = rt_obj.get_prop(st, set_v, names.add)
       case rt_val.is_callable(st, adder) {
         False ->
           rt_val.throw_type_error(st, "'add' property of Set is not a function")
@@ -212,7 +219,8 @@ fn set_for_each(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use cb <- helpers.require_callable(st, cb, fn() {
     "Set.prototype.forEach callback is not a function"
   })
-  set_for_each_loop(st, set, 0, cb, this_arg, this)
+  let call = rt_call.prepare_call(st, cb, this_arg)
+  set_for_each_loop(st, set, 0, call, this, rt_gc.watch(st))
 }
 
 // the store is re-read each step so iteration stays live
@@ -220,16 +228,16 @@ fn set_for_each_loop(
   st: Agent,
   set: SetHandle,
   cursor: Int,
-  cb: JsVal,
-  this_arg: JsVal,
+  call: elements.Callback,
   set_this: JsVal,
+  watch: rt_gc.Watch,
 ) -> #(JsVal, Agent) {
-  let store = read_set_store(st, set)
-  case ordered_entries.next_from(store, cursor) {
+  case ordered_entries.next_from(read_set_store(st, set), cursor) {
     None -> #(mk_undefined(), st)
     Some(#(next_cursor, _key, val)) -> {
-      let #(_r, st) = rt_call.call(st, cb, this_arg, [val, val, set_this])
-      set_for_each_loop(st, set, next_cursor, cb, this_arg, set_this)
+      let #(_result, st) = call(st, [val, val, set_this])
+      let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
+      set_for_each_loop(st, set, next_cursor, call, set_this, watch)
     }
   }
 }
@@ -524,7 +532,7 @@ fn get_set_record(
   use Nil <- helpers.guard(rt_val.is_object(other), fn() {
     rt_val.throw_type_error(st, "other is not an object")
   })
-  let #(raw_size, st) = rt_obj.get_prop(st, other, StringKey(names.size))
+  let #(raw_size, st) = rt_obj.get_prop(st, other, names.size)
   let #(num, st) = rt_val.to_number(st, raw_size)
   use Nil <- helpers.guard(num != JNan, fn() {
     rt_val.throw_type_error(st, "size is NaN")
@@ -533,9 +541,9 @@ fn get_set_record(
   use Nil <- helpers.guard(int_size >= 0, fn() {
     rt_val.throw_range_error(st, "size is negative")
   })
-  let #(has, st) = rt_obj.get_prop(st, other, StringKey(names.has))
+  let #(has, st) = rt_obj.get_prop(st, other, names.has)
   use has <- helpers.require_callable(st, has, fn() { "has is not a function" })
-  let #(keys, st) = rt_obj.get_prop(st, other, StringKey(names.keys))
+  let #(keys, st) = rt_obj.get_prop(st, other, names.keys)
   use keys <- helpers.require_callable(st, keys, fn() {
     "keys is not a function"
   })
@@ -548,7 +556,7 @@ fn get_keys_iterator(st: Agent, rec: SetRecord) -> #(IteratorRecord, Agent) {
   use Nil <- helpers.guard(rt_val.is_object(iter), fn() {
     rt_val.throw_type_error(st, "keys() did not return an object")
   })
-  let #(next_fn, st) = rt_obj.get_prop(st, iter, StringKey(names.next))
+  let #(next_fn, st) = rt_obj.get_prop(st, iter, names.next)
   use Nil <- helpers.guard(rt_val.is_callable(st, next_fn), fn() {
     rt_val.throw_type_error(st, "iterator.next is not a function")
   })

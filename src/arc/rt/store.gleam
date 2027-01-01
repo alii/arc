@@ -1,11 +1,12 @@
 import arc/bytecode/error_kind.{RangeError}
+import arc/bytecode/names
 import arc/host_hooks.{type HostHooks}
 import arc/rt/arena
 import arc/rt/limits
 import arc/rt/types.{
   type Agent, type Callees, type Cell, type Handle, type JsOps, type JsVal,
-  type ObjectKey, type Property, type Store, type StoreMeta, type UnitOrigin,
-  Agent, DataProperty, Handle, JsOps, SBox, Store, StoreMeta,
+  type Property, type Store, type StoreMeta, type Unit, type UnitOrigin, Agent,
+  DataProperty, JsOps, SBox, Store, StoreMeta, Unit, handle_at, handle_id,
 }
 import gleam/dict
 import gleam/option.{type Option, None}
@@ -18,8 +19,8 @@ const gc_threshold = 2048
 pub fn new_agent(hooks: HostHooks) -> Agent {
   Agent(
     cells: arena.new(),
-    next_id: 0,
-    gc_at: gc_threshold,
+    next_id: arena.first_id,
+    gc_at: arena.first_id + gc_threshold,
     // past the constant birth seqs
     prop_seq: 3,
     call_depth: 0,
@@ -31,8 +32,8 @@ pub fn new_agent(hooks: HostHooks) -> Agent {
   )
 }
 
-@external(erlang, "arc_rt_store_ffi", "iter_result_offsets")
-fn iter_result_offsets() -> types.ShapeOffsets
+@external(erlang, "arc_rt_store_ffi", "iter_result_shape")
+fn iter_result_shape() -> types.HeldShape
 
 // §7.4.16 createiteratorresultobject
 @external(erlang, "arc_rt_store_ffi", "new_iter_result")
@@ -47,15 +48,36 @@ pub fn with_room(run: fn() -> a) -> a
 @external(erlang, "arc_rt_store_ffi", "room_for_binaries")
 pub fn room_for_binaries() -> Nil
 
+fn empty_shape(id: Int) -> types.ShapeDesc {
+  types.ShapeDesc(
+    slot_count: 0,
+    held: types.held_shape(id, dict.new()),
+    transitions: dict.new(),
+    keys: [],
+    copies: True,
+    names: None,
+  )
+}
+
 pub fn new(hooks: HostHooks) -> Store {
   Store(
     regexp_statics: dict.new(),
     // 0 is where `new` receivers start, 1 where `{}` starts, and 2 is an
     // iterator result's
     shapes: dict.from_list([
-      #(0, types.ShapeDesc(0, dict.new(), dict.new())),
-      #(1, types.ShapeDesc(0, dict.new(), dict.new())),
-      #(2, types.ShapeDesc(2, iter_result_offsets(), dict.new())),
+      #(0, empty_shape(0)),
+      #(1, empty_shape(1)),
+      #(
+        2,
+        types.ShapeDesc(
+          slot_count: 2,
+          held: iter_result_shape(),
+          transitions: dict.new(),
+          keys: [names.done, names.value],
+          copies: True,
+          names: None,
+        ),
+      ),
     ]),
     next_shape: 3,
     ics: dict.new(),
@@ -72,7 +94,7 @@ pub fn new(hooks: HostHooks) -> Store {
       next_unit_id: 0,
       unhandled_rejections: [],
       old_gen: arena.new(),
-      young_start: 0,
+      young_start: arena.first_id,
       major_live: 0,
       minors_since_major: 0,
       plain_index_protos: dict.new(),
@@ -130,9 +152,13 @@ fn unseeded_ops() -> JsOps {
     eval_hook: fn(_, _, _) { unseeded() },
     call_bytecode: fn(_, _, _, _, _) { unseeded() },
     prepare_call: fn(_, _, _, _) { unseeded() },
+    sorted: fn(_, _, _) { unseeded() },
     settle: fn(_, _) { unseeded() },
     construct_bytecode: fn(_, _, _, _) { unseeded() },
     resume_frame: fn(_, _, _) { unseeded() },
+    resume_async: fn(_, _, _, _, _) { unseeded() },
+    resume_asyncgen: fn(_, _, _, _) { unseeded() },
+    resume_turns: fn(_) { unseeded() },
   )
 }
 
@@ -152,7 +178,7 @@ pub fn cell_new_with(
   let id = st.next_id
   let cells = arena.set(id, build(st.prop_seq), st.cells)
   #(
-    Handle(id),
+    handle_at(id),
     Agent(..st, cells:, next_id: id + 1, prop_seq: st.prop_seq + seqs),
   )
 }
@@ -165,7 +191,7 @@ pub fn cell_new_storing(
 ) -> #(Handle, Agent) {
   let id = st.next_id
   let cells = arena.set(id, cell, st.cells)
-  #(Handle(id), Agent(..st, cells:, next_id: id + 1, store:))
+  #(handle_at(id), Agent(..st, cells:, next_id: id + 1, store:))
 }
 
 pub fn cell_new_pair(
@@ -173,8 +199,8 @@ pub fn cell_new_pair(
   build: fn(Handle, Handle) -> #(Cell, Cell),
 ) -> #(Handle, Handle, Agent) {
   let id = st.next_id
-  let a = Handle(id)
-  let b = Handle(id + 1)
+  let a = handle_at(id)
+  let b = handle_at(id + 1)
   let #(cell_a, cell_b) = build(a, b)
   let cells = arena.set(id + 1, cell_b, arena.set(id, cell_a, st.cells))
   #(a, b, Agent(..st, cells:, next_id: id + 2))
@@ -182,6 +208,21 @@ pub fn cell_new_pair(
 
 @external(erlang, "arc_rt_store_ffi", "cell_get")
 pub fn cell_get(st: Agent, h: Handle) -> Cell
+
+/// cell_get for a callee: a function in bytecode, changed or not, is an SClosure
+/// of what calling it takes
+@external(erlang, "arc_rt_store_ffi", "callee_get")
+pub fn callee_get(st: Agent, h: Handle) -> Cell
+
+/// a cell as the heap keeps it. Only what nothing has changed since it was made
+/// is an SClosure, an SArray or an SArguments there, and a shaped object is a
+/// tuple that is no Cell
+@external(erlang, "arc_rt_store_ffi", "cell_kept")
+pub fn cell_kept(st: Agent, h: Handle) -> Cell
+
+/// what cell_get gives for a cell taken from the arena itself
+@external(erlang, "arc_rt_store_ffi", "opened")
+pub fn opened(cell: Cell) -> Cell
 
 @external(erlang, "arc_rt_store_ffi", "cell_set")
 pub fn cell_set(st: Agent, h: Handle, cell: Cell) -> Agent
@@ -202,15 +243,14 @@ pub fn cell_update(st: Agent, h: Handle, f: fn(Cell) -> Cell) -> Agent {
 }
 
 pub fn cell_free(st: Agent, h: Handle) -> Agent {
-  Agent(..st, cells: arena.free(h.id, st.cells))
+  Agent(..st, cells: arena.free(handle_id(h), st.cells))
 }
 
 pub fn pin_root(st: Agent, h: Handle) -> Agent {
   let store = st.store
-  let Handle(id) = h
   Agent(
     ..st,
-    store: Store(..store, pinned_roots: set.insert(store.pinned_roots, id)),
+    store: Store(..store, pinned_roots: set.insert(store.pinned_roots, h)),
   )
 }
 
@@ -279,10 +319,19 @@ pub fn upcoming_unit_id(st: Agent) -> Int {
   st.store.meta.next_unit_id
 }
 
-pub fn next_unit_id(st: Agent) -> #(Int, Agent) {
+/// the unit as code of it that runs in the agent's current realm has it
+pub fn unit_here(st: Agent, unit: Unit) -> Unit {
+  case unit.realm == st.realm.id {
+    True -> unit
+    False -> Unit(..unit, realm: st.realm.id, shared: st.realm.shared)
+  }
+}
+
+/// a unit to run in the agent's current realm
+pub fn next_unit(st: Agent) -> #(Unit, Agent) {
   let meta = st.store.meta
   #(
-    meta.next_unit_id,
+    Unit(id: meta.next_unit_id, realm: st.realm.id, shared: st.realm.shared),
     with_meta(st, StoreMeta(..meta, next_unit_id: meta.next_unit_id + 1)),
   )
 }
@@ -320,10 +369,6 @@ pub fn leave_call(st: Agent) -> Agent {
 
 @external(erlang, "arc_rt_store_ffi", "throw")
 pub fn throw(st: Agent, err_val: JsVal) -> a
-
-// wire key tuple as an object key, no copy
-@external(erlang, "arc_rt_store_ffi", "as_object_key")
-pub fn as_object_key(key: k) -> ObjectKey
 
 @external(erlang, "arc_rt_store_ffi", "is_handle")
 pub fn is_handle(v: JsVal) -> Bool

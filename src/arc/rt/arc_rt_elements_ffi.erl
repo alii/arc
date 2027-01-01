@@ -1,7 +1,7 @@
 %% element kernels; exports may answer miss
 -module(arc_rt_elements_ffi).
--export([own_element/3, each/5, map/6, filter/6, reduce/7, until/7, arg_list/2, run/3,
-         set/3]).
+-export([flattened/3, flat_onto/3, own_element/3, each/5, map/6, filter/6, reduce/7, until/7,
+         arg_list/2, run/3, set/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -13,21 +13,23 @@
             V -> {hit, V}
         end).
 
-own_element(St, {?HANDLE_TAG, Id}, Idx)
-  when is_integer(Idx), Idx >= 0, Idx =< ?MAX_ARRAY_INDEX, tuple_size(St) =:= ?AGENT_SIZE ->
+own_element(St, Id, Idx)
+  when ?IS_HANDLE(Id), is_integer(Idx), Idx >= 0, Idx =< ?MAX_ARRAY_INDEX,
+       tuple_size(St) =:= ?AGENT_SIZE ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, _,
-         {?ELEMS_DENSE, {?VEC_TAG, Size, Shift, Root, HotIx, _}} = Els, _}
-          when Props =:= #{}, Idx < Size, Idx bsr 4 =/= HotIx ->
+        {?SARRAY_TAG, {?VEC_TAG, Size, Shift, Root, HotIx, _} = Items, _}
+          when Idx < Size, Idx bsr 4 =/= HotIx ->
             case Shift of
                 4 -> ?HIT(?IN_NODE(Idx, 0, ?IN_NODE(Idx, 4, Root)));
                 8 -> ?HIT(?IN_NODE(Idx, 0, ?IN_NODE(Idx, 4, ?IN_NODE(Idx, 8, Root))));
                 12 ->
                     ?HIT(?IN_NODE(Idx, 0, ?IN_NODE(Idx, 4, ?IN_NODE(Idx, 8,
                                                                     ?IN_NODE(Idx, 12, Root)))));
-                _ -> own_read(Els, Idx)
+                _ -> own_read({?ELEMS_DENSE, Items}, Idx)
             end;
-        {?SOBJECT_TAG, Kind, _, Props, _, Els, _}
+        {?SARRAY_TAG, Items, _} -> own_read({?ELEMS_DENSE, Items}, Idx);
+        {?SARGUMENTS_TAG, Items, _, _} -> own_read({?ELEMS_DENSE, Items}, Idx);
+        {?SOBJECT_TAG, Kind, _, Props, Els, _}
           when element(1, Kind) =:= ?ARRAYOBJ_TAG;
                element(1, Kind) =:= ?ARGUMENTSOBJ_TAG ->
             if
@@ -129,34 +131,36 @@ until(St, Obj, Idx, End, Step, Call, Wanted) ->
 stretches(St, Obj, Idx, End, Step, How, Call, Acc) when (End - Idx) * Step =< ?STRETCH ->
     walk(St, Obj, Idx, End, Step, How, Call, Acc);
 stretches(St, Obj, Idx, End, Step, How, Call, Acc) ->
-    stretches(St, Obj, Idx, End, Step, How, Call, Acc, Idx, 'arc@rt@gc':watch(St)).
+    stretches(St, Obj, Idx, End, Step, How, Call, Acc, 0, 'arc@rt@gc':watch(St)).
 
 stretches(St, Obj, Idx, End, Step, How, Call, Acc, _, _) when (End - Idx) * Step =< ?STRETCH ->
     walk(St, Obj, Idx, End, Step, How, Call, Acc);
-stretches(St, Obj, Idx, End, Step, How, Call, Acc, Seen, Watch) ->
+stretches(St, Obj, Idx, End, Step, How, Call, Acc, Calls, Watch) ->
     Stop = Idx + Step * ?STRETCH,
     case walk(St, Obj, Idx, Stop, Step, How, Call, Acc) of
         {Stop, Acc1, St1} ->
-            case 'arc@rt@gc':is_watch_due(St1, Watch) of
-                true ->
-                    Held = case How of
-                        reduce -> [Acc1];
-                        _ when is_list(Acc1) -> Acc1;
-                        _ -> []
-                    end,
-                    {Watch1, St2} =
-                        'arc@rt@gc':collect_watched(St1, Watch, Held, abs(Stop - Seen)),
-                    stretches(St2, Obj, Stop, End, Step, How, Call, Acc1, Stop, Watch1);
-                false -> stretches(St1, Obj, Stop, End, Step, How, Call, Acc1, Seen, Watch)
-            end;
+            Held = case How of
+                reduce -> [Acc1];
+                _ when is_list(Acc1) -> Acc1;
+                _ -> []
+            end,
+            Calls1 = Calls + ?STRETCH,
+            {Watch1, St2} = 'arc@rt@gc':between_calls(St1, Watch, Held, Calls1),
+            stretches(St2, Obj, Stop, End, Step, How, Call, Acc1, Calls1, Watch1);
         Stopped -> Stopped
     end.
 
-walk(St, {?HANDLE_TAG, Id} = Obj, Idx, End, Step, How, Call, Acc)
-  when Idx =/= End, tuple_size(St) =:= ?AGENT_SIZE ->
+walk(St, Obj, Idx, End, Step, How, Call, Acc)
+  when ?IS_HANDLE(Obj), Idx =/= End, tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    case arena_get(Id, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, _, Els, _} = Cell when Props =:= #{} ->
+    case arena_get(Obj, Cells) of
+        {?SARRAY_TAG, Items, _} = Cell ->
+            case arc_tree_array_ffi:run_at(Idx, Items) of
+                {Base, Run} ->
+                    walk(St, Obj, Idx, End, Step, How, Call, Acc, Idx - Base + 1, Run, Cells, Cell);
+                none -> {Idx, Acc, St}
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, Els, _} = Cell when Props =:= #{} ->
             case run_at(Idx, Els) of
                 {Base, Run} ->
                     walk(St, Obj, Idx, End, Step, How, Call, Acc, Idx - Base + 1, Run, Cells, Cell);
@@ -199,12 +203,12 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell)
 walk(St, Obj, Idx, End, Step, How, Call, Acc, _, _, _, _) ->
     walk(St, Obj, Idx, End, Step, How, Call, Acc).
 
-walked(St, {_, Id} = Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell) ->
+walked(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell) ->
     case element(?AGENT_CELLS, St) of
         Cells ->
             walk(St, Obj, Idx + Step, End, Step, How, Call, Acc, K + Step, Run, Cells, Cell);
         Now ->
-            case arena_get(Id, Now) of
+            case arena_get(Obj, Now) of
                 Cell ->
                     walk(St, Obj, Idx + Step, End, Step, How, Call, Acc, K + Step, Run, Now, Cell);
                 _ -> walk(St, Obj, Idx + Step, End, Step, How, Call, Acc)
@@ -218,6 +222,57 @@ run_at(Idx, {?ELEMS_SHIFTED, Offset, Slots}) when is_integer(Offset) ->
         none -> none
     end;
 run_at(_, _) -> none.
+
+-define(IS_ARRAY_OR_PROXY(Kind),
+        element(1, Kind) =:= ?ARRAYOBJ_TAG orelse element(1, Kind) =:= ?PROXYOBJ_TAG).
+%% an array that holds itself would go on without end
+-define(MAX_NESTING, 100).
+
+%% §23.1.3.13.1 flattenintoarray, or none when it comes to anything but plain arrays
+%% without holes, as then it could run code
+flattened(St, Id, Depth) when ?IS_HANDLE(Id) ->
+    Cells = element(?AGENT_CELLS, St),
+    case arena_get(Id, Cells) of
+        {?SARRAY_TAG, Items, _} ->
+            case flat(arc_tree_array_ffi:to_list(Items), Depth, 0, Cells, []) of
+                miss -> ?NONE;
+                Flat -> {?SOME, lists:reverse(Flat)}
+            end;
+        _ -> ?NONE
+    end;
+flattened(_, _, _) -> ?NONE.
+
+flat([V | Vs], Depth, Level, Cells, Acc) when Level < Depth, ?IS_HANDLE(V) ->
+    case arena_get(V, Cells) of
+        {?SARRAY_TAG, {A, B}, _} when Level + 1 =:= Depth, A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
+            flat(Vs, Depth, Level, Cells, [B, A | Acc]);
+        {?SARRAY_TAG, Items, _} when Level < ?MAX_NESTING ->
+            case flat(arc_tree_array_ffi:to_list(Items), Depth, Level + 1, Cells, Acc) of
+                miss -> miss;
+                Acc1 -> flat(Vs, Depth, Level, Cells, Acc1)
+            end;
+        {?SARRAY_TAG, _, _} -> miss;
+        {?SOBJECT_TAG, Kind, _, _, _, _} when ?IS_ARRAY_OR_PROXY(Kind) -> miss;
+        _ -> flat(Vs, Depth, Level, Cells, [V | Acc])
+    end;
+flat([?ELEMS_HOLE | _], _, _, _, _) -> miss;
+flat([V | Vs], Depth, Level, Cells, Acc) -> flat(Vs, Depth, Level, Cells, [V | Acc]);
+flat([], _, _, _, Acc) -> Acc.
+
+%% V, or what it holds as an array, on a reversed list, and how many that is
+flat_onto(St, Id, Acc) when ?IS_HANDLE(Id) ->
+    case arena_get(Id, element(?AGENT_CELLS, St)) of
+        {?SARRAY_TAG, {A, B}, _} when A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
+            {?SOME, {[B, A | Acc], 2}};
+        {?SARRAY_TAG, Items, _} ->
+            case hole_free(arc_tree_array_ffi:to_list(Items)) of
+                {dense_args, L} -> {?SOME, {lists:reverse(L, Acc), ?ITEM_COUNT(Items)}};
+                miss -> ?NONE
+            end;
+        {?SOBJECT_TAG, Kind, _, _, _, _} when ?IS_ARRAY_OR_PROXY(Kind) -> ?NONE;
+        _ -> {?SOME, {[Id | Acc], 1}}
+    end;
+flat_onto(_, V, Acc) -> {?SOME, {[V | Acc], 1}}.
 
 %% {the values from Idx on that sit side by side, the index after them}, or none past
 %% the end. None are from End on, and a hole is among them as such
@@ -235,17 +290,13 @@ slots(_, Before, Before, Acc) -> Acc;
 slots(Run, Before, K, Acc) -> slots(Run, Before, K - 1, [element(K, Run) | Acc]).
 
 %% §7.3.19 createlistfromarraylike for plain arrays and arguments, else miss
-arg_list(St, {?HANDLE_TAG, Id}) ->
+arg_list(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Els, _}
+        {?SARRAY_TAG, Items, _} -> hole_free(arc_tree_array_ffi:to_list(Items));
+        {?SARGUMENTS_TAG, Items, _, _} -> {dense_args, arc_tree_array_ffi:to_list(Items)};
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, _}
           when map_size(Props) =:= 0 ->
             dense_prefix(Els, Len);
-        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, _,
-         #{?KEY_ID(?LENGTH_KEY) := {_, LenProp}, ?KEY_ID(?CALLEE_KEY) := {_, _}} = Props, _, Els, _}
-          when map_size(Props) =:= 2,
-               element(1, LenProp) =:= ?DATAPROPERTY_TAG,
-               is_integer(element(?DATAPROPERTY_VALUE, LenProp)) ->
-            dense_prefix(Els, element(?DATAPROPERTY_VALUE, LenProp));
         _ -> miss
     end;
 arg_list(_, _) -> miss.

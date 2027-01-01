@@ -1529,11 +1529,7 @@ fn for_lhs_member_put(
           ))
       }
     ast.Dot(name:, ..) -> {
-      use inner, e <- cps.let_(e, anf.wire_named(name))
-      use key, e <- cps.let_(
-        e,
-        ir.TermOp(ir.MakeTuple, [ir.ConstAtom("string_key"), inner]),
-      )
+      use key, e <- cps.let_(e, anf.wire_named(name))
       cps.host_unit(e, expr.set_prop_op_name(e.strict), [base, key, v], k)
     }
     ast.Bracket(expression:) -> {

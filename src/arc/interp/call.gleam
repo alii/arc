@@ -7,21 +7,23 @@ import arc/internal/tuple_array.{type TupleArray}
 import arc/interp/guard
 import arc/interp/kernel
 import arc/interp/state.{
-  type ReturnTo, type State, type StepExit, Direct, Frame, Outermost, Resumption,
-  SavedAllRegs, SavedCont, SavedFrame, SavedRegs, SavedThread, State, Threw,
+  type Expects, type ReturnTo, type State, type StepExit, AnyValue, Direct,
+  Frame, Instance, LoopValue, Outermost, Resumption, SavedAllRegs, SavedCont,
+  SavedFrame, SavedRegs, SavedThread, State, StepOf, Threw,
 }
 import arc/interp/thread
 import arc/rt/abstract_ops as rt_abstract_ops
+import arc/rt/async as rt_async
 import arc/rt/builtins as rt_builtins
-import arc/rt/bytecode.{type EnvTuple, type FnFlags, type FuncTemplate}
+import arc/rt/bytecode.{type EnvTuple, type FuncTemplate}
 import arc/rt/call as rt_call
 import arc/rt/inspect as rt_inspect
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Cell, type Handle, type JsVal, type NativeToken, Agent,
-  BoundFn, BytecodeFn, CompiledFn, FunctionApply, FunctionCall, FunctionN,
+  type Agent, type Cell, type Handle, type JsVal, type NativeToken, type Unit,
+  Agent, BoundFn, BytecodeFn, CompiledFn, FunctionApply, FunctionCall, FunctionN,
   KHandle, KNull, KTdz, KUndef, NativeFn, ProxyObj, ReflectApply, ReflectN, SBox,
   SObject, classify, mk_object, mk_tdz, mk_undefined,
 }
@@ -47,9 +49,8 @@ fn leave_frame(agent: Agent, depth: Int) -> Agent {
 
 pub type CoroutineCall {
   CoroutineCall(
-    fn_h: Handle,
     template: FuncTemplate,
-    unit_id: Int,
+    unit: Unit,
     locals: TupleArray(JsVal),
     args: List(JsVal),
     rest_stack: List(JsVal),
@@ -67,12 +68,11 @@ fn setup_frame(
   callee: JsVal,
   home: JsVal,
   template: FuncTemplate,
-  flags: FnFlags,
   args: List(JsVal),
   this_arg: JsVal,
   new_target: JsVal,
 ) -> #(TupleArray(JsVal), Agent) {
-  let #(this_val, agent) = case template.is_arrow || flags.is_strict {
+  let #(this_val, agent) = case template.is_arrow || template.is_strict {
     True -> #(this_arg, agent)
     False ->
       case kernel.is(this_arg, kernel.Undefined) {
@@ -81,7 +81,7 @@ fn setup_frame(
           let coerced = kernel.sloppy_this(this_arg, agent.realm.global_object)
           case kernel.is(coerced, kernel.Miss) {
             False -> #(coerced, agent)
-            True -> rt_call.callee_this(agent, flags, this_arg)
+            True -> rt_call.sloppy_this(agent, this_arg)
           }
         }
       }
@@ -122,33 +122,39 @@ fn class_constructor_call_error(
   )
 }
 
+// a generator has the function there until it is made, for its prototype
+fn first_stack(template: FuncTemplate, callee: JsVal) -> List(JsVal) {
+  case template.is_generator {
+    True -> [callee]
+    False -> []
+  }
+}
+
 // §10.2.1 flat entry: park caller, switch to callee
 fn call_function(
   state: State,
   fn_h: Handle,
   template: FuncTemplate,
-  unit_id: Int,
+  unit: Unit,
   env: EnvTuple,
   home_object: Option(Handle),
-  flags: FnFlags,
   args: List(JsVal),
   rest_stack: List(JsVal),
   this_arg: JsVal,
-  constructor_this: Option(JsVal),
+  expects: Expects,
   new_target: JsVal,
 ) -> Result(State, StepExit) {
   call_function_then(
     state,
     fn_h,
     template,
-    unit_id,
+    unit,
     env,
     home_object,
-    flags,
     args,
     rest_stack,
     this_arg,
-    constructor_this,
+    expects,
     new_target,
     None,
   )
@@ -159,14 +165,13 @@ pub fn call_function_then(
   state: State,
   fn_h: Handle,
   template: FuncTemplate,
-  unit_id: Int,
+  unit: Unit,
   env: EnvTuple,
   home_object: Option(Handle),
-  flags: FnFlags,
   args: List(JsVal),
   rest_stack: List(JsVal),
   this_arg: JsVal,
-  constructor_this: Option(JsVal),
+  expects: Expects,
   new_target: JsVal,
   cont: Option(fn(JsVal, State) -> Result(State, StepExit)),
 ) -> Result(State, StepExit) {
@@ -187,23 +192,16 @@ pub fn call_function_then(
           kernel.object_val([fn_h]),
           home,
           template,
-          flags,
           args,
           this_arg,
           new_target,
         )
-      case template.is_generator || template.is_async {
+      // a generator's first run ends at the yield before its body
+      case template.is_async && !template.is_generator {
         True ->
           start_coroutine(
             State(..state, agent:),
-            CoroutineCall(
-              fn_h:,
-              template:,
-              unit_id:,
-              locals:,
-              args:,
-              rest_stack:,
-            ),
+            CoroutineCall(template:, unit:, locals:, args:, rest_stack:),
           )
         False -> {
           let depth = state.frame.depth
@@ -220,7 +218,7 @@ pub fn call_function_then(
                     pc: state.pc + 1,
                     stack: rest_stack,
                     locals: state.locals,
-                    constructor_this:,
+                    expects:,
                   )
                 Some(cont) ->
                   SavedCont(
@@ -228,26 +226,25 @@ pub fn call_function_then(
                     pc: state.pc + 1,
                     stack: rest_stack,
                     locals: state.locals,
-                    constructor_this: None,
+                    expects: AnyValue,
                     cont:,
                     resume: None,
                   )
               }
               Ok(State(
                 agent:,
-                stack: [],
+                stack: first_stack(template, kernel.object_val([fn_h])),
                 locals:,
                 pc: 1,
                 frame: Frame(
                   func: template,
-                  unit_id:,
+                  unit:,
                   return_to: saved,
                   began: state.frame.began,
                   depth: depth + 1,
                   try_stack: [],
-                  call_args: args,
+                  call_args: thread.kept_arguments(template, args),
                   eval_env: None,
-                  realm: state.frame.realm,
                 ),
               ))
             }
@@ -268,8 +265,6 @@ fn at_tail_call(state: State) -> Bool {
     tuple_array.element(state.pc + 1, func.bytecode)
   {
     opcode.CallEval(..), opcode.Return
-    | opcode.CallApply, opcode.Return
-    | opcode.CallMethodApply, opcode.Return
     | opcode.ApplyArguments(..), opcode.Return
     -> True
     _, _ -> False
@@ -278,11 +273,11 @@ fn at_tail_call(state: State) -> Bool {
 
 fn gives_up_frame(state: State, callee: FuncTemplate) -> Bool {
   case state.frame.try_stack, state.frame.return_to {
-    [], SavedFrame(constructor_this: None, ..)
-    | [], SavedThread(constructor_this: None, ..)
-    | [], SavedRegs(constructor_this: None, ..)
-    | [], SavedAllRegs(constructor_this: None, ..)
-    -> !callee.is_generator && !callee.is_async
+    [], SavedFrame(expects: AnyValue, ..)
+    | [], SavedThread(expects: AnyValue, ..)
+    | [], SavedRegs(expects: AnyValue, ..)
+    | [], SavedAllRegs(expects: AnyValue, ..)
+    -> callee.is_generator || !callee.is_async
     _, _ -> False
   }
 }
@@ -363,33 +358,21 @@ fn call_cell(
   in_tail: Bool,
 ) -> Result(State, StepExit) {
   case cell {
-    SObject(
-      kind: BytecodeFn(
-        template:,
-        env:,
-        home_object:,
-        flags:,
-        realm:,
-        unit_id:,
-        ..,
-      ),
-      ..,
-    )
-      if realm == state.agent.realm.id
+    SObject(kind: BytecodeFn(template:, env:, home_object:, unit:, ..), ..)
+      if unit.realm == state.agent.realm.id
     -> {
       let res =
         call_function(
           state,
           h,
           template,
-          unit_id,
+          unit,
           env,
           home_object,
-          flags,
           args,
           rest_stack,
           this,
-          None,
+          AnyValue,
           kernel.literal([kernel.Undefined]),
         )
       case in_tail && gives_up_frame(state, template) {
@@ -578,19 +561,8 @@ fn construct_handle(
   new_target: JsVal,
 ) -> Result(State, StepExit) {
   case rt_store.cell_get(state.agent, ctor_h) {
-    SObject(
-      kind: BytecodeFn(
-        template:,
-        env:,
-        home_object:,
-        flags:,
-        realm:,
-        unit_id:,
-        ..,
-      ),
-      ..,
-    )
-      if realm == state.agent.realm.id
+    SObject(kind: BytecodeFn(template:, env:, home_object:, unit:, ..), ..)
+      if unit.realm == state.agent.realm.id
     ->
       case template.is_derived_constructor {
         // derived: this starts in tdz, super() writes it
@@ -599,14 +571,13 @@ fn construct_handle(
             state,
             ctor_h,
             template,
-            unit_id,
+            unit,
             env,
             home_object,
-            flags,
             args,
             rest_stack,
             mk_tdz(),
-            None,
+            AnyValue,
             new_target,
           )
         False -> {
@@ -620,14 +591,13 @@ fn construct_handle(
             state,
             ctor_h,
             template,
-            unit_id,
+            unit,
             env,
             home_object,
-            flags,
             args,
             rest_stack,
             this_val,
-            Some(this_val),
+            Instance(this_val),
             new_target,
           )
         }
@@ -791,12 +761,26 @@ pub fn restore_frame(
   }
 }
 
-// this frame has no handlers left, so carry on the search in the caller
-pub fn unwind_frame(state: State) -> Option(State) {
+// this frame has no handlers left, so carry on the search in the caller. The error
+// is the same frame, when nothing here called it
+pub fn unwind_frame(state: State) -> Result(State, State) {
+  let agent = leave_frame(state.agent, state.frame.depth)
   case state.frame.return_to {
-    Outermost | Direct -> None
-    saved ->
-      restore_frame(leave_frame(state.agent, state.frame.depth), saved, [])
+    Outermost | Direct -> Error(state)
+    SavedThread(expects: StepOf(generator:, wants:, ..), ..) as saved
+    | SavedRegs(expects: StepOf(generator:, wants:, ..), ..) as saved
+    | SavedAllRegs(expects: StepOf(generator:, wants:, ..), ..) as saved -> {
+      let agent = rt_async.end_generator(agent, generator)
+      use state <- result.map(
+        restore_frame(agent, saved, []) |> option.to_result(state),
+      )
+      case wants, state.stack {
+        LoopValue, [_iterator, ..rest] ->
+          State(..state, stack: [mk_undefined(), ..rest])
+        _, _ -> state
+      }
+    }
+    saved -> restore_frame(agent, saved, []) |> option.to_result(state)
   }
 }
 
@@ -851,8 +835,7 @@ pub type RootCallee {
     template: FuncTemplate,
     env: EnvTuple,
     home: JsVal,
-    flags: FnFlags,
-    unit_id: Int,
+    unit: Unit,
   )
 }
 
@@ -861,16 +844,14 @@ pub fn root_callee(
   template: FuncTemplate,
   env: EnvTuple,
   home_object: Option(Handle),
-  flags: FnFlags,
-  unit_id: Int,
+  unit: Unit,
 ) -> RootCallee {
   RootCallee(
     callee: mk_object(fn_h),
     template:,
     env:,
     home: home_value(home_object),
-    flags:,
-    unit_id:,
+    unit:,
   )
 }
 
@@ -898,45 +879,33 @@ fn root_state(
   args: List(JsVal),
   new_target: JsVal,
 ) -> State {
-  let RootCallee(callee:, template:, env:, home:, flags:, unit_id:) = callee
+  let RootCallee(callee:, template:, env:, home:, unit:) = callee
   let #(locals, agent) =
-    setup_frame(
-      agent,
-      env,
-      callee,
-      home,
-      template,
-      flags,
-      args,
-      this_arg,
-      new_target,
-    )
+    setup_frame(agent, env, callee, home, template, args, this_arg, new_target)
   // frame push and depth bump happen lazily at the first sync
   let depth = agent.call_depth + 1
   State(
     agent:,
     pc: 1,
-    stack: [],
+    stack: first_stack(template, callee),
     locals:,
     frame: Frame(
       func: template,
-      unit_id:,
+      unit:,
       return_to: Outermost,
       began: agent.next_id,
       depth:,
       try_stack: [],
-      call_args: args,
+      call_args: thread.kept_arguments(template, args),
       eval_env: None,
-      realm: agent.realm.id,
     ),
   )
 }
 
-pub fn root_coroutine(state: State, fn_h: Handle) -> CoroutineCall {
+pub fn root_coroutine(state: State) -> CoroutineCall {
   CoroutineCall(
-    fn_h:,
     template: state.frame.func,
-    unit_id: state.frame.unit_id,
+    unit: state.frame.unit,
     locals: state.locals,
     args: state.frame.call_args,
     rest_stack: [],
