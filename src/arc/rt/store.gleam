@@ -4,11 +4,11 @@ import arc/rt/arena
 import arc/rt/limits
 import arc/rt/types.{
   type Agent, type Callees, type Cell, type Handle, type JsOps, type JsVal,
-  type ObjectKey, type Property, type Store, type StoreMeta, Agent, DataProperty,
-  Handle, JsOps, SBox, Store, StoreMeta,
+  type ObjectKey, type Property, type Store, type StoreMeta, type UnitOrigin,
+  Agent, DataProperty, Handle, JsOps, SBox, Store, StoreMeta,
 }
 import gleam/dict
-import gleam/option.{None}
+import gleam/option.{type Option, None}
 import gleam/set
 
 // young generation size in cells between minor gcs
@@ -88,6 +88,7 @@ pub fn new(hooks: HostHooks) -> Store {
       next_template_id: 1,
       unit_texts: dict.new(),
       texts_kept: 0,
+      unit_origins: dict.new(),
       kept: types.Kept(
         below: 0,
         cells: arena.new(),
@@ -266,6 +267,16 @@ pub fn next_unit_id(st: Agent) -> #(Int, Agent) {
     meta.next_unit_id,
     with_meta(st, StoreMeta(..meta, next_unit_id: meta.next_unit_id + 1)),
   )
+}
+
+pub fn set_unit_origin(st: Agent, unit_id: Int, origin: UnitOrigin) -> Agent {
+  let meta = st.store.meta
+  let unit_origins = dict.insert(meta.unit_origins, unit_id, origin)
+  with_meta(st, StoreMeta(..meta, unit_origins:))
+}
+
+pub fn unit_origin(st: Agent, unit_id: Int) -> Option(UnitOrigin) {
+  dict.get(st.store.meta.unit_origins, unit_id) |> option.from_result
 }
 
 pub fn with_meta(st: Agent, meta: StoreMeta) -> Agent {

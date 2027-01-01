@@ -2146,6 +2146,14 @@ pub type EvalKind {
   IndirectEval
   DynamicFunction
   ScriptEval
+  /// like IndirectEval, for text that came from somewhere
+  OriginEval(origin: UnitOrigin)
+}
+
+/// where a unit of code came from: what stack traces call it, and what a host's
+/// import hook is told is asking for a module
+pub type UnitOrigin {
+  UnitOrigin(name: String, referrer: String)
 }
 
 // late-bound upcalls seeded by builtins.seed_ops and interp entry
@@ -2231,6 +2239,8 @@ pub type StoreMeta {
     unit_texts: Dict(Int, UnitText),
     // how many bytes of those there were after the last look for dead ones
     texts_kept: Int,
+    // for the units that came from a file or another place with a name
+    unit_origins: Dict(Int, UnitOrigin),
     kept: Kept,
     template_objects: Dict(String, Handle),
     host_fns: Dict(Int, HostFnEntry),
@@ -2299,7 +2309,7 @@ pub type AsyncWaiter {
 }
 
 pub type FrameInfo {
-  FrameInfo(name: String, script: String, line: Int)
+  FrameInfo(name: String, unit_id: Int, line: Int)
   // the interpreter's `behind` innermost frames, which nothing has looked at
   // yet. The innermost is at `pc`
   Unlisted(innermost: RunningFrame, pc: Int, behind: Int)

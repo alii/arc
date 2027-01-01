@@ -6,6 +6,7 @@ import arc/compiler
 import arc/compiler/compile_task
 import arc/compiler/scope_builder
 import arc/internal/tuple_array.{type TupleArray}
+import arc/interp/frames
 import arc/interp/state.{type State, Frame, Outermost, State}
 import arc/parser
 import arc/parser/ast
@@ -17,9 +18,9 @@ import arc/rt/env as rt_env
 import arc/rt/limits
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type EvalKind, type Handle, type JsVal, Agent, BytecodeFn,
-  DynamicFunction, IndirectEval, KHandle, KStr, SObject, ScriptEval, classify,
-  mk_object, mk_undefined,
+  type Agent, type EvalKind, type Handle, type JsVal, type UnitOrigin, Agent,
+  BytecodeFn, DynamicFunction, IndirectEval, KHandle, KStr, OriginEval, SObject,
+  ScriptEval, UnitOrigin, classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/int
@@ -97,8 +98,12 @@ fn top_level_activation(
   template: FuncTemplate,
   locals: TupleArray(JsVal),
   eval_env: Option(Handle),
+  origin: Option(UnitOrigin),
 ) -> State {
   let #(unit_id, agent) = rt_store.next_unit_id(agent)
+  let agent =
+    option.map(origin, rt_store.set_unit_origin(agent, unit_id, _))
+    |> option.unwrap(agent)
   State(
     agent:,
     pc: 1,
@@ -118,10 +123,24 @@ fn top_level_activation(
   )
 }
 
-pub fn script_activation(agent: Agent, template: FuncTemplate) -> State {
+// text an eval was given has no name of its own, and asks for modules as the
+// code that called it
+fn inherited_origin(agent: Agent, unit_id: Int) -> Option(UnitOrigin) {
+  use UnitOrigin(referrer:, ..) <- option.map(rt_store.unit_origin(
+    agent,
+    unit_id,
+  ))
+  UnitOrigin(name: "<anonymous>", referrer:)
+}
+
+pub fn script_activation(
+  agent: Agent,
+  template: FuncTemplate,
+  origin: Option(UnitOrigin),
+) -> State {
   let global = mk_object(agent.realm.global_object)
   let locals = top_level_locals(template, global)
-  top_level_activation(agent, template, locals, None)
+  top_level_activation(agent, template, locals, None, origin)
 }
 
 // holds one call_depth unit, caller frame is not a gc root
@@ -151,8 +170,13 @@ pub fn hook(
   kind: EvalKind,
   run: Run,
 ) -> #(JsVal, Agent) {
+  let origin = case kind {
+    OriginEval(origin:) -> Some(origin)
+    IndirectEval | DynamicFunction | ScriptEval ->
+      inherited_origin(agent, frames.innermost_unit(agent))
+  }
   let compile = case kind {
-    IndirectEval | DynamicFunction -> compiler.compile_eval
+    IndirectEval | DynamicFunction | OriginEval(_) -> compiler.compile_eval
     ScriptEval -> compiler.compile_script
   }
   let outcome = {
@@ -160,10 +184,10 @@ pub fn hook(
     // compiled code calls builtins at no depth, and its values are no gc roots
     let depth = agent.call_depth
     let agent = Agent(..agent, call_depth: int.max(depth, 1))
-    let #(res, agent) = run(script_activation(agent, template))
+    let #(res, agent) = run(script_activation(agent, template, origin))
     let agent = case kind {
       ScriptEval -> rt_async.drain(agent)
-      IndirectEval | DynamicFunction -> agent
+      IndirectEval | DynamicFunction | OriginEval(_) -> agent
     }
     let agent = Agent(..agent, call_depth: depth)
     case res {
@@ -231,12 +255,20 @@ pub fn direct(
           source,
           compiler.compile_eval,
         ))
-        run_bracketed(caller.agent, script_activation(_, template), run)
+        run_bracketed(
+          caller.agent,
+          script_activation(_, template, origin(caller)),
+          run,
+        )
       }
       return_to_caller(caller, outcome, caller.frame.eval_env)
     }
     _, _ -> #(Ok(source), caller)
   }
+}
+
+fn origin(caller: State) -> Option(UnitOrigin) {
+  inherited_origin(caller.agent, caller.frame.unit_id)
 }
 
 fn run_direct_eval(
@@ -305,7 +337,7 @@ fn run_direct_eval(
     let #(res, agent) =
       run_bracketed(
         agent,
-        top_level_activation(_, template, locals, eval_env),
+        top_level_activation(_, template, locals, eval_env, origin(caller)),
         run,
       )
     Ok(#(res, eval_env, agent))

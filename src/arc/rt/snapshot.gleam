@@ -4,10 +4,11 @@ import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
-  type ShapeDesc, type UnitText, Agent, BytecodeFn, CompiledFn, Handle, HostJob,
-  NativeFn, NotCompiled, ReactionJob, RegExpConstructor, RegExpN, RegExpObj,
-  ResolveThenableJob, ResumeCompiled, ResumeFrame, SAsyncContext, SAsyncGen,
-  SBox, SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, Store,
+  type ShapeDesc, type UnitOrigin, type UnitText, Agent, BytecodeFn, CompiledFn,
+  Handle, HostJob, NativeFn, NotCompiled, ReactionJob, RegExpConstructor,
+  RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled, ResumeFrame,
+  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather, SGenerator,
+  SObject, SShapedObject, Store,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -16,7 +17,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 27
+pub const abi_version = 28
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -46,6 +47,7 @@ type Image {
     unit_texts: Dict(Int, UnitText),
     regexp_statics: Dict(Int, LegacyStatics),
     realm: Realm,
+    unit_origins: Dict(Int, UnitOrigin),
     realms: Dict(Int, Realm),
     template_objects: Dict(String, Handle),
   )
@@ -138,6 +140,7 @@ fn image(st: Agent) -> Image {
       next_template_id:,
       unit_texts:,
       texts_kept: _,
+      unit_origins:,
       kept: _,
       template_objects:,
       host_fns: _,
@@ -161,6 +164,7 @@ fn image(st: Agent) -> Image {
     next_unit_id:,
     next_template_id:,
     unit_texts:,
+    unit_origins:,
     regexp_statics:,
     realm:,
     realms:,
@@ -197,6 +201,7 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
     realm:,
     realms:,
     template_objects:,
+    unit_origins:,
   ) = image
   let store =
     Store(
@@ -219,6 +224,7 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
         next_template_id:,
         unhandled_rejections:,
         unit_texts:,
+        unit_origins:,
         template_objects:,
         realms:,
       ),

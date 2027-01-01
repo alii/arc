@@ -9,6 +9,7 @@ import spark/blob
 import spark/buffer
 import spark/builtin.{type Builtin}
 import spark/child_process
+import spark/cjs_lexer
 import spark/cluster
 import spark/console
 import spark/constants
@@ -31,7 +32,9 @@ import spark/fetch
 import spark/fs
 import spark/global
 import spark/handles
+import spark/minimatch
 import spark/module
+import spark/module_wrap
 import spark/net
 import spark/os
 import spark/path
@@ -99,6 +102,9 @@ pub fn builtins() -> List(Builtin(Nil)) {
     dns_promises.builtin(),
     dns.builtin(),
     dns_packets.builtin(),
+    module_wrap.builtin(),
+    cjs_lexer.builtin(),
+    minimatch.builtin(),
     dgram.builtin(),
     constants.builtin(),
     sys.builtin(),

@@ -28,7 +28,8 @@
                      unhandled_rejections, old_gen, young_start,
                      major_live, minors_since_major, plain_index_protos,
                      async_context_mapping, lazy_code, threaded, threaded_before,
-                     ran_once, ran_before, thread_keys, draft_runs, hooks, next_template_id, unit_texts, texts_kept, kept,
+                     ran_once, ran_before, thread_keys, draft_runs, hooks, next_template_id,
+                     unit_texts, texts_kept, unit_origins, kept,
                      template_objects, host_fns, realms, import_hook, waiters, tz_zones,
                      checked_subject}).
 -record(state, {agent, pc, stack, locals, frame}).
@@ -54,7 +55,7 @@
                       birth}).
 -record(suspended_frame, {template, pc, locals, stack, try_stack, eval_env, parked, call_args,
                           realm, unit_id}).
--record(frame_info, {name, script, line}).
+-record(frame_info, {name, unit_id, line}).
 
 %% limits.max_call_depth
 -define(MAX_CALL_DEPTH, 10000).

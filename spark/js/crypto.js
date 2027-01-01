@@ -2663,6 +2663,11 @@ const files = {
       return checkedRandomValues(array);
     }
 
+    // there are no approved ciphers to keep to here
+    function setFips(on) {
+      if (on) throw new Error("FIPS mode isn't supported");
+    }
+
     module.exports = {
       createHash,
       createHmac,
@@ -2677,6 +2682,8 @@ const files = {
       Hash: deprecate(Hash, "crypto.Hash constructor is deprecated.", "DEP0179"),
       Hmac: deprecate(Hmac, "crypto.Hmac constructor is deprecated.", "DEP0181"),
       getRandomValues,
+      getFips: () => 0,
+      setFips,
       webcrypto,
       subtle,
       // the web's crypto global is the same object as webcrypto

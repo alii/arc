@@ -3,6 +3,7 @@ import arc/bytecode/key.{named}
 import arc/compiler.{type ExportSeed}
 import arc/internal/tuple_array.{type TupleArray}
 import arc/interp/entry
+import arc/interp/frames
 import arc/interp/safepoint
 import arc/interp/state.{type State, Frame, Outermost, State}
 import arc/module/graph
@@ -25,12 +26,13 @@ import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type ReflectNative, Immutable, KHandle,
-  KStr, KTdz, ModuleNamespace, NoElements, PromiseFulfilled, PromisePending,
-  PromiseRejected, ProxyObj, ReflectDefineProperty, ReflectDeleteProperty,
-  ReflectGet, ReflectGetOwnPropertyDescriptor, ReflectHas, ReflectOwnKeys,
-  SAsyncContext, SBox, SObject, StepAwait, StepReturn, StepThrow, StepYield,
-  StringKey, classify, mk_object, mk_string, mk_tdz, mk_undefined,
+  type Agent, type Handle, type JsVal, type ReflectNative, type UnitOrigin,
+  Immutable, KHandle, KStr, KTdz, ModuleNamespace, NoElements, PromiseFulfilled,
+  PromisePending, PromiseRejected, ProxyObj, ReflectDefineProperty,
+  ReflectDeleteProperty, ReflectGet, ReflectGetOwnPropertyDescriptor, ReflectHas,
+  ReflectOwnKeys, SAsyncContext, SBox, SObject, StepAwait, StepReturn, StepThrow,
+  StepYield, StringKey, UnitOrigin, classify, mk_object, mk_string, mk_tdz,
+  mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -44,6 +46,7 @@ import gleam/string
 pub type CompiledModule {
   CompiledModule(
     specifier: specifier.Resolved,
+    origin: UnitOrigin,
     template: FuncTemplate,
     import_bindings: List(#(specifier.Request, List(summary.ImportBinding))),
     export_entries: List(summary.ExportEntry),
@@ -281,6 +284,39 @@ fn compile_graph(
   ModuleBundle(entry: specifier.registry_key(entry), modules:)
 }
 
+/// one module by itself, and what it asks for. `joined` says which modules
+/// those are
+pub fn compile_alone(
+  specifier: specifier.Resolved,
+  origin: UnitOrigin,
+  source: String,
+) -> Result(#(CompiledModule, List(summary.ModuleRequest)), CompileBundleError) {
+  use parsed <- result.try(
+    graph.parse(specifier, source) |> result.map_error(GraphError),
+  )
+  use compiled <- result.map(
+    compile_source_module(graph.SourceModule(parsed:, edges: [])),
+  )
+  #(CompiledModule(..compiled, origin:), parsed.summary.requested)
+}
+
+pub fn joined(
+  compiled: CompiledModule,
+  edges: List(#(summary.ModuleRequest, specifier.Resolved)),
+) -> CompiledModule {
+  CompiledModule(
+    ..compiled,
+    specifier_map: graph.edge_map(edges),
+    requested_modules: list.map(edges, requested_module),
+  )
+}
+
+fn requested_module(
+  edge: #(summary.ModuleRequest, specifier.Resolved),
+) -> RequestedModule {
+  RequestedModule(specifier: edge.1, phase: { edge.0 }.phase)
+}
+
 fn compile_source_module(
   node: graph.SourceModule,
 ) -> Result(CompiledModule, CompileBundleError) {
@@ -300,19 +336,16 @@ fn compile_source_module(
       CompileError(specifier: specifier.resolved_path(resolved), error:)
     }),
   )
-  let requested_modules =
-    list.map(edges, fn(edge) {
-      let #(request, resolved_specifier) = edge
-      RequestedModule(specifier: resolved_specifier, phase: request.phase)
-    })
+  let path = specifier.resolved_path(resolved)
   CompiledModule(
     specifier: resolved,
+    origin: UnitOrigin(name: path, referrer: path),
     template: bytecode.shared(body.template),
     import_bindings: module_summary.imports,
     export_entries: module_summary.exports,
     export_names: body.export_names,
-    specifier_map: graph.specifier_map(node),
-    requested_modules:,
+    specifier_map: graph.edge_map(edges),
+    requested_modules: list.map(edges, requested_module),
     export_seeds: body.export_seeds,
     hoisted_funcs: body.hoisted_funcs,
     has_tla: body.has_tla,
@@ -756,19 +789,13 @@ fn evaluate_with_deps(
       #(Error(err), evaluation)
     }
     Ok(Nil) -> {
-      let lm = linked_module(linked, compiled)
-      let seeds =
-        import_seeds(linked, compiled.specifier_map, compiled.import_bindings)
-        |> assert_link_invariant
-        |> list.append(own_export_seeds(lm, compiled))
       let st =
         registry.write_module_status(
           evaluation.agent,
           spec,
           registry.Evaluating,
         )
-      let #(outcome, st) =
-        run_module_body(st, compiled, lm.unit_id, seeds, drain)
+      let #(outcome, st) = run_body(st, body_of(linked, compiled), drain)
       case outcome {
         BodyThrew(thrown) -> {
           let st =
@@ -786,7 +813,7 @@ fn evaluate_with_deps(
             with_agent(evaluation, st) |> set_run_status(spec, Evaluated)
           #(Ok(v), evaluation)
         }
-        BodyPending(promise) -> #(
+        BodyPending(promise:, ..) -> #(
           Error(EvaluationPending(promise:)),
           with_agent(evaluation, st),
         )
@@ -795,10 +822,50 @@ fn evaluate_with_deps(
   }
 }
 
-type BodyOutcome {
+/// a linked module's own code, ready to run
+pub opaque type Body {
+  Body(compiled: CompiledModule, unit_id: Int, seeds: List(#(Int, JsVal)))
+}
+
+pub type BodyOutcome {
   BodyReturned(JsVal)
   BodyThrew(JsVal)
-  BodyPending(Handle)
+  /// it waits at a top-level await, and settles this promise when it's over.
+  /// `waiting_line` takes `waiting`
+  BodyPending(promise: Handle, waiting: Handle)
+}
+
+/// the line of the top-level await where a body is right now, or None if it
+/// has ended
+pub fn waiting_line(st: Agent, waiting: Handle) -> Option(Int) {
+  case rt_store.cell_get(st, waiting) {
+    SAsyncContext(resume: types.ResumeFrame(frame:), promise:) ->
+      case rt_async.promise_data(st, promise).state {
+        PromisePending(..) -> Some(frames.suspended_line(frame))
+        PromiseFulfilled(_) | PromiseRejected(_) -> None
+      }
+    _ -> None
+  }
+}
+
+/// the code of each source module, for a host that decides itself when to run
+/// what
+pub fn bodies(linked_bundle: LinkedBundle) -> Dict(String, Body) {
+  use acc, spec, bundle_module <- dict.fold(
+    linked_bundle.bundle.modules,
+    dict.new(),
+  )
+  use compiled <- with_source_module(bundle_module, acc)
+  dict.insert(acc, spec, body_of(linked_bundle.linked, compiled))
+}
+
+fn body_of(linked: Linked, compiled: CompiledModule) -> Body {
+  let lm = linked_module(linked, compiled)
+  let seeds =
+    import_seeds(linked, compiled.specifier_map, compiled.import_bindings)
+    |> assert_link_invariant
+    |> list.append(own_export_seeds(lm, compiled))
+  Body(compiled:, unit_id: lm.unit_id, seeds:)
 }
 
 fn module_locals(
@@ -837,27 +904,8 @@ fn module_activation(
   )
 }
 
-fn run_module_body(
-  st: Agent,
-  compiled: CompiledModule,
-  unit_id: Int,
-  seeds: List(#(Int, JsVal)),
-  drain: Drain,
-) -> #(BodyOutcome, Agent) {
-  let referrer = specifier.resolved_path(compiled.specifier)
-  let outer_referrer = registry.read_active_referrer(st)
-  let st = registry.write_active_referrer(st, Some(referrer))
-  let #(outcome, st) = run_module_turns(st, compiled, unit_id, seeds, drain)
-  #(outcome, registry.write_active_referrer(st, outer_referrer))
-}
-
-fn run_module_turns(
-  st: Agent,
-  compiled: CompiledModule,
-  unit_id: Int,
-  seeds: List(#(Int, JsVal)),
-  drain: Drain,
-) -> #(BodyOutcome, Agent) {
+pub fn run_body(st: Agent, body: Body, drain: Drain) -> #(BodyOutcome, Agent) {
+  let Body(compiled:, unit_id:, seeds:) = body
   let #(step, st) =
     entry.run_turn(module_activation(st, compiled.template, unit_id, seeds))
   case step {
@@ -889,6 +937,7 @@ fn drive_top_level_await(
   // this also marks it handled, because the host inspects it below
   let st = settle_status_in_reaction(st, spec, promise)
   let #(ctx, st) = rt_store.cell_new(st, SAsyncContext(resume:, promise:))
+  let st = rt_store.pin_root(st, ctx)
   let st = rt_async.await(st, ctx, awaited)
   let st = safepoint.finish_turn(st, [], drain)
   case rt_async.promise_data(st, promise) {
@@ -901,7 +950,7 @@ fn drive_top_level_await(
       st,
     )
     rt_async.PromiseRecord(state: PromisePending(..), ..) -> #(
-      BodyPending(promise),
+      BodyPending(promise:, waiting: ctx),
       st,
     )
   }
@@ -1062,6 +1111,11 @@ fn build_linked(
       let assert Ok(exp) = dict.get(exports, spec)
       let assert Ok(ns_box) = dict.get(namespace_boxes, spec)
       let #(unit_id, st) = rt_store.next_unit_id(st)
+      let st = case dict.get(bundle.modules, spec) {
+        Ok(SourceModule(compiled)) ->
+          rt_store.set_unit_origin(st, unit_id, compiled.origin)
+        _ -> st
+      }
       let lm =
         LinkedModule(
           local_boxes: lb,
@@ -1170,10 +1224,7 @@ fn instantiate_hoisted_functions(
     use compiled <- with_source_module(bundle_module, st)
     use <- bool.guard(set.contains(already_instantiated, spec), st)
     let lm = linked_module(linked, compiled)
-    let seeds =
-      import_seeds(linked, compiled.specifier_map, compiled.import_bindings)
-      |> assert_link_invariant
-      |> list.append(own_export_seeds(lm, compiled))
+    let Body(seeds:, ..) = body_of(linked, compiled)
     let locals = module_locals(compiled.template, seeds)
     list.fold(compiled.hoisted_funcs, st, fn(st, hf) {
       let #(name, func_idx) = hf
@@ -1317,6 +1368,10 @@ fn default_export_value(
   case default_export {
     graph.JsonExport(value:) -> json.module_value(st, value)
     graph.TextExport(text:) -> #(mk_string(text), st)
+    graph.ImportMeta -> {
+      let #(meta, st) = rt_obj.new_object(st, None)
+      #(mk_object(meta), st)
+    }
     graph.BytesExport(bytes:) ->
       uint8_codec.alloc_uint8_array(st, Immutable(bytes:))
   }

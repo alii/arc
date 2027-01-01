@@ -2,8 +2,6 @@
 
 import arc/bytecode/error_kind.{SyntaxError, TypeError}
 import arc/bytecode/names
-import arc/module/loader
-import arc/module/registry
 import arc/parser/ast.{type ImportAttribute, ImportAttribute}
 import arc/rt/async as rt_async
 import arc/rt/call.{type Completion, NormalCompletion, ThrowCompletion} as rt_call
@@ -135,6 +133,7 @@ fn parse_attribute_args(
 
 pub fn import_call(
   st: Agent,
+  referrer: Option(String),
   specifier: JsVal,
   options: JsVal,
 ) -> #(JsVal, Agent) {
@@ -142,7 +141,7 @@ pub fn import_call(
   let hook_args =
     encode_hook_args(HookCall(
       specifier: request.specifier,
-      referrer: registry.read_active_referrer(st),
+      referrer:,
       attributes: request.attributes,
       phase: EagerPhase,
     ))
@@ -152,6 +151,7 @@ pub fn import_call(
 
 pub fn defer_import_call(
   st: Agent,
+  referrer: Option(String),
   specifier: JsVal,
   options: JsVal,
 ) -> #(JsVal, Agent) {
@@ -163,7 +163,7 @@ pub fn defer_import_call(
   let hook_args =
     encode_hook_args(HookCall(
       specifier: request.specifier,
-      referrer: registry.read_active_referrer(st),
+      referrer:,
       attributes: request.attributes,
       phase: DeferPhase(fulfill:, reject:),
     ))
@@ -263,14 +263,7 @@ fn validate_attributes(
           rt_val.throw_type_error(st, "Import attribute values must be strings")
       }
     })
-  case loader.unsupported_attribute(attributes) {
-    Some(unsupported) ->
-      rt_val.throw_type_error(
-        st,
-        "Import attribute '" <> unsupported <> "' is not supported",
-      )
-    None -> list.sort(attributes, fn(a, b) { string.compare(a.key, b.key) })
-  }
+  list.sort(attributes, fn(a, b) { string.compare(a.key, b.key) })
 }
 
 fn enqueue_import_job(

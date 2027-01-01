@@ -2,7 +2,9 @@
 //// is the host's to say, as the answer to a want
 
 import arc/host.{type Context}
-import arc/rt/types.{type JsVal, mk_bool, mk_int, mk_null, mk_string}
+import arc/rt/types.{
+  type JsVal, JFloat, mk_bool, mk_int, mk_null, mk_number, mk_string,
+}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import spark/platform.{type Platform}
@@ -48,6 +50,16 @@ pub type Facts {
     /// who `os.userInfo()` says is running the script
     user: User,
   )
+  /// what scripts see through `os` that changes all the time. Memory is in
+  /// bytes, and the averages are of how many processes wanted to run in the
+  /// last 1, 5 and 15 minutes
+  Load(
+    uptime_seconds: Float,
+    total_memory: Int,
+    free_memory: Int,
+    averages: List(Float),
+    cpus: List(Cpu),
+  )
   /// what scripts see through `os.networkInterfaces()`
   Interfaces(interfaces: List(Interface))
   /// the certificate authorities scripts see through `tls`, each as PEM text.
@@ -69,6 +81,20 @@ pub type Interface {
     internal: Bool,
     /// the zone an ipv6 address belongs to, or 0
     scope: Int,
+  )
+}
+
+/// `mhz` is 0 if it isn't known. The rest is how many milliseconds it has
+/// spent on what
+pub type Cpu {
+  Cpu(
+    model: String,
+    mhz: Int,
+    user: Int,
+    nice: Int,
+    sys: Int,
+    idle: Int,
+    irq: Int,
   )
 }
 
@@ -134,6 +160,36 @@ pub fn encode(ctx: Context(host), facts: Facts) -> #(JsVal, Context(host)) {
           None -> mk_null()
         }),
       ])
+    Load(uptime_seconds:, total_memory:, free_memory:, averages:, cpus:) -> {
+      let #(averages, ctx) = host.array(ctx, list.map(averages, float))
+      let #(cpus, ctx) =
+        list.fold(cpus, #([], ctx), fn(done, cpu) {
+          let #(entries, ctx) = done
+          let #(times, ctx) =
+            host.object(ctx, [
+              #("user", mk_int(cpu.user)),
+              #("nice", mk_int(cpu.nice)),
+              #("sys", mk_int(cpu.sys)),
+              #("idle", mk_int(cpu.idle)),
+              #("irq", mk_int(cpu.irq)),
+            ])
+          let #(entry, ctx) =
+            host.object(ctx, [
+              #("model", mk_string(cpu.model)),
+              #("speed", mk_int(cpu.mhz)),
+              #("times", times),
+            ])
+          #([entry, ..entries], ctx)
+        })
+      let #(cpus, ctx) = host.array(ctx, list.reverse(cpus))
+      host.object(ctx, [
+        #("uptime", float(uptime_seconds)),
+        #("total", mk_int(total_memory)),
+        #("free", mk_int(free_memory)),
+        #("averages", averages),
+        #("cpus", cpus),
+      ])
+    }
     Interfaces(interfaces:) -> {
       let #(interfaces, ctx) =
         list.fold(interfaces, #([], ctx), fn(done, interface) {
@@ -162,6 +218,10 @@ pub fn encode(ctx: Context(host), facts: Facts) -> #(JsVal, Context(host)) {
       ])
     }
   }
+}
+
+fn float(value: Float) -> JsVal {
+  mk_number(JFloat(value))
 }
 
 fn texts(ctx: Context(host), texts: List(String)) -> #(JsVal, Context(host)) {

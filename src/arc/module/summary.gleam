@@ -1,7 +1,9 @@
 // §16.2.1.2 static import/export entries from the ast alone
 
+import arc/compiler/scope_builder.{type ScopeBuilder}
 import arc/module/specifier.{type Request, Request}
 import arc/parser/ast
+import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
 
@@ -18,6 +20,9 @@ pub type ImportBinding {
 
 // the spec local name of an anonymous export default
 pub const default_export_local_name = "*default*"
+
+/// the binding that `import.meta` reads, which no program can declare
+pub const import_meta = "import.meta"
 
 pub type ExportEntry {
   LocalExport(export_name: String, local_name: String)
@@ -56,6 +61,25 @@ pub fn binding_local_names(
       }
     })
   })
+}
+
+/// a module that says `import.meta` imports the object from the host, as the
+/// default export of a module called "import.meta"
+pub fn of_module(
+  items: List(ast.ModuleItem),
+  scopes: ScopeBuilder,
+) -> ModuleSummary {
+  let summary = analyze(items)
+  use <- bool.guard(!scope_builder.mentions(scopes, import_meta), summary)
+  let request = Request(specifier: specifier.raw(import_meta), attributes: [])
+  let binding = DefaultImport(local: import_meta)
+  ModuleSummary(
+    ..summary,
+    imports: list.append(summary.imports, [#(request, [binding])]),
+    requested: list.append(summary.requested, [
+      ModuleRequest(request:, phase: Evaluation),
+    ]),
+  )
 }
 
 pub fn analyze(items: List(ast.ModuleItem)) -> ModuleSummary {

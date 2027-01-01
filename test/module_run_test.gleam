@@ -6,6 +6,7 @@ import arc/module/graph
 import arc/module/import_hook
 import arc/module/loader
 import arc/module/registry
+import arc/module/specifier
 import arc/parser
 import arc/rt/async as rt_async
 import arc/rt/builtins as rt_builtins
@@ -14,7 +15,7 @@ import arc/rt/gc as rt_gc
 import arc/rt/inspect as rt_inspect
 import arc/rt/types.{
   type Agent, type JsVal, JInt, KNum, KStr, PromiseFulfilled, PromisePending,
-  PromiseRejected, classify, mk_object,
+  PromiseRejected, UnitOrigin, classify, mk_object,
 }
 import gleam/dict
 import gleam/list
@@ -563,10 +564,96 @@ pub fn rejected_import_promise_reports_nothing_uncaught_test() {
   let #(p, st) =
     dynamic_import.import_call(
       st,
+      None,
       types.mk_string("/x.js"),
       types.mk_undefined(),
     )
   let st = rt_helpers.end_turn(st, [p])
   let assert Some(h) = rt_async.as_promise(st, p)
   let assert PromiseRejected(_) = rt_async.promise_data(st, h).state
+}
+
+fn alone(name: String, source: String) -> module.CompiledModule {
+  let origin = UnitOrigin(name:, referrer: name)
+  let assert Ok(#(compiled, requests)) =
+    module.compile_alone(specifier.resolved(name), origin, source)
+  // every request in these tests names its module outright
+  list.map(requests, fn(request) {
+    #(
+      request,
+      specifier.resolved(specifier.raw_text(request.request.specifier)),
+    )
+  })
+  |> module.joined(compiled, _)
+}
+
+pub fn a_host_can_run_linked_modules_in_its_own_order_test() {
+  let modules =
+    list.map(
+      [
+        #("/main.js", "import { v } from '/dep.js';\nexport const got = v;"),
+        #(
+          "/dep.js",
+          "export let v = 'early';\nconst wait = Promise.resolve();\nawait wait;\nv = 'late';",
+        ),
+      ],
+      fn(file) { #(file.0, module.SourceModule(alone(file.0, file.1))) },
+    )
+  let bundle =
+    module.ModuleBundle(entry: "/main.js", modules: dict.from_list(modules))
+  let assert #(Ok(linked), st) = module.link_for_evaluation(agent(), bundle)
+  let bodies = module.bodies(linked)
+  let assert Ok(main) = dict.get(bodies, "/main.js")
+  let assert Ok(dep) = dict.get(bodies, "/dep.js")
+
+  let assert #(module.BodyPending(promise:, waiting:), st) =
+    module.run_body(st, dep, rt_async.no_drain)
+  assert module.waiting_line(st, waiting) == Some(3)
+  let st = rt_async.drain(st)
+  assert module.waiting_line(st, waiting) == None
+  let assert PromiseFulfilled(_) = rt_async.promise_data(st, promise).state
+
+  let assert #(module.BodyReturned(_), st) =
+    module.run_body(st, main, rt_async.no_drain)
+  let namespace = mk_object(module.entry_namespace_of(st, linked))
+  let assert Some(got) = module.read_export(st, namespace, "got")
+  assert classify(got) == KStr("late")
+}
+
+pub fn a_module_that_threw_is_named_in_the_stack_test() {
+  let assert #(Ok(linked), st) =
+    module.link_for_evaluation(
+      agent(),
+      module.ModuleBundle(
+        entry: "/bad.js",
+        modules: dict.from_list([
+          #(
+            "/bad.js",
+            module.SourceModule(alone(
+              "/bad.js",
+              "const fail = () => {\n  throw new Error('no');\n};\nfail();",
+            )),
+          ),
+        ]),
+      ),
+    )
+  let assert Ok(body) = dict.get(module.bodies(linked), "/bad.js")
+  let assert #(module.BodyThrew(thrown), st) =
+    module.run_body(st, body, rt_async.no_drain)
+  assert string.starts_with(
+    rt_inspect.format_error(st, thrown),
+    "Error: no\n    at fail (/bad.js:2)\n    at /bad.js:4",
+  )
+}
+
+pub fn import_meta_is_one_empty_object_unless_the_host_says_more_test() {
+  let source =
+    "const same = () => import.meta;
+     export const v = String([same() === import.meta, Object.getPrototypeOf(import.meta), Object.keys(import.meta).length]);"
+  let #(resolve, load) = loader.no_imports()
+  let assert Ok(bundle) =
+    module.compile_bundle("/main.js", source, resolve, load)
+  let assert #(Ok(evaluated), st) =
+    module.evaluate_bundle(agent(), bundle, rt_async.no_drain)
+  assert classify(export(st, evaluated, "v")) == KStr("true,,0")
 }

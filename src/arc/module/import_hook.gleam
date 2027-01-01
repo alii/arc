@@ -5,6 +5,7 @@ import arc/module/graph
 import arc/module/loader.{type LoadFn, type ModuleSource, type ResolveFn}
 import arc/module/registry
 import arc/module/specifier.{type Resolved}
+import arc/parser/ast.{type ImportAttribute}
 import arc/rt/async as rt_async
 import arc/rt/builtins/helpers
 import arc/rt/call as rt_call
@@ -45,6 +46,19 @@ fn syntax_error(st: Agent, msg: String) -> #(Result(JsVal, JsVal), Agent) {
   #(Error(err), st)
 }
 
+// AllImportAttributesSupported, which is each host's own to answer
+fn supported(
+  st: Agent,
+  attributes: List(ImportAttribute),
+  then: fn() -> #(Result(JsVal, JsVal), Agent),
+) -> #(Result(JsVal, JsVal), Agent) {
+  case loader.unsupported_attribute(attributes) {
+    option.Some(key) ->
+      type_error(st, "Import attribute '" <> key <> "' is not supported")
+    option.None -> then()
+  }
+}
+
 // Error(thrown) rejects with thrown; the defer arm settles the promise itself
 fn import_module(
   st: Agent,
@@ -62,6 +76,7 @@ fn import_module(
       phase:,
     )) -> {
       let referrer = option.unwrap(referrer, entry_referrer)
+      use <- supported(st, attributes)
       case resolve(raw_specifier, referrer) {
         Error(err) ->
           type_error(

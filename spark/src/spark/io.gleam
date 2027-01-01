@@ -129,6 +129,12 @@ pub type Want {
   AboutOs
   /// the machine's network interfaces. The answer is Facts with Interfaces
   AboutNetwork
+  /// how busy the machine is right now. The answer is Facts with a Load
+  AboutLoad
+  /// how willing a process is to let others go first, from -20 to 19. 0 is
+  /// the program itself. The answer is Number
+  Priority(pid: Int)
+  SetPriority(pid: Int, priority: Int)
   /// where to ask for a host's name. The answer is Names, each an address or an
   /// address and a port, such as "1.1.1.1" or "[::1]:53"
   NameServers

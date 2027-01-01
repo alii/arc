@@ -17,7 +17,8 @@ import arc/rt/inspect as rt_inspect
 import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type Realm, Handle, KHandle, mk_object,
+  type Agent, type Handle, type JsVal, type Realm, type UnitOrigin, Handle,
+  KHandle, UnitOrigin, mk_object,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -292,14 +293,15 @@ pub fn eval_with(
     True -> Some(set.new())
     False -> None
   }
-  run_script(engine, source, compile_now, drain)
+  run_script(engine, source, None, compile_now, drain)
 }
 
-/// like eval_with, but you choose when the script's functions are compiled.
-/// Pass the returned Script to `learned_hints`
+/// like eval_with, but you choose what stack traces call the script and when
+/// its functions are compiled. Pass the returned Script to `learned_hints`
 pub fn eval_script(
   engine: Engine(host),
   source: String,
+  called name: String,
   compile_functions functions: FunctionCompile,
   drain drain: Drain,
 ) -> Result(#(Outcome, Script, Engine(host)), EvalError(host)) {
@@ -312,6 +314,7 @@ pub fn eval_script(
   use #(outcome, engine) <- result.map(run_script(
     engine,
     source,
+    Some(UnitOrigin(name:, referrer: name)),
     compile_now,
     drain,
   ))
@@ -322,6 +325,7 @@ pub fn eval_script(
 fn run_script(
   engine: Engine(host),
   source: String,
+  origin: Option(UnitOrigin),
   // where the functions start that don't wait for their first calls, or None
   // if none waits
   compile_now: Option(Set(Int)),
@@ -345,7 +349,7 @@ fn run_script(
     }
     |> result.map(bytecode.shared),
   )
-  let #(completion, st) = entry.run_script(engine.agent, template)
+  let #(completion, st) = entry.run_script_from(engine.agent, template, origin)
   settle(engine, completion, st, drain)
 }
 

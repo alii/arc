@@ -61,6 +61,9 @@ const names = [
   "cluster",
   "child_process",
   "handles",
+  "module_wrap",
+  "cjs_lexer",
+  "minimatch",
   "worker_threads",
 ]
 

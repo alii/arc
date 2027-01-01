@@ -3,22 +3,30 @@ import arc/interp/state.{
   type Frame, Direct, Outermost, SavedAllRegs, SavedCont, SavedFrame, SavedRegs,
   SavedThread,
 }
-import arc/rt/bytecode.{type FuncTemplate}
+import arc/rt/bytecode.{type FuncTemplate, type SuspendedFrame}
 import arc/rt/types.{type Agent, type FrameInfo, Agent, FrameInfo, Unlisted}
 import gleam/option
 
-pub const stack_source = "script"
+const no_unit = -1
 
 // more than can be pending
 const all_frames = 1_000_000
 
-pub fn frame_info_at(template: FuncTemplate, line: Int) -> FrameInfo {
-  FrameInfo(name: option.unwrap(template.name, ""), script: stack_source, line:)
+pub fn frame_info_at(
+  template: FuncTemplate,
+  unit_id: Int,
+  line: Int,
+) -> FrameInfo {
+  FrameInfo(name: option.unwrap(template.name, ""), unit_id:, line:)
 }
 
 // doesn't bump the depth because the caller already counted it
-pub fn push_frame_info(agent: Agent, template: FuncTemplate) -> Agent {
-  Agent(..agent, frames: [frame_info_at(template, 0), ..agent.frames])
+pub fn push_frame_info(
+  agent: Agent,
+  template: FuncTemplate,
+  unit_id: Int,
+) -> Agent {
+  Agent(..agent, frames: [frame_info_at(template, unit_id, 0), ..agent.frames])
 }
 
 pub fn pop_frame_info(agent: Agent) -> Agent {
@@ -31,10 +39,15 @@ pub fn pop_frame_info(agent: Agent) -> Agent {
 /// the innermost call, listed already, turns out to be of `template`
 pub fn name_top(agent: Agent, template: FuncTemplate) -> Agent {
   case agent.frames {
-    [FrameInfo(line:, ..), ..rest] ->
-      Agent(..agent, frames: [frame_info_at(template, line), ..rest])
+    [FrameInfo(unit_id:, line:, ..), ..rest] ->
+      Agent(..agent, frames: [frame_info_at(template, unit_id, line), ..rest])
     [Unlisted(..), ..] | [] -> agent
   }
+}
+
+/// the line of the await or yield that a frame waits at
+pub fn suspended_line(frame: SuspendedFrame) -> Int {
+  line_table.at(frame.pc - 1, frame.template.lines)
 }
 
 // catch frames and call_depth up with the calls threaded code made
@@ -69,7 +82,16 @@ pub fn set_top_line(frames: List(FrameInfo), line: Int) -> List(FrameInfo) {
     [Unlisted(innermost:, pc:, behind:), ..rest] ->
       listed(rest, running(innermost), pc, behind, all_frames)
       |> set_top_line(line)
-    [] -> [FrameInfo("", stack_source, line)]
+    [] -> [FrameInfo(name: "", unit_id: no_unit, line:)]
+  }
+}
+
+/// the unit of the innermost call running now
+pub fn innermost_unit(agent: Agent) -> Int {
+  case agent.frames {
+    [FrameInfo(unit_id:, ..), ..] -> unit_id
+    [Unlisted(innermost:, ..), ..] -> running(innermost).unit_id
+    [] -> no_unit
   }
 }
 
@@ -98,14 +120,17 @@ fn pending_frames(
   case behind, frame.return_to {
     _, _ if wanted <= 0 -> []
     _, _ if behind <= 0 -> set_top_line(frames, line)
-    _, Outermost | _, Direct -> [frame_info_at(frame.func, line), ..frames]
+    _, Outermost | _, Direct -> [
+      frame_info_at(frame.func, frame.unit_id, line),
+      ..frames
+    ]
     _, SavedFrame(caller:, pc:, ..)
     | _, SavedThread(caller:, pc:, ..)
     | _, SavedRegs(caller:, pc:, ..)
     | _, SavedAllRegs(caller:, pc:, ..)
     | _, SavedCont(caller:, pc:, ..)
     -> [
-      frame_info_at(frame.func, line),
+      frame_info_at(frame.func, frame.unit_id, line),
       ..pending_frames(
         frames,
         caller,

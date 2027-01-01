@@ -2038,7 +2038,14 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
         [options, specifier, ..rest] -> {
           use #(promise, state) <- result.map(guarded3(
             state,
-            dynamic_import.import_call,
+            fn(st, specifier, options) {
+              dynamic_import.import_call(
+                st,
+                referrer(state),
+                specifier,
+                options,
+              )
+            },
             specifier,
             options,
           ))
@@ -2065,7 +2072,14 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
         [options, specifier, ..rest] -> {
           use #(promise, state) <- result.map(guarded3(
             state,
-            dynamic_import.defer_import_call,
+            fn(st, specifier, options) {
+              dynamic_import.defer_import_call(
+                st,
+                referrer(state),
+                specifier,
+                options,
+              )
+            },
             specifier,
             options,
           ))
@@ -2074,6 +2088,12 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
         _ -> underflow(state, "DynamicImportDefer")
       }
   }
+}
+
+// what import() in the running code tells the host is asking
+fn referrer(state: State) -> Option(String) {
+  rt_store.unit_origin(state.agent, state.frame.unit_id)
+  |> option.map(fn(origin) { origin.referrer })
 }
 
 fn accessor_install_kind(kind: opcode.AccessorKind) -> types.MethodInstallKind {
@@ -2806,6 +2826,7 @@ fn resume_inline(
       frames: [
         frames.frame_info_at(
           frame.template,
+          frame.unit_id,
           bytecode.line_at(frame.template, frame.pc),
         ),
         ..frames
@@ -3084,7 +3105,8 @@ fn pop_n_loop(
 }
 
 fn run_eval_body(activation: State) -> #(Result(JsVal, JsVal), Agent) {
-  let agent = frames.push_frame_info(activation.agent, activation.frame.func)
+  let state.Frame(func:, unit_id:, ..) = activation.frame
+  let agent = frames.push_frame_info(activation.agent, func, unit_id)
   let #(res, state) = execute_to_completion(State(..activation, agent:))
   #(res, frames.pop_frame_info(state.agent))
 }

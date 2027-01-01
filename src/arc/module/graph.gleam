@@ -43,6 +43,8 @@ pub type DefaultExport {
   JsonExport(value: json.JsonValue)
   TextExport(text: String)
   BytesExport(bytes: BitArray)
+  // for a host that has nothing to say about import.meta
+  ImportMeta
 }
 
 pub type LoadedModule {
@@ -50,8 +52,10 @@ pub type LoadedModule {
   DefaultExportModule(default_export: DefaultExport)
 }
 
-pub fn specifier_map(m: SourceModule) -> specifier.SpecifierMap {
-  use acc, #(request, resolved) <- list.fold(m.edges, specifier.new_map())
+pub fn edge_map(
+  edges: List(#(summary.ModuleRequest, Resolved)),
+) -> specifier.SpecifierMap {
+  use acc, #(request, resolved) <- list.fold(edges, specifier.new_map())
   specifier.insert(acc, request.request, resolved)
 }
 
@@ -84,7 +88,7 @@ fn analyze(
 ) -> Result(Analyzed, GraphError) {
   case source {
     loader.SourceText(source:) ->
-      parse_and_analyze(specifier, source) |> result.map(AnalyzedSource)
+      parse(specifier, source) |> result.map(AnalyzedSource)
     // parsejsonmodule
     loader.JsonSource(source:) ->
       json.parse_module_source(source)
@@ -95,7 +99,7 @@ fn analyze(
   }
 }
 
-fn parse_and_analyze(
+pub fn parse(
   specifier: Resolved,
   source: String,
 ) -> Result(ParsedModule, GraphError) {
@@ -108,7 +112,7 @@ fn parse_and_analyze(
     source:,
     items:,
     scopes:,
-    summary: summary.analyze(items),
+    summary: summary.of_module(items, scopes),
   )
 }
 
@@ -187,9 +191,20 @@ fn visit_source(
         Some(key) -> Error(UnsupportedImportAttribute(raw, referrer, key))
         None -> Ok(Nil)
       })
+      let resolution = resolve(request, referrer)
+      use <- bool.lazy_guard(
+        result.is_error(resolution)
+          && specifier.raw_text(raw) == summary.import_meta,
+        fn() {
+          let name =
+            summary.import_meta <> ":" <> specifier.registry_key(referrer)
+          let meta = specifier.resolved(name)
+          let walk = finish(walk, meta, DefaultExportModule(ImportMeta))
+          Ok(#([#(request, meta), ..edges], walk))
+        },
+      )
       use path <- result.try(
-        resolve(request, referrer)
-        |> result.map_error(ResolveFailed(raw, referrer, _)),
+        result.map_error(resolution, ResolveFailed(raw, referrer, _)),
       )
       let resolved = specifier.resolved_with(path, attributes)
       let edges = [#(request, resolved), ..edges]

@@ -18,6 +18,8 @@ pub fn builtin() -> Builtin(host) {
     dependencies: [
       "spark:internal",
       "spark:loop",
+      "spark:module_wrap",
+      "spark:cjs_lexer",
       "node:fs",
       "node:path",
       "node:process",

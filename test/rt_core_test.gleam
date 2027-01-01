@@ -227,8 +227,8 @@ pub fn error_stack_renders_frames_test() {
   assert error_stack(st, "x") == "Error: x"
   let st =
     Agent(..st, frames: [
-      FrameInfo(name: "inner", script: "script", line: 3),
-      FrameInfo(name: "", script: "script", line: 10),
+      FrameInfo(name: "inner", unit_id: 0, line: 3),
+      FrameInfo(name: "", unit_id: 0, line: 10),
     ])
   assert error_stack(st, "x")
     == "Error: x\n    at inner (script:3)\n    at script:10"

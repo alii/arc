@@ -393,10 +393,10 @@ compare(strict_eq, const, _, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_WO
 compare(strict_eq, local_const, I, Y, Yes, No, P)
   when ?IS_OP(Yes), ?IS_OP(No), ?IS_WORD(Y), ?IS_PLACE(I) ->
     ?BY_REGISTER(I, Here, ?OP(begin X = ?RD(Here), ?IDENTICAL(St) end));
-compare(strict_eq, const, _, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_STR(Y) ->
+compare(strict_eq, const, _, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_STR(Y), ?IS_ONE_TERM(Y) ->
     ?FN -> X = T, ?IDENTICAL(St) end;
 compare(strict_eq, local_const, I, Y, Yes, No, P)
-  when ?IS_OP(Yes), ?IS_OP(No), ?IS_STR(Y), ?IS_PLACE(I) ->
+  when ?IS_OP(Yes), ?IS_OP(No), ?IS_STR(Y), ?IS_ONE_TERM(Y), ?IS_PLACE(I) ->
     ?FN -> X = ?RD(I), ?IDENTICAL(St) end;
 compare(loose_eq, const, _, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), is_binary(Y) ->
     ?FN -> X = T, ?SAME_TEXT_AS(St) end;

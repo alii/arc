@@ -17,9 +17,9 @@ import arc/rt/store as rt_store
 import arc/rt/typed_array_bytes
 import arc/rt/types.{
   type Agent, type Handle, type HostTerm, type JsVal, type Property,
-  ArrayBufferObj, Bytes, DataViewObj, HostFnEntry, HostJob, HostObj, JFloat,
-  JInt, KBool, KNum, KStr, NoElements, PromiseObj, SObject, StringKey,
-  TypedArrayObj, classify, mk_object, mk_undefined,
+  type UnitOrigin, ArrayBufferObj, Bytes, DataViewObj, HostFnEntry, HostJob,
+  HostObj, JFloat, JInt, KBool, KNum, KStr, NoElements, OriginEval, PromiseObj,
+  SObject, StringKey, TypedArrayObj, classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -138,6 +138,24 @@ pub fn call(
   args: List(JsVal),
 ) -> #(Result(JsVal, JsVal), Context(host)) {
   let #(completion, st) = rt_call.try_call(ctx.agent, callee, this_val, args)
+  let ctx = Context(..ctx, agent: st)
+  case completion {
+    NormalCompletion(v) -> #(Ok(v), ctx)
+    ThrowCompletion(thrown) -> #(Error(thrown), ctx)
+  }
+}
+
+/// run a script and give the value of its last expression. `origin` is where
+/// it came from. Error is the thrown value, a syntax error among them
+pub fn eval(
+  ctx: Context(host),
+  source: String,
+  origin: UnitOrigin,
+) -> #(Result(JsVal, JsVal), Context(host)) {
+  let #(completion, st) = {
+    use st <- rt_call.try_run(ctx.agent)
+    st.store.ops.eval_hook(st, source, OriginEval(origin:))
+  }
   let ctx = Context(..ctx, agent: st)
   case completion {
     NormalCompletion(v) -> #(Ok(v), ctx)

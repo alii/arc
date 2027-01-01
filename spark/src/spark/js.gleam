@@ -146,10 +146,17 @@ pub fn bootstrap() -> String {
     return loop.runMain();
   }
 
+  // like libuv, the loop doesn't start, or start again after 'beforeExit', when
+  // nothing keeps it going, so timers that are due but unrefed don't run then
+  let going = false;
+
   function step() {
+    going ||= alive();
+    if (!going) return false;
     for (let i = 0; i < sources.length; i++) {
       if (sources[i].step()) return true;
     }
+    going = alive();
     return false;
   }
 
@@ -816,13 +823,33 @@ function makePrimordials() {
   };
   primordials.SafePromiseAll = (promises, mapFn) =>
     Promise.all(mapFn ? Array.from(promises, mapFn) : promises);
+  // these three never resolve a promise with an array, whose `then` a program
+  // can define by way of Object.prototype
+  const allReturn = (promises, mapFn, returned, settle) =>
+    new Promise((resolve, reject) => {
+      const { length } = promises;
+      let pending = length;
+      if (pending === 0) resolve(returned);
+      const done = () => {
+        if (--pending === 0) resolve(returned);
+      };
+      for (let i = 0; i < length; i++) {
+        const promise = mapFn ? mapFn(promises[i], i) : promises[i];
+        const keep = (value) => {
+          if (returned !== undefined) returned[i] = value;
+          done();
+        };
+        Promise.resolve(promise).then(keep, settle ? done : reject);
+      }
+    });
   primordials.SafePromiseAllReturnVoid = (promises, mapFn) =>
-    Promise.all(mapFn ? Array.from(promises, mapFn) : promises).then(() => {});
-  primordials.SafePromiseAllReturnArrayLike = primordials.SafePromiseAll;
+    allReturn(promises, mapFn, undefined, false);
+  primordials.SafePromiseAllReturnArrayLike = (promises, mapFn) =>
+    allReturn(promises, mapFn, Object.setPrototypeOf(Array(promises.length), null), false);
   primordials.SafePromiseAllSettled = (promises, mapFn) =>
     Promise.allSettled(mapFn ? Array.from(promises, mapFn) : promises);
   primordials.SafePromiseAllSettledReturnVoid = (promises, mapFn) =>
-    primordials.SafePromiseAllSettled(promises, mapFn).then(() => {});
+    allReturn(promises, mapFn, undefined, true);
   primordials.SafePromiseAny = (promises, mapFn) =>
     Promise.any(mapFn ? Array.from(promises, mapFn) : promises);
   primordials.SafePromiseRace = (promises, mapFn) =>
@@ -1176,7 +1203,25 @@ const bindings = {
     getConstructorName: () => \"Object\",
     getExternalValue: () => 0n,
     getSharedArrayBufferGrowable: (buffer) => buffer.growable,
-    getCallSites: () => [],
+    // this engine doesn't say how far into its line a call is
+    getCallSites(count) {
+      const lines = new Error().stack.split(\"\\n\").slice(2);
+      const sites = [];
+      for (const line of lines) {
+        const [, functionName = \"\", scriptName, lineNumber = \"0\"] =
+          /^    at (?:(.*) \\()?(.*?)(?::(\\d+))?\\)?$/.exec(line) ?? [];
+        if (scriptName === undefined || sites.length === count) break;
+        sites.push({
+          functionName,
+          scriptId: \"0\",
+          scriptName,
+          lineNumber: Number(lineNumber),
+          columnNumber: 1,
+          column: 1,
+        });
+      }
+      return sites;
+    },
     isInsideNodeModules: () => false,
     isConstructor(value) {
       try {
@@ -1224,25 +1269,28 @@ const bindings = {
     getSystemErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
     sleep() {},
     shouldAbortOnUncaughtToggle: [0],
-    privateSymbols: Object.fromEntries(
-      [
-        \"arrow_message\",
-        \"contextify_context\",
-        \"decorated\",
-        \"entry_point_module\",
-        \"entry_point_promise\",
-        \"exit_info\",
-        \"module_circular_visited\",
-        \"module_export\",
-        \"module_export_names\",
-        \"module_first_parent\",
-        \"module_last_parent\",
-        \"module_source\",
-        \"source_map_data\",
-        \"transfer_mode\",
-        \"untransferable_object\",
-      ].map((name) => [`${name}_private_symbol`, Symbol(`node:${name}`)]),
-    ),
+    privateSymbols: {
+      host_defined_option_symbol: Symbol(\"node:host_defined_option_symbol\"),
+      ...Object.fromEntries(
+        [
+          \"arrow_message\",
+          \"contextify_context\",
+          \"decorated\",
+          \"entry_point_module\",
+          \"entry_point_promise\",
+          \"exit_info\",
+          \"module_circular_visited\",
+          \"module_export\",
+          \"module_export_names\",
+          \"module_first_parent\",
+          \"module_last_parent\",
+          \"module_source\",
+          \"source_map_data\",
+          \"transfer_mode\",
+          \"untransferable_object\",
+        ].map((name) => [`${name}_private_symbol`, Symbol(`node:${name}`)]),
+      ),
+    },
   }),
   uv: () => ({
     errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
@@ -1293,15 +1341,22 @@ const bindings = {
     messaging_transfer_list_symbol: transferable.kTransferList,
     ...Object.fromEntries(
       [
-        \"async_id_symbol\", \"async_local_storage_context_symbol\", \"handle_onclose\", \"imported_cjs_symbol\",
-        \"no_message_symbol\", \"oninit\", \"onpskexchange\", \"owner_symbol\",
-        \"resource_symbol\", \"trigger_async_id_symbol\", \"vm_context_no_contextify\",
+        \"async_id_symbol\", \"async_local_storage_context_symbol\", \"embedder_module_hdo\",
+        \"handle_onclose\", \"imported_cjs_symbol\", \"no_message_symbol\", \"oninit\",
+        \"onpskexchange\", \"owner_symbol\", \"resource_symbol\", \"source_text_module_default_hdo\",
+        \"trigger_async_id_symbol\", \"vm_context_no_contextify\",
         \"vm_dynamic_import_default_internal\", \"vm_dynamic_import_main_context_default\",
         \"vm_dynamic_import_missing_flag\", \"vm_dynamic_import_no_callback\",
       ].map((name) => [name, Symbol(name)]),
     ),
   }),
-  errors: () => ({ exitCodes: { kNoFailure: 0, kGenericUserError: 1 } }),
+  errors: () => ({
+    exitCodes: { kNoFailure: 0, kGenericUserError: 1 },
+    triggerUncaughtException(error, fromPromise) {
+      const result = loop.uncaught(error, fromPromise);
+      if (!result.taken) loop.die(result.code);
+    },
+  }),
 };
 
 // maps errno to [name, message], using libuv's numbering on linux
@@ -1398,7 +1453,7 @@ const errnoOf = (code) => uvNumbers.get(code) ?? -4094;
 // every other port's files, and its stand-ins for modules it has no file for,
 // so we can find a name in whichever port holds it. We try other ports' files,
 // then this port, then other ports' stand-ins
-const fileLoaders = [];
+const fileLoaders = (loop.fileLoaders ??= []);
 const standInLoaders = [];
 
 function addLoader(files, standIns) {
@@ -1639,7 +1694,7 @@ const shims = {
     return {
       TextEncoder,
       TextDecoder,
-      getUtf8Decoder: () => new TextDecoder(\"utf-8\", { ignoreBOM: true }),
+      getUtf8Decoder: () => new TextDecoder(),
     };
   },
   \"internal/url\": () => {
@@ -1663,6 +1718,12 @@ const shims = {
     emitWarningSync: (...args) => processForFiles().emitWarning(...args),
   }),
   \"internal/process/execution\": () => ({}),
+  \"internal/util/trace_sigint\": () => ({
+    setTraceSigInt() {
+      throw new (load(\"internal/errors\").codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM)(\"util.setTraceSigInt()\");
+    },
+  }),
+  \"internal/deps/minimatch/index\": () => require(\"spark:minimatch\"),
   \"internal/source_map/source_map_cache\": () => ({ findSourceMap: () => undefined }),
   \"internal/trace_events\": () => ({
     usePerfetto: false,
@@ -1717,7 +1778,10 @@ const shims = {
   \"internal/bootstrap/realm\": () => ({
     BuiltinModule: { exists: () => false, canBeRequiredByUsers: () => false },
   }),
-  \"internal/modules/helpers\": () => ({}),
+  \"internal/modules/helpers\": () => ({
+    getRequireStack: (parent) => loadAnywhere(\"internal/modules/helpers\").getRequireStack(parent),
+    urlToFilename: (url) => loadAnywhere(\"internal/modules/helpers\").urlToFilename(url),
+  }),
   \"internal/crypto/keys\": () => ({
     isCryptoKey: () => false,
     isKeyObject: () => false,
@@ -1763,7 +1827,7 @@ const optionDefaults = {
 for (const name of [
   \"addons\", \"async-context-frame\", \"deprecation\", \"experimental-detect-module\",
   \"experimental-global-navigator\", \"experimental-repl-await\",
-  \"experimental-require-module\", \"experimental-websocket\",
+  \"experimental-websocket\",
   \"global-search-paths\", \"network-family-autoselection\", \"require-module\",
   \"warnings\",
 ]) {
@@ -1799,6 +1863,7 @@ const optionAliases = {
   \"-r\": \"--require\",
   \"-v\": \"--version\",
   \"--es-module-specifier-resolution\": \"--experimental-specifier-resolution\",
+  \"--experimental-require-module\": \"--require-module\",
   \"--loader\": \"--experimental-loader\",
 };
 
@@ -1820,7 +1885,8 @@ function parseOptions(args) {
       name = \"--eval\";
     }
     if (name.startsWith(\"--no-\")) {
-      values[\"--\" + name.slice(5)] = false;
+      const turnedOff = \"--\" + name.slice(5);
+      values[optionAliases[turnedOff] ?? turnedOff] = false;
       continue;
     }
     const initial = optionDefaults[name];
@@ -12011,9 +12077,8 @@ const binding = {
       return -2;
     }
   },
-  legacyMainResolve(directory, main) {
-    const { fileURLToPath } = require(\"node:url\");
-    const base = fileURLToPath(new URL(\".\", directory));
+  legacyMainResolve(directory, main, base) {
+    const { join } = require(\"node:path\");
     const tries = main
       ? [\"\", \".js\", \".json\", \".node\", \"/index.js\", \"/index.json\", \"/index.node\"].map(
           (end) => `${main}${end}`,
@@ -12021,9 +12086,15 @@ const binding = {
       : new Array(7).fill(undefined);
     const all = [...tries, \"index.js\", \"index.json\", \"index.node\"];
     for (let i = 0; i < all.length; i++) {
-      if (all[i] !== undefined && binding.internalModuleStat(`${base}${all[i]}`) === 0) return i;
+      if (all[i] === undefined) continue;
+      if (binding.internalModuleStat(join(directory, all[i])) === 0) return i;
     }
-    throw new codes.ERR_MODULE_NOT_FOUND(base, undefined, \"package\");
+    if (typeof base !== \"string\") {
+      throw new codes.ERR_INVALID_ARG_TYPE(\"base\", [\"string\", \"URL\"], base);
+    }
+    const { fileURLToPath } = require(\"node:url\");
+    const looked = join(directory, tries[0] ?? \"index.js\");
+    throw new codes.ERR_MODULE_NOT_FOUND(looked, fileURLToPath(base), \"package\");
   },
   // 0 for javascript and 1 for wasm
   getFormatOfExtensionlessFile(path) {
@@ -24836,7 +24907,7 @@ Object.defineProperty(process, \"features\", {
       return true;
     },
     get require_module() {
-      return true;
+      return internal.load(\"internal/options\").getOptionValue(\"--require-module\");
     },
     get dtls() {
       return false;
@@ -24935,11 +25006,17 @@ function die(code) {
 // writes an error the way node does when it ends a program, or gives false if
 // there's nowhere to write to
 function reportFatal(error) {
+  const {
+    arrow_message_private_symbol: arrow,
+    decorated_private_symbol: decorated,
+  } = internal.internalBinding(\"util\").privateSymbols;
+  const place = (error) =>
+    error[arrow] === undefined || error[decorated] ? \"\" : `${error[arrow]}\\n`;
   const { inspect } = internal.load(\"internal/util/inspect\");
   let text;
   try {
     text = isErrorLike(error)
-      ? inspect(error)
+      ? `${place(error)}${inspect(error)}`
       : `Uncaught:\\n${inspect(error)}\\n(Use \\`node --trace-uncaught ...\\` to show where the exception was thrown)`;
   } catch {
     text = String(error?.stack);
@@ -25075,6 +25152,15 @@ loop.beforeExit = () => {
 loop.exit = () => {
   if (!process._exiting) {
     process._exiting = true;
+    if (!process.exitCode) {
+      const unsettled = loop.unsettled?.();
+      if (unsettled !== undefined) {
+        process.exitCode = 13;
+        for (const place of unsettled) {
+          native.write(2, `Warning: Detected unsettled top-level await at ${place}\\n\\n\\n`);
+        }
+      }
+    }
     process.emit(\"exit\", process.exitCode || 0);
   }
   return process.exitCode || 0;
@@ -25333,6 +25419,7 @@ if (
 pub fn os() -> String {
   "\"use strict\";
 
+const internal = require(\"spark:internal\");
 const given = native.facts();
 
 // what node reports for os.constants on each platform. The numbers are that
@@ -25618,10 +25705,48 @@ const constantsFor = {
 const constants = constantsFor[given.platform];
 
 // node lets these be used where a string is wanted: `${os.platform}`
-function fact(value) {
-  const read = () => value;
-  read[Symbol.toPrimitive] = read;
+function reader(read) {
+  read[Symbol.toPrimitive] = () => read();
   return read;
+}
+const fact = (value) => reader(() => value);
+
+// a program can say with its environment where some folders are
+const setTo = (...names) => {
+  if (!require.reaches(\"node:process\")) return undefined;
+  const { env } = require(\"node:process\");
+  return names.map((name) => env[name]).find(Boolean);
+};
+
+function tmpdir() {
+  const path = setTo(\"TMPDIR\", \"TMP\", \"TEMP\") ?? given.tmpdir;
+  return path.length > 1 && path.endsWith(\"/\") ? path.slice(0, -1) : path;
+}
+
+function asked(syscall, ask) {
+  try {
+    return ask();
+  } catch (code) {
+    const errno = internal.errnoOf(code);
+    const message = internal.internalBinding(\"uv\").getErrorMessage(errno);
+    const { ERR_SYSTEM_ERROR } = internal.load(\"internal/errors\").codes;
+    throw new ERR_SYSTEM_ERROR({ syscall, code, errno, message });
+  }
+}
+
+// these files may be the ones that are loading this one
+const validateInt32 = (...args) => internal.load(\"internal/validators\").validateInt32(...args);
+
+function getPriority(pid = 0) {
+  validateInt32(pid, \"pid\");
+  return asked(\"uv_os_getpriority\", () => native.priority(pid));
+}
+
+function setPriority(pid, priority) {
+  if (priority === undefined) [pid, priority] = [0, pid];
+  validateInt32(pid, \"pid\");
+  validateInt32(priority, \"priority\", -20, 19);
+  asked(\"uv_os_setpriority\", () => native.setPriority(pid, priority));
 }
 
 // with the encoding \"buffer\" the strings come back as Buffers, which needs the
@@ -25685,17 +25810,24 @@ function networkInterfaces() {
 module.exports = {
   arch: fact(given.arch),
   availableParallelism: fact(given.parallelism),
+  cpus: () => native.load().cpus,
   endianness: fact(given.endianness),
-  homedir: fact(given.homedir),
+  freemem: reader(() => native.load().free),
+  getPriority,
+  homedir: reader(() => setTo(\"HOME\") ?? given.homedir),
   hostname: fact(given.hostname),
+  loadavg: () => native.load().averages,
+  networkInterfaces,
   platform: fact(given.platform),
   release: fact(given.release),
-  tmpdir: fact(given.tmpdir),
-  userInfo,
+  setPriority,
+  tmpdir: reader(tmpdir),
+  totalmem: reader(() => native.load().total),
   type: fact(given.platform === \"darwin\" ? \"Darwin\" : \"Linux\"),
+  userInfo,
+  uptime: reader(() => native.load().uptime),
   version: fact(given.version),
   machine: fact(given.machine),
-  networkInterfaces,
 };
 
 Object.defineProperties(module.exports, {
@@ -30807,7 +30939,7 @@ Object.defineProperties(module.exports, {
 pub fn path() -> String {
   "\"use strict\";
 
-// node's lib/path.js. matchesGlob is not here yet
+// node's lib/path.js
 
 const { error, validateObject, validateString } = require(\"spark:errors\");
 const process = require(\"node:process\");
@@ -30824,11 +30956,16 @@ const CHAR_QUESTION_MARK = 63;
 
 const isWindows = process.platform === \"win32\";
 
-function matchesGlobMissing() {
-  return error(
-    \"ERR_METHOD_NOT_IMPLEMENTED\",
-    \"The matchesGlob() method is not implemented\",
-  );
+// node:fs holds what knows about globs, and the embedder may not have passed it
+function matchesGlob(path, pattern, windows) {
+  if (!require.reaches(\"node:fs\")) {
+    throw error(
+      \"ERR_METHOD_NOT_IMPLEMENTED\",
+      \"The matchesGlob() method is not implemented\",
+    );
+  }
+  const { find } = require(\"spark:internal\");
+  return find(\"internal/fs/glob\").matchGlobPattern(path, pattern, windows);
 }
 
 function isPathSeparator(code) {
@@ -31678,7 +31815,7 @@ const win32 = {
   },
 
   matchesGlob(path, pattern) {
-    throw matchesGlobMissing();
+    return matchesGlob(path, pattern, true);
   },
 
   sep: \"\\\\\",
@@ -32046,7 +32183,7 @@ const posix = {
   },
 
   matchesGlob(path, pattern) {
-    throw matchesGlobMissing();
+    return matchesGlob(path, pattern, false);
   },
 
   sep: \"/\",
@@ -40243,6 +40380,10 @@ function load(name) {
   }
   return shims.fallback(name);
 }
+
+// this module has to work without spark:internal, so it leaves its files where
+// that looks
+(loop.fileLoaders ??= []).push(shared);
 
 module.exports = load(\"events\");
 "
@@ -65961,6 +66102,11 @@ const files = {
       return checkedRandomValues(array);
     }
 
+    // there are no approved ciphers to keep to here
+    function setFips(on) {
+      if (on) throw new Error(\"FIPS mode isn't supported\");
+    }
+
     module.exports = {
       createHash,
       createHmac,
@@ -65975,6 +66121,8 @@ const files = {
       Hash: deprecate(Hash, \"crypto.Hash constructor is deprecated.\", \"DEP0179\"),
       Hmac: deprecate(Hmac, \"crypto.Hmac constructor is deprecated.\", \"DEP0181\"),
       getRandomValues,
+      getFips: () => 0,
+      setFips,
       webcrypto,
       subtle,
       // the web's crypto global is the same object as webcrypto
@@ -68891,13 +69039,16 @@ pub fn module() -> String {
 // source for it
 
 const loop = require(\"spark:loop\");
+const wraps = require(\"spark:module_wrap\");
 const internal = require(\"spark:internal\");
 const fs = require(\"node:fs\");
 const path = require(\"node:path\");
 const process = require(\"node:process\");
-const { fileURLToPath } = require(\"node:url\");
+const { fileURLToPath, pathToFileURL } = require(\"node:url\");
 const { codes } = internal.load(\"internal/errors\");
 const { getOptionValue } = internal.find(\"internal/options\");
+
+const { ModuleWrap } = wraps.binding;
 
 const exposed = () => getOptionValue(\"--expose-internals\");
 
@@ -68915,7 +69066,11 @@ class BuiltinModules extends Map {
     const known = super.get(id);
     if (known !== undefined || !id.startsWith(\"internal/\")) return known;
     const exports = internalModule(id);
-    return exports && { id, filename: `${id}.js`, exports, compileForPublicLoader: () => exports };
+    if (exports === undefined) return undefined;
+    const found = new BuiltinModule(id);
+    Object.defineProperty(found, \"exports\", { value: exports });
+    found.compileForPublicLoader = () => exports;
+    return found;
   }
 }
 
@@ -68977,8 +69132,26 @@ class BuiltinModule {
   get exports() {
     return this.compileForPublicLoader();
   }
-  syncExports() {}
-  getESMFacade() {}
+  // the module that `import` gets, which has a copy of each export
+  getESMFacade() {
+    if (this.module !== undefined) return this.module;
+    this.exportKeys = Object.keys(this.exports).filter((key) => key !== \"default\");
+    const builtin = this;
+    this.module = new ModuleWrap(`node:${this.id}`, undefined, [...this.exportKeys, \"default\"], function () {
+      builtin.syncExports();
+      this.setExport(\"default\", builtin.exports);
+    });
+    this.module.instantiate();
+    this.module.evaluate(-1, false);
+    return this.module;
+  }
+  syncExports() {
+    if (this.module === undefined) return;
+    const { exports } = this;
+    for (const key of this.exportKeys) {
+      this.module.setExport(key, Object.hasOwn(exports, key) ? exports[key] : undefined);
+    }
+  }
 }
 
 let testBinding;
@@ -69088,21 +69261,21 @@ function readPackage(file, specifier, base) {
 
 function nearestPackage(file) {
   let directory = path.dirname(file);
-  for (;;) {
-    if (path.basename(directory) !== \"node_modules\") {
-      const found = readPackage(path.join(directory, \"package.json\"));
-      if (found !== undefined) return found;
-    }
-    const parent = path.dirname(directory);
-    if (parent === directory) return undefined;
-    directory = parent;
+  // node doesn't look in the root folder
+  while (path.dirname(directory) !== directory) {
+    // a package in node_modules doesn't take after the one it's installed in
+    if (path.basename(directory) === \"node_modules\") return undefined;
+    const found = readPackage(path.join(directory, \"package.json\"));
+    if (found !== undefined) return found;
+    directory = path.dirname(directory);
   }
+  return undefined;
 }
 
 function packageScope(resolved) {
   let url = new URL(\"./package.json\", resolved);
   for (;;) {
-    if (url.pathname.endsWith(\"node_modules/package.json\")) break;
+    if (url.pathname.endsWith(\"/node_modules/package.json\")) break;
     const file = fileURLToPath(url);
     const found = readPackage(file);
     if (found !== undefined) return found;
@@ -69129,8 +69302,6 @@ internal.addBinding(\"modules\", () => ({
   cachedCodeTypes: { kStrippedTypeScript: 0, kTransformedTypeScript: 1, kTransformedTypeScriptWithSourceMaps: 2 },
 }));
 
-const defaultImport = Symbol(\"vm_dynamic_import_default_internal\");
-
 const compiler = {
   containsModuleSyntax(source) {
     return !native.isScript(wrapped(source)) && native.isModule(source);
@@ -69138,7 +69309,7 @@ const compiler = {
   compileFunctionForCJSLoader(source, filename, isSeaMain, detectModule) {
     let compiled;
     try {
-      compiled = evaluate(wrapped(source));
+      compiled = wraps.evaluate(wrapped(source), filename, opening.length);
     } catch (error) {
       if (detectModule && native.isModule(source)) {
         return { canParseAsESM: true, function: undefined, sourceMapURL: undefined };
@@ -69154,29 +69325,15 @@ const compiler = {
   },
 };
 
-const evaluate = eval;
-
 // the parameters share the first line with the source to keep its line numbers
 // right
+const opening = \"(function (exports, require, module, __filename, __dirname) {\";
 function wrapped(source) {
   if (source.startsWith(\"#!\")) source = \"//\" + source;
-  return `(function (exports, require, module, __filename, __dirname) {${source}\\n})`;
+  return `${opening}${source}\\n})`;
 }
 
 internal.addBinding(\"contextify\", () => compiler);
-internal.addBinding(\"symbols\", () => ({
-  vm_dynamic_import_default_internal: defaultImport,
-  vm_dynamic_import_main_context_default: Symbol(\"vm_dynamic_import_main_context_default\"),
-  vm_dynamic_import_missing_flag: Symbol(\"vm_dynamic_import_missing_flag\"),
-  vm_dynamic_import_no_callback: Symbol(\"vm_dynamic_import_no_callback\"),
-  vm_context_no_contextify: Symbol(\"vm_context_no_contextify\"),
-  source_text_module_default_hdo: Symbol(\"source_text_module_default_hdo\"),
-  messaging_clone_symbol: Symbol(\"messaging_clone_symbol\"),
-  messaging_deserialize_symbol: Symbol(\"messaging_deserialize_symbol\"),
-  messaging_transfer_symbol: Symbol(\"messaging_transfer_symbol\"),
-  messaging_transfer_list_symbol: Symbol(\"messaging_transfer_list_symbol\"),
-  entry_point_module_private_symbol: Symbol(\"entry_point_module\"),
-}));
 internal.addBinding(\"credentials\", () => ({
   safeGetenv: (name) => process.env[name],
   implementsPosixCredentials: true,
@@ -69184,18 +69341,20 @@ internal.addBinding(\"credentials\", () => ({
 internal.addBinding(\"url\", () => ({
   canParse: (input, base) => URL.canParse(input, base),
 }));
-internal.addBinding(\"module_wrap\", () => ({
-  kInstantiated: 2,
-  kEvaluated: 4,
-  createRequiredModuleFacade: (wrap) => wrap,
-  setImportModuleDynamicallyCallback() {},
-  setInitializeImportMetaObjectCallback() {},
+internal.addBinding(\"module_wrap\", () => wraps.binding);
+internal.addBinding(\"cjs_lexer\", () => ({
+  parse(source) {
+    try {
+      const { exports: names, reexports } = require(\"spark:cjs_lexer\").parse(source ?? \"\");
+      return [new Set(names), reexports];
+    } catch {
+      // it's an es module, or not javascript at all
+      return [new Set(), []];
+    }
+  },
 }));
+wraps.setDefaultId(internal.internalBinding(\"symbols\").vm_dynamic_import_default_internal);
 internal.addBinding(\"wasm_web_api\", () => ({}));
-
-// set when the program's own file turns out to be an es module, which the
-// embedder has to run itself
-let mainIsModule = false;
 
 const load = internal.port(require, {
   \"internal/modules/cjs/loader\": function (module, exports, require, process, primordials, internalBinding) {
@@ -73389,6 +73548,2896 @@ const load = internal.port(require, {
       initializeExtensionFormatMap,
     };
   },
+
+  \"internal/modules/esm/assert\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypeFilter,
+      ArrayPrototypeIncludes,
+      ArrayPrototypePush,
+      ObjectKeys,
+      ObjectPrototypeHasOwnProperty,
+      ObjectValues,
+    } = primordials;
+    const { validateString } = require('internal/validators');
+    const { getOptionValue } = require('internal/options');
+
+    const {
+      ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE,
+      ERR_IMPORT_ATTRIBUTE_MISSING,
+      ERR_IMPORT_ATTRIBUTE_UNSUPPORTED,
+    } = require('internal/errors').codes;
+
+    const kImplicitTypeAttribute = 'javascript';
+
+    const formatTypeMap = {
+      '__proto__': null,
+      'builtin': kImplicitTypeAttribute,
+      'commonjs': kImplicitTypeAttribute,
+      'json': 'json',
+      'module': kImplicitTypeAttribute,
+      'wasm': kImplicitTypeAttribute,
+    };
+
+    const supportedTypeAttributes = ArrayPrototypeFilter(
+      ObjectValues(formatTypeMap),
+      (type) => type !== kImplicitTypeAttribute);
+
+    let importAttributesInitialized = false;
+
+    function initializeImportAttributes() {
+      if (importAttributesInitialized) {
+        return;
+      }
+
+      importAttributesInitialized = true;
+
+      if (getOptionValue('--experimental-import-text')) {
+        formatTypeMap.text = 'text';
+        ArrayPrototypePush(supportedTypeAttributes, 'text');
+      }
+    }
+
+    function validateAttributes(url, format,
+                                importAttributes = { __proto__: null }) {
+      initializeImportAttributes();
+
+      const keys = ObjectKeys(importAttributes);
+      for (let i = 0; i < keys.length; i++) {
+        if (keys[i] !== 'type') {
+          throw new ERR_IMPORT_ATTRIBUTE_UNSUPPORTED(keys[i], importAttributes[keys[i]], url);
+        }
+      }
+      const validType = formatTypeMap[format];
+
+      switch (validType) {
+        case undefined:
+
+          return true;
+
+        case kImplicitTypeAttribute:
+
+          if (!ObjectPrototypeHasOwnProperty(importAttributes, 'type')) {
+            return true;
+          }
+          return handleInvalidType(url, importAttributes.type);
+
+        case importAttributes.type:
+
+          return true;
+
+        default:
+
+          if (!ObjectPrototypeHasOwnProperty(importAttributes, 'type')) {
+
+            throw new ERR_IMPORT_ATTRIBUTE_MISSING(url, 'type', validType);
+          }
+          return handleInvalidType(url, importAttributes.type);
+      }
+    }
+
+    function handleInvalidType(url, type) {
+
+      validateString(type, 'type');
+
+      if (!ArrayPrototypeIncludes(supportedTypeAttributes, type)) {
+        throw new ERR_IMPORT_ATTRIBUTE_UNSUPPORTED('type', type, url);
+      }
+
+      throw new ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE(url, type);
+    }
+
+    module.exports = {
+      kImplicitTypeAttribute,
+      validateAttributes,
+    };
+  },
+
+  \"internal/modules/esm/create_dynamic_module\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypeJoin,
+      ArrayPrototypeMap,
+      JSONStringify,
+      SafeSet,
+    } = primordials;
+
+    let debug = require('internal/util/debuglog').debuglog('esm', (fn) => {
+      debug = fn;
+    });
+
+    function createImport(impt, index) {
+      const imptPath = JSONStringify(impt);
+      return `import * as $import_${index} from ${imptPath};
+import.meta.imports[${imptPath}] = $import_${index};`;
+    }
+
+    function createExport(expt, index) {
+      const nameStringLit = JSONStringify(expt);
+      return `let $export_${index};
+export { $export_${index} as ${nameStringLit} };
+import.meta.exports[${nameStringLit}] = {
+  get: () => $export_${index},
+  set: (v) => $export_${index} = v,
+};`;
+    }
+
+    const createDynamicModule = (imports, exports, url = '', evaluate) => {
+      debug('creating ESM facade for %s with exports: %j', url, exports);
+      const source = `
+${ArrayPrototypeJoin(ArrayPrototypeMap(imports, createImport), '\\n')}
+${ArrayPrototypeJoin(ArrayPrototypeMap(exports, createExport), '\\n')}
+import.meta.done();
+`;
+      const {
+        registerModule, compileSourceTextModule, SourceTextModuleTypes: { kFacade },
+      } = require('internal/modules/esm/utils');
+      const m = compileSourceTextModule(`${url}`, source, kFacade);
+
+      const readyfns = new SafeSet();
+
+      const reflect = {
+        exports: { __proto__: null },
+        onReady: (cb) => { readyfns.add(cb); },
+      };
+
+      if (imports.length) {
+        reflect.imports = { __proto__: null };
+      }
+      registerModule(m, {
+        __proto__: null,
+        initializeImportMeta: (meta, wrap) => {
+          meta.exports = reflect.exports;
+          if (reflect.imports) {
+            meta.imports = reflect.imports;
+          }
+          meta.done = () => {
+            evaluate(reflect);
+            reflect.onReady = (cb) => cb(reflect);
+            for (const fn of readyfns) {
+              readyfns.delete(fn);
+              fn(reflect);
+            }
+          };
+        },
+      });
+
+      return {
+        module: m,
+        reflect,
+      };
+    };
+
+    module.exports = createDynamicModule;
+  },
+
+  \"internal/modules/esm/load\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      RegExpPrototypeExec,
+    } = primordials;
+    const {
+      kEmptyObject,
+    } = require('internal/util');
+
+    const { defaultGetFormat } = require('internal/modules/esm/get_format');
+    const { validateAttributes, emitImportAssertionWarning } = require('internal/modules/esm/assert');
+    const { loaderMethods } = require('internal/modules/helpers');
+
+    const { Buffer: { from: BufferFrom } } = require('buffer');
+
+    const { URL } = require('internal/url');
+    const {
+      ERR_INVALID_URL,
+      ERR_UNKNOWN_MODULE_FORMAT,
+      ERR_UNSUPPORTED_ESM_URL_SCHEME,
+    } = require('internal/errors').codes;
+
+    function getSourceSync(url, context) {
+      const { protocol, href } = url;
+      const responseURL = href;
+      let source;
+      if (protocol === 'file:') {
+
+        source = loaderMethods.readFileSync(url);
+      } else if (protocol === 'data:') {
+        const { dataURLProcessor } = require('internal/data_url');
+        const result = dataURLProcessor(url);
+        if (result === 'failure') {
+          throw new ERR_INVALID_URL(responseURL);
+        }
+        source = BufferFrom(result.body);
+      } else {
+        const supportedSchemes = ['file', 'data'];
+        throw new ERR_UNSUPPORTED_ESM_URL_SCHEME(url, supportedSchemes);
+      }
+      return { __proto__: null, responseURL, source };
+    }
+
+    function defaultLoad(url, context = kEmptyObject) {
+      let responseURL = url;
+      let {
+        importAttributes,
+        format,
+        source,
+      } = context;
+
+      if (importAttributes == null && !('importAttributes' in context) && 'importAssertions' in context) {
+        emitImportAssertionWarning();
+        importAttributes = context.importAssertions;
+
+        context = {
+          ...context,
+          importAttributes,
+        };
+      }
+
+      const urlInstance = new URL(url);
+
+      throwIfUnsupportedURLScheme(urlInstance);
+
+      if (urlInstance.protocol === 'node:') {
+        source = null;
+        format ??= 'builtin';
+      } else if (format === 'addon') {
+
+        source = null;
+      } else if (format !== 'commonjs') {
+        if (source == null) {
+          ({ responseURL, source } = getSourceSync(urlInstance, context));
+          context = { __proto__: context, source };
+        }
+
+        if (format == null) {
+
+          format = defaultGetFormat(urlInstance, context);
+
+          if (format === 'commonjs') {
+
+            source = null;
+          }
+        }
+      }
+
+      validateAttributes(url, format, importAttributes);
+
+      return {
+        __proto__: null,
+        format,
+        responseURL,
+        source,
+      };
+    }
+
+    function defaultLoadSync(url, context = kEmptyObject) {
+      let responseURL = url;
+      const { importAttributes } = context;
+      let {
+        format,
+        source,
+      } = context;
+
+      const urlInstance = new URL(url);
+
+      throwIfUnsupportedURLScheme(urlInstance, false);
+
+      if (urlInstance.protocol === 'node:') {
+        source = null;
+        format ??= 'builtin';
+      } else if (format === 'addon') {
+
+        source = null;
+      } else {
+        if (source == null) {
+          ({ responseURL, source } = getSourceSync(urlInstance, context));
+          context = { __proto__: context, source };
+        }
+
+        format ??= defaultGetFormat(urlInstance, context);
+      }
+      validateAttributes(url, format, importAttributes);
+
+      return {
+        __proto__: null,
+        format,
+        responseURL,
+        source,
+      };
+    }
+
+    function throwIfUnsupportedURLScheme(parsed) {
+
+      const protocol = parsed?.protocol;
+      if (
+        protocol &&
+        protocol !== 'file:' &&
+        protocol !== 'data:' &&
+        protocol !== 'node:' &&
+        (
+          protocol !== 'https:' &&
+          protocol !== 'http:'
+        )
+      ) {
+        const schemes = ['file', 'data', 'node'];
+        throw new ERR_UNSUPPORTED_ESM_URL_SCHEME(parsed, schemes);
+      }
+    }
+
+    function throwUnknownModuleFormat(url, format) {
+      const dataUrl = RegExpPrototypeExec(
+        /^data:([^/]+\\/[^;,]+)(?:;[^,]*)?,/,
+        url,
+      );
+
+      throw new ERR_UNKNOWN_MODULE_FORMAT(
+        dataUrl ? dataUrl[1] : format,
+        url);
+    }
+
+    module.exports = {
+      defaultLoad,
+      defaultLoadSync,
+      getSourceSync,
+      throwUnknownModuleFormat,
+    };
+  },
+
+  \"internal/modules/esm/loader\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypeJoin,
+      ArrayPrototypeMap,
+      ArrayPrototypeReduce,
+      FunctionPrototypeCall,
+      JSONStringify,
+      ObjectSetPrototypeOf,
+      Promise,
+      PromisePrototypeThen,
+      RegExpPrototypeSymbolReplace,
+      encodeURIComponent,
+      hardenRegExp,
+    } = primordials;
+
+    const { LoadCache, ResolveCache } = require('internal/modules/esm/module_map');
+    const { ModuleJob, ModuleJobSync } = require('internal/modules/esm/module_job');
+
+    const {
+      kIsExecuting,
+      kRequiredModuleSymbol,
+    } = require('internal/modules/cjs/loader');
+    const { imported_cjs_symbol } = internalBinding('symbols');
+
+    const assert = require('internal/assert');
+    const {
+      ERR_REQUIRE_CYCLE_MODULE,
+      ERR_REQUIRE_ESM,
+      ERR_REQUIRE_ESM_RACE_CONDITION,
+      ERR_UNKNOWN_MODULE_FORMAT,
+    } = require('internal/errors').codes;
+    const { getOptionValue } = require('internal/options');
+    const { isURL, pathToFileURL } = require('internal/url');
+    const {
+      getDeprecationWarningEmitter,
+      kEmptyObject,
+    } = require('internal/util');
+    const {
+      compileSourceTextModule,
+      SourceTextModuleTypes: { kUser },
+      getDefaultConditions,
+      shouldSpawnLoaderHookWorker,
+      requestTypes: { kImportInRequiredESM, kRequireInImportedCJS, kImportInImportedESM },
+    } = require('internal/modules/esm/utils');
+
+    const { kImplicitTypeAttribute } = require('internal/modules/esm/assert');
+    const {
+      ModuleWrap,
+      kEvaluated,
+      kEvaluating,
+      kEvaluationPhase,
+      kInstantiated,
+      kUninstantiated,
+      kErrored,
+      kSourcePhase,
+      throwIfPromiseRejected,
+      setImportMetaResolveInitializer,
+    } = internalBinding('module_wrap');
+    const {
+      urlToFilename,
+    } = require('internal/modules/helpers');
+    const {
+      resolveHooks: syncResolveHooks,
+      resolveWithHooks: resolveWithSyncHooks,
+      loadHooks: syncLoadHooks,
+      loadWithHooks: loadWithSyncHooks,
+      validateLoadSloppy,
+    } = require('internal/modules/customization_hooks');
+
+    const { tracingChannel } = require('diagnostics_channel');
+    const onImport = tracingChannel('module.import');
+
+    let debug = require('internal/util/debuglog').debuglog('esm', (fn) => {
+      debug = fn;
+    });
+
+    const { isPromise } = require('internal/util/types');
+
+    const { translators } = require('internal/modules/esm/translators');
+    const { defaultResolve } = require('internal/modules/esm/resolve');
+    const { defaultLoadSync, throwUnknownModuleFormat } = require('internal/modules/esm/load');
+
+    class ModuleLoader {
+
+      #defaultConditions = getDefaultConditions();
+
+      #resolveCache = new ResolveCache();
+
+      loadCache = new LoadCache();
+
+      isForAsyncLoaderHookWorker = false;
+
+      #asyncLoaderHooks;
+
+      constructor(asyncLoaderHooks) {
+        this.#setAsyncLoaderHooks(asyncLoaderHooks);
+      }
+
+      #setAsyncLoaderHooks(asyncLoaderHooks) {
+        this.#asyncLoaderHooks = asyncLoaderHooks;
+        if (asyncLoaderHooks) {
+          this.isForAsyncLoaderHookWorker = asyncLoaderHooks.isForAsyncLoaderHookWorker;
+        } else {
+          this.isForAsyncLoaderHookWorker = false;
+        }
+      }
+
+      createModuleWrap(source, url, context = kEmptyObject) {
+        return compileSourceTextModule(url, source, kUser, context);
+      }
+
+      async executeModuleJob(url, wrap, isEntryPoint = false) {
+        const module = await onImport.tracePromise(async () => {
+          const job = new ModuleJob(this, url, undefined, wrap, kEvaluationPhase, false, false, kImportInImportedESM);
+          this.loadCache.set(url, undefined, job);
+          const { module } = await job.run(isEntryPoint);
+          return module;
+        }, {
+          __proto__: null,
+          parentURL: '<eval>',
+          url,
+        });
+
+        return {
+          __proto__: null,
+          namespace: module.getNamespace(),
+          module,
+        };
+      }
+
+      eval(source, url, isEntryPoint = false) {
+        const context = isEntryPoint ? { isMain: true } : undefined;
+        const wrap = this.createModuleWrap(source, url, context);
+        return this.executeModuleJob(url, wrap, isEntryPoint);
+      }
+
+      importSyncForRequire(mod, filename, source, isMain, parent) {
+        const url = pathToFileURL(filename).href;
+        if (!getOptionValue('--require-module')) {
+          throw new ERR_REQUIRE_ESM(url, true);
+        }
+
+        let job = this.loadCache.get(url, kImplicitTypeAttribute);
+
+        debug('importSyncForRequire', parent?.filename, '->', filename, job);
+        if (job !== undefined) {
+          mod[kRequiredModuleSymbol] = job.module;
+          const parentFilename = urlToFilename(parent?.filename);
+
+          if (!job.module) {
+            throw new ERR_REQUIRE_ESM_RACE_CONDITION(filename, parentFilename, this.isForAsyncLoaderHookWorker);
+          }
+          const status = job.module.getStatus();
+          debug('Module status', job, status);
+
+          if (status >= kInstantiated) {
+            job.throwIfAsyncGraph(parent);
+          }
+          if (status === kEvaluated) {
+            return { wrap: job.module, namespace: job.module.getNamespace() };
+          } else if (status === kInstantiated) {
+
+            mod[kRequiredModuleSymbol] = job.module;
+            const { namespace } = job.runSync(parent);
+            return { wrap: job.module, namespace: namespace || job.module.getNamespace() };
+          } else if (status === kErrored) {
+
+            throw job.module.getError();
+          }
+
+          if (job.instantiated) {
+            throwIfPromiseRejected(job.instantiated);
+          }
+          if (status !== kEvaluating) {
+            assert(status === kUninstantiated, `Unexpected module status ${status}`);
+
+            throw new ERR_REQUIRE_ESM_RACE_CONDITION(filename, parentFilename, false);
+          }
+          let message = `Cannot require() ES Module ${filename} in a cycle.`;
+          if (parentFilename) {
+            message += ` (from ${parentFilename})`;
+          }
+          message += ' A cycle involving require(esm) is not allowed to maintain ';
+          message += 'invariants mandated by the ECMAScript specification. ';
+          message += 'Try making at least part of the dependency in the graph lazily loaded.';
+          throw new ERR_REQUIRE_CYCLE_MODULE(message);
+
+        }
+
+        const wrap = compileSourceTextModule(url, source, kUser);
+        const inspectBrk = (isMain && getOptionValue('--inspect-brk'));
+
+        job = new ModuleJobSync(this, url, kEmptyObject, wrap, kEvaluationPhase, isMain, inspectBrk,
+                                kImportInRequiredESM);
+        this.loadCache.set(url, kImplicitTypeAttribute, job);
+        mod[kRequiredModuleSymbol] = job.module;
+        return { wrap: job.module, namespace: job.runSync(parent).namespace };
+      }
+
+      #checkCachedJobForRequireESM(specifier, url, parentURL, job) {
+
+        if (!job.module) {
+          throw new ERR_REQUIRE_ESM_RACE_CONDITION(url, parentURL, this.isForAsyncLoaderHookWorker);
+        }
+
+        if (job.module.getStatus() === kEvaluating) {
+          const parentFilename = urlToFilename(parentURL);
+          let message = `Cannot import Module ${specifier} in a cycle.`;
+          if (parentFilename) {
+            message += ` (from ${parentFilename})`;
+          }
+          throw new ERR_REQUIRE_CYCLE_MODULE(message);
+        }
+
+      }
+
+      loadAndTranslateForImportInRequiredESM(resolveResult, loadContext, parentURL, request) {
+        const { url } = resolveResult;
+        const loadResult = this.#loadSync(url, loadContext);
+
+        const formatFromLoad = loadResult.format;
+        const translatorKey = (formatFromLoad === 'commonjs' || formatFromLoad === 'commonjs-typescript') ?
+          'commonjs-sync' : formatFromLoad;
+        const translateContext = {
+          ...resolveResult,
+          ...loadResult,
+          translatorKey,
+          __proto__: null,
+        };
+        const wrap = this.#translate(url, translateContext, parentURL);
+        assert(wrap instanceof ModuleWrap, `Translator used for require(${url}) should not be async`);
+
+        const cjsModule = wrap[imported_cjs_symbol];
+        if (cjsModule) {
+
+          if (cjsModule?.[kIsExecuting]) {
+            const parentFilename = urlToFilename(parentURL);
+            let message = `Cannot import CommonJS Module ${request.specifier} in a cycle.`;
+            if (parentFilename) {
+              message += ` (from ${parentFilename})`;
+            }
+            throw new ERR_REQUIRE_CYCLE_MODULE(message);
+          }
+        }
+
+        return wrap;
+      }
+
+      #translate(url, translateContext, parentURL) {
+        const { translatorKey, format } = translateContext;
+        this.validateLoadResult(url, format);
+        const translator = translators.get(translatorKey);
+
+        if (!translator) {
+          throw new ERR_UNKNOWN_MODULE_FORMAT(translatorKey, url);
+        }
+
+        const result = FunctionPrototypeCall(translator, this, url, translateContext, parentURL);
+        assert(result instanceof ModuleWrap, `The ${format} module returned is not a ModuleWrap`);
+        if (format === 'commonjs' || format === 'commonjs-sync' || format === 'require-commonjs') {
+          result.isCommonJS = true;
+        }
+        return result;
+      }
+
+      loadAndTranslateForRequireInImportedCJS(resolveResult, loadContext, parentURL) {
+        const { url } = resolveResult;
+        const loadResult = this.#loadSync(url, loadContext);
+        const formatFromLoad = loadResult.format;
+
+        if (formatFromLoad === 'wasm') {
+          throw new ERR_UNKNOWN_MODULE_FORMAT(formatFromLoad, url);
+        }
+
+        if (formatFromLoad === 'module' || formatFromLoad === 'module-typescript') {
+          if (!getOptionValue('--require-module')) {
+            throw new ERR_REQUIRE_ESM(url, true);
+          }
+        }
+
+        let translatorKey = formatFromLoad;
+        if (formatFromLoad === 'commonjs') {
+          translatorKey = 'require-commonjs';
+        }
+        if (formatFromLoad === 'commonjs-typescript') {
+          translatorKey = 'require-commonjs-typescript';
+        }
+
+        const translateContext = {
+          ...resolveResult,
+          ...loadResult,
+          translatorKey,
+          __proto__: null,
+        };
+        const wrap = this.#translate(url, translateContext, parentURL);
+        assert(wrap instanceof ModuleWrap, `Translator used for require(${url}) should not be async`);
+        return wrap;
+      }
+
+      loadAndTranslate(resolveResult, loadContext, parentURL) {
+        const { url } = resolveResult;
+        const maybePromise = this.load(url, loadContext);
+        const afterLoad = (loadResult) => {
+          const translateContext = {
+            ...resolveResult,
+            ...loadResult,
+            translatorKey: loadResult.format,
+            __proto__: null,
+          };
+          return this.#translate(url, translateContext, parentURL);
+        };
+        if (isPromise(maybePromise)) {
+          return PromisePrototypeThen(maybePromise, afterLoad);
+        }
+        return afterLoad(maybePromise);
+      }
+
+      #getOrCreateModuleJobAfterResolve(parentURL, resolveResult, request, requestType) {
+        const { url, format } = resolveResult;
+
+        if (process.env.WATCH_REPORT_DEPENDENCIES && process.send) {
+          const type = requestType === kRequireInImportedCJS ? 'require' : 'import';
+          process.send({ [`watch:${type}`]: [url] });
+        }
+
+        if (process.env.WATCH_REPORT_DEPENDENCIES && !process.send) {
+          const { isMainThread } = internalBinding('worker');
+          if (!isMainThread) {
+            const { parentPort } = require('worker_threads');
+            if (parentPort) {
+              parentPort.postMessage({ 'watch:import': [url] });
+            }
+          }
+        }
+
+        const importAttributes = resolveResult.importAttributes ?? request.attributes;
+        let job = this.loadCache.get(url, importAttributes.type);
+
+        if (job !== undefined) {
+          if (requestType === kImportInRequiredESM) {
+            this.#checkCachedJobForRequireESM(request.specifier, url, parentURL, job);
+          }
+          job.ensurePhase(request.phase, requestType);
+          return job;
+        }
+
+        const context = { format, importAttributes, __proto__: null };
+
+        let moduleOrModulePromise;
+        if (requestType === kRequireInImportedCJS) {
+          moduleOrModulePromise = this.loadAndTranslateForRequireInImportedCJS(resolveResult, context, parentURL);
+        } else if (requestType === kImportInRequiredESM) {
+          moduleOrModulePromise = this.loadAndTranslateForImportInRequiredESM(resolveResult, context, parentURL, request);
+        } else {
+          moduleOrModulePromise = this.loadAndTranslate(resolveResult, context, parentURL);
+        }
+
+        if (requestType === kImportInRequiredESM || requestType === kRequireInImportedCJS ||
+            !this.isForAsyncLoaderHookWorker) {
+          assert(moduleOrModulePromise instanceof ModuleWrap, `Expected ModuleWrap for loading ${url}`);
+        }
+
+        const ModuleJobCtor = (requestType === kImportInRequiredESM ? ModuleJobSync : ModuleJob);
+        const isMain = (parentURL === undefined);
+        const inspectBrk = (isMain && getOptionValue('--inspect-brk'));
+        job = new ModuleJobCtor(
+          this,
+          url,
+          importAttributes,
+          moduleOrModulePromise,
+          request.phase,
+          isMain,
+          inspectBrk,
+          requestType,
+        );
+
+        this.loadCache.set(url, importAttributes.type, job);
+
+        return job;
+      }
+
+      getOrCreateModuleJob(parentURL, request, requestType) {
+        let maybePromise;
+        if (requestType === kRequireInImportedCJS || requestType === kImportInRequiredESM) {
+
+          maybePromise = this.resolveSync(parentURL, request);
+          assert(!isPromise(maybePromise));
+        } else {
+          maybePromise = this.#resolve(parentURL, request);
+        }
+
+        const afterResolve = (resolveResult) => {
+          return this.#getOrCreateModuleJobAfterResolve(parentURL, resolveResult, request, requestType);
+        };
+
+        if (isPromise(maybePromise)) {
+          return PromisePrototypeThen(maybePromise, afterResolve);
+        }
+        return afterResolve(maybePromise);
+      }
+
+      async import(specifier, parentURL, importAttributes, phase = kEvaluationPhase, isEntryPoint = false) {
+        return onImport.tracePromise(async () => {
+          const request = { specifier, phase, attributes: importAttributes, __proto__: null };
+          let moduleJob;
+          try {
+            moduleJob = await this.getOrCreateModuleJob(parentURL, request);
+          } catch (e) {
+            if (e?.code === 'ERR_ASYNC_LOADER_REQUEST_NEVER_SETTLED') {
+              return new Promise(() => {});
+            }
+            throw e;
+          }
+          if (phase === kSourcePhase) {
+            const module = await moduleJob.modulePromise;
+            return module.getModuleSourceObject();
+          }
+          const { module } = await moduleJob.run(isEntryPoint);
+          return module.getNamespace();
+        }, {
+          __proto__: null,
+          parentURL,
+          url: specifier,
+        });
+      }
+
+      register(specifier, parentURL, data, transferList, isInternal) {
+        if (!this.#asyncLoaderHooks) {
+
+          const { AsyncLoaderHooksProxiedToLoaderHookWorker } = require('internal/modules/esm/hooks');
+          this.#setAsyncLoaderHooks(new AsyncLoaderHooksProxiedToLoaderHookWorker());
+        }
+        return this.#asyncLoaderHooks.register(`${specifier}`, `${parentURL}`, data, transferList, isInternal);
+      }
+
+      #resolve(parentURL, request) {
+        if (this.isForAsyncLoaderHookWorker) {
+          const specifier = `${request.specifier}`;
+          const importAttributes = request.attributes ?? kEmptyObject;
+
+          return this.#asyncLoaderHooks.resolve(specifier, parentURL, importAttributes);
+        }
+
+        return this.resolveSync(parentURL, request);
+      }
+
+      #cachedDefaultResolve(specifier, context) {
+        const { parentURL, importAttributes } = context;
+        const requestKey = this.#resolveCache.serializeKey(specifier, importAttributes);
+        const cachedResult = this.#resolveCache.get(requestKey, parentURL);
+        if (cachedResult != null) {
+          return cachedResult;
+        }
+
+        const result = defaultResolve(specifier, context);
+        this.#resolveCache.set(requestKey, parentURL, result);
+        return result;
+      }
+
+      #resolveAndMaybeBlockOnLoaderThread(out, specifier, context) {
+        if (this.#asyncLoaderHooks?.resolveSync) {
+          return this.#asyncLoaderHooks.resolveSync(specifier, context.parentURL, context.importAttributes);
+        }
+        out.isResolvedByDefaultResolve = true;
+        return this.#cachedDefaultResolve(specifier, context);
+      }
+
+      resolveSync(parentURL, request, shouldSkipSyncHooks = false) {
+        const specifier = `${request.specifier}`;
+        const importAttributes = request.attributes ?? kEmptyObject;
+
+        const out = { isResolvedByDefaultResolve: false, __proto__: null };
+
+        let result;
+        let isResolvedBySyncHooks = false;
+        if (!shouldSkipSyncHooks && syncResolveHooks.length) {
+
+          result = resolveWithSyncHooks(specifier, parentURL, importAttributes, this.#defaultConditions,
+                                        this.#resolveAndMaybeBlockOnLoaderThread.bind(this, out));
+
+          isResolvedBySyncHooks = !out.isResolvedByDefaultResolve;
+        } else {
+          const context = {
+            ...request,
+            conditions: this.#defaultConditions,
+            parentURL,
+            importAttributes,
+            __proto__: null,
+          };
+          result = this.#resolveAndMaybeBlockOnLoaderThread(out, specifier, context);
+        }
+        result.isResolvedBySyncHooks = isResolvedBySyncHooks;
+        return result;
+      }
+
+      load(url, context) {
+        if (this.isForAsyncLoaderHookWorker) {
+
+          return this.#asyncLoaderHooks.load(url, context);
+        }
+        return this.#loadSync(url, context);
+      }
+
+      #loadAndMaybeBlockOnLoaderThread(out, url, context) {
+        if (this.#asyncLoaderHooks?.loadSync) {
+          out.isSourceLoadedSynchronously = false;
+          return this.#asyncLoaderHooks.loadSync(url, context);
+        }
+        out.isSourceLoadedSynchronously = true;
+        return defaultLoadSync(url, context);
+      }
+
+      #loadSync(url, context) {
+
+        const out = {
+          isSourceLoadedSynchronously: true,
+          __proto__: null,
+        };
+        let result;
+        if (syncLoadHooks.length) {
+
+          result = loadWithSyncHooks(
+            url,
+            context.format,
+            context.importAttributes,
+            this.#defaultConditions,
+            this.#loadAndMaybeBlockOnLoaderThread.bind(this, out),
+            validateLoadSloppy,
+          );
+        } else {
+          result = this.#loadAndMaybeBlockOnLoaderThread(out, url, context);
+        }
+        result.isSourceLoadedSynchronously = out.isSourceLoadedSynchronously;
+        return result;
+      }
+
+      validateLoadResult(url, format) {
+        if (format == null) {
+          throwUnknownModuleFormat(url, format);
+        }
+      }
+
+      waitForAsyncLoaderHookInitialization() {
+        this.#asyncLoaderHooks?.waitForLoaderHookInitialization();
+      }
+    }
+    ObjectSetPrototypeOf(ModuleLoader.prototype, null);
+
+    let emittedLoaderFlagWarning = false;
+
+    function createModuleLoader(asyncLoaderHooks) {
+
+      if (shouldSpawnLoaderHookWorker()) {
+        assert(asyncLoaderHooks === undefined, 'asyncLoaderHooks should only be provided on the loader hook thread itself');
+        const userLoaderPaths = getOptionValue('--experimental-loader');
+        if (userLoaderPaths.length > 0) {
+          if (!emittedLoaderFlagWarning) {
+            const readableURIEncode = (string) => ArrayPrototypeReduce(
+              [
+                [/'/g, '%27'],
+                [/%22/g, '\"'],
+                [/%2F/ig, '/'],
+              ],
+              (str, { 0: regex, 1: replacement }) => RegExpPrototypeSymbolReplace(hardenRegExp(regex), str, replacement),
+              encodeURIComponent(string));
+            process.emitWarning(
+              '`--experimental-loader` may be removed in the future; instead use `register()`:\\n' +
+              `--import 'data:text/javascript,import { register } from \"node:module\"; import { pathToFileURL } from \"node:url\"; ${ArrayPrototypeJoin(
+                ArrayPrototypeMap(userLoaderPaths, (loader) => `register(${readableURIEncode(JSONStringify(loader))}, pathToFileURL(\"./\"))`),
+                '; ',
+              )};'`,
+              'ExperimentalWarning',
+            );
+            emittedLoaderFlagWarning = true;
+          }
+          const { AsyncLoaderHooksProxiedToLoaderHookWorker } = require('internal/modules/esm/hooks');
+          asyncLoaderHooks = new AsyncLoaderHooksProxiedToLoaderHookWorker();
+        }
+      }
+
+      return new ModuleLoader(asyncLoaderHooks);
+    }
+
+    let allowImportMetaResolveParentURL;
+
+    function createImportMetaResolve(loader, moduleURL) {
+
+      return function resolve(specifier, parentURL) {
+
+        allowImportMetaResolveParentURL ??= getOptionValue('--experimental-import-meta-resolve');
+        parentURL = allowImportMetaResolveParentURL ? (parentURL ?? moduleURL) : moduleURL;
+
+        let url;
+        try {
+          ({ url } = loader.resolveSync(parentURL, { specifier, __proto__: null }));
+          return url;
+        } catch (error) {
+          switch (error?.code) {
+            case 'ERR_UNSUPPORTED_DIR_IMPORT':
+            case 'ERR_MODULE_NOT_FOUND':
+              ({ url } = error);
+              if (url) {
+                return url;
+              }
+          }
+          throw error;
+        }
+      };
+    }
+
+    let cascadedLoader;
+
+    function getOrInitializeCascadedLoader(asyncLoaderHooks) {
+      if (!cascadedLoader) {
+        cascadedLoader = createModuleLoader(asyncLoaderHooks);
+
+        if (!(asyncLoaderHooks?.isForAsyncLoaderHookWorker)) {
+          setImportMetaResolveInitializer(createImportMetaResolve.bind(null, cascadedLoader));
+        }
+      }
+      return cascadedLoader;
+    }
+
+    function isCascadedLoaderInitialized() {
+      return cascadedLoader !== undefined;
+    }
+
+    const emitRegisterDeprecation = getDeprecationWarningEmitter(
+      'DEP0205',
+      '`module.register()` is deprecated. Use `module.registerHooks()` instead.',
+      undefined,
+      false,
+    );
+
+    function register(specifier, parentURL = undefined, options) {
+      emitRegisterDeprecation();
+
+      if (parentURL != null && typeof parentURL === 'object' && !isURL(parentURL)) {
+        options = parentURL;
+        parentURL = options.parentURL;
+      }
+      getOrInitializeCascadedLoader().register(
+        specifier,
+        parentURL ?? 'data:',
+        options?.data,
+        options?.transferList,
+      );
+    }
+
+    module.exports = {
+      createModuleLoader,
+      getOrInitializeCascadedLoader,
+      isCascadedLoaderInitialized,
+      register,
+    };
+  },
+
+  \"internal/modules/esm/module_job\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      Array,
+      ArrayIsArray,
+      ArrayPrototypeFind,
+      ArrayPrototypeJoin,
+      ArrayPrototypePop,
+      ArrayPrototypePush,
+      ArrayPrototypeSort,
+      FunctionPrototype,
+      ObjectAssign,
+      ObjectSetPrototypeOf,
+      PromisePrototypeThen,
+      PromiseResolve,
+      RegExpPrototypeExec,
+      RegExpPrototypeSymbolReplace,
+      RegExpPrototypeSymbolSplit,
+      SafePromiseAllReturnArrayLike,
+      SafePromiseAllReturnVoid,
+      SafeSet,
+      StringPrototypeIncludes,
+      StringPrototypeSplit,
+      StringPrototypeStartsWith,
+      globalThis,
+    } = primordials;
+    let debug = require('internal/util/debuglog').debuglog('esm', (fn) => {
+      debug = fn;
+    });
+
+    const {
+      ModuleWrap,
+      kErrored,
+      kEvaluated,
+      kEvaluating,
+      kDeferPhase,
+      kEvaluationPhase,
+      kInstantiated,
+      kUninstantiated,
+    } = internalBinding('module_wrap');
+    const {
+      getPromiseDetails,
+      privateSymbols: {
+        entry_point_module_private_symbol,
+        module_source_private_symbol: kModuleSource,
+      },
+    } = internalBinding('util');
+
+    const { decorateErrorStack } = require('internal/util');
+    const { isPromise } = require('internal/util/types');
+    const {
+      getSourceMapsSupport,
+    } = require('internal/source_map/source_map_cache');
+    const assert = require('internal/assert');
+    const resolvedPromise = PromiseResolve();
+    const {
+      setHasStartedUserESMExecution,
+      urlToFilename,
+    } = require('internal/modules/helpers');
+    const { getOptionValue } = require('internal/options');
+    const noop = FunctionPrototype;
+    const {
+      ERR_REQUIRE_ASYNC_MODULE,
+      ERR_REQUIRE_ESM_RACE_CONDITION,
+    } = require('internal/errors').codes;
+    let hasPausedEntry = false;
+
+    const CJSGlobalLike = [
+      'require',
+      'module',
+      'exports',
+      '__filename',
+      '__dirname',
+    ];
+    const findCommonJSGlobalLikeNotDefinedError = (errorMessage) =>
+      ArrayPrototypeFind(
+        CJSGlobalLike,
+        (globalLike) => errorMessage === `${globalLike} is not defined`,
+      );
+
+    const explainCommonJSGlobalLikeNotDefinedError = (e, url, hasTopLevelAwait) => {
+      const notDefinedGlobalLike = e?.name === 'ReferenceError' && findCommonJSGlobalLikeNotDefinedError(e.message);
+
+      if (notDefinedGlobalLike) {
+        if (hasTopLevelAwait) {
+          let advice;
+          switch (notDefinedGlobalLike) {
+            case 'require':
+              advice = 'replace require() with import';
+              break;
+            case 'module':
+            case 'exports':
+              advice = 'use export instead of module.exports/exports';
+              break;
+            case '__filename':
+              advice = 'use import.meta.filename instead';
+              break;
+            case '__dirname':
+              advice = 'use import.meta.dirname instead';
+              break;
+          }
+
+          e.message = `Cannot determine intended module format because both '${notDefinedGlobalLike}' and top-level await are present. If the code is intended to be CommonJS, wrap await in an async function. If the code is intended to be an ES module, ${advice}.`;
+          e.code = 'ERR_AMBIGUOUS_MODULE_SYNTAX';
+          return;
+        }
+
+        e.message += ' in ES module scope';
+
+        if (StringPrototypeStartsWith(e.message, 'require ')) {
+          e.message += ', you can use import instead';
+        }
+
+        const packageConfig =
+          StringPrototypeStartsWith(url, 'file://') &&
+            RegExpPrototypeExec(/\\.js(\\?[^#]*)?(#.*)?$/, url) !== null &&
+            require('internal/modules/package_json_reader')
+              .getPackageScopeConfig(url);
+        if (packageConfig.type === 'module') {
+          e.message +=
+            '\\nThis file is being treated as an ES module because it has a ' +
+            `'.js' file extension and '${packageConfig.pjsonPath}' contains ` +
+            '\"type\": \"module\". To treat it as a CommonJS script, rename it ' +
+            'to use the \\'.cjs\\' file extension.';
+        }
+      }
+    };
+
+    function findTopLevelAwait(source) {
+      const { Parser } = require('internal/deps/acorn/acorn/dist/acorn');
+      const walk = require('internal/deps/acorn/acorn-walk/dist/walk');
+      let ast;
+      try {
+        ast = Parser.parse(source, {
+          __proto__: null, ecmaVersion: 'latest', sourceType: 'module', locations: true,
+        });
+      } catch {
+        return [];
+      }
+
+      const baseVisitor = ObjectAssign({ __proto__: null }, walk.base, { Function: noop });
+      const found = [];
+      walk.simple(ast, {
+        __proto__: null,
+        AwaitExpression(node) { ArrayPrototypePush(found, node); },
+
+        ForOfStatement(node) {
+          if (node.await) { ArrayPrototypePush(found, node); }
+        },
+
+        VariableDeclaration(node) {
+          if (node.kind === 'await using') { ArrayPrototypePush(found, node); }
+        },
+      }, baseVisitor);
+      ArrayPrototypeSort(found, (a, b) => a.start - b.start);
+      return found;
+    }
+
+    function findModulesWithTopLevelAwait(root) {
+      const found = [];
+      const seen = new SafeSet();
+      const stack = [root];
+      while (stack.length > 0) {
+        const job = ArrayPrototypePop(stack);
+        if (seen.has(job)) { continue; }
+        seen.add(job);
+        if (job.module?.hasTopLevelAwait) {
+          ArrayPrototypePush(found, job.module);
+        }
+        let linked = job.linked;
+        if (isPromise(linked)) {
+          linked = getPromiseDetails(linked)?.[1];
+        }
+
+        if (ArrayIsArray(linked)) {
+          for (let i = 0; i < linked.length; i++) {
+            ArrayPrototypePush(stack, linked[i]);
+          }
+        }
+      }
+      return found;
+    }
+
+    function getTopLevelAwaitLocations(root) {
+      const modules = findModulesWithTopLevelAwait(root);
+      const locations = [];
+      for (let i = 0; i < modules.length; i++) {
+        const module = modules[i];
+        const source = module[kModuleSource];
+        if (typeof source !== 'string') { continue; }
+        const found = findTopLevelAwait(source);
+        if (found.length === 0) { continue; }
+        const lines = RegExpPrototypeSymbolSplit(/\\r?\\n/, source);
+        for (let j = 0; j < found.length; j++) {
+          const { start } = found[j].loc;
+          ArrayPrototypePush(locations, {
+            __proto__: null,
+            url: module.url,
+            line: start.line,
+
+            column: start.column + 1,
+            sourceLine: lines[start.line - 1],
+          });
+        }
+      }
+      return locations;
+    }
+
+    class ModuleJobBase {
+      constructor(loader, url, importAttributes, phase, isMain, inspectBrk) {
+        assert(typeof phase === 'number');
+        this.loader = loader;
+        this.importAttributes = importAttributes;
+        this.phase = phase;
+        this.isMain = isMain;
+        this.inspectBrk = inspectBrk;
+
+        this.url = url;
+      }
+
+      syncLink(requestType) {
+
+        const hadPreviousEntry = this.loader.loadCache.get(this.url, this.type) !== undefined;
+        this.loader.loadCache.set(this.url, this.type, this);
+        const moduleRequests = this.module.getModuleRequests();
+
+        const modules = Array(moduleRequests.length);
+        const evaluationDepJobs = [];
+        this.commonJsDeps = Array(moduleRequests.length);
+        try {
+          for (let idx = 0; idx < moduleRequests.length; idx++) {
+            const request = moduleRequests[idx];
+
+            const job = this.loader.getOrCreateModuleJob(this.url, request, requestType);
+            debug(`ModuleJobBase.syncLink() ${this.url} -> ${request.specifier}`, job);
+            assert(!isPromise(job));
+            assert(job.module instanceof ModuleWrap);
+            if (this.shouldRunModule(request.phase)) {
+              ArrayPrototypePush(evaluationDepJobs, job);
+            }
+            modules[idx] = job.module;
+            this.commonJsDeps[idx] = job.module.isCommonJS;
+          }
+          this.module.link(modules);
+        } finally {
+          if (!hadPreviousEntry) {
+
+            this.loader.loadCache.delete(this.url, this.type);
+          }
+
+        }
+
+        return evaluationDepJobs;
+      }
+
+      throwIfAsyncGraph(parent) {
+        if (!this.module.hasAsyncGraph) {
+          return;
+        }
+        const locations = getOptionValue('--experimental-print-required-tla') ? getTopLevelAwaitLocations(this) : [];
+        const filename = urlToFilename(this.url);
+        throw new ERR_REQUIRE_ASYNC_MODULE(filename, parent, locations);
+      }
+
+      ensurePhase(phase, requestType) {
+        if (this.phase < phase) {
+          this.phase = phase;
+          this.linked = this.link(requestType);
+          if (isPromise(this.linked)) {
+            PromisePrototypeThen(this.linked, undefined, noop);
+          }
+        }
+      }
+
+      shouldLinkModule(phase) {
+        return phase >= kDeferPhase;
+      }
+      shouldRunModule(phase) {
+        return phase === kEvaluationPhase;
+      }
+    }
+
+    class ModuleJob extends ModuleJobBase {
+
+      constructor(loader, url, importAttributes = { __proto__: null }, moduleOrModulePromise,
+                  phase = kEvaluationPhase, isMain, inspectBrk, requestType) {
+        super(loader, url, importAttributes, phase, isMain, inspectBrk);
+
+        if (isPromise(moduleOrModulePromise)) {
+          this.modulePromise = moduleOrModulePromise;
+        } else {
+          this.module = moduleOrModulePromise;
+          this.modulePromise = PromiseResolve(moduleOrModulePromise);
+        }
+
+        if (this.shouldLinkModule(this.phase)) {
+
+          this.linked = this.link(requestType);
+
+          if (isPromise(this.linked)) {
+            PromisePrototypeThen(this.linked, undefined, noop);
+          }
+        }
+
+        this.instantiated = undefined;
+      }
+
+      link(requestType) {
+        if (this.loader.isForAsyncLoaderHookWorker) {
+          return this.#asyncLink(requestType);
+        }
+        return this.syncLink(requestType);
+      }
+
+      async #asyncLink(requestType) {
+        assert(this.loader.isForAsyncLoaderHookWorker);
+        this.module = await this.modulePromise;
+        assert(this.module instanceof ModuleWrap);
+        const moduleRequests = this.module.getModuleRequests();
+
+        const modulePromises = Array(moduleRequests.length);
+        const evaluationDepJobs = [];
+        this.commonJsDeps = Array(moduleRequests.length);
+        for (let idx = 0; idx < moduleRequests.length; idx++) {
+          const request = moduleRequests[idx];
+
+          const dependencyJobPromise = this.loader.getOrCreateModuleJob(this.url, request, requestType);
+          const modulePromise = PromisePrototypeThen(dependencyJobPromise, (job) => {
+            debug(`ModuleJob.asyncLink() ${this.url} -> ${request.specifier}`, job);
+            if (this.shouldRunModule(request.phase)) {
+              ArrayPrototypePush(evaluationDepJobs, job);
+            }
+            return job.modulePromise;
+          });
+          modulePromises[idx] = modulePromise;
+        }
+        const modules = await SafePromiseAllReturnArrayLike(modulePromises);
+        for (let idx = 0; idx < moduleRequests.length; idx++) {
+          this.commonJsDeps[idx] = modules[idx].isCommonJS;
+        }
+
+        this.module.link(modules);
+        return evaluationDepJobs;
+      }
+
+      #instantiate() {
+        if (this.instantiated === undefined) {
+          this.instantiated = this.#asyncInstantiate();
+        }
+        return this.instantiated;
+      }
+
+      async #asyncInstantiate() {
+        const jobsInGraph = new SafeSet();
+
+        const addJobsToDependencyGraph = async (moduleJob) => {
+          debug(`async addJobsToDependencyGraph() ${this.url}`, moduleJob);
+
+          if (jobsInGraph.has(moduleJob)) {
+            return;
+          }
+          jobsInGraph.add(moduleJob);
+          const dependencyJobs = isPromise(moduleJob.linked) ? await moduleJob.linked : moduleJob.linked;
+          return SafePromiseAllReturnVoid(dependencyJobs, addJobsToDependencyGraph);
+        };
+        await addJobsToDependencyGraph(this);
+
+        try {
+          if (!hasPausedEntry && this.inspectBrk) {
+            hasPausedEntry = true;
+            const initWrapper = internalBinding('inspector').callAndPauseOnStart;
+            initWrapper(this.module.instantiate, this.module);
+          } else {
+            this.module.instantiate();
+          }
+        } catch (e) {
+          decorateErrorStack(e);
+
+          if (!getSourceMapsSupport().enabled &&
+              StringPrototypeIncludes(e.message,
+                                      ' does not provide an export named')) {
+            const splitStack = StringPrototypeSplit(e.stack, '\\n', 2);
+            const { 1: childSpecifier, 2: name } = RegExpPrototypeExec(
+              /module '(.*)' does not provide an export named '(.+)'/,
+              e.message);
+            const moduleRequests = this.module.getModuleRequests();
+            let isCommonJS = false;
+            for (let i = 0; i < moduleRequests.length; ++i) {
+              if (moduleRequests[i].specifier === childSpecifier) {
+                isCommonJS = this.commonJsDeps[i];
+                break;
+              }
+            }
+
+            if (isCommonJS) {
+              const importStatement = splitStack[1];
+
+              const oneLineNamedImports = RegExpPrototypeExec(/{.*}/, importStatement);
+              const destructuringAssignment = oneLineNamedImports &&
+                RegExpPrototypeSymbolReplace(/\\s+as\\s+/g, oneLineNamedImports, ': ');
+              e.message = `Named export '${name}' not found. The requested module` +
+                ` '${childSpecifier}' is a CommonJS module, which may not support` +
+                ' all module.exports as named exports.\\nCommonJS modules can ' +
+                'always be imported via the default export, for example using:' +
+                `\\n\\nimport pkg from '${childSpecifier}';\\n${
+                  destructuringAssignment ?
+                    `const ${destructuringAssignment} = pkg;\\n` : ''}`;
+              const newStack = StringPrototypeSplit(e.stack, '\\n');
+              newStack[3] = `SyntaxError: ${e.message}`;
+              e.stack = ArrayPrototypeJoin(newStack, '\\n');
+            }
+          }
+          throw e;
+        }
+
+        for (const dependencyJob of jobsInGraph) {
+
+          dependencyJob.instantiated = resolvedPromise;
+        }
+      }
+
+      runSync(parent) {
+        assert(this.shouldRunModule(this.phase));
+        assert(this.module instanceof ModuleWrap);
+        let status = this.module.getStatus();
+
+        debug('ModuleJob.runSync()', status, this.module);
+        if (status === kUninstantiated) {
+
+          if (this.module.getModuleRequests().length === 0) {
+            this.module.link([]);
+          }
+          this.module.instantiate();
+          status = this.module.getStatus();
+        }
+        if (status === kInstantiated || status === kErrored) {
+          this.throwIfAsyncGraph(parent);
+          if (status === kInstantiated) {
+            setHasStartedUserESMExecution();
+            const namespace = this.module.evaluateSync();
+            return { __proto__: null, module: this.module, namespace };
+          }
+          throw this.module.getError();
+        } else if (status === kEvaluating || status === kEvaluated) {
+          this.throwIfAsyncGraph(parent);
+
+          return { __proto__: null, module: this.module, namespace: this.module.getNamespace() };
+        }
+        assert(status === kUninstantiated, `Unexpected module status ${status}.`);
+        throw new ERR_REQUIRE_ESM_RACE_CONDITION();
+      }
+
+      async run(isEntryPoint = false) {
+        debug('ModuleJob.run()', this.module);
+        assert(this.shouldRunModule(this.phase));
+        await this.#instantiate();
+        if (isEntryPoint) {
+          globalThis[entry_point_module_private_symbol] = this.module;
+        }
+        const timeout = -1;
+        const breakOnSigint = false;
+        setHasStartedUserESMExecution();
+        try {
+          await this.module.evaluate(timeout, breakOnSigint);
+        } catch (e) {
+          explainCommonJSGlobalLikeNotDefinedError(e, this.module.url, this.module.hasTopLevelAwait);
+          throw e;
+        }
+        return { __proto__: null, module: this.module };
+      }
+    }
+
+    class ModuleJobSync extends ModuleJobBase {
+
+      constructor(loader, url, importAttributes, moduleWrap, phase = kEvaluationPhase, isMain,
+                  inspectBrk, requestType) {
+        super(loader, url, importAttributes, phase, isMain, inspectBrk);
+
+        this.module = moduleWrap;
+
+        assert(this.module instanceof ModuleWrap);
+        this.linked = undefined;
+        this.type = importAttributes.type;
+        if (this.shouldLinkModule(phase)) {
+          this.linked = this.link(requestType);
+        }
+      }
+
+      link(requestType) {
+
+        return this.syncLink(requestType);
+      }
+
+      get modulePromise() {
+        return PromiseResolve(this.module);
+      }
+
+      async run() {
+        assert(this.shouldRunModule(this.phase));
+
+        const status = this.module.getStatus();
+        debug('ModuleJobSync.run()', status, this.module);
+
+        if (status === kErrored) {
+          throw this.module.getError();
+        } else if (status > kInstantiated) {
+          if (this.evaluationPromise) {
+            await this.evaluationPromise;
+          }
+          return { __proto__: null, module: this.module };
+        } else if (status === kInstantiated || status === kUninstantiated) {
+
+          if (status === kUninstantiated) {
+            this.module.instantiate();
+          }
+          const timeout = -1;
+          const breakOnSigint = false;
+          this.evaluationPromise = this.module.evaluate(timeout, breakOnSigint);
+          await this.evaluationPromise;
+          this.evaluationPromise = undefined;
+          return { __proto__: null, module: this.module };
+        }
+
+        assert.fail('Unexpected status of a module that is imported again after being required. ' +
+                    `Status = ${status}`);
+      }
+
+      runSync(parent) {
+        debug('ModuleJobSync.runSync()', this.module);
+        assert(this.shouldRunModule(this.phase));
+
+        this.module.instantiate();
+
+        this.throwIfAsyncGraph(parent);
+        setHasStartedUserESMExecution();
+        try {
+          const namespace = this.module.evaluateSync();
+          return { __proto__: null, module: this.module, namespace };
+        } catch (e) {
+          explainCommonJSGlobalLikeNotDefinedError(e, this.module.url, this.module.hasTopLevelAwait);
+          throw e;
+        }
+      }
+    }
+
+    ObjectSetPrototypeOf(ModuleJobBase.prototype, null);
+    module.exports = {
+      ModuleJob, ModuleJobSync, ModuleJobBase,
+    };
+  },
+
+  \"internal/modules/esm/module_map\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypeJoin,
+      ArrayPrototypeMap,
+      ArrayPrototypeSort,
+      JSONStringify,
+      ObjectKeys,
+      SafeMap,
+    } = primordials;
+    const { kImplicitTypeAttribute } = require('internal/modules/esm/assert');
+    let debug = require('internal/util/debuglog').debuglog('esm', (fn) => {
+      debug = fn;
+    });
+    const { ERR_INVALID_ARG_TYPE } = require('internal/errors').codes;
+    const { validateString } = require('internal/validators');
+
+    class ResolveCache extends SafeMap {
+
+      serializeKey(specifier, importAttributes) {
+
+        const keys = ObjectKeys(importAttributes);
+
+        if (keys.length === 0) {
+          return specifier + '::';
+        }
+
+        return specifier + '::' + ArrayPrototypeJoin(
+          ArrayPrototypeMap(
+            ArrayPrototypeSort(keys),
+            (key) => JSONStringify(key) + JSONStringify(importAttributes[key])),
+          ',');
+      }
+
+      #getModuleCachedImports(parentURL) {
+        let internalCache = super.get(parentURL);
+        if (internalCache == null) {
+          super.set(parentURL, internalCache = { __proto__: null });
+        }
+        return internalCache;
+      }
+
+      get(serializedKey, parentURL) {
+        return this.#getModuleCachedImports(parentURL)[serializedKey];
+      }
+
+      set(serializedKey, parentURL, result) {
+        this.#getModuleCachedImports(parentURL)[serializedKey] = result;
+        return this;
+      }
+
+      has(serializedKey, parentURL) {
+        return serializedKey in this.#getModuleCachedImports(parentURL);
+      }
+    }
+
+    class LoadCache extends SafeMap {
+      get(url, type = kImplicitTypeAttribute) {
+        validateString(url, 'url');
+        validateString(type, 'type');
+        return super.get(url)?.[type];
+      }
+      set(url, type = kImplicitTypeAttribute, job) {
+        validateString(url, 'url');
+        validateString(type, 'type');
+
+        const { ModuleJobBase } = require('internal/modules/esm/module_job');
+        if (job instanceof ModuleJobBase !== true &&
+            typeof job !== 'function') {
+          throw new ERR_INVALID_ARG_TYPE('job', 'ModuleJob', job);
+        }
+        debug(`Storing ${url} (${
+          type === kImplicitTypeAttribute ? 'implicit type' : type
+        }) in ModuleLoadMap`);
+        const cachedJobsForUrl = super.get(url) ?? { __proto__: null };
+        cachedJobsForUrl[type] = job;
+        return super.set(url, cachedJobsForUrl);
+      }
+      has(url, type = kImplicitTypeAttribute) {
+        validateString(url, 'url');
+        validateString(type, 'type');
+        return super.get(url)?.[type] !== undefined;
+      }
+      delete(url, type = kImplicitTypeAttribute) {
+        const cached = super.get(url);
+        if (cached) {
+          cached[type] = undefined;
+        }
+      }
+    }
+
+    module.exports = {
+      LoadCache,
+      ResolveCache,
+    };
+  },
+
+  \"internal/modules/esm/translators\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypePush,
+      FunctionPrototypeCall,
+      JSONParse,
+      ObjectAssign,
+      ObjectPrototypeHasOwnProperty,
+      SafeMap,
+      SafeSet,
+      SafeWeakMap,
+      StringPrototypeIncludes,
+      StringPrototypeReplaceAll,
+      StringPrototypeSlice,
+      StringPrototypeStartsWith,
+      globalThis,
+    } = primordials;
+
+    const {
+      compileFunctionForCJSLoader,
+    } = internalBinding('contextify');
+
+    const { BuiltinModule } = require('internal/bootstrap/realm');
+    const assert = require('internal/assert');
+    const { dirname, extname } = require('path');
+    const {
+      assertBufferSource,
+      loadBuiltinModule,
+      stringify,
+      stripBOM,
+      urlToFilename,
+    } = require('internal/modules/helpers');
+    function stripTypeScriptModuleTypes(source, url) {
+
+      return require('internal/modules/typescript').stripTypeScriptModuleTypes(source, url);
+    }
+    const {
+      kIsCachedByESMLoader,
+      Module: CJSModule,
+      wrapModuleLoad,
+      kModuleSource,
+      kModuleExport,
+      kModuleExportNames,
+      findLongestRegisteredExtension,
+      resolveForCJSWithHooks,
+      loadSourceForCJSWithHooks,
+      populateCJSExportsFromESM,
+    } = require('internal/modules/cjs/loader');
+    const { fileURLToPath, pathToFileURL, URL } = require('internal/url');
+    let debug = require('internal/util/debuglog').debuglog('esm', (fn) => {
+      debug = fn;
+    });
+    const { emitExperimentalWarning, kEmptyObject, setOwnProperty, isWindows } = require('internal/util');
+    const {
+      ERR_INVALID_RETURN_PROPERTY_VALUE,
+      ERR_UNKNOWN_BUILTIN_MODULE,
+    } = require('internal/errors').codes;
+    const { maybeCacheSourceMap } = require('internal/source_map/source_map_cache');
+    const moduleWrap = internalBinding('module_wrap');
+    const { ModuleWrap, kEvaluationPhase } = moduleWrap;
+
+    const { getSourceSync } = require('internal/modules/esm/load');
+
+    const { parse: cjsParse } = internalBinding('cjs_lexer');
+
+    const translators = new SafeMap();
+    exports.translators = translators;
+
+    function errPath(url) {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'file:') {
+        return fileURLToPath(parsed);
+      }
+      return url;
+    }
+
+    translators.set('module', function moduleStrategy(url, translateContext, parentURL) {
+      let { source } = translateContext;
+      const isMain = (parentURL === undefined);
+      assertBufferSource(source, true, 'load');
+      source = stringify(source);
+      debug(`Translating StandardModule ${url}`, translateContext);
+      const {
+        compileSourceTextModule, SourceTextModuleTypes: { kUser },
+      } = require('internal/modules/esm/utils');
+      const context = isMain ? { isMain } : undefined;
+      const module = compileSourceTextModule(url, source, kUser, context);
+      return module;
+    });
+
+    const { requestTypes: { kRequireInImportedCJS } } = require('internal/modules/esm/utils');
+    const kShouldSkipModuleHooks = { __proto__: null, shouldSkipModuleHooks: true };
+    const kShouldNotSkipModuleHooks = { __proto__: null, shouldSkipModuleHooks: false };
+
+    function loadCJSModuleWithSpecialRequire(module, source, url, filename, isMain, translateContext) {
+
+      const compileResult = compileFunctionForCJSLoader(source, url, false , false);
+
+      const { function: compiledWrapper, sourceMapURL, sourceURL } = compileResult;
+
+      if (sourceMapURL) {
+        maybeCacheSourceMap(url, source, module, false, sourceURL, sourceMapURL);
+      }
+      const cascadedLoader = require('internal/modules/esm/loader').getOrInitializeCascadedLoader();
+      const __dirname = dirname(filename);
+
+      const requireFn = function require(specifier) {
+        let importAttributes = kEmptyObject;
+        if (!StringPrototypeStartsWith(specifier, 'node:') && !BuiltinModule.normalizeRequirableId(specifier)) {
+
+          const path = CJSModule._resolveFilename(specifier, module);
+          switch (extname(path)) {
+            case '.json':
+              importAttributes = { __proto__: null, type: 'json' };
+              break;
+            case '.node':
+
+              return wrapModuleLoad(specifier, module, false, kShouldSkipModuleHooks);
+            default:
+
+          }
+          specifier = `${pathToFileURL(path)}`;
+        }
+
+        const request = { specifier, attributes: importAttributes, phase: kEvaluationPhase, __proto__: null };
+        const job = cascadedLoader.getOrCreateModuleJob(url, request, kRequireInImportedCJS);
+        job.runSync(module);
+        let mod = cjsCache.get(job.url);
+        assert(job.module, `Imported CJS module ${url} failed to load module ${job.url} using require() due to race condition`);
+
+        if (job.module.synthetic) {
+          assert(mod, `Imported CJS module ${url} failed to load module ${job.url} using require() due to missed cache`);
+          return mod.exports;
+        }
+
+        if (!mod) {
+          mod = cjsEmplaceModuleCacheEntry(job.url);
+          cjsCache.set(job.url, mod);
+        }
+
+        if (!mod.loaded) {
+          debug('populateCJSExportsFromESM from require(esm) in imported CJS', url, mod, job.module);
+          populateCJSExportsFromESM(mod, job.module, job.module.getNamespace());
+          mod.loaded = true;
+        }
+        return mod.exports;
+      };
+      setOwnProperty(requireFn, 'resolve', function resolve(specifier) {
+        if (!StringPrototypeStartsWith(specifier, 'node:')) {
+          const {
+            filename, url: resolvedURL,
+          } = resolveForCJSWithHooks(specifier, module, false, kShouldNotSkipModuleHooks);
+          if (specifier !== filename) {
+            specifier = resolvedURL ?? `${pathToFileURL(filename)}`;
+          }
+        }
+
+        const request = { specifier, __proto__: null, attributes: kEmptyObject };
+
+        const { url: resolvedURL } = cascadedLoader.resolveSync(url, request,  true);
+        return urlToFilename(resolvedURL);
+      });
+      setOwnProperty(requireFn, 'main', process.mainModule);
+
+      FunctionPrototypeCall(compiledWrapper, module.exports,
+                            module.exports, requireFn, module, filename, __dirname);
+      setOwnProperty(module, 'loaded', true);
+    }
+
+    const cjsCache = new SafeMap();
+
+    function createCJSModuleWrap(url, translateContext, parentURL) {
+      debug(`Translating CJSModule ${url}`, translateContext);
+
+      const { format: sourceFormat } = translateContext;
+      let { source } = translateContext;
+      const isMain = (parentURL === undefined);
+      const filename = urlToFilename(url);
+      try {
+
+        source = stringify(source ?? getSourceSync(new URL(url)).source);
+      } catch {
+
+      }
+
+      const { exportNames, module } = cjsPreparseModuleExports(filename, source, sourceFormat);
+      cjsCache.set(url, module);
+
+      const wrapperNames = [...exportNames];
+      if (!exportNames.has('default')) {
+        ArrayPrototypePush(wrapperNames, 'default');
+      }
+      if (!exportNames.has('module.exports')) {
+        ArrayPrototypePush(wrapperNames, 'module.exports');
+      }
+
+      if (isMain) {
+        setOwnProperty(process, 'mainModule', module);
+      }
+
+      return new ModuleWrap(url, undefined, wrapperNames, function() {
+        debug(`Loading CJSModule ${url}`);
+
+        if (!module.loaded) {
+
+          if (translateContext.translatorKey === 'commonjs-sync' ||
+              translateContext.isSourceLoadedSynchronously ||
+              translateContext.source == null) {
+            loadCJSModuleWithModuleLoad(module, source, url, filename, !!isMain, translateContext);
+          } else {
+
+            loadCJSModuleWithSpecialRequire(module, source, url, filename, !!isMain, translateContext);
+          }
+        }
+
+        let exports;
+        if (module[kModuleExport] !== undefined) {
+          exports = module[kModuleExport];
+          module[kModuleExport] = undefined;
+        } else {
+          ({ exports } = module);
+        }
+        for (const exportName of exportNames) {
+          if (exportName === 'default' || exportName === 'module.exports' ||
+              !ObjectPrototypeHasOwnProperty(exports, exportName)) {
+            continue;
+          }
+
+          let value;
+          try {
+            value = exports[exportName];
+          } catch {
+
+          }
+          this.setExport(exportName, value);
+        }
+        this.setExport('default', exports);
+        this.setExport('module.exports', exports);
+      }, module);
+    }
+
+    function createCJSNoSourceModuleWrap(url, parentURL) {
+      debug(`Translating CJSModule without source ${url}`);
+      const isMain = (parentURL === undefined);
+
+      const filename = urlToFilename(url);
+
+      const module = cjsEmplaceModuleCacheEntry(filename);
+      cjsCache.set(url, module);
+
+      if (isMain) {
+        setOwnProperty(process, 'mainModule', module);
+      }
+
+      const exportNames = ['default', 'module.exports'];
+      return new ModuleWrap(url, undefined, exportNames, function evaluationCallback() {
+        debug(`Loading CJSModule ${url}`);
+
+        if (!module.loaded) {
+
+          wrapModuleLoad(filename, null, isMain, kShouldSkipModuleHooks);
+        }
+
+        let exports;
+        if (module[kModuleExport] !== undefined) {
+          exports = module[kModuleExport];
+          module[kModuleExport] = undefined;
+        } else {
+          ({ exports } = module);
+        }
+
+        this.setExport('default', exports);
+        this.setExport('module.exports', exports);
+      }, module);
+    }
+
+    translators.set('commonjs-sync', function requireCommonJS(url, translateContext, parentURL) {
+      return createCJSModuleWrap(url, translateContext, parentURL);
+    });
+
+    translators.set('require-commonjs', (url, translateContext, parentURL) => {
+      return createCJSModuleWrap(url, translateContext, parentURL);
+    });
+
+    translators.set('require-commonjs-typescript', (url, translateContext, parentURL) => {
+      translateContext.source = stripTypeScriptModuleTypes(stringify(translateContext.source), url);
+      return createCJSModuleWrap(url, translateContext, parentURL);
+    });
+
+    function loadCJSModuleWithModuleLoad(module, source, url, filename, isMain, translateContext) {
+      assert(module === CJSModule._cache[filename]);
+      debug(`loadCJSModuleWithModuleLoad ${url}`);
+      let exports;
+      if (translateContext.isResolvedBySyncHooks) {
+        exports = wrapModuleLoad(filename, undefined, isMain, {
+          __proto__: null,
+          resolved: {
+            __proto__: null,
+            filename,
+            format: translateContext.format,
+            url,
+          },
+          shouldSkipModuleHooks: true,
+          source,
+        });
+      } else {
+
+        exports = wrapModuleLoad(filename, undefined, isMain, kShouldSkipModuleHooks);
+      }
+
+      if (!module.loaded) {
+        module.exports = exports;
+        module.loaded = true;
+      }
+      module[kModuleExport] = exports;
+    }
+
+    translators.set('commonjs', function commonjsStrategy(url, translateContext, parentURL) {
+      return createCJSModuleWrap(url, translateContext, parentURL);
+    });
+
+    function cjsEmplaceModuleCacheEntry(filename, parent) {
+
+      let cjsMod = CJSModule._cache[filename];
+      if (cjsMod) {
+        return cjsMod;
+      }
+
+      cjsMod = new CJSModule(filename, parent);
+      cjsMod.filename = filename;
+      cjsMod.paths = CJSModule._nodeModulePaths(cjsMod.path);
+      cjsMod[kIsCachedByESMLoader] = true;
+      CJSModule._cache[filename] = cjsMod;
+
+      return cjsMod;
+    }
+
+    function cjsPreparseModuleExports(filename, source, format) {
+      const module = cjsEmplaceModuleCacheEntry(filename);
+      if (module[kModuleExportNames] !== undefined) {
+        return { module, exportNames: module[kModuleExportNames] };
+      }
+
+      if (source === undefined) {
+        ({ source } = loadSourceForCJSWithHooks(module, filename, format));
+      }
+      module[kModuleSource] = source;
+
+      debug(`Preparsing exports of ${filename}`);
+      const { 0: exportNames, 1: reexports } = cjsParse(source);
+
+      module[kModuleExportNames] = exportNames;
+
+      if (reexports.length) {
+        module.filename ??= filename;
+        module.paths ??= CJSModule._nodeModulePaths(dirname(filename));
+
+        for (let i = 0; i < reexports.length; i++) {
+          debug(`Preparsing re-exports of '${filename}'`);
+          const reexport = reexports[i];
+          let resolved;
+          let format;
+          try {
+            ({ format, filename: resolved } = resolveForCJSWithHooks(reexport, module, false, kShouldNotSkipModuleHooks));
+          } catch (e) {
+            debug(`Failed to resolve '${reexport}', skipping`, e);
+            continue;
+          }
+
+          if (format === 'commonjs' ||
+            (!BuiltinModule.normalizeRequirableId(resolved) && findLongestRegisteredExtension(resolved) === '.js')) {
+            const { exportNames: reexportNames } = cjsPreparseModuleExports(resolved, undefined, format);
+            for (const name of reexportNames) {
+              exportNames.add(name);
+            }
+          }
+        }
+      }
+
+      return { module, exportNames };
+    }
+
+    translators.set('builtin', function builtinStrategy(url, translateContext) {
+      debug(`Translating BuiltinModule ${url}`, translateContext);
+
+      const id = StringPrototypeSlice(url, 5);
+      const module = loadBuiltinModule(id, url);
+      cjsCache.set(url, module);
+      if (!StringPrototypeStartsWith(url, 'node:') || !module) {
+        throw new ERR_UNKNOWN_BUILTIN_MODULE(url);
+      }
+      debug(`Loading BuiltinModule ${url}`);
+      return module.getESMFacade();
+    });
+
+    translators.set('json', function jsonStrategy(url, translateContext) {
+      let { source } = translateContext;
+      assertBufferSource(source, true, 'load');
+      debug(`Loading JSONModule ${url}`);
+      const pathname = StringPrototypeStartsWith(url, 'file:') ?
+        fileURLToPath(url) : null;
+      const shouldCheckAndPopulateCJSModuleCache =
+
+        pathname && !StringPrototypeIncludes(url, '?') && !StringPrototypeIncludes(url, '#');
+      let modulePath;
+      let module;
+      if (shouldCheckAndPopulateCJSModuleCache) {
+        modulePath = isWindows ?
+          StringPrototypeReplaceAll(pathname, '/', '\\\\') : pathname;
+        module = CJSModule._cache[modulePath];
+        if (module?.loaded) {
+          const exports = module.exports;
+          return new ModuleWrap(url, undefined, ['default'], function() {
+            this.setExport('default', exports);
+          });
+        }
+      }
+      source = stringify(source);
+      if (shouldCheckAndPopulateCJSModuleCache) {
+
+        module = CJSModule._cache[modulePath];
+        if (module?.loaded) {
+          const exports = module.exports;
+          return new ModuleWrap(url, undefined, ['default'], function() {
+            this.setExport('default', exports);
+          });
+        }
+      }
+      try {
+        const exports = JSONParse(stripBOM(source));
+        module = {
+          exports,
+          loaded: true,
+        };
+      } catch (err) {
+
+        err.message = errPath(url) + ': ' + err.message;
+        throw err;
+      }
+      if (shouldCheckAndPopulateCJSModuleCache) {
+        CJSModule._cache[modulePath] = module;
+      }
+      cjsCache.set(url, module);
+      return new ModuleWrap(url, undefined, ['default'], function() {
+        debug(`Parsing JSONModule ${url}`);
+        this.setExport('default', module.exports);
+      });
+    });
+
+    const wasmInstances = new SafeWeakMap();
+    translators.set('wasm', function(url, translateContext) {
+      const { source } = translateContext;
+
+      const { WebAssembly } = globalThis;
+      assertBufferSource(source, false, 'load');
+
+      debug(`Translating WASMModule ${url}`, translateContext);
+
+      let compiled;
+      try {
+        compiled = new WebAssembly.Module(source, {
+          builtins: ['js-string'],
+          importedStringConstants: 'wasm:js/string-constants',
+        });
+      } catch (err) {
+        err.message = errPath(url) + ': ' + err.message;
+        throw err;
+      }
+
+      const importsList = new SafeSet();
+      const wasmGlobalImports = [];
+      for (const impt of WebAssembly.Module.imports(compiled)) {
+        if (impt.kind === 'global') {
+          ArrayPrototypePush(wasmGlobalImports, impt);
+        }
+
+        if (impt.module.startsWith('wasm-js:')) {
+          throw new WebAssembly.LinkError(`Invalid Wasm import \"${impt.module}\" in ${url}`);
+        }
+        if (impt.name.startsWith('wasm:') || impt.name.startsWith('wasm-js:')) {
+          throw new WebAssembly.LinkError(`Invalid Wasm import name \"${impt.name}\" in ${url}`);
+        }
+        importsList.add(impt.module);
+      }
+
+      const exportsList = new SafeSet();
+      const wasmGlobalExports = new SafeSet();
+      for (const expt of WebAssembly.Module.exports(compiled)) {
+        if (expt.kind === 'global') {
+          wasmGlobalExports.add(expt.name);
+        }
+        if (expt.name.startsWith('wasm:') || expt.name.startsWith('wasm-js:')) {
+          throw new WebAssembly.LinkError(`Invalid Wasm export name \"${expt.name}\" in ${url}`);
+        }
+        exportsList.add(expt.name);
+      }
+
+      const createDynamicModule = require('internal/modules/esm/create_dynamic_module');
+
+      const { module } = createDynamicModule([...importsList], [...exportsList], url, (reflect) => {
+        emitExperimentalWarning('Importing WebAssembly module instances');
+        for (const impt of importsList) {
+          const importNs = reflect.imports[impt];
+          const wasmInstance = wasmInstances.get(importNs);
+          if (wasmInstance) {
+            const wrappedModule = ObjectAssign({ __proto__: null }, reflect.imports[impt]);
+            for (const { module, name } of wasmGlobalImports) {
+              if (module !== impt) {
+                continue;
+              }
+
+              wrappedModule[name] = wasmInstance[name];
+            }
+            reflect.imports[impt] = wrappedModule;
+          }
+        }
+
+        const { exports } = new WebAssembly.Instance(compiled, reflect.imports);
+        wasmInstances.set(module.getNamespace(), exports);
+        for (const expt of exportsList) {
+          let val = exports[expt];
+
+          if (wasmGlobalExports.has(expt)) {
+            try {
+
+              val = val.value;
+            } catch {
+
+              continue;
+            }
+          }
+          reflect.exports[expt].set(val);
+        }
+      });
+
+      module.setModuleSourceObject(compiled);
+      return module;
+    });
+
+    translators.set('addon', function translateAddon(url, translateContext, parentURL) {
+      emitExperimentalWarning('Importing addons');
+
+      const { source } = translateContext;
+
+      if (source !== null) {
+        throw new ERR_INVALID_RETURN_PROPERTY_VALUE(
+          'null',
+          'load',
+          'source',
+          source);
+      }
+
+      debug(`Translating addon ${url}`, translateContext);
+
+      return createCJSNoSourceModuleWrap(url, parentURL);
+    });
+
+    translators.set('commonjs-typescript', function(url, translateContext, parentURL) {
+      const { source } = translateContext;
+      assertBufferSource(source, true, 'load');
+      debug(`Translating TypeScript ${url}`, translateContext);
+      translateContext.source = stripTypeScriptModuleTypes(stringify(source), url);
+      return FunctionPrototypeCall(translators.get('commonjs'), this, url, translateContext, parentURL);
+    });
+
+    translators.set('module-typescript', function(url, translateContext, parentURL) {
+      const { source } = translateContext;
+      assertBufferSource(source, true, 'load');
+      debug(`Translating TypeScript ${url}`, translateContext);
+      translateContext.source = stripTypeScriptModuleTypes(stringify(source), url);
+      return FunctionPrototypeCall(translators.get('module'), this, url, translateContext, parentURL);
+    });
+
+    translators.set('text', function textStrategy(url, translateContext) {
+      emitExperimentalWarning('Text import');
+      let { source } = translateContext;
+      assertBufferSource(source, true, 'load');
+      source = stringify(source);
+      return new ModuleWrap(url, undefined, ['default'], function() {
+        this.setExport('default', source);
+      });
+    });
+  },
+
+  \"internal/modules/esm/utils\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayIsArray,
+      ObjectFreeze,
+      SafeSet,
+      SafeWeakMap,
+      Symbol,
+    } = primordials;
+
+    const {
+      privateSymbols: {
+        host_defined_option_symbol,
+        module_source_private_symbol: kModuleSource,
+      },
+    } = internalBinding('util');
+    const {
+      embedder_module_hdo,
+      source_text_module_default_hdo,
+      vm_dynamic_import_default_internal,
+      vm_dynamic_import_main_context_default,
+      vm_dynamic_import_missing_flag,
+      vm_dynamic_import_no_callback,
+    } = internalBinding('symbols');
+
+    const {
+      ModuleWrap,
+      setImportModuleDynamicallyCallback,
+      setInitializeImportMetaObjectCallback,
+    } = internalBinding('module_wrap');
+    const {
+      maybeCacheSourceMap,
+    } = require('internal/source_map/source_map_cache');
+
+    const {
+      ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG,
+      ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING,
+      ERR_INVALID_ARG_VALUE,
+    } = require('internal/errors').codes;
+    const { getOptionValue } = require('internal/options');
+    const {
+      emitExperimentalWarning,
+      kEmptyObject,
+    } = require('internal/util');
+    const assert = require('internal/assert');
+    const {
+      normalizeReferrerURL,
+      loadBuiltinModuleForEmbedder,
+    } = require('internal/modules/helpers');
+
+    let defaultConditions;
+
+    function getDefaultConditions() {
+      assert(defaultConditions !== undefined);
+      return defaultConditions;
+    }
+
+    let defaultConditionsSet;
+
+    function getDefaultConditionsSet() {
+      assert(defaultConditionsSet !== undefined);
+      return defaultConditionsSet;
+    }
+
+    function initializeDefaultConditions() {
+      const userConditions = getOptionValue('--conditions');
+      const noAddons = getOptionValue('--no-addons');
+      const addonConditions = noAddons ? [] : ['node-addons'];
+      const moduleConditions = getOptionValue('--require-module') ? ['module-sync'] : [];
+      defaultConditions = ObjectFreeze([
+        'node',
+        'import',
+        ...moduleConditions,
+        ...addonConditions,
+        ...userConditions,
+      ]);
+      defaultConditionsSet = new SafeSet(defaultConditions);
+    }
+
+    function getConditionsSet(conditions) {
+      if (conditions !== undefined && conditions !== getDefaultConditions()) {
+        if (!ArrayIsArray(conditions)) {
+          throw new ERR_INVALID_ARG_VALUE('conditions', conditions,
+                                          'expected an array');
+        }
+        return new SafeSet(conditions);
+      }
+      return getDefaultConditionsSet();
+    }
+
+    const moduleRegistries = new SafeWeakMap();
+
+    function registerModule(referrer, registry) {
+      const idSymbol = referrer[host_defined_option_symbol];
+      if (idSymbol === vm_dynamic_import_no_callback ||
+          idSymbol === vm_dynamic_import_missing_flag ||
+          idSymbol === vm_dynamic_import_main_context_default ||
+          idSymbol === vm_dynamic_import_default_internal) {
+
+        return;
+      }
+
+      registry.callbackReferrer ??= referrer;
+      moduleRegistries.set(idSymbol, registry);
+    }
+
+    function initializeImportMetaObject(symbol, meta, wrap) {
+      const data = moduleRegistries.get(symbol);
+      assert(data, `import.meta registry not found for ${wrap.url}`);
+      const { initializeImportMeta, callbackReferrer } = data;
+      if (initializeImportMeta !== undefined) {
+        meta = initializeImportMeta(meta, callbackReferrer);
+      }
+    }
+
+    function defaultImportModuleDynamicallyForModule(specifier, phase, attributes, referrerName) {
+      const cascadedLoader = require('internal/modules/esm/loader').getOrInitializeCascadedLoader();
+      return cascadedLoader.import(specifier, referrerName, attributes, phase);
+    }
+
+    function defaultImportModuleDynamicallyForScript(specifier, phase, attributes, referrerName) {
+      const parentURL = normalizeReferrerURL(referrerName);
+      const cascadedLoader = require('internal/modules/esm/loader').getOrInitializeCascadedLoader();
+      return cascadedLoader.import(specifier, parentURL, attributes, phase);
+    }
+
+    function getBuiltinModuleWrapForEmbedder(specifier) {
+      return loadBuiltinModuleForEmbedder(specifier).getESMFacade();
+    }
+
+    function importModuleDynamicallyForEmbedder(specifier, phase, attributes, referrerName) {
+
+      return getBuiltinModuleWrapForEmbedder(specifier).getNamespace();
+    }
+
+    async function importModuleDynamicallyCallback(referrerSymbol, specifier, phase, attributes,
+                                                   referrerName) {
+
+      if (referrerSymbol === vm_dynamic_import_main_context_default) {
+        emitExperimentalWarning('vm.USE_MAIN_CONTEXT_DEFAULT_LOADER');
+        return defaultImportModuleDynamicallyForScript(specifier, phase, attributes, referrerName);
+      }
+
+      if (referrerSymbol === vm_dynamic_import_default_internal) {
+        return defaultImportModuleDynamicallyForScript(specifier, phase, attributes, referrerName);
+      }
+
+      if (referrerSymbol === source_text_module_default_hdo) {
+        return defaultImportModuleDynamicallyForModule(specifier, phase, attributes, referrerName);
+      }
+
+      if (referrerSymbol === embedder_module_hdo) {
+        return importModuleDynamicallyForEmbedder(specifier, phase, attributes, referrerName);
+      }
+
+      if (moduleRegistries.has(referrerSymbol)) {
+        const { importModuleDynamically, callbackReferrer } = moduleRegistries.get(referrerSymbol);
+        if (importModuleDynamically !== undefined) {
+          return importModuleDynamically(specifier, callbackReferrer, attributes, phase);
+        }
+      }
+      if (referrerSymbol === vm_dynamic_import_missing_flag) {
+        throw new ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG();
+      }
+      throw new ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING();
+    }
+
+    let _shouldSpawnLoaderHookWorker = true;
+
+    function initializeESM(shouldSpawnLoaderHookWorker = true) {
+      _shouldSpawnLoaderHookWorker = shouldSpawnLoaderHookWorker;
+      initializeDefaultConditions();
+
+      setInitializeImportMetaObjectCallback(initializeImportMetaObject);
+      setImportModuleDynamicallyCallback(importModuleDynamicallyCallback);
+    }
+
+    function shouldSpawnLoaderHookWorker() {
+      return _shouldSpawnLoaderHookWorker;
+    }
+
+    const SourceTextModuleTypes = {
+      kInternal: 'internal',
+      kEmbedder: 'embedder',
+      kUser: 'user',
+      kFacade: 'facade',
+    };
+
+    function compileSourceTextModule(url, source, type, context = kEmptyObject) {
+      let hostDefinedOptions;
+      switch (type) {
+        case SourceTextModuleTypes.kFacade:
+        case SourceTextModuleTypes.kInternal:
+          hostDefinedOptions = undefined;
+          break;
+        case SourceTextModuleTypes.kEmbedder:
+          hostDefinedOptions = embedder_module_hdo;
+          break;
+        case SourceTextModuleTypes.kUser:
+          hostDefinedOptions = source_text_module_default_hdo;
+          break;
+        default:
+          assert.fail(`Unknown SourceTextModule type: ${type}`);
+      }
+
+      const wrap = new ModuleWrap(url, undefined, source, 0, 0, hostDefinedOptions);
+
+      if (type === SourceTextModuleTypes.kFacade) {
+        return wrap;
+      }
+
+      const { isMain } = context;
+      if (isMain) {
+        wrap.isMain = true;
+      }
+
+      if (wrap.hasTopLevelAwait &&
+          getOptionValue('--experimental-print-required-tla')) {
+        wrap[kModuleSource] = source;
+      }
+
+      if (wrap.sourceMapURL) {
+        maybeCacheSourceMap(url, source, wrap, false, wrap.sourceURL, wrap.sourceMapURL);
+      }
+
+      if (type === SourceTextModuleTypes.kEmbedder) {
+
+        const requests = wrap.getModuleRequests();
+        const modules = requests.map(({ specifier }) => getBuiltinModuleWrapForEmbedder(specifier));
+        wrap.link(modules);
+        wrap.instantiate();
+        wrap.evaluate(-1, false);
+      }
+      return wrap;
+    }
+
+    const kImportInImportedESM = Symbol('kImportInImportedESM');
+    const kImportInRequiredESM = Symbol('kImportInRequiredESM');
+    const kRequireInImportedCJS = Symbol('kRequireInImportedCJS');
+
+    const requestTypes = { kImportInImportedESM, kImportInRequiredESM, kRequireInImportedCJS };
+
+    module.exports = {
+      embedder_module_hdo,
+      registerModule,
+      initializeESM,
+      getDefaultConditions,
+      getConditionsSet,
+      shouldSpawnLoaderHookWorker,
+      compileSourceTextModule,
+      SourceTextModuleTypes,
+      requestTypes,
+    };
+  },
+
+  \"internal/modules/run_main\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      StringPrototypeEndsWith,
+      globalThis,
+    } = primordials;
+
+    const { getOptionValue } = require('internal/options');
+
+    const { loaderMethods } = require('internal/modules/helpers');
+    const path = require('path');
+    const { pathToFileURL, URL } = require('internal/url');
+    const { kEmptyObject, getCWDURL } = require('internal/util');
+    const {
+      hasUncaughtExceptionCaptureCallback,
+    } = require('internal/process/execution');
+    const {
+      triggerUncaughtException,
+    } = internalBinding('errors');
+    const {
+      privateSymbols: {
+        entry_point_promise_private_symbol,
+      },
+    } = internalBinding('util');
+
+    function resolveMainPath(main) {
+
+      let mainPath;
+
+      const { Module } = require('internal/modules/cjs/loader');
+      mainPath = Module._findPath(path.resolve(main), null, true);
+      if (!mainPath) { return; }
+
+      const preserveSymlinksMain = getOptionValue('--preserve-symlinks-main');
+      if (!preserveSymlinksMain) {
+        mainPath = loaderMethods.realpathSync(mainPath);
+      }
+
+      return mainPath;
+    }
+
+    function shouldUseESMLoader(mainPath) {
+
+      const userLoaders = getOptionValue('--experimental-loader');
+
+      const userImports = getOptionValue('--import');
+      if (userLoaders.length > 0 || userImports.length > 0) { return true; }
+
+      if (mainPath && StringPrototypeEndsWith(mainPath, '.mjs')) { return true; }
+      if (mainPath && StringPrototypeEndsWith(mainPath, '.wasm')) { return true; }
+      if (!mainPath || StringPrototypeEndsWith(mainPath, '.cjs')) { return false; }
+
+      if (getOptionValue('--strip-types')) {
+        if (!mainPath || StringPrototypeEndsWith(mainPath, '.cts')) { return false; }
+
+        if (mainPath && StringPrototypeEndsWith(mainPath, '.mts')) { return true; }
+      }
+
+      const type = loaderMethods.getNearestParentPackageJSONType(mainPath);
+
+      if (type === undefined || type === 'none') {
+        return false;
+      }
+
+      return type === 'module';
+    }
+
+    async function asyncRunEntryPointWithESMLoader(callback) {
+      const cascadedLoader = require('internal/modules/esm/loader').getOrInitializeCascadedLoader();
+      try {
+        const userImports = getOptionValue('--import');
+        if (userImports.length > 0) {
+          const parentURL = getCWDURL().href;
+          for (let i = 0; i < userImports.length; i++) {
+            await cascadedLoader.import(userImports[i], parentURL, kEmptyObject);
+          }
+        } else {
+          cascadedLoader.waitForAsyncLoaderHookInitialization();
+        }
+
+        require('internal/process/pre_execution').finishVfsMounts();
+        await callback(cascadedLoader);
+      } catch (err) {
+        if (hasUncaughtExceptionCaptureCallback()) {
+          process._fatalException(err);
+          return;
+        }
+        triggerUncaughtException(
+          err,
+          true,
+        );
+      }
+    }
+
+    function runEntryPointWithESMLoader(callback) {
+      const promise = asyncRunEntryPointWithESMLoader(callback);
+
+      globalThis[entry_point_promise_private_symbol] = promise;
+      return promise;
+    }
+
+    function executeUserEntryPoint(main = process.argv[1]) {
+      if (getOptionValue('[vfs_load_set]')) {
+
+        runEntryPointWithESMLoader(() => {
+          const { getVfsLoadRoot } = require('internal/process/pre_execution');
+          const { wrapModuleLoad } = require('internal/modules/cjs/loader');
+          return wrapModuleLoad(getVfsLoadRoot(), null, true);
+        });
+        return;
+      }
+      let useESMLoader;
+      let resolvedMain;
+      if (getOptionValue('--entry-url')) {
+        useESMLoader = true;
+      } else {
+        resolvedMain = resolveMainPath(main);
+        useESMLoader = shouldUseESMLoader(resolvedMain);
+      }
+
+      if (!useESMLoader) {
+        const cjsLoader = require('internal/modules/cjs/loader');
+        const { wrapModuleLoad } = cjsLoader;
+        wrapModuleLoad(main, null, true);
+      } else {
+        const mainPath = resolvedMain || main;
+        const mainURL = getOptionValue('--entry-url') ? new URL(mainPath, getCWDURL()) : pathToFileURL(mainPath);
+
+        runEntryPointWithESMLoader((cascadedLoader) => {
+
+          return cascadedLoader.import(mainURL, undefined, { __proto__: null }, undefined, true);
+        });
+      }
+    }
+
+    module.exports = {
+      executeUserEntryPoint,
+      runEntryPointWithESMLoader,
+    };
+  },
+
+  \"internal/data_url\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      RegExpPrototypeExec,
+      RegExpPrototypeSymbolReplace,
+      StringFromCharCodeApply,
+      StringPrototypeCharCodeAt,
+      StringPrototypeIndexOf,
+      StringPrototypeSlice,
+      TypedArrayPrototypeSubarray,
+      Uint8Array,
+    } = primordials;
+
+    const assert = require('internal/assert');
+    const { Buffer } = require('buffer');
+    const { MIMEType } = require('internal/mime');
+
+    let encoder;
+    function lazyEncoder() {
+      if (encoder === undefined) {
+        const { TextEncoder } = require('internal/encoding');
+        encoder = new TextEncoder();
+      }
+
+      return encoder;
+    }
+
+    const ASCII_WHITESPACE_REPLACE_REGEX = /[\\u0009\\u000A\\u000C\\u000D\\u0020]/g
+
+    function dataURLProcessor(dataURL) {
+
+      assert(dataURL.protocol === 'data:');
+
+      let input = URLSerializer(dataURL, true);
+
+      input = StringPrototypeSlice(input, 5);
+
+      const position = { position: 0 };
+
+      let mimeType = collectASequenceOfCodePointsFast(
+        ',',
+        input,
+        position,
+      );
+
+      const mimeTypeLength = mimeType.length;
+      mimeType = removeASCIIWhitespace(mimeType, true, true);
+
+      if (position.position >= input.length) {
+        return 'failure';
+      }
+
+      position.position++;
+
+      const encodedBody = StringPrototypeSlice(input, mimeTypeLength + 1);
+
+      let body = stringPercentDecode(encodedBody);
+
+      if (RegExpPrototypeExec(/;(\\u0020){0,}base64$/i, mimeType) !== null) {
+
+        const stringBody = isomorphicDecode(body);
+
+        body = forgivingBase64(stringBody);
+
+        if (body === 'failure') {
+          return 'failure';
+        }
+
+        mimeType = StringPrototypeSlice(mimeType, 0, -6);
+
+        mimeType = RegExpPrototypeSymbolReplace(/(\\u0020)+$/, mimeType, '');
+
+        mimeType = StringPrototypeSlice(mimeType, 0, -1);
+      }
+
+      if (mimeType[0] === ';') {
+        mimeType = 'text/plain' + mimeType;
+      }
+
+      const mimeTypeRecord = MIMEType.parse(mimeType) ||
+          new MIMEType('text/plain;charset=US-ASCII');
+
+      return { mimeType: mimeTypeRecord, body };
+    }
+
+    function URLSerializer(url, excludeFragment = false) {
+      const { href } = url;
+
+      if (!excludeFragment) {
+        return href;
+      }
+
+      const hashLength = url.hash.length;
+      const serialized = hashLength === 0 ? href : StringPrototypeSlice(href, 0, href.length - hashLength);
+
+      if (!hashLength && href[href.length - 1] === '#') {
+        return StringPrototypeSlice(serialized, 0, -1);
+      }
+
+      return serialized;
+    }
+
+    function collectASequenceOfCodePointsFast(char, input, position) {
+      const idx = StringPrototypeIndexOf(input, char, position.position);
+      const start = position.position;
+
+      if (idx === -1) {
+        position.position = input.length;
+        return StringPrototypeSlice(input, start);
+      }
+
+      position.position = idx;
+      return StringPrototypeSlice(input, start, position.position);
+    }
+
+    function stringPercentDecode(input) {
+
+      const bytes = lazyEncoder().encode(input);
+
+      return percentDecode(bytes);
+    }
+
+    function isHexCharByte(byte) {
+
+      return (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x46) || (byte >= 0x61 && byte <= 0x66);
+    }
+
+    function hexByteToNumber(byte) {
+      return (
+
+        byte >= 0x30 && byte <= 0x39 ?
+          (byte - 48) :
+
+          ((byte & 0xDF) - 55)
+      );
+    }
+
+    function percentDecode(input) {
+      const length = input.length;
+
+      const output = new Uint8Array(length);
+      let j = 0;
+
+      for (let i = 0; i < length; ++i) {
+        const byte = input[i];
+
+        if (byte !== 0x25) {
+          output[j++] = byte;
+
+        } else if (
+          byte === 0x25 &&
+          !(isHexCharByte(input[i + 1]) && isHexCharByte(input[i + 2]))
+        ) {
+          output[j++] = 0x25;
+
+        } else {
+
+          output[j++] = (hexByteToNumber(input[i + 1]) << 4) | hexByteToNumber(input[i + 2]);
+
+          i += 2;
+        }
+      }
+
+      return length === j ? output : TypedArrayPrototypeSubarray(output, 0, j);
+    }
+
+    function forgivingBase64(data) {
+
+      data = RegExpPrototypeSymbolReplace(ASCII_WHITESPACE_REPLACE_REGEX, data, '');
+
+      let dataLength = data.length;
+
+      if (dataLength % 4 === 0) {
+
+        if (data[dataLength - 1] === '=') {
+          --dataLength;
+          if (data[dataLength - 1] === '=') {
+            --dataLength;
+          }
+        }
+      }
+
+      if (dataLength % 4 === 1) {
+        return 'failure';
+      }
+
+      if (RegExpPrototypeExec(/[^+/0-9A-Za-z]/, data.length === dataLength ? data : StringPrototypeSlice(data, 0, dataLength)) !== null) {
+        return 'failure';
+      }
+
+      const buffer = Buffer.from(data, 'base64');
+      return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+    }
+
+    function isASCIIWhitespace(char) {
+
+      return char === 0x00d || char === 0x00a || char === 0x009 || char === 0x00c || char === 0x020;
+    }
+
+    function removeASCIIWhitespace(str, leading = true, trailing = true) {
+      return removeChars(str, leading, trailing, isASCIIWhitespace);
+    }
+
+    function removeChars(str, leading, trailing, predicate) {
+      let lead = 0;
+      let trail = str.length - 1;
+
+      if (leading) {
+        while (lead < str.length && predicate(StringPrototypeCharCodeAt(str, lead))) lead++;
+      }
+
+      if (trailing) {
+        while (trail > 0 && predicate(StringPrototypeCharCodeAt(str, trail))) trail--;
+      }
+
+      return lead === 0 && trail === str.length - 1 ? str : StringPrototypeSlice(str, lead, trail + 1);
+    }
+
+    function isomorphicDecode(input) {
+
+      const length = input.length;
+      if ((2 << 15) - 1 > length) {
+        return StringFromCharCodeApply(input);
+      }
+      let result = ''; let i = 0;
+      let addition = (2 << 15) - 1;
+      while (i < length) {
+        if (i + addition > length) {
+          addition = length - i;
+        }
+        result += StringFromCharCodeApply(TypedArrayPrototypeSubarray(input, i, i += addition));
+      }
+      return result;
+    }
+
+    module.exports = {
+      dataURLProcessor,
+      percentDecode,
+    };
+  },
 }, {
   \"internal/bootstrap/realm\": () => ({ BuiltinModule }),
   \"internal/process/permission\": () => ({ isEnabled: () => false, has: () => true }),
@@ -73396,37 +76445,32 @@ const load = internal.port(require, {
   \"internal/source_map/source_map_cache\": () => ({
     maybeCacheSourceMap() {},
     findSourceMap: () => undefined,
+    getSourceMapsSupport: () => ({ enabled: false, nodeModules: false, generatedCode: false }),
   }),
   \"internal/vm\": () => ({
     makeContextifyScript: (code, filename) => ({ code, filename }),
-    runScriptInThisContext: (script) => evaluate(script.code),
+    runScriptInThisContext: (script) => wraps.evaluate(script.code, script.filename),
   }),
-  \"internal/modules/run_main\": () => ({
-    executeUserEntryPoint(main = process.argv[1]) {
-      load(\"internal/modules/cjs/loader\").wrapModuleLoad(main, null, true);
+  \"internal/process/execution\": () => process,
+  \"internal/process/pre_execution\": () => ({ finishVfsMounts() {} }),
+  \"internal/modules/typescript\": () => ({
+    stripTypeScriptModuleTypes() {
+      throw new codes.ERR_NO_TYPESCRIPT();
     },
-    runEntryPointWithESMLoader() {
-      mainIsModule = true;
-    },
+    stripTypeScriptTypesForCoverage: (source) => source,
   }),
-  \"internal/modules/esm/utils\": () => ({
-    getConditionsSet: (conditions) =>
-      new Set(conditions ?? [\"node\", \"import\", \"module-sync\", \"node-addons\"]),
-    getDefaultConditions: () => [\"node\", \"import\", \"module-sync\", \"node-addons\"],
-  }),
-  \"internal/modules/esm/loader\": () => ({
-    getOrInitializeCascadedLoader: () => ({
-      importSyncForRequire(module, filename) {
-        throw new codes.ERR_REQUIRE_ESM(filename, true, module.parent?.filename);
-      },
-    }),
-  }),
+  // these run in a thread of their own
+  \"internal/modules/esm/hooks\": () => {
+    throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"module.register()\");
+  },
 });
 
 const loader = load(\"internal/modules/cjs/loader\");
 const { Module } = loader;
 const { privateSymbols } = internal.internalBinding(\"util\");
 loader.initializeCJS();
+load(\"internal/modules/esm/utils\").initializeESM(false);
+const { runEntryPointWithESMLoader } = load(\"internal/modules/run_main\");
 
 // runs a program whose source the embedder has already read
 function runSource(filename, source) {
@@ -73449,6 +76493,22 @@ function runSource(filename, source) {
 }
 
 loop.runSource = runSource;
+
+const {
+  entry_point_module_private_symbol: entryModule,
+  entry_point_promise_private_symbol: entryPromise,
+} = privateSymbols;
+for (const symbol of [entryModule, entryPromise]) {
+  Object.defineProperty(globalThis, symbol, { configurable: true, writable: true });
+}
+
+// where the program's own module still waits, if that's why it is ending
+loop.unsettled = () => {
+  const { [entryModule]: wrap, [entryPromise]: promise } = globalThis;
+  if (wrap === undefined || promise === undefined) return undefined;
+  const [state] = internal.internalBinding(\"util\").getPromiseDetails(promise);
+  return state === 0 ? wraps.waiting(wrap) : undefined;
+};
 
 // a program that fork started talks to the one that did over a channel, and
 // node tells it so through its environment
@@ -73474,7 +76534,9 @@ function runCode(name, code) {
   const type = getOptionValue(\"--input-type\");
   const cwd = process.cwd();
   if (type === \"module\" || (type === \"\" && !native.isScript(code) && native.isModule(code))) {
-    return [path.join(cwd, \"[eval1]\"), code];
+    const url = `${pathToFileURL(`${cwd}/`)}[eval1]`;
+    runEntryPointWithESMLoader((loader) => loader.eval(code, url, true));
+    return;
   }
   const module = new Module(name);
   module.filename = path.join(cwd, name);
@@ -73485,7 +76547,7 @@ function runCode(name, code) {
   globalThis.exports = module.exports;
   globalThis.require = helpers.makeRequireFunction(module);
   helpers.addBuiltinLibsToObject(globalThis, \"<eval>\");
-  const result = evaluate(code);
+  const result = wraps.evaluate(code, name);
   if (getOptionValue(\"--print\")) process.on(\"exit\", () => log(result));
 }
 
@@ -73499,13 +76561,14 @@ function badOption() {
   }
   // a program that counts on it must not run without it
   if (getOptionValue(\"--permission\")) return \"--permission isn't supported\";
+  if (getOptionValue(\"--experimental-loader\").length > 0) {
+    return \"--experimental-loader isn't supported\";
+  }
   return undefined;
 }
 
-// runs what the command line asks for. An es module comes back as its path and
-// its source
+// runs what the command line asks for
 loop.runMain = () => {
-  mainIsModule = false;
   openChannel();
   const problem = badOption();
   if (problem !== undefined) {
@@ -73521,16 +76584,20 @@ loop.runMain = () => {
   Module._preloadModules(getOptionValue(\"--require\"));
   if (code !== false) return runCode(\"[eval]\", code);
   if (!named) return runCode(\"[stdin]\", fs.readFileSync(0, \"utf8\"));
-  const found = Module._findPath(argv[1], null, true);
-  const isModule = found && (found.endsWith(\".mjs\")
-    || (found.endsWith(\".js\") && nearestPackage(found)?.[2] === \"module\"));
-  if (!isModule && getOptionValue(\"--check\")) {
-    evaluate(wrapped(fs.readFileSync(found || argv[1], \"utf8\")));
-    return;
-  }
-  if (!isModule) loader.wrapModuleLoad(argv[1], null, true);
-  if (isModule || mainIsModule) return [found, fs.readFileSync(found, \"utf8\")];
+  if (getOptionValue(\"--check\")) return check(argv[1]);
+  Module.runMain();
 };
+
+// only says whether a file is valid
+function check(file) {
+  const found = Module._findPath(file, null, true) || file;
+  const source = fs.readFileSync(found, \"utf8\");
+  const isModule = found.endsWith(\".mjs\")
+    || (found.endsWith(\".js\") && nearestPackage(found)?.[2] === \"module\")
+    || compiler.containsModuleSyntax(source);
+  if (isModule) new ModuleWrap(pathToFileURL(found).href, undefined, source, 0, 0);
+  else wraps.evaluate(wrapped(source), found, opening.length);
+}
 
 const packages = load(\"internal/modules/package_json_reader\");
 
@@ -84680,6 +87747,4388 @@ const noAdvanced = () => {
   throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"advanced serialization\");
 };
 internal.addBinding(\"ipc_serdes\", () => ({ serialize: noAdvanced, deserialize: noAdvanced }));
+"
+}
+
+pub fn module_wrap() -> String {
+  "\"use strict\";
+
+// node's native module wrap: one es module, or one whose exports javascript
+// sets. Arc compiles and links them, and the order to run them in is worked
+// out here, as in the spec's cyclic module records
+
+const internal = require(\"spark:internal\");
+const { privateSymbols } = internal.internalBinding(\"util\");
+const symbols = internal.internalBinding(\"symbols\");
+const { codes } = internal.load(\"internal/errors\");
+const {
+  host_defined_option_symbol: idOf,
+  arrow_message_private_symbol: arrow,
+  decorated_private_symbol: decorated,
+} = privateSymbols;
+
+const UNINSTANTIATED = 0;
+const INSTANTIATED = 2;
+const EVALUATING = 3;
+// it, or one it needs, waits at a top-level await. V8 calls that evaluated
+const WAITING = 3.5;
+const EVALUATED = 4;
+const ERRORED = 5;
+
+const kSourcePhase = 1;
+const kDeferPhase = 2;
+const kEvaluationPhase = 3;
+const phases = { evaluation: kEvaluationPhase, defer: kDeferPhase };
+
+const known = new Map();
+let importDynamically;
+let fillMeta;
+let makeResolve;
+let awaited = 0;
+
+const list = (items) => items.map((item) => `${item}\\0`).join(\"\");
+
+function makeRequest([specifier, phase, ...pairs]) {
+  const attributes = { __proto__: null };
+  for (let i = 0; i < pairs.length; i += 2) attributes[pairs[i]] = pairs[i + 1];
+  Object.freeze(attributes);
+  return Object.freeze({ __proto__: null, specifier, attributes, phase: phases[phase] });
+}
+
+// the lines that go above an error to show where it is
+function pointAt(name, source, line, column) {
+  const text = source.split(\"\\n\")[line];
+  const long = /^[\\w$]+/.exec(text.slice(column))?.[0].length ?? 1;
+  return `${name}:${line + 1}\\n${text}\\n${\" \".repeat(column)}${\"^\".repeat(long)}\\n`;
+}
+
+function setPlace(error, value) {
+  const hidden = { configurable: true, writable: true };
+  Object.defineProperties(error, { [arrow]: { ...hidden, value }, [decorated]: hidden });
+}
+
+// marks where a source is invalid on the error that says so. `added` is how
+// much we put before its first line
+function placed(error, name, source, isModule, added = 0) {
+  const place = native.mistake(source, isModule);
+  if (place === undefined) return error;
+  const [line, column] = place;
+  const skipped = line === 0 ? added : 0;
+  setPlace(error, pointAt(name, source.slice(added), line, Math.max(column - skipped, 0)));
+  return error;
+}
+
+function evaluate(source, name, added) {
+  try {
+    return native.evaluate(source, name);
+  } catch (error) {
+    throw error instanceof SyntaxError ? placed(error, name, source, false, added) : error;
+  }
+}
+
+class ModuleWrap {
+  #key;
+  #status = UNINSTANTIATED;
+  #error;
+  // what arc compiled, or the names a synthetic module exports
+  #code;
+  #steps;
+  #requests;
+  #linked;
+  #meta;
+  #namespace;
+  #source;
+  #waiting;
+  // as in the spec
+  #index = 0;
+  #ancestor = 0;
+  #cycleRoot;
+  #order;
+  #pending = 0;
+  #parents = [];
+  #capability;
+
+  constructor(url, context, source, ...rest) {
+    this.url = url;
+    this.#key = `${known.size}:${url}`;
+    let id;
+    if (Array.isArray(source)) {
+      this.synthetic = true;
+      this.hasTopLevelAwait = false;
+      this.#steps = rest[0];
+      if (typeof rest[1] === \"object\") this[symbols.imported_cjs_symbol] = rest[1];
+      this.#code = list([...new Set(source)]);
+      this.#requests = [];
+      this.#linked = [];
+    } else {
+      this.synthetic = false;
+      if (typeof rest[2] === \"symbol\") id = rest[2];
+      let compiled;
+      try {
+        compiled = native.compile(this.#key, url, source);
+      } catch (error) {
+        throw placed(error, url, source, true);
+      }
+      const [code, awaits, meta, requests] = compiled;
+      this.#code = code;
+      this.#source = source;
+      this.hasTopLevelAwait = awaits;
+      if (meta) this.#meta = { __proto__: null };
+      this.#requests = Object.freeze(requests.map(makeRequest));
+      this.sourceMapURL = sourceMapOf(source);
+      this.sourceURL = undefined;
+    }
+    Object.defineProperty(this, idOf, { value: id ?? Symbol(url) });
+    known.set(this.#key, this);
+  }
+
+  getModuleRequests() {
+    return this.#requests;
+  }
+
+  link(modules) {
+    const first = new Map();
+    for (const [at, { specifier, attributes, phase }] of this.#requests.entries()) {
+      const key = JSON.stringify([specifier, attributes]);
+      const before = first.get(key);
+      if (before === undefined) first.set(key, at);
+      else if (modules[before] !== modules[at]) {
+        throw new codes.ERR_MODULE_LINK_MISMATCH(
+          `Module request 'ModuleCacheKey(\"${specifier}\")' at index ${at} must be linked ` +
+            `to the same module requested at index ${before}`,
+        );
+      }
+    }
+    this.#linked = [...modules];
+  }
+
+  instantiate() {
+    if (this.#status !== UNINSTANTIATED) return;
+    const graph = new Set();
+    this.#gather(graph);
+    const args = [];
+    for (const wrap of graph) {
+      const asked = wrap.#namespace === undefined ? wrap.#linked.map((other) => other.#key) : [];
+      args.push(wrap.#key, wrap.#namespace ?? wrap.#code, list(asked), wrap.#meta);
+    }
+    let linked;
+    try {
+      linked = native.link(...args);
+    } catch (error) {
+      throw markMissing(error, graph);
+    }
+    let at = 0;
+    for (const wrap of graph) {
+      if (wrap.#namespace === undefined) {
+        wrap.#namespace = linked[at];
+        wrap.#code = linked[at + 1];
+        // one that waits may have to show where
+        if (!wrap.hasTopLevelAwait) wrap.#source = undefined;
+        wrap.#status = INSTANTIATED;
+      }
+      at += 2;
+    }
+  }
+
+  // every module in reach that isn't linked yet, and the linked ones they need
+  #gather(graph) {
+    if (graph.has(this)) return;
+    graph.add(this);
+    if (this.#namespace !== undefined) return;
+    if (this.#linked === undefined) {
+      throw new codes.ERR_VM_MODULE_LINK_FAILURE(\"module is not linked\", undefined);
+    }
+    for (const other of this.#linked) other.#gather(graph);
+  }
+
+  // points at the import of a name that the module it's from doesn't have
+  #markMissing(error, asked, name) {
+    const at = this.#requests.findIndex((request) => request.specifier === asked);
+    if (at === -1 || this.#source === undefined || this.#linked[at].#has(name)) return false;
+    const lines = this.#source.split(\"\\n\");
+    const from = lines.findIndex((line) => line.includes(`'${asked}'`) || line.includes(`\"${asked}\"`));
+    // a long list of names has a line for each
+    let line = from;
+    while (line > 0 && !lines[line].includes(name) && !lines[line].includes(\"import\")) line--;
+    if (!lines[line]?.includes(name)) line = Math.max(from, 0);
+    const column = Math.max(lines[line].indexOf(name), 0);
+    setPlace(error, pointAt(this.url, this.#source, line, column));
+    return true;
+  }
+
+  static markMissing(error, graph) {
+    const [, asked, name] =
+      /^The requested module '(.*)' (?:does not provide an|provides an ambiguous) export named '(.*)'$/s
+        .exec(error?.message) ?? [];
+    if (asked === undefined) return error;
+    for (const wrap of graph) if (wrap.#markMissing(error, asked, name)) break;
+    return error;
+  }
+
+  #has(name) {
+    return this.synthetic && this.#code !== undefined && this.#code.split(\"\\0\").includes(name);
+  }
+
+  // where each module that waits at a top-level await does
+  static waiting(top) {
+    const seen = new Set([top]);
+    const found = [];
+    for (const wrap of seen) {
+      const line = wrap.#waiting && native.line(wrap.#waiting);
+      if (line !== undefined) {
+        const text = wrap.#source.split(\"\\n\")[line - 1];
+        const column = Math.max(text.indexOf(\"await\"), 0);
+        found.push(`${wrap.url}:${line}\\n${text}\\n${\" \".repeat(column)}^\\n`);
+      }
+      for (const other of wrap.#linked ?? []) seen.add(other);
+    }
+    return found;
+  }
+
+  evaluate(_timeout, _breakOnSigint) {
+    const top = this.#status === WAITING || this.#status === EVALUATED || this.#status === ERRORED
+      ? this.#cycleRoot ?? this
+      : this;
+    if (top.#capability !== undefined) return top.#capability.promise;
+    const capability = Promise.withResolvers();
+    top.#capability = capability;
+    const stack = [];
+    try {
+      top.#visit(stack, 0);
+      if (top.#order === undefined) capability.resolve(undefined);
+    } catch (error) {
+      for (const wrap of stack) wrap.#fail(error);
+      if (stack.length === 0) top.#fail(error);
+      capability.reject(error);
+    }
+    return capability.promise;
+  }
+
+  evaluateSync() {
+    if (this.#status !== ERRORED && this.hasAsyncGraph) {
+      throw new codes.ERR_REQUIRE_ASYNC_MODULE();
+    }
+    this.evaluate().catch(() => {});
+    if (this.#status === ERRORED) throw this.#error;
+    return this.#namespace;
+  }
+
+  #fail(error) {
+    this.#status = ERRORED;
+    this.#error = error;
+    this.#code = undefined;
+  }
+
+  // InnerModuleEvaluation
+  #visit(stack, index) {
+    if (this.#status === ERRORED) throw this.#error;
+    if (this.#status !== INSTANTIATED) return index;
+    this.#status = EVALUATING;
+    this.#index = this.#ancestor = index++;
+    stack.push(this);
+    for (const [at, linked] of this.#linked.entries()) {
+      if (this.#requests[at].phase !== kEvaluationPhase) continue;
+      let other = linked;
+      index = other.#visit(stack, index);
+      if (other.#status === EVALUATING) {
+        this.#ancestor = Math.min(this.#ancestor, other.#ancestor);
+      } else {
+        other = other.#cycleRoot;
+        if (other.#status === ERRORED) throw other.#error;
+      }
+      if (other.#order !== undefined && other.#status !== EVALUATED) {
+        this.#pending++;
+        other.#parents.push(this);
+      }
+    }
+    if (this.#pending > 0 || this.hasTopLevelAwait) {
+      this.#order = awaited++;
+      if (this.#pending === 0) this.#runWaiting();
+    } else {
+      this.#run();
+    }
+    if (this.#ancestor === this.#index) {
+      let wrap;
+      do {
+        wrap = stack.pop();
+        wrap.#status = wrap.#order === undefined ? EVALUATED : WAITING;
+        wrap.#cycleRoot = this;
+      } while (wrap !== this);
+    }
+    return index;
+  }
+
+  #run() {
+    const code = this.#code;
+    this.#code = undefined;
+    if (this.synthetic) return Reflect.apply(this.#steps, this, []);
+    if (this.#meta !== undefined) this.#describe(this.#meta);
+    const pending = native.run(code);
+    if (pending === undefined) return undefined;
+    this.#waiting = pending[1];
+    return pending[0];
+  }
+
+  // node's own modules get the usual import.meta, and node:vm's what its user
+  // says
+  #describe(meta) {
+    if (this[idOf] !== internal.internalBinding(\"symbols\").source_text_module_default_hdo) {
+      fillMeta?.(this[idOf], meta, this);
+      return;
+    }
+    if (this.url.startsWith(\"file:\")) {
+      const filename = internal.load(\"internal/url\").fileURLToPath(this.url);
+      meta.dirname = require(\"node:path\").dirname(filename);
+      meta.filename = filename;
+    }
+    meta.main = this.isMain === true;
+    meta.resolve = makeResolve(this.url);
+    meta.url = this.url;
+  }
+
+  // ExecuteAsyncModule
+  #runWaiting() {
+    new Promise((resolve) => resolve(this.#run())).then(
+      () => this.#fulfilled(),
+      (error) => this.#rejected(error),
+    );
+  }
+
+  // AsyncModuleExecutionFulfilled
+  #fulfilled() {
+    if (this.#status === ERRORED) return;
+    this.#status = EVALUATED;
+    this.#capability?.resolve(undefined);
+    const ready = [];
+    this.#release(ready);
+    ready.sort((a, b) => a.#order - b.#order);
+    for (const wrap of ready) {
+      if (wrap.#status === ERRORED) continue;
+      if (wrap.hasTopLevelAwait) {
+        wrap.#runWaiting();
+        continue;
+      }
+      try {
+        wrap.#run();
+      } catch (error) {
+        wrap.#rejected(error);
+        continue;
+      }
+      wrap.#status = EVALUATED;
+      wrap.#capability?.resolve(undefined);
+    }
+  }
+
+  // GatherAvailableAncestors
+  #release(ready) {
+    for (const parent of this.#parents) {
+      if (ready.includes(parent) || parent.#cycleRoot.#status === ERRORED) continue;
+      parent.#pending--;
+      if (parent.#pending > 0) continue;
+      ready.push(parent);
+      if (!parent.hasTopLevelAwait) parent.#release(ready);
+    }
+  }
+
+  // AsyncModuleExecutionRejected
+  #rejected(error) {
+    if (this.#status === ERRORED) return;
+    this.#fail(error);
+    for (const parent of this.#parents) parent.#rejected(error);
+    this.#capability?.reject(error);
+  }
+
+  getNamespace() {
+    if (this.#namespace === undefined) throw notInstantiated();
+    return this.#namespace;
+  }
+
+  getStatus() {
+    return this.#status === WAITING ? EVALUATED : this.#status;
+  }
+
+  getError() {
+    return this.#error;
+  }
+
+  get hasAsyncGraph() {
+    if (this.#namespace === undefined) throw notInstantiated();
+    const seen = new Set([this]);
+    for (const wrap of seen) {
+      if (wrap.hasTopLevelAwait) return true;
+      for (const other of wrap.#linked ?? []) seen.add(other);
+    }
+    return false;
+  }
+
+  isGraphAsync() {
+    return this.hasAsyncGraph;
+  }
+
+  setExport(name, value) {
+    native.setExport(this.getNamespace(), name, value);
+  }
+
+  getModuleSourceObject() {
+    throw new codes.ERR_SOURCE_PHASE_NOT_DEFINED(this.url);
+  }
+}
+
+const { markMissing, waiting } = ModuleWrap;
+delete ModuleWrap.markMissing;
+delete ModuleWrap.waiting;
+Object.setPrototypeOf(ModuleWrap.prototype, null);
+
+function notInstantiated() {
+  const error = new Error(\"Module is not instantiated\");
+  error.code = \"ERR_MODULE_NOT_INSTANTIATED\";
+  return error;
+}
+
+function sourceMapOf(source) {
+  if (!source.includes(\"sourceMappingURL=\")) return undefined;
+  return /\\/\\/[#@] sourceMappingURL=(\\S+)\\s*$/.exec(source)?.[1];
+}
+
+// what import() in a module or a script calls. A module asks by its key and a
+// script by its name
+function importModule(specifier, referrer, phase, _fulfill, _reject, ...pairs) {
+  const wrap = known.get(referrer);
+  const request = makeRequest([specifier, phase, ...pairs]);
+  // nothing but spark's own code called an eval that a promise was given
+  const none = referrer === undefined || /^(node|spark):/.test(referrer);
+  const fallback = none ? undefined : defaultId;
+  const id = wrap === undefined ? scripts.get(referrer) ?? fallback : wrap[idOf];
+  return importDynamically(id, specifier, request.phase, request.attributes, wrap?.url ?? referrer);
+}
+
+// the scripts that have their own way to import, by name
+const scripts = new Map();
+let defaultId;
+
+module.exports = {
+  evaluate,
+  waiting,
+  setDefaultId(id) {
+    defaultId = id;
+  },
+  binding: {
+    ModuleWrap,
+    kUninstantiated: UNINSTANTIATED,
+    kInstantiating: 1,
+    kInstantiated: INSTANTIATED,
+    kEvaluating: EVALUATING,
+    kEvaluated: EVALUATED,
+    kErrored: ERRORED,
+    kSourcePhase,
+    kDeferPhase,
+    kEvaluationPhase,
+    createRequiredModuleFacade(wrap) {
+      const facade = new ModuleWrap(\"node:internal/require_module_default_facade\", undefined,
+        \"export * from 'original'; export { default } from 'original'; export const __esModule = true;\", 0, 0);
+      facade.link(facade.getModuleRequests().map(() => wrap));
+      facade.instantiate();
+      facade.evaluateSync();
+      return facade.getNamespace();
+    },
+    throwIfPromiseRejected(promise) {
+      const [state, reason] = internal.internalBinding(\"util\").getPromiseDetails(promise);
+      if (state === 2) throw reason;
+    },
+    setImportModuleDynamicallyCallback(callback) {
+      importDynamically = callback;
+      native.onImport(importModule);
+    },
+    setInitializeImportMetaObjectCallback(callback) {
+      fillMeta = callback;
+    },
+    setImportMetaResolveInitializer(initialize) {
+      makeResolve = initialize;
+    },
+  },
+};
+"
+}
+
+pub fn cjs_lexer() -> String {
+  "\"use strict\";
+
+// finds the names a commonjs module exports without running it, for es modules
+// that import it: cjs-module-lexer 2.3.0, as node ships it. Copyright (C)
+// 2018-2020 Guy Bedford, under the MIT license
+
+let source, pos, end;
+let extended, exportObjectPos;
+const STACK_DEPTH = 2048;
+const ClassToken = 1;
+const ExportObjectToken = 2;
+const templateStack = new Array(1024);
+const openTokenPosStack = new Array(1024);
+const openTokenTypeStack = new Array(1024);
+let openTokenDepth,
+  templateDepth,
+  lastTokenPos,
+  lastSlashWasDivision,
+  templateStackDepth,
+  nextBraceIsClass,
+  allowMinifiedEnumerable,
+  starExportMap,
+  lastStarExportSpecifier,
+  _exports,
+  unsafeGetters,
+  reexports;
+
+function resetState () {
+  openTokenDepth = 0;
+  templateDepth = -1;
+  lastTokenPos = -1;
+  lastSlashWasDivision = false;
+  templateStackDepth = 0;
+  nextBraceIsClass = false;
+  allowMinifiedEnumerable = false;
+  starExportMap = Object.create(null);
+  lastStarExportSpecifier = null;
+
+  _exports = new Set();
+  unsafeGetters = new Set();
+  reexports = new Set();
+}
+
+// RequireType
+const Import = 0;
+const ExportAssign = 1;
+const ExportStar = 2;
+
+/** @param {number} tokenPos */
+function pushOpenToken (tokenPos) {
+  if (openTokenDepth === STACK_DEPTH)
+    throw new Error('Maximum nesting depth exceeded.');
+  if (extended) openTokenTypeStack[openTokenDepth] = 0;
+  openTokenPosStack[openTokenDepth++] = tokenPos;
+}
+
+function pushTemplate () {
+  if (templateStackDepth === STACK_DEPTH || openTokenDepth === STACK_DEPTH)
+    throw new Error('Maximum nesting depth exceeded.');
+  templateStack[templateStackDepth++] = templateDepth;
+  if (extended) openTokenTypeStack[openTokenDepth] = 0;
+  templateDepth = ++openTokenDepth;
+}
+
+/**
+ * @param {string} source
+ * @param {string} [name]
+ * @param {import('./lexer').ParseOptions} [options]
+ */
+function parseCJS (source, name = '@', options) {
+  const mode = options ? options.mode : undefined;
+  if (mode !== undefined && mode !== 'default' && mode !== 'extended')
+    throw new TypeError('Expected options.mode to be \"default\" or \"extended\".');
+  const minifiedEnumerable = options ? options.allowMinifiedEnumerable === true : false;
+  resetState();
+  allowMinifiedEnumerable = minifiedEnumerable;
+  extended = mode === 'extended';
+  exportObjectPos = -1;
+  try {
+    parseSource(source);
+  }
+  catch (error) {
+    error.message += `\\n  at ${name}:${source.slice(0, pos).split('\\n').length}:${pos - source.lastIndexOf('\\n', pos - 1)}`;
+    error.loc = pos;
+    throw error;
+  }
+  const result = { exports: [..._exports].filter(expt => expt !== undefined && !unsafeGetters.has(expt)), reexports: [...reexports].filter(reexpt => reexpt !== undefined) };
+  resetState();
+  return result;
+}
+
+/** @param {string} str */
+function decode (str) {
+  if (str[0] === '\"' || str[0] === '\\'') {
+    try {
+      const decoded = scanStringLiteral(str);
+      // Filter to exclude non-matching UTF-16 surrogate strings
+      for (let i = 0; i < decoded.length; i++) {
+        // Arc's strings hold whole characters, not halves
+        if (decoded.charCodeAt(i) > 0xFFFF) continue;
+        const surrogatePrefix = decoded.charCodeAt(i) & 0xFC00;
+        if (surrogatePrefix < 0xD800) {
+          // Not a surrogate
+          continue;
+        }
+        else if (surrogatePrefix === 0xD800) {
+          // Validate surrogate pair
+          if ((decoded.charCodeAt(++i) & 0xFC00) !== 0xDC00)
+            return;
+        }
+        else {
+          // Out-of-range surrogate code (above 0xD800)
+          return;
+        }
+      }
+      return decoded;
+    }
+    catch {}
+  }
+  else {
+    return str;
+  }
+}
+
+/** @param {string} cjsSource */
+function parseSource (cjsSource) {
+  source = cjsSource;
+  pos = -1;
+  end = source.length - 1;
+  let ch = 0;
+
+  // Handle #!
+  if (source.charCodeAt(0) === 35/*#*/ && source.charCodeAt(1) === 33/*!*/) {
+    if (source.length === 2)
+      return true;
+    pos += 2;
+    while (pos++ < end) {
+      ch = source.charCodeAt(pos);
+      if (ch === 10/*\\n*/ || ch === 13/*\\r*/)
+        break;
+    }
+  }
+
+  while (pos++ < end) {
+    ch = source.charCodeAt(pos);
+
+    if (ch === 32 || ch < 14 && ch > 8)
+      continue;
+
+    if (openTokenDepth === 0) {
+      switch (ch) {
+        case 105/*i*/:
+          if (source.startsWith('mport', pos + 1) && keywordStart(pos))
+            throwIfImportStatement();
+          skipTokenRun();
+          lastTokenPos = pos;
+          continue;
+        case 114/*r*/:
+          const startPos = pos;
+          if (tryParseRequire(Import) && keywordStart(startPos))
+            tryBacktrackAddStarExportBinding(startPos - 1);
+          skipTokenRun();
+          lastTokenPos = pos;
+          continue;
+        case 95/*_*/:
+          if (source.startsWith('interopRequireWildcard', pos + 1) && (keywordStart(pos) || source.charCodeAt(pos - 1) === 46/*.*/)) {
+            const startPos = pos;
+            pos += 23;
+            if (source.charCodeAt(pos) === 40/*(*/) {
+              pos++;
+              pushOpenToken(lastTokenPos);
+              if (tryParseRequire(Import) && keywordStart(startPos)) {
+                tryBacktrackAddStarExportBinding(startPos - 1);
+              }
+            }
+          }
+          else if (source.startsWith('_export', pos + 1) && (keywordStart(pos) || source.charCodeAt(pos - 1) === 46/*.*/)) {
+            pos += 8;
+            if (source.startsWith('Star', pos))
+              pos += 4;
+            if (source.charCodeAt(pos) === 40/*(*/) {
+              pushOpenToken(lastTokenPos);
+              if (source.charCodeAt(pos + 1) === 114/*r*/) {
+                pos++;
+                tryParseRequire(ExportStar);
+              }
+            }
+          }
+          skipTokenRun();
+          lastTokenPos = pos;
+          continue;
+      }
+    }
+
+    switch (ch) {
+      case 101/*e*/:
+        if (source.startsWith('xport', pos + 1) && keywordStart(pos)) {
+          if (source.charCodeAt(pos + 6) === 115/*s*/)
+            tryParseExportsDotAssign(false);
+          else if (openTokenDepth === 0)
+            throwIfExportStatement();
+        }
+        skipTokenRun();
+        break;
+      case 99/*c*/:
+        if (source.charCodeAt(pos + 1) === 108/*l*/ && keywordStart(pos) &&
+            source.startsWith('ass', pos + 2) && isBrOrWs(source.charCodeAt(pos + 5)))
+          nextBraceIsClass = true;
+        skipTokenRun();
+        break;
+      case 109/*m*/:
+        if (source.startsWith('odule', pos + 1) && keywordStart(pos))
+          tryParseModuleExportsDotAssign();
+        skipTokenRun();
+        break;
+      case 79/*O*/:
+        if (source.startsWith('bject', pos + 1) && keywordStart(pos))
+          tryParseObjectDefineOrKeys(openTokenDepth === 0);
+        skipTokenRun();
+        break;
+      case 40/*(*/:
+        pushOpenToken(lastTokenPos);
+        break;
+      case 91/*[*/:
+        if (extended) {
+          pushOpenToken(lastTokenPos);
+        }
+        break;
+      case 93/*]*/:
+        if (extended) {
+          if (openTokenDepth === 0) throw new Error('Unexpected closing bracket.');
+          openTokenDepth--;
+        }
+        break;
+      case 44/*,*/:
+        if (extended && openTokenDepth && (openTokenTypeStack[openTokenDepth - 1] & ExportObjectToken))
+          readExportProperty();
+        break;
+      case 41/*)*/:
+        if (openTokenDepth === 0)
+          throw new Error('Unexpected closing bracket.');
+        openTokenDepth--;
+        break;
+      case 123/*{*/:
+        pushOpenToken(lastTokenPos);
+        openTokenTypeStack[openTokenDepth - 1] = nextBraceIsClass ? ClassToken : 0;
+        nextBraceIsClass = false;
+        if (extended && pos === exportObjectPos) {
+          openTokenTypeStack[openTokenDepth - 1] |= ExportObjectToken;
+          exportObjectPos = -1;
+          readExportProperty();
+        }
+        break;
+      case 125/*}*/:
+        if (openTokenDepth === 0)
+          throw new Error('Unexpected closing brace.');
+        if (openTokenDepth-- === templateDepth) {
+          templateDepth = templateStack[--templateStackDepth];
+          templateString();
+        }
+        else {
+          if (templateDepth !== -1 && openTokenDepth < templateDepth)
+            throw new Error('Unexpected closing brace.');
+        }
+        break;
+      case 60/*>*/:
+        // TODO: <!-- XML comment support
+        break;
+      case 39/*'*/:
+      case 34/*\"*/:
+        stringLiteral(ch);
+        break;
+      case 47/*/*/: {
+        const next_ch = source.charCodeAt(pos + 1);
+        if (next_ch === 47/*/*/) {
+          lineComment();
+          // dont update lastToken
+          continue;
+        }
+        else if (next_ch === 42/***/) {
+          blockComment();
+          // dont update lastToken
+          continue;
+        }
+        else {
+          // Division / regex ambiguity handling based on checking backtrack analysis of:
+          // - what token came previously (lastToken)
+          // - if a closing brace or paren, what token came before the corresponding
+          //   opening brace or paren (lastOpenTokenIndex)
+          const lastToken = source.charCodeAt(lastTokenPos);
+          if (isExpressionPunctuator(lastToken) &&
+              !(lastToken === 46/*.*/ && (source.charCodeAt(lastTokenPos - 1) >= 48/*0*/ && source.charCodeAt(lastTokenPos - 1) <= 57/*9*/)) &&
+              !(lastToken === 43/*+*/ && source.charCodeAt(lastTokenPos - 1) === 43/*+*/) && !(lastToken === 45/*-*/ && source.charCodeAt(lastTokenPos - 1) === 45/*-*/) ||
+              lastToken === 41/*)*/ && isParenKeyword(openTokenPosStack[openTokenDepth]) ||
+              lastToken === 125/*}*/ && (isExpressionTerminator(openTokenPosStack[openTokenDepth]) ||
+              (openTokenTypeStack[openTokenDepth] & ClassToken) ||
+              extended && isStatementBrace(openTokenPosStack[openTokenDepth], openTokenDepth)) ||
+              lastToken === 47/*/*/ && lastSlashWasDivision ||
+              isExpressionKeyword(lastTokenPos) ||
+              !lastToken) {
+            regularExpression();
+            lastSlashWasDivision = false;
+          }
+          else {
+            lastSlashWasDivision = true;
+          }
+        }
+        break;
+      }
+      case 96/*`*/:
+        templateString();
+        break;
+      default:
+        if (isTokenRunChar(ch))
+          skipTokenRun();
+    }
+    lastTokenPos = pos;
+  }
+
+  if (templateDepth !== -1)
+    throw new Error('Unterminated template.');
+
+  if (openTokenDepth)
+    throw new Error('Unterminated braces.');
+}
+
+function tryBacktrackAddStarExportBinding (bPos) {
+  while (source.charCodeAt(bPos) === 32/* */ && bPos >= 0)
+    bPos--;
+  if (source.charCodeAt(bPos) === 61/*=*/) {
+    bPos--;
+    while (source.charCodeAt(bPos) === 32/* */ && bPos >= 0)
+      bPos--;
+    let codePoint;
+    const id_end = bPos;
+    let identifierStart = false;
+    while ((codePoint = codePointAtLast(bPos)) && bPos >= 0) {
+      if (codePoint === 92/*\\*/)
+        return;
+      if (!isIdentifierChar(codePoint, true))
+        break;
+      identifierStart = isIdentifierStart(codePoint, true);
+      bPos -= codePointLen(codePoint);
+    }
+    if (identifierStart && source.charCodeAt(bPos) === 32/* */) {
+      const starExportId = source.slice(bPos + 1, id_end + 1);
+      while (source.charCodeAt(bPos) === 32/* */ && bPos >= 0)
+        bPos--;
+      switch (source.charCodeAt(bPos)) {
+        case 114/*r*/:
+          if (!source.startsWith('va', bPos - 2))
+            return;
+          break;
+        case 116/*t*/:
+          if (!source.startsWith('le', bPos - 2) && !source.startsWith('cons', bPos - 4))
+            return;
+          break;
+        default: return;
+      }
+      starExportMap[starExportId] = lastStarExportSpecifier;
+    }
+  }
+}
+
+// `Object.` `prototype.`? hasOwnProperty.call(`  IDENTIFIER `, ` IDENTIFIER$2 `)`
+function tryParseObjectHasOwnProperty (it_id) {
+  let ch = commentWhitespace();
+  if (ch !== 79/*O*/ || !source.startsWith('bject', pos + 1)) return false;
+  pos += 6;
+  ch = commentWhitespace();
+  if (ch !== 46/*.*/) return false;
+  pos++;
+  ch = commentWhitespace();
+  if (ch === 112/*p*/) {
+    if (!source.startsWith('rototype', pos + 1)) return false;
+    pos += 9;
+    ch = commentWhitespace();
+    if (ch !== 46/*.*/) return false;
+    pos++;
+    ch = commentWhitespace();
+  }
+  if (ch !== 104/*h*/ || !source.startsWith('asOwnProperty', pos + 1)) return false;
+  pos += 14;
+  ch = commentWhitespace();
+  if (ch !== 46/*.*/) return false;
+  pos++;
+  ch = commentWhitespace();
+  if (ch !== 99/*c*/ || !source.startsWith('all', pos + 1)) return false;
+  pos += 4;
+  ch = commentWhitespace();
+  if (ch !== 40/*(*/) return false;
+  pos++;
+  ch = commentWhitespace();
+  if (!identifier()) return false;
+  ch = commentWhitespace();
+  if (ch !== 44/*,*/) return false;
+  pos++;
+  ch = commentWhitespace();
+  if (!source.startsWith(it_id, pos)) return false;
+  pos += it_id.length;
+  ch = commentWhitespace();
+  if (ch !== 41/*)*/) return false;
+  pos++;
+  return true;
+}
+
+/** @param {number} ch */
+function tryParseMinifiedEnumerable (ch) {
+  if (!allowMinifiedEnumerable || ch !== 33/*!*/) return false;
+  pos++;
+  if (commentWhitespace() !== 48/*0*/) return false;
+  pos++;
+  return true;
+}
+
+/** @param {boolean} keys */
+function tryParseObjectDefineOrKeys (keys) {
+  pos += 6;
+  let revertPos = pos - 1;
+  let ch = commentWhitespace();
+  if (ch === 46/*.*/) {
+    pos++;
+    ch = commentWhitespace();
+    if (extended && ch === 100/*d*/) {
+      readExportDefinition();
+      pos = revertPos;
+      return;
+    }
+    if (ch === 100/*d*/ && source.startsWith('efineProperty', pos + 1)) {
+      let expt;
+      while (true) {
+        pos += 14;
+        revertPos = pos - 1;
+        ch = commentWhitespace();
+        if (ch !== 40/*(*/) break;
+        pos++;
+        ch = commentWhitespace();
+        if (!readExportsOrModuleDotExports(ch)) break;
+        ch = commentWhitespace();
+        if (ch !== 44/*,*/) break;
+        pos++;
+        ch = commentWhitespace();
+        if (ch !== 39/*'*/ && ch !== 34/*\"*/) break;
+        const exportPos = pos;
+        stringLiteral(ch);
+        expt = source.slice(exportPos, ++pos);
+        ch = commentWhitespace();
+        if (ch !== 44/*,*/) break;
+        pos++;
+        ch = commentWhitespace();
+        if (ch !== 123/*{*/) break;
+        pos++;
+        ch = commentWhitespace();
+        if (ch === 101/*e*/) {
+          if (!source.startsWith('numerable', pos + 1)) break;
+          pos += 10;
+          ch = commentWhitespace();
+          if (ch !== 58/*:*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch === 116/*t*/ && source.startsWith('rue', pos + 1)) {
+            pos += 4;
+          } else if (!tryParseMinifiedEnumerable(ch)) {
+            break;
+          }
+          ch = commentWhitespace();
+          if (ch !== 44) break;
+          pos++;
+          ch = commentWhitespace();
+        }
+        if (ch === 118/*v*/) {
+          if (!source.startsWith('alue', pos + 1)) break;
+          pos += 5;
+          ch = commentWhitespace();
+          if (ch !== 58/*:*/) break;
+          _exports.add(decode(expt));
+          pos = revertPos;
+          return;
+        }
+        else if (ch === 103/*g*/) {
+          if (!source.startsWith('et', pos + 1)) break;
+          pos += 3;
+          ch = commentWhitespace();
+          if (ch === 58/*:*/) {
+            pos++;
+            ch = commentWhitespace();
+            if (ch !== 102/*f*/) break;
+            if (!source.startsWith('unction', pos + 1)) break;
+            pos += 8;
+            let lastPos = pos;
+            ch = commentWhitespace();
+            if (ch !== 40 && (lastPos === pos || !identifier())) break;
+            ch = commentWhitespace();
+          }
+          if (ch !== 40/*(*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch !== 41/*)*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch !== 123/*{*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch !== 114/*r*/) break;
+          if (!source.startsWith('eturn', pos + 1)) break;
+          pos += 6;
+          ch = commentWhitespace();
+          if (!identifier()) break;
+          ch = commentWhitespace();
+          if (ch === 46/*.*/) {
+            pos++;
+            commentWhitespace();
+            if (!identifier()) break;
+            ch = commentWhitespace();
+          }
+          else if (ch === 91/*[*/) {
+            pos++;
+            ch = commentWhitespace();
+            if (ch === 39/*'*/ || ch === 34/*\"*/) stringLiteral(ch);
+            else break;
+            pos++;
+            ch = commentWhitespace();
+            if (ch !== 93/*]*/) break;
+            pos++;
+            ch = commentWhitespace();
+          }
+          if (ch === 59/*;*/) {
+            pos++;
+            ch = commentWhitespace();
+          }
+          if (ch !== 125/*}*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch === 44/*,*/) {
+            pos++;
+            ch = commentWhitespace();
+          }
+          if (ch !== 125/*}*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch !== 41/*)*/) break;
+          _exports.add(decode(expt));
+          return;
+        }
+        break;
+      }
+      if (expt) {
+        unsafeGetters.add(decode(expt));
+      }
+    }
+    else if (keys && ch === 107/*k*/ && source.startsWith('eys', pos + 1)) {
+      while (true) {
+        pos += 4;
+        revertPos = pos - 1;
+        ch = commentWhitespace();
+        if (ch !== 40/*(*/) break;
+        pos++;
+        ch = commentWhitespace();
+        const id_start = pos;
+        if (!identifier()) break;
+        const id = source.slice(id_start, pos);
+        ch = commentWhitespace();
+        if (ch !== 41/*)*/) break;
+
+        revertPos = pos++;
+        ch = commentWhitespace();
+        if (ch !== 46/*.*/) break;
+        pos++;
+        ch = commentWhitespace();
+        if (ch !== 102/*f*/ || !source.startsWith('orEach', pos + 1)) break;
+        pos += 7;
+        ch = commentWhitespace();
+        revertPos = pos - 1;
+        if (ch !== 40/*(*/) break;
+        pos++;
+        ch = commentWhitespace();
+        if (ch !== 102/*f*/ || !source.startsWith('unction', pos + 1)) break;
+        pos += 8;
+        ch = commentWhitespace();
+        if (ch !== 40/*(*/) break;
+        pos++;
+        ch = commentWhitespace();
+        const it_id_start = pos;
+        if (!identifier()) break;
+        const it_id = source.slice(it_id_start, pos);
+        ch = commentWhitespace();
+        if (ch !== 41/*)*/) break;
+        pos++;
+        ch = commentWhitespace();
+        if (ch !== 123/*{*/) break;
+        pos++;
+        ch = commentWhitespace();
+        if (ch !== 105/*i*/ || source.charCodeAt(pos + 1) !== 102/*f*/) break;
+        pos += 2;
+        ch = commentWhitespace();
+        if (ch !== 40/*(*/) break;
+        pos++;
+        ch = commentWhitespace();
+        if (!source.startsWith(it_id, pos)) break;
+        pos += it_id.length;
+        ch = commentWhitespace();
+        // `if (` IDENTIFIER$2 `===` ( `'default'` | `\"default\"` ) `||` IDENTIFIER$2 `===` ( '__esModule' | `\"__esModule\"` ) `) return` `;`? |
+        if (ch === 61/*=*/) {
+          if (!source.startsWith('==', pos + 1)) break;
+          pos += 3;
+          ch = commentWhitespace();
+          if (ch !== 34/*\"*/ && ch !== 39/*'*/) break;
+          let quot = ch;
+          if (!source.startsWith('default', pos + 1)) break;
+          pos += 8;
+          ch = commentWhitespace();
+          if (ch !== quot) break;
+          pos += 1;
+          ch = commentWhitespace();
+          if (ch !== 124/*|*/ || source.charCodeAt(pos + 1) !== 124/*|*/) break;
+          pos += 2;
+          ch = commentWhitespace();
+          if (source.slice(pos, pos + it_id.length) !== it_id) break;
+          pos += it_id.length;
+          ch = commentWhitespace();
+          if (ch !== 61/*=*/ || source.slice(pos + 1, pos + 3) !== '==') break;
+          pos += 3;
+          ch = commentWhitespace();
+          if (ch !== 34/*\"*/ && ch !== 39/*'*/) break;
+          quot = ch;
+          if (!source.startsWith('__esModule', pos + 1)) break;
+          pos += 11;
+          ch = commentWhitespace();
+          if (ch !== quot) break;
+          pos += 1;
+          ch = commentWhitespace();
+          if (ch !== 41/*)*/) break;
+          pos += 1;
+          ch = commentWhitespace();
+          if (ch !== 114/*r*/ || !source.startsWith('eturn', pos + 1)) break;
+          pos += 6;
+          ch = commentWhitespace();
+          if (ch === 59/*;*/)
+            pos++;
+          ch = commentWhitespace();
+
+          // `if (`
+          if (ch === 105/*i*/ && source.charCodeAt(pos + 1) === 102/*f*/) {
+            let inIf = true;
+            pos += 2;
+            ch = commentWhitespace();
+            if (ch !== 40/*(*/) break;
+            pos++;
+            const ifInnerPos = pos;
+            // `Object.prototype.hasOwnProperty.call(`  IDENTIFIER `, ` IDENTIFIER$2 `)) return` `;`?
+            if (tryParseObjectHasOwnProperty(it_id)) {
+              ch = commentWhitespace();
+              if (ch !== 41/*)*/) break;
+              pos++;
+              ch = commentWhitespace();
+              if (ch !== 114/*r*/ || !source.startsWith('eturn', pos + 1)) break;
+              pos += 6;
+              ch = commentWhitespace();
+              if (ch === 59/*;*/)
+                pos++;
+              ch = commentWhitespace();
+              // match next if
+              if (ch === 105/*i*/ && source.charCodeAt(pos + 1) === 102/*f*/) {
+                pos += 2;
+                ch = commentWhitespace();
+                if (ch !== 40/*(*/) break;
+                pos++;
+              }
+              else {
+                inIf = false;
+              }
+            }
+            else {
+              pos = ifInnerPos;
+            }
+
+            // IDENTIFIER$2 `in` EXPORTS_IDENTIFIER `&&` EXPORTS_IDENTIFIER `[` IDENTIFIER$2 `] ===` IDENTIFIER$1 `[` IDENTIFIER$2 `]) return` `;`?
+            if (inIf) {
+              if (!source.startsWith(it_id, pos)) break;
+              pos += it_id.length;
+              ch = commentWhitespace();
+              if (ch !== 105/*i*/ || !source.startsWith('n ', pos + 1)) break;
+              pos += 3;
+              ch = commentWhitespace();
+              if (!readExportsOrModuleDotExports(ch)) break;
+              ch = commentWhitespace();
+              if (ch !== 38/*&*/ || source.charCodeAt(pos + 1) !== 38/*&*/) break;
+              pos += 2;
+              ch = commentWhitespace();
+              if (!readExportsOrModuleDotExports(ch)) break;
+              ch = commentWhitespace();
+              if (ch !== 91/*[*/) break;
+              pos++;
+              ch = commentWhitespace();
+              if (!source.startsWith(it_id, pos)) break;
+              pos += it_id.length;
+              ch = commentWhitespace();
+              if (ch !== 93/*]*/) break;
+              pos++;
+              ch = commentWhitespace();
+              if (ch !== 61/*=*/ || !source.startsWith('==', pos + 1)) break;
+              pos += 3;
+              ch = commentWhitespace();
+              if (!source.startsWith(id, pos)) break;
+              pos += id.length;
+              ch = commentWhitespace();
+              if (ch !== 91/*[*/) break;
+              pos++;
+              ch = commentWhitespace();
+              if (!source.startsWith(it_id, pos)) break;
+              pos += it_id.length;
+              ch = commentWhitespace();
+              if (ch !== 93/*]*/) break;
+              pos++;
+              ch = commentWhitespace();
+              if (ch !== 41/*)*/) break;
+              pos++;
+              ch = commentWhitespace();
+              if (ch !== 114/*r*/ || !source.startsWith('eturn', pos + 1)) break;
+              pos += 6;
+              ch = commentWhitespace();
+              if (ch === 59/*;*/)
+                pos++;
+              ch = commentWhitespace();
+            }
+          }
+        }
+        // `if (` IDENTIFIER$2 `!==` ( `'default'` | `\"default\"` ) (`&& !` IDENTIFIER `.hasOwnProperty(` IDENTIFIER$2 `)`  )? `)`
+        else if (ch === 33/*!*/) {
+          if (!source.startsWith('==', pos + 1)) break;
+          pos += 3;
+          ch = commentWhitespace();
+          if (ch !== 34/*\"*/ && ch !== 39/*'*/) break;
+          const quot = ch;
+          if (!source.startsWith('default', pos + 1)) break;
+          pos += 8;
+          ch = commentWhitespace();
+          if (ch !== quot) break;
+          pos += 1;
+          ch = commentWhitespace();
+          if (ch === 38/*&*/) {
+            if (source.charCodeAt(pos + 1) !== 38/*&*/) break;
+            pos += 2;
+            ch = commentWhitespace();
+            if (ch !== 33/*!*/) break;
+            pos += 1;
+            ch = commentWhitespace();
+            if (ch === 79/*O*/ && source.startsWith('bject', pos + 1) && source[pos + 6] === '.') {
+              if (!tryParseObjectHasOwnProperty(it_id)) break;
+            }
+            else if (identifier()) {
+              ch = commentWhitespace();
+              if (ch !== 46/*.*/) break;
+              pos++;
+              ch = commentWhitespace();
+              if (ch !== 104/*h*/ || !source.startsWith('asOwnProperty', pos + 1)) break;
+              pos += 14;
+              ch = commentWhitespace();
+              if (ch !== 40/*(*/) break;
+              pos += 1;
+              ch = commentWhitespace();
+              if (!source.startsWith(it_id, pos)) break;
+              pos += it_id.length;
+              ch = commentWhitespace();
+              if (ch !== 41/*)*/) break;
+              pos += 1;
+            }
+            else break;
+            ch = commentWhitespace();
+          }
+          if (ch !== 41/*)*/) break;
+          pos += 1;
+          ch = commentWhitespace();
+        }
+        else break;
+
+        // EXPORTS_IDENTIFIER `[` IDENTIFIER$2 `] =` IDENTIFIER$1 `[` IDENTIFIER$2 `]`
+        if (readExportsOrModuleDotExports(ch)) {
+          ch = commentWhitespace();
+          if (ch !== 91/*[*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (source.slice(pos, pos + it_id.length) !== it_id) break;
+          pos += it_id.length;
+          ch = commentWhitespace();
+          if (ch !== 93/*]*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch !== 61/*=*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (source.slice(pos, pos + id.length) !== id) break;
+          pos += id.length;
+          ch = commentWhitespace();
+          if (ch !== 91/*[*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (source.slice(pos, pos + it_id.length) !== it_id) break;
+          pos += it_id.length;
+          ch = commentWhitespace();
+          if (ch !== 93/*]*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch === 59/*;*/) {
+            pos++;
+            ch = commentWhitespace();
+          }
+        }
+        // `Object.defineProperty(` EXPORTS_IDENTIFIER `, ` IDENTIFIER$2 `, { enumerable: true, get: function () { return ` IDENTIFIER$1 `[` IDENTIFIER$2 `]; } })`
+        else if (ch === 79/*O*/) {
+          if (source.slice(pos + 1, pos + 6) !== 'bject') break;
+          pos += 6;
+          ch = commentWhitespace();
+          if (ch !== 46/*.*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch !== 100/*d*/ || !source.startsWith('efineProperty', pos + 1)) break;
+          pos += 14;
+          ch = commentWhitespace();
+          if (ch !== 40/*(*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (!readExportsOrModuleDotExports(ch)) break;
+          ch = commentWhitespace();
+          if (ch !== 44/*,*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (!source.startsWith(it_id, pos)) break;
+          pos += it_id.length;
+          ch = commentWhitespace();
+          if (ch !== 44/*,*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch !== 123/*{*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch !== 101/*e*/ || !source.startsWith('numerable', pos + 1)) break;
+          pos += 10;
+          ch = commentWhitespace();
+          if (ch !== 58/*:*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch === 116/*t*/ && source.startsWith('rue', pos + 1)) {
+            pos += 4;
+          } else if (!tryParseMinifiedEnumerable(ch)) {
+            break;
+          }
+          ch = commentWhitespace();
+          if (ch !== 44/*,*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch !== 103/*g*/ || !source.startsWith('et', pos + 1)) break;
+          pos += 3;
+          ch = commentWhitespace();
+          if (ch === 58/*:*/) {
+            pos++;
+            ch = commentWhitespace();
+            if (ch !== 102/*f*/) break;
+            if (!source.startsWith('unction', pos + 1)) break;
+            pos += 8;
+            let lastPos = pos;
+            ch = commentWhitespace();
+            if (ch !== 40 && (lastPos === pos || !identifier())) break;
+            ch = commentWhitespace();
+          }
+          if (ch !== 40/*(*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch !== 41/*)*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch !== 123/*{*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch !== 114/*r*/ || !source.startsWith('eturn', pos + 1)) break;
+          pos += 6;
+          ch = commentWhitespace();
+          if (!source.startsWith(id, pos)) break;
+          pos += id.length;
+          ch = commentWhitespace();
+          if (ch !== 91/*[*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (!source.startsWith(it_id, pos)) break;
+          pos += it_id.length;
+          ch = commentWhitespace();
+          if (ch !== 93/*]*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch === 59/*;*/) {
+            pos++;
+            ch = commentWhitespace();
+          }
+          if (ch !== 125/*}*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch === 44/*,*/) {
+            pos++;
+            ch = commentWhitespace();
+          }
+          if (ch !== 125/*}*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch !== 41/*)*/) break;
+          pos++;
+          ch = commentWhitespace();
+          if (ch === 59/*;*/) {
+            pos++;
+            ch = commentWhitespace();
+          }
+        }
+        else break;
+
+        if (ch !== 125/*}*/) break;
+        pos++;
+        ch = commentWhitespace();
+        if (ch !== 41/*)*/) break;
+
+        const starExportSpecifier = starExportMap[id];
+        if (starExportSpecifier) {
+          reexports.add(decode(starExportSpecifier));
+          pos = revertPos;
+          return;
+        }
+        return;
+      }
+    }
+  }
+  pos = revertPos;
+}
+
+function readExportsOrModuleDotExports (ch) {
+  const revertPos = pos;
+  if (ch === 109/*m*/ && source.startsWith('odule', pos + 1)) {
+    pos += 6;
+    ch = commentWhitespace();
+    if (ch !== 46/*.*/) {
+      pos = revertPos;
+      return false;
+    }
+    pos++;
+    ch = commentWhitespace();
+  }
+  if (ch === 101/*e*/ && source.startsWith('xports', pos + 1)) {
+    pos += 7;
+    return true;
+  }
+  else {
+    pos = revertPos;
+    return false;
+  }
+}
+
+function tryParseModuleExportsDotAssign () {
+  pos += 6;
+  const revertPos = pos - 1;
+  let ch = commentWhitespace();
+  if (ch === 46/*.*/) {
+    pos++;
+    ch = commentWhitespace();
+    if (ch === 101/*e*/ && source.startsWith('xports', pos + 1)) {
+      tryParseExportsDotAssign(true);
+      return;
+    }
+  }
+  pos = revertPos;
+}
+
+/** @param {boolean} assign */
+function tryParseExportsDotAssign (assign) {
+  pos += 7;
+  const revertPos = pos - 1;
+  let ch = commentWhitespace();
+  switch (ch) {
+    // exports.asdf
+    case 46/*.*/: {
+      pos++;
+      ch = commentWhitespace();
+      const startPos = pos;
+      if (identifier()) {
+        const endPos = pos;
+        ch = commentWhitespace();
+        if (ch === 61/*=*/) {
+          _exports.add(decode(source.slice(startPos, endPos)));
+          return;
+        }
+      }
+      break;
+    }
+    // exports['asdf']
+    case 91/*[*/: {
+      pos++;
+      ch = commentWhitespace();
+      if (ch === 39/*'*/ || ch === 34/*\"*/) {
+        const startPos = pos;
+        stringLiteral(ch);
+        const endPos = ++pos;
+        ch = commentWhitespace();
+        if (ch !== 93/*]*/) break;
+        pos++;
+        ch = commentWhitespace();
+        if (ch !== 61/*=*/) break;
+        _exports.add(decode(source.slice(startPos, endPos)));
+      }
+      break;
+    }
+    // module.exports =
+    case 61/*=*/: {
+      if (assign) {
+        if (!extended && reexports.size)
+          reexports = new Set();
+        pos++;
+        ch = commentWhitespace();
+        if (extended) {
+          if (ch === 40/*(*/) ch = readExportExpressionStart();
+          if (ch === 123/*{*/) exportObjectPos = pos;
+          else if (ch === 114/*r*/) tryParseRequire(ExportAssign);
+          pos = revertPos;
+          return;
+        }
+        // { ... }
+        if (ch === 123/*{*/) {
+          tryParseLiteralExports();
+          return;
+        }
+
+        // require('...')
+        if (ch === 114/*r*/)
+          tryParseRequire(ExportAssign);
+      }
+    }
+  }
+  pos = revertPos;
+}
+
+function tryParseRequire (requireType) {
+  // require('...')
+  const revertPos = pos;
+  if (source.startsWith('equire', pos + 1)) {
+    pos += 7;
+    let ch = commentWhitespace();
+    if (ch === 40/*(*/) {
+      pos++;
+      ch = commentWhitespace();
+      const reexportStart = pos;
+      if (ch === 39/*'*/ || ch === 34/*\"*/) {
+        stringLiteral(ch);
+        const reexportEnd = ++pos;
+        ch = commentWhitespace();
+        if (ch === 41/*)*/) {
+          switch (requireType) {
+            case ExportAssign:
+              reexports.add(decode(source.slice(reexportStart, reexportEnd)));
+              return true;
+            case ExportStar:
+              reexports.add(decode(source.slice(reexportStart, reexportEnd)));
+              return true;
+            default:
+              lastStarExportSpecifier = decode(source.slice(reexportStart, reexportEnd));
+              return true;
+          }
+        }
+      }
+    }
+    pos = revertPos;
+  }
+  return false;
+}
+
+function readExportExpressionStart () {
+  while (true) {
+    pos++;
+    const ch = commentWhitespace();
+    if (ch === 40/*(*/) continue;
+    const start = pos;
+    if (ch === 39/*'*/ || ch === 34/*\"*/) {
+      stringLiteral(ch);
+      pos++;
+    }
+    else if (ch === 123/*{*/) {
+      pos++;
+      if (commentWhitespace() === 125/*}*/) pos++;
+      else {
+        pos = start;
+        return ch;
+      }
+    }
+    else {
+      while (pos <= end && isIdentifierChar(source.codePointAt(pos), true))
+        pos += codePointLen(source.codePointAt(pos));
+    }
+    if (pos === start || commentWhitespace() !== 44/*,*/) {
+      pos = start;
+      return ch;
+    }
+  }
+}
+
+function readExportDefinition () {
+  const start = pos;
+  const property = source.startsWith('defineProperty', pos);
+  const properties = source.startsWith('defineProperties', pos);
+  if (!property && !properties) return;
+  pos += property ? 14 : 16;
+  let ch = commentWhitespace();
+  if (ch !== 40/*(*/) return;
+  pos++;
+  ch = commentWhitespace();
+  if (!readExportsOrModuleDotExports(ch)) return;
+  if (commentWhitespace() !== 44/*,*/) return;
+  pos++;
+  ch = commentWhitespace();
+  if (properties) {
+    if (ch === 40/*(*/) ch = readExportExpressionStart();
+    if (ch === 123/*{*/) exportObjectPos = pos;
+  }
+  else if (ch === 39/*'*/ || ch === 34/*\"*/) {
+    const nameStart = pos;
+    stringLiteral(ch);
+    const nameEnd = ++pos;
+    if (commentWhitespace() === 44/*,*/)
+      _exports.add(decode(source.slice(nameStart, nameEnd)));
+  }
+  pos = start;
+}
+
+function readExportProperty () {
+  const revertPos = pos;
+  pos++;
+  let ch = commentWhitespace();
+  if (ch === 46/*.*/ && source.startsWith('..', pos + 1)) {
+    pos += 3;
+    ch = commentWhitespace();
+    if (ch === 114/*r*/) tryParseRequire(ExportAssign);
+    pos = revertPos;
+    return;
+  }
+  if (ch === 42/***/) {
+    pos++;
+    ch = commentWhitespace();
+  }
+  let computed = ch === 91/*[*/;
+  if (computed) {
+    pos++;
+    ch = commentWhitespace();
+  }
+  let nameStart = pos;
+  let nameEnd;
+  if (ch === 39/*'*/ || ch === 34/*\"*/) {
+    stringLiteral(ch);
+    nameEnd = ++pos;
+  }
+  else if (!computed && identifier()) {
+    nameEnd = pos;
+    ch = commentWhitespace();
+    if ((source.startsWith('get', nameStart) && nameEnd - nameStart === 3 ||
+         source.startsWith('set', nameStart) && nameEnd - nameStart === 3 ||
+         source.startsWith('async', nameStart) && nameEnd - nameStart === 5) &&
+        ch !== 58/*:*/ && ch !== 40/*(*/ && ch !== 44/*,*/ && ch !== 125/*}*/) {
+      if (ch === 42/***/) {
+        pos++;
+        ch = commentWhitespace();
+      }
+      computed = ch === 91/*[*/;
+      if (computed) {
+        pos++;
+        ch = commentWhitespace();
+      }
+      nameStart = pos;
+      if (ch === 39/*'*/ || ch === 34/*\"*/) {
+        stringLiteral(ch);
+        nameEnd = ++pos;
+      }
+      else if (!computed && identifier()) nameEnd = pos;
+      else nameEnd = undefined;
+    }
+  }
+  ch = commentWhitespace();
+  if (computed) {
+    if (ch !== 93/*]*/) nameEnd = undefined;
+    else {
+      pos++;
+      ch = commentWhitespace();
+    }
+  }
+  if (nameEnd !== undefined && (ch === 58/*:*/ || ch === 40/*(*/ ||
+      !computed && (ch === 44/*,*/ || ch === 125/*}*/)))
+    _exports.add(decode(source.slice(nameStart, nameEnd)));
+  pos = revertPos;
+}
+
+function tryParseLiteralExports () {
+  const revertPos = pos - 1;
+  while (pos++ < end) {
+    let ch = commentWhitespace();
+    const startPos = pos;
+    if (identifier()) {
+      const endPos = pos;
+      ch = commentWhitespace();
+      if (ch === 58/*:*/) {
+        pos++;
+        ch = commentWhitespace();
+        // nothing more complex than identifier expressions for now
+        if (!identifier() && source.charCodeAt(pos) !== 92/*\\*/) {
+          pos = revertPos;
+          return;
+        }
+        ch = source.charCodeAt(pos);
+      }
+      else if (ch !== 44/*,*/ && ch !== 125/*}*/ && ch !== 61/*=*/ && ch !== 40/*(*/) {
+        pos = revertPos;
+        return;
+      }
+      _exports.add(decode(source.slice(startPos, endPos)));
+    }
+    else if (ch === 46/*.*/ && source.startsWith('..', pos + 1)) {
+      pos += 3;
+      if (source.charCodeAt(pos) === 114/*r*/ && tryParseRequire(ExportAssign)) {
+        pos++;
+      }
+      else if (!identifier()) {
+        pos = revertPos;
+        return;
+      }
+      ch = commentWhitespace();
+    }
+    else if (ch === 39/*'*/ || ch === 34/*\"*/) {
+      const startPos = pos;
+      stringLiteral(ch);
+      const endPos = ++pos;
+      ch = commentWhitespace();
+      if (ch === 58/*:*/) {
+        pos++;
+        ch = commentWhitespace();
+        // nothing more complex than identifier expressions for now
+        if (!identifier() && source.charCodeAt(pos) !== 92/*\\*/) {
+          pos = revertPos;
+          return;
+        }
+        ch = source.charCodeAt(pos);
+        _exports.add(decode(source.slice(startPos, endPos)));
+      }
+    }
+    else {
+      pos = revertPos;
+      return;
+    }
+
+    if (ch === 125/*}*/)
+      return;
+
+    if (ch !== 44/*,*/) {
+      pos = revertPos;
+      return;
+    }
+  }
+}
+
+// This function and it's callees are duplicated in src/lexer.js
+function scanStringLiteral (source) {
+  const quote = source[0];
+
+  // try JSON.parse first for performance
+  if (quote === '\"') {
+    try {
+      return JSON.parse(source);
+    } catch {
+      // ignored
+    }
+  } else if (quote === \"'\" && source.length > 1 && source[source.length - 1] === \"'\" && source.indexOf('\"') === -1) {
+    try {
+      return JSON.parse('\"' + source.slice(1, -1) + '\"');
+    } catch {
+      // ignored
+    }
+  }
+
+  // fall back to doing it the hard way
+  let parsed = '';
+  let index = { v: 1 };
+
+  while (index.v < source.length) {
+    const char = source[index.v];
+    switch (char) {
+      case quote: {
+        return parsed;
+      }
+      case '\\\\': {
+        ++index.v;
+        parsed += scanEscapeSequence(source, index);
+        break;
+      }
+      case '\\r':
+      case '\\n': {
+        throw new SyntaxError();
+      }
+      default: {
+        ++index.v;
+        parsed += char;
+      }
+    }
+  }
+
+  throw new SyntaxError();
+}
+
+function scanEscapeSequence (source, index) {
+  if (index.v === source.length) {
+    throw new SyntaxError();
+  }
+  const char = source[index.v];
+  ++index.v;
+  switch (char) {
+    case '\\r': {
+      if (source[index.v] === '\\n') {
+        ++index.v;
+      }
+      // fall through
+    }
+    case '\\n':
+    case '\\u2028':
+    case '\\u2029': {
+      return '';
+    }
+    case 'r': {
+      return '\\r';
+    }
+    case 'n': {
+      return '\\n';
+    }
+    case 't': {
+      return '\\t';
+    }
+    case 'b': {
+      return '\\b';
+    }
+    case 'f': {
+      return '\\f';
+    }
+    case 'v': {
+      return '\\v';
+    }
+    case 'x': {
+      return scanHexEscapeSequence(source, index);
+    }
+    case 'u': {
+      return scanUnicodeEscapeSequence(source, index);
+    }
+    case '0':
+    case '1':
+    case '2':
+    case '3':
+    case '4':
+    case '5':
+    case '6':
+    case '7': {
+      return scanOctalEscapeSequence(char, source, index);
+    }
+    default: {
+      return char;
+    }
+  }
+}
+
+function scanHexEscapeSequence (source, index) {
+  const a = readHex(source[index.v]);
+  ++index.v;
+  const b = readHex(source[index.v]);
+  ++index.v;
+  return String.fromCodePoint(a * 16 + b);
+}
+
+// Arc's strings can't hold half a character, so both halves are read together
+function scanUnicodeEscapeSequence (source, index) {
+  const high = scanCodeUnit(source, index);
+  if ((high & 0xFC00) !== 0xD800 || !source.startsWith('\\\\u', index.v))
+    return String.fromCodePoint(high);
+  const start = index.v;
+  index.v += 2;
+  const low = scanCodeUnit(source, index);
+  if ((low & 0xFC00) === 0xDC00)
+    return String.fromCharCode(high, low);
+  index.v = start;
+  return String.fromCodePoint(high);
+}
+
+function scanCodeUnit (source, index) {
+  let result = 0;
+  if (source[index.v] === '{') {
+    ++index.v;
+    do {
+      result = result * 16 + readHex(source[index.v]);
+      if (result > 0x10FFFF) {
+        throw new SyntaxError();
+      }
+      ++index.v;
+    } while (source[index.v] !== '}');
+    ++index.v;
+  } else {
+    for (let i = 0; i < 4; ++i) {
+      result = result * 16 + readHex(source[index.v]);
+      ++index.v;
+    }
+  }
+  return result;
+}
+
+function scanOctalEscapeSequence (char, source, index) {
+  let toRead = char <= '3' ? 2 : 1;
+  let result = +char;
+  do {
+    char = source[index.v];
+    if (char < '0' || char > '7') {
+      break;
+    }
+    result = result * 8 + (+char);
+    ++index.v;
+    --toRead;
+  } while (toRead > 0);
+  return String.fromCodePoint(result);
+}
+
+function readHex (char) {
+  if (char >= '0' && char <= '9') {
+    return +char;
+  } else if (char >= 'a' && char <= 'f') {
+    return char.charCodeAt(0) - 87;
+  } else if (char >= 'A' && char <= 'F') {
+    return char.charCodeAt(0) - 55;
+  }
+  throw new SyntaxError();
+}
+
+
+// --- Extracted from AcornJS ---
+//(https://github.com/acornjs/acorn/blob/master/acorn/src/identifier.js#L23
+//
+// MIT License
+
+// Copyright (C) 2012-2018 by various contributors (see AUTHORS)
+
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the \"Software\"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+
+// THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+
+// ## Character categories
+
+// Big ugly regular expressions that match characters in the
+// whitespace, identifier, and identifier-start categories. These
+// are only applied when a character is found to actually have a
+// code point above 128.
+// Generated by `bin/generate-identifier-regex.js`.
+let nonASCIIidentifierStartChars = \"\\xaa\\xb5\\xba\\xc0-\\xd6\\xd8-\\xf6\\xf8-\\u02c1\\u02c6-\\u02d1\\u02e0-\\u02e4\\u02ec\\u02ee\\u0370-\\u0374\\u0376\\u0377\\u037a-\\u037d\\u037f\\u0386\\u0388-\\u038a\\u038c\\u038e-\\u03a1\\u03a3-\\u03f5\\u03f7-\\u0481\\u048a-\\u052f\\u0531-\\u0556\\u0559\\u0560-\\u0588\\u05d0-\\u05ea\\u05ef-\\u05f2\\u0620-\\u064a\\u066e\\u066f\\u0671-\\u06d3\\u06d5\\u06e5\\u06e6\\u06ee\\u06ef\\u06fa-\\u06fc\\u06ff\\u0710\\u0712-\\u072f\\u074d-\\u07a5\\u07b1\\u07ca-\\u07ea\\u07f4\\u07f5\\u07fa\\u0800-\\u0815\\u081a\\u0824\\u0828\\u0840-\\u0858\\u0860-\\u086a\\u08a0-\\u08b4\\u08b6-\\u08c7\\u0904-\\u0939\\u093d\\u0950\\u0958-\\u0961\\u0971-\\u0980\\u0985-\\u098c\\u098f\\u0990\\u0993-\\u09a8\\u09aa-\\u09b0\\u09b2\\u09b6-\\u09b9\\u09bd\\u09ce\\u09dc\\u09dd\\u09df-\\u09e1\\u09f0\\u09f1\\u09fc\\u0a05-\\u0a0a\\u0a0f\\u0a10\\u0a13-\\u0a28\\u0a2a-\\u0a30\\u0a32\\u0a33\\u0a35\\u0a36\\u0a38\\u0a39\\u0a59-\\u0a5c\\u0a5e\\u0a72-\\u0a74\\u0a85-\\u0a8d\\u0a8f-\\u0a91\\u0a93-\\u0aa8\\u0aaa-\\u0ab0\\u0ab2\\u0ab3\\u0ab5-\\u0ab9\\u0abd\\u0ad0\\u0ae0\\u0ae1\\u0af9\\u0b05-\\u0b0c\\u0b0f\\u0b10\\u0b13-\\u0b28\\u0b2a-\\u0b30\\u0b32\\u0b33\\u0b35-\\u0b39\\u0b3d\\u0b5c\\u0b5d\\u0b5f-\\u0b61\\u0b71\\u0b83\\u0b85-\\u0b8a\\u0b8e-\\u0b90\\u0b92-\\u0b95\\u0b99\\u0b9a\\u0b9c\\u0b9e\\u0b9f\\u0ba3\\u0ba4\\u0ba8-\\u0baa\\u0bae-\\u0bb9\\u0bd0\\u0c05-\\u0c0c\\u0c0e-\\u0c10\\u0c12-\\u0c28\\u0c2a-\\u0c39\\u0c3d\\u0c58-\\u0c5a\\u0c60\\u0c61\\u0c80\\u0c85-\\u0c8c\\u0c8e-\\u0c90\\u0c92-\\u0ca8\\u0caa-\\u0cb3\\u0cb5-\\u0cb9\\u0cbd\\u0cde\\u0ce0\\u0ce1\\u0cf1\\u0cf2\\u0d04-\\u0d0c\\u0d0e-\\u0d10\\u0d12-\\u0d3a\\u0d3d\\u0d4e\\u0d54-\\u0d56\\u0d5f-\\u0d61\\u0d7a-\\u0d7f\\u0d85-\\u0d96\\u0d9a-\\u0db1\\u0db3-\\u0dbb\\u0dbd\\u0dc0-\\u0dc6\\u0e01-\\u0e30\\u0e32\\u0e33\\u0e40-\\u0e46\\u0e81\\u0e82\\u0e84\\u0e86-\\u0e8a\\u0e8c-\\u0ea3\\u0ea5\\u0ea7-\\u0eb0\\u0eb2\\u0eb3\\u0ebd\\u0ec0-\\u0ec4\\u0ec6\\u0edc-\\u0edf\\u0f00\\u0f40-\\u0f47\\u0f49-\\u0f6c\\u0f88-\\u0f8c\\u1000-\\u102a\\u103f\\u1050-\\u1055\\u105a-\\u105d\\u1061\\u1065\\u1066\\u106e-\\u1070\\u1075-\\u1081\\u108e\\u10a0-\\u10c5\\u10c7\\u10cd\\u10d0-\\u10fa\\u10fc-\\u1248\\u124a-\\u124d\\u1250-\\u1256\\u1258\\u125a-\\u125d\\u1260-\\u1288\\u128a-\\u128d\\u1290-\\u12b0\\u12b2-\\u12b5\\u12b8-\\u12be\\u12c0\\u12c2-\\u12c5\\u12c8-\\u12d6\\u12d8-\\u1310\\u1312-\\u1315\\u1318-\\u135a\\u1380-\\u138f\\u13a0-\\u13f5\\u13f8-\\u13fd\\u1401-\\u166c\\u166f-\\u167f\\u1681-\\u169a\\u16a0-\\u16ea\\u16ee-\\u16f8\\u1700-\\u170c\\u170e-\\u1711\\u1720-\\u1731\\u1740-\\u1751\\u1760-\\u176c\\u176e-\\u1770\\u1780-\\u17b3\\u17d7\\u17dc\\u1820-\\u1878\\u1880-\\u18a8\\u18aa\\u18b0-\\u18f5\\u1900-\\u191e\\u1950-\\u196d\\u1970-\\u1974\\u1980-\\u19ab\\u19b0-\\u19c9\\u1a00-\\u1a16\\u1a20-\\u1a54\\u1aa7\\u1b05-\\u1b33\\u1b45-\\u1b4b\\u1b83-\\u1ba0\\u1bae\\u1baf\\u1bba-\\u1be5\\u1c00-\\u1c23\\u1c4d-\\u1c4f\\u1c5a-\\u1c7d\\u1c80-\\u1c88\\u1c90-\\u1cba\\u1cbd-\\u1cbf\\u1ce9-\\u1cec\\u1cee-\\u1cf3\\u1cf5\\u1cf6\\u1cfa\\u1d00-\\u1dbf\\u1e00-\\u1f15\\u1f18-\\u1f1d\\u1f20-\\u1f45\\u1f48-\\u1f4d\\u1f50-\\u1f57\\u1f59\\u1f5b\\u1f5d\\u1f5f-\\u1f7d\\u1f80-\\u1fb4\\u1fb6-\\u1fbc\\u1fbe\\u1fc2-\\u1fc4\\u1fc6-\\u1fcc\\u1fd0-\\u1fd3\\u1fd6-\\u1fdb\\u1fe0-\\u1fec\\u1ff2-\\u1ff4\\u1ff6-\\u1ffc\\u2071\\u207f\\u2090-\\u209c\\u2102\\u2107\\u210a-\\u2113\\u2115\\u2118-\\u211d\\u2124\\u2126\\u2128\\u212a-\\u2139\\u213c-\\u213f\\u2145-\\u2149\\u214e\\u2160-\\u2188\\u2c00-\\u2c2e\\u2c30-\\u2c5e\\u2c60-\\u2ce4\\u2ceb-\\u2cee\\u2cf2\\u2cf3\\u2d00-\\u2d25\\u2d27\\u2d2d\\u2d30-\\u2d67\\u2d6f\\u2d80-\\u2d96\\u2da0-\\u2da6\\u2da8-\\u2dae\\u2db0-\\u2db6\\u2db8-\\u2dbe\\u2dc0-\\u2dc6\\u2dc8-\\u2dce\\u2dd0-\\u2dd6\\u2dd8-\\u2dde\\u3005-\\u3007\\u3021-\\u3029\\u3031-\\u3035\\u3038-\\u303c\\u3041-\\u3096\\u309b-\\u309f\\u30a1-\\u30fa\\u30fc-\\u30ff\\u3105-\\u312f\\u3131-\\u318e\\u31a0-\\u31bf\\u31f0-\\u31ff\\u3400-\\u4dbf\\u4e00-\\u9ffc\\ua000-\\ua48c\\ua4d0-\\ua4fd\\ua500-\\ua60c\\ua610-\\ua61f\\ua62a\\ua62b\\ua640-\\ua66e\\ua67f-\\ua69d\\ua6a0-\\ua6ef\\ua717-\\ua71f\\ua722-\\ua788\\ua78b-\\ua7bf\\ua7c2-\\ua7ca\\ua7f5-\\ua801\\ua803-\\ua805\\ua807-\\ua80a\\ua80c-\\ua822\\ua840-\\ua873\\ua882-\\ua8b3\\ua8f2-\\ua8f7\\ua8fb\\ua8fd\\ua8fe\\ua90a-\\ua925\\ua930-\\ua946\\ua960-\\ua97c\\ua984-\\ua9b2\\ua9cf\\ua9e0-\\ua9e4\\ua9e6-\\ua9ef\\ua9fa-\\ua9fe\\uaa00-\\uaa28\\uaa40-\\uaa42\\uaa44-\\uaa4b\\uaa60-\\uaa76\\uaa7a\\uaa7e-\\uaaaf\\uaab1\\uaab5\\uaab6\\uaab9-\\uaabd\\uaac0\\uaac2\\uaadb-\\uaadd\\uaae0-\\uaaea\\uaaf2-\\uaaf4\\uab01-\\uab06\\uab09-\\uab0e\\uab11-\\uab16\\uab20-\\uab26\\uab28-\\uab2e\\uab30-\\uab5a\\uab5c-\\uab69\\uab70-\\uabe2\\uac00-\\ud7a3\\ud7b0-\\ud7c6\\ud7cb-\\ud7fb\\uf900-\\ufa6d\\ufa70-\\ufad9\\ufb00-\\ufb06\\ufb13-\\ufb17\\ufb1d\\ufb1f-\\ufb28\\ufb2a-\\ufb36\\ufb38-\\ufb3c\\ufb3e\\ufb40\\ufb41\\ufb43\\ufb44\\ufb46-\\ufbb1\\ufbd3-\\ufd3d\\ufd50-\\ufd8f\\ufd92-\\ufdc7\\ufdf0-\\ufdfb\\ufe70-\\ufe74\\ufe76-\\ufefc\\uff21-\\uff3a\\uff41-\\uff5a\\uff66-\\uffbe\\uffc2-\\uffc7\\uffca-\\uffcf\\uffd2-\\uffd7\\uffda-\\uffdc\"
+let nonASCIIidentifierChars = \"\\u200c\\u200d\\xb7\\u0300-\\u036f\\u0387\\u0483-\\u0487\\u0591-\\u05bd\\u05bf\\u05c1\\u05c2\\u05c4\\u05c5\\u05c7\\u0610-\\u061a\\u064b-\\u0669\\u0670\\u06d6-\\u06dc\\u06df-\\u06e4\\u06e7\\u06e8\\u06ea-\\u06ed\\u06f0-\\u06f9\\u0711\\u0730-\\u074a\\u07a6-\\u07b0\\u07c0-\\u07c9\\u07eb-\\u07f3\\u07fd\\u0816-\\u0819\\u081b-\\u0823\\u0825-\\u0827\\u0829-\\u082d\\u0859-\\u085b\\u08d3-\\u08e1\\u08e3-\\u0903\\u093a-\\u093c\\u093e-\\u094f\\u0951-\\u0957\\u0962\\u0963\\u0966-\\u096f\\u0981-\\u0983\\u09bc\\u09be-\\u09c4\\u09c7\\u09c8\\u09cb-\\u09cd\\u09d7\\u09e2\\u09e3\\u09e6-\\u09ef\\u09fe\\u0a01-\\u0a03\\u0a3c\\u0a3e-\\u0a42\\u0a47\\u0a48\\u0a4b-\\u0a4d\\u0a51\\u0a66-\\u0a71\\u0a75\\u0a81-\\u0a83\\u0abc\\u0abe-\\u0ac5\\u0ac7-\\u0ac9\\u0acb-\\u0acd\\u0ae2\\u0ae3\\u0ae6-\\u0aef\\u0afa-\\u0aff\\u0b01-\\u0b03\\u0b3c\\u0b3e-\\u0b44\\u0b47\\u0b48\\u0b4b-\\u0b4d\\u0b55-\\u0b57\\u0b62\\u0b63\\u0b66-\\u0b6f\\u0b82\\u0bbe-\\u0bc2\\u0bc6-\\u0bc8\\u0bca-\\u0bcd\\u0bd7\\u0be6-\\u0bef\\u0c00-\\u0c04\\u0c3e-\\u0c44\\u0c46-\\u0c48\\u0c4a-\\u0c4d\\u0c55\\u0c56\\u0c62\\u0c63\\u0c66-\\u0c6f\\u0c81-\\u0c83\\u0cbc\\u0cbe-\\u0cc4\\u0cc6-\\u0cc8\\u0cca-\\u0ccd\\u0cd5\\u0cd6\\u0ce2\\u0ce3\\u0ce6-\\u0cef\\u0d00-\\u0d03\\u0d3b\\u0d3c\\u0d3e-\\u0d44\\u0d46-\\u0d48\\u0d4a-\\u0d4d\\u0d57\\u0d62\\u0d63\\u0d66-\\u0d6f\\u0d81-\\u0d83\\u0dca\\u0dcf-\\u0dd4\\u0dd6\\u0dd8-\\u0ddf\\u0de6-\\u0def\\u0df2\\u0df3\\u0e31\\u0e34-\\u0e3a\\u0e47-\\u0e4e\\u0e50-\\u0e59\\u0eb1\\u0eb4-\\u0ebc\\u0ec8-\\u0ecd\\u0ed0-\\u0ed9\\u0f18\\u0f19\\u0f20-\\u0f29\\u0f35\\u0f37\\u0f39\\u0f3e\\u0f3f\\u0f71-\\u0f84\\u0f86\\u0f87\\u0f8d-\\u0f97\\u0f99-\\u0fbc\\u0fc6\\u102b-\\u103e\\u1040-\\u1049\\u1056-\\u1059\\u105e-\\u1060\\u1062-\\u1064\\u1067-\\u106d\\u1071-\\u1074\\u1082-\\u108d\\u108f-\\u109d\\u135d-\\u135f\\u1369-\\u1371\\u1712-\\u1714\\u1732-\\u1734\\u1752\\u1753\\u1772\\u1773\\u17b4-\\u17d3\\u17dd\\u17e0-\\u17e9\\u180b-\\u180d\\u1810-\\u1819\\u18a9\\u1920-\\u192b\\u1930-\\u193b\\u1946-\\u194f\\u19d0-\\u19da\\u1a17-\\u1a1b\\u1a55-\\u1a5e\\u1a60-\\u1a7c\\u1a7f-\\u1a89\\u1a90-\\u1a99\\u1ab0-\\u1abd\\u1abf\\u1ac0\\u1b00-\\u1b04\\u1b34-\\u1b44\\u1b50-\\u1b59\\u1b6b-\\u1b73\\u1b80-\\u1b82\\u1ba1-\\u1bad\\u1bb0-\\u1bb9\\u1be6-\\u1bf3\\u1c24-\\u1c37\\u1c40-\\u1c49\\u1c50-\\u1c59\\u1cd0-\\u1cd2\\u1cd4-\\u1ce8\\u1ced\\u1cf4\\u1cf7-\\u1cf9\\u1dc0-\\u1df9\\u1dfb-\\u1dff\\u203f\\u2040\\u2054\\u20d0-\\u20dc\\u20e1\\u20e5-\\u20f0\\u2cef-\\u2cf1\\u2d7f\\u2de0-\\u2dff\\u302a-\\u302f\\u3099\\u309a\\ua620-\\ua629\\ua66f\\ua674-\\ua67d\\ua69e\\ua69f\\ua6f0\\ua6f1\\ua802\\ua806\\ua80b\\ua823-\\ua827\\ua82c\\ua880\\ua881\\ua8b4-\\ua8c5\\ua8d0-\\ua8d9\\ua8e0-\\ua8f1\\ua8ff-\\ua909\\ua926-\\ua92d\\ua947-\\ua953\\ua980-\\ua983\\ua9b3-\\ua9c0\\ua9d0-\\ua9d9\\ua9e5\\ua9f0-\\ua9f9\\uaa29-\\uaa36\\uaa43\\uaa4c\\uaa4d\\uaa50-\\uaa59\\uaa7b-\\uaa7d\\uaab0\\uaab2-\\uaab4\\uaab7\\uaab8\\uaabe\\uaabf\\uaac1\\uaaeb-\\uaaef\\uaaf5\\uaaf6\\uabe3-\\uabea\\uabec\\uabed\\uabf0-\\uabf9\\ufb1e\\ufe00-\\ufe0f\\ufe20-\\ufe2f\\ufe33\\ufe34\\ufe4d-\\ufe4f\\uff10-\\uff19\\uff3f\"
+
+const nonASCIIidentifierStart = new RegExp(\"[\" + nonASCIIidentifierStartChars + \"]\")
+const nonASCIIidentifier = new RegExp(\"[\" + nonASCIIidentifierStartChars + nonASCIIidentifierChars + \"]\")
+
+nonASCIIidentifierStartChars = nonASCIIidentifierChars = null
+
+// These are a run-length and offset encoded representation of the
+// >0xffff code points that are a valid part of identifiers. The
+// offset starts at 0x10000, and each pair of numbers represents an
+// offset to the next range, and then a size of the range. They were
+// generated by bin/generate-identifier-regex.js
+
+// eslint-disable-next-line comma-spacing
+const astralIdentifierStartCodes = [0,11,2,25,2,18,2,1,2,14,3,13,35,122,70,52,268,28,4,48,48,31,14,29,6,37,11,29,3,35,5,7,2,4,43,157,19,35,5,35,5,39,9,51,157,310,10,21,11,7,153,5,3,0,2,43,2,1,4,0,3,22,11,22,10,30,66,18,2,1,11,21,11,25,71,55,7,1,65,0,16,3,2,2,2,28,43,28,4,28,36,7,2,27,28,53,11,21,11,18,14,17,111,72,56,50,14,50,14,35,349,41,7,1,79,28,11,0,9,21,107,20,28,22,13,52,76,44,33,24,27,35,30,0,3,0,9,34,4,0,13,47,15,3,22,0,2,0,36,17,2,24,85,6,2,0,2,3,2,14,2,9,8,46,39,7,3,1,3,21,2,6,2,1,2,4,4,0,19,0,13,4,159,52,19,3,21,2,31,47,21,1,2,0,185,46,42,3,37,47,21,0,60,42,14,0,72,26,230,43,117,63,32,7,3,0,3,7,2,1,2,23,16,0,2,0,95,7,3,38,17,0,2,0,29,0,11,39,8,0,22,0,12,45,20,0,35,56,264,8,2,36,18,0,50,29,113,6,2,1,2,37,22,0,26,5,2,1,2,31,15,0,328,18,190,0,80,921,103,110,18,195,2749,1070,4050,582,8634,568,8,30,114,29,19,47,17,3,32,20,6,18,689,63,129,74,6,0,67,12,65,1,2,0,29,6135,9,1237,43,8,8952,286,50,2,18,3,9,395,2309,106,6,12,4,8,8,9,5991,84,2,70,2,1,3,0,3,1,3,3,2,11,2,0,2,6,2,64,2,3,3,7,2,6,2,27,2,3,2,4,2,0,4,6,2,339,3,24,2,24,2,30,2,24,2,30,2,24,2,30,2,24,2,30,2,24,2,7,2357,44,11,6,17,0,370,43,1301,196,60,67,8,0,1205,3,2,26,2,1,2,0,3,0,2,9,2,3,2,0,2,0,7,0,5,0,2,0,2,0,2,2,2,1,2,0,3,0,2,0,2,0,2,0,2,0,2,1,2,0,3,3,2,6,2,3,2,3,2,0,2,9,2,16,6,2,2,4,2,16,4421,42717,35,4148,12,221,3,5761,15,7472,3104,541,1507,4938]
+
+// eslint-disable-next-line comma-spacing
+const astralIdentifierCodes = [509,0,227,0,150,4,294,9,1368,2,2,1,6,3,41,2,5,0,166,1,574,3,9,9,370,1,154,10,176,2,54,14,32,9,16,3,46,10,54,9,7,2,37,13,2,9,6,1,45,0,13,2,49,13,9,3,2,11,83,11,7,0,161,11,6,9,7,3,56,1,2,6,3,1,3,2,10,0,11,1,3,6,4,4,193,17,10,9,5,0,82,19,13,9,214,6,3,8,28,1,83,16,16,9,82,12,9,9,84,14,5,9,243,14,166,9,71,5,2,1,3,3,2,0,2,1,13,9,120,6,3,6,4,0,29,9,41,6,2,3,9,0,10,10,47,15,406,7,2,7,17,9,57,21,2,13,123,5,4,0,2,1,2,6,2,0,9,9,49,4,2,1,2,4,9,9,330,3,19306,9,135,4,60,6,26,9,1014,0,2,54,8,3,82,0,12,1,19628,1,5319,4,4,5,9,7,3,6,31,3,149,2,1418,49,513,54,5,49,9,0,15,0,23,4,2,14,1361,6,2,16,3,6,2,1,2,4,262,6,10,9,419,13,1495,6,110,6,6,9,4759,9,787719,239]
+
+// This has a complexity linear to the value of the code. The
+// assumption is that looking up astral identifier characters is
+// rare.
+function isInAstralSet(code, set) {
+  let pos = 0x10000
+  for (let i = 0; i < set.length; i += 2) {
+    pos += set[i]
+    if (pos > code) return false
+    pos += set[i + 1]
+    if (pos >= code) return true
+  }
+}
+
+// Test whether a given character code starts an identifier.
+
+function isIdentifierStart(code, astral) {
+  if (code < 65) return code === 36
+  if (code < 91) return true
+  if (code < 97) return code === 95
+  if (code < 123) return true
+  if (code <= 0xffff) return code >= 0xaa && nonASCIIidentifierStart.test(String.fromCharCode(code))
+  if (astral === false) return false
+  return isInAstralSet(code, astralIdentifierStartCodes)
+}
+
+// Test whether a given character is part of an identifier.
+
+function isIdentifierChar(code, astral) {
+  if (code < 48) return code === 36
+  if (code < 58) return true
+  if (code < 65) return false
+  if (code < 91) return true
+  if (code < 97) return code === 95
+  if (code < 123) return true
+  if (code <= 0xffff) return code >= 0xaa && nonASCIIidentifier.test(String.fromCharCode(code))
+  if (astral === false) return false
+  return isInAstralSet(code, astralIdentifierStartCodes) || isInAstralSet(code, astralIdentifierCodes)
+}
+
+function identifier () {
+  let ch = source.codePointAt(pos);
+  if (!isIdentifierStart(ch, true))
+    return false;
+  pos += codePointLen(ch);
+  while (ch = source.codePointAt(pos)) {
+    if (isIdentifierChar(ch, true)) {
+      pos += codePointLen(ch);
+    }
+    else if (ch === 92/*\\*/) {
+      // no identifier escapes support for now
+      return false;
+    }
+    else {
+      break;
+    }
+  }
+  return true;
+}
+
+function codePointLen (ch) {
+  if (ch < 0x10000) return 1;
+  return 2;
+}
+
+function codePointAtLast (bPos) {
+  // Gives the UTF char for backtracking surrogates
+  const ch = source.charCodeAt(bPos);
+  if ((ch & 0xFC00) === 0xDC00)
+    return (((source.charCodeAt(bPos - 1) & 0x3FF) << 10) | (ch & 0x3FF)) + 0x10000;
+  return ch;
+}
+
+function esmSyntaxErr (msg) {
+  return Object.assign(new Error(msg), { code: 'ERR_LEXER_ESM_SYNTAX' });
+}
+
+function throwIfImportStatement () {
+  const startPos = pos;
+  pos += 6;
+  const ch = commentWhitespace();
+  switch (ch) {
+    // dynamic import
+    case 40/*(*/:
+      pushOpenToken(startPos);
+      return;
+    // import.meta
+    case 46/*.*/:
+      throw esmSyntaxErr('Unexpected import.meta in CJS module.');
+
+    default:
+      // no space after \"import\" -> not an import keyword
+      if (pos === startPos + 6)
+        break;
+    case 34/*\"*/:
+    case 39/*'*/:
+    case 123/*{*/:
+    case 42/***/:
+      // import statement only permitted at base-level
+      if (openTokenDepth !== 0) {
+        pos--;
+        return;
+      }
+      // import statements are a syntax error in CommonJS
+      throw esmSyntaxErr('Unexpected import statement in CJS module.');
+  }
+}
+
+function throwIfExportStatement () {
+  pos += 6;
+  const curPos = pos;
+  const ch = commentWhitespace();
+  if (pos === curPos && !isPunctuator(ch))
+    return;
+  throw esmSyntaxErr('Unexpected export statement in CJS module.');
+}
+
+function commentWhitespace () {
+  let ch;
+  do {
+    ch = source.charCodeAt(pos);
+    if (ch === 47/*/*/) {
+      const next_ch = source.charCodeAt(pos + 1);
+      if (next_ch === 47/*/*/)
+        lineComment();
+      else if (next_ch === 42/***/)
+        blockComment();
+      else
+        return ch;
+    }
+    else if (!isBrOrWs(ch)) {
+      return ch;
+    }
+  } while (pos++ < end);
+  return ch;
+}
+
+function templateString () {
+  while (pos++ < end) {
+    const ch = source.charCodeAt(pos);
+    if (ch === 36/*$*/ && source.charCodeAt(pos + 1) === 123/*{*/) {
+      pos++;
+      pushTemplate();
+      return;
+    }
+    if (ch === 96/*`*/)
+      return;
+    if (ch === 92/*\\*/)
+      pos++;
+  }
+  throw new Error('Unterminated template.');
+}
+
+function blockComment () {
+  pos++;
+  while (pos++ < end) {
+    const ch = source.charCodeAt(pos);
+    if (ch === 42/***/ && source.charCodeAt(pos + 1) === 47/*/*/) {
+      pos++;
+      return;
+    }
+  }
+}
+
+function lineComment () {
+  while (pos++ < end) {
+    const ch = source.charCodeAt(pos);
+    if (ch === 10/*\\n*/ || ch === 13/*\\r*/)
+      return;
+  }
+}
+
+function stringLiteral (quote) {
+  while (pos++ < end) {
+    let ch = source.charCodeAt(pos);
+    if (ch === quote)
+      return;
+    if (ch === 92/*\\*/) {
+      ch = source.charCodeAt(++pos);
+      if (ch === 13/*\\r*/ && source.charCodeAt(pos + 1) === 10/*\\n*/)
+        pos++;
+    }
+    else if (isBr(ch))
+      break;
+  }
+  throw new Error('Unterminated string.');
+}
+
+function regexCharacterClass () {
+  while (pos++ < end) {
+    let ch = source.charCodeAt(pos);
+    if (ch === 93/*]*/)
+      return ch;
+    if (ch === 92/*\\*/)
+      pos++;
+    else if (ch === 10/*\\n*/ || ch === 13/*\\r*/)
+      break;
+  }
+  throw new Error('Syntax error reading regular expression class.');
+}
+
+function regularExpression () {
+  while (pos++ < end) {
+    let ch = source.charCodeAt(pos);
+    if (ch === 47/*/*/)
+      return;
+    if (ch === 91/*[*/)
+      ch = regexCharacterClass();
+    else if (ch === 92/*\\*/)
+      pos++;
+    else if (ch === 10/*\\n*/ || ch === 13/*\\r*/)
+      break;
+  }
+  throw new Error('Syntax error reading regular expression.');
+}
+
+// Note: non-asii BR and whitespace checks omitted for perf / footprint
+// if there is a significant user need this can be reconsidered
+function isBr (c) {
+  return c === 13/*\\r*/ || c === 10/*\\n*/;
+}
+
+function isBrOrWs (c) {
+  return c > 8 && c < 14 || c === 32 || c === 160;
+}
+
+function isBrOrWsOrPunctuatorNotDot (c) {
+  return c > 8 && c < 14 || c === 32 || c === 160 || isPunctuator(c) && c !== 46/*.*/;
+}
+
+/** @param {number} ch */
+function isTokenRunChar (ch) {
+  const lower = ch | 32;
+  return lower >= 97/*a*/ && lower <= 122/*z*/ || ch >= 48/*0*/ && ch <= 57/*9*/ ||
+    ch === 36/*$*/ || ch === 95/*_*/ || ch === 92/*\\\\*/ || ch > 127 && ch !== 160;
+}
+
+function skipTokenRun () {
+  if (!isTokenRunChar(source.charCodeAt(pos)))
+    return;
+  while (isTokenRunChar(source.charCodeAt(pos + 1)))
+    pos++;
+}
+
+function keywordStart (pos) {
+  return pos === 0 || isBrOrWsOrPunctuatorNotDot(source.charCodeAt(pos - 1));
+}
+
+function readPrecedingKeyword (pos, match) {
+  if (pos < match.length - 1)
+    return false;
+  return source.startsWith(match, pos - match.length + 1) && (pos === 0 || isBrOrWsOrPunctuatorNotDot(source.charCodeAt(pos - match.length)));
+}
+
+function readPrecedingKeyword1 (pos, ch) {
+  return source.charCodeAt(pos) === ch && (pos === 0 || isBrOrWsOrPunctuatorNotDot(source.charCodeAt(pos - 1)));
+}
+
+// Detects one of case, debugger, delete, do, else, in, instanceof, new,
+//   return, throw, typeof, void, yield, await
+function isExpressionKeyword (pos) {
+  switch (source.charCodeAt(pos)) {
+    case 100/*d*/:
+      switch (source.charCodeAt(pos - 1)) {
+        case 105/*i*/:
+          // void
+          return readPrecedingKeyword(pos - 2, 'vo');
+        case 108/*l*/:
+          // yield
+          return readPrecedingKeyword(pos - 2, 'yie');
+        default:
+          return false;
+      }
+    case 101/*e*/:
+      switch (source.charCodeAt(pos - 1)) {
+        case 115/*s*/:
+          switch (source.charCodeAt(pos - 2)) {
+            case 108/*l*/:
+              // else
+              return readPrecedingKeyword1(pos - 3, 101/*e*/);
+            case 97/*a*/:
+              // case
+              return readPrecedingKeyword1(pos - 3, 99/*c*/);
+            default:
+              return false;
+          }
+        case 116/*t*/:
+          // delete
+          return readPrecedingKeyword(pos - 2, 'dele');
+        default:
+          return false;
+      }
+    case 102/*f*/:
+      if (source.charCodeAt(pos - 1) !== 111/*o*/ || source.charCodeAt(pos - 2) !== 101/*e*/)
+        return false;
+      switch (source.charCodeAt(pos - 3)) {
+        case 99/*c*/:
+          // instanceof
+          return readPrecedingKeyword(pos - 4, 'instan');
+        case 112/*p*/:
+          // typeof
+          return readPrecedingKeyword(pos - 4, 'ty');
+        default:
+          return false;
+      }
+    case 110/*n*/:
+      // in, return
+      return readPrecedingKeyword1(pos - 1, 105/*i*/) || readPrecedingKeyword(pos - 1, 'retur');
+    case 111/*o*/:
+      // do
+      return readPrecedingKeyword1(pos - 1, 100/*d*/);
+    case 114/*r*/:
+      // debugger
+      return readPrecedingKeyword(pos - 1, 'debugge');
+    case 116/*t*/:
+      // await
+      return readPrecedingKeyword(pos - 1, 'awai');
+    case 119/*w*/:
+      switch (source.charCodeAt(pos - 1)) {
+        case 101/*e*/:
+          // new
+          return readPrecedingKeyword1(pos - 2, 110/*n*/);
+        case 111/*o*/:
+          // throw
+          return readPrecedingKeyword(pos - 2, 'thr');
+        default:
+          return false;
+      }
+  }
+  return false;
+}
+
+function isParenKeyword (curPos) {
+  return source.charCodeAt(curPos) === 101/*e*/ && source.startsWith('whil', curPos - 4) ||
+      source.charCodeAt(curPos) === 114/*r*/ && source.startsWith('fo', curPos - 2) ||
+      source.charCodeAt(curPos - 1) === 105/*i*/ && source.charCodeAt(curPos) === 102/*f*/;
+}
+
+function isPunctuator (ch) {
+  // 23 possible punctuator endings: !%&()*+,-./:;<=>?[]^{}|~
+  return ch === 33/*!*/ || ch === 37/*%*/ || ch === 38/*&*/ ||
+    ch > 39 && ch < 48 || ch > 57 && ch < 64 ||
+    ch === 91/*[*/ || ch === 93/*]*/ || ch === 94/*^*/ ||
+    ch > 122 && ch < 127;
+}
+
+function isExpressionPunctuator (ch) {
+  // 20 possible expression endings: !%&(*+,-.:;<=>?[^{|~
+  return ch === 33/*!*/ || ch === 37/*%*/ || ch === 38/*&*/ ||
+    ch > 39 && ch < 47 && ch !== 41 || ch > 57 && ch < 64 ||
+    ch === 91/*[*/ || ch === 94/*^*/ || ch > 122 && ch < 127 && ch !== 125/*}*/;
+}
+
+/** @param {number} curPos */
+function precedingToken (curPos) {
+  while (curPos >= 0) {
+    while (isBrOrWs(source.charCodeAt(curPos))) curPos--;
+    if (source.charCodeAt(curPos) !== 47/*/*/ || source.charCodeAt(curPos - 1) !== 42/***/)
+      return curPos;
+    curPos = source.lastIndexOf('/*', curPos - 2) - 1;
+  }
+  return -1;
+}
+
+/**
+ * @param {number} curPos
+ * @param {number} depth
+ */
+function isStatementBrace (curPos, depth) {
+  while (curPos >= 0) {
+    const ch = source.charCodeAt(curPos);
+    if (ch === 123/*{*/ && depth) {
+      curPos = openTokenPosStack[--depth];
+      continue;
+    }
+    if (ch !== 58/*:*/)
+      return ch === 125/*}*/ || isExpressionTerminator(curPos);
+    curPos = precedingToken(curPos - 1);
+    let start = curPos;
+    let identifierStart = false;
+    const quote = source.charCodeAt(start);
+    if (quote === 39/*'*/ || quote === 34/*\"*/) {
+      while (--start >= 0) {
+        if (source.charCodeAt(start) !== quote) continue;
+        let before = start;
+        while (source.charCodeAt(before - 1) === 92/*\\*/) before--;
+        if ((start - before) % 2 === 0) break;
+      }
+      start--;
+    }
+    else {
+      while (start >= 0 && isIdentifierChar(codePointAtLast(start), true)) {
+        const codePoint = codePointAtLast(start);
+        identifierStart = isIdentifierStart(codePoint, true);
+        start -= codePointLen(codePoint);
+      }
+    }
+    curPos = precedingToken(start);
+    if (source.charCodeAt(curPos) === 43/*+*/ || source.charCodeAt(curPos) === 45/*-*/)
+      curPos = precedingToken(curPos - 1);
+    if (curPos >= 3 && source.startsWith('case', curPos - 3) &&
+        (curPos === 3 || !isIdentifierChar(codePointAtLast(curPos - 4), true) && source.charCodeAt(curPos - 4) !== 46/*.*/))
+      return true;
+    if (!identifierStart)
+      return false;
+  }
+  return true;
+}
+
+function isExpressionTerminator (curPos) {
+  // detects:
+  // => ; ) finally catch else
+  // as all of these followed by a { will indicate a statement brace
+  switch (source.charCodeAt(curPos)) {
+    case 62/*>*/:
+      return source.charCodeAt(curPos - 1) === 61/*=*/;
+    case 59/*;*/:
+    case 41/*)*/:
+      return true;
+    case 104/*h*/:
+      return source.startsWith('catc', curPos - 4);
+    case 121/*y*/:
+      return source.startsWith('finall', curPos - 6);
+    case 101/*e*/:
+      return source.startsWith('els', curPos - 3);
+  }
+  return false;
+}
+
+const initPromise = Promise.resolve();
+
+module.exports.init = () => initPromise;
+module.exports.initSync = () => {};
+module.exports.parse = parseCJS;
+"
+}
+
+pub fn minimatch() -> String {
+  "\"use strict\";
+
+// the glob patterns that fs.glob and path.matchesGlob take: minimatch, as node
+// ships it. Copyright (c) 2011-2026 Isaac Z. Schlueter and Contributors, under
+// the Blue Oak Model License: https://blueoakcouncil.org/license/1.0.0
+
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __commonJS = (cb, mod) => function __require() {
+  try {
+    return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+  } catch (e) {
+    throw mod = 0, e;
+  }
+};
+
+// node_modules/balanced-match/dist/commonjs/index.js
+var require_commonjs = __commonJS({
+  \"node_modules/balanced-match/dist/commonjs/index.js\"(exports2) {
+    \"use strict\";
+    Object.defineProperty(exports2, \"__esModule\", { value: true });
+    exports2.range = exports2.balanced = void 0;
+    var balanced = (a, b, str) => {
+      const ma = a instanceof RegExp ? maybeMatch(a, str) : a;
+      const mb = b instanceof RegExp ? maybeMatch(b, str) : b;
+      const r = ma !== null && mb != null && (0, exports2.range)(ma, mb, str);
+      return r && {
+        start: r[0],
+        end: r[1],
+        pre: str.slice(0, r[0]),
+        body: str.slice(r[0] + ma.length, r[1]),
+        post: str.slice(r[1] + mb.length)
+      };
+    };
+    exports2.balanced = balanced;
+    var maybeMatch = (reg, str) => {
+      const m = str.match(reg);
+      return m ? m[0] : null;
+    };
+    var range = (a, b, str) => {
+      let begs, beg, left, right = void 0, result;
+      let ai = str.indexOf(a);
+      let bi = str.indexOf(b, ai + 1);
+      let i = ai;
+      if (ai >= 0 && bi > 0) {
+        if (a === b) {
+          return [ai, bi];
+        }
+        begs = [];
+        left = str.length;
+        while (i >= 0 && !result) {
+          if (i === ai) {
+            begs.push(i);
+            ai = str.indexOf(a, i + 1);
+          } else if (begs.length === 1) {
+            const r = begs.pop();
+            if (r !== void 0)
+              result = [r, bi];
+          } else {
+            beg = begs.pop();
+            if (beg !== void 0 && beg < left) {
+              left = beg;
+              right = bi;
+            }
+            bi = str.indexOf(b, i + 1);
+          }
+          i = ai < bi && ai >= 0 ? ai : bi;
+        }
+        if (begs.length && right !== void 0) {
+          result = [left, right];
+        }
+      }
+      return result;
+    };
+    exports2.range = range;
+  }
+});
+
+// node_modules/brace-expansion/dist/commonjs/index.js
+var require_commonjs2 = __commonJS({
+  \"node_modules/brace-expansion/dist/commonjs/index.js\"(exports2) {
+    \"use strict\";
+    Object.defineProperty(exports2, \"__esModule\", { value: true });
+    exports2.EXPANSION_MAX_LENGTH = exports2.EXPANSION_MAX = void 0;
+    exports2.expand = expand;
+    var balanced_match_1 = require_commonjs();
+    var escSlash = \"\\0SLASH\" + Math.random() + \"\\0\";
+    var escOpen = \"\\0OPEN\" + Math.random() + \"\\0\";
+    var escClose = \"\\0CLOSE\" + Math.random() + \"\\0\";
+    var escComma = \"\\0COMMA\" + Math.random() + \"\\0\";
+    var escPeriod = \"\\0PERIOD\" + Math.random() + \"\\0\";
+    var escSlashPattern = new RegExp(escSlash, \"g\");
+    var escOpenPattern = new RegExp(escOpen, \"g\");
+    var escClosePattern = new RegExp(escClose, \"g\");
+    var escCommaPattern = new RegExp(escComma, \"g\");
+    var escPeriodPattern = new RegExp(escPeriod, \"g\");
+    var slashPattern = /\\\\\\\\/g;
+    var openPattern = /\\\\{/g;
+    var closePattern = /\\\\}/g;
+    var commaPattern = /\\\\,/g;
+    var periodPattern = /\\\\\\./g;
+    exports2.EXPANSION_MAX = 1e5;
+    exports2.EXPANSION_MAX_LENGTH = 4e6;
+    function numeric(str) {
+      return !isNaN(str) ? parseInt(str, 10) : str.charCodeAt(0);
+    }
+    function escapeBraces(str) {
+      return str.replace(slashPattern, escSlash).replace(openPattern, escOpen).replace(closePattern, escClose).replace(commaPattern, escComma).replace(periodPattern, escPeriod);
+    }
+    function unescapeBraces(str) {
+      return str.replace(escSlashPattern, \"\\\\\").replace(escOpenPattern, \"{\").replace(escClosePattern, \"}\").replace(escCommaPattern, \",\").replace(escPeriodPattern, \".\");
+    }
+    function parseCommaParts(str) {
+      if (!str) {
+        return [\"\"];
+      }
+      const parts = [];
+      const m = (0, balanced_match_1.balanced)(\"{\", \"}\", str);
+      if (!m) {
+        return str.split(\",\");
+      }
+      const { pre, body, post } = m;
+      const p = pre.split(\",\");
+      p[p.length - 1] += \"{\" + body + \"}\";
+      const postParts = parseCommaParts(post);
+      if (post.length) {
+        ;
+        p[p.length - 1] += postParts.shift();
+        p.push.apply(p, postParts);
+      }
+      parts.push.apply(parts, p);
+      return parts;
+    }
+    function expand(str, options = {}) {
+      if (!str) {
+        return [];
+      }
+      const { max = exports2.EXPANSION_MAX, maxLength = exports2.EXPANSION_MAX_LENGTH } = options;
+      if (str.slice(0, 2) === \"{}\") {
+        str = \"\\\\{\\\\}\" + str.slice(2);
+      }
+      return expand_(escapeBraces(str), max, maxLength, true).map(unescapeBraces);
+    }
+    function embrace(str) {
+      return \"{\" + str + \"}\";
+    }
+    function isPadded(el) {
+      return /^-?0\\d/.test(el);
+    }
+    function lte(i, y) {
+      return i <= y;
+    }
+    function gte(i, y) {
+      return i >= y;
+    }
+    function combine(acc, pre, values, max, maxLength, dropEmpties) {
+      const out = [];
+      let length = 0;
+      for (let a = 0; a < acc.length; a++) {
+        for (let v = 0; v < values.length; v++) {
+          if (out.length >= max)
+            return out;
+          const expansion = acc[a] + pre + values[v];
+          if (dropEmpties && !expansion)
+            continue;
+          if (length + expansion.length > maxLength)
+            return out;
+          out.push(expansion);
+          length += expansion.length;
+        }
+      }
+      return out;
+    }
+    function expandSequence(body, isAlphaSequence, max, maxLength) {
+      const n = body.split(/\\.\\./);
+      const N = [];
+      if (n[0] === void 0 || n[1] === void 0) {
+        return N;
+      }
+      const x = numeric(n[0]);
+      const y = numeric(n[1]);
+      const width = Math.max(n[0].length, n[1].length);
+      let incr = n.length === 3 && n[2] !== void 0 ? Math.max(Math.abs(numeric(n[2])), 1) : 1;
+      let test = lte;
+      const reverse = y < x;
+      if (reverse) {
+        incr *= -1;
+        test = gte;
+      }
+      const pad = n.some(isPadded);
+      let length = 0;
+      for (let i = x; test(i, y) && N.length < max; i += incr) {
+        let c;
+        if (isAlphaSequence) {
+          c = String.fromCharCode(i);
+          if (c === \"\\\\\") {
+            c = \"\";
+          }
+        } else {
+          c = String(i);
+          if (pad) {
+            const need = width - c.length;
+            if (need > 0) {
+              const z = new Array(need + 1).join(\"0\");
+              if (i < 0) {
+                c = \"-\" + z + c.slice(1);
+              } else {
+                c = z + c;
+              }
+            }
+          }
+        }
+        if (length + c.length > maxLength)
+          break;
+        N.push(c);
+        length += c.length;
+      }
+      return N;
+    }
+    function expand_(str, max, maxLength, isTop) {
+      let acc = [\"\"];
+      let dropEmpties = false;
+      let firstGroup = true;
+      for (; ; ) {
+        const m = (0, balanced_match_1.balanced)(\"{\", \"}\", str);
+        if (!m) {
+          return combine(acc, str, [\"\"], max, maxLength, dropEmpties);
+        }
+        const pre = m.pre;
+        if (/\\$$/.test(pre)) {
+          acc = combine(acc, pre + \"{\" + m.body + \"}\", [\"\"], max, maxLength, dropEmpties && !m.post.length);
+          firstGroup = false;
+          if (!m.post.length)
+            break;
+          str = m.post;
+          continue;
+        }
+        const isNumericSequence = /^-?\\d+\\.\\.-?\\d+(?:\\.\\.-?\\d+)?$/.test(m.body);
+        const isAlphaSequence = /^[a-zA-Z]\\.\\.[a-zA-Z](?:\\.\\.-?\\d+)?$/.test(m.body);
+        const isSequence = isNumericSequence || isAlphaSequence;
+        const isOptions = m.body.indexOf(\",\") >= 0;
+        if (!isSequence && !isOptions) {
+          if (m.post.match(/,(?!,).*\\}/)) {
+            str = m.pre + \"{\" + m.body + escClose + m.post;
+            isTop = true;
+            continue;
+          }
+          return combine(acc, pre + \"{\" + m.body + \"}\" + m.post, [\"\"], max, maxLength, dropEmpties);
+        }
+        if (firstGroup) {
+          dropEmpties = isTop && !isSequence;
+          firstGroup = false;
+        }
+        let values;
+        if (isSequence) {
+          values = expandSequence(m.body, isAlphaSequence, max, maxLength);
+        } else {
+          let n = parseCommaParts(m.body);
+          if (n.length === 1 && n[0] !== void 0) {
+            n = expand_(n[0], max, maxLength, false).map(embrace);
+            if (n.length === 1) {
+              acc = combine(acc, pre + n[0], [\"\"], max, maxLength, dropEmpties && !m.post.length);
+              if (!m.post.length)
+                break;
+              str = m.post;
+              continue;
+            }
+          }
+          let dropsEmpties = dropEmpties && !m.post.length && !pre;
+          for (let d = 0; dropsEmpties && d < acc.length; d++) {
+            if (acc[d]) {
+              dropsEmpties = false;
+            }
+          }
+          values = [];
+          let valuesLength = 0;
+          outer: for (let j = 0; j < n.length; j++) {
+            const expanded = expand_(n[j], max, maxLength, false);
+            for (let k = 0; k < expanded.length; k++) {
+              const v = expanded[k];
+              if (dropsEmpties && !v)
+                continue;
+              if (values.length >= max || valuesLength + v.length > maxLength) {
+                break outer;
+              }
+              values.push(v);
+              valuesLength += v.length;
+            }
+          }
+        }
+        acc = combine(acc, pre, values, max, maxLength, dropEmpties && !m.post.length);
+        if (!m.post.length)
+          break;
+        str = m.post;
+      }
+      return acc;
+    }
+  }
+});
+
+// dist/commonjs/assert-valid-pattern.js
+var require_assert_valid_pattern = __commonJS({
+  \"dist/commonjs/assert-valid-pattern.js\"(exports2) {
+    \"use strict\";
+    Object.defineProperty(exports2, \"__esModule\", { value: true });
+    exports2.assertValidPattern = void 0;
+    var MAX_PATTERN_LENGTH = 1024 * 64;
+    var assertValidPattern = (pattern) => {
+      if (typeof pattern !== \"string\") {
+        throw new TypeError(\"invalid pattern\");
+      }
+      if (pattern.length > MAX_PATTERN_LENGTH) {
+        throw new TypeError(\"pattern is too long\");
+      }
+    };
+    exports2.assertValidPattern = assertValidPattern;
+  }
+});
+
+// dist/commonjs/brace-expressions.js
+var require_brace_expressions = __commonJS({
+  \"dist/commonjs/brace-expressions.js\"(exports2) {
+    \"use strict\";
+    Object.defineProperty(exports2, \"__esModule\", { value: true });
+    exports2.parseClass = void 0;
+    var posixClasses = {
+      \"[:alnum:]\": [\"\\\\p{L}\\\\p{Nl}\\\\p{Nd}\", true],
+      \"[:alpha:]\": [\"\\\\p{L}\\\\p{Nl}\", true],
+      \"[:ascii:]\": [\"\\\\x00-\\\\x7f\", false],
+      \"[:blank:]\": [\"\\\\p{Zs}\\\\t\", true],
+      \"[:cntrl:]\": [\"\\\\p{Cc}\", true],
+      \"[:digit:]\": [\"\\\\p{Nd}\", true],
+      \"[:graph:]\": [\"\\\\p{Z}\\\\p{C}\", true, true],
+      \"[:lower:]\": [\"\\\\p{Ll}\", true],
+      \"[:print:]\": [\"\\\\p{C}\", true],
+      \"[:punct:]\": [\"\\\\p{P}\", true],
+      \"[:space:]\": [\"\\\\p{Z}\\\\t\\\\r\\\\n\\\\v\\\\f\", true],
+      \"[:upper:]\": [\"\\\\p{Lu}\", true],
+      \"[:word:]\": [\"\\\\p{L}\\\\p{Nl}\\\\p{Nd}\\\\p{Pc}\", true],
+      \"[:xdigit:]\": [\"A-Fa-f0-9\", false]
+    };
+    var braceEscape = (s) => s.replace(/[[\\]\\\\-]/g, \"\\\\$&\");
+    var regexpEscape = (s) => s.replace(/[-[\\]{}()*+?.,\\\\^$|#\\s]/g, \"\\\\$&\");
+    var rangesToString = (ranges) => ranges.join(\"\");
+    var parseClass = (glob, position) => {
+      const pos = position;
+      if (glob.charAt(pos) !== \"[\") {
+        throw new Error(\"not in a brace expression\");
+      }
+      const ranges = [];
+      const negs = [];
+      let i = pos + 1;
+      let sawStart = false;
+      let uflag = false;
+      let escaping = false;
+      let negate = false;
+      let endPos = pos;
+      let rangeStart = \"\";
+      WHILE: while (i < glob.length) {
+        const c = glob.charAt(i);
+        if ((c === \"!\" || c === \"^\") && i === pos + 1) {
+          negate = true;
+          i++;
+          continue;
+        }
+        if (c === \"]\" && sawStart && !escaping) {
+          endPos = i + 1;
+          break;
+        }
+        sawStart = true;
+        if (c === \"\\\\\") {
+          if (!escaping) {
+            escaping = true;
+            i++;
+            continue;
+          }
+        }
+        if (c === \"[\" && !escaping) {
+          for (const [cls, [unip, u, neg]] of Object.entries(posixClasses)) {
+            if (glob.startsWith(cls, i)) {
+              if (rangeStart) {
+                return [\"$.\", false, glob.length - pos, true];
+              }
+              i += cls.length;
+              if (neg)
+                negs.push(unip);
+              else
+                ranges.push(unip);
+              uflag = uflag || u;
+              continue WHILE;
+            }
+          }
+        }
+        escaping = false;
+        if (rangeStart) {
+          if (c > rangeStart) {
+            ranges.push(braceEscape(rangeStart) + \"-\" + braceEscape(c));
+          } else if (c === rangeStart) {
+            ranges.push(braceEscape(c));
+          }
+          rangeStart = \"\";
+          i++;
+          continue;
+        }
+        if (glob.startsWith(\"-]\", i + 1)) {
+          ranges.push(braceEscape(c + \"-\"));
+          i += 2;
+          continue;
+        }
+        if (glob.startsWith(\"-\", i + 1)) {
+          rangeStart = c;
+          i += 2;
+          continue;
+        }
+        ranges.push(braceEscape(c));
+        i++;
+      }
+      if (endPos < i) {
+        return [\"\", false, 0, false];
+      }
+      if (!ranges.length && !negs.length) {
+        return [\"$.\", false, glob.length - pos, true];
+      }
+      if (negs.length === 0 && ranges.length === 1 && /^\\\\?.$/.test(ranges[0]) && !negate) {
+        const r = ranges[0].length === 2 ? ranges[0].slice(-1) : ranges[0];
+        return [regexpEscape(r), false, endPos - pos, false];
+      }
+      const sranges = \"[\" + (negate ? \"^\" : \"\") + rangesToString(ranges) + \"]\";
+      const snegs = \"[\" + (negate ? \"\" : \"^\") + rangesToString(negs) + \"]\";
+      const comb = ranges.length && negs.length ? \"(\" + sranges + \"|\" + snegs + \")\" : ranges.length ? sranges : snegs;
+      return [comb, uflag, endPos - pos, true];
+    };
+    exports2.parseClass = parseClass;
+  }
+});
+
+// dist/commonjs/unescape.js
+var require_unescape = __commonJS({
+  \"dist/commonjs/unescape.js\"(exports2) {
+    \"use strict\";
+    Object.defineProperty(exports2, \"__esModule\", { value: true });
+    exports2.unescape = void 0;
+    var unescape = (s, { windowsPathsNoEscape = false, magicalBraces = true } = {}) => {
+      if (magicalBraces) {
+        return windowsPathsNoEscape ? s.replace(/\\[([^/\\\\])\\]/g, \"$1\") : s.replace(/((?!\\\\).|^)\\[([^/\\\\])\\]/g, \"$1$2\").replace(/\\\\([^/])/g, \"$1\");
+      }
+      return windowsPathsNoEscape ? s.replace(/\\[([^/\\\\{}])\\]/g, \"$1\") : s.replace(/((?!\\\\).|^)\\[([^/\\\\{}])\\]/g, \"$1$2\").replace(/\\\\([^/{}])/g, \"$1\");
+    };
+    exports2.unescape = unescape;
+  }
+});
+
+// dist/commonjs/ast.js
+var require_ast = __commonJS({
+  \"dist/commonjs/ast.js\"(exports2) {
+    \"use strict\";
+    var _a;
+    Object.defineProperty(exports2, \"__esModule\", { value: true });
+    exports2.AST = void 0;
+    var brace_expressions_js_1 = require_brace_expressions();
+    var unescape_js_12 = require_unescape();
+    var types = /* @__PURE__ */ new Set([\"!\", \"?\", \"+\", \"*\", \"@\"]);
+    var isExtglobType = (c) => types.has(c);
+    var isExtglobAST = (c) => isExtglobType(c.type);
+    var adoptionMap = /* @__PURE__ */ new Map([
+      [\"!\", [\"@\"]],
+      [\"?\", [\"?\", \"@\"]],
+      [\"@\", [\"@\"]],
+      [\"*\", [\"*\", \"+\", \"?\", \"@\"]],
+      [\"+\", [\"+\", \"@\"]]
+    ]);
+    var adoptionWithSpaceMap = /* @__PURE__ */ new Map([
+      [\"!\", [\"?\"]],
+      [\"@\", [\"?\"]],
+      [\"+\", [\"?\", \"*\"]]
+    ]);
+    var adoptionAnyMap = /* @__PURE__ */ new Map([
+      [\"!\", [\"?\", \"@\"]],
+      [\"?\", [\"?\", \"@\"]],
+      [\"@\", [\"?\", \"@\"]],
+      [\"*\", [\"*\", \"+\", \"?\", \"@\"]],
+      [\"+\", [\"+\", \"@\", \"?\", \"*\"]]
+    ]);
+    var usurpMap = /* @__PURE__ */ new Map([
+      [\"!\", /* @__PURE__ */ new Map([[\"!\", \"@\"]])],
+      [
+        \"?\",
+        /* @__PURE__ */ new Map([
+          [\"*\", \"*\"],
+          [\"+\", \"*\"]
+        ])
+      ],
+      [
+        \"@\",
+        /* @__PURE__ */ new Map([
+          [\"!\", \"!\"],
+          [\"?\", \"?\"],
+          [\"@\", \"@\"],
+          [\"*\", \"*\"],
+          [\"+\", \"+\"]
+        ])
+      ],
+      [
+        \"+\",
+        /* @__PURE__ */ new Map([
+          [\"?\", \"*\"],
+          [\"*\", \"*\"]
+        ])
+      ]
+    ]);
+    var startNoTraversal = \"(?!(?:^|/)\\\\.\\\\.?(?:$|/))\";
+    var startNoDot = \"(?!\\\\.)\";
+    var addPatternStart = /* @__PURE__ */ new Set([\"[\", \".\"]);
+    var justDots = /* @__PURE__ */ new Set([\"..\", \".\"]);
+    var reSpecials = new Set(\"().*{}+?[]^$\\\\!\");
+    var regExpEscape2 = (s) => s.replace(/[-[\\]{}()*+?.,\\\\^$|#\\s]/g, \"\\\\$&\");
+    var qmark2 = \"[^/]\";
+    var star2 = qmark2 + \"*?\";
+    var starNoEmpty = qmark2 + \"+?\";
+    var ID = 0;
+    var AST = class {
+      type;
+      #root;
+      #hasMagic;
+      #uflag = false;
+      #parts = [];
+      #parent;
+      #parentIndex;
+      #negs;
+      #filledNegs = false;
+      #options;
+      #toString;
+      // set to true if it's an extglob with no children
+      // (which really means one child of '')
+      #emptyExt = false;
+      id = ++ID;
+      get depth() {
+        return (this.#parent?.depth ?? -1) + 1;
+      }
+      [/* @__PURE__ */ Symbol.for(\"nodejs.util.inspect.custom\")]() {
+        return {
+          \"@@type\": \"AST\",
+          id: this.id,
+          type: this.type,
+          root: this.#root.id,
+          parent: this.#parent?.id,
+          depth: this.depth,
+          partsLength: this.#parts.length,
+          parts: this.#parts
+        };
+      }
+      constructor(type, parent, options = {}) {
+        this.type = type;
+        if (type)
+          this.#hasMagic = true;
+        this.#parent = parent;
+        this.#root = this.#parent ? this.#parent.#root : this;
+        this.#options = this.#root === this ? options : this.#root.#options;
+        this.#negs = this.#root === this ? [] : this.#root.#negs;
+        if (type === \"!\" && !this.#root.#filledNegs)
+          this.#negs.push(this);
+        this.#parentIndex = this.#parent ? this.#parent.#parts.length : 0;
+      }
+      get hasMagic() {
+        if (this.#hasMagic !== void 0)
+          return this.#hasMagic;
+        for (const p of this.#parts) {
+          if (typeof p === \"string\")
+            continue;
+          if (p.type || p.hasMagic)
+            return this.#hasMagic = true;
+        }
+        return this.#hasMagic;
+      }
+      // reconstructs the pattern
+      toString() {
+        return this.#toString !== void 0 ? this.#toString : !this.type ? this.#toString = this.#parts.map((p) => String(p)).join(\"\") : this.#toString = this.type + \"(\" + this.#parts.map((p) => String(p)).join(\"|\") + \")\";
+      }
+      #fillNegs() {
+        if (this !== this.#root)
+          throw new Error(\"should only call on root\");
+        if (this.#filledNegs)
+          return this;
+        this.toString();
+        this.#filledNegs = true;
+        let n;
+        while (n = this.#negs.pop()) {
+          if (n.type !== \"!\")
+            continue;
+          let p = n;
+          let pp = p.#parent;
+          while (pp) {
+            for (let i = p.#parentIndex + 1; !pp.type && i < pp.#parts.length; i++) {
+              for (const part of n.#parts) {
+                if (typeof part === \"string\") {
+                  throw new Error(\"string part in extglob AST??\");
+                }
+                part.copyIn(pp.#parts[i]);
+              }
+            }
+            p = pp;
+            pp = p.#parent;
+          }
+        }
+        return this;
+      }
+      push(...parts) {
+        for (const p of parts) {
+          if (p === \"\")
+            continue;
+          if (typeof p !== \"string\" && !(p instanceof _a && p.#parent === this)) {
+            throw new Error(\"invalid part: \" + p);
+          }
+          this.#parts.push(p);
+        }
+      }
+      toJSON() {
+        const ret = this.type === null ? this.#parts.slice().map((p) => typeof p === \"string\" ? p : p.toJSON()) : [this.type, ...this.#parts.map((p) => p.toJSON())];
+        if (this.isStart() && !this.type)
+          ret.unshift([]);
+        if (this.isEnd() && (this === this.#root || this.#root.#filledNegs && this.#parent?.type === \"!\")) {
+          ret.push({});
+        }
+        return ret;
+      }
+      isStart() {
+        if (this.#root === this)
+          return true;
+        if (!this.#parent?.isStart())
+          return false;
+        if (this.#parentIndex === 0)
+          return true;
+        const p = this.#parent;
+        for (let i = 0; i < this.#parentIndex; i++) {
+          const pp = p.#parts[i];
+          if (!(pp instanceof _a && pp.type === \"!\")) {
+            return false;
+          }
+        }
+        return true;
+      }
+      isEnd() {
+        if (this.#root === this)
+          return true;
+        if (this.#parent?.type === \"!\")
+          return true;
+        if (!this.#parent?.isEnd())
+          return false;
+        if (!this.type)
+          return this.#parent?.isEnd();
+        const pl = this.#parent ? this.#parent.#parts.length : 0;
+        return this.#parentIndex === pl - 1;
+      }
+      copyIn(part) {
+        if (typeof part === \"string\")
+          this.push(part);
+        else
+          this.push(part.clone(this));
+      }
+      clone(parent) {
+        const c = new _a(this.type, parent);
+        for (const p of this.#parts) {
+          c.copyIn(p);
+        }
+        return c;
+      }
+      static #parseAST(str, ast, pos, opt, extDepth) {
+        const maxDepth = opt.maxExtglobRecursion ?? 2;
+        let escaping = false;
+        let inBrace = false;
+        let braceStart = -1;
+        let braceNeg = false;
+        if (ast.type === null) {
+          let i2 = pos;
+          let acc2 = \"\";
+          while (i2 < str.length) {
+            const c = str.charAt(i2++);
+            if (escaping || c === \"\\\\\") {
+              escaping = !escaping;
+              acc2 += c;
+              continue;
+            }
+            if (inBrace) {
+              if (i2 === braceStart + 1) {
+                if (c === \"^\" || c === \"!\") {
+                  braceNeg = true;
+                }
+              } else if (c === \"]\" && !(i2 === braceStart + 2 && braceNeg)) {
+                inBrace = false;
+              }
+              acc2 += c;
+              continue;
+            } else if (c === \"[\") {
+              inBrace = true;
+              braceStart = i2;
+              braceNeg = false;
+              acc2 += c;
+              continue;
+            }
+            const doRecurse = !opt.noext && isExtglobType(c) && str.charAt(i2) === \"(\" && extDepth <= maxDepth;
+            if (doRecurse) {
+              ast.push(acc2);
+              acc2 = \"\";
+              const ext2 = new _a(c, ast);
+              i2 = _a.#parseAST(str, ext2, i2, opt, extDepth + 1);
+              ast.push(ext2);
+              continue;
+            }
+            acc2 += c;
+          }
+          ast.push(acc2);
+          return i2;
+        }
+        let i = pos + 1;
+        let part = new _a(null, ast);
+        const parts = [];
+        let acc = \"\";
+        while (i < str.length) {
+          const c = str.charAt(i++);
+          if (escaping || c === \"\\\\\") {
+            escaping = !escaping;
+            acc += c;
+            continue;
+          }
+          if (inBrace) {
+            if (i === braceStart + 1) {
+              if (c === \"^\" || c === \"!\") {
+                braceNeg = true;
+              }
+            } else if (c === \"]\" && !(i === braceStart + 2 && braceNeg)) {
+              inBrace = false;
+            }
+            acc += c;
+            continue;
+          } else if (c === \"[\") {
+            inBrace = true;
+            braceStart = i;
+            braceNeg = false;
+            acc += c;
+            continue;
+          }
+          const doRecurse = !opt.noext && isExtglobType(c) && str.charAt(i) === \"(\" && /* c8 ignore start - the maxDepth is sufficient here */
+          (extDepth <= maxDepth || ast && ast.#canAdoptType(c));
+          if (doRecurse) {
+            const depthAdd = ast && ast.#canAdoptType(c) ? 0 : 1;
+            part.push(acc);
+            acc = \"\";
+            const ext2 = new _a(c, part);
+            part.push(ext2);
+            i = _a.#parseAST(str, ext2, i, opt, extDepth + depthAdd);
+            continue;
+          }
+          if (c === \"|\") {
+            part.push(acc);
+            acc = \"\";
+            parts.push(part);
+            part = new _a(null, ast);
+            continue;
+          }
+          if (c === \")\") {
+            if (acc === \"\" && ast.#parts.length === 0) {
+              ast.#emptyExt = true;
+            }
+            part.push(acc);
+            acc = \"\";
+            ast.push(...parts, part);
+            return i;
+          }
+          acc += c;
+        }
+        ast.type = null;
+        ast.#hasMagic = void 0;
+        ast.#parts = [str.substring(pos - 1)];
+        return i;
+      }
+      #canAdoptWithSpace(child) {
+        return this.#canAdopt(child, adoptionWithSpaceMap);
+      }
+      #canAdopt(child, map = adoptionMap) {
+        if (!child || typeof child !== \"object\" || child.type !== null || child.#parts.length !== 1 || this.type === null) {
+          return false;
+        }
+        const gc = child.#parts[0];
+        if (!gc || typeof gc !== \"object\" || gc.type === null) {
+          return false;
+        }
+        return this.#canAdoptType(gc.type, map);
+      }
+      #canAdoptType(c, map = adoptionAnyMap) {
+        return !!map.get(this.type)?.includes(c);
+      }
+      #adoptWithSpace(child, index) {
+        const gc = child.#parts[0];
+        const blank = new _a(null, gc, this.options);
+        blank.#parts.push(\"\");
+        gc.push(blank);
+        this.#adopt(child, index);
+      }
+      #adopt(child, index) {
+        const gc = child.#parts[0];
+        this.#parts.splice(index, 1, ...gc.#parts);
+        for (const p of gc.#parts) {
+          if (typeof p === \"object\")
+            p.#parent = this;
+        }
+        this.#toString = void 0;
+      }
+      #canUsurpType(c) {
+        const m = usurpMap.get(this.type);
+        return !!m?.has(c);
+      }
+      #canUsurp(child) {
+        if (!child || typeof child !== \"object\" || child.type !== null || child.#parts.length !== 1 || this.type === null || this.#parts.length !== 1) {
+          return false;
+        }
+        const gc = child.#parts[0];
+        if (!gc || typeof gc !== \"object\" || gc.type === null) {
+          return false;
+        }
+        return this.#canUsurpType(gc.type);
+      }
+      #usurp(child) {
+        const m = usurpMap.get(this.type);
+        const gc = child.#parts[0];
+        const nt = m?.get(gc.type);
+        if (!nt)
+          return false;
+        this.#parts = gc.#parts;
+        for (const p of this.#parts) {
+          if (typeof p === \"object\") {
+            p.#parent = this;
+          }
+        }
+        this.type = nt;
+        this.#toString = void 0;
+        this.#emptyExt = false;
+      }
+      static fromGlob(pattern, options = {}) {
+        const ast = new _a(null, void 0, options);
+        _a.#parseAST(pattern, ast, 0, options, 0);
+        return ast;
+      }
+      // returns the regular expression if there's magic, or the unescaped
+      // string if not.
+      toMMPattern() {
+        if (this !== this.#root)
+          return this.#root.toMMPattern();
+        const glob = this.toString();
+        const [re, body, hasMagic, uflag] = this.toRegExpSource();
+        const anyMagic = hasMagic || this.#hasMagic || this.#options.nocase && !this.#options.nocaseMagicOnly && glob.toUpperCase() !== glob.toLowerCase();
+        if (!anyMagic) {
+          return body;
+        }
+        const flags = (this.#options.nocase ? \"i\" : \"\") + (uflag ? \"u\" : \"\");
+        return Object.assign(new RegExp(`^${re}$`, flags), {
+          _src: re,
+          _glob: glob
+        });
+      }
+      get options() {
+        return this.#options;
+      }
+      // returns the string match, the regexp source, whether there's magic
+      // in the regexp (so a regular expression is required) and whether or
+      // not the uflag is needed for the regular expression (for posix classes)
+      // TODO: instead of injecting the start/end at this point, just return
+      // the BODY of the regexp, along with the start/end portions suitable
+      // for binding the start/end in either a joined full-path makeRe context
+      // (where we bind to (^|/), or a standalone matchPart context (where
+      // we bind to ^, and not /).  Otherwise slashes get duped!
+      //
+      // In part-matching mode, the start is:
+      // - if not isStart: nothing
+      // - if traversal possible, but not allowed: ^(?!\\.\\.?$)
+      // - if dots allowed or not possible: ^
+      // - if dots possible and not allowed: ^(?!\\.)
+      // end is:
+      // - if not isEnd(): nothing
+      // - else: $
+      //
+      // In full-path matching mode, we put the slash at the START of the
+      // pattern, so start is:
+      // - if first pattern: same as part-matching mode
+      // - if not isStart(): nothing
+      // - if traversal possible, but not allowed: /(?!\\.\\.?(?:$|/))
+      // - if dots allowed or not possible: /
+      // - if dots possible and not allowed: /(?!\\.)
+      // end is:
+      // - if last pattern, same as part-matching mode
+      // - else nothing
+      //
+      // Always put the (?:$|/) on negated tails, though, because that has to be
+      // there to bind the end of the negated pattern portion, and it's easier to
+      // just stick it in now rather than try to inject it later in the middle of
+      // the pattern.
+      //
+      // We can just always return the same end, and leave it up to the caller
+      // to know whether it's going to be used joined or in parts.
+      // And, if the start is adjusted slightly, can do the same there:
+      // - if not isStart: nothing
+      // - if traversal possible, but not allowed: (?:/|^)(?!\\.\\.?$)
+      // - if dots allowed or not possible: (?:/|^)
+      // - if dots possible and not allowed: (?:/|^)(?!\\.)
+      //
+      // But it's better to have a simpler binding without a conditional, for
+      // performance, so probably better to return both start options.
+      //
+      // Then the caller just ignores the end if it's not the first pattern,
+      // and the start always gets applied.
+      //
+      // But that's always going to be $ if it's the ending pattern, or nothing,
+      // so the caller can just attach $ at the end of the pattern when building.
+      //
+      // So the todo is:
+      // - better detect what kind of start is needed
+      // - return both flavors of starting pattern
+      // - attach $ at the end of the pattern when creating the actual RegExp
+      //
+      // Ah, but wait, no, that all only applies to the root when the first pattern
+      // is not an extglob. If the first pattern IS an extglob, then we need all
+      // that dot prevention biz to live in the extglob portions, because eg
+      // +(*|.x*) can match .xy but not .yx.
+      //
+      // So, return the two flavors if it's #root and the first child is not an
+      // AST, otherwise leave it to the child AST to handle it, and there,
+      // use the (?:^|/) style of start binding.
+      //
+      // Even simplified further:
+      // - Since the start for a join is eg /(?!\\.) and the start for a part
+      // is ^(?!\\.), we can just prepend (?!\\.) to the pattern (either root
+      // or start or whatever) and prepend ^ or / at the Regexp construction.
+      toRegExpSource(allowDot) {
+        const dot = allowDot ?? !!this.#options.dot;
+        if (this.#root === this) {
+          this.#flatten();
+          this.#fillNegs();
+        }
+        if (!isExtglobAST(this)) {
+          const noEmpty = this.isStart() && this.isEnd() && !this.#parts.some((s) => typeof s !== \"string\");
+          const src = this.#parts.map((p) => {
+            const [re, _, hasMagic, uflag] = typeof p === \"string\" ? _a.#parseGlob(p, this.#hasMagic, noEmpty) : p.toRegExpSource(allowDot);
+            this.#hasMagic = this.#hasMagic || hasMagic;
+            this.#uflag = this.#uflag || uflag;
+            return re;
+          }).join(\"\");
+          let start2 = \"\";
+          if (this.isStart()) {
+            if (typeof this.#parts[0] === \"string\") {
+              const dotTravAllowed = this.#parts.length === 1 && justDots.has(this.#parts[0]);
+              if (!dotTravAllowed) {
+                const aps = addPatternStart;
+                const needNoTrav = (
+                  // dots are allowed, and the pattern starts with [ or .
+                  dot && aps.has(src.charAt(0)) || // the pattern starts with \\., and then [ or .
+                  src.startsWith(\"\\\\.\") && aps.has(src.charAt(2)) || // the pattern starts with \\.\\., and then [ or .
+                  src.startsWith(\"\\\\.\\\\.\") && aps.has(src.charAt(4))
+                );
+                const needNoDot = !dot && !allowDot && aps.has(src.charAt(0));
+                start2 = needNoTrav ? startNoTraversal : needNoDot ? startNoDot : \"\";
+              }
+            }
+          }
+          let end = \"\";
+          if (this.isEnd() && this.#root.#filledNegs && this.#parent?.type === \"!\") {
+            end = \"(?:$|\\\\/)\";
+          }
+          const final2 = start2 + src + end;
+          return [
+            final2,
+            (0, unescape_js_12.unescape)(src),
+            this.#hasMagic = !!this.#hasMagic,
+            this.#uflag
+          ];
+        }
+        const repeated = this.type === \"*\" || this.type === \"+\";
+        const start = this.type === \"!\" ? \"(?:(?!(?:\" : \"(?:\";
+        let body = this.#partsToRegExp(dot);
+        if (this.isStart() && this.isEnd() && !body && this.type !== \"!\") {
+          const s = this.toString();
+          const me = this;
+          me.#parts = [s];
+          me.type = null;
+          me.#hasMagic = void 0;
+          return [s, (0, unescape_js_12.unescape)(this.toString()), false, false];
+        }
+        let bodyDotAllowed = !repeated || allowDot || dot || !startNoDot ? \"\" : this.#partsToRegExp(true);
+        if (bodyDotAllowed === body) {
+          bodyDotAllowed = \"\";
+        }
+        if (bodyDotAllowed) {
+          body = `(?:${body})(?:${bodyDotAllowed})*?`;
+        }
+        let final = \"\";
+        if (this.type === \"!\" && this.#emptyExt) {
+          final = (this.isStart() && !dot ? startNoDot : \"\") + starNoEmpty;
+        } else {
+          const close = this.type === \"!\" ? (
+            // !() must match something,but !(x) can match ''
+            \"))\" + (this.isStart() && !dot && !allowDot ? startNoDot : \"\") + star2 + \")\"
+          ) : this.type === \"@\" ? \")\" : this.type === \"?\" ? \")?\" : this.type === \"+\" && bodyDotAllowed ? \")\" : this.type === \"*\" && bodyDotAllowed ? `)?` : `)${this.type}`;
+          final = start + body + close;
+        }
+        return [
+          final,
+          (0, unescape_js_12.unescape)(body),
+          this.#hasMagic = !!this.#hasMagic,
+          this.#uflag
+        ];
+      }
+      #flatten() {
+        if (!isExtglobAST(this)) {
+          for (const p of this.#parts) {
+            if (typeof p === \"object\") {
+              p.#flatten();
+            }
+          }
+        } else {
+          let iterations = 0;
+          let done = false;
+          do {
+            done = true;
+            for (let i = 0; i < this.#parts.length; i++) {
+              const c = this.#parts[i];
+              if (typeof c === \"object\") {
+                c.#flatten();
+                if (this.#canAdopt(c)) {
+                  done = false;
+                  this.#adopt(c, i);
+                } else if (this.#canAdoptWithSpace(c)) {
+                  done = false;
+                  this.#adoptWithSpace(c, i);
+                } else if (this.#canUsurp(c)) {
+                  done = false;
+                  this.#usurp(c);
+                }
+              }
+            }
+          } while (!done && ++iterations < 10);
+        }
+        this.#toString = void 0;
+      }
+      #partsToRegExp(dot) {
+        return this.#parts.map((p) => {
+          if (typeof p === \"string\") {
+            throw new Error(\"string type in extglob ast??\");
+          }
+          const [re, _, _hasMagic, uflag] = p.toRegExpSource(dot);
+          this.#uflag = this.#uflag || uflag;
+          return re;
+        }).filter((p) => !(this.isStart() && this.isEnd()) || !!p).join(\"|\");
+      }
+      static #parseGlob(glob, hasMagic, noEmpty = false) {
+        let escaping = false;
+        let re = \"\";
+        let uflag = false;
+        let inStar = false;
+        for (let i = 0; i < glob.length; i++) {
+          const c = glob.charAt(i);
+          if (escaping) {
+            escaping = false;
+            re += (reSpecials.has(c) ? \"\\\\\" : \"\") + c;
+            continue;
+          }
+          if (c === \"*\") {
+            if (inStar)
+              continue;
+            inStar = true;
+            re += noEmpty && /^[*]+$/.test(glob) ? starNoEmpty : star2;
+            hasMagic = true;
+            continue;
+          } else {
+            inStar = false;
+          }
+          if (c === \"\\\\\") {
+            if (i === glob.length - 1) {
+              re += \"\\\\\\\\\";
+            } else {
+              escaping = true;
+            }
+            continue;
+          }
+          if (c === \"[\") {
+            const [src, needUflag, consumed, magic] = (0, brace_expressions_js_1.parseClass)(glob, i);
+            if (consumed) {
+              re += src;
+              uflag = uflag || needUflag;
+              i += consumed - 1;
+              hasMagic = hasMagic || magic;
+              continue;
+            }
+          }
+          if (c === \"?\") {
+            re += qmark2;
+            hasMagic = true;
+            continue;
+          }
+          re += regExpEscape2(c);
+        }
+        return [re, (0, unescape_js_12.unescape)(glob), !!hasMagic, uflag];
+      }
+    };
+    exports2.AST = AST;
+    _a = AST;
+  }
+});
+
+// dist/commonjs/escape.js
+var require_escape = __commonJS({
+  \"dist/commonjs/escape.js\"(exports2) {
+    \"use strict\";
+    Object.defineProperty(exports2, \"__esModule\", { value: true });
+    exports2.escape = void 0;
+    var escape = (s, { windowsPathsNoEscape = false, magicalBraces = false } = {}) => {
+      if (magicalBraces) {
+        return windowsPathsNoEscape ? s.replace(/[?*()[\\]{}]/g, \"[$&]\") : s.replace(/[?*()[\\]\\\\{}]/g, \"\\\\$&\");
+      }
+      return windowsPathsNoEscape ? s.replace(/[?*()[\\]]/g, \"[$&]\") : s.replace(/[?*()[\\]\\\\]/g, \"\\\\$&\");
+    };
+    exports2.escape = escape;
+  }
+});
+
+// dist/commonjs/index.js
+Object.defineProperty(exports, \"__esModule\", { value: true });
+exports.unescape = exports.escape = exports.AST = exports.Minimatch = exports.match = exports.makeRe = exports.braceExpand = exports.defaults = exports.filter = exports.GLOBSTAR = exports.sep = exports.minimatch = void 0;
+var brace_expansion_1 = require_commonjs2();
+var assert_valid_pattern_js_1 = require_assert_valid_pattern();
+var ast_js_1 = require_ast();
+var escape_js_1 = require_escape();
+var unescape_js_1 = require_unescape();
+var minimatch = (p, pattern, options = {}) => {
+  (0, assert_valid_pattern_js_1.assertValidPattern)(pattern);
+  if (!options.nocomment && pattern.charAt(0) === \"#\") {
+    return false;
+  }
+  return new Minimatch(pattern, options).match(p);
+};
+exports.minimatch = minimatch;
+var starDotExtRE = /^\\*+([^+@!?*[(]*)$/;
+var starDotExtTest = (ext2) => (f) => !f.startsWith(\".\") && f.endsWith(ext2);
+var starDotExtTestDot = (ext2) => (f) => f.endsWith(ext2);
+var starDotExtTestNocase = (ext2) => {
+  ext2 = ext2.toLowerCase();
+  return (f) => !f.startsWith(\".\") && f.toLowerCase().endsWith(ext2);
+};
+var starDotExtTestNocaseDot = (ext2) => {
+  ext2 = ext2.toLowerCase();
+  return (f) => f.toLowerCase().endsWith(ext2);
+};
+var starDotStarRE = /^\\*+\\.\\*+$/;
+var starDotStarTest = (f) => !f.startsWith(\".\") && f.includes(\".\");
+var starDotStarTestDot = (f) => f !== \".\" && f !== \"..\" && f.includes(\".\");
+var dotStarRE = /^\\.\\*+$/;
+var dotStarTest = (f) => f !== \".\" && f !== \"..\" && f.startsWith(\".\");
+var starRE = /^\\*+$/;
+var starTest = (f) => f.length !== 0 && !f.startsWith(\".\");
+var starTestDot = (f) => f.length !== 0 && f !== \".\" && f !== \"..\";
+var qmarksRE = /^\\?+([^+@!?*[(]*)?$/;
+var qmarksTestNocase = ([$0, ext2 = \"\"]) => {
+  const noext = qmarksTestNoExt([$0]);
+  if (!ext2)
+    return noext;
+  ext2 = ext2.toLowerCase();
+  return (f) => noext(f) && f.toLowerCase().endsWith(ext2);
+};
+var qmarksTestNocaseDot = ([$0, ext2 = \"\"]) => {
+  const noext = qmarksTestNoExtDot([$0]);
+  if (!ext2)
+    return noext;
+  ext2 = ext2.toLowerCase();
+  return (f) => noext(f) && f.toLowerCase().endsWith(ext2);
+};
+var qmarksTestDot = ([$0, ext2 = \"\"]) => {
+  const noext = qmarksTestNoExtDot([$0]);
+  return !ext2 ? noext : (f) => noext(f) && f.endsWith(ext2);
+};
+var qmarksTest = ([$0, ext2 = \"\"]) => {
+  const noext = qmarksTestNoExt([$0]);
+  return !ext2 ? noext : (f) => noext(f) && f.endsWith(ext2);
+};
+var qmarksTestNoExt = ([$0]) => {
+  const len = $0.length;
+  return (f) => f.length === len && !f.startsWith(\".\");
+};
+var qmarksTestNoExtDot = ([$0]) => {
+  const len = $0.length;
+  return (f) => f.length === len && f !== \".\" && f !== \"..\";
+};
+var defaultPlatform = typeof process === \"object\" && process ? typeof process.env === \"object\" && process.env && process.env.__MINIMATCH_TESTING_PLATFORM__ || process.platform : \"posix\";
+var path = {
+  win32: { sep: \"\\\\\" },
+  posix: { sep: \"/\" }
+};
+exports.sep = defaultPlatform === \"win32\" ? path.win32.sep : path.posix.sep;
+exports.minimatch.sep = exports.sep;
+exports.GLOBSTAR = /* @__PURE__ */ Symbol(\"globstar **\");
+exports.minimatch.GLOBSTAR = exports.GLOBSTAR;
+var qmark = \"[^/]\";
+var star = qmark + \"*?\";
+var twoStarDot = \"(?:(?!(?:\\\\/|^)(?:\\\\.{1,2})($|\\\\/)).)*?\";
+var twoStarNoDot = \"(?:(?!(?:\\\\/|^)\\\\.).)*?\";
+var filter = (pattern, options = {}) => (p) => (0, exports.minimatch)(p, pattern, options);
+exports.filter = filter;
+exports.minimatch.filter = exports.filter;
+var ext = (a, b = {}) => Object.assign({}, a, b);
+var defaults = (def) => {
+  if (!def || typeof def !== \"object\" || !Object.keys(def).length) {
+    return exports.minimatch;
+  }
+  const orig = exports.minimatch;
+  const m = (p, pattern, options = {}) => orig(p, pattern, ext(def, options));
+  return Object.assign(m, {
+    Minimatch: class Minimatch extends orig.Minimatch {
+      constructor(pattern, options = {}) {
+        super(pattern, ext(def, options));
+      }
+      static defaults(options) {
+        return orig.defaults(ext(def, options)).Minimatch;
+      }
+    },
+    AST: class AST extends orig.AST {
+      /* c8 ignore start */
+      constructor(type, parent, options = {}) {
+        super(type, parent, ext(def, options));
+      }
+      /* c8 ignore stop */
+      static fromGlob(pattern, options = {}) {
+        return orig.AST.fromGlob(pattern, ext(def, options));
+      }
+    },
+    unescape: (s, options = {}) => orig.unescape(s, ext(def, options)),
+    escape: (s, options = {}) => orig.escape(s, ext(def, options)),
+    filter: (pattern, options = {}) => orig.filter(pattern, ext(def, options)),
+    defaults: (options) => orig.defaults(ext(def, options)),
+    makeRe: (pattern, options = {}) => orig.makeRe(pattern, ext(def, options)),
+    braceExpand: (pattern, options = {}) => orig.braceExpand(pattern, ext(def, options)),
+    match: (list, pattern, options = {}) => orig.match(list, pattern, ext(def, options)),
+    sep: orig.sep,
+    GLOBSTAR: exports.GLOBSTAR
+  });
+};
+exports.defaults = defaults;
+exports.minimatch.defaults = exports.defaults;
+var braceExpand = (pattern, options = {}) => {
+  (0, assert_valid_pattern_js_1.assertValidPattern)(pattern);
+  if (options.nobrace || !/\\{(?:(?!\\{).)*\\}/.test(pattern)) {
+    return [pattern];
+  }
+  return (0, brace_expansion_1.expand)(pattern, { max: options.braceExpandMax });
+};
+exports.braceExpand = braceExpand;
+exports.minimatch.braceExpand = exports.braceExpand;
+var makeRe = (pattern, options = {}) => new Minimatch(pattern, options).makeRe();
+exports.makeRe = makeRe;
+exports.minimatch.makeRe = exports.makeRe;
+var match = (list, pattern, options = {}) => {
+  const mm = new Minimatch(pattern, options);
+  list = list.filter((f) => mm.match(f));
+  if (mm.options.nonull && !list.length) {
+    list.push(pattern);
+  }
+  return list;
+};
+exports.match = match;
+exports.minimatch.match = exports.match;
+var globMagic = /[?*]|[+@!]\\(.*?\\)|\\[|\\]/;
+var regExpEscape = (s) => s.replace(/[-[\\]{}()*+?.,\\\\^$|#\\s]/g, \"\\\\$&\");
+var Minimatch = class {
+  options;
+  set;
+  pattern;
+  windowsPathsNoEscape;
+  nonegate;
+  negate;
+  comment;
+  empty;
+  preserveMultipleSlashes;
+  partial;
+  globSet;
+  globParts;
+  nocase;
+  isWindows;
+  platform;
+  windowsNoMagicRoot;
+  maxGlobstarRecursion;
+  regexp;
+  constructor(pattern, options = {}) {
+    (0, assert_valid_pattern_js_1.assertValidPattern)(pattern);
+    options = options || {};
+    this.options = options;
+    this.maxGlobstarRecursion = options.maxGlobstarRecursion ?? 200;
+    this.pattern = pattern;
+    this.platform = options.platform || defaultPlatform;
+    this.isWindows = this.platform === \"win32\";
+    const awe = \"allowWindowsEscape\";
+    this.windowsPathsNoEscape = !!options.windowsPathsNoEscape || options[awe] === false;
+    if (this.windowsPathsNoEscape) {
+      this.pattern = this.pattern.replace(/\\\\/g, \"/\");
+    }
+    this.preserveMultipleSlashes = !!options.preserveMultipleSlashes;
+    this.regexp = null;
+    this.negate = false;
+    this.nonegate = !!options.nonegate;
+    this.comment = false;
+    this.empty = false;
+    this.partial = !!options.partial;
+    this.nocase = !!this.options.nocase;
+    this.windowsNoMagicRoot = options.windowsNoMagicRoot !== void 0 ? options.windowsNoMagicRoot : !!(this.isWindows && this.nocase);
+    this.globSet = [];
+    this.globParts = [];
+    this.set = [];
+    this.make();
+  }
+  hasMagic() {
+    if (this.options.magicalBraces && this.set.length > 1) {
+      return true;
+    }
+    for (const pattern of this.set) {
+      for (const part of pattern) {
+        if (typeof part !== \"string\")
+          return true;
+      }
+    }
+    return false;
+  }
+  debug(..._) {
+  }
+  make() {
+    const pattern = this.pattern;
+    const options = this.options;
+    if (!options.nocomment && pattern.charAt(0) === \"#\") {
+      this.comment = true;
+      return;
+    }
+    if (!pattern) {
+      this.empty = true;
+      return;
+    }
+    this.parseNegate();
+    this.globSet = [...new Set(this.braceExpand())];
+    if (options.debug) {
+      this.debug = (...args) => console.error(...args);
+    }
+    this.debug(this.pattern, this.globSet);
+    const rawGlobParts = this.globSet.map((s) => this.slashSplit(s));
+    this.globParts = this.preprocess(rawGlobParts);
+    this.debug(this.pattern, this.globParts);
+    let set = this.globParts.map((s, _, __) => {
+      if (this.isWindows && this.windowsNoMagicRoot) {
+        const isUNC = s[0] === \"\" && s[1] === \"\" && (s[2] === \"?\" || !globMagic.test(s[2])) && !globMagic.test(s[3]);
+        const isDrive = /^[a-z]:/i.test(s[0]);
+        if (isUNC) {
+          return [
+            ...s.slice(0, 4),
+            ...s.slice(4).map((ss) => this.parse(ss))
+          ];
+        } else if (isDrive) {
+          return [s[0], ...s.slice(1).map((ss) => this.parse(ss))];
+        }
+      }
+      return s.map((ss) => this.parse(ss));
+    });
+    this.debug(this.pattern, set);
+    this.set = set.filter((s) => s.indexOf(false) === -1);
+    if (this.isWindows) {
+      for (let i = 0; i < this.set.length; i++) {
+        const p = this.set[i];
+        if (p[0] === \"\" && p[1] === \"\" && this.globParts[i][2] === \"?\" && typeof p[3] === \"string\" && /^[a-z]:$/i.test(p[3])) {
+          p[2] = \"?\";
+        }
+      }
+    }
+    this.debug(this.pattern, this.set);
+  }
+  // various transforms to equivalent pattern sets that are
+  // faster to process in a filesystem walk.  The goal is to
+  // eliminate what we can, and push all ** patterns as far
+  // to the right as possible, even if it increases the number
+  // of patterns that we have to process.
+  preprocess(globParts) {
+    if (this.options.noglobstar) {
+      for (const partset of globParts) {
+        for (let j = 0; j < partset.length; j++) {
+          if (partset[j] === \"**\") {
+            partset[j] = \"*\";
+          }
+        }
+      }
+    }
+    const { optimizationLevel = 1 } = this.options;
+    if (optimizationLevel >= 2) {
+      globParts = this.firstPhasePreProcess(globParts);
+      globParts = this.secondPhasePreProcess(globParts);
+    } else if (optimizationLevel >= 1) {
+      globParts = this.levelOneOptimize(globParts);
+    } else {
+      globParts = this.adjascentGlobstarOptimize(globParts);
+    }
+    return globParts;
+  }
+  // just get rid of adjascent ** portions
+  adjascentGlobstarOptimize(globParts) {
+    return globParts.map((parts) => {
+      let gs = -1;
+      while (-1 !== (gs = parts.indexOf(\"**\", gs + 1))) {
+        let i = gs;
+        while (parts[i + 1] === \"**\") {
+          i++;
+        }
+        if (i !== gs) {
+          parts.splice(gs, i - gs);
+        }
+      }
+      return parts;
+    });
+  }
+  // get rid of adjascent ** and resolve .. portions
+  levelOneOptimize(globParts) {
+    return globParts.map((parts) => {
+      parts = parts.reduce((set, part) => {
+        const prev = set[set.length - 1];
+        if (part === \"**\" && prev === \"**\") {
+          return set;
+        }
+        if (part === \"..\") {
+          if (prev && prev !== \"..\" && prev !== \".\" && prev !== \"**\") {
+            set.pop();
+            return set;
+          }
+        }
+        set.push(part);
+        return set;
+      }, []);
+      return parts.length === 0 ? [\"\"] : parts;
+    });
+  }
+  levelTwoFileOptimize(parts) {
+    if (!Array.isArray(parts)) {
+      parts = this.slashSplit(parts);
+    }
+    let didSomething = false;
+    do {
+      didSomething = false;
+      if (!this.preserveMultipleSlashes) {
+        for (let i = 1; i < parts.length - 1; i++) {
+          const p = parts[i];
+          if (i === 1 && p === \"\" && parts[0] === \"\")
+            continue;
+          if (p === \".\" || p === \"\") {
+            didSomething = true;
+            parts.splice(i, 1);
+            i--;
+          }
+        }
+        if (parts[0] === \".\" && parts.length === 2 && (parts[1] === \".\" || parts[1] === \"\")) {
+          didSomething = true;
+          parts.pop();
+        }
+      }
+      let dd = 0;
+      while (-1 !== (dd = parts.indexOf(\"..\", dd + 1))) {
+        const p = parts[dd - 1];
+        if (p && p !== \".\" && p !== \"..\" && p !== \"**\" && !(this.isWindows && /^[a-z]:$/i.test(p))) {
+          didSomething = true;
+          parts.splice(dd - 1, 2);
+          dd -= 2;
+        }
+      }
+    } while (didSomething);
+    return parts.length === 0 ? [\"\"] : parts;
+  }
+  // First phase: single-pattern processing
+  // <pre> is 1 or more portions
+  // <rest> is 1 or more portions
+  // <p> is any portion other than ., .., '', or **
+  // <e> is . or ''
+  //
+  // **/.. is *brutal* for filesystem walking performance, because
+  // it effectively resets the recursive walk each time it occurs,
+  // and ** cannot be reduced out by a .. pattern part like a regexp
+  // or most strings (other than .., ., and '') can be.
+  //
+  // <pre>/**/../<p>/<p>/<rest> -> {<pre>/../<p>/<p>/<rest>,<pre>/**/<p>/<p>/<rest>}
+  // <pre>/<e>/<rest> -> <pre>/<rest>
+  // <pre>/<p>/../<rest> -> <pre>/<rest>
+  // **/**/<rest> -> **/<rest>
+  //
+  // **/*/<rest> -> */**/<rest> <== not valid because ** doesn't follow
+  // this WOULD be allowed if ** did follow symlinks, or * didn't
+  firstPhasePreProcess(globParts) {
+    let didSomething = false;
+    do {
+      didSomething = false;
+      for (let parts of globParts) {
+        let gs = -1;
+        while (-1 !== (gs = parts.indexOf(\"**\", gs + 1))) {
+          let gss = gs;
+          while (parts[gss + 1] === \"**\") {
+            gss++;
+          }
+          if (gss > gs) {
+            parts.splice(gs + 1, gss - gs);
+          }
+          let next = parts[gs + 1];
+          const p = parts[gs + 2];
+          const p2 = parts[gs + 3];
+          if (next !== \"..\")
+            continue;
+          if (!p || p === \".\" || p === \"..\" || !p2 || p2 === \".\" || p2 === \"..\") {
+            continue;
+          }
+          didSomething = true;
+          parts.splice(gs, 1);
+          const other = parts.slice(0);
+          other[gs] = \"**\";
+          globParts.push(other);
+          gs--;
+        }
+        if (!this.preserveMultipleSlashes) {
+          for (let i = 1; i < parts.length - 1; i++) {
+            const p = parts[i];
+            if (i === 1 && p === \"\" && parts[0] === \"\")
+              continue;
+            if (p === \".\" || p === \"\") {
+              didSomething = true;
+              parts.splice(i, 1);
+              i--;
+            }
+          }
+          if (parts[0] === \".\" && parts.length === 2 && (parts[1] === \".\" || parts[1] === \"\")) {
+            didSomething = true;
+            parts.pop();
+          }
+        }
+        let dd = 0;
+        while (-1 !== (dd = parts.indexOf(\"..\", dd + 1))) {
+          const p = parts[dd - 1];
+          if (p && p !== \".\" && p !== \"..\" && p !== \"**\") {
+            didSomething = true;
+            const needDot = dd === 1 && parts[dd + 1] === \"**\";
+            const splin = needDot ? [\".\"] : [];
+            parts.splice(dd - 1, 2, ...splin);
+            if (parts.length === 0)
+              parts.push(\"\");
+            dd -= 2;
+          }
+        }
+      }
+    } while (didSomething);
+    return globParts;
+  }
+  // second phase: multi-pattern dedupes
+  // {<pre>/*/<rest>,<pre>/<p>/<rest>} -> <pre>/*/<rest>
+  // {<pre>/<rest>,<pre>/<rest>} -> <pre>/<rest>
+  // {<pre>/**/<rest>,<pre>/<rest>} -> <pre>/**/<rest>
+  //
+  // {<pre>/**/<rest>,<pre>/**/<p>/<rest>} -> <pre>/**/<rest>
+  // ^-- not valid because ** doens't follow symlinks
+  secondPhasePreProcess(globParts) {
+    for (let i = 0; i < globParts.length - 1; i++) {
+      for (let j = i + 1; j < globParts.length; j++) {
+        const matched = this.partsMatch(globParts[i], globParts[j], !this.preserveMultipleSlashes);
+        if (matched) {
+          globParts[i] = [];
+          globParts[j] = matched;
+          break;
+        }
+      }
+    }
+    return globParts.filter((gs) => gs.length);
+  }
+  partsMatch(a, b, emptyGSMatch = false) {
+    let ai = 0;
+    let bi = 0;
+    let result = [];
+    let which = \"\";
+    while (ai < a.length && bi < b.length) {
+      if (a[ai] === b[bi]) {
+        result.push(which === \"b\" ? b[bi] : a[ai]);
+        ai++;
+        bi++;
+      } else if (emptyGSMatch && a[ai] === \"**\" && b[bi] === a[ai + 1]) {
+        result.push(a[ai]);
+        ai++;
+      } else if (emptyGSMatch && b[bi] === \"**\" && a[ai] === b[bi + 1]) {
+        result.push(b[bi]);
+        bi++;
+      } else if (a[ai] === \"*\" && b[bi] && (this.options.dot || !b[bi].startsWith(\".\")) && b[bi] !== \"**\") {
+        if (which === \"b\")
+          return false;
+        which = \"a\";
+        result.push(a[ai]);
+        ai++;
+        bi++;
+      } else if (b[bi] === \"*\" && a[ai] && (this.options.dot || !a[ai].startsWith(\".\")) && a[ai] !== \"**\") {
+        if (which === \"a\")
+          return false;
+        which = \"b\";
+        result.push(b[bi]);
+        ai++;
+        bi++;
+      } else {
+        return false;
+      }
+    }
+    return a.length === b.length && result;
+  }
+  parseNegate() {
+    if (this.nonegate)
+      return;
+    const pattern = this.pattern;
+    let negate = false;
+    let negateOffset = 0;
+    for (let i = 0; i < pattern.length && pattern.charAt(i) === \"!\"; i++) {
+      negate = !negate;
+      negateOffset++;
+    }
+    if (negateOffset)
+      this.pattern = pattern.slice(negateOffset);
+    this.negate = negate;
+  }
+  // set partial to true to test if, for example,
+  // \"/a/b\" matches the start of \"/*/b/*/d\"
+  // Partial means, if you run out of file before you run
+  // out of pattern, then that's fine, as long as all
+  // the parts match.
+  matchOne(file, pattern, partial = false) {
+    let fileStartIndex = 0;
+    let patternStartIndex = 0;
+    if (this.isWindows) {
+      const fileDrive = typeof file[0] === \"string\" && /^[a-z]:$/i.test(file[0]);
+      const fileUNC = !fileDrive && file[0] === \"\" && file[1] === \"\" && file[2] === \"?\" && /^[a-z]:$/i.test(file[3]);
+      const patternDrive = typeof pattern[0] === \"string\" && /^[a-z]:$/i.test(pattern[0]);
+      const patternUNC = !patternDrive && pattern[0] === \"\" && pattern[1] === \"\" && pattern[2] === \"?\" && typeof pattern[3] === \"string\" && /^[a-z]:$/i.test(pattern[3]);
+      const fdi = fileUNC ? 3 : fileDrive ? 0 : void 0;
+      const pdi = patternUNC ? 3 : patternDrive ? 0 : void 0;
+      if (typeof fdi === \"number\" && typeof pdi === \"number\") {
+        const [fd, pd] = [
+          file[fdi],
+          pattern[pdi]
+        ];
+        if (fd.toLowerCase() === pd.toLowerCase()) {
+          pattern[pdi] = fd;
+          patternStartIndex = pdi;
+          fileStartIndex = fdi;
+        }
+      }
+    }
+    const { optimizationLevel = 1 } = this.options;
+    if (optimizationLevel >= 2) {
+      file = this.levelTwoFileOptimize(file);
+    }
+    if (pattern.includes(exports.GLOBSTAR)) {
+      return this.#matchGlobstar(file, pattern, partial, fileStartIndex, patternStartIndex);
+    }
+    return this.#matchOne(file, pattern, partial, fileStartIndex, patternStartIndex);
+  }
+  #matchGlobstar(file, pattern, partial, fileIndex, patternIndex) {
+    const firstgs = pattern.indexOf(exports.GLOBSTAR, patternIndex);
+    const lastgs = pattern.lastIndexOf(exports.GLOBSTAR);
+    const [head, body, tail] = partial ? [
+      pattern.slice(patternIndex, firstgs),
+      pattern.slice(firstgs + 1),
+      []
+    ] : [
+      pattern.slice(patternIndex, firstgs),
+      pattern.slice(firstgs + 1, lastgs),
+      pattern.slice(lastgs + 1)
+    ];
+    if (head.length) {
+      const fileHead = file.slice(fileIndex, fileIndex + head.length);
+      if (!this.#matchOne(fileHead, head, partial, 0, 0)) {
+        return false;
+      }
+      fileIndex += head.length;
+      patternIndex += head.length;
+    }
+    let fileTailMatch = 0;
+    if (tail.length) {
+      if (tail.length + fileIndex > file.length)
+        return false;
+      let tailStart = file.length - tail.length;
+      if (this.#matchOne(file, tail, partial, tailStart, 0)) {
+        fileTailMatch = tail.length;
+      } else {
+        if (file[file.length - 1] !== \"\" || fileIndex + tail.length === file.length) {
+          return false;
+        }
+        tailStart--;
+        if (!this.#matchOne(file, tail, partial, tailStart, 0)) {
+          return false;
+        }
+        fileTailMatch = tail.length + 1;
+      }
+    }
+    if (!body.length) {
+      let sawSome = !!fileTailMatch;
+      for (let i2 = fileIndex; i2 < file.length - fileTailMatch; i2++) {
+        const f = String(file[i2]);
+        sawSome = true;
+        if (f === \".\" || f === \"..\" || !this.options.dot && f.startsWith(\".\")) {
+          return false;
+        }
+      }
+      return partial || sawSome;
+    }
+    const bodySegments = [[[], 0]];
+    let currentBody = bodySegments[0];
+    let nonGsParts = 0;
+    const nonGsPartsSums = [0];
+    for (const b of body) {
+      if (b === exports.GLOBSTAR) {
+        nonGsPartsSums.push(nonGsParts);
+        currentBody = [[], 0];
+        bodySegments.push(currentBody);
+      } else {
+        currentBody[0].push(b);
+        nonGsParts++;
+      }
+    }
+    let i = bodySegments.length - 1;
+    const fileLength = file.length - fileTailMatch;
+    for (const b of bodySegments) {
+      b[1] = fileLength - (nonGsPartsSums[i--] + b[0].length);
+    }
+    return !!this.#matchGlobStarBodySections(file, bodySegments, fileIndex, 0, partial, 0, !!fileTailMatch);
+  }
+  // return false for \"nope, not matching\"
+  // return null for \"not matching, cannot keep trying\"
+  #matchGlobStarBodySections(file, bodySegments, fileIndex, bodyIndex, partial, globStarDepth, sawTail) {
+    const bs = bodySegments[bodyIndex];
+    if (!bs) {
+      for (let i = fileIndex; i < file.length; i++) {
+        sawTail = true;
+        const f = file[i];
+        if (f === \".\" || f === \"..\" || !this.options.dot && f.startsWith(\".\")) {
+          return false;
+        }
+      }
+      return sawTail;
+    }
+    const [body, after] = bs;
+    while (fileIndex <= after) {
+      const m = this.#matchOne(file.slice(0, fileIndex + body.length), body, partial, fileIndex, 0);
+      if (m && globStarDepth < this.maxGlobstarRecursion) {
+        const sub = this.#matchGlobStarBodySections(file, bodySegments, fileIndex + body.length, bodyIndex + 1, partial, globStarDepth + 1, sawTail);
+        if (sub !== false) {
+          return sub;
+        }
+      }
+      const f = file[fileIndex];
+      if (f === \".\" || f === \"..\" || !this.options.dot && f.startsWith(\".\")) {
+        return false;
+      }
+      fileIndex++;
+    }
+    return partial || null;
+  }
+  #matchOne(file, pattern, partial, fileIndex, patternIndex) {
+    let fi;
+    let pi;
+    let pl;
+    let fl;
+    for (fi = fileIndex, pi = patternIndex, fl = file.length, pl = pattern.length; fi < fl && pi < pl; fi++, pi++) {
+      this.debug(\"matchOne loop\");
+      let p = pattern[pi];
+      let f = file[fi];
+      this.debug(pattern, p, f);
+      if (p === false || p === exports.GLOBSTAR) {
+        return false;
+      }
+      let hit;
+      if (typeof p === \"string\") {
+        hit = f === p;
+        this.debug(\"string match\", p, f, hit);
+      } else {
+        hit = p.test(f);
+        this.debug(\"pattern match\", p, f, hit);
+      }
+      if (!hit)
+        return false;
+    }
+    if (fi === fl && pi === pl) {
+      return true;
+    } else if (fi === fl) {
+      return partial;
+    } else if (pi === pl) {
+      return fi === fl - 1 && file[fi] === \"\";
+    } else {
+      throw new Error(\"wtf?\");
+    }
+  }
+  braceExpand() {
+    return (0, exports.braceExpand)(this.pattern, this.options);
+  }
+  parse(pattern) {
+    (0, assert_valid_pattern_js_1.assertValidPattern)(pattern);
+    const options = this.options;
+    if (pattern === \"**\")
+      return exports.GLOBSTAR;
+    if (pattern === \"\")
+      return \"\";
+    let m;
+    let fastTest = null;
+    if (m = pattern.match(starRE)) {
+      fastTest = options.dot ? starTestDot : starTest;
+    } else if (m = pattern.match(starDotExtRE)) {
+      fastTest = (options.nocase ? options.dot ? starDotExtTestNocaseDot : starDotExtTestNocase : options.dot ? starDotExtTestDot : starDotExtTest)(m[1]);
+    } else if (m = pattern.match(qmarksRE)) {
+      fastTest = (options.nocase ? options.dot ? qmarksTestNocaseDot : qmarksTestNocase : options.dot ? qmarksTestDot : qmarksTest)(m);
+    } else if (m = pattern.match(starDotStarRE)) {
+      fastTest = options.dot ? starDotStarTestDot : starDotStarTest;
+    } else if (m = pattern.match(dotStarRE)) {
+      fastTest = dotStarTest;
+    }
+    const re = ast_js_1.AST.fromGlob(pattern, this.options).toMMPattern();
+    if (fastTest && typeof re === \"object\") {
+      Reflect.defineProperty(re, \"test\", { value: fastTest });
+    }
+    return re;
+  }
+  makeRe() {
+    if (this.regexp || this.regexp === false)
+      return this.regexp;
+    const set = this.set;
+    if (!set.length) {
+      this.regexp = false;
+      return this.regexp;
+    }
+    const options = this.options;
+    const twoStar = options.noglobstar ? star : options.dot ? twoStarDot : twoStarNoDot;
+    const flags = new Set(options.nocase ? [\"i\"] : []);
+    let re = set.map((pattern) => {
+      const pp = pattern.map((p) => {
+        if (p instanceof RegExp) {
+          for (const f of p.flags.split(\"\"))
+            flags.add(f);
+        }
+        return typeof p === \"string\" ? regExpEscape(p) : p === exports.GLOBSTAR ? exports.GLOBSTAR : p._src;
+      });
+      pp.forEach((p, i) => {
+        const next = pp[i + 1];
+        const prev = pp[i - 1];
+        if (p !== exports.GLOBSTAR || prev === exports.GLOBSTAR) {
+          return;
+        }
+        if (prev === void 0) {
+          if (next !== void 0 && next !== exports.GLOBSTAR) {
+            pp[i + 1] = \"(?:\\\\/|\" + twoStar + \"\\\\/)?\" + next;
+          } else {
+            pp[i] = twoStar;
+          }
+        } else if (next === void 0) {
+          pp[i - 1] = prev + \"(?:\\\\/|\\\\/\" + twoStar + \")?\";
+        } else if (next !== exports.GLOBSTAR) {
+          pp[i - 1] = prev + \"(?:\\\\/|\\\\/\" + twoStar + \"\\\\/)\" + next;
+          pp[i + 1] = exports.GLOBSTAR;
+        }
+      });
+      const filtered = pp.filter((p) => p !== exports.GLOBSTAR);
+      if (this.partial && filtered.length >= 1) {
+        const prefixes = [];
+        for (let i = 1; i <= filtered.length; i++) {
+          prefixes.push(filtered.slice(0, i).join(\"/\"));
+        }
+        return \"(?:\" + prefixes.join(\"|\") + \")\";
+      }
+      return filtered.join(\"/\");
+    }).join(\"|\");
+    const [open, close] = set.length > 1 ? [\"(?:\", \")\"] : [\"\", \"\"];
+    re = \"^\" + open + re + close + \"$\";
+    if (this.partial) {
+      re = \"^(?:\\\\/|\" + open + re.slice(1, -1) + close + \")$\";
+    }
+    if (this.negate)
+      re = \"^(?!\" + re + \").+$\";
+    try {
+      this.regexp = new RegExp(re, [...flags].join(\"\"));
+    } catch {
+      this.regexp = false;
+    }
+    return this.regexp;
+  }
+  slashSplit(p) {
+    if (this.preserveMultipleSlashes) {
+      return p.split(\"/\");
+    } else if (this.isWindows && /^\\/\\/[^/]+/.test(p)) {
+      return [\"\", ...p.split(/\\/+/)];
+    } else {
+      return p.split(/\\/+/);
+    }
+  }
+  match(f, partial = this.partial) {
+    this.debug(\"match\", f, this.pattern);
+    if (this.comment) {
+      return false;
+    }
+    if (this.empty) {
+      return f === \"\";
+    }
+    if (f === \"/\" && partial) {
+      return true;
+    }
+    const options = this.options;
+    if (this.isWindows) {
+      f = f.split(\"\\\\\").join(\"/\");
+    }
+    const ff = this.slashSplit(f);
+    this.debug(this.pattern, \"split\", ff);
+    const set = this.set;
+    this.debug(this.pattern, \"set\", set);
+    let filename = ff[ff.length - 1];
+    if (!filename) {
+      for (let i = ff.length - 2; !filename && i >= 0; i--) {
+        filename = ff[i];
+      }
+    }
+    for (const pattern of set) {
+      let file = ff;
+      if (options.matchBase && pattern.length === 1) {
+        file = [filename];
+      }
+      const hit = this.matchOne(file, pattern, partial);
+      if (hit) {
+        if (options.flipNegate) {
+          return true;
+        }
+        return !this.negate;
+      }
+    }
+    if (options.flipNegate) {
+      return false;
+    }
+    return this.negate;
+  }
+  static defaults(def) {
+    return exports.minimatch.defaults(def).Minimatch;
+  }
+};
+exports.Minimatch = Minimatch;
+var ast_js_2 = require_ast();
+Object.defineProperty(exports, \"AST\", { enumerable: true, get: function() {
+  return ast_js_2.AST;
+} });
+var escape_js_2 = require_escape();
+Object.defineProperty(exports, \"escape\", { enumerable: true, get: function() {
+  return escape_js_2.escape;
+} });
+var unescape_js_2 = require_unescape();
+Object.defineProperty(exports, \"unescape\", { enumerable: true, get: function() {
+  return unescape_js_2.unescape;
+} });
+exports.minimatch.AST = ast_js_1.AST;
+exports.minimatch.Minimatch = Minimatch;
+exports.minimatch.escape = escape_js_1.escape;
+exports.minimatch.unescape = unescape_js_1.unescape;
 "
 }
 

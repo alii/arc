@@ -53,7 +53,7 @@ fn linkable_of(
       linkable.module_of(
         m.parsed.summary.imports,
         m.parsed.summary.exports,
-        graph.specifier_map(m),
+        graph.edge_map(m.edges),
       )
     linkable_module
   })
