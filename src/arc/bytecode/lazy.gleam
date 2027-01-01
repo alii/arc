@@ -8,6 +8,7 @@ import arc/compiler/scope.{
   FnExpression, FnMethod, FnNameBinding, FnSource, GetterParams, LetBinding,
   ParamBinding, SetterParams, VarBinding,
 }
+import arc/internal/unsafe
 import gleam/bit_array
 import gleam/int
 import gleam/list
@@ -126,9 +127,9 @@ pub fn unpack(record: BitArray) -> Result(LazyFunction, Nil) {
     _ -> {
       let size = name_size - 1
       case rest {
+        // a name can have half a surrogate pair in it, see js_string.wtf8
         <<bytes:bytes-size(size), free:bits>> ->
-          bit_array.to_string(bytes)
-          |> result.map(fn(name) { #(Some(name), free) })
+          Ok(#(Some(unsafe.coerce(bytes)), free))
         _ -> Error(Nil)
       }
     }

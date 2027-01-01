@@ -154,10 +154,12 @@ pub fn make_tuple(vs: List(ir.Value)) -> Build(ir.Value) {
 
 /// the key of a property whose name is known at compile time, in the form the object kernels take
 pub fn named_key(name: BitArray) -> Build(ir.Value) {
-  let assert Ok(name) = bit_array.to_string(name)
-    as "anf.named_key: a static property name is not text"
-  let_(wire_named(name))
+  let_(wire_named(wtf8(name)))
 }
+
+// a name can have half a surrogate pair in it, so it isn't checked, see js_string.wtf8
+@external(erlang, "gleam_stdlib", "identity")
+fn wtf8(name: BitArray) -> String
 
 pub fn tuple_get(v: ir.Value, i: Int) -> ir.Expr {
   ir.TermOp(ir.TupleGet(i), [v])
