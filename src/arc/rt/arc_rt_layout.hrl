@@ -29,7 +29,7 @@
 -define(WATCH_TAG, watch).
 -define(WATCH_NEXT_AT, 3).
 -define(WATCH_GC_AT, 4).
--define(WATCH_SIZE, 5).
+-define(WATCH_SIZE, 6).
 
 %% Store
 -define(STORE_TAG, store).

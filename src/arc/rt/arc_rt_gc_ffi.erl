@@ -12,7 +12,7 @@
 -define(FEW_PROPS, 1024).
 
 %% mostly there is nothing to do yet
-between_calls(St, {?WATCH_TAG, _, NextAt, GcAt, _} = Watch, Held, Count)
+between_calls(St, {?WATCH_TAG, _, NextAt, GcAt, _, _} = Watch, Held, Count)
   when tuple_size(St) =:= ?AGENT_SIZE ->
     if
         element(?AGENT_NEXT_ID, St) < NextAt, element(?AGENT_GC_AT, St) =:= GcAt -> {Watch, St};
