@@ -871,3 +871,75 @@ pub fn a_private_name_is_no_binding_test() {
   ]
   |> report("private name cases failed")
 }
+
+// whether parens hold the parameters of an arrow function is settled by the
+// token after the `)`, and finding that one takes reading what is between them
+pub fn parens_before_an_arrow_test() {
+  let params = [
+    "",
+    "a, { b: { c }, 'd': e, 1: f, [g]: h, ...i }, [j, , k, ...l], ...[m]",
+    "async, of, get, set, let, yield, await, from, as, static",
+    "a = /[)]/, b = /\\)/g",
+    "a = `${(b) => `)`}`, c",
+    "a = `x${1})${2}(`",
+    "a = b / c, d = (e / f)",
+    "a = {} / 1, b = (c, d) => 1",
+    "a = [1] / (c), d = (e) => 1",
+    "a = b++ / (c), d = (e) => 1",
+    "a = x.return / 2, b = (c) => 1",
+    "a = function () { if (x) /[)]/.y }, b",
+    "a = function () { return /[(]/ }, b",
+    "a = () => { b(); { } /[)]/ }, c",
+    "a = typeof /[)]/, b",
+    "a = (b) => { return (c) => { (d, e) } }, f",
+    "a = class { [(b)]() {} x = (c) => 1 }, d",
+    "a = (b = (c = (d, e) => 1) => 2) => 3",
+  ]
+  let no_params = [
+    "a b",
+    "a: b",
+    "1",
+    "a, 1",
+    "a.b",
+    "...a, b",
+    "(a)",
+    "{ a: 1 }",
+  ]
+  list.flatten([
+    list.map(params, fn(params) {
+      expect_parses("f = (" <> params <> ") => 1", parser.Script)
+    }),
+    list.map(params, fn(params) {
+      expect_parses("f = (x, y = (" <> params <> ") => 1) => 1", parser.Script)
+    }),
+    list.map(no_params, fn(params) {
+      expect_parse_error("f = (" <> params <> ") => 1", parser.Script)
+    }),
+    [
+      expect_parses("(a = (b, c), d = (e) => (f, g), (h, i))", parser.Script),
+      expect_parses("async(a = async (b, c), (d))", parser.Script),
+      expect_parse_error("(a, b)\n=> 1", parser.Script),
+      expect_parse_error("(a = (b)\n=> 1, c)", parser.Script),
+    ],
+  ])
+  |> report("arrow parameter cases failed")
+}
+
+// each of these took twice as long for every level when a guess about what is
+// in the parens was made by parsing them
+pub fn deep_nesting_is_parsed_once_test() {
+  let nested = fn(open, close) {
+    string.repeat(open, 200) <> "x" <> string.repeat(close, 200)
+  }
+  [
+    expect_parses(nested("(", ")"), parser.Script),
+    expect_parses(nested("(a = ", ")"), parser.Script),
+    expect_parses(nested("([a = ", "])"), parser.Script),
+    expect_parses(nested("({ a: ", "})"), parser.Script),
+    expect_parses(nested("async(a = ", ")"), parser.Script),
+    expect_parses(nested("f((a, b = ", "))"), parser.Script),
+    expect_parses(nested("(a = function () { (b = ", ") })"), parser.Script),
+    expect_parses(nested("(a = ", ") => 1"), parser.Script),
+  ]
+  |> report("deeply nested cases failed")
+}
