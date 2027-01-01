@@ -10,7 +10,7 @@
          array_lit/2,
          array_lit_packed/2,
          global_peek/2, global_get/2,
-         named_write_walk/5, chain_takes_named_write/4, named_plain/2,
+         named_write_walk/5, chain_takes_named_write/4, named_plain/2, lacks/3,
          chain_takes_index_write/4, index_chain_plain/3, known_without_index/3, remembering/2,
          shape_slots_new/0, shape_slots_from/1, shape_slots_get/2, shape_slots_set/3,
          shape_slots_append/2, held_shape/2, receiver_shape/0, locked_shape/3, unlocked_shape/1,
@@ -153,6 +153,22 @@ proto_read(Cells, Shapes, {?SOME, Id}, K, Fuel) ->
 proto_read(_, _, _, _, _) -> miss.
 
 named_plain(Kind, K) -> ?NAMED_KEY_IS_PLAIN(Kind, K).
+
+%% whether a cell, or what a prototype names, is known to have no K, its own or from
+%% further up. None of the program's code runs for that
+lacks(Cells, Of, K) -> lacks(Cells, Of, K, ?MAX_PROTO_HOPS).
+
+lacks(_, ?NONE, _, _) -> true;
+lacks(Cells, {?SOME, Id}, K, Fuel) when Fuel > 0 ->
+    lacks(Cells, arc_rt_arena_ffi:get(Id, Cells), K, Fuel - 1);
+lacks(Cells, Cell, K, Fuel) when ?IS_SHAPED(Cell) ->
+    (not is_map_key(?KEY_ID(K), ?OFFSETS(Cell)))
+        andalso lacks(Cells, ?SHAPED_PROTO(Cell), K, Fuel);
+lacks(Cells, {?SOBJECT_TAG, Kind, Proto, Props, _, _}, K, Fuel) ->
+    (not is_map_key(?KEY_ID(K), Props)) andalso named_plain(Kind, K)
+        andalso lacks(Cells, Proto, K, Fuel);
+lacks(Cells, {?SARRAY_TAG, _, Proto}, K, Fuel) -> lacks(Cells, Proto, K, Fuel);
+lacks(_, _, _, _) -> false.
 
 birth_plain(Birth, K) ->
     ?LAZY_KEY_IS_PLAIN(Birth, K).

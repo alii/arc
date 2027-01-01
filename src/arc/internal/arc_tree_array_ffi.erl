@@ -4,7 +4,7 @@
 -module(arc_tree_array_ffi).
 -compile({no_auto_import, [size/1]}).
 -compile({inline, [in_map/2, in_node/2]}).
--export([new/0, from_list/1, from_map/2, trie_from_list/1, filled/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
+-export([new/0, from_list/1, from_map/2, trie_from_list/1, filled/2, filled_in_parts/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
          reset/2, holds/2, sparse_fold/3, to_list/1, settled/1, is_whole/1, dense_list/2, append_list/2, joined/2,
          range_list/3, drop_first/3, moved/2, prepend/3, splice/5]).
 
@@ -57,10 +57,13 @@ trie_from_list(L) ->
         N -> build(L, N)
     end.
 
-%% Size times V, sharing all nodes that are alike. For slots that are written far
-%% more often than all of it is read, so it is flat only up to one leaf
-filled(Size, V) when Size =< ?FANOUT -> erlang:make_tuple(Size, V);
-filled(Size, V) ->
+%% Size times V, sharing all nodes that are alike
+filled(Size, V) when Size =< ?FLAT_MAX -> erlang:make_tuple(Size, V);
+filled(Size, V) -> filled_in_parts(Size, V).
+
+%% the same with no tuple longer than ?FANOUT, for slots that are all written to often
+filled_in_parts(Size, V) when Size =< ?FANOUT -> erlang:make_tuple(Size, V);
+filled_in_parts(Size, V) ->
     Full = erlang:make_tuple(?FANOUT, V),
     Last = Size - 1,
     {S, Root} = filled_root(Size, 0, Full, V),

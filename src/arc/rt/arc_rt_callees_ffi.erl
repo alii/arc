@@ -12,14 +12,17 @@
 %%   places by function
 %%   by prototype, what was looked up through it, and the shape it had before
 %%   the free places
-%% The two after it, of arc_rt_iteration_ffi and arc_rt_species_ffi, rest on what is
-%% watched too
+%% The three after it, of arc_rt_iteration_ffi, arc_rt_species_ffi and
+%% arc_rt_async_ffi, rest on what is watched too
 -module(arc_rt_callees_ffi).
--export([new/0, add/5, fill/3, watch/3, is_listed/2, iterating/2, makes_arrays/3, forget/2, keep/2]).
+-export([new/0, add/5, fill/3, watch/3, is_listed/2, iterating/2, makes_arrays/3,
+         promising/3, forget/2, keep/2]).
 
 -include("arc_rt_layout.hrl").
 
-new() -> {{1, #{}, #{}, #{}, []}, 0, none}.
+-define(NO_PROMISES, {none, ?NONE, false, false}).
+
+new() -> {{1, #{}, #{}, #{}, []}, 0, none, ?NO_PROMISES}.
 
 %% {place, number, callees} for a value found by looking up Sought, by way of the
 %% prototypes Through. Facts are what calling it takes, {} while that isn't known
@@ -59,6 +62,12 @@ iterating(Through, Callees) -> resting(iteration, Through, Callees).
 %% ?CALLEES_SPECIES is Proto for as long as nobody writes there or to Class
 makes_arrays(Proto, Class, Callees) ->
     resting(species, [Proto, Class], setelement(?CALLEES_SPECIES, Callees, Proto)).
+
+%% ?CALLEES_PROMISES is Facts, whose first is Proto, for as long as nobody writes there
+%% or to Class
+promising(Facts, Class, Callees) ->
+    resting(promises, [element(1, Facts), Class],
+            setelement(?CALLEES_PROMISES, Callees, Facts)).
 
 resting(What, Through, Callees) ->
     {Next, Places, ByFn, Watched, Free} = element(1, Callees),
@@ -109,7 +118,11 @@ forget(P, Callees) ->
                 true -> setelement(?CALLEES_SPECIES, Callees2, none);
                 false -> Callees2
             end,
-            {Was, without(Soughts, Callees3)};
+            Callees4 = case lists:member(promises, Soughts) of
+                true -> setelement(?CALLEES_PROMISES, Callees3, ?NO_PROMISES);
+                false -> Callees3
+            end,
+            {Was, without(Soughts, Callees4)};
         _ -> {none, Callees}
     end.
 
@@ -131,9 +144,17 @@ without(Soughts, Callees) ->
 
 %% only what is of cells still there, whose ids may go to others
 keep(Callees0, Cells) ->
-    Callees = setelement(?CALLEES_SPECIES, not_iterating(Callees0, 0), none),
-    {Next, Places, ByFn, Watched, Free} = element(1, Callees),
     Lives = fun(H) -> arc_rt_arena_ffi:probe(H, Cells) =/= ?STORE_FREE_CELL end,
+    Callees1 = setelement(?CALLEES_SPECIES, not_iterating(Callees0, 0), none),
+    Callees = case element(1, element(?CALLEES_PROMISES, Callees1)) of
+        none -> Callees1;
+        Promises ->
+            case Lives(Promises) of
+                true -> Callees1;
+                false -> setelement(?CALLEES_PROMISES, Callees1, ?NO_PROMISES)
+            end
+    end,
+    {Next, Places, ByFn, Watched, Free} = element(1, Callees),
     Dead = [Sought || Sought <- maps:keys(Places),
                       not Lives(case Sought of {P, _} -> P; _ -> Sought end)],
     case {Dead, maps:filter(fun(P, _) -> Lives(P) end, Watched)} of

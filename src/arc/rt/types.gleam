@@ -1945,11 +1945,15 @@ pub type Job {
   )
   // a promise of the engine's own as the thenable
   AdoptJob(promise: Handle, by: Handle, then_fn: JsVal, snapshot: JsVal)
+  // value as the outcome of a promise nobody else sees, which child was resolved
+  // with and hears of a job later
+  RelayJob(fulfills: Bool, value: JsVal, child: Handle, then_fn: JsVal)
   // for a registration in a FinalizationRegistry whose target is gone
   CleanupJob(callback: JsVal, held: JsVal)
-  // the jobs of several promises that something waits for, one right after the
-  // other in the queue and with none of the program's code in between
-  GatherJob(into: Handle, values: List(#(Int, JsVal)))
+  // the jobs of all the promises that promise waits for, which have been fulfilled
+  // with values: one right after the other in the queue and with none of the
+  // program's code in between
+  GatherJob(kind: GatherKind, promise: Handle, values: TreeArray(JsVal))
   // a call of its own, for queueMicrotask
   CallJob(callback: JsVal, snapshot: JsVal)
   HostJob(run: fn(Agent) -> Agent)
@@ -2321,6 +2325,10 @@ pub type LazyCode {
   ForAll(template: FuncTemplate)
 }
 
+/// how often a function has run as a draft, and what its writes found lately. Made
+/// and read by arc_interp_thread_ffi
+pub type DraftRun
+
 // written even less often
 pub type StoreMeta {
   StoreMeta(
@@ -2357,7 +2365,7 @@ pub type StoreMeta {
     // the names threaded code shares, and how often each first draft has run;
     // a full gc drops both
     thread_keys: Dict(Int, PropertyKey),
-    draft_runs: Dict(Int, Int),
+    draft_runs: Dict(Int, DraftRun),
     hooks: HostHooks,
     next_template_id: Int,
     // the packed syntax of the functions that each unit left for their first

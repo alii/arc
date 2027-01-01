@@ -93,6 +93,24 @@ binop(Op, local_const, {I, Y}, S, N, Pc) when ?IS_OP(N), Known, ?IS_PLACE(I) ->
         end
     end))).
 
+%% a constant that is the one ASCII character Code. A look at X's only byte costs less
+%% than a comparison of two binaries
+-define(BINOP_BYTE(Op, Expr, General),
+binop(Op, const, <<Code>> = Y, _, N, Pc) when ?IS_OP(N) ->
+    ?FN ->
+        case T of
+            <<Byte>> -> ?GO(N, Expr, St);
+            X -> General(X, St, ?ENV, N, Pc, Y, Op)
+        end
+    end;
+binop(Op, local_const, {I, <<Code>> = Y}, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I) ->
+    ?PUSHING(S, begin
+        case ?RD(I) of
+            <<Byte>> -> ?GO(N, Expr, St);
+            X -> General(X, St, ?ENV, N, Pc, Y, Op)
+        end
+    end)).
+
 ?BINOP_INT(add, ?WITHIN(Y, 31), ?USUAL(X), X + Y, add);
 ?BINOP_INT(sub, ?WITHIN(Y, 31), ?USUAL(X), X - Y, sub);
 ?BINOP_INT(mul, ?WITHIN(Y, 20) andalso Y > 0, ?WITHIN(X, ?INT32_BITS), X * Y, mul);
@@ -101,6 +119,12 @@ binop(Op, local_const, {I, Y}, S, N, Pc) when ?IS_OP(N), Known, ?IS_PLACE(I) ->
 ?BINOP_INT(shift_right, ?WITHIN(Y, 5) andalso Y >= 0, ?WITHIN(X, ?INT32_BITS), X bsr Y, bits);
 ?BINOP_INT(shift_left, ?WITHIN(Y, 4) andalso Y >= 0, ?WITHIN(X, ?INT32_BITS), ?INT32(X bsl Y),
            general);
+?BINOP_BYTE(less, Byte < Code, general);
+?BINOP_BYTE(less_eq, Byte =< Code, general);
+?BINOP_BYTE(greater, Byte > Code, general);
+?BINOP_BYTE(greater_eq, Byte >= Code, general);
+?BINOP_BYTE(strict_eq, Byte =:= Code, equal);
+?BINOP_BYTE(strict_not_eq, Byte =/= Code, unequal);
 ?BINOP(add, ?INTS, X + Y, add, ?RD_AT_ONCE(I), ?RD_AT_ONCE(J));
 ?BINOP(sub, ?INTS, X - Y, sub, ?RD_AT_ONCE(I), ?RD_AT_ONCE(J));
 ?BINOP(mul, ?FACTORS, X * Y, mul, ?RD_AT_ONCE(I), ?RD_AT_ONCE(J));
@@ -320,7 +344,12 @@ general_put(X, St, ?ENV, N, Pc, Y, Op, D) ->
 
 %% goes to Yes when X op Y holds. The forms that read the stack leave nothing in
 %% T, and the ones that only read locals leave T be
--define(COMPARE(Op, Test),
+-define(COMPARE(Op, Test, ByteTest),
+compare(Op, const, _, <<Code>> = Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No) ->
+    ?FN -> X = T, ?BYTE_ORDER(Op, ByteTest, St) end;
+compare(Op, local_const, I, <<Code>> = Y, Yes, No, P)
+  when ?IS_OP(Yes), ?IS_OP(No), ?IS_PLACE(I) ->
+    ?FN -> X = ?RD(I), ?BYTE_ORDER(Op, ByteTest, St) end;
 compare(Op, stack, _, _, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No) ->
     ?FN ->
         [X | St1] = St,
@@ -394,6 +423,20 @@ compare(Op, local_const, I, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_PLA
                end;
            true -> compare_general(T, Stack, ?ENV, Yes, No, P, X, Y, Op)
         end).
+%% Y is the one ASCII character Code
+-define(SAME_BYTE(Stack, Otherwise),
+        case X of
+            <<Code>> -> ?GO(Yes, T, Stack);
+            _ when is_binary(X) -> ?GO(No, T, Stack);
+            js_tdz -> ?CORE:tdz(T, St, ?ENV, P);
+            _ -> Otherwise
+        end).
+-define(BYTE_ORDER(Op, Test, Stack),
+        case X of
+            <<Byte>> when Test -> ?GO(Yes, T, Stack);
+            <<_>> -> ?GO(No, T, Stack);
+            _ -> compare_general(T, Stack, ?ENV, Yes, No, P, X, Y, Op)
+        end).
 %% those that are == only when they are one term
 -define(ALIKE_TERMS, (?INTS orelse (?IS_HANDLE(X) andalso ?IS_HANDLE(Y)))).
 -define(COMPARE_SAME(Op, Guard),
@@ -414,15 +457,31 @@ compare(Op, local_local, I, J, Yes, No, P)
 
 compare(strict_not_eq, Form, I, J, Yes, No, P) -> compare(strict_eq, Form, I, J, No, Yes, P);
 compare(loose_not_eq, Form, I, J, Yes, No, P) -> compare(loose_eq, Form, I, J, No, Yes, P);
-?COMPARE(less, X < Y);
-?COMPARE(less_eq, X =< Y);
-?COMPARE(greater, X > Y);
-?COMPARE(greater_eq, X >= Y);
+?COMPARE(less, X < Y, Byte < Code);
+?COMPARE(less_eq, X =< Y, Byte =< Code);
+?COMPARE(greater, X > Y, Byte > Code);
+?COMPARE(greater_eq, X >= Y, Byte >= Code);
 compare(strict_eq, const, _, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_WORD(Y) ->
     ?FN -> X = T, ?IDENTICAL(St) end;
 compare(strict_eq, local_const, I, Y, Yes, No, P)
   when ?IS_OP(Yes), ?IS_OP(No), ?IS_WORD(Y), ?IS_PLACE(I) ->
     ?BY_REGISTER(I, Here, ?OP(begin X = ?RD(Here), ?IDENTICAL(St) end));
+compare(strict_eq, const, _, <<Code>>, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No) ->
+    ?FN -> X = T, ?SAME_BYTE(St, ?GO(No, T, St)) end;
+compare(strict_eq, local_const, I, <<Code>>, Yes, No, P)
+  when ?IS_OP(Yes), ?IS_OP(No), ?IS_PLACE(I) ->
+    ?FN -> X = ?RD(I), ?SAME_BYTE(St, ?GO(No, T, St)) end;
+compare(loose_eq, const, _, <<Code>> = Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No) ->
+    ?FN ->
+        X = T,
+        ?SAME_BYTE(St, compare_general(T, St, ?ENV, Yes, No, P, X, Y, loose_eq))
+    end;
+compare(loose_eq, local_const, I, <<Code>> = Y, Yes, No, P)
+  when ?IS_OP(Yes), ?IS_OP(No), ?IS_PLACE(I) ->
+    ?FN ->
+        X = ?RD(I),
+        ?SAME_BYTE(St, compare_general(T, St, ?ENV, Yes, No, P, X, Y, loose_eq))
+    end;
 compare(strict_eq, const, _, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_STR(Y), ?IS_ONE_TERM(Y) ->
     ?FN -> X = T, ?IDENTICAL(St) end;
 compare(strict_eq, local_const, I, Y, Yes, No, P)

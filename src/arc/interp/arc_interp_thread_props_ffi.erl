@@ -650,8 +650,17 @@ local_field_call(I, {_, Id, _} = K, _, S, Site) when ?IS_PLACE(I), ?IS_SITE(Site
             ?SIZED(?OF10, Off, ?IN10(Cell, V))
         end).
 
-%% the write that goes with ?OWN_SLOT. It leaves the arena to set_cell unless it
-%% is to the cell last touched. More than ?FEW_SLOTS are left to put, since the
+%% an object is often written to several times in a row, and then it is the cell that
+%% the arena touched last
+-define(SET_LAST(Cell),
+        case ?CELLS(A) of
+            ?ARENA(H, _, HotIx, Hot, WarmIx, Warm, Low, Shift, Root) ->
+                Cells = ?ARENA(H, Cell, HotIx, Hot, WarmIx, Warm, Low, Shift, Root),
+                N(V, St, F, L, A#agent{cells = Cells}, H, Cell, PastId1, Past1, C, ?RS);
+            _ -> set_cell(V, St, ?ENV1, N, H, Cell)
+        end).
+
+%% the write that goes with ?OWN_SLOT. More than ?FEW_SLOTS are left to put, since the
 %% call they take would have this save its arguments on the stack for all sizes
 -define(OVER_SLOT,
         case Recv of
@@ -660,13 +669,37 @@ local_field_call(I, {_, Id, _} = K, _, S, Site) when ?IS_PLACE(I), ?IS_SITE(Site
                 case Near1 of
                     _ when ?OF_SHAPE(Near1, Seen), ?FEW_SLOTS(Near1) ->
                         Cell = ?WITH_SLOT(Near1, At, V),
-                        case ?CELLS(A) of
-                            ?ARENA(H, _, HotIx, Hot, WarmIx, Warm, Low, Shift, Root) ->
-                                Cells = ?ARENA(H, Cell, HotIx, Hot, WarmIx, Warm, Low, Shift,
-                                               Root),
-                                N(V, St, F, L, A#agent{cells = Cells}, H, Cell, PastId1, Past1, C,
-                                  ?RS);
-                            _ -> set_cell(V, St, ?ENV1, N, H, Cell)
+                        ?SET_LAST(Cell);
+                    _ -> put(V, St, ?ENV1, N, Pc, Out, Id, K, Recv)
+                end;
+            _ -> put(V, St, ?ENV, N, Pc, Out, Id, K, Recv)
+        end).
+
+-define(ONE_MORE(Cell, To, V),
+        case Cell of
+            {_, Proto, S1} -> {To, Proto, S1, V};
+            {_, Proto, S1, S2} -> {To, Proto, S1, S2, V};
+            {_, Proto, S1, S2, S3} -> {To, Proto, S1, S2, S3, V};
+            {_, Proto, S1, S2, S3, S4} -> {To, Proto, S1, S2, S3, S4, V};
+            {_, Proto, S1, S2, S3, S4, S5} -> {To, Proto, S1, S2, S3, S4, S5, V};
+            {_, Proto} -> {To, Proto, V};
+            _ -> ?SLOT_ADDED(Cell, To, V)
+        end).
+
+%% the next slot of an object of the shape Seen, which takes it to Next, unless what it
+%% inherits has a say in that
+-define(NEXT_SLOT,
+        case Recv of
+            H when ?IS_HANDLE(H) ->
+                ?LOOK(H),
+                case Near1 of
+                    _ when ?OF_SHAPE(Near1, Seen), ?SHAPED_PROTO(Near1) =/= ?NONE ->
+                        {?SOME, Above} = ?SHAPED_PROTO(Near1),
+                        case (A#agent.store)#store.plain_write_protos of
+                            #{Above := Memo} when ?LETS_WRITE(Memo, Id) ->
+                                Cell = ?ONE_MORE(Near1, Next, V),
+                                ?SET_LAST(Cell);
+                            _ -> put(V, St, ?ENV1, N, Pc, Out, Id, K, Recv)
                         end;
                     _ -> put(V, St, ?ENV1, N, Pc, Out, Id, K, Recv)
                 end;
@@ -681,6 +714,8 @@ put_field_pop(K, Hint, N, Pc) when ?IS_OP(N) -> put_top(K, Hint, N, Pc, e).
 
 put_top({_, Id, _} = K, {Seen, At}, N, Pc, Out) when ?HAS_SLOT(Seen, At) ->
     fun(V, [Recv | St], ?ENV) -> ?OVER_SLOT end;
+put_top({_, Id, _} = K, {adds, Seen, Next}, N, Pc, Out) when is_integer(Seen) ->
+    fun(V, [Recv | St], ?ENV) -> ?NEXT_SLOT end;
 put_top({_, Id, _} = K, _, N, Pc, Out) when ?ID_IS_EXACT(Id) ->
     fun(T, [Recv | St], ?ENV) -> put_exact(T, St, ?ENV, N, Pc, Out, Id, K, Recv) end;
 put_top({_, Id, _} = K, _, N, Pc, Out) ->
@@ -719,6 +754,17 @@ put_local_field(const, I, V, {_, Id, _} = K, {Seen, At}, N, Pc)
     ?FN ->
         Recv = ?RD(I),
         ?OVER_SLOT
+    end;
+put_local_field(local, I, J, {_, Id, _} = K, {adds, Seen, Next}, N, Pc)
+  when ?IS_OP(N), is_integer(Seen), ?IS_PLACE(I), ?IS_PLACE(J) ->
+    Out = e,
+    ?FN -> ?UNLESS_TDZ(?RD(J), begin Recv = ?RD(I), ?NEXT_SLOT end) end;
+put_local_field(const, I, V, {_, Id, _} = K, {adds, Seen, Next}, N, Pc)
+  when ?IS_OP(N), is_integer(Seen), ?IS_PLACE(I) ->
+    Out = e,
+    ?FN ->
+        Recv = ?RD(I),
+        ?NEXT_SLOT
     end;
 put_local_field(local, I, J, {_, Id, _} = K, _, N, Pc)
   when ?IS_OP(N), ?ID_IS_EXACT(Id), ?IS_PLACE(I), ?IS_PLACE(J) ->
@@ -821,17 +867,6 @@ put_slot(V, St, ?ENV, N, H, Off) ->
         true -> ?SLOT_SET(Near, Off, V)
     end,
     set_cell(V, St, ?ENV, N, H, Cell).
-
--define(ONE_MORE(Cell, To, V),
-        case Cell of
-            {_, Proto, S1} -> {To, Proto, S1, V};
-            {_, Proto, S1, S2} -> {To, Proto, S1, S2, V};
-            {_, Proto, S1, S2, S3} -> {To, Proto, S1, S2, S3, V};
-            {_, Proto, S1, S2, S3, S4} -> {To, Proto, S1, S2, S3, S4, V};
-            {_, Proto, S1, S2, S3, S4, S5} -> {To, Proto, S1, S2, S3, S4, S5, V};
-            {_, Proto} -> {To, Proto, V};
-            _ -> ?SLOT_ADDED(Cell, To, V)
-        end).
 
 %% along a transition already taken, under a prototype known not to interfere. Near
 %% is the cell at H
