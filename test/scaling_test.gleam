@@ -183,16 +183,18 @@ pub fn running_a_long_chain_of_reads_test() {
   )
 }
 
-pub fn writing_objects_whose_methods_ran_test() {
+// a method call and a for...of loop each mark the prototypes they go past
+pub fn writing_objects_that_were_used_test() {
   let rows =
     "class P { constructor(a) { this.a = a } m() {} }
      const v = Array.from({ length: n }, (_, i) => new P(i));"
-  let run = rows <> "for (const p of v) p.m();"
   let writing = fn(setup) {
     let _loads_what_it_needs =
       cost(engine.new(), setup <> "JSON.stringify(v)", 1)
     cost(engine.new(), setup <> "JSON.stringify(v)", few)
     - cost(engine.new(), setup, few)
   }
-  assert writing(run) < writing(rows) * 2
+  let unused = writing(rows)
+  assert writing(rows <> "for (let i = 0; i < n; i++) v[i].m();") < unused * 2
+  assert writing(rows <> "for (const p of v) p;") < unused * 2
 }
