@@ -3322,16 +3322,52 @@ pub fn to_property_descriptor(st: Agent, obj: JsVal) -> #(ParsedDesc, Agent) {
     KHandle(_) -> Nil
     _ -> rt_val.throw_type_error(st, "Property description must be an object")
   }
-  let #(enumerable, st) = read_desc_bool(st, obj, "enumerable")
-  let #(configurable, st) = read_desc_bool(st, obj, "configurable")
-  let #(value, st) = read_desc_field(st, obj, "value")
-  let #(writable, st) = read_desc_bool(st, obj, "writable")
-  let #(get, st) = read_desc_field(st, obj, "get")
+  case plain_fields(st, obj, descriptor_keys) {
+    Fields([enumerable, configurable, value, writable, get, set]) -> {
+      let st = require_callable_accessor(st, get, "Getter")
+      let st = require_callable_accessor(st, set, "Setter")
+      let enumerable = option.map(enumerable, rt_val.to_boolean)
+      let configurable = option.map(configurable, rt_val.to_boolean)
+      let writable = option.map(writable, rt_val.to_boolean)
+      ParsedDesc(get:, set:, value:, writable:, enumerable:, configurable:)
+      |> one_kind_of_descriptor(st, _)
+    }
+    Fields(_) | FieldsMiss -> read_descriptor(st, obj)
+  }
+}
+
+const descriptor_keys = [
+  names.enumerable,
+  names.configurable,
+  names.value,
+  names.writable,
+  names.get,
+  names.set,
+]
+
+type Fields {
+  Fields(List(Option(JsVal)))
+  FieldsMiss
+}
+
+// what reading each key gives, when that runs no getter
+@external(erlang, "arc_rt_own_props_ffi", "fields")
+fn plain_fields(st: Agent, obj: JsVal, keys: List(PropertyKey)) -> Fields
+
+fn read_descriptor(st: Agent, obj: JsVal) -> #(ParsedDesc, Agent) {
+  let #(enumerable, st) = read_desc_bool(st, obj, names.enumerable)
+  let #(configurable, st) = read_desc_bool(st, obj, names.configurable)
+  let #(value, st) = read_desc_field(st, obj, names.value)
+  let #(writable, st) = read_desc_bool(st, obj, names.writable)
+  let #(get, st) = read_desc_field(st, obj, names.get)
   let st = require_callable_accessor(st, get, "Getter")
-  let #(set, st) = read_desc_field(st, obj, "set")
+  let #(set, st) = read_desc_field(st, obj, names.set)
   let st = require_callable_accessor(st, set, "Setter")
-  let desc =
-    ParsedDesc(get:, set:, value:, writable:, enumerable:, configurable:)
+  ParsedDesc(get:, set:, value:, writable:, enumerable:, configurable:)
+  |> one_kind_of_descriptor(st, _)
+}
+
+fn one_kind_of_descriptor(st: Agent, desc: ParsedDesc) -> #(ParsedDesc, Agent) {
   case desc_is_accessor(desc) && desc_is_data(desc) {
     True ->
       rt_val.throw_type_error(
@@ -3346,9 +3382,9 @@ pub fn to_property_descriptor(st: Agent, obj: JsVal) -> #(ParsedDesc, Agent) {
 fn read_desc_field(
   st: Agent,
   obj: JsVal,
-  name: String,
+  name: PropertyKey,
 ) -> #(Option(JsVal), Agent) {
-  let key = StringKey(named(name))
+  let key = StringKey(name)
   let #(present, st) = has_prop(st, obj, key)
   case present {
     False -> #(None, st)
@@ -3362,7 +3398,7 @@ fn read_desc_field(
 fn read_desc_bool(
   st: Agent,
   obj: JsVal,
-  name: String,
+  name: PropertyKey,
 ) -> #(Option(Bool), Agent) {
   let #(field, st) = read_desc_field(st, obj, name)
   #(option.map(field, rt_val.to_boolean), st)

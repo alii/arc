@@ -2,7 +2,7 @@
 %% values, and copies of them onto another object. Nothing here runs user code, so
 %% what might is answered with a miss
 -module(arc_rt_own_props_ffi).
--export([for_in_keys/2, keys/2, pairs/2, spread/4, assign/3]).
+-export([for_in_keys/2, keys/2, pairs/2, fields/3, spread/4, assign/3]).
 
 -include("arc_rt_layout.hrl").
 
@@ -158,6 +158,56 @@ values({?ELEMS_SPARSE, Els}) -> lists:sort(maps:to_list(Els)).
 values(Els, Off) ->
     lists:reverse(arc_tree_array_ffi:sparse_fold(fun(I, V, Acc) -> [{I - Off, V} | Acc] end,
                                                  [], Els)).
+
+%% what reading each of Keys gives, as an option, when that runs no getter
+fields(St, {?HANDLE_TAG, Id}, Keys) ->
+    Cells = element(?AGENT_CELLS, St),
+    Cell = arc_rt_arena_ffi:get(Id, Cells),
+    case own_fields(Keys, Cell) of
+        miss -> fields_miss;
+        Values ->
+            Absent = absent(Keys, Values),
+            case chain_lacks(Cells, element(?CELL_PROTO, Cell), Absent, ?MAX_PROTO_HOPS) of
+                true -> {fields, Values};
+                false -> fields_miss
+            end
+    end.
+
+own_fields(Keys, {?SSHAPEDOBJECT_TAG, _, _, Slots, Offs}) ->
+    [case Offs of
+         #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) -> {?SOME, ?SLOT_AT(Slots, Off)};
+         _ -> ?NONE
+     end || K <- Keys];
+own_fields(Keys, {?SOBJECT_TAG, Kind, _, Props, _, _, _}) when ?IS_PLAIN_KIND(Kind) ->
+    plain_fields(Keys, Props, []);
+own_fields(_, _) -> miss.
+
+plain_fields([], _, Acc) -> lists:reverse(Acc);
+plain_fields([K | Keys], Props, Acc) ->
+    case arc_rt_prop_map_ffi:get(Props, K) of
+        {ok, {?DATAPROPERTY_TAG, V, _, _, _, _}} -> plain_fields(Keys, Props, [{?SOME, V} | Acc]);
+        {ok, _Accessor} -> miss;
+        {error, nil} -> plain_fields(Keys, Props, [?NONE | Acc])
+    end.
+
+absent([K | Keys], [?NONE | Values]) -> [K | absent(Keys, Values)];
+absent([_ | Keys], [_ | Values]) -> absent(Keys, Values);
+absent([], []) -> [].
+
+chain_lacks(_, ?NONE, _, _) -> true;
+chain_lacks(_, _, _, 0) -> false;
+chain_lacks(Cells, {?SOME, {?HANDLE_TAG, P}}, Keys, Fuel) ->
+    case arc_rt_arena_ffi:get(P, Cells) of
+        {?SSHAPEDOBJECT_TAG, _, Proto, _, Offs} ->
+            lacks(Offs, Keys) andalso chain_lacks(Cells, Proto, Keys, Fuel - 1);
+        {?SOBJECT_TAG, Kind, Proto, Props, _, _, _} when ?IS_PLAIN_KIND(Kind) ->
+            lacks(Props, Keys) andalso chain_lacks(Cells, Proto, Keys, Fuel - 1);
+        _ -> false
+    end.
+
+%% both maps file a name under its id first
+lacks(Map, [K | Keys]) -> not is_map_key(?KEY_ID(K), Map) andalso lacks(Map, Keys);
+lacks(_, []) -> true.
 
 %% §7.3.25 copydataproperties onto a fresh object, without the keys in Excluded
 spread(St, {?HANDLE_TAG, TId}, {?HANDLE_TAG, SId}, Excluded) ->
