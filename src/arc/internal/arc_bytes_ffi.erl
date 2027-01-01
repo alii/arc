@@ -9,7 +9,8 @@
 -define(ON_HEAP, 64).
 -define(MOST_COPIED, 1024).
 
-byte_at(Bin, Pos) when Pos >= 0, Pos < byte_size(Bin) -> binary:at(Bin, Pos);
+%% the playground's vm gives the bytes from 16#80 up as negative numbers
+byte_at(Bin, Pos) when Pos >= 0, Pos < byte_size(Bin) -> binary:at(Bin, Pos) band 16#FF;
 byte_at(_, _) -> -1.
 
 %% the answers are made once, so that none is made on the heap
@@ -20,7 +21,6 @@ byte_at(_, _) -> -1.
 
 ascii_at(Bin, Pos) when Pos >= 0, Pos < byte_size(Bin) ->
     case binary:at(Bin, Pos) of
-        %% the playground's vm has bytes from 128 up as negative numbers
         B when B >= 0, B < 128 -> element(B + 1, ?ASCII);
         _ -> none
     end;
