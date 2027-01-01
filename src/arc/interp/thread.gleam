@@ -35,6 +35,11 @@ pub fn returned(
   value: JsVal,
 ) -> Result(#(Outcome, State), VmError)
 
+/// what the frame of a call keeps of its arguments: all of them, unless it is
+/// known that the function never asks for them
+@external(erlang, "arc_interp_thread_ffi", "kept_arguments")
+pub fn kept_arguments(template: FuncTemplate, args: List(JsVal)) -> List(JsVal)
+
 @external(erlang, "arc_interp_thread_ffi", "build")
 fn build(agent: Agent, template: FuncTemplate) -> #(FuncTemplate, Agent)
 
