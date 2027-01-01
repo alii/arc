@@ -80,14 +80,13 @@ import arc/rt/types.{
   type Agent, type Handle, type JsVal, type LexicalGlobal, type ObjectKey,
   AccessorProperty, Agent, BytecodeFn, DataProperty, FunctionApply, FunctionN,
   HintString, KHandle, KNull, KNum, KStr, KSym, KUndef, NativeFn, Realm, SBox,
-  SObject, SShapedObject, StringKey, SymbolKey, classify, mk_bool, mk_int,
-  mk_object, mk_string, mk_tdz, mk_undefined,
+  SObject, SShapedObject, StringKey, SymbolKey, UnitSite, classify, mk_bool,
+  mk_int, mk_object, mk_string, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
 import gleam/bool
 import gleam/dict
-import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -575,7 +574,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       let #(tpl, agent) =
         rt_lang.get_template_object(
           state.agent,
-          int.to_string(state.frame.unit_id) <> "#" <> int.to_string(site),
+          UnitSite(unit_id: state.frame.unit_id, site:),
           cooked,
           raw,
         )
