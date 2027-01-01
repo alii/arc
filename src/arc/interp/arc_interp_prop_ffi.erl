@@ -332,10 +332,7 @@ get_elem(St, {?HANDLE_TAG, Id}, Idx) when is_integer(Idx), Idx >= 0 ->
         _ -> miss
     end;
 get_elem(_, S, Idx) when is_integer(Idx), ?IS_STR(S) ->
-    case arc_rt_js_string_ffi:char_at(S, Idx) of
-        {?SOME, Ch} -> Ch;
-        ?NONE -> miss
-    end;
+    arc_rt_js_string_ffi:char_at(S, Idx, miss);
 get_elem(St, {?HANDLE_TAG, _} = Obj, Key) when ?IS_STR(Key) ->
     case arc_rt_val_ffi:property_key_of(Key) of
         {?STRINGKEY_TAG, {?KEY_NAMED, _, _} = K} ->

@@ -808,12 +808,12 @@ fn date_to_primitive(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   case classify(this) {
-    KHandle(h) -> {
+    KHandle(_) -> {
       let hint_arg = helpers.first_arg_or_undefined(args)
       case classify(hint_arg) {
         KStr("string") | KStr("default") ->
-          rt_val.ordinary_to_primitive(st, h, HintString)
-        KStr("number") -> rt_val.ordinary_to_primitive(st, h, HintNumber)
+          rt_val.ordinary_to_primitive(st, this, HintString)
+        KStr("number") -> rt_val.ordinary_to_primitive(st, this, HintNumber)
         _ -> rt_val.throw_type_error(st, "Invalid hint")
       }
     }

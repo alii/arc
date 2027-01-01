@@ -81,7 +81,7 @@ fn update(
 fn zeros(byte_length: Int) -> TreeArray(BufferBlock)
 
 // bytes to hold on to, so not a small part of something far bigger
-@external(erlang, "arc_rt_buffer_ffi", "kept")
+@external(erlang, "arc_bytes_ffi", "kept")
 pub fn kept(bytes: BitArray) -> BitArray
 
 const zero_pieces_min = 65_536

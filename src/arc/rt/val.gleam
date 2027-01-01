@@ -4,7 +4,7 @@ import arc/bytecode/error_kind.{
   type ErrorKind, type JsError, JsError, RangeError, ReferenceError, SyntaxError,
   TypeError,
 }
-import arc/bytecode/key.{type PropertyKey, Index, array_index_of_float, named}
+import arc/bytecode/key.{type PropertyKey, Index, array_index_of_float}
 import arc/bytecode/names
 import arc/rt/limits
 import arc/rt/store as rt_store
@@ -13,8 +13,7 @@ import arc/rt/types.{
   type ToPrimHint, BoundFn, BytecodeFn, CompiledFn, HintDefault, HintNumber,
   HintString, JFloat, JInt, JNan, JNegInf, JPosInf, KBig, KBool, KHandle, KNull,
   KNum, KStr, KSym, KTdz, KUndef, NativeFn, ProxyObj, SObject, StringKey,
-  SymbolKey, classify, mk_int, mk_number, mk_object, mk_string,
-  symbol_to_primitive,
+  SymbolKey, classify, mk_int, mk_number, mk_string, symbol_to_primitive,
 }
 import arc/rt/utf8
 import gleam/bit_array
@@ -99,12 +98,8 @@ pub fn is_undef(v: JsVal) -> Bool {
 @external(erlang, "arc_rt_val_ffi", "is_nullish")
 pub fn is_nullish(v: JsVal) -> Bool
 
-pub fn is_object(v: JsVal) -> Bool {
-  case classify(v) {
-    KHandle(_) -> True
-    _ -> False
-  }
-}
+@external(erlang, "arc_rt_val_ffi", "is_object")
+pub fn is_object(v: JsVal) -> Bool
 
 pub fn handle_of(v: JsVal) -> Option(Handle) {
   case classify(v) {
@@ -188,41 +183,36 @@ pub fn require_object_coercible(st: Agent, v: JsVal) -> JsVal {
 }
 
 // §7.1.1 toprimitive
-pub fn to_primitive(st: Agent, v: JsVal, hint: ToPrimHint) -> #(JsVal, Agent) {
-  case classify(v) {
-    KUndef | KNull | KBool(_) | KNum(_) | KStr(_) | KSym(_) | KBig(_) -> #(
-      v,
-      st,
-    )
-    KTdz -> panic as "ToPrimitive on the TDZ sentinel"
-    KHandle(h) -> {
-      let ops = st.store.ops
-      let #(exotic, st) = get_symbol(st, v, symbol_to_primitive)
-      case is_nullish(exotic) {
-        True -> ordinary_to_primitive(st, h, hint)
-        False -> {
-          case is_callable(st, exotic) {
-            True -> {
-              let hint_text = case hint {
-                HintString -> "string"
-                HintNumber -> "number"
-                HintDefault -> "default"
-              }
-              let #(result, st) =
-                ops.call(st, exotic, v, [mk_string(hint_text)])
-              // §7.1.1 step 1.b.iv object result is a typeerror
-              case is_object(result) {
-                False -> #(result, st)
-                True ->
-                  throw_type_error(
-                    st,
-                    "Cannot convert object to primitive value",
-                  )
-              }
-            }
-            False -> throw_type_error(st, "@@toPrimitive is not callable")
+@external(erlang, "arc_rt_val_ffi", "to_primitive")
+pub fn to_primitive(st: Agent, v: JsVal, hint: ToPrimHint) -> #(JsVal, Agent)
+
+// called by name from arc_rt_val_ffi
+pub fn object_to_primitive(
+  st: Agent,
+  v: JsVal,
+  hint: ToPrimHint,
+) -> #(JsVal, Agent) {
+  let ops = st.store.ops
+  let #(exotic, st) = get_symbol(st, v, symbol_to_primitive)
+  case is_nullish(exotic) {
+    True -> ordinary_to_primitive(st, v, hint)
+    False -> {
+      case is_callable(st, exotic) {
+        True -> {
+          let hint_text = case hint {
+            HintString -> "string"
+            HintNumber -> "number"
+            HintDefault -> "default"
+          }
+          let #(result, st) = ops.call(st, exotic, v, [mk_string(hint_text)])
+          // §7.1.1 step 1.b.iv object result is a typeerror
+          case is_object(result) {
+            False -> #(result, st)
+            True ->
+              throw_type_error(st, "Cannot convert object to primitive value")
           }
         }
+        False -> throw_type_error(st, "@@toPrimitive is not callable")
       }
     }
   }
@@ -260,36 +250,35 @@ pub fn get_symbol(st: Agent, recv: JsVal, sym: SymbolId) -> #(JsVal, Agent) {
 // §7.1.1.1 ordinarytoprimitive
 pub fn ordinary_to_primitive(
   st: Agent,
-  h: Handle,
+  v: JsVal,
   hint: ToPrimHint,
 ) -> #(JsVal, Agent) {
-  let method_names = case hint {
-    HintString -> ["toString", "valueOf"]
-    HintNumber | HintDefault -> ["valueOf", "toString"]
+  let methods = case hint {
+    HintString -> [names.to_string, names.value_of]
+    HintNumber | HintDefault -> [names.value_of, names.to_string]
   }
-  call_primitive_methods(st, h, method_names)
+  call_primitive_methods(st, v, methods)
 }
 
 fn call_primitive_methods(
   st: Agent,
-  h: Handle,
-  method_names: List(String),
+  receiver: JsVal,
+  methods: List(PropertyKey),
 ) -> #(JsVal, Agent) {
-  let receiver = mk_object(h)
-  case method_names {
+  case methods {
     [] -> throw_type_error(st, "Cannot convert object to primitive value")
     [name, ..rest] -> {
       let ops = st.store.ops
-      let #(method, st) = get_named(st, receiver, named(name), None)
+      let #(method, st) = get_named(st, receiver, name, None)
       case is_callable(st, method) {
         True -> {
           let #(result, st) = ops.call(st, method, receiver, [])
           case is_object(result) {
             False -> #(result, st)
-            True -> call_primitive_methods(st, h, rest)
+            True -> call_primitive_methods(st, receiver, rest)
           }
         }
-        False -> call_primitive_methods(st, h, rest)
+        False -> call_primitive_methods(st, receiver, rest)
       }
     }
   }

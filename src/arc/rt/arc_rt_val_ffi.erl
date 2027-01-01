@@ -7,11 +7,11 @@
     classify/1, private_name_key/1, type_of/2,
     mk_undefined/0, mk_hole/0, mk_array_lit/1, mk_null/0, mk_bool/1, mk_number/1, mk_int/1,
     mk_string/1, mk_built_string/1, mk_bigint/1, mk_symbol/1, mk_object/1, mk_tdz/0,
-    to_boolean_i32/1, to_boolean/1, logical_not/1, is_nullish/1,
+    to_boolean_i32/1, to_boolean/1, logical_not/1, is_nullish/1, is_object/1,
     strict_eq/2, same_value_zero/2,
     property_key_of/1, map_key/1, map_key_value/1,
     js_format_float/1,
-    to_string/2, to_js_string/2, to_number/2, to_integer_or_infinity/2, to_length/2,
+    to_primitive/3, to_string/2, to_js_string/2, to_number/2, to_integer_or_infinity/2, to_length/2,
     string_to_number/1,
     is_neg_zero/1, float_same_term/2, is_miss/1
 ]).
@@ -103,6 +103,9 @@ logical_not(V) -> not to_boolean(V).
 
 is_nullish(V) -> ?IS_NULLISH(V).
 
+is_object({?HANDLE_TAG, _}) -> true;
+is_object(_) -> false.
+
 as_integer(N) when is_integer(N) -> {?SOME, N};
 as_integer(_) -> ?NONE.
 
@@ -185,6 +188,13 @@ mk_object(H) -> H.
 mk_tdz() -> js_tdz.
 
 %% hot heads of the val.gleam coercions, the rest calls back into it by name
+to_primitive(St, {?HANDLE_TAG, _} = V, Hint) ->
+    case arc_rt_array_ffi:to_text(St, V) of
+        miss -> 'arc@rt@val':object_to_primitive(St, V, Hint);
+        S -> {S, St}
+    end;
+to_primitive(St, V, _) when V =/= js_tdz -> {V, St}.
+
 to_string(St, V) when is_binary(V) -> {V, St};
 to_string(St, {?STR_TAG, B, _, _}) -> {B, St};
 to_string(St, V) when is_integer(V) -> {integer_to_binary(V), St};
@@ -194,7 +204,7 @@ to_string(St, V) -> 'arc@rt@val':to_string_general(St, V).
 %% to_string/2, but the js string itself, so what is known of one is kept
 to_js_string(St, V) when ?IS_STR(V) -> {V, St};
 to_js_string(St, {?HANDLE_TAG, _} = V) ->
-    {Prim, St1} = 'arc@rt@val':to_primitive(St, V, hint_string),
+    {Prim, St1} = to_primitive(St, V, hint_string),
     to_js_string(St1, Prim);
 to_js_string(St, V) ->
     {S, St1} = to_string(St, V),

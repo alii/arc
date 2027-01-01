@@ -818,7 +818,7 @@ typed_elem(Key, St, ?ENV, N, Pc, Recv, {_, {?HANDLE_TAG, Buf}, Kind, Offset, Len
 elem_general(Key, St, ?ENV, N, _, Recv)
   when is_binary(Recv), is_integer(Key), Key >= 0, Key < byte_size(Recv) ->
     <<_:Key/binary, Code, _/binary>> = Recv,
-    ?GO(N, <<Code>>, St);
+    ?GO(N, ?ASCII_CHAR(Code), St);
 elem_general(Key, St, ?ENV, N, Pc, Recv) ->
     case arc_interp_prop_ffi:get_elem(A, Recv, Key) of
         miss when Recv =:= js_tdz; Key =:= js_tdz -> ?CORE:tdz(Key, St, ?ENV, Pc);

@@ -138,6 +138,8 @@
         (case Size of
              1 -> ?ASCII_CHAR(binary:at(B, From));
              0 -> <<>>;
+             %% the vm copies a shorter one by itself, and this may too
+             Long when Long > 64 -> arc_bytes_ffi:part(B, From, Long);
              _ -> binary_part(B, From, Size)
          end)).
 -define(IS_INF(V), (V =:= js_inf orelse V =:= js_neg_inf)).
@@ -327,6 +329,9 @@
 -define(TOKEN_RETURN_THIS, return_this).
 -define(TOKEN_ARRAY_ITER_NEXT, {?ITERATORN_TAG, array_iterator_next}).
 -define(TOKEN_GENERATOR_NEXT, {generator_n, generator_next}).
+-define(TOKEN_ARRAY_TO_STRING, {array_n, array_prototype_to_string}).
+-define(TOKEN_ARRAY_JOIN, {array_n, array_prototype_join}).
+-define(TOKEN_OBJECT_VALUE_OF, {object_n, object_prototype_value_of}).
 -define(TOKEN_ARRAY_KEYS, {array_n, array_prototype_keys}).
 -define(TOKEN_ARRAY_VALUES, {array_n, array_prototype_values}).
 -define(TOKEN_ARRAY_ENTRIES, {array_n, array_prototype_entries}).
@@ -388,6 +393,9 @@
 -define(CALLEE_KEY, {?KEY_NAMED, 1562980234925462, <<"callee">>}).
 -define(PROTO_KEY, {?KEY_NAMED, 107519261014744958, <<"__proto__">>}).
 -define(TO_JSON_KEY, {?KEY_NAMED, 1637985255505210, <<"toJSON">>}).
+-define(TO_STRING_KEY, {?KEY_NAMED, 3179597896773278, <<"toString">>}).
+-define(VALUE_OF_KEY, {?KEY_NAMED, 421515038974885274, <<"valueOf">>}).
+-define(JOIN_KEY, {?KEY_NAMED, 24322614714, <<"join">>}).
 -define(DONE_KEY, {?KEY_NAMED, 23919966614, <<"done">>}).
 -define(VALUE_KEY, {?KEY_NAMED, 6431809066390, <<"value">>}).
 -define(ITERATOR_KEY, {?KEY_NAMED, 2987535397367754, <<"iterator">>}).
@@ -404,6 +412,7 @@
 %% SymbolId
 -define(SYMBOL_ITERATOR, {well_known_symbol, sym_iterator}).
 -define(SYMBOL_SPECIES, {well_known_symbol, sym_species}).
+-define(SYMBOL_TO_PRIMITIVE, {well_known_symbol, sym_to_primitive}).
 
 %% Elements
 -define(ELEMS_NONE, no_elements).
@@ -443,6 +452,8 @@
 %% constants
 %% bytecode key.max_array_index, 2^32 - 2
 -define(MAX_ARRAY_INDEX, 4294967294).
+%% limits.max_string_bytes
+-define(MAX_STRING_BYTES, 268435456).
 %% limits.max_safe_integer, 2^53 - 1
 -define(MAX_SAFE_INT, 9007199254740991).
 %% proto chain hops a kernel walks before it answers miss

@@ -293,19 +293,10 @@ call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_GENERATOR_NEXT = Token) ->
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
 %% the builtins that mostly answer without running or observing anything
-call_native(Fn, St, ?ENV, Site, Args, This, {string_n, string_prototype_char_code_at} = Token) ->
-    case Args of
-        [I] when is_binary(This), is_integer(I), I >= 0, I < byte_size(This) ->
-            <<_:I/binary, Code, _/binary>> = This,
-            ?GO(?NEXT, Code, St);
-        _ -> call_plain(Fn, St, ?ENV, Site, Args, This, Token)
-    end;
-call_native(_, St, ?ENV, Site, [That], This,
-            {intl_n, {intl_host_override, string_locale_compare}})
-  when ?IS_STR(This), ?IS_STR(That) ->
-    Order = 'arc@rt@builtins@intl_collate':default_compare(arc_rt_js_string_ffi:text(This),
-                                                           arc_rt_js_string_ffi:text(That)),
-    ?GO(?NEXT, Order, St);
+call_native(_, St, ?ENV, Site, [I], This, {string_n, string_prototype_char_code_at})
+  when is_binary(This), is_integer(I), I >= 0, I < byte_size(This) ->
+    <<_:I/binary, Code, _/binary>> = This,
+    ?GO(?NEXT, Code, St);
 call_native(Fn, St, ?ENV, Site, [{?HANDLE_TAG, _} = Regexp | More] = Args, This,
             {string_n, Which} = Token)
   when ?IS_STR(This),
@@ -313,8 +304,41 @@ call_native(Fn, St, ?ENV, Site, [{?HANDLE_TAG, _} = Regexp | More] = Args, This,
          orelse Which =:= string_prototype_split orelse Which =:= string_prototype_match_all
          orelse Which =:= string_prototype_search orelse Which =:= string_prototype_replace_all ->
     ?PLAINLY(arc_rt_regexp_ffi:string_method(Which, A, This, Regexp, More));
-call_native(Fn, St, ?ENV, Site, Args, This, {string_n, Which} = Token) when is_binary(This) ->
-    case arc_rt_string_ffi:ascii_method(Which, This, Args) of
+call_native(Fn, St, ?ENV, Site, [{?HANDLE_TAG, _} | _] = Args, This, {string_n, _} = Token) ->
+    dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+call_native(Fn, St, ?ENV, Site, Args, This, {string_n, Which} = Token)
+  when Which =:= string_constructor; Which =:= string_from_char_code;
+       Which =:= string_from_code_point ->
+    case arc_rt_string_ffi:function(Which, Args) of
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        V -> ?GO(?NEXT, V, St)
+    end;
+call_native(_, St, ?ENV, Site, [That], This,
+            {intl_n, {intl_host_override, string_locale_compare}})
+  when ?IS_STR(This), ?IS_STR(That) ->
+    Order = 'arc@rt@builtins@intl_collate':default_compare(arc_rt_js_string_ffi:text(This),
+                                                           arc_rt_js_string_ffi:text(That)),
+    ?GO(?NEXT, Order, St);
+call_native(Fn, St, ?ENV, Site, Args, This, {string_n, string_prototype_split} = Token)
+  when ?IS_STR(This) ->
+    case arc_rt_string_ffi:split(This, Args) of
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        Pieces ->
+            {Array, A1} = 'arc@rt@obj':new_array(A, Pieces),
+            ?GO(?NEXT, Array, St, A1)
+    end;
+call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_ARRAY_JOIN = Token) ->
+    case arc_rt_array_ffi:joined(A, This, Args) of
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        V -> ?GO(?NEXT, V, St)
+    end;
+call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_ARRAY_TO_STRING = Token) ->
+    case arc_rt_array_ffi:to_text(A, This) of
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        V -> ?GO(?NEXT, V, St)
+    end;
+call_native(Fn, St, ?ENV, Site, Args, This, {string_n, Which} = Token) when ?IS_STR(This) ->
+    case arc_rt_string_ffi:method(Which, This, Args) of
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
         V -> ?GO(?NEXT, V, St)
     end;
@@ -368,9 +392,6 @@ call_native(Fn, St, ?ENV, Site, [Key | More] = Args, {?HANDLE_TAG, H} = This,
 call_native(_, St, ?ENV, Site, [], This, {number_n, number_prototype_to_string})
   when is_number(This) ->
     ?GO(?NEXT, arc_rt_ops_ffi:str_of(This), St);
-call_native(_, St, ?ENV, Site, [V | _], _, {string_n, string_constructor})
-  when is_number(V); is_binary(V) ->
-    ?GO(?NEXT, arc_rt_ops_ffi:str_of(V), St);
 call_native(_, St, ?ENV, Site, [{?HANDLE_TAG, _} = Object | _], _,
             {object_n, object_constructor}) ->
     ?GO(?NEXT, Object, St);

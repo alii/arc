@@ -17,7 +17,7 @@ sort(Kind, Bin) ->
         [Run] -> Run;
         _ -> merged(Kind, Size, PerRun * Size, Runs)
     end,
-    arc_rt_buffer_ffi:kept(with_apart(Kind, Apart, Sorted)).
+    arc_bytes_ffi:kept(with_apart(Kind, Apart, Sorted)).
 
 element_size({_, Kind}) ->
     case Kind of
