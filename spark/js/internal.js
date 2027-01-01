@@ -936,6 +936,8 @@ const bindingHomes = {
   fs: "node:fs",
   js_stream: "spark:handles",
   http_parser: "spark:http_parser",
+  http2: "spark:http2",
+  stream_pipe: "spark:http2",
   messaging: "node:worker_threads",
   pipe_wrap: "spark:handles",
   process_wrap: "spark:handles",

@@ -592,8 +592,14 @@ class CpDirJob {
 }
 
 class OpenFile {
-  constructor(fd) {
+  #range;
+  constructor(fd, offset = -1, length = -1) {
     this.fd = fd;
+    this.#range = [offset, length];
+  }
+  // where a stream that's piped from here starts, and how much it takes
+  get range() {
+    return this.#range;
   }
   getAsyncId() {
     return 0;

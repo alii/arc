@@ -162,6 +162,7 @@ const homes = {
   "node:dns": ["internal/dns"],
   "node:events": ["internal/events"],
   "node:fs": ["internal/fs"],
+  "node:http2": ["internal/http2"],
   "node:http": ["internal/http", "_http"],
   "node:net": ["internal/net", "internal/blocklist", "internal/socketaddress", "internal/js_stream_socket"],
   "node:perf_hooks": ["internal/perf", "internal/histogram"],

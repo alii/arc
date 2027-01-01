@@ -200,7 +200,7 @@ pub fn builtin() -> Builtin(host) {
         }),
       ]
     },
-    dependencies: ["spark:errors", "spark:domexception"],
+    dependencies: ["spark:errors", "spark:domexception", "spark:loop"],
     optional: [],
     exports: [
       "Buffer", "INSPECT_MAX_BYTES", "atob", "btoa", "constants", "isAscii",

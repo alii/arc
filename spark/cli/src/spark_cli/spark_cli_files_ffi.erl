@@ -97,6 +97,9 @@ open_file(Path, Flags, Mode) ->
             opened(Path, [read, directory, binary]);
         {ok, #file_info{type = directory}} -> {error, eisdir};
         {ok, _} when Flags band ?O_DIRECTORY =/= 0 -> {error, enotdir};
+        %% a pipe's other end waits for a reader, which we'd be if we could read it
+        {ok, #file_info{type = other}} when Flags band ?O_ACCMODE =:= 1 ->
+            opened(Path, [binary, skip_type_check, write]);
         {ok, _} ->
             case opened(Path, modes(Flags)) of
                 {ok, Raw, _} = Opened when Flags band ?O_TRUNC =/= 0 ->
@@ -273,6 +276,7 @@ sync(Files, Fd) -> done(use(Files, Fd, {sync})).
 
 done(ok) -> {ok, done};
 done({ok, _}) -> {ok, done};
+done(gone) -> failure(ebadf);
 done({error, Reason}) -> failure(Reason).
 
 failure(Reason) when is_atom(Reason) ->
