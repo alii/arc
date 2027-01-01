@@ -2,7 +2,7 @@
 -export([throw/2, is_handle/1, as_object_key/1,
          cell_get/2, cell_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_offsets/0,
-         shared_start/1, with_room/1, weighed/2]).
+         shared_start/1, with_room/1, room_for_binaries/0, weighed/2]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -82,17 +82,38 @@ versions(Modules) -> [erlang:module_loaded(M) andalso M:module_info(md5) || M <-
 %% running code makes short-lived terms without end, and a heap sized for what
 %% little it keeps would be collected every few hundred of them
 with_room(Run) ->
-    try process_flag(min_heap_size, ?ROOM) of
-        Before when Before > ?ROOM ->
-            process_flag(min_heap_size, Before),
-            Run();
-        Before ->
+    try {process_flag(min_heap_size, ?ROOM), process_flag(min_bin_vheap_size, ?ROOM)} of
+        {Words, Binaries} ->
+            process_flag(min_heap_size, max(Words, ?ROOM)),
+            process_flag(min_bin_vheap_size, max(Binaries, ?ROOM)),
+            room_for_binaries(),
             try Run()
-            after process_flag(min_heap_size, Before)
+            after
+                process_flag(min_heap_size, Words),
+                process_flag(min_bin_vheap_size, Binaries)
             end
     catch
-        %% not a flag atomvm has
+        %% not flags atomvm has
         error:badarg -> Run()
+    end.
+
+%% The room for old binaries never grows by itself. While a process keeps more than
+%% that, like the text of a big script, it goes on making full collections however
+%% long it has had them
+room_for_binaries() ->
+    try process_info(self(), garbage_collection_info) of
+        {_, Info} ->
+            #{bin_vheap_size := Young, bin_old_vheap_size := Old,
+              bin_old_vheap_block_size := Room} = maps:from_list(Info),
+            case Young + Old of
+                Held when 2 * Held > Room, Held > ?ROOM div 2 ->
+                    process_flag(min_bin_vheap_size, 3 * Held),
+                    nil;
+                _ -> nil
+            end
+    catch
+        %% something else that atomvm doesn't have
+        error:badarg -> nil
     end.
 
 new_iter_result(St, V, Done) -> cell_new(St, ?ITER_RESULT(St, V, Done)).

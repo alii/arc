@@ -42,6 +42,11 @@ pub fn new_iter_result(st: Agent, value: JsVal, done: JsVal) -> #(Handle, Agent)
 @external(erlang, "arc_rt_store_ffi", "with_room")
 pub fn with_room(run: fn() -> a) -> a
 
+/// For a run that goes on for long: has the process's own collections stay cheap
+/// while it keeps long strings and buffers
+@external(erlang, "arc_rt_store_ffi", "room_for_binaries")
+pub fn room_for_binaries() -> Nil
+
 pub fn new(hooks: HostHooks) -> Store {
   Store(
     regexp_statics: dict.new(),
