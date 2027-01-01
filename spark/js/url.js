@@ -1,8 +1,8 @@
 "use strict";
 
 // node's lib/internal/url.js and lib/url.js over a native parser. We don't
-// have URLPattern, URL.createObjectURL or URL.revokeObjectURL, and url.parse
-// gives no warning
+// have URL.createObjectURL or URL.revokeObjectURL, and url.parse gives no
+// warning
 
 const {
   typeError,
@@ -2395,6 +2395,12 @@ module.exports = {
   format: urlFormat,
 
   URL,
+  get URLPattern() {
+    return (this.URLPattern = require("spark:url_pattern").URLPattern);
+  },
+  set URLPattern(value) {
+    Object.defineProperty(this, "URLPattern", { value, writable: true });
+  },
   URLSearchParams,
   domainToASCII,
   domainToUnicode,

@@ -181,12 +181,13 @@ pub fn builtin() -> Builtin(host) {
     dependencies: [
       "spark:errors", "spark:internal", "node:path", "node:buffer",
       "node:querystring", "spark:querystring", "node:process",
+      "spark:url_pattern",
     ],
     optional: [],
     exports: [
-      "URL", "URLSearchParams", "Url", "domainToASCII", "domainToUnicode",
-      "fileURLToPath", "fileURLToPathBuffer", "format", "parse", "pathToFileURL",
-      "resolve", "resolveObject", "urlToHttpOptions",
+      "URL", "URLPattern", "URLSearchParams", "Url", "domainToASCII",
+      "domainToUnicode", "fileURLToPath", "fileURLToPathBuffer", "format",
+      "parse", "pathToFileURL", "resolve", "resolveObject", "urlToHttpOptions",
     ],
     globals: ["URL", "URLSearchParams"],
   )

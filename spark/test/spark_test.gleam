@@ -85,6 +85,7 @@ import spark/timers
 import spark/tls
 import spark/tty
 import spark/url
+import spark/url_pattern
 import spark/util
 import spark/v8
 import spark/vm
@@ -148,6 +149,7 @@ fn builtins() -> List(Builtin(Nil)) {
     querystring.internal_builtin(),
     querystring.builtin(),
     url.builtin(),
+    url_pattern.builtin(),
     events.builtin(),
     string_decoder.builtin(),
     util.builtin(),
@@ -3366,7 +3368,7 @@ t(\"url canParse no args\", () => URL.canParse());
 t(\"url parse static\", () => [URL.parse(\"https://a/b\").href, URL.parse(\"nope\"), URL.parse(\"c\", \"https://a/b\").href]);
 t(\"origins\", () => [\"https://a.test:8443/x\", \"http://u:p@h/\", \"ws://h:80\", \"wss://h:1\", \"ftp://h/\", \"file:///x\", \"blob:https://a.test/uuid\", \"blob:nope\", \"data:text/plain,x\", \"sc://h/\", \"mailto:a@b\", \"blob:file:///x\"].map((s) => new URL(s).origin));
 // ---- the url module
-t(\"module keys\", () => Object.keys(url).filter((k) => k !== \"URLPattern\").join(\" \"));
+t(\"module keys\", () => Object.keys(url).join(\" \"));
 t(\"same classes\", () => url.URL === URL && url.URLSearchParams === URLSearchParams && require(\"node:url\") === url);
 const paths = [\"/a b/c\", \"/tmp/x.txt\", \"/a%b\", \"/a#b?c\", \"/\\u00e9/\\u4e2d\", \"/a\\\\b\", \"/trail/\", \"rel/x\", \".\", \"/a\\tb\\nc\", \"/[x]^|~\\\"\", \"/\", \"//double\", \"\"];
 for (const p of paths) {
@@ -3458,7 +3460,7 @@ pub fn url_module_and_querystring_match_node_test() {
       "url canParse 2 4005990670",
       "url parse 1 3910882209",
       "origins 1 3990590039",
-      "module 1 2046585460",
+      "module 1 2749926597",
       "same 1 1033274121",
       "pathToFileURL 38 38046963",
       "fileURLToPath 44 1266820923",
@@ -3504,6 +3506,99 @@ pub fn url_module_and_querystring_match_node_test() {
       "qs escape 16 1695966203",
       "qs stringify 151 2070330065",
       "qs keys 1 2575257046",
+    ]
+}
+
+const url_pattern_script =
+  "
+const show = (v) => require(\"util\").inspect(v, { breakLength: Infinity, depth: 5 });
+const t = (run) => {
+  let line;
+  try { line = show(run()); } catch (e) { line = `${e.name} ${e.code} ${e.message}`; }
+  globalThis.out.push(line);
+};
+const parts = [\"protocol\", \"username\", \"password\", \"hostname\", \"port\", \"pathname\", \"search\", \"hash\"];
+const written = (p) => parts.map((part) => p[part]).join(\" \");
+const groups = (p, ...input) => {
+  const found = p.exec(...input);
+  return found && Object.assign({}, ...parts.map((part) => found[part].groups));
+};
+// patterns from one string, from parts, and with a base url
+t(() => written(new URLPattern(\"https://:sub.example.com/books/:id(\\\\d+)?q=*#top\")));
+t(() => written(new URLPattern(\"/a/../b/:c?\", \"https://u:p@h.test:8080/x/y?z#w\")));
+t(() => written(new URLPattern({ pathname: \"d/*\", baseURL: \"https://h.test:443/a/b?c\" })));
+t(() => written(new URLPattern({ protocol: \"http{s}?\", hostname: \"{*.}?Bücher.example\", port: \"80\" })));
+t(() => written(new URLPattern(\"data\\\\:text/plain,:rest\")));
+t(() => written(new URLPattern()));
+// what they match, and the groups it gives
+const books = new URLPattern({ pathname: \"/:kind/:id(\\\\d+){.:format}?\" });
+t(() => [books.hasRegExpGroups, new URLPattern(\"https://h/*\").hasRegExpGroups]);
+t(() => groups(books, \"https://h.test/books/12.json\").format);
+t(() => groups(books, { pathname: \"/books/12\" }));
+t(() => groups(books, \"https://h.test/books/x\"));
+t(() => groups(new URLPattern({ pathname: \"/files/:path+/end\" }), { pathname: \"/files/a/b/c/end\" }).path);
+t(() => groups(new URLPattern({ pathname: \"/é/:größe\" }), { pathname: \"/é/☃\" }).größe);
+t(() => new URLPattern({ search: \"q=*\" }).exec(\"?q=1\", \"https://h.test/\"));
+t(() => new URLPattern({ pathname: \"/ABC\" }, { ignoreCase: true }).test(\"https://h.test/abc\"));
+t(() => new URLPattern({ pathname: \"/ABC\" }).test(\"https://h.test/abc\"));
+t(() => new URLPattern({ protocol: \"https\", port: \"\" }).test(\"https://h.test:443/\"));
+t(() => new URLPattern({ hostname: \"[\\\\:\\\\:1]\" }).test(\"http://[::1]/\"));
+t(() => new URLPattern().test(\"not a url\", \"nor this\"));
+// refusals
+t(() => URLPattern());
+t(() => new URLPattern(5));
+t(() => new URLPattern(\"/no/base\"));
+t(() => new URLPattern({ pathname: \"/:a/:a\" }));
+t(() => new URLPattern({ pathname: \"/(unclosed\" }));
+t(() => new URLPattern({ pathname: \"/([)\" }));
+t(() => new URLPattern({}, \"https://h.test\"));
+t(() => new URLPattern(\"https://h\", \"https://h\", 5));
+t(() => new URLPattern().exec({}, \"https://h.test\"));
+t(() => URLPattern.prototype.test.call({}));
+// the class, and where it is
+t(() => new URLPattern());
+t(() => Object.keys(URLPattern.prototype));
+t(() => [require(\"url\").URLPattern === URLPattern, Object.keys(globalThis).includes(\"URLPattern\")]);
+t(() => structuredClone(new URLPattern()));
+"
+
+// what node gives for patterns written each way, and for what they match
+pub fn url_patterns_match_node_test() {
+  let rt = run_commonjs(node_runtime(), url_pattern_script)
+  assert out_lines(rt)
+    == [
+      "'https * * :sub.example.com  /books/:id(\\\\d+)?q=*  top'",
+      "'https * * h.test 8080 /b/:c? * *'",
+      "'https * * h.test  /a/d/* * *'",
+      "'http{s}? * * {*.}?xn--bcher-kva.example 80 * * *'",
+      "'data * *   text/plain,:rest * *'",
+      "'* * * * * * * *'",
+      "[ true, false ]",
+      "'json'",
+      "{ '0': '', format: undefined, id: '12', kind: 'books' }",
+      "null",
+      "'a/b/c'",
+      "'%E2%98%83'",
+      "[Object: null prototype] { hash: { groups: { '0': '' }, input: '' }, hostname: { groups: { '0': 'h.test' }, input: 'h.test' }, inputs: [ '?q=1', 'https://h.test/' ], password: { groups: { '0': '' }, input: '' }, pathname: { groups: { '0': '/' }, input: '/' }, port: { groups: { '0': '' }, input: '' }, protocol: { groups: { '0': 'https' }, input: 'https' }, search: { groups: { '0': '1' }, input: 'q=1' }, username: { groups: { '0': '' }, input: '' } }",
+      "true",
+      "false",
+      "true",
+      "true",
+      "false",
+      "TypeError ERR_CONSTRUCT_CALL_REQUIRED Cannot call constructor without `new`",
+      "TypeError ERR_INVALID_ARG_TYPE Input must be an object or a string",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_ARG_TYPE options must be an object",
+      "TypeError ERR_OPERATION_FAILED Failed to exec URLPattern",
+      "TypeError undefined Illegal invocation",
+      "URLPattern {}",
+      "[ 'protocol', 'username', 'password', 'hostname', 'port', 'pathname', 'search', 'hash', 'hasRegExpGroups', 'exec', 'test' ]",
+      "[ true, false ]",
+      "DataCloneError 25 Cannot clone object of unsupported type.",
     ]
 }
 

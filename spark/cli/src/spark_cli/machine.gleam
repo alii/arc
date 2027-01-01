@@ -57,6 +57,7 @@ import spark/timers
 import spark/tls
 import spark/tty
 import spark/url
+import spark/url_pattern
 import spark/util
 import spark/v8
 import spark/vm
@@ -87,6 +88,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     querystring.internal_builtin(),
     querystring.builtin(),
     url.builtin(),
+    url_pattern.builtin(),
     events.builtin(),
     string_decoder.builtin(),
     util.builtin(),

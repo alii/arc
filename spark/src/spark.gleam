@@ -132,6 +132,7 @@ const shipped_sources = [
   #("spark:querystring", js.querystring_internal),
   #("node:querystring", js.querystring),
   #("node:url", js.url),
+  #("spark:url_pattern", js.url_pattern),
   #("node:events", js.events),
   #("node:string_decoder", js.string_decoder),
   #("node:util", js.util),
