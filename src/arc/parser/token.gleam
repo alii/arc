@@ -150,21 +150,21 @@ pub type LexError {
 
 pub fn lex_error_to_string(error: LexError) -> String {
   case error {
-    UnterminatedBlockComment(_) -> "Unterminated block comment"
+    UnterminatedBlockComment(_)
+    | ExpectedExponentDigits(_)
+    | ExpectedHexDigits(_)
+    | ExpectedOctalDigits(_)
+    | ExpectedBinaryDigits(_)
+    | InvalidBigIntLiteral(_) -> "Invalid or unexpected token"
     InvalidEscapeSequence(_) -> "Invalid escape sequence"
     InvalidHexEscapeSequence(_) -> "Invalid hexadecimal escape sequence"
     InvalidUnicodeEscapeSequence(_) -> "Invalid Unicode escape sequence"
-    ExpectedExponentDigits(_) -> "Expected digits after exponent indicator"
-    ExpectedHexDigits(_) -> "Expected hex digits after 0x"
-    ExpectedOctalDigits(_) -> "Expected octal digits after 0o"
-    ExpectedBinaryDigits(_) -> "Expected binary digits after 0b"
     ConsecutiveNumericSeparator(_) ->
-      "Numeric separator can not be used consecutively"
+      "Only one underscore is allowed as numeric separator"
     LeadingNumericSeparator(_) ->
-      "Numeric separator can not be used after leading 0"
-    TrailingNumericSeparator(_) -> "Trailing numeric separator"
-    InvalidBigIntLiteral(_) ->
-      "Invalid BigInt literal: legacy octal and leading-zero literals cannot be BigInts"
+      "Numeric separator can not be used after leading 0."
+    TrailingNumericSeparator(_) ->
+      "Numeric separators are not allowed at the end of numeric literals"
     HtmlCommentInModule(_) -> "HTML comments are not allowed in module code"
   }
 }

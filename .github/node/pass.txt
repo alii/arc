@@ -1268,6 +1268,7 @@ test-process-exception-capture-should-abort-on-uncaught.js
 test-process-exception-capture.js
 test-process-execpath.js
 test-process-execve-validation.js
+test-process-exit-code-validation.js
 test-process-exit-from-before-exit.js
 test-process-exit-handler.js
 test-process-exit-recursive.js
@@ -1907,6 +1908,7 @@ test-whatwg-transformstream-parked-write-error.js
 test-whatwg-transformstream.js
 test-whatwg-url-custom-deepequal.js
 test-whatwg-url-custom-href-side-effect.js
+test-whatwg-url-custom-properties.js
 test-whatwg-url-custom-searchparams-append.js
 test-whatwg-url-custom-searchparams-constructor.js
 test-whatwg-url-custom-searchparams-delete.js

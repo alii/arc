@@ -399,7 +399,7 @@ pub fn private_get(st: Agent, obj: JsVal, priv_key: JsVal) -> #(JsVal, Agent) {
         st,
         "Cannot read private member "
           <> private_display_name(text)
-          <> " on non-object",
+          <> " from an object whose class did not declare it",
       )
   }
 }
@@ -466,7 +466,7 @@ pub fn private_set(
         st,
         "Cannot write private member "
           <> private_display_name(text)
-          <> " on non-object",
+          <> " to an object whose class did not declare it",
       )
   }
 }

@@ -281,6 +281,12 @@ pub fn module(
     False -> emit_stmts_tail(e, stmts)
     True -> emit_module_using_top(e, stmts)
   })
+  // one that awaits answers with a promise, which would follow its last
+  // statement's value if that is a promise too
+  let e = case list.contains(e.code, IrFinal(opcode.Await)) {
+    True -> emit_op(e, opcode.Pop) |> push_const(mk_undefined())
+    False -> e
+  }
 
   let Finished(code:, children:) = finish(e)
   Ok(EmitOutput(

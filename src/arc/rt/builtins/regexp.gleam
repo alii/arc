@@ -760,8 +760,9 @@ fn validate_pattern_and_flags(
   }
   case checked {
     Ok(Nil) -> Nil
-    Error(err) ->
-      rt_val.throw_syntax_error(st, regex_error.pattern_error_message(err))
+    Error(error) ->
+      regex_error.in_constructor(error, pattern, flags)
+      |> rt_val.throw_syntax_error(st, _)
   }
 }
 

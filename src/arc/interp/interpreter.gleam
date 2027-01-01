@@ -1369,7 +1369,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
                 False, True ->
                   state.throw_type_error(
                     state,
-                    "Cannot delete property '" <> key.display_text(k) <> "'",
+                    rt_obj.why_not_deleted(state.agent, h, StringKey(k)),
                   )
                 _, _ ->
                   Ok(
@@ -1407,7 +1407,10 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
               ))
               case deleted, state.frame.func.is_strict {
                 False, True ->
-                  state.throw_type_error(state, "Cannot delete property")
+                  state.throw_type_error(
+                    state,
+                    rt_obj.why_not_deleted(state.agent, h, pk),
+                  )
                 _, _ ->
                   Ok(
                     State(
@@ -2090,9 +2093,7 @@ fn put_field_step(
         False, True ->
           state.throw_type_error(
             state,
-            "Cannot assign to read only property '"
-              <> key.display_text(k)
-              <> "' of object",
+            rt_obj.why_not_set(state.agent, receiver, StringKey(k)),
           )
         _, _ -> Ok(State(..state, stack:, pc: state.pc + 1))
       }
@@ -2111,9 +2112,7 @@ fn put_field_step(
         True ->
           state.throw_type_error(
             state,
-            "Cannot create property '"
-              <> key.display_text(k)
-              <> "' on primitive value",
+            rt_obj.why_not_set(state.agent, receiver, StringKey(k)),
           )
         False -> Ok(State(..state, stack:, pc: state.pc + 1))
       }
@@ -2208,9 +2207,7 @@ fn global_object_put(
             False ->
               state.throw_type_error(
                 state,
-                "Cannot assign to read only property '"
-                  <> name
-                  <> "' of object '#<Object>'",
+                rt_obj.why_not_set_global(state.agent, global, k),
               )
           }
         }
@@ -2352,7 +2349,7 @@ fn put_elem_step(
         False, True ->
           state.throw_type_error(
             state,
-            "Cannot assign to read only property of object",
+            rt_obj.why_not_set(state.agent, receiver, pk),
           )
         _, _ -> Ok(State(..state, stack:, pc: state.pc + 1))
       }
@@ -2360,15 +2357,21 @@ fn put_elem_step(
     KUndef | KNull ->
       state.throw_type_error(
         state,
-        "Cannot set properties of undefined or null",
+        "Cannot set properties of " <> rt_val.nullish_label(receiver),
       )
     _ ->
       case state.frame.func.is_strict {
-        True ->
+        True -> {
+          use #(pk, state) <- result.try(guarded2(
+            state,
+            rt_val.to_property_key,
+            k,
+          ))
           state.throw_type_error(
             state,
-            "Cannot create property on primitive value",
+            rt_obj.why_not_set(state.agent, receiver, pk),
           )
+        }
         False -> Ok(State(..state, stack:, pc: state.pc + 1))
       }
   }

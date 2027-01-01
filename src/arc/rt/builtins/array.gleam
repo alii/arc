@@ -429,9 +429,7 @@ fn generic_set(st: Agent, h: Handle, pk: PropertyKey, val: JsVal) -> Agent {
     False ->
       rt_val.throw_type_error(
         st,
-        "Cannot assign to read only property '"
-          <> key.display_text(pk)
-          <> "' of object",
+        rt_obj.why_not_set(st, mk_object(h), StringKey(pk)),
       )
   }
 }
@@ -449,10 +447,7 @@ fn generic_delete(st: Agent, h: Handle, pk: PropertyKey) -> Agent {
   case ok {
     True -> st
     False ->
-      rt_val.throw_type_error(
-        st,
-        "Cannot delete property '" <> key.display_text(pk) <> "' of object",
-      )
+      rt_val.throw_type_error(st, rt_obj.why_not_deleted(st, h, StringKey(pk)))
   }
 }
 

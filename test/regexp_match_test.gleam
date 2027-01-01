@@ -117,3 +117,26 @@ pub fn empty_classes_test() {
     "'[[\"a\\\\nb\"],[\"x]y\",\"x]\",\"y\"],null,[\"ab\"],[\"[]\"],\"-\"]'",
   )
 }
+
+pub fn errors_are_worded_as_in_v8_test() {
+  use #(source, message) <- list.each([
+    #(
+      "RegExp('(', 'g')",
+      "Invalid regular expression: /(/g: Unterminated group",
+    ),
+    #("RegExp('x', 'a')", "Invalid flags supplied to RegExp constructor `a`"),
+    #(
+      "RegExp('[b-a]')",
+      "Invalid regular expression: /[b-a]/: Range out of order in character class",
+    ),
+    #("eval('/a**/i')", "Invalid regular expression: /a**/i: Nothing to repeat"),
+    #("eval('/x/gg')", "Invalid regular expression flags"),
+    #("eval('/x')", "Invalid regular expression: missing /"),
+  ])
+  assert eval_string(
+      "try { "
+      <> source
+      <> " } catch (e) { e.name + ': ' + e.message.replaceAll('\\'', '`') }",
+    )
+    == "'SyntaxError: " <> message <> "'"
+}

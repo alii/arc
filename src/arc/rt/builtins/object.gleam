@@ -634,9 +634,7 @@ fn assign_one(st: Agent, target_h: Handle, src: JsVal) -> Agent {
               False ->
                 rt_val.throw_type_error(
                   st,
-                  "Cannot assign to read only property '"
-                    <> key_text(k)
-                    <> "' of object",
+                  rt_obj.why_not_set(st, mk_object(target_h), k),
                 )
             }
           }

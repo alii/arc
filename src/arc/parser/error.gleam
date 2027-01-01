@@ -6,8 +6,15 @@ import gleam/option.{type Option, None, Some}
 // pos first in every variant; the two wrappers copy the inner error's pos
 pub type ParseError {
   LexError(pos: Int, error: token.LexError)
-  RegExpSyntaxError(pos: Int, error: regex_error.PatternError)
+  RegExpSyntaxError(
+    pos: Int,
+    error: regex_error.PatternError,
+    pattern: String,
+    flags: String,
+  )
   ExpectedToken(pos: Int, expected: TokenKind, got: TokenKind)
+  UnexpectedIdentifier(pos: Int, name: String)
+  AwaitOutsideAsync(pos: Int)
   ExpectedIdentifier(pos: Int)
   ExpectedPropertyName(pos: Int)
   ExpectedImportSpecifierName(pos: Int)
@@ -45,6 +52,7 @@ pub type ParseError {
   FieldNamedConstructor(pos: Int)
   DuplicatePrivateName(pos: Int, name: String)
   EnumReservedWord(pos: Int)
+  AwaitReservedWord(pos: Int)
   EscapedReservedWord(pos: Int, name: String)
   DuplicateParameterName(pos: Int, name: String)
   DuplicateBindingLexical(pos: Int, name: String)
@@ -89,7 +97,6 @@ pub type ParseError {
   ClassDuplicateConstructor(pos: Int)
   StaticPrototype(pos: Int)
   LexicalDeclInLabel(pos: Int)
-  GeneratorDeclLabeled(pos: Int)
   InvalidDestructuringTarget(pos: Int)
   InvalidAssignmentLhs(pos: Int)
   ExpectedNewTarget(pos: Int, got: Option(String))
@@ -111,14 +118,15 @@ pub type ParseError {
   ExpectedExportAlias(pos: Int)
   ExpectedCommaOrBraceInWithClause(pos: Int)
   ExpectedImportAttributeKey(pos: Int)
-  FunctionDeclInSingleStatement(pos: Int)
+  FunctionDeclInStatement(pos: Int, strict: Bool)
+  GeneratorDeclInStatement(pos: Int)
+  AsyncFunctionDeclInStatement(pos: Int)
   StrictModeBindingName(pos: Int, name: String)
   LetBindingInLexicalDecl(pos: Int)
   ForInInitializer(pos: Int)
   ForOfInitializer(pos: Int)
   StrictModeParamName(pos: Int, name: String)
   RestDefaultInitializer(pos: Int)
-  FunctionDeclInLabelBody(pos: Int)
   ShorthandDefaultOutsideDestructuring(pos: Int)
   StrictModeAssignment(pos: Int, name: String)
   EvalArgsAssignStrictMode(pos: Int)
@@ -149,8 +157,12 @@ pub type ParseError {
 pub fn to_string(error: ParseError) -> String {
   case error {
     LexError(error:, ..) -> token.lex_error_to_string(error)
-    RegExpSyntaxError(error:, ..) -> regex_error.pattern_error_message(error)
+    RegExpSyntaxError(error:, pattern:, flags:, ..) ->
+      regex_error.to_string(error, pattern, flags)
     ExpectedToken(got:, ..) -> unexpected(got)
+    UnexpectedIdentifier(name:, ..) -> "Unexpected identifier '" <> name <> "'"
+    AwaitOutsideAsync(_) ->
+      "await is only valid in async functions and the top level bodies of modules"
     ExpectedIdentifier(_) -> "Expected identifier"
     ExpectedPropertyName(_) -> "Expected property name"
     ExpectedImportSpecifierName(_) -> "Expected import specifier name"
@@ -162,35 +174,34 @@ pub fn to_string(error: ParseError) -> String {
     UnexpectedCloseParen(_) -> "Unexpected token ')'"
     UnexpectedToken(kind:, ..) -> unexpected(kind)
     MalformedNumericLiteral(error:, ..) -> number.parse_error_message(error)
-    ReturnOutsideFunction(_) -> "'return' outside of function"
-    BreakOutsideLoopOrSwitch(_) -> "'break' outside of loop or switch"
-    ContinueOutsideLoop(_) -> "'continue' outside of loop"
+    ReturnOutsideFunction(_) -> "Illegal return statement"
+    BreakOutsideLoopOrSwitch(_) -> "Illegal break statement"
+    ContinueOutsideLoop(_) ->
+      "Illegal continue statement: no surrounding iteration statement"
     ContinueToNonIterationLabel(name:, ..) ->
       "Illegal continue statement: '"
       <> name
       <> "' does not denote an iteration statement"
-    ReservedWordStrictMode(name:, ..) ->
-      "'" <> name <> "' is a reserved word in strict mode"
-    YieldReservedStrictMode(_) -> "'yield' is a reserved word in strict mode"
-    LetIdentifierStrictMode(_) ->
-      "'let' cannot be used as identifier in strict mode"
-    StaticReservedStrictMode(_) -> "'static' is a reserved word in strict mode"
-    WithNotAllowedStrictMode(_) -> "'with' not allowed in strict mode"
+    ReservedWordStrictMode(..) -> "Unexpected strict mode reserved word"
+    YieldReservedStrictMode(_) -> "Unexpected strict mode reserved word"
+    LetIdentifierStrictMode(_) -> "Unexpected strict mode reserved word"
+    StaticReservedStrictMode(_) -> "Unexpected strict mode reserved word"
+    WithNotAllowedStrictMode(_) ->
+      "Strict mode code may not include a with statement"
     DeleteUnqualifiedStrictMode(_) ->
-      "Cannot delete unqualified identifier in strict mode"
+      "Delete of an unqualified identifier in strict mode."
     DeletePrivateName(_) -> "Private fields cannot be deleted"
     UndeclaredPrivateName(name:, ..) ->
       "Private field '" <> name <> "' must be declared in an enclosing class"
-    SuperPrivateName(_) ->
-      "Unexpected private field: private members are not accessible on super"
+    SuperPrivateName(_) -> "Unexpected private field"
     PrivateNameAsPropertyKey(_) -> "Private names are not valid property keys"
     OctalEscapeStrictMode(_) ->
-      "Octal escape sequences are not allowed in strict mode"
-    OctalLiteralStrictMode(_) -> "Octal literals are not allowed in strict mode"
+      "Octal escape sequences are not allowed in strict mode."
+    OctalLiteralStrictMode(_) ->
+      "Octal literals are not allowed in strict mode."
     YieldInGenerator(_) -> "'yield' cannot be used as identifier in generator"
-    AwaitInModule(_) -> "'await' cannot be used as identifier in module"
-    AwaitInAsyncFunction(_) ->
-      "'await' cannot be used as identifier in async function"
+    AwaitInModule(_) -> "Unexpected reserved word"
+    AwaitInAsyncFunction(_) -> "Unexpected reserved word"
     AwaitInStaticBlock(_) -> "'await' is not allowed in class static block"
     ArgumentsInStaticBlock(_) ->
       "'arguments' is not allowed in class static block"
@@ -201,11 +212,11 @@ pub fn to_string(error: ParseError) -> String {
     FieldNamedConstructor(_) ->
       "Classes may not have a field named 'constructor'"
     DuplicatePrivateName(name:, ..) -> "Duplicate private name '" <> name <> "'"
-    EnumReservedWord(_) -> "'enum' is a reserved word"
+    EnumReservedWord(_) | AwaitReservedWord(_) -> "Unexpected reserved word"
     EscapedReservedWord(name:, ..) ->
       "Keyword '" <> name <> "' must not contain escape sequences"
-    DuplicateParameterName(name:, ..) ->
-      "Duplicate parameter name '" <> name <> "' not allowed"
+    DuplicateParameterName(..) ->
+      "Duplicate parameter name not allowed in this context"
     DuplicateBindingLexical(name:, ..) ->
       "Duplicate binding '" <> name <> "' in lexical declaration"
     DuplicateExport(name:, ..) -> "Duplicate export of '" <> name <> "'"
@@ -213,7 +224,8 @@ pub fn to_string(error: ParseError) -> String {
       "Duplicate import binding '" <> name <> "'"
     DuplicateImportAttribute(key:, ..) ->
       "Duplicate import attribute '" <> key <> "'"
-    DuplicateLabel(label:, ..) -> "Duplicate label '" <> label <> "'"
+    DuplicateLabel(label:, ..) ->
+      "Label '" <> label <> "' has already been declared"
     DuplicateProtoProperty(_) ->
       "Duplicate '__proto__' property in object literal"
     IdentifierAlreadyDeclared(name:, ..) ->
@@ -226,38 +238,34 @@ pub fn to_string(error: ParseError) -> String {
       "Await expression not allowed in formal parameter"
     InvalidLhsPrefixOp(_) ->
       "Invalid left-hand side expression in prefix operation"
-    SuperCallNotInDerivedConstructor(_) ->
-      "'super()' is only valid in a derived class constructor"
-    SuperPropertyNotInMethod(_) ->
-      "'super' property access is only valid inside a method"
-    NewTargetOutsideFunction(_) -> "'new.target' outside of function"
+    SuperCallNotInDerivedConstructor(_) -> "'super' keyword unexpected here"
+    SuperPropertyNotInMethod(_) -> "'super' keyword unexpected here"
+    NewTargetOutsideFunction(_) -> "new.target expression is not allowed here"
     MissingConstInitializer(_) -> "Missing initializer in const declaration"
     RestTrailingComma(_) -> "Rest element may not have a trailing comma"
     InvalidRestBinding(_) ->
       "`...` must be followed by an identifier in declaration contexts"
     ExpectedForHeadSeparator(_) -> "Expected 'in', 'of', ';', or ','"
     MissingCatchOrFinally(_) -> "Missing catch or finally after try"
-    StrictModeModification(name:, ..) ->
-      "'" <> name <> "' cannot be modified in strict mode"
+    StrictModeModification(..) -> "Unexpected eval or arguments in strict mode"
     ExpectedModuleSpecifier(_) -> "Expected module specifier"
     DestructuringMissingInitializer(_) ->
-      "Destructuring declaration must have an initializer"
+      "Missing initializer in destructuring declaration"
     ExpectedCommaOrBracket(_) -> "Expected ',' or ']' in array destructuring"
-    SetterExactlyOneParam(_) -> "Setter must have exactly one parameter"
+    SetterExactlyOneParam(_) -> "Setter must have exactly one formal parameter."
     ClassConstructorNotGetter(_) -> "Class constructor may not be a getter"
     ExpectedCommaOrObjectClose(_) ->
       "Expected ',' or '}' in object destructuring"
     ExpectedForDeclSeparator(_) -> "Expected 'in', 'of', ';', '=', or ','"
     ExpectedCloseAfterSetter(_) -> "Expected ')' after setter parameter"
     ClassConstructorNotSetter(_) -> "Class constructor may not be a setter"
-    InvalidForInLhs(_) -> "Invalid left-hand side in for-in statement"
-    InvalidForOfLhs(_) -> "Invalid left-hand side in for-of statement"
+    InvalidForInLhs(_) -> "Invalid left-hand side in for-loop"
+    InvalidForOfLhs(_) -> "Invalid left-hand side in for-loop"
     ExpectedForSeparator(_) -> "Expected ';', 'in', or 'of' in for statement"
     UndefinedLabel(label:, ..) -> "Undefined label '" <> label <> "'"
-    ThrowLineBreak(_) ->
-      "No line break is allowed between 'throw' and its expression"
-    GetterNoParams(_) -> "Getter must have no parameters"
-    SetterNoRest(_) -> "Setter parameter cannot be a rest parameter"
+    ThrowLineBreak(_) -> "Illegal newline after throw"
+    GetterNoParams(_) -> "Getter must not have any formal parameters."
+    SetterNoRest(_) -> "Setter function argument must not be a rest parameter"
     RestMustBeLast(_) -> "Rest parameter must be last formal parameter"
     ClassConstructorGenerator(_) -> "Class constructor may not be a generator"
     ClassConstructorAsync(_) -> "Class constructor may not be an async method"
@@ -265,8 +273,7 @@ pub fn to_string(error: ParseError) -> String {
     StaticPrototype(_) ->
       "Classes may not have a static property named 'prototype'"
     LexicalDeclInLabel(_) ->
-      "Lexical declaration cannot appear in a labeled statement"
-    GeneratorDeclLabeled(_) -> "Generator declarations cannot be labeled"
+      "Lexical declaration cannot appear in a single-statement context"
     InvalidDestructuringTarget(_) -> "Invalid destructuring assignment target"
     InvalidAssignmentLhs(_) -> "Invalid left-hand side in assignment"
     ExpectedNewTarget(got: None, ..) -> "Expected 'target' after 'new.'"
@@ -298,32 +305,31 @@ pub fn to_string(error: ParseError) -> String {
     ExpectedCommaOrBraceInWithClause(_) ->
       "Expected ',' or '}' in import attributes"
     ExpectedImportAttributeKey(_) -> "Expected import attribute key"
-    FunctionDeclInSingleStatement(_) ->
-      "Function declarations are not allowed in single-statement context"
-    StrictModeBindingName(name:, ..) ->
-      "'" <> name <> "' cannot be used as a binding name in strict mode"
-    LetBindingInLexicalDecl(_) ->
-      "'let' cannot be used as a binding name in lexical declaration"
+    FunctionDeclInStatement(strict: True, ..) ->
+      "In strict mode code, functions can only be declared at top level or inside a block."
+    FunctionDeclInStatement(strict: False, ..) ->
+      "In non-strict mode code, functions can only be declared at top level, inside a block, or as the body of an if statement."
+    GeneratorDeclInStatement(_) ->
+      "Generators can only be declared at the top level or inside a block."
+    AsyncFunctionDeclInStatement(_) ->
+      "Async functions can only be declared at the top level or inside a block."
+    StrictModeBindingName(..) -> "Unexpected eval or arguments in strict mode"
+    LetBindingInLexicalDecl(_) -> "let is disallowed as a lexically bound name"
     ForInInitializer(_) ->
-      "for-in variable declaration may not have an initializer"
+      "for-in loop variable declaration may not have an initializer."
     ForOfInitializer(_) ->
-      "for-of variable declaration may not have an initializer"
-    StrictModeParamName(name:, ..) ->
-      "'" <> name <> "' is not allowed as a parameter name in strict mode"
+      "for-of loop variable declaration may not have an initializer."
+    StrictModeParamName(..) -> "Unexpected eval or arguments in strict mode"
     RestDefaultInitializer(_) ->
       "Rest parameter may not have a default initializer"
-    FunctionDeclInLabelBody(_) ->
-      "Function declarations are not allowed as the body of a labeled statement in strict mode"
     ShorthandDefaultOutsideDestructuring(_) ->
-      "Shorthand property with default is not valid outside destructuring"
-    StrictModeAssignment(name:, ..) ->
-      "'" <> name <> "' cannot be assigned to in strict mode"
-    EvalArgsAssignStrictMode(_) ->
-      "'eval' or 'arguments' cannot be assigned to in strict mode"
+      "Invalid shorthand property initializer"
+    StrictModeAssignment(..) -> "Unexpected eval or arguments in strict mode"
+    EvalArgsAssignStrictMode(_) -> "Unexpected eval or arguments in strict mode"
     InvalidPostfixLhs(_) ->
       "Invalid left-hand side expression in postfix operation"
-    DuplicateParamNameStrictMode(name:, ..) ->
-      "Duplicate parameter name '" <> name <> "' not allowed in strict mode"
+    DuplicateParamNameStrictMode(..) ->
+      "Duplicate parameter name not allowed in this context"
     ReservedWordImportBinding(name:, ..) ->
       "'"
       <> name
@@ -340,7 +346,8 @@ pub fn to_string(error: ParseError) -> String {
       "'target' in new.target must not contain unicode escape sequences"
     InvalidTemplateEscape(_) -> "Invalid escape sequence"
     UnterminatedTemplateSubstitution(_) -> "Unterminated template substitution"
-    MisplacedUseStrictDirective(_) -> "Unexpected token: use strict"
+    MisplacedUseStrictDirective(_) ->
+      "Illegal 'use strict' directive in function with non-simple parameter list"
     UsingAtScriptTopLevel(_) ->
       "'using' declarations are not allowed at the top level of a script"
     UsingInCaseClause(_) ->
@@ -357,10 +364,9 @@ pub fn to_string(error: ParseError) -> String {
       "Cannot use import statement outside a module"
     PrivateNameNotInBrandCheck(_) ->
       "Private name must be the left operand of 'in'"
-    TemplateInOptionalChain(_) ->
-      "Tagged template cannot be used in optional chain"
+    TemplateInOptionalChain(_) -> "Invalid tagged template on optional chain"
     UnaryBeforeExponentiation(_) ->
-      "Unary operator used immediately before exponentiation expression; parenthesize the operand"
+      "Unary operator used immediately before exponentiation expression. Parenthesis must be used to disambiguate operator precedence"
   }
 }
 
@@ -372,6 +378,7 @@ fn unexpected(kind: TokenKind) -> String {
     token.TemplateLiteral | token.TemplateHead -> "Unexpected template string"
     token.Identifier -> "Unexpected identifier"
     token.Eof -> "Unexpected end of input"
+    token.Illegal -> "Invalid or unexpected token"
     _ -> "Unexpected token " <> token.kind_to_string(kind)
   }
 }
@@ -380,6 +387,10 @@ pub fn lex_error(err: token.LexError) -> ParseError {
   LexError(err.pos, err)
 }
 
-pub fn regexp_syntax_error(err: regex_error.PatternError) -> ParseError {
-  RegExpSyntaxError(err.pos, err)
+pub fn regexp_syntax_error(
+  error: regex_error.PatternError,
+  pattern: String,
+  flags: String,
+) -> ParseError {
+  RegExpSyntaxError(pos: error.pos, error:, pattern:, flags:)
 }

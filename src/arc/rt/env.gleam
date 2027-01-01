@@ -69,10 +69,7 @@ pub fn with_set_mutable_binding(
   let #(ok, st) = rt_obj.set_prop(st, recv, key, value)
   case ok, strict {
     False, True ->
-      rt_val.throw_type_error(
-        st,
-        "Cannot assign to read only property '" <> name <> "' of object",
-      )
+      rt_val.throw_type_error(st, rt_obj.why_not_set(st, recv, key))
     _, _ -> st
   }
 }
