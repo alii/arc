@@ -177,8 +177,11 @@ pub fn compile_script(
 pub type CompiledModuleBody {
   CompiledModuleBody(
     template: FuncTemplate,
+    // what the functions left for their first calls compile from, if any is
+    text: Option(BitArray),
     export_names: Dict(String, Int),
-    hoisted_funcs: List(#(String, Int)),
+    // each with the op that makes its closure
+    hoisted_funcs: List(#(String, opcode.Op)),
     export_seeds: Dict(String, ExportSeed),
     has_tla: Bool,
   )
@@ -204,6 +207,7 @@ pub fn compile_module(
       parent_names: indexed_names(summary.binding_local_names(summary.imports)),
       linker_seeded_exports: set.from_list(local_export_names(summary.exports)),
     )
+  let text = text_for_later(scopes)
   let tree = scope_analysis.finalize(scopes, opts)
   use out <- result.map(emit.module(items, tree))
   let template = finish_top_level(out, lexical.ScriptCode, eval_var_env: None)
@@ -212,11 +216,20 @@ pub fn compile_module(
     |> list.any(fn(op) { op == opcode.Await })
   CompiledModuleBody(
     template:,
+    text:,
     export_names: scope.function_info(out.tree, scope.root_scope_id).slot_by_name,
     hoisted_funcs: out.module_hoisted_funcs,
     export_seeds: module_export_seeds(items, summary.exports),
     has_tla:,
   )
+}
+
+/// The source, if functions in it wait for their first call.
+fn text_for_later(scopes: scope_builder.ScopeBuilder) -> Option(BitArray) {
+  case scopes.any_waits {
+    True -> Some(scopes.source)
+    False -> None
+  }
 }
 
 fn local_export_names(exports: List(summary.ExportEntry)) -> List(String) {
@@ -344,17 +357,19 @@ fn compile_top_level(
   deletable_global_vars deletable_global_vars: Bool,
 ) -> Result(FuncTemplate, CompileError) {
   let opts = scope.AnalyzeOpts(..scope.default_analyze_opts(), top_lex:)
+  // taken out here, so that the scopes can go once the tree is made
+  let text = text_for_later(scopes)
   let tree = scope_analysis.finalize(scopes, opts)
   use out <- result.map(emit.program(stmts, tree, deletable_global_vars:))
   // functions left for later are compiled from the script's text, so the
   // script hands it over before anything else
-  let out = case scopes.any_waits {
-    True ->
+  let out = case text {
+    Some(source) ->
       emit.EmitOutput(..out, code: [
-        opcode.IrFinal(opcode.KeepUnitText(scopes.source, is_module: False)),
+        opcode.IrFinal(opcode.KeepUnitText(source, is_module: False)),
         ..out.code
       ])
-    False -> out
+    None -> out
   }
   finish_top_level(out, lexical.ScriptCode, eval_var_env: Some(GlobalVarEnv))
 }
