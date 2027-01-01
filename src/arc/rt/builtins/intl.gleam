@@ -78,6 +78,7 @@ import arc/rt/intl_data.{
   YearComponent, ZoneLong, ZoneLongGeneric, ZoneLongOffset, ZoneShort,
   ZoneShortGeneric, ZoneShortOffset,
 }
+import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
@@ -3281,8 +3282,8 @@ fn bound_method(
     }
     BoundCollator -> {
       let #(_h, c, _bound) = branded_collator(st, this, method)
-      let #(a, st) = rt_val.to_string(st, first_arg_or_undefined(args))
-      let #(b, st) = rt_val.to_string(st, helpers.arg_at(args, 1))
+      let #(a, st) = to_distinct_text(st, first_arg_or_undefined(args))
+      let #(b, st) = to_distinct_text(st, helpers.arg_at(args, 1))
       #(mk_int(collator_compare(c, a, b)), st)
     }
   }
@@ -4133,6 +4134,11 @@ fn host_bigint_to_locale_string(
   #(mk_string(intl_format.parts_to_string(parts)), st)
 }
 
+fn to_distinct_text(st: Agent, v: JsVal) -> #(String, Agent) {
+  let #(s, st) = rt_val.to_js_string(st, v)
+  #(js_string.distinct_text(s), st)
+}
+
 fn host_locale_compare(
   st: Agent,
   this: JsVal,
@@ -4146,8 +4152,8 @@ fn host_locale_compare(
       "String.prototype.localeCompare called on null or undefined",
     )
   })
-  let #(s, st) = rt_val.to_string(st, this)
-  let #(that, st) = rt_val.to_string(st, that_v)
+  let #(s, st) = to_distinct_text(st, this)
+  let #(that, st) = to_distinct_text(st, that_v)
   case classify(locales), classify(options) {
     KUndef, KUndef -> #(mk_int(default_compare(s, that)), st)
     _, _ -> {
@@ -4167,21 +4173,24 @@ fn host_locale_case(
   use Nil <- helpers.guard(!rt_val.is_nullish(this), fn() {
     rt_val.throw_type_error(st, "method called on null or undefined")
   })
-  let #(s, st) = rt_val.to_string(st, this)
+  let #(s, st) = rt_val.to_wtf8(st, this)
   let #(tag_list, st) = canonicalize_locale_list(st, locales)
   let lang = case tag_list {
     [first, ..] -> intl_locale.language_of(first)
     [] -> "en"
   }
   // deliberately not a lookup of String.prototype.toLowerCase
-  let pre = case lang {
-    "tr" | "az" -> intl_casing.turkic_case(s, upper)
-    "lt" -> intl_casing.lithuanian_case(s, upper)
-    _ -> s
-  }
-  let cased = case upper {
-    True -> string.uppercase(pre)
-    False -> unicode_case.to_lower_case(pre)
+  let cased = {
+    use s <- unicode_case.around_halves(s)
+    let pre = case lang {
+      "tr" | "az" -> intl_casing.turkic_case(s, upper)
+      "lt" -> intl_casing.lithuanian_case(s, upper)
+      _ -> s
+    }
+    case upper {
+      True -> string.uppercase(pre)
+      False -> unicode_case.to_lower_case(pre)
+    }
   }
   #(mk_string(cased), st)
 }
@@ -4681,7 +4690,7 @@ fn segmenter_segment(
 ) -> #(JsVal, Agent) {
   let name = "Intl.Segmenter.prototype.segment"
   let #(_h, sg, _bound) = branded_segmenter(st, this, name)
-  let #(s, st) = rt_val.to_string(st, first_arg_or_undefined(args))
+  let #(s, st) = rt_val.to_wtf8(st, first_arg_or_undefined(args))
   let data = SegmentsData(SegmentsState(string: s, granularity: sg.granularity))
   let #(h, st) =
     realm_ops.alloc_object(st, IntlObj(data:, bound: None), segments_proto)
@@ -4734,7 +4743,7 @@ fn segments_containing(
   let granularity = sg.granularity
   let #(n, st) = rt_val.to_number(st, index_v)
   let segments = intl_segment.segment_string(input, granularity)
-  let total = intl_segment.utf16_len(input)
+  let total = intl_segment.length(input)
   let idx = case n {
     JInt(i) -> i
     JFloat(f) -> float.truncate(f)

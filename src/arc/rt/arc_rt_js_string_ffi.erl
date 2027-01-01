@@ -13,7 +13,7 @@
 %% may have a half {half, Index}. a long one can have lost them to slicing since. the
 %% second unit of a codepoint is 2 bytes into it
 -module(arc_rt_js_string_ffi).
--export([from_text/1, from_text_of/3, text/1, wtf8/1, length/1, wtf8_size/1, is_str/1,
+-export([from_text/1, from_text_of/3, text/1, distinct_text/1, wtf8/1, length/1, wtf8_size/1, is_str/1,
          codepoint_at/2, codepoint_at/3, unit_at/2, unit_at/3, char_at/2, char_at/3,
          substring/3, concat/2, concat_loose/2, is_less/2, order/2,
          index_of/3, last_index_of/3, includes/3, starts_with/3, ends_with/3, can_split/2,
@@ -191,6 +191,10 @@ pack([D, C, B, A | More]) ->
 text({?STR_TAG, B, _, {half, _}}) -> arc_rt_wtf8_ffi:valid(B);
 text({?STR_TAG, B, _, _}) -> B;
 text(B) when is_binary(B) -> B.
+
+%% the same with a codepoint of its own for each half, for who tells texts apart
+distinct_text({?STR_TAG, B, _, {half, _}}) -> element(1, arc_rt_wtf8_ffi:stand_ins(B, halves));
+distinct_text(S) -> text(S).
 
 %% the text with its halves, for who knows of them
 wtf8({?STR_TAG, B, _, _}) -> B;

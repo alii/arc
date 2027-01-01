@@ -25,8 +25,9 @@ pub fn to_upper_case(s: String) -> String {
   around_halves(s, utf8.uppercase)
 }
 
+/// the text with each part that has no half by itself in it mapped
 @external(erlang, "arc_rt_wtf8_ffi", "around_halves")
-fn around_halves(s: String, map: fn(String) -> String) -> String
+pub fn around_halves(s: String, map: fn(String) -> String) -> String
 
 fn split_cps_on_sigma(
   cps: List(Int),

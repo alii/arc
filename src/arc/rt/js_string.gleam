@@ -19,6 +19,11 @@ pub fn length(s: JsVal) -> Int
 @external(erlang, "arc_rt_js_string_ffi", "text")
 pub fn text(s: JsVal) -> String
 
+/// the same with a private use codepoint for each half, so that texts which differ in
+/// one differ here too
+@external(erlang, "arc_rt_js_string_ffi", "distinct_text")
+pub fn distinct_text(s: JsVal) -> String
+
 /// the text with its halves, each as the 3 bytes that UTF-8 would have for it. Only
 /// for making strings and property keys of, and for code that knows of them: what
 /// expects UTF-8 crashes on one

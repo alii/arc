@@ -316,8 +316,9 @@ call_native(Fn, St, ?ENV, Site, Args, This, {string_n, Which} = Token)
 call_native(_, St, ?ENV, Site, [That], This,
             {intl_n, {intl_host_override, string_locale_compare}})
   when ?IS_STR(This), ?IS_STR(That) ->
-    Order = 'arc@rt@builtins@intl_collate':default_compare(arc_rt_js_string_ffi:text(This),
-                                                           arc_rt_js_string_ffi:text(That)),
+    Order = 'arc@rt@builtins@intl_collate':default_compare(
+              arc_rt_js_string_ffi:distinct_text(This),
+              arc_rt_js_string_ffi:distinct_text(That)),
     ?GO(?NEXT, Order, St);
 call_native(Fn, St, ?ENV, Site, Args, This, {string_n, string_prototype_split} = Token)
   when ?IS_STR(This) ->

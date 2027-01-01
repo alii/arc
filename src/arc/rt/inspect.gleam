@@ -39,8 +39,12 @@ const max_items = 100
 
 // read only: never invokes js, safe on error paths
 pub fn describe(st: Agent, val: JsVal) -> String {
-  inspect_at_depth(st, val, 0, set.new())
+  inspect_at_depth(st, val, 0, set.new()) |> valid
 }
+
+// property names and the sources of regexes can have halves of surrogate pairs
+@external(erlang, "arc_rt_wtf8_ffi", "valid")
+fn valid(text: String) -> String
 
 fn inspect_at_depth(
   st: Agent,

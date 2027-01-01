@@ -1,7 +1,7 @@
 %% text that can have halves of surrogate pairs in it, see arc_rt_wtf8.hrl. Two halves
 %% next to each other that make a codepoint are always written as that codepoint
 -module(arc_rt_wtf8_ffi).
--export([half_at/2, valid/1, paired/1, meeting/2, joined/2, part/3, around_halves/2]).
+-export([half_at/2, valid/1, paired/1, meeting/2, joined/2, part/3, around_halves/2, graphemes/1]).
 -export([codepoint_start/2, after_unit/2]).
 -export([codepoints/1, units/1, from_units/1, to_utf16/2, from_utf16/2]).
 -export([order/2, sort_key/1]).
@@ -125,6 +125,21 @@ around_halves(B, From, none, Fun) -> [Fun(between(B, From, byte_size(B)))];
 around_halves(B, From, At, Fun) ->
     [Fun(between(B, From, At)), binary_part(B, At, 3)
      | around_halves(B, At + 3, half_at(B, At + 3), Fun)].
+
+%% a half is a character like any other here, and takes the marks that come after it
+graphemes(B) ->
+    case half_at(B, 0) of
+        none -> 'gleam@string':to_graphemes(B);
+        _ ->
+            {Text, Map} = stand_ins(B, halves),
+            graphemes('gleam@string':to_graphemes(Text), B, Map, 0, 0)
+    end.
+
+graphemes([G | Gs], B, Map, From, At) ->
+    Next = At + byte_size(G),
+    To = back(Map, Next),
+    [between(B, From, To) | graphemes(Gs, B, Map, To, Next)];
+graphemes([], _, _, _, _) -> [].
 
 codepoints(<<C/utf8, R/binary>>) -> [C | codepoints(R)];
 codepoints(<<?HALF(Hi, Lo), R/binary>>) -> [?HALF_OF(Hi, Lo) | codepoints(R)];
