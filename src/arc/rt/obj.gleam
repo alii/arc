@@ -2130,37 +2130,29 @@ fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(ObjectKey), Agent) {
       ))
     _ -> []
   }
-  let #(dict_idx, named) =
-    prop_map.fold(props, #([], []), fn(acc, k, prop) {
-      let #(idx, named) = acc
-      case k {
-        Index(i) -> #([i, ..idx], named)
-        Named(_, "length") if has_virtual_length -> acc
-        Private(..) -> acc
-        Named(..) -> #(idx, [#(types.prop_seq(prop), k), ..named])
-      }
-    })
+  let #(dict_idx, named) = in_order(props)
   let named = case kind {
     ModuleNamespace(exports:) ->
-      list.sort(dict.keys(exports), string.compare)
-      |> list.index_map(fn(name, i) { #(i, key.named(name)) })
+      list.sort(dict.keys(exports), string.compare) |> list.map(key.named)
     _ -> named
   }
-  let indices = case dict_idx {
-    [] -> elem_idx
-    _ -> list.append(elem_idx, dict_idx) |> list.sort(int.compare)
+  let indices = case elem_idx, dict_idx {
+    _, [] -> elem_idx
+    [], _ -> dict_idx
+    _, _ -> list.append(elem_idx, dict_idx) |> list.sort(int.compare)
   }
   let index_keys = list.map(indices, fn(i) { StringKey(Index(i)) })
-  let length_key = case has_virtual_length {
-    True -> [StringKey(names.length)]
-    False -> []
+  let named = case has_virtual_length {
+    True -> [names.length, ..list.filter(named, fn(k) { k != names.length })]
+    False -> named
   }
-  let named_keys =
-    list.sort(named, fn(a, b) { int.compare(a.0, b.0) })
-    |> list.map(fn(pair) { StringKey(pair.1) })
+  let named_keys = list.map(named, StringKey)
   let symbol_keys = list.map(symbol_props, fn(pair) { SymbolKey(pair.0) })
-  #(list.flatten([index_keys, length_key, named_keys, symbol_keys]), st)
+  #(list.flatten([index_keys, named_keys, symbol_keys]), st)
 }
+
+@external(erlang, "arc_rt_own_props_ffi", "in_order")
+fn in_order(props: PropMap(Property)) -> #(List(Int), List(PropertyKey))
 
 // §7.3.23, per-key descriptor read is observable
 pub fn enumerable_own_keys(

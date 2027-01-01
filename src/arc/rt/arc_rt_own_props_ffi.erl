@@ -2,7 +2,7 @@
 %% values, and copies of them onto another object. Nothing here runs user code, so
 %% what might is answered with a miss
 -module(arc_rt_own_props_ffi).
--export([for_in_keys/2, keys/2, pairs/2, fields/3, spread/4, assign/3,
+-export([for_in_keys/2, keys/2, in_order/1, pairs/2, fields/3, spread/4, assign/3,
          nothing_is_fixed/2, is_not_fixed/3, are_distinct/1, describe/2]).
 
 -include("arc_rt_layout.hrl").
@@ -69,6 +69,19 @@ keys(St, {?HANDLE_TAG, Id}) ->
         miss -> miss;
         {Enum, _} -> plain_keys(Enum)
     end.
+
+%% the indices among an object's own properties in order, and its public names as they came
+in_order(Props) when Props =:= #{} -> {[], []};
+in_order(Props) -> in_order(maps:to_list(Props), [], []).
+
+in_order([], Indices, Names) ->
+    {lists:sort(Indices), [K || {_, K} <- lists:keysort(1, Names)]};
+in_order([{Slot, _} | Rest], Indices, Names) when Slot < 0 ->
+    in_order(Rest, [-1 - Slot | Indices], Names);
+in_order([{Slot, Entry} | Rest], Indices, Names) when ?IS_NAME(Slot) ->
+    Name = {element(?DATAPROPERTY_SEQ, element(2, Entry)), arc_rt_prop_map_ffi:key_at(Slot, Entry)},
+    in_order(Rest, Indices, [Name | Names]);
+in_order([_Private | Rest], Indices, Names) -> in_order(Rest, Indices, Names).
 
 plain_keys(Texts) -> {plain_keys, [arc_rt_js_string_ffi:from_text(T) || T <- Texts]}.
 
