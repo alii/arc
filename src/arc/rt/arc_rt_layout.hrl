@@ -118,6 +118,9 @@
         (is_integer(V) andalso V >= -?MAX_SAFE_INT andalso V =< ?MAX_SAFE_INT)).
 -endif.
 -define(IS_NUM(V), (?IS_INT(V) orelse is_float(V))).
+%% a float away from zero, where rounding could give -0, and from where floats are whole
+-define(ROUNDS(X),
+        is_float(X), X < 1.0e15, X > -1.0e15, (X >= 1.0 orelse X =< -1.0)).
 -define(STR_TAG, js_str).
 -define(IS_STR(V), (is_binary(V) orelse
                     (is_tuple(V) andalso tuple_size(V) =:= 4
@@ -663,6 +666,12 @@
 -define(GLOBAL_WRITTEN(St), arc_rt_store_ffi:global_written(St)).
 %% and after one to a prototype that calls go straight past
 -define(WATCHED_WRITTEN(St, Id), arc_rt_store_ffi:watched_written(St, Id)).
+%% a prototype or constructor of the engine's own that keeps its kind when calls go
+%% past it, as others look at that kind. arc_rt_callees_ffi knows which ones do
+-define(IS_LISTED_KIND(Kind),
+        (element(1, Kind) =:= ?NATIVEFN_TAG orelse element(1, Kind) =:= ?ARRAYOBJ_TAG
+         orelse element(1, Kind) =:= ?STRINGOBJ_TAG)).
+-define(LISTED_WRITTEN(St, Id), arc_rt_store_ffi:listed_written(St, Id)).
 
 %% this many elements count as one cell towards the next collection
 -define(ELEMENTS_PER_CELL_BITS, 4).

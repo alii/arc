@@ -1,6 +1,6 @@
 %% array kernels. an export may return miss
 -module(arc_rt_array_ffi).
--export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, pop/2, join/3, join_long/4,
+-export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, push_one/4, pop/2, join/3, join_long/4,
          scan_whole_array/4, chain_free/5, chain_index_range_plain/4]).
 
 -include("../arc_rt_layout.hrl").
@@ -224,6 +224,23 @@ push(St, Id, Args) when ?IS_HANDLE(Id) ->
         _ -> push_miss
     end;
 push(_, _, _) -> push_miss.
+
+%% the same for one value, when Cell is the array's
+push_one(St, Id, {?SARRAY_TAG, Items, Proto}, V) ->
+    Cells = element(?AGENT_CELLS, St),
+    case ?ITEM_COUNT(Items) of
+        Len when Len < ?MAX_DENSE_INDEX ->
+            case chain_free(St, Cells, Proto, Len, 1) of
+                false -> push_miss;
+                Free ->
+                    Cell = {?SARRAY_TAG, arc_tree_array_ffi:set(Len, V, Items), Proto},
+                    St1 = setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
+                                     arc_rt_arena_ffi:set(Id, Cell, Cells)),
+                    {pushed, Len + 1, ?GROWN(St1, Len, Len + 1)}
+            end;
+        _ -> push_miss
+    end;
+push_one(St, Id, _, V) -> push(St, Id, [V]).
 
 %% true | false | {true, St1}
 chain_free(St, Cells, Proto, Start, Count) ->

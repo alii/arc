@@ -321,6 +321,77 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
                   end,
                   get(Recv, St, ?ENV1, N, Pc, Id, K))).
 
+%% The same for a receiver without a shape. Is tells what it is: a string, a closure,
+%% this for At itself, or the tag of an object's kind
+-define(ON_UNSHAPED(Is, Hit, Slow),
+        case Recv of
+            H when ?IS_HANDLE(H) ->
+                ?LOOKING(H, case Near1 of
+                                {?SARRAY_TAG, _, {_, P}} when P =:= At -> Hit;
+                                {?SOBJECT_TAG, Kind, {_, P}, Props, _, _}
+                                  when P =:= At, element(1, Kind) =:= Is,
+                                       not is_map_key(Id, Props) -> Hit;
+                                {?SPROMISE_TAG, _, {_, P}, _} when P =:= At -> Hit;
+                                _ -> Slow
+                            end);
+            _ ->
+                ?STAY,
+                Slow
+        end).
+-define(ON_STRING(Hit, Slow),
+        begin
+            ?STAY,
+            case ?IS_STR(Recv) andalso
+                 element(?BUILTINPAIR_PROTOTYPE, element(?REALM_STRING, A#agent.realm)) of
+                At -> Hit;
+                _ -> Slow
+            end
+        end).
+-define(ON_CLOSURE(Hit, Slow),
+        case Recv of
+            H when ?IS_HANDLE(H) ->
+                ?LOOKING(H, case Near1 of
+                                #s_closure{template = Template, unit = Unit} ->
+                                    case ?CLOSURE_PROTO(Template, Unit) of
+                                        {_, At} when ?CLOSURE_KEY_IS_PLAIN(Template, K) -> Hit;
+                                        _ -> Slow
+                                    end;
+                                _ -> Slow
+                            end);
+            _ ->
+                ?STAY,
+                Slow
+        end).
+-define(ON_THIS(Hit, Slow),
+        begin
+            ?STAY,
+            case Recv of
+                At -> Hit;
+                _ -> Slow
+            end
+        end).
+-define(KEEPING_LOCAL(I, S, Recv, Body),
+        case S of
+            e -> fun(_, St0, ?ENV) -> Recv = ?RD(I), St = [Recv | St0], Body end;
+            c -> fun(T, St0, ?ENV) -> Recv = ?RD(I), St = [Recv, T | St0], Body end
+        end).
+-define(GETS_KNOWN(Slow),
+        case element(Place, ?CALLEES(A)) of
+            Left when element(1, Left) =:= Id1 -> ?GO1(N, Known, St);
+            _ -> Slow
+        end).
+-define(KEEPING(Recv, Body), fun(Recv, St0, ?ENV) -> St = [Recv | St0], Body end).
+-define(GET_SLOW, get(Recv, St, ?ENV1, N, Pc, Id, K)).
+-define(CALLS_KNOWN(Slow),
+        case element(Place, ?CALLEES(A)) of
+            {Id1, _, builtin, Token} ->
+                ?CALLS:call_native(Method, St, ?ENV1, Site, Args, Recv, Token);
+            Left when element(1, Left) =:= Id1 ->
+                ?CALLS:call(Method, St, ?ENV1, Site, Args, Recv);
+            _ -> Slow
+        end).
+-define(CALL_SLOW, call(Recv, St, ?ENV1, ?CALL_MORE, Id, K)).
+
 get_field({_, Id, _} = K, {Seen, At}, N, Pc) when ?IS_OP(N), ?HAS_SLOT(Seen, At) ->
     fun(Recv, St, ?ENV) -> ?OWN_SLOT(?PUSH_FOUND, get(Recv, St, ?ENV1, N, Pc, Id, K)) end;
 get_field({_, Id, _} = K, {Seen, -1}, N, Pc) when ?IS_OP(N), is_integer(Seen) ->
@@ -341,6 +412,14 @@ get_field_keep({_, Id, _} = K, {Seen, -1}, N, Pc) when ?IS_OP(N), is_integer(See
     fun(Recv, St0, ?ENV) ->
         St = [Recv | St0],
         ?GET_ON_PROTO
+    end;
+get_field_keep({_, Id, _} = K, {Is, At, {Known, Place, Id1}}, N, Pc)
+  when ?IS_OP(N), is_atom(Is) ->
+    case Is of
+        string -> ?KEEPING(Recv, ?ON_STRING(?GETS_KNOWN(?GET_SLOW), ?GET_SLOW));
+        closure -> ?KEEPING(Recv, ?ON_CLOSURE(?GETS_KNOWN(?GET_SLOW), ?GET_SLOW));
+        this -> ?KEEPING(Recv, ?ON_THIS(?GETS_KNOWN(?GET_SLOW), ?GET_SLOW));
+        _ -> ?KEEPING(Recv, ?ON_UNSHAPED(Is, ?GETS_KNOWN(?GET_SLOW), ?GET_SLOW))
     end;
 get_field_keep({_, Id, _} = K, {Seen, At, {Known, Place, Id1}}, N, Pc) when ?IS_OP(N) ->
     fun(Recv, St0, ?ENV) ->
@@ -386,6 +465,14 @@ get_local_field_keep(I, {_, Id, _} = K, {Seen, -1}, S, N, Pc)
                 ?GET_ON_PROTO
             end
     end;
+get_local_field_keep(I, {_, Id, _} = K, {Is, At, {Known, Place, Id1}}, S, N, Pc)
+  when ?IS_OP(N), ?IS_PLACE(I), is_atom(Is) ->
+    case Is of
+        string -> ?KEEPING_LOCAL(I, S, Recv, ?ON_STRING(?GETS_KNOWN(?GET_SLOW), ?GET_SLOW));
+        closure -> ?KEEPING_LOCAL(I, S, Recv, ?ON_CLOSURE(?GETS_KNOWN(?GET_SLOW), ?GET_SLOW));
+        this -> ?KEEPING_LOCAL(I, S, Recv, ?ON_THIS(?GETS_KNOWN(?GET_SLOW), ?GET_SLOW));
+        _ -> ?KEEPING_LOCAL(I, S, Recv, ?ON_UNSHAPED(Is, ?GETS_KNOWN(?GET_SLOW), ?GET_SLOW))
+    end;
 get_local_field_keep(I, {_, Id, _} = K, {Seen, At, {Known, Place, Id1}}, S, N, Pc)
   when ?IS_OP(N), ?IS_PLACE(I) ->
     case S of
@@ -425,6 +512,15 @@ field_call({_, Id, _} = K, {Seen, At}, Site) when ?HAS_SLOT(Seen, At), ?IS_SITE(
 field_call({_, Id, _} = K, {Seen, -1}, Site) when is_integer(Seen), ?IS_SITE(Site) ->
     Args = [],
     fun(Recv, St, ?ENV) -> ?CALL_ON_PROTO end;
+field_call({_, Id, _} = K, {Is, At, {Method, Place, Id1}}, Site)
+  when ?IS_SITE(Site), is_atom(Is) ->
+    Args = [],
+    case Is of
+        string -> fun(Recv, St, ?ENV) -> ?ON_STRING(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW) end;
+        closure -> fun(Recv, St, ?ENV) -> ?ON_CLOSURE(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW) end;
+        this -> fun(Recv, St, ?ENV) -> ?ON_THIS(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW) end;
+        _ -> fun(Recv, St, ?ENV) -> ?ON_UNSHAPED(Is, ?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW) end
+    end;
 field_call({_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, Site) when ?IS_SITE(Site) ->
     Args = [],
     fun(Recv, St, ?ENV) -> ?CALL_ON_KNOWN end;
@@ -449,6 +545,26 @@ field_call1({_, Id, _} = K, {Seen, At}, J, Site)
 field_call1({_, Id, _} = K, {Seen, -1}, J, Site)
   when is_integer(Seen), ?IS_PLACE(J), ?IS_SITE(Site) ->
     fun(Recv, St, ?ENV) -> ?WITH_ARG(?CALL_ON_PROTO) end;
+field_call1({_, Id, _} = K, {Is, At, {Method, Place, Id1}}, J, Site)
+  when ?IS_PLACE(J), ?IS_SITE(Site), is_atom(Is) ->
+    case Is of
+        string ->
+            fun(Recv, St, ?ENV) ->
+                ?WITH_ARG(?ON_STRING(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW))
+            end;
+        closure ->
+            fun(Recv, St, ?ENV) ->
+                ?WITH_ARG(?ON_CLOSURE(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW))
+            end;
+        this ->
+            fun(Recv, St, ?ENV) ->
+                ?WITH_ARG(?ON_THIS(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW))
+            end;
+        _ ->
+            fun(Recv, St, ?ENV) ->
+                ?WITH_ARG(?ON_UNSHAPED(Is, ?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW))
+            end
+    end;
 field_call1({_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, J, Site)
   when ?IS_PLACE(J), ?IS_SITE(Site) ->
     fun(Recv, St, ?ENV) -> ?WITH_ARG(?CALL_ON_KNOWN) end;
@@ -472,6 +588,31 @@ local_field_call(I, {_, Id, _} = K, {Seen, -1}, S, Site)
   when is_integer(Seen), ?IS_PLACE(I), ?IS_SITE(Site) ->
     Args = [],
     ?PUSHING(S, begin Recv = ?RD(I), ?CALL_ON_PROTO end);
+local_field_call(I, {_, Id, _} = K, {Is, At, {Method, Place, Id1}}, S, Site)
+  when ?IS_PLACE(I), ?IS_SITE(Site), is_atom(Is) ->
+    Args = [],
+    case Is of
+        string ->
+            ?PUSHING(S, begin
+                Recv = ?RD(I),
+                ?ON_STRING(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW)
+            end);
+        closure ->
+            ?PUSHING(S, begin
+                Recv = ?RD(I),
+                ?ON_CLOSURE(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW)
+            end);
+        this ->
+            ?PUSHING(S, begin
+                Recv = ?RD(I),
+                ?ON_THIS(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW)
+            end);
+        _ ->
+            ?PUSHING(S, begin
+                Recv = ?RD(I),
+                ?ON_UNSHAPED(Is, ?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW)
+            end)
+    end;
 local_field_call(I, {_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, S, Site)
   when ?IS_PLACE(I), ?IS_SITE(Site) ->
     Args = [],

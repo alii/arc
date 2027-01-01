@@ -341,6 +341,7 @@ noticed(St, Id, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
     case element(?SOBJECT_KIND, Cell) of
         ?GLOBALOBJ -> ?GLOBAL_WRITTEN(St);
         ?WATCHEDOBJ -> ?WATCHED_WRITTEN(St, Id);
+        Kind when ?IS_LISTED_KIND(Kind) -> ?LISTED_WRITTEN(St, Id);
         _ -> St
     end.
 

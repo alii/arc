@@ -160,6 +160,6 @@ kind(_, _) -> none.
 %% which builtin V is, or none
 token(St, V) ->
     case kind(St, V) of
-        {?NATIVEFN_TAG, Token, _, _, _} -> Token;
+        {?NATIVEFN_TAG, Token, _, _, _, _} -> Token;
         _ -> none
     end.

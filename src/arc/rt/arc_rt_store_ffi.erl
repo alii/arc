@@ -2,7 +2,7 @@
 -export([throw/2, is_handle/1,
          cell_get/2, cell_kept/2, callee_get/2, opened/1, cell_new/2, cells_new/2, cell_set/3,
          kept_set/3, box_get/2, box_set/3, set_stored/3,
-         global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0,
+         global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0, listed_written/2,
          shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0,
          weighed/2, small_promise/3]).
 
@@ -314,10 +314,13 @@ cell_set(St, Id, Cell) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
             watched_written(forget(put_cell(St, Id, Cell), Store, Id), Id);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, Els, _} ->
             St1 = put_cell(St, Id, compact_array(Cell)),
-            case Len > 64 of
-                true when ?IS_DENSE(Els) -> forget(array_grown(St, St1, Id, Len), Store, Id);
-                _ -> forget(St1, Store, Id)
-            end;
+            listed_written(case Len > 64 of
+                               true when ?IS_DENSE(Els) ->
+                                   forget(array_grown(St, St1, Id, Len), Store, Id);
+                               _ -> forget(St1, Store, Id)
+                           end, Id);
+        {?SOBJECT_TAG, Kind, _, _, _, _} when ?IS_LISTED_KIND(Kind) ->
+            listed_written(forget(put_cell(St, Id, Cell), Store, Id), Id);
         {?SOBJECT_TAG, {Tag, Table}, _, _, _, _} when ?IS_TABLE(Tag) ->
             St1 = put_cell(St, Id, Cell),
             St2 = case arena_get(Id, element(?AGENT_CELLS, St)) of
@@ -384,6 +387,13 @@ watched(Id, St) when tuple_size(St) =:= ?AGENT_SIZE ->
     Cell = arena_get(Id, Cells),
     case Cell of
         {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _} -> St;
+        {?SOBJECT_TAG, Kind, _, _, _, _} when ?IS_LISTED_KIND(Kind) ->
+            Callees = ?STORED(?STORE_CALLEES, St),
+            case arc_rt_callees_ffi:is_listed(Id, Callees) of
+                true -> St;
+                false ->
+                    set_stored(?STORE_CALLEES, St, arc_rt_callees_ffi:watch(Id, none, Callees))
+            end;
         _ ->
             Was = case Cell of
                 _ when ?IS_SHAPED(Cell) -> ?HELD_SHAPE(Cell);
@@ -402,6 +412,16 @@ watched_written(St, Id) when tuple_size(St) =:= ?AGENT_SIZE ->
     Cell = setelement(?SOBJECT_KIND, arena_get(Id, Cells), ?ORDINARY),
     set_stored(?STORE_CALLEES,
                with_cells(St, arc_rt_arena_ffi:set(Id, reshaped(Cell, Shape), Cells)), Callees).
+
+%% the same for one of ?IS_LISTED_KIND, if anything was found through it
+listed_written(St, Id) when tuple_size(St) =:= ?AGENT_SIZE ->
+    Callees = ?STORED(?STORE_CALLEES, St),
+    case arc_rt_callees_ffi:is_listed(Id, Callees) of
+        true ->
+            {_, Callees1} = arc_rt_callees_ffi:forget(Id, Callees),
+            set_stored(?STORE_CALLEES, St, Callees1);
+        false -> St
+    end.
 
 reshaped({?SOBJECT_TAG, _, Proto, Props, ?ELEMS_NONE, true} = Cell, {_, Offs} = Shape)
   when map_size(Props) =:= map_size(Offs) ->
