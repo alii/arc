@@ -1,12 +1,19 @@
 %% array kernels. an export may return miss
 -module(arc_rt_array_ffi).
 -export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, pop/2, join/3,
-         scan_whole_array/4, chain_index_range_plain/4, has_index_key/1]).
+         scan_whole_array/4, chain_index_range_plain/4, has_index_key/1, length_of_array/2]).
 
 -include("../arc_rt_layout.hrl").
 -compile({inline, [elem_at/2]}).
 
 elem_at(Els, Idx) -> ?ELEM_AT(Els, Idx).
+
+length_of_array(St, {?HANDLE_TAG, Id} = This) ->
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, _, _, _, _} -> {?SOME, {This, Length}};
+        _ -> ?NONE
+    end;
+length_of_array(_, _) -> ?NONE.
 
 index_range_plain(St, Props, Proto, Start, Count) ->
     (not props_have_index(Props, Start, Count))

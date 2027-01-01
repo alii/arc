@@ -335,10 +335,19 @@ pub fn require_array(
   this: JsVal,
   cont: fn(JsVal, Handle, Int, Agent) -> #(JsVal, Agent),
 ) -> #(JsVal, Agent) {
-  use obj, h, st <- require_object(st, this)
-  use length, st <- require_length(st, h)
-  cont(obj, h, length, st)
+  case length_of_array(st, this) {
+    Some(#(h, length)) -> cont(this, h, length, st)
+    None -> {
+      use obj, h, st <- require_object(st, this)
+      use length, st <- require_length(st, h)
+      cont(obj, h, length, st)
+    }
+  }
 }
+
+// none for anything but an array
+@external(erlang, "arc_rt_array_ffi", "length_of_array")
+fn length_of_array(st: Agent, this: JsVal) -> Option(#(Handle, Int))
 
 fn object_length(st: Agent, h: Handle) -> #(Int, Agent) {
   case rt_store.cell_get(st, h) {
