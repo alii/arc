@@ -30,7 +30,7 @@ cut(Bin, Size) ->
 zeros(Size) ->
     Blocks = ((Size - 1) bsr ?BLOCK_BITS) + 1,
     Block = <<0:(8 bsl ?BLOCK_BITS)>>,
-    Tree = arc_tree_array_ffi:filled(Blocks, Block),
+    Tree = arc_tree_array_ffi:filled_in_parts(Blocks, Block),
     case ?IN_BLOCK(Size) of
         0 -> Tree;
         Last -> ?WITH_BLOCK(Size - 1, binary:part(Block, 0, Last), Tree)
