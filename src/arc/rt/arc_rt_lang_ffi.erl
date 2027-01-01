@@ -3,7 +3,7 @@
 -export([plain_iter_record/2, array_iter_start/2, array_iter_next/2, is_array_iter/1,
          array_iter_parts/1, array_iter_record/4, array_iter_proto/2,
          view_iter_start/3,
-         stack_record/1, iter_step/2, for_of_next/2, plain_iter_result/2, elements_left/2, unpack_array/3,
+         stack_record/1, iter_step/2, next_result/3, drained/3, for_of_next/2, plain_iter_result/2, elements_left/2, unpack_array/3,
          unpack_array/4, unpack_pair/5]).
 
 -include("arc_rt_layout.hrl").
@@ -167,6 +167,36 @@ iter_step_with(?TOKEN_SET_ITER_NEXT,
         _ -> iter_miss
     end;
 iter_step_with(_, _, _, _, _, _) -> iter_miss.
+
+%% what the next method Which of an array, a map or a set returns, as an option
+next_result(St, {?HANDLE_TAG, IterId}, Which) ->
+    Cells = element(?AGENT_CELLS, St),
+    Step = case arc_rt_arena_ffi:get(IterId, Cells) of
+        IterCell when element(1, IterCell) =:= ?SOBJECT_TAG ->
+            iter_step_with({?ITERATORN_TAG, Which}, element(?SOBJECT_KIND, IterCell),
+                           St, Cells, IterId, IterCell);
+        _ -> iter_miss
+    end,
+    case Step of
+        {advanced, Done, V, St1} -> {?SOME, arc_rt_store_ffi:new_iter_result(St1, V, Done)};
+        {pair_advanced, K, V, St1} ->
+            {Pair, St2} = 'arc@rt@obj':new_array(St1, [K, V]),
+            {?SOME, arc_rt_store_ffi:new_iter_result(St2, Pair, false)};
+        _ -> ?NONE
+    end;
+next_result(_, _, _) -> ?NONE.
+
+%% all that an iterator of a built-in kind has yet to give, or as much of it, last
+%% first, as comes without asking its next method
+drained(St, Record, Before) ->
+    case iter_step(St, Record) of
+        {advanced, false, V, St1} -> drained(St1, Record, [V | Before]);
+        {advanced, true, _, St1} -> {whole, lists:reverse(Before), St1};
+        {pair_advanced, K, V, St1} ->
+            {Pair, St2} = 'arc@rt@obj':new_array(St1, [K, V]),
+            drained(St2, Record, [Pair | Before]);
+        _ -> {partly, Before, St}
+    end.
 
 %% unobserved for-of state {arc_iter, Target, Index, NextFn, View}; strings index by
 %% byte. {record or miss, agent}

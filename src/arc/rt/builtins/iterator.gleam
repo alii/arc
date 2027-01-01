@@ -28,13 +28,12 @@ import arc/rt/types.{
   ConcatItem, GenCompleted, GenExecuting, GenSuspendedStart, GenSuspendedYield,
   HelperChunks, HelperDrop, HelperFilter, HelperFlatMap, HelperMap, HelperTake,
   HelperWindows, IteratorConstructor, IteratorHelperObj, IteratorN, JFloat, JInt,
-  JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr, KUndef, MapIterator,
-  NoElements, OnlyFull, Ordinary, PromiseFinallyValueThunk, PromiseN, ReturnThis,
-  SObject, SetIterator, StringIterator, StringKey, SymbolKey, TypedArrayObj,
-  WrapForValidIteratorObj, ZipExhausted, ZipHelper, ZipLongest, ZipOpen,
-  ZipShortest, ZipStrict, classify, mk_bool, mk_int, mk_object, mk_string,
-  mk_undefined, symbol_async_dispose, symbol_async_iterator, symbol_dispose,
-  symbol_iterator, symbol_to_string_tag,
+  JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr, KUndef, NoElements,
+  OnlyFull, Ordinary, PromiseFinallyValueThunk, PromiseN, ReturnThis, SObject,
+  StringIterator, StringKey, SymbolKey, TypedArrayObj, WrapForValidIteratorObj,
+  ZipExhausted, ZipHelper, ZipLongest, ZipOpen, ZipShortest, ZipStrict, classify,
+  mk_bool, mk_int, mk_object, mk_string, mk_undefined, symbol_async_dispose,
+  symbol_async_iterator, symbol_dispose, symbol_iterator, symbol_to_string_tag,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -366,6 +365,7 @@ pub fn dispatch(
 
 // §23.1.5.2.1
 fn array_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
+  use <- option.lazy_unwrap(next_result(st, this, types.ArrayIteratorNext))
   use iter_h, target, index, kind, st <- require_array_iter(st, this)
   case index < 0 {
     True -> iter_done(st)
@@ -455,30 +455,24 @@ fn array_source_length(st: Agent, target: Handle) -> #(Int, Agent) {
 const iteration_budget_msg =
   "Array-like length exceeds the maximum supported iteration"
 
+// none where stepping it takes more than a look at what it goes through
+@external(erlang, "arc_rt_lang_ffi", "next_result")
+fn next_result(
+  st: Agent,
+  iterator: JsVal,
+  next: types.IteratorNative,
+) -> Option(#(JsVal, Agent))
+
 // §24.1.5.2.1
 fn map_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
-  case classify(this) {
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: MapIterator(..), ..) as cell ->
-          yield_step(iter_protocol.map_iterator_step(st, h, cell))
-        _ -> iter_incompatible(st, "Map")
-      }
-    _ -> iter_incompatible(st, "Map")
-  }
+  use <- option.lazy_unwrap(next_result(st, this, types.MapIteratorNext))
+  iter_incompatible(st, "Map")
 }
 
 // §24.2.5.2.1
 fn set_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
-  case classify(this) {
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: SetIterator(..), ..) as cell ->
-          yield_step(iter_protocol.set_iterator_step(st, h, cell))
-        _ -> iter_incompatible(st, "Set")
-      }
-    _ -> iter_incompatible(st, "Set")
-  }
+  use <- option.lazy_unwrap(next_result(st, this, types.SetIteratorNext))
+  iter_incompatible(st, "Set")
 }
 
 // §22.1.5.1.1, index is a utf-8 byte offset

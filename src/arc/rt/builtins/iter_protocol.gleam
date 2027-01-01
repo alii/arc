@@ -216,9 +216,13 @@ pub fn iterator_step_value(
 pub fn stepper(st: Agent, rec: IteratorRecord) -> Stepper {
   case native_iter(st, rec) {
     NativeNext(next:, iter_h:) -> fn(st) {
-      use <- option.lazy_unwrap(native_step(st, next, iter_h))
-      let #(result, st) = call(st, rec.next_method, rec.iterator, [])
-      step_of_result(st, result)
+      case native_step(st, next, iter_h) {
+        Some(step) -> step
+        None -> {
+          let #(result, st) = call(st, rec.next_method, rec.iterator, [])
+          step_of_result(st, result)
+        }
+      }
     }
     NativeGenerator(data:) -> fn(st) {
       let #(#(done, v), st) = rt_async.gen_step(st, data, mk_undefined())
@@ -306,12 +310,24 @@ pub fn iterator_to_list(
   st: Agent,
   rec: IteratorRecord,
 ) -> #(List(JsVal), Agent) {
-  let step = stepper(st, rec)
   case array_values_iterator(st, rec) {
-    Some(iter_h) -> array_values_to_list(st, step, iter_h, [])
-    None -> steps_to_list(st, step, [])
+    Some(iter_h) -> array_values_to_list(st, stepper(st, rec), iter_h, [])
+    None ->
+      case drained(st, rec, []) {
+        Whole(values, st) -> #(values, st)
+        Partly(values, st) -> steps_to_list(st, stepper(st, rec), values)
+      }
   }
 }
+
+type Drained {
+  Whole(values: List(JsVal), st: Agent)
+  // last first
+  Partly(values: List(JsVal), st: Agent)
+}
+
+@external(erlang, "arc_rt_lang_ffi", "drained")
+fn drained(st: Agent, rec: IteratorRecord, before: List(JsVal)) -> Drained
 
 /// all that an iterable gives
 pub fn values_of(st: Agent, iterable: JsVal) -> #(List(JsVal), Agent) {
