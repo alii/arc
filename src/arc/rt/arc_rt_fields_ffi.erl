@@ -13,15 +13,15 @@ of_shaped([K | Keys], Offs, Slots) ->
     [Field | of_shaped(Keys, Offs, Slots)];
 of_shaped([], _, _) -> [].
 
-%% none if there is a getter among them
+%% none if there is a getter among them, or another name took a key's place
 of_props(Keys, Props) -> of_props(Keys, Props, []).
 
 of_props([K | Keys], Props, Found) ->
-    case arc_rt_prop_map_ffi:get(Props, K) of
-        {ok, P} when element(1, P) =:= ?DATAPROPERTY_TAG ->
-            of_props(Keys, Props, [{?SOME, element(?DATAPROPERTY_VALUE, P)} | Found]);
-        {ok, _} -> ?NONE;
-        {error, nil} -> of_props(Keys, Props, [?NONE | Found])
+    case Props of
+        #{?KEY_ID(K) := {Text, V, _}} when ?IS_TEXT_OF(Text, K) ->
+            of_props(Keys, Props, [{?SOME, V} | Found]);
+        #{?KEY_ID(K) := _} -> ?NONE;
+        _ -> of_props(Keys, Props, [?NONE | Found])
     end;
 of_props([], _, Found) -> {?SOME, lists:reverse(Found)}.
 
