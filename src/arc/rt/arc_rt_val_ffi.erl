@@ -162,8 +162,25 @@ mk_null() -> null.
 
 mk_bool(B) -> B.
 
-%% most values are their own key. a whole float goes as the integer, which also
+%% A short string is a number below all others here: its bytes after a leading 1, which
+%% keeps their count. That is quicker to find than text, and takes no room of its own
+-define(SHORT_TEXTS, ((1 bsl 59) - 1)).
+-define(SHORT_TEXT(Bits), begin <<N:Bits>> = V, ((1 bsl Bits) bor N) - ?SHORT_TEXTS end).
+-define(IS_SHORT_TEXT(K), (is_integer(K) andalso K < -?MAX_SAFE_INT)).
+
+%% most other values are their own key. a whole float goes as the integer, which also
 %% makes -0 into 0, and a string as no more than its text
+map_key(V) when is_binary(V) ->
+    case byte_size(V) of
+        1 -> ?SHORT_TEXT(8);
+        2 -> ?SHORT_TEXT(16);
+        3 -> ?SHORT_TEXT(24);
+        4 -> ?SHORT_TEXT(32);
+        5 -> ?SHORT_TEXT(40);
+        6 -> ?SHORT_TEXT(48);
+        7 -> ?SHORT_TEXT(56);
+        _ -> V
+    end;
 map_key(F) when is_float(F), F >= -?MAX_SAFE_INT, F =< ?MAX_SAFE_INT ->
     case trunc(F) of
         N when N == F -> N;
@@ -172,6 +189,17 @@ map_key(F) when is_float(F), F >= -?MAX_SAFE_INT, F =< ?MAX_SAFE_INT ->
 map_key({?STR_TAG, Text, _, _}) -> {?STR_TAG, Text};
 map_key(V) -> V.
 
+map_key_value(K) when ?IS_SHORT_TEXT(K) ->
+    N = K + ?SHORT_TEXTS,
+    if
+        N < 1 bsl 9 -> <<N:8>>;
+        N < 1 bsl 17 -> <<N:16>>;
+        N < 1 bsl 25 -> <<N:24>>;
+        N < 1 bsl 33 -> <<N:32>>;
+        N < 1 bsl 41 -> <<N:40>>;
+        N < 1 bsl 49 -> <<N:48>>;
+        true -> <<N:56>>
+    end;
 map_key_value({?STR_TAG, Text}) -> arc_rt_js_string_ffi:from_text(Text);
 map_key_value(V) -> V.
 
