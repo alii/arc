@@ -2,7 +2,7 @@
 %% case nothing a program wrote can run along the way. The exports say copy_miss or
 %% not_plain for what the general path in obj.gleam has to do
 -module(arc_rt_copying_ffi).
--export([copy/3, assign/3, rest/3, keys/2, values/2, entries/2, for_in/2]).
+-export([copy/3, assign/3, rest/3, keys/2, values/2, entries/2, from_entries/2, for_in/2]).
 
 -include("arc_rt_layout.hrl").
 
@@ -275,6 +275,57 @@ entries(St, Id) when ?IS_HANDLE(Id) ->
                      arc_tree_array_ffi:from_list(Rows))
     end;
 entries(_, _) -> not_plain.
+
+%% the object that Object.fromEntries makes of V
+from_entries(St, V) ->
+    case arc_rt_iteration_ffi:entries(St, V) of
+        {plain, Entries, St1} ->
+            case keyed(Entries) of
+                miss -> not_plain;
+                Pairs -> of_pairs(St1, Pairs)
+            end;
+        observable -> not_plain
+    end.
+
+%% a key that is an index, a symbol or still to be made a string is left alone
+keyed([{K, V} | Entries]) when ?IS_STR(K) ->
+    case arc_rt_val_ffi:property_key_of(K) of
+        {?KEY_NAMED, _, _} = Key ->
+            case keyed(Entries) of
+                miss -> miss;
+                Pairs -> [{Key, V} | Pairs]
+            end;
+        _ -> miss
+    end;
+keyed([]) -> [];
+keyed(_) -> miss.
+
+of_pairs(St, Pairs) ->
+    Empty = {?PLAIN_EMPTY_HELD, ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St))},
+    case length(Pairs) =< ?MAX_SHAPE_SLOTS
+         andalso shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St), Empty) of
+        miss ->
+            case 'arc@rt@obj':shape_through(St, keys_of(Pairs, #{})) of
+                {?SOME, {_, St1}} ->
+                    made(St1, shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St1), Empty));
+                ?NONE -> dictionary_of(St, Pairs, element(2, Empty))
+            end;
+        false -> dictionary_of(St, Pairs, element(2, Empty));
+        Cell -> made(St, Cell)
+    end.
+
+%% each once
+keys_of([{K, _} | Pairs], Seen) when is_map_key(K, Seen) -> keys_of(Pairs, Seen);
+keys_of([{K, _} | Pairs], Seen) -> [K | keys_of(Pairs, Seen#{K => true})];
+keys_of([], _) -> [].
+
+dictionary_of(St, Pairs, Proto) ->
+    case merge_pairs(Pairs, #{}, element(?AGENT_PROP_SEQ, St)) of
+        miss -> not_plain;
+        {Props, Seq} ->
+            made(setelement(?AGENT_PROP_SEQ, St, Seq),
+                 {?SOBJECT_TAG, ?ORDINARY, Proto, Props, ?ELEMS_NONE, true})
+    end.
 
 add_rows([KV | Left], Proto, Cells, Id, Rows) ->
     Cells1 = arc_rt_arena_ffi:set(Id, {?SARRAY_TAG, KV, Proto}, Cells),
