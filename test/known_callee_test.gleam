@@ -1,0 +1,174 @@
+//// Calls go straight to the function the site called before, so these change
+//// what it would call after it has settled.
+
+import arc/compiler
+import arc/engine.{Returned}
+import arc/interp/entry
+import arc/parser
+import arc/rt/builtins as rt_builtins
+import arc/rt/call.{NormalCompletion}
+import arc/rt/gc as rt_gc
+import arc/rt/inspect as rt_inspect
+import arc/rt/types.{type Agent}
+import gleam/int
+import gleam/list
+import rt_helpers
+
+fn result(source: String) -> String {
+  let assert Ok(#(Returned(value), eng)) = engine.eval(engine.new(), source)
+  engine.inspect(eng, value)
+}
+
+const sites =
+  "
+  function method(o) { return o.get(); }
+  function method1(o, x) { return o.get(x); }
+  function method2(o, x, y) { return o.get(x, y); }
+  function plain(f) { return f() }
+  function each(f) {
+    const seen = [];
+    for (let i = 0; i < 40; i++) seen.push(f());
+    return [...new Set(seen)].join();
+  }
+"
+
+pub fn a_replaced_method_is_the_one_called_test() {
+  assert result(sites <> "
+    class A { get(x, y) { return 'old' + x + y; } }
+    const a = new A();
+    const all = () => method(a) + ' ' + method1(a, 1) + ' ' + method2(a, 1, 2);
+    const before = each(all);
+    A.prototype.get = function (x, y) { return 'new' + x + y; };
+    const replaced = each(all);
+    delete A.prototype.get;
+    Object.prototype.get = () => 'above';
+    const above = each(all);
+    a.get = () => 'own';
+    [before, replaced, above, each(all)].join(' | ')
+  ") == "'oldundefinedundefined old1undefined old12 | newundefinedundefined new1undefined new12 | above above above | own own own'"
+}
+
+pub fn an_inherited_method_can_be_hidden_or_moved_test() {
+  assert result(sites <> "
+    class A { get() { return 'A' + this.n; } }
+    class B extends A {}
+    class C extends B { constructor() { super(); this.n = 1; } }
+    const c = new C();
+    const all = () => method(c) + method1(c, 0);
+    const seen = [each(all)];
+    B.prototype.get = function () { return 'B' + this.n; };
+    seen.push(each(all));
+    C.prototype.get = function () { return 'C' + this.n; };
+    seen.push(each(all));
+    delete C.prototype.get;
+    Object.setPrototypeOf(C.prototype, { get() { return 'other' + this.n; } });
+    seen.push(each(all));
+    Object.setPrototypeOf(c, { get: () => 'arrow' });
+    seen.push(each(all));
+    seen.join(' ')
+  ") == "'A1A1 B1B1 C1C1 other1other1 arrowarrow'"
+}
+
+pub fn a_getter_in_place_of_a_method_runs_test() {
+  assert result(sites <> "
+    class A { get() { return 'method'; } }
+    const a = new A();
+    const seen = [each(() => method(a))];
+    let reads = 0;
+    Object.defineProperty(A.prototype, 'get', { get() { reads++; return () => 'got'; } });
+    seen.push(each(() => method(a)), reads);
+    seen.join(' ')
+  ") == "'method got 40'"
+}
+
+pub fn a_call_that_is_no_longer_one_throws_test() {
+  assert result(sites <> "
+    class A { get() { return 1; } }
+    const a = new A();
+    const seen = [each(() => method(a)), each(() => plain(() => 2))];
+    A.prototype.get = 3;
+    for (const f of [() => method(a), () => plain(4)]) {
+      try { f(); } catch (e) { seen.push(e.name); }
+    }
+    seen.join(' ')
+  ") == "'1 2 TypeError TypeError'"
+}
+
+pub fn closures_of_one_function_keep_their_own_captures_test() {
+  assert result(sites <> "
+    function make(n) {
+      return { f: function () { return n; }, o: new (class { get() { return n; } })() };
+    }
+    const one = make(1), two = make(2);
+    const seen = [
+      each(() => plain(one.f)), each(() => plain(two.f)),
+      each(() => method(one.o)), each(() => method(two.o)),
+    ];
+    seen.join(' ')
+  ") == "'1 2 1 2'"
+}
+
+pub fn this_is_bound_as_the_callee_asks_test() {
+  assert result(
+      "
+    function sloppy() { return typeof this; }
+    function strict() { 'use strict'; return typeof this; }
+    const o = { sloppy, strict };
+    String.prototype.sloppy = sloppy;
+    String.prototype.strict = strict;
+    const seen = new Set();
+    for (let i = 0; i < 40; i++) {
+      seen.add([sloppy(), strict(), o.sloppy(), o.strict(), 's'.sloppy(), 's'.strict()].join());
+    }
+    [...seen].join(' ')
+  ",
+    )
+    == "'object,undefined,object,object,object,string'"
+}
+
+pub fn deep_recursion_through_a_settled_call_throws_test() {
+  assert result(
+      "
+    class A { down(n) { return n === 0 ? 0 : 1 + this.down(n - 1); } }
+    const a = new A();
+    for (let i = 0; i < 40; i++) a.down(20);
+    let name;
+    try { a.down(1e7); } catch (e) { name = e.name; }
+    a.down(100) + name
+  ",
+    )
+    == "'100RangeError'"
+}
+
+fn run_script(st: Agent, source: String) -> #(String, Agent) {
+  let assert Ok(#(body, scopes)) = parser.parse_script(source)
+  let assert Ok(template) = compiler.compile_script(body, scopes)
+  let assert #(NormalCompletion(value), st) = entry.run_script(st, template)
+  #(rt_inspect.describe(st, value), st)
+}
+
+// a full collection hands out the ids of dead cells again, so what `make` builds
+// can look just like what it built the time before
+pub fn a_new_function_is_not_taken_for_a_dead_one_test() {
+  let st = rt_builtins.new_agent(rt_helpers.quiet_hooks()) |> entry.link
+  let #(_, st) = run_script(st, sites <> "
+    function field(o) { const f = o.f; return f(); }
+    function make(n) {
+      function A() { this.x = 0; }
+      A.prototype = { get: () => n };
+      function B() { this.x = 0; }
+      B.prototype = Object.create(A.prototype);
+      return { a: new A(), b: new B(), f: () => n };
+    }
+    0")
+  use st, n <- list.fold([1, 2, 3, 4, 5, 6], rt_gc.collect(st, []))
+  let n = int.to_string(n)
+  let #(seen, st) = run_script(st, "
+    var made = make(" <> n <> ");
+    var seen = each(() => method(made.a)) + each(() => method1(made.b, 0))
+      + each(() => field(made));
+    made = null;
+    seen")
+  assert seen == "'" <> n <> n <> n <> "'"
+  rt_gc.collect(st, [])
+}

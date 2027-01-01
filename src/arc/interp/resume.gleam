@@ -161,8 +161,9 @@ pub fn start_coroutine(
   }
   case template.is_generator {
     False -> {
-      let frame = park.park(body, ParkedStart)
-      case guard.guard2(rt_async.run, agent, ResumeFrame(frame)) {
+      let run = fn(_) { step_of(executed(body)) }
+      let #(step, agent) = backstopped(body.agent, m, run, StepThrow)
+      case guard.guard2(rt_async.started, agent, step) {
         guard.Value(value: promise, agent:) -> resume(agent, mk_object(promise))
         guard.Thrown(agent:, thrown:) -> threw(agent, thrown)
       }

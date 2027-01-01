@@ -12,6 +12,7 @@ import arc/rt/types.{
 import gleam/int
 import gleam/list
 import gleam/option.{Some}
+import gleam/string
 import rt_helpers
 
 fn num(f: Float) -> JsVal {
@@ -911,4 +912,19 @@ pub fn an_engine_without_hooks_sees_nothing_of_the_machine_test() {
         Temporal.Now.timeZoneId(), Intl.supportedValuesOf('timeZone')].join()",
     )
     == KStr("0,0,0,UTC,UTC")
+}
+
+@external(erlang, "binary", "referenced_byte_size")
+fn referenced_byte_size(text: String) -> Int
+
+pub fn a_long_text_does_not_keep_the_whole_source_test() {
+  let text = string.repeat("long", 40)
+  use source <- list.each([
+    "'" <> text <> "'",
+    "`" <> text <> "`",
+    "(s => s.raw[0])`" <> text <> "`",
+  ])
+  let assert KStr(value) = assert_eval(engine.new(), source <> " // and more")
+  assert value == text
+  assert referenced_byte_size(value) == 160
 }

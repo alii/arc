@@ -7,6 +7,7 @@ import arc/bytecode/key.{
 import arc/bytecode/names
 import arc/bytecode/opcode
 import arc/compiler
+import arc/host_hooks
 import arc/internal/ordered_entries
 import arc/internal/tree_array
 import arc/internal/unsafe
@@ -181,7 +182,7 @@ pub fn agent_test() {
   assert at(st, "AGENT_NEXT_ID") == dyn(13)
   assert at(st, "AGENT_GC_AT") == dyn(14)
   assert at(st, "AGENT_PROP_SEQ") == dyn(16)
-  assert at(st, "AGENT_HOOKS") == dyn(st.hooks)
+  assert at(st, "AGENT_CALLEES") == dyn(st.callees)
   assert at(st, "AGENT_GLOBALS") == dyn(st.globals)
   assert dyn(arena.get(3, arena.free(3, st.cells))) == tag("STORE_FREE_CELL")
   assert tag_of(at(st, "AGENT_STORE")) == tag("STORE_TAG")
@@ -190,7 +191,7 @@ pub fn agent_test() {
 }
 
 pub fn store_test() {
-  let base = rt_store.new()
+  let base = rt_store.new(host_hooks.default())
   let desc =
     ShapeDesc(
       slot_count: 1,
@@ -208,7 +209,7 @@ pub fn store_test() {
       ]),
       plain_write_protos: dict.from_list([#(17, plain_memo(Nil))]),
       meta: types.StoreMeta(
-        ..rt_store.new().meta,
+        ..rt_store.new(host_hooks.default()).meta,
         plain_index_protos: dict.from_list([#(18, Nil)]),
       ),
     )
@@ -275,7 +276,8 @@ pub fn born_shapes_test() {
 }
 
 pub fn kind_tags_test() {
-  assert tag_of(types.PromiseObj(Handle(1))) == tag("PROMISEOBJ_TAG")
+  assert tag_of(types.PromiseObj(types.PromisePending([], 0), False))
+    == tag("PROMISEOBJ_TAG")
   assert tag_of(types.ArrayBufferObj(unsafe.coerce(Nil)))
     == tag("ARRAYBUFFEROBJ_TAG")
   let entries = ordered_entries.insert(ordered_entries.new(), "k", 1)
@@ -425,6 +427,7 @@ pub fn sobject_test() {
   assert tag_of(wrapper) == tag("STRINGOBJ_TAG")
   assert at(wrapper, "STRINGOBJ_VALUE") == dyn("s")
   assert dyn(GlobalObj) == tag("GLOBALOBJ")
+  assert dyn(types.WatchedObj) == tag("WATCHEDOBJ")
   let bound =
     BoundFn(
       target: proto,
@@ -468,6 +471,7 @@ pub fn keys_and_elements_test() {
       #("VALUE_KEY", "value"),
       #("ITERATOR_KEY", "iterator"),
       #("NEXT_KEY", "next"),
+      #("CONSTRUCTOR_KEY", "constructor"),
       #("KEYS_KEY", "keys"),
       #("VALUES_KEY", "values"),
       #("ENTRIES_KEY", "entries"),
@@ -488,6 +492,7 @@ pub fn keys_and_elements_test() {
   assert element_of(2, dyn(StringKey(named("x")))) == dyn(named("x"))
   assert tag_of(SymbolKey(types.symbol_iterator)) == tag("SYMBOLKEY_TAG")
   assert dyn(types.symbol_iterator) == tag("SYMBOL_ITERATOR")
+  assert dyn(types.symbol_species) == tag("SYMBOL_SPECIES")
   assert dyn(NoElements) == tag("ELEMS_NONE")
   let arr = tree_array.from_list([types.mk_string("a")])
   assert tag_of(Dense(arr)) == tag("ELEMS_DENSE")

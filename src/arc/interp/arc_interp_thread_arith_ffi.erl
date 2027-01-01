@@ -21,7 +21,8 @@
 
 %% X op Y onto the stack. The operands are the top two of the stack, or the top
 %% and a constant or local, or a local and a constant or local
--define(BINOP(Op, Guard, Expr, General),
+-define(BINOP(Op, Guard, Expr, General), ?BINOP(Op, Guard, Expr, General, ?RD(I), ?RD(J))).
+-define(BINOP(Op, Guard, Expr, General, LocalI, LocalJ),
 binop(Op, stack, _, _, N, Pc) when ?IS_OP(N) ->
     ?FN ->
         [X | St1] = St,
@@ -37,25 +38,25 @@ binop(Op, const, Y, _, N, Pc) when ?IS_OP(N) ->
            true -> General(X, St, ?ENV, N, Pc, Y, Op)
         end
     end;
-binop(Op, local, J, _, N, Pc) when ?IS_OP(N) ->
+binop(Op, local, J, _, N, Pc) when ?IS_OP(N), ?IS_PLACE(J) ->
     ?FN ->
         X = T,
-        Y = ?RD(J),
+        Y = LocalJ,
         if Guard -> ?GO(N, Expr, St);
            true -> General(X, St, ?ENV, N, Pc, Y, Op)
         end
     end;
-binop(Op, local_local, {I, J}, S, N, Pc) when ?IS_OP(N) ->
+binop(Op, local_local, {I, J}, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I), ?IS_PLACE(J) ->
     ?PUSHING(S, begin
-        X = ?RD(I),
-        Y = ?RD(J),
+        X = LocalI,
+        Y = LocalJ,
         if Guard -> ?GO(N, Expr, St);
            true -> General(X, St, ?ENV, N, Pc, Y, Op)
         end
     end);
-binop(Op, local_const, {I, Y}, S, N, Pc) when ?IS_OP(N) ->
+binop(Op, local_const, {I, Y}, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I) ->
     ?PUSHING(S, begin
-        X = ?RD(I),
+        X = LocalI,
         if Guard -> ?GO(N, Expr, St);
            true -> General(X, St, ?ENV, N, Pc, Y, Op)
         end
@@ -70,7 +71,7 @@ binop(Op, const, Y, _, N, Pc) when ?IS_OP(N), Known ->
            true -> General(X, St, ?ENV, N, Pc, Y, Op)
         end
     end;
-binop(Op, local_const, {I, Y}, S, N, Pc) when ?IS_OP(N), Known ->
+binop(Op, local_const, {I, Y}, S, N, Pc) when ?IS_OP(N), Known, ?IS_PLACE(I) ->
     ?BY_REGISTER(I, Here, ?PUSHING(S, begin
         X = ?RD(Here),
         if Guard -> ?GO(N, Expr, St);
@@ -85,9 +86,9 @@ binop(Op, local_const, {I, Y}, S, N, Pc) when ?IS_OP(N), Known ->
 ?BINOP_INT(bit_and, ?WITHIN(Y, 31) andalso Y >= 0, ?WITHIN(X, 52), X band Y, general);
 ?BINOP_INT(shift_right, ?WITHIN(Y, 5) andalso Y >= 0, ?WITHIN(X, 31), X bsr Y, bits);
 ?BINOP_INT(shift_left, ?WITHIN(Y, 4) andalso Y >= 0, ?WITHIN(X, 31), ?INT32(X bsl Y), general);
-?BINOP(add, ?HALVES, X + Y, add);
-?BINOP(sub, ?HALVES, X - Y, sub);
-?BINOP(mul, ?FACTORS, X * Y, mul);
+?BINOP(add, ?HALVES, X + Y, add, ?RD_AT_ONCE(I), ?RD_AT_ONCE(J));
+?BINOP(sub, ?HALVES, X - Y, sub, ?RD_AT_ONCE(I), ?RD_AT_ONCE(J));
+?BINOP(mul, ?FACTORS, X * Y, mul, ?RD_AT_ONCE(I), ?RD_AT_ONCE(J));
 ?BINOP('div', ?INTS andalso X > 0 andalso Y > 0 andalso X rem Y =:= 0, X div Y, divide);
 ?BINOP(mod, ?INTS andalso X >= 0 andalso Y > 0, X rem Y, general);
 ?BINOP(bit_and, ?INT32S, X band Y, bits);
@@ -115,7 +116,7 @@ binop(Op, const, Y, _, N, Pc) when ?IS_OP(N) -> ?FN -> general(T, St, ?ENV, N, P
 binop(Op, local, J, _, N, Pc) when ?IS_OP(N) -> ?FN -> general(T, St, ?ENV, N, Pc, ?RD(J), Op) end;
 binop(Op, local_local, {I, J}, S, N, Pc) when ?IS_OP(N) ->
     ?PUSHING(S, general(?RD(I), St, ?ENV, N, Pc, ?RD(J), Op));
-binop(Op, local_const, {I, Y}, S, N, Pc) when ?IS_OP(N) ->
+binop(Op, local_const, {I, Y}, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I) ->
     ?PUSHING(S, general(?RD(I), St, ?ENV, N, Pc, Y, Op)).
 
 %% float ops raise badarith past 1.8e308, which the general path turns into infinity
@@ -212,14 +213,14 @@ binop_put(Op, stack, _, D, N, Pc) when ?IS_OP(N) ->
            true -> General(X, St1, ?ENV, N, Pc, Y, Op, D)
         end
     end;
-binop_put(Op, const, Y, D, N, Pc) when ?IS_OP(N) ->
+binop_put(Op, const, Y, D, N, Pc) when ?IS_OP(N), ?IS_PLACE(D) ->
     ?FN ->
         X = T,
         if Guard -> V = Expr, ?WR(D, V, N, T, St);
            true -> General(X, St, ?ENV, N, Pc, Y, Op, D)
         end
     end;
-binop_put(Op, local, J, D, N, Pc) when ?IS_OP(N) ->
+binop_put(Op, local, J, D, N, Pc) when ?IS_OP(N), ?IS_PLACE(D), ?IS_PLACE(J) ->
     ?FN ->
         X = T,
         Y = ?RD(J),
@@ -227,7 +228,7 @@ binop_put(Op, local, J, D, N, Pc) when ?IS_OP(N) ->
            true -> General(X, St, ?ENV, N, Pc, Y, Op, D)
         end
     end;
-binop_put(Op, local_local, {I, J}, D, N, Pc) when ?IS_OP(N) ->
+binop_put(Op, local_local, {I, J}, D, N, Pc) when ?IS_OP(N), ?IS_PLACE(D), ?IS_PLACE(I), ?IS_PLACE(J) ->
     ?FN ->
         X = ?RD(I),
         Y = ?RD(J),
@@ -315,18 +316,20 @@ compare(Op, const, _, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No) ->
         X = T,
         ?DECIDE(Op, Test, St)
     end;
-compare(Op, local_local, I, J, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No) ->
+compare(Op, local_local, I, J, Yes, No, P)
+  when ?IS_OP(Yes), ?IS_OP(No), ?IS_PLACE(I), ?IS_PLACE(J) ->
     ?BY_REGISTER(I, Here, ?OP(begin
         X = ?RD(Here),
         Y = ?RD(J),
         ?DECIDE(Op, Test, St)
     end));
-compare(Op, local_const, I, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?WITHIN(Y, 52) ->
+compare(Op, local_const, I, Y, Yes, No, P)
+  when ?IS_OP(Yes), ?IS_OP(No), ?WITHIN(Y, 52), ?IS_PLACE(I) ->
     ?BY_REGISTER(I, Here, ?OP(begin
         X = ?RD(Here),
         ?DECIDE(Op, Test, St)
     end));
-compare(Op, local_const, I, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No) ->
+compare(Op, local_const, I, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_PLACE(I) ->
     ?FN ->
         X = ?RD(I),
         ?DECIDE(Op, Test, St)
@@ -387,27 +390,32 @@ compare(loose_not_eq, Form, I, J, Yes, No, P) -> compare(loose_eq, Form, I, J, N
 ?COMPARE(greater_eq, X >= Y);
 compare(strict_eq, const, _, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_WORD(Y) ->
     ?FN -> X = T, ?IDENTICAL(St) end;
-compare(strict_eq, local_const, I, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_WORD(Y) ->
+compare(strict_eq, local_const, I, Y, Yes, No, P)
+  when ?IS_OP(Yes), ?IS_OP(No), ?IS_WORD(Y), ?IS_PLACE(I) ->
     ?BY_REGISTER(I, Here, ?OP(begin X = ?RD(Here), ?IDENTICAL(St) end));
 compare(strict_eq, const, _, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_STR(Y) ->
     ?FN -> X = T, ?IDENTICAL(St) end;
-compare(strict_eq, local_const, I, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_STR(Y) ->
+compare(strict_eq, local_const, I, Y, Yes, No, P)
+  when ?IS_OP(Yes), ?IS_OP(No), ?IS_STR(Y), ?IS_PLACE(I) ->
     ?FN -> X = ?RD(I), ?IDENTICAL(St) end;
 compare(loose_eq, const, _, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), is_binary(Y) ->
     ?FN -> X = T, ?SAME_TEXT_AS(St) end;
-compare(loose_eq, local_const, I, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), is_binary(Y) ->
+compare(loose_eq, local_const, I, Y, Yes, No, P)
+  when ?IS_OP(Yes), ?IS_OP(No), is_binary(Y), ?IS_PLACE(I) ->
     ?FN -> X = ?RD(I), ?SAME_TEXT_AS(St) end;
 compare(loose_eq, const, _, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_NULLISH(Y) ->
     ?FN -> X = T, ?NULLISH(St) end;
-compare(loose_eq, local_const, I, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_NULLISH(Y) ->
+compare(loose_eq, local_const, I, Y, Yes, No, P)
+  when ?IS_OP(Yes), ?IS_OP(No), ?IS_NULLISH(Y), ?IS_PLACE(I) ->
     ?BY_REGISTER(I, Here, ?OP(begin X = ?RD(Here), ?NULLISH(St) end));
 compare(Op, const, _, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?WITHIN(Y, 52) ->
     ?FN -> X = T, ?SAME_INT(Op, St) end;
-compare(Op, local_const, I, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?WITHIN(Y, 52) ->
+compare(Op, local_const, I, Y, Yes, No, P)
+  when ?IS_OP(Yes), ?IS_OP(No), ?WITHIN(Y, 52), ?IS_PLACE(I) ->
     ?BY_REGISTER(I, Here, ?OP(begin X = ?RD(Here), ?SAME_INT(Op, St) end));
 compare(Op, const, _, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No) ->
     ?FN -> compare_general(T, St, ?ENV, Yes, No, P, T, Y, Op) end;
-compare(Op, local_const, I, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No) ->
+compare(Op, local_const, I, Y, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?IS_PLACE(I) ->
     ?FN -> compare_general(T, St, ?ENV, Yes, No, P, ?RD(I), Y, Op) end;
 compare(Op, stack, _, _, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No) ->
     ?FN ->
@@ -415,7 +423,8 @@ compare(Op, stack, _, _, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No) ->
         Y = T,
         ?SAME(Op, St1)
     end;
-compare(Op, local_local, I, J, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No) ->
+compare(Op, local_local, I, J, Yes, No, P)
+  when ?IS_OP(Yes), ?IS_OP(No), ?IS_PLACE(I), ?IS_PLACE(J) ->
     ?FN ->
         X = ?RD(I),
         Y = ?RD(J),
@@ -520,12 +529,13 @@ post_step_general(X, St, ?ENV, N, Pc, I, By) ->
 %% step then compare, the way a counting loop ends
 -define(STEP_COMPARE(Op, Test),
 step_compare(Op, const, I, By, Y, Yes, No, P)
-  when ?IS_OP(Yes), ?IS_OP(No), ?WITHIN(By, 1), ?WITHIN(Y, 52) ->
+  when ?IS_OP(Yes), ?IS_OP(No), ?WITHIN(By, 1), ?WITHIN(Y, 52), ?IS_PLACE(I) ->
     ?BY_REGISTER(I, Here, ?OP(begin
         Old = ?RD(Here),
         ?STEP_DECIDE(Op, const, Y, Test)
     end));
-step_compare(Op, local, I, By, J, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?WITHIN(By, 1) ->
+step_compare(Op, local, I, By, J, Yes, No, P)
+  when ?IS_OP(Yes), ?IS_OP(No), ?WITHIN(By, 1), ?IS_PLACE(I), ?IS_PLACE(J) ->
     ?BY_REGISTER(I, Here, ?OP(begin
         Old = ?RD(Here),
         Y = ?RD(J),
@@ -546,9 +556,9 @@ step_compare(Op, local, I, By, J, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No), ?WIT
 ?STEP_COMPARE(less_eq, X =< Y);
 ?STEP_COMPARE(greater, X > Y);
 ?STEP_COMPARE(greater_eq, X >= Y);
-step_compare(Op, const, I, By, Y, Yes, No, P) ->
+step_compare(Op, const, I, By, Y, Yes, No, P) when ?IS_PLACE(I) ->
     step(plain, I, By, none, compare(Op, local_const, I, Y, Yes, No, P), P);
-step_compare(Op, local, I, By, J, Yes, No, P) ->
+step_compare(Op, local, I, By, J, Yes, No, P) when ?IS_PLACE(I), ?IS_PLACE(J) ->
     step(plain, I, By, none, compare(Op, local_local, I, J, Yes, No, P), P).
 
 step_compare_general(T, St, ?ENV, Yes, No, P, I, By, Old, Op, Form, Right) ->

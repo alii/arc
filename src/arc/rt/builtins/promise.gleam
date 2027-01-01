@@ -12,21 +12,23 @@ import arc/rt/call.{
   is_constructor, try_call,
 } as rt_call
 import arc/rt/elements
+import arc/rt/gather
+import arc/rt/iteration.{Observable, Plain}
 import arc/rt/obj as rt_obj
-import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type IteratorRecord, type JsVal,
   type ObjectKey, type PromiseKeyedKind, type PromiseNative, ArrayObj, Dense,
-  JInt, KHandle, KeyedFulfilled, KeyedRejected, KeyedValue, NoStack,
-  PromiseAllKeyedStatic, PromiseAllResolveElement, PromiseAllSettledElement,
-  PromiseAllSettledKeyedStatic, PromiseAllSettledStatic, PromiseAllStatic,
-  PromiseAnyRejectElement, PromiseAnyStatic, PromiseCapabilityExecutor,
-  PromiseCatch, PromiseConstructor, PromiseFinally, PromiseFinallyFn,
-  PromiseFinallyThrower, PromiseFinallyValueThunk, PromiseKeyedElement, PromiseN,
-  PromiseRaceStatic, PromiseRejectStatic, PromiseResolveStatic, PromiseThen,
-  PromiseTryStatic, PromiseWithResolversStatic, SObject, StringKey, SymbolKey,
-  classify, mk_bool, mk_int, mk_object, mk_string, mk_undefined,
+  GatherErrors, GatherOutcomes, GatherValues, JInt, KHandle, KeyedFulfilled,
+  KeyedRejected, KeyedValue, PromiseAllKeyedStatic, PromiseAllResolveElement,
+  PromiseAllSettledElement, PromiseAllSettledKeyedStatic,
+  PromiseAllSettledStatic, PromiseAllStatic, PromiseAnyRejectElement,
+  PromiseAnyStatic, PromiseCapabilityExecutor, PromiseCatch, PromiseConstructor,
+  PromiseFinally, PromiseFinallyFn, PromiseFinallyThrower,
+  PromiseFinallyValueThunk, PromiseKeyedElement, PromiseN, PromiseRaceStatic,
+  PromiseRejectStatic, PromiseResolveStatic, PromiseThen, PromiseTryStatic,
+  PromiseWithResolversStatic, SObject, StringKey, SymbolKey, classify, mk_bool,
+  mk_int, mk_object, mk_undefined,
 }
 import arc/rt/val.{is_callable} as rt_val
 import gleam/int
@@ -404,8 +406,9 @@ fn combinator(
   args: List(JsVal),
   kind: CombinatorKind,
 ) -> #(JsVal, Agent) {
-  let #(cap, st) = new_capability_from_constructor(st, this)
   let iterable = first_arg_or_undefined(args)
+  use <- without_functions(st, this, iterable, kind)
+  let #(cap, st) = new_capability_from_constructor(st, this)
   let #(outcome, st) =
     rt_call.try_run(st, fn(st) {
       let #(promise_resolve, st) = get_promise_resolve(st, this)
@@ -436,6 +439,58 @@ fn combinator(
     }
   }
   #(cap.promise, st)
+}
+
+// nobody can tell when everything that would be called is the engine's own
+fn without_functions(
+  st: Agent,
+  this: JsVal,
+  iterable: JsVal,
+  kind: CombinatorKind,
+  otherwise: fn() -> #(JsVal, Agent),
+) -> #(JsVal, Agent) {
+  let constructor = st.realm.promise.constructor
+  let resolve = PromiseN(PromiseResolveStatic)
+  let promises = case
+    this == mk_object(constructor),
+    iteration.engine_method(st, constructor, names.resolve, resolve),
+    rt_async.intrinsic_then(st)
+  {
+    True, Some(_), Some(_) -> iteration.values(st, iterable)
+    _, _, _ -> Observable
+  }
+  case promises {
+    Plain(values:, st:) ->
+      case list.all(values, is_settled_by_engine(st, _)) {
+        True -> {
+          let #(promise, st) = rt_async.new_promise(st)
+          #(mk_object(promise), combine_directly(st, kind, promise, values))
+        }
+        False -> otherwise()
+      }
+    Observable -> otherwise()
+  }
+}
+
+fn combine_directly(
+  st: Agent,
+  kind: CombinatorKind,
+  promise: Handle,
+  values: List(JsVal),
+) -> Agent {
+  case kind {
+    AllCombinator -> rt_async.gather(st, GatherValues, promise, values)
+    AllSettledCombinator -> rt_async.gather(st, GatherOutcomes, promise, values)
+    AnyCombinator -> rt_async.gather(st, GatherErrors, promise, values)
+    RaceCombinator -> rt_async.race(st, promise, values)
+  }
+}
+
+fn is_settled_by_engine(st: Agent, value: JsVal) -> Bool {
+  case classify(value) {
+    KHandle(h) -> rt_async.is_plain(st, h)
+    _ -> True
+  }
 }
 
 fn perform_combinator(
@@ -631,7 +686,7 @@ fn final_reject_aggregate(
   case is_zero {
     False -> #(mk_undefined(), st)
     True -> {
-      let #(err, st) = make_aggregate_error(st, errors_h)
+      let #(err, st) = gather.aggregate_error(st, mk_object(errors_h))
       call(st, reject, mk_undefined(), [err])
     }
   }
@@ -863,26 +918,9 @@ fn all_settled_element(
   resolve resolve: JsVal,
 ) -> #(JsVal, Agent) {
   use val, st <- with_element_once(st, args, already_called)
-  let #(record, st) = settled_record(st, fulfilled, val)
+  let #(record, st) = gather.settled_record(st, fulfilled:, value: val)
   let st = set_array_element(st, values, index, record)
   final_resolve_values(st, remaining, values, resolve)
-}
-
-fn settled_record(
-  st: Agent,
-  fulfilled fulfilled: Bool,
-  val val: JsVal,
-) -> #(JsVal, Agent) {
-  let #(status, field) = case fulfilled {
-    True -> #("fulfilled", "value")
-    False -> #("rejected", "reason")
-  }
-  let #(obj_h, st) =
-    common.alloc_plain_object(st, st.realm.object.prototype, [
-      #("status", mk_string(status)),
-      #(field, val),
-    ])
-  #(mk_object(obj_h), st)
 }
 
 fn keyed_element(
@@ -899,8 +937,8 @@ fn keyed_element(
   use val, st <- with_element_once(st, args, already_called)
   let #(stored, st) = case kind {
     KeyedValue -> #(val, st)
-    KeyedFulfilled -> settled_record(st, fulfilled: True, val:)
-    KeyedRejected -> settled_record(st, fulfilled: False, val:)
+    KeyedFulfilled -> gather.settled_record(st, fulfilled: True, value: val)
+    KeyedRejected -> gather.settled_record(st, fulfilled: False, value: val)
   }
   let st = set_array_element(st, values, index, stored)
   keyed_final_resolve(st, remaining, keys, values, resolve)
@@ -1035,18 +1073,9 @@ fn species_constructor(st: Agent, o: JsVal) -> #(JsVal, Agent) {
 }
 
 fn intrinsic_species(st: Agent, o: JsVal) -> Bool {
-  is_plain_promise(st, o) && common.species_intact(st, st.realm.promise)
-}
-
-fn is_plain_promise(st: Agent, o: JsVal) -> Bool {
   case classify(o) {
     KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: types.PromiseObj(..), proto: Some(p), props:, ..) ->
-          p == st.realm.promise.prototype
-          && !prop_map.has_key(props, names.constructor)
-        _ -> False
-      }
+      rt_async.is_plain(st, h) && common.species_intact(st, st.realm.promise)
     _ -> False
   }
 }
@@ -1148,23 +1177,6 @@ fn collect_elements(
     True -> acc
     False -> collect_elements(els, i - 1, [elements.get(els, i), ..acc])
   }
-}
-
-fn make_aggregate_error(st: Agent, errors_h: Handle) -> #(JsVal, Agent) {
-  let realm = st.realm
-  let #(msg_p, st) =
-    rt_store.builtin_property(st, mk_string("All promises were rejected"))
-  let #(errs_p, st) = rt_store.builtin_property(st, mk_object(errors_h))
-  let #(h, st) =
-    common.alloc_error_object(
-      st,
-      realm.aggregate_error.prototype,
-      prop_map.new()
-        |> prop_map.insert(names.message, msg_p)
-        |> prop_map.insert(key.named("errors"), errs_p),
-      NoStack,
-    )
-  #(mk_object(h), st)
 }
 
 fn require_promise(st: Agent, this: JsVal) -> Handle {

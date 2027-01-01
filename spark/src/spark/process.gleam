@@ -24,7 +24,7 @@ pub fn builtin() -> Builtin(host) {
           io.ask(io, ctx, AboutProcess)
         }),
         HostMethod("now", 0, fn(ctx, _args, _this) {
-          #(Ok(mk_int(ctx.agent.hooks.monotonic_now())), ctx)
+          #(Ok(mk_int(ctx.agent.store.meta.hooks.monotonic_now())), ctx)
         }),
         HostMethod("write", 2, fn(ctx, args, _this) {
           use fd, ctx <- host.validate_integer(

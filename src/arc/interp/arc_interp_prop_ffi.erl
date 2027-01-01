@@ -229,7 +229,7 @@ object_get(St, Id, K, Absent) ->
                 #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Slots, Off);
                 _ -> proto_get(Cells, Proto, K, ?MAX_PROTO_HOPS, Absent)
             end;
-        {?SOBJECT_TAG, ?ORDINARY, Proto, Props, _, _, _} ->
+        {?SOBJECT_TAG, Kind, Proto, Props, _, _, _} when ?IS_PLAIN_KIND(Kind) ->
             case Props of
                 #{?KEY_ID(K) := {T, Prop}}
                   when ?IS_TEXT_OF(T, K), element(1, Prop) =:= ?DATAPROPERTY_TAG ->
@@ -461,9 +461,11 @@ put_new(St, Cells, Id, Cell, Slot, Text, V) when tuple_size(St) =:= ?AGENT_SIZE 
                Sym, Elems, Ext},
     setelement(?AGENT_PROP_SEQ, set_plain(St, Id, NewCell, Cells, Kind), Seq + 1).
 
-%% global object readers watch the epoch
+%% some objects are read past, which a write puts an end to
 set_plain(St, Id, Cell, Cells, ?GLOBALOBJ) when tuple_size(St) =:= ?AGENT_SIZE ->
     ?GLOBAL_WRITTEN(setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)));
+set_plain(St, Id, Cell, Cells, ?WATCHEDOBJ) when tuple_size(St) =:= ?AGENT_SIZE ->
+    ?WATCHED_WRITTEN(setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)), Id);
 set_plain(St, Id, Cell, Cells, _) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)).
 

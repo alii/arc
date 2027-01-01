@@ -6,6 +6,7 @@ import arc/rt/async as rt_async
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/object as b_object
 import arc/rt/call.{NormalCompletion, ThrowCompletion, call} as rt_call
+import arc/rt/iteration.{Observable, Plain}
 import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
@@ -304,24 +305,15 @@ pub fn spread_into_list(
   acc: List(JsVal),
   iterable: JsVal,
 ) -> #(List(JsVal), Agent) {
-  let #(values, st) = case array_spread(st, iterable) {
-    Spread(values) -> #(values, st)
-    SpreadMiss -> {
+  let #(values, st) = case iteration.values(st, iterable) {
+    Plain(values, st) -> #(values, st)
+    Observable -> {
       let #(record, st) = iter_protocol.get_iterator_sync(st, iterable)
       iter_protocol.iterator_to_list(st, record)
     }
   }
   #(list.append(acc, values), st)
 }
-
-pub type PlainSpread {
-  Spread(List(JsVal))
-  SpreadMiss
-}
-
-// a string or a plain array whose iteration observes nothing, holes excluded
-@external(erlang, "arc_rt_lang_ffi", "array_spread")
-pub fn array_spread(st: Agent, iterable: JsVal) -> PlainSpread
 
 // §14.7.5.7 step 6.a, not awaited here
 pub fn async_iter_next(st: Agent, rec: JsVal) -> #(JsVal, Agent) {
@@ -451,7 +443,7 @@ pub type ArrayIterStep {
 }
 
 @external(erlang, "arc_rt_lang_ffi", "array_iter_start")
-pub fn array_iter_start(st: Agent, iterable: JsVal) -> JsVal
+fn array_iter_start(st: Agent, iterable: JsVal) -> #(JsVal, Agent)
 
 @external(erlang, "arc_rt_lang_ffi", "array_iter_next")
 pub fn array_iter_next(st: Agent, rec: JsVal) -> ArrayIterStep
@@ -479,7 +471,7 @@ fn array_iter_record(
 
 // §7.4.3 for a holder that drops the record once done; nothing goes on the heap
 pub fn for_of_start(st: Agent, iterable: JsVal) -> #(JsVal, Agent) {
-  let rec = array_iter_start(st, iterable)
+  let #(rec, st) = array_iter_start(st, iterable)
   case is_array_iter(rec) {
     True -> #(rec, st)
     False -> {

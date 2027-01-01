@@ -1,29 +1,46 @@
 %% threaded code for calls and returns
 -module(arc_interp_thread_calls_ffi).
--export([call/2, call_method/2, call_new/2, call_constructor/2, apply_arguments/2,
+-export([call/3, call_method/3, call_new/2, call_constructor/2, apply_arguments/2,
          return/2, entry/1, draft_entry/1]).
--export([call/17, call_at/18, prepare/4]).
+-export([call/21, call_at/22, callee/1, prepare/4]).
 
 -include("arc_interp_thread.hrl").
 
-call(0, Site) ->
+call(0, Site, {none, _}) ->
     ?FN -> call(T, St, ?ENV, Site, [], undefined) end;
-call(1, Site) ->
+call(1, Site, {none, _}) ->
     ?FN ->
         [Fn | St1] = St,
         call(Fn, St1, ?ENV, Site, [T], undefined)
     end;
-call(2, Site) ->
+call(2, Site, {none, _}) ->
     ?FN ->
         [X, Fn | St1] = St,
         call(Fn, St1, ?ENV, Site, [X, T], undefined)
     end;
-call(3, Site) ->
+call(3, Site, {none, _}) ->
     ?FN ->
         [Y, X, Fn | St1] = St,
         call(Fn, St1, ?ENV, Site, [X, Y, T], undefined)
     end;
-call(Arity, Site) ->
+call(0, Site, {known, Place, Id}) ->
+    ?FN -> call_same(T, St, ?ENV, Site, [], undefined, Place, Id) end;
+call(1, Site, {known, Place, Id}) ->
+    ?FN ->
+        [Fn | St1] = St,
+        call_same(Fn, St1, ?ENV, Site, [T], undefined, Place, Id)
+    end;
+call(2, Site, {known, Place, Id}) ->
+    ?FN ->
+        [X, Fn | St1] = St,
+        call_same(Fn, St1, ?ENV, Site, [X, T], undefined, Place, Id)
+    end;
+call(3, Site, {known, Place, Id}) ->
+    ?FN ->
+        [Y, X, Fn | St1] = St,
+        call_same(Fn, St1, ?ENV, Site, [X, Y, T], undefined, Place, Id)
+    end;
+call(Arity, Site, _) ->
     ?FN -> call_popping(T, St, ?ENV, Site, [T], Arity - 1) end.
 
 call_popping(T, [Fn | St], ?ENV, Site, Args, 0) ->
@@ -31,27 +48,47 @@ call_popping(T, [Fn | St], ?ENV, Site, Args, 0) ->
 call_popping(T, [X | St], ?ENV, Site, Args, Left) ->
     call_popping(T, St, ?ENV, Site, [X | Args], Left - 1).
 
-call_method(0, Site) ->
+call_method(0, Site, {none, _}) ->
     ?FN ->
         [This | St1] = St,
         call(T, St1, ?ENV, Site, [], This)
     end;
-call_method(1, Site) ->
+call_method(1, Site, {none, _}) ->
     ?FN ->
         [Fn, This | St1] = St,
         call(Fn, St1, ?ENV, Site, [T], This)
     end;
-call_method(2, Site) ->
+call_method(2, Site, {none, _}) ->
     ?FN ->
         [X, Fn, This | St1] = St,
         call(Fn, St1, ?ENV, Site, [X, T], This)
     end;
-call_method(3, Site) ->
+call_method(3, Site, {none, _}) ->
     ?FN ->
         [Y, X, Fn, This | St1] = St,
         call(Fn, St1, ?ENV, Site, [X, Y, T], This)
     end;
-call_method(Arity, Site) ->
+call_method(0, Site, {known, Place, Id}) ->
+    ?FN ->
+        [This | St1] = St,
+        call_same(T, St1, ?ENV, Site, [], This, Place, Id)
+    end;
+call_method(1, Site, {known, Place, Id}) ->
+    ?FN ->
+        [Fn, This | St1] = St,
+        call_same(Fn, St1, ?ENV, Site, [T], This, Place, Id)
+    end;
+call_method(2, Site, {known, Place, Id}) ->
+    ?FN ->
+        [X, Fn, This | St1] = St,
+        call_same(Fn, St1, ?ENV, Site, [X, T], This, Place, Id)
+    end;
+call_method(3, Site, {known, Place, Id}) ->
+    ?FN ->
+        [Y, X, Fn, This | St1] = St,
+        call_same(Fn, St1, ?ENV, Site, [X, Y, T], This, Place, Id)
+    end;
+call_method(Arity, Site, _) ->
     ?FN -> method_popping(T, St, ?ENV, Site, [T], Arity - 1) end.
 
 method_popping(T, [Fn, This | St], ?ENV, Site, Args, 0) ->
@@ -85,10 +122,6 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
     end,
     call(Fn, St, ?ENV, {N, Pc + 1, element(Pc, Lines), Mode}, Args, This).
 
--define(CALLEE_FRAME(ReturnTo, Depth),
-        #frame{func = Template, unit_id = Unit, return_to = ReturnTo, outer_depth = Outer,
-               depth = Depth, try_stack = [], call_args = Args, eval_env = ?NONE,
-               realm = Realm}).
 %% §10.2.1.2 what the callee gets as this, or miss
 -define(BOUND_THIS(Takes, This),
         (case Takes of
@@ -102,42 +135,28 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
                  end;
              special -> miss
          end)).
--define(SAVED(CtorThis),
-        (case ?MODE band (?KEEP_NOTHING - 1) of
-             ?KEEP_PLAIN ->
-                 #saved_thread{caller = F, pc = ?PC1, stack = St, locals = L,
-                               constructor_this = CtorThis, next = ?NEXT, code = C};
-             ?KEEP_REGS ->
-                 #saved_regs{caller = F, pc = ?PC1, stack = St, locals = L,
-                             constructor_this = CtorThis, next = ?NEXT, code = C,
-                             ?FEW_REGS};
-             _ ->
-                 #saved_all_regs{caller = F, pc = ?PC1, stack = St, locals = L,
-                                 constructor_this = CtorThis, next = ?NEXT, code = C,
-                                 ?ALL_REGS}
-         end)).
-
 %% §10.2.1 call, in the caller's own run when the callee is bytecode of its realm
-call(Fn, St, ?ENV, Site, Args, This) ->
-    case Fn of
-        {?HANDLE_TAG, H} ->
-            case arena_get(H, ?CELLS(A)) of
-                {?SOBJECT_TAG, #bytecode_fn{} = Kind, _, _, _, _, _} ->
-                    call_bytecode(Fn, St, ?ENV, Site, Args, This, Kind);
-                {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _}, _, _, _, _, _} ->
-                    call_native(Fn, St, ?ENV, Site, Args, This, Token);
-                {?SOBJECT_TAG, {?BOUNDFN_TAG, Target, BoundThis, BoundArgs, _, _, _},
-                 _, _, _, _, _} ->
-                    call(Target, St, ?ENV, Site, BoundArgs ++ Args, BoundThis);
-                _ -> call_general(Fn, St, ?ENV, Site, Args, This)
-            end;
-        _ -> call_general(Fn, St, ?ENV, Site, Args, This)
-    end.
+-define(CALL_ANY,
+        case Fn of
+            {?HANDLE_TAG, H} ->
+                case arena_get(H, ?CELLS(A)) of
+                    {?SOBJECT_TAG, #bytecode_fn{} = Kind, _, _, _, _, _} ->
+                        call_bytecode(Fn, St, ?ENV, Site, Args, This, Kind);
+                    {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _}, _, _, _, _, _} ->
+                        call_native(Fn, St, ?ENV, Site, Args, This, Token);
+                    {?SOBJECT_TAG, {?BOUNDFN_TAG, Target, BoundThis, BoundArgs, _, _, _},
+                     _, _, _, _, _} ->
+                        call(Target, St, ?ENV, Site, BoundArgs ++ Args, BoundThis);
+                    _ -> call_general(Fn, St, ?ENV, Site, Args, This)
+                end;
+            _ -> call_general(Fn, St, ?ENV, Site, Args, This)
+        end).
+call(Fn, St, ?ENV, Site, Args, This) -> ?CALL_ANY.
 
--compile({inline, [call_bytecode/18]}).
+-compile({inline, [call_bytecode/22]}).
 call_bytecode(Fn, St, ?ENV, Site, Args, This,
               #bytecode_fn{template = Template, env = Env, home_object = Home,
-                           realm = Realm, unit_id = Unit}) ->
+                           realm = Realm, unit_id = Unit} = Kind) ->
     case F of
         #frame{outer_depth = Outer, depth = Depth, realm = Realm}
           when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
@@ -147,26 +166,55 @@ call_bytecode(Fn, St, ?ENV, Site, Args, This,
                         miss -> call_general(Fn, St, ?ENV, Site, Args, This);
                         This1 when ?MODE < ?KEEP_NOTHING ->
                             Entry(This1, Args, ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A,
-                                  Table, Fn, Home, undefined, Start);
+                                  ?NEAR, Table, Fn, Home, undefined, Start);
                         This1 ->
                             case F of
                                 #frame{try_stack = [], return_to = Saved}
                                   when element(#saved_frame.constructor_this, Saved) =:= ?NONE,
                                        element(1, Saved) =/= saved_cont ->
                                     Entry(This1, Args, ?CALLEE_FRAME(Saved, Depth), Env,
-                                          leave(A, Depth), Table, Fn, Home, undefined, Start);
+                                          leave(A, Depth), ?NEAR, Table, Fn, Home,
+                                          undefined, Start);
                                 _ ->
                                     Entry(This1, Args,
                                           ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A,
-                                          Table, Fn, Home, undefined, Start)
+                                          ?NEAR, Table, Fn, Home, undefined, Start)
                             end
                     end;
                 {} ->
-                    {_, A1} = 'arc@interp@thread':first_call(A, Fn, Template),
-                    call(Fn, St, F, L, A1, C, ?RS, Site, Args, This)
+                    {#func_template{code = ?CODE(_, _, _, Table)} = Threaded, A1} =
+                        'arc@interp@thread':first_call(A, Fn, Template),
+                    A2 = case element(?TABLE_DRAFT, Table) of
+                        true -> A1;
+                        false -> ?CORE:completed(A1, Fn, Kind#bytecode_fn{template = Threaded})
+                    end,
+                    call(Fn, St, F, L, A2, ?FAR, C, ?RS, Site, Args, This)
             end;
         _ -> call_general(Fn, St, ?ENV, Site, Args, This)
     end.
+
+%% call/21 when it is likely the callee known as Id
+call_same(Fn, St, ?ENV, Site, Args, This, Place, Id) ->
+    case Fn of
+        {?HANDLE_TAG, Same} ->
+            ?STAY,
+            ?KNOWN_CALLEE(Place, Id, Same, Takes,
+                          case ?BOUND_THIS(Takes, This) of
+                              miss -> call_general(Fn, St, ?ENV, Site, Args, This);
+                              Recv -> ?ENTER(Fn, Recv)
+                          end,
+                          ?CALL_ANY);
+        _ -> call_general(Fn, St, ?ENV, Site, Args, This)
+    end.
+
+%% what ?KNOWN_CALLEE needs of a function past its number, or none when calls of
+%% it aren't plain
+callee(#bytecode_fn{template = #func_template{code = ?CODE(Takes, Entry, Start, Table)}
+                                   = Template,
+                    env = Env, home_object = Home, realm = Realm, unit_id = Unit})
+  when Takes =/= special ->
+    {Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table};
+callee(_) -> none.
 
 %% §20.2.3.3 function.prototype.call
 call_native(_, St, ?ENV, Site, Args, This, {function_n, function_call}) ->
@@ -197,9 +245,9 @@ call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_GENERATOR_NEXT = Token) ->
             call_general(Fn, St, ?ENV, Site, Args, This);
         {?SOBJECT_TAG, {?GENERATOROBJ_TAG, Generator}, _, _, _, _, _} ->
             case ?CORE:resume_generator(A, F, ?PC1 - 1, Generator, Sent, 1) of
-                {threw, Thrown, A1} -> ?CORE:threw(Thrown, St, F, L, A1, C, ?RS, ?PC1 - 1);
+                {threw, Thrown, A1} -> ?CORE:threw(Thrown, St, F, L, A1, ?FAR, C, ?RS, ?PC1 - 1);
                 {Done, V, A1} ->
-                    ?PROPS:new_cell(V, St, F, L, A1, C, ?RS, ?NEXT, ?ITER_RESULT(A1, V, Done));
+                    ?PROPS:new_cell(V, St, F, L, A1, ?FAR, C, ?RS, ?NEXT, ?ITER_RESULT(A1, V, Done));
                 miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
                 Failed -> Failed
             end;
@@ -322,13 +370,14 @@ call_plain(Fn, St, ?ENV, Site, Args, This, Token) ->
                     {V, #agent{next_id = Id, gc_at = Due} = A2}
                       when Id >= Due, F#frame.outer_depth =:= 0 ->
                         A3 = A2#agent{call_depth = Synced, frames = Frames},
-                        ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A3, C, ?RS, ?PC1 - 1));
+                        ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A3, ?FAR, C, ?RS,
+                                                     ?PC1 - 1));
                     {V, #agent{} = A2} ->
                         ?GO(?NEXT, V, St, A2#agent{call_depth = Synced, frames = Frames})
                 catch
                     error:?JS_THROW(A2, Thrown) ->
                         ?CORE:threw(Thrown, St, F, L,
-                                    A2#agent{call_depth = Synced, frames = Frames}, C, ?RS,
+                                    A2#agent{call_depth = Synced, frames = Frames}, ?FAR, C, ?RS,
                                     ?PC1 - 1)
                 end;
             _ -> General
@@ -342,7 +391,7 @@ dispatch(Fn, St, ?ENV, Site, Args, This, Token) ->
 call_general(Fn, St, ?ENV, Site, Args, This)
   when A#agent.next_id >= A#agent.gc_at, F#frame.outer_depth =:= 0 ->
     A1 = ?CORE:collected([Fn, This | Args] ++ St, ?ENV, ?PC1 - 1),
-    step_into(Fn, St, F, L, A1, C, ?RS, Site, Args, This);
+    step_into(Fn, St, F, L, A1, ?FAR, C, ?RS, Site, Args, This);
 call_general(Fn, St, ?ENV, Site, Args, This) ->
     step_into(Fn, St, ?ENV, Site, Args, This).
 
@@ -401,7 +450,8 @@ construct({?HANDLE_TAG, H} = Fn, St, ?ENV, Site, Args, NewTarget) ->
                 ?CODE(_, Entry, Start, Table)
                   when Template#func_template.is_derived_constructor ->
                     F1 = ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1),
-                    Entry(js_tdz, Args, F1, Env, A, Table, Fn, Home, NewTarget, Start);
+                    Entry(js_tdz, Args, F1, Env, A, ?NEAR, Table, Fn, Home, NewTarget,
+                          Start);
                 ?CODE(_, Entry, Start, Table) ->
                     Made = case NewTarget of
                         Fn -> made_with(Props, Home);
@@ -415,16 +465,18 @@ construct({?HANDLE_TAG, H} = Fn, St, ?ENV, Site, Args, NewTarget) ->
                                          next_id = Id + 1},
                             This = {?HANDLE_TAG, Id},
                             F1 = ?CALLEE_FRAME(?SAVED({?SOME, This}), Depth + 1),
-                            Entry(This, Args, F1, Env, A1, Table, Fn, Home, NewTarget, Start);
+                            ?BRING(Id, Cell),
+                            Entry(This, Args, F1, Env, A1, ?NEAR1, Table, Fn, Home, NewTarget,
+                                  Start);
                         {?HANDLE_TAG, _}
                           when not Template#func_template.is_class_constructor ->
-                            construct(Fn, St, F, L, at_home(A, H, Made), C, ?RS, Site,
+                            construct(Fn, St, F, L, at_home(A, H, Made), ?FAR, C, ?RS, Site,
                                       Args, NewTarget);
                         _ -> construct_general(Fn, St, ?ENV, Site, Args, NewTarget)
                     end;
                 {} ->
                     {_, A1} = 'arc@interp@thread':first_call(A, Fn, Template),
-                    construct(Fn, St, F, L, A1, C, ?RS, Site, Args, NewTarget)
+                    construct(Fn, St, F, L, A1, ?FAR, C, ?RS, Site, Args, NewTarget)
             end;
         {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, true}, _, _, _, _, _} ->
             construct_native(Fn, St, ?ENV, Site, Args, NewTarget, Token);
@@ -481,14 +533,16 @@ construct_general(Fn, St, ?ENV, Site, Args, NewTarget) ->
 prepare(Fn, #bytecode_fn{template = Template, env = Env, home_object = Home, realm = Realm,
                          unit_id = Unit}, This, General) ->
     ?CODE(Takes, Entry, Start, Table) = Template#func_template.code,
+    %% known here, it needs no check on each call
+    true = is_function(Entry, 14),
     fun(#agent{call_depth = Depth, frames = Frames} = A, Args)
           when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
             case ?BOUND_THIS(Takes, This) of
                 miss -> General(A, Args);
                 This1 ->
                     Outer = Depth + 1,
-                    try Entry(This1, Args, ?CALLEE_FRAME(direct, Outer), Env, A, Table, Fn,
-                              Home, undefined, Start) of
+                    try Entry(This1, Args, ?CALLEE_FRAME(direct, Outer), Env, A, ?FAR, Table,
+                              Fn, Home, undefined, Start) of
                         [V | #agent{call_depth = Depth, frames = Frames} = A1] -> {V, A1};
                         [V | A1] -> {V, A1#agent{call_depth = Depth, frames = Frames}};
                         Outcome ->
@@ -530,16 +584,16 @@ leave(A, _) -> A.
                 _ when Eventful -> return(V, St, ?ENV, Pc);
                 #saved_thread{caller = F1, stack = St1, locals = L1,
                               constructor_this = CtorThis, code = C1, next = N} ->
-                    N(?RESULT(CtorThis), St1, F1, L1, A, C1, ?RS);
+                    N(?RESULT(CtorThis), St1, F1, L1, A, ?NEAR, C1, ?RS);
                 #saved_regs{caller = F1, stack = St1, locals = L1,
                             constructor_this = CtorThis, code = C1,
                             r0 = Q0, r1 = Q1, r2 = Q2, r3 = Q3, next = N} ->
-                    N(?RESULT(CtorThis), St1, F1, L1, A, C1, Q0, Q1, Q2, Q3, R4, R5, R6, R7);
+                    N(?RESULT(CtorThis), St1, F1, L1, A, ?NEAR, C1, Q0, Q1, Q2, Q3, R4, R5, R6, R7);
                 #saved_all_regs{caller = F1, stack = St1, locals = L1,
                                 constructor_this = CtorThis, code = C1,
                                 r0 = Q0, r1 = Q1, r2 = Q2, r3 = Q3, r4 = Q4, r5 = Q5, r6 = Q6,
                                 r7 = Q7, next = N} ->
-                    N(?RESULT(CtorThis), St1, F1, L1, A, C1, Q0, Q1, Q2, Q3, Q4, Q5, Q6, Q7);
+                    N(?RESULT(CtorThis), St1, F1, L1, A, ?NEAR, C1, Q0, Q1, Q2, Q3, Q4, Q5, Q6, Q7);
                 _ -> return(V, St, ?ENV, Pc)
             end
         end).
@@ -574,7 +628,7 @@ return_derived(V, St, ?ENV, Pc) ->
             case 'arc@interp@call':constructor_result(State, V, ?NONE) of
                 {ok, Result} -> return_to(Result, Saved, leave(State#state.agent, Depth), Outer);
                 {error, {Thrown, #state{agent = A1}}} ->
-                    ?CORE:threw(Thrown, St, F, L, A1, C, ?RS, Pc)
+                    ?CORE:threw(Thrown, St, F, L, A1, ?FAR, C, ?RS, Pc)
             end;
         _ -> return(V, St, ?ENV, Pc)
     end.
@@ -608,14 +662,14 @@ return_to(V, Saved, A, Outer) ->
     end,
     case Saved of
         #saved_thread{caller = F, stack = St, locals = L, code = C, next = N} ->
-            N(V, St, F, L, A1, C, undefined, undefined, undefined, undefined, undefined,
+            N(V, St, F, L, A1, ?FAR, C, undefined, undefined, undefined, undefined, undefined,
               undefined, undefined, undefined);
         #saved_regs{caller = F, stack = St, locals = L, code = C,
                     ?FEW_REGS, next = N} ->
-            N(V, St, F, L, A1, C, R0, R1, R2, R3, undefined, undefined, undefined, undefined);
+            N(V, St, F, L, A1, ?FAR, C, R0, R1, R2, R3, undefined, undefined, undefined, undefined);
         #saved_all_regs{caller = F, stack = St, locals = L, code = C,
                         ?ALL_REGS, next = N} ->
-            N(V, St, F, L, A1, C, ?RS);
+            N(V, St, F, L, A1, ?FAR, C, ?RS);
         #saved_frame{caller = F, pc = Pc, stack = St, locals = L} ->
             ?CORE:enter(#state{agent = A1, pc = Pc, stack = [V | St], locals = L, frame = F})
     end.
@@ -623,32 +677,35 @@ return_to(V, Saved, A, Outer) ->
 %% a function still holding a draft that has been built again takes that
 draft_entry(Draft) ->
     Entry = entry(Draft),
-    fun(This, Args, #frame{func = Held} = F, Env, A, C, {_, H} = Fn, Home, NewTarget, Start) ->
+    fun(This, Args, #frame{func = Held} = F, Env, A, ?NEAR, C, {_, H} = Fn, Home,
+        NewTarget, Start) ->
         case ?CORE:redrafted(A, Held) of
-            none -> Entry(This, Args, F, Env, A, C, Fn, Home, NewTarget, Start);
+            none -> Entry(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start);
             #func_template{code = ?CODE(_, Entry1, Start1, C1)} = Template ->
                 Cell = arc_rt_arena_ffi:get(H, ?CELLS(A)),
                 A1 = case element(?SOBJECT_KIND, Cell) of
                     #bytecode_fn{template = #func_template{code = ?CODE(_, _, _, Has)}} = Kind
                       when element(?TABLE_DRAFT, Has) ->
-                        with_kind(A, H, Cell, Kind#bytecode_fn{template = Template});
+                        Kind1 = Kind#bytecode_fn{template = Template},
+                        ?CORE:completed(with_kind(A, H, Cell, Kind1), Fn, Kind1);
                     %% a builtin that prepared its call goes on coming in here
                     _ -> A
                 end,
-                Entry1(This, Args, F#frame{func = Template}, Env, A1, C1, Fn, Home, NewTarget,
-                       Start1)
+                Entry1(This, Args, F#frame{func = Template}, Env, A1, ?FAR, C1, Fn, Home,
+                       NewTarget, Start1)
         end
     end.
 
 %% how a call comes into a function: lays out the locals, as
 %% arc_interp_locals_ffi:frame_locals/9 would, and starts
 -define(U, undefined).
--define(START(Locals), Start(This, [], F, Locals, A, C, ?U, ?U, ?U, ?U, ?U, ?U, ?U, ?U)).
+-define(START(Locals), 
+        Start(This, [], F, Locals, A, ?NEAR, C, ?U, ?U, ?U, ?U, ?U, ?U, ?U, ?U)).
 -define(ENTRY(EnvPattern, ArgsPattern, Locals),
-        fun(This, ArgsPattern, F, EnvPattern, A, C, Fn, Home, NewTarget, Start) ->
+        fun(This, ArgsPattern, F, EnvPattern, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
                 ?START(Locals);
-           (This, Args, F, Env, A, C, Fn, Home, NewTarget, Start) ->
-                entry_general(This, Args, F, Env, A, C, Fn, Home, NewTarget, Start)
+           (This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
+                entry_general(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start)
         end).
 %% N captures and Arity parameters, laid out as First, then up to five more locals
 -define(ENTRIES(Keeps, N, Arity, EnvPattern, ArgsPattern, First),
@@ -691,7 +748,7 @@ entry(Keeps, N, Arity, 5) -> ?ENTRY(EnvPattern, ArgsPattern, {First, ?U, ?U, ?U,
 entry(#func_template{arity = Arity, local_count = Count, env_descriptors = Captures,
                      nested_captures = Nested, lexical = Lexical}) ->
     case Lexical of
-        {owned_lexical_slots, _} -> fun entry_general/10;
+        {owned_lexical_slots, _} -> fun entry_general/14;
         {trimmed_lexical_slots, N, true} -> entry(this, N, Arity, Count - N - 1 - Arity);
         _ ->
             N = case Nested of
@@ -703,7 +760,7 @@ entry(#func_template{arity = Arity, local_count = Count, env_descriptors = Captu
 
 entry(nothing, 0, 0, Count) when Count < 8 ->
     Locals = erlang:make_tuple(Count, ?U),
-    fun(This, _, F, _, A, C, _, _, _, Start) -> ?START(Locals) end;
+    fun(This, _, F, _, A, ?NEAR, C, _, _, _, Start) -> ?START(Locals) end;
 ?ENTRIES(this, 0, 0, _, [], This);
 ?ENTRIES(this, 0, 1, _, [?A1 | _], ?THIS_0_1);
 ?ENTRIES(this, 0, 2, _, [?A2 | _], ?THIS_0_2);
@@ -733,9 +790,9 @@ entry(nothing, 0, 0, Count) when Count < 8 ->
 ?ENTRIES(nothing, 2, 2, {?E2}, [?A2 | _], ?NOTHING_2_2);
 ?ENTRIES(nothing, 2, 3, {?E2}, [?A3 | _], ?NOTHING_2_3);
 ?ENTRIES(nothing, 2, 4, {?E2}, [?A4 | _], ?NOTHING_2_4);
-entry(_, _, _, _) -> fun entry_general/10.
+entry(_, _, _, _) -> fun entry_general/14.
 
-entry_general(This, Args, F, Env, A, C, Fn, Home, NewTarget, Start) ->
+entry_general(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
     #func_template{arity = Arity, local_count = Count, lexical = Lexical} = F#frame.func,
     HomeObject = case Home of
         {?SOME, Object} -> Object;

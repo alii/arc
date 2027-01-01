@@ -5,6 +5,7 @@ import arc/rt/builtins/helpers.{first_arg_or_undefined}
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
+import arc/rt/iteration.{Observable, when_observable}
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -122,13 +123,21 @@ fn set_constructor(
     rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
       r.set.prototype
     })
+  let iterable = first_arg_or_undefined(args)
+  let plain = case iteration.engine_method(st, proto, names.add, SetN(SetAdd)) {
+    Some(_) -> iteration.values(st, iterable)
+    None -> Observable
+  }
+  use <- when_observable(plain, fn(st, values) {
+    let entries = ordered_entries.from_list(list.map(values, set_entry))
+    realm_ops.alloc_object(st, SetObj(entries:), proto)
+  })
   let #(set_h, st) =
     realm_ops.alloc_object(st, SetObj(entries: ordered_entries.new()), proto)
   let set_v = mk_object(set_h)
-  case classify(first_arg_or_undefined(args)) {
+  case classify(iterable) {
     KUndef | KNull -> #(set_h, st)
     _ -> {
-      let iterable = first_arg_or_undefined(args)
       let #(adder, st) = rt_obj.get_prop(st, set_v, StringKey(names.add))
       case rt_val.is_callable(st, adder) {
         False ->
@@ -561,8 +570,13 @@ fn set_data_append(
   store: ordered_entries.OrderedEntries(MapKey, JsVal),
   val: JsVal,
 ) -> ordered_entries.OrderedEntries(MapKey, JsVal) {
+  let #(key, val) = set_entry(val)
+  ordered_entries.insert(store, key, val)
+}
+
+fn set_entry(val: JsVal) -> #(MapKey, JsVal) {
   let val = normalize_neg_zero(val)
-  ordered_entries.insert(store, js_to_map_key(val), val)
+  #(js_to_map_key(val), val)
 }
 
 fn normalize_neg_zero(v: JsVal) -> JsVal {

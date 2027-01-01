@@ -23,7 +23,7 @@
                    index_write/4, elem_write/3, named_write_walk_next/5,
                    set_prop_new/6, chain_takes_named_write/4,
                    with_cells/2, with_props/2, with_value/2,
-                   bump_epoch_if_global/2]}).
+                   noticed/3]}).
 
 -define(IC_READ_WAYS, 8).
 
@@ -56,8 +56,8 @@ get_named_site(St, Recv = {?HANDLE_TAG, Id}, K, Site) ->
                     {?SLOT_AT(Slots, Off), St};
                 _ -> read_named(St, Cells, Recv, Cell, K, Site)
             end;
-        {?SOBJECT_TAG, ?ORDINARY, _, #{?KEY_ID(K) := {T, Prop}}, _, _, _}
-          when ?IS_TEXT_OF(T, K), element(1, Prop) =:= ?DATAPROPERTY_TAG ->
+        {?SOBJECT_TAG, Kind, _, #{?KEY_ID(K) := {T, Prop}}, _, _, _}
+          when ?IS_PLAIN_KIND(Kind), ?IS_TEXT_OF(T, K), element(1, Prop) =:= ?DATAPROPERTY_TAG ->
             {element(?DATAPROPERTY_VALUE, Prop), St};
         _ -> read_named(St, Cells, Recv, Cell, K, Site)
     end;
@@ -219,7 +219,7 @@ set_prop_own_data(St, {?HANDLE_TAG, Id}, K, V) ->
                             NewCell = with_props(Cell, Props#{?KEY_ID(K) := {T, NewProp}}),
                             St1 = with_cells(St,
                                                arc_rt_arena_ffi:set(Id, NewCell, Cells)),
-                            bump_epoch_if_global(St1, Cell);
+                            noticed(St1, Id, Cell);
                         #{?KEY_ID(K) := _} -> miss;
                         _ when element(?SOBJECT_EXTENSIBLE, Cell) =:= true ->
                             case chain_takes_named_write(
@@ -243,7 +243,7 @@ set_prop_new(St, Cells, Id, Cell, K, V)
     NewCell = with_props(Cell, Props#{?KEY_ID(K) =>
                                           ?NAMED_ENTRY(K, ?PLAIN_PROPERTY(V, Seq))}),
     St1 = store_put_seq(St, arc_rt_arena_ffi:set(Id, NewCell, Cells), Seq + 1),
-    bump_epoch_if_global(St1, Cell).
+    noticed(St1, Id, Cell).
 
 %% true when no proto can intercept a plain write at k, memo in plain_write_protos
 chain_takes_named_write(_, _, ?NONE, _) -> true;
@@ -312,11 +312,13 @@ store_put_seq(St, Cells, Seq) when tuple_size(St) =:= ?AGENT_SIZE ->
 with_cells(St, Cells) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_CELLS, St, Cells).
 
-%% global object readers watch the epoch
-bump_epoch_if_global(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE,
-                                       element(?SOBJECT_KIND, Cell) =:= ?GLOBALOBJ ->
-    ?GLOBAL_WRITTEN(St);
-bump_epoch_if_global(St, _) -> St.
+%% after a write to the object Id, for those who read past it
+noticed(St, Id, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
+    case element(?SOBJECT_KIND, Cell) of
+        ?GLOBALOBJ -> ?GLOBAL_WRITTEN(St);
+        ?WATCHEDOBJ -> ?WATCHED_WRITTEN(St, Id);
+        _ -> St
+    end.
 
 with_props(Cell, Props) when tuple_size(Cell) =:= ?SOBJECT_SIZE ->
     setelement(?SOBJECT_PROPS, Cell, Props).
@@ -362,10 +364,10 @@ create_data_prop(St, Recv = {?HANDLE_TAG, Id}, Key, V) ->
         miss -> 'arc@rt@obj':create_data_prop_general(St, Recv, Key, V);
         {seq, NewCell, Seq} ->
             St1 = store_put_seq(St, arc_rt_arena_ffi:set(Id, NewCell, Cells), Seq),
-            {true, bump_epoch_if_global(St1, NewCell)};
+            {true, noticed(St1, Id, NewCell)};
         NewCell ->
             St1 = with_cells(St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
-            {true, bump_epoch_if_global(St1, NewCell)}
+            {true, noticed(St1, Id, NewCell)}
     end;
 create_data_prop(St, Recv, Key, V) ->
     'arc@rt@obj':create_data_prop_general(St, Recv, Key, V).
@@ -669,7 +671,7 @@ index_prop_write(St, Cells, Id, Cell, Idx, V) ->
             NewProp = with_value(Prop, V),
             NewCell = with_props(Cell, Props#{Slot := ?INDEX_ENTRY(NewProp)}),
             St1 = with_cells(St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
-            bump_epoch_if_global(St1, Cell);
+            noticed(St1, Id, Cell);
         #{Slot := _} -> miss;
         _ when element(?SOBJECT_EXTENSIBLE, Cell) =:= true ->
             case chain_takes_index_write(St, Cells,
@@ -682,7 +684,7 @@ index_prop_write(St, Cells, Id, Cell, Idx, V) ->
                     St1 = store_put_seq(remembering(Free, St),
                                            arc_rt_arena_ffi:set(Id, NewCell, Cells),
                                            Seq + 1),
-                    bump_epoch_if_global(St1, Cell)
+                    noticed(St1, Id, Cell)
             end;
         _ -> miss
     end.
@@ -788,7 +790,7 @@ chain_memos(_, ?NONE, _, Memos) -> Memos;
 chain_memos(Cells, {?SOME, {?HANDLE_TAG, PId}}, Fuel, Memos) when Fuel > 0 ->
     case arc_rt_arena_ffi:get(PId, Cells) of
         {?SSHAPEDOBJECT_TAG, _, Above, _, _} -> with_memo(Cells, PId, Above, [], Fuel, Memos);
-        {?SOBJECT_TAG, ?ORDINARY, Above, Props, _, _, _} ->
+        {?SOBJECT_TAG, Kind, Above, Props, _, _, _} when ?IS_PLAIN_KIND(Kind) ->
             with_memo(Cells, PId, Above, intercepting(maps:to_list(Props)), Fuel, Memos);
         _ -> false
     end;
@@ -937,7 +939,7 @@ shaped_merge([{K, V} | Rest], Shapes, Sid, Offs, Slots) ->
             end
     end.
 
-source_pairs({?SOBJECT_TAG, ?ORDINARY, _, Props, [], ?ELEMS_NONE, _}) ->
+source_pairs({?SOBJECT_TAG, Kind, _, Props, [], ?ELEMS_NONE, _}) when ?IS_PLAIN_KIND(Kind) ->
     L = maps:to_list(Props),
     case lists:all(fun plain_named/1, L) of
         false -> miss;
@@ -983,7 +985,7 @@ for_in_chain(Cells, {?SSHAPEDOBJECT_TAG, _, Proto, _, Offs}, Seen, Acc, Fuel) ->
     Keys = [?KEY_TEXT(K) || {K, _} <- lists:keysort(2, maps:values(Offs))],
     for_in_add(Cells, Proto, Keys, [], Seen, Acc, Fuel);
 for_in_chain(Cells, {?SOBJECT_TAG, Kind, Proto, Props, _, ?ELEMS_NONE, _},
-             Seen, Acc, Fuel) when Kind =:= ?ORDINARY; Kind =:= ?GLOBALOBJ ->
+             Seen, Acc, Fuel) when ?IS_PLAIN_KIND(Kind); Kind =:= ?GLOBALOBJ ->
     case for_in_named(maps:to_list(Props), [], []) of
         miss -> miss;
         {Enum, Hidden} -> for_in_add(Cells, Proto, Enum, Hidden, Seen, Acc, Fuel)
@@ -1019,7 +1021,7 @@ plain_own_enum_pairs(St, {?HANDLE_TAG, Id}) when tuple_size(St) =:= ?AGENT_SIZE 
         {?SSHAPEDOBJECT_TAG, _, _, Slots, Offs} ->
             {plain_pairs, [{?KEY_TEXT(K), ?SLOT_AT(Slots, Off)}
                            || {K, Off} <- lists:keysort(2, maps:values(Offs))]};
-        {?SOBJECT_TAG, ?ORDINARY, _, Props, _, ?ELEMS_NONE, _} ->
+        {?SOBJECT_TAG, Kind, _, Props, _, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
             case lists:all(fun plain_named/1, maps:to_list(Props)) of
                 false -> miss;
                 true ->

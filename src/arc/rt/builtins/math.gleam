@@ -301,7 +301,7 @@ fn math_exp(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
 }
 
 fn math_random(st: Agent) -> #(JsVal, Agent) {
-  #(mk_number(JFloat(st.hooks.random())), st)
+  #(mk_number(JFloat(st.store.meta.hooks.random())), st)
 }
 
 fn math_sign(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {

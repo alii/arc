@@ -6,6 +6,7 @@ import arc/rt/builtins/helpers.{first_arg_or_undefined, two_args_or_undefined}
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
+import arc/rt/iteration.{Observable, Plain}
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -958,23 +959,37 @@ fn from_entries(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
     _ -> {
       let #(obj_h, st) = rt_obj.new_object(st, st.realm.shared.object_proto)
-      use st, k, v <- iter_protocol.add_entries_with_sink(
-        st,
-        mk_object(obj_h),
-        iterable,
-      )
-      let #(key, st) = rt_val.to_property_key(st, k)
-      let #(_ok, st) =
-        rt_obj.define_own_data(
-          st,
-          obj_h,
-          key,
-          v,
-          writable: True,
-          enumerable: True,
-          configurable: True,
-        )
-      st
+      let define = fn(st, k, v) {
+        let #(key, st) = rt_val.to_property_key(st, k)
+        let #(_ok, st) =
+          rt_obj.define_own_data(
+            st,
+            obj_h,
+            key,
+            v,
+            writable: True,
+            enumerable: True,
+            configurable: True,
+          )
+        st
+      }
+      let object = mk_object(obj_h)
+      case iteration.entries(st, iterable) {
+        Plain(entries, plain_st) ->
+          // an object as a key could run anything
+          case list.any(entries, fn(entry) { rt_val.is_object(entry.0) }) {
+            False -> #(
+              object,
+              list.fold(entries, plain_st, fn(st, entry) {
+                define(st, entry.0, entry.1)
+              }),
+            )
+            True ->
+              iter_protocol.add_entries_with_sink(st, object, iterable, define)
+          }
+        Observable ->
+          iter_protocol.add_entries_with_sink(st, object, iterable, define)
+      }
     }
   }
 }

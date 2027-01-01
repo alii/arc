@@ -420,8 +420,9 @@ pub type MethodInstallKind {
 
 // new tokens: prototype methods are <Type><Method>, statics end in Static
 pub type NativeToken {
-  PromiseResolveFn(promise: Handle, already_resolved: Handle)
-  PromiseRejectFn(promise: Handle, already_resolved: Handle)
+  // of use while the promise is pending and has been resolved that many times
+  PromiseResolveFn(promise: Handle, turn: Int)
+  PromiseRejectFn(promise: Handle, turn: Int)
   AsyncGenResume(gen: Handle, is_throw: Bool, kind: AsyncGenResumeKind)
   ObjectN(ObjectNative)
   FunctionN(FunctionNative)
@@ -1669,6 +1670,9 @@ pub type ObjKind {
   Ordinary
   // a realm's global object, plain but writes bump the store's global_epoch
   GlobalObj
+  // an ordinary object that calls go straight past, once it is known what they
+  // find through it. A write makes it Ordinary again, see arc_rt_callees_ffi
+  WatchedObj
   ArrayObj(length: Int)
   ArgumentsObj(length: Int, mapped: Option(List(Handle)))
   StringObj(value: String)
@@ -1732,7 +1736,7 @@ pub type ObjKind {
   MapIterator(target: Handle, index: Int, kind: MapIterKind)
   SetIterator(target: Handle, index: Int, kind: SetIterKind)
   StringIterator(source: String, index: Int)
-  PromiseObj(data: Handle)
+  PromiseObj(state: PromiseState, is_handled: Bool)
   GeneratorObj(data: Handle)
   AsyncGeneratorObj(data: Handle)
   AsyncFromSyncIterator(sync_rec: Handle)
@@ -1757,7 +1761,6 @@ pub type Cell {
     extensible: Bool,
   )
   SBox(value: JsVal)
-  SPromiseData(state: PromiseState, is_handled: Bool)
   SGenerator(state: GeneratorState, resume: Resume)
   SAsyncGen(
     state: AsyncGenState,
@@ -1767,6 +1770,12 @@ pub type Cell {
   )
   SAsyncContext(resume: Resume, promise: Handle)
   SDisposeCapability(resources: List(DisposeResource))
+  SGather(
+    kind: GatherKind,
+    promise: Handle,
+    remaining: Int,
+    values: TreeArray(JsVal),
+  )
   // offsets mirrors the shape so reads skip the table
   SShapedObject(
     shape_id: Int,
@@ -1847,6 +1856,14 @@ pub type ReactionHandler {
   Handler(fun: JsVal)
   IdentityPassThrough
   ThrowerPassThrough
+  GatherValue(into: Handle, index: Int)
+  GatherReason(into: Handle, index: Int)
+}
+
+pub type GatherKind {
+  GatherValues
+  GatherOutcomes
+  GatherErrors
 }
 
 pub type PromiseReaction {
@@ -1861,7 +1878,8 @@ pub type PromiseReaction {
 }
 
 pub type PromiseState {
-  PromisePending(reactions: List(PromiseReaction))
+  // turn counts the thenables it was resolved with
+  PromisePending(reactions: List(PromiseReaction), turn: Int)
   PromiseFulfilled(JsVal)
   PromiseRejected(JsVal)
 }
@@ -1881,6 +1899,8 @@ pub type Job {
     reject: JsVal,
     snapshot: JsVal,
   )
+  // a promise of the engine's own as the thenable
+  AdoptJob(promise: Handle, by: Handle, then_fn: JsVal, snapshot: JsVal)
   HostJob(run: fn(Agent) -> Agent)
 }
 
@@ -2198,6 +2218,7 @@ pub type StoreMeta {
     // a full gc drops both
     thread_keys: Dict(Int, PropertyKey),
     draft_runs: Dict(Int, Int),
+    hooks: HostHooks,
     next_template_id: Int,
     // the text of each unit that left functions for their first calls
     unit_texts: Dict(Int, UnitText),
@@ -2215,6 +2236,9 @@ pub type StoreMeta {
     checked_subject: JsVal,
   )
 }
+
+/// the functions that threaded code goes straight to, see arc_rt_callees_ffi
+pub type Callees
 
 /// cells an embedder asked to keep for good: ids below `below`, as `cells`
 /// held them then; a full gc leaves them alone. `below` 0 is nothing kept
@@ -2248,7 +2272,8 @@ pub type Agent {
     frames: List(FrameInfo),
     realm: Realm,
     store: Store,
-    hooks: HostHooks,
+    // what threaded code goes straight to, see arc_rt_callees_ffi
+    callees: Callees,
     // what the running realm's global names were last read as, by key id;
     // emptied by whatever could change an answer
     globals: Dict(Int, #(String, JsVal)),

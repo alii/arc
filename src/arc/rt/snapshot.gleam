@@ -8,8 +8,7 @@ import arc/rt/types.{
   type ShapeDesc, type UnitText, Agent, BytecodeFn, CompiledFn, Handle, HostJob,
   NativeFn, NotCompiled, ReactionJob, RegExpConstructor, RegExpN, RegExpObj,
   ResolveThenableJob, ResumeCompiled, ResumeFrame, SAsyncContext, SAsyncGen,
-  SBox, SDisposeCapability, SGenerator, SObject, SPromiseData, SShapedObject,
-  Store,
+  SBox, SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, Store,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -79,7 +78,7 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
     frames: _,
     realm:,
     store:,
-    hooks: _,
+    callees: _,
     globals: _,
   ) = st
   let Store(
@@ -110,6 +109,7 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
       threaded_before: _,
       thread_keys: _,
       draft_runs: _,
+      hooks: _,
       next_template_id:,
       unit_texts:,
       kept: _,
@@ -188,7 +188,7 @@ fn restore(image: StoreImage, realms: RealmImage, hooks: HostHooks) -> Agent {
     unit_texts:,
     regexp_statics:,
   ) = image
-  let fresh = rt_store.new()
+  let fresh = rt_store.new(hooks)
   let store =
     Store(
       ..fresh,
@@ -225,7 +225,7 @@ fn restore(image: StoreImage, realms: RealmImage, hooks: HostHooks) -> Agent {
     frames: [],
     realm:,
     store:,
-    hooks:,
+    callees: rt_store.no_callees(),
     globals: dict.new(),
   )
 }
@@ -250,9 +250,9 @@ fn holds_compiled_code(cell: Cell) -> Bool {
     | SAsyncContext(resume: ResumeFrame(..), ..) -> False
     SObject(..)
     | SBox(..)
-    | SPromiseData(..)
     | SShapedObject(..)
-    | SDisposeCapability(..) -> False
+    | SDisposeCapability(..)
+    | SGather(..) -> False
   }
 }
 
@@ -315,7 +315,7 @@ fn check_jobs(jobs: List(Job)) -> Result(Nil, SnapshotError) {
     list.any(jobs, fn(job) {
       case job {
         HostJob(..) -> True
-        ReactionJob(..) | ResolveThenableJob(..) -> False
+        ReactionJob(..) | ResolveThenableJob(..) | types.AdoptJob(..) -> False
       }
     })
   case has_host_job {

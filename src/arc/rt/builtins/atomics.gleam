@@ -456,7 +456,7 @@ fn do_wait(st: Agent, args: List(JsVal), sync sync: Bool) -> #(JsVal, Agent) {
   let #(info, idx, st) = with_typed_array_and_index(st, args, mode: WaitAccess)
   let #(v, st) = wait_value(st, info, helpers.arg_at(args, 2))
   let #(timeout_ms, st) = wait_timeout(st, helpers.arg_at(args, 3))
-  use Nil <- helpers.guard(!sync || st.hooks.can_block, fn() {
+  use Nil <- helpers.guard(!sync || st.store.meta.hooks.can_block, fn() {
     rt_val.throw_type_error(st, "Atomics.wait cannot be called in this agent")
   })
   let _buf = revalidate(st, info, idx)
@@ -485,7 +485,9 @@ fn do_wait(st: Agent, args: List(JsVal), sync sync: Bool) -> #(JsVal, Agent) {
     }
     False, _ -> {
       let deadline =
-        option.map(timeout_ms, fn(ms) { st.hooks.monotonic_now() + ms })
+        option.map(timeout_ms, fn(ms) {
+          st.store.meta.hooks.monotonic_now() + ms
+        })
       case sab.register_async(st, owner, byte_off, expected, deadline) {
         #(Some(promise), st) ->
           wait_result_object(st, is_async: True, value: mk_object(promise))

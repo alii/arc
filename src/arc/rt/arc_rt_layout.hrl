@@ -17,7 +17,9 @@
 -define(AGENT_PROP_SEQ, 5).
 -define(AGENT_REALM, 8).
 -define(AGENT_STORE, 9).
--define(AGENT_HOOKS, 10).
+-define(AGENT_CALLEES, 10).
+%% the place in them that arc_rt_iteration_ffi keeps
+-define(CALLEES_ITERATION, 2).
 -define(AGENT_GLOBALS, 11).
 -define(AGENT_SIZE, 11).
 
@@ -33,7 +35,8 @@
 -define(STORE_META, 11).
 -define(STORE_SIZE, 11).
 -define(STOREMETA_PLAIN_INDEX_PROTOS, 12).
--define(STOREMETA_SIZE, 28).
+-define(STOREMETA_HOOKS, 19).
+-define(STOREMETA_SIZE, 29).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
 -define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).
@@ -151,6 +154,9 @@
 %% ObjKind
 -define(ORDINARY, ordinary).
 -define(GLOBALOBJ, global_obj).
+-define(WATCHEDOBJ, watched_obj).
+%% neither has anything to it but its properties
+-define(IS_PLAIN_KIND(Kind), (Kind =:= ?ORDINARY orelse Kind =:= ?WATCHEDOBJ)).
 
 -define(COMPILEDFN_TAG, compiled_fn).
 -define(COMPILEDFN_CODE, 2).
@@ -219,6 +225,7 @@
 -define(SETITER_VALUES, set_iter_values).
 
 -define(PROMISEOBJ_TAG, promise_obj).
+-define(PROMISEFULFILLED_TAG, promise_fulfilled).
 
 -define(GENERATOROBJ_TAG, generator_obj).
 -define(GENERATOROBJ_DATA, 2).
@@ -320,6 +327,7 @@
 -define(VALUE_KEY, {?KEY_NAMED, 6431809066390, <<"value">>}).
 -define(ITERATOR_KEY, {?KEY_NAMED, 2987535397367754, <<"iterator">>}).
 -define(NEXT_KEY, {?KEY_NAMED, 24588444114, <<"next">>}).
+-define(CONSTRUCTOR_KEY, {?KEY_NAMED, 194569011983933316, <<"constructor">>}).
 -define(KEYS_KEY, {?KEY_NAMED, 24387118542, <<"keys">>}).
 -define(VALUES_KEY, {?KEY_NAMED, 1646543120995790, <<"values">>}).
 -define(ENTRIES_KEY, {?KEY_NAMED, 402432052401903054, <<"entries">>}).
@@ -328,8 +336,9 @@
 -define(INDEX_KEY, {?KEY_NAMED, 6209341068770, <<"index">>}).
 -define(INPUT_KEY, {?KEY_NAMED, 6209344230866, <<"input">>}).
 -define(GROUPS_KEY, {?KEY_NAMED, 1580864682443214, <<"groups">>}).
-%% SymbolId for Symbol.iterator
+%% SymbolId
 -define(SYMBOL_ITERATOR, {well_known_symbol, sym_iterator}).
+-define(SYMBOL_SPECIES, {well_known_symbol, sym_species}).
 
 %% Elements
 -define(ELEMS_NONE, no_elements).
@@ -380,6 +389,8 @@
 
 %% the agent after a write to a global object, which its readers have to hear of
 -define(GLOBAL_WRITTEN(St), arc_rt_store_ffi:global_written(St)).
+%% and after one to a prototype that calls go straight past
+-define(WATCHED_WRITTEN(St, Id), arc_rt_store_ffi:watched_written(St, Id)).
 
 %% this many elements count as one cell towards the next collection
 -define(ELEMENTS_PER_CELL_BITS, 4).

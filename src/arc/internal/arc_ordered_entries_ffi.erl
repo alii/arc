@@ -4,7 +4,7 @@
 %% before First, so a table emptied from the front, as a queue or a cache is,
 %% needn't be searched for its first entry
 -module(arc_ordered_entries_ffi).
--export([insert/3, delete/2, clear/1, next_from/2]).
+-export([insert/3, delete/2, clear/1, next_from/2, from_list/1, to_list/2]).
 
 -include("../rt/arc_rt_layout.hrl").
 
@@ -13,6 +13,28 @@
 
 %% a cursor from before goes on with what is added next
 clear({ordered_entries, _, _, Seq, _, _}) -> {ordered_entries, #{}, #{}, Seq, Seq, Seq}.
+
+from_list(KVs) ->
+    {Seqd, N} = lists:mapfoldl(fun({K, V}, Seq) -> {{K, {Seq, V}}, Seq + 1} end, 0, KVs),
+    case maps:from_list(Seqd) of
+        Entries when map_size(Entries) =:= N, N > 0 ->
+            Order = arc_tree_array_ffi:trie_from_list([K || {K, _} <- KVs]),
+            {ordered_entries, Entries, Order, N, 0, 0};
+        _ ->
+            lists:foldl(fun({K, V}, Table) -> insert(Table, K, V) end,
+                        {ordered_entries, #{}, #{}, 0, 0, 0}, KVs)
+    end.
+
+%% the live entries at or after Cursor, in order
+to_list({ordered_entries, Entries, Order, _, First, Base}, Cursor)
+  when Cursor =< First, First =:= Base, not is_map(Order) ->
+    [{K, element(2, map_get(K, Entries))}
+     || K <- arc_tree_array_ffi:to_list(Order), K =/= ?ELEMS_HOLE];
+to_list(Table, Cursor) ->
+    case next_from(Table, Cursor) of
+        ?NONE -> [];
+        {?SOME, {Cursor1, K, V}} -> [{K, V} | to_list(Table, Cursor1)]
+    end.
 
 insert({ordered_entries, Entries, Order, NextSeq, First, Base}, K, V) ->
     case Entries of

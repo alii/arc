@@ -3,9 +3,9 @@ import arc/host_hooks.{type HostHooks}
 import arc/rt/arena
 import arc/rt/limits
 import arc/rt/types.{
-  type Agent, type Cell, type Handle, type JsOps, type JsVal, type ObjectKey,
-  type Property, type Store, type StoreMeta, Agent, DataProperty, Handle, JsOps,
-  SBox, Store, StoreMeta,
+  type Agent, type Callees, type Cell, type Handle, type JsOps, type JsVal,
+  type ObjectKey, type Property, type Store, type StoreMeta, Agent, DataProperty,
+  Handle, JsOps, SBox, Store, StoreMeta,
 }
 import gleam/dict
 import gleam/option.{None}
@@ -25,8 +25,8 @@ pub fn new_agent(hooks: HostHooks) -> Agent {
     call_depth: 0,
     frames: [],
     realm: types.unset_realm(),
-    store: new(),
-    hooks:,
+    store: new(hooks),
+    callees: no_callees(),
     globals: dict.new(),
   )
 }
@@ -42,7 +42,12 @@ pub fn new_iter_result(st: Agent, value: JsVal, done: JsVal) -> #(Handle, Agent)
 @external(erlang, "arc_rt_store_ffi", "with_room")
 pub fn with_room(run: fn() -> a) -> a
 
-pub fn new() -> Store {
+/// For a run that goes on for long: has the process's own collections stay cheap
+/// while it keeps long strings and buffers
+@external(erlang, "arc_rt_store_ffi", "room_for_binaries")
+pub fn room_for_binaries() -> Nil
+
+pub fn new(hooks: HostHooks) -> Store {
   Store(
     regexp_statics: dict.new(),
     // 0 is where `new` receivers start, 1 where `{}` starts, and 2 is an
@@ -77,6 +82,7 @@ pub fn new() -> Store {
       threaded_before: dict.new(),
       thread_keys: dict.new(),
       draft_runs: dict.new(),
+      hooks:,
       next_template_id: 1,
       unit_texts: dict.new(),
       kept: types.Kept(
@@ -95,6 +101,14 @@ pub fn new() -> Store {
       checked_subject: types.mk_string(""),
     ),
   )
+}
+
+@external(erlang, "arc_rt_callees_ffi", "new")
+pub fn no_callees() -> Callees
+
+pub fn with_hooks(st: Agent, hooks: HostHooks) -> Agent {
+  let store = st.store
+  Agent(..st, store: Store(..store, meta: StoreMeta(..store.meta, hooks:)))
 }
 
 fn unseeded_ops() -> JsOps {

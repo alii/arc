@@ -58,7 +58,7 @@ fn suspended(rejecting rejecting: Bool) -> #(#(JsVal, host.Ticket), Agent) {
 
 pub fn resume_settles_on_the_next_drain_test() {
   let #(#(promise, ticket), st) = suspended(rejecting: False)
-  let assert PromisePending(_) = promise_state(st, promise)
+  let assert PromisePending(..) = promise_state(st, promise)
   assert seen(st) == mk_string("nothing")
   let st = rt_gc.collect(st, [])
   assert rt_gc.is_live(st, handle(promise))
@@ -66,7 +66,7 @@ pub fn resume_settles_on_the_next_drain_test() {
   let #(outcome, st) =
     host.with_context(st, brand(), fn(ctx) {
       let #(outcome, ctx) = host.resume(ctx, ticket, Ok(mk_int(42)))
-      let assert PromisePending(_) = promise_state(ctx.agent, promise)
+      let assert PromisePending(..) = promise_state(ctx.agent, promise)
       #(outcome, ctx)
     })
   assert outcome == Resumed

@@ -103,6 +103,7 @@ type Emitter {
     pending_label: Option(String),
     strict: Bool,
     is_async: Bool,
+    is_generator: Bool,
     is_arrow: Bool,
     references_arguments: Bool,
     // false while arguments only appears as f.apply(t, arguments)
@@ -892,6 +893,7 @@ fn new_emitter(tree: scope.ScopeTree, fn_id: ScopeId) -> Emitter {
     pending_label: None,
     strict: False,
     is_async: False,
+    is_generator: False,
     is_arrow: False,
     references_arguments: False,
     arguments_escape: False,
@@ -1622,6 +1624,22 @@ fn acquire_ref_slot(e: Emitter) -> #(Int, Emitter) {
 fn push_const(e: Emitter, val: JsVal) -> Emitter {
   emit_op(e, opcode.PushConst(val))
 }
+
+fn push_text(e: Emitter, text: String) -> Emitter {
+  push_const(e, mk_string(unshared(text)))
+}
+
+// a long slice of the source keeps all of it in memory, and the garbage collector
+// counts all of it again for each slice in another process
+fn unshared(text: String) -> String {
+  case string.byte_size(text) > 64 {
+    True -> copy(text)
+    False -> text
+  }
+}
+
+@external(erlang, "binary", "copy")
+fn copy(text: String) -> String
 
 // #x names use brand-checked private opcodes; [obj, ..] -> [val, ..]
 fn emit_get_field(e: Emitter, name: String) -> Emitter {
@@ -2700,6 +2718,7 @@ fn compile_function_now(
       next_label: parent.next_label,
       strict: child_strict,
       is_async:,
+      is_generator:,
       is_arrow:,
       code_kind:,
       field_init:,
@@ -3021,7 +3040,13 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
 
     ast.ReturnStatement(arg) -> {
       use e <- result.try(case arg {
-        Some(expr) -> emit_expr(e, expr)
+        Some(expr) -> {
+          use e <- result.map(emit_expr(e, expr))
+          case e.is_async && e.is_generator {
+            True -> emit_op(e, opcode.Await)
+            False -> e
+          }
+        }
         None -> Ok(push_const(e, mk_undefined()))
       })
       let e =
@@ -3347,7 +3372,7 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     ast.NumberLiteral(_, value) ->
       Ok(push_const(e, const_fold.number_const(value)))
     ast.BigIntLiteral(value: n, ..) -> Ok(push_const(e, mk_bigint(n)))
-    ast.StringLiteral(_, value) -> Ok(push_const(e, mk_string(value)))
+    ast.StringLiteral(_, value) -> Ok(push_text(e, value))
     ast.BooleanLiteral(_, value) -> Ok(push_const(e, mk_bool(value)))
     ast.NullLiteral(_) -> Ok(push_const(e, mk_null()))
     ast.UndefinedExpression(_) -> Ok(push_const(e, mk_undefined()))
@@ -3535,7 +3560,7 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     ast.ParenthesizedExpression(_, inner) -> emit_expr(e, inner)
 
     ast.RegExpLiteral(_, pattern, flags) -> {
-      let e = push_const(e, mk_string(pattern))
+      let e = push_text(e, pattern)
       let e = push_const(e, mk_string(flags))
       Ok(emit_op(e, opcode.NewRegExp))
     }
@@ -3582,7 +3607,10 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     ast.IntrinsicTemplateObject(site:, quasis:, span: _) -> {
       let quasis =
         list.map(quasis, fn(q) {
-          opcode.TemplateQuasi(cooked: q.cooked, raw: q.raw)
+          opcode.TemplateQuasi(
+            cooked: option.map(q.cooked, unshared),
+            raw: unshared(q.raw),
+          )
         })
       Ok(emit_op(e, opcode.GetTemplateObject(site, quasis)))
     }
@@ -3952,7 +3980,7 @@ fn emit_template_literal(
   // "a" + x + "b" + y + "c", skipping empty quasis
   let #(started, e) = case parts.head, parts.tail {
     "", [_, ..] -> #(False, e)
-    head, _ -> #(True, push_const(e, mk_string(head)))
+    head, _ -> #(True, push_text(e, head))
   }
   use #(_, e) <- result.map(
     list.try_fold(parts.tail, #(started, e), fn(acc, part) {
@@ -3967,10 +3995,7 @@ fn emit_template_literal(
       }
       case quasi {
         "" -> #(True, e)
-        _ -> #(
-          True,
-          emit_ir(push_const(e, mk_string(quasi)), IrBinOp(binop.Add)),
-        )
+        _ -> #(True, emit_ir(push_text(e, quasi), IrBinOp(binop.Add)))
       }
     }),
   )
@@ -4319,7 +4344,7 @@ fn emit_property_key(
   case key {
     ast.IdentifierName(name:, ..) | ast.PrivateName(name:, ..) ->
       Ok(push_const(e, mk_string(name)))
-    ast.StringName(value: s, ..) -> Ok(push_const(e, mk_string(s)))
+    ast.StringName(value: s, ..) -> Ok(push_text(e, s))
     ast.NumberName(value: n, ..) ->
       Ok(push_const(e, const_fold.number_const(n)))
     ast.BigIntName(value: i, ..) -> Ok(push_const(e, mk_bigint(i)))
