@@ -13,7 +13,6 @@ import arc/rt/types.{
 }
 import gleam/dict.{type Dict}
 import gleam/list
-import gleam/option.{None}
 import gleam/result
 import gleam/set.{type Set}
 
@@ -299,10 +298,7 @@ fn drop_regexp_matcher(cell: Cell) -> Cell {
         ..cell,
         kind: NativeFn(
           ..kind,
-          token: RegExpN(RegExpConstructor(
-            proto_props: None,
-            compiled: dict.new(),
-          )),
+          token: RegExpN(RegExpConstructor(types.new_regexp_memo())),
         ),
       )
     _ -> cell

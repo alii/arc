@@ -98,7 +98,7 @@ relative(I, Size) -> min(I, Size).
 clamped(I, _) when I < 0 -> 0;
 clamped(I, Size) -> min(I, Size).
 
-between(S, From, To) when From < To -> binary_part(S, From, To - From);
+between(S, From, To) when From < To -> ?PIECE(S, From, (To - From));
 between(_, _, _) -> <<>>.
 
 last_index_of(_, <<>>, From) -> From;
