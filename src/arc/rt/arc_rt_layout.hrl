@@ -39,7 +39,7 @@
 -define(STOREMETA_PLAIN_INDEX_PROTOS, 12).
 -define(STOREMETA_HOOKS, 21).
 -define(STOREMETA_JSON_KEYS, 35).
--define(STOREMETA_SIZE, 38).
+-define(STOREMETA_SIZE, 39).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
 -define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).
@@ -56,6 +56,7 @@
 -define(REALM_MAP, 18).
 -define(REALM_SET, 19).
 -define(REALM_DATE, 24).
+-define(REALM_TYPED_ARRAYS, 30).
 -define(REALM_ITERATOR_PROTO, 36).
 -define(REALM_ARRAY_ITER_PROTO, 37).
 -define(REALM_STRING_ITER_PROTO, 38).
@@ -300,6 +301,7 @@
 -define(TOKEN_ARRAY_KEYS, {array_n, array_prototype_keys}).
 -define(TOKEN_ARRAY_VALUES, {array_n, array_prototype_values}).
 -define(TOKEN_ARRAY_ENTRIES, {array_n, array_prototype_entries}).
+-define(TOKEN_TYPED_ARRAY_VALUES, {typed_array_n, typed_array_prototype_values}).
 -define(TOKEN_STRING_ITER, {string_n, string_prototype_symbol_iterator}).
 -define(TOKEN_STRING_ITER_NEXT, {?ITERATORN_TAG, string_iterator_next}).
 -define(TOKEN_MAP_KEYS, {map_n, map_keys}).

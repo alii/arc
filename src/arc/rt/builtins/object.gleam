@@ -6,16 +6,18 @@ import arc/rt/builtins/helpers.{first_arg_or_undefined, two_args_or_undefined}
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
+import arc/rt/elements
 import arc/rt/integrity.{type Integrity, Frozen, Sealed}
 import arc/rt/iteration.{Observable, Plain}
 import arc/rt/obj as rt_obj
+import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type JsVal, type ObjectKey,
   type ObjectNative, type ParsedDesc, type Property, AccessorProperty,
-  ArgumentsObj, BooleanObj, BytecodeFn, CompiledFn, DataProperty, DateObj,
-  ErrorObj, KBig, KBool, KHandle, KNull, KNum, KStr, KSym, KUndef, NativeFn,
-  NumberObj, ObjectAssign, ObjectConstructor, ObjectCreate,
+  ArgumentsObj, ArrayObj, BooleanObj, BytecodeFn, CompiledFn, DataProperty,
+  DateObj, ErrorObj, KBig, KBool, KHandle, KNull, KNum, KStr, KSym, KUndef,
+  NativeFn, NumberObj, ObjectAssign, ObjectConstructor, ObjectCreate,
   ObjectDefineProperties, ObjectDefineProperty, ObjectEntries, ObjectFreeze,
   ObjectFromEntries, ObjectGetOwnPropertyDescriptor,
   ObjectGetOwnPropertyDescriptors, ObjectGetOwnPropertyNames,
@@ -417,8 +419,37 @@ fn lazy_guard_pairs(
 }
 
 fn values(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
-  let #(pairs, st) = own_enumerable_pairs(st, args)
-  realm_ops.new_array(st, list.map(pairs, pair.second))
+  let #(values, st) = case classify(first_arg_or_undefined(args)) {
+    KHandle(h) -> own_enumerable_values(st, h)
+    _ -> {
+      let #(pairs, st) = own_enumerable_pairs(st, args)
+      #(list.map(pairs, pair.second), st)
+    }
+  }
+  realm_ops.new_array(st, values)
+}
+
+fn own_enumerable_values(st: Agent, h: Handle) -> #(List(JsVal), Agent) {
+  use <- lazy_guard_pairs(plain_own_enum_pairs(st, mk_object(h)), fn(pairs) {
+    #(list.map(pairs, pair.second), st)
+  })
+  use <- option.lazy_unwrap(
+    plain_array_values(st, h) |> option.map(fn(values) { #(values, st) }),
+  )
+  let #(pairs, st) = rt_obj.enumerable_own_entries(st, h)
+  #(list.map(pairs, pair.second), st)
+}
+
+// what an array without holes or named properties holds
+fn plain_array_values(st: Agent, h: Handle) -> Option(List(JsVal)) {
+  case rt_store.cell_get(st, h) {
+    SObject(kind: ArrayObj(length:), props:, elements:, ..) ->
+      case prop_map.is_empty(props) {
+        True -> elements.dense_list(elements, length)
+        False -> None
+      }
+    _ -> None
+  }
 }
 
 fn entries(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {

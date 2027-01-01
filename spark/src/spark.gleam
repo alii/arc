@@ -177,22 +177,23 @@ const shipped_sources = [
 ]
 
 @external(erlang, "erlang", "term_to_binary")
-fn pack(saved: #(BitArray, List(JsVal))) -> BitArray
+fn pack(functions: List(JsVal)) -> BitArray
 
 @external(erlang, "erlang", "binary_to_term")
-fn unpack(data: BitArray) -> #(BitArray, List(JsVal))
+fn unpack(data: BitArray) -> List(JsVal)
 
 /// a Compiled as bytes, which `load` reads back much faster than `compile`
 /// makes a new one
 pub fn save(
   compiled: Compiled(host),
 ) -> Result(BitArray, snapshot.SnapshotError) {
-  use image <- result.map(engine.serialize(compiled.engine))
+  use image <- result.map(engine.serialize_with_builtins(compiled.engine))
   let factories =
     list.filter_map(shipped_sources, fn(shipped) {
       dict.get(compiled.factories, shipped.1)
     })
-  pack(#(image, [compiled.bootstrap, ..factories]))
+  let functions = pack([compiled.bootstrap, ..factories])
+  <<bit_array.byte_size(functions):32, functions:bits, image:bits>>
 }
 
 /// `data` has to come from `save` in the very same build of spark and arc. As
@@ -200,8 +201,9 @@ pub fn save(
 pub fn load(
   data: BitArray,
 ) -> Result(Compiled(host), snapshot.DeserializeError) {
-  let assert #(image, [bootstrap, ..factories]) = unpack(data)
-  use engine <- result.map(engine.deserialize_with_hooks(
+  let assert <<size:32, functions:bytes-size(size), image:bits>> = data
+  let assert [bootstrap, ..factories] = unpack(functions)
+  use engine <- result.map(engine.deserialize_with_builtins(
     image,
     host_hooks.none(),
   ))

@@ -232,18 +232,6 @@ fn allocate(
   }
 }
 
-pub fn alloc_buffer(
-  st: Agent,
-  proto: Handle,
-  byte_len: Int,
-) -> #(Handle, Agent) {
-  realm_ops.alloc_object(
-    st,
-    ArrayBufferObj(storage: buffer.zeroed_storage(byte_len, None)),
-    proto,
-  )
-}
-
 // §25.1.3.7
 fn max_byte_length_option(st: Agent, options: JsVal) -> #(Option(Int), Agent) {
   case classify(options) {
