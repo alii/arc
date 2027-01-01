@@ -1,7 +1,7 @@
 %% element kernels; exports may answer miss
 -module(arc_rt_elements_ffi).
 -export([flattened/3, flat_onto/3, own_element/3, each/5, map/6, filter/6, reduce/7, until/7,
-         arg_list/2, run/3, set/3]).
+         arg_list/2, run/3, set/3, set_numbered/3, delete_numbered/2, numbered/1]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -31,7 +31,8 @@ own_element(St, Id, Idx)
         {?SARGUMENTS_TAG, Items, _, _} -> own_read({?ELEMS_DENSE, Items}, Idx);
         {?SOBJECT_TAG, Kind, _, Props, Els, _}
           when element(1, Kind) =:= ?ARRAYOBJ_TAG;
-               element(1, Kind) =:= ?ARGUMENTSOBJ_TAG ->
+               element(1, Kind) =:= ?ARGUMENTSOBJ_TAG;
+               ?IS_PLAIN_KIND(Kind), Els =/= ?ELEMS_NONE ->
             if
                 Props =:= #{} -> own_read(Els, Idx);
                 is_map_key(?INDEX_SLOT(Idx), Props) -> miss;
@@ -81,6 +82,40 @@ set({?ELEMS_SHIFTED, Off, A}, Idx, V) ->
         false -> {?ELEMS_SPARSE, (sparse(A, Off))#{Idx => V}}
     end;
 set(?ELEMS_NONE, Idx, V) -> set({?ELEMS_DENSE, {}}, Idx, V).
+
+%% The same for a plain object, where a number is often an id or a code. They stay side
+%% by side only as long as they come in order, skip one at most and none goes, as ids
+%% may go on growing while the old ones are deleted
+set_numbered({?ELEMS_SPARSE, M}, Idx, V) -> {?ELEMS_SPARSE, M#{Idx => V}};
+set_numbered(?ELEMS_NONE, Idx, V) when Idx > 1 -> {?ELEMS_SPARSE, #{Idx => V}};
+set_numbered(?ELEMS_NONE, Idx, V) -> {?ELEMS_DENSE, arc_tree_array_ffi:set(Idx, V, {})};
+set_numbered({?ELEMS_DENSE, A}, Idx, V) ->
+    case Idx =< arc_tree_array_ffi:size(A) + 1 andalso Idx < ?MAX_DENSE_INDEX of
+        true -> {?ELEMS_DENSE, arc_tree_array_ffi:set(Idx, V, A)};
+        false -> {?ELEMS_SPARSE, (sparse(A, 0))#{Idx => V}}
+    end.
+
+delete_numbered({?ELEMS_SPARSE, M}, Idx) ->
+    case maps:remove(Idx, M) of
+        M1 when map_size(M1) =:= 0 -> ?ELEMS_NONE;
+        M1 -> {?ELEMS_SPARSE, M1}
+    end;
+delete_numbered({?ELEMS_DENSE, A} = Els, Idx) ->
+    case arc_tree_array_ffi:get_or_hole(Idx, A) of
+        ?ELEMS_HOLE -> Els;
+        _ -> delete_numbered({?ELEMS_SPARSE, sparse(A, 0)}, Idx)
+    end;
+delete_numbered(?ELEMS_NONE, _) -> ?ELEMS_NONE.
+
+%% {index, value} of each, in order
+numbered(?ELEMS_NONE) -> [];
+numbered({?ELEMS_SPARSE, M}) -> lists:sort(maps:to_list(M));
+numbered({?ELEMS_DENSE, A}) -> numbered(arc_tree_array_ffi:to_list(A), 0);
+numbered({?ELEMS_SHIFTED, Off, A}) -> lists:sort(maps:to_list(sparse(A, Off))).
+
+numbered([?ELEMS_HOLE | Vs], I) -> numbered(Vs, I + 1);
+numbered([V | Vs], I) -> [{I, V} | numbered(Vs, I + 1)];
+numbered([], _) -> [].
 
 %% Counting the values takes long, so for all but the widest gaps that waits until the
 %% size gets to the next power of two

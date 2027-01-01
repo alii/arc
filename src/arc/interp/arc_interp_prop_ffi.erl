@@ -27,23 +27,27 @@ has_property(St, Key, Id) when ?IS_HANDLE(Id) ->
         {_, _, _} = K ->
             has_walk(Cells, arc_rt_arena_ffi:get(Id, Cells), K, ?MAX_PROTO_HOPS);
         {?KEY_INDEX, Idx} ->
-            case arc_rt_arena_ffi:get(Id, Cells) of
-                {?SARRAY_TAG, Items, _} ->
-                    case arc_tree_array_ffi:get_or_hole(Idx, Items) of
-                        ?ELEMS_HOLE -> miss;
-                        _ -> true
+            Cell = arc_rt_arena_ffi:get(Id, Cells),
+            case owns_index(Cell, Idx) of
+                false ->
+                    case chain_lacks_index(Cells, ?PROTO_OF(Cell), Idx, ?MAX_PROTO_HOPS) of
+                        true -> false;
+                        false -> miss
                     end;
-                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, _, Elems, _}
-                  when Idx < Length ->
-                    case elem_read(Elems, Idx) of
-                        miss -> miss;
-                        _ -> true
-                    end;
-                _ -> miss
+                Known -> Known
             end;
         _ -> miss
     end;
 has_property(_, _, _) -> miss.
+
+%% true, false or miss
+owns_index(Cell, _) when ?IS_SHAPED(Cell) -> false;
+owns_index({?SARRAY_TAG, Items, _}, Idx) ->
+    arc_tree_array_ffi:get_or_hole(Idx, Items) =/= ?ELEMS_HOLE;
+owns_index({?SOBJECT_TAG, Kind, _, Props, Elems, _}, Idx)
+  when ?IS_PLAIN_KIND(Kind); element(1, Kind) =:= ?ARRAYOBJ_TAG ->
+    (Props =/= #{} andalso is_map_key(?INDEX_SLOT(Idx), Props)) orelse elem_has(Elems, Idx);
+owns_index(_, _) -> miss.
 
 %% §7.3.12 hasownproperty of a name on an object that keeps it plainly
 has_own(St, Id, Key) when ?IS_HANDLE(Id) ->
@@ -67,6 +71,8 @@ has_own(St, Id, Key) when ?IS_HANDLE(Id) ->
                     end;
                 _ -> miss
             end;
+        {?KEY_INDEX, Idx} ->
+            owns_index(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)), Idx);
         _ -> miss
     end;
 has_own(_, _, _) -> miss.
@@ -273,6 +279,8 @@ get_elem(St, Id, Idx) when ?IS_HANDLE(Id), ?IS_INT(Idx), Idx >= 0 ->
                     end;
                 _ -> miss
             end;
+        {?SOBJECT_TAG, Kind, Proto, Props, Elems, _} when ?IS_PLAIN_KIND(Kind) ->
+            own_elem(Cells, Proto, Props, Elems, Idx);
         {?SOBJECT_TAG, Kind, Proto, Props, _, _} when Idx =< ?MAX_ARRAY_INDEX ->
             case index_kind_is_plain(Kind) of
                 false -> miss;
@@ -295,7 +303,7 @@ get_elem(St, S, Idx) when ?IS_INT(Idx), Idx >= 0, ?IS_STR(S) ->
         {?SOME, Ch} -> Ch;
         ?NONE -> elem_lacking(element(?AGENT_CELLS, St), {?SOME, string_proto(St)}, Idx)
     end;
-get_elem(St, Obj, Key) when ?IS_HANDLE(Obj), ?IS_STR(Key) ->
+get_elem(St, Obj, Key) when ?IS_HANDLE(Obj), (?IS_STR(Key) orelse is_float(Key)) ->
     case arc_rt_val_ffi:property_key_of(Key) of
         {?KEY_NAMED, _, _} = K ->
             object_get(St, Obj, K, undefined);
@@ -315,9 +323,10 @@ string_proto(St) ->
     element(?BUILTINPAIR_PROTOTYPE, element(?REALM_STRING, element(?AGENT_REALM, St))).
 
 own_elem(Cells, Proto, Props, Elems, Idx) ->
-    case Props =/= #{} andalso is_map_key(?INDEX_SLOT(Idx), Props) of
-        true -> miss;
-        false ->
+    case Props of
+        #{?INDEX_SLOT(Idx) := {_, V, _}} -> V;
+        #{?INDEX_SLOT(Idx) := _} -> miss;
+        _ ->
             case elem_read(Elems, Idx) of
                 miss -> elem_lacking(Cells, Proto, Idx);
                 V -> V
@@ -463,8 +472,9 @@ define_field(St, Id, K, V)
                     end;
                 _ -> miss
             end;
-        {?SOBJECT_TAG, ?ORDINARY, Proto, Props, Elems, true}
-          when element(1, K) =/= ?KEY_INDEX ->
+        Cell when element(1, K) =:= ?KEY_INDEX ->
+            define_numbered(St, Cells, Id, Cell, element(2, K), V);
+        {?SOBJECT_TAG, ?ORDINARY, Proto, Props, Elems, true} ->
             case Props of
                 #{?KEY_ID(K) := {T, _, Meta}} when ?IS_TEXT_OF(T, K), ?IS_CONFIGURABLE(Meta) ->
                     NewCell = {?SOBJECT_TAG, ?ORDINARY, Proto,
@@ -482,6 +492,15 @@ define_field(St, Id, K, V)
         _ -> miss
     end;
 define_field(_, _, _, _) -> miss.
+
+define_numbered(St, Cells, Id, Cell, Idx, V) when ?IS_SHAPED(Cell) ->
+    define_numbered(St, Cells, Id, 'arc@rt@obj':as_sobject(arc_rt_store_ffi:opened(Cell)), Idx, V);
+define_numbered(St, Cells, Id, {?SOBJECT_TAG, ?ORDINARY, _, Props, Elems, true} = Cell, Idx, V)
+  when not is_map_key(?INDEX_SLOT(Idx), Props), tuple_size(St) =:= ?AGENT_SIZE ->
+    NewCell = setelement(?SOBJECT_ELEMENTS, Cell,
+                         arc_rt_elements_ffi:set_numbered(Elems, Idx, V)),
+    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells));
+define_numbered(_, _, _, _, _, _) -> miss.
 
 %% keys given last first, values on top of stack
 new_object(St, Keys, N, Stack) when tuple_size(St) =:= ?AGENT_SIZE ->
@@ -546,12 +565,19 @@ put_elem(St, Id, Idx, V)
                 true -> miss
             end;
         {?SOBJECT_TAG, Kind, _, _, _, true} = Cell
+          when ?IS_PLAIN_KIND(Kind), Idx =< ?MAX_ARRAY_INDEX ->
+            put_numbered(St, Cells, Id, Cell, Idx, V);
+        {?SOBJECT_TAG, Kind, _, _, _, true} = Cell
           when is_atom(Kind), Idx =< ?MAX_ARRAY_INDEX ->
             put_prop(St, Cells, Id, Cell, {?KEY_INDEX, Idx}, ?INDEX_SLOT(Idx), <<>>, V,
                      true);
+        %% a shape has no place for an index
+        Cell when ?IS_SHAPED(Cell), Idx =< ?MAX_ARRAY_INDEX ->
+            put_numbered(St, Cells, Id, 'arc@rt@obj':as_sobject(arc_rt_store_ffi:opened(Cell)),
+                         Idx, V);
         _ -> miss
     end;
-put_elem(St, Obj, Key, V) when ?IS_HANDLE(Obj), ?IS_STR(Key) ->
+put_elem(St, Obj, Key, V) when ?IS_HANDLE(Obj), (?IS_STR(Key) orelse is_float(Key)) ->
     case arc_rt_val_ffi:property_key_of(Key) of
         {?KEY_NAMED, _, _} = K ->
             case put_field(St, Obj, K, V, true) of
@@ -565,6 +591,23 @@ put_elem(St, Obj, {?KEY_SYMBOL, _, _} = K, V) when ?IS_HANDLE(Obj) ->
 put_elem(St, Obj, Idx, V) when ?IS_HANDLE(Obj), ?IS_INT(Idx) ->
     put_field(St, Obj, ?NEGATIVE_KEY(Idx), V, true);
 put_elem(_, _, _, _) -> miss.
+
+%% to a plain object
+put_numbered(St, Cells, Id, {_, Kind, Proto, Props, Elems, true} = Cell, Idx, V) ->
+    case is_map_key(?INDEX_SLOT(Idx), Props) of
+        true ->
+            put_prop(St, Cells, Id, Cell, {?KEY_INDEX, Idx}, ?INDEX_SLOT(Idx), <<>>, V, true);
+        false ->
+            case elem_has(Elems, Idx)
+                 orelse arc_rt_obj_ffi:chain_takes_index_write(St, Cells, Proto, Idx) of
+                false -> miss;
+                Free ->
+                    NewCell = setelement(?SOBJECT_ELEMENTS, Cell,
+                                         arc_rt_elements_ffi:set_numbered(Elems, Idx, V)),
+                    set_plain(arc_rt_obj_ffi:remembering(Free, St), Id, NewCell, Cells, Kind)
+            end
+    end;
+put_numbered(_, _, _, _, _, _) -> miss.
 
 put_item(St, Cells, Id, Items, Proto, Idx, V) ->
     Length = ?ITEM_COUNT(Items),

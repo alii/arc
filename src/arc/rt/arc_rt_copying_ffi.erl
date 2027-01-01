@@ -15,7 +15,7 @@ copy(St, TId, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(TId) ->
     Target = arc_rt_arena_ffi:get(TId, Cells),
     Source = arc_rt_arena_ffi:get(SId, Cells),
     case same_but_proto(St, bare_proto(Target), Source) of
-        miss -> copy_each(St, Cells, TId, Target, source_pairs(St, Source));
+        miss -> copy_each(St, Cells, TId, Target, all_pairs(St, Source));
         NewCell -> {copied, with_cells(St, arc_rt_arena_ffi:set(TId, NewCell, Cells))}
     end;
 copy(_, _, _) -> copy_miss.
@@ -36,10 +36,10 @@ same_but_proto(St, Proto, Source) when ?IS_SHAPED(Source) ->
         true -> setelement(2, Source, Proto);
         false -> miss
     end;
-same_but_proto(_, Proto, {?SOBJECT_TAG, ?ORDINARY, _, Props, ?ELEMS_NONE, _})
-  when map_size(Props) > ?MAX_SHAPE_SLOTS ->
+same_but_proto(_, Proto, {?SOBJECT_TAG, ?ORDINARY, _, Props, Elems, _})
+  when map_size(Props) > ?MAX_SHAPE_SLOTS; Elems =/= ?ELEMS_NONE ->
     case all_as_assigned(maps:next(maps:iterator(Props))) of
-        true -> {?SOBJECT_TAG, ?ORDINARY, Proto, Props, ?ELEMS_NONE, true};
+        true -> {?SOBJECT_TAG, ?ORDINARY, Proto, Props, Elems, true};
         false -> miss
     end;
 same_but_proto(_, _, _) -> miss.
@@ -51,6 +51,17 @@ all_as_assigned({Slot, {_, _, Meta}, Rest})
 all_as_assigned(End) -> End =:= none.
 
 copy_each(_, _, _, _, miss) -> copy_miss;
+copy_each(St, Cells, Id, Target, [{{?KEY_INDEX, _}, _} | _] = Pairs) ->
+    case 'arc@rt@obj':as_sobject(arc_rt_store_ffi:opened(Target)) of
+        {?SOBJECT_TAG, ?ORDINARY, _, Props, Elems, true} = Dictionary ->
+            case merge_numbers(Pairs, Props, Elems) of
+                miss -> copy_miss;
+                {Named, Elems1} ->
+                    copy_each(St, Cells, Id, setelement(?SOBJECT_ELEMENTS, Dictionary, Elems1),
+                              Named)
+            end;
+        _ -> copy_miss
+    end;
 copy_each(St, Cells, Id, {?SOBJECT_TAG, ?ORDINARY, _, Props, _, true} = Target, Pairs) ->
     case merge_pairs(Pairs, Props, element(?AGENT_PROP_SEQ, St)) of
         miss -> copy_miss;
@@ -65,6 +76,11 @@ copy_each(St, Cells, Id, Target, Pairs) when ?IS_SHAPED(Target) ->
         NewCell -> {copied, with_cells(St, arc_rt_arena_ffi:set(Id, NewCell, Cells))}
     end;
 copy_each(_, _, _, _, _) -> copy_miss.
+
+merge_numbers([{{?KEY_INDEX, I}, _} | _], Props, _) when is_map_key(?INDEX_SLOT(I), Props) -> miss;
+merge_numbers([{{?KEY_INDEX, I}, V} | Pairs], Props, Elems) ->
+    merge_numbers(Pairs, Props, arc_rt_elements_ffi:set_numbered(Elems, I, V));
+merge_numbers(Named, _, Elems) -> {Named, Elems}.
 
 merge_pairs([], Props, Seq) -> {Props, Seq};
 merge_pairs([{K, V} | Rest], Props, Seq) ->
@@ -101,6 +117,15 @@ source_pairs(St, Cell) when ?IS_SHAPED(Cell) ->
     with_slots(element(?SHAPE_KEYS, shape_of(St, Cell)), tuple_size(Cell), Cell, []);
 source_pairs(_, _) -> miss.
 
+%% and with those that have a number for a name, which come first
+all_pairs(St, {?SOBJECT_TAG, Kind, _, _, Elems, _} = Cell)
+  when Elems =/= ?ELEMS_NONE, ?IS_PLAIN_KIND(Kind) ->
+    case source_pairs(St, setelement(?SOBJECT_ELEMENTS, Cell, ?ELEMS_NONE)) of
+        miss -> miss;
+        Pairs -> [{{?KEY_INDEX, I}, V} || {I, V} <- arc_rt_elements_ffi:numbered(Elems)] ++ Pairs
+    end;
+all_pairs(St, Cell) -> source_pairs(St, Cell).
+
 %% the last key added comes first, and has the last value
 with_slots([K | Keys], N, Cell, Pairs)
   when element(1, K) =:= ?KEY_NAMED; element(1, K) =:= ?KEY_SYMBOL ->
@@ -131,11 +156,11 @@ assign(St, To, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(To) ->
     Target = arc_rt_arena_ffi:get(To, Cells),
     Source = arc_rt_arena_ffi:get(SId, Cells),
     case same_but_proto(St, bare_proto(Target), Source) of
-        miss -> assign_each(St, Cells, To, Target, source_pairs(St, Source));
+        miss -> assign_each(St, Cells, To, Target, all_pairs(St, Source));
         NewCell ->
             case not has_proto_key(NewCell) andalso takes_any_name(St, ?PROTO_OF(NewCell)) of
                 true -> {copied, with_cells(St, arc_rt_arena_ffi:set(To, NewCell, Cells))};
-                false -> assign_each(St, Cells, To, Target, source_pairs(St, Source))
+                false -> assign_each(St, Cells, To, Target, all_pairs(St, Source))
             end
     end;
 assign(_, _, _) -> copy_miss.
@@ -153,6 +178,7 @@ takes_any_name(St, {?SOME, Id}) ->
     end.
 
 assign_each(_, _, _, _, miss) -> copy_miss;
+assign_each(St, _, To, _, [{{?KEY_INDEX, _}, _} | _] = Pairs) -> assign_kept(Pairs, St, To);
 assign_each(St, Cells, Id, Target, Pairs) when ?IS_SHAPED(Target) ->
     case assign_shaped(Pairs, St, Cells, Target) of
         miss -> copy_miss;
@@ -185,7 +211,11 @@ assign_shaped([{K, V} | Pairs], St, Cells, Cell) ->
 
 assign_kept([], St, _) -> {copied, St};
 assign_kept([{K, V} | Pairs], St, To) ->
-    case arc_rt_obj_ffi:set_prop_own_data(St, To, K, V) of
+    Kept = case K of
+        {?KEY_INDEX, I} -> arc_rt_obj_ffi:set_elem(St, To, I, V);
+        _ -> arc_rt_obj_ffi:set_prop_own_data(St, To, K, V)
+    end,
+    case Kept of
         miss -> copy_miss;
         St1 -> assign_kept(Pairs, St1, To)
     end.
@@ -229,7 +259,7 @@ keys(St, Id) when ?IS_HANDLE(Id) ->
         {?SARRAY_TAG, Items, _} -> indices(St, arc_tree_array_ffi:to_list(Items));
         {?SARGUMENTS_TAG, Items, _, _} -> indices(St, arc_tree_array_ffi:to_list(Items));
         Cell ->
-            case source_pairs(St, Cell) of
+            case all_pairs(St, Cell) of
                 miss -> not_plain;
                 Pairs -> array_of(St, arc_tree_array_ffi:from_list(named(Pairs, fun(K, _) -> K end)))
             end
@@ -264,7 +294,7 @@ values(St, Id) when ?IS_HANDLE(Id) ->
 values(_, _) -> not_plain.
 
 values_of(St, Cell) ->
-    case source_pairs(St, Cell) of
+    case all_pairs(St, Cell) of
         miss -> not_plain;
         Pairs -> array_of(St, arc_tree_array_ffi:from_list(named(Pairs, fun(_, V) -> V end)))
     end.
@@ -277,7 +307,7 @@ entries(St, Id) ->
 
 %% {key, value} of each, or miss
 rows(St, Id) when ?IS_HANDLE(Id) ->
-    case source_pairs(St, arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))) of
+    case all_pairs(St, arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))) of
         miss -> miss;
         Pairs -> named(Pairs, fun(K, V) -> {K, V} end)
     end;
@@ -346,8 +376,11 @@ add_rows([KV | Left], Proto, Cells, Id, Rows) ->
 add_rows([], _, Cells, Id, Rows) -> {lists:reverse(Rows), Cells, Id}.
 
 %% Of(Name, Value) for what has a name and not a symbol
-named(Pairs, Of) ->
-    [Of(arc_rt_js_string_ffi:from_text(Text), V) || {{?KEY_NAMED, _, Text}, V} <- Pairs].
+named([{{?KEY_NAMED, _, Text}, V} | Pairs], Of) ->
+    [Of(arc_rt_js_string_ffi:from_text(Text), V) | named(Pairs, Of)];
+named([{{?KEY_INDEX, I}, V} | Pairs], Of) -> [Of(integer_to_binary(I), V) | named(Pairs, Of)];
+named([_ | Pairs], Of) -> named(Pairs, Of);
+named([], _) -> [].
 
 array_of(St, Items) -> made(St, {?SARRAY_TAG, Items, array_proto(St)}).
 
@@ -423,9 +456,9 @@ may_have(Cells, {?SOME, Id}, K, Fuel) ->
             has_slot(Cell, K) orelse may_have(Cells, ?SHAPED_PROTO(Cell), K, Fuel - 1);
         {?SARRAY_TAG, Items, Proto} ->
             has_element({?ELEMS_DENSE, Items}, K) orelse may_have(Cells, Proto, K, Fuel - 1);
-        {?SOBJECT_TAG, Kind, Proto, Props, Els, _}
-          when ?IS_PLAIN_KIND(Kind); element(1, Kind) =:= ?ARRAYOBJ_TAG ->
+        {?SOBJECT_TAG, Kind, Proto, Props, Els, _} ->
             arc_rt_prop_map_ffi:has_key(Props, K) orelse has_element(Els, K)
+                orelse not arc_rt_obj_ffi:index_writes_pass(Kind)
                 orelse may_have(Cells, Proto, K, Fuel - 1);
         _ -> true
     end.
@@ -473,11 +506,14 @@ for_in_chain(St, Cells, {?SOME, Id}, Keys, Below, Fuel) ->
             Keys0 = element(?SHAPE_KEYS, shape_of(St, Cell)),
             Own = lists:reverse([Text || {?KEY_NAMED, _, Text} <- Keys0]),
             for_in_next(St, Cells, ?SHAPED_PROTO(Cell), Own, [], Keys, Below, Fuel);
-        {?SOBJECT_TAG, Kind, Proto, Props, ?ELEMS_NONE, _}
+        {?SOBJECT_TAG, Kind, Proto, Props, Elems, _}
           when ?IS_PLAIN_KIND(Kind); Kind =:= ?GLOBALOBJ ->
             case for_in_named(maps:to_list(Props), [], []) of
                 miss -> miss;
-                {Own, Hidden} -> for_in_next(St, Cells, Proto, Own, Hidden, Keys, Below, Fuel)
+                {Named, Hidden} ->
+                    Own = [integer_to_binary(I) || {I, _} <- arc_rt_elements_ffi:numbered(Elems)]
+                        ++ Named,
+                    for_in_next(St, Cells, Proto, Own, Hidden, Keys, Below, Fuel)
             end;
         _ -> miss
     end.

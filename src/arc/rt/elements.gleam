@@ -123,6 +123,18 @@ pub fn has(elements: JsElements, i: Int) -> Bool {
 @external(erlang, "arc_rt_elements_ffi", "set")
 pub fn set(elements: JsElements, i: Int, v: JsVal) -> JsElements
 
+/// for a plain object with numbers as keys, which needs its own two to write and to
+/// delete one
+@external(erlang, "arc_rt_elements_ffi", "set_numbered")
+pub fn set_numbered(elements: JsElements, i: Int, v: JsVal) -> JsElements
+
+@external(erlang, "arc_rt_elements_ffi", "delete_numbered")
+pub fn delete_numbered(elements: JsElements, i: Int) -> JsElements
+
+/// each index with its value, in order
+@external(erlang, "arc_rt_elements_ffi", "numbered")
+pub fn numbered(elements: JsElements) -> List(#(Int, JsVal))
+
 pub fn delete(elements: JsElements, i: Int) -> JsElements {
   case elements {
     NoElements -> NoElements

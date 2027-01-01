@@ -132,6 +132,8 @@ property_key_of({?STR_TAG, B, _, _}) ->
     arc_bytecode_key_ffi:named(B);
 property_key_of({?KEY_SYMBOL, _, _} = K) ->
     K;
+property_key_of(N) when is_float(N) ->
+    property_key_of(js_format_float(N));
 property_key_of(_) -> miss.
 
 %% of text that starts with a digit

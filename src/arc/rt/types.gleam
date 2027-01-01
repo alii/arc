@@ -1749,6 +1749,9 @@ pub type Cell {
     kind: ObjKind,
     proto: Option(Handle),
     props: PropMap(Property),
+    // where an array, an arguments object and a plain object have what is called by a
+    // number, while it is as an assignment makes it. With other attributes, or on an
+    // object of another kind, it is in props
     elements: JsElements,
     extensible: Integrity,
   )

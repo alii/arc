@@ -1,6 +1,6 @@
 %% object model kernels; exports may answer miss for the general path
 -module(arc_rt_obj_ffi).
--export([set_prop_own_data/4, set_named/5,
+-export([index_writes_pass/1, set_prop_own_data/4, set_named/5,
          create_data_prop/4,
          get_named/4,
          get_named_site/4,
@@ -325,12 +325,13 @@ index_chain_ids(Cells, {?SOME, PId}, Fuel, Ids) when Fuel > 0 ->
         {?SPROMISE_TAG, _, P2, _} ->
             index_chain_ids(Cells, P2, Fuel - 1, [{PId, nil} | Ids]);
         {?SOBJECT_TAG, _, _, _, Els, ?FROZEN} when Els =/= ?ELEMS_NONE -> false;
-        {?SOBJECT_TAG, Kind, P2, Props, _, _} ->
+        {?SOBJECT_TAG, Kind, P2, Props, Els, _} ->
             case index_writes_pass(Kind)
                  andalso index_props(maps:next(maps:iterator(Props)), none) of
                 false -> false;
-                none -> index_chain_ids(Cells, P2, Fuel - 1, [{PId, Props} | Ids]);
-                writable -> index_chain_ids(Cells, P2, Fuel - 1, [{PId, nil} | Ids])
+                none when Els =:= ?ELEMS_NONE ->
+                    index_chain_ids(Cells, P2, Fuel - 1, [{PId, Props} | Ids]);
+                _ -> index_chain_ids(Cells, P2, Fuel - 1, [{PId, nil} | Ids])
             end;
         _ -> false
     end;
@@ -388,9 +389,10 @@ create_data_prop(St, Recv, K, V) when ?IS_HANDLE(Recv) ->
                 false -> miss
             end;
         {?KEY_INDEX, Idx} when element(1, Cell) =:= ?SOBJECT_TAG ->
-            case index_keys_in_props(element(?SOBJECT_KIND, Cell)) of
-                true -> plain_define(Cell, ?INDEX_SLOT(Idx), <<>>, V, St);
-                false -> miss
+            case index_keys(element(?SOBJECT_KIND, Cell)) of
+                in_elements -> element_define(Cell, Idx, V);
+                in_props -> plain_define(Cell, ?INDEX_SLOT(Idx), <<>>, V, St);
+                elsewhere -> miss
             end;
         _ -> miss
     end,
@@ -415,6 +417,13 @@ plain_define(Cell, Slot, Text, V, St) ->
         false ->
             {seq, with_props(Cell, Props#{Slot => ?PLAIN_ENTRY(Text, V, Seq)}), Seq + 1}
     end.
+
+element_define(Cell, Idx, V)
+  when tuple_size(Cell) =:= ?SOBJECT_SIZE, element(?SOBJECT_EXTENSIBLE, Cell) =:= true,
+       not is_map_key(?INDEX_SLOT(Idx), element(?SOBJECT_PROPS, Cell)) ->
+    setelement(?SOBJECT_ELEMENTS, Cell,
+               arc_rt_elements_ffi:set_numbered(element(?SOBJECT_ELEMENTS, Cell), Idx, V));
+element_define(_, _, _) -> miss.
 
 shaped_define(Shapes, Cell, K, V) ->
     case ?HELD_SHAPE(Cell) of
@@ -604,13 +613,17 @@ index_read(Cell, Idx) when element(1, Cell) =:= ?SOBJECT_TAG ->
                     end
             end;
         Kind ->
-            case index_keys_in_props(Kind) of
-                true ->
-                    case element(?SOBJECT_PROPS, Cell) of
-                        #{?INDEX_SLOT(Idx) := {_, V, _}} -> V;
-                        _ -> miss
-                    end;
-                false -> miss
+            Where = index_keys(Kind),
+            case element(?SOBJECT_PROPS, Cell) of
+                _ when Where =:= elsewhere -> miss;
+                #{?INDEX_SLOT(Idx) := {_, V, _}} -> V;
+                #{?INDEX_SLOT(Idx) := _} -> miss;
+                _ when Where =:= in_props -> miss;
+                _ ->
+                    case ?ELEM_AT(element(?SOBJECT_ELEMENTS, Cell), Idx) of
+                        ?ELEMS_HOLE -> miss;
+                        V -> V
+                    end
             end
     end;
 index_read(_, _) -> miss.
@@ -645,16 +658,19 @@ named_read(Cells, Shapes, {?SPROMISE_TAG, _, Proto, _}, K) ->
     proto_read(Cells, Shapes, Proto, K, ?MAX_PROTO_HOPS);
 named_read(_, _, _, _) -> miss.
 
-index_keys_in_props(Kind) when is_atom(Kind) -> true;
-index_keys_in_props(Kind) ->
+%% where a kind has its properties with a number for a name. Those of a plain object are
+%% in its elements while they are as an assignment makes them
+index_keys(Kind) when ?IS_PLAIN_KIND(Kind) -> in_elements;
+index_keys(Kind) when is_atom(Kind) -> in_props;
+index_keys(Kind) ->
     case element(1, Kind) of
-        ?ARRAYOBJ_TAG -> false;
-        ?ARGUMENTSOBJ_TAG -> false;
-        ?STRINGOBJ_TAG -> false;
-        ?TYPEDARRAYOBJ_TAG -> false;
-        ?PROXYOBJ_TAG -> false;
-        ?MODULENS_TAG -> false;
-        _ -> true
+        ?ARRAYOBJ_TAG -> elsewhere;
+        ?ARGUMENTSOBJ_TAG -> elsewhere;
+        ?STRINGOBJ_TAG -> elsewhere;
+        ?TYPEDARRAYOBJ_TAG -> elsewhere;
+        ?PROXYOBJ_TAG -> elsewhere;
+        ?MODULENS_TAG -> elsewhere;
+        _ -> in_props
     end.
 
 set_elem(St, Id, Idx, V)
@@ -724,21 +740,27 @@ index_write(St, Id, Idx, V) ->
                             end
                     end;
                 Kind ->
-                    case index_keys_in_props(Kind) of
-                        true ->
-                            index_prop_write(St, Cells, Id, Cell, Idx, V);
-                        false -> miss
+                    case index_keys(Kind) of
+                        in_elements -> index_element_write(St, Cells, Id, Cell, Idx, V);
+                        in_props -> index_prop_write(St, Cells, Id, Cell, Idx, V);
+                        elsewhere -> miss
                     end
             end;
+        %% a shape has no place for an index
+        Cell when ?IS_SHAPED(Cell) ->
+            case 'arc@rt@obj':as_sobject(arc_rt_store_ffi:opened(Cell)) of
+                Opened when element(?SOBJECT_EXTENSIBLE, Opened) =:= true ->
+                    index_element_write(St, Cells, Id, Opened, Idx, V);
+                _ -> miss
+            end;
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
-            case index_keys_in_props(element(?SOBJECT_KIND, Cell)) of
-                true ->
-                    case element(?SOBJECT_PROPS, Cell) of
-                        #{?INDEX_SLOT(Idx) := _} ->
-                            index_prop_write(St, Cells, Id, Cell, Idx, V);
-                        _ -> miss
+            case element(?SOBJECT_PROPS, Cell) of
+                #{?INDEX_SLOT(Idx) := _} ->
+                    case index_keys(element(?SOBJECT_KIND, Cell)) of
+                        elsewhere -> miss;
+                        _ -> index_prop_write(St, Cells, Id, Cell, Idx, V)
                     end;
-                false -> miss
+                _ -> miss
             end;
         _ -> miss
     end.
@@ -763,6 +785,24 @@ may_append(Props, Idx) ->
             #{?KEY_ID(?LENGTH_KEY) := _} -> false;
             _ -> true
         end.
+
+%% the object is extensible
+index_element_write(St, Cells, Id, Cell, Idx, V) ->
+    Elems = element(?SOBJECT_ELEMENTS, Cell),
+    case element(?SOBJECT_PROPS, Cell) of
+        #{?INDEX_SLOT(Idx) := _} -> index_prop_write(St, Cells, Id, Cell, Idx, V);
+        _ ->
+            case ?ELEM_AT(Elems, Idx) =/= ?ELEMS_HOLE
+                 orelse chain_takes_index_write(St, Cells, element(?SOBJECT_PROTO, Cell), Idx) of
+                false -> miss;
+                Free ->
+                    NewCell = setelement(?SOBJECT_ELEMENTS, Cell,
+                                         arc_rt_elements_ffi:set_numbered(Elems, Idx, V)),
+                    St1 = with_cells(remembering(Free, St),
+                                     arc_rt_arena_ffi:set(Id, NewCell, Cells)),
+                    noticed(St1, Id, Cell)
+            end
+    end.
 
 index_prop_write(St, Cells, Id, Cell, Idx, V) ->
     Props = element(?SOBJECT_PROPS, Cell),
@@ -818,7 +858,7 @@ index_write_walk(_, _, _, _) -> false.
 
 %% kinds whose index keys are all in props or plain elements
 index_writes_pass(Kind) ->
-    index_keys_in_props(Kind) orelse element(1, Kind) =:= ?ARRAYOBJ_TAG
+    index_keys(Kind) =/= elsewhere orelse element(1, Kind) =:= ?ARRAYOBJ_TAG
         orelse (element(1, Kind) =:= ?ARGUMENTSOBJ_TAG
                 andalso element(?ARGUMENTSOBJ_MAPPED, Kind) =:= ?NONE).
 

@@ -19,7 +19,7 @@ import arc/rt/types.{
   KUndef, ModuleNamespace, NativeFn, NoElements, Ordinary, ParsedDesc, ProxyObj,
   SArguments, SArray, SAsyncContext, SAsyncGen, SBox, SClosure,
   SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, ShapeDesc,
-  Store, StringObj, TypedArrayObj, mk_undefined,
+  Store, StringObj, TypedArrayObj, WatchedObj, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -319,7 +319,11 @@ fn own_property_of(
     StringObj(value: s), Index(i) ->
       string_index_property(s, i)
       |> option.lazy_or(fn() { prop_map.get(props, key) |> option.from_result })
-    ArrayObj(_), Index(i) | ArgumentsObj(..), Index(i) ->
+    ArrayObj(_), Index(i)
+    | ArgumentsObj(..), Index(i)
+    | Ordinary, Index(i)
+    | WatchedObj, Index(i)
+    ->
       case prop_map.get(props, key) {
         Ok(prop) -> Some(prop)
         Error(Nil) ->
@@ -379,7 +383,9 @@ pub fn get_own_index(st: Agent, h: Handle, idx: Int) -> OwnIndex {
     | SObject(kind: ModuleNamespace(..), ..)
     | SObject(kind: TypedArrayObj(..), ..) -> OwnIndexExotic
     SObject(kind: ArrayObj(_), props:, elements:, proto:, ..)
-    | SObject(kind: ArgumentsObj(..), props:, elements:, proto:, ..) ->
+    | SObject(kind: ArgumentsObj(..), props:, elements:, proto:, ..)
+    | SObject(kind: Ordinary, props:, elements:, proto:, ..)
+    | SObject(kind: WatchedObj, props:, elements:, proto:, ..) ->
       case prop_map.get(props, Index(idx)) {
         Ok(prop) -> OwnIndexProperty(prop)
         Error(Nil) ->
@@ -1400,7 +1406,7 @@ fn set_own(st: Agent, h: Handle, key: PropertyKey, v: JsVal) -> #(Bool, Agent) {
         True -> #(False, st)
         False -> set_ordinary(st, h, props, extensible, key, v)
       }
-    ArgumentsObj(..), Index(i) ->
+    ArgumentsObj(..), Index(i) | Ordinary, Index(i) | WatchedObj, Index(i) ->
       case prop_map.get(props, key) {
         Ok(DataProperty(writable: True, enumerable:, configurable:, seq:, ..)) ->
           write_props(
@@ -1420,13 +1426,17 @@ fn set_own(st: Agent, h: Handle, key: PropertyKey, v: JsVal) -> #(Bool, Agent) {
           )
         Ok(_) -> #(False, st)
         Error(Nil) ->
-          case extensible != integrity.True && !elements.has(elements, i) {
-            True -> #(False, st)
-            False -> {
+          case
+            extensible == integrity.True
+            || extensible != integrity.Frozen
+            && elements.has(elements, i)
+          {
+            False -> #(False, st)
+            True -> {
               let st =
                 rt_store.cell_update(st, h, fn(cell) {
                   let assert SObject(elements: e, ..) = cell
-                  SObject(..cell, elements: elements.set(e, i, v))
+                  SObject(..cell, elements: set_element(kind, e, i, v))
                 })
               #(True, st)
             }
@@ -1476,6 +1486,25 @@ fn set_ordinary(
           write_props(st, h, prop_map.insert(props, key, prop))
         }
       }
+  }
+}
+
+fn set_element(
+  kind: ObjKind,
+  elements: JsElements,
+  i: Int,
+  v: JsVal,
+) -> JsElements {
+  case kind {
+    Ordinary | WatchedObj -> elements.set_numbered(elements, i, v)
+    _ -> elements.set(elements, i, v)
+  }
+}
+
+fn delete_element(kind: ObjKind, elements: JsElements, i: Int) -> JsElements {
+  case kind {
+    Ordinary | WatchedObj -> elements.delete_numbered(elements, i)
+    _ -> elements.delete(elements, i)
   }
 }
 
@@ -1623,7 +1652,7 @@ pub fn define_own_prop(
   let assert SObject(kind:, props:, elements:, extensible:, ..) = cell
   use <- exotic_define(st, kind, key, desc)
   let indexed_kind = case kind {
-    ArrayObj(_) | ArgumentsObj(..) -> True
+    ArrayObj(_) | ArgumentsObj(..) | Ordinary | WatchedObj -> True
     _ -> False
   }
   let index_blocked = case kind, key {
@@ -1694,13 +1723,13 @@ pub fn define_own_prop(
                   SObject(
                     ..cell,
                     props: prop_map.delete(p, pk),
-                    elements: elements.set(e, i, v),
+                    elements: set_element(kind, e, i, v),
                   )
                 _ ->
                   SObject(
                     ..cell,
                     props: prop_map.insert(p, pk, new_prop),
-                    elements: elements.delete(e, i),
+                    elements: delete_element(kind, e, i),
                   )
               }
             _ -> SObject(..cell, props: prop_map.insert(p, key, new_prop))
@@ -2108,7 +2137,11 @@ fn delete_entry(st: Agent, obj: Handle, key: PropertyKey) -> #(Bool, Agent) {
       st,
     )
     ArrayObj(_), Named(_, "length") -> #(False, st)
-    ArrayObj(_), Index(i) | ArgumentsObj(..), Index(i) ->
+    ArrayObj(_), Index(i)
+    | ArgumentsObj(..), Index(i)
+    | Ordinary, Index(i)
+    | WatchedObj, Index(i)
+    ->
       case prop_map.get(props, key) {
         Ok(prop) ->
           case types.prop_configurable(prop) {
@@ -2120,7 +2153,7 @@ fn delete_entry(st: Agent, obj: Handle, key: PropertyKey) -> #(Bool, Agent) {
                   SObject(
                     ..cell,
                     props: prop_map.delete(p, key),
-                    elements: elements.delete(e, i),
+                    elements: delete_element(kind, e, i),
                   )
                 })
               #(True, st)
@@ -2134,7 +2167,7 @@ fn delete_entry(st: Agent, obj: Handle, key: PropertyKey) -> #(Bool, Agent) {
               let st =
                 rt_store.cell_update(st, obj, fn(cell) {
                   let assert SObject(elements: e, ..) = cell
-                  SObject(..cell, elements: elements.delete(e, i))
+                  SObject(..cell, elements: delete_element(kind, e, i))
                 })
               #(True, st)
             }
@@ -2196,7 +2229,7 @@ fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(PropertyKey), Agent) {
   let elem_idx = case kind {
     ArrayObj(length:) ->
       elements.indices(elements) |> list.filter(fn(i) { i < length })
-    ArgumentsObj(..) -> elements.indices(elements)
+    ArgumentsObj(..) | Ordinary | WatchedObj -> elements.indices(elements)
     StringObj(value: s) -> ascending(js_string.length(s))
     TypedArrayObj(buffer: buf, elem_kind:, byte_offset:, length:) ->
       ascending(buffer.typed_array_live_count(
