@@ -540,13 +540,18 @@ of_array(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
                Which =:= array_prototype_for_each; Which =:= array_prototype_reduce;
                Which =:= array_prototype_some; Which =:= array_prototype_every;
                Which =:= array_prototype_find; Which =:= array_prototype_find_index ->
-            ?NATIVELY(A1, arc_interp_over_array_ffi:call(Which, A1, Token, This, Args),
+            ?NATIVELY(A1, arc_interp_each_ffi:call(Which, A1, Token, This, Args),
                       call_general(Fn, St, ?ENV, Site, Args, This));
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end.
 
 of_keyed(Fn, St, ?ENV, Site, [Key | More] = Args, This, Token, Which) when ?IS_HANDLE(This) ->
     case ?CELL_AT(This) of
+        {?SOBJECT_TAG, {Tag, _}, _, _, _, _}
+          when Tag =:= ?MAPOBJ_TAG, Which =:= map_for_each;
+               Tag =:= ?SETOBJ_TAG, Which =:= set_for_each ->
+            ?NATIVELY(A1, arc_interp_each_ffi:entries(A1, Token, This, Args),
+                      call_general(Fn, St, ?ENV, Site, Args, This));
         {?SOBJECT_TAG, {?MAPOBJ_TAG, Table}, _, _, _, _} = Cell ->
             K = arc_rt_val_ffi:map_key(Key),
             case Which of
@@ -896,6 +901,21 @@ construct_native(Fn, St, ?ENV, Site, [Executor | _] = Args, Fn, ?TOKEN_PROMISE =
         {?BUILTINPAIR_TAG, _, Fn} ->
             ?NATIVELY(A1, new_promise(A1, Executor, Cell),
                       construct_general(Fn, St, ?ENV, Site, Args, Fn));
+        _ -> construct_any(Fn, St, ?ENV, Site, Args, Fn, Token)
+    end;
+construct_native(Fn, St, ?ENV, Site, Args, Fn, {Group, Which} = Token)
+  when Group =:= map_n; Group =:= set_n ->
+    Realm = A#agent.realm,
+    Class = case Group of
+        map_n -> element(?REALM_MAP, Realm);
+        set_n -> element(?REALM_SET, Realm)
+    end,
+    case Class of
+        {?BUILTINPAIR_TAG, _, Fn} ->
+            case arc_rt_new_table_ffi:new(Which, A, Args) of
+                {Made, A1} -> ?MADE(Made, A1);
+                miss -> construct_any(Fn, St, ?ENV, Site, Args, Fn, Token)
+            end;
         _ -> construct_any(Fn, St, ?ENV, Site, Args, Fn, Token)
     end;
 construct_native(Fn, St, ?ENV, Site, Args, NewTarget, Token) ->

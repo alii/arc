@@ -2182,6 +2182,8 @@ pub type RealmShared {
     array_values: JsVal,
     throw_type_error: JsVal,
     promise_proto: Option(Handle),
+    map_proto: Option(Handle),
+    set_proto: Option(Handle),
   )
 }
 
@@ -2252,6 +2254,8 @@ pub fn unset_realm() -> Realm {
       array_values: mk_undefined(),
       throw_type_error: mk_undefined(),
       promise_proto: option.None,
+      map_proto: option.None,
+      set_proto: option.None,
     ),
     regexp_string_iter_proto: h,
   )

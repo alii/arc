@@ -310,6 +310,8 @@ pub fn realm_shared_test() {
     == dyn(shared.constructor_birth)
   assert at(shared, "REALMSHARED_PROMISE_PROTO")
     == dyn(Some(realm.promise.prototype))
+  assert at(shared, "REALMSHARED_MAP_PROTO") == dyn(Some(realm.map.prototype))
+  assert at(shared, "REALMSHARED_SET_PROTO") == dyn(Some(realm.set.prototype))
   assert at(shared, "REALMSHARED_ARRAY_VALUES") == dyn(shared.array_values)
   assert at(shared, "REALMSHARED_THROW_TYPE_ERROR")
     == dyn(shared.throw_type_error)
@@ -645,6 +647,8 @@ pub fn keys_and_elements_test() {
       #("VALUE_KEY", "value"),
       #("ITERATOR_KEY", "iterator"),
       #("NEXT_KEY", "next"),
+      #("SET_KEY", "set"),
+      #("ADD_KEY", "add"),
       #("CONSTRUCTOR_KEY", "constructor"),
       #("KEYS_KEY", "keys"),
       #("VALUES_KEY", "values"),

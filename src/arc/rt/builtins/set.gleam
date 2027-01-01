@@ -223,6 +223,17 @@ fn set_for_each(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   set_for_each_loop(st, set, 0, call, this, rt_gc.watch(st))
 }
 
+/// the rest of forEach from a cursor on. Called by name from arc_interp_each_ffi
+pub fn for_each_from(
+  st: Agent,
+  set: Handle,
+  cursor: Int,
+  call: elements.Callback,
+) -> #(JsVal, Agent) {
+  let handle = SetHandle(handle: set)
+  set_for_each_loop(st, handle, cursor, call, mk_object(set), rt_gc.watch(st))
+}
+
 // the store is re-read each step so iteration stays live
 fn set_for_each_loop(
   st: Agent,
