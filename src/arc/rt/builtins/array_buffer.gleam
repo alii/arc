@@ -468,7 +468,9 @@ fn transfer(
     _ -> rt_val.to_index(st, len_arg, invalid_length_msg)
   }
   let buf = require_buffer(st, mk_object(buf.h), "transfer")
-  let old_bits = require_unshared_bytes(st, buf, "transfer")
+  use <- bool.lazy_guard(buffer.storage_is_detached(buf.storage), fn() {
+    detached_error(st, "transfer")
+  })
   let buf = require_not_immutable(st, buf, "transfer")
   let new_max = case mode {
     PreserveResizability -> max_byte_length(buf)
@@ -481,14 +483,23 @@ fn transfer(
   case new_len <= limits.max_buffer_byte_length && max_ok {
     False -> rt_val.throw_range_error(st, "Array buffer allocation failed")
     True -> {
-      let old_len = bit_array.byte_size(old_bits)
-      let copy_len = int.min(new_len, old_len)
-      let assert Ok(copied) = bit_array.slice(old_bits, 0, copy_len)
-      let data = bit_array.append(copied, zero_block(new_len - copy_len))
-      let storage = case mode {
-        ToImmutable -> Immutable(bytes: data)
-        PreserveResizability | ToFixedLength ->
-          Bytes(bytes: data, max_byte_length: new_max)
+      let old_len = live_byte_size(buf)
+      let storage = case buf.storage {
+        // the bytes move without a copy, unless there are to be more or fewer
+        Bytes(bytes:, ..) if mode != ToImmutable && new_len == old_len ->
+          Bytes(bytes:, max_byte_length: new_max)
+        Chunked(pieces:, byte_length:, ..)
+          if mode != ToImmutable && new_len == old_len
+        -> Chunked(pieces:, byte_length:, max_byte_length: new_max)
+        _ -> {
+          let data =
+            require_unshared_bytes(st, buf, "transfer") |> resize_data(new_len)
+          case mode {
+            ToImmutable -> Immutable(bytes: data)
+            PreserveResizability | ToFixedLength ->
+              Bytes(bytes: data, max_byte_length: new_max)
+          }
+        }
       }
       let #(new_h, st) =
         realm_ops.alloc_object(
