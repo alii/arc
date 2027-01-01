@@ -91,11 +91,11 @@
 %% integer that is a number in JS, which is how the two are told apart
 -define(FIRST_ID, 16#400000000000000).
 -define(LAST_ID, 16#403FFFFFFFFFFFF).
-%% two bounds are one test on the beam. atomvm boxes what is past 28 bits, so that
-%% there a second is as slow as the first, and is left out
+%% two bounds are one test on the beam. atomvm makes a box for each use of a constant
+%% past 28 bits, so there the top bits are read instead
 -ifdef(ATOMVM).
--define(IS_HANDLE(V), (is_integer(V) andalso V >= ?FIRST_ID)).
--define(IS_INT(V), (is_integer(V) andalso V < ?FIRST_ID)).
+-define(IS_HANDLE(V), (is_integer(V) andalso V bsr 58 =:= 1)).
+-define(IS_INT(V), (is_integer(V) andalso V bsr 58 < 1)).
 -else.
 -define(IS_HANDLE(V), (is_integer(V) andalso V >= ?FIRST_ID andalso V =< ?LAST_ID)).
 -define(IS_INT(V),

@@ -17,14 +17,15 @@
 -define(MARK_BITS, 5).
 -define(MARK_MASK, 31).
 -ifdef(ATOMVM).
-%% an id is boxed there, its leaf should not be, and a bound would only cost
+%% an id is boxed there, its leaf should not be, and a bound would only cost. every
+%% use of a constant past 28 bits makes a box too, so ?FIRST_ID is masked off and not
+%% taken off
 -define(IS_CELL_ID(I), is_integer(I)).
--define(LEAF_NO(I), (((I) - ?FIRST_ID) bsr ?LEAF_BITS)).
--define(MARK_NO(I), (((I) - ?FIRST_ID) bsr ?MARK_BITS)).
+-define(SMALL_MASK, 16#7FFFFFF).
+-define(LEAF_NO(I), (((I) bsr ?LEAF_BITS) band ?SMALL_MASK)).
+-define(MARK_NO(I), (((I) bsr ?MARK_BITS) band ?SMALL_MASK)).
 -define(MARKS_FROM(Ix), (((Ix) bsl ?MARK_BITS) + ?FIRST_ID)).
 -define(FIRST_LEAF, 0).
--define(KID(I, Shift, Node),
-        element(((((I) - ?FIRST_ID) bsr (Shift)) band ?NODE_MASK) + 1, Node)).
 -else.
 %% the bound tells the compiler an id is never a bignum
 -define(IS_CELL_ID(I), is_integer(I), ?FIRST_ID =< I, I =< ?LAST_ID).
@@ -32,11 +33,11 @@
 -define(MARK_NO(I), ((I) bsr ?MARK_BITS)).
 -define(MARKS_FROM(Ix), ((Ix) bsl ?MARK_BITS)).
 -define(FIRST_LEAF, (?FIRST_ID bsr ?LEAF_BITS)).
--define(KID(I, Shift, Node), element((((I) bsr (Shift)) band ?NODE_MASK) + 1, Node)).
 -endif.
 -define(IS_LOW_LEAF(Ix), ((Ix) < ?FIRST_LEAF + ?LOW_LEAVES)).
 -define(LOW_LEAF(Ix, Low), element((Ix) - (?FIRST_LEAF - 1), Low)).
--define(IN_FIRST_NODE(I), ((I) < ?FIRST_ID + 16#4000)).
+-define(IN_FIRST_NODE(Ix), ((Ix) < ?FIRST_LEAF + 16#400)).
+-define(KID(I, Shift, Node), element((((I) bsr (Shift)) band ?NODE_MASK) + 1, Node)).
 -define(IN_LEAF(I, Leaf), element(((I) band ?LEAF_MASK) + 1, Leaf)).
 
 -compile({inline, [arena_get/2]}).
@@ -50,14 +51,14 @@ arena_get(I, ?ARENA(LastId, Last, HotIx, Hot, WarmIx, Warm, Low, Shift, Root))
         HotIx -> ?IN_LEAF(I, Hot);
         WarmIx -> ?IN_LEAF(I, Warm);
         Ix when ?IS_LOW_LEAF(Ix) -> ?IN_LEAF(I, ?LOW_LEAF(Ix, Low));
-        _ ->
+        Ix ->
             Node9 = case Shift of
                 9 -> Root;
-                14 when ?IN_FIRST_NODE(I) -> element(1, Root);
+                14 when ?IN_FIRST_NODE(Ix) -> element(1, Root);
                 14 -> ?KID(I, 14, Root);
-                19 when ?IN_FIRST_NODE(I) -> element(1, element(1, Root));
+                19 when ?IN_FIRST_NODE(Ix) -> element(1, element(1, Root));
                 19 -> ?KID(I, 14, ?KID(I, 19, Root));
-                24 when ?IN_FIRST_NODE(I) -> element(1, element(1, element(1, Root)));
+                24 when ?IN_FIRST_NODE(Ix) -> element(1, element(1, element(1, Root)));
                 24 -> ?KID(I, 14, ?KID(I, 19, ?KID(I, 24, Root)));
                 29 -> ?KID(I, 14, ?KID(I, 19, ?KID(I, 24, ?KID(I, 29, Root))));
                 34 ->

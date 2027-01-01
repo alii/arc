@@ -36,7 +36,7 @@ empty_low() -> erlang:make_tuple(?LOW_LEAVES, ?EMPTY_LEAF).
 get(I, A) -> arena_get(I, A).
 
 probe(I, ?ARENA(LastId, Last, HotIx, Hot, WarmIx, Warm, Low, Shift, Root))
-  when ?IS_CELL_ID(I), I >= ?FIRST_ID ->
+  when ?IS_HANDLE(I) ->
     case ?LEAF_NO(I) of
         HotIx when I =:= LastId -> Last;
         HotIx -> ?IN_LEAF(I, Hot);
@@ -148,7 +148,9 @@ leaf(I, Low, _, _) when ?IS_LOW_LEAF(?LEAF_NO(I)) -> ?LOW_LEAF(?LEAF_NO(I), Low)
 leaf(I, _, Shift, Root) -> leaf(I, Shift, Root).
 
 %% the trie's copy of the leaf holding I, empty when it has none
-leaf(I, Shift, Root) when (I - ?FIRST_ID) bsr Shift < ?NODE_SIZE -> leaf_walk(I, Shift, Root);
+leaf(I, Shift, Root)
+  when (?LEAF_NO(I) - ?FIRST_LEAF) bsr (Shift - ?LEAF_BITS) < ?NODE_SIZE ->
+    leaf_walk(I, Shift, Root);
 leaf(_, _, _) -> ?EMPTY_LEAF.
 
 leaf_walk(I, 9, Node) when is_tuple(Node) ->
