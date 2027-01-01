@@ -62,7 +62,14 @@
     'gleam@list', 'gleam@option', 'gleam@result', 'gleam@set'
 ]).
 
+%% every vm starts with these, which are for its own shell. What they took up
+%% goes to the modules loaded next
+-define(NEVER_USED, [erl_parse, erl_lint, erl_eval]).
+
+unload(Module) -> code:delete(Module) andalso code:purge(Module).
+
 preload_first() ->
+    lists:foreach(fun unload/1, ?NEVER_USED),
     load_apart(),
     load(?USED_FIRST ++ [Name || Name <- often_used(), lists:prefix("spark", atom_to_list(Name))]),
     erlang:garbage_collect(),

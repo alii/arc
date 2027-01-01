@@ -13,6 +13,9 @@
 %% bytes go out through ports of our own, since erlang's own standard output
 %% takes text and may lose the end of it when the program halts
 start_output() ->
+    %% without erlang's terminal, one of its own functions that prints would wait
+    %% for good
+    group_leader(whereis(standard_error), self()),
     Self = self(),
     Ready = make_ref(),
     spawn(fun() ->
@@ -229,9 +232,11 @@ drop_trailing_slash(Dir) ->
 little_endian() -> <<1:16/native>> =:= <<1:16/little>>.
 
 parallelism() ->
-    case erlang:system_info(logical_processors_available) of
-        N when is_integer(N) -> N;
-        _ -> erlang:system_info(schedulers_online)
+    %% macos tells only how many there are
+    case [N || Of <- [logical_processors_available, logical_processors],
+               N <- [erlang:system_info(Of)], is_integer(N)] of
+        [N | _] -> N;
+        [] -> erlang:system_info(schedulers_online)
     end.
 
 %% openssl has to be in memory to say what version it is, which takes 4 MB that

@@ -5,10 +5,18 @@ export SPARK_EXEC_PATH="$(readlink -f "$0")"
 # size, which can come to more than a program uses. It also sets aside 16 bytes
 # for each process and each port there may ever be: a million and, where files
 # may be many, as many as those. A socket or a file takes a process, and so does
-# a call that waits. +L leaves out the line numbers of erlang code, which only the
-# trace of a crash in spark itself would show
+# a call that waits. Each scheduler has pools of memory of its own, and no program
+# keeps more than a few busy, as its javascript runs in one process. +L leaves out
+# the line numbers of erlang code, which only the trace of a crash in spark itself
+# would show
 build="${SPARK_EXEC_PATH%/bin/spark}/build/dev/erlang"
 files="$(ulimit -n)"
 processes=262144
 [ "$files" != unlimited ] && [ "$files" -le 20000 ] && processes=65536
-exec erl +fnu +Bd +MMmcs 1 +P "$processes" +Q 16384 +L -noinput -pa "$build"/*/ebin -s spark_cli main -extra "$@"
+schedulers=
+[ "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)" -gt 4 ] && schedulers="+S 4"
+# no_dot_erlang: a program isn't to run what the user has in ~/.erlang. -nouser: nor
+# does it need erlang's own shell and terminal, and -noinput takes -nouser back when
+# it comes after
+exec erl +fnu +Bd +MMmcs 1 +P "$processes" +Q 16384 $schedulers +L -boot no_dot_erlang \
+    -noinput -nouser -pa "$build"/*/ebin -s spark_cli main -extra "$@"
