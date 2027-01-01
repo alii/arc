@@ -5716,8 +5716,8 @@ pub fn a_response_nobody_reads_lets_go_of_its_body_test() {
 // rfc 6455 and rfc 7692 write out, then goodbye, and notes what it hears
 fn websocket_answer(want: Want) -> Result(Answer, Failure) {
   case want {
-    Connect(to: io.Internet(host: "10.0.0.7", port: 80), ..) -> Ok(Number(41))
-    Offer(fd: 41, data: <<"GET ":utf8, _:bits>> as data) -> {
+    Connect(to: io.Internet(host: "10.0.0.7", port: 80), ..) -> Ok(Number(42))
+    Offer(fd: 42, data: <<"GET ":utf8, _:bits>> as data) -> {
       let assert Ok(#(_, rest)) =
         string.split_once(text(data), "sec-websocket-key: ")
       let assert Ok(#(key, _)) = string.split_once(rest, "\r\n")
@@ -5729,18 +5729,18 @@ fn websocket_answer(want: Want) -> Result(Answer, Failure) {
         <> "Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n"
       // in one frame, in two with a ping between them, then packed, and packed
       // by pointing at the one before
-      stash(41, <<
+      stash(42, <<
         head:utf8, 0x81, 0x05, "Hello":utf8, 0x01, 0x03, "Hel":utf8, 0x89, 0x04,
         "ping":utf8, 0x80,
       >>)
-      stash(41, <<
+      stash(42, <<
         0x02, "lo":utf8, 0xc1, 0x07, 0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00,
         0xc1, 0x05, 0xf2, 0x00, 0x11, 0x00, 0x00, 0x82, 0x02, 0x00, 0xff, 0x88,
         0x05, 3000:16, "bye":utf8,
       >>)
       Ok(Number(bit_array.byte_size(data)))
     }
-    Offer(fd: 41, data:) -> {
+    Offer(fd: 42, data:) -> {
       note_frames(data)
       Ok(Number(bit_array.byte_size(data)))
     }
@@ -5791,7 +5791,7 @@ pub fn a_websocket_is_a_socket_with_frames_test() {
       ws.onclose = ({ code, reason, wasClean }) => {
         out.push(['closed', code, reason, wasClean, ws.bufferedAmount].join(' '));
       };
-      const refused = new WebSocket('ws://10.0.0.8/');
+      const refused = new WebSocket('ws://10.0.0.9/');
       refused.onerror = () => out.push('error ' + refused.readyState);
       refused.onclose = ({ code, wasClean }) => out.push(code + ' ' + wasClean);
       ",
