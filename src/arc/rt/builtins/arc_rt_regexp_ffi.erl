@@ -7,7 +7,7 @@
 -include("../arc_rt_layout.hrl").
 
 %% a regexp's own lastIndex when reading it can run nobody's code, else -1
-last_index(#{?KEY_ID(?LAST_INDEX_KEY) := {_, N, _}}) when ?IS_INT(N), N >= 0 -> N;
+last_index(#{?KEY_ID(?LAST_INDEX_KEY) := [N | _]}) when ?IS_INT(N), N >= 0 -> N;
 last_index(_) -> -1.
 
 %% §22.2.7.2 from step 20, with no indices. Values are the match and its groups.

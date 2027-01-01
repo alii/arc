@@ -45,6 +45,7 @@ Name(Recv, St, ?ENV, More, Id, K) ->
                     case named_plain(Kind, K) of
                         true ->
                             case Props of
+                                #{Id := [V | _]} -> Found;
                                 #{Id := {Text, V, _}} when PropText -> Found;
                                 #{Id := _} -> Missed;
                                 _ ->
@@ -109,6 +110,7 @@ Name(Recv, St, ?ENV, More, Id, K) ->
         case named_plain(Kind, K) of
             true ->
                 case Props of
+                    #{Id := [V | _]} -> Found;
                     #{Id := {Text, V, _}} when PropText -> Found;
                     #{Id := {Text, {?ACCESSORPROPERTY_TAG, {?SOME, Getter}, _, _, _, _}}}
                       when PropText ->
@@ -1313,6 +1315,8 @@ read_global(_, St, ?ENV, N, Pc, {_, Id, Text} = K) ->
         #{Id := _} -> ?CORE:via({get_global, K}, St, ?ENV, N, Pc, c);
         _ ->
             case arc_rt_arena_ffi:get(G, ?CELLS(A)) of
+                {?SOBJECT_TAG, ?GLOBALOBJ, _, #{Id := [V | _]}, _, _} ->
+                    ?GO(N, V, St, A#agent{globals = Globals#{Id => {Text, V}}});
                 {?SOBJECT_TAG, ?GLOBALOBJ, _, #{Id := {Text, V, _}}, _, _} ->
                     ?GO(N, V, St, A#agent{globals = Globals#{Id => {Text, V}}});
                 _ ->

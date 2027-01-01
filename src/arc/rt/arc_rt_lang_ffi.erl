@@ -16,8 +16,8 @@ plain_iter_record(St, Id) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, ?ORDINARY, _,
-         #{?KEY_ID(?DONE_KEY) := {_, Done, _}, ?KEY_ID(?ITERATOR_KEY) := {_, Iter, _},
-           ?KEY_ID(?NEXT_KEY) := {_, Next, _}}, _, _} ->
+         #{?KEY_ID(?DONE_KEY) := [Done | _], ?KEY_ID(?ITERATOR_KEY) := [Iter | _],
+           ?KEY_ID(?NEXT_KEY) := [Next | _]}, _, _} ->
             {plain_record, arc_rt_val_ffi:to_boolean(Done), {?ITERATORRECORD_TAG, Iter, Next},
              native(Cells, Iter, Next)};
         _ -> record_miss
@@ -60,8 +60,8 @@ iter_step(St, RecId) when ?IS_HANDLE(RecId) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(RecId, Cells) of
         {?SOBJECT_TAG, ?ORDINARY, _,
-         #{?KEY_ID(?ITERATOR_KEY) := {_, IterId, _},
-           ?KEY_ID(?NEXT_KEY) := {_, NextId, _}}, _, _} when ?IS_HANDLE(NextId), ?IS_HANDLE(IterId) ->
+         #{?KEY_ID(?ITERATOR_KEY) := [IterId | _],
+           ?KEY_ID(?NEXT_KEY) := [NextId | _]}, _, _} when ?IS_HANDLE(NextId), ?IS_HANDLE(IterId) ->
             iter_step_ids(St, Cells, IterId, NextId);
         _ -> iter_miss
     end;
@@ -138,7 +138,7 @@ iter_step_with(?TOKEN_ARRAY_ITER_NEXT,
             end;
         %% its length is a property like any other, and mapped ones read elsewhere
         {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, Mapped}, _,
-         #{?KEY_ID(?LENGTH_KEY) := {_, Len, _}} = Props, Els, _}
+         #{?KEY_ID(?LENGTH_KEY) := [Len | _]} = Props, Els, _}
           when ?IS_INT(Len), Kind =:= ?ARRAYITER_VALUES,
                (Mapped =:= ?NONE orelse Mapped =:= {?SOME, []}) ->
             if

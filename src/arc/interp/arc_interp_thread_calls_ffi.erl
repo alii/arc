@@ -832,7 +832,7 @@ construct(Fn, St, ?ENV, Site, Args, NewTarget) ->
 -compile({inline, [made_with/2]}).
 made_with(Props, Home) ->
     case Props of
-        #{?KEY_ID(?PROTOTYPE_KEY) := {_, Proto, _}} when ?IS_HANDLE(Proto) ->
+        #{?KEY_ID(?PROTOTYPE_KEY) := [Proto | _]} when ?IS_HANDLE(Proto) ->
             case Home of
                 {?SOME, Proto} -> Home;
                 _ -> Proto

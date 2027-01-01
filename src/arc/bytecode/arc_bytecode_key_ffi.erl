@@ -1,6 +1,6 @@
 %% works out the 58-bit number a property name is filed under from its bytes
 -module(arc_bytecode_key_ffi).
--export([hash/1, named/1, unless_digit/1, symbol/1]).
+-export([hash/1, named/1, unless_digit/1, symbol/1, spelled/1]).
 
 %% builds the same key as key.named
 named(Bin) -> {named, hash(Bin) * 2, Bin}.
@@ -92,10 +92,31 @@ hash(<<W:16>>, A, B) -> done(mix_a(A bxor W), mix_b(B bxor W));
 hash(<<W:8>>, A, B) -> done(mix_a(A bxor W), mix_b(B bxor W));
 hash(<<>>, A, B) -> done(A, B).
 
--compile({inline, [packed/1, mix_a/1, mix_b/1, done/2]}).
+%% the text of a name whose number has it whole. Where the leading 1 is tells which of
+%% the ways above it was made in
+spelled(Id) ->
+    case Id bsr 2 of
+        1 -> <<>>;
+        N when N < 1 bsl 9 -> <<N:8>>;
+        N when N < 1 bsl 17 -> <<N:16>>;
+        N when N < 1 bsl 25 -> <<N:24>>;
+        N when N < 1 bsl 33 -> <<N:32>>;
+        N when N < 1 bsl 41 -> <<N:40>>;
+        N when N < 1 bsl 49 -> <<N:48>>;
+        N when N < 1 bsl 50 -> <<(letters(N bsr 24)):32, (letters(N)):32>>;
+        N when N < 1 bsl 55 ->
+            <<(letters(N bsr 30)):32, (letters(N bsr 6)):32, 1:2, N:6>>;
+        N -> <<N:56>>
+    end.
+
+-compile({inline, [packed/1, letters/1, mix_a/1, mix_b/1, done/2]}).
 packed(W) ->
     Pairs = ((W band 16#3F003F00) bsr 2) bor (W band 16#003F003F),
     ((Pairs band 16#0FFF0000) bsr 4) bor (Pairs band 16#0FFF).
+
+letters(P) ->
+    Pairs = ((P band 16#FFF000) bsl 4) bor (P band 16#FFF),
+    ((Pairs band 16#0FC00FC0) bsl 2) bor (Pairs band 16#003F003F) bor 16#40404040.
 
 mix_a(X) ->
     H = (X * 16#1B873593) band ?MASK,

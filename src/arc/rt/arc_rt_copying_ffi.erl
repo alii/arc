@@ -45,6 +45,8 @@ same_but_proto(_, Proto, {?SOBJECT_TAG, ?ORDINARY, _, Props, Elems, _})
 same_but_proto(_, _, _) -> miss.
 
 %% every entry is a property as an assignment makes them
+all_as_assigned({_, [_ | Meta], Rest}) when ?IS_PLAIN_META(Meta) ->
+    all_as_assigned(maps:next(Rest));
 all_as_assigned({Slot, {_, _, Meta}, Rest})
   when ?IS_PLAIN_META(Meta), not ?IS_PRIVATE_SLOT(Slot) ->
     all_as_assigned(maps:next(Rest));
@@ -85,6 +87,8 @@ merge_numbers(Named, _, Elems) -> {Named, Elems}.
 merge_pairs([], Props, Seq) -> {Props, Seq};
 merge_pairs([{K, V} | Rest], Props, Seq) ->
     case Props of
+        #{?KEY_ID(K) := [_ | Meta]} ->
+            merge_pairs(Rest, Props#{?KEY_ID(K) := [V | Meta bor ?PLAIN_FLAGS]}, Seq);
         #{?KEY_ID(K) := {T, _, Meta}} when ?IS_TEXT_OF(T, K) ->
             merge_pairs(Rest, Props#{?KEY_ID(K) := {T, V, Meta bor ?PLAIN_FLAGS}}, Seq);
         #{?KEY_ID(K) := _} -> miss;
@@ -136,6 +140,13 @@ with_slots([], _, _, Pairs) -> Pairs.
 shape_of(St, Cell) -> map_get(?SHAPE_ID(Cell), ?STORED(?STORE_SHAPES, St)).
 
 %% a key in its own slot has the slot as its id
+plain_entries([{Slot, [V | Meta]} | Rest], Acc) ->
+    case ?IS_ENUMERABLE(Meta) of
+        true ->
+            K = {?KEY_NAMED, Slot, arc_bytecode_key_ffi:spelled(Slot)},
+            plain_entries(Rest, [{?META_SEQ(Meta), K, V} | Acc]);
+        false -> plain_entries(Rest, Acc)
+    end;
 plain_entries([{Slot, {Text, V, Meta}} | Rest], Acc)
   when ?IS_NAMED_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
     case ?IS_ENUMERABLE(Meta) of
@@ -484,6 +495,7 @@ lists_nothing(Cells, {?SOME, Id}, Fuel) when Fuel > 0 ->
     end;
 lists_nothing(_, _, _) -> false.
 
+all_hidden([[_ | Meta] | Entries]) when not ?IS_ENUMERABLE(Meta) -> all_hidden(Entries);
 all_hidden([{_, _, Meta} | Entries]) when not ?IS_ENUMERABLE(Meta) -> all_hidden(Entries);
 all_hidden([{_, Accessor} | Entries])
   when not element(?ACCESSORPROPERTY_ENUMERABLE, Accessor) ->
@@ -533,11 +545,10 @@ for_in_next(St, Cells, Proto, Own, Hidden, Keys, Below, Fuel) ->
 %% enumerable named keys by seq plus hidden
 for_in_named([], Enum, Hidden) ->
     {[K || {_, K} <- lists:keysort(1, Enum)], Hidden};
+for_in_named([{Slot, [_ | Meta]} | Rest], Enum, Hidden) ->
+    for_in_named(arc_bytecode_key_ffi:spelled(Slot), Meta, Rest, Enum, Hidden);
 for_in_named([{Slot, {K, _, Meta}} | Rest], Enum, Hidden) when ?IS_NAMED_SLOT(Slot) ->
-    case ?IS_ENUMERABLE(Meta) of
-        true -> for_in_named(Rest, [{?META_SEQ(Meta), K} | Enum], Hidden);
-        false -> for_in_named(Rest, Enum, [K | Hidden])
-    end;
+    for_in_named(K, Meta, Rest, Enum, Hidden);
 for_in_named([{Slot, {K, Accessor}} | Rest], Enum, Hidden) when ?IS_NAMED_SLOT(Slot) ->
     case element(?ACCESSORPROPERTY_ENUMERABLE, Accessor) of
         true ->
@@ -547,5 +558,9 @@ for_in_named([{Slot, {K, Accessor}} | Rest], Enum, Hidden) when ?IS_NAMED_SLOT(S
 for_in_named([{Slot, _} | Rest], Enum, Hidden) when not ?IS_INDEX_SLOT(Slot), not ?IS_NAMED_SLOT(Slot) ->
     for_in_named(Rest, Enum, Hidden);
 for_in_named(_, _, _) -> miss.
+
+for_in_named(K, Meta, Rest, Enum, Hidden) when ?IS_ENUMERABLE(Meta) ->
+    for_in_named(Rest, [{?META_SEQ(Meta), K} | Enum], Hidden);
+for_in_named(K, _, Rest, Enum, Hidden) -> for_in_named(Rest, Enum, [K | Hidden]).
 
 with_cells(St, Cells) when tuple_size(St) =:= ?AGENT_SIZE -> setelement(?AGENT_CELLS, St, Cells).

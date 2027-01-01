@@ -522,15 +522,16 @@
 %% and a symbol as a value is its key
 -define(KEY_ID(K), element(2, K)).
 -define(KEY_TEXT(K), element(3, K)).
-%% an object's props are #{Slot => Entry}. A data property's entry is
-%% {Text, Value, Meta}, which are the same four words as the map's own, and an
-%% accessor's {Text, AccessorProperty}. Meta is its seq above three bits that say
-%% what may be done with it. rt/prop_map gives Gleam a Property for either.
-%% A name's slot is its id, or, when another name had that first, the next free
-%% one four further on, where its entry is {moved, Id, Text, Entry}. Kernels only
-%% look in the first place: if some other text is there they answer miss, and if
-%% nothing is there the name is absent. An index has a slot no id can be, and no
-%% text
+%% an object's props are #{Slot => Entry}. A name's slot is its id, or, when another
+%% name had that first, the next free one four further on, where its entry is
+%% {moved, Id, Text, Entry}. Kernels only look in the first place: if some other text is
+%% there they answer miss, and if nothing is there the name is absent. An index has a
+%% slot no id can be, and no text.
+%% The entry of a data property is {Text, Value, Meta}. Most names are short, though, and
+%% a slot that spells the name has it as [Value | Meta], half of that, and never for
+%% another name. An accessor's is {Text, AccessorProperty} in either. Meta is its seq
+%% above three bits that say what may be done with it. rt/prop_map gives Gleam a
+%% Property for any
 -define(MOVED, moved).
 -define(WRITABLE, 1).
 -define(ENUMERABLE, 2).
@@ -549,10 +550,20 @@
 -define(IS_PRIVATE_SLOT(Slot), (Slot >= 0 andalso Slot band 1 =:= 1)).
 -define(IS_INDEX_SLOT(Slot), (Slot < 0 andalso Slot >= -(1 bsl 33))).
 -define(IS_SYMBOL_SLOT(Slot), (Slot < -(1 bsl 33))).
--define(PLAIN_ENTRY(Text, V, Seq), {Text, V, ?META(Seq, ?PLAIN_FLAGS)}).
--define(NAMED_ENTRY(K, V, Seq), ?PLAIN_ENTRY(?KEY_TEXT(K), V, Seq)).
+%% does the slot spell the name? arc_bytecode_key_ffi:spelled/1 gives it back
+-define(IS_SPELLED(Slot), (Slot >= 0 andalso Slot band 3 =:= 2)).
+-define(DATA_ENTRY(Slot, Text, V, Meta),
+        case ?IS_SPELLED(Slot) of
+            true -> [V | Meta];
+            false -> {Text, V, Meta}
+        end).
+%% one as an assignment makes it
+-define(PLAIN_ENTRY(Slot, Text, V, Seq),
+        ?DATA_ENTRY(Slot, Text, V, ?META(Seq, ?PLAIN_FLAGS))).
+-define(NAMED_ENTRY(K, V, Seq), ?PLAIN_ENTRY(?KEY_ID(K), ?KEY_TEXT(K), V, Seq)).
 %% and one that listing an object's keys leaves out
--define(HIDDEN_ENTRY(K, V, Seq), {?KEY_TEXT(K), V, ?META(Seq, ?WRITABLE bor ?CONFIGURABLE)}).
+-define(HIDDEN_ENTRY(K, V, Seq),
+        ?DATA_ENTRY(?KEY_ID(K), ?KEY_TEXT(K), V, ?META(Seq, ?WRITABLE bor ?CONFIGURABLE))).
 %% an id with this bit holds its whole text, so equal ids are equal keys
 -define(ID_IS_EXACT(Id), ((Id) band 2 =:= 2)).
 %% T was found under K's id: is it K's text?

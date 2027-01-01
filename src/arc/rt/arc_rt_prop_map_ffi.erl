@@ -11,27 +11,36 @@
 %% An index n has slot -1 - n, which no id is, and an empty text. A symbol's id is
 %% below all of those, and what stands for its text is its SymbolId.
 %%
-%% The entry of a data property is {Text, Value, Meta}, 4 words where the Property
-%% that Gleam reads and writes takes 7. Any other value's is {Text, Value}.
+%% What an entry looks like is in arc_rt_layout.hrl. A Property, which Gleam reads and
+%% writes, takes 7 words.
 -module(arc_rt_prop_map_ffi).
 -export([get/2, data_value/2, has_key/2, insert/3, delete/2, to_list/1, keys/1, values/1, fold/3,
          map_values/2, filter/2, from_list/1, key_at/2]).
 
 -include("arc_rt_layout.hrl").
 
--compile({inline, [entry/2, value/1, property/2]}).
+-compile({inline, [entry/3, value/1, property/2]}).
 
 %% one clause for each set of flags is quicker than working them out
-entry(Text, {?DATAPROPERTY_TAG, V, true, true, true, Seq}) -> {Text, V, ?META(Seq, 7)};
-entry(Text, {?DATAPROPERTY_TAG, V, true, false, true, Seq}) -> {Text, V, ?META(Seq, 5)};
-entry(Text, {?DATAPROPERTY_TAG, V, false, false, true, Seq}) -> {Text, V, ?META(Seq, 4)};
-entry(Text, {?DATAPROPERTY_TAG, V, false, false, false, Seq}) -> {Text, V, ?META(Seq, 0)};
-entry(Text, {?DATAPROPERTY_TAG, V, true, false, false, Seq}) -> {Text, V, ?META(Seq, 1)};
-entry(Text, {?DATAPROPERTY_TAG, V, false, true, false, Seq}) -> {Text, V, ?META(Seq, 2)};
-entry(Text, {?DATAPROPERTY_TAG, V, true, true, false, Seq}) -> {Text, V, ?META(Seq, 3)};
-entry(Text, {?DATAPROPERTY_TAG, V, false, true, true, Seq}) -> {Text, V, ?META(Seq, 6)};
-entry(Text, V) -> {Text, V}.
+entry(Slot, Text, {?DATAPROPERTY_TAG, V, true, true, true, Seq}) ->
+    ?DATA_ENTRY(Slot, Text, V, ?META(Seq, 7));
+entry(Slot, Text, {?DATAPROPERTY_TAG, V, true, false, true, Seq}) ->
+    ?DATA_ENTRY(Slot, Text, V, ?META(Seq, 5));
+entry(Slot, Text, {?DATAPROPERTY_TAG, V, false, false, true, Seq}) ->
+    ?DATA_ENTRY(Slot, Text, V, ?META(Seq, 4));
+entry(Slot, Text, {?DATAPROPERTY_TAG, V, false, false, false, Seq}) ->
+    ?DATA_ENTRY(Slot, Text, V, ?META(Seq, 0));
+entry(Slot, Text, {?DATAPROPERTY_TAG, V, true, false, false, Seq}) ->
+    ?DATA_ENTRY(Slot, Text, V, ?META(Seq, 1));
+entry(Slot, Text, {?DATAPROPERTY_TAG, V, false, true, false, Seq}) ->
+    ?DATA_ENTRY(Slot, Text, V, ?META(Seq, 2));
+entry(Slot, Text, {?DATAPROPERTY_TAG, V, true, true, false, Seq}) ->
+    ?DATA_ENTRY(Slot, Text, V, ?META(Seq, 3));
+entry(Slot, Text, {?DATAPROPERTY_TAG, V, false, true, true, Seq}) ->
+    ?DATA_ENTRY(Slot, Text, V, ?META(Seq, 6));
+entry(_, Text, V) -> {Text, V}.
 
+value([V | Meta]) -> property(V, Meta);
 value({_, V, Meta}) -> property(V, Meta);
 value({_, V}) -> V;
 value({?MOVED, _, _, {_, V, Meta}}) -> property(V, Meta);
@@ -57,6 +66,7 @@ get(Props, {?KEY_INDEX, N}) ->
     end;
 get(Props, {_, Id, Text}) ->
     case Props of
+        #{Id := [V | Meta]} -> {ok, property(V, Meta)};
         #{Id := {Text, V, Meta}} -> {ok, property(V, Meta)};
         #{Id := {Text, V}} -> {ok, V};
         #{Id := _} ->
@@ -74,6 +84,7 @@ data_value(Props, {?KEY_INDEX, N}) ->
     end;
 data_value(Props, {_, Id, Text}) ->
     case Props of
+        #{Id := [V | _]} -> {?SOME, V};
         #{Id := {Text, V, _}} -> {?SOME, V};
         #{Id := Entry} when element(1, Entry) =/= Text ->
             case moved(Props, Id + 4, Id, Text) of
@@ -86,6 +97,7 @@ data_value(Props, {_, Id, Text}) ->
 has_key(Props, {?KEY_INDEX, N}) -> is_map_key(?INDEX_SLOT(N), Props);
 has_key(Props, {_, Id, Text}) ->
     case Props of
+        #{Id := [_ | _]} -> true;
         #{Id := Entry} when element(1, Entry) =:= Text -> true;
         #{Id := _} -> element(1, moved(Props, Id + 4, Id, Text)) =:= at;
         _ -> false
@@ -99,8 +111,8 @@ moved(Props, Slot, Id, Text) ->
         _ -> {free, Slot}
     end.
 
-insert(Props, {?KEY_INDEX, N}, V) -> Props#{?INDEX_SLOT(N) => entry(<<>>, V)};
-insert(Props, {_, Id, Text}, V) -> put_entry(Props, Id, Text, entry(Text, V)).
+insert(Props, {?KEY_INDEX, N}, V) -> Props#{?INDEX_SLOT(N) => entry(?INDEX_SLOT(N), <<>>, V)};
+insert(Props, {_, Id, Text}, V) -> put_entry(Props, Id, Text, entry(Id, Text, V)).
 
 put_entry(Props, Id, Text, Entry) ->
     case Props of
@@ -113,6 +125,7 @@ put_entry(Props, Id, Text, Entry) ->
 delete(Props, {?KEY_INDEX, N}) -> maps:remove(?INDEX_SLOT(N), Props);
 delete(Props, {_, Id, Text}) ->
     case Props of
+        #{Id := [_ | _]} -> maps:remove(Id, Props);
         #{Id := Entry} when element(1, Entry) =:= Text ->
             close_up(maps:remove(Id, Props), Id + 4);
         #{Id := _} ->
@@ -133,6 +146,7 @@ close_up(Props, Slot) ->
     end.
 
 key_at(Slot, _) when ?IS_INDEX_SLOT(Slot) -> {?KEY_INDEX, -1 - Slot};
+key_at(Slot, [_ | _]) -> {?KEY_NAMED, Slot, arc_bytecode_key_ffi:spelled(Slot)};
 key_at(_, {?MOVED, Id, Text, _}) -> text_key(Id, Text);
 key_at(Slot, Entry) -> text_key(Slot, element(1, Entry)).
 
@@ -154,10 +168,14 @@ fold(Props, Acc0, F) ->
 
 map_values(Props, _) when Props =:= #{} -> #{};
 map_values(Props, F) ->
-    maps:map(fun(Slot, {?MOVED, Id, Text, _} = E) ->
-                     {?MOVED, Id, Text, entry(Text, F(key_at(Slot, E), value(E)))};
-                (Slot, E) -> entry(element(1, E), F(key_at(Slot, E), value(E)))
+    maps:map(fun(Slot, E) ->
+                     K = key_at(Slot, E),
+                     mapped(Slot, K, E, F(K, value(E)))
              end, Props).
+
+mapped(Slot, {?KEY_INDEX, _}, _, V) -> entry(Slot, <<>>, V);
+mapped(_, {_, Id, Text}, {?MOVED, _, _, _}, V) -> {?MOVED, Id, Text, entry(Id, Text, V)};
+mapped(Slot, {_, _, Text}, _, V) -> entry(Slot, Text, V).
 
 %% through delete, so that what stays can still be found
 filter(Props, Keep) ->

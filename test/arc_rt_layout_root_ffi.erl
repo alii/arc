@@ -1,6 +1,6 @@
 -module(arc_rt_layout_root_ffi).
 -export([idx/1, tag/1, element_of/2, size_of/1,
-         compiled_fn_parts/1, direct_entry/3, is_plain_fn/1, plain_entry/3,
+         compiled_fn_parts/1, direct_entry/3, is_plain_fn/1, plain_entry/4,
          slot_at/2, slot_set/3, frame/4, is_js_number/1, is_inf/1, is_str/1,
          is_nullish/1, elem_at/2, elem_write_grow/3, native_token/1,
          named_plain/2, birth_plain/2, shaped_next/3, thread_records/0,
@@ -427,7 +427,7 @@ direct_entry(Code, Arity, TakesThis) -> ?DIRECT_ENTRY(Code, Arity, TakesThis).
 
 is_plain_fn(Flags) -> ?IS_PLAIN_FN(Flags).
 
-plain_entry(Text, V, Seq) -> ?PLAIN_ENTRY(Text, V, Seq).
+plain_entry(Slot, Text, V, Seq) -> ?PLAIN_ENTRY(Slot, Text, V, Seq).
 
 slot_at(Slots, Off) -> ?SLOT_AT(Slots, Off).
 

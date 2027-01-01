@@ -56,6 +56,8 @@ get_named_site(St, Recv, K, Site) when ?IS_HANDLE(Recv) ->
                     {?SLOT_AT(Cell, Off), St};
                 _ -> read_named(St, Cells, Recv, Cell, K, Site)
             end;
+        {?SOBJECT_TAG, Kind, _, #{?KEY_ID(K) := [V | _]}, _, _} when ?IS_PLAIN_KIND(Kind) ->
+            {V, St};
         {?SOBJECT_TAG, Kind, _, #{?KEY_ID(K) := {T, V, _}}, _, _}
           when ?IS_PLAIN_KIND(Kind), ?IS_TEXT_OF(T, K) ->
             {V, St};
@@ -77,6 +79,7 @@ read_named(St, Cells, Recv, Cell, K, _)
     case named_plain(Kind, K) of
         true ->
             case element(?SOBJECT_PROPS, Cell) of
+                #{?KEY_ID(K) := [V | _]} -> {V, St};
                 #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> {V, St};
                 #{?KEY_ID(K) := _} -> general_get(St, Recv, K);
                 _ ->
@@ -140,6 +143,7 @@ proto_read(Cells, Shapes, {?SOME, Id}, K, Fuel) ->
                 false -> miss;
                 true ->
                     case element(?SOBJECT_PROPS, Cell) of
+                        #{?KEY_ID(K) := [V | _]} -> V;
                         #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> V;
                         #{?KEY_ID(K) := _} -> miss;
                         _ ->
@@ -208,6 +212,7 @@ peek_named(_, Cell, K) when element(1, Cell) =:= ?SOBJECT_TAG ->
     case named_plain(element(?SOBJECT_KIND, Cell), K) of
         true ->
             case element(?SOBJECT_PROPS, Cell) of
+                #{?KEY_ID(K) := [V | _]} -> V;
                 #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> V;
                 _ -> miss
             end;
@@ -233,12 +238,11 @@ set_prop_own_data(St, Id, K, V) when ?IS_HANDLE(Id) ->
                 true ->
                     Props = element(?SOBJECT_PROPS, Cell),
                     case Props of
+                        #{?KEY_ID(K) := [_ | Meta]} when ?IS_WRITABLE(Meta) ->
+                            put_entry(St, Cells, Id, Cell, Props, K, [V | Meta]);
                         #{?KEY_ID(K) := {T, _, Meta}}
                           when ?IS_TEXT_OF(T, K), ?IS_WRITABLE(Meta) ->
-                            NewCell = with_props(Cell, Props#{?KEY_ID(K) := {T, V, Meta}}),
-                            St1 = with_cells(St,
-                                               arc_rt_arena_ffi:set(Id, NewCell, Cells)),
-                            noticed(St1, Id, Cell);
+                            put_entry(St, Cells, Id, Cell, Props, K, {T, V, Meta});
                         #{?KEY_ID(K) := _} -> miss;
                         _ when element(?SOBJECT_EXTENSIBLE, Cell) =:= true ->
                             case chain_takes_named_write(
@@ -254,6 +258,10 @@ set_prop_own_data(St, Id, K, V) when ?IS_HANDLE(Id) ->
         _ -> miss
     end;
 set_prop_own_data(_, _, _, _) -> miss.
+
+put_entry(St, Cells, Id, Cell, Props, K, Entry) ->
+    NewCell = with_props(Cell, Props#{?KEY_ID(K) := Entry}),
+    noticed(with_cells(St, arc_rt_arena_ffi:set(Id, NewCell, Cells)), Id, Cell).
 
 set_prop_new(St, Cells, Id, Cell, K, V)
   when tuple_size(St) =:= ?AGENT_SIZE ->
@@ -406,7 +414,7 @@ plain_define(Cell, Slot, Text, V, St) ->
          element(?SOBJECT_EXTENSIBLE, Cell) =/= true of
         true -> miss;
         false ->
-            {seq, with_props(Cell, Props#{Slot => ?PLAIN_ENTRY(Text, V, Seq)}), Seq + 1}
+            {seq, with_props(Cell, Props#{Slot => ?PLAIN_ENTRY(Slot, Text, V, Seq)}), Seq + 1}
     end.
 
 element_define(Cell, Idx, V)
@@ -482,7 +490,7 @@ instanceof_i32(St, V, CId) when ?IS_HANDLE(CId) ->
             case element(?SOBJECT_KIND, Cell) of
                 Kind when element(1, Kind) =:= ?COMPILEDFN_TAG ->
                     case element(?SOBJECT_PROPS, Cell) of
-                        #{?KEY_ID(?PROTOTYPE_KEY) := {_, PId, _}} when ?IS_HANDLE(PId) ->
+                        #{?KEY_ID(?PROTOTYPE_KEY) := [PId | _]} when ?IS_HANDLE(PId) ->
                             proto_has(St, V, PId, ?MAX_PROTO_HOPS);
                         _ -> miss
                     end;
@@ -629,6 +637,7 @@ named_read(Cells, Shapes, Cell, K) when element(1, Cell) =:= ?SOBJECT_TAG ->
     case named_plain(Kind, K) of
         true ->
             case element(?SOBJECT_PROPS, Cell) of
+                #{?KEY_ID(K) := [V | _]} -> V;
                 #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> V;
                 #{?KEY_ID(K) := _} -> miss;
                 _ ->
@@ -771,9 +780,7 @@ item_append(_, _, _, _, _, _, _) -> miss.
 may_append(Props, Idx) ->
     (not is_map_key(?INDEX_SLOT(Idx), Props))
         andalso case Props of
-            #{?KEY_ID(?LENGTH_KEY) := {_, _, Meta}} -> ?IS_WRITABLE(Meta);
-            %% some other name is where length would be
-            #{?KEY_ID(?LENGTH_KEY) := _} -> false;
+            #{?KEY_ID(?LENGTH_KEY) := [_ | Meta]} -> ?IS_WRITABLE(Meta);
             _ -> true
         end.
 
@@ -810,7 +817,7 @@ index_prop_write(St, Cells, Id, Cell, Idx, V) ->
                 false -> miss;
                 Free ->
                     Seq = element(?AGENT_PROP_SEQ, St),
-                    NewCell = with_props(Cell, Props#{Slot => ?PLAIN_ENTRY(<<>>, V, Seq)}),
+                    NewCell = with_props(Cell, Props#{Slot => ?PLAIN_ENTRY(Slot, <<>>, V, Seq)}),
                     St1 = store_put_seq(remembering(Free, St),
                                            arc_rt_arena_ffi:set(Id, NewCell, Cells),
                                            Seq + 1),
@@ -965,6 +972,7 @@ with_ids([Id | Ids], Memo) -> with_ids(Ids, Memo#{Id => nil}).
 
 intercepting([{Slot, Entry} | Rest]) when ?IS_NAMED_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
     case Entry of
+        [_ | Meta] when ?IS_WRITABLE(Meta) -> intercepting(Rest);
         {_, _, Meta} when ?IS_WRITABLE(Meta) -> intercepting(Rest);
         _ when Slot =:= ?KEY_ID(?PROTO_KEY) -> intercepting(Rest);
         %% moved off an id another name had first
@@ -989,6 +997,7 @@ named_write_walk(Cells, Shapes, {?SOME, PId}, K, Fuel) ->
             case named_plain(element(?SOBJECT_KIND, Cell), K) of
                 true ->
                     case element(?SOBJECT_PROPS, Cell) of
+                        #{?KEY_ID(K) := [_ | Meta]} -> ?IS_WRITABLE(Meta);
                         #{?KEY_ID(K) := {T, _, Meta}} when ?IS_TEXT_OF(T, K) ->
                             ?IS_WRITABLE(Meta);
                         #{?KEY_ID(K) := _} -> false;
