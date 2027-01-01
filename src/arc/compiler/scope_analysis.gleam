@@ -1039,7 +1039,7 @@ fn lay_out_whole(
         True -> {
           // an own name shadows a capture, and the body of a function with
           // non-simple parameters counts as the top of it
-          let shadowed = own_names(node)
+          let shadowed = own_names(node, facts.annexb.declared)
           use by_name, #(NameCapture(name:, ..), binding) <- list.fold(
             captured,
             slots_by_name(inner),
@@ -1076,11 +1076,15 @@ fn is_captured(facts: Facts, raw: RawScope, name: NameId) -> Bool {
   |> result.unwrap(False)
 }
 
-// what a function declares at its top, and at the top of its body when that is
-// a scope of its own
-fn own_names(top: Node) -> Set(NameId) {
+// what a function declares at its top, its Annex B vars included, and at the
+// top of its body when that is a scope of its own
+fn own_names(top: Node, twins: List(#(NameId, RawBinding))) -> Set(NameId) {
   let assert Node(scope:, children:, ..) = top
-  use names, child <- list.fold(children, set.from_list(scope.declared))
+  let names =
+    list.fold(twins, set.from_list(scope.declared), fn(names, twin) {
+      set.insert(names, twin.0)
+    })
+  use names, child <- list.fold(children, names)
   case child {
     Node(scope:, function: None, ..) if scope.is_var_boundary ->
       list.fold(scope.declared, names, set.insert)

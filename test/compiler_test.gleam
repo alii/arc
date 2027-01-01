@@ -1702,6 +1702,31 @@ pub fn assigning_a_const_before_its_declaration_test() -> Nil {
   )
 }
 
+// each iteration makes the names of a loop's head anew, so what the right side
+// captured never gets a value
+pub fn closure_in_the_right_side_of_a_loop_head_test() -> Nil {
+  use head <- list.each([
+    "const x of [f = () => x]", "let x in { a: (f = () => x) }",
+    "const [x] of [[f = () => x]]",
+  ])
+  assert_normal(
+    "(function () { let f; for ("
+      <> head
+      <> ") ; try { return f(); } catch (e) { return e.name; } })()",
+    KStr("ReferenceError"),
+  )
+}
+
+pub fn eval_finds_the_var_of_a_function_in_a_block_test() -> Nil {
+  assert_normal(
+    "(function () {
+      var b = 1;
+      return (function () { { function b() {} } return eval('typeof b'); })();
+    })()",
+    KStr("function"),
+  )
+}
+
 // names the body declares are not in scope where defaults run
 pub fn function_expression_name_in_a_default_test() -> Nil {
   use body <- list.each([

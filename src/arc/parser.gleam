@@ -2023,14 +2023,15 @@ fn parse_for_declaration(
     ast.ForInitDeclaration(kind:, declarations: [
       ast.VariableDeclarator(id: pattern, init: None),
     ])
-  // §14.7.5.9: the head binding is written on each iteration
-  let p_in_of = fn() {
-    let p = exit_declaration_context(p3, p)
-    Parser(..p, scopes: class_scopes.mark_pattern_assigned(p.scopes, pattern))
-  }
   case peek(p3) {
     In ->
-      parse_for_in_of_rest(p_in_of(), p, decl, is_of: False, is_await: False)
+      parse_for_in_of_rest(
+        exit_declaration_context(p3, p),
+        p,
+        decl,
+        is_of: False,
+        is_await: False,
+      )
     Of -> {
       use Nil <- result.try(case kind {
         ast.Var ->
@@ -2041,7 +2042,13 @@ fn parse_for_declaration(
           )
         _ -> Ok(Nil)
       })
-      parse_for_in_of_rest(p_in_of(), p, decl, is_of: True, is_await:)
+      parse_for_in_of_rest(
+        exit_declaration_context(p3, p),
+        p,
+        decl,
+        is_of: True,
+        is_await:,
+      )
     }
     Semicolon | Comma ->
       case kind {
@@ -2245,9 +2252,17 @@ fn parse_for_in_of_rest(
     True -> parse_assignment_expression(p2)
     False -> parse_expression(p2)
   })
+  // §14.7.5.9: each iteration writes the names of the head, and a closure the
+  // right side made before that never sees them
   let p3 = case left {
-    ast.ForInitDeclaration(kind:, declarations:) ->
-      declaration_done(p3, kind, declarations)
+    ast.ForInitDeclaration(kind:, declarations:) -> {
+      use p, declarator <- list.fold(
+        declarations,
+        declaration_done(p3, kind, declarations),
+      )
+      let scopes = class_scopes.mark_pattern_assigned(p.scopes, declarator.id)
+      Parser(..p, scopes:)
+    }
     _ -> p3
   }
   use p4 <- result.try(expect(p3, RightParen))
