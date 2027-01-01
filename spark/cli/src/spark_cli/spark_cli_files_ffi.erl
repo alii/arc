@@ -1,5 +1,6 @@
 -module(spark_cli_files_ffi).
--export([start/0, open/4, close/2, path/2, read/4, write/4, stat_open/2, truncate/3, sync/2]).
+-export([start/0, for_thread/1, give/2, take/2]).
+-export([open/4, close/2, path/2, read/4, write/4, stat_open/2, truncate/3, sync/2]).
 -export([access/2, realpath/1, stat/2, readlink/1, readdir/1, read_file/1]).
 -export([mkdir/2, rmdir/1, unlink/1, rename/2, link/2, symlink/2]).
 -export([set_mode/3, set_owner/4, set_times/4, stat_fs/1]).
@@ -25,29 +26,58 @@ start() ->
         monitor(process, Program),
         Table = ets:new(files, [protected]),
         Program ! {Started, Table},
-        serve(Table)
+        serve(Program, Table)
     end),
-    receive {Started, Table} -> {files, Files, Table} end.
+    receive {Started, Table} -> {files, Files, Table, none} end.
 
-serve(Table) ->
+%% the same files, for a thread that closes what it opened when it ends. The
+%% process that calls this is the thread
+for_thread({files, Files, Table, _}) ->
+    ok = ask(Files, {thread, self()}),
+    {files, Files, Table, self()}.
+
+%% a file that no thread closes, until one of them takes it
+give({files, Files, _, _}, Fd) -> ask(Files, {belongs, Fd, none}).
+take({files, Files, _, Thread}, Fd) -> ask(Files, {belongs, Fd, Thread}).
+
+serve(Program, Table) ->
     receive
-        {'DOWN', _, process, _, _} -> exit(kill);
-        {add, From, Ref, File} ->
-            Fd = lowest(Table, 3),
+        {'DOWN', _, process, Program, _} -> exit(kill);
+        {'DOWN', _, process, Thread, _} ->
+            [File ! {close, self(), Ref}
+             || {Fd, File, _} <- ets:match_object(Table, {'_', '_', Thread}),
+                Ref <- [make_ref()], ets:delete(Table, Fd)];
+        {thread, From, Ref, Thread} ->
+            monitor(process, Thread),
+            From ! {Ref, ok};
+        {add, From, Ref, File, Thread} ->
+            Fd = free(Table),
             link(File),
-            ets:insert(Table, {Fd, File}),
-            From ! {Ref, Fd},
-            serve(Table);
+            ets:insert(Table, {Fd, File, Thread}),
+            From ! {Ref, Fd};
+        {belongs, From, Ref, Fd, Thread} ->
+            From ! {Ref, ets:update_element(Table, Fd, {3, Thread})};
         {stdin, From, Ref, File} ->
             link(File),
-            ets:insert(Table, {0, File}),
-            From ! {Ref, ok},
-            serve(Table);
+            ets:insert(Table, {0, File, none}),
+            From ! {Ref, ok};
         {remove, From, Ref, Fd} ->
             Found = ets:take(Table, Fd),
-            From ! {Ref, Found},
-            serve(Table)
+            Fd =:= 0 andalso ets:insert(Table, {no_input}),
+            From ! {Ref, Found};
+        %% a file that closed with its thread
+        {_, _} -> ok
+    end,
+    serve(Program, Table).
+
+%% standard input's number is free once it's closed
+free(Table) ->
+    case ets:take(Table, no_input) of
+        [_] -> 0;
+        [] -> lowest(Table, 3)
     end.
+
+has_input({files, _, Table, _}) -> not ets:member(Table, no_input).
 
 lowest(Table, Fd) ->
     case ets:member(Table, Fd) of
@@ -63,9 +93,9 @@ ask(Pid, Request) ->
         {'DOWN', Ref, _, _, _} -> gone
     end.
 
-open({files, Files, _}, Path, Flags, Mode) ->
+open({files, Files, _, Thread}, Path, Flags, Mode) ->
     case start_file(Path, Flags, Mode) of
-        {ok, File} -> {ok, {number, ask(Files, {add, File})}};
+        {ok, File} -> {ok, {number, ask(Files, {add, File, Thread})}};
         {error, Reason} -> failure(Reason)
     end.
 
@@ -163,9 +193,9 @@ answer(truncate, Length, Raw, _) ->
     {ok, _} = file:position(Raw, Here),
     Result.
 
-use({files, _, Table}, Fd, Request) ->
+use({files, _, Table, _}, Fd, Request) ->
     case ets:lookup(Table, Fd) of
-        [{_, File}] ->
+        [{_, File, _}] ->
             case ask(File, Request) of
                 gone -> {error, ebadf};
                 Answer -> Answer
@@ -173,10 +203,11 @@ use({files, _, Table}, Fd, Request) ->
         [] -> {error, ebadf}
     end.
 
-close({files, Files, _}, Fd) ->
+close({files, Files, _, _} = All, Fd) ->
+    Input = has_input(All),
     case ask(Files, {remove, Fd}) of
-        [{_, File}] -> done(ask(File, {close}));
-        [] when Fd >= 0, Fd < 3 -> {ok, done};
+        [{_, File, _}] -> done(ask(File, {close}));
+        [] when Fd =:= 1; Fd =:= 2; Fd =:= 0, Input -> {ok, done};
         [] -> failure(ebadf)
     end.
 
@@ -191,8 +222,8 @@ place({some, At}) -> At.
 
 %% standard input is opened on its first read, since erlang has no raw file for
 %% it
-read({files, Files, Table} = All, 0, Length, At) ->
-    case ets:member(Table, 0) of
+read({files, Files, Table, _} = All, 0, Length, At) ->
+    case ets:member(Table, 0) orelse not has_input(All) of
         true -> read_open(All, 0, Length, At);
         false ->
             case start_input() of
@@ -259,11 +290,12 @@ write(Files, Fd, Data, At) ->
         {error, Reason} -> failure(Reason)
     end.
 
-stat_open(_, Fd) when Fd >= 0, Fd < 3 ->
-    stat("/dev/fd/" ++ integer_to_list(Fd), true);
 stat_open(Files, Fd) ->
+    Input = has_input(Files),
     case use(Files, Fd, {info}) of
         {ok, Info} -> {ok, {info, info(Info)}};
+        {error, _} when Fd =:= 1; Fd =:= 2; Fd =:= 0, Input ->
+            stat("/dev/fd/" ++ integer_to_list(Fd), true);
         {error, Reason} -> failure(Reason)
     end.
 

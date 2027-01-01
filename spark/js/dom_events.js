@@ -1637,13 +1637,32 @@ const load = internal.port(require, {
 }, {
   util: () => internal.load("internal/util/inspect"),
   "internal/perf/utils": () => ({ now: () => native.now() - startedAt.clock }),
-  "internal/deps/undici/undici": () => ({ MessageEvent, createFastMessageEvent }),
+  "internal/deps/undici/undici": () => ({
+    MessageEvent,
+    get ErrorEvent() {
+      return require("spark:websocket").ErrorEvent;
+    },
+    createFastMessageEvent,
+  }),
 });
 
 const { Event, CustomEvent, EventTarget } = load("internal/event_target");
 const { AbortController, AbortSignal } = load("internal/abort_controller");
 
 const kFast = Symbol("kFast");
+
+const unfit = (message) => new TypeError(`MessageEvent constructor: ${message}`);
+const shown = (value) =>
+  typeof value === "object" && value !== null
+    ? internal.load("internal/util/inspect").inspect(value)
+    : String(value);
+
+function mustBePort(value, name) {
+  if (value instanceof require("node:worker_threads").MessagePort) return;
+  throw unfit(
+    `Expected eventInitDict.${name} ("${shown(value)}") to be an instance of MessagePort.`,
+  );
+}
 
 class MessageEvent extends Event {
   #given;
@@ -1668,6 +1687,11 @@ class MessageEvent extends Event {
       source = null,
       ports = [],
     } = init;
+    if (source !== null) mustBePort(source, "source");
+    if (typeof ports?.[Symbol.iterator] !== "function") {
+      throw unfit(`eventInitDict.ports (${shown(ports)}) is not iterable.`);
+    }
+    for (const port of ports) mustBePort(port, "ports");
     this.#given = {
       data,
       origin: `${origin}`,

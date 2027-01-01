@@ -46,6 +46,10 @@ pub fn clean(handles: Handles) -> Nil
 @external(erlang, "spark_cli_handles_ffi", "kind")
 pub fn kind(handles: Handles, fd: Int) -> String
 
+/// gives a socket to other handles. The answer is its Number there
+@external(erlang, "spark_cli_handles_ffi", "move")
+pub fn move(from: Handles, fd: Int, to: Handles) -> Result(Answer, Failure)
+
 @external(erlang, "spark_cli_handles_ffi", "close")
 pub fn close(handles: Handles, fd: Int) -> Result(Answer, Failure)
 

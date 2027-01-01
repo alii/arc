@@ -320,6 +320,19 @@ pub fn object_builds_plain_object_test() {
   assert eval_string(ctx, "let p = point(3, 4); p.x + ',' + p.y") == "3,4"
 }
 
+pub fn an_object_s_names_can_be_numbers_test() {
+  let ctx =
+    state_with_validator("numbered", fn(v, ctx) {
+      let #(obj, ctx) = host.object(ctx, [#("42", v), #("042", v)])
+      #(Ok(obj), ctx)
+    })
+  assert eval_string(
+      ctx,
+      "let o = numbered(7); [o[42], o['42'], o['042']].join()",
+    )
+    == "7,7,7"
+}
+
 fn to_string(
   ctx: host.Context(host),
   v: JsVal,

@@ -4,12 +4,13 @@ import spark/builtin.{type Builtin, Builtin}
 import spark/js
 
 const names = [
-  "Event", "CustomEvent", "MessageEvent", "EventTarget", "AbortController",
-  "AbortSignal",
+  "Event", "CustomEvent", "MessageEvent", "ErrorEvent", "CloseEvent",
+  "EventTarget", "AbortController", "AbortSignal",
 ]
 
 /// the dom standard's event and abort interfaces as globals: Event,
-/// CustomEvent, MessageEvent, EventTarget, AbortController and AbortSignal
+/// CustomEvent, MessageEvent, ErrorEvent, CloseEvent, EventTarget,
+/// AbortController and AbortSignal
 pub fn builtin() -> Builtin(host) {
   Builtin(
     specifier: "spark:dom_events",
@@ -22,7 +23,7 @@ pub fn builtin() -> Builtin(host) {
       ]
     },
     dependencies: ["spark:internal", "spark:loop", "node:events", "node:timers"],
-    optional: ["node:worker_threads"],
+    optional: ["node:worker_threads", "spark:websocket"],
     exports: names,
     globals: names,
   )

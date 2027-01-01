@@ -1,6 +1,6 @@
 // helpers to allocate and install builtin objects
 
-import arc/bytecode/key.{named}
+import arc/bytecode/key.{canonical, named}
 import arc/internal/tree_array
 import arc/rt/call as rt_call
 import arc/rt/integrity
@@ -103,7 +103,7 @@ pub fn alloc_plain_object(
   let entries =
     list.index_map(props, fn(entry, i) {
       let #(name, value) = entry
-      #(named(name), types.plain_property(value, seq + i))
+      #(canonical(name), types.plain_property(value, seq + i))
     })
   plain_object(Ordinary, Some(object_proto), prop_map.from_list(entries))
 }

@@ -3,26 +3,48 @@
 
 -export([spawn_owner/1, byte_length/1, read/1, read_part/3, write/3,
          update/4, grow/2, make_waiter_ref/0, wait_sync/4, wait_async/4,
-         cancel/2, notify/3, take_wake/2, await_wake/1]).
+         cancel/2, notify/3, take_wake/2, await_wake/1, hold/1, let_go/1]).
 
 %% receive after rejects larger timeouts
 -define(MAX_RECV_MS, 16#FFFFFFFF).
 
 spawn_owner(Bytes) ->
     Creator = self(),
-    spawn(fun() ->
-        MRef = erlang:monitor(process, Creator),
-        loop(Bytes, [], MRef)
-    end).
+    spawn(fun() -> loop(Bytes, [], held(Creator, #{})) end).
 
-loop(Bytes, Waiters, CreatorMon) ->
+%% ends with the last process that holds the block
+loop(_Bytes, _Waiters, Holders) when Holders =:= #{} ->
+    ok;
+loop(Bytes, Waiters, Holders) ->
     receive
+        {sab, From, Ref, hold} ->
+            From ! {Ref, nil},
+            loop(Bytes, Waiters, held(From, Holders));
+        {sab, From, Ref, let_go} ->
+            From ! {Ref, nil},
+            loop(Bytes, Waiters, released(From, Holders));
         {sab, From, Ref, Req} ->
             {Reply, Bytes1, Waiters1} = handle(Req, From, Bytes, Waiters),
             From ! {Ref, Reply},
-            loop(Bytes1, Waiters1, CreatorMon);
-        {'DOWN', CreatorMon, process, _Pid, _Reason} ->
-            ok
+            loop(Bytes1, Waiters1, Holders);
+        {'DOWN', _MRef, process, Pid, _Reason} ->
+            Left = [Waiter || {Other, _, _, _} = Waiter <- Waiters, Other =/= Pid],
+            loop(Bytes, Left, maps:remove(Pid, Holders))
+    end.
+
+held(Pid, Holders) ->
+    case Holders of
+        #{Pid := {MRef, Times}} -> Holders#{Pid := {MRef, Times + 1}};
+        _ -> Holders#{Pid => {erlang:monitor(process, Pid), 1}}
+    end.
+
+released(Pid, Holders) ->
+    case Holders of
+        #{Pid := {MRef, 1}} ->
+            erlang:demonitor(MRef, [flush]),
+            maps:remove(Pid, Holders);
+        #{Pid := {MRef, Times}} -> Holders#{Pid := {MRef, Times - 1}};
+        _ -> Holders
     end.
 
 handle(length, _From, Bytes, Waiters) ->
@@ -88,6 +110,16 @@ call(Owner, Req) ->
             Reply;
         {'DOWN', MRef, process, _Pid, Reason} ->
             erlang:error({shared_array_buffer_owner_down, Reason})
+    end.
+
+%% the block may be gone already, with every process that held it
+hold(Owner) -> told(Owner, hold).
+
+let_go(Owner) -> told(Owner, let_go).
+
+told(Owner, What) ->
+    try call(Owner, What)
+    catch error:{shared_array_buffer_owner_down, _} -> nil
     end.
 
 byte_length(Owner) -> call(Owner, length).

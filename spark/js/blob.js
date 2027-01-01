@@ -8,11 +8,6 @@ const { URL } = require("node:url");
 
 internal.addLoader(shared, own);
 
-function notHere(what) {
-  const { codes } = internal.load("internal/errors");
-  return new codes.ERR_METHOD_NOT_IMPLEMENTED(what);
-}
-
 function joined(parts) {
   let size = 0;
   for (const part of parts) size += part.byteLength;
@@ -25,60 +20,139 @@ function joined(parts) {
   return all;
 }
 
-const { kClone, kDeserialize, markTransferMode } = internal.transferable;
+const stampOf = (stats) => `${stats.size}:${stats.mtimeNs}`;
 
-// a blob's bytes, in the pieces it was made from. Node reads them through a
-// reader that gives a piece at a time and then says it's done
+// some of a file, which is only read when it's asked for. The blob is no longer
+// readable once the file has changed
+class FilePart {
+  constructor(path, stamp, start, end) {
+    this.path = path;
+    this.stamp = stamp;
+    this.start = start;
+    this.end = end;
+    this.byteLength = end - start;
+  }
+
+  subarray(start, end) {
+    return new FilePart(this.path, this.stamp, this.start + start, this.start + end);
+  }
+
+  // this opens the file for each piece, so a reader that's dropped holds nothing
+  read(at, done) {
+    const fs = require("node:fs");
+    fs.open(this.path, "r", (error, fd) => {
+      if (error) return done(error);
+      const end = (error, bytes) => fs.close(fd, () => done(error, bytes));
+      fs.fstat(fd, { bigint: true }, (error, stats) => {
+        if (error) return end(error);
+        if (stampOf(stats) !== this.stamp) return end(new Error("the file has changed"));
+        const length = Math.min(pieceLength, this.byteLength - at);
+        const piece = new Uint8Array(length);
+        fs.read(fd, piece, 0, length, this.start + at, (error, count) => {
+          end(error ?? (count < length ? new Error("the file has changed") : null), piece);
+        });
+      });
+    });
+  }
+
+  readAll() {
+    const fs = require("node:fs");
+    if (stampOf(fs.statSync(this.path, { bigint: true })) !== this.stamp) {
+      throw new Error("the file has changed");
+    }
+    return fs.readFileSync(this.path).subarray(this.start, this.end);
+  }
+}
+
+const pieceLength = 65536;
+
+// a blob's bytes, as pieces in memory and parts of files. It never changes, so
+// clones share it
 class Stored {
-  constructor(pieces) {
-    markTransferMode(this, true, false);
-    this.pieces = pieces;
+  constructor(parts) {
+    this.parts = parts;
+    internal.transferable.shared.add(this);
   }
 
-  [kClone]() {
-    return { data: this.pieces, deserializeInfo: "blob:Stored" };
+  get bytes() {
+    return joined(this.parts.map((part) => (part instanceof FilePart ? part.readAll() : part)));
   }
 
-  [kDeserialize](pieces) {
-    this.pieces = pieces;
-  }
-
+  // gives a piece at a time to the callback, which gets 0 at the end, a number
+  // below 0 for a failure, and otherwise 1
   getReader() {
-    const { pieces } = this;
+    const { parts } = this;
+    let index = 0;
     let at = 0;
     return {
       pull(callback) {
-        if (at === pieces.length) callback(0);
-        else callback(1, pieces[at++].slice().buffer);
+        const part = parts[index];
+        if (part === undefined) {
+          callback(0);
+          return;
+        }
+        if (!(part instanceof FilePart)) {
+          index++;
+          callback(1, part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength));
+          return;
+        }
+        part.read(at, (error, bytes) => {
+          if (error) {
+            callback(-1);
+            return;
+          }
+          at += bytes.byteLength;
+          if (at === part.byteLength) {
+            index++;
+            at = 0;
+          }
+          callback(1, bytes.buffer);
+        });
       },
       setWakeup() {},
     };
   }
 
   slice(start, end) {
-    const pieces = [];
-    for (const piece of this.pieces) {
-      const part = piece.subarray(Math.max(start, 0), Math.max(end, 0));
-      if (part.byteLength > 0) pieces.push(part);
-      start -= piece.byteLength;
-      end -= piece.byteLength;
+    const parts = [];
+    let at = 0;
+    for (const part of this.parts) {
+      const from = Math.max(start - at, 0);
+      const to = Math.min(end - at, part.byteLength);
+      if (from < to) parts.push(part.subarray(from, to));
+      at += part.byteLength;
     }
-    return new Stored(pieces);
+    return new Stored(parts);
   }
 }
+
+internal.transferable.natives.push({
+  name: "Stored",
+  module: "spark:blob",
+  is: (value) => value instanceof Stored,
+  parts: ({ parts }) =>
+    parts.map((part) =>
+      part instanceof FilePart ? [part.path, part.stamp, part.start, part.end] : part),
+  from: (parts) =>
+    new Stored(parts.map((part) => (Array.isArray(part) ? new FilePart(...part) : part))),
+});
 
 // what URL.createObjectURL has given out
 const dataObjects = new Map();
 
 const blob = {
   createBlob(sources) {
-    const pieces = sources.flatMap((source) =>
-      source instanceof Stored ? source.pieces : source.byteLength > 0 ? [source] : [],
+    return new Stored(
+      sources.flatMap((source) => {
+        if (source instanceof Stored) return source.parts;
+        return source.byteLength === 0 ? [] : [source];
+      }),
     );
-    return new Stored(pieces);
   },
-  createBlobFromFilePath() {
-    throw notHere("a blob backed by a file");
+  createBlobFromFilePath(path) {
+    const stats = require("node:fs").statSync(path, { bigint: true });
+    const size = Number(stats.size);
+    return [new Stored([new FilePart(path, stampOf(stats), 0, size)]), size];
   },
   concat(buffers) {
     return joined(buffers).buffer;

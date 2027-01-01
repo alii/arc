@@ -65,7 +65,7 @@ const movers = [];
 const moverOf = (value) => movers.find((mover) => mover.is(value));
 
 const unsupported = "Cannot clone object of unsupported type.";
-const needsTransfer =
+const unlisted =
   "Object that needs transfer was found in message but not listed in transferList";
 
 function refused(message) {
@@ -193,9 +193,10 @@ function cloned(value, memory) {
   if (before !== undefined) return before;
 
   const mode = modeOf(value);
-  if (mode !== undefined) return clonedHost(value, mode, memory);
+  const itsKind = transferable.plain.has(value) ? "object" : kind(value);
+  if (mode !== undefined && itsKind === "object") return clonedHost(value, mode, memory);
+  if (transferable.shared.has(value)) return value;
 
-  const itsKind = kind(value);
   let copy;
   switch (itsKind) {
     case "boolean_object":
@@ -267,7 +268,13 @@ function cloned(value, memory) {
     case "object": {
       const mover = moverOf(value);
       if (mover !== undefined) {
-        throw refused(mover.check?.(value) === undefined ? needsTransfer : unsupported);
+        throw refused(mover.check?.(value) === undefined ? unlisted : unsupported);
+      }
+      const native = transferable.nativeOf(value);
+      if (native !== undefined) {
+        if (native.moves) throw refused(unlisted);
+        copy = native.from(native.parts(value));
+        break;
       }
       return clonedPlain(value, memory);
     }
@@ -278,11 +285,31 @@ function cloned(value, memory) {
   return copy;
 }
 
-function rebuilt({ data, deserializeInfo }, memory) {
-  const [file, name] = deserializeInfo.split(":");
-  const Kind = require("spark:internal").find(file)[name];
+// why the end that gets a message couldn't make what's in it, which is for that
+// end to hear
+class Unmade {
+  constructor(error) {
+    this.error = error;
+  }
+}
+
+// an object of node's own, from what its kClone or kTransfer gave
+function rebuilt(data, info) {
+  const at = info.lastIndexOf(":");
+  const file = info.slice(0, at);
+  transferable ??= require("spark:internal").transferable;
+  let found;
+  try {
+    found = require("spark:internal").find(file);
+  } catch (cause) {
+    throw new Unmade(new Error(`Missing internal module '${file}'`, { cause }));
+  }
+  const Kind = found[info.slice(at + 1)];
+  if (Kind === undefined) {
+    throw new Unmade(new Error(`Unknown deserialize spec ${info}`));
+  }
   const copy = new Kind();
-  copy[transferable.kDeserialize](cloned(data, memory));
+  copy[transferable.kDeserialize](data);
   return copy;
 }
 
@@ -292,9 +319,9 @@ function clonedHost(value, mode, memory) {
   if (mode & kCloneable) {
     const parts = value[kClone]?.();
     if (parts === undefined) return clonedPlain(value, memory);
-    copy = rebuilt(parts, memory);
+    copy = rebuilt(cloned(parts.data, memory), parts.deserializeInfo);
   } else if (mode & kTransferable) {
-    throw refused(needsTransfer);
+    throw refused(unlisted);
   } else {
     throw refused(unsupported);
   }
@@ -309,18 +336,23 @@ function clonedPlain(value, memory) {
   return copy;
 }
 
-// checks everything that is to move, then gives what to do for each before and
-// after the rest of the value is cloned
-function transferring(items, memory) {
+// checks everything that is to move. The buffers give up their bytes once the
+// whole of the value is copied, and the others have to go before that
+function moving(items) {
   const seen = new Set();
   const buffers = [];
   const others = [];
+  const ours = [];
+  const check = (item) => {
+    const problem = moverOf(item)?.check?.(item);
+    if (problem !== undefined) throw refused(problem);
+  };
   const add = (item) => {
     if (seen.has(item)) {
       throw refused(
         kind(item) === "array_buffer"
           ? "Transfer list contains duplicate ArrayBuffer"
-          : "Transfer list contains duplicate host object",
+          : `Transfer list contains duplicate ${moverOf(item)?.name ?? "host object"}`,
       );
     }
     const mode = item !== null && typeof item === "object" ? modeOf(item) : undefined;
@@ -334,56 +366,55 @@ function transferring(items, memory) {
         throw refused("Cannot transfer object of unsupported type.");
       }
       others.push(item);
-    } else if (mode !== undefined && mode & transferable.kTransferable) {
+    } else if (transferable?.nativeOf(item)?.moves) {
       others.push(item);
+    } else if (mode !== undefined && mode & transferable.kTransferable) {
+      // it lets go of what it's made of first, and is made again last
+      ours.push(item);
       for (const inner of item[transferable.kTransferList]?.() ?? []) add(inner);
+      others.push(item);
     } else {
       throw refused("Found invalid value in transferList.");
     }
     seen.add(item);
   };
-  for (const item of items) add(item);
-  const ports = [];
-  for (const item of others) {
-    const mover = moverOf(item);
-    if (mover === undefined) continue;
-    const port = mover.check?.(item);
-    if (port !== undefined) throw refused(port);
+  for (const item of items) {
+    add(item);
+    check(item);
   }
-  return {
-    ports,
-    before() {
-      // what is inside another comes after it. It can't be given away before the
-      // outer one is, and has to be there when that one is made again
-      const given = [];
-      for (const item of others) {
-        if (moverOf(item) === undefined) given.unshift([item, item[transferable.kTransfer]()]);
-      }
-      for (const item of others) {
-        const mover = moverOf(item);
-        if (mover === undefined) continue;
-        const moved = mover.move(item);
-        ports.push(moved);
-        memory.set(item, moved);
-      }
-      for (const [item, parts] of given) memory.set(item, rebuilt(parts, memory));
-    },
-    // the clone holds copies of the buffers' bytes. The originals only give
-    // them up now that the whole of it is made
-    after() {
-      for (const buffer of buffers) buffer.transfer(0);
-    },
-  };
+  // what node's own objects are made of moves after they let go of it
+  const parts = new Map(ours.map((item) => [item, item[transferable.kTransfer]()]));
+  others.forEach(check);
+  return { buffers, others, parts };
 }
 
 // the value as its receiver sees it, and the ports that moved along with it
 function clone(value, items) {
   const memory = new Map();
   if (items.length === 0) return { value: cloned(value, memory), ports: [] };
-  const { before, after, ports } = transferring(items, memory);
-  before();
+  const { buffers, others, parts } = moving(items);
+  const ports = [];
+  for (const item of others) {
+    const mover = moverOf(item);
+    const native = transferable.nativeOf(item);
+    if (native !== undefined) {
+      memory.set(item, native.from(native.parts(item)));
+    } else if (mover !== undefined) {
+      const moved = mover.move(item);
+      ports.push(moved);
+      memory.set(item, moved);
+    } else {
+      const { data, deserializeInfo } = parts.get(item);
+      try {
+        memory.set(item, rebuilt(cloned(data, memory), deserializeInfo));
+      } catch (error) {
+        if (!(error instanceof Unmade)) throw error;
+        return { value: error.error, ports: [], failed: true };
+      }
+    }
+  }
   const copy = cloned(value, memory);
-  after();
+  for (const buffer of buffers) buffer.transfer(0);
   return { value: copy, ports };
 }
 
@@ -417,7 +448,9 @@ function structuredClone(value, options) {
       'The "The value argument must be specified" argument must be specified',
     );
   }
-  return clone(value, transferList(options)).value;
+  const copy = clone(value, transferList(options));
+  if (copy.failed) throw copy.value;
+  return copy.value;
 }
 
-module.exports = { structuredClone, clone, described, inBounds, movers };
+module.exports = { structuredClone, clone, described, inBounds, movers, moverOf, modeOf, moving, rebuilt, refused, unlisted, Unmade };

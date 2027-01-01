@@ -31,9 +31,14 @@
     uncaught: (error) => ({ taken: false, error }),
     rejected: (promise, reason) => ({ taken: false, error: reason }),
     handled() {},
-    die() {},
+    die() {
+      loop.exit = () => 1;
+    },
     beforeExit() {},
     exit: () => 0,
+    // which of the program's threads this is, with the port that it hears from
+    // the one that started it at
+    thread: { id: 0, name: "", port: -1 },
     // what keeps the loop going, under node's names for it
     resources: () => sources.flatMap((source) => source.resources?.() ?? []),
     // the modules scripts can require, for node:module and process
@@ -302,9 +307,9 @@
   // what to do about errors nobody caught is up to node:process. The embedder
   // reports whatever `error` says these left untaken, then calls `die`
   function withProcess(ask) {
-    return function (...args) {
+    return function (error, more) {
       if (registry.has("node:process")) load("node:process");
-      return ask(...args);
+      return ask(error, more);
     };
   }
 

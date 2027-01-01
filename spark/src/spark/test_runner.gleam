@@ -13,6 +13,7 @@ pub fn builtin() -> Builtin(host) {
       "node:async_hooks",
       "node:process",
       "node:module",
+      "node:worker_threads",
     ],
     optional: [
       "node:assert",

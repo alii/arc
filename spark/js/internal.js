@@ -506,6 +506,7 @@ const bindings = {
         Object.prototype.propertyIsEnumerable.call(object, key),
       );
     },
+    constructSharedArrayBuffer: (length) => new SharedArrayBuffer(length),
     getPromiseDetails: (promise) => promiseDetails(promise),
     getProxyDetails(proxy, both = true) {
       const details = proxyDetails(proxy);
@@ -545,7 +546,13 @@ const bindings = {
       }
       return sites;
     },
-    isInsideNodeModules: () => false,
+    // goes by the first place that isn't one of ours
+    isInsideNodeModules(count = 10) {
+      const isTheirs = ({ scriptName }) =>
+        scriptName !== "" && !/^(node|spark):/.test(scriptName);
+      const site = internalBinding("util").getCallSites(count + 1).find(isTheirs);
+      return /[/\\]node_modules[/\\]/.test(site?.scriptName);
+    },
     isConstructor(value) {
       try {
         Reflect.construct(Object, [], value);
@@ -649,8 +656,15 @@ const bindings = {
     trace: {},
   }),
   config: () => ({
+    isDebugBuild: false,
+    openSSLIsBoringSSL: false,
+    hasOpenSSL: loop.modules.has("node:crypto"),
+    fipsMode: false,
     hasIntl: false,
+    hasTracing: false,
+    hasNodeOptions: true,
     hasInspector: false,
+    bits: 64,
     noBrowserGlobals: false,
     getDefaultLocale: () => new Intl.NumberFormat().resolvedOptions().locale,
   }),
@@ -869,7 +883,11 @@ const holders = new Map(
       "internal/dns/callback_resolver", "internal/dns/promises",
       "internal/dns/utils",
     ],
-    "node:net": ["internal/net", "internal/stream_base_commons"],
+    "node:net": [
+      "internal/blocklist", "internal/net", "internal/socketaddress",
+      "internal/stream_base_commons",
+    ],
+    "node:vm": ["vm", "internal/vm", "internal/vm/module"],
     "node:readline": [
       "internal/readline/callbacks", "internal/readline/emitKeypressEvents",
       "internal/readline/interface", "internal/readline/promises",
@@ -924,7 +942,10 @@ const holders = new Map(
       "internal/util/diff", "internal/util/parse_args/parse_args",
       "internal/util/parse_args/utils", "internal/util/throttle",
     ],
-    "node:worker_threads": ["internal/worker/io"],
+    "node:worker_threads": [
+      "internal/error_serdes", "internal/worker", "internal/worker/io",
+      "internal/worker/messaging",
+    ],
     "node:crypto": [
       "crypto", "internal/crypto/hash", "internal/crypto/hashnames",
       "internal/crypto/random", "internal/crypto/util",
@@ -933,6 +954,7 @@ const holders = new Map(
     "spark:blob": ["blob", "internal/blob", "internal/file"],
     "spark:dom_events": ["internal/abort_controller", "internal/event_target"],
     "spark:navigator": ["internal/locks", "internal/navigator"],
+    "spark:webworker": ["internal/webworker"],
   }).flatMap(([holder, ids]) => ids.map((id) => [id, holder])),
 );
 
@@ -1002,6 +1024,20 @@ function processForFiles() {
 const transferable = {
   modes: new WeakMap(),
   pinned: new WeakSet(),
+  // objects that a clone has too, for they never change or do so for both
+  shared: new WeakSet(),
+  // proxies that stand in for what is a plain object in node, like process.env
+  plain: new WeakSet(),
+  // node's objects with a native side, which c++ clones. Each has a `name`, the
+  // `module` that knows it, `is`, `parts` for what can be cloned in its place,
+  // and `from`, which makes one of those again
+  natives: [],
+  nativeOf: (value) => transferable.natives.find((one) => one.is(value)),
+  nativeNamed(name, module) {
+    const named = () => transferable.natives.find((one) => one.name === name);
+    if (named() === undefined) loop.modules.load(module);
+    return named();
+  },
   kTransferable: 1,
   kCloneable: 2,
   kClone: Symbol("messaging_clone_symbol"),
@@ -1075,6 +1111,10 @@ const shims = {
   "internal/process/execution": () => ({}),
   "internal/util/trace_sigint": () => ({
     setTraceSigInt() {
+      if (loop.thread.id !== 0) {
+        const { codes } = load("internal/errors");
+        throw new codes.ERR_WORKER_UNSUPPORTED_OPERATION("Calling util.setTraceSigInt");
+      }
       throw new (load("internal/errors").codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM)("util.setTraceSigInt()");
     },
   }),
@@ -1142,6 +1182,7 @@ const shims = {
     isKeyObject: () => false,
   }),
   "internal/v8/startup_snapshot": () => ({
+    throwIfBuildingSnapshot() {},
     namespace: {
       addSerializeCallback() {},
       addDeserializeCallback() {},
@@ -1224,11 +1265,60 @@ const optionAliases = {
   "--loader": "--experimental-loader",
 };
 
-// reads options as node's own parser does
-function parseOptions(args) {
-  const values = { __proto__: null };
+// switches that are off at first, and that a thread can have for itself
+const threadSwitches = words(`
+  allow-addons allow-child-process allow-ffi allow-fs-read allow-fs-vfs allow-fs-write
+  allow-inspector allow-net allow-openssl-store allow-wasi allow-worker build-snapshot
+  build-snapshot-config check cpu-prof disable-sigusr1 enable-source-maps entry-url
+  experimental-abortcontroller experimental-addon-modules experimental-bench
+  experimental-dtls experimental-eventsource experimental-fetch experimental-ffi
+  experimental-global-customevent experimental-global-webcrypto
+  experimental-import-meta-resolve experimental-import-text
+  experimental-inspector-network-resource experimental-json-modules experimental-modules
+  experimental-network-inspection experimental-print-required-tla experimental-quic
+  experimental-report experimental-require-module experimental-specifier-resolution
+  experimental-sqlite experimental-storage-inspection experimental-stream-iter
+  experimental-test-coverage experimental-test-module-mocks experimental-test-snapshots
+  experimental-top-level-await experimental-vfs experimental-vm-modules
+  experimental-wasi-unstable-preview1 experimental-wasm-modules experimental-web-worker
+  experimental-webstorage experimental-worker experimental-worker-inspection
+  expose-internals extra-info-on-fatal-exception force-async-hooks-checks
+  force-context-aware force-node-api-uncaught-exceptions-policy frozen-intrinsics heap-prof
+  http-parser insecure-http-parser inspect inspect-brk inspect-brk-node inspect-wait
+  interactive max-old-space-size-percentage napi-modules pending-deprecation permission
+  permission-audit preserve-symlinks preserve-symlinks-main print prof-process
+  report-exclude-env report-exclude-network report-on-signal report-signal
+  report-uncaught-exception strip-types test test-coverage-include-all test-force-exit
+  test-only test-randomize test-udp-no-try-send test-update-snapshots throw-deprecation
+  tls-max-v1.2 tls-max-v1.3 tls-min-v1.0 tls-min-v1.1 tls-min-v1.2 tls-min-v1.3
+  trace-deprecation trace-env trace-env-js-stack trace-env-native-stack trace-exit
+  trace-promises trace-sync-io trace-tls trace-uncaught trace-warnings track-heap-objects
+  use-env-proxy use-system-ca verify-base-objects watch watch-preserve-output
+  worker-snapshot
+`);
+// and the options that all of a program's threads have in common
+const sharedOptions = words(`
+  abort-on-uncaught-exception debug disable-proto disallow-code-generation-from-strings
+  enable-etw-stack-walking enable-fips expose-gc force-fips harmony-shadow-realm
+  icu-data-dir interpreted-frames-native-stack jitless max-heap-size max-old-space-size
+  max-semi-space-size node-snapshot openssl-config openssl-legacy-provider
+  openssl-shared-config perf-basic-prof perf-basic-prof-only-functions perf-prof
+  perf-prof-unwinding-info prof report-compact report-dir report-filename
+  report-on-fatalerror secure-heap secure-heap-min security-revert stack-trace-limit title
+  tls-cipher-list trace-event-categories trace-event-file-pattern trace-sigint
+  use-bundled-ca use-openssl-ca v8-options v8-pool-size version zero-fill-buffers
+`);
+
+function words(text) {
+  return new Set(text.match(/\S+/g).map((name) => `--${name}`));
+}
+
+// reads options as node's own parser does. `take` gets each one's name, its
+// value, what was written, and whether a value is missing
+function eachOption(args, take) {
   for (let i = 0; i < args.length; i++) {
-    let name = args[i];
+    const written = args[i];
+    let name = written;
     let value;
     const equals = name.startsWith("--") ? name.indexOf("=") : -1;
     if (equals !== -1) {
@@ -1238,30 +1328,76 @@ function parseOptions(args) {
     if (name.startsWith("--")) name = "--" + name.slice(2).replaceAll("_", "-");
     name = optionAliases[name] ?? name;
     if (name === "-pe" || (name === "--print" && /^[^-]/.test(args[i + 1] ?? ""))) {
-      values["--print"] = true;
+      take("--print", true, written);
       name = "--eval";
     }
     if (name.startsWith("--no-")) {
       const turnedOff = "--" + name.slice(5);
-      values[optionAliases[turnedOff] ?? turnedOff] = false;
+      take(optionAliases[turnedOff] ?? turnedOff, false, written);
       continue;
     }
     const initial = optionDefaults[name];
     if (initial === undefined || typeof initial === "boolean") {
-      values[name] = true;
+      take(name, name === "--force-fips" ? value ?? true : true, written);
       continue;
     }
-    value ??= args[++i] ?? "";
-    if (Array.isArray(initial)) {
-      (values[name] ??= []).push(value);
-    } else {
-      values[name] = typeof initial === "number" ? Number(value) : value;
-    }
+    value ??= args[++i];
+    take(name, typeof initial === "number" ? Number(value) : value ?? "", written, value === undefined);
   }
+}
+
+function parseOptions(args) {
+  const values = { __proto__: null };
+  eachOption(args, (name, value, written, isMissing) => {
+    if (isMissing) values["[missing]"] = written;
+    if (Array.isArray(optionDefaults[name])) (values[name] ??= []).push(value);
+    else values[name] = value;
+  });
   return values;
 }
 
+const isOption = (name) => name in optionDefaults || threadSwitches.has(name);
+
+// what's wrong with options for a new thread. Only its environment may have the
+// ones that it can't have for itself
+function refusedOptions(args, fromEnv = false) {
+  const refused = [];
+  eachOption(args, (name, value, written, isMissing) => {
+    if (isMissing) refused.push(`${written} requires an argument`);
+    else if (!(sharedOptions.has(name) ? fromEnv : isOption(name))) refused.push(written);
+  });
+  return refused;
+}
+
+// the options of ours that a new thread has whatever it's given
+function sharedWithThreads() {
+  getOptionValue("--test");
+  return Object.entries(givenOptions).filter(([name]) => sharedOptions.has(name));
+}
+
+function takeShared(options) {
+  getOptionValue("--test");
+  Object.assign(givenOptions, Object.fromEntries(options));
+}
+
 let givenOptions;
+
+// the options in NODE_OPTIONS, where quotes keep spaces and a backslash keeps what
+// comes after it within them
+function optionsOf(text = "") {
+  const words = text.match(/(?:"(?:\\[^]|[^"\\])*"?|[^" ])+/g) ?? [];
+  return words.map((word) =>
+    word.replace(/"((?:\\[^]|[^"\\])*)"?/g, (_, quoted) => quoted.replace(/\\([^])/g, "$1")),
+  );
+}
+
+// variables that turn an option on with "1"
+const optionVariables = {
+  NODE_PENDING_DEPRECATION: "--pending-deprecation",
+  NODE_PRESERVE_SYMLINKS: "--preserve-symlinks",
+  NODE_PRESERVE_SYMLINKS_MAIN: "--preserve-symlinks-main",
+  NODE_USE_SYSTEM_CA: "--use-system-ca",
+};
 
 // the options that were given, as they'd be written on a command line
 function getOptionsAsFlagsFromBinding() {
@@ -1276,8 +1412,13 @@ function getOptionsAsFlagsFromBinding() {
 function getOptionValue(name) {
   if (givenOptions === undefined) {
     const real = optional("node:process");
-    const fromEnv = real?.env?.NODE_OPTIONS?.match(/\S+/g) ?? [];
-    givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
+    const turnedOn = Object.keys(optionVariables).filter((name) => real?.env?.[name] === "1");
+    const fromEnv = optionsOf(real?.env?.NODE_OPTIONS);
+    givenOptions = parseOptions([
+      ...turnedOn.map((name) => optionVariables[name]),
+      ...fromEnv,
+      ...(real?.execArgv ?? []),
+    ]);
   }
   if (name.startsWith("--no-")) return !getOptionValue("--" + name.slice(5));
   if (name === "[has_test_random_seed]") return "--test-random-seed" in givenOptions;
@@ -8913,6 +9054,120 @@ function within(require, specifier) {
   };
 }
 
+// goes on once a native's promise is settled, whatever the script did to
+// promises
+const { then } = Promise.prototype;
+function whenDone(promise, next, failed) {
+  Object.defineProperty(promise, "constructor", { value: undefined });
+  Reflect.apply(then, promise, [next, failed]);
+}
+
+// something that threads have in common, as JSON in memory that they share. Ahead
+// of it come a lock, a count of its changes and its length. `value` is what it
+// is in this thread, and anyone may have changed it until `read` or `change`
+class SharedValue {
+  #header;
+  #seen;
+  #text;
+
+  // with no memory of another thread's, others get it from this one
+  constructor(memory, value, onValue = () => {}) {
+    this.value = value;
+    this.onValue = onValue;
+    this.memory = memory ?? new SharedArrayBuffer(12, { maxByteLength: 1 << 26 });
+    this.#header = new Int32Array(this.memory, 0, 3);
+    if (memory === undefined) this.#locked(() => this.#write());
+  }
+
+  #locked(run) {
+    const header = this.#header;
+    while (Atomics.compareExchange(header, 0, 0, 1) !== 0) {
+      // the thread that has it may have ended
+      if (Atomics.wait(header, 0, 1, 1000) === "timed-out") break;
+    }
+    try {
+      return run();
+    } finally {
+      Atomics.store(header, 0, 0);
+      Atomics.notify(header, 0, 1);
+    }
+  }
+
+  #bytes(size) {
+    return loop.modules.load("node:buffer").Buffer.from(this.memory, 12, size);
+  }
+
+  #update() {
+    const header = this.#header;
+    if (header[1] === this.#seen) return;
+    this.#seen = header[1];
+    this.#text = `${this.#bytes(header[2])}`;
+    this.value = JSON.parse(this.#text);
+    this.onValue(this.value);
+  }
+
+  #write() {
+    const text = JSON.stringify(this.value);
+    if (text === this.#text) return;
+    this.#text = text;
+    const size = loop.modules.load("node:buffer").Buffer.byteLength(text);
+    if (size + 12 > this.memory.byteLength) this.memory.grow(size + 12);
+    this.#bytes(size).write(text);
+    this.#header[2] = size;
+    this.#seen = Atomics.add(this.#header, 1, 1) + 1;
+    Atomics.notify(this.#header, 1);
+  }
+
+  read() {
+    if (Atomics.load(this.#header, 1) !== this.#seen) this.#locked(() => this.#update());
+    return this.value;
+  }
+
+  change(update) {
+    return this.#locked(() => {
+      this.#update();
+      const result = update(this.value);
+      this.#write();
+      return result;
+    });
+  }
+
+  // is settled once it's another than what this thread has seen
+  changed() {
+    return Promise.resolve(Atomics.waitAsync(this.#header, 1, this.#seen).value);
+  }
+}
+
+// the web locks that threads hold and ask for, oldest first, each with the
+// thread that it's of and the ones that started that, as in "0/2/"
+const locks = {
+  thread: "0/",
+  table: { held: [], pending: [] },
+  shared: undefined,
+  // node:navigator has to hear once there are other threads
+  onShared() {},
+  read: () => (locks.shared === undefined ? locks.table : locks.shared.read()),
+  change: (update) =>
+    locks.shared === undefined ? update(locks.table) : locks.shared.change(update),
+  // the memory for another thread, or from there
+  share(memory) {
+    if (locks.shared === undefined) {
+      locks.shared = new SharedValue(memory, locks.table);
+      locks.onShared();
+    }
+    return locks.shared.memory;
+  },
+  // once a thread has ended, so have the ones that it started
+  drop(id) {
+    const ended = `${locks.thread}${id}/`;
+    const isLeft = (lock) => !lock.thread.startsWith(ended);
+    locks.change((table) => {
+      table.held = table.held.filter(isLeft);
+      table.pending = table.pending.filter(isLeft);
+    });
+  },
+};
+
 function addBinding(name, make) {
   madeBindings.delete(name);
   bindings[name] = make;
@@ -8932,5 +9187,16 @@ module.exports = {
   primordials,
   internalBinding,
   errnoOf,
+  getOptionValue,
+  optionsOf,
+  refusedOptions,
+  sharedWithThreads,
+  takeShared,
+  get thread() {
+    return loop.thread;
+  },
+  whenDone,
+  SharedValue,
+  locks,
   process: processForFiles,
 };

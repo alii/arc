@@ -66,7 +66,7 @@ fn run(arguments: List(String)) -> Result(Nil, CliError) {
         kill:,
         exit: stop,
       )
-      |> program.run(Some(program.compiled()), _)
+      |> program.run(fn() { Some(program.compiled()) }, _)
       |> result.map_error(ProgramFailed)
     }
   }

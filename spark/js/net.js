@@ -1,20 +1,13 @@
 "use strict";
 
-// node's net over the sockets of spark:handles, and by hand: isIP and friends,
+// node's net over the sockets of spark:handles, and by hand what c++ does for
 // SocketAddress and BlockList. Addresses are parsed and printed as libuv's
-// inet_pton and inet_ntop, and the matching rules are node's own
+// inet_pton and inet_ntop do
 
-const {
-  error,
-  rangeError,
-  invalidArgType,
-  invalidArgValue,
-  outOfRange,
-  determineSpecificType,
-  validateArray,
-  validateObject,
-  validateString,
-} = require("spark:errors");
+const { error } = require("spark:errors");
+
+const internal = require("spark:internal");
+const { transferable } = internal;
 
 const v4Seg = "(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])";
 const v4Str = `(?:${v4Seg}\\.){3}${v4Seg}`;
@@ -95,7 +88,8 @@ function hexValue(ch) {
 // from a '%' on
 function parseIPv6(text) {
   const zone = text.indexOf("%");
-  if (zone !== -1) text = text.slice(0, zone);
+  // libuv has room for 39 characters before a zone
+  if (zone !== -1) text = text.slice(0, Math.min(zone, 39));
   const bytes = [];
   let gap = -1;
   let i = 0;
@@ -290,454 +284,146 @@ function inNetwork(address, network, prefix) {
   return prefixMatches(address.bytes.slice(12), network.bytes, prefix);
 }
 
-function invalidAddress() {
-  return error("ERR_INVALID_ADDRESS", "Invalid socket address");
-}
+const addressKey = ({ family, bytes }) => `${family} ${bytes.join(".")}`;
 
-function validatePort(port, name = "Port", allowZero = true) {
-  if (
-    (typeof port !== "number" && typeof port !== "string") ||
-    (typeof port === "string" && port.trim().length === 0) ||
-    +port !== +port >>> 0 ||
-    port > 0xffff ||
-    (port === 0 && !allowZero)
-  ) {
-    const operator = allowZero ? ">=" : ">";
-    throw rangeError(
-      "ERR_SOCKET_BAD_PORT",
-      `${name} should be ${operator} 0 and < 65536. Received ${determineSpecificType(port)}.`,
-    );
-  }
-  return port | 0;
-}
-
-function validateUint32(value, name, positive = false) {
-  if (typeof value !== "number") throw invalidArgType(name, "number", value);
-  if (!Number.isInteger(value)) throw outOfRange(name, "an integer", value);
-  const min = positive ? 1 : 0;
-  const max = 4294967295;
-  if (value < min || value > max) {
-    throw outOfRange(name, `>= ${min} && <= ${max}`, value);
-  }
-}
-
-function validateInt32(value, name, min = -2147483648, max = 2147483647) {
-  if (typeof value !== "number") throw invalidArgType(name, "number", value);
-  if (!Number.isInteger(value)) throw outOfRange(name, "an integer", value);
-  if (value < min || value > max) {
-    throw outOfRange(name, `>= ${min} && <= ${max}`, value);
-  }
-}
-
-const kSocketAddressHandle = Symbol("kHandle");
-
-class SocketAddress {
-  static isSocketAddress(value) {
-    return value?.[kSocketAddressHandle] !== undefined;
-  }
-
-  constructor(options = {}) {
-    validateObject(options, "options");
-    let { family = "ipv4" } = options;
-    const {
-      address = family === "ipv4" ? "127.0.0.1" : "::",
-      port = 0,
-      flowlabel = 0,
-    } = options;
-
-    let type;
-    if (typeof family?.toLowerCase === "function") {
-      family = family.toLowerCase();
+class AddressHandle {
+  constructor(address, port, family, flowlabel) {
+    const bytes = parseAddress(address, family);
+    if (bytes === undefined) {
+      throw error("ERR_INVALID_ADDRESS", "Invalid socket address");
     }
-    switch (family) {
-      case "ipv4":
-        type = AF_INET;
-        break;
-      case "ipv6":
-        type = AF_INET6;
-        break;
-      default:
-        throw invalidArgValue("options.family", options.family);
-    }
-
-    validateString(address, "options.address");
-    validatePort(port, "options.port");
-    validateUint32(flowlabel, "options.flowlabel", false);
-
-    const bytes = parseAddress(address, type);
-    if (bytes === undefined) throw invalidAddress();
-    this[kSocketAddressHandle] = {
-      family: type,
-      bytes,
-      port: port | 0,
-      flowlabel: type === AF_INET6 ? flowlabel | 0 : 0,
-    };
+    this.parts = { family, bytes, port, flowlabel: family === AF_INET6 ? flowlabel : 0 };
   }
 
-  get address() {
-    return formatAddress(this[kSocketAddressHandle]);
+  static from(parts) {
+    return Object.assign(Object.create(AddressHandle.prototype), { parts });
   }
 
-  get port() {
-    return this[kSocketAddressHandle].port;
-  }
-
-  get family() {
-    return this[kSocketAddressHandle].family === AF_INET ? "ipv4" : "ipv6";
-  }
-
-  get flowlabel() {
-    return this[kSocketAddressHandle].flowlabel;
-  }
-
-  toJSON() {
-    return {
-      address: this.address,
-      port: this.port,
-      family: this.family,
-      flowlabel: this.flowlabel,
-    };
-  }
-
-  // node reads the input as a url, which we can't do here yet
-  static parse(input) {
-    validateString(input, "input");
-    throw error(
-      "ERR_METHOD_NOT_IMPLEMENTED",
-      "The parse() method is not implemented",
-    );
-  }
-}
-
-function parseCIDR(cidr) {
-  validateString(cidr, "cidr");
-  const slash = cidr.lastIndexOf("/");
-  if (slash === -1) {
-    throw invalidArgValue(
-      "cidr",
-      cidr,
-      'must contain a prefix length (e.g. "10.0.0.0/8")',
-    );
-  }
-  const address = cidr.slice(0, slash);
-  const prefixStr = cidr.slice(slash + 1);
-  const prefix = Number.parseInt(prefixStr, 10);
-  if (Number.isNaN(prefix) || `${prefix}` !== prefixStr) {
-    throw invalidArgValue(
-      "cidr",
-      cidr,
-      "prefix length must be a valid integer",
-    );
-  }
-  const family = address.includes(":") ? "ipv6" : "ipv4";
-  return { address, prefix, family };
-}
-
-function addressKey(handle) {
-  return `${handle.family} ${handle.bytes.join(".")}`;
-}
-
-function toHandle(value, name, family) {
-  if (SocketAddress.isSocketAddress(value)) return value;
-  validateString(value, name);
-  validateString(family, "family");
-  return new SocketAddress({ address: value, family });
-}
-
-function validatePrefix(network, prefix) {
-  switch (network.family) {
-    case "ipv4":
-      validateInt32(prefix, "prefix", 0, 32);
-      break;
-    case "ipv6":
-      validateInt32(prefix, "prefix", 0, 128);
-      break;
-  }
-}
-
-const kHandle = Symbol("kHandle");
-
-class BlockList {
-  constructor() {
-    // addresses by key, then subnets, then ranges, each newest first
-    this[kHandle] = { addresses: new Map(), subnets: [], ranges: [] };
-  }
-
-  static isBlockList(value) {
-    return value?.[kHandle] !== undefined;
-  }
-
-  static PRIVATE_RANGES = Object.freeze([
-    "10.0.0.0/8",
-    "172.16.0.0/12",
-    "192.168.0.0/16",
-    "127.0.0.0/8",
-    "::1/128",
-    "169.254.0.0/16",
-    "fe80::/10",
-    "fc00::/7",
-  ]);
-
-  addAddress(address, family = "ipv4") {
-    address = toHandle(address, "address", family);
-    const handle = address[kSocketAddressHandle];
-    const { addresses } = this[kHandle];
-    const key = addressKey(handle);
-    addresses.delete(key);
-    addresses.set(key, handle);
-  }
-
-  addAddresses(addresses, family = "ipv4") {
-    validateArray(addresses, "addresses");
-    validateString(family, "family");
-    const handles = [];
-    for (let i = 0; i < addresses.length; i++) {
-      let address = addresses[i];
-      if (!SocketAddress.isSocketAddress(address)) {
-        validateString(address, `addresses[${i}]`);
-        address = new SocketAddress({ address, family });
-      }
-      handles.push(address[kSocketAddressHandle]);
-    }
-    for (const handle of handles) {
-      const key = addressKey(handle);
-      this[kHandle].addresses.delete(key);
-      this[kHandle].addresses.set(key, handle);
-    }
-  }
-
-  addRange(start, end, family = "ipv4") {
-    start = toHandle(start, "start", family);
-    end = toHandle(end, "end", family);
-    const from = start[kSocketAddressHandle];
-    const to = end[kSocketAddressHandle];
-    if (compare(from, to) === 1) {
-      throw invalidArgValue("start", start, "must come before end");
-    }
-    this[kHandle].ranges.unshift({ start: from, end: to });
-  }
-
-  addSubnet(network, prefix, family = "ipv4") {
-    network = toHandle(network, "network", family);
-    validatePrefix(network, prefix);
-    prefix += 0;
-    this[kHandle].subnets.unshift({
-      network: network[kSocketAddressHandle],
-      prefix,
+  detail(into) {
+    const { family, port, flowlabel } = this.parts;
+    return Object.assign(into, {
+      address: formatAddress(this.parts),
+      port,
+      family,
+      flowlabel,
     });
   }
 
-  addCIDR(cidr) {
-    const { address, prefix, family } = parseCIDR(cidr);
-    this.addSubnet(address, prefix, family);
+  flowlabel() {
+    return this.parts.flowlabel;
+  }
+}
+
+class BlockListHandle {
+  // addresses by key, then subnets and ranges, each newest first
+  constructor(rules = { addresses: new Map(), subnets: [], ranges: [] }) {
+    this.parts = rules;
+    // what's added to a clone in the same thread is added to both
+    transferable.shared.add(this);
   }
 
-  addCIDRs(cidrs) {
-    validateArray(cidrs, "cidrs");
-    const parsed = [];
-    for (let i = 0; i < cidrs.length; i++) {
-      validateString(cidrs[i], `cidrs[${i}]`);
-      parsed.push(parseCIDR(cidrs[i]));
-    }
-    for (let i = 0; i < parsed.length; i++) {
-      const { address, prefix, family } = parsed[i];
-      this.addSubnet(address, prefix, family);
-    }
+  addAddress({ parts }) {
+    const key = addressKey(parts);
+    this.parts.addresses.delete(key);
+    this.parts.addresses.set(key, parts);
   }
 
-  removeAddress(address, family = "ipv4") {
-    address = toHandle(address, "address", family);
-    this[kHandle].addresses.delete(addressKey(address[kSocketAddressHandle]));
+  addAddresses(addresses) {
+    for (const address of addresses) this.addAddress(address);
   }
 
-  removeRange(start, end, family = "ipv4") {
-    start = toHandle(start, "start", family);
-    end = toHandle(end, "end", family);
-    const from = addressKey(start[kSocketAddressHandle]);
-    const to = addressKey(end[kSocketAddressHandle]);
-    const { ranges } = this[kHandle];
+  addRange({ parts: start }, { parts: end }) {
+    if (compare(start, end) === 1) return false;
+    this.parts.ranges.unshift({ start, end });
+  }
+
+  addSubnet({ parts: network }, prefix) {
+    this.parts.subnets.unshift({ network, prefix });
+  }
+
+  removeAddress({ parts }) {
+    this.parts.addresses.delete(addressKey(parts));
+  }
+
+  removeRange({ parts: from }, { parts: to }) {
+    const { ranges } = this.parts;
     const at = ranges.findIndex(
-      (range) => addressKey(range.start) === from && addressKey(range.end) === to,
+      ({ start, end }) =>
+        addressKey(start) === addressKey(from) && addressKey(end) === addressKey(to),
     );
     if (at !== -1) ranges.splice(at, 1);
   }
 
-  removeSubnet(network, prefix, family = "ipv4") {
-    network = toHandle(network, "network", family);
-    validatePrefix(network, prefix);
-    prefix += 0;
-    const key = addressKey(network[kSocketAddressHandle]);
-    const { subnets } = this[kHandle];
+  removeSubnet({ parts }, prefix) {
+    const { subnets } = this.parts;
     const at = subnets.findIndex(
-      (subnet) => addressKey(subnet.network) === key && subnet.prefix === prefix,
+      (subnet) => addressKey(subnet.network) === addressKey(parts) && subnet.prefix === prefix,
     );
     if (at !== -1) subnets.splice(at, 1);
   }
 
-  removeCIDR(cidr) {
-    const { address, prefix, family } = parseCIDR(cidr);
-    this.removeSubnet(address, prefix, family);
+  check({ parts }) {
+    const { addresses, subnets, ranges } = this.parts;
+    for (const rule of addresses.values()) {
+      if (isMatch(rule, parts)) return true;
+    }
+    return (
+      subnets.some(({ network, prefix }) => inNetwork(parts, network, prefix)) ||
+      ranges.some(({ start, end }) => compare(parts, start) >= 0 && compare(parts, end) <= 0)
+    );
   }
 
-  check(address, family = "ipv4") {
-    let handle;
-    if (!SocketAddress.isSocketAddress(address)) {
-      validateString(address, "address");
-      validateString(family, "family");
-      let af;
-      if (family === "ipv4" || family === "IPv4") {
-        af = AF_INET;
-      } else if (family === "ipv6" || family === "IPv6") {
-        af = AF_INET6;
-      } else {
-        af = family.toLowerCase() === "ipv4" ? AF_INET : AF_INET6;
-      }
-      const bytes = parseAddress(address, af);
-      if (bytes === undefined) return false;
-      handle = { family: af, bytes };
-    } else {
-      handle = address[kSocketAddressHandle];
-    }
-    const { addresses, subnets, ranges } = this[kHandle];
-    for (const rule of addresses.values()) {
-      if (isMatch(rule, handle)) return true;
-    }
-    for (const { network, prefix } of subnets) {
-      if (inNetwork(handle, network, prefix)) return true;
-    }
-    for (const { start, end } of ranges) {
-      const low = compare(handle, start);
-      const high = compare(handle, end);
-      if (low !== undefined && high !== undefined && low >= 0 && high <= 0) {
-        return true;
-      }
-    }
-    return false;
+  checkString(address, family) {
+    const bytes = parseAddress(address, family);
+    return bytes !== undefined && this.check({ parts: { family, bytes } });
+  }
+
+  getRules() {
+    const { addresses, subnets, ranges } = this.parts;
+    const shown = (parts) => `${familyName(parts)} ${formatAddress(parts)}`;
+    return [
+      ...[...addresses.values()].reverse().map((parts) => `Address: ${shown(parts)}`),
+      ...subnets.map(({ network, prefix }) => `Subnet: ${shown(network)}/${prefix}`),
+      ...ranges.map(({ start, end }) => `Range: ${shown(start)}-${formatAddress(end)}`),
+    ];
+  }
+
+  getSize() {
+    const { addresses, subnets, ranges } = this.parts;
+    return addresses.size + subnets.length + ranges.length;
   }
 
   clear() {
-    this[kHandle] = { addresses: new Map(), subnets: [], ranges: [] };
-  }
-
-  #parseIPInfo(data) {
-    for (const item of data) {
-      if (item.includes("IPv4")) {
-        const subnetMatch = item.match(
-          /Subnet: IPv4 (\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})/,
-        );
-        if (subnetMatch) {
-          const { 1: network, 2: prefix } = subnetMatch;
-          this.addSubnet(network, Number.parseInt(prefix));
-          continue;
-        }
-        const addressMatch = item.match(
-          /Address: IPv4 (\d{1,3}(?:\.\d{1,3}){3})/,
-        );
-        if (addressMatch) {
-          const { 1: address } = addressMatch;
-          this.addAddress(address);
-          continue;
-        }
-
-        const rangeMatch = item.match(
-          /Range: IPv4 (\d{1,3}(?:\.\d{1,3}){3})-(\d{1,3}(?:\.\d{1,3}){3})/,
-        );
-        if (rangeMatch) {
-          const { 1: start, 2: end } = rangeMatch;
-          this.addRange(start, end);
-          continue;
-        }
-      }
-      // IPv6 parsing with support for compressed addresses
-      if (item.includes("IPv6")) {
-        // IPv6 subnet pattern: supports both full and compressed formats
-        const ipv6SubnetMatch = item.match(
-          /Subnet: IPv6 ([0-9a-fA-F:.]{1,45})\/([0-9]{1,3})/i,
-        );
-        if (ipv6SubnetMatch) {
-          const { 1: network, 2: prefix } = ipv6SubnetMatch;
-          this.addSubnet(network, Number.parseInt(prefix), "ipv6");
-          continue;
-        }
-
-        const ipv6AddressMatch = item.match(
-          /Address: IPv6 ([0-9a-fA-F:.]{1,45})/i,
-        );
-        if (ipv6AddressMatch) {
-          const { 1: address } = ipv6AddressMatch;
-          this.addAddress(address, "ipv6");
-          continue;
-        }
-
-        const ipv6RangeMatch = item.match(
-          /Range: IPv6 ([0-9a-fA-F:.]{1,45})-([0-9a-fA-F:.]{1,45})/i,
-        );
-        if (ipv6RangeMatch) {
-          const { 1: start, 2: end } = ipv6RangeMatch;
-          this.addRange(start, end, "ipv6");
-          continue;
-        }
-      }
-    }
-  }
-
-  toJSON() {
-    return this.rules;
-  }
-
-  fromJSON(data) {
-    // The data argument must be a string, or an array of strings that
-    // is JSON parseable.
-    if (Array.isArray(data)) {
-      for (const n of data) {
-        if (typeof n !== "string") {
-          throw invalidArgType("data", ["string", "string[]"], data);
-        }
-      }
-    } else if (typeof data !== "string") {
-      throw invalidArgType("data", ["string", "string[]"], data);
-    } else {
-      data = JSON.parse(data);
-      if (!Array.isArray(data)) {
-        throw invalidArgType("data", ["string", "string[]"], data);
-      }
-      for (const n of data) {
-        if (typeof n !== "string") {
-          throw invalidArgType("data", ["string", "string[]"], data);
-        }
-      }
-    }
-
-    this.#parseIPInfo(data);
-  }
-
-  get rules() {
-    const { addresses, subnets, ranges } = this[kHandle];
-    const rules = [];
-    for (const handle of [...addresses.values()].reverse()) {
-      rules.push(`Address: ${familyName(handle)} ${formatAddress(handle)}`);
-    }
-    for (const { network, prefix } of subnets) {
-      rules.push(
-        `Subnet: ${familyName(network)} ${formatAddress(network)}/${prefix}`,
-      );
-    }
-    for (const { start, end } of ranges) {
-      rules.push(
-        `Range: ${familyName(start)} ${formatAddress(start)}-${formatAddress(end)}`,
-      );
-    }
-    return rules;
-  }
-
-  get size() {
-    const { addresses, subnets, ranges } = this[kHandle];
-    return addresses.size + subnets.length + ranges.length;
+    this.parts.addresses.clear();
+    this.parts.subnets.length = 0;
+    this.parts.ranges.length = 0;
   }
 }
 
+internal.addBinding("block_list", () => ({
+  SocketAddress: AddressHandle,
+  BlockList: BlockListHandle,
+  AF_INET,
+  AF_INET6,
+}));
+transferable.natives.push(
+  {
+    name: "SocketAddress",
+    module: "node:net",
+    is: (value) => value instanceof AddressHandle,
+    parts: ({ parts }) => parts,
+    from: AddressHandle.from,
+  },
+  {
+    name: "BlockList",
+    module: "node:net",
+    is: (value) => value instanceof BlockListHandle,
+    parts: ({ parts }) => parts,
+    from: (parts) => new BlockListHandle(parts),
+  },
+);
+
 const handles = require("spark:handles");
-const internal = require("spark:internal");
 
 const load = internal.port(require, {
   "net": function (module, exports, require, process, primordials, internalBinding) {
@@ -3480,6 +3166,605 @@ const load = internal.port(require, {
     };
   },
 
+  "internal/blocklist": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayIsArray,
+      Boolean,
+      JSONParse,
+      NumberIsNaN,
+      NumberParseInt,
+      ObjectFreeze,
+      ObjectSetPrototypeOf,
+      StringPrototypeIncludes,
+      StringPrototypeLastIndexOf,
+      StringPrototypeSlice,
+      StringPrototypeToLowerCase,
+      Symbol,
+    } = primordials;
+
+    const {
+      BlockList: BlockListHandle,
+      AF_INET,
+      AF_INET6,
+    } = internalBinding('block_list');
+
+    const {
+      customInspectSymbol: kInspect,
+    } = require('internal/util');
+
+    const {
+      SocketAddress,
+      kHandle: kSocketAddressHandle,
+    } = require('internal/socketaddress');
+
+    const {
+      markTransferMode,
+      kClone,
+      kDeserialize,
+    } = require('internal/worker/js_transferable');
+
+    const { inspect } = require('internal/util/inspect');
+
+    const kHandle = Symbol('kHandle');
+    const { owner_symbol } = internalBinding('symbols');
+
+    const {
+      ERR_INVALID_ARG_VALUE,
+      ERR_INVALID_ARG_TYPE,
+    } = require('internal/errors').codes;
+
+    const { validateArray, validateInt32, validateString } = require('internal/validators');
+
+    function parseCIDR(cidr) {
+      validateString(cidr, 'cidr');
+      const slash = StringPrototypeLastIndexOf(cidr, '/');
+      if (slash === -1) {
+        throw new ERR_INVALID_ARG_VALUE('cidr', cidr, 'must contain a prefix length (e.g. "10.0.0.0/8")');
+      }
+      const address = StringPrototypeSlice(cidr, 0, slash);
+      const prefixStr = StringPrototypeSlice(cidr, slash + 1);
+      const prefix = NumberParseInt(prefixStr, 10);
+      if (NumberIsNaN(prefix) || `${prefix}` !== prefixStr) {
+        throw new ERR_INVALID_ARG_VALUE('cidr', cidr, 'prefix length must be a valid integer');
+      }
+      const family = StringPrototypeIncludes(address, ':') ? 'ipv6' : 'ipv4';
+      return { address, prefix, family };
+    }
+
+    class BlockList {
+      constructor() {
+        markTransferMode(this, true, false);
+        this[kHandle] = new BlockListHandle();
+        this[kHandle][owner_symbol] = this;
+      }
+
+      static isBlockList(value) {
+        return value?.[kHandle] !== undefined;
+      }
+
+      static PRIVATE_RANGES = ObjectFreeze([
+
+        '10.0.0.0/8',
+        '172.16.0.0/12',
+        '192.168.0.0/16',
+
+        '127.0.0.0/8',
+        '::1/128',
+
+        '169.254.0.0/16',
+        'fe80::/10',
+
+        'fc00::/7',
+      ]);
+
+      [kInspect](depth, options) {
+        if (depth < 0)
+          return this;
+
+        const opts = {
+          ...options,
+          depth: options.depth == null ? null : options.depth - 1,
+        };
+
+        return `BlockList ${inspect({
+          rules: this.rules,
+        }, opts)}`;
+      }
+
+      addAddress(address, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(address)) {
+          validateString(address, 'address');
+          validateString(family, 'family');
+          address = new SocketAddress({
+            address,
+            family,
+          });
+        }
+        this[kHandle].addAddress(address[kSocketAddressHandle]);
+      }
+
+      addAddresses(addresses, family = 'ipv4') {
+        validateArray(addresses, 'addresses');
+        validateString(family, 'family');
+        const handles = [];
+        for (let i = 0; i < addresses.length; i++) {
+          let address = addresses[i];
+          if (!SocketAddress.isSocketAddress(address)) {
+            validateString(address, `addresses[${i}]`);
+            address = new SocketAddress({ address, family });
+          }
+          handles.push(address[kSocketAddressHandle]);
+        }
+        this[kHandle].addAddresses(handles);
+      }
+
+      addRange(start, end, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(start)) {
+          validateString(start, 'start');
+          validateString(family, 'family');
+          start = new SocketAddress({
+            address: start,
+            family,
+          });
+        }
+        if (!SocketAddress.isSocketAddress(end)) {
+          validateString(end, 'end');
+          validateString(family, 'family');
+          end = new SocketAddress({
+            address: end,
+            family,
+          });
+        }
+        const ret = this[kHandle].addRange(
+          start[kSocketAddressHandle],
+          end[kSocketAddressHandle]);
+        if (ret === false)
+          throw new ERR_INVALID_ARG_VALUE('start', start, 'must come before end');
+      }
+
+      addSubnet(network, prefix, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(network)) {
+          validateString(network, 'network');
+          validateString(family, 'family');
+          network = new SocketAddress({
+            address: network,
+            family,
+          });
+        }
+        switch (network.family) {
+          case 'ipv4':
+            validateInt32(prefix, 'prefix', 0, 32);
+            break;
+          case 'ipv6':
+            validateInt32(prefix, 'prefix', 0, 128);
+            break;
+        }
+
+        prefix += 0;
+        this[kHandle].addSubnet(network[kSocketAddressHandle], prefix);
+      }
+
+      addCIDR(cidr) {
+        const { address, prefix, family } = parseCIDR(cidr);
+        this.addSubnet(address, prefix, family);
+      }
+
+      addCIDRs(cidrs) {
+        validateArray(cidrs, 'cidrs');
+
+        const parsed = [];
+        for (let i = 0; i < cidrs.length; i++) {
+          validateString(cidrs[i], `cidrs[${i}]`);
+          parsed.push(parseCIDR(cidrs[i]));
+        }
+        for (let i = 0; i < parsed.length; i++) {
+          const { address, prefix, family } = parsed[i];
+          this.addSubnet(address, prefix, family);
+        }
+      }
+
+      removeAddress(address, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(address)) {
+          validateString(address, 'address');
+          validateString(family, 'family');
+          address = new SocketAddress({
+            address,
+            family,
+          });
+        }
+        this[kHandle].removeAddress(address[kSocketAddressHandle]);
+      }
+
+      removeRange(start, end, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(start)) {
+          validateString(start, 'start');
+          validateString(family, 'family');
+          start = new SocketAddress({
+            address: start,
+            family,
+          });
+        }
+        if (!SocketAddress.isSocketAddress(end)) {
+          validateString(end, 'end');
+          validateString(family, 'family');
+          end = new SocketAddress({
+            address: end,
+            family,
+          });
+        }
+        this[kHandle].removeRange(
+          start[kSocketAddressHandle],
+          end[kSocketAddressHandle]);
+      }
+
+      removeSubnet(network, prefix, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(network)) {
+          validateString(network, 'network');
+          validateString(family, 'family');
+          network = new SocketAddress({
+            address: network,
+            family,
+          });
+        }
+        switch (network.family) {
+          case 'ipv4':
+            validateInt32(prefix, 'prefix', 0, 32);
+            break;
+          case 'ipv6':
+            validateInt32(prefix, 'prefix', 0, 128);
+            break;
+        }
+        prefix += 0;
+        this[kHandle].removeSubnet(network[kSocketAddressHandle], prefix);
+      }
+
+      removeCIDR(cidr) {
+        const { address, prefix, family } = parseCIDR(cidr);
+        this.removeSubnet(address, prefix, family);
+      }
+
+      check(address, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(address)) {
+          validateString(address, 'address');
+          validateString(family, 'family');
+
+          let af;
+          if (family === 'ipv4' || family === 'IPv4') {
+            af = AF_INET;
+          } else if (family === 'ipv6' || family === 'IPv6') {
+            af = AF_INET6;
+          } else {
+            af = StringPrototypeToLowerCase(family) === 'ipv4' ?
+              AF_INET : AF_INET6;
+          }
+          return this[kHandle].checkString(address, af);
+        }
+        return Boolean(this[kHandle].check(address[kSocketAddressHandle]));
+      }
+
+      clear() {
+        this[kHandle].clear();
+      }
+
+      #parseIPInfo(data) {
+        for (const item of data) {
+          if (item.includes('IPv4')) {
+            const subnetMatch = item.match(
+              /Subnet: IPv4 (\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})/,
+            );
+            if (subnetMatch) {
+              const { 1: network, 2: prefix } = subnetMatch;
+              this.addSubnet(network, NumberParseInt(prefix));
+              continue;
+            }
+            const addressMatch = item.match(/Address: IPv4 (\d{1,3}(?:\.\d{1,3}){3})/);
+            if (addressMatch) {
+              const { 1: address } = addressMatch;
+              this.addAddress(address);
+              continue;
+            }
+
+            const rangeMatch = item.match(
+              /Range: IPv4 (\d{1,3}(?:\.\d{1,3}){3})-(\d{1,3}(?:\.\d{1,3}){3})/,
+            );
+            if (rangeMatch) {
+              const { 1: start, 2: end } = rangeMatch;
+              this.addRange(start, end);
+              continue;
+            }
+          }
+
+          if (item.includes('IPv6')) {
+
+            const ipv6SubnetMatch = item.match(
+              /Subnet: IPv6 ([0-9a-fA-F:.]{1,45})\/([0-9]{1,3})/i,
+            );
+            if (ipv6SubnetMatch) {
+              const { 1: network, 2: prefix } = ipv6SubnetMatch;
+              this.addSubnet(network, NumberParseInt(prefix), 'ipv6');
+              continue;
+            }
+
+            const ipv6AddressMatch = item.match(/Address: IPv6 ([0-9a-fA-F:.]{1,45})/i);
+            if (ipv6AddressMatch) {
+              const { 1: address } = ipv6AddressMatch;
+              this.addAddress(address, 'ipv6');
+              continue;
+            }
+
+            const ipv6RangeMatch = item.match(/Range: IPv6 ([0-9a-fA-F:.]{1,45})-([0-9a-fA-F:.]{1,45})/i);
+            if (ipv6RangeMatch) {
+              const { 1: start, 2: end } = ipv6RangeMatch;
+              this.addRange(start, end, 'ipv6');
+              continue;
+            }
+          }
+        }
+      }
+
+      toJSON() {
+        return this.rules;
+      }
+
+      fromJSON(data) {
+
+        if (ArrayIsArray(data)) {
+          for (const n of data) {
+            if (typeof n !== 'string') {
+              throw new ERR_INVALID_ARG_TYPE('data', ['string', 'string[]'], data);
+            }
+          }
+        } else if (typeof data !== 'string') {
+          throw new ERR_INVALID_ARG_TYPE('data', ['string', 'string[]'], data);
+        } else {
+          data = JSONParse(data);
+          if (!ArrayIsArray(data)) {
+            throw new ERR_INVALID_ARG_TYPE('data', ['string', 'string[]'], data);
+          }
+          for (const n of data) {
+            if (typeof n !== 'string') {
+              throw new ERR_INVALID_ARG_TYPE('data', ['string', 'string[]'], data);
+            }
+          }
+        }
+
+        this.#parseIPInfo(data);
+      }
+
+      get rules() {
+        return this[kHandle].getRules();
+      }
+
+      get size() {
+        return this[kHandle].getSize();
+      }
+
+      [kClone]() {
+        const handle = this[kHandle];
+        return {
+          data: { handle },
+          deserializeInfo: 'internal/blocklist:InternalBlockList',
+        };
+      }
+
+      [kDeserialize]({ handle }) {
+        this[kHandle] = handle;
+        this[kHandle][owner_symbol] = this;
+      }
+    }
+
+    class InternalBlockList {
+      constructor(handle) {
+        markTransferMode(this, true, false);
+        this[kHandle] = handle;
+        if (handle !== undefined)
+          handle[owner_symbol] = this;
+      }
+    }
+
+    InternalBlockList.prototype.constructor = BlockList.prototype.constructor;
+    ObjectSetPrototypeOf(InternalBlockList.prototype, BlockList.prototype);
+
+    module.exports = {
+      BlockList,
+      InternalBlockList,
+      kHandle,
+    };
+  },
+
+  "internal/socketaddress": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ObjectSetPrototypeOf,
+      Symbol,
+    } = primordials;
+
+    const {
+      SocketAddress: _SocketAddress,
+      AF_INET,
+      AF_INET6,
+    } = internalBinding('block_list');
+
+    const {
+      validateObject,
+      validateString,
+      validatePort,
+      validateUint32,
+    } = require('internal/validators');
+
+    const {
+      codes: {
+        ERR_INVALID_ARG_VALUE,
+      },
+    } = require('internal/errors');
+
+    const {
+      customInspectSymbol: kInspect,
+      kEmptyObject,
+    } = require('internal/util');
+
+    const { inspect } = require('internal/util/inspect');
+
+    const {
+      markTransferMode,
+      kClone,
+      kDeserialize,
+    } = require('internal/worker/js_transferable');
+
+    const { URLParse } = require('internal/url');
+
+    const kHandle = Symbol('kHandle');
+    const kDetail = Symbol('kDetail');
+
+    class SocketAddress {
+      static isSocketAddress(value) {
+        return value?.[kHandle] !== undefined;
+      }
+
+      constructor(options = kEmptyObject) {
+        markTransferMode(this, true, false);
+
+        validateObject(options, 'options');
+        let { family = 'ipv4' } = options;
+        const {
+          address = (family === 'ipv4' ? '127.0.0.1' : '::'),
+          port = 0,
+          flowlabel = 0,
+        } = options;
+
+        let type;
+        if (typeof family?.toLowerCase === 'function')
+          family = family.toLowerCase();
+        switch (family) {
+          case 'ipv4':
+            type = AF_INET;
+            break;
+          case 'ipv6':
+            type = AF_INET6;
+            break;
+          default:
+            throw new ERR_INVALID_ARG_VALUE('options.family', options.family);
+        }
+
+        validateString(address, 'options.address');
+        validatePort(port, 'options.port');
+        validateUint32(flowlabel, 'options.flowlabel', false);
+
+        this[kHandle] = new _SocketAddress(address, port | 0, type, flowlabel | 0);
+        this[kDetail] = this[kHandle].detail({
+          address: undefined,
+          port: undefined,
+          family: undefined,
+          flowlabel: undefined,
+        });
+      }
+
+      get address() {
+        return this[kDetail].address;
+      }
+
+      get port() {
+        return this[kDetail].port;
+      }
+
+      get family() {
+        return this[kDetail].family === AF_INET ? 'ipv4' : 'ipv6';
+      }
+
+      get flowlabel() {
+
+        return this[kHandle].flowlabel();
+      }
+
+      [kInspect](depth, options) {
+        if (depth < 0)
+          return this;
+
+        const opts = {
+          ...options,
+          depth: options.depth == null ? null : options.depth - 1,
+        };
+
+        return `SocketAddress ${inspect(this.toJSON(), opts)}`;
+      }
+
+      [kClone]() {
+        const handle = this[kHandle];
+        return {
+          data: { handle },
+          deserializeInfo: 'internal/socketaddress:InternalSocketAddress',
+        };
+      }
+
+      [kDeserialize]({ handle }) {
+        this[kHandle] = handle;
+        this[kDetail] = handle.detail({
+          address: undefined,
+          port: undefined,
+          family: undefined,
+          flowlabel: undefined,
+        });
+      }
+
+      toJSON() {
+        return {
+          address: this.address,
+          port: this.port,
+          family: this.family,
+          flowlabel: this.flowlabel,
+        };
+      }
+
+      static parse(input) {
+        validateString(input, 'input');
+
+        try {
+          const {
+            hostname: address,
+            port,
+          } = URLParse(`http://${input}`);
+          if (address[0] === '[' && address[address.length - 1] === ']') {
+            return new SocketAddress({
+              address: address.slice(1, -1),
+              port: port | 0,
+              family: 'ipv6',
+            });
+          }
+          return new SocketAddress({ address, port: port | 0 });
+        } catch {
+
+        }
+      }
+    }
+
+    class InternalSocketAddress {
+      constructor(handle) {
+        markTransferMode(this, true, false);
+
+        this[kHandle] = handle;
+        this[kDetail] = this[kHandle]?.detail({
+          address: undefined,
+          port: undefined,
+          family: undefined,
+          flowlabel: undefined,
+        });
+      }
+    }
+
+    InternalSocketAddress.prototype.constructor =
+      SocketAddress.prototype.constructor;
+    ObjectSetPrototypeOf(InternalSocketAddress.prototype, SocketAddress.prototype);
+
+    module.exports = {
+      SocketAddress,
+      InternalSocketAddress,
+      kHandle,
+    };
+  },
+
   "internal/js_stream_socket": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 
@@ -4094,8 +4379,6 @@ const load = internal.port(require, {
   },
 }, {
   stream: () => require("node:stream"),
-  "internal/blocklist": () => ({ BlockList }),
-  "internal/socketaddress": () => ({ SocketAddress }),
 });
 
 module.exports = load("net");

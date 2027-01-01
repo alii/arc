@@ -1,10 +1,11 @@
 -module(spark_cli_ffi).
 -export([roomy_binaries/0, room_to_grow/0]).
--export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, memory/0, clock/0, now_ms/0]).
+-export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, thread_use/1, memory/0, clock/0, now_ms/0]).
 -export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0]).
 -export([openssl_version/0, user/0, certificates/0]).
 -export([compiled_js/3, in_a_process_of_its_own/1, text/1]).
 -export([worth_tidying/0, tidied/1]).
+-export([limits/0, limit_like/2, end_process/0]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
          homedir/0, tmpdir/0, little_endian/0, parallelism/0]).
 
@@ -62,9 +63,30 @@ cpu_time() ->
     {Ms, _} = erlang:statistics(runtime),
     {ok, {numbers, [Ms * 1000, 0]}}.
 
+%% how long a thread ran, as far as that can be told from its share of all that
+%% was done, and the bytes it has
+thread_use(Pid) ->
+    case process_info(Pid, [reductions, memory]) of
+        undefined -> {error, {failure, <<"ESRCH">>}};
+        [{reductions, Ours}, {memory, Bytes}] ->
+            {All, _} = erlang:statistics(reductions),
+            {Ms, _} = erlang:statistics(runtime),
+            {ok, {numbers, [Ms * 1000 * Ours div max(All, 1), Bytes]}}
+    end.
+
+%% the heap is that of the thread that asks. One over its limit is only stopped
+%% when it's collected, so that's done before we say that it has more than it may
 memory() ->
-    {ok, {numbers, [erlang:memory(total), erlang:memory(processes),
-                    erlang:memory(binary)]}}.
+    {memory, Heap} = process_info(self(), memory),
+    {max_heap_size, #{size := Most}} = process_info(self(), max_heap_size),
+    Used = case Most > 0 andalso Heap > Most * erlang:system_info(wordsize) of
+        true ->
+            erlang:garbage_collect(),
+            {memory, Left} = process_info(self(), memory),
+            Left;
+        false -> Heap
+    end,
+    {ok, {numbers, [erlang:memory(total), Used, erlang:memory(binary)]}}.
 
 clock() ->
     Up = erlang:monotonic_time() - erlang:system_info(start_time),
@@ -359,3 +381,22 @@ room_to_grow() ->
     _ = process_flag(min_heap_size, Was),
     erlang:garbage_collect(self(), [{type, minor}]),
     nil.
+
+limits() ->
+    [erlang:process_info(self(), What) || What <- [max_heap_size, min_bin_vheap_size]].
+
+%% for a thread, which a program may hold to less than its own
+limit_like([{max_heap_size, Most}, {min_bin_vheap_size, Roomy}], Megabytes) ->
+    erlang:process_flag(min_bin_vheap_size, Roomy),
+    erlang:process_flag(max_heap_size, case Megabytes of
+        0 -> Most;
+        _ ->
+            Most#{
+                size => Megabytes * 1024 * 1024 div erlang:system_info(wordsize),
+                kill => true,
+                error_logger => false
+            }
+    end),
+    nil.
+
+end_process() -> exit(normal).

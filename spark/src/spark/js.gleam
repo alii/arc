@@ -34,9 +34,14 @@ pub fn bootstrap() -> String {
     uncaught: (error) => ({ taken: false, error }),
     rejected: (promise, reason) => ({ taken: false, error: reason }),
     handled() {},
-    die() {},
+    die() {
+      loop.exit = () => 1;
+    },
     beforeExit() {},
     exit: () => 0,
+    // which of the program's threads this is, with the port that it hears from
+    // the one that started it at
+    thread: { id: 0, name: \"\", port: -1 },
     // what keeps the loop going, under node's names for it
     resources: () => sources.flatMap((source) => source.resources?.() ?? []),
     // the modules scripts can require, for node:module and process
@@ -305,9 +310,9 @@ pub fn bootstrap() -> String {
   // what to do about errors nobody caught is up to node:process. The embedder
   // reports whatever `error` says these left untaken, then calls `die`
   function withProcess(ask) {
-    return function (...args) {
+    return function (error, more) {
       if (registry.has(\"node:process\")) load(\"node:process\");
-      return ask(...args);
+      return ask(error, more);
     };
   }
 
@@ -1263,6 +1268,7 @@ const bindings = {
         Object.prototype.propertyIsEnumerable.call(object, key),
       );
     },
+    constructSharedArrayBuffer: (length) => new SharedArrayBuffer(length),
     getPromiseDetails: (promise) => promiseDetails(promise),
     getProxyDetails(proxy, both = true) {
       const details = proxyDetails(proxy);
@@ -1302,7 +1308,13 @@ const bindings = {
       }
       return sites;
     },
-    isInsideNodeModules: () => false,
+    // goes by the first place that isn't one of ours
+    isInsideNodeModules(count = 10) {
+      const isTheirs = ({ scriptName }) =>
+        scriptName !== \"\" && !/^(node|spark):/.test(scriptName);
+      const site = internalBinding(\"util\").getCallSites(count + 1).find(isTheirs);
+      return /[/\\\\]node_modules[/\\\\]/.test(site?.scriptName);
+    },
     isConstructor(value) {
       try {
         Reflect.construct(Object, [], value);
@@ -1406,8 +1418,15 @@ const bindings = {
     trace: {},
   }),
   config: () => ({
+    isDebugBuild: false,
+    openSSLIsBoringSSL: false,
+    hasOpenSSL: loop.modules.has(\"node:crypto\"),
+    fipsMode: false,
     hasIntl: false,
+    hasTracing: false,
+    hasNodeOptions: true,
     hasInspector: false,
+    bits: 64,
     noBrowserGlobals: false,
     getDefaultLocale: () => new Intl.NumberFormat().resolvedOptions().locale,
   }),
@@ -1626,7 +1645,11 @@ const holders = new Map(
       \"internal/dns/callback_resolver\", \"internal/dns/promises\",
       \"internal/dns/utils\",
     ],
-    \"node:net\": [\"internal/net\", \"internal/stream_base_commons\"],
+    \"node:net\": [
+      \"internal/blocklist\", \"internal/net\", \"internal/socketaddress\",
+      \"internal/stream_base_commons\",
+    ],
+    \"node:vm\": [\"vm\", \"internal/vm\", \"internal/vm/module\"],
     \"node:readline\": [
       \"internal/readline/callbacks\", \"internal/readline/emitKeypressEvents\",
       \"internal/readline/interface\", \"internal/readline/promises\",
@@ -1681,7 +1704,10 @@ const holders = new Map(
       \"internal/util/diff\", \"internal/util/parse_args/parse_args\",
       \"internal/util/parse_args/utils\", \"internal/util/throttle\",
     ],
-    \"node:worker_threads\": [\"internal/worker/io\"],
+    \"node:worker_threads\": [
+      \"internal/error_serdes\", \"internal/worker\", \"internal/worker/io\",
+      \"internal/worker/messaging\",
+    ],
     \"node:crypto\": [
       \"crypto\", \"internal/crypto/hash\", \"internal/crypto/hashnames\",
       \"internal/crypto/random\", \"internal/crypto/util\",
@@ -1690,6 +1716,7 @@ const holders = new Map(
     \"spark:blob\": [\"blob\", \"internal/blob\", \"internal/file\"],
     \"spark:dom_events\": [\"internal/abort_controller\", \"internal/event_target\"],
     \"spark:navigator\": [\"internal/locks\", \"internal/navigator\"],
+    \"spark:webworker\": [\"internal/webworker\"],
   }).flatMap(([holder, ids]) => ids.map((id) => [id, holder])),
 );
 
@@ -1759,6 +1786,20 @@ function processForFiles() {
 const transferable = {
   modes: new WeakMap(),
   pinned: new WeakSet(),
+  // objects that a clone has too, for they never change or do so for both
+  shared: new WeakSet(),
+  // proxies that stand in for what is a plain object in node, like process.env
+  plain: new WeakSet(),
+  // node's objects with a native side, which c++ clones. Each has a `name`, the
+  // `module` that knows it, `is`, `parts` for what can be cloned in its place,
+  // and `from`, which makes one of those again
+  natives: [],
+  nativeOf: (value) => transferable.natives.find((one) => one.is(value)),
+  nativeNamed(name, module) {
+    const named = () => transferable.natives.find((one) => one.name === name);
+    if (named() === undefined) loop.modules.load(module);
+    return named();
+  },
   kTransferable: 1,
   kCloneable: 2,
   kClone: Symbol(\"messaging_clone_symbol\"),
@@ -1832,6 +1873,10 @@ const shims = {
   \"internal/process/execution\": () => ({}),
   \"internal/util/trace_sigint\": () => ({
     setTraceSigInt() {
+      if (loop.thread.id !== 0) {
+        const { codes } = load(\"internal/errors\");
+        throw new codes.ERR_WORKER_UNSUPPORTED_OPERATION(\"Calling util.setTraceSigInt\");
+      }
       throw new (load(\"internal/errors\").codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM)(\"util.setTraceSigInt()\");
     },
   }),
@@ -1899,6 +1944,7 @@ const shims = {
     isKeyObject: () => false,
   }),
   \"internal/v8/startup_snapshot\": () => ({
+    throwIfBuildingSnapshot() {},
     namespace: {
       addSerializeCallback() {},
       addDeserializeCallback() {},
@@ -1981,11 +2027,60 @@ const optionAliases = {
   \"--loader\": \"--experimental-loader\",
 };
 
-// reads options as node's own parser does
-function parseOptions(args) {
-  const values = { __proto__: null };
+// switches that are off at first, and that a thread can have for itself
+const threadSwitches = words(`
+  allow-addons allow-child-process allow-ffi allow-fs-read allow-fs-vfs allow-fs-write
+  allow-inspector allow-net allow-openssl-store allow-wasi allow-worker build-snapshot
+  build-snapshot-config check cpu-prof disable-sigusr1 enable-source-maps entry-url
+  experimental-abortcontroller experimental-addon-modules experimental-bench
+  experimental-dtls experimental-eventsource experimental-fetch experimental-ffi
+  experimental-global-customevent experimental-global-webcrypto
+  experimental-import-meta-resolve experimental-import-text
+  experimental-inspector-network-resource experimental-json-modules experimental-modules
+  experimental-network-inspection experimental-print-required-tla experimental-quic
+  experimental-report experimental-require-module experimental-specifier-resolution
+  experimental-sqlite experimental-storage-inspection experimental-stream-iter
+  experimental-test-coverage experimental-test-module-mocks experimental-test-snapshots
+  experimental-top-level-await experimental-vfs experimental-vm-modules
+  experimental-wasi-unstable-preview1 experimental-wasm-modules experimental-web-worker
+  experimental-webstorage experimental-worker experimental-worker-inspection
+  expose-internals extra-info-on-fatal-exception force-async-hooks-checks
+  force-context-aware force-node-api-uncaught-exceptions-policy frozen-intrinsics heap-prof
+  http-parser insecure-http-parser inspect inspect-brk inspect-brk-node inspect-wait
+  interactive max-old-space-size-percentage napi-modules pending-deprecation permission
+  permission-audit preserve-symlinks preserve-symlinks-main print prof-process
+  report-exclude-env report-exclude-network report-on-signal report-signal
+  report-uncaught-exception strip-types test test-coverage-include-all test-force-exit
+  test-only test-randomize test-udp-no-try-send test-update-snapshots throw-deprecation
+  tls-max-v1.2 tls-max-v1.3 tls-min-v1.0 tls-min-v1.1 tls-min-v1.2 tls-min-v1.3
+  trace-deprecation trace-env trace-env-js-stack trace-env-native-stack trace-exit
+  trace-promises trace-sync-io trace-tls trace-uncaught trace-warnings track-heap-objects
+  use-env-proxy use-system-ca verify-base-objects watch watch-preserve-output
+  worker-snapshot
+`);
+// and the options that all of a program's threads have in common
+const sharedOptions = words(`
+  abort-on-uncaught-exception debug disable-proto disallow-code-generation-from-strings
+  enable-etw-stack-walking enable-fips expose-gc force-fips harmony-shadow-realm
+  icu-data-dir interpreted-frames-native-stack jitless max-heap-size max-old-space-size
+  max-semi-space-size node-snapshot openssl-config openssl-legacy-provider
+  openssl-shared-config perf-basic-prof perf-basic-prof-only-functions perf-prof
+  perf-prof-unwinding-info prof report-compact report-dir report-filename
+  report-on-fatalerror secure-heap secure-heap-min security-revert stack-trace-limit title
+  tls-cipher-list trace-event-categories trace-event-file-pattern trace-sigint
+  use-bundled-ca use-openssl-ca v8-options v8-pool-size version zero-fill-buffers
+`);
+
+function words(text) {
+  return new Set(text.match(/\\S+/g).map((name) => `--${name}`));
+}
+
+// reads options as node's own parser does. `take` gets each one's name, its
+// value, what was written, and whether a value is missing
+function eachOption(args, take) {
   for (let i = 0; i < args.length; i++) {
-    let name = args[i];
+    const written = args[i];
+    let name = written;
     let value;
     const equals = name.startsWith(\"--\") ? name.indexOf(\"=\") : -1;
     if (equals !== -1) {
@@ -1995,30 +2090,76 @@ function parseOptions(args) {
     if (name.startsWith(\"--\")) name = \"--\" + name.slice(2).replaceAll(\"_\", \"-\");
     name = optionAliases[name] ?? name;
     if (name === \"-pe\" || (name === \"--print\" && /^[^-]/.test(args[i + 1] ?? \"\"))) {
-      values[\"--print\"] = true;
+      take(\"--print\", true, written);
       name = \"--eval\";
     }
     if (name.startsWith(\"--no-\")) {
       const turnedOff = \"--\" + name.slice(5);
-      values[optionAliases[turnedOff] ?? turnedOff] = false;
+      take(optionAliases[turnedOff] ?? turnedOff, false, written);
       continue;
     }
     const initial = optionDefaults[name];
     if (initial === undefined || typeof initial === \"boolean\") {
-      values[name] = true;
+      take(name, name === \"--force-fips\" ? value ?? true : true, written);
       continue;
     }
-    value ??= args[++i] ?? \"\";
-    if (Array.isArray(initial)) {
-      (values[name] ??= []).push(value);
-    } else {
-      values[name] = typeof initial === \"number\" ? Number(value) : value;
-    }
+    value ??= args[++i];
+    take(name, typeof initial === \"number\" ? Number(value) : value ?? \"\", written, value === undefined);
   }
+}
+
+function parseOptions(args) {
+  const values = { __proto__: null };
+  eachOption(args, (name, value, written, isMissing) => {
+    if (isMissing) values[\"[missing]\"] = written;
+    if (Array.isArray(optionDefaults[name])) (values[name] ??= []).push(value);
+    else values[name] = value;
+  });
   return values;
 }
 
+const isOption = (name) => name in optionDefaults || threadSwitches.has(name);
+
+// what's wrong with options for a new thread. Only its environment may have the
+// ones that it can't have for itself
+function refusedOptions(args, fromEnv = false) {
+  const refused = [];
+  eachOption(args, (name, value, written, isMissing) => {
+    if (isMissing) refused.push(`${written} requires an argument`);
+    else if (!(sharedOptions.has(name) ? fromEnv : isOption(name))) refused.push(written);
+  });
+  return refused;
+}
+
+// the options of ours that a new thread has whatever it's given
+function sharedWithThreads() {
+  getOptionValue(\"--test\");
+  return Object.entries(givenOptions).filter(([name]) => sharedOptions.has(name));
+}
+
+function takeShared(options) {
+  getOptionValue(\"--test\");
+  Object.assign(givenOptions, Object.fromEntries(options));
+}
+
 let givenOptions;
+
+// the options in NODE_OPTIONS, where quotes keep spaces and a backslash keeps what
+// comes after it within them
+function optionsOf(text = \"\") {
+  const words = text.match(/(?:\"(?:\\\\[^]|[^\"\\\\])*\"?|[^\" ])+/g) ?? [];
+  return words.map((word) =>
+    word.replace(/\"((?:\\\\[^]|[^\"\\\\])*)\"?/g, (_, quoted) => quoted.replace(/\\\\([^])/g, \"$1\")),
+  );
+}
+
+// variables that turn an option on with \"1\"
+const optionVariables = {
+  NODE_PENDING_DEPRECATION: \"--pending-deprecation\",
+  NODE_PRESERVE_SYMLINKS: \"--preserve-symlinks\",
+  NODE_PRESERVE_SYMLINKS_MAIN: \"--preserve-symlinks-main\",
+  NODE_USE_SYSTEM_CA: \"--use-system-ca\",
+};
 
 // the options that were given, as they'd be written on a command line
 function getOptionsAsFlagsFromBinding() {
@@ -2033,8 +2174,13 @@ function getOptionsAsFlagsFromBinding() {
 function getOptionValue(name) {
   if (givenOptions === undefined) {
     const real = optional(\"node:process\");
-    const fromEnv = real?.env?.NODE_OPTIONS?.match(/\\S+/g) ?? [];
-    givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
+    const turnedOn = Object.keys(optionVariables).filter((name) => real?.env?.[name] === \"1\");
+    const fromEnv = optionsOf(real?.env?.NODE_OPTIONS);
+    givenOptions = parseOptions([
+      ...turnedOn.map((name) => optionVariables[name]),
+      ...fromEnv,
+      ...(real?.execArgv ?? []),
+    ]);
   }
   if (name.startsWith(\"--no-\")) return !getOptionValue(\"--\" + name.slice(5));
   if (name === \"[has_test_random_seed]\") return \"--test-random-seed\" in givenOptions;
@@ -9670,6 +9816,120 @@ function within(require, specifier) {
   };
 }
 
+// goes on once a native's promise is settled, whatever the script did to
+// promises
+const { then } = Promise.prototype;
+function whenDone(promise, next, failed) {
+  Object.defineProperty(promise, \"constructor\", { value: undefined });
+  Reflect.apply(then, promise, [next, failed]);
+}
+
+// something that threads have in common, as JSON in memory that they share. Ahead
+// of it come a lock, a count of its changes and its length. `value` is what it
+// is in this thread, and anyone may have changed it until `read` or `change`
+class SharedValue {
+  #header;
+  #seen;
+  #text;
+
+  // with no memory of another thread's, others get it from this one
+  constructor(memory, value, onValue = () => {}) {
+    this.value = value;
+    this.onValue = onValue;
+    this.memory = memory ?? new SharedArrayBuffer(12, { maxByteLength: 1 << 26 });
+    this.#header = new Int32Array(this.memory, 0, 3);
+    if (memory === undefined) this.#locked(() => this.#write());
+  }
+
+  #locked(run) {
+    const header = this.#header;
+    while (Atomics.compareExchange(header, 0, 0, 1) !== 0) {
+      // the thread that has it may have ended
+      if (Atomics.wait(header, 0, 1, 1000) === \"timed-out\") break;
+    }
+    try {
+      return run();
+    } finally {
+      Atomics.store(header, 0, 0);
+      Atomics.notify(header, 0, 1);
+    }
+  }
+
+  #bytes(size) {
+    return loop.modules.load(\"node:buffer\").Buffer.from(this.memory, 12, size);
+  }
+
+  #update() {
+    const header = this.#header;
+    if (header[1] === this.#seen) return;
+    this.#seen = header[1];
+    this.#text = `${this.#bytes(header[2])}`;
+    this.value = JSON.parse(this.#text);
+    this.onValue(this.value);
+  }
+
+  #write() {
+    const text = JSON.stringify(this.value);
+    if (text === this.#text) return;
+    this.#text = text;
+    const size = loop.modules.load(\"node:buffer\").Buffer.byteLength(text);
+    if (size + 12 > this.memory.byteLength) this.memory.grow(size + 12);
+    this.#bytes(size).write(text);
+    this.#header[2] = size;
+    this.#seen = Atomics.add(this.#header, 1, 1) + 1;
+    Atomics.notify(this.#header, 1);
+  }
+
+  read() {
+    if (Atomics.load(this.#header, 1) !== this.#seen) this.#locked(() => this.#update());
+    return this.value;
+  }
+
+  change(update) {
+    return this.#locked(() => {
+      this.#update();
+      const result = update(this.value);
+      this.#write();
+      return result;
+    });
+  }
+
+  // is settled once it's another than what this thread has seen
+  changed() {
+    return Promise.resolve(Atomics.waitAsync(this.#header, 1, this.#seen).value);
+  }
+}
+
+// the web locks that threads hold and ask for, oldest first, each with the
+// thread that it's of and the ones that started that, as in \"0/2/\"
+const locks = {
+  thread: \"0/\",
+  table: { held: [], pending: [] },
+  shared: undefined,
+  // node:navigator has to hear once there are other threads
+  onShared() {},
+  read: () => (locks.shared === undefined ? locks.table : locks.shared.read()),
+  change: (update) =>
+    locks.shared === undefined ? update(locks.table) : locks.shared.change(update),
+  // the memory for another thread, or from there
+  share(memory) {
+    if (locks.shared === undefined) {
+      locks.shared = new SharedValue(memory, locks.table);
+      locks.onShared();
+    }
+    return locks.shared.memory;
+  },
+  // once a thread has ended, so have the ones that it started
+  drop(id) {
+    const ended = `${locks.thread}${id}/`;
+    const isLeft = (lock) => !lock.thread.startsWith(ended);
+    locks.change((table) => {
+      table.held = table.held.filter(isLeft);
+      table.pending = table.pending.filter(isLeft);
+    });
+  },
+};
+
 function addBinding(name, make) {
   madeBindings.delete(name);
   bindings[name] = make;
@@ -9689,6 +9949,17 @@ module.exports = {
   primordials,
   internalBinding,
   errnoOf,
+  getOptionValue,
+  optionsOf,
+  refusedOptions,
+  sharedWithThreads,
+  takeShared,
+  get thread() {
+    return loop.thread;
+  },
+  whenDone,
+  SharedValue,
+  locks,
   process: processForFiles,
 };
 "
@@ -11907,8 +12178,14 @@ class CpDirJob {
 }
 
 class OpenFile {
-  constructor(fd) {
+  #range;
+  constructor(fd, offset = -1, length = -1) {
     this.fd = fd;
+    this.#range = [offset, length];
+  }
+  // where a stream that's piped from here starts, and how much it takes
+  get range() {
+    return this.#range;
   }
   getAsyncId() {
     return 0;
@@ -12009,7 +12286,39 @@ function validMode(mode) {
 const simple = (name) => (path, request) =>
   perform(quiet(name, located(path)), request, name, path);
 
+// the descriptors that are open without a FileHandle, in a thread that closes
+// them when it ends
+let tracked;
+
+function warn(fd, what) {
+  process.emitWarning(`File descriptor ${fd} ${what}`);
+}
+
+function* opening(path, flags, mode) {
+  const fd = yield* openings(path, flags, mode);
+  if (tracked?.has(fd)) warn(fd, \"opened in unmanaged mode twice\");
+  tracked?.add(fd);
+  return fd;
+}
+
+function* closing(fd) {
+  yield [\"close\", fd];
+  if (tracked?.delete(fd) === false) warn(fd, \"closed but not opened in unmanaged mode\");
+}
+
+internal.transferable.natives.push({
+  name: \"FileHandle\",
+  module: \"node:fs\",
+  moves: true,
+  is: (value) => value instanceof OpenFile,
+  parts: (file) => ({ fd: file.releaseFD(), range: file.range }),
+  from: ({ fd, range }) => new OpenFile(fd, ...range),
+});
+
 const binding = {
+  trackFiles() {
+    tracked = new Set();
+  },
   FSReqCallback,
   ReadFileJob,
   WriteFileJob,
@@ -12031,11 +12340,11 @@ const binding = {
     }
   },
   open: (path, flags, mode, request) =>
-    perform(openings(path, flags, mode), request, \"open\", path),
+    perform(opening(path, flags, mode), request, \"open\", path),
   openFileHandle: (path, flags, mode, request) =>
     perform(handle(path, flags, mode), request, \"open\", path),
   handleToFd: () => -1,
-  close: (fd, request) => perform(quiet(\"close\", fd), request, \"close\"),
+  close: (fd, request) => perform(closing(fd), request, \"close\"),
   read: (fd, buffer, offset, length, position, request) =>
     perform(reading(fd, buffer, offset, length, position), request, \"read\"),
   readBuffers: (fd, buffers, position, request) =>
@@ -23848,19 +24157,6 @@ const load = internal.port(require, {
   \"internal/streams/utils\": internal.within(require, \"node:stream\"),
   \"internal/streams/destroy\": internal.within(require, \"node:stream\"),
   \"internal/blob\": internal.within(require, \"spark:blob\"),
-  \"internal/worker/js_transferable\": () => {
-    const { privateSymbols } = internal.internalBinding(\"util\");
-    return {
-      markTransferMode(object, cloneable, transferable) {
-        object[privateSymbols.transfer_mode_private_symbol] =
-          (cloneable ? 2 : 0) | (transferable ? 1 : 0);
-      },
-      kClone: Symbol(\"messaging_clone_symbol\"),
-      kDeserialize: Symbol(\"messaging_deserialize_symbol\"),
-      kTransfer: Symbol(\"messaging_transfer_symbol\"),
-      kTransferList: Symbol(\"messaging_transfer_list_symbol\"),
-    };
-  },
 });
 
 module.exports = load(\"fs\");
@@ -23875,6 +24171,8 @@ pub fn process() -> String {
 
 const loop = require(\"spark:loop\");
 const given = native.facts();
+loop.thread = { id: given.threadId, name: given.threadName, port: given.threadPort };
+const isMainThread = loop.thread.id === 0;
 
 // node's process is an EventEmitter two steps up. Its prototype is an object
 // named process, whose own prototype is EventEmitter's
@@ -23928,37 +24226,59 @@ Object.defineProperty(process, Symbol.toStringTag, {
   value: \"process\",
 });
 
+function refusedProperty(message) {
+  const error = new TypeError(message);
+  error.code = \"ERR_INVALID_OBJECT_DEFINE_PROPERTY\";
+  return error;
+}
+
+const { env } = given;
+// what threads that share their environment have it in
+let shared;
+
+function takeEnv(now) {
+  for (const name of Object.keys(env)) delete env[name];
+  Object.assign(env, now);
+}
+
+function changeEnv(change) {
+  if (shared === undefined) change(env);
+  else shared.change((value) => (change(value), change(env)));
+  return true;
+}
+
 // like node's, setting a variable turns its value into a string
-process.env = new Proxy(given.env, {
-  set(target, name, value) {
+const envTraps = {
+  set(_target, name, value) {
     if (typeof name === \"symbol\" || typeof value === \"symbol\") {
       throw new TypeError(\"Cannot convert a Symbol value to a string\");
     }
-    target[name] = `${value}`;
-    return true;
+    const text = `${value}`;
+    // the system has no variables with names like these, and node says nothing
+    if (name === \"\" || name.includes(\"=\")) return true;
+    return changeEnv((target) => (target[name] = text));
   },
-  defineProperty(target, name, descriptor) {
-    const { ERR_INVALID_OBJECT_DEFINE_PROPERTY } = errors().codes;
+  defineProperty(_target, name, descriptor) {
     if (\"value\" in descriptor) {
       if (!descriptor.configurable || !descriptor.writable || !descriptor.enumerable) {
-        throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+        throw refusedProperty(
           \"'process.env' only accepts a configurable, writable, and enumerable data descriptor\",
         );
       }
-      target[name] = `${descriptor.value}`;
-      return true;
+      const text = `${descriptor.value}`;
+      return changeEnv((target) => (target[name] = text));
     }
     if (\"get\" in descriptor || \"set\" in descriptor) {
-      throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+      throw refusedProperty(
         \"'process.env' does not accept an accessor(getter/setter) descriptor\",
       );
     }
-    throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+    throw refusedProperty(
       \"'process.env' only accepts a configurable, writable, and enumerable data descriptor\",
     );
   },
-});
-process.title = \"node\";
+};
+process.env = new Proxy(env, envTraps);
 process.argv = given.argv;
 process.execArgv = given.execArgv;
 fixed(\"pid\", given.pid);
@@ -23984,6 +24304,22 @@ const internal = require(\"spark:internal\");
 const { codes, ErrnoException } = internal.load(\"internal/errors\");
 const errors = () => internal.load(\"internal/errors\");
 const validators = () => internal.load(\"internal/validators\");
+
+internal.transferable.plain.add(process.env);
+
+// the memory for another thread, or from there
+internal.shareEnv = (memory) => {
+  if (shared !== undefined) return shared.memory;
+  shared = new internal.SharedValue(memory, { ...env }, takeEnv);
+  for (const name of [\"get\", \"has\", \"ownKeys\", \"getOwnPropertyDescriptor\"]) {
+    envTraps[name] = (...args) => {
+      shared.read();
+      return Reflect[name](...args);
+    };
+  }
+  envTraps.deleteProperty = (_target, name) => changeEnv((target) => delete target[name]);
+  return shared.memory;
+};
 
 function optional(specifier) {
   try {
@@ -24061,10 +24397,159 @@ const processMethods = {
     native.write(2, text + \"\\n\");
   },
   setEmitWarningSync() {},
+  chdir(path) {
+    const before = directory;
+    const resolved = require(\"node:path\").resolve(directory, path);
+    try {
+      if (!require(\"node:fs\").statSync(resolved).isDirectory()) throw { code: \"ENOTDIR\" };
+      directory = require(\"node:fs\").realpathSync(resolved);
+    } catch (error) {
+      const failed = new ErrnoException(
+        internal.errnoOf(error.code),
+        \"chdir\",
+        undefined,
+      );
+      failed.message += ` ${before} -> '${path}'`;
+      failed.path = before;
+      failed.dest = path;
+      throw failed;
+    }
+  },
+  cwd: () => directory,
 };
 internal.addBinding(\"process_methods\", () => processMethods);
 
 const load = internal.port(require, {
+  \"internal/process/finalization\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      SafeFinalizationRegistry,
+      SafeSet,
+      SafeWeakRef,
+    } = primordials;
+    const { validateObject, kValidateObjectAllowFunction } = require('internal/validators');
+    const { emitExperimentalWarning } = require('internal/util');
+
+    function createFinalization() {
+
+      let registry = null;
+
+      const refs = {
+        __proto__: null,
+        exit: new SafeSet(),
+        beforeExit: new SafeSet(),
+      };
+
+      const functions = {
+        __proto__: null,
+        exit: onExit,
+        beforeExit: onBeforeExit,
+      };
+
+      function install(event) {
+        if (refs[event].size > 0) {
+          return;
+        }
+
+        process.on(event, functions[event]);
+      }
+
+      function uninstall(event) {
+        if (refs[event].size > 0) {
+          return;
+        }
+
+        process.removeListener(event, functions[event]);
+
+        if (refs.exit.size === 0 && refs.beforeExit.size === 0) {
+          registry = null;
+        }
+      }
+
+      function onExit() {
+        callRefsToFree('exit');
+      }
+
+      function onBeforeExit() {
+        callRefsToFree('beforeExit');
+      }
+
+      function callRefsToFree(event) {
+        for (const ref of refs[event]) {
+          const obj = ref.deref();
+          const fn = ref.fn;
+
+          if (obj !== undefined) {
+            fn(obj, event);
+          }
+        }
+        refs[event].clear();
+      }
+
+      function clear(ref) {
+        for (const event of ['exit', 'beforeExit']) {
+          if (refs[event].delete(ref)) {
+            uninstall(event);
+          }
+        }
+      }
+
+      function _register(event, obj, fn) {
+        install(event);
+
+        const ref = new SafeWeakRef(obj);
+        ref.fn = fn;
+
+        registry ||= new SafeFinalizationRegistry(clear);
+        registry.register(obj, ref);
+
+        refs[event].add(ref);
+      }
+
+      function register(obj, fn) {
+        emitExperimentalWarning('process.finalization.register');
+        validateObject(obj, 'obj', kValidateObjectAllowFunction);
+
+        _register('exit', obj, fn);
+      }
+
+      function registerBeforeExit(obj, fn) {
+        emitExperimentalWarning('process.finalization.registerBeforeExit');
+        validateObject(obj, 'obj', kValidateObjectAllowFunction);
+
+        _register('beforeExit', obj, fn);
+      }
+
+      function unregister(obj) {
+        emitExperimentalWarning('process.finalization.unregister');
+        if (!registry) {
+          return;
+        }
+        registry.unregister(obj);
+        for (const event of ['exit', 'beforeExit']) {
+          for (const ref of refs[event]) {
+            const _obj = ref.deref();
+            if (!_obj || _obj === obj) {
+              refs[event].delete(ref);
+            }
+          }
+          uninstall(event);
+        }
+      }
+
+      return {
+        register,
+        registerBeforeExit,
+        unregister,
+      };
+    }
+
+    module.exports = {
+      createFinalization,
+    };
+  },
+
   \"internal/process/per_thread\": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 
@@ -24829,7 +25314,7 @@ const load = internal.port(require, {
     };
   },
 }, {
-  \"internal/worker\": () => ({ isMainThread: true }),
+  \"internal/worker\": () => ({ isMainThread }),
 });
 
 let perThread;
@@ -24944,6 +25429,16 @@ process.getActiveResourcesInfo = function getActiveResourcesInfo() {
   return loop.resources();
 };
 process.reallyExit = function reallyExit(code) {
+  if (getOptionValue(\"--trace-exit\")) {
+    const limit = Error.stackTraceLimit;
+    // one more, for this function
+    Reflect.set(Error, \"stackTraceLimit\", limit + 1);
+    const stack = new Error().stack.split(\"\\n\").slice(2).join(\"\\n\");
+    const place = isMainThread ? \"\" : `, thread:${loop.thread.id}`;
+    process._rawDebug(
+      `(node:${process.pid}${place}) WARNING: Exited the environment with code ${code & 0xff}\\n${stack}`,
+    );
+  }
   try {
     native.exit(code & 0xff);
   } catch (error) {
@@ -24990,7 +25485,7 @@ process.unref = later(\"unref\", lazyPerThread);
 let finalization;
 Object.defineProperty(process, \"finalization\", {
   get: () =>
-    (finalization ??= { register() {}, registerBeforeExit() {}, unregister() {} }),
+    (finalization ??= load(\"internal/process/finalization\").createFinalization()),
   set(value) {
     finalization = value;
   },
@@ -25176,8 +25671,12 @@ function reportFatal(error) {
 
 loop.uncaught = (error, fromPromise) => {
   let code;
+  const taken = process._fatalException;
+  if (typeof taken !== \"function\") {
+    return { taken: false, error, code: 6, reported: reportFatal(error) };
+  }
   try {
-    if (process._fatalException(error, fromPromise)) return { taken: true };
+    if (taken(error, fromPromise)) return { taken: true };
   } catch (thrown) {
     // a listener for the error threw one of its own
     error = thrown;
@@ -25456,10 +25955,23 @@ const streams = {
   stdin: inputStream,
   stderr: () => outputStream(2),
 };
+// another thread's go through the thread that started it
+let threadStreams;
+function streamOfThread(name) {
+  if (threadStreams === undefined) {
+    const io = loop.modules.load(\"node:worker_threads\") && internal.find(\"internal/worker/io\");
+    threadStreams = io.createWorkerStdio();
+    process.on(\"exit\", () => {
+      threadStreams.stdout[io.kStdioWantsMoreDataCallback]();
+      threadStreams.stderr[io.kStdioWantsMoreDataCallback]();
+    });
+  }
+  return threadStreams[name];
+}
 for (const name of Object.keys(streams)) {
   let stream;
   Object.defineProperty(process, name, {
-    get: () => (stream ??= streams[name]()),
+    get: () => (stream ??= isMainThread ? streams[name]() : streamOfThread(name)),
     enumerable: true,
     configurable: true,
   });
@@ -25473,28 +25985,11 @@ process.umask = function (mask) {
   if (mask !== undefined) umask = validators().parseFileMode(mask, \"mask\") & 0o777;
   return old;
 };
-process.chdir = function (path) {
+process.chdir = function chdir(path) {
   validators().validateString(path, \"directory\");
-  const before = directory;
-  const resolved = require(\"node:path\").resolve(directory, path);
-  try {
-    if (!require(\"node:fs\").statSync(resolved).isDirectory()) throw { code: \"ENOTDIR\" };
-    directory = require(\"node:fs\").realpathSync(resolved);
-  } catch (error) {
-    const failed = new ErrnoException(
-      internal.errnoOf(error.code),
-      \"chdir\",
-      undefined,
-    );
-    failed.message += ` ${before} -> '${path}'`;
-    failed.path = before;
-    failed.dest = path;
-    throw failed;
-  }
+  processMethods.chdir(path);
 };
-process.cwd = function () {
-  return directory;
-};
+process.cwd = () => processMethods.cwd();
 
 const setter = (syscall, type) =>
   ({
@@ -25534,11 +26029,12 @@ process.setgroups = function setgroups(groups) {
   });
 };
 
-// a listener for a signal keeps it from ending the program
-for (const [event, name] of [
+// a listener for a signal keeps it from ending the program. Only the first thread
+// gets any
+for (const [event, name] of isMainThread ? [
   [\"newListener\", \"startListeningIfSignal\"],
   [\"removeListener\", \"stopListeningIfSignal\"],
-]) {
+] : []) {
   process.on(event, (type) => {
     if (typeof type !== \"string\" || !type.startsWith(\"SIG\")) return;
     if (!loop.modules.has(\"spark:handles\")) return;
@@ -25547,15 +26043,72 @@ for (const [event, name] of [
   });
 }
 
+function unavailable(name) {
+  function unavailableInWorker() {
+    throw new codes.ERR_WORKER_UNSUPPORTED_OPERATION(name);
+  }
+  unavailableInWorker.disabled = true;
+  return unavailableInWorker;
+}
+
+// what's the whole program's isn't for its other threads to change
+if (!isMainThread) {
+  for (const name of [
+    \"abort\", \"chdir\", \"initgroups\", \"setgroups\", \"setegid\", \"seteuid\", \"setgid\", \"setuid\",
+  ]) {
+    process[name] = unavailable(`process.${name}()`);
+  }
+  const { umask } = process;
+  process.umask = (mask) => {
+    if (mask === undefined) return umask();
+    throw new codes.ERR_WORKER_UNSUPPORTED_OPERATION(\"Setting process.umask()\");
+  };
+  delete process._debugProcess;
+  delete process._debugEnd;
+  delete process._startProfilerIdleNotifier;
+  delete process._stopProfilerIdleNotifier;
+  // the program that started this one talks to the first thread
+  if (process.env.NODE_CHANNEL_FD) {
+    for (const name of [\"channel\", \"connected\"]) {
+      Object.defineProperty(process, name, {
+        enumerable: false,
+        get: unavailable(`process.${name}`),
+      });
+    }
+    process.send = unavailable(\"process.send()\");
+    process.disconnect = unavailable(\"process.disconnect()\");
+  }
+}
+
 process.binding = function binding(name) {
   return internal.internalBinding(String(name));
 };
 process._linkedBinding = process.binding;
 
-if (
-  process.env.NODE_NO_WARNINGS !== \"1\" &&
-  internal.find(\"internal/options\").getOptionValue(\"--warnings\")
-) {
+const { getOptionValue } = internal.find(\"internal/options\");
+process.title = getOptionValue(\"--title\") || \"node\";
+const stackTraceLimit = getOptionValue(\"--stack-trace-limit\");
+if (stackTraceLimit !== Error.stackTraceLimit) Error.stackTraceLimit = stackTraceLimit;
+for (const [name, option, enumerable = true] of [
+  [\"_eval\", \"--eval\"],
+  [\"_print_eval\", \"--print\"],
+  [\"_syntax_check_only\", \"--check\"],
+  [\"_forceRepl\", \"--interactive\"],
+  [\"_preload_modules\", \"--require\"],
+  [\"noDeprecation\", \"--no-deprecation\"],
+  [\"noProcessWarnings\", \"--no-warnings\"],
+  [\"traceProcessWarnings\", \"--trace-warnings\"],
+  [\"throwDeprecation\", \"--throw-deprecation\"],
+  [\"profProcess\", \"--prof-process\"],
+  [\"traceDeprecation\", \"--trace-deprecation\"],
+  [\"_breakFirstLine\", \"--inspect-brk\", false],
+  [\"_breakNodeFirstLine\", \"--inspect-brk-node\", false],
+]) {
+  const value = getOptionValue(option);
+  if (value) Object.defineProperty(process, name, { configurable: true, enumerable, value });
+}
+
+if (process.env.NODE_NO_WARNINGS !== \"1\" && getOptionValue(\"--warnings\")) {
   process.on(\"warning\", (warning) => load(\"internal/process/warning\").onWarning(warning));
 }
 "
@@ -28468,13 +29021,32 @@ const load = internal.port(require, {
 }, {
   util: () => internal.load(\"internal/util/inspect\"),
   \"internal/perf/utils\": () => ({ now: () => native.now() - startedAt.clock }),
-  \"internal/deps/undici/undici\": () => ({ MessageEvent, createFastMessageEvent }),
+  \"internal/deps/undici/undici\": () => ({
+    MessageEvent,
+    get ErrorEvent() {
+      return require(\"spark:websocket\").ErrorEvent;
+    },
+    createFastMessageEvent,
+  }),
 });
 
 const { Event, CustomEvent, EventTarget } = load(\"internal/event_target\");
 const { AbortController, AbortSignal } = load(\"internal/abort_controller\");
 
 const kFast = Symbol(\"kFast\");
+
+const unfit = (message) => new TypeError(`MessageEvent constructor: ${message}`);
+const shown = (value) =>
+  typeof value === \"object\" && value !== null
+    ? internal.load(\"internal/util/inspect\").inspect(value)
+    : String(value);
+
+function mustBePort(value, name) {
+  if (value instanceof require(\"node:worker_threads\").MessagePort) return;
+  throw unfit(
+    `Expected eventInitDict.${name} (\"${shown(value)}\") to be an instance of MessagePort.`,
+  );
+}
 
 class MessageEvent extends Event {
   #given;
@@ -28499,6 +29071,11 @@ class MessageEvent extends Event {
       source = null,
       ports = [],
     } = init;
+    if (source !== null) mustBePort(source, \"source\");
+    if (typeof ports?.[Symbol.iterator] !== \"function\") {
+      throw unfit(`eventInitDict.ports (${shown(ports)}) is not iterable.`);
+    }
+    for (const port of ports) mustBePort(port, \"ports\");
     this.#given = {
       data,
       origin: `${origin}`,
@@ -28568,9 +29145,8 @@ module.exports = {
 pub fn buffer() -> String {
   "\"use strict\";
 
-// node's lib/buffer.js. Two things differ on purpose: small buffers are not
-// carved out of a shared pool, so each has its own memory (byteOffset 0), and
-// Buffer() gives no deprecation warning
+// node's lib/buffer.js. One thing differs on purpose: small buffers are not
+// carved out of a shared pool, so each has its own memory (byteOffset 0)
 
 const {
   typeError,
@@ -28585,6 +29161,7 @@ const {
   validateString,
 } = require(\"spark:errors\");
 const { DOMException } = require(\"spark:domexception\");
+const loop = require(\"spark:loop\");
 const {
   encode,
   decode,
@@ -29068,7 +29645,28 @@ function _copyActual(source, target, targetStart, sourceStart, sourceEnd) {
   return _copy(source, target, targetStart, sourceStart, nb);
 }
 
+// node stops looking after this many calls
+let uncheckedCalls = 10000;
+
+function warnOfBuffer() {
+  if (uncheckedCalls-- <= 0) return;
+  const internal = loop.modules.load(\"spark:internal\");
+  const { isInsideNodeModules } = internal.internalBinding(\"util\");
+  const { getOptionValue } = internal.find(\"internal/options\");
+  if (!getOptionValue(\"--pending-deprecation\") && isInsideNodeModules(3)) return;
+  uncheckedCalls = 0;
+  internal
+    .process()
+    .emitWarning(
+      \"Buffer() is deprecated due to security and usability issues. Please use the \" +
+        \"Buffer.alloc(), Buffer.allocUnsafe(), or Buffer.from() methods instead.\",
+      \"DeprecationWarning\",
+      \"DEP0005\",
+    );
+}
+
 function Buffer(arg, encodingOrOffset, length) {
+  if (uncheckedCalls > 0) warnOfBuffer();
   if (typeof arg === \"number\") {
     if (typeof encodingOrOffset === \"string\") {
       throw invalidArgType(\"string\", \"string\", arg);
@@ -32359,21 +32957,14 @@ module.exports = require(\"node:path\").win32;
 pub fn net() -> String {
   "\"use strict\";
 
-// node's net over the sockets of spark:handles, and by hand: isIP and friends,
+// node's net over the sockets of spark:handles, and by hand what c++ does for
 // SocketAddress and BlockList. Addresses are parsed and printed as libuv's
-// inet_pton and inet_ntop, and the matching rules are node's own
+// inet_pton and inet_ntop do
 
-const {
-  error,
-  rangeError,
-  invalidArgType,
-  invalidArgValue,
-  outOfRange,
-  determineSpecificType,
-  validateArray,
-  validateObject,
-  validateString,
-} = require(\"spark:errors\");
+const { error } = require(\"spark:errors\");
+
+const internal = require(\"spark:internal\");
+const { transferable } = internal;
 
 const v4Seg = \"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\";
 const v4Str = `(?:${v4Seg}\\\\.){3}${v4Seg}`;
@@ -32454,7 +33045,8 @@ function hexValue(ch) {
 // from a '%' on
 function parseIPv6(text) {
   const zone = text.indexOf(\"%\");
-  if (zone !== -1) text = text.slice(0, zone);
+  // libuv has room for 39 characters before a zone
+  if (zone !== -1) text = text.slice(0, Math.min(zone, 39));
   const bytes = [];
   let gap = -1;
   let i = 0;
@@ -32649,454 +33241,146 @@ function inNetwork(address, network, prefix) {
   return prefixMatches(address.bytes.slice(12), network.bytes, prefix);
 }
 
-function invalidAddress() {
-  return error(\"ERR_INVALID_ADDRESS\", \"Invalid socket address\");
-}
+const addressKey = ({ family, bytes }) => `${family} ${bytes.join(\".\")}`;
 
-function validatePort(port, name = \"Port\", allowZero = true) {
-  if (
-    (typeof port !== \"number\" && typeof port !== \"string\") ||
-    (typeof port === \"string\" && port.trim().length === 0) ||
-    +port !== +port >>> 0 ||
-    port > 0xffff ||
-    (port === 0 && !allowZero)
-  ) {
-    const operator = allowZero ? \">=\" : \">\";
-    throw rangeError(
-      \"ERR_SOCKET_BAD_PORT\",
-      `${name} should be ${operator} 0 and < 65536. Received ${determineSpecificType(port)}.`,
-    );
-  }
-  return port | 0;
-}
-
-function validateUint32(value, name, positive = false) {
-  if (typeof value !== \"number\") throw invalidArgType(name, \"number\", value);
-  if (!Number.isInteger(value)) throw outOfRange(name, \"an integer\", value);
-  const min = positive ? 1 : 0;
-  const max = 4294967295;
-  if (value < min || value > max) {
-    throw outOfRange(name, `>= ${min} && <= ${max}`, value);
-  }
-}
-
-function validateInt32(value, name, min = -2147483648, max = 2147483647) {
-  if (typeof value !== \"number\") throw invalidArgType(name, \"number\", value);
-  if (!Number.isInteger(value)) throw outOfRange(name, \"an integer\", value);
-  if (value < min || value > max) {
-    throw outOfRange(name, `>= ${min} && <= ${max}`, value);
-  }
-}
-
-const kSocketAddressHandle = Symbol(\"kHandle\");
-
-class SocketAddress {
-  static isSocketAddress(value) {
-    return value?.[kSocketAddressHandle] !== undefined;
-  }
-
-  constructor(options = {}) {
-    validateObject(options, \"options\");
-    let { family = \"ipv4\" } = options;
-    const {
-      address = family === \"ipv4\" ? \"127.0.0.1\" : \"::\",
-      port = 0,
-      flowlabel = 0,
-    } = options;
-
-    let type;
-    if (typeof family?.toLowerCase === \"function\") {
-      family = family.toLowerCase();
+class AddressHandle {
+  constructor(address, port, family, flowlabel) {
+    const bytes = parseAddress(address, family);
+    if (bytes === undefined) {
+      throw error(\"ERR_INVALID_ADDRESS\", \"Invalid socket address\");
     }
-    switch (family) {
-      case \"ipv4\":
-        type = AF_INET;
-        break;
-      case \"ipv6\":
-        type = AF_INET6;
-        break;
-      default:
-        throw invalidArgValue(\"options.family\", options.family);
-    }
-
-    validateString(address, \"options.address\");
-    validatePort(port, \"options.port\");
-    validateUint32(flowlabel, \"options.flowlabel\", false);
-
-    const bytes = parseAddress(address, type);
-    if (bytes === undefined) throw invalidAddress();
-    this[kSocketAddressHandle] = {
-      family: type,
-      bytes,
-      port: port | 0,
-      flowlabel: type === AF_INET6 ? flowlabel | 0 : 0,
-    };
+    this.parts = { family, bytes, port, flowlabel: family === AF_INET6 ? flowlabel : 0 };
   }
 
-  get address() {
-    return formatAddress(this[kSocketAddressHandle]);
+  static from(parts) {
+    return Object.assign(Object.create(AddressHandle.prototype), { parts });
   }
 
-  get port() {
-    return this[kSocketAddressHandle].port;
-  }
-
-  get family() {
-    return this[kSocketAddressHandle].family === AF_INET ? \"ipv4\" : \"ipv6\";
-  }
-
-  get flowlabel() {
-    return this[kSocketAddressHandle].flowlabel;
-  }
-
-  toJSON() {
-    return {
-      address: this.address,
-      port: this.port,
-      family: this.family,
-      flowlabel: this.flowlabel,
-    };
-  }
-
-  // node reads the input as a url, which we can't do here yet
-  static parse(input) {
-    validateString(input, \"input\");
-    throw error(
-      \"ERR_METHOD_NOT_IMPLEMENTED\",
-      \"The parse() method is not implemented\",
-    );
-  }
-}
-
-function parseCIDR(cidr) {
-  validateString(cidr, \"cidr\");
-  const slash = cidr.lastIndexOf(\"/\");
-  if (slash === -1) {
-    throw invalidArgValue(
-      \"cidr\",
-      cidr,
-      'must contain a prefix length (e.g. \"10.0.0.0/8\")',
-    );
-  }
-  const address = cidr.slice(0, slash);
-  const prefixStr = cidr.slice(slash + 1);
-  const prefix = Number.parseInt(prefixStr, 10);
-  if (Number.isNaN(prefix) || `${prefix}` !== prefixStr) {
-    throw invalidArgValue(
-      \"cidr\",
-      cidr,
-      \"prefix length must be a valid integer\",
-    );
-  }
-  const family = address.includes(\":\") ? \"ipv6\" : \"ipv4\";
-  return { address, prefix, family };
-}
-
-function addressKey(handle) {
-  return `${handle.family} ${handle.bytes.join(\".\")}`;
-}
-
-function toHandle(value, name, family) {
-  if (SocketAddress.isSocketAddress(value)) return value;
-  validateString(value, name);
-  validateString(family, \"family\");
-  return new SocketAddress({ address: value, family });
-}
-
-function validatePrefix(network, prefix) {
-  switch (network.family) {
-    case \"ipv4\":
-      validateInt32(prefix, \"prefix\", 0, 32);
-      break;
-    case \"ipv6\":
-      validateInt32(prefix, \"prefix\", 0, 128);
-      break;
-  }
-}
-
-const kHandle = Symbol(\"kHandle\");
-
-class BlockList {
-  constructor() {
-    // addresses by key, then subnets, then ranges, each newest first
-    this[kHandle] = { addresses: new Map(), subnets: [], ranges: [] };
-  }
-
-  static isBlockList(value) {
-    return value?.[kHandle] !== undefined;
-  }
-
-  static PRIVATE_RANGES = Object.freeze([
-    \"10.0.0.0/8\",
-    \"172.16.0.0/12\",
-    \"192.168.0.0/16\",
-    \"127.0.0.0/8\",
-    \"::1/128\",
-    \"169.254.0.0/16\",
-    \"fe80::/10\",
-    \"fc00::/7\",
-  ]);
-
-  addAddress(address, family = \"ipv4\") {
-    address = toHandle(address, \"address\", family);
-    const handle = address[kSocketAddressHandle];
-    const { addresses } = this[kHandle];
-    const key = addressKey(handle);
-    addresses.delete(key);
-    addresses.set(key, handle);
-  }
-
-  addAddresses(addresses, family = \"ipv4\") {
-    validateArray(addresses, \"addresses\");
-    validateString(family, \"family\");
-    const handles = [];
-    for (let i = 0; i < addresses.length; i++) {
-      let address = addresses[i];
-      if (!SocketAddress.isSocketAddress(address)) {
-        validateString(address, `addresses[${i}]`);
-        address = new SocketAddress({ address, family });
-      }
-      handles.push(address[kSocketAddressHandle]);
-    }
-    for (const handle of handles) {
-      const key = addressKey(handle);
-      this[kHandle].addresses.delete(key);
-      this[kHandle].addresses.set(key, handle);
-    }
-  }
-
-  addRange(start, end, family = \"ipv4\") {
-    start = toHandle(start, \"start\", family);
-    end = toHandle(end, \"end\", family);
-    const from = start[kSocketAddressHandle];
-    const to = end[kSocketAddressHandle];
-    if (compare(from, to) === 1) {
-      throw invalidArgValue(\"start\", start, \"must come before end\");
-    }
-    this[kHandle].ranges.unshift({ start: from, end: to });
-  }
-
-  addSubnet(network, prefix, family = \"ipv4\") {
-    network = toHandle(network, \"network\", family);
-    validatePrefix(network, prefix);
-    prefix += 0;
-    this[kHandle].subnets.unshift({
-      network: network[kSocketAddressHandle],
-      prefix,
+  detail(into) {
+    const { family, port, flowlabel } = this.parts;
+    return Object.assign(into, {
+      address: formatAddress(this.parts),
+      port,
+      family,
+      flowlabel,
     });
   }
 
-  addCIDR(cidr) {
-    const { address, prefix, family } = parseCIDR(cidr);
-    this.addSubnet(address, prefix, family);
+  flowlabel() {
+    return this.parts.flowlabel;
+  }
+}
+
+class BlockListHandle {
+  // addresses by key, then subnets and ranges, each newest first
+  constructor(rules = { addresses: new Map(), subnets: [], ranges: [] }) {
+    this.parts = rules;
+    // what's added to a clone in the same thread is added to both
+    transferable.shared.add(this);
   }
 
-  addCIDRs(cidrs) {
-    validateArray(cidrs, \"cidrs\");
-    const parsed = [];
-    for (let i = 0; i < cidrs.length; i++) {
-      validateString(cidrs[i], `cidrs[${i}]`);
-      parsed.push(parseCIDR(cidrs[i]));
-    }
-    for (let i = 0; i < parsed.length; i++) {
-      const { address, prefix, family } = parsed[i];
-      this.addSubnet(address, prefix, family);
-    }
+  addAddress({ parts }) {
+    const key = addressKey(parts);
+    this.parts.addresses.delete(key);
+    this.parts.addresses.set(key, parts);
   }
 
-  removeAddress(address, family = \"ipv4\") {
-    address = toHandle(address, \"address\", family);
-    this[kHandle].addresses.delete(addressKey(address[kSocketAddressHandle]));
+  addAddresses(addresses) {
+    for (const address of addresses) this.addAddress(address);
   }
 
-  removeRange(start, end, family = \"ipv4\") {
-    start = toHandle(start, \"start\", family);
-    end = toHandle(end, \"end\", family);
-    const from = addressKey(start[kSocketAddressHandle]);
-    const to = addressKey(end[kSocketAddressHandle]);
-    const { ranges } = this[kHandle];
+  addRange({ parts: start }, { parts: end }) {
+    if (compare(start, end) === 1) return false;
+    this.parts.ranges.unshift({ start, end });
+  }
+
+  addSubnet({ parts: network }, prefix) {
+    this.parts.subnets.unshift({ network, prefix });
+  }
+
+  removeAddress({ parts }) {
+    this.parts.addresses.delete(addressKey(parts));
+  }
+
+  removeRange({ parts: from }, { parts: to }) {
+    const { ranges } = this.parts;
     const at = ranges.findIndex(
-      (range) => addressKey(range.start) === from && addressKey(range.end) === to,
+      ({ start, end }) =>
+        addressKey(start) === addressKey(from) && addressKey(end) === addressKey(to),
     );
     if (at !== -1) ranges.splice(at, 1);
   }
 
-  removeSubnet(network, prefix, family = \"ipv4\") {
-    network = toHandle(network, \"network\", family);
-    validatePrefix(network, prefix);
-    prefix += 0;
-    const key = addressKey(network[kSocketAddressHandle]);
-    const { subnets } = this[kHandle];
+  removeSubnet({ parts }, prefix) {
+    const { subnets } = this.parts;
     const at = subnets.findIndex(
-      (subnet) => addressKey(subnet.network) === key && subnet.prefix === prefix,
+      (subnet) => addressKey(subnet.network) === addressKey(parts) && subnet.prefix === prefix,
     );
     if (at !== -1) subnets.splice(at, 1);
   }
 
-  removeCIDR(cidr) {
-    const { address, prefix, family } = parseCIDR(cidr);
-    this.removeSubnet(address, prefix, family);
+  check({ parts }) {
+    const { addresses, subnets, ranges } = this.parts;
+    for (const rule of addresses.values()) {
+      if (isMatch(rule, parts)) return true;
+    }
+    return (
+      subnets.some(({ network, prefix }) => inNetwork(parts, network, prefix)) ||
+      ranges.some(({ start, end }) => compare(parts, start) >= 0 && compare(parts, end) <= 0)
+    );
   }
 
-  check(address, family = \"ipv4\") {
-    let handle;
-    if (!SocketAddress.isSocketAddress(address)) {
-      validateString(address, \"address\");
-      validateString(family, \"family\");
-      let af;
-      if (family === \"ipv4\" || family === \"IPv4\") {
-        af = AF_INET;
-      } else if (family === \"ipv6\" || family === \"IPv6\") {
-        af = AF_INET6;
-      } else {
-        af = family.toLowerCase() === \"ipv4\" ? AF_INET : AF_INET6;
-      }
-      const bytes = parseAddress(address, af);
-      if (bytes === undefined) return false;
-      handle = { family: af, bytes };
-    } else {
-      handle = address[kSocketAddressHandle];
-    }
-    const { addresses, subnets, ranges } = this[kHandle];
-    for (const rule of addresses.values()) {
-      if (isMatch(rule, handle)) return true;
-    }
-    for (const { network, prefix } of subnets) {
-      if (inNetwork(handle, network, prefix)) return true;
-    }
-    for (const { start, end } of ranges) {
-      const low = compare(handle, start);
-      const high = compare(handle, end);
-      if (low !== undefined && high !== undefined && low >= 0 && high <= 0) {
-        return true;
-      }
-    }
-    return false;
+  checkString(address, family) {
+    const bytes = parseAddress(address, family);
+    return bytes !== undefined && this.check({ parts: { family, bytes } });
+  }
+
+  getRules() {
+    const { addresses, subnets, ranges } = this.parts;
+    const shown = (parts) => `${familyName(parts)} ${formatAddress(parts)}`;
+    return [
+      ...[...addresses.values()].reverse().map((parts) => `Address: ${shown(parts)}`),
+      ...subnets.map(({ network, prefix }) => `Subnet: ${shown(network)}/${prefix}`),
+      ...ranges.map(({ start, end }) => `Range: ${shown(start)}-${formatAddress(end)}`),
+    ];
+  }
+
+  getSize() {
+    const { addresses, subnets, ranges } = this.parts;
+    return addresses.size + subnets.length + ranges.length;
   }
 
   clear() {
-    this[kHandle] = { addresses: new Map(), subnets: [], ranges: [] };
-  }
-
-  #parseIPInfo(data) {
-    for (const item of data) {
-      if (item.includes(\"IPv4\")) {
-        const subnetMatch = item.match(
-          /Subnet: IPv4 (\\d{1,3}(?:\\.\\d{1,3}){3})\\/(\\d{1,2})/,
-        );
-        if (subnetMatch) {
-          const { 1: network, 2: prefix } = subnetMatch;
-          this.addSubnet(network, Number.parseInt(prefix));
-          continue;
-        }
-        const addressMatch = item.match(
-          /Address: IPv4 (\\d{1,3}(?:\\.\\d{1,3}){3})/,
-        );
-        if (addressMatch) {
-          const { 1: address } = addressMatch;
-          this.addAddress(address);
-          continue;
-        }
-
-        const rangeMatch = item.match(
-          /Range: IPv4 (\\d{1,3}(?:\\.\\d{1,3}){3})-(\\d{1,3}(?:\\.\\d{1,3}){3})/,
-        );
-        if (rangeMatch) {
-          const { 1: start, 2: end } = rangeMatch;
-          this.addRange(start, end);
-          continue;
-        }
-      }
-      // IPv6 parsing with support for compressed addresses
-      if (item.includes(\"IPv6\")) {
-        // IPv6 subnet pattern: supports both full and compressed formats
-        const ipv6SubnetMatch = item.match(
-          /Subnet: IPv6 ([0-9a-fA-F:.]{1,45})\\/([0-9]{1,3})/i,
-        );
-        if (ipv6SubnetMatch) {
-          const { 1: network, 2: prefix } = ipv6SubnetMatch;
-          this.addSubnet(network, Number.parseInt(prefix), \"ipv6\");
-          continue;
-        }
-
-        const ipv6AddressMatch = item.match(
-          /Address: IPv6 ([0-9a-fA-F:.]{1,45})/i,
-        );
-        if (ipv6AddressMatch) {
-          const { 1: address } = ipv6AddressMatch;
-          this.addAddress(address, \"ipv6\");
-          continue;
-        }
-
-        const ipv6RangeMatch = item.match(
-          /Range: IPv6 ([0-9a-fA-F:.]{1,45})-([0-9a-fA-F:.]{1,45})/i,
-        );
-        if (ipv6RangeMatch) {
-          const { 1: start, 2: end } = ipv6RangeMatch;
-          this.addRange(start, end, \"ipv6\");
-          continue;
-        }
-      }
-    }
-  }
-
-  toJSON() {
-    return this.rules;
-  }
-
-  fromJSON(data) {
-    // The data argument must be a string, or an array of strings that
-    // is JSON parseable.
-    if (Array.isArray(data)) {
-      for (const n of data) {
-        if (typeof n !== \"string\") {
-          throw invalidArgType(\"data\", [\"string\", \"string[]\"], data);
-        }
-      }
-    } else if (typeof data !== \"string\") {
-      throw invalidArgType(\"data\", [\"string\", \"string[]\"], data);
-    } else {
-      data = JSON.parse(data);
-      if (!Array.isArray(data)) {
-        throw invalidArgType(\"data\", [\"string\", \"string[]\"], data);
-      }
-      for (const n of data) {
-        if (typeof n !== \"string\") {
-          throw invalidArgType(\"data\", [\"string\", \"string[]\"], data);
-        }
-      }
-    }
-
-    this.#parseIPInfo(data);
-  }
-
-  get rules() {
-    const { addresses, subnets, ranges } = this[kHandle];
-    const rules = [];
-    for (const handle of [...addresses.values()].reverse()) {
-      rules.push(`Address: ${familyName(handle)} ${formatAddress(handle)}`);
-    }
-    for (const { network, prefix } of subnets) {
-      rules.push(
-        `Subnet: ${familyName(network)} ${formatAddress(network)}/${prefix}`,
-      );
-    }
-    for (const { start, end } of ranges) {
-      rules.push(
-        `Range: ${familyName(start)} ${formatAddress(start)}-${formatAddress(end)}`,
-      );
-    }
-    return rules;
-  }
-
-  get size() {
-    const { addresses, subnets, ranges } = this[kHandle];
-    return addresses.size + subnets.length + ranges.length;
+    this.parts.addresses.clear();
+    this.parts.subnets.length = 0;
+    this.parts.ranges.length = 0;
   }
 }
 
+internal.addBinding(\"block_list\", () => ({
+  SocketAddress: AddressHandle,
+  BlockList: BlockListHandle,
+  AF_INET,
+  AF_INET6,
+}));
+transferable.natives.push(
+  {
+    name: \"SocketAddress\",
+    module: \"node:net\",
+    is: (value) => value instanceof AddressHandle,
+    parts: ({ parts }) => parts,
+    from: AddressHandle.from,
+  },
+  {
+    name: \"BlockList\",
+    module: \"node:net\",
+    is: (value) => value instanceof BlockListHandle,
+    parts: ({ parts }) => parts,
+    from: (parts) => new BlockListHandle(parts),
+  },
+);
+
 const handles = require(\"spark:handles\");
-const internal = require(\"spark:internal\");
 
 const load = internal.port(require, {
   \"net\": function (module, exports, require, process, primordials, internalBinding) {
@@ -35839,6 +36123,605 @@ const load = internal.port(require, {
     };
   },
 
+  \"internal/blocklist\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayIsArray,
+      Boolean,
+      JSONParse,
+      NumberIsNaN,
+      NumberParseInt,
+      ObjectFreeze,
+      ObjectSetPrototypeOf,
+      StringPrototypeIncludes,
+      StringPrototypeLastIndexOf,
+      StringPrototypeSlice,
+      StringPrototypeToLowerCase,
+      Symbol,
+    } = primordials;
+
+    const {
+      BlockList: BlockListHandle,
+      AF_INET,
+      AF_INET6,
+    } = internalBinding('block_list');
+
+    const {
+      customInspectSymbol: kInspect,
+    } = require('internal/util');
+
+    const {
+      SocketAddress,
+      kHandle: kSocketAddressHandle,
+    } = require('internal/socketaddress');
+
+    const {
+      markTransferMode,
+      kClone,
+      kDeserialize,
+    } = require('internal/worker/js_transferable');
+
+    const { inspect } = require('internal/util/inspect');
+
+    const kHandle = Symbol('kHandle');
+    const { owner_symbol } = internalBinding('symbols');
+
+    const {
+      ERR_INVALID_ARG_VALUE,
+      ERR_INVALID_ARG_TYPE,
+    } = require('internal/errors').codes;
+
+    const { validateArray, validateInt32, validateString } = require('internal/validators');
+
+    function parseCIDR(cidr) {
+      validateString(cidr, 'cidr');
+      const slash = StringPrototypeLastIndexOf(cidr, '/');
+      if (slash === -1) {
+        throw new ERR_INVALID_ARG_VALUE('cidr', cidr, 'must contain a prefix length (e.g. \"10.0.0.0/8\")');
+      }
+      const address = StringPrototypeSlice(cidr, 0, slash);
+      const prefixStr = StringPrototypeSlice(cidr, slash + 1);
+      const prefix = NumberParseInt(prefixStr, 10);
+      if (NumberIsNaN(prefix) || `${prefix}` !== prefixStr) {
+        throw new ERR_INVALID_ARG_VALUE('cidr', cidr, 'prefix length must be a valid integer');
+      }
+      const family = StringPrototypeIncludes(address, ':') ? 'ipv6' : 'ipv4';
+      return { address, prefix, family };
+    }
+
+    class BlockList {
+      constructor() {
+        markTransferMode(this, true, false);
+        this[kHandle] = new BlockListHandle();
+        this[kHandle][owner_symbol] = this;
+      }
+
+      static isBlockList(value) {
+        return value?.[kHandle] !== undefined;
+      }
+
+      static PRIVATE_RANGES = ObjectFreeze([
+
+        '10.0.0.0/8',
+        '172.16.0.0/12',
+        '192.168.0.0/16',
+
+        '127.0.0.0/8',
+        '::1/128',
+
+        '169.254.0.0/16',
+        'fe80::/10',
+
+        'fc00::/7',
+      ]);
+
+      [kInspect](depth, options) {
+        if (depth < 0)
+          return this;
+
+        const opts = {
+          ...options,
+          depth: options.depth == null ? null : options.depth - 1,
+        };
+
+        return `BlockList ${inspect({
+          rules: this.rules,
+        }, opts)}`;
+      }
+
+      addAddress(address, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(address)) {
+          validateString(address, 'address');
+          validateString(family, 'family');
+          address = new SocketAddress({
+            address,
+            family,
+          });
+        }
+        this[kHandle].addAddress(address[kSocketAddressHandle]);
+      }
+
+      addAddresses(addresses, family = 'ipv4') {
+        validateArray(addresses, 'addresses');
+        validateString(family, 'family');
+        const handles = [];
+        for (let i = 0; i < addresses.length; i++) {
+          let address = addresses[i];
+          if (!SocketAddress.isSocketAddress(address)) {
+            validateString(address, `addresses[${i}]`);
+            address = new SocketAddress({ address, family });
+          }
+          handles.push(address[kSocketAddressHandle]);
+        }
+        this[kHandle].addAddresses(handles);
+      }
+
+      addRange(start, end, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(start)) {
+          validateString(start, 'start');
+          validateString(family, 'family');
+          start = new SocketAddress({
+            address: start,
+            family,
+          });
+        }
+        if (!SocketAddress.isSocketAddress(end)) {
+          validateString(end, 'end');
+          validateString(family, 'family');
+          end = new SocketAddress({
+            address: end,
+            family,
+          });
+        }
+        const ret = this[kHandle].addRange(
+          start[kSocketAddressHandle],
+          end[kSocketAddressHandle]);
+        if (ret === false)
+          throw new ERR_INVALID_ARG_VALUE('start', start, 'must come before end');
+      }
+
+      addSubnet(network, prefix, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(network)) {
+          validateString(network, 'network');
+          validateString(family, 'family');
+          network = new SocketAddress({
+            address: network,
+            family,
+          });
+        }
+        switch (network.family) {
+          case 'ipv4':
+            validateInt32(prefix, 'prefix', 0, 32);
+            break;
+          case 'ipv6':
+            validateInt32(prefix, 'prefix', 0, 128);
+            break;
+        }
+
+        prefix += 0;
+        this[kHandle].addSubnet(network[kSocketAddressHandle], prefix);
+      }
+
+      addCIDR(cidr) {
+        const { address, prefix, family } = parseCIDR(cidr);
+        this.addSubnet(address, prefix, family);
+      }
+
+      addCIDRs(cidrs) {
+        validateArray(cidrs, 'cidrs');
+
+        const parsed = [];
+        for (let i = 0; i < cidrs.length; i++) {
+          validateString(cidrs[i], `cidrs[${i}]`);
+          parsed.push(parseCIDR(cidrs[i]));
+        }
+        for (let i = 0; i < parsed.length; i++) {
+          const { address, prefix, family } = parsed[i];
+          this.addSubnet(address, prefix, family);
+        }
+      }
+
+      removeAddress(address, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(address)) {
+          validateString(address, 'address');
+          validateString(family, 'family');
+          address = new SocketAddress({
+            address,
+            family,
+          });
+        }
+        this[kHandle].removeAddress(address[kSocketAddressHandle]);
+      }
+
+      removeRange(start, end, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(start)) {
+          validateString(start, 'start');
+          validateString(family, 'family');
+          start = new SocketAddress({
+            address: start,
+            family,
+          });
+        }
+        if (!SocketAddress.isSocketAddress(end)) {
+          validateString(end, 'end');
+          validateString(family, 'family');
+          end = new SocketAddress({
+            address: end,
+            family,
+          });
+        }
+        this[kHandle].removeRange(
+          start[kSocketAddressHandle],
+          end[kSocketAddressHandle]);
+      }
+
+      removeSubnet(network, prefix, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(network)) {
+          validateString(network, 'network');
+          validateString(family, 'family');
+          network = new SocketAddress({
+            address: network,
+            family,
+          });
+        }
+        switch (network.family) {
+          case 'ipv4':
+            validateInt32(prefix, 'prefix', 0, 32);
+            break;
+          case 'ipv6':
+            validateInt32(prefix, 'prefix', 0, 128);
+            break;
+        }
+        prefix += 0;
+        this[kHandle].removeSubnet(network[kSocketAddressHandle], prefix);
+      }
+
+      removeCIDR(cidr) {
+        const { address, prefix, family } = parseCIDR(cidr);
+        this.removeSubnet(address, prefix, family);
+      }
+
+      check(address, family = 'ipv4') {
+        if (!SocketAddress.isSocketAddress(address)) {
+          validateString(address, 'address');
+          validateString(family, 'family');
+
+          let af;
+          if (family === 'ipv4' || family === 'IPv4') {
+            af = AF_INET;
+          } else if (family === 'ipv6' || family === 'IPv6') {
+            af = AF_INET6;
+          } else {
+            af = StringPrototypeToLowerCase(family) === 'ipv4' ?
+              AF_INET : AF_INET6;
+          }
+          return this[kHandle].checkString(address, af);
+        }
+        return Boolean(this[kHandle].check(address[kSocketAddressHandle]));
+      }
+
+      clear() {
+        this[kHandle].clear();
+      }
+
+      #parseIPInfo(data) {
+        for (const item of data) {
+          if (item.includes('IPv4')) {
+            const subnetMatch = item.match(
+              /Subnet: IPv4 (\\d{1,3}(?:\\.\\d{1,3}){3})\\/(\\d{1,2})/,
+            );
+            if (subnetMatch) {
+              const { 1: network, 2: prefix } = subnetMatch;
+              this.addSubnet(network, NumberParseInt(prefix));
+              continue;
+            }
+            const addressMatch = item.match(/Address: IPv4 (\\d{1,3}(?:\\.\\d{1,3}){3})/);
+            if (addressMatch) {
+              const { 1: address } = addressMatch;
+              this.addAddress(address);
+              continue;
+            }
+
+            const rangeMatch = item.match(
+              /Range: IPv4 (\\d{1,3}(?:\\.\\d{1,3}){3})-(\\d{1,3}(?:\\.\\d{1,3}){3})/,
+            );
+            if (rangeMatch) {
+              const { 1: start, 2: end } = rangeMatch;
+              this.addRange(start, end);
+              continue;
+            }
+          }
+
+          if (item.includes('IPv6')) {
+
+            const ipv6SubnetMatch = item.match(
+              /Subnet: IPv6 ([0-9a-fA-F:.]{1,45})\\/([0-9]{1,3})/i,
+            );
+            if (ipv6SubnetMatch) {
+              const { 1: network, 2: prefix } = ipv6SubnetMatch;
+              this.addSubnet(network, NumberParseInt(prefix), 'ipv6');
+              continue;
+            }
+
+            const ipv6AddressMatch = item.match(/Address: IPv6 ([0-9a-fA-F:.]{1,45})/i);
+            if (ipv6AddressMatch) {
+              const { 1: address } = ipv6AddressMatch;
+              this.addAddress(address, 'ipv6');
+              continue;
+            }
+
+            const ipv6RangeMatch = item.match(/Range: IPv6 ([0-9a-fA-F:.]{1,45})-([0-9a-fA-F:.]{1,45})/i);
+            if (ipv6RangeMatch) {
+              const { 1: start, 2: end } = ipv6RangeMatch;
+              this.addRange(start, end, 'ipv6');
+              continue;
+            }
+          }
+        }
+      }
+
+      toJSON() {
+        return this.rules;
+      }
+
+      fromJSON(data) {
+
+        if (ArrayIsArray(data)) {
+          for (const n of data) {
+            if (typeof n !== 'string') {
+              throw new ERR_INVALID_ARG_TYPE('data', ['string', 'string[]'], data);
+            }
+          }
+        } else if (typeof data !== 'string') {
+          throw new ERR_INVALID_ARG_TYPE('data', ['string', 'string[]'], data);
+        } else {
+          data = JSONParse(data);
+          if (!ArrayIsArray(data)) {
+            throw new ERR_INVALID_ARG_TYPE('data', ['string', 'string[]'], data);
+          }
+          for (const n of data) {
+            if (typeof n !== 'string') {
+              throw new ERR_INVALID_ARG_TYPE('data', ['string', 'string[]'], data);
+            }
+          }
+        }
+
+        this.#parseIPInfo(data);
+      }
+
+      get rules() {
+        return this[kHandle].getRules();
+      }
+
+      get size() {
+        return this[kHandle].getSize();
+      }
+
+      [kClone]() {
+        const handle = this[kHandle];
+        return {
+          data: { handle },
+          deserializeInfo: 'internal/blocklist:InternalBlockList',
+        };
+      }
+
+      [kDeserialize]({ handle }) {
+        this[kHandle] = handle;
+        this[kHandle][owner_symbol] = this;
+      }
+    }
+
+    class InternalBlockList {
+      constructor(handle) {
+        markTransferMode(this, true, false);
+        this[kHandle] = handle;
+        if (handle !== undefined)
+          handle[owner_symbol] = this;
+      }
+    }
+
+    InternalBlockList.prototype.constructor = BlockList.prototype.constructor;
+    ObjectSetPrototypeOf(InternalBlockList.prototype, BlockList.prototype);
+
+    module.exports = {
+      BlockList,
+      InternalBlockList,
+      kHandle,
+    };
+  },
+
+  \"internal/socketaddress\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ObjectSetPrototypeOf,
+      Symbol,
+    } = primordials;
+
+    const {
+      SocketAddress: _SocketAddress,
+      AF_INET,
+      AF_INET6,
+    } = internalBinding('block_list');
+
+    const {
+      validateObject,
+      validateString,
+      validatePort,
+      validateUint32,
+    } = require('internal/validators');
+
+    const {
+      codes: {
+        ERR_INVALID_ARG_VALUE,
+      },
+    } = require('internal/errors');
+
+    const {
+      customInspectSymbol: kInspect,
+      kEmptyObject,
+    } = require('internal/util');
+
+    const { inspect } = require('internal/util/inspect');
+
+    const {
+      markTransferMode,
+      kClone,
+      kDeserialize,
+    } = require('internal/worker/js_transferable');
+
+    const { URLParse } = require('internal/url');
+
+    const kHandle = Symbol('kHandle');
+    const kDetail = Symbol('kDetail');
+
+    class SocketAddress {
+      static isSocketAddress(value) {
+        return value?.[kHandle] !== undefined;
+      }
+
+      constructor(options = kEmptyObject) {
+        markTransferMode(this, true, false);
+
+        validateObject(options, 'options');
+        let { family = 'ipv4' } = options;
+        const {
+          address = (family === 'ipv4' ? '127.0.0.1' : '::'),
+          port = 0,
+          flowlabel = 0,
+        } = options;
+
+        let type;
+        if (typeof family?.toLowerCase === 'function')
+          family = family.toLowerCase();
+        switch (family) {
+          case 'ipv4':
+            type = AF_INET;
+            break;
+          case 'ipv6':
+            type = AF_INET6;
+            break;
+          default:
+            throw new ERR_INVALID_ARG_VALUE('options.family', options.family);
+        }
+
+        validateString(address, 'options.address');
+        validatePort(port, 'options.port');
+        validateUint32(flowlabel, 'options.flowlabel', false);
+
+        this[kHandle] = new _SocketAddress(address, port | 0, type, flowlabel | 0);
+        this[kDetail] = this[kHandle].detail({
+          address: undefined,
+          port: undefined,
+          family: undefined,
+          flowlabel: undefined,
+        });
+      }
+
+      get address() {
+        return this[kDetail].address;
+      }
+
+      get port() {
+        return this[kDetail].port;
+      }
+
+      get family() {
+        return this[kDetail].family === AF_INET ? 'ipv4' : 'ipv6';
+      }
+
+      get flowlabel() {
+
+        return this[kHandle].flowlabel();
+      }
+
+      [kInspect](depth, options) {
+        if (depth < 0)
+          return this;
+
+        const opts = {
+          ...options,
+          depth: options.depth == null ? null : options.depth - 1,
+        };
+
+        return `SocketAddress ${inspect(this.toJSON(), opts)}`;
+      }
+
+      [kClone]() {
+        const handle = this[kHandle];
+        return {
+          data: { handle },
+          deserializeInfo: 'internal/socketaddress:InternalSocketAddress',
+        };
+      }
+
+      [kDeserialize]({ handle }) {
+        this[kHandle] = handle;
+        this[kDetail] = handle.detail({
+          address: undefined,
+          port: undefined,
+          family: undefined,
+          flowlabel: undefined,
+        });
+      }
+
+      toJSON() {
+        return {
+          address: this.address,
+          port: this.port,
+          family: this.family,
+          flowlabel: this.flowlabel,
+        };
+      }
+
+      static parse(input) {
+        validateString(input, 'input');
+
+        try {
+          const {
+            hostname: address,
+            port,
+          } = URLParse(`http://${input}`);
+          if (address[0] === '[' && address[address.length - 1] === ']') {
+            return new SocketAddress({
+              address: address.slice(1, -1),
+              port: port | 0,
+              family: 'ipv6',
+            });
+          }
+          return new SocketAddress({ address, port: port | 0 });
+        } catch {
+
+        }
+      }
+    }
+
+    class InternalSocketAddress {
+      constructor(handle) {
+        markTransferMode(this, true, false);
+
+        this[kHandle] = handle;
+        this[kDetail] = this[kHandle]?.detail({
+          address: undefined,
+          port: undefined,
+          family: undefined,
+          flowlabel: undefined,
+        });
+      }
+    }
+
+    InternalSocketAddress.prototype.constructor =
+      SocketAddress.prototype.constructor;
+    ObjectSetPrototypeOf(InternalSocketAddress.prototype, SocketAddress.prototype);
+
+    module.exports = {
+      SocketAddress,
+      InternalSocketAddress,
+      kHandle,
+    };
+  },
+
   \"internal/js_stream_socket\": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 
@@ -36453,8 +37336,6 @@ const load = internal.port(require, {
   },
 }, {
   stream: () => require(\"node:stream\"),
-  \"internal/blocklist\": () => ({ BlockList }),
-  \"internal/socketaddress\": () => ({ SocketAddress }),
 });
 
 module.exports = load(\"net\");
@@ -51580,7 +52461,7 @@ const movers = [];
 const moverOf = (value) => movers.find((mover) => mover.is(value));
 
 const unsupported = \"Cannot clone object of unsupported type.\";
-const needsTransfer =
+const unlisted =
   \"Object that needs transfer was found in message but not listed in transferList\";
 
 function refused(message) {
@@ -51708,9 +52589,10 @@ function cloned(value, memory) {
   if (before !== undefined) return before;
 
   const mode = modeOf(value);
-  if (mode !== undefined) return clonedHost(value, mode, memory);
+  const itsKind = transferable.plain.has(value) ? \"object\" : kind(value);
+  if (mode !== undefined && itsKind === \"object\") return clonedHost(value, mode, memory);
+  if (transferable.shared.has(value)) return value;
 
-  const itsKind = kind(value);
   let copy;
   switch (itsKind) {
     case \"boolean_object\":
@@ -51782,7 +52664,13 @@ function cloned(value, memory) {
     case \"object\": {
       const mover = moverOf(value);
       if (mover !== undefined) {
-        throw refused(mover.check?.(value) === undefined ? needsTransfer : unsupported);
+        throw refused(mover.check?.(value) === undefined ? unlisted : unsupported);
+      }
+      const native = transferable.nativeOf(value);
+      if (native !== undefined) {
+        if (native.moves) throw refused(unlisted);
+        copy = native.from(native.parts(value));
+        break;
       }
       return clonedPlain(value, memory);
     }
@@ -51793,11 +52681,31 @@ function cloned(value, memory) {
   return copy;
 }
 
-function rebuilt({ data, deserializeInfo }, memory) {
-  const [file, name] = deserializeInfo.split(\":\");
-  const Kind = require(\"spark:internal\").find(file)[name];
+// why the end that gets a message couldn't make what's in it, which is for that
+// end to hear
+class Unmade {
+  constructor(error) {
+    this.error = error;
+  }
+}
+
+// an object of node's own, from what its kClone or kTransfer gave
+function rebuilt(data, info) {
+  const at = info.lastIndexOf(\":\");
+  const file = info.slice(0, at);
+  transferable ??= require(\"spark:internal\").transferable;
+  let found;
+  try {
+    found = require(\"spark:internal\").find(file);
+  } catch (cause) {
+    throw new Unmade(new Error(`Missing internal module '${file}'`, { cause }));
+  }
+  const Kind = found[info.slice(at + 1)];
+  if (Kind === undefined) {
+    throw new Unmade(new Error(`Unknown deserialize spec ${info}`));
+  }
   const copy = new Kind();
-  copy[transferable.kDeserialize](cloned(data, memory));
+  copy[transferable.kDeserialize](data);
   return copy;
 }
 
@@ -51807,9 +52715,9 @@ function clonedHost(value, mode, memory) {
   if (mode & kCloneable) {
     const parts = value[kClone]?.();
     if (parts === undefined) return clonedPlain(value, memory);
-    copy = rebuilt(parts, memory);
+    copy = rebuilt(cloned(parts.data, memory), parts.deserializeInfo);
   } else if (mode & kTransferable) {
-    throw refused(needsTransfer);
+    throw refused(unlisted);
   } else {
     throw refused(unsupported);
   }
@@ -51824,18 +52732,23 @@ function clonedPlain(value, memory) {
   return copy;
 }
 
-// checks everything that is to move, then gives what to do for each before and
-// after the rest of the value is cloned
-function transferring(items, memory) {
+// checks everything that is to move. The buffers give up their bytes once the
+// whole of the value is copied, and the others have to go before that
+function moving(items) {
   const seen = new Set();
   const buffers = [];
   const others = [];
+  const ours = [];
+  const check = (item) => {
+    const problem = moverOf(item)?.check?.(item);
+    if (problem !== undefined) throw refused(problem);
+  };
   const add = (item) => {
     if (seen.has(item)) {
       throw refused(
         kind(item) === \"array_buffer\"
           ? \"Transfer list contains duplicate ArrayBuffer\"
-          : \"Transfer list contains duplicate host object\",
+          : `Transfer list contains duplicate ${moverOf(item)?.name ?? \"host object\"}`,
       );
     }
     const mode = item !== null && typeof item === \"object\" ? modeOf(item) : undefined;
@@ -51849,56 +52762,55 @@ function transferring(items, memory) {
         throw refused(\"Cannot transfer object of unsupported type.\");
       }
       others.push(item);
-    } else if (mode !== undefined && mode & transferable.kTransferable) {
+    } else if (transferable?.nativeOf(item)?.moves) {
       others.push(item);
+    } else if (mode !== undefined && mode & transferable.kTransferable) {
+      // it lets go of what it's made of first, and is made again last
+      ours.push(item);
       for (const inner of item[transferable.kTransferList]?.() ?? []) add(inner);
+      others.push(item);
     } else {
       throw refused(\"Found invalid value in transferList.\");
     }
     seen.add(item);
   };
-  for (const item of items) add(item);
-  const ports = [];
-  for (const item of others) {
-    const mover = moverOf(item);
-    if (mover === undefined) continue;
-    const port = mover.check?.(item);
-    if (port !== undefined) throw refused(port);
+  for (const item of items) {
+    add(item);
+    check(item);
   }
-  return {
-    ports,
-    before() {
-      // what is inside another comes after it. It can't be given away before the
-      // outer one is, and has to be there when that one is made again
-      const given = [];
-      for (const item of others) {
-        if (moverOf(item) === undefined) given.unshift([item, item[transferable.kTransfer]()]);
-      }
-      for (const item of others) {
-        const mover = moverOf(item);
-        if (mover === undefined) continue;
-        const moved = mover.move(item);
-        ports.push(moved);
-        memory.set(item, moved);
-      }
-      for (const [item, parts] of given) memory.set(item, rebuilt(parts, memory));
-    },
-    // the clone holds copies of the buffers' bytes. The originals only give
-    // them up now that the whole of it is made
-    after() {
-      for (const buffer of buffers) buffer.transfer(0);
-    },
-  };
+  // what node's own objects are made of moves after they let go of it
+  const parts = new Map(ours.map((item) => [item, item[transferable.kTransfer]()]));
+  others.forEach(check);
+  return { buffers, others, parts };
 }
 
 // the value as its receiver sees it, and the ports that moved along with it
 function clone(value, items) {
   const memory = new Map();
   if (items.length === 0) return { value: cloned(value, memory), ports: [] };
-  const { before, after, ports } = transferring(items, memory);
-  before();
+  const { buffers, others, parts } = moving(items);
+  const ports = [];
+  for (const item of others) {
+    const mover = moverOf(item);
+    const native = transferable.nativeOf(item);
+    if (native !== undefined) {
+      memory.set(item, native.from(native.parts(item)));
+    } else if (mover !== undefined) {
+      const moved = mover.move(item);
+      ports.push(moved);
+      memory.set(item, moved);
+    } else {
+      const { data, deserializeInfo } = parts.get(item);
+      try {
+        memory.set(item, rebuilt(cloned(data, memory), deserializeInfo));
+      } catch (error) {
+        if (!(error instanceof Unmade)) throw error;
+        return { value: error.error, ports: [], failed: true };
+      }
+    }
+  }
   const copy = cloned(value, memory);
-  after();
+  for (const buffer of buffers) buffer.transfer(0);
   return { value: copy, ports };
 }
 
@@ -51932,10 +52844,12 @@ function structuredClone(value, options) {
       'The \"The value argument must be specified\" argument must be specified',
     );
   }
-  return clone(value, transferList(options)).value;
+  const copy = clone(value, transferList(options));
+  if (copy.failed) throw copy.value;
+  return copy.value;
 }
 
-module.exports = { structuredClone, clone, described, inBounds, movers };
+module.exports = { structuredClone, clone, described, inBounds, movers, moverOf, modeOf, moving, rebuilt, refused, unlisted, Unmade };
 "
 }
 
@@ -53498,6 +54412,821 @@ function load(name) {
 }
 
 module.exports = load(\"zlib\");
+"
+}
+
+pub fn webworker() -> String {
+  "\"use strict\";
+
+// node's lib/internal/webworker.js: the web's Worker over node's own, and the
+// globals in such a worker. It's there with --experimental-web-worker
+
+const internal = require(\"spark:internal\");
+const loop = require(\"spark:loop\");
+
+const load = internal.port(require, {
+  \"internal/webworker\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypePush,
+      FunctionPrototypeBind,
+      ObjectDefineProperties,
+      ObjectDefineProperty,
+            ObjectSetPrototypeOf,
+      ReflectDeleteProperty,
+      RegExpPrototypeExec,
+      SafeSet,
+      StringPrototypeSlice,
+      Symbol,
+      SymbolFor,
+      SymbolIterator,
+      SymbolToStringTag,
+      globalThis,
+    } = primordials;
+
+    const { extname } = require('path');
+
+    const {
+      ERR_ILLEGAL_CONSTRUCTOR,
+      ERR_INVALID_STATE,
+      ERR_NO_CRYPTO,
+    } = require('internal/errors').codes;
+
+    const {
+      EventTarget,
+      defineEventHandler,
+      initEventTarget,
+    } = require('internal/event_target');
+
+    const { getOptionValue } = require('internal/options');
+
+    const {
+      assignFunctionName,
+      defineOperation,
+      exposeInterface,
+      getCWDURL,
+      getLazy,
+      kEmptyObject,
+      kEnumerableProperty,
+      lazyDOMException,
+    } = require('internal/util');
+
+    const {
+      validateThisInternalField,
+    } = require('internal/validators');
+
+    const {
+      converters,
+      createDictionaryConverter,
+      createEnumConverter,
+      requiredArguments,
+    } = require('internal/webidl');
+
+    const {
+      Worker: NodeWorker,
+      kPublicPort,
+      kWebWorkerData,
+    } = require('internal/worker');
+
+    const {
+      MessageChannel,
+      lazyMessageEvent,
+    } = require('internal/worker/io');
+
+    const {
+      vm_dynamic_import_default_internal,
+    } = internalBinding('symbols');
+
+    const {
+      hasOpenSSL,
+    } = internalBinding('config');
+
+    const {
+      Navigator,
+      kInitialize: kInitializeNavigator,
+    } = require('internal/navigator');
+
+    const {
+      URL,
+      URLParse,
+      fileURLToPath,
+    } = require('internal/url');
+
+    const {
+      kType: kBlobType,
+      getBlobDataSync,
+      resolveObjectURL,
+    } = require('internal/blob');
+
+    const kCurrentlyReceivingPorts =
+      SymbolFor('nodejs.internal.kCurrentlyReceivingPorts');
+    const kRef = SymbolFor('nodejs.ref');
+    const kUnref = SymbolFor('nodejs.unref');
+
+    const kCreate = Symbol('kCreate');
+    const kInsidePort = Symbol('kInsidePort');
+    const kLocation = Symbol('kLocation');
+    const kName = Symbol('kName');
+    const kNavigator = Symbol('kNavigator');
+    const kNavigatorBrand = Symbol('kNavigatorBrand');
+    const kOutsidePort = Symbol('kOutsidePort');
+    const kRemoveMessageListeners = Symbol('kRemoveMessageListeners');
+    const kType = Symbol('kType');
+    const kURL = Symbol('kURL');
+    const kWorker = Symbol('kWorker');
+
+    let scopeBaseURL = null;
+
+    const lazyErrorEvent =
+      getLazy(() => require('internal/deps/undici/undici').ErrorEvent);
+
+    const lazyStripTypeScriptModuleTypes = getLazy(
+      () => require('internal/modules/typescript').stripTypeScriptModuleTypes);
+
+    function createErrorEvent(init) {
+      const ErrorEvent = lazyErrorEvent();
+      return new ErrorEvent('error', init);
+    }
+
+    function forwardMessageEvents(port, target) {
+      const onMessage = (data) =>
+        target.dispatchEvent(lazyMessageEvent('message', {
+          data,
+          ports: port[kCurrentlyReceivingPorts],
+        }));
+      const onMessageError = (data) =>
+        target.dispatchEvent(lazyMessageEvent('messageerror', {
+          data,
+        }));
+      port.on('message', onMessage);
+      port.on('messageerror', onMessageError);
+      return () => {
+        port.removeListener('message', onMessage);
+        port.removeListener('messageerror', onMessageError);
+      };
+    }
+
+    function replaceAttribute(receiver, key, value) {
+      ObjectDefineProperty(receiver, key, {
+        __proto__: null,
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value,
+      });
+    }
+
+    const kJavaScriptMIMETypes = new SafeSet([
+      'application/ecmascript',
+      'application/javascript',
+      'application/x-ecmascript',
+      'application/x-javascript',
+      'text/ecmascript',
+      'text/javascript',
+      'text/javascript1.0',
+      'text/javascript1.1',
+      'text/javascript1.2',
+      'text/javascript1.3',
+      'text/javascript1.4',
+      'text/javascript1.5',
+      'text/jscript',
+      'text/livescript',
+      'text/x-ecmascript',
+      'text/x-javascript',
+    ]);
+
+    function isJavaScriptMIMEType(essence) {
+      return kJavaScriptMIMETypes.has(essence);
+    }
+
+    function mimeTypeEssence(type) {
+      const { MIMEType } = require('internal/mime');
+      try {
+        return new MIMEType(type).essence;
+      } catch {
+        return undefined;
+      }
+    }
+
+    function utf8Decode(bytes) {
+      return require('internal/encoding').getUtf8Decoder().decode(bytes);
+    }
+
+    function readDataURLScript(url) {
+      const { dataURLProcessor } = require('internal/data_url');
+      const data = dataURLProcessor(url);
+      if (data === 'failure' || !isJavaScriptMIMEType(data.mimeType.essence)) {
+        return undefined;
+      }
+      return utf8Decode(data.body);
+    }
+
+    function getScriptBlobData(blob, allowEmptyType = false) {
+      if (blob === undefined ||
+          (!(allowEmptyType && blob[kBlobType] === '') &&
+           !isJavaScriptMIMEType(mimeTypeEssence(blob[kBlobType])))) {
+        return undefined;
+      }
+      return getBlobDataSync(blob);
+    }
+
+    function runClassicScriptSource(source, url) {
+      const {
+        makeContextifyScript,
+        runScriptInThisContext,
+      } = require('internal/vm');
+      const script = makeContextifyScript(
+        source,
+        url,
+        0,
+        0,
+        undefined,
+        false,
+        undefined,
+        vm_dynamic_import_default_internal,
+        vm_dynamic_import_default_internal,
+      );
+
+      return runScriptInThisContext(script, true, false);
+    }
+
+    function runModuleScriptSource(source, url) {
+      return require('internal/modules/run_main').runEntryPointWithESMLoader(
+        (loader) => {
+          const parsedURL = new URL(url);
+          if (parsedURL.protocol === 'file:' && getOptionValue('--strip-types')) {
+            const filename = fileURLToPath(parsedURL);
+            const extension = extname(filename);
+            if (extension === '.ts' || extension === '.mts' || extension === '.cts') {
+              source = lazyStripTypeScriptModuleTypes()(source, filename, url);
+            }
+          }
+
+          RegExpPrototypeExec(/^/, '');
+          return loader.eval(source, url, true);
+        },
+      );
+    }
+
+    function fetchClassicScriptSourceSync(url, blob) {
+      switch (url.protocol) {
+        case 'file:':
+          try {
+            return require('fs').readFileSync(url, 'utf8');
+          } catch {
+            break;
+          }
+        case 'data:': {
+          const source = readDataURLScript(url);
+          if (source !== undefined) {
+            return source;
+          }
+          break;
+        }
+        case 'blob:': {
+          const data = getScriptBlobData(blob);
+          if (data !== undefined) {
+            return utf8Decode(data);
+          }
+          break;
+        }
+      }
+
+      throw lazyDOMException(`Failed to load script: ${url.href}`, 'NetworkError');
+    }
+
+    function normalizeTransfer(transferOrOptions, options) {
+      if ((typeof transferOrOptions === 'object' && transferOrOptions !== null) ||
+          typeof transferOrOptions === 'function') {
+        const method = transferOrOptions[SymbolIterator];
+        if (method != null) {
+          return converters['sequence<object>'](transferOrOptions, options, method);
+        }
+      }
+      return converters.StructuredSerializeOptions(transferOrOptions, options)
+        .transfer;
+    }
+
+    const kScopePostMessageOptions = {
+      __proto__: null,
+      prefix: \"Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope'\",
+      context: 'Argument 2',
+    };
+
+    const kWorkerPostMessageOptions = {
+      __proto__: null,
+      prefix: \"Failed to execute 'postMessage' on 'Worker'\",
+      context: 'Argument 2',
+    };
+
+    class WorkerNavigator extends Navigator {
+      constructor(guard = undefined) {
+        if (guard !== kCreate)
+          throw new ERR_ILLEGAL_CONSTRUCTOR();
+        super(kInitializeNavigator);
+        this[kNavigatorBrand] = true;
+      }
+
+      get appVersion() {
+        validateThisInternalField(this, kNavigatorBrand, 'WorkerNavigator');
+        return StringPrototypeSlice(process.version, 1);
+      }
+
+      get locks() {
+        return super.locks;
+      }
+    }
+
+    const kNavigatorConstants = [
+      ['appCodeName', 'Mozilla'],
+      ['appName', 'Netscape'],
+      ['product', 'Gecko'],
+      ['onLine', true],
+    ];
+    for (let i = 0; i < kNavigatorConstants.length; i++) {
+      const { 0: key, 1: value } = kNavigatorConstants[i];
+      ObjectDefineProperty(WorkerNavigator.prototype, key, {
+        __proto__: null,
+        configurable: true,
+        enumerable: true,
+        get: assignFunctionName(`get ${key}`, function() {
+          validateThisInternalField(this, kNavigatorBrand, 'WorkerNavigator');
+          return value;
+        }),
+      });
+    }
+
+    ObjectDefineProperties(WorkerNavigator.prototype, {
+      appVersion: kEnumerableProperty,
+      locks: kEnumerableProperty,
+      [SymbolToStringTag]: {
+        __proto__: null,
+        configurable: true,
+        value: 'WorkerNavigator',
+      },
+    });
+
+    class WorkerLocation {
+      constructor(guard = undefined, url = undefined) {
+        if (guard !== kCreate)
+          throw new ERR_ILLEGAL_CONSTRUCTOR();
+
+        this[kURL] = url;
+      }
+
+      toString() {
+        validateThisInternalField(this, kURL, 'WorkerLocation');
+        return this[kURL].href;
+      }
+    }
+
+    const kWorkerLocationAttributes = [
+      'href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname',
+      'search', 'hash',
+    ];
+    for (let i = 0; i < kWorkerLocationAttributes.length; i++) {
+      const key = kWorkerLocationAttributes[i];
+      ObjectDefineProperty(WorkerLocation.prototype, key, {
+        __proto__: null,
+        configurable: true,
+        enumerable: true,
+        get: assignFunctionName(`get ${key}`, function() {
+          validateThisInternalField(this, kURL, 'WorkerLocation');
+          return this[kURL][key];
+        }),
+      });
+    }
+
+    ObjectDefineProperties(WorkerLocation.prototype, {
+      toString: kEnumerableProperty,
+      [SymbolToStringTag]: {
+        __proto__: null,
+        configurable: true,
+        value: 'WorkerLocation',
+      },
+    });
+
+    class WorkerGlobalScope extends EventTarget {
+      constructor(guard = undefined) {
+        if (guard !== kCreate)
+          throw new ERR_ILLEGAL_CONSTRUCTOR();
+        super();
+      }
+
+      get self() {
+        validateThisInternalField(this, kLocation, 'WorkerGlobalScope');
+
+        return this;
+      }
+
+      get location() {
+        validateThisInternalField(this, kLocation, 'WorkerGlobalScope');
+
+        return this[kLocation];
+      }
+
+      get navigator() {
+        validateThisInternalField(this, kLocation, 'WorkerGlobalScope');
+
+        return this[kNavigator] ??= new WorkerNavigator(kCreate);
+      }
+
+      importScripts(...urls) {
+        validateThisInternalField(this, kLocation, 'WorkerGlobalScope');
+        const prefix = \"Failed to execute 'importScripts' on 'WorkerGlobalScope'\";
+
+        for (let i = 0; i < urls.length; i++) {
+          urls[i] = converters.USVString(
+            urls[i], { prefix, context: `Argument ${i + 1}` });
+        }
+
+        if (this[kType] === 'module') {
+          throw new ERR_INVALID_STATE.TypeError(
+            'importScripts() cannot be used in a module worker');
+        }
+
+        if (urls.length === 0)
+          return;
+
+        const urlRecords = [];
+
+        for (let i = 0; i < urls.length; i++) {
+          const url = urls[i];
+
+          const urlRecord = URLParse(url, this[kLocation].href);
+
+          if (urlRecord === null) {
+
+            throw lazyDOMException(`Failed to parse URL: ${url}`, 'SyntaxError');
+          }
+
+          const blob = urlRecord.protocol === 'blob:' ?
+            resolveObjectURL(urlRecord.href) : undefined;
+
+          ArrayPrototypePush(urlRecords, { url: urlRecord, blob });
+        }
+
+        for (let i = 0; i < urlRecords.length; i++) {
+
+          const { url, blob } = urlRecords[i];
+          const script = fetchClassicScriptSourceSync(url, blob);
+
+          runClassicScriptSource(script, url.href);
+        }
+      }
+    }
+
+    ObjectDefineProperties(WorkerGlobalScope.prototype, {
+      self: kEnumerableProperty,
+      location: kEnumerableProperty,
+      navigator: kEnumerableProperty,
+      importScripts: kEnumerableProperty,
+      [SymbolToStringTag]: {
+        __proto__: null,
+        configurable: true,
+        value: 'WorkerGlobalScope',
+      },
+    });
+
+    defineEventHandler(WorkerGlobalScope.prototype, 'error');
+
+    defineEventHandler(WorkerGlobalScope.prototype, 'languagechange');
+
+    defineEventHandler(WorkerGlobalScope.prototype, 'offline');
+
+    defineEventHandler(WorkerGlobalScope.prototype, 'online');
+
+    defineEventHandler(WorkerGlobalScope.prototype, 'rejectionhandled');
+
+    defineEventHandler(WorkerGlobalScope.prototype, 'unhandledrejection');
+
+    const lazyCrypto = getLazy(() => require('internal/crypto/webcrypto').crypto);
+    ObjectDefineProperty(WorkerGlobalScope.prototype, 'crypto', {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      get: assignFunctionName('get crypto', function() {
+        validateThisInternalField(this, kLocation, 'WorkerGlobalScope');
+        if (!hasOpenSSL)
+          throw new ERR_NO_CRYPTO();
+        return lazyCrypto();
+      }),
+    });
+
+    const lazyPerformance = getLazy(() => require('perf_hooks').performance);
+    ObjectDefineProperty(WorkerGlobalScope.prototype, 'performance', {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      get: assignFunctionName('get performance', function() {
+        validateThisInternalField(this, kLocation, 'WorkerGlobalScope');
+        return lazyPerformance();
+      }),
+      set: assignFunctionName('set performance', function(value) {
+        validateThisInternalField(this, kLocation, 'WorkerGlobalScope');
+        replaceAttribute(this, 'performance', value);
+      }),
+    });
+
+    function includeMessageEventTarget(prototype) {
+
+      defineEventHandler(prototype, 'message');
+
+      defineEventHandler(prototype, 'messageerror');
+    }
+
+    class DedicatedWorkerGlobalScope extends WorkerGlobalScope {
+
+      get name() {
+        validateThisInternalField(this, kInsidePort, 'DedicatedWorkerGlobalScope');
+
+        return this[kName];
+      }
+
+      set name(value) {
+        validateThisInternalField(this, kInsidePort, 'DedicatedWorkerGlobalScope');
+        replaceAttribute(this, 'name', value);
+      }
+
+      postMessage(message, transferOrOptions = kEmptyObject) {
+        validateThisInternalField(this, kInsidePort, 'DedicatedWorkerGlobalScope');
+        requiredArguments(arguments.length, 1, kScopePostMessageOptions);
+
+        const transfer = transferOrOptions === kEmptyObject ? undefined :
+          normalizeTransfer(transferOrOptions, kScopePostMessageOptions);
+
+        this[kInsidePort]?.postMessage(message, transfer);
+      }
+
+      close() {
+        validateThisInternalField(this, kInsidePort, 'DedicatedWorkerGlobalScope');
+
+        process.exit();
+      }
+    }
+
+    ObjectDefineProperties(DedicatedWorkerGlobalScope.prototype, {
+      name: kEnumerableProperty,
+      postMessage: kEnumerableProperty,
+      close: kEnumerableProperty,
+      [SymbolToStringTag]: {
+        __proto__: null,
+        configurable: true,
+        value: 'DedicatedWorkerGlobalScope',
+      },
+    });
+
+    includeMessageEventTarget(DedicatedWorkerGlobalScope.prototype);
+
+    function includeAbstractWorker(prototype) {
+
+      defineEventHandler(prototype, 'error');
+    }
+
+    const convertWorkerType = createEnumConverter('WorkerType', [
+      'classic',
+      'module',
+    ]);
+
+    const convertRequestCredentials = createEnumConverter('RequestCredentials', [
+      'omit',
+      'same-origin',
+      'include',
+    ]);
+
+    const convertWorkerOptions = createDictionaryConverter(
+      'WorkerOptions', [
+        {
+
+          key: 'name',
+          converter: converters.DOMString,
+          defaultValue: () => '',
+        },
+        {
+
+          key: 'type',
+          converter: convertWorkerType,
+          defaultValue: () => 'classic',
+        },
+        {
+
+          key: 'credentials',
+          converter: convertRequestCredentials,
+          defaultValue: () => 'same-origin',
+        },
+      ]);
+
+    function resolveWorkerEntry(workerURL) {
+      switch (workerURL.protocol) {
+        case 'file:':
+          return { value: workerURL };
+        case 'data:': {
+          const source = readDataURLScript(workerURL);
+          if (source === undefined) {
+            return null;
+          }
+          return { source };
+        }
+        case 'blob:': {
+          const blob = resolveObjectURL(workerURL.href);
+
+          const data = getScriptBlobData(blob, true);
+          if (data === undefined) {
+            return null;
+          }
+          return { source: utf8Decode(data) };
+        }
+        default:
+          throw lazyDOMException(
+            `Worker scripts must be file:, data: or blob: URLs: ${workerURL.href}`,
+            'NotSupportedError');
+      }
+    }
+
+    class Worker extends EventTarget {
+
+      constructor(scriptURL, options = kEmptyObject) {
+        const prefix = \"Failed to construct 'Worker'\";
+        requiredArguments(arguments.length, 1, { prefix });
+        super();
+        scriptURL = converters.USVString(
+          scriptURL, { prefix, context: 'Argument 1' });
+        options = convertWorkerOptions(options, { prefix, context: 'Argument 2' });
+
+        const workerURL = URLParse(scriptURL, scopeBaseURL ?? getCWDURL());
+
+        if (workerURL === null) {
+
+          throw lazyDOMException(
+            `Failed to parse URL: ${scriptURL}`, 'SyntaxError');
+        }
+
+        this[kWorker] = null;
+        const entry = resolveWorkerEntry(workerURL);
+        if (entry === null) {
+
+          const { port1, port2 } = new MessageChannel();
+          port1.close();
+          port2.close();
+          this[kOutsidePort] = port1;
+
+          const { setImmediate } = require('timers');
+          setImmediate(() => {
+            this.dispatchEvent(createErrorEvent({
+              message: `Failed to fetch the worker script: ${workerURL.href}`,
+              cancelable: true,
+            }));
+          });
+          return;
+        }
+
+        this[kWorker] = new NodeWorker(entry.value ?? '', {
+          name: options.name,
+          eval: entry.source !== undefined,
+          [kWebWorkerData]: {
+            url: workerURL.href,
+            name: options.name,
+            type: options.type,
+            source: entry.source,
+          },
+        });
+
+        this[kOutsidePort] = this[kWorker][kPublicPort];
+        this[kRemoveMessageListeners] = forwardMessageEvents(this[kOutsidePort], this);
+
+        this[kWorker].on('error', (error) =>
+          this.dispatchEvent(createErrorEvent({
+            message: `${error?.message ?? error}`,
+            error,
+            cancelable: true,
+          })));
+      }
+
+      terminate() {
+        validateThisInternalField(this, kWorker, 'Worker');
+
+        this[kRemoveMessageListeners]?.();
+        this[kOutsidePort].close();
+        this[kWorker]?.terminate();
+      }
+
+      postMessage(message, transferOrOptions = kEmptyObject) {
+        validateThisInternalField(this, kWorker, 'Worker');
+        requiredArguments(arguments.length, 1, kWorkerPostMessageOptions);
+
+        const transfer = transferOrOptions === kEmptyObject ? undefined :
+          normalizeTransfer(transferOrOptions, kWorkerPostMessageOptions);
+
+        this[kOutsidePort].postMessage(message, transfer);
+      }
+
+      [kRef]() {
+        validateThisInternalField(this, kWorker, 'Worker');
+        this[kWorker]?.ref();
+      }
+
+      [kUnref]() {
+        validateThisInternalField(this, kWorker, 'Worker');
+        this[kWorker]?.unref();
+      }
+    }
+
+    ObjectDefineProperties(Worker.prototype, {
+      terminate: kEnumerableProperty,
+      postMessage: kEnumerableProperty,
+      [SymbolToStringTag]: {
+        __proto__: null,
+        configurable: true,
+        value: 'Worker',
+      },
+    });
+
+    includeAbstractWorker(Worker.prototype);
+
+    includeMessageEventTarget(Worker.prototype);
+
+    const kScopeOperations = [
+
+      'addEventListener', 'dispatchEvent', 'removeEventListener',
+
+      'importScripts',
+
+      'postMessage', 'close',
+    ];
+
+    function installDedicatedWorkerGlobalScope(url, {
+      name = '',
+      type = 'classic',
+      port = require('worker_threads').parentPort,
+    } = kEmptyObject) {
+      const locationURL = new URL(url);
+
+      if (type === 'classic' && locationURL.protocol === 'file:') {
+        const { Module } = require('internal/modules/cjs/loader');
+        ObjectDefineProperty(globalThis, 'require', {
+          __proto__: null,
+          configurable: true,
+          writable: true,
+          value: Module.createRequire(locationURL),
+        });
+      }
+
+      const globalProto = {};
+      ObjectSetPrototypeOf(globalThis, globalProto);
+      ObjectSetPrototypeOf(globalProto, DedicatedWorkerGlobalScope.prototype);
+      ObjectDefineProperty(globalProto, 'constructor', {
+        __proto__: null,
+        configurable: true,
+        writable: true,
+        value: DedicatedWorkerGlobalScope,
+      });
+
+      initEventTarget(globalThis);
+
+      globalThis[kLocation] = new WorkerLocation(kCreate, locationURL);
+      globalThis[kName] = `${name}`;
+      globalThis[kType] = type;
+
+      globalThis[kInsidePort] = port;
+      scopeBaseURL = locationURL;
+
+      if (port !== null) {
+
+        forwardMessageEvents(port, globalThis);
+      }
+
+      ReflectDeleteProperty(globalThis, 'navigator');
+      ReflectDeleteProperty(globalThis, 'Navigator');
+      ReflectDeleteProperty(globalThis, 'crypto');
+      ReflectDeleteProperty(globalThis, 'performance');
+
+      for (let i = 0; i < kScopeOperations.length; i++) {
+        const key = kScopeOperations[i];
+        defineOperation(globalThis, key, assignFunctionName(
+          key, FunctionPrototypeBind(globalThis[key], globalThis)));
+      }
+
+      exposeInterface(globalThis, 'WorkerGlobalScope', WorkerGlobalScope);
+      exposeInterface(
+        globalThis, 'DedicatedWorkerGlobalScope', DedicatedWorkerGlobalScope);
+      exposeInterface(globalThis, 'WorkerNavigator', WorkerNavigator);
+      exposeInterface(globalThis, 'WorkerLocation', WorkerLocation);
+      return globalThis;
+    }
+
+    module.exports = {
+      Worker,
+      installDedicatedWorkerGlobalScope,
+      runClassicScriptSource,
+      runModuleScriptSource,
+    };
+  },
+}, {
+  \"internal/crypto/webcrypto\": () => ({ crypto: loop.modules.load(\"node:crypto\").webcrypto }),
+});
+
+module.exports = load(\"internal/webworker\");
 "
 }
 
@@ -61536,11 +63265,6 @@ const { URL } = require(\"node:url\");
 
 internal.addLoader(shared, own);
 
-function notHere(what) {
-  const { codes } = internal.load(\"internal/errors\");
-  return new codes.ERR_METHOD_NOT_IMPLEMENTED(what);
-}
-
 function joined(parts) {
   let size = 0;
   for (const part of parts) size += part.byteLength;
@@ -61553,60 +63277,139 @@ function joined(parts) {
   return all;
 }
 
-const { kClone, kDeserialize, markTransferMode } = internal.transferable;
+const stampOf = (stats) => `${stats.size}:${stats.mtimeNs}`;
 
-// a blob's bytes, in the pieces it was made from. Node reads them through a
-// reader that gives a piece at a time and then says it's done
+// some of a file, which is only read when it's asked for. The blob is no longer
+// readable once the file has changed
+class FilePart {
+  constructor(path, stamp, start, end) {
+    this.path = path;
+    this.stamp = stamp;
+    this.start = start;
+    this.end = end;
+    this.byteLength = end - start;
+  }
+
+  subarray(start, end) {
+    return new FilePart(this.path, this.stamp, this.start + start, this.start + end);
+  }
+
+  // this opens the file for each piece, so a reader that's dropped holds nothing
+  read(at, done) {
+    const fs = require(\"node:fs\");
+    fs.open(this.path, \"r\", (error, fd) => {
+      if (error) return done(error);
+      const end = (error, bytes) => fs.close(fd, () => done(error, bytes));
+      fs.fstat(fd, { bigint: true }, (error, stats) => {
+        if (error) return end(error);
+        if (stampOf(stats) !== this.stamp) return end(new Error(\"the file has changed\"));
+        const length = Math.min(pieceLength, this.byteLength - at);
+        const piece = new Uint8Array(length);
+        fs.read(fd, piece, 0, length, this.start + at, (error, count) => {
+          end(error ?? (count < length ? new Error(\"the file has changed\") : null), piece);
+        });
+      });
+    });
+  }
+
+  readAll() {
+    const fs = require(\"node:fs\");
+    if (stampOf(fs.statSync(this.path, { bigint: true })) !== this.stamp) {
+      throw new Error(\"the file has changed\");
+    }
+    return fs.readFileSync(this.path).subarray(this.start, this.end);
+  }
+}
+
+const pieceLength = 65536;
+
+// a blob's bytes, as pieces in memory and parts of files. It never changes, so
+// clones share it
 class Stored {
-  constructor(pieces) {
-    markTransferMode(this, true, false);
-    this.pieces = pieces;
+  constructor(parts) {
+    this.parts = parts;
+    internal.transferable.shared.add(this);
   }
 
-  [kClone]() {
-    return { data: this.pieces, deserializeInfo: \"blob:Stored\" };
+  get bytes() {
+    return joined(this.parts.map((part) => (part instanceof FilePart ? part.readAll() : part)));
   }
 
-  [kDeserialize](pieces) {
-    this.pieces = pieces;
-  }
-
+  // gives a piece at a time to the callback, which gets 0 at the end, a number
+  // below 0 for a failure, and otherwise 1
   getReader() {
-    const { pieces } = this;
+    const { parts } = this;
+    let index = 0;
     let at = 0;
     return {
       pull(callback) {
-        if (at === pieces.length) callback(0);
-        else callback(1, pieces[at++].slice().buffer);
+        const part = parts[index];
+        if (part === undefined) {
+          callback(0);
+          return;
+        }
+        if (!(part instanceof FilePart)) {
+          index++;
+          callback(1, part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength));
+          return;
+        }
+        part.read(at, (error, bytes) => {
+          if (error) {
+            callback(-1);
+            return;
+          }
+          at += bytes.byteLength;
+          if (at === part.byteLength) {
+            index++;
+            at = 0;
+          }
+          callback(1, bytes.buffer);
+        });
       },
       setWakeup() {},
     };
   }
 
   slice(start, end) {
-    const pieces = [];
-    for (const piece of this.pieces) {
-      const part = piece.subarray(Math.max(start, 0), Math.max(end, 0));
-      if (part.byteLength > 0) pieces.push(part);
-      start -= piece.byteLength;
-      end -= piece.byteLength;
+    const parts = [];
+    let at = 0;
+    for (const part of this.parts) {
+      const from = Math.max(start - at, 0);
+      const to = Math.min(end - at, part.byteLength);
+      if (from < to) parts.push(part.subarray(from, to));
+      at += part.byteLength;
     }
-    return new Stored(pieces);
+    return new Stored(parts);
   }
 }
+
+internal.transferable.natives.push({
+  name: \"Stored\",
+  module: \"spark:blob\",
+  is: (value) => value instanceof Stored,
+  parts: ({ parts }) =>
+    parts.map((part) =>
+      part instanceof FilePart ? [part.path, part.stamp, part.start, part.end] : part),
+  from: (parts) =>
+    new Stored(parts.map((part) => (Array.isArray(part) ? new FilePart(...part) : part))),
+});
 
 // what URL.createObjectURL has given out
 const dataObjects = new Map();
 
 const blob = {
   createBlob(sources) {
-    const pieces = sources.flatMap((source) =>
-      source instanceof Stored ? source.pieces : source.byteLength > 0 ? [source] : [],
+    return new Stored(
+      sources.flatMap((source) => {
+        if (source instanceof Stored) return source.parts;
+        return source.byteLength === 0 ? [] : [source];
+      }),
     );
-    return new Stored(pieces);
   },
-  createBlobFromFilePath() {
-    throw notHere(\"a blob backed by a file\");
+  createBlobFromFilePath(path) {
+    const stats = require(\"node:fs\").statSync(path, { bigint: true });
+    const size = Number(stats.size);
+    return [new Stored([new FilePart(path, stampOf(stats), 0, size)]), size];
   },
   concat(buffers) {
     return joined(buffers).buffer;
@@ -71291,7 +73094,7 @@ const homes = {
   \"node:readline\": [\"internal/readline\"],
   \"node:stream\": [\"internal/streams\"],
   \"node:stream/web\": [\"internal/webstreams\"],
-  \"node:test\": [\"internal/test_runner\", \"internal/error_serdes\", \"internal/watch_mode\"],
+  \"node:test\": [\"internal/test_runner\", \"internal/watch_mode\"],
   \"node:timers\": [\"internal/timers\", \"internal/linkedlist\", \"internal/priority_queue\"],
   \"node:url\": [\"internal/url\"],
   \"node:util\": [
@@ -71299,7 +73102,7 @@ const homes = {
   ],
   \"node:v8\": [\"internal/heap_utils\", \"internal/v8\"],
   \"node:vm\": [\"internal/vm\"],
-  \"node:worker_threads\": [\"internal/worker\"],
+  \"node:worker_threads\": [\"internal/worker\", \"internal/error_serdes\"],
 };
 
 internal.addLoader(
@@ -78362,11 +80165,12 @@ function openChannel() {
 const helpers = load(\"internal/modules/helpers\");
 const log = (text) => loop.modules.load(\"node:console\").log(text);
 
-// runs code that has no file: `spark -e`, or a script on stdin
+// runs code that has no file: `spark -e`, a script on stdin, or a worker's
 function runCode(name, code) {
   const type = getOptionValue(\"--input-type\");
   const cwd = process.cwd();
-  if (type === \"module\" || (type === \"\" && !native.isScript(code) && native.isModule(code))) {
+  const mayBeModule = type === \"\" && getOptionValue(\"--experimental-detect-module\");
+  if (type === \"module\" || (mayBeModule && !native.isScript(code) && native.isModule(code))) {
     const url = `${pathToFileURL(`${cwd}/`)}[eval1]`;
     runEntryPointWithESMLoader((loader) => loader.eval(code, url, true));
     return;
@@ -78379,15 +80183,17 @@ function runCode(name, code) {
   globalThis.module = module;
   globalThis.exports = module.exports;
   globalThis.require = helpers.makeRequireFunction(module);
-  helpers.addBuiltinLibsToObject(globalThis, \"<eval>\");
+  if (loop.thread.id === 0) helpers.addBuiltinLibsToObject(globalThis, \"<eval>\");
   const result = wraps.evaluate(code, name);
-  if (getOptionValue(\"--print\")) process.on(\"exit\", () => log(result));
+  if (loop.thread.id === 0 && getOptionValue(\"--print\")) process.on(\"exit\", () => log(result));
 }
 
 const rejectionModes = [\"none\", \"strict\", \"throw\", \"warn\", \"warn-with-error-codes\"];
 
 // what node says when it can't go by the options it got
 function badOption() {
+  const missing = getOptionValue(\"[missing]\");
+  if (missing) return `${missing} requires an argument`;
   const mode = getOptionValue(\"--unhandled-rejections\");
   if (mode !== \"\" && mode !== false && !rejectionModes.includes(mode)) {
     return \"invalid value for --unhandled-rejections\";
@@ -78435,10 +80241,140 @@ function settleGlobals() {
   if (!getOptionValue(\"--experimental-global-navigator\")) {
     for (const name of [\"Navigator\", \"navigator\"]) delete globalThis[name];
   }
+  if (getOptionValue(\"--experimental-web-worker\")) {
+    load(\"internal/util\").exposeLazyInterfaces(globalThis, \"internal/webworker\", [\"Worker\"]);
+  }
+}
+
+// runs what the thread that started this one asks for, as node's
+// lib/internal/main/worker_thread.js does
+function runThread() {
+  const io = loop.modules.load(\"node:worker_threads\") && load(\"internal/worker/io\");
+  const { LOAD_SCRIPT, UP_AND_RUNNING, ERROR_MESSAGE, COULD_NOT_SERIALIZE_ERROR, STDIO_PAYLOAD } =
+    io.messageTypes;
+  const port = internal.internalBinding(\"worker\").getEnvMessagePort();
+
+  const isTaken = process._fatalException;
+  function onError(error, fromPromise) {
+    let threw = false;
+    try {
+      if (isTaken(error, fromPromise)) return true;
+    } catch (thrown) {
+      error = thrown;
+      threw = true;
+    }
+    if (!process._exiting) {
+      process._exiting = true;
+      process.exitCode = 1;
+      try {
+        if (!threw) process.emit(\"exit\", 1);
+      } catch {
+        // it's ending either way
+      }
+    }
+    let message;
+    try {
+      const { serializeError } = load(\"internal/error_serdes\");
+      message = { type: ERROR_MESSAGE, error: serializeError(error) };
+    } catch {
+      message = { type: COULD_NOT_SERIALIZE_ERROR };
+    }
+    port.postMessage(message);
+    process.exit();
+  }
+  process._fatalException = onError;
+
+  port.on(\"message\", (message) => {
+    const { type, stream, chunks } = message;
+    if (type === LOAD_SCRIPT) {
+      port.unref();
+      setUpThread(message, io);
+      port.postMessage({ type: UP_AND_RUNNING });
+      runWorker(message, (error) => onError(error, true));
+    } else if (type === STDIO_PAYLOAD) {
+      for (const { chunk, encoding } of chunks) process[stream].push(chunk, encoding);
+    } else {
+      process[stream][io.kStdioWantsMoreDataCallback]();
+    }
+  });
+  // what came with a message, such as workerData, couldn't be made here
+  port.on(\"messageerror\", onError);
+  port.start();
+}
+
+function setUpThread(message, io) {
+  internal.takeShared(message.sharedOptions);
+  if (getOptionValue(\"--expose-gc\")) addGc();
+  settleGlobals();
+  internal.locks.thread = `${message.locks.thread}${loop.thread.id}/`;
+  internal.locks.share(message.locks.memory);
+  if (message.envMemory !== undefined) internal.shareEnv(message.envMemory);
+  if (message.tracksFiles) internal.internalBinding(\"fs\").trackFiles();
+  if (message.argv !== undefined) process.argv.push(...message.argv);
+  const worker = loop.modules.load(\"node:worker_threads\");
+  worker.parentPort = message.publicPort;
+  worker.workerData = message.workerData;
+  Object.assign(worker.resourceLimits, message.resourceLimits);
+  load(\"internal/worker\").assignEnvironmentData(message.environmentData);
+  load(\"internal/worker/messaging\").setupMainThreadPort(message.mainThreadPort);
+  const { webWorkerData } = message;
+  if (webWorkerData !== undefined) {
+    load(\"internal/webworker\").installDedicatedWorkerGlobalScope(webWorkerData.url, webWorkerData);
+  }
+
+  // the first thread says where the program is
+  const { cwdCounter } = message;
+  let folder;
+  let seen = -1;
+  process.cwd = function () {
+    const counter = Atomics.load(cwdCounter, 0);
+    if (counter !== seen) {
+      seen = counter;
+      folder = io.readFolder(cwdCounter);
+    }
+    return folder;
+  };
+  io.sharedCwdCounter = cwdCounter;
+
+  Module._preloadModules(getOptionValue(\"--require\"));
+  if (getOptionValue(\"--import\").length === 0) {
+    load(\"internal/process/pre_execution\").finishVfsMounts();
+  }
+  if (!message.hasStdin) process.stdin.push(null);
+}
+
+// the script of a web worker, which its own type says how to run
+function runWebWorker(source, { type, url }, onError) {
+  const webworker = load(\"internal/webworker\");
+  if (type !== \"module\") return webworker.runClassicScriptSource(source, url);
+  webworker.runModuleScriptSource(source, url).catch(onError);
+}
+
+function runWorker({ doEval, filename, webWorkerData }, onError) {
+  if (webWorkerData !== undefined) {
+    const source = webWorkerData.source ?? fs.readFileSync(filename, \"utf8\");
+    runWebWorker(source, webWorkerData, onError);
+  } else if (doEval === \"classic\") {
+    Object.defineProperty(process, \"_eval\", {
+      configurable: true,
+      enumerable: true,
+      value: filename,
+    });
+    process.argv.splice(1, 0, \"[worker eval]\");
+    runCode(\"[worker eval]\", filename);
+  } else if (doEval === \"data-url\") {
+    runEntryPointWithESMLoader((loader) =>
+      loader.import(filename, undefined, { __proto__: null }, undefined, true),
+    ).catch(onError);
+  } else {
+    process.argv.splice(1, 0, filename);
+    Module.runMain(filename);
+  }
 }
 
 // runs what the command line asks for
 loop.runMain = () => {
+  if (loop.thread.id !== 0) return runThread();
   openChannel();
   const problem = badOption();
   if (problem !== undefined) {
@@ -88031,219 +89967,6 @@ if (module.exports === null || typeof module.exports !== 'object') {
     };
   },
 
-  \"internal/error_serdes\": function (module, exports, require, process, primordials, internalBinding) {
-    'use strict';
-
-    const {
-      AggregateError,
-      ArrayPrototypeForEach,
-      Error,
-      EvalError,
-      FunctionPrototypeCall,
-      ObjectAssign,
-      ObjectCreate,
-      ObjectDefineProperty,
-      ObjectGetOwnPropertyDescriptor,
-      ObjectGetOwnPropertyNames,
-      ObjectGetPrototypeOf,
-      ObjectKeys,
-      ObjectPrototypeToString,
-      RangeError,
-      ReferenceError,
-      SafeSet,
-      StringFromCharCode,
-      StringPrototypeSubstring,
-      SymbolFor,
-      SymbolToStringTag,
-      SyntaxError,
-      TypeError,
-      TypedArrayPrototypeGetBuffer,
-      TypedArrayPrototypeGetByteLength,
-      TypedArrayPrototypeGetByteOffset,
-      URIError,
-    } = primordials;
-
-    const { Buffer } = require('buffer');
-    const { inspect: { custom: customInspectSymbol } } = require('util');
-
-    const kSerializedError = 0;
-    const kSerializedObject = 1;
-    const kInspectedError = 2;
-    const kInspectedSymbol = 3;
-    const kCustomInspectedObject = 4;
-    const kCircularReference = 5;
-
-    const kSymbolStringLength = 'Symbol('.length;
-
-    const errors = {
-      AggregateError,
-      Error,
-      EvalError,
-      RangeError,
-      ReferenceError,
-      SyntaxError,
-      TypeError,
-      URIError,
-    };
-    const errorConstructorNames = new SafeSet(ObjectKeys(errors));
-
-    function TryGetAllProperties(object, target = object, rememberSet) {
-      const all = { __proto__: null };
-      if (object === null)
-        return all;
-      ObjectAssign(all,
-                   TryGetAllProperties(ObjectGetPrototypeOf(object), target, rememberSet));
-      const keys = ObjectGetOwnPropertyNames(object);
-      ArrayPrototypeForEach(keys, (key) => {
-        let descriptor;
-        try {
-
-          descriptor = ObjectGetOwnPropertyDescriptor(object, key);
-        } catch { return; }
-        const getter = descriptor.get;
-        if (getter && key !== '__proto__') {
-          try {
-            descriptor.value = FunctionPrototypeCall(getter, target);
-            delete descriptor.get;
-            delete descriptor.set;
-          } catch {
-
-          }
-        }
-        if (key === 'cause') {
-          descriptor.value = serializeError(descriptor.value, rememberSet);
-          all[key] = descriptor;
-        } else if ('value' in descriptor &&
-                typeof descriptor.value !== 'function' && typeof descriptor.value !== 'symbol') {
-          all[key] = descriptor;
-        }
-      });
-      return all;
-    }
-
-    function GetConstructors(object) {
-      const constructors = [];
-
-      for (let current = object;
-        current !== null;
-        current = ObjectGetPrototypeOf(current)) {
-        const desc = ObjectGetOwnPropertyDescriptor(current, 'constructor');
-        if (desc?.value) {
-          ObjectDefineProperty(constructors, constructors.length, {
-            __proto__: null,
-            value: desc.value, enumerable: true,
-          });
-        }
-      }
-
-      return constructors;
-    }
-
-    function GetName(object) {
-      const desc = ObjectGetOwnPropertyDescriptor(object, 'name');
-      return desc?.value;
-    }
-
-    let internalUtilInspect;
-    function inspect(...args) {
-      internalUtilInspect ??= require('internal/util/inspect');
-      return internalUtilInspect.inspect(...args);
-    }
-
-    let serialize;
-    function serializeError(error, rememberSet = new SafeSet()) {
-      serialize ??= require('v8').serialize;
-      if (typeof error === 'symbol') {
-        return Buffer.from(StringFromCharCode(kInspectedSymbol) + inspect(error), 'utf8');
-      }
-
-      try {
-        if (typeof error === 'object' &&
-            ObjectPrototypeToString(error) === '[object Error]') {
-          if (rememberSet.has(error)) {
-            return Buffer.from([kCircularReference]);
-          }
-          rememberSet.add(error);
-
-          const constructors = GetConstructors(error);
-          for (let i = 0; i < constructors.length; i++) {
-            const name = GetName(constructors[i]);
-            if (errorConstructorNames.has(name)) {
-              const serialized = serialize({
-                constructor: name,
-                properties: TryGetAllProperties(error, error, rememberSet),
-              });
-              return Buffer.concat([Buffer.from([kSerializedError]), serialized]);
-            }
-          }
-        }
-      } catch {
-
-      }
-      try {
-        if (error != null && customInspectSymbol in error) {
-          return Buffer.from(StringFromCharCode(kCustomInspectedObject) + inspect(error), 'utf8');
-        }
-      } catch {
-
-      }
-      try {
-        const serialized = serialize(error);
-        return Buffer.concat([Buffer.from([kSerializedObject]), serialized]);
-      } catch {
-
-      }
-      return Buffer.from(StringFromCharCode(kInspectedError) + inspect(error), 'utf8');
-    }
-
-    function fromBuffer(error) {
-      return Buffer.from(TypedArrayPrototypeGetBuffer(error),
-                         TypedArrayPrototypeGetByteOffset(error) + 1,
-                         TypedArrayPrototypeGetByteLength(error) - 1);
-    }
-
-    let deserialize;
-    function deserializeError(error) {
-      deserialize ??= require('v8').deserialize;
-      switch (error[0]) {
-        case kSerializedError: {
-          const { constructor, properties } = deserialize(error.subarray(1));
-          const ctor = errors[constructor];
-          ObjectDefineProperty(properties, SymbolToStringTag, {
-            __proto__: null,
-            value: { __proto__: null, value: 'Error', configurable: true },
-            enumerable: true,
-          });
-          if ('cause' in properties && 'value' in properties.cause) {
-            properties.cause.value = deserializeError(properties.cause.value);
-          }
-          return ObjectCreate(ctor.prototype, properties);
-        }
-        case kSerializedObject:
-          return deserialize(error.subarray(1));
-        case kInspectedError:
-          return fromBuffer(error).toString('utf8');
-        case kInspectedSymbol: {
-          const buf = fromBuffer(error);
-          return SymbolFor(StringPrototypeSubstring(buf.toString('utf8'), kSymbolStringLength, buf.length - 1));
-        }
-        case kCustomInspectedObject:
-          return {
-            __proto__: null,
-            [customInspectSymbol]: () => fromBuffer(error).toString('utf8'),
-          };
-        case kCircularReference:
-          return {
-            __proto__: null,
-            [customInspectSymbol]: () => '[Circular object]',
-          };
-      }
-      require('assert').fail('This should not happen');
-    }
-
-    module.exports = { serializeError, deserializeError };
-  },
-
   \"internal/watch_mode/files_watcher\": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 
@@ -89539,8 +91262,10 @@ pub fn serdes() -> String {
 // messages between child processes
 
 const internal = require(\"spark:internal\");
+const { transferable } = internal;
 const { Buffer } = require(\"node:buffer\");
-const { described, inBounds } = require(\"spark:structured_clone\");
+const { described, inBounds, modeOf, moverOf, moving, rebuilt, refused, unlisted, Unmade } = require(\"spark:structured_clone\");
+const { DOMException, QuotaExceededError } = require(\"spark:domexception\");
 
 const { kind, tracksLength } = native;
 
@@ -89594,7 +91319,7 @@ const views = [
   [\"W\", Uint16Array], [\"d\", Int32Array], [\"D\", Uint32Array], [\"h\", globalThis.Float16Array],
   [\"f\", Float32Array], [\"F\", Float64Array], [\"q\", BigInt64Array], [\"Q\", BigUint64Array],
   [\"?\", DataView],
-].map(([letter, Kind]) => [code(letter), Kind]);
+].filter(([, Kind]) => Kind !== undefined).map(([letter, Kind]) => [code(letter), Kind]);
 const errors = [
   [\"E\", EvalError], [\"R\", RangeError], [\"F\", ReferenceError], [\"S\", SyntaxError],
   [\"T\", TypeError], [\"U\", URIError],
@@ -89745,8 +91470,8 @@ class Writer {
       return;
     }
     this.ids.set(value, this.ids.size);
-    if (internal.hostKinds.some((Kind) => value instanceof Kind)) return this.host(value);
-    switch (kind(value)) {
+    if (this.isHost(value)) return this.host(value);
+    switch (transferable.plain.has(value) ? \"object\" : kind(value)) {
       case \"object\": return this.plain(value);
       case \"array\": return this.array(value);
       case \"date\":
@@ -89794,6 +91519,10 @@ class Writer {
       case \"error\": return this.error(value);
       default: return this.refuseValue(value);
     }
+  }
+
+  isHost(value) {
+    return internal.hostKinds.some((Kind) => value instanceof Kind);
   }
 
   host(value) {
@@ -90378,7 +92107,159 @@ function deserialize(bytes) {
   return reader.value();
 }
 
-module.exports = { Serializer, Deserializer, serialize, deserialize };
+// how an object of node's own is written in a message between threads
+const hosts = {
+  // its place among the ports that come along
+  port: 0,
+  // the class to make, and the value that its kDeserialize takes
+  rebuilt: 1,
+  // it arrives as a plain object
+  plain: 2,
+  // one of `transferable.natives`, as its name, its module and its parts
+  native: 3,
+  exception: 4,
+};
+class ParcelWriter extends Writer {
+  memory = [];
+
+  // `letsGo` is for a message that was on its way already, which has nothing in
+  // it that the thread still has
+  constructor({ others, parts }, letsGo) {
+    super({
+      _getDataCloneError: refused,
+      _getSharedArrayBufferId: (buffer) => this.memory.push(buffer) - 1,
+    });
+    this.moving = new Set(others);
+    this.moved = parts;
+    this.letsGo = letsGo;
+    this.ports = others.filter((item) => moverOf(item) !== undefined);
+  }
+
+  isHost(value) {
+    return (
+      (modeOf(value) !== undefined && kind(value) === \"object\")
+      || moverOf(value) !== undefined
+      || transferable.nativeOf(value) !== undefined
+      || value instanceof DOMException
+    );
+  }
+
+  host(value) {
+    this.byte(tags.host);
+    const native = transferable.nativeOf(value);
+    if (native !== undefined) {
+      if (native.moves && !this.moving.has(value) && !this.letsGo) this.refuse(unlisted);
+      this.byte(hosts.native);
+      this.string(native.name);
+      this.string(native.module);
+      const parts = native.parts(value);
+      if (native.moves) parts.fd = transferable.handOver(parts.fd);
+      return this.value(parts);
+    }
+    if (moverOf(value) !== undefined) {
+      const place = this.ports.indexOf(value);
+      if (place === -1) this.refuse(unlisted);
+      this.byte(hosts.port);
+      return this.varint(place);
+    }
+    const mode = modeOf(value);
+    if (mode === undefined) return this.exception(value);
+    const { kTransferable, kCloneable, kTransfer, kClone } = transferable;
+    const moves = this.moving.has(value) || (this.letsGo && mode & kTransferable);
+    if (!moves && !(mode & kCloneable)) {
+      this.refuse(mode & kTransferable ? unlisted : \"Cannot clone object of unsupported type.\");
+    }
+    const parts = moves
+      ? this.moved.get(value) ?? value[kTransfer]()
+      : value[kClone]?.();
+    if (parts === undefined) {
+      this.byte(hosts.plain);
+      return this.plain(value);
+    }
+    this.byte(hosts.rebuilt);
+    this.string(parts.deserializeInfo);
+    this.value(parts.data);
+  }
+
+  exception(value) {
+    this.byte(hosts.exception);
+    const { name, message, stack, quota, requested } = value;
+    this.value(
+      value instanceof QuotaExceededError
+        ? { message, stack, quota, requested }
+        : { name, message, stack },
+    );
+  }
+}
+
+class ParcelReader extends Reader {
+  constructor(bytes, ports, memory) {
+    super({ _getSharedArrayBufferFromId: (id) => memory[id] }, bytes);
+    this.ports = ports;
+  }
+
+  host() {
+    const how = this.byte();
+    if (how === hosts.plain) {
+      if (this.byte() !== tags.object) throw broken();
+      const object = this.keep({});
+      if (this.properties(object, tags.objectEnd) !== this.varint()) throw broken();
+      return object;
+    }
+    return this.later(() => {
+      switch (how) {
+        case hosts.port: return this.ports[this.varint()];
+        case hosts.rebuilt: {
+          const info = this.string();
+          return rebuilt(this.value(), info);
+        }
+        case hosts.native: {
+          const name = this.string();
+          const native = transferable.nativeNamed(name, this.string());
+          const parts = this.value();
+          if (native.moves) parts.fd = transferable.takeOver(parts.fd);
+          return native.from(parts);
+        }
+        default: return this.exception(this.value());
+      }
+    });
+  }
+
+  exception({ name, message, stack, quota, requested }) {
+    const made = name === undefined
+      ? new QuotaExceededError(message, {
+          ...(quota !== null && { quota }),
+          ...(requested !== null && { requested }),
+        })
+      : new DOMException(message, name);
+    hidden(made, \"stack\", stack);
+    return made;
+  }
+}
+
+// a message between threads as bytes, with the ports and the shared buffers that
+// it takes along
+function pack(message, items, letsGo = false) {
+  const moved = moving(items);
+  const writer = new ParcelWriter(moved, letsGo);
+  writer.byte(tags.version);
+  writer.varint(VERSION);
+  writer.value(message);
+  for (const buffer of moved.buffers) buffer.transfer(0);
+  return { data: writer.release(), ports: writer.ports, memory: writer.memory };
+}
+
+function unpack({ data, ports, memory }) {
+  const reader = new ParcelReader(new Uint8Array(data), ports, memory);
+  reader.header();
+  try {
+    return reader.value();
+  } catch (error) {
+    throw error instanceof Unmade ? error.error : error;
+  }
+}
+
+module.exports = { Serializer, Deserializer, serialize, deserialize, pack, unpack };
 "
 }
 
@@ -93005,7 +94886,7 @@ const load = internal.port(require, {
     };
   },
 }, {
-  \"internal/blocklist\": () => ({ BlockList: require(\"node:net\").BlockList }),
+  \"internal/blocklist\": internal.within(require, \"node:net\"),
 });
 
 module.exports = load(\"dgram\");
@@ -100670,6 +102551,26 @@ class TCP extends LibuvStreamWrap {
   }
 }
 
+internal.transferable.natives.push({
+  name: \"TCP\",
+  module: \"spark:handles\",
+  moves: true,
+  is: (value) => value instanceof TCP,
+  parts(handle) {
+    const { fd } = handle;
+    // what still waits for it finds it closed
+    handle.fd = -1;
+    handle[kState].closed = true;
+    handle.settle();
+    return { fd };
+  },
+  from({ fd }) {
+    const handle = new TCP(0);
+    handle.adopt(fd);
+    return handle;
+  },
+});
+
 // a socket's path, which can't be as long as other paths. One that starts with
 // a zero byte isn't a file
 function fromHere(path) {
@@ -106030,15 +107931,19 @@ exports.minimatch.unescape = unescape_js_1.unescape;
 pub fn worker_threads() -> String {
   "\"use strict\";
 
-// node's lib/worker_threads.js. Its ports and channels are node's own
-// lib/internal/worker/io.js over the queues below. There's only this one
-// thread, so Worker can't start another
+// node's lib/worker_threads.js. Its workers, ports and channels are node's own
+// lib/internal/worker.js and the files next to it, over what's below.
+//
+// A port and its other end start out as two queues in this thread. Once one of
+// them leaves for another thread, the host carries what goes between them
 
 const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
-const { transferable } = internal;
+const { transferable, whenDone } = internal;
 const { clone, movers } = require(\"spark:structured_clone\");
-const { DOMException } = require(\"spark:domexception\");
+const { pack, unpack } = require(\"spark:serdes\");
+const { Buffer } = require(\"node:buffer\");
+const { DOMException, QuotaExceededError } = require(\"spark:domexception\");
 const { codes } = internal.load(\"internal/errors\");
 const {
   oninit,
@@ -106046,14 +107951,22 @@ const {
   no_message_symbol: nothing,
 } = internal.internalBinding(\"symbols\");
 
+transferable.handOver = native.handOver;
+transferable.takeOver = native.takeOver;
+
 const kHybridDispatch = Symbol.for(\"nodejs.internal.kHybridDispatch\");
 const kCurrentlyReceivingPorts = Symbol.for(
   \"nodejs.internal.kCurrentlyReceivingPorts\",
 );
 
+const { thread } = loop;
 const making = Symbol(\"making\");
 // every port that isn't closed, oldest first
 const open = new Set();
+// the ports whose messages are next, and how many the first of them got. After
+// enough of them it's the others' turn
+let round = [];
+let got = 0;
 const closing = [];
 // the open ports of each broadcast channel, by its name
 const broadcasts = new Map();
@@ -106064,17 +107977,111 @@ function notConstructed() {
   return error;
 }
 
-// a queue outlives its port when the port moves
+// what was posted to a port and not read yet. It outlives its port when the port
+// moves
 class Queue {
   messages = [];
   others = new Set();
   name = undefined;
+  // the other end is closed
+  ended = false;
+  // from here on this is for a port of the host's: its number, how many messages
+  // are known to be there, and whether we asked to hear of the next one
+  remote = undefined;
+  known = 0;
+  asked = false;
+
+  static at(remote) {
+    const queue = new Queue();
+    queue.remote = remote;
+    queue.ask();
+    return queue;
+  }
+
+  ask() {
+    if (this.asked || this.ended || this.remote === undefined) return;
+    this.asked = true;
+    const { remote } = this;
+    whenDone(
+      native.awaitParcel(remote),
+      (known) => {
+        this.asked = false;
+        if (this.remote !== remote) return;
+        this.known = known;
+        if (known === 0) this.ended = true;
+      },
+      // another thread has it now
+      () => {},
+    );
+  }
+
+  // the next message as the host has it
+  parcel() {
+    if (this.remote === undefined) return undefined;
+    let parcel;
+    try {
+      parcel = native.takeParcel(this.remote);
+    } catch (code) {
+      if (typeof code !== \"string\") throw code;
+      if (code === \"EPIPE\") this.ended = true;
+      this.known = 0;
+    }
+    if (this.known > 0) this.known--;
+    if (this.known === 0) this.ask();
+    return parcel;
+  }
+
+  next() {
+    const message = this.messages.shift();
+    if (message !== undefined) return message;
+    const parcel = this.parcel();
+    return parcel === undefined ? undefined : opened(parcel);
+  }
+
+  get isEmpty() {
+    return this.messages.length === 0 && this.known === 0;
+  }
+}
+
+function opened([data, numbers, memory]) {
+  const ports = numbers.map((number) => new MessagePort(making, Queue.at(number)));
+  try {
+    return { value: unpack({ data, ports, memory }), ports };
+  } catch (error) {
+    return { value: error, ports: [], failed: true };
+  }
+}
+
+function post(remote, message, items, letsGo) {
+  const { data, ports, memory } = pack(message, items, letsGo);
+  native.post(remote, data, ...ports.map(leave), ...memory);
+}
+
+// gives a queue that's in this thread a port of the host's to read from, and the
+// one at its other end too
+function handOver(queue) {
+  const [mine, theirs] = native.makePorts();
+  const [other] = queue.others;
+  for (const { value, ports } of queue.messages) post(theirs, value, ports, true);
+  queue.messages = [];
+  queue.remote = mine;
+  queue.others.clear();
+  if (other === undefined) {
+    native.closePort(theirs);
+    return;
+  }
+  for (const { value, ports } of other.messages) post(mine, value, ports, true);
+  other.messages = [];
+  other.remote = theirs;
+  other.others.clear();
+  other.ask();
 }
 
 class MessagePort {
   #queue;
   #refed = true;
   #started = false;
+  #ending = false;
 
   constructor(key, queue) {
     if (key !== making) throw notConstructed();
@@ -106097,6 +108104,10 @@ class MessagePort {
       clone(message, items);
       return undefined;
     }
+    if (queue.remote !== undefined) {
+      post(queue.remote, message, items);
+      return true;
+    }
     const lost = [...queue.others].some((other) => items.includes(other.port));
     const made = [];
     if (queue.name === undefined || queue.others.size === 0) {
@@ -106115,6 +108126,8 @@ class MessagePort {
     }
     let i = 0;
     for (const other of queue.others) other.messages.push(made[i++]);
+    const abroad = links.get(queue.name);
+    if (abroad !== undefined) post(abroad.remote, message, items);
     return true;
   }
 
@@ -106125,16 +108138,18 @@ class MessagePort {
   close() {
     const queue = this.#queue;
     if (queue === undefined) return;
+    // what came before this is still delivered
+    if (this === receiving && !queue.isEmpty) {
+      this.#ending = true;
+      return;
+    }
     MessagePort.#leave(this, queue);
+    if (queue.remote !== undefined) native.closePort(queue.remote);
     for (const other of queue.others) {
       other.others.delete(queue);
       if (queue.name === undefined) other.ended = true;
     }
     queue.others.clear();
-  }
-
-  drain() {
-    while (MessagePort.receive(this));
   }
 
   ref() {
@@ -106153,7 +108168,15 @@ class MessagePort {
     port.#queue = undefined;
     open.delete(port);
     closing.push(port);
-    if (queue.name !== undefined) broadcasts.get(queue.name)?.delete(queue);
+    if (queue.name === undefined) return;
+    const group = broadcasts.get(queue.name);
+    group.delete(queue);
+    if (group.size > 0) return;
+    broadcasts.delete(queue.name);
+    const abroad = links.get(queue.name);
+    if (abroad === undefined) return;
+    links.delete(queue.name);
+    native.closePort(abroad.remote);
   }
 
   static is(value) {
@@ -106175,12 +108198,14 @@ class MessagePort {
   static isReady(port) {
     const queue = port.#queue;
     if (queue === undefined) return false;
-    return (port.#started && queue.messages.length > 0) || queue.ended === true;
+    return (port.#started && !queue.isEmpty) || queue.ended;
   }
 
   static take(port) {
-    const message = port.#queue?.messages.shift();
-    return message === undefined ? nothing : message.value;
+    const message = port.#queue?.next();
+    if (message === undefined) return nothing;
+    if (message.failed) throw message.value;
+    return message.value;
   }
 
   // the port that carries on with this one's queue
@@ -106190,26 +108215,46 @@ class MessagePort {
     return new MessagePort(making, queue);
   }
 
+  // what the host calls the port, for the thread that gets it
+  static leave(port) {
+    const queue = port.#queue;
+    if (queue.remote === undefined) handOver(queue);
+    MessagePort.#leave(port, queue);
+    const { remote } = queue;
+    queue.remote = undefined;
+    return remote;
+  }
+
   static receive(port) {
     const queue = port.#queue;
     if (queue === undefined) return false;
-    const message = queue.messages.shift();
+    const message = queue.next();
     if (message === undefined) {
       if (queue.ended) port.close();
       return false;
     }
-    deliver(port, message.value, message.ports, \"message\");
+    const type = message.failed ? \"messageerror\" : \"message\";
+    receiving = port;
+    try {
+      deliver(port, message.value, message.ports, type);
+    } finally {
+      receiving = undefined;
+      if (port.#ending && queue.isEmpty) port.close();
+    }
     return true;
   }
 }
+let receiving;
 
-const { is: isPort, stop, take, receive, isReady, isClosed, holdsLoop, move } =
+const { is: isPort, stop, take, receive, isReady, isClosed, holdsLoop, move, leave } =
   MessagePort;
 for (const name of Object.getOwnPropertyNames(MessagePort)) {
   if (typeof MessagePort[name] === \"function\") delete MessagePort[name];
 }
 
 function deliver(port, data, ports, type) {
+  const abroad = fronts.get(port);
+  if (abroad !== undefined) return deliverAbroad(abroad, data, ports, type);
   if (typeof port[kHybridDispatch] === \"function\") {
     port[kCurrentlyReceivingPorts] = ports;
     port[kHybridDispatch](data, type, undefined);
@@ -106228,13 +108273,32 @@ function transferList(options) {
   if (!isObject(options)) {
     throw invalid(\"Optional transferList argument must be an iterable\");
   }
-  if (typeof options[Symbol.iterator] === \"function\") return [...options];
+  const items = listed(options);
+  if (items !== undefined) return items;
   const { transfer } = options;
-  if (transfer === undefined || transfer === null) return [];
-  if (!isObject(transfer) || typeof transfer[Symbol.iterator] !== \"function\") {
+  if (transfer === undefined) return [];
+  const list = isObject(transfer) ? listed(transfer) : undefined;
+  if (list === undefined) {
     throw invalid(\"Optional options.transfer argument must be an iterable\");
   }
-  return [...transfer];
+  return list;
+}
+
+// undefined for what can't be iterated
+function listed(value) {
+  const start = value[Symbol.iterator];
+  if (typeof start !== \"function\") return undefined;
+  const iterator = Reflect.apply(start, value, []);
+  if (!isObject(iterator)) return undefined;
+  const { next } = iterator;
+  if (typeof next !== \"function\") return undefined;
+  const items = [];
+  for (;;) {
+    const result = Reflect.apply(next, iterator, []);
+    if (!isObject(result)) return undefined;
+    if (result.done) return items;
+    items.push(result.value);
+  }
 }
 
 function invalid(message) {
@@ -106246,6 +108310,7 @@ function invalid(message) {
 movers.push({
   is: isPort,
   move,
+  name: \"MessagePort\",
   check: (port) =>
     isClosed(port) ? \"MessagePort in transfer list is already detached\" : undefined,
 });
@@ -106271,29 +108336,194 @@ function broadcastChannel(name) {
     queue.others.add(other);
   }
   group.add(queue);
+  if (hasThreads) link(name);
   return new MessagePort(making, queue);
 }
 
-function checked(port) {
-  if (!isPort(port)) {
-    throw new codes.ERR_INVALID_ARG_TYPE(\"port\", \"MessagePort\", port);
+// what goes between a broadcast channel's ports here and those in other threads,
+// by the channel's name
+const links = new Map();
+let hasThreads = thread.id !== 0;
+
+function link(name) {
+  if (!links.has(name)) links.set(name, Queue.at(native.joinPorts(name)));
+}
+
+// gives each port here the next message that came from another thread
+function relay(name, abroad) {
+  const parcel = abroad.parcel();
+  if (parcel === undefined) return;
+  for (const queue of broadcasts.get(name)) queue.messages.push(opened(parcel));
+}
+
+// node's are functions, which say so themselves when they're called without new
+const PublicPort = new Proxy(MessagePort, {
+  apply() {
+    throw notConstructed();
+  },
+});
+MessagePort.prototype.constructor = PublicPort;
+const PublicChannel = new Proxy(MessageChannel, {
+  apply() {
+    const error = new TypeError(\"Class constructor MessageChannel cannot be invoked without `new`\");
+    error.code = \"ERR_CONSTRUCT_CALL_REQUIRED\";
+    throw error;
+  },
+});
+MessageChannel.prototype.constructor = PublicChannel;
+
+// A port that moved to another vm context gets functions of that context, and so
+// does all that comes to it. This runs there
+const contextSource = `(call) => {
+  class DOMException extends Error {
+    constructor({ message, name, code }) {
+      super(message);
+      Object.defineProperties(this, { name: { value: name }, code: { value: code } });
+    }
   }
-  return port;
+  class MessagePort {
+    constructor() {
+      throw new TypeError(\"Illegal constructor\");
+    }
+  }
+  const calling = (name) => ({
+    [name](...args) {
+      const { value, error } = call(this, name, args);
+      if (error !== undefined) throw new DOMException(error);
+      return value;
+    },
+  })[name];
+  for (const name of [\"postMessage\", \"start\", \"close\", \"ref\", \"unref\", \"hasRef\"]) {
+    Object.defineProperty(MessagePort.prototype, name, {
+      value: calling(name), writable: true, enumerable: true, configurable: true,
+    });
+  }
+  class MessageEvent {
+    constructor(target, type, data, ports) {
+      this.data = data;
+      this.target = target;
+      this.type = type;
+      this.ports = ports;
+    }
+  }
+  return {
+    make: () => Object.create(MessagePort.prototype),
+    emit(port, type, data, ports) {
+      const take = port[\"on\" + type];
+      if (typeof take === \"function\") {
+        take.call(port, new MessageEvent(port, type, data, [...ports]));
+      }
+    },
+    Error,
+  };
+}`;
+const contexts = new WeakMap();
+// the port of ours that each of those stands for, and the other way around
+const behind = new WeakMap();
+const fronts = new WeakMap();
+const builtins = [
+  \"Object\", \"Array\", \"Map\", \"Set\", \"Date\", \"RegExp\", \"Boolean\", \"Number\", \"String\", \"BigInt\",
+  \"ArrayBuffer\", \"SharedArrayBuffer\", \"DataView\", \"Int8Array\", \"Uint8Array\",
+  \"Uint8ClampedArray\", \"Int16Array\", \"Uint16Array\", \"Int32Array\", \"Uint32Array\",
+  \"Float32Array\", \"Float64Array\", \"BigInt64Array\", \"BigUint64Array\", \"Error\", \"EvalError\",
+  \"RangeError\", \"ReferenceError\", \"SyntaxError\", \"TypeError\", \"URIError\",
+];
+
+function inContext(context) {
+  let made = contexts.get(context);
+  if (made !== undefined) return made;
+  const vm = loop.modules.load(\"node:vm\");
+  made = vm.runInContext(contextSource, context)((front, name, args) => {
+    try {
+      return { value: behind.get(front)[name](...args) };
+    } catch (error) {
+      return { error };
+    }
+  });
+  const theirs = vm.runInContext(`[${builtins.join()}].map((Kind) => Kind.prototype)`, context);
+  made.prototypes = new Map(
+    builtins.map((name, i) => [globalThis[name].prototype, theirs[i]]),
+  );
+  contexts.set(context, made);
+  return made;
+}
+
+function frontOf(port, made) {
+  const front = made.make();
+  behind.set(front, port);
+  fronts.set(port, { front, made });
+  return front;
+}
+
+// turns a message into the other context's. Node's own objects can't go there
+function rehomed(value, made, seen) {
+  if (!isObject(value)) return value;
+  if (seen.has(value)) return seen.get(value);
+  if (isPort(value)) {
+    const front = frontOf(value, made);
+    seen.set(value, front);
+    return front;
+  }
+  const prototype = made.prototypes.get(Object.getPrototypeOf(value));
+  if (prototype === undefined) {
+    value.close?.();
+    const error = new made.Error(\"A message object could not be deserialized successfully in the target vm.Context\");
+    error.code = \"ERR_MESSAGE_TARGET_CONTEXT_UNAVAILABLE\";
+    throw error;
+  }
+  seen.set(value, value);
+  const again = (inner) => rehomed(inner, made, seen);
+  if (value instanceof Map) {
+    const entries = [...value].map(([key, item]) => [again(key), again(item)]);
+    value.clear();
+    for (const [key, item] of entries) value.set(key, item);
+  } else if (value instanceof Set) {
+    const items = [...value].map(again);
+    value.clear();
+    for (const item of items) value.add(item);
+  } else if (ArrayBuffer.isView(value)) {
+    again(value.buffer);
+  } else {
+    for (const key of Object.keys(value)) value[key] = again(value[key]);
+  }
+  Object.setPrototypeOf(value, prototype);
+  return value;
+}
+
+function deliverAbroad({ front, made }, data, ports, type) {
+  const seen = new Map();
+  try {
+    data = rehomed(data, made, seen);
+  } catch (error) {
+    type = \"messageerror\";
+    data = error;
+  }
+  made.emit(front, type, data, ports.map((port) => seen.get(port)).filter(Boolean));
 }
 
 internal.addBinding(\"messaging\", () => ({
   DOMException,
-  MessagePort,
-  MessageChannel,
+  QuotaExceededError,
+  MessagePort: PublicPort,
+  MessageChannel: PublicChannel,
   broadcastChannel,
   checkMessagePort: isPort,
   drainMessagePort(port) {
-    if (isPort(port)) port.drain();
+    if (isPort(port)) while (receive(port));
   },
-  moveMessagePortToContext(port) {
-    checked(port);
-    if (isClosed(port)) throw new codes.ERR_CLOSED_MESSAGE_PORT();
-    throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"moveMessagePortToContext\");
+  moveMessagePortToContext(port, context) {
+    if (!isPort(port)) {
+      throw invalid('The \"port\" argument must be a MessagePort instance');
+    }
+    if (isClosed(port)) {
+      const error = new Error(\"Cannot send data on closed MessagePort\");
+      error.code = \"ERR_CLOSED_MESSAGE_PORT\";
+      throw error;
+    }
+    if (!isObject(context) || !loop.modules.load(\"node:vm\").isContext(context)) {
+      throw invalid(\"Invalid context argument\");
+    }
+    return frontOf(move(port), inContext(context));
   },
   receiveMessageOnPort(port) {
     if (!isPort(port)) {
@@ -106308,46 +108538,221 @@ internal.addBinding(\"messaging\", () => ({
   structuredClone: transferable.structuredClone,
 }));
 
+// the order of node's enum for these
+const limitNames = [
+  \"kMaxYoungGenerationSizeMb\", \"kMaxOldGenerationSizeMb\", \"kCodeRangeSizeMb\", \"kStackSizeMb\",
+];
+const usualLimits = [48, 2096, 0, 4];
+
+// the workers that run, and what to do for the ones that are over
+const running = new Set();
+const over = [];
+
+class WorkerHandle {
+  #limits;
+  #refed = true;
+  #ran = 0;
+  tracksFiles;
+
+  constructor(url, env, execArgv, limits, trackUnmanagedFds, isInternal, name) {
+    const { env: ours } = internal.process();
+    const end = execArgv?.indexOf(\"--\") ?? -1;
+    if (end !== -1) execArgv = execArgv.slice(0, end);
+    const options = execArgv ?? internal.process().execArgv;
+    const problem = execArgv && internal.refusedOptions(execArgv);
+    if (problem?.length > 0) {
+      this.invalidExecArgv = problem;
+      return;
+    }
+    const wrong = env && internal.refusedOptions(internal.optionsOf(env.NODE_OPTIONS), true);
+    if (wrong?.length > 0) {
+      this.invalidNodeOptions = wrong;
+      return;
+    }
+    this.tracksFiles = trackUnmanagedFds;
+    this.#limits = limits.map((limit, i) => (limit > 0 ? limit : usualLimits[i]));
+    const [young, old] = limits;
+    const [id, port] = native.startThread(
+      name,
+      Object.entries(env ?? ours).map(([name, value]) => `${name}=${value}\\0`).join(\"\"),
+      options.map((option) => `${option}\\0`).join(\"\"),
+      old > 0 ? Math.ceil(old + Math.max(young, 0)) : 0,
+      trackUnmanagedFds ? 0 : 1,
+    );
+    this.threadId = id;
+    this.threadName = name;
+    this.messagePort = new MessagePort(making, Queue.at(port));
+    hasThreads = true;
+    for (const name of broadcasts.keys()) link(name);
+  }
+
+  // the host starts it once it has something to read
+  startThread() {
+    running.add(this);
+    whenDone(native.waitForThread(this.threadId), ([code, outOfMemory]) => {
+      over.push(() => {
+        running.delete(this);
+        if (outOfMemory) {
+          this.onexit(code, \"ERR_WORKER_OUT_OF_MEMORY\", \"JS heap out of memory\");
+        } else {
+          this.onexit(code);
+        }
+      });
+    });
+  }
+
+  stopThread() {
+    native.stopThread(this.threadId);
+  }
+
+  ref() {
+    this.#refed = true;
+  }
+
+  unref() {
+    this.#refed = false;
+  }
+
+  hasRef() {
+    return this.#refed;
+  }
+
+  // asks the host what the thread uses, if it still runs, and gives node the
+  // object that it waits for the answer on
+  #use(answered) {
+    let use;
+    try {
+      use = native.useOfThread(this.threadId);
+    } catch (code) {
+      if (typeof code !== \"string\") throw code;
+      return undefined;
+    }
+    const taker = {};
+    over.push(() => taker.ondone(...answered(use)));
+    return taker;
+  }
+
+  cpuUsage() {
+    return this.#use(([user]) => {
+      // it's told from a share of the program's, which can shrink
+      this.#ran = Math.max(this.#ran, user);
+      return [null, { user: this.#ran, system: 0 }];
+    });
+  }
+
+  getHeapStatistics() {
+    return this.#use(([, bytes]) => [
+      {
+        total_heap_size: bytes,
+        total_heap_size_executable: 0,
+        total_physical_size: bytes,
+        total_available_size: 0,
+        used_heap_size: bytes,
+        heap_size_limit: 0,
+        malloced_memory: 0,
+        peak_malloced_memory: 0,
+        does_zap_garbage: false,
+        number_of_native_contexts: 1,
+        number_of_detached_contexts: 0,
+        total_global_handles_size: 0,
+        used_global_handles_size: 0,
+        external_memory: 0,
+        total_allocated_bytes: bytes,
+      },
+    ]);
+  }
+
+  getResourceLimits() {
+    return this.#limits;
+  }
+
+  loopStartTime() {
+    return -1;
+  }
+
+  loopIdleTime() {
+    return 0;
+  }
+}
+
 loop.addSource({
   step() {
     if (closing.length > 0) {
       closing.shift()[onclose]?.();
       return true;
     }
-    for (const port of open) {
-      if (isReady(port)) {
-        // to the back, so that one busy port can't starve the rest
-        open.delete(port);
-        open.add(port);
+    if (round.length === 0) round = [...open].filter(isReady);
+    while (round.length > 0) {
+      const [port] = round;
+      if (isReady(port) && got < 1000) {
+        got++;
         receive(port);
         return true;
       }
+      round.shift();
+      got = 0;
+    }
+    for (const [name, abroad] of links) {
+      if (!abroad.isEmpty) {
+        relay(name, abroad);
+        return true;
+      }
+    }
+    if (over.length > 0) {
+      over.shift()();
+      return true;
     }
     return false;
   },
   wait() {
-    if (closing.length > 0) return 0;
+    if (closing.length > 0 || over.length > 0) return 0;
     for (const port of open) if (isReady(port)) return 0;
+    for (const abroad of links.values()) if (!abroad.isEmpty) return 0;
     return -1;
   },
   alive() {
-    if (closing.length > 0) return true;
+    if (closing.length > 0 || over.length > 0) return true;
     for (const port of open) if (holdsLoop(port)) return true;
+    for (const worker of running) if (worker.hasRef()) return true;
     return false;
   },
-  resources: () =>
-    [...open].filter(holdsLoop).map(() => \"MessagePort\"),
+  resources: () => [
+    ...[...open].filter(holdsLoop).map(() => \"MessagePort\"),
+    ...[...running].filter((worker) => worker.hasRef()).map(() => \"Worker\"),
+  ],
 });
 
+let envPort;
+const threadLimits = new Float64Array(usualLimits);
+
 internal.addBinding(\"worker\", () => ({
-  isMainThread: true,
+  isMainThread: thread.id === 0,
   isInternalThread: false,
-  ownsProcessState: true,
-  threadId: 0,
-  threadName: \"\",
-  resourceLimits: new Float64Array(4),
-  getEnvMessagePort: () => undefined,
+  ownsProcessState: thread.id === 0,
+  threadId: thread.id,
+  threadName: thread.name,
+  resourceLimits: threadLimits,
+  Worker: WorkerHandle,
+  ...Object.fromEntries(limitNames.map((name, i) => [name, i])),
+  kTotalResourceLimitCount: limitNames.length,
+  getEnvMessagePort() {
+    if (thread.port === -1) return undefined;
+    return (envPort ??= new MessagePort(making, Queue.at(thread.port)));
+  },
 }));
+
+// where the program is, after a count of its moves: the length and then the bytes
+const folderSize = 4096 + 8;
+
+function writeFolder(shared) {
+  const folder = Buffer.from(internal.process().cwd()).subarray(0, folderSize - 8);
+  Buffer.from(shared.buffer, 8).set(folder);
+  Atomics.store(shared, 1, folder.length);
+}
+
+function readFolder(shared) {
+  return Buffer.from(Buffer.from(shared.buffer, 8, Atomics.load(shared, 1))).toString();
+}
 
 const load = internal.port(require, {
   \"internal/worker/io\": function (module, exports, require, process, primordials, internalBinding) {
@@ -106829,28 +109234,1182 @@ const load = internal.port(require, {
       BroadcastChannel,
     };
   },
-}, {});
+
+  \"internal/worker/messaging\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      AtomicsNotify,
+      AtomicsStore,
+      AtomicsWaitAsync,
+      Int32Array,
+      SafeMap,
+    } = primordials;
+
+    const {
+      isMainThread,
+      threadId: currentThreadId,
+    } = internalBinding('worker');
+
+    const {
+      constructSharedArrayBuffer,
+    } = require('internal/util');
+
+    const {
+      codes: {
+        ERR_WORKER_MESSAGING_ERRORED,
+        ERR_WORKER_MESSAGING_FAILED,
+        ERR_WORKER_MESSAGING_SAME_THREAD,
+        ERR_WORKER_MESSAGING_TIMEOUT,
+      },
+    } = require('internal/errors');
+
+    const { MessageChannel } = require('internal/worker/io');
+
+    const { validateNumber } = require('internal/validators');
+
+    const messageTypes = {
+      REGISTER_MAIN_THREAD_PORT: 'registerMainThreadPort',
+      UNREGISTER_MAIN_THREAD_PORT: 'unregisterMainThreadPort',
+      SEND_MESSAGE_TO_WORKER: 'sendMessageToWorker',
+      RECEIVE_MESSAGE_FROM_WORKER: 'receiveMessageFromWorker',
+    };
+
+    const threadsPorts = new SafeMap();
+
+    let mainThreadPort;
+
+    const WORKER_MESSAGING_SHARED_DATA = 2 * 4;
+    const WORKER_MESSAGING_STATUS_INDEX = 0;
+    const WORKER_MESSAGING_RESULT_INDEX = 1;
+
+    const WORKER_MESSAGING_RESULT_DELIVERED = 0;
+    const WORKER_MESSAGING_RESULT_NO_LISTENERS = 1;
+    const WORKER_MESSAGING_RESULT_LISTENER_ERROR = 2;
+
+    function handleMessageFromThread(message) {
+      switch (message.type) {
+        case messageTypes.REGISTER_MAIN_THREAD_PORT:
+          {
+            const { threadId, port } = message;
+
+            threadsPorts.set(threadId, port);
+
+            port.on('message', handleMessageFromThread);
+
+            port.unref();
+          }
+
+          break;
+        case messageTypes.UNREGISTER_MAIN_THREAD_PORT:
+          threadsPorts.get(message.threadId).close();
+          threadsPorts.delete(message.threadId);
+          break;
+        case messageTypes.SEND_MESSAGE_TO_WORKER:
+          {
+
+            const { source, destination, value, transferList, memory } = message;
+            sendMessageToWorker(source, destination, value, transferList, memory);
+          }
+          break;
+      }
+    }
+
+    function handleMessageFromMainThread(message) {
+      switch (message.type) {
+        case messageTypes.RECEIVE_MESSAGE_FROM_WORKER:
+          receiveMessageFromWorker(message.source, message.value, message.memory);
+          break;
+      }
+    }
+
+    function sendMessageToWorker(source, destination, value, transferList, memory) {
+
+      if (destination === 0) {
+        receiveMessageFromWorker(source, value, memory);
+        return;
+      }
+
+      const port = threadsPorts.get(destination);
+
+      if (!port) {
+        const status = new Int32Array(memory);
+        AtomicsStore(status, WORKER_MESSAGING_RESULT_INDEX, WORKER_MESSAGING_RESULT_NO_LISTENERS);
+        AtomicsStore(status, WORKER_MESSAGING_STATUS_INDEX, 1);
+        AtomicsNotify(status, WORKER_MESSAGING_STATUS_INDEX, 1);
+        return;
+      }
+
+      port.postMessage(
+        {
+          type: messageTypes.RECEIVE_MESSAGE_FROM_WORKER,
+          source,
+          destination,
+          value,
+          memory,
+        },
+        transferList,
+      );
+    }
+
+    function receiveMessageFromWorker(source, value, memory) {
+      let response = WORKER_MESSAGING_RESULT_NO_LISTENERS;
+
+      try {
+        if (process.emit('workerMessage', value, source)) {
+          response = WORKER_MESSAGING_RESULT_DELIVERED;
+        }
+      } catch {
+        response = WORKER_MESSAGING_RESULT_LISTENER_ERROR;
+      }
+
+      const status = new Int32Array(memory);
+      AtomicsStore(status, WORKER_MESSAGING_RESULT_INDEX, response);
+      AtomicsStore(status, WORKER_MESSAGING_STATUS_INDEX, 1);
+      AtomicsNotify(status, WORKER_MESSAGING_STATUS_INDEX, 1);
+    }
+
+    function createMainThreadPort(threadId) {
+
+      const {
+        port1: mainThreadPortToMain,
+        port2: mainThreadPortToThread,
+      } = new MessageChannel();
+
+      const registrationMessage = {
+        type: messageTypes.REGISTER_MAIN_THREAD_PORT,
+        threadId,
+        port: mainThreadPortToMain,
+      };
+
+      if (isMainThread) {
+        handleMessageFromThread(registrationMessage);
+      } else {
+        mainThreadPort.postMessage(registrationMessage, [mainThreadPortToMain]);
+      }
+
+      return mainThreadPortToThread;
+    }
+
+    function destroyMainThreadPort(threadId) {
+      const unregistrationMessage = {
+        type: messageTypes.UNREGISTER_MAIN_THREAD_PORT,
+        threadId,
+      };
+
+      if (isMainThread) {
+        handleMessageFromThread(unregistrationMessage);
+      } else {
+        mainThreadPort.postMessage(unregistrationMessage);
+      }
+    }
+
+    function setupMainThreadPort(port) {
+      mainThreadPort = port;
+      mainThreadPort.on('message', handleMessageFromMainThread);
+
+      mainThreadPort.unref();
+    }
+
+    async function postMessageToThread(threadId, value, transferList, timeout) {
+      if (typeof transferList === 'number' && typeof timeout === 'undefined') {
+        timeout = transferList;
+        transferList = [];
+      }
+
+      if (typeof timeout !== 'undefined') {
+        validateNumber(timeout, 'timeout', 0);
+      }
+
+      if (threadId === currentThreadId) {
+        throw new ERR_WORKER_MESSAGING_SAME_THREAD();
+      }
+
+      const memory = constructSharedArrayBuffer(WORKER_MESSAGING_SHARED_DATA);
+      const status = new Int32Array(memory);
+      const promise = AtomicsWaitAsync(status, WORKER_MESSAGING_STATUS_INDEX, 0, timeout).value;
+
+      const message = {
+        type: messageTypes.SEND_MESSAGE_TO_WORKER,
+        source: currentThreadId,
+        destination: threadId,
+        value,
+        memory,
+        transferList,
+      };
+
+      if (isMainThread) {
+        handleMessageFromThread(message);
+      } else {
+        mainThreadPort.postMessage(message, transferList);
+      }
+
+      const response = await promise;
+
+      if (response === 'timed-out') {
+        throw new ERR_WORKER_MESSAGING_TIMEOUT();
+      } else if (status[WORKER_MESSAGING_RESULT_INDEX] === WORKER_MESSAGING_RESULT_NO_LISTENERS) {
+        throw new ERR_WORKER_MESSAGING_FAILED();
+      } else if (status[WORKER_MESSAGING_RESULT_INDEX] === WORKER_MESSAGING_RESULT_LISTENER_ERROR) {
+        throw new ERR_WORKER_MESSAGING_ERRORED();
+      }
+    }
+
+    module.exports = {
+      createMainThreadPort,
+      destroyMainThreadPort,
+      setupMainThreadPort,
+      postMessageToThread,
+    };
+  },
+
+  \"internal/worker\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayIsArray,
+      ArrayPrototypeForEach,
+      ArrayPrototypeMap,
+      ArrayPrototypePush,
+      AtomicsAdd,
+      Float64Array,
+      FunctionPrototypeBind,
+      MathMax,
+      NumberMAX_SAFE_INTEGER,
+      ObjectEntries,
+      Promise,
+      PromiseResolve,
+      PromiseWithResolvers,
+      ReflectApply,
+      RegExpPrototypeExec,
+      SafeArrayIterator,
+      SafeMap,
+      String,
+      StringPrototypeTrim,
+      Symbol,
+      SymbolAsyncDispose,
+      SymbolFor,
+      TypedArrayPrototypeFill,
+      Uint32Array,
+    } = primordials;
+
+    const EventEmitter = require('events');
+    const assert = require('internal/assert');
+    const path = require('path');
+    const errorCodes = require('internal/errors').codes;
+    const {
+      ERR_WORKER_NOT_RUNNING,
+      ERR_WORKER_PATH,
+      ERR_WORKER_UNSERIALIZABLE_ERROR,
+      ERR_WORKER_INVALID_EXEC_ARGV,
+      ERR_INVALID_ARG_TYPE,
+      ERR_INVALID_ARG_VALUE,
+      ERR_OPERATION_FAILED,
+    } = errorCodes;
+
+    const workerIo = require('internal/worker/io');
+    const {
+      drainMessagePort,
+      receiveMessageOnPort,
+      MessageChannel,
+      messageTypes,
+      kPort,
+      kIncrementsPortRef,
+      kWaitingStreams,
+      kStdioWantsMoreDataCallback,
+      setupPortReferencing,
+      ReadableWorkerStdio,
+      WritableWorkerStdio,
+    } = workerIo;
+    const { createMainThreadPort, destroyMainThreadPort } = require('internal/worker/messaging');
+    const { fileURLToPath, isURL, pathToFileURL } = require('internal/url');
+    const {
+      constructSharedArrayBuffer,
+      kEmptyObject,
+    } = require('internal/util');
+    const {
+      validateArray,
+      validateString,
+      validateObject,
+      validateNumber,
+    } = require('internal/validators');
+    const {
+      throwIfBuildingSnapshot,
+    } = require('internal/v8/startup_snapshot');
+    const {
+      ownsProcessState,
+      isMainThread,
+      isInternalThread,
+      resourceLimits: resourceLimitsRaw,
+      threadId,
+      threadName,
+      Worker: WorkerImpl,
+      kMaxYoungGenerationSizeMb,
+      kMaxOldGenerationSizeMb,
+      kCodeRangeSizeMb,
+      kStackSizeMb,
+      kTotalResourceLimitCount,
+    } = internalBinding('worker');
+
+    const kHandle = Symbol('kHandle');
+    const kPublicPort = Symbol('kPublicPort');
+    const kDispose = Symbol('kDispose');
+    const kOnExit = Symbol('kOnExit');
+    const kOnMessage = Symbol('kOnMessage');
+    const kOnCouldNotSerializeErr = Symbol('kOnCouldNotSerializeErr');
+    const kOnErrorMessage = Symbol('kOnErrorMessage');
+    const kParentSideStdio = Symbol('kParentSideStdio');
+    const kLoopStartTime = Symbol('kLoopStartTime');
+    const kIsInternal = Symbol('kIsInternal');
+    const kIsOnline = Symbol('kIsOnline');
+    const kWebWorkerData = Symbol('kWebWorkerData');
+
+    const SHARE_ENV = SymbolFor('nodejs.worker_threads.SHARE_ENV');
+    let debug = require('internal/util/debuglog').debuglog('worker', (fn) => {
+      debug = fn;
+    });
+
+    const dc = require('diagnostics_channel');
+    const workerThreadsChannel = dc.channel('worker_threads');
+
+    let cwdCounter;
+    let normalizeHeapProfileOptions;
+    let normalizeCpuProfileOptions;
+
+    const environmentData = new SafeMap();
+
+    if (isMainThread) {
+      cwdCounter = new Uint32Array(constructSharedArrayBuffer(folderSize));
+      writeFolder(cwdCounter);
+      const originalChdir = process.chdir;
+      process.chdir = function(path) {
+        originalChdir(path);
+        writeFolder(cwdCounter);
+        AtomicsAdd(cwdCounter, 0, 1);
+      };
+    }
+
+    function setEnvironmentData(key, value) {
+      if (value === undefined)
+        environmentData.delete(key);
+      else
+        environmentData.set(key, value);
+    }
+
+    function getEnvironmentData(key) {
+      return environmentData.get(key);
+    }
+
+    function assignEnvironmentData(data) {
+      if (data === undefined) return;
+      data.forEach((value, key) => {
+        environmentData.set(key, value);
+      });
+    }
+
+    class CPUProfileHandle {
+      #worker = null;
+      #id = null;
+      #promise = null;
+
+      constructor(worker, id) {
+        this.#worker = worker;
+        this.#id = id;
+      }
+
+      stop() {
+        if (this.#promise) {
+          return this.#promise;
+        }
+        const stopTaker = this.#worker[kHandle]?.stopCpuProfile(this.#id);
+        return this.#promise = new Promise((resolve, reject) => {
+          if (!stopTaker) return reject(new ERR_WORKER_NOT_RUNNING());
+          stopTaker.ondone = (err, profile) => {
+            if (err) {
+              return reject(err);
+            }
+            resolve(profile);
+          };
+        });
+      };
+
+      async [SymbolAsyncDispose]() {
+        await this.stop();
+      }
+    }
+
+    class HeapProfileHandle {
+      #worker = null;
+      #promise = null;
+
+      constructor(worker) {
+        this.#worker = worker;
+      }
+
+      stop() {
+        if (this.#promise) {
+          return this.#promise;
+        }
+        const stopTaker = this.#worker[kHandle]?.stopHeapProfile();
+        return this.#promise = new Promise((resolve, reject) => {
+          if (!stopTaker) return reject(new ERR_WORKER_NOT_RUNNING());
+          stopTaker.ondone = (err, profile) => {
+            if (err) {
+              return reject(err);
+            }
+            resolve(profile);
+          };
+        });
+      };
+
+      async [SymbolAsyncDispose]() {
+        await this.stop();
+      }
+    }
+
+    class Worker extends EventEmitter {
+      constructor(filename, options = kEmptyObject) {
+        throwIfBuildingSnapshot('Creating workers');
+        super();
+        const isInternal = arguments[2] === kIsInternal;
+        debug(
+          `[${threadId}] create new worker`,
+          filename,
+          options,
+          `isInternal: ${isInternal}`,
+        );
+        if (options.execArgv)
+          validateArray(options.execArgv, 'options.execArgv');
+
+        let argv;
+        if (options.argv) {
+          validateArray(options.argv, 'options.argv');
+          argv = ArrayPrototypeMap(options.argv, String);
+        }
+
+        let url, doEval;
+        if (isInternal) {
+          doEval = 'internal';
+          url = `node:${filename}`;
+        } else if (options.eval) {
+          if (typeof filename !== 'string') {
+            throw new ERR_INVALID_ARG_VALUE(
+              'options.eval',
+              options.eval,
+              'must be false when \\'filename\\' is not a string',
+            );
+          }
+          url = null;
+          doEval = 'classic';
+        } else if (isURL(filename) && filename.protocol === 'data:') {
+          url = null;
+          doEval = 'data-url';
+          filename = `${filename}`;
+        } else {
+          doEval = false;
+          if (isURL(filename)) {
+            url = filename;
+            filename = fileURLToPath(filename);
+          } else if (typeof filename !== 'string') {
+            throw new ERR_INVALID_ARG_TYPE(
+              'filename',
+              ['string', 'URL'],
+              filename,
+            );
+          } else if (path.isAbsolute(filename) ||
+                     RegExpPrototypeExec(/^\\.\\.?[\\\\/]/, filename) !== null) {
+            filename = path.resolve(filename);
+            url = pathToFileURL(filename);
+          } else {
+            throw new ERR_WORKER_PATH(filename);
+          }
+        }
+
+        let env;
+        if (typeof options.env === 'object' && options.env !== null) {
+          env = { __proto__: null };
+          ArrayPrototypeForEach(
+            ObjectEntries(options.env),
+            ({ 0: key, 1: value }) => { env[key] = `${value}`; },
+          );
+        } else if (options.env == null) {
+          env = process.env;
+        } else if (options.env !== SHARE_ENV) {
+          throw new ERR_INVALID_ARG_TYPE(
+            'options.env',
+            ['object', 'undefined', 'null', 'worker_threads.SHARE_ENV'],
+            options.env);
+        }
+
+        let name = 'WorkerThread';
+        if (options.name) {
+          validateString(options.name, 'options.name');
+          name = StringPrototypeTrim(options.name);
+        }
+
+        debug('instantiating Worker.', `url: ${url}`, `doEval: ${doEval}`);
+
+        this[kHandle] = new WorkerImpl(url,
+                                       env === process.env ? null : env,
+                                       options.execArgv,
+                                       parseResourceLimits(options.resourceLimits),
+                                       !!(options.trackUnmanagedFds ?? true),
+                                       isInternal,
+                                       name);
+        if (this[kHandle].invalidExecArgv) {
+          throw new ERR_WORKER_INVALID_EXEC_ARGV(this[kHandle].invalidExecArgv);
+        }
+        if (this[kHandle].invalidNodeOptions) {
+          throw new ERR_WORKER_INVALID_EXEC_ARGV(
+            this[kHandle].invalidNodeOptions, 'invalid NODE_OPTIONS env variable');
+        }
+        this[kHandle].onexit = (code, customErr, customErrReason) => {
+          this[kOnExit](code, customErr, customErrReason);
+        };
+        this[kPort] = this[kHandle].messagePort;
+        this[kPort].on('message', (data) => this[kOnMessage](data));
+        this[kPort].start();
+        this[kPort].unref();
+        this[kPort][kWaitingStreams] = 0;
+        debug(`[${threadId}] created Worker with ID ${this.threadId}`);
+
+        let stdin = null;
+        if (options.stdin)
+          stdin = new WritableWorkerStdio(this[kPort], 'stdin');
+        const stdout = new ReadableWorkerStdio(this[kPort], 'stdout');
+        if (!options.stdout) {
+          stdout[kIncrementsPortRef] = false;
+          pipeWithoutWarning(stdout, process.stdout);
+        }
+        const stderr = new ReadableWorkerStdio(this[kPort], 'stderr');
+        if (!options.stderr) {
+          stderr[kIncrementsPortRef] = false;
+          pipeWithoutWarning(stderr, process.stderr);
+        }
+
+        this[kParentSideStdio] = { stdin, stdout, stderr };
+
+        const mainThreadPortToWorker = createMainThreadPort(this.threadId);
+        const {
+          port1: publicPortToParent,
+          port2: publicPortToWorker,
+        } = new MessageChannel();
+        const transferList = [mainThreadPortToWorker, publicPortToWorker];
+
+        if (options.transferList)
+          ArrayPrototypePush(transferList,
+                             ...new SafeArrayIterator(options.transferList));
+
+        this[kPublicPort] = publicPortToParent;
+        ArrayPrototypeForEach(['message', 'messageerror'], (event) => {
+          this[kPublicPort].on(event, (message) => {
+
+            if (
+              event === 'message' &&
+              process.env.WATCH_REPORT_DEPENDENCIES &&
+              process.send
+            ) {
+              const { isMainThread } = internalBinding('worker');
+              if (isMainThread) {
+                if (ArrayIsArray(message?.['watch:require'])) {
+                  process.send({ 'watch:require': message['watch:require'] });
+                }
+                if (ArrayIsArray(message?.['watch:import'])) {
+                  process.send({ 'watch:import': message['watch:import'] });
+                }
+              }
+            }
+            this.emit(event, message);
+          });
+        });
+        setupPortReferencing(this[kPublicPort], this, 'message');
+
+        this[kPort].postMessage({
+          argv,
+          type: messageTypes.LOAD_SCRIPT,
+          filename,
+          doEval,
+          isInternal,
+          sharedOptions: internal.sharedWithThreads(),
+          resourceLimits: this.resourceLimits,
+          tracksFiles: this[kHandle].tracksFiles,
+          envMemory: options.env === SHARE_ENV ? internal.shareEnv() : undefined,
+          locks: { memory: internal.locks.share(), thread: internal.locks.thread },
+          cwdCounter: cwdCounter || workerIo.sharedCwdCounter,
+          workerData: options.workerData,
+          webWorkerData: options[kWebWorkerData],
+          environmentData,
+          hasStdin: !!options.stdin,
+          publicPort: publicPortToWorker,
+          mainThreadPort: mainThreadPortToWorker,
+        }, transferList);
+
+        this[kLoopStartTime] = -1;
+        this[kIsOnline] = false;
+        this.performance = {
+          eventLoopUtilization: FunctionPrototypeBind(eventLoopUtilization, this),
+        };
+
+        this[kHandle].startThread();
+
+        process.nextTick(() => process.emit('worker', this));
+        if (workerThreadsChannel.hasSubscribers) {
+          workerThreadsChannel.publish({
+            worker: this,
+          });
+        }
+      }
+
+      [kOnExit](code, customErr, customErrReason) {
+        debug(`[${threadId}] hears end event for Worker ${this.threadId}`);
+        drainMessagePort(this[kPublicPort]);
+        drainMessagePort(this[kPort]);
+        destroyMainThreadPort(this.threadId);
+        internal.locks.drop(this.threadId);
+        this.removeAllListeners('message');
+        this.removeAllListeners('messageerror');
+        this[kPublicPort].unref();
+        this[kPort].unref();
+        this[kDispose]();
+        if (customErr) {
+          debug(`[${threadId}] failing with custom error ${customErr} \\
+        and with reason ${customErrReason}`);
+          this.emit('error', new errorCodes[customErr](customErrReason));
+        }
+        this.emit('exit', code);
+        this.removeAllListeners();
+      }
+
+      [kOnCouldNotSerializeErr]() {
+        this.emit('error', new ERR_WORKER_UNSERIALIZABLE_ERROR());
+      }
+
+      [kOnErrorMessage](serialized) {
+
+        const { deserializeError } = require('internal/error_serdes');
+        const error = deserializeError(serialized);
+        this.emit('error', error);
+      }
+
+      [kOnMessage](message) {
+        switch (message.type) {
+          case messageTypes.UP_AND_RUNNING:
+            this[kIsOnline] = true;
+            return this.emit('online');
+          case messageTypes.COULD_NOT_SERIALIZE_ERROR:
+            return this[kOnCouldNotSerializeErr]();
+          case messageTypes.ERROR_MESSAGE:
+            return this[kOnErrorMessage](message.error);
+          case messageTypes.STDIO_PAYLOAD:
+          {
+            const { stream, chunks } = message;
+            const readable = this[kParentSideStdio][stream];
+
+            for (let i = 0; i < chunks.length; i++) {
+              const { chunk, encoding } = chunks[i];
+              readable.push(chunk, encoding);
+            }
+            return;
+          }
+          case messageTypes.STDIO_WANTS_MORE_DATA:
+          {
+            const { stream } = message;
+            return this[kParentSideStdio][stream][kStdioWantsMoreDataCallback]();
+          }
+        }
+
+        assert.fail(`Unknown worker message type ${message.type}`);
+      }
+
+      [kDispose]() {
+        this[kHandle].onexit = null;
+        this[kHandle] = null;
+        this[kPort] = null;
+        this[kPublicPort] = null;
+
+        const { stdout, stderr } = this[kParentSideStdio];
+
+        if (!stdout.readableEnded) {
+          debug(`[${threadId}] explicitly closes stdout for ${this.threadId}`);
+          stdout.push(null);
+        }
+        if (!stderr.readableEnded) {
+          debug(`[${threadId}] explicitly closes stderr for ${this.threadId}`);
+          stderr.push(null);
+        }
+      }
+
+      postMessage(...args) {
+        if (this[kPublicPort] === null) return;
+
+        ReflectApply(this[kPublicPort].postMessage, this[kPublicPort], args);
+      }
+
+      terminate() {
+        debug(`[${threadId}] terminates Worker with ID ${this.threadId}`);
+
+        this.ref();
+
+        if (this[kHandle] === null) return PromiseResolve();
+
+        this[kHandle].stopThread();
+
+        const { promise, resolve } = PromiseWithResolvers();
+        this.once('exit', resolve);
+        return promise;
+      }
+
+      async [SymbolAsyncDispose]() {
+        await this.terminate();
+      }
+
+      ref() {
+        if (this[kHandle] === null) return;
+
+        this[kHandle].ref();
+        this[kPublicPort].ref();
+      }
+
+      unref() {
+        if (this[kHandle] === null) return;
+
+        this[kHandle].unref();
+        this[kPublicPort].unref();
+      }
+
+      get threadId() {
+        if (this[kHandle] === null) return -1;
+
+        return this[kHandle].threadId;
+      }
+
+      get threadName() {
+        if (this[kHandle] === null) return null;
+
+        return this[kHandle].threadName;
+      }
+
+      get stdin() {
+        return this[kParentSideStdio].stdin;
+      }
+
+      get stdout() {
+        return this[kParentSideStdio].stdout;
+      }
+
+      get stderr() {
+        return this[kParentSideStdio].stderr;
+      }
+
+      get resourceLimits() {
+        if (this[kHandle] === null) return {};
+
+        return makeResourceLimits(this[kHandle].getResourceLimits());
+      }
+
+      getHeapSnapshot(options) {
+        const {
+          HeapSnapshotStream,
+          getHeapSnapshotOptions,
+        } = require('internal/heap_utils');
+        const optionsArray = getHeapSnapshotOptions(options);
+        const heapSnapshotTaker = this[kHandle]?.takeHeapSnapshot(optionsArray);
+        return new Promise((resolve, reject) => {
+          if (!heapSnapshotTaker) return reject(new ERR_WORKER_NOT_RUNNING());
+          heapSnapshotTaker.ondone = (handle) => {
+            resolve(new HeapSnapshotStream(handle));
+          };
+        });
+      }
+
+      getHeapStatistics() {
+        const taker = this[kHandle]?.getHeapStatistics();
+
+        return new Promise((resolve, reject) => {
+          if (!taker) return reject(new ERR_WORKER_NOT_RUNNING());
+          taker.ondone = (handle) => {
+            resolve(handle);
+          };
+        });
+      }
+
+      cpuUsage(prev) {
+        if (prev) {
+          validateObject(prev, 'prev');
+          validateNumber(prev.user, 'prev.user', 0, NumberMAX_SAFE_INTEGER);
+          validateNumber(prev.system, 'prev.system', 0, NumberMAX_SAFE_INTEGER);
+        }
+        if (process.platform === 'sunos') {
+          throw new ERR_OPERATION_FAILED('worker.cpuUsage() is not available on SunOS');
+        }
+        const taker = this[kHandle]?.cpuUsage();
+        return new Promise((resolve, reject) => {
+          if (!taker) return reject(new ERR_WORKER_NOT_RUNNING());
+          taker.ondone = (err, current) => {
+            if (err !== null) {
+              return reject(err);
+            }
+            if (prev) {
+              resolve({
+                user: current.user - prev.user,
+                system: current.system - prev.system,
+              });
+            } else {
+              resolve({
+                user: current.user,
+                system: current.system,
+              });
+            }
+          };
+        });
+      }
+
+      startCpuProfile(options) {
+        normalizeCpuProfileOptions ??=
+          require('internal/v8/cpu_profiler').normalizeCpuProfileOptions;
+        const {
+          samplingIntervalMicros,
+          maxSamples,
+        } = normalizeCpuProfileOptions(options);
+        const startTaker = this[kHandle]?.startCpuProfile(
+          samplingIntervalMicros,
+          maxSamples);
+        return new Promise((resolve, reject) => {
+          if (!startTaker) return reject(new ERR_WORKER_NOT_RUNNING());
+          startTaker.ondone = (err, id) => {
+            if (err) {
+              return reject(err);
+            }
+            resolve(new CPUProfileHandle(this, id));
+          };
+        });
+      }
+
+      startHeapProfile(options) {
+        normalizeHeapProfileOptions ??=
+          require('internal/v8/heap_profile').normalizeHeapProfileOptions;
+        const { sampleInterval, stackDepth, flags } =
+          normalizeHeapProfileOptions(options);
+        const startTaker = this[kHandle]?.startHeapProfile(
+          sampleInterval, stackDepth, flags);
+        return new Promise((resolve, reject) => {
+          if (!startTaker) return reject(new ERR_WORKER_NOT_RUNNING());
+          startTaker.ondone = (err) => {
+            if (err) {
+              return reject(err);
+            }
+            resolve(new HeapProfileHandle(this));
+          };
+        });
+      }
+    }
+
+    class InternalWorker extends Worker {
+      constructor(filename, options) {
+        super(filename, options, kIsInternal);
+      }
+
+      receiveMessageSync() {
+        return receiveMessageOnPort(this[kPublicPort]);
+      }
+    }
+
+    function pipeWithoutWarning(source, dest) {
+      const sourceMaxListeners = source._maxListeners;
+      const destMaxListeners = dest._maxListeners;
+      source.setMaxListeners(Infinity);
+      dest.setMaxListeners(Infinity);
+
+      source.pipe(dest);
+
+      source._maxListeners = sourceMaxListeners;
+      dest._maxListeners = destMaxListeners;
+    }
+
+    const resourceLimitsArray = new Float64Array(kTotalResourceLimitCount);
+    function parseResourceLimits(obj) {
+      const ret = resourceLimitsArray;
+      TypedArrayPrototypeFill(ret, -1);
+      if (typeof obj !== 'object' || obj === null) return ret;
+
+      if (typeof obj.maxOldGenerationSizeMb === 'number')
+        ret[kMaxOldGenerationSizeMb] = MathMax(obj.maxOldGenerationSizeMb, 2);
+      if (typeof obj.maxYoungGenerationSizeMb === 'number')
+        ret[kMaxYoungGenerationSizeMb] = obj.maxYoungGenerationSizeMb;
+      if (typeof obj.codeRangeSizeMb === 'number')
+        ret[kCodeRangeSizeMb] = obj.codeRangeSizeMb;
+      if (typeof obj.stackSizeMb === 'number')
+        ret[kStackSizeMb] = obj.stackSizeMb;
+      return ret;
+    }
+
+    function makeResourceLimits(float64arr) {
+      return {
+        maxYoungGenerationSizeMb: float64arr[kMaxYoungGenerationSizeMb],
+        maxOldGenerationSizeMb: float64arr[kMaxOldGenerationSizeMb],
+        codeRangeSizeMb: float64arr[kCodeRangeSizeMb],
+        stackSizeMb: float64arr[kStackSizeMb],
+      };
+    }
+
+    function eventLoopUtilization(util1, util2) {
+      const { internalEventLoopUtilization } = require('internal/perf/event_loop_utilization');
+
+      if (!this[kIsOnline] || !this[kHandle]) {
+        return { idle: 0, active: 0, utilization: 0 };
+      }
+
+      if (this[kLoopStartTime] === -1) {
+        this[kLoopStartTime] = this[kHandle].loopStartTime();
+        if (this[kLoopStartTime] === -1)
+          return { idle: 0, active: 0, utilization: 0 };
+      }
+
+      return internalEventLoopUtilization(
+        this[kLoopStartTime],
+        this[kHandle].loopIdleTime(),
+        util1,
+        util2,
+      );
+    }
+
+    module.exports = {
+      ownsProcessState,
+      kIsOnline,
+      isMainThread,
+      isInternalThread,
+      SHARE_ENV,
+      resourceLimits:
+        !isMainThread ? makeResourceLimits(resourceLimitsRaw) : {},
+      setEnvironmentData,
+      getEnvironmentData,
+      assignEnvironmentData,
+      threadId,
+      threadName,
+      InternalWorker,
+      Worker,
+      kPublicPort,
+      kWebWorkerData,
+    };
+  },
+
+  \"internal/error_serdes\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      AggregateError,
+      ArrayPrototypeForEach,
+      Error,
+      EvalError,
+      FunctionPrototypeCall,
+      ObjectAssign,
+      ObjectCreate,
+      ObjectDefineProperty,
+      ObjectGetOwnPropertyDescriptor,
+      ObjectGetOwnPropertyNames,
+      ObjectGetPrototypeOf,
+      ObjectKeys,
+      ObjectPrototypeToString,
+      RangeError,
+      ReferenceError,
+      SafeSet,
+      StringFromCharCode,
+      StringPrototypeSubstring,
+      SymbolFor,
+      SymbolToStringTag,
+      SyntaxError,
+      TypeError,
+      TypedArrayPrototypeGetBuffer,
+      TypedArrayPrototypeGetByteLength,
+      TypedArrayPrototypeGetByteOffset,
+      URIError,
+    } = primordials;
+
+    const { Buffer } = require('buffer');
+    const { inspect: { custom: customInspectSymbol } } = require('util');
+
+    const kSerializedError = 0;
+    const kSerializedObject = 1;
+    const kInspectedError = 2;
+    const kInspectedSymbol = 3;
+    const kCustomInspectedObject = 4;
+    const kCircularReference = 5;
+
+    const kSymbolStringLength = 'Symbol('.length;
+
+    const errors = {
+      AggregateError,
+      Error,
+      EvalError,
+      RangeError,
+      ReferenceError,
+      SyntaxError,
+      TypeError,
+      URIError,
+    };
+    const errorConstructorNames = new SafeSet(ObjectKeys(errors));
+
+    function TryGetAllProperties(object, target = object, rememberSet) {
+      const all = { __proto__: null };
+      if (object === null)
+        return all;
+      ObjectAssign(all,
+                   TryGetAllProperties(ObjectGetPrototypeOf(object), target, rememberSet));
+      const keys = ObjectGetOwnPropertyNames(object);
+      ArrayPrototypeForEach(keys, (key) => {
+        let descriptor;
+        try {
+
+          descriptor = ObjectGetOwnPropertyDescriptor(object, key);
+        } catch { return; }
+        const getter = descriptor.get;
+        if (getter && key !== '__proto__') {
+          try {
+            descriptor.value = FunctionPrototypeCall(getter, target);
+            delete descriptor.get;
+            delete descriptor.set;
+          } catch {
+
+          }
+        }
+        if (key === 'cause') {
+          descriptor.value = serializeError(descriptor.value, rememberSet);
+          all[key] = descriptor;
+        } else if ('value' in descriptor &&
+                typeof descriptor.value !== 'function' && typeof descriptor.value !== 'symbol') {
+          all[key] = descriptor;
+        }
+      });
+      return all;
+    }
+
+    function GetConstructors(object) {
+      const constructors = [];
+
+      for (let current = object;
+        current !== null;
+        current = ObjectGetPrototypeOf(current)) {
+        const desc = ObjectGetOwnPropertyDescriptor(current, 'constructor');
+        if (desc?.value) {
+          ObjectDefineProperty(constructors, constructors.length, {
+            __proto__: null,
+            value: desc.value, enumerable: true,
+          });
+        }
+      }
+
+      return constructors;
+    }
+
+    function GetName(object) {
+      const desc = ObjectGetOwnPropertyDescriptor(object, 'name');
+      return desc?.value;
+    }
+
+    let internalUtilInspect;
+    function inspect(...args) {
+      internalUtilInspect ??= require('internal/util/inspect');
+      return internalUtilInspect.inspect(...args);
+    }
+
+    let serialize;
+    function serializeError(error, rememberSet = new SafeSet()) {
+      serialize ??= require('v8').serialize;
+      if (typeof error === 'symbol') {
+        return Buffer.from(StringFromCharCode(kInspectedSymbol) + inspect(error), 'utf8');
+      }
+
+      try {
+        if (typeof error === 'object' &&
+            ObjectPrototypeToString(error) === '[object Error]') {
+          if (rememberSet.has(error)) {
+            return Buffer.from([kCircularReference]);
+          }
+          rememberSet.add(error);
+
+          const constructors = GetConstructors(error);
+          for (let i = 0; i < constructors.length; i++) {
+            const name = GetName(constructors[i]);
+            if (errorConstructorNames.has(name)) {
+              const serialized = serialize({
+                constructor: name,
+                properties: TryGetAllProperties(error, error, rememberSet),
+              });
+              return Buffer.concat([Buffer.from([kSerializedError]), serialized]);
+            }
+          }
+        }
+      } catch {
+
+      }
+      try {
+        if (error != null && customInspectSymbol in error) {
+          return Buffer.from(StringFromCharCode(kCustomInspectedObject) + inspect(error), 'utf8');
+        }
+      } catch {
+
+      }
+      try {
+        const serialized = serialize(error);
+        return Buffer.concat([Buffer.from([kSerializedObject]), serialized]);
+      } catch {
+
+      }
+      return Buffer.from(StringFromCharCode(kInspectedError) + inspect(error), 'utf8');
+    }
+
+    function fromBuffer(error) {
+      return Buffer.from(TypedArrayPrototypeGetBuffer(error),
+                         TypedArrayPrototypeGetByteOffset(error) + 1,
+                         TypedArrayPrototypeGetByteLength(error) - 1);
+    }
+
+    let deserialize;
+    function deserializeError(error) {
+      deserialize ??= require('v8').deserialize;
+      switch (error[0]) {
+        case kSerializedError: {
+          const { constructor, properties } = deserialize(error.subarray(1));
+          const ctor = errors[constructor];
+          ObjectDefineProperty(properties, SymbolToStringTag, {
+            __proto__: null,
+            value: { __proto__: null, value: 'Error', configurable: true },
+            enumerable: true,
+          });
+          if ('cause' in properties && 'value' in properties.cause) {
+            properties.cause.value = deserializeError(properties.cause.value);
+          }
+          return ObjectCreate(ctor.prototype, properties);
+        }
+        case kSerializedObject:
+          return deserialize(error.subarray(1));
+        case kInspectedError:
+          return fromBuffer(error).toString('utf8');
+        case kInspectedSymbol: {
+          const buf = fromBuffer(error);
+          return SymbolFor(StringPrototypeSubstring(buf.toString('utf8'), kSymbolStringLength, buf.length - 1));
+        }
+        case kCustomInspectedObject:
+          return {
+            __proto__: null,
+            [customInspectSymbol]: () => fromBuffer(error).toString('utf8'),
+          };
+        case kCircularReference:
+          return {
+            __proto__: null,
+            [customInspectSymbol]: () => '[Circular object]',
+          };
+      }
+      require('assert').fail('This should not happen');
+    }
+
+    module.exports = { serializeError, deserializeError };
+  },
+});
 
 const io = load(\"internal/worker/io\");
-const EventEmitter = require(\"node:events\");
-
-class Worker extends EventEmitter {
-  constructor(filename, options = {}) {
-    super();
-    throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"Worker\");
-  }
-}
-
-const environmentData = new Map();
-
-function setEnvironmentData(key, value) {
-  if (value === undefined) environmentData.delete(key);
-  else environmentData.set(key, value);
-}
-
-function getEnvironmentData(key) {
-  return environmentData.get(key);
-}
+io.readFolder = readFolder;
+const worker = load(\"internal/worker\");
 
 function markAsUntransferable(object) {
   if (typeof object !== \"object\" && typeof object !== \"function\") return;
@@ -106868,14 +110427,9 @@ function markAsUncloneable(object) {
   modes.set(object, (modes.get(object) ?? 0) & ~kCloneable);
 }
 
-async function postMessageToThread(threadId) {
-  if (threadId === 0) throw new codes.ERR_WORKER_MESSAGING_SAME_THREAD();
-  throw new codes.ERR_WORKER_MESSAGING_FAILED();
-}
-
 module.exports = {
-  isInternalThread: false,
-  isMainThread: true,
+  isInternalThread: worker.isInternalThread,
+  isMainThread: worker.isMainThread,
   MessagePort: io.MessagePort,
   MessageChannel: io.MessageChannel,
   markAsUncloneable,
@@ -106883,17 +110437,20 @@ module.exports = {
   isMarkedAsUntransferable,
   moveMessagePortToContext: io.moveMessagePortToContext,
   receiveMessageOnPort: io.receiveMessageOnPort,
-  resourceLimits: {},
-  postMessageToThread,
-  threadId: 0,
-  threadName: \"\",
-  SHARE_ENV: Symbol.for(\"nodejs.worker_threads.SHARE_ENV\"),
-  Worker,
+  resourceLimits: worker.resourceLimits,
+  postMessageToThread: load(\"internal/worker/messaging\").postMessageToThread,
+  threadId: worker.threadId,
+  threadName: worker.threadName,
+  SHARE_ENV: worker.SHARE_ENV,
+  Worker: worker.Worker,
   parentPort: null,
   workerData: null,
   BroadcastChannel: io.BroadcastChannel,
-  setEnvironmentData,
-  getEnvironmentData,
+  get locks() {
+    return internal.find(\"internal/locks\").locks;
+  },
+  setEnvironmentData: worker.setEnvironmentData,
+  getEnvironmentData: worker.getEnvironmentData,
 };
 "
 }
@@ -107152,6 +110709,7 @@ function Storage() {
   insides.set(storage, inside);
   internal.exotics.add(storage);
   internal.transferable.markTransferMode(storage);
+  internal.transferable.plain.add(storage);
   return storage;
 }
 
@@ -107230,99 +110788,142 @@ pub fn navigator() -> String {
 
 const internal = require(\"spark:internal\");
 
-// those that hold a lock together are all sharing it
-const admits = (held, { mode }) =>
-  held.size === 0 || (mode === \"shared\" && held.values().next().value.mode === \"shared\");
+const { ArrayPrototypeSplice, PromisePrototypeThen, PromiseWithResolvers } =
+  internal.primordials;
+const { isPromise } = internal.internalBinding(\"types\");
 
-// who holds which locks and who waits for one. It knows nothing of the callbacks
-// and promises behind a request, only how to tell whoever made it what came of it,
-// so that one table can come to serve many programs. Node's worker threads all
-// share theirs
-class LockTable {
-  #locks = new Map();
+const { locks } = internal;
+// what this thread does once it gets or loses each of its locks, by their ids
+const mine = new Map();
+let made = 0;
 
-  request(request) {
-    const { name, steal, ifAvailable } = request;
-    if (!this.#locks.has(name)) this.#locks.set(name, { held: new Set(), waiting: new Set() });
-    const { held, waiting } = this.#locks.get(name);
-    if (steal) {
-      const robbed = [...held];
-      held.clear();
-      held.add(request);
-      for (const old of robbed) old.tell(\"stolen\");
-      request.tell(\"granted\");
-    } else if (ifAvailable && (waiting.size > 0 || !admits(held, request))) {
-      request.tell(\"missed\");
-    } else {
-      waiting.add(request);
-      this.#grant(name);
-    }
-  }
+const areCompatible = (one, other) =>
+  one.mode === \"shared\" && other.mode === \"shared\";
 
-  // changes nothing for one that was stolen, or never granted
-  release(request) {
+const infoOf = ({ name, mode, clientId }) => ({ name, mode, clientId });
+
+// takes this thread's oldest request that can be answered off the queue. One
+// with ifAvailable can always be, if only with no
+function takeRequest(table) {
+  const first = new Map();
+  for (let i = 0; i < table.pending.length; i++) {
+    const request = table.pending[i];
     const { name } = request;
-    const held = this.#locks.get(name)?.held;
-    if (!held?.delete(request)) return;
-    this.#grant(name);
-    if (held.size === 0) this.#locks.delete(name);
+    if (!first.has(name)) first.set(name, request);
+    const earliest = first.get(name);
+    const granted =
+      (earliest === request || areCompatible(earliest, request)) &&
+      (request.steal ||
+        table.held.every((lock) => lock.name !== name || areCompatible(lock, request)));
+    if (!granted && !request.ifAvailable) continue;
+    if (request.thread !== locks.thread) continue;
+    ArrayPrototypeSplice(table.pending, i, 1);
+    if (request.steal) table.held = table.held.filter((lock) => lock.name !== name);
+    if (granted) table.held.push(request);
+    return { request, granted };
   }
+  return undefined;
+}
 
-  // in the order they came. Whoever gets a lock may ask for more at once
-  #grant(name) {
-    const { held, waiting } = this.#locks.get(name);
-    for (const request of waiting) {
-      if (!admits(held, request)) return;
-      waiting.delete(request);
-      held.add(request);
-      request.tell(\"granted\");
-    }
-  }
-
-  query() {
-    const locks = [...this.#locks.values()];
-    const shown = (requests) =>
-      Array.from(requests, ({ name, mode, clientId }) => ({ name, mode, clientId }));
-    return {
-      held: locks.flatMap(({ held }) => shown(held)),
-      pending: locks.flatMap(({ waiting }) => shown(waiting)),
-    };
+function noticeStolen({ held }) {
+  for (const [id, { isHeld, reject }] of mine) {
+    if (!isHeld || held.some((lock) => lock.id === id)) continue;
+    mine.delete(id);
+    reject(new Error(\"LOCK_STOLEN\"));
   }
 }
 
-const table = new LockTable();
-const LOCK_STOLEN_ERROR = \"LOCK_STOLEN\";
-
-// the promise settles as what the callback gives does, and the lock is held until
-// then. Node never lets go of one whose callback throws before it returns, which
-// would leave everyone after it waiting
-function request(name, clientId, mode, steal, ifAvailable, callback) {
-  const { promise, resolve, reject } = Promise.withResolvers();
-  const asked = { name, clientId, mode, steal, ifAvailable, tell };
-  const finish = (settle) => (result) => {
-    settle(result);
-    table.release(asked);
+// whoever holds a lock has it until the callback's promise settles
+function grant(lock) {
+  const { id } = lock;
+  const one = mine.get(id);
+  one.isHeld = true;
+  const settle = (how) => (value) => {
+    if (mine.delete(id)) {
+      locks.change((table) => {
+        table.held = table.held.filter((other) => other.id !== id);
+      });
+      how(value);
+    }
+    processQueue();
   };
-  function tell(news) {
-    if (news === \"stolen\") return reject(new Error(LOCK_STOLEN_ERROR));
-    let result;
-    try {
-      result = Promise.resolve(callback(news === \"granted\" ? { name, mode, clientId } : null));
-    } catch (error) {
-      result = Promise.reject(error);
-    }
-    result.then(finish(resolve), finish(reject));
+  let result;
+  try {
+    result = one.callback(infoOf(lock));
+  } catch (error) {
+    return settle(one.reject)(error);
   }
-  table.request(asked);
-  return promise;
+  if (isPromise(result)) {
+    PromisePrototypeThen(result, settle(one.resolve), settle(one.reject));
+  } else {
+    settle(one.resolve)(result);
+  }
 }
+
+function refuse({ id }) {
+  const { callback, resolve, reject } = mine.get(id);
+  mine.delete(id);
+  let result;
+  try {
+    result = callback(null);
+  } catch (error) {
+    return reject(error);
+  }
+  // resolve would look at the promise some jobs later than node does
+  if (isPromise(result)) PromisePrototypeThen(result, resolve, reject);
+  else resolve(result);
+}
+
+function processQueue() {
+  let next;
+  while ((next = locks.change(takeRequest)) !== undefined) {
+    if (next.request.steal) noticeStolen(locks.read());
+    if (next.granted) grant(next.request);
+    else refuse(next.request);
+  }
+}
+
+// other threads' changes matter for as long as this one holds or wants a lock
+let isListening = false;
+function listen() {
+  if (locks.shared === undefined || isListening || mine.size === 0) return;
+  isListening = true;
+  internal.whenDone(locks.shared.changed(), () => {
+    isListening = false;
+    noticeStolen(locks.read());
+    processQueue();
+    listen();
+  });
+}
+locks.onShared = listen;
 
 internal.addBinding(\"locks\", () => ({
   LOCK_MODE_SHARED: \"shared\",
   LOCK_MODE_EXCLUSIVE: \"exclusive\",
-  LOCK_STOLEN_ERROR,
-  request,
-  query: async () => table.query(),
+  LOCK_STOLEN_ERROR: \"LOCK_STOLEN\",
+  request(name, clientId, mode, steal, ifAvailable, callback) {
+    const { promise, resolve, reject } = PromiseWithResolvers();
+    const { thread } = locks;
+    made += 1;
+    const id = `${thread}${made}`;
+    mine.set(id, { callback, resolve, reject, isHeld: false });
+    const request = { id, thread, name, clientId, mode, steal, ifAvailable };
+    locks.change(({ pending }) => {
+      if (steal) pending.unshift(request);
+      else pending.push(request);
+    });
+    processQueue();
+    listen();
+    return promise;
+  },
+  async query() {
+    const { held, pending } = locks.read();
+    const isMine = (lock) => lock.thread === locks.thread;
+    return {
+      held: held.filter(isMine).map(infoOf),
+      pending: pending.filter(isMine).map(infoOf),
+    };
+  },
 }));
 
 const load = internal.port(require, {
@@ -107836,8 +111437,7 @@ const load = internal.port(require, {
     };
   },
 }, {
-  // the program's only thread, for now
-  \"internal/worker\": () => ({ threadId: 0 }),
+  \"internal/worker\": () => ({ threadId: internal.thread.id }),
 });
 
 module.exports = load(\"internal/navigator\");

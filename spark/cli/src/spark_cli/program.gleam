@@ -2,28 +2,33 @@
 
 import arc/engine.{type Engine}
 import arc/host_hooks
+import arc/rt/types.{type WaiterRef}
 import arc/zoneinfo
 import gleam/bit_array
-import gleam/erlang/process.{type Subject}
+import gleam/dynamic.{type Dynamic}
+import gleam/erlang/process.{type Pid, type Selector, type Subject}
 import gleam/float
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import spark.{
   type Compiled, type Runtime, type StartError, Finished, Waiting, WakeIn,
 }
+import spark/facts.{type Thread}
 import spark/io.{
   type Answer, type Failure, type Io, type ReplySlip, type Stream, type Want,
   AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
-  Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
-  CpuTime, DropBody, Exit, Facts, FeedZlib, Fetch, Fraction, Hangup, Io, Kill,
-  KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir,
-  NameOf, NameServers, Names, NextSignal, Number, Offer, OfferTo, Open,
-  ParentChannel, Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir,
-  Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir,
-  Run, Send, SendTo, SetMode, SetOwner, SetPriority, SetRawMode, SetTimes,
-  Shutdown, Spawn, StartZlib, Stat, StatFs, StatOpen, Stderr, Stdout, Sync, Text,
-  TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink,
-  WaitFor, WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
+  AwaitParcel, Bind, BindDatagram, BufferSize, Bytes, Clock, Close, ClosePort,
+  Configure, Connect, CpuTime, DropBody, Exit, Facts, Failure, FeedZlib, Fetch,
+  Fraction, HandOver, Hangup, Io, JoinPorts, Kill, KindOf, Link, Listen,
+  LocalTimeZone, Lookup, MakePorts, MakeSymlink, Memory, Mkdir, NameOf,
+  NameServers, Names, NextSignal, Number, Offer, OfferTo, Open, ParentChannel,
+  Pass, Post, Priority, Random, Read, ReadBody, ReadFile, Readdir, Readlink,
+  Realpath, Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send,
+  SendTo, SetMode, SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn,
+  StartThread, StartZlib, Stat, StatFs, StatOpen, Stderr, Stdout, StopThread,
+  Sync, TakeOver, TakeParcel, Text, TimeOfDay, TimeZoneNames, TimeZoneRules,
+  Truncate, TrustedRoots, Unlink, UseOfThread, WaitFor, WaitForThread,
+  WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
 }
 import spark/platform.{type Platform}
 import spark_cli/files.{type Files}
@@ -32,6 +37,7 @@ import spark_cli/load
 import spark_cli/machine
 import spark_cli/requests.{type Requests}
 import spark_cli/terminal
+import spark_cli/threads.{type Threads}
 
 /// what to run and what it runs with
 pub type Program {
@@ -57,6 +63,8 @@ pub type Program {
 }
 
 type Message {
+  // an Atomics.waitAsync got what it waits for
+  Notified(waiter: WaiterRef)
   Asked
   // these don't keep the program going
   Overheard(slip: ReplySlip, result: Result(Answer, Failure))
@@ -64,22 +72,120 @@ type Message {
 }
 
 type Running {
-  Running(program: Program, inbox: Subject(Message))
+  Running(
+    program: Program,
+    inbox: Subject(Message),
+    messages: Selector(Message),
+    files: Files,
+    handles: Handles,
+    requests: Requests,
+    threads: Threads,
+    /// None for the thread that the program started with
+    thread: Option(Thread),
+    compiled: fn() -> Option(Compiled(Nil)),
+  )
 }
 
+/// `compiled` gives spark's own js, if there is any that was compiled before.
+/// Each of the program's threads asks for it
 pub fn run(
-  compiled: Option(Compiled(Nil)),
+  compiled: fn() -> Option(Compiled(Nil)),
   program: Program,
 ) -> Result(Nil, StartError) {
-  let running = Running(program:, inbox: process.new_subject())
+  run_thread(compiled, program, files.start(), threads.start(), None)
+}
+
+// threads share what's in the program's hands but not each other's sockets and
+// children, which end with them
+fn run_thread(
+  compiled: fn() -> Option(Compiled(Nil)),
+  program: Program,
+  files: Files,
+  threads: Threads,
+  thread: Option(Thread),
+) -> Result(Nil, StartError) {
+  let inbox = process.new_subject()
+  let running =
+    Running(
+      program:,
+      inbox:,
+      messages: process.new_selector()
+        |> process.select(inbox)
+        |> process.select_record(ArcSabWake, 2, waiter_of),
+      files:,
+      handles: handles.start(),
+      requests: requests.start(),
+      threads:,
+      thread:,
+      compiled:,
+    )
   let builtins = machine.builtins()
-  let io = real_io(running, files.start(), handles.start(), requests.start())
-  use rt <- result.map(case compiled {
+  let io = real_io(running)
+  use rt <- result.map(case compiled() {
     Some(compiled) -> spark.start_compiled(compiled, builtins, io)
     None -> spark.start(blank_engine(), builtins, io)
   })
   finish(spark.run_main(rt), running)
 }
+
+type WakeTag {
+  ArcSabWake
+}
+
+fn waiter_of(message: Dynamic) -> Message {
+  Notified(waiter: element(2, message))
+}
+
+@external(erlang, "erlang", "element")
+fn element(index: Int, of: Dynamic) -> WaiterRef
+
+fn start_thread(
+  running: Running,
+  name: String,
+  env: List(#(String, String)),
+  options: List(String),
+  limit: Int,
+  leaves_files: Bool,
+) -> Result(Answer, Failure) {
+  let Running(program:, files:, threads:, compiled:, ..) = running
+  let like_ours = limits()
+  use thread <- threads.run(threads, thread_id(running), name)
+  limit_like(like_ours, limit)
+  let files = case leaves_files {
+    True -> files
+    False -> files.for_thread(files)
+  }
+  let exit = fn(code) {
+    let _told = threads.ending(threads, thread.id, code)
+    end_process()
+  }
+  let program =
+    Program(..program, options:, arguments: [], env: fn() { env }, exit:)
+  case run_thread(compiled, program, files, threads, Some(thread)) {
+    Ok(Nil) -> Nil
+    Error(error) -> {
+      let message = spark.start_error_message(error) <> "\n"
+      let _written = program.write(Stderr, bit_array.from_string(message))
+      exit(1)
+    }
+  }
+}
+
+fn thread_id(running: Running) -> Int {
+  option.map(running.thread, fn(thread) { thread.id }) |> option.unwrap(0)
+}
+
+/// what erlang holds a process to, such as how large its heap may get
+type Limits
+
+@external(erlang, "spark_cli_ffi", "limits")
+fn limits() -> Limits
+
+@external(erlang, "spark_cli_ffi", "limit_like")
+fn limit_like(limits: Limits, megabytes: Int) -> Nil
+
+@external(erlang, "spark_cli_ffi", "end_process")
+fn end_process() -> Nil
 
 /// an engine that has read nothing of the machine. Spark asks for all it needs
 pub fn blank_engine() -> Engine(host) {
@@ -120,7 +226,7 @@ fn compiled_js(
 
 fn finish(rt: Runtime(Nil), running: Running) -> Nil {
   let #(more, rt) = spark.before_exit(run_loop(rt, running, 0))
-  case more, process.receive(running.inbox, 0) {
+  case more, process.selector_receive(running.messages, 0) {
     False, Error(Nil) -> running.program.exit(spark.exit(rt).0)
     True, Error(Nil) -> finish(rt, running)
     _, Ok(message) -> finish(handle(rt, running, 0, message), running)
@@ -129,21 +235,27 @@ fn finish(rt: Runtime(Nil), running: Running) -> Nil {
 
 // spark never waits; this loop is where the waiting happens
 fn run_loop(rt: Runtime(Nil), running: Running, pending: Int) -> Runtime(Nil) {
-  let inbox = running.inbox
+  let messages = running.messages
   let #(next, rt) = spark.turn(rt)
-  case process.receive(inbox, 0), next, pending {
+  case process.selector_receive(messages, 0), next, pending {
     Ok(message), _, _ -> handle(rt, running, pending, message)
     Error(Nil), Finished, 0 -> rt
     Error(Nil), Finished, _ | Error(Nil), Waiting, _ ->
       case worth_tidying() {
         True -> wait_or_tidy(rt, running, pending)
-        False -> handle(rt, running, pending, process.receive_forever(inbox))
+        False ->
+          handle(
+            rt,
+            running,
+            pending,
+            process.selector_receive_forever(messages),
+          )
       }
     Error(Nil), WakeIn(ms:), _ ->
       case ms > quiet_ms && worth_tidying() {
         True -> wait_or_tidy(rt, running, pending)
         False ->
-          case process.receive(inbox, ms) {
+          case process.selector_receive(messages, ms) {
             Ok(message) -> handle(rt, running, pending, message)
             Error(Nil) -> run_loop(rt, running, pending)
           }
@@ -161,7 +273,7 @@ fn wait_or_tidy(
   running: Running,
   pending: Int,
 ) -> Runtime(Nil) {
-  case process.receive(running.inbox, quiet_ms) {
+  case process.selector_receive(running.messages, quiet_ms) {
     Ok(message) -> handle(rt, running, pending, message)
     Error(Nil) ->
       {
@@ -186,6 +298,7 @@ fn handle(
   message: Message,
 ) -> Runtime(Nil) {
   case message {
+    Notified(waiter:) -> run_loop(spark.notified(rt, waiter), running, pending)
     Asked -> run_loop(rt, running, pending + 1)
     Answered(slip:, result:) -> {
       let #(_outcome, rt) = spark.answer(rt, slip, result)
@@ -198,13 +311,8 @@ fn handle(
   }
 }
 
-fn real_io(
-  running: Running,
-  files: Files,
-  handles: Handles,
-  requests: Requests,
-) -> Io {
-  let perform = perform(_, running.program, files, handles, requests)
+fn real_io(running: Running) -> Io {
+  let perform = perform(_, running)
   Io(now: perform, later: fn(want, slip) {
     let reply = case io.holds_program(want) {
       True -> {
@@ -221,13 +329,8 @@ fn real_io(
 }
 
 // this is the only place the cli touches the machine
-fn perform(
-  want: Want,
-  program: Program,
-  files: Files,
-  handles: Handles,
-  requests: Requests,
-) -> Result(Answer, Failure) {
+fn perform(want: Want, running: Running) -> Result(Answer, Failure) {
+  let Running(program:, files:, handles:, requests:, threads:, ..) = running
   case want {
     Access(path:, mode:) -> files.access(path, mode)
     Realpath(path:) -> files.realpath(path)
@@ -288,6 +391,7 @@ fn perform(
         argv: [machine.exec_path(), ..program.arguments],
         env: program.env(),
         cwd: program.cwd(),
+        thread: running.thread,
       )
       |> Facts
       |> Ok
@@ -331,13 +435,38 @@ fn perform(
     Lookup(host:, family:) -> handles.lookup(host, family)
     StartZlib(stream:) -> handles.start_zlib(handles, stream)
     FeedZlib(fd:, data:, flush:) -> handles.feed_zlib(handles, fd, data, flush)
+    StartThread(name:, env:, options:, limit:, leaves_files:) ->
+      start_thread(running, name, env, options, limit, leaves_files)
+    WaitForThread(id:) -> threads.wait_for(threads, id)
+    StopThread(id:) -> threads.stop(threads, id)
+    UseOfThread(id:) ->
+      threads.process_of(threads, id)
+      |> option.map(thread_use)
+      |> option.unwrap(Error(Failure("ESRCH")))
+    // a socket's numbers here don't say anything to another thread
+    HandOver(fd:) ->
+      case files.give(files, fd) {
+        True -> Ok(Number(fd))
+        False -> threads.hand_over(threads, handles, fd)
+      }
+    TakeOver(handed:) ->
+      case files.take(files, handed) {
+        True -> Ok(Number(handed))
+        False -> threads.take_over(threads, handles, handed)
+      }
+    MakePorts -> threads.make_ports(threads, thread_id(running))
+    JoinPorts(name:) -> threads.join_ports(threads, thread_id(running), name)
+    Post(port:, parcel:) -> threads.post(threads, port, parcel)
+    AwaitParcel(port:) -> threads.await_parcel(threads, port)
+    TakeParcel(port:) -> threads.take_parcel(threads, port, thread_id(running))
+    ClosePort(port:) -> threads.close_port(threads, port)
     Exit(code:) -> {
-      case program.owns_vm {
-        True -> {
+      case running.thread, program.owns_vm {
+        None, True -> {
           terminal.restore()
           handles.clean(handles)
         }
-        False -> Nil
+        _, _ -> Nil
       }
       program.exit(code)
       Ok(io.Done)
@@ -380,6 +509,9 @@ fn vm(program: Program, files: Files) -> Vm {
 
 @external(erlang, "spark_cli_ffi", "cpu_time")
 fn cpu_time() -> Result(Answer, Failure)
+
+@external(erlang, "spark_cli_ffi", "thread_use")
+fn thread_use(thread: Pid) -> Result(Answer, Failure)
 
 @external(erlang, "spark_cli_ffi", "memory")
 fn memory() -> Result(Answer, Failure)

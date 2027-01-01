@@ -1,8 +1,7 @@
 "use strict";
 
-// node's lib/buffer.js. Two things differ on purpose: small buffers are not
-// carved out of a shared pool, so each has its own memory (byteOffset 0), and
-// Buffer() gives no deprecation warning
+// node's lib/buffer.js. One thing differs on purpose: small buffers are not
+// carved out of a shared pool, so each has its own memory (byteOffset 0)
 
 const {
   typeError,
@@ -17,6 +16,7 @@ const {
   validateString,
 } = require("spark:errors");
 const { DOMException } = require("spark:domexception");
+const loop = require("spark:loop");
 const {
   encode,
   decode,
@@ -500,7 +500,28 @@ function _copyActual(source, target, targetStart, sourceStart, sourceEnd) {
   return _copy(source, target, targetStart, sourceStart, nb);
 }
 
+// node stops looking after this many calls
+let uncheckedCalls = 10000;
+
+function warnOfBuffer() {
+  if (uncheckedCalls-- <= 0) return;
+  const internal = loop.modules.load("spark:internal");
+  const { isInsideNodeModules } = internal.internalBinding("util");
+  const { getOptionValue } = internal.find("internal/options");
+  if (!getOptionValue("--pending-deprecation") && isInsideNodeModules(3)) return;
+  uncheckedCalls = 0;
+  internal
+    .process()
+    .emitWarning(
+      "Buffer() is deprecated due to security and usability issues. Please use the " +
+        "Buffer.alloc(), Buffer.allocUnsafe(), or Buffer.from() methods instead.",
+      "DeprecationWarning",
+      "DEP0005",
+    );
+}
+
 function Buffer(arg, encodingOrOffset, length) {
+  if (uncheckedCalls > 0) warnOfBuffer();
   if (typeof arg === "number") {
     if (typeof encodingOrOffset === "string") {
       throw invalidArgType("string", "string", arg);
