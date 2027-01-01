@@ -1609,9 +1609,9 @@ taking(iterator_close, Pc, X) ->
 taking(for_in_next, Pc, X) ->
     {More, Done} = after_next(Pc, X),
     ?FN ->
-        case T of
-            {for_in, [Key | Keys]} -> ?GO(More, Key, [{for_in, Keys} | St]);
-            _ -> ?GO(Done, undefined, [T | St])
+        case arc_rt_copying_ffi:next_listed(A, T) of
+            {Key, Left} -> ?GO(More, Key, [Left | St]);
+            done -> ?GO(Done, undefined, [T | St])
         end
     end;
 taking(iterator_next, Pc, #cx{ops = Ops} = X) ->
@@ -1709,7 +1709,7 @@ taking(for_in_start = Op, Pc, X) ->
     N = ?ON(c),
     ?FN ->
         case arc_rt_copying_ffi:for_in(A, T) of
-            {plain_keys, Keys, A1} -> ?GO(N, arc_interp_ffi:for_in_list(Keys), St, A1);
+            {plain_keys, Keys, A1} -> ?GO(N, arc_rt_copying_ffi:listed(A1, T, Keys), St, A1);
             _ -> via(Op, [T | St], ?ENV, N, Pc, c)
         end
     end;

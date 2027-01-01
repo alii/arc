@@ -417,7 +417,7 @@ shaped_next(Shapes, Sid, K) ->
 shape_step(K) -> ?SHAPE_STEP(K).
 
 %% what a shape files the one without K under. A shape has one key with an id, so
-%% that will do, moved to where no key's own step is
+%% that will do, turned into a number that is no key's own step
 without_step(K) -> ?WITHOUT_STEP(K).
 
 %% delete of a name

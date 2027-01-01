@@ -122,6 +122,26 @@ pub fn for_in_goes_up_the_chain_test() {
     == "'a;b;m; x;y;, a;, z;w;r;, x;added; a;added; a;b;m;added;, x;, x;y;, a;late;, 1;3;a; 0;1; 0;1; '"
 }
 
+pub fn for_in_leaves_out_what_was_deleted_on_the_way_test() {
+  assert logged(
+      "const t = (o, f) => { const seen = []; for (const k in o) { seen.push(k); f(o, k); } log(seen); };
+  t({ a: 1, b: 2, c: 3 }, (o) => { delete o.b; }); t({ a: 1, b: 2 }, (o) => { delete o.a; o.a = 1; }); t([1, 2, 3, 4], (o) => { delete o[2]; }); t([1, 2, 3, 4], (o) => { o.pop(); });
+  const p = { x: 1, y: 2 }; t({ b: 1, y: 5, __proto__: p }, (o) => { delete o.y; }); t({ b: 1, __proto__: p }, () => { delete p.x; }); t({ 1: 1, 2: 2, a: 3 }, (o) => { delete o[2]; delete o.a; });
+  t({ a: 1, b: 2, c: 3 }, (o, k) => { o[k] = 5; o['n' + k] = 1; delete o.c; }); t({ get a() { return 1; }, b: 2 }, (o) => { delete o.b; }); t('abc', () => {});",
+    )
+    == "'a,c, a,b, 0,1,3, 0,1, b,y,x, b,y, 1, a,b, a, 0,1,2'"
+}
+
+pub fn deleted_names_leave_small_objects_as_they_are_test() {
+  assert logged(
+      "const o = { a: 1, b: 2, c: 3 }; log(delete o.b, delete o.zz, show(o)); o.b = 5; log(show(o)); delete o.a; delete o.b; delete o.c; log(show(o)); o.c = 1; log(show(o));
+  class C { #p = 1; a = 2; b = 3; get() { return this.#p; } } const c = new C; delete c.a; log(show(c), c.get()); const k = Symbol('k'), s = { a: 1, [k]: 2, b: 3 }; delete s.a; log(show(s)); delete s[k]; log(show(s));
+  const e = Object.preventExtensions({ a: 1, b: 2 }); log(delete e.a, show(e), Object.isExtensible(e)); const z = Object.seal({ a: 1 }); log(Reflect.deleteProperty(z, 'a'), Reflect.deleteProperty(z, 'q'), show(z));
+  const top = { m: 1 }, low = Object.create(top); log(low.m); delete top.m; log(low.m); const i = { a: 1 }; log(delete i[0], delete i['a'], show(i));",
+    )
+    == "'true true [[\"a\",1],[\"c\",3]], [[\"a\",1],[\"c\",3],[\"b\",5]], [], [[\"c\",1]], [[\"b\",3]] 1, [[\"b\",3],[\"Symbol(k)\",2]], [[\"b\",3]], true [[\"b\",2]] false, false true [[\"a\",1]], 1, , true true []'"
+}
+
 pub fn names_made_while_running_test() {
   assert logged(
       "let total = 0; for (let i = 0; i < 50; i++) { const o = Object.assign({}, { ['k' + i]: i }), { ['k' + i]: v, ...rest } = { ...o, other: i }; total += v + rest.other + Object.keys(rest).length; } log(total);",

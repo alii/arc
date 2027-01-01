@@ -2,7 +2,8 @@
 %% case nothing a program wrote can run along the way. The exports say copy_miss or
 %% not_plain for what the general path in obj.gleam has to do
 -module(arc_rt_copying_ffi).
--export([copy/3, assign/3, rest/3, keys/2, values/2, entries/2, from_entries/2, for_in/2]).
+-export([copy/3, assign/3, rest/3, keys/2, values/2, entries/2, from_entries/2, for_in/2,
+         listed/3, next_listed/2]).
 
 -include("arc_rt_layout.hrl").
 
@@ -377,6 +378,58 @@ for_in(St, Obj) when ?IS_HANDLE(Obj) ->
         _ -> for_in_whole(St, Cells, Obj)
     end;
 for_in(_, _) -> miss.
+
+%% the keys that a loop over Obj has yet to go to. An object that still has the shape
+%% it had at the start has them all
+listed(St, Obj, Keys) ->
+    Shape = case ?IS_HANDLE(Obj)
+                 andalso arc_rt_arena_ffi:get(Obj, element(?AGENT_CELLS, St)) of
+        Cell when ?IS_SHAPED(Cell) -> ?SHAPE_ID(Cell);
+        _ -> none
+    end,
+    {for_in, Keys, Obj, Shape}.
+
+%% the next of them, without those whose property is gone
+next_listed(St, {for_in, [Key | Keys], Obj, Shape}) when ?IS_HANDLE(Obj) ->
+    Cells = element(?AGENT_CELLS, St),
+    Left = {for_in, Keys, Obj, Shape},
+    case arc_rt_arena_ffi:get(Obj, Cells) of
+        Cell when ?SHAPE_ID(Cell) =:= Shape -> {Key, Left};
+        _ ->
+            case may_have(Cells, {?SOME, Obj}, arc_rt_val_ffi:property_key_of(Key),
+                          ?MAX_PROTO_HOPS) of
+                true -> {Key, Left};
+                false -> next_listed(St, Left)
+            end
+    end;
+next_listed(_, {for_in, [Key | Keys], Obj, Shape}) -> {Key, {for_in, Keys, Obj, Shape}};
+next_listed(_, _) -> done.
+
+%% false only when nothing on the chain has K, and no code of the program could tell
+may_have(_, ?NONE, _, _) -> false;
+may_have(_, _, _, 0) -> true;
+may_have(Cells, {?SOME, Id}, K, Fuel) ->
+    case arc_rt_arena_ffi:get(Id, Cells) of
+        Cell when ?IS_SHAPED(Cell) ->
+            has_slot(Cell, K) orelse may_have(Cells, ?SHAPED_PROTO(Cell), K, Fuel - 1);
+        {?SARRAY_TAG, Items, Proto} ->
+            has_element({?ELEMS_DENSE, Items}, K) orelse may_have(Cells, Proto, K, Fuel - 1);
+        {?SOBJECT_TAG, Kind, Proto, Props, Els, _}
+          when ?IS_PLAIN_KIND(Kind); element(1, Kind) =:= ?ARRAYOBJ_TAG ->
+            arc_rt_prop_map_ffi:has_key(Props, K) orelse has_element(Els, K)
+                orelse may_have(Cells, Proto, K, Fuel - 1);
+        _ -> true
+    end.
+
+has_slot(_, {?KEY_INDEX, _}) -> false;
+has_slot(Cell, K) ->
+    case ?OFFSETS(Cell) of
+        #{?KEY_ID(K) := {SK, _}} -> ?SAME_TEXT(SK, K);
+        _ -> false
+    end.
+
+has_element(Els, {?KEY_INDEX, I}) -> ?ELEM_AT(Els, I) =/= ?ELEMS_HOLE;
+has_element(_, _) -> false.
 
 %% whether a chain has no property that a loop could come by, which is most often so
 lists_nothing(_, ?NONE, _) -> true;
