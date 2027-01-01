@@ -6,7 +6,7 @@
 
 -include("arc_rt_layout.hrl").
 
--compile({inline, [slot_offset/2]}).
+-compile({inline, [writable_slot/2]}).
 
 -define(IC_GLOBAL_REFILLS, 16).
 
@@ -28,7 +28,7 @@ global_get_ic_fill(St, K, Site) ->
         #{Site := _} -> ?IC_GLOBAL_REFILLS + 1;
         _ -> 0
     end,
-    {?HANDLE_TAG, GId} = element(?REALM_GLOBAL_OBJECT, element(?AGENT_REALM, St1)),
+    GId = element(?REALM_GLOBAL_OBJECT, element(?AGENT_REALM, St1)),
     Cell = arc_rt_arena_ffi:get(GId, element(?AGENT_CELLS, St1)),
     Entry = case N < ?IC_GLOBAL_REFILLS andalso global_plain(Cell, K, V) of
         true -> {?IC_GLOBAL, K, ?STORED(?STORE_GLOBAL_EPOCH, St1), V, N};
@@ -42,15 +42,13 @@ global_get_ic_fill(St, K, Site) ->
 global_plain(Cell, K, V)
   when tuple_size(Cell) =:= ?SOBJECT_SIZE, element(1, Cell) =:= ?SOBJECT_TAG ->
     case element(?SOBJECT_PROPS, Cell) of
-        #{?KEY_ID(K) := {T, Prop}} when ?IS_TEXT_OF(T, K) ->
-            element(1, Prop) =:= ?DATAPROPERTY_TAG
-                andalso element(?DATAPROPERTY_VALUE, Prop) =:= V;
+        #{?KEY_ID(K) := {T, Held, _}} when ?IS_TEXT_OF(T, K) -> Held =:= V;
         _ -> false
     end;
 global_plain(_, _, _) -> false.
 
 %% shaped receivers only, this reads
-get_named_ic_shaped(St, {?HANDLE_TAG, Id}, K, Site) ->
+get_named_ic_shaped(St, Id, K, Site) when ?IS_HANDLE(Id) ->
     case ?STORED(?STORE_ICS, St) of
         #{Site := {?IC_READ, K, Offs}} ->
             case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
@@ -66,7 +64,7 @@ get_named_ic_shaped(St, {?HANDLE_TAG, Id}, K, Site) ->
 get_named_ic_shaped(_, _, _, _) -> miss.
 
 %% bare value or miss; on miss arc_rt_obj_ffi:get_named fills the ic
-get_named_ic(St, {?HANDLE_TAG, Id}, K, Site) ->
+get_named_ic(St, Id, K, Site) when ?IS_HANDLE(Id) ->
     Cell = arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)),
     case element(1, Cell) of
         {Sid, _} ->
@@ -80,12 +78,11 @@ get_named_ic(St, {?HANDLE_TAG, Id}, K, Site) ->
             end;
         ?SOBJECT_TAG ->
             case element(?SOBJECT_PROPS, Cell) of
-                #{?KEY_ID(K) := {T, Prop}}
-                  when ?IS_TEXT_OF(T, K), element(1, Prop) =:= ?DATAPROPERTY_TAG ->
+                #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) ->
                     Kind = element(?SOBJECT_KIND, Cell),
                     case is_atom(Kind)
                          orelse arc_rt_obj_ffi:named_plain(Kind, K) of
-                        true -> element(?DATAPROPERTY_VALUE, Prop);
+                        true -> V;
                         false -> miss
                     end;
                 _ ->
@@ -103,33 +100,26 @@ get_named_ic(_, S, ?LENGTH_KEY_BY_ID, _) when ?IS_STR(S) ->
 get_named_ic(_, _, _, _) -> miss.
 
 %% own overwrite only, size guards keep setelement inline
-set_named(St, Obj = {?HANDLE_TAG, Id}, K, V, Strict)
-  when tuple_size(St) =:= ?AGENT_SIZE ->
+set_named(St, Obj, K, V, Strict)
+  when ?IS_HANDLE(Obj), tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(Id, Cells) of
+    case arc_rt_arena_ffi:get(Obj, Cells) of
         Cell when ?IS_SHAPED(Cell) ->
-            case slot_offset(Cell, K) of
-                miss ->
-                    arc_rt_obj_ffi:set_named(St, Obj, K, V,
-                                                    Strict);
-                Off ->
+            case writable_slot(Cell, K) of
+                Off when is_integer(Off) ->
                     setelement(?AGENT_CELLS, St,
-                               arc_rt_arena_ffi:set(Id, ?SLOT_SET(Cell, Off, V), Cells))
+                               arc_rt_arena_ffi:set(Obj, ?SLOT_SET(Cell, Off, V), Cells));
+                _ -> arc_rt_obj_ffi:set_named(St, Obj, K, V, Strict)
             end;
         Cell when element(1, Cell) =:= ?SOBJECT_TAG,
                   tuple_size(Cell) =:= ?SOBJECT_SIZE,
                   element(?SOBJECT_KIND, Cell) =:= ?ORDINARY ->
             Props = element(?SOBJECT_PROPS, Cell),
             case Props of
-                #{?KEY_ID(K) := {T, Prop}}
-                  when ?IS_TEXT_OF(T, K),
-                       element(1, Prop) =:= ?DATAPROPERTY_TAG,
-                       tuple_size(Prop) =:= ?DATAPROPERTY_SIZE,
-                       element(?DATAPROPERTY_WRITABLE, Prop) =:= true ->
+                #{?KEY_ID(K) := {T, _, Meta}} when ?IS_TEXT_OF(T, K), ?IS_WRITABLE(Meta) ->
                     NewCell = setelement(?SOBJECT_PROPS, Cell,
-                                         Props#{?KEY_ID(K) :=
-                                                    {T, setelement(?DATAPROPERTY_VALUE, Prop, V)}}),
-                    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells));
+                                         Props#{?KEY_ID(K) := {T, V, Meta}}),
+                    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Obj, NewCell, Cells));
                 _ ->
                     arc_rt_obj_ffi:set_named(St, Obj, K, V,
                                                     Strict)
@@ -140,39 +130,45 @@ set_named(St, Obj, K, V, Strict) ->
     arc_rt_obj_ffi:set_named(St, Obj, K, V, Strict).
 
 %% own overwrite first, then the site's cached transition for a new key
-set_named_ic(St, Obj = {?HANDLE_TAG, Id}, K, V, Strict, Site)
-  when tuple_size(St) =:= ?AGENT_SIZE ->
+set_named_ic(St, Obj, K, V, Strict, Site)
+  when ?IS_HANDLE(Obj), tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(Id, Cells) of
+    case arc_rt_arena_ffi:get(Obj, Cells) of
         Cell when ?IS_SHAPED(Cell) ->
-            case slot_offset(Cell, K) of
-                miss ->
-                    shaped_init(St, Cells, Id, Cell, Obj,
+            case writable_slot(Cell, K) of
+                new ->
+                    shaped_init(St, Cells, Obj, Cell, Obj,
                                 [K], [V], Strict, Site);
+                miss -> arc_rt_obj_ffi:set_named(St, Obj, K, V, Strict);
                 Off ->
                     setelement(?AGENT_CELLS, St,
-                               arc_rt_arena_ffi:set(Id, ?SLOT_SET(Cell, Off, V), Cells))
+                               arc_rt_arena_ffi:set(Obj, ?SLOT_SET(Cell, Off, V), Cells))
             end;
         _ -> set_named(St, Obj, K, V, Strict)
     end;
 set_named_ic(St, Obj, K, V, Strict, _) ->
     arc_rt_obj_ffi:set_named(St, Obj, K, V, Strict).
 
-slot_offset(Cell, K) ->
-    case ?OFFSETS(Cell) of
-        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) -> Off;
+%% new for a key that the object may get
+writable_slot(Cell, K) ->
+    case ?HELD_SHAPE(Cell) of
+        {_, #{?KEY_ID(K) := {SK, Off}}} when ?SAME_TEXT(SK, K) -> Off;
+        {_, _} -> new;
+        {_, #{?KEY_ID(K) := {SK, Off}}, Integrity, _}
+          when Integrity =/= ?FROZEN, ?SAME_TEXT(SK, K) ->
+            Off;
         _ -> miss
     end.
 
 -define(IC_INIT_HOPS, 8).
 
 %% caches a pure append run from one shape, proto chain checked by identity
-set_named_init_ic(St, Obj = {?HANDLE_TAG, Id}, Keys, Vals, Strict, Site)
-  when tuple_size(St) =:= ?AGENT_SIZE ->
+set_named_init_ic(St, Obj, Keys, Vals, Strict, Site)
+  when ?IS_HANDLE(Obj), tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(Id, Cells) of
-        Cell when ?IS_SHAPED(Cell) ->
-            shaped_init(St, Cells, Id, Cell, Obj, Keys, Vals,
+    case arc_rt_arena_ffi:get(Obj, Cells) of
+        Cell when ?CAN_GROW(Cell) ->
+            shaped_init(St, Cells, Obj, Cell, Obj, Keys, Vals,
                         Strict, Site);
         _ -> set_named_many(St, Obj, Keys, Vals, Strict)
     end;
@@ -206,7 +202,7 @@ with_slots({Shape, _}, Cell, Vals) ->
     list_to_tuple([Shape | Kept ++ Vals]).
 
 chain_same(_, ?NONE, []) -> true;
-chain_same(Cells, {?SOME, {?HANDLE_TAG, PId}}, [{PId, PCell} | Rest]) ->
+chain_same(Cells, {?SOME, PId}, [{PId, PCell} | Rest]) ->
     case arc_rt_arena_ffi:get(PId, Cells) of
         PCell -> chain_same(Cells, ?PROTO_OF(PCell), Rest);
         _ -> false
@@ -253,7 +249,7 @@ appended(Shapes, Sid, [K | Ks]) ->
 
 chain_of(_, ?NONE, _, Acc) -> lists:reverse(Acc);
 chain_of(_, _, 0, _) -> none;
-chain_of(Cells, {?SOME, {?HANDLE_TAG, PId}}, Fuel, Acc) ->
+chain_of(Cells, {?SOME, PId}, Fuel, Acc) ->
     case arc_rt_arena_ffi:get(PId, Cells) of
         PCell when element(1, PCell) =:= ?SOBJECT_TAG;
                    ?IS_SHAPED(PCell);
@@ -264,11 +260,11 @@ chain_of(Cells, {?SOME, {?HANDLE_TAG, PId}}, Fuel, Acc) ->
     end;
 chain_of(_, _, _, _) -> none.
 
-set_named_many(St, Obj = {?HANDLE_TAG, Id}, Keys, Vals, Strict) ->
+set_named_many(St, Obj, Keys, Vals, Strict) when ?IS_HANDLE(Obj) ->
     Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(Id, Cells) of
-        Cell when ?IS_SHAPED(Cell) ->
-            shaped_run(St, Cells, Id, Obj, Cell, Keys, Vals, Strict,
+    case arc_rt_arena_ffi:get(Obj, Cells) of
+        Cell when ?CAN_GROW(Cell) ->
+            shaped_run(St, Cells, Obj, Obj, Cell, Keys, Vals, Strict,
                        ?STORED(?STORE_SHAPES, St), false);
         _ -> each_named(St, Obj, Keys, Vals, Strict)
     end;
@@ -321,7 +317,7 @@ new_object_shaped(St, Keys, Vals, Site) when tuple_size(St) =:= ?AGENT_SIZE ->
 alloc_shaped(St, {Shape, Proto}, Vals) when tuple_size(St) =:= ?AGENT_SIZE ->
     Id = element(?AGENT_NEXT_ID, St),
     Cell = list_to_tuple([Shape, Proto | Vals]),
-    {{?HANDLE_TAG, Id},
+    {Id,
      ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell)}.
 
 new_object_props(St, Keys, Vals) ->
@@ -336,10 +332,8 @@ alloc_object_props(St, Keys, Vals)
     Id = element(?AGENT_NEXT_ID, St),
     St1 = ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell),
     St2 = setelement(?AGENT_PROP_SEQ, St1, Seq1),
-    {{?HANDLE_TAG, Id}, St2}.
+    {Id, St2}.
 
 props_of([K | Ks], [V | Vs], Seq, Acc) ->
-    props_of(Ks, Vs, Seq + 1,
-             [{?KEY_ID(K), ?NAMED_ENTRY(K, ?PLAIN_PROPERTY(V, Seq))}
-              | Acc]);
+    props_of(Ks, Vs, Seq + 1, [{?KEY_ID(K), ?NAMED_ENTRY(K, V, Seq)} | Acc]);
 props_of([], [], Seq, Acc) -> {maps:from_list(Acc), Seq}.

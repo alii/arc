@@ -37,7 +37,7 @@ birth_plain(Birth, K) -> ?LAZY_KEY_IS_PLAIN(Birth, K).
 -define(GET(Name, Walk, More, ShapeKey, PropText, Found, Missed),
 Name(Recv, St, ?ENV, More, Id, K) ->
     case Recv of
-        {?HANDLE_TAG, H} ->
+        H when ?IS_HANDLE(H) ->
             Cells = ?CELLS(A),
             ?LOOK(H),
             case Near1 of
@@ -45,9 +45,7 @@ Name(Recv, St, ?ENV, More, Id, K) ->
                     case named_plain(Kind, K) of
                         true ->
                             case Props of
-                                #{Id := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}}
-                                  when PropText ->
-                                    Found;
+                                #{Id := {Text, V, _}} when PropText -> Found;
                                 #{Id := _} -> Missed;
                                 _ ->
                                     Walk(Recv, St, ?ENV1, More, Id, K, Cells, Proto,
@@ -73,6 +71,15 @@ Name(Recv, St, ?ENV, More, Id, K) ->
                     Found;
                 {?SARRAY_TAG, _, Proto} ->
                     Walk(Recv, St, ?ENV1, More, Id, K, Cells, Proto, ?MAX_PROTO_HOPS);
+                {?SARGUMENTS_TAG, Items, _, _} when Id =:= ?KEY_ID(?LENGTH_KEY) ->
+                    V = ?ITEM_COUNT(Items),
+                    Found;
+                #s_closure{template = Template, unit = Unit}
+                  when ?CLOSURE_KEY_IS_PLAIN(Template, K) ->
+                    Walk(Recv, St, ?ENV1, More, Id, K, Cells, ?CLOSURE_PROTO(Template, Unit),
+                         ?MAX_PROTO_HOPS);
+                {?SGENERATOR_TAG, Proto, _} ->
+                    Walk(Recv, St, ?ENV1, More, Id, K, Cells, {?SOME, Proto}, ?MAX_PROTO_HOPS);
                 _ -> Missed
             end;
         _ when is_binary(Recv), Id =:= ?KEY_ID(?LENGTH_KEY) ->
@@ -86,7 +93,7 @@ Name(Recv, St, ?ENV, More, Id, K) ->
             Pair = element(?REALM_STRING, A#agent.realm),
             Walk(Recv, St, ?ENV, More, Id, K, ?CELLS(A),
                  {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, ?MAX_PROTO_HOPS);
-        _ when is_number(Recv) ->
+        _ when ?IS_NUM(Recv) ->
             Pair = element(?REALM_NUMBER, A#agent.realm),
             Walk(Recv, St, ?ENV, More, Id, K, ?CELLS(A),
                  {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, ?MAX_PROTO_HOPS);
@@ -100,7 +107,7 @@ Name(Recv, St, ?ENV, More, Id, K) ->
         case named_plain(Kind, K) of
             true ->
                 case Props of
-                    #{Id := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}} when PropText -> Found;
+                    #{Id := {Text, V, _}} when PropText -> Found;
                     #{Id := {Text, {?ACCESSORPROPERTY_TAG, {?SOME, Getter}, _, _, _, _}}}
                       when PropText ->
                         Gets;
@@ -114,7 +121,7 @@ Name(Recv, St, ?ENV, More, Id, K) ->
 Walk(Recv, St, ?ENV, More, Id, K, Cells, From, Fuel) ->
     ?STAY,
     case From of
-        {?SOME, {?HANDLE_TAG, H}} when Fuel > 1 ->
+        {?SOME, H} when Fuel > 1 ->
             case arena_get(H, Cells) of
                 {?SOBJECT_TAG, Kind, Proto, Props, _, _} ->
                     ?ON_PLAIN(Walk, More, PropText, Found, Gets, Missed, Fuel - 1);
@@ -158,9 +165,8 @@ Walk(Recv, St, ?ENV, More, Id, K, Cells, From, Fuel) ->
       ?CALL_MISSED).
 
 %% goes on with what Getter gives for Recv
-got({?HANDLE_TAG, GetterId} = Getter, {?HANDLE_TAG, H} = Recv, St, ?ENV, N, Pc)
-  when H =:= NearId ->
-    case arena_get(GetterId, ?CELLS(A)) of
+got(Getter, Recv, St, ?ENV, N, Pc) when ?IS_HANDLE(Getter), Recv =:= NearId ->
+    case arena_get(Getter, ?CELLS(A)) of
         {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _}, _, _, _, _} ->
             case counted(Token, element(?SOBJECT_KIND, Near), ?CELLS(A)) of
                 miss -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv);
@@ -205,7 +211,7 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
 %% the slot is the object's own
 -define(OWN_SLOT(Found, Slow),
         case Recv of
-            {?HANDLE_TAG, H} ->
+            H when ?IS_HANDLE(H) ->
                 ?LOOKING(H, case Near1 of
                                 _ when ?OF_SHAPE(Near1, Seen) ->
                                     V = ?SLOT(Near1, At),
@@ -219,12 +225,12 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
 %% the object hasn't the key, so its prototype likely has, as with a method
 -define(ON_PROTO(Walk, More, PropText, Found, Gets, Missed, Slow),
         case Recv of
-            {?HANDLE_TAG, H} ->
+            H when ?IS_HANDLE(H) ->
                 Cells = ?CELLS(A),
                 ?LOOK(H),
                 case Near1 of
                     _ when ?OF_SHAPE(Near1, Seen), ?SHAPED_PROTO(Near1) =/= ?NONE ->
-                        {?SOME, {?HANDLE_TAG, P}} = Above = ?SHAPED_PROTO(Near1),
+                        {?SOME, P} = Above = ?SHAPED_PROTO(Near1),
                         case arena_get(P, Cells) of
                             {?SOBJECT_TAG, Kind, Proto, Props, _, _} ->
                                 ?ON_PLAIN(Walk, More, PropText, Found, Gets, Missed,
@@ -280,11 +286,11 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
 %% object has, is looked at if not
 -define(ON_KNOWN(Hit, Slow),
         case Recv of
-            {?HANDLE_TAG, H} ->
+            H when ?IS_HANDLE(H) ->
                 ?LOOKING(H, case Near1 of
                                 _ when ?OF_SHAPE(Near1, Seen),
                                        ?SHAPED_PROTO(Near1) =/= ?NONE ->
-                                    {?SOME, {?HANDLE_TAG, P}} = Above = ?SHAPED_PROTO(Near1),
+                                    {?SOME, P} = Above = ?SHAPED_PROTO(Near1),
                                     Hit;
                                 _ -> Slow
                             end);
@@ -505,7 +511,7 @@ local_field_call(I, {_, Id, _} = K, _, S, Site) when ?IS_PLACE(I), ?IS_SITE(Site
 %% call they take would have this save its arguments on the stack for all sizes
 -define(OVER_SLOT,
         case Recv of
-            {?HANDLE_TAG, H} ->
+            H when ?IS_HANDLE(H) ->
                 ?LOOK(H),
                 case Near1 of
                     _ when ?OF_SHAPE(Near1, Seen), ?FEW_SLOTS(Near1) ->
@@ -616,10 +622,10 @@ gather([J | Sources], L, ?RS, Acc) ->
     end;
 gather([], _, _, _, _, _, _, _, _, _, Acc) -> lists:reverse(Acc).
 
-fill(T, St, ?ENV, OneByOne, N, {?HANDLE_TAG, H}, Ids, Shape, Values) ->
+fill(T, St, ?ENV, OneByOne, N, H, Ids, Shape, Values) when ?IS_HANDLE(H) ->
     ?LOOK(H),
     case Near1 of
-        {{0, _}, {?SOME, {?HANDLE_TAG, P}} = Proto} ->
+        {{0, _}, {?SOME, P} = Proto} ->
             case (A#agent.store)#store.plain_write_protos of
                 #{P := nil} ->
                     set_cell(T, St, ?ENV1, N, H, filled(Shape, Proto, Values));
@@ -642,7 +648,7 @@ filled(Shape, Proto, Values) -> list_to_tuple([Shape, Proto | Values]).
 -define(PUT(Name, ShapeKey, Step),
 Name(V, St, ?ENV, N, Pc, Out, Id, K, Recv) ->
     case Recv of
-        {?HANDLE_TAG, H} ->
+        H when ?IS_HANDLE(H) ->
             ?LOOK(H),
             case Near1 of
                 _ when ?IS_SHAPED(Near1) ->
@@ -650,7 +656,11 @@ Name(V, St, ?ENV, N, Pc, Out, Id, K, Recv) ->
                         {_, #{Id := {SK, Off}}} when ShapeKey ->
                             put_slot(V, St, ?ENV1, N, H, Off);
                         {Shape, _} ->
-                            add_slot(V, St, ?ENV1, N, Pc, Out, Id, K, Recv, Shape, Step)
+                            add_slot(V, St, ?ENV1, N, Pc, Out, Id, K, Recv, Shape, Step);
+                        {_, #{Id := {SK, Off}}, Integrity, _}
+                          when Integrity =/= ?FROZEN, ShapeKey ->
+                            put_slot(V, St, ?ENV1, N, H, Off);
+                        _ -> put_general(V, St, ?ENV1, N, Pc, Out, K, Recv)
                     end;
                 _ -> put_general(V, St, ?ENV1, N, Pc, Out, K, Recv)
             end;
@@ -681,14 +691,14 @@ put_slot(V, St, ?ENV, N, H, Off) ->
 
 %% along a transition already taken, under a prototype known not to interfere. Near
 %% is the cell at H
-add_slot(V, St, ?ENV, N, Pc, Out, Id, K, {_, H} = Recv, Shape, Step) ->
+add_slot(V, St, ?ENV, N, Pc, Out, Id, K, Recv, Shape, Step) ->
     case {?SHAPED_PROTO(Near), A#agent.store} of
-        {{?SOME, {?HANDLE_TAG, P}},
+        {{?SOME, P},
          #store{shapes = #{Shape := {?SHAPE_TAG, _, _, #{Step := To}, _, _, _}},
                 plain_write_protos = Memos}} ->
             case Memos of
                 #{P := Memo} when ?LETS_WRITE(Memo, Id) ->
-                    set_cell(V, St, ?ENV, N, H, ?ONE_MORE(Near, To, V));
+                    set_cell(V, St, ?ENV, N, Recv, ?ONE_MORE(Near, To, V));
                 _ -> put_general(V, St, ?ENV, N, Pc, Out, K, Recv)
             end;
         _ -> put_general(V, St, ?ENV, N, Pc, Out, K, Recv)
@@ -708,12 +718,12 @@ put_general(V, St, ?ENV, N, Pc, Out, K, Recv) ->
         A1 -> ?GO(N, V, St, A1)
     end.
 
-%% gives the object at H a slot with V in it, along a transition already taken, and
-%% leaves Recv in T
+%% gives Recv a slot with V in it, along a transition already taken, and leaves Recv
+%% in T
 -define(DEFINE_SLOT(Step, Missed),
         case A#agent.store of
             #store{shapes = #{?SHAPE_ID(Near1) := {?SHAPE_TAG, _, _, #{Step := To}, _, _, _}}} ->
-                set_cell(Recv, St, ?ENV1, N, H, ?ONE_MORE(Near1, To, V));
+                set_cell(Recv, St, ?ENV1, N, Recv, ?ONE_MORE(Near1, To, V));
             _ -> Missed
         end).
 
@@ -721,8 +731,7 @@ put_general(V, St, ?ENV, N, Pc, Out, K, Recv) ->
 define_field({_, Id, _} = K, N, Pc) when ?IS_OP(N) ->
     Step = ?SHAPE_STEP(K),
     fun(V, [Recv | St], ?ENV) ->
-        {?HANDLE_TAG, H} = Recv,
-        ?LOOK(H),
+        ?LOOK(Recv),
         case Near1 of
             _ when ?IS_SHAPED(Near1), not is_map_key(Id, ?OFFSETS(Near1)) ->
                 ?DEFINE_SLOT(Step, field(V, St, ?ENV1, N, Pc, K, Recv));
@@ -747,20 +756,17 @@ get_private_keep(N, Pc) when ?IS_OP(N) ->
         private(K, St, ?ENV, N, Pc, get_private_field_dyn_keep, Recv)
     end.
 
-private({?KEY_PRIVATE, Id, _} = K, St, ?ENV, N, Pc, Op, {?HANDLE_TAG, H} = Recv) ->
-    ?LOOKING(H, case Near1 of
+private({?KEY_PRIVATE, Id, _} = K, St, ?ENV, N, Pc, Op, Recv) when ?IS_HANDLE(Recv) ->
+    ?LOOKING(Recv, case Near1 of
                     _ when ?IS_SHAPED(Near1) ->
                         case ?OFFSETS(Near1) of
                             #{Id := {_, Off}} -> ?GO1(N, ?SLOT(Near1, Off), St);
                             _ -> private_missed(K, St, ?ENV1, N, Pc, Op, Recv)
                         end;
-                    {?SOBJECT_TAG, _, _, #{Id := {_, Prop}}, _, _} ->
-                        case Prop of
-                            {?DATAPROPERTY_TAG, V, _, _, _, _} -> ?GO1(N, V, St);
-                            {?ACCESSORPROPERTY_TAG, {?SOME, Getter}, _, _, _, _} ->
-                                ?CALLS:call_at(Getter, St, ?ENV1, N, Pc, [], Recv);
-                            _ -> private_missed(K, St, ?ENV1, N, Pc, Op, Recv)
-                        end;
+                    {?SOBJECT_TAG, _, _, #{Id := {_, V, _}}, _, _} -> ?GO1(N, V, St);
+                    {?SOBJECT_TAG, _, _,
+                     #{Id := {_, {?ACCESSORPROPERTY_TAG, {?SOME, Getter}, _, _, _, _}}}, _, _} ->
+                        ?CALLS:call_at(Getter, St, ?ENV1, N, Pc, [], Recv);
                     _ -> private_missed(K, St, ?ENV1, N, Pc, Op, Recv)
                 end);
 private(K, St, ?ENV, N, Pc, Op, Recv) -> private_missed(K, St, ?ENV, N, Pc, Op, Recv).
@@ -773,21 +779,19 @@ private_missed(K, St, ?ENV, N, Pc, Op, _) -> ?CORE:via(Op, [K | St], ?ENV, N, Pc
 put_private(N, Pc) when ?IS_OP(N) ->
     fun(K, [V, Recv | St], ?ENV) -> put_private(K, St, ?ENV, N, Pc, V, Recv) end.
 
-put_private({?KEY_PRIVATE, Id, _} = K, St, ?ENV, N, Pc, V, {?HANDLE_TAG, H} = Recv) ->
-    ?LOOK(H),
+put_private({?KEY_PRIVATE, Id, _} = K, St, ?ENV, N, Pc, V, Recv) when ?IS_HANDLE(Recv) ->
+    ?LOOK(Recv),
     case Near1 of
         _ when ?IS_SHAPED(Near1) ->
             case ?OFFSETS(Near1) of
-                #{Id := {{?KEY_PRIVATE, _, _}, Off}} -> put_slot(V, St, ?ENV1, N, H, Off);
+                #{Id := {{?KEY_PRIVATE, _, _}, Off}} -> put_slot(V, St, ?ENV1, N, Recv, Off);
                 _ -> ?CORE:via(put_private_field_dyn, [K, V, Recv | St], ?ENV1, N, Pc, c)
             end;
         {?SOBJECT_TAG, Kind, Proto,
-         #{Id := {Text, {?DATAPROPERTY_TAG, _, true, Enumerable, Configurable, Seq}}} = Props,
-         Els, Extensible}
-          when is_tuple(Kind); Kind =:= ?ORDINARY ->
-            Prop = {?DATAPROPERTY_TAG, V, true, Enumerable, Configurable, Seq},
-            set_cell(V, St, ?ENV1, N, H,
-                     {?SOBJECT_TAG, Kind, Proto, Props#{Id := {Text, Prop}}, Els, Extensible});
+         #{Id := {Text, _, Meta}} = Props, Els, Extensible}
+          when ?IS_WRITABLE(Meta), (is_tuple(Kind) orelse Kind =:= ?ORDINARY) ->
+            set_cell(V, St, ?ENV1, N, Recv,
+                     {?SOBJECT_TAG, Kind, Proto, Props#{Id := {Text, V, Meta}}, Els, Extensible});
         _ -> ?CORE:via(put_private_field_dyn, [K, V, Recv | St], ?ENV1, N, Pc, c)
     end;
 put_private(K, St, ?ENV, N, Pc, V, Recv) ->
@@ -797,8 +801,8 @@ put_private(K, St, ?ENV, N, Pc, V, Recv) ->
 define_private(N, Pc) when ?IS_OP(N) ->
     fun(V, [K, Recv | St], ?ENV) -> define_private(V, St, ?ENV, N, Pc, K, Recv) end.
 
-define_private(V, St, ?ENV, N, Pc, {?KEY_PRIVATE, Id, _} = K, {?HANDLE_TAG, H} = Recv) ->
-    ?LOOK(H),
+define_private(V, St, ?ENV, N, Pc, {?KEY_PRIVATE, Id, _} = K, Recv) when ?IS_HANDLE(Recv) ->
+    ?LOOK(Recv),
     case Near1 of
         _ when ?IS_SHAPED(Near1), not is_map_key(Id, ?OFFSETS(Near1)) ->
             ?DEFINE_SLOT(Id, ?CORE:via(define_private_field, [V, K, Recv | St], ?ENV1, N, Pc, c));
@@ -822,12 +826,12 @@ Name(T, St, ?ENV, N, H, Cell) ->
             Cells = ?ARENA(H, Cell, HotIx, Hot, WarmIx, Warm, Low, Shift, Root),
             ?GO1(N, T, St, A#agent{cells = Cells});
         ?ARENA(LastId, Last, HotIx, {?OF16} = Hot, WarmIx, Warm, Low, Shift, Root)
-          when ?IS_CELL_ID(H), ?IS_CELL_ID(LastId), H bsr ?LEAF_BITS =:= HotIx ->
+          when ?IS_CELL_ID(H), ?IS_CELL_ID(LastId), ?LEAF_NO(H) =:= HotIx ->
             Cells = ?ARENA(H, Cell, HotIx, ?IN_LEAF_SET(Hot, LastId, Last), WarmIx, Warm, Low,
                            Shift, Root),
             ?GO1(N, T, St, A#agent{cells = Cells});
         ?ARENA(LastId, Last, HotIx, {?OF16} = Hot, WarmIx, Warm, Low, Shift, Root)
-          when ?IS_CELL_ID(H), ?IS_CELL_ID(LastId), H bsr ?LEAF_BITS =:= WarmIx ->
+          when ?IS_CELL_ID(H), ?IS_CELL_ID(LastId), ?LEAF_NO(H) =:= WarmIx ->
             Cells = ?ARENA(H, Cell, WarmIx, Warm, HotIx, ?IN_LEAF_SET(Hot, LastId, Last), Low,
                            Shift, Root),
             ?GO1(N, T, St, A#agent{cells = Cells});
@@ -843,14 +847,14 @@ Name(_, St, ?ENV, N, Cell) when ?IS_OP(N) ->
     case A of
         #agent{cells = ?ARENA(LastId, Last, HotIx, {?OF16} = Hot, WarmIx, Warm, Low, Shift, Root),
                next_id = H}
-          when ?IS_CELL_ID(H), ?IS_CELL_ID(LastId), H bsr ?LEAF_BITS =:= HotIx ->
+          when ?IS_CELL_ID(H), ?IS_CELL_ID(LastId), ?LEAF_NO(H) =:= HotIx ->
             Cells = ?ARENA(H, Cell, HotIx, ?IN_LEAF_SET(Hot, LastId, Last), WarmIx, Warm, Low,
                            Shift, Root),
             Hold,
-            ?GO1(N, {?HANDLE_TAG, H}, St, A#agent{cells = Cells, next_id = H + 1});
+            ?GO1(N, H, St, A#agent{cells = Cells, next_id = H + 1});
         #agent{cells = Cells, next_id = H} ->
             Hold,
-            ?GO1(N, {?HANDLE_TAG, H}, St,
+            ?GO1(N, H, St,
                  A#agent{cells = arc_rt_arena_ffi:set(H, Cell, Cells), next_id = H + 1})
     end).
 ?NEW_CELL(new_cell, ?BRING(H, Cell)).
@@ -867,7 +871,7 @@ get_elem(N, Pc) when ?IS_OP(N) ->
 get_elem_keep(N, Pc) when ?IS_OP(N) ->
     ?FN ->
         case St of
-            [Recv | _] when is_integer(T) -> elem(T, [T | St], ?ENV, N, Pc, Recv);
+            [Recv | _] when ?IS_INT(T) -> elem(T, [T | St], ?ENV, N, Pc, Recv);
             [Recv | _] when is_binary(T) ->
                 case arc_interp_prop_ffi:get_elem(A, Recv, T) of
                     miss -> ?CORE:via(get_elem_keep, [T | St], ?ENV, N, Pc, c);
@@ -889,7 +893,7 @@ get_elem_post_inc(I, J, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I), ?IS_PLACE(J) ->
     ?PUSHING(S, begin
         Recv = ?RD_AT_ONCE(I),
         case ?RD(J) of
-            X when is_integer(X), X < ?MAX_SAFE_INT, Recv =/= js_tdz ->
+            X when ?IS_INT(X), X < ?MAX_SAFE_INT, Recv =/= js_tdz ->
                 Y = X + 1,
                 case J of
                     ?IN_R0 ->
@@ -948,7 +952,7 @@ get_elem_post_inc(I, J, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I), ?IS_PLACE(J) ->
 %% have elements, none past their length, and an index that has a property has a hole
 elem(Key, St, ?ENV, N, Pc, Recv) ->
     case Recv of
-        {?HANDLE_TAG, H} when is_integer(Key), Key >= 0, Key =< ?MAX_ARRAY_INDEX ->
+        H when ?IS_HANDLE(H), is_integer(Key), Key >= 0, Key =< ?MAX_ARRAY_INDEX ->
             ?LOOKING(H, case Near1 of
                 {?SARRAY_TAG, Els, _} ->
                     ?READ_SLOT(Key, Els, ?GO1(N, V, St),
@@ -960,6 +964,9 @@ elem(Key, St, ?ENV, N, Pc, Recv) ->
                     I = Off + Key,
                     ?READ_SLOT(I, Els, ?GO1(N, V, St),
                                elem_general(Key, St, ?ENV1, N, Pc, Recv));
+                {?SARGUMENTS_TAG, Els, _, _} ->
+                    ?READ_SLOT(Key, Els, ?GO1(N, V, St),
+                               elem_general(Key, St, ?ENV1, N, Pc, Recv));
                 {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = View, _, _, _, _} ->
                     typed_elem(Key, St, ?ENV1, N, Pc, Recv, View);
                 _ -> elem_general(Key, St, ?ENV1, N, Pc, Recv)
@@ -969,16 +976,28 @@ elem(Key, St, ?ENV, N, Pc, Recv) ->
 
 %% the next step of a for-of over the values of an array, when that is to go on
 next_value(Record, St, ?ENV, Site, Done) ->
-    {?ARC_ITER, {?HANDLE_TAG, H}, I, _, _} = Record,
+    {?ARC_ITER, H, I, _, _} = Record,
     ?LOOKING(H, case Near1 of
         {?SARRAY_TAG, Els, _}
           when is_integer(I), 0 =< I, I =< ?MAX_ARRAY_INDEX ->
             ?READ_SLOT(I, Els, ?GO1(?NEXT, V, [setelement(3, Record, I + 1) | St]),
                        ?CORE:iterator_next(Record, St, ?ENV1, Site, Done));
-        _ -> ?CORE:iterator_next(Record, St, ?ENV1, Site, Done)
+        _ -> next_argument(Record, St, ?ENV1, Site, Done)
     end).
 
-typed_elem(Key, St, ?ENV, N, Pc, Recv, {_, {?HANDLE_TAG, Buf}, Kind, Offset, Length}) ->
+%% in a function of its own, so that a loop over an array has one tag to check
+next_argument(Record, St, ?ENV, Site, Done) ->
+    case Near of
+        {?SARGUMENTS_TAG, Els, _, _}
+          when is_integer(element(3, Record)), 0 =< element(3, Record),
+               element(3, Record) =< ?MAX_ARRAY_INDEX ->
+            I = element(3, Record),
+            ?READ_SLOT(I, Els, ?GO(?NEXT, V, [setelement(3, Record, I + 1) | St]),
+                       ?CORE:iterator_next(Record, St, ?ENV, Site, Done));
+        _ -> ?CORE:iterator_next(Record, St, ?ENV, Site, Done)
+    end.
+
+typed_elem(Key, St, ?ENV, N, Pc, Recv, {_, Buf, Kind, Offset, Length}) when ?IS_HANDLE(Buf) ->
     ?LOOK(Buf),
     {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, _, _, _, _} = Near1,
     case arc_rt_buffer_ffi:element_at(Storage, Kind, Offset, Length, Key) of
@@ -1008,7 +1027,7 @@ put_elem_pop(N, Pc) when ?IS_OP(N) ->
 %% over a value already there
 put_elem(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
     case Recv of
-        {?HANDLE_TAG, H} when is_integer(Key), Key >= 0, Key =< ?MAX_ARRAY_INDEX ->
+        H when ?IS_HANDLE(H), is_integer(Key), Key >= 0, Key =< ?MAX_ARRAY_INDEX ->
             ?LOOK(H),
             case Near1 of
                 {?SARRAY_TAG, Items, Proto} ->
@@ -1038,6 +1057,13 @@ put_elem(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
                                      {?SOBJECT_TAG, Kind, Proto, Props,
                                       {?ELEMS_SHIFTED, Off, Els1}, true})
                     end;
+                {?SARGUMENTS_TAG, Items, Callee, Shared} ->
+                    case arc_tree_array_ffi:overwrite(Key, V, Items) of
+                        hole -> put_elem_general(V, St, ?ENV1, N, Pc, Out, Key, Recv);
+                        Items1 ->
+                            set_cell(V, St, ?ENV1, N, H,
+                                     {?SARGUMENTS_TAG, Items1, Callee, Shared})
+                    end;
                 {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = View, _, _, _, _} ->
                     put_typed_elem(V, St, ?ENV1, N, Pc, Out, Key, Recv, View);
                 _ -> put_elem_general(V, St, ?ENV1, N, Pc, Out, Key, Recv)
@@ -1046,7 +1072,7 @@ put_elem(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
     end.
 
 put_typed_elem(V, St, ?ENV, N, Pc, Out, Key, Recv,
-               {_, {?HANDLE_TAG, Buf}, Kind, Offset, Length}) ->
+               {_, Buf, Kind, Offset, Length}) when ?IS_HANDLE(Buf) ->
     ?LOOK(Buf),
     {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, Proto, Props, Els, Extensible} = Near1,
     case arc_rt_buffer_ffi:with_element(Storage, Kind, Offset, Length, Key, V) of
@@ -1083,15 +1109,14 @@ get_global({?KEY_NAMED, Id, Text} = K, S, N, Pc) when ?IS_OP(N) ->
 read_global(_, St, ?ENV, N, Pc, {_, Id, Text} = K) ->
     #agent{realm = Realm, globals = Globals} = A,
     Lex = element(?REALM_LEXICAL_GLOBALS, Realm),
-    {?HANDLE_TAG, G} = element(?REALM_GLOBAL_OBJECT, Realm),
+    G = element(?REALM_GLOBAL_OBJECT, Realm),
     case Lex of
         #{Id := {Text, {_, V}}} when V =/= js_tdz ->
             ?GO(N, V, St, A#agent{globals = Globals#{Id => {Text, V}}});
         #{Id := _} -> ?CORE:via({get_global, K}, St, ?ENV, N, Pc, c);
         _ ->
             case arc_rt_arena_ffi:get(G, ?CELLS(A)) of
-                {?SOBJECT_TAG, ?GLOBALOBJ, _,
-                 #{Id := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}}, _, _} ->
+                {?SOBJECT_TAG, ?GLOBALOBJ, _, #{Id := {Text, V, _}}, _, _} ->
                     ?GO(N, V, St, A#agent{globals = Globals#{Id => {Text, V}}});
                 _ ->
                     case arc_interp_prop_ffi:get_global(A, Lex, K) of
@@ -1148,7 +1173,7 @@ get_env_boxed(I, S, N, Pc) when ?IS_OP(N) -> ?ENV_BOXED(I).
 
 unbox(Box, St, ?ENV, N, Pc) ->
     case Box of
-        {?HANDLE_TAG, H} ->
+        H when ?IS_HANDLE(H) ->
             case arena_get(H, ?CELLS(A)) of
                 {?SBOX_TAG, V} when V =/= js_tdz -> ?GO(N, V, St);
                 _ -> ?CORE:via_op(undefined, St, ?ENV, N, Pc, c)
@@ -1163,7 +1188,7 @@ put_env_boxed(I, N, Pc) when ?IS_OP(N) ->
 
 set_box(V, St, ?ENV, N, Pc, Box) ->
     case Box of
-        {?HANDLE_TAG, H} -> set_box_cell(V, St, ?ENV, N, H, {?SBOX_TAG, V});
+        H when ?IS_HANDLE(H) -> set_box_cell(V, St, ?ENV, N, H, {?SBOX_TAG, V});
         _ -> ?CORE:via_op(undefined, [V | St], ?ENV, N, Pc, e)
     end.
 
@@ -1172,5 +1197,5 @@ box_local(I, N) ->
         #agent{cells = Cells, next_id = Id} = A,
         Cells1 = arc_rt_arena_ffi:set(Id, {?SBOX_TAG, element(I, L)}, Cells),
         ?CORE:put_local(T, St, F, L, A#agent{cells = Cells1, next_id = Id + 1}, ?NEAR, C, ?RS, N, I,
-                        {?HANDLE_TAG, Id})
+                        Id)
     end.

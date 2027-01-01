@@ -28,7 +28,7 @@ add(Sought, Through, Found, Facts, Callees) ->
             {Place, element(1, element(Place, Callees)), fill(Found, Facts, Callees)};
         _ ->
             Fn = case Found of
-                {?HANDLE_TAG, H} -> H;
+                H when ?IS_HANDLE(H) -> H;
                 _ -> none
             end,
             Callee = list_to_tuple([Next, Fn | tuple_to_list(Facts)]),
@@ -64,7 +64,7 @@ not_iterating(Callees, More) ->
     end.
 
 %% what calling a function takes, for the places it was left at without
-fill({?HANDLE_TAG, H}, Facts, Callees) when Facts =/= {} ->
+fill(H, Facts, Callees) when ?IS_HANDLE(H), Facts =/= {} ->
     case element(3, element(1, Callees)) of
         #{H := Places} -> lists:foldl(fun(Place, C) -> fill_place(Place, Facts, C) end,
                                       Callees, Places);

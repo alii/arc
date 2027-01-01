@@ -182,8 +182,8 @@ fn inspect_object(
         types.ShadowRealmObj(..) -> "ShadowRealm {}"
         Ordinary | types.GlobalObj | types.WatchedObj | HostObj(_) -> {
           let body = inspect_plain_object(st, props, depth, visited)
-          case prop_map.get(props, names.symbol_to_string_tag) {
-            Ok(DataProperty(value:, ..)) ->
+          case prop_map.data_value(props, names.symbol_to_string_tag) {
+            Some(value) ->
               case classify(value) {
                 KStr(t) -> "Object [" <> t <> "] " <> body
                 _ -> body

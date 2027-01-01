@@ -92,7 +92,7 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
   let fn_proto = function.prototype
   let fn_ctor = function.constructor
   let #(object, st) = b_object.init(st, object_proto, fn_proto)
-  let #(array, st) = b_array.init(st, object_proto, fn_proto)
+  let #(#(array, array_values), st) = b_array.init(st, object_proto, fn_proto)
   let #(errors, st) = b_error.init(st, object_proto, fn_proto, id)
   let #(math, st) = b_math.init(st, object_proto, fn_proto)
   let #(json, st) = b_json.init(st, object_proto, fn_proto, id)
@@ -258,10 +258,13 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
         function_proto: Some(function.prototype),
         async_proto: Some(async_fn.prototype),
         constructor_birth: types.BirthPending(Some(object.prototype)),
+        array_values:,
+        throw_type_error: types.mk_object(throw_type_error),
       ),
       regexp_string_iter_proto: iters.regexp_string_iter_proto,
     )
-  let st = list.fold(realm_handles(realm), st, rt_store.pin_root)
+  let assert KHandle(values) = classify(array_values)
+  let st = list.fold([values, ..realm_handles(realm)], st, rt_store.pin_root)
   let realms = dict.insert(st.store.meta.realms, id, realm)
   let st = rt_store.with_meta(st, types.StoreMeta(..st.store.meta, realms:))
   let st = Agent(..st, realm:, globals: dict.new())

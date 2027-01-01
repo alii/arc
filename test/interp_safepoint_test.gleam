@@ -6,7 +6,7 @@ import arc/interp/state.{
   type State, AnyValue, Frame, Outermost, SavedFrame, State,
 }
 import arc/rt/async as rt_async
-import arc/rt/bytecode.{type FuncTemplate, FnFlags, FuncTemplate, ParkedOp}
+import arc/rt/bytecode.{type FuncTemplate, FuncTemplate, ParkedOp}
 import arc/rt/gc as rt_gc
 import arc/rt/lang as rt_lang
 import arc/rt/obj as rt_obj
@@ -80,14 +80,13 @@ fn root_state(st: Agent, locals: List(JsVal), stack: List(JsVal)) -> State {
     locals: tuple_array.from_list(locals),
     frame: Frame(
       func:,
-      unit_id: 0,
+      unit: rt_helpers.unit(st),
       return_to: Outermost,
       began: rt_gc.began(st),
       depth: st.call_depth,
       try_stack: [],
       call_args: [],
       eval_env: None,
-      realm: st.realm.id,
     ),
   )
 }
@@ -223,7 +222,7 @@ pub fn end_turn_keeps_completion_value_across_drain_test() {
   assert rt_gc.is_live(st, kept_h)
   assert !rt_gc.is_live(st, dead_h)
   assert rt_gc.stats(st).live_count <= base + 2 * threshold
-  assert !set.contains(st.store.pinned_roots, kept_h.id)
+  assert !set.contains(st.store.pinned_roots, kept_h)
 }
 
 pub fn end_turn_leaves_permanent_pins_alone_test() {
@@ -231,7 +230,7 @@ pub fn end_turn_leaves_permanent_pins_alone_test() {
   let #(pinned_h, pinned, st) = new_object(st)
   let st = rt_store.pin_root(st, pinned_h)
   let st = rt_helpers.end_turn(st, [pinned])
-  assert set.contains(st.store.pinned_roots, pinned_h.id)
+  assert set.contains(st.store.pinned_roots, pinned_h)
 }
 
 pub fn parked_frame_roots_its_registers_test() {
@@ -252,8 +251,7 @@ pub fn parked_frame_roots_its_registers_test() {
       eval_env: Some(env_h),
       parked: ParkedOp,
       call_args: [arg],
-      realm: st.realm.id,
-      unit_id: 0,
+      unit: rt_helpers.unit(st),
     )
   let #(gen_h, st) =
     rt_store.cell_new(
@@ -281,16 +279,6 @@ pub fn closure_environment_is_traced_test() {
   let #(captured_h, captured, st) = new_object(st)
   let #(dead_h, _, st) = new_object(st)
   let template = empty_template()
-  let flags =
-    FnFlags(
-      is_constructor: False,
-      is_class_constructor: False,
-      is_derived_constructor: False,
-      is_arrow: True,
-      is_generator: False,
-      is_async: False,
-      is_strict: True,
-    )
   let #(fn_h, st) =
     rt_store.cell_new(
       st,
@@ -299,10 +287,8 @@ pub fn closure_environment_is_traced_test() {
           template:,
           env: bytecode.env_from_list([captured]),
           home_object: None,
-          flags:,
           fields_init: None,
-          realm: 0,
-          unit_id: 0,
+          unit: rt_helpers.unit(st),
           birth: BirthSettled,
         ),
         None,

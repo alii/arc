@@ -14,7 +14,7 @@ index_range_plain(St, Props, Proto, Start, Count) ->
                            Proto, Start, Count).
 
 chain_index_range_plain(_, ?NONE, _, _) -> true;
-chain_index_range_plain(Cells, {?SOME, {?HANDLE_TAG, Id}}, Start, Count) ->
+chain_index_range_plain(Cells, {?SOME, Id}, Start, Count) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, Proto, _, _, _}
           when Start >= Length ->
@@ -71,7 +71,7 @@ probe_sparse(M, Idx, End) ->
     is_map_key(Idx, M) orelse probe_sparse(M, Idx + 1, End).
 
 %% a whole array with no properties of its own; a hole means take the long way
-scan_whole_array(St, {?HANDLE_TAG, Id}, Search, Eq) ->
+scan_whole_array(St, Id, Search, Eq) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, _} ->
             scan_forward({?ELEMS_DENSE, Items}, Search, 0, ?ITEM_COUNT(Items), Eq);
@@ -84,7 +84,7 @@ scan_whole_array(_, _, _, _) -> {hole_at, 0}.
 
 %% how Search compares is settled once: a number by ==, nan by the mode,
 %% anything else by =:=, save long text
-scan_forward(Els, Search, Idx, End, _) when is_number(Search) ->
+scan_forward(Els, Search, Idx, End, _) when ?IS_NUM(Search) ->
     forward_number(Els, Search, Idx, End);
 scan_forward(Els, js_nan, Idx, End, strict) ->
     forward_hole(Els, Idx, End);
@@ -113,7 +113,7 @@ forward_number(_, _, Idx, End) when Idx >= End -> absent;
 forward_number(Els, Search, Idx, End) ->
     case elem_at(Els, Idx) of
         ?ELEMS_HOLE -> {hole_at, Idx};
-        V when is_number(V), V == Search -> {match, Idx};
+        V when ?IS_NUM(V), V == Search -> {match, Idx};
         _ -> forward_number(Els, Search, Idx + 1, End)
     end.
 
@@ -139,7 +139,7 @@ eq(strict, A, B) -> arc_rt_val_ffi:strict_eq(A, B);
 eq(same_value_zero, A, B) -> arc_rt_val_ffi:same_value_zero(A, B).
 
 %% only for a plain extensible array with no own props and a free proto chain
-push(St, {?HANDLE_TAG, Id}, Args) ->
+push(St, Id, Args) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SARRAY_TAG, Items, Proto} ->
@@ -207,7 +207,7 @@ append(_, _, _) -> miss.
 set_each([V | Vs], I, A) -> set_each(Vs, I + 1, arc_tree_array_ffi:set(I, V, A));
 set_each([], _, A) -> A.
 
-pop(St, {?HANDLE_TAG, Id}) ->
+pop(St, Id) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SARRAY_TAG, Items, Proto} when Items =/= {} ->
@@ -288,7 +288,7 @@ texts([V | Rest], Sep) -> [Sep, text(V) | texts(Rest, Sep)];
 texts([], _) -> [].
 
 text(V) when is_binary(V) -> V;
-text(V) when is_integer(V) -> integer_to_binary(V);
+text(V) when ?IS_INT(V) -> integer_to_binary(V);
 text(V) when ?IS_NULLISH(V) -> <<>>;
 text(V) when is_float(V) -> arc_rt_val_ffi:js_format_float(V);
 text({?STR_TAG, Text, _, _}) -> Text;

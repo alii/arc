@@ -2,7 +2,7 @@
 
 import arc/bytecode/binop
 import arc/bytecode/key.{
-  type PropertyKey, Index, max_array_index, named, private,
+  type PropertyKey, Index, Named, max_array_index, named, private,
 }
 import arc/bytecode/names
 import arc/bytecode/opcode
@@ -25,17 +25,18 @@ import arc/rt/integrity
 import arc/rt/lang as rt_lang
 import arc/rt/limits
 import arc/rt/obj as rt_obj
-import arc/rt/prop_map
+import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type CompiledCode, type JsVal, type ShapeSlots, AccessorProperty,
-  ArgumentsObj, ArrayObj, BirthPending, BirthSettled, BodyWaits, BoundFn,
-  BytecodeFn, CompiledFn, DataProperty, Dense, DirectEntry, GeneratorObj,
-  GlobalObj, Handle, IteratorRecord, KHandle, MapObj, ModuleNamespace, NativeFn,
-  NoElements, Ordinary, ProxyObj, ResumeCompiled, ReturnThis, SArray,
-  SAsyncContext, SAsyncGen, SBox, SObject, SShapedObject, SetObj, ShapeDesc,
-  Sparse, StepAwait, StepHandOn, StepReturn, StepThrow, StepYield, Store,
-  StringObj, SuspendedFrame, TypedArrayObj, mk_int, plain_object,
+  type Agent, type CompiledCode, type JsVal, type Property, type ShapeSlots,
+  AccessorProperty, ArgumentsObj, ArrayObj, BirthPending, BirthSettled,
+  BodyWaits, BoundFn, BytecodeFn, CompiledFn, DataProperty, Dense, DirectEntry,
+  GeneratorObj, GlobalObj, IteratorRecord, KHandle, MapObj, ModuleNamespace,
+  NativeFn, NoElements, Ordinary, ProxyObj, ResumeCompiled, ReturnThis,
+  SArguments, SArray, SAsyncContext, SAsyncGen, SBox, SClosure, SGenerator,
+  SObject, SShapedObject, SetObj, ShapeDesc, Sparse, StepAwait, StepHandOn,
+  StepReturn, StepThrow, StepYield, Store, StringObj, SuspendedFrame,
+  TypedArrayObj, mk_int, plain_object,
 }
 import arc/rt/val as rt_val
 import erlang_kernels
@@ -80,8 +81,11 @@ fn direct_entry(
 @external(erlang, "arc_rt_layout_root_ffi", "is_plain_fn")
 fn is_plain_fn(flags: FnFlags) -> Bool
 
-@external(erlang, "arc_rt_layout_root_ffi", "plain_property")
-fn plain_property(v: JsVal, seq: Int) -> Dynamic
+@external(erlang, "arc_rt_layout_root_ffi", "plain_entry")
+fn plain_entry(text: String, v: JsVal, seq: Int) -> Dynamic
+
+@external(erlang, "gleam_stdlib", "identity")
+fn raw_props(props: PropMap(Property)) -> dict.Dict(Int, Dynamic)
 
 @external(erlang, "arc_rt_layout_root_ffi", "slot_at")
 fn slot_at(slots: ShapeSlots, off: Int) -> JsVal
@@ -176,6 +180,7 @@ fn no_flags() -> FnFlags {
 }
 
 pub fn agent_test() {
+  let third = arena.first_id + 3
   let st = types.Agent(..seeded(), next_id: 13, gc_at: 14, prop_seq: 16)
   assert tag_of(st) == tag("AGENT_TAG")
   assert size_of(st) == idx("AGENT_SIZE")
@@ -188,7 +193,8 @@ pub fn agent_test() {
   assert at(st, "AGENT_PROP_SEQ") == dyn(16)
   assert at(st, "AGENT_CALLEES") == dyn(st.callees)
   assert at(st, "AGENT_GLOBALS") == dyn(st.globals)
-  assert dyn(arena.get(3, arena.free(3, st.cells))) == tag("STORE_FREE_CELL")
+  assert dyn(arena.get(third, arena.free(third, st.cells)))
+    == tag("STORE_FREE_CELL")
   assert tag_of(at(st, "AGENT_STORE")) == tag("STORE_TAG")
   assert tag_of(at(st, "AGENT_REALM")) == tag("REALM_TAG")
   assert dict.get(st.store.meta.realms, st.realm.id) == Ok(st.realm)
@@ -209,7 +215,7 @@ pub fn store_test() {
   let desc =
     ShapeDesc(
       slot_count: 1,
-      held: #(7, offsets_of(["k"])),
+      held: types.held_shape(7, offsets_of(["k"])),
       transitions: dict.new(),
       keys: [named("k")],
       copies: True,
@@ -218,7 +224,7 @@ pub fn store_test() {
   let store =
     Store(
       ..base,
-      pinned_roots: set.from_list([3]),
+      pinned_roots: set.from_list([object_at(3)]),
       shapes: dict.from_list([#(7, desc)]),
       next_shape: 15,
       ics: dict.from_list([
@@ -259,7 +265,8 @@ pub fn thread_records_test() {
 pub fn func_template_test() {
   let assert Ok(#(body, scopes)) = parser.parse_script("function f() {}")
   let assert Ok(script) = compiler.compile_script(body, scopes)
-  let script = bytecode.FuncTemplate(..script, name: Some("script"))
+  let script =
+    bytecode.FuncTemplate(..script, name: Some("script"), is_async: True)
   assert tag_of(script) == tag("FUNCTEMPLATE_TAG")
   assert size_of(script) == idx("FUNCTEMPLATE_SIZE")
   assert at(script, "FUNCTEMPLATE_NAME") == dyn(script.name)
@@ -271,6 +278,12 @@ pub fn func_template_test() {
   assert at(script, "FUNCTEMPLATE_REGS") == dyn(script.regs)
   assert at(script, "FUNCTEMPLATE_CODE") == dyn(script.code)
   assert at(script, "FUNCTEMPLATE_ID") == dyn(script.id)
+  assert at(script, "FUNCTEMPLATE_IS_ASYNC") == dyn(True)
+  assert at(script, "FUNCTEMPLATE_IS_CONSTRUCTOR") == dyn(False)
+  let constructor =
+    bytecode.FuncTemplate(..script, is_async: False, is_constructor: True)
+  assert at(constructor, "FUNCTEMPLATE_IS_ASYNC") == dyn(False)
+  assert at(constructor, "FUNCTEMPLATE_IS_CONSTRUCTOR") == dyn(True)
   assert bytecode.shared(script) == script
 }
 
@@ -288,14 +301,17 @@ pub fn realm_shared_test() {
   assert at(shared, "REALMSHARED_ASYNC_PROTO") == dyn(shared.async_proto)
   assert at(shared, "REALMSHARED_CONSTRUCTOR_BIRTH")
     == dyn(shared.constructor_birth)
+  assert at(shared, "REALMSHARED_ARRAY_VALUES") == dyn(shared.array_values)
+  assert at(shared, "REALMSHARED_THROW_TYPE_ERROR")
+    == dyn(shared.throw_type_error)
 }
 
 pub fn born_shapes_test() {
   let st = seeded()
   let #(h, st) = rt_store.new_iter_result(st, mk_int(1), types.mk_bool(True))
   let assert SShapedObject(shape:, ..) = rt_store.cell_get(st, h)
-  assert shape.0 == idx("ITER_RESULT_SHAPE")
-  let assert Ok(desc) = dict.get(st.store.shapes, shape.0)
+  assert rt_obj.shape_id(shape) == idx("ITER_RESULT_SHAPE")
+  let assert Ok(desc) = dict.get(st.store.shapes, rt_obj.shape_id(shape))
   assert desc.held == shape
   assert desc.slot_count == 2
   let assert Ok(empty) = dict.get(st.store.shapes, idx("PLAIN_EMPTY_SHAPE"))
@@ -427,11 +443,15 @@ pub fn constants_test() {
   assert idx("MAX_STRING_BYTES") == limits.max_string_bytes
 }
 
+fn object_at(nth: Int) -> types.Handle {
+  types.handle_at(arena.first_id + nth)
+}
+
 pub fn handle_test() {
-  let h = Handle(4242)
-  assert tag_of(h) == tag("HANDLE_TAG")
-  assert size_of(h) == 2
-  assert at(h, "HANDLE_ID") == dyn(4242)
+  let h = object_at(4242)
+  assert dyn(h) == dyn(arena.first_id + 4242)
+  assert idx("FIRST_ID") == arena.first_id
+  assert arena.first_id > limits.max_safe_integer
   assert dyn(types.mk_object(h)) == dyn(h)
   let assert KHandle(back) = types.classify(types.mk_object(h))
   assert back == h
@@ -440,7 +460,7 @@ pub fn handle_test() {
 }
 
 pub fn sobject_test() {
-  let proto = Handle(1)
+  let proto = object_at(1)
   let vx = types.mk_string("vx")
   let props =
     prop_map.from_list([
@@ -642,13 +662,13 @@ pub fn kernel_macros_test() {
   assert !birth_plain(BirthPending(None), named("name"))
   assert !birth_plain(BirthPending(None), named("length"))
   assert birth_plain(BirthPending(None), named("prototype"))
-  assert !birth_plain(BirthPending(Some(Handle(1))), named("prototype"))
-  assert birth_plain(BirthPending(Some(Handle(1))), named("x"))
+  assert !birth_plain(BirthPending(Some(object_at(1))), named("prototype"))
+  assert birth_plain(BirthPending(Some(object_at(1))), named("x"))
   let k = rt_obj.shape_step(named("k"))
   let to =
     ShapeDesc(
       slot_count: 1,
-      held: #(9, offsets_of(["k"])),
+      held: types.held_shape(9, offsets_of(["k"])),
       transitions: dict.new(),
       keys: [named("k")],
       copies: True,
@@ -657,7 +677,7 @@ pub fn kernel_macros_test() {
   let from =
     ShapeDesc(
       slot_count: 0,
-      held: #(7, dict.new()),
+      held: types.held_shape(7, dict.new()),
       transitions: dict.from_list([#(k, to.held)]),
       keys: [],
       copies: True,
@@ -682,11 +702,11 @@ fn offsets_of(names: List(String)) -> types.ShapeOffsets {
 
 pub fn sarray_test() {
   let items = tree_array.from_list([mk_int(1), mk_int(2)])
-  let array = SArray(items:, proto: Some(Handle(2)))
+  let array = SArray(items:, proto: Some(object_at(2)))
   assert tag_of(array) == tag("SARRAY_TAG")
   assert size_of(array) == idx("SARRAY_SIZE")
   assert at(array, "SARRAY_ITEMS") == dyn(items)
-  assert at(array, "SARRAY_PROTO") == dyn(Some(Handle(2)))
+  assert at(array, "SARRAY_PROTO") == dyn(Some(object_at(2)))
   // what PROTO_OF reads for either
   assert idx("SOBJECT_PROTO") == idx("SARRAY_PROTO")
 }
@@ -703,17 +723,90 @@ pub fn generator_kind_test() {
   assert at(body, "BODYWAITS_RESUME") == dyn(resume)
   assert dyn(types.BodyRuns) == tag("BODYRUNS")
   assert dyn(types.BodyEnded) == tag("BODYENDED")
+  let generator = SGenerator(proto: object_at(2), body:)
+  assert tag_of(generator) == tag("SGENERATOR_TAG")
+  assert size_of(generator) == idx("SGENERATOR_SIZE")
+  assert at(generator, "SGENERATOR_PROTO") == dyn(object_at(2))
+  assert at(generator, "SGENERATOR_BODY") == dyn(body)
   let kind = GeneratorObj(body:)
   assert tag_of(kind) == tag("GENERATOROBJ_TAG")
   assert size_of(kind) == idx("GENERATOROBJ_SIZE")
   assert at(kind, "GENERATOROBJ_BODY") == dyn(body)
 }
 
+pub fn sarguments_test() {
+  let shared = seeded().realm.shared
+  let items = tree_array.from_list([mk_int(1), mk_int(2)])
+  let callee = types.mk_object(object_at(7))
+  let arguments = SArguments(items:, callee:, shared:)
+  assert tag_of(arguments) == tag("SARGUMENTS_TAG")
+  assert size_of(arguments) == idx("SARGUMENTS_SIZE")
+  assert at(arguments, "SARGUMENTS_ITEMS") == dyn(items)
+  assert at(arguments, "SARGUMENTS_CALLEE") == dyn(callee)
+  assert at(arguments, "SARGUMENTS_SHARED") == dyn(shared)
+  let hidden = fn(value, seq) {
+    DataProperty(
+      value:,
+      writable: True,
+      enumerable: False,
+      configurable: True,
+      seq:,
+    )
+  }
+  assert rt_store.opened(arguments)
+    == SObject(
+      kind: ArgumentsObj(length: 2, mapped: Some([])),
+      proto: shared.object_proto,
+      props: prop_map.from_list([
+        #(names.length, hidden(mk_int(2), 0)),
+        #(names.callee, hidden(callee, 1)),
+        #(names.symbol_iterator, hidden(shared.array_values, 2)),
+      ]),
+      elements: Dense(items),
+      extensible: integrity.True,
+    )
+  let strict = SArguments(items:, callee: types.mk_undefined(), shared:)
+  let assert SObject(kind: ArgumentsObj(length: 2, mapped: None), props:, ..) =
+    rt_store.opened(strict)
+  let thrower = Some(shared.throw_type_error)
+  assert prop_map.get(props, names.callee)
+    == Ok(AccessorProperty(
+      get: thrower,
+      set: thrower,
+      enumerable: False,
+      configurable: False,
+      seq: 1,
+    ))
+}
+
+pub fn sclosure_test() {
+  let st = seeded()
+  let unit = rt_helpers.unit(st)
+  let closure =
+    SClosure(
+      template: template("tpl"),
+      env: env([mk_int(1)]),
+      home_object: Some(object_at(2)),
+      unit:,
+    )
+  assert tag_of(closure) == tag("SCLOSURE_TAG")
+  assert size_of(closure) == idx("SCLOSURE_SIZE")
+  assert at(closure, "SCLOSURE_TEMPLATE") == dyn("tpl")
+  assert at(closure, "SCLOSURE_ENV") == dyn([mk_int(1)])
+  assert at(closure, "SCLOSURE_HOME_OBJECT") == dyn(Some(object_at(2)))
+  assert at(closure, "SCLOSURE_UNIT") == dyn(unit)
+  assert tag_of(unit) == tag("UNIT_TAG")
+  assert size_of(unit) == idx("UNIT_SIZE")
+  assert at(unit, "UNIT_ID") == dyn(unit.id)
+  assert at(unit, "UNIT_REALM") == dyn(st.realm.id)
+  assert at(unit, "UNIT_SHARED") == dyn(st.realm.shared)
+}
+
 pub fn sshaped_object_test() {
   let s0 = types.mk_string("s0")
   let s1 = types.mk_string("s1")
-  let shape = #(21, offsets_of(["a", "b"]))
-  let proto = Some(Handle(2))
+  let shape = types.held_shape(21, offsets_of(["a", "b"]))
+  let proto = Some(object_at(2))
   let slots =
     rt_obj.shape_slots_new()
     |> rt_obj.shape_slots_append(s0)
@@ -727,7 +820,7 @@ pub fn sshaped_object_test() {
 
   // in the arena, and back
   let #(h, st) = rt_store.cell_new(seeded(), obj)
-  let held = arena.get(h.id, st.cells)
+  let held = arena.get(types.handle_id(h), st.cells)
   assert size_of(held) == 4
   assert element_of(1, dyn(held)) == dyn(shape)
   assert element_of(2, dyn(held)) == dyn(proto)
@@ -746,9 +839,12 @@ pub fn shape_desc_test() {
   let desc =
     ShapeDesc(
       slot_count: 2,
-      held: #(4, offsets_of(["a", "b"])),
+      held: types.held_shape(4, offsets_of(["a", "b"])),
       transitions: dict.from_list([
-        #(rt_obj.shape_step(named("c")), #(9, offsets_of(["a", "b", "c"]))),
+        #(
+          rt_obj.shape_step(named("c")),
+          types.held_shape(9, offsets_of(["a", "b", "c"])),
+        ),
       ]),
       keys: [named("b"), named("a")],
       copies: True,
@@ -811,26 +907,26 @@ pub fn compiled_fn_test() {
   let compiled =
     CompiledFn(
       code:,
-      home_object: Some(Handle(30)),
+      home_object: Some(object_at(30)),
       flags:,
-      fields_init: Some(Handle(31)),
+      fields_init: Some(object_at(31)),
       direct_entry: Some(DirectEntry(code_s, 2, True)),
       name: "nm",
       length: 2,
-      birth: BirthPending(Some(Handle(32))),
+      birth: BirthPending(Some(object_at(32))),
     )
   assert tag_of(compiled) == tag("COMPILEDFN_TAG")
   assert size_of(compiled) == idx("COMPILEDFN_SIZE")
   assert at(compiled, "COMPILEDFN_CODE") == dyn(code)
-  assert at(compiled, "COMPILEDFN_HOME_OBJECT") == dyn(Some(Handle(30)))
+  assert at(compiled, "COMPILEDFN_HOME_OBJECT") == dyn(Some(object_at(30)))
   assert at(compiled, "COMPILEDFN_FLAGS") == dyn(flags)
-  assert at(compiled, "COMPILEDFN_FIELDS_INIT") == dyn(Some(Handle(31)))
+  assert at(compiled, "COMPILEDFN_FIELDS_INIT") == dyn(Some(object_at(31)))
   assert at(compiled, "COMPILEDFN_NAME") == dyn("nm")
   assert at(compiled, "COMPILEDFN_LENGTH") == dyn(2)
   let birth = at(compiled, "COMPILEDFN_BIRTH")
-  assert birth == dyn(BirthPending(Some(Handle(32))))
+  assert birth == dyn(BirthPending(Some(object_at(32))))
   assert tag_of(birth) == tag("BIRTHPENDING_TAG")
-  assert at(birth, "BIRTHPENDING_PROTOTYPE_PARENT") == dyn(Some(Handle(32)))
+  assert at(birth, "BIRTHPENDING_PROTOTYPE_PARENT") == dyn(Some(object_at(32)))
   let entry = at(compiled, "COMPILEDFN_DIRECT_ENTRY")
   assert tag_of(entry) == tag("SOME")
   let inner = element_of(2, entry)
@@ -844,9 +940,9 @@ pub fn compiled_fn_test() {
   assert compiled_fn_parts(compiled)
     == dyn(#(
       code,
-      Some(Handle(30)),
+      Some(object_at(30)),
       flags,
-      Some(Handle(31)),
+      Some(object_at(31)),
       Some(DirectEntry(code_s, 2, True)),
     ))
   let bare =
@@ -877,62 +973,41 @@ pub fn native_fn_test() {
   assert at(kn, "NATIVEFN_CONSTRUCTIBLE") == dyn(True)
 }
 
-pub fn data_property_test() {
+// the map itself, which only kernels see
+pub fn property_entries_test() {
   let v = types.mk_string("v")
-  let names = [
-    "DATAPROPERTY_WRITABLE",
-    "DATAPROPERTY_ENUMERABLE",
-    "DATAPROPERTY_CONFIGURABLE",
-  ]
-  let one_hot = [
-    #(
-      "DATAPROPERTY_WRITABLE",
-      DataProperty(
-        value: v,
-        writable: True,
-        enumerable: False,
-        configurable: False,
-        seq: 77,
-      ),
-    ),
-    #(
-      "DATAPROPERTY_ENUMERABLE",
-      DataProperty(
-        value: v,
-        writable: False,
-        enumerable: True,
-        configurable: False,
-        seq: 77,
-      ),
-    ),
-    #(
-      "DATAPROPERTY_CONFIGURABLE",
-      DataProperty(
-        value: v,
-        writable: False,
-        enumerable: False,
-        configurable: True,
-        seq: 77,
-      ),
-    ),
-  ]
-  list.each(one_hot, fn(entry) {
-    let #(set_name, prop) = entry
-    assert tag_of(prop) == tag("DATAPROPERTY_TAG")
-    assert size_of(prop) == idx("DATAPROPERTY_SIZE")
-    assert at(prop, "DATAPROPERTY_VALUE") == dyn(v)
-    assert at(prop, "DATAPROPERTY_SEQ") == dyn(77)
-    use name <- list.each(names)
-    assert at(prop, name) == dyn(name == set_name)
-  })
-  assert plain_property(v, 9)
-    == dyn(DataProperty(
-      value: v,
-      writable: True,
-      enumerable: True,
-      configurable: True,
-      seq: 9,
-    ))
+  let data = fn(writable, enumerable, configurable) {
+    DataProperty(value: v, writable:, enumerable:, configurable:, seq: 77)
+  }
+  let entry = fn(prop) {
+    let assert [#(slot, entry)] =
+      dict.to_list(raw_props(prop_map.from_list([#(Named(8, "k"), prop)])))
+    assert slot == 8
+    entry
+  }
+  use #(prop, flag) <- list.each([
+    #(data(True, False, False), "WRITABLE"),
+    #(data(False, True, False), "ENUMERABLE"),
+    #(data(False, False, True), "CONFIGURABLE"),
+    #(data(True, True, True), "PLAIN_FLAGS"),
+  ])
+  assert entry(prop) == dyn(#("k", v, 77 * 8 + idx(flag)))
+  assert prop_map.get(
+      prop_map.from_list([#(Named(8, "k"), prop)]),
+      Named(8, "k"),
+    )
+    == Ok(prop)
+}
+
+pub fn plain_entry_test() {
+  let v = types.mk_string("v")
+  let prop = types.plain_property(v, 9)
+  let assert [#(-4, entry)] =
+    dict.to_list(raw_props(prop_map.from_list([#(Index(3), prop)])))
+  assert entry == plain_entry("", v, 9)
+}
+
+pub fn accessor_entry_test() {
   let g = types.mk_string("g")
   let s = types.mk_string("s")
   let acc =
@@ -943,10 +1018,15 @@ pub fn data_property_test() {
       configurable: False,
       seq: 78,
     )
+  let assert [#(8, entry)] =
+    dict.to_list(raw_props(prop_map.from_list([#(Named(8, "k"), acc)])))
+  assert entry == dyn(#("k", acc))
   assert tag_of(acc) == tag("ACCESSORPROPERTY_TAG")
   assert size_of(acc) == idx("ACCESSORPROPERTY_SIZE")
   assert at(acc, "ACCESSORPROPERTY_GET") == dyn(Some(g))
   assert at(acc, "ACCESSORPROPERTY_SET") == dyn(Some(s))
+  assert at(acc, "ACCESSORPROPERTY_ENUMERABLE") == dyn(True)
+  assert at(acc, "ACCESSORPROPERTY_SEQ") == dyn(78)
 }
 
 pub fn step_and_resume_test() {
@@ -972,8 +1052,7 @@ pub fn step_and_resume_test() {
       eval_env: None,
       parked: ParkedOp,
       call_args: [],
-      realm: 0,
-      unit_id: 7,
+      unit: rt_helpers.unit(seeded()),
     )
   assert tag_of(parked) == tag("SUSPENDEDFRAME_TAG")
   assert at(parked, "SUSPENDEDFRAME_TEMPLATE") == dyn("tpl")
@@ -986,7 +1065,7 @@ pub fn step_and_resume_test() {
     )
   assert tag_of(async_generator) == tag("SASYNCGEN_TAG")
   assert element_of(3, dyn(async_generator)) == dyn(parked)
-  let waiting = SAsyncContext(resume: parked, promise: Handle(7))
+  let waiting = SAsyncContext(resume: parked, promise: types.handle_at(7))
   assert tag_of(waiting) == tag("SASYNCCONTEXT_TAG")
   assert element_of(2, dyn(waiting)) == dyn(parked)
   assert tag_of(StepReturn(v)) == tag("STEP_RETURN")
@@ -1102,21 +1181,22 @@ pub fn string_object_kernels_miss_test() {
 
 pub fn bytecode_function_kernels_miss_test() {
   let st = seeded()
-  let flags = FnFlags(..no_flags(), is_constructor: True, is_strict: True)
+  let assert Ok(#(body, scopes)) = parser.parse_script("")
+  let assert Ok(template) = compiler.compile_script(body, scopes)
+  let template = bytecode.FuncTemplate(..template, is_constructor: True)
   let kind =
     BytecodeFn(
-      template: template("tpl"),
+      template:,
       env: env([]),
       home_object: None,
-      flags:,
       fields_init: None,
-      realm: 0,
-      unit_id: 0,
+      unit: rt_helpers.unit(st),
       birth: BirthSettled,
     )
   assert tag_of(kind) == tag("BYTECODEFN_TAG")
   assert size_of(kind) == idx("BYTECODEFN_SIZE")
-  assert at(kind, "BYTECODEFN_TEMPLATE") == dyn(kind.template)
+  assert at(kind, "BYTECODEFN_TEMPLATE") == dyn(template)
+  assert at(kind, "BYTECODEFN_UNIT") == dyn(kind.unit)
   assert at(kind, "BYTECODEFN_BIRTH") == tag("BIRTH_SETTLED")
   let #(fh, st) =
     rt_store.cell_new(
@@ -1188,7 +1268,7 @@ pub fn binop_kind_terms_test() {
 }
 
 pub fn iterator_kinds_test() {
-  let h = Handle(9)
+  let h = object_at(9)
   let it = types.ArrayIterator(target: h, index: 4, kind: types.ArrayIterValues)
   assert tag_of(it) == tag("ARRAYITERATOR_TAG")
   assert size_of(it) == idx("ARRAYITERATOR_SIZE")

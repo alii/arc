@@ -66,11 +66,12 @@ pub fn within_budget(st: Agent, length: Int, k: fn() -> a) -> a {
 
 const cannot_convert = "Cannot convert undefined or null to object"
 
+// and %Array.prototype.values%
 pub fn init(
   st: Agent,
   object_proto: Handle,
   fn_proto: Handle,
-) -> #(BuiltinPair, Agent) {
+) -> #(#(BuiltinPair, JsVal), Agent) {
   let #(proto_methods, st) =
     common.alloc_methods(st, fn_proto, [
       #("join", ArrayN(ArrayPrototypeJoin), 1),
@@ -182,7 +183,7 @@ pub fn init(
       ),
     )
   let st = common.add_species_accessor(st, fn_proto, bt.constructor)
-  #(bt, st)
+  #(#(bt, values_fn), st)
 }
 
 pub fn dispatch(
@@ -363,8 +364,8 @@ fn length_of_properties(
   h: Handle,
   props: PropMap(Property),
 ) -> #(Int, Agent) {
-  case prop_map.get(props, names.length) {
-    Ok(DataProperty(value: len_val, ..)) -> rt_val.to_length(st, len_val)
+  case prop_map.data_value(props, names.length) {
+    Some(len_val) -> rt_val.to_length(st, len_val)
     _ -> {
       rt_abstract_ops.length_of_array_like(st, mk_object(h))
     }

@@ -6,7 +6,7 @@
 
 -include("../arc_rt_layout.hrl").
 
--compile({inline, [key_text/1, value_of/1]}).
+-compile({inline, [key_text/1]}).
 
 -define(GENERAL, 'arc@rt@builtins@json_write').
 -define(IS_FUNCTION_KIND(Kind),
@@ -16,7 +16,7 @@
         (V =:= undefined orelse (tuple_size(V) =:= 3 andalso element(1, V) =:= ?KEY_SYMBOL))).
 %% an object, or what goes to special/7
 -define(IS_HELD(V),
-        ((is_tuple(V) andalso (element(1, V) =:= ?HANDLE_TAG orelse element(1, V) =:= js_bigint))
+        (?IS_HANDLE(V) orelse (is_tuple(V) andalso element(1, V) =:= js_bigint)
          orelse V =:= json_get orelse V =:= js_tdz)).
 
 %% as in limits.gleam
@@ -35,7 +35,8 @@
 -define(NAMES_ALL(Cx), (not is_tuple((Cx)#writer.replacer) orelse
                         element(1, (Cx)#writer.replacer) =/= only)).
 -define(PLAN_KEY(Shape, Line), (case Line of <<>> -> Shape; _ -> [Shape | byte_size(Line)] end)).
--define(PROTO_KEY(Proto), (case Proto of {?SOME, {_, ProtoId}} -> -1 - ProtoId; _ -> none end)).
+%% no shape has the id of an object
+-define(PROTO_KEY(Proto), (case Proto of {?SOME, ProtoId} -> ProtoId; _ -> none end)).
 %% after the value of a member. what has run may have changed the object, and then
 %% the members that are left are read one by one. so are those of a list, as they can
 %% now be inherited
@@ -47,7 +48,7 @@
 %% Acc with what goes before a value: Before, which is a bracket or comma, and the
 %% Name. That is {Text, Key} with the text as it is written, line and colon included,
 %% or for an object without a shape only the key, and for an array the index. For the
-%% whole value Before is root and Name that value
+%% whole value Before is root and Name {root, V}
 -define(OPENED(Acc, Before, Name, Line),
         (case Name of
              _ when is_integer(Name) -> <<Acc/binary, Before, Line/binary>>;
@@ -168,8 +169,8 @@ hexc(N) -> $a + N - 10.
 %% writes a whole value, or nothing for one that is left out
 root(State, Cx, Line, V) when is_binary(Line) ->
     case V of
-        {?HANDLE_TAG, Id} ->
-            object(?CELL(Id, State), Id, Cx, Line, [], <<>>, State, root, V);
+        _ when ?IS_HANDLE(V) ->
+            object(?CELL(V, State), V, Cx, Line, [], <<>>, State, root, {root, V});
         _ when ?IS_HELD(V) -> ?GENERAL:write_root(State, Cx, Line, V);
         _ when ?IS_LEFT_OUT(V) -> {<<>>, State};
         _ -> {lone_scalar(V), State}
@@ -177,10 +178,10 @@ root(State, Cx, Line, V) when is_binary(Line) ->
 
 %% writes an object that has had its toJSON called if it has one. Line starts the line
 %% it is on, and is empty with no gap. Seen has the object itself on top
-walk(State, Cx, Line, Seen, {?HANDLE_TAG, Id} = H, Acc) when is_binary(Acc), is_binary(Line) ->
-    case ?CELL(Id, State) of
+walk(State, Cx, Line, Seen, H, Acc) when is_binary(Acc), is_binary(Line) ->
+    case ?CELL(H, State) of
         Cell when ?IS_SHAPED(Cell) ->
-            {Shape, Offs} = ?HELD_SHAPE(Cell),
+            {Shape, Offs} = {?SHAPE_ID(Cell), ?OFFSETS(Cell)},
             Proto = ?SHAPED_PROTO(Cell),
             case planned(?PLAN_KEY(Shape, Line), Offs, Proto, Cx, Line, State, unknown, none) of
                 special -> ?GENERAL:write_generally(State, Cx, Line, Seen, H, Acc);
@@ -210,7 +211,7 @@ walk(State, Cx, Line, Seen, {?HANDLE_TAG, Id} = H, Acc) when is_binary(Acc), is_
 %% Acc comes back as it was for one that is left out
 object(Cell, Id, Cx, Line, Seen, Acc, #state{plans = Plans, round = Round} = State, Before, Name)
   when ?IS_SHAPED(Cell) ->
-    {Shape, Offs} = ?HELD_SHAPE(Cell),
+    {Shape, Offs} = {?SHAPE_ID(Cell), ?OFFSETS(Cell)},
     Proto = ?SHAPED_PROTO(Cell),
     PlanKey = ?PLAN_KEY(Shape, Line),
     case Plans of
@@ -303,6 +304,13 @@ object({?SOBJECT_TAG, Kind, Proto, Props, Els, _} = Cell, Id, Cx, Line, Seen, Ac
                     object(Cell, Id, Cx, Line, Seen, Acc, State1, Before, Name)
             end
     end;
+%% a function of the program's own without properties
+object({?SCLOSURE_TAG, _, _, _, _} = Cell, _, Cx, Line, Seen, Acc, State, Before, Name) ->
+    case leads_to_json(?PROTO_OF(Cell), State) of
+        true -> special(Cx, Line, Seen, Acc, State, Before, Name);
+        false when is_integer(Name) -> {<<Acc/binary, Before, Line/binary, "null">>, State};
+        false -> {Acc, State}
+    end;
 object(_, _, Cx, Line, Seen, Acc, State, Before, Name) ->
     special(Cx, Line, Seen, Acc, State, Before, Name).
 
@@ -327,7 +335,7 @@ leads_to_json(Proto, #state{st = St, plans = Plans, round = Round}) ->
 
 %% true too when it takes running code to tell
 has_to_json(_, ?NONE, _) -> false;
-has_to_json(Cells, {?SOME, {?HANDLE_TAG, Id}}, Hops) when Hops > 0 ->
+has_to_json(Cells, {?SOME, Id}, Hops) when Hops > 0 ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, Kind, Proto, Props, _, _}
           when not is_map_key(?KEY_ID(?TO_JSON_KEY), Props),
@@ -337,6 +345,7 @@ has_to_json(Cells, {?SOME, {?HANDLE_TAG, Id}}, Hops) when Hops > 0 ->
         Cell when ?IS_SHAPED(Cell), not is_map_key(?KEY_ID(?TO_JSON_KEY), ?OFFSETS(Cell)) ->
             has_to_json(Cells, ?SHAPED_PROTO(Cell), Hops - 1);
         {?SARRAY_TAG, _, Proto} -> has_to_json(Cells, Proto, Hops - 1);
+        {?SCLOSURE_TAG, _, _, _, _} = Cell -> has_to_json(Cells, ?PROTO_OF(Cell), Hops - 1);
         _ -> true
     end;
 has_to_json(_, _, _) -> true.
@@ -401,10 +410,10 @@ values(all, Cell) -> ?SLOT_VALUES(Cell);
 values(Picked, Cell) -> [?SLOT_AT(Cell, Off) || Off <- Picked].
 
 %% for json_write.gleam to go through an object by
-shape_names(#state{st = St} = State, Cx, Line, {?HANDLE_TAG, Id}) when is_binary(Line) ->
+shape_names(#state{st = St} = State, Cx, Line, Id) when is_binary(Line) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         Cell when ?IS_SHAPED(Cell) ->
-            {Shape, Offs} = ?HELD_SHAPE(Cell),
+            {Shape, Offs} = {?SHAPE_ID(Cell), ?OFFSETS(Cell)},
             {Names, _, State1} =
                 planned(?PLAN_KEY(Shape, Line), Offs, ?SHAPED_PROTO(Cell), Cx, Line, State,
                         unknown, none),
@@ -427,7 +436,7 @@ not_own(K, Proto, #state{st = St, round = 0}) ->
 not_own(_, _, _) -> special.
 
 is_inherited(_, ?NONE, _) -> false;
-is_inherited(K, {?SOME, {?HANDLE_TAG, Id}}, Cells) ->
+is_inherited(K, {?SOME, Id}, Cells) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, Kind, Proto, Props, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
             arc_rt_prop_map_ffi:has_key(Props, K) orelse is_inherited(K, Proto, Cells);
@@ -447,37 +456,36 @@ entries(Props, Proto, Cx, State) ->
     end.
 
 picked_entry(K, Props, Proto, State) ->
-    case arc_rt_prop_map_ffi:get(Props, K) of
-        {ok, P} -> {0, K, value_of(P)};
-        {error, nil} -> not_own(K, Proto, State)
+    case arc_rt_prop_map_ffi:data_value(Props, K) of
+        {?SOME, V} -> {0, K, V};
+        ?NONE ->
+            case arc_rt_prop_map_ffi:has_key(Props, K) of
+                true -> {0, K, json_get};
+                false -> not_own(K, Proto, State)
+            end
     end.
 
-%% most entries are names in the slot of their own id
--define(KEY_AT(Slot, Entry),
-        (case Entry of
-             {Text, _} when Slot >= 0, Slot band 1 =:= 0 -> {?KEY_NAMED, Slot, Text};
-             _ -> arc_rt_prop_map_ffi:key_at(Slot, Entry)
-         end)).
-
-%% Indices come first, so their places are below 0
-plain_entries([{Slot, Entry} | Rest]) ->
-    P = element(2, Entry),
-    case element(?DATAPROPERTY_ENUMERABLE, P) of
+%% Indices come first, so their places are below 0. json_get for a getter, which is
+%% no value and so goes to special/7
+plain_entries([{_, {?MOVED, Id, _, Entry}} | Rest]) -> plain_entries([{Id, Entry} | Rest]);
+plain_entries([{Slot, _} | Rest]) when ?IS_PRIVATE_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
+    plain_entries(Rest);
+plain_entries([{Slot, {Text, V, Meta}} | Rest]) ->
+    if
+        not ?IS_ENUMERABLE(Meta) -> plain_entries(Rest);
+        Slot >= 0 -> [{?META_SEQ(Meta), {?KEY_NAMED, Slot, Text}, V} | plain_entries(Rest)];
         true ->
-            case ?KEY_AT(Slot, Entry) of
-                {?KEY_INDEX, I} = K ->
-                    [{I - 16#100000000, K, value_of(P)} | plain_entries(Rest)];
-                {?KEY_NAMED, _, _} = K ->
-                    [{element(?DATAPROPERTY_SEQ, P), K, value_of(P)} | plain_entries(Rest)];
-                _ -> plain_entries(Rest)
-            end;
-        false -> plain_entries(Rest)
+            I = -1 - Slot,
+            [{I - 16#100000000, {?KEY_INDEX, I}, V} | plain_entries(Rest)]
     end;
+plain_entries([{_, {_, {?ACCESSORPROPERTY_TAG, _, _, false, _, _}}} | Rest]) -> plain_entries(Rest);
+plain_entries([{Slot, {Text, {?ACCESSORPROPERTY_TAG, _, _, _, _, Seq}}} | Rest]) ->
+    Entry = case Slot >= 0 of
+        true -> {Seq, {?KEY_NAMED, Slot, Text}, json_get};
+        false -> {-1 - Slot - 16#100000000, {?KEY_INDEX, -1 - Slot}, json_get}
+    end,
+    [Entry | plain_entries(Rest)];
 plain_entries([]) -> [].
-
-%% json_get for a getter, which is no value and so goes to special/7
-value_of(P) when element(1, P) =:= ?DATAPROPERTY_TAG -> element(?DATAPROPERTY_VALUE, P);
-value_of(_) -> json_get.
 
 unshaped(Entries, Cx, Line, Seen, Acc, State) ->
     members([K || {_, K, _} <- Entries], [V || {_, _, V} <- Entries], Cx, deeper(Line, Cx),
@@ -519,8 +527,8 @@ members([Name | Names], [V | Values], Cx, Line, End, Seen, Acc, State, Before, W
     case V of
         _ when ?IS_HELD(V) ->
             {Acc1, State1} = case V of
-                {?HANDLE_TAG, Id} ->
-                    object(?CELL(Id, State), Id, Cx, Line, Seen, Acc, State, Before, Name);
+                _ when ?IS_HANDLE(V) ->
+                    object(?CELL(V, State), V, Cx, Line, Seen, Acc, State, Before, Name);
                 _ -> special(Cx, Line, Seen, Acc, State, Before, Name)
             end,
             true = is_binary(Acc1),
@@ -534,7 +542,7 @@ members([Name | Names], [V | Values], Cx, Line, End, Seen, Acc, State, Before, W
                     members(Names, Values, Cx, Line, End, Seen, Acc1, State2, Before1, Watch1);
                 false ->
                     Left = names_after(Name, Names, Cx),
-                    ?GENERAL:write_members(State1, Cx, Line, Seen, {?HANDLE_TAG, hd(Seen)}, Left,
+                    ?GENERAL:write_members(State1, Cx, Line, Seen, hd(Seen), Left,
                                            <<Before1>>, End, Acc1)
             end;
         _ when ?IS_LEFT_OUT(V) ->
@@ -569,15 +577,15 @@ names_after(Name, Names, #writer{replacer = Replacer}) ->
 %% I is where the next item is
 items([_ | _], _, _, _, _, Acc, #state{st = St}, _, _, _) when byte_size(Acc) > ?MOST_BYTES ->
     ?GENERAL:throw_too_long(St);
-items([V | Items], Cx, Line, End, Seen, Acc, State, Before, I, Watch) when is_integer(V) ->
+items([V | Items], Cx, Line, End, Seen, Acc, State, Before, I, Watch) when ?IS_INT(V) ->
     Acc1 = <<Acc/binary, Before, Line/binary, (integer_to_binary(V))/binary>>,
     items(Items, Cx, Line, End, Seen, Acc1, State, $,, I + 1, Watch);
 items([V | Items], Cx, Line, End, Seen, Acc, State, Before, I, Watch) ->
     case V of
         _ when ?IS_HELD(V) ->
             {Acc1, State1} = case V of
-                {?HANDLE_TAG, Id} ->
-                    object(?CELL(Id, State), Id, Cx, Line, Seen, Acc, State, Before, I);
+                _ when ?IS_HANDLE(V) ->
+                    object(?CELL(V, State), V, Cx, Line, Seen, Acc, State, Before, I);
                 _ -> special(Cx, Line, Seen, Acc, State, Before, I)
             end,
             true = is_binary(Acc1),
@@ -586,7 +594,7 @@ items([V | Items], Cx, Line, End, Seen, Acc, State, Before, I, Watch) ->
                     {Watch1, State2} = tidied(Watch, State, State1),
                     items(Items, Cx, Line, End, Seen, Acc1, State2, $,, I + 1, Watch1);
                 false ->
-                    ?GENERAL:write_items(State1, Cx, Line, Seen, {?HANDLE_TAG, hd(Seen)}, I + 1,
+                    ?GENERAL:write_items(State1, Cx, Line, Seen, hd(Seen), I + 1,
                                          I + 1 + length(Items), End, Acc1)
             end;
         _ when ?IS_LEFT_OUT(V) ->
@@ -598,9 +606,9 @@ items([V | Items], Cx, Line, End, Seen, Acc, State, Before, I, Watch) ->
     end;
 items([], _, _, End, _, Acc, State, _, _, _) -> {<<Acc/binary, End/binary>>, State}.
 
-special(Cx, Line, _, _, State, root, V) -> ?GENERAL:write_root(State, Cx, Line, V);
+special(Cx, Line, _, _, State, root, {root, V}) -> ?GENERAL:write_root(State, Cx, Line, V);
 special(Cx, Line, Seen, Acc, State, Before, Name) ->
-    ?GENERAL:write_property(State, Cx, Line, Seen, {?HANDLE_TAG, hd(Seen)}, Name, <<Before>>, Acc).
+    ?GENERAL:write_property(State, Cx, Line, Seen, hd(Seen), Name, <<Before>>, Acc).
 
 %% Seen with one more object. it holds the objects being written, the last one first.
 %% a few are quicker to look through as a list, but not many
@@ -614,7 +622,7 @@ entered(Id, Name, Seen, State) ->
     [Id | Seen].
 
 %% the same for an object that its holder need not hold, as toJSON may have made it
-entered_as(State, Seen, {?HANDLE_TAG, Id}, Name) ->
+entered_as(State, Seen, Id, Name) ->
     case entered(Id, Name, Seen, State) of
         [_ | In] = Seen1 when is_map(In) -> Seen1;
         _ -> [Id, {Id, Name} | Seen]
@@ -633,15 +641,14 @@ circular(Id, Name, In, #state{st = St}) ->
     {From, _} = maps:get(Id, In),
     Circle = lists:sort([{Depth, I, N} || {I, {Depth, N}} <- maps:to_list(In), Depth >= From]),
     Visits = visits(Circle, none, element(?AGENT_CELLS, St)),
-    ?GENERAL:throw_circular(St, Visits, key_of(Name), {?HANDLE_TAG, Id}).
+    ?GENERAL:throw_circular(St, Visits, key_of(Name), Id).
 
 visits([{_, Id, Name} | Circle], Holder, Cells) ->
-    V = {?HANDLE_TAG, Id},
     Key = case Name of
-        none -> held_as(V, Holder, Cells);
+        none -> held_as(Id, Holder, Cells);
         _ -> key_of(Name)
     end,
-    [{visit, Key, V} | visits(Circle, Id, Cells)];
+    [{visit, Key, Id} | visits(Circle, Id, Cells)];
 visits([], _, _) -> [].
 
 held_as(_, none, _) -> arc_bytecode_key_ffi:named(<<>>);

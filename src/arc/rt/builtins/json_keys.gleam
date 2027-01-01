@@ -8,8 +8,8 @@ import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type ShapeOffsets, Ordinary, SObject,
-  SShapedObject, mk_object, mk_undefined,
+  type Agent, type Handle, type JsVal, Ordinary, SObject, SShapedObject,
+  mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/option.{None}
@@ -26,7 +26,7 @@ pub fn get(st: Agent, holder: Handle, pk: PropertyKey) -> #(JsVal, Agent) {
 pub fn enumerable(st: Agent, h: Handle) -> #(List(PropertyKey), Agent) {
   case rt_store.cell_get(st, h) {
     // shaped slots are all plain enumerable data
-    SShapedObject(shape:, ..) -> #(shaped_keys(shape.1), st)
+    SShapedObject(shape:, ..) -> #(shaped_keys(shape), st)
     SObject(kind: Ordinary, props:, elements: types.NoElements, ..) -> #(
       plain_enumerable_keys(props),
       st,
@@ -36,7 +36,7 @@ pub fn enumerable(st: Agent, h: Handle) -> #(List(PropertyKey), Agent) {
 }
 
 @external(erlang, "arc_rt_json_ffi", "shaped_keys")
-fn shaped_keys(offsets: ShapeOffsets) -> List(PropertyKey)
+fn shaped_keys(shape: types.HeldShape) -> List(PropertyKey)
 
 @external(erlang, "arc_rt_json_ffi", "plain_enumerable_keys")
 fn plain_enumerable_keys(props: PropMap(types.Property)) -> List(PropertyKey)

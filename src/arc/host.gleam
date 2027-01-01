@@ -303,7 +303,7 @@ pub fn resume(
     Stale -> #(StaleTicket, ctx)
     Spent -> #(AlreadySettled, ctx)
     Live -> {
-      let st = rt_gc.release_roots(ctx.agent, [root.id])
+      let st = rt_gc.release_roots(ctx.agent, [root])
       let st = rt_store.cell_free(st, root)
       let settle = fn(st) {
         case outcome {
