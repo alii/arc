@@ -261,3 +261,11 @@ pub fn searching_backwards_test() {
   assert_linear(text_of_n <> search)
   assert_linear("let text = 'word and '.repeat(n / 9);" <> search)
 }
+
+pub fn listing_what_a_proxy_has_test() {
+  assert_linear(
+    "const o = {}; for (let i = 0; i < n; i++) o['k' + i] = i;
+     const ownKeys = t => Reflect.ownKeys(t);
+     Object.keys(new Proxy(o, { ownKeys })); Object.keys(new Proxy(Object.freeze(o), { ownKeys }))",
+  )
+}

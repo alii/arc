@@ -12,6 +12,7 @@ import arc/rt/types.{
 import arc/rt/val as rt_val
 import gleam/int
 import gleam/list
+import gleam/option.{None, Some}
 
 // §7.3.2 get for an index, own dense elements first
 pub fn get_index(st: Agent, this: JsVal, idx: Int) -> #(JsVal, Agent) {
@@ -69,29 +70,21 @@ pub fn relative_index(
   }
 }
 
-type ArgList {
-  DenseArgs(List(JsVal))
-  Miss
-}
-
-@external(erlang, "arc_rt_elements_ffi", "arg_list")
-fn arg_list(st: Agent, arr: JsVal) -> ArgList
-
 // §7.3.20 createlistfromarraylike
 pub fn create_list_from_array_like(
   st: Agent,
   arr: JsVal,
 ) -> #(List(JsVal), Agent) {
-  case arg_list(st, arr), classify(arr) {
-    DenseArgs(args), _ -> #(args, st)
-    Miss, KHandle(h) -> {
+  case elements.arg_list(st, arr), classify(arr) {
+    Some(args), _ -> #(args, st)
+    None, KHandle(h) -> {
       let #(len, st) = case rt_store.cell_get(st, h) {
         SObject(kind: ArrayObj(length:), ..) -> #(length, st)
         _ -> length_of_array_like(st, arr)
       }
       collect_array_like(st, arr, 0, len, [])
     }
-    Miss, _ ->
+    None, _ ->
       rt_val.throw_type_error(
         st,
         "CreateListFromArrayLike called on non-object",

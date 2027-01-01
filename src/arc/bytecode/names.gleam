@@ -12,6 +12,8 @@ import arc/bytecode/symbol.{
 
 pub const add = Named(92_639_634, "add")
 
+pub const apply = Named(6_072_039_485_926, "apply")
+
 pub const calendar = Named(2_876_788_806_590_922, "calendar")
 
 pub const callee = Named(1_562_980_234_925_462, "callee")
@@ -20,7 +22,13 @@ pub const cause = Named(6_105_393_909_142, "cause")
 
 pub const configurable = Named(235_373_970_354_751_756, "configurable")
 
+pub const construct = Named(112_303_790_491_526_098, "construct")
+
 pub const constructor = Named(194_569_011_983_933_316, "constructor")
+
+pub const define_property = Named(83_510_746_034_852_200, "defineProperty")
+
+pub const delete_property = Named(52_596_263_003_064_676, "deleteProperty")
 
 pub const done = Named(23_919_966_614, "done")
 
@@ -36,15 +44,22 @@ pub const flags = Named(6_157_666_459_086, "flags")
 
 pub const get = Named(94_213_586, "get")
 
+pub const get_own_property_descriptor =
+  Named(471_225_987_528_501_664, "getOwnPropertyDescriptor")
+
+pub const get_prototype_of = Named(203_285_045_288_459_324, "getPrototypeOf")
+
 pub const groups = Named(1_580_864_682_443_214, "groups")
 
 pub const has = Named(94_471_630, "has")
 
 pub const index = Named(6_209_341_068_770, "index")
 
+pub const infinity = Named(2_422_939_880_944_870, "Infinity")
+
 pub const input = Named(6_209_344_230_866, "input")
 
-pub const infinity = Named(2_422_939_880_944_870, "Infinity")
+pub const is_extensible = Named(425_328_180_562_247_308, "isExtensible")
 
 pub const iterator = Named(2_987_535_397_367_754, "iterator")
 
@@ -74,9 +89,13 @@ pub const next = Named(24_588_444_114, "next")
 
 pub const offset = Named(1_615_842_291_586_514, "offset")
 
+pub const own_keys = Named(413_730_528_191_440_334, "ownKeys")
+
 pub const padding = Named(414_759_500_955_105_694, "padding")
 
 pub const plain_time = Named(126_884_095_925_579_158, "plainTime")
+
+pub const prevent_extensions = Named(21_778_483_328_397_052, "preventExtensions")
 
 pub const proto = Named(107_519_261_014_744_958, "__proto__")
 
@@ -93,6 +112,8 @@ pub const resolve = Named(417_029_151_391_865_238, "resolve")
 pub const return = Named(1_629_020_191_312_314, "return")
 
 pub const set = Named(97_359_314, "set")
+
+pub const set_prototype_of = Named(172_274_340_107_510_156, "setPrototypeOf")
 
 pub const size = Named(24_925_038_998, "size")
 
@@ -124,11 +145,15 @@ pub const writable = Named(3_233_293_559_966_870, "writable")
 
 pub const all: List(PropertyKey) = [
   add,
+  apply,
   calendar,
   callee,
   cause,
   configurable,
+  construct,
   constructor,
+  define_property,
+  delete_property,
   done,
   empty,
   enumerable,
@@ -136,11 +161,14 @@ pub const all: List(PropertyKey) = [
   exec,
   flags,
   get,
+  get_own_property_descriptor,
+  get_prototype_of,
   groups,
   has,
   index,
-  input,
   infinity,
+  input,
+  is_extensible,
   iterator,
   join,
   keys,
@@ -155,8 +183,10 @@ pub const all: List(PropertyKey) = [
   neg_infinity,
   next,
   offset,
+  own_keys,
   padding,
   plain_time,
+  prevent_extensions,
   proto,
   prototype,
   raw,
@@ -165,6 +195,7 @@ pub const all: List(PropertyKey) = [
   resolve,
   return,
   set,
+  set_prototype_of,
   size,
   source,
   stack,
