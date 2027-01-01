@@ -1,5 +1,5 @@
 -module(arc_rt_layout_root_ffi).
--export([idx/1, tag/1, element_of/2, size_of/1, slots/1,
+-export([idx/1, tag/1, element_of/2, size_of/1,
          compiled_fn_parts/1, direct_entry/3, is_plain_fn/1, plain_property/2,
          slot_at/2, slot_set/3, frame/4, is_js_number/1, is_inf/1, is_str/1,
          is_nullish/1, elem_at/2, elem_write_grow/3, native_token/1,
@@ -52,18 +52,22 @@ idx(<<"HANDLE_ID">>) -> ?HANDLE_ID;
 idx(<<"SOBJECT_KIND">>) -> ?SOBJECT_KIND;
 idx(<<"SOBJECT_PROTO">>) -> ?SOBJECT_PROTO;
 idx(<<"SOBJECT_PROPS">>) -> ?SOBJECT_PROPS;
-idx(<<"SOBJECT_SYMBOL_PROPS">>) -> ?SOBJECT_SYMBOL_PROPS;
 idx(<<"SOBJECT_ELEMENTS">>) -> ?SOBJECT_ELEMENTS;
 idx(<<"SOBJECT_EXTENSIBLE">>) -> ?SOBJECT_EXTENSIBLE;
 idx(<<"SOBJECT_SIZE">>) -> ?SOBJECT_SIZE;
-idx(<<"SSHAPEDOBJECT_SHAPE_ID">>) -> ?SSHAPEDOBJECT_SHAPE_ID;
+idx(<<"SARRAY_ITEMS">>) -> ?SARRAY_ITEMS;
+idx(<<"SARRAY_PROTO">>) -> ?SARRAY_PROTO;
+idx(<<"SARRAY_SIZE">>) -> ?SARRAY_SIZE;
+idx(<<"SSHAPEDOBJECT_SHAPE">>) -> ?SSHAPEDOBJECT_SHAPE;
 idx(<<"SSHAPEDOBJECT_PROTO">>) -> ?SSHAPEDOBJECT_PROTO;
 idx(<<"SSHAPEDOBJECT_SLOTS">>) -> ?SSHAPEDOBJECT_SLOTS;
-idx(<<"SSHAPEDOBJECT_OFFSETS">>) -> ?SSHAPEDOBJECT_OFFSETS;
 idx(<<"SSHAPEDOBJECT_SIZE">>) -> ?SSHAPEDOBJECT_SIZE;
 idx(<<"SHAPE_SLOT_COUNT">>) -> ?SHAPE_SLOT_COUNT;
-idx(<<"SHAPE_OFFSETS">>) -> ?SHAPE_OFFSETS;
+idx(<<"SHAPE_HELD">>) -> ?SHAPE_HELD;
 idx(<<"SHAPE_TRANSITIONS">>) -> ?SHAPE_TRANSITIONS;
+idx(<<"SHAPE_KEYS">>) -> ?SHAPE_KEYS;
+idx(<<"SHAPE_COPIES">>) -> ?SHAPE_COPIES;
+idx(<<"SHAPE_NAMES">>) -> ?SHAPE_NAMES;
 idx(<<"SHAPE_SIZE">>) -> ?SHAPE_SIZE;
 idx(<<"COMPILEDFN_CODE">>) -> ?COMPILEDFN_CODE;
 idx(<<"COMPILEDFN_HOME_OBJECT">>) -> ?COMPILEDFN_HOME_OBJECT;
@@ -115,10 +119,10 @@ idx(<<"ACCESSORPROPERTY_GET">>) -> ?ACCESSORPROPERTY_GET;
 idx(<<"ACCESSORPROPERTY_SET">>) -> ?ACCESSORPROPERTY_SET;
 idx(<<"ACCESSORPROPERTY_SIZE">>) -> ?ACCESSORPROPERTY_SIZE;
 idx(<<"LEXICAL_GLOBAL_VALUE">>) -> ?LEXICAL_GLOBAL_VALUE;
-idx(<<"CELL_PROTO">>) -> ?CELL_PROTO;
 idx(<<"MAX_ARRAY_INDEX">>) -> ?MAX_ARRAY_INDEX;
 idx(<<"MAX_SAFE_INT">>) -> ?MAX_SAFE_INT;
 idx(<<"MAX_DENSE_INDEX">>) -> ?MAX_DENSE_INDEX;
+idx(<<"MAX_STRING_BYTES">>) -> ?MAX_STRING_BYTES;
 idx(<<"MAX_GAP">>) -> ?MAX_GAP;
 idx(<<"MAX_SHAPE_SLOTS">>) -> ?MAX_SHAPE_SLOTS;
 idx(<<"SHAPES_TO_SPARE">>) -> ?SHAPES_TO_SPARE;
@@ -127,6 +131,9 @@ idx(<<"NESTED_ROOM">>) -> ?NESTED_ROOM;
 idx(<<"AGENT_CALLEES">>) -> ?AGENT_CALLEES;
 idx(<<"AGENT_GLOBALS">>) -> ?AGENT_GLOBALS;
 idx(<<"STORE_OPS">>) -> ?STORE_OPS;
+idx(<<"STORE_MICROTASKS">>) -> ?STORE_MICROTASKS;
+idx(<<"STOREMETA_ASYNC_CONTEXT">>) -> ?STOREMETA_ASYNC_CONTEXT;
+idx(<<"REALM_PROMISE">>) -> ?REALM_PROMISE;
 idx(<<"REALM_LEXICAL_GLOBALS">>) -> ?REALM_LEXICAL_GLOBALS;
 idx(<<"REALM_SHARED">>) -> ?REALM_SHARED;
 idx(<<"REALMSHARED_OBJECT_PROTO">>) -> ?REALMSHARED_OBJECT_PROTO;
@@ -162,6 +169,7 @@ tag(<<"HANDLE_TAG">>) -> ?HANDLE_TAG;
 tag(<<"STR_TAG">>) -> ?STR_TAG;
 tag(<<"SBOX_TAG">>) -> ?SBOX_TAG;
 tag(<<"SOBJECT_TAG">>) -> ?SOBJECT_TAG;
+tag(<<"SARRAY_TAG">>) -> ?SARRAY_TAG;
 tag(<<"SSHAPEDOBJECT_TAG">>) -> ?SSHAPEDOBJECT_TAG;
 tag(<<"SHAPE_TAG">>) -> ?SHAPE_TAG;
 tag(<<"STEP_RETURN">>) -> ?STEP_RETURN;
@@ -219,8 +227,9 @@ tag(<<"ACCESSORPROPERTY_TAG">>) -> ?ACCESSORPROPERTY_TAG;
 tag(<<"KEY_NAMED">>) -> ?KEY_NAMED;
 tag(<<"KEY_INDEX">>) -> ?KEY_INDEX;
 tag(<<"KEY_PRIVATE">>) -> ?KEY_PRIVATE;
-tag(<<"STRINGKEY_TAG">>) -> ?STRINGKEY_TAG;
-tag(<<"SYMBOLKEY_TAG">>) -> ?SYMBOLKEY_TAG;
+tag(<<"KEY_PRIVATE_METHOD">>) -> ?KEY_PRIVATE_METHOD;
+tag(<<"KEY_SYMBOL">>) -> ?KEY_SYMBOL;
+tag(<<"SYMBOL_HAS_INSTANCE">>) -> ?SYMBOL_HAS_INSTANCE;
 tag(<<"ELEMS_NONE">>) -> ?ELEMS_NONE;
 tag(<<"FROZEN">>) -> ?FROZEN;
 tag(<<"ELEMS_DENSE">>) -> ?ELEMS_DENSE;
@@ -261,6 +270,7 @@ tag(<<"INDEX_KEY">>) -> ?INDEX_KEY;
 tag(<<"INPUT_KEY">>) -> ?INPUT_KEY;
 tag(<<"GROUPS_KEY">>) -> ?GROUPS_KEY;
 tag(<<"SYMBOL_ITERATOR">>) -> ?SYMBOL_ITERATOR;
+tag(<<"SYMBOL_IS_CONCAT_SPREADABLE">>) -> ?SYMBOL_IS_CONCAT_SPREADABLE;
 tag(<<"SYMBOL_SPECIES">>) -> ?SYMBOL_SPECIES;
 tag(<<"IC_READ">>) -> ?IC_READ;
 tag(<<"IC_CALL">>) -> ?IC_CALL;
@@ -273,6 +283,12 @@ tag(<<"ICOWN_TAG">>) -> ?ICOWN_TAG;
 tag(<<"ICPRIM_TAG">>) -> ?ICPRIM_TAG;
 tag(<<"FUNCTEMPLATE_TAG">>) -> ?FUNCTEMPLATE_TAG;
 tag(<<"PROMISEOBJ_TAG">>) -> ?PROMISEOBJ_TAG;
+tag(<<"PROMISEPENDING_TAG">>) -> ?PROMISEPENDING_TAG;
+tag(<<"PROMISEFULFILLED_TAG">>) -> ?PROMISEFULFILLED_TAG;
+tag(<<"PROMISEREACTION_TAG">>) -> ?PROMISEREACTION_TAG;
+tag(<<"REACTIONJOB_TAG">>) -> ?REACTIONJOB_TAG;
+tag(<<"IDENTITY_PASS_THROUGH">>) -> ?IDENTITY_PASS_THROUGH;
+tag(<<"THROWER_PASS_THROUGH">>) -> ?THROWER_PASS_THROUGH;
 tag(<<"ARRAYBUFFEROBJ_TAG">>) -> ?ARRAYBUFFEROBJ_TAG.
 
 -define(FIELDS(Header, Record), {<<Header>>, {Record, record_info(fields, Record)}}).
@@ -308,7 +324,6 @@ element_of(N, T) -> element(N, T).
 size_of(T) when is_tuple(T) -> tuple_size(T);
 size_of(_) -> 0.
 
-slots(L) -> list_to_tuple(L).
 
 compiled_fn_parts(?COMPILEDFN(Code, Home, Flags, FieldsInit, DirectEntry)) ->
     {Code, Home, Flags, FieldsInit, DirectEntry}.

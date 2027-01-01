@@ -24,8 +24,8 @@ import arc/rt/types.{
   BooleanObj, JFloat, JInt, JNan, JNegInf, JPosInf, JsonIsRawJson, JsonN,
   JsonParse, JsonRawJson, JsonStringify, KBig, KBool, KHandle, KNull, KNum, KStr,
   KSym, KUndef, NumberObj, Ordinary, RawJsonObj, SObject, SShapedObject,
-  StringKey, StringObj, classify, mk_bool, mk_null, mk_number, mk_object,
-  mk_string, mk_undefined, plain_object,
+  StringObj, classify, mk_bool, mk_null, mk_number, mk_object, mk_string,
+  mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -380,7 +380,6 @@ fn json_raw_json(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
             kind: RawJsonObj(raw: json_text),
             proto: None,
             props: prop_map.from_list([#(names.raw_json, prop)]),
-            symbol_props: [],
             elements: types.NoElements,
             extensible: integrity.False,
           ),
@@ -534,7 +533,7 @@ fn inherited_data(
 ) -> Option(JsVal) {
   use h <- option.then(from)
   case
-    rt_obj.ordinary_own_property(st, h, StringKey(named(name))),
+    rt_obj.ordinary_own_property(st, h, named(name)),
     rt_obj.as_sobject(rt_store.cell_get(st, h))
   {
     Some(types.DataProperty(value:, ..)), _ -> Some(value)
@@ -615,7 +614,7 @@ fn collect_property_list(
   case k >= len {
     True -> #(list.reverse(acc), st)
     False -> {
-      let #(v, st) = rt_obj.get_prop(st, mk_object(h), StringKey(key.index(k)))
+      let #(v, st) = rt_obj.get_prop(st, mk_object(h), key.index(k))
       let #(item, st) = replacer_item(st, v)
       case item {
         Some(s) ->

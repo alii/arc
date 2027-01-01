@@ -185,8 +185,14 @@ pub fn class_scope_finalize(
       static_methods,
       static_part,
     ])
-  scope_builder.set_children(scopes, ids.class_id, ordered)
-  |> scope_builder.enter(ids.class_id)
+  let scopes =
+    scope_builder.set_children(scopes, ids.class_id, ordered)
+    |> scope_builder.enter(ids.class_id)
+  list.fold(
+    ast_util.class_private_names(elements),
+    scopes,
+    scope_builder.set_on_entry,
+  )
 }
 
 type MethodScopeBuckets {

@@ -1,12 +1,14 @@
 -module(arc_rt_store_ffi).
--export([throw/2, is_handle/1, as_object_key/1,
-         cell_get/2, cell_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
-         global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_offsets/0,
+-export([throw/2, is_handle/1,
+         cell_get/2, opened/1, cell_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
+         global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0,
          shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0,
          weighed/2]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
+
+-compile({inline, [opened/1, compact_shaped/1, made/2, put_cell/3]}).
 
 %% in words
 -define(ROOM, 46422).
@@ -15,25 +17,65 @@
 
 cell_get(St, {?HANDLE_TAG, Id}) ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, _, _, _, _, _} = Cell -> Cell;
         ?STORE_FREE_CELL -> dangling(<<"cell_get">>);
-        Cell -> Cell
+        Cell -> opened(Cell)
     end.
 
-cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
-    Id = element(?AGENT_NEXT_ID, St),
-    St1 = ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell),
-    case Cell of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, Els, _} when Len > 64, ?IS_DENSE(Els) ->
-            {{?HANDLE_TAG, Id}, weighed(St1, Len)};
-        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {bytes, Bytes, _}}, _, _, _, _, _} ->
-            {{?HANDLE_TAG, Id}, weighed(St1, byte_size(Bytes) bsr 3)};
-        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {chunked, _, Size, _}}, _, _, _, _, _} ->
-            {{?HANDLE_TAG, Id}, weighed(St1, Size bsr 3)};
-        {?SOBJECT_TAG, {Tag, Table}, _, _, _, _, _}
-          when ?IS_TABLE(Tag), element(?ORDERED_NEXT_SEQ, Table) > 0 ->
-            {{?HANDLE_TAG, Id}, weighed(St1, element(?ORDERED_NEXT_SEQ, Table) bsl 2)};
-        _ -> {{?HANDLE_TAG, Id}, St1}
+%% a cell as most code wants it
+opened(Cell) when ?IS_SHAPED(Cell) ->
+    {?SSHAPEDOBJECT_TAG, ?HELD_SHAPE(Cell), ?SHAPED_PROTO(Cell), Cell};
+opened({?SARRAY_TAG, {}, Proto}) ->
+    {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, Proto, #{}, ?ELEMS_NONE, true};
+opened({?SARRAY_TAG, Items, Proto}) ->
+    {?SOBJECT_TAG, {?ARRAYOBJ_TAG, ?ITEM_COUNT(Items)}, Proto, #{}, {?ELEMS_DENSE, Items}, true};
+opened(Cell) -> Cell.
+
+%% and as the heap keeps it
+compact_shaped({_, Shape, Proto, Slots}) ->
+    case Slots of
+        _ when ?HELD_SHAPE(Slots) =:= Shape, ?SHAPED_PROTO(Slots) =:= Proto -> Slots;
+        _ -> setelement(1, setelement(2, Slots, Proto), Shape)
     end.
+
+compact_array({?SOBJECT_TAG, {_, Len}, Proto, Props, Els, true} = Cell) when Props =:= #{} ->
+    case Els of
+        {?ELEMS_DENSE, {?VEC_TAG, Len, _, _, _, _} = Items} -> {?SARRAY_TAG, Items, Proto};
+        {?ELEMS_DENSE, Items} when element(1, Items) =/= ?VEC_TAG, tuple_size(Items) =:= Len ->
+            {?SARRAY_TAG, Items, Proto};
+        ?ELEMS_NONE when Len =:= 0 -> {?SARRAY_TAG, {}, Proto};
+        _ -> Cell
+    end;
+compact_array(Cell) -> Cell.
+
+cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
+    case Cell of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, Els, _} ->
+            {Made, St1} = made(St, compact_array(Cell)),
+            case Len > 64 of
+                true when ?IS_DENSE(Els) -> {Made, weighed(St1, Len)};
+                _ -> {Made, St1}
+            end;
+        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {bytes, Bytes, _}}, _, _, _, _} ->
+            {Made, St1} = made(St, Cell),
+            {Made, weighed(St1, byte_size(Bytes) bsr 3)};
+        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {chunked, _, Size, _}}, _, _, _, _} ->
+            {Made, St1} = made(St, Cell),
+            {Made, weighed(St1, Size bsr 3)};
+        {?SOBJECT_TAG, {Tag, Table}, _, _, _, _}
+          when ?IS_TABLE(Tag), element(?ORDERED_NEXT_SEQ, Table) > 0 ->
+            {Made, St1} = made(St, Cell),
+            {Made, weighed(St1, element(?ORDERED_NEXT_SEQ, Table) bsl 2)};
+        {?SSHAPEDOBJECT_TAG, _, _, _} -> made(St, compact_shaped(Cell));
+        {?SARRAY_TAG, {?VEC_TAG, Len, _, _, _, _}, _} when Len > 64 ->
+            {Made, St1} = made(St, Cell),
+            {Made, weighed(St1, Len)};
+        _ -> made(St, Cell)
+    end.
+
+made(St, Cell) ->
+    Id = element(?AGENT_NEXT_ID, St),
+    {{?HANDLE_TAG, Id}, ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell)}.
 
 weighed(St, Elements) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_GC_AT, St,
@@ -164,29 +206,42 @@ make_room(Held, Room) ->
 
 new_iter_result(St, V, Done) -> cell_new(St, ?ITER_RESULT(St, V, Done)).
 
-iter_result_offsets() -> ?ITER_RESULT_OFFSETS.
+iter_result_shape() -> ?ITER_RESULT_HELD.
 
 %% drops whatever was remembered of the cell as it stood
 cell_set(St, {?HANDLE_TAG, Id}, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
-    St1 = with_cells(St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))),
     Store = element(?AGENT_STORE, St),
     case Cell of
-        {?SOBJECT_TAG, ?GLOBALOBJ, _, _, _, _, _} -> global_written(forget(St1, Store, Id));
-        {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _, _} -> watched_written(forget(St1, Store, Id), Id);
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, Els, _} when Len > 64, ?IS_DENSE(Els) ->
+        {?SOBJECT_TAG, ?GLOBALOBJ, _, _, _, _} ->
+            global_written(forget(put_cell(St, Id, Cell), Store, Id));
+        {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _} ->
+            watched_written(forget(put_cell(St, Id, Cell), Store, Id), Id);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, Els, _} ->
+            St1 = put_cell(St, Id, compact_array(Cell)),
+            case Len > 64 of
+                true when ?IS_DENSE(Els) -> forget(array_grown(St, St1, Id, Len), Store, Id);
+                _ -> forget(St1, Store, Id)
+            end;
+        {?SOBJECT_TAG, {Tag, Table}, _, _, _, _} when ?IS_TABLE(Tag) ->
+            St1 = put_cell(St, Id, Cell),
             St2 = case arena_get(Id, element(?AGENT_CELLS, St)) of
-                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Was}, _, _, _, Els1, _} when ?IS_DENSE(Els1) ->
-                    weighed(St1, max(Len - Was, 0));
-                _ -> weighed(St1, Len)
-            end,
-            forget(St2, Store, Id);
-        {?SOBJECT_TAG, {Tag, Table}, _, _, _, _, _} when ?IS_TABLE(Tag) ->
-            St2 = case arena_get(Id, element(?AGENT_CELLS, St)) of
-                {?SOBJECT_TAG, {Tag, Was}, _, _, _, _, _} -> ?TABLE_GROWN(St1, Was, Table);
+                {?SOBJECT_TAG, {Tag, Was}, _, _, _, _} -> ?TABLE_GROWN(St1, Was, Table);
                 _ -> St1
             end,
             forget(St2, Store, Id);
-        _ -> forget(St1, Store, Id)
+        {?SSHAPEDOBJECT_TAG, _, _, _} ->
+            forget(put_cell(St, Id, compact_shaped(Cell)), Store, Id);
+        _ -> forget(put_cell(St, Id, Cell), Store, Id)
+    end.
+
+put_cell(St, Id, Cell) ->
+    with_cells(St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).
+
+array_grown(St, St1, Id, Len) ->
+    case opened(arena_get(Id, element(?AGENT_CELLS, St))) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Was}, _, _, Els, _} when ?IS_DENSE(Els) ->
+            weighed(St1, max(Len - Was, 0));
+        _ -> weighed(St1, Len)
     end.
 
 forget(St, Store, Id)
@@ -222,13 +277,14 @@ watched(Id, St) when tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
     Cell = arena_get(Id, Cells),
     case Cell of
-        {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _, _} -> St;
+        {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _} -> St;
         _ ->
             Was = case Cell of
-                {?SSHAPEDOBJECT_TAG, Shape, _, _, Offs} -> {Shape, Offs};
+                _ when ?IS_SHAPED(Cell) -> ?HELD_SHAPE(Cell);
                 _ -> none
             end,
-            Cell1 = setelement(?SOBJECT_KIND, 'arc@rt@obj':as_sobject(Cell), ?WATCHEDOBJ),
+            Cell1 = setelement(?SOBJECT_KIND, 'arc@rt@obj':as_sobject(opened(Cell)),
+                               ?WATCHEDOBJ),
             setelement(?AGENT_CALLEES, with_cells(St, arc_rt_arena_ffi:set(Id, Cell1, Cells)),
                        arc_rt_callees_ffi:watch(Id, Was, element(?AGENT_CALLEES, St)))
     end.
@@ -241,7 +297,7 @@ watched_written(St, Id) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_CALLEES,
                with_cells(St, arc_rt_arena_ffi:set(Id, reshaped(Cell, Shape), Cells)), Callees).
 
-reshaped({?SOBJECT_TAG, _, Proto, Props, [], ?ELEMS_NONE, true} = Cell, {Shape, Offs})
+reshaped({?SOBJECT_TAG, _, Proto, Props, ?ELEMS_NONE, true} = Cell, {_, Offs} = Shape)
   when map_size(Props) =:= map_size(Offs) ->
     try
         Slots = [begin
@@ -249,8 +305,7 @@ reshaped({?SOBJECT_TAG, _, Proto, Props, [], ?ELEMS_NONE, true} = Cell, {Shape, 
                      Text = ?KEY_TEXT(K),
                      {Off, V}
                  end || {Id, {K, Off}} <- maps:to_list(Offs)],
-        {?SSHAPEDOBJECT_TAG, Shape, Proto,
-         list_to_tuple([V || {_, V} <- lists:sort(Slots)]), Offs}
+        list_to_tuple([Shape, Proto | [V || {_, V} <- lists:sort(Slots)]])
     catch
         error:{badmatch, _} -> Cell
     end;
@@ -273,10 +328,6 @@ throw(St, V) -> erlang:error(?JS_THROW(St, V)).
 
 is_handle({?HANDLE_TAG, N}) when is_integer(N) -> true;
 is_handle(_) -> false.
-
-as_object_key({?STRINGKEY_TAG, _} = K) -> K;
-as_object_key({?SYMBOLKEY_TAG, _} = K) -> K;
-as_object_key(K) -> {?STRINGKEY_TAG, K}.
 
 %% a box is never a prototype or a global object, so nothing watches this write
 box_set(St, {?HANDLE_TAG, Id}, V) when tuple_size(St) =:= ?AGENT_SIZE ->

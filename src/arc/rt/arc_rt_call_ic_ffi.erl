@@ -102,12 +102,12 @@ call_via_ic(St, Recv = {?HANDLE_TAG, RId}, K, Site, RSite, N, A, B, C) ->
     RCell = arc_rt_arena_ffi:get(RId, Cells),
     case ?STORED(?STORE_ICS, St) of
         #{Site := {?IC_CALL, K, _, Shaped}}
-          when element(1, RCell) =:= ?SSHAPEDOBJECT_TAG ->
+          when ?IS_SHAPED(RCell) ->
             %% shaped ways nest sid then proto id, so there is no tuple key to build
             %% a sid that holds the key itself maps to {offset, callee, kind}
             case Shaped of
-                #{element(?SSHAPEDOBJECT_SHAPE_ID, RCell) := Protos} ->
-                    case element(?SSHAPEDOBJECT_PROTO, RCell) of
+                #{?SHAPE_ID(RCell) := Protos} ->
+                    case ?SHAPED_PROTO(RCell) of
                         {?SOME, {?HANDLE_TAG, PId}} = Proto ->
                             case Protos of
                                 #{PId := {Chain, Fn, Kind}} ->
@@ -197,7 +197,7 @@ call_on_primitive(St, Recv, W, K, Site, RSite, N, A, B, C) ->
 %% another object of the shape may hold another callee
 call_own_slot(St, Cells, RCell, {Off, Fn0, Kind0}, Recv, K, RSite, N, A,
               B, C) ->
-    case ?SLOT_AT(element(?SSHAPEDOBJECT_SLOTS, RCell), Off) of
+    case ?SLOT_AT(RCell, Off) of
         Fn0 -> call_kind(St, Kind0, Fn0, Recv, N, A, B, C);
         Fn = {?HANDLE_TAG, _} ->
             case plain_callee_kind(Cells, Fn) of
@@ -251,7 +251,7 @@ call_kind(St, ?COMPILEDFN(Code, Home, _, _, DirectEntry), Fn, Recv, N, A, B, C) 
                  arg_list(N, A, B, C))
     end;
 call_kind(St, {?NATIVEFN_TAG, Token, _, _, _}, _, Recv, N, A, B, C) ->
-    'arc@rt@builtins':dispatch_native(St, Token, Recv, arg_list(N, A, B, C)).
+    native(St, Token, Recv, arg_list(N, A, B, C)).
 
 %% {hit, Fn, Kind} | miss | stale (chain changed) | spent (own way mismatch)
 ic_probe(Cells, RId, RCell, K, Ways) when element(1, RCell) =:= ?SOBJECT_TAG ->
@@ -262,34 +262,33 @@ ic_probe(Cells, RId, RCell, K, Ways) when element(1, RCell) =:= ?SOBJECT_TAG ->
                 false -> spent
             end;
         _ ->
-            case element(?SOBJECT_PROTO, RCell) of
-                {?SOME, {?HANDLE_TAG, PId}} = Proto ->
-                    case Ways of
-                        #{{?ICPLAIN_TAG, PId} := {Chain, Fn, Kind}} ->
-                            Own = is_map_key(?KEY_ID(K),
-                                             element(?SOBJECT_PROPS, RCell))
-                                orelse not arc_rt_obj_ffi:named_plain(
-                                             element(?SOBJECT_KIND, RCell),
-                                             K),
-                            case Own of
-                                true -> miss;
-                                false ->
-                                    case ic_chain_ok(Cells, Proto, Chain) of
-                                        true -> {hit, Fn, Kind};
-                                        false -> stale
-                                    end
-                            end;
-                        _ -> miss
-                    end;
-                _ -> miss
+            Own = is_map_key(?KEY_ID(K), element(?SOBJECT_PROPS, RCell))
+                orelse not arc_rt_obj_ffi:named_plain(element(?SOBJECT_KIND, RCell), K),
+            case Own of
+                true -> miss;
+                false -> ic_plain(Cells, element(?SOBJECT_PROTO, RCell), Ways)
             end
     end;
+ic_probe(Cells, _, {?SARRAY_TAG, _, Proto}, K, Ways)
+  when ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) ->
+    ic_plain(Cells, Proto, Ways);
 ic_probe(_, _, _, _, _) -> miss.
+
+ic_plain(Cells, {?SOME, {?HANDLE_TAG, PId}} = Proto, Ways) ->
+    case Ways of
+        #{{?ICPLAIN_TAG, PId} := {Chain, Fn, Kind}} ->
+            case ic_chain_ok(Cells, Proto, Chain) of
+                true -> {hit, Fn, Kind};
+                false -> stale
+            end;
+        _ -> miss
+    end;
+ic_plain(_, _, _) -> miss.
 
 ic_chain_ok(_, _, []) -> true;
 ic_chain_ok(Cells, {?SOME, {?HANDLE_TAG, PId}}, [{PId, PCell} | Rest]) ->
     case arc_rt_arena_ffi:get(PId, Cells) of
-        PCell -> ic_chain_ok(Cells, element(?CELL_PROTO, PCell), Rest);
+        PCell -> ic_chain_ok(Cells, ?PROTO_OF(PCell), Rest);
         _ -> false
     end;
 ic_chain_ok(_, _, _) -> false.
@@ -307,28 +306,25 @@ call_via_walk(St, Recv = {?HANDLE_TAG, RId}, RCell, K, Args, Site)
                 true -> {own_named(RCell, K), {Site, ?ICPLAIN_TAG, []}};
                 false -> {own_named(RCell, K), none}
             end;
-        ?SSHAPEDOBJECT_TAG when Site =:= none ->
-            {own_shaped(RCell, K), none};
-        ?SSHAPEDOBJECT_TAG ->
-            {own_shaped(RCell, K),
-             {Site, {ic_shaped, element(?SSHAPEDOBJECT_SHAPE_ID, RCell)}, []}};
+        ?SARRAY_TAG when ?KEY_ID(K) =:= ?KEY_ID(?LENGTH_KEY) -> {miss, none};
+        ?SARRAY_TAG when Site =:= none -> {absent, none};
+        ?SARRAY_TAG -> {absent, {Site, ?ICPLAIN_TAG, []}};
+        {_, _} when Site =:= none -> {own_shaped(RCell, K), none};
+        {Sid, _} -> {own_shaped(RCell, K), {Site, {ic_shaped, Sid}, []}};
         _ -> {miss, none}
     end,
     case Own of
         absent ->
-            walk_proto(St, Cells, element(?CELL_PROTO, RCell), K, Recv,
+            walk_proto(St, Cells, ?PROTO_OF(RCell), K, Recv,
                        Args, Ic);
         miss -> {miss, St};
         V when Ic =/= none, element(1, RCell) =:= ?SOBJECT_TAG ->
             call_found_fill(St, Cells, V, K, Recv, Args,
                             {Site, {?ICOWN_TAG, RId, RCell}, []});
         V when Ic =/= none ->
-            #{?KEY_ID(K) := {_, Off}} = element(?SSHAPEDOBJECT_OFFSETS, RCell),
+            {Shape, #{?KEY_ID(K) := {_, Off}}} = ?HELD_SHAPE(RCell),
             call_found_fill(St, Cells, V, K, Recv, Args,
-                            {Site,
-                             {ic_shaped_own,
-                              element(?SSHAPEDOBJECT_SHAPE_ID, RCell), Off},
-                             []});
+                            {Site, {ic_shaped_own, Shape, Off}, []});
         V -> call_found(St, Cells, V, Recv, Args)
     end;
 call_via_walk(St, _, _, _, _, _) -> {miss, St}.
@@ -343,14 +339,14 @@ walk_chain(St, Cells, Id, K, Recv, Args, Fuel, Ic) ->
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             walk_hop(St, Cells, Id, Cell, own_named(Cell, K), K,
                      Recv, Args, Fuel, Ic);
-        Cell when element(1, Cell) =:= ?SSHAPEDOBJECT_TAG ->
+        Cell when ?IS_SHAPED(Cell) ->
             walk_hop(St, Cells, Id, Cell, own_shaped(Cell, K), K,
                      Recv, Args, Fuel, Ic);
         _ -> {miss, St}
     end.
 
 walk_hop(St, Cells, Id, Cell, absent, K, Recv, Args, Fuel, Ic) ->
-    case element(?CELL_PROTO, Cell) of
+    case ?PROTO_OF(Cell) of
         {?SOME, {?HANDLE_TAG, NId}} ->
             walk_chain(St, Cells, NId, K, Recv, Args, Fuel - 1,
                        ic_hop(Ic, Id, Cell));
@@ -432,8 +428,8 @@ own_named(Cell, K) ->
     end.
 
 own_shaped(RCell, K) ->
-    case element(?SSHAPEDOBJECT_OFFSETS, RCell) of
-        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(element(?SSHAPEDOBJECT_SLOTS, RCell), Off);
+    case ?OFFSETS(RCell) of
+        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(RCell, Off);
         _ -> absent
     end.
 
@@ -464,7 +460,14 @@ call_kind_list(St, ?COMPILEDFN(Code, Home, _, _, DirectEntry), Fn, Recv, Args) -
         _ -> Code(St, ?FRAME(Recv, Fn, home_or_undefined(Home), undefined), Args)
     end;
 call_kind_list(St, {?NATIVEFN_TAG, Token, _, _, _}, _, Recv, Args) ->
-    'arc@rt@builtins':dispatch_native(St, Token, Recv, Args).
+    native(St, Token, Recv, Args).
+
+native(St, {array_n, Which} = Token, Recv, Args) ->
+    case arc_rt_plain_array_ffi:call(Which, St, Recv, Args) of
+        {done, V, St1} -> {V, St1};
+        miss -> 'arc@rt@builtins':dispatch_native(St, Token, Recv, Args)
+    end;
+native(St, Token, Recv, Args) -> 'arc@rt@builtins':dispatch_native(St, Token, Recv, Args).
 
 apply_this(DirectCode, St, Recv, []) -> DirectCode(St, Recv);
 apply_this(DirectCode, St, Recv, [A]) -> DirectCode(St, Recv, A);
@@ -502,7 +505,7 @@ new_direct(St, _, _) -> {miss, St}.
 new_direct_apply(St, Cells, Ctor, ?COMPILEDFN(Code, Home, _, _, DirectEntry), Proto,
                  Args)
   when tuple_size(St) =:= ?AGENT_SIZE ->
-    NewCell = {?SSHAPEDOBJECT_TAG, 0, {?SOME, Proto}, {}, #{}},
+    NewCell = {?RECEIVER_HELD, {?SOME, Proto}},
     NewId = element(?AGENT_NEXT_ID, St),
     St2 = ?ALLOC_CELL(St, Cells, NewId, NewCell),
     NewThis = {?HANDLE_TAG, NewId},

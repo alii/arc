@@ -137,13 +137,12 @@ fn init_function_intrinsic(
     }
     None -> #([#("constructor", ctor_prop)], st)
   }
-  let #(tag_pair, st) = common.string_tag_property(st, name)
+  let #(#(tag_key, tag), st) = common.string_tag_property(st, name)
   let st =
     rt_store.cell_update(st, gfn_proto, fn(cell) {
       let assert SObject(..) = cell
-      SObject(..cell, props: common.named_props(proto_props), symbol_props: [
-        tag_pair,
-      ])
+      let props = common.named_props(proto_props)
+      SObject(..cell, props: prop_map.insert(props, tag_key, tag))
     })
   let st = case generator_proto {
     Some(gp) -> {

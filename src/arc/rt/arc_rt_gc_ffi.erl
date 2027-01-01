@@ -1,6 +1,7 @@
 -module(arc_rt_gc_ffi).
--export([push_refs/2, push_props_refs/2, push_symbol_props_refs/2,
-         diff_refs/3, diffed/1, mark/4, mark_by_key/4, is_marked/2]).
+-export([push_refs/2, push_props_refs/2,
+         cell_refs/2, diff_cells/3, diff_refs/3, diffed/1, mark/4, mark_by_key/4,
+         is_marked/2]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -27,15 +28,29 @@ push_tuple_refs(T, I, Acc) -> push_tuple_refs(T, I - 1, push_refs(element(I, T),
 
 push_props_refs(Props, Acc) -> push_prop_list_refs(maps:values(Props), Acc).
 
-push_symbol_props_refs([{_, P} | T], Acc) -> push_symbol_props_refs(T, push_prop_refs(P, Acc));
-push_symbol_props_refs([], Acc) -> Acc.
-
 push_prop_list_refs([Entry | T], Acc) ->
     push_prop_list_refs(T, push_prop_refs(element(2, Entry), Acc));
 push_prop_list_refs([], Acc) -> Acc.
 
 push_prop_refs({?DATAPROPERTY_TAG, V, _, _, _, _}, Acc) -> val(V, 0, Acc);
 push_prop_refs({?ACCESSORPROPERTY_TAG, G, S, _, _, _}, Acc) -> push_refs(G, push_refs(S, Acc)).
+
+%% refs of a cell as the arena has it
+cell_refs(Cell, Acc) when ?IS_SHAPED(Cell) ->
+    shaped(Cell, 0, proto(?SHAPED_PROTO(Cell), 0, Acc));
+cell_refs(Cell, Acc) -> 'arc@rt@gc':push_cell_refs(Cell, Acc).
+
+%% diff_refs for two cells
+diff_cells(Old, New, Acc) when ?IS_SHAPED(New) ->
+    case ?IS_SHAPED(Old) of
+        true -> diff_values(tl(tuple_to_list(Old)), tl(tuple_to_list(New)), Acc);
+        false -> cell_refs(New, Acc)
+    end;
+diff_cells(Old, New, Acc) -> diff_refs(Old, New, Acc).
+
+diff_values([V | Old], [V | New], Acc) -> diff_values(Old, New, Acc);
+diff_values([_ | Old], [V | New], Acc) -> diff_values(Old, New, push_refs(V, Acc));
+diff_values(_, New, Acc) -> push_refs(New, Acc).
 
 %% refs in the parts of New that differ from Old; =:= is cheap on shared parts.
 %% A negative number among them, which is no cell, is how much it went through
@@ -121,7 +136,7 @@ by_key(Before, Seen, Cells, W, {Marks, N, {by_key, Found}}) ->
 
 %% a key that isn't marked yet gets what its values point at put next to its cell
 weak_values({?EPHEMERON, _, Cell}, W, Marks, Acc) -> weak_values(Cell, W, Marks, Acc);
-weak_values({?SOBJECT_TAG, {?WEAKMAPOBJ_TAG, Entries}, _, _, _, _, _}, W, Marks, Acc) ->
+weak_values({?SOBJECT_TAG, {?WEAKMAPOBJ_TAG, Entries}, _, _, _, _}, W, Marks, Acc) ->
     maps:fold(
         fun(Key, V, {Ids, Cells}) ->
             case val(V, W, []) of
@@ -166,25 +181,28 @@ mark([], _, _, Ix, Bits, Marks, N, Weak) -> {maps:remove(-1, Marks#{Ix => Bits})
 
 visit(Id, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
     case arc_rt_arena_ffi:probe(Id, Cells) of
-        {?SSHAPEDOBJECT_TAG, _, Proto, Slots, _} ->
-            mark(slots(Slots, W, proto(Proto, W, Rest)), Cells, W, Ix, Bits, Marks, N + 1, Weak);
         {?SBOX_TAG, V} -> mark(val(V, W, Rest), Cells, W, Ix, Bits, Marks, N + 1, Weak);
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, Proto, Props, [], {?ELEMS_DENSE, Els}, _} = Cell
+        {?SARRAY_TAG, Items, Proto} = Cell ->
+            mark(dense(Items, W, proto(Proto, W, Rest)), Cells, W, Ix, Bits, Marks,
+                 N + weight(Cell), Weak);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, Proto, Props, {?ELEMS_DENSE, Els}, _} = Cell
           when Props =:= #{} ->
             mark(dense(Els, W, proto(Proto, W, Rest)), Cells, W, Ix, Bits, Marks,
                  N + weight(Cell), Weak);
-        {?SOBJECT_TAG, Kind, Proto, Props, [], ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
+        {?SOBJECT_TAG, Kind, Proto, Props, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
             Rest1 = push_props_refs(Props, proto(Proto, W, Rest)),
             mark(Rest1, Cells, W, Ix, Bits, Marks, N + 1, Weak);
-        {?SOBJECT_TAG, {?BYTECODEFN_TAG, _, Env, Home, _, ?NONE, _, _, {_, Parent}}, Proto, Props,
-         [], ?ELEMS_NONE, _}
+        {?SOBJECT_TAG, {?BYTECODEFN_TAG, _, Env, Home, _, ?NONE, _, _, {_, Parent}}, Proto, Props, ?ELEMS_NONE, _}
           when Props =:= #{} ->
             Rest1 = slots(Env, W, proto(Home, W, proto(Parent, W, proto(Proto, W, Rest)))),
             mark(Rest1, Cells, W, Ix, Bits, Marks, N + 1, Weak);
-        {?SOBJECT_TAG, {?PROMISEOBJ_TAG, {?PROMISEFULFILLED_TAG, V}, _}, Proto, Props, [],
+        {?SOBJECT_TAG, {?PROMISEOBJ_TAG, {?PROMISEFULFILLED_TAG, V}, _}, Proto, Props,
          ?ELEMS_NONE, _}
           when Props =:= #{} ->
             mark(val(V, W, proto(Proto, W, Rest)), Cells, W, Ix, Bits, Marks, N + 1, Weak);
+        Cell when ?IS_SHAPED(Cell) ->
+            Rest1 = proto(?SHAPED_PROTO(Cell), W, Rest),
+            mark(shaped(Cell, W, Rest1), Cells, W, Ix, Bits, Marks, N + 1, Weak);
         ?STORE_FREE_CELL -> mark(Rest, Cells, W, Ix, Bits, Marks, N + 1, Weak);
         {?EPHEMERON, Refs, Cell} ->
             visit_other(Id, Cell, Refs ++ Rest, Cells, W, Ix, Bits, Marks, N, Weak);
@@ -200,15 +218,17 @@ visit_other(Id, Cell, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
                 Ids -> {Cell, [Id | Ids]}
             end
     end,
-    Rest1 = 'arc@rt@gc':push_cell_refs(Strong, Rest),
+    Rest1 = cell_refs(Strong, Rest),
     mark(Rest1, Cells, W, Ix, Bits, Marks, N + weight(Cell), Weak1).
 
 %% in cells, as arc_rt_store_ffi counts them when they are made
-weight({?SOBJECT_TAG, {Tag, Table}, _, _, _, _, _}) when Tag =:= ?MAPOBJ_TAG; Tag =:= ?SETOBJ_TAG ->
-    1 + (map_size(element(?ORDERED_ENTRIES, Table)) bsr (?ELEMENTS_PER_CELL_BITS - 2));
-weight({?SOBJECT_TAG, _, _, _, _, {?ELEMS_DENSE, {?VEC_TAG, Size, _, _, _, _}}, _}) ->
+weight({?SARRAY_TAG, {?VEC_TAG, Size, _, _, _, _}, _}) ->
     1 + (Size bsr ?ELEMENTS_PER_CELL_BITS);
-weight({?SOBJECT_TAG, _, _, _, _, {?ELEMS_SHIFTED, _, Slots}, _}) ->
+weight({?SOBJECT_TAG, {Tag, Table}, _, _, _, _}) when Tag =:= ?MAPOBJ_TAG; Tag =:= ?SETOBJ_TAG ->
+    1 + (map_size(element(?ORDERED_ENTRIES, Table)) bsr (?ELEMENTS_PER_CELL_BITS - 2));
+weight({?SOBJECT_TAG, _, _, _, {?ELEMS_DENSE, {?VEC_TAG, Size, _, _, _, _}}, _}) ->
+    1 + (Size bsr ?ELEMENTS_PER_CELL_BITS);
+weight({?SOBJECT_TAG, _, _, _, {?ELEMS_SHIFTED, _, Slots}, _}) ->
     1 + (arc_tree_array_ffi:size(Slots) bsr ?ELEMENTS_PER_CELL_BITS);
 weight(_) -> 1.
 
@@ -228,6 +248,13 @@ slots({A, B}, W, Acc) -> val(A, W, val(B, W, Acc));
 slots({A, B, C}, W, Acc) -> val(A, W, val(B, W, val(C, W, Acc)));
 slots({A, B, C, D}, W, Acc) -> val(A, W, val(B, W, val(C, W, val(D, W, Acc))));
 slots(Slots, W, Acc) -> vals(tuple_to_list(Slots), W, Acc).
+
+shaped({_, _}, _, Acc) -> Acc;
+shaped({_, _, A}, W, Acc) -> val(A, W, Acc);
+shaped({_, _, A, B}, W, Acc) -> val(A, W, val(B, W, Acc));
+shaped({_, _, A, B, C}, W, Acc) -> val(A, W, val(B, W, val(C, W, Acc)));
+shaped({_, _, A, B, C, D}, W, Acc) -> val(A, W, val(B, W, val(C, W, val(D, W, Acc))));
+shaped(Cell, W, Acc) -> vals(?SLOT_VALUES(Cell), W, Acc).
 
 vals([V | Vs], W, Acc) -> vals(Vs, W, val(V, W, Acc));
 vals([], _, Acc) -> Acc.

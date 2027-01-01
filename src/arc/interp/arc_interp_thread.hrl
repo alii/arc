@@ -63,6 +63,7 @@
 
 %% a template's code once threaded. This says what a plain call does about
 %% this: as_given, coerced, or special for a function no plain call just enters.
+%% An async function has {async, one of those}.
 %% Entry lays out a call's locals and goes to Start
 -define(CODE(This, Entry, Start, Table), {This, Entry, Start, Table}).
 %% the table starts with where each pc that can be resumed at is in it, negated

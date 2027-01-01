@@ -1,6 +1,8 @@
 //// reading an object the way both directions of JSON do
 
-import arc/bytecode/key.{type PropertyKey, Index, Named, Private}
+import arc/bytecode/key.{
+  type PropertyKey, Index, Named, Private, PrivateMethod, Symbol,
+}
 import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
@@ -17,14 +19,14 @@ pub fn get(st: Agent, holder: Handle, pk: PropertyKey) -> #(JsVal, Agent) {
   case pk {
     Named(..) -> rt_val.get_named(st, mk_object(holder), pk, None)
     Index(i) -> rt_abstract_ops.get_index(st, mk_object(holder), i)
-    Private(..) -> #(mk_undefined(), st)
+    Private(..) | PrivateMethod(..) | Symbol(..) -> #(mk_undefined(), st)
   }
 }
 
 pub fn enumerable(st: Agent, h: Handle) -> #(List(PropertyKey), Agent) {
   case rt_store.cell_get(st, h) {
     // shaped slots are all plain enumerable data
-    SShapedObject(offsets:, ..) -> #(shaped_keys(offsets), st)
+    SShapedObject(shape:, ..) -> #(shaped_keys(shape.1), st)
     SObject(kind: Ordinary, props:, elements: types.NoElements, ..) -> #(
       plain_enumerable_keys(props),
       st,

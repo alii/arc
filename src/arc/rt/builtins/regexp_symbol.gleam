@@ -21,8 +21,8 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type CompiledRegExp, type Handle, type JsVal,
   type MatchAllStep, CompiledRegExp, KHandle, KNull, KUndef, MatchByExec,
-  MatchFrom, MatchesDone, NotCompiled, RegExpStringIterator, SObject, StringKey,
-  classify, mk_built_string, mk_int, mk_null, mk_object, mk_string, mk_undefined,
+  MatchFrom, MatchesDone, NotCompiled, RegExpStringIterator, SObject, classify,
+  mk_built_string, mk_int, mk_null, mk_object, mk_string, mk_undefined,
   plain_object,
 }
 import arc/rt/val as rt_val
@@ -128,7 +128,7 @@ fn collect_global_matches(
     KNull, [] -> #(mk_null(), st)
     KNull, _ -> realm_ops.new_array(st, list.reverse(acc))
     _, _ -> {
-      let #(m_v, st) = rt_obj.get_prop(st, result, StringKey(Index(0)))
+      let #(m_v, st) = rt_obj.get_prop(st, result, Index(0))
       let #(match_text, st) = rt_val.to_js_string(st, m_v)
       let st = advance_if_empty(st, h, match_text)
       collect_global_matches(st, rx, h, s, [match_text, ..acc])
@@ -256,7 +256,7 @@ fn collect_replace_results(
   case classify(result) {
     KNull -> #(list.reverse(acc), st)
     _ -> {
-      let #(m_v, st) = rt_obj.get_prop(st, result, StringKey(Index(0)))
+      let #(m_v, st) = rt_obj.get_prop(st, result, Index(0))
       let #(match_text, st) = rt_val.to_js_string(st, m_v)
       let st = advance_if_empty(st, h, match_text)
       collect_replace_results(st, rx, h, s, [result, ..acc])
@@ -282,7 +282,7 @@ fn process_replace_results(
       let #(len_v, st) = rt_val.get_named(st, result, names.length, None)
       let #(result_length, st) = rt_val.to_length(st, len_v)
       let n_captures = int.max(result_length - 1, 0)
-      let #(m_v, st) = rt_obj.get_prop(st, result, StringKey(Index(0)))
+      let #(m_v, st) = rt_obj.get_prop(st, result, Index(0))
       let #(matched, st) = rt_val.to_js_string(st, m_v)
       let #(pos_v, st) = rt_val.get_named(st, result, names.index, None)
       let #(pos_raw, st) = rt_val.to_integer_or_infinity(st, pos_v)
@@ -327,7 +327,7 @@ fn collect_coerced_captures(
   case n > n_captures {
     True -> #(list.reverse(acc), st)
     False -> {
-      let #(cap, st) = rt_obj.get_prop(st, result, StringKey(Index(n)))
+      let #(cap, st) = rt_obj.get_prop(st, result, Index(n))
       let #(cap, st) = case classify(cap) {
         KUndef -> #(cap, st)
         _ -> rt_val.to_js_string(st, cap)
@@ -526,7 +526,7 @@ fn split_captures(
   case i > n_caps {
     True -> #(acc, count, False, st)
     False -> {
-      let #(cap, st) = rt_obj.get_prop(st, z, StringKey(Index(i)))
+      let #(cap, st) = rt_obj.get_prop(st, z, Index(i))
       let acc = [cap, ..acc]
       let count = count + 1
       case count == lim {
@@ -657,7 +657,7 @@ fn step_by_exec(
       |> iter_result(mk_undefined(), done: True)
     _, False -> set_step(st, h, MatchesDone) |> iter_result(found, done: False)
     _, True -> {
-      let #(m_v, st) = rt_obj.get_prop(st, found, StringKey(Index(0)))
+      let #(m_v, st) = rt_obj.get_prop(st, found, Index(0))
       let #(match_text, st) = rt_val.to_js_string(st, m_v)
       let st = advance_if_empty(st, matcher, match_text)
       iter_result(st, found, done: False)

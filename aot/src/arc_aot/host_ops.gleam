@@ -63,7 +63,7 @@ pub fn table() -> DirectHost {
       #("new_error", HostOp(val, "new_error", Mut)),
       #("new_closure", HostOp(call, "new_closure", Mut)),
       #("new_arguments", HostOp(obj, "new_arguments", Mut)),
-      #("get_prop_untyped_key", HostOp(obj, "get_prop_untyped_key", Mut)),
+      #("get_prop", HostOp(obj, "get_prop", Mut)),
       #(
         "get_named_ic_shaped",
         HostOp(obj_ic_ffi, "get_named_ic_shaped", ReadMiss),
@@ -75,11 +75,8 @@ pub fn table() -> DirectHost {
       #("bsr", HostOp(erl, "bsr", Pure)),
       #("bsl", HostOp(erl, "bsl", Pure)),
       #("rem", HostOp(erl, "rem", Pure)),
-      #("set_prop_untyped_key", HostOp(obj, "set_prop_untyped_key", Mut)),
-      #(
-        "set_prop_strict_untyped_key",
-        HostOp(obj, "set_prop_strict_untyped_key", Mut),
-      ),
+      #("set_prop", HostOp(obj, "set_prop", Mut)),
+      #("set_prop_strict", HostOp(obj, "set_prop_strict", Mut)),
       #("set_named_ic", HostOp(obj_ic_ffi, "set_named_ic", MutUnit)),
       #("set_named_init_ic", HostOp(obj_ic_ffi, "set_named_init_ic", MutUnit)),
       #("get_elem", HostOp(obj_ffi, "get_elem", Read)),

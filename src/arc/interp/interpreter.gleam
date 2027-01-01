@@ -1,6 +1,6 @@
 import arc/bytecode/binop
 import arc/bytecode/error_kind.{TypeError}
-import arc/bytecode/key.{Index, named}
+import arc/bytecode/key.{type PropertyKey, Index, Symbol, named}
 import arc/bytecode/names
 import arc/bytecode/opcode.{
   type Op, ApplyArguments, ArrayFrom, ArrayFromList, ArrayFromWithHoles,
@@ -77,11 +77,11 @@ import arc/rt/ops as rt_ops
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type LexicalGlobal, type ObjectKey,
-  AccessorProperty, Agent, BytecodeFn, DataProperty, FunctionApply, FunctionN,
-  HintString, KHandle, KNull, KNum, KStr, KSym, KUndef, NativeFn, Realm, SBox,
-  SObject, SShapedObject, StringKey, SymbolKey, UnitSite, classify, mk_bool,
-  mk_int, mk_object, mk_string, mk_tdz, mk_undefined,
+  type Agent, type Handle, type JsVal, type LexicalGlobal, AccessorProperty,
+  Agent, BytecodeFn, DataProperty, FunctionApply, FunctionN, HintString, KHandle,
+  KNull, KNum, KStr, KSym, KUndef, NativeFn, Realm, SBox, SObject, SShapedObject,
+  UnitSite, classify, mk_bool, mk_int, mk_object, mk_string, mk_tdz,
+  mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -1134,7 +1134,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
               use state <- result.map(create_data_property_or_throw(
                 state,
                 h,
-                StringKey(k),
+                k,
                 value,
               ))
               State(..state, stack: [obj, ..rest], pc: state.pc + 1)
@@ -1153,7 +1153,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
                 state,
                 rt_class.define_method,
                 target,
-                StringKey(k),
+                k,
                 fn_h,
                 types.InstallMethod,
                 False,
@@ -1200,7 +1200,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
                 state,
                 rt_class.define_method,
                 target,
-                StringKey(k),
+                k,
                 fn_h,
                 accessor_install_kind(kind),
                 enumerable,
@@ -1362,14 +1362,14 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
                 state,
                 rt_obj.delete_prop,
                 h,
-                StringKey(k),
+                k,
               ))
               // §13.5.1.2 step 5.b.i
               case deleted, state.frame.func.is_strict {
                 False, True ->
                   state.throw_type_error(
                     state,
-                    "Cannot delete property '" <> key.display_text(k) <> "'",
+                    "Cannot delete property '" <> key.to_text(k) <> "'",
                   )
                 _, _ ->
                   Ok(
@@ -2083,7 +2083,7 @@ fn put_field_step(
         state,
         rt_obj.set_prop,
         receiver,
-        StringKey(k),
+        k,
         value,
       ))
       case ok, state.frame.func.is_strict {
@@ -2091,7 +2091,7 @@ fn put_field_step(
           state.throw_type_error(
             state,
             "Cannot assign to read only property '"
-              <> key.display_text(k)
+              <> key.to_text(k)
               <> "' of object",
           )
         _, _ -> Ok(State(..state, stack:, pc: state.pc + 1))
@@ -2103,7 +2103,7 @@ fn put_field_step(
         "Cannot set properties of "
           <> rt_val.nullish_label(receiver)
           <> " (setting '"
-          <> key.display_text(k)
+          <> key.to_text(k)
           <> "')",
       )
     _ ->
@@ -2112,7 +2112,7 @@ fn put_field_step(
           state.throw_type_error(
             state,
             "Cannot create property '"
-              <> key.display_text(k)
+              <> key.to_text(k)
               <> "' on primitive value",
           )
         False -> Ok(State(..state, stack:, pc: state.pc + 1))
@@ -2132,10 +2132,10 @@ fn get_field(
         "Cannot read properties of "
           <> rt_val.nullish_label(receiver)
           <> " (reading '"
-          <> key.display_text(k)
+          <> key.to_text(k)
           <> "')",
       )
-    _ -> guarded3(state, rt_obj.get_prop, receiver, StringKey(k))
+    _ -> guarded3(state, rt_obj.get_prop, receiver, k)
   }
 }
 
@@ -2146,7 +2146,7 @@ fn global_object_get(
 ) -> Result(#(JsVal, State), StepExit) {
   let agent = state.agent
   let global = agent.realm.global_object
-  let k = StringKey(named(name))
+  let k = named(name)
   case rt_obj.ordinary_own_property(agent, global, k) {
     Some(DataProperty(value:, ..)) -> Ok(#(value, state))
     Some(AccessorProperty(..)) ->
@@ -2184,7 +2184,7 @@ fn global_object_put(
   value: JsVal,
 ) -> Result(State, StepExit) {
   let global = mk_object(state.agent.realm.global_object)
-  let k = StringKey(named(name))
+  let k = named(name)
   case state.frame.func.is_strict {
     True -> {
       use #(has, state) <- result.try(guarded3(
@@ -2487,7 +2487,7 @@ fn binop_value(
 fn create_data_property_or_throw(
   state: State,
   h: Handle,
-  k: ObjectKey,
+  k: PropertyKey,
   val: JsVal,
 ) -> Result(State, StepExit) {
   use #(ok, state) <- result.try(guarded7(
@@ -2503,25 +2503,15 @@ fn create_data_property_or_throw(
   case ok {
     True -> Ok(state)
     False ->
-      state.throw_type_error(
-        state,
-        "Cannot define property " <> object_key_display(k),
-      )
-  }
-}
-
-fn object_key_display(k: ObjectKey) -> String {
-  case k {
-    StringKey(pk) -> key.display_text(pk)
-    SymbolKey(sym) -> types.symbol_descriptive_string(sym)
+      state.throw_type_error(state, "Cannot define property " <> key.to_text(k))
   }
 }
 
 fn to_property_keys(
   state: State,
   raw: List(JsVal),
-  acc: List(ObjectKey),
-) -> Result(#(List(ObjectKey), State), StepExit) {
+  acc: List(PropertyKey),
+) -> Result(#(List(PropertyKey), State), StepExit) {
   case raw {
     [] -> Ok(#(list.reverse(acc), state))
     [k, ..rest] -> {
@@ -2550,7 +2540,7 @@ fn class_proto_parent(
             state,
             rt_obj.get_prop,
             parent,
-            StringKey(names.prototype),
+            names.prototype,
           ))
           case classify(pp) {
             KHandle(p) -> Ok(#(Some(p), state))
@@ -2573,7 +2563,7 @@ fn class_proto_parent(
 }
 
 fn own_prototype_handle(agent: Agent, h: Handle) -> Option(Handle) {
-  case rt_obj.ordinary_own_property(agent, h, StringKey(names.prototype)) {
+  case rt_obj.ordinary_own_property(agent, h, names.prototype) {
     Some(DataProperty(value:, ..)) -> handle_of(value)
     _ -> None
   }
@@ -2896,11 +2886,11 @@ fn native_generator(
 }
 
 // §13.15.2 re-conversion must be side-effect free
-fn prop_key_value(pk: ObjectKey) -> JsVal {
+fn prop_key_value(pk: PropertyKey) -> JsVal {
   case pk {
-    SymbolKey(sym) -> types.mk_symbol(sym)
-    StringKey(Index(n)) -> mk_int(n)
-    StringKey(other) -> mk_string(key.to_text(other))
+    Symbol(symbol:, ..) -> types.mk_symbol(symbol)
+    Index(n) -> mk_int(n)
+    _ -> mk_string(key.to_text(pk))
   }
 }
 
@@ -2944,11 +2934,11 @@ fn get_super_value(
 
 fn async_iterator_object(agent: Agent, iterable: JsVal) -> #(JsVal, Agent) {
   let #(method, agent) =
-    rt_obj.get_prop(agent, iterable, SymbolKey(types.symbol_async_iterator))
+    rt_obj.get_prop(agent, iterable, names.symbol_async_iterator)
   case classify(method) {
     KUndef | KNull -> {
       let #(sync_method, agent) =
-        rt_obj.get_prop(agent, iterable, SymbolKey(types.symbol_iterator))
+        rt_obj.get_prop(agent, iterable, names.symbol_iterator)
       case rt_val.is_callable(agent, sync_method) {
         False -> {
           let ty = rt_val.type_of(agent, iterable)
@@ -2994,7 +2984,7 @@ fn delegate_target(
         state,
         rt_obj.get_prop,
         record,
-        StringKey(names.next),
+        names.next,
       ))
       #(types.IteratorRecord(iterator: record, next_method:), state)
     }

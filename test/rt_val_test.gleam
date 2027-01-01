@@ -1,8 +1,8 @@
+import arc/bytecode/symbol.{SymIterator, UserSymbol, WellKnownSymbol}
 import arc/rt/types.{
   Handle, JFloat, JInt, JNan, JNegInf, JPosInf, KBig, KBool, KHandle, KNull,
-  KNum, KStr, KSym, KTdz, KUndef, SymIterator, UserSymbol, WellKnownSymbol,
-  classify, mk_bigint, mk_bool, mk_int, mk_null, mk_number, mk_object, mk_string,
-  mk_symbol, mk_tdz, mk_undefined,
+  KNum, KStr, KSym, KTdz, KUndef, classify, mk_bigint, mk_bool, mk_int, mk_null,
+  mk_number, mk_object, mk_string, mk_symbol, mk_tdz, mk_undefined,
 }
 import gleam/option.{None, Some}
 
