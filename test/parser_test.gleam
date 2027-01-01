@@ -856,3 +856,18 @@ pub fn member_chain_after_new_test() {
   ]
   |> report("member chains after new failed")
 }
+
+pub fn a_private_name_is_no_binding_test() {
+  [
+    expect_parse_error("let #x = 1", parser.Script),
+    expect_parse_error("#x: 1", parser.Script),
+    expect_parse_error("#x => 1", parser.Script),
+    expect_parse_error("(#x) => 1", parser.Script),
+    expect_parse_error("function #x() {}", parser.Script),
+    expect_parse_error("class #x {}", parser.Script),
+    expect_parse_error("#x in a", parser.Script),
+    expect_parse_error("class A { #x; f() { return #x } }", parser.Script),
+    expect_parses("class A { #x; f(a) { return #x in a } }", parser.Script),
+  ]
+  |> report("private name cases failed")
+}

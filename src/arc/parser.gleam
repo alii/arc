@@ -63,21 +63,17 @@ import arc/parser/number
 import arc/parser/regex
 import arc/parser/regex_error
 import arc/parser/token.{
-  type Source, type Spelling, type TokenKind, type Tokens,
-  AmpersandAmpersandEqual, AmpersandEqual, Arrow, As, Async, Await, Bang, Binary,
-  BinaryOperator, Break, CaretEqual, Case, Catch, Class, Coalesce, Colon, Comma,
-  Const, Continue, Debugger, Default, Delete, Do, Dot, DotDotDot, Else, Eof,
-  Equal, Escaped, Export, Extends, FalseLiteral, Finally, For, From, Function,
-  GreaterThanGreaterThanEqual, GreaterThanGreaterThanGreaterThanEqual,
-  Identifier, If, Illegal, Import, In, LeftBrace, LeftBracket, LeftParen, Legacy,
-  LessThanLessThanEqual, Let, LexFailure, Minus, MinusEqual, MinusMinus,
-  ModuleSource, New, Null, Number, Of, PercentEqual, PipeEqual, PipePipeEqual,
-  Plain, Plus, PlusEqual, PlusPlus, Question, QuestionDot, QuestionQuestionEqual,
-  Return, RightBrace, RightBracket, RightParen, ScriptSource, Semicolon,
-  ShortCircuit, Slash, SlashEqual, Source, Star, StarEqual, StarStar,
-  StarStarEqual, Static, StringLiteral, Super, Switch, TemplateHead,
-  TemplateLiteral, This, Throw, Tilde, Token, TrueLiteral, Try, Typeof,
-  Undefined, Unread, Var, Void, While, With, Yield, assignment_op,
+  type Source, type Spelling, type TokenKind, type Tokens, Arrow, As, Async,
+  Await, Bang, Binary, BinaryOperator, Break, Case, Catch, Class, Coalesce,
+  Colon, Comma, Const, Continue, Debugger, Default, Delete, Do, Dot, DotDotDot,
+  Else, Eof, Equal, Escaped, Export, Extends, FalseLiteral, Finally, For, From,
+  Function, Identifier, If, Illegal, Import, In, LeftBrace, LeftBracket,
+  LeftParen, Legacy, Let, LexFailure, Minus, MinusMinus, ModuleSource, New, Null,
+  Number, Of, Plain, Plus, PlusPlus, Question, QuestionDot, Return, RightBrace,
+  RightBracket, RightParen, ScriptSource, Semicolon, ShortCircuit, Slash,
+  SlashEqual, Source, Star, StarStar, Static, StringLiteral, Super, Switch,
+  TemplateHead, TemplateLiteral, This, Throw, Tilde, Token, TrueLiteral, Try,
+  Typeof, Undefined, Unread, Var, Void, While, With, Yield, assignment_op,
   binary_operator, is_contextual_keyword, is_identifier_or_keyword,
   is_keyword_as_identifier, is_reserved_word_kind,
 }
@@ -164,8 +160,11 @@ type PrivateNameRef {
   PrivateNameRef(name: String, class_depth: Int, pos: Int)
 }
 
-// a new one is made at every token, so it holds only what most tokens need.
-// The rest is in `unit`
+// A new one is made at every token, so it holds only what most tokens need.
+// The rest is in `unit`.
+// erlc reads a field of one fast only while it knows each comes from this
+// module, and forgets that for all of them once a callback takes a parser as
+// its argument, or a function of another module returns one
 type Parser {
   Parser(
     // the current token, which holds those read after it
@@ -1331,11 +1330,24 @@ fn name_error(
   named: NameUse,
   escaped escaped: Bool,
 ) -> Option(ParseError) {
-  use <- bool.lazy_guard(
-    escaped && is_reserved_word_kind(token.keyword_or_identifier(name)),
-    fn() { Some(EscapedReservedWord(pos_of(p), name)) },
-  )
+  case escaped && is_reserved_word_kind(token.keyword_or_identifier(name)) {
+    True -> Some(EscapedReservedWord(pos_of(p), name))
+    False -> unescaped_name_error(p, name, named)
+  }
+}
+
+fn unescaped_name_error(
+  p: Parser,
+  name: String,
+  named: NameUse,
+) -> Option(ParseError) {
   case name {
+    "#" <> _ ->
+      case named, peek_at(p, 1) {
+        // #x in obj
+        ReferenceName, In -> None
+        _, _ -> Some(PrivateNameNotInBrandCheck(pos_of(p)))
+      }
     "enum" -> Some(EnumReservedWord(pos_of(p)))
     "implements"
     | "interface"
@@ -3693,36 +3705,53 @@ fn parse_expression(p: Parser) -> #(Parser, ast.Expression) {
 }
 
 fn parse_assignment_expression(p: Parser) -> #(Parser, ast.Expression) {
-  case peek(p) {
-    Yield -> {
-      case has(p, in_generator) {
+  case is_lone_operand(p), peek(p) {
+    // half of all expressions, which would pass through each level below
+    True, _ -> parse_primary_expression(p)
+    False, Yield ->
+      case has(p, in_generator) && !continues_yield_name(peek_at(p, 1)) {
+        True -> parse_yield_expression(p)
         False -> parse_arrow_or_assignment(p)
-        True ->
-          case peek_at(p, 1) {
-            Equal
-            | PlusEqual
-            | MinusEqual
-            | StarEqual
-            | StarStarEqual
-            | PercentEqual
-            | AmpersandEqual
-            | PipeEqual
-            | CaretEqual
-            | LessThanLessThanEqual
-            | GreaterThanGreaterThanEqual
-            | GreaterThanGreaterThanGreaterThanEqual
-            | AmpersandAmpersandEqual
-            | PipePipeEqual
-            | QuestionQuestionEqual
-            | Dot
-            | QuestionDot
-            | Arrow -> parse_arrow_or_assignment(p)
-            // LeftBracket isn't listed because yield [..] is a yield expression
-            _ -> parse_yield_expression(p)
-          }
       }
-    }
-    _ -> parse_arrow_or_assignment(p)
+    False, _ -> parse_arrow_or_assignment(p)
+  }
+}
+
+// a name or a literal, before something that can only end the expression
+fn is_lone_operand(p: Parser) -> Bool {
+  case p.tokens {
+    Token(kind:, rest: Token(kind: next, ..), ..) ->
+      case kind {
+        Identifier
+        | Number
+        | StringLiteral
+        | TrueLiteral
+        | FalseLiteral
+        | Null
+        | Undefined
+        | This -> ends_expression(next)
+        _ -> False
+      }
+    _ -> False
+  }
+}
+
+fn ends_expression(kind: TokenKind) -> Bool {
+  case kind {
+    Comma | RightParen | Semicolon | RightBracket | RightBrace | Colon | Eof ->
+      True
+    _ -> False
+  }
+}
+
+// after a yield in a generator, what makes it a name, which is then an error.
+// LeftBracket isn't listed because yield [..] is a yield expression
+fn continues_yield_name(next: TokenKind) -> Bool {
+  case next {
+    Dot | QuestionDot | Arrow -> True
+    // yield /= .. starts a regex
+    SlashEqual -> False
+    _ -> option.is_some(assignment_op(next))
   }
 }
 
@@ -3734,8 +3763,8 @@ fn parse_arrow_or_assignment(p: Parser) -> #(Parser, ast.Expression) {
       let strict_eval_assignment =
         has(p, strict)
         && peek(p) == Identifier
-        && { name == "eval" || name == "arguments" }
         && option.is_some(assignment_op(peek_at(p, 1)))
+        && { name == "eval" || name == "arguments" }
       case strict_eval_assignment {
         True -> fail(StrictModeAssignment(pos_of(p), name))
         False -> Nil
@@ -3746,13 +3775,16 @@ fn parse_arrow_or_assignment(p: Parser) -> #(Parser, ast.Expression) {
 }
 
 fn parse_assignment_or_conditional(p: Parser) -> #(Parser, ast.Expression) {
-  let #(p2, lhs) = parse_conditional_expression(p)
-  case peek(p2), assignment_op(peek(p2)) {
-    Equal, _ -> {
+  let #(p2, lhs) = parse_binary_expression(p, 0)
+  let next = peek(p2)
+  case ends_expression(next), next, assignment_op(next) {
+    True, _, _ -> #(p2, lhs)
+    _, Question, _ -> parse_conditional_rest(p2, lhs)
+    _, Equal, _ -> {
       let p2 = check_plain_assignment_target(p2, lhs)
       finish_assignment(p2, p, lhs, ast.Assign)
     }
-    _, Some(op) -> {
+    _, _, Some(op) -> {
       // annex b call targets ok for op= but not logical assignment
       let web_compat_ok = case op {
         ast.LogicalAndAssign
@@ -3767,7 +3799,7 @@ fn parse_assignment_or_conditional(p: Parser) -> #(Parser, ast.Expression) {
       check_strict_restricted_target(p2, lhs)
       finish_assignment(p2, p, lhs, op)
     }
-    _, None -> #(p2, lhs)
+    _, _, None -> #(p2, lhs)
   }
 }
 
@@ -4112,52 +4144,39 @@ fn yield_with_arg(
   )
 }
 
-fn parse_conditional_expression(p: Parser) -> #(Parser, ast.Expression) {
-  let #(p2, test_expr) = parse_binary_expression(p, 0)
-  case peek(p2) {
-    Question -> {
-      // §13.14: middle operand is always [+In]
-      let #(p4, consequent) =
-        parse_assignment_expression(allowing_in(advance(p2)))
-      let p5 = restore_in(expect(p4, Colon), from: p)
-      let #(p6, alternate) = parse_assignment_expression(p5)
-      #(
-        p6,
-        ast.ConditionalExpression(
-          condition: test_expr,
-          consequent:,
-          alternate:,
-          span: new_span(span_start(test_expr.span), p6.prev_end),
-        ),
-      )
-    }
-    _ -> #(p2, test_expr)
+// p is at the ?
+fn parse_conditional_rest(
+  p: Parser,
+  condition: ast.Expression,
+) -> #(Parser, ast.Expression) {
+  // §13.14: middle operand is always [+In]
+  let #(p2, consequent) = parse_assignment_expression(allowing_in(advance(p)))
+  let p3 = restore_in(expect(p2, Colon), from: p)
+  let #(p4, alternate) = parse_assignment_expression(p3)
+  case assignment_op(peek(p4)) {
+    Some(_) -> fail(InvalidAssignmentLhs(pos_of(p4)))
+    None -> Nil
   }
+  let span = new_span(span_start(condition.span), p4.prev_end)
+  #(p4, ast.ConditionalExpression(condition:, consequent:, alternate:, span:))
 }
 
 fn parse_binary_expression(
   p: Parser,
   min_prec: Int,
 ) -> #(Parser, ast.Expression) {
-  let #(p2, left) = parse_unary_expression(p)
-  parse_binary_rhs(p2, left, min_prec)
+  parse_binary_rhs(parse_unary_expression(p), min_prec)
 }
 
 fn parse_binary_rhs(
-  p: Parser,
-  left: ast.Expression,
+  parsed: #(Parser, ast.Expression),
   min_prec: Int,
 ) -> #(Parser, ast.Expression) {
+  let #(p, left) = parsed
   let tok = peek(p)
-  // §13.10: bare #x is only valid left of in
-  let bare_private = ast_util.is_bare_private_name(left)
   case binary_operator(tok, has(p, allow_in)) {
     Some(BinaryOperator(precedence:, op:)) if precedence > min_prec -> {
       let op_pos = pos_of(p)
-      case bare_private && tok != In {
-        True -> fail(PrivateNameNotInBrandCheck(op_pos))
-        False -> Nil
-      }
       // §13.6: unary/await left of ** is an error
       case tok == StarStar && is_unary_operand(left) {
         True -> fail(UnaryBeforeExponentiation(op_pos))
@@ -4172,14 +4191,16 @@ fn parse_binary_rhs(
       let #(p3, right) = parse_binary_expression(p2, next_min)
       let span = new_span(span_start(left.span), p3.prev_end)
       let expr = binary_node(op, left, right, span, op_pos)
-      parse_binary_rhs(p3, expr, min_prec)
+      parse_binary_rhs(#(p3, expr), min_prec)
     }
     _ -> {
-      case bare_private {
+      // §13.10: a bare #x is the left side of this in or nothing, since it
+      // parses only before one
+      case tok == In && ast_util.is_bare_private_name(left) {
         True -> fail(PrivateNameNotInBrandCheck(pos_of(p)))
         False -> Nil
       }
-      #(p, left)
+      parsed
     }
   }
 }
@@ -4322,30 +4343,12 @@ fn delete_operand(expr: ast.Expression) -> ast.Expression {
   }
 }
 
-// records refs for §15.7.1 AllPrivateIdentifiersValid
+// records refs for §15.7.1 AllPrivateIdentifiersValid; name starts with #
 fn note_private_ref(p: Parser, name: String) -> Parser {
-  case name {
-    "#" <> _ -> {
-      let unit = p.unit
-      let ref =
-        PrivateNameRef(
-          name:,
-          class_depth: unit.class_body_depth,
-          pos: pos_of(p),
-        )
-      let private_refs = [ref, ..unit.private_refs]
-      Parser(..p, unit: Unit(..unit, private_refs:))
-    }
-    _ -> p
-  }
-}
-
-// super.#x is always a syntax error (§13.3)
-fn check_super_private(p: Parser, object: ast.Expression, name: String) -> Nil {
-  case object, name {
-    ast.SuperExpression(..), "#" <> _ -> fail(SuperPrivateName(pos_of(p)))
-    _, _ -> Nil
-  }
+  let unit = p.unit
+  let ref =
+    PrivateNameRef(name:, class_depth: unit.class_body_depth, pos: pos_of(p))
+  Parser(..p, unit: Unit(..unit, private_refs: [ref, ..unit.private_refs]))
 }
 
 // { #x: 1 } is a syntax error
@@ -4459,22 +4462,32 @@ fn finish_update_expr(
 
 fn parse_left_hand_side_expression(p: Parser) -> #(Parser, ast.Expression) {
   case peek(p) {
+    Identifier -> parse_call_chain(parse_identifier(p))
     New -> parse_new_expression(p)
-    _ -> parse_call_expression(p)
+    Super -> parse_call_chain(parse_super_expression(p))
+    Import -> parse_call_chain(parse_import_call_or_meta(p))
+    LeftBracket | LeftBrace -> {
+      let #(p2, _) as parsed = parse_primary_expression(p)
+      // [{a = 0}.x] = [] is a syntax error
+      let has_literal_cover_error =
+        !has(p, has_cover_initializer)
+        && has(p2, has_cover_initializer)
+        && at_suffix_start(p2)
+      case has_literal_cover_error {
+        True -> fail(ShorthandDefaultOutsideDestructuring(pos_of(p)))
+        False -> Nil
+      }
+      parse_call_chain(parsed)
+    }
+    _ -> parse_call_chain(parse_primary_expression(p))
   }
 }
 
 fn parse_new_expression(p: Parser) -> #(Parser, ast.Expression) {
   let p2 = advance(p)
   case peek(p2) {
-    Dot -> {
-      let #(p3, meta) = parse_new_target(advance(p2), pos_of(p))
-      parse_call_chain(p3, meta)
-    }
-    New -> {
-      let #(p3, inner) = parse_new_expression(p2)
-      parse_call_chain(p3, inner)
-    }
+    Dot -> parse_call_chain(parse_new_target(advance(p2), pos_of(p)))
+    New -> parse_call_chain(parse_new_expression(p2))
     _ -> {
       let start = pos_of(p)
       let #(p3, callee_base) = parse_primary_expression(p2)
@@ -4525,36 +4538,13 @@ fn finish_new(
       let #(p2, args) = parse_arguments(p)
       let new_expr =
         ast.NewExpression(callee:, arguments: args, span: span_from(start, p2))
-      parse_call_chain(p2, new_expr)
+      parse_call_chain(#(p2, new_expr))
     }
     _ -> #(
       p,
       ast.NewExpression(callee:, arguments: [], span: span_from(start, p)),
     )
   }
-}
-
-fn parse_call_expression(p: Parser) -> #(Parser, ast.Expression) {
-  let parsed = case peek(p) {
-    Super -> parse_super_expression(p)
-    Import -> parse_import_call_or_meta(p)
-    _ -> parse_primary_expression(p)
-  }
-  let #(p2, expr) = parsed
-  // [{a = 0}.x] = [] is a syntax error
-  let literal_cover_error =
-    !has(p, has_cover_initializer)
-    && has(p2, has_cover_initializer)
-    && at_suffix_start(p2)
-    && case expr {
-      ast.ObjectExpression(..) | ast.ArrayExpression(..) -> True
-      _ -> False
-    }
-  case literal_cover_error {
-    True -> fail(ShorthandDefaultOutsideDestructuring(pos_of(p)))
-    False -> Nil
-  }
-  parse_call_chain(p2, expr)
 }
 
 fn parse_super_expression(p: Parser) -> #(Parser, ast.Expression) {
@@ -4725,9 +4715,9 @@ fn parse_source_import_call(
 }
 
 fn parse_call_chain(
-  p: Parser,
-  callee: ast.Expression,
+  parsed: #(Parser, ast.Expression),
 ) -> #(Parser, ast.Expression) {
+  let #(p, callee) = parsed
   let start = span_start(callee.span)
   case peek(p) {
     LeftParen -> {
@@ -4740,12 +4730,9 @@ fn parse_call_chain(
       }
       let expr =
         ast.CallExpression(callee:, arguments: args, span: span_from(start, p2))
-      parse_call_chain(p2, expr)
+      parse_call_chain(#(p2, expr))
     }
-    Dot | LeftBracket -> {
-      let #(p2, expr) = parse_member_suffix(p, callee, start)
-      parse_call_chain(p2, expr)
-    }
+    Dot | LeftBracket -> parse_call_chain(parse_member_suffix(p, callee, start))
     QuestionDot ->
       // optional chain is never assignable
       case peek_at(p, 1) {
@@ -4758,12 +4745,9 @@ fn parse_call_chain(
               arguments: args,
               span: span_from(start, p3),
             )
-          parse_call_chain(p3, expr)
+          parse_call_chain(#(p3, expr))
         }
-        _ -> {
-          let #(p2, expr) = parse_member_suffix(p, callee, start)
-          parse_call_chain(p2, expr)
-        }
+        _ -> parse_call_chain(parse_member_suffix(p, callee, start))
       }
     TemplateLiteral | TemplateHead -> {
       // §13.3.1.1: no tagged template in an optional chain
@@ -4771,10 +4755,9 @@ fn parse_call_chain(
         True -> fail(TemplateInOptionalChain(pos_of(p)))
         False -> Nil
       }
-      let #(p2, expr) = parse_tagged_template(p, callee)
-      parse_call_chain(p2, expr)
+      parse_call_chain(parse_tagged_template(p, callee))
     }
-    _ -> #(p, callee)
+    _ -> parsed
   }
 }
 
@@ -4788,11 +4771,7 @@ fn parse_member_suffix(
     Dot -> {
       let p2 = advance(p)
       case is_identifier_or_keyword(peek(p2)) {
-        True -> {
-          let prop_name = peek_value(p2)
-          check_super_private(p2, object, prop_name)
-          finish_dot_member(p2, object, start, prop_name, optional: False)
-        }
+        True -> finish_dot_member(p2, object, start, optional: False)
         False ->
           fail(error_at_current(p2, ExpectedIdentifierAfterDot(pos_of(p2))))
       }
@@ -4804,10 +4783,7 @@ fn parse_member_suffix(
         LeftBracket -> parse_bracket_member(p2, object, start, optional: True)
         _ ->
           case is_identifier_or_keyword(peek(p2)) {
-            True -> {
-              let prop_name = peek_value(p2)
-              finish_dot_member(p2, object, start, prop_name, optional: True)
-            }
+            True -> finish_dot_member(p2, object, start, optional: True)
             False ->
               fail(error_at_current(p2, ExpectedAfterOptionalChain(pos_of(p2))))
           }
@@ -4837,17 +4813,20 @@ fn finish_dot_member(
   p: Parser,
   object: ast.Expression,
   start: Int,
-  prop_name: String,
   optional optional: Bool,
 ) -> #(Parser, ast.Expression) {
-  let p = note_private_ref(p, prop_name)
-  // obj.#x is a ref to the class-scope #x const
-  let p = case prop_name {
-    "#" <> _ -> Parser(..p, scopes: scope_builder.ref(p.scopes, prop_name))
-    _ -> p
+  let name = peek_value(p)
+  let property = ast.Dot(name:, span: span_of(p))
+  let p2 = case name, object {
+    // super.#x is always a syntax error (§13.3)
+    "#" <> _, ast.SuperExpression(..) -> fail(SuperPrivateName(pos_of(p)))
+    // obj.#x is a ref to the class-scope #x const
+    "#" <> _, _ -> {
+      let scopes = scope_builder.ref(p.scopes, name)
+      advance(Parser(..note_private_ref(p, name), scopes:))
+    }
+    _, _ -> advance(p)
   }
-  let property = ast.Dot(name: prop_name, span: span_of(p))
-  let p2 = advance(p)
   let span = span_from(start, p2)
   case optional {
     False -> #(p2, ast.MemberExpression(object:, property:, span:))
@@ -5014,21 +4993,26 @@ fn parse_argument(p: Parser) -> #(Parser, ast.Expression) {
 
 fn parse_primary_expression(p: Parser) -> #(Parser, ast.Expression) {
   case peek(p) {
-    Identifier -> {
-      let val = peek_value(p)
-      // §13.1.1 identifier reference early errors
-      check_name(p, val, ReferenceName, escaped: peek_had_escape(p))
-      // bare #x only reaches here as #x in obj
-      case val {
-        "#" <> _ ->
-          case peek_at(p, 1) {
-            In -> identifier_reference(note_private_ref(p, val))
-            _ -> fail(PrivateNameNotInBrandCheck(pos_of(p)))
-          }
-        _ -> identifier_reference(p)
-      }
-    }
+    Identifier -> parse_identifier(p)
     _ -> parse_primary_non_identifier(p)
+  }
+}
+
+fn parse_identifier(p: Parser) -> #(Parser, ast.Expression) {
+  let name = peek_value(p)
+  // §13.1.1 identifier reference early errors
+  check_name(p, name, ReferenceName, escaped: peek_had_escape(p))
+  case peek_at(p, 1) {
+    In -> parse_name_before_in(p, name)
+    _ -> identifier_reference(p)
+  }
+}
+
+// `#x in object` is the only place for a bare #x
+fn parse_name_before_in(p: Parser, name: String) -> #(Parser, ast.Expression) {
+  case name {
+    "#" <> _ -> identifier_reference(note_private_ref(p, name))
+    _ -> identifier_reference(p)
   }
 }
 
