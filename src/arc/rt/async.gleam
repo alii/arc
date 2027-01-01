@@ -1,5 +1,6 @@
 import arc/bytecode/error_kind.{RangeError, TypeError}
 import arc/bytecode/names
+import arc/internal/unsafe
 import arc/rt/builtins/common
 import arc/rt/bytecode.{ParkedStart}
 import arc/rt/call.{
@@ -17,8 +18,8 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type AsyncGenRequest, type AsyncGenResumeKind, type AsyncGenState,
   type AsyncWaiter, type Cell, type GatherKind, type GeneratorBody,
-  type GeneratorCompletion, type Handle, type Job, type JsVal, type Locals,
-  type NativeToken, type PromiseReaction, type PromiseState,
+  type GeneratorCompletion, type Handle, type Job, type JobQueue, type JsVal,
+  type Locals, type NativeToken, type PromiseReaction, type PromiseState,
   type ReactionHandler, type Resume, type SabOwner, type StateMachine, type Step,
   type WaiterRef, AdoptJob, AfterwardsReaction, Agent, AsyncGenAwaitingReturn,
   AsyncGenCompleted, AsyncGenExecuting, AsyncGenRequest, AsyncGenResume,
@@ -27,7 +28,8 @@ import arc/rt/types.{
   CleanupJob, DataProperty, FinallyReaction, FulfilledJob, GatherErrors,
   GatherOutcomes, GatherReaction, GatherReason, GatherValue, GatherValues,
   GenNext, GenReturn, GenThrow, GeneratorObj, Handler, HostJob,
-  IdentityPassThrough, KHandle, PassReaction, PromiseFinallyThrower,
+  IdentityPassThrough, KHandle, LoopReaction, LoopRequest, LoopStep,
+  LoopValueReaction, PassReaction, PromiseFinallyThrower,
   PromiseFinallyValueThunk, PromiseFulfilled, PromiseN, PromiseObj,
   PromisePending, PromiseReaction, PromiseRejectFn, PromiseRejected,
   PromiseResolveFn, RejectedJob, Rejection, ResolveThenableJob, ResumeCompiled,
@@ -382,7 +384,8 @@ fn settle(st: Agent, target: JsVal, side: Side, value: JsVal) -> Agent {
           }
         SAsyncContext(resume:, promise:), Reject ->
           async_turn(st, h, resume, promise, side, value)
-        SAsyncGen(..), _ -> {
+        SAsyncGen(resume:, ..), Fulfil -> go_on(st, h, resume, value)
+        SAsyncGen(..), Reject -> {
           use st <- resume_from_job(st)
           resume_asyncgen(st, h, sent_of(side, value))
         }
@@ -496,6 +499,12 @@ fn execute_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
           settle(st, child, Reject, reason)
         GatherReaction(into:, index:) ->
           settle_gathered(gather.add(st, into, index, True, value))
+        LoopReaction(context:, done:, snapshot: _) -> {
+          let step = unsafe.coerce(LoopStep(done:, value:))
+          settle(st, mk_object(context), Fulfil, step)
+        }
+        LoopValueReaction(context:, done:, iterator: _, snapshot:) ->
+          give_loop(st, context, value, done, snapshot)
         PromiseReaction(on_fulfill:, child_resolve:, child_reject:, ..) ->
           handle(st, on_fulfill, value, child_resolve, child_reject)
       }
@@ -511,6 +520,10 @@ fn execute_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
           run_finally(st, fun, fulfills: False, value: reason, child:)
         GatherReaction(into:, index:) ->
           settle_gathered(gather.add(st, into, index, False, reason))
+        LoopReaction(context:, done: _, snapshot: _) ->
+          settle(st, mk_object(context), Reject, reason)
+        LoopValueReaction(context:, done:, iterator:, snapshot:) ->
+          value_rejected(st, context, done, iterator, snapshot, reason)
         PromiseReaction(on_reject:, child_resolve:, child_reject:, ..) ->
           handle(st, on_reject, reason, child_resolve, child_reject)
       }
@@ -668,7 +681,9 @@ fn pass_reaction(target: JsVal, snapshot: JsVal) -> PromiseReaction {
 
 fn reaction_context(reaction: PromiseReaction) -> JsVal {
   case reaction {
-    PromiseReaction(snapshot:, ..) -> snapshot
+    PromiseReaction(snapshot:, ..)
+    | LoopReaction(snapshot:, ..)
+    | LoopValueReaction(snapshot:, ..) -> snapshot
     ThenReaction(..)
     | CatchReaction(..)
     | FinallyReaction(..)
@@ -1463,16 +1478,179 @@ fn asyncgen_method(
     }
     Some(#(gen_h, ag)) -> {
       let promise = mk_object(promise_h)
-      let req =
-        AsyncGenRequest(completion:, value:, resolve: promise, reject: promise)
-      let st = put_asyncgen(st, gen_h, enqueue_request(ag, req))
-      let st = case ag.state {
-        AsyncGenExecuting | AsyncGenAwaitingReturn -> st
-        _ -> drain_queue(st, gen_h)
-      }
-      #(promise_h, st)
+      let req = AsyncGenRequest(completion:, value:, promise:)
+      #(promise_h, request(st, gen_h, ag, req))
     }
   }
+}
+
+fn request(
+  st: Agent,
+  gen_h: Handle,
+  ag: AsyncGenLive,
+  req: AsyncGenRequest,
+) -> Agent {
+  let st = put_asyncgen(st, gen_h, enqueue_request(ag, req))
+  case ag.state {
+    AsyncGenExecuting | AsyncGenAwaitingReturn -> st
+    AsyncGenSuspendedStart | AsyncGenSuspendedYield | AsyncGenCompleted ->
+      drain_queue(st, gen_h)
+  }
+}
+
+/// next() of the async generator with that cell from a `for await` in the coroutine
+/// context, with no promise in between. Called by name from arc_rt_async_ffi
+pub fn loop_asks(st: Agent, context: Handle, gen_h: Handle) -> Agent {
+  let req = LoopRequest(context:, snapshot: async_context(st))
+  case kept_cell(st, gen_h) {
+    SAsyncGen(state: AsyncGenSuspendedStart, resume:, front: [], back: [])
+    | SAsyncGen(state: AsyncGenSuspendedYield, resume:, front: [], back: []) -> {
+      let state = AsyncGenExecuting
+      let ag = AsyncGenLive(state:, resume:, front: [req], back: [])
+      go_on(put_asyncgen(st, gen_h, ag), gen_h, resume, mk_undefined())
+    }
+    _ -> request(st, gen_h, read_asyncgen(st, gen_h), req)
+  }
+}
+
+/// the same once the generator is back, when either it has changed what awaiting a
+/// promise does or it isn't plain that what it gave comes after the jobs it has made.
+/// Called by name from arc_rt_async_ffi
+pub fn loop_asked(st: Agent, context: Handle, gen_h: Handle) -> Agent {
+  let given = job_for(st.store.microtasks, context)
+  case given, common.constructor_intact(st, st.realm.promise) {
+    Some(#(job, others)), True -> enqueue_job(with_microtasks(st, others), job)
+    Some(#(job, others)), False -> {
+      let #(promise, st) = new_promise(with_microtasks(st, others))
+      settled_by(st, promise, job)
+      |> await(context, mk_object(promise))
+    }
+    None, True -> st
+    None, False -> {
+      let #(promise_h, st) = new_promise(st)
+      let promise = mk_object(promise_h)
+      let told = fn(req) {
+        case req {
+          LoopRequest(context: asks, ..) if asks == context ->
+            AsyncGenRequest(
+              completion: GenNext,
+              value: mk_undefined(),
+              promise:,
+            )
+          _ -> req
+        }
+      }
+      write_asyncgen(st, gen_h, fn(ag) {
+        let front = list.map(ag.front, told)
+        AsyncGenLive(..ag, front:, back: list.map(ag.back, told))
+      })
+      |> await(context, promise)
+    }
+  }
+}
+
+// the job that has the coroutine context go on, and the others
+@external(erlang, "arc_rt_async_ffi", "job_for")
+fn job_for(jobs: JobQueue, context: Handle) -> Option(#(Job, JobQueue))
+
+fn with_microtasks(st: Agent, microtasks: JobQueue) -> Agent {
+  Agent(..st, store: Store(..st.store, microtasks:))
+}
+
+// settles a promise as one that made the job
+fn settled_by(st: Agent, promise: Handle, job: Job) -> Agent {
+  case job {
+    FulfilledJob(reaction: LoopReaction(done:, ..), value:) -> {
+      let #(result, st) = alloc_iter_result(st, value, done)
+      fulfill_promise(st, promise, mk_object(result))
+    }
+    FulfilledJob(value:, ..) -> fulfill_promise(st, promise, value)
+    RejectedJob(reason:, ..) -> promise_reject(st, promise, reason)
+    _ -> st
+  }
+}
+
+/// §27.1.6.4 steps 6 on for what the sync iterator of a `for await` gave, which the
+/// coroutine context gets once value has settled. Called by name from arc_rt_async_ffi
+pub fn loop_value(
+  st: Agent,
+  context: Handle,
+  done: Bool,
+  value: JsVal,
+  iterator: JsVal,
+) -> Agent {
+  let snapshot = async_context(st)
+  let reaction = LoopValueReaction(context:, done:, iterator:, snapshot:)
+  case rt_val.is_object(value) {
+    False -> enqueue_job(st, FulfilledJob(reaction:, value:))
+    True ->
+      case resolved_to(st, value) {
+        #(NormalCompletion(h), st) -> add_reaction(st, h, reaction)
+        #(ThrowCompletion(e), st) ->
+          value_rejected(st, context, done, iterator, snapshot, e)
+      }
+  }
+}
+
+/// has the coroutine context throw reason once it is its turn. Called by name from
+/// arc_rt_async_ffi
+pub fn loop_threw(st: Agent, context: Handle, reason: JsVal) -> Agent {
+  case common.constructor_intact(st, st.realm.promise) {
+    True -> {
+      let reaction = pass_reaction(mk_object(context), async_context(st))
+      enqueue_job(st, RejectedJob(reaction:, reason:))
+    }
+    False -> {
+      let #(promise, st) = new_promise(st)
+      promise_reject(st, promise, reason)
+      |> await(context, mk_object(promise))
+    }
+  }
+}
+
+fn value_rejected(
+  st: Agent,
+  context: Handle,
+  done: Bool,
+  iterator: JsVal,
+  snapshot: JsVal,
+  reason: JsVal,
+) -> Agent {
+  let st = case done {
+    True -> st
+    False -> close_sync(st, iterator)
+  }
+  let reaction = pass_reaction(mk_object(context), snapshot)
+  enqueue_job(st, RejectedJob(reaction:, reason:))
+}
+
+// that module imports this one
+@external(erlang, "arc@rt@async_loop", "close_sync")
+fn close_sync(st: Agent, iterator: JsVal) -> Agent
+
+@external(erlang, "arc_rt_async_ffi", "give_loop")
+fn give_loop(
+  st: Agent,
+  context: Handle,
+  value: JsVal,
+  done: Bool,
+  snapshot: JsVal,
+) -> Agent
+
+/// that for a program where the result may have a then method. Called by name from
+/// arc_rt_async_ffi
+pub fn give_loop_any(
+  st: Agent,
+  context: Handle,
+  value: JsVal,
+  done: Bool,
+  snapshot: JsVal,
+) -> Agent {
+  let #(promise_h, st) = new_promise(st)
+  let reaction = pass_reaction(mk_object(context), snapshot)
+  let st = add_reaction(st, promise_h, reaction)
+  let #(result_h, st) = alloc_iter_result(st, value, done)
+  promise_resolve(st, promise_h, mk_object(result_h))
 }
 
 fn asyncgen_data_of(st: Agent, this: JsVal) -> Option(#(Handle, AsyncGenLive)) {
@@ -1492,63 +1670,77 @@ fn drain_queue(st: Agent, gen_h: Handle) -> Agent {
   let ag = normalize_queue(read_asyncgen(st, gen_h))
   case ag.front {
     [] -> st
-    [req, ..] ->
+    [req, ..] -> {
+      let #(completion, value) = case req {
+        AsyncGenRequest(completion:, value:, promise: _) -> #(completion, value)
+        LoopRequest(..) -> #(GenNext, mk_undefined())
+      }
       case ag.state {
         AsyncGenExecuting | AsyncGenAwaitingReturn -> st
         AsyncGenCompleted ->
-          case req.completion {
+          case completion {
             GenNext -> {
               let st = put_asyncgen(st, gen_h, drop_head(ag))
-              let st = fulfill_iter(st, req.resolve, mk_undefined(), done: True)
+              let st = answer(st, req, mk_undefined(), done: True)
               drain_queue(st, gen_h)
             }
             GenThrow -> {
               let st = put_asyncgen(st, gen_h, drop_head(ag))
-              let st = settle(st, req.reject, Reject, req.value)
+              let st = refuse(st, req, value)
               drain_queue(st, gen_h)
             }
             GenReturn -> {
               let st =
                 put_asyncgen(st, gen_h, with_state(ag, AsyncGenAwaitingReturn))
-              setup_return_await(st, gen_h, req.value, AwaitingReturnKind)
+              setup_return_await(st, gen_h, value, AwaitingReturnKind)
             }
           }
         AsyncGenSuspendedStart ->
-          case req.completion {
+          case completion {
             GenReturn | GenThrow -> {
               let st =
                 put_asyncgen(st, gen_h, with_state(ag, AsyncGenCompleted))
               drain_queue(st, gen_h)
             }
-            GenNext -> run_asyncgen_body(st, gen_h, ag, req, sent_start())
+            GenNext -> {
+              let st =
+                put_asyncgen(st, gen_h, with_state(ag, AsyncGenExecuting))
+              go_on(st, gen_h, ag.resume, mk_undefined())
+            }
           }
         AsyncGenSuspendedYield ->
-          case req.completion {
-            GenNext ->
-              run_asyncgen_body(st, gen_h, ag, req, #(sent_next, req.value))
-            GenThrow ->
-              run_asyncgen_body(st, gen_h, ag, req, #(sent_throw, req.value))
+          case completion {
+            GenNext -> {
+              let st =
+                put_asyncgen(st, gen_h, with_state(ag, AsyncGenExecuting))
+              go_on(st, gen_h, ag.resume, value)
+            }
+            GenThrow -> {
+              let st =
+                put_asyncgen(st, gen_h, with_state(ag, AsyncGenExecuting))
+              resume_asyncgen(st, gen_h, #(sent_throw, value))
+            }
             GenReturn -> {
               let st =
                 put_asyncgen(st, gen_h, with_state(ag, AsyncGenExecuting))
-              setup_return_await(st, gen_h, req.value, ReturnUnwindKind)
+              setup_return_await(st, gen_h, value, ReturnUnwindKind)
             }
           }
       }
+    }
   }
 }
 
-// marks executing first so re-entrant calls enqueue
-fn run_asyncgen_body(
-  st: Agent,
-  gen_h: Handle,
-  ag: AsyncGenLive,
-  req: AsyncGenRequest,
-  sent: #(Int, JsVal),
-) -> Agent {
-  let st = put_asyncgen(st, gen_h, with_state(ag, AsyncGenExecuting))
-  let #(step, st) = asyncgen_turn(st, ag.resume, sent)
-  drive_asyncgen_step(st, gen_h, req, step)
+// goes on with value for the request at the front, or begins. It has to say that it is
+// executing by then, so that requests made meanwhile wait
+fn go_on(st: Agent, gen_h: Handle, resume: Resume, value: JsVal) -> Agent {
+  use <- option.lazy_unwrap(st.store.ops.resume_asyncgen(
+    st,
+    gen_h,
+    resume,
+    value,
+  ))
+  resume_asyncgen(st, gen_h, #(sent_next, value))
 }
 
 fn asyncgen_turn(
@@ -1570,21 +1762,21 @@ fn asyncgen_turn(
   }
 }
 
-fn drive_asyncgen_step(
-  st: Agent,
-  gen_h: Handle,
-  req: AsyncGenRequest,
-  step: Step,
-) -> Agent {
+/// what becomes of the request at the front now that the body came to step. Called by
+/// name from threaded code
+pub fn drive_asyncgen_step(st: Agent, gen_h: Handle, step: Step) -> Agent {
+  let ag = normalize_queue(read_asyncgen(st, gen_h))
+  let assert [req, ..] = ag.front
+    as "rt_async: an async generator ran without being asked"
   case step {
     StepReturn(v) -> {
       let st = write_asyncgen(st, gen_h, complete_and_drop_head)
-      let st = fulfill_iter(st, req.resolve, v, done: True)
+      let st = answer(st, req, v, done: True)
       drain_queue(st, gen_h)
     }
     StepThrow(e) -> {
       let st = write_asyncgen(st, gen_h, complete_and_drop_head)
-      let st = settle(st, req.reject, Reject, e)
+      let st = refuse(st, req, e)
       drain_queue(st, gen_h)
     }
     StepYield(value:, resume:) -> {
@@ -1593,7 +1785,7 @@ fn drive_asyncgen_step(
           AsyncGenLive(..ag, resume:, state: AsyncGenSuspendedYield)
           |> drop_head
         })
-      let st = fulfill_iter(st, req.resolve, value, done: False)
+      let st = answer(st, req, value, done: False)
       drain_queue(st, gen_h)
     }
     StepHandOn(..) ->
@@ -1606,22 +1798,8 @@ fn drive_asyncgen_step(
 }
 
 fn resume_asyncgen(st: Agent, gen_h: Handle, sent: #(Int, JsVal)) -> Agent {
-  let ag = normalize_queue(read_asyncgen(st, gen_h))
-  case ag.front {
-    [] -> st
-    [req, ..] -> redrive_asyncgen(st, gen_h, ag, req, sent)
-  }
-}
-
-fn redrive_asyncgen(
-  st: Agent,
-  gen_h: Handle,
-  ag: AsyncGenLive,
-  req: AsyncGenRequest,
-  sent: #(Int, JsVal),
-) -> Agent {
-  let #(step, st) = asyncgen_turn(st, ag.resume, sent)
-  drive_asyncgen_step(st, gen_h, req, step)
+  let #(step, st) = asyncgen_turn(st, read_asyncgen(st, gen_h).resume, sent)
+  drive_asyncgen_step(st, gen_h, step)
 }
 
 pub fn asyncgen_resume(
@@ -1639,15 +1817,15 @@ pub fn asyncgen_resume(
         AwaitingReturnKind, _ -> {
           let st = put_asyncgen(st, gen_h, complete_and_drop_head(ag))
           let st = case is_throw {
-            False -> fulfill_iter(st, req.resolve, settled, done: True)
-            True -> settle(st, req.reject, Reject, settled)
+            False -> answer(st, req, settled, done: True)
+            True -> refuse(st, req, settled)
           }
           drain_queue(st, gen_h)
         }
         ReturnUnwindKind, True ->
-          redrive_asyncgen(st, gen_h, ag, req, #(sent_throw, settled))
+          resume_asyncgen(st, gen_h, #(sent_throw, settled))
         ReturnUnwindKind, False ->
-          redrive_asyncgen(st, gen_h, ag, req, #(sent_return, settled))
+          resume_asyncgen(st, gen_h, #(sent_return, settled))
       }
   }
 }
@@ -1678,14 +1856,30 @@ fn setup_return_await(
   }
 }
 
-fn fulfill_iter(
+fn answer(
   st: Agent,
-  resolve: JsVal,
+  req: AsyncGenRequest,
   value: JsVal,
   done done: Bool,
 ) -> Agent {
-  let #(result_h, st) = alloc_iter_result(st, value, done)
-  settle(st, resolve, Fulfil, mk_object(result_h))
+  case req {
+    AsyncGenRequest(promise:, ..) -> {
+      let #(result_h, st) = alloc_iter_result(st, value, done)
+      settle(st, promise, Fulfil, mk_object(result_h))
+    }
+    LoopRequest(context:, snapshot:) ->
+      give_loop(st, context, value, done, snapshot)
+  }
+}
+
+fn refuse(st: Agent, req: AsyncGenRequest, reason: JsVal) -> Agent {
+  case req {
+    AsyncGenRequest(promise:, ..) -> settle(st, promise, Reject, reason)
+    LoopRequest(context:, snapshot:) -> {
+      let reaction = pass_reaction(mk_object(context), snapshot)
+      enqueue_job(st, RejectedJob(reaction:, reason:))
+    }
+  }
 }
 
 type AsyncGenLive {

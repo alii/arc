@@ -3,11 +3,12 @@ import arc/bytecode/key
 import arc/bytecode/lazy.{LazyFunction}
 import arc/bytecode/lexical
 import arc/bytecode/opcode.{
-  type IrOp, type LabelId, CatchOnly, Finally, IrAsyncYieldStarResume, IrBinOp,
-  IrDefineAccessor, IrDefineField, IrDefineMethod, IrDeleteField, IrFinal,
-  IrGetField, IrGetFieldKeep, IrGosub, IrIterateView, IrJump, IrJumpIfFalse,
-  IrJumpIfNotNullish, IrJumpIfNullish, IrJumpIfTrue, IrLabel, IrPushTry,
-  IrPutField, IrSpread, IrUnpackArray, IterCloseGuard,
+  type IrOp, type LabelId, CatchOnly, Finally, IrAsyncLoopTake,
+  IrAsyncYieldStarResume, IrBinOp, IrDefineAccessor, IrDefineField,
+  IrDefineMethod, IrDeleteField, IrFinal, IrGetField, IrGetFieldKeep, IrGosub,
+  IrIterateView, IrJump, IrJumpIfFalse, IrJumpIfNotNullish, IrJumpIfNullish,
+  IrJumpIfTrue, IrLabel, IrPushTry, IrPutField, IrSpread, IrUnpackArray,
+  IterCloseGuard,
 }
 import arc/compiler/ast_util
 import arc/compiler/const_fold
@@ -1907,6 +1908,7 @@ fn emit_async_iterator_close(e: Emitter) -> Emitter {
   let #(no_ret, e) = fresh_label(e)
   let #(closed, e) = fresh_label(e)
   e
+  |> emit_op(opcode.AsyncLoopObject)
   |> emit_ir(IrGetFieldKeep("return"))
   |> emit_op(opcode.Dup)
   |> emit_ir(IrJumpIfNullish(no_ret))
@@ -3955,8 +3957,7 @@ fn emit_member(
 fn emit_yield(e: Emitter, is_delegate is_delegate: Bool) -> Emitter {
   case is_delegate, e.is_async {
     False, False -> emit_op(e, opcode.Yield)
-    // async generators await the operand before yielding
-    False, True -> e |> emit_op(opcode.Await) |> emit_op(opcode.Yield)
+    False, True -> emit_op(e, opcode.AsyncYield)
     // sync yield*: YieldStar self-loops; leaves result.value
     True, False ->
       e
@@ -4600,21 +4601,21 @@ fn emit_for_of_common(
   let #(end, e) = fresh_label(e)
   let has_lex = ast_util.for_classic_init_is_lex(Some(left))
   let #(save, e) = enter_for_scope(e, has_lex)
-  // for await uses CatchOnly: its close needs an await the unwinder cannot do
-  use #(e, body_kind) <- result.try(case iterator {
+  // for await has its try begin with each turn, since waiting for the next value is
+  // outside of it
+  use e <- result.try(case iterator {
     AsyncIter -> {
       use e <- result.map(emit_expr(e, right))
-      #(emit_op(e, opcode.GetAsyncIterator), CatchOnly)
+      emit_op(e, opcode.StartAsyncLoop)
     }
     SyncIter | NoIter -> {
       use e <- result.map(emit_sync_iterator(e, right))
-      #(e, IterCloseGuard)
+      emit_ir(e, IrPushTry(body_threw, IterCloseGuard))
     }
   })
   // loop frame pushed after F_body so crossing jumps pop it and close iter
   let e =
     e
-    |> emit_ir(IrPushTry(body_threw, body_kind))
     |> push_loop(break_target, loop_continue, iterator)
     |> emit_ir(IrLabel(loop_start))
   let labels =
@@ -4705,24 +4706,22 @@ fn emit_for_await_of(
   use e, labels <- emit_for_of_common(e, left, right, AsyncIter)
   let ForOfLabels(loop_start:, loop_continue:, break_target:, body_threw:, end:) =
     labels
+  let #(first, e) = fresh_label(e)
   let #(exhausted, e) = fresh_label(e)
-  let #(catch_next, e) = fresh_label(e)
-  let #(no_ret_thr, e) = fresh_label(e)
+  let #(close, e) = fresh_label(e)
+  let #(no_return, e) = fresh_label(e)
   let #(rethrow, e) = fresh_label(e)
 
-  // F_next: errors in next/await/unwrap must not close (§14.7.5.6)
-  let e = emit_ir(e, IrPushTry(catch_next, CatchOnly))
-  let e = emit_op(e, opcode.Dup)
-  let e = emit_ir(e, IrGetFieldKeep("next"))
-  let e = emit_op(e, opcode.CallMethod(0))
-  let e = emit_op(e, opcode.Await)
-  let e = emit_op(e, opcode.IteratorCheckObject)
-  // [result_obj, iter, ..base]
-  let e = emit_op(e, opcode.Dup)
-  let e = emit_ir(e, IrGetField("done"))
-  let e = emit_ir(e, IrJumpIfTrue(exhausted))
-  let e = emit_ir(e, IrGetField("value"))
-  let e = emit_op(e, opcode.PopTry)
+  // what goes wrong in here must not close the iterator (§14.7.5.6), so the try is
+  // around the body alone
+  let e =
+    e
+    |> emit_ir(IrJump(first))
+    |> emit_ir(IrLabel(loop_start))
+    |> emit_op(opcode.PopTry)
+    |> emit_ir(IrLabel(first))
+    |> emit_op(opcode.AsyncLoopNext)
+    |> emit_ir(IrAsyncLoopTake(done: exhausted, catch_label: body_threw, close:))
   // [value, iter, ..base]
   use e <- result.map(emit_for_of_iter_body(
     e,
@@ -4732,53 +4731,44 @@ fn emit_for_await_of(
     loop_start,
   ))
 
-  // catch_next: [thrown, iter, ..base], do not close
-  let e = emit_ir(e, IrLabel(catch_next))
-  let e = emit_op(e, opcode.PopTry)
-  let e = emit_op(e, opcode.Swap)
-  let e = emit_op(e, opcode.Pop)
-  let e = emit_op(e, opcode.Throw)
-
-  // body_threw: [thrown, iter, ..base], throw-completion close
-  let e = emit_ir(e, IrLabel(body_threw))
-  let e = emit_ir(e, IrPushTry(rethrow, CatchOnly))
-  let e = emit_op(e, opcode.Swap)
-  let e = emit_op(e, opcode.Dup)
-  // [iter, iter, thrown, ..base]
-  let e = emit_ir(e, IrGetFieldKeep("return"))
-  let e = emit_op(e, opcode.Dup)
-  let e = emit_ir(e, IrJumpIfNullish(no_ret_thr))
+  e
+  // [thrown, iter, ..base], throw-completion close
+  |> emit_ir(IrLabel(body_threw))
+  |> emit_ir(IrPushTry(rethrow, CatchOnly))
+  |> emit_op(opcode.Swap)
+  |> emit_op(opcode.AsyncLoopObject)
+  |> emit_op(opcode.Dup)
+  |> emit_ir(IrGetFieldKeep("return"))
+  |> emit_op(opcode.Dup)
+  |> emit_ir(IrJumpIfNullish(no_return))
   // [ret_fn, iter, iter, thrown, ..base]
-  let e = emit_op(e, opcode.CallMethod(0))
-  let e = emit_op(e, opcode.Await)
-  // [awaited, iter, thrown, ..base]
-  let e = emit_op(e, opcode.PopTry)
-  let e = emit_ir(e, IrJump(rethrow))
-
-  let e = emit_ir(e, IrLabel(no_ret_thr))
+  |> emit_op(opcode.CallMethod(0))
+  |> emit_op(opcode.Await)
+  |> emit_op(opcode.PopTry)
+  |> emit_ir(IrJump(rethrow))
   // [ret(nullish), iter, iter, thrown, ..base]
-  let e = emit_op(e, opcode.PopTry)
-  let e = emit_op(e, opcode.Pop)
-
-  // rethrow: always [_, iter, thrown, ..base]
-  let e = emit_ir(e, IrLabel(rethrow))
-  let e = emit_op(e, opcode.Pop)
-  let e = emit_op(e, opcode.Pop)
-  let e = emit_op(e, opcode.Throw)
-
-  // exhausted: no close
-  let e = emit_ir(e, IrLabel(exhausted))
-  let e = emit_op(e, opcode.Pop)
-  let e = emit_op(e, opcode.PopTry)
-  let e = emit_op(e, opcode.PopTry)
-  let e = emit_op(e, opcode.Pop)
-  let e = emit_ir(e, IrJump(end))
-
-  // break_target: [iter, ..base], normal close
-  let e = emit_ir(e, IrLabel(break_target))
-  let e = emit_op(e, opcode.PopTry)
-  let e = emit_async_iterator_close(e)
-  emit_ir(e, IrJump(end))
+  |> emit_ir(IrLabel(no_return))
+  |> emit_op(opcode.PopTry)
+  |> emit_op(opcode.Pop)
+  // always [_, iter, thrown, ..base]
+  |> emit_ir(IrLabel(rethrow))
+  |> emit_op(opcode.Pop)
+  |> emit_op(opcode.Pop)
+  |> emit_op(opcode.Throw)
+  // no close
+  |> emit_ir(IrLabel(exhausted))
+  |> emit_op(opcode.Pop)
+  |> emit_ir(IrJump(end))
+  // [retpc, value, iter, ..base], for a generator that is told to return
+  |> emit_ir(IrLabel(close))
+  |> emit_op(opcode.Rot3)
+  |> emit_async_iterator_close
+  |> emit_op(opcode.Ret)
+  // [iter, ..base], normal close
+  |> emit_ir(IrLabel(break_target))
+  |> emit_op(opcode.PopTry)
+  |> emit_async_iterator_close
+  |> emit_ir(IrJump(end))
 }
 
 fn emit_for_lhs_bind(

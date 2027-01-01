@@ -1930,6 +1930,33 @@ pub type PromiseReaction {
   PassReaction(target: JsVal)
   // tells a gather cell about the promise at index
   GatherReaction(into: Handle, index: Int)
+  // gives a `for await` in the coroutine context its next value, or says that there
+  // are no more
+  LoopReaction(context: Handle, done: Bool, snapshot: JsVal)
+  // does that a turn later with a value of a sync iterator (§27.1.6.4). Closes that
+  // iterator if the value rejects, unless it was the last
+  LoopValueReaction(
+    context: Handle,
+    done: Bool,
+    iterator: JsVal,
+    snapshot: JsVal,
+  )
+}
+
+/// what a coroutine waits for in a `for await`, where that isn't a promise some code
+/// can tell from others. Its place is that of the value an await has
+pub type LoopWait {
+  // the next value of an async generator, whose cell this is
+  LoopAsks(generator: Handle)
+  // what a sync iterator gave. iterator is the record it is stepped by
+  LoopValue(done: Bool, value: JsVal, iterator: JsVal)
+  // stepping that iterator threw
+  LoopThrew(reason: JsVal)
+}
+
+/// what the loop gets for it, in the place of an iterator's result object
+pub type LoopStep {
+  LoopStep(done: Bool, value: JsVal)
 }
 
 pub type PromiseState {
@@ -1980,12 +2007,9 @@ pub type AsyncGenState {
 }
 
 pub type AsyncGenRequest {
-  AsyncGenRequest(
-    completion: GeneratorCompletion,
-    value: JsVal,
-    resolve: JsVal,
-    reject: JsVal,
-  )
+  AsyncGenRequest(completion: GeneratorCompletion, value: JsVal, promise: JsVal)
+  // next() from a `for await`, with the coroutine the loop is in to tell
+  LoopRequest(context: Handle, snapshot: JsVal)
 }
 
 // aot coroutine body compiled to a resumable state machine
@@ -2276,6 +2300,9 @@ pub type JsOps {
     // the whole turn of an async function, by its context's id, resume and
     // promise and the value its await ended with. None if that takes the long way
     resume_async: fn(Agent, Handle, Resume, Handle, JsVal) -> Option(Agent),
+    // the same for the body of the async generator with that cell, which is asked for
+    // something and says that it is executing
+    resume_asyncgen: fn(Agent, Handle, Resume, JsVal) -> Option(Agent),
     // runs the jobs at the front of the queue, for as long as each is that and no
     // collection is due
     resume_turns: fn(Agent) -> Agent,

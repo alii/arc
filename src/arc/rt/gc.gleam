@@ -16,17 +16,17 @@ import arc/rt/types.{
   FinalizationRegistryObj, FinallyReaction, GatherReaction, GatherReason,
   GatherValue, GeneratorObj, Handler, HeldForJob, HostObj, IcCall, IcGlobal,
   IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
-  IteratorHelperObj, KHandle, Kept, MapIterator, MapObj, ModuleNamespace,
-  NativeFn, NoElements, NothingHeld, NumberObj, Ordinary, PassReaction,
-  PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejected,
-  ProxyObj, RawJsonObj, RegExpObj, RegExpStringIterator, Registration,
-  ResumeCompiled, SArguments, SArray, SAsyncContext, SAsyncGen, SBox, SClosure,
-  SDisposeCapability, SGather, SGenerator, SObject, SPromise, SShapedObject,
-  SetIterator, SetObj, Sparse, Store, StringIterator, StringObj, SuspendedFrame,
-  SymbolObj, TemporalObj, ThenReaction, ThrowerPassThrough, TypedArrayObj,
-  WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
-  WrapForValidIteratorObj, classify, handle_id, job_queue_aged, job_queue_fresh,
-  job_queue_push, job_queue_to_list,
+  IteratorHelperObj, KHandle, Kept, LoopReaction, LoopRequest, LoopValueReaction,
+  MapIterator, MapObj, ModuleNamespace, NativeFn, NoElements, NothingHeld,
+  NumberObj, Ordinary, PassReaction, PromiseFulfilled, PromiseObj,
+  PromisePending, PromiseReaction, PromiseRejected, ProxyObj, RawJsonObj,
+  RegExpObj, RegExpStringIterator, Registration, ResumeCompiled, SArguments,
+  SArray, SAsyncContext, SAsyncGen, SBox, SClosure, SDisposeCapability, SGather,
+  SGenerator, SObject, SPromise, SShapedObject, SetIterator, SetObj, Sparse,
+  Store, StringIterator, StringObj, SuspendedFrame, SymbolObj, TemporalObj,
+  ThenReaction, ThrowerPassThrough, TypedArrayObj, WeakMapObj, WeakObjKey,
+  WeakRefObj, WeakSetObj, WeakSymKey, WrapForValidIteratorObj, classify,
+  handle_id, job_queue_aged, job_queue_fresh, job_queue_push, job_queue_to_list,
 }
 import gleam/bit_array
 import gleam/bool
@@ -208,11 +208,11 @@ fn push_body_refs(body: GeneratorBody, acc: List(Handle)) -> List(Handle) {
 }
 
 fn push_request_refs(acc: List(Handle), req: AsyncGenRequest) -> List(Handle) {
-  let AsyncGenRequest(completion: _, value:, resolve:, reject:) = req
-  acc
-  |> push_refs(value, _)
-  |> push_refs(resolve, _)
-  |> push_refs(reject, _)
+  case req {
+    AsyncGenRequest(completion: _, value:, promise:) ->
+      push_refs(value, push_refs(promise, acc))
+    LoopRequest(context:, snapshot:) -> push_refs(snapshot, [context, ..acc])
+  }
 }
 
 // exhaustive; weak keys not traced, see prune_weak_cell
@@ -360,6 +360,10 @@ fn push_reaction_refs(acc: List(Handle), r: PromiseReaction) -> List(Handle) {
       push_refs(fun, push_refs(child, acc))
     PassReaction(target:) -> push_refs(target, acc)
     GatherReaction(into:, index: _) -> [into, ..acc]
+    LoopReaction(context:, done: _, snapshot:) ->
+      push_refs(snapshot, [context, ..acc])
+    LoopValueReaction(context:, done: _, iterator:, snapshot:) ->
+      push_refs(iterator, push_refs(snapshot, [context, ..acc]))
   }
 }
 

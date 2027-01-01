@@ -3,8 +3,9 @@
 -export([enter/1, build/2]).
 -export([put_local/21, store_top/2, fill/1, values_of/3, via/21, via_op/21, via_flushed/21,
          via_local/22, stepped/21, tdz/19, threw/19, iterator_next/20,
-         waiting/2, run_body/8, yielded/2, handed_on/2, resume_async/5, resume_turns/1,
-         redrafted/2, ran/2, completed/3, collected/18]).
+         waiting/2, run_body/8, yielded/2, handed_on/2, resume_async/5,
+         resume_asyncgen/4, resume_turns/1,
+         redrafted/2, ran/2, completed/3, collected/18, park/19]).
 
 -include("arc_interp_thread.hrl").
 
@@ -727,7 +728,9 @@ edges(Op, Pc) when is_atom(Op) ->
         ret -> {0, [], []};
         initial_yield -> {0, [], [Pc + 1]};
         yield -> {0, [], [Pc + 1]};
+        async_yield -> {0, [], [Pc + 1]};
         await -> {0, [], [Pc + 1]};
+        async_loop_next -> {0, [], [Pc + 1]};
         yield_star -> {0, [], [Pc, Pc + 1]};
         async_yield_star_next -> {0, [], [Pc, Pc + 1]};
         _ -> on
@@ -757,6 +760,7 @@ edges(Op, Pc) ->
         {gosub, To} -> {0, [To], [Pc + 1]};
         {push_try, Catch, {finally, Finally}} -> {1, [], [Catch, Finally]};
         {push_try, Catch, _} -> {1, [], [Catch]};
+        {async_loop_take, Done, Catch, Close} -> {1, [Done], [Catch, Close]};
         {with_get_var, _, To} -> {0, [], [To, Pc + 1]};
         {with_get_var_this, _, To} -> {0, [], [To, Pc + 1]};
         {with_put_var, _, To} -> {0, [], [To, Pc + 1]};
@@ -797,6 +801,7 @@ wants(Op) when is_atom(Op) ->
         pop_try -> e;
         return -> e;
         yield -> e;
+        async_yield -> e;
         await -> e;
         initial_yield -> e;
         compile_self -> e;
@@ -804,6 +809,7 @@ wants(Op) when is_atom(Op) ->
     end;
 wants(Op) ->
     case element(1, Op) of
+        async_loop_take -> c;
         put_local -> c;
         lift_iterator -> c;
         lower_iterator -> c;
@@ -1277,7 +1283,8 @@ op(pop_try, Pc, S, X) ->
     end;
 op(yield, Pc, c, _) -> ?OP(yielded(T, St, ?ENV, Pc + 1));
 op(yield, Pc, e, X) -> fill(op(yield, Pc, c, X));
-op(await, Pc, S, _) -> ?PUSHING(S, park(St, ?ENV, Pc));
+op(await, Pc, S, _) -> ?PUSHING(S, park(St, ?ENV, Pc, await));
+op(async_yield, Pc, S, _) -> ?PUSHING(S, park(St, ?ENV, Pc, await_to_yield));
 %% §27.5.3.1, where a call of a generator function returns what it has made
 op(initial_yield, Pc, S, _) ->
     Return = ?CALLS:return(collecting, Pc),
@@ -1585,6 +1592,9 @@ taking(get_iterator, Pc, X) ->
             Record -> ?GO(N, Record, St)
         end
     end;
+taking(async_loop_next, Pc, X) -> ?ITER:async_next(taken_at(?ITER:takes_awaited(Pc), Pc, X));
+taking({async_loop_take, Done, Catch, Close}, Pc, X) ->
+    ?ITER:async_take(?ON(c), from(Done, c, X), Catch, Close, Pc);
 taking(iterator_close, Pc, X) ->
     N = ?ON(e),
     Site = taken_at(?ITER:takes_closed(N, Pc), Pc, X),
@@ -1964,42 +1974,89 @@ gives(V, St, F, L, A, ?NEAR, Pc, How) ->
     ?CALLS:end_step(V, How, {?BODYWAITS_TAG, Waits}, F, A, ?NEAR).
 
 %% see JsOps
-resume_async(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A,
-             Context,
-             #suspended_frame{template = #func_template{code = ?CODE(_, _, _, C)} = Template,
-                              eval_env = ?NONE, parked = parked_op,
-                              unit = #unit{realm = Realm} = Unit} = Body,
-             Promise, Value)
-  when ?IS_HANDLE(Context), not element(?TABLE_DRAFT, C), Synced < ?MAX_CALL_DEPTH,
-       element(?REALM_ID, element(?AGENT_REALM, A)) =:= Realm ->
+resume_async(A, Context, Body, Promise, Value) ->
+    case turn(A, Context, Body, Value) of
+        {await, V, Body1, A1} ->
+            Cell = {?SASYNCCONTEXT_TAG, Body1, Promise},
+            Cells = arc_rt_arena_ffi:set(Context, Cell, ?CELLS(A1)),
+            {?SOME, 'arc@rt@async':await(A1#agent{cells = Cells}, Context, V)};
+        {returned, V, A1} -> {?SOME, 'arc@rt@async':promise_resolve(A1, Promise, V)};
+        {threw, Thrown, A1} -> {?SOME, 'arc@rt@async':promise_reject(A1, Promise, Thrown)};
+        {ended, Outcome} ->
+            {?SOME, 'arc@interp@resume':async_turn_ended(A, Context, Promise, Outcome)};
+        general -> ?NONE
+    end.
+
+%% §27.6.3 the same for the async generator with that cell, which runs on for a request
+%% at the front of its queue
+resume_asyncgen(A, Generator, #suspended_frame{parked = parked_yield} = Body, V) ->
+    {?SOME, asyncgen_yields(A, Generator, V, Body#suspended_frame{parked = parked_op})};
+resume_asyncgen(A, Generator, Body, Value) ->
+    case turn(A, Generator, Body, Value) of
+        {await, V, Body1, A1} ->
+            %% it may have been asked for more meanwhile
+            Cell = setelement(?SASYNCGEN_RESUME, arena_get(Generator, ?CELLS(A1)), Body1),
+            Cells = arc_rt_arena_ffi:set(Generator, Cell, ?CELLS(A1)),
+            {?SOME, 'arc@rt@async':await(A1#agent{cells = Cells}, Generator, V)};
+        {yield, V, Body1, A1} -> {?SOME, asyncgen_yields(A1, Generator, V, Body1)};
+        {returned, V, A1} -> asyncgen_ended(A1, Generator, {?STEP_RETURN, V});
+        {threw, Thrown, A1} -> asyncgen_ended(A1, Generator, {?STEP_THROW, Thrown});
+        {ended, Outcome} ->
+            {?SOME, 'arc@interp@resume':asyncgen_turn_ended(A, Generator, Outcome)};
+        general -> ?NONE
+    end.
+
+asyncgen_yields(A, Generator, V, Body) ->
+    case arena_get(Generator, ?CELLS(A)) of
+        {_, _, _, [{?LOOPREQUEST_TAG, Context, Mapping}], []} ->
+            Cell = {?SASYNCGEN_TAG, ?ASYNCGEN_SUSPENDED_YIELD, Body, [], []},
+            A1 = A#agent{cells = arc_rt_arena_ffi:set(Generator, Cell, ?CELLS(A))},
+            arc_rt_async_ffi:give_loop(A1, Context, V, false, Mapping);
+        _ -> 'arc@rt@async':drive_asyncgen_step(A, Generator, {?STEP_YIELD, V, Body})
+    end.
+
+asyncgen_ended(A, Generator, Step) ->
+    {?SOME, 'arc@rt@async':drive_asyncgen_step(A, Generator, Step)}.
+
+%% has the code that waits with Body go on with Value until it waits again or is over.
+%% Nothing is above it, so that A is as it was but for what that did
+turn(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A, Coroutine,
+     #suspended_frame{template = #func_template{code = ?CODE(_, _, _, C)} = Template,
+                      eval_env = ?NONE, parked = Parked, unit = #unit{realm = Realm} = Unit} = Body,
+     Value)
+  when ?IS_HANDLE(Coroutine), not element(?TABLE_DRAFT, C), Synced < ?MAX_CALL_DEPTH,
+       element(?REALM_ID, element(?AGENT_REALM, A)) =:= Realm,
+       Parked =:= parked_op orelse Parked =:= parked_start ->
     #suspended_frame{pc = Pc, locals = L, stack = St, try_stack = Tries, call_args = Args} = Body,
     F = #frame{func = Template, unit = Unit, return_to = outermost, began = A#agent.next_id,
                depth = Synced + 1, try_stack = Tries, call_args = Args, eval_env = ?NONE},
     ?LOAD(Template#func_template.regs, L),
-    try resume(Pc, [Value | St], F, L, A, ?FAR, C, ?RS) of
-        {ok, {{suspended, await, V},
+    St0 = case Parked of
+        parked_op -> [Value | St];
+        parked_start -> St
+    end,
+    try resume(Pc, St0, F, L, A, ?FAR, C, ?RS) of
+        {ok, {{suspended, How, V},
               #state{agent = A1, pc = Pc1, stack = St1, locals = L1,
-                     frame = #frame{try_stack = Tries1, eval_env = ?NONE}}}} ->
-            Body1 = Body#suspended_frame{pc = Pc1, locals = L1, stack = St1,
-                                         try_stack = Tries1},
-            Cells = arc_rt_arena_ffi:set(Context, {s_async_context, Body1, Promise},
-                                         ?CELLS(A1)),
-            A2 = A1#agent{cells = Cells, call_depth = Synced, frames = Frames,
-                          gc_at = ?DUE_AFTER(Due, A1)},
-            {?SOME, 'arc@rt@async':await(A2, Context, V)};
+                     frame = #frame{try_stack = Tries1, eval_env = ?NONE}}}}
+          when How =:= await; How =:= yield; How =:= await_to_yield ->
+            Body1 = Body#suspended_frame{pc = Pc1, locals = L1, stack = St1, try_stack = Tries1,
+                                         parked = parked_op},
+            A2 = settled(A1, Synced, Frames, Due),
+            case How of
+                await_to_yield -> {await, V, Body1#suspended_frame{parked = parked_yield}, A2};
+                _ -> {How, V, Body1, A2}
+            end;
         {ok, {{completed, {?COMPLETION_NORMAL, V}}, #state{agent = A1}}} ->
-            A2 = A1#agent{call_depth = Synced, frames = Frames,
-                          gc_at = ?DUE_AFTER(Due, A1)},
-            {?SOME, 'arc@rt@async':promise_resolve(A2, Promise, V)};
-        Outcome ->
-            {?SOME, 'arc@interp@resume':async_turn_ended(A, Context, Promise, Outcome)}
+            {returned, V, settled(A1, Synced, Frames, Due)};
+        Outcome -> {ended, Outcome}
     catch
-        error:?JS_THROW(A1, Thrown) ->
-            A2 = A1#agent{call_depth = Synced, frames = Frames,
-                          gc_at = ?DUE_AFTER(Due, A1)},
-            {?SOME, 'arc@rt@async':promise_reject(A2, Promise, Thrown)}
+        error:?JS_THROW(A1, Thrown) -> {threw, Thrown, settled(A1, Synced, Frames, Due)}
     end;
-resume_async(_, _, _, _, _) -> ?NONE.
+turn(_, _, _, _) -> general.
+
+settled(A, Synced, Frames, Due) ->
+    A#agent{call_depth = Synced, frames = Frames, gc_at = ?DUE_AFTER(Due, A)}.
 
 resume_turns(#agent{next_id = Id, gc_at = Due, store = Store} = A) when Id < Due ->
     #store{microtasks = Jobs, meta = #store_meta{waiters = Waiters,
@@ -2012,6 +2069,13 @@ resume_turns(#agent{next_id = Id, gc_at = Due, store = Store} = A) when Id < Due
                   {?PROMISEREACTION_TAG, ?IDENTITY_PASS_THROUGH, _, Context, _, Mapping}, V}, Rest}}
           when Waiters =:= [] ->
             resume_turn(A, Store, Rest, Context, V);
+        {?SOME, {{?FULFILLEDJOB_TAG, {?LOOPREACTION_TAG, Context, Done, Mapping}, V}, Rest}}
+          when Waiters =:= [] ->
+            resume_turn(A, Store, Rest, Context, {?LOOPSTEP_TAG, Done, V});
+        {?SOME, {{?FULFILLEDJOB_TAG, {?LOOPVALUEREACTION_TAG, Context, Done, _, Mapping}, V}, Rest}}
+          when Waiters =:= [] ->
+            A1 = A#agent{store = Store#store{microtasks = Rest}},
+            resume_turns(arc_rt_async_ffi:give_loop(A1, Context, V, Done, Mapping));
         {?SOME, {{?FULFILLEDJOB_TAG, {?THENREACTION_TAG, Fn, Child}, V}, Rest}}
           when Waiters =:= [], Mapping =:= undefined, ?IS_HANDLE(Child) ->
             react(A, Store, Rest, Fn, V, Child);
@@ -2049,9 +2113,15 @@ react(A, Store, Rest, Fn, V, Child) ->
 
 resume_turn(A, Store, Rest, Context, V) when ?IS_HANDLE(Context) ->
     case arena_get(Context, ?CELLS(A)) of
-        {s_async_context, Resume, Promise} ->
+        {?SASYNCCONTEXT_TAG, Resume, Promise} ->
             A1 = A#agent{store = Store#store{microtasks = Rest}},
             case resume_async(A1, Context, Resume, Promise, V) of
+                {?SOME, A2} -> resume_turns(A2);
+                ?NONE -> A
+            end;
+        {?SASYNCGEN_TAG, _, Resume, _, _} ->
+            A1 = A#agent{store = Store#store{microtasks = Rest}},
+            case resume_asyncgen(A1, Context, Resume, V) of
                 {?SOME, A2} -> resume_turns(A2);
                 ?NONE -> A
             end;
@@ -2129,12 +2199,13 @@ literal(Shape, Count, S, N) when ?IS_OP(N) ->
             end)
     end.
 
-park(St, ?ENV, Pc) ->
+%% How is await or await_to_yield, the latter for a value that the body yields
+park(St, ?ENV, Pc, How) ->
     {V, St1} = case St of
         [Top | Rest] -> {Top, Rest};
         [] -> {undefined, []}
     end,
-    {ok, {{suspended, await, V},
+    {ok, {{suspended, How, V},
           #state{agent = A, pc = Pc + 1, stack = St1, locals = flushed(F, L, ?RS), frame = F}}}.
 
 %% the agent after an op that may have run any code, and a collection if one is due.
