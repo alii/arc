@@ -1,9 +1,9 @@
 %% element kernels; exports may answer miss
 -module(arc_rt_elements_ffi).
 -export([plain_items/2, whole/3, own_element/3, each/5, map/6, flat_map/7, filter/6, reduce/7,
-         until/7, flat/4, from_array/4, keyed_array/3, from_like/6, has_none/3, arg_list/2, run/3,
-         set/3, set_numbered/3, delete_numbered/2, numbered/1, chain_lacks_index/4,
-         index_kind_is_plain/1, elem_has/2]).
+         until/7, numbers/5, flat/4, from_array/4, keyed_array/3, from_like/6, has_none/3,
+         arg_list/2, run/3, set/3, set_numbered/3, delete_numbered/2, numbered/1,
+         chain_lacks_index/4, index_kind_is_plain/1, elem_has/2]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -172,6 +172,13 @@ reduce(St, Obj, Idx, End, Step, Call, Acc) ->
 until(St, Obj, Idx, End, Step, Call, Wanted) ->
     stretches(St, Obj, Idx, End, Step, Wanted, Call, not_found).
 
+%% map for a typed array, as long as Call gives numbers. Left is the first of anything else
+numbers(St, Obj, Idx, End, Call) ->
+    case stretches(St, Obj, Idx, End, 1, numbers, Call, []) of
+        {left, Value, Acc, Idx1, St1} -> {numbers, Idx1, {?SOME, Value}, Acc, St1};
+        {Idx1, Acc, St1} -> {numbers, Idx1, ?NONE, Acc, St1}
+    end.
+
 %% These two are for Array.from, whose callback isn't given the object. The first goes on
 %% with an iterator's record for as long as it gives what an array has or inherits without
 %% code of anyone's. Answers with the record it got to too
@@ -227,6 +234,7 @@ stretches(St, Obj, Idx, End, Step, How, Call, Acc, Calls, Watch) ->
                 reduce -> {[Acc1], Calls1};
                 flat -> {tl(Acc1), hd(Acc1)};
                 keyed -> {Acc1, 2 * Calls1};
+                numbers -> {[], Calls1};
                 _ when is_list(Acc1) -> {Acc1, Calls1};
                 _ -> {[], Calls1}
             end,
@@ -250,6 +258,11 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc)
                 {Base, Run} ->
                     walk(St, Obj, Idx, End, Step, How, Call, Acc, Idx - Base + 1, Run, Cells, Cell);
                 none -> absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell)
+            end;
+        {?SOBJECT_TAG, Kind, _, _, _, _} = Cell when element(1, Kind) =:= ?TYPEDARRAYOBJ_TAG ->
+            case arc_rt_buffer_ffi:number_at(Cells, Kind, Idx) of
+                miss -> {Idx, Acc, St};
+                V -> walk(St, Obj, Idx, End, Step, How, Call, Acc, 1, {V}, Cells, Cell)
             end;
         %% they have a length of their own, for which an iterator looks
         {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, _, _, _, _} when How =:= from; How =:= keyed ->
@@ -304,6 +317,9 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell)
                 each -> walked(St1, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell);
                 keyed ->
                     walked(St1, Obj, Idx, End, Step, How, Call, [V, R | Acc], K, Run, Cells, Cell);
+                numbers when ?IS_NUM(R); R =:= js_nan; ?IS_INF(R) ->
+                    walked(St1, Obj, Idx, End, Step, How, Call, [R | Acc], K, Run, Cells, Cell);
+                numbers -> {left, R, Acc, Idx, St1};
                 flat ->
                     case flattened(St1, R, Acc) of
                         miss -> {left, R, Acc, Idx, St1};

@@ -9,7 +9,7 @@ import arc/rt/builtins/realm_ops
 import arc/rt/builtins/sorting
 import arc/rt/builtins/uint8_codec
 import arc/rt/call as rt_call
-import arc/rt/elements
+import arc/rt/elements.{Found, NotFound}
 import arc/rt/gc as rt_gc
 import arc/rt/iteration.{HeldBytes, HeldElements, when_observable}
 import arc/rt/limits
@@ -1803,6 +1803,18 @@ fn direction_start(dir: Direction, len: Int) -> Int {
   }
 }
 
+fn direction_end(dir: Direction, len: Int) -> Int {
+  case dir {
+    Ascending -> len
+    Descending -> -1
+  }
+}
+
+// how many numbers of a new array are kept as a list until they become bytes
+const batch = 4096
+
+// The methods below first go as far as the loops in elements do, which is to the end if
+// the array holds numbers and nobody resizes it. This goes on from there
 fn iterate_calls(
   st: Agent,
   view: TypedArrayWitness,
@@ -1832,6 +1844,17 @@ fn proto_every_some(
 ) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
   let call = require_cb(st, args)
+  let #(k, found, st) =
+    elements.until(
+      st,
+      this,
+      from: 0,
+      to: view.length,
+      by: 1,
+      with: call,
+      is: !is_every,
+    )
+  use <- bool.guard(found != NotFound, #(mk_bool(!is_every), st))
   let decide = fn(res, _el, _k) {
     case rt_val.to_boolean(res) == is_every {
       True -> None
@@ -1839,7 +1862,7 @@ fn proto_every_some(
     }
   }
   let #(early, st) =
-    iterate_calls(st, view, 0, Ascending, call, rt_gc.watch(st), decide)
+    iterate_calls(st, view, k, Ascending, call, rt_gc.watch(st), decide)
   #(early |> option.unwrap(mk_bool(is_every)), st)
 }
 
@@ -1850,11 +1873,12 @@ fn proto_for_each(
 ) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
   let call = require_cb(st, args)
+  let #(k, st) = elements.each(st, this, from: 0, to: view.length, with: call)
   let #(_early, st) = {
     use _res, _el, _k <- iterate_calls(
       st,
       view,
-      0,
+      k,
       Ascending,
       call,
       rt_gc.watch(st),
@@ -1878,33 +1902,86 @@ fn proto_find(
 ) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
   let call = require_cb(st, args)
-  let start = direction_start(dir, view.length)
-  let decide = fn(res, el, k) {
-    case rt_val.to_boolean(res) {
-      True ->
-        Some(case mode {
-          FindValue -> el
-          FindIndex -> mk_int(k)
-        })
-      False -> None
+  let #(k, found, st) =
+    elements.until(
+      st,
+      this,
+      from: direction_start(dir, view.length),
+      to: direction_end(dir, view.length),
+      by: direction_step(dir),
+      with: call,
+      is: True,
+    )
+  let answer = fn(el, k) {
+    case mode {
+      FindValue -> el
+      FindIndex -> mk_int(k)
     }
   }
-  let #(early, st) =
-    iterate_calls(st, view, start, dir, call, rt_gc.watch(st), decide)
-  let default = case mode {
-    FindValue -> mk_undefined()
-    FindIndex -> mk_int(-1)
+  case found {
+    Found(element:, index:) -> #(answer(element, index), st)
+    NotFound -> {
+      let decide = fn(res, el, k) {
+        case rt_val.to_boolean(res) {
+          True -> Some(answer(el, k))
+          False -> None
+        }
+      }
+      let #(early, st) =
+        iterate_calls(st, view, k, dir, call, rt_gc.watch(st), decide)
+      #(option.lazy_unwrap(early, fn() { answer(mk_undefined(), -1) }), st)
+    }
   }
-  #(early |> option.unwrap(default), st)
 }
 
 fn proto_map(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
   let call = require_cb(st, args)
-  let #(#(target, target_h), st) =
-    species_create(st, this, view.kind, view.length)
-  let watch = rt_gc.watch(st)
-  #(target, proto_map_loop(st, view, 0, call, target, target_h, watch))
+  let #(species, st) = species_ctor_for(st, this, view.kind)
+  case species {
+    None -> map_to_same_type(st, view, call, 0, <<>>)
+    Some(species) -> {
+      let #(#(target, target_h), st) =
+        species_create_with(st, species, view.kind, view.length)
+      let watch = rt_gc.watch(st)
+      #(target, proto_map_loop(st, view, 0, call, target, target_h, watch))
+    }
+  }
+}
+
+// Nobody sees the new array before it is done. So for as long as the callback gives
+// numbers, which takes no code to convert, `bytes` can stand for it up to `from`
+fn map_to_same_type(
+  st: Agent,
+  view: TypedArrayWitness,
+  call: elements.Callback,
+  from: Int,
+  bytes: BitArray,
+) -> #(JsVal, Agent) {
+  let end = int.min(from + batch, view.length)
+  let elements.Numbers(index:, left:, acc:, st:) =
+    elements.numbers(st, mk_object(view.ta), from:, to: end, with: call)
+  let bytes = typed_elements.append_all(view.kind, bytes, list.reverse(acc))
+  case index == view.length, index == end {
+    True, _ -> same_type_holding(st, view.kind, bytes)
+    False, True -> map_to_same_type(st, view, call, index, bytes)
+    False, False -> {
+      let #(fresh, st) = same_type_create(st, view.kind, view.length)
+      let st = store_converted(st, fresh.ta, view.kind, bytes)
+      let #(k, st) = case left {
+        Some(mapped) -> #(
+          index + 1,
+          set_index(st, fresh.ta, fresh.value, index, mapped),
+        )
+        None -> #(index, st)
+      }
+      let watch = rt_gc.watch(st)
+      #(
+        fresh.value,
+        proto_map_loop(st, view, k, call, fresh.value, fresh.ta, watch),
+      )
+    }
+  }
 }
 
 fn proto_map_loop(
@@ -1927,14 +2004,33 @@ fn proto_map_loop(
 fn proto_filter(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
   let call = require_cb(st, args)
+  let #(k, bytes, st) = filter_numbers(st, view, call, 0, <<>>)
   let #(Kept(bytes, rest_rev), st) =
-    filter_collect(st, view, 0, call, Kept(<<>>, []), rt_gc.watch(st))
+    filter_collect(st, view, k, call, Kept(bytes, []), rt_gc.watch(st))
   let count =
     bit_array.byte_size(bytes) / typed_array_bytes.elem_size(view.kind)
   let #(#(target, target_h), st) =
     species_create(st, this, view.kind, count + list.length(rest_rev))
   let st = store_converted(st, target_h, view.kind, bytes)
   #(target, write_values(st, target, target_h, list.reverse(rest_rev), count))
+}
+
+fn filter_numbers(
+  st: Agent,
+  view: TypedArrayWitness,
+  call: elements.Callback,
+  from: Int,
+  bytes: BitArray,
+) -> #(Int, BitArray, Agent) {
+  let end = int.min(from + batch, view.length)
+  let this = mk_object(view.ta)
+  let #(k, kept, st) =
+    elements.filter(st, this, from:, to: end, with: call, onto: [])
+  let bytes = typed_elements.append_all(view.kind, bytes, list.reverse(kept))
+  case k == end && k < view.length {
+    True -> filter_numbers(st, view, call, k, bytes)
+    False -> #(k, bytes, st)
+  }
 }
 
 // what a filter lets through: elements, and then whatever comes from the first
@@ -1993,9 +2089,21 @@ fn proto_reduce(
   let len = view.length
   let call = require_cb(st, list.take(args, 1))
   let start = direction_start(dir, len)
-  let watch = rt_gc.watch(st)
+  let reduce_from = fn(k, acc) {
+    let #(k, acc, st) =
+      elements.reduce(
+        st,
+        this,
+        from: k,
+        to: direction_end(dir, len),
+        by: direction_step(dir),
+        with: call,
+        onto: acc,
+      )
+    proto_reduce_loop(st, view, k, dir, call, acc, rt_gc.watch(st))
+  }
   case helpers.list_at(args, 1) {
-    Some(init) -> proto_reduce_loop(st, view, start, dir, call, init, watch)
+    Some(init) -> reduce_from(start, init)
     None ->
       case len == 0 {
         True ->
@@ -2005,8 +2113,7 @@ fn proto_reduce(
           )
         False -> {
           let acc = get_element(st, view.ta, start)
-          let next = start + direction_step(dir)
-          proto_reduce_loop(st, view, next, dir, call, acc, watch)
+          reduce_from(start + direction_step(dir), acc)
         }
       }
   }
@@ -2372,11 +2479,18 @@ fn species_create(
       let #(fresh, st) = same_type_create(st, kind, len)
       #(#(fresh.value, fresh.ta), st)
     }
-    Some(species) -> {
-      let #(obj, obj_h, st) = create(st, species, len)
-      #(check_content_type(st, obj, obj_h, kind), st)
-    }
+    Some(species) -> species_create_with(st, species, kind, len)
   }
+}
+
+fn species_create_with(
+  st: Agent,
+  species: JsVal,
+  kind: TypedArrayKind,
+  len: Int,
+) -> #(#(JsVal, Handle), Agent) {
+  let #(obj, obj_h, st) = create(st, species, len)
+  #(check_content_type(st, obj, obj_h, kind), st)
 }
 
 fn typed_array_pair(st: Agent, kind: TypedArrayKind) -> BuiltinPair {

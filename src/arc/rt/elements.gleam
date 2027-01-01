@@ -35,7 +35,7 @@ pub fn whole(st: Agent, v: JsVal, length: Int) -> Option(JsElements)
 @external(erlang, "arc_rt_elements_ffi", "flat")
 pub fn flat(st: Agent, v: JsVal, length: Int, depth: Int) -> Option(List(JsVal))
 
-// The loops of the array methods that take a callback. Each goes from idx towards end
+// The loops of the methods of arrays and typed arrays that take a callback. Each goes from idx towards end
 // for as long as own_element would hit, and answers with where it got to
 
 pub type Callback =
@@ -87,6 +87,22 @@ pub fn flat_map(
   count count: Int,
   onto acc: List(JsVal),
 ) -> FlatMapped
+
+/// `acc` is what the callback gave for the elements before `index`, the last one first,
+/// and `left` what it gave for that one, when that is no number
+pub type Numbers {
+  Numbers(index: Int, left: Option(JsVal), acc: List(JsVal), st: Agent)
+}
+
+/// map for a typed array
+@external(erlang, "arc_rt_elements_ffi", "numbers")
+pub fn numbers(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  with call: Callback,
+) -> Numbers
 
 @external(erlang, "arc_rt_elements_ffi", "filter")
 pub fn filter(

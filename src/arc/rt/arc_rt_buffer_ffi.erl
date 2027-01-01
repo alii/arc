@@ -4,7 +4,7 @@
 %% the tree until another one is written
 -module(arc_rt_buffer_ffi).
 -export([chunked/2, zeros/1, kept/1, join/1, locate/3, read_region/3, write_region/3, update/4,
-         element_at/5, next_element/3, elements_from/3, is_in_bounds/2, with_element/6]).
+         element_at/5, next_element/3, number_at/3, elements_from/3, is_in_bounds/2, with_element/6]).
 
 -include("arc_rt_layout.hrl").
 
@@ -238,6 +238,10 @@ next_element(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len} = Lengt
     end;
 next_element(_, _, _) -> miss.
 
+%% its element at Idx when it has that one and holds numbers, else miss
+number_at(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, Length}, Idx) ->
+    element_at(storage_at(Cells, Buf), Kind, Offset, Length, Idx).
+
 %% all its elements from Idx on, or miss
 elements_from(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len} = Length} = Array, Idx) ->
     case is_in_bounds(Cells, Array) andalso storage_at(Cells, Buf) of
@@ -285,19 +289,20 @@ decode(uint8_clamped_kind, Bin, Off) -> ?BYTE_AT(Bin, Off);
 decode(float64_kind, Bin, Off) ->
     case Bin of
         <<_:Off/binary, V:64/float-little, _/binary>> -> V;
-        _ -> miss
+        <<_:Off/binary, 0:48, 16#F0, 16#7F, _/binary>> -> js_inf;
+        <<_:Off/binary, 0:48, 16#F0, 16#FF, _/binary>> -> js_neg_inf;
+        _ -> js_nan
     end;
 decode(float32_kind, Bin, Off) ->
     case Bin of
         <<_:Off/binary, V:32/float-little, _/binary>> -> V;
-        _ -> miss
+        <<_:Off/binary, 0:16, 16#80, 16#7F, _/binary>> -> js_inf;
+        <<_:Off/binary, 0:16, 16#80, 16#FF, _/binary>> -> js_neg_inf;
+        _ -> js_nan
     end;
 decode(float16_kind, Bin, Off) ->
     <<_:Off/binary, Bits:16/little, _/binary>> = Bin,
-    case arc_rt_typed_array_bytes_ffi:half(Bits) of
-        V when is_float(V) -> V;
-        _ -> miss
-    end.
+    arc_rt_typed_array_bytes_ffi:half(Bits).
 
 %% §10.4.5.18 likewise, for a finite number; the storage after, else miss
 with_element(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx, V)
