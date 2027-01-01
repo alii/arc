@@ -350,6 +350,17 @@ pub fn kind_tags_test() {
     == dyn(#(tag("PROMISEREJECTED_TAG"), 1))
   assert dyn(types.FulfilledJob(types.PassReaction(mk_int(1)), mk_int(2)))
     == dyn(#(tag("FULFILLEDJOB_TAG"), #(tag("PASSREACTION_TAG"), 1), 2))
+  assert dyn(types.ThenReaction(mk_int(1), mk_int(2)))
+    == dyn(#(tag("THENREACTION_TAG"), 1, 2))
+  assert dyn(types.Handler(mk_int(1))) == dyn(#(tag("HANDLER_TAG"), 1))
+  assert dyn(types.AdoptJob(
+      promise: object_at(1),
+      by: object_at(2),
+      then_fn: mk_int(3),
+      snapshot: mk_int(4),
+    ))
+    == dyn(#(tag("ADOPTJOB_TAG"), object_at(1), object_at(2), 3, 4))
+  assert dyn(types.PromiseN(types.PromiseThen)) == tag("TOKEN_PROMISE_THEN")
   assert tag_of(types.ArrayBufferObj(unsafe.coerce(Nil)))
     == tag("ARRAYBUFFEROBJ_TAG")
   let appended = ordered_entries.insert(ordered_entries.new(), "k", 1)
@@ -569,6 +580,7 @@ pub fn keys_and_elements_test() {
       #("INDEX_KEY", "index"),
       #("INPUT_KEY", "input"),
       #("GROUPS_KEY", "groups"),
+      #("THEN_KEY", "then"),
     ],
     fn(pair) {
       assert tag(pair.0) == dyn(named(pair.1))

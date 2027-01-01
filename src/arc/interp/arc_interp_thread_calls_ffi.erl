@@ -15,6 +15,14 @@
             {false, _} -> ?GO(?NEXT, false, St)
         end).
 
+%% goes on with V, which a builtin made in A1
+-define(MADE(V, A1),
+        case A1 of
+            #agent{next_id = Id, gc_at = Due} when ?DUE_IN_RUN(Id, Due, F#frame.began) ->
+                ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1));
+            _ -> ?GO(?NEXT, V, St, A1)
+        end).
+
 call(0, Site, {none, _}) ->
     ?FN -> call(T, St, ?ENV, Site, [], undefined) end;
 call(1, Site, {none, _}) ->
@@ -297,6 +305,11 @@ call_native(Fn, St, ?ENV, Site, Args, This, {function_n, function_apply}) ->
     end;
 call_native(Fn, St, ?ENV, Site, Args, This, {reflect_n, reflect_apply}) ->
     call_general(Fn, St, ?ENV, Site, Args, This);
+call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_PROMISE_THEN = Token) ->
+    case arc_rt_async_ffi:quick_then(A, This, Args) of
+        {?SOME, {Child, A1}} -> ?MADE(Child, A1);
+        ?NONE -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+    end;
 %% §27.5.1.2 generator.prototype.next
 call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_GENERATOR_NEXT = Token) ->
     call_next(Fn, St, ?ENV, Site, Args, This, Token);
@@ -341,10 +354,7 @@ call_native(Fn, St, ?ENV, Site, Args, This, {array_n, Which} = Token)
        Which =:= array_prototype_fill; Which =:= array_prototype_shift;
        Which =:= array_prototype_unshift; Which =:= array_prototype_splice ->
     case arc_rt_plain_array_ffi:call(Which, A, This, Args) of
-        {done, V, #agent{next_id = Id, gc_at = Due} = A1}
-          when Id >= Due, Id - F#frame.began >= ?NESTED_ROOM ->
-            ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1));
-        {done, V, A1} -> ?GO(?NEXT, V, St, A1);
+        {done, V, A1} -> ?MADE(V, A1);
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
 call_native(Fn, St, ?ENV, Site, [Key | More] = Args, This,
@@ -650,9 +660,14 @@ construct_general(Fn, St, ?ENV, Site, Args, NewTarget) ->
     ?CORE:stepped('arc@interp@call':construct(State, Fn, Args, St, NewTarget), ?KEPT, ?NEXT, Pc, c).
 
 %% §10.2.1 call from a builtin, a run of its own. Cell is Fn's
-call_bytecode(#agent{call_depth = Depth, realm = Running} = A, Fn, Cell, This, Args) ->
-    #s_closure{template = Template, env = Env, home_object = Home,
+call_bytecode(#agent{call_depth = Depth, realm = Running} = A0, Fn, Cell, This, Args) ->
+    #s_closure{template = Template0, env = Env, home_object = Home,
                unit = #unit{realm = Realm} = Unit} = closure_in(Cell),
+    {Template, A} = case Template0#func_template.code of
+        {} when element(?REALM_ID, Running) =:= Realm ->
+            'arc@interp@thread':for_call(A0, Fn, Template0);
+        _ -> {Template0, A0}
+    end,
     case Template#func_template.code of
         ?CODE(Takes, Entry, Start, Table)
           when element(?REALM_ID, Running) =:= Realm, is_integer(Depth), 0 =< Depth,
