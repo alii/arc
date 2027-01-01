@@ -64,6 +64,7 @@ import spark/v8
 import spark/vm
 import spark/web_streams
 import spark/websocket
+import spark/webstorage
 import spark/worker_threads
 import spark/zlib
 
@@ -117,6 +118,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     test_runner.builtin(),
     v8.builtin(),
     serdes.builtin(),
+    webstorage.builtin(),
     dns_promises.builtin(),
     dns.builtin(),
     dns_packets.builtin(),

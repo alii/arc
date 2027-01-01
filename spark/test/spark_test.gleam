@@ -92,6 +92,7 @@ import spark/v8
 import spark/vm
 import spark/web_streams
 import spark/websocket
+import spark/webstorage
 import spark/worker_threads
 import spark/zlib
 
@@ -178,6 +179,7 @@ fn builtins() -> List(Builtin(Nil)) {
     test_runner.builtin(),
     v8.builtin(),
     serdes.builtin(),
+    webstorage.builtin(),
     dns_promises.builtin(),
     dns.builtin(),
     dns_packets.builtin(),
@@ -6421,5 +6423,104 @@ pub fn the_serializer_writes_what_node_does_test() {
       "010203",
       "√",
       "Error Symbol(x) could not be cloned.",
+    ]
+}
+
+pub fn a_storage_s_items_are_its_properties_test() {
+  let rt = run_commonjs(node_runtime(), describe <> "
+        const s = sessionStorage;
+        s.b = null;
+        s[10] = 1;
+        s[9] = 2;
+        s.setItem('getItem', 'hidden');
+        const shown = (value) => out.push(require('util').inspect(value, { breakLength: Infinity }));
+        shown(s);
+        shown([s.length, s.key(0), s.key(4), s.getItem('getItem'), typeof s.getItem, s.nope, s.getItem('nope')]);
+        shown([Object.keys(s), Reflect.ownKeys(s), 'b' in s, 'nope' in s, Object.hasOwn(s, 'getItem')]);
+        shown(Object.getOwnPropertyDescriptor(s, 'b'));
+        shown([delete s.b, s.b, s.length, require('util').types.isProxy(s)]);
+        out.push(describe(() => new Storage()), describe(() => s.setItem('a')), describe(() => structuredClone(s)));
+        out.push(describe(() => Storage.prototype.getItem.call({}, 'a')));
+        s.clear();
+        s['k'.repeat(5 * 1024 * 1024)] = '';
+        try { s.more = ''; } catch (error) { shown([error.name, error.message, error.code, error.quota]); }
+        shown([s.length, Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage').get.name]);
+        ")
+  assert out_lines(rt)
+    == [
+      "Storage { '10': '1', '9': '2', b: 'null' }",
+      "[ 4, '10', null, 'hidden', 'function', undefined, null ]",
+      "[ [ '10', '9', 'b' ], [ '10', '9', 'b', 'getItem' ], true, false, false ]",
+      "{ value: 'null', writable: true, enumerable: true, configurable: true }",
+      "[ true, undefined, 3, false ]",
+      "Error: Illegal constructor code",
+      "TypeError: Failed to execute 'setItem' on 'Storage': 2 arguments required code",
+      "DataCloneError: Cannot clone object of unsupported type. ",
+      "TypeError: Illegal invocation ",
+      "[ 'QuotaExceededError', 'Setting the value exceeded the quota', 22, null ]",
+      "[ 1, 'get sessionStorage' ]",
+    ]
+}
+
+// a disk with nothing on it but one file, which can only be read and added to
+fn one_file(want: Want) -> Result(Answer, Failure) {
+  let stored = 900
+  let bytes = unstash(stored) |> option.from_result
+  let bytes = case want, bytes {
+    WriteAt(data:, ..), _ ->
+      option.Some(bit_array.append(option.unwrap(bytes, <<>>), data))
+    _, _ -> bytes
+  }
+  option.map(bytes, stash(stored, _))
+  case want, bytes {
+    AboutProcess, _ ->
+      case made_up_process() {
+        Process(..) as facts ->
+          Ok(Facts(
+            Process(..facts, exec_argv: ["--localstorage-file", "/items"]),
+          ))
+        facts -> Ok(Facts(facts))
+      }
+    Stat(path: "/items", ..), option.Some(bytes) ->
+      Ok(Info(made_info("/items", MadeFile(bytes))))
+    ReadFile(path: "/items"), option.Some(bytes) -> Ok(Bytes(bytes))
+    Open(path: "/items", ..), _ -> Ok(Number(7))
+    WriteAt(fd: 7, data:, ..), _ -> Ok(Number(bit_array.byte_size(data)))
+    Close(fd: 7), _ -> Ok(Done)
+    _, _ -> fake_answer(want)
+  }
+}
+
+pub fn programs_share_what_is_in_their_local_storage_s_file_test() {
+  let start = fn() { runtime_answering(builtins(), one_file) }
+  let first =
+    run_commonjs(
+      start(),
+      "localStorage.a = 1; localStorage.b = 'x\\n'; delete localStorage.a;",
+    )
+  let second =
+    run_commonjs(
+      start(),
+      "out.push(JSON.stringify(localStorage)); localStorage.c = 3;",
+    )
+  assert out_lines(second) == ["{\"b\":\"x\\n\"}"]
+  assert run(first, "JSON.stringify(localStorage)").0
+    == "'{\"b\":\"x\\\\n\",\"c\":\"3\"}'"
+  assert unstash(900)
+    == Ok(<<
+      "spark localStorage 1\n[\"a\",\"1\"]\n[\"b\",\"x\\n\"]\n[\"a\"]\n[\"c\",\"3\"]":utf8,
+    >>)
+}
+
+pub fn there_is_no_local_storage_without_a_file_for_it_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "out.push(typeof localStorage, typeof localStorage, Object.keys(globalThis).includes('localStorage'));",
+    )
+  assert out_lines(rt) == ["undefined", "undefined", "false"]
+  assert list.filter(notes(), string.contains(_, "ExperimentalWarning"))
+    == [
+      "stderr (node:4242) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.\n(Use `spark --trace-warnings ...` to show where the warning was created)\n",
     ]
 }

@@ -439,6 +439,10 @@ const fsConstants = {
 const ALL_PROPERTIES = 0;
 const ONLY_ENUMERABLE = 2;
 
+// proxies that stand for objects node makes in c++, so they aren't to look like
+// proxies
+const exotics = new WeakSet();
+
 const bindings = {
   __proto__: null,
   types: () => ({
@@ -475,7 +479,7 @@ const bindings = {
     isArrayBuffer: kinds("array_buffer"),
     isSharedArrayBuffer: kinds("shared_array_buffer"),
     isAnyArrayBuffer: kinds("array_buffer", "shared_array_buffer"),
-    isProxy: kinds("proxy"),
+    isProxy: (value) => kind(value) === "proxy" && !exotics.has(value),
     isModuleNamespaceObject: kinds("module_namespace"),
   }),
   util: () => ({
@@ -505,7 +509,7 @@ const bindings = {
     getPromiseDetails: (promise) => promiseDetails(promise),
     getProxyDetails(proxy, both = true) {
       const details = proxyDetails(proxy);
-      if (details === undefined) return undefined;
+      if (details === undefined || exotics.has(proxy)) return undefined;
       return both ? details : details[0];
     },
     previewEntries(object, isIterator) {
@@ -1172,7 +1176,7 @@ for (const name of [
   "experimental-global-navigator", "experimental-repl-await",
   "experimental-websocket",
   "global-search-paths", "network-family-autoselection", "require-module",
-  "warnings",
+  "warnings", "webstorage",
 ]) {
   optionDefaults[`--${name}`] = true;
 }
@@ -1208,6 +1212,7 @@ const optionAliases = {
   "--es-module-specifier-resolution": "--experimental-specifier-resolution",
   "--experimental-require-module": "--require-module",
   "--experimental-test-isolation": "--test-isolation",
+  "--experimental-webstorage": "--webstorage",
   "--loader": "--experimental-loader",
 };
 
@@ -8907,6 +8912,7 @@ function addBinding(name, make) {
 
 module.exports = {
   transferable,
+  exotics,
   // the classes whose objects c++ would make in node
   hostKinds: [],
   load,

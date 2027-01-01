@@ -74,6 +74,7 @@ const names = [
   "cjs_lexer",
   "minimatch",
   "worker_threads",
+  "webstorage",
 ]
 
 const target = "src/spark/js.gleam"

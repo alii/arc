@@ -192,8 +192,17 @@
   }
 
   // node has getters for these for good. Classes are getters too, up to when
-  // something first reads them
-  const accessors = ["process", "Buffer"];
+  // something first reads them. Those that the web calls attributes are named
+  // after themselves
+  const accessors = {
+    __proto__: null,
+    process: {},
+    Buffer: {},
+    localStorage: {},
+    // node lists this one. Its tests take that for a leak in a build that, like
+    // spark, has no sqlite
+    sessionStorage: { named: true },
+  };
   // and these are the whole of their module's exports
   const wholeModules = ["process", "console"];
 
@@ -202,35 +211,43 @@
   function installLazily(specifier, name) {
     let value;
     let known = false;
-    const settle = () =>
+    const settle = () => {
+      if (name in accessors) return;
       Object.defineProperty(globalThis, name, {
         value,
         writable: true,
         enumerable: false,
         configurable: true,
       });
-    Object.defineProperty(globalThis, name, {
+    };
+    const accessor = {
       get() {
         if (!known) {
           value = load(specifier);
           if (!wholeModules.includes(name)) value = value[name];
           known = true;
-          if (!accessors.includes(name)) settle();
+          settle();
         }
         return value;
       },
       set(replacement) {
         value = replacement;
         known = true;
-        if (!accessors.includes(name)) settle();
+        settle();
       },
       enumerable: false,
       configurable: true,
-    });
+    };
+    if (accessors[name]?.named) {
+      Object.defineProperty(accessor.get, "name", { value: `get ${name}` });
+      Object.defineProperty(accessor.set, "name", { value: `set ${name}` });
+    }
+    Object.defineProperty(globalThis, name, accessor);
   }
 
   function installGlobals(specifier, names) {
-    const isLazy = (name) => isClass(name) || wholeModules.includes(name);
+    const isLazy = (name) =>
+      isClass(name) || name in accessors || wholeModules.includes(name);
     for (const name of names) if (isLazy(name)) installLazily(specifier, name);
     names = names.filter((name) => !isLazy(name));
     if (names.length === 0) return;

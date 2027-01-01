@@ -7562,6 +7562,11 @@ function settleGlobals() {
     for (const name of ["WebSocket", "CloseEvent"]) delete globalThis[name];
   }
   if (!getOptionValue("--experimental-eventsource")) delete globalThis.EventSource;
+  if (!getOptionValue("--webstorage")) {
+    for (const name of ["Storage", "localStorage", "sessionStorage"]) delete globalThis[name];
+  } else if (getOptionValue("--localstorage-file") !== "") {
+    Object.defineProperty(globalThis, "localStorage", { enumerable: true });
+  }
 }
 
 // runs what the command line asks for
