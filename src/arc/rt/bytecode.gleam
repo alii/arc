@@ -1,5 +1,7 @@
 import arc/bytecode/lazy
-import arc/bytecode/lexical.{type CodeKind, type LexicalSlots}
+import arc/bytecode/lexical.{
+  type CodeKind, type LexicalSlots, TrimmedLexicalSlots,
+}
 import arc/bytecode/line_table.{type LineTable}
 import arc/bytecode/opcode.{type Op, type Pc, type TryKind}
 import arc/internal/tuple_array.{type TupleArray}
@@ -307,6 +309,40 @@ pub fn is_threaded(template: FuncTemplate) -> Bool {
 pub fn is_stub(template: FuncTemplate) -> Bool {
   case tuple_array.element(1, template.bytecode) {
     opcode.CompileSelf -> True
+    _ -> False
+  }
+}
+
+/// what a function can tell about a call to it
+pub type CallView {
+  // `arguments` is how many of them, counted from the first
+  CallView(this: Bool, arguments: Int)
+}
+
+pub const full_view = CallView(this: True, arguments: 65_536)
+
+pub fn call_view(template: FuncTemplate) -> CallView {
+  let this = case template.lexical {
+    TrimmedLexicalSlots(keeps_this: False, ..) -> False
+    _ -> !template.is_arrow
+  }
+  let reaches_all =
+    is_stub(template)
+    || template.is_generator
+    || template.is_async
+    || option.is_some(template.local_names)
+    || list.any(tuple_array.to_list(template.bytecode), takes_all_arguments)
+  case reaches_all {
+    True -> CallView(..full_view, this:)
+    False -> CallView(this:, arguments: template.arity)
+  }
+}
+
+fn takes_all_arguments(op: Op) -> Bool {
+  case op {
+    opcode.CreateArguments(..)
+    | opcode.ApplyArguments(..)
+    | opcode.CreateRestArray(..) -> True
     _ -> False
   }
 }

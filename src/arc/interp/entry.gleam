@@ -3,6 +3,7 @@ import arc/interp/call
 import arc/interp/eval
 import arc/interp/frames
 import arc/interp/guard
+import arc/interp/lazy
 import arc/interp/resume
 import arc/interp/state.{type State, State}
 import arc/interp/thread
@@ -31,6 +32,7 @@ fn linked_ops(ops: JsOps) -> JsOps {
     eval_hook: eval_source,
     call_bytecode:,
     prepare_call:,
+    settle: lazy.settle,
     construct_bytecode:,
     resume_frame: resume.resume_frame,
   )

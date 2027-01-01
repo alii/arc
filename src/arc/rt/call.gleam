@@ -2,7 +2,7 @@ import arc/bytecode/key.{named}
 import arc/bytecode/names
 import arc/internal/tree_array
 import arc/internal/unsafe
-import arc/rt/bytecode.{type FnFlags, FnFlags}
+import arc/rt/bytecode.{type CallView, type FnFlags, FnFlags}
 import arc/rt/integrity
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -360,6 +360,18 @@ fn rethrown_bracket(
   body: fn(Agent) -> #(Completion(JsVal), Agent),
 ) -> #(JsVal, Agent) {
   rethrown(bracketed(st, body))
+}
+
+/// gets a function ready for many calls, and says what it can tell about them
+pub fn settle(st: Agent, callee: JsVal) -> #(CallView, Agent) {
+  case classify(callee) {
+    KHandle(h) ->
+      case rt_store.cell_get(st, h) {
+        SObject(kind: BytecodeFn(..), ..) -> st.store.ops.settle(st, h)
+        _ -> #(bytecode.full_view, st)
+      }
+    _ -> #(bytecode.full_view, st)
+  }
 }
 
 pub fn try_prepare_call(

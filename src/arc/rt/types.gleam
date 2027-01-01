@@ -9,7 +9,8 @@ import arc/internal/ordered_entries.{type OrderedEntries}
 import arc/internal/tree_array.{type TreeArray}
 import arc/rt/arena.{type Arena}
 import arc/rt/bytecode.{
-  type EnvTuple, type FnFlags, type FuncTemplate, type SuspendedFrame,
+  type CallView, type EnvTuple, type FnFlags, type FuncTemplate,
+  type SuspendedFrame,
 }
 import arc/rt/integrity.{type Integrity}
 import arc/rt/intl_data.{
@@ -2200,6 +2201,7 @@ pub type JsOps {
       #(Result(JsVal, JsVal), Agent),
     prepare_call: fn(Agent, Handle, ObjKind, JsVal) ->
       fn(Agent, List(JsVal)) -> #(JsVal, Agent),
+    settle: fn(Agent, Handle) -> #(CallView, Agent),
     construct_bytecode: fn(Agent, Handle, List(JsVal), JsVal) ->
       #(Handle, Agent),
     resume_frame: fn(Agent, SuspendedFrame, #(Int, JsVal)) -> #(Step, Agent),
