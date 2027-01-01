@@ -137,7 +137,20 @@ pub fn dispatch(
     ArrayBufferGetMaxByteLength -> get_max_byte_length(st, this)
     ArrayBufferGetResizable -> get_resizable(st, this)
     ArrayBufferResize -> resize(st, this, args)
-    ArrayBufferSlice -> buffer_slice(st, this, args, shared: False)
+    ArrayBufferSlice ->
+      case plain_slice(st, st.realm.array_buffer, this, args) {
+        Some(bytes) -> {
+          let storage = Bytes(bytes: buffer.kept(bytes), max_byte_length: None)
+          let #(h, st) =
+            realm_ops.alloc_object(
+              st,
+              ArrayBufferObj(storage:),
+              st.realm.array_buffer.prototype,
+            )
+          #(mk_object(h), st)
+        }
+        None -> buffer_slice(st, this, args, shared: False)
+      }
     ArrayBufferSliceToImmutable -> slice_to_immutable(st, this, args)
     ArrayBufferTransfer -> transfer(st, this, args, PreserveResizability)
     ArrayBufferTransferToFixedLength -> transfer(st, this, args, ToFixedLength)
@@ -338,6 +351,15 @@ fn resize(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   }
 }
 
+// its bytes when nobody can tell how slice gets them, else None
+@external(erlang, "arc_rt_typed_regions_ffi", "slice_buffer")
+fn plain_slice(
+  st: Agent,
+  class: BuiltinPair,
+  this: JsVal,
+  args: List(JsVal),
+) -> Option(BitArray)
+
 // §25.1.6.7 slice, for both shared and unshared buffers
 fn buffer_slice(
   st: Agent,
@@ -432,7 +454,7 @@ fn slice_to_immutable(
         0 -> <<>>
         _ -> {
           let assert Ok(part) = bit_array.slice(bytes, first, new_len)
-          part
+          buffer.kept(part)
         }
       }
       let #(new_h, st) =

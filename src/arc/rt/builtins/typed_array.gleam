@@ -1180,8 +1180,40 @@ fn proto_at(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   #(v, st)
 }
 
+// what these do when nobody can tell how, None for the general way
+
+@external(erlang, "arc_rt_typed_regions_ffi", "fill")
+fn plain_fill(st: Agent, this: JsVal, args: List(JsVal)) -> Option(Agent)
+
+@external(erlang, "arc_rt_typed_regions_ffi", "copy_within")
+fn plain_copy_within(st: Agent, this: JsVal, args: List(JsVal)) -> Option(Agent)
+
+@external(erlang, "arc_rt_typed_regions_ffi", "set")
+fn plain_set(st: Agent, this: JsVal, args: List(JsVal)) -> Option(Agent)
+
+@external(erlang, "arc_rt_typed_regions_ffi", "subarray")
+fn plain_subarray(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+) -> Option(#(types.ObjKind, Handle))
+
+@external(erlang, "arc_rt_typed_regions_ffi", "slice")
+fn plain_slice(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+) -> Option(#(TypedArrayKind, Handle, BitArray))
+
 // §23.2.3.8 fill
 fn proto_fill(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
+  case plain_fill(st, this, args) {
+    Some(st) -> #(this, st)
+    None -> general_fill(st, this, args)
+  }
+}
+
+fn general_fill(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
   let TypedArrayWitness(buffer: buf, kind:, byte_offset: off, length: len, ..) =
     view
@@ -1227,6 +1259,13 @@ fn convert_for_kind(
 
 // §23.2.3.26 set
 fn proto_set(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
+  case plain_set(st, this, args) {
+    Some(st) -> #(mk_undefined(), st)
+    None -> general_set(st, this, args)
+  }
+}
+
+fn general_set(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let view = require_typed_array(st, this)
   require_mutable(st, view.buffer)
   let src = helpers.first_arg_or_undefined(args)
@@ -1417,6 +1456,11 @@ fn proto_subarray(
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
+  use <- option.lazy_unwrap({
+    use #(view, proto) <- option.map(plain_subarray(st, this, args))
+    let #(h, st) = realm_ops.alloc_object(st, view, proto)
+    #(mk_object(h), st)
+  })
   case view_of_value(st, this) {
     Some(view) -> subarray_of_view(st, this, args, view)
     None ->
@@ -1476,6 +1520,16 @@ fn subarray_of_view(
 
 // §23.2.3.27 slice copies into a fresh buffer
 fn proto_slice(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
+  case plain_slice(st, this, args) {
+    Some(#(kind, proto, bytes)) -> {
+      let #(fresh, st) = alloc_holding(st, kind, proto, bytes)
+      #(fresh.value, st)
+    }
+    None -> general_slice(st, this, args)
+  }
+}
+
+fn general_slice(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
   let TypedArrayWitness(buffer: buf, kind:, byte_offset: off, length: len, ..) =
     view
@@ -2141,6 +2195,17 @@ fn proto_reduce_loop(
 
 // §23.2.3.5 copywithin
 fn proto_copy_within(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+) -> #(JsVal, Agent) {
+  case plain_copy_within(st, this, args) {
+    Some(st) -> #(this, st)
+    None -> general_copy_within(st, this, args)
+  }
+}
+
+fn general_copy_within(
   st: Agent,
   this: JsVal,
   args: List(JsVal),

@@ -4,7 +4,7 @@
 %% the tree until another one is written
 -module(arc_rt_buffer_ffi).
 -export([chunked/2, zeros/1, kept/1, join/1, locate/3, read_region/3, write_region/3, update/4,
-         element_at/5, next_element/3, number_at/3, elements_from/3, is_in_bounds/2, with_element/6]).
+         element_at/5, next_element/3, number_at/3, elements_from/3, is_in_bounds/2, size_of/1, with_element/6]).
 
 -include("arc_rt_layout.hrl").
 
@@ -202,6 +202,8 @@ size_bits(int32_kind) -> 2;
 size_bits(uint32_kind) -> 2;
 size_bits(float32_kind) -> 2;
 size_bits(float64_kind) -> 3.
+
+size_of(Kind) -> 1 bsl size_bits(Kind).
 
 %% §10.4.5.17 for a number element inside a view of fixed length, else miss. a
 %% view's offset is a multiple of its element size, so no element spans pieces
