@@ -643,6 +643,58 @@ pub fn parse_module_lazily(
   module_body(Parser(..p, waiting: Wait(compile_now: set.new())))
 }
 
+/// parses a script that is one function with these parameters, whose body is
+/// the whole source. Nothing has to be written around the source for it, so a
+/// big one isn't copied and every position is its own
+pub fn parse_function_body_alone(
+  source: String,
+  parameters names: List(String),
+  // leave the plain functions inside it for their first calls
+  lazy lazy: Bool,
+) -> Result(#(List(ast.StmtWithLine), scope_builder.ScopeBuilder), ParseError) {
+  use outer <- init_parser(source, Script)
+  let p =
+    enter_function_context(
+      outer,
+      is_generator: False,
+      is_async: False,
+      strict_name: None,
+    )
+  let scopes =
+    list.fold(names, p.scopes, fn(scopes, name) {
+      scope_builder.declare(scopes, name, scope.ParamBinding, synthetic: False)
+    })
+    |> scope_builder.declare("arguments", scope.VarBinding, synthetic: True)
+  let p =
+    Parser(
+      ..p,
+      scopes:,
+      ctx: GrammarContext(..p.ctx, param_bound_names: list.reverse(names)),
+      waiting: case lazy {
+        True -> Wait(compile_now: set.new())
+        False -> NoneWait
+      },
+    )
+  use p <- result.try(apply_directive_prologue(p))
+  use #(p, body) <- result.try(parse_body_statements(p, top_level: True))
+  let span = span_from(0, p)
+  let p = restore_outer_context(p, outer)
+  use Nil <- result.map(check_unresolved_private_refs(p))
+  let function =
+    ast.FunctionExpression(
+      name: None,
+      params: list.map(names, ast.IdentifierPattern(_, ast.no_span)),
+      body:,
+      is_generator: False,
+      is_async: False,
+      span:,
+    )
+  #(
+    [ast.StmtWithLine(1, ast.ExpressionStatement(function, directive: None))],
+    scope_builder.reorder_block_children(p.scopes, scope.root_scope_id),
+  )
+}
+
 pub fn parse_direct_eval(
   source: String,
   strict strict: Bool,
@@ -2868,22 +2920,25 @@ fn parse_braced_body(
   p: Parser,
 ) -> Result(#(Parser, List(ast.StmtWithLine)), ParseError) {
   use p2 <- result.try(expect(p, LeftBrace))
+  use #(p3, stmts) <- result.try(parse_body_statements(p2, top_level: False))
+  use p4 <- result.map(expect(p3, RightBrace))
+  #(p4, stmts)
+}
+
+// up to the body's closing brace, or to the end of the source at the top level
+fn parse_body_statements(
+  p: Parser,
+  top_level top_level: Bool,
+) -> Result(#(Parser, List(ast.StmtWithLine)), ParseError) {
   // snapshot so the reorder only moves body children
-  let body_id = p2.scopes.current
-  let mark = scope_builder.children_newest_first(p2.scopes, body_id)
-  use #(p3, stmts) <- result.try(
-    parse_statement_list(p2, top_level: False, acc: []),
-  )
+  let body_id = p.scopes.current
+  let mark = scope_builder.children_newest_first(p.scopes, body_id)
+  use #(p2, stmts) <- result.try(parse_statement_list(p, top_level:, acc: []))
   // backstop for deferred cover-grammar errors
-  use Nil <- result.try(check_cover_grammar_errors(p3, pos_of(p3)))
-  use p4 <- result.try(expect(p3, RightBrace))
+  use Nil <- result.map(check_cover_grammar_errors(p2, pos_of(p2)))
   // the one chokepoint for bodies without their own block scope
-  let p4 =
-    Parser(
-      ..p4,
-      scopes: scope_builder.reorder_body_children(p4.scopes, body_id, mark),
-    )
-  Ok(#(p4, stmts))
+  let scopes = scope_builder.reorder_body_children(p2.scopes, body_id, mark)
+  #(Parser(..p2, scopes:), stmts)
 }
 
 // §10.2.11 step 28 body scope, kept in lockstep with emit and never pruned
