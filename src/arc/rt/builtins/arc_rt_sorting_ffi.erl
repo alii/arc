@@ -1,6 +1,6 @@
 %% sorts by the vm's own order of terms
 -module(arc_rt_sorting_ffi).
--export([plain/1, numbers/1, by_text/1]).
+-export([plain/1, numbers/1, text_key/2, by_text/1]).
 
 -include("../arc_rt_layout.hrl").
 -compile({inline, [digits_key/1, number/1]}).
@@ -65,5 +65,14 @@ numbers(Items) ->
         true -> {?SOME, lists:sort(Items)};
         false -> ?NONE
     end.
+
+%% what to sort a value by, whose bytes have the order of the units of its text
+text_key(St, V) when is_binary(V) -> {V, St};
+text_key(St, {?STR_TAG, Text, _, {_, _}}) -> {arc_rt_wtf8_ffi:sort_key(Text), St};
+text_key(St, {?STR_TAG, Text, _, _}) -> {Text, St};
+text_key(St, {?HANDLE_TAG, _} = V) ->
+    {S, St1} = arc_rt_val_ffi:to_js_string(St, V),
+    text_key(St1, S);
+text_key(St, V) -> arc_rt_val_ffi:to_string(St, V).
 
 by_text(Pairs) -> [Value || {_, Value} <- lists:keysort(1, Pairs)].

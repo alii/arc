@@ -4,6 +4,7 @@ import arc/bytecode/names
 import arc/internal/ordered_entries
 import arc/rt/call.{NormalCompletion, ThrowCompletion, call, try_call} as rt_call
 import arc/rt/elements
+import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
@@ -13,10 +14,9 @@ import arc/rt/types.{
   IteratorRecord, KHandle, KNull, KStr, KUndef, MapIterEntries, MapIterKeys,
   MapIterValues, MapIterator, MapObj, SObject, SetIterEntries, SetIterValues,
   SetIterator, SetObj, StringIterator, StringKey, SymbolKey, classify,
-  map_key_to_js, mk_int, mk_object, mk_string, plain_object,
-  symbol_async_iterator, symbol_iterator,
+  map_key_to_js, mk_int, mk_object, plain_object, symbol_async_iterator,
+  symbol_iterator,
 }
-import arc/rt/utf8
 import arc/rt/val.{is_callable} as rt_val
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -538,7 +538,7 @@ pub fn string_iterator_step(
 ) -> #(Option(JsVal), Agent) {
   case cell {
     SObject(kind: StringIterator(source:, index:), ..) if index >= 0 ->
-      case utf8.char_at_offset(source, index) {
+      case js_string.char_at_offset(source, index) {
         None -> #(
           None,
           rt_store.cell_set(
@@ -548,7 +548,7 @@ pub fn string_iterator_step(
           ),
         )
         Some(#(ch, next)) -> #(
-          Some(mk_string(ch)),
+          Some(ch),
           rt_store.cell_set(
             st,
             h,

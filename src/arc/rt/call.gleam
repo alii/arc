@@ -4,6 +4,7 @@ import arc/internal/tree_array
 import arc/internal/unsafe
 import arc/rt/bytecode.{type CallView, type FnFlags, FnFlags}
 import arc/rt/integrity
+import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
@@ -980,7 +981,7 @@ pub fn bound_new(
   }
   let #(target_name, st) = rt_obj.get_prop(st, target_v, StringKey(names.name))
   let target_name = case classify(target_name) {
-    KStr(s) -> s
+    KStr(_) -> js_string.wtf8(target_name)
     _ -> ""
   }
   let kind =

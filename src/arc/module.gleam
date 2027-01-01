@@ -25,6 +25,7 @@ import arc/rt/closure as rt_closure
 import arc/rt/gc as rt_gc
 import arc/rt/inspect as rt_inspect
 import arc/rt/integrity
+import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
@@ -1494,7 +1495,7 @@ fn alloc_deferred_trap(
   let string_key = case args {
     [_, key, ..] ->
       case classify(key) {
-        KStr(k) -> Some(k)
+        KStr(_) -> Some(js_string.wtf8(key))
         _ -> None
       }
     _ -> None

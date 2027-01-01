@@ -1,6 +1,8 @@
 -module(arc_parser_ffi).
--export([decode_string_escapes/1, cook_template_string/1]).
+-export([decode_string_escapes/1, cook_template_string/1, unix_lines/1]).
 -compile({inline, [escape/5, with_run/4, encode_codepoint/1]}).
+
+-include("../rt/arc_rt_wtf8.hrl").
 
 -define(IS_HEX1(C),
     ((C >= $0 andalso C =< $9) orelse
@@ -28,10 +30,18 @@ decode_escapes(S, Mode) ->
         nomatch -> {ok, S};
         _ ->
             try
-                {ok, iolist_to_binary(unescape(S, S, 0, 0, Mode, []))}
+                {ok, paired(iolist_to_binary(unescape(S, S, 0, 0, Mode, [])))}
             catch
                 throw:invalid_escape -> {error, invalid_escape}
             end
+    end.
+
+%% two escapes can make a codepoint, or an escape and what was half of one already.
+%% A half begins with the byte 16#ED
+paired(Text) ->
+    case binary:match(Text, <<16#ED>>) of
+        nomatch -> Text;
+        _ -> arc_rt_wtf8_ffi:paired(Text)
     end.
 
 %% the Len bytes of S at From hold no backslash and are taken in one piece
@@ -71,16 +81,14 @@ escape(Bin, S, At, Mode, Acc) ->
         <<"x", _/binary>> -> throw(invalid_escape);
         <<"u{", T/binary>> ->
             case read_braced_hex(T) of
-                {ok, CU, Rest} -> unicode_escape(CU, Rest, S, Mode, Acc);
+                {ok, CP, Rest} ->
+                    From = byte_size(S) - byte_size(Rest),
+                    unescape(Rest, S, From, 0, Mode, [encode_codepoint(CP) | Acc]);
                 error -> throw(invalid_escape)
             end;
         <<"u", H1, H2, H3, H4, T/binary>> when ?IS_HEX4(H1, H2, H3, H4) ->
-            case list_to_integer([H1, H2, H3, H4], 16) of
-                High when High >= 16#D800, High =< 16#DBFF ->
-                    unicode_escape(High, T, S, Mode, Acc);
-                CU ->
-                    unescape(T, S, At + 5, 0, Mode, [encode_codepoint(CU) | Acc])
-            end;
+            CP = list_to_integer([H1, H2, H3, H4], 16),
+            unescape(T, S, At + 5, 0, Mode, [encode_codepoint(CP) | Acc]);
         <<"u", _/binary>> -> throw(invalid_escape);
         <<"0", D, _/binary>> when D >= $0, D =< $9 ->
             octal_escape(Bin, S, At, Mode, Acc);
@@ -117,9 +125,9 @@ read_braced_hex(Bin) -> read_braced_hex(Bin, []).
 read_braced_hex(<<"}", _/binary>>, []) ->
     error;
 read_braced_hex(<<"}", Rest/binary>>, Acc) ->
-    CU = list_to_integer(lists:reverse(Acc), 16),
-    case CU =< 16#10FFFF of
-        true -> {ok, CU, Rest};
+    CP = list_to_integer(lists:reverse(Acc), 16),
+    case CP =< 16#10FFFF of
+        true -> {ok, CP, Rest};
         false -> error
     end;
 read_braced_hex(<<C, Rest/binary>>, Acc) when ?IS_HEX1(C) ->
@@ -127,43 +135,15 @@ read_braced_hex(<<C, Rest/binary>>, Acc) when ?IS_HEX1(C) ->
 read_braced_hex(_, _Acc) ->
     error.
 
-unicode_escape(CU, Rest, S, Mode, Acc) when CU >= 16#D800, CU =< 16#DBFF ->
-    case read_low_surrogate_escape(Rest) of
-        {ok, Low, Rest1} ->
-            CP = 16#10000 + (CU - 16#D800) * 16#400 + (Low - 16#DC00),
-            unescape_rest(CP, Rest1, S, Mode, Acc);
-        error ->
-            unescape_rest(CU, Rest, S, Mode, Acc)
-    end;
-unicode_escape(CU, Rest, S, Mode, Acc) ->
-    unescape_rest(CU, Rest, S, Mode, Acc).
+encode_codepoint(CP) when CP =< 16#7F -> CP;
+encode_codepoint(CP) when ?IS_HALF(CP) -> <<?HALF(CP)>>;
+encode_codepoint(CP) -> <<CP/utf8>>.
 
-unescape_rest(CP, Rest, S, Mode, Acc) ->
-    From = byte_size(S) - byte_size(Rest),
-    unescape(Rest, S, From, 0, Mode, [encode_codepoint(CP) | Acc]).
-
-read_low_surrogate_escape(<<"\\u{", T/binary>>) ->
-    case read_braced_hex(T) of
-        {ok, CU, Rest} -> classify_low_surrogate(CU, Rest);
-        error -> error
-    end;
-read_low_surrogate_escape(<<"\\u", H1, H2, H3, H4, T/binary>>)
-    when ?IS_HEX4(H1, H2, H3, H4) ->
-    classify_low_surrogate(list_to_integer([H1, H2, H3, H4], 16), T);
-read_low_surrogate_escape(_) ->
-    error.
-
-classify_low_surrogate(Low, Rest) when Low >= 16#DC00, Low =< 16#DFFF ->
-    {ok, Low, Rest};
-classify_low_surrogate(_, _) ->
-    error.
-
-encode_codepoint(CP) when CP =< 16#7F ->
-    CP;
-%% a lone surrogate has no utf-8 encoding, so it becomes u+fffd
-encode_codepoint(CP) when CP >= 16#D800, CP =< 16#DFFF ->
-    <<16#EF, 16#BF, 16#BD>>;
-encode_codepoint(CP) when CP =< 16#10FFFF ->
-    <<CP/utf8>>;
-encode_codepoint(_) ->
-    <<16#EF, 16#BF, 16#BD>>.
+%% text with a \n for every other end of a line there can be before it is parsed
+unix_lines(S) ->
+    case binary:match(S, <<"\r">>) of
+        nomatch -> S;
+        _ ->
+            Single = binary:replace(S, <<"\r\n">>, <<"\n">>, [global]),
+            binary:replace(Single, <<"\r">>, <<"\n">>, [global])
+    end.

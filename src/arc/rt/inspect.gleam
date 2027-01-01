@@ -168,7 +168,10 @@ fn inspect_object(
         WrapForValidIteratorObj(..) -> "[Iterator]"
         ModuleNamespace(exports:) ->
           "[Module: { "
-          <> string.join(list.sort(dict.keys(exports), string.compare), ", ")
+          <> string.join(
+            list.sort(dict.keys(exports), js_string.compare_texts),
+            ", ",
+          )
           <> " }]"
         RawJsonObj(raw:) -> "[RawJSON " <> raw <> "]"
         ErrorObj(_) -> error_display(st, h) |> option.unwrap("[Error]")

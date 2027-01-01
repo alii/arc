@@ -8,6 +8,7 @@ import arc/rt/builtins/helpers.{first_arg_or_undefined}
 import arc/rt/builtins/realm_ops
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/inspect as rt_inspect
+import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/realm as rt_realm
 import arc/rt/types.{
@@ -211,7 +212,7 @@ fn copy_name_and_length(
   }
   let #(name_val, st) = rt_obj.get_prop(st, target_v, StringKey(names.name))
   let name = case classify(name_val) {
-    KStr(s) -> s
+    KStr(_) -> js_string.wtf8(name_val)
     _ -> ""
   }
   #(#(name, length), st)
@@ -227,8 +228,15 @@ fn evaluate(
   // own realm is callerrealm, and errors are branded with it
   use st <- rt_realm.with_realm(st, own_realm)
   let eval_realm = require_shadow_realm(st, this, "evaluate")
-  case classify(first_arg_or_undefined(args)) {
-    KStr(source) -> perform_shadow_realm_eval(st, source, own_realm, eval_realm)
+  let source = first_arg_or_undefined(args)
+  case classify(source) {
+    KStr(_) ->
+      perform_shadow_realm_eval(
+        st,
+        js_string.wtf8(source),
+        own_realm,
+        eval_realm,
+      )
     _ ->
       rt_val.throw_type_error(
         st,

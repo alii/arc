@@ -11,7 +11,7 @@
     strict_eq/2, same_value_zero/2,
     property_key_of/1, map_key/1, map_key_value/1,
     js_format_float/1,
-    to_primitive/3, to_string/2, to_js_string/2, to_number/2, to_integer_or_infinity/2, to_length/2,
+    to_primitive/3, to_string/2, to_wtf8/2, to_js_string/2, to_number/2, to_integer_or_infinity/2, to_length/2,
     string_to_number/1,
     is_neg_zero/1, float_same_term/2, is_miss/1
 ]).
@@ -22,6 +22,7 @@ is_miss(V) -> V =:= miss.
 private_name_key({?KEY_PRIVATE, _, _} = K) -> K.
 
 classify({?HANDLE_TAG, _} = H) -> {k_handle, H};
+classify({?STR_TAG, _, _, {half, _}} = S) -> {k_str, arc_rt_js_string_ffi:text(S)};
 classify({?STR_TAG, B, _, _}) -> {k_str, B};
 classify({js_bigint, N}) -> {k_big, N};
 classify({js_sym, S}) -> {k_sym, S};
@@ -196,10 +197,17 @@ to_primitive(St, {?HANDLE_TAG, _} = V, Hint) ->
 to_primitive(St, V, _) when V =/= js_tdz -> {V, St}.
 
 to_string(St, V) when is_binary(V) -> {V, St};
-to_string(St, {?STR_TAG, B, _, _}) -> {B, St};
+to_string(St, {?STR_TAG, _, _, _} = S) -> {arc_rt_js_string_ffi:text(S), St};
 to_string(St, V) when is_integer(V) -> {integer_to_binary(V), St};
 to_string(St, V) when is_float(V) -> {js_format_float(V), St};
 to_string(St, V) -> 'arc@rt@val':to_string_general(St, V).
+
+%% to_string/2 with the halves that a js string can have, see js_string.gleam
+to_wtf8(St, V) when is_binary(V) -> {V, St};
+to_wtf8(St, V) when is_integer(V) -> {integer_to_binary(V), St};
+to_wtf8(St, V) ->
+    {S, St1} = to_js_string(St, V),
+    {arc_rt_js_string_ffi:wtf8(S), St1}.
 
 %% to_string/2, but the js string itself, so what is known of one is kept
 to_js_string(St, V) when ?IS_STR(V) -> {V, St};

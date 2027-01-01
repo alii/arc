@@ -289,6 +289,27 @@ pub type DirectEntry {
 // what matching a pattern takes, as the regexp ffi makes it
 pub type RegExpProgram
 
+/// what a matcher reads for halves of surrogate pairs, as it can't read them
+pub type Reading {
+  /// there are none to read
+  AsItIs
+  /// a codepoint for each half, also of a pair
+  Units
+  /// a codepoint for each half by itself
+  Halves
+}
+
+/// the last long string that a regexp ran on, with the text that the matcher read,
+/// which is known to be well formed. If that isn't the string's own, `places` tells
+/// where in the one something in the other is, see arc_rt_wtf8_ffi:stand_ins
+pub type SeenSubject {
+  SeenSubject(value: JsVal, reading: Reading, text: String, places: BitArray)
+}
+
+pub fn no_subject() -> SeenSubject {
+  SeenSubject(value: mk_string(""), reading: AsItIs, text: "", places: <<>>)
+}
+
 pub type GroupNames {
   NoGroupNames
   // each name once, in order, with the numbers of the groups that have it, and
@@ -1678,7 +1699,7 @@ pub type MatchAllStep {
   // from this byte offset, with a regexp that nobody can get at
   MatchFrom(offset: Int, matcher: Cell)
   // by calling the matcher's exec
-  MatchByExec(matcher: Handle, global: Bool)
+  MatchByExec(matcher: Handle, global: Bool, unicode: Bool)
   MatchesDone
 }
 
@@ -2372,9 +2393,8 @@ pub type StoreMeta {
     // zones loaded through hooks.load_time_zone, by proper id
     tz_zones: Dict(String, time_zone.Zone),
     formatters: Formatters,
-    // the long string a regexp last ran on, known to be well formed. It takes
-    // a look at all of a string's text to make its value
-    checked_subject: JsVal,
+    // finding out that a long string is fine takes a look at all of it
+    seen_subject: SeenSubject,
     // sums of the lists of keys JSON.parse has met that have no shape, and
     // whether the next object with them gets one
     json_keys: Dict(Int, Bool),

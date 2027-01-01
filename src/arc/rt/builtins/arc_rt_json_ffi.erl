@@ -4,6 +4,7 @@
          plain_parse/2, put_plainly/4]).
 
 -include("../arc_rt_layout.hrl").
+-include("../arc_rt_wtf8.hrl").
 
 -compile({inline, [hex/1]}).
 
@@ -158,8 +159,7 @@ value(Bin, P, Src) ->
         <<_:P/binary, $t, _/binary>> -> literal(Bin, P + 1, <<"rue">>);
         <<_:P/binary, $f, _/binary>> -> literal(Bin, P + 1, <<"alse">>);
         <<_:P/binary>> -> fail(unexpected_end, P);
-        <<_:P/binary, _/utf8, _/binary>> -> fail(unexpected_character, P);
-        _ -> fail(invalid_utf8, P)
+        _ -> fail(unexpected_character, P)
     end.
 
 %% a literal that went wrong. fail at the first byte that differs
@@ -214,16 +214,21 @@ str_acc(Bin, Start, P, Acc) ->
             str_acc(Bin, P + 2, P + 2, ?ADDED(Acc, Bin, Start, P - Start, Char));
         <<_:P/binary, $\\, $u, A, B, C, D, _/binary>> ->
             {Char, P1} = case ?HEX4(A, B, C, D) of
-                High when High >= 16#D800, High =< 16#DBFF ->
-                    case low_surrogate(Bin, P + 6) of
-                        none -> {16#FFFD, P + 6};
-                        Low -> {16#10000 + (High - 16#D800) * 1024 + (Low - 16#DC00), P + 12}
+                High when ?IS_HIGH_HALF(High) ->
+                    case low_half(Bin, P + 6) of
+                        none -> {High, P + 6};
+                        {Low, P2} -> {?WHOLE(High, Low), P2}
                     end;
-                Low when Low >= 16#DC00, Low =< 16#DFFF -> {16#FFFD, P + 6};
                 Unit when Unit =< 16#FFFF -> {Unit, P + 6};
                 _ -> fail(bad_unicode_escape, not_hex(Bin, P + 2))
             end,
-            str_acc(Bin, P1, P1, ?ADDED(Acc, Bin, Start, P - Start, Char));
+            Acc1 = case ?IS_HALF(Char) of
+                true ->
+                    Part = binary_part(Bin, Start, P - Start),
+                    arc_rt_wtf8_ffi:joined(<<Acc/binary, Part/binary>>, <<?HALF(Char)>>);
+                false -> ?ADDED(Acc, Bin, Start, P - Start, Char)
+            end,
+            str_acc(Bin, P1, P1, Acc1);
         <<_:P/binary, $\\, _/binary>> -> bad_escape(Bin, P + 1);
         <<_:P/binary, C, _/binary>> when C < 16#20 ->
             fail(bad_control_character, P);
@@ -241,13 +246,15 @@ bad_escape(Bin, P) ->
         _ -> fail(bad_escaped_character, P)
     end.
 
-low_surrogate(Bin, P) ->
+%% the second half of a codepoint, escaped or not, and where it ends
+low_half(Bin, P) ->
     case Bin of
         <<_:P/binary, $\\, $u, A, B, C, D, _/binary>> ->
             case ?HEX4(A, B, C, D) of
-                Low when Low >= 16#DC00, Low =< 16#DFFF -> Low;
+                Low when ?IS_LOW_HALF(Low) -> {Low, P + 6};
                 _ -> none
             end;
+        <<_:P/binary, ?HALF(Hi, Lo), _/binary>> when Hi >= 48 -> {?HALF_OF(Hi, Lo), P + 3};
         _ -> none
     end.
 

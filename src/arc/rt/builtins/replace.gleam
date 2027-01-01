@@ -1,7 +1,6 @@
 // what replace and replaceAll put in place of a match, §22.1.3.19 and §22.2.6.11
 
 import arc/bytecode/key
-import arc/internal/bytes
 import arc/rt/builtins/helpers
 import arc/rt/builtins/regexp.{groups_object}
 import arc/rt/builtins/substitution.{
@@ -34,7 +33,7 @@ pub fn replacer(st: Agent, value: JsVal) -> #(Replacer, Agent) {
   case rt_call.try_prepare_call(st, value, mk_undefined()) {
     Some(call) -> #(Function(call), st)
     None -> {
-      let #(text, st) = rt_val.to_string(st, value)
+      let #(text, st) = rt_val.to_wtf8(st, value)
       case utf8.has_byte(text, 0x24) {
         True -> #(Template(text), st)
         False -> #(Text(text), st)
@@ -52,15 +51,14 @@ pub fn matches(
   s: JsVal,
   replacer: Replacer,
 ) -> #(JsVal, Agent) {
-  let text = js_string.text(s)
   case hits, replacer {
     [], _ -> #(s, st)
-    _, Function(call) -> by_function(st, compiled, hits, s, text, call, 0, "")
+    _, Function(call) -> by_function(st, compiled, hits, s, call, 0, "")
     _, Text(replacement) ->
-      built(st, replace_spans(text, hits, replacement, limits.max_string_bytes))
+      built(st, replace_spans(s, hits, replacement, limits.max_string_bytes))
     _, Template(template) -> {
       let segments = segments(template, compiled)
-      built(st, fill_spans(text, hits, segments, limits.max_string_bytes))
+      built(st, fill_spans(s, hits, segments, limits.max_string_bytes))
     }
   }
 }
@@ -90,14 +88,17 @@ fn by_function(
   compiled: CompiledRegExp,
   hits: List(Match),
   s: JsVal,
-  text: String,
   call: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
   from: Int,
   acc: String,
 ) -> #(JsVal, Agent) {
   case hits {
     [] | [NoMatch, ..] -> {
-      let text = added(st, acc, bytes.drop_start(text, from))
+      let size = js_string.byte_size(s)
+      let text = case string.byte_size(acc) + size - from {
+        total if total > limits.max_string_bytes -> too_long(st)
+        _ -> spliced(acc, s, from, size, "")
+      }
       #(mk_built_string(text), st)
     }
     [Match(whole: #(start, size), groups:), ..rest] -> {
@@ -112,14 +113,14 @@ fn by_function(
       }
       let matched = js_string.byte_slice(s, start, size)
       let #(result, st) = call(st, [matched, ..args])
-      let #(replacement, st) = rt_val.to_string(st, result)
+      let #(replacement, st) = rt_val.to_wtf8(st, result)
       let acc = case
         string.byte_size(acc) + start - from + string.byte_size(replacement)
       {
         size if size > limits.max_string_bytes -> too_long(st)
-        _ -> spliced(acc, text, from, start, replacement)
+        _ -> spliced(acc, s, from, start, replacement)
       }
-      by_function(st, compiled, rest, s, text, call, start + size, acc)
+      by_function(st, compiled, rest, s, call, start + size, acc)
     }
   }
 }
@@ -132,17 +133,11 @@ fn captures_then(
 ) -> List(JsVal)
 
 @external(erlang, "arc_rt_regexp_ffi", "spliced")
-fn spliced(
-  acc: String,
-  text: String,
-  from: Int,
-  until: Int,
-  more: String,
-) -> String
+fn spliced(acc: String, s: JsVal, from: Int, until: Int, more: String) -> String
 
 @external(erlang, "arc_rt_regexp_ffi", "replace_spans")
 fn replace_spans(
-  text: String,
+  s: JsVal,
   hits: List(Match),
   replacement: String,
   most: Int,
@@ -150,7 +145,7 @@ fn replace_spans(
 
 @external(erlang, "arc_rt_regexp_ffi", "fill_spans")
 fn fill_spans(
-  text: String,
+  s: JsVal,
   hits: List(Match),
   segments: List(Segment),
   most: Int,
@@ -200,7 +195,7 @@ pub fn one(st: Agent, found: Found, replacer: Replacer) -> #(String, Agent) {
       }
       let args = [found.matched, ..list.append(found.captures, last)]
       let #(result, st) = call(st, args)
-      rt_val.to_string(st, result)
+      rt_val.to_wtf8(st, result)
     }
     _, KNull -> rt_val.throw_type_error(st, "Cannot convert null to object")
     Text(text), _ -> #(text, st)
@@ -222,12 +217,12 @@ fn expanded(st: Agent, segment: Segment, found: Found) -> #(String, Agent) {
   let Found(matched:, s:, position:, captures:, named_captures:) = found
   case segment {
     Literal(text) -> #(text, st)
-    Matched -> #(js_string.text(matched), st)
-    Before -> #(js_string.text(js_string.substring(s, 0, position)), st)
+    Matched -> #(js_string.wtf8(matched), st)
+    Before -> #(js_string.wtf8(js_string.substring(s, 0, position)), st)
     After -> {
       let end = position + js_string.length(matched)
       let after = js_string.substring(s, end, js_string.length(s) - end)
-      #(js_string.text(after), st)
+      #(js_string.wtf8(after), st)
     }
     Capture(number) -> #(capture_or_empty(captures, number), st)
     NamedCapture(name) -> {
@@ -235,7 +230,7 @@ fn expanded(st: Agent, segment: Segment, found: Found) -> #(String, Agent) {
         rt_val.get_named(st, named_captures, key.named(name), None)
       case classify(value) {
         KUndef -> #("", st)
-        _ -> rt_val.to_string(st, value)
+        _ -> rt_val.to_wtf8(st, value)
       }
     }
   }
@@ -245,7 +240,7 @@ fn capture_or_empty(captures: List(JsVal), number: Int) -> String {
   let value = {
     use value <- option.map(helpers.list_at(captures, number - 1))
     case classify(value) {
-      types.KStr(text) -> text
+      types.KStr(_) -> js_string.wtf8(value)
       _ -> ""
     }
   }

@@ -693,12 +693,12 @@ fn array_join(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
     Joined(s) -> #(s, st)
     TooLong -> rt_val.throw_range_error(st, "Invalid string length")
     JoinMiss -> {
-      let separator = js_string.text(separator)
+      let separator = js_string.wtf8(separator)
       let #(joined, st) = join_elements(st, this, 0, length, separator, [])
       #(mk_string(joined), st)
     }
     JoinedUntil(idx, texts_rev) -> {
-      let separator = js_string.text(separator)
+      let separator = js_string.wtf8(separator)
       let #(joined, st) =
         join_elements(st, this, idx, length, separator, texts_rev)
       #(mk_string(joined), st)
@@ -807,7 +807,7 @@ fn join_elements_snapshot(
             KHandle(_) ->
               join_elements_generic(st, this, idx, length, separator, acc)
             _ -> {
-              let #(s, st) = rt_val.to_string(st, v)
+              let #(s, st) = rt_val.to_wtf8(st, v)
               join_elements_snapshot(
                 st,
                 this,
@@ -860,7 +860,7 @@ fn join_elements_generic(
             ..acc
           ])
         _ -> {
-          let #(s, st) = rt_val.to_string(st, v)
+          let #(s, st) = rt_val.to_wtf8(st, v)
           join_elements_generic(st, this, idx + 1, length, separator, [s, ..acc])
         }
       }
@@ -2909,7 +2909,7 @@ fn array_to_locale_string_loop(
           })
           let #(locale_val, st) =
             rt_call.call(st, method, elem, [locales_v, options_v])
-          let #(s, st) = rt_val.to_string(st, locale_val)
+          let #(s, st) = rt_val.to_wtf8(st, locale_val)
           array_to_locale_string_loop(
             st,
             this,

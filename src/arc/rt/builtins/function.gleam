@@ -4,6 +4,7 @@ import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/call as rt_call
 import arc/rt/integrity
+import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/ops as rt_ops
 import arc/rt/prop_map
@@ -219,7 +220,7 @@ pub fn create_dynamic_function(
   let #(strs, st) =
     list.fold(args, #([], st), fn(acc, arg) {
       let #(done, st) = acc
-      let #(s, st) = rt_val.to_string(st, arg)
+      let #(s, st) = rt_val.to_wtf8(st, arg)
       #([s, ..done], st)
     })
   let #(params, body) = case strs {
@@ -296,7 +297,7 @@ fn function_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
           {
             Some(DataProperty(value: v, ..)) ->
               case classify(v) {
-                KStr(n) -> n
+                KStr(_) -> js_string.wtf8(v)
                 _ -> ""
               }
             _ -> ""

@@ -242,25 +242,25 @@ step(_, _) -> miss.
 
 lt(A, B) when is_number(A), is_number(B) -> A < B;
 lt(A, B) when is_binary(A), is_binary(B) -> A < B;
-lt(A, B) when ?IS_STR(A), ?IS_STR(B) -> arc_rt_js_string_ffi:text(A) < arc_rt_js_string_ffi:text(B);
+lt(A, B) when ?IS_STR(A), ?IS_STR(B) -> arc_rt_js_string_ffi:is_less(A, B);
 lt({js_bigint, A}, {js_bigint, B}) -> A < B;
 lt(A, B) -> compared(less, A, B).
 
 le(A, B) when is_number(A), is_number(B) -> A =< B;
 le(A, B) when is_binary(A), is_binary(B) -> A =< B;
-le(A, B) when ?IS_STR(A), ?IS_STR(B) -> arc_rt_js_string_ffi:text(A) =< arc_rt_js_string_ffi:text(B);
+le(A, B) when ?IS_STR(A), ?IS_STR(B) -> not arc_rt_js_string_ffi:is_less(B, A);
 le({js_bigint, A}, {js_bigint, B}) -> A =< B;
 le(A, B) -> compared(less_eq, A, B).
 
 gt(A, B) when is_number(A), is_number(B) -> A > B;
 gt(A, B) when is_binary(A), is_binary(B) -> A > B;
-gt(A, B) when ?IS_STR(A), ?IS_STR(B) -> arc_rt_js_string_ffi:text(A) > arc_rt_js_string_ffi:text(B);
+gt(A, B) when ?IS_STR(A), ?IS_STR(B) -> arc_rt_js_string_ffi:is_less(B, A);
 gt({js_bigint, A}, {js_bigint, B}) -> A > B;
 gt(A, B) -> compared(greater, A, B).
 
 ge(A, B) when is_number(A), is_number(B) -> A >= B;
 ge(A, B) when is_binary(A), is_binary(B) -> A >= B;
-ge(A, B) when ?IS_STR(A), ?IS_STR(B) -> arc_rt_js_string_ffi:text(A) >= arc_rt_js_string_ffi:text(B);
+ge(A, B) when ?IS_STR(A), ?IS_STR(B) -> not arc_rt_js_string_ffi:is_less(A, B);
 ge({js_bigint, A}, {js_bigint, B}) -> A >= B;
 ge(A, B) -> compared(greater_eq, A, B).
 

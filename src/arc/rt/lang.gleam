@@ -542,7 +542,7 @@ pub fn materialize_record(st: Agent, rec: JsVal) -> #(JsVal, Agent) {
         _, EntriesView ->
           types.ArrayIterator(target: h, index:, kind: types.ArrayIterEntries)
       }
-    _ -> types.StringIterator(source: js_string.text(target), index:)
+    _ -> types.StringIterator(source: js_string.wtf8(target), index:)
   }
   let #(iter, st) =
     rt_store.cell_new(

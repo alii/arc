@@ -16,6 +16,7 @@ import arc/rt/bytecode.{
 }
 import arc/rt/env as rt_env
 import arc/rt/gc as rt_gc
+import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -255,21 +256,21 @@ pub fn direct(
     [] -> mk_undefined()
   }
   case classify(source), caller.frame.func.local_names {
-    KStr(source), Some(names) ->
+    KStr(_), Some(names) ->
       run_direct_eval(
         caller,
-        source,
+        js_string.wtf8(source),
         names,
         param_scope_names,
         with_names,
         private_names,
         run,
       )
-    KStr(source), None -> {
+    KStr(_), None -> {
       let outcome = {
         use template <- result.map(compile_global(
           caller.agent,
-          source,
+          js_string.wtf8(source),
           IndirectEval,
           compiler.compile_eval,
         ))

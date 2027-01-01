@@ -2,6 +2,7 @@
 //// running, and the text is written when something reads it.
 
 import arc/bytecode/names
+import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
@@ -71,7 +72,7 @@ pub fn text(st: Agent, stack: ErrorStack) -> option.Option(String) {
     Stack(name:, message:, frames:) -> {
       let header = case classify(message) {
         KStr("") -> name
-        KStr(message) -> name <> ": " <> message
+        KStr(_) -> name <> ": " <> js_string.wtf8(message)
         _ -> name
       }
       Some(string.join([header, ..list.map(frames, frame_line(st, _))], "\n"))

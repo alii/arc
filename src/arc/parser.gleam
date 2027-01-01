@@ -96,6 +96,9 @@ fn decode_string_escapes(raw: String) -> String
 @external(erlang, "arc_parser_ffi", "cook_template_string")
 fn cook_template_string(raw: String) -> Result(String, Nil)
 
+@external(erlang, "arc_parser_ffi", "unix_lines")
+fn unix_lines(text: String) -> String
+
 pub type ParseMode {
   Script
   Module
@@ -5344,8 +5347,7 @@ fn template_continuation(p: Parser) -> Parser {
 // raw quasi text with line terminators normalised (§12.9.6 trv)
 fn template_span_raw(p: Parser, trailing: Int) -> String {
   bytes.unsafe_slice(p.bytes, pos_of(p) + 1, peek_raw_len(p) - 1 - trailing)
-  |> string.replace("\r\n", "\n")
-  |> string.replace("\r", "\n")
+  |> unix_lines
 }
 
 fn parse_member_templates(

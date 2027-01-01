@@ -95,5 +95,8 @@ pub fn plain(items: List(JsVal)) -> Plain
 @external(erlang, "arc_rt_sorting_ffi", "numbers")
 pub fn numbers(items: List(JsVal)) -> Option(List(JsVal))
 
+@external(erlang, "arc_rt_sorting_ffi", "text_key")
+pub fn text_key(st: Agent, value: JsVal) -> #(String, Agent)
+
 @external(erlang, "arc_rt_sorting_ffi", "by_text")
 pub fn by_text(pairs: List(#(String, JsVal))) -> List(JsVal)

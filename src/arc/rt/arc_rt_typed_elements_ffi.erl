@@ -248,7 +248,7 @@ backwards_8(<<>>, Acc) -> Acc.
 join(Kind, Bin, Missing, Sep, MaxBytes) ->
     Size = size_of(Kind),
     Count = byte_size(Bin) div Size,
-    SepText = arc_rt_js_string_ffi:text(Sep),
+    SepText = arc_rt_js_string_ffi:wtf8(Sep),
     Seps = max(Count + Missing - 1, 0),
     case Seps * byte_size(SepText) > MaxBytes of
         true -> too_long;

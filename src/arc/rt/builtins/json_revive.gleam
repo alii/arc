@@ -3,6 +3,7 @@
 
 import arc/bytecode/key.{type PropertyKey}
 import arc/bytecode/names
+import arc/internal/unsafe
 import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/builtins/common
 import arc/rt/builtins/json_callback.{type Call, type Callback}
@@ -14,7 +15,6 @@ import arc/rt/types.{
   mk_object, mk_string,
 }
 import arc/rt/val as rt_val
-import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/list
@@ -179,11 +179,10 @@ fn fresh_record(
 
 fn alloc_context(st: Agent, record: Option(ParseRecord)) -> #(Handle, Agent) {
   let props = case record {
-    Some(PrimitiveRecord(source:, ..)) -> {
-      // valid utf-8 by construction
-      let assert Ok(text) = bit_array.to_string(source)
-      [#("source", mk_string(text))]
-    }
+    // part of the text, which was a string
+    Some(PrimitiveRecord(source:, ..)) -> [
+      #("source", mk_string(unsafe.coerce(source))),
+    ]
     Some(ArrayRecord(..)) | Some(ObjectRecord(..)) | None -> []
   }
   common.alloc_plain_object(st, st.realm.object.prototype, props)

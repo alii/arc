@@ -4,11 +4,13 @@
          exec_answer/4, next_match/3]).
 -export([exec_result/5, captures/2, captures/3, by_name/2]).
 -export([replace_spans/4, fill_spans/4, spliced/5]).
--compile({inline, [spliced/5, replacer/1, plain_cell/3, first/3, statics/3, offset/2, text/1,
-                   index_at/2, slice/3]}).
+-export([reading/2, for_halves/1, in_original/4, all_in_original/4, escaped_source/1]).
+-compile({inline, [joined/5, replacer/1, plain_cell/3, first/3, began/3, statics/3,
+                   offset/2, text/1, index_at/2, slice/3, past_empty/3]}).
 
 -include("../arc_rt_layout.hrl").
 -include("../arc_rt_arena.hrl").
+-include("../arc_rt_wtf8.hrl").
 
 -define(REGEXP, 'arc@rt@builtins@regexp').
 -define(REGEXP_SYMBOL, 'arc@rt@builtins@regexp_symbol').
@@ -145,7 +147,7 @@ run(Want, St, Regexp, ?COMPILED_REGEXP(_, _, _, Global, Sticky, _) = Compiled, L
     %% search puts lastIndex back to what it was
     Moves = Want =/= search andalso (Global orelse Sticky),
     Offset = case Moves of
-        true -> offset(S, LastIndex);
+        true -> began(Compiled, S, offset(S, LastIndex));
         false -> 0
     end,
     case first(Compiled, S, Offset) of
@@ -180,7 +182,7 @@ next_match(St, Id, Cell, S, Offset, Matcher, Compiled) ->
             {advanced, true, undefined, setelement(?AGENT_CELLS, St1, Cells)};
         {{match, {Start, Size}, _} = Match, St1} ->
             Next = case Size of
-                0 -> arc_bytes_ffi:next_char_boundary(text(S), Start);
+                0 -> past_empty(Compiled, S, Start);
                 _ -> Start + Size
             end,
             Cells = stepped(St1, Id, Cell, S, ?MATCH_FROM(Next, Matcher)),
@@ -197,7 +199,8 @@ find_plain(St, Regexp, Compiled, LastIndex, S) ->
 
 %% {match, agent} for the first match at or after a byte offset, or right there if the
 %% regexp is sticky. A long string is only gone through if that takes more than a look
-find(St, Compiled, S, Offset) ->
+find(St, Compiled, S, From) ->
+    Offset = began(Compiled, S, From),
     case first(Compiled, S, Offset) of
         give_up -> ?REGEXP:find_long(St, Compiled, S, Offset);
         Found -> {Found, St}
@@ -205,6 +208,49 @@ find(St, Compiled, S, Offset) ->
 
 first(?COMPILED_REGEXP(Program, Groups, _, _, Sticky, _), S, Offset) ->
     arc_regexp_ffi:find_short(Program, Groups, text(S), Offset, Sticky).
+
+%% a run from halfway a codepoint is one from where that begins, unless the regexp goes
+%% by unit
+began(Compiled, {?STR_TAG, Text, _, {_, _}}, Offset) ->
+    case Compiled of
+        ?COMPILED_REGEXP({_, _, _, units}, _, _, _, _, _) -> Offset;
+        _ -> arc_rt_wtf8_ffi:codepoint_start(Text, Offset)
+    end;
+began(_, _, Offset) -> Offset.
+
+%% where to look on after an empty match
+past_empty(_, S, At) when is_binary(S) -> At + 1;
+past_empty(?COMPILED_REGEXP({_, _, _, units}, _, _, _, _, _), {?STR_TAG, Text, _, {_, _}}, At) ->
+    arc_rt_wtf8_ffi:after_unit(Text, At);
+past_empty(_, {?STR_TAG, Text, _, _}, At) -> arc_bytes_ffi:next_char_boundary(Text, At).
+
+%% What a program reads instead of the string S, as arc_rt_wtf8_ffi:stand_ins/2 makes it,
+%% or as_it_is for its text
+reading({_, _, _, units}, {?STR_TAG, _, _, {_, _}}) -> units;
+reading({_, _, _, _}, {?STR_TAG, Text, _, {half, _}}) ->
+    case arc_rt_wtf8_ffi:half_at(Text, 0) of
+        none -> as_it_is;
+        _ -> halves
+    end;
+reading(_, _) -> as_it_is.
+
+%% the program for such a text with only halves that are by themselves replaced
+for_halves({_, Short, CanSkipCheck, Wide}) -> {Wide, Short, CanSkipCheck, Wide}.
+
+%% a match in a text with stand-ins, with the spans that it has in the string's own. The
+%% string is what follows the first Cut bytes of the one that Map is for
+in_original({match, Whole, Groups}, Map, Cut, CutThere) ->
+    {match, original(Whole, Map, Cut, CutThere),
+     [original(Group, Map, Cut, CutThere) || Group <- Groups]};
+in_original(no_match, _, _, _) -> no_match.
+
+all_in_original(Found, Map, Cut, CutThere) ->
+    [in_original(Match, Map, Cut, CutThere) || Match <- Found].
+
+original({-1, _} = None, _, _, _) -> None;
+original({Start, Size}, Map, Cut, CutThere) ->
+    From = arc_rt_wtf8_ffi:back(Map, CutThere + Start),
+    {From - Cut, arc_rt_wtf8_ffi:back(Map, CutThere + Start + Size) - From}.
 
 ran(Want, St, Regexp, _, Moves, LastIndex, _, no_match) ->
     Answer = case Want of
@@ -303,6 +349,33 @@ exec_result(St, Values, Index, Subject, GroupsValue) ->
      ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)), Props, [],
      {?ELEMS_DENSE, arc_tree_array_ffi:from_list(Values)}, true}.
 
+%% §22.2.6.13.1, a pattern as a literal can have it
+escaped_source(<<>>) -> <<"(?:)">>;
+escaped_source(Pattern) -> escaped_source(Pattern, false, <<>>).
+
+escaped_source(<<$\\, R/binary>>, InClass, Acc) ->
+    case R of
+        <<C, _/binary>> when C =:= $\n; C =:= $\r -> escaped_source(R, InClass, Acc);
+        <<C/utf8, _/binary>> when C =:= 16#2028; C =:= 16#2029 ->
+            escaped_source(R, InClass, Acc);
+        <<C, R1/binary>> -> escaped_source(R1, InClass, <<Acc/binary, $\\, C>>);
+        <<>> -> Acc
+    end;
+escaped_source(<<$/, R/binary>>, false, Acc) -> escaped_source(R, false, <<Acc/binary, "\\/">>);
+escaped_source(<<$[, R/binary>>, _, Acc) -> escaped_source(R, true, <<Acc/binary, $[>>);
+escaped_source(<<$], R/binary>>, _, Acc) -> escaped_source(R, false, <<Acc/binary, $]>>);
+escaped_source(<<$\n, R/binary>>, InClass, Acc) ->
+    escaped_source(R, InClass, <<Acc/binary, "\\n">>);
+escaped_source(<<$\r, R/binary>>, InClass, Acc) ->
+    escaped_source(R, InClass, <<Acc/binary, "\\r">>);
+escaped_source(<<16#2028/utf8, R/binary>>, InClass, Acc) ->
+    escaped_source(R, InClass, <<Acc/binary, "\\u2028">>);
+escaped_source(<<16#2029/utf8, R/binary>>, InClass, Acc) ->
+    escaped_source(R, InClass, <<Acc/binary, "\\u2029">>);
+escaped_source(<<C, R/binary>>, InClass, Acc) ->
+    escaped_source(R, InClass, <<Acc/binary, C>>);
+escaped_source(<<>>, _, Acc) -> Acc.
+
 %% Subject is a js string and the spans are in bytes
 captures(_, []) -> [];
 captures(Subject, Spans) -> captures(Subject, Spans, []).
@@ -325,33 +398,71 @@ taken([N | Ns], Groups) ->
         Value -> Value
     end.
 
-%% Text with each of the spans, which are in order, replaced by the same text, or an
-%% error past Most bytes
-replace_spans(Text, Spans, Replacement, Most) ->
-    replace_spans(Text, Spans, Replacement, Most, 0, <<>>).
+%% the text of S with each of the spans, which are in order, replaced by the same text,
+%% or an error past Most bytes
+replace_spans({?STR_TAG, Text, _, {_, _}}, Spans, Replacement, Most) ->
+    flat(wide_replaced(Text, Spans, Replacement, 0), Most);
+replace_spans(S, Spans, Replacement, Most) ->
+    replace_spans(text(S), Spans, Replacement, Most, 0, <<>>).
+
+%% here a span can begin or end halfway a codepoint
+wide_replaced(Text, [{match, {Start, Length}, _} | Spans], Replacement, From) ->
+    [arc_rt_wtf8_ffi:part(Text, From, Start), Replacement
+     | wide_replaced(Text, Spans, Replacement, Start + Length)];
+wide_replaced(Text, [], _, From) -> [arc_rt_wtf8_ffi:part(Text, From, byte_size(Text))].
+
+flat(Parts, Most) ->
+    case iolist_size(Parts) =< Most of
+        true -> {ok, iolist_to_binary(Parts)};
+        false -> {error, nil}
+    end.
 
 replace_spans(Text, [{match, {Start, Length}, _} | Spans], Replacement, Most, From, Acc)
   when byte_size(Acc) + Start - From + byte_size(Replacement) =< Most ->
     replace_spans(Text, Spans, Replacement, Most, Start + Length,
-                  spliced(Acc, Text, From, Start, Replacement));
+                  joined(Acc, Text, From, Start, Replacement));
 replace_spans(Text, [], _, Most, From, Acc) -> with_rest(Text, Most, From, Acc);
 replace_spans(_, _, _, _, _, _) -> {error, nil}.
 
 with_rest(Text, Most, From, Acc) when byte_size(Acc) + byte_size(Text) - From =< Most ->
-    {ok, spliced(Acc, Text, From, byte_size(Text), <<>>)};
+    {ok, joined(Acc, Text, From, byte_size(Text), <<>>)};
 with_rest(_, _, _, _) -> {error, nil}.
 
-%% Acc with Text from From to Until and then More after it
-spliced(Acc, Text, From, Until, More) ->
+%% Acc with the text of S from From to Until and then More after it
+spliced(Acc, {?STR_TAG, Text, _, {_, _}}, From, Until, More) ->
+    <<Acc/binary, (arc_rt_wtf8_ffi:part(Text, From, Until))/binary, More/binary>>;
+spliced(Acc, S, From, Until, More) -> joined(Acc, text(S), From, Until, More).
+
+joined(Acc, Text, From, Until, More) ->
     <<Acc/binary, (binary_part(Text, From, Until - From))/binary, More/binary>>.
 
 %% the same with a template's segments for each match
-fill_spans(Text, Spans, Segments, Most) -> fill_spans(Text, Spans, Segments, Most, 0, <<>>).
+fill_spans({?STR_TAG, Text, _, {_, _}}, Spans, Segments, Most) ->
+    flat(wide_filled(Text, Spans, Segments, 0), Most);
+fill_spans(S, Spans, Segments, Most) -> fill_spans(text(S), Spans, Segments, Most, 0, <<>>).
+
+wide_filled(Text, [{match, {Start, Length} = Whole, Groups} | Spans], Segments, From) ->
+    [arc_rt_wtf8_ffi:part(Text, From, Start),
+     [wide_segment(Segment, Text, Whole, Groups) || Segment <- Segments]
+     | wide_filled(Text, Spans, Segments, Start + Length)];
+wide_filled(Text, [], _, From) -> [arc_rt_wtf8_ffi:part(Text, From, byte_size(Text))].
+
+wide_segment({literal, More}, _, _, _) -> More;
+wide_segment(matched, Text, {Start, Length}, _) ->
+    arc_rt_wtf8_ffi:part(Text, Start, Start + Length);
+wide_segment({capture, N}, Text, _, Groups) ->
+    case lists:nth(N, Groups) of
+        {-1, _} -> <<>>;
+        {At, Size} -> arc_rt_wtf8_ffi:part(Text, At, At + Size)
+    end;
+wide_segment(before, Text, {Start, _}, _) -> arc_rt_wtf8_ffi:part(Text, 0, Start);
+wide_segment('after', Text, {Start, Length}, _) ->
+    arc_rt_wtf8_ffi:part(Text, Start + Length, byte_size(Text)).
 
 fill_spans(Text, [{match, {Start, _} = Whole, Groups} | Spans], Segments, Most, From, Acc)
   when byte_size(Acc) + Start - From =< Most ->
     fill(Segments, Text, Whole, Groups, Spans, Segments, Most,
-         spliced(Acc, Text, From, Start, <<>>));
+         joined(Acc, Text, From, Start, <<>>));
 fill_spans(Text, [], _, Most, From, Acc) -> with_rest(Text, Most, From, Acc);
 fill_spans(_, _, _, _, _, _) -> {error, nil}.
 

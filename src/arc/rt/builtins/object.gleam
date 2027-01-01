@@ -34,7 +34,6 @@ import arc/rt/types.{
   RegExpObj, SObject, StringKey, StringObj, SymbolKey, classify, mk_bool, mk_int,
   mk_null, mk_object, mk_string, mk_symbol, mk_undefined,
 }
-import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bool
 import gleam/dict
@@ -355,7 +354,8 @@ fn own_string_keys(
   args: List(JsVal),
   enumerable_only enumerable_only: Bool,
 ) -> #(JsVal, Agent) {
-  case classify(first_arg_or_undefined(args)) {
+  let target = first_arg_or_undefined(args)
+  case classify(target) {
     KHandle(h) -> {
       let plain = case enumerable_only {
         True -> plain_own_enum_pairs(st, mk_object(h))
@@ -387,8 +387,8 @@ fn own_string_keys(
       )
     }
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
-    KStr(s) -> {
-      let index_keys = string_index_keys(0, utf8.length(s))
+    KStr(_) -> {
+      let index_keys = string_index_keys(0, js_string.length(target))
       let ks = case enumerable_only {
         True -> index_keys
         False -> list.append(index_keys, [mk_string("length")])
@@ -470,16 +470,17 @@ fn own_enumerable_pairs(
   st: Agent,
   args: List(JsVal),
 ) -> #(List(#(String, JsVal)), Agent) {
-  case classify(first_arg_or_undefined(args)) {
+  let target = first_arg_or_undefined(args)
+  case classify(target) {
     KHandle(h) ->
       case plain_own_enum_pairs(st, mk_object(h)) {
         PlainPairs(pairs) -> #(pairs, st)
         Miss -> rt_obj.enumerable_own_entries(st, h)
       }
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
-    KStr(s) -> #(
-      list.index_map(utf8.explode(s), fn(ch, idx) {
-        #(int.to_string(idx), mk_string(ch))
+    KStr(_) -> #(
+      list.index_map(js_string.units(target), fn(ch, idx) {
+        #(int.to_string(idx), ch)
       }),
       st,
     )
@@ -488,7 +489,8 @@ fn own_enumerable_pairs(
 }
 
 fn get_own_prop_symbols(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
-  case classify(first_arg_or_undefined(args)) {
+  let target = first_arg_or_undefined(args)
+  case classify(target) {
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
     KHandle(h) -> {
       let #(keys, st) = rt_obj.own_keys(st, h)
@@ -693,7 +695,7 @@ fn object_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
       let #(tag_val, st) =
         rt_obj.get_prop(st, this, SymbolKey(types.symbol_to_string_tag))
       let t = case classify(tag_val) {
-        KStr(s) -> s
+        KStr(_) -> js_string.wtf8(tag_val)
         _ -> fallback
       }
       #(mk_string("[object " <> t <> "]"), st)

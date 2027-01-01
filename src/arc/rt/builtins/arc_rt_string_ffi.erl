@@ -5,13 +5,16 @@
 
 -include("../arc_rt_layout.hrl").
 
--compile({inline, [joined/2, size/1, text/1, clamped/2, byte_offset/2]}).
+-compile({inline, [joined/2, size/1, text/1, clamped/2]}).
 -compile({no_auto_import, [size/1]}).
 
 -define(STRING, arc_rt_js_string_ffi).
 -define(TEXT, arc_rt_utf8_ffi).
 %% nothing longer is made here, so no limit on strings can be passed
 -define(MAX_ANSWER, 1048576).
+%% whether text can have a codepoint past U+FFFF or half of one. Without, a byte is at
+%% the start of a code unit or within one, and never halfway
+-define(IS_WIDE(S), (is_tuple(S) andalso is_tuple(element(4, S)))).
 
 %% Found is about the ascii character C there, and Look finds any other
 -define(AT(I, S, Found, Look, Nothing),
@@ -27,7 +30,7 @@ method(string_prototype_at, S, [I]) when is_integer(I) ->
     At = case I < 0 of true -> size(S) + I; false -> I end,
     ?AT(At, S, ?ASCII_CHAR(C), char_at, undefined);
 method(string_prototype_char_code_at, S, [I]) when is_integer(I) ->
-    ?AT(I, S, C, codepoint_at, js_nan);
+    ?AT(I, S, C, unit_at, js_nan);
 method(string_prototype_code_point_at, S, [I]) when is_integer(I) ->
     ?AT(I, S, C, codepoint_at, undefined);
 method(string_prototype_slice, S, [From]) when is_integer(From) ->
@@ -54,13 +57,19 @@ method(string_prototype_last_index_of, S, [Search]) when ?IS_STR(Search) ->
 method(string_prototype_last_index_of, S, [Search, From])
   when ?IS_STR(Search), is_integer(From) ->
     last_index_of(S, text(Search), clamped(From, size(S)));
+method(string_prototype_includes, S, [Search]) when ?IS_STR(Search), ?IS_WIDE(S) ->
+    ?STRING:includes(S, text(Search), 0);
 method(string_prototype_includes, S, [Search]) when ?IS_STR(Search) ->
     ?TEXT:contains(text(S), text(Search), 0);
+method(string_prototype_starts_with, S, [Search]) when ?IS_STR(Search), ?IS_WIDE(S) ->
+    ?STRING:starts_with(S, text(Search), 0);
 method(string_prototype_starts_with, S, [Search]) when ?IS_STR(Search) ->
     ?TEXT:is_at(text(S), text(Search), 0);
 method(string_prototype_starts_with, S, [Search, From])
   when ?IS_STR(Search), is_integer(From) ->
-    ?TEXT:is_at(text(S), text(Search), byte_offset(S, clamped(From, size(S))));
+    ?STRING:starts_with(S, text(Search), clamped(From, size(S)));
+method(string_prototype_ends_with, S, [Search]) when ?IS_STR(Search), ?IS_WIDE(S) ->
+    ?STRING:ends_with(S, text(Search), size(S));
 method(string_prototype_ends_with, S, [Search]) when ?IS_STR(Search) ->
     Text = text(S),
     End = text(Search),
@@ -102,8 +111,9 @@ method(string_prototype_replace, S, [Search, With]) when ?IS_STR(Search), ?IS_ST
 method(string_prototype_replace_all, S, [Search, With]) when ?IS_STR(Search), ?IS_STR(With) ->
     replaced(S, text(Search), With, true);
 method(string_prototype_normalize, S, []) -> ?STRING:normalize(S, <<"NFC">>);
-method(string_prototype_is_well_formed, _, _) -> true;
-method(string_prototype_to_well_formed, S, _) -> S;
+method(string_prototype_is_well_formed, S, _) -> ?STRING:is_well_formed(S);
+method(string_prototype_to_well_formed, S, _) when not ?IS_WIDE(S) -> S;
+method(string_prototype_to_well_formed, S, _) -> ?STRING:from_text(?STRING:text(S));
 method(string_prototype_to_string, S, _) -> S;
 method(string_prototype_value_of, S, _) -> S;
 method(_, _, _) -> miss.
@@ -124,19 +134,16 @@ function(string_constructor, [V | _]) -> arc_rt_ops_ffi:str_of(V);
 function(string_constructor, []) -> <<>>;
 function(string_from_char_code, [C]) when is_integer(C), C >= 0, C < 16#80 -> ?ASCII_CHAR(C);
 function(string_from_char_code, Codes) -> ?STRING:from_char_codes(Codes);
-function(string_from_code_point, [C])
-  when is_integer(C), C >= 0, C < 16#D800; is_integer(C), C >= 16#E000, C =< 16#10FFFF ->
+function(string_from_code_point, [C]) when is_integer(C), C >= 0, C =< 16#10FFFF ->
     ?STRING:char(C);
 function(_, _) -> miss.
 
+%% with the halves that arc_rt_wtf8.hrl is about
 text(S) when is_binary(S) -> S;
 text({?STR_TAG, Text, _, _}) -> Text.
 
 size(S) when is_binary(S) -> byte_size(S);
 size({?STR_TAG, _, Length, _}) -> Length.
-
-byte_offset(S, I) when is_binary(S) -> I;
-byte_offset(S, I) -> ?STRING:byte_offset(S, I).
 
 joined(A, B) when is_binary(A), is_binary(B) -> ?JOINED(A, B);
 joined(A, B) -> ?STRING:concat(A, B).
@@ -164,8 +171,12 @@ replaced(S, Search, With, All) ->
          orelse ?TEXT:has_byte(text(With), $$) of
         true -> miss;
         false ->
-            Replaced = ?TEXT:replace_literal(Text, Search, text(With), All),
-            ?STRING:from_text_of(Replaced, S, With)
+            case ?IS_WIDE(S) andalso arc_rt_wtf8_ffi:can_split(Search) of
+                true -> miss;
+                false ->
+                    Replaced = ?TEXT:replace_literal(Text, Search, text(With), All),
+                    ?STRING:from_text_of(Replaced, S, With)
+            end
     end.
 
 filler(Needed, With) when Needed =< 0; With =:= <<>> -> <<>>;

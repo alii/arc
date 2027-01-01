@@ -3,6 +3,7 @@ import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/builtins/options
 import arc/rt/builtins/realm_ops
+import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -10,7 +11,6 @@ import arc/rt/types.{
   KUndef, NumKind, SObject, TypedArrayObj, Uint8Kind, classify, mk_built_string,
   mk_int, mk_object,
 }
-import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bit_array
 import gleam/bool
@@ -591,7 +591,10 @@ fn base64_value(c: Int, alphabet: Base64Alphabet) -> Option(Int) {
 
 fn from_hex(s: String, max_len: Int) -> DecodeResult {
   // odd check is on utf-16 length, not bytes
-  use <- bool.guard(utf8.length(s) % 2 != 0, DecodeFailed(<<>>))
+  use <- bool.guard(
+    js_string.length(types.mk_string(s)) % 2 != 0,
+    DecodeFailed(<<>>),
+  )
   let text = bit_array.from_string(s)
   let bytes = hex_bytes(text, max_len)
   let written = bit_array.byte_size(bytes)
