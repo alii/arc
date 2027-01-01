@@ -90,6 +90,7 @@ import spark/util
 import spark/v8
 import spark/vm
 import spark/web_streams
+import spark/websocket
 import spark/worker_threads
 import spark/zlib
 
@@ -162,6 +163,7 @@ fn builtins() -> List(Builtin(Nil)) {
     web_streams.builtin(),
     blob.builtin(),
     fetch.builtin(),
+    websocket.builtin(),
     crypto.builtin(),
     assertion.builtin(),
     assertion.strict_builtin(),
@@ -5596,6 +5598,102 @@ pub fn a_response_nobody_reads_lets_go_of_its_body_test() {
   let rt = run_answering(spark.collect_garbage(rt))
   assert drops() == ["drop 6"]
   assert out(rt) == "'200'"
+}
+
+// a server for websockets on the made-up network. It says hello the ways that
+// rfc 6455 and rfc 7692 write out, then goodbye, and notes what it hears
+fn websocket_answer(want: Want) -> Result(Answer, Failure) {
+  case want {
+    Connect(to: io.Internet(host: "10.0.0.7", port: 80), ..) -> Ok(Number(41))
+    Offer(fd: 41, data: <<"GET ":utf8, _:bits>> as data) -> {
+      let assert Ok(#(_, rest)) =
+        string.split_once(text(data), "sec-websocket-key: ")
+      let assert Ok(#(key, _)) = string.split_once(rest, "\r\n")
+      let head =
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+        <> "Connection: Upgrade\r\nSec-WebSocket-Accept: "
+        <> websocket_accept(key)
+        <> "\r\nSec-WebSocket-Protocol: two\r\n"
+        <> "Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n"
+      // in one frame, in two with a ping between them, then packed, and packed
+      // by pointing at the one before
+      stash(41, <<
+        head:utf8, 0x81, 0x05, "Hello":utf8, 0x01, 0x03, "Hel":utf8, 0x89, 0x04,
+        "ping":utf8, 0x80,
+      >>)
+      stash(41, <<
+        0x02, "lo":utf8, 0xc1, 0x07, 0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00,
+        0xc1, 0x05, 0xf2, 0x00, 0x11, 0x00, 0x00, 0x82, 0x02, 0x00, 0xff, 0x88,
+        0x05, 3000:16, "bye":utf8,
+      >>)
+      Ok(Number(bit_array.byte_size(data)))
+    }
+    Offer(fd: 41, data:) -> {
+      note_frames(data)
+      Ok(Number(bit_array.byte_size(data)))
+    }
+    _ -> network_answer(want)
+  }
+}
+
+fn note_frames(data: BitArray) -> Nil {
+  case data {
+    <<1:1, 0:3, opcode:4, 1:1, size:7, mask:bytes-4, rest:bits>> -> {
+      let assert <<masked:bytes-size(size), rest:bits>> = rest
+      let assert Ok(masks) =
+        list.repeat(mask, size / 4 + 1)
+        |> bit_array.concat
+        |> bit_array.slice(0, size)
+      note(int.to_string(opcode) <> " " <> string.inspect(xor(masked, masks)))
+      note_frames(rest)
+    }
+    _ -> Nil
+  }
+}
+
+@external(erlang, "crypto", "exor")
+fn xor(a: BitArray, b: BitArray) -> BitArray
+
+@external(erlang, "spark_websocket_ffi", "accept")
+fn websocket_accept(key: String) -> String
+
+pub fn a_websocket_is_a_socket_with_frames_test() {
+  // the one that rfc 6455 works out
+  assert websocket_accept("dGhlIHNhbXBsZSBub25jZQ==")
+    == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+  let rt =
+    runtime_answering(builtins(), websocket_answer)
+    |> run_commonjs(
+      "
+      const ws = new WebSocket('ws://10.0.0.7/chat', ['one', 'two']);
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => {
+        out.push('open ' + ws.protocol + ' ' + ws.extensions);
+        ws.send('café');
+        ws.send(new Uint8Array([0, 254, 255]));
+        out.push(ws.bufferedAmount);
+      };
+      ws.onmessage = ({ data, origin }) => {
+        out.push(typeof data === 'string' ? data + ' ' + origin : new Uint8Array(data).join());
+      };
+      ws.onclose = ({ code, reason, wasClean }) => {
+        out.push(['closed', code, reason, wasClean, ws.bufferedAmount].join(' '));
+      };
+      const refused = new WebSocket('ws://10.0.0.8/');
+      refused.onerror = () => out.push('error ' + refused.readyState);
+      refused.onclose = ({ code, wasClean }) => out.push(code + ' ' + wasClean);
+      ",
+    )
+    |> run_answering_with(websocket_answer)
+  assert out_lines(rt)
+    == [
+      "error 3", "1006 false", "open two permessage-deflate", "8",
+      "Hello ws://10.0.0.7", "Hello ws://10.0.0.7", "Hello ws://10.0.0.7",
+      "Hello ws://10.0.0.7", "0,255", "closed 3000 bye true 0",
+    ]
+  // a pong for the ping, and the close code sent back
+  assert notes()
+    == ["1 \"café\"", "2 <<0, 254, 255>>", "10 \"ping\"", "8 <<11, 184>>"]
 }
 
 const crypto_matches_node_script =

@@ -147,6 +147,7 @@ const shipped_sources = [
   #("node:stream/web", js.web_streams),
   #("spark:blob", js.blob),
   #("spark:fetch", js.fetch),
+  #("spark:websocket", js.websocket),
   #("node:crypto", js.crypto),
   #("node:assert", js.assertion),
   #("node:assert/strict", js.assertion_strict),

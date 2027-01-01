@@ -1874,6 +1874,7 @@ test-weakref.js
 test-webapi-sharedarraybuffer-rejection.js
 test-webcrypto-getRandomValues.js
 test-websocket-disabled.js
+test-websocket.js
 test-webstorage-without-sqlite.js
 test-webstream-encoding-inspect.js
 test-webstream-readable-from.js

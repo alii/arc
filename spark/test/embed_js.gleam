@@ -43,6 +43,7 @@ const names = [
   "web_streams",
   "blob",
   "fetch",
+  "websocket",
   "crypto",
   "assertion",
   "assertion_strict",

@@ -1674,12 +1674,12 @@ class MessageEvent extends Event {
     };
   }
 
-  static fast(type, { data = null, ports = [] }) {
+  static fast(type, { data = null, origin = "", lastEventId = "", ports = [] }) {
     return new MessageEvent(kFast, {
       type,
       data,
-      origin: "",
-      lastEventId: "",
+      origin,
+      lastEventId,
       source: null,
       ports,
     });
@@ -1725,5 +1725,6 @@ module.exports = {
   AbortController,
   AbortSignal,
   MessageEvent,
+  createFastMessageEvent,
   internals: load("internal/event_target"),
 };

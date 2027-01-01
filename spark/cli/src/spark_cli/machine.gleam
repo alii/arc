@@ -62,6 +62,7 @@ import spark/util
 import spark/v8
 import spark/vm
 import spark/web_streams
+import spark/websocket
 import spark/worker_threads
 import spark/zlib
 
@@ -101,6 +102,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     web_streams.builtin(),
     blob.builtin(),
     fetch.builtin(),
+    websocket.builtin(),
     crypto.builtin(),
     assertion.builtin(),
     assertion.strict_builtin(),

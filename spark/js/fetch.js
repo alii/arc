@@ -1651,4 +1651,19 @@ function fetch(input, init = undefined) {
   });
 }
 
-module.exports = { fetch, Headers, Request, Response, FormData };
+module.exports = {
+  fetch,
+  Headers,
+  Request,
+  Response,
+  FormData,
+  // for WebSocket
+  shared: {
+    BAD_PORTS,
+    argumentsRequired,
+    enumerable,
+    illegalInvocation,
+    parse,
+    scalar,
+  },
+};

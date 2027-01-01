@@ -7556,6 +7556,13 @@ function addGc() {
   Object.defineProperty(globalThis, "gc", { value: gc, writable: true, configurable: true });
 }
 
+// the command line has a say in some of the globals
+function settleGlobals() {
+  if (!getOptionValue("--experimental-websocket")) {
+    for (const name of ["WebSocket", "CloseEvent"]) delete globalThis[name];
+  }
+}
+
 // runs what the command line asks for
 loop.runMain = () => {
   openChannel();
@@ -7566,6 +7573,7 @@ loop.runMain = () => {
   }
   if (getOptionValue("--version")) return log(process.version);
   if (getOptionValue("--expose-gc")) addGc();
+  settleGlobals();
   const { argv } = process;
   const code = getOptionValue("--eval");
   if (getOptionValue("--test")) {

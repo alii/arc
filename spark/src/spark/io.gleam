@@ -615,8 +615,8 @@ fn stat_fields(info: FileInfo) -> List(JsVal) {
   |> list.map(number)
 }
 
-// a javascript number holds whole numbers exactly only up to 2^53
-fn number(n: Int) -> JsVal {
+/// a javascript number holds whole numbers exactly only up to 2^53
+pub fn number(n: Int) -> JsVal {
   case n > 9_007_199_254_740_992 || n < -9_007_199_254_740_992 {
     True -> mk_number(JFloat(int.to_float(n)))
     False -> mk_int(n)
