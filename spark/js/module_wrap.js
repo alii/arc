@@ -90,10 +90,14 @@ function evaluate(source, name) {
 }
 
 // makes a function out of the text of its body. The names of its parameters are
-// joined, with a zero byte after each
-function compileFunction(source, name, parameters) {
+// joined, with a zero byte after each. `cached` is the text's entry in the
+// compile cache
+function compileFunction(source, name, parameters, cached) {
   try {
-    return native.compileFunction(source, name, parameters);
+    if (cached === undefined) return native.compileFunction(source, name, parameters);
+    const [compiled, accepted] = native.functionBody(source, parameters, cached.bytes);
+    cached.compiled(accepted, () => native.save(compiled));
+    return native.functionOf(compiled, name);
   } catch (error) {
     throw error instanceof SyntaxError
       ? placed(error, name, source, "function", 1, parameters)
@@ -160,13 +164,16 @@ class ModuleWrap {
         throw error;
       }
       const first = (rest[0] ?? 0) + 1;
+      const isOfLoader = id === internal.internalBinding("symbols").source_text_module_default_hdo;
+      const cached = isOfLoader ? internal.compileCache?.entry(source, url, 1) : undefined;
       let compiled;
       try {
-        compiled = native.compile(this.#key, url, first, source, this.#context.realm);
+        compiled = native.compile(this.#key, url, first, source, this.#context.realm, cached?.bytes);
       } catch (error) {
         throw placed(error, url, source, "module", first);
       }
-      const [code, awaits, meta, requests] = compiled;
+      const [code, awaits, meta, requests, accepted] = compiled;
+      cached?.compiled(accepted, () => native.save(code));
       this.#code = code;
       this.#source = source;
       this.hasTopLevelAwait = awaits;

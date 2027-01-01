@@ -2,8 +2,10 @@ import arc/engine.{type Engine, OnFirstCall, Returned, Threw}
 import arc/hints
 import arc/host.{AlreadySettled, Resumed}
 import arc/host_hooks
+import arc/module as arc_module
+import arc/module/specifier
 import arc/rt/gc as rt_gc
-import arc/rt/types.{KStr, classify}
+import arc/rt/types.{KStr, UnitOrigin, classify}
 import arc/time_zone.{type TimeZone}
 import gleam/bit_array
 import gleam/dict
@@ -24,6 +26,8 @@ import spark/builtin.{type Builtin, Builtin}
 import spark/child_process
 import spark/cjs_lexer
 import spark/cluster
+import spark/compile_cache
+import spark/compiled
 import spark/console
 import spark/constants
 import spark/contextify
@@ -175,6 +179,7 @@ fn builtins() -> List(Builtin(Nil)) {
     module.builtin(),
     vm.builtin(),
     contextify.builtin(),
+    compile_cache.builtin(),
     test_reporters.builtin(),
     test_runner.builtin(),
     v8.builtin(),
@@ -1775,6 +1780,102 @@ pub fn performance_reads_the_hosts_clocks_test() {
       "[object Performance]",
       "TypeError [ERR_ILLEGAL_CONSTRUCTOR]: Illegal constructor code",
     ]
+}
+
+pub fn what_arc_compiled_is_the_same_after_it_was_saved_test() {
+  let source = "const a = [1.5, -0, 10n, /x/g, `t${1}`, 'caf\u{e9}'];
+class A { #p = 1; get p() { return this.#p } static s = a }
+" <> string.repeat("function f(x) { return x ? (() => x + 1)() : f(2) }\n", 200) <> "f(0)"
+  let assert Ok(function) = compiled.function(source, ["a1", "b1"])
+  let saved = compiled.save_function(function)
+  assert compiled.load_function(saved, source) == Ok(function)
+  assert bit_array.byte_size(saved) < string.byte_size(source)
+  let #(key, origin) = #(
+    specifier.resolved("7:file:///m.mjs"),
+    UnitOrigin(
+      name: "file:///m.mjs",
+      first_line: 1,
+      referrer: "7:file:///m.mjs",
+    ),
+  )
+  let assert Ok(#(compiled, requests)) =
+    arc_module.compile_alone(
+      key,
+      origin,
+      "import d, * as ns from 'd' with { type: 'json' };
+export const url = import.meta.url; export default class {}; await ns[d];",
+    )
+  let saved = compiled.save_module(compiled, requests)
+  assert compiled.load_module(saved, key, origin) == Ok(#(compiled, requests))
+  assert compiled.load_function(saved, source) == Error(Nil)
+  assert compiled.load_function(<<1, 2, 3>>, source) == Error(Nil)
+}
+
+pub fn the_compile_cache_keeps_modules_for_the_next_run_test() {
+  let #(read, written) = #(76, 77)
+  let run = fn(cached: option.Option(BitArray)) {
+    let rt = {
+      use want <- runtime_answering(builtins())
+      case want, cached {
+        Mkdir(path: "/cache" <> _, ..), _ | Close(..), _ -> Ok(Done)
+        Open(path: "/cache" <> _, flags: 0, ..), option.None ->
+          Error(Failure("ENOENT"))
+        Open(path: "/cache" <> _, flags: 0, ..), option.Some(bytes) -> {
+          stash(read, bytes)
+          Ok(Number(read))
+        }
+        StatOpen(fd: 76), option.Some(bytes) ->
+          Ok(Info(made_info("/cache", MadeFile(bytes))))
+        Read(fd: 76, ..), _ -> Ok(Bytes(unstash(read) |> result.unwrap(<<>>)))
+        Open(path: "/cache" <> _, ..), _ -> Ok(Number(written))
+        WriteAt(fd: 77, data:, ..), _ -> {
+          stash(written, data)
+          Ok(Number(bit_array.byte_size(data)))
+        }
+        Rename(from: "/cache" <> from, to: "/cache" <> to), _ -> {
+          note(case string.starts_with(from, to) {
+            True -> "renamed"
+            False -> "misnamed"
+          })
+          Ok(Done)
+        }
+        _, _ -> fake_answer(want)
+      }
+    }
+    run_commonjs(
+      rt,
+      "
+const { enableCompileCache, getCompileCacheDir, flushCompileCache, constants } = require('node:module');
+out.push(String(getCompileCacheDir()));
+out.push(JSON.stringify(enableCompileCache('/cache')));
+out.push(JSON.stringify(Object.keys(require('/es/old.cjs'))));
+flushCompileCache();
+out.push(getCompileCacheDir().startsWith(`/cache/${process.version}-${process.arch}-`));
+out.push(enableCompileCache().status === constants.compileCacheStatus.ALREADY_ENABLED);
+try { flushCompileCache(1) } catch (error) { out.push(`${error.name} ${error.code} ${error.message}`) }
+",
+    )
+    |> run_to_end
+    |> out_lines
+  }
+  let expected = [
+    "undefined",
+    "{\"status\":1,\"directory\":\"/cache\"}",
+    "[\"one\",\"two\",\"three\"]",
+    "true",
+    "true",
+    "TypeError ERR_INVALID_ARG_TYPE keepDeserializedCache should be a boolean",
+  ]
+  assert run(option.None) == expected
+  assert notes() == ["renamed"]
+  let assert Ok(file) = unstash(written)
+  // there's nothing new to write
+  assert run(option.Some(file)) == expected
+  assert notes() == []
+  // something is wrong with it
+  assert run(option.Some(<<file:bits, 0>>)) == expected
+  assert notes() == ["renamed"]
+  assert unstash(written) == Ok(file)
 }
 
 pub fn performance_now_moves_with_real_time_test() {

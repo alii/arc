@@ -11,6 +11,7 @@ import spark/builtin.{type Builtin}
 import spark/child_process
 import spark/cjs_lexer
 import spark/cluster
+import spark/compile_cache
 import spark/console
 import spark/constants
 import spark/contextify
@@ -111,6 +112,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     module.builtin(),
     vm.builtin(),
     contextify.builtin(),
+    compile_cache.builtin(),
     test_reporters.builtin(),
     test_runner.builtin(),
     v8.builtin(),

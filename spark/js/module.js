@@ -254,6 +254,19 @@ function packageScope(resolved) {
   return fileURLToPath(url);
 }
 
+const badArgument = (message) => Object.assign(new TypeError(message), { code: "ERR_INVALID_ARG_TYPE" });
+const compileCache = () => loop.modules.load("spark:compile_cache");
+
+// turns the compile cache on if the environment asks for it
+function startCompileCache() {
+  const {
+    NODE_COMPILE_CACHE: directory,
+    NODE_COMPILE_CACHE_PORTABLE: portable,
+    NODE_COMPILE_CACHE_READONLY: readOnly,
+  } = process.env;
+  if (directory) compileCache().enable(directory, portable === "1", readOnly === "1");
+}
+
 internal.addBinding("modules", () => ({
   readPackageJSON: (file, isESM, base, specifier) => readPackage(file, specifier, base),
   getNearestParentPackageJSON: nearestPackage,
@@ -263,9 +276,17 @@ internal.addBinding("modules", () => ({
     const scope = packageScope(url);
     return typeof scope === "string" || scope[2] === "none" ? undefined : scope[2];
   },
-  enableCompileCache: () => [3],
-  getCompileCacheDir: () => undefined,
-  flushCompileCache() {},
+  enableCompileCache(directory, portable, readOnly) {
+    if (typeof directory !== "string") throw badArgument("cacheDir should be a string");
+    return compileCache().enable(directory, portable === true, readOnly === true);
+  },
+  getCompileCacheDir: () => internal.compileCache?.directory ?? "",
+  flushCompileCache(keep) {
+    if (keep !== undefined && typeof keep !== "boolean") {
+      throw badArgument("keepDeserializedCache should be a boolean");
+    }
+    if (internal.compileCache !== undefined) compileCache().flush();
+  },
   compileCacheStatus: ["FAILED", "ENABLED", "ALREADY_ENABLED", "DISABLED"],
   cachedCodeTypes: { kStrippedTypeScript: 0, kTransformedTypeScript: 1, kTransformedTypeScriptWithSourceMaps: 2 },
 }));
@@ -277,7 +298,8 @@ const compiler = {
   compileFunctionForCJSLoader(source, filename, isSeaMain, detectModule) {
     let compiled;
     try {
-      compiled = wraps.compileFunction(source, filename, parameters);
+      const cached = internal.compileCache?.entry(source, filename, 0);
+      compiled = wraps.compileFunction(source, filename, parameters, cached);
     } catch (error) {
       if (detectModule && native.isModule(source)) {
         return { canParseAsESM: true, function: undefined, sourceMapURL: undefined };
@@ -7597,6 +7619,7 @@ loop.runMain = () => {
   const main = argv[1];
   const named = code === undefined && Boolean(main) && main !== "-";
   setUpPermissions(named ? main : undefined);
+  startCompileCache();
   limitTime();
   openChannel();
   if (internal.options.hasForEngine("--expose-gc")) addGc();
@@ -7638,12 +7661,9 @@ class SourceMap {
 }
 
 Module.findPackageJSON = packages.findPackageJSON;
-Module.constants = {
-  __proto__: null,
-  compileCacheStatus: { __proto__: null, FAILED: 0, ENABLED: 1, ALREADY_ENABLED: 2, DISABLED: 3 },
-};
+Module.constants = helpers.constants;
 Module.enableCompileCache = helpers.enableCompileCache;
-Module.flushCompileCache = () => {};
+Module.flushCompileCache = helpers.flushCompileCache;
 Module.getCompileCacheDir = helpers.getCompileCacheDir;
 Module.findSourceMap = () => undefined;
 Module.SourceMap = SourceMap;
