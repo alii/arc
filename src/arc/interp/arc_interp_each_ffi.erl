@@ -41,6 +41,21 @@ call(Which, A, Token, This, [Fn | More] = Args) when ?IS_HANDLE(This), ?IS_HANDL
             end;
         _ -> generally(A, Token, This, Args)
     end;
+call(Which, A, Token, This, [])
+  when ?IS_HANDLE(This), (Which =:= array_prototype_sort orelse Which =:= array_prototype_to_sorted) ->
+    case arena_get(This, ?CELLS(A)) of
+        {?SARRAY_TAG, Items, _} = Cell ->
+            Len = ?ITEM_COUNT(Items),
+            case Len =< ?MOST_ROUNDS andalso sortable(Items) of
+                false -> generally(A, Token, This, []);
+                Values ->
+                    case arc_rt_sorting_ffi:plain(Values) of
+                        {sorted, Sorted} -> arranged(Which, A, This, Len, Cell, Sorted);
+                        {unsorted, _} -> generally(A, Token, This, [])
+                    end
+            end;
+        _ -> generally(A, Token, This, [])
+    end;
 call(_, A, Token, This, Args) -> generally(A, Token, This, Args).
 
 generally(A, Token, This, Args) -> 'arc@rt@builtins':dispatch_native(A, Token, This, Args).
@@ -103,6 +118,37 @@ over(array_prototype_find_index, A, Obj, Len, Cell, Fn, More) ->
     case found(true, A, Obj, Len, Cell, Fn, More, visit_holes) of
         {{found, _, Idx}, A1} -> {Idx, A1};
         {not_found, A1} -> {-1, A1}
+    end;
+over(Which, A, Obj, Len, {_, Items, _} = Cell, {_, Closure} = Fn, _)
+  when Which =:= array_prototype_sort; Which =:= array_prototype_to_sorted ->
+    case sortable(Items) of
+        false -> miss;
+        [_, _ | _] = Values ->
+            {Sorted, A1} = case arc_interp_sort_ffi:by(A, Closure, Values) of
+                {?SOME, InOrder} -> {InOrder, A};
+                ?NONE -> compared(A, Values, Len, Fn)
+            end,
+            arranged(Which, A1, Obj, Len, Cell, Sorted);
+        Values -> arranged(Which, A, Obj, Len, Cell, Values)
+    end.
+
+%% what has to be put in order, or false where some are left out of that
+sortable(Items) ->
+    Values = arc_tree_array_ffi:to_list(Items),
+    all_there(Values) andalso Values.
+
+all_there([V | Vs]) when V =/= ?ELEMS_HOLE, V =/= undefined -> all_there(Vs);
+all_there(Rest) -> Rest =:= [].
+
+arranged(array_prototype_to_sorted, A, _, _, _, Values) ->
+    Proto = ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, A#agent.realm),
+    arc_rt_store_ffi:cell_new(A, {?SARRAY_TAG, arc_tree_array_ffi:from_list(Values), Proto});
+arranged(array_prototype_sort, #agent{cells = Cells} = A, Obj, Len, {_, _, Proto} = Cell, Values) ->
+    case arena_get(Obj, Cells) of
+        Cell ->
+            Cell1 = {?SARRAY_TAG, arc_tree_array_ffi:from_list(Values), Proto},
+            {Obj, A#agent{cells = arc_rt_arena_ffi:set(Obj, Cell1, Cells)}};
+        _ -> {Obj, 'arc@rt@builtins@array_sort':write_sort_result(A, Obj, Values, Len, 0)}
     end.
 
 this([V | _]) -> V;
@@ -284,6 +330,43 @@ until(?HERE(V)) when V =/= ?ELEMS_HOLE ->
         _ -> ?ON(until, Acc)
     end;
 until(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
+
+%% Sorts by what Fn says of each two. Merging turns the order around, so both halves come
+%% the other way around
+compared(A, Values, Len, {H, _} = Fn) ->
+    case calls(A, undefined, Fn, undefined) of
+        #calls{} = Calls ->
+            {Sorted, [], _, A1} = halves(Values, Len, true, A, Calls, 'arc@rt@gc':watch(A)),
+            {Sorted, A1};
+        _ -> 'arc@rt@builtins@sorting':by_calls(A, Values, H)
+    end.
+
+%% the first Len values in order, and those after them
+halves([V | Rest], 1, _, A, _, Watch) -> {[V], Rest, Watch, A};
+halves(Values, Len, Up, A, Calls, Watch) ->
+    Half = Len div 2,
+    {Left, Rest, Watch1, A1} = halves(Values, Half, not Up, A, Calls, Watch),
+    {Right, Rest1, Watch2, A2} = halves(Rest, Len - Half, not Up, A1, Calls, Watch1),
+    {Merged, A3} = merged(Left, Right, Calls#calls.frame, not Up, [], A2, Calls),
+    %% all that is being sorted was there before the watch began
+    {Watch3, A4} = arc_rt_gc_ffi:between_calls(A3, Watch2, [], 0),
+    {Merged, Rest1, Watch3, A4}.
+
+%% the later value goes first, as in other engines. A function that never gives 0, such as
+%% (a, b) => a < b ? -1 : 1, then keeps equal values in order
+merged([L | Ls] = Left, [V | Vs] = Right, F, Up, Acc, A, Calls) ->
+    ?R_OF([V, L]),
+    {InOrder, A2} = if
+        ?IS_NUM(R) -> {R >= 0, A1};
+        is_boolean(R) -> {true, A1};
+        true -> 'arc@rt@builtins@sorting':is_in_order(A1, R)
+    end,
+    case InOrder of
+        Up -> merged(Ls, Right, F1, Up, [L | Acc], A2, Calls);
+        _ -> merged(Left, Vs, F1, Up, [V | Acc], A2, Calls)
+    end;
+merged([], Right, _, _, Acc, A, _) -> {lists:reverse(Right, Acc), A};
+merged(Left, [], _, _, Acc, A, _) -> {lists:reverse(Left, Acc), A}.
 
 %% forEach of a map and a set. What is added on the way gets its turn
 entries(A, Token, Obj, [Fn | More] = Args) when ?IS_HANDLE(Fn) ->
