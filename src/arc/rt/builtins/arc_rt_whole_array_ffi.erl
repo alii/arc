@@ -36,12 +36,7 @@ part({?ELEMS_DENSE, _} = Els, Len, 0, Len) ->
         _ -> {?SOME, {Len, Els}}
     end;
 part(Els, _, From, To) ->
-    Range = case Els of
-        {?ELEMS_DENSE, A} -> arc_tree_array_ffi:range_list(A, From, To - From);
-        {?ELEMS_SHIFTED, Off, A} -> arc_tree_array_ffi:range_list(A, Off + From, To - From);
-        _ -> ?NONE
-    end,
-    case Range of
+    case arc_rt_array_ffi:range(Els, From, To) of
         {?SOME, L} -> {?SOME, {To - From, {?ELEMS_DENSE, arc_tree_array_ffi:from_list(L)}}};
         ?NONE -> ?NONE
     end.

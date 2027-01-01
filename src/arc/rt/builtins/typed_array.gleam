@@ -354,13 +354,12 @@ fn from(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   })
   let source = helpers.first_arg_or_undefined(args)
   let mapfn = helpers.arg_at(args, 1)
-  let this_arg = helpers.arg_at(args, 2)
   let mapping = case classify(mapfn) {
     KUndef -> None
     _ ->
-      case rt_val.is_callable(st, mapfn) {
-        True -> Some(mapfn)
-        False -> rt_val.throw_type_error(st, "mapfn is not a function")
+      case rt_call.try_prepare_call(st, mapfn, helpers.arg_at(args, 2)) {
+        Some(call) -> Some(call)
+        None -> rt_val.throw_type_error(st, "mapfn is not a function")
       }
   }
   use <- bool.lazy_guard(rt_val.is_nullish(source), fn() {
@@ -379,7 +378,7 @@ fn from(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
       }
       case bulk {
         Some(st) -> #(target, st)
-        None -> fill_target(st, target, target_h, values, 0, mapping, this_arg)
+        None -> fill_target(st, target, target_h, values, 0, mapping)
       }
     }
     False -> {
@@ -402,7 +401,6 @@ fn from(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
             0,
             len,
             mapping,
-            this_arg,
           )
       }
     }
@@ -415,14 +413,13 @@ fn fill_target(
   target_h: Handle,
   values: List(JsVal),
   k: Int,
-  mapping: Option(JsVal),
-  this_arg: JsVal,
+  mapping: Option(Callback),
 ) -> #(JsVal, Agent) {
   case values {
     [] -> #(target, st)
     [v, ..rest] -> {
-      let st = map_and_store(st, target, target_h, v, k, mapping, this_arg)
-      fill_target(st, target, target_h, rest, k + 1, mapping, this_arg)
+      let st = map_and_store(st, target, target_h, v, k, mapping)
+      fill_target(st, target, target_h, rest, k + 1, mapping)
     }
   }
 }
@@ -434,14 +431,13 @@ fn fill_target_from_array_like(
   source: JsVal,
   k: Int,
   len: Int,
-  mapping: Option(JsVal),
-  this_arg: JsVal,
+  mapping: Option(Callback),
 ) -> #(JsVal, Agent) {
   case k >= len {
     True -> #(target, st)
     False -> {
       let #(v, st) = rt_obj.get_prop(st, source, StringKey(Index(k)))
-      let st = map_and_store(st, target, target_h, v, k, mapping, this_arg)
+      let st = map_and_store(st, target, target_h, v, k, mapping)
       fill_target_from_array_like(
         st,
         target,
@@ -450,7 +446,6 @@ fn fill_target_from_array_like(
         k + 1,
         len,
         mapping,
-        this_arg,
       )
     }
   }
@@ -462,11 +457,10 @@ fn map_and_store(
   target_h: Handle,
   v: JsVal,
   k: Int,
-  mapping: Option(JsVal),
-  this_arg: JsVal,
+  mapping: Option(Callback),
 ) -> Agent {
   let #(mapped, st) = case mapping {
-    Some(f) -> rt_call.call(st, f, this_arg, [v, mk_int(k)])
+    Some(f) -> f(st, [v, mk_int(k)])
     None -> #(v, st)
   }
   set_index(st, target_h, target, k, mapped)
@@ -480,7 +474,7 @@ fn of(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let #(target, target_h, st) = create(st, this, list.length(args))
   case try_bulk_store(st, target_h, 0, args) {
     Some(st) -> #(target, st)
-    None -> fill_target(st, target, target_h, args, 0, None, mk_undefined())
+    None -> fill_target(st, target, target_h, args, 0, None)
   }
 }
 
@@ -1633,17 +1627,12 @@ fn join_collect(
   }
 }
 
-fn require_cb(st: Agent, args: List(JsVal)) -> #(JsVal, JsVal) {
-  let cb = helpers.first_arg_or_undefined(args)
-  let this_arg = helpers.arg_at(args, 1)
-  case rt_val.is_callable(st, cb) {
-    True -> #(cb, this_arg)
-    False ->
-      rt_val.throw_type_error(
-        st,
-        rt_val.type_of(st, cb) <> " is not a function",
-      )
-  }
+type Callback =
+  fn(Agent, List(JsVal)) -> #(JsVal, Agent)
+
+fn require_cb(st: Agent, cb: JsVal, this_arg: JsVal) -> Callback {
+  use <- option.lazy_unwrap(rt_call.try_prepare_call(st, cb, this_arg))
+  rt_val.throw_type_error(st, rt_val.type_of(st, cb) <> " is not a function")
 }
 
 // drops the bool, which is only false for immutable buffers and those are already rejected
@@ -1741,30 +1730,20 @@ fn iterate_calls(
   view: TypedArrayWitness,
   k: Int,
   dir: Direction,
-  cb: JsVal,
-  this_arg: JsVal,
+  cb: Callback,
   decide: fn(JsVal, JsVal, Int) -> Option(JsVal),
 ) -> #(Option(JsVal), Agent) {
   use <- bool.guard(k < 0 || k >= view.length, #(None, st))
   let el = get_element(st, view.ta, k)
   let #(res, st) =
-    rt_call.call(st, cb, this_arg, [
+    cb(st, [
       el,
       mk_int(k),
       mk_object(view.ta),
     ])
   case decide(res, el, k) {
     Some(v) -> #(Some(v), st)
-    None ->
-      iterate_calls(
-        st,
-        view,
-        k + direction_step(dir),
-        dir,
-        cb,
-        this_arg,
-        decide,
-      )
+    None -> iterate_calls(st, view, k + direction_step(dir), dir, cb, decide)
   }
 }
 
@@ -1775,14 +1754,19 @@ fn proto_every_some(
   is_every is_every: Bool,
 ) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
-  let #(cb, this_arg) = require_cb(st, args)
+  let cb =
+    require_cb(
+      st,
+      helpers.first_arg_or_undefined(args),
+      helpers.arg_at(args, 1),
+    )
   let decide = fn(res, _el, _k) {
     case rt_val.to_boolean(res) == is_every {
       True -> None
       False -> Some(mk_bool(!is_every))
     }
   }
-  let #(early, st) = iterate_calls(st, view, 0, Ascending, cb, this_arg, decide)
+  let #(early, st) = iterate_calls(st, view, 0, Ascending, cb, decide)
   #(early |> option.unwrap(mk_bool(is_every)), st)
 }
 
@@ -1792,11 +1776,14 @@ fn proto_for_each(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
-  let #(cb, this_arg) = require_cb(st, args)
+  let cb =
+    require_cb(
+      st,
+      helpers.first_arg_or_undefined(args),
+      helpers.arg_at(args, 1),
+    )
   let #(_early, st) =
-    iterate_calls(st, view, 0, Ascending, cb, this_arg, fn(_res, _el, _k) {
-      None
-    })
+    iterate_calls(st, view, 0, Ascending, cb, fn(_res, _el, _k) { None })
   #(mk_undefined(), st)
 }
 
@@ -1813,7 +1800,12 @@ fn proto_find(
   mode: FindMode,
 ) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
-  let #(cb, this_arg) = require_cb(st, args)
+  let cb =
+    require_cb(
+      st,
+      helpers.first_arg_or_undefined(args),
+      helpers.arg_at(args, 1),
+    )
   let start = direction_start(dir, view.length)
   let decide = fn(res, el, k) {
     case rt_val.to_boolean(res) {
@@ -1825,7 +1817,7 @@ fn proto_find(
       False -> None
     }
   }
-  let #(early, st) = iterate_calls(st, view, start, dir, cb, this_arg, decide)
+  let #(early, st) = iterate_calls(st, view, start, dir, cb, decide)
   let default = case mode {
     FindValue -> mk_undefined()
     FindIndex -> mk_int(-1)
@@ -1835,37 +1827,46 @@ fn proto_find(
 
 fn proto_map(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
-  let #(cb, this_arg) = require_cb(st, args)
+  let cb =
+    require_cb(
+      st,
+      helpers.first_arg_or_undefined(args),
+      helpers.arg_at(args, 1),
+    )
   let #(#(target, target_h), st) =
     species_create(st, this, view.kind, view.length)
-  #(target, proto_map_loop(st, view, 0, cb, this_arg, target, target_h))
+  #(target, proto_map_loop(st, view, 0, cb, target, target_h))
 }
 
 fn proto_map_loop(
   st: Agent,
   view: TypedArrayWitness,
   k: Int,
-  cb: JsVal,
-  this_arg: JsVal,
+  cb: Callback,
   target: JsVal,
   target_h: Handle,
 ) -> Agent {
   use <- bool.guard(k >= view.length, st)
   let el = get_element(st, view.ta, k)
   let #(mapped, st) =
-    rt_call.call(st, cb, this_arg, [
+    cb(st, [
       el,
       mk_int(k),
       mk_object(view.ta),
     ])
   let st = set_index(st, target_h, target, k, mapped)
-  proto_map_loop(st, view, k + 1, cb, this_arg, target, target_h)
+  proto_map_loop(st, view, k + 1, cb, target, target_h)
 }
 
 fn proto_filter(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
-  let #(cb, this_arg) = require_cb(st, args)
-  let #(kept_rev, st) = filter_collect(st, view, 0, cb, this_arg, [])
+  let cb =
+    require_cb(
+      st,
+      helpers.first_arg_or_undefined(args),
+      helpers.arg_at(args, 1),
+    )
+  let #(kept_rev, st) = filter_collect(st, view, 0, cb, [])
   let kept = list.reverse(kept_rev)
   let #(#(target, target_h), st) =
     species_create(st, this, view.kind, list.length(kept))
@@ -1876,14 +1877,13 @@ fn filter_collect(
   st: Agent,
   view: TypedArrayWitness,
   k: Int,
-  cb: JsVal,
-  this_arg: JsVal,
+  cb: Callback,
   acc: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   use <- bool.guard(k >= view.length, #(acc, st))
   let el = get_element(st, view.ta, k)
   let #(res, st) =
-    rt_call.call(st, cb, this_arg, [
+    cb(st, [
       el,
       mk_int(k),
       mk_object(view.ta),
@@ -1892,7 +1892,7 @@ fn filter_collect(
     True -> [el, ..acc]
     False -> acc
   }
-  filter_collect(st, view, k + 1, cb, this_arg, acc)
+  filter_collect(st, view, k + 1, cb, acc)
 }
 
 fn write_values(
@@ -1919,10 +1919,7 @@ fn proto_reduce(
 ) -> #(JsVal, Agent) {
   let view = validate_typed_array(st, this)
   let len = view.length
-  let cb = helpers.first_arg_or_undefined(args)
-  use <- bool.lazy_guard(!rt_val.is_callable(st, cb), fn() {
-    rt_val.throw_type_error(st, rt_val.type_of(st, cb) <> " is not a function")
-  })
+  let cb = require_cb(st, helpers.first_arg_or_undefined(args), mk_undefined())
   let start = direction_start(dir, len)
   case helpers.list_at(args, 1) {
     Some(init) -> proto_reduce_loop(st, view, start, dir, cb, init)
@@ -1946,13 +1943,13 @@ fn proto_reduce_loop(
   view: TypedArrayWitness,
   k: Int,
   dir: Direction,
-  cb: JsVal,
+  cb: Callback,
   acc: JsVal,
 ) -> #(JsVal, Agent) {
   use <- bool.guard(k < 0 || k >= view.length, #(acc, st))
   let el = get_element(st, view.ta, k)
   let #(res, st) =
-    rt_call.call(st, cb, mk_undefined(), [
+    cb(st, [
       acc,
       el,
       mk_int(k),

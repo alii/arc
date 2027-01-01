@@ -3,7 +3,7 @@
 -export([plain_iter_record/2, array_iter_start/2, array_iter_next/2, is_array_iter/1,
          array_iter_parts/1, array_iter_record/4, array_iter_proto/2,
          view_iter_start/3,
-         stack_record/1, iter_step/2, for_of_next/2, unpack_array/3,
+         stack_record/1, iter_step/2, for_of_next/2, plain_iter_result/2, elements_left/2, unpack_array/3,
          unpack_array/4, unpack_pair/5]).
 
 -include("arc_rt_layout.hrl").
@@ -276,6 +276,30 @@ for_of_next(St, R) ->
                 {{false, V}, St2} -> {{false, V, R}, St2}
             end
     end.
+
+%% the values that an iteration of an array has yet to give
+elements_left(St, {?ARC_ITER, {?HANDLE_TAG, T}, I, _, ?VIEW_VALUES}) ->
+    case arc_rt_arena_ffi:get(T, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Els, _}
+          when I < Len, Props =:= #{} -> arc_rt_array_ffi:range(Els, I, Len);
+        _ -> ?NONE
+    end;
+elements_left(_, _) -> ?NONE.
+
+%% what next returned, as an option, when reading done and value runs no getter
+plain_iter_result(St, {?HANDLE_TAG, Id}) ->
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SSHAPEDOBJECT_TAG, _, _, Slots, #{?KEY_ID(?DONE_KEY) := {K, DoneAt}} = Offs}
+          when ?SAME_TEXT(K, ?DONE_KEY) ->
+            case {arc_rt_val_ffi:to_boolean(?SLOT_AT(Slots, DoneAt)), Offs} of
+                {true, _} -> {plain_result, ?NONE};
+                {false, #{?KEY_ID(?VALUE_KEY) := {VK, At}}} when ?SAME_TEXT(VK, ?VALUE_KEY) ->
+                    {plain_result, {?SOME, ?SLOT_AT(Slots, At)}};
+                {false, _} -> result_miss
+            end;
+        _ -> result_miss
+    end;
+plain_iter_result(_, _) -> result_miss.
 
 %% the intrinsic prototype a materialised iterator for this record would get
 array_iter_proto(St, R) ->

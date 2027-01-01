@@ -2,8 +2,10 @@ import arc/bytecode/error_kind.{TypeError}
 import arc/bytecode/key.{Index}
 import arc/bytecode/names
 import arc/internal/ordered_entries
+import arc/rt/async as rt_async
 import arc/rt/call.{NormalCompletion, ThrowCompletion, call, try_call} as rt_call
 import arc/rt/elements
+import arc/rt/iteration.{Observable, Plain}
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
@@ -11,10 +13,10 @@ import arc/rt/types.{
   type Agent, type Cell, type Handle, type IteratorRecord, type JsElements,
   type JsVal, type Property, ArrayObj, AsyncFromSyncIterator, DataProperty,
   IteratorRecord, KHandle, KNull, KStr, KUndef, MapIterEntries, MapIterKeys,
-  MapIterValues, MapIterator, MapObj, SObject, SetIterEntries, SetIterValues,
-  SetIterator, SetObj, StringIterator, StringKey, SymbolKey, classify,
-  map_key_to_js, mk_int, mk_object, mk_string, plain_object,
-  symbol_async_iterator, symbol_iterator,
+  MapIterValues, MapIterator, MapObj, NativeFn, SObject, SetIterEntries,
+  SetIterValues, SetIterator, SetObj, StringIterator, StringKey, SymbolKey,
+  classify, map_key_to_js, mk_int, mk_object, mk_string, mk_undefined,
+  plain_object, symbol_async_iterator, symbol_iterator,
 }
 import arc/rt/utf8
 import arc/rt/val.{is_callable} as rt_val
@@ -188,12 +190,11 @@ pub fn get_iterator_flattenable(
 }
 
 // §7.4.6 prefix. only cont reads value
-pub fn iterator_step_result(
+fn done_of_result(
   st: Agent,
-  rec: IteratorRecord,
+  result: JsVal,
   cont: fn(JsVal, Bool, Agent) -> #(a, Agent),
 ) -> #(a, Agent) {
-  let #(result, st) = call(st, rec.next_method, rec.iterator, [])
   case rt_val.is_object(result) {
     True -> {
       let #(done, st) = rt_obj.get_prop(st, result, StringKey(names.done))
@@ -208,19 +209,95 @@ pub fn iterator_step_value(
   st: Agent,
   rec: IteratorRecord,
 ) -> #(Option(JsVal), Agent) {
-  use result, done, st <- iterator_step_result(st, rec)
-  case done {
-    True -> #(None, st)
-    False -> {
-      let #(v, st) = rt_obj.get_prop(st, result, StringKey(names.value))
-      #(Some(v), st)
+  stepper(st, rec)(st)
+}
+
+/// the same for who takes many steps, so that the next method is looked at once
+pub fn stepper(st: Agent, rec: IteratorRecord) -> Stepper {
+  case native_iter(st, rec) {
+    NativeNext(next:, iter_h:) -> fn(st) {
+      use <- option.lazy_unwrap(native_step(st, next, iter_h))
+      let #(result, st) = call(st, rec.next_method, rec.iterator, [])
+      step_of_result(st, result)
     }
+    NativeGenerator(data:) -> fn(st) {
+      let #(#(done, v), st) = rt_async.gen_step(st, data, mk_undefined())
+      case done {
+        True -> #(None, st)
+        False -> #(Some(v), st)
+      }
+    }
+    NativeMiss -> {
+      let next = rt_call.prepare_call(st, rec.next_method, rec.iterator)
+      fn(st) {
+        let #(result, st) = next(st, [])
+        step_of_result(st, result)
+      }
+    }
+  }
+}
+
+pub type Stepper =
+  fn(Agent) -> #(Option(JsVal), Agent)
+
+/// done and then value of what next returned
+pub fn step_of_result(st: Agent, result: JsVal) -> #(Option(JsVal), Agent) {
+  case plain_iter_result(st, result) {
+    PlainResult(step) -> #(step, st)
+    ResultMiss -> {
+      use result, done, st <- done_of_result(st, result)
+      case done {
+        True -> #(None, st)
+        False -> {
+          let #(v, st) = rt_obj.get_prop(st, result, StringKey(names.value))
+          #(Some(v), st)
+        }
+      }
+    }
+  }
+}
+
+type PlainIterResult {
+  PlainResult(Option(JsVal))
+  ResultMiss
+}
+
+// a miss unless both are plain data of its own, or done is and true
+@external(erlang, "arc_rt_lang_ffi", "plain_iter_result")
+fn plain_iter_result(st: Agent, result: JsVal) -> PlainIterResult
+
+/// a next method that steps in place, as it runs no code but a generator's
+pub type NativeIter {
+  NativeNext(next: types.IteratorNative, iter_h: Handle)
+  NativeGenerator(data: Handle)
+  NativeMiss
+}
+
+pub fn native_iter(st: Agent, rec: IteratorRecord) -> NativeIter {
+  case classify(rec.next_method), classify(rec.iterator) {
+    KHandle(next_h), KHandle(iter_h) ->
+      case rt_store.cell_get(st, next_h) {
+        SObject(kind: NativeFn(token: types.IteratorN(next), ..), ..) ->
+          NativeNext(next:, iter_h:)
+        SObject(
+          kind: NativeFn(token: types.GeneratorN(types.GeneratorNext), ..),
+          ..,
+        ) ->
+          case rt_store.cell_get(st, iter_h) {
+            SObject(kind: types.GeneratorObj(data:), ..) ->
+              NativeGenerator(data:)
+            _ -> NativeMiss
+          }
+        _ -> NativeMiss
+      }
+    _, _ -> NativeMiss
   }
 }
 
 // §7.4.6 done only, must not read value
 pub fn iterator_step_done(st: Agent, rec: IteratorRecord) -> #(Bool, Agent) {
-  use _result, done, st <- iterator_step_result(st, rec)
+  let #(result, st) = call(st, rec.next_method, rec.iterator, [])
+  use _result, done, st <- done_of_result(st, result)
   #(done, st)
 }
 
@@ -229,42 +306,32 @@ pub fn iterator_to_list(
   st: Agent,
   rec: IteratorRecord,
 ) -> #(List(JsVal), Agent) {
+  let step = stepper(st, rec)
   case array_values_iterator(st, rec) {
-    Some(iter_h) -> array_values_to_list(st, rec, iter_h, [])
-    None ->
-      case intrinsic_next(st, rec) {
-        Some(#(next, iter_h)) -> native_to_list(st, rec, next, iter_h, [])
-        None -> iterator_to_list_loop(st, rec, [])
-      }
+    Some(iter_h) -> array_values_to_list(st, step, iter_h, [])
+    None -> steps_to_list(st, step, [])
   }
 }
 
-fn native_to_list(
-  st: Agent,
-  rec: IteratorRecord,
-  next: types.IteratorNative,
-  iter_h: Handle,
-  acc: List(JsVal),
-) -> #(List(JsVal), Agent) {
-  case native_step(st, next, iter_h) {
-    Some(#(Some(v), st)) -> native_to_list(st, rec, next, iter_h, [v, ..acc])
-    Some(#(None, st)) -> #(list.reverse(acc), st)
-    None ->
-      case iterator_step_value(st, rec) {
-        #(None, st) -> #(list.reverse(acc), st)
-        #(Some(v), st) -> native_to_list(st, rec, next, iter_h, [v, ..acc])
-      }
+/// all that an iterable gives
+pub fn values_of(st: Agent, iterable: JsVal) -> #(List(JsVal), Agent) {
+  case iteration.values(st, iterable) {
+    Plain(values:, st:) -> #(values, st)
+    Observable -> {
+      let #(rec, st) = get_iterator_sync(st, iterable)
+      iterator_to_list(st, rec)
+    }
   }
 }
 
-fn iterator_to_list_loop(
+fn steps_to_list(
   st: Agent,
-  rec: IteratorRecord,
+  step: Stepper,
   acc: List(JsVal),
 ) -> #(List(JsVal), Agent) {
-  case iterator_step_value(st, rec) {
+  case step(st) {
     #(None, st) -> #(list.reverse(acc), st)
-    #(Some(v), st) -> iterator_to_list_loop(st, rec, [v, ..acc])
+    #(Some(v), st) -> steps_to_list(st, step, [v, ..acc])
   }
 }
 
@@ -293,7 +360,7 @@ fn array_values_iterator(st: Agent, rec: IteratorRecord) -> Option(Handle) {
 // collects plain array elements until a hole or own prop
 fn array_values_to_list(
   st: Agent,
-  rec: IteratorRecord,
+  step: Stepper,
   iter_h: Handle,
   acc: List(JsVal),
 ) -> #(List(JsVal), Agent) {
@@ -319,9 +386,9 @@ fn array_values_to_list(
             ),
           )
       }
-      case iterator_step_value(st, rec) {
+      case step(st) {
         #(None, st) -> #(list.reverse(acc), st)
-        #(Some(v), st) -> array_values_to_list(st, rec, iter_h, [v, ..acc])
+        #(Some(v), st) -> array_values_to_list(st, step, iter_h, [v, ..acc])
       }
     }
   }
@@ -341,22 +408,6 @@ fn walk_elements(
         False, Some(v) -> walk_elements(els, props, i + 1, length, [v, ..acc])
         _, _ -> #(acc, i)
       }
-  }
-}
-
-// builtin next steps run no user code, so step in place
-fn intrinsic_next(
-  st: Agent,
-  rec: IteratorRecord,
-) -> Option(#(types.IteratorNative, Handle)) {
-  case classify(rec.next_method), classify(rec.iterator) {
-    KHandle(next_h), KHandle(iter_h) ->
-      case rt_store.cell_get(st, next_h) {
-        SObject(kind: types.NativeFn(token: types.IteratorN(next), ..), ..) ->
-          Some(#(next, iter_h))
-        _ -> None
-      }
-    _, _ -> None
   }
 }
 
@@ -658,7 +709,7 @@ pub fn add_entries_with_sink(
   add_entry: EntrySink,
 ) -> #(JsVal, Agent) {
   let #(rec, st) = get_iterator_sync(st, iterable)
-  add_entries_with_sink_loop(st, target, rec, add_entry)
+  add_entries_with_sink_loop(st, target, rec, stepper(st, rec), add_entry)
 }
 
 // throws from next, done or value skip close. throws from entry reads or the sink close first
@@ -666,25 +717,20 @@ fn add_entries_with_sink_loop(
   st: Agent,
   target: JsVal,
   rec: IteratorRecord,
+  step: Stepper,
   add_entry: EntrySink,
 ) -> #(JsVal, Agent) {
-  use step, done, st <- iterator_step_result(st, rec)
-  case done {
-    True -> #(target, st)
-    False -> {
-      let #(entry, st) = rt_obj.get_prop(st, step, StringKey(names.value))
+  case step(st) {
+    #(None, st) -> #(target, st)
+    #(Some(entry), st) ->
       case rt_val.is_object(entry) {
         True -> {
-          use k, st <- or_close(st, rec.iterator, fn(st) {
-            rt_obj.get_prop(st, entry, StringKey(Index(0)))
-          })
-          use v, st <- or_close(st, rec.iterator, fn(st) {
-            rt_obj.get_prop(st, entry, StringKey(Index(1)))
-          })
           use Nil, st <- or_close(st, rec.iterator, fn(st) {
+            let #(k, st) = rt_obj.get_prop(st, entry, StringKey(Index(0)))
+            let #(v, st) = rt_obj.get_prop(st, entry, StringKey(Index(1)))
             #(Nil, add_entry(st, k, v))
           })
-          add_entries_with_sink_loop(st, target, rec, add_entry)
+          add_entries_with_sink_loop(st, target, rec, step, add_entry)
         }
         False ->
           close_throw_type(
@@ -695,7 +741,6 @@ fn add_entries_with_sink_loop(
               <> " is not an entry object",
           )
       }
-    }
   }
 }
 
@@ -705,9 +750,9 @@ pub fn add_entries_from_iterable(
   iterable: JsVal,
   adder: JsVal,
 ) -> #(JsVal, Agent) {
+  let add = rt_call.prepare_call(st, adder, target)
   use st, k, v <- add_entries_with_sink(st, target, iterable)
-  let #(_, st) = call(st, adder, target, [k, v])
-  st
+  add(st, [k, v]).1
 }
 
 // drains values into a set or weakset constructor
@@ -718,24 +763,22 @@ pub fn add_values_from_iterable(
   adder: JsVal,
 ) -> #(JsVal, Agent) {
   let #(rec, st) = get_iterator_sync(st, iterable)
-  add_values_from_iterable_loop(st, target, rec, adder)
+  let add = rt_call.prepare_call(st, adder, target)
+  add_values_loop(st, rec, stepper(st, rec), add, target)
 }
 
-fn add_values_from_iterable_loop(
+fn add_values_loop(
   st: Agent,
-  target: JsVal,
   rec: IteratorRecord,
-  adder: JsVal,
+  step: Stepper,
+  add: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
+  target: JsVal,
 ) -> #(JsVal, Agent) {
-  use step, done, st <- iterator_step_result(st, rec)
-  case done {
-    True -> #(target, st)
-    False -> {
-      let #(v, st) = rt_obj.get_prop(st, step, StringKey(names.value))
-      use _add_result, st <- or_close(st, rec.iterator, fn(st) {
-        call(st, adder, target, [v])
-      })
-      add_values_from_iterable_loop(st, target, rec, adder)
+  case step(st) {
+    #(None, st) -> #(target, st)
+    #(Some(v), st) -> {
+      use _add_result, st <- or_close(st, rec.iterator, add(_, [v]))
+      add_values_loop(st, rec, step, add, target)
     }
   }
 }

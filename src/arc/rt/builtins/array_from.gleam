@@ -66,16 +66,18 @@ fn from_finish(st: Agent, t: FromTarget, len: Int) -> #(JsVal, Agent) {
   }
 }
 
+type MapFn =
+  fn(Agent, List(JsVal)) -> #(JsVal, Agent)
+
 pub fn from(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let #(items_val, map_fn, this_arg) = helpers.three_args_or_undefined(args)
   case classify(map_fn) {
-    KUndef -> array_from_array_like(st, this, items_val, None, this_arg)
-    _ -> {
-      use mf <- helpers.require_callable(st, map_fn, fn() {
-        not_a_function(st, map_fn)
-      })
-      array_from_array_like(st, this, items_val, Some(mf), this_arg)
-    }
+    KUndef -> array_from_array_like(st, this, items_val, None)
+    _ ->
+      case rt_call.try_prepare_call(st, map_fn, this_arg) {
+        Some(mf) -> array_from_array_like(st, this, items_val, Some(mf))
+        None -> rt_val.throw_type_error(st, not_a_function(st, map_fn))
+      }
   }
 }
 
@@ -83,8 +85,7 @@ fn array_from_array_like(
   st: Agent,
   ctor: JsVal,
   items: JsVal,
-  map_fn: Option(JsVal),
-  this_arg: JsVal,
+  map_fn: Option(MapFn),
 ) -> #(JsVal, Agent) {
   case classify(items) {
     KNull | KUndef -> {
@@ -108,22 +109,14 @@ fn array_from_array_like(
           let #(length, st) = rt_abstract_ops.length_of_array_like(st, items)
           use <- within_budget(st, length)
           let #(target, st) = from_target(st, ctor, [mk_int(length)])
-          array_from_array_like_loop(
-            st,
-            items,
-            0,
-            length,
-            map_fn,
-            this_arg,
-            target,
-          )
+          array_from_array_like_loop(st, items, 0, length, map_fn, target)
         }
         _ -> {
           use m <- helpers.require_callable(st, iter_method, fn() {
             not_a_function(st, iter_method)
           })
           let #(target, st) = from_target(st, ctor, [])
-          array_from_iterator(st, items, m, map_fn, this_arg, target)
+          array_from_iterator(st, items, m, map_fn, target)
         }
       }
     }
@@ -134,32 +127,39 @@ fn array_from_iterator(
   st: Agent,
   items: JsVal,
   iter_method: JsVal,
-  map_fn: Option(JsVal),
-  this_arg: JsVal,
+  map_fn: Option(MapFn),
   target: FromTarget,
 ) -> #(JsVal, Agent) {
   let #(rec, st) =
     iter_protocol.get_iterator_from_method(st, items, iter_method)
-  array_from_iterator_loop(st, rec, map_fn, this_arg, 0, target)
+  array_from_iterator_loop(
+    st,
+    rec,
+    iter_protocol.stepper(st, rec),
+    map_fn,
+    0,
+    target,
+  )
 }
 
 fn array_from_iterator_loop(
   st: Agent,
   rec: types.IteratorRecord,
-  map_fn: Option(JsVal),
-  this_arg: JsVal,
+  step: iter_protocol.Stepper,
+  map_fn: Option(MapFn),
   k: Int,
   target: FromTarget,
 ) -> #(JsVal, Agent) {
-  let #(step, st) = iter_protocol.iterator_step_value(st, rec)
-  case step {
-    None -> from_finish(st, target, k)
-    Some(item) -> {
+  case step(st) {
+    #(None, st) -> from_finish(st, target, k)
+    #(Some(item), st) -> {
       let #(mapped, st) = case map_fn {
         Some(mf) -> {
-          use mapped, st <- iter_protocol.or_close(st, rec.iterator, fn(st) {
-            rt_call.call(st, mf, this_arg, [item, mk_int(k)])
-          })
+          use mapped, st <- iter_protocol.or_close(
+            st,
+            rec.iterator,
+            mf(_, [item, mk_int(k)]),
+          )
           #(mapped, st)
         }
         None -> #(item, st)
@@ -173,7 +173,7 @@ fn array_from_iterator_loop(
           #(target, st)
         }
       }
-      array_from_iterator_loop(st, rec, map_fn, this_arg, k + 1, target)
+      array_from_iterator_loop(st, rec, step, map_fn, k + 1, target)
     }
   }
 }
@@ -183,8 +183,7 @@ fn array_from_array_like_loop(
   items: JsVal,
   idx: Int,
   length: Int,
-  map_fn: Option(JsVal),
-  this_arg: JsVal,
+  map_fn: Option(MapFn),
   target: FromTarget,
 ) -> #(JsVal, Agent) {
   case idx >= length {
@@ -193,18 +192,10 @@ fn array_from_array_like_loop(
       let #(elem, st) = rt_abstract_ops.get_index(st, items, idx)
       let #(mapped, st) = case map_fn {
         None -> #(elem, st)
-        Some(mf) -> rt_call.call(st, mf, this_arg, [elem, mk_int(idx)])
+        Some(mf) -> mf(st, [elem, mk_int(idx)])
       }
       let #(target, st) = from_put(st, target, idx, mapped)
-      array_from_array_like_loop(
-        st,
-        items,
-        idx + 1,
-        length,
-        map_fn,
-        this_arg,
-        target,
-      )
+      array_from_array_like_loop(st, items, idx + 1, length, map_fn, target)
     }
   }
 }

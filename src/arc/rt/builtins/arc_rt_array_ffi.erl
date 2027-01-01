@@ -1,7 +1,8 @@
 %% array kernels. an export may return miss
 -module(arc_rt_array_ffi).
 -export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, pop/2, join/3,
-         scan_whole_array/4, chain_index_range_plain/4, has_index_key/1, length_of_array/2]).
+         scan_whole_array/4, chain_index_range_plain/4, has_index_key/1, length_of_array/2,
+         range/3]).
 
 -include("../arc_rt_layout.hrl").
 -compile({inline, [elem_at/2]}).
@@ -14,6 +15,12 @@ length_of_array(St, {?HANDLE_TAG, Id} = This) ->
         _ -> ?NONE
     end;
 length_of_array(_, _) -> ?NONE.
+
+%% the elements [From, To) as an option of a list, none if one is a hole
+range({?ELEMS_DENSE, A}, From, To) -> arc_tree_array_ffi:range_list(A, From, To - From);
+range({?ELEMS_SHIFTED, Off, A}, From, To) ->
+    arc_tree_array_ffi:range_list(A, Off + From, To - From);
+range(_, _, _) -> ?NONE.
 
 index_range_plain(St, Props, Proto, Start, Count) ->
     (not props_have_index(Props, Start, Count))

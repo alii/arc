@@ -8,15 +8,13 @@ import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/object as b_object
 import arc/rt/call.{NormalCompletion, ThrowCompletion, call} as rt_call
 import arc/rt/integrity
-import arc/rt/iteration.{Observable, Plain}
 import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type IteratorNative, type IteratorRecord, type JsVal,
-  type ObjectKey, Agent, DataProperty, GeneratorN, GeneratorNext, GeneratorObj,
-  IteratorN, IteratorRecord, KHandle, KNull, KUndef, NativeFn, Ordinary, SObject,
+  type Agent, type Handle, type IteratorRecord, type JsVal, type ObjectKey,
+  Agent, DataProperty, IteratorRecord, KHandle, KNull, KUndef, Ordinary, SObject,
   StringKey, classify, mk_bool, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
@@ -125,7 +123,11 @@ fn parts_of(props: PropMap(types.Property)) -> Option(IteratorRecord) {
 }
 
 type PlainRecord {
-  PlainRecord(done: Bool, record: IteratorRecord, native: NativeIter)
+  PlainRecord(
+    done: Bool,
+    record: IteratorRecord,
+    native: iter_protocol.NativeIter,
+  )
   RecordMiss
 }
 
@@ -165,29 +167,6 @@ fn mark_done(st: Agent, rec: JsVal) -> Agent {
   st
 }
 
-type NativeIter {
-  NativeNext(next: IteratorNative, iter_h: Handle)
-  NativeGenerator(data: Handle)
-  NativeMiss
-}
-
-fn native_iter(st: Agent, record: IteratorRecord) -> NativeIter {
-  case classify(record.next_method), classify(record.iterator) {
-    KHandle(next_h), KHandle(iter_h) ->
-      case rt_store.cell_get(st, next_h) {
-        SObject(kind: NativeFn(token: IteratorN(next), ..), ..) ->
-          NativeNext(next, iter_h)
-        SObject(kind: NativeFn(token: GeneratorN(GeneratorNext), ..), ..) ->
-          case rt_store.cell_get(st, iter_h) {
-            SObject(kind: GeneratorObj(data:), ..) -> NativeGenerator(data)
-            _ -> NativeMiss
-          }
-        _ -> NativeMiss
-      }
-    _, _ -> NativeMiss
-  }
-}
-
 // called by name from arc_rt_lang_ffi
 pub fn generator_step(
   st: Agent,
@@ -217,14 +196,15 @@ pub fn iter_next(st: Agent, rec: JsVal) -> #(#(Bool, JsVal), Agent) {
     PlainRecord(done:, record:, native:) -> #(done, record, native, st)
     RecordMiss -> {
       let #(done, record, st) = read_record(st, rec)
-      #(done, record, native_iter(st, record), st)
+      #(done, record, iter_protocol.native_iter(st, record), st)
     }
   }
   use <- bool.guard(done, #(#(True, mk_undefined()), st))
   let stepped = case native {
-    NativeNext(next, iter_h) -> iter_protocol.native_step(st, next, iter_h)
-    NativeGenerator(data) -> Some(generator_step(st, rec, data))
-    NativeMiss -> None
+    iter_protocol.NativeNext(next, iter_h) ->
+      iter_protocol.native_step(st, next, iter_h)
+    iter_protocol.NativeGenerator(data) -> Some(generator_step(st, rec, data))
+    iter_protocol.NativeMiss -> None
   }
   case stepped {
     Some(#(Some(v), st)) -> #(#(False, v), st)
@@ -239,18 +219,15 @@ fn protocol_step(
   record: IteratorRecord,
 ) -> #(#(Bool, JsVal), Agent) {
   let step = fn(st) {
-    use result, done, st <- iter_protocol.iterator_step_result(st, record)
-    case done {
-      True -> #(#(True, mk_undefined()), st)
-      False -> {
-        let #(v, st) = rt_obj.get_prop(st, result, StringKey(names.value))
-        #(#(False, v), st)
-      }
-    }
+    let #(result, st) = call(st, record.next_method, record.iterator, [])
+    iter_protocol.step_of_result(st, result)
   }
   case rt_call.try_run(st, step) {
-    #(NormalCompletion(#(True, _) as pair), st) -> #(pair, mark_done(st, rec))
-    #(NormalCompletion(pair), st) -> #(pair, st)
+    #(NormalCompletion(Some(v)), st) -> #(#(False, v), st)
+    #(NormalCompletion(None), st) -> #(
+      #(True, mk_undefined()),
+      mark_done(st, rec),
+    )
     #(ThrowCompletion(thrown), st) -> rt_store.throw(mark_done(st, rec), thrown)
   }
 }
@@ -291,29 +268,42 @@ fn close_record(st: Agent, rec: JsVal, abrupt: Bool) -> Agent {
 
 // §14.3.3 rest element
 pub fn iter_rest(st: Agent, rec: JsVal) -> #(JsVal, Agent) {
-  let #(done, record, st) = read_record(st, rec)
-  case done {
-    True -> rt_obj.new_array(st, [])
+  let #(values, st) = case is_array_iter(rec) {
+    True ->
+      case elements_left(st, rec) {
+        Some(values) -> #(values, st)
+        None -> rest_of_array_iter(st, rec, [])
+      }
     False -> {
-      let st = mark_done(st, rec)
-      let #(values, st) = iter_protocol.iterator_to_list(st, record)
-      rt_obj.new_array(st, values)
+      let #(done, record, st) = read_record(st, rec)
+      use <- bool.guard(done, #([], st))
+      iter_protocol.iterator_to_list(mark_done(st, rec), record)
     }
   }
+  rt_obj.new_array(st, values)
 }
+
+fn rest_of_array_iter(
+  st: Agent,
+  rec: JsVal,
+  before: List(JsVal),
+) -> #(List(JsVal), Agent) {
+  case for_of_next(st, rec) {
+    #(#(True, _undefined, _done), st) -> #(list.reverse(before), st)
+    #(#(False, v, rec), st) -> rest_of_array_iter(st, rec, [v, ..before])
+  }
+}
+
+// none unless they are all there, in the array itself
+@external(erlang, "arc_rt_lang_ffi", "elements_left")
+fn elements_left(st: Agent, rec: JsVal) -> Option(List(JsVal))
 
 pub fn spread_into_list(
   st: Agent,
   acc: List(JsVal),
   iterable: JsVal,
 ) -> #(List(JsVal), Agent) {
-  let #(values, st) = case iteration.values(st, iterable) {
-    Plain(values, st) -> #(values, st)
-    Observable -> {
-      let #(record, st) = iter_protocol.get_iterator_sync(st, iterable)
-      iter_protocol.iterator_to_list(st, record)
-    }
-  }
+  let #(values, st) = iter_protocol.values_of(st, iterable)
   #(list.append(acc, values), st)
 }
 

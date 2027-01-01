@@ -991,7 +991,9 @@ fn group_by(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
       rt_val.throw_type_error(st, "Object.groupBy callback is not callable")
     True -> {
       let #(rec, st) = iter_protocol.get_iterator_sync(st, items)
-      group_by_loop(st, rec, callback, 0, dict.new(), [])
+      let step = iter_protocol.stepper(st, rec)
+      let callback = rt_call.prepare_call(st, callback, mk_undefined())
+      group_by_loop(st, rec, step, callback, 0, dict.new(), [])
     }
   }
 }
@@ -999,20 +1001,17 @@ fn group_by(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
 fn group_by_loop(
   st: Agent,
   rec: types.IteratorRecord,
-  callback: JsVal,
+  step: iter_protocol.Stepper,
+  callback: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
   index: Int,
   groups: dict.Dict(ObjectKey, List(JsVal)),
   order: List(ObjectKey),
 ) -> #(JsVal, Agent) {
-  case iter_protocol.iterator_step_value(st, rec) {
+  case step(st) {
     #(None, st) -> group_by_finish(st, groups, list.reverse(order))
     #(Some(item), st) -> {
       use key_prim, st <- iter_protocol.or_close(st, rec.iterator, fn(st) {
-        let #(kv, st) =
-          rt_call.call(st, callback, mk_undefined(), [
-            item,
-            mk_int(index),
-          ])
+        let #(kv, st) = callback(st, [item, mk_int(index)])
         let #(key, st) = rt_val.to_property_key(st, kv)
         #(rt_obj.object_key_value(key), st)
       })
@@ -1021,7 +1020,7 @@ fn group_by_loop(
         Ok(members) -> #(dict.insert(groups, key, [item, ..members]), order)
         Error(Nil) -> #(dict.insert(groups, key, [item]), [key, ..order])
       }
-      group_by_loop(st, rec, callback, index + 1, groups, order)
+      group_by_loop(st, rec, step, callback, index + 1, groups, order)
     }
   }
 }

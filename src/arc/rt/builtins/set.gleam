@@ -5,18 +5,18 @@ import arc/rt/builtins/helpers.{first_arg_or_undefined}
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
-import arc/rt/iteration.{Observable, when_observable}
+import arc/rt/iteration
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type IteratorRecord, type JsVal,
   type MapKey, type ObjKind, type SetIterKind, type SetNative, JFloat, JNan,
-  KNull, KNum, KUndef, SObject, SetAdd, SetClear, SetConstructor, SetDelete,
-  SetDifference, SetEntries, SetForEach, SetGetSize, SetHas, SetIntersection,
-  SetIsDisjointFrom, SetIsSubsetOf, SetIsSupersetOf, SetIterEntries,
-  SetIterValues, SetIterator, SetN, SetObj, SetSymmetricDifference, SetUnion,
-  SetValues, StringKey, classify, js_to_map_key, mk_bool, mk_int, mk_number,
-  mk_object, mk_undefined, symbol_iterator,
+  KNum, SObject, SetAdd, SetClear, SetConstructor, SetDelete, SetDifference,
+  SetEntries, SetForEach, SetGetSize, SetHas, SetIntersection, SetIsDisjointFrom,
+  SetIsSubsetOf, SetIsSupersetOf, SetIterEntries, SetIterValues, SetIterator,
+  SetN, SetObj, SetSymmetricDifference, SetUnion, SetValues, StringKey, classify,
+  js_to_map_key, mk_bool, mk_int, mk_number, mk_object, mk_undefined,
+  symbol_iterator,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -124,20 +124,26 @@ fn set_constructor(
       r.set.prototype
     })
   let iterable = first_arg_or_undefined(args)
-  let plain = case iteration.engine_method(st, proto, names.add, SetN(SetAdd)) {
-    Some(_) -> iteration.values(st, iterable)
-    None -> Observable
-  }
-  use <- when_observable(plain, fn(st, values) {
-    let entries = ordered_entries.from_list(list.map(values, set_entry))
-    realm_ops.alloc_object(st, SetObj(entries:), proto)
-  })
-  let #(set_h, st) =
-    realm_ops.alloc_object(st, SetObj(entries: ordered_entries.new()), proto)
-  let set_v = mk_object(set_h)
-  case classify(iterable) {
-    KUndef | KNull -> #(set_h, st)
-    _ -> {
+  let adds_plainly =
+    iteration.engine_method(st, proto, names.add, SetN(SetAdd))
+    |> option.is_some
+  case rt_val.is_nullish(iterable), adds_plainly {
+    True, _ ->
+      realm_ops.alloc_object(st, SetObj(entries: ordered_entries.new()), proto)
+    // nobody has the set before it is whole
+    False, True -> {
+      let #(values, st) = iter_protocol.values_of(st, iterable)
+      let entries = ordered_entries.from_list(list.map(values, set_entry))
+      realm_ops.alloc_object(st, SetObj(entries:), proto)
+    }
+    False, False -> {
+      let #(set_h, st) =
+        realm_ops.alloc_object(
+          st,
+          SetObj(entries: ordered_entries.new()),
+          proto,
+        )
+      let set_v = mk_object(set_h)
       let #(adder, st) = rt_obj.get_prop(st, set_v, StringKey(names.add))
       case rt_val.is_callable(st, adder) {
         False ->
@@ -212,7 +218,7 @@ fn set_for_each(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use cb <- helpers.require_callable(st, cb, fn() {
     "Set.prototype.forEach callback is not a function"
   })
-  set_for_each_loop(st, set, 0, cb, this_arg, this)
+  set_for_each_loop(st, set, 0, rt_call.prepare_call(st, cb, this_arg), this)
 }
 
 // the store is re-read each step so iteration stays live
@@ -220,16 +226,15 @@ fn set_for_each_loop(
   st: Agent,
   set: SetHandle,
   cursor: Int,
-  cb: JsVal,
-  this_arg: JsVal,
+  cb: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
   set_this: JsVal,
 ) -> #(JsVal, Agent) {
   let store = read_set_store(st, set)
   case ordered_entries.next_from(store, cursor) {
     None -> #(mk_undefined(), st)
     Some(#(next_cursor, _key, val)) -> {
-      let #(_r, st) = rt_call.call(st, cb, this_arg, [val, val, set_this])
-      set_for_each_loop(st, set, next_cursor, cb, this_arg, set_this)
+      let #(_r, st) = cb(st, [val, val, set_this])
+      set_for_each_loop(st, set, next_cursor, cb, set_this)
     }
   }
 }

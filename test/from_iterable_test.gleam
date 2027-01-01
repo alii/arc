@@ -63,3 +63,56 @@ pub fn replaced_adders_are_called_test() {
     )
     == "'a,b,c 11 a,b,c,own d'"
 }
+
+const logging =
+  "
+  let log = [];
+  const logged = f => {
+    log = [];
+    let end;
+    try { end = JSON.stringify(f()) } catch (e) { end = e.constructor === Error ? e.message : e.name }
+    return log.concat(end).join(' ');
+  };
+  const counting = (...results) => ({
+    [Symbol.iterator]: () => ({
+      next() { log.push('next'); return results.shift() },
+      return() { log.push('return'); return {} },
+    }),
+  });
+  const read = (value, done) => ({
+    get done() { log.push('done'); return done },
+    get value() { log.push('value'); return value },
+  });
+"
+
+pub fn what_is_asked_of_an_iterator_test() {
+  assert result(logging <> "['',
+ logged(() => [...counting({ value: 1, done: false }, { value: 2 }, { done: 1, value: 3 })]),
+ logged(() => Array.from(counting(read(1, false), read(2, 0), read(3, true)))),
+ logged(() => [...counting({ done: false }, Object.create({ value: 4, done: false }), { done: true })]),
+ logged(() => [...counting({ value: 1 }, 5)]),
+ logged(() => Array.from(counting({ value: 1 }, { value: 2 }), (x, i) => { if (i) throw Error('mapped'); return x })),
+ logged(() => [...new Set(counting({ value: 1 }, { value: 1 }, { done: true }))]),
+ logged(() => [...new Map(counting({ value: [1, 2] }, { value: 3 }))]),
+ logged(() => { const [a, ...rest] = counting({ value: 1 }, { value: 2 }, { value: 3 }, { done: true }); return rest }),
+ logged(() => { function* g() { try { yield 1; yield 2; throw Error('thrown') } finally { log.push('finally') } } return [...g()] }),
+ logged(() => { const g = (function* () { yield 1; yield [...g] })(); return Array.from(g) }),
+ logged(() => { const a = [1, 2, 3]; return Array.from(a, (x, i) => { if (i === 0) a.push(9); if (i === 2) a.pop(); return x }) }),
+ logged(() => { const m = new Map([[1, 1], [2, 2], [3, 3]]), seen = []; m.forEach((v, k) => { seen.push(k); if (k === 1) { m.delete(2); m.set(4, 4) } }); return seen }),
+ logged(() => { const a = [1, , 3]; a.__proto__ = { __proto__: Array.prototype, 1: 'up' }; const [x, ...rest] = a; return rest }),
+].join(' | ')") == "'"
+    <> " | next next next [1,2]"
+    <> " | next done value next done value next done [1,2]"
+    <> " | next next next [null,4]"
+    <> " | next next TypeError"
+    <> " | next next return mapped"
+    <> " | next next next [1]"
+    <> " | next next return TypeError"
+    <> " | next next next next [2,3]"
+    <> " | finally thrown"
+    <> " | TypeError"
+    <> " | [1,2,3]"
+    <> " | [1,3,4]"
+    <> " | [\"up\",3]"
+    <> "'"
+}

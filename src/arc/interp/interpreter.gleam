@@ -1931,7 +1931,6 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
               Ok(State(..state, agent:, stack: [arr, ..rest]))
             }
             False -> {
-              use #(rec, state) <- result.try(materialize_record(state, rec))
               use #(arr, state) <- result.map(guarded2(
                 state,
                 rt_lang.iter_rest,

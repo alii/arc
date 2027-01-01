@@ -153,32 +153,34 @@ fn map_group_by(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
     "Map.groupBy callback is not callable"
   })
   let #(rec, st) = iter_protocol.get_iterator_sync(st, items)
-  map_group_by_loop(st, rec, callback, 0, dict.new(), [])
+  let step = iter_protocol.stepper(st, rec)
+  let callback = rt_call.prepare_call(st, callback, mk_undefined())
+  map_group_by_loop(st, rec, step, callback, 0, dict.new(), [])
 }
 
 fn map_group_by_loop(
   st: Agent,
   rec: types.IteratorRecord,
-  callback: JsVal,
+  step: iter_protocol.Stepper,
+  callback: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
   index: Int,
   groups: dict.Dict(MapKey, List(JsVal)),
   order: List(MapKey),
 ) -> #(JsVal, Agent) {
-  case iter_protocol.iterator_step_value(st, rec) {
+  case step(st) {
     #(None, st) -> group_by_finish(st, groups, list.reverse(order))
     #(Some(item), st) -> {
-      use kv, st <- iter_protocol.or_close(st, rec.iterator, fn(st) {
-        rt_call.call(st, callback, mk_undefined(), [
-          item,
-          mk_int(index),
-        ])
-      })
+      use kv, st <- iter_protocol.or_close(
+        st,
+        rec.iterator,
+        callback(_, [item, mk_int(index)]),
+      )
       let key = js_to_map_key(kv)
       let #(groups, order) = case dict.get(groups, key) {
         Ok(members) -> #(dict.insert(groups, key, [item, ..members]), order)
         Error(Nil) -> #(dict.insert(groups, key, [item]), [key, ..order])
       }
-      map_group_by_loop(st, rec, callback, index + 1, groups, order)
+      map_group_by_loop(st, rec, step, callback, index + 1, groups, order)
     }
   }
 }
@@ -325,15 +327,14 @@ fn map_for_each(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use cb <- helpers.require_callable(st, cb, fn() {
     rt_val.type_of(st, cb) <> " is not a function"
   })
-  map_for_each_loop(st, map, 0, cb, this_arg, this)
+  map_for_each_loop(st, map, 0, rt_call.prepare_call(st, cb, this_arg), this)
 }
 
 fn map_for_each_loop(
   st: Agent,
   map: MapHandle,
   cursor: Int,
-  cb: JsVal,
-  this_arg: JsVal,
+  cb: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
   map_this: JsVal,
 ) -> #(JsVal, Agent) {
   let store = read_map_store(st, map)
@@ -341,13 +342,8 @@ fn map_for_each_loop(
     None -> #(mk_undefined(), st)
     Some(#(next_cursor, map_key, val)) -> {
       let original_key = map_key_to_js(map_key)
-      let #(_result, st) =
-        rt_call.call(st, cb, this_arg, [
-          val,
-          original_key,
-          map_this,
-        ])
-      map_for_each_loop(st, map, next_cursor, cb, this_arg, map_this)
+      let #(_result, st) = cb(st, [val, original_key, map_this])
+      map_for_each_loop(st, map, next_cursor, cb, map_this)
     }
   }
 }
