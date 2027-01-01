@@ -639,9 +639,11 @@ private_name(End) ->
 
 private_folder() ->
     Folder = private_name(integer_to_list(erlang:unique_integer([positive]))),
-    ok = file:make_dir(Folder),
-    ok = file:change_mode(Folder, 8#700),
-    Folder.
+    case file:make_dir(Folder) of
+        ok -> ok = file:change_mode(Folder, 8#700), Folder;
+        %% left by a program that was killed and had the same pid
+        {error, eexist} -> private_folder()
+    end.
 
 channel_listener(Plans) ->
     case [Path || {_, _, {channel, Path}} <- Plans] of
