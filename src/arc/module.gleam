@@ -1,6 +1,7 @@
 import arc/bytecode/error_kind.{SyntaxError, TypeError}
 import arc/bytecode/key.{named}
 import arc/bytecode/opcode
+import arc/bytecode/source_text.{type UnitSource}
 import arc/compiler.{type ExportSeed}
 import arc/internal/tuple_array.{type TupleArray}
 import arc/interp/entry
@@ -51,8 +52,8 @@ pub type CompiledModule {
     specifier: specifier.Resolved,
     origin: UnitOrigin,
     template: FuncTemplate,
-    // what the functions left for their first calls compile from
-    packed: Option(BitArray),
+    // what its functions need of it later, if it has any
+    source: Option(UnitSource),
     import_bindings: List(#(specifier.Request, List(summary.ImportBinding))),
     export_entries: List(summary.ExportEntry),
     export_names: Dict(String, Int),
@@ -344,7 +345,7 @@ fn compile_source_module(
     specifier: resolved,
     origin: UnitOrigin(name: path, first_line: 1, referrer: path),
     template: bytecode.shared(body.template),
-    packed: body.packed,
+    source: body.source,
     import_bindings: module_summary.imports,
     export_entries: module_summary.exports,
     export_names: body.export_names,
@@ -910,7 +911,7 @@ fn module_activation(
 
 pub fn run_body(st: Agent, body: Body, drain: Drain) -> #(BodyOutcome, Agent) {
   let Body(compiled:, unit_id:, seeds:) = body
-  let st = keep_syntax(st, compiled, unit_id)
+  let st = keep_source(st, compiled, unit_id)
   let #(step, st) =
     entry.run_turn(module_activation(st, compiled.template, unit_id, seeds))
   case step {
@@ -1233,7 +1234,7 @@ fn instantiate_hoisted_functions(
     let locals = module_locals(compiled.template, seeds)
     let st = case compiled.hoisted_funcs {
       [] -> st
-      _ -> keep_syntax(st, compiled, lm.unit_id)
+      _ -> keep_source(st, compiled, lm.unit_id)
     }
     list.fold(compiled.hoisted_funcs, st, fn(st, hf) {
       let #(name, make) = hf
@@ -1274,10 +1275,10 @@ fn hoisted_closure(
   }
 }
 
-// the syntax has to be there before a function of the module is called, which
-// another module can do before the module itself runs
-fn keep_syntax(st: Agent, compiled: CompiledModule, unit_id: Int) -> Agent {
-  option.map(compiled.packed, lazy.keep_syntax(st, unit_id, _))
+// this has to be there before a function of the module is called, which another
+// module can do before the module itself runs
+fn keep_source(st: Agent, compiled: CompiledModule, unit_id: Int) -> Agent {
+  option.map(compiled.source, lazy.keep_source(st, unit_id, _))
   |> option.unwrap(st)
 }
 

@@ -5,6 +5,7 @@ import arc/bytecode/lexical.{
 import arc/bytecode/line_table.{type LineTable}
 import arc/bytecode/opcode.{type Op, type Pc, type TryKind}
 import arc/internal/tuple_array.{type TupleArray}
+import arc/parser/ast.{type Span}
 import arc/rt/wire.{type JsVal}
 import gleam/int
 import gleam/list
@@ -291,6 +292,8 @@ pub type FuncTemplate {
     code: TupleArray(Code),
     // what the function's threaded form is remembered under; 0 for nothing
     id: Int,
+    // where its text is in its unit's, or no_span if `String(f)` can't show it
+    text: Span,
   )
 }
 

@@ -2,13 +2,14 @@ import arc/bytecode/lazy.{type LazyFunction, LazyFunction}
 import arc/bytecode/lexical.{type CodeKind, type LexicalSlots}
 import arc/bytecode/line_table
 import arc/bytecode/opcode
+import arc/bytecode/source_text.{type UnitSource, UnitSource}
 import arc/compiler/assemble
 import arc/compiler/ast_util
 import arc/compiler/emit
 import arc/compiler/registers
 import arc/compiler/scope
 import arc/compiler/scope_analysis
-import arc/compiler/scope_builder
+import arc/compiler/scope_builder.{type ScopeBuilder, ScopeBuilder}
 import arc/internal/tuple_array
 import arc/module/summary
 import arc/parser
@@ -145,7 +146,7 @@ pub type DirectEvalCaller {
 
 pub fn compile_script(
   body: List(ast.StmtWithLine),
-  scopes: scope_builder.ScopeBuilder,
+  scopes: ScopeBuilder,
 ) -> Result(FuncTemplate, CompileError) {
   compile_top_level(
     body,
@@ -158,8 +159,8 @@ pub fn compile_script(
 pub type CompiledModuleBody {
   CompiledModuleBody(
     template: FuncTemplate,
-    // what the functions left for their first calls compile from, if any is
-    packed: Option(BitArray),
+    // what its functions need of it later, if it has any
+    source: Option(UnitSource),
     export_names: Dict(String, Int),
     // each with the op that makes its closure
     hoisted_funcs: List(#(String, opcode.Op)),
@@ -177,7 +178,7 @@ pub type ExportSeed {
 // bindings stay live
 pub fn compile_module(
   items: List(ast.ModuleItem),
-  scopes: scope_builder.ScopeBuilder,
+  scopes: ScopeBuilder,
   summary: summary.ModuleSummary,
 ) -> Result(CompiledModuleBody, CompileError) {
   let opts =
@@ -188,8 +189,7 @@ pub fn compile_module(
       parent_names: indexed_names(summary.binding_local_names(summary.imports)),
       linker_seeded_exports: set.from_list(local_export_names(summary.exports)),
     )
-  // taken out here, so that the scopes can go once the tree is made
-  let packed = scopes.packed
+  let #(source, scopes) = take_source(scopes)
   let tree = scope_analysis.finalize(scopes, opts)
   use out <- result.map(emit.module(items, tree))
   let template = finish_top_level(out, lexical.ScriptCode, eval_var_env: None)
@@ -198,7 +198,7 @@ pub fn compile_module(
     |> list.any(fn(op) { op == opcode.Await })
   CompiledModuleBody(
     template:,
-    packed:,
+    source:,
     export_names: scope.function_info(out.tree, scope.root_scope_id).slot_by_name,
     hoisted_funcs: out.module_hoisted_funcs,
     export_seeds: module_export_seeds(items, summary.exports),
@@ -237,7 +237,7 @@ fn module_export_seeds(
 // top-level lexicals go in the global record so they persist
 pub fn compile_repl(
   body: List(ast.StmtWithLine),
-  scopes: scope_builder.ScopeBuilder,
+  scopes: ScopeBuilder,
 ) -> Result(FuncTemplate, CompileError) {
   compile_top_level(
     body,
@@ -250,7 +250,7 @@ pub fn compile_repl(
 // indirect eval, where the globals it introduces can be deleted (§19.2.1.3)
 pub fn compile_eval(
   body: List(ast.StmtWithLine),
-  scopes: scope_builder.ScopeBuilder,
+  scopes: ScopeBuilder,
 ) -> Result(FuncTemplate, CompileError) {
   compile_top_level(
     body,
@@ -262,9 +262,10 @@ pub fn compile_eval(
 
 pub fn compile_eval_direct(
   body: List(ast.StmtWithLine),
-  scopes: scope_builder.ScopeBuilder,
+  scopes: ScopeBuilder,
   caller: DirectEvalCaller,
 ) -> Result(FuncTemplate, CompileError) {
+  let #(source, scopes) = take_source(scopes)
   let tree = scope_analysis.finalize(scopes, direct_eval_opts(caller, body))
   // §14.11.1 with is illegal when the caller makes the eval strict
   use <- bool.guard(
@@ -283,7 +284,9 @@ pub fn compile_eval_direct(
     True -> Ok(Nil)
     False -> check_param_scope_var_conflict(body, caller.param_scope_names)
   })
-  Ok(finish_top_level(out, caller.code_kind, eval_var_env: Some(caller.var_env)))
+  keep_source_first(out, source)
+  |> finish_top_level(caller.code_kind, eval_var_env: Some(caller.var_env))
+  |> Ok
 }
 
 fn direct_eval_opts(
@@ -326,26 +329,44 @@ fn contains_with(tree: scope.ScopeTree) -> Bool {
 
 fn compile_top_level(
   stmts: List(ast.StmtWithLine),
-  scopes: scope_builder.ScopeBuilder,
+  scopes: ScopeBuilder,
   top_lex: scope.TopLevelLex,
   deletable_global_vars deletable_global_vars: Bool,
 ) -> Result(FuncTemplate, CompileError) {
   let opts = scope.AnalyzeOpts(..scope.default_analyze_opts(), top_lex:)
-  // taken out here, so that the scopes can go once the tree is made
-  let packed = scopes.packed
+  let #(source, scopes) = take_source(scopes)
   let tree = scope_analysis.finalize(scopes, opts)
   use out <- result.map(emit.program(stmts, tree, deletable_global_vars:))
-  // functions left for later are compiled from this, so the script hands it
-  // over before anything else
-  let out = case packed {
-    Some(packed) ->
+  keep_source_first(out, source)
+  |> finish_top_level(lexical.ScriptCode, eval_var_env: Some(GlobalVarEnv))
+}
+
+// What the functions need of the unit later, and the scopes without it. This
+// comes ahead of compiling, which would hold on to the whole text otherwise
+fn take_source(scopes: ScopeBuilder) -> #(Option(UnitSource), ScopeBuilder) {
+  let ScopeBuilder(functions:, packed:, text:, ..) = scopes
+  // the root is one of them
+  let source = case dict.size(functions) > 1, packed, text {
+    False, _, _ | True, None, None -> None
+    True, _, _ ->
+      Some(UnitSource(packed:, text: option.map(text, source_text.keep)))
+  }
+  #(source, ScopeBuilder(..scopes, packed: None, text: None))
+}
+
+// has a script hand that over before anything else
+fn keep_source_first(
+  out: emit.EmitOutput,
+  source: Option(UnitSource),
+) -> emit.EmitOutput {
+  case source {
+    Some(source) ->
       emit.EmitOutput(..out, code: [
-        opcode.IrFinal(opcode.KeepSyntax(packed)),
+        opcode.IrFinal(opcode.KeepSource(source)),
         ..out.code
       ])
     None -> out
   }
-  finish_top_level(out, lexical.ScriptCode, eval_var_env: Some(GlobalVarEnv))
 }
 
 fn finish_top_level(
@@ -447,6 +468,7 @@ fn build_template(
     nested_captures:,
     code: tuple_array.from_list([]),
     id: 0,
+    text: ast.no_span,
   )
 }
 
@@ -586,6 +608,7 @@ fn compile_child(
     is_async: child.is_async,
     is_constructor: child.is_constructor,
     is_class_constructor: child.is_class_constructor,
+    text: info.text,
   )
 }
 
@@ -628,6 +651,7 @@ fn stub_template(child: emit.CompiledChild, env_size: Int) -> FuncTemplate {
     nested_captures: 0,
     code: tuple_array.from_list([]),
     id: 0,
+    text: ast.no_span,
   )
 }
 

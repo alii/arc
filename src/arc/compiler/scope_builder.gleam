@@ -8,6 +8,7 @@ import arc/compiler/scope.{
   FnNameBinding, Function, LetBinding, Module, ParamBinding, Script, VarBinding,
   With, is_function_kind, param_shim, root_scope_id, with_object_name,
 }
+import arc/parser/ast.{type Span, no_span}
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -62,6 +63,7 @@ pub type RawFunctionInfo {
     source: Option(FnSource),
     // see scope.FunctionInfo
     packed_at: Option(Int),
+    text: Span,
   )
 }
 
@@ -72,6 +74,7 @@ pub const blank_raw_fn_info =
     annexb_candidates: [],
     source: None,
     packed_at: None,
+    text: no_span,
   )
 
 pub fn new_raw_scope(
@@ -162,6 +165,8 @@ pub type ScopeBuilder {
     eval_marks: Int,
     // the syntax of the functions left for their first calls
     packed: Option(BitArray),
+    // all that was parsed, for `String(f)`
+    text: Option(BitArray),
   )
 }
 
@@ -193,6 +198,7 @@ pub fn init(root_kind: ScopeKind) -> ScopeBuilder {
     own_lexical_refs: dict.new(),
     eval_marks: 0,
     packed: None,
+    text: None,
   )
 }
 
@@ -210,6 +216,25 @@ pub fn set_fn_source(
       RawFunctionInfo(..info, source: Some(source)),
     ),
   )
+}
+
+/// notes where the function's text is
+pub fn set_fn_text(
+  sb: ScopeBuilder,
+  fn_id: ScopeId,
+  text: Span,
+) -> ScopeBuilder {
+  let info = RawFunctionInfo(..fn_info_at(sb, fn_id), text:)
+  ScopeBuilder(..sb, functions: dict.insert(sb.functions, fn_id, info))
+}
+
+/// has `String(f)` show none of the functions' text, which then isn't kept
+pub fn without_text(sb: ScopeBuilder) -> ScopeBuilder {
+  let functions =
+    dict.map_values(sb.functions, fn(_, info) {
+      RawFunctionInfo(..info, text: no_span)
+    })
+  ScopeBuilder(..sb, functions:, text: None)
 }
 
 pub fn scope_at(sb: ScopeBuilder, id: ScopeId) -> RawScope {

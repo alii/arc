@@ -152,6 +152,7 @@ pub fn code_made_on_a_first_call_goes_with_its_only_function_test() {
        add(1) + counted()",
       called: "script",
       compile_functions: OnFirstCall(hints.none()),
+      function_text: engine.TextShown,
       drain: rt_async.drain,
     )
   assert engine.inspect(eng, value) == "3"

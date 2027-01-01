@@ -1,5 +1,6 @@
 import arc/compiler
 import arc/compiler/compile_task
+import arc/compiler/scope_builder
 import arc/hints.{type Hints}
 import arc/host
 import arc/host_hooks
@@ -8,6 +9,7 @@ import arc/interp/safepoint
 import arc/module
 import arc/module/loader
 import arc/parser
+import arc/parser/ast
 import arc/parser/packed_syntax
 import arc/rt/async.{type Drain} as rt_async
 import arc/rt/builtins as rt_builtins
@@ -56,6 +58,14 @@ pub type FunctionCompile {
   /// when the script loads. Use it for a large script that runs little of
   /// its code. `learned_hints` gives you the hints
   OnFirstCall(except: Hints)
+}
+
+/// what `String(f)` gives for a script's functions
+pub type FunctionText {
+  /// their text, as the spec has it, for which the engine keeps the script's
+  TextShown
+  /// what it gives for builtins, `function f() { [native code] }`
+  TextHidden
 }
 
 /// one script this engine has evaluated
@@ -297,7 +307,7 @@ pub fn eval_with(
     True -> Some(set.new())
     False -> None
   }
-  run_script(engine, source, None, compile_now, drain)
+  run_script(engine, source, None, compile_now, TextShown, drain)
 }
 
 /// like eval_with, but you choose what stack traces call the script and when
@@ -307,6 +317,7 @@ pub fn eval_script(
   source: String,
   called name: String,
   compile_functions functions: FunctionCompile,
+  function_text function_text: FunctionText,
   drain drain: Drain,
 ) -> Result(#(Outcome, Script, Engine(host)), EvalError(host)) {
   let fingerprint = hints.fingerprint(source)
@@ -320,6 +331,7 @@ pub fn eval_script(
     source,
     Some(UnitOrigin(name:, first_line: 1, referrer: name)),
     compile_now,
+    function_text,
     drain,
   ))
   let compiled_at_load = option.unwrap(compile_now, set.new())
@@ -333,6 +345,7 @@ fn run_script(
   // where the functions start that don't wait for their first calls, or None
   // if none waits
   compile_now: Option(Set(Int)),
+  function_text: FunctionText,
   drain: Drain,
 ) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
   use <- rt_store.with_room
@@ -349,6 +362,10 @@ fn run_script(
       use #(body, scopes) <- result.try(
         parse(source) |> result.map_error(ParseError),
       )
+      let scopes = case function_text {
+        TextShown -> scopes
+        TextHidden -> scope_builder.without_text(scopes)
+      }
       compiler.compile_script(body, scopes) |> result.map_error(CompileError)
     }
     |> result.map(bytecode.shared),
@@ -366,12 +383,15 @@ fn run_script(
 /// deserialized copy, reports what it has compiled itself.
 pub fn learned_hints(engine: Engine(host), script: Script) -> Hints {
   let meta = engine.agent.store.meta
-  let compiled = case dict.get(meta.unit_syntax, script.unit_id) {
-    Error(Nil) -> []
-    Ok(packed) ->
+  let packed =
+    option.from_result(dict.get(meta.unit_sources, script.unit_id))
+    |> option.then(fn(source) { source.packed })
+  let compiled = case packed {
+    None -> []
+    Some(packed) ->
       dict.keys(meta.lazy_code)
       |> list.filter(fn(key) { key.0 == script.unit_id })
-      |> list.map(fn(key) { packed_syntax.text_start(packed, key.1) })
+      |> list.map(fn(key) { ast.span_start(packed_syntax.text(packed, key.1)) })
   }
   hints.learned(
     script.fingerprint,

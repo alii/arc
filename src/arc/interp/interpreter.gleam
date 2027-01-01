@@ -25,7 +25,7 @@ import arc/bytecode/opcode.{
   IteratorClose, IteratorCloseThrow, IteratorNext, IteratorRecord, IteratorRest,
   Jump, JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal, JumpIfNotNullish,
   JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue, JumpIfTrueOrPop,
-  JumpUndefinedIfNullish, KeepSyntax, ListAdd, ListFrom, ListOfArguments,
+  JumpUndefinedIfNullish, KeepSource, ListAdd, ListFrom, ListOfArguments,
   ListSpread, MakeClosure, MakeLazyClosure, MakeMethod, MakeSuppressed,
   NewObject, NewObjectShaped, NewObjectWith, NewPrivateName, NewRegExp,
   ObjectRestCopy, ObjectSpread, Pop, PopTry, PostDecLocal, PostIncLocal,
@@ -235,11 +235,11 @@ fn underflow(state: State, op: String) -> Result(a, StepExit) {
 pub fn step(state: State, op: Op) -> Result(State, StepExit) {
   case op {
     CompileSelf -> lazy.first_call(state)
-    KeepSyntax(packed) ->
+    KeepSource(source) ->
       Ok(
         State(
           ..state,
-          agent: lazy.keep_syntax(state.agent, state.frame.unit_id, packed),
+          agent: lazy.keep_source(state.agent, state.frame.unit_id, source),
           pc: state.pc + 1,
         ),
       )

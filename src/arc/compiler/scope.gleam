@@ -1,6 +1,7 @@
 import arc/bytecode/lexical.{
   type LexicalRef, type LexicalRefs, type LexicalSlots,
 }
+import arc/parser/ast.{type Span}
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -97,8 +98,6 @@ pub type FnForm {
 /// a function that can be left for its first call
 pub type FnSource {
   FnSource(
-    // where its text starts
-    start: Int,
     form: FnForm,
     // whether the code around it is strict
     strict: Bool,
@@ -126,6 +125,8 @@ pub type FunctionInfo {
     is_derived_constructor: Bool,
     // where its syntax is packed, when it is left for its first call to compile
     packed_at: Option(Int),
+    // where its text is, or no_span if `String(f)` can't show it
+    text: Span,
     // every outer name it or a function inside it uses
     free: Set(String),
   )

@@ -100,6 +100,8 @@ pub fn class_scope_finalize(
   scopes: scope_builder.ScopeBuilder,
   ids: ClassScopeIds,
   name: Option(String),
+  // where the text of the whole class is, which is its constructor's too
+  text text: ast.Span,
   has_super_class has_super_class: Bool,
   heritage_scopes heritage_scopes: List(scope.ScopeId),
   parsed parsed: List(ParsedClassElement),
@@ -163,6 +165,7 @@ pub fn class_scope_finalize(
     class_seed_ctor_shell(
       scopes,
       ctor_id,
+      text:,
       needs_instance_init:,
       is_synthetic: option.is_none(constructor),
       has_super_class:,
@@ -326,6 +329,7 @@ pub fn super_call_refs(
 fn class_seed_ctor_shell(
   scopes: scope_builder.ScopeBuilder,
   ctor_id: scope.ScopeId,
+  text text: ast.Span,
   needs_instance_init needs_instance_init: Bool,
   is_synthetic is_synthetic: Bool,
   has_super_class has_super_class: Bool,
@@ -336,6 +340,7 @@ fn class_seed_ctor_shell(
       scope_builder.RawFunctionInfo(
         ..fi,
         is_derived_constructor: has_super_class,
+        text:,
       )
     })
   // synthetic ctor never declared arguments

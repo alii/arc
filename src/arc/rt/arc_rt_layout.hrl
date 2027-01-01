@@ -217,7 +217,8 @@
 -define(FUNCTEMPLATE_REGS, 20).
 -define(FUNCTEMPLATE_CODE, 22).
 -define(FUNCTEMPLATE_ID, 23).
--define(FUNCTEMPLATE_SIZE, 23).
+-define(FUNCTEMPLATE_TEXT, 24).
+-define(FUNCTEMPLATE_SIZE, 24).
 
 -define(BIRTH_SETTLED, birth_settled).
 -define(BIRTHPENDING_TAG, birth_pending).

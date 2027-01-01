@@ -1,3 +1,4 @@
+import arc/bytecode/source_text.{type UnitSource}
 import arc/host_hooks.{type HostHooks}
 import arc/rt/arena.{type Arena}
 import arc/rt/builtins as rt_builtins
@@ -18,7 +19,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 37
+pub const abi_version = 38
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -45,7 +46,7 @@ type Image {
     next_shape: Int,
     next_unit_id: Int,
     next_template_id: Int,
-    unit_syntax: Dict(Int, BitArray),
+    unit_sources: Dict(Int, UnitSource),
     regexp_statics: Dict(Int, LegacyStatics),
     realm: Realm,
     unit_origins: Dict(Int, UnitOrigin),
@@ -151,7 +152,7 @@ fn image(st: Agent) -> Image {
       draft_runs: _,
       hooks: _,
       next_template_id:,
-      unit_syntax:,
+      unit_sources:,
       units_kept: _,
       unit_origins:,
       kept: _,
@@ -182,7 +183,7 @@ fn image(st: Agent) -> Image {
     next_shape:,
     next_unit_id:,
     next_template_id:,
-    unit_syntax:,
+    unit_sources:,
     unit_origins:,
     regexp_statics:,
     realm:,
@@ -225,7 +226,7 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
     next_shape:,
     next_unit_id:,
     next_template_id:,
-    unit_syntax:,
+    unit_sources:,
     regexp_statics:,
     realm:,
     realms:,
@@ -252,7 +253,7 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
         next_unit_id:,
         next_template_id:,
         unhandled_rejections:,
-        unit_syntax:,
+        unit_sources:,
         unit_origins:,
         template_objects:,
         realms:,

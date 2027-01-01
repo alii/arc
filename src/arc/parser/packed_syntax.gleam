@@ -89,6 +89,8 @@ type Fact {
   Written(name: String, order_stamp: ScopeId)
   // these are about the function that the scope is
   Lexical(refs: Int)
+  // where its text is, counted from the start of the packed function's
+  TextAt(from: Int, size: Int)
   Hoisted(block: ScopeId, name: String)
 }
 
@@ -124,16 +126,19 @@ pub fn new() -> Packer {
 pub fn add(
   packer: Packer,
   source: FnSource,
+  text: ast.Span,
   function: ast.FunctionLiteral,
   scopes: ScopeBuilder,
   fn_id: ScopeId,
   inside: Inside,
 ) -> #(Packer, Int) {
+  let text_start = ast.span_start(text)
   let within =
     Within(
       scopes:,
       inside:,
       top: fn_id,
+      text_start:,
       reads_arguments: False,
       writes: dict.new(),
     )
@@ -154,7 +159,7 @@ pub fn add(
   let inside = nodes_inside(within, fn_id)
   let #(packed, names) =
     PackedFunction(outline:, function:, facts:, inside:)
-    |> pack(source.start, packer.names)
+    |> pack(text_start, ast.span_end(text) - text_start, packer.names)
   let at = packer.size
   #(
     Packer(
@@ -186,6 +191,7 @@ pub fn unpack(packed: BitArray, at: Int) -> Unpacked {
   let scopes =
     close_scope(packed, raw, scopes, facts, inside)
     |> set_children(root, [root + 1])
+    |> move_texts(text(packed, at), of: root + 1)
   Unpacked(
     form: numbered_form(int.bitwise_and(info, strict_around - 1)),
     strict: int.bitwise_and(info, strict_around) != 0,
@@ -195,9 +201,25 @@ pub fn unpack(packed: BitArray, at: Int) -> Unpacked {
   )
 }
 
-/// where in the text the function at `at` starts
-@external(erlang, "arc_packed_syntax_ffi", "text_start")
-pub fn text_start(packed: BitArray, at: Int) -> Int
+// gives the function `top`, which was packed, its text, and those inside it
+// theirs, which are counted from where that starts
+fn move_texts(read: ScopeBuilder, text: ast.Span, of top: ScopeId) {
+  let start = ast.span_start(text)
+  let functions = {
+    use id, info <- dict.map_values(read.functions)
+    let text = case info.text == ast.no_span {
+      _ if id == top -> text
+      True -> ast.no_span
+      False -> ast.move_span(info.text, by: start)
+    }
+    RawFunctionInfo(..info, text:)
+  }
+  ScopeBuilder(..read, functions:)
+}
+
+/// where the text of the function at `at` is
+@external(erlang, "arc_packed_syntax_ffi", "text")
+pub fn text(packed: BitArray, at: Int) -> ast.Span
 
 /// how many bytes the function at `at` takes
 @external(erlang, "arc_packed_syntax_ffi", "size")
@@ -209,7 +231,8 @@ fn no_names() -> Names
 @external(erlang, "arc_packed_syntax_ffi", "pack")
 fn pack(
   function: PackedFunction,
-  start: Int,
+  text_start: Int,
+  text_size: Int,
   names: Names,
 ) -> #(BitArray, Names)
 
@@ -228,6 +251,8 @@ type Within {
     scopes: ScopeBuilder,
     inside: Inside,
     top: ScopeId,
+    // where the text of the function being packed starts
+    text_start: Int,
     reads_arguments: Bool,
     // the latest write to each name that a function in it captures
     writes: Dict(scope_analysis.Declared, ScopeId),
@@ -344,6 +369,14 @@ fn function_facts(
   let facts = case dict.get(within.scopes.own_lexical_refs, id) {
     Error(Nil) -> hoisted(within, info)
     Ok(refs) -> [Lexical(lexical_number(refs)), ..hoisted(within, info)]
+  }
+  let facts = case info.text == ast.no_span {
+    True -> facts
+    False -> {
+      let start = ast.span_start(info.text)
+      let size = ast.span_end(info.text) - start
+      [TextAt(from: start - within.text_start, size:), ..facts]
+    }
   }
   use facts, name <- list.fold(
     scope_analysis.own_free_names(within.inside, id),
@@ -563,6 +596,10 @@ fn add_fact(
       let own_lexical_refs =
         dict.insert(read.own_lexical_refs, function, numbered_lexical(refs))
       #(raw, ScopeBuilder(..read, own_lexical_refs:))
+    }
+    TextAt(from:, size:) -> {
+      let text = ast.new_span(from, from + size)
+      #(raw, scope_builder.set_fn_text(read, function, text))
     }
     Hoisted(block:, name:) -> {
       let info = scope_builder.fn_info_at(read, function)

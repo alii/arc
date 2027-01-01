@@ -24,6 +24,7 @@ import arc/rt/types.{
   OriginEval, SObject, ScriptEval, UnitOrigin, classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
+import gleam/bit_array
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -55,7 +56,7 @@ fn compile_global(
 ) -> Result(FuncTemplate, #(JsVal, Agent)) {
   let few_bytes = case kind {
     FunctionBody(..) -> compile_task.few_bytes_of_file
-    IndirectEval | DynamicFunction | ScriptEval | OriginEval(_) ->
+    IndirectEval | DynamicFunction(_) | ScriptEval | OriginEval(_) ->
       compile_task.few_bytes
   }
   let lazy = string.byte_size(source) >= few_bytes
@@ -67,6 +68,13 @@ fn compile_global(
     )
     _, True -> parser.parse_script_lazily(_, compile_now: set.new())
     _, False -> parser.parse_script
+  }
+  let compile = case kind {
+    DynamicFunction(shown:) -> fn(body, scopes) {
+      let text = Some(bit_array.from_string(shown))
+      compile(body, scope_builder.ScopeBuilder(..scopes, text:))
+    }
+    IndirectEval | ScriptEval | OriginEval(_) | FunctionBody(..) -> compile
   }
   compile_source(agent, source, parse, compile, lazy:)
 }
@@ -193,11 +201,11 @@ pub fn hook(
 ) -> #(JsVal, Agent) {
   let origin = case kind {
     OriginEval(origin:) | FunctionBody(origin:, ..) -> Some(origin)
-    IndirectEval | DynamicFunction | ScriptEval ->
+    IndirectEval | DynamicFunction(_) | ScriptEval ->
       inherited_origin(agent, frames.innermost_unit(agent))
   }
   let compile = case kind {
-    IndirectEval | DynamicFunction | OriginEval(_) | FunctionBody(..) ->
+    IndirectEval | DynamicFunction(_) | OriginEval(_) | FunctionBody(..) ->
       compiler.compile_eval
     ScriptEval -> compiler.compile_script
   }
@@ -209,7 +217,8 @@ pub fn hook(
     let #(res, agent) = run(script_activation(agent, template, origin))
     let agent = case kind {
       ScriptEval -> rt_async.drain(agent)
-      IndirectEval | DynamicFunction | OriginEval(_) | FunctionBody(..) -> agent
+      IndirectEval | DynamicFunction(_) | OriginEval(_) | FunctionBody(..) ->
+        agent
     }
     let agent = Agent(..agent, call_depth: depth)
     case res {
@@ -218,7 +227,7 @@ pub fn hook(
     }
   }
   case outcome, kind {
-    Ok(#(f, agent)), DynamicFunction -> #(f, name_anonymous(agent, f))
+    Ok(#(f, agent)), DynamicFunction(_) -> #(f, name_anonymous(agent, f))
     Ok(#(v, agent)), _ -> #(v, agent)
     Error(#(thrown, agent)), _ -> rt_store.throw(agent, thrown)
   }

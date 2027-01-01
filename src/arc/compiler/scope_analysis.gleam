@@ -49,6 +49,7 @@ fn blank_function_info(
     is_arrow: raw.is_arrow,
     is_derived_constructor: raw.is_derived_constructor,
     packed_at: raw.packed_at,
+    text: raw.text,
     free: set.new(),
   )
 }

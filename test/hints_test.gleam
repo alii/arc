@@ -23,6 +23,7 @@ fn load(source: String, except: Hints) -> #(Script, Engine(Nil)) {
       source,
       called: "script",
       compile_functions: OnFirstCall(except:),
+      function_text: engine.TextShown,
       drain: rt_async.drain,
     )
   assert classify(value) == KStr("ab!")
@@ -127,6 +128,7 @@ pub fn a_script_compiled_at_load_learns_nothing_test() {
       source,
       called: "script",
       compile_functions: AtLoad,
+      function_text: engine.TextShown,
       drain: rt_async.drain,
     )
   assert compiled_late(eng) == 0
