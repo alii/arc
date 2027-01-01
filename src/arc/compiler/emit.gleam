@@ -4349,7 +4349,9 @@ fn literal_head(
   head: List(NamedMember),
   seen: Set(Int),
 ) -> LiteralHead {
-  let done = LiteralHead(keys:, members: list.reverse(head), rest: properties)
+  let done = fn() {
+    LiteralHead(keys:, members: list.reverse(head), rest: properties)
+  }
   case properties {
     [ast.InitProperty(key: k, value:, ..), ..rest] ->
       case literal_key(k, seen) {
@@ -4360,9 +4362,9 @@ fn literal_head(
             [NamedMember(name:, value:), ..head],
             set.insert(seen, key.id(pk)),
           )
-        None -> done
+        None -> done()
       }
-    _ -> done
+    _ -> done()
   }
 }
 
