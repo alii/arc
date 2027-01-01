@@ -6,6 +6,7 @@ import arc/rt/builtins/helpers.{first_arg_or_undefined, two_args_or_undefined}
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
+import arc/rt/integrity.{type Integrity, Frozen, Sealed}
 import arc/rt/iteration.{Observable, Plain}
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
@@ -808,15 +809,10 @@ fn is_prototype_of_loop(
   }
 }
 
-type IntegrityLevel {
-  Sealed
-  Frozen
-}
-
 fn set_integrity_level(
   st: Agent,
   args: List(JsVal),
-  level: IntegrityLevel,
+  level: Integrity,
 ) -> #(JsVal, Agent) {
   let target = first_arg_or_undefined(args)
   case classify(target) {
@@ -825,11 +821,8 @@ fn set_integrity_level(
   }
 }
 
-fn set_integrity_level_of(
-  st: Agent,
-  h: Handle,
-  level: IntegrityLevel,
-) -> Agent {
+fn set_integrity_level_of(st: Agent, h: Handle, level: Integrity) -> Agent {
+  use <- option.lazy_unwrap(rt_obj.lock_at_once(st, h, level))
   let #(ok, st) = rt_obj.prevent_extensions(st, h)
   use <- bool.lazy_guard(!ok, fn() {
     rt_val.throw_type_error(st, "Cannot prevent extensions")
@@ -842,12 +835,7 @@ pub fn freeze(st: Agent, h: Handle) -> Agent {
   set_integrity_level_of(st, h, Frozen)
 }
 
-fn seal_one_key(
-  st: Agent,
-  h: Handle,
-  k: ObjectKey,
-  level: IntegrityLevel,
-) -> Agent {
+fn seal_one_key(st: Agent, h: Handle, k: ObjectKey, level: Integrity) -> Agent {
   let non_configurable =
     ParsedDesc(
       value: None,
@@ -858,7 +846,7 @@ fn seal_one_key(
       configurable: Some(False),
     )
   let #(desc, st) = case level {
-    Sealed -> #(Some(non_configurable), st)
+    integrity.True | integrity.False | Sealed -> #(Some(non_configurable), st)
     Frozen -> {
       let #(current, st) = rt_obj.get_own_property(st, h, k)
       #(
@@ -892,12 +880,16 @@ fn seal_one_key(
 fn test_integrity_level(
   st: Agent,
   args: List(JsVal),
-  level: IntegrityLevel,
+  level: Integrity,
 ) -> #(JsVal, Agent) {
   case classify(first_arg_or_undefined(args)) {
     KHandle(h) -> {
       let #(extensible, st) = rt_obj.is_extensible(st, h)
       use <- bool.guard(extensible, #(mk_bool(False), st))
+      let at_once =
+        rt_obj.locked_at_once(st, h, level)
+        |> option.map(pair.map_first(_, mk_bool))
+      use <- option.lazy_unwrap(at_once)
       let #(keys, st) = rt_obj.own_keys(st, h)
       let #(ok, st) =
         list.fold(keys, #(True, st), fn(acc, k) {
@@ -915,12 +907,12 @@ fn test_integrity_level(
   }
 }
 
-fn prop_at_integrity_level(prop: Property, level: IntegrityLevel) -> Bool {
+fn prop_at_integrity_level(prop: Property, level: Integrity) -> Bool {
   case level, prop {
     _, AccessorProperty(configurable:, ..) -> !configurable
-    Sealed, DataProperty(configurable:, ..) -> !configurable
     Frozen, DataProperty(configurable:, writable:, ..) ->
       !configurable && !writable
+    _, DataProperty(configurable:, ..) -> !configurable
   }
 }
 

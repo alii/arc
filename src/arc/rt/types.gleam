@@ -11,6 +11,7 @@ import arc/rt/arena.{type Arena}
 import arc/rt/bytecode.{
   type EnvTuple, type FnFlags, type FuncTemplate, type SuspendedFrame,
 }
+import arc/rt/integrity.{type Integrity}
 import arc/rt/intl_data.{
   type BoundGetterService, type ConstructibleService, type IntlData,
   type IntlService,
@@ -1758,7 +1759,7 @@ pub type Cell {
     props: PropMap(Property),
     symbol_props: List(#(SymbolId, Property)),
     elements: JsElements,
-    extensible: Bool,
+    extensible: Integrity,
   )
   SBox(value: JsVal)
   SGenerator(state: GeneratorState, resume: Resume)
@@ -1797,7 +1798,7 @@ pub fn plain_object(
     props:,
     symbol_props: [],
     elements: NoElements,
-    extensible: True,
+    extensible: integrity.True,
   )
 }
 
@@ -1901,6 +1902,8 @@ pub type Job {
   )
   // a promise of the engine's own as the thenable
   AdoptJob(promise: Handle, by: Handle, then_fn: JsVal, snapshot: JsVal)
+  // for a registration in a FinalizationRegistry whose target is gone
+  CleanupJob(callback: JsVal, held: JsVal)
   HostJob(run: fn(Agent) -> Agent)
 }
 
@@ -2153,6 +2156,9 @@ pub type UnitOrigin {
   UnitOrigin(name: String, referrer: String)
 }
 
+/// what stack traces call code that an eval or Function made from text
+pub const eval_unit_name = "<anonymous>"
+
 // late-bound upcalls seeded by builtins.seed_ops and interp entry
 pub type JsOps {
   JsOps(
@@ -2222,6 +2228,10 @@ pub type StoreMeta {
     // and the next drops those that nothing asked for in between
     threaded: Dict(Int, FuncTemplate),
     threaded_before: Dict(Int, FuncTemplate),
+    // those of functions called just once so far, which any gc drops, and the
+    // ids of the ones that it dropped
+    ran_once: Dict(Int, FuncTemplate),
+    ran_before: Dict(Int, Nil),
     // the names threaded code shares, and how often each first draft has run;
     // a full gc drops both
     thread_keys: Dict(Int, PropertyKey),
@@ -2230,6 +2240,9 @@ pub type StoreMeta {
     next_template_id: Int,
     // the text of each unit that left functions for their first calls
     unit_texts: Dict(Int, UnitText),
+    // how many bytes the texts and origins of units took after the last look for
+    // dead ones
+    units_kept: Int,
     // for the units that came from a file or another place with a name
     unit_origins: Dict(Int, UnitOrigin),
     kept: Kept,
@@ -2301,8 +2314,9 @@ pub type AsyncWaiter {
 
 pub type FrameInfo {
   FrameInfo(name: String, unit_id: Int, line: Int)
-  // the interpreter's `behind` innermost frames, which nothing has looked at yet
-  Unlisted(innermost: RunningFrame, line: Int, behind: Int)
+  // the interpreter's `behind` innermost frames, which nothing has looked at
+  // yet. The innermost is at `pc`
+  Unlisted(innermost: RunningFrame, pc: Int, behind: Int)
 }
 
 /// see arc/rt/error_stack

@@ -1,5 +1,6 @@
 import arc/bytecode/lazy
 import arc/bytecode/lexical.{type CodeKind, type LexicalSlots}
+import arc/bytecode/line_table.{type LineTable}
 import arc/bytecode/opcode.{type Op, type Pc, type TryKind}
 import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/wire.{type JsVal}
@@ -253,7 +254,7 @@ pub fn flags(
 }
 
 pub fn line_at(template: FuncTemplate, pc: Int) -> Int {
-  tuple_array.element(pc, template.lines)
+  line_table.at(pc, template.lines)
 }
 
 pub type FuncTemplate {
@@ -265,7 +266,7 @@ pub type FuncTemplate {
     local_count: Int,
     bytecode: TupleArray(Op),
     // source line per pc, for error.stack
-    lines: TupleArray(Int),
+    lines: LineTable,
     functions: TupleArray(FuncTemplate),
     // for each captured value, in env order, the local it has in the parent
     env_descriptors: List(Int),

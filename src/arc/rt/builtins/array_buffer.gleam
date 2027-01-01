@@ -219,7 +219,7 @@ fn allocate(
         False -> rt_val.throw_range_error(st, "Array buffer allocation failed")
         True -> {
           let storage = case shared {
-            False -> Bytes(bytes: zero_block(byte_length), max_byte_length: max)
+            False -> buffer.zeroed_storage(byte_length, max)
             True ->
               Shared(
                 block: LocalBlock(bytes: zero_block(byte_length)),
@@ -240,10 +240,7 @@ pub fn alloc_buffer(
 ) -> #(Handle, Agent) {
   realm_ops.alloc_object(
     st,
-    ArrayBufferObj(storage: Bytes(
-      bytes: zero_block(byte_len),
-      max_byte_length: None,
-    )),
+    ArrayBufferObj(storage: buffer.zeroed_storage(byte_len, None)),
     proto,
   )
 }

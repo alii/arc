@@ -1,8 +1,7 @@
 import arc/host_hooks.{type HostHooks}
-import arc/rt/arena
+import arc/rt/arena.{type Arena}
 import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode
-import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
   type ShapeDesc, type UnitOrigin, type UnitText, Agent, BytecodeFn, CompiledFn,
@@ -18,7 +17,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 25
+pub const abi_version = 28
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -28,13 +27,12 @@ pub type SnapshotError {
 
 pub type DeserializeError {
   MalformedBinary
+  /// another version of arc saved it, or one whose builtins were not the same
   IncompatibleSnapshot
 }
 
-type StoreImage {
-  StoreImage(
-    cells: Dict(Int, Cell),
-    next_id: Int,
+type Image {
+  Image(
     pinned_roots: Set(Int),
     gc_at: Int,
     gc_threshold: Int,
@@ -43,37 +41,62 @@ type StoreImage {
     next_symbol_id: Int,
     microtasks: List(Job),
     unhandled_rejections: List(Int),
-    shapes: Dict(Int, ShapeDesc),
     next_shape: Int,
     next_unit_id: Int,
     next_template_id: Int,
     unit_texts: Dict(Int, UnitText),
     regexp_statics: Dict(Int, LegacyStatics),
+    realm: Realm,
     unit_origins: Dict(Int, UnitOrigin),
-  )
-}
-
-type RealmImage {
-  RealmImage(
-    current: Realm,
     realms: Dict(Int, Realm),
     template_objects: Dict(String, Handle),
   )
 }
 
+// cells, next_id, shapes and the image. The cells of a saved agent are only
+// those a new one doesn't have just so
+type Parts(cells) =
+  #(cells, Int, Dict(Int, ShapeDesc), Image)
+
 @external(erlang, "arc_rt_snapshot_ffi", "encode")
-fn encode(version: Int, store: StoreImage, realms: RealmImage) -> BitArray
+fn encode(
+  version: Int,
+  start: Parts(Arena(Cell)),
+  saved: Parts(List(#(Int, Cell))),
+) -> BitArray
 
 @external(erlang, "arc_rt_snapshot_ffi", "decode")
 fn decode(
   version: Int,
+  start: Parts(Arena(Cell)),
   data: BitArray,
-) -> Result(#(StoreImage, RealmImage), DeserializeError)
+) -> Result(Parts(Arena(Cell)), DeserializeError)
 
 pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
+  let start = rt_builtins.new_agent(st.store.meta.hooks)
+  let cells =
+    list.map(arena.changes(start.next_id, start.cells, st.cells), fn(changed) {
+      let #(id, cell) = changed
+      #(id, drop_regexp_matcher(cell) |> drop_threaded_code)
+    })
+  let image = image(st)
+  use Nil <- result.try(case st.store.meta.waiters {
+    [] -> Ok(Nil)
+    [_, ..] -> Error(SnapshotContainsWaiter)
+  })
+  use Nil <- result.try(check_cells(cells))
+  use Nil <- result.map(check_jobs(image.microtasks))
+  encode(abi_version, parts(start), #(cells, st.next_id, st.store.shapes, image))
+}
+
+fn parts(st: Agent) -> Parts(Arena(Cell)) {
+  #(st.cells, st.next_id, st.store.shapes, image(st))
+}
+
+fn image(st: Agent) -> Image {
   let Agent(
-    cells:,
-    next_id:,
+    cells: _,
+    next_id: _,
     gc_at:,
     prop_seq:,
     call_depth: _,
@@ -85,7 +108,7 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
   ) = st
   let Store(
     regexp_statics:,
-    shapes:,
+    shapes: _,
     next_shape:,
     ics: _,
     plain_write_protos: _,
@@ -109,74 +132,59 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
       lazy_code: _,
       threaded: _,
       threaded_before: _,
+      ran_once: _,
+      ran_before: _,
       thread_keys: _,
       draft_runs: _,
       hooks: _,
       next_template_id:,
       unit_texts:,
+      units_kept: _,
       unit_origins:,
       kept: _,
       template_objects:,
       host_fns: _,
       realms:,
       import_hook: _,
-      waiters:,
+      waiters: _,
       tz_zones: _,
       checked_subject: _,
     ),
   ) = store
-  use Nil <- result.try(case waiters {
-    [] -> Ok(Nil)
-    [_, ..] -> Error(SnapshotContainsWaiter)
-  })
-  let microtasks = types.job_queue_to_list(microtasks)
-  let cells =
-    arena.fold(
-      fn(id, cell, acc) {
-        dict.insert(acc, id, drop_regexp_matcher(cell) |> drop_threaded_code)
-      },
-      dict.new(),
-      cells,
-    )
-  use Nil <- result.try(check_cells(cells))
-  use Nil <- result.try(check_jobs(microtasks))
-  let store =
-    StoreImage(
-      cells:,
-      next_id:,
-      pinned_roots:,
-      gc_at:,
-      gc_threshold:,
-      prop_seq:,
-      next_private_id:,
-      next_symbol_id:,
-      microtasks:,
-      unhandled_rejections:,
-      shapes:,
-      next_shape:,
-      next_unit_id:,
-      next_template_id:,
-      unit_texts:,
-      regexp_statics:,
-      unit_origins:,
-    )
-  let realms = RealmImage(current: realm, realms:, template_objects:)
-  Ok(encode(abi_version, store, realms))
+  Image(
+    pinned_roots:,
+    gc_at:,
+    gc_threshold:,
+    prop_seq:,
+    next_private_id:,
+    next_symbol_id:,
+    microtasks: types.job_queue_to_list(microtasks),
+    unhandled_rejections:,
+    next_shape:,
+    next_unit_id:,
+    next_template_id:,
+    unit_texts:,
+    unit_origins:,
+    regexp_statics:,
+    realm:,
+    realms:,
+    template_objects:,
+  )
 }
 
 pub fn deserialize(
   data: BitArray,
   hooks: HostHooks,
 ) -> Result(Agent, DeserializeError) {
-  use #(store, realms) <- result.map(decode(abi_version, data))
-  restore(store, realms, hooks) |> rt_builtins.seed_ops
+  let start = rt_builtins.new_agent(hooks)
+  use restored <- result.map(decode(abi_version, parts(start), data))
+  restore(start, restored)
 }
 
-fn restore(image: StoreImage, realms: RealmImage, hooks: HostHooks) -> Agent {
-  let RealmImage(current: realm, realms:, template_objects:) = realms
-  let StoreImage(
-    cells:,
-    next_id:,
+// as far as the collector knows, all that was saved was just made
+fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
+  let #(cells, next_id, shapes, image) = restored
+  let Image(
     pinned_roots:,
     gc_at:,
     gc_threshold:,
@@ -185,18 +193,19 @@ fn restore(image: StoreImage, realms: RealmImage, hooks: HostHooks) -> Agent {
     next_symbol_id:,
     microtasks:,
     unhandled_rejections:,
-    shapes:,
     next_shape:,
     next_unit_id:,
     next_template_id:,
     unit_texts:,
     regexp_statics:,
+    realm:,
+    realms:,
+    template_objects:,
     unit_origins:,
   ) = image
-  let fresh = rt_store.new(hooks)
   let store =
     Store(
-      ..fresh,
+      ..start.store,
       regexp_statics:,
       shapes:,
       next_shape:,
@@ -207,7 +216,7 @@ fn restore(image: StoreImage, realms: RealmImage, hooks: HostHooks) -> Agent {
       ),
       pinned_roots:,
       meta: types.StoreMeta(
-        ..fresh.meta,
+        ..start.store.meta,
         gc_threshold:,
         next_private_id:,
         next_symbol_id:,
@@ -220,29 +229,15 @@ fn restore(image: StoreImage, realms: RealmImage, hooks: HostHooks) -> Agent {
         realms:,
       ),
     )
-  Agent(
-    cells: dict.fold(cells, arena.new(), fn(acc, id, cell) {
-      arena.set(id, cell, acc)
-    }),
-    next_id:,
-    gc_at:,
-    prop_seq:,
-    call_depth: 0,
-    frames: [],
-    realm:,
-    store:,
-    callees: rt_store.no_callees(),
-    globals: dict.new(),
-  )
+  Agent(..start, cells:, next_id:, gc_at:, prop_seq:, realm:, store:)
 }
 
-fn check_cells(cells: Dict(Int, Cell)) -> Result(Nil, SnapshotError) {
-  dict.fold(cells, Ok(Nil), fn(found, id, cell) {
-    case found, holds_compiled_code(cell) {
-      Ok(Nil), True -> Error(SnapshotContainsCompiledCode(Handle(id)))
-      _, _ -> found
-    }
-  })
+fn check_cells(cells: List(#(Int, Cell))) -> Result(Nil, SnapshotError) {
+  use #(id, cell) <- list.try_each(cells)
+  case holds_compiled_code(cell) {
+    True -> Error(SnapshotContainsCompiledCode(Handle(id)))
+    False -> Ok(Nil)
+  }
 }
 
 fn holds_compiled_code(cell: Cell) -> Bool {
@@ -321,7 +316,10 @@ fn check_jobs(jobs: List(Job)) -> Result(Nil, SnapshotError) {
     list.any(jobs, fn(job) {
       case job {
         HostJob(..) -> True
-        ReactionJob(..) | ResolveThenableJob(..) | types.AdoptJob(..) -> False
+        ReactionJob(..)
+        | ResolveThenableJob(..)
+        | types.AdoptJob(..)
+        | types.CleanupJob(..) -> False
       }
     })
   case has_host_job {

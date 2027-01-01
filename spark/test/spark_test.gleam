@@ -1154,6 +1154,22 @@ pub fn an_error_nobody_caught_ends_the_program_test() {
   assert string.contains(report, "TypeError: nobody\n    at ")
 }
 
+pub fn an_error_in_a_finalization_callback_goes_the_same_way_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      process.on('uncaughtException', (error, origin) => out.push(`${origin} ${error.message}`));
+      globalThis.registry = new FinalizationRegistry((held) => { throw new Error(`${held} is gone`) });
+      registry.register({}, 'it');
+      let junk;
+      for (let i = 0; i < 200_000; i++) junk = { i };
+      setTimeout(() => out.push('later'), 1);
+      ",
+    )
+  assert out_lines(run_to_end(rt)) == ["uncaughtException it is gone", "later"]
+}
+
 fn script_builtin(
   specifier: String,
   source: String,
@@ -1161,7 +1177,7 @@ fn script_builtin(
 ) -> Builtin(Nil) {
   Builtin(
     specifier:,
-    source:,
+    source: fn() { source },
     natives: fn(_io) { [] },
     dependencies:,
     optional: [],
@@ -5277,10 +5293,16 @@ pub fn a_script_s_functions_can_wait_for_their_first_calls_test() {
     "function joined(a, b) { /* long enough to be worth leaving for later */ return a + '/' + b; }
      function unused(a) { /* long enough to be worth leaving for later */ return a; }
      joined('/a', 'b')"
+  let compiled_late = fn(rt) {
+    dict.size(engine.agent(spark.engine(rt)).store.meta.lazy_code)
+  }
   let load = fn(except) {
+    let rt = node_runtime()
+    // functions of the builtins
+    let before = compiled_late(rt)
     let assert Ok(#(Returned(value), script, rt)) =
       spark.eval_script(
-        node_runtime(),
+        rt,
         source,
         called: "joined.js",
         compile_functions: OnFirstCall(except:),
@@ -5288,8 +5310,7 @@ pub fn a_script_s_functions_can_wait_for_their_first_calls_test() {
     assert classify(value) == KStr("/a/b")
     #(
       engine.learned_hints(spark.engine(rt), script),
-      // counts the functions compiled on their first call
-      dict.size(engine.agent(spark.engine(rt)).store.meta.lazy_code),
+      compiled_late(rt) - before,
     )
   }
   let #(learned, late) = load(hints.none())

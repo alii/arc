@@ -5,6 +5,7 @@ import arc/bytecode/key
 import arc/bytecode/names
 import arc/internal/tree_array.{type TreeArray}
 import arc/rt/builtins/common
+import arc/rt/integrity
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -88,7 +89,7 @@ fn array_of(st: Agent, values: TreeArray(JsVal)) -> #(JsVal, Agent) {
         props: prop_map.new(),
         symbol_props: [],
         elements: Dense(values),
-        extensible: True,
+        extensible: integrity.True,
       ),
     )
   #(mk_object(h), st)
