@@ -1709,7 +1709,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
           ))
           State(
             ..state,
-            stack: [kernel.for_in_list(keys), ..rest],
+            stack: [kernel.for_in_list(state.agent, obj, keys), ..rest],
             pc: state.pc + 1,
           )
         }

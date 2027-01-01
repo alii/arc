@@ -739,7 +739,7 @@
              false when element(1, K) =:= ?KEY_NAMED -> ?KEY_TEXT(K);
              false -> K
          end)).
--define(WITHOUT_STEP(K), (?KEY_ID(K) bor (1 bsl 58))).
+-define(WITHOUT_STEP(K), (bnot ?KEY_ID(K))).
 %% known successor shape for a step, as its objects hold it, else miss
 -define(SHAPED_NEXT(Shapes, Sid, Step),
         (case Shapes of
