@@ -78,7 +78,6 @@ import arc/parser/token.{
   is_reserved_word_kind,
 }
 import gleam/bit_array
-import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
@@ -198,7 +197,13 @@ type Unit {
     export_names: Set(String),
     export_local_refs: List(#(String, Int)),
     import_bindings: Set(String),
+    parens: KnownParens,
   )
+}
+
+// which parens before `until` have a => after them, see is_arrow_ahead
+type KnownParens {
+  KnownParens(until: Int, arrows: Set(Int))
 }
 
 const module = 0x1
@@ -386,6 +391,7 @@ fn parser_at(bytes: BitArray, mode: ParseMode, pos: Int, line: Int) -> Parser {
       export_names: set.new(),
       export_local_refs: [],
       import_bindings: set.new(),
+      parens: KnownParens(until: 0, arrows: set.new()),
     ),
   ))
 }
@@ -472,7 +478,8 @@ pub fn parse_function_at(
         |> int.bitwise_or(flag_if(in_generator, inherits.in_generator))
         |> int.bitwise_or(flag_if(in_async, inherits.in_async))
       let p = with_flags(p, flags)
-      let #(p, expression) = case try_arrow_function(p) {
+      let #(p, arrow) = try_arrow_function(p)
+      let #(p, expression) = case arrow {
         Some(parsed) -> parsed
         None -> fail(UnexpectedToken(pos_of(p), peek(p)))
       }
@@ -3690,7 +3697,8 @@ fn continues_yield_name(next: TokenKind) -> Bool {
 }
 
 fn parse_arrow_or_assignment(p: Parser) -> #(Parser, ast.Expression) {
-  case try_arrow_function(p) {
+  let #(p, arrow) = try_arrow_function(p)
+  case arrow {
     Some(arrow) -> arrow
     None -> {
       let name = peek_value(p)
@@ -3817,73 +3825,278 @@ fn is_web_compat_call_target(p: Parser, lhs: ast.Expression) -> Bool {
   }
 }
 
-// None when this is not an arrow function. An error after => is committed
-fn try_arrow_function(p: Parser) -> Option(#(Parser, ast.Expression)) {
+// None when this is not an arrow function. An error after => is committed. The
+// parser also comes back, with what was found out about the parens ahead
+fn try_arrow_function(
+  p: Parser,
+) -> #(Parser, Option(#(Parser, ast.Expression))) {
   case peek(p) {
     // §15.9: no line terminator after async
     Async -> {
       let same_line = token_line_at(p, 1) == token_line_at(p, 0)
       case peek_at(p, 1) {
-        LeftParen if same_line ->
-          case paren_arrow_ahead(look_skip(look_skip(look_from(p)))) {
-            True -> try_paren_arrow(p, advance(advance(p)), is_async: True)
-            False -> None
+        LeftParen if same_line -> {
+          let #(p, is_arrow) = is_arrow_ahead(p, look_skip(look_from(p)))
+          case is_arrow {
+            True -> #(
+              p,
+              try_paren_arrow(p, advance(advance(p)), is_async: True),
+            )
+            False -> #(p, None)
           }
-        Arrow -> try_single_ident_arrow(p, p, is_async: False)
+        }
+        Arrow -> #(p, try_single_ident_arrow(p, p, is_async: False))
         next if same_line ->
           case is_arrow_param_name(next), peek_at(p, 2) {
-            True, Arrow -> try_single_ident_arrow(p, advance(p), is_async: True)
-            _, _ -> None
+            True, Arrow -> #(
+              p,
+              try_single_ident_arrow(p, advance(p), is_async: True),
+            )
+            _, _ -> #(p, None)
           }
-        _ -> None
+        _ -> #(p, None)
       }
     }
     Identifier | Yield | Await | Of | From | As | Let | Static ->
       case peek_at(p, 1) {
-        Arrow -> try_single_ident_arrow(p, p, is_async: False)
-        _ -> None
+        Arrow -> #(p, try_single_ident_arrow(p, p, is_async: False))
+        _ -> #(p, None)
       }
-    LeftParen ->
-      case paren_arrow_ahead(look_skip(look_from(p))) {
-        True -> try_paren_arrow(p, advance(p), is_async: False)
-        False -> None
+    LeftParen -> {
+      let #(p, is_arrow) = is_arrow_ahead(p, look_from(p))
+      case is_arrow {
+        True -> #(p, try_paren_arrow(p, advance(p), is_async: False))
+        False -> #(p, None)
       }
-    _ -> None
+    }
+    _ -> #(p, None)
   }
 }
 
-// cheap bracket-balance scan like quickjs js_parse_skip_parens_token
-fn paren_arrow_ahead(look: Look) -> Bool {
-  let #(first, look) = look_next(look)
-  case first.kind {
-    RightParen | DotDotDot -> True
-    LeftBracket | LeftBrace -> balanced_arrow_ahead(look, 2, 64)
-    kind ->
-      is_binding_ident_token(kind)
-      && {
-        let #(second, look) = look_next(look)
-        case second.kind {
-          RightParen -> { look_next(look).0 }.kind == Arrow
-          Comma | Equal -> balanced_arrow_ahead(look, 1, 64)
-          _ -> False
+// what looking for an arrow function found out about the parens ahead
+type ParenScan {
+  ParenScan(
+    // it read up to here
+    until: Int,
+    // where the parens before that start that have a => after them, or that
+    // it could not tell about
+    arrows: List(Int),
+    // whether there were others inside the first
+    has_inner: Bool,
+  )
+}
+
+type Bracket {
+  // after_keyword: of an if, while, for or with
+  InParen(start: Int, after_keyword: Bool)
+  InSquare
+  InBrace
+  InTemplate
+}
+
+// whether the paren that `look` is at starts an arrow function's parameters.
+// The parser comes back with what was found about the parens inside it, each
+// of which would be read again for every one around it otherwise
+fn is_arrow_ahead(p: Parser, look: Look) -> #(Parser, Bool) {
+  let #(token.Token(pos: start, ..), look) = look_next(look)
+  let known = p.unit.parens
+  case start < known.until {
+    True -> #(p, set.contains(known.arrows, start))
+    False -> {
+      let scan =
+        scan_parens(
+          p,
+          look,
+          LeftParen,
+          [InParen(start:, after_keyword: False)],
+          ParenScan(until: 0, arrows: [], has_inner: False),
+          is_plain: True,
+        )
+      // the first paren closes last
+      let is_arrow = list.first(scan.arrows) == Ok(start)
+      case scan.has_inner {
+        False -> #(p, is_arrow)
+        True -> {
+          let parens =
+            KnownParens(until: scan.until, arrows: set.from_list(scan.arrows))
+          #(Parser(..p, unit: Unit(..p.unit, parens:)), is_arrow)
         }
       }
+    }
   }
 }
 
-fn balanced_arrow_ahead(look: Look, depth: Int, budget: Int) -> Bool {
-  use <- bool.guard(budget <= 0, True)
+// Reads tokens up to the ) of the first bracket. While is_plain, before any
+// default value or computed key, it stops at the first token that no
+// parameters have there, which in most cases is the second
+fn scan_parens(
+  p: Parser,
+  look: Look,
+  prev: TokenKind,
+  brackets: List(Bracket),
+  scan: ParenScan,
+  is_plain is_plain: Bool,
+) -> ParenScan {
   let #(token, look) = look_next(look)
-  case token.kind {
-    LeftParen | LeftBracket | LeftBrace ->
-      balanced_arrow_ahead(look, depth + 1, budget - 1)
-    RightParen if depth == 1 -> { look_next(look).0 }.kind == Arrow
-    RightBracket | RightBrace if depth == 1 -> False
-    RightParen | RightBracket | RightBrace ->
-      balanced_arrow_ahead(look, depth - 1, budget - 1)
-    Slash | SlashEqual | TemplateHead | Illegal | LexFailure(_) | Eof -> True
-    _ -> balanced_arrow_ahead(look, depth, budget - 1)
+  let token.Token(kind:, pos:, line:, ..) = token
+  let stopped = ParenScan(..scan, until: pos)
+  let can_go_on = !is_plain || fits_parameters(kind, prev, brackets)
+  case kind, brackets {
+    _, _ if !can_go_on -> stopped
+    LeftParen, _ -> {
+      let after_keyword = is_keyword_as_identifier(prev)
+      let brackets = [InParen(start: pos, after_keyword:), ..brackets]
+      let scan = ParenScan(..scan, has_inner: True)
+      scan_parens(p, look, kind, brackets, scan, is_plain:)
+    }
+    LeftBracket, _ -> {
+      let is_computed_key = case prev, brackets {
+        LeftBrace, _ | Comma, [InBrace, ..] -> True
+        _, _ -> False
+      }
+      let is_plain = is_plain && !is_computed_key
+      scan_parens(p, look, kind, [InSquare, ..brackets], scan, is_plain:)
+    }
+    LeftBrace, _ ->
+      scan_parens(p, look, kind, [InBrace, ..brackets], scan, is_plain:)
+    TemplateHead, _ ->
+      scan_parens(p, look, kind, [InTemplate, ..brackets], scan, is_plain:)
+    RightParen, [InParen(start:, after_keyword:), ..rest] -> {
+      let scan = case look_next(look).0.kind {
+        Arrow -> ParenScan(..scan, arrows: [start, ..scan.arrows])
+        _ -> scan
+      }
+      // what can follow an if (..) is not what can follow a value
+      let prev = case after_keyword {
+        True -> If
+        False -> RightParen
+      }
+      case rest {
+        [] -> ParenScan(..scan, until: pos)
+        _ -> scan_parens(p, look, prev, rest, scan, is_plain:)
+      }
+    }
+    RightBracket, [InSquare, ..rest] | RightBrace, [InBrace, ..rest] ->
+      scan_parens(p, look, kind, rest, scan, is_plain:)
+    RightBrace, [InTemplate, ..rest] -> {
+      let #(token, scanner) =
+        lexer.scan_template_continuation(
+          p.unit.bytes,
+          pos,
+          line,
+          p.scan.source_kind,
+        )
+      let look = Look(tokens: [], scan: scanner)
+      case token.kind {
+        TemplateHead ->
+          scan_parens(p, look, TemplateHead, brackets, scan, is_plain:)
+        TemplateLiteral ->
+          scan_parens(p, look, TemplateLiteral, rest, scan, is_plain:)
+        _ -> stopped
+      }
+    }
+    // a syntax error, so nothing still open closes
+    RightParen, _
+    | RightBracket, _
+    | RightBrace, _
+    | Illegal, _
+    | LexFailure(_), _
+    | Eof, _
+    -> stopped
+    Slash, _ | SlashEqual, _ ->
+      case slash_after(prev) {
+        Divides -> scan_parens(p, look, kind, brackets, scan, is_plain:)
+        StartsRegex ->
+          case regex_end(p.unit.bytes, pos) {
+            Error(_not_a_regex) -> stopped
+            Ok(end) -> {
+              let scanner =
+                lexer.scanner_at(p.unit.bytes, end, line, p.scan.source_kind)
+              let look = Look(tokens: [], scan: scanner)
+              scan_parens(p, look, RightBracket, brackets, scan, is_plain:)
+            }
+          }
+        CannotTell -> {
+          let open =
+            list.filter_map(brackets, fn(bracket) {
+              case bracket {
+                InParen(start:, ..) -> Ok(start)
+                InSquare | InBrace | InTemplate -> Error(Nil)
+              }
+            })
+          let arrows = list.append(list.reverse(open), scan.arrows)
+          ParenScan(..stopped, arrows:)
+        }
+      }
+    Equal, _ -> scan_parens(p, look, kind, brackets, scan, is_plain: False)
+    _, _ -> scan_parens(p, look, kind, brackets, scan, is_plain:)
   }
+}
+
+// whether kind can come after prev in parameters that have no default value or
+// computed key so far
+fn fits_parameters(
+  kind: TokenKind,
+  prev: TokenKind,
+  brackets: List(Bracket),
+) -> Bool {
+  let wants_target = case prev, brackets {
+    Comma, [InBrace, ..] -> False
+    LeftParen, _ | LeftBracket, _ | Colon, _ | DotDotDot, _ | Comma, _ -> True
+    _, _ -> False
+  }
+  case kind {
+    Comma
+    | Equal
+    | DotDotDot
+    | LeftBracket
+    | LeftBrace
+    | RightParen
+    | RightBracket
+    | RightBrace -> True
+    Colon | Number | StringLiteral -> !wants_target
+    _ if wants_target -> is_binding_ident_token(kind)
+    _ -> is_identifier_or_keyword(kind)
+  }
+}
+
+type SlashMeaning {
+  Divides
+  StartsRegex
+  CannotTell
+}
+
+fn slash_after(prev: TokenKind) -> SlashMeaning {
+  case prev {
+    Identifier
+    | Number
+    | StringLiteral
+    | TemplateLiteral
+    | TrueLiteral
+    | FalseLiteral
+    | Null
+    | Undefined
+    | This
+    | RightParen
+    | RightBracket -> Divides
+    // the } of a value or of a block
+    RightBrace | PlusPlus | MinusMinus -> CannotTell
+    _ ->
+      case is_identifier_or_keyword(prev) {
+        // return /a/, but also x.return / a
+        True -> CannotTell
+        False -> StartsRegex
+      }
+  }
+}
+
+fn regex_end(
+  bytes: BitArray,
+  slash: Int,
+) -> Result(Int, regex_error.PatternError) {
+  use body_end <- result.try(regex.skip_body(bytes, slash + 1))
+  use #(end, _flags) <- result.map(regex.skip_flags(bytes, body_end))
+  end
 }
 
 fn is_arrow_param_name(kind: TokenKind) -> Bool {
