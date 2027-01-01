@@ -155,6 +155,35 @@ pub fn writes_of_any_size_match_a_plain_array_test() {
     == "'5,5,5,5,5,5,5,5'"
 }
 
+pub fn writes_that_stay_in_a_piece_and_leave_it_test() {
+  assert eval_string(
+      "var seed = 7, next = n => (seed = (seed * 7919 + 13) % 1000003) % n, wrong = 0;
+      // the second is past the size where a big buffer is kept in small pieces
+      for (var size of [1000, 300001]) {
+        var a = new Uint8Array(size), d = new DataView(a.buffer), model = new Array(size).fill(0);
+        for (var round = 0; round < 400; round++) {
+          var at = next(size - 300), to = at + next(130);
+          for (var i = at; i < to; i++) {
+            a[i] = model[i] = round + i & 255;
+            if (i % 50 === 0 && a[at] !== model[at]) wrong++;
+          }
+          if (round % 9 === 0) {
+            d.setUint32(at + 62, 0x01020304);
+            for (var k = 0; k < 4; k++) model[at + 62 + k] = k + 1;
+          }
+          if (round % 10 === 0) {
+            a.set([9, 8, 7], at + 1);
+            model[at + 1] = 9; model[at + 2] = 8; model[at + 3] = 7;
+          }
+          if (round % 11 === 0 && a.slice(at, at + 200).join() !== model.slice(at, at + 200).join()) wrong++;
+        }
+        for (var i = 0; i < size; i++) if (a[i] !== model[i]) wrong++;
+      }
+      wrong",
+    )
+    == "0"
+}
+
 type Memory {
   Binary
 }

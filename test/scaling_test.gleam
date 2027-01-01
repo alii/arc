@@ -198,3 +198,10 @@ pub fn writing_objects_that_were_used_test() {
   assert writing(rows <> "for (let i = 0; i < n; i++) v[i].m();") < unused * 2
   assert writing(rows <> "for (const p of v) p;") < unused * 2
 }
+
+pub fn filling_typed_arrays_test() {
+  assert_linear(
+    "const a = new Uint8Array(n * 40), b = new Float64Array(n);
+     for (let i = 0; i < n; i++) { a[i] = i; a[i * 37] = i; b[i] = i + 0.5 }",
+  )
+}

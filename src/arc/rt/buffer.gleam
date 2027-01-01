@@ -1,5 +1,4 @@
 import arc/bytecode/key.{Index}
-import arc/internal/tree_array.{type TreeArray}
 import arc/rt/elements
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
@@ -7,11 +6,11 @@ import arc/rt/typed_array_bytes.{
   U8, clamp_uint8, get_float, get_int, set_float, set_int, zeroed,
 }
 import arc/rt/types.{
-  type Agent, type BigIntKind, type BufferBlock, type BufferStorage, type Handle,
-  type JsElements, type JsNum, type JsVal, type NumberKind, type Property,
-  type SabOwner, type TypedArrayKind, AccessorProperty, ArgumentsObj,
-  ArrayBufferObj, ArrayObj, BigKind, Bytes, Chunked, DataProperty, Detached,
-  Immutable, JFloat, JInt, JNan, JNegInf, JPosInf, KBig, KHandle, KNum,
+  type Agent, type BigIntKind, type BufferPieces, type BufferStorage,
+  type Handle, type JsElements, type JsNum, type JsVal, type NumberKind,
+  type Property, type SabOwner, type TypedArrayKind, AccessorProperty,
+  ArgumentsObj, ArrayBufferObj, ArrayObj, BigKind, Bytes, Chunked, DataProperty,
+  Detached, Immutable, JFloat, JInt, JNan, JNegInf, JPosInf, KBig, KHandle, KNum,
   LocalBlock, NumKind, Ordinary, OwnerBlock, SObject, SShapedObject, Shared,
   classify, mk_bigint, mk_int, mk_number,
 }
@@ -39,47 +38,43 @@ const chunking_min = 64
 const small_write_max = 1024
 
 @external(erlang, "arc_rt_buffer_ffi", "split")
-fn split(bytes: BitArray) -> TreeArray(BufferBlock)
+fn split(bytes: BitArray) -> BufferPieces
 
 // joins the pieces into one binary again, which copies the whole buffer
 @external(erlang, "arc_rt_buffer_ffi", "join")
-pub fn join(pieces: TreeArray(BufferBlock)) -> BitArray
+pub fn join(pieces: BufferPieces) -> BitArray
 
 // the bytes at a range and where they start in the binary handed back
 @external(erlang, "arc_rt_buffer_ffi", "locate")
 fn locate(
-  pieces: TreeArray(BufferBlock),
+  pieces: BufferPieces,
   byte_offset: Int,
   count: Int,
 ) -> #(BitArray, Int)
 
 @external(erlang, "arc_rt_buffer_ffi", "read_region")
-fn read_pieces(
-  pieces: TreeArray(BufferBlock),
-  byte_offset: Int,
-  count: Int,
-) -> BitArray
+fn read_pieces(pieces: BufferPieces, byte_offset: Int, count: Int) -> BitArray
 
 @external(erlang, "arc_rt_buffer_ffi", "write_region")
 fn write_pieces(
-  pieces: TreeArray(BufferBlock),
+  pieces: BufferPieces,
   byte_length: Int,
   byte_offset: Int,
   region: BitArray,
-) -> TreeArray(BufferBlock)
+) -> BufferPieces
 
 @external(erlang, "arc_rt_buffer_ffi", "update")
 fn update(
-  pieces: TreeArray(BufferBlock),
+  pieces: BufferPieces,
   byte_length: Int,
   byte_offset: Int,
   count: Int,
   write: fn(BitArray, Int) -> BitArray,
-) -> TreeArray(BufferBlock)
+) -> BufferPieces
 
 // pieces that hold zeros, and no memory until they are written
 @external(erlang, "arc_rt_buffer_ffi", "zeros")
-fn zeros(byte_length: Int) -> TreeArray(BufferBlock)
+fn zeros(byte_length: Int) -> BufferPieces
 
 // bytes to hold on to, so not a small part of something far bigger
 @external(erlang, "arc_rt_buffer_ffi", "kept")

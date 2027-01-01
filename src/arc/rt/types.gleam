@@ -255,17 +255,13 @@ pub type BufferStorage {
   Bytes(bytes: BitArray, max_byte_length: Option(Int))
   // a big buffer becomes a tree of pieces once an element is written, so a
   // write copies one piece and not the whole buffer
-  Chunked(
-    pieces: TreeArray(BufferBlock),
-    byte_length: Int,
-    max_byte_length: Option(Int),
-  )
+  Chunked(pieces: BufferPieces, byte_length: Int, max_byte_length: Option(Int))
   Immutable(bytes: BitArray)
   Shared(block: SharedBlock, max_byte_length: Option(Int))
 }
 
 // see arc_rt_buffer_ffi
-pub type BufferBlock
+pub type BufferPieces
 
 pub type SharedBlock {
   // seen by one agent so far, and held as Bytes or Chunked

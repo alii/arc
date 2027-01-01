@@ -1,24 +1,29 @@
-%% a buffer written a little at a time is a tree of fixed-size blocks, so a
-%% write copies only one. A block is its bytes or, once written, a tuple of
-%% pieces of them
+%% a buffer written a little at a time is {At, Piece, Tree}: a tree of fixed-size
+%% blocks, so a write copies only one, and the piece of 64 bytes written last, as
+%% the next write is most often to it too. Tree's copy of that piece, number At, is
+%% stale. Where Tree has everything At is -1 - N, N being the piece written last. A
+%% block is its bytes or, once written, a tuple of its pieces
 -module(arc_rt_buffer_ffi).
 -export([split/1, zeros/1, kept/1, join/1, locate/3, read_region/3, write_region/4, update/5,
-         element_at/5, with_element/6]).
+         element_at/5, with_element/6, numbers/2]).
 
 -include("arc_rt_layout.hrl").
 
 -define(BLOCK_BITS, 10).
 -define(IN_BLOCK(Off), ((Off) band 1023)).
-%% a piece of 64 bytes lives on the process heap, so replacing it is cheap. past
-%% some size the collector is better off not copying the bytes around
+%% a piece this small lives on the process heap, so replacing it is cheap. past
+%% some size the collector is better off not copying all of them around
 -define(PIECE_BITS, 6).
 -define(IN_PIECE(Off), ((Off) band 63)).
 -define(PIECE(Off), ((?IN_BLOCK(Off) bsr ?PIECE_BITS) + 1)).
+-define(PIECE_SIZE, (1 bsl ?PIECE_BITS)).
 -define(TAKES_PIECES(Total), ((Total) =< 262144)).
+-define(ALL_IN(Tree), ?ALL_IN(Tree, 0)).
+-define(ALL_IN(Tree, Off), {-1 - ((Off) bsr ?PIECE_BITS), <<>>, Tree}).
 -define(BLOCK(Off, Tree), arc_tree_array_ffi:get_or_hole((Off) bsr ?BLOCK_BITS, Tree)).
 -define(WITH_BLOCK(Off, Block, Tree), arc_tree_array_ffi:set((Off) bsr ?BLOCK_BITS, Block, Tree)).
 
-split(Bin) -> arc_tree_array_ffi:trie_from_list(cut(Bin, 1 bsl ?BLOCK_BITS)).
+split(Bin) -> ?ALL_IN(arc_tree_array_ffi:trie_from_list(cut(Bin, 1 bsl ?BLOCK_BITS))).
 
 %% the last part may be short, and an empty buffer is one empty part
 cut(Bin, Size) ->
@@ -31,10 +36,10 @@ zeros(Size) ->
     Blocks = ((Size - 1) bsr ?BLOCK_BITS) + 1,
     Block = <<0:(8 bsl ?BLOCK_BITS)>>,
     Tree = arc_tree_array_ffi:repeated(Blocks, Block),
-    case ?IN_BLOCK(Size) of
-        0 -> Tree;
-        Last -> ?WITH_BLOCK(Size - 1, binary:part(Block, 0, Last), Tree)
-    end.
+    ?ALL_IN(case ?IN_BLOCK(Size) of
+                   0 -> Tree;
+                   Last -> ?WITH_BLOCK(Size - 1, binary:part(Block, 0, Last), Tree)
+               end).
 
 kept(Bin) ->
     case shares_little(Bin) of
@@ -47,13 +52,24 @@ shares_little(Bin) ->
     erlang:system_info(machine) =:= "BEAM"
         andalso binary:referenced_byte_size(Bin) =< 2 * byte_size(Bin).
 
-pieces(Block) when is_binary(Block) -> list_to_tuple(cut(Block, 1 bsl ?PIECE_BITS));
+pieces(Block) when is_binary(Block) -> list_to_tuple(cut(Block, ?PIECE_SIZE));
 pieces(Block) -> Block.
 
 bytes(Block) when is_binary(Block) -> Block;
 bytes(Block) -> iolist_to_binary(tuple_to_list(Block)).
 
-join(Tree) -> iolist_to_binary(iodata(arc_tree_array_ffi:to_list(Tree))).
+%% the tree with the last piece in it
+settled({At, _, Tree}, _) when At < 0 -> Tree;
+settled({At, Piece, Tree}, Total) ->
+    Off = At bsl ?PIECE_BITS,
+    Block = case ?BLOCK(Off, Tree) of
+        Whole when is_binary(Whole), not ?TAKES_PIECES(Total) ->
+            spliced(Whole, ?IN_BLOCK(Off), Piece);
+        Held -> setelement(?PIECE(Off), pieces(Held), Piece)
+    end,
+    ?WITH_BLOCK(Off, Block, Tree).
+
+join(Pieces) -> iolist_to_binary(iodata(arc_tree_array_ffi:to_list(settled(Pieces, 0)))).
 
 iodata([Block | Blocks]) when is_binary(Block) -> [Block | iodata(Blocks)];
 iodata([Block | Blocks]) -> [tuple_to_list(Block) | iodata(Blocks)];
@@ -61,54 +77,87 @@ iodata([]) -> [].
 
 %% returns the bytes at [Off, Off+Len) as {Binary, OffsetInBinary}. A range
 %% inside one piece or whole block returns that, so nothing is copied
-locate(Tree, Off, Len) when ?IN_BLOCK(Off) + Len =< 1 bsl ?BLOCK_BITS ->
+locate({At, Piece, _}, Off, Len)
+  when Off bsr ?PIECE_BITS =:= At, ?IN_PIECE(Off) + Len =< ?PIECE_SIZE ->
+    {Piece, ?IN_PIECE(Off)};
+locate({At, _, Tree}, Off, Len)
+  when ?IN_BLOCK(Off) + Len =< 1 bsl ?BLOCK_BITS,
+       (Off + Len =< At bsl ?PIECE_BITS orelse (At + 1) bsl ?PIECE_BITS =< Off) ->
     case ?BLOCK(Off, Tree) of
         Block when is_binary(Block) -> {Block, ?IN_BLOCK(Off)};
-        Block when ?IN_PIECE(Off) + Len =< 1 bsl ?PIECE_BITS ->
+        Block when ?IN_PIECE(Off) + Len =< ?PIECE_SIZE ->
             {element(?PIECE(Off), Block), ?IN_PIECE(Off)};
         Block -> {bytes(Block), ?IN_BLOCK(Off)}
     end;
-locate(Tree, Off, Len) -> {read_region(Tree, Off, Len), 0}.
+locate(Pieces, Off, Len) -> {iolist_to_binary(parts(Pieces, Off, Off + Len)), 0}.
 
-read_region(_, _, 0) -> <<>>;
-read_region(Tree, Off, Len) -> iolist_to_binary(parts(Tree, Off, Off + Len)).
+read_region({At, Piece, _}, Off, Len)
+  when Off bsr ?PIECE_BITS =:= At, ?IN_PIECE(Off) + Len =< ?PIECE_SIZE ->
+    binary_part(Piece, ?IN_PIECE(Off), Len);
+read_region(Pieces, Off, Len) -> iolist_to_binary(parts(Pieces, Off, Off + Len)).
 
+%% the last piece and each block are parts of their own
 parts(_, End, End) -> [];
-parts(Tree, Off, End) ->
-    Len = min(End - Off, (1 bsl ?BLOCK_BITS) - ?IN_BLOCK(Off)),
-    {Bin, At} = locate(Tree, Off, Len),
-    [binary:part(Bin, At, Len) | parts(Tree, Off + Len, End)].
+parts({At, _, _} = Pieces, Off, End) ->
+    Start = At bsl ?PIECE_BITS,
+    Stop = case Start + ?PIECE_SIZE of
+        _ when Off < Start -> min(Start, End);
+        After when Off < After -> min(After, End);
+        _ -> End
+    end,
+    Len = min(Stop - Off, (1 bsl ?BLOCK_BITS) - ?IN_BLOCK(Off)),
+    {Bin, From} = locate(Pieces, Off, Len),
+    [binary:part(Bin, From, Len) | parts(Pieces, Off + Len, End)].
 
+write_region(Pieces, Total, Off, Bin) when ?IN_PIECE(Off) + byte_size(Bin) =< ?PIECE_SIZE ->
+    update(Pieces, Total, Off, byte_size(Bin), fun(Old, At) -> spliced(Old, At, Bin) end);
+%% a few bytes across two pieces leave the block in pieces
+write_region(Pieces, Total, Off, Bin) when byte_size(Bin) =< ?PIECE_SIZE, ?TAKES_PIECES(Total) ->
+    Len = ?PIECE_SIZE - ?IN_PIECE(Off),
+    <<Part:Len/binary, Rest/binary>> = Bin,
+    write_region(write_region(Pieces, Total, Off, Part), Total, Off + Len, Rest);
 %% whole blocks of Bin go in as they are
-write_region(Tree, Total, Off, Bin) when byte_size(Bin) >= 1 bsl ?BLOCK_BITS ->
-    write_blocks(Tree, Total, Off, kept(Bin));
-write_region(Tree, Total, Off, Bin) -> write_blocks(Tree, Total, Off, Bin).
+write_region(Pieces, Total, Off, Bin) when byte_size(Bin) >= 1 bsl ?BLOCK_BITS ->
+    ?ALL_IN(write_blocks(settled(Pieces, Total), Total, Off, kept(Bin)));
+write_region(Pieces, Total, Off, Bin) ->
+    ?ALL_IN(write_blocks(settled(Pieces, Total), Total, Off, Bin)).
 
 write_blocks(Tree, _, _, <<>>) -> Tree;
 write_blocks(Tree, Total, Off, Bin) ->
     Len = min(byte_size(Bin), (1 bsl ?BLOCK_BITS) - ?IN_BLOCK(Off)),
     <<Part:Len/binary, Rest/binary>> = Bin,
-    Tree1 = case Len of
-        1 bsl ?BLOCK_BITS -> ?WITH_BLOCK(Off, Part, Tree);
-        _ -> update(Tree, Total, Off, Len, fun(Old, At) -> spliced(Old, At, Part) end)
+    Block = case Len of
+        1 bsl ?BLOCK_BITS -> Part;
+        _ -> spliced(bytes(?BLOCK(Off, Tree)), ?IN_BLOCK(Off), Part)
     end,
-    write_blocks(Tree1, Total, Off + Len, Rest).
+    write_blocks(?WITH_BLOCK(Off, Block, Tree), Total, Off + Len, Rest).
 
 spliced(Bin, At, Part) ->
-    After = At + byte_size(Part),
-    <<_:After/binary, Rest/binary>> = Bin,
-    <<Bin:At/binary, Part/binary, Rest/binary>>.
+    <<Bin:At/binary, Part/binary, (after_part(Bin, At + byte_size(Part)))/binary>>.
+
+-compile({inline, [after_part/2]}).
+after_part(Bin, After) -> binary_part(Bin, After, byte_size(Bin) - After).
 
 %% Write(Binary, OffsetInBinary) returns the whole binary with the element set
-update(Tree, Total, Off, Len, Write)
-  when ?TAKES_PIECES(Total), ?IN_PIECE(Off) + Len =< 1 bsl ?PIECE_BITS ->
-    Block = pieces(?BLOCK(Off, Tree)),
-    Piece = Write(element(?PIECE(Off), Block), ?IN_PIECE(Off)),
-    ?WITH_BLOCK(Off, setelement(?PIECE(Off), Block, Piece), Tree);
-update(Tree, _, Off, Len, Write) when ?IN_BLOCK(Off) + Len =< 1 bsl ?BLOCK_BITS ->
-    ?WITH_BLOCK(Off, Write(bytes(?BLOCK(Off, Tree)), ?IN_BLOCK(Off)), Tree);
-update(Tree, Total, Off, Len, Write) ->
-    write_region(Tree, Total, Off, Write(read_region(Tree, Off, Len), 0)).
+update(Pieces, Total, Off, Len, Write) when ?IN_PIECE(Off) + Len =< ?PIECE_SIZE ->
+    {At, Piece, Tree} = turned_to(Off, Pieces, Total),
+    {At, Write(Piece, ?IN_PIECE(Off)), Tree};
+update(Pieces, Total, Off, Len, Write) ->
+    write_region(Pieces, Total, Off, Write(read_region(Pieces, Off, Len), 0)).
+
+%% with the piece that Off is in as the last
+turned_to(Off, {At, _, _} = Pieces, _) when Off bsr ?PIECE_BITS =:= At -> Pieces;
+turned_to(Off, Pieces, Total) ->
+    Tree = settled(Pieces, Total),
+    {Off bsr ?PIECE_BITS, piece(Off, Tree), Tree}.
+
+piece(Off, Tree) ->
+    case ?BLOCK(Off, Tree) of
+        Block when is_binary(Block) ->
+            Start = ?IN_BLOCK(Off) band bnot (?PIECE_SIZE - 1),
+            binary_part(Block, Start, min(?PIECE_SIZE, byte_size(Block) - Start));
+        Block -> element(?PIECE(Off), Block)
+    end.
 
 -compile({inline, [size_bits/1]}).
 size_bits(int8_kind) -> 0;
@@ -129,7 +178,10 @@ element_at(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx)
     Off = Offset + (Idx bsl Size),
     case Storage of
         {bytes, Bin, _} when Offset + (Len bsl Size) =< byte_size(Bin) -> decode(Kind, Bin, Off);
-        {chunked, Tree, Total, _} when Offset + (Len bsl Size) =< Total ->
+        {chunked, {At, Piece, _}, Total, _}
+          when Off bsr ?PIECE_BITS =:= At, Offset + (Len bsl Size) =< Total ->
+            decode(Kind, Piece, ?IN_PIECE(Off));
+        {chunked, {_, _, Tree}, Total, _} when Offset + (Len bsl Size) =< Total ->
             case ?BLOCK(Off, Tree) of
                 Block when is_binary(Block) -> decode(Kind, Block, ?IN_BLOCK(Off));
                 Block -> decode(Kind, element(?PIECE(Off), Block), ?IN_PIECE(Off))
@@ -158,6 +210,25 @@ decode(float32_kind, Bin, Off) ->
         _ -> miss
     end.
 
+%% every element of a region that is all of a view, else miss
+numbers({num_kind, Kind}, Bin) ->
+    case Kind of
+        uint8_kind -> binary_to_list(Bin);
+        uint8_clamped_kind -> binary_to_list(Bin);
+        int8_kind -> [V || <<V:8/signed>> <= Bin];
+        uint16_kind -> [V || <<V:16/little>> <= Bin];
+        int16_kind -> [V || <<V:16/little-signed>> <= Bin];
+        uint32_kind -> [V || <<V:32/little>> <= Bin];
+        int32_kind -> [V || <<V:32/little-signed>> <= Bin];
+        float32_kind -> finite([V || <<V:32/float-little>> <= Bin], byte_size(Bin) bsr 2);
+        float64_kind -> finite([V || <<V:64/float-little>> <= Bin], byte_size(Bin) bsr 3)
+    end;
+numbers(_, _) -> miss.
+
+%% nan and the infinities do not match, so some are missing where there are any
+finite(Vs, Len) when length(Vs) =:= Len -> Vs;
+finite(_, _) -> miss.
+
 %% §10.4.5.18 likewise, for a finite number; the storage after, else miss
 with_element(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx, V)
   when is_integer(Offset), is_integer(Len), is_integer(Idx), 0 =< Idx, Idx < Len,
@@ -165,17 +236,26 @@ with_element(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx, V)
     Size = size_bits(Kind),
     Off = Offset + (Idx bsl Size),
     case Storage of
-        {chunked, Tree, Total, Max} when Offset + (Len bsl Size) =< Total ->
+        {chunked, {At, Piece, Tree}, Total, Max}
+          when Off bsr ?PIECE_BITS =:= At, Offset + (Len bsl Size) =< Total ->
+            Piece1 = encode(Kind, Piece, ?IN_PIECE(Off), 1 bsl Size, V),
+            {chunked, {At, Piece1, Tree}, Total, Max};
+        {chunked, {At, _, Tree}, Total, Max}
+          when Off bsr ?PIECE_BITS =:= -1 - At, Offset + (Len bsl Size) =< Total ->
+            Piece = encode(Kind, piece(Off, Tree), ?IN_PIECE(Off), 1 bsl Size, V),
+            {chunked, {-1 - At, Piece, Tree}, Total, Max};
+        {chunked, Pieces, Total, Max} when Offset + (Len bsl Size) =< Total ->
+            Tree = settled(Pieces, Total),
             Block = case ?BLOCK(Off, Tree) of
-                Whole when not ?TAKES_PIECES(Total) ->
+                Whole when is_binary(Whole), not ?TAKES_PIECES(Total) ->
                     encode(Kind, Whole, ?IN_BLOCK(Off), 1 bsl Size, V);
                 Held ->
-                    Pieces = pieces(Held),
-                    At = ?PIECE(Off),
-                    Piece = encode(Kind, element(At, Pieces), ?IN_PIECE(Off), 1 bsl Size, V),
-                    setelement(At, Pieces, Piece)
+                    Parts = pieces(Held),
+                    N = ?PIECE(Off),
+                    setelement(N, Parts,
+                               encode(Kind, element(N, Parts), ?IN_PIECE(Off), 1 bsl Size, V))
             end,
-            {chunked, ?WITH_BLOCK(Off, Block, Tree), Total, Max};
+            {chunked, ?ALL_IN(?WITH_BLOCK(Off, Block, Tree), Off), Total, Max};
         {bytes, Bin, Max} when byte_size(Bin) =< 64, Offset + (Len bsl Size) =< byte_size(Bin) ->
             {bytes, encode(Kind, Bin, Off, 1 bsl Size, V), Max};
         _ -> miss
@@ -185,8 +265,7 @@ with_element(_, _, _, _, _, _) -> miss.
 %% sizing the first segment keeps this from being an append, which would
 %% allocate room to grow
 encode(Kind, Bin, Off, Size, V) ->
-    After = Off + Size,
-    <<_:After/binary, Rest/binary>> = Bin,
+    Rest = after_part(Bin, Off + Size),
     case Kind of
         float64_kind -> <<Bin:Off/binary, V:64/float-little, Rest/binary>>;
         float32_kind -> <<Bin:Off/binary, (float(V)):32/float-little, Rest/binary>>;
