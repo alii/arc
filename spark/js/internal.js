@@ -6,7 +6,9 @@
 // of node's native side
 
 const loop = require("spark:loop");
+const options = require("spark:options");
 const { kind, promiseDetails, proxyDetails, previewEntries, onlyIndices } = native;
+const { getOptionValue } = options;
 
 // loads a module the embedder may not have passed, or gives undefined
 function optional(specifier) {
@@ -502,6 +504,7 @@ const bindings = {
         Object.prototype.propertyIsEnumerable.call(object, key),
       );
     },
+    parseEnv: options.parseEnv,
     getPromiseDetails: (promise) => promiseDetails(promise),
     getProxyDetails(proxy, both = true) {
       const details = proxyDetails(proxy);
@@ -646,6 +649,7 @@ const bindings = {
   }),
   config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
   icu: () => ({}),
+  options: () => options.binding,
   messaging: () => ({
     get DOMException() {
       return optional("spark:domexception")?.DOMException;
@@ -788,7 +792,7 @@ function missing(error) {
 
 // a port may answer a name by asking here again, so we don't ask it twice for
 // the same name
-const asking = new Set();
+const asking = { __proto__: null };
 
 function fromFiles(id) {
   for (let i = fileLoaders.length - 1; i >= 0; i--) {
@@ -802,15 +806,15 @@ function fromFiles(id) {
 }
 
 function fromHolder(id) {
-  const holder = holders.get(id);
-  if (holder === undefined || asking.has(id) || !loop.modules.has(holder)) {
+  const holder = holders[id];
+  if (holder === undefined || id in asking || !loop.modules.has(holder)) {
     return undefined;
   }
-  asking.add(id);
+  asking[id] = true;
   try {
     loop.modules.load(holder);
   } finally {
-    asking.delete(id);
+    delete asking[id];
   }
   return fromFiles(id);
 }
@@ -825,14 +829,14 @@ function loadAnywhere(id) {
   }
   for (let i = standInLoaders.length - 1; i >= 0; i--) {
     const key = `${i}:${id}`;
-    if (asking.has(key)) continue;
-    asking.add(key);
+    if (key in asking) continue;
+    asking[key] = true;
     try {
       return standInLoaders[i](id);
     } catch (error) {
       if (!missing(error)) throw error;
     } finally {
-      asking.delete(key);
+      delete asking[key];
     }
   }
   if (!id.startsWith("internal/")) {
@@ -843,91 +847,93 @@ function loadAnywhere(id) {
 }
 
 // which builtin holds each of node's files, for the ones that haven't loaded
-const holders = new Map(
-  Object.entries({
-    "node:assert": ["assert", "internal/assert/assertion_error", "internal/assert/utils"],
-    "node:child_process": [
-      "internal/child_process", "internal/child_process/serialization",
-      "internal/socket_list",
-    ],
-    "node:cluster": [
-      "internal/cluster/child", "internal/cluster/primary",
-      "internal/cluster/round_robin_handle", "internal/cluster/shared_handle",
-      "internal/cluster/utils", "internal/cluster/worker",
-    ],
-    "node:dgram": ["internal/dgram"],
-    "node:dns": [
-      "internal/dns/callback_resolver", "internal/dns/promises",
-      "internal/dns/utils",
-    ],
-    "node:net": ["internal/net", "internal/stream_base_commons"],
-    "node:readline": [
-      "internal/readline/callbacks", "internal/readline/emitKeypressEvents",
-      "internal/readline/interface", "internal/readline/promises",
-      "internal/readline/utils", "internal/repl/history",
-    ],
-    "node:console": [
-      "console", "internal/cli_table", "internal/console/constructor",
-      "internal/console/global",
-    ],
-    "node:events": [
-      "events", "internal/events/abort_listener", "internal/events/symbols",
-      "internal/fixed_queue",
-    ],
-    "node:fs": [
-      "fs", "internal/fs/cp/cp", "internal/fs/dir", "internal/fs/glob",
-      "internal/fs/promises", "internal/fs/read/context",
-      "internal/fs/recursive_watch", "internal/fs/rimraf",
-      "internal/fs/streams", "internal/fs/sync_write_stream",
-      "internal/fs/utils", "internal/fs/watchers",
-    ],
-    "node:module": [
-      "internal/modules/cjs/loader", "internal/modules/customization_hooks",
-      "internal/modules/esm/get_format", "internal/modules/esm/resolve",
-      "internal/modules/helpers", "internal/modules/package_json_reader",
-      "internal/modules/package_map",
-    ],
-    "node:process": ["internal/process/per_thread", "internal/process/warning"],
-    "node:stream": [
-      "stream", "stream/consumers", "stream/promises",
-      ...[
-        "compose", "destroy", "duplex", "duplexify", "duplexpair", "from",
-        "lazy_transform", "legacy", "operators", "passthrough", "pipeline",
-        "readable", "state", "transform", "utils", "writable",
-      ].map((name) => `internal/streams/${name}`),
-    ],
-    "node:stream/web": [
-      "stream/web",
-      ...[
-        "adapters", "compression", "encoding", "queuingstrategies",
-        "readablestream", "transfer", "transformstream", "util",
-        "writablestream",
-      ].map((name) => `internal/webstreams/${name}`),
-    ],
-    "node:timers": [
-      "timers", "timers/promises", "internal/timers", "internal/linkedlist",
-      "internal/priority_queue",
-    ],
-    "node:url": ["internal/url"],
-    "node:util": [
-      "util", "internal/assert/myers_diff", "internal/mime",
-      "internal/util/comparisons", "internal/util/debounce",
-      "internal/util/diff", "internal/util/parse_args/parse_args",
-      "internal/util/parse_args/utils", "internal/util/throttle",
-    ],
-    "node:worker_threads": ["internal/worker/io"],
-    "node:crypto": [
-      "crypto", "internal/crypto/hash", "internal/crypto/hashnames",
-      "internal/crypto/random", "internal/crypto/util",
-    ],
-    "node:zlib": ["zlib"],
-    "spark:blob": ["blob", "internal/blob", "internal/file"],
-    "spark:dom_events": ["internal/abort_controller", "internal/event_target"],
-  }).flatMap(([holder, ids]) => ids.map((id) => [id, holder])),
-);
+const holders = { __proto__: null };
+for (const [holder, ids] of Object.entries({
+  "node:assert": ["assert", "internal/assert/assertion_error", "internal/assert/utils"],
+  "node:child_process": [
+    "internal/child_process", "internal/child_process/serialization",
+    "internal/socket_list",
+  ],
+  "node:cluster": [
+    "internal/cluster/child", "internal/cluster/primary",
+    "internal/cluster/round_robin_handle", "internal/cluster/shared_handle",
+    "internal/cluster/utils", "internal/cluster/worker",
+  ],
+  "node:dgram": ["internal/dgram"],
+  "node:dns": [
+    "internal/dns/callback_resolver", "internal/dns/promises",
+    "internal/dns/utils",
+  ],
+  "node:net": ["internal/net", "internal/stream_base_commons"],
+  "node:readline": [
+    "internal/readline/callbacks", "internal/readline/emitKeypressEvents",
+    "internal/readline/interface", "internal/readline/promises",
+    "internal/readline/utils", "internal/repl/history",
+  ],
+  "node:console": [
+    "console", "internal/cli_table", "internal/console/constructor",
+    "internal/console/global",
+  ],
+  "node:events": [
+    "events", "internal/events/abort_listener", "internal/events/symbols",
+    "internal/fixed_queue",
+  ],
+  "node:fs": [
+    "fs", "internal/fs/cp/cp", "internal/fs/dir", "internal/fs/glob",
+    "internal/fs/promises", "internal/fs/read/context",
+    "internal/fs/recursive_watch", "internal/fs/rimraf",
+    "internal/fs/streams", "internal/fs/sync_write_stream",
+    "internal/fs/utils", "internal/fs/watchers",
+  ],
+  "node:module": [
+    "internal/modules/cjs/loader", "internal/modules/customization_hooks",
+    "internal/modules/esm/get_format", "internal/modules/esm/resolve",
+    "internal/modules/helpers", "internal/modules/package_json_reader",
+    "internal/modules/package_map",
+  ],
+  "node:process": ["internal/process/per_thread", "internal/process/warning"],
+  "node:stream": [
+    "stream", "stream/consumers", "stream/promises",
+    ...[
+      "compose", "destroy", "duplex", "duplexify", "duplexpair", "from",
+      "lazy_transform", "legacy", "operators", "passthrough", "pipeline",
+      "readable", "state", "transform", "utils", "writable",
+    ].map((name) => `internal/streams/${name}`),
+  ],
+  "node:stream/web": [
+    "stream/web",
+    ...[
+      "adapters", "compression", "encoding", "queuingstrategies",
+      "readablestream", "transfer", "transformstream", "util",
+      "writablestream",
+    ].map((name) => `internal/webstreams/${name}`),
+  ],
+  "node:timers": [
+    "timers", "timers/promises", "internal/timers", "internal/linkedlist",
+    "internal/priority_queue",
+  ],
+  "node:url": ["internal/url"],
+  "node:util": [
+    "util", "internal/assert/myers_diff", "internal/mime",
+    "internal/util/comparisons", "internal/util/debounce",
+    "internal/util/diff", "internal/util/parse_args/parse_args",
+    "internal/util/parse_args/utils", "internal/util/throttle",
+  ],
+  "node:worker_threads": ["internal/worker/io"],
+  "node:crypto": [
+    "crypto", "internal/crypto/hash", "internal/crypto/hashnames",
+    "internal/crypto/random", "internal/crypto/util",
+  ],
+  "node:zlib": ["zlib"],
+  "spark:blob": ["blob", "internal/blob", "internal/file"],
+  "spark:dom_events": ["internal/abort_controller", "internal/event_target"],
+  "spark:permission": ["internal/process/permission"],
+})) {
+  for (const id of ids) holders[id] = holder;
+}
 
 const handleKinds = ["TCP", "TTY", "UDP", "FILE", "PIPE", "UNKNOWN"];
-const madeBindings = new Map();
+const madeBindings = { __proto__: null };
 
 // the builtins that add the bindings a test can ask for first
 const bindingHomes = {
@@ -949,8 +955,22 @@ const bindingHomes = {
   worker: "node:worker_threads",
 };
 
+// the bindings that ask node's permission model first, where a program has that
+const guardedBindings = new Set([
+  "blob", "cares_wrap", "fs", "fs_dir", "fs_event_wrap", "modules", "pipe_wrap", "process_methods",
+  "process_wrap", "spawn_sync", "tcp_wrap", "udp_wrap",
+]);
+
+const permissionModel = () =>
+  getOptionValue("--permission") || getOptionValue("--permission-audit")
+    ? loop.modules.load("spark:permission")
+    : undefined;
+
+// what stands in for internal/process/permission until something needs the real one
+const allAllowed = { isEnabled: () => false, isAuditMode: () => false, has: () => true };
+
 function internalBinding(name) {
-  if (madeBindings.has(name)) return madeBindings.get(name);
+  if (name in madeBindings) return madeBindings[name];
   const home = bindingHomes[name];
   if (!(name in bindings) && loop.modules.has(home)) loop.modules.load(home);
   if (!(name in bindings)) {
@@ -958,10 +978,29 @@ function internalBinding(name) {
     error.code = "ERR_INVALID_MODULE";
     throw error;
   }
-  const made = bindings[name]();
-  madeBindings.set(name, made);
+  let made = bindings[name]();
+  if (guardedBindings.has(name)) made = permissionModel()?.guard(name, made) ?? made;
+  madeBindings[name] = made;
   return made;
 }
+
+options.setHome({
+  get process() {
+    const real = optional("node:process");
+    return {
+      env: real?.env ?? {},
+      argv: real?.argv ?? [],
+      execArgv: real?.execArgv ?? [],
+      versions: real?.versions ?? {},
+      cwd: () => real?.cwd?.() ?? "/",
+    };
+  },
+  decode: (bytes) => require("node:buffer").Buffer.from(bytes).utf8Slice(),
+  messageOf(code) {
+    for (const [name, message] of uvErrors.values()) if (name === code) return message;
+    return code;
+  },
+});
 
 // the `process` the files see, built on the real one if it was passed
 let seenProcess;
@@ -1044,8 +1083,10 @@ const shims = {
   },
   "internal/options": () => ({
     getOptionValue,
-    getEmbedderOptions: () => ({}),
-    getOptionsAsFlagsFromBinding,
+    getCLIOptionsInfo: options.binding.getCLIOptionsInfo,
+    getEmbedderOptions: options.binding.getEmbedderOptions,
+    getOptionsAsFlagsFromBinding: options.binding.getOptionsAsFlags,
+    parseNodeOptionsEnvVar: options.binding.parseNodeOptionsEnvVar,
     refreshOptions() {},
     getAllowUnauthorized: () =>
       processForFiles().env.NODE_TLS_REJECT_UNAUTHORIZED === "0",
@@ -1136,139 +1177,6 @@ const shims = {
     },
   }),
 };
-
-// node's command line options that aren't plain switches that start off
-const optionDefaults = {
-  __proto__: null,
-  "--eval": null,
-  "--stack-trace-limit": 10,
-  "--max-http-header-size": 16384,
-  "--network-family-autoselection-attempt-timeout": 500,
-  "--secure-heap": 0,
-  "--secure-heap-min": 2,
-  "--heapsnapshot-near-heap-limit": 0,
-  "--test-concurrency": 0,
-  "--test-timeout": 0,
-  "--test-random-seed": 0,
-  "--test-coverage-lines": 0,
-  "--test-coverage-branches": 0,
-  "--test-coverage-functions": 0,
-  "--test-isolation": "process",
-  "--watch-kill-signal": "SIGTERM",
-  "--tls-cipher-list": [
-    "TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256",
-    "TLS_AES_128_GCM_SHA256", "ECDHE-RSA-AES128-GCM-SHA256",
-    "ECDHE-ECDSA-AES128-GCM-SHA256", "ECDHE-RSA-AES256-GCM-SHA384",
-    "ECDHE-ECDSA-AES256-GCM-SHA384", "DHE-RSA-AES128-GCM-SHA256",
-    "ECDHE-RSA-AES128-SHA256", "DHE-RSA-AES128-SHA256",
-    "ECDHE-RSA-AES256-SHA384", "DHE-RSA-AES256-SHA384",
-    "ECDHE-RSA-AES256-SHA256", "DHE-RSA-AES256-SHA256", "HIGH", "!aNULL",
-    "!eNULL", "!EXPORT", "!DES", "!RC4", "!MD5", "!PSK", "!SRP", "!CAMELLIA",
-  ].join(":"),
-};
-for (const name of [
-  "addons", "async-context-frame", "deprecation", "experimental-detect-module",
-  "experimental-global-navigator", "experimental-repl-await",
-  "experimental-websocket",
-  "global-search-paths", "network-family-autoselection", "require-module",
-  "warnings",
-]) {
-  optionDefaults[`--${name}`] = true;
-}
-for (const name of [
-  "diagnostic-dir", "disable-proto", "dns-result-order",
-  "experimental-config-file", "experimental-package-map",
-  "heapsnapshot-signal", "icu-data-dir", "input-type", "localstorage-file",
-  "openssl-config", "redirect-warnings", "report-dir", "report-filename",
-  "test-global-setup", "test-rerun-failures", "test-shard", "title",
-  "tls-keylog", "trace-event-categories", "trace-require-module",
-  "unhandled-rejections", "vfs-load",
-]) {
-  optionDefaults[`--${name}`] = "";
-}
-for (const name of [
-  "conditions", "disable-warning", "env-file", "env-file-if-exists",
-  "experimental-loader", "experimental-test-tag-filter", "import", "require", "security-revert",
-  "test-coverage-exclude", "test-coverage-include", "test-name-pattern",
-  "test-reporter", "test-reporter-destination", "test-skip-pattern",
-  "watch-path",
-]) {
-  optionDefaults[`--${name}`] = [];
-}
-
-const optionAliases = {
-  __proto__: null,
-  "-C": "--conditions",
-  "-c": "--check",
-  "-e": "--eval",
-  "-p": "--print",
-  "-r": "--require",
-  "-v": "--version",
-  "--es-module-specifier-resolution": "--experimental-specifier-resolution",
-  "--experimental-require-module": "--require-module",
-  "--experimental-test-isolation": "--test-isolation",
-  "--loader": "--experimental-loader",
-};
-
-// reads options as node's own parser does
-function parseOptions(args) {
-  const values = { __proto__: null };
-  for (let i = 0; i < args.length; i++) {
-    let name = args[i];
-    let value;
-    const equals = name.startsWith("--") ? name.indexOf("=") : -1;
-    if (equals !== -1) {
-      value = name.slice(equals + 1);
-      name = name.slice(0, equals);
-    }
-    if (name.startsWith("--")) name = "--" + name.slice(2).replaceAll("_", "-");
-    name = optionAliases[name] ?? name;
-    if (name === "-pe" || (name === "--print" && /^[^-]/.test(args[i + 1] ?? ""))) {
-      values["--print"] = true;
-      name = "--eval";
-    }
-    if (name.startsWith("--no-")) {
-      const turnedOff = "--" + name.slice(5);
-      values[optionAliases[turnedOff] ?? turnedOff] = false;
-      continue;
-    }
-    const initial = optionDefaults[name];
-    if (initial === undefined || typeof initial === "boolean") {
-      values[name] = true;
-      continue;
-    }
-    value ??= args[++i] ?? "";
-    if (Array.isArray(initial)) {
-      (values[name] ??= []).push(value);
-    } else {
-      values[name] = typeof initial === "number" ? Number(value) : value;
-    }
-  }
-  return values;
-}
-
-let givenOptions;
-
-// the options that were given, as they'd be written on a command line
-function getOptionsAsFlagsFromBinding() {
-  getOptionValue("--test");
-  return Object.entries(givenOptions).flatMap(([name, value]) => {
-    if (value === true) return [name];
-    if (value === false) return ["--no-" + name.slice(2)];
-    return [value].flat().map((item) => `${name}=${item}`);
-  });
-}
-
-function getOptionValue(name) {
-  if (givenOptions === undefined) {
-    const real = optional("node:process");
-    const fromEnv = real?.env?.NODE_OPTIONS?.match(/\S+/g) ?? [];
-    givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
-  }
-  if (name.startsWith("--no-")) return !getOptionValue("--" + name.slice(5));
-  if (name === "[has_test_random_seed]") return "--test-random-seed" in givenOptions;
-  return givenOptions[name] ?? optionDefaults[name] ?? false;
-}
 
 const files = {
   "internal/errors": function (module, exports, require, process, primordials, internalBinding) {
@@ -8782,14 +8690,15 @@ const files = {
   },
 };
 
-const loaded = new Map();
+// not a Map, whose methods a program can change
+const loaded = { __proto__: null };
 
 // returns a module this file holds, looked up by its node name
 function own(name) {
-  if (loaded.has(name)) return loaded.get(name).exports;
+  if (name in loaded) return loaded[name].exports;
   if (Object.hasOwn(shims, name)) {
     const made = { exports: shims[name]() };
-    loaded.set(name, made);
+    loaded[name] = made;
     return made.exports;
   }
   if (!Object.hasOwn(files, name)) {
@@ -8797,9 +8706,9 @@ function own(name) {
   }
   // loading process can ask for this same file
   const process = shims.process();
-  if (loaded.has(name)) return loaded.get(name).exports;
+  if (name in loaded) return loaded[name].exports;
   const made = { exports: {} };
-  loaded.set(name, made);
+  loaded[name] = made;
   files[name](
     made,
     made.exports,
@@ -8825,7 +8734,7 @@ function shared(name) {
 // then the fallback
 function load(name) {
   if (
-    loaded.has(name) ||
+    name in loaded ||
     Object.hasOwn(shims, name) ||
     Object.hasOwn(files, name) ||
     shims.fallback === undefined
@@ -8839,23 +8748,23 @@ function load(name) {
 // then `files`, then the public modules the port's own `require` reaches, then
 // whatever other ports hold
 function port(require, files, standIns = {}) {
-  const loaded = new Map();
+  const loaded = { __proto__: null };
 
   function own(name) {
-    if (loaded.has(name)) return loaded.get(name).exports;
+    if (name in loaded) return loaded[name].exports;
     if (Object.hasOwn(standIns, name)) {
       const made = { exports: undefined };
       made.exports = standIns[name](name);
-      loaded.set(name, made);
+      loaded[name] = made;
       return made.exports;
     }
     if (!Object.hasOwn(files, name)) {
       throw new Error("no module " + name + " in this port");
     }
     const process = processForFiles();
-    if (loaded.has(name)) return loaded.get(name).exports;
+    if (name in loaded) return loaded[name].exports;
     const made = { exports: {} };
-    loaded.set(name, made);
+    loaded[name] = made;
     try {
       files[name](
         made,
@@ -8866,7 +8775,7 @@ function port(require, files, standIns = {}) {
         internalBinding,
       );
     } catch (error) {
-      loaded.delete(name);
+      delete loaded[name];
       throw error;
     }
     return made.exports;
@@ -8900,7 +8809,7 @@ function within(require, specifier) {
 }
 
 function addBinding(name, make) {
-  madeBindings.delete(name);
+  delete madeBindings[name];
   bindings[name] = make;
 }
 
@@ -8917,5 +8826,11 @@ module.exports = {
   primordials,
   internalBinding,
   errnoOf,
+  getOptionValue,
+  get permission() {
+    return permissionModel();
+  },
+  processPermission: () => permissionModel()?.forProcess ?? allAllowed,
+  options,
   process: processForFiles,
 };

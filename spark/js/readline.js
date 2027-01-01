@@ -3121,7 +3121,7 @@ const load = internal.port(require, {
     };
   },
 }, {
-  "internal/process/permission": () => ({ isEnabled: () => false }),
+  "internal/process/permission": internal.processPermission,
 });
 
 module.exports = load("readline");

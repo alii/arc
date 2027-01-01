@@ -34,12 +34,14 @@ import spark/fs
 import spark/global
 import spark/handles
 import spark/minimatch
+import spark/modes
 import spark/module
 import spark/module_wrap
 import spark/net
 import spark/os
 import spark/path
 import spark/perf_hooks
+import spark/permission
 import spark/platform.{type Platform}
 import spark/process
 import spark/punycode
@@ -95,6 +97,8 @@ pub fn builtins() -> List(Builtin(Nil)) {
     stream.consumers_builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
+    permission.builtin(),
+    modes.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
     blob.builtin(),

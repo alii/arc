@@ -37,6 +37,7 @@ import spark/inspect_natives
 import spark/io.{type Answer, type Failure, type Io, type ReplySlip, Failure}
 import spark/js
 import spark/natives
+import spark/node_options
 
 /// an engine plus a registry of builtin modules
 ///
@@ -93,7 +94,9 @@ pub type Next {
 
 const runtime_specifier = "spark:runtime"
 
-const core_specifiers = ["spark:loop", "spark:errors", "spark:internal"]
+const core_specifiers = [
+  "spark:loop", "spark:errors", "spark:internal", "spark:options",
+]
 
 /// an engine with spark's own js compiled into it and none of it run
 ///
@@ -112,6 +115,7 @@ pub opaque type Compiled(host) {
 const shipped_sources = [
   #("spark:errors", js.errors),
   #("spark:internal", js.internal),
+  #("spark:options", js.node_options),
   #("node:async_hooks", js.async_hooks),
   #("node:timers", js.timers),
   #("node:timers/promises", js.timers_promises),
@@ -140,6 +144,8 @@ const shipped_sources = [
   #("node:stream/consumers", js.stream_consumers),
   #("spark:structured_clone", js.structured_clone),
   #("node:zlib", js.zlib),
+  #("spark:permission", js.permission),
+  #("spark:modes", js.modes),
   #("node:util/types", js.util_types),
   #("node:tty", js.tty),
   #("node:tls", js.tls),
@@ -311,6 +317,7 @@ pub fn start_compiled(
   }
   use rt <- result.try(register(rt, errors_builtin(), True))
   use rt <- result.try(register(rt, internal_builtin(), True))
+  use rt <- result.try(register(rt, node_options.builtin(), True))
   use rt <- result.try(
     list.try_fold(builtins, rt, fn(rt, builtin) { register(rt, builtin, False) }),
   )
@@ -343,7 +350,7 @@ fn internal_builtin() -> Builtin(host) {
         natives.kind_of(io),
       ])
     },
-    dependencies: ["spark:loop"],
+    dependencies: ["spark:loop", "spark:options"],
     optional: [
       "node:process", "node:buffer", "node:path", "node:url", "node:os",
       "node:vm", "spark:dom_events", "spark:domexception", "spark:minimatch",

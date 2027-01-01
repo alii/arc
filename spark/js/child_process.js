@@ -2215,7 +2215,7 @@ const load = internal.port(require, {
   },
 }, {
   "_http_common": () => ({ freeParser() {}, HTTPParser: class HTTPParser {} }),
-  "internal/process/permission": () => ({ isEnabled: () => false, has: () => true }),
+  "internal/process/permission": internal.processPermission,
 });
 
 module.exports = load("child_process");

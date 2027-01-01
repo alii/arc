@@ -9,6 +9,7 @@
 const { AbortController } = require("spark:dom_events");
 const { TextEncoder, TextDecoder } = require("spark:encoding");
 const blobs = require("spark:blob");
+const internal = require("spark:internal");
 const { Blob, File } = blobs;
 const { URL, URLSearchParams } = require("node:url");
 const { isDisturbed } = require("node:stream");
@@ -1556,6 +1557,10 @@ async function fetched(request) {
     if (url.protocol === "data:") return dataResponse(url);
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       throw failed("unknown scheme");
+    }
+    const refused = internal.permission?.denied("net", url.hostname);
+    if (refused !== undefined) {
+      throw refused;
     }
     if (url.port !== "" && BAD_PORTS.has(Number(url.port))) throw failed("bad port");
 

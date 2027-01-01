@@ -5,7 +5,8 @@ pub fn bootstrap() -> String {
   \"use strict\";
 
   const compile = Function;
-  const registry = new Map();
+  // not a Map, whose methods a program can change
+  const registry = { __proto__: null };
   const sources = [];
 
   const ticks = [];
@@ -37,13 +38,13 @@ pub fn bootstrap() -> String {
     resources: () => sources.flatMap((source) => source.resources?.() ?? []),
     // the modules scripts can require, for node:module and process
     modules: {
-      names: () => [...registry.keys()].filter((name) => !registry.get(name).hidden),
+      names: () => Object.keys(registry).filter((name) => !registry[name].hidden),
       find(specifier) {
         const name = lookup(specifier);
-        return name === undefined || registry.get(name).hidden ? undefined : name;
+        return name === undefined || registry[name].hidden ? undefined : name;
       },
       load: (name) => load(name),
-      has: (name) => registry.has(name),
+      has: (name) => name in registry,
     },
   };
 
@@ -56,25 +57,25 @@ pub fn bootstrap() -> String {
     return true;
   }
 
-  registry.set(\"spark:loop\", { hidden: true, module: { exports: loop } });
+  registry[\"spark:loop\"] = { hidden: true, module: { exports: loop } };
 
   // factory is the compiled source, if the embedder compiled it ahead of time.
   // Then there is no source
   function register(specifier, source, native, dependencies, hidden, factory) {
-    registry.set(specifier, {
+    registry[specifier] = {
       source,
       factory,
       native,
       dependencies,
       hidden,
       module: undefined,
-    });
+    };
   }
 
   function lookup(specifier) {
-    if (registry.has(specifier)) return specifier;
+    if (specifier in registry) return specifier;
     const prefixed = \"node:\" + specifier;
-    if (registry.has(prefixed)) return prefixed;
+    if (prefixed in registry) return prefixed;
     return undefined;
   }
 
@@ -85,7 +86,7 @@ pub fn bootstrap() -> String {
   }
 
   function load(name) {
-    const entry = registry.get(name);
+    const entry = registry[name];
     if (entry.module !== undefined) return entry.module.exports;
     const module = { exports: {} };
     entry.module = module;
@@ -109,7 +110,7 @@ pub fn bootstrap() -> String {
   // the require that scripts get
   function require(specifier) {
     const name = lookup(String(specifier));
-    if (name === undefined || registry.get(name).hidden) {
+    if (name === undefined || registry[name].hidden) {
       throw notFound(specifier);
     }
     return load(name);
@@ -132,7 +133,7 @@ pub fn bootstrap() -> String {
   }
 
   function runCommonJs(filename, dirname, source) {
-    if (registry.has(\"node:module\")) {
+    if (\"node:module\" in registry) {
       load(\"node:module\");
       return loop.runSource(filename, source);
     }
@@ -254,7 +255,7 @@ pub fn bootstrap() -> String {
   // reports whatever `error` says these left untaken, then calls `die`
   function withProcess(ask) {
     return function (...args) {
-      if (registry.has(\"node:process\")) load(\"node:process\");
+      if (\"node:process\" in registry) load(\"node:process\");
       return ask(...args);
     };
   }
@@ -711,7 +712,9 @@ pub fn internal() -> String {
 // of node's native side
 
 const loop = require(\"spark:loop\");
+const options = require(\"spark:options\");
 const { kind, promiseDetails, proxyDetails, previewEntries, onlyIndices } = native;
+const { getOptionValue } = options;
 
 // loads a module the embedder may not have passed, or gives undefined
 function optional(specifier) {
@@ -1207,6 +1210,7 @@ const bindings = {
         Object.prototype.propertyIsEnumerable.call(object, key),
       );
     },
+    parseEnv: options.parseEnv,
     getPromiseDetails: (promise) => promiseDetails(promise),
     getProxyDetails(proxy, both = true) {
       const details = proxyDetails(proxy);
@@ -1351,6 +1355,7 @@ const bindings = {
   }),
   config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
   icu: () => ({}),
+  options: () => options.binding,
   messaging: () => ({
     get DOMException() {
       return optional(\"spark:domexception\")?.DOMException;
@@ -1493,7 +1498,7 @@ function missing(error) {
 
 // a port may answer a name by asking here again, so we don't ask it twice for
 // the same name
-const asking = new Set();
+const asking = { __proto__: null };
 
 function fromFiles(id) {
   for (let i = fileLoaders.length - 1; i >= 0; i--) {
@@ -1507,15 +1512,15 @@ function fromFiles(id) {
 }
 
 function fromHolder(id) {
-  const holder = holders.get(id);
-  if (holder === undefined || asking.has(id) || !loop.modules.has(holder)) {
+  const holder = holders[id];
+  if (holder === undefined || id in asking || !loop.modules.has(holder)) {
     return undefined;
   }
-  asking.add(id);
+  asking[id] = true;
   try {
     loop.modules.load(holder);
   } finally {
-    asking.delete(id);
+    delete asking[id];
   }
   return fromFiles(id);
 }
@@ -1530,14 +1535,14 @@ function loadAnywhere(id) {
   }
   for (let i = standInLoaders.length - 1; i >= 0; i--) {
     const key = `${i}:${id}`;
-    if (asking.has(key)) continue;
-    asking.add(key);
+    if (key in asking) continue;
+    asking[key] = true;
     try {
       return standInLoaders[i](id);
     } catch (error) {
       if (!missing(error)) throw error;
     } finally {
-      asking.delete(key);
+      delete asking[key];
     }
   }
   if (!id.startsWith(\"internal/\")) {
@@ -1548,91 +1553,93 @@ function loadAnywhere(id) {
 }
 
 // which builtin holds each of node's files, for the ones that haven't loaded
-const holders = new Map(
-  Object.entries({
-    \"node:assert\": [\"assert\", \"internal/assert/assertion_error\", \"internal/assert/utils\"],
-    \"node:child_process\": [
-      \"internal/child_process\", \"internal/child_process/serialization\",
-      \"internal/socket_list\",
-    ],
-    \"node:cluster\": [
-      \"internal/cluster/child\", \"internal/cluster/primary\",
-      \"internal/cluster/round_robin_handle\", \"internal/cluster/shared_handle\",
-      \"internal/cluster/utils\", \"internal/cluster/worker\",
-    ],
-    \"node:dgram\": [\"internal/dgram\"],
-    \"node:dns\": [
-      \"internal/dns/callback_resolver\", \"internal/dns/promises\",
-      \"internal/dns/utils\",
-    ],
-    \"node:net\": [\"internal/net\", \"internal/stream_base_commons\"],
-    \"node:readline\": [
-      \"internal/readline/callbacks\", \"internal/readline/emitKeypressEvents\",
-      \"internal/readline/interface\", \"internal/readline/promises\",
-      \"internal/readline/utils\", \"internal/repl/history\",
-    ],
-    \"node:console\": [
-      \"console\", \"internal/cli_table\", \"internal/console/constructor\",
-      \"internal/console/global\",
-    ],
-    \"node:events\": [
-      \"events\", \"internal/events/abort_listener\", \"internal/events/symbols\",
-      \"internal/fixed_queue\",
-    ],
-    \"node:fs\": [
-      \"fs\", \"internal/fs/cp/cp\", \"internal/fs/dir\", \"internal/fs/glob\",
-      \"internal/fs/promises\", \"internal/fs/read/context\",
-      \"internal/fs/recursive_watch\", \"internal/fs/rimraf\",
-      \"internal/fs/streams\", \"internal/fs/sync_write_stream\",
-      \"internal/fs/utils\", \"internal/fs/watchers\",
-    ],
-    \"node:module\": [
-      \"internal/modules/cjs/loader\", \"internal/modules/customization_hooks\",
-      \"internal/modules/esm/get_format\", \"internal/modules/esm/resolve\",
-      \"internal/modules/helpers\", \"internal/modules/package_json_reader\",
-      \"internal/modules/package_map\",
-    ],
-    \"node:process\": [\"internal/process/per_thread\", \"internal/process/warning\"],
-    \"node:stream\": [
-      \"stream\", \"stream/consumers\", \"stream/promises\",
-      ...[
-        \"compose\", \"destroy\", \"duplex\", \"duplexify\", \"duplexpair\", \"from\",
-        \"lazy_transform\", \"legacy\", \"operators\", \"passthrough\", \"pipeline\",
-        \"readable\", \"state\", \"transform\", \"utils\", \"writable\",
-      ].map((name) => `internal/streams/${name}`),
-    ],
-    \"node:stream/web\": [
-      \"stream/web\",
-      ...[
-        \"adapters\", \"compression\", \"encoding\", \"queuingstrategies\",
-        \"readablestream\", \"transfer\", \"transformstream\", \"util\",
-        \"writablestream\",
-      ].map((name) => `internal/webstreams/${name}`),
-    ],
-    \"node:timers\": [
-      \"timers\", \"timers/promises\", \"internal/timers\", \"internal/linkedlist\",
-      \"internal/priority_queue\",
-    ],
-    \"node:url\": [\"internal/url\"],
-    \"node:util\": [
-      \"util\", \"internal/assert/myers_diff\", \"internal/mime\",
-      \"internal/util/comparisons\", \"internal/util/debounce\",
-      \"internal/util/diff\", \"internal/util/parse_args/parse_args\",
-      \"internal/util/parse_args/utils\", \"internal/util/throttle\",
-    ],
-    \"node:worker_threads\": [\"internal/worker/io\"],
-    \"node:crypto\": [
-      \"crypto\", \"internal/crypto/hash\", \"internal/crypto/hashnames\",
-      \"internal/crypto/random\", \"internal/crypto/util\",
-    ],
-    \"node:zlib\": [\"zlib\"],
-    \"spark:blob\": [\"blob\", \"internal/blob\", \"internal/file\"],
-    \"spark:dom_events\": [\"internal/abort_controller\", \"internal/event_target\"],
-  }).flatMap(([holder, ids]) => ids.map((id) => [id, holder])),
-);
+const holders = { __proto__: null };
+for (const [holder, ids] of Object.entries({
+  \"node:assert\": [\"assert\", \"internal/assert/assertion_error\", \"internal/assert/utils\"],
+  \"node:child_process\": [
+    \"internal/child_process\", \"internal/child_process/serialization\",
+    \"internal/socket_list\",
+  ],
+  \"node:cluster\": [
+    \"internal/cluster/child\", \"internal/cluster/primary\",
+    \"internal/cluster/round_robin_handle\", \"internal/cluster/shared_handle\",
+    \"internal/cluster/utils\", \"internal/cluster/worker\",
+  ],
+  \"node:dgram\": [\"internal/dgram\"],
+  \"node:dns\": [
+    \"internal/dns/callback_resolver\", \"internal/dns/promises\",
+    \"internal/dns/utils\",
+  ],
+  \"node:net\": [\"internal/net\", \"internal/stream_base_commons\"],
+  \"node:readline\": [
+    \"internal/readline/callbacks\", \"internal/readline/emitKeypressEvents\",
+    \"internal/readline/interface\", \"internal/readline/promises\",
+    \"internal/readline/utils\", \"internal/repl/history\",
+  ],
+  \"node:console\": [
+    \"console\", \"internal/cli_table\", \"internal/console/constructor\",
+    \"internal/console/global\",
+  ],
+  \"node:events\": [
+    \"events\", \"internal/events/abort_listener\", \"internal/events/symbols\",
+    \"internal/fixed_queue\",
+  ],
+  \"node:fs\": [
+    \"fs\", \"internal/fs/cp/cp\", \"internal/fs/dir\", \"internal/fs/glob\",
+    \"internal/fs/promises\", \"internal/fs/read/context\",
+    \"internal/fs/recursive_watch\", \"internal/fs/rimraf\",
+    \"internal/fs/streams\", \"internal/fs/sync_write_stream\",
+    \"internal/fs/utils\", \"internal/fs/watchers\",
+  ],
+  \"node:module\": [
+    \"internal/modules/cjs/loader\", \"internal/modules/customization_hooks\",
+    \"internal/modules/esm/get_format\", \"internal/modules/esm/resolve\",
+    \"internal/modules/helpers\", \"internal/modules/package_json_reader\",
+    \"internal/modules/package_map\",
+  ],
+  \"node:process\": [\"internal/process/per_thread\", \"internal/process/warning\"],
+  \"node:stream\": [
+    \"stream\", \"stream/consumers\", \"stream/promises\",
+    ...[
+      \"compose\", \"destroy\", \"duplex\", \"duplexify\", \"duplexpair\", \"from\",
+      \"lazy_transform\", \"legacy\", \"operators\", \"passthrough\", \"pipeline\",
+      \"readable\", \"state\", \"transform\", \"utils\", \"writable\",
+    ].map((name) => `internal/streams/${name}`),
+  ],
+  \"node:stream/web\": [
+    \"stream/web\",
+    ...[
+      \"adapters\", \"compression\", \"encoding\", \"queuingstrategies\",
+      \"readablestream\", \"transfer\", \"transformstream\", \"util\",
+      \"writablestream\",
+    ].map((name) => `internal/webstreams/${name}`),
+  ],
+  \"node:timers\": [
+    \"timers\", \"timers/promises\", \"internal/timers\", \"internal/linkedlist\",
+    \"internal/priority_queue\",
+  ],
+  \"node:url\": [\"internal/url\"],
+  \"node:util\": [
+    \"util\", \"internal/assert/myers_diff\", \"internal/mime\",
+    \"internal/util/comparisons\", \"internal/util/debounce\",
+    \"internal/util/diff\", \"internal/util/parse_args/parse_args\",
+    \"internal/util/parse_args/utils\", \"internal/util/throttle\",
+  ],
+  \"node:worker_threads\": [\"internal/worker/io\"],
+  \"node:crypto\": [
+    \"crypto\", \"internal/crypto/hash\", \"internal/crypto/hashnames\",
+    \"internal/crypto/random\", \"internal/crypto/util\",
+  ],
+  \"node:zlib\": [\"zlib\"],
+  \"spark:blob\": [\"blob\", \"internal/blob\", \"internal/file\"],
+  \"spark:dom_events\": [\"internal/abort_controller\", \"internal/event_target\"],
+  \"spark:permission\": [\"internal/process/permission\"],
+})) {
+  for (const id of ids) holders[id] = holder;
+}
 
 const handleKinds = [\"TCP\", \"TTY\", \"UDP\", \"FILE\", \"PIPE\", \"UNKNOWN\"];
-const madeBindings = new Map();
+const madeBindings = { __proto__: null };
 
 // the builtins that add the bindings a test can ask for first
 const bindingHomes = {
@@ -1654,8 +1661,22 @@ const bindingHomes = {
   worker: \"node:worker_threads\",
 };
 
+// the bindings that ask node's permission model first, where a program has that
+const guardedBindings = new Set([
+  \"blob\", \"cares_wrap\", \"fs\", \"fs_dir\", \"fs_event_wrap\", \"modules\", \"pipe_wrap\", \"process_methods\",
+  \"process_wrap\", \"spawn_sync\", \"tcp_wrap\", \"udp_wrap\",
+]);
+
+const permissionModel = () =>
+  getOptionValue(\"--permission\") || getOptionValue(\"--permission-audit\")
+    ? loop.modules.load(\"spark:permission\")
+    : undefined;
+
+// what stands in for internal/process/permission until something needs the real one
+const allAllowed = { isEnabled: () => false, isAuditMode: () => false, has: () => true };
+
 function internalBinding(name) {
-  if (madeBindings.has(name)) return madeBindings.get(name);
+  if (name in madeBindings) return madeBindings[name];
   const home = bindingHomes[name];
   if (!(name in bindings) && loop.modules.has(home)) loop.modules.load(home);
   if (!(name in bindings)) {
@@ -1663,10 +1684,29 @@ function internalBinding(name) {
     error.code = \"ERR_INVALID_MODULE\";
     throw error;
   }
-  const made = bindings[name]();
-  madeBindings.set(name, made);
+  let made = bindings[name]();
+  if (guardedBindings.has(name)) made = permissionModel()?.guard(name, made) ?? made;
+  madeBindings[name] = made;
   return made;
 }
+
+options.setHome({
+  get process() {
+    const real = optional(\"node:process\");
+    return {
+      env: real?.env ?? {},
+      argv: real?.argv ?? [],
+      execArgv: real?.execArgv ?? [],
+      versions: real?.versions ?? {},
+      cwd: () => real?.cwd?.() ?? \"/\",
+    };
+  },
+  decode: (bytes) => require(\"node:buffer\").Buffer.from(bytes).utf8Slice(),
+  messageOf(code) {
+    for (const [name, message] of uvErrors.values()) if (name === code) return message;
+    return code;
+  },
+});
 
 // the `process` the files see, built on the real one if it was passed
 let seenProcess;
@@ -1749,8 +1789,10 @@ const shims = {
   },
   \"internal/options\": () => ({
     getOptionValue,
-    getEmbedderOptions: () => ({}),
-    getOptionsAsFlagsFromBinding,
+    getCLIOptionsInfo: options.binding.getCLIOptionsInfo,
+    getEmbedderOptions: options.binding.getEmbedderOptions,
+    getOptionsAsFlagsFromBinding: options.binding.getOptionsAsFlags,
+    parseNodeOptionsEnvVar: options.binding.parseNodeOptionsEnvVar,
     refreshOptions() {},
     getAllowUnauthorized: () =>
       processForFiles().env.NODE_TLS_REJECT_UNAUTHORIZED === \"0\",
@@ -1841,139 +1883,6 @@ const shims = {
     },
   }),
 };
-
-// node's command line options that aren't plain switches that start off
-const optionDefaults = {
-  __proto__: null,
-  \"--eval\": null,
-  \"--stack-trace-limit\": 10,
-  \"--max-http-header-size\": 16384,
-  \"--network-family-autoselection-attempt-timeout\": 500,
-  \"--secure-heap\": 0,
-  \"--secure-heap-min\": 2,
-  \"--heapsnapshot-near-heap-limit\": 0,
-  \"--test-concurrency\": 0,
-  \"--test-timeout\": 0,
-  \"--test-random-seed\": 0,
-  \"--test-coverage-lines\": 0,
-  \"--test-coverage-branches\": 0,
-  \"--test-coverage-functions\": 0,
-  \"--test-isolation\": \"process\",
-  \"--watch-kill-signal\": \"SIGTERM\",
-  \"--tls-cipher-list\": [
-    \"TLS_AES_256_GCM_SHA384\", \"TLS_CHACHA20_POLY1305_SHA256\",
-    \"TLS_AES_128_GCM_SHA256\", \"ECDHE-RSA-AES128-GCM-SHA256\",
-    \"ECDHE-ECDSA-AES128-GCM-SHA256\", \"ECDHE-RSA-AES256-GCM-SHA384\",
-    \"ECDHE-ECDSA-AES256-GCM-SHA384\", \"DHE-RSA-AES128-GCM-SHA256\",
-    \"ECDHE-RSA-AES128-SHA256\", \"DHE-RSA-AES128-SHA256\",
-    \"ECDHE-RSA-AES256-SHA384\", \"DHE-RSA-AES256-SHA384\",
-    \"ECDHE-RSA-AES256-SHA256\", \"DHE-RSA-AES256-SHA256\", \"HIGH\", \"!aNULL\",
-    \"!eNULL\", \"!EXPORT\", \"!DES\", \"!RC4\", \"!MD5\", \"!PSK\", \"!SRP\", \"!CAMELLIA\",
-  ].join(\":\"),
-};
-for (const name of [
-  \"addons\", \"async-context-frame\", \"deprecation\", \"experimental-detect-module\",
-  \"experimental-global-navigator\", \"experimental-repl-await\",
-  \"experimental-websocket\",
-  \"global-search-paths\", \"network-family-autoselection\", \"require-module\",
-  \"warnings\",
-]) {
-  optionDefaults[`--${name}`] = true;
-}
-for (const name of [
-  \"diagnostic-dir\", \"disable-proto\", \"dns-result-order\",
-  \"experimental-config-file\", \"experimental-package-map\",
-  \"heapsnapshot-signal\", \"icu-data-dir\", \"input-type\", \"localstorage-file\",
-  \"openssl-config\", \"redirect-warnings\", \"report-dir\", \"report-filename\",
-  \"test-global-setup\", \"test-rerun-failures\", \"test-shard\", \"title\",
-  \"tls-keylog\", \"trace-event-categories\", \"trace-require-module\",
-  \"unhandled-rejections\", \"vfs-load\",
-]) {
-  optionDefaults[`--${name}`] = \"\";
-}
-for (const name of [
-  \"conditions\", \"disable-warning\", \"env-file\", \"env-file-if-exists\",
-  \"experimental-loader\", \"experimental-test-tag-filter\", \"import\", \"require\", \"security-revert\",
-  \"test-coverage-exclude\", \"test-coverage-include\", \"test-name-pattern\",
-  \"test-reporter\", \"test-reporter-destination\", \"test-skip-pattern\",
-  \"watch-path\",
-]) {
-  optionDefaults[`--${name}`] = [];
-}
-
-const optionAliases = {
-  __proto__: null,
-  \"-C\": \"--conditions\",
-  \"-c\": \"--check\",
-  \"-e\": \"--eval\",
-  \"-p\": \"--print\",
-  \"-r\": \"--require\",
-  \"-v\": \"--version\",
-  \"--es-module-specifier-resolution\": \"--experimental-specifier-resolution\",
-  \"--experimental-require-module\": \"--require-module\",
-  \"--experimental-test-isolation\": \"--test-isolation\",
-  \"--loader\": \"--experimental-loader\",
-};
-
-// reads options as node's own parser does
-function parseOptions(args) {
-  const values = { __proto__: null };
-  for (let i = 0; i < args.length; i++) {
-    let name = args[i];
-    let value;
-    const equals = name.startsWith(\"--\") ? name.indexOf(\"=\") : -1;
-    if (equals !== -1) {
-      value = name.slice(equals + 1);
-      name = name.slice(0, equals);
-    }
-    if (name.startsWith(\"--\")) name = \"--\" + name.slice(2).replaceAll(\"_\", \"-\");
-    name = optionAliases[name] ?? name;
-    if (name === \"-pe\" || (name === \"--print\" && /^[^-]/.test(args[i + 1] ?? \"\"))) {
-      values[\"--print\"] = true;
-      name = \"--eval\";
-    }
-    if (name.startsWith(\"--no-\")) {
-      const turnedOff = \"--\" + name.slice(5);
-      values[optionAliases[turnedOff] ?? turnedOff] = false;
-      continue;
-    }
-    const initial = optionDefaults[name];
-    if (initial === undefined || typeof initial === \"boolean\") {
-      values[name] = true;
-      continue;
-    }
-    value ??= args[++i] ?? \"\";
-    if (Array.isArray(initial)) {
-      (values[name] ??= []).push(value);
-    } else {
-      values[name] = typeof initial === \"number\" ? Number(value) : value;
-    }
-  }
-  return values;
-}
-
-let givenOptions;
-
-// the options that were given, as they'd be written on a command line
-function getOptionsAsFlagsFromBinding() {
-  getOptionValue(\"--test\");
-  return Object.entries(givenOptions).flatMap(([name, value]) => {
-    if (value === true) return [name];
-    if (value === false) return [\"--no-\" + name.slice(2)];
-    return [value].flat().map((item) => `${name}=${item}`);
-  });
-}
-
-function getOptionValue(name) {
-  if (givenOptions === undefined) {
-    const real = optional(\"node:process\");
-    const fromEnv = real?.env?.NODE_OPTIONS?.match(/\\S+/g) ?? [];
-    givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
-  }
-  if (name.startsWith(\"--no-\")) return !getOptionValue(\"--\" + name.slice(5));
-  if (name === \"[has_test_random_seed]\") return \"--test-random-seed\" in givenOptions;
-  return givenOptions[name] ?? optionDefaults[name] ?? false;
-}
 
 const files = {
   \"internal/errors\": function (module, exports, require, process, primordials, internalBinding) {
@@ -9487,14 +9396,15 @@ const files = {
   },
 };
 
-const loaded = new Map();
+// not a Map, whose methods a program can change
+const loaded = { __proto__: null };
 
 // returns a module this file holds, looked up by its node name
 function own(name) {
-  if (loaded.has(name)) return loaded.get(name).exports;
+  if (name in loaded) return loaded[name].exports;
   if (Object.hasOwn(shims, name)) {
     const made = { exports: shims[name]() };
-    loaded.set(name, made);
+    loaded[name] = made;
     return made.exports;
   }
   if (!Object.hasOwn(files, name)) {
@@ -9502,9 +9412,9 @@ function own(name) {
   }
   // loading process can ask for this same file
   const process = shims.process();
-  if (loaded.has(name)) return loaded.get(name).exports;
+  if (name in loaded) return loaded[name].exports;
   const made = { exports: {} };
-  loaded.set(name, made);
+  loaded[name] = made;
   files[name](
     made,
     made.exports,
@@ -9530,7 +9440,7 @@ function shared(name) {
 // then the fallback
 function load(name) {
   if (
-    loaded.has(name) ||
+    name in loaded ||
     Object.hasOwn(shims, name) ||
     Object.hasOwn(files, name) ||
     shims.fallback === undefined
@@ -9544,23 +9454,23 @@ function load(name) {
 // then `files`, then the public modules the port's own `require` reaches, then
 // whatever other ports hold
 function port(require, files, standIns = {}) {
-  const loaded = new Map();
+  const loaded = { __proto__: null };
 
   function own(name) {
-    if (loaded.has(name)) return loaded.get(name).exports;
+    if (name in loaded) return loaded[name].exports;
     if (Object.hasOwn(standIns, name)) {
       const made = { exports: undefined };
       made.exports = standIns[name](name);
-      loaded.set(name, made);
+      loaded[name] = made;
       return made.exports;
     }
     if (!Object.hasOwn(files, name)) {
       throw new Error(\"no module \" + name + \" in this port\");
     }
     const process = processForFiles();
-    if (loaded.has(name)) return loaded.get(name).exports;
+    if (name in loaded) return loaded[name].exports;
     const made = { exports: {} };
-    loaded.set(name, made);
+    loaded[name] = made;
     try {
       files[name](
         made,
@@ -9571,7 +9481,7 @@ function port(require, files, standIns = {}) {
         internalBinding,
       );
     } catch (error) {
-      loaded.delete(name);
+      delete loaded[name];
       throw error;
     }
     return made.exports;
@@ -9605,7 +9515,7 @@ function within(require, specifier) {
 }
 
 function addBinding(name, make) {
-  madeBindings.delete(name);
+  delete madeBindings[name];
   bindings[name] = make;
 }
 
@@ -9622,6 +9532,12 @@ module.exports = {
   primordials,
   internalBinding,
   errnoOf,
+  getOptionValue,
+  get permission() {
+    return permissionModel();
+  },
+  processPermission: () => permissionModel()?.forProcess ?? allAllowed,
+  options,
   process: processForFiles,
 };
 "
@@ -23778,7 +23694,7 @@ const load = internal.port(require, {
 }, {
   \"fs/promises\": () => load(\"internal/fs/promises\").exports,
   \"util/types\": () => internal.load(\"internal/util/types\"),
-  \"internal/process/permission\": () => ({ isEnabled: () => false, has: () => true }),
+  \"internal/process/permission\": internal.processPermission,
   \"internal/event_target\": internal.within(require, \"spark:dom_events\"),
   \"internal/webstreams/readablestream\": internal.within(require, \"node:stream/web\"),
   \"internal/streams/utils\": internal.within(require, \"node:stream\"),
@@ -23895,7 +23811,6 @@ process.env = new Proxy(given.env, {
     );
   },
 });
-process.title = \"node\";
 process.argv = given.argv;
 process.execArgv = given.execArgv;
 fixed(\"pid\", given.pid);
@@ -23961,6 +23876,9 @@ const cpu = (values) => {
 };
 
 const processMethods = {
+  execve() {
+    throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"process.execve\");
+  },
   hrtimeBuffer: new Uint32Array(3),
   hrtime() {
     const time = nanoseconds();
@@ -23998,8 +23916,27 @@ const processMethods = {
     native.write(2, text + \"\\n\");
   },
   setEmitWarningSync() {},
+  chdir(path) {
+    const before = directory;
+    const resolved = require(\"node:path\").resolve(directory, path);
+    try {
+      if (!require(\"node:fs\").statSync(resolved).isDirectory()) throw { code: \"ENOTDIR\" };
+      directory = require(\"node:fs\").realpathSync(resolved);
+    } catch (error) {
+      const failed = new ErrnoException(
+        internal.errnoOf(error.code),
+        \"chdir\",
+        undefined,
+      );
+      failed.message += ` ${before} -> '${path}'`;
+      failed.path = before;
+      failed.dest = path;
+      throw failed;
+    }
+  },
 };
 internal.addBinding(\"process_methods\", () => processMethods);
+const guardedMethods = () => internal.internalBinding(\"process_methods\");
 
 const load = internal.port(require, {
   \"internal/process/per_thread\": function (module, exports, require, process, primordials, internalBinding) {
@@ -24772,7 +24709,7 @@ let perThread;
 let wrapped;
 const lazyPerThread = () => (perThread ??= load(\"internal/process/per_thread\"));
 const lazyWrapped = () =>
-  (wrapped ??= lazyPerThread().wrapProcessMethods(processMethods));
+  (wrapped ??= lazyPerThread().wrapProcessMethods(guardedMethods()));
 
 // a method that loads node's file for it on the first call
 function later(name, make) {
@@ -24868,8 +24805,15 @@ Object.defineProperty(process, \"config\", {
     })),
 });
 
-process.dlopen = function dlopen() {
-  throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"process.dlopen\");
+// there's no native code here to load an addon into
+process.dlopen = function dlopen(_module, file) {
+  const { getOptionValue, permission } = internal;
+  const isOff = getOptionValue(\"--no-addons\");
+  const [code, message] = isOff
+    ? [\"ERR_DLOPEN_DISABLED\", \"Cannot load native addon because loading addons is disabled.\"]
+    : [\"ERR_DLOPEN_FAILED\", `${file}: native addons aren't supported`];
+  if (!isOff) permission?.check(\"addon\", file);
+  throw Object.assign(new Error(message), { code });
 };
 // seconds since this module was first loaded
 process.uptime = function uptime() {
@@ -24963,7 +24907,7 @@ process.getgroups = function getgroups() {
 
 let allowedFlags;
 Object.defineProperty(process, \"allowedNodeEnvironmentFlags\", {
-  get: () => (allowedFlags ??= new Set()),
+  get: () => (allowedFlags ??= load(\"internal/process/per_thread\").buildAllowedFlags()),
   set(value) {
     allowedFlags = value;
   },
@@ -25412,22 +25356,7 @@ process.umask = function (mask) {
 };
 process.chdir = function (path) {
   validators().validateString(path, \"directory\");
-  const before = directory;
-  const resolved = require(\"node:path\").resolve(directory, path);
-  try {
-    if (!require(\"node:fs\").statSync(resolved).isDirectory()) throw { code: \"ENOTDIR\" };
-    directory = require(\"node:fs\").realpathSync(resolved);
-  } catch (error) {
-    const failed = new ErrnoException(
-      internal.errnoOf(error.code),
-      \"chdir\",
-      undefined,
-    );
-    failed.message += ` ${before} -> '${path}'`;
-    failed.path = before;
-    failed.dest = path;
-    throw failed;
-  }
+  guardedMethods().chdir(path);
 };
 process.cwd = function () {
   return directory;
@@ -25489,10 +25418,27 @@ process.binding = function binding(name) {
 };
 process._linkedBinding = process.binding;
 
-if (
-  process.env.NODE_NO_WARNINGS !== \"1\" &&
-  internal.find(\"internal/options\").getOptionValue(\"--warnings\")
-) {
+const { getOptionValue } = internal;
+process.title = getOptionValue(\"--title\") || \"node\";
+const stackTraceLimit = getOptionValue(\"--stack-trace-limit\");
+if (stackTraceLimit !== Error.stackTraceLimit) Error.stackTraceLimit = stackTraceLimit;
+for (const [name, option] of [
+  [\"_eval\", \"--eval\"],
+  [\"_print_eval\", \"--print\"],
+  [\"_syntax_check_only\", \"--check\"],
+  [\"_forceRepl\", \"--interactive\"],
+  [\"_preload_modules\", \"--require\"],
+  [\"noDeprecation\", \"--no-deprecation\"],
+  [\"noProcessWarnings\", \"--no-warnings\"],
+  [\"traceProcessWarnings\", \"--trace-warnings\"],
+  [\"throwDeprecation\", \"--throw-deprecation\"],
+  [\"traceDeprecation\", \"--trace-deprecation\"],
+]) {
+  const value = getOptionValue(option);
+  if (value) Object.defineProperty(process, name, { configurable: true, enumerable: true, value });
+}
+
+if (process.env.NODE_NO_WARNINGS !== \"1\" && getOptionValue(\"--warnings\")) {
   process.on(\"warning\", (warning) => load(\"internal/process/warning\").onWarning(warning));
 }
 "
@@ -41107,12 +41053,15 @@ const shims = {
   primordials: internal.primordials,
   internalBinding: internal.internalBinding,
   fallback: internal.find,
-  // nothing is a stream until the stream module is here
-  \"internal/streams/utils\": () => ({
-    isReadableStream: () => false,
-    isWritableStream: () => false,
-    isNodeStream: () => false,
-  }),
+  // the streams come after this module
+  \"internal/streams/utils\": () => {
+    const streams = () => internal.find(\"internal/streams/utils\");
+    return {
+      isReadableStream: (value) => streams().isReadableStream(value),
+      isWritableStream: (value) => streams().isWritableStream(value),
+      isNodeStream: (value) => streams().isNodeStream(value),
+    };
+  },
   \"internal/abort_controller\": () => ({
     transferableAbortSignal: missing(\"transferableAbortSignal\"),
     transferableAbortController: missing(\"transferableAbortController\"),
@@ -44379,21 +44328,21 @@ const files = {
   },
 };
 
-const loaded = new Map();
+const loaded = { __proto__: null };
 
 // returns a module this file holds, looked up by its node name
 function own(name) {
-  if (loaded.has(name)) return loaded.get(name).exports;
+  if (name in loaded) return loaded[name].exports;
   if (Object.hasOwn(shims, name)) {
     const made = { exports: shims[name]() };
-    loaded.set(name, made);
+    loaded[name] = made;
     return made.exports;
   }
   if (!Object.hasOwn(files, name)) {
     throw new Error(\"no module \" + name + \" in this port\");
   }
   const made = { exports: {} };
-  loaded.set(name, made);
+  loaded[name] = made;
   files[name](
     made,
     made.exports,
@@ -44419,7 +44368,7 @@ function shared(name) {
 // then the fallback
 function load(name) {
   if (
-    loaded.has(name) ||
+    name in loaded ||
     Object.hasOwn(shims, name) ||
     Object.hasOwn(files, name) ||
     shims.fallback === undefined
@@ -53264,6 +53213,1352 @@ function load(name) {
 }
 
 module.exports = load(\"zlib\");
+"
+}
+
+pub fn node_options() -> String {
+  "\"use strict\";
+
+// node's command line options, put together from every place that they can come
+// from: the command line, NODE_OPTIONS, .env files, a config file and a few
+// variables of their own. Reading each by node's rules is native
+
+const joined = (texts) => texts.map((text) => `${text}\\0`).join(\"\");
+
+// reads one place after the other, each an \"e\" for NODE_OPTIONS or an \"l\" for a
+// command line, and its arguments
+function read(places, isThread = false) {
+  const [entries, readings, together] = native.readOptions(
+    isThread,
+    joined(places.map(([kind]) => kind)),
+    home.process.argv[1] ?? \"\",
+    ...places.map(([, args]) => joined(args)),
+  );
+  const values = { __proto__: null };
+  for (const [name, value] of entries) values[name] = value;
+  return {
+    values,
+    places: readings.map(([errors, forEngine, unknown]) => ({ errors, forEngine, unknown })),
+    together,
+  };
+}
+
+// variables that are options too. A \"1\" turns a switch on
+const variables = {
+  __proto__: null,
+  NODE_PENDING_DEPRECATION: \"--pending-deprecation\",
+  NODE_PRESERVE_SYMLINKS: \"--preserve-symlinks\",
+  NODE_PRESERVE_SYMLINKS_MAIN: \"--preserve-symlinks-main\",
+  NODE_USE_ENV_PROXY: \"--use-env-proxy\",
+  NODE_USE_SYSTEM_CA: \"--use-system-ca\",
+};
+function fromVariables(env) {
+  const options = Object.keys(variables)
+    .filter((name) => env[name] === \"1\")
+    .map((name) => variables[name]);
+  const file = env.NODE_REDIRECT_WARNINGS;
+  return file ? [...options, `--redirect-warnings=${file}`] : options;
+}
+
+// the process whose options these are, and how to say what an error's code means
+let home;
+// what was given, then that and the first values that were asked for since
+let given;
+let values;
+// options that only V8 has, such as --expose-gc
+const engine = { __proto__: null };
+// what to write before the program runs, and what keeps it from running
+const notes = [];
+let problems = [];
+
+function take({ values: taken, places }) {
+  given = taken;
+  // without this permission it's as if they had been turned off
+  if (given[\"--permission\"] && !given[\"--allow-addons\"]) given[\"--addons\"] = false;
+  values = { __proto__: null, ...given };
+  for (const { forEngine } of places) {
+    for (const option of forEngine) {
+      const [, off, name] = /^--?(no-?)?([^=]*)/.exec(option.replaceAll(\"_\", \"-\"));
+      engine[`--${name}`] = off === undefined;
+    }
+  }
+}
+
+function settle() {
+  const { env, execArgv } = home.process;
+  const turnedOn = [\"l\", fromVariables(env)];
+  const words = native.wordsOf(env.NODE_OPTIONS ?? \"\");
+  const line = [\"l\", execArgv];
+  // what loads to read files has to go by something
+  take(read([turnedOn, line]));
+  const found = readEnvFiles(execArgv);
+  const config = problems.length === 0 ? readConfig(execArgv) : undefined;
+  if (problems.length > 0) return;
+
+  const text = env.NODE_OPTIONS
+    ?? (config?.forVariable ?? []).map((option) => ` ${option}`).join(\"\") + (found.NODE_OPTIONS ?? \"\");
+  const options = native.wordsOf(text);
+  if (typeof options === \"string\") {
+    problems = [options];
+    return;
+  }
+  const result = read([turnedOn, [\"e\", options], [\"l\", config?.forLine ?? []], line]);
+  for (const { errors, unknown } of result.places) {
+    problems = errors.length > 0 ? errors : unknown.map((option) => `bad option: ${option}`);
+    if (problems.length > 0) return;
+  }
+  problems = result.together;
+  take(result);
+  for (const name of Object.keys(found)) env[name] ??= found[name];
+}
+
+const textOf = (path) => {
+  const full = path[0] === \"/\" ? path : `${home.process.cwd()}/${path}`;
+  return home.decode(native.readFile(full));
+};
+
+function readEnvFiles(execArgv) {
+  const found = { __proto__: null };
+  for (const [path, isOptional] of native.envFiles(joined(execArgv))) {
+    let text;
+    try {
+      text = textOf(path);
+    } catch {
+      if (isOptional) notes.push(`${path} not found. Continuing without it.`);
+      else problems.push(`${path}: not found`);
+      continue;
+    }
+    Object.assign(found, parseEnv(text));
+  }
+  return found;
+}
+
+function parseEnv(text) {
+  const found = { __proto__: null };
+  for (const [name, value] of native.parseEnv(text)) found[name] = value;
+  return found;
+}
+
+// the config file of --experimental-config-file, as options that could have been
+// in NODE_OPTIONS and ones from a command line
+function readConfig(execArgv) {
+  const option = \"--experimental-config-file=\";
+  if (execArgv.some((arg) => arg.startsWith(\"--experimental-default-config-file=\"))) {
+    problems = [\"--experimental-default-config-file does not take an argument\"];
+    return;
+  }
+  const path = execArgv.findLast((arg) => arg.startsWith(option))?.slice(option.length);
+  if (!path) return;
+  let text;
+  try {
+    text = textOf(path);
+  } catch (code) {
+    notes.push(`Cannot read configuration from ${path}: ${home.messageOf(code)}`);
+    problems = [`${path}: not found`];
+    return;
+  }
+  const config = { path, forVariable: [], forLine: [] };
+  try {
+    takeConfig(rootOf(text, path), config, true);
+  } catch (error) {
+    if (!(error instanceof Invalid)) throw error;
+    notes.push(error.message);
+    problems = [`${path}: invalid content`];
+    return;
+  }
+  // an option with a space in it would be two in NODE_OPTIONS
+  if (native.wordsOf(config.forVariable.join(\" \")).length !== config.forVariable.length) {
+    problems = [\"The number of NODE_OPTIONS doesn't match the number of flags in the config file\"];
+  }
+  return config;
+}
+
+class Invalid extends Error {}
+const refuse = (message) => {
+  throw new Invalid(message);
+};
+
+// an object of a config file. Unlike one of js, it can have a field twice
+class Fields {
+  entries = [];
+  get(name) {
+    return this.entries.find(([key]) => key === name)?.[1];
+  }
+}
+
+function parse(text) {
+  JSON.parse(text);
+  const tokens = text.match(/\"(?:\\\\.|[^\"\\\\])*\"|[[\\]{},:]|[^\\s[\\]{},:\"]+/g);
+  let at = 0;
+  const value = () => {
+    const token = tokens[at++];
+    if (token !== \"{\" && token !== \"[\") return JSON.parse(token);
+    const made = token === \"{\" ? new Fields() : [];
+    while (tokens[at] !== \"}\" && tokens[at] !== \"]\") {
+      if (tokens[at] === \",\") at++;
+      if (token === \"[\") {
+        made.push(value());
+        continue;
+      }
+      const name = JSON.parse(tokens[at]);
+      at += 2;
+      made.entries.push([name, value()]);
+    }
+    at++;
+    return made;
+  };
+  return value();
+}
+
+function rootOf(text, path) {
+  let root;
+  try {
+    root = parse(text);
+  } catch {
+    refuse(`Can't parse ${path}`);
+  }
+  if (!(root instanceof Fields)) refuse(`Root value unexpected not an object for ${path}\\n`);
+  const names = root.entries.map(([name]) => name).filter((name) => name !== \"$schema\");
+  if (names.includes(\"configs\") && names.some((name) => name !== \"configs\")) {
+    refuse(`\"configs\" cannot be mixed with other configuration fields for ${path}`);
+  }
+  return root;
+}
+
+const sections = [\"bench\", \"permission\", \"test\", \"watch\"];
+
+function takeConfig(root, config, mayChoose) {
+  const { path } = config;
+  const ours = Number.parseInt(home.process.versions.node);
+  const seen = new Set();
+  const turnedOn = [];
+  for (const [name, value] of root.entries) {
+    if (name === \"$schema\") continue;
+    if (name === \"nodeVersion\") {
+      if (!Number.isInteger(value)) {
+        refuse(`\"nodeVersion\" value unexpected for ${path} (should be an integer)`);
+      }
+      if (value !== ours) {
+        refuse(`\"nodeVersion\" ${value} does not match current Node.js version ${ours} for ${path}`);
+      }
+      continue;
+    }
+    if (name === \"configs\") {
+      if (!mayChoose) refuse(`\"configs\" is not allowed inside a versioned config for ${path}`);
+      if (!Array.isArray(value)) {
+        refuse(`\"configs\" value unexpected for ${path} (should be an array)`);
+      }
+      takeConfig(chosen(value, ours, path), config, false);
+      continue;
+    }
+    if (name === \"testRunner\") {
+      refuse('the \"testRunner\" namespace has been removed. Use \"test\" instead.');
+    }
+    if (name !== \"nodeOptions\" && !sections.includes(name)) refuse(`Unknown namespace ${name}`);
+    if (name !== \"nodeOptions\") turnedOn.push(name);
+    if (!(value instanceof Fields)) {
+      refuse(`\"${name}\" value unexpected for ${path} (should be an object)`);
+    }
+    takeSection(name, value, seen, name === \"nodeOptions\" ? config.forVariable : config.forLine);
+  }
+  // having a section turns on what it's about
+  for (const name of new Set(turnedOn)) {
+    if (!seen.has(`--${name}`)) config.forLine.push(`--${name}`);
+  }
+}
+
+// the first config that is for this version of node
+function chosen(configs, ours, path) {
+  for (const [index, entry] of configs.entries()) {
+    const unexpected = (field, kind) =>
+      refuse(`\"configs[${index}]${field}\" value unexpected for ${path} (should be ${kind})`);
+    if (!(entry instanceof Fields)) unexpected(\"\", \"an object\");
+    const version = entry.get(\"nodeVersion\");
+    if (version === undefined) refuse(`\"configs[${index}].nodeVersion\" is required for ${path}`);
+    if (!Number.isInteger(version)) unexpected(\".nodeVersion\", \"an integer\");
+    if (version !== ours) continue;
+    const config = entry.get(\"config\");
+    if (config === undefined) refuse(`\"configs[${index}].config\" is required for ${path}`);
+    if (!(config instanceof Fields)) unexpected(\".config\", \"an object\");
+    return config;
+  }
+  refuse(`No config found for current Node.js version ${ours} in \"configs\" for ${path}`);
+}
+
+function takeSection(section, fields, seen, options) {
+  const { byName } = everyOption();
+  for (const [key, value] of fields.entries) {
+    const name = `--${key}`;
+    const info = byName[name];
+    const isAllowed = section === \"nodeOptions\" ? info?.inVariable : info?.section === section;
+    if (!isAllowed) refuse(`Unknown or not allowed option ${key} for namespace ${section}`);
+    if (seen.has(name)) refuse(`Option ${name} is already defined`);
+    seen.add(name);
+    options.push(...written(name, info.type, value));
+  }
+}
+
+// an option of a config file as it'd be on a command line
+function written(name, type, value) {
+  const check = (isRight) => {
+    if (!isRight) refuse(`Invalid value for ${name}`);
+  };
+  switch (type) {
+    case types.kBoolean:
+      check(typeof value === \"boolean\");
+      return [value ? name : `--no-${name.slice(2)}`];
+    case types.kStringList:
+      check([value].flat().every((item) => typeof item === \"string\"));
+      return [value].flat().map((item) => `${name}=${item}`);
+    case types.kString:
+      check(typeof value === \"string\");
+      break;
+    case types.kInteger:
+      check(Number.isInteger(value));
+      break;
+    case types.kUInteger:
+    case types.kHostPort:
+      check(Number.isInteger(value) && value >= 0);
+      break;
+    case types.kNoOp:
+      return refuse(`No-op flag ${name} is currently not supported`);
+    case types.kV8Option:
+      return refuse(`V8 flag ${name} is currently not supported`);
+  }
+  return [`${name}=${value}`];
+}
+
+const types = {
+  kNoOp: 0,
+  kV8Option: 1,
+  kBoolean: 2,
+  kInteger: 3,
+  kUInteger: 4,
+  kString: 5,
+  kHostPort: 6,
+  kStringList: 7,
+};
+
+let every;
+function everyOption() {
+  if (every !== undefined) return every;
+  const [options, aliases] = native.everyOption();
+  const byName = { __proto__: null };
+  for (const [name, type, isOnAtFirst, inVariable, section, help] of options) {
+    byName[name] = { type, isOnAtFirst, inVariable, section, help };
+  }
+  return (every = { byName, aliases });
+}
+
+// what an option is, or undefined for what node doesn't know
+function getOptionValue(name) {
+  if (given === undefined) settle();
+  if (name in values) return values[name];
+  return (values[name] = firstValue(name));
+}
+
+function firstValue(name) {
+  if (name.startsWith(\"--no-\")) {
+    const value = getOptionValue(`--${name.slice(5)}`);
+    return typeof value === \"boolean\" ? !value : undefined;
+  }
+  if (name === \"--abort-on-uncaught-exception\") return hasForEngine(name);
+  return native.describe(name)?.[1];
+}
+
+// whether an option that only V8 knows was given
+function hasForEngine(name) {
+  if (given === undefined) settle();
+  return engine[name] ?? false;
+}
+
+// the options that were given, as they'd be written on a command line
+function asFlags() {
+  const { byName } = everyOption();
+  return Object.keys(byName).flatMap((name) => {
+    const { type, isOnAtFirst, section } = byName[name];
+    const value = getOptionValue(name);
+    if (name[0] === \"[\" || value === undefined || value === \"\") return [];
+    if (section === \"bench\" && !getOptionValue(\"--experimental-bench\")) return [];
+    if (name === \"--force-fips\" && value) {
+      return [`${name}=${getOptionValue(\"[force_fips_crypto_policy]\")}`];
+    }
+    if (type === types.kBoolean) {
+      if (value === isOnAtFirst) return [];
+      return [value ? name : `--no-${name.slice(2)}`];
+    }
+    if (type === types.kHostPort) return [`${name}=${value.host}:${value.port}`];
+    return [value].flat().map((item) => `${name}=${item}`);
+  });
+}
+
+const environmentTypes = { __proto__: null, 2: \"boolean\", 3: \"number\", 4: \"number\", 5: \"string\", 6: \"number\", 7: \"array\" };
+function inputTypes(isWanted) {
+  const { byName } = everyOption();
+  const found = {};
+  for (const name of Object.keys(byName)) {
+    const type = environmentTypes[byName[name].type];
+    if (name[0] === \"[\" || type === undefined || !isWanted(byName[name])) continue;
+    found[name] = { __proto__: null, type, description: byName[name].help };
+  }
+  return found;
+}
+
+// what node's own files ask its c++ side
+const binding = {
+  types,
+  envSettings: { kAllowedInEnvvar: 0, kDisallowedInEnvvar: 1 },
+  getCLIOptionsValues() {
+    const all = { __proto__: null };
+    for (const name of Object.keys(everyOption().byName)) {
+      all[name] = getOptionValue(name);
+      if (typeof all[name] === \"boolean\") all[`--no${name.slice(1)}`] = !all[name];
+    }
+    return all;
+  },
+  getCLIOptionsInfo() {
+    const { byName, aliases } = everyOption();
+    // there's no inspector here, and no ICU
+    const isHere = ([name]) => !/^--(inspect|debug-port|icu-data-dir)/.test(name);
+    const options = Object.keys(byName).map((name) => {
+      const { type, isOnAtFirst, inVariable, help } = byName[name];
+      const info = {
+        __proto__: null,
+        helpText: help,
+        envVarSettings: inVariable ? 0 : 1,
+        type,
+        defaultIsTrue: isOnAtFirst,
+      };
+      return [name, info];
+    });
+    return { options: new Map(options.filter(isHere)), aliases: new Map(aliases.filter(isHere)) };
+  },
+  getOptionsAsFlags: asFlags,
+  getEmbedderOptions: () => ({
+    shouldNotRegisterESMLoader: false,
+    noGlobalSearchPaths: false,
+    noBrowserGlobals: false,
+    hasEmbedderPreload: false,
+  }),
+  getEnvOptionsInputType: () => inputTypes(({ inVariable }) => inVariable),
+  getNamespaceOptionsInputType: () =>
+    new Map(sections.map((name) => [name, inputTypes(({ section }) => section === name)])),
+  parseNodeOptionsEnvVar(text) {
+    const words = native.wordsOf(text);
+    if (typeof words === \"string\") throw new Error(words);
+    return words;
+  },
+};
+
+module.exports = {
+  setHome(ours) {
+    home = ours;
+  },
+  getOptionValue,
+  hasForEngine,
+  parseEnv,
+  binding,
+  // what's wrong with how the program was started
+  get notes() {
+    return notes;
+  },
+  get problems() {
+    getOptionValue(\"--test\");
+    return problems;
+  },
+};
+"
+}
+
+pub fn permission() -> String {
+  "\"use strict\";
+
+// node's permission model: what a program may do if it runs with --permission.
+// Each binding that reaches outside asks here before it does what it's asked
+
+const { Buffer } = require(\"node:buffer\");
+const { resolve } = require(\"node:path\");
+const internal = require(\"spark:internal\");
+const { getOptionValue } = internal;
+const { fs: constants } = internal.internalBinding(\"constants\");
+
+// what errors and channels call each scope, and the option that allows it
+const scopes = {
+  __proto__: null,
+  \"fs\": [\"FileSystem\", \"fs\", \"\"],
+  \"fs.read\": [\"FileSystemRead\", \"fs\", \"--allow-fs-read\"],
+  \"fs.write\": [\"FileSystemWrite\", \"fs\", \"--allow-fs-write\"],
+  \"child\": [\"ChildProcess\", \"child\", \"--allow-child-process\"],
+  \"wasi\": [\"WASI\", \"wasi\", \"--allow-wasi\"],
+  \"worker\": [\"WorkerThreads\", \"worker\", \"--allow-worker\"],
+  \"inspector\": [\"Inspector\", \"inspector\", \"--allow-inspector\"],
+  \"net\": [\"Net\", \"net\", \"--allow-net\"],
+  \"addon\": [\"Addon\", \"addon\", \"--allow-addons\"],
+  \"ffi\": [\"FFI\", \"ffi\", \"--allow-ffi\"],
+  \"openssl.store\": [\"OpenSSLStore\", \"openssl-store\", \"--allow-openssl-store\"],
+};
+
+const onlyWarns = () => getOptionValue(\"--permission-audit\") !== false;
+
+// the files and folders that may be read, or written
+class Paths {
+  #all = false;
+  #granted = new Set();
+  allow(path) {
+    if (path === \"*\") this.#all = true;
+    else this.#granted.add(withFolder(resolve(path)));
+  }
+  // one of several can't be taken back once all were allowed
+  drop(path) {
+    if (path === \"\") {
+      this.#all = false;
+      this.#granted.clear();
+    } else {
+      this.#granted.delete(withFolder(resolve(path)));
+    }
+  }
+  has(path) {
+    if (this.#all || path === \"\") return this.#all;
+    const full = resolve(path);
+    for (const granted of this.#granted) {
+      const star = granted.indexOf(\"*\");
+      if (star === -1 ? full === granted : isWithin(full, granted.slice(0, star))) return true;
+    }
+    return false;
+  }
+}
+
+const isWithin = (path, start) => path.startsWith(start) || `${path}/` === start;
+
+// a folder stands for all that's in it
+function withFolder(path) {
+  let isFolder = false;
+  try {
+    isFolder = (unguarded.fs.stat(path)[1] & constants.S_IFMT) === constants.S_IFDIR;
+  } catch {
+    // it may be made later
+  }
+  return isFolder ? `${path.endsWith(\"/\") ? path : `${path}/`}*` : path;
+}
+
+const reads = new Paths();
+const writes = new Paths();
+const allowed = new Set();
+
+// runs code of our own that another permission lets do anything
+let free = false;
+function freely(run) {
+  free = true;
+  try {
+    return run();
+  } finally {
+    free = false;
+  }
+}
+
+function isAllowed(scope, resource) {
+  if (free) return true;
+  if (scope === \"fs\") return reads.has(\"\") && writes.has(\"\");
+  if (scope === \"fs.read\") return reads.has(resource);
+  if (scope === \"fs.write\") return writes.has(resource);
+  return allowed.has(scope);
+}
+
+// says so on a channel, but not about what its listeners do
+let publishing = false;
+function publish(scope, resource, drop) {
+  if (publishing) return;
+  const { channel } = require(\"node:diagnostics_channel\");
+  const [permission, name] = scopes[scope];
+  publishing = true;
+  try {
+    channel(`node:permission-model:${name}`).publish({ __proto__: null, permission, resource, drop });
+  } finally {
+    publishing = false;
+  }
+}
+
+const textOf = (resource) =>
+  typeof resource === \"string\" ? resource : Buffer.from(resource).toString();
+
+function has(scope, resource = \"\") {
+  if (isAllowed(scope, resource)) return true;
+  publish(scope, resource, undefined);
+  return false;
+}
+
+// undefined, or the error for something that isn't allowed
+function denied(scope, resource = \"\") {
+  const text = textOf(resource);
+  if (has(scope, text) || onlyWarns()) return undefined;
+  const [permission, , option] = scopes[scope];
+  const error = new Error(
+    `Access to this API has been restricted. ${option && `Use ${option} to manage permissions.`}`,
+  );
+  return Object.assign(error, { code: \"ERR_ACCESS_DENIED\", permission, resource: text });
+}
+
+function check(scope, resource) {
+  const error = denied(scope, resource);
+  if (error !== undefined) throw error;
+}
+
+internal.addBinding(\"permission\", () =>
+  Object.freeze({
+    has(scope, resource) {
+      if (!(scope in scopes) || resource?.length === 0) return false;
+      return has(scope, resource === undefined ? \"\" : textOf(resource));
+    },
+    drop(scope, resource) {
+      if (!(scope in scopes)) return;
+      const text = resource === undefined ? \"\" : textOf(resource);
+      if (scope !== \"fs.write\") {
+        if (scope.startsWith(\"fs\")) reads.drop(text);
+        else allowed.delete(scope);
+      }
+      if (scope === \"fs\" || scope === \"fs.write\") writes.drop(text);
+      publish(scope, text, true);
+    },
+  }),
+);
+
+// what each function of a binding needs, as scopes and what for
+const nothing = () => [];
+const reading = (path) => [[\"fs.read\", path]];
+const writing = (path) => [[\"fs.write\", path]];
+const changing = (from, to) => [[\"fs.read\", from], [\"fs.write\", from], [\"fs.write\", to]];
+const copying = (from, to) => [[\"fs.read\", from], [\"fs.write\", to]];
+function opening(path, flags) {
+  const { O_RDONLY, O_WRONLY, O_RDWR, O_APPEND, O_CREAT, O_TRUNC } = constants;
+  if (typeof path === \"number\") return [];
+  const way = flags & (O_RDONLY | O_WRONLY | O_RDWR);
+  const changes = way !== O_RDONLY || (flags & (O_APPEND | O_CREAT | O_TRUNC)) !== 0;
+  return [...(way === O_WRONLY ? [] : reading(path)), ...(changes ? writing(path) : [])];
+}
+
+const files = {
+  access: reading,
+  existsSync: reading,
+  stat: reading,
+  statfs: reading,
+  realpath: reading,
+  readdir: reading,
+  readlink: reading,
+  open: opening,
+  openFileHandle: opening,
+  readFileUtf8: opening,
+  writeFileUtf8: (path, _text, flags) => opening(path, flags),
+  symlink: changing,
+  link: changing,
+  rename: changing,
+  copyFile: copying,
+  cpSyncCheckPaths: copying,
+  cpSyncOverrideFile: copying,
+  unlink: writing,
+  rmdir: writing,
+  rmSync: writing,
+  mkdir: writing,
+  mkdtemp: (prefix) => writing(`${textOf(prefix)}XXXXXX`),
+  chmod: writing,
+  chown: writing,
+  lchown: writing,
+  utimes: writing,
+  lutimes: writing,
+};
+// these throw even if the answer would go to a callback
+const atOnce = new Set([
+  \"symlink\", \"readlink\", \"rmdir\", \"mkdir\", \"chmod\", \"utimes\", \"lutimes\", \"openFileHandle\",
+]);
+
+const firstError = (needs) => {
+  for (const [scope, resource] of needs) {
+    const error = denied(scope, resource);
+    if (error !== undefined) return error;
+  }
+  return undefined;
+};
+
+function guardFiles(binding) {
+  const guarded = { ...binding };
+  for (const [name, needs] of Object.entries(files)) {
+    const real = binding[name];
+    guarded[name] = (...args) => {
+      const error = firstError(needs(...args));
+      if (error === undefined) return real(...args);
+      const { FSReqCallback, kUsePromises } = binding;
+      const request = args.find((arg) => arg === kUsePromises || arg instanceof FSReqCallback);
+      if (request === undefined || atOnce.has(name)) throw error;
+      if (request === kUsePromises) return Promise.reject(error);
+      request.oncomplete(error);
+    };
+  }
+  for (const name of [\"ReadFileJob\", \"WriteFileJob\"]) {
+    const { prototype } = binding[name];
+    const { run } = prototype;
+    prototype.run = function (path) {
+      return firstError(opening(path, this.flags)) ?? run.call(this, path);
+    };
+  }
+  guardMethod(binding.StatWatcher.prototype, \"start\", reading);
+  return guarded;
+}
+
+// has a method throw the error, or give it back where node's own code looks for
+// one there
+function guardMethod(prototype, name, needs, givesBack = false) {
+  const real = prototype[name];
+  prototype[name] = function (...args) {
+    const error = firstError(needs.apply(this, args));
+    if (error === undefined) return real.apply(this, args);
+    if (givesBack) return error;
+    throw error;
+  };
+}
+
+function readingFirst(binding, name) {
+  const real = binding[name];
+  const guarded = (path, ...rest) => {
+    check(\"fs.read\", path);
+    return real(path, ...rest);
+  };
+  return { ...binding, [name]: guarded };
+}
+
+const network = (resource = \"\") => [[\"net\", resource]];
+// the program's own streams were there before it started, and so was fork's channel
+let channel;
+const streams = (fd) =>
+  fd <= 2 || fd === channel ? [] : network();
+
+const guards = {
+  __proto__: null,
+  fs: guardFiles,
+  fs_dir: ({ opendir, opendirSync }) => ({
+    opendir(path, encoding, request) {
+      const error = denied(\"fs.read\", path);
+      if (error === undefined) return opendir(path, encoding, request);
+      if (request === undefined) throw error;
+      request.oncomplete(error);
+    },
+    opendirSync(path) {
+      check(\"fs.read\", path);
+      return opendirSync(path);
+    },
+  }),
+  fs_event_wrap(binding) {
+    guardMethod(binding.FSEvent.prototype, \"start\", reading);
+    return binding;
+  },
+  blob: (binding) => readingFirst(binding, \"createBlobFromFilePath\"),
+  modules: (binding) => readingFirst(binding, \"readPackageJSON\"),
+  tcp_wrap(binding) {
+    const { prototype } = binding.TCP;
+    guardMethod(prototype, \"open\", streams);
+    for (const name of [\"bind\", \"bind6\", \"listen\"]) guardMethod(prototype, name, () => network());
+    for (const name of [\"connect\", \"connect6\"]) {
+      guardMethod(prototype, name, (_request, address) => network(address), true);
+    }
+    return binding;
+  },
+  pipe_wrap(binding) {
+    const { prototype } = binding.Pipe;
+    guardMethod(prototype, \"open\", streams);
+    guardMethod(prototype, \"bind\", network);
+    for (const name of [\"listen\", \"fchmod\"]) guardMethod(prototype, name, () => network());
+    guardMethod(prototype, \"connect\", (_request, name) => network(name), true);
+    return binding;
+  },
+  udp_wrap(binding) {
+    const { prototype } = binding.UDP;
+    for (const name of [\"bind\", \"bind6\"]) guardMethod(prototype, name, network, true);
+    const bare = [\"open\", \"connect\", \"connect6\", \"disconnect\", \"send\", \"send6\", \"recvStart\"];
+    for (const name of bare) guardMethod(prototype, name, () => network());
+    return binding;
+  },
+  cares_wrap({ getaddrinfo, getnameinfo, ...binding }) {
+    const { prototype } = binding.ChannelWrap;
+    for (const name of [\"look\", \"getHostByAddr\"]) {
+      const real = prototype[name];
+      prototype[name] = function (request, asked, ...rest) {
+        const error = denied(\"net\", asked);
+        if (error === undefined) return real.call(this, request, asked, ...rest);
+        internal.process().nextTick(() => request.oncomplete(error));
+        return 0;
+      };
+    }
+    return {
+      ...binding,
+      getaddrinfo: (request, host, ...rest) =>
+        denied(\"net\", host) ?? getaddrinfo(request, host, ...rest),
+      getnameinfo(request, address, port) {
+        const error = denied(\"net\", address);
+        if (error === undefined) return getnameinfo(request, address, port);
+        request.oncomplete(error);
+        return 0;
+      },
+    };
+  },
+  process_wrap(binding) {
+    guardMethod(binding.Process.prototype, \"spawn\", (file) => [[\"child\", file]]);
+    return binding;
+  },
+  spawn_sync: ({ spawn }) => ({
+    spawn(options) {
+      check(\"child\", options.file);
+      return spawn(options);
+    },
+  }),
+  process_methods: ({ chdir, loadEnvFile, execve, ...binding }) => ({
+    ...binding,
+    chdir(path) {
+      check(\"fs.read\", path);
+      return chdir(path);
+    },
+    loadEnvFile(path) {
+      check(\"fs.read\", path);
+      return loadEnvFile(path);
+    },
+    execve(file, ...rest) {
+      check(\"child\", file);
+      return execve(file, ...rest);
+    },
+  }),
+};
+
+// the files as they are without a guard
+const unguarded = {};
+function guard(name, binding) {
+  unguarded[name] ??= binding;
+  return guards[name]?.(binding) ?? binding;
+}
+
+const load = internal.port(require, {
+  \"internal/process/permission\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypePush,
+      ObjectFreeze,
+      StringPrototypeStartsWith,
+    } = primordials;
+
+    const permission = internalBinding('permission');
+    const { validateString } = require('internal/validators');
+    const { isUint8Array } = require('internal/util/types');
+    const { isURL, fileURLToPath } = require('internal/url');
+
+    let _permission;
+    let _audit;
+    let _ffi;
+
+    function normalizeReference(scope, reference, name) {
+      if (reference == null) {
+        return reference;
+      }
+
+      if (isURL(reference)) {
+
+        if (StringPrototypeStartsWith(scope, 'fs')) {
+          return fileURLToPath(reference);
+        }
+        return reference.href;
+      }
+
+      if (isUint8Array(reference)) {
+
+        return reference;
+      }
+
+      validateString(reference, name);
+      return reference;
+    }
+
+    module.exports = ObjectFreeze({
+      __proto__: null,
+      isEnabled() {
+        if (_permission === undefined) {
+          const { getOptionValue } = require('internal/options');
+          _permission = getOptionValue('--permission') || getOptionValue('--permission-audit');
+        }
+        return _permission;
+      },
+      isAuditMode() {
+        if (_audit === undefined) {
+          const { getOptionValue } = require('internal/options');
+          _audit = getOptionValue('--permission-audit');
+        }
+        return _audit;
+      },
+      has(scope, reference) {
+        validateString(scope, 'scope');
+        return permission.has(scope, normalizeReference(scope, reference, 'reference'));
+      },
+      drop(scope, reference) {
+        validateString(scope, 'scope');
+        permission.drop(scope, normalizeReference(scope, reference, 'reference'));
+      },
+      availableFlags() {
+        if (_ffi === undefined) {
+          const { getOptionValue } = require('internal/options');
+          _ffi = getOptionValue('--experimental-ffi');
+        }
+
+        const flags = [
+          '--allow-fs-read',
+          '--allow-fs-write',
+          '--allow-addons',
+          '--allow-child-process',
+          '--allow-net',
+          '--allow-inspector',
+          '--allow-wasi',
+          '--allow-worker',
+          '--allow-openssl-store',
+        ];
+
+        if (_ffi) {
+          ArrayPrototypePush(flags, '--allow-ffi');
+        }
+
+        return flags;
+      },
+    });
+  },
+});
+
+const forProcess = load(\"internal/process/permission\");
+
+const risky = [
+  [\"--allow-addons\", \"PERM0001\"],
+  [\"--allow-child-process\", \"PERM0002\"],
+  [\"--allow-inspector\", \"PERM0004\"],
+  [\"--allow-wasi\", \"PERM0005\"],
+  [\"--allow-worker\", \"PERM0006\"],
+  [\"--allow-openssl-store\", \"PERM0007\"],
+];
+
+// takes the options as node's c++ does, and then warns as its
+// lib/internal/process/pre_execution.js does. `entry` is the program's own file,
+// which may be read
+function setUp(entry) {
+  const process = internal.process();
+  channel = Number(process.env.NODE_CHANNEL_FD);
+  internal.internalBinding(\"fs\");
+  for (const [scope, [, , option]] of Object.entries(scopes)) {
+    if (!scope.startsWith(\"fs\") && getOptionValue(option)) allowed.add(scope);
+  }
+  const readable = [...getOptionValue(\"--allow-fs-read\")];
+  if (entry !== undefined) readable.push(...getOptionValue(\"--require\"), entry);
+  for (const path of readable) reads.allow(path);
+  for (const path of getOptionValue(\"--allow-fs-write\")) writes.allow(path);
+
+  process.binding = function binding(_module) {
+    throw new (internal.load(\"internal/errors\").codes.ERR_ACCESS_DENIED)(\"process.binding\");
+  };
+  Object.freeze(require(\"node:path\"));
+  for (const [option, code] of risky) {
+    if (!getOptionValue(option)) continue;
+    process.emitWarning(
+      `The flag ${option} must be used with extreme caution. ` +
+        \"It could invalidate the permission model.\",
+      \"SecurityWarning\",
+      code,
+    );
+  }
+  for (const option of [\"--allow-fs-read\", \"--allow-fs-write\"]) {
+    const paths = getOptionValue(option);
+    if (paths.length !== 1 || !paths[0].includes(\",\")) continue;
+    process.emitWarning(
+      `The ${option} CLI flag has changed. ` +
+        \"Passing a comma-separated list of paths is no longer valid. \" +
+        \"Documentation can be found at \" +
+        \"https://nodejs.org/api/permissions.html#file-system-permissions\",
+      \"Warning\",
+    );
+  }
+  if (getOptionValue(\"--allow-net\")) {
+    process.emitWarning(\"The flag --allow-net is under experimental phase.\", \"ExperimentalWarning\");
+  }
+  const linked = process._linkedBinding;
+  process._linkedBinding = function (name) {
+    check(\"addon\", `${name}`);
+    return linked.call(this, name);
+  };
+  Object.defineProperty(process, \"permission\", {
+    enumerable: true,
+    value: { has: forProcess.has, drop: forProcess.drop },
+  });
+}
+
+module.exports = { guard, denied, check, freely, setUp, forProcess };
+"
+}
+
+pub fn modes() -> String {
+  "\"use strict\";
+
+// what an option has spark do that isn't running a script: --help,
+// --completion-bash and --run
+
+const { spawnSync } = require(\"node:child_process\");
+const fs = require(\"node:fs\");
+const path = require(\"node:path\");
+const internal = require(\"spark:internal\");
+const { binding } = internal.options;
+
+const load = internal.port(require, {
+  \"internal/main/print_help\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypeConcat,
+      ArrayPrototypeSort,
+      Boolean,
+      MathFloor,
+      MathMax,
+      ObjectKeys,
+      RegExp,
+      RegExpPrototypeSymbolReplace,
+      SafeMap,
+      StringPrototypeLocaleCompare,
+      StringPrototypeRepeat,
+      StringPrototypeSlice,
+      StringPrototypeTrimStart,
+    } = primordials;
+
+    const { types } = internalBinding('options');
+    const hasCrypto = Boolean(process.versions.openssl);
+
+    const {
+      prepareMainThreadExecution,
+      markBootstrapComplete,
+    } = require('internal/process/pre_execution');
+
+    const { getCLIOptionsInfo, getOptionValue } = require('internal/options');
+    const { styleText } = require('util');
+
+    const typeLookup = [];
+    for (const key of ObjectKeys(types))
+      typeLookup[types[key]] = key;
+
+    function style(format, text) {
+      return styleText(format, text, { stream: process.stdout });
+    }
+
+    const { hasIntl, hasSmallICU, hasNodeOptions } = internalBinding('config');
+
+    const envVars = new SafeMap(ArrayPrototypeConcat([
+      ['FORCE_COLOR', { helpText: \"when set to 'true', 1, 2, 3, or an empty \" +
+       'string causes NO_COLOR and NODE_DISABLE_COLORS to be ignored.' }],
+      ['NO_COLOR', { helpText: 'Alias for NODE_DISABLE_COLORS' }],
+      ['NODE_DEBUG', { helpText: \"','-separated list of core modules that \" +
+        'should print debug information' }],
+      ['NODE_DEBUG_NATIVE', { helpText: \"','-separated list of C++ core debug \" +
+        'categories that should print debug output' }],
+      ['NODE_DISABLE_COLORS', { helpText: 'set to 1 to disable colors in ' +
+        'the REPL' }],
+      ['NODE_EXTRA_CA_CERTS', { helpText: 'path to additional CA certificates ' +
+        'file. Only read once during process startup.' }],
+      ['NODE_NO_WARNINGS', { helpText: 'set to 1 to silence process warnings' }],
+      ['NODE_PATH', { helpText: `'${require('path').delimiter}'-separated list ` +
+        'of directories prefixed to the module search path' }],
+      ['NODE_PENDING_DEPRECATION', { helpText: 'set to 1 to emit pending ' +
+        'deprecation warnings' }],
+      ['NODE_PENDING_PIPE_INSTANCES', { helpText: 'set the number of pending ' +
+        'pipe instance handles on Windows' }],
+      ['NODE_PRESERVE_SYMLINKS', { helpText: 'set to 1 to preserve symbolic ' +
+        'links when resolving and caching modules' }],
+      ['NODE_REDIRECT_WARNINGS', { helpText: 'write warnings to path instead ' +
+        'of stderr' }],
+      ['NODE_REPL_HISTORY', { helpText: 'path to the persistent REPL ' +
+        'history file' }],
+      ['NODE_REPL_EXTERNAL_MODULE', { helpText: 'path to a Node.js module ' +
+        'which will be loaded in place of the built-in REPL' }],
+      ['NODE_SKIP_PLATFORM_CHECK', { helpText: 'set to 1 to skip ' +
+        'the check for a supported platform during Node.js startup' }],
+      ['NODE_TLS_REJECT_UNAUTHORIZED', { helpText: 'set to 0 to disable TLS ' +
+        'certificate validation' }],
+      ['NODE_V8_COVERAGE', { helpText: 'directory to output v8 coverage JSON ' +
+        'to' }],
+      ['TZ', { helpText: 'specify the timezone configuration' }],
+      ['UV_THREADPOOL_SIZE', { helpText: 'sets the number of threads used in ' +
+        'libuv\\'s threadpool' }],
+    ], hasIntl ? [
+      ['NODE_ICU_DATA', { helpText: 'data path for ICU (Intl object) data' +
+        hasSmallICU ? '' : ' (will extend linked-in data)' }],
+    ] : []), (hasNodeOptions ? [
+      ['NODE_OPTIONS', { helpText: 'set CLI options in the environment via a ' +
+        'space-separated list' }],
+    ] : []), hasCrypto ? [
+      ['OPENSSL_CONF', { helpText: 'load OpenSSL configuration from file' }],
+      ['SSL_CERT_DIR', { helpText: 'sets OpenSSL\\'s directory of trusted ' +
+        'certificates when used in conjunction with --use-openssl-ca' }],
+      ['SSL_CERT_FILE', { helpText: 'sets OpenSSL\\'s trusted certificate file ' +
+        'when used in conjunction with --use-openssl-ca' }],
+    ] : []);
+
+    function indent(text, depth) {
+      return RegExpPrototypeSymbolReplace(/^/gm, text, StringPrototypeRepeat(' ', depth));
+    }
+
+    function fold(text, width) {
+      return RegExpPrototypeSymbolReplace(
+        new RegExp(`([^\\n]{0,${width}})( |$)`, 'g'),
+        text,
+        (_, newLine, end) => newLine + (end === ' ' ? '\\n' : ''),
+      );
+    }
+
+    function getArgDescription(type) {
+      switch (typeLookup[type]) {
+        case 'kNoOp':
+        case 'kV8Option':
+        case 'kBoolean':
+        case undefined:
+          break;
+        case 'kHostPort':
+          return '[host:]port';
+        case 'kInteger':
+        case 'kUInteger':
+        case 'kString':
+        case 'kStringList':
+          return '...';
+        default:
+          require('assert').fail(`unknown option type ${type}`);
+      }
+    }
+
+    function format(
+      { options, aliases = new SafeMap(), firstColumn, secondColumn, nameStyle = [] },
+    ) {
+      let text = '';
+      let maxFirstColumnUsed = 0;
+
+      const sortedOptions = ArrayPrototypeSort(
+        [...options.entries()],
+        ({ 0: name1, 1: option1 }, { 0: name2, 1: option2 }) => {
+          if (option1.defaultIsTrue) {
+            name1 = `--no-${StringPrototypeSlice(name1, 2)}`;
+          }
+          if (option2.defaultIsTrue) {
+            name2 = `--no-${StringPrototypeSlice(name2, 2)}`;
+          }
+          return StringPrototypeLocaleCompare(name1, name2);
+        },
+      );
+
+      for (const {
+        0: name, 1: { helpText, type, defaultIsTrue },
+      } of sortedOptions) {
+        if (!helpText) continue;
+        const value = getOptionValue(name);
+
+        let displayName = name;
+
+        if (defaultIsTrue) {
+          displayName = `--no-${StringPrototypeSlice(displayName, 2)}`;
+        }
+
+        const argDescription = getArgDescription(type);
+        if (argDescription)
+          displayName += `=${argDescription}`;
+
+        for (const { 0: from, 1: to } of aliases) {
+
+          if (to[0] === name && to.length === 1) {
+            displayName = `${from}, ${displayName}`;
+          }
+
+          const targetInfo = options.get(to[0]);
+          const targetArgDescription =
+            targetInfo ? getArgDescription(targetInfo.type) : '...';
+          if (from === `${name}=`) {
+            displayName += `[=${targetArgDescription}]`;
+          } else if (from === `${name} <arg>`) {
+            displayName += ` [${targetArgDescription}]`;
+          }
+        }
+
+        let displayHelpText = helpText;
+        if (value === !defaultIsTrue) {
+
+          displayHelpText += ' (currently set)';
+        }
+
+        text += style(nameStyle, displayName);
+        maxFirstColumnUsed = MathMax(maxFirstColumnUsed, displayName.length);
+        if (displayName.length >= firstColumn)
+          text += '\\n' + StringPrototypeRepeat(' ', firstColumn);
+        else
+          text += StringPrototypeRepeat(' ', firstColumn - displayName.length);
+
+        text += StringPrototypeTrimStart(
+          indent(fold(displayHelpText, secondColumn), firstColumn)) + '\\n';
+      }
+
+      if (maxFirstColumnUsed < firstColumn - 4) {
+
+        return format({
+          options,
+          aliases,
+          firstColumn: maxFirstColumnUsed + 2,
+          secondColumn,
+          nameStyle,
+        });
+      }
+
+      return text;
+    }
+
+    function print(stream) {
+      const { options, aliases } = getCLIOptionsInfo();
+      const console = require('internal/console/global');
+
+      const width = MathMax(70, (stream.columns || 0) * 0.75);
+      const firstColumn = MathFloor(width * 0.4);
+      const secondColumn = MathFloor(width * 0.57);
+
+      options.set('-', { helpText: 'script read from stdin ' +
+                                   '(default if no file name is provided, ' +
+                                   'interactive mode if a tty)' });
+      options.set('--', { helpText: 'indicate the end of node options' });
+      let helpText = (
+        style('bold',
+              'Usage: node [options] [ script.js ] [arguments]\\n' +
+          '       node inspect [options] [ script.js | host:port ] [arguments]') +
+        '\\n\\n' + style('bold', 'Options:') + '\\n');
+      helpText += (indent(format({
+        options, aliases, firstColumn, secondColumn, nameStyle: ['bold', 'green'],
+      }), 2));
+
+      helpText += ('\\n' + style('bold', 'Environment variables:') + '\\n');
+
+      helpText += (format({
+        options: envVars, firstColumn, secondColumn, nameStyle: ['bold', 'magenta'],
+      }));
+
+      helpText += ('\\nDocumentation can be found at ' +
+        style(['blue', 'underline'], 'https://nodejs.org/'));
+
+      helpText = RegExpPrototypeSymbolReplace(
+        / \\(currently set\\)/g,
+        helpText,
+        style('dim', ' (currently set)'),
+      );
+
+      console.log(helpText);
+    }
+
+    prepareMainThreadExecution();
+
+    markBootstrapComplete();
+
+    print(process.stdout);
+  },
+}, {
+  \"internal/process/pre_execution\": () => ({
+    prepareMainThreadExecution() {},
+    markBootstrapComplete() {},
+  }),
+});
+
+function completion() {
+  const { options, aliases } = binding.getCLIOptionsInfo();
+  const names = [...options.keys(), ...aliases.keys()].filter((name) => name[0] !== \"[\");
+  return `_node_complete() {
+  local cur_word options
+  cur_word=\"\\${COMP_WORDS[COMP_CWORD]}\"
+  if [[ \"\\${cur_word}\" == -* ]] ; then
+    COMPREPLY=( $(compgen -W '${names.join(\" \")}' -- \"\\${cur_word}\") )
+    return 0
+  else
+    COMPREPLY=( $(compgen -f \"\\${cur_word}\") )
+    return 0
+  fi
+}
+complete -o filenames -o nospace -o bashdefault -F _node_complete node node_g`;
+}
+
+// the package.json that a folder is in, and the folders of programs that come
+// with the packages on the way there
+function findPackage(from) {
+  const programs = [];
+  let found;
+  for (let folder = from; folder !== \"/\"; folder = path.dirname(folder)) {
+    const bin = path.join(folder, \"node_modules\", \".bin\");
+    if (fs.statSync(bin, { throwIfNoEntry: false })?.isDirectory()) programs.push(bin);
+    if (found !== undefined) continue;
+    const file = path.join(folder, \"package.json\");
+    try {
+      found = { file, text: fs.readFileSync(file, \"utf8\") };
+    } catch {
+      // there is none here
+    }
+  }
+  return { ...found, programs };
+}
+
+// a word of a command as the shell takes it
+function quoted(word) {
+  if (word !== \"\" && !/[\\t\\n\\r \"#$&'()*;<>%?\\\\`|~[\\]]/.test(word)) return word;
+  return `'${word.replaceAll(\"'\", `'\"'\"'`)}'`;
+}
+
+const listed = (scripts) =>
+  Object.entries(scripts)
+    .filter(([, command]) => typeof command === \"string\")
+    .map(([name, command]) => `  ${name}: ${command}`)
+    .join(\"\\n\");
+
+const isObject = (value) => typeof value === \"object\" && value !== null && !Array.isArray(value);
+
+// runs a script of the nearest package.json, as node's task runner does. Gives
+// the code to exit with
+function runScript(name, args) {
+  const cwd = process.cwd();
+  const { file, text, programs } = findPackage(cwd);
+  const refuse = (problem, code = 1) => {
+    process._rawDebug(problem);
+    return code;
+  };
+  if (!text) return refuse(`Can't find package.json for directory ${cwd}`);
+  let root;
+  try {
+    root = JSON.parse(text);
+  } catch {
+    return refuse(`Can't parse ${file}`);
+  }
+  if (!isObject(root)) return refuse(`Root value unexpected not an object for ${file}\\n`);
+  const { scripts } = root;
+  if (!isObject(scripts)) return refuse(`Can't find \"scripts\" field in ${file}`);
+  if (name === \"\") return refuse(`Available scripts are:\\n${listed(scripts)}`, 9);
+  if (!Object.hasOwn(scripts, name)) {
+    return refuse(
+      `Missing script: \"${name}\" for ${file}\\n\\nAvailable scripts are:\\n${listed(scripts)}`,
+    );
+  }
+  const command = scripts[name];
+  if (typeof command !== \"string\") {
+    return refuse(`Script \"${name}\" is unexpectedly not a string for ${file}\\n`);
+  }
+  const env = { ...process.env, NODE_RUN_SCRIPT_NAME: name, NODE_RUN_PACKAGE_JSON_PATH: file };
+  for (const variable of Object.keys(env)) {
+    if (variable.toLowerCase() !== \"path\") continue;
+    env[variable] = programs.map((folder) => `${folder}:`).join(\"\") + env[variable];
+  }
+  const { status, error } = spawnSync(
+    \"/bin/sh\",
+    [\"-c\", [command, ...args.map(quoted)].join(\" \")],
+    { cwd: path.dirname(file), env, stdio: \"inherit\" },
+  );
+  if (error !== undefined) return refuse(`Error: ${error.message}`, 0);
+  return status > 0 ? 1 : 0;
+}
+
+module.exports = {
+  printHelp: () => load(\"internal/main/print_help\"),
+  completion,
+  runScript,
+};
 "
 }
 
@@ -62199,6 +63494,7 @@ pub fn fetch() -> String {
 const { AbortController } = require(\"spark:dom_events\");
 const { TextEncoder, TextDecoder } = require(\"spark:encoding\");
 const blobs = require(\"spark:blob\");
+const internal = require(\"spark:internal\");
 const { Blob, File } = blobs;
 const { URL, URLSearchParams } = require(\"node:url\");
 const { isDisturbed } = require(\"node:stream\");
@@ -63746,6 +65042,10 @@ async function fetched(request) {
     if (url.protocol === \"data:\") return dataResponse(url);
     if (url.protocol !== \"http:\" && url.protocol !== \"https:\") {
       throw failed(\"unknown scheme\");
+    }
+    const refused = internal.permission?.denied(\"net\", url.hostname);
+    if (refused !== undefined) {
+      throw refused;
     }
     if (url.port !== \"\" && BAD_PORTS.has(Number(url.port))) throw failed(\"bad port\");
 
@@ -76890,7 +78190,7 @@ import.meta.done();
   },
 }, {
   \"internal/bootstrap/realm\": () => ({ BuiltinModule }),
-  \"internal/process/permission\": () => ({ isEnabled: () => false, has: () => true }),
+  \"internal/process/permission\": internal.processPermission,
   \"internal/fs/utils\": internal.within(require, \"node:fs\"),
   \"internal/source_map/source_map_cache\": () => ({
     maybeCacheSourceMap() {},
@@ -76983,7 +78283,9 @@ const log = (text) => loop.modules.load(\"node:console\").log(text);
 function runCode(name, code) {
   const type = getOptionValue(\"--input-type\");
   const cwd = process.cwd();
-  if (type === \"module\" || (type === \"\" && !native.isScript(code) && native.isModule(code))) {
+  const mayBeModule = type === \"\" && getOptionValue(\"--experimental-detect-module\");
+  if (type === \"module\" || (mayBeModule && !native.isScript(code) && native.isModule(code))) {
+    if (getOptionValue(\"--print\")) throw new codes.ERR_EVAL_ESM_CANNOT_PRINT();
     const url = `${pathToFileURL(`${cwd}/`)}[eval1]`;
     runEntryPointWithESMLoader((loader) => loader.eval(code, url, true));
     return;
@@ -77001,31 +78303,42 @@ function runCode(name, code) {
   if (getOptionValue(\"--print\")) process.on(\"exit\", () => log(result));
 }
 
-const rejectionModes = [\"none\", \"strict\", \"throw\", \"warn\", \"warn-with-error-codes\"];
+// says why the options that node got won't do, and with which code it ends then
+function badOptions() {
+  for (const note of internal.options.notes) process._rawDebug(note);
+  const { problems } = internal.options;
+  const isMode = [\"\", \"delete\", \"throw\"].includes(getOptionValue(\"--disable-proto\"));
+  if (problems.length === 0 && !isMode) problems.push(\"invalid mode passed to --disable-proto\");
+  if (problems.length === 0 && getOptionValue(\"--experimental-loader\").length > 0) {
+    problems.push(\"--experimental-loader isn't supported\");
+  }
+  if (problems.length === 0) return;
+  for (const problem of problems) process._rawDebug(`${process.argv0}: ${problem}`);
+  process.reallyExit(isMode ? 9 : 12);
+}
 
-// what node says when it can't go by the options it got
-function badOption() {
-  const mode = getOptionValue(\"--unhandled-rejections\");
-  if (mode !== \"\" && mode !== false && !rejectionModes.includes(mode)) {
-    return \"invalid value for --unhandled-rejections\";
-  }
-  // a program that counts on it must not run without it
-  if (getOptionValue(\"--permission\")) return \"--permission isn't supported\";
-  if (getOptionValue(\"--experimental-loader\").length > 0) {
-    return \"--experimental-loader isn't supported\";
-  }
-  if (getOptionValue(\"--test\")) {
-    const isolation = getOptionValue(\"--test-isolation\");
-    if (isolation !== \"none\" && isolation !== \"process\") {
-      return \"invalid value for --test-isolation\";
-    }
-    const other = [\"--check\", \"--eval\", \"--interactive\"].find((name) => getOptionValue(name) !== false);
-    if (other !== undefined) return `either --test or ${other} can be used, not both`;
-    if (getOptionValue(\"--watch-path\").length > 0) {
-      return \"--watch-path cannot be used in combination with --test\";
-    }
-  }
-  return undefined;
+// ends the program when the time is up that --process-timeout gives it. Code that
+// keeps running without a pause isn't stopped
+function limitTime() {
+  const limit = getOptionValue(\"--process-timeout\");
+  if (limit === \"\") return;
+  const [, amount, unit] = /^(\\d+)(.*)$/.exec(limit);
+  const time = amount * { ms: 1, s: 1000, m: 60_000, h: 3_600_000 }[unit];
+  const end = () => {
+    const counts = { __proto__: null };
+    for (const name of process.getActiveResourcesInfo()) counts[name] = (counts[name] ?? 0) + 1;
+    const resources = Object.entries(counts)
+      .map(([name, count]) => `\\n    ${name}${count > 1 ? ` x${count}` : \"\"}`);
+    process._rawDebug(
+      `(node:${process.pid}) Process timed out after ${time}ms (--process-timeout). ` +
+        \"Exiting with code 124.\\nMain thread was not executing JavaScript.\\n\" +
+        `Resources keeping the event loop alive:${resources.join(\"\")}`,
+    );
+    process.reallyExit(124);
+  };
+  const { setTimeout } = loop.modules.load(\"node:timers\");
+  // a timer can't wait for longer than this
+  setTimeout(end, Math.min(time, 2 ** 31 - 1)).unref();
 }
 
 // a collection runs once the program is between two calls, not at once
@@ -77037,33 +78350,61 @@ function addGc() {
   Object.defineProperty(globalThis, \"gc\", { value: gc, writable: true, configurable: true });
 }
 
+// `entry` is the program's own file, if it has one
+function setUpPermissions(entry) {
+  const { permission } = internal;
+  if (permission !== undefined) {
+    permission.setUp(entry);
+    return;
+  }
+  const { ERR_MISSING_OPTION } = codes;
+  for (const name of allowingOptions) {
+    const value = getOptionValue(name);
+    if (value === true || value.length > 0) throw new ERR_MISSING_OPTION(\"--permission\");
+  }
+}
+const allowingOptions = [
+  \"--allow-fs-read\", \"--allow-fs-write\", \"--allow-addons\", \"--allow-child-process\", \"--allow-net\",
+  \"--allow-inspector\", \"--allow-wasi\", \"--allow-worker\", \"--allow-openssl-store\",
+];
+
 // runs what the command line asks for
 loop.runMain = () => {
-  openChannel();
-  const problem = badOption();
-  if (problem !== undefined) {
-    process._rawDebug(`${process.argv0}: ${problem}`);
-    process.reallyExit(9);
-  }
+  badOptions();
   if (getOptionValue(\"--version\")) return log(process.version);
-  if (getOptionValue(\"--expose-gc\")) addGc();
+  if (getOptionValue(\"--completion-bash\")) return log(loop.modules.load(\"spark:modes\").completion());
+  if (getOptionValue(\"--help\")) return loop.modules.load(\"spark:modes\").printHelp();
+  if (getOptionValue(\"[has_run]\")) {
+    const { runScript } = loop.modules.load(\"spark:modes\");
+    return process.reallyExit(runScript(getOptionValue(\"--run\"), process.argv.slice(1)));
+  }
   const { argv } = process;
-  const code = getOptionValue(\"--eval\");
+  const code = getOptionValue(\"[has_eval_string]\") ? getOptionValue(\"--eval\") : undefined;
+  const main = argv[1];
+  const named = code === undefined && Boolean(main) && main !== \"-\";
+  setUpPermissions(named ? main : undefined);
+  limitTime();
+  openChannel();
+  if (internal.options.hasForEngine(\"--expose-gc\")) addGc();
   if (getOptionValue(\"--test\")) {
     loop.modules.load(\"node:test\");
     return loop.runTests();
   }
-  const main = argv[1];
-  const named = code === false && main !== undefined && main !== \"-\";
   if (named) argv[1] = path.resolve(main);
   Module._preloadModules(getOptionValue(\"--require\"));
-  if (code !== false) return runCode(\"[eval]\", code);
+  if (getOptionValue(\"--check\")) return named ? check(argv[1]) : checkSource(fs.readFileSync(0, \"utf8\"));
+  if (code !== undefined) return runCode(\"[eval]\", code);
   if (!named) return runCode(\"[stdin]\", fs.readFileSync(0, \"utf8\"));
-  if (getOptionValue(\"--check\")) return check(argv[1]);
   Module.runMain();
 };
 
-// only says whether a file is valid
+// only says whether code from stdin is valid
+function checkSource(source) {
+  if (getOptionValue(\"--input-type\") === \"module\") new ModuleWrap(\"[stdin]\", undefined, source, 0, 0);
+  else wraps.compileFunction(source, \"[stdin]\", parameters);
+}
+
+// and the same for a file
 function check(file) {
   const found = Module._findPath(file, null, true) || file;
   const source = fs.readFileSync(found, \"utf8\");
@@ -87123,6 +88464,7 @@ const { codes } = internal.find(\"internal/errors\");
 const unavailable = (feature) => () => {
   throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(feature);
 };
+const mayWrite = (path) => internal.permission?.check(\"fs.write\", path);
 
 let flags = \"\";
 const heapSpaces = [
@@ -87151,8 +88493,8 @@ internal.addBinding(\"v8\", () => ({
   stopCpuProfile() {},
   startHeapProfile: unavailable(\"v8.startHeapProfile()\"),
   stopHeapProfile() {},
-  setHeapSnapshotNearHeapLimit() {},
-  setHeapProfileNearHeapLimit() {},
+  setHeapSnapshotNearHeapLimit: () => mayWrite(process.cwd()),
+  setHeapProfileNearHeapLimit: () => mayWrite(process.cwd()),
   getCppHeapStatistics: unavailable(\"v8.getCppHeapStatistics()\"),
   detailLevel: { DETAILED: 0, BRIEF: 1 },
   heapStatisticsBuffer: heap,
@@ -87204,7 +88546,10 @@ internal.addBinding(\"async_wrap\", () => ({
 }));
 internal.addBinding(\"heap_utils\", () => ({
   createHeapSnapshotStream: unavailable(\"v8.getHeapSnapshot()\"),
-  triggerHeapSnapshot: unavailable(\"v8.writeHeapSnapshot()\"),
+  triggerHeapSnapshot(path = process.cwd()) {
+    mayWrite(path);
+    unavailable(\"v8.writeHeapSnapshot()\")();
+  },
 }));
 internal.addBinding(\"internal_only_v8\", () => ({
   queryObjects: unavailable(\"v8.queryObjects()\"),
@@ -94764,7 +96109,7 @@ const load = internal.port(require, {
     };
   },
 }, {
-  \"internal/process/permission\": () => ({ isEnabled: () => false }),
+  \"internal/process/permission\": internal.processPermission,
 });
 
 module.exports = load(\"readline\");
@@ -98711,7 +100056,7 @@ const load = internal.port(require, {
   },
 }, {
   \"_http_common\": () => ({ freeParser() {}, HTTPParser: class HTTPParser {} }),
-  \"internal/process/permission\": () => ({ isEnabled: () => false, has: () => true }),
+  \"internal/process/permission\": internal.processPermission,
 });
 
 module.exports = load(\"child_process\");
@@ -105432,6 +106777,8 @@ const EventEmitter = require(\"node:events\");
 class Worker extends EventEmitter {
   constructor(filename, options = {}) {
     super();
+    const refused = internal.permission?.denied(\"worker\");
+    if (refused !== undefined) throw refused;
     throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"Worker\");
   }
 }

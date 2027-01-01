@@ -7404,7 +7404,7 @@ import.meta.done();
   },
 }, {
   "internal/bootstrap/realm": () => ({ BuiltinModule }),
-  "internal/process/permission": () => ({ isEnabled: () => false, has: () => true }),
+  "internal/process/permission": internal.processPermission,
   "internal/fs/utils": internal.within(require, "node:fs"),
   "internal/source_map/source_map_cache": () => ({
     maybeCacheSourceMap() {},
@@ -7497,7 +7497,9 @@ const log = (text) => loop.modules.load("node:console").log(text);
 function runCode(name, code) {
   const type = getOptionValue("--input-type");
   const cwd = process.cwd();
-  if (type === "module" || (type === "" && !native.isScript(code) && native.isModule(code))) {
+  const mayBeModule = type === "" && getOptionValue("--experimental-detect-module");
+  if (type === "module" || (mayBeModule && !native.isScript(code) && native.isModule(code))) {
+    if (getOptionValue("--print")) throw new codes.ERR_EVAL_ESM_CANNOT_PRINT();
     const url = `${pathToFileURL(`${cwd}/`)}[eval1]`;
     runEntryPointWithESMLoader((loader) => loader.eval(code, url, true));
     return;
@@ -7515,31 +7517,42 @@ function runCode(name, code) {
   if (getOptionValue("--print")) process.on("exit", () => log(result));
 }
 
-const rejectionModes = ["none", "strict", "throw", "warn", "warn-with-error-codes"];
+// says why the options that node got won't do, and with which code it ends then
+function badOptions() {
+  for (const note of internal.options.notes) process._rawDebug(note);
+  const { problems } = internal.options;
+  const isMode = ["", "delete", "throw"].includes(getOptionValue("--disable-proto"));
+  if (problems.length === 0 && !isMode) problems.push("invalid mode passed to --disable-proto");
+  if (problems.length === 0 && getOptionValue("--experimental-loader").length > 0) {
+    problems.push("--experimental-loader isn't supported");
+  }
+  if (problems.length === 0) return;
+  for (const problem of problems) process._rawDebug(`${process.argv0}: ${problem}`);
+  process.reallyExit(isMode ? 9 : 12);
+}
 
-// what node says when it can't go by the options it got
-function badOption() {
-  const mode = getOptionValue("--unhandled-rejections");
-  if (mode !== "" && mode !== false && !rejectionModes.includes(mode)) {
-    return "invalid value for --unhandled-rejections";
-  }
-  // a program that counts on it must not run without it
-  if (getOptionValue("--permission")) return "--permission isn't supported";
-  if (getOptionValue("--experimental-loader").length > 0) {
-    return "--experimental-loader isn't supported";
-  }
-  if (getOptionValue("--test")) {
-    const isolation = getOptionValue("--test-isolation");
-    if (isolation !== "none" && isolation !== "process") {
-      return "invalid value for --test-isolation";
-    }
-    const other = ["--check", "--eval", "--interactive"].find((name) => getOptionValue(name) !== false);
-    if (other !== undefined) return `either --test or ${other} can be used, not both`;
-    if (getOptionValue("--watch-path").length > 0) {
-      return "--watch-path cannot be used in combination with --test";
-    }
-  }
-  return undefined;
+// ends the program when the time is up that --process-timeout gives it. Code that
+// keeps running without a pause isn't stopped
+function limitTime() {
+  const limit = getOptionValue("--process-timeout");
+  if (limit === "") return;
+  const [, amount, unit] = /^(\d+)(.*)$/.exec(limit);
+  const time = amount * { ms: 1, s: 1000, m: 60_000, h: 3_600_000 }[unit];
+  const end = () => {
+    const counts = { __proto__: null };
+    for (const name of process.getActiveResourcesInfo()) counts[name] = (counts[name] ?? 0) + 1;
+    const resources = Object.entries(counts)
+      .map(([name, count]) => `\n    ${name}${count > 1 ? ` x${count}` : ""}`);
+    process._rawDebug(
+      `(node:${process.pid}) Process timed out after ${time}ms (--process-timeout). ` +
+        "Exiting with code 124.\nMain thread was not executing JavaScript.\n" +
+        `Resources keeping the event loop alive:${resources.join("")}`,
+    );
+    process.reallyExit(124);
+  };
+  const { setTimeout } = loop.modules.load("node:timers");
+  // a timer can't wait for longer than this
+  setTimeout(end, Math.min(time, 2 ** 31 - 1)).unref();
 }
 
 // a collection runs once the program is between two calls, not at once
@@ -7551,33 +7564,61 @@ function addGc() {
   Object.defineProperty(globalThis, "gc", { value: gc, writable: true, configurable: true });
 }
 
+// `entry` is the program's own file, if it has one
+function setUpPermissions(entry) {
+  const { permission } = internal;
+  if (permission !== undefined) {
+    permission.setUp(entry);
+    return;
+  }
+  const { ERR_MISSING_OPTION } = codes;
+  for (const name of allowingOptions) {
+    const value = getOptionValue(name);
+    if (value === true || value.length > 0) throw new ERR_MISSING_OPTION("--permission");
+  }
+}
+const allowingOptions = [
+  "--allow-fs-read", "--allow-fs-write", "--allow-addons", "--allow-child-process", "--allow-net",
+  "--allow-inspector", "--allow-wasi", "--allow-worker", "--allow-openssl-store",
+];
+
 // runs what the command line asks for
 loop.runMain = () => {
-  openChannel();
-  const problem = badOption();
-  if (problem !== undefined) {
-    process._rawDebug(`${process.argv0}: ${problem}`);
-    process.reallyExit(9);
-  }
+  badOptions();
   if (getOptionValue("--version")) return log(process.version);
-  if (getOptionValue("--expose-gc")) addGc();
+  if (getOptionValue("--completion-bash")) return log(loop.modules.load("spark:modes").completion());
+  if (getOptionValue("--help")) return loop.modules.load("spark:modes").printHelp();
+  if (getOptionValue("[has_run]")) {
+    const { runScript } = loop.modules.load("spark:modes");
+    return process.reallyExit(runScript(getOptionValue("--run"), process.argv.slice(1)));
+  }
   const { argv } = process;
-  const code = getOptionValue("--eval");
+  const code = getOptionValue("[has_eval_string]") ? getOptionValue("--eval") : undefined;
+  const main = argv[1];
+  const named = code === undefined && Boolean(main) && main !== "-";
+  setUpPermissions(named ? main : undefined);
+  limitTime();
+  openChannel();
+  if (internal.options.hasForEngine("--expose-gc")) addGc();
   if (getOptionValue("--test")) {
     loop.modules.load("node:test");
     return loop.runTests();
   }
-  const main = argv[1];
-  const named = code === false && main !== undefined && main !== "-";
   if (named) argv[1] = path.resolve(main);
   Module._preloadModules(getOptionValue("--require"));
-  if (code !== false) return runCode("[eval]", code);
+  if (getOptionValue("--check")) return named ? check(argv[1]) : checkSource(fs.readFileSync(0, "utf8"));
+  if (code !== undefined) return runCode("[eval]", code);
   if (!named) return runCode("[stdin]", fs.readFileSync(0, "utf8"));
-  if (getOptionValue("--check")) return check(argv[1]);
   Module.runMain();
 };
 
-// only says whether a file is valid
+// only says whether code from stdin is valid
+function checkSource(source) {
+  if (getOptionValue("--input-type") === "module") new ModuleWrap("[stdin]", undefined, source, 0, 0);
+  else wraps.compileFunction(source, "[stdin]", parameters);
+}
+
+// and the same for a file
 function check(file) {
   const found = Module._findPath(file, null, true) || file;
   const source = fs.readFileSync(found, "utf8");
