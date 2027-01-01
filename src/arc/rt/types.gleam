@@ -1704,7 +1704,8 @@ pub type ObjKind {
   WatchedObj
   ArrayObj(length: Int)
   ArgumentsObj(length: Int, mapped: Option(List(Handle)))
-  StringObj(value: String)
+  // the string itself, which keeps its index
+  StringObj(value: JsVal)
   NumberObj(value: JsNum)
   BooleanObj(value: Bool)
   BigIntObj(value: Int)

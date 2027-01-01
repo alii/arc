@@ -679,8 +679,8 @@ pub fn dispatch_native_construct(
     }
     StringN(StringConstructor) -> {
       let #(s, st) = case args {
-        [] -> #("", st)
-        [v, ..] -> rt_val.to_string(st, v)
+        [] -> #(types.mk_string(""), st)
+        [v, ..] -> rt_val.to_js_string(st, v)
       }
       let #(proto, st) =
         rt_call.get_prototype_from_constructor(st, new_target, fn(r) {

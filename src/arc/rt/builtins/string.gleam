@@ -120,7 +120,7 @@ pub fn init(
       "String",
       1,
       static_methods,
-      proto_kind: StringObj(value: ""),
+      proto_kind: StringObj(value: mk_string("")),
     )
   let #(iter_fn, st) =
     common.alloc_rooted_native_fn(
@@ -163,18 +163,19 @@ pub fn dispatch(
       string_transform(st, this, unicode_case.to_lower_case)
     StringPrototypeToUpperCase | StringPrototypeToLocaleUpperCase ->
       string_transform(st, this, unicode_case.to_upper_case)
-    StringPrototypeTrim -> string_transform(st, this, utf8.trim_js_ws)
-    StringPrototypeTrimStart ->
-      string_transform(st, this, utf8.trim_leading_js_ws)
-    StringPrototypeTrimEnd ->
-      string_transform(st, this, utf8.trim_trailing_js_ws)
+    StringPrototypeTrim -> string_trim(st, this, js_string.trim)
+    StringPrototypeTrimStart -> string_trim(st, this, js_string.trim_start)
+    StringPrototypeTrimEnd -> string_trim(st, this, js_string.trim_end)
     StringPrototypeSplit -> string_split(st, this, args)
     StringPrototypeConcat -> string_concat(st, this, args)
     StringPrototypeToString -> string_this_value(st, this, "toString")
     StringPrototypeValueOf -> string_this_value(st, this, "valueOf")
     StringPrototypeRepeat -> string_repeat(st, this, args)
-    StringPrototypePadStart -> string_pad(st, this, args, limits.pad_start)
-    StringPrototypePadEnd -> string_pad(st, this, args, limits.pad_end)
+    StringPrototypePadStart -> {
+      use s, filler <- string_pad(st, this, args)
+      js_string.concat(filler, s)
+    }
+    StringPrototypePadEnd -> string_pad(st, this, args, js_string.concat)
     StringPrototypeAt -> string_at(st, this, args)
     StringPrototypeCodePointAt -> string_code_point_at(st, this, args)
     StringPrototypeNormalize -> string_normalize(st, this, args)
@@ -436,20 +437,26 @@ fn string_substring(
 }
 
 fn string_concat(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
-  let #(s, st) = with_this_text(st, this)
-  string_concat_loop(st, args, [s])
+  let #(s, st) = with_this_str(st, this)
+  string_concat_loop(st, args, s)
 }
 
 fn string_concat_loop(
   st: Agent,
   args: List(JsVal),
-  acc_rev: List(String),
+  acc: JsVal,
 ) -> #(JsVal, Agent) {
   case args {
-    [] -> concat_within_limit(st, acc_rev)
+    [] -> #(acc, st)
     [arg, ..rest] -> {
-      let #(s, st) = rt_val.to_string(st, arg)
-      string_concat_loop(st, rest, [s, ..acc_rev])
+      let #(s, st) = rt_val.to_js_string(st, arg)
+      let size = string.byte_size(js_string.text(acc))
+      case
+        size + string.byte_size(js_string.text(s)) > limits.max_string_bytes
+      {
+        True -> rt_val.throw_range_error(st, "Invalid string length")
+        False -> string_concat_loop(st, rest, js_string.concat(acc, s))
+      }
     }
   }
 }
@@ -483,13 +490,13 @@ fn string_pad(
   st: Agent,
   this: JsVal,
   args: List(JsVal),
-  pad_fn: fn(String, Int, String) -> Result(String, Nil),
+  join: fn(JsVal, JsVal) -> JsVal,
 ) -> #(JsVal, Agent) {
-  let #(s, st) = with_this_text(st, this)
+  let #(s, st) = with_this_str(st, this)
   let #(max_len, st) =
     rt_val.to_integer_or_infinity(st, helpers.first_arg_or_undefined(args))
   let target_len = int.max(max_len, 0)
-  let #(filler, st) = case args {
+  let #(with, st) = case args {
     [_, v, ..] ->
       case classify(v) {
         KUndef -> #(" ", st)
@@ -497,8 +504,11 @@ fn string_pad(
       }
     _ -> #(" ", st)
   }
-  case pad_fn(s, target_len, filler) {
-    Ok(r) -> #(mk_string(r), st)
+  let needed = target_len - js_string.length(s)
+  let size = string.byte_size(js_string.text(s))
+  case limits.filler(with, needed, beside: size) {
+    Ok("") -> #(s, st)
+    Ok(filler) -> #(join(s, mk_string(filler)), st)
     Error(Nil) -> rt_val.throw_range_error(st, "Invalid string length")
   }
 }
@@ -595,7 +605,7 @@ fn string_this_value(
   this: JsVal,
   method: String,
 ) -> #(JsVal, Agent) {
-  #(mk_string(this_string_value(st, this, method)), st)
+  #(this_string_value(st, this, method), st)
 }
 
 // only looks on objects. a primitive isn't wrapped to consult its prototype
@@ -1025,29 +1035,33 @@ fn require_object_coercible(st: Agent, this: JsVal, name: String) -> Agent {
 }
 
 fn with_this_text(st: Agent, this: JsVal) -> #(String, Agent) {
-  case js_string.is_str(this) {
-    True -> #(js_string.text(this), st)
-    False -> coerce_this_text(st, this)
-  }
+  let #(s, st) = with_this_str(st, this)
+  #(js_string.text(s), st)
 }
 
 // returns the js value itself so length and indexing stay o(1)
 fn with_this_str(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   case js_string.is_str(this) {
     True -> #(this, st)
-    False -> {
-      let #(s, st) = coerce_this_text(st, this)
-      #(mk_string(s), st)
-    }
+    False -> coerce_this(st, this)
   }
 }
 
-fn coerce_this_text(st: Agent, this: JsVal) -> #(String, Agent) {
+fn coerce_this(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   case classify(this) {
     KNull -> rt_val.throw_type_error(st, "Cannot read properties of null")
     KUndef -> rt_val.throw_type_error(st, "Cannot read properties of undefined")
-    _ -> rt_val.to_string(st, this)
+    _ -> rt_val.to_js_string(st, this)
   }
+}
+
+fn string_trim(
+  st: Agent,
+  this: JsVal,
+  trim: fn(JsVal) -> JsVal,
+) -> #(JsVal, Agent) {
+  let #(s, st) = with_this_str(st, this)
+  #(trim(s), st)
 }
 
 fn string_transform(
@@ -1060,9 +1074,9 @@ fn string_transform(
 }
 
 // §22.1.3 thisstringvalue
-fn this_string_value(st: Agent, this: JsVal, method: String) -> String {
+fn this_string_value(st: Agent, this: JsVal, method: String) -> JsVal {
   case classify(this) {
-    KStr(s) -> s
+    KStr(_) -> this
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
         SObject(kind: StringObj(value: s), ..) -> s
