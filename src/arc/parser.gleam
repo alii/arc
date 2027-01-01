@@ -35,24 +35,25 @@ import arc/parser/error.{
   FieldNamedConstructor, ForInInitializer, ForOfInitializer,
   FunctionDeclInLabelBody, FunctionDeclInSingleStatement, GeneratorDeclLabeled,
   GetterNoParams, IdentifierAlreadyDeclared, ImportMetaOutsideModule,
-  ImportNotTopLevel, InvalidAssignmentLhs, InvalidDestructuringTarget,
-  InvalidForInLhs, InvalidForOfLhs, InvalidLhsPrefixOp, InvalidPostfixLhs,
-  InvalidRestBinding, InvalidTemplateEscape, LetBindingInLexicalDecl,
-  LetIdentifierStrictMode, LexicalDeclInLabel, LexicalDeclInSingleStatement,
-  MalformedNumericLiteral, MisplacedUseStrictDirective, MissingCatchOrFinally,
-  MissingConstInitializer, NewTargetOutsideFunction, OctalEscapeStrictMode,
-  OctalLiteralStrictMode, PrivateNameAsPropertyKey, PrivateNameConstructor,
-  PrivateNameNotInBrandCheck, ReservedWordImportBinding, ReservedWordStrictMode,
-  RestDefaultInitializer, RestMustBeLast, RestTrailingComma,
-  ReturnOutsideFunction, SetterExactlyOneParam, SetterNoRest,
-  ShorthandDefaultOutsideDestructuring, StaticPrototype,
-  StaticReservedStrictMode, StrictModeAssignment, StrictModeBindingName,
-  StrictModeModification, StrictModeParamName, SuperCallNotInDerivedConstructor,
-  SuperPrivateName, SuperPropertyNotInMethod, TemplateInOptionalChain,
-  ThrowLineBreak, UnaryBeforeExponentiation, UndeclaredExportBinding,
-  UndeclaredPrivateName, UndefinedLabel, UnexpectedAfterExport,
-  UnexpectedCloseBrace, UnexpectedCloseParen, UnexpectedExport, UnexpectedSuper,
-  UnexpectedToken, UnicodeEscapeInMetaProperty, UnterminatedTemplateSubstitution,
+  ImportNotTopLevel, ImportStatementOutsideModule, InvalidAssignmentLhs,
+  InvalidDestructuringTarget, InvalidForInLhs, InvalidForOfLhs,
+  InvalidLhsPrefixOp, InvalidPostfixLhs, InvalidRestBinding,
+  InvalidTemplateEscape, LetBindingInLexicalDecl, LetIdentifierStrictMode,
+  LexicalDeclInLabel, LexicalDeclInSingleStatement, MalformedNumericLiteral,
+  MisplacedUseStrictDirective, MissingCatchOrFinally, MissingConstInitializer,
+  NewTargetOutsideFunction, OctalEscapeStrictMode, OctalLiteralStrictMode,
+  PrivateNameAsPropertyKey, PrivateNameConstructor, PrivateNameNotInBrandCheck,
+  ReservedWordImportBinding, ReservedWordStrictMode, RestDefaultInitializer,
+  RestMustBeLast, RestTrailingComma, ReturnOutsideFunction,
+  SetterExactlyOneParam, SetterNoRest, ShorthandDefaultOutsideDestructuring,
+  StaticPrototype, StaticReservedStrictMode, StrictModeAssignment,
+  StrictModeBindingName, StrictModeModification, StrictModeParamName,
+  SuperCallNotInDerivedConstructor, SuperPrivateName, SuperPropertyNotInMethod,
+  TemplateInOptionalChain, ThrowLineBreak, UnaryBeforeExponentiation,
+  UndeclaredExportBinding, UndeclaredPrivateName, UndefinedLabel,
+  UnexpectedAfterExport, UnexpectedCloseBrace, UnexpectedCloseParen,
+  UnexpectedExport, UnexpectedSuper, UnexpectedToken,
+  UnicodeEscapeInMetaProperty, UnterminatedTemplateSubstitution,
   UsingAtScriptTopLevel, UsingInCaseClause, UsingInForIn,
   UsingMissingInitializer, UsingPatternBinding, WithNotAllowedStrictMode,
   YieldInFormalParameter, YieldInGenerator, YieldReservedStrictMode, lex_error,
@@ -4939,7 +4940,8 @@ fn parse_import_call_or_meta(
               kind: ast.ImportMeta,
               span: span_from(import_start, p4),
             )
-          Ok(#(p4, meta))
+          let scopes = scope_builder.ref(p4.scopes, summary.import_meta)
+          Ok(#(Parser(..p4, scopes:), meta))
         }
         // bare import.source is a syntax error
         Identifier, "source", False ->
@@ -4959,6 +4961,7 @@ fn parse_import_call_or_meta(
         _, _, _ -> Error(ExpectedImportMeta(pos_of(p3), None))
       }
     }
+    _ if p.mode == Script -> Error(ImportStatementOutsideModule(import_start))
     _ -> Error(ExpectedCallOrDotAfterImport(pos_of(p2)))
   }
 }

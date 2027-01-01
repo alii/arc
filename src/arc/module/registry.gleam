@@ -30,28 +30,6 @@ fn pending_property() -> PropertyKey {
   key.private("arc_module_pending")
 }
 
-fn referrer_property() -> PropertyKey {
-  key.private("arc_module_referrer")
-}
-
-const referrer_key = "active"
-
-pub fn read_active_referrer(st: Agent) -> Option(String) {
-  use v <- option.then(read_entry(st, referrer_property(), referrer_key))
-  case classify(v) {
-    KStr(spec) -> Some(spec)
-    _ -> None
-  }
-}
-
-pub fn write_active_referrer(st: Agent, referrer: Option(String)) -> Agent {
-  case referrer {
-    Some(spec) ->
-      write_entry(st, referrer_property(), referrer_key, mk_string(spec))
-    None -> clear_entry(st, referrer_property(), referrer_key)
-  }
-}
-
 pub type ModuleStatus {
   Evaluating
   Evaluated

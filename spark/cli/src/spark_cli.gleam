@@ -2,6 +2,7 @@ import argv
 import gleam/bit_array
 import gleam/option.{Some}
 import gleam/result
+import spark
 import spark/io.{type Answer, type Failure, type Stream, Stderr}
 import spark_cli/handles
 import spark_cli/machine
@@ -12,7 +13,7 @@ import spark_cli/terminal
 type CliError {
   Usage
   UnsupportedPlatform(name: String)
-  ProgramFailed(error: program.ProgramError)
+  ProgramFailed(error: spark.StartError)
 }
 
 fn error_message(err: CliError) -> String {
@@ -20,7 +21,7 @@ fn error_message(err: CliError) -> String {
     Usage -> "Usage: spark [options] <file> [arguments]"
     UnsupportedPlatform(name:) ->
       "spark runs on linux and macos only, not " <> name
-    ProgramFailed(error:) -> program.error_message(error)
+    ProgramFailed(error:) -> spark.start_error_message(error)
   }
 }
 

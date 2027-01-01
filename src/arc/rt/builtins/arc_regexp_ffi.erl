@@ -275,6 +275,11 @@ plain_len(<<C, R/binary>>, N)
 plain_len(_, N) ->
     N.
 
+%% js lets a class be empty, and pcre takes the ] as its first character
+open_class(<<"^]", R/binary>>, MS, Env, Acc) ->
+    tr(R, false, MS, Env, ["(?s:.)" | Acc]);
+open_class(<<$], R/binary>>, MS, Env, Acc) ->
+    tr(R, false, MS, Env, ["(?!)" | Acc]);
 open_class(<<$^, Body/binary>>, MS, Env, Acc) ->
     tr(Body, true, MS, Env, [<<"[^">> | Acc]);
 open_class(Body, MS, Env, Acc) ->

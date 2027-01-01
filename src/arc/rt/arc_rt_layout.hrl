@@ -36,7 +36,7 @@
 -define(STORE_SIZE, 11).
 -define(STOREMETA_PLAIN_INDEX_PROTOS, 12).
 -define(STOREMETA_HOOKS, 19).
--define(STOREMETA_SIZE, 29).
+-define(STOREMETA_SIZE, 30).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
 -define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).
@@ -85,6 +85,10 @@
 -define(IS_STR(V), (is_binary(V) orelse
                     (is_tuple(V) andalso tuple_size(V) =:= 4
                      andalso element(1, V) =:= ?STR_TAG))).
+%% text longer than this may or may not hold crumbs, so the same text can be two
+%% different terms
+-define(MAX_CRUMBED_LEN, 8192).
+-define(IS_ONE_TERM(S), (is_binary(S) orelse element(3, S) =< ?MAX_CRUMBED_LEN)).
 %% appending moves A off the heap, into room to grow. that only pays for what
 %% looks like a long string being built up; a sized segment is a plain copy
 -define(JOINED(A, B),

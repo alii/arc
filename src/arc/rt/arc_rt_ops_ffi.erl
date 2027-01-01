@@ -254,6 +254,7 @@ strict_eq(_, js_tdz) -> miss;
 strict_eq(js_nan, _) -> false;
 strict_eq(_, js_nan) -> false;
 strict_eq(A, B) when is_number(A), is_number(B) -> A == B;
+strict_eq({?STR_TAG, A, _, _}, {?STR_TAG, B, _, _}) -> A =:= B;
 strict_eq(A, B) -> A =:= B.
 
 strict_neq(js_tdz, _) -> miss;
@@ -261,6 +262,7 @@ strict_neq(_, js_tdz) -> miss;
 strict_neq(js_nan, _) -> true;
 strict_neq(_, js_nan) -> true;
 strict_neq(A, B) when is_number(A), is_number(B) -> A /= B;
+strict_neq({?STR_TAG, A, _, _}, {?STR_TAG, B, _, _}) -> A =/= B;
 strict_neq(A, B) -> A =/= B.
 
 eq(js_tdz, _) -> miss;
@@ -273,7 +275,8 @@ eq({?HANDLE_TAG, A}, {?HANDLE_TAG, B}) -> A =:= B;
 eq({?HANDLE_TAG, _}, _) -> miss;
 eq(_, {?HANDLE_TAG, _}) -> miss;
 eq(A, B) when is_number(A), is_number(B) -> A == B;
-eq(A, B) when ?IS_STR(A), ?IS_STR(B) -> A =:= B;
+eq(A, B) when is_binary(A), is_binary(B) -> A =:= B;
+eq(A, B) when ?IS_STR(A), ?IS_STR(B) -> strict_eq(A, B);
 eq(A, B) when is_boolean(A), is_boolean(B) -> A =:= B;
 eq({js_bigint, A}, {js_bigint, B}) -> A =:= B;
 eq({js_sym, A}, {js_sym, B}) -> A =:= B;
@@ -389,8 +392,7 @@ eq_i32(A, undefined) -> is_nullish_i32(A);
 eq_i32(A, null) -> is_nullish_i32(A);
 eq_i32(A, B) when is_number(A), is_number(B) ->
     case A == B of true -> 1; false -> 0 end;
-eq_i32(A, B) when ?IS_STR(A), ?IS_STR(B) ->
-    case A =:= B of true -> 1; false -> 0 end;
+eq_i32(A, B) when ?IS_STR(A), ?IS_STR(B) -> strict_eq_i32(A, B);
 eq_i32({?HANDLE_TAG, A}, {?HANDLE_TAG, B}) ->
     case A =:= B of true -> 1; false -> 0 end;
 eq_i32(A, B) when is_boolean(A), is_boolean(B) ->

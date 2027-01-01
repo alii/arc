@@ -2,7 +2,6 @@
 
 import arc/engine.{type Engine, Returned, Threw}
 import arc/host_hooks
-import arc/module/specifier
 import arc/zoneinfo
 import gleam/bit_array
 import gleam/erlang/process.{type Subject}
@@ -10,24 +9,26 @@ import gleam/float
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import spark.{
-  type Compiled, type Runtime, EsModule, Finished, Script, Waiting, WakeIn,
+  type Compiled, type Runtime, type StartError, Finished, Waiting, WakeIn,
 }
 import spark/io.{
   type Answer, type Failure, type Io, type ReplySlip, type Stream, type Want,
-  AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction, Bind,
-  BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect, CpuTime,
-  DropBody, Exit, Facts, Fetch, Fraction, Hangup, Io, Kill, KindOf, Link, Listen,
-  LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf, NameServers, Names,
-  NextSignal, Number, Offer, Open, ParentChannel, Pass, Random, Read, ReadBody,
-  ReadFile, Readdir, Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed,
-  Rename, Reset, Rmdir, Run, Send, SendTo, SetMode, SetOwner, SetRawMode,
-  SetTimes, Shutdown, Spawn, Stat, StatFs, StatOpen, Stderr, Stdout, Sync, Text,
-  TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink,
-  WaitFor, WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
+  AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
+  Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
+  CpuTime, DropBody, Exit, Facts, Fetch, Fraction, Hangup, Io, Kill, KindOf,
+  Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf,
+  NameServers, Names, NextSignal, Number, Offer, Open, ParentChannel, Pass,
+  Priority, Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath,
+  Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo,
+  SetMode, SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat,
+  StatFs, StatOpen, Stderr, Stdout, Sync, Text, TimeOfDay, TimeZoneNames,
+  TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor, WatchSignal,
+  WindowSize, Write, WriteAt, Zone, ZoneRules,
 }
 import spark/platform.{type Platform}
 import spark_cli/files.{type Files}
 import spark_cli/handles.{type Handles, type Vm, Vm}
+import spark_cli/load
 import spark_cli/machine
 import spark_cli/terminal
 
@@ -54,18 +55,6 @@ pub type Program {
   )
 }
 
-pub type ProgramError {
-  StartFailed(error: spark.StartError)
-  EvalFailed(message: String)
-}
-
-pub fn error_message(error: ProgramError) -> String {
-  case error {
-    StartFailed(error:) -> spark.start_error_message(error)
-    EvalFailed(message:) -> message
-  }
-}
-
 type Message {
   Asked
   // these don't keep the program going
@@ -80,19 +69,18 @@ type Running {
 pub fn run(
   compiled: Option(Compiled(Nil)),
   program: Program,
-) -> Result(Nil, ProgramError) {
+) -> Result(Nil, StartError) {
   let running = Running(program:, inbox: process.new_subject())
   let builtins = machine.builtins()
   let io = real_io(running, files.start(), handles.start())
-  use rt <- result.try(
-    case compiled {
-      Some(compiled) -> spark.start_compiled(compiled, builtins, io)
-      None -> spark.start(blank_engine(), builtins, io)
-    }
-    |> result.map_error(StartFailed),
-  )
-  use rt <- result.map(run_main(rt, running))
-  finish(rt, running)
+  use rt <- result.map(case compiled {
+    Some(compiled) -> spark.start_compiled(compiled, builtins, io)
+    None -> spark.start(blank_engine(), builtins, io)
+  })
+  case spark.run_main(rt) {
+    #(Returned(_), rt) -> finish(rt, running)
+    #(Threw(thrown), rt) -> finish(spark.uncaught(rt, thrown), running)
+  }
 }
 
 /// an engine that has read nothing of the machine. Spark asks for all it needs
@@ -124,30 +112,6 @@ fn compiled_js(
   save: fn(Compiled(Nil)) -> BitArray,
   load: fn(BitArray) -> Compiled(Nil),
 ) -> Compiled(Nil)
-
-fn run_main(
-  rt: Runtime(Nil),
-  running: Running,
-) -> Result(Runtime(Nil), ProgramError) {
-  let #(main, rt) = spark.run_main(rt)
-  case main {
-    Script(Returned(_)) -> Ok(rt)
-    Script(Threw(thrown)) -> Ok(spark.uncaught(rt, thrown))
-    EsModule(path:, source:) -> {
-      let evaluated =
-        spark.eval_module(rt, specifier.normalize(path), source, run_loop(
-          _,
-          running,
-          0,
-        ))
-      case evaluated {
-        Ok(#(engine.ModuleReturned(..), rt)) -> Ok(rt)
-        Ok(#(engine.ModuleThrew(error:), rt)) -> Ok(spark.uncaught(rt, error))
-        Error(err) -> Error(EvalFailed(engine.eval_error_message(err)))
-      }
-    }
-  }
-}
 
 fn finish(rt: Runtime(Nil), running: Running) -> Nil {
   let #(more, rt) = spark.before_exit(run_loop(rt, running, 0))
@@ -282,6 +246,9 @@ fn perform(
       |> Ok
     AboutOs -> Ok(Facts(machine.this_os(program.platform)))
     AboutNetwork -> Ok(Facts(machine.this_network()))
+    AboutLoad -> Ok(Facts(load.now()))
+    Priority(pid:) -> load.priority(pid)
+    SetPriority(pid:, priority:) -> load.set_priority(pid, priority)
     NameServers -> Ok(Names(machine.name_servers()))
     TrustedRoots -> Ok(Facts(machine.certificates()))
     KindOf(fd:) -> Ok(Text(kind_of(program, files, handles, fd)))

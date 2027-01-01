@@ -135,7 +135,7 @@ pub fn start_coroutine(
   use agent <- with_call_depth(caller)
   let body =
     State(
-      agent: frames.push_frame_info(agent, template),
+      agent: frames.push_frame_info(agent, template, unit_id),
       pc: 1,
       stack: [],
       locals:,
@@ -208,7 +208,7 @@ pub fn resume_frame(
 ) -> #(Step, Agent) {
   use agent <- rt_realm.with_realm(agent, frame.realm)
   let mark = frames.mark(agent)
-  let agent = frames.push_frame_info(agent, frame.template)
+  let agent = frames.push_frame_info(agent, frame.template, frame.unit_id)
   let #(mode, value) = sent
   let turn = fn(agent) {
     let state = park.unpark(agent, frame)

@@ -9,6 +9,7 @@ import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option
+import gleam/pair
 import gleam/result
 import gleam/string
 import spark.{
@@ -20,6 +21,7 @@ import spark/blob
 import spark/buffer
 import spark/builtin.{type Builtin, Builtin}
 import spark/child_process
+import spark/cjs_lexer
 import spark/cluster
 import spark/console
 import spark/constants
@@ -35,8 +37,8 @@ import spark/domexception
 import spark/encoding
 import spark/events
 import spark/facts.{
-  type Facts, type Interface, BigEndian, Certificates, Interface, Interfaces, Os,
-  Process, User,
+  type Facts, type Interface, BigEndian, Certificates, Cpu, Interface,
+  Interfaces, Load, Os, Process, User,
 }
 import spark/fetch
 import spark/fs
@@ -44,20 +46,22 @@ import spark/global
 import spark/handles
 import spark/io.{
   type Answer, type Failure, type FileInfo, type Io, type ReplySlip, type Want,
-  AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction, Bind,
-  BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect, CpuTime,
-  Directory, Done, DropBody, Entries, Entry, Exit, Facts, Failure, Fetch, File,
-  FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf, Link, Listen,
-  LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf, NameServers, Names,
-  NextSignal, Number, Numbers, Offer, Open, ParentChannel, Pass, Random, Read,
-  ReadBody, ReadFile, Readdir, Readlink, Realpath, Receive, ReceiveFrom,
-  ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo, SetMode, SetOwner,
-  SetRawMode, SetTimes, Shutdown, Spawn, Stat, StatFs, StatOpen, Stderr, Stdout,
-  Symlink, Sync, Text, TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate,
-  TrustedRoots, Unlink, WaitFor, WatchSignal, WindowSize, Write, WriteAt, Zone,
-  ZoneRules,
+  AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
+  Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
+  CpuTime, Directory, Done, DropBody, Entries, Entry, Exit, Facts, Failure,
+  Fetch, File, FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf, Link,
+  Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf, NameServers,
+  Names, NextSignal, Number, Numbers, Offer, Open, ParentChannel, Pass, Priority,
+  Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath, Receive,
+  ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo, SetMode,
+  SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat, StatFs,
+  StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay, TimeZoneNames,
+  TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor, WatchSignal,
+  WindowSize, Write, WriteAt, Zone, ZoneRules,
 }
+import spark/minimatch
 import spark/module
+import spark/module_wrap
 import spark/net
 import spark/os
 import spark/path
@@ -158,6 +162,9 @@ fn builtins() -> List(Builtin(Nil)) {
     dns_promises.builtin(),
     dns.builtin(),
     dns_packets.builtin(),
+    module_wrap.builtin(),
+    cjs_lexer.builtin(),
+    minimatch.builtin(),
     dgram.builtin(),
     constants.builtin(),
     sys.builtin(),
@@ -509,6 +516,20 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     WindowSize(..) -> Ok(Numbers([100, 30]))
     WatchSignal(..) -> Ok(Number(70))
     AboutNetwork -> Ok(Facts(Interfaces(made_up_interfaces())))
+    AboutLoad ->
+      Ok(
+        Facts(
+          Load(
+            uptime_seconds: 86_400.5,
+            total_memory: 4_194_304,
+            free_memory: 1_048_576,
+            averages: [0.25, 0.5, 1.0],
+            cpus: [Cpu("KB11-C", 15, 10, 20, 30, 40, 50)],
+          ),
+        ),
+      )
+    Priority(pid: 0) -> Ok(Number(7))
+    Priority(..) | SetPriority(..) -> Error(Failure("ESRCH"))
     NameServers -> Ok(Names(["9.9.9.9", "[2620:fe::fe]:5353"]))
     ParentChannel -> Ok(Text(""))
   }
@@ -560,6 +581,13 @@ fn made_tree() -> List(#(String, Made)) {
     #("/tree/link", MadeLink("a.txt")),
     #("/tree/dirlink", MadeLink("sub")),
     #("/tree/broken", MadeLink("nowhere")),
+    #("/es", MadeDir),
+    #("/es/node_modules", MadeDir),
+    #("/es/node_modules/pkg", MadeDir),
+    ..list.map(
+      made_modules,
+      pair.map_second(_, fn(source) { MadeFile(<<source:utf8>>) }),
+    )
   ]
 }
 
@@ -1471,8 +1499,8 @@ pub fn os_reports_only_what_it_was_given_test() {
   assert out_lines(rt)
     == [
       "linux", "pdp11", "Linux", "4th edition", "#1 a made up kernel",
-      "pdp11/70", "spark-host", "/usr/glenda", "/tmp/made-up", "BE", "3",
-      "linux /usr/glenda BE", "4", "\"\\n\"", "/dev/null", "false", "true",
+      "pdp11/70", "spark-host", "/home/spark", "/tmp/made-up", "BE", "3",
+      "linux /home/spark BE", "4", "\"\\n\"", "/dev/null", "false", "true",
     ]
 }
 
@@ -2736,13 +2764,16 @@ pub fn path_generated_cases_match_node_test() {
     ]
 }
 
-pub fn path_matches_glob_is_not_there_yet_test() {
+pub fn path_matches_glob_test() {
   let rt =
     run_commonjs(
       node_runtime(),
-      "try { require('path').matchesGlob('a', '*'); } catch (error) { out.push(error.code); }",
+      "const { matchesGlob, win32 } = require('path');
+       out.push(String([matchesGlob('/a/b.js', '/a/*.{js,ts}'),
+         matchesGlob('/a/b/c.js', '/a/*.js'), matchesGlob('/a/b/c.js', '/a/**/*.js'),
+         win32.matchesGlob('a\\\\b.js', 'a/*.js')]));",
     )
-  assert out_lines(rt) == ["ERR_METHOD_NOT_IMPLEMENTED"]
+  assert out_lines(rt) == ["true,false,true,true"]
 }
 
 const net_generated_script =
@@ -2859,6 +2890,25 @@ pub fn net_generated_cases_match_node_test() {
       "statics 1 2762736012",
       "private 1 3877025246",
       "shape 1 676877096",
+    ]
+}
+
+pub fn the_load_is_what_the_host_says_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "const os = require('os');
+       out.push(os.uptime(), os.totalmem(), os.freemem(), os.loadavg().join());
+       out.push(JSON.stringify(os.cpus()));
+       out.push(os.getPriority());
+       try { os.getPriority(5); } catch (error) { out.push(error.info.code); }
+       try { os.setPriority(5, 1); } catch (error) { out.push(error.info.code); }",
+    )
+  assert out_lines(rt)
+    == [
+      "86400.5", "4194304", "1048576", "0.25,0.5,1",
+      "[{\"model\":\"KB11-C\",\"speed\":15,\"times\":{\"user\":10,\"nice\":20,\"sys\":30,\"idle\":40,\"irq\":50}}]",
+      "7", "ESRCH", "ESRCH",
     ]
 }
 
@@ -5232,6 +5282,7 @@ pub fn a_script_s_functions_can_wait_for_their_first_calls_test() {
       spark.eval_script(
         node_runtime(),
         source,
+        called: "joined.js",
         compile_functions: OnFirstCall(except:),
       )
     assert classify(value) == KStr("/a/b")
@@ -5246,4 +5297,249 @@ pub fn a_script_s_functions_can_wait_for_their_first_calls_test() {
   // the next run compiles at load what the last one compiled late, so it has
   // nothing more to learn
   assert load(learned) == #(learned, 0)
+}
+
+// a program of es modules and commonjs ones, which node ran as real files to
+// make the expected output
+const made_modules = [
+  #(
+    "/es/package.json",
+    "{ \"type\": \"module\", \"imports\": { \"#inner\": \"./counter.js\" } }
+",
+  ),
+  #(
+    "/es/main.js",
+    "import { count, add } from \"./counter.js\";
+import * as counter from \"#inner\";
+import old, { one, two } from \"./old.cjs\";
+import * as whole from \"./old.cjs\";
+import pkg, { name } from \"pkg\";
+import data from \"./data.json\" with { type: \"json\" };
+import fs, { readFileSync } from \"node:fs\";
+import { createRequire } from \"module\";
+
+console.log(count, add(), count, counter.count);
+console.log(old, one, two, Object.keys(whole));
+console.log(pkg, name, data, fs.readFileSync === readFileSync);
+console.log(import.meta.url, import.meta.filename, import.meta.dirname, import.meta.main);
+console.log(import.meta.resolve(\"./x.js\"), import.meta.resolve(\"pkg\"));
+const later = await import(\"./later.js\");
+console.log(later.default, later.ready, later === (await import(\"./later.js\")));
+const require = createRequire(import.meta.url);
+console.log(require(\"./old.cjs\") === old, require(\"./counter.js\") === counter);
+await import(\"./gone.js\").catch((error) => console.log(error.code, error.message));
+await import(\"./data.json\").catch((error) => console.log(error.code));
+await import(\"data:text/javascript,export default 6 * 7\").then((m) => console.log(m.default));
+console.log(typeof module, typeof this);
+",
+  ),
+  #(
+    "/es/counter.js",
+    "export let count = 1;
+export const add = () => ++count;
+",
+  ),
+  #(
+    "/es/old.cjs",
+    "exports.one = 1;
+exports[\"two\"] = 2;
+exports[String(\"three\")] = 3;
+",
+  ),
+  #(
+    "/es/data.json",
+    "{\"answer\": 42}
+",
+  ),
+  #(
+    "/es/later.js",
+    "export const ready = await new Promise((resolve) => setTimeout(resolve, 5, \"ready\"));
+export default \"later\";
+",
+  ),
+  #(
+    "/es/missing.js",
+    "import fs from \"node:fs\";
+import { count, subtract } from \"./counter.js\";
+",
+  ),
+  #(
+    "/es/missing_old.js",
+    "import { three } from \"./old.cjs\";
+",
+  ),
+  #(
+    "/es/broken.js",
+    "import \"./counter.js\";
+const a = 1;
+const a = 2;
+",
+  ),
+  #(
+    "/es/stuck.js",
+    "console.log(\"before\");
+await new Promise(() => {});
+console.log(\"never\");
+",
+  ),
+  #(
+    "/es/uses_later.cjs",
+    "console.log(require(\"./counter.js\").add());
+try { require(\"./later.js\"); } catch (error) { console.log(error.code); }
+import(\"./later.js\").then((later) => console.log(later.ready, __filename));
+",
+  ),
+  #(
+    "/es/node_modules/pkg/package.json",
+    "{ \"name\": \"pkg\", \"exports\": { \"import\": \"./new.mjs\", \"require\": \"./old.js\" } }
+",
+  ),
+  #(
+    "/es/node_modules/pkg/new.mjs",
+    "export default \"new\"; export const name = \"pkg\";
+",
+  ),
+  #(
+    "/es/node_modules/pkg/old.js",
+    "throw new Error(\"not this one\");
+",
+  ),
+]
+
+// the entry, the exit code, and what node wrote but for the stack, which names
+// its own files
+const module_runs = [
+  #(
+    "main.js",
+    0,
+    "1 2 2 2
+{ one: 1, two: 2, three: 3 } 1 2 [ 'default', 'module.exports', 'one', 'two' ]
+new pkg { answer: 42 } true
+file:///es/main.js /es/main.js /es true
+file:///es/x.js file:///es/node_modules/pkg/new.mjs
+later ready true
+true true
+ERR_MODULE_NOT_FOUND Cannot find module '/es/gone.js' imported from /es/main.js
+ERR_IMPORT_ATTRIBUTE_MISSING
+42
+undefined undefined
+",
+    "",
+  ),
+  #(
+    "uses_later.cjs",
+    0,
+    "2
+ERR_REQUIRE_ASYNC_MODULE
+ready /es/uses_later.cjs
+",
+    "",
+  ),
+  #(
+    "missing.js",
+    1,
+    "",
+    "file:///es/missing.js:2
+import { count, subtract } from \"./counter.js\";
+                ^^^^^^^^
+SyntaxError: The requested module './counter.js' does not provide an export named 'subtract'
+
+Node.js v99.1.2
+",
+  ),
+  #(
+    "missing_old.js",
+    1,
+    "",
+    "file:///es/missing_old.js:1
+import { three } from \"./old.cjs\";
+         ^^^^^
+SyntaxError: Named export 'three' not found. The requested module './old.cjs' is a CommonJS module, which may not support all module.exports as named exports.
+CommonJS modules can always be imported via the default export, for example using:
+
+import pkg from './old.cjs';
+const { three } = pkg;
+
+
+Node.js v99.1.2
+",
+  ),
+  #(
+    "broken.js",
+    1,
+    "",
+    "file:///es/broken.js:3
+const a = 2;
+      ^
+
+SyntaxError: Identifier 'a' has already been declared
+
+Node.js v99.1.2
+",
+  ),
+  #(
+    "stuck.js",
+    13,
+    "before
+",
+    "Warning: Detected unsettled top-level await at file:///es/stuck.js:2
+await new Promise(() => {});
+^
+
+
+
+",
+  ),
+]
+
+/// what a program wrote, up to its exit, and the code it ended with
+fn run_program(
+  compiled: spark.Compiled(Nil),
+  arguments: List(String),
+) -> #(List(String), Int) {
+  let about = made_up_process()
+  let assert Process(..) = about
+  let answer = fn(want) {
+    case want {
+      AboutProcess -> Ok(Facts(Process(..about, argv: ["spark", ..arguments])))
+      _ -> fake_answer(want)
+    }
+  }
+  let io =
+    Io(..io_answering(answer), now: fn(want) {
+      case want {
+        Exit(code:) -> note("exit " <> int.to_string(code))
+        _ -> Nil
+      }
+      answer(want)
+    })
+  let assert Ok(rt) = spark.start_compiled(compiled, builtins(), io)
+  let rt = case spark.run_main(rt) {
+    #(Returned(_), rt) -> rt
+    #(Threw(thrown), rt) -> spark.uncaught(rt, thrown)
+  }
+  let finish = run_answering_with(_, answer)
+  let #(code, _rt) = spark.exit(finish(spark.before_exit(finish(rt)).1))
+  let #(written, ended) =
+    list.split_while(notes(), fn(line) { !string.starts_with(line, "exit ") })
+  case ended {
+    ["exit " <> early, ..] -> #(written, int.parse(early) |> result.unwrap(-1))
+    _ -> #(written, code)
+  }
+}
+
+pub fn es_modules_match_node_test() {
+  let assert Ok(compiled) = spark.compile(blank_engine())
+  use #(entry, code, stdout, stderr) <- list.each(module_runs)
+  let #(written, ended) = run_program(compiled, ["/es/" <> entry])
+  let written_to = fn(stream) {
+    list.filter(written, string.starts_with(_, stream <> " "))
+    |> list.map(string.drop_start(_, string.length(stream) + 1))
+    |> string.concat
+    |> string.split("\n")
+    |> list.filter(fn(line) { !string.starts_with(line, "    at ") })
+    |> string.join("\n")
+  }
+  assert #(entry, ended, written_to("stdout"), written_to("stderr"))
+    == #(entry, code, stdout, stderr)
 }

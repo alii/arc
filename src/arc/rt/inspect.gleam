@@ -329,7 +329,7 @@ fn error_display(st: Agent, h: Handle) -> Option(String) {
   case rt_store.cell_get(st, h) {
     SObject(kind: ErrorObj(stack:), ..) -> {
       let stack =
-        error_stack.text(stack)
+        error_stack.text(st, stack)
         |> option.lazy_or(fn() { error_property(st, h, "stack", 100) })
       Some(case stack {
         Some(s) -> s

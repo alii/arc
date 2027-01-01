@@ -40,7 +40,7 @@ pub fn builtin() -> Builtin(host) {
       ]
     },
     dependencies: ["spark:errors", "node:process"],
-    optional: [],
+    optional: ["spark:internal", "node:fs"],
     exports:,
     globals: [],
   )

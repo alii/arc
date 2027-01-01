@@ -107,3 +107,13 @@ pub fn a_regexp_changed_on_the_way_test() {
     )
     == "'b,2,0,3,TypeError,1'"
 }
+
+pub fn empty_classes_test() {
+  assert_for_all_kinds(
+    "JSON.stringify([
+       'a\\nb'.match(kind(/a[^]b/)), 'x]y'.match(kind(/([^]*)(y)/)),
+       'ab'.match(kind(/[]/)), 'ab'.match(kind(/a[]*b/)),
+       '[]]'.match(kind(/[^][\\]]/)), 'é'.replace(kind(/[^]/gu), '-')])",
+    "'[[\"a\\\\nb\"],[\"x]y\",\"x]\",\"y\"],null,[\"ab\"],[\"[]\"],\"-\"]'",
+  )
+}

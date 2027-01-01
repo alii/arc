@@ -11,7 +11,6 @@
 -include("arc_rt_layout.hrl").
 
 -define(CRUMB_STRIDE, 32).
--define(MAX_CRUMBED_LEN, 8192).
 -define(ASCII_HI_MASK, 16#80808080808080).
 
 from_text(Bin) when is_binary(Bin) ->

@@ -5,10 +5,11 @@ import arc/rt/bytecode
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
-  type ShapeDesc, type UnitText, Agent, BytecodeFn, CompiledFn, Handle, HostJob,
-  NativeFn, NotCompiled, ReactionJob, RegExpConstructor, RegExpN, RegExpObj,
-  ResolveThenableJob, ResumeCompiled, ResumeFrame, SAsyncContext, SAsyncGen,
-  SBox, SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, Store,
+  type ShapeDesc, type UnitOrigin, type UnitText, Agent, BytecodeFn, CompiledFn,
+  Handle, HostJob, NativeFn, NotCompiled, ReactionJob, RegExpConstructor,
+  RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled, ResumeFrame,
+  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather, SGenerator,
+  SObject, SShapedObject, Store,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -48,6 +49,7 @@ type StoreImage {
     next_template_id: Int,
     unit_texts: Dict(Int, UnitText),
     regexp_statics: Dict(Int, LegacyStatics),
+    unit_origins: Dict(Int, UnitOrigin),
   )
 }
 
@@ -112,6 +114,7 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
       hooks: _,
       next_template_id:,
       unit_texts:,
+      unit_origins:,
       kept: _,
       template_objects:,
       host_fns: _,
@@ -155,6 +158,7 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
       next_template_id:,
       unit_texts:,
       regexp_statics:,
+      unit_origins:,
     )
   let realms = RealmImage(current: realm, realms:, template_objects:)
   Ok(encode(abi_version, store, realms))
@@ -187,6 +191,7 @@ fn restore(image: StoreImage, realms: RealmImage, hooks: HostHooks) -> Agent {
     next_template_id:,
     unit_texts:,
     regexp_statics:,
+    unit_origins:,
   ) = image
   let fresh = rt_store.new(hooks)
   let store =
@@ -210,6 +215,7 @@ fn restore(image: StoreImage, realms: RealmImage, hooks: HostHooks) -> Agent {
         next_template_id:,
         unhandled_rejections:,
         unit_texts:,
+        unit_origins:,
         template_objects:,
         realms:,
       ),

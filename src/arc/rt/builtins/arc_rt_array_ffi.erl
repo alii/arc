@@ -77,11 +77,13 @@ scan_whole_array(St, {?HANDLE_TAG, Id}, Search, Eq) ->
 scan_whole_array(_, _, _, _) -> {hole_at, 0}.
 
 %% how Search compares is settled once: a number by ==, nan by the mode,
-%% anything else by =:=
+%% anything else by =:=, save long text
 scan_forward(Els, Search, Idx, End, _) when is_number(Search) ->
     forward_number(Els, Search, Idx, End);
 scan_forward(Els, js_nan, Idx, End, strict) ->
     forward_hole(Els, Idx, End);
+scan_forward(Els, {?STR_TAG, Text, _, _} = Search, Idx, End, _) when not ?IS_ONE_TERM(Search) ->
+    forward_text(Els, Text, Idx, End);
 scan_forward(Els, Search, Idx, End, _) ->
     forward_exact(Els, Search, Idx, End).
 
@@ -91,6 +93,14 @@ forward_exact(Els, Search, Idx, End) ->
         ?ELEMS_HOLE -> {hole_at, Idx};
         V when V =:= Search -> {match, Idx};
         _ -> forward_exact(Els, Search, Idx + 1, End)
+    end.
+
+forward_text(_, _, Idx, End) when Idx >= End -> absent;
+forward_text(Els, Text, Idx, End) ->
+    case elem_at(Els, Idx) of
+        ?ELEMS_HOLE -> {hole_at, Idx};
+        {?STR_TAG, Text, _, _} -> {match, Idx};
+        _ -> forward_text(Els, Text, Idx + 1, End)
     end.
 
 forward_number(_, _, Idx, End) when Idx >= End -> absent;

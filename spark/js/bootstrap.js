@@ -142,10 +142,17 @@
     return loop.runMain();
   }
 
+  // like libuv, the loop doesn't start, or start again after 'beforeExit', when
+  // nothing keeps it going, so timers that are due but unrefed don't run then
+  let going = false;
+
   function step() {
+    going ||= alive();
+    if (!going) return false;
     for (let i = 0; i < sources.length; i++) {
       if (sources[i].step()) return true;
     }
+    going = alive();
     return false;
   }
 
