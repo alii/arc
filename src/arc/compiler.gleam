@@ -5,6 +5,7 @@ import arc/bytecode/opcode
 import arc/compiler/assemble
 import arc/compiler/ast_util
 import arc/compiler/emit
+import arc/compiler/grouped_locals
 import arc/compiler/registers
 import arc/compiler/scope
 import arc/compiler/scope_analysis
@@ -406,7 +407,6 @@ fn template_of(
   trims trims: Bool,
 ) -> FuncTemplate {
   let functions = list.map(function.children, child_template(_, tree, info))
-  let assemble.Assembled(ops:, lines:) = assemble.assemble(function.code)
   let nested_captures = function.nested_captures
   // where a slot went, if it is still a slot
   let moved = fn(slot) {
@@ -426,7 +426,32 @@ fn template_of(
     True -> trimmed(lexical, function.lexical_read, list.map(captured, moved))
     False -> lexical
   }
-  let position = fn(slot) { lexical.trimmed_slot(lexical, moved(slot)) + 1 }
+  let index = fn(slot) { lexical.trimmed_slot(lexical, moved(slot)) }
+  let grouped = {
+    use <- bool.guard(!trims || !use_registers, None)
+    let from =
+      list.length(env_descriptors)
+      + lexical.owned_slot_count(info.lexical)
+      + function.arity
+    grouped_locals.group(
+      function.code,
+      from:,
+      before: index(from),
+      count: function.local_count,
+      captured:,
+    )
+  }
+  let #(code, local_count, index) = case grouped {
+    None -> #(function.code, index(function.local_count), index)
+    Some(#(code, layout)) -> #(code, layout.local_count, fn(slot) {
+      case slot < layout.from {
+        True -> index(slot)
+        False -> grouped_locals.placed(layout, slot)
+      }
+    })
+  }
+  let position = fn(slot) { index(slot) + 1 }
+  let assemble.Assembled(ops:, lines:) = assemble.assemble(code)
   let ops = list.map(ops, opcode.to_positions(_, nested_captures, position))
   let bytecode = tuple_array.from_list(ops)
   let regs = case use_registers {
@@ -440,7 +465,7 @@ fn template_of(
     name: function.name,
     arity: function.arity,
     length: function.length,
-    local_count: lexical.trimmed_slot(lexical, moved(function.local_count)),
+    local_count:,
     bytecode:,
     lines:,
     functions: tuple_array.from_list(functions),

@@ -101,7 +101,15 @@ fn line_marker(width: Int, line: Int) -> String {
 
 fn format_op(pc: Int, width: Int, op: Op, template: FuncTemplate) -> String {
   let addr = string.pad_start(int.to_string(pc), width, " ")
-  let text = string.inspect(op)
+  let text = case op {
+    opcode.GroupLocals(from:, groups:) ->
+      "GroupLocals("
+      <> int.to_string(from)
+      <> ", "
+      <> int.to_string(list.length(groups))
+      <> " groups)"
+    _ -> string.inspect(op)
+  }
   case annotate(op, template) {
     None -> "  " <> addr <> "  " <> text
     Some(note) ->

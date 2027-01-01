@@ -7,6 +7,7 @@
          put_elem/2, put_elem_pop/2,
          get_global/4, typeof_global/4, put_global/4,
          get_boxed/4, get_env_boxed/4, put_boxed/3, put_env_boxed/3, box_local/2,
+         get_grouped_boxed/5, put_grouped_boxed/4, box_grouped/3,
          first_fields/7, next_value/21, new_cell/20, new_function/20]).
 
 -include("arc_interp_thread.hrl").
@@ -969,6 +970,9 @@ get_env_boxed(7, S, N, Pc) when ?IS_OP(N) -> ?ENV_BOXED(7);
 get_env_boxed(8, S, N, Pc) when ?IS_OP(N) -> ?ENV_BOXED(8);
 get_env_boxed(I, S, N, Pc) when ?IS_OP(N) -> ?ENV_BOXED(I).
 
+get_grouped_boxed(G, I, S, N, Pc) when ?IS_OP(N) ->
+    ?PUSHING(S, unbox(element(I, element(G, L)), St, ?ENV, N, Pc)).
+
 unbox(Box, St, ?ENV, N, Pc) ->
     case Box of
         {?HANDLE_TAG, H} ->
@@ -984,6 +988,9 @@ put_boxed(I, N, Pc) when ?IS_OP(N) -> ?FN -> set_box(T, St, ?ENV, N, Pc, element
 put_env_boxed(I, N, Pc) when ?IS_OP(N) ->
     ?FN -> set_box(T, St, ?ENV, N, Pc, element(I, element(1, L))) end.
 
+put_grouped_boxed(G, I, N, Pc) when ?IS_OP(N) ->
+    ?FN -> set_box(T, St, ?ENV, N, Pc, element(I, element(G, L))) end.
+
 set_box(V, St, ?ENV, N, Pc, Box) ->
     case Box of
         {?HANDLE_TAG, H} -> set_box_cell(V, St, ?ENV, N, H, {?SBOX_TAG, V});
@@ -996,4 +1003,12 @@ box_local(I, N) ->
         Cells1 = arc_rt_arena_ffi:set(Id, {?SBOX_TAG, element(I, L)}, Cells),
         ?CORE:put_local(T, St, F, L, A#agent{cells = Cells1, next_id = Id + 1}, ?NEAR, C, ?RS, N, I,
                         {?HANDLE_TAG, Id})
+    end.
+
+box_grouped(G, I, N) ->
+    ?FN ->
+        #agent{cells = Cells, next_id = Id} = A,
+        Cells1 = arc_rt_arena_ffi:set(Id, {?SBOX_TAG, element(I, element(G, L))}, Cells),
+        N(T, St, F, ?WITH_GROUPED(G, I, {?HANDLE_TAG, Id}), A#agent{cells = Cells1, next_id = Id + 1}, ?NEAR, C,
+          ?RS)
     end.

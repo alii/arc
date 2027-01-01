@@ -264,6 +264,9 @@
             _ -> ?PUSHING(S, begin X = element(I, L), Body end)
         end).
 
+%% the locals with V as the Ith of the group at G, see arc/compiler/grouped_locals
+-define(WITH_GROUPED(G, I, V), setelement(G, L, setelement(I, element(G, L), V))).
+
 %% what a builder checks of what it hands to its closures needs no check in them:
 %% an N to call, a local operand, a call site
 -define(IS_OP(N), is_function(N, 18)).

@@ -6,8 +6,8 @@ import arc/bytecode/opcode.{
   type Op, ApplyArguments, ArrayFrom, ArrayFromList, ArrayFromWithHoles,
   AsyncYieldStarNext, AsyncYieldStarResume, Await, BinOp, BinOpConst,
   BinOpConstPut, BinOpLocal, BinOpLocalConst, BinOpLocalField, BinOpLocalLocal,
-  BinOpLocalLocalPut, BinOpLocalPut, BinOpPut, BoxLocal, BoxLocals, Call,
-  CallApply, CallConstructor, CallConstructorApply, CallEval, CallMethod,
+  BinOpLocalLocalPut, BinOpLocalPut, BinOpPut, BoxGrouped, BoxLocal, BoxLocals,
+  Call, CallApply, CallConstructor, CallConstructorApply, CallEval, CallMethod,
   CallMethodApply, CallNew, CmpConstJump, CmpJump, CmpLocalConstJump,
   CmpLocalLocalJump, CompileSelf, CreateArguments, CreateRestArray, DecLocal,
   DeclareEvalVar, DeclareGlobalFn, DeclareGlobalLex, DeclareGlobalVar,
@@ -17,13 +17,14 @@ import arc/bytecode/opcode.{
   DynamicImport, DynamicImportDefer, DynamicImportSource, ForInNext, ForInStart,
   GetAsyncIterator, GetBoxed, GetDisposer, GetElem, GetElemKeep, GetElemLocals,
   GetElemPostInc, GetEnv, GetEnvBoxed, GetEvalVar, GetField, GetFieldCall,
-  GetFieldCall1, GetFieldKeep, GetGlobal, GetIterator, GetLocal, GetLocalField,
-  GetLocalFieldCall, GetLocalFieldKeep, GetPrivateFieldDyn,
-  GetPrivateFieldDynKeep, GetPrototypeOf, GetSuperValue, GetSuperValueKeep,
-  GetTemplateObject, Gosub, IncLocal, IncLocalCmpConstJump, IncLocalCmpLocalJump,
-  IncLocalJump, InitGlobalLex, InitialYield, IterateView, IteratorCheckObject,
-  IteratorClose, IteratorCloseThrow, IteratorNext, IteratorRecord, IteratorRest,
-  Jump, JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal, JumpIfNotNullish,
+  GetFieldCall1, GetFieldKeep, GetGlobal, GetGrouped, GetGroupedBoxed,
+  GetIterator, GetLocal, GetLocalField, GetLocalFieldCall, GetLocalFieldKeep,
+  GetPrivateFieldDyn, GetPrivateFieldDynKeep, GetPrototypeOf, GetSuperValue,
+  GetSuperValueKeep, GetTemplateObject, Gosub, GroupLocals, IncLocal,
+  IncLocalCmpConstJump, IncLocalCmpLocalJump, IncLocalJump, InitGlobalLex,
+  InitialYield, IterateView, IteratorCheckObject, IteratorClose,
+  IteratorCloseThrow, IteratorNext, IteratorRecord, IteratorRest, Jump,
+  JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal, JumpIfNotNullish,
   JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue, JumpIfTrueOrPop,
   JumpUndefinedIfNullish, KeepSyntax, ListAdd, ListFrom, ListOfArguments,
   ListSpread, MakeClosure, MakeLazyClosure, MakeMethod, MakeSuppressed,
@@ -31,15 +32,15 @@ import arc/bytecode/opcode.{
   ObjectRestCopy, ObjectSpread, Pop, PopTry, PostDecLocal, PostIncLocal,
   PrivateInDyn, PushConst, PushTry, PutBoxed, PutBoxedCheckInit, PutElem,
   PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit, PutEvalVar, PutField,
-  PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit, PutLocalConstField,
-  PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue, Ret, Return, Rot3,
-  Safepoint, SetProto, SetupDerivedClass, Swap, Throw, ThrowConstAssign,
-  ThrowReferenceError, ToObject, ToPropertyKey, ToStringVal, TypeOf,
-  TypeofEvalVar, TypeofGlobal, UnaryOp, UnpackArray, Unrot4, WithDeleteVar,
-  WithGetRefValue, WithGetVar, WithGetVarThis, WithMakeRef, WithPutRefValue,
-  WithPutVar, Yield, YieldStar,
+  PutFieldPop, PutGlobal, PutGrouped, PutGroupedBoxed, PutLocal,
+  PutLocalCheckInit, PutLocalConstField, PutLocalLocalField, PutPrivateFieldDyn,
+  PutSuperValue, Ret, Return, Rot3, Safepoint, SetProto, SetupDerivedClass, Swap,
+  Throw, ThrowConstAssign, ThrowReferenceError, ToObject, ToPropertyKey,
+  ToStringVal, TypeOf, TypeofEvalVar, TypeofGlobal, UnaryOp, UnpackArray, Unrot4,
+  WithDeleteVar, WithGetRefValue, WithGetVar, WithGetVarThis, WithMakeRef,
+  WithPutRefValue, WithPutVar, Yield, YieldStar,
 }
-import arc/internal/tuple_array
+import arc/internal/tuple_array.{type TupleArray}
 import arc/internal/unsafe
 import arc/interp/call
 import arc/interp/eval
@@ -266,6 +267,10 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | PutLocal(..)
     | BoxLocal(..)
     | GetEnv(..)
+    | GroupLocals(..)
+    | GetGrouped(..)
+    | PutGrouped(..)
+    | BoxGrouped(..)
     | BinOpConst(..)
     | BinOpLocal(..)
     | BinOpLocalLocal(..)
@@ -338,21 +343,28 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       }
 
     BoxLocals(slots, uninit) -> {
-      let #(items, agent) =
-        box_slots(
-          tuple_array.to_list(state.locals),
-          1,
-          slots,
-          uninit,
-          state.agent,
-          [],
-        )
-      let locals = tuple_array.from_list(items)
+      let #(slots, grouped) =
+        list.split_while(slots, fn(slot) {
+          slot <= tuple_array.size(state.locals)
+        })
+      let #(locals, agent) = box_all(state.locals, slots, uninit, state.agent)
+      let #(locals, agent) = box_grouped(locals, grouped, uninit, agent)
       Ok(State(..state, agent:, locals:, pc: state.pc + 1))
     }
 
     GetBoxed(index) ->
       get_boxed(state, tuple_array.element(index, state.locals))
+    GetGroupedBoxed(group, nth) ->
+      get_boxed(
+        state,
+        tuple_array.element(nth, kernel.nested_captures(group, state.locals)),
+      )
+    PutGroupedBoxed(group, nth) ->
+      put_boxed(
+        state,
+        tuple_array.element(nth, kernel.nested_captures(group, state.locals)),
+      )
+
     GetEnvBoxed(index) ->
       get_boxed(
         state,
@@ -2028,6 +2040,49 @@ fn tdz_reference_error(state: State) -> Result(State, StepExit) {
     state,
     "Cannot access variable before initialization (TDZ)",
   )
+}
+
+fn box_all(
+  locals: TupleArray(JsVal),
+  slots: List(Int),
+  uninit: Bool,
+  agent: Agent,
+) -> #(TupleArray(JsVal), Agent) {
+  use <- bool.guard(slots == [], #(locals, agent))
+  let #(items, agent) =
+    box_slots(tuple_array.to_list(locals), 1, slots, uninit, agent, [])
+  #(tuple_array.from_list(items), agent)
+}
+
+// a slot past the end of the frame is in one of its groups, of which the last
+// holds the first ones
+fn box_grouped(
+  locals: TupleArray(JsVal),
+  slots: List(Int),
+  uninit: Bool,
+  agent: Agent,
+) -> #(TupleArray(JsVal), Agent) {
+  let end = tuple_array.size(locals)
+  let group_of = fn(slot) { end - { slot - end - 1 } / bytecode.group_size }
+  case slots {
+    [] -> #(locals, agent)
+    [slot, ..] -> {
+      let position = group_of(slot)
+      let #(own, later) =
+        list.split_while(slots, fn(slot) { group_of(slot) == position })
+      let #(group, agent) =
+        kernel.nested_captures(position, locals)
+        |> box_all(
+          list.map(own, fn(slot) {
+            { slot - end - 1 } % bytecode.group_size + 1
+          }),
+          uninit,
+          agent,
+        )
+      kernel.set_nested(position, locals, group)
+      |> box_grouped(later, uninit, agent)
+    }
+  }
 }
 
 fn box_slots(
