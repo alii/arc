@@ -32,6 +32,7 @@ fn linked_ops(ops: JsOps) -> JsOps {
     eval_hook: eval_source,
     call_bytecode: thread.call_bytecode,
     prepare_call: thread.prepare_call,
+    sorted: thread.sorted,
     settle: lazy.settle,
     construct_bytecode:,
     resume_frame: resume.resume_frame,
