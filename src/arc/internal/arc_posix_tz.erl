@@ -5,8 +5,7 @@
 
 -export_type([posix_tz/0]).
 
--define(UNIX_EPOCH_GREGORIAN_SECONDS, 62167219200).
--define(UNIX_EPOCH_GREGORIAN_DAYS, 719528).
+-define(SECONDS_PER_DAY, 86400).
 
 %% posix Mm.w.d, Jn and n date rules
 -type rule() :: {m, 1..12, 1..5, 0..6, integer()}
@@ -141,22 +140,17 @@ parse_rule_time(R) -> {7200, R}.
 
 -spec offset_at(posix_tz(), integer()) -> integer().
 offset_at({fixed, Off}, _Sec) -> Off;
-offset_at({dst, Std, Dst, _DstStart, _DstEnd} = Tz, Sec) ->
-    Y = year_of(Sec + Std),
-    Trans = transitions(Tz, Y - 1, Y + 1),
-    %% offset in force before the first listed transition
-    Initial = case Trans of
-        [{_, FirstTarget} | _] when FirstTarget =:= Dst -> Std;
-        [{_, _} | _] -> Dst;
-        [] -> Std
-    end,
-    lists:foldl(
-      fun({T, Off}, Acc) ->
-          case T =< Sec of
-              true -> Off;
-              false -> Acc
-          end
-      end, Initial, Trans).
+offset_at(Tz, Sec) ->
+    %% a rule's hours and the offset can bring a change forward a week
+    offset_at(Tz, Sec, year_of(Sec + 8 * ?SECONDS_PER_DAY)).
+
+%% from the last change up to Sec, in this year or an earlier one
+offset_at({dst, Std, Dst, DstStart, DstEnd} = Tz, Sec, Y) ->
+    case {rule_to_utc(Y, DstStart, Std), rule_to_utc(Y, DstEnd, Dst)} of
+        {Start, End} when Start =< Sec, (End > Sec orelse End < Start) -> Dst;
+        {_, End} when End =< Sec -> Std;
+        _ -> offset_at(Tz, Sec, Y - 1)
+    end.
 
 -spec transitions(posix_tz(), integer(), integer()) -> [{integer(), integer()}].
 transitions({fixed, _Off}, _FromY, _ToY) -> [];
@@ -168,36 +162,27 @@ transitions({dst, Std, Dst, DstStart, DstEnd}, FromY, ToY) ->
           end, lists:seq(FromY, ToY)),
     lists:keysort(1, L).
 
-rule_to_utc(Y, {m, M, W, D, T}, OffBefore) ->
-    Day = month_week_day(Y, M, W, D),
-    days_from_epoch(Y, M, Day) * 86400 + T - OffBefore;
-rule_to_utc(Y, {j, N, T}, OffBefore) ->
+rule_to_utc(Y, Rule, OffBefore) ->
+    {Day, Time} = day_and_time(Y, Rule),
+    Day * ?SECONDS_PER_DAY + Time - OffBefore.
+
+day_and_time(Y, {m, M, W, D, T}) ->
+    First = epoch_day(Y, M, 1),
+    Weekday = 'arc@internal@gregorian':weekday_from_days(First),
+    Day = First + (D - Weekday + 7) rem 7 + (W - 1) * 7,
+    case W =:= 5 andalso Day - First >= 'arc@internal@gregorian':days_in_month(Y, M) of
+        true -> {Day - 7, T};
+        false -> {Day, T}
+    end;
+day_and_time(Y, {j, N, T}) when N > 59 ->
     %% Jn never counts feb 29
-    Extra = case N > 59 andalso is_leap(Y) of
-        true -> 1;
-        false -> 0
-    end,
-    (days_from_epoch(Y, 1, 1) + N - 1 + Extra) * 86400 + T - OffBefore;
-rule_to_utc(Y, {d0, N, T}, OffBefore) ->
-    (days_from_epoch(Y, 1, 1) + N) * 86400 + T - OffBefore.
+    {epoch_day(Y, 3, 1) + N - 60, T};
+day_and_time(Y, {j, N, T}) -> {epoch_day(Y, 1, 1) + N - 1, T};
+day_and_time(Y, {d0, N, T}) -> {epoch_day(Y, 1, 1) + N, T}.
 
-month_week_day(Y, M, W, D) ->
-    FirstDow = calendar:day_of_the_week(Y, M, 1) rem 7,
-    FirstHit = 1 + ((D - FirstDow + 7) rem 7),
-    Cand = FirstHit + (W - 1) * 7,
-    Last = calendar:last_day_of_the_month(Y, M),
-    case Cand > Last of
-        true -> Cand - 7;
-        false -> Cand
-    end.
-
-is_leap(Y) -> calendar:is_leap_year(Y).
-
-days_from_epoch(Y, M, D) ->
-    calendar:date_to_gregorian_days(Y, M, D) - ?UNIX_EPOCH_GREGORIAN_DAYS.
+epoch_day(Y, M, D) -> 'arc@internal@gregorian':days_from_civil(Y, M, D).
 
 -spec year_of(integer()) -> integer().
 year_of(Sec) ->
-    {{Y, _, _}, _} = calendar:gregorian_seconds_to_datetime(
-                       Sec + ?UNIX_EPOCH_GREGORIAN_SECONDS),
-    Y.
+    Day = 'arc@internal@int_math':floor_div(Sec, ?SECONDS_PER_DAY),
+    element(2, 'arc@internal@gregorian':civil_from_days(Day)).
