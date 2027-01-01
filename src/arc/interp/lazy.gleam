@@ -58,8 +58,7 @@ pub fn make_closure(
   stub_index: Int,
   record: BitArray,
 ) -> #(Handle, Agent) {
-  let assert Ok(#(start, slots)) = lazy.creation(record)
-    as "interp: a lazy function's record does not read back"
+  let #(start, slots) = lazy.creation(record)
   let slots = bytecode.capture_slots(parent, slots)
   case kept_code(agent, #(unit_id, start)) {
     Ok(#(template, agent)) ->
@@ -156,14 +155,12 @@ fn compiled(
     dict.get(agent.store.meta.unit_texts, unit_id)
     |> result.replace_error("a function's unit kept no text"),
   )
-  use function <- result.try(
-    lazy.unpack(record)
-    |> result.replace_error("a function's record does not read back"),
-  )
-  let key = #(unit_id, function.source.start)
+  use start <- result.try(read_back(lazy.start(record)))
+  let key = #(unit_id, start)
   use #(template, agent) <- result.map(case kept_code(agent, key) {
     Ok(found) -> Ok(found)
     Error(Nil) -> {
+      use function <- result.try(read_back(lazy.unpack(record)))
       let scope.FnSource(start:, end:, ..) = function.source
       use template <- result.map(
         {
@@ -191,6 +188,10 @@ fn compiled(
     None, Some(_) as name -> #(FuncTemplate(..template, name:), agent)
     _, _ -> #(template, agent)
   }
+}
+
+fn read_back(read: Result(a, Nil)) -> Result(a, String) {
+  result.replace_error(read, "a function's record does not read back")
 }
 
 /// does what a function's first call would to get ready, for a caller with many

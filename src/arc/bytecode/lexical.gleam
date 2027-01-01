@@ -163,6 +163,15 @@ pub fn refs_get(refs: LexicalRefs, ref: LexicalRef) -> Bool {
   }
 }
 
+pub fn refs_with(refs: LexicalRefs, ref: LexicalRef) -> LexicalRefs {
+  case ref {
+    ThisRef -> LexicalRefs(..refs, this: True)
+    ActiveFuncRef -> LexicalRefs(..refs, active_func: True)
+    HomeObjectRef -> LexicalRefs(..refs, home_object: True)
+    NewTargetRef -> LexicalRefs(..refs, new_target: True)
+  }
+}
+
 // numbers each kept ref with consecutive slots from `from`, in setup_frame order
 pub fn number_refs(
   from from: Int,

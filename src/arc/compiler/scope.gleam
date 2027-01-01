@@ -264,8 +264,8 @@ pub fn param_shim(idx: Int) -> String {
   "<param" <> int.to_string(idx) <> ">"
 }
 
-pub fn lookup(tree: ScopeTree, scope_id: ScopeId, name: String) -> Resolution {
-  let from = get(tree, scope_id)
+/// what a name means to code in the scope `from`
+pub fn lookup(tree: ScopeTree, from: Scope, name: String) -> Resolution {
   let found = dict.get(from.visible, name_id.of(name))
   let target = case found {
     Ok(Binding(slot:, kind:, boxed:, declared_kind:)) ->
@@ -388,21 +388,6 @@ fn enclosing_withs(
       })
     }
   }
-}
-
-pub fn alloc_scratch(
-  tree: ScopeTree,
-  function_scope_id: ScopeId,
-) -> #(Int, ScopeTree) {
-  let info = function_info(tree, function_scope_id)
-  let slot = info.local_count
-  let info = FunctionInfo(..info, local_count: slot + 1)
-  let tree =
-    ScopeTree(
-      ..tree,
-      functions: dict.insert(tree.functions, function_scope_id, info),
-    )
-  #(slot, tree)
 }
 
 pub fn function_info(tree: ScopeTree, scope_id: ScopeId) -> FunctionInfo {

@@ -22,7 +22,7 @@ import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/set.{type Set}
+import gleam/set
 
 pub type CompileError =
   emit.EmitError
@@ -102,7 +102,7 @@ pub fn compile_function_alone(
       },
     )
   let tree = scope_analysis.lay_out(settled, opts)
-  use #(child, tree) <- result.map(
+  use child <- result.map(
     emit.function_alone(
       literal,
       tree,
@@ -113,7 +113,8 @@ pub fn compile_function_alone(
     )
     |> result.map_error(AloneCompileError),
   )
-  compile_child(child, tree, scope.root_scope_id)
+  let root = scope.function_info(tree, scope.root_scope_id)
+  function_template(child, tree, root)
 }
 
 pub fn error_message(err: CompileError) -> String {
@@ -208,15 +209,24 @@ pub fn compile_module(
   let text = text_for_later(scopes)
   let tree = scope_analysis.finalize(scopes, opts)
   use out <- result.map(emit.module(items, tree))
-  let template = finish_top_level(out, lexical.ScriptCode, eval_var_env: None)
-  let has_tla =
-    tuple_array.to_list(template.bytecode)
-    |> list.any(fn(op) { op == opcode.Await })
+  let has_tla = {
+    use op <- list.any(out.top.code)
+    case op {
+      opcode.IrFinal(opcode.Await) -> True
+      _ -> False
+    }
+  }
   CompiledModuleBody(
-    template:,
+    // one that awaits parks with raw locals, as every coroutine frame does
+    template: top_template(
+      out.top,
+      tree,
+      eval_var_env: None,
+      use_registers: !has_tla,
+    ),
     text:,
-    export_names: scope.function_info(out.tree, scope.root_scope_id).slot_by_name,
-    hoisted_funcs: out.module_hoisted_funcs,
+    export_names: scope.function_info(tree, scope.root_scope_id).slot_by_name,
+    hoisted_funcs: out.hoisted_funcs,
     export_seeds: module_export_seeds(items, summary.exports),
     has_tla:,
   )
@@ -301,13 +311,19 @@ pub fn compile_eval_direct(
     caller.is_strict,
     caller.param_scope_names,
     caller.private_names,
+    caller.code_kind,
   ))
   // §19.2.1.1 evaldeclarationinstantiation step 3.d
   use Nil <- result.try(case out.is_strict {
     True -> Ok(Nil)
     False -> check_param_scope_var_conflict(body, caller.param_scope_names)
   })
-  Ok(finish_top_level(out, caller.code_kind, eval_var_env: Some(caller.var_env)))
+  Ok(top_template(
+    out,
+    tree,
+    eval_var_env: Some(caller.var_env),
+    use_registers: True,
+  ))
 }
 
 fn direct_eval_opts(
@@ -358,44 +374,28 @@ fn compile_top_level(
   // taken out here, so that the scopes can go once the tree is made
   let text = text_for_later(scopes)
   let tree = scope_analysis.finalize(scopes, opts)
-  use out <- result.map(emit.program(stmts, tree, deletable_global_vars:))
-  // functions left for later are compiled from the script's text, so the
-  // script hands it over before anything else
-  let out = case text {
-    Some(source) ->
-      emit.EmitOutput(..out, code: [
-        opcode.IrFinal(opcode.KeepUnitText(source, is_module: False)),
-        ..out.code
-      ])
-    None -> out
-  }
-  finish_top_level(out, lexical.ScriptCode, eval_var_env: Some(GlobalVarEnv))
+  let keeps_text = option.map(text, opcode.KeepUnitText(_, is_module: False))
+  use top <- result.map(emit.program(
+    stmts,
+    tree,
+    deletable_global_vars:,
+    keeps_text:,
+  ))
+  top_template(top, tree, eval_var_env: Some(GlobalVarEnv), use_registers: True)
 }
 
-fn finish_top_level(
-  out: emit.EmitOutput,
-  code_kind: CodeKind,
+fn top_template(
+  top: emit.FunctionCode,
+  tree: scope.ScopeTree,
   eval_var_env eval_var_env: Option(VarEnvKind),
+  use_registers use_registers: Bool,
 ) -> FuncTemplate {
-  let info = scope.function_info(out.tree, scope.root_scope_id)
-  let functions = compile_children(out.children, out.tree, scope.root_scope_id)
+  let info = scope.function_info(tree, scope.root_scope_id)
   let local_names = case eval_var_env, info.contains_direct_eval {
     Some(var_env), True -> Some(eval_name_table(var_env, info))
     _, _ -> None
   }
-  build_template(
-    out.code,
-    info,
-    functions,
-    [],
-    local_names,
-    is_strict: out.is_strict,
-    code_kind:,
-    // a module that awaits parks with raw locals, as every coroutine frame does
-    use_registers: option.is_none(local_names)
-      && !list.contains(out.code, opcode.IrFinal(opcode.Await)),
-    trims: False,
-  )
+  template_of(top, tree, info, [], local_names, use_registers:, trims: False)
 }
 
 fn eval_name_table(
@@ -405,68 +405,66 @@ fn eval_name_table(
   EvalNameTable(var_env:, names: dict.to_list(info.slot_by_name))
 }
 
-fn build_template(
-  code: List(opcode.IrOp),
+fn template_of(
+  function: emit.FunctionCode,
+  tree: scope.ScopeTree,
   info: scope.FunctionInfo,
-  functions: List(FuncTemplate),
   env_descriptors: List(Int),
   local_names: Option(EvalNameTable),
-  is_strict is_strict: Bool,
-  code_kind code_kind: CodeKind,
   use_registers use_registers: Bool,
   // whether calls are all that lay the frame out and look into it
   trims trims: Bool,
 ) -> FuncTemplate {
-  let #(assemble.Assembled(bytecode:, lines:), nested_captures) = case
-    local_names
-  {
-    // a direct eval finds its caller's variables by slot
-    Some(_) -> #(assemble.assemble(code), 0)
-    None -> assemble_nesting(code, list.length(info.captures))
-  }
-  // where a slot of the flat layout went, if it is still a slot
+  let functions = list.map(function.children, child_template(_, tree, info))
+  let assemble.Assembled(ops:, lines:) = assemble.assemble(function.code)
+  let nested_captures = function.nested_captures
+  // where a slot went, if it is still a slot
   let moved = fn(slot) {
     case nested_captures {
       0 -> slot
+      nested if slot < nested -> panic as "nested capture taken for a slot"
       nested -> slot - nested + 1
     }
   }
   let captured =
-    set.union(captured_slots(functions), lazily_captured_slots(bytecode))
-    |> set.filter(fn(slot) { slot >= nested_captures })
-    |> set.map(moved)
-  let ops = tuple_array.to_list(bytecode)
+    list.map(functions, fn(child) { child.env_descriptors })
+    |> list.append(function.lent)
+    |> list.flatten
+    |> list.filter(fn(slot) { slot >= nested_captures })
   let lexical = lexical.map_slots(info.lexical, moved)
   let lexical = case trims {
-    True -> trimmed(lexical, ops, captured)
+    True -> trimmed(lexical, function.lexical_read, list.map(captured, moved))
     False -> lexical
   }
-  let position = fn(slot) { lexical.trimmed_slot(lexical, slot) + 1 }
-  let bytecode =
-    list.map(ops, opcode.to_positions(_, position)) |> tuple_array.from_list
-  let regs = case use_registers {
-    True -> registers.assign_regs(bytecode, set.map(captured, position))
+  let position = fn(slot) { lexical.trimmed_slot(lexical, moved(slot)) + 1 }
+  let ops = list.map(ops, opcode.to_positions(_, nested_captures, position))
+  let bytecode = tuple_array.from_list(ops)
+  let regs = case use_registers && option.is_none(local_names) {
+    True -> {
+      let captured = list.map(captured, position) |> set.from_list
+      registers.assign_regs(ops, bytecode, captured)
+    }
     False -> bytecode.NoRegs
   }
   FuncTemplate(
-    name: None,
-    arity: 0,
-    length: 0,
-    local_count: lexical.trimmed_slot(lexical, moved(info.local_count)),
+    name: function.name,
+    arity: function.arity,
+    length: function.length,
+    local_count: lexical.trimmed_slot(lexical, moved(function.local_count)),
     bytecode:,
     lines:,
     functions: tuple_array.from_list(functions),
     env_descriptors:,
-    is_strict:,
-    is_arrow: False,
-    is_derived_constructor: False,
-    is_generator: False,
-    is_async: False,
-    is_constructor: False,
-    is_class_constructor: False,
+    is_strict: function.is_strict,
+    is_arrow: function.is_arrow,
+    is_derived_constructor: function.is_derived_constructor,
+    is_generator: function.is_generator,
+    is_async: function.is_async,
+    is_constructor: function.is_constructor,
+    is_class_constructor: function.is_class_constructor,
     local_names:,
     lexical:,
-    code_kind:,
+    code_kind: function.code_kind,
     regs:,
     nested_captures:,
     code: tuple_array.from_list([]),
@@ -477,155 +475,82 @@ fn build_template(
 // every call fills the lexical slots in, and most code never reads them
 fn trimmed(
   slots: lexical.LexicalSlots,
-  ops: List(opcode.Op),
-  captured: Set(Int),
+  read: lexical.LexicalRefs,
+  captured: List(Int),
 ) -> lexical.LexicalSlots {
   case slots {
     lexical.OwnedLexicalSlots(base:) -> {
-      let note = fn(read, slot) {
-        case slot >= base && slot < base + lexical.owned_lexical_slot_count {
-          True -> set.insert(read, slot)
-          False -> read
-        }
+      let needs = fn(ref) {
+        lexical.refs_get(read, ref)
+        || list.contains(captured, base + lexical.ref_offset(ref))
       }
-      let read = {
-        use read, op <- list.fold(ops, captured)
-        case op {
-          // the arguments object names the function
-          opcode.CreateArguments(..) | opcode.ApplyArguments(..) ->
-            set.insert(read, base + lexical.ref_offset(lexical.ActiveFuncRef))
-          _ ->
-            list.fold(opcode.pinned_slots(op), read, note)
-            |> list.fold(opcode.slot_uses(op), _, fn(read, used) {
-              note(read, used.0)
-            })
-        }
-      }
-      case list.any([1, 2, 3], fn(i) { set.contains(read, base + i) }) {
+      case
+        needs(lexical.ActiveFuncRef)
+        || needs(lexical.HomeObjectRef)
+        || needs(lexical.NewTargetRef)
+      {
         True -> slots
         False ->
-          lexical.TrimmedLexicalSlots(
-            base:,
-            keeps_this: set.contains(read, base),
-          )
+          lexical.TrimmedLexicalSlots(base:, keeps_this: needs(lexical.ThisRef))
       }
     }
     _ -> slots
   }
 }
 
-// fewer captures than this stay spread over the frame's first slots
-const fewest_nested_captures = 2
-
-// every write to a local copies the whole frame and every call fills it in,
-// so captures, which never change, live outside it in one tuple
-fn assemble_nesting(
-  code: List(opcode.IrOp),
-  captures: Int,
-) -> #(assemble.Assembled, Int) {
-  let flat = fn() { #(assemble.assemble(code), 0) }
-  use <- bool.lazy_guard(captures < fewest_nested_captures, flat)
-  // rewrite capture reads first so none gets fused into an op that wants a slot
-  let assembled =
-    list.map(code, fn(ir) {
-      case ir {
-        opcode.IrFinal(opcode.GetLocal(i)) if i < captures ->
-          opcode.IrFinal(opcode.GetEnv(i))
-        _ -> ir
-      }
-    })
-    |> assemble.assemble
-  case
-    tuple_array.to_list(assembled.bytecode)
-    |> list.try_map(opcode.nest_captures(_, captures))
-  {
-    Ok(ops) -> #(
-      assemble.Assembled(..assembled, bytecode: tuple_array.from_list(ops)),
-      captures,
-    )
-    Error(Nil) -> flat()
-  }
-}
-
-// a lazy closure's captures are named by its record, not by a child template
-fn lazily_captured_slots(code: tuple_array.TupleArray(opcode.Op)) -> Set(Int) {
-  use slots, op <- list.fold(tuple_array.to_list(code), set.new())
-  case op {
-    opcode.MakeLazyClosure(record:, ..) ->
-      lazy.creation(record)
-      |> result.map(fn(made) { list.fold(made.1, slots, set.insert) })
-      |> result.unwrap(slots)
-    _ -> slots
-  }
-}
-
-fn captured_slots(children: List(FuncTemplate)) -> Set(Int) {
-  list.flat_map(children, fn(t) { t.env_descriptors })
-  |> set.from_list
-}
-
 fn indexed_names(names: List(String)) -> Dict(String, Int) {
   list.index_map(names, fn(n, i) { #(n, i) }) |> dict.from_list
 }
 
-fn compile_child(
-  child: emit.CompiledChild,
+fn child_template(
+  child: emit.Child,
   tree: scope.ScopeTree,
-  parent_fn_scope: scope.ScopeId,
+  parent: scope.FunctionInfo,
 ) -> FuncTemplate {
-  use <- option.lazy_unwrap(
-    option.map(child.lazy, fn(lazy) { stub_template(child, lazy.env_size) }),
-  )
-  let info = scope.function_info(tree, child.scope_id)
-  let parent_info = scope.function_info(tree, parent_fn_scope)
+  case child {
+    emit.Waits(stub) -> stub_template(stub)
+    emit.Compiled(function) -> function_template(function, tree, parent)
+  }
+}
+
+fn function_template(
+  function: emit.FunctionCode,
+  tree: scope.ScopeTree,
+  parent: scope.FunctionInfo,
+) -> FuncTemplate {
+  let info = scope.function_info(tree, function.scope_id)
   let env_descriptors =
     list.map(info.captures, fn(c) { c.parent_slot })
-    |> list.append(scope.lexical_capture_parent_slots(info, parent_info))
-
+    |> list.append(scope.lexical_capture_parent_slots(info, parent))
   let local_names = case info.eval_in_subtree {
     True -> Some(eval_name_table(FrameVarEnv, info))
     False -> None
   }
-  let functions = compile_children(child.functions, tree, child.scope_id)
-  let template =
-    build_template(
-      child.code,
-      info,
-      functions,
-      env_descriptors,
-      local_names,
-      is_strict: child.is_strict,
-      code_kind: child.code_kind,
-      use_registers: option.is_none(local_names),
-      trims: option.is_none(local_names) && !child.is_derived_constructor,
-    )
-  FuncTemplate(
-    ..template,
-    name: child.name,
-    arity: child.arity,
-    length: child.length,
-    is_arrow: child.is_arrow,
-    is_derived_constructor: child.is_derived_constructor,
-    is_generator: child.is_generator,
-    is_async: child.is_async,
-    is_constructor: child.is_constructor,
-    is_class_constructor: child.is_class_constructor,
+  template_of(
+    function,
+    tree,
+    info,
+    env_descriptors,
+    local_names,
+    use_registers: True,
+    trims: option.is_none(local_names) && !function.is_derived_constructor,
   )
-}
-
-fn compile_children(
-  children: List(emit.CompiledChild),
-  tree: scope.ScopeTree,
-  parent_fn_scope: scope.ScopeId,
-) -> List(FuncTemplate) {
-  list.map(children, compile_child(_, tree, parent_fn_scope))
 }
 
 // closures of a lazy function of one kind start with this template, whose
 // body only compiles itself. Each holds env_size captures, the last being the
 // function's record, then the four lexical slots, so the first call finds the
 // function object there whatever the real layout is
-fn stub_template(child: emit.CompiledChild, env_size: Int) -> FuncTemplate {
+fn stub_template(stub: emit.Stub) -> FuncTemplate {
+  let emit.Stub(
+    env_size:,
+    is_strict:,
+    is_arrow:,
+    is_generator:,
+    is_async:,
+    is_constructor:,
+    code_kind:,
+  ) = stub
   FuncTemplate(
     name: None,
     arity: 0,
@@ -638,16 +563,16 @@ fn stub_template(child: emit.CompiledChild, env_size: Int) -> FuncTemplate {
     lines: line_table.from_list([0, 0]),
     functions: tuple_array.from_list([]),
     env_descriptors: [],
-    is_strict: child.is_strict,
-    is_arrow: child.is_arrow,
+    is_strict:,
+    is_arrow:,
     is_derived_constructor: False,
-    is_generator: child.is_generator,
-    is_async: child.is_async,
-    is_constructor: child.is_constructor,
+    is_generator:,
+    is_async:,
+    is_constructor:,
     is_class_constructor: False,
     local_names: None,
     lexical: lexical.OwnedLexicalSlots(base: env_size),
-    code_kind: child.code_kind,
+    code_kind:,
     regs: bytecode.NoRegs,
     nested_captures: 0,
     code: tuple_array.from_list([]),
