@@ -346,7 +346,7 @@ placed_one({callee, {?HANDLE_TAG, H} = Fn, Facts}, A) ->
     {Place, Id, A1} = remembered(A, H, [], Fn, Facts),
     {{known, Place, Id}, A1};
 placed_one({Seen, P, {found, K, V, Facts, Through}}, A) ->
-    {Place, Id, A1} = remembered(lists:foldl(fun watched/2, A, Through), {P, K}, Through, V,
+    {Place, Id, A1} = remembered(lists:foldl(fun arc_rt_store_ffi:watched/2, A, Through), {P, K}, Through, V,
                                  Facts),
     {{Seen, P, {V, Place, Id}}, A1};
 placed_one(Hint, A) -> {Hint, A}.
@@ -354,21 +354,6 @@ placed_one(Hint, A) -> {Hint, A}.
 remembered(#agent{callees = Callees} = A, Sought, Through, Found, Facts) ->
     {Place, Id, Callees1} = arc_rt_callees_ffi:add(Sought, Through, Found, Facts, Callees),
     {Place, Id, A#agent{callees = Callees1}}.
-
-%% has every write to the prototype H noticed from now on
-watched(H, #agent{cells = Cells, callees = Callees} = A) ->
-    Cell = arc_rt_arena_ffi:get(H, Cells),
-    case Cell of
-        {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _, _} -> A;
-        _ ->
-            Was = case Cell of
-                {?SSHAPEDOBJECT_TAG, Shape, _, _, Offs} -> {Shape, Offs};
-                _ -> none
-            end,
-            Cell1 = setelement(?SOBJECT_KIND, 'arc@rt@obj':as_sobject(Cell), ?WATCHEDOBJ),
-            A#agent{cells = arc_rt_arena_ffi:set(H, Cell1, Cells),
-                    callees = arc_rt_callees_ffi:watch(H, Was, Callees)}
-    end.
 
 %% what a call at Pc would call now, or none
 called(A, Pc, Arity, Ops, L) ->
@@ -1312,18 +1297,29 @@ taking({iterate_view, View, To}, Pc, X) ->
     Hit = from(To, c, X),
     N = ?ON(c),
     ?FN ->
-        case arc_rt_lang_ffi:view_iter_start(A, T, View) of
+        case arc_rt_iteration_ffi:start_view(A, T, View) of
             miss -> ?GO(N, T, St);
+            {learned, Record, Lesson} ->
+                ?GO(Hit, Record, St, arc_rt_iteration_ffi:learn(A, Lesson));
             Record -> ?GO(Hit, Record, St)
         end
     end;
 taking({unpack_array, Count, To}, Pc, X) ->
     Missed = from(To, c, X),
     N = ?ON(e),
-    ?FN ->
+    fun({iter_pair, Key, V}, St, ?ENV) ->
+        case arc_rt_lang_ffi:unpack_pair(A, Key, V, Count, St) of
+            miss ->
+                {Pair, A1} = 'arc@rt@obj':new_array(A, [Key, V]),
+                ?GO(Missed, Pair, St, A1);
+            {St1, true} -> ?GO(N, undefined, St1);
+            {St1, Lesson} -> ?GO(N, undefined, St1, arc_rt_iteration_ffi:learn(A, Lesson))
+        end;
+       (T, St, ?ENV) ->
         case arc_rt_lang_ffi:unpack_array(A, T, Count, St) of
             miss -> ?GO(Missed, T, St);
-            St1 -> ?GO(N, T, St1)
+            {St1, true} -> ?GO(N, T, St1);
+            {St1, Lesson} -> ?GO(N, T, St1, arc_rt_iteration_ffi:learn(A, Lesson))
         end
     end;
 taking(ret, Pc, _) ->
@@ -1445,8 +1441,10 @@ taking(define_private_field, Pc, X) ->
 taking(get_iterator, Pc, X) ->
     N = ?ON(c),
     ?FN ->
-        case arc_rt_lang_ffi:array_iter_start(A, T) of
+        case arc_rt_iteration_ffi:start(A, T) of
             miss -> via(get_iterator, [T | St], ?ENV, N, Pc, c);
+            {learned, Record, Lesson} ->
+                ?GO(N, Record, St, arc_rt_iteration_ffi:learn(A, Lesson));
             Record -> ?GO(N, Record, St)
         end
     end;
@@ -1466,16 +1464,40 @@ taking(for_in_next, Pc, X) ->
             _ -> ?GO(Done, undefined, [T | St])
         end
     end;
-taking(iterator_next, Pc, X) ->
+taking(iterator_next, Pc, #cx{ops = Ops} = X) ->
     {More, Done} = after_next(Pc, X),
+    case {element(Pc + 1, Ops), element(Pc + 2, Ops)} of
+        {{jump_if_true, _}, {unpack_array, _, _}} when not is_map_key(Pc + 1, X#cx.pcs) ->
+            next_to_unpack(More, Done, Pc);
+        _ -> next(More, Done, Pc)
+    end;
+taking(Op, Pc, X) -> general(Op, Pc, c, X).
+
+next(More, Done, Pc) ->
     ?FN ->
         case T of
             {?ARC_ITER, {?HANDLE_TAG, _}, _, _, ?VIEW_VALUES} ->
                 ?PROPS:next_value(T, St, ?ENV, More, Done, Pc);
             _ -> iterator_next(T, St, ?ENV, More, Done, Pc)
         end
-    end;
-taking(Op, Pc, X) -> general(Op, Pc, c, X).
+    end.
+
+%% More starts with an unpack_array, which takes {iter_pair, key, value} for the
+%% array of the two
+next_to_unpack(More, Done, Pc) ->
+    ?FN ->
+        case T of
+            {?ARC_ITER, {?HANDLE_TAG, _}, _, _, ?VIEW_VALUES} ->
+                ?PROPS:next_value(T, St, ?ENV, More, Done, Pc);
+            {?ARC_ITER, _, _, _, ?VIEW_ENTRIES} ->
+                case arc_rt_lang_ffi:array_iter_next(A, T) of
+                    {iter_pair, Key, V, T1} -> ?GO(More, {iter_pair, Key, V}, [T1 | St]);
+                    {iter_step, true, V, T1} -> ?GO(Done, V, [T1 | St]);
+                    _ -> iterator_next(T, St, ?ENV, More, Done, Pc)
+                end;
+            _ -> iterator_next(T, St, ?ENV, More, Done, Pc)
+        end
+    end.
 
 on_nullish(Yes, No) when ?IS_OP(Yes), ?IS_OP(No) ->
     ?FN ->

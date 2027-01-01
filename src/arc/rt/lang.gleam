@@ -305,7 +305,7 @@ pub fn spread_into_list(
   iterable: JsVal,
 ) -> #(List(JsVal), Agent) {
   let #(values, st) = case array_spread(st, iterable) {
-    Spread(values) -> #(values, st)
+    Spread(values, st) -> #(values, st)
     SpreadMiss -> {
       let #(record, st) = iter_protocol.get_iterator_sync(st, iterable)
       iter_protocol.iterator_to_list(st, record)
@@ -315,7 +315,7 @@ pub fn spread_into_list(
 }
 
 pub type PlainSpread {
-  Spread(List(JsVal))
+  Spread(List(JsVal), Agent)
   SpreadMiss
 }
 
@@ -451,7 +451,7 @@ pub type ArrayIterStep {
 }
 
 @external(erlang, "arc_rt_lang_ffi", "array_iter_start")
-pub fn array_iter_start(st: Agent, iterable: JsVal) -> JsVal
+fn array_iter_start(st: Agent, iterable: JsVal) -> #(JsVal, Agent)
 
 @external(erlang, "arc_rt_lang_ffi", "array_iter_next")
 pub fn array_iter_next(st: Agent, rec: JsVal) -> ArrayIterStep
@@ -479,7 +479,7 @@ fn array_iter_record(
 
 // §7.4.3 for a holder that drops the record once done; nothing goes on the heap
 pub fn for_of_start(st: Agent, iterable: JsVal) -> #(JsVal, Agent) {
-  let rec = array_iter_start(st, iterable)
+  let #(rec, st) = array_iter_start(st, iterable)
   case is_array_iter(rec) {
     True -> #(rec, st)
     False -> {

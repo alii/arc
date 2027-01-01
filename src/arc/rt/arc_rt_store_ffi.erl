@@ -1,7 +1,7 @@
 -module(arc_rt_store_ffi).
 -export([throw/2, is_handle/1, as_object_key/1,
          cell_get/2, cell_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
-         global_written/1, watched_written/2, new_iter_result/3, iter_result_offsets/0,
+         global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_offsets/0,
          shared_start/1, with_room/1, weighed/2]).
 
 -include("arc_rt_layout.hrl").
@@ -148,6 +148,22 @@ global_written(St) when tuple_size(St) =:= ?AGENT_SIZE ->
                        setelement(?AGENT_STORE, St,
                                   setelement(?STORE_GLOBAL_EPOCH, Store, Epoch)),
                        #{})
+    end.
+
+%% has every write to the prototype Id noticed from now on
+watched(Id, St) when tuple_size(St) =:= ?AGENT_SIZE ->
+    Cells = element(?AGENT_CELLS, St),
+    Cell = arena_get(Id, Cells),
+    case Cell of
+        {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _, _} -> St;
+        _ ->
+            Was = case Cell of
+                {?SSHAPEDOBJECT_TAG, Shape, _, _, Offs} -> {Shape, Offs};
+                _ -> none
+            end,
+            Cell1 = setelement(?SOBJECT_KIND, 'arc@rt@obj':as_sobject(Cell), ?WATCHEDOBJ),
+            setelement(?AGENT_CALLEES, with_cells(St, arc_rt_arena_ffi:set(Id, Cell1, Cells)),
+                       arc_rt_callees_ffi:watch(Id, Was, element(?AGENT_CALLEES, St)))
     end.
 
 %% the object goes back to the shape it had, where it still fits that

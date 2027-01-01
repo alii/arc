@@ -2931,11 +2931,11 @@ fn array_entries(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 // every element of a plain hole-free array whose iteration observes nothing
 pub fn lazy_guard_spread(
   plain: rt_lang.PlainSpread,
-  then: fn(List(JsVal)) -> a,
+  then: fn(List(JsVal), Agent) -> a,
   otherwise: fn() -> a,
 ) -> a {
   case plain {
-    rt_lang.Spread(values) -> then(values)
+    rt_lang.Spread(values, st) -> then(values, st)
     rt_lang.SpreadMiss -> otherwise()
   }
 }

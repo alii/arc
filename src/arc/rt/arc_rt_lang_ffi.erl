@@ -4,8 +4,7 @@
          array_iter_parts/1, array_iter_record/4, array_iter_proto/2,
          view_iter_start/3,
          stack_record/1, array_spread/2, iter_step/2, for_of_next/2, unpack_array/3,
-         unpack_array/4]).
-
+         unpack_array/4, unpack_pair/5]).
 
 -include("arc_rt_layout.hrl").
 
@@ -169,136 +168,20 @@ iter_step_with(?TOKEN_SET_ITER_NEXT,
     end;
 iter_step_with(_, _, _, _, _, _) -> iter_miss.
 
-%% unobserved for-of state {arc_iter, Target, Index, NextFn, View}; strings index by byte
-array_iter_start(St, {?HANDLE_TAG, Id} = V) ->
-    Realm = element(?AGENT_REALM, St),
-    Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, Proto, _, [], _, _} ->
-            pristine(Realm, Cells, V, Proto, ?REALM_ARRAY, ?REALM_ARRAY_ITER_PROTO,
-                     ?TOKEN_ARRAY_VALUES, ?TOKEN_ARRAY_ITER_NEXT, ?VIEW_VALUES);
-        {?SOBJECT_TAG, {?MAPOBJ_TAG, _}, Proto, _, [], _, _} ->
-            pristine(Realm, Cells, V, Proto, ?REALM_MAP, ?REALM_MAP_ITER_PROTO,
-                     ?TOKEN_MAP_ENTRIES, ?TOKEN_MAP_ITER_NEXT, ?VIEW_ENTRIES);
-        {?SOBJECT_TAG, {?SETOBJ_TAG, _}, Proto, _, [], _, _} ->
-            pristine(Realm, Cells, V, Proto, ?REALM_SET, ?REALM_SET_ITER_PROTO,
-                     ?TOKEN_SET_VALUES, ?TOKEN_SET_ITER_NEXT, ?VIEW_VALUES);
-        _ -> miss
-    end;
-array_iter_start(St, S) when ?IS_STR(S) ->
-    Realm = element(?AGENT_REALM, St),
-    Cells = element(?AGENT_CELLS, St),
-    Proto = {?SOME, element(?BUILTINPAIR_PROTOTYPE, element(?REALM_STRING, Realm))},
-    pristine(Realm, Cells, S, Proto, ?REALM_STRING, ?REALM_STRING_ITER_PROTO,
-             ?TOKEN_STRING_ITER, ?TOKEN_STRING_ITER_NEXT, ?VIEW_VALUES);
-array_iter_start(_, _) -> miss.
-
-%% V's @@iterator and the iterator prototype's next are still the intrinsics
-pristine(Realm, Cells, V, Proto, Class, IterProto, IterTok, NextTok, View) ->
-    {?HANDLE_TAG, CP} = element(?BUILTINPAIR_PROTOTYPE, element(Class, Realm)),
-    {?HANDLE_TAG, IP} = element(IterProto, Realm),
-    case Proto =:= {?SOME, {?HANDLE_TAG, CP}} of
-        false -> miss;
-        true ->
-            case {arc_rt_arena_ffi:get(CP, Cells), arc_rt_arena_ffi:get(IP, Cells)} of
-                {{?SOBJECT_TAG, _, _, _, Syms, _, _},
-                 {?SOBJECT_TAG, _, _, #{?KEY_ID(?NEXT_KEY) := {_, NP}}, _, _, _}}
-                  when element(1, NP) =:= ?DATAPROPERTY_TAG ->
-                    N = element(?DATAPROPERTY_VALUE, NP),
-                    case lists:keyfind(?SYMBOL_ITERATOR, 1, Syms) of
-                        {_, VP} when element(1, VP) =:= ?DATAPROPERTY_TAG ->
-                            case token_of(Cells, element(?DATAPROPERTY_VALUE, VP)) =:= IterTok
-                                 andalso token_of(Cells, N) =:= NextTok of
-                                true -> {?ARC_ITER, V, 0, N, View};
-                                false -> miss
-                            end;
-                        _ -> miss
-                    end;
-                _ -> miss
-            end
-    end.
+%% unobserved for-of state {arc_iter, Target, Index, NextFn, View}; strings index by
+%% byte. {record or miss, agent}
+array_iter_start(St, V) -> started(St, arc_rt_iteration_ffi:start(St, V)).
 
 %% the record for V.keys(), V.values() or V.entries(), when the call and
 %% GetIterator on its result observe nothing
-view_iter_start(St, {?HANDLE_TAG, Id} = V, View) ->
-    Cells = element(?AGENT_CELLS, St),
-    Key = view_key(View),
-    case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, {Tag, _}, Proto, Props, _, _, _} when not is_map_key(?KEY_ID(Key), Props) ->
-            case view_class(Tag, View) of
-                {Class, IterProto, ViewTok, NextTok, As} ->
-                    view_pristine(element(?AGENT_REALM, St), Cells, V, Proto, Class,
-                                  IterProto, Key, ViewTok, NextTok, As);
-                miss -> miss
-            end;
-        _ -> miss
-    end;
-view_iter_start(_, _, _) -> miss.
-
-view_key(?VIEW_KEYS) -> ?KEYS_KEY;
-view_key(?VIEW_VALUES) -> ?VALUES_KEY;
-view_key(?VIEW_ENTRIES) -> ?ENTRIES_KEY.
-
-%% Set.prototype.keys is the values function
-view_class(?ARRAYOBJ_TAG, View) ->
-    {?REALM_ARRAY, ?REALM_ARRAY_ITER_PROTO,
-     case View of
-         ?VIEW_KEYS -> ?TOKEN_ARRAY_KEYS;
-         ?VIEW_VALUES -> ?TOKEN_ARRAY_VALUES;
-         ?VIEW_ENTRIES -> ?TOKEN_ARRAY_ENTRIES
-     end,
-     ?TOKEN_ARRAY_ITER_NEXT, View};
-view_class(?MAPOBJ_TAG, View) ->
-    {?REALM_MAP, ?REALM_MAP_ITER_PROTO,
-     case View of
-         ?VIEW_KEYS -> ?TOKEN_MAP_KEYS;
-         ?VIEW_VALUES -> ?TOKEN_MAP_VALUES;
-         ?VIEW_ENTRIES -> ?TOKEN_MAP_ENTRIES
-     end,
-     ?TOKEN_MAP_ITER_NEXT, View};
-view_class(?SETOBJ_TAG, ?VIEW_ENTRIES) ->
-    {?REALM_SET, ?REALM_SET_ITER_PROTO, ?TOKEN_SET_ENTRIES, ?TOKEN_SET_ITER_NEXT,
-     ?VIEW_ENTRIES};
-view_class(?SETOBJ_TAG, _) ->
-    {?REALM_SET, ?REALM_SET_ITER_PROTO, ?TOKEN_SET_VALUES, ?TOKEN_SET_ITER_NEXT,
-     ?VIEW_VALUES};
-view_class(_, _) -> miss.
-
-%% the view method, the iterator's inherited @@iterator and its next are the intrinsics
-view_pristine(Realm, Cells, V, Proto, Class, IterProto, Key, ViewTok, NextTok, View) ->
-    {?HANDLE_TAG, CP} = element(?BUILTINPAIR_PROTOTYPE, element(Class, Realm)),
-    {?HANDLE_TAG, IP} = element(IterProto, Realm),
-    {?HANDLE_TAG, Base} = BaseH = element(?REALM_ITERATOR_PROTO, Realm),
-    case Proto =:= {?SOME, {?HANDLE_TAG, CP}} of
-        false -> miss;
-        true ->
-            case {arc_rt_arena_ffi:get(CP, Cells), arc_rt_arena_ffi:get(IP, Cells),
-                  arc_rt_arena_ffi:get(Base, Cells)} of
-                {{?SOBJECT_TAG, _, _, #{Key := MP}, _, _, _},
-                 {?SOBJECT_TAG, _, {?SOME, BaseH}, #{?KEY_ID(?NEXT_KEY) := {_, NP}}, IterSyms, _, _},
-                 {?SOBJECT_TAG, _, _, _, BaseSyms, _, _}}
-                  when element(1, MP) =:= ?DATAPROPERTY_TAG,
-                       element(1, NP) =:= ?DATAPROPERTY_TAG ->
-                    N = element(?DATAPROPERTY_VALUE, NP),
-                    case lists:keyfind(?SYMBOL_ITERATOR, 1, BaseSyms) of
-                        {_, SP} when element(1, SP) =:= ?DATAPROPERTY_TAG ->
-                            case (not lists:keymember(?SYMBOL_ITERATOR, 1, IterSyms))
-                                 andalso token_of(Cells, element(?DATAPROPERTY_VALUE, SP))
-                                         =:= ?TOKEN_RETURN_THIS
-                                 andalso token_of(Cells, element(?DATAPROPERTY_VALUE, MP))
-                                         =:= ViewTok
-                                 andalso token_of(Cells, N) =:= NextTok of
-                                true -> {?ARC_ITER, V, 0, N, View};
-                                false -> miss
-                            end;
-                        _ -> miss
-                    end;
-                _ -> miss
-            end
+view_iter_start(St, V, View) ->
+    case arc_rt_iteration_ffi:start_view(St, V, View) of
+        {learned, Record, _} -> Record;
+        Started -> Started
     end.
 
-token_of(Cells, {?HANDLE_TAG, Id}) -> native_token(arc_rt_arena_ffi:get(Id, Cells));
-token_of(_, _) -> none.
+started(St, {learned, Record, Lesson}) -> {Record, arc_rt_iteration_ffi:learn(St, Lesson)};
+started(St, Started) -> {Started, St}.
 
 native_token(Cell) -> ?NATIVE_TOKEN(Cell).
 
@@ -407,28 +290,47 @@ array_iter_record(T, I, N, View) -> {?ARC_ITER, T, I, N, View}.
 unpack_array(St, V, N) ->
     case unpack_array(St, V, N, []) of
         miss -> miss;
-        L -> list_to_tuple(L)
+        {L, _} -> list_to_tuple(L)
     end.
 
-%% the first N elements pushed onto Tail, when destructuring observes nothing
-unpack_array(St, {?HANDLE_TAG, Id} = V, N, Tail) ->
-    Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Els, _}
-          when map_size(Props) =:= 0 ->
-            case array_iter_start(St, V) =/= miss
-                 andalso lacks_return(
-                           Cells,
-                           {?SOME, element(?REALM_ARRAY_ITER_PROTO,
-                                           element(?AGENT_REALM, St))}) of
-                true -> unpack(Els, Len, N - 1, Tail);
-                false -> miss
+%% the first N elements pushed onto Tail, when destructuring observes nothing, and
+%% a lesson when it took proving that
+unpack_array(St, {?HANDLE_TAG, Id}, N, Tail) ->
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, [], Els, _} when Props =:= #{} ->
+            case arc_rt_iteration_ffi:of_array(St, Proto) of
+                false -> miss;
+                Lesson ->
+                    case unpack(Els, Len, N - 1, Tail) of
+                        miss -> miss;
+                        L -> {L, Lesson}
+                    end
             end;
         _ -> miss
     end;
 unpack_array(_, _, _, _) -> miss.
 
+%% the same of the array [Key, V], which then needs no making
+unpack_pair(St, Key, V, N, Tail) ->
+    Array = element(?REALM_ARRAY, element(?AGENT_REALM, St)),
+    case arc_rt_iteration_ffi:of_array(St, {?SOME, element(?BUILTINPAIR_PROTOTYPE, Array)}) of
+        false -> miss;
+        Lesson ->
+            {case N of
+                 2 -> [Key, V | Tail];
+                 1 -> [Key | Tail];
+                 0 -> Tail;
+                 _ -> [Key, V | lists:duplicate(N - 2, undefined) ++ Tail]
+             end, Lesson}
+    end.
+
 unpack(_, _, I, Acc) when I < 0 -> Acc;
+unpack({?ELEMS_DENSE, A} = Els, Len, I, Acc)
+  when I < Len, I < tuple_size(A), element(1, A) =/= ?VEC_TAG ->
+    case element(I + 1, A) of
+        ?ELEMS_HOLE -> miss;
+        V -> unpack(Els, Len, I - 1, [V | Acc])
+    end;
 unpack(Els, Len, I, Acc) when I >= Len -> unpack(Els, Len, I - 1, [undefined | Acc]);
 unpack(Els, Len, I, Acc) ->
     case elem_at(Els, I) of
@@ -436,46 +338,42 @@ unpack(Els, Len, I, Acc) ->
         V -> unpack(Els, Len, I - 1, [V | Acc])
     end.
 
-%% §7.4.11 has no return method to call
-lacks_return(_, ?NONE) -> true;
-lacks_return(Cells, {?SOME, {?HANDLE_TAG, Id}}) ->
-    case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, Kind, Proto, Props, _, _, _}
-          when ?IS_PLAIN_KIND(Kind), not is_map_key(?KEY_ID(?RETURN_KEY), Props) ->
-            lacks_return(Cells, Proto);
-        _ -> false
-    end.
-
 %% every element of a plain hole-free array or character of a string, when
 %% iterating it observes nothing
-array_spread(St, V) ->
-    case array_iter_start(St, V) of
-        {?ARC_ITER, S, _, _, _} when ?IS_STR(S) -> {spread, arc_rt_js_string_ffi:chars(S)};
-        {?ARC_ITER, {?HANDLE_TAG, T}, _, _, _} ->
-            Cells = element(?AGENT_CELLS, St),
-            case arc_rt_arena_ffi:get(T, Cells) of
-                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Els, _}
-                  when map_size(Props) =:= 0 ->
-                    dense_list(Els, Len);
-                _ -> spread_miss
+array_spread(St, S) when ?IS_STR(S) ->
+    case array_iter_start(St, S) of
+        {miss, _} -> spread_miss;
+        {_, St1} -> {spread, arc_rt_js_string_ffi:chars(S), St1}
+    end;
+array_spread(St, {?HANDLE_TAG, Id}) ->
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, [], Els, _} when Props =:= #{} ->
+            case arc_rt_iteration_ffi:of_array(St, Proto) of
+                false -> spread_miss;
+                true -> spread(dense_list(Els, Len), St);
+                Lesson -> spread(dense_list(Els, Len), arc_rt_iteration_ffi:learn(St, Lesson))
             end;
         _ -> spread_miss
-    end.
+    end;
+array_spread(_, _) -> spread_miss.
 
-dense_list(_, 0) -> {spread, []};
+spread(miss, _) -> spread_miss;
+spread(Values, St) -> {spread, Values, St}.
+
+dense_list(_, 0) -> [];
 dense_list({?ELEMS_DENSE, A}, Len) ->
     case arc_tree_array_ffi:size(A) of
         Len ->
             L = arc_tree_array_ffi:to_list(A),
             case lists:member(?ELEMS_HOLE, L) of
-                true -> spread_miss;
-                false -> {spread, L}
+                true -> miss;
+                false -> L
             end;
-        _ -> spread_miss
+        _ -> miss
     end;
 dense_list({?ELEMS_SHIFTED, Off, A}, Len) ->
     case arc_tree_array_ffi:range_list(A, Off, Len) of
-        {?SOME, L} -> {spread, L};
-        ?NONE -> spread_miss
+        {?SOME, L} -> L;
+        ?NONE -> miss
     end;
-dense_list(_, _) -> spread_miss.
+dense_list(_, _) -> miss.

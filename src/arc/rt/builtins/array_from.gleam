@@ -100,7 +100,7 @@ fn array_from_array_like(
           rt_lang.array_spread(st, items)
         _, _ -> rt_lang.SpreadMiss
       }
-      use <- lazy_guard_spread(plain, fn(values) {
+      use <- lazy_guard_spread(plain, fn(values, st) {
         realm_ops.new_array(st, values)
       })
       let #(iter_method, st) =

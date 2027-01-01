@@ -11,12 +11,13 @@
 %%   places by function
 %%   by prototype, what was looked up through it, and the shape it had before
 %%   the free places
+%% The one after it is arc_rt_iteration_ffi's, and rests on watched prototypes too
 -module(arc_rt_callees_ffi).
--export([new/0, add/5, fill/3, watch/3, forget/2, keep/2]).
+-export([new/0, add/5, fill/3, watch/3, iterating/2, forget/2, keep/2]).
 
 -include("arc_rt_layout.hrl").
 
-new() -> {{1, #{}, #{}, #{}, []}}.
+new() -> {{1, #{}, #{}, #{}, []}, 0}.
 
 %% {place, number, callees} for a value found by looking up Sought, by way of the
 %% prototypes Through. Facts are what calling it takes, {} while that isn't known
@@ -35,16 +36,31 @@ add(Sought, Through, Found, Facts, Callees) ->
                 [Empty | Rest] -> {Empty, Rest, setelement(Empty, Callees, Callee)};
                 [] -> {tuple_size(Callees) + 1, [], erlang:append_element(Callees, Callee)}
             end,
-            Watched1 = lists:foldl(
-                fun(P, W) ->
-                    %% one that a snapshot brought has yet to be listed
-                    {Was, Soughts} = maps:get(P, W, {none, []}),
-                    W#{P => {Was, [Sought | Soughts]}}
-                end, Watched, Through),
+            Watched1 = sought(Sought, Through, Watched),
             {Place, Next,
              setelement(1, Callees1,
                         {Next + 1, Places#{Sought => Place},
                          ByFn#{Fn => [Place | maps:get(Fn, ByFn, [])]}, Watched1, Free1})}
+    end.
+
+sought(Sought, Through, Watched) ->
+    lists:foldl(
+        fun(P, W) ->
+            %% one that a snapshot brought has yet to be listed
+            {Was, Soughts} = maps:get(P, W, {none, []}),
+            W#{P => {Was, [Sought | lists:delete(Sought, Soughts)]}}
+        end, Watched, Through).
+
+%% ?CALLEES_ITERATION holds for as long as nobody writes to the prototypes Through
+iterating(Through, Callees) ->
+    {Next, Places, ByFn, Watched, Free} = element(1, Callees),
+    setelement(1, Callees,
+               {Next, Places, ByFn, sought(iteration, Through, Watched), Free}).
+
+not_iterating(Callees, More) ->
+    case element(?CALLEES_ITERATION, Callees) of
+        Times when is_integer(Times) -> Callees;
+        Known -> setelement(?CALLEES_ITERATION, Callees, element(1, Known) + More)
     end.
 
 %% what calling a function takes, for the places it was left at without
@@ -75,7 +91,11 @@ forget(P, Callees) ->
         {_, _, _, #{P := {Was, Soughts}}, _} ->
             {Next, Places, ByFn, Watched, Free} = element(1, Callees),
             Watched1 = maps:remove(P, Watched),
-            {Was, without(Soughts, setelement(1, Callees, {Next, Places, ByFn, Watched1, Free}))};
+            Callees1 = setelement(1, Callees, {Next, Places, ByFn, Watched1, Free}),
+            {Was, without(Soughts, case lists:member(iteration, Soughts) of
+                                       true -> not_iterating(Callees1, 1);
+                                       false -> Callees1
+                                   end)};
         _ -> {none, Callees}
     end.
 
@@ -95,8 +115,9 @@ without(Soughts, Callees) ->
     setelement(1, Callees1,
                {Next, maps:without(Soughts, Places), ByFn1, Watched, Gone ++ Free}).
 
-%% only what is of cells still there
-keep(Callees, Cells) ->
+%% only what is of cells still there, whose ids may go to others
+keep(Callees0, Cells) ->
+    Callees = not_iterating(Callees0, 0),
     {Next, Places, ByFn, Watched, Free} = element(1, Callees),
     Lives = fun(H) -> arc_rt_arena_ffi:probe(H, Cells) =/= ?STORE_FREE_CELL end,
     Dead = [Sought || Sought <- maps:keys(Places),
