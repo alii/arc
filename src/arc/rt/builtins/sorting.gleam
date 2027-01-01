@@ -3,13 +3,16 @@
 import arc/rt/call as rt_call
 import arc/rt/elements
 import arc/rt/gc as rt_gc
+import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type JsVal, JFloat, JInt, JNan, JNegInf, JPosInf, mk_undefined,
+  type Agent, type JsVal, JFloat, JInt, JNan, JNegInf, JPosInf, KHandle,
+  SClosure, classify, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{None}
+import gleam/pair
 
 pub fn by_comparator(
   st: Agent,
@@ -17,6 +20,15 @@ pub fn by_comparator(
   comparefn: JsVal,
 ) -> #(List(JsVal), Agent) {
   use <- bool.guard(items == [], #([], st))
+  let uncalled = case classify(comparefn) {
+    KHandle(h) ->
+      case rt_store.callee_get(st, h) {
+        SClosure(..) as comparator -> st.store.ops.sorted(st, comparator, items)
+        _ -> None
+      }
+    _ -> None
+  }
+  use <- option.lazy_unwrap(option.map(uncalled, pair.new(_, st)))
   let compare = rt_call.prepare_call(st, comparefn, mk_undefined())
   let #(sorted, _rest, _watch, st) =
     take_sorted(st, items, list.length(items), True, compare, rt_gc.watch(st))
@@ -88,10 +100,6 @@ pub type Plain {
 /// in the order of their text when all are strings or all are whole numbers
 @external(erlang, "arc_rt_sorting_ffi", "plain")
 pub fn plain(items: List(JsVal)) -> Plain
-
-/// finite numbers by size, none when -0 or something else is among them
-@external(erlang, "arc_rt_sorting_ffi", "numbers")
-pub fn numbers(items: List(JsVal)) -> Option(List(JsVal))
 
 @external(erlang, "arc_rt_sorting_ffi", "by_text")
 pub fn by_text(pairs: List(#(String, JsVal))) -> List(JsVal)
