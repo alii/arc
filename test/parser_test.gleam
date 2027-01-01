@@ -826,3 +826,20 @@ pub fn assignment_targets_test() {
   ])
   |> report("assignment target cases failed")
 }
+
+// §14.3.1.1: only what a let or const declares may not be called let
+pub fn let_as_a_name_test() {
+  [
+    expect_parses("let x = let => 1", parser.Script),
+    expect_parses("let x = (let) => 1", parser.Script),
+    expect_parses("let x = function let() {}", parser.Script),
+    expect_parses("const { a = let => 1 } = {}", parser.Script),
+    expect_parses("var let = 1", parser.Script),
+    expect_parse_error("let let = 1", parser.Script),
+    expect_parse_error("const [let] = 1", parser.Script),
+    expect_parse_error("let { a: let } = 1", parser.Script),
+    expect_parse_error("class let {}", parser.Script),
+    expect_parse_error("'use strict'; let x = let => 1", parser.Script),
+  ]
+  |> report("let as a name cases failed")
+}
