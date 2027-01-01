@@ -5944,6 +5944,13 @@ import { count, subtract } from \"./counter.js\";
 ",
   ),
   #(
+    "/es/cut_off.cjs",
+    "#!/usr/bin/env node
+if (module) {
+  exports.a = 1;
+",
+  ),
+  #(
     "/es/broken.js",
     "import \"./counter.js\";
 const a = 1;
@@ -6065,6 +6072,19 @@ const a = 2;
       ^
 
 SyntaxError: Identifier 'a' has already been declared
+
+Node.js v99.1.2
+",
+  ),
+  #(
+    "cut_off.cjs",
+    1,
+    "",
+    "/es/cut_off.cjs:4
+
+^
+
+SyntaxError: Unexpected end of input
 
 Node.js v99.1.2
 ",

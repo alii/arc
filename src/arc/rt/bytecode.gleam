@@ -342,7 +342,8 @@ fn takes_all_arguments(op: Op) -> Bool {
   case op {
     opcode.CreateArguments(..)
     | opcode.ApplyArguments(..)
-    | opcode.CreateRestArray(..) -> True
+    | opcode.CreateRestArray(..)
+    | opcode.ListOfArguments -> True
     _ -> False
   }
 }
