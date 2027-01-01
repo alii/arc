@@ -15,7 +15,7 @@
 -define(ROOM_FOR_BINARIES, arc_room_for_binaries).
 -define(IS_TABLE(Tag), (Tag =:= ?MAPOBJ_TAG orelse Tag =:= ?SETOBJ_TAG)).
 
-cell_get(St, {?HANDLE_TAG, Id}) ->
+cell_get(St, Id) when ?IS_HANDLE(Id) ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
         {?SOBJECT_TAG, _, _, _, _, _} = Cell -> Cell;
         ?STORE_FREE_CELL -> dangling(<<"cell_get">>);
@@ -118,7 +118,7 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
 
 made(St, Cell) ->
     Id = element(?AGENT_NEXT_ID, St),
-    {{?HANDLE_TAG, Id}, ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell)}.
+    {Id, ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell)}.
 
 weighed(St, Elements) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_GC_AT, St,
@@ -241,7 +241,7 @@ new_iter_result(St, V, Done) -> cell_new(St, ?ITER_RESULT(St, V, Done)).
 iter_result_shape() -> ?ITER_RESULT_HELD.
 
 %% drops whatever was remembered of the cell as it stood
-cell_set(St, {?HANDLE_TAG, Id}, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
+cell_set(St, Id, Cell) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
     Store = element(?AGENT_STORE, St),
     case Cell of
         {?SOBJECT_TAG, ?GLOBALOBJ, _, _, _, _} ->
@@ -349,7 +349,7 @@ reshaped(Cell, _) -> Cell.
 set_stored(Field, St, V) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_STORE, St, setelement(Field, element(?AGENT_STORE, St), V)).
 
-box_get(St, {?HANDLE_TAG, Id}) ->
+box_get(St, Id) when ?IS_HANDLE(Id) ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
         ?STORE_FREE_CELL -> dangling(<<"box_get">>);
         {?SBOX_TAG, V} -> V
@@ -361,11 +361,10 @@ dangling(Who) ->
 
 throw(St, V) -> erlang:error(?JS_THROW(St, V)).
 
-is_handle({?HANDLE_TAG, N}) when is_integer(N) -> true;
-is_handle(_) -> false.
+is_handle(V) -> ?IS_HANDLE(V).
 
 %% a box is never a prototype or a global object, so nothing watches this write
-box_set(St, {?HANDLE_TAG, Id}, V) when tuple_size(St) =:= ?AGENT_SIZE ->
+box_set(St, Id, V) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = arc_rt_arena_ffi:set(Id, {?SBOX_TAG, V}, element(?AGENT_CELLS, St)),
     with_cells(St, Cells).
 

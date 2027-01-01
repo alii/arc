@@ -13,9 +13,9 @@ apply_state_machine(St, Machine, ResumePoint, Sent, Locals) ->
 
 %% has the code at Context go on once what it awaits has settled, for a primitive and
 %% for a promise whose constructor is the one it was made by, unless that was rejected
-quick_await(St, Context, {?HANDLE_TAG, Id} = Awaited) ->
+quick_await(St, Context, Awaited) when ?IS_HANDLE(Awaited) ->
     Pair = {?BUILTINPAIR_TAG, Proto, _} = element(?REALM_PROMISE, element(?AGENT_REALM, St)),
-    case arena_get(Id, element(?AGENT_CELLS, St)) of
+    case arena_get(Awaited, element(?AGENT_CELLS, St)) of
         {?SOBJECT_TAG, {?PROMISEOBJ_TAG, State, _}, {?SOME, Proto} = Of, Props, Els, Extensible}
           when Props =:= #{} ->
             case State of

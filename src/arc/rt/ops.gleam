@@ -98,7 +98,7 @@ fn proto_walk(
       case next {
         None -> #(False, st)
         Some(proto_h) ->
-          case proto_h.id == target_proto.id {
+          case proto_h == target_proto {
             True -> #(True, st)
             False -> proto_walk(st, proto_h, target_proto, fuel - 1)
           }

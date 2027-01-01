@@ -101,7 +101,7 @@ apply_arguments(Slot, {N, Pc1, _, _} = Site) ->
     ?FN ->
         [Apply, Fn | St1] = St,
         case element(Slot, L) of
-            {?HANDLE_TAG, _} -> ?CORE:via_op(undefined, [T | St], ?ENV, N, Pc1 - 1, c);
+            Obj when ?IS_HANDLE(Obj) -> ?CORE:via_op(undefined, [T | St], ?ENV, N, Pc1 - 1, c);
             _ ->
                 case arc_interp_ffi:cell_of(A, Apply) of
                     {?SOBJECT_TAG, {?NATIVEFN_TAG, {function_n, function_apply}, _, _, _},
@@ -128,7 +128,7 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
              as_given -> This;
              coerced ->
                  case This of
-                     {?HANDLE_TAG, _} -> This;
+                     Obj when ?IS_HANDLE(Obj) -> This;
                      undefined -> element(?REALM_GLOBAL_OBJECT, A#agent.realm);
                      null -> element(?REALM_GLOBAL_OBJECT, A#agent.realm);
                      _ -> miss
@@ -138,7 +138,7 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
 %% §10.2.1 call, in the caller's own run when the callee is bytecode of its realm
 -define(CALL_ANY,
         case Fn of
-            {?HANDLE_TAG, H} ->
+            H when ?IS_HANDLE(H) ->
                 case arena_get(H, ?CELLS(A)) of
                     #s_closure{} = Closure ->
                         call_bytecode(Fn, St, ?ENV, Site, Args, This, Closure);
@@ -208,7 +208,7 @@ settled(A, Fn, #s_closure{template = Template} = Closure) ->
 %% call/21 when it is likely the callee known as Id
 call_same(Fn, St, ?ENV, Site, Args, This, Place, Id) ->
     case Fn of
-        {?HANDLE_TAG, Same} ->
+        Same when ?IS_HANDLE(Same) ->
             ?STAY,
             ?KNOWN_CALLEE(Place, Id, Same, Takes,
                           case ?BOUND_THIS(Takes, This) of
@@ -310,10 +310,10 @@ call_native(Fn, St, ?ENV, Site, Args, This, {array_n, Which} = Token)
         {done, V, A1} -> ?GO(?NEXT, V, St, A1);
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
-call_native(Fn, St, ?ENV, Site, [Key | More] = Args, {?HANDLE_TAG, H} = This,
+call_native(Fn, St, ?ENV, Site, [Key | More] = Args, This,
             {Group, Which} = Token)
-  when Group =:= map_n; Group =:= set_n ->
-    case arena_get(H, ?CELLS(A)) of
+  when ?IS_HANDLE(This), (Group =:= map_n orelse Group =:= set_n) ->
+    case arena_get(This, ?CELLS(A)) of
         {?SOBJECT_TAG, {?MAPOBJ_TAG, Table}, _, _, _, _} = Cell when Group =:= map_n ->
             K = arc_rt_val_ffi:map_key(Key),
             case Which of
@@ -326,7 +326,7 @@ call_native(Fn, St, ?ENV, Site, [Key | More] = Args, {?HANDLE_TAG, H} = This,
                 map_has -> ?GO(?NEXT, is_map_key(K, element(?ORDERED_ENTRIES, Table)), St);
                 map_set when More =/= [] ->
                     Table1 = arc_ordered_entries_ffi:insert(Table, K, hd(More)),
-                    ?GO(?NEXT, This, St, with_table(A, H, Cell, Table1));
+                    ?GO(?NEXT, This, St, with_table(A, This, Cell, Table1));
                 _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
             end;
         {?SOBJECT_TAG, {?SETOBJ_TAG, Table}, _, _, _, _} = Cell when Group =:= set_n ->
@@ -337,25 +337,25 @@ call_native(Fn, St, ?ENV, Site, [Key | More] = Args, {?HANDLE_TAG, H} = This,
                     ?GO(?NEXT, This, St);
                 set_add when not is_float(Key) ->
                     Table1 = arc_ordered_entries_ffi:insert(Table, K, Key),
-                    ?GO(?NEXT, This, St, with_table(A, H, Cell, Table1));
+                    ?GO(?NEXT, This, St, with_table(A, This, Cell, Table1));
                 _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
             end;
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
 call_native(_, St, ?ENV, Site, [], This, {number_n, number_prototype_to_string})
-  when is_number(This) ->
+  when ?IS_NUM(This) ->
     ?GO(?NEXT, arc_rt_ops_ffi:str_of(This), St);
 call_native(_, St, ?ENV, Site, [V | _], _, {string_n, string_constructor})
-  when is_number(V); is_binary(V) ->
+  when ?IS_NUM(V); is_binary(V) ->
     ?GO(?NEXT, arc_rt_ops_ffi:str_of(V), St);
 call_native(_, St, ?ENV, Site, [V | _], _, {number_n, number_constructor})
-  when is_number(V) ->
+  when ?IS_NUM(V) ->
     ?GO(?NEXT, V, St);
 call_native(_, St, ?ENV, Site, [V | _], _, {number_n, number_constructor})
   when is_binary(V) ->
     ?GO(?NEXT, arc_rt_val_ffi:mk_number(arc_rt_val_ffi:string_to_number(V)), St);
-call_native(_, St, ?ENV, Site, [{?HANDLE_TAG, _} = Object | _], _,
-            {object_n, object_constructor}) ->
+call_native(_, St, ?ENV, Site, [Object | _], _,
+            {object_n, object_constructor}) when ?IS_HANDLE(Object) ->
     ?GO(?NEXT, Object, St);
 call_native(Fn, St, ?ENV, Site, [Key] = Args, This,
             {object_n, object_prototype_has_own_property} = Token) ->
@@ -496,10 +496,10 @@ constructor_popping(T, [X | St], ?ENV, Site, Args, Left) ->
     constructor_popping(T, St, ?ENV, Site, [X | Args], Left - 1).
 
 %% §10.2.2 construct
-construct({?HANDLE_TAG, H} = Fn, St, ?ENV, Site, Args, NewTarget) ->
+construct(Fn, St, ?ENV, Site, Args, NewTarget) when ?IS_HANDLE(Fn) ->
     #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}} = F,
     #agent{cells = Cells, next_id = Id} = A,
-    case arena_get(H, Cells) of
+    case arena_get(Fn, Cells) of
         {?SOBJECT_TAG,
          #bytecode_fn{template = #func_template{code = Code} = Template, env = Env,
                       home_object = Home, flags = Flags, unit = #unit{realm = Realm} = Unit},
@@ -523,14 +523,12 @@ construct({?HANDLE_TAG, H} = Fn, St, ?ENV, Site, Args, NewTarget) ->
                             Cell = {?RECEIVER_HELD, Made},
                             A1 = A#agent{cells = arc_rt_arena_ffi:set(Id, Cell, Cells),
                                          next_id = Id + 1},
-                            This = {?HANDLE_TAG, Id},
-                            F1 = ?CALLEE_FRAME(?SAVED({?SOME, This}), Depth + 1),
+                            F1 = ?CALLEE_FRAME(?SAVED({?SOME, Id}), Depth + 1),
                             ?BRING(Id, Cell),
-                            Entry(This, Args, F1, Env, A1, ?NEAR1, Table, Fn, Home, NewTarget,
+                            Entry(Id, Args, F1, Env, A1, ?NEAR1, Table, Fn, Home, NewTarget,
                                   Start);
-                        {?HANDLE_TAG, _}
-                          when not Template#func_template.is_class_constructor ->
-                            construct(Fn, St, F, L, at_home(A, H, Made), ?FAR, C, ?RS, Site,
+                        _ when ?IS_HANDLE(Made), not Template#func_template.is_class_constructor ->
+                            construct(Fn, St, F, L, at_home(A, Fn, Made), ?FAR, C, ?RS, Site,
                                       Args, NewTarget);
                         _ -> construct_general(Fn, St, ?ENV, Site, Args, NewTarget)
                     end;
@@ -551,16 +549,16 @@ construct(Fn, St, ?ENV, Site, Args, NewTarget) ->
 -compile({inline, [made_with/2]}).
 made_with(Props, Home) ->
     case Props of
-        #{?KEY_ID(?PROTOTYPE_KEY) := {_, {?HANDLE_TAG, P} = Proto, _}} ->
+        #{?KEY_ID(?PROTOTYPE_KEY) := {_, Proto, _}} when ?IS_HANDLE(Proto) ->
             case Home of
-                {?SOME, {?HANDLE_TAG, P}} -> Home;
+                {?SOME, Proto} -> Home;
                 _ -> Proto
             end;
         _ -> miss
     end.
 
-made_for(A, {?HANDLE_TAG, H} = NewTarget) ->
-    Made = case arc_rt_arena_ffi:get(H, ?CELLS(A)) of
+made_for(A, NewTarget) when ?IS_HANDLE(NewTarget) ->
+    Made = case arc_rt_arena_ffi:get(NewTarget, ?CELLS(A)) of
         {?SOBJECT_TAG, #bytecode_fn{home_object = Home}, _, Props, _, _} ->
             made_with(Props, Home);
         _ -> miss
@@ -569,7 +567,7 @@ made_for(A, {?HANDLE_TAG, H} = NewTarget) ->
         {?SOME, _} -> Made;
         _ ->
             case arc_interp_prop_ffi:get_field(A, NewTarget, ?PROTOTYPE_KEY) of
-                {?HANDLE_TAG, _} = Proto -> {?SOME, Proto};
+                Proto when ?IS_HANDLE(Proto) -> {?SOME, Proto};
                 _ -> miss
             end
     end.
@@ -631,7 +629,7 @@ leave(A, _) -> A.
 
 -define(RESULT(CtorThis),
         (if CtorThis =:= ?NONE -> V;
-            element(1, V) =:= ?HANDLE_TAG -> V;
+            ?IS_HANDLE(V) -> V;
             true -> element(2, CtorThis)
          end)).
 
@@ -737,12 +735,12 @@ return_to(V, Saved, A, Began) ->
 %% a function still holding a draft that has been built again takes that
 draft_entry(Draft) ->
     Entry = entry(Draft),
-    fun(This, Args, #frame{func = Held} = F, Env, A, ?NEAR, C, {_, H} = Fn, Home,
+    fun(This, Args, #frame{func = Held} = F, Env, A, ?NEAR, C, Fn, Home,
         NewTarget, Start) ->
         case ?CORE:redrafted(A, Held) of
             none -> Entry(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start);
             #func_template{code = ?CODE(_, Entry1, Start1, C1)} = Template ->
-                Cell = arc_rt_arena_ffi:get(H, ?CELLS(A)),
+                Cell = arc_rt_arena_ffi:get(Fn, ?CELLS(A)),
                 A1 = case closure_in(Cell) of
                     #s_closure{template = #func_template{code = ?CODE(_, _, _, Has)}} = Closure
                       when element(?TABLE_DRAFT, Has) ->
@@ -753,7 +751,7 @@ draft_entry(Draft) ->
                                 {?SOBJECT_TAG, Kind#bytecode_fn{template = Template}, Proto, Props,
                                  Els, Extensible}
                         end,
-                        Cells = arc_rt_arena_ffi:set(H, Cell1, ?CELLS(A)),
+                        Cells = arc_rt_arena_ffi:set(Fn, Cell1, ?CELLS(A)),
                         ?CORE:completed(A#agent{cells = Cells}, Fn, Closure1);
                     %% a builtin that prepared its call goes on coming in here
                     _ -> A

@@ -12,7 +12,7 @@ import arc/rt/types.{
   AsyncFromSyncIterator, AsyncGenRequest, AsyncGeneratorObj, BigIntObj,
   BooleanObj, BoundFn, BytecodeFn, CleanupJob, CompiledFn, DataViewObj, DateObj,
   Dense, DisposableStackObj, ErrorObj, FinalizationRegistryObj, GatherReason,
-  GatherValue, GeneratorObj, Handle, Handler, HostObj, IcCall, IcGlobal, IcInit,
+  GatherValue, GeneratorObj, Handler, HostObj, IcCall, IcGlobal, IcInit,
   IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj, IteratorHelperObj,
   KHandle, Kept, MapIterator, MapObj, ModuleNamespace, NativeFn, NoElements,
   NumberObj, Ordinary, PromiseFulfilled, PromiseObj, PromisePending,
@@ -22,8 +22,8 @@ import arc/rt/types.{
   SGenerator, SObject, SShapedObject, SetIterator, SetObj, Sparse, Store,
   StringIterator, StringObj, SuspendedFrame, SymbolObj, TemporalObj,
   ThrowerPassThrough, TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj,
-  WeakSetObj, WeakSymKey, WrapForValidIteratorObj, classify, job_queue_aged,
-  job_queue_fresh, job_queue_push, job_queue_to_list,
+  WeakSetObj, WeakSymKey, WrapForValidIteratorObj, classify, handle_id,
+  job_queue_aged, job_queue_fresh, job_queue_push, job_queue_to_list,
 }
 import gleam/bit_array
 import gleam/bool
@@ -35,25 +35,25 @@ import gleam/set
 
 // every handle id inside any term, fun envs included
 @external(erlang, "arc_rt_gc_ffi", "push_refs")
-pub fn push_refs(term: a, acc: List(Int)) -> List(Int)
+pub fn push_refs(term: a, acc: List(Handle)) -> List(Handle)
 
 // push_cell_refs for a cell as the arena has it
 @external(erlang, "arc_rt_gc_ffi", "cell_refs")
-fn cell_refs(cell: Cell, acc: List(Int)) -> List(Int)
+fn cell_refs(cell: Cell, acc: List(Handle)) -> List(Handle)
 
 // refs only in what changed since the old copy, since unchanged parts were already seen
 @external(erlang, "arc_rt_gc_ffi", "diff_cells")
-fn diff_cells(before: Cell, now: Cell, acc: List(Int)) -> List(Int)
+fn diff_cells(before: Cell, now: Cell, acc: List(Handle)) -> List(Handle)
 
 @external(erlang, "arc_rt_gc_ffi", "push_props_refs")
-fn push_props_refs(props: PropMap(Property), acc: List(Int)) -> List(Int)
+fn push_props_refs(props: PropMap(Property), acc: List(Handle)) -> List(Handle)
 
-pub fn agent_roots(st: Agent) -> List(Int) {
+pub fn agent_roots(st: Agent) -> List(Handle) {
   roots_with(st, job_queue_to_list)
 }
 
 // exhaustive destructure: a new store field must be rooted here
-fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
+fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Handle) {
   let Store(
     regexp_statics: _,
     shapes: _,
@@ -126,7 +126,7 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
 
 // exhaustive, no wildcard: a new variant must be traced; called by name from
 // arc_rt_gc_ffi
-pub fn push_cell_refs(cell: Cell, acc: List(Int)) -> List(Int) {
+pub fn push_cell_refs(cell: Cell, acc: List(Handle)) -> List(Handle) {
   case cell {
     SObject(kind:, proto:, props:, elements:, extensible: _) ->
       push_objkind_refs(kind, push_optional_handle(proto, acc))
@@ -149,18 +149,18 @@ pub fn push_cell_refs(cell: Cell, acc: List(Int)) -> List(Int) {
       list.fold(back, acc, push_request_refs)
     }
     SAsyncContext(resume:, promise:) ->
-      push_resume_refs(resume, [promise.id, ..acc])
+      push_resume_refs(resume, [promise, ..acc])
     SDisposeCapability(resources:) -> push_refs(resources, acc)
     SGather(kind: _, promise:, remaining: _, values:) ->
       tree_array.sparse_fold(
         fn(_, v, acc) { push_refs(v, acc) },
-        [promise.id, ..acc],
+        [promise, ..acc],
         values,
       )
   }
 }
 
-fn push_resume_refs(resume: Resume, acc: List(Int)) -> List(Int) {
+fn push_resume_refs(resume: Resume, acc: List(Handle)) -> List(Handle) {
   case resume {
     ResumeCompiled(machine:, locals:, ..) ->
       push_refs(locals, push_refs(machine, acc))
@@ -170,8 +170,8 @@ fn push_resume_refs(resume: Resume, acc: List(Int)) -> List(Int) {
 
 fn push_suspended_frame_refs(
   frame: SuspendedFrame,
-  acc: List(Int),
-) -> List(Int) {
+  acc: List(Handle),
+) -> List(Handle) {
   let SuspendedFrame(
     // compiled code holds primitives only
     template: _,
@@ -190,7 +190,7 @@ fn push_suspended_frame_refs(
   push_refs(eval_env, acc)
 }
 
-fn push_request_refs(acc: List(Int), req: AsyncGenRequest) -> List(Int) {
+fn push_request_refs(acc: List(Handle), req: AsyncGenRequest) -> List(Handle) {
   let AsyncGenRequest(completion: _, value:, resolve:, reject:) = req
   acc
   |> push_refs(value, _)
@@ -199,13 +199,13 @@ fn push_request_refs(acc: List(Int), req: AsyncGenRequest) -> List(Int) {
 }
 
 // exhaustive; weak keys not traced, see prune_weak_cell
-fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
+fn push_objkind_refs(kind: ObjKind, acc: List(Handle)) -> List(Handle) {
   case kind {
     Ordinary | types.GlobalObj | types.WatchedObj -> acc
     ArrayObj(length: _) -> acc
     ArgumentsObj(length: _, mapped:) ->
       case mapped {
-        Some(hs) -> list.fold(hs, acc, fn(a, h) { [h.id, ..a] })
+        Some(hs) -> list.fold(hs, acc, fn(a, h) { [h, ..a] })
         None -> acc
       }
     StringObj(value: _) -> acc
@@ -246,7 +246,7 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
     NativeFn(token:, name: _, length: _, constructible: _) ->
       push_refs(token, acc)
     BoundFn(target:, bound_this:, bound_args:, ..) -> {
-      let acc = push_refs(bound_this, [target.id, ..acc])
+      let acc = push_refs(bound_this, [target, ..acc])
       list.fold(bound_args, acc, fn(a, v) { push_refs(v, a) })
     }
     HostObj(payload:) -> push_refs(payload, acc)
@@ -264,29 +264,29 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
     RegExpObj(source: _, flags: _, compiled: _) -> acc
     ArrayBufferObj(storage: _) -> acc
     TypedArrayObj(buffer:, elem_kind: _, byte_offset: _, length: _) -> [
-      buffer.id,
+      buffer,
       ..acc
     ]
-    DataViewObj(buffer:, byte_offset: _, byte_length: _) -> [buffer.id, ..acc]
+    DataViewObj(buffer:, byte_offset: _, byte_length: _) -> [buffer, ..acc]
     RawJsonObj(raw: _) -> acc
     ModuleNamespace(exports:) ->
-      dict.fold(exports, acc, fn(a, _, h) { [h.id, ..a] })
-    ProxyObj(target:, handler:, revoked: _) -> [target.id, handler.id, ..acc]
-    ArrayIterator(target:, index: _, kind: _) -> [target.id, ..acc]
-    MapIterator(target:, index: _, kind: _) -> [target.id, ..acc]
-    SetIterator(target:, index: _, kind: _) -> [target.id, ..acc]
+      dict.fold(exports, acc, fn(a, _, h) { [h, ..a] })
+    ProxyObj(target:, handler:, revoked: _) -> [target, handler, ..acc]
+    ArrayIterator(target:, index: _, kind: _) -> [target, ..acc]
+    MapIterator(target:, index: _, kind: _) -> [target, ..acc]
+    SetIterator(target:, index: _, kind: _) -> [target, ..acc]
     StringIterator(source: _, index: _) -> acc
-    RegExpStringIterator(matcher:, subject: _, step: _) -> [matcher.id, ..acc]
+    RegExpStringIterator(matcher:, subject: _, step: _) -> [matcher, ..acc]
     PromiseObj(state:, is_handled: _) -> push_promise_state_refs(state, acc)
-    GeneratorObj(data:) -> [data.id, ..acc]
-    AsyncGeneratorObj(data:) -> [data.id, ..acc]
-    AsyncFromSyncIterator(sync_rec:) -> [sync_rec.id, ..acc]
+    GeneratorObj(data:) -> [data, ..acc]
+    AsyncGeneratorObj(data:) -> [data, ..acc]
+    AsyncFromSyncIterator(sync_rec:) -> [sync_rec, ..acc]
     IteratorHelperObj(gen_state: _, body:) -> push_refs(body, acc)
     WrapForValidIteratorObj(record:) -> push_refs(record, acc)
     IntlObj(data: _, bound:) -> push_optional_handle(bound, acc)
     TemporalObj(data: _) -> acc
     DisposableStackObj(async: _, state: types.Pending(capability:)) -> [
-      capability.id,
+      capability,
       ..acc
     ]
     DisposableStackObj(async: _, state: types.Disposed) -> acc
@@ -299,7 +299,7 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
   }
 }
 
-fn push_elements_refs(elems: JsElements, acc: List(Int)) -> List(Int) {
+fn push_elements_refs(elems: JsElements, acc: List(Handle)) -> List(Handle) {
   case elems {
     NoElements -> acc
     Dense(arr) ->
@@ -310,7 +310,10 @@ fn push_elements_refs(elems: JsElements, acc: List(Int)) -> List(Int) {
   }
 }
 
-fn push_promise_state_refs(state: PromiseState, acc: List(Int)) -> List(Int) {
+fn push_promise_state_refs(
+  state: PromiseState,
+  acc: List(Handle),
+) -> List(Handle) {
   case state {
     PromisePending(reactions:, turn: _) ->
       list.fold(reactions, acc, push_reaction_refs)
@@ -319,7 +322,7 @@ fn push_promise_state_refs(state: PromiseState, acc: List(Int)) -> List(Int) {
   }
 }
 
-fn push_reaction_refs(acc: List(Int), r: PromiseReaction) -> List(Int) {
+fn push_reaction_refs(acc: List(Handle), r: PromiseReaction) -> List(Handle) {
   let PromiseReaction(
     on_fulfill:,
     on_reject:,
@@ -332,25 +335,28 @@ fn push_reaction_refs(acc: List(Int), r: PromiseReaction) -> List(Int) {
   push_refs(snapshot, push_refs(child_reject, push_refs(child_resolve, acc)))
 }
 
-fn push_reaction_handler_refs(h: ReactionHandler, acc: List(Int)) -> List(Int) {
+fn push_reaction_handler_refs(
+  h: ReactionHandler,
+  acc: List(Handle),
+) -> List(Handle) {
   case h {
     Handler(fun:) -> push_refs(fun, acc)
     GatherValue(into:, index: _) | GatherReason(into:, index: _) -> [
-      into.id,
+      into,
       ..acc
     ]
     IdentityPassThrough | ThrowerPassThrough -> acc
   }
 }
 
-fn push_optional_handle(oh: Option(Handle), acc: List(Int)) -> List(Int) {
+fn push_optional_handle(oh: Option(Handle), acc: List(Handle)) -> List(Handle) {
   case oh {
-    Some(h) -> [h.id, ..acc]
+    Some(h) -> [h, ..acc]
     None -> acc
   }
 }
 
-fn push_birth_refs(birth: types.FnBirth, acc: List(Int)) -> List(Int) {
+fn push_birth_refs(birth: types.FnBirth, acc: List(Handle)) -> List(Handle) {
   case birth {
     types.BirthPending(prototype_parent:) ->
       push_optional_handle(prototype_parent, acc)
@@ -389,7 +395,7 @@ pub fn set_threshold(st: Agent, gc_threshold: Int) -> Agent {
   )
 }
 
-pub fn hold_roots(st: Agent, held: List(JsVal)) -> #(List(Int), Agent) {
+pub fn hold_roots(st: Agent, held: List(JsVal)) -> #(List(Handle), Agent) {
   let store = st.store
   let ids =
     list.fold(held, [], fn(acc, v) { push_refs(v, acc) })
@@ -399,7 +405,7 @@ pub fn hold_roots(st: Agent, held: List(JsVal)) -> #(List(Int), Agent) {
   #(ids, Agent(..st, store: Store(..store, pinned_roots: pinned)))
 }
 
-pub fn release_roots(st: Agent, ids: List(Int)) -> Agent {
+pub fn release_roots(st: Agent, ids: List(Handle)) -> Agent {
   let store = st.store
   let pinned = list.fold(ids, store.pinned_roots, set.delete)
   Agent(..st, store: Store(..store, pinned_roots: pinned))
@@ -496,7 +502,7 @@ pub fn collect_watched(
 }
 
 fn handles(held: List(JsVal)) -> List(Handle) {
-  list.fold(held, [], fn(acc, v) { push_refs(v, acc) }) |> list.map(Handle)
+  list.fold(held, [], fn(acc, v) { push_refs(v, acc) })
 }
 
 // majors keep the old full-gc schedule, minors run in between
@@ -691,7 +697,7 @@ fn drop_handled_rejections(st: Agent) -> Agent {
   let meta = st.store.meta
   let unhandled_rejections = {
     use rejection <- list.filter(meta.unhandled_rejections)
-    case arena.get_option(rejection.promise, st.cells) {
+    case arena.get_option(handle_id(rejection.promise), st.cells) {
       Some(SObject(kind: PromiseObj(is_handled:, ..), ..)) -> !is_handled
       _ -> False
     }
@@ -838,7 +844,7 @@ fn collect_above(
   let Nil = rt_store.room_for_binaries()
   let cells = st.cells
   let roots =
-    list.fold(extra_roots, roots_with(st, jobs), fn(a, h) { [h.id, ..a] })
+    list.fold(extra_roots, roots_with(st, jobs), fn(a, h) { [h, ..a] })
   // less the pins from before keeping, which every engine has
   let held =
     list.length(roots)
@@ -869,7 +875,8 @@ fn collect_above(
     False -> mark(cells, roots, w, weak)
   }
   let is_live = fn(id) { id < w || is_marked(id, live) }
-  let next_id = restart(past) |> option.unwrap(st.next_id)
+  // a bigint that a cell keeps can look like an id that was never handed out
+  let next_id = restart(int.min(past, st.next_id)) |> option.unwrap(st.next_id)
   let kept = arena.keep_marked(w, live, next_id, cells)
   // ids are never reused, so stale weak keys only cost memory until a major
   let #(kept, cleanups) = {
@@ -898,7 +905,7 @@ fn collect_above(
 
 // how much diff_cells says it went through
 @external(erlang, "arc_rt_gc_ffi", "diffed")
-fn diffed(roots: List(Int)) -> Int
+fn diffed(roots: List(Handle)) -> Int
 
 // the last registered is the first in the list
 fn push_cleanups(
@@ -961,7 +968,7 @@ fn is_read_ic(entry: IcEntry) -> Bool {
 @external(erlang, "arc_rt_gc_ffi", "mark")
 fn mark(
   cells: Arena(Cell),
-  roots: List(Int),
+  roots: List(Handle),
   w: Int,
   weak: List(Int),
 ) -> #(arena.Marks, Int, List(Int), Int)
@@ -971,7 +978,7 @@ fn mark(
 @external(erlang, "arc_rt_gc_ffi", "mark_by_key")
 fn mark_by_key(
   cells: Arena(Cell),
-  roots: List(Int),
+  roots: List(Handle),
   w: Int,
   weak: List(Int),
 ) -> #(arena.Marks, Int, List(Int), Int)
@@ -1030,8 +1037,8 @@ fn weak_key_live(k: WeakKey, is_live: fn(Int) -> Bool) -> Bool {
 
 fn weak_live(v: JsVal, is_live: fn(Int) -> Bool) -> Option(JsVal) {
   case classify(v) {
-    KHandle(Handle(id)) ->
-      case is_live(id) {
+    KHandle(h) ->
+      case is_live(handle_id(h)) {
         True -> Some(v)
         False -> None
       }
@@ -1056,6 +1063,5 @@ pub fn stats(st: Agent) -> GcStats {
 }
 
 pub fn is_live(st: Agent, h: Handle) -> Bool {
-  let Handle(id) = h
-  option.is_some(arena.get_option(id, st.cells))
+  option.is_some(arena.get_option(handle_id(h), st.cells))
 }

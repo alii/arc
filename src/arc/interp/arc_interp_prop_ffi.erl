@@ -8,7 +8,7 @@
 -include("../rt/arc_rt_arena.hrl").
 
 %% §10.1.8.1 ordinary get, miss when anything observable
-get_field(St, {?HANDLE_TAG, Id}, K) ->
+get_field(St, Id, K) when ?IS_HANDLE(Id) ->
     object_get(St, Id, K, undefined);
 get_field(_, Bin, ?LENGTH_KEY_BY_ID) when is_binary(Bin) ->
     byte_size(Bin);
@@ -16,12 +16,12 @@ get_field(_, {?STR_TAG, _, Len, _}, ?LENGTH_KEY_BY_ID) ->
     Len;
 get_field(St, S, K) when ?IS_STR(S) ->
     proto_field(St, ?REALM_STRING, K);
-get_field(St, N, K) when is_number(N) ->
+get_field(St, N, K) when ?IS_NUM(N) ->
     proto_field(St, ?REALM_NUMBER, K);
 get_field(_, _, _) -> miss.
 
 %% §13.10.1 `in` over a plain chain, miss when anything exotic is on it
-has_property(St, Key, {?HANDLE_TAG, Id}) ->
+has_property(St, Key, Id) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_val_ffi:property_key_of(Key) of
         {_, _, _} = K ->
@@ -46,7 +46,7 @@ has_property(St, Key, {?HANDLE_TAG, Id}) ->
 has_property(_, _, _) -> miss.
 
 %% §7.3.12 hasownproperty of a name on an object that keeps it plainly
-has_own(St, {?HANDLE_TAG, Id}, Key) ->
+has_own(St, Id, Key) when ?IS_HANDLE(Id) ->
     case arc_rt_val_ffi:property_key_of(Key) of
         {_, _, _} = K ->
             case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
@@ -91,11 +91,11 @@ has_walk(Cells, Cell, K, Fuel) when element(1, Cell) =:= ?SOBJECT_TAG ->
 has_walk(_, _, _, _) -> miss.
 
 has_next(_, ?NONE, _, _) -> false;
-has_next(Cells, {?SOME, {?HANDLE_TAG, P}}, K, Fuel) ->
+has_next(Cells, {?SOME, P}, K, Fuel) ->
     has_walk(Cells, arc_rt_arena_ffi:get(P, Cells), K, Fuel - 1).
 
 %% §7.3.28 privatefieldadd to an extensible dictionary that lacks the name
-private_define(St, {?HANDLE_TAG, Id}, K, V) when tuple_size(St) =:= ?AGENT_SIZE ->
+private_define(St, Id, K, V) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, Kind, Proto, Props, Elems, true}
@@ -108,7 +108,7 @@ private_define(St, {?HANDLE_TAG, Id}, K, V) when tuple_size(St) =:= ?AGENT_SIZE 
     end.
 
 %% accessor a plain chain lookup of K finds, else no_accessor
-find_accessor(St, {?HANDLE_TAG, Id}, K) ->
+find_accessor(St, Id, K) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     accessor_walk(Cells, arc_rt_arena_ffi:get(Id, Cells), K, ?MAX_PROTO_HOPS);
 find_accessor(_, _, _) -> no_accessor.
@@ -136,7 +136,7 @@ accessor_walk(Cells, {?SARRAY_TAG, _, Proto}, K, Fuel)
     accessor_next(Cells, Proto, K, Fuel);
 accessor_walk(_, _, _, _) -> no_accessor.
 
-accessor_next(Cells, {?SOME, {?HANDLE_TAG, P}}, K, Fuel) ->
+accessor_next(Cells, {?SOME, P}, K, Fuel) ->
     accessor_walk(Cells, arc_rt_arena_ffi:get(P, Cells), K, Fuel - 1);
 accessor_next(_, _, _, _) -> no_accessor.
 
@@ -150,7 +150,7 @@ get_global(St, Lex, K) ->
             end;
         #{?KEY_ID(K) := _} -> miss;
         _ ->
-            {?HANDLE_TAG, G} = element(?REALM_GLOBAL_OBJECT, element(?AGENT_REALM, St)),
+            G = element(?REALM_GLOBAL_OBJECT, element(?AGENT_REALM, St)),
             object_get(St, G, K, miss)
     end.
 
@@ -164,7 +164,7 @@ put_global(St, Lex, Global, K, V, Strict) ->
 %% getters miss so the general path passes the primitive as this
 proto_field(St, Which, K) ->
     Pair = element(Which, element(?AGENT_REALM, St)),
-    {?HANDLE_TAG, Id} = element(?BUILTINPAIR_PROTOTYPE, Pair),
+    Id = element(?BUILTINPAIR_PROTOTYPE, Pair),
     object_get(St, Id, K, undefined).
 
 object_get(St, Id, K, Absent) ->
@@ -216,7 +216,7 @@ chain_get(Cells, Cell, K, Fuel, Absent) ->
     end.
 
 proto_get(_, ?NONE, _, _, Absent) -> Absent;
-proto_get(Cells, {?SOME, {?HANDLE_TAG, P}}, K, Fuel, Absent) when Fuel > 1 ->
+proto_get(Cells, {?SOME, P}, K, Fuel, Absent) when Fuel > 1 ->
     chain_get(Cells, arena_get(P, Cells), K, Fuel - 1, Absent);
 proto_get(_, _, _, _, _) -> miss.
 
@@ -233,7 +233,7 @@ birth_plain(Birth, K) ->
     ?LAZY_KEY_IS_PLAIN(Birth, K).
 
 %% holes miss so the full path walks the proto chain
-get_elem(St, {?HANDLE_TAG, Id}, Idx) when is_integer(Idx), Idx >= 0 ->
+get_elem(St, Id, Idx) when ?IS_HANDLE(Id), ?IS_INT(Idx), Idx >= 0 ->
     Cells = element(?AGENT_CELLS, St),
     case arena_get(Id, Cells) of
         {?SARRAY_TAG, Items, _} ->
@@ -259,8 +259,8 @@ get_elem(St, {?HANDLE_TAG, Id}, Idx) when is_integer(Idx), Idx >= 0 ->
                 false -> elem_read(Elems, Idx)
             end;
         %% §10.4.5.4 an index out of the view reads undefined, no proto walk
-        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, {?HANDLE_TAG, Buf}, ElemKind, Offset, Len},
-         _, _, _, _} when Idx =< ?MAX_ARRAY_INDEX ->
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, Buf, ElemKind, Offset, Len},
+         _, _, _, _} when ?IS_HANDLE(Buf), Idx =< ?MAX_ARRAY_INDEX ->
             case arena_get(Buf, Cells) of
                 {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, _, _, _, _} ->
                     case 'arc@rt@buffer':element_of_storage(Storage, ElemKind, Offset,
@@ -287,19 +287,19 @@ get_elem(St, {?HANDLE_TAG, Id}, Idx) when is_integer(Idx), Idx >= 0 ->
             end;
         _ -> miss
     end;
-get_elem(_, S, Idx) when is_integer(Idx), ?IS_STR(S) ->
+get_elem(_, S, Idx) when ?IS_INT(Idx), ?IS_STR(S) ->
     case arc_rt_js_string_ffi:char_at(S, Idx) of
         {?SOME, Ch} -> Ch;
         ?NONE -> miss
     end;
-get_elem(St, {?HANDLE_TAG, _} = Obj, Key) when ?IS_STR(Key) ->
+get_elem(St, Obj, Key) when ?IS_HANDLE(Obj), ?IS_STR(Key) ->
     case arc_rt_val_ffi:property_key_of(Key) of
         {?KEY_NAMED, _, _} = K ->
-            object_get(St, element(?HANDLE_ID, Obj), K, undefined);
+            object_get(St, Obj, K, undefined);
         {?KEY_INDEX, Idx} -> get_elem(St, Obj, Idx);
         _ -> miss
     end;
-get_elem(St, {?HANDLE_TAG, Id}, {?KEY_SYMBOL, _, _} = K) ->
+get_elem(St, Id, {?KEY_SYMBOL, _, _} = K) when ?IS_HANDLE(Id) ->
     object_get(St, Id, K, undefined);
 get_elem(_, _, _) -> miss.
 
@@ -327,8 +327,8 @@ elem_read({?ELEMS_SHIFTED, Off, A}, Idx) ->
 elem_read(_, _) -> miss.
 
 %% §10.1.9.2 ordinary set, plain writable data only
-put_field(St, {?HANDLE_TAG, Id}, K, V, Create)
-  when tuple_size(St) =:= ?AGENT_SIZE ->
+put_field(St, Id, K, V, Create)
+  when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
     case arena_get(Id, Cells) of
         Cell when ?IS_SHAPED(Cell) ->
@@ -403,8 +403,8 @@ set_plain(St, Id, Cell, Cells, _) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)).
 
 %% §7.3.5 createdataproperty on ordinary extensible object
-define_field(St, {?HANDLE_TAG, Id}, K, V)
-  when tuple_size(St) =:= ?AGENT_SIZE ->
+define_field(St, Id, K, V)
+  when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
         Cell when ?IS_SHAPED(Cell), element(1, K) =/= ?KEY_INDEX ->
@@ -446,7 +446,7 @@ new_object(St, Keys, N, Stack) when tuple_size(St) =:= ?AGENT_SIZE ->
     Cell = {?SOBJECT_TAG, ?ORDINARY, Proto, Props, ?ELEMS_NONE, true},
     Id = element(?AGENT_NEXT_ID, St),
     St2 = ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell),
-    {{?HANDLE_TAG, Id}, Stack2, setelement(?AGENT_PROP_SEQ, St2, Seq + N)}.
+    {Id, Stack2, setelement(?AGENT_PROP_SEQ, St2, Seq + N)}.
 
 %% the compiler only groups names whose ids differ
 literal_props([K1], [V1 | Stack], Seq) ->
@@ -469,8 +469,8 @@ chain_takes_write(St, Cells, Proto, K) ->
     arc_rt_obj_ffi:chain_takes_named_write(St, Cells, Proto, K).
 
 %% creating an element needs a free proto chain and a writable length
-put_elem(St, {?HANDLE_TAG, Id}, Idx, V)
-  when is_integer(Idx), Idx >= 0, tuple_size(St) =:= ?AGENT_SIZE ->
+put_elem(St, Id, Idx, V)
+  when ?IS_HANDLE(Id), ?IS_INT(Idx), Idx >= 0, tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
     case arena_get(Id, Cells) of
         {?SARRAY_TAG, Items, Proto} -> put_item(St, Cells, Id, Items, Proto, Idx, V);
@@ -506,16 +506,16 @@ put_elem(St, {?HANDLE_TAG, Id}, Idx, V)
                      true);
         _ -> miss
     end;
-put_elem(St, {?HANDLE_TAG, Id} = Obj, Key, V) when ?IS_STR(Key) ->
+put_elem(St, Obj, Key, V) when ?IS_HANDLE(Obj), ?IS_STR(Key) ->
     case arc_rt_val_ffi:property_key_of(Key) of
         {?KEY_NAMED, _, _} = K ->
             case put_field(St, Obj, K, V, true) of
-                miss -> put_first_key(St, Id, K, V);
+                miss -> put_first_key(St, Obj, K, V);
                 St1 -> St1
             end;
         {?KEY_INDEX, Idx} -> put_elem(St, Obj, Idx, V)
     end;
-put_elem(St, {?HANDLE_TAG, _} = Obj, {?KEY_SYMBOL, _, _} = K, V) ->
+put_elem(St, Obj, {?KEY_SYMBOL, _, _} = K, V) when ?IS_HANDLE(Obj) ->
     put_field(St, Obj, K, V, true);
 put_elem(_, _, _, _) -> miss.
 
@@ -575,7 +575,7 @@ length_writable(_) -> true.
 
 chain_lacks_index(_, ?NONE, _, _) -> true;
 chain_lacks_index(_, _, _, 0) -> false;
-chain_lacks_index(Cells, {?SOME, {?HANDLE_TAG, P}}, Idx, Fuel) ->
+chain_lacks_index(Cells, {?SOME, P}, Idx, Fuel) ->
     case arc_rt_arena_ffi:get(P, Cells) of
         %% a shape holds names only, and no name spells an index
         Cell when ?IS_SHAPED(Cell) ->

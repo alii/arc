@@ -79,8 +79,8 @@ import arc/rt/types.{
   type Agent, type Handle, type JsVal, type LexicalGlobal, type SuspendedFrame,
   AccessorProperty, Agent, BytecodeFn, DataProperty, FunctionApply, FunctionN,
   HintString, KHandle, KNull, KNum, KStr, KSym, KUndef, NativeFn, Realm, SBox,
-  SObject, SShapedObject, classify, mk_bool, mk_int, mk_object, mk_string,
-  mk_tdz, mk_undefined,
+  SObject, SShapedObject, classify, handle_id, mk_bool, mk_int, mk_object,
+  mk_string, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -2804,7 +2804,7 @@ fn resume_inline(
     Agent(
       ..agent,
       cells: arena.set(
-        gen_h.id,
+        handle_id(gen_h),
         types.SGenerator(state: types.GenExecuting, resume:),
         agent.cells,
       ),
@@ -2941,7 +2941,7 @@ fn settle_generator(
 ) -> Agent {
   Agent(
     ..agent,
-    cells: arena.set(gen_h.id, cell, agent.cells),
+    cells: arena.set(handle_id(gen_h), cell, agent.cells),
     call_depth: depth,
     frames:,
     gc_at:,

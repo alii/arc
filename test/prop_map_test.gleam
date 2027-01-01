@@ -1,4 +1,5 @@
 import arc/bytecode/key.{type PropertyKey, Index, Named, Private}
+import arc/rt/arena
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/types.{type JsVal}
 import gleam/dict.{type Dict}
@@ -171,10 +172,15 @@ pub fn properties_come_back_as_they_went_in_test() {
 }
 
 @external(erlang, "arc_rt_gc_ffi", "push_props_refs")
-fn push_props_refs(props: PropMap(types.Property), acc: List(Int)) -> List(Int)
+fn push_props_refs(
+  props: PropMap(types.Property),
+  acc: List(types.Handle),
+) -> List(types.Handle)
 
 pub fn a_collection_sees_properties_that_moved_test() {
-  let object = fn(id) { types.mk_object(types.Handle(id)) }
+  let object = fn(nth) {
+    types.mk_object(types.handle_at(arena.first_id + nth))
+  }
   let accessor = fn(id) {
     types.AccessorProperty(
       get: Some(object(id)),
@@ -191,9 +197,8 @@ pub fn a_collection_sees_properties_that_moved_test() {
         _ -> #(k, accessor(i))
       }
     })
-  assert list.sort(
-      push_props_refs(prop_map.from_list(entries), []),
-      int.compare,
-    )
+  assert push_props_refs(prop_map.from_list(entries), [])
+    |> list.map(fn(h) { types.handle_id(h) - arena.first_id })
+    |> list.sort(int.compare)
     == list.index_map(entries, fn(_, i) { i })
 }

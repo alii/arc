@@ -9,7 +9,7 @@
 -define(EPHEMERON, ephemeron).
 
 %% walks fun env too so closures keep captured handles alive
-push_refs({?HANDLE_TAG, N}, Acc) when is_integer(N) -> [N | Acc];
+push_refs(Id, Acc) when ?IS_HANDLE(Id) -> [Id | Acc];
 push_refs(F, Acc) when is_function(F) ->
     {env, Env} = erlang:fun_info(F, env),
     lists:foldl(fun push_refs/2, Acc, Env);
@@ -60,7 +60,7 @@ diff_refs(Old, New, Acc) ->
         false -> diff_changed(Old, New, Acc)
     end.
 
-diff_changed(_, {?HANDLE_TAG, N}, Acc) when is_integer(N) -> [N | Acc];
+diff_changed(_, Id, Acc) when ?IS_HANDLE(Id) -> [Id | Acc];
 diff_changed(_, New, Acc) when tuple_size(New) =:= ?FUNCTEMPLATE_SIZE,
                                element(1, New) =:= ?FUNCTEMPLATE_TAG ->
     Acc;
@@ -115,7 +115,8 @@ diff_tuple(O, N, I, Acc) ->
 %% marks what Roots reach among the ids from W up, as {Marks, their weight, the weak
 %% containers among them onto Weak, one past the highest}. Marks holds a word of
 %% bits for each run of ids that has any; cells made together point at each
-%% other, so the word last written rides along outside the map
+%% other, so the word last written rides along outside the map. A root may be no cell, as
+%% a number a cell keeps for itself can look like an id
 mark(Cells, Roots, W, Weak) -> summed(W, reach(Roots, Cells, W, #{}, 0, Weak)).
 
 %% the same, save that a weak map's value is reached only once its key is. Weak
@@ -162,7 +163,7 @@ reach(Ids, Cells, W, Marks, N, Weak) -> mark(Ids, Cells, W, -1, 0, Marks, N, Wea
 
 mark([Id | Rest], Cells, W, Ix, Bits, Marks, N, Weak) when ?IS_CELL_ID(Id), Id >= W ->
     Bit = 1 bsl (Id band ?MARK_MASK),
-    case Id bsr ?MARK_BITS of
+    case ?MARK_NO(Id) of
         Ix when Bits band Bit =/= 0 -> mark(Rest, Cells, W, Ix, Bits, Marks, N, Weak);
         Ix -> visit(Id, Rest, Cells, W, Ix, Bits bor Bit, Marks, N, Weak);
         Ix1 ->
@@ -235,14 +236,13 @@ weight({?SOBJECT_TAG, _, _, _, {?ELEMS_SHIFTED, _, Slots}, _}) ->
     1 + (arc_tree_array_ffi:size(Slots) bsr ?ELEMENTS_PER_CELL_BITS);
 weight(_) -> 1.
 
-proto({?SOME, {?HANDLE_TAG, Id}}, W, Acc) when Id >= W -> [Id | Acc];
+proto({?SOME, Id}, W, Acc) when Id >= W -> [Id | Acc];
 proto(_, _, Acc) -> Acc.
 
 -compile({inline, [proto/3, val/3, weight/1]}).
-val({?HANDLE_TAG, Id}, W, Acc) when Id >= W -> [Id | Acc];
-val({?HANDLE_TAG, _}, _, Acc) -> Acc;
+val(Id, W, Acc) when ?IS_HANDLE(Id), Id >= W -> [Id | Acc];
 val({?STR_TAG, _, _, _}, _, Acc) -> Acc;
-val(V, _, Acc) when is_number(V); is_atom(V); is_binary(V) -> Acc;
+val(V, _, Acc) when is_integer(V); is_atom(V); is_binary(V); is_float(V) -> Acc;
 val(V, _, Acc) -> push_refs(V, Acc).
 
 slots({}, _, Acc) -> Acc;
@@ -265,16 +265,16 @@ vals([], _, Acc) -> Acc.
 dense({?VEC_TAG, _, _, _, _, _} = Vec, W, Acc) -> vals(arc_tree_array_ffi:to_list(Vec), W, Acc);
 dense(Flat, W, Acc) -> slots(Flat, W, Acc).
 
-past_highest(Marks) when map_size(Marks) =:= 0 -> 0;
+past_highest(Marks) when map_size(Marks) =:= 0 -> ?FIRST_ID;
 past_highest(Marks) ->
     Ix = lists:max(maps:keys(Marks)),
-    (Ix bsl ?MARK_BITS) + width(map_get(Ix, Marks), 0).
+    ?MARKS_FROM(Ix) + width(map_get(Ix, Marks), 0).
 
 width(0, N) -> N;
 width(Bits, N) -> width(Bits bsr 1, N + 1).
 
 is_marked(Id, Marks) ->
-    Ix = Id bsr ?MARK_BITS,
+    Ix = ?MARK_NO(Id),
     case Marks of
         #{Ix := Bits} -> Bits band (1 bsl (Id band ?MARK_MASK)) =/= 0;
         _ -> false

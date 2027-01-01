@@ -10,15 +10,15 @@ import arc/rt/types.{
   type JsVal, type WeakKey, ArgumentsObj, ArrayBufferObj, ArrayIterator,
   ArrayObj, AsyncFromSyncIterator, AsyncGeneratorObj, BigIntObj, BooleanObj,
   BoundFn, BytecodeFn, CompiledFn, DataViewObj, DateObj, DisposableStackObj,
-  ErrorObj, FinalizationRegistryObj, GeneratorObj, GlobalObj, Handle, HostObj,
-  IntlObj, IteratorHelperObj, MapIterEntries, MapIterKeys, MapIterValues,
-  MapIterator, MapObj, ModuleNamespace, NativeFn, NumberObj, PromiseFulfilled,
-  PromiseObj, PromisePending, PromiseRejected, ProxyObj, RawJsonObj, RegExpObj,
-  SObject, SetIterEntries, SetIterValues, SetIterator, SetObj, ShadowRealmObj,
-  Shared, StringIterator, StringObj, SymbolObj, TemporalObj, TypedArrayObj,
-  WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
-  WrapForValidIteratorObj, map_key_to_js, mk_bool, mk_int, mk_null, mk_object,
-  mk_string, mk_symbol, mk_undefined,
+  ErrorObj, FinalizationRegistryObj, GeneratorObj, GlobalObj, HostObj, IntlObj,
+  IteratorHelperObj, MapIterEntries, MapIterKeys, MapIterValues, MapIterator,
+  MapObj, ModuleNamespace, NativeFn, NumberObj, PromiseFulfilled, PromiseObj,
+  PromisePending, PromiseRejected, ProxyObj, RawJsonObj, RegExpObj, SObject,
+  SetIterEntries, SetIterValues, SetIterator, SetObj, ShadowRealmObj, Shared,
+  StringIterator, StringObj, SymbolObj, TemporalObj, TypedArrayObj, WeakMapObj,
+  WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey, WrapForValidIteratorObj,
+  handle_at, map_key_to_js, mk_bool, mk_int, mk_null, mk_object, mk_string,
+  mk_symbol, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict
@@ -243,7 +243,7 @@ fn rest(
 
 fn weak_key_value(key: WeakKey) -> JsVal {
   case key {
-    WeakObjKey(id:) -> mk_object(Handle(id))
+    WeakObjKey(id:) -> mk_object(handle_at(id))
     WeakSymKey(id:) -> mk_symbol(id)
   }
 }

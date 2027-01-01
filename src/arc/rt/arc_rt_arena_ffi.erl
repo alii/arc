@@ -27,19 +27,21 @@
          ?FREE, ?FREE, ?FREE, ?FREE, ?FREE, ?FREE, ?FREE, ?FREE,
          ?FREE, ?FREE, ?FREE, ?FREE, ?FREE, ?FREE, ?FREE, ?FREE}).
 
-new() -> ?ARENA(0, ?FREE, 0, ?EMPTY_LEAF, ?NO_LEAF, ?FREE, empty_low(), ?MIN_SHIFT, ?EMPTY_NODE).
+new() ->
+    ?ARENA(?FIRST_ID, ?FREE, ?FIRST_LEAF, ?EMPTY_LEAF, ?NO_LEAF, ?FREE, empty_low(), ?MIN_SHIFT,
+           ?EMPTY_NODE).
 
 empty_low() -> erlang:make_tuple(?LOW_LEAVES, ?EMPTY_LEAF).
 
 get(I, A) -> arena_get(I, A).
 
 probe(I, ?ARENA(LastId, Last, HotIx, Hot, WarmIx, Warm, Low, Shift, Root))
-  when ?IS_CELL_ID(I) ->
-    case I bsr ?LEAF_BITS of
+  when ?IS_CELL_ID(I), I >= ?FIRST_ID ->
+    case ?LEAF_NO(I) of
         HotIx when I =:= LastId -> Last;
         HotIx -> ?IN_LEAF(I, Hot);
         WarmIx -> ?IN_LEAF(I, Warm);
-        Ix when Ix < ?LOW_LEAVES -> ?IN_LEAF(I, element(Ix + 1, Low));
+        Ix when ?IS_LOW_LEAF(Ix) -> ?IN_LEAF(I, ?LOW_LEAF(Ix, Low));
         _ -> ?IN_LEAF(I, leaf(I, Shift, Root))
     end;
 probe(_, _) -> ?FREE.
@@ -55,11 +57,11 @@ set(I, V, ?ARENA(I, _, HotIx, Hot, WarmIx, Warm, Low, Shift, Root)) ->
 set(I, V, ?ARENA(LastId, Last, HotIx, Hot, WarmIx, Warm, Low, Shift, Root))
   when ?IS_CELL_ID(I), ?IS_CELL_ID(LastId) ->
     Hot1 = set16(LastId band ?LEAF_MASK, Hot, Last),
-    case I bsr ?LEAF_BITS of
+    case ?LEAF_NO(I) of
         HotIx -> ?ARENA(I, V, HotIx, Hot1, WarmIx, Warm, Low, Shift, Root);
         WarmIx -> ?ARENA(I, V, WarmIx, Warm, HotIx, Hot1, Low, Shift, Root);
         %% warm goes back where it came from to make room
-        Ix when WarmIx < ?LOW_LEAVES ->
+        Ix when ?IS_LOW_LEAF(WarmIx) ->
             ?ARENA(I, V, Ix, leaf(I, Low, Shift, Root), HotIx, Hot1, put_low(WarmIx, Warm, Low),
                    Shift, Root);
         Ix ->
@@ -68,7 +70,7 @@ set(I, V, ?ARENA(LastId, Last, HotIx, Hot, WarmIx, Warm, Low, Shift, Root))
     end.
 
 put_low(?NO_LEAF, _, Low) -> Low;
-put_low(Ix, Leaf, Low) -> setelement(Ix + 1, Low, Leaf).
+put_low(Ix, Leaf, Low) -> setelement(Ix - ?FIRST_LEAF + 1, Low, Leaf).
 
 %% literal positions compile to an in-place copy, not a bif call
 -compile({inline, [set16/3]}).
@@ -129,7 +131,8 @@ set32(I, Node, V) when tuple_size(Node) =:= ?NODE_SIZE ->
     end.
 
 %% writes the leaf numbered Ix back, growing the trie to reach it
-put_leaf(Ix, Leaf, Shift, Root) when Ix bsr (Shift - ?LEAF_BITS) < ?NODE_SIZE ->
+put_leaf(Ix, Leaf, Shift, Root)
+  when (Ix - ?FIRST_LEAF) bsr (Shift - ?LEAF_BITS) < ?NODE_SIZE ->
     {Shift, put_leaf_walk(Ix bsl ?LEAF_BITS, Leaf, Shift, Root)};
 put_leaf(Ix, Leaf, Shift, Root) ->
     put_leaf(Ix, Leaf, Shift + ?NODE_BITS, setelement(1, ?EMPTY_NODE, Root)).
@@ -141,11 +144,11 @@ put_leaf_walk(I, Leaf, Shift, Node) ->
     Ix = (I bsr Shift) band ?NODE_MASK,
     set32(Ix, Node, put_leaf_walk(I, Leaf, Shift - ?NODE_BITS, element(Ix + 1, Node))).
 
-leaf(I, Low, _, _) when I bsr ?LEAF_BITS < ?LOW_LEAVES -> element((I bsr ?LEAF_BITS) + 1, Low);
+leaf(I, Low, _, _) when ?IS_LOW_LEAF(?LEAF_NO(I)) -> ?LOW_LEAF(?LEAF_NO(I), Low);
 leaf(I, _, Shift, Root) -> leaf(I, Shift, Root).
 
 %% the trie's copy of the leaf holding I, empty when it has none
-leaf(I, Shift, Root) when I bsr Shift < ?NODE_SIZE -> leaf_walk(I, Shift, Root);
+leaf(I, Shift, Root) when (I - ?FIRST_ID) bsr Shift < ?NODE_SIZE -> leaf_walk(I, Shift, Root);
 leaf(_, _, _) -> ?EMPTY_LEAF.
 
 leaf_walk(I, 9, Node) when is_tuple(Node) ->
@@ -171,19 +174,19 @@ free(I, A) ->
 %% ready for writes at Next
 keep_marked(W, Marks, Next, A) ->
     {Low, Shift, Root} = settle(A),
-    Low1 = case W bsr ?LEAF_BITS < ?LOW_LEAVES of
+    Low1 = case ?IS_LOW_LEAF(?LEAF_NO(W)) of
         true ->
             list_to_tuple([or_empty(Leaf, ?EMPTY_LEAF)
-                           || Leaf <- sweep_kids(tuple_to_list(Low), 0, 0, W, Marks)]);
+                           || Leaf <- sweep_kids(tuple_to_list(Low), 0, ?FIRST_ID, W, Marks)]);
         false -> Low
     end,
-    {Shift1, Root1} = shallow(Shift, or_empty(sweep(Root, Shift, 0, W, Marks), ?EMPTY_NODE)),
+    {Shift1, Root1} = shallow(Shift, or_empty(sweep(Root, Shift, ?FIRST_ID, W, Marks), ?EMPTY_NODE)),
     settled(Next, Low1, Shift1, Root1).
 
 sweep(?FREE, _, _, _, _) -> ?FREE;
 sweep(Leaf, 0, Base, W, _) when Base + ?LEAF_SIZE =< W -> Leaf;
 sweep(Leaf, 0, Base, W, Marks) ->
-    Ix = Base bsr ?MARK_BITS,
+    Ix = ?MARK_NO(Base),
     Marked = case Marks of
         #{Ix := Bits} -> (Bits bsr (Base band ?MARK_MASK)) band 16#FFFF;
         _ -> 0
@@ -225,7 +228,7 @@ shallow(Shift, Root) -> {Shift, Root}.
 %% an arena with nothing stale in it, ready for writes near Top
 settled(Top, Low, Shift, Root) ->
     Leaf = leaf(Top, Low, Shift, Root),
-    ?ARENA(Top, ?IN_LEAF(Top, Leaf), Top bsr ?LEAF_BITS, Leaf, ?NO_LEAF, ?FREE, Low, Shift, Root).
+    ?ARENA(Top, ?IN_LEAF(Top, Leaf), ?LEAF_NO(Top), Leaf, ?NO_LEAF, ?FREE, Low, Shift, Root).
 
 %% shift 0 is a leaf, and a leaf's parent is at shift 4
 below(?LEAF_BITS) -> 0;
@@ -235,11 +238,12 @@ below(Shift) -> Shift - ?NODE_BITS.
 diff_below(W, Old, New) ->
     {OldLow, OldShift, OldRoot} = settle(Old),
     {NewLow, NewShift, NewRoot} = settle(New),
-    diff_node(at_shift(OldRoot, OldShift, NewShift), NewRoot, NewShift, 0, W,
+    diff_node(at_shift(OldRoot, OldShift, NewShift), NewRoot, NewShift, ?FIRST_ID, W,
               diff_low(OldLow, NewLow, 1, W, [])).
 
 diff_low(A, B, Ix, W, Acc) when Ix =< ?LOW_LEAVES ->
-    Acc1 = diff_node(element(Ix, A), element(Ix, B), 0, (Ix - 1) bsl ?LEAF_BITS, W, Acc),
+    Base = ?FIRST_ID + ((Ix - 1) bsl ?LEAF_BITS),
+    Acc1 = diff_node(element(Ix, A), element(Ix, B), 0, Base, W, Acc),
     diff_low(A, B, Ix + 1, W, Acc1);
 diff_low(_, _, _, _, Acc) -> Acc.
 
@@ -283,7 +287,7 @@ settle(?ARENA(LastId, Last, HotIx, Hot, WarmIx, Warm, Low, Shift, Root)) ->
     put_back(HotIx, set16(LastId band ?LEAF_MASK, Hot, Last),
              put_back(WarmIx, Warm, {Low, Shift, Root})).
 
-put_back(Ix, Leaf, {Low, Shift, Root}) when Ix < ?LOW_LEAVES ->
+put_back(Ix, Leaf, {Low, Shift, Root}) when ?IS_LOW_LEAF(Ix) ->
     {put_low(Ix, Leaf, Low), Shift, Root};
 put_back(Ix, Leaf, {Low, Shift, Root}) ->
     {Shift1, Root1} = put_leaf(Ix, Leaf, Shift, Root),
@@ -291,10 +295,11 @@ put_back(Ix, Leaf, {Low, Shift, Root}) ->
 
 fold(Fun, Acc, A) ->
     {Low, Shift, Root} = settle(A),
-    fold_subtree(Fun, fold_low(Fun, Acc, Low, 1), Root, Shift, 0).
+    fold_subtree(Fun, fold_low(Fun, Acc, Low, 1), Root, Shift, ?FIRST_ID).
 
 fold_low(Fun, Acc, Low, Ix) when Ix =< ?LOW_LEAVES ->
-    Acc1 = fold_leaf(Fun, Acc, element(Ix, Low), (Ix - 1) bsl ?LEAF_BITS, 1),
+    Base = ?FIRST_ID + ((Ix - 1) bsl ?LEAF_BITS),
+    Acc1 = fold_leaf(Fun, Acc, element(Ix, Low), Base, 1),
     fold_low(Fun, Acc1, Low, Ix + 1);
 fold_low(_, Acc, _, _) -> Acc.
 

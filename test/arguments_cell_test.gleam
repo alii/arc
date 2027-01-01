@@ -18,7 +18,7 @@ fn cell_of(source: String) -> Cell {
   let assert Ok(#(Returned(value), eng)) = engine.eval(engine.new(), source)
   let agent: Agent = engine.agent(eng)
   let assert KHandle(handle) = classify(value)
-  let assert Some(cell) = arena.get_option(handle.id, agent.cells)
+  let assert Some(cell) = arena.get_option(types.handle_id(handle), agent.cells)
   cell
 }
 

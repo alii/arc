@@ -27,7 +27,7 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type CompiledCode, type JsVal, type Property, type ShapeSlots,
   AccessorProperty, ArgumentsObj, ArrayObj, BirthPending, BirthSettled, BoundFn,
-  BytecodeFn, CompiledFn, DataProperty, Dense, DirectEntry, GlobalObj, Handle,
+  BytecodeFn, CompiledFn, DataProperty, Dense, DirectEntry, GlobalObj,
   IteratorRecord, KHandle, MapObj, ModuleNamespace, NativeFn, NoElements,
   Ordinary, ProxyObj, ResumeCompiled, ResumeFrame, ReturnThis, SArguments,
   SArray, SAsyncContext, SAsyncGen, SBox, SClosure, SGenerator, SObject,
@@ -177,6 +177,7 @@ fn no_flags() -> FnFlags {
 }
 
 pub fn agent_test() {
+  let third = arena.first_id + 3
   let st = types.Agent(..seeded(), next_id: 13, gc_at: 14, prop_seq: 16)
   assert tag_of(st) == tag("AGENT_TAG")
   assert size_of(st) == idx("AGENT_SIZE")
@@ -189,7 +190,8 @@ pub fn agent_test() {
   assert at(st, "AGENT_PROP_SEQ") == dyn(16)
   assert at(st, "AGENT_CALLEES") == dyn(st.callees)
   assert at(st, "AGENT_GLOBALS") == dyn(st.globals)
-  assert dyn(arena.get(3, arena.free(3, st.cells))) == tag("STORE_FREE_CELL")
+  assert dyn(arena.get(third, arena.free(third, st.cells)))
+    == tag("STORE_FREE_CELL")
   assert tag_of(at(st, "AGENT_STORE")) == tag("STORE_TAG")
   assert tag_of(at(st, "AGENT_REALM")) == tag("REALM_TAG")
   assert dict.get(st.store.meta.realms, st.realm.id) == Ok(st.realm)
@@ -209,7 +211,7 @@ pub fn store_test() {
   let store =
     Store(
       ..base,
-      pinned_roots: set.from_list([3]),
+      pinned_roots: set.from_list([object_at(3)]),
       shapes: dict.from_list([#(7, desc)]),
       next_shape: 15,
       ics: dict.from_list([
@@ -425,11 +427,15 @@ pub fn constants_test() {
   assert idx("MAX_STRING_BYTES") == limits.max_string_bytes
 }
 
+fn object_at(nth: Int) -> types.Handle {
+  types.handle_at(arena.first_id + nth)
+}
+
 pub fn handle_test() {
-  let h = Handle(4242)
-  assert tag_of(h) == tag("HANDLE_TAG")
-  assert size_of(h) == 2
-  assert at(h, "HANDLE_ID") == dyn(4242)
+  let h = object_at(4242)
+  assert dyn(h) == dyn(arena.first_id + 4242)
+  assert idx("FIRST_ID") == arena.first_id
+  assert arena.first_id > limits.max_safe_integer
   assert dyn(types.mk_object(h)) == dyn(h)
   let assert KHandle(back) = types.classify(types.mk_object(h))
   assert back == h
@@ -438,7 +444,7 @@ pub fn handle_test() {
 }
 
 pub fn sobject_test() {
-  let proto = Handle(1)
+  let proto = object_at(1)
   let vx = types.mk_string("vx")
   let props =
     prop_map.from_list([
@@ -635,8 +641,8 @@ pub fn kernel_macros_test() {
   assert !birth_plain(BirthPending(None), named("name"))
   assert !birth_plain(BirthPending(None), named("length"))
   assert birth_plain(BirthPending(None), named("prototype"))
-  assert !birth_plain(BirthPending(Some(Handle(1))), named("prototype"))
-  assert birth_plain(BirthPending(Some(Handle(1))), named("x"))
+  assert !birth_plain(BirthPending(Some(object_at(1))), named("prototype"))
+  assert birth_plain(BirthPending(Some(object_at(1))), named("x"))
   let k = rt_obj.shape_step(named("k"))
   let to =
     ShapeDesc(
@@ -675,11 +681,11 @@ fn offsets_of(names: List(String)) -> types.ShapeOffsets {
 
 pub fn sarray_test() {
   let items = tree_array.from_list([mk_int(1), mk_int(2)])
-  let array = SArray(items:, proto: Some(Handle(2)))
+  let array = SArray(items:, proto: Some(object_at(2)))
   assert tag_of(array) == tag("SARRAY_TAG")
   assert size_of(array) == idx("SARRAY_SIZE")
   assert at(array, "SARRAY_ITEMS") == dyn(items)
-  assert at(array, "SARRAY_PROTO") == dyn(Some(Handle(2)))
+  assert at(array, "SARRAY_PROTO") == dyn(Some(object_at(2)))
   // what PROTO_OF reads for either
   assert idx("SOBJECT_PROTO") == idx("SARRAY_PROTO")
 }
@@ -687,7 +693,7 @@ pub fn sarray_test() {
 pub fn sarguments_test() {
   let shared = seeded().realm.shared
   let items = tree_array.from_list([mk_int(1), mk_int(2)])
-  let callee = types.mk_object(Handle(7))
+  let callee = types.mk_object(object_at(7))
   let arguments = SArguments(items:, callee:, shared:)
   assert tag_of(arguments) == tag("SARGUMENTS_TAG")
   assert size_of(arguments) == idx("SARGUMENTS_SIZE")
@@ -736,14 +742,14 @@ pub fn sclosure_test() {
     SClosure(
       template: template("tpl"),
       env: env([mk_int(1)]),
-      home_object: Some(Handle(2)),
+      home_object: Some(object_at(2)),
       unit:,
     )
   assert tag_of(closure) == tag("SCLOSURE_TAG")
   assert size_of(closure) == idx("SCLOSURE_SIZE")
   assert at(closure, "SCLOSURE_TEMPLATE") == dyn("tpl")
   assert at(closure, "SCLOSURE_ENV") == dyn([mk_int(1)])
-  assert at(closure, "SCLOSURE_HOME_OBJECT") == dyn(Some(Handle(2)))
+  assert at(closure, "SCLOSURE_HOME_OBJECT") == dyn(Some(object_at(2)))
   assert at(closure, "SCLOSURE_UNIT") == dyn(unit)
   assert tag_of(unit) == tag("UNIT_TAG")
   assert size_of(unit) == idx("UNIT_SIZE")
@@ -756,7 +762,7 @@ pub fn sshaped_object_test() {
   let s0 = types.mk_string("s0")
   let s1 = types.mk_string("s1")
   let shape = #(21, offsets_of(["a", "b"]))
-  let proto = Some(Handle(2))
+  let proto = Some(object_at(2))
   let slots =
     rt_obj.shape_slots_new()
     |> rt_obj.shape_slots_append(s0)
@@ -770,7 +776,7 @@ pub fn sshaped_object_test() {
 
   // in the arena, and back
   let #(h, st) = rt_store.cell_new(seeded(), obj)
-  let held = arena.get(h.id, st.cells)
+  let held = arena.get(types.handle_id(h), st.cells)
   assert size_of(held) == 4
   assert element_of(1, dyn(held)) == dyn(shape)
   assert element_of(2, dyn(held)) == dyn(proto)
@@ -854,26 +860,26 @@ pub fn compiled_fn_test() {
   let compiled =
     CompiledFn(
       code:,
-      home_object: Some(Handle(30)),
+      home_object: Some(object_at(30)),
       flags:,
-      fields_init: Some(Handle(31)),
+      fields_init: Some(object_at(31)),
       direct_entry: Some(DirectEntry(code_s, 2, True)),
       name: "nm",
       length: 2,
-      birth: BirthPending(Some(Handle(32))),
+      birth: BirthPending(Some(object_at(32))),
     )
   assert tag_of(compiled) == tag("COMPILEDFN_TAG")
   assert size_of(compiled) == idx("COMPILEDFN_SIZE")
   assert at(compiled, "COMPILEDFN_CODE") == dyn(code)
-  assert at(compiled, "COMPILEDFN_HOME_OBJECT") == dyn(Some(Handle(30)))
+  assert at(compiled, "COMPILEDFN_HOME_OBJECT") == dyn(Some(object_at(30)))
   assert at(compiled, "COMPILEDFN_FLAGS") == dyn(flags)
-  assert at(compiled, "COMPILEDFN_FIELDS_INIT") == dyn(Some(Handle(31)))
+  assert at(compiled, "COMPILEDFN_FIELDS_INIT") == dyn(Some(object_at(31)))
   assert at(compiled, "COMPILEDFN_NAME") == dyn("nm")
   assert at(compiled, "COMPILEDFN_LENGTH") == dyn(2)
   let birth = at(compiled, "COMPILEDFN_BIRTH")
-  assert birth == dyn(BirthPending(Some(Handle(32))))
+  assert birth == dyn(BirthPending(Some(object_at(32))))
   assert tag_of(birth) == tag("BIRTHPENDING_TAG")
-  assert at(birth, "BIRTHPENDING_PROTOTYPE_PARENT") == dyn(Some(Handle(32)))
+  assert at(birth, "BIRTHPENDING_PROTOTYPE_PARENT") == dyn(Some(object_at(32)))
   let entry = at(compiled, "COMPILEDFN_DIRECT_ENTRY")
   assert tag_of(entry) == tag("SOME")
   let inner = element_of(2, entry)
@@ -887,9 +893,9 @@ pub fn compiled_fn_test() {
   assert compiled_fn_parts(compiled)
     == dyn(#(
       code,
-      Some(Handle(30)),
+      Some(object_at(30)),
       flags,
-      Some(Handle(31)),
+      Some(object_at(31)),
       Some(DirectEntry(code_s, 2, True)),
     ))
   let bare =
@@ -1004,7 +1010,7 @@ pub fn step_and_resume_test() {
     )
   assert tag_of(async_generator) == tag("SASYNCGEN_TAG")
   assert element_of(3, dyn(async_generator)) == dyn(parked)
-  let waiting = SAsyncContext(resume: parked, promise: Handle(7))
+  let waiting = SAsyncContext(resume: parked, promise: types.handle_at(7))
   assert tag_of(waiting) == tag("SASYNCCONTEXT_TAG")
   assert element_of(2, dyn(waiting)) == dyn(parked)
   assert tag_of(StepReturn(v)) == tag("STEP_RETURN")
@@ -1207,7 +1213,7 @@ pub fn binop_kind_terms_test() {
 }
 
 pub fn iterator_kinds_test() {
-  let h = Handle(9)
+  let h = object_at(9)
   let it = types.ArrayIterator(target: h, index: 4, kind: types.ArrayIterValues)
   assert tag_of(it) == tag("ARRAYITERATOR_TAG")
   assert size_of(it) == idx("ARRAYITERATOR_SIZE")

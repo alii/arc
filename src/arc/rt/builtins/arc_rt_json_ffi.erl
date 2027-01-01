@@ -40,8 +40,8 @@ shaped_keys(Offs) ->
     [K || {{?KEY_NAMED, _, _} = K, _} <- lists:keysort(2, maps:values(Offs))].
 
 %% gives a property that is already plain another value
-put_plainly(St, {?HANDLE_TAG, Id} = Holder, K, V) ->
-    case plainly(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)), K) of
+put_plainly(St, Holder, K, V) when ?IS_HANDLE(Holder) ->
+    case plainly(arc_rt_arena_ffi:get(Holder, element(?AGENT_CELLS, St)), K) of
         miss -> {error, nil};
         Was when Was =:= V -> {ok, St};
         _ ->
@@ -594,7 +594,7 @@ p_made(<<R/binary>>, Bin, P, Stack, St, Seen, Cell) when tuple_size(St) =:= ?AGE
             arc_rt_store_ffi:weighed(St1, Len);
         _ -> St1
     end,
-    p_next(R, Bin, P, Stack, St2, Seen, {?HANDLE_TAG, Id}).
+    p_next(R, Bin, P, Stack, St2, Seen, Id).
 
 object_proto(St) -> ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)).
 
@@ -673,7 +673,7 @@ dict_cell(St, Seen, Keys, Values) when tuple_size(St) =:= ?AGENT_SIZE ->
 
 %% §25.5.2 for data that runs no code when read, anything else being json_miss.
 %% Pick is all or {only, Keys}, from a list of names given as the replacer
-plain_stringify(St, {?HANDLE_TAG, Id}, Gap, Pick) ->
+plain_stringify(St, Id, Gap, Pick) when ?IS_HANDLE(Id) ->
     Realm = element(?AGENT_REALM, St),
     Cells = element(?AGENT_CELLS, St),
     ObjectProto = element(?BUILTINPAIR_PROTOTYPE, element(?REALM_OBJECT, Realm)),
@@ -701,7 +701,7 @@ plain_stringify(_, V, _, _) ->
     end.
 
 scalar(S, Acc) when is_binary(S) -> quoted(S, Acc);
-scalar(N, Acc) when is_integer(N) -> <<Acc/binary, (integer_to_binary(N))/binary>>;
+scalar(N, Acc) when ?IS_INT(N) -> <<Acc/binary, (integer_to_binary(N))/binary>>;
 scalar(F, Acc) when is_float(F) -> <<Acc/binary, (arc_rt_val_ffi:js_format_float(F))/binary>>;
 scalar(true, Acc) -> <<Acc/binary, "true">>;
 scalar(false, Acc) -> <<Acc/binary, "false">>;
@@ -733,7 +733,7 @@ written_cell(Id, Cx) ->
 
 %% throws unless nothing from Proto up has a toJSON to call
 without_to_json(_, ?NONE, _) -> ok;
-without_to_json(Cells, {?SOME, {?HANDLE_TAG, Id}}, Hops) when Hops > 0 ->
+without_to_json(Cells, {?SOME, Id}, Hops) when Hops > 0 ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, Kind, Proto, Props, _, _}
           when not is_map_key(?KEY_ID(?TO_JSON_KEY), Props),
@@ -876,7 +876,7 @@ picked_text(K) -> ?KEY_TEXT(K).
 
 %% a list may name what only a prototype has
 not_inherited(_, ?NONE, _) -> ok;
-not_inherited(K, {?SOME, {?HANDLE_TAG, Id}}, Cells) ->
+not_inherited(K, {?SOME, Id}, Cells) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, Kind, Proto, Props, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
             arc_rt_prop_map_ffi:has_key(Props, K) andalso throw(json_miss),
@@ -898,11 +898,11 @@ entered(Id, Seen) ->
 %% has been written, then the comma, and End closes the object
 members([Name | Names], [V | Values], Cx, Line, End, Seen, Acc, Memo, Before) ->
     case V of
-        {?HANDLE_TAG, Id} ->
-            case written_cell(Id, Cx) of
+        _ when ?IS_HANDLE(V) ->
+            case written_cell(V, Cx) of
                 skip -> members(Names, Values, Cx, Line, End, Seen, Acc, Memo, Before);
                 Cell ->
-                    {Acc1, Memo1} = object(Cell, Id, Cx, Line, Seen,
+                    {Acc1, Memo1} = object(Cell, V, Cx, Line, Seen,
                                            <<Acc/binary, Before, Name/binary>>, Memo),
                     members(Names, Values, Cx, Line, End, Seen, Acc1, Memo1, $,)
             end;
@@ -916,10 +916,10 @@ members([], [], _, _, End, _, Acc, Memo, $,) -> {<<Acc/binary, End/binary>>, Mem
 members([], [], _, _, _, _, Acc, Memo, _) -> {<<Acc/binary, "{}">>, Memo}.
 
 %% Before goes in front of the next item, and Comma of those after it
-items([V | Items], Cx, Line, Comma, End, Seen, Acc, Memo, Before) when is_integer(V) ->
+items([V | Items], Cx, Line, Comma, End, Seen, Acc, Memo, Before) when ?IS_INT(V) ->
     Acc1 = <<Acc/binary, Before/binary, (integer_to_binary(V))/binary>>,
     items(Items, Cx, Line, Comma, End, Seen, Acc1, Memo, Comma);
-items([{?HANDLE_TAG, Id} | Items], Cx, Line, Comma, End, Seen, Acc, Memo, Before) ->
+items([Id | Items], Cx, Line, Comma, End, Seen, Acc, Memo, Before) when ?IS_HANDLE(Id) ->
     Acc1 = <<Acc/binary, Before/binary>>,
     {Acc2, Memo1} = case written_cell(Id, Cx) of
         skip -> {<<Acc1/binary, "null">>, Memo};

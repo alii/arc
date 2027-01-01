@@ -39,9 +39,15 @@ pub type JsNum {
   JNegInf
 }
 
-pub type Handle {
-  Handle(id: Int)
-}
+/// a reference to a cell, which is its id as the arena has it, and the JsVal of
+/// an object. Ids start far above every integer that is a number in JS
+pub type Handle
+
+@external(erlang, "gleam_stdlib", "identity")
+pub fn handle_id(h: Handle) -> Int
+
+@external(erlang, "gleam_stdlib", "identity")
+pub fn handle_at(id: Int) -> Handle
 
 pub type JsValKind {
   KUndef
@@ -95,7 +101,7 @@ pub fn mk_bigint(n: Int) -> JsVal
 @external(erlang, "arc_rt_val_ffi", "mk_symbol")
 pub fn mk_symbol(id: SymbolId) -> JsVal
 
-@external(erlang, "arc_rt_val_ffi", "mk_object")
+@external(erlang, "gleam_stdlib", "identity")
 pub fn mk_object(h: Handle) -> JsVal
 
 @external(erlang, "arc_rt_val_ffi", "mk_tdz")
@@ -2055,7 +2061,7 @@ pub type RealmShared {
 }
 
 pub fn unset_realm() -> Realm {
-  let h = Handle(-1)
+  let h = handle_at(-1)
   let p = BuiltinPair(prototype: h, constructor: h)
   Realm(
     object: p,
@@ -2184,14 +2190,14 @@ pub type Store {
     global_epoch: Int,
     ops: JsOps,
     microtasks: JobQueue,
-    pinned_roots: Set(Int),
+    pinned_roots: Set(Handle),
     meta: StoreMeta,
   )
 }
 
-/// a promise by its id, and the async context it was rejected in
+/// a promise, and the async context it was rejected in
 pub type Rejection {
-  Rejection(promise: Int, context: JsVal)
+  Rejection(promise: Handle, context: JsVal)
 }
 
 // written even less often

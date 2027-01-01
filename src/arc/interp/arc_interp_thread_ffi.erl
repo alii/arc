@@ -358,8 +358,8 @@ placed(Hints, A) ->
                                   end, A, Hints),
     {maps:from_list(Placed), A1}.
 
-placed_one({callee, {?HANDLE_TAG, H} = Fn, Facts}, A) ->
-    {Place, Id, A1} = remembered(A, H, [], Fn, Facts),
+placed_one({callee, Fn, Facts}, A) when ?IS_HANDLE(Fn) ->
+    {Place, Id, A1} = remembered(A, Fn, [], Fn, Facts),
     {{known, Place, Id}, A1};
 placed_one({Seen, P, {found, K, V, Facts, Through}}, A) ->
     {Place, Id, A1} = remembered(lists:foldl(fun arc_rt_store_ffi:watched/2, A, Through), {P, K}, Through, V,
@@ -481,22 +481,22 @@ known(A, Op, Recv, K, {Shape, -1} = Hint) ->
             case found(A, Above, K, 3, []) of
                 none -> Hint;
                 Found ->
-                    {?SOME, {?HANDLE_TAG, P}} = Above,
+                    {?SOME, P} = Above,
                     {Shape, P, Found}
             end;
         _ -> Hint
     end;
 known(_, _, _, _, Hint) -> Hint.
 
-found(A, {?SOME, {?HANDLE_TAG, H} = Proto}, K, Left, Through) when Left > 0 ->
+found(A, {?SOME, Proto}, K, Left, Through) when ?IS_HANDLE(Proto), Left > 0 ->
     case held(arc_interp_ffi:cell_of(A, Proto), K) of
         {found, V} ->
             Facts = case callee(A, V) of
                 none -> {};
                 Known -> Known
             end,
-            {found, K, V, Facts, [H | Through]};
-        {above, Above} -> found(A, Above, K, Left - 1, [H | Through]);
+            {found, K, V, Facts, [Proto | Through]};
+        {above, Above} -> found(A, Above, K, Left - 1, [Proto | Through]);
         none -> none
     end;
 found(_, _, _, _, _) -> none.
@@ -1166,8 +1166,8 @@ op({create_arguments, Simple}, Pc, S, #cx{template = Template} = X) ->
             At = I + 1,
             ?PUSHING(S, begin
                 Callee = case element(At, L) of
-                    {?HANDLE_TAG, Id} = Fn ->
-                        case arena_get(Id, ?CELLS(A)) of
+                    Fn when ?IS_HANDLE(Fn) ->
+                        case arena_get(Fn, ?CELLS(A)) of
                             {?SBOX_TAG, Boxed} -> Boxed;
                             _ -> Fn
                         end;
@@ -1346,7 +1346,7 @@ taking({unpack_array, Count, To}, Pc, X) ->
     end;
 taking(ret, Pc, _) ->
     ?FN ->
-        if is_integer(T), T > 0 -> resume(T, St, ?ENV);
+        if ?IS_INT(T), T > 0 -> resume(T, St, ?ENV);
            true -> via(ret, [T | St], ?ENV, none, Pc, e)
         end
     end;
@@ -1354,7 +1354,7 @@ taking(to_object, Pc, X) ->
     N = ?ON(c),
     ?FN ->
         case T of
-            {?HANDLE_TAG, _} -> ?GO(N, T, St);
+            Obj when ?IS_HANDLE(Obj) -> ?GO(N, T, St);
             _ -> via(to_object, [T | St], ?ENV, N, Pc, c)
         end
     end;
@@ -1362,7 +1362,7 @@ taking(to_string_val, Pc, X) ->
     N = ?ON(c),
     ?FN ->
         if ?IS_STR(T) -> ?GO(N, T, St);
-           is_integer(T) -> ?GO(N, integer_to_binary(T), St);
+           ?IS_INT(T) -> ?GO(N, integer_to_binary(T), St);
            true -> via(to_string_val, [T | St], ?ENV, N, Pc, c)
         end
     end;
@@ -1402,7 +1402,7 @@ taking(get_super_value, Pc, X) ->
     N = ?ON(c),
     ?FN ->
         case St of
-            [{?HANDLE_TAG, _} = Base, _ | St1] when is_binary(T) ->
+            [Base, _ | St1] when ?IS_HANDLE(Base), is_binary(T) ->
                 case arc_interp_prop_ffi:get_elem(A, Base, T) of
                     miss -> via(get_super_value, [T | St], ?ENV, N, Pc, c);
                     V -> ?GO(N, V, St1)
@@ -1461,7 +1461,7 @@ taking(Op, Pc, X) -> general(Op, Pc, c, X).
 next(More, Done, Pc) ->
     ?FN ->
         case T of
-            {?ARC_ITER, {?HANDLE_TAG, _}, _, _, ?VIEW_VALUES} ->
+            {?ARC_ITER, Obj, _, _, ?VIEW_VALUES} when ?IS_HANDLE(Obj) ->
                 ?PROPS:next_value(T, St, ?ENV, More, Done, Pc);
             _ -> iterator_next(T, St, ?ENV, More, Done, Pc)
         end
@@ -1472,7 +1472,7 @@ next(More, Done, Pc) ->
 next_to_unpack(More, Done, Pc) ->
     ?FN ->
         case T of
-            {?ARC_ITER, {?HANDLE_TAG, _}, _, _, ?VIEW_VALUES} ->
+            {?ARC_ITER, Obj, _, _, ?VIEW_VALUES} when ?IS_HANDLE(Obj) ->
                 ?PROPS:next_value(T, St, ?ENV, More, Done, Pc);
             {?ARC_ITER, _, _, _, ?VIEW_ENTRIES} ->
                 case arc_rt_lang_ffi:array_iter_next(A, T) of
@@ -1549,9 +1549,9 @@ next_by(Plan, Record, St, ?ENV, More, Done, Pc) ->
 %% just go on from where it parked. Between is how many builtin calls deep the
 %% resumption would have been made from
 resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames, gc_at = Due} = A,
-                 F, Pc, {?HANDLE_TAG, H} = Generator, Sent, Between) ->
+                 F, Pc, Generator, Sent, Between) when ?IS_HANDLE(Generator) ->
     #frame{depth = Depth, unit = #unit{realm = Realm}} = F,
-    case arc_rt_arena_ffi:get(H, Cells) of
+    case arc_rt_arena_ffi:get(Generator, Cells) of
         {s_generator, Status,
          {resume_frame,
           #suspended_frame{template = #func_template{code = ?CODE(_, _, _, C)} = Template,
@@ -1563,7 +1563,7 @@ resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames, gc_
             From = Depth + Between,
             #suspended_frame{pc = At, locals = L, stack = St, try_stack = Tries,
                              call_args = Args} = Body,
-            A1 = A#agent{cells = arc_rt_arena_ffi:set(H, {s_generator, gen_executing, Resume},
+            A1 = A#agent{cells = arc_rt_arena_ffi:set(Generator, {s_generator, gen_executing, Resume},
                                                       Cells),
                          call_depth = From,
                          frames = [{unlisted, F, Pc, Depth - Synced} | Frames]},
@@ -1582,7 +1582,7 @@ resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames, gc_
                     Body1 = Body#suspended_frame{pc = At1, locals = L1, stack = St2,
                                                  try_stack = Tries1, parked = parked_op},
                     Cell = {s_generator, gen_suspended_yield, {resume_frame, Body1}},
-                    {false, V, A2#agent{cells = arc_rt_arena_ffi:set(H, Cell, ?CELLS(A2)),
+                    {false, V, A2#agent{cells = arc_rt_arena_ffi:set(Generator, Cell, ?CELLS(A2)),
                                         call_depth = Synced, frames = Frames, gc_at = Due}};
                 Outcome ->
                     generator_stopped(A, F, Pc, Generator, Resume, {value, Outcome, A1})
@@ -1605,13 +1605,13 @@ generator_stopped(#agent{call_depth = Depth, frames = Frames} = A, F, Pc, Genera
 
 %% see JsOps
 resume_async(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A,
-             {?HANDLE_TAG, H} = Context,
+             Context,
              {resume_frame,
               #suspended_frame{template = #func_template{code = ?CODE(_, _, _, C)} = Template,
                                eval_env = ?NONE, parked = parked_op,
                                unit = #unit{realm = Realm} = Unit} = Body},
              Promise, Value)
-  when not element(?TABLE_DRAFT, C), Synced < ?MAX_CALL_DEPTH,
+  when ?IS_HANDLE(Context), not element(?TABLE_DRAFT, C), Synced < ?MAX_CALL_DEPTH,
        element(?REALM_ID, element(?AGENT_REALM, A)) =:= Realm ->
     #suspended_frame{pc = Pc, locals = L, stack = St, try_stack = Tries, call_args = Args} = Body,
     F = #frame{func = Template, unit = Unit, return_to = outermost, began = A#agent.next_id,
@@ -1623,7 +1623,7 @@ resume_async(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A,
                      frame = #frame{try_stack = Tries1, eval_env = ?NONE}}}} ->
             Body1 = Body#suspended_frame{pc = Pc1, locals = L1, stack = St1,
                                          try_stack = Tries1},
-            Cells = arc_rt_arena_ffi:set(H, {s_async_context, {resume_frame, Body1}, Promise},
+            Cells = arc_rt_arena_ffi:set(Context, {s_async_context, {resume_frame, Body1}, Promise},
                                          ?CELLS(A1)),
             A2 = A1#agent{cells = Cells, call_depth = Synced, frames = Frames, gc_at = Due},
             {?SOME, 'arc@rt@async':await(A2, Context, V)};
@@ -1643,9 +1643,9 @@ resume_turns(#agent{cells = Cells, next_id = Id, gc_at = Due, store = Store} = A
     #store{microtasks = Jobs, meta = #store_meta{waiters = Waiters,
                                                  async_context_mapping = Mapping}} = Store,
     case arc_rt_job_queue_ffi:job_queue_pop(Jobs) of
-        {?SOME, {{?REACTIONJOB_TAG, ?IDENTITY_PASS_THROUGH, V, {?HANDLE_TAG, H} = Context, _,
-                  Mapping}, Rest}} when Waiters =:= [] ->
-            case arena_get(H, Cells) of
+        {?SOME, {{?REACTIONJOB_TAG, ?IDENTITY_PASS_THROUGH, V, Context, _, Mapping}, Rest}}
+          when ?IS_HANDLE(Context), Waiters =:= [] ->
+            case arena_get(Context, Cells) of
                 {s_async_context, Resume, Promise} ->
                     A1 = A#agent{store = Store#store{microtasks = Rest}},
                     case resume_async(A1, Context, Resume, Promise, V) of

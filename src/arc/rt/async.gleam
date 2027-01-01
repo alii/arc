@@ -24,7 +24,7 @@ import arc/rt/types.{
   AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind, CleanupJob, DataProperty,
   GatherErrors, GatherOutcomes, GatherReason, GatherValue, GatherValues,
   GenCompleted, GenExecuting, GenNext, GenReturn, GenSuspendedStart,
-  GenSuspendedYield, GenThrow, GeneratorObj, Handle, Handler, HostJob,
+  GenSuspendedYield, GenThrow, GeneratorObj, Handler, HostJob,
   IdentityPassThrough, KHandle, PromiseFulfilled, PromiseObj, PromisePending,
   PromiseReaction, PromiseRejectFn, PromiseRejected, PromiseResolveFn,
   ReactionJob, Rejection, ResolveThenableJob, ResumeCompiled, ResumeFrame,
@@ -339,9 +339,9 @@ pub fn take_unhandled(st: Agent) -> #(List(Unhandled), Agent) {
   let unhandled =
     list.fold(meta.unhandled_rejections, [], fn(acc, rejection) {
       let Rejection(promise:, context:) = rejection
-      case promise_data(st, Handle(promise)) {
+      case promise_data(st, promise) {
         PromiseRecord(state: PromiseRejected(reason), is_handled: False, ..) -> [
-          Unhandled(promise: mk_object(Handle(promise)), reason:, context:),
+          Unhandled(promise: mk_object(promise), reason:, context:),
           ..acc
         ]
         _ -> acc
@@ -858,7 +858,7 @@ pub fn promise_reject(st: Agent, promise_h: Handle, reason: JsVal) -> Agent {
               ..store,
               meta: StoreMeta(..store.meta, unhandled_rejections: [
                 Rejection(
-                  promise: promise_h.id,
+                  promise: promise_h,
                   context: store.meta.async_context_mapping,
                 ),
                 ..store.meta.unhandled_rejections
@@ -1215,7 +1215,7 @@ fn to_handler(
 fn untrack_rejection(st: Agent, promise_h: Handle) -> Agent {
   let meta = st.store.meta
   case meta.unhandled_rejections {
-    [newest, ..rest] if newest.promise == promise_h.id ->
+    [newest, ..rest] if newest.promise == promise_h ->
       rt_store.with_meta(st, StoreMeta(..meta, unhandled_rejections: rest))
     _ -> st
   }

@@ -10,40 +10,40 @@
 %% nothing longer is made here, so no limit on strings can be passed
 -define(MAX_ANSWER, 1048576).
 
-ascii_method(string_prototype_char_at, S, [I]) when is_integer(I), I >= 0 ->
+ascii_method(string_prototype_char_at, S, [I]) when ?IS_INT(I), I >= 0 ->
     case S of
         <<_:I/binary, C, _/binary>> -> ?ASCII_CHAR(C);
         _ -> <<>>
     end;
-ascii_method(string_prototype_at, S, [I]) when is_integer(I) ->
+ascii_method(string_prototype_at, S, [I]) when ?IS_INT(I) ->
     At = case I < 0 of true -> byte_size(S) + I; false -> I end,
     case S of
         <<_:At/binary, C, _/binary>> when At >= 0 -> ?ASCII_CHAR(C);
         _ -> undefined
     end;
-ascii_method(string_prototype_code_point_at, S, [I]) when is_integer(I), I >= 0 ->
+ascii_method(string_prototype_code_point_at, S, [I]) when ?IS_INT(I), I >= 0 ->
     case S of
         <<_:I/binary, C, _/binary>> -> C;
         _ -> undefined
     end;
-ascii_method(string_prototype_slice, S, [From]) when is_integer(From) ->
+ascii_method(string_prototype_slice, S, [From]) when ?IS_INT(From) ->
     between(S, relative(From, byte_size(S)), byte_size(S));
-ascii_method(string_prototype_slice, S, [From, To]) when is_integer(From), is_integer(To) ->
+ascii_method(string_prototype_slice, S, [From, To]) when ?IS_INT(From), ?IS_INT(To) ->
     between(S, relative(From, byte_size(S)), relative(To, byte_size(S)));
-ascii_method(string_prototype_substring, S, [From]) when is_integer(From) ->
+ascii_method(string_prototype_substring, S, [From]) when ?IS_INT(From) ->
     between(S, clamped(From, byte_size(S)), byte_size(S));
-ascii_method(string_prototype_substring, S, [From, To]) when is_integer(From), is_integer(To) ->
+ascii_method(string_prototype_substring, S, [From, To]) when ?IS_INT(From), ?IS_INT(To) ->
     A = clamped(From, byte_size(S)),
     B = clamped(To, byte_size(S)),
     between(S, min(A, B), max(A, B));
 ascii_method(string_prototype_substr, S, [From, Count])
-  when is_integer(From), is_integer(Count) ->
+  when ?IS_INT(From), ?IS_INT(Count) ->
     Start = relative(From, byte_size(S)),
     between(S, Start, min(Start + Count, byte_size(S)));
 ascii_method(string_prototype_index_of, S, [Search]) when is_binary(Search) ->
     index_of(S, Search, 0);
 ascii_method(string_prototype_index_of, S, [Search, From])
-  when is_binary(Search), is_integer(From) ->
+  when is_binary(Search), ?IS_INT(From) ->
     index_of(S, Search, clamped(From, byte_size(S)));
 ascii_method(string_prototype_last_index_of, S, [Search]) when is_binary(Search) ->
     case arc_rt_utf8_ffi:last_index_of_all(S, Search) of
@@ -54,24 +54,24 @@ ascii_method(string_prototype_concat, S, [B])
   when is_binary(B), byte_size(S) + byte_size(B) =< ?MAX_ANSWER ->
     ?JOINED(S, B);
 ascii_method(string_prototype_repeat, S, [N])
-  when is_integer(N), N >= 0, byte_size(S) * N =< ?MAX_ANSWER ->
+  when ?IS_INT(N), N >= 0, byte_size(S) * N =< ?MAX_ANSWER ->
     arc_rt_utf8_ffi:repeat(S, N);
-ascii_method(string_prototype_pad_start, S, [To]) when is_integer(To), To =< ?MAX_ANSWER ->
+ascii_method(string_prototype_pad_start, S, [To]) when ?IS_INT(To), To =< ?MAX_ANSWER ->
     joined(filler(To - byte_size(S), <<" ">>), S);
 ascii_method(string_prototype_pad_start, S, [To, With])
-  when is_integer(To), To =< ?MAX_ANSWER, is_binary(With) ->
+  when ?IS_INT(To), To =< ?MAX_ANSWER, is_binary(With) ->
     joined(filler(To - byte_size(S), With), S);
-ascii_method(string_prototype_pad_end, S, [To]) when is_integer(To), To =< ?MAX_ANSWER ->
+ascii_method(string_prototype_pad_end, S, [To]) when ?IS_INT(To), To =< ?MAX_ANSWER ->
     joined(S, filler(To - byte_size(S), <<" ">>));
 ascii_method(string_prototype_pad_end, S, [To, With])
-  when is_integer(To), To =< ?MAX_ANSWER, is_binary(With) ->
+  when ?IS_INT(To), To =< ?MAX_ANSWER, is_binary(With) ->
     joined(S, filler(To - byte_size(S), With));
 ascii_method(string_prototype_includes, S, [Search]) when is_binary(Search) ->
     index_of(S, Search, 0) >= 0;
 ascii_method(string_prototype_starts_with, S, [Search]) when is_binary(Search) ->
     is_at(S, Search, 0);
 ascii_method(string_prototype_starts_with, S, [Search, From])
-  when is_binary(Search), is_integer(From) ->
+  when is_binary(Search), ?IS_INT(From) ->
     is_at(S, Search, clamped(From, byte_size(S)));
 ascii_method(string_prototype_ends_with, S, [Search]) when is_binary(Search) ->
     is_at(S, Search, byte_size(S) - byte_size(Search));

@@ -11,8 +11,8 @@
 
 %% {done, value, agent}, or miss, which leaves the call to the method itself
 call(array_is_array, St, _, [V | _]) -> is_array(St, V);
-call(Which, St, {?HANDLE_TAG, Id} = This, Args) ->
-    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+call(Which, St, This, Args) when ?IS_HANDLE(This) ->
+    case arc_rt_arena_ffi:get(This, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, Proto} -> method(Which, St, This, Items, Proto, Args);
         %% §23.1.3.28 makes an ordinary array of what is not one
         {?SARGUMENTS_TAG, Items, _, _} when Which =:= array_prototype_slice ->
@@ -28,7 +28,7 @@ call(Which, St, {?HANDLE_TAG, Id} = This, Args) ->
     end;
 call(_, _, _, _) -> miss.
 
-is_array(St, {?HANDLE_TAG, Id}) ->
+is_array(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, _, _} -> {done, true, St};
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} -> {done, true, St};
@@ -76,7 +76,7 @@ method(array_prototype_join, St, _, Items, _, Args) ->
             end;
         _ -> miss
     end;
-method(array_prototype_at, St, _, Items, _, [I | _]) when is_integer(I) ->
+method(array_prototype_at, St, _, Items, _, [I | _]) when ?IS_INT(I) ->
     case ?ITEM_COUNT(Items) of
         Len when I >= Len; I < -Len -> {done, undefined, St};
         Len ->
@@ -100,7 +100,7 @@ method(array_prototype_splice, St, This, Items, Proto, [_ | _] = Args)
         [A] -> {place(A, Len, 0), Len, []};
         [A, C | More] -> {place(A, Len, 0), C, More}
     end,
-    case is_integer(At) andalso is_integer(Count) andalso makes_arrays(St, Proto)
+    case ?IS_INT(At) andalso ?IS_INT(Count) andalso makes_arrays(St, Proto)
          andalso values(Items) of
         Values when is_list(Values) ->
             case arc_rt_array_ffi:chain_free(St, element(?AGENT_CELLS, St), Proto, Len,
@@ -152,7 +152,7 @@ fill_part(Items, I, To, _) when I >= To -> Items;
 fill_part(Items, I, To, V) -> fill_part(setelement(I + 1, Items, V), I + 1, To, V).
 
 %% both move every item, and a hole would move what the prototypes have there
-shift(St, {?HANDLE_TAG, Id}, Len, Off, Slots, Proto) ->
+shift(St, Id, Len, Off, Slots, Proto) when ?IS_HANDLE(Id) ->
     case ?TREE:get_or_hole(Off, Slots) of
         ?ELEMS_HOLE -> miss;
         First ->
@@ -164,7 +164,7 @@ shift(St, {?HANDLE_TAG, Id}, Len, Off, Slots, Proto) ->
             end
     end.
 
-unshift(St, {?HANDLE_TAG, Id}, Len, Off, Slots, Proto, Args) ->
+unshift(St, Id, Len, Off, Slots, Proto, Args) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     Len1 = Len + length(Args),
     case Len1 < ?MAX_DENSE_INDEX andalso moves_freely(St, Len, Off, Slots, Proto)
@@ -199,8 +199,8 @@ between([Start, End | _], Len) ->
     end.
 
 place(undefined, _, Default) -> Default;
-place(I, Len, _) when is_integer(I), I < 0 -> max(Len + I, 0);
-place(I, Len, _) when is_integer(I) -> min(I, Len);
+place(I, Len, _) when ?IS_INT(I), I < 0 -> max(Len + I, 0);
+place(I, Len, _) when ?IS_INT(I) -> min(I, Len);
 place(_, _, _) -> miss.
 
 part(_, _, _, _, From, To) when From >= To -> {};
@@ -234,8 +234,8 @@ with_after(_, _, Items, Len, More, Count) when Len + Count =< ?MAX_DENSE_INDEX -
 with_after(_, _, _, _, _, _) -> miss.
 
 %% every value that concat's arguments stand for
-given([{?HANDLE_TAG, Id} = V | Args], Proto, Cells) ->
-    case arc_rt_arena_ffi:get(Id, Cells) of
+given([V | Args], Proto, Cells) when ?IS_HANDLE(V) ->
+    case arc_rt_arena_ffi:get(V, Cells) of
         {?SARRAY_TAG, Items, Proto} ->
             case values(Items) of
                 miss -> miss;
@@ -261,7 +261,7 @@ and_given(Values, Args, Proto, Cells) ->
 
 %% no object on the way up says how concat is to treat it
 not_spread(_, ?NONE, _) -> true;
-not_spread(Cells, {?SOME, {?HANDLE_TAG, Id}}, Fuel) when Fuel > 0 ->
+not_spread(Cells, {?SOME, Id}, Fuel) when Fuel > 0 ->
     not_spread(Cells, arc_rt_arena_ffi:get(Id, Cells), Fuel - 1);
 not_spread(Cells, Cell, Fuel) when ?IS_SHAPED(Cell) ->
     (not is_map_key(?KEY_ID(?SYMBOL_IS_CONCAT_SPREADABLE), ?OFFSETS(Cell)))
@@ -294,7 +294,7 @@ made(St, Items, Proto) ->
     {Array, St1} = arc_rt_store_ffi:cell_new(St, {?SARRAY_TAG, Items, Proto}),
     {done, Array, St1}.
 
-kept(St, {?HANDLE_TAG, Id}, Items, Proto) -> with(St, Id, {?SARRAY_TAG, Items, Proto}).
+kept(St, Id, Items, Proto) when ?IS_HANDLE(Id) -> with(St, Id, {?SARRAY_TAG, Items, Proto}).
 
 with(St, Id, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).

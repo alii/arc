@@ -161,7 +161,7 @@ decode(float32_kind, Bin, Off) ->
 %% §10.4.5.18 likewise, for a finite number; the storage after, else miss
 with_element(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx, V)
   when is_integer(Offset), is_integer(Len), is_integer(Idx), 0 =< Idx, Idx < Len,
-       is_number(V) ->
+       ?IS_NUM(V) ->
     Size = size_bits(Kind),
     Off = Offset + (Idx bsl Size),
     case Storage of

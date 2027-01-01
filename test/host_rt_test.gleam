@@ -7,8 +7,8 @@ import arc/rt/inspect as rt_inspect
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, Handle, HostObj, KHandle, KStr, NativeFn,
-  SObject, classify, mk_int, mk_number, mk_object, mk_string, mk_undefined,
+  type Agent, type Handle, type JsVal, HostObj, KHandle, KStr, NativeFn, SObject,
+  classify, mk_int, mk_number, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict
@@ -364,13 +364,13 @@ pub fn host_functions_see_the_brand_they_were_defined_under_test() {
   let #(_promise, _ticket, ctx) = host.suspend(Context(..ctx, agent: st))
   let st = ctx.agent
   let assert Ok(root) =
-    list.find(set.to_list(st.store.pinned_roots), fn(id) {
-      case rt_store.cell_get(st, Handle(id:)) {
+    list.find(set.to_list(st.store.pinned_roots), fn(h) {
+      case rt_store.cell_get(st, h) {
         SObject(kind: HostObj(_), ..) -> True
         _ -> False
       }
     })
-  assert host.read_host(ctx, mk_object(Handle(id: root))) == None
+  assert host.read_host(ctx, mk_object(root)) == None
 }
 
 pub fn unregistered_id_is_a_type_error_test() {

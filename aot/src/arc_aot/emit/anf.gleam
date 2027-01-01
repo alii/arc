@@ -1,5 +1,6 @@
 import arc/bytecode/key
 import arc/parser/ast
+import arc/rt/arena
 import arc/rt/limits
 import arc/rt/val as rt_val
 import arc_aot/emit/state.{type Emitter, Emitter}
@@ -402,12 +403,31 @@ pub fn read_captures(captures: List(state.Capture)) -> Build(List(ir.Value)) {
   |> seq
 }
 
+/// whether v is an integer that is a number in JS. A reference to an object is
+/// one that is not, see arena.first_id
+pub fn is_int(v: ir.Value) -> Build(ir.Value) {
+  below_handles(ir.IsInt, v)
+}
+
+/// also no for a float past arena.first_id, so only good for choosing a fast path
+pub fn is_number(v: ir.Value) -> Build(ir.Value) {
+  below_handles(ir.IsNumber, v)
+}
+
+fn below_handles(kind: ir.TermKind, v: ir.Value) -> Build(ir.Value) {
+  use is_one <- then(let_(ir.TermTest(kind, v)))
+  let_if_i32(
+    is_one,
+    let_(ir.NumTerm(ir.NLt, v, ir.ConstI64(arena.first_id))),
+    pure(ir.ConstI32(0)),
+  )
+}
+
 fn number_guard(v: ir.Value) -> Build(#(ir.Value, Bool)) {
   fn(e, k) {
     case is_known_number(e, v) {
       True -> k(#(ir.ConstI32(1), True), e)
-      False ->
-        let_(ir.TermTest(ir.IsNumber, v))(e, fn(g, e) { k(#(g, False), e) })
+      False -> is_number(v)(e, fn(g, e) { k(#(g, False), e) })
     }
   }
 }
@@ -458,11 +478,11 @@ fn with_small_int_kernel(
 fn both_ints(a: ir.Value, b: ir.Value) -> Build(ir.Value) {
   case is_const_int(a), is_const_int(b) {
     True, True -> pure(ir.ConstI32(1))
-    True, False -> let_(ir.TermTest(ir.IsInt, b))
-    False, True -> let_(ir.TermTest(ir.IsInt, a))
+    True, False -> is_int(b)
+    False, True -> is_int(a)
     False, False -> {
-      use ga <- then(let_(ir.TermTest(ir.IsInt, a)))
-      use gb <- then(let_(ir.TermTest(ir.IsInt, b)))
+      use ga <- then(is_int(a))
+      use gb <- then(is_int(b))
       let_(ir.If(ga, [ir.TI32], ir.Values([gb]), ir.Values([ir.ConstI32(0)])))
     }
   }
@@ -585,7 +605,7 @@ pub fn guarded_mod(a: ir.Value, b: ir.Value) -> Build(ir.Value) {
   let kernel = miss_or(host("mod", [a, b]), host("mod_general", [a, b]))
   case b {
     ir.ConstI32(c) if c > 0 -> {
-      use is_i <- then(let_(ir.TermTest(ir.IsInt, a)))
+      use is_i <- then(is_int(a))
       let_if(
         is_i,
         {
@@ -611,7 +631,7 @@ pub fn guarded_neg(v: ir.Value) -> Build(ir.Value) {
       True -> then(host("neg", [v]), mark_number)(e, k)
       False ->
         {
-          use is_n <- then(let_(ir.TermTest(ir.IsNumber, v)))
+          use is_n <- then(is_number(v))
           let_if(is_n, host("neg", [v]), host("neg_general", [v]))
         }(e, k)
     }

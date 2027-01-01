@@ -6,7 +6,7 @@ import arc/rt/limits
 import arc/rt/types.{
   type Agent, type Callees, type Cell, type Handle, type JsOps, type JsVal,
   type Property, type Store, type StoreMeta, type Unit, type UnitOrigin, Agent,
-  DataProperty, Handle, JsOps, SBox, Store, StoreMeta, Unit,
+  DataProperty, JsOps, SBox, Store, StoreMeta, Unit, handle_at, handle_id,
 }
 import gleam/dict
 import gleam/option.{type Option, None}
@@ -19,8 +19,8 @@ const gc_threshold = 2048
 pub fn new_agent(hooks: HostHooks) -> Agent {
   Agent(
     cells: arena.new(),
-    next_id: 0,
-    gc_at: gc_threshold,
+    next_id: arena.first_id,
+    gc_at: arena.first_id + gc_threshold,
     // past the constant birth seqs
     prop_seq: 3,
     call_depth: 0,
@@ -83,7 +83,7 @@ pub fn new(hooks: HostHooks) -> Store {
       next_unit_id: 0,
       unhandled_rejections: [],
       old_gen: arena.new(),
-      young_start: 0,
+      young_start: arena.first_id,
       major_live: 0,
       minors_since_major: 0,
       plain_index_protos: dict.new(),
@@ -164,7 +164,7 @@ pub fn cell_new_with(
   let id = st.next_id
   let cells = arena.set(id, build(st.prop_seq), st.cells)
   #(
-    Handle(id),
+    handle_at(id),
     Agent(..st, cells:, next_id: id + 1, prop_seq: st.prop_seq + seqs),
   )
 }
@@ -177,7 +177,7 @@ pub fn cell_new_storing(
 ) -> #(Handle, Agent) {
   let id = st.next_id
   let cells = arena.set(id, cell, st.cells)
-  #(Handle(id), Agent(..st, cells:, next_id: id + 1, store:))
+  #(handle_at(id), Agent(..st, cells:, next_id: id + 1, store:))
 }
 
 pub fn cell_new_pair(
@@ -185,8 +185,8 @@ pub fn cell_new_pair(
   build: fn(Handle, Handle) -> #(Cell, Cell),
 ) -> #(Handle, Handle, Agent) {
   let id = st.next_id
-  let a = Handle(id)
-  let b = Handle(id + 1)
+  let a = handle_at(id)
+  let b = handle_at(id + 1)
   let #(cell_a, cell_b) = build(a, b)
   let cells = arena.set(id + 1, cell_b, arena.set(id, cell_a, st.cells))
   #(a, b, Agent(..st, cells:, next_id: id + 2))
@@ -218,15 +218,14 @@ pub fn cell_update(st: Agent, h: Handle, f: fn(Cell) -> Cell) -> Agent {
 }
 
 pub fn cell_free(st: Agent, h: Handle) -> Agent {
-  Agent(..st, cells: arena.free(h.id, st.cells))
+  Agent(..st, cells: arena.free(handle_id(h), st.cells))
 }
 
 pub fn pin_root(st: Agent, h: Handle) -> Agent {
   let store = st.store
-  let Handle(id) = h
   Agent(
     ..st,
-    store: Store(..store, pinned_roots: set.insert(store.pinned_roots, id)),
+    store: Store(..store, pinned_roots: set.insert(store.pinned_roots, h)),
   )
 }
 

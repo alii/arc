@@ -87,8 +87,21 @@
 -define(LEXICAL_GLOBAL_VALUE, 2).
 
 %% JsVal
--define(HANDLE_TAG, handle).
--define(HANDLE_ID, 2).
+%% a reference to an object is its cell's id, and ids start far above every
+%% integer that is a number in JS, which is how the two are told apart
+-define(FIRST_ID, 16#400000000000000).
+-define(LAST_ID, 16#403FFFFFFFFFFFF).
+%% two bounds are one test on the beam. atomvm boxes what is past 28 bits, so that
+%% there a second is as slow as the first, and is left out
+-ifdef(ATOMVM).
+-define(IS_HANDLE(V), (is_integer(V) andalso V >= ?FIRST_ID)).
+-define(IS_INT(V), (is_integer(V) andalso V < ?FIRST_ID)).
+-else.
+-define(IS_HANDLE(V), (is_integer(V) andalso V >= ?FIRST_ID andalso V =< ?LAST_ID)).
+-define(IS_INT(V),
+        (is_integer(V) andalso V >= -?MAX_SAFE_INT andalso V =< ?MAX_SAFE_INT)).
+-endif.
+-define(IS_NUM(V), (?IS_INT(V) orelse is_float(V))).
 -define(STR_TAG, js_str).
 -define(IS_STR(V), (is_binary(V) orelse
                     (is_tuple(V) andalso tuple_size(V) =:= 4
@@ -134,7 +147,7 @@
 -define(IS_INF(V), (V =:= js_inf orelse V =:= js_neg_inf)).
 -define(IS_NULLISH(V), (V =:= undefined orelse V =:= null)).
 -define(IS_JS_NUMBER(V),
-        (is_number(V) orelse V =:= js_nan orelse ?IS_INF(V))).
+        (?IS_NUM(V) orelse V =:= js_nan orelse ?IS_INF(V))).
 
 %% cells
 -define(SBOX_TAG, s_box).

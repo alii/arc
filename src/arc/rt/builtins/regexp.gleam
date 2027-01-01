@@ -29,8 +29,8 @@ import arc/rt/types.{
   RegExpPrototypeExec, RegExpPrototypeTest, RegExpPrototypeToString,
   RegExpSymbolMatch, RegExpSymbolMatchAll, RegExpSymbolReplace,
   RegExpSymbolSearch, RegExpSymbolSplit, SObject, StickyFlag, Store, UnicodeFlag,
-  UnicodeSetsFlag, classify, mk_bool, mk_built_string, mk_int, mk_null,
-  mk_object, mk_string, mk_undefined, plain_object,
+  UnicodeSetsFlag, classify, handle_id, mk_bool, mk_built_string, mk_int,
+  mk_null, mk_object, mk_string, mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -336,7 +336,7 @@ pub fn is_handle(v: JsVal, h: Handle) -> Bool {
 }
 
 fn legacy_statics(st: Agent, ctor: Handle) -> LegacyStatics {
-  dict.get(st.store.regexp_statics, ctor.id)
+  dict.get(st.store.regexp_statics, handle_id(ctor))
   |> result.lazy_unwrap(types.empty_legacy_statics)
 }
 
@@ -346,7 +346,8 @@ fn set_legacy_statics(
   statics: LegacyStatics,
 ) -> Agent {
   let store = st.store
-  let regexp_statics = dict.insert(store.regexp_statics, ctor.id, statics)
+  let regexp_statics =
+    dict.insert(store.regexp_statics, handle_id(ctor), statics)
   Agent(..st, store: Store(..store, regexp_statics:))
 }
 
@@ -1221,7 +1222,7 @@ pub fn build_exec_result(
       let regexp_statics =
         dict.insert(
           st.store.regexp_statics,
-          st.realm.regexp.constructor.id,
+          handle_id(st.realm.regexp.constructor),
           statics,
         )
       let store = Store(..st.store, regexp_statics:)

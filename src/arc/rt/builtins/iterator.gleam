@@ -557,7 +557,7 @@ pub fn dispatch_construct(
 
 fn same_handle(a: JsVal, b: JsVal) -> Bool {
   case classify(a), classify(b) {
-    KHandle(ha), KHandle(hb) -> ha.id == hb.id
+    KHandle(ha), KHandle(hb) -> ha == hb
     _, _ -> False
   }
 }
@@ -1406,7 +1406,7 @@ fn ignore_proto_setter(
   let proto = st.realm.iterator.prototype
   case classify(this) {
     KHandle(h) ->
-      case h.id == proto.id {
+      case h == proto {
         True ->
           rt_val.throw_type_error(
             st,

@@ -5,7 +5,7 @@
 
 -include("arc_rt_layout.hrl").
 
-direct_callee(St, {?HANDLE_TAG, Id}, This) ->
+direct_callee(St, Id, This) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             case element(?SOBJECT_KIND, Cell) of
@@ -19,7 +19,7 @@ direct_callee(St, {?HANDLE_TAG, Id}, This) ->
                              element(?REALM_GLOBAL_OBJECT,
                                      element(?AGENT_REALM, St)),
                              DirectEntry};
-                        false when element(1, This) =:= ?HANDLE_TAG ->
+                        false when ?IS_HANDLE(This) ->
                             {Code, This, DirectEntry};
                         false -> miss
                     end;

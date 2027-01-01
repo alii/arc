@@ -13,8 +13,9 @@
             V -> {hit, V}
         end).
 
-own_element(St, {?HANDLE_TAG, Id}, Idx)
-  when is_integer(Idx), Idx >= 0, Idx =< ?MAX_ARRAY_INDEX, tuple_size(St) =:= ?AGENT_SIZE ->
+own_element(St, Id, Idx)
+  when ?IS_HANDLE(Id), is_integer(Idx), Idx >= 0, Idx =< ?MAX_ARRAY_INDEX,
+       tuple_size(St) =:= ?AGENT_SIZE ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, {?VEC_TAG, Size, Shift, Root, HotIx, _} = Items, _}
           when Idx < Size, Idx bsr 4 =/= HotIx ->
@@ -153,10 +154,10 @@ stretches(St, Obj, Idx, End, Step, How, Call, Acc, Seen, Watch) ->
         Stopped -> Stopped
     end.
 
-walk(St, {?HANDLE_TAG, Id} = Obj, Idx, End, Step, How, Call, Acc)
-  when Idx =/= End, tuple_size(St) =:= ?AGENT_SIZE ->
+walk(St, Obj, Idx, End, Step, How, Call, Acc)
+  when ?IS_HANDLE(Obj), Idx =/= End, tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    case arena_get(Id, Cells) of
+    case arena_get(Obj, Cells) of
         {?SARRAY_TAG, Items, _} = Cell ->
             case arc_tree_array_ffi:run_at(Idx, Items) of
                 {Base, Run} ->
@@ -206,12 +207,12 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell)
 walk(St, Obj, Idx, End, Step, How, Call, Acc, _, _, _, _) ->
     walk(St, Obj, Idx, End, Step, How, Call, Acc).
 
-walked(St, {_, Id} = Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell) ->
+walked(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell) ->
     case element(?AGENT_CELLS, St) of
         Cells ->
             walk(St, Obj, Idx + Step, End, Step, How, Call, Acc, K + Step, Run, Cells, Cell);
         Now ->
-            case arena_get(Id, Now) of
+            case arena_get(Obj, Now) of
                 Cell ->
                     walk(St, Obj, Idx + Step, End, Step, How, Call, Acc, K + Step, Run, Now, Cell);
                 _ -> walk(St, Obj, Idx + Step, End, Step, How, Call, Acc)
@@ -228,7 +229,7 @@ run_at(_, _) -> none.
 
 
 %% §7.3.19 createlistfromarraylike for plain arrays and arguments, else miss
-arg_list(St, {?HANDLE_TAG, Id}) ->
+arg_list(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, _} -> hole_free(arc_tree_array_ffi:to_list(Items));
         {?SARGUMENTS_TAG, Items, _, _} -> {dense_args, arc_tree_array_ffi:to_list(Items)};

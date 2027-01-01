@@ -6,11 +6,10 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
   type ShapeDesc, type UnitOrigin, type UnitText, Agent, BytecodeFn, CompiledFn,
-  Handle, HostJob, NativeFn, NotCompiled, ReactionJob, RegExpConstructor,
-  RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled, ResumeFrame,
-  SArguments, SArray, SAsyncContext, SAsyncGen, SBox, SClosure,
-  SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, Store,
-  SuspendedFrame,
+  HostJob, NativeFn, NotCompiled, ReactionJob, RegExpConstructor, RegExpN,
+  RegExpObj, ResolveThenableJob, ResumeCompiled, ResumeFrame, SArguments, SArray,
+  SAsyncContext, SAsyncGen, SBox, SClosure, SDisposeCapability, SGather,
+  SGenerator, SObject, SShapedObject, Store, SuspendedFrame, handle_at,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -19,7 +18,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 34
+pub const abi_version = 35
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -35,7 +34,7 @@ pub type DeserializeError {
 
 type Image {
   Image(
-    pinned_roots: Set(Int),
+    pinned_roots: Set(Handle),
     gc_at: Int,
     gc_threshold: Int,
     prop_seq: Int,
@@ -241,7 +240,7 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
 fn check_cells(cells: List(#(Int, Cell))) -> Result(Nil, SnapshotError) {
   use #(id, cell) <- list.try_each(cells)
   case holds_compiled_code(rt_store.opened(cell)) {
-    True -> Error(SnapshotContainsCompiledCode(Handle(id)))
+    True -> Error(SnapshotContainsCompiledCode(handle_at(id)))
     False -> Ok(Nil)
   }
 }

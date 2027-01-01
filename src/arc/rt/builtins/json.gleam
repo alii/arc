@@ -467,8 +467,7 @@ fn throw_circular(
   closing_key: PropertyKey,
   h: Handle,
 ) -> #(a, Agent) {
-  let circle =
-    list.reverse(stack) |> list.drop_while(fn(v) { v.object.id != h.id })
+  let circle = list.reverse(stack) |> list.drop_while(fn(v) { v.object != h })
   let holders = list.map(circle, fn(v) { v.object })
   let steps =
     list.zip(holders, list.drop(circle, 1))
@@ -792,7 +791,7 @@ fn serialize_object(
   pk: PropertyKey,
   h: Handle,
 ) -> #(StringTree, Agent) {
-  case list.any(stack, fn(v) { v.object.id == h.id }) {
+  case list.any(stack, fn(v) { v.object == h }) {
     True -> throw_circular(st, stack, pk, h)
     False -> {
       let stack = [Visit(key: pk, object: h), ..stack]
@@ -850,7 +849,7 @@ fn serialize_array(
   pk: PropertyKey,
   h: Handle,
 ) -> #(StringTree, Agent) {
-  case list.any(stack, fn(v) { v.object.id == h.id }) {
+  case list.any(stack, fn(v) { v.object == h }) {
     True -> throw_circular(st, stack, pk, h)
     False -> {
       let stack = [Visit(key: pk, object: h), ..stack]

@@ -11,7 +11,7 @@
 type_of(undefined) -> <<"undefined">>;
 type_of(null) -> <<"object">>;
 type_of(B) when is_boolean(B) -> <<"boolean">>;
-type_of(N) when is_number(N) -> <<"number">>;
+type_of(N) when ?IS_NUM(N) -> <<"number">>;
 type_of(A) when A =:= js_nan; ?IS_INF(A) -> <<"number">>;
 type_of(B) when is_binary(B) -> <<"string">>;
 type_of({?STR_TAG, _, _, _}) -> <<"string">>;
@@ -32,7 +32,7 @@ type_name(<<"function">>) -> <<"function">>;
 type_name(Other) -> Other.
 
 %% proxy misses, §10.5.14
-type_of(St, {?HANDLE_TAG, Id}) ->
+type_of(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             case kind_tag(element(?SOBJECT_KIND, Cell)) of
@@ -54,7 +54,7 @@ type_of(_St, V) -> type_of(V).
 kind_tag(Kind) when is_atom(Kind) -> Kind;
 kind_tag(Kind) -> element(1, Kind).
 
-cell_of(St, {?HANDLE_TAG, Id}) ->
+cell_of(St, Id) when ?IS_HANDLE(Id) ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
         ?STORE_FREE_CELL -> miss;
         Cell -> Cell
@@ -68,7 +68,7 @@ opened_cell_of(St, V) ->
     end.
 
 %% §7.3.20 for plain arrays and unmapped arguments, holes miss
-list_from_array_like(St, {?HANDLE_TAG, Id}) ->
+list_from_array_like(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, _} -> hole_free(arc_tree_array_ffi:to_list(Items));
         {?SARGUMENTS_TAG, Items, _, _} -> arc_tree_array_ffi:to_list(Items);
@@ -97,7 +97,7 @@ hole_free(L) ->
     end.
 
 %% tdz box misses
-box_get(St, {?HANDLE_TAG, Id}) ->
+box_get(St, Id) when ?IS_HANDLE(Id) ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
         {?SBOX_TAG, js_tdz} -> miss;
         {?SBOX_TAG, V} -> V;
@@ -107,9 +107,9 @@ box_get(_, _) -> miss.
 
 %% §13.10.2 + §7.3.22 when @@hasInstance is provably the intrinsic; proxies miss
 instance_of(_, js_tdz, _) -> miss;
-instance_of(St, V, {?HANDLE_TAG, CId}) ->
+instance_of(St, V, CId) when ?IS_HANDLE(CId) ->
     Cells = element(?AGENT_CELLS, St),
-    {?HANDLE_TAG, FP} =
+    FP =
         element(?BUILTINPAIR_PROTOTYPE,
                 element(?REALM_FUNCTION, element(?AGENT_REALM, St))),
     case arc_rt_arena_ffi:get(CId, Cells) of
@@ -123,9 +123,9 @@ instance_of(St, V, {?HANDLE_TAG, CId}) ->
                 false -> miss;
                 true ->
                     case V of
-                        {?HANDLE_TAG, VId} ->
+                        VId when ?IS_HANDLE(VId) ->
                             case element(?SOBJECT_PROPS, Cell) of
-                                #{?KEY_ID(?PROTOTYPE_KEY) := {_, {?HANDLE_TAG, PId}, _}} ->
+                                #{?KEY_ID(?PROTOTYPE_KEY) := {_, PId, _}} when ?IS_HANDLE(PId) ->
                                     chain_reaches(Cells, VId, PId, ?MAX_PROTO_HOPS);
                                 _ -> miss
                             end;
@@ -146,8 +146,8 @@ ordinary_has_instance(Cells, Cell, FP, Fuel) ->
     (not is_map_key(?KEY_ID(?SYMBOL_HAS_INSTANCE), Keys))
         andalso case ?PROTO_OF(Cell) of
                     ?NONE -> true;
-                    {?SOME, {?HANDLE_TAG, FP}} -> true;
-                    {?SOME, {?HANDLE_TAG, P}} -> plain_above(Cells, P, FP, Fuel - 1);
+                    {?SOME, FP} -> true;
+                    {?SOME, P} -> plain_above(Cells, P, FP, Fuel - 1);
                     _ -> false
                 end.
 
@@ -172,8 +172,8 @@ chain_reaches(Cells, VId, PId, Fuel) ->
                 false ->
                     case ?PROTO_OF(Cell) of
                         ?NONE -> false;
-                        {?SOME, {?HANDLE_TAG, PId}} -> true;
-                        {?SOME, {?HANDLE_TAG, Next}} ->
+                        {?SOME, PId} -> true;
+                        {?SOME, Next} ->
                             chain_reaches(Cells, Next, PId, Fuel - 1);
                         _ -> miss
                     end

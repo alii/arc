@@ -9,7 +9,7 @@
 -compile({inline, [with_cells/2, shape_of/2]}).
 
 %% object spread onto a fresh literal
-copy(St, {?HANDLE_TAG, TId}, {?HANDLE_TAG, SId}) ->
+copy(St, TId, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(TId) ->
     Cells = element(?AGENT_CELLS, St),
     Target = arc_rt_arena_ffi:get(TId, Cells),
     Source = arc_rt_arena_ffi:get(SId, Cells),
@@ -122,15 +122,15 @@ plain_entries(_, _) -> miss.
 %% Object.assign of plain data onto an object that takes it without running any
 %% code. Nothing tells how much of it was there already, so the general path can
 %% start over after a miss
-assign(St, {?HANDLE_TAG, TId} = To, {?HANDLE_TAG, SId}) ->
+assign(St, To, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(To) ->
     Cells = element(?AGENT_CELLS, St),
-    Target = arc_rt_arena_ffi:get(TId, Cells),
+    Target = arc_rt_arena_ffi:get(To, Cells),
     Source = arc_rt_arena_ffi:get(SId, Cells),
     case same_but_proto(St, bare_proto(Target), Source) of
         miss -> assign_each(St, Cells, To, Target, source_pairs(St, Source));
         NewCell ->
             case takes_any_name(St, ?PROTO_OF(NewCell)) of
-                true -> {copied, with_cells(St, arc_rt_arena_ffi:set(TId, NewCell, Cells))};
+                true -> {copied, with_cells(St, arc_rt_arena_ffi:set(To, NewCell, Cells))};
                 false -> assign_each(St, Cells, To, Target, source_pairs(St, Source))
             end
     end;
@@ -138,14 +138,14 @@ assign(_, _, _) -> copy_miss.
 
 %% whether a chain is known to leave every write alone but one to __proto__
 takes_any_name(_, ?NONE) -> true;
-takes_any_name(St, {?SOME, {?HANDLE_TAG, Id}}) ->
+takes_any_name(St, {?SOME, Id}) ->
     case ?STORED(?STORE_PLAIN_WRITE_PROTOS, St) of
         #{Id := nil} -> true;
         _ -> false
     end.
 
 assign_each(_, _, _, _, miss) -> copy_miss;
-assign_each(St, Cells, {_, Id}, Target, Pairs) when ?IS_SHAPED(Target) ->
+assign_each(St, Cells, Id, Target, Pairs) when ?IS_SHAPED(Target) ->
     case assign_shaped(Pairs, St, Cells, Target) of
         miss -> copy_miss;
         {St1, NewCell} -> {copied, with_cells(St1, arc_rt_arena_ffi:set(Id, NewCell, Cells))}
@@ -179,7 +179,7 @@ assign_kept([{K, V} | Pairs], St, To) ->
     end.
 
 %% the object a rest pattern makes of plain data without the keys that are Bound
-rest(St, {?HANDLE_TAG, Id}, Bound) ->
+rest(St, Id, Bound) when ?IS_HANDLE(Id) ->
     case source_pairs(St, arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))) of
         miss -> not_plain;
         Pairs ->
@@ -209,7 +209,7 @@ shape_through([{K, _} | Rest], Shapes, {Sid, _}) ->
 
 %% Object.keys as a new array. That of an object with a shape is the same tuple
 %% as last time
-keys(St, {?HANDLE_TAG, Id}) ->
+keys(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         Cell when ?IS_SHAPED(Cell) ->
             {Names, St1} = names(St, Cell),
@@ -231,7 +231,7 @@ indices([_ | Items], I, Acc) -> indices(Items, I + 1, [integer_to_binary(I) | Ac
 indices([], _, Acc) -> lists:reverse(Acc).
 
 %% and Object.values, which needs no more than the slots when all have a name
-values(St, {?HANDLE_TAG, Id}) ->
+values(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         Cell when ?IS_SHAPED(Cell) ->
             {Names, St1} = names(St, Cell),
@@ -257,7 +257,7 @@ values_of(St, Cell) ->
         Pairs -> array_of(St, arc_tree_array_ffi:from_list(named(Pairs, fun(_, V) -> V end)))
     end.
 
-entries(St, {?HANDLE_TAG, Id}) ->
+entries(St, Id) when ?IS_HANDLE(Id) ->
     case source_pairs(St, arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))) of
         miss -> not_plain;
         Pairs ->
@@ -271,7 +271,7 @@ entries(_, _) -> not_plain.
 
 add_rows([KV | Left], Proto, Cells, Id, Rows) ->
     Cells1 = arc_rt_arena_ffi:set(Id, {?SARRAY_TAG, KV, Proto}, Cells),
-    add_rows(Left, Proto, Cells1, Id + 1, [{?HANDLE_TAG, Id} | Rows]);
+    add_rows(Left, Proto, Cells1, Id + 1, [Id | Rows]);
 add_rows([], _, Cells, Id, Rows) -> {lists:reverse(Rows), Cells, Id}.
 
 %% Of(Name, Value) for what has a name and not a symbol
@@ -302,9 +302,9 @@ named_first({?KEY_NAMED, _, Text}, Names) -> [arc_rt_js_string_ffi:from_text(Tex
 named_first(_, Names) -> Names.
 
 %% §14.7.5.9 key list when the whole chain is plain named data
-for_in(St, {?HANDLE_TAG, Id} = Obj) ->
+for_in(St, Obj) when ?IS_HANDLE(Obj) ->
     Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(Id, Cells) of
+    case arc_rt_arena_ffi:get(Obj, Cells) of
         Cell when ?IS_SHAPED(Cell) ->
             case lists_nothing(Cells, ?SHAPED_PROTO(Cell), ?MAX_PROTO_HOPS) of
                 true ->
@@ -318,7 +318,7 @@ for_in(_, _) -> miss.
 
 %% whether a chain has no property that a loop could come by, which is most often so
 lists_nothing(_, ?NONE, _) -> true;
-lists_nothing(Cells, {?SOME, {?HANDLE_TAG, Id}}, Fuel) when Fuel > 0 ->
+lists_nothing(Cells, {?SOME, Id}, Fuel) when Fuel > 0 ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         {{_, _}, Proto} -> lists_nothing(Cells, Proto, Fuel - 1);
         {?SOBJECT_TAG, Kind, Proto, Props, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
@@ -343,7 +343,7 @@ for_in_whole(St, Cells, Obj) ->
 %% hide the same names up here
 for_in_chain(_, _, ?NONE, Keys, _, _) -> Keys;
 for_in_chain(_, _, _, _, _, 0) -> miss;
-for_in_chain(St, Cells, {?SOME, {?HANDLE_TAG, Id}}, Keys, Below, Fuel) ->
+for_in_chain(St, Cells, {?SOME, Id}, Keys, Below, Fuel) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         Cell when ?IS_SHAPED(Cell) ->
             Keys0 = element(?SHAPE_KEYS, shape_of(St, Cell)),
