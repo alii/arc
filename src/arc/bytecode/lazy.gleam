@@ -37,7 +37,7 @@ pub type LazyFunction {
 }
 
 /// packs the record each closure of a lazy function carries. The text's start
-/// and the parent's slots go first because making a closure reads only those
+/// goes first because most first calls of a closure read only that
 pub fn pack(function: LazyFunction) -> BitArray {
   let LazyFunction(
     source: FnSource(start:, end:, line:, form:, strict:, in_class:),
@@ -105,13 +105,11 @@ pub fn pack(function: LazyFunction) -> BitArray {
   |> bit_array.append(free)
 }
 
-/// reads where a packed function's text starts and the parent's slots for its
-/// captures, which is all that making a closure of it needs
-pub fn creation(record: BitArray) -> Result(#(Int, List(Int)), Nil) {
-  use #(start, rest) <- result.try(take(record))
-  use #(count, rest) <- result.try(take(rest))
-  use #(slots, _rest) <- result.map(take_many(rest, count, []))
-  #(start, slots)
+/// reads where a packed function's text starts, which tells it from the other
+/// functions of its unit
+pub fn start(record: BitArray) -> Result(Int, Nil) {
+  use #(start, _rest) <- result.map(take(record))
+  start
 }
 
 pub fn unpack(record: BitArray) -> Result(LazyFunction, Nil) {

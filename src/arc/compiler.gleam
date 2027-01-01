@@ -534,15 +534,12 @@ fn assemble_nesting(
   }
 }
 
-// a lazy closure's captures are named by its record, not by a child template
+// a lazy closure's captures are named by its op, not by a child template
 fn lazily_captured_slots(code: tuple_array.TupleArray(opcode.Op)) -> Set(Int) {
-  use slots, op <- list.fold(tuple_array.to_list(code), set.new())
+  use captured, op <- list.fold(tuple_array.to_list(code), set.new())
   case op {
-    opcode.MakeLazyClosure(record:, ..) ->
-      lazy.creation(record)
-      |> result.map(fn(made) { list.fold(made.1, slots, set.insert) })
-      |> result.unwrap(slots)
-    _ -> slots
+    opcode.MakeLazyClosure(slots:, ..) -> list.fold(slots, captured, set.insert)
+    _ -> captured
   }
 }
 

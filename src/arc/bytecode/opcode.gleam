@@ -177,8 +177,15 @@ pub type Op {
 
   MakeClosure(func_index: Int)
   // makes a closure of a function not compiled yet from the template at
-  // stub_index, with the function's packed record as its last capture
-  MakeLazyClosure(stub_index: Int, record: BitArray)
+  // stub_index, with the function's packed record as its last capture. `start`
+  // is where its text starts and `slots` what it captures, so that making one
+  // reads nothing from the record
+  MakeLazyClosure(
+    stub_index: Int,
+    start: Int,
+    slots: List(Int),
+    record: BitArray,
+  )
   // is the whole body of a stub. It compiles the function its closure's record
   // names from its unit's text, then runs it
   CompileSelf

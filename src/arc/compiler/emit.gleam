@@ -54,11 +54,13 @@ pub type CompiledChild {
   )
 }
 
-/// a function left to compile on its first call. Its closures carry `record`,
-/// and `env_size` counts the values they capture, the record included.
-/// Functions that differ only in their record share one child whose record is empty
+/// a function left to compile on its first call. `start` is where its text
+/// starts, `slots` are the parent's slots for what it captures, and its
+/// closures carry `record` too. Those that differ in nothing else but how many
+/// values they capture, `env_size` with the record, share one child, where the
+/// rest is blank
 pub type LazyChild {
-  LazyChild(record: BitArray, env_size: Int)
+  LazyChild(start: Int, slots: List(Int), record: BitArray, env_size: Int)
 }
 
 pub type EmitOutput {
@@ -1975,7 +1977,7 @@ fn add_child_function(e: Emitter, child: CompiledChild) -> #(Int, Emitter) {
         CompiledChild(
           ..child,
           references_arguments: False,
-          lazy: Some(LazyChild(record: <<>>, env_size:)),
+          lazy: Some(LazyChild(start: 0, slots: [], record: <<>>, env_size:)),
         )
       #(stub, dict.get(e.stub_indices, stub) |> option.from_result)
     }
@@ -2550,8 +2552,7 @@ fn compile_function_body(
       let code_kind = waiting_code_kind(parent, shape)
       let info = scope.function_info(parent.scope_tree, fn_id)
       let own = scope.get(parent.scope_tree, fn_id)
-      let #(record, captured) =
-        waiting_record(parent, fn_id, source, name, params, shape)
+      let lazy = waiting_child(parent, fn_id, source, name, params, shape)
       // name, arity and length live in the record, so most stubs are alike
       let child =
         CompiledChild(
@@ -2577,7 +2578,7 @@ fn compile_function_body(
             capture.name == "arguments"
           }),
           code_kind:,
-          lazy: Some(LazyChild(record:, env_size: captured + 1)),
+          lazy: Some(lazy),
         )
       Ok(#(child, Emitter(..parent, child_fn_cursor: rest)))
     }
@@ -2596,16 +2597,15 @@ fn waiting_code_kind(
   }
 }
 
-// the record a closure of fn_id carries while fn_id waits for its first call,
-// and how many values that closure captures
-fn waiting_record(
+// what a closure of fn_id is made from while fn_id waits for its first call
+fn waiting_child(
   parent: Emitter,
   fn_id: ScopeId,
   source: scope.FnSource,
   name: Option(String),
   params: List(ast.Pattern),
   shape: FunctionShape,
-) -> #(BitArray, Int) {
+) -> LazyChild {
   let layout = param_layout(params, traits_of(shape).is_arrow)
   let tree = parent.scope_tree
   let info = scope.function_info(tree, fn_id)
@@ -2643,13 +2643,19 @@ fn waiting_record(
       },
       code_kind: waiting_code_kind(parent, shape),
     ))
-  #(record, list.length(parent_slots))
+  LazyChild(
+    start: source.start,
+    slots: parent_slots,
+    record:,
+    env_size: list.length(parent_slots) + 1,
+  )
 }
 
 // the op that makes a closure of the child at index
 fn closure_op(child: CompiledChild, index: Int) -> opcode.Op {
   case child.lazy {
-    Some(LazyChild(record:, ..)) -> opcode.MakeLazyClosure(index, record)
+    Some(LazyChild(start:, slots:, record:, ..)) ->
+      opcode.MakeLazyClosure(stub_index: index, start:, slots:, record:)
     None -> opcode.MakeClosure(index)
   }
 }

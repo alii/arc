@@ -40,19 +40,20 @@ fn renest(env: EnvTuple, nested: Int) -> EnvTuple
 @external(erlang, "erlang", "element")
 fn record_at(position: Int, locals: TupleArray(JsVal)) -> BitArray
 
-/// makes a closure of an uncompiled function from the stub its kind shares,
-/// with the function's record as its last capture. Once any closure of the
-/// function has been called, later ones are ordinary closures of the real code
+/// makes a closure of an uncompiled function, whose text starts at `start`,
+/// from the stub its kind shares. It captures the parent's values at `slots`
+/// and then the function's record. Once any closure of the function has been
+/// called, later ones are ordinary closures of the real code
 pub fn make_closure(
   agent: Agent,
   parent: FuncTemplate,
   unit_id: Int,
   locals: TupleArray(JsVal),
   stub_index: Int,
+  start: Int,
+  slots: List(Int),
   record: BitArray,
 ) -> #(Handle, Agent) {
-  let assert Ok(#(start, slots)) = lazy.creation(record)
-    as "interp: a lazy function's record does not read back"
   let slots = bytecode.capture_slots(parent, slots)
   case dict.get(agent.store.meta.lazy_code, #(unit_id, start)) {
     Ok(template) ->
@@ -94,21 +95,24 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
         state.throw_syntax_error(state, "a function's unit kept no text")
     },
   )
-  use function <- result.try(
-    case lazy.unpack(record_at(env_size, state.locals)) {
-      Ok(function) -> Ok(function)
+  let record = record_at(env_size, state.locals)
+  let read_back = fn(read: Result(a, Nil)) {
+    case read {
+      Ok(value) -> Ok(value)
       Error(Nil) ->
         state.throw_syntax_error(
           state,
           "a function's record does not read back",
         )
-    },
-  )
-  let key = #(state.frame.unit_id, function.source.start)
+    }
+  }
+  use start <- result.try(read_back(lazy.start(record)))
+  let key = #(state.frame.unit_id, start)
   use #(template, agent) <- result.map(
     case dict.get(agent.store.meta.lazy_code, key) {
       Ok(template) -> Ok(#(template, agent))
-      Error(Nil) ->
+      Error(Nil) -> {
+        use function <- result.try(read_back(lazy.unpack(record)))
         case
           {
             let scope.FnSource(start:, end:, ..) = function.source
@@ -128,6 +132,7 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
           }
           Error(error) -> state.throw_syntax_error(state, string.inspect(error))
         }
+      }
     },
   )
   // a name given at run time is on this closure's own copy of the stub
