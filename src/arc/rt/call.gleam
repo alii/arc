@@ -3,6 +3,7 @@ import arc/bytecode/names
 import arc/internal/tree_array
 import arc/internal/unsafe
 import arc/rt/bytecode.{type FnFlags, FnFlags}
+import arc/rt/integrity
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
@@ -757,7 +758,7 @@ fn alloc_args_array(st: Agent, items: List(JsVal)) -> #(Handle, Agent) {
       props: prop_map.new(),
       symbol_props: [],
       elements:,
-      extensible: True,
+      extensible: integrity.True,
     ),
   )
 }
@@ -781,7 +782,7 @@ fn alloc_fn_cell(
       props: birth_props(length_v, name),
       symbol_props: [],
       elements: types.NoElements,
-      extensible: True,
+      extensible: integrity.True,
     ),
   )
 }
@@ -878,7 +879,7 @@ pub fn new_closure(
         props: prop_map.new(),
         symbol_props: [],
         elements: types.NoElements,
-        extensible: True,
+        extensible: integrity.True,
       ),
     )
   let st = case flags.is_generator {

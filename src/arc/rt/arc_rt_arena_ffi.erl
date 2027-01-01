@@ -7,7 +7,7 @@
 %% get/2 crashes on ids never minted, probe/2 is total
 -module(arc_rt_arena_ffi).
 -export([new/0, get/2, get_option/2, probe/2, set/3, free/2, fold/3,
-         count/1, keep_marked/4, diff_below/3]).
+         count/1, keep_marked/4, diff_below/3, changes/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -311,5 +311,12 @@ fold_node(Fun, Acc, Node, Shift, Base, Ix) when Ix =< ?NODE_SIZE ->
                         Base + ((Ix - 1) bsl Shift)),
     fold_node(Fun, Acc1, Node, Shift, Base, Ix + 1);
 fold_node(_, Acc, _, _, _, _) -> Acc.
+
+changes(W, Old, New) ->
+    Above = fold(fun(I, Cell, Acc) when I >= W -> [{I, Cell} | Acc];
+                    (_, _, Acc) -> Acc
+                 end, [], New),
+    lists:foldl(fun(I, Acc) -> [{I, probe(I, New)} | Acc] end,
+                lists:reverse(Above), diff_below(W, Old, New)).
 
 count(A) -> fold(fun(_, _, K) -> K + 1 end, 0, A).

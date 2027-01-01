@@ -192,11 +192,18 @@ pub fn fused_apply_is_a_tail_call_test() {
   assert out == "a,b,c"
 }
 
+// at the end of the program, before the engine collects by itself
 fn cells_left_by(source: String) -> Int {
-  let cells = fn(eng) { rt_gc.stats(engine.agent(eng)).live_count }
-  let start = engine.new()
-  let assert Ok(#(Returned(..), eng)) = engine.eval(start, source)
-  cells(eng) - cells(start)
+  let eng =
+    engine.new()
+    |> engine.define_fn("cells", 0, fn(ctx, _args, _this) {
+      let count = rt_gc.stats(ctx.agent).live_count
+      #(Ok(types.mk_int(count)), ctx)
+    })
+  let assert Ok(#(Returned(count), _)) =
+    engine.eval(eng, "var before = cells();" <> source <> "; cells() - before")
+  let assert types.KNum(types.JInt(count)) = types.classify(count)
+  count
 }
 
 pub fn loops_that_only_call_still_collect_test() {
@@ -206,6 +213,28 @@ pub fn loops_that_only_call_still_collect_test() {
     "var a = [1]; for (var i = 0; i < 30000; i++) a.slice()",
     "function* g() { while (true) yield 1 }
      var it = g(); for (var i = 0; i < 30000; i++) it.next()",
+  ])
+  assert cells_left_by(source) < 10_000
+}
+
+pub fn loops_that_only_look_things_up_still_collect_test() {
+  use source <- list.each([
+    "var t = new Uint8Array(30000); for (var x of t) x",
+    "function* g() { for (let i = 0; i < 30000; i++) yield { i } }
+     for (var x of g()) x.i",
+    "class R { [Symbol.iterator]() {
+       let i = 0;
+       return { next() { return { value: i, done: ++i > 30000 } } }
+     } }
+     for (var x of new R()) x",
+    "var o = { valueOf() { return { a: 1 }.a } };
+     for (var i = 0, s = 0; i < 30000; i++) s += o",
+    "var o = { toString() { return { a: 'a' }.a } }, m = { a: 1 };
+     for (var i = 0, s = 0; i < 30000; i++) s += m[o]",
+    "var p = new Proxy({}, { get() { return { x: 1 } } });
+     for (var i = 0, s = 0; i < 30000; i++) s += p.a.x",
+    "class C { static [Symbol.hasInstance]() { return { a: true }.a } }
+     var o = {}; for (var i = 0, s = 0; i < 30000; i++) s += o instanceof C",
   ])
   assert cells_left_by(source) < 10_000
 }

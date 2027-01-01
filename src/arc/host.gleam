@@ -10,6 +10,7 @@ import arc/rt/builtins/helpers
 import arc/rt/builtins/realm_ops
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
+import arc/rt/integrity.{type Integrity}
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
@@ -263,7 +264,7 @@ pub fn suspend(ctx: Context(host)) -> #(JsVal, Ticket, Context(host)) {
     host_cell(
       tag(ticket_brand(), TicketRoot(promise:)),
       None,
-      extensible: False,
+      extensible: integrity.False,
     )
   let #(root, st) = rt_store.cell_new(st, root_cell)
   let st = rt_store.pin_root(st, root)
@@ -396,7 +397,7 @@ fn untag(brand: Brand(host), term: HostTerm) -> Option(host) {
 fn host_cell(
   payload: HostTerm,
   proto: Option(Handle),
-  extensible extensible: Bool,
+  extensible extensible: Integrity,
 ) -> types.Cell {
   SObject(
     kind: HostObj(payload:),
@@ -462,7 +463,7 @@ pub fn alloc_host_object(
   let #(h, st) =
     rt_store.cell_new(
       ctx.agent,
-      host_cell(tag(ctx.brand, value), prototype, extensible: True),
+      host_cell(tag(ctx.brand, value), prototype, extensible: integrity.True),
     )
   #(mk_object(h), Context(..ctx, agent: st))
 }

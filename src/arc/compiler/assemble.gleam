@@ -1,4 +1,5 @@
 import arc/bytecode/key
+import arc/bytecode/line_table.{type LineTable}
 import arc/bytecode/opcode.{
   type IrOp, type LabelId, type Op, type Pc, IrAsyncYieldStarResume, IrBinOp,
   IrCmpConstJump, IrCmpJump, IrCmpLocalConstJump, IrCmpLocalLocalJump,
@@ -33,15 +34,12 @@ pub fn assemble(code: List(IrOp)) -> Assembled {
   let #(ops, lines) = assemble_ops(code, label_map, 1, 0, [], [])
   Assembled(
     bytecode: tuple_array.from_list(ops),
-    lines: tuple_array.from_list(lines),
+    lines: line_table.from_list(lines),
   )
 }
 
 pub type Assembled {
-  Assembled(
-    bytecode: tuple_array.TupleArray(Op),
-    lines: tuple_array.TupleArray(Int),
-  )
+  Assembled(bytecode: tuple_array.TupleArray(Op), lines: LineTable)
 }
 
 fn thread_jumps(

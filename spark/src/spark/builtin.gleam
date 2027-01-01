@@ -4,12 +4,13 @@ import spark/io.{type Io}
 /// one module of the runtime
 ///
 /// the source is the body of `function (exports, require, module, native)`
-/// and runs on first use. `native` is an object holding the natives by name
+/// and runs on first use. Nothing asks for it when spark was compiled before the
+/// start. `native` is an object holding the natives by name
 pub type Builtin(host) {
   Builtin(
     /// a `node:x` specifier also answers to plain `x`
     specifier: String,
-    source: String,
+    source: fn() -> String,
     /// natives must not do io themselves; they ask through the Io they get
     natives: fn(Io) -> List(host.HostMethod(host)),
     /// the full specifiers of the only modules this one's require can reach.

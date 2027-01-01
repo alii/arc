@@ -1,5 +1,8 @@
 #!/bin/sh
 # runs spark from its build folder, after `gleam build`
 export SPARK_EXEC_PATH="$(readlink -f "$0")"
+# the vm keeps freed memory for later, and by default up to ten pieces of any
+# size, which can come to more than a program uses. It also sets aside 16 bytes
+# for each process there may ever be, a million by default
 build="${SPARK_EXEC_PATH%/bin/spark}/build/dev/erlang"
-exec erl +fnu +Bd -noinput -pa "$build"/*/ebin -eval 'spark_cli:main()' -extra "$@"
+exec erl +fnu +Bd +MMmcs 1 +P 262144 -noinput -pa "$build"/*/ebin -eval 'spark_cli:main()' -extra "$@"

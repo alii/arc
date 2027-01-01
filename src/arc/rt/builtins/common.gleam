@@ -3,6 +3,7 @@
 import arc/bytecode/key.{named}
 import arc/internal/tree_array
 import arc/rt/call as rt_call
+import arc/rt/integrity
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -287,7 +288,7 @@ pub fn init_namespace(
         props: named_props(props),
         symbol_props: [tag_pair],
         elements: NoElements,
-        extensible: True,
+        extensible: integrity.True,
       ),
     )
   #(h, rt_store.pin_root(st, h))
@@ -436,7 +437,7 @@ pub fn alloc_array(
       props: prop_map.new(),
       symbol_props: [],
       elements:,
-      extensible: True,
+      extensible: integrity.True,
     ),
   )
 }

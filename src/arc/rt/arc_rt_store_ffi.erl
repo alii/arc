@@ -2,7 +2,8 @@
 -export([throw/2, is_handle/1, as_object_key/1,
          cell_get/2, cell_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_offsets/0,
-         shared_start/1, with_room/1, room_for_binaries/0, weighed/2]).
+         shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0,
+         weighed/2]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -25,6 +26,8 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
             {{?HANDLE_TAG, Id}, weighed(St1, Len)};
         {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {bytes, Bytes, _}}, _, _, _, _, _} ->
             {{?HANDLE_TAG, Id}, weighed(St1, byte_size(Bytes) bsr 3)};
+        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {chunked, _, Size, _}}, _, _, _, _, _} ->
+            {{?HANDLE_TAG, Id}, weighed(St1, Size bsr 3)};
         {?SOBJECT_TAG, {Tag, Table}, _, _, _, _, _}
           when ?IS_TABLE(Tag), element(?ORDERED_NEXT_SEQ, Table) > 0 ->
             {{?HANDLE_TAG, Id}, weighed(St1, element(?ORDERED_NEXT_SEQ, Table) bsl 2)};
@@ -70,6 +73,28 @@ share_start(Make) ->
             persistent_term:put(?MODULE, {Modules, versions(Modules), St}),
             element(3, persistent_term:get(?MODULE));
         Theirs -> Theirs
+    end.
+
+shared_as(Name, Engine) ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            persistent_term:put({?MODULE, shared, Name}, Engine),
+            persistent_term:get({?MODULE, shared, Name});
+        _ -> Engine
+    end.
+
+%% something about the shared start that takes long to work out
+once_for_start(Key, Make) ->
+    case erlang:system_info(machine) =:= "BEAM" andalso persistent_term:get(?MODULE, none) of
+        {_, Versions, _} ->
+            case persistent_term:get({?MODULE, Key}, none) of
+                {Versions, Known} -> Known;
+                _ ->
+                    Made = Make(),
+                    persistent_term:put({?MODULE, Key}, {Versions, Made}),
+                    Made
+            end;
+        _ -> Make()
     end.
 
 %% not the modules scripts compile to, which come and go

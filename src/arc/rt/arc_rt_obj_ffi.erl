@@ -287,6 +287,7 @@ index_chain_ids(Cells, {?SOME, {?HANDLE_TAG, PId}}, Fuel, Ids) when Fuel > 0 ->
     case arc_rt_arena_ffi:get(PId, Cells) of
         {?SSHAPEDOBJECT_TAG, _, P2, _, _} ->
             index_chain_ids(Cells, P2, Fuel - 1, [PId | Ids]);
+        {?SOBJECT_TAG, _, _, _, _, Els, ?FROZEN} when Els =/= ?ELEMS_NONE -> false;
         {?SOBJECT_TAG, Kind, P2, Props, _, _, _} ->
             index_writes_pass(Kind)
                 andalso index_props_writable(maps:next(maps:iterator(Props)))
@@ -708,6 +709,9 @@ index_write_walk(Cells, {?SOME, {?HANDLE_TAG, PId}}, Idx, Fuel) ->
                         #{?INDEX_SLOT(Idx) := {_, Prop}} ->
                             element(1, Prop) =:= ?DATAPROPERTY_TAG andalso
                                 element(?DATAPROPERTY_WRITABLE, Prop) =:= true;
+                        _ when element(?SOBJECT_EXTENSIBLE, Cell) =:= ?FROZEN,
+                               element(?SOBJECT_ELEMENTS, Cell) =/= ?ELEMS_NONE ->
+                            false;
                         _ ->
                             index_write_walk(Cells, element(?SOBJECT_PROTO, Cell),
                                              Idx, Fuel - 1)

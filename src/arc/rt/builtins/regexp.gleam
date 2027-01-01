@@ -9,6 +9,7 @@ import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/call as rt_call
 import arc/rt/elements
+import arc/rt/integrity
 import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
@@ -1281,7 +1282,7 @@ fn alloc_array_with_props(
     props: prop_map.from_list(props),
     symbol_props: [],
     elements: elements.from_list(values),
-    extensible: True,
+    extensible: integrity.True,
   )
 }
 

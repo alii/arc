@@ -6,6 +6,7 @@ import arc/rt/async as rt_async
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/object as b_object
 import arc/rt/call.{NormalCompletion, ThrowCompletion, call} as rt_call
+import arc/rt/integrity
 import arc/rt/iteration.{Observable, Plain}
 import arc/rt/js_string
 import arc/rt/obj as rt_obj
@@ -84,7 +85,7 @@ pub fn alloc_record(st: Agent, rec: IteratorRecord) -> #(JsVal, Agent) {
         props: props,
         symbol_props: [],
         elements: types.NoElements,
-        extensible: True,
+        extensible: integrity.True,
       ),
     )
   #(mk_object(h), st)
@@ -551,7 +552,7 @@ pub fn materialize_record(st: Agent, rec: JsVal) -> #(JsVal, Agent) {
         props: prop_map.new(),
         symbol_props: [],
         elements: types.NoElements,
-        extensible: True,
+        extensible: integrity.True,
       ),
     )
   #(

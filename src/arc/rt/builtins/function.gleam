@@ -3,6 +3,7 @@ import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/call as rt_call
+import arc/rt/integrity
 import arc/rt/obj as rt_obj
 import arc/rt/ops as rt_ops
 import arc/rt/prop_map
@@ -52,7 +53,7 @@ pub fn init(
         props: common.named_props([#("length", len_p), #("name", name_p)]),
         symbol_props: [],
         elements: NoElements,
-        extensible: False,
+        extensible: integrity.False,
       ),
     )
   let st = rt_store.pin_root(st, thrower_h)
