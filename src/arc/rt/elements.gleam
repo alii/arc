@@ -17,9 +17,17 @@ pub type OwnElement {
 @external(erlang, "arc_rt_elements_ffi", "own_element")
 pub fn own_element(st: Agent, this: JsVal, idx: Int) -> OwnElement
 
-/// what an array with nothing but its items holds, unless it has holes
-@external(erlang, "arc_rt_elements_ffi", "plain_items")
-pub fn plain_items(st: Agent, v: JsVal) -> Option(List(JsVal))
+/// what Array.prototype.flat gives for a plain array, unless it could run code
+@external(erlang, "arc_rt_elements_ffi", "flattened")
+pub fn flattened(st: Agent, v: JsVal, depth: Int) -> Option(List(JsVal))
+
+/// what flatMap takes from v, put on a reversed list, and how many values that is
+@external(erlang, "arc_rt_elements_ffi", "flat_onto")
+pub fn flat_onto(
+  st: Agent,
+  v: JsVal,
+  acc: List(JsVal),
+) -> Option(#(List(JsVal), Int))
 
 // The loops of the array methods that take a callback. Each goes from idx towards end
 // for as long as own_element would hit, and answers with where it got to

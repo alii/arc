@@ -1,6 +1,6 @@
 %% element kernels; exports may answer miss
 -module(arc_rt_elements_ffi).
--export([plain_items/2, own_element/3, each/5, map/6, filter/6, reduce/7, until/7,
+-export([flattened/3, flat_onto/3, own_element/3, each/5, map/6, filter/6, reduce/7, until/7,
          arg_list/2, run/3, set/3]).
 
 -include("arc_rt_layout.hrl").
@@ -223,16 +223,56 @@ run_at(Idx, {?ELEMS_SHIFTED, Offset, Slots}) when is_integer(Offset) ->
     end;
 run_at(_, _) -> none.
 
-plain_items(St, Id) when ?IS_HANDLE(Id) ->
-    case arc_rt_store_ffi:opened(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, _} when Props =:= #{} ->
-            case dense_prefix(Els, Len) of
-                {dense_args, Items} -> {?SOME, Items};
-                miss -> ?NONE
+-define(IS_ARRAY_OR_PROXY(Kind),
+        element(1, Kind) =:= ?ARRAYOBJ_TAG orelse element(1, Kind) =:= ?PROXYOBJ_TAG).
+%% an array that holds itself would go on without end
+-define(MAX_NESTING, 100).
+
+%% §23.1.3.13.1 flattenintoarray, or none when it comes to anything but plain arrays
+%% without holes, as then it could run code
+flattened(St, Id, Depth) when ?IS_HANDLE(Id) ->
+    Cells = element(?AGENT_CELLS, St),
+    case arena_get(Id, Cells) of
+        {?SARRAY_TAG, Items, _} ->
+            case flat(arc_tree_array_ffi:to_list(Items), Depth, 0, Cells, []) of
+                miss -> ?NONE;
+                Flat -> {?SOME, lists:reverse(Flat)}
             end;
         _ -> ?NONE
     end;
-plain_items(_, _) -> ?NONE.
+flattened(_, _, _) -> ?NONE.
+
+flat([V | Vs], Depth, Level, Cells, Acc) when Level < Depth, ?IS_HANDLE(V) ->
+    case arena_get(V, Cells) of
+        {?SARRAY_TAG, {A, B}, _} when Level + 1 =:= Depth, A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
+            flat(Vs, Depth, Level, Cells, [B, A | Acc]);
+        {?SARRAY_TAG, Items, _} when Level < ?MAX_NESTING ->
+            case flat(arc_tree_array_ffi:to_list(Items), Depth, Level + 1, Cells, Acc) of
+                miss -> miss;
+                Acc1 -> flat(Vs, Depth, Level, Cells, Acc1)
+            end;
+        {?SARRAY_TAG, _, _} -> miss;
+        {?SOBJECT_TAG, Kind, _, _, _, _} when ?IS_ARRAY_OR_PROXY(Kind) -> miss;
+        _ -> flat(Vs, Depth, Level, Cells, [V | Acc])
+    end;
+flat([?ELEMS_HOLE | _], _, _, _, _) -> miss;
+flat([V | Vs], Depth, Level, Cells, Acc) -> flat(Vs, Depth, Level, Cells, [V | Acc]);
+flat([], _, _, _, Acc) -> Acc.
+
+%% V, or what it holds as an array, on a reversed list, and how many that is
+flat_onto(St, Id, Acc) when ?IS_HANDLE(Id) ->
+    case arena_get(Id, element(?AGENT_CELLS, St)) of
+        {?SARRAY_TAG, {A, B}, _} when A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
+            {?SOME, {[B, A | Acc], 2}};
+        {?SARRAY_TAG, Items, _} ->
+            case hole_free(arc_tree_array_ffi:to_list(Items)) of
+                {dense_args, L} -> {?SOME, {lists:reverse(L, Acc), ?ITEM_COUNT(Items)}};
+                miss -> ?NONE
+            end;
+        {?SOBJECT_TAG, Kind, _, _, _, _} when ?IS_ARRAY_OR_PROXY(Kind) -> ?NONE;
+        _ -> {?SOME, {[Id | Acc], 1}}
+    end;
+flat_onto(_, V, Acc) -> {?SOME, {[V | Acc], 1}}.
 
 %% {the values from Idx on that sit side by side, the index after them}, or none past
 %% the end. None are from End on, and a hole is among them as such
