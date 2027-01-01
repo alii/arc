@@ -15,73 +15,41 @@ import arc/bytecode/opcode.{
 import arc/compiler/peephole
 import gleam/dict.{type Dict}
 import gleam/list
-import gleam/result
+import gleam/option.{type Option, None, Some}
 import gleam/set.{type Set}
-
-pub fn assemble(code: List(IrOp)) -> Assembled {
-  let suffixes = label_suffixes(code, dict.new())
-  let code = case dict.is_empty(suffixes) {
-    True -> peephole.run(code)
-    False -> {
-      let code = thread_jumps(code, suffixes, [])
-      drop_dead_labels(code, referenced_labels(code, set.new()), [])
-      |> peephole.run
-      |> add_safepoints
-    }
-  }
-  let label_map = build_label_map(code, 1, dict.new())
-  let #(ops, lines) = assemble_ops(code, label_map, 1, 0, [], [])
-  Assembled(ops:, lines: line_table.from_list(lines))
-}
 
 pub type Assembled {
   Assembled(ops: List(Op), lines: LineTable)
 }
 
-fn thread_jumps(
-  code: List(IrOp),
-  suffixes: Dict(LabelId, List(IrOp)),
-  acc: List(IrOp),
-) -> List(IrOp) {
-  case code {
-    [] -> list.reverse(acc)
-    [IrJump(l), ..rest] -> {
-      let target = follow(suffixes, l, 0)
-      let acc = case dict.get(suffixes, target) {
-        Ok([IrFinal(opcode.Return) as ret, ..]) -> [ret, ..acc]
-        Ok([
-          IrFinal(opcode.PushConst(_)) as c,
-          IrFinal(opcode.Return) as ret,
-          ..
-        ]) -> [ret, c, ..acc]
-        _ -> [IrJump(target), ..acc]
-      }
-      thread_jumps(rest, suffixes, acc)
+/// turns a function's code, which comes newest first, into the ops it runs
+pub fn assemble(code: List(IrOp)) -> Assembled {
+  case with_suffixes(code, [], []) {
+    #(code, []) ->
+      peephole.run(code) |> assemble_ops(Labels(dict.new(), set.new(), 0))
+    #(code, suffixes) -> {
+      let #(code, live) = thread_jumps(code, dict.from_list(suffixes), [], [])
+      let code =
+        drop_dead_labels(code, dict.from_list(live), []) |> peephole.run
+      assemble_ops(code, place_labels(code))
     }
-    [op, ..rest] -> thread_jumps(rest, suffixes, [op, ..acc])
   }
 }
 
-fn follow(
-  suffixes: Dict(LabelId, List(IrOp)),
-  label: LabelId,
-  hops: Int,
-) -> LabelId {
-  case dict.get(suffixes, label) {
-    Ok([IrJump(next), ..]) if hops < 8 -> follow(suffixes, next, hops + 1)
-    _ -> label
-  }
-}
-
-fn label_suffixes(
+// the code in order, and for each label what follows it
+fn with_suffixes(
   code: List(IrOp),
-  map: Dict(LabelId, List(IrOp)),
-) -> Dict(LabelId, List(IrOp)) {
+  after: List(IrOp),
+  suffixes: List(#(Int, List(IrOp))),
+) -> #(List(IrOp), List(#(Int, List(IrOp)))) {
   case code {
-    [] -> map
-    [IrLabel(id), ..rest] ->
-      label_suffixes(rest, dict.insert(map, id, skip_markers(rest)))
-    [_, ..rest] -> label_suffixes(rest, map)
+    [] -> #(after, suffixes)
+    [IrLabel(opcode.LabelId(id)) as label, ..code] ->
+      with_suffixes(code, [label, ..after], [
+        #(id, skip_markers(after)),
+        ..suffixes
+      ])
+    [op, ..code] -> with_suffixes(code, [op, ..after], suffixes)
   }
 }
 
@@ -92,50 +60,150 @@ fn skip_markers(code: List(IrOp)) -> List(IrOp) {
   }
 }
 
-// a backward jump target gets a safepoint unless nothing before it allocates
-fn add_safepoints(code: List(IrOp)) -> List(IrOp) {
-  let heads = loop_heads(code, 0, dict.new(), dict.new())
-  case dict.is_empty(heads) {
-    True -> code
-    False -> {
-      let heavy = heavy_prefix(code, 0, 0, dict.new())
-      insert_safepoints(code, 0, heads, heavy, [])
+// a jump to a jump goes where that one does, and one to a return returns.
+// Gives the code newest first, and the labels it still goes to
+fn thread_jumps(
+  code: List(IrOp),
+  suffixes: Dict(Int, List(IrOp)),
+  live: List(#(Int, Nil)),
+  acc: List(IrOp),
+) -> #(List(IrOp), List(#(Int, Nil))) {
+  case code {
+    [] -> #(acc, live)
+    [IrJump(l), ..rest] -> {
+      let target = follow(suffixes, l, 0)
+      case dict.get(suffixes, target.id) {
+        Ok([IrFinal(opcode.Return) as ret, ..]) ->
+          thread_jumps(rest, suffixes, live, [ret, ..acc])
+        Ok([
+          IrFinal(opcode.PushConst(_)) as c,
+          IrFinal(opcode.Return) as ret,
+          ..
+        ]) -> thread_jumps(rest, suffixes, live, [ret, c, ..acc])
+        _ ->
+          thread_jumps(rest, suffixes, [#(target.id, Nil), ..live], [
+            IrJump(target),
+            ..acc
+          ])
+      }
+    }
+    [IrFinal(_) as op, ..rest] | [IrLine(_) as op, ..rest] ->
+      thread_jumps(rest, suffixes, live, [op, ..acc])
+    [op, ..rest] -> {
+      let live = {
+        use live, label <- list.fold(label_refs(op), live)
+        [#(label.id, Nil), ..live]
+      }
+      thread_jumps(rest, suffixes, live, [op, ..acc])
     }
   }
 }
 
-type LoopSpan {
-  LoopSpan(head_at: Int, back_edge_at: Int)
+fn follow(
+  suffixes: Dict(Int, List(IrOp)),
+  label: LabelId,
+  hops: Int,
+) -> LabelId {
+  case dict.get(suffixes, label.id) {
+    Ok([IrJump(next), ..]) if hops < 8 -> follow(suffixes, next, hops + 1)
+    _ -> label
+  }
 }
 
-// label -> its position and the furthest backward jump to it
-fn loop_heads(
+// takes the code newest first and gives it in order
+fn drop_dead_labels(
   code: List(IrOp),
-  i: Int,
-  seen: Dict(LabelId, Int),
-  heads: Dict(LabelId, LoopSpan),
-) -> Dict(LabelId, LoopSpan) {
+  live: Dict(Int, Nil),
+  after: List(IrOp),
+) -> List(IrOp) {
   case code {
-    [] -> heads
-    [IrLabel(l), ..rest] ->
-      loop_heads(rest, i + 1, dict.insert(seen, l, i), heads)
-    [IrFinal(_), ..rest] | [IrLine(_), ..rest] ->
-      loop_heads(rest, i + 1, seen, heads)
-    [op, ..rest] -> {
-      let heads =
-        list.fold(loop_refs(op), heads, fn(heads, l) {
-          case dict.get(seen, l) {
-            Ok(at) -> dict.insert(heads, l, LoopSpan(at, i))
-            Error(Nil) -> heads
-          }
-        })
-      loop_heads(rest, i + 1, seen, heads)
+    [] -> after
+    [IrLabel(l) as op, ..code] ->
+      case dict.has_key(live, l.id) {
+        True -> drop_dead_labels(code, live, [op, ..after])
+        False -> drop_dead_labels(code, live, after)
+      }
+    [op, ..code] -> drop_dead_labels(code, live, [op, ..after])
+  }
+}
+
+type Labels {
+  Labels(
+    places: Dict(Int, LabelPlace),
+    // loop heads that get a safepoint
+    safepoints: Set(Int),
+    op_count: Int,
+  )
+}
+
+// how many ops come after a point of the code, and how many of those may
+// allocate
+type LabelPlace {
+  LabelPlace(ops_after: Int, heavy_after: Int)
+}
+
+type PlainJump {
+  PlainJump(target: Int, from: LabelPlace)
+}
+
+// all of this goes through the code newest first, so places count from its end
+fn place_labels(code: List(IrOp)) -> Labels {
+  let #(places, jumps, end) =
+    label_places(code, set.new(), LabelPlace(0, 0), [], [])
+  // a backward jump's target gets a safepoint unless nothing between allocates
+  let safepoints = {
+    use safepoints, PlainJump(target:, from:) <- list.fold(jumps, set.new())
+    case dict.get(places, target) {
+      Ok(LabelPlace(ops_after:, heavy_after:))
+        if ops_after > from.ops_after && heavy_after > from.heavy_after
+      -> set.insert(safepoints, target)
+      _ -> safepoints
+    }
+  }
+  case set.is_empty(safepoints) {
+    True -> Labels(places:, safepoints:, op_count: end.ops_after)
+    False -> {
+      let #(places, _, end) =
+        label_places(code, safepoints, LabelPlace(0, 0), [], [])
+      Labels(places:, safepoints:, op_count: end.ops_after)
+    }
+  }
+}
+
+fn label_places(
+  code: List(IrOp),
+  safepoints: Set(Int),
+  at: LabelPlace,
+  places: List(#(Int, LabelPlace)),
+  jumps: List(PlainJump),
+) -> #(Dict(Int, LabelPlace), List(PlainJump), LabelPlace) {
+  case code {
+    [] -> #(dict.from_list(places), jumps, at)
+    [IrLine(_), ..code] -> label_places(code, safepoints, at, places, jumps)
+    [IrLabel(opcode.LabelId(id)), ..code] -> {
+      let at = case set.contains(safepoints, id) {
+        True -> LabelPlace(..at, ops_after: at.ops_after + 1)
+        False -> at
+      }
+      label_places(code, safepoints, at, [#(id, at), ..places], jumps)
+    }
+    [op, ..code] -> {
+      let LabelPlace(ops_after:, heavy_after:) = at
+      let before = case may_allocate(op) {
+        True -> LabelPlace(ops_after + 1, heavy_after + 1)
+        False -> LabelPlace(ops_after + 1, heavy_after)
+      }
+      let jumps = case plain_jump_target(op) {
+        Some(label) -> [PlainJump(target: label.id, from: at), ..jumps]
+        None -> jumps
+      }
+      label_places(code, safepoints, before, places, jumps)
     }
   }
 }
 
 // plain control flow only, not try or generator plumbing
-fn loop_refs(op: IrOp) -> List(LabelId) {
+fn plain_jump_target(op: IrOp) -> Option(LabelId) {
   case op {
     IrJump(l)
     | IrJumpIfFalse(l)
@@ -153,58 +221,9 @@ fn loop_refs(op: IrOp) -> List(LabelId) {
     | IrIncLocalJump(label: l, ..)
     | IrIncLocalCmpConstJump(label: l, ..)
     | IrIncLocalCmpLocalJump(label: l, ..)
-    | IrJumpIfLocal(label: l, ..) -> [l]
-    _ -> []
+    | IrJumpIfLocal(label: l, ..) -> Some(l)
+    _ -> None
   }
-}
-
-// heavy ops seen before each position
-fn heavy_prefix(
-  code: List(IrOp),
-  i: Int,
-  n: Int,
-  acc: Dict(Int, Int),
-) -> Dict(Int, Int) {
-  case code {
-    [] -> dict.insert(acc, i, n)
-    [op, ..rest] -> {
-      let acc = dict.insert(acc, i, n)
-      let n = case may_allocate(op) {
-        True -> n + 1
-        False -> n
-      }
-      heavy_prefix(rest, i + 1, n, acc)
-    }
-  }
-}
-
-fn insert_safepoints(
-  code: List(IrOp),
-  i: Int,
-  heads: Dict(LabelId, LoopSpan),
-  heavy: Dict(Int, Int),
-  acc: List(IrOp),
-) -> List(IrOp) {
-  case code {
-    [] -> list.reverse(acc)
-    [IrLabel(l) as op, ..rest] -> {
-      let acc = case dict.get(heads, l) {
-        Ok(LoopSpan(from, to)) ->
-          case heavy_between(heavy, from, to) {
-            True -> [IrFinal(opcode.Safepoint), op, ..acc]
-            False -> [op, ..acc]
-          }
-        Error(Nil) -> [op, ..acc]
-      }
-      insert_safepoints(rest, i + 1, heads, heavy, acc)
-    }
-    [op, ..rest] -> insert_safepoints(rest, i + 1, heads, heavy, [op, ..acc])
-  }
-}
-
-fn heavy_between(heavy: Dict(Int, Int), from: Int, to: Int) -> Bool {
-  let at = fn(i) { dict.get(heavy, i) |> result.unwrap(0) }
-  at(to + 1) > at(from)
 }
 
 // false for ops that never mint a cell, and for plain calls
@@ -348,15 +367,6 @@ fn may_allocate(op: IrOp) -> Bool {
   }
 }
 
-fn referenced_labels(code: List(IrOp), acc: Set(LabelId)) -> Set(LabelId) {
-  case code {
-    [] -> acc
-    [IrFinal(_), ..rest] | [IrLine(_), ..rest] -> referenced_labels(rest, acc)
-    [op, ..rest] ->
-      referenced_labels(rest, list.fold(label_refs(op), acc, set.insert))
-  }
-}
-
 fn label_refs(op: IrOp) -> List(LabelId) {
   case op {
     IrJump(l)
@@ -406,42 +416,13 @@ fn label_refs(op: IrOp) -> List(LabelId) {
   }
 }
 
-fn drop_dead_labels(
-  code: List(IrOp),
-  live: Set(LabelId),
-  acc: List(IrOp),
-) -> List(IrOp) {
-  case code {
-    [] -> list.reverse(acc)
-    [IrLabel(l) as op, ..rest] ->
-      case set.contains(live, l) {
-        True -> drop_dead_labels(rest, live, [op, ..acc])
-        False -> drop_dead_labels(rest, live, acc)
-      }
-    [op, ..rest] -> drop_dead_labels(rest, live, [op, ..acc])
-  }
-}
-
-fn build_label_map(
-  code: List(IrOp),
-  pc: Int,
-  map: Dict(LabelId, Pc),
-) -> Dict(LabelId, Pc) {
-  case code {
-    [] -> map
-    [IrLabel(id), ..rest] -> build_label_map(rest, pc, dict.insert(map, id, pc))
-    [IrLine(_), ..rest] -> build_label_map(rest, pc, map)
-    [_, ..rest] -> build_label_map(rest, pc + 1, map)
-  }
-}
-
-fn label_pc(labels: Dict(LabelId, Pc), label: LabelId) -> Pc {
-  let assert Ok(pc) = dict.get(labels, label) as "unbound label"
-  pc
+fn label_pc(labels: Labels, label: LabelId) -> Pc {
+  let assert Ok(place) = dict.get(labels.places, label.id) as "unbound label"
+  labels.op_count - place.ops_after + 1
 }
 
 fn assemble_try_kind(
-  labels: Dict(LabelId, Pc),
+  labels: Labels,
   kind: opcode.TryKind(LabelId),
 ) -> opcode.TryKind(Pc) {
   case kind {
@@ -452,31 +433,49 @@ fn assemble_try_kind(
 }
 
 // appends a sentinel return so fetch stays unchecked
-fn assemble_ops(
+fn assemble_ops(code: List(IrOp), labels: Labels) -> Assembled {
+  let #(ops, lines) =
+    ops_in_order(code, labels, labels.op_count, [opcode.Return], [], 1)
+  Assembled(ops:, lines: line_table.from_list(lines))
+}
+
+// the line of an op is in the first marker before it, which comes after it
+// here, so `waiting` counts the ops whose line is still to come
+fn ops_in_order(
   code: List(IrOp),
-  labels: Dict(LabelId, Pc),
+  labels: Labels,
   pc: Pc,
-  line: Int,
-  acc: List(Op),
+  ops: List(Op),
   lines: List(Int),
+  waiting: Int,
 ) -> #(List(Op), List(Int)) {
   case code {
-    [] -> #(list.reverse([opcode.Return, ..acc]), list.reverse([line, ..lines]))
-    [IrLabel(_), ..rest] -> assemble_ops(rest, labels, pc, line, acc, lines)
-    [IrLine(l), ..rest] -> assemble_ops(rest, labels, pc, l, acc, lines)
-    [op, ..rest] ->
-      assemble_ops(
-        rest,
-        labels,
-        pc + 1,
-        line,
-        [assemble_op(op, labels, pc), ..acc],
-        [line, ..lines],
-      )
+    [] -> #(ops, prepend_times(lines, 0, waiting))
+    [IrLine(l), ..code] ->
+      ops_in_order(code, labels, pc, ops, prepend_times(lines, l, waiting), 0)
+    [IrLabel(opcode.LabelId(id)), ..code] ->
+      case set.contains(labels.safepoints, id) {
+        True -> {
+          let ops = [opcode.Safepoint, ..ops]
+          ops_in_order(code, labels, pc - 1, ops, lines, waiting + 1)
+        }
+        False -> ops_in_order(code, labels, pc, ops, lines, waiting)
+      }
+    [op, ..code] -> {
+      let ops = [assemble_op(op, labels, pc), ..ops]
+      ops_in_order(code, labels, pc - 1, ops, lines, waiting + 1)
+    }
   }
 }
 
-fn assemble_op(op: IrOp, labels: Dict(LabelId, Pc), pc: Pc) -> Op {
+fn prepend_times(list: List(Int), value: Int, times: Int) -> List(Int) {
+  case times {
+    0 -> list
+    _ -> prepend_times([value, ..list], value, times - 1)
+  }
+}
+
+fn assemble_op(op: IrOp, labels: Labels, pc: Pc) -> Op {
   // where a test goes when it holds and when it does not
   let branch = fn(label, when, build) {
     case when {

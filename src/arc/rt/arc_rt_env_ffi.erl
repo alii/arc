@@ -46,12 +46,16 @@ capture([I, J, K], 3, E, L, From, Off) -> {{?AT(I), ?AT(J), ?AT(K)}};
 capture([I, J, K, T], 3, E, L, From, Off) -> {{?AT(I), ?AT(J), ?AT(K)}, ?AT(T)};
 capture([I, J, K, M], 4, E, L, From, Off) -> {{?AT(I), ?AT(J), ?AT(K), ?AT(M)}};
 capture(Slots, Nested, E, L, From, Off) ->
-    nest(values(Slots, E, L, From, Off), Nested).
+    nest(values(Slots, E, L, From, Off, []), Nested).
 
 %% captures flat, with Last after them
-capture_with(Slots, L, 0, Last) ->
-    list_to_tuple(values(Slots, none, L, 0, 1) ++ [Last]);
+capture_with([], _, _, Last) -> {Last};
+capture_with([I], L, 0, Last) -> {element(I + 1, L), Last};
+capture_with([I, J], L, 0, Last) -> {element(I + 1, L), element(J + 1, L), Last};
+capture_with(Slots, L, 0, Last) -> list_to_tuple(values(Slots, none, L, 0, 1, [Last]));
 capture_with(Slots, L, From, Last) ->
-    list_to_tuple(values(Slots, element(1, L), L, From, 2) ++ [Last]).
+    list_to_tuple(values(Slots, element(1, L), L, From, 2, [Last])).
 
-values(Slots, E, L, From, Off) -> [?AT(I) || I <- Slots].
+values([], _, _, _, _, After) -> After;
+values([I | Slots], E, L, From, Off, After) ->
+    [?AT(I) | values(Slots, E, L, From, Off, After)].

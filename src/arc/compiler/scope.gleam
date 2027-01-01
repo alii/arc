@@ -1,6 +1,7 @@
 import arc/bytecode/lexical.{
   type LexicalRef, type LexicalRefs, type LexicalSlots,
 }
+import arc/compiler/name_id.{type NameId}
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -72,26 +73,42 @@ pub type Binding {
   )
 }
 
+/// a name that a scope declares itself
+pub type Declaration {
+  Declaration(
+    name: NameId,
+    binding: Binding,
+    // a let or const that no code can reach before its declaration has run,
+    // unless a closure made earlier does
+    declared_before_use: Bool,
+  )
+}
+
 pub type Scope {
   Scope(
     id: ScopeId,
     parent: Option(ScopeId),
     function_scope: ScopeId,
     kind: ScopeKind,
-    bindings: Dict(String, Binding),
-    contains_direct_eval: Bool,
-    annexb_blocked: Set(String),
+    // in the order of their slots
+    declares: List(Declaration),
+    // every name that code in here finds without leaving the function. At the
+    // top of a function that is what it declares and what it captures
+    visible: Dict(NameId, Binding),
+    // the scopes right inside it that are no functions, in the order emit
+    // enters them
+    blocks: List(ScopeId),
+    // some with statement is around it
+    in_with: Bool,
+    annexb_blocked: List(NameId),
     is_strict: Bool,
     // §10.2.11 step 28 body block of a non-simple-params function
     is_var_boundary: Bool,
-    // lets and consts that no code can reach before their declaration has
-    // run, unless a closure made earlier does
-    declared_before_use: Set(String),
   )
 }
 
 pub type NameCapture {
-  NameCapture(name: String, parent_slot: Int)
+  NameCapture(name: NameId, parent_slot: Int)
 }
 
 pub type FnForm {
@@ -118,6 +135,11 @@ pub type CaptureSeed {
   CaptureSeed(boxed: Bool, once: Bool, declared_kind: BindingKind)
 }
 
+/// a variable that a direct eval can use, with where its caller has it
+pub type VisibleName {
+  VisibleName(name: String, slot: Int, declared_kind: BindingKind)
+}
+
 pub type FunctionInfo {
   FunctionInfo(
     local_count: Int,
@@ -125,19 +147,28 @@ pub type FunctionInfo {
     lexical_boxed: LexicalRefs,
     captures: List(NameCapture),
     lexical_captures: Dict(LexicalRef, Int),
-    slot_by_name: Dict(String, Int),
     fallthrough: GlobalFallthrough,
     contains_direct_eval: Bool,
     eval_in_subtree: Bool,
     // it or an arrow in it may read a property of super
     reads_home_object: Bool,
     annexb_candidates: List(String),
-    is_arrow: Bool,
-    is_derived_constructor: Bool,
-    // where its syntax is packed, when it is left for its first call to compile
-    packed_at: Option(Int),
-    // every outer name it or a function inside it uses
-    free: Set(String),
+    is_strict: Bool,
+    // the functions right inside it, in the order emit takes them
+    functions: List(ScopeId),
+    // Some when the parser left it for its first call to compile. It has no
+    // Scope then
+    waiting: Option(Waiting),
+  )
+}
+
+pub type Waiting {
+  Waiting(
+    // where its syntax is packed (see packed_syntax)
+    at: Int,
+    // for each outer name it or a function inside it uses, in the order of the
+    // text, how the code around it supplies that name, if it does
+    free: List(Option(CaptureSeed)),
   )
 }
 
@@ -145,7 +176,6 @@ pub type ScopeTree {
   ScopeTree(
     scopes: Dict(ScopeId, Scope),
     functions: Dict(ScopeId, FunctionInfo),
-    children_at: Dict(ScopeId, List(ScopeId)),
     top_lex: TopLevelLex,
     linker_seeded_exports: Set(String),
     // direct eval caller's with holders as root slots, innermost first
@@ -225,58 +255,93 @@ pub fn param_shim(idx: Int) -> String {
   "<param" <> int.to_string(idx) <> ">"
 }
 
-pub fn lookup(tree: ScopeTree, scope_id: ScopeId, name: String) -> Resolution {
-  lookup_crossing(tree, scope_id, name, [])
-}
-
-fn lookup_crossing(
-  tree: ScopeTree,
-  scope_id: ScopeId,
-  name: String,
-  crossed: List(SlotRef),
-) -> Resolution {
-  let scope = get(tree, scope_id)
-  case dict.get(scope.bindings, name) {
-    Ok(Binding(slot:, kind:, boxed:, once:, declared_kind:)) -> {
-      // §9.1.2.1 inherited withs are probed before the closure env
-      let crossed = case kind {
-        CaptureBinding ->
-          list.append(inherited_with_slots(tree, scope), crossed)
-        VarBinding | LetBinding | ConstBinding | ParamBinding | FnNameBinding ->
-          crossed
+/// what a name means to code in the scope `from`
+pub fn lookup(tree: ScopeTree, from: Scope, name: String) -> Resolution {
+  let found = dict.get(from.visible, name_id.of(name))
+  let target = case found {
+    Ok(Binding(slot:, kind:, boxed:, once:, declared_kind:)) ->
+      Local(slot:, boxed:, once:, kind:, declared_kind:)
+    Error(Nil) ->
+      case function_info(tree, from.function_scope).fallthrough {
+        ToGlobal -> Global(name)
+        ToEvalEnv -> EvalEnv(name)
       }
-      wrap_with_chain(
-        crossed,
-        Local(slot:, boxed:, once:, kind:, declared_kind:),
-      )
-    }
-    Error(Nil) -> {
-      let crossed = case scope.kind {
-        With(holder:) -> [own_holder_ref(scope, holder), ..crossed]
-        _ -> crossed
-      }
-      // stop at the function boundary but still probe inherited withs
-      case is_function_kind(scope.kind), scope.parent {
-        False, Some(parent_id) ->
-          lookup_crossing(tree, parent_id, name, crossed)
-        True, _ | False, None -> {
-          let crossed = list.append(inherited_with_slots(tree, scope), crossed)
-          let info = function_info(tree, scope.function_scope)
-          let fallback = case info.fallthrough {
-            ToGlobal -> Global(name)
-            ToEvalEnv -> EvalEnv(name)
-          }
-          wrap_with_chain(crossed, fallback)
-        }
-      }
-    }
+  }
+  use <- bool.guard(!from.in_with, Plain(target))
+  let is_outer = case found {
+    Ok(Binding(kind:, ..)) -> kind == CaptureBinding
+    Error(Nil) -> True
+  }
+  let own = own_withs(tree, from, name_id.of(name), [])
+  let crossed = case is_outer {
+    // §9.1.2.1 inherited withs are probed before the closure env
+    True -> list.append(own, inherited_withs(tree, from.function_scope))
+    False -> own
+  }
+  case crossed {
+    [] -> Plain(target)
+    _ -> WithChain(crossed_slots: crossed, fallback: target)
   }
 }
 
-fn own_holder_ref(with_scope: Scope, holder: String) -> SlotRef {
-  let assert Ok(b) = dict.get(with_scope.bindings, holder)
-    as "scope: With(holder) whose holder binding is not in its own scope"
-  binding_ref(b)
+// the objects of the withs of its function that a search for name goes past
+// before it finds it, innermost first
+fn own_withs(
+  tree: ScopeTree,
+  scope: Scope,
+  name: NameId,
+  crossed: List(SlotRef),
+) -> List(SlotRef) {
+  let crossed_it = case scope.kind {
+    With(holder:) -> {
+      let assert Some(b) = find(scope, holder)
+        as "scope: With(holder) whose holder binding is not in its own scope"
+      [binding_ref(b), ..crossed]
+    }
+    _ -> crossed
+  }
+  case declares(scope, name), is_function_kind(scope.kind), scope.parent {
+    False, False, Some(parent_id) ->
+      own_withs(tree, get(tree, parent_id), name, crossed_it)
+    True, _, _ -> list.reverse(crossed)
+    False, _, _ -> list.reverse(crossed_it)
+  }
+}
+
+fn declares(scope: Scope, name: NameId) -> Bool {
+  list.any(scope.declares, fn(declaration) { declaration.name == name })
+}
+
+/// what a name is in this very scope, which at the top of a function may be
+/// something captured
+pub fn find(scope: Scope, name: String) -> Option(Binding) {
+  let id = name_id.of(name)
+  case is_function_kind(scope.kind) {
+    True -> dict.get(scope.visible, id) |> option.from_result
+    False ->
+      list.find(scope.declares, fn(declaration) { declaration.name == id })
+      |> option.from_result
+      |> option.map(fn(declaration) { declaration.binding })
+  }
+}
+
+/// every name that code right in this scope finds without leaving its function,
+/// for a direct eval there
+pub fn visible_names(scope: Scope) -> List(VisibleName) {
+  use names, name, binding <- dict.fold(scope.visible, [])
+  let declared_kind = captured_kind(binding.declared_kind)
+  [
+    VisibleName(name: name_id.text(name), slot: binding.slot, declared_kind:),
+    ..names
+  ]
+}
+
+/// a captured const stays const, and a let stays in its dead zone
+pub fn captured_kind(declared_kind: BindingKind) -> BindingKind {
+  case declared_kind {
+    ConstBinding | FnNameBinding | LetBinding -> declared_kind
+    VarBinding | ParamBinding | CaptureBinding -> CaptureBinding
+  }
 }
 
 pub fn binding_ref(b: Binding) -> SlotRef {
@@ -305,64 +370,34 @@ pub fn lexical_capture_parent_slots(
   }
 }
 
-fn wrap_with_chain(
-  crossed: List(SlotRef),
-  fallback: BindingTarget,
-) -> Resolution {
-  case crossed {
-    [] -> Plain(fallback)
-    _ -> WithChain(crossed_slots: list.reverse(crossed), fallback:)
-  }
-}
-
-fn inherited_with_slots(tree: ScopeTree, fn_root: Scope) -> List(SlotRef) {
+// the objects of the withs around a function, innermost first
+fn inherited_withs(tree: ScopeTree, fn_id: ScopeId) -> List(SlotRef) {
+  let fn_root = get(tree, fn_id)
   case fn_root.parent {
-    None ->
-      tree.inherited_with_stack
-      |> list.map(SlotRef(slot: _, boxed: True))
-      |> list.reverse
-    Some(_) -> {
-      use acc, holder <- fold_enclosing_withs(tree, fn_root.parent, [])
-      case dict.get(fn_root.bindings, holder) {
-        Ok(b) -> [SlotRef(slot: b.slot, boxed: True), ..acc]
-        Error(Nil) -> acc
-      }
+    None -> list.map(tree.inherited_with_stack, SlotRef(slot: _, boxed: True))
+    Some(parent) -> {
+      use holder <- list.filter_map(enclosing_withs(tree, Some(parent), []))
+      use b <- result.map(dict.get(fn_root.visible, name_id.of(holder)))
+      SlotRef(slot: b.slot, boxed: True)
     }
   }
 }
 
-pub fn fold_enclosing_withs(
+fn enclosing_withs(
   tree: ScopeTree,
   scope_id: Option(ScopeId),
-  acc: a,
-  f: fn(a, String) -> a,
-) -> a {
+  outside_in: List(String),
+) -> List(String) {
   case scope_id {
-    None -> acc
+    None -> list.reverse(outside_in)
     Some(id) -> {
       let scope = get(tree, id)
-      let acc = case scope.kind {
-        With(holder:) -> f(acc, holder)
-        _ -> acc
-      }
-      fold_enclosing_withs(tree, scope.parent, acc, f)
+      enclosing_withs(tree, scope.parent, case scope.kind {
+        With(holder:) -> [holder, ..outside_in]
+        _ -> outside_in
+      })
     }
   }
-}
-
-pub fn alloc_scratch(
-  tree: ScopeTree,
-  function_scope_id: ScopeId,
-) -> #(Int, ScopeTree) {
-  let info = function_info(tree, function_scope_id)
-  let slot = info.local_count
-  let info = FunctionInfo(..info, local_count: slot + 1)
-  let tree =
-    ScopeTree(
-      ..tree,
-      functions: dict.insert(tree.functions, function_scope_id, info),
-    )
-  #(slot, tree)
 }
 
 pub fn function_info(tree: ScopeTree, scope_id: ScopeId) -> FunctionInfo {
@@ -375,29 +410,4 @@ pub fn get(tree: ScopeTree, scope_id: ScopeId) -> Scope {
   let assert Ok(scope) = dict.get(tree.scopes, scope_id)
     as "scope.get: unknown ScopeId"
   scope
-}
-
-pub fn child_scopes(tree: ScopeTree, scope_id: ScopeId) -> List(ScopeId) {
-  dict.get(tree.children_at, scope_id) |> result.unwrap([])
-}
-
-pub fn child_function_scopes(
-  tree: ScopeTree,
-  parent_fn_scope_id: ScopeId,
-) -> List(ScopeId) {
-  collect_child_fns(tree, parent_fn_scope_id, [])
-  |> list.reverse
-}
-
-fn collect_child_fns(
-  tree: ScopeTree,
-  scope_id: ScopeId,
-  acc: List(ScopeId),
-) -> List(ScopeId) {
-  use acc, child_id <- list.fold(child_scopes(tree, scope_id), acc)
-  let child = get(tree, child_id)
-  case is_function_kind(child.kind) {
-    True -> [child_id, ..acc]
-    False -> collect_child_fns(tree, child_id, acc)
-  }
 }

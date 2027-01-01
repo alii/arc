@@ -53,7 +53,7 @@
 -record(func_template, {name, arity, length, local_count, bytecode, lines, functions,
                         env_descriptors, is_strict, is_arrow, is_derived_constructor,
                         is_generator, is_async, is_constructor, is_class_constructor,
-                        local_names, lexical, code_kind, regs, nested_captures, code,
+                        eval_var_env, lexical, code_kind, regs, nested_captures, code,
                         id}).
 -record(bytecode_fn, {template, env, home_object, fields_init, unit, birth}).
 %% also what a call is given of any function of the interpreter's

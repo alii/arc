@@ -2,7 +2,6 @@ import arc/bytecode/lazy
 import arc/bytecode/opcode
 import arc/bytecode/packed_ops
 import arc/compiler
-import arc/compiler/scope_builder.{ScopeBuilder}
 import arc/internal/tuple_array
 import arc/parser
 import arc/rt/bytecode.{type FuncTemplate}
@@ -29,7 +28,7 @@ fn child(template: FuncTemplate, index: Int) -> FuncTemplate {
 fn on_first_calls(source: String) -> List(FuncTemplate) {
   let assert Ok(#(body, scopes)) =
     parser.parse_script_lazily(source, compile_now: set.new())
-  let assert ScopeBuilder(packed: Some(packed), ..) = scopes
+  let assert Some(packed) = scopes.unit.packed
   let assert Ok(template) = compiler.compile_script(body, scopes)
   waiting_in(template, packed)
 }

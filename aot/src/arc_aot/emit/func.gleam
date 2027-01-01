@@ -166,9 +166,7 @@ pub fn build_captures(
 
 pub fn seed_capture_slots(e: Emitter, info: FunctionInfo) -> Emitter {
   let names =
-    list.map(info.captures, fn(c) {
-      let assert Ok(child_slot) = dict.get(info.slot_by_name, c.name)
-        as "aot/func: capture name missing from FunctionInfo.slot_by_name"
+    list.index_map(info.captures, fn(_capture, child_slot) {
       #(child_slot, state.slot_base_name(e, child_slot))
     })
   let lexical_names =
@@ -258,9 +256,7 @@ pub fn unpack_frame(
 }
 
 pub fn binding_prologue(e: Emitter, scope_id: ScopeId, k: Next) -> EmitResult {
-  let bindings =
-    dict.to_list(scope.get(e.scope_tree, scope_id).bindings)
-    |> list.sort(fn(a, b) { int.compare({ a.1 }.slot, { b.1 }.slot) })
+  let bindings = state.declared_names(e.scope_tree, scope_id)
   use e, entry, next <- cps.each(e, bindings, then: k)
   let #(_, b): #(String, Binding) = entry
   let name = state.slot_base_name(e, b.slot)
@@ -301,9 +297,7 @@ fn body_param_copies(
         False -> ["arguments", ..declared_param_names]
       }
       let function_names = ast_util.top_level_function_names(stmts)
-      let body_bindings =
-        dict.to_list(scope.get(e.scope_tree, body_id).bindings)
-        |> list.sort(fn(a, b) { int.compare({ a.1 }.slot, { b.1 }.slot) })
+      let body_bindings = state.declared_names(e.scope_tree, body_id)
       use e, entry, next <- cps.each(e, body_bindings, then: k)
       let #(bname, b): #(String, Binding) = entry
       let copies =
@@ -313,7 +307,13 @@ fn body_param_copies(
       case copies {
         False -> next(e)
         True ->
-          case scope.lookup(e.scope_tree, e.fn_scope, bname) {
+          case
+            scope.lookup(
+              e.scope_tree,
+              scope.get(e.scope_tree, e.fn_scope),
+              bname,
+            )
+          {
             scope.Plain(scope.Local(slot: src_slot, boxed: src_boxed, ..)) -> {
               let src_var = ir.Var(state.get_slot_var(e, src_slot))
               case src_boxed {
@@ -343,8 +343,8 @@ fn init_self_name(
   case self_name {
     None -> k(e)
     Some(fname) ->
-      case dict.get(scope.get(e.scope_tree, e.fn_scope).bindings, fname) {
-        Ok(b) if b.kind == FnNameBinding -> {
+      case scope.find(scope.get(e.scope_tree, e.fn_scope), fname) {
+        Some(b) if b.kind == FnNameBinding -> {
           let assert Some(af_slot) =
             lexical.slot_of(info.lexical, lexical.ActiveFuncRef)
           let af = ir.Var(state.get_slot_var(e, af_slot))
@@ -1213,9 +1213,9 @@ fn init_arguments(
   case is_arrow || !uses_args {
     True -> k(e)
     False ->
-      case dict.get(scope.get(e.scope_tree, e.fn_scope).bindings, "arguments") {
-        Error(Nil) -> k(e)
-        Ok(b) -> {
+      case scope.find(scope.get(e.scope_tree, e.fn_scope), "arguments") {
+        None -> k(e)
+        Some(b) -> {
           // mapped only for sloppy simple params, §10.2.11 step 18
           use mapped, e <- build_mapped_boxes(e, fixed, unmapped:)
           use callee, e <- cps.let_(
@@ -1276,8 +1276,8 @@ pub fn hoist_fn_decls(
         child_id,
       ))
       use closure, e <- cps.let_(e, ctree)
-      let assert Ok(b) =
-        dict.get(scope.get(e.scope_tree, e.cur_scope).bindings, name)
+      let assert Some(b) =
+        scope.find(scope.get(e.scope_tree, e.cur_scope), name)
         as "aot/func: hoisted function missing from var-scope bindings"
       store_slot(e, b, closure, next)
     }
@@ -1286,8 +1286,7 @@ pub fn hoist_fn_decls(
 }
 
 fn fn_scope_binding(e: Emitter, name: String) -> Binding {
-  let assert Ok(b) =
-    dict.get(scope.get(e.scope_tree, e.fn_scope).bindings, name)
+  let assert Some(b) = scope.find(scope.get(e.scope_tree, e.fn_scope), name)
     as "aot/func: name missing from fn-scope bindings"
   b
 }

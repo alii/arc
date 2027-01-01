@@ -2,6 +2,7 @@ import arc/bytecode/lazy.{type LazyFunction}
 import arc/bytecode/opcode
 import arc/bytecode/packed_ops
 import arc/compiler
+import arc/compiler/name_id
 import arc/compiler/scope
 import arc/compiler/scope_builder
 import arc/host_hooks
@@ -14,7 +15,6 @@ import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/call.{NormalCompletion, ThrowCompletion}
 import arc/rt/types.{type JsValKind, JFloat, KNum, KStr}
-import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{Some}
@@ -270,15 +270,25 @@ pub fn a_waiting_function_s_insides_are_forgotten_at_once_test() {
   // its body is gone from the tree
   let assert [_, ast.StmtWithLine(statement: waits, ..), ..] = body
   let assert ast.FunctionDeclaration(body: [], ..) = waits
-  // and so is every scope inside it, leaving only the script and the two functions
-  assert dict.size(scopes.scopes) == 3
-  // what's kept is what it does to the names around it. The other read is
-  // tiny's read of its own a, and they're listed newest first
-  assert list.map(scopes.raw_refs, fn(ref) { ref.name }) == ["a", "outer"]
-  // its write of outer is filed on the function itself, after the script's own.
-  // The script writes the name of each function it declares
-  assert list.map(scopes.assign_refs, fn(ref) { #(ref.name, ref.scope) })
-    == [#("tiny", 0), #("waits", 0), #("outer", 1), #("outer", 0)]
+  // and so is every scope inside it. What's kept is what it does to the names
+  // around it
+  let assert scope_builder.Node(
+    scope: root,
+    reads: [],
+    writes:,
+    children: [waits, tiny],
+    ..,
+  ) = scope_builder.finished(scopes)
+  let names = list.map(_, name_id.text)
+  assert list.reverse(names(root.declared)) == ["outer", "waits", "tiny"]
+  let assert scope_builder.Left(id: 1, free:, writes: [inside], ..) = waits
+  assert names(free) == ["outer"]
+  assert name_id.text(inside.name) == "outer"
+  let assert scope_builder.Node(reads:, children: [], ..) = tiny
+  assert names(reads) == ["a"]
+  // the script writes the name of each function it declares
+  assert list.map(writes, fn(write) { name_id.text(write.name) })
+    == ["tiny", "waits", "outer"]
 }
 
 pub fn what_a_waiting_function_does_outside_itself_still_counts_test() {
@@ -316,8 +326,13 @@ pub fn methods_and_class_members_wait_too_test() {
        member(a) { /* long enough to be worth leaving for later */ return a; }
        static made() { /* long enough to be worth leaving for later */ return new C(); }
      }"
-  let assert Ok(#(_, scope_builder.ScopeBuilder(packed: Some(packed), ..))) =
-    parser.parse_script_lazily(source, compile_now: set.new())
+  let assert Ok(#(
+    _,
+    scope_builder.ScopeBuilder(
+      unit: scope_builder.Unit(packed: Some(packed), ..),
+      ..,
+    ),
+  )) = parser.parse_script_lazily(source, compile_now: set.new())
   let waiting =
     list.map(lazy_functions(compile(source)), fn(function) {
       let packed_syntax.Unpacked(form:, strict:, function:, ..) =

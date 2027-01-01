@@ -2,6 +2,7 @@
 //// a coroutine is the js function kind and a machine is its lowered form
 
 import arc/compiler/ast_util
+import arc/compiler/name_id
 import arc/compiler/scope.{type ScopeId, type ScopeTree}
 import arc/parser/ast
 import arc/rt/async as rt_async
@@ -41,7 +42,7 @@ fn cursor_enter_scope(
     [child, ..rest] -> #(
       ArmCursor(
         cur_scope: child,
-        scope_cursor: state.block_child_scopes(tree, child),
+        scope_cursor: scope.get(tree, child).blocks,
         child_fn_cursor: c.child_fn_cursor,
       ),
       ArmCursor(..c, scope_cursor: rest),
@@ -3359,9 +3360,9 @@ fn emit_seg_tail(
 fn fresh_boxes(e: Emitter, wanted: Bool, k: state.Next) -> EmitResult {
   use <- bool.lazy_guard(!wanted, fn() { k(e) })
   let boxed =
-    dict.values(scope.get(e.scope_tree, e.cur_scope).bindings)
+    state.declared_names(e.scope_tree, e.cur_scope)
+    |> list.map(fn(entry) { entry.1 })
     |> list.filter(fn(b) { b.boxed })
-    |> list.sort(fn(a, b) { int.compare(a.slot, b.slot) })
   use e, b, next <- cps.each(e, boxed, then: k)
   let old = ir.Var(state.get_slot_var(e, b.slot))
   use v, e <- cps.host(e, "box_get", [old])
@@ -3979,31 +3980,53 @@ fn add_temp_slots(
   case n {
     0 -> #(tree, info)
     _ -> {
-      let sc = scope.get(tree, fn_scope_id)
-      let bindings =
-        list.repeat(Nil, n)
-        |> list.index_map(fn(_, i) { i })
-        |> list.fold(sc.bindings, fn(bs, i) {
-          dict.insert(
-            bs,
-            temp_name(i),
-            scope.Binding(
-              slot: info.local_count + i,
-              kind: scope.VarBinding,
-              boxed: False,
-              declared_kind: scope.VarBinding,
-              once: False,
-            ),
-          )
-        })
+      let declares = {
+        use _, i <- list.index_map(list.repeat(Nil, n))
+        scope.Declaration(
+          name: name_id.of(temp_name(i)),
+          binding: scope.Binding(
+            slot: info.local_count + i,
+            kind: scope.VarBinding,
+            boxed: False,
+            once: False,
+            declared_kind: scope.VarBinding,
+          ),
+          declared_before_use: False,
+        )
+      }
+      let top = scope.get(tree, fn_scope_id)
       let scopes =
-        dict.insert(tree.scopes, fn_scope_id, scope.Scope(..sc, bindings:))
+        dict.insert(
+          tree.scopes,
+          fn_scope_id,
+          scope.Scope(..top, declares: list.append(top.declares, declares)),
+        )
+        |> show_in(fn_scope_id, declares)
       #(
         scope.ScopeTree(..tree, scopes:),
         scope.FunctionInfo(..info, local_count: info.local_count + n),
       )
     }
   }
+}
+
+// makes names visible in a scope and in the blocks inside it
+fn show_in(
+  scopes: Dict(scope.ScopeId, scope.Scope),
+  scope_id: scope.ScopeId,
+  declares: List(scope.Declaration),
+) -> Dict(scope.ScopeId, scope.Scope) {
+  let assert Ok(shown) = dict.get(scopes, scope_id)
+    as "aot/async: unknown ScopeId"
+  let visible = {
+    use visible, declaration <- list.fold(declares, shown.visible)
+    dict.insert(visible, declaration.name, declaration.binding)
+  }
+  use scopes, block_id <- list.fold(
+    shown.blocks,
+    dict.insert(scopes, scope_id, scope.Scope(..shown, visible:)),
+  )
+  show_in(scopes, block_id, declares)
 }
 
 fn emit_for_await_head(
