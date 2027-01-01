@@ -31,6 +31,13 @@ const default_tests = "../../vendor/node/test"
 /// by that folder's name too
 const folders = ["parallel", "es-module"]
 
+// one changes the priority of the VM that the others also run in, and the other
+// only gives a program two seconds to start and end
+const loners = [
+  "test-child-process-spawn-timeout-clear-on-error.js",
+  "test-os-process-priority.js",
+]
+
 const pass_list = "../../.github/node/pass.txt"
 
 const timeout_ms = 20_000
@@ -96,7 +103,13 @@ pub fn main() -> Nil {
       names == [] || list.any(names, string.contains(file, _))
     })
     |> list.sort(string.compare)
-  let ran = run_all(suite(folder), tests)
+  let suite = suite(folder)
+  let #(alone, together) = list.partition(tests, list.contains(loners, _))
+  // twice as many at once as there are cores, since some tests mostly wait
+  let ran =
+    run_all(suite, together, 2 * machine.parallelism())
+    |> list.append(run_all(suite, alone, 1))
+    |> list.sort(fn(a, b) { string.compare(a.name, b.name) })
   report(ran)
   log_failures(ran)
   let passed =
@@ -156,16 +169,14 @@ type Message {
   Finished(ran: Ran)
 }
 
-// several tests run at once, each in a process of its own
-fn run_all(suite: Suite, tests: List(String)) -> List(Ran) {
+// each test runs in a process of its own
+fn run_all(suite: Suite, tests: List(String), at_once: Int) -> List(Ran) {
   let inbox = process.new_subject()
-  // twice as many as there are cores, since some tests mostly wait
-  list.repeat(Nil, 2 * machine.parallelism())
+  list.repeat(Nil, at_once)
   |> list.index_map(fn(_nil, worker) {
     process.spawn(fn() { work(suite, worker, inbox) })
   })
   hand_out(inbox, tests, list.length(tests), [])
-  |> list.sort(fn(a, b) { string.compare(a.name, b.name) })
 }
 
 fn hand_out(

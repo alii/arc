@@ -938,7 +938,6 @@ test-internal-webidl-dictionary.js
 test-kill-segfault-freebsd.js
 test-math-random.js
 test-memory-usage-emfile.js
-test-memory-usage.js
 test-messagechannel.js
 test-messageevent-brandcheck.js
 test-messaging-string-tag.js
@@ -1133,6 +1132,7 @@ test-os-eol.js
 test-os-homedir-no-envvar.js
 test-os-process-priority.js
 test-os-userinfo-handles-getter-errors.js
+test-os.js
 test-path-basename.js
 test-path-dirname.js
 test-path-extname.js
@@ -1164,6 +1164,7 @@ test-priority-queue.js
 test-process-argv-0.js
 test-process-available-memory.js
 test-process-beforeexit-throw-exit.js
+test-process-beforeexit.js
 test-process-chdir.js
 test-process-constants-noatime.js
 test-process-constrained-memory.js
