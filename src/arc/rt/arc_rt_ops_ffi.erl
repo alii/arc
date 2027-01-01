@@ -303,7 +303,7 @@ eq(A, B) when is_binary(A), is_binary(B) -> A =:= B;
 eq(A, B) when ?IS_STR(A), ?IS_STR(B) -> strict_eq(A, B);
 eq(A, B) when is_boolean(A), is_boolean(B) -> A =:= B;
 eq({js_bigint, A}, {js_bigint, B}) -> A =:= B;
-eq({js_sym, A}, {js_sym, B}) -> A =:= B;
+eq({?KEY_SYMBOL, A, S}, {?KEY_SYMBOL, B, T}) -> A =:= B andalso S =:= T;
 eq(js_nan, _) -> false;
 eq(_, js_nan) -> false;
 eq(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> A =:= B;

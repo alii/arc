@@ -7,8 +7,8 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type Realm, type Test262Native, Agent,
   ArrayBufferDetach262, ArrayBufferN, DataProperty, Ordinary, Realm, ScriptEval,
-  StringKey, Test262CreateRealm, Test262EvalScript, Test262Gc, Test262N,
-  mk_object, mk_undefined, plain_object,
+  Test262CreateRealm, Test262EvalScript, Test262Gc, Test262N, mk_object,
+  mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -80,7 +80,7 @@ pub fn install_test262(st: Agent, realm: Realm) -> #(Handle, Agent) {
     rt_obj.define_own_data(
       st,
       realm.global_object,
-      StringKey(named("$262")),
+      named("$262"),
       mk_object(h),
       writable: True,
       enumerable: True,
@@ -132,7 +132,7 @@ fn create_test262_realm(
 }
 
 fn own_data(st: Agent, h: Handle, name: String) -> Option(JsVal) {
-  case rt_obj.ordinary_own_property(st, h, StringKey(named(name))) {
+  case rt_obj.ordinary_own_property(st, h, named(name)) {
     Some(DataProperty(value:, ..)) -> Some(value)
     _ -> None
   }

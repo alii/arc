@@ -278,7 +278,9 @@ source(St, Id, Kind) ->
 
 plain_array(Cells, Id, Kind) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Els, _} when map_size(Props) =:= 0 ->
+        {?SARRAY_TAG, Items, _} ->
+            ?ELEMENTS:encode_elements(Kind, {?ELEMS_DENSE, Items}, ?ITEM_COUNT(Items));
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, _} when map_size(Props) =:= 0 ->
             ?ELEMENTS:encode_elements(Kind, Els, Len);
         _ -> ?NONE
     end.

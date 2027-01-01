@@ -2656,11 +2656,6 @@ fn resume_state_term(n: Int) -> anf.Build(ir.Value) {
   anf.let_(ir.Convert(ir.BoxInt(ir.W32), ir.ConstI32(n)))
 }
 
-fn key_named(s: String) -> anf.Build(ir.Value) {
-  use inner <- anf.then(anf.let_(anf.wire_named(s)))
-  anf.make_tuple([ir.ConstAtom("string_key"), inner])
-}
-
 fn get_named(obj: ir.Value, name: String) -> anf.Build(ir.Value) {
   use site <- anf.then(fn(e: Emitter, k) {
     k(e.next_ic_site, state.Emitter(..e, next_ic_site: e.next_ic_site + 1))
@@ -2689,8 +2684,8 @@ fn emit_delegate_setup(
     use iterator <- anf.then(
       anf.host("get_iterator", [iterable, iter_hint(ctx.kind)]),
     )
-    use k_iter <- anf.then(key_named("iterator"))
-    use inner <- anf.then(anf.host("get_prop_untyped_key", [iterator, k_iter]))
+    use k_iter <- anf.then(anf.let_(anf.wire_named("iterator")))
+    use inner <- anf.then(anf.host("get_prop", [iterator, k_iter]))
     let ov =
       dict.from_list([
         #(iter_idx, iterator),
@@ -2754,8 +2749,7 @@ fn emit_delegate_arm(
             anf.wire_named("next"),
           )),
         )
-        use key <- anf.then(anf.make_tuple([ir.ConstAtom("string_key"), mname]))
-        anf.host("get_prop_untyped_key", [inner, key])
+        anf.host("get_prop", [inner, mname])
       },
       get_named(iterator, "next"),
     ))
@@ -3434,10 +3428,10 @@ fn emit_for_of_step(
           ir.CallHost("js", "iter_next", [ir.Var(iter_n)]),
           ir.Let(
             [dk_n],
-            named_key_tuple("done"),
+            anf.wire_named("done"),
             ir.Let(
               [vk_n],
-              named_key_tuple("value"),
+              anf.wire_named("value"),
               ir.Let(
                 [done_t],
                 ir.TermOp(ir.TupleGet(0), [ir.Var(res_n)]),
@@ -3509,15 +3503,6 @@ fn emit_for_in_step(
       ),
     ),
     e,
-  )
-}
-
-fn named_key_tuple(s: String) -> ir.Expr {
-  let inner_n = "_nk_" <> s
-  ir.Let(
-    [inner_n],
-    anf.wire_named(s),
-    ir.TermOp(ir.MakeTuple, [ir.ConstAtom("string_key"), ir.Var(inner_n)]),
   )
 }
 

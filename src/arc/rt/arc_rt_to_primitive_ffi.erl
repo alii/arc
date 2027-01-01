@@ -150,8 +150,9 @@ text_or(_, _) -> miss.
 %% what an object is, and none for a primitive
 kind(St, {?HANDLE_TAG, Id}) ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
-        {?SSHAPEDOBJECT_TAG, _, _, _, _} -> ?ORDINARY;
-        {?SOBJECT_TAG, Kind, _, _, _, _, _} -> Kind;
+        Cell when ?IS_SHAPED(Cell) -> ?ORDINARY;
+        {?SOBJECT_TAG, Kind, _, _, _, _} -> Kind;
+        {?SARRAY_TAG, Items, _} -> {?ARRAYOBJ_TAG, ?ITEM_COUNT(Items)};
         _ -> none
     end;
 kind(_, _) -> none.

@@ -453,6 +453,11 @@ pub fn hoisted_ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
   assign_ref_at(sb, name, 0)
 }
 
+/// the current scope gives the name its value before anything inside it runs
+pub fn set_on_entry(sb: ScopeBuilder, name: String) -> ScopeBuilder {
+  assign_ref_at(sb, name, sb.current)
+}
+
 fn assign_ref_at(
   sb: ScopeBuilder,
   name: String,

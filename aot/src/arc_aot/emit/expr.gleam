@@ -1395,7 +1395,7 @@ pub fn get_pattern_prop(
   case key {
     ast.IdentifierName(name:, ..) ->
       get_named("get_named_ic", source, bit_array.from_string(name))
-    _ -> anf.host("get_prop_untyped_key", [source, emitted_key])
+    _ -> anf.host("get_prop", [source, emitted_key])
   }
 }
 
@@ -1640,8 +1640,8 @@ pub fn emit_prop_write_run(run: PropWriteRun) -> Build(ir.Value) {
 // §13.15.2 step 6.b.iv strict failed set throws
 pub fn set_prop_op_name(strict: Bool) -> String {
   case strict {
-    True -> "set_prop_strict_untyped_key"
-    False -> "set_prop_untyped_key"
+    True -> "set_prop_strict"
+    False -> "set_prop"
   }
 }
 
@@ -1695,7 +1695,7 @@ fn emit_member_get(obj: ir.Value, prop: ast.MemberProperty) -> Build(ir.Value) {
           use k <- anf.then(emit_key_from_prop(prop))
           case is_private_prop(prop) {
             True -> anf.host("private_get", [obj, k])
-            False -> anf.host("get_prop_untyped_key", [obj, k])
+            False -> anf.host("get_prop", [obj, k])
           }
         }
       }
@@ -2544,7 +2544,7 @@ fn target_get(lhs: AssignTarget) -> Build(ir.Value) {
     IndexedTarget(obj:, idx:, key:) ->
       get_elem(obj, idx, case key {
         None -> anf.host("get_elem_general", [obj, idx])
-        Some(k) -> anf.host("get_prop_untyped_key", [obj, k])
+        Some(k) -> anf.host("get_prop", [obj, k])
       })
     SuperTarget(home:, this:, key:) -> anf.host("super_get", [home, this, key])
   }

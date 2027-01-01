@@ -32,7 +32,8 @@ plain_key(Slot, Entry, {Idx, Named} = Acc) ->
             end
     end.
 
-shaped_keys(Offs) -> [K || {K, _} <- lists:keysort(2, maps:values(Offs))].
+shaped_keys(Offs) ->
+    [K || {{?KEY_NAMED, _, _} = K, _} <- lists:keysort(2, maps:values(Offs))].
 
 %% gives a property that is already plain another value
 put_plainly(St, {?HANDLE_TAG, Id} = Holder, K, V) ->
@@ -51,18 +52,23 @@ put_plainly(St, {?HANDLE_TAG, Id} = Holder, K, V) ->
     end.
 
 %% the value an object holds as a writable, enumerable and configurable property
-plainly({?SSHAPEDOBJECT_TAG, _, _, Slots, Offs}, {?KEY_NAMED, KId, _} = K) ->
-    case Offs of
-        #{KId := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Slots, Off);
+plainly(Cell, {?KEY_NAMED, KId, _} = K) when ?IS_SHAPED(Cell) ->
+    case ?OFFSETS(Cell) of
+        #{KId := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Cell, Off);
         _ -> miss
     end;
-plainly({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Els, true}, {?KEY_INDEX, I})
+plainly({?SARRAY_TAG, Items, _}, {?KEY_INDEX, I}) ->
+    case arc_tree_array_ffi:get_or_hole(I, Items) of
+        ?ELEMS_HOLE -> miss;
+        V -> V
+    end;
+plainly({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, true}, {?KEY_INDEX, I})
   when I < Len, map_size(Props) =:= 0 ->
     case ?ELEM_AT(Els, I) of
         ?ELEMS_HOLE -> miss;
         V -> V
     end;
-plainly({?SOBJECT_TAG, Kind, _, Props, _, ?ELEMS_NONE, _}, K) when ?IS_PLAIN_KIND(Kind) ->
+plainly({?SOBJECT_TAG, Kind, _, Props, ?ELEMS_NONE, _}, K) when ?IS_PLAIN_KIND(Kind) ->
     case arc_rt_prop_map_ffi:get(Props, K) of
         {ok, {?DATAPROPERTY_TAG, V, true, true, true, _}} -> V;
         _ -> miss
@@ -501,7 +507,7 @@ p_first_item(R, Bin, P, In, Acc, Stack, Env, Made) ->
     p_value(R, Bin, P, item, [], [In, Acc | Stack], Env, Made).
 
 p_first_key(<<$}, R/binary>>, Bin, P, In, Acc, Stack, Env, Made) ->
-    Cell = {?SSHAPEDOBJECT_TAG, ?PLAIN_EMPTY_SHAPE, object_proto(element(1, Env)), {}, #{}},
+    Cell = {?PLAIN_EMPTY_HELD, object_proto(element(1, Env))},
     p_made(R, Bin, P + 1, In, Acc, Stack, Env, Made, Cell);
 p_first_key(<<C, R/binary>>, Bin, P, In, Acc, Stack, Env, Made) when ?WS(C) ->
     ?SKIP_SPACE(p_first_key);
@@ -556,10 +562,10 @@ p_next(_, _, _, _, _, _, _, _, _) -> parse_miss.
 %% the cell for an object with the keys of the last one in this text with the same last key
 known_cell({St, _, Shapes}, [Key | Acc], V) ->
     case Shapes of
-        #{Key := {Shape, Offs, Keys}} ->
+        #{Key := {Shape, Keys}} ->
             case known_values(Acc, Keys, [V]) of
                 miss -> miss;
-                Values -> shaped_cell(St, Shape, Offs, Values)
+                Values -> shaped_cell(St, Shape, Values)
             end;
         _ -> miss
     end.
@@ -571,9 +577,9 @@ known_values(_, _, _) -> miss.
 %% a text with few objects has nothing to gain from it
 -define(FEW_OBJECTS, 8).
 
-learnt({St, Seen, Shapes}, {?SSHAPEDOBJECT_TAG, Shape, _, _, Offs}, [Key | Acc], [Id | _])
-  when Id - element(?AGENT_NEXT_ID, St) >= ?FEW_OBJECTS ->
-    {St, Seen, Shapes#{Key => {Shape, Offs, other_keys(Acc)}}};
+learnt({St, Seen, Shapes}, Cell, [Key | Acc], [Id | _])
+  when ?IS_SHAPED(Cell), Id - element(?AGENT_NEXT_ID, St) >= ?FEW_OBJECTS ->
+    {St, Seen, Shapes#{Key => {?HELD_SHAPE(Cell), other_keys(Acc)}}};
 learnt(Env, _, _, _) -> Env.
 
 other_keys([_, Key | Acc]) -> [Key | other_keys(Acc)];
@@ -586,7 +592,7 @@ minus(N) -> -N.
 p_made(<<R/binary>>, Bin, P, In, Acc, Stack, Env, [Id | Cells], Cell) ->
     Made = [Id + 1, Cell | Cells],
     Env1 = case Cell of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _, _} when Len > 64 ->
+        {?SARRAY_TAG, {?VEC_TAG, Len, _, _, _, _}, _} when Len > 64 ->
             setelement(1, Env, arc_rt_store_ffi:weighed(element(1, Env), Len));
         _ -> Env
     end,
@@ -600,12 +606,8 @@ p_made(<<R/binary>>, Bin, P, In, Acc, Stack, Env, [Id | Cells], Cell) ->
 object_proto(St) -> ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)).
 
 array_cell(St, Items) ->
-    Els = case Items of
-        [] -> ?ELEMS_NONE;
-        _ -> {?ELEMS_DENSE, arc_tree_array_ffi:from_list(Items)}
-    end,
-    {?SOBJECT_TAG, {?ARRAYOBJ_TAG, length(Items)},
-     ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)), #{}, [], Els, true}.
+    {?SARRAY_TAG, arc_tree_array_ffi:from_list(Items),
+     ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St))}.
 
 %% the cell for an object of entries that were read some other way
 parsed_object(St, Entries) -> parsed_object(Entries, St, []).
@@ -629,7 +631,7 @@ object_cell(Env, Members) when length(Members) =< 2 * ?MAX_SHAPE_SLOTS ->
     %% as rt/obj.literal_shape files a list of keys
     Step = iolist_to_binary(Keys),
     case ?SHAPED_NEXT(?STORED(?STORE_SHAPES, St), 0, Step) of
-        {Shape, Offs} -> {shaped_cell(St, Shape, Offs, Values), Env};
+        {_, _} = Shape -> {shaped_cell(St, Shape, Values), Env};
         miss -> new_keys(erlang:crc32(Step), Env, Members, Values)
     end;
 object_cell(Env, Members) -> dict_cell(Env, Members).
@@ -643,8 +645,7 @@ new_keys(Sum, {St, Seen, Shapes} = Env, Members, Values) ->
     case Seen of
         #{Sum := true} ->
             case new_shape(St, Members) of
-                {Shape, Offs, St1} ->
-                    {shaped_cell(St1, Shape, Offs, Values), {St1, Seen, Shapes}};
+                {Shape, St1} -> {shaped_cell(St1, Shape, Values), {St1, Seen, Shapes}};
                 miss -> dict_cell({St, Seen#{Sum := false}, Shapes}, Members)
             end;
         #{Sum := false} -> dict_cell(Env, Members);
@@ -667,13 +668,12 @@ shape_keys([_, Text | Members], Acc, Ids) ->
     end;
 shape_keys([], Acc, _) -> Acc.
 
-shaped_cell(St, Shape, Offs, Values) ->
-    {?SSHAPEDOBJECT_TAG, Shape, object_proto(St), list_to_tuple(Values), Offs}.
+shaped_cell(St, Shape, Values) -> list_to_tuple([Shape, object_proto(St) | Values]).
 
 dict_cell({St, Seen, Shapes}, Members) when tuple_size(St) =:= ?AGENT_SIZE ->
     case plain_props(lists:reverse(Members), element(?AGENT_PROP_SEQ, St), []) of
         {plain_props, Props, Seq} ->
-            {{?SOBJECT_TAG, ?ORDINARY, object_proto(St), Props, [], ?ELEMS_NONE, true},
+            {{?SOBJECT_TAG, ?ORDINARY, object_proto(St), Props, ?ELEMS_NONE, true},
              {setelement(?AGENT_PROP_SEQ, St, Seq), Seen, Shapes}};
         props_miss -> miss
     end.

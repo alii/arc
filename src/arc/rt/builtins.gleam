@@ -55,7 +55,7 @@ import arc/rt/types.{
   GlobalN, HostFn, HostFnEntry, IntlN, IteratorN, JInt, JNan, JPosInf, JsOps,
   JsonN, KHandle, MapN, MathN, NumberConstructor, NumberN, NumberObj, ObjectN,
   PromiseN, PromiseRejectFn, PromiseResolveFn, ProxyN, Realm, ReflectN, RegExpN,
-  ReturnThis, SetN, Store, StringConstructor, StringKey, StringN, StringObj,
+  ReturnThis, SetN, Store, StringConstructor, StringN, StringObj,
   SymbolConstructor, SymbolN, TemporalN, Test262N, TypedArrayN, WeakN, WeakRefN,
   classify, mk_number, mk_object, mk_undefined, plain_object,
 }
@@ -360,6 +360,8 @@ pub fn seed_ops(st: Agent) -> Agent {
           interpreter_not_linked("construct_bytecode")
         },
         resume_frame: fn(_, _, _) { interpreter_not_linked("resume_frame") },
+        resume_async: fn(_, _, _, _, _) { None },
+        resume_turns: fn(st) { st },
       ),
     ),
   )
@@ -537,7 +539,6 @@ pub fn plain_answer(
       b_array.plain_includes(st, this, search)
     ArrayN(types.ArrayPrototypeIndexOf), [search] ->
       b_array.plain_index_of(st, this, search)
-    ArrayN(types.ArrayIsArray), [v] -> b_array.plain_is_array(st, v)
     TypedArrayN(types.TypedArrayGetLength), [] ->
       typed_array.plain_length(st, this)
     DateN(n), _ -> b_date.plain_answer(st, n, this)
@@ -795,7 +796,7 @@ fn own_data_prototype(st: Agent, ctor: JsVal) -> #(Option(Handle), Agent) {
   case rt_val.handle_of(ctor) {
     None -> #(None, st)
     Some(h) -> {
-      let #(prop, st) = rt_obj.own_property(st, h, StringKey(names.prototype))
+      let #(prop, st) = rt_obj.own_property(st, h, names.prototype)
       case prop {
         Some(DataProperty(value:, ..)) -> #(rt_val.handle_of(value), st)
         _ -> #(None, st)

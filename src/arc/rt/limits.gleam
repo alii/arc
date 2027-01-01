@@ -25,6 +25,9 @@ pub const max_shape_slots = 64
 // that come from data, which could go on for ever
 pub const shapes_to_spare = 4096
 
+// and nor do names, which a program mostly spells out but can make up as well
+pub const max_shapes = 16_384
+
 // bounds proto walks against trap loops
 pub const max_prototype_depth = 1000
 

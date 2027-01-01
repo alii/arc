@@ -105,9 +105,9 @@ plain_cell(Read, St, Cell) ->
     case Cell of
         {?SOBJECT_TAG, {?REGEXPOBJ_TAG, _, _, Compiled}, Proto,
          #{?KEY_ID(?LAST_INDEX_KEY) := {_, {?DATAPROPERTY_TAG, LastIndex, true, _, _, _}}} = Props,
-         Symbols, _, _}
+         _, _}
           when is_integer(LastIndex), LastIndex >= 0,
-               (Read =:= itself orelse map_size(Props) =:= 1 andalso Symbols =:= []) ->
+               (Read =:= itself orelse map_size(Props) =:= 1) ->
             case Read =:= itself orelse untouched(Read, St, Proto) of
                 true when Compiled =:= ?NOT_COMPILED -> unknown;
                 true -> {plain, Compiled, LastIndex};
@@ -124,7 +124,7 @@ untouched(Read, St, {?SOME, Proto}) ->
         {?BUILTINPAIR_TAG, {?HANDLE_TAG, Id} = Own, {?HANDLE_TAG, Constructor}}
           when Proto =:= Own ->
             case arena_get(Constructor, Cells) of
-                {?SOBJECT_TAG, ?REGEXP_CONSTRUCTOR(Seen, Symbols), _, _, _, _, _} ->
+                {?SOBJECT_TAG, ?REGEXP_CONSTRUCTOR(Seen, Symbols), _, _, _, _} ->
                     case arena_get(Id, Cells) of
                         Seen -> Symbols orelse Read =:= itself_and_prototype;
                         _ -> unknown
@@ -157,11 +157,11 @@ run(Want, St, Regexp, ?COMPILED_REGEXP(_, _, _, Global, Sticky, _) = Compiled, L
 
 %% a step of the iterator that matchAll gave, which Cell is, as iter_step gives it.
 %% iter_miss if it could run somebody's code
-next_match(St, _, {?SOBJECT_TAG, {?REGEXPSTRINGITERATOR_TAG, _, ?MATCHES_DONE}, _, _, _, _, _}) ->
+next_match(St, _, {?SOBJECT_TAG, {?REGEXPSTRINGITERATOR_TAG, _, ?MATCHES_DONE}, _, _, _, _}) ->
     {advanced, true, undefined, St};
 next_match(St, Id, {?SOBJECT_TAG, {?REGEXPSTRINGITERATOR_TAG, S, ?MATCH_FROM(Offset, Matcher)},
-                    _, _, _, _, _} = Cell) ->
-    {?SOBJECT_TAG, {?REGEXPOBJ_TAG, _, _, Compiled}, Proto, _, _, _, _} = Matcher,
+                    _, _, _, _} = Cell) ->
+    {?SOBJECT_TAG, {?REGEXPOBJ_TAG, _, _, Compiled}, Proto, _, _, _} = Matcher,
     case Compiled =/= ?NOT_COMPILED andalso untouched(itself_and_prototype, St, Proto) of
         true -> next_match(St, Id, Cell, S, Offset, Matcher, Compiled);
         unknown ->
@@ -239,10 +239,10 @@ moved(Cells, {?HANDLE_TAG, Id}, Next) ->
 with_last_index(
   {?SOBJECT_TAG, Kind, Proto,
    #{?KEY_ID(?LAST_INDEX_KEY) := {Text, {_, _, Writable, Enumerable, Configurable, Seq}}} = Props,
-   Symbols, Els, Extensible}, Next) ->
+   Els, Extensible}, Next) ->
     LastIndex = {?DATAPROPERTY_TAG, Next, Writable, Enumerable, Configurable, Seq},
     {?SOBJECT_TAG, Kind, Proto, Props#{?KEY_ID(?LAST_INDEX_KEY) := {Text, LastIndex}},
-     Symbols, Els, Extensible}.
+     Els, Extensible}.
 
 %% always, like v8, because leaving one out would leave stale statics
 matched(St, Cells, S, Match) when tuple_size(St) =:= ?AGENT_SIZE ->
@@ -300,7 +300,7 @@ exec_result(St, Values, Index, Subject, GroupsValue) ->
               ?KEY_ID(?INPUT_KEY) => ?NAMED_ENTRY(?INPUT_KEY, ?PLAIN_PROPERTY(Subject, 1)),
               ?KEY_ID(?GROUPS_KEY) => Groups},
     {?SOBJECT_TAG, {?ARRAYOBJ_TAG, length(Values)},
-     ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)), Props, [],
+     ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)), Props,
      {?ELEMS_DENSE, arc_tree_array_ffi:from_list(Values)}, true}.
 
 %% Subject is a js string and the spans are in bytes

@@ -9,7 +9,7 @@ makes(St, Pair) -> makes_in(element(?AGENT_CELLS, St), Pair).
 
 makes_in(Cells, {?BUILTINPAIR_TAG, {?HANDLE_TAG, P}, {?HANDLE_TAG, C}}) ->
     case arc_rt_arena_ffi:get(P, Cells) of
-        {?SOBJECT_TAG, _, _, #{?KEY_ID(?CONSTRUCTOR_KEY) := {_, Prop}}, _, _, _}
+        {?SOBJECT_TAG, _, _, #{?KEY_ID(?CONSTRUCTOR_KEY) := {_, Prop}}, _, _}
           when element(1, Prop) =:= ?DATAPROPERTY_TAG,
                element(2, element(?DATAPROPERTY_VALUE, Prop)) =:= C -> true;
         _ -> false
@@ -34,7 +34,7 @@ species_inherited(St, {?BUILTINPAIR_TAG, _, {?HANDLE_TAG, C}} = Pair) ->
 %% an object is one of the class and has no constructor of its own
 own_class(Cells, Id, {?BUILTINPAIR_TAG, Proto, _}) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, _, {?SOME, Proto}, Props, _, _, _} ->
+        {?SOBJECT_TAG, _, {?SOME, Proto}, Props, _, _} ->
             not is_map_key(?KEY_ID(?CONSTRUCTOR_KEY), Props);
         _ -> false
     end.
@@ -42,16 +42,14 @@ own_class(Cells, Id, {?BUILTINPAIR_TAG, Proto, _}) ->
 %% itself, none when the class doesn't say, or other
 species_of(Cells, C) ->
     case arc_rt_arena_ffi:get(C, Cells) of
-        {?SOBJECT_TAG, _, _, _, Syms, _, _} ->
-            case lists:keyfind(?SYMBOL_SPECIES, 1, Syms) of
-                {_, Prop} when element(1, Prop) =:= ?ACCESSORPROPERTY_TAG ->
-                    case returns_this(Cells, element(?ACCESSORPROPERTY_GET, Prop)) of
-                        true -> itself;
-                        false -> other
-                    end;
-                false -> none;
-                _ -> other
+        {?SOBJECT_TAG, _, _, #{?KEY_ID(?SYMBOL_SPECIES) := {_, Prop}}, _, _}
+          when element(1, Prop) =:= ?ACCESSORPROPERTY_TAG ->
+            case returns_this(Cells, element(?ACCESSORPROPERTY_GET, Prop)) of
+                true -> itself;
+                false -> other
             end;
+        {?SOBJECT_TAG, _, _, Props, _, _} when not is_map_key(?KEY_ID(?SYMBOL_SPECIES), Props) ->
+            none;
         _ -> other
     end.
 

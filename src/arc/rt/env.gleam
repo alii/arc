@@ -1,10 +1,10 @@
-import arc/bytecode/key.{named}
+import arc/bytecode/key.{type PropertyKey, named}
+import arc/bytecode/names
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type ObjectKey, AccessorProperty,
-  DataProperty, KHandle, KUndef, ProxyObj, SObject, StringKey, SymbolKey,
-  classify, mk_object, mk_undefined,
+  type Agent, type Handle, type JsVal, AccessorProperty, DataProperty, KHandle,
+  KUndef, ProxyObj, SObject, classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/option.{type Option, None, Some}
@@ -16,16 +16,15 @@ pub fn with_has_binding(
   name: String,
 ) -> #(Bool, Agent) {
   let recv = mk_object(obj)
-  let #(found, st) = rt_obj.has_prop(st, recv, StringKey(named(name)))
+  let #(found, st) = rt_obj.has_prop(st, recv, named(name))
   case found {
     False -> #(False, st)
     True -> {
       let #(unscopables, st) =
-        rt_obj.get_prop(st, recv, SymbolKey(types.symbol_unscopables))
+        rt_obj.get_prop(st, recv, names.symbol_unscopables)
       case classify(unscopables) {
         KHandle(_) -> {
-          let #(blocked, st) =
-            rt_obj.get_prop(st, unscopables, StringKey(named(name)))
+          let #(blocked, st) = rt_obj.get_prop(st, unscopables, named(name))
           #(!rt_val.to_boolean(blocked), st)
         }
         _ -> #(True, st)
@@ -42,7 +41,7 @@ pub fn with_get_binding_value(
   strict strict: Bool,
 ) -> #(JsVal, Agent) {
   let recv = mk_object(obj)
-  let key = StringKey(named(name))
+  let key = named(name)
   let #(still, st) = rt_obj.has_prop(st, recv, key)
   case still, strict {
     False, True -> rt_val.throw_reference_error(st, name <> " is not defined")
@@ -60,7 +59,7 @@ pub fn with_set_mutable_binding(
   strict strict: Bool,
 ) -> Agent {
   let recv = mk_object(obj)
-  let key = StringKey(named(name))
+  let key = named(name)
   let #(still, st) = rt_obj.has_prop(st, recv, key)
   let st = case still, strict {
     False, True -> rt_val.throw_reference_error(st, name <> " is not defined")
@@ -83,13 +82,13 @@ pub fn with_delete_binding(
   obj: Handle,
   name: String,
 ) -> #(Bool, Agent) {
-  rt_obj.delete_prop(st, obj, StringKey(named(name)))
+  rt_obj.delete_prop(st, obj, named(name))
 }
 
 /// a global whose object says it has no such property. If that is a proxy, a
 /// value it gives all the same counts: the globals of a context of node:vm have
 /// what its sandbox inherits, but `in` doesn't say so
-pub fn unlisted_global(st: Agent, key: ObjectKey) -> #(Option(JsVal), Agent) {
+pub fn unlisted_global(st: Agent, key: PropertyKey) -> #(Option(JsVal), Agent) {
   let global = st.realm.global_object
   case rt_store.cell_get(st, global) {
     SObject(kind: ProxyObj(..), ..) -> {
@@ -110,7 +109,7 @@ pub fn create_global_var_binding(
   deletable deletable: Bool,
 ) -> Agent {
   let global = st.realm.global_object
-  let key = StringKey(named(name))
+  let key = named(name)
   let #(own, st) = rt_obj.get_own_property(st, global, key)
   case own {
     Some(_) -> st
@@ -137,7 +136,7 @@ pub fn create_global_fn_binding(
   deletable deletable: Bool,
 ) -> Agent {
   let global = st.realm.global_object
-  let key = StringKey(named(name))
+  let key = named(name)
   let #(own, st) = rt_obj.get_own_property(st, global, key)
   let define = fn(st) {
     let #(_, st) =
@@ -174,7 +173,7 @@ fn not_definable(st: Agent, name: String) -> a {
 
 // §9.1.1.4.7 object record half
 pub fn delete_global_var(st: Agent, name: String) -> #(Bool, Agent) {
-  rt_obj.delete_prop(st, st.realm.global_object, StringKey(named(name)))
+  rt_obj.delete_prop(st, st.realm.global_object, named(name))
 }
 
 // §19.2.1.3 sloppy direct eval var scope, never escapes to js
@@ -183,14 +182,14 @@ pub fn new_eval_env(st: Agent) -> #(Handle, Agent) {
 }
 
 pub fn eval_env_lookup(st: Agent, env: Handle, name: String) -> Option(JsVal) {
-  case rt_obj.ordinary_own_property(st, env, StringKey(named(name))) {
+  case rt_obj.ordinary_own_property(st, env, named(name)) {
     Some(DataProperty(value:, ..)) -> Some(value)
     _ -> None
   }
 }
 
 pub fn eval_env_has(st: Agent, env: Handle, name: String) -> Bool {
-  option.is_some(rt_obj.ordinary_own_property(st, env, StringKey(named(name))))
+  option.is_some(rt_obj.ordinary_own_property(st, env, named(name)))
 }
 
 pub fn eval_env_set(
@@ -203,7 +202,7 @@ pub fn eval_env_set(
     rt_obj.define_own_data(
       st,
       env,
-      StringKey(named(name)),
+      named(name),
       value,
       writable: True,
       enumerable: True,

@@ -731,12 +731,10 @@ pub fn object_key_lit(pk: ast.PropertyName) -> Build(ir.Value) {
       }
     ast.NumberName(value: ast.InfiniteNumber, ..) -> wire_named("Infinity")
     ast.BigIntName(value: n, ..) -> wire_prop_key(key.index(n))
-    ast.PrivateName(name:, ..) -> wire_prop_key(key.private(name))
-    ast.ComputedName(..) ->
-      panic as "object_key_lit: ComputedName routes through host(to_property_key)"
+    ast.PrivateName(..) | ast.ComputedName(..) ->
+      panic as "object_key_lit: this key is only known at run time"
   }
-  use iv <- then(let_(inner))
-  make_tuple([ir.ConstAtom("string_key"), iv])
+  let_(inner)
 }
 
 fn wire_prop_key(k: key.PropertyKey) -> ir.Expr {
@@ -748,12 +746,8 @@ fn wire_prop_key(k: key.PropertyKey) -> ir.Expr {
         ir.ConstI64(id),
         ir.ConstBinary(bit_array.from_string(name)),
       ])
-    key.Private(id, text) ->
-      ir.TermOp(ir.MakeTuple, [
-        ir.ConstAtom("private"),
-        ir.ConstI64(id),
-        ir.ConstBinary(bit_array.from_string(text)),
-      ])
+    key.Private(..) | key.PrivateMethod(..) | key.Symbol(..) ->
+      panic as "wire_prop_key: no literal spells this key"
   }
 }
 

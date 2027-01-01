@@ -98,11 +98,11 @@ pub fn init(
 }
 
 const symbol_methods = [
-  #(types.symbol_match, RegExpSymbolMatch, "[Symbol.match]", 1),
-  #(types.symbol_match_all, RegExpSymbolMatchAll, "[Symbol.matchAll]", 1),
-  #(types.symbol_replace, RegExpSymbolReplace, "[Symbol.replace]", 2),
-  #(types.symbol_search, RegExpSymbolSearch, "[Symbol.search]", 1),
-  #(types.symbol_split, RegExpSymbolSplit, "[Symbol.split]", 2),
+  #(names.symbol_match, RegExpSymbolMatch, "[Symbol.match]", 1),
+  #(names.symbol_match_all, RegExpSymbolMatchAll, "[Symbol.matchAll]", 1),
+  #(names.symbol_replace, RegExpSymbolReplace, "[Symbol.replace]", 2),
+  #(names.symbol_search, RegExpSymbolSearch, "[Symbol.search]", 1),
+  #(names.symbol_split, RegExpSymbolSplit, "[Symbol.split]", 2),
 ]
 
 fn install_legacy_accessors(
@@ -272,7 +272,7 @@ pub fn is_regexp(st: Agent, val: JsVal) -> #(Bool, Agent) {
   case classify(val) {
     KHandle(_) if usual -> #(True, st)
     KHandle(_) -> {
-      let #(matcher, st) = rt_val.get_symbol(st, val, types.symbol_match)
+      let #(matcher, st) = rt_val.get_symbol(st, val, names.symbol_match)
       case classify(matcher) {
         KUndef -> #(is_regexp_object(st, val), st)
         _ -> #(rt_val.to_boolean(matcher), st)
@@ -407,7 +407,7 @@ fn untouched_proto(st: Agent) -> #(Option(UntouchedProto), Agent) {
 
 fn verify_untouched(st: Agent, cell: Cell) -> Option(UntouchedProto) {
   case cell {
-    SObject(props:, symbol_props:, ..) -> {
+    SObject(props:, ..) -> {
       let untouched =
         is_intrinsic(st, prop_map.get(props, names.exec), RegExpPrototypeExec)
         && intrinsic_getter(st, props, "flags", RegExpGetFlags)
@@ -418,7 +418,7 @@ fn verify_untouched(st: Agent, cell: Cell) -> Option(UntouchedProto) {
       let symbols =
         list.all(symbol_methods, fn(method) {
           let #(symbol, native, _, _) = method
-          is_intrinsic(st, list.key_find(symbol_props, symbol), native)
+          is_intrinsic(st, prop_map.get(props, symbol), native)
         })
       Some(UntouchedProto(cell:, symbols:))
     }
@@ -432,9 +432,14 @@ pub fn has_usual_methods(st: Agent, v: JsVal) -> #(Bool, Agent) {
   case classify(v) {
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
-        SObject(kind: RegExpObj(..), proto: Some(proto), symbol_props: [], ..)
+        SObject(kind: RegExpObj(..), proto: Some(proto), props:, ..)
           if proto == st.realm.regexp.prototype
-        -> usual_symbols(st)
+        ->
+          // its own symbols would be among the properties
+          case prop_map.size(props) {
+            1 -> usual_symbols(st)
+            _ -> #(False, st)
+          }
         _ -> #(False, st)
       }
     _ -> #(False, st)
@@ -904,9 +909,6 @@ fn by_name(
   values: List(JsVal),
 ) -> List(JsVal)
 
-@external(erlang, "erlang", "list_to_tuple")
-fn shape_slots(values: List(JsVal)) -> types.ShapeSlots
-
 /// the substrings some groups took
 @external(erlang, "arc_rt_regexp_ffi", "captures")
 pub fn captures(subject: JsVal, groups: List(#(Int, Int))) -> List(JsVal)
@@ -1241,17 +1243,14 @@ pub fn groups_object(
 fn named_values_object(
   st: Agent,
   names: List(#(PropertyKey, List(Int))),
-  shape: Option(#(Int, types.ShapeOffsets)),
+  shape: Option(types.HeldShape),
   values: List(JsVal),
 ) -> #(JsVal, Agent) {
   case shape {
-    Some(#(shape_id, offsets)) -> {
-      let slots = shape_slots(by_name(names, values))
+    Some(shape) -> {
+      let slots = rt_obj.shape_slots_from(by_name(names, values))
       let #(h, st) =
-        rt_store.cell_new(
-          st,
-          types.SShapedObject(shape_id:, proto: None, slots:, offsets:),
-        )
+        rt_store.cell_new(st, types.SShapedObject(shape:, proto: None, slots:))
       #(mk_object(h), st)
     }
     None -> {
@@ -1326,7 +1325,6 @@ fn alloc_array_with_props(
     kind: ArrayObj(list.length(values)),
     proto: array_proto,
     props: prop_map.from_list(props),
-    symbol_props: [],
     elements: elements.from_list(values),
     extensible: integrity.True,
   )
@@ -1490,7 +1488,7 @@ pub fn species_constructor(
   case classify(c) {
     KUndef -> #(mk_object(default_ctor), st)
     KHandle(_) -> {
-      let #(s, st) = rt_val.get_symbol(st, c, types.symbol_species)
+      let #(s, st) = rt_val.get_symbol(st, c, names.symbol_species)
       case classify(s) {
         KUndef | KNull -> #(mk_object(default_ctor), st)
         KHandle(_) -> #(s, st)

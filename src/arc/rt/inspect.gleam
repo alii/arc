@@ -1,5 +1,8 @@
-import arc/bytecode/key.{type PropertyKey, Index, Named, Private, named}
+import arc/bytecode/key.{
+  type PropertyKey, Index, Named, Private, PrivateMethod, Symbol, named,
+}
 import arc/bytecode/names
+import arc/bytecode/symbol
 import arc/internal/ordered_entries
 import arc/rt/buffer
 import arc/rt/elements
@@ -55,8 +58,7 @@ fn inspect_at_depth(
     KBool(False) -> "false"
     KNum(n) -> rt_val.jsnum_to_string(n)
     KStr(s) -> "'" <> escape_string(s) <> "'"
-    KSym(id) ->
-      "Symbol(" <> option.unwrap(types.symbol_description(id), "") <> ")"
+    KSym(id) -> "Symbol(" <> option.unwrap(symbol.description(id), "") <> ")"
     KBig(n) -> int.to_string(n) <> "n"
     KTdz -> "<uninitialized>"
     KHandle(h) ->
@@ -83,13 +85,11 @@ fn inspect_object(
   visited: Set(Handle),
 ) -> String {
   case rt_obj.as_sobject(rt_store.cell_get(st, h)) {
-    SObject(kind:, props:, elements:, symbol_props:, ..) ->
+    SObject(kind:, props:, elements:, ..) ->
       case kind {
         ArrayObj(length:) -> inspect_array(st, elements, length, depth, visited)
         CompiledFn(..) | BytecodeFn(..) | NativeFn(..) | BoundFn(..) -> {
-          let name = case
-            rt_obj.ordinary_own_property(st, h, types.StringKey(names.name))
-          {
+          let name = case rt_obj.ordinary_own_property(st, h, names.name) {
             Some(DataProperty(value:, ..)) ->
               case classify(value) {
                 KStr(n) -> n
@@ -184,7 +184,7 @@ fn inspect_object(
         types.ShadowRealmObj(..) -> "ShadowRealm {}"
         Ordinary | types.GlobalObj | types.WatchedObj | HostObj(_) -> {
           let body = inspect_plain_object(st, props, depth, visited)
-          case list.key_find(symbol_props, types.symbol_to_string_tag) {
+          case prop_map.get(props, names.symbol_to_string_tag) {
             Ok(DataProperty(value:, ..)) ->
               case classify(value) {
                 KStr(t) -> "Object [" <> t <> "] " <> body
@@ -267,7 +267,7 @@ fn inspect_plain_object(
         list.take(visible, max_items)
         |> list.map(fn(pair) {
           let #(pk, val) = pair
-          key.display_text(pk)
+          key.to_text(pk)
           <> ": "
           <> inspect_at_depth(st, val, depth + 1, visited)
         })
@@ -295,6 +295,7 @@ fn ordered_property_pairs(
       case key {
         Index(i) -> #([#(i, prop), ..idx], named)
         Named(..) | Private(..) -> #(idx, [#(key, prop), ..named])
+        Symbol(..) | PrivateMethod(..) -> acc
       }
     })
   let idx =

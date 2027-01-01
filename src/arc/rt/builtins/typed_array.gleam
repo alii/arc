@@ -22,10 +22,10 @@ import arc/rt/types.{
   type TypedArrayNative, type TypedArrays, ArrayBufferObj, ArrayIterEntries,
   ArrayIterKeys, ArrayIterValues, ArrayIterator, ArrayObj, BigKind, Bytes,
   JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, KNull, KUndef, NativeFn,
-  NumKind, SObject, StringKey, SymbolKey, TypedArrayConstructor, TypedArrayFrom,
-  TypedArrayGetBuffer, TypedArrayGetByteLength, TypedArrayGetByteOffset,
-  TypedArrayGetLength, TypedArrayGetToStringTag, TypedArrayIntrinsicConstructor,
-  TypedArrayN, TypedArrayObj, TypedArrayOf, TypedArrayPrototypeAt,
+  NumKind, SObject, TypedArrayConstructor, TypedArrayFrom, TypedArrayGetBuffer,
+  TypedArrayGetByteLength, TypedArrayGetByteOffset, TypedArrayGetLength,
+  TypedArrayGetToStringTag, TypedArrayIntrinsicConstructor, TypedArrayN,
+  TypedArrayObj, TypedArrayOf, TypedArrayPrototypeAt,
   TypedArrayPrototypeCopyWithin, TypedArrayPrototypeEntries,
   TypedArrayPrototypeEvery, TypedArrayPrototypeFill, TypedArrayPrototypeFilter,
   TypedArrayPrototypeFind, TypedArrayPrototypeFindIndex,
@@ -42,8 +42,7 @@ import arc/rt/types.{
   Uint8ArrayPrototypeSetFromBase64, Uint8ArrayPrototypeSetFromHex,
   Uint8ArrayPrototypeToBase64, Uint8ArrayPrototypeToHex, Uint8Kind,
   all_typed_array_kinds, classify, mk_bool, mk_int, mk_object, mk_string,
-  mk_undefined, symbol_iterator, symbol_species, symbol_to_string_tag,
-  typed_array_name,
+  mk_undefined, typed_array_name,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -87,7 +86,7 @@ pub fn init(
   let #(values_prop, st) = rt_store.builtin_property(st, mk_object(values_h))
   // tostring is the same object as array.prototype.tostring
   let #(array_to_string, st) =
-    rt_obj.get_prop(st, mk_object(array.prototype), StringKey(names.to_string))
+    rt_obj.get_prop(st, mk_object(array.prototype), names.to_string)
   let #(to_string_prop, st) = rt_store.builtin_property(st, array_to_string)
   let #(methods, st) =
     common.alloc_methods(st, function_proto, [
@@ -145,7 +144,12 @@ pub fn init(
     )
   let #(iter_prop, st) = common.restamp(st, values_prop)
   let st =
-    common.add_symbol_property(st, ta.prototype, symbol_iterator, iter_prop)
+    common.add_symbol_property(
+      st,
+      ta.prototype,
+      names.symbol_iterator,
+      iter_prop,
+    )
   let #(tag_get, st) =
     common.alloc_rooted_native_fn(
       st,
@@ -157,7 +161,12 @@ pub fn init(
   let #(tag_prop, st) =
     common.accessor_property(st, get: mk_object(tag_get), set: None)
   let st =
-    common.add_symbol_property(st, ta.prototype, symbol_to_string_tag, tag_prop)
+    common.add_symbol_property(
+      st,
+      ta.prototype,
+      names.symbol_to_string_tag,
+      tag_prop,
+    )
   let st = common.add_species_accessor(st, function_proto, ta.constructor)
   let #(by_kind, st) =
     list.fold(all_typed_array_kinds, #(dict.new(), st), fn(acc, kind) {
@@ -385,7 +394,7 @@ fn from_each(
   mapping: Option(JsVal),
   this_arg: JsVal,
 ) -> #(JsVal, Agent) {
-  let #(iter_fn, st) = rt_obj.get_prop(st, source, SymbolKey(symbol_iterator))
+  let #(iter_fn, st) = rt_obj.get_prop(st, source, names.symbol_iterator)
   case rt_val.is_callable(st, iter_fn) {
     True -> {
       let #(values, st) = iterated(st, source, iter_fn)
@@ -511,7 +520,7 @@ fn fill_target_from_array_like(
   case k >= len {
     True -> #(target, st)
     False -> {
-      let #(v, st) = rt_obj.get_prop(st, source, StringKey(Index(k)))
+      let #(v, st) = rt_obj.get_prop(st, source, Index(k))
       let st = map_and_store(st, target, target_h, v, k, mapping, this_arg)
       fill_target_from_array_like(
         st,
@@ -851,7 +860,7 @@ fn from_object_each(
   obj_val: JsVal,
   obj_h: Handle,
 ) -> #(Handle, Agent) {
-  let #(iter_fn, st) = rt_obj.get_prop(st, obj_val, SymbolKey(symbol_iterator))
+  let #(iter_fn, st) = rt_obj.get_prop(st, obj_val, names.symbol_iterator)
   case rt_val.is_callable(st, iter_fn) {
     True -> {
       let #(values, st) = iterated(st, obj_val, iter_fn)
@@ -897,7 +906,7 @@ fn store_array_like(
   case k >= len {
     True -> st
     False -> {
-      let #(v, st) = rt_obj.get_prop(st, obj_val, StringKey(Index(k)))
+      let #(v, st) = rt_obj.get_prop(st, obj_val, Index(k))
       let st = set_index(st, fresh.ta, fresh.value, k, v)
       store_array_like(st, fresh, obj_val, k + 1, len)
     }
@@ -1390,7 +1399,7 @@ fn set_from_array_like_loop(
   case k >= src_len {
     True -> st
     False -> {
-      let #(v, st) = rt_obj.get_prop(st, src, StringKey(Index(k)))
+      let #(v, st) = rt_obj.get_prop(st, src, Index(k))
       let st = set_index(st, view.ta, mk_object(view.ta), offset + k, v)
       set_from_array_like_loop(st, view, offset, src, k + 1, src_len)
     }
@@ -1709,7 +1718,7 @@ fn set_index(
   v: JsVal,
 ) -> Agent {
   let #(_, st) =
-    rt_obj.set_prop_with_receiver(st, target_h, StringKey(Index(k)), v, target)
+    rt_obj.set_prop_with_receiver(st, target_h, Index(k), v, target)
   st
 }
 
@@ -2287,7 +2296,7 @@ fn proto_to_locale_string_loop(
         ..acc
       ])
     False -> {
-      let #(m, st) = rt_obj.get_prop(st, el, StringKey(names.to_locale_string))
+      let #(m, st) = rt_obj.get_prop(st, el, names.to_locale_string)
       let #(res, st) = rt_call.call(st, m, el, [locales_v, options_v])
       let #(s, st) = rt_val.to_string(st, res)
       proto_to_locale_string_loop(st, view, k + 1, locales_v, options_v, [
@@ -2305,11 +2314,11 @@ fn species_ctor_for(
   kind: TypedArrayKind,
 ) -> #(Option(JsVal), Agent) {
   let default_ctor = typed_array_pair(st, kind).constructor
-  let #(ctor, st) = rt_obj.get_prop(st, exemplar, StringKey(names.constructor))
+  let #(ctor, st) = rt_obj.get_prop(st, exemplar, names.constructor)
   case classify(ctor) {
     KUndef -> #(None, st)
     KHandle(_) -> {
-      let #(species, st) = rt_obj.get_prop(st, ctor, SymbolKey(symbol_species))
+      let #(species, st) = rt_obj.get_prop(st, ctor, names.symbol_species)
       case classify(species) {
         KNull | KUndef -> #(None, st)
         KHandle(species_h) ->

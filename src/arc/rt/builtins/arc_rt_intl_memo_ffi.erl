@@ -1,10 +1,11 @@
 -module(arc_rt_intl_memo_ffi).
 -export([plain_slots/2]).
 
+%% the slots are the whole cell, which starts with its shape and its prototype
 plain_slots(Slots, MaxText) ->
-    Values = tuple_to_list(Slots),
+    [Shape, Proto | Values] = tuple_to_list(Slots),
     case lists:all(fun(V) -> plain(V, MaxText) end, Values) of
-        true -> {some, list_to_tuple([own(V) || V <- Values])};
+        true -> {some, list_to_tuple([Shape, Proto | [own(V) || V <- Values]])};
         false -> none
     end.
 

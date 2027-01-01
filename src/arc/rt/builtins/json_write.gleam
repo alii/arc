@@ -16,8 +16,8 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, BigIntObj, BooleanObj, KBig, KHandle,
   KNum, KStr, KSym, KTdz, KUndef, NumberObj, Ordinary, RawJsonObj, SObject,
-  SShapedObject, StringKey, StringObj, classify, mk_bool, mk_built_string,
-  mk_null, mk_number, mk_object, mk_string, mk_undefined,
+  SShapedObject, StringObj, classify, mk_bool, mk_built_string, mk_null,
+  mk_number, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -472,7 +472,7 @@ fn collect_property_list(
   case k >= len {
     True -> #(list.reverse(acc), st)
     False -> {
-      let #(v, st) = rt_obj.get_prop(st, mk_object(h), StringKey(key.index(k)))
+      let #(v, st) = rt_obj.get_prop(st, mk_object(h), key.index(k))
       let #(item, st) = replacer_item(st, v)
       case item {
         Some(s) ->
@@ -622,7 +622,7 @@ fn inherited_data(
 ) -> Option(JsVal) {
   use h <- option.then(from)
   case
-    rt_obj.ordinary_own_property(st, h, StringKey(named(name))),
+    rt_obj.ordinary_own_property(st, h, named(name)),
     rt_obj.as_sobject(rt_store.cell_get(st, h))
   {
     Some(types.DataProperty(value:, ..)), _ -> Some(value)

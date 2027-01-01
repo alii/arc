@@ -10,8 +10,8 @@ import arc/rt/obj as rt_obj
 import arc/rt/realm as rt_realm
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, HostJob, KHandle, KStr, KUndef, StringKey,
-  classify, mk_object, mk_string, mk_undefined,
+  type Agent, type Handle, type JsVal, HostJob, KHandle, KStr, KUndef, classify,
+  mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -232,8 +232,7 @@ fn import_attributes(
   case classify(options) {
     KUndef -> #([], st)
     KHandle(_) -> {
-      let #(attributes_obj, st) =
-        rt_obj.get_prop(st, options, StringKey(names.with))
+      let #(attributes_obj, st) = rt_obj.get_prop(st, options, names.with)
       case classify(attributes_obj) {
         KUndef -> #([], st)
         KHandle(h) -> {

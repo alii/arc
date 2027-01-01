@@ -7,7 +7,7 @@ import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, ArrayObj, KHandle, KNull, KUndef,
-  ProxyObj, SObject, StringKey, classify,
+  ProxyObj, SObject, classify,
 }
 import arc/rt/val as rt_val
 import gleam/int
@@ -17,7 +17,7 @@ import gleam/list
 pub fn get_index(st: Agent, this: JsVal, idx: Int) -> #(JsVal, Agent) {
   case elements.own_element(st, this, idx) {
     elements.Hit(v) -> #(v, st)
-    elements.Miss -> rt_obj.get_prop(st, this, StringKey(key.index(idx)))
+    elements.Miss -> rt_obj.get_prop(st, this, key.index(idx))
   }
 }
 
@@ -45,7 +45,7 @@ pub fn is_array_handle(st: Agent, h: Handle) -> Bool {
 
 // §7.3.18 lengthofarraylike
 pub fn length_of_array_like(st: Agent, obj: JsVal) -> #(Int, Agent) {
-  let #(len_v, st) = rt_obj.get_prop(st, obj, StringKey(names.length))
+  let #(len_v, st) = rt_obj.get_prop(st, obj, names.length)
   rt_val.to_length(st, len_v)
 }
 

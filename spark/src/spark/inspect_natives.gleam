@@ -93,9 +93,8 @@ fn only_indices(ctx: Context(host), value: JsVal) -> Bool {
   let cell =
     rt_val.handle_of(value) |> option.map(rt_store.cell_get(ctx.agent, _))
   case cell {
-    Some(SObject(kind: TypedArrayObj(..), props:, symbol_props: [], ..))
-    | Some(SObject(kind: ArrayObj(..), props:, symbol_props: [], ..)) ->
-      prop_map.is_empty(props)
+    Some(SObject(kind: TypedArrayObj(..), props:, ..))
+    | Some(SObject(kind: ArrayObj(..), props:, ..)) -> prop_map.is_empty(props)
     _ -> False
   }
 }

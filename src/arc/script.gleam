@@ -15,7 +15,7 @@ import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type UnitOrigin, AccessorProperty, Agent,
-  DataProperty, Store, StringKey,
+  DataProperty, Store,
 }
 import arc/rt/val as rt_val
 import gleam/int
@@ -93,7 +93,7 @@ fn clash(st: Agent, script: Script) -> #(Option(String), Agent) {
     Ok(name) -> #(Some(name), st)
     Error(Nil) -> {
       use #(found, st), name <- list.fold(script.lexical, #(None, st))
-      let key = StringKey(key.canonical(name))
+      let key = key.canonical(name)
       let #(own, st) = rt_obj.get_own_property(st, st.realm.global_object, key)
       case own {
         Some(DataProperty(configurable: False, ..))

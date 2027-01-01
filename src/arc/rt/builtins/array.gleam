@@ -36,10 +36,8 @@ import arc/rt/types.{
   ArrayPrototypeToSorted, ArrayPrototypeToSpliced, ArrayPrototypeToString,
   ArrayPrototypeUnshift, ArrayPrototypeValues, ArrayPrototypeWith, DataProperty,
   JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr, KUndef,
-  ObjectPrototypeToString, Ordinary, ParsedDesc, ProxyObj, SObject, StringKey,
-  StringObj, SymbolKey, classify, mk_bool, mk_int, mk_object, mk_string,
-  mk_undefined, plain_object, symbol_is_concat_spreadable, symbol_iterator,
-  symbol_species, symbol_unscopables,
+  ObjectPrototypeToString, Ordinary, ParsedDesc, ProxyObj, SObject, StringObj,
+  classify, mk_bool, mk_int, mk_object, mk_string, mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -141,7 +139,12 @@ pub fn init(
     list.find(proto_methods, fn(entry) { entry.0 == "values" })
   let #(values_prop, st) = rt_store.builtin_property(st, values_fn)
   let st =
-    common.add_symbol_property(st, bt.prototype, symbol_iterator, values_prop)
+    common.add_symbol_property(
+      st,
+      bt.prototype,
+      names.symbol_iterator,
+      values_prop,
+    )
   let unscopable_names = [
     "at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast",
     "findLastIndex", "flat", "flatMap", "includes", "keys", "toReversed",
@@ -167,7 +170,7 @@ pub fn init(
     common.add_symbol_property(
       st,
       bt.prototype,
-      symbol_unscopables,
+      names.symbol_unscopables,
       DataProperty(
         value: mk_object(unscopables_h),
         writable: False,
@@ -298,7 +301,6 @@ pub fn alloc_array(
         kind: ArrayObj(length),
         proto: Some(array_proto),
         props: prop_map.new(),
-        symbol_props: [],
         elements:,
         extensible: integrity.True,
       ),
@@ -422,14 +424,14 @@ fn guard_safe_length(
 }
 
 fn generic_set(st: Agent, h: Handle, pk: PropertyKey, val: JsVal) -> Agent {
-  let #(ok, st) = rt_obj.set_prop(st, mk_object(h), StringKey(pk), val)
+  let #(ok, st) = rt_obj.set_prop(st, mk_object(h), pk, val)
   case ok {
     True -> st
     False ->
       rt_val.throw_type_error(
         st,
         "Cannot assign to read only property '"
-          <> key.display_text(pk)
+          <> key.to_text(pk)
           <> "' of object",
       )
   }
@@ -444,13 +446,13 @@ pub fn generic_set_length(st: Agent, h: Handle, len: Int) -> Agent {
 }
 
 fn generic_delete(st: Agent, h: Handle, pk: PropertyKey) -> Agent {
-  let #(ok, st) = rt_obj.delete_prop(st, h, StringKey(pk))
+  let #(ok, st) = rt_obj.delete_prop(st, h, pk)
   case ok {
     True -> st
     False ->
       rt_val.throw_type_error(
         st,
-        "Cannot delete property '" <> key.display_text(pk) <> "' of object",
+        "Cannot delete property '" <> key.to_text(pk) <> "' of object",
       )
   }
 }
@@ -460,11 +462,11 @@ fn generic_delete_index(st: Agent, h: Handle, idx: Int) -> Agent {
 }
 
 fn generic_has_op(st: Agent, h: Handle, idx: Int) -> #(Bool, Agent) {
-  rt_obj.has_prop(st, mk_object(h), StringKey(key.index(idx)))
+  rt_obj.has_prop(st, mk_object(h), key.index(idx))
 }
 
 fn generic_get(st: Agent, h: Handle, idx: Int) -> #(JsVal, Agent) {
-  rt_obj.get_prop(st, mk_object(h), StringKey(key.index(idx)))
+  rt_obj.get_prop(st, mk_object(h), key.index(idx))
 }
 
 pub fn get_index_if_present(
@@ -506,7 +508,7 @@ fn inherited_index(
   this: JsVal,
   idx: Int,
 ) -> #(Option(JsVal), Agent) {
-  let key = StringKey(key.index(idx))
+  let key = key.index(idx)
   let #(has, st) = rt_obj.has_prop(st, mk_object(proto), key)
   case has {
     False -> #(None, st)
@@ -522,7 +524,7 @@ fn generic_index_if_present(
   this: JsVal,
   idx: Int,
 ) -> #(Option(JsVal), Agent) {
-  let #(has, st) = rt_obj.has_prop(st, this, StringKey(key.index(idx)))
+  let #(has, st) = rt_obj.has_prop(st, this, key.index(idx))
   case has {
     False -> #(None, st)
     True -> {
@@ -578,7 +580,6 @@ pub fn with_plain_elements(
       elements: els,
       proto:,
       extensible: integrity.True,
-      ..,
     ) as cell -> {
       let length_writable = case prop_map.get(props, names.length) {
         Ok(DataProperty(writable:, ..)) -> writable
@@ -620,7 +621,6 @@ fn push_dense(
       elements: els,
       proto:,
       extensible: integrity.True,
-      ..,
     ) -> {
       let arg_count = list.length(args)
       let length_writable = case prop_map.get(props, names.length) {
@@ -672,7 +672,7 @@ pub fn hole_is_inherited(
     Some(proto_h) ->
       case rt_store.cell_get(st, proto_h) {
         SObject(kind: ProxyObj(..), ..) -> #(True, st)
-        _ -> rt_obj.has_prop(st, mk_object(proto_h), StringKey(key.index(idx)))
+        _ -> rt_obj.has_prop(st, mk_object(proto_h), key.index(idx))
       }
   }
 }
@@ -1367,7 +1367,7 @@ fn is_concat_spreadable(st: Agent, item: JsVal) -> #(Bool, Agent) {
   case classify(item) {
     KHandle(_) -> {
       let #(flag, st) =
-        rt_obj.get_prop(st, item, SymbolKey(symbol_is_concat_spreadable))
+        rt_obj.get_prop(st, item, names.symbol_is_concat_spreadable)
       case classify(flag) {
         KUndef -> #(rt_abstract_ops.is_array(st, item), st)
         _ -> #(rt_val.to_boolean(flag), st)
@@ -1418,8 +1418,7 @@ fn species_general(
       case rt_abstract_ops.is_array(st, original) {
         False -> #(None, st)
         True -> {
-          let #(ctor, st) =
-            rt_obj.get_prop(st, original, StringKey(names.constructor))
+          let #(ctor, st) = rt_obj.get_prop(st, original, names.constructor)
           // other realm %Array% gives undefined, species never read
           let ctor = case classify(ctor) {
             KHandle(ctor_h) ->
@@ -1432,7 +1431,7 @@ fn species_general(
           let #(ctor, st) = case classify(ctor) {
             KHandle(_) -> {
               let #(species, st) =
-                rt_obj.get_prop(st, ctor, SymbolKey(symbol_species))
+                rt_obj.get_prop(st, ctor, names.symbol_species)
               case classify(species) {
                 KNull -> #(mk_undefined(), st)
                 _ -> #(species, st)
@@ -1530,8 +1529,7 @@ pub fn write_species_element(
       enumerable: Some(True),
       configurable: Some(True),
     )
-  let #(ok, st) =
-    rt_obj.define_own_prop(st, target, StringKey(key.index(idx)), desc)
+  let #(ok, st) = rt_obj.define_own_prop(st, target, key.index(idx), desc)
   case ok {
     True -> st
     False ->
@@ -1693,19 +1691,6 @@ pub fn plain_index_of(st: Agent, this: JsVal, search: JsVal) -> Option(JsVal) {
     Match(i) -> Some(mk_int(i))
     Absent -> Some(mk_int(-1))
     HoleAt(_) -> None
-  }
-}
-
-/// isArray of anything but a proxy, which may be revoked
-pub fn plain_is_array(st: Agent, v: JsVal) -> Option(JsVal) {
-  case classify(v) {
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: ArrayObj(_), ..) -> Some(mk_bool(True))
-        SObject(kind: types.ProxyObj(..), ..) -> None
-        _ -> Some(mk_bool(False))
-      }
-    _ -> Some(mk_bool(False))
   }
 }
 
@@ -2848,7 +2833,7 @@ fn collect_elements_descending(
 
 fn array_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   use array, h, st <- require_object(st, this)
-  let #(func, st) = rt_obj.get_prop(st, mk_object(h), StringKey(names.join))
+  let #(func, st) = rt_obj.get_prop(st, mk_object(h), names.join)
   case rt_val.is_callable(st, func) {
     True -> rt_call.call(st, func, array, [])
     False -> b_object.dispatch(st, ObjectPrototypeToString, array, [])
@@ -2902,8 +2887,7 @@ fn array_to_locale_string_loop(
             ["", ..acc],
           )
         _ -> {
-          let #(method, st) =
-            rt_obj.get_prop(st, elem, StringKey(names.to_locale_string))
+          let #(method, st) = rt_obj.get_prop(st, elem, names.to_locale_string)
           use method <- helpers.require_callable(st, method, fn() {
             not_a_function(st, method)
           })
