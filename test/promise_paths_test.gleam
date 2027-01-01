@@ -87,3 +87,16 @@ pub fn await_asks_a_promise_for_its_constructor_test() {
     )
     == "'1, 2, 3, 4, 5, 1 3, broken, 4, again broken'"
 }
+
+pub fn async_generator_return_awaits_test() {
+  assert logged(
+      "async function* value() { yield 1; return Promise.resolve(2); }
+  async function* error() { try { return Promise.reject(3); } catch (e) { log('caught', e); return 4; } finally { log('finally'); } }
+  (async () => {
+    const it = value();
+    log((await it.next()).value, (await it.next()).value);
+    log((await error().next()).value);
+  })();",
+    )
+    == "'1 2, caught 3, finally, 4'"
+}

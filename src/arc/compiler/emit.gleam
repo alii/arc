@@ -103,6 +103,7 @@ type Emitter {
     pending_label: Option(String),
     strict: Bool,
     is_async: Bool,
+    is_generator: Bool,
     is_arrow: Bool,
     references_arguments: Bool,
     // false while arguments only appears as f.apply(t, arguments)
@@ -892,6 +893,7 @@ fn new_emitter(tree: scope.ScopeTree, fn_id: ScopeId) -> Emitter {
     pending_label: None,
     strict: False,
     is_async: False,
+    is_generator: False,
     is_arrow: False,
     references_arguments: False,
     arguments_escape: False,
@@ -2700,6 +2702,7 @@ fn compile_function_now(
       next_label: parent.next_label,
       strict: child_strict,
       is_async:,
+      is_generator:,
       is_arrow:,
       code_kind:,
       field_init:,
@@ -3021,7 +3024,13 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
 
     ast.ReturnStatement(arg) -> {
       use e <- result.try(case arg {
-        Some(expr) -> emit_expr(e, expr)
+        Some(expr) -> {
+          use e <- result.map(emit_expr(e, expr))
+          case e.is_async && e.is_generator {
+            True -> emit_op(e, opcode.Await)
+            False -> e
+          }
+        }
         None -> Ok(push_const(e, mk_undefined()))
       })
       let e =
