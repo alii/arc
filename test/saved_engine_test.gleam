@@ -1,4 +1,5 @@
 import arc/engine.{type Engine, Returned}
+import arc/host_hooks
 import arc/rt/gc as rt_gc
 import arc/rt/snapshot.{IncompatibleSnapshot}
 import gleam/bit_array
@@ -161,12 +162,27 @@ pub fn a_loaded_engine_grows_and_collects_test() {
   assert seen == "'1,2,31,2,3'"
 }
 
-pub fn an_engine_saved_over_other_builtins_is_refused_test() {
-  let assert <<"arc-engine":utf8, version:32, print:128, rest:bits>> =
-    saved(started("var n = 1; n"))
-  let other = <<"arc-engine":utf8, version:32, { print + 1 }:128, rest:bits>>
-  let result: Result(Engine(Nil), _) = engine.deserialize(other)
-  assert result == Error(IncompatibleSnapshot)
+pub fn an_engine_saved_by_another_build_is_refused_test() {
+  let eng = started("var n = 1; n")
+  let assert Ok(with_builtins) = engine.serialize_with_builtins(eng)
+  let hooks = host_hooks.default()
+  assert refused(engine.deserialize(from_another_build(saved(eng))))
+  assert refused(engine.deserialize_with_builtins(
+    from_another_build(with_builtins),
+    hooks,
+  ))
+  // nor does either load as the other
+  assert refused(engine.deserialize(with_builtins))
+  assert refused(engine.deserialize_with_builtins(saved(eng), hooks))
+}
+
+fn from_another_build(image: BitArray) -> BitArray {
+  let assert <<"arc-engine":utf8, print:128, rest:bits>> = image
+  <<"arc-engine":utf8, { print + 1 }:128, rest:bits>>
+}
+
+fn refused(loaded: Result(Engine(Nil), snapshot.DeserializeError)) -> Bool {
+  loaded == Error(IncompatibleSnapshot)
 }
 
 @external(erlang, "rt_helpers_ffi", "in_another_process")

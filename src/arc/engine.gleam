@@ -490,7 +490,8 @@ pub fn call_with(
   settle(engine, completion, st, drain)
 }
 
-/// leaves out host fns, hooks and host modules
+/// leaves out host fns, hooks and host modules. Only the very same build of arc
+/// loads it again
 pub fn serialize(
   engine: Engine(host),
 ) -> Result(BitArray, snapshot.SnapshotError) {
@@ -521,9 +522,7 @@ pub fn serialize_with_builtins(
   snapshot.serialize_with_builtins(engine.agent)
 }
 
-/// Loads what `serialize_with_builtins` saved. Nothing here can tell whether
-/// the builtins have changed since, so only load what the very same build of
-/// arc saved
+/// loads what `serialize_with_builtins` saved
 pub fn deserialize_with_builtins(
   data: BitArray,
   hooks: host_hooks.HostHooks,

@@ -17,9 +17,6 @@ import gleam/option.{None}
 import gleam/result
 import gleam/set.{type Set}
 
-// bump on any change to the image or runtime records
-pub const abi_version = 34
-
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
   SnapshotContainsHostJob
@@ -28,7 +25,7 @@ pub type SnapshotError {
 
 pub type DeserializeError {
   MalformedBinary
-  /// another version of arc saved it, or one whose builtins were not the same
+  /// another build of arc saved it, or one whose builtins were not the same
   IncompatibleSnapshot
 }
 
@@ -61,14 +58,12 @@ type Parts(cells) =
 
 @external(erlang, "arc_rt_snapshot_ffi", "encode")
 fn encode(
-  version: Int,
   start: Parts(Arena(Cell)),
   saved: Parts(List(#(Int, Cell))),
 ) -> BitArray
 
 @external(erlang, "arc_rt_snapshot_ffi", "decode")
 fn decode(
-  version: Int,
   start: Parts(Arena(Cell)),
   data: BitArray,
 ) -> Result(Parts(Arena(Cell)), DeserializeError)
@@ -99,7 +94,7 @@ fn apart_from(start: Agent, st: Agent) -> Result(BitArray, SnapshotError) {
   })
   use Nil <- result.try(check_cells(cells))
   use Nil <- result.map(check_jobs(image.microtasks))
-  encode(abi_version, parts(start), #(cells, st.next_id, st.store.shapes, image))
+  encode(parts(start), #(cells, st.next_id, st.store.shapes, image))
 }
 
 fn parts(st: Agent) -> Parts(Arena(Cell)) {
@@ -206,7 +201,7 @@ pub fn deserialize_with_builtins(
 }
 
 fn onto(start: Agent, data: BitArray) -> Result(Agent, DeserializeError) {
-  use restored <- result.map(decode(abi_version, parts(start), data))
+  use restored <- result.map(decode(parts(start), data))
   restore(start, restored)
 }
 

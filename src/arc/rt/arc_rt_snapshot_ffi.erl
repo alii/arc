@@ -1,12 +1,13 @@
 %% a saved engine is what sets it apart from the one every engine starts as, so
-%% it only loads next to the very same start, which the fingerprint sees to.
+%% it only loads next to the very same start and the very same build of arc, which
+%% the fingerprint sees to.
 %% erlang's own format writes a term out again wherever it is pointed at, so what
 %% many cells share goes in once here: a function's code, its ops, and the
 %% offsets of a shape. It is in several parts, as reading one leaves much behind
 %% that can go before the next
 %% we don't pass [safe], so only decode bytes this library produced
 -module(arc_rt_snapshot_ffi).
--export([encode/3, decode/3]).
+-export([encode/2, decode/2]).
 
 -include("arc_rt_layout.hrl").
 
@@ -18,7 +19,7 @@
 
 %% Start and Image are {Cells, NextId, Shapes, Rest}, Start's cells an arena and
 %% the image's the ones that differ, as {Id, Cell}
-encode(Version, Start, {Cells, NextId, Shapes, Rest}) when is_integer(Version) ->
+encode(Start, {Cells, NextId, Shapes, Rest}) ->
     {StartCells, StartNext, StartShapes, StartRest} = Start,
     {Packed, {Places, Values, _, Templates}} =
         lists:mapfoldl(
@@ -32,7 +33,7 @@ encode(Version, Start, {Cells, NextId, Shapes, Rest}) when is_integer(Version) -
     Blocks = blocks(lists:reverse(Templates)),
     Parts = [{?TERM_TAG, in_order(Keys), Ops, in_order(Values), length(Blocks)}
              | Blocks] ++ [{Packed, NextId, changes(Shapes, StartShapes), changes(Rest, StartRest)}],
-    iolist_to_binary([?TAG, <<Version:32>>, fingerprint(Start) | [part(Part) || Part <- Parts]]).
+    iolist_to_binary([?TAG, fingerprint(Start) | [part(Part) || Part <- Parts]]).
 
 blocks([]) -> [];
 blocks(Templates) ->
@@ -47,15 +48,15 @@ read_part(<<Size:32, Bytes:Size/binary, More/binary>>) -> {binary_to_term(Bytes)
 read_part(_) -> error(badarg).
 
 %% error atoms mirror snapshot.DeserializeError constructors
-decode(Version, Start, <<?TAG, Version:32, Print:16/binary, Bytes/binary>>) ->
+decode(Start, <<?TAG, Print:16/binary, Bytes/binary>>) ->
     try fingerprint(Start) =:= Print andalso unpack(Start, Bytes) of
         false -> {error, incompatible_snapshot};
         Parts -> {ok, Parts}
     catch
         error:badarg -> {error, incompatible_snapshot}
     end;
-decode(_, _, <<?TAG, _/binary>>) -> {error, incompatible_snapshot};
-decode(_, _, _) -> {error, malformed_binary}.
+decode(_, <<?TAG, _/binary>>) -> {error, incompatible_snapshot};
+decode(_, _) -> {error, malformed_binary}.
 
 unpack({StartCells, StartNext, StartShapes, StartRest}, Bytes) ->
     {Code, Last} = unpack_code(read_part(Bytes)),
@@ -71,12 +72,54 @@ unpack({StartCells, StartNext, StartShapes, StartRest}, Bytes) ->
         end, {StartCells, #{}}, Packed),
     {Cells, NextId, Shapes1, with_changes(StartRest, Rest)}.
 
-%% of everything in an engine that has run nothing. One without builtins has
-%% nothing that could differ
-fingerprint({_, 0, _, _}) -> <<0:128>>;
+%% of everything in an engine that has run nothing, and of arc. One without
+%% builtins has nothing of its own that could differ
+fingerprint({_, 0, _, _}) -> build();
 fingerprint(Start) ->
     arc_rt_store_ffi:once_for_start(
-        ?MODULE, fun() -> erlang:md5(term_to_binary(Start, [deterministic])) end).
+        ?MODULE, fun() -> erlang:md5([build(), term_to_binary(Start, [deterministic])]) end).
+
+%% what tells this build of arc from any other: the code of all its modules. Any
+%% of them may have a say in what an engine is made of or in what that means
+build() ->
+    {Modules, Waiting} = case persistent_term:get(?MODULE, none) of
+        none -> modules();
+        Known -> Known
+    end,
+    erlang:md5([case erlang:module_loaded(M) of
+                    false when is_map_key(M, Waiting) -> map_get(M, Waiting);
+                    _ -> M:module_info(md5)
+                end || M <- Modules]).
+
+%% the names of arc's modules, and what those have that aren't loaded. Many never
+%% are, and loading them for this would keep them all in memory, so it comes from
+%% their files. They are read in a process of its own, whose end frees them
+modules() ->
+    {Reader, Ref} = spawn_monitor(fun() -> exit({modules, read_modules()}) end),
+    receive
+        {'DOWN', Ref, process, Reader, {modules, Modules}} ->
+            persistent_term:put(?MODULE, Modules),
+            Modules;
+        {'DOWN', Ref, process, Reader, Reason} -> error(Reason)
+    end.
+
+%% one that only erlang's loader can read, out of an archive, gets loaded after all
+read_modules() ->
+    Folder = filename:dirname(code:where_is_file(?MODULE_STRING ".beam")),
+    {ok, Files} = erl_prim_loader:list_dir(Folder),
+    Modules = [list_to_atom(filename:basename(File, ".beam"))
+               || File <- lists:sort(Files), filename:extension(File) =:= ".beam"],
+    Waiting = [{M, filename:join(Folder, atom_to_list(M) ++ ".beam")}
+               || M <- Modules, not erlang:module_loaded(M)],
+    {Modules, #{M => Md5 || {M, File} <- Waiting, {ok, Md5} <- [md5_of(File)]}}.
+
+md5_of(File) ->
+    %% so that only one file is in memory at a time
+    erlang:garbage_collect(),
+    maybe
+        {ok, Code} ?= file:read_file(File, [raw]),
+        {ok, code:module_md5(Code)}
+    end.
 
 %% how to make New from Old, naming only the parts that differ
 changes(Same, Same) -> same;
