@@ -6,7 +6,7 @@ import arc/internal/temporal_calendar
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers.{first_arg_or_undefined}
 import arc/rt/builtins/intl_casing
-import arc/rt/builtins/intl_collate.{collator_compare}
+import arc/rt/builtins/intl_collate.{collator_compare, default_compare}
 import arc/rt/builtins/intl_date_time
 import arc/rt/builtins/intl_format.{
   PartElement, PartLiteral, PartMonth, PartTimeZoneName, PartYear,
@@ -1401,19 +1401,6 @@ fn resolve_nu_locale(
     )
   let locale = build_resolved_locale(data_locale, [#("nu", nu_from_ext, nu)])
   #(nu, locale, st)
-}
-
-// what collator_state makes of no locales and no options
-fn default_collator() -> CollatorState {
-  CollatorState(
-    locale: intl_locale.default_locale(),
-    usage: UsageSort,
-    sensitivity: SensVariant,
-    ignore_punctuation: False,
-    collation: "default",
-    numeric: False,
-    case_first: CaseFirstFalse,
-  )
 }
 
 fn collator_state(
@@ -4140,11 +4127,13 @@ fn host_locale_compare(
   })
   let #(s, st) = rt_val.to_string(st, this)
   let #(that, st) = rt_val.to_string(st, that_v)
-  let #(c, st) = case classify(locales), classify(options) {
-    KUndef, KUndef -> #(default_collator(), st)
-    _, _ -> collator_state(st, locales, options)
+  case classify(locales), classify(options) {
+    KUndef, KUndef -> #(mk_int(default_compare(s, that)), st)
+    _, _ -> {
+      let #(c, st) = collator_state(st, locales, options)
+      #(mk_int(collator_compare(c, s, that)), st)
+    }
   }
-  #(mk_int(collator_compare(c, s, that)), st)
 }
 
 fn host_locale_case(
