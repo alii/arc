@@ -16,6 +16,7 @@ import gleam/string
 import spark.{
   type Runtime, DuplicateBuiltin, Finished, MissingDependency, Waiting, WakeIn,
 }
+import spark/acorn
 import spark/assertion
 import spark/async_hooks
 import spark/blob
@@ -74,6 +75,7 @@ import spark/punycode
 import spark/querystring
 import spark/readline
 import spark/readline_promises
+import spark/repl
 import spark/serdes
 import spark/stream
 import spark/string_decoder
@@ -156,6 +158,8 @@ fn builtins() -> List(Builtin(Nil)) {
     stream.consumers_builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
+    acorn.builtin(),
+    repl.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
     blob.builtin(),
@@ -1151,6 +1155,124 @@ pub fn a_program_lives_and_ends_like_node_test() {
     ]
 }
 
+pub fn rejections_handled_late_match_node_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+globalThis.out = [];
+process.on('uncaughtException', (e) => out.push('uncaught ' + e.message));
+process.on('unhandledRejection', (e) => { out.push('unhandled ' + e.message); if (e.message === 'b') throw new Error('from unhandled'); });
+process.on('rejectionHandled', (p) => { out.push('handled ' + (p === late)); throw new Error('from handled'); });
+const late = Promise.reject(new Error('a'));
+setTimeout(() => { late.catch(() => out.push('caught')); out.push('listening'); }, 1);
+setTimeout(() => { Promise.reject(new Error('b')); }, 5);
+setTimeout(() => {
+  const soon = Promise.reject(new Error('c'));
+  Promise.resolve().then(() => process.nextTick(() => { out.push('tick'); soon.catch(() => out.push('soon enough')); }));
+  setImmediate(() => out.push('immediate'));
+}, 10);
+      ",
+    )
+    |> run_to_end
+  assert out_lines(rt)
+    == [
+      "unhandled a",
+      "listening",
+      "caught",
+      "handled true",
+      "uncaught from handled",
+      "unhandled b",
+      "uncaught from unhandled",
+      "tick",
+      "soon enough",
+      "immediate",
+    ]
+}
+
+pub fn a_program_can_write_its_own_stack_traces_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+globalThis.out = [];
+const note = (name, run) => { try { out.push(name + ' ' + run()); } catch (e) { out.push(name + ' ' + e); } };
+function outer() { return inner(); }
+function inner() { const held = {}; Error.captureStackTrace(held, inner); return [held.stack, new Error('here')]; }
+Error.prepareStackTrace = (error, calls) => calls.slice(0, 2);
+const top = (function top() { const r = new Error('x').stack; return r; })();
+note('calls', () => [Array.isArray(top), top.length, top[0].getFunctionName(), typeof top[0].getLineNumber(), top[0].getFileName() === __filename]);
+note('kinds', () => [top[0].isNative(), top[0].isEval(), top[0].isConstructor(), top[0].isAsync(), top[0].getEvalOrigin()]);
+note('asked', () => { let n = 0; Error.prepareStackTrace = () => ++n; const e = new Error('y'); return [n, e.stack, e.stack, n]; });
+note('error', () => { Error.prepareStackTrace = (e, calls) => e.name + ':' + e.message; const e = new TypeError('z'); e.message = 'changed'; return e.stack; });
+note('throws', () => { Error.prepareStackTrace = () => { throw new RangeError('no'); }; return new Error('q').stack; });
+Error.prepareStackTrace = undefined;
+note('plain', () => new Error('p').stack.split('\\n')[0]);
+note('left out', () => { const held = {}; function a() { const r = b(); return r; } function b() { Error.captureStackTrace(held, b); return held.stack; } return a().split('\\n')[1].trim().split(' ').slice(0, 2).join(' '); });
+note('sites', () => { function mine() { const s = require('util').getCallSites(2); return s; } const s = mine(); return [s.length, s[0].functionName, Object.keys(s[0]).join()]; });
+      ",
+    )
+    |> run_to_end
+  assert out_lines(rt)
+    == [
+      "calls true,2,top,number,true",
+      "kinds false,false,false,false,",
+      "asked 0,1,1,1",
+      "error TypeError:changed",
+      "throws RangeError: no",
+      "plain Error: p",
+      "left out at a",
+      "sites 2,mine,functionName,scriptId,scriptName,lineNumber,columnNumber,column",
+    ]
+}
+
+pub fn repl_matches_node_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+globalThis.out = [];
+const { PassThrough } = require('stream');
+const repl = require('repl');
+const input = new PassThrough(); const output = new PassThrough();
+let text = ''; output.on('data', (d) => { text += d; });
+const server = repl.start({ input, output, prompt: '> ', terminal: false, useGlobal: false });
+server.context.given = 7;
+server.defineCommand('hi', { help: 'says hi', action(name) { this.output.write(`hi ${name}\\n`); this.displayPrompt(); } });
+server.on('exit', () => { out.push(...text.split('\\n'), 'exit'); });
+const lines = ['1 + 1', 'given * 6', 'const a = { b: [1, 2] }', 'a', '_.b.length', 'function f() {', 'return 3', '}', 'f()', 'throw new Error(\"no\")', '_error.message', 'let x = 1;', 'x', 'await Promise.resolve(4)', 'nope', '.hi you', 'fs.constants.R_OK', '1 +', '.break', '\"done\"', '.exit'];
+const next = () => { if (lines.length) { input.write(lines.shift() + '\\n'); setTimeout(next, 5); } };
+next();
+server.complete('given.toF', (e, [found, part]) => out.push([e, found.join(), part].join(' ')));
+server.complete('proc', (e, [found, part]) => out.push([e, found.join(), part].join(' ')));
+      ",
+    )
+    |> run_to_end
+  assert out_lines(rt)
+    == [
+      " given.toFixed given.toF",
+      " process proc",
+      "> 2",
+      "> 42",
+      "> undefined",
+      "> { b: [ 1, 2 ] }",
+      "> 2",
+      "> | | undefined",
+      "> 3",
+      "> Uncaught Error: no",
+      "> 'no'",
+      "> undefined",
+      "> 1",
+      "> 4",
+      "> Uncaught ReferenceError: nope is not defined",
+      "> hi you",
+      "> 4",
+      "> | > 'done'",
+      "> ",
+      "exit",
+    ]
+}
+
 pub fn an_error_nobody_caught_ends_the_program_test() {
   let assert Ok(rt) =
     spark.start(
@@ -1482,6 +1604,17 @@ pub fn ticks_run_before_promise_jobs_like_node_test() {
       ",
     )
   assert out(rt) == "'sync,t112,t3,t4,p1,p3,p2,t2'"
+}
+
+pub fn timers_run_while_something_waits_for_shared_memory_test() {
+  let rt =
+    run_to_end(run_commonjs(
+      node_runtime(),
+      "const cell = new Int32Array(new SharedArrayBuffer(4));
+      Atomics.waitAsync(cell, 0, 0).value.then((how) => out.push(how));
+      setTimeout(() => { out.push('timer'); Atomics.notify(cell, 0); }, 1);",
+    ))
+  assert out_lines(rt) == ["timer", "ok"]
 }
 
 pub fn ticks_run_between_timers_test() {
@@ -3853,6 +3986,23 @@ for (const [kind, group] of groups) globalThis.out.push(kind + \" \" + group.cou
 });
 
 "
+
+pub fn only_strict_equality_sees_symbols_on_arrays_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const assert = require('assert');
+      const marked = Object.assign(['a', 1], { [Symbol('mark')]: 1 });
+      const told = (name, ...args) => {
+        try { assert[name](...args); return 'same'; } catch (error) { return error.code; }
+      };
+      out.push(told('deepEqual', ['a', 1], ['a', 1]), told('deepEqual', marked, ['a', 1]));
+      out.push(told('deepStrictEqual', marked, ['a', 1]));
+      ",
+    )
+  assert out_lines(rt) == ["same", "same", "ERR_ASSERTION"]
+}
 
 // runs 300 generated values through util.inspect with generated options and
 // 100 generated pairs through isDeepStrictEqual, then the rest of util's api

@@ -438,6 +438,7 @@ const fsConstants = {
 
 const ALL_PROPERTIES = 0;
 const ONLY_ENUMERABLE = 2;
+const SKIP_SYMBOLS = 16;
 
 const bindings = {
   __proto__: null,
@@ -485,6 +486,7 @@ const bindings = {
       kRejected: 2,
       ALL_PROPERTIES,
       ONLY_ENUMERABLE,
+      SKIP_SYMBOLS,
       kExiting: 0,
       kExitCode: 1,
       kHasExitCode: 2,
@@ -493,11 +495,13 @@ const bindings = {
       kCloneable: 2,
     },
     getOwnNonIndexProperties(object, filter) {
+      const onlyEnumerable = (filter & ONLY_ENUMERABLE) !== 0;
       if (onlyIndices(object)) {
-        return filter === ONLY_ENUMERABLE || !Array.isArray(object) ? [] : ["length"];
+        return onlyEnumerable || !Array.isArray(object) ? [] : ["length"];
       }
-      const keys = Reflect.ownKeys(object).filter((key) => !isArrayIndex(key));
-      if (filter !== ONLY_ENUMERABLE) return keys;
+      let keys = Reflect.ownKeys(object).filter((key) => !isArrayIndex(key));
+      if ((filter & SKIP_SYMBOLS) !== 0) keys = keys.filter((key) => typeof key === "string");
+      if (!onlyEnumerable) return keys;
       return keys.filter((key) =>
         Object.prototype.propertyIsEnumerable.call(object, key),
       );
@@ -522,19 +526,16 @@ const bindings = {
       const caller = internalBinding("util").getCallSites(3)[2];
       return caller && [caller.lineNumber, caller.column, caller.scriptName];
     },
-    // this engine doesn't say how far into its line a call is
     getCallSites(count) {
-      const lines = new Error().stack.split("\n").slice(2);
+      // ours comes first
+      const places = native.callSites(count === Infinity ? 2 ** 31 : count + 1);
       const sites = [];
-      for (const line of lines) {
-        const [, functionName = "", scriptName, lineNumber = "0"] =
-          /^    at (?:(.*) \()?(.*?)(?::(\d+))?\)?$/.exec(line) ?? [];
-        if (scriptName === undefined || sites.length === count) break;
+      for (let i = 3; i < places.length; i += 3) {
         sites.push({
-          functionName,
+          functionName: places[i],
           scriptId: "0",
-          scriptName,
-          lineNumber: Number(lineNumber),
+          scriptName: places[i + 1],
+          lineNumber: places[i + 2],
           columnNumber: 1,
           column: 1,
         });
@@ -909,6 +910,7 @@ const holders = new Map(
       "internal/priority_queue",
     ],
     "node:url": ["internal/url"],
+    "node:vm": ["vm", "internal/vm", "internal/vm/module"],
     "node:util": [
       "util", "internal/assert/myers_diff", "internal/mime",
       "internal/util/comparisons", "internal/util/debounce",
@@ -923,6 +925,15 @@ const holders = new Map(
     "node:zlib": ["zlib"],
     "spark:blob": ["blob", "internal/blob", "internal/file"],
     "spark:dom_events": ["internal/abort_controller", "internal/event_target"],
+    "spark:acorn": [
+      "internal/deps/acorn/acorn-walk/dist/walk",
+      "internal/deps/acorn/acorn/dist/acorn",
+    ],
+    "node:repl": [
+      "internal/repl", "internal/repl/await", "internal/repl/completion",
+      "internal/repl/highlight", "internal/repl/utils", "internal/util/inspector",
+      "repl",
+    ],
   }).flatMap(([holder, ids]) => ids.map((id) => [id, holder])),
 );
 
@@ -1201,6 +1212,7 @@ const optionAliases = {
   "-C": "--conditions",
   "-c": "--check",
   "-e": "--eval",
+  "-i": "--interactive",
   "-p": "--print",
   "-r": "--require",
   "-v": "--version",
@@ -1393,6 +1405,16 @@ const files = {
 
     function ErrorPrepareStackTrace(error, trace) {
       return internalPrepareStackTrace(error, trace);
+    }
+
+    // whether the callback above ends in defaultPrepareStackTrace. `initial` is
+    // what Error.prepareStackTrace is at first
+    function isPreparedByDefault(globalThis, error, initial) {
+      const ofProgram = (prepare) => typeof prepare === 'function' && prepare !== initial;
+      return internalPrepareStackTrace === defaultPrepareStackTrace &&
+        !overrideStackTrace.has(error) &&
+        !ofProgram(globalThis.Error?.prepareStackTrace) &&
+        !ofProgram(MainContextError.prepareStackTrace);
     }
 
     const aggregateTwoErrors = (innerError, outerError) => {
@@ -1636,21 +1658,6 @@ const files = {
       return HideStackFramesError;
     }
 
-    // arc writes a stack's first line when the error is made, which is before it
-    // has its code and its message
-    function headStack(error) {
-      const { stack } = error;
-      if (typeof stack !== 'string') return;
-      const frames = stack.indexOf('\n    at ');
-      Object.defineProperty(error, 'stack', {
-        __proto__: null,
-        value: `${error.name} [${error.code}]: ${error.message}${frames === -1 ? '' : stack.slice(frames)}`,
-        enumerable: false,
-        writable: true,
-        configurable: true,
-      });
-    }
-
     function makeNodeErrorWithCode(Base, key) {
       const msg = messages.get(key);
       const expectedLength = typeof msg !== 'string' ? -1 : getExpectedArgumentLength(msg);
@@ -1667,7 +1674,6 @@ const files = {
                   `match the required ones (${expectedLength}).`,
               );
               super(msg);
-              headStack(this);
             }
 
             get ['constructor']() {
@@ -1697,7 +1703,6 @@ const files = {
                 writable: true,
                 configurable: true,
               });
-              headStack(this);
             }
 
             get ['constructor']() {
@@ -1728,7 +1733,6 @@ const files = {
 
               args.unshift(msg);
               super(Reflect.apply(lazyInternalUtilInspect().format, null, args));
-              headStack(this);
             }
 
             get ['constructor']() {
@@ -1753,12 +1757,7 @@ const files = {
         try {
           return Reflect.apply(fn, this, args);
         } catch (error) {
-          if (Error.stackTraceLimit) {
-            const ofNode = error !== null && typeof error === 'object' && kIsNodeError in error;
-            if (ofNode) delete error.stack;
-            Error.captureStackTrace(error, wrappedFn);
-            if (ofNode) headStack(error);
-          }
+          Error.stackTraceLimit && Error.captureStackTrace(error, wrappedFn);
           throw error;
         }
       }
@@ -2200,6 +2199,7 @@ const files = {
       setInternalPrepareStackTrace,
       overrideStackTrace,
       prepareStackTraceCallback,
+      isPreparedByDefault,
       ErrorPrepareStackTrace,
       setArrowMessage,
       SystemError,
@@ -8898,6 +8898,127 @@ function within(require, specifier) {
     return loadAnywhere(name);
   };
 }
+
+// a call as v8 shows it to Error.prepareStackTrace. How far into its line it is,
+// what it was called on and whose it is aren't known
+class CallSite {
+  #name;
+  #place;
+  #line;
+  #isModule;
+  constructor(name, place, line, isModule) {
+    this.#name = name;
+    this.#place = place;
+    this.#line = line;
+    this.#isModule = isModule;
+  }
+  getColumnNumber() {
+    return 1;
+  }
+  getEnclosingColumnNumber() {
+    return 1;
+  }
+  getEnclosingLineNumber() {
+    return this.#line;
+  }
+  getEvalOrigin() {
+    return undefined;
+  }
+  getFileName() {
+    return this.#place;
+  }
+  getFunction() {
+    return undefined;
+  }
+  getFunctionName() {
+    return this.#name === "" ? null : this.#name;
+  }
+  getLineNumber() {
+    return this.#line;
+  }
+  getMethodName() {
+    return null;
+  }
+  getPosition() {
+    return 0;
+  }
+  getPromiseIndex() {
+    return null;
+  }
+  getScriptNameOrSourceURL() {
+    return this.#place;
+  }
+  getScriptHash() {
+    return "";
+  }
+  getThis() {
+    return undefined;
+  }
+  getTypeName() {
+    return "Object";
+  }
+  isAsync() {
+    return false;
+  }
+  isConstructor() {
+    return false;
+  }
+  isEval() {
+    return false;
+  }
+  isNative() {
+    return false;
+  }
+  isPromiseAll() {
+    return false;
+  }
+  isToplevel() {
+    return !this.#isModule;
+  }
+  toString() {
+    return describeCall(this.#name, this.#place, this.#line, this.#isModule);
+  }
+}
+
+function describeCall(name, place, line, isModule) {
+  const where = line === 0 ? place : `${place}:${line}`;
+  if (isModule) return `Object.<anonymous> (${where})`;
+  return name === "" ? where : `${name} (${where})`;
+}
+
+function ErrorPrepareStackTrace(error, calls) {
+  return load("internal/errors").ErrorPrepareStackTrace(error, calls);
+}
+Object.defineProperty(Error, "prepareStackTrace", {
+  __proto__: null,
+  configurable: true,
+  writable: true,
+  value: ErrorPrepareStackTrace,
+});
+
+// makes the `stack` of an error when it's first read
+native.writeStacksWith((global, error, places) => {
+  const { defaultPrepareStackTrace, isPreparedByDefault, prepareStackTraceCallback } =
+    load("internal/errors");
+  // nearly always nobody gets to see the calls themselves
+  const isPlain = isPreparedByDefault(global, error, ErrorPrepareStackTrace);
+  const calls = [];
+  for (let i = 0; i < places.length; i += 3) {
+    const name = places[i];
+    const place = places[i + 1];
+    const line = places[i + 2];
+    // the code of a commonjs module has no name, and its loader calls it
+    const isModule = name === "" && places[i + 4] === "node:module" && place !== "node:module";
+    calls.push(
+      isPlain
+        ? describeCall(name, place, line, isModule)
+        : new CallSite(name, place, line, isModule),
+    );
+  }
+  return isPlain
+    ? defaultPrepareStackTrace(error, calls)
+    : prepareStackTraceCallback(global, error, calls);
+});
 
 function addBinding(name, make) {
   madeBindings.delete(name);

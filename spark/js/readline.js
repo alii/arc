@@ -1862,7 +1862,7 @@ const load = internal.port(require, {
             offset += this.tabSize - (offset % this.tabSize);
             continue;
           }
-          const width = getStringWidth(char, false );
+          const width = char >= ' ' && char <= '~' ? 1 : getStringWidth(char, false);
           if (width === 0 || width === 1) {
             offset += width;
           } else {
@@ -2382,7 +2382,7 @@ const load = internal.port(require, {
       Symbol,
     } = primordials;
 
-    const kUTF16SurrogateThreshold = 0x10000;
+    const kUTF16SurrogateThreshold = Infinity;
     const kEscape = '\x1b';
     const kSubstringSearch = Symbol('kSubstringSearch');
 

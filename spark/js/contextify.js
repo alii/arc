@@ -1,7 +1,9 @@
 "use strict";
 
 // node's native side of node:vm: scripts that are compiled once, and contexts.
-// A context is a realm whose globals are the properties of an object outside it
+// A context is a realm whose globals are the properties of an object outside it.
+// Nothing here iterates over arrays, as the repl goes on when what was typed
+// into it took Array.prototype[Symbol.iterator] away
 
 const internal = require("spark:internal");
 const wraps = require("spark:module_wrap");
@@ -70,9 +72,13 @@ function globalOver(sandbox, inner) {
       keep(key, Reflect.getOwnPropertyDescriptor(sandbox, key)) ??
       Reflect.getOwnPropertyDescriptor(inner, key),
     ownKeys() {
-      const keys = new Set([...Reflect.ownKeys(inner), ...Reflect.ownKeys(sandbox)]);
-      // where an object of its own would have them
-      const all = Object.fromEntries([...keys].map((key) => [key, undefined]));
+      // in the order that an object of its own would have them
+      const all = { __proto__: null };
+      const add = (key) => {
+        all[key] = undefined;
+      };
+      Reflect.ownKeys(inner).forEach(add);
+      Reflect.ownKeys(sandbox).forEach(add);
       return Reflect.ownKeys(all);
     },
   });
@@ -85,7 +91,9 @@ let made = 0;
 
 // `sandbox` is a symbol for a context whose globals nothing outside stands for
 function makeContext(sandbox, _name, _origin, _strings, _wasm, ownJobs, id) {
-  const [realm, inner] = native.newRealm();
+  const both = native.newRealm();
+  const realm = both[0];
+  const inner = both[1];
   made++;
   let known = inner;
   if (typeof sandbox === "object") {
@@ -162,7 +170,9 @@ class ContextifyScript {
   // the line that made an error, if that was here
   #place(error) {
     if (typeof error?.stack !== "string") return undefined;
-    const [, name, line] = /\n {4}at (?:.* \()?(.*):(\d+)\)?/.exec(error.stack) ?? [];
+    const found = /\n {4}at (?:.* \()?(.*):(\d+)\)?/.exec(error.stack);
+    const name = found?.[1];
+    const line = found?.[2];
     if (name !== this.#name) return undefined;
     return `${name}:${line}\n${this.#source.split("\n")[line - this.#firstLine]}\n`;
   }
@@ -189,7 +199,7 @@ function compileFunction(
     wraps.decorate(wraps.placed(error, name, source, "script", lineOffset));
     throw error;
   }
-  const compiled = make(...extensions);
+  const compiled = Reflect.apply(make, undefined, extensions);
   wraps.setId(compiled, id);
   const result = {
     __proto__: null,
@@ -231,7 +241,8 @@ module.exports = {
       execution: { DEFAULT: 0, EAGER: 1 },
     },
   },
-  startSigintWatchdog() {},
+  // there's no way to stop code that runs without a pause
+  startSigintWatchdog: () => true,
   stopSigintWatchdog: () => false,
   watchdogHasPendingSigint: () => false,
 };

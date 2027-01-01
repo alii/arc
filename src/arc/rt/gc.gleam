@@ -15,16 +15,17 @@ import arc/rt/types.{
   Dense, DisposableStackObj, ErrorObj, FinalizationRegistryObj, GatherReason,
   GatherValue, GeneratorObj, Handle, Handler, HeldForJob, HostObj, IcCall,
   IcGlobal, IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
-  IteratorHelperObj, KHandle, Kept, MapIterator, MapObj, ModuleNamespace,
-  NativeFn, NoElements, NothingHeld, NumberObj, Ordinary, PromiseFulfilled,
-  PromiseObj, PromisePending, PromiseReaction, PromiseRejected, ProxyObj,
-  RawJsonObj, RegExpObj, RegExpStringIterator, Registration, ResumeCompiled,
-  ResumeFrame, SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather,
-  SGenerator, SObject, SShapedObject, SetIterator, SetObj, Sparse, Store,
-  StringIterator, StringObj, SymbolObj, TemporalObj, ThrowerPassThrough,
-  TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
-  WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
-  job_queue_push, job_queue_to_list,
+  IteratorHelperObj, KHandle, Kept, ListenedLate, MapIterator, MapObj,
+  ModuleNamespace, NativeFn, NoElements, NoStack, NothingHeld, NumberObj,
+  Ordinary, PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction,
+  PromiseRejected, ProxyObj, RawJsonObj, RegExpObj, RegExpStringIterator,
+  Registration, Rejection, ResumeCompiled, ResumeFrame, SAsyncContext, SAsyncGen,
+  SBox, SDisposeCapability, SGather, SGenerator, SObject, SShapedObject,
+  SetIterator, SetObj, Sparse, Stack, Store, StringIterator, StringObj,
+  SymbolObj, TemporalObj, ThrowerPassThrough, TypedArrayObj, WeakMapObj,
+  WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey, WrapForValidIteratorObj,
+  Written, classify, job_queue_aged, job_queue_fresh, job_queue_push,
+  job_queue_to_list,
 }
 import gleam/bit_array
 import gleam/bool
@@ -103,6 +104,7 @@ fn roots_with(
       host_fns:,
       realms:,
       import_hook:,
+      stack_hook:,
       waiters:,
       tz_zones: _,
       date_formatters: _,
@@ -117,7 +119,10 @@ fn roots_with(
   let acc = push_refs(async_context_mapping, set.to_list(pinned_roots))
   let acc =
     list.fold(unhandled_rejections, acc, fn(acc, rejection) {
-      push_refs(rejection.context, [rejection.promise, ..acc])
+      case rejection {
+        Rejection(promise:, context:) -> push_refs(context, [promise, ..acc])
+        ListenedLate(promise:) -> [promise, ..acc]
+      }
     })
   let acc = case held_for_job {
     NothingHeld -> acc
@@ -128,6 +133,7 @@ fn roots_with(
   let acc = push_refs(jobs(microtasks), acc)
   let acc = push_refs(dict.values(host_fns), acc)
   let acc = push_refs(import_hook, acc)
+  let acc = push_refs(stack_hook, acc)
   let acc = push_refs(waiters, acc)
   // registry copy of the current realm may be stale
   let realms = dict.insert(realms, st.realm.id, st.realm)
@@ -260,7 +266,8 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
       list.fold(bound_args, acc, fn(a, v) { push_refs(v, a) })
     }
     HostObj(payload:) -> push_refs(payload, acc)
-    ErrorObj(stack: _) -> acc
+    ErrorObj(stack: Written(value:)) -> push_refs(value, acc)
+    ErrorObj(stack: Stack(..)) | ErrorObj(stack: NoStack) -> acc
     MapObj(entries:) ->
       ordered_entries.fold(entries, acc, fn(a, k, v) {
         push_refs(v, push_refs(k, a))
@@ -761,11 +768,16 @@ fn keep_callees(callees: Callees, cells: Arena(Cell)) -> Callees
 
 fn drop_handled_rejections(st: Agent) -> Agent {
   let meta = st.store.meta
+  let new = types.newly_rejected(meta.unhandled_rejections)
   let unhandled_rejections = {
     use rejection <- list.filter(meta.unhandled_rejections)
-    case arena.get_option(rejection.promise, st.cells) {
-      Some(SObject(kind: PromiseObj(is_handled:, ..), ..)) -> !is_handled
-      _ -> False
+    case rejection {
+      ListenedLate(promise:) -> !set.contains(new, promise)
+      Rejection(promise:, ..) ->
+        case arena.get_option(promise, st.cells) {
+          Some(SObject(kind: PromiseObj(is_handled:, ..), ..)) -> !is_handled
+          _ -> False
+        }
     }
   }
   rt_store.with_meta(st, types.StoreMeta(..meta, unhandled_rejections:))

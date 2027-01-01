@@ -37,6 +37,7 @@ import spark/inspect_natives
 import spark/io.{type Answer, type Failure, type Io, type ReplySlip, Failure}
 import spark/js
 import spark/natives
+import spark/stacks
 
 /// an engine plus a registry of builtin modules
 ///
@@ -66,6 +67,7 @@ type Core {
     alive: JsVal,
     uncaught: JsVal,
     rejected: JsVal,
+    handled: JsVal,
     die: JsVal,
     before_exit: JsVal,
     exit: JsVal,
@@ -140,6 +142,8 @@ const shipped_sources = [
   #("node:stream/consumers", js.stream_consumers),
   #("spark:structured_clone", js.structured_clone),
   #("node:zlib", js.zlib),
+  #("spark:acorn", js.acorn),
+  #("node:repl", js.repl),
   #("node:util/types", js.util_types),
   #("node:tty", js.tty),
   #("node:tls", js.tls),
@@ -340,6 +344,7 @@ fn internal_builtin() -> Builtin(host) {
       list.flatten([
         inspect_natives.natives(),
         async_hooks.context_natives(),
+        stacks.natives(),
         natives.kind_of(io),
       ])
     },
@@ -411,6 +416,7 @@ fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
       let #(alive, st) = get(st, "alive")
       let #(uncaught, st) = get(st, "uncaught")
       let #(rejected, st) = get(st, "rejected")
+      let #(handled, st) = get(st, "handled")
       let #(die, st) = get(st, "die")
       let #(before_exit, st) = get(st, "beforeExit")
       let #(exit, st) = get(st, "exit")
@@ -427,6 +433,7 @@ fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
           alive:,
           uncaught:,
           rejected:,
+          handled:,
           die:,
           before_exit:,
           exit:,
@@ -623,7 +630,7 @@ pub fn turn(rt: Runtime(host)) -> #(Next, Runtime(host)) {
 }
 
 // runs at the end of every call into js: all queued ticks, then all promise
-// jobs, repeating until a pass runs no tick, then the rejections nobody
+// jobs, repeating until a pass runs no job, then the rejections nobody
 // handled. This is node's order
 fn drain(rt: Runtime(host)) -> rt_async.Drain {
   let core = rt.core
@@ -631,11 +638,12 @@ fn drain(rt: Runtime(host)) -> rt_async.Drain {
 }
 
 fn run_ticks(st: Agent, core: Core) -> Agent {
-  let #(ran, st) = each_tick(st, core, False)
-  let st = {
+  let st = each_tick(st, core)
+  let #(ran, st) = {
     use st, thrown <- rt_async.drain_only(st)
     uncaught_in(st, core, thrown)
   }
+  // a promise job can leave ticks, and those go before anything else
   use <- bool.lazy_guard(ran, fn() { run_ticks(st, core) })
   case rt_async.take_unhandled(st) {
     #([], st) -> st
@@ -651,7 +659,7 @@ fn run_ticks(st: Agent, core: Core) -> Agent {
 // all of spark's own js, which a short program should not pay for
 const tick_room = 6_000
 
-fn each_tick(st: Agent, core: Core, ran: Bool) -> #(Bool, Agent) {
+fn each_tick(st: Agent, core: Core) -> Agent {
   let st = case rt_gc.alloc_since_gc(st) >= tick_room {
     True -> rt_gc.maybe_collect(st)
     False -> st
@@ -659,11 +667,11 @@ fn each_tick(st: Agent, core: Core, ran: Bool) -> #(Bool, Agent) {
   case rt_call.try_call(st, core.run_tick, mk_undefined(), []) {
     #(NormalCompletion(more), st) ->
       case classify(more) {
-        KBool(False) -> #(ran, st)
-        _ -> each_tick(st, core, True)
+        KBool(False) -> st
+        _ -> each_tick(st, core)
       }
     #(ThrowCompletion(thrown), st) ->
-      each_tick(uncaught_in(st, core, thrown), core, True)
+      each_tick(uncaught_in(st, core, thrown), core)
   }
 }
 
@@ -676,11 +684,22 @@ fn uncaught_in(st: Agent, core: Core, thrown: JsVal) -> Agent {
 }
 
 fn rejected(st: Agent, core: Core, rejection: rt_async.Unhandled) -> Agent {
-  let rt_async.Unhandled(promise:, reason:, context:) = rejection
-  rt_async.set_async_context(st, context)
-  |> rt_call.try_call(core.rejected, mk_undefined(), [promise, reason])
-  |> end_unless_taken(core, "Uncaught (in promise) ")
-  |> rt_async.set_async_context(mk_undefined())
+  let #(context, callback, args) = case rejection {
+    rt_async.Unhandled(promise:, reason:, context:) -> #(
+      context,
+      core.rejected,
+      [promise, reason],
+    )
+    rt_async.HandledLate(promise:) -> #(mk_undefined(), core.handled, [promise])
+  }
+  let st = rt_async.set_async_context(st, context)
+  case rt_call.try_call(st, callback, mk_undefined(), args) {
+    // a listener threw
+    #(ThrowCompletion(thrown), st) -> uncaught_in(st, core, thrown)
+    #(NormalCompletion(_), _) as answer ->
+      end_unless_taken(answer, core, "Uncaught (in promise) ")
+      |> rt_async.set_async_context(mk_undefined())
+  }
 }
 
 // the answer is undefined, or an array of the error left over, an exit code and

@@ -9,6 +9,9 @@ const internal = require("spark:internal");
 const { Buffer } = require("node:buffer");
 
 const { errnoOf } = internal;
+// these run with whatever a program left of the builtins, so no spreading: it
+// reads Array.prototype[Symbol.iterator]
+const { apply } = Reflect;
 const { signals } = internal.internalBinding("constants").os;
 const UV_EOF = -4095;
 const UV_EBADF = errnoOf("EBADF");
@@ -46,7 +49,7 @@ const arrive = (frame, run) => arrived.push({ frame, run });
 
 function attempt(name, ...args) {
   try {
-    return { answer: native[name](...args), status: 0 };
+    return { answer: apply(native[name], native, args), status: 0 };
   } catch (code) {
     if (typeof code !== "string") throw code;
     return { answer: undefined, status: errnoOf(code) };
@@ -55,7 +58,11 @@ function attempt(name, ...args) {
 
 // `done` gets libuv's number for the error, or 0 and the answer
 function later(frame, done, name, ...args) {
-  native[`${name}Later`](...args).then(
+  ask(frame, done, name, args);
+}
+
+function ask(frame, done, name, args) {
+  apply(native[`${name}Later`], native, args).then(
     (answer) => arrive(frame, () => done(0, answer)),
     (code) => {
       if (typeof code !== "string") throw code;
@@ -66,14 +73,14 @@ function later(frame, done, name, ...args) {
 
 function request(frame, done, name, ...args) {
   requests++;
-  later(
+  ask(
     frame,
     (status, answer) => {
       requests--;
       done(status, answer);
     },
     name,
-    ...args,
+    args,
   );
 }
 

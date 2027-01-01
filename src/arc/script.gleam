@@ -112,7 +112,8 @@ pub fn with_own_jobs(st: Agent, body: fn(Agent) -> #(a, Agent)) -> #(a, Agent) {
     Agent(..st, store: Store(..st.store, microtasks:))
   }
   let #(result, st) = body(with_jobs(st, types.job_queue_new()))
-  #(result, with_jobs(rt_async.drain_only(st, rt_async.report_thrown), waiting))
+  let #(_, st) = rt_async.drain_only(st, rt_async.report_thrown)
+  #(result, with_jobs(st, waiting))
 }
 
 // what a host holds when it calls this is no gc root at depth 0

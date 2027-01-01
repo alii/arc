@@ -3,6 +3,7 @@
 
 import gleam/list
 import gleam/result
+import spark/acorn
 import spark/assertion
 import spark/async_hooks
 import spark/blob
@@ -46,6 +47,7 @@ import spark/punycode
 import spark/querystring
 import spark/readline
 import spark/readline_promises
+import spark/repl
 import spark/serdes
 import spark/stream
 import spark/string_decoder
@@ -95,6 +97,8 @@ pub fn builtins() -> List(Builtin(Nil)) {
     stream.consumers_builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
+    acorn.builtin(),
+    repl.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
     blob.builtin(),

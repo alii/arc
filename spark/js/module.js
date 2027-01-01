@@ -228,7 +228,7 @@ function readPackage(file, specifier, base) {
 }
 
 function nearestPackage(file) {
-  let directory = path.dirname(file);
+  let directory = file.endsWith("/") ? path.resolve(file) : path.dirname(file);
   // node doesn't look in the root folder
   while (path.dirname(directory) !== directory) {
     // a package in node_modules doesn't take after the one it's installed in
@@ -7505,6 +7505,8 @@ function runCode(name, code) {
   const module = new Module(name);
   module.filename = path.join(cwd, name);
   module.paths = Module._nodeModulePaths(cwd);
+  // the repl has one already
+  const before = globalThis.module;
   globalThis.__filename = name;
   globalThis.__dirname = ".";
   globalThis.module = module;
@@ -7512,6 +7514,7 @@ function runCode(name, code) {
   globalThis.require = helpers.makeRequireFunction(module);
   helpers.addBuiltinLibsToObject(globalThis, "<eval>");
   const result = wraps.evaluate(code, name);
+  if (before) globalThis.module = before;
   if (getOptionValue("--print")) process.on("exit", () => log(result));
 }
 
@@ -7551,6 +7554,28 @@ function addGc() {
   Object.defineProperty(globalThis, "gc", { value: gc, writable: true, configurable: true });
 }
 
+// what others find there knows of no module before this one has loaded
+Object.assign(internal.find("internal/bootstrap/realm"), { BuiltinModule });
+
+// node's repl, as its lib/internal/main/repl.js starts it
+function interact(code) {
+  const { NODE_REPL_EXTERNAL_MODULE: external } = process.env;
+  if (external) return loader.wrapModuleLoad(external, undefined, true);
+  if (getOptionValue("--input-type")) {
+    process._rawDebug("Cannot specify --input-type for REPL");
+    return process.reallyExit(9);
+  }
+  log(`Welcome to Node.js ${process.version}.\nType ".help" for more information.`);
+  internal.find("internal/repl").createInternalRepl(process.env, (error, repl) => {
+    if (error) throw error;
+    repl.on("exit", () => {
+      if (repl.historyManager.isFlushing) return repl.once("flushHistory", () => process.exit());
+      process.exit();
+    });
+  });
+  if (code !== false) runCode("[eval]", code);
+}
+
 // runs what the command line asks for
 loop.runMain = () => {
   openChannel();
@@ -7567,10 +7592,18 @@ loop.runMain = () => {
     loop.modules.load("node:test");
     return loop.runTests();
   }
+  if (code !== false) {
+    // child_process.fork leaves this out of what it gives the new program
+    Object.defineProperty(process, "_eval", { configurable: true, enumerable: true, value: code });
+  }
   const main = argv[1];
   const named = code === false && main !== undefined && main !== "-";
   if (named) argv[1] = path.resolve(main);
   Module._preloadModules(getOptionValue("--require"));
+  const isBare = !named && code === false;
+  if (getOptionValue("--interactive") || (isBare && loop.modules.load("node:tty").isatty(0))) {
+    return interact(code);
+  }
   if (code !== false) return runCode("[eval]", code);
   if (!named) return runCode("[stdin]", fs.readFileSync(0, "utf8"));
   if (getOptionValue("--check")) return check(argv[1]);

@@ -8,7 +8,7 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type ErrorStack, type FrameInfo, type JsVal, DataProperty,
   FrameInfo, JFloat, JInt, JNan, JNegInf, JPosInf, KNum, KStr, NoStack, SObject,
-  Stack, Unlisted, classify,
+  Stack, Unlisted, Written, classify, mk_int, mk_string,
 }
 import gleam/float
 import gleam/int
@@ -18,9 +18,38 @@ import gleam/string
 
 const default_limit = 10
 
+// more than there can be
+const every_frame = 1_000_000
+
 /// the calls running now, under an error with this name and message
 pub fn capture(st: Agent, name: String, message: JsVal) -> ErrorStack {
   Stack(name:, message:, frames: innermost(st.frames, limit(st)))
+}
+
+/// the innermost calls running now, as `places` gives them
+pub fn running(st: Agent, count: Int) -> List(JsVal) {
+  places(st, innermost(st.frames, count))
+}
+
+/// the same without the innermost call of a function and what it called. It's all
+/// of them where no such call is found, which a tail call may be the reason for,
+/// and where nothing is below it, as in an async function that went on after an await
+pub fn capture_below(
+  st: Agent,
+  name: String,
+  message: JsVal,
+  function: #(String, Int),
+) -> ErrorStack {
+  let is_other = fn(frame) {
+    case frame {
+      FrameInfo(name:, unit_id:, ..) -> #(name, unit_id) != function
+      Unlisted(..) -> True
+    }
+  }
+  case list.drop_while(innermost(st.frames, every_frame), is_other) {
+    [] | [_] -> capture(st, name, message)
+    [_, ..below] -> Stack(name:, message:, frames: list.take(below, limit(st)))
+  }
 }
 
 fn innermost(frames: List(FrameInfo), limit: Int) -> List(FrameInfo) {
@@ -53,8 +82,7 @@ fn limit(st: Agent) -> Int {
           case classify(v) {
             KNum(JInt(n)) -> int.max(0, n)
             KNum(JFloat(f)) -> int.max(0, float.truncate(f))
-            // effectively unbounded
-            KNum(JPosInf) -> 1_000_000
+            KNum(JPosInf) -> every_frame
             KNum(JNegInf) | KNum(JNan) -> 0
             _ -> default_limit
           }
@@ -68,6 +96,11 @@ fn limit(st: Agent) -> Int {
 pub fn text(st: Agent, stack: ErrorStack) -> option.Option(String) {
   case stack {
     NoStack -> None
+    Written(value:) ->
+      case classify(value) {
+        KStr(text) -> Some(text)
+        _ -> None
+      }
     Stack(name:, message:, frames:) -> {
       let header = case classify(message) {
         KStr("") -> name
@@ -80,19 +113,35 @@ pub fn text(st: Agent, stack: ErrorStack) -> option.Option(String) {
 }
 
 fn frame_line(st: Agent, frame: FrameInfo) -> String {
+  let #(name, place, line) = placed(st, frame)
+  let location = case line {
+    0 -> place
+    _ -> place <> ":" <> int.to_string(line)
+  }
+  case name {
+    "" -> "    at " <> location
+    _ -> "    at " <> name <> " (" <> location <> ")"
+  }
+}
+
+/// the name, the place and the line of each call, one after the other
+pub fn places(st: Agent, frames: List(FrameInfo)) -> List(JsVal) {
+  use frame <- list.flat_map(frames)
+  let #(name, place, line) = placed(st, frame)
+  [mk_string(name), mk_string(place), mk_int(line)]
+}
+
+// the line is 0 where it isn't known
+fn placed(st: Agent, frame: FrameInfo) -> #(String, String, Int) {
   case frame {
     FrameInfo(name:, unit_id:, line:) -> {
-      let origin = rt_store.unit_origin(st, unit_id)
-      let #(unit, first_line) =
-        option.map(origin, fn(origin) { #(origin.name, origin.first_line) })
+      let #(place, first_line) =
+        rt_store.unit_origin(st, unit_id)
+        |> option.map(fn(origin) { #(origin.name, origin.first_line) })
         |> option.unwrap(#("script", 1))
-      let location = case line {
-        0 -> unit
-        _ -> unit <> ":" <> int.to_string(first_line + line - 1)
-      }
-      case name {
-        "" -> "    at " <> location
-        _ -> "    at " <> name <> " (" <> location <> ")"
+      case line {
+        0 -> #(name, place, 0)
+        _ -> #(name, place, first_line + line - 1)
       }
     }
     Unlisted(..) -> panic as "error_stack: a frame was not listed"

@@ -272,7 +272,9 @@
     rejected: withProcess((promise, reason) => {
       return left(loop.rejected(promise, reason) ?? { taken: true });
     }),
-    handled: (promise) => loop.handled(promise),
+    handled: withProcess((promise) => {
+      loop.handled(promise);
+    }),
     die: (code) => loop.die(code),
     beforeExit: () => loop.beforeExit(),
     exit: () => loop.exit(),
