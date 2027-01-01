@@ -9,7 +9,6 @@ const { privateSymbols } = internal.internalBinding("util");
 const symbols = internal.internalBinding("symbols");
 const { codes } = internal.load("internal/errors");
 const {
-  host_defined_option_symbol: idOf,
   arrow_message_private_symbol: arrow,
   decorated_private_symbol: decorated,
 } = privateSymbols;
@@ -28,6 +27,16 @@ const kEvaluationPhase = 3;
 const phases = { evaluation: kEvaluationPhase, defer: kDeferPhase };
 
 const known = new Map();
+// what node keeps under a private symbol: who has to be asked when a module, a
+// script, a function or a context imports something
+const ids = new WeakMap();
+const idOf = (object) => ids.get(object);
+const setId = (object, id) => ids.set(object, id);
+// the objects that node:vm made contexts of, with each one's realm
+const contexts = new WeakMap();
+// and who is asked when code in a realm imports something and has no origin
+const contextIds = new Map();
+const main = { realm: native.realm(), ownJobs: false };
 let importDynamically;
 let fillMeta;
 let makeResolve;
@@ -43,10 +52,10 @@ function makeRequest([specifier, phase, ...pairs]) {
 }
 
 // the lines that go above an error to show where it is
-function pointAt(name, source, line, column) {
+function pointAt(name, source, line, column, first = 1) {
   const text = source.split("\n")[line];
   const long = /^[\w$]+/.exec(text.slice(column))?.[0].length ?? 1;
-  return `${name}:${line + 1}\n${text}\n${" ".repeat(column)}${"^".repeat(long)}\n`;
+  return `${name}:${line + first}\n${text}\n${" ".repeat(column)}${"^".repeat(long)}\n`;
 }
 
 function setPlace(error, value) {
@@ -55,14 +64,24 @@ function setPlace(error, value) {
 }
 
 // marks where a source is invalid on the error that says so. `added` is how
-// much we put before its first line
-function placed(error, name, source, isModule, added = 0) {
+// much we put before its first line, and `first` that line's number
+function placed(error, name, source, isModule, added = 0, first = 1) {
   const place = native.mistake(source, isModule);
   if (place === undefined) return error;
   const [line, column] = place;
   const skipped = line === 0 ? added : 0;
-  setPlace(error, pointAt(name, source.slice(added), line, Math.max(column - skipped, 0)));
+  setPlace(error, pointAt(name, source.slice(added), line, Math.max(column - skipped, 0), first));
   return error;
+}
+
+// node puts the place of an error above its stack
+function decorate(error, place) {
+  if (typeof error !== "object" || error === null || error[decorated]) return;
+  if (place !== undefined) setPlace(error, place);
+  const { stack, [arrow]: above } = error;
+  if (typeof above !== "string" || typeof stack !== "string") return;
+  error.stack = `${above}\n${stack}`;
+  error[decorated] = true;
 }
 
 function evaluate(source, name, added) {
@@ -71,6 +90,20 @@ function evaluate(source, name, added) {
   } catch (error) {
     throw error instanceof SyntaxError ? placed(error, name, source, false, added) : error;
   }
+}
+
+// nothing here can keep what a compiler made, so what stands for it only says
+// which source it was for
+function cacheOf(source) {
+  let hash = 0;
+  for (let i = 0; i < source.length; i++) {
+    hash = (Math.imul(hash, 31) + source.charCodeAt(i)) >>> 0;
+  }
+  return require("node:buffer").Buffer.from(`spark ${process.version} ${source.length} ${hash}`);
+}
+
+function isCacheOf({ buffer, byteOffset, byteLength }, source) {
+  return cacheOf(source).equals(require("node:buffer").Buffer.from(buffer, byteOffset, byteLength));
 }
 
 class ModuleWrap {
@@ -86,6 +119,7 @@ class ModuleWrap {
   #namespace;
   #source;
   #waiting;
+  #context;
   // as in the spec
   #index = 0;
   #ancestor = 0;
@@ -98,6 +132,7 @@ class ModuleWrap {
   constructor(url, context, source, ...rest) {
     this.url = url;
     this.#key = `${known.size}:${url}`;
+    this.#context = context === undefined ? main : contexts.get(context);
     let id;
     if (Array.isArray(source)) {
       this.synthetic = true;
@@ -110,11 +145,17 @@ class ModuleWrap {
     } else {
       this.synthetic = false;
       if (typeof rest[2] === "symbol") id = rest[2];
+      else if (rest[2] !== undefined && !isCacheOf(rest[2], source)) {
+        const error = new Error("cachedData buffer was rejected");
+        error.code = "ERR_VM_MODULE_CACHED_DATA_REJECTED";
+        throw error;
+      }
+      const first = (rest[0] ?? 0) + 1;
       let compiled;
       try {
-        compiled = native.compile(this.#key, url, source);
+        compiled = native.compile(this.#key, url, first, source, this.#context.realm);
       } catch (error) {
-        throw placed(error, url, source, true);
+        throw placed(error, url, source, true, 0, first);
       }
       const [code, awaits, meta, requests] = compiled;
       this.#code = code;
@@ -125,8 +166,12 @@ class ModuleWrap {
       this.sourceMapURL = sourceMapOf(source);
       this.sourceURL = undefined;
     }
-    Object.defineProperty(this, idOf, { value: id ?? Symbol(url) });
+    setId(this, id ?? Symbol(url));
     known.set(this.#key, this);
+  }
+
+  createCachedData() {
+    return cacheOf(this.#source);
   }
 
   getModuleRequests() {
@@ -146,16 +191,19 @@ class ModuleWrap {
         );
       }
     }
-    this.#linked = [...modules];
+    this.#linked = Array.from(modules);
   }
 
   instantiate() {
     if (this.#status !== UNINSTANTIATED) return;
+    if (this.#linked === undefined) {
+      throw new codes.ERR_VM_MODULE_LINK_FAILURE("module is not linked", undefined);
+    }
     const graph = new Set();
     this.#gather(graph);
-    const args = [];
+    const args = [this.#context.realm];
     for (const wrap of graph) {
-      const asked = wrap.#namespace === undefined ? wrap.#linked.map((other) => other.#key) : [];
+      const asked = wrap.#namespace === undefined ? (wrap.#linked ?? []).map((other) => other.#key) : [];
       args.push(wrap.#key, wrap.#namespace ?? wrap.#code, list(asked), wrap.#meta);
     }
     let linked;
@@ -169,8 +217,6 @@ class ModuleWrap {
       if (wrap.#namespace === undefined) {
         wrap.#namespace = linked[at];
         wrap.#code = linked[at + 1];
-        // one that waits may have to show where
-        if (!wrap.hasTopLevelAwait) wrap.#source = undefined;
         wrap.#status = INSTANTIATED;
       }
       at += 2;
@@ -183,7 +229,12 @@ class ModuleWrap {
     graph.add(this);
     if (this.#namespace !== undefined) return;
     if (this.#linked === undefined) {
-      throw new codes.ERR_VM_MODULE_LINK_FAILURE("module is not linked", undefined);
+      const [first] = this.#requests;
+      if (first === undefined) return;
+      throw new codes.ERR_VM_MODULE_LINK_FAILURE(
+        `request for '${first.specifier}' can not be resolved on module '${this.url}' that is not linked`,
+        undefined,
+      );
     }
     for (const other of this.#linked) other.#gather(graph);
   }
@@ -308,9 +359,11 @@ class ModuleWrap {
   #run() {
     const code = this.#code;
     this.#code = undefined;
+    // one that waits may have to show where
+    if (!this.hasTopLevelAwait) this.#source = undefined;
     if (this.synthetic) return Reflect.apply(this.#steps, this, []);
     if (this.#meta !== undefined) this.#describe(this.#meta);
-    const pending = native.run(code);
+    const pending = native.run(code, this.#context.realm);
     if (pending === undefined) return undefined;
     this.#waiting = pending[1];
     return pending[0];
@@ -319,8 +372,8 @@ class ModuleWrap {
   // node's own modules get the usual import.meta, and node:vm's what its user
   // says
   #describe(meta) {
-    if (this[idOf] !== internal.internalBinding("symbols").source_text_module_default_hdo) {
-      fillMeta?.(this[idOf], meta, this);
+    if (idOf(this) !== internal.internalBinding("symbols").source_text_module_default_hdo) {
+      fillMeta?.(idOf(this), meta, this);
       return;
     }
     if (this.url.startsWith("file:")) {
@@ -413,7 +466,11 @@ class ModuleWrap {
   }
 
   setExport(name, value) {
-    native.setExport(this.getNamespace(), name, value);
+    const namespace = this.getNamespace();
+    if (!Object.hasOwn(namespace, name)) {
+      throw new ReferenceError(`Export '${name}' is not defined in module`);
+    }
+    native.setExport(namespace, name, value);
   }
 
   getModuleSourceObject() {
@@ -439,27 +496,52 @@ function sourceMapOf(source) {
 
 // what import() in a module or a script calls. A module asks by its key and a
 // script by its name
-function importModule(specifier, referrer, phase, _fulfill, _reject, ...pairs) {
+function importModule(realm, specifier, referrer, phase, _fulfill, _reject, ...pairs) {
   const wrap = known.get(referrer);
   const request = makeRequest([specifier, phase, ...pairs]);
   // nothing but spark's own code called an eval that a promise was given
   const none = referrer === undefined || /^(node|spark):/.test(referrer);
-  const fallback = none ? undefined : defaultId;
-  const id = wrap === undefined ? scripts.get(referrer) ?? fallback : wrap[idOf];
-  return importDynamically(id, specifier, request.phase, request.attributes, wrap?.url ?? referrer);
+  const fallback = none ? contextIds.get(realm) : defaultId;
+  const script = scripts.get(referrer);
+  const id = wrap === undefined ? script?.id ?? fallback : idOf(wrap);
+  const name = wrap?.url ?? script?.name ?? referrer;
+  return importDynamically(id, specifier, request.phase, request.attributes, name);
 }
 
-// the scripts that have their own way to import, by name
+// the scripts that say how they import, by what they ask as. Those that say so
+// with one of node's own symbols and have the same name share an entry
 const scripts = new Map();
+
+function referrerFor(id, name) {
+  const own = Object.values(symbols).includes(id) ? String(id) : scripts.size;
+  const referrer = `script:${own}:${name}`;
+  scripts.set(referrer, { id, name });
+  return referrer;
+}
+
 let defaultId;
 
 module.exports = {
+  decorate,
   evaluate,
+  placed,
+  placeOf: native.mistake,
+  setPlace,
+  sourceMapOf,
+  referrerFor,
+  idOf,
+  setId,
+  contexts,
+  contextIds,
+  cacheOf,
+  isCacheOf,
+  main,
   waiting,
   setDefaultId(id) {
     defaultId = id;
   },
   binding: {
+    idOf,
     ModuleWrap,
     kUninstantiated: UNINSTANTIATED,
     kInstantiating: 1,

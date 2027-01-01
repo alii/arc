@@ -27,11 +27,11 @@ import arc/rt/types.{
   GenSuspendedYield, GenThrow, GeneratorObj, Handle, Handler, HostJob,
   IdentityPassThrough, KHandle, PromiseFulfilled, PromiseObj, PromisePending,
   PromiseReaction, PromiseRejectFn, PromiseRejected, PromiseResolveFn,
-  ReactionJob, ResolveThenableJob, ResumeCompiled, ResumeFrame, ReturnUnwindKind,
-  SAsyncContext, SAsyncGen, SGenerator, SObject, StepAwait, StepReturn,
-  StepThrow, StepYield, Store, StoreMeta, StringKey, ThrowerPassThrough,
-  classify, job_queue_pop, job_queue_push, mk_bool, mk_object, mk_string,
-  mk_undefined,
+  ReactionJob, Rejection, ResolveThenableJob, ResumeCompiled, ResumeFrame,
+  ReturnUnwindKind, SAsyncContext, SAsyncGen, SGenerator, SObject, StepAwait,
+  StepReturn, StepThrow, StepYield, Store, StoreMeta, StringKey,
+  ThrowerPassThrough, classify, job_queue_new, job_queue_pop, job_queue_push,
+  job_queue_to_list, mk_bool, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val.{is_callable} as rt_val
 import gleam/int
@@ -146,6 +146,23 @@ pub type Thrown =
 pub fn drain_only(st: Agent, thrown: Thrown) -> Agent {
   use <- rt_store.with_room
   drain_jobs(st, thrown)
+}
+
+/// drop the calls that a FinalizationRegistry still has to make, for a program
+/// that's over
+pub fn without_cleanup(st: Agent) -> Agent {
+  let store = st.store
+  let microtasks = {
+    use kept, job <- list.fold(
+      job_queue_to_list(store.microtasks),
+      job_queue_new(),
+    )
+    case job {
+      CleanupJob(..) -> kept
+      _ -> job_queue_push(kept, job)
+    }
+  }
+  Agent(..st, store: Store(..store, microtasks:))
 }
 
 fn drain_jobs(st: Agent, thrown: Thrown) -> Agent {
@@ -304,21 +321,27 @@ fn finish_drain(st: Agent) -> Agent {
   let #(unhandled, st) = take_unhandled(st)
   list.each(unhandled, fn(rejection) {
     st.store.meta.hooks.report_uncaught(
-      "Uncaught (in promise) " <> describe_thrown(st, rejection.1),
+      "Uncaught (in promise) " <> describe_thrown(st, rejection.reason),
     )
   })
   st
 }
 
+/// a rejection nobody listened for, with the async context it happened in
+pub type Unhandled {
+  Unhandled(promise: JsVal, reason: JsVal, context: JsVal)
+}
+
 /// every promise that was rejected with nobody listening since the last take,
-/// oldest first, each with its reason
-pub fn take_unhandled(st: Agent) -> #(List(#(JsVal, JsVal)), Agent) {
+/// oldest first
+pub fn take_unhandled(st: Agent) -> #(List(Unhandled), Agent) {
   let meta = st.store.meta
   let unhandled =
-    list.fold(meta.unhandled_rejections, [], fn(acc, id) {
-      case promise_data(st, Handle(id)) {
+    list.fold(meta.unhandled_rejections, [], fn(acc, rejection) {
+      let Rejection(promise:, context:) = rejection
+      case promise_data(st, Handle(promise)) {
         PromiseRecord(state: PromiseRejected(reason), is_handled: False, ..) -> [
-          #(mk_object(Handle(id)), reason),
+          Unhandled(promise: mk_object(Handle(promise)), reason:, context:),
           ..acc
         ]
         _ -> acc
@@ -389,7 +412,7 @@ fn handing(outcome: #(Completion(JsVal), Agent), thrown: Thrown) -> Agent {
   }
 }
 
-fn report_thrown(st: Agent, error: JsVal) -> Agent {
+pub fn report_thrown(st: Agent, error: JsVal) -> Agent {
   st.store.meta.hooks.report_uncaught(
     "Uncaught (in promise job) " <> describe_thrown(st, error),
   )
@@ -820,7 +843,10 @@ pub fn promise_reject(st: Agent, promise_h: Handle, reason: JsVal) -> Agent {
             store: Store(
               ..store,
               meta: StoreMeta(..store.meta, unhandled_rejections: [
-                promise_h.id,
+                Rejection(
+                  promise: promise_h.id,
+                  context: store.meta.async_context_mapping,
+                ),
                 ..store.meta.unhandled_rejections
               ]),
             ),
@@ -1171,7 +1197,7 @@ fn to_handler(
 fn untrack_rejection(st: Agent, promise_h: Handle) -> Agent {
   let meta = st.store.meta
   case meta.unhandled_rejections {
-    [newest, ..rest] if newest == promise_h.id ->
+    [newest, ..rest] if newest.promise == promise_h.id ->
       rt_store.with_meta(st, StoreMeta(..meta, unhandled_rejections: rest))
     _ -> st
   }

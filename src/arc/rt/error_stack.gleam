@@ -83,11 +83,12 @@ fn frame_line(st: Agent, frame: FrameInfo) -> String {
   case frame {
     FrameInfo(name:, unit_id:, line:) -> {
       let origin = rt_store.unit_origin(st, unit_id)
-      let unit = option.map(origin, fn(origin) { origin.name })
-      let unit = option.unwrap(unit, "script")
+      let #(unit, first_line) =
+        option.map(origin, fn(origin) { #(origin.name, origin.first_line) })
+        |> option.unwrap(#("script", 1))
       let location = case line {
         0 -> unit
-        _ -> unit <> ":" <> int.to_string(line)
+        _ -> unit <> ":" <> int.to_string(first_line + line - 1)
       }
       case name {
         "" -> "    at " <> location

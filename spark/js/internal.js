@@ -6,7 +6,7 @@
 // of node's native side
 
 const loop = require("spark:loop");
-const { kind, promiseDetails, proxyDetails, previewEntries } = native;
+const { kind, promiseDetails, proxyDetails, previewEntries, onlyIndices } = native;
 
 // loads a module the embedder may not have passed, or gives undefined
 function optional(specifier) {
@@ -493,6 +493,9 @@ const bindings = {
       kCloneable: 2,
     },
     getOwnNonIndexProperties(object, filter) {
+      if (onlyIndices(object)) {
+        return filter === ONLY_ENUMERABLE || !Array.isArray(object) ? [] : ["length"];
+      }
       const keys = Reflect.ownKeys(object).filter((key) => !isArrayIndex(key));
       if (filter !== ONLY_ENUMERABLE) return keys;
       return keys.filter((key) =>
@@ -514,6 +517,11 @@ const bindings = {
     getConstructorName: () => "Object",
     getExternalValue: () => 0n,
     getSharedArrayBufferGrowable: (buffer) => buffer.growable,
+    // [line, column, file] of the code that called our caller
+    getCallerLocation() {
+      const caller = internalBinding("util").getCallSites(3)[2];
+      return caller && [caller.lineNumber, caller.column, caller.scriptName];
+    },
     // this engine doesn't say how far into its line a call is
     getCallSites(count) {
       const lines = new Error().stack.split("\n").slice(2);
@@ -619,6 +627,8 @@ const bindings = {
     compare(left, right) {
       const a = new Uint8Array(left.buffer, left.byteOffset, left.byteLength);
       const b = new Uint8Array(right.buffer, right.byteOffset, right.byteLength);
+      const { Buffer } = optional("node:buffer") ?? {};
+      if (Buffer !== undefined) return Buffer.compare(a, b);
       const length = Math.min(a.length, b.length);
       for (let i = 0; i < length; i++) {
         if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
@@ -919,8 +929,30 @@ const holders = new Map(
 const handleKinds = ["TCP", "TTY", "UDP", "FILE", "PIPE", "UNKNOWN"];
 const madeBindings = new Map();
 
+// the builtins that add the bindings a test can ask for first
+const bindingHomes = {
+  __proto__: null,
+  cares_wrap: "spark:handles",
+  fs: "node:fs",
+  js_stream: "spark:handles",
+  messaging: "node:worker_threads",
+  pipe_wrap: "spark:handles",
+  process_wrap: "spark:handles",
+  serdes: "spark:serdes",
+  signal_wrap: "spark:handles",
+  spawn_sync: "spark:handles",
+  stream_wrap: "spark:handles",
+  tcp_wrap: "spark:handles",
+  tty_wrap: "spark:handles",
+  udp_wrap: "spark:handles",
+  v8: "node:v8",
+  worker: "node:worker_threads",
+};
+
 function internalBinding(name) {
   if (madeBindings.has(name)) return madeBindings.get(name);
+  const home = bindingHomes[name];
+  if (!(name in bindings) && loop.modules.has(home)) loop.modules.load(home);
   if (!(name in bindings)) {
     const error = new Error("No such binding: " + name);
     error.code = "ERR_INVALID_MODULE";
@@ -987,9 +1019,7 @@ const shims = {
   internalBinding,
   buffer: () => optional("node:buffer") ?? {},
   path: () => optional("node:path") ?? {},
-  vm: () => {
-    throw new Error("vm is not here");
-  },
+  vm: () => optional("node:vm"),
   util: () => ({
     ...load("internal/util/inspect"),
     getSystemErrorName: (error) => load("internal/util").getSystemErrorName(error),
@@ -1015,6 +1045,7 @@ const shims = {
   "internal/options": () => ({
     getOptionValue,
     getEmbedderOptions: () => ({}),
+    getOptionsAsFlagsFromBinding,
     refreshOptions() {},
     getAllowUnauthorized: () =>
       processForFiles().env.NODE_TLS_REJECT_UNAUTHORIZED === "0",
@@ -1157,7 +1188,7 @@ for (const name of [
 }
 for (const name of [
   "conditions", "disable-warning", "env-file", "env-file-if-exists",
-  "experimental-loader", "import", "require", "security-revert",
+  "experimental-loader", "experimental-test-tag-filter", "import", "require", "security-revert",
   "test-coverage-exclude", "test-coverage-include", "test-name-pattern",
   "test-reporter", "test-reporter-destination", "test-skip-pattern",
   "watch-path",
@@ -1175,6 +1206,7 @@ const optionAliases = {
   "-v": "--version",
   "--es-module-specifier-resolution": "--experimental-specifier-resolution",
   "--experimental-require-module": "--require-module",
+  "--experimental-test-isolation": "--test-isolation",
   "--loader": "--experimental-loader",
 };
 
@@ -1217,6 +1249,16 @@ function parseOptions(args) {
 
 let givenOptions;
 
+// the options that were given, as they'd be written on a command line
+function getOptionsAsFlagsFromBinding() {
+  getOptionValue("--test");
+  return Object.entries(givenOptions).flatMap(([name, value]) => {
+    if (value === true) return [name];
+    if (value === false) return ["--no-" + name.slice(2)];
+    return [value].flat().map((item) => `${name}=${item}`);
+  });
+}
+
 function getOptionValue(name) {
   if (givenOptions === undefined) {
     const real = optional("node:process");
@@ -1224,6 +1266,7 @@ function getOptionValue(name) {
     givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
   }
   if (name.startsWith("--no-")) return !getOptionValue("--" + name.slice(5));
+  if (name === "[has_test_random_seed]") return "--test-random-seed" in givenOptions;
   return givenOptions[name] ?? optionDefaults[name] ?? false;
 }
 
@@ -3992,28 +4035,20 @@ const files = {
       return filename && (kNodeModulesRE.exec(filename) !== null);
     }
 
-    let getStructuredStackImpl;
-
-    function lazyGetStructuredStack() {
-      if (getStructuredStackImpl === undefined) {
-        const { runInNewContext } = require('vm');
-        getStructuredStackImpl = runInNewContext(`(function() {
-          try { Error.stackTraceLimit = Infinity; } catch {}
-          return function structuredStack() {
-            const e = new Error();
-            overrideStackTrace.set(e, (err, trace) => trace);
-            return e.stack;
-          };
-        })()`, { overrideStackTrace }, { filename: 'structured-stack' });
-      }
-
-      return getStructuredStackImpl;
+    // the same frames as node's, which come from a function in a context
+    function structuredStack() {
+      return internalBinding('util').getCallSites(Infinity).map((site) => ({
+        getFileName: () => site.scriptName,
+        getFunctionName: () => site.functionName,
+        getLineNumber: () => site.lineNumber,
+        getColumnNumber: () => site.columnNumber,
+      }));
     }
 
     function getStructuredStack() {
-      const getStructuredStackImpl = lazyGetStructuredStack();
-
-      return getStructuredStackImpl();
+      // returned as it is, the call would take this function's frame away
+      const frames = structuredStack();
+      return frames;
     }
 
     function once(callback, { preserveReturnValue = false } = kEmptyObject) {
@@ -8871,6 +8906,8 @@ function addBinding(name, make) {
 
 module.exports = {
   transferable,
+  // the classes whose objects c++ would make in node
+  hostKinds: [],
   load,
   find: loadAnywhere,
   addLoader,

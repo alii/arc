@@ -3,7 +3,7 @@ import arc/rt/limits
 import arc/rt/types.{
   type Agent, type JsElements, type JsVal, Dense, NoElements, Shifted, Sparse,
 }
-import gleam/dict.{type Dict}
+import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{type Option}
@@ -107,27 +107,9 @@ pub fn has(elements: JsElements, i: Int) -> Bool {
   option.is_some(get_option(elements, i))
 }
 
-pub fn set(elements: JsElements, i: Int, v: JsVal) -> JsElements {
-  case elements {
-    NoElements -> set(Dense(tree_array.new()), i, v)
-    Dense(data) -> {
-      let size = tree_array.size(data)
-      case i - size > limits.max_gap || i >= limits.max_dense_index {
-        True -> Sparse(dense_to_sparse(data) |> dict.insert(i, v))
-        False -> Dense(tree_array.set(i, v, data))
-      }
-    }
-    Sparse(data) -> Sparse(dict.insert(data, i, v))
-    Shifted(offset:, slots:) ->
-      case
-        offset + i - tree_array.size(slots) > limits.max_gap
-        || i >= limits.max_dense_index
-      {
-        True -> Sparse(shifted_to_sparse(offset, slots) |> dict.insert(i, v))
-        False -> Shifted(offset, tree_array.set(offset + i, v, slots))
-      }
-  }
-}
+// where the values go may change with how many slots each of them takes up
+@external(erlang, "arc_rt_elements_ffi", "set")
+pub fn set(elements: JsElements, i: Int, v: JsVal) -> JsElements
 
 pub fn delete(elements: JsElements, i: Int) -> JsElements {
   case elements {
@@ -366,19 +348,4 @@ pub fn truncate(elements: JsElements, new_len: Int) -> JsElements {
         False -> Shifted(offset, tree_array.resize(slots, offset + new_len))
       }
   }
-}
-
-fn dense_to_sparse(data: tree_array.TreeArray(JsVal)) -> Dict(Int, JsVal) {
-  shifted_to_sparse(0, data)
-}
-
-fn shifted_to_sparse(
-  offset: Int,
-  data: tree_array.TreeArray(JsVal),
-) -> Dict(Int, JsVal) {
-  tree_array.sparse_fold(
-    fn(i, v, acc) { dict.insert(acc, i - offset, v) },
-    dict.new(),
-    data,
-  )
 }

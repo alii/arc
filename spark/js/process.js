@@ -29,12 +29,10 @@ function nextTick(callback, ...args) {
   if (process._exiting) return;
   const frame = native.getContext();
   loop.nextTick(() => {
+    // left as it is if this throws, for the listeners of uncaughtException
     const prior = native.setContext(frame);
-    try {
-      Reflect.apply(callback, undefined, args);
-    } finally {
-      native.setContext(prior);
-    }
+    Reflect.apply(callback, undefined, args);
+    native.setContext(prior);
   });
 }
 
@@ -1201,7 +1199,8 @@ const report = {
   excludeNetwork: false,
   excludeEnv: false,
   filename: "",
-  getReport: () => ({}),
+  // no handle is listed, since an id or an address would mean nothing here
+  getReport: () => ({ libuv: [] }),
   reportOnFatalError: false,
   reportOnSignal: false,
   reportOnUncaughtException: false,

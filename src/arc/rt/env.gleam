@@ -1,8 +1,10 @@
 import arc/bytecode/key.{named}
 import arc/rt/obj as rt_obj
+import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, AccessorProperty, DataProperty, KHandle,
-  StringKey, SymbolKey, classify, mk_object, mk_undefined,
+  type Agent, type Handle, type JsVal, type ObjectKey, AccessorProperty,
+  DataProperty, KHandle, KUndef, ProxyObj, SObject, StringKey, SymbolKey,
+  classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/option.{type Option, None, Some}
@@ -82,6 +84,23 @@ pub fn with_delete_binding(
   name: String,
 ) -> #(Bool, Agent) {
   rt_obj.delete_prop(st, obj, StringKey(named(name)))
+}
+
+/// a global whose object says it has no such property. If that is a proxy, a
+/// value it gives all the same counts: the globals of a context of node:vm have
+/// what its sandbox inherits, but `in` doesn't say so
+pub fn unlisted_global(st: Agent, key: ObjectKey) -> #(Option(JsVal), Agent) {
+  let global = st.realm.global_object
+  case rt_store.cell_get(st, global) {
+    SObject(kind: ProxyObj(..), ..) -> {
+      let #(value, st) = rt_obj.get_prop(st, mk_object(global), key)
+      case classify(value) {
+        KUndef -> #(None, st)
+        _ -> #(Some(value), st)
+      }
+    }
+    _ -> #(None, st)
+  }
 }
 
 // §9.1.1.4.17; deviation: non-extensible global skips the typeerror

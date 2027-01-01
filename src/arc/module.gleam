@@ -340,7 +340,7 @@ fn compile_source_module(
   let path = specifier.resolved_path(resolved)
   CompiledModule(
     specifier: resolved,
-    origin: UnitOrigin(name: path, referrer: path),
+    origin: UnitOrigin(name: path, first_line: 1, referrer: path),
     template: bytecode.shared(body.template),
     import_bindings: module_summary.imports,
     export_entries: module_summary.exports,

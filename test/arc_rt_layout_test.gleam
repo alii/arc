@@ -551,7 +551,9 @@ pub fn kernel_macros_test() {
     == dyn(types.Shifted(1, tree_array.from_list([hole, a, a])))
   assert elem_write_grow(dense, 1, a)
     == dyn(Dense(tree_array.from_list([a, a])))
-  assert elem_write_grow(dense, idx("MAX_GAP") + 2, a) == dyn(Miss)
+  let far = idx("MAX_GAP") + 2
+  assert elem_write_grow(dense, far, a)
+    == dyn(Sparse(dict.from_list([#(0, a), #(far, a)])))
   assert idx("MAX_SHAPE_SLOTS") == limits.max_shape_slots
   assert idx("SHAPES_TO_SPARE") == limits.shapes_to_spare
   assert elem_write_grow(NoElements, 0, a)

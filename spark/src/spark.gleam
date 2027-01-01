@@ -168,6 +168,12 @@ const shipped_sources = [
   #("spark:module_wrap", js.module_wrap),
   #("spark:cjs_lexer", js.cjs_lexer),
   #("spark:minimatch", js.minimatch),
+  #("node:vm", js.vm),
+  #("spark:contextify", js.contextify),
+  #("node:test/reporters", js.test_reporters),
+  #("node:test", js.test_runner),
+  #("node:v8", js.v8),
+  #("spark:serdes", js.serdes),
 ]
 
 @external(erlang, "erlang", "term_to_binary")
@@ -337,7 +343,7 @@ fn internal_builtin() -> Builtin(host) {
     dependencies: ["spark:loop"],
     optional: [
       "node:process", "node:buffer", "node:path", "node:url", "node:os",
-      "spark:dom_events", "spark:domexception", "spark:minimatch",
+      "node:vm", "spark:dom_events", "spark:domexception", "spark:minimatch",
     ],
     exports: [],
     globals: [],
@@ -655,12 +661,15 @@ fn each_tick(st: Agent, core: Core, ran: Bool) -> #(Bool, Agent) {
 fn uncaught_in(st: Agent, core: Core, thrown: JsVal) -> Agent {
   rt_call.try_call(st, core.uncaught, mk_undefined(), [thrown, mk_bool(False)])
   |> end_unless_taken(core, "Uncaught ")
+  |> rt_async.set_async_context(mk_undefined())
 }
 
-fn rejected(st: Agent, core: Core, rejection: #(JsVal, JsVal)) -> Agent {
-  let #(promise, reason) = rejection
-  rt_call.try_call(st, core.rejected, mk_undefined(), [promise, reason])
+fn rejected(st: Agent, core: Core, rejection: rt_async.Unhandled) -> Agent {
+  let rt_async.Unhandled(promise:, reason:, context:) = rejection
+  rt_async.set_async_context(st, context)
+  |> rt_call.try_call(core.rejected, mk_undefined(), [promise, reason])
   |> end_unless_taken(core, "Uncaught (in promise) ")
+  |> rt_async.set_async_context(mk_undefined())
 }
 
 // the answer is undefined, or an array of the error left over, an exit code and
@@ -738,7 +747,9 @@ pub fn before_exit(rt: Runtime(host)) -> #(Bool, Runtime(host)) {
 
 /// tells the program it's over and returns the exit code it asked for
 pub fn exit(rt: Runtime(host)) -> #(Int, Runtime(host)) {
-  let #(code, rt) = ask(rt, rt.core.exit)
+  let drain = drain(rt)
+  let #(code, rt) =
+    ask_with(rt, rt.core.exit, fn(st) { drain(rt_async.without_cleanup(st)) })
   case classify(code) {
     KNum(JInt(code)) -> #(code, rt)
     _ -> #(1, rt)
@@ -753,14 +764,34 @@ fn wait_ms(wait: JsVal) -> Option(Int) {
   }
 }
 
+// like node, tells process about an error before any tick or promise job runs
 fn ask(rt: Runtime(host), source: JsVal) -> #(JsVal, Runtime(host)) {
-  case engine.call_with(rt.engine, source, mk_undefined(), [], drain(rt)) {
-    #(Returned(value), eng) -> #(value, Runtime(..rt, engine: eng))
-    #(Threw(thrown), eng) -> #(
-      mk_undefined(),
-      uncaught(Runtime(..rt, engine: eng), thrown),
+  ask_with(rt, source, drain(rt))
+}
+
+fn ask_with(
+  rt: Runtime(host),
+  source: JsVal,
+  drain: rt_async.Drain,
+) -> #(JsVal, Runtime(host)) {
+  let #(answer, eng) =
+    engine.with_context_with(
+      rt.engine,
+      fn(ctx) {
+        let #(answer, agent) = case
+          rt_call.try_call(ctx.agent, source, mk_undefined(), [])
+        {
+          #(NormalCompletion(value), st) -> #(value, st)
+          #(ThrowCompletion(thrown), st) -> #(
+            mk_undefined(),
+            uncaught_in(st, rt.core, thrown),
+          )
+        }
+        #(answer, host.Context(..ctx, agent:))
+      },
+      drain,
     )
-  }
+  #(answer, Runtime(..rt, engine: eng))
 }
 
 /// answer one want that went through the `later` door, then run every
@@ -843,9 +874,10 @@ pub fn eval_commonjs(
 
 /// run what the process' argv and options ask for, as node would: the file
 /// they name, the code after `--eval`, or a script on stdin. This takes
-/// node:module, which finds and reads the files
-pub fn run_main(rt: Runtime(host)) -> #(Outcome, Runtime(host)) {
-  call(rt, rt.core.run_main, mk_undefined(), [])
+/// node:module, which finds and reads the files. If it throws, that's as
+/// `uncaught` says
+pub fn run_main(rt: Runtime(host)) -> Runtime(host) {
+  ask(rt, rt.core.run_main).1
 }
 
 /// run an es module whose imports may name builtins, or files by their path

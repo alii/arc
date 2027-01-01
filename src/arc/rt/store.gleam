@@ -102,6 +102,7 @@ pub fn new(hooks: HostHooks) -> Store {
       import_hook: None,
       waiters: [],
       tz_zones: dict.new(),
+      date_formatters: [],
       checked_subject: types.mk_string(""),
       json_keys: dict.new(),
       run_major_live: 0,
@@ -129,6 +130,7 @@ fn unseeded_ops() -> JsOps {
     eval_hook: fn(_, _, _) { unseeded() },
     call_bytecode: fn(_, _, _, _, _) { unseeded() },
     prepare_call: fn(_, _, _, _) { unseeded() },
+    settle: fn(_, _) { unseeded() },
     construct_bytecode: fn(_, _, _, _) { unseeded() },
     resume_frame: fn(_, _, _) { unseeded() },
   )

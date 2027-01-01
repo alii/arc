@@ -9,8 +9,9 @@ import arc/rt/async as rt_async
 import arc/rt/js_string
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Handle, type JsVal, HostFnEntry, KStr, ModuleNamespace, SObject,
-  UnitOrigin, classify, mk_bool, mk_int, mk_object, mk_string, mk_undefined,
+  type Agent, type Handle, type JsVal, HostFnEntry, KStr, ModuleNamespace,
+  SObject, UnitOrigin, classify, mk_bool, mk_int, mk_object, mk_string,
+  mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -21,7 +22,7 @@ import gleam/result
 import gleam/string
 import spark/builtin.{type Builtin, Builtin}
 import spark/js
-import spark/natives.{text}
+import spark/natives.{in_realm, text, whole}
 
 /// what node's loader of es modules stands on: single modules that arc
 /// compiles, links and runs when node says so
@@ -30,7 +31,7 @@ pub fn builtin() -> Builtin(host) {
     specifier: "spark:module_wrap",
     source: js.module_wrap,
     natives: fn(_io) { natives(host.new_brand()) },
-    dependencies: ["spark:internal", "node:path"],
+    dependencies: ["spark:internal", "node:path", "node:buffer"],
     optional: [],
     exports: [],
     globals: [],
@@ -47,14 +48,20 @@ type Held {
 
 fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
   [
-    // a key of its own, what stack traces call it, and its source
-    HostMethod("compile", 3, fn(ctx, args, _this) {
+    // a key of its own, what stack traces call it and its first line, its source
+    // and the realm it's for
+    HostMethod("compile", 5, fn(ctx, args, _this) {
       use key, ctx <- text(ctx, args, 0)
       use name, ctx <- text(ctx, args, 1)
-      use source, ctx <- text(ctx, args, 2)
-      let origin = UnitOrigin(name:, referrer: key)
+      use first_line, ctx <- whole(ctx, args, 2)
+      use source, ctx <- text(ctx, args, 3)
+      use realm, ctx <- whole(ctx, args, 4)
+      let origin = UnitOrigin(name:, first_line:, referrer: key)
       case module.compile_alone(specifier.resolved(key), origin, source) {
-        Error(error) -> syntax_error(ctx, error)
+        Error(error) -> {
+          use agent <- in_realm(ctx, realm)
+          syntax_error(agent, error)
+        }
         Ok(#(compiled, requests)) -> {
           let #(held, ctx) = hold(ctx, brand, Compiled(compiled, requests))
           let #(meta, asked) = list.partition(requests, is_meta)
@@ -66,23 +73,33 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
         }
       }
     }),
-    // four values for each module of a graph: its key, then either what compile
-    // gave, the names a synthetic module exports or the namespace of one that is
-    // linked already, then the keys of the modules it asks for, and import.meta.
-    // Gives back each one's namespace and what `run` takes
-    HostMethod("link", 0, fn(ctx, args, _this) {
-      case parts(ctx, brand, args, []) {
+    // the realm they're for, then four values for each module of a graph: its
+    // key, then either what compile gave, the names a synthetic module exports or
+    // the namespace of one that is linked already, then the keys of the modules
+    // it asks for, and import.meta. Gives back each one's namespace and what
+    // `run` takes
+    HostMethod("link", 1, fn(ctx, args, _this) {
+      use realm, ctx <- whole(ctx, args, 0)
+      let modules = list.drop(args, 1)
+      case parts(ctx, brand, modules, []) {
         None -> host.type_error(ctx, "not a module")
-        Some(parts) -> link(ctx, brand, parts)
+        Some(parts) -> {
+          use agent <- in_realm(ctx, realm)
+          let #(result, ctx) = link(host.Context(..ctx, agent:), brand, parts)
+          #(result, ctx.agent)
+        }
       }
     }),
-    // if it waits at a top-level await, gives a promise and what `line` takes
-    HostMethod("run", 1, fn(ctx, args, _this) {
+    // runs a module in a realm. If it waits at a top-level await, gives a promise
+    // and what `line` takes
+    HostMethod("run", 2, fn(ctx, args, _this) {
+      use realm, ctx <- whole(ctx, args, 1)
       case held(ctx, brand, host.arg_at(args, 0)) {
         Some(Ready(body:)) -> {
-          let #(outcome, agent) =
-            module.run_body(ctx.agent, body, rt_async.no_drain)
-          let ctx = host.Context(..ctx, agent:)
+          let #(outcome, ctx) = {
+            use agent <- in_realm(ctx, realm)
+            module.run_body(agent, body, rt_async.no_drain)
+          }
           case outcome {
             module.BodyReturned(_) -> #(Ok(mk_undefined()), ctx)
             module.BodyThrew(thrown) -> #(Error(thrown), ctx)
@@ -104,6 +121,10 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
         Some(Compiled(..)) | Some(Ready(..)) | None -> None
       }
       #(Ok(option.map(line, mk_int) |> option.unwrap(mk_undefined())), ctx)
+    }),
+    // the number of the realm that asks
+    HostMethod("realm", 0, fn(ctx, _args, _this) {
+      #(Ok(mk_int(ctx.agent.realm.id)), ctx)
     }),
     // where the first thing is that makes a source invalid: its line and how
     // far into that it is, both from 0. Nothing if it's valid
@@ -147,7 +168,7 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
         }
       }
     }),
-    // what import() calls, with the specifier, who asks, the phase, two values
+    // what import() calls, with the realm it's in, the specifier, who asks, the phase, two values
     // that only an import.defer has, and the attributes' names and values. It
     // gives a promise
     HostMethod("onImport", 1, fn(ctx, args, _this) {
@@ -155,7 +176,8 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
       let hook =
         HostFnEntry(call: fn(agent, args, this, _new_target) {
           let #(result, ctx) =
-            host.from_agent(agent, brand) |> host.call(callback, this, args)
+            host.from_agent(agent, brand)
+            |> host.call(callback, this, [mk_int(agent.realm.id), ..args])
           #(result, ctx.agent)
         })
       let agent = ctx.agent
@@ -169,22 +191,22 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
     HostMethod("evaluate", 2, fn(ctx, args, _this) {
       use source, ctx <- text(ctx, args, 0)
       use name, ctx <- text(ctx, args, 1)
-      host.eval(ctx, source, UnitOrigin(name:, referrer: name))
+      host.eval(ctx, source, UnitOrigin(name:, first_line: 1, referrer: name))
     }),
   ]
 }
 
 fn syntax_error(
-  ctx: Context(host),
+  agent: Agent,
   error: module.CompileBundleError,
-) -> #(Result(JsVal, JsVal), Context(host)) {
+) -> #(Result(JsVal, JsVal), Agent) {
   let message = case error {
     module.GraphError(graph.ParseFailed(error:, ..)) ->
       parser.error_to_string(error)
     _ -> module.compile_bundle_error_message(error)
   }
-  let #(error, agent) = rt_val.new_error(ctx.agent, SyntaxError, message)
-  #(Error(error), host.Context(..ctx, agent:))
+  let #(error, agent) = rt_val.new_error(agent, SyntaxError, message)
+  #(Error(error), agent)
 }
 
 fn is_meta(request: summary.ModuleRequest) -> Bool {

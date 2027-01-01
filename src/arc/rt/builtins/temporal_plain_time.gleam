@@ -1,6 +1,7 @@
 import arc/bytecode/error_kind.{type JsError, JsError, RangeError}
 import arc/internal/int_math.{floor_div, floor_mod}
 import arc/rt/builtins/helpers
+import arc/rt/builtins/intl
 import arc/rt/builtins/options.{get_options_object}
 import arc/rt/builtins/temporal_common.{
   make_duration, make_time, negate_duration, read_int_field, require_temporal,
@@ -204,10 +205,8 @@ pub fn method(
       time_slot_of,
     )
   case m {
-    PlainTimeToJson | PlainTimeToLocaleString -> #(
-      mk_string(format_iso_time(t, AutoPrecision)),
-      st,
-    )
+    PlainTimeToJson -> #(mk_string(format_iso_time(t, AutoPrecision)), st)
+    PlainTimeToLocaleString -> intl.temporal_to_locale_string(st, this, args)
     PlainTimeToString -> {
       let opts = get_options_object(st, helpers.arg_at(args, 0))
       let #(StringPrecision(precision, smallest_time_unit, inc), mode, st) =

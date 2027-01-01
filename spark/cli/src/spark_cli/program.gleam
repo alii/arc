@@ -1,6 +1,6 @@
 //// runs one program to its end
 
-import arc/engine.{type Engine, Returned, Threw}
+import arc/engine.{type Engine}
 import arc/host_hooks
 import arc/zoneinfo
 import gleam/bit_array
@@ -77,10 +77,7 @@ pub fn run(
     Some(compiled) -> spark.start_compiled(compiled, builtins, io)
     None -> spark.start(blank_engine(), builtins, io)
   })
-  case spark.run_main(rt) {
-    #(Returned(_), rt) -> finish(rt, running)
-    #(Threw(thrown), rt) -> finish(spark.uncaught(rt, thrown), running)
-  }
+  finish(spark.run_main(rt), running)
 }
 
 /// an engine that has read nothing of the machine. Spark asks for all it needs

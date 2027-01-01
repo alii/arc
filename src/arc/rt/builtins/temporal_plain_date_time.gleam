@@ -1,5 +1,6 @@
 import arc/internal/temporal_calendar
 import arc/rt/builtins/helpers
+import arc/rt/builtins/intl
 import arc/rt/builtins/options.{get_options_object}
 import arc/rt/builtins/temporal_common.{
   date_part, date_time_slot_of, make_date_cal, make_date_time_cal, make_duration,
@@ -329,10 +330,8 @@ pub fn method(
       ),
       st,
     )
-    PlainDateTimeToLocaleString -> #(
-      mk_string(format_iso_date(d) <> " " <> format_iso_time(t, AutoPrecision)),
-      st,
-    )
+    PlainDateTimeToLocaleString ->
+      intl.temporal_to_locale_string(st, this, args)
     PlainDateTimeToString -> {
       let opts = get_options_object(st, helpers.arg_at(args, 0))
       let #(cal_name, st) = get_calendar_name_option(st, opts)

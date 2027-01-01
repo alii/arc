@@ -378,7 +378,6 @@ pub const empty_date_time_components =
   )
 
 pub type FormatTimeZone {
-  // host zone, reported as "UTC"
   HostZone(zone: time_zone.TimeZone)
   NamedZone(zone: time_zone.Zone)
   FixedZone(id: String, offset_minutes: Int)
@@ -386,34 +385,43 @@ pub type FormatTimeZone {
 
 pub fn format_time_zone_id(tz: FormatTimeZone) -> String {
   case tz {
-    HostZone(_) -> "UTC"
+    // a zone the host describes by its rules alone has no name
+    HostZone(zone:) ->
+      time_zone.time_zone_id(zone)
+      |> option.map(time_zone.primary_identifier)
+      |> option.unwrap("UTC")
     NamedZone(zone:) -> time_zone.zone_id(zone)
     FixedZone(id:, ..) -> id
   }
 }
 
-pub type DateTimeFormatState {
-  DateTimeFormatState(
+pub type DateTimeShown {
+  ShownStyles(date: Option(DateStyle), time: Option(TimeStyle))
+  ShownComponents(DateTimeComponents)
+}
+
+// all that decides how a date is written, apart from the time zone
+pub type DateTimePattern {
+  DateTimePattern(
+    // without its extensions
     locale: String,
     calendar: String,
     numbering_system: String,
-    time_zone: FormatTimeZone,
+    // none leaves it to the locale
     hour_cycle: Option(HourCycle),
-    weekday: Option(NameWidth),
-    era: Option(NameWidth),
-    year: Option(NumericWidth),
-    month: Option(MonthWidth),
-    day: Option(NumericWidth),
-    day_period: Option(NameWidth),
-    hour: Option(NumericWidth),
-    minute: Option(NumericWidth),
-    second: Option(NumericWidth),
-    fractional_second_digits: Option(Int),
-    time_zone_name: Option(TimeZoneNameWidth),
-    date_style: Option(DateStyle),
-    time_style: Option(TimeStyle),
+    shown: DateTimeShown,
+  )
+}
+
+pub type DateTimeFormatState {
+  DateTimeFormatState(
+    locale: String,
+    pattern: DateTimePattern,
+    time_zone: FormatTimeZone,
+    // none when no hour is shown
+    hour_cycle: Option(HourCycle),
+    // the components the caller asked for, not the defaults
     explicit: List(DateTimeComponent),
-    components: DateTimeComponents,
   )
 }
 

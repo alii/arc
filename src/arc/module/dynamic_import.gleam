@@ -7,6 +7,7 @@ import arc/rt/async as rt_async
 import arc/rt/call.{type Completion, NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
 import arc/rt/obj as rt_obj
+import arc/rt/realm as rt_realm
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, HostJob, KHandle, KStr, KUndef, StringKey,
@@ -282,16 +283,21 @@ fn enqueue_import_job(
   }
 }
 
-// root the capability because imported bodies can collect garbage mid-job
+// root the capability because imported bodies can collect garbage mid-job. It
+// runs in the realm that asked, for a host with a loader for each
 fn enqueue_host_job(
   st: Agent,
   capability: List(JsVal),
   run: fn(Agent) -> Agent,
 ) -> Agent {
+  let realm = st.realm.id
   let job = fn(st) {
     let #(held, st) = rt_gc.hold_roots(st, capability)
-    let #(outcome, st) =
-      rt_call.try_run(st, fn(st) { #(mk_undefined(), run(st)) })
+    let #(outcome, st) = {
+      use st <- rt_call.try_run(st)
+      use st <- rt_realm.with_realm(st, realm)
+      #(mk_undefined(), run(st))
+    }
     let st = rt_gc.release_roots(st, held)
     case outcome {
       NormalCompletion(_) -> st

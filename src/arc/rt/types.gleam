@@ -9,12 +9,13 @@ import arc/internal/ordered_entries.{type OrderedEntries}
 import arc/internal/tree_array.{type TreeArray}
 import arc/rt/arena.{type Arena}
 import arc/rt/bytecode.{
-  type EnvTuple, type FnFlags, type FuncTemplate, type SuspendedFrame,
+  type CallView, type EnvTuple, type FnFlags, type FuncTemplate,
+  type SuspendedFrame,
 }
 import arc/rt/integrity.{type Integrity}
 import arc/rt/intl_data.{
-  type BoundGetterService, type ConstructibleService, type IntlData,
-  type IntlService,
+  type BoundGetterService, type ConstructibleService, type DateTimePattern,
+  type IntlData, type IntlService,
 }
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/temporal_data.{type TemporalData}
@@ -23,6 +24,7 @@ import arc/time_zone
 import gleam/dict.{type Dict}
 import gleam/option.{type Option, Some}
 import gleam/set.{type Set}
+import glintl/date_time
 
 pub type JsVal =
   wire.JsVal
@@ -2179,10 +2181,10 @@ pub type EvalKind {
   OriginEval(origin: UnitOrigin)
 }
 
-/// where a unit of code came from: what stack traces call it, and what a host's
-/// import hook is told is asking for a module
+/// where a unit of code came from: what stack traces call it and its first line,
+/// and what a host's import hook is told is asking for a module
 pub type UnitOrigin {
-  UnitOrigin(name: String, referrer: String)
+  UnitOrigin(name: String, first_line: Int, referrer: String)
 }
 
 /// what stack traces call code that an eval or Function made from text
@@ -2200,6 +2202,7 @@ pub type JsOps {
       #(Result(JsVal, JsVal), Agent),
     prepare_call: fn(Agent, Handle, ObjKind, JsVal) ->
       fn(Agent, List(JsVal)) -> #(JsVal, Agent),
+    settle: fn(Agent, Handle) -> #(CallView, Agent),
     construct_bytecode: fn(Agent, Handle, List(JsVal), JsVal) ->
       #(Handle, Agent),
     resume_frame: fn(Agent, SuspendedFrame, #(Int, JsVal)) -> #(Step, Agent),
@@ -2228,6 +2231,11 @@ pub type Store {
   )
 }
 
+/// a promise by its id, and the async context it was rejected in
+pub type Rejection {
+  Rejection(promise: Int, context: JsVal)
+}
+
 // written even less often
 pub type StoreMeta {
   StoreMeta(
@@ -2239,7 +2247,7 @@ pub type StoreMeta {
     next_symbol_id: Int,
     next_unit_id: Int,
     // may also hold some that were handled since
-    unhandled_rejections: List(Int),
+    unhandled_rejections: List(Rejection),
     // cells as of the last gc, ids below young_start are the old generation
     old_gen: Arena(Cell),
     young_start: Int,
@@ -2283,6 +2291,9 @@ pub type StoreMeta {
     waiters: List(AsyncWaiter),
     // zones loaded through hooks.load_time_zone, by proper id
     tz_zones: Dict(String, time_zone.Zone),
+    // the last few date formatters, newest first. Making one costs as much as
+    // some fifty uses of it
+    date_formatters: List(#(DateTimePattern, date_time.Formatter)),
     // the long string a regexp last ran on, known to be well formed. It takes
     // a look at all of a string's text to make its value
     checked_subject: JsVal,

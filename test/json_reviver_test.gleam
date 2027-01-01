@@ -1,4 +1,6 @@
-import arc/engine.{Returned, Threw}
+import arc/engine.{OnFirstCall, Returned, Threw}
+import arc/hints
+import arc/rt/async as rt_async
 import arc/rt/types.{type JsValKind, KBool, KStr}
 import rt_helpers
 
@@ -289,4 +291,60 @@ pub fn raw_json_rejects_illegal_text_test() {
   assert eval_error_name("JSON.rawJSON('garbage')") == KStr("SyntaxError")
   assert eval_error_name("JSON.rawJSON(undefined)") == KStr("SyntaxError")
   assert eval_error_name("JSON.rawJSON(Symbol('123'))") == KStr("TypeError")
+}
+
+// what a function can see of its arguments and of `this` decides how much is made
+// ready for it
+pub fn kinds_of_revivers_test() {
+  assert eval(
+      "var src = [];
+       var see = c => { src.push(c && c.source) };
+       var inner = { f(k, v, c) { see(c); return Array.isArray(this) ? [v] : v } };
+       var fns = {
+         three: (k, v, c) => { see(c); return v },
+         rest: (k, ...r) => { see(r[1]); return r[0] },
+         args: function () { see(arguments[2]); return arguments[1] },
+         evaled: function (k, v, c) { eval('see(c)'); return v },
+         defaulted: (k, v, { source } = {}) => { src.push(source); return v },
+         method: inner.f, bound: inner.f.bind([]), arrow: (k, v) => (() => v)(),
+         nested: function (k, v) { return (() => { see(arguments[2]); return v })() },
+         proxied: new Proxy(inner.f, {}), native: Array.of, one: k => k };
+       Object.entries(fns).map(([name, f]) => { src = [];
+         return name + JSON.stringify(JSON.parse('{\"a\":[1,{}]}', f)) + src }).join('|')",
+    )
+    == KStr(
+      "three{\"a\":[1,{}]}1,,,|rest{\"a\":[1,{}]}1,,,|args{\"a\":[1,{}]}1,,,|evaled{\"a\":[1,{}]}1,,,|defaulted{\"a\":[1,{}]}1,,,|method{\"a\":[[1],[{}]]}1,,,|bound[{\"a\":[[[1],[{}]]]}]1,,,|arrow{\"a\":[1,{}]}|nested{\"a\":[1,{}]}1,,,|proxied{\"a\":[[1],[{}]]}1,,,|native[\"\",{\"a\":[\"a\",[[\"0\",1,{\"source\":\"1\"}],[\"1\",{},{}]],{}]},{}]|one\"\"",
+    )
+}
+
+// one that always puts in another object would go on for ever
+pub fn a_reviver_that_never_ends_test() {
+  assert eval_error_name(
+      "JSON.parse('[0,0]', function (k) { if (k === '0') this[1] = [0, 0]; })",
+    )
+    == KStr("RangeError")
+}
+
+// its code has to be there before the first of many calls is made ready
+pub fn a_reviver_compiled_at_its_first_call_test() {
+  let assert Ok(#(Returned(value:), _, _)) =
+    engine.eval_script(
+      engine.new(),
+      "var seen = [], factor = 2;
+       function twice(key, value) { /* long enough to be worth leaving for later */
+         seen.push(key); return typeof value === 'number' ? value * factor : value }
+       function make(by) { return function (key, value, context) {
+         /* long enough to be worth leaving for later */
+         return context.source ? context.source + by : value } }
+       var text = '{\"a\":1,\"b\":[2,3]}';
+       JSON.stringify([JSON.parse(text, twice), JSON.parse(text, make('x')),
+         JSON.parse(text, make('y')), twice('', 4), seen])",
+      called: "script",
+      compile_functions: OnFirstCall(except: hints.none()),
+      drain: rt_async.drain,
+    )
+  assert rt_helpers.classify(value)
+    == KStr(
+      "[{\"a\":2,\"b\":[4,6]},{\"a\":\"1x\",\"b\":[\"2x\",\"3x\"]},{\"a\":\"1y\",\"b\":[\"2y\",\"3y\"]},8,[\"a\",\"0\",\"1\",\"b\",\"\",\"\"]]",
+    )
 }

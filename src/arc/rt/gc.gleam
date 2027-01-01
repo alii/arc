@@ -105,6 +105,7 @@ fn roots_with(
       import_hook:,
       waiters:,
       tz_zones: _,
+      date_formatters: _,
       checked_subject: _,
       json_keys: _,
       run_major_live: _,
@@ -114,7 +115,10 @@ fn roots_with(
     ),
   ) = st.store
   let acc = push_refs(async_context_mapping, set.to_list(pinned_roots))
-  let acc = list.append(unhandled_rejections, acc)
+  let acc =
+    list.fold(unhandled_rejections, acc, fn(acc, rejection) {
+      push_refs(rejection.context, [rejection.promise, ..acc])
+    })
   let acc = case held_for_job {
     NothingHeld -> acc
     HeldForJob(ids:, ..) if full -> list.append(dict.keys(ids), acc)
@@ -410,6 +414,15 @@ fn held_aged(held: HeldForJob) -> HeldForJob {
 pub fn is_due(st: Agent) -> Bool {
   st.next_id >= st.gc_at
 }
+
+/// a full gc at the next point where one can run
+pub fn collect_soon(st: Agent) -> Agent {
+  let store = st.store
+  let meta = types.StoreMeta(..store.meta, minors_since_major: always_major)
+  Agent(..st, gc_at: 0, store: Store(..store, meta:))
+}
+
+const always_major = 1_000_000_000
 
 /// how many cells may be made between collections
 pub fn set_threshold(st: Agent, gc_threshold: Int) -> Agent {
@@ -722,8 +735,8 @@ fn keep_callees(callees: Callees, cells: Arena(Cell)) -> Callees
 fn drop_handled_rejections(st: Agent) -> Agent {
   let meta = st.store.meta
   let unhandled_rejections = {
-    use id <- list.filter(meta.unhandled_rejections)
-    case arena.get_option(id, st.cells) {
+    use rejection <- list.filter(meta.unhandled_rejections)
+    case arena.get_option(rejection.promise, st.cells) {
       Some(SObject(kind: PromiseObj(is_handled:, ..), ..)) -> !is_handled
       _ -> False
     }

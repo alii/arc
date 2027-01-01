@@ -91,12 +91,10 @@ loop.addSource({
     const next = finished.shift();
     if (next === undefined) return false;
     waiting--;
+    // left as it is if this throws, for the listeners of uncaughtException
     const prior = native.setContext(next.frame);
-    try {
-      next.run();
-    } finally {
-      native.setContext(prior);
-    }
+    next.run();
+    native.setContext(prior);
     return true;
   },
   wait: () => (finished.length > 0 ? 0 : -1),

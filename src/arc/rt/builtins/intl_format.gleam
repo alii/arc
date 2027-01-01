@@ -1,12 +1,11 @@
-import arc/internal/gregorian.{civil_from_days}
 import arc/internal/int_math.{floor_div}
 import arc/rt/intl_data.{
   type CompactDisplay, type CurrencyDisplay, type IntlUseGrouping,
-  type ListFormatStyle, type ListFormatType, type NameWidth, type Notation,
-  type NumberStyle, type PluralType, type RelativeTimeNumeric,
-  type RelativeTimeStyle, type RoundingMode, type RoundingPriority,
-  type SignDisplay, type TrailingZeroDisplay, type UnitDisplay, AccountingSign,
-  Cardinal, CompactLong, CompactShort, Conjunction, CurrencyCode, CurrencyName,
+  type ListFormatStyle, type ListFormatType, type Notation, type NumberStyle,
+  type PluralType, type RelativeTimeNumeric, type RelativeTimeStyle,
+  type RoundingMode, type RoundingPriority, type SignDisplay,
+  type TrailingZeroDisplay, type UnitDisplay, AccountingSign, Cardinal,
+  CompactLong, CompactShort, Conjunction, CurrencyCode, CurrencyName,
   CurrencyNarrowSymbol, CurrencySymbol, Disjunction, GroupingAlways,
   GroupingAuto, GroupingMin2, GroupingNever, ListLong, ListNarrow, ListShort,
   NotationCompact, NotationEngineering, NotationScientific, NotationStandard,
@@ -17,7 +16,6 @@ import arc/rt/intl_data.{
   SignExceptZero, SignNegative, SignNever, StandardSign, StyleCurrency,
   StyleDecimal, StylePercent, StyleUnit, TrailingZeroAuto,
   TrailingZeroStripIfInteger, UnitList, UnitLong, UnitNarrow, UnitShort,
-  WidthLong, WidthNarrow, WidthShort,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -52,6 +50,8 @@ pub type PartType {
   PartEra
   PartYear
   PartMonth
+  PartRelatedYear
+  PartYearName
   PartDay
   PartHour
   PartMinute
@@ -61,6 +61,7 @@ pub type PartType {
   PartTimeZoneName
   PartElement
   PartLiteral
+  PartUnknown
 }
 
 pub fn part_type_text(t: PartType) -> String {
@@ -85,6 +86,8 @@ pub fn part_type_text(t: PartType) -> String {
     PartEra -> "era"
     PartYear -> "year"
     PartMonth -> "month"
+    PartRelatedYear -> "relatedYear"
+    PartYearName -> "yearName"
     PartDay -> "day"
     PartHour -> "hour"
     PartMinute -> "minute"
@@ -94,6 +97,7 @@ pub fn part_type_text(t: PartType) -> String {
     PartTimeZoneName -> "timeZoneName"
     PartElement -> "element"
     PartLiteral -> "literal"
+    PartUnknown -> "unknown"
   }
 }
 
@@ -102,8 +106,6 @@ type PartClass {
   NumberExponentDigit
   NumberCore
   NumberAffix
-  DateNumeric
-  DateText
   OtherPart
 }
 
@@ -125,33 +127,28 @@ fn part_class(t: PartType) -> PartClass {
     | PartUnit
     | PartApproximatelySign -> NumberAffix
     PartYear
+    | PartRelatedYear
+    | PartYearName
     | PartMonth
     | PartDay
+    | PartWeekday
+    | PartEra
+    | PartDayPeriod
     | PartHour
     | PartMinute
     | PartSecond
-    | PartFractionalSecond -> DateNumeric
-    PartWeekday | PartEra | PartDayPeriod | PartTimeZoneName -> DateText
-    PartLiteral | PartElement -> OtherPart
+    | PartFractionalSecond
+    | PartTimeZoneName
+    | PartUnknown
+    | PartLiteral
+    | PartElement -> OtherPart
   }
 }
 
 pub fn is_number_digit(t: PartType) -> Bool {
   case part_class(t) {
     NumberDigit | NumberExponentDigit -> True
-    NumberCore | NumberAffix | DateNumeric | DateText | OtherPart -> False
-  }
-}
-
-pub fn is_date_numeric(t: PartType) -> Bool {
-  case part_class(t) {
-    DateNumeric -> True
-    NumberDigit
-    | NumberExponentDigit
-    | NumberCore
-    | NumberAffix
-    | DateText
-    | OtherPart -> False
+    NumberCore | NumberAffix | OtherPart -> False
   }
 }
 
@@ -241,7 +238,7 @@ fn split_range_affixes(
   let is_core = fn(p: Part) {
     case part_class(p.type_) {
       NumberDigit | NumberExponentDigit | NumberCore -> True
-      NumberAffix | DateNumeric | DateText | OtherPart -> False
+      NumberAffix | OtherPart -> False
     }
   }
   let #(pre, rest) = list.split_while(parts, fn(p) { !is_core(p) })
@@ -1633,110 +1630,6 @@ fn relative_time_unit_en(
         "quarter", False -> "qtrs."
         "year", _ -> "yr."
         _, _ -> unit
-      }
-  }
-}
-
-pub type DateFields {
-  DateFields(
-    year: Int,
-    month: Int,
-    day: Int,
-    hour: Int,
-    minute: Int,
-    second: Int,
-    millisecond: Int,
-    week_day: Int,
-  )
-}
-
-pub fn fields_from_epoch_ms(ms: Float, offset_minutes: Int) -> DateFields {
-  let total_ms = float.truncate(ms) + offset_minutes * 60_000
-  let days = floor_div(total_ms, 86_400_000)
-  let ms_in_day = total_ms - days * 86_400_000
-  let millisecond = ms_in_day % 1000
-  let total_seconds = ms_in_day / 1000
-  let second = total_seconds % 60
-  let minute = { total_seconds / 60 } % 60
-  let hour = total_seconds / 3600
-  let week_day = gregorian.weekday_from_days(days)
-  let gregorian.CivilDate(year, month, day) = civil_from_days(days)
-  DateFields(
-    year:,
-    month:,
-    day:,
-    hour:,
-    minute:,
-    second:,
-    millisecond:,
-    week_day:,
-  )
-}
-
-pub fn month_name(m: Int, width: NameWidth) -> String {
-  let long = case m {
-    1 -> "January"
-    2 -> "February"
-    3 -> "March"
-    4 -> "April"
-    5 -> "May"
-    6 -> "June"
-    7 -> "July"
-    8 -> "August"
-    9 -> "September"
-    10 -> "October"
-    11 -> "November"
-    12 -> "December"
-    _ -> ""
-  }
-  case width {
-    WidthLong -> long
-    WidthShort -> string.slice(long, 0, 3)
-    WidthNarrow -> string.slice(long, 0, 1)
-  }
-}
-
-pub fn weekday_name(wd: Int, width: NameWidth) -> String {
-  let long = case wd {
-    0 -> "Sunday"
-    1 -> "Monday"
-    2 -> "Tuesday"
-    3 -> "Wednesday"
-    4 -> "Thursday"
-    5 -> "Friday"
-    6 -> "Saturday"
-    _ -> ""
-  }
-  case width {
-    WidthLong -> long
-    WidthShort -> string.slice(long, 0, 3)
-    WidthNarrow -> string.slice(long, 0, 1)
-  }
-}
-
-pub fn era_name(year: Int, width: NameWidth) -> String {
-  let bc = year <= 0
-  case width, bc {
-    WidthLong, True -> "Before Christ"
-    WidthLong, False -> "Anno Domini"
-    WidthNarrow, True -> "B"
-    WidthNarrow, False -> "A"
-    WidthShort, True -> "BC"
-    WidthShort, False -> "AD"
-  }
-}
-
-pub fn day_period_name(hour: Int, minute: Int, width: NameWidth) -> String {
-  case hour * 60 + minute == 720, width {
-    True, WidthNarrow -> "n"
-    True, WidthLong | True, WidthShort -> "noon"
-    False, _ ->
-      case hour {
-        h if h < 6 -> "at night"
-        h if h < 12 -> "in the morning"
-        h if h < 18 -> "in the afternoon"
-        h if h < 21 -> "in the evening"
-        _ -> "at night"
       }
   }
 }

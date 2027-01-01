@@ -316,7 +316,7 @@ pub fn eval_script(
   use #(outcome, engine) <- result.map(run_script(
     engine,
     source,
-    Some(UnitOrigin(name:, referrer: name)),
+    Some(UnitOrigin(name:, first_line: 1, referrer: name)),
     compile_now,
     drain,
   ))

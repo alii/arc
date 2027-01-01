@@ -26,12 +26,10 @@ loop.addSource({
   step() {
     const next = arrived.shift();
     if (next === undefined) return false;
+    // left as it is if this throws, for the listeners of uncaughtException
     const prior = native.setContext(next.frame);
-    try {
-      next.run();
-    } finally {
-      native.setContext(prior);
-    }
+    next.run();
+    native.setContext(prior);
     return true;
   },
   wait: () => (arrived.length > 0 ? 0 : -1),
@@ -108,6 +106,8 @@ for (const field of ["asyncId", "frame"]) {
 }
 
 const kState = Symbol("state");
+
+internal.hostKinds.push(AsyncWrap);
 
 class HandleWrap extends AsyncWrap {
   constructor() {
@@ -247,15 +247,19 @@ class LibuvStreamWrap extends HandleWrap {
       this.onread(undefined);
       return;
     }
-    if (this.userBuffer !== undefined) {
-      this.fill(new Uint8Array(bytes));
-    } else {
-      this.bytesRead += size;
-      streamBaseState[kReadBytesOrError] = size;
-      streamBaseState[kArrayBufferOffset] = 0;
-      this.onread(bytes);
+    try {
+      if (this.userBuffer !== undefined) {
+        this.fill(new Uint8Array(bytes));
+      } else {
+        this.bytesRead += size;
+        streamBaseState[kReadBytesOrError] = size;
+        streamBaseState[kArrayBufferOffset] = 0;
+        this.onread(bytes);
+      }
+    } finally {
+      // a listener that throws doesn't stop the reading
+      if (this.wantsBytes && this.held === undefined) this.askForBytes();
     }
-    if (this.wantsBytes && this.held === undefined) this.askForBytes();
   }
   fill(bytes) {
     const part = bytes.subarray(0, this.userBuffer.byteLength);
@@ -760,6 +764,51 @@ function spawnSync(options) {
   return result;
 }
 
+// a stream that's written in js. js_stream_socket.js puts its own functions on
+// each one: onreadstart, onwrite and so on
+class JSStream extends LibuvStreamWrap {
+  settle() {}
+  askForBytes() {}
+  release() {}
+  readStart() {
+    this.wantsBytes = true;
+    const held = this.held;
+    this.held = undefined;
+    if (held !== undefined) arrive(this.frame, () => this.deliver(0, held));
+    return this.onreadstart();
+  }
+  readStop() {
+    this.wantsBytes = false;
+    return this.onreadstop();
+  }
+  write(given, bytes) {
+    const wrap = given ?? new WriteWrap();
+    streamBaseState[kBytesWritten] = bytes.byteLength;
+    streamBaseState[kLastWriteWasAsync] = 1;
+    this.bytesWritten += bytes.byteLength;
+    const { buffer, byteOffset, byteLength } = bytes;
+    const status = this.onwrite(wrap, [Buffer.from(buffer, byteOffset, byteLength)]);
+    if (status !== 0) return status;
+    return given ? 0 : wrap;
+  }
+  shutdown(req) {
+    return this.onshutdown(req);
+  }
+  readBuffer(bytes) {
+    this.deliver(0, new Uint8Array(bytes).buffer);
+  }
+  emitEOF() {
+    this.deliver(0, new ArrayBuffer(0));
+  }
+  finishWrite(req, status) {
+    req.oncomplete(status, this, undefined);
+  }
+  finishShutdown(req, status) {
+    req.oncomplete(status);
+  }
+}
+
+internal.addBinding("js_stream", () => ({ JSStream }));
 internal.addBinding("stream_wrap", () => ({
   LibuvStreamWrap,
   ShutdownWrap,
@@ -1364,9 +1413,5 @@ internal.addBinding("tty_wrap", () => ({
   UV_TTY_MODE_RAW_VT: 3,
 }));
 
-// TODO: v8's own format, for a channel opened with `serialization: "advanced"`
-const noAdvanced = () => {
-  const { codes } = require("spark:errors");
-  throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM("advanced serialization");
-};
-internal.addBinding("ipc_serdes", () => ({ serialize: noAdvanced, deserialize: noAdvanced }));
+// loaded only for a channel opened with `serialization: "advanced"`
+internal.addBinding("ipc_serdes", () => loop.modules.load("spark:serdes"));

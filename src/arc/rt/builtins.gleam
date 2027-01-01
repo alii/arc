@@ -354,6 +354,7 @@ pub fn seed_ops(st: Agent) -> Agent {
           interpreter_not_linked("call_bytecode")
         },
         prepare_call: fn(_, _, _, _) { interpreter_not_linked("prepare_call") },
+        settle: fn(_, _) { interpreter_not_linked("settle") },
         construct_bytecode: fn(_, _, _, _) {
           interpreter_not_linked("construct_bytecode")
         },
