@@ -40793,6 +40793,7 @@ pub fn string_decoder() -> String {
 
 const errors = require(\"spark:errors\");
 const { Buffer } = require(\"node:buffer\");
+const { wholeText } = native;
 
 function normalizeEncoding(enc) {
   if (enc == null || enc === \"utf8\" || enc === \"utf-8\") return \"utf8\";
@@ -40878,8 +40879,14 @@ function hold(state, data, from, count) {
 }
 
 function decode(state, view) {
-  const data = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
   const encoding = encodings[state[kEncodingField]];
+  // most chunks neither begin nor end inside a character
+  if (state[kMissingBytes] === 0) {
+    const text = wholeText(view, encoding);
+    if (text !== undefined) return text;
+  }
+
+  const data = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
   if (encoding === \"ascii\" || encoding === \"hex\" || encoding === \"latin1\") {
     return makeString(data, encoding);
   }
