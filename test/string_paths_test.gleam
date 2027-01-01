@@ -114,6 +114,38 @@ pub fn locale_compare_test() {
     == "'-1,1,-1,-1,-1;-1,1,-1,-1,-1;-1,1,0,-1,1;1,-1,0,1,-1;0,0,0,0,0;1,-1,1,1,1;-1,1,-1,-1,-1;0,0,0,0,0;-1,1,0,-1,-1;-1,1,-1,-1,-1;1,-1,1,1,1;-1,1,-1,-1,-1;-1,1,-1,1,-1;-1,1,0,-1,1;1,-1,0,1,1;-1,1,-1,1,-1'"
 }
 
+// the same pair after a prefix, in the same case or not, and with more after it
+pub fn locale_compare_goes_by_letters_then_accents_then_case_test() {
+  assert eval_string(
+      "var words = ['', 'a', 'A', 'b', 'B', 'é', 'É', 'e', 'E', 'e\\u0301', 'E\\u0301', '_', '1', '한', 'ß', 'ss'], wrong = [], seen = 0;
+       var general = new Intl.Collator('en', { numeric: true }).compare;
+       var sign = (a, b) => [a.localeCompare(b), b.localeCompare(a), a.localeCompare(b, 'en'), Reflect.apply(''.localeCompare, a, [b])].join();
+       for (let [p, q] of [['', ''], ['abcdefgh', 'abcdefgh'], ['abcdefgh', 'aBcdefgH'], ['né', 'né'], ['Né', 'né'], ['한국어 글', '한국어 글']])
+         for (let x of words) for (let y of words) for (let z of ['', 'z', '\\u0301', 'Word é']) {
+           let a = p + x + z, b = q + y + z, want = general(a, b); seen++;
+           if (sign(a, b) !== [want, -want || 0, want, want].join()) wrong.push(a, b, sign(a, b), want);
+         }
+       wrong.concat(seen).join()",
+    )
+    == "'6144'"
+}
+
+// what is the same is passed in steps of more than one length
+pub fn locale_compare_after_a_long_start_test() {
+  assert eval_string(
+      "var s = 'aB é'.repeat(900), wrong = [];
+       for (let n of [0, 1, 255, 256, 257, 511, 512, 767, 768, 769, 1023, 1024, 1791, 1792, 1793, 2047, 2048, 2049, 3500])
+         for (let [x, y, want] of [['', '', 0], ['a', 'b', -1], ['a', 'A', -1], ['aé', 'af', -1], ['', 'a', -1], ['ab', 'Aa', 1]])
+           for (let after of ['', 'word', s]) {
+             let a = s.slice(0, n) + x + after, b = s.slice(0, n) + y + after;
+             if (x === '' && y === 'a' && after) continue;
+             if (a.localeCompare(b) !== want || b.localeCompare(a) !== (-want || 0)) wrong.push(n, x, y, after.length);
+           }
+       wrong.join()",
+    )
+    == "''"
+}
+
 pub fn change_case_test() {
   assert eval_string(
       "['Straße', 'ÀÉ×Þ àé÷þ', 'ÿŸ µ', 'aÉ日Ωb', 'ΑΣ Σ', 'İ']

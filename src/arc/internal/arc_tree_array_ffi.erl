@@ -4,7 +4,7 @@
 -module(arc_tree_array_ffi).
 -compile({no_auto_import, [size/1]}).
 -compile({inline, [in_map/2]}).
--export([new/0, from_list/1, from_map/2, trie_from_list/1, repeated/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
+-export([new/0, from_list/1, from_map/2, from_lists/2, trie_from_list/1, repeated/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
          reset/2, holds/2, sparse_fold/3, to_list/1, dense_list/2, append_list/2,
          range_list/3, drop_first/3, moved/2, prepend/3, splice/5]).
 
@@ -48,6 +48,14 @@ in_map(I, M) ->
     case M of
         #{I := V} -> V;
         _ -> ?HOLE
+    end.
+
+%% with the values of both. A long list isn't copied for a few more to follow it
+from_lists(L, []) -> from_list(L);
+from_lists(L, More) ->
+    case length(L) of
+        N when N > ?FLAT_MAX, length(More) =< ?FANOUT -> append_list(build(L, N), More);
+        _ -> from_list(L ++ More)
     end.
 
 %% for a list whose slots are written far more often than it is read whole

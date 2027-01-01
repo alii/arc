@@ -1186,14 +1186,20 @@ fn emit_template_object(
     })
   let raw =
     list.map(quasis, fn(q) { ir.ConstBinary(bit_array.from_string(q.raw)) })
-  let site_key =
-    ir.ConstBinary(bit_array.from_string(
-      e.module_name <> "#" <> int.to_string(site),
-    ))
   use cooked <- anf.then(anf.seq(cooked))
   use cooked_l <- anf.then(anf.cons_list(cooked))
   use raw_l <- anf.then(anf.cons_list(raw))
-  anf.host("get_template_object", [site_key, cooked_l, raw_l])
+  // a types.ModuleSite
+  use site <- anf.then(
+    anf.let_(
+      ir.TermOp(ir.MakeTuple, [
+        ir.ConstAtom("module_site"),
+        ir.ConstBinary(bit_array.from_string(e.module_name)),
+        ir.ConstI64(site),
+      ]),
+    ),
+  )
+  anf.host("get_template_object", [site, cooked_l, raw_l])
 }
 
 fn read_slot(slot: Int, boxed boxed: Bool) -> Build(ir.Value) {
