@@ -387,7 +387,7 @@ call_same(Fn, St, ?ENV, Site, Args, This, Place, Id) ->
 
 %% what ?KNOWN_CALLEE needs of a function past its number, {} before its first call
 %% has compiled it, or none when calls of it aren't plain
-callee(#s_closure{template = #func_template{bytecode = {compile_self, _}}}) -> {};
+callee(#s_closure{template = #func_template{bytecode = compile_self}}) -> {};
 callee(#s_closure{template = #func_template{code = ?CODE(Takes, Entry, Start, Table)} = Template,
                   env = Env, home_object = Home, unit = #unit{realm = Realm} = Unit})
   when is_atom(Takes), Takes =/= special ->
@@ -972,11 +972,11 @@ prepare_call(#agent{realm = Running}, Fn, Cell, This) ->
     case Template#func_template.code of
         ?CODE({async, Takes}, _, _, _)
           when element(?REALM_ID, Running) =:= Realm,
-               element(1, Template#func_template.bytecode) =/= compile_self ->
+               Template#func_template.bytecode =/= compile_self ->
             fun(A, Args) -> run_async(A, Fn, Closure, Takes, This, Args) end;
         ?CODE(Takes, Entry, Start, Table)
           when element(?REALM_ID, Running) =:= Realm, is_function(Entry, 14),
-               element(1, Template#func_template.bytecode) =/= compile_self ->
+               Template#func_template.bytecode =/= compile_self ->
             fun(#agent{call_depth = Depth} = A, Args)
                   when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
                     case ?BOUND_THIS(Takes, This) of

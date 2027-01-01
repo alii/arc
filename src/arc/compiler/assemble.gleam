@@ -13,7 +13,6 @@ import arc/bytecode/opcode.{
   IrWithGetVarThis, IrWithMakeRef, IrWithPutRefValue, IrWithPutVar,
 }
 import arc/compiler/peephole
-import arc/internal/tuple_array
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/result
@@ -32,14 +31,11 @@ pub fn assemble(code: List(IrOp)) -> Assembled {
   }
   let label_map = build_label_map(code, 1, dict.new())
   let #(ops, lines) = assemble_ops(code, label_map, 1, 0, [], [])
-  Assembled(
-    bytecode: tuple_array.from_list(ops),
-    lines: line_table.from_list(lines),
-  )
+  Assembled(ops:, lines: line_table.from_list(lines))
 }
 
 pub type Assembled {
-  Assembled(bytecode: tuple_array.TupleArray(Op), lines: LineTable)
+  Assembled(ops: List(Op), lines: LineTable)
 }
 
 fn thread_jumps(

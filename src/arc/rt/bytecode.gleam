@@ -4,6 +4,7 @@ import arc/bytecode/lexical.{
 }
 import arc/bytecode/line_table.{type LineTable}
 import arc/bytecode/opcode.{type Op, type Pc, type TryKind}
+import arc/bytecode/packed_ops.{type PackedOps}
 import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/wire.{type JsVal}
 import gleam/int
@@ -42,7 +43,7 @@ pub type FuncTemplate {
     // §15.1.5 the length property value
     length: Int,
     local_count: Int,
-    bytecode: TupleArray(Op),
+    bytecode: PackedOps,
     // source line per pc, for error.stack
     lines: LineTable,
     functions: TupleArray(FuncTemplate),
@@ -83,10 +84,7 @@ pub fn is_threaded(template: FuncTemplate) -> Bool {
 
 /// whether this stands in for a function that compiles on its first call
 pub fn is_stub(template: FuncTemplate) -> Bool {
-  case tuple_array.element(1, template.bytecode) {
-    opcode.CompileSelf -> True
-    _ -> False
-  }
+  template.bytecode == packed_ops.from_list([opcode.CompileSelf, opcode.Return])
 }
 
 /// what a function can tell about a call to it
@@ -107,7 +105,7 @@ pub fn call_view(template: FuncTemplate) -> CallView {
     || template.is_generator
     || template.is_async
     || option.is_some(template.local_names)
-    || list.any(tuple_array.to_list(template.bytecode), takes_all_arguments)
+    || list.any(packed_ops.to_list(template.bytecode), takes_all_arguments)
   case reaches_all {
     True -> CallView(..full_view, this:)
     False -> CallView(this:, arguments: template.arity)

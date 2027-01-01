@@ -1,4 +1,5 @@
 import arc/bytecode/opcode.{type Op}
+import arc/bytecode/packed_ops
 import arc/bytecode/symbol
 import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/bytecode.{type FuncTemplate}
@@ -16,7 +17,7 @@ pub fn disassemble(template: FuncTemplate) -> String {
 }
 
 fn render(template: FuncTemplate, label: String, path: String) -> List(String) {
-  let ops = tuple_array.to_list(template.bytecode)
+  let ops = packed_ops.to_list(template.bytecode)
   let width = pc_width(list.length(ops))
 
   let #(_, code) =

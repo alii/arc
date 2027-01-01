@@ -1,10 +1,11 @@
 //// scripts that a host compiles once and runs as often as it likes, in any
 //// realm
 
+import arc/bytecode/packed_ops
+
 import arc/bytecode/error_kind.{SyntaxError}
 import arc/bytecode/key
 import arc/bytecode/opcode.{DeclareGlobalFn, DeclareGlobalLex, DeclareGlobalVar}
-import arc/internal/tuple_array
 import arc/interp/entry
 import arc/interp/eval
 import arc/rt/async as rt_async
@@ -40,7 +41,7 @@ pub fn compile(
 ) -> #(Result(Script, JsVal), Agent) {
   case eval.compile_script(source) {
     Ok(template) -> {
-      let ops = tuple_array.to_list(template.bytecode)
+      let ops = packed_ops.to_list(template.bytecode)
       let lexical = {
         use op <- list.filter_map(ops)
         case op {

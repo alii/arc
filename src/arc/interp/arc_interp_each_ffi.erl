@@ -219,7 +219,7 @@ calls(#agent{realm = Running, call_depth = Depth, frames = Frames, gc_at = Due} 
     case Template#func_template.code of
         ?CODE(Takes, Entry, Start, Table)
           when element(?REALM_ID, Running) =:= Realm, is_function(Entry, 14),
-               element(1, Template#func_template.bytecode) =/= compile_self,
+               Template#func_template.bytecode =/= compile_self,
                is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
             case ?BOUND_THIS(Takes, This) of
                 miss -> miss;

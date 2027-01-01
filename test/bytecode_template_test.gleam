@@ -1,4 +1,5 @@
 import arc/bytecode/opcode
+import arc/bytecode/packed_ops
 import arc/compiler
 import arc/internal/tuple_array
 import arc/parser
@@ -18,7 +19,7 @@ fn compile(source: String) -> FuncTemplate {
 }
 
 fn constant_kinds(t: FuncTemplate) -> List(JsValKind) {
-  use op <- list.filter_map(tuple_array.to_list(t.bytecode))
+  use op <- list.filter_map(packed_ops.to_list(t.bytecode))
   case op {
     opcode.PushConst(value:)
     | opcode.IncLocalCmpConstJump(value:, ..)
@@ -96,7 +97,7 @@ pub fn constants_never_hold_heap_references_test() {
 
 fn all_template_sites(t: FuncTemplate) -> List(Int) {
   let own =
-    tuple_array.to_list(t.bytecode)
+    packed_ops.to_list(t.bytecode)
     |> list.filter_map(fn(op) {
       case op {
         opcode.GetTemplateObject(site:, ..) -> Ok(site)

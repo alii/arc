@@ -2,6 +2,7 @@ import arc/bytecode/lazy.{type LazyFunction, LazyFunction}
 import arc/bytecode/lexical.{type CodeKind, type LexicalSlots}
 import arc/bytecode/line_table
 import arc/bytecode/opcode
+import arc/bytecode/packed_ops
 import arc/compiler/assemble
 import arc/compiler/ast_util
 import arc/compiler/emit
@@ -212,7 +213,7 @@ pub fn compile_module(
   use out <- result.map(emit.module(items, tree))
   let template = finish_top_level(out, lexical.ScriptCode, eval_var_env: None)
   let has_tla =
-    tuple_array.to_list(template.bytecode)
+    packed_ops.to_list(template.bytecode)
     |> list.any(fn(op) { op == opcode.Await })
   CompiledModuleBody(
     template:,
@@ -419,9 +420,7 @@ fn build_template(
   // whether calls are all that lay the frame out and look into it
   trims trims: Bool,
 ) -> FuncTemplate {
-  let #(assemble.Assembled(bytecode:, lines:), nested_captures) = case
-    local_names
-  {
+  let #(assemble.Assembled(ops:, lines:), nested_captures) = case local_names {
     // a direct eval finds its caller's variables by slot
     Some(_) -> #(assemble.assemble(code), 0)
     None -> assemble_nesting(code, list.length(info.captures))
@@ -434,22 +433,19 @@ fn build_template(
     }
   }
   let captured =
-    set.union(captured_slots(functions), lazily_captured_slots(bytecode))
+    set.union(captured_slots(functions), lazily_captured_slots(ops))
     |> set.filter(fn(slot) { slot >= nested_captures })
     |> set.map(moved)
-  let ops = tuple_array.to_list(bytecode)
   let lexical = lexical.map_slots(info.lexical, moved)
   let lexical = case trims {
     True -> trimmed(lexical, ops, captured)
     False -> lexical
   }
   let position = fn(slot) { lexical.trimmed_slot(lexical, slot) + 1 }
-  let bytecode =
-    list.map(ops, opcode.to_positions(_, position)) |> tuple_array.from_list
+  let ops = list.map(ops, opcode.to_positions(_, position))
   let local_count = lexical.trimmed_slot(lexical, moved(info.local_count))
   let regs = case use_registers {
-    True ->
-      registers.assign_regs(bytecode, set.map(captured, position), local_count)
+    True -> registers.assign_regs(ops, set.map(captured, position), local_count)
     False -> bytecode.NoRegs
   }
   FuncTemplate(
@@ -457,7 +453,7 @@ fn build_template(
     arity: 0,
     length: 0,
     local_count:,
-    bytecode:,
+    bytecode: packed_ops.from_list(ops),
     lines:,
     functions: tuple_array.from_list(functions),
     env_descriptors:,
@@ -539,21 +535,15 @@ fn assemble_nesting(
       }
     })
     |> assemble.assemble
-  case
-    tuple_array.to_list(assembled.bytecode)
-    |> list.try_map(opcode.nest_captures(_, captures))
-  {
-    Ok(ops) -> #(
-      assemble.Assembled(..assembled, bytecode: tuple_array.from_list(ops)),
-      captures,
-    )
+  case list.try_map(assembled.ops, opcode.nest_captures(_, captures)) {
+    Ok(ops) -> #(assemble.Assembled(..assembled, ops:), captures)
     Error(Nil) -> flat()
   }
 }
 
 // a lazy closure's captures are named by its record, not by a child template
-fn lazily_captured_slots(code: tuple_array.TupleArray(opcode.Op)) -> Set(Int) {
-  use slots, op <- list.fold(tuple_array.to_list(code), set.new())
+fn lazily_captured_slots(code: List(opcode.Op)) -> Set(Int) {
+  use slots, op <- list.fold(code, set.new())
   case op {
     opcode.MakeLazyClosure(record:, ..) ->
       lazy.creation(record)
@@ -635,7 +625,7 @@ fn stub_template(child: emit.CompiledChild, env_size: Int) -> FuncTemplate {
     arity: 0,
     length: 0,
     local_count: env_size + lexical.owned_lexical_slot_count,
-    bytecode: tuple_array.from_list([
+    bytecode: packed_ops.from_list([
       opcode.CompileSelf,
       opcode.Return,
     ]),
