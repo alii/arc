@@ -117,3 +117,27 @@ pub fn empty_classes_test() {
     "'[[\"a\\\\nb\"],[\"x]y\",\"x]\",\"y\"],null,[\"ab\"],[\"[]\"],\"-\"]'",
   )
 }
+
+// the second regexp with a pattern takes what the first was compiled to
+pub fn a_pattern_that_ran_before_still_has_its_flags_checked_test() {
+  assert eval_string(
+      "const made = (...args) => { try { return new RegExp(...args) } catch (e) { return e.name } };
+       const out = [];
+       for (let i = 0; i < 2; i++) {
+         const r = made('a(b)?', 'mg');
+         out.push(r.test('xab'), r.lastIndex, r.flags, made('a(b)?', 'gg'), made('a(b)?', 'q'),
+           made('a(b)?', 'y').test('xab'), made('a(b', 'g'), made(r, 'i').exec('xAB')[1],
+           made('').source, r.compile('b').exec('xab').index, r.flags);
+       }
+       out.join()",
+    )
+    == "'true,3,gm,SyntaxError,SyntaxError,false,SyntaxError,B,(?:),2,,true,3,gm,SyntaxError,SyntaxError,false,SyntaxError,B,(?:),2,'"
+}
+
+pub fn source_escapes_what_a_literal_cannot_hold_test() {
+  assert eval_string(
+      "['a/b', 'a\\\\/b', '[/]/', '\\\\[/', '[\\\\]/]/', '\\n', '\\\\\\n', '[\\r]', '\\u2028\\u2029é', '\\\\\\\\/']
+         .map(p => new RegExp(p).source).join(' ')",
+    )
+    == "'a\\\\/b a\\\\/b [/]\\\\/ \\\\[\\\\/ [\\\\]/]\\\\/ \\\\n \\\\n [\\\\r] \\\\u2028\\\\u2029é \\\\\\\\\\\\/'"
+}

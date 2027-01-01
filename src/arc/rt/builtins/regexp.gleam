@@ -258,15 +258,17 @@ fn construct_regexp(
       r.regexp.prototype
     })
   let #(source, flags, st) = pattern_and_flags_from_strings(st, p, f)
-  validate_pattern_and_flags(st, source, flags)
-  alloc_regexp_with_proto(st, source, flags, proto)
+  alloc_regexp(st, checked(st, source, flags), Some(proto))
 }
 
 pub fn create(st: Agent, p: JsVal, f: JsVal) -> #(JsVal, Agent) {
   let #(source, flags, st) = pattern_and_flags_from_strings(st, p, f)
-  validate_pattern_and_flags(st, source, flags)
   let #(h, st) =
-    alloc_regexp_with_proto(st, source, flags, st.realm.regexp.prototype)
+    alloc_regexp(
+      st,
+      checked(st, source, flags),
+      Some(st.realm.regexp.prototype),
+    )
   #(mk_object(h), st)
 }
 
@@ -500,7 +502,33 @@ fn get_source(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 fn source_string(pattern: String) -> String {
   case pattern {
     "" -> "(?:)"
-    p -> escape_pattern(bit_array.from_string(p), False, "")
+    p -> {
+      let bytes = bit_array.from_string(p)
+      case needs_escape(bytes, False) {
+        True -> escape_pattern(bytes, False, "")
+        False -> p
+      }
+    }
+  }
+}
+
+// whether a literal couldn't hold the pattern as it is, for a line terminator or for
+// a slash that has no backslash and is in no class
+fn needs_escape(chars: BitArray, in_class: Bool) -> Bool {
+  case chars {
+    <<"\\\\":utf8, rest:bits>>
+    | <<"\\/":utf8, rest:bits>>
+    | <<"\\[":utf8, rest:bits>>
+    | <<"\\]":utf8, rest:bits>> -> needs_escape(rest, in_class)
+    <<"/":utf8, _:bits>> if !in_class -> True
+    <<"\n":utf8, _:bits>>
+    | <<"\r":utf8, _:bits>>
+    | <<"\u{2028}":utf8, _:bits>>
+    | <<"\u{2029}":utf8, _:bits>> -> True
+    <<"[":utf8, rest:bits>> -> needs_escape(rest, True)
+    <<"]":utf8, rest:bits>> -> needs_escape(rest, False)
+    <<_, rest:bits>> -> needs_escape(rest, in_class)
+    _ -> False
   }
 }
 
@@ -693,27 +721,23 @@ pub fn create_literal(
   source: String,
   flags: String,
 ) -> #(JsVal, Agent) {
+  let source = stored_source(source)
+  let flags = canonical_flags(flags)
+  let compiled = known(st, source, flags) |> option.unwrap(NotCompiled)
   let #(h, st) =
-    alloc_regexp_with_proto(st, source, flags, st.realm.regexp.prototype)
+    alloc_regexp(
+      st,
+      RegExpObj(source:, flags:, compiled:),
+      Some(st.realm.regexp.prototype),
+    )
   #(types.mk_object(h), st)
 }
 
-fn alloc_regexp_with_proto(
-  st: Agent,
-  source: String,
-  flags: String,
-  proto: Handle,
-) -> #(Handle, Agent) {
-  let source = case source {
+fn stored_source(source: String) -> String {
+  case source {
     "" -> "(?:)"
     _ -> source
   }
-  let flags = canonical_flags(flags)
-  alloc_regexp(
-    st,
-    RegExpObj(source:, flags:, compiled: NotCompiled),
-    Some(proto),
-  )
 }
 
 fn alloc_regexp(
@@ -748,18 +772,30 @@ pub fn copy(st: Agent, h: Handle) -> #(Handle, Agent) {
   alloc_regexp(st, RegExpObj(source:, flags:, compiled:), proto)
 }
 
-fn validate_pattern_and_flags(
-  st: Agent,
-  pattern: String,
-  flags: String,
-) -> Nil {
-  let bytes = <<pattern:utf8>>
-  let checked = {
-    use parsed <- result.try(regex.validate_flags(flags))
-    regex.validate_pattern(bytes, 0, bit_array.byte_size(bytes), parsed)
+// §22.2.3.3 regexpinitialize, or its syntax error. One that has run before needs no
+// second look at its pattern
+fn checked(st: Agent, pattern: String, flags: String) -> types.ObjKind {
+  let parsed = or_syntax_error(st, regex.validate_flags(flags))
+  let source = stored_source(pattern)
+  let flags = canonical_flags(flags)
+  case known(st, source, flags) {
+    Some(compiled) -> RegExpObj(source:, flags:, compiled:)
+    None -> {
+      let bytes = <<pattern:utf8>>
+      let Nil =
+        regex.validate_pattern(bytes, 0, bit_array.byte_size(bytes), parsed)
+        |> or_syntax_error(st, _)
+      RegExpObj(source:, flags:, compiled: NotCompiled)
+    }
   }
+}
+
+fn or_syntax_error(
+  st: Agent,
+  checked: Result(a, regex_error.PatternError),
+) -> a {
   case checked {
-    Ok(Nil) -> Nil
+    Ok(value) -> value
     Error(err) ->
       rt_val.throw_syntax_error(st, regex_error.pattern_error_message(err))
   }
@@ -1163,19 +1199,25 @@ pub fn matcher(st: Agent, h: Handle) -> #(CompiledRegExp, Agent) {
   }
 }
 
+fn compiled_key(source: String, flags: String) -> String {
+  flags <> "/" <> source
+}
+
+/// what one with the same pattern and flags was compiled to lately
+fn known(st: Agent, source: String, flags: String) -> Option(CompiledRegExp) {
+  use CtorState(compiled:, ..) <- option.then(ctor_state(st))
+  dict.get(compiled, compiled_key(source, flags)) |> option.from_result
+}
+
 fn compile_cached(
   st: Agent,
   source: String,
   flags: String,
 ) -> #(CompiledRegExp, Agent) {
-  let key = flags <> "/" <> source
-  let cached = case ctor_state(st) {
-    Some(CtorState(compiled:, ..)) -> dict.get(compiled, key)
-    None -> Error(Nil)
-  }
-  case cached {
-    Ok(compiled) -> #(compiled, st)
-    Error(Nil) -> {
+  case known(st, source, flags) {
+    Some(compiled) -> #(compiled, st)
+    None -> {
+      let key = compiled_key(source, flags)
       let #(program, group_count, named) = compile(source, flags)
       let #(names, st) = group_names(st, named)
       let fresh =
@@ -1435,23 +1477,11 @@ fn prototype_compile(
       }
     _ -> pattern_and_flags_from_strings(st, pattern_v, flags_v)
   }
-  validate_pattern_and_flags(st, source, flags)
-  let source = case source {
-    "" -> "(?:)"
-    _ -> source
-  }
+  let kind = checked(st, source, flags)
   let st =
     rt_store.cell_update(st, h, fn(cell) {
       case cell {
-        SObject(kind: RegExpObj(..), ..) ->
-          SObject(
-            ..cell,
-            kind: RegExpObj(
-              source:,
-              flags: canonical_flags(flags),
-              compiled: NotCompiled,
-            ),
-          )
+        SObject(kind: RegExpObj(..), ..) -> SObject(..cell, kind:)
         _ -> cell
       }
     })
@@ -1517,17 +1547,26 @@ fn plain_flags(st: Agent, h: Handle) -> #(Option(String), Agent) {
   }
 }
 
+// flags that came out of validation have no double, and the spec's order for them is
+// that of the alphabet
 fn canonical_flags(flags: String) -> String {
-  // zero or one flag is already in order
-  case string.byte_size(flags) <= 1 {
+  case are_in_order(<<flags:utf8>>) {
     True -> flags
-    False ->
-      list.fold(all_flags, "", fn(acc, f) {
-        case has_flag(flags, flag_char(f)) {
-          True -> acc <> flag_char(f)
-          False -> acc
-        }
-      })
+    False -> {
+      use acc, f <- list.fold(all_flags, "")
+      case has_flag(flags, flag_char(f)) {
+        True -> acc <> flag_char(f)
+        False -> acc
+      }
+    }
+  }
+}
+
+fn are_in_order(flags: BitArray) -> Bool {
+  case flags {
+    <<a, b, _:bits>> if a > b -> False
+    <<_, rest:bits>> -> are_in_order(rest)
+    _ -> True
   }
 }
 
