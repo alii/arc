@@ -2,11 +2,13 @@ import arc/bytecode/lazy.{type LazyFunction}
 import arc/bytecode/opcode
 import arc/compiler
 import arc/compiler/scope
+import arc/compiler/scope_builder
 import arc/host_hooks
 import arc/internal/tuple_array
 import arc/interp/entry
 import arc/parser
 import arc/parser/ast
+import arc/parser/packed_syntax
 import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/call.{NormalCompletion, ThrowCompletion}
@@ -231,6 +233,27 @@ pub fn an_arrow_in_a_method_reaches_super_test() {
     == Ok(KStr("base+derived"))
 }
 
+pub fn an_arrow_in_a_waiting_arrow_takes_this_from_around_both_test() {
+  // the short arrows are no functions of their own to leave for later
+  assert run(
+      "(function () {
+         var base = { name() { return 'base'; } };
+         var derived = { __proto__: base, n: 2, method(a) {
+           /* long enough to be left for its first call, like the arrow in it */
+           var inner = (list) => list.map(v => { /* this one */ return v * this.n + arguments.length; }).join('') + [0].map(_ => super.name());
+           return inner([1, 2, 3]);
+         } };
+         function Made() {
+           /* long enough to be left for its first call, like the arrow in it */
+           var made = (list) => list.map(v => /* the one it is called on */ new.target === Made).join('');
+           this.made = made([1, 2]);
+         }
+         return [derived.method(0), new Made().made].join(',');
+       })()",
+    )
+    == Ok(KStr("357base,truetrue"))
+}
+
 pub fn a_waiting_function_s_insides_are_forgotten_at_once_test() {
   let source =
     "var outer = 1;
@@ -292,22 +315,23 @@ pub fn methods_and_class_members_wait_too_test() {
        member(a) { /* long enough to be worth leaving for later */ return a; }
        static made() { /* long enough to be worth leaving for later */ return new C(); }
      }"
-  let script = compile(source)
-  let forms =
-    list.map(lazy_functions(script), fn(function) { function.source.form })
-  assert forms
-    == [
-      scope.FnMethod(scope.AnyParams, False, False),
-      scope.FnMethod(scope.GetterParams, False, False),
-      scope.FnMethod(scope.AnyParams, True, False),
-      scope.FnMethod(scope.AnyParams, False, False),
-      scope.FnMethod(scope.AnyParams, False, False),
-    ]
-  // the two written in the class say so
-  assert list.map(lazy_functions(script), fn(function) {
-      function.source.in_class
+  let assert Ok(#(_, scope_builder.ScopeBuilder(packed: Some(packed), ..))) =
+    parser.parse_script_lazily(source, compile_now: set.new())
+  let waiting =
+    list.map(lazy_functions(compile(source)), fn(function) {
+      let packed_syntax.Unpacked(form:, strict:, function:, ..) =
+        packed_syntax.unpack(packed, function.at)
+      #(form, function.is_generator, strict)
     })
-    == [False, False, False, True, True]
+  // the two written in the class are strict
+  assert waiting
+    == [
+      #(scope.FnMethod, False, False),
+      #(scope.FnMethod, False, False),
+      #(scope.FnMethod, True, False),
+      #(scope.FnMethod, False, True),
+      #(scope.FnMethod, False, True),
+    ]
 }
 
 pub fn a_waiting_method_keeps_its_class_test() {

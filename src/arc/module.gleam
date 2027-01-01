@@ -52,7 +52,7 @@ pub type CompiledModule {
     origin: UnitOrigin,
     template: FuncTemplate,
     // what the functions left for their first calls compile from
-    text: Option(types.UnitText),
+    packed: Option(BitArray),
     import_bindings: List(#(specifier.Request, List(summary.ImportBinding))),
     export_entries: List(summary.ExportEntry),
     export_names: Dict(String, Int),
@@ -344,7 +344,7 @@ fn compile_source_module(
     specifier: resolved,
     origin: UnitOrigin(name: path, first_line: 1, referrer: path),
     template: bytecode.shared(body.template),
-    text: option.map(body.text, types.UnitText(bytes: _, is_module: True)),
+    packed: body.packed,
     import_bindings: module_summary.imports,
     export_entries: module_summary.exports,
     export_names: body.export_names,
@@ -910,7 +910,7 @@ fn module_activation(
 
 pub fn run_body(st: Agent, body: Body, drain: Drain) -> #(BodyOutcome, Agent) {
   let Body(compiled:, unit_id:, seeds:) = body
-  let st = keep_text(st, compiled, unit_id)
+  let st = keep_syntax(st, compiled, unit_id)
   let #(step, st) =
     entry.run_turn(module_activation(st, compiled.template, unit_id, seeds))
   case step {
@@ -1233,7 +1233,7 @@ fn instantiate_hoisted_functions(
     let locals = module_locals(compiled.template, seeds)
     let st = case compiled.hoisted_funcs {
       [] -> st
-      _ -> keep_text(st, compiled, lm.unit_id)
+      _ -> keep_syntax(st, compiled, lm.unit_id)
     }
     list.fold(compiled.hoisted_funcs, st, fn(st, hf) {
       let #(name, make) = hf
@@ -1274,10 +1274,10 @@ fn hoisted_closure(
   }
 }
 
-// the text has to be there before a function of the module is called, which
+// the syntax has to be there before a function of the module is called, which
 // another module can do before the module itself runs
-fn keep_text(st: Agent, compiled: CompiledModule, unit_id: Int) -> Agent {
-  option.map(compiled.text, lazy.keep_unit_text(st, unit_id, _))
+fn keep_syntax(st: Agent, compiled: CompiledModule, unit_id: Int) -> Agent {
+  option.map(compiled.packed, lazy.keep_syntax(st, unit_id, _))
   |> option.unwrap(st)
 }
 

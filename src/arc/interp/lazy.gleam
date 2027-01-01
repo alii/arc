@@ -2,19 +2,18 @@ import arc/bytecode/lazy
 import arc/bytecode/lexical
 import arc/compiler
 import arc/compiler/compile_task
-import arc/compiler/scope
 import arc/internal/tuple_array.{type TupleArray}
 import arc/interp/frames
 import arc/interp/kernel
 import arc/interp/state.{type State, type StepExit, Frame, State}
 import arc/interp/thread
+import arc/parser/packed_syntax
 import arc/rt/bytecode.{type EnvTuple, type FuncTemplate, FuncTemplate}
 import arc/rt/closure as rt_closure
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type LazyCode, type UnitText, Agent,
-  BytecodeFn, ForAll, KHandle, LetGo, RanBy, SObject, Store, StoreMeta, UnitText,
-  classify, mk_object,
+  type Agent, type Handle, type JsVal, type LazyCode, Agent, BytecodeFn, ForAll,
+  KHandle, LetGo, RanBy, SObject, Store, StoreMeta, classify, mk_object,
 }
 import gleam/dict
 import gleam/option.{None, Some}
@@ -58,10 +57,10 @@ pub fn make_closure(
   stub_index: Int,
   record: BitArray,
 ) -> #(Handle, Agent) {
-  let assert Ok(#(start, slots)) = lazy.creation(record)
+  let assert Ok(#(at, slots)) = lazy.creation(record)
     as "interp: a lazy function's record does not read back"
   let slots = bytecode.capture_slots(parent, slots)
-  case kept_code(agent, #(unit_id, start)) {
+  case kept_code(agent, #(unit_id, at)) {
     Ok(#(template, agent)) ->
       rt_closure.new_bytecode_function(
         agent,
@@ -99,7 +98,7 @@ fn kept_code(
 }
 
 /// runs the first call of such a closure. It compiles the function from the
-/// unit's text, or takes what another closure of it compiled, then lays the
+/// unit's packed syntax, or takes what another closure of it compiled, then lays the
 /// frame out again for the real code. A stub's frame holds its captures with
 /// the record last, then this, the function object, the home object and
 /// new.target
@@ -152,28 +151,23 @@ fn compiled(
   record: BitArray,
   callee: JsVal,
 ) -> Result(#(FuncTemplate, Agent), String) {
-  use UnitText(bytes:, is_module:) <- result.try(
-    dict.get(agent.store.meta.unit_texts, unit_id)
-    |> result.replace_error("a function's unit kept no text"),
+  use packed <- result.try(
+    dict.get(agent.store.meta.unit_syntax, unit_id)
+    |> result.replace_error("a function's unit kept no syntax"),
   )
   use function <- result.try(
     lazy.unpack(record)
     |> result.replace_error("a function's record does not read back"),
   )
-  let key = #(unit_id, function.source.start)
+  let key = #(unit_id, function.at)
   use #(template, agent) <- result.map(case kept_code(agent, key) {
     Ok(found) -> Ok(found)
     Error(Nil) -> {
-      let scope.FnSource(start:, end:, ..) = function.source
+      let size = packed_syntax.size(packed, function.at)
       use template <- result.map(
         {
-          use <- compile_task.run(end - start, lazy: True)
-          compiler.compile_function_alone(
-            bytes,
-            is_module:,
-            function:,
-            lazy: True,
-          )
+          use <- compile_task.run(size, lazy: True)
+          compiler.compile_function_alone(packed, function)
         }
         |> result.map_error(string.inspect),
       )
@@ -230,13 +224,13 @@ pub fn settle(agent: Agent, fn_h: Handle) -> #(bytecode.CallView, Agent) {
   }
 }
 
-/// stores the text a unit's functions compile from when first called
-pub fn keep_unit_text(agent: Agent, unit_id: Int, text: UnitText) -> Agent {
+/// stores what a unit's functions compile from when first called
+pub fn keep_syntax(agent: Agent, unit_id: Int, packed: BitArray) -> Agent {
   let store = agent.store
-  let unit_texts = dict.insert(store.meta.unit_texts, unit_id, text)
+  let unit_syntax = dict.insert(store.meta.unit_syntax, unit_id, packed)
   Agent(
     ..agent,
-    store: Store(..store, meta: StoreMeta(..store.meta, unit_texts:)),
+    store: Store(..store, meta: StoreMeta(..store.meta, unit_syntax:)),
   )
 }
 

@@ -187,10 +187,11 @@ pub type Op {
   // stub_index, with the function's packed record as its last capture
   MakeLazyClosure(stub_index: Int, record: BitArray)
   // is the whole body of a stub. It compiles the function its closure's record
-  // names from its unit's text, then runs it
+  // names from its unit's packed syntax, then runs it
   CompileSelf
-  // comes first in a script that leaves functions for later and keeps its text
-  KeepUnitText(bytes: BitArray, is_module: Bool)
+  // comes first in a script that leaves functions for later, and keeps what they
+  // compile from
+  KeepSyntax(packed: BitArray)
   BoxLocal(index: Int)
   // slots ascending; an uninit box holds tdz, else the slot's value
   BoxLocals(slots: List(Int), uninit: Bool)

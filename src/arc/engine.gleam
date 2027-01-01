@@ -8,6 +8,7 @@ import arc/interp/safepoint
 import arc/module
 import arc/module/loader
 import arc/parser
+import arc/parser/packed_syntax
 import arc/rt/async.{type Drain} as rt_async
 import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode
@@ -364,14 +365,14 @@ fn run_script(
 /// An engine made from the one that evaluated the script, such as a
 /// deserialized copy, reports what it has compiled itself.
 pub fn learned_hints(engine: Engine(host), script: Script) -> Hints {
-  let compiled =
-    dict.keys(engine.agent.store.meta.lazy_code)
-    |> list.filter_map(fn(key) {
-      case key.0 == script.unit_id {
-        True -> Ok(key.1)
-        False -> Error(Nil)
-      }
-    })
+  let meta = engine.agent.store.meta
+  let compiled = case dict.get(meta.unit_syntax, script.unit_id) {
+    Error(Nil) -> []
+    Ok(packed) ->
+      dict.keys(meta.lazy_code)
+      |> list.filter(fn(key) { key.0 == script.unit_id })
+      |> list.map(fn(key) { packed_syntax.text_start(packed, key.1) })
+  }
   hints.learned(
     script.fingerprint,
     set.union(script.compiled_at_load, set.from_list(compiled)),

@@ -4,9 +4,10 @@
 /// first calls
 pub const few_bytes = 4096
 
-/// runs the compilation of that many bytes of text, in a process of its own when
-/// they are many. Its heap starts out with room for what the compiler makes of
-/// them, which is little when functions are left for later
+/// runs the compilation of that many bytes of text, or of packed syntax, in a
+/// process of its own when they are many. Its heap starts out with room for
+/// what the compiler makes of them, which is little when functions are left for
+/// later
 pub fn run(source_bytes: Int, lazy lazy: Bool, task task: fn() -> a) -> a {
   let words_per_byte = case lazy {
     True -> 0.0625

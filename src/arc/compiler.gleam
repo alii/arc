@@ -13,6 +13,7 @@ import arc/internal/tuple_array
 import arc/module/summary
 import arc/parser
 import arc/parser/ast
+import arc/parser/packed_syntax
 import arc/rt/bytecode.{
   type EvalNameTable, type FuncTemplate, type VarEnvKind, EvalNameTable,
   FrameVarEnv, FuncTemplate, GlobalVarEnv,
@@ -27,52 +28,35 @@ import gleam/set.{type Set}
 pub type CompileError =
   emit.EmitError
 
-pub type AloneError {
-  AloneParseError(parser.ParseError)
-  AloneCompileError(CompileError)
-}
-
-/// compiles the one function `function` describes from the unit's text, and
-/// gives the same template a whole-unit compile would. With `lazy`, the plain
-/// functions inside it wait for their own first calls
+/// compiles the one function `function` describes from the syntax its unit keeps
+/// packed, and gives the same template a whole-unit compile would. The functions
+/// inside it that the parser left for later wait for their own first calls
 pub fn compile_function_alone(
-  bytes: BitArray,
-  is_module is_module: Bool,
-  function function: LazyFunction,
-  // compile the plain functions inside it on their first calls
-  lazy lazy: Bool,
-) -> Result(FuncTemplate, AloneError) {
+  packed: BitArray,
+  function: LazyFunction,
+) -> Result(FuncTemplate, CompileError) {
   let LazyFunction(
-    source:,
+    at:,
     parent_slots:,
     name:,
-    free:,
+    free: seeds,
     lexical: packed_lexical,
     code_kind:,
     ..,
   ) = function
   let lexical_seeds = lazy.unpack_lexical(packed_lexical)
-  let mode = case is_module {
-    True -> parser.Module
-    False -> parser.Script
-  }
-  use #(literal, scopes) <- result.try(
-    parser.parse_function_at(bytes, mode, source, lazy:)
-    |> result.map_error(AloneParseError),
-  )
+  let packed_syntax.Unpacked(form:, strict:, function: literal, free:, scopes:) =
+    packed_syntax.unpack(packed, at)
   let unseeded =
     scope.AnalyzeOpts(
       ..scope.default_analyze_opts(),
-      strict: source.strict,
+      strict:,
       root_may_own_lexical: False,
     )
-  // its text gives the names it uses, and the stub kept which of them the
-  // parent supplies and how
+  // the syntax comes with the names it uses, and the record says which of them
+  // the parent supplies and how
   let captures =
-    list.zip(
-      scope_analysis.lone_free_names(scopes, unseeded),
-      lazy.unpack_free(free),
-    )
+    list.zip(free, lazy.unpack_free(seeds))
     |> list.filter_map(fn(name) {
       option.map(name.1, fn(seed) { #(name.0, seed) }) |> option.to_result(Nil)
     })
@@ -104,17 +88,14 @@ pub fn compile_function_alone(
       },
     )
   let tree = scope_analysis.finalize(scopes, opts)
-  use #(child, tree) <- result.map(
-    emit.function_alone(
-      literal,
-      tree,
-      source.form,
-      name,
-      strict: source.strict,
-      code_kind:,
-    )
-    |> result.map_error(AloneCompileError),
-  )
+  use #(child, tree) <- result.map(emit.function_alone(
+    literal,
+    tree,
+    form,
+    name,
+    strict:,
+    code_kind:,
+  ))
   compile_child(child, tree, scope.root_scope_id)
 }
 
@@ -178,7 +159,7 @@ pub type CompiledModuleBody {
   CompiledModuleBody(
     template: FuncTemplate,
     // what the functions left for their first calls compile from, if any is
-    text: Option(BitArray),
+    packed: Option(BitArray),
     export_names: Dict(String, Int),
     // each with the op that makes its closure
     hoisted_funcs: List(#(String, opcode.Op)),
@@ -207,7 +188,8 @@ pub fn compile_module(
       parent_names: indexed_names(summary.binding_local_names(summary.imports)),
       linker_seeded_exports: set.from_list(local_export_names(summary.exports)),
     )
-  let text = text_for_later(scopes)
+  // taken out here, so that the scopes can go once the tree is made
+  let packed = scopes.packed
   let tree = scope_analysis.finalize(scopes, opts)
   use out <- result.map(emit.module(items, tree))
   let template = finish_top_level(out, lexical.ScriptCode, eval_var_env: None)
@@ -216,20 +198,12 @@ pub fn compile_module(
     |> list.any(fn(op) { op == opcode.Await })
   CompiledModuleBody(
     template:,
-    text:,
+    packed:,
     export_names: scope.function_info(out.tree, scope.root_scope_id).slot_by_name,
     hoisted_funcs: out.module_hoisted_funcs,
     export_seeds: module_export_seeds(items, summary.exports),
     has_tla:,
   )
-}
-
-/// The source, if functions in it wait for their first call.
-fn text_for_later(scopes: scope_builder.ScopeBuilder) -> Option(BitArray) {
-  case scopes.any_waits {
-    True -> Some(scopes.source)
-    False -> None
-  }
 }
 
 fn local_export_names(exports: List(summary.ExportEntry)) -> List(String) {
@@ -358,15 +332,15 @@ fn compile_top_level(
 ) -> Result(FuncTemplate, CompileError) {
   let opts = scope.AnalyzeOpts(..scope.default_analyze_opts(), top_lex:)
   // taken out here, so that the scopes can go once the tree is made
-  let text = text_for_later(scopes)
+  let packed = scopes.packed
   let tree = scope_analysis.finalize(scopes, opts)
   use out <- result.map(emit.program(stmts, tree, deletable_global_vars:))
-  // functions left for later are compiled from the script's text, so the
-  // script hands it over before anything else
-  let out = case text {
-    Some(source) ->
+  // functions left for later are compiled from this, so the script hands it
+  // over before anything else
+  let out = case packed {
+    Some(packed) ->
       emit.EmitOutput(..out, code: [
-        opcode.IrFinal(opcode.KeepUnitText(source, is_module: False)),
+        opcode.IrFinal(opcode.KeepSyntax(packed)),
         ..out.code
       ])
     None -> out

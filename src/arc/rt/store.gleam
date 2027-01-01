@@ -86,7 +86,7 @@ pub fn new(hooks: HostHooks) -> Store {
       draft_runs: dict.new(),
       hooks:,
       next_template_id: 1,
-      unit_texts: dict.new(),
+      unit_syntax: dict.new(),
       units_kept: 0,
       unit_origins: dict.new(),
       kept: types.Kept(

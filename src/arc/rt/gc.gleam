@@ -94,7 +94,7 @@ fn roots_with(
       draft_runs: _,
       hooks: _,
       next_template_id: _,
-      unit_texts: _,
+      unit_syntax: _,
       units_kept: _,
       unit_origins: _,
       kept: _,
@@ -693,13 +693,13 @@ const least_new_units = 1_000_000
 
 const origin_bytes = 72
 
-/// Lets go of the text and the origin of each unit that nothing can run a
+/// Lets go of the syntax and the origin of each unit that nothing can run a
 /// function of any more, and of what was compiled from it. `running` names the
 /// units of the frames that run now. Does nothing unless a full gc just ended and
 /// there is much that is new.
 pub fn forget_dead_units(st: Agent, running: List(Int)) -> Agent {
   let meta = st.store.meta
-  let size = units_size(meta.unit_texts, meta.unit_origins)
+  let size = units_size(meta.unit_syntax, meta.unit_origins)
   use <- bool.guard(
     meta.minors_since_major > 0 || size < 2 * meta.units_kept + least_new_units,
     st,
@@ -723,10 +723,10 @@ pub fn forget_dead_units(st: Agent, running: List(Int)) -> Agent {
       _ -> live
     }
   }
-  let unit_texts =
-    dict.filter(meta.unit_texts, fn(unit, _) { set.contains(live, unit) })
+  let unit_syntax =
+    dict.filter(meta.unit_syntax, fn(unit, _) { set.contains(live, unit) })
   let lazy_code =
-    dict.filter(meta.lazy_code, fn(key, _) { dict.has_key(unit_texts, key.0) })
+    dict.filter(meta.lazy_code, fn(key, _) { dict.has_key(unit_syntax, key.0) })
   // a host may hold a module that it has yet to run, which no cell shows
   let unit_origins =
     dict.filter(meta.unit_origins, fn(unit, origin) {
@@ -736,10 +736,10 @@ pub fn forget_dead_units(st: Agent, running: List(Int)) -> Agent {
     st,
     types.StoreMeta(
       ..meta,
-      unit_texts:,
+      unit_syntax:,
       unit_origins:,
       lazy_code:,
-      units_kept: units_size(unit_texts, unit_origins),
+      units_kept: units_size(unit_syntax, unit_origins),
     ),
   )
 }
@@ -749,11 +749,11 @@ fn fold_cells(cells: Arena(Cell), initial: a, f: fn(a, Int, Cell) -> a) -> a {
 }
 
 fn units_size(
-  texts: Dict(Int, types.UnitText),
+  syntax: Dict(Int, BitArray),
   origins: Dict(Int, types.UnitOrigin),
 ) -> Int {
-  use size, _, text <- dict.fold(texts, origin_bytes * dict.size(origins))
-  size + bit_array.byte_size(text.bytes)
+  use size, _, packed <- dict.fold(syntax, origin_bytes * dict.size(origins))
+  size + bit_array.byte_size(packed)
 }
 
 @external(erlang, "arc_rt_callees_ffi", "keep")

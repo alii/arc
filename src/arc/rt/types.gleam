@@ -2279,7 +2279,7 @@ pub type StoreMeta {
     plain_index_protos: Dict(Int, Nil),
     // embedder value carried across promise jobs, undefined until a host sets it
     async_context_mapping: JsVal,
-    // functions compiled on first call, by unit and where their text starts
+    // functions compiled on first call, by unit and where in what it keeps
     lazy_code: Dict(#(Int, Int), LazyCode),
     // threaded forms by template id. A full gc moves them to `threaded_before`
     // and the next drops those that nothing asked for in between
@@ -2295,10 +2295,11 @@ pub type StoreMeta {
     draft_runs: Dict(Int, Int),
     hooks: HostHooks,
     next_template_id: Int,
-    // the text of each unit that left functions for their first calls
-    unit_texts: Dict(Int, UnitText),
-    // how many bytes the texts and origins of units took after the last look for
-    // dead ones
+    // the packed syntax of the functions that each unit left for their first
+    // calls
+    unit_syntax: Dict(Int, BitArray),
+    // how many bytes the syntax and origins of units took after the last look
+    // for dead ones
     units_kept: Int,
     // for the units that came from a file or another place with a name
     unit_origins: Dict(Int, UnitOrigin),
@@ -2353,11 +2354,6 @@ pub type Kept {
     // how many roots were pinned then
     pins: Int,
   )
-}
-
-/// what a function left for its first call is compiled from
-pub type UnitText {
-  UnitText(bytes: BitArray, is_module: Bool)
 }
 
 // every heap write copies this, so it holds little; field order is abi
