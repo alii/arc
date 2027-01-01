@@ -213,3 +213,11 @@ pub fn copying_big_objects_test() {
      const { a, ...rest } = copy; Object.keys(rest); Object.entries(rest); for (const k in rest) noop(k)",
   )
 }
+
+pub fn listing_what_a_proxy_has_test() {
+  assert_linear(
+    "const o = {}; for (let i = 0; i < n; i++) o['k' + i] = i;
+     const ownKeys = t => Reflect.ownKeys(t);
+     Object.keys(new Proxy(o, { ownKeys })); Object.keys(new Proxy(Object.freeze(o), { ownKeys }))",
+  )
+}

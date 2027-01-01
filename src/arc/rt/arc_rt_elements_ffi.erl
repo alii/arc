@@ -162,7 +162,7 @@ run_at(Idx, {?ELEMS_SHIFTED, Offset, Slots}) when is_integer(Offset) ->
 run_at(_, _) -> none.
 
 
-%% §7.3.19 createlistfromarraylike for plain arrays and arguments, else miss
+%% §7.3.19 createlistfromarraylike for plain arrays and arguments, else none
 arg_list(St, {?HANDLE_TAG, Id}) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Els, _}
@@ -174,22 +174,22 @@ arg_list(St, {?HANDLE_TAG, Id}) ->
                element(1, LenProp) =:= ?DATAPROPERTY_TAG,
                is_integer(element(?DATAPROPERTY_VALUE, LenProp)) ->
             dense_prefix(Els, element(?DATAPROPERTY_VALUE, LenProp));
-        _ -> miss
+        _ -> ?NONE
     end;
-arg_list(_, _) -> miss.
+arg_list(_, _) -> ?NONE.
 
-dense_prefix(_, 0) -> {dense_args, []};
+dense_prefix(_, 0) -> {?SOME, []};
 dense_prefix({?ELEMS_DENSE, A}, Len) when Len > 0 ->
     case arc_tree_array_ffi:size(A) of
         Len -> hole_free(arc_tree_array_ffi:to_list(A));
         Size when Size > Len ->
             hole_free(lists:sublist(arc_tree_array_ffi:to_list(A), Len));
-        _ -> miss
+        _ -> ?NONE
     end;
-dense_prefix(_, _) -> miss.
+dense_prefix(_, _) -> ?NONE.
 
 hole_free(L) ->
     case lists:member(?ELEMS_HOLE, L) of
-        true -> miss;
-        false -> {dense_args, L}
+        true -> ?NONE;
+        false -> {?SOME, L}
     end.

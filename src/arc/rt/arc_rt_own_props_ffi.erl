@@ -2,7 +2,8 @@
 %% values, and copies of them onto another object. Nothing here runs user code, so
 %% what might is answered with a miss
 -module(arc_rt_own_props_ffi).
--export([for_in_keys/2, keys/2, pairs/2, fields/3, spread/4, assign/3]).
+-export([for_in_keys/2, keys/2, pairs/2, fields/3, spread/4, assign/3,
+         nothing_is_fixed/2, is_not_fixed/3, are_distinct/1]).
 
 -include("arc_rt_layout.hrl").
 
@@ -351,3 +352,33 @@ put_props([{K, V} | Rest], Props, Seq) ->
             put_props(Rest, arc_rt_prop_map_ffi:insert(Props, K, P), Seq);
         _ -> miss
     end.
+
+nothing_is_fixed(St, {?HANDLE_TAG, Id}) ->
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SSHAPEDOBJECT_TAG, _, _, _, _} -> true;
+        {?SOBJECT_TAG, Kind, _, Props, Symbols, ?ELEMS_NONE, true} when ?IS_PLAIN_KIND(Kind) ->
+            lists:all(fun(Entry) -> is_configurable(Entry) end, maps:values(Props))
+                andalso lists:all(fun(Entry) -> is_configurable(Entry) end, Symbols);
+        _ -> false
+    end.
+
+is_not_fixed(St, {?HANDLE_TAG, Id}, Key) ->
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SSHAPEDOBJECT_TAG, _, _, _, _} -> true;
+        {?SOBJECT_TAG, Kind, _, Props, _, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
+            case Key of
+                {?STRINGKEY_TAG, {?KEY_NAMED, _, _} = K} ->
+                    case Props of
+                        #{?KEY_ID(K) := {T, _} = Entry} when ?IS_TEXT_OF(T, K) ->
+                            is_configurable(Entry);
+                        _ -> not is_map_key(?KEY_ID(K), Props)
+                    end;
+                _ -> false
+            end;
+        _ -> false
+    end.
+
+%% {Name, Property} or {Name, Property, Id}
+is_configurable(Entry) -> element(?DATAPROPERTY_CONFIGURABLE, element(2, Entry)).
+
+are_distinct(Keys) -> map_size(maps:from_list([{K, []} || K <- Keys])) =:= length(Keys).
