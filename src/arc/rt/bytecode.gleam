@@ -3,7 +3,8 @@ import arc/bytecode/lexical.{
   type CodeKind, type LexicalSlots, TrimmedLexicalSlots,
 }
 import arc/bytecode/line_table.{type LineTable}
-import arc/bytecode/opcode.{type Op, type Pc, type TryKind}
+import arc/bytecode/opcode.{type Pc, type TryKind}
+import arc/bytecode/packed_ops.{type PackedOps}
 import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/wire.{type JsVal}
 import gleam/int
@@ -42,7 +43,7 @@ pub type FuncTemplate {
     // §15.1.5 the length property value
     length: Int,
     local_count: Int,
-    bytecode: TupleArray(Op),
+    bytecode: PackedOps,
     // source line per pc, for error.stack
     lines: LineTable,
     functions: TupleArray(FuncTemplate),
@@ -83,10 +84,7 @@ pub fn is_threaded(template: FuncTemplate) -> Bool {
 
 /// whether this stands in for a function that compiles on its first call
 pub fn is_stub(template: FuncTemplate) -> Bool {
-  case tuple_array.element(1, template.bytecode) {
-    opcode.CompileSelf -> True
-    _ -> False
-  }
+  packed_ops.compiles_itself(template.bytecode)
 }
 
 /// what a function can tell about a call to it
@@ -97,29 +95,23 @@ pub type CallView {
 
 pub const full_view = CallView(this: True, arguments: 65_536)
 
-pub fn call_view(template: FuncTemplate) -> CallView {
+/// for threaded code that says whether an op of it reaches every argument
+pub fn call_view(
+  template: FuncTemplate,
+  reaches_all reaches_all: Bool,
+) -> CallView {
   let this = case template.lexical {
     TrimmedLexicalSlots(keeps_this: False, ..) -> False
     _ -> !template.is_arrow
   }
   let reaches_all =
-    is_stub(template)
+    reaches_all
     || template.is_generator
     || template.is_async
     || option.is_some(template.local_names)
-    || list.any(tuple_array.to_list(template.bytecode), takes_all_arguments)
   case reaches_all {
     True -> CallView(..full_view, this:)
     False -> CallView(this:, arguments: template.arity)
-  }
-}
-
-fn takes_all_arguments(op: Op) -> Bool {
-  case op {
-    opcode.CreateArguments(..)
-    | opcode.ApplyArguments(..)
-    | opcode.CreateRestArray(..) -> True
-    _ -> False
   }
 }
 

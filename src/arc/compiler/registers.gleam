@@ -13,12 +13,11 @@ import gleam/set.{type Set}
 // would copy it and a read has to find its place; a use inside a loop counts
 // for more
 pub fn assign_regs(
-  code: tuple_array.TupleArray(Op),
+  ops: List(Op),
   pinned: Set(Int),
   // how many slots the tuple has
   size: Int,
 ) -> bytecode.Regs {
-  let ops = tuple_array.to_list(code)
   let depths = loop_depths(ops)
   let write_cost = int.clamp(size / 4, 8, 64)
   // rewritten is what ops that only know the tuple write
@@ -27,7 +26,7 @@ pub fn assign_regs(
       ops,
       depths,
       1,
-      cold_pcs(code),
+      cold_pcs(tuple_array.from_list(ops)),
       write_cost,
       dict.new(),
       set.new(),

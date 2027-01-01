@@ -31,12 +31,12 @@ sorted(St, Cell, Items) ->
 
 by(St, #s_closure{template = #func_template{arity = 2, length = 2, bytecode = Ops,
                                             is_class_constructor = false, is_async = false,
-                                            is_generator = false} = Template, env = Env}, Items)
-  when tuple_size(Ops) < ?MAX_OPS ->
-    case arc_interp_thread_calls_ffi:laid_out(Template) of
-        {owned, _} -> ?NONE;
-        {nothing, N} -> by_ops(St, Ops, Env, N + 1, Items);
-        {this, N} -> by_ops(St, Ops, Env, N + 2, Items)
+                                            is_generator = false} = Template, env = Env}, Items) ->
+    case arc_bytecode_ops_ffi:count(Ops) < ?MAX_OPS
+         andalso arc_interp_thread_calls_ffi:laid_out(Template) of
+        {nothing, N} -> by_ops(St, arc_bytecode_ops_ffi:to_tuple(Ops), Env, N + 1, Items);
+        {this, N} -> by_ops(St, arc_bytecode_ops_ffi:to_tuple(Ops), Env, N + 2, Items);
+        _ -> ?NONE
     end;
 by(_, _, _) -> ?NONE.
 

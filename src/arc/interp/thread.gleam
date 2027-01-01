@@ -126,6 +126,14 @@ pub fn settle(
   #(threaded, keep(agent, fn_h, threaded))
 }
 
+/// for what settle gave
+pub fn call_view(threaded: FuncTemplate) -> bytecode.CallView {
+  bytecode.call_view(threaded, reaches_all: reads_arguments(threaded))
+}
+
+@external(erlang, "arc_interp_thread_ffi", "reads_arguments")
+fn reads_arguments(threaded: FuncTemplate) -> Bool
+
 fn keep(agent: Agent, fn_h: Handle, threaded: FuncTemplate) -> Agent {
   use cell <- rt_store.cell_update(agent, fn_h)
   case cell {

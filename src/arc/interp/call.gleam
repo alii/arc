@@ -1,3 +1,5 @@
+import arc/bytecode/packed_ops
+
 // flat bytecode calls; other callees nest via rt/call
 
 import arc/bytecode/error_kind.{ReferenceError, TypeError}
@@ -261,8 +263,8 @@ fn at_tail_call(state: State) -> Bool {
   func.is_strict
   && !func.is_derived_constructor
   && case
-    tuple_array.element(state.pc, func.bytecode),
-    tuple_array.element(state.pc + 1, func.bytecode)
+    packed_ops.at(state.pc, func.bytecode),
+    packed_ops.at(state.pc + 1, func.bytecode)
   {
     opcode.CallEval(..), opcode.Return
     | opcode.ApplyArguments(..), opcode.Return

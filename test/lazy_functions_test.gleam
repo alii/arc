@@ -1,5 +1,6 @@
 import arc/bytecode/lazy.{type LazyFunction}
 import arc/bytecode/opcode
+import arc/bytecode/packed_ops
 import arc/compiler
 import arc/compiler/scope
 import arc/host_hooks
@@ -61,7 +62,7 @@ fn run_template(template: FuncTemplate) -> Result(JsValKind, JsValKind) {
 
 // unpacks the record of each function the template makes a lazy closure of
 fn lazy_functions(template: FuncTemplate) -> List(LazyFunction) {
-  use op <- list.filter_map(tuple_array.to_list(template.bytecode))
+  use op <- list.filter_map(packed_ops.to_list(template.bytecode))
   case op {
     opcode.MakeLazyClosure(record:, ..) -> lazy.unpack(record)
     _ -> Error(Nil)
@@ -69,7 +70,7 @@ fn lazy_functions(template: FuncTemplate) -> List(LazyFunction) {
 }
 
 fn is_stub(template: FuncTemplate) -> Bool {
-  case tuple_array.to_list(template.bytecode) {
+  case packed_ops.to_list(template.bytecode) {
     [opcode.CompileSelf, ..] -> True
     _ -> False
   }

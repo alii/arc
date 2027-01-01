@@ -1,7 +1,7 @@
 import arc/bytecode/error_kind.{TypeError}
 import arc/bytecode/key.{named}
 import arc/bytecode/opcode.{AsyncYieldStarNext, YieldStar}
-import arc/internal/tuple_array
+import arc/bytecode/packed_ops
 import arc/interp/call
 import arc/interp/frames
 import arc/interp/guard
@@ -287,7 +287,7 @@ type DelegateSite {
 }
 
 fn delegate_site(state: State) -> Option(DelegateSite) {
-  case tuple_array.element(state.pc, state.frame.func.bytecode), state.stack {
+  case packed_ops.at(state.pc, state.frame.func.bytecode), state.stack {
     YieldStar, [rec, ..rest] ->
       rt_lang.record_parts(state.agent, rec)
       |> option.map(SyncSite(_, rest))

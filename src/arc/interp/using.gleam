@@ -1,6 +1,7 @@
 import arc/bytecode/lexical
 import arc/bytecode/line_table
 import arc/bytecode/opcode.{CallMethod, GetLocal, Pop, PushConst, Return}
+import arc/bytecode/packed_ops
 import arc/internal/tuple_array
 import arc/rt/builtins/disposable_stack as b_disposable_stack
 import arc/rt/bytecode.{type FuncTemplate}
@@ -78,7 +79,7 @@ fn sync_fallback_template() -> FuncTemplate {
     arity: 0,
     length: 0,
     local_count: 2,
-    bytecode: tuple_array.from_list([
+    bytecode: packed_ops.from_list([
       GetLocal(2),
       GetLocal(1),
       CallMethod(0),

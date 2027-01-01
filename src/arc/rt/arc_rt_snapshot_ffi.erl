@@ -1,8 +1,8 @@
 %% a saved engine is what sets it apart from the one every engine starts as, so
 %% it only loads next to the very same start, which the fingerprint sees to.
 %% erlang's own format writes a term out again wherever it is pointed at, so what
-%% many cells share goes in once here: a function's code, its ops, and the
-%% offsets of a shape. It is in several parts, as reading one leaves much behind
+%% many cells share goes in once here: a function's code, the literals of its ops,
+%% and the offsets of a shape. It is in several parts, as reading one leaves much behind
 %% that can go before the next
 %% we don't pass [safe], so only decode bytes this library produced
 -module(arc_rt_snapshot_ffi).
@@ -28,9 +28,9 @@ encode(Version, Start, {Cells, NextId, Shapes, Realms, Rest}) when is_integer(Ve
                    {Cell1, Code1} = pack_cell(Cell, Code),
                    {{Id, Cell1}, Code1}
             end, {#{}, #{}, #{}, []}, Cells),
-    {Ops, Keys} = lists:mapfoldl(fun pack_op/2, #{}, in_order(Places)),
+    {Literals, Keys} = lists:mapfoldl(fun pack_literal/2, #{}, in_order(Places)),
     Blocks = blocks(lists:reverse(Templates)),
-    Parts = [{?TERM_TAG, in_order(Keys), Ops, in_order(Values), length(Blocks)}
+    Parts = [{?TERM_TAG, in_order(Keys), Literals, in_order(Values), length(Blocks)}
              | Blocks] ++ [{Packed, NextId, changes(Shapes, StartShapes), changes(Realms, StartRealms),
                          changes(Rest, StartRest)}],
     iolist_to_binary([?TAG, <<Version:32>>, fingerprint(Start) | [part(Part) || Part <- Parts]]).
@@ -214,7 +214,7 @@ template_at(Ix, Code, Seen) ->
     {template(Ix, Code, []), Seen}.
 
 %% a template by its place in the list, or that and the name it was given at run
-%% time. Code is {the place of each op, that of each other thing that many
+%% time. Code is {the place of each literal, that of each other thing that many
 %% templates have the same of, that of each template by id, templates}
 pack_template(T, {_, _, Known, _} = Code) ->
     Id = element(?FUNCTEMPLATE_ID, T),
@@ -226,14 +226,14 @@ pack_template(T, {_, _, Known, _} = Code) ->
     end.
 
 add_template(T, Id, Name, Code) ->
-    {Functions, {Ops, Values, Known, Templates}} =
+    {Functions, {Literals, Values, Known, Templates}} =
         lists:mapfoldl(fun pack_template/2, Code, tuple_to_list(element(?FUNCTEMPLATE_FUNCTIONS, T))),
-    {Places, Ops1} = places(tuple_to_list(element(?FUNCTEMPLATE_BYTECODE, T)), Ops, <<>>),
+    {Ops, Literals1} = pack_ops(element(?FUNCTEMPLATE_BYTECODE, T), Literals),
     {Captures, Values1} = ix(element(?FUNCTEMPLATE_ENV_DESCRIPTORS, T), Values),
     {Lexical, Values2} = ix(element(?FUNCTEMPLATE_LEXICAL, T), Values1),
     {Regs, Values3} = ix(element(?FUNCTEMPLATE_REGS, T), Values2),
     {NameIx, Values4} = ix(Name, Values3),
-    T1 = with_parts(T, NameIx, Places, Functions, Captures, Lexical, Regs),
+    T1 = with_parts(T, NameIx, Ops, Functions, Captures, Lexical, Regs),
     Ix = case Templates of
         [{Last, _} | _] -> Last + 1;
         [] -> 0
@@ -243,7 +243,7 @@ add_template(T, Id, Name, Code) ->
         0 -> Known;
         _ -> Known#{Id => {Ix, Name}}
     end,
-    {Ix, {Ops1, Values4, Known1, [{Ix, setelement(?FUNCTEMPLATE_CODE, T1, {})} | Templates]}}.
+    {Ix, {Literals1, Values4, Known1, [{Ix, setelement(?FUNCTEMPLATE_CODE, T1, {})} | Templates]}}.
 
 %% knowing its size, erlang makes one new tuple here and not six
 with_parts(T, Name, Bytecode, Functions, Captures, Lexical, Regs)
@@ -255,47 +255,60 @@ with_parts(T, Name, Bytecode, Functions, Captures, Lexical, Regs)
     T5 = setelement(?FUNCTEMPLATE_BYTECODE, T4, Bytecode),
     setelement(?FUNCTEMPLATE_NAME, T5, Name).
 
-%% seven bits to a byte, and ops get their places as they turn up, so the common
+pack_ops([Bytes | Used], Literals) ->
+    {Places, Literals1} = places(tuple_to_list(Used), Literals, <<>>),
+    {[Bytes | Places], Literals1};
+pack_ops(compile_self, Literals) -> {compile_self, Literals}.
+
+unpack_ops([Bytes | Places], Literals) -> [Bytes | list_to_tuple(literals_at(Places, Literals))];
+unpack_ops(compile_self, _) -> compile_self.
+
+%% seven bits to a byte, and literals get their places as they turn up, so the common
 %% ones take a byte each
-places([Op | Rest], Ops, Acc) ->
-    case Ops of
-        #{Op := Ix} -> places(Rest, Ops, place(Ix, Acc));
+places([X | Rest], Literals, Acc) ->
+    case Literals of
+        #{X := Ix} -> places(Rest, Literals, place(Ix, Acc));
         _ ->
-            Ix = map_size(Ops),
-            places(Rest, Ops#{Op => Ix}, place(Ix, Acc))
+            Ix = map_size(Literals),
+            places(Rest, Literals#{X => Ix}, place(Ix, Acc))
     end;
-places([], Ops, Acc) -> {Acc, Ops}.
+places([], Literals, Acc) -> {Acc, Literals}.
 
 place(Ix, Acc) when Ix < 16#80 -> <<Acc/binary, Ix>>;
 place(Ix, Acc) when Ix < 16#4000 -> <<Acc/binary, 2:2, Ix:14>>;
 place(Ix, Acc) -> <<Acc/binary, 3:2, Ix:30>>.
 
-ops_at(<<0:1, Ix:7, Rest/binary>>, Ops) -> [element(Ix + 1, Ops) | ops_at(Rest, Ops)];
-ops_at(<<2:2, Ix:14, Rest/binary>>, Ops) -> [element(Ix + 1, Ops) | ops_at(Rest, Ops)];
-ops_at(<<3:2, Ix:30, Rest/binary>>, Ops) -> [element(Ix + 1, Ops) | ops_at(Rest, Ops)];
-ops_at(<<>>, _) -> [].
+literals_at(<<0:1, Ix:7, Rest/binary>>, Xs) -> [element(Ix + 1, Xs) | literals_at(Rest, Xs)];
+literals_at(<<2:2, Ix:14, Rest/binary>>, Xs) -> [element(Ix + 1, Xs) | literals_at(Rest, Xs)];
+literals_at(<<3:2, Ix:30, Rest/binary>>, Xs) -> [element(Ix + 1, Xs) | literals_at(Rest, Xs)];
+literals_at(<<>>, _) -> [].
 
-%% most ops with a property key are one of several with that key
-pack_op(Op, Keys) ->
+%% a key is its place among the keys, and what may have keys in it says where they are
+pack_literal(X, Keys) when ?IS_KEY(X) -> ix(X, Keys);
+pack_literal([Key | _] = Names, Keys) when ?IS_KEY(Key) ->
+    case lists:all(fun(Name) -> ?IS_KEY(Name) end, Names) of
+        true ->
+            {Ixs, Keys1} = lists:mapfoldl(fun ix/2, Keys, Names),
+            {{names, Ixs}, Keys1};
+        false -> {[Names], Keys}
+    end;
+pack_literal(Op, Keys) ->
     case key_at(Op) of
-        none -> {Op, Keys};
+        none -> {[Op], Keys};
         At ->
-            {Packed, Keys1} = case element(At, Op) of
-                Names when is_list(Names) -> lists:mapfoldl(fun ix/2, Keys, Names);
-                Name -> ix(Name, Keys)
-            end,
-            {[At | setelement(At, Op, Packed)], Keys1}
+            {Ix, Keys1} = ix(element(At, Op), Keys),
+            {{At, setelement(At, Op, Ix)}, Keys1}
     end.
 
 key_at(Op) when ?IS_KEY(element(2, Op)) -> 2;
 key_at(Op) when ?IS_KEY(element(3, Op)) -> 3;
 key_at(Op) when ?IS_KEY(element(4, Op)) -> 4;
-key_at({_, [Key | _] = Names, _}) when ?IS_KEY(Key) ->
-    case lists:all(fun(Name) -> ?IS_KEY(Name) end, Names) of
-        true -> 2;
-        false -> none
-    end;
 key_at(_) -> none.
+
+unpack_literal(Ix, Keys) when is_integer(Ix) -> element(Ix, Keys);
+unpack_literal([X], _) -> X;
+unpack_literal({names, Ixs}, Keys) -> [element(Ix, Keys) || Ix <- Ixs];
+unpack_literal({At, Op}, Keys) -> setelement(At, Op, element(element(At, Op), Keys)).
 
 ix(Term, Places) ->
     case Places of
@@ -305,43 +318,35 @@ ix(Term, Places) ->
             {Ix, Places#{Term => Ix}}
     end.
 
-unpack_ops(Ops, Keys) -> list_to_tuple([unpack_op(Op, Keys) || Op <- Ops]).
-
-unpack_op([At | Op], Keys) ->
-    Unpacked = case element(At, Op) of
-        Ixs when is_list(Ixs) -> [element(Ix, Keys) || Ix <- Ixs];
-        Ix -> element(Ix, Keys)
-    end,
-    setelement(At, Op, Unpacked);
-unpack_op(Op, _) -> Op.
-
 in_order(Places) ->
     [Term || {_, Term} <- lists:sort([{Ix, Term} || {Term, Ix} <- maps:to_list(Places)])].
 
 %% the templates in tuples of a block each, and the bytes that come after them
-unpack_code({{?TERM_TAG, Keys, Ops, Values, Blocks}, Bytes}) ->
-    unpack_blocks(Blocks, Bytes, unpack_ops(Ops, list_to_tuple(Keys)), list_to_tuple(Values), #{});
+unpack_code({{?TERM_TAG, Keys, Packed, Values, Blocks}, Bytes}) ->
+    KeyAt = list_to_tuple(Keys),
+    Literals = list_to_tuple([unpack_literal(X, KeyAt) || X <- Packed]),
+    unpack_blocks(Blocks, Bytes, Literals, list_to_tuple(Values), #{});
 unpack_code(_) -> error(badarg).
 
 unpack_blocks(0, Bytes, _, _, Code) -> {Code, Bytes};
-unpack_blocks(N, Bytes, Ops, Values, Code) ->
+unpack_blocks(N, Bytes, Literals, Values, Code) ->
     %% often enough that what is left behind never adds up to much, and the heap
     %% only grows to what the engine takes
     _ = N rem 4 =:= 0 andalso erlang:garbage_collect(self(), [{type, minor}]),
     {Templates, More} = read_part(Bytes),
     Block = lists:foldl(
-        fun(T, Block) -> [unpack_template(T, Ops, Values, Code, Block) | Block] end,
+        fun(T, Block) -> [unpack_template(T, Literals, Values, Code, Block) | Block] end,
         [], Templates),
     Code1 = Code#{map_size(Code) => list_to_tuple(lists:reverse(Block))},
-    unpack_blocks(N - 1, More, Ops, Values, Code1).
+    unpack_blocks(N - 1, More, Literals, Values, Code1).
 
-unpack_template(T, Ops, Values, Code, Block) ->
+unpack_template(T, Literals, Values, Code, Block) ->
     Functions = [case Ref of
                      {Ix, Name} -> setelement(?FUNCTEMPLATE_NAME, template(Ix, Code, Block), Name);
                      Ix -> template(Ix, Code, Block)
                  end || Ref <- element(?FUNCTEMPLATE_FUNCTIONS, T)],
     with_parts(T, element(element(?FUNCTEMPLATE_NAME, T), Values),
-               list_to_tuple(ops_at(element(?FUNCTEMPLATE_BYTECODE, T), Ops)),
+               unpack_ops(element(?FUNCTEMPLATE_BYTECODE, T), Literals),
                list_to_tuple(Functions),
                element(element(?FUNCTEMPLATE_ENV_DESCRIPTORS, T), Values),
                element(element(?FUNCTEMPLATE_LEXICAL, T), Values),

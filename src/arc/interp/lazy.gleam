@@ -219,7 +219,7 @@ pub fn settle(agent: Agent, fn_h: Handle) -> #(bytecode.CallView, Agent) {
           let env = renest(captures, template.nested_captures)
           let agent = adopt(agent, mk_object(fn_h), template, env)
           let #(template, agent) = thread.settle(agent, fn_h, template)
-          #(bytecode.call_view(template), agent)
+          #(thread.call_view(template), agent)
         }
         // left for its first call to throw
         Error(_message) -> #(bytecode.full_view, agent)
@@ -229,7 +229,7 @@ pub fn settle(agent: Agent, fn_h: Handle) -> #(bytecode.CallView, Agent) {
         True -> #(template, agent)
         False -> thread.settle(agent, fn_h, template)
       }
-      #(bytecode.call_view(template), agent)
+      #(thread.call_view(template), agent)
     }
   }
 }

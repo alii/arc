@@ -1,6 +1,6 @@
 %% builds a function's threaded code and runs it; see arc_interp_thread.hrl
 -module(arc_interp_thread_ffi).
--export([enter/1, build/2, kept_arguments/2]).
+-export([enter/1, build/2, kept_arguments/2, reads_arguments/1]).
 -export([put_local/21, store_top/2, fill/1, values_of/3, via/21, via_op/21, via_flushed/21,
          via_local/22, stepped/21, tdz/19, threw/19, iterator_next/20,
          waiting/2, run_body/8, yielded/2, handed_on/2, resume_async/5,
@@ -17,6 +17,7 @@
              here, runs}).
 
 -define(OPCODE, 'arc@bytecode@opcode').
+-define(OPS, arc_bytecode_ops_ffi).
 -define(DRAFT_RUNS, 8).
 %% and from which on it notes what its writes find
 -define(NOTED_RUNS, 4).
@@ -59,6 +60,8 @@ kept_arguments(#func_template{code = ?CODE(_, _, _, C)}, _)
   when not element(?TABLE_READS_ARGUMENTS, C) -> [];
 kept_arguments(_, Args) -> Args.
 
+reads_arguments(#func_template{code = ?CODE(_, _, _, C)}) -> element(?TABLE_READS_ARGUMENTS, C).
+
 %% binds each register to what its slot has, with no tuple made to say it
 -define(LOAD(Regs, L),
         {_, I0, I1, I2, I3, I4, I5, I6, I7} = case Regs of
@@ -91,7 +94,7 @@ resume(Pc, St, ?ENV) ->
             (element(-Ix, C))(T, St1, ?ENV);
         %% nothing is known to come back in here, so nothing was kept for it
         Pcs ->
-            X = cx(A, F#frame.func, Pcs, #{}),
+            X = cx(A, opened(F#frame.func), Pcs, #{}),
             ?GO((from(Pc, e, X#cx{runs = element(?TABLE_RUNS, C)})), undefined, St)
     end.
 
@@ -111,11 +114,11 @@ via(Op, St, ?ENV, N, Pc, Out) ->
     stepped('arc@interp@interpreter':step(state(Pc, St, F, L, A), Op), ?KEPT, N, Pc, Out).
 
 via_op(_, St, ?ENV, N, Pc, Out) ->
-    via(element(Pc, (F#frame.func)#func_template.bytecode), St, ?ENV, N, Pc, Out).
+    via(?OPS:at(Pc, (F#frame.func)#func_template.bytecode), St, ?ENV, N, Pc, Out).
 
 %% the same for the op at Pc when it does look
 via_flushed(_, St, ?ENV, N, Pc, Out) ->
-    Op = element(Pc, (F#frame.func)#func_template.bytecode),
+    Op = ?OPS:at(Pc, (F#frame.func)#func_template.bytecode),
     flushing(Op, St, ?ENV, N, Pc, Out).
 
 %% and for {Op, I} on a local, leaving T be
@@ -230,13 +233,18 @@ put_local(T, St, ?ENV, N, D, V) ->
 %% building
 
 %% code that works on objects or has many locals is built twice
-build(A, #func_template{is_generator = false, is_async = false, bytecode = Ops} = Template) ->
-    Draft = ?LOCALS:has_runs(Template#func_template.local_count)
-        orelse lists:any(fun on_shapes/1, tuple_to_list(Ops)),
-    build(A, Template, Draft, #{});
-build(A, Template) -> build(A, Template, false, #{}).
+build(A, #func_template{is_generator = IsGenerator, is_async = IsAsync, bytecode = Packed} = Template) ->
+    #func_template{bytecode = Ops} = Opened = opened(Template),
+    Draft = not IsGenerator andalso not IsAsync
+        andalso (?LOCALS:has_runs(Template#func_template.local_count)
+                 orelse lists:any(fun on_shapes/1, tuple_to_list(Ops))),
+    build(A, Opened, Packed, Draft, #{}).
 
-build(#agent{store = #store{meta = Meta}} = A, Template0, Draft, Hints) ->
+%% with its ops in a tuple, for as long as it takes to build its code
+opened(#func_template{bytecode = Packed} = Template) ->
+    Template#func_template{bytecode = ?OPS:to_tuple(Packed)}.
+
+build(#agent{store = #store{meta = Meta}} = A, Template0, Packed, Draft, Hints) ->
     Runs = case Draft of
         true -> none;
         false -> ?LOCALS:runs(Template0)
@@ -261,7 +269,10 @@ build(#agent{store = #store{meta = Meta}} = A, Template0, Draft, Hints) ->
     end,
     Rest = [at(Pc, wants(element(Pc, Ops)), X) || Pc <- Heads],
     Moved = moved_parameters(Template),
-    Reads = lists:any(fun reads_arguments/1, tuple_to_list(Ops)),
+    Reads = case Template0#func_template.code of
+        ?CODE(_, _, _, Drafted) -> element(?TABLE_READS_ARGUMENTS, Drafted);
+        _ -> lists:any(fun op_reads_arguments/1, tuple_to_list(Ops))
+    end,
     {Handed, Entry} = case Draft of
         true -> ?CALLS:draft_entry(Template1, Reads, Moved);
         false -> ?CALLS:entry(Template, Reads, Moved)
@@ -276,7 +287,7 @@ build(#agent{store = #store{meta = Meta}} = A, Template0, Draft, Hints) ->
     Weight = (tuple_size(Ops) + 32) div ?OPS_PER_CELL,
     Meta1 = Meta#store_meta{next_template_id = NextId, thread_keys = Keys,
                             major_live = Meta#store_meta.major_live - Weight},
-    {Template1#func_template{code = Code},
+    {Template1#func_template{code = Code, bytecode = Packed},
      with_meta(A#agent{gc_at = A#agent.gc_at - Weight}, Meta1)}.
 
 %% what to run in place of a draft, once that has been built
@@ -313,8 +324,9 @@ draft_ran(#frame{func = #func_template{id = Id} = Draft} = F, L, A, ?RS) ->
         {none, {Run, Notes}} when Run < ?DRAFT_RUNS ->
             {none, with_meta(A, Meta#store_meta{draft_runs = Runs#{Id => {Run + 1, Notes}}})};
         {none, {_, Notes}} ->
-            {Hints, A1} = placed(hints(A, Draft, Notes, flushed(F, L, ?RS)), A),
-            {Template, A2} = build(A1, Draft, false, Hints),
+            Opened = opened(Draft),
+            {Hints, A1} = placed(hints(A, Opened, Notes, flushed(F, L, ?RS)), A),
+            {Template, A2} = build(A1, Opened, Draft#func_template.bytecode, false, Hints),
             Meta1 = (?META(A2))#store_meta{draft_runs = maps:remove(Id, Runs)},
             Meta2 = case Meta1 of
                 _ when Id =:= 0 -> Meta1;
@@ -381,16 +393,16 @@ leaving(N) when ?IS_OP(N) ->
         end
     end.
 
-reads_arguments(spread_arguments) -> true;
-reads_arguments(compile_self) -> true;
-reads_arguments(Op) when is_tuple(Op) ->
+op_reads_arguments(spread_arguments) -> true;
+op_reads_arguments(compile_self) -> true;
+op_reads_arguments(Op) when is_tuple(Op) ->
     case element(1, Op) of
         create_arguments -> true;
         apply_arguments -> true;
         create_rest_array -> true;
         _ -> false
     end;
-reads_arguments(_) -> false.
+op_reads_arguments(_) -> false.
 
 on_shapes({new_object_shaped, _, _}) -> true;
 on_shapes(Op) -> field_use(Op) =/= none.
@@ -416,8 +428,7 @@ field_use(Op) ->
 %% by pc, the shape each such op would have met, as far as L tells. One it does
 %% not tell takes what another found for the same key
 hints(A, #func_template{bytecode = Ops}, Notes, L) ->
-    Uses = [{Pc, From, K} || Pc <- lists:seq(1, tuple_size(Ops)),
-                             {From, {?KEY_NAMED, _, _} = K} <- [field_use(element(Pc, Ops))]],
+    Listed = tuple_to_list(Ops),
     Met = [begin
                Recv = receiver(From, Pc, Ops, A, L),
                Own = case Notes of
@@ -425,7 +436,7 @@ hints(A, #func_template{bytecode = Ops}, Notes, L) ->
                    _ -> known(A, element(Pc, Ops), Recv, K, met(A, Recv, K))
                end,
                {Pc, K, Own, Recv}
-           end || {Pc, From, K} <- Uses],
+           end || {Pc, From, K} <- uses(Listed, 1)],
     ByKey = maps:from_list([{K, Hint} || {_, K, {Seen, At} = Hint, _} <- Met, Seen =/= adds, At >= 0]),
     [{Pc, Hint} || {Pc, K, Own, Recv} <- Met,
                    Hint <- [case Own of
@@ -435,10 +446,20 @@ hints(A, #func_template{bytecode = Ops}, Notes, L) ->
                                 _ -> Own
                             end],
                    Hint =/= none]
-        ++ [{Pc, Hint} || Pc <- lists:seq(1, tuple_size(Ops)),
-                          {Name, Arity} <- [element(Pc, Ops)],
-                          Name =:= call orelse Name =:= call_method,
+        ++ [{Pc, Hint} || {Pc, Arity} <- calls(Listed, 1),
                           {callee, _, _} = Hint <- [called(A, Pc, Arity, Ops, L)]].
+
+uses([Op | Ops], Pc) ->
+    case field_use(Op) of
+        {From, {?KEY_NAMED, _, _} = K} -> [{Pc, From, K} | uses(Ops, Pc + 1)];
+        _ -> uses(Ops, Pc + 1)
+    end;
+uses([], _) -> [].
+
+calls([{call, Arity} | Ops], Pc) -> [{Pc, Arity} | calls(Ops, Pc + 1)];
+calls([{call_method, Arity} | Ops], Pc) -> [{Pc, Arity} | calls(Ops, Pc + 1)];
+calls([_ | Ops], Pc) -> calls(Ops, Pc + 1);
+calls([], _) -> [].
 
 %% the hints by pc, with {callee, Fn, Facts} now {known, Place, Id}, and what is on
 %% a prototype {the receiver's shape, its prototype, {the value, Place, Id}}
@@ -2428,7 +2449,7 @@ on_done(More, Done) ->
 %% when something has to run for that
 ended_early({?SGENERATOR_TAG, Proto, {?BODYWAITS_TAG, #suspended_frame{} = Waits}}, Cells) ->
     #suspended_frame{template = Template, pc = Pc, try_stack = Tries} = Waits,
-    case Tries =:= [] andalso element(Pc, Template#func_template.bytecode) =/= yield_star
+    case Tries =:= [] andalso ?OPS:at(Pc, Template#func_template.bytecode) =/= yield_star
          andalso arc_rt_iteration_ffi:returns_as_made(Cells, Proto) of
         true -> {?SGENERATOR_TAG, Proto, ?BODYENDED};
         false -> none
