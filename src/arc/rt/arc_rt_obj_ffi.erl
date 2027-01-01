@@ -985,33 +985,65 @@ merge_pairs([{K, V} | Rest], Props, Seq) ->
 %% §14.7.5.9 key list when the whole chain is plain named data
 plain_for_in_keys(St, {?HANDLE_TAG, Id}) when tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    for_in_chain(Cells, arc_rt_arena_ffi:get(Id, Cells), #{}, [], ?MAX_PROTO_HOPS);
+    Cell = arc_rt_arena_ffi:get(Id, Cells),
+    case for_in_own(Cell) of
+        miss -> miss;
+        {Enum, Hidden} ->
+            Proto = element(?CELL_PROTO, Cell),
+            case chain_is_hidden(Cells, Proto, ?MAX_PROTO_HOPS) of
+                true -> {plain_keys, [arc_rt_js_string_ffi:from_text(K) || K <- Enum]};
+                false -> for_in_chain(Cells, Proto, Enum, Hidden, #{}, [], ?MAX_PROTO_HOPS)
+            end
+    end;
 plain_for_in_keys(_, _) -> miss.
 
-for_in_chain(_, _, _, _, 0) -> miss;
-for_in_chain(Cells, {?SSHAPEDOBJECT_TAG, _, Proto, _, Offs}, Seen, Acc, Fuel) ->
-    Keys = [?KEY_TEXT(K) || {K, _} <- lists:keysort(2, maps:values(Offs))],
-    for_in_add(Cells, Proto, Keys, [], Seen, Acc, Fuel);
-for_in_chain(Cells, {?SOBJECT_TAG, Kind, Proto, Props, _, ?ELEMS_NONE, _},
-             Seen, Acc, Fuel) when ?IS_PLAIN_KIND(Kind); Kind =:= ?GLOBALOBJ ->
-    case for_in_named(maps:to_list(Props), [], []) of
-        miss -> miss;
-        {Enum, Hidden} -> for_in_add(Cells, Proto, Enum, Hidden, Seen, Acc, Fuel)
-    end;
-for_in_chain(_, _, _, _, _) -> miss.
+%% whether no prototype has an enumerable name to add, as is usual
+chain_is_hidden(_, _, 0) -> false;
+chain_is_hidden(_, ?NONE, _) -> true;
+chain_is_hidden(Cells, {?SOME, {?HANDLE_TAG, P}}, Fuel) ->
+    case arc_rt_arena_ffi:get(P, Cells) of
+        {?SSHAPEDOBJECT_TAG, _, Proto, _, Offs} when Offs =:= #{} ->
+            chain_is_hidden(Cells, Proto, Fuel - 1);
+        {?SOBJECT_TAG, Kind, Proto, Props, _, ?ELEMS_NONE, _}
+          when ?IS_PLAIN_KIND(Kind); Kind =:= ?GLOBALOBJ; Kind =:= {?ARRAYOBJ_TAG, 0} ->
+            all_hidden(maps:values(Props)) andalso chain_is_hidden(Cells, Proto, Fuel - 1);
+        _ -> false
+    end.
 
-for_in_add(Cells, Proto, Enum, Hidden, Seen, Acc, Fuel) ->
+%% data and accessor records share the position
+all_hidden([{_, P} | Rest]) -> not element(?DATAPROPERTY_ENUMERABLE, P) andalso all_hidden(Rest);
+all_hidden([]) -> true;
+all_hidden(_) -> false.
+
+for_in_chain(_, _, _, _, _, _, 0) -> miss;
+for_in_chain(Cells, Proto, Enum, Hidden, Seen, Acc, Fuel) ->
     Acc1 = lists:foldl(fun(K, A) ->
                case is_map_key(K, Seen) of true -> A; false -> [K | A] end
            end, Acc, Enum),
     case Proto of
         ?NONE -> {plain_keys, [arc_rt_js_string_ffi:from_text(K) || K <- lists:reverse(Acc1)]};
         {?SOME, {?HANDLE_TAG, P}} ->
-            Seen1 = lists:foldl(fun(K, S) -> S#{K => []} end, Seen, Enum ++ Hidden),
-            for_in_chain(Cells, arc_rt_arena_ffi:get(P, Cells), Seen1, Acc1, Fuel - 1)
+            Cell = arc_rt_arena_ffi:get(P, Cells),
+            case for_in_own(Cell) of
+                miss -> miss;
+                {Enum1, Hidden1} ->
+                    Seen1 = lists:foldl(fun(K, S) -> S#{K => []} end, Seen, Enum ++ Hidden),
+                    for_in_chain(Cells, element(?CELL_PROTO, Cell), Enum1, Hidden1, Seen1,
+                                 Acc1, Fuel - 1)
+            end
     end.
 
-%% enumerable named keys by seq plus hidden; both records share those positions
+%% the texts of its enumerable names in order, and of the others
+for_in_own({?SSHAPEDOBJECT_TAG, _, _, _, Offs}) ->
+    {[?KEY_TEXT(K) || {K, _} <- lists:keysort(2, maps:values(Offs))], []};
+for_in_own({?SOBJECT_TAG, Kind, _, Props, _, ?ELEMS_NONE, _})
+  when ?IS_PLAIN_KIND(Kind); Kind =:= ?GLOBALOBJ ->
+    for_in_named(maps:to_list(Props), [], []);
+for_in_own({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Elems, _}) when Props =:= #{} ->
+    {[integer_to_binary(I) || I <- 'arc@rt@elements':indices(Elems), I < Len],
+     [?KEY_TEXT(?LENGTH_KEY)]};
+for_in_own(_) -> miss.
+
 for_in_named([], Enum, Hidden) ->
     {[K || {_, K} <- lists:keysort(1, Enum)], Hidden};
 for_in_named([{Slot, {K, P}} | Rest], Enum, Hidden) when Slot >= 0, Slot band 1 =:= 0 ->

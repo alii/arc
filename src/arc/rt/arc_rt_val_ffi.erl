@@ -124,6 +124,10 @@ property_key_of({?STR_TAG, B, _, _}) ->
     {?STRINGKEY_TAG, arc_bytecode_key_ffi:named(B)};
 property_key_of({js_sym, S}) ->
     {?SYMBOLKEY_TAG, S};
+property_key_of(N) when is_integer(N) ->
+    {?STRINGKEY_TAG, arc_bytecode_key_ffi:named(integer_to_binary(N))};
+property_key_of(N) when is_float(N) ->
+    {?STRINGKEY_TAG, canonical_key_bin(js_format_float(N))};
 property_key_of(_) -> miss.
 
 canonical_key_bin(<<C, _/binary>> = B) when C >= $0, C =< $9 ->

@@ -283,21 +283,28 @@ named_plain(Kind, K) -> ?NAMED_KEY_IS_PLAIN(Kind, K).
 birth_plain(Birth, K) ->
     ?LAZY_KEY_IS_PLAIN(Birth, K).
 
-%% holes miss so the full path walks the proto chain
+%% a hole, and what is past the end, is for the proto chain to answer
 get_elem(St, {?HANDLE_TAG, Id}, Idx) when is_integer(Idx), Idx >= 0 ->
     Cells = element(?AGENT_CELLS, St),
     case arena_get(Id, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, _, Elems, _} ->
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, Proto, Props, _, Elems, _} ->
             if
-                Idx >= Length -> miss;
-                Props =:= #{} -> elem_read(Elems, Idx);
+                Idx >= Length -> inherited_elem(Cells, Proto, Idx);
                 is_map_key(?INDEX_SLOT(Idx), Props) -> miss;
-                true -> elem_read(Elems, Idx)
+                true ->
+                    case elem_read(Elems, Idx) of
+                        miss -> inherited_elem(Cells, Proto, Idx);
+                        V -> V
+                    end
             end;
-        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, _, Props, _, Elems, _} ->
+        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, Proto, Props, _, Elems, _} ->
             case is_map_key(?INDEX_SLOT(Idx), Props) of
                 true -> miss;
-                false -> elem_read(Elems, Idx)
+                false ->
+                    case elem_read(Elems, Idx) of
+                        miss -> inherited_elem(Cells, Proto, Idx);
+                        V -> V
+                    end
             end;
         %% §10.4.5.4 an index out of the view reads undefined, no proto walk
         {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, {?HANDLE_TAG, Buf}, ElemKind, Offset, Len},
@@ -336,7 +343,7 @@ get_elem(_, S, Idx) when is_integer(Idx), ?IS_STR(S) ->
         {?SOME, Ch} -> Ch;
         ?NONE -> miss
     end;
-get_elem(St, {?HANDLE_TAG, _} = Obj, Key) when ?IS_STR(Key) ->
+get_elem(St, {?HANDLE_TAG, _} = Obj, Key) when ?IS_STR(Key); is_number(Key) ->
     case arc_rt_val_ffi:property_key_of(Key) of
         {?STRINGKEY_TAG, {?KEY_NAMED, _, _} = K} ->
             object_get(St, element(?HANDLE_ID, Obj), K, undefined);
@@ -365,6 +372,14 @@ symbol_get(_, _, _, _) -> miss.
 symbol_next(_, ?NONE, _, _) -> undefined;
 symbol_next(Cells, {?SOME, {?HANDLE_TAG, P}}, Sym, Fuel) ->
     symbol_get(Cells, arc_rt_arena_ffi:get(P, Cells), Sym, Fuel - 1).
+
+%% nearly always nothing
+inherited_elem(Cells, Proto, Idx) when Idx =< ?MAX_ARRAY_INDEX ->
+    case chain_lacks_index(Cells, Proto, Idx, ?MAX_PROTO_HOPS) of
+        true -> undefined;
+        false -> miss
+    end;
+inherited_elem(_, _, _) -> miss.
 
 -compile({inline, [elem_read/2, elem_overwrite/3]}).
 elem_read({?ELEMS_DENSE, {?VEC_TAG, _, _, _, _, _} = A}, Idx) ->
@@ -416,13 +431,25 @@ put_field(St, {?HANDLE_TAG, Id}, K, V, Create)
             end;
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             case named_plain(element(?SOBJECT_KIND, Cell), K) of
-                false -> miss;
+                false -> put_length(St, Cells, Id, Cell, K, V);
                 true ->
                     put_prop(St, Cells, Id, Cell, K, ?KEY_ID(K), ?KEY_TEXT(K), V, Create)
             end;
         _ -> miss
     end;
 put_field(_, _, _, _, _) -> miss.
+
+%% §10.4.2.4 for an array with nothing to it but elements
+put_length(St, Cells, Id, {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Was}, Proto, Props, Sym, Elems, true},
+           ?LENGTH_KEY_BY_ID, Len)
+  when Props =:= #{}, is_integer(Len), 0 =< Len, Len =< ?MAX_ARRAY_INDEX + 1 ->
+    Elems1 = case Len < Was of
+        true -> 'arc@rt@elements':truncate(Elems, Len);
+        false -> Elems
+    end,
+    Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Sym, Elems1, true},
+    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells));
+put_length(_, _, _, _, _, _) -> miss.
 
 %% Slot and Text come from K, passed apart because an index key holds neither
 put_prop(St, Cells, Id, Cell, K, Slot, Text, V, Create) ->
@@ -581,9 +608,13 @@ put_elem(St, {?HANDLE_TAG, Id}, Idx, V)
           when is_atom(Kind), Idx =< ?MAX_ARRAY_INDEX ->
             put_prop(St, Cells, Id, Cell, {?KEY_INDEX, Idx}, ?INDEX_SLOT(Idx), <<>>, V,
                      true);
+        %% a shape has no place for an index
+        {?SSHAPEDOBJECT_TAG, _, _, _, _} = Cell when Idx =< ?MAX_ARRAY_INDEX ->
+            put_prop(St, Cells, Id, 'arc@rt@obj':as_sobject(Cell), {?KEY_INDEX, Idx},
+                     ?INDEX_SLOT(Idx), <<>>, V, true);
         _ -> miss
     end;
-put_elem(St, {?HANDLE_TAG, Id} = Obj, Key, V) when ?IS_STR(Key) ->
+put_elem(St, {?HANDLE_TAG, Id} = Obj, Key, V) when ?IS_STR(Key); is_number(Key) ->
     case arc_rt_val_ffi:property_key_of(Key) of
         {?STRINGKEY_TAG, {?KEY_NAMED, _, _} = K} ->
             case put_field(St, Obj, K, V, true) of
