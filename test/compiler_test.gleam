@@ -4301,6 +4301,21 @@ pub fn object_values_empty_test() -> Nil {
   assert_normal("Object.values({}).length", KNum(JFloat(0.0)))
 }
 
+pub fn object_values_of_arrays_test() -> Nil {
+  assert_normal(
+    "const hidden = Object.defineProperty([1, 2, 3], 1, { enumerable: false });
+    const cut = Object.defineProperty([1, 2, 3], 0, { get() { this.length = 2; return 'g' }, enumerable: true });
+    const long = [1, 2, 3];
+    long.length = 5;
+    const from = [1, 2], copy = Object.values(from);
+    copy.push(3);
+    from[0] = 9;
+    [[1, undefined, 3], [1, , 3], Object.assign([1, 2], { x: 9 }), hidden, cut, long, Object.freeze([1, 2])]
+      .map(a => Object.values(a)).concat([from, copy]).map(a => a.length + ':' + a).join(' ')",
+    KStr("3:1,,3 2:1,3 3:1,2,9 2:1,3 2:g,2 3:1,2,3 2:1,2 2:9,2 3:1,2,3"),
+  )
+}
+
 pub fn object_values_throws_on_null_test() -> Nil {
   assert_thrown("Object.values(null)")
 }

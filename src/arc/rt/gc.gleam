@@ -6,24 +6,25 @@ import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type AsyncGenRequest, type Callees, type Cell, type Handle,
-  type IcEntry, type Job, type JobQueue, type JsElements, type JsVal, type Kept,
-  type ObjKind, type PromiseReaction, type PromiseState, type Property,
-  type ReactionHandler, type Resume, type StoreMeta, type WeakKey, Agent,
-  ArgumentsObj, ArrayBufferObj, ArrayIterator, ArrayObj, AsyncFromSyncIterator,
-  AsyncGenRequest, AsyncGeneratorObj, BigIntObj, BooleanObj, BoundFn, BytecodeFn,
-  CleanupJob, CompiledFn, DataViewObj, DateObj, Dense, DisposableStackObj,
-  ErrorObj, FinalizationRegistryObj, GatherReason, GatherValue, GeneratorObj,
-  Handle, Handler, HostObj, IcCall, IcGlobal, IcInit, IcLiteral, IcOff, IcRead,
-  IdentityPassThrough, IntlObj, IteratorHelperObj, KHandle, Kept, MapIterator,
-  MapObj, ModuleNamespace, NativeFn, NoElements, NumberObj, Ordinary,
-  PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejected,
-  ProxyObj, RawJsonObj, RegExpObj, RegExpStringIterator, Registration,
-  ResumeCompiled, ResumeFrame, SAsyncContext, SAsyncGen, SBox,
-  SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, SetIterator,
-  SetObj, Sparse, Store, StringIterator, StringObj, SymbolObj, TemporalObj,
-  ThrowerPassThrough, TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj,
-  WeakSetObj, WeakSymKey, WrapForValidIteratorObj, classify, job_queue_aged,
-  job_queue_fresh, job_queue_push, job_queue_to_list,
+  type HeldForJob, type IcEntry, type Job, type JobQueue, type JsElements,
+  type JsVal, type Kept, type ObjKind, type PromiseReaction, type PromiseState,
+  type Property, type ReactionHandler, type Resume, type StoreMeta, type WeakKey,
+  Agent, ArgumentsObj, ArrayBufferObj, ArrayIterator, ArrayObj,
+  AsyncFromSyncIterator, AsyncGenRequest, AsyncGeneratorObj, BigIntObj,
+  BooleanObj, BoundFn, BytecodeFn, CleanupJob, CompiledFn, DataViewObj, DateObj,
+  Dense, DisposableStackObj, ErrorObj, FinalizationRegistryObj, GatherReason,
+  GatherValue, GeneratorObj, Handle, Handler, HeldForJob, HostObj, IcCall,
+  IcGlobal, IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
+  IteratorHelperObj, KHandle, Kept, MapIterator, MapObj, ModuleNamespace,
+  NativeFn, NoElements, NothingHeld, NumberObj, Ordinary, PromiseFulfilled,
+  PromiseObj, PromisePending, PromiseReaction, PromiseRejected, ProxyObj,
+  RawJsonObj, RegExpObj, RegExpStringIterator, Registration, ResumeCompiled,
+  ResumeFrame, SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather,
+  SGenerator, SObject, SShapedObject, SetIterator, SetObj, Sparse, Store,
+  StringIterator, StringObj, SymbolObj, TemporalObj, ThrowerPassThrough,
+  TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
+  WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
+  job_queue_push, job_queue_to_list,
 }
 import gleam/bit_array
 import gleam/bool
@@ -51,11 +52,15 @@ fn push_symbol_props_refs(
 ) -> List(Int)
 
 pub fn agent_roots(st: Agent) -> List(Int) {
-  roots_with(st, job_queue_to_list)
+  roots_with(st, job_queue_to_list, full: True)
 }
 
 // exhaustive destructure: a new store field must be rooted here
-fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
+fn roots_with(
+  st: Agent,
+  jobs: fn(JobQueue) -> List(Job),
+  full full: Bool,
+) -> List(Int) {
   let Store(
     regexp_statics: _,
     shapes: _,
@@ -106,6 +111,7 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
       run_major_live: _,
       run_major_minors: _,
       run_major_began: _,
+      held_for_job:,
     ),
   ) = st.store
   let acc = push_refs(async_context_mapping, set.to_list(pinned_roots))
@@ -113,6 +119,12 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
     list.fold(unhandled_rejections, acc, fn(acc, rejection) {
       push_refs(rejection.context, [rejection.promise, ..acc])
     })
+  let acc = case held_for_job {
+    NothingHeld -> acc
+    HeldForJob(ids:, ..) if full -> list.append(dict.keys(ids), acc)
+    // the others are old, and no minor gc frees those
+    HeldForJob(fresh:, ..) -> list.append(fresh, acc)
+  }
   let acc = push_refs(jobs(microtasks), acc)
   let acc = push_refs(dict.values(host_fns), acc)
   let acc = push_refs(import_hook, acc)
@@ -358,9 +370,46 @@ fn push_birth_refs(birth: types.FnBirth, acc: List(Int)) -> List(Int) {
 
 // turn boundary only, call_depth 0; called by name from arc_aot_run_ffi
 pub fn maybe_collect(st: Agent) -> Agent {
-  case st.call_depth == 0 && is_due(st) {
+  // deeper, these are jobs run from a job that isn't over
+  use <- bool.guard(st.call_depth != 0, st)
+  let st = case st.store.meta.held_for_job {
+    NothingHeld -> st
+    HeldForJob(..) -> end_job(st)
+  }
+  case is_due(st) {
     True -> collect_some(st, []) |> forget_dead_units([])
     False -> st
+  }
+}
+
+/// §9.12 AddToKeptObjects
+pub fn hold_for_job(st: Agent, target: JsVal) -> Agent {
+  let meta = st.store.meta
+  let hold = fn(ids, fresh) {
+    let held_for_job = HeldForJob(ids:, fresh:)
+    rt_store.with_meta(st, types.StoreMeta(..meta, held_for_job:))
+  }
+  case classify(target), meta.held_for_job {
+    KHandle(Handle(id)), NothingHeld -> hold(dict.from_list([#(id, Nil)]), [id])
+    KHandle(Handle(id)), HeldForJob(ids:, fresh:) ->
+      case dict.has_key(ids, id) {
+        True -> st
+        False -> hold(dict.insert(ids, id, Nil), [id, ..fresh])
+      }
+    _, _ -> st
+  }
+}
+
+/// §9.11 ClearKeptObjects
+pub fn end_job(st: Agent) -> Agent {
+  let meta = types.StoreMeta(..st.store.meta, held_for_job: NothingHeld)
+  rt_store.with_meta(st, meta)
+}
+
+fn held_aged(held: HeldForJob) -> HeldForJob {
+  case held {
+    NothingHeld -> NothingHeld
+    HeldForJob(ids:, ..) -> HeldForJob(ids:, fresh: [])
   }
 }
 
@@ -607,6 +656,7 @@ fn collect_above_kept(
         thread_keys: dict.new(),
         draft_runs: dict.new(),
         checked_subject: types.mk_string(""),
+        held_for_job: held_aged(meta.held_for_job),
       ),
     ),
   )
@@ -736,6 +786,7 @@ fn collect_minor(st: Agent, extra_roots: List(Handle), w: Int) -> Agent {
         ran_once: dict.new(),
         ran_before: ran(meta),
         checked_subject: types.mk_string(""),
+        held_for_job: held_aged(meta.held_for_job),
       ),
     ),
   )
@@ -800,6 +851,7 @@ fn collect_run(st: Agent, extra_roots: List(Handle), began: Int) -> Agent {
         ran_once: dict.new(),
         ran_before: ran(meta),
         checked_subject: types.mk_string(""),
+        held_for_job: held_aged(meta.held_for_job),
       ),
     ),
   )
@@ -835,7 +887,7 @@ fn collect_above(
   let Nil = rt_store.room_for_binaries()
   let cells = st.cells
   let roots =
-    list.fold(extra_roots, roots_with(st, jobs), fn(a, h) { [h.id, ..a] })
+    list.fold(extra_roots, roots_with(st, jobs, full:), fn(a, h) { [h.id, ..a] })
   // less the pins from before keeping, which every engine has
   let held =
     list.length(roots)

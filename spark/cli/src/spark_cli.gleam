@@ -37,11 +37,14 @@ fn kill(pid: Int, signal: Int) -> Result(Answer, Failure)
 @external(erlang, "spark_cli_ffi", "stop")
 fn stop(code: Int) -> Nil
 
-@external(erlang, "spark_cli_ffi", "preload")
+@external(erlang, "spark_cli_modules_ffi", "preload")
 fn preload() -> Nil
 
 @external(erlang, "spark_cli_ffi", "roomy_binaries")
 fn roomy_binaries() -> Nil
+
+@external(erlang, "spark_cli_ffi", "room_to_grow")
+fn room_to_grow() -> Nil
 
 fn run(arguments: List(String)) -> Result(Nil, CliError) {
   use platform <- result.try(
@@ -50,7 +53,8 @@ fn run(arguments: List(String)) -> Result(Nil, CliError) {
   let #(options, arguments) = options.split(arguments)
   case options, arguments, terminal.kind(0) {
     [], [], "TTY" -> Error(Usage)
-    _, _, _ ->
+    _, _, _ -> {
+      room_to_grow()
       Program(
         platform:,
         options:,
@@ -64,6 +68,7 @@ fn run(arguments: List(String)) -> Result(Nil, CliError) {
       )
       |> program.run(Some(program.compiled()), _)
       |> result.map_error(ProgramFailed)
+    }
   }
 }
 
