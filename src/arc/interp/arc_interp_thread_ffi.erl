@@ -1190,6 +1190,15 @@ op({create_rest_array, From}, Pc, S, X) ->
         {Array, A1} = 'arc@rt@obj':new_array(A, dropped(From, F#frame.call_args)),
         ?GO(N, Array, St, A1)
     end);
+op({get_template_object, Site, _} = Op, Pc, S, X) ->
+    N = ?ON(c),
+    ?PUSHING(S, begin
+        Key = {element(?REALM_ID, A#agent.realm), ?UNIT_SITE(F#frame.unit_id, Site)},
+        case ?META(A)#store_meta.template_objects of
+            #{Key := Object} -> ?GO(N, Object, St);
+            _ -> via(Op, St, ?ENV, N, Pc, c)
+        end
+    end);
 op({create_arguments, Simple}, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, begin
