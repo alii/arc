@@ -21,7 +21,7 @@ pub fn builtin() -> Builtin(host) {
         }),
       ]
     },
-    dependencies: ["spark:internal", "node:events", "node:timers"],
+    dependencies: ["spark:internal", "spark:loop", "node:events", "node:timers"],
     optional: ["node:worker_threads"],
     exports: names,
     globals: names,

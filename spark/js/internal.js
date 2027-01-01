@@ -599,8 +599,6 @@ const bindings = {
           "arrow_message",
           "contextify_context",
           "decorated",
-          "entry_point_module",
-          "entry_point_promise",
           "exit_info",
           "module_circular_visited",
           "module_export",
@@ -1030,6 +1028,7 @@ const shims = {
   primordials,
   internalBinding,
   buffer: () => optional("node:buffer") ?? {},
+  "internal/buffer": () => ({ FastBuffer: optional("node:buffer")?.Buffer[Symbol.species] }),
   path: () => optional("node:path") ?? {},
   vm: () => optional("node:vm"),
   util: () => ({

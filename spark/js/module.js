@@ -5577,7 +5577,6 @@ import.meta.done();
     const {
       getPromiseDetails,
       privateSymbols: {
-        entry_point_module_private_symbol,
         module_source_private_symbol: kModuleSource,
       },
     } = internalBinding('util');
@@ -5991,7 +5990,7 @@ import.meta.done();
         assert(this.shouldRunModule(this.phase));
         await this.#instantiate();
         if (isEntryPoint) {
-          globalThis[entry_point_module_private_symbol] = this.module;
+          entryPoint.module = this.module;
         }
         const timeout = -1;
         const breakOnSigint = false;
@@ -7044,11 +7043,6 @@ import.meta.done();
     const {
       triggerUncaughtException,
     } = internalBinding('errors');
-    const {
-      privateSymbols: {
-        entry_point_promise_private_symbol,
-      },
-    } = internalBinding('util');
 
     function resolveMainPath(main) {
 
@@ -7122,7 +7116,7 @@ import.meta.done();
     function runEntryPointWithESMLoader(callback) {
       const promise = asyncRunEntryPointWithESMLoader(callback);
 
-      globalThis[entry_point_promise_private_symbol] = promise;
+      entryPoint.promise = promise;
       return promise;
     }
 
@@ -7463,17 +7457,12 @@ function runSource(filename, source) {
 
 loop.runSource = runSource;
 
-const {
-  entry_point_module_private_symbol: entryModule,
-  entry_point_promise_private_symbol: entryPromise,
-} = privateSymbols;
-for (const symbol of [entryModule, entryPromise]) {
-  Object.defineProperty(globalThis, symbol, { configurable: true, writable: true });
-}
+// node has these on the global object, where no script can see them
+const entryPoint = { module: undefined, promise: undefined };
 
 // where the program's own module still waits, if that's why it is ending
 loop.unsettled = () => {
-  const { [entryModule]: wrap, [entryPromise]: promise } = globalThis;
+  const { module: wrap, promise } = entryPoint;
   if (wrap === undefined || promise === undefined) return undefined;
   const [state] = internal.internalBinding("util").getPromiseDetails(promise);
   return state === 0 ? wraps.waiting(wrap) : undefined;
@@ -7562,6 +7551,7 @@ function settleGlobals() {
     for (const name of ["WebSocket", "CloseEvent"]) delete globalThis[name];
   }
   if (!getOptionValue("--experimental-eventsource")) delete globalThis.EventSource;
+  if (!getOptionValue("--experimental-shadow-realm")) delete globalThis.ShadowRealm;
   if (!getOptionValue("--webstorage")) {
     for (const name of ["Storage", "localStorage", "sessionStorage"]) delete globalThis[name];
   } else if (getOptionValue("--localstorage-file") !== "") {

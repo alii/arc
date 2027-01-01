@@ -5,7 +5,6 @@
 
 const loop = require("spark:loop");
 const given = native.facts();
-const startedAt = native.now();
 
 // node's process is an EventEmitter two steps up. Its prototype is an object
 // named process, whose own prototype is EventEmitter's
@@ -1066,9 +1065,8 @@ Object.defineProperty(process, "config", {
 process.dlopen = function dlopen() {
   throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM("process.dlopen");
 };
-// seconds since this module was first loaded
 process.uptime = function uptime() {
-  return (native.now() - startedAt) / 1000;
+  return (native.now() - loop.startedAt.clock) / 1000;
 };
 process._getActiveRequests = () => [];
 process._getActiveHandles = () => [];

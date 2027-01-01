@@ -565,6 +565,7 @@ test-diagnostics-channel-tracing-channel-sync-error.js
 test-diagnostics-channel-tracing-channel-sync-run-stores.js
 test-diagnostics-channel-tracing-channel-sync.js
 test-diagnostics-channel-udp.js
+test-diagnostics-channel-web-locks.js
 test-diff.js
 test-directory-import.js
 test-dns-cancel-reverse-lookup.js
@@ -984,7 +985,9 @@ test-global-customevent.js
 test-global-domexception.js
 test-global-encoder.js
 test-global-setters.js
+test-global-webcrypto.js
 test-global-webstreams.js
+test-global.js
 test-handle-wrap-close-abort.js
 test-handle-wrap-hasref.js
 test-icu-stringwidth.js
@@ -1661,6 +1664,7 @@ test-stream3-pipeline-async-iterator.js
 test-streams-highwatermark.js
 test-string-decoder-fuzz.js
 test-structuredClone-domexception.js
+test-structuredClone-global.js
 test-sync-fileread.js
 test-sys.js
 test-tcp-wrap-listen.js
@@ -1877,7 +1881,6 @@ test-webapi-sharedarraybuffer-rejection.js
 test-webcrypto-getRandomValues.js
 test-websocket-disabled.js
 test-websocket.js
-test-webstorage-without-sqlite.js
 test-webstream-encoding-inspect.js
 test-webstream-readable-from.js
 test-webstream-readablestream-pipeto.js
@@ -1918,6 +1921,7 @@ test-whatwg-transformstream-cancel-write-race.js
 test-whatwg-transformstream-parked-write-error.js
 test-whatwg-transformstream.js
 test-whatwg-url-custom-deepequal.js
+test-whatwg-url-custom-global.js
 test-whatwg-url-custom-href-side-effect.js
 test-whatwg-url-custom-searchparams-append.js
 test-whatwg-url-custom-searchparams-constructor.js

@@ -47,6 +47,8 @@ const lengthOf = getter(TypedArray.prototype, "length");
 const viewBufferOf = getter(DataView.prototype, "buffer");
 const viewOffsetOf = getter(DataView.prototype, "byteOffset");
 const viewLengthOf = getter(DataView.prototype, "byteLength");
+const keysOf = TypedArray.prototype.keys;
+const byteOf = DataView.prototype.getInt8;
 const objectToString = Object.prototype.toString;
 
 // node's own classes say how they are cloned and transferred through methods
@@ -62,33 +64,52 @@ function modeOf(value) {
 const movers = [];
 const moverOf = (value) => movers.find((mover) => mover.is(value));
 
+const unsupported = "Cannot clone object of unsupported type.";
+const needsTransfer =
+  "Object that needs transfer was found in message but not listed in transferList";
+
 function refused(message) {
   return new DOMException(message, "DataCloneError");
 }
 
+// a property's value, if it can be had without running a getter
+function dataOf(value, key) {
+  for (let at = value; at !== null; at = Object.getPrototypeOf(at)) {
+    const own = Object.getOwnPropertyDescriptor(at, key);
+    if (own !== undefined) return own.value;
+  }
+  return undefined;
+}
+
 // describes a value we won't clone, in the words v8 uses
-function described(value, itsKind) {
+function described(value) {
   if (typeof value === "symbol") return String(value);
   if (typeof value === "function") {
     return Function.prototype.toString.call(value);
   }
-  switch (itsKind) {
-    case "symbol_object":
-    case "generator_object":
-    case "array_iterator":
-    case "string_iterator":
-    case "map_iterator":
-    case "set_iterator":
-    case "iterator_helper":
-      return objectToString.call(value);
-  }
-  let name;
   try {
-    name = value.constructor.name;
+    if (dataOf(value, "toString") === objectToString) {
+      const made = dataOf(value, "constructor");
+      const name = typeof made === "function" ? dataOf(made, "name") : undefined;
+      if (typeof name === "string" && name !== "") return `#<${name}>`;
+    }
+    const tag = dataOf(value, Symbol.toStringTag);
+    return `[object ${typeof tag === "string" ? tag : "Object"}]`;
   } catch {
-    name = undefined;
+    // a proxy that throws
+    return "#<Object>";
   }
-  return `#<${typeof name === "string" && name !== "" ? name : "Object"}>`;
+}
+
+// whether a typed array or data view still fits in its buffer, which may have
+// shrunk. Only reading it tells, and one with no bytes has a range error
+function inBounds(view) {
+  try {
+    (kind(view) === "data_view" ? byteOf : keysOf).call(view);
+    return true;
+  } catch (error) {
+    return error instanceof RangeError;
+  }
 }
 
 function clonedBuffer(buffer) {
@@ -204,6 +225,7 @@ function cloned(value, memory) {
       break;
     case "typed_array": {
       const buffer = cloned(bufferOf.call(value), memory);
+      if (!inBounds(value)) throw refused(`${described(value)} could not be cloned.`);
       const Kind = typedArrays[typedArrayName.call(value)];
       copy = tracksLength(value)
         ? new Kind(buffer, offsetOf.call(value))
@@ -213,6 +235,7 @@ function cloned(value, memory) {
     case "data_view": {
       const original = viewBufferOf.call(value);
       const buffer = cloned(original, memory);
+      if (!inBounds(value)) throw refused(`${described(value)} could not be cloned.`);
       copy = tracksLength(value)
         ? new DataView(buffer, viewOffsetOf.call(value))
         : new DataView(buffer, viewOffsetOf.call(value), viewLengthOf.call(value));
@@ -241,16 +264,15 @@ function cloned(value, memory) {
       memory.set(value, copy);
       copyProperties(value, copy, memory);
       return copy;
-    case "object":
-      if (moverOf(value) !== undefined) {
-        throw refused("Object that needs transfer was found in message but not listed in transferList");
+    case "object": {
+      const mover = moverOf(value);
+      if (mover !== undefined) {
+        throw refused(mover.check?.(value) === undefined ? needsTransfer : unsupported);
       }
-      copy = {};
-      memory.set(value, copy);
-      copyProperties(value, copy, memory);
-      return copy;
+      return clonedPlain(value, memory);
+    }
     default:
-      throw refused(`${described(value, itsKind)} could not be cloned.`);
+      throw refused(`${described(value)} could not be cloned.`);
   }
   memory.set(value, copy);
   return copy;
@@ -272,9 +294,9 @@ function clonedHost(value, mode, memory) {
     if (parts === undefined) return clonedPlain(value, memory);
     copy = rebuilt(parts, memory);
   } else if (mode & kTransferable) {
-    throw refused("Object that needs transfer was found in message but not listed in transferList");
+    throw refused(needsTransfer);
   } else {
-    throw refused("Cannot clone object of unsupported type.");
+    throw refused(unsupported);
   }
   memory.set(value, copy);
   return copy;
@@ -313,8 +335,8 @@ function transferring(items, memory) {
       }
       others.push(item);
     } else if (mode !== undefined && mode & transferable.kTransferable) {
-      for (const inner of item[transferable.kTransferList]?.() ?? []) add(inner);
       others.push(item);
+      for (const inner of item[transferable.kTransferList]?.() ?? []) add(inner);
     } else {
       throw refused("Found invalid value in transferList.");
     }
@@ -331,16 +353,20 @@ function transferring(items, memory) {
   return {
     ports,
     before() {
+      // what is inside another comes after it. It can't be given away before the
+      // outer one is, and has to be there when that one is made again
+      const given = [];
+      for (const item of others) {
+        if (moverOf(item) === undefined) given.unshift([item, item[transferable.kTransfer]()]);
+      }
       for (const item of others) {
         const mover = moverOf(item);
-        if (mover !== undefined) {
-          const moved = mover.move(item);
-          ports.push(moved);
-          memory.set(item, moved);
-        } else {
-          memory.set(item, rebuilt(item[transferable.kTransfer](), memory));
-        }
+        if (mover === undefined) continue;
+        const moved = mover.move(item);
+        ports.push(moved);
+        memory.set(item, moved);
       }
+      for (const [item, parts] of given) memory.set(item, rebuilt(parts, memory));
     },
     // the clone holds copies of the buffers' bytes. The originals only give
     // them up now that the whole of it is made
@@ -394,4 +420,4 @@ function structuredClone(value, options) {
   return clone(value, transferList(options)).value;
 }
 
-module.exports = { structuredClone, clone, described, movers };
+module.exports = { structuredClone, clone, described, inBounds, movers };

@@ -5,10 +5,11 @@
 // undici
 
 const internal = require("spark:internal");
+const { transferable } = internal;
 const { validateObject } = internal.load("internal/validators");
 const { codes } = internal.load("internal/errors");
 
-const startedAt = native.now();
+const { startedAt } = require("spark:loop");
 
 const load = internal.port(require, {
   "internal/event_target": function (module, exports, require, process, primordials, internalBinding) {
@@ -1635,7 +1636,7 @@ const load = internal.port(require, {
   },
 }, {
   util: () => internal.load("internal/util/inspect"),
-  "internal/perf/utils": () => ({ now: () => native.now() - startedAt }),
+  "internal/perf/utils": () => ({ now: () => native.now() - startedAt.clock }),
   "internal/deps/undici/undici": () => ({ MessageEvent, createFastMessageEvent }),
 });
 
@@ -1650,6 +1651,7 @@ class MessageEvent extends Event {
   constructor(type, init = {}) {
     if (type === kFast) {
       super(init.type, init);
+      transferable.markTransferMode(this);
       this.#given = init;
       return;
     }
@@ -1658,6 +1660,7 @@ class MessageEvent extends Event {
     }
     validateObject(init, "eventInitDict");
     super(type, init);
+    transferable.markTransferMode(this);
     const {
       data = null,
       origin = "",

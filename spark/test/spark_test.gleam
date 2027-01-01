@@ -2252,6 +2252,87 @@ pub fn web_globals_exist_only_when_asked_for_test() {
     == "'undefined,undefined,undefined,undefined,undefined,undefined'"
 }
 
+pub fn a_global_looks_like_its_value_before_anything_reads_it_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const look = (name) => {
+        const own = Object.getOwnPropertyDescriptor(globalThis, name);
+        const { writable, enumerable, get } = own;
+        return [name, typeof own.value, writable, enumerable, get?.name].join();
+      };
+      out.push(look('Blob'), look('console'), look('performance'), look('crypto'));
+      Event = 1;
+      out.push(Event, look('Event'));
+      out.push(String(globalThis));
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "Blob,function,true,false,",
+      "console,object,true,false,",
+      "performance,undefined,,true,get performance",
+      "crypto,undefined,,true,get crypto",
+      "1",
+      "Event,number,true,false,",
+      "[object global]",
+    ]
+}
+
+pub fn the_console_is_nodes_and_v8s_in_one_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      out.push(console.table.length, console.dirxml.name, typeof console.profile);
+      out.push(console.createTask('a').run(() => 'ran'), console === require('console'));
+      ",
+    )
+  assert out_lines(rt) == ["0", "dirxml", "function", "ran", "true"]
+}
+
+pub fn performance_counts_from_the_start_of_the_program_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "setTimeout(() => out.push(new Event('x').timeStamp >= 20, performance.now() >= 20), 25);",
+    )
+  assert out(run_to_end(rt)) == "'true,true'"
+}
+
+pub fn a_clone_refuses_what_node_refuses_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const refusal = (make) => {
+        try { return typeof structuredClone(make()); } catch (error) { return error.message; }
+      };
+      const shrunk = (View) => () => {
+        const buffer = new ArrayBuffer(16, { maxByteLength: 32 });
+        const view = new View(buffer, 8);
+        buffer.resize(4);
+        return view;
+      };
+      out.push(refusal(shrunk(Uint8Array)), refusal(shrunk(DataView)));
+      out.push(refusal(() => new DataView(new ArrayBuffer(0))));
+      out.push(refusal(() => new Response()), refusal(() => new MessageEvent('x')));
+      const stream = new TransformStream();
+      out.push(structuredClone(stream, { transfer: [stream] }) instanceof TransformStream);
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "[object Object] could not be cloned.",
+      "#<DataView> could not be cloned.",
+      "object",
+      "Cannot clone object of unsupported type.",
+      "Cannot clone object of unsupported type.",
+      "true",
+    ]
+}
+
 pub fn a_throwing_listener_does_not_break_the_dispatch_test() {
   let rt =
     run_commonjs(

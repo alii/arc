@@ -6,8 +6,7 @@
 const loop = require("spark:loop");
 const internal = require("spark:internal");
 
-const startedAt = native.now();
-const now = () => native.now() - startedAt;
+const now = () => native.now() - loop.startedAt.clock;
 
 // node counts these in arrays its native side can read
 const timeoutInfo = [0];

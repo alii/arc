@@ -1,7 +1,7 @@
 //// generated from js/*.js by `gleam run -m embed_js`; edit those instead
 
 pub fn bootstrap() -> String {
-  "(function (enqueueMicrotask) {
+  "(function (enqueueMicrotask, lazyGetter, startedAt) {
   \"use strict\";
 
   const compile = Function;
@@ -12,6 +12,8 @@ pub fn bootstrap() -> String {
   let unfinished;
 
   const loop = {
+    // the program's start by the clock of `native.now`, and by the time of day
+    startedAt,
     addSource(source) {
       sources.push(source);
     },
@@ -194,9 +196,8 @@ pub fn bootstrap() -> String {
     return false;
   }
 
-  // node has getters for these for good. Classes are getters too, up to when
-  // something first reads them. Those that the web calls attributes are named
-  // after themselves
+  // these are getters for good, and those of the web are named after themselves
+  const web = { named: true, enumerable: true };
   const accessors = {
     __proto__: null,
     process: {},
@@ -205,40 +206,37 @@ pub fn bootstrap() -> String {
     // node lists this one. Its tests take that for a leak in a build that, like
     // spark, has no sqlite
     sessionStorage: { named: true },
-    navigator: { named: true, enumerable: true, readOnly: true },
+    navigator: { ...web, readOnly: true },
+    performance: web,
+    crypto: { ...web, readOnly: true, checksThis: true },
   };
   // and these are the whole of their module's exports
   const wholeModules = [\"process\", \"console\"];
 
   const isClass = (name) => name[0] !== name[0].toLowerCase();
 
-  function installLazily(specifier, name) {
-    const { named = false, enumerable = false, readOnly = false } = accessors[name] ?? {};
+  const find = (specifier, name) =>
+    wholeModules.includes(name) ? load(specifier) : load(specifier)[name];
+
+  function installAccessor(specifier, name) {
+    const { named, enumerable = false, readOnly, checksThis } = accessors[name];
     let value;
     let known = false;
-    const settle = () => {
-      if (name in accessors) return;
-      Object.defineProperty(globalThis, name, {
-        value,
-        writable: true,
-        enumerable: false,
-        configurable: true,
-      });
-    };
     const accessor = {
       get() {
+        if (checksThis && this !== globalThis && this != null) {
+          const { ERR_INVALID_THIS } = load(\"spark:internal\").load(\"internal/errors\").codes;
+          throw new ERR_INVALID_THIS(\"nullish or must be the global object\");
+        }
         if (!known) {
-          value = load(specifier);
-          if (!wholeModules.includes(name)) value = value[name];
+          value = find(specifier, name);
           known = true;
-          settle();
         }
         return value;
       },
       set(replacement) {
         value = replacement;
         known = true;
-        settle();
       },
       enumerable,
       configurable: true,
@@ -251,16 +249,42 @@ pub fn bootstrap() -> String {
     Object.defineProperty(globalThis, name, accessor);
   }
 
+  // scripts can't tell this from a plain property with the value
+  function installLazily(specifier, name) {
+    const settle = (value) => {
+      Object.defineProperty(globalThis, name, {
+        value,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
+      return value;
+    };
+    Object.defineProperty(globalThis, name, {
+      get: lazyGetter(() => settle(find(specifier, name))),
+      set: settle,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+
+  Object.defineProperty(globalThis, Symbol.toStringTag, {
+    value: \"global\",
+    configurable: true,
+  });
+
   function installGlobals(specifier, names) {
-    const isLazy = (name) =>
-      isClass(name) || name in accessors || wholeModules.includes(name);
-    for (const name of names) if (isLazy(name)) installLazily(specifier, name);
-    names = names.filter((name) => !isLazy(name));
-    if (names.length === 0) return;
+    const rest = [];
+    for (const name of names) {
+      if (name in accessors) installAccessor(specifier, name);
+      else if (isClass(name) || wholeModules.includes(name)) installLazily(specifier, name);
+      else rest.push(name);
+    }
+    if (rest.length === 0) return;
     const exports = load(specifier);
-    for (let i = 0; i < names.length; i++) {
-      Object.defineProperty(globalThis, names[i], {
-        value: exports[names[i]],
+    for (const name of rest) {
+      Object.defineProperty(globalThis, name, {
+        value: exports[name],
         writable: true,
         // like node, list functions and objects but not classes
         enumerable: true,
@@ -1326,8 +1350,6 @@ const bindings = {
           \"arrow_message\",
           \"contextify_context\",
           \"decorated\",
-          \"entry_point_module\",
-          \"entry_point_promise\",
           \"exit_info\",
           \"module_circular_visited\",
           \"module_export\",
@@ -1757,6 +1779,7 @@ const shims = {
   primordials,
   internalBinding,
   buffer: () => optional(\"node:buffer\") ?? {},
+  \"internal/buffer\": () => ({ FastBuffer: optional(\"node:buffer\")?.Buffer[Symbol.species] }),
   path: () => optional(\"node:path\") ?? {},
   vm: () => optional(\"node:vm\"),
   util: () => ({
@@ -9887,8 +9910,7 @@ pub fn timers() -> String {
 const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 
-const startedAt = native.now();
-const now = () => native.now() - startedAt;
+const now = () => native.now() - loop.startedAt.clock;
 
 // node counts these in arrays its native side can read
 const timeoutInfo = [0];
@@ -23846,7 +23868,6 @@ pub fn process() -> String {
 
 const loop = require(\"spark:loop\");
 const given = native.facts();
-const startedAt = native.now();
 
 // node's process is an EventEmitter two steps up. Its prototype is an object
 // named process, whose own prototype is EventEmitter's
@@ -24907,9 +24928,8 @@ Object.defineProperty(process, \"config\", {
 process.dlopen = function dlopen() {
   throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"process.dlopen\");
 };
-// seconds since this module was first loaded
 process.uptime = function uptime() {
-  return (native.now() - startedAt) / 1000;
+  return (native.now() - loop.startedAt.clock) / 1000;
 };
 process._getActiveRequests = () => [];
 process._getActiveHandles = () => [];
@@ -26188,11 +26208,10 @@ const {
   validateString,
 } = require(\"spark:errors\");
 const { DOMException } = require(\"spark:domexception\");
-const { now, wallClock } = native;
+const { startedAt } = require(\"spark:loop\");
 
-const startedAt = now();
-const timeOrigin = wallClock();
-const sinceStart = () => now() - startedAt;
+const timeOrigin = startedAt.time;
+const sinceStart = () => native.now() - startedAt.clock;
 
 const kSkipThrow = Symbol(\"skipThrow\");
 const kName = Symbol(\"name\");
@@ -26562,7 +26581,6 @@ class Performance {
     return entry;
   }
 
-  // milliseconds since this module was first loaded
   now() {
     checkField(this, kBrand, \"Performance\");
     return sinceStart();
@@ -26588,10 +26606,11 @@ const performance = new Performance();
 constructing = false;
 
 module.exports = {
-  performance,
+  Performance,
   PerformanceEntry,
   PerformanceMark,
   PerformanceMeasure,
+  performance,
 };
 "
 }
@@ -26810,10 +26829,11 @@ pub fn dom_events() -> String {
 // undici
 
 const internal = require(\"spark:internal\");
+const { transferable } = internal;
 const { validateObject } = internal.load(\"internal/validators\");
 const { codes } = internal.load(\"internal/errors\");
 
-const startedAt = native.now();
+const { startedAt } = require(\"spark:loop\");
 
 const load = internal.port(require, {
   \"internal/event_target\": function (module, exports, require, process, primordials, internalBinding) {
@@ -28440,7 +28460,7 @@ const load = internal.port(require, {
   },
 }, {
   util: () => internal.load(\"internal/util/inspect\"),
-  \"internal/perf/utils\": () => ({ now: () => native.now() - startedAt }),
+  \"internal/perf/utils\": () => ({ now: () => native.now() - startedAt.clock }),
   \"internal/deps/undici/undici\": () => ({ MessageEvent, createFastMessageEvent }),
 });
 
@@ -28455,6 +28475,7 @@ class MessageEvent extends Event {
   constructor(type, init = {}) {
     if (type === kFast) {
       super(init.type, init);
+      transferable.markTransferMode(this);
       this.#given = init;
       return;
     }
@@ -28463,6 +28484,7 @@ class MessageEvent extends Event {
     }
     validateObject(init, \"eventInitDict\");
     super(type, init);
+    transferable.markTransferMode(this);
     const {
       data = null,
       origin = \"\",
@@ -51500,6 +51522,8 @@ const lengthOf = getter(TypedArray.prototype, \"length\");
 const viewBufferOf = getter(DataView.prototype, \"buffer\");
 const viewOffsetOf = getter(DataView.prototype, \"byteOffset\");
 const viewLengthOf = getter(DataView.prototype, \"byteLength\");
+const keysOf = TypedArray.prototype.keys;
+const byteOf = DataView.prototype.getInt8;
 const objectToString = Object.prototype.toString;
 
 // node's own classes say how they are cloned and transferred through methods
@@ -51515,33 +51539,52 @@ function modeOf(value) {
 const movers = [];
 const moverOf = (value) => movers.find((mover) => mover.is(value));
 
+const unsupported = \"Cannot clone object of unsupported type.\";
+const needsTransfer =
+  \"Object that needs transfer was found in message but not listed in transferList\";
+
 function refused(message) {
   return new DOMException(message, \"DataCloneError\");
 }
 
+// a property's value, if it can be had without running a getter
+function dataOf(value, key) {
+  for (let at = value; at !== null; at = Object.getPrototypeOf(at)) {
+    const own = Object.getOwnPropertyDescriptor(at, key);
+    if (own !== undefined) return own.value;
+  }
+  return undefined;
+}
+
 // describes a value we won't clone, in the words v8 uses
-function described(value, itsKind) {
+function described(value) {
   if (typeof value === \"symbol\") return String(value);
   if (typeof value === \"function\") {
     return Function.prototype.toString.call(value);
   }
-  switch (itsKind) {
-    case \"symbol_object\":
-    case \"generator_object\":
-    case \"array_iterator\":
-    case \"string_iterator\":
-    case \"map_iterator\":
-    case \"set_iterator\":
-    case \"iterator_helper\":
-      return objectToString.call(value);
-  }
-  let name;
   try {
-    name = value.constructor.name;
+    if (dataOf(value, \"toString\") === objectToString) {
+      const made = dataOf(value, \"constructor\");
+      const name = typeof made === \"function\" ? dataOf(made, \"name\") : undefined;
+      if (typeof name === \"string\" && name !== \"\") return `#<${name}>`;
+    }
+    const tag = dataOf(value, Symbol.toStringTag);
+    return `[object ${typeof tag === \"string\" ? tag : \"Object\"}]`;
   } catch {
-    name = undefined;
+    // a proxy that throws
+    return \"#<Object>\";
   }
-  return `#<${typeof name === \"string\" && name !== \"\" ? name : \"Object\"}>`;
+}
+
+// whether a typed array or data view still fits in its buffer, which may have
+// shrunk. Only reading it tells, and one with no bytes has a range error
+function inBounds(view) {
+  try {
+    (kind(view) === \"data_view\" ? byteOf : keysOf).call(view);
+    return true;
+  } catch (error) {
+    return error instanceof RangeError;
+  }
 }
 
 function clonedBuffer(buffer) {
@@ -51657,6 +51700,7 @@ function cloned(value, memory) {
       break;
     case \"typed_array\": {
       const buffer = cloned(bufferOf.call(value), memory);
+      if (!inBounds(value)) throw refused(`${described(value)} could not be cloned.`);
       const Kind = typedArrays[typedArrayName.call(value)];
       copy = tracksLength(value)
         ? new Kind(buffer, offsetOf.call(value))
@@ -51666,6 +51710,7 @@ function cloned(value, memory) {
     case \"data_view\": {
       const original = viewBufferOf.call(value);
       const buffer = cloned(original, memory);
+      if (!inBounds(value)) throw refused(`${described(value)} could not be cloned.`);
       copy = tracksLength(value)
         ? new DataView(buffer, viewOffsetOf.call(value))
         : new DataView(buffer, viewOffsetOf.call(value), viewLengthOf.call(value));
@@ -51694,16 +51739,15 @@ function cloned(value, memory) {
       memory.set(value, copy);
       copyProperties(value, copy, memory);
       return copy;
-    case \"object\":
-      if (moverOf(value) !== undefined) {
-        throw refused(\"Object that needs transfer was found in message but not listed in transferList\");
+    case \"object\": {
+      const mover = moverOf(value);
+      if (mover !== undefined) {
+        throw refused(mover.check?.(value) === undefined ? needsTransfer : unsupported);
       }
-      copy = {};
-      memory.set(value, copy);
-      copyProperties(value, copy, memory);
-      return copy;
+      return clonedPlain(value, memory);
+    }
     default:
-      throw refused(`${described(value, itsKind)} could not be cloned.`);
+      throw refused(`${described(value)} could not be cloned.`);
   }
   memory.set(value, copy);
   return copy;
@@ -51725,9 +51769,9 @@ function clonedHost(value, mode, memory) {
     if (parts === undefined) return clonedPlain(value, memory);
     copy = rebuilt(parts, memory);
   } else if (mode & kTransferable) {
-    throw refused(\"Object that needs transfer was found in message but not listed in transferList\");
+    throw refused(needsTransfer);
   } else {
-    throw refused(\"Cannot clone object of unsupported type.\");
+    throw refused(unsupported);
   }
   memory.set(value, copy);
   return copy;
@@ -51766,8 +51810,8 @@ function transferring(items, memory) {
       }
       others.push(item);
     } else if (mode !== undefined && mode & transferable.kTransferable) {
-      for (const inner of item[transferable.kTransferList]?.() ?? []) add(inner);
       others.push(item);
+      for (const inner of item[transferable.kTransferList]?.() ?? []) add(inner);
     } else {
       throw refused(\"Found invalid value in transferList.\");
     }
@@ -51784,16 +51828,20 @@ function transferring(items, memory) {
   return {
     ports,
     before() {
+      // what is inside another comes after it. It can't be given away before the
+      // outer one is, and has to be there when that one is made again
+      const given = [];
+      for (const item of others) {
+        if (moverOf(item) === undefined) given.unshift([item, item[transferable.kTransfer]()]);
+      }
       for (const item of others) {
         const mover = moverOf(item);
-        if (mover !== undefined) {
-          const moved = mover.move(item);
-          ports.push(moved);
-          memory.set(item, moved);
-        } else {
-          memory.set(item, rebuilt(item[transferable.kTransfer](), memory));
-        }
+        if (mover === undefined) continue;
+        const moved = mover.move(item);
+        ports.push(moved);
+        memory.set(item, moved);
       }
+      for (const [item, parts] of given) memory.set(item, rebuilt(parts, memory));
     },
     // the clone holds copies of the buffers' bytes. The originals only give
     // them up now that the whole of it is made
@@ -51847,7 +51895,7 @@ function structuredClone(value, options) {
   return clone(value, transferList(options)).value;
 }
 
-module.exports = { structuredClone, clone, described, movers };
+module.exports = { structuredClone, clone, described, inBounds, movers };
 "
 }
 
@@ -62342,6 +62390,7 @@ pub fn fetch() -> String {
 // piece of the body, so a body that never ends (a stream of events) costs
 // nothing extra. Redirects, aborting and decompressing happen here
 
+const { transferable } = require(\"spark:internal\");
 const { AbortController } = require(\"spark:dom_events\");
 const { TextEncoder, TextDecoder } = require(\"spark:encoding\");
 const blobs = require(\"spark:blob\");
@@ -62420,6 +62469,7 @@ class Headers {
   #guard = \"none\";
 
   constructor(init = undefined) {
+    transferable.markTransferMode(this);
     if (init === kMake) return;
     if (init !== undefined) Headers.#fill(this, init);
   }
@@ -62664,6 +62714,7 @@ class FormData {
   #entries = [];
 
   constructor(form = undefined) {
+    transferable.markTransferMode(this);
     if (form !== undefined) {
       throw new TypeError(
         \"FormData constructor: Argument 1 could not be converted to: undefined.\",
@@ -63082,6 +63133,7 @@ class Response {
   #body = null;
 
   constructor(body = null, init = undefined) {
+    transferable.markTransferMode(this);
     if (body === kMake) return;
     if (init !== undefined && init !== null && typeof init !== \"object\" && typeof init !== \"function\") {
       throw new TypeError(
@@ -63350,6 +63402,7 @@ class Request {
   #keepalive = false;
 
   constructor(input, init = undefined) {
+    transferable.markTransferMode(this);
     if (input === kMake) return;
     argumentsRequired(\"Request constructor\", 1, arguments.length);
     if (init !== undefined && init !== null && typeof init !== \"object\" && typeof init !== \"function\") {
@@ -67624,12 +67677,16 @@ const files = {
       setFips,
       webcrypto,
       subtle,
-      // the web's crypto global is the same object as webcrypto
+      // these are for the web's globals. The crypto one is the same as webcrypto
       crypto: webcrypto,
+      Crypto,
+      SubtleCrypto,
     };
 
     Object.defineProperties(module.exports, {
       crypto: { enumerable: false },
+      Crypto: { enumerable: false },
+      SubtleCrypto: { enumerable: false },
       prng: { value: randomBytes, enumerable: false, configurable: true, writable: true },
       pseudoRandomBytes: { value: randomBytes, enumerable: false, configurable: true, writable: true },
       rng: { value: randomBytes, enumerable: false, configurable: true, writable: true },
@@ -68982,6 +69039,43 @@ pub fn console() -> String {
 
 const internal = require(\"spark:internal\");
 
+// v8 has a console too, which a debugger shows. Node makes one of the two: what
+// both have gets v8's name and length, and these are only in v8's. They do
+// nothing here, where there's no debugger
+const consoleOfV8 = {
+  profile() {},
+  profileEnd() {},
+  timeStamp() {},
+  context(_name) {
+    const methods = [
+      \"dir\", \"dirXml\", \"table\", \"groupEnd\", \"clear\", \"count\", \"countReset\",
+      \"profile\", \"profileEnd\", \"debug\", \"error\", \"info\", \"log\", \"warn\", \"trace\",
+      \"group\", \"groupCollapsed\", \"assert\", \"time\", \"timeLog\", \"timeEnd\",
+      \"timeStamp\",
+    ];
+    const made = { __proto__: {} };
+    for (const name of methods) {
+      made[name] = Object.defineProperty(() => {}, \"name\", { value: name });
+    }
+    return made;
+  },
+  createTask(...[name]) {
+    if (typeof name !== \"string\" || name === \"\") {
+      throw new Error(\"First argument must be a non-empty string.\");
+    }
+    const task = {
+      run(...[work]) {
+        if (this !== task) throw new Error(\"'run' called with illegal receiver.\");
+        if (typeof work !== \"function\") {
+          throw new Error(\"First argument must be a function.\");
+        }
+        return work();
+      },
+    };
+    return task;
+  },
+};
+
 const load = internal.port(require, {
   \"console\": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
@@ -69679,6 +69773,7 @@ const load = internal.port(require, {
 
     const {
       FunctionPrototypeBind,
+      ObjectAssign,
       ReflectDefineProperty,
       ReflectGetOwnPropertyDescriptor,
       ReflectOwnKeys,
@@ -69695,9 +69790,11 @@ const load = internal.port(require, {
       if (prop === 'constructor') { continue; }
       const desc = ReflectGetOwnPropertyDescriptor(Console.prototype, prop);
       if (typeof desc.value === 'function') {
-        const name = desc.value.name;
+        const ofV8 = typeof prop === 'string';
+        const name = ofV8 ? prop : desc.value.name;
         desc.value = FunctionPrototypeBind(desc.value, globalConsole);
         ReflectDefineProperty(desc.value, 'name', { __proto__: null, value: name });
+        if (ofV8) ReflectDefineProperty(desc.value, 'length', { __proto__: null, value: 0 });
       }
       ReflectDefineProperty(globalConsole, prop, desc);
     }
@@ -69705,6 +69802,7 @@ const load = internal.port(require, {
     globalConsole[kBindProperties](true, 'auto');
 
     globalConsole.Console = Console;
+    ObjectAssign(globalConsole, consoleOfV8);
 
     module.exports = globalConsole;
   },
@@ -76110,7 +76208,6 @@ import.meta.done();
     const {
       getPromiseDetails,
       privateSymbols: {
-        entry_point_module_private_symbol,
         module_source_private_symbol: kModuleSource,
       },
     } = internalBinding('util');
@@ -76524,7 +76621,7 @@ import.meta.done();
         assert(this.shouldRunModule(this.phase));
         await this.#instantiate();
         if (isEntryPoint) {
-          globalThis[entry_point_module_private_symbol] = this.module;
+          entryPoint.module = this.module;
         }
         const timeout = -1;
         const breakOnSigint = false;
@@ -77577,11 +77674,6 @@ import.meta.done();
     const {
       triggerUncaughtException,
     } = internalBinding('errors');
-    const {
-      privateSymbols: {
-        entry_point_promise_private_symbol,
-      },
-    } = internalBinding('util');
 
     function resolveMainPath(main) {
 
@@ -77655,7 +77747,7 @@ import.meta.done();
     function runEntryPointWithESMLoader(callback) {
       const promise = asyncRunEntryPointWithESMLoader(callback);
 
-      globalThis[entry_point_promise_private_symbol] = promise;
+      entryPoint.promise = promise;
       return promise;
     }
 
@@ -77996,17 +78088,12 @@ function runSource(filename, source) {
 
 loop.runSource = runSource;
 
-const {
-  entry_point_module_private_symbol: entryModule,
-  entry_point_promise_private_symbol: entryPromise,
-} = privateSymbols;
-for (const symbol of [entryModule, entryPromise]) {
-  Object.defineProperty(globalThis, symbol, { configurable: true, writable: true });
-}
+// node has these on the global object, where no script can see them
+const entryPoint = { module: undefined, promise: undefined };
 
 // where the program's own module still waits, if that's why it is ending
 loop.unsettled = () => {
-  const { [entryModule]: wrap, [entryPromise]: promise } = globalThis;
+  const { module: wrap, promise } = entryPoint;
   if (wrap === undefined || promise === undefined) return undefined;
   const [state] = internal.internalBinding(\"util\").getPromiseDetails(promise);
   return state === 0 ? wraps.waiting(wrap) : undefined;
@@ -78095,6 +78182,7 @@ function settleGlobals() {
     for (const name of [\"WebSocket\", \"CloseEvent\"]) delete globalThis[name];
   }
   if (!getOptionValue(\"--experimental-eventsource\")) delete globalThis.EventSource;
+  if (!getOptionValue(\"--experimental-shadow-realm\")) delete globalThis.ShadowRealm;
   if (!getOptionValue(\"--webstorage\")) {
     for (const name of [\"Storage\", \"localStorage\", \"sessionStorage\"]) delete globalThis[name];
   } else if (getOptionValue(\"--localstorage-file\") !== \"\") {
@@ -89208,7 +89296,7 @@ pub fn serdes() -> String {
 
 const internal = require(\"spark:internal\");
 const { Buffer } = require(\"node:buffer\");
-const { described } = require(\"spark:structured_clone\");
+const { described, inBounds } = require(\"spark:structured_clone\");
 
 const { kind, tracksLength } = native;
 
@@ -89342,8 +89430,7 @@ class Writer {
   }
 
   refuseValue(value) {
-    const itsKind = typeof value === \"object\" ? kind(value) : undefined;
-    this.refuse(`${described(value, itsKind)} could not be cloned.`);
+    this.refuse(`${described(value)} could not be cloned.`);
   }
 
   string(value) {
@@ -89536,6 +89623,7 @@ class Writer {
 
   view(view) {
     if (this.hostViews) return this.host(view);
+    if (!inBounds(view)) return this.refuseValue(view);
     const name = viewName(view);
     this.byte(tags.view);
     this.varint(views.find(([, Kind]) => Kind.name === name)[0]);

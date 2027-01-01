@@ -9,11 +9,10 @@ const {
   validateString,
 } = require("spark:errors");
 const { DOMException } = require("spark:domexception");
-const { now, wallClock } = native;
+const { startedAt } = require("spark:loop");
 
-const startedAt = now();
-const timeOrigin = wallClock();
-const sinceStart = () => now() - startedAt;
+const timeOrigin = startedAt.time;
+const sinceStart = () => native.now() - startedAt.clock;
 
 const kSkipThrow = Symbol("skipThrow");
 const kName = Symbol("name");
@@ -383,7 +382,6 @@ class Performance {
     return entry;
   }
 
-  // milliseconds since this module was first loaded
   now() {
     checkField(this, kBrand, "Performance");
     return sinceStart();
@@ -409,8 +407,9 @@ const performance = new Performance();
 constructing = false;
 
 module.exports = {
-  performance,
+  Performance,
   PerformanceEntry,
   PerformanceMark,
   PerformanceMeasure,
+  performance,
 };

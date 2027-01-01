@@ -1,4 +1,4 @@
-(function (enqueueMicrotask) {
+(function (enqueueMicrotask, lazyGetter, startedAt) {
   "use strict";
 
   const compile = Function;
@@ -9,6 +9,8 @@
   let unfinished;
 
   const loop = {
+    // the program's start by the clock of `native.now`, and by the time of day
+    startedAt,
     addSource(source) {
       sources.push(source);
     },
@@ -191,9 +193,8 @@
     return false;
   }
 
-  // node has getters for these for good. Classes are getters too, up to when
-  // something first reads them. Those that the web calls attributes are named
-  // after themselves
+  // these are getters for good, and those of the web are named after themselves
+  const web = { named: true, enumerable: true };
   const accessors = {
     __proto__: null,
     process: {},
@@ -202,40 +203,37 @@
     // node lists this one. Its tests take that for a leak in a build that, like
     // spark, has no sqlite
     sessionStorage: { named: true },
-    navigator: { named: true, enumerable: true, readOnly: true },
+    navigator: { ...web, readOnly: true },
+    performance: web,
+    crypto: { ...web, readOnly: true, checksThis: true },
   };
   // and these are the whole of their module's exports
   const wholeModules = ["process", "console"];
 
   const isClass = (name) => name[0] !== name[0].toLowerCase();
 
-  function installLazily(specifier, name) {
-    const { named = false, enumerable = false, readOnly = false } = accessors[name] ?? {};
+  const find = (specifier, name) =>
+    wholeModules.includes(name) ? load(specifier) : load(specifier)[name];
+
+  function installAccessor(specifier, name) {
+    const { named, enumerable = false, readOnly, checksThis } = accessors[name];
     let value;
     let known = false;
-    const settle = () => {
-      if (name in accessors) return;
-      Object.defineProperty(globalThis, name, {
-        value,
-        writable: true,
-        enumerable: false,
-        configurable: true,
-      });
-    };
     const accessor = {
       get() {
+        if (checksThis && this !== globalThis && this != null) {
+          const { ERR_INVALID_THIS } = load("spark:internal").load("internal/errors").codes;
+          throw new ERR_INVALID_THIS("nullish or must be the global object");
+        }
         if (!known) {
-          value = load(specifier);
-          if (!wholeModules.includes(name)) value = value[name];
+          value = find(specifier, name);
           known = true;
-          settle();
         }
         return value;
       },
       set(replacement) {
         value = replacement;
         known = true;
-        settle();
       },
       enumerable,
       configurable: true,
@@ -248,16 +246,42 @@
     Object.defineProperty(globalThis, name, accessor);
   }
 
+  // scripts can't tell this from a plain property with the value
+  function installLazily(specifier, name) {
+    const settle = (value) => {
+      Object.defineProperty(globalThis, name, {
+        value,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
+      return value;
+    };
+    Object.defineProperty(globalThis, name, {
+      get: lazyGetter(() => settle(find(specifier, name))),
+      set: settle,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+
+  Object.defineProperty(globalThis, Symbol.toStringTag, {
+    value: "global",
+    configurable: true,
+  });
+
   function installGlobals(specifier, names) {
-    const isLazy = (name) =>
-      isClass(name) || name in accessors || wholeModules.includes(name);
-    for (const name of names) if (isLazy(name)) installLazily(specifier, name);
-    names = names.filter((name) => !isLazy(name));
-    if (names.length === 0) return;
+    const rest = [];
+    for (const name of names) {
+      if (name in accessors) installAccessor(specifier, name);
+      else if (isClass(name) || wholeModules.includes(name)) installLazily(specifier, name);
+      else rest.push(name);
+    }
+    if (rest.length === 0) return;
     const exports = load(specifier);
-    for (let i = 0; i < names.length; i++) {
-      Object.defineProperty(globalThis, names[i], {
-        value: exports[names[i]],
+    for (const name of rest) {
+      Object.defineProperty(globalThis, name, {
+        value: exports[name],
         writable: true,
         // like node, list functions and objects but not classes
         enumerable: true,

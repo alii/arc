@@ -3,6 +3,11 @@ import arc/rt/types.{mk_int}
 import spark/builtin.{type Builtin, Builtin}
 import spark/js
 
+const names = [
+  "Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure",
+  "performance",
+]
+
 /// node:perf_hooks and the `performance` global, with now, timeOrigin, marks
 /// and measures. Times come from the engine's clocks, which ask `Io`
 pub fn builtin() -> Builtin(host) {
@@ -14,16 +19,11 @@ pub fn builtin() -> Builtin(host) {
         HostMethod("now", 0, fn(ctx, _args, _this) {
           #(Ok(mk_int(ctx.agent.store.meta.hooks.monotonic_now())), ctx)
         }),
-        HostMethod("wallClock", 0, fn(ctx, _args, _this) {
-          #(Ok(mk_int(ctx.agent.store.meta.hooks.wall_clock_ms())), ctx)
-        }),
       ]
     },
-    dependencies: ["spark:errors", "spark:domexception"],
+    dependencies: ["spark:errors", "spark:loop", "spark:domexception"],
     optional: [],
-    exports: [
-      "performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure",
-    ],
-    globals: ["performance"],
+    exports: names,
+    globals: names,
   )
 }

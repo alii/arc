@@ -4,6 +4,43 @@
 
 const internal = require("spark:internal");
 
+// v8 has a console too, which a debugger shows. Node makes one of the two: what
+// both have gets v8's name and length, and these are only in v8's. They do
+// nothing here, where there's no debugger
+const consoleOfV8 = {
+  profile() {},
+  profileEnd() {},
+  timeStamp() {},
+  context(_name) {
+    const methods = [
+      "dir", "dirXml", "table", "groupEnd", "clear", "count", "countReset",
+      "profile", "profileEnd", "debug", "error", "info", "log", "warn", "trace",
+      "group", "groupCollapsed", "assert", "time", "timeLog", "timeEnd",
+      "timeStamp",
+    ];
+    const made = { __proto__: {} };
+    for (const name of methods) {
+      made[name] = Object.defineProperty(() => {}, "name", { value: name });
+    }
+    return made;
+  },
+  createTask(...[name]) {
+    if (typeof name !== "string" || name === "") {
+      throw new Error("First argument must be a non-empty string.");
+    }
+    const task = {
+      run(...[work]) {
+        if (this !== task) throw new Error("'run' called with illegal receiver.");
+        if (typeof work !== "function") {
+          throw new Error("First argument must be a function.");
+        }
+        return work();
+      },
+    };
+    return task;
+  },
+};
+
 const load = internal.port(require, {
   "console": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
@@ -701,6 +738,7 @@ const load = internal.port(require, {
 
     const {
       FunctionPrototypeBind,
+      ObjectAssign,
       ReflectDefineProperty,
       ReflectGetOwnPropertyDescriptor,
       ReflectOwnKeys,
@@ -717,9 +755,11 @@ const load = internal.port(require, {
       if (prop === 'constructor') { continue; }
       const desc = ReflectGetOwnPropertyDescriptor(Console.prototype, prop);
       if (typeof desc.value === 'function') {
-        const name = desc.value.name;
+        const ofV8 = typeof prop === 'string';
+        const name = ofV8 ? prop : desc.value.name;
         desc.value = FunctionPrototypeBind(desc.value, globalConsole);
         ReflectDefineProperty(desc.value, 'name', { __proto__: null, value: name });
+        if (ofV8) ReflectDefineProperty(desc.value, 'length', { __proto__: null, value: 0 });
       }
       ReflectDefineProperty(globalConsole, prop, desc);
     }
@@ -727,6 +767,7 @@ const load = internal.port(require, {
     globalConsole[kBindProperties](true, 'auto');
 
     globalConsole.Console = Console;
+    ObjectAssign(globalConsole, consoleOfV8);
 
     module.exports = globalConsole;
   },

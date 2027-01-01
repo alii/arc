@@ -388,16 +388,27 @@ fn duplicate(specifiers: List(String)) -> Option(String) {
 }
 
 fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
-  let eng = ask_host(compiled.engine, io)
-  let #(enqueue_microtask, eng) =
-    engine.with_context(eng, fn(ctx) {
-      use ctx, args, _this <- host.function(ctx, "enqueueMicrotask", 1)
-      #(Ok(mk_undefined()), host.queue_microtask(ctx, host.first_arg(args)))
+  let #(args, eng) =
+    engine.with_context(ask_host(compiled.engine, io), fn(ctx) {
+      let #(enqueue_microtask, ctx) = {
+        use ctx, args, _this <- host.function(ctx, "enqueueMicrotask", 1)
+        #(Ok(mk_undefined()), host.queue_microtask(ctx, host.first_arg(args)))
+      }
+      let #(lazy_getter, ctx) = {
+        use ctx, args, _this <- host.function(ctx, "lazyGetter", 1)
+        let #(getter, ctx) = host.lazy_getter(ctx, host.first_arg(args))
+        #(Ok(getter), ctx)
+      }
+      let hooks = ctx.agent.store.meta.hooks
+      let #(started_at, ctx) =
+        host.object(ctx, [
+          #("clock", types.mk_int(hooks.monotonic_now())),
+          #("time", types.mk_int(hooks.wall_clock_ms())),
+        ])
+      #([enqueue_microtask, lazy_getter, started_at], ctx)
     })
   use #(core, eng) <- result.try(
-    case
-      engine.call(eng, compiled.bootstrap, mk_undefined(), [enqueue_microtask])
-    {
+    case engine.call(eng, compiled.bootstrap, mk_undefined(), args) {
       #(Returned(core), eng) -> Ok(#(core, eng))
       #(Threw(thrown), eng) ->
         Error(BootstrapFailed(engine.format_error(eng, thrown)))
