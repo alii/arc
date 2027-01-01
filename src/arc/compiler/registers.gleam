@@ -17,10 +17,13 @@ pub fn assign_regs(
   code: tuple_array.TupleArray(Op),
   // slots closures keep
   captured: Set(Int),
+  // how many slots the tuple has
+  size: Int,
 ) -> bytecode.Regs {
   let depths = loop_depths(ops)
+  let write_cost = int.clamp(size / 4, 8, 64)
   let picked =
-    slot_uses(ops, depths, 1, cold_pcs(ops, code), [])
+    slot_uses(ops, depths, 1, cold_pcs(ops, code), write_cost, [])
     |> sorted
     |> scores([])
     |> list.filter(fn(score) {
@@ -40,23 +43,25 @@ pub fn assign_regs(
     [a, b, c] ->
       bytecode.Regs(a.slot, b.slot, c.slot, none, none, none, none, none)
     [a, b, c, d, ..more] -> {
-      let #(e, f, g, h) = more_regs(more, ops, depths)
+      let #(e, f, g, h) = more_regs(more, ops, depths, size)
       bytecode.Regs(a.slot, b.slot, c.slot, d.slot, e, f, g, h)
     }
   }
 }
 
 // a call saves four registers, or all eight for a function that uses more than
-// four, so those have to be written more often than calls are made
+// four, so those have to save more copying of the tuple than calls add
 fn more_regs(
   more: List(SlotScore),
   ops: List(Op),
   depths: List(Int),
+  size: Int,
 ) -> #(Int, Int, Int, Int) {
   let none = bytecode.no_register
   let written = list.filter(more, fn(e) { e.writes > 0 }) |> list.take(4)
   let writes = list.fold(written, 0, fn(sum, e) { sum + e.writes })
-  use <- bool.lazy_guard(writes <= call_weight(ops, depths, 0), fn() {
+  let saved = writes * int.max(1, size / 8)
+  use <- bool.lazy_guard(saved <= call_weight(ops, depths, 0), fn() {
     #(none, none, none, none)
   })
   case written {
@@ -155,15 +160,15 @@ type SlotScore {
 // over the weight of a write, or over the one bit that says it has to stay in
 // the tuple. Sorting brings the uses of each slot together, in far less memory
 // than a dict that changes with each use
-const slot_bits = 32
+const slot_bits = 40
 
-const score_bits = 16
+const last_bits = 16
 
 const pinned = 0x8000
 
 fn use_of(slot: Int, score: Int, last: Int) -> Int {
   int.bitwise_shift_left(slot, slot_bits)
-  |> int.bitwise_or(int.bitwise_shift_left(score, score_bits))
+  |> int.bitwise_or(int.bitwise_shift_left(score, last_bits))
   |> int.bitwise_or(last)
 }
 
@@ -172,6 +177,7 @@ fn slot_uses(
   depths: List(Int),
   pc: Int,
   cold: Set(Int),
+  write_cost: Int,
   uses: List(Int),
 ) -> List(Int) {
   case ops {
@@ -189,13 +195,13 @@ fn slot_uses(
         False -> {
           use uses, #(slot, is_write) <- list.fold(opcode.slot_uses(op), uses)
           case is_write, reads_by_literal(op) && slot <= 8 {
-            True, _ -> [use_of(slot, w * 8, w), ..uses]
+            True, _ -> [use_of(slot, w * write_cost, w), ..uses]
             False, True -> [use_of(slot, w, 0), ..uses]
             False, False -> [use_of(slot, w * 3, 0), ..uses]
           }
         }
       }
-      slot_uses(ops, depths, pc + 1, cold, uses)
+      slot_uses(ops, depths, pc + 1, cold, write_cost, uses)
     }
   }
 }
@@ -229,8 +235,8 @@ fn score_of(
         is_pinned,
         uses,
       ))
-      let added = int.bitwise_shift_right(use_, score_bits)
-      let score = score + int.bitwise_and(added, 0xffff)
+      let added = int.bitwise_shift_right(use_, last_bits)
+      let score = score + int.bitwise_and(added, 0xffffff)
       case int.bitwise_and(use_, 0xffff) {
         last if last == pinned ->
           score_of(rest, SlotScore(slot:, score:, writes:), True)

@@ -5,7 +5,8 @@
          via_local/22, stepped/21, tdz/19, threw/19, iterator_next/20,
          waiting/2, run_body/8, yielded/2, handed_on/2, resume_async/5,
          resume_asyncgen/4, resume_turns/1,
-         redrafted/2, ran/2, completed/3, collected/18, park/19]).
+         redrafted/2, ran/2, completed/3, collected/18, park/19, edges/2,
+         moves/1]).
 
 -include("arc_interp_thread.hrl").
 
@@ -13,7 +14,7 @@
 
 %% what building needs of the function. pcs is the table's
 -record(cx, {ops, lines, pcs, regs, keys, template, returns, shapes, fields, draft, hints,
-             here}).
+             here, runs}).
 
 -define(OPCODE, 'arc@bytecode@opcode').
 -define(DRAFT_RUNS, 8).
@@ -32,7 +33,7 @@ enter(#state{agent = A, pc = Pc, stack = St, locals = L, frame = F} = State) ->
         #func_template{code = ?CODE(_, _, _, C)} = Draft when element(?TABLE_DRAFT, C) ->
             case redrafted(A, Draft) of
                 none -> enter(Pc, St, F, L, A);
-                Template -> enter(Pc, St, F#frame{func = Template}, L, A)
+                Template -> enter_redrafted(Pc, St, F, L, A, Template)
             end;
         #func_template{code = ?CODE(_, _, _, _)} -> enter(Pc, St, F, L, A);
         Template ->
@@ -40,6 +41,14 @@ enter(#state{agent = A, pc = Pc, stack = St, locals = L, frame = F} = State) ->
             F1 = F#frame{func = Threaded,
                          call_args = kept_arguments(Threaded, F#frame.call_args)},
             enter(State#state{agent = A1, frame = F1})
+    end.
+
+%% a draft writes each local at once, so St has nothing that waits to be written
+enter_redrafted(Pc, St, F, L, A, #func_template{local_count = Count,
+                                                code = ?CODE(_, _, _, C)} = Template) ->
+    case ?LOCALS:is_in_run(Pc, element(?TABLE_RUNS, C)) of
+        true -> enter(Pc, St, F, L, A);
+        false -> enter(Pc, St, F#frame{func = Template}, ?LOCALS:sized(L, Count), A)
     end.
 
 %% what a frame keeps of a call's arguments besides its parameters: nothing when
@@ -80,7 +89,8 @@ resume(Pc, St, ?ENV) ->
             (element(-Ix, C))(T, St1, ?ENV);
         %% nothing is known to come back in here, so nothing was kept for it
         Pcs ->
-            ?GO((from(Pc, e, cx(A, F#frame.func, Pcs, #{}))), undefined, St)
+            X = cx(A, F#frame.func, Pcs, #{}),
+            ?GO((from(Pc, e, X#cx{runs = element(?TABLE_RUNS, C)})), undefined, St)
     end.
 
 reg(0, _) -> undefined;
@@ -217,16 +227,22 @@ put_local(T, St, ?ENV, N, D, V) ->
 
 %% building
 
-%% code that works on objects is built twice
+%% code that works on objects or has many locals is built twice
 build(A, #func_template{is_generator = false, is_async = false, bytecode = Ops} = Template) ->
-    case lists:any(fun on_shapes/1, tuple_to_list(Ops)) of
-        true -> build(A, Template, true, #{});
-        false -> build(A, Template, false, #{})
-    end;
+    Draft = ?LOCALS:has_runs(Template#func_template.local_count)
+        orelse lists:any(fun on_shapes/1, tuple_to_list(Ops)),
+    build(A, Template, Draft, #{});
 build(A, Template) -> build(A, Template, false, #{}).
 
-build(#agent{store = #store{meta = Meta}} = A, Template, Draft, Hints) ->
-    #func_template{bytecode = Ops, functions = Functions} = Template,
+build(#agent{store = #store{meta = Meta}} = A, Template0, Draft, Hints) ->
+    Runs = case Draft of
+        true -> none;
+        false -> ?LOCALS:runs(Template0)
+    end,
+    #func_template{bytecode = Ops, functions = Functions} = Template = case Runs of
+        none -> Template0;
+        _ -> Template0#func_template{local_count = ?LOCALS:padded(Template0#func_template.local_count)}
+    end,
     {Numbered, NextId} = number_children(Functions, Meta#store_meta.next_template_id),
     FirstFields = first_fields(Template),
     Joins = case FirstFields of
@@ -234,12 +250,12 @@ build(#agent{store = #store{meta = Meta}} = A, Template, Draft, Hints) ->
         none -> []
     end,
     {Heads, Keys} = survey(Ops, 1, tuple_size(Ops), 1, #{}, Joins, Meta#store_meta.thread_keys),
-    Pcs = maps:from_list(places(Heads, ?TABLE_MOVED + 1, Ops)),
+    Pcs = maps:from_list(places(Heads, ?TABLE_RUNS + 1, Ops)),
     Template1 = Template#func_template{functions = Numbered},
     X0 = fields_shape(FirstFields, cx(A, Template1, Pcs, Keys)),
     X = case Draft of
         true -> X0#cx{draft = true};
-        false -> X0#cx{hints = Hints}
+        false -> X0#cx{hints = Hints, runs = Runs}
     end,
     Rest = [at(Pc, wants(element(Pc, Ops)), X) || Pc <- Heads],
     Moved = moved_parameters(Template),
@@ -252,7 +268,7 @@ build(#agent{store = #store{meta = Meta}} = A, Template, Draft, Hints) ->
         none -> {from(1, e, X), none};
         Loader -> {Loader, from(1, e, X)}
     end,
-    Table = list_to_tuple([Pcs, AtOne, Draft, Reads, Moved | Rest]),
+    Table = list_to_tuple([Pcs, AtOne, Draft, Reads, Moved, Runs | Rest]),
     Code = ?CODE(takes_this(Template), Entry, Start, Table),
     %% code takes room too, and it is a full gc that lets go of it
     Weight = (tuple_size(Ops) + 32) div ?OPS_PER_CELL,
@@ -322,8 +338,9 @@ round_again(Pc, S) ->
     ?PUSHING(S,
              case draft_ran(F, L, A, ?RS) of
                  {none, A1} -> resume(Pc, St, F, L, A1, ?NEAR, C, ?RS);
-                 {#func_template{code = ?CODE(_, _, _, C1)} = Template, A1} ->
-                     resume(Pc, St, F#frame{func = Template}, L, A1, ?FAR, C1, ?RS)
+                 {#func_template{code = ?CODE(_, _, _, C1), local_count = Count} = Template, A1} ->
+                     resume(Pc, St, F#frame{func = Template}, ?LOCALS:sized(L, Count), A1, ?FAR,
+                            C1, ?RS)
              end).
 
 leaving(N) when ?IS_OP(N) ->
@@ -659,7 +676,7 @@ put_hint(Pc, #cx{shapes = Shapes} = X) ->
 cx(A, #func_template{bytecode = Ops, lines = Lines, regs = Regs} = Template, Pcs, Keys) ->
     #cx{ops = Ops, lines = Lines, pcs = Pcs, regs = Regs, keys = Keys, template = Template,
         returns = returns(Template), shapes = (A#agent.store)#store.shapes, fields = none,
-        draft = false, hints = #{}, here = 0}.
+        draft = false, hints = #{}, here = 0, runs = none}.
 
 %% the writes a constructor likely opens with, as {Pc, object's slot, [{Key,
 %% slot or {constant}}]}
@@ -1098,7 +1115,31 @@ at(Pc, e, #cx{ops = Ops, fields = {{Pc, I, Fields}, Shape}} = X) ->
     ?PROPS:first_fields(place(I, X), [?KEY_ID(K) || {K, _} <- Fields], Sources, Shape,
                         op(element(Pc, Ops), Pc, e, X), from(Pc + length(Fields), e, X));
 at(Pc, c, #cx{fields = {{Pc, _, _}, _}} = X) -> spill(at(Pc, e, X));
+at(Pc, S, #cx{ops = Ops, runs = Runs} = X) when is_map_key(Pc, Runs) ->
+    waiting(map_get(Pc, Runs), element(Pc, Ops), Pc, S, X);
 at(Pc, S, #cx{ops = Ops} = X) -> op(element(Pc, Ops), Pc, S, X).
+
+%% a write that leaves its value on the stack, or stores what others have left too
+waiting(waits, {put_local, _}, Pc, S, X) -> from(Pc + 1, S, X);
+waiting(Write, Op, Pc, S, X) ->
+    N = case Write of
+        waits -> from(Pc + 1, c, X);
+        Places -> ?LOCALS:store_tops(Places, from(Pc + 1, e, X))
+    end,
+    case {Op, S} of
+        {{bin_op_local_local_put, Kind, I, J, _}, _} ->
+            ?ARITH:binop(Kind, local_local, {place(I, X), place(J, X)}, S, N, Pc);
+        {_, e} -> fill(taking_waiting(Op, N, Pc, X));
+        {_, c} -> taking_waiting(Op, N, Pc, X)
+    end.
+
+taking_waiting(Op, N, Pc, X) ->
+    case Op of
+        {put_local, _} -> N;
+        {bin_op_put, Kind, _} -> ?ARITH:binop(Kind, stack, none, c, N, Pc);
+        {bin_op_const_put, Kind, V, _} -> ?ARITH:binop(Kind, const, compared(V), c, N, Pc);
+        {bin_op_local_put, Kind, J, _} -> ?ARITH:binop(Kind, local, place(J, X), c, N, Pc)
+    end.
 
 %% a literal place in the table is quicker to read, and needs no closure made
 -define(GOTO(Ix),
@@ -1108,7 +1149,7 @@ goto_spilling(Ix) -> ?FN -> ?GO((element(Ix, C)), T, [T | St]) end).
 -define(GOTO_FILLING(Ix),
 goto_filling(Ix) -> fun(_, [T | St], ?ENV) -> ?GO((element(Ix, C)), T, St) end).
 
-?GOTO(6); ?GOTO(7); ?GOTO(8); ?GOTO(9); ?GOTO(10);
+?GOTO(7); ?GOTO(8); ?GOTO(9); ?GOTO(10);
 ?GOTO(11); ?GOTO(12); ?GOTO(13); ?GOTO(14); ?GOTO(15); ?GOTO(16);
 ?GOTO(17); ?GOTO(18); ?GOTO(19); ?GOTO(20); ?GOTO(21); ?GOTO(22);
 ?GOTO(23); ?GOTO(24); ?GOTO(25); ?GOTO(26); ?GOTO(27); ?GOTO(28);
@@ -1116,13 +1157,13 @@ goto_filling(Ix) -> fun(_, [T | St], ?ENV) -> ?GO((element(Ix, C)), T, St) end).
 ?GOTO(35); ?GOTO(36); ?GOTO(37); ?GOTO(38); ?GOTO(39); ?GOTO(40);
 ?GOTO(Ix).
 
-?GOTO_SPILLING(6); ?GOTO_SPILLING(7); ?GOTO_SPILLING(8);
+?GOTO_SPILLING(7); ?GOTO_SPILLING(8);
 ?GOTO_SPILLING(9); ?GOTO_SPILLING(10); ?GOTO_SPILLING(11); ?GOTO_SPILLING(12);
 ?GOTO_SPILLING(13); ?GOTO_SPILLING(14); ?GOTO_SPILLING(15); ?GOTO_SPILLING(16);
 ?GOTO_SPILLING(17); ?GOTO_SPILLING(18); ?GOTO_SPILLING(19); ?GOTO_SPILLING(20);
 ?GOTO_SPILLING(Ix).
 
-?GOTO_FILLING(6); ?GOTO_FILLING(7); ?GOTO_FILLING(8);
+?GOTO_FILLING(7); ?GOTO_FILLING(8);
 ?GOTO_FILLING(9); ?GOTO_FILLING(10); ?GOTO_FILLING(11); ?GOTO_FILLING(12);
 ?GOTO_FILLING(Ix).
 

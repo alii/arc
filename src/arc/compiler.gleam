@@ -429,10 +429,11 @@ fn template_of(
   let position = fn(slot) { lexical.trimmed_slot(lexical, moved(slot)) + 1 }
   let ops = list.map(ops, opcode.to_positions(_, nested_captures, position))
   let bytecode = tuple_array.from_list(ops)
+  let local_count = lexical.trimmed_slot(lexical, moved(function.local_count))
   let regs = case use_registers {
     True -> {
       let captured = list.map(captured, position) |> set.from_list
-      registers.assign_regs(ops, bytecode, captured)
+      registers.assign_regs(ops, bytecode, captured, local_count)
     }
     False -> bytecode.NoRegs
   }
@@ -440,7 +441,7 @@ fn template_of(
     name: function.name,
     arity: function.arity,
     length: function.length,
-    local_count: lexical.trimmed_slot(lexical, moved(function.local_count)),
+    local_count:,
     bytecode:,
     lines:,
     functions: tuple_array.from_list(functions),
