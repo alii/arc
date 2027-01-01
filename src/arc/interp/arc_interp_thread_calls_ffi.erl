@@ -310,6 +310,11 @@ call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_PROMISE_THEN = Token) ->
         {?SOME, {Child, A1}} -> ?MADE(Child, A1);
         ?NONE -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
+call_native(Fn, St, ?ENV, Site, [OnRejected | _] = Args, This, ?TOKEN_PROMISE_CATCH = Token) ->
+    case arc_rt_async_ffi:quick_catch(A, This, OnRejected) of
+        {?SOME, {Child, A1}} -> ?MADE(Child, A1);
+        ?NONE -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+    end;
 call_native(Fn, St, ?ENV, Site, Args, This, {?PROMISERESOLVEFN_TAG, Promise, 0} = Token) ->
     V = case Args of
         [] -> undefined;

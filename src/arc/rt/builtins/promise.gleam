@@ -87,6 +87,7 @@ pub fn dispatch(
     PromiseThen -> then(st, this, args)
     PromiseCatch -> {
       let on_rejected = first_arg_or_undefined(args)
+      use <- option.lazy_unwrap(rt_async.quick_catch(st, this, on_rejected))
       call_method(st, this, names.then, [
         mk_undefined(),
         on_rejected,
@@ -236,6 +237,7 @@ fn then(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
 
 fn finally(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let on_finally = first_arg_or_undefined(args)
+  use <- option.lazy_unwrap(rt_async.quick_finally(st, this, on_finally))
   case classify(this) {
     KHandle(_) -> Nil
     _ ->

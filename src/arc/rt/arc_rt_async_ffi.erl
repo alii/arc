@@ -1,6 +1,6 @@
 -module(arc_rt_async_ffi).
 -export([apply_state_machine/5, new_pending/2, new_fulfilled/3, kept_cell/2, promise_data/2,
-         set_promise/5, quick_await/3, quick_then/3, quick_adopt/3,
+         set_promise/5, quick_await/3, quick_then/3, quick_catch/3, quick_finally/3, quick_adopt/3,
          fulfill_promise/3, quick_resolve/3]).
 
 -include("arc_rt_layout.hrl").
@@ -96,18 +96,43 @@ resumes(St, Context) ->
                      Context, Context, Snapshot}
     end.
 
-%% §27.2.5.4 promise.prototype.then, for a promise that wasn't rejected while the
-%% class and its species are what the engine made them
+%% §27.2.5.4 promise.prototype.then, while the class and its species are what the
+%% engine made them
 quick_then(St, This, Args) when ?IS_HANDLE(This) ->
+    reacts(St, This, then_reaction(St, Args, element(?AGENT_NEXT_ID, St)));
+quick_then(_, _, _) -> ?NONE.
+
+%% §27.2.5.1 promise.prototype.catch, while then is the engine's too
+quick_catch(St, This, OnRejected) when ?IS_HANDLE(This) ->
+    case then_intact(St) of
+        true -> quick_then(St, This, [undefined, OnRejected]);
+        false -> ?NONE
+    end;
+quick_catch(_, _, _) -> ?NONE.
+
+%% §27.2.5.3 promise.prototype.finally, for the same
+quick_finally(St, This, OnFinally) when ?IS_HANDLE(This) ->
+    case then_intact(St) andalso async_context(St) =:= undefined
+         andalso handler(St, OnFinally, none) of
+        {?HANDLER_TAG, Fun} ->
+            reacts(St, This, {?FINALLYREACTION_TAG, Fun, element(?AGENT_NEXT_ID, St)});
+        _ -> ?NONE
+    end;
+quick_finally(_, _, _) -> ?NONE.
+
+then_intact(St) ->
+    {?BUILTINPAIR_TAG, Proto, _} = element(?REALM_PROMISE, element(?AGENT_REALM, St)),
+    arc_rt_iteration_ffi:engine_method(St, Proto, ?THEN_KEY, ?TOKEN_PROMISE_THEN) =/= ?NONE.
+
+%% a new promise, which Reaction settles once This has settled
+reacts(St, This, Reaction) ->
     Pair = {?BUILTINPAIR_TAG, Proto, _} = element(?REALM_PROMISE, element(?AGENT_REALM, St)),
     Cells = element(?AGENT_CELLS, St),
     case arena_get(This, Cells) of
-        {?SPROMISE_TAG, Stage, {?SOME, Proto} = Of, Held}
-          when Stage =:= ?STAGE_PENDING; Stage =:= ?STAGE_FULFILLED ->
+        {?SPROMISE_TAG, Stage, {?SOME, Proto} = Of, Held} ->
             case arc_rt_species_ffi:species_intact(St, Pair) of
                 true ->
                     Child = element(?AGENT_NEXT_ID, St),
-                    Reaction = then_reaction(St, Args, Child),
                     New = {?SPROMISE_TAG, ?STAGE_PENDING, Of, []},
                     {?SOME, {Child, case Stage of
                         ?STAGE_PENDING ->
@@ -115,13 +140,21 @@ quick_then(St, This, Args) when ?IS_HANDLE(This) ->
                             ?ALLOC_CELL(St, arc_rt_arena_ffi:set(This, Cell, Cells), Child, New);
                         ?STAGE_FULFILLED ->
                             enqueued(?ALLOC_CELL(St, Cells, Child, New),
-                                     {?FULFILLEDJOB_TAG, Reaction, Held})
+                                     {?FULFILLEDJOB_TAG, Reaction, Held});
+                        ?STAGE_CAUGHT ->
+                            enqueued(?ALLOC_CELL(St, Cells, Child, New),
+                                     {?REJECTEDJOB_TAG, Reaction, Held});
+                        ?STAGE_REJECTED ->
+                            Cell = {?SPROMISE_TAG, ?STAGE_CAUGHT, Of, Held},
+                            St1 = ?ALLOC_CELL(St, arc_rt_arena_ffi:set(This, Cell, Cells),
+                                              Child, New),
+                            enqueued('arc@rt@async':untrack_rejection(St1, This),
+                                     {?REJECTEDJOB_TAG, Reaction, Held})
                     end}};
                 false -> ?NONE
             end;
         _ -> ?NONE
-    end;
-quick_then(_, _, _) -> ?NONE.
+    end.
 
 %% §27.2.2.2 newpromiseresolvethenablejob, where By was resolved with the promise This
 %% and the same holds
@@ -155,6 +188,9 @@ then_reaction(St, Args, Child) ->
                 {?HANDLER_TAG, Fun} -> {?THENREACTION_TAG, Fun, Child};
                 _ -> {?PASSREACTION_TAG, Child}
             end;
+        undefined when OnFulfilled =:= ?IDENTITY_PASS_THROUGH ->
+            {?HANDLER_TAG, Fun} = OnRejected,
+            {?CATCHREACTION_TAG, Fun, Child};
         Snapshot -> {?PROMISEREACTION_TAG, OnFulfilled, OnRejected, Child, Child, Snapshot}
     end.
 

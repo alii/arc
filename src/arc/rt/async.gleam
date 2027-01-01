@@ -20,14 +20,16 @@ import arc/rt/types.{
   type GeneratorCompletion, type Handle, type Job, type JsVal, type Locals,
   type NativeToken, type PromiseReaction, type PromiseState,
   type ReactionHandler, type Resume, type SabOwner, type StateMachine, type Step,
-  type WaiterRef, AdoptJob, Agent, AsyncGenAwaitingReturn, AsyncGenCompleted,
-  AsyncGenExecuting, AsyncGenRequest, AsyncGenResume, AsyncGenSuspendedStart,
-  AsyncGenSuspendedYield, AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind,
-  BodyEnded, BodyRuns, BodyWaits, CallJob, CleanupJob, DataProperty,
-  FulfilledJob, GatherErrors, GatherOutcomes, GatherReaction, GatherReason,
-  GatherValue, GatherValues, GenNext, GenReturn, GenThrow, GeneratorObj, Handler,
-  HostJob, IdentityPassThrough, KHandle, PassReaction, PromiseFulfilled,
-  PromiseObj, PromisePending, PromiseReaction, PromiseRejectFn, PromiseRejected,
+  type WaiterRef, AdoptJob, AfterwardsReaction, Agent, AsyncGenAwaitingReturn,
+  AsyncGenCompleted, AsyncGenExecuting, AsyncGenRequest, AsyncGenResume,
+  AsyncGenSuspendedStart, AsyncGenSuspendedYield, AsyncGeneratorObj, AsyncWaiter,
+  AwaitingReturnKind, BodyEnded, BodyRuns, BodyWaits, CallJob, CatchReaction,
+  CleanupJob, DataProperty, FinallyReaction, FulfilledJob, GatherErrors,
+  GatherOutcomes, GatherReaction, GatherReason, GatherValue, GatherValues,
+  GenNext, GenReturn, GenThrow, GeneratorObj, Handler, HostJob,
+  IdentityPassThrough, KHandle, PassReaction, PromiseFinallyThrower,
+  PromiseFinallyValueThunk, PromiseFulfilled, PromiseN, PromiseObj,
+  PromisePending, PromiseReaction, PromiseRejectFn, PromiseRejected,
   PromiseResolveFn, RejectedJob, Rejection, ResolveThenableJob, ResumeCompiled,
   ReturnUnwindKind, SAsyncContext, SAsyncGen, SGenerator, SObject, SPromise,
   StepAwait, StepHandOn, StepReturn, StepThrow, StepYield, Store, StoreMeta,
@@ -485,6 +487,13 @@ fn execute_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
         PassReaction(target:) -> settle(st, target, Fulfil, value)
         ThenReaction(fun:, child:) ->
           settle_with_result(st, fun, value, child, child)
+        CatchReaction(fun: _, child:) -> settle(st, child, Fulfil, value)
+        FinallyReaction(fun:, child:) ->
+          run_finally(st, fun, fulfills: True, value:, child:)
+        AfterwardsReaction(fulfills: True, value:, child:) ->
+          settle(st, child, Fulfil, value)
+        AfterwardsReaction(fulfills: False, value: reason, child:) ->
+          settle(st, child, Reject, reason)
         GatherReaction(into:, index:) ->
           settle_gathered(gather.add(st, into, index, True, value))
         PromiseReaction(on_fulfill:, child_resolve:, child_reject:, ..) ->
@@ -492,8 +501,14 @@ fn execute_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
       }
     RejectedJob(reaction:, reason:) ->
       case reaction {
-        PassReaction(target:) | ThenReaction(fun: _, child: target) ->
+        PassReaction(target:)
+        | ThenReaction(fun: _, child: target)
+        | AfterwardsReaction(fulfills: _, value: _, child: target) ->
           settle(st, target, Reject, reason)
+        CatchReaction(fun:, child:) ->
+          settle_with_result(st, fun, reason, child, child)
+        FinallyReaction(fun:, child:) ->
+          run_finally(st, fun, fulfills: False, value: reason, child:)
         GatherReaction(into:, index:) ->
           settle_gathered(gather.add(st, into, index, False, reason))
         PromiseReaction(on_reject:, child_resolve:, child_reject:, ..) ->
@@ -564,6 +579,58 @@ fn settle_with_result(
   }
 }
 
+// §27.2.5.3.1 and §27.2.5.3.2
+fn run_finally(
+  st: Agent,
+  fun: JsVal,
+  fulfills fulfills: Bool,
+  value value: JsVal,
+  child child: JsVal,
+) -> Agent {
+  let ended =
+    rt_call.try_run(st, fn(st) {
+      let #(result, st) = rt_call.call(st, fun, mk_undefined(), [])
+      after_finally(st, result, fulfills:, value:)
+    })
+  case ended {
+    #(NormalCompletion(promise), st) -> settle(st, child, Fulfil, promise)
+    #(ThrowCompletion(e), st) -> settle(st, child, Reject, e)
+  }
+}
+
+// steps 2 and on of both
+fn after_finally(
+  st: Agent,
+  result: JsVal,
+  fulfills fulfills: Bool,
+  value value: JsVal,
+) -> #(JsVal, Agent) {
+  let #(waits_for, st) = case resolved_to(st, result) {
+    #(NormalCompletion(promise), st) -> #(promise, st)
+    #(ThrowCompletion(e), st) -> rt_store.throw(st, e)
+  }
+  case
+    is_plain(st, waits_for)
+    && async_context(st) == mk_undefined()
+    && option.is_some(intrinsic_then(st))
+  {
+    True -> {
+      let #(promise, st) = new_promise(st)
+      let promise = mk_object(promise)
+      let reaction = AfterwardsReaction(fulfills:, value:, child: promise)
+      #(promise, add_reaction(st, waits_for, reaction))
+    }
+    False -> {
+      let token = case fulfills {
+        True -> PromiseN(PromiseFinallyValueThunk(value))
+        False -> PromiseN(PromiseFinallyThrower(value))
+      }
+      let #(thunk, st) = common.alloc_native_closure(st, token, 0)
+      rt_call.call_method(st, mk_object(waits_for), names.then, [thunk])
+    }
+  }
+}
+
 /// what reacts to a promise and settles others, in as few words as it can be kept in
 fn reaction(
   on_fulfill: ReactionHandler,
@@ -576,6 +643,8 @@ fn reaction(
   case on_fulfill, on_reject {
     Handler(fun:), ThrowerPassThrough if fits ->
       ThenReaction(fun:, child: child_resolve)
+    IdentityPassThrough, Handler(fun:) if fits ->
+      CatchReaction(fun:, child: child_resolve)
     IdentityPassThrough, ThrowerPassThrough if fits ->
       PassReaction(target: child_resolve)
     GatherValue(into:, index:), ThrowerPassThrough
@@ -600,7 +669,12 @@ fn pass_reaction(target: JsVal, snapshot: JsVal) -> PromiseReaction {
 fn reaction_context(reaction: PromiseReaction) -> JsVal {
   case reaction {
     PromiseReaction(snapshot:, ..) -> snapshot
-    ThenReaction(..) | PassReaction(..) | GatherReaction(..) -> mk_undefined()
+    ThenReaction(..)
+    | CatchReaction(..)
+    | FinallyReaction(..)
+    | AfterwardsReaction(..)
+    | PassReaction(..)
+    | GatherReaction(..) -> mk_undefined()
   }
 }
 
@@ -1169,6 +1243,21 @@ pub fn quick_then(
   args: List(JsVal),
 ) -> Option(#(JsVal, Agent))
 
+/// the same for promise.prototype.catch and finally
+@external(erlang, "arc_rt_async_ffi", "quick_catch")
+pub fn quick_catch(
+  st: Agent,
+  this: JsVal,
+  on_rejected: JsVal,
+) -> Option(#(JsVal, Agent))
+
+@external(erlang, "arc_rt_async_ffi", "quick_finally")
+pub fn quick_finally(
+  st: Agent,
+  this: JsVal,
+  on_finally: JsVal,
+) -> Option(#(JsVal, Agent))
+
 @external(erlang, "arc_rt_async_ffi", "quick_await")
 fn quick_await(st: Agent, data_h: Handle, awaited: JsVal) -> Option(Agent)
 
@@ -1240,8 +1329,15 @@ fn perform_then_handlers(
   reject: JsVal,
 ) -> Agent {
   let snapshot = async_context(st)
-  let reaction =
-    reaction(fulfill_handler, reject_handler, resolve, reject, snapshot)
+  reaction(fulfill_handler, reject_handler, resolve, reject, snapshot)
+  |> add_reaction(st, promise_h, _)
+}
+
+fn add_reaction(
+  st: Agent,
+  promise_h: Handle,
+  reaction: PromiseReaction,
+) -> Agent {
   case promise_data(st, promise_h) {
     PromiseRecord(cell:, state: PromisePending(reactions:, turn:), ..) -> {
       let reactions = [reaction, ..reactions]
@@ -1273,8 +1369,9 @@ fn to_handler(
   }
 }
 
-// one further back stays listed, as handled, until the drain or a full gc
-fn untrack_rejection(st: Agent, promise_h: Handle) -> Agent {
+/// one further back stays listed, as handled, until the drain or a full gc. Called by
+/// name
+pub fn untrack_rejection(st: Agent, promise_h: Handle) -> Agent {
   let meta = st.store.meta
   case meta.unhandled_rejections {
     [newest, ..rest] if newest.promise == promise_h ->

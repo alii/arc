@@ -8,13 +8,14 @@ import arc/rt/types.{
   type Handle, type HeldForJob, type IcEntry, type Job, type JobQueue,
   type JsElements, type JsVal, type Kept, type ObjKind, type PromiseReaction,
   type PromiseState, type Property, type ReactionHandler, type Resume,
-  type StoreMeta, type WeakKey, Agent, ArgumentsObj, ArrayBufferObj,
-  ArrayIterator, ArrayObj, AsyncFromSyncIterator, AsyncGenRequest,
-  AsyncGeneratorObj, BigIntObj, BodyEnded, BodyRuns, BodyWaits, BooleanObj,
-  BoundFn, BytecodeFn, CleanupJob, CompiledFn, DataViewObj, DateObj, Dense,
-  DisposableStackObj, ErrorObj, FinalizationRegistryObj, GatherReaction,
-  GatherReason, GatherValue, GeneratorObj, Handler, HeldForJob, HostObj, IcCall,
-  IcGlobal, IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
+  type StoreMeta, type WeakKey, AfterwardsReaction, Agent, ArgumentsObj,
+  ArrayBufferObj, ArrayIterator, ArrayObj, AsyncFromSyncIterator,
+  AsyncGenRequest, AsyncGeneratorObj, BigIntObj, BodyEnded, BodyRuns, BodyWaits,
+  BooleanObj, BoundFn, BytecodeFn, CatchReaction, CleanupJob, CompiledFn,
+  DataViewObj, DateObj, Dense, DisposableStackObj, ErrorObj,
+  FinalizationRegistryObj, FinallyReaction, GatherReaction, GatherReason,
+  GatherValue, GeneratorObj, Handler, HeldForJob, HostObj, IcCall, IcGlobal,
+  IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
   IteratorHelperObj, KHandle, Kept, MapIterator, MapObj, ModuleNamespace,
   NativeFn, NoElements, NothingHeld, NumberObj, Ordinary, PassReaction,
   PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejected,
@@ -346,7 +347,11 @@ fn push_reaction_refs(acc: List(Handle), r: PromiseReaction) -> List(Handle) {
         push_refs(child_reject, push_refs(child_resolve, acc)),
       )
     }
-    ThenReaction(fun:, child:) -> push_refs(fun, push_refs(child, acc))
+    ThenReaction(fun:, child:)
+    | CatchReaction(fun:, child:)
+    | FinallyReaction(fun:, child:)
+    | AfterwardsReaction(fulfills: _, value: fun, child:) ->
+      push_refs(fun, push_refs(child, acc))
     PassReaction(target:) -> push_refs(target, acc)
     GatherReaction(into:, index: _) -> [into, ..acc]
   }
