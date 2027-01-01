@@ -54,7 +54,7 @@ method(array_prototype_concat, St, _, Items, Proto, Args) ->
     case makes_arrays(St, Proto) andalso not_spread(Cells, Proto, ?MAX_PROTO_HOPS)
          andalso given(Args, Proto, Cells) of
         More when is_list(More) ->
-            case with_after(Cells, Proto, Items, ?ITEM_COUNT(Items), More, length(More)) of
+            case with_after(St, Proto, Items, ?ITEM_COUNT(Items), More, length(More)) of
                 miss -> miss;
                 Whole -> made(St, Whole, Proto)
             end;
@@ -158,11 +158,15 @@ shift(St, Id, Len, Off, Slots, Proto) when ?IS_HANDLE(Id) ->
     case ?TREE:get_or_hole(Off, Slots) of
         ?ELEMS_HOLE -> miss;
         First ->
-            case moves_freely(St, Len, Off, Slots, Proto) of
+            St1 = case arc_rt_obj_ffi:index_chain_plain(St, element(?AGENT_CELLS, St), Proto) of
+                {true, Knowing} -> Knowing;
+                _ -> St
+            end,
+            case moves_freely(St1, Len, Off, Slots, Proto) of
                 false -> miss;
                 true ->
                     {Off1, Slots1} = ?TREE:drop_first(Off, Slots, 1),
-                    {done, First, with(St, Id, cell_at(Off1, Slots1, Len - 1, Proto))}
+                    {done, First, with(St1, Id, cell_at(Off1, Slots1, Len - 1, Proto))}
             end
     end.
 
@@ -181,7 +185,7 @@ unshift(St, Id, Len, Off, Slots, Proto, Args) when ?IS_HANDLE(Id) ->
 moves_freely(_, Len, 0, Slots, _) when element(1, Slots) =/= ?VEC_TAG, Len =:= tuple_size(Slots) ->
     not lists:member(?ELEMS_HOLE, tuple_to_list(Slots));
 moves_freely(St, Len, Off, Slots, Proto) ->
-    ?TREE:size(Slots) =:= Off + Len andalso no_index_above(element(?AGENT_CELLS, St), Proto, Len).
+    ?TREE:size(Slots) =:= Off + Len andalso no_index_above(St, Proto, Len).
 
 cell_at(0, Items, _, Proto) -> {?SARRAY_TAG, Items, Proto};
 cell_at(Off, Slots, Len, Proto) ->
@@ -207,7 +211,7 @@ place(_, _, _) -> miss.
 
 part(_, _, _, _, From, To) when From >= To -> {};
 part(St, Proto, {?VEC_TAG, _, _, _, _, _} = Items, Len, 0, To) when To > ?MANY_ITEMS ->
-    no_index_above(element(?AGENT_CELLS, St), Proto, Len) andalso ?TREE:resize(Items, To);
+    no_index_above(St, Proto, Len) andalso ?TREE:resize(Items, To);
 part(_, _, Items, Len, From, To) ->
     case ?TREE:range_list(Items, From, To - From) of
         {?SOME, _} when From =:= 0, To =:= Len -> Items;
@@ -222,9 +226,9 @@ few(Items, _, From, To) ->
     {?SOME, Values} = ?TREE:range_list(Items, From, To - From),
     ?TREE:from_list(Values).
 
-with_after(Cells, Proto, {?VEC_TAG, _, _, _, _, _} = Items, Len, More, Count)
+with_after(St, Proto, {?VEC_TAG, _, _, _, _, _} = Items, Len, More, Count)
   when Len > ?MANY_ITEMS, Count * 8 < Len, Len + Count =< ?MAX_DENSE_INDEX ->
-    case no_index_above(Cells, Proto, Len) of
+    case no_index_above(St, Proto, Len) of
         true -> ?TREE:append_list(Items, More);
         false -> miss
     end;
@@ -276,8 +280,8 @@ not_spread(Cells, {?SARRAY_TAG, _, Proto}, Fuel) -> not_spread(Cells, Proto, Fue
 not_spread(_, _, _) -> false.
 
 %% then a hole is as good as undefined to read, and stays one when it is moved
-no_index_above(Cells, Proto, Len) ->
-    arc_rt_array_ffi:chain_index_range_plain(Cells, Proto, 0, Len).
+no_index_above(St, Proto, Len) ->
+    arc_rt_array_ffi:chain_index_range_plain(St, Proto, 0, Len).
 
 %% §10.4.2.2 gives an ordinary array
 makes_arrays(St, Proto) ->

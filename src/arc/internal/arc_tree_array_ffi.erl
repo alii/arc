@@ -3,7 +3,7 @@
 %% trie invariant: every leaf below size except the hot one is in the trie
 -module(arc_tree_array_ffi).
 -compile({no_auto_import, [size/1]}).
--compile({inline, [in_map/2]}).
+-compile({inline, [in_map/2, in_node/2]}).
 -export([new/0, from_list/1, from_map/2, trie_from_list/1, filled/2, filled_in_parts/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
          reset/2, holds/2, sparse_fold/3, to_list/1, settled/1, is_whole/1, dense_list/2, append_list/2, joined/2,
          range_list/3, drop_first/3, moved/2, prepend/3, splice/5]).
@@ -112,10 +112,19 @@ get(I, V) ->
 %% the tuple that holds slot I, and the slot that it starts with
 run_at(I, {?VEC_TAG, _, _, _, HotIx, Hot}) when I bsr ?LEVEL_BITS =:= HotIx ->
     {HotIx bsl ?LEVEL_BITS, Hot};
+run_at(I, {?VEC_TAG, Size, 8, N, _, _}) when I < Size, I >= 0 ->
+    {I band bnot ?MASK, in_node((I bsr 4) band ?MASK, in_node(I bsr 8, N))};
 run_at(I, {?VEC_TAG, Size, S, N, _, _}) when I < Size, I >= 0 ->
     {I band bnot ?MASK, leaf(I, S, N)};
 run_at(I, T) when element(1, T) =/= ?VEC_TAG, I < tuple_size(T), I >= 0 -> {0, T};
 run_at(_, _) -> none.
+
+%% nodes with nothing in them may be a hole
+in_node(Ix, N) when is_tuple(N) ->
+    case element(Ix + 1, N) of
+        ?HOLE -> ?EMPTY;
+        Below -> Below
+    end.
 
 vget(I, 0, N) -> element((I band ?MASK) + 1, N);
 vget(I, 4, N) ->
@@ -251,7 +260,8 @@ resize({?VEC_TAG, Size, S, N, HotIx, Hot}, NewSize) when NewSize > 0 ->
     Ix = Last bsr ?LEVEL_BITS,
     case (Size - 1) bsr ?LEVEL_BITS of
         Ix when Ix =:= HotIx ->
-            {?VEC_TAG, NewSize, S, N, HotIx, clear_from(Hot, (Last band ?MASK) + 1)};
+            {?VEC_TAG, NewSize, S, N, HotIx,
+             clear_between(Hot, (Last band ?MASK) + 2, ((Size - 1) band ?MASK) + 1)};
         OldHi ->
             {S1, N1} = put_leaf(HotIx bsl ?LEVEL_BITS, Hot, S, N),
             N2 = case OldHi of
@@ -262,8 +272,13 @@ resize({?VEC_TAG, Size, S, N, HotIx, Hot}, NewSize) when NewSize > 0 ->
              clear_from(leaf(Last, S1, N2), (Last band ?MASK) + 1)}
     end;
 resize(T, NewSize) when NewSize >= tuple_size(T) -> T;
+resize(T, NewSize) when NewSize =:= tuple_size(T) - 1, NewSize >= 0 ->
+    erlang:delete_element(NewSize + 1, T);
 resize(T, NewSize) when NewSize >= 0 ->
     list_to_tuple(lists:sublist(tuple_to_list(T), NewSize)).
+
+clear_between(T, Ix, To) when Ix > To -> T;
+clear_between(T, Ix, To) -> clear_between(setelement(Ix, T, ?HOLE), Ix + 1, To).
 
 %% fills every slot from K + 1 on with holes
 clear_from(T, K) when K >= ?FANOUT -> T;
@@ -359,11 +374,19 @@ range_list(_, _, _) -> ?NONE.
 between({?VEC_TAG, _, _, _, HotIx, Hot}, Lo, Hi)
   when Lo bsr ?LEVEL_BITS =:= HotIx, Hi bsr ?LEVEL_BITS =:= HotIx ->
     slots(Hot, Lo band ?MASK, Hi band ?MASK, []);
+between({?VEC_TAG, _, _, _, _, _} = V, Lo, Hi) when Hi - Lo < ?FLAT_MAX ->
+    leaf_by_leaf(V, Lo, Hi, []);
 between({?VEC_TAG, _, _, _, _, _} = V, Lo, Hi) ->
     {?VEC_TAG, _, S, N, _, _} = settle(V),
     between(N, S, Lo, Hi, []);
 between(T, Lo, Hi) when Lo =:= 0, Hi + 1 =:= tuple_size(T) -> tuple_to_list(T);
 between(T, Lo, Hi) -> slots(T, Lo, Hi, []).
+
+leaf_by_leaf(V, Lo, Hi, Acc) when Lo =< Hi ->
+    {Start, Leaf} = run_at(Hi, V),
+    Acc1 = slots(Leaf, max(Lo - Start, 0), Hi - Start, Acc),
+    leaf_by_leaf(V, Lo, Start - 1, Acc1);
+leaf_by_leaf(_, _, _, Acc) -> Acc.
 
 % Lo and Hi count from the subtree's first slot
 between({V1, V2, V3, V4, V5, V6, V7, V8,

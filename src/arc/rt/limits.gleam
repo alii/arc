@@ -25,6 +25,9 @@ pub const max_shape_slots = 64
 // that come from data, which could go on for ever
 pub const shapes_to_spare = 4096
 
+// taking names away in every order makes many more shapes than adding them does
+pub const shapes_for_deletes = 1024
+
 // and nor do names, which a program mostly spells out but can make up as well
 pub const max_shapes = 16_384
 

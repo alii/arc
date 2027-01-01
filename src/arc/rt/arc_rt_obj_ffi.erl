@@ -11,10 +11,10 @@
          array_lit_packed/2, pair_arrays/3,
          global_peek/2, global_get/2,
          named_write_walk/5, chain_takes_named_write/4, named_plain/2,
-         chain_takes_index_write/4, index_chain_plain/3, remembering/2,
+         chain_takes_index_write/4, index_chain_plain/3, known_without_index/3, remembering/2,
          shape_slots_new/0, shape_slots_from/1, shape_slots_get/2, shape_slots_set/3,
          shape_slots_append/2, held_shape/2, receiver_shape/0, locked_shape/3, unlocked_shape/1,
-         shape_integrity/1, shape_step/1, shaped_own_keys/1, shaped_next/3, same_key/2,
+         shape_integrity/1, shape_step/1, without_step/1, slot_dropped/3, delete_named/3, shaped_own_keys/1, shaped_next/3, same_key/2,
          get_symbol_data/3, get_named_data/3]).
 
 -include("arc_rt_layout.hrl").
@@ -274,7 +274,8 @@ chain_takes_index_write(St, Cells, Proto, Idx) ->
     end.
 
 %% true | false | {true, St1}: no proto can intercept a plain write at any
-%% index, memo in plain_index_protos; writable data on a proto intercepts nothing
+%% index, memo in plain_index_protos; writable data on a proto intercepts nothing.
+%% The memo has the properties of those that have none with an index
 index_chain_plain(_, _, ?NONE) -> true;
 index_chain_plain(St, Cells, {?SOME, PId} = Proto) ->
     Meta = ?STORED(?STORE_META, St),
@@ -285,7 +286,7 @@ index_chain_plain(St, Cells, {?SOME, PId} = Proto) ->
             case index_chain_ids(Cells, Proto, ?MAX_PROTO_HOPS, []) of
                 false -> false;
                 Ids ->
-                    Memo1 = lists:foldl(fun(Id, M) -> M#{Id => nil} end, Memo, Ids),
+                    Memo1 = maps:merge(Memo, maps:from_list(Ids)),
                     {true,
                      ?SET_STORED(?STORE_META, St,
                                 setelement(?STOREMETA_PLAIN_INDEX_PROTOS, Meta,
@@ -293,29 +294,39 @@ index_chain_plain(St, Cells, {?SOME, PId} = Proto) ->
             end
     end.
 
+known_without_index(Memo, Id, Props) ->
+    case Memo of
+        #{Id := Props} -> true;
+        _ -> false
+    end.
+
 index_chain_ids(_, ?NONE, _, Ids) -> Ids;
 index_chain_ids(Cells, {?SOME, PId}, Fuel, Ids) when Fuel > 0 ->
     case arc_rt_arena_ffi:get(PId, Cells) of
         Cell when ?IS_SHAPED(Cell) ->
-            index_chain_ids(Cells, ?SHAPED_PROTO(Cell), Fuel - 1, [PId | Ids]);
-        {?SARRAY_TAG, _, P2} -> index_chain_ids(Cells, P2, Fuel - 1, [PId | Ids]);
-        {?SPROMISE_TAG, _, P2, _} -> index_chain_ids(Cells, P2, Fuel - 1, [PId | Ids]);
+            index_chain_ids(Cells, ?SHAPED_PROTO(Cell), Fuel - 1, [{PId, nil} | Ids]);
+        {?SARRAY_TAG, _, P2} -> index_chain_ids(Cells, P2, Fuel - 1, [{PId, nil} | Ids]);
+        {?SPROMISE_TAG, _, P2, _} ->
+            index_chain_ids(Cells, P2, Fuel - 1, [{PId, nil} | Ids]);
         {?SOBJECT_TAG, _, _, _, Els, ?FROZEN} when Els =/= ?ELEMS_NONE -> false;
         {?SOBJECT_TAG, Kind, P2, Props, _, _} ->
-            index_writes_pass(Kind)
-                andalso index_props_writable(maps:next(maps:iterator(Props)))
-                andalso index_chain_ids(Cells, P2, Fuel - 1, [PId | Ids]);
+            case index_writes_pass(Kind)
+                 andalso index_props(maps:next(maps:iterator(Props)), none) of
+                false -> false;
+                none -> index_chain_ids(Cells, P2, Fuel - 1, [{PId, Props} | Ids]);
+                writable -> index_chain_ids(Cells, P2, Fuel - 1, [{PId, nil} | Ids])
+            end;
         _ -> false
     end;
 index_chain_ids(_, _, _, _) -> false.
 
-index_props_writable(none) -> true;
-index_props_writable({Slot, Entry, I}) when ?IS_INDEX_SLOT(Slot) ->
+index_props(none, Found) -> Found;
+index_props({Slot, Entry, I}, _) when ?IS_INDEX_SLOT(Slot) ->
     case Entry of
-        {_, _, Meta} when ?IS_WRITABLE(Meta) -> index_props_writable(maps:next(I));
+        {_, _, Meta} when ?IS_WRITABLE(Meta) -> index_props(maps:next(I), writable);
         _ -> false
     end;
-index_props_writable({_, _, I}) -> index_props_writable(maps:next(I)).
+index_props({_, _, I}, Found) -> index_props(maps:next(I), Found).
 
 %% the store a true | {true, St1} answer leaves
 store_put_seq(St, Cells, Seq) when tuple_size(St) =:= ?AGENT_SIZE ->
@@ -413,6 +424,35 @@ shaped_next(Shapes, Sid, K) ->
     ?SHAPED_NEXT(Shapes, Sid, Step).
 
 shape_step(K) -> ?SHAPE_STEP(K).
+
+%% what a shape files the one without K under. A shape has one key with an id, so
+%% that will do, moved to where no key's own step is
+without_step(K) -> ?WITHOUT_STEP(K).
+
+%% delete of a name
+delete_named(St, Id, K) when element(1, K) =/= ?KEY_INDEX ->
+    case live_cell(St, Id) of
+        Cell when ?IS_SHAPED(Cell), ?CAN_GROW(Cell) ->
+            case ?OFFSETS(Cell) of
+                #{?KEY_ID(K) := {SK, _}} when ?SAME_TEXT(SK, K) ->
+                    case slot_dropped(St, Id, K) of
+                        ?NONE -> 'arc@rt@obj':delete_prop(St, Id, K);
+                        {?SOME, St1} -> {true, St1}
+                    end;
+                _ -> {true, St}
+            end;
+        _ -> 'arc@rt@obj':delete_prop(St, Id, K)
+    end;
+delete_named(St, Id, K) -> 'arc@rt@obj':delete_prop(St, Id, K).
+
+slot_dropped(St, Id, K) ->
+    Cell = live_cell(St, Id),
+    {Sid, #{?KEY_ID(K) := {_, Off}}} = ?HELD_SHAPE(Cell),
+    Step = ?WITHOUT_STEP(K),
+    case ?SHAPED_NEXT(?STORED(?STORE_SHAPES, St), Sid, Step) of
+        miss -> ?NONE;
+        To -> {?SOME, arc_rt_store_ffi:kept_set(St, Id, ?SLOT_DROPPED(Cell, To, Off))}
+    end.
 
 %% for two keys with the same id
 same_key(A, B) -> ?SAME_TEXT(A, B).

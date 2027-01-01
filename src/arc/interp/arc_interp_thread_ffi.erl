@@ -1685,7 +1685,7 @@ taking({delete_field, K} = Op, Pc, X) ->
     N = ?ON(c),
     ?FN ->
         case ?IS_HANDLE(T) andalso is_plain(arena_get(T, ?CELLS(A)))
-             andalso 'arc@rt@obj':delete_prop(A, T, K) of
+             andalso arc_rt_obj_ffi:delete_named(A, T, K) of
             {true, A1} -> ?GO(N, true, St, A1);
             _ -> via(Op, [T | St], ?ENV, N, Pc, c)
         end
@@ -1696,7 +1696,7 @@ taking(delete_elem = Op, Pc, X) ->
         case ?IS_HANDLE(Obj) andalso is_plain(arena_get(Obj, ?CELLS(A)))
              andalso arc_rt_val_ffi:property_key_of(T) of
             K when is_tuple(K) ->
-                case 'arc@rt@obj':delete_prop(A, Obj, K) of
+                case arc_rt_obj_ffi:delete_named(A, Obj, K) of
                     {true, A1} -> ?GO(N, true, St1, A1);
                     _ -> via(Op, [T, Obj | St1], ?ENV, N, Pc, c)
                 end;

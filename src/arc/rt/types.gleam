@@ -1859,6 +1859,9 @@ pub type ListedNames
 // what a shape files a transition under: a key, or what an object is locked to
 pub type ShapeStep
 
+// the properties a prototype had when none of them was an index
+pub type IndexMemo
+
 // what of a prototype chain gets in the way of a plain named write
 pub type WriteMemo
 
@@ -2393,8 +2396,8 @@ pub type StoreMeta {
     major_live: Int,
     // one put off for longer counts for more
     minors_since_major: Int,
-    // proto id to whether its chain takes plain index writes
-    plain_index_protos: Dict(Int, Nil),
+    // the protos whose chain takes plain index writes, see arc_rt_obj_ffi
+    plain_index_protos: Dict(Int, IndexMemo),
     // embedder value carried across promise jobs, undefined until a host sets it
     async_context_mapping: JsVal,
     // functions compiled on first call, by unit and where their text starts
