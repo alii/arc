@@ -8,7 +8,7 @@ import arc/rt/types.{
 import arc/time_zone
 import arc/zoneinfo
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{type Option, Some}
 import rt_helpers
 
 fn agent_in(zone: time_zone.TimeZone) -> Agent {
@@ -174,4 +174,43 @@ pub fn invalid_date_test() {
   assert str(st, d, "toString") == "Invalid Date"
   let #(v, _) = rt_helpers.call_method(st, d, "getHours", [])
   assert classify(v) == KNum(JNan)
+}
+
+@external(erlang, "arc_time_zone_ffi", "posix_zone")
+fn posix_zone(rule: String) -> Option(time_zone.TimeZone)
+
+fn assert_offsets(rule: String, offsets: List(#(List(Int), Int))) -> Nil {
+  let assert Some(zone) = posix_zone(rule)
+  let st = utc()
+  use #(fields, offset) <- list.each(offsets)
+  let t = date_utc(st, fields)
+  assert time_zone.zone_offset_at_utc_ms(zone, t) == offset
+  assert time_zone.zone_offset_at_local_ms(zone, t + offset * 60_000) == offset
+}
+
+// what a zone uses after the last change its file lists
+pub fn zone_rule_test() {
+  assert_offsets("EST5EDT,M3.2.0,M11.1.0", [
+    #([2024, 0, 1], -300),
+    #([2024, 2, 10, 6, 59], -300),
+    #([2024, 2, 10, 7], -240),
+    #([2024, 10, 3, 4], -240),
+    #([2024, 10, 3, 7], -300),
+    #([2024, 11, 31, 23], -300),
+  ])
+  // summer runs over the new year, and the last sunday can be the fourth
+  assert_offsets("NZST-12NZDT,M9.5.0,M4.1.0/3", [
+    #([2024, 0, 1], 780),
+    #([2024, 3, 7], 720),
+    #([2023, 8, 23, 13, 59], 720),
+    #([2023, 8, 23, 14], 780),
+    #([2023, 11, 31, 12], 780),
+  ])
+  // days of the year, with and without the leap day
+  assert_offsets("AAA0BBB,J60/0,300/0", [
+    #([2024, 1, 29, 23], 0),
+    #([2024, 2, 1], 60),
+    #([2024, 9, 26, 22], 60),
+    #([2024, 9, 27], 0),
+  ])
 }
