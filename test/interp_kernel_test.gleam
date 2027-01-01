@@ -4,7 +4,7 @@ import arc/interp/guard
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
   type JsVal, JFloat, JInt, KHandle, KNum, KStr, KUndef, StringKey, classify,
-  mk_int, mk_number, mk_string, mk_undefined,
+  mk_bigint, mk_int, mk_number, mk_string, mk_undefined,
 }
 import arc/rt/val.{is_miss} as rt_val
 import erlang_kernels
@@ -23,20 +23,36 @@ pub fn add_object_misses_test() {
   let st = rt_helpers.agent()
   let #(obj, _st) = rt_obj.new_object_literal(st)
   assert is_miss(erlang_kernels.add(obj, mk_int(1)))
-  assert is_miss(erlang_kernels.sub(mk_string("3"), mk_int(1)))
+  assert is_miss(erlang_kernels.sub(mk_string("3"), obj))
+  assert is_miss(erlang_kernels.lt(mk_string("3"), obj))
+  assert is_miss(erlang_kernels.eq(mk_string("3"), obj))
+  assert is_miss(erlang_kernels.step(obj, 1))
+}
+
+pub fn text_with_a_bigint_misses_test() {
+  assert is_miss(erlang_kernels.sub(mk_string("3"), mk_bigint(1)))
+  assert is_miss(erlang_kernels.lt(mk_string("3"), mk_bigint(1)))
+  assert is_miss(erlang_kernels.eq(mk_string("3"), mk_bigint(3)))
+}
+
+pub fn text_goes_as_its_number_test() {
+  assert classify(erlang_kernels.sub(mk_string("3"), mk_int(1)))
+    == KNum(JInt(2))
+  assert classify(erlang_kernels.step(mk_string("1"), 1)) == KNum(JInt(2))
+  assert rt_val.to_boolean(erlang_kernels.lt(mk_string("1"), mk_int(2)))
+  assert rt_val.to_boolean(erlang_kernels.eq(mk_int(1), mk_string("1")))
+  assert !rt_val.to_boolean(erlang_kernels.neq(mk_int(1), mk_string("1")))
 }
 
 pub fn compare_and_equality_test() {
   assert rt_val.to_boolean(erlang_kernels.lt(mk_int(1), mk_number(JFloat(1.5))))
   assert !is_miss(erlang_kernels.lt(mk_int(1), mk_int(2)))
-  assert is_miss(erlang_kernels.lt(mk_string("1"), mk_int(2)))
   assert rt_val.to_boolean(erlang_kernels.strict_eq(
     mk_int(1),
     mk_number(JFloat(1.0)),
   ))
   assert !rt_val.to_boolean(erlang_kernels.strict_eq(mk_int(1), mk_string("1")))
   assert rt_val.to_boolean(erlang_kernels.strict_neq(mk_int(1), mk_string("1")))
-  assert is_miss(erlang_kernels.neq(mk_int(1), mk_string("1")))
   assert !rt_val.to_boolean(erlang_kernels.neq(
     mk_int(1),
     mk_number(JFloat(1.0)),
@@ -44,8 +60,6 @@ pub fn compare_and_equality_test() {
   assert classify(erlang_kernels.step(mk_int(1), 1)) == KNum(JInt(2))
   assert classify(erlang_kernels.step(mk_number(JFloat(1.5)), -1))
     == KNum(JFloat(0.5))
-  assert is_miss(erlang_kernels.step(mk_string("1"), 1))
-  assert is_miss(erlang_kernels.eq(mk_int(1), mk_string("1")))
   assert rt_val.to_boolean(mk_string("x"))
   assert !rt_val.to_boolean(mk_int(0))
   assert rt_val.is_nullish(mk_undefined())

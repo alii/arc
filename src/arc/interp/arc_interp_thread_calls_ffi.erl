@@ -326,15 +326,23 @@ call_native(_, St, ?ENV, Site, [], This, {number_n, number_prototype_to_string})
 call_native(_, St, ?ENV, Site, [V | _], _, {string_n, string_constructor})
   when is_number(V); is_binary(V) ->
     ?GO(?NEXT, arc_rt_ops_ffi:str_of(V), St);
-call_native(_, St, ?ENV, Site, [V | _], _, {number_n, number_constructor})
-  when is_number(V) ->
-    ?GO(?NEXT, V, St);
-call_native(_, St, ?ENV, Site, [V | _], _, {number_n, number_constructor})
-  when is_binary(V) ->
-    ?GO(?NEXT, arc_rt_val_ffi:mk_number(arc_rt_val_ffi:string_to_number(V)), St);
 call_native(_, St, ?ENV, Site, [{?HANDLE_TAG, _} = Object | _], _,
             {object_n, object_constructor}) ->
     ?GO(?NEXT, Object, St);
+call_native(Fn, St, ?ENV, Site, Args, This, {number_n, number_constructor} = Token) ->
+    case Args of
+        [V | _] when is_number(V) -> ?GO(?NEXT, V, St);
+        [V | _] when ?IS_COERCIBLE(V) -> ?GO(?NEXT, arc_rt_ops_ffi:plus(V), St);
+        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+    end;
+call_native(Fn, St, ?ENV, Site, [_ | _] = Args, This, {Group, Which} = Token)
+  when Group =:= number_n;
+       Which =:= global_parse_int; Which =:= global_parse_float;
+       Which =:= global_is_na_n; Which =:= global_is_finite ->
+    case arc_rt_number_ffi:kernel(Which, This, Args) of
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        V -> ?GO(?NEXT, V, St)
+    end;
 call_native(Fn, St, ?ENV, Site, [Key] = Args, This,
             {object_n, object_prototype_has_own_property} = Token) ->
     case arc_interp_prop_ffi:has_own(A, This, Key) of

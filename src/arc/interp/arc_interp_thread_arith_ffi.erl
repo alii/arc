@@ -523,7 +523,8 @@ step_general(T, St, ?ENV, N, P, I, By, X) ->
 post_step_general(X, St, ?ENV, N, Pc, I, By) ->
     case arc_rt_ops_ffi:step(X, By) of
         miss -> ?CORE:via_flushed(undefined, St, ?ENV, N, Pc, c);
-        V -> ?WR(I, V, N, X, St)
+        V when is_float(X); element(1, X) =:= js_bigint -> ?WR(I, V, N, X, St);
+        V -> Old = arc_rt_ops_ffi:numeric(X), ?WR(I, V, N, Old, St)
     end.
 
 %% step then compare, the way a counting loop ends
@@ -618,8 +619,6 @@ unary(neg, N, Pc) when ?IS_OP(N) ->
 unary(pos, N, Pc) when ?IS_OP(N) ->
     ?FN ->
         if is_number(T) -> ?GO(N, T, St);
-           is_binary(T) ->
-               ?GO(N, arc_rt_val_ffi:mk_number(arc_rt_val_ffi:string_to_number(T)), St);
            true -> unary_general(T, St, ?ENV, N, Pc, pos)
         end
     end;

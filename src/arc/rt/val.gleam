@@ -503,17 +503,13 @@ fn primitive_to_prop_key(st: Agent, v: JsVal) -> #(ObjectKey, Agent) {
 @external(erlang, "arc_rt_val_ffi", "string_to_number")
 pub fn string_to_number(s: String) -> JsNum
 
+/// `string_to_number` as a value.
+@external(erlang, "arc_rt_number_text_ffi", "number")
+pub fn number_of_string(s: String) -> JsVal
+
 pub const two_pow_52 = 4_503_599_627_370_496
 
 const two_pow_53 = 9_007_199_254_740_992
-
-// called by name from arc_rt_val_ffi
-pub fn int_number(n: Int) -> JsNum {
-  case n <= limits.max_safe_integer && n >= -limits.max_safe_integer {
-    True -> JInt(n)
-    False -> num_from_int(n)
-  }
-}
 
 // float/1 misrounds past 53 bits; called by name from arc_rt_val_ffi
 pub fn num_from_int(n: Int) -> JsNum {
@@ -614,7 +610,7 @@ pub fn to_numeric(st: Agent, v: JsVal) -> #(JsVal, Agent) {
   case classify(v) {
     KBig(_) -> #(v, st)
     KNum(_) -> #(v, st)
-    KStr(s) -> #(mk_number(string_to_number(s)), st)
+    KStr(s) -> #(number_of_string(s), st)
     KBool(True) -> #(mk_int(1), st)
     KBool(False) -> #(mk_int(0), st)
     KNull -> #(mk_int(0), st)

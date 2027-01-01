@@ -375,11 +375,11 @@ pub fn eq_i32_general(st: Agent, a: JsVal, b: JsVal) -> #(Int, Agent) {
       st,
     )
     KNum(_), KStr(s) -> #(
-      bool_int(rt_val.strict_eq(a, mk_number(rt_val.string_to_number(s)))),
+      bool_int(rt_val.strict_eq(a, rt_val.number_of_string(s))),
       st,
     )
     KStr(s), KNum(_) -> #(
-      bool_int(rt_val.strict_eq(mk_number(rt_val.string_to_number(s)), b)),
+      bool_int(rt_val.strict_eq(rt_val.number_of_string(s), b)),
       st,
     )
     _, _ -> #(0, st)

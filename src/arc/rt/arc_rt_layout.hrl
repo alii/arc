@@ -131,6 +131,8 @@
 -define(IS_NULLISH(V), (V =:= undefined orelse V =:= null)).
 -define(IS_JS_NUMBER(V),
         (is_number(V) orelse V =:= js_nan orelse ?IS_INF(V))).
+%% a primitive that tonumber takes: no object, symbol or bigint
+-define(IS_COERCIBLE(V), (not is_tuple(V) orelse element(1, V) =:= ?STR_TAG)).
 
 %% cells
 -define(SBOX_TAG, s_box).
