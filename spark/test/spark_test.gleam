@@ -5519,7 +5519,7 @@ fn run_program(
     #(Threw(thrown), rt) -> spark.uncaught(rt, thrown)
   }
   let finish = run_answering_with(_, answer)
-  let #(code, _rt) = spark.exit(finish(spark.before_exit(finish(rt))))
+  let #(code, _rt) = spark.exit(finish(spark.before_exit(finish(rt)).1))
   let #(written, ended) =
     list.split_while(notes(), fn(line) { !string.starts_with(line, "exit ") })
   case ended {

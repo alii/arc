@@ -7,10 +7,9 @@ import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
   type ShapeDesc, type UnitOrigin, type UnitText, Agent, BytecodeFn, CompiledFn,
   Handle, HostJob, NativeFn, NotCompiled, ReactionJob, RegExpConstructor,
-  RegExpN, RegExpObj,
-  ResolveThenableJob, ResumeCompiled, ResumeFrame, SAsyncContext, SAsyncGen,
-  SBox, SDisposeCapability, SGenerator, SObject, SPromiseData, SShapedObject,
-  Store,
+  RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled, ResumeFrame,
+  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGenerator, SObject,
+  SPromiseData, SShapedObject, Store,
 }
 import gleam/dict.{type Dict}
 import gleam/list
