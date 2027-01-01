@@ -1219,7 +1219,10 @@ fn shape_after(
   )
   let known = dict.get(transitions, step) |> result.map(fn(to) { #(to, st) })
   use <- option.lazy_or(option.from_result(known))
-  use <- bool.guard(store.next_shape >= most_shapes(pk), None)
+  let enough =
+    store.next_shape >= most_shapes(pk)
+    || dict.size(transitions) >= limits.max_keys_after_shape
+  use <- bool.guard(enough, None)
   let to = store.next_shape
   let held =
     shape_offsets(held)
