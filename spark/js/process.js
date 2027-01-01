@@ -1103,6 +1103,7 @@ process.getActiveResourcesInfo = function getActiveResourcesInfo() {
   return loop.resources();
 };
 process.reallyExit = function reallyExit(code) {
+  internal.compileCache?.flush();
   try {
     native.exit(code & 0xff);
   } catch (error) {
@@ -1467,6 +1468,7 @@ loop.exit = () => {
     }
     process.emit("exit", process.exitCode || 0);
   }
+  internal.compileCache?.flush();
   return process.exitCode || 0;
 };
 

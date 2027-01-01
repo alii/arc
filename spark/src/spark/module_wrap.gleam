@@ -1,26 +1,31 @@
 import arc/bytecode/error_kind.{SyntaxError}
 import arc/host.{type Context, type HostMethod, HostMethod}
+import arc/interp/entry
 import arc/module
 import arc/module/graph
 import arc/module/specifier
 import arc/module/summary
 import arc/parser
 import arc/rt/async as rt_async
+import arc/rt/bytecode.{type FuncTemplate}
+import arc/rt/call.{NormalCompletion, ThrowCompletion}
 import arc/rt/js_string
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, HostFnEntry, KStr, ModuleNamespace,
+  type Agent, type Handle, type JsVal, Agent, HostFnEntry, KStr, ModuleNamespace,
   SObject, UnitOrigin, classify, mk_bool, mk_int, mk_object, mk_string,
   mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
 import gleam/dict
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import spark/builtin.{type Builtin, Builtin}
+import spark/compiled
 import spark/js
 import spark/natives.{in_realm, text, texts, whole}
 import spark/syntax.{AsFunctionBody, AsModule, AsScript}
@@ -43,22 +48,34 @@ pub fn builtin() -> Builtin(host) {
 type Held {
   Compiled(module: module.CompiledModule, requests: List(summary.ModuleRequest))
   Ready(body: module.Body)
+  Function(template: FuncTemplate)
   /// a body that ran up to a top-level await
   Waiting(at: Handle)
 }
 
 fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
   [
-    // a key of its own, what stack traces call it and its first line, its source
-    // and the realm it's for
-    HostMethod("compile", 5, fn(ctx, args, _this) {
+    // a key of its own, what stack traces call it and its first line, its source,
+    // the realm it's for and what `save` once gave for the same source, if there
+    // is that
+    HostMethod("compile", 6, fn(ctx, args, _this) {
       use key, ctx <- text(ctx, args, 0)
       use name, ctx <- text(ctx, args, 1)
       use first_line, ctx <- whole(ctx, args, 2)
       use source, ctx <- text(ctx, args, 3)
       use realm, ctx <- whole(ctx, args, 4)
       let origin = UnitOrigin(name:, first_line:, referrer: key)
-      case module.compile_alone(specifier.resolved(key), origin, source) {
+      let specifier = specifier.resolved(key)
+      let saved =
+        host.bytes(ctx, host.arg_at(args, 5))
+        |> option.then(fn(bytes) {
+          compiled.load_module(bytes, specifier, origin) |> option.from_result
+        })
+      let result = case saved {
+        Some(saved) -> Ok(saved)
+        None -> module.compile_alone(specifier, origin, source)
+      }
+      case result {
         Error(error) -> {
           use agent <- in_realm(ctx, realm)
           syntax_error(agent, error)
@@ -69,9 +86,31 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
           let #(asked, ctx) = arrays(ctx, asked, request_values)
           let tla = mk_bool(compiled.has_tla)
           let #(all, ctx) =
-            host.array(ctx, [held, tla, mk_bool(meta != []), asked])
+            host.array(ctx, [
+              held,
+              tla,
+              mk_bool(meta != []),
+              asked,
+              mk_bool(option.is_some(saved)),
+            ])
           #(Ok(all), ctx)
         }
+      }
+    }),
+    // what was compiled, as bytes that compile it again at once
+    HostMethod("save", 1, fn(ctx, args, _this) {
+      let bytes = case held(ctx, brand, host.arg_at(args, 0)) {
+        Some(Compiled(module:, requests:)) ->
+          Some(compiled.save_module(module, requests))
+        Some(Function(template:)) -> Some(compiled.save_function(template))
+        Some(Ready(..)) | Some(Waiting(..)) | None -> None
+      }
+      case bytes {
+        Some(bytes) -> {
+          let #(buffer, ctx) = host.array_buffer(ctx, bytes)
+          #(Ok(buffer), ctx)
+        }
+        None -> host.type_error(ctx, "nothing that was compiled")
       }
     }),
     // the realm they're for, then four values for each module of a graph: its
@@ -111,7 +150,7 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
             }
           }
         }
-        Some(Compiled(..)) | Some(Waiting(..)) | None ->
+        Some(Compiled(..)) | Some(Waiting(..)) | Some(Function(..)) | None ->
           host.type_error(ctx, "not a linked module")
       }
     }),
@@ -119,7 +158,7 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
     HostMethod("line", 1, fn(ctx, args, _this) {
       let line = case held(ctx, brand, host.arg_at(args, 0)) {
         Some(Waiting(at:)) -> module.waiting_line(ctx.agent, at)
-        Some(Compiled(..)) | Some(Ready(..)) | None -> None
+        Some(Compiled(..)) | Some(Ready(..)) | Some(Function(..)) | None -> None
       }
       #(Ok(option.map(line, mk_int) |> option.unwrap(mk_undefined())), ctx)
     }),
@@ -206,6 +245,56 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
       use parameters, ctx <- texts(ctx, args, 2)
       let origin = UnitOrigin(name:, first_line: 1, referrer: name)
       host.compile_function(ctx, source, parameters, origin)
+    }),
+    // the first half of that, for something `save` takes: the source, the
+    // parameters and what `save` gave for the same two before. Says whether that
+    // was of use
+    HostMethod("functionBody", 3, fn(ctx, args, _this) {
+      use source, ctx <- text(ctx, args, 0)
+      use parameters, ctx <- texts(ctx, args, 1)
+      let saved =
+        host.bytes(ctx, host.arg_at(args, 2))
+        |> option.then(fn(bytes) {
+          compiled.load_function(bytes, source) |> option.from_result
+        })
+      let result = case saved {
+        Some(template) -> Ok(template)
+        None -> compiled.function(source, parameters)
+      }
+      case result {
+        Ok(template) -> {
+          let #(function, ctx) = hold(ctx, brand, Function(template:))
+          let #(both, ctx) =
+            host.array(ctx, [function, mk_bool(option.is_some(saved))])
+          #(Ok(both), ctx)
+        }
+        Error(message) -> {
+          let #(error, agent) =
+            rt_val.new_error(ctx.agent, SyntaxError, message)
+          #(Error(error), host.Context(..ctx, agent:))
+        }
+      }
+    }),
+    // and the other half, with the name
+    HostMethod("functionOf", 2, fn(ctx, args, _this) {
+      use name, ctx <- text(ctx, args, 1)
+      case held(ctx, brand, host.arg_at(args, 0)) {
+        Some(Function(template:)) -> {
+          let origin = UnitOrigin(name:, first_line: 1, referrer: name)
+          let depth = ctx.agent.call_depth
+          let agent = Agent(..ctx.agent, call_depth: int.max(depth, 1))
+          let #(completion, agent) =
+            entry.run_script_from(agent, template, Some(origin))
+          let ctx =
+            host.Context(..ctx, agent: Agent(..agent, call_depth: depth))
+          case completion {
+            NormalCompletion(value) -> #(Ok(value), ctx)
+            ThrowCompletion(thrown) -> #(Error(thrown), ctx)
+          }
+        }
+        Some(Compiled(..)) | Some(Ready(..)) | Some(Waiting(..)) | None ->
+          host.type_error(ctx, "not a function's body")
+      }
     }),
   ]
 }
@@ -344,7 +433,7 @@ fn part(
       }
       Some(Source(key:, compiled: module.joined(module, edges), meta:))
     }
-    Some(Ready(..)) | Some(Waiting(..)) | None -> None
+    Some(Ready(..)) | Some(Waiting(..)) | Some(Function(..)) | None -> None
   }
 }
 

@@ -177,6 +177,7 @@ const shipped_sources = [
   #("spark:minimatch", js.minimatch),
   #("node:vm", js.vm),
   #("spark:contextify", js.contextify),
+  #("spark:compile_cache", js.compile_cache),
   #("node:test/reporters", js.test_reporters),
   #("node:test", js.test_runner),
   #("node:v8", js.v8),

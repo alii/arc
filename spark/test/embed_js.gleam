@@ -53,6 +53,7 @@ const names = [
   "module",
   "vm",
   "contextify",
+  "compile_cache",
   "test_reporters",
   "test_runner",
   "v8",
