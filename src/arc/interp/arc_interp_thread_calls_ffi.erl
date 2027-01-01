@@ -300,6 +300,12 @@ call_native(Fn, St, ?ENV, Site, Args, This, {string_n, string_prototype_char_cod
             ?GO(?NEXT, Code, St);
         _ -> call_plain(Fn, St, ?ENV, Site, Args, This, Token)
     end;
+call_native(_, St, ?ENV, Site, [That], This,
+            {intl_n, {intl_host_override, string_locale_compare}})
+  when ?IS_STR(This), ?IS_STR(That) ->
+    Order = 'arc@rt@builtins@intl_collate':default_compare(arc_rt_js_string_ffi:text(This),
+                                                           arc_rt_js_string_ffi:text(That)),
+    ?GO(?NEXT, Order, St);
 call_native(Fn, St, ?ENV, Site, [{?HANDLE_TAG, _} = Regexp | More] = Args, This,
             {string_n, Which} = Token)
   when ?IS_STR(This),

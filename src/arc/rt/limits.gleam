@@ -1,6 +1,5 @@
 import arc/rt/utf8
 import gleam/bool
-import gleam/result
 import gleam/string
 
 // cap for methods that materialise o(length) data
@@ -36,27 +35,17 @@ pub fn repeat(s: String, count: Int) -> Result(String, Nil) {
   }
 }
 
-pub fn pad_start(s: String, to: Int, with: String) -> Result(String, Nil) {
-  use fill <- result.map(pad_filler(s, to, with))
-  fill <> s
-}
-
-pub fn pad_end(s: String, to: Int, with: String) -> Result(String, Nil) {
-  use fill <- result.map(pad_filler(s, to, with))
-  s <> fill
-}
-
-fn pad_filler(s: String, to: Int, with: String) -> Result(String, Nil) {
-  let needed = to - utf8.length(s)
+/// `needed` characters of `with` over and over, to go beside text of `size` bytes
+pub fn filler(
+  with: String,
+  needed: Int,
+  beside size: Int,
+) -> Result(String, Nil) {
   use <- bool.guard(needed <= 0 || with == "", Ok(""))
   let with_len = utf8.length(with)
   let copies = needed / with_len
   let tail = utf8.slice(with, 0, needed % with_len)
-  let bytes =
-    string.byte_size(s)
-    + copies
-    * string.byte_size(with)
-    + string.byte_size(tail)
+  let bytes = size + copies * string.byte_size(with) + string.byte_size(tail)
   case bytes > max_string_bytes {
     True -> Error(Nil)
     False -> Ok(utf8.repeat(with, copies) <> tail)

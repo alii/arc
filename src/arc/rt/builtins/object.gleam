@@ -9,6 +9,7 @@ import arc/rt/call as rt_call
 import arc/rt/elements
 import arc/rt/integrity.{type Integrity, Frozen, Sealed}
 import arc/rt/iteration.{Observable, Plain}
+import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
@@ -237,7 +238,7 @@ fn own_property_of(
 ) -> #(Option(Property), Agent) {
   case classify(target) {
     KHandle(h) -> rt_obj.get_own_property(st, h, key)
-    KStr(s) -> #(rt_obj.string_exotic_own_property(s, key), st)
+    KStr(_) -> #(rt_obj.string_exotic_own_property(target, key), st)
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
     _ -> #(None, st)
   }
@@ -506,22 +507,23 @@ fn get_own_prop_symbols(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
 
 fn get_own_prop_descriptors(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   let object_proto = st.realm.object.prototype
-  case classify(first_arg_or_undefined(args)) {
+  let target = first_arg_or_undefined(args)
+  case classify(target) {
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
     KHandle(h) -> {
       let #(keys, st) = rt_obj.own_keys(st, h)
       let #(result_h, st) = rt_obj.new_object(st, Some(object_proto))
       descriptors_from_keys(st, h, result_h, keys)
     }
-    KStr(s) -> {
+    KStr(_) -> {
       let keys =
-        list.append(string_index_object_keys(0, utf8.length(s)), [
+        list.append(string_index_object_keys(0, js_string.length(target)), [
           StringKey(names.length),
         ])
       let #(result_h, st) = rt_obj.new_object(st, Some(object_proto))
       let st =
         list.fold(keys, st, fn(st, k) {
-          case rt_obj.string_exotic_own_property(s, k) {
+          case rt_obj.string_exotic_own_property(target, k) {
             None -> st
             Some(prop) -> {
               let #(desc_v, st) = from_property_descriptor(st, prop)

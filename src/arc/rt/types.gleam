@@ -1735,7 +1735,8 @@ pub type ObjKind {
   WatchedObj
   ArrayObj(length: Int)
   ArgumentsObj(length: Int, mapped: Option(List(Handle)))
-  StringObj(value: String)
+  // the string itself, which keeps its index
+  StringObj(value: JsVal)
   NumberObj(value: JsNum)
   BooleanObj(value: Bool)
   BigIntObj(value: Int)
@@ -2210,6 +2211,8 @@ pub type EvalKind {
   ScriptEval
   /// like IndirectEval, for text that came from somewhere
   OriginEval(origin: UnitOrigin)
+  /// gives a function with these parameters, whose body is the text
+  FunctionBody(origin: UnitOrigin, parameters: List(String))
 }
 
 /// a tagged template in the source, which has one object of strings
