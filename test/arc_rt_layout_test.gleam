@@ -195,6 +195,16 @@ pub fn agent_test() {
   assert dict.get(st.store.meta.realms, st.realm.id) == Ok(st.realm)
 }
 
+pub fn watch_test() {
+  let watch = rt_gc.watch(types.Agent(..seeded(), next_id: 13, gc_at: 9000))
+  assert tag_of(watch) == tag("WATCH_TAG")
+  assert size_of(watch) == idx("WATCH_SIZE")
+  assert at(watch, "WATCH_NEXT_AT") == dyn(9000)
+  assert at(watch, "WATCH_GC_AT") == dyn(9000)
+  let watch = rt_gc.watch(types.Agent(..seeded(), next_id: 8000, gc_at: 8000))
+  assert at(watch, "WATCH_NEXT_AT") == dyn(8000 + rt_gc.nested_room)
+}
+
 pub fn store_test() {
   let base = rt_store.new(host_hooks.default())
   let desc =

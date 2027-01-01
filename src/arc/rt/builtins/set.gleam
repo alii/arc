@@ -5,6 +5,8 @@ import arc/rt/builtins/helpers.{first_arg_or_undefined}
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
+import arc/rt/elements
+import arc/rt/gc as rt_gc
 import arc/rt/iteration.{Observable, when_observable}
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
@@ -217,7 +219,8 @@ fn set_for_each(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use cb <- helpers.require_callable(st, cb, fn() {
     "Set.prototype.forEach callback is not a function"
   })
-  set_for_each_loop(st, set, 0, cb, this_arg, this)
+  let call = rt_call.prepare_call(st, cb, this_arg)
+  set_for_each_loop(st, set, 0, call, this, rt_gc.watch(st))
 }
 
 // the store is re-read each step so iteration stays live
@@ -225,16 +228,16 @@ fn set_for_each_loop(
   st: Agent,
   set: SetHandle,
   cursor: Int,
-  cb: JsVal,
-  this_arg: JsVal,
+  call: elements.Callback,
   set_this: JsVal,
+  watch: rt_gc.Watch,
 ) -> #(JsVal, Agent) {
-  let store = read_set_store(st, set)
-  case ordered_entries.next_from(store, cursor) {
+  case ordered_entries.next_from(read_set_store(st, set), cursor) {
     None -> #(mk_undefined(), st)
     Some(#(next_cursor, _key, val)) -> {
-      let #(_r, st) = rt_call.call(st, cb, this_arg, [val, val, set_this])
-      set_for_each_loop(st, set, next_cursor, cb, this_arg, set_this)
+      let #(_result, st) = call(st, [val, val, set_this])
+      let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
+      set_for_each_loop(st, set, next_cursor, call, set_this, watch)
     }
   }
 }

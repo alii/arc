@@ -469,8 +469,11 @@ pub fn began(st: Agent) -> Int {
   }
 }
 
+/// Whether a run that has made enough, or so much that is big, may collect. What
+/// is big lowers gc_at, so gc_at far below where the run began tells of that
 pub fn is_due_in_run(st: Agent, began: Int) -> Bool {
-  is_due(st) && st.next_id - began >= nested_room
+  is_due(st)
+  && { st.next_id - began >= nested_room || began - st.gc_at >= nested_room }
 }
 
 /// for the run that extra_roots are of
@@ -512,33 +515,61 @@ fn collect_run_minor(
 /// How a builtin that calls back again and again collects between two calls,
 /// for callbacks that each make too little to collect by themselves
 pub opaque type Watch {
-  Watch(began: Int, next_at: Int)
+  // seen is how many values were held at the last collection
+  Watch(began: Int, next_at: Int, gc_at: Int, seen: Int)
 }
 
 /// from before the first call
 pub fn watch(st: Agent) -> Watch {
-  Watch(began: st.next_id, next_at: int.max(st.gc_at, st.next_id + nested_room))
+  let next_at = int.max(st.gc_at, st.next_id + nested_room)
+  Watch(began: st.next_id, next_at:, gc_at: st.gc_at, seen: 0)
 }
 
-pub fn is_watch_due(st: Agent, watch: Watch) -> Bool {
-  st.next_id >= watch.next_at
-}
-
-/// `held` is all that the builtin got since the watch began and still wants.
-/// Only the first `recent` of it came after the last collection.
+/// Between two calls, collects if that is due. `held` is all that the builtin got
+/// since the watch began and still wants, the newest first, and `count` at least
+/// how many values it has held so far.
 /// It's then still due for what waits for the builtin
-pub fn collect_watched(
+@external(erlang, "arc_rt_gc_ffi", "between_calls")
+pub fn between_calls(
+  st: Agent,
+  watch: Watch,
+  held held: List(JsVal),
+  count count: Int,
+) -> #(Watch, Agent)
+
+/// for when the ids have got to where the watch is due, or gc_at isn't what it was.
+/// Called by name from arc_rt_gc_ffi
+pub fn between_calls_when_near(
   st: Agent,
   watch: Watch,
   held: List(JsVal),
-  recent: Int,
+  count: Int,
 ) -> #(Watch, Agent) {
-  let Watch(began:, next_at: _) = watch
+  // what is big lowers gc_at
+  let next_at = watch.next_at - int.max(0, watch.gc_at - st.gc_at)
+  let watch = Watch(..watch, next_at:, gc_at: st.gc_at)
+  case st.next_id < next_at {
+    True -> #(watch, st)
+    False -> collect_between(st, watch, held, count)
+  }
+}
+
+fn collect_between(
+  st: Agent,
+  watch: Watch,
+  held: List(JsVal),
+  count: Int,
+) -> #(Watch, Agent) {
+  let Watch(began:, seen:, ..) = watch
   let after = case is_run_major_due(st.store.meta, began) {
     True -> collect_run(st, handles(held), began)
-    False -> collect_run_minor(st, handles(list.take(held, recent)), began)
+    False ->
+      collect_run_minor(st, handles(list.take(held, count - seen)), began)
   }
-  #(Watch(began:, next_at: after.gc_at), Agent(..after, gc_at: st.gc_at))
+  #(
+    Watch(began:, next_at: after.gc_at, gc_at: st.gc_at, seen: count),
+    Agent(..after, gc_at: st.gc_at),
+  )
 }
 
 fn handles(held: List(JsVal)) -> List(Handle) {

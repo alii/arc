@@ -83,6 +83,18 @@ pub fn mk_int(n: Int) -> JsVal
 @external(erlang, "arc_rt_val_ffi", "mk_string")
 pub fn mk_string(s: String) -> JsVal
 
+/// the string that a property key is to a program
+pub fn mk_key(key: PropertyKey) -> JsVal {
+  case key {
+    key.Index(n) -> mk_digits(n)
+    _ -> mk_string(key.to_text(key))
+  }
+}
+
+// digits are ascii, which mk_string would have to look for
+@external(erlang, "erlang", "integer_to_binary")
+fn mk_digits(n: Int) -> JsVal
+
 /// for text just built with `<>`. That leaves room to append more, which a
 /// short string is smaller without
 @external(erlang, "arc_rt_val_ffi", "mk_built_string")
@@ -164,6 +176,8 @@ pub type BufferStorage {
     pieces: TreeArray(BufferBlock),
     byte_length: Int,
     max_byte_length: Option(Int),
+    // the block an element was last written to, or -1 - it if that is in pieces
+    written: Int,
   )
   Immutable(bytes: BitArray)
   Shared(block: SharedBlock, max_byte_length: Option(Int))
@@ -2120,8 +2134,9 @@ pub type JsOps {
     to_object: fn(Agent, JsVal) -> #(Handle, Agent),
     new_error: fn(Agent, ErrorKind, String) -> #(JsVal, Agent),
     eval_hook: fn(Agent, String, EvalKind) -> #(JsVal, Agent),
+    // these two are given the function's BytecodeFn
     call_bytecode: fn(Agent, Handle, ObjKind, JsVal, List(JsVal)) ->
-      #(Result(JsVal, JsVal), Agent),
+      #(JsVal, Agent),
     prepare_call: fn(Agent, Handle, ObjKind, JsVal) ->
       fn(Agent, List(JsVal)) -> #(JsVal, Agent),
     settle: fn(Agent, Handle) -> #(CallView, Agent),

@@ -13,6 +13,7 @@ import arc/rt/builtins/regexp.{
 }
 import arc/rt/builtins/replace.{type Replacer, Found}
 import arc/rt/call as rt_call
+import arc/rt/gc as rt_gc
 import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -240,7 +241,8 @@ pub fn symbol_replace(
           }
         }
       }
-      process_replace_results(st, results, s, replacer, 0, "")
+      let watch = rt_gc.watch(st)
+      process_replace_results(st, results, s, replacer, 0, "", watch)
     }
   }
 }
@@ -272,6 +274,7 @@ fn process_replace_results(
   replacer: Replacer,
   next_pos: Int,
   acc: String,
+  watch: rt_gc.Watch,
 ) -> #(JsVal, Agent) {
   case results {
     [] -> {
@@ -297,6 +300,8 @@ fn process_replace_results(
           Found(matched:, s:, position:, captures:, named_captures:),
           replacer,
         )
+      // the results were all there before the watch began
+      let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
       case position >= next_pos {
         True -> {
           let kept = js_string.substring(s, next_pos, position - next_pos)
@@ -305,9 +310,10 @@ fn process_replace_results(
             |> replace.added(acc, js_string.text(kept))
             |> replace.added(st, _, replacement)
           let next_pos = position + js_string.length(matched)
-          process_replace_results(st, rest, s, replacer, next_pos, acc)
+          process_replace_results(st, rest, s, replacer, next_pos, acc, watch)
         }
-        False -> process_replace_results(st, rest, s, replacer, next_pos, acc)
+        False ->
+          process_replace_results(st, rest, s, replacer, next_pos, acc, watch)
       }
     }
   }

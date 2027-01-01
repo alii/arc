@@ -252,8 +252,7 @@ pub fn bytecode_call_and_construct_use_js_ops_test() {
       ..st.store.ops,
       call_bytecode: fn(st, _callee, _kind, this, args) {
         let assert [a] = args
-        let #(sum, st) = rt_ops.add(st, this, a)
-        #(Ok(sum), st)
+        rt_ops.add(st, this, a)
       },
       prepare_call: fn(_st, _callee, _kind, _this) {
         panic as "prepare_call not under test"

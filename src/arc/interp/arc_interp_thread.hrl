@@ -311,10 +311,16 @@
 -define(CELLS(A), A#agent.cells).
 -define(SAFE(N), ((N) =< ?MAX_SAFE_INT andalso (N) >= -?MAX_SAFE_INT)).
 
-%% as arc@interp@safepoint has it
+%% as arc@rt@gc:is_due_in_run has it
+-define(DUE_IN_RUN(Id, Due, Began),
+        (Id >= Due andalso (Id - (Began) >= ?NESTED_ROOM orelse (Began) - Due >= ?NESTED_ROOM))).
+%% as arc@interp@frames:resettle has it
+-define(DUE_AFTER(Due, A),
+        (if A#agent.gc_at =:= Due -> Due;
+            true -> min(A#agent.gc_at, max(Due, A#agent.next_id))
+         end)).
 -define(MAY_COLLECT(A, F),
-        A#agent.next_id >= A#agent.gc_at,
-        A#agent.next_id - F#frame.began >= ?NESTED_ROOM).
+        ?DUE_IN_RUN(A#agent.next_id, A#agent.gc_at, F#frame.began)).
 
 -define(CALLEE_FRAME(ReturnTo, Depth),
         #frame{func = Template, unit_id = Unit, return_to = ReturnTo, began = Began,

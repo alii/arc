@@ -13,6 +13,7 @@ import arc/rt/builtins/json_revive.{
   type ParseRecord, ArrayRecord, ObjectRecord, PrimitiveRecord,
 }
 import arc/rt/builtins/realm_ops
+import arc/rt/gc as rt_gc
 import arc/rt/integrity
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -701,7 +702,7 @@ fn serialize_property(
       case rt_val.is_callable(st, to_json) {
         True ->
           json_callback.call_from(st, ctx.caller, to_json, val, [
-            mk_string(key.to_text(pk)),
+            types.mk_key(pk),
           ])
         False -> #(val, st)
       }
@@ -711,7 +712,7 @@ fn serialize_property(
   let #(val, st) = case ctx.replacer {
     ReplacerFn(rf) ->
       json_callback.call_from(st, ctx.caller, rf, mk_object(holder), [
-        mk_string(key.to_text(pk)),
+        types.mk_key(pk),
         val,
       ])
     NoReplacer | PropertyList(_) -> #(val, st)
@@ -802,7 +803,16 @@ fn serialize_object(
         NoReplacer | ReplacerFn(_) -> json_keys.enumerable(st, h)
       }
       let #(partial, st) =
-        serialize_members(st, ctx, stack, step_indent, h, keys, [])
+        serialize_members(
+          st,
+          ctx,
+          stack,
+          step_indent,
+          h,
+          keys,
+          [],
+          rt_gc.watch(st),
+        )
       #(finalize_brackets(partial, ctx.gap, step_indent, indent, "{", "}"), st)
     }
   }
@@ -816,11 +826,14 @@ fn serialize_members(
   h: Handle,
   keys: List(PropertyKey),
   acc: List(StringTree),
+  watch: rt_gc.Watch,
 ) -> #(List(StringTree), Agent) {
   case keys {
     [] -> #(acc, st)
     [k, ..rest] -> {
       let #(str_p, st) = serialize_property(st, ctx, stack, step_indent, k, h)
+      // the objects on the stack were all there before this one's turn came
+      let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
       case str_p {
         Some(tree) -> {
           let sep = case ctx.gap {
@@ -831,12 +844,19 @@ fn serialize_members(
             quote_tree(key.to_text(k))
             |> string_tree.append(sep)
             |> string_tree.append_tree(tree)
-          serialize_members(st, ctx, stack, step_indent, h, rest, [
-            member,
-            ..acc
-          ])
+          serialize_members(
+            st,
+            ctx,
+            stack,
+            step_indent,
+            h,
+            rest,
+            [member, ..acc],
+            watch,
+          )
         }
-        None -> serialize_members(st, ctx, stack, step_indent, h, rest, acc)
+        None ->
+          serialize_members(st, ctx, stack, step_indent, h, rest, acc, watch)
       }
     }
   }
@@ -857,7 +877,17 @@ fn serialize_array(
       let step_indent = indent <> ctx.gap
       let #(len, st) = rt_abstract_ops.length_of_array_like(st, mk_object(h))
       let #(partial, st) =
-        serialize_elements(st, ctx, stack, step_indent, h, 0, len, [])
+        serialize_elements(
+          st,
+          ctx,
+          stack,
+          step_indent,
+          h,
+          0,
+          len,
+          [],
+          rt_gc.watch(st),
+        )
       #(finalize_brackets(partial, ctx.gap, step_indent, indent, "[", "]"), st)
     }
   }
@@ -872,6 +902,7 @@ fn serialize_elements(
   i: Int,
   len: Int,
   acc: List(StringTree),
+  watch: rt_gc.Watch,
 ) -> #(List(StringTree), Agent) {
   case i >= len {
     True -> #(acc, st)
@@ -880,10 +911,18 @@ fn serialize_elements(
         serialize_property(st, ctx, stack, step_indent, key.index(i), h)
       let item =
         option.lazy_unwrap(str_p, fn() { string_tree.from_string("null") })
-      serialize_elements(st, ctx, stack, step_indent, h, i + 1, len, [
-        item,
-        ..acc
-      ])
+      let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
+      serialize_elements(
+        st,
+        ctx,
+        stack,
+        step_indent,
+        h,
+        i + 1,
+        len,
+        [item, ..acc],
+        watch,
+      )
     }
   }
 }
