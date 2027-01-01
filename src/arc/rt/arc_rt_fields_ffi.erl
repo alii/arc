@@ -18,6 +18,7 @@ of_props(Keys, Props) -> of_props(Keys, Props, []).
 
 of_props([K | Keys], Props, Found) ->
     case Props of
+        #{?KEY_ID(K) := [V | _]} -> of_props(Keys, Props, [{?SOME, V} | Found]);
         #{?KEY_ID(K) := {Text, V, _}} when ?IS_TEXT_OF(Text, K) ->
             of_props(Keys, Props, [{?SOME, V} | Found]);
         #{?KEY_ID(K) := _} -> ?NONE;
