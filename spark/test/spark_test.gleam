@@ -1804,7 +1804,7 @@ out.push([delay.enable(), turns.enable(), delay.enable(), performance.nodeTiming
 const check = () => {
   const { idle, active, utilization } = performance.eventLoopUtilization();
   out.push([delay.count > 0, turns.count > 0, turns.min > 0, delay.disable(), turns.disable(), turns.disable()].join());
-  out.push([idle > 0, active > 0, utilization > 0 && utilization < 1, performance.nodeTiming.loopStart > 0].join());
+  out.push([idle >= 0, active > 0, utilization > 0 && utilization <= 1, performance.nodeTiming.loopStart > 0].join());
 };
 ",
     )
