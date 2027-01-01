@@ -102,9 +102,9 @@ pub opaque type Compiled(host) {
   Compiled(
     engine: Engine(host),
     bootstrap: JsVal,
-    // keyed by source text. A builtin with any other source compiles on first
-    // use
-    factories: Dict(String, JsVal),
+    // keyed by what gives the source. A builtin with any other source compiles
+    // on first use
+    factories: Dict(fn() -> String, JsVal),
   )
 }
 
@@ -211,7 +211,7 @@ pub fn compile(eng: Engine(host)) -> Result(Compiled(host), StartError) {
   use compiled, source <- list.try_fold(shipped_sources, compiled)
   use #(factory, eng) <- result.map(compile_function(
     compiled.engine,
-    "(function (exports, require, module, native) {\n" <> source <> "\n})",
+    "(function (exports, require, module, native) {\n" <> source() <> "\n})",
   ))
   Compiled(
     ..compiled,
@@ -221,7 +221,7 @@ pub fn compile(eng: Engine(host)) -> Result(Compiled(host), StartError) {
 }
 
 fn compile_bootstrap(eng: Engine(host)) -> Result(Compiled(host), StartError) {
-  use #(bootstrap, eng) <- result.map(compile_function(eng, js.bootstrap))
+  use #(bootstrap, eng) <- result.map(compile_function(eng, js.bootstrap()))
   Compiled(engine: eng, bootstrap:, factories: dict.new())
 }
 
@@ -475,11 +475,13 @@ fn register(
   rt: Runtime(host),
   builtin: Builtin(host),
   io: Io,
-  factories: Dict(String, JsVal),
+  factories: Dict(fn() -> String, JsVal),
   hidden hidden: Bool,
 ) -> Result(Runtime(host), StartError) {
-  let factory =
-    dict.get(factories, builtin.source) |> result.unwrap(mk_undefined())
+  let #(source, factory) = case dict.get(factories, builtin.source) {
+    Ok(factory) -> #(mk_undefined(), factory)
+    Error(Nil) -> #(mk_string(builtin.source()), mk_undefined())
+  }
   let #(args, eng) =
     engine.with_context(rt.engine, fn(ctx) {
       let #(natives, ctx) =
@@ -501,7 +503,7 @@ fn register(
       #(
         [
           mk_string(builtin.specifier),
-          mk_string(builtin.source),
+          source,
           natives,
           dependencies,
           mk_bool(hidden),

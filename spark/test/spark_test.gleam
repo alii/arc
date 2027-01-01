@@ -1133,7 +1133,7 @@ fn script_builtin(
 ) -> Builtin(Nil) {
   Builtin(
     specifier:,
-    source:,
+    source: fn() { source },
     natives: fn(_io) { [] },
     dependencies:,
     optional: [],

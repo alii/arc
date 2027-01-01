@@ -1,6 +1,7 @@
 //// generated from js/*.js by `gleam run -m embed_js`; edit those instead
 
-pub const bootstrap = "(function () {
+pub fn bootstrap() -> String {
+  "(function () {
   \"use strict\";
 
   const compile = Function;
@@ -48,7 +49,8 @@ pub const bootstrap = "(function () {
 
   registry.set(\"spark:loop\", { hidden: true, module: { exports: loop } });
 
-  // factory is the compiled source, if the embedder compiled it ahead of time
+  // factory is the compiled source, if the embedder compiled it ahead of time.
+  // Then there is no source
   function register(specifier, source, native, dependencies, hidden, factory) {
     registry.set(specifier, {
       source,
@@ -257,8 +259,10 @@ pub const bootstrap = "(function () {
   };
 })
 "
+}
 
-pub const errors = "\"use strict\";
+pub fn errors() -> String {
+  "\"use strict\";
 
 let realInspect;
 
@@ -673,8 +677,10 @@ module.exports = {
   validateString,
 };
 "
+}
 
-pub const internal = "\"use strict\";
+pub fn internal() -> String {
+  "\"use strict\";
 
 // node's own internals, which the rest of its library is written against:
 // errors, validators, util, inspect and a few small ones. Other ports reach
@@ -9500,8 +9506,10 @@ module.exports = {
   process: processForFiles,
 };
 "
+}
 
-pub const async_hooks = "\"use strict\";
+pub fn async_hooks() -> String {
+  "\"use strict\";
 
 const { getContext, setContext } = native;
 
@@ -9686,8 +9694,10 @@ module.exports = {
   asyncWrapProviders: Object.freeze({ __proto__: null }),
 };
 "
+}
 
-pub const timers = "\"use strict\";
+pub fn timers() -> String {
+  "\"use strict\";
 
 // node's lib/timers.js, lib/timers/promises.js and lib/internal/timers.js. The
 // embedder's loop does the waiting, and runs one callback per step
@@ -11086,11 +11096,15 @@ function startTurn() {
 
 module.exports = load(\"timers\");
 "
+}
 
-pub const timers_promises = "module.exports = require(\"node:timers\").promises;
+pub fn timers_promises() -> String {
+  "module.exports = require(\"node:timers\").promises;
 "
+}
 
-pub const fs = "\"use strict\";
+pub fn fs() -> String {
+  "\"use strict\";
 
 // node's lib/fs.js and the files it's made of, over `binding` below, which
 // answers what these ask of node's native side
@@ -23639,8 +23653,10 @@ const load = internal.port(require, {
 
 module.exports = load(\"fs\");
 "
+}
 
-pub const process = "\"use strict\";
+pub fn process() -> String {
+  "\"use strict\";
 
 // node's process object. Its methods come from node's own
 // lib/internal/process files, over the natives here
@@ -25312,8 +25328,10 @@ if (
   process.on(\"warning\", (warning) => load(\"internal/process/warning\").onWarning(warning));
 }
 "
+}
 
-pub const os = "\"use strict\";
+pub fn os() -> String {
+  "\"use strict\";
 
 const given = native.facts();
 
@@ -25700,8 +25718,10 @@ Object.defineProperties(module.exports, {
   },
 });
 "
+}
 
-pub const encoding = "\"use strict\";
+pub fn encoding() -> String {
+  "\"use strict\";
 
 const {
   typeError,
@@ -25932,8 +25952,10 @@ class TextDecoder {
 
 module.exports = { TextEncoder, TextDecoder };
 "
+}
 
-pub const perf_hooks = "\"use strict\";
+pub fn perf_hooks() -> String {
+  "\"use strict\";
 
 const {
   error,
@@ -26350,13 +26372,17 @@ module.exports = {
   PerformanceMeasure,
 };
 "
+}
 
-pub const fs_promises = "\"use strict\";
+pub fn fs_promises() -> String {
+  "\"use strict\";
 
 module.exports = require(\"node:fs\").promises;
 "
+}
 
-pub const global = "\"use strict\";
+pub fn global() -> String {
+  "\"use strict\";
 
 const { validateFunction } = require(\"spark:errors\");
 
@@ -26367,8 +26393,10 @@ function queueMicrotask(callback) {
 
 module.exports = { global: globalThis, queueMicrotask };
 "
+}
 
-pub const domexception = "\"use strict\";
+pub fn domexception() -> String {
+  "\"use strict\";
 
 const internals = new WeakMap();
 const nameToCode = new Map();
@@ -26549,8 +26577,10 @@ Object.defineProperties(QuotaExceededError.prototype, {
 
 module.exports = { DOMException, QuotaExceededError };
 "
+}
 
-pub const dom_events = "\"use strict\";
+pub fn dom_events() -> String {
+  "\"use strict\";
 
 // the dom's events: node's lib/internal/event_target.js and
 // lib/internal/abort_controller.js, and a MessageEvent, which node gets from
@@ -28280,8 +28310,10 @@ module.exports = {
   internals: load(\"internal/event_target\"),
 };
 "
+}
 
-pub const buffer = "\"use strict\";
+pub fn buffer() -> String {
+  "\"use strict\";
 
 // node's lib/buffer.js. Two things differ on purpose: small buffers are not
 // carved out of a shared pool, so each has its own memory (byteOffset 0), and
@@ -30770,8 +30802,10 @@ Object.defineProperties(module.exports, {
   },
 });
 "
+}
 
-pub const path = "\"use strict\";
+pub fn path() -> String {
+  "\"use strict\";
 
 // node's lib/path.js. matchesGlob is not here yet
 
@@ -32029,18 +32063,24 @@ posix._makeLong = posix.toNamespacedPath;
 
 module.exports = isWindows ? win32 : posix;
 "
+}
 
-pub const path_posix = "\"use strict\";
+pub fn path_posix() -> String {
+  "\"use strict\";
 
 module.exports = require(\"node:path\").posix;
 "
+}
 
-pub const path_win32 = "\"use strict\";
+pub fn path_win32() -> String {
+  "\"use strict\";
 
 module.exports = require(\"node:path\").win32;
 "
+}
 
-pub const net = "\"use strict\";
+pub fn net() -> String {
+  "\"use strict\";
 
 // node's net over the sockets of spark:handles, and by hand: isIP and friends,
 // SocketAddress and BlockList. Addresses are parsed and printed as libuv's
@@ -35902,8 +35942,10 @@ const load = internal.port(require, {
 
 module.exports = load(\"net\");
 "
+}
 
-pub const querystring_internal = "\"use strict\";
+pub fn querystring_internal() -> String {
+  "\"use strict\";
 
 // node's lib/internal/querystring.js, with one addition. A character beyond
 // U+FFFF arrives here as one code point, not as a surrogate pair
@@ -36013,8 +36055,10 @@ function encodeStr(str, noEscapeTable, hexTable) {
 
 module.exports = { encodeStr, hexTable, isHexTable };
 "
+}
 
-pub const querystring = "\"use strict\";
+pub fn querystring() -> String {
+  "\"use strict\";
 
 // node's lib/querystring.js
 
@@ -36485,8 +36529,10 @@ function decodeStr(s, decoder) {
   }
 }
 "
+}
 
-pub const url = "\"use strict\";
+pub fn url() -> String {
+  "\"use strict\";
 
 // node's lib/internal/url.js and lib/url.js over a native parser. We don't
 // have URLPattern, URL.createObjectURL or URL.revokeObjectURL, and url.parse
@@ -38955,8 +39001,10 @@ module.exports = {
   urlToHttpOptions,
 };
 "
+}
 
-pub const events = "\"use strict\";
+pub fn events() -> String {
+  "\"use strict\";
 
 // node's lib/events.js with the three internal files it pulls in. The `shims`
 // below answer what it asks of the rest of node
@@ -40198,8 +40246,10 @@ function load(name) {
 
 module.exports = load(\"events\");
 "
+}
 
-pub const string_decoder = "\"use strict\";
+pub fn string_decoder() -> String {
+  "\"use strict\";
 
 // node's lib/string_decoder.js. Node leaves the decoding to c++, so we write it
 // out below, following src/string_decoder.cc
@@ -40562,8 +40612,10 @@ function load(name) {
 
 module.exports = load(\"string_decoder\");
 "
+}
 
-pub const util = "\"use strict\";
+pub fn util() -> String {
+  "\"use strict\";
 
 // node's lib/util.js and the files only it uses, for deep equality, parseArgs,
 // MIMEType, debounce, throttle and diff. inspect, format, the type checks,
@@ -43916,8 +43968,10 @@ function load(name) {
 
 module.exports = load(\"util\");
 "
+}
 
-pub const stream = "\"use strict\";
+pub fn stream() -> String {
+  "\"use strict\";
 
 // node's lib/stream.js and lib/internal/streams/*, which give Readable,
 // Writable, Duplex, Transform, PassThrough, pipeline, finished, compose and
@@ -50760,13 +50814,17 @@ function load(name) {
 
 module.exports = load(\"stream\");
 "
+}
 
-pub const stream_promises = "\"use strict\";
+pub fn stream_promises() -> String {
+  "\"use strict\";
 
 module.exports = require(\"node:stream\").promises;
 "
+}
 
-pub const stream_consumers = "\"use strict\";
+pub fn stream_consumers() -> String {
+  "\"use strict\";
 
 // the stream module holds this file, so we load it to make the file findable
 require(\"node:stream\");
@@ -50781,8 +50839,10 @@ module.exports = {
   },
 };
 "
+}
 
-pub const structured_clone = "\"use strict\";
+pub fn structured_clone() -> String {
+  "\"use strict\";
 
 // the html structured clone algorithm, behaving as node's global
 // structuredClone does. It makes a deep copy that keeps shared and circular
@@ -51180,8 +51240,10 @@ function structuredClone(value, options) {
 
 module.exports = { structuredClone, clone, movers };
 "
+}
 
-pub const zlib = "\"use strict\";
+pub fn zlib() -> String {
+  "\"use strict\";
 
 // node's lib/zlib.js. The handles it drives are c++ in node, so we write them
 // out below over natives that keep nothing between calls
@@ -52662,13 +52724,17 @@ function load(name) {
 
 module.exports = load(\"zlib\");
 "
+}
 
-pub const util_types = "\"use strict\";
+pub fn util_types() -> String {
+  "\"use strict\";
 
 module.exports = require(\"node:util\").types;
 "
+}
 
-pub const tty = "\"use strict\";
+pub fn tty() -> String {
+  "\"use strict\";
 
 // node's tty, over the terminals of spark:handles
 
@@ -52845,8 +52911,10 @@ const load = internal.port(require, {
 
 module.exports = load(\"tty\");
 "
+}
 
-pub const tls = "\"use strict\";
+pub fn tls() -> String {
+  "\"use strict\";
 
 const { codes, invalidArgValue, validateString } = require(\"spark:errors\");
 
@@ -52898,8 +52966,10 @@ module.exports = {
   connect: missing(\"connect\"),
 };
 "
+}
 
-pub const web_streams = "\"use strict\";
+pub fn web_streams() -> String {
+  "\"use strict\";
 
 // node's web streams, from lib/stream/web.js, lib/internal/webstreams/* and
 // the webidl helpers they use
@@ -60678,8 +60748,10 @@ function load(name) {
 
 module.exports = load(\"stream/web\");
 "
+}
 
-pub const blob = "\"use strict\";
+pub fn blob() -> String {
+  "\"use strict\";
 
 // node's Blob and File, from lib/internal/blob.js and lib/internal/file.js.
 // Node keeps their bytes in a c++ store, which we write out below
@@ -61572,8 +61644,10 @@ function load(name) {
 
 module.exports = load(\"blob\");
 "
+}
 
-pub const fetch = "\"use strict\";
+pub fn fetch() -> String {
+  "\"use strict\";
 
 // fetch, Headers, Request and Response, written to the fetch standard with
 // errors worded the way node words them. The embedder does the networking. We
@@ -63219,8 +63293,10 @@ function fetch(input, init = undefined) {
 
 module.exports = { fetch, Headers, Request, Response, FormData };
 "
+}
 
-pub const crypto = "\"use strict\";
+pub fn crypto() -> String {
+  "\"use strict\";
 
 // node's digests and random bytes, from lib/internal/crypto/hash.js, random.js
 // and util.js. The handles they drive are c++ in node, so we write them out below
@@ -65966,8 +66042,10 @@ function load(name) {
 
 module.exports = load(\"crypto\");
 "
+}
 
-pub const assertion = "\"use strict\";
+pub fn assertion() -> String {
+  "\"use strict\";
 
 // node's lib/assert.js and the files only it uses
 
@@ -67241,13 +67319,17 @@ const load = internal.port(require, {
 
 module.exports = load(\"assert\");
 "
+}
 
-pub const assertion_strict = "\"use strict\";
+pub fn assertion_strict() -> String {
+  "\"use strict\";
 
 module.exports = require(\"node:assert\").strict;
 "
+}
 
-pub const console = "\"use strict\";
+pub fn console() -> String {
+  "\"use strict\";
 
 // node's lib/console.js and the files it's made of
 
@@ -68086,8 +68168,10 @@ const load = internal.port(require, {
 module.exports = load(\"console\");
 load(\"internal/console/constructor\").initializeGlobalConsole(module.exports);
 "
+}
 
-pub const diagnostics_channel = "\"use strict\";
+pub fn diagnostics_channel() -> String {
+  "\"use strict\";
 
 // node's lib/diagnostics_channel.js
 
@@ -68797,8 +68881,10 @@ const load = internal.port(require, {
 
 module.exports = load(\"diagnostics_channel\");
 "
+}
 
-pub const module = "\"use strict\";
+pub fn module() -> String {
+  "\"use strict\";
 
 // node's own commonjs loader, lib/internal/modules/cjs/loader.js, and the
 // files it's made of. The bindings below read package.json files and compile
@@ -73480,13 +73566,17 @@ Module.stripTypeScriptTypes = function stripTypeScriptTypes() {
 
 module.exports = Module;
 "
+}
 
-pub const dns_promises = "\"use strict\";
+pub fn dns_promises() -> String {
+  "\"use strict\";
 
 module.exports = require(\"node:dns\").promises;
 "
+}
 
-pub const dns = "\"use strict\";
+pub fn dns() -> String {
+  "\"use strict\";
 
 // node's dns. The operating system looks names up for `lookup`; nothing asks a
 // name server directly yet, so the resolve functions all fail
@@ -74707,8 +74797,10 @@ const load = internal.port(require, {
 load(\"internal/dns/utils\").initializeDns();
 module.exports = load(\"dns\");
 "
+}
 
-pub const dns_packets = "\"use strict\";
+pub fn dns_packets() -> String {
+  "\"use strict\";
 
 // the questions put to name servers and what they answer, laid out as rfc 1035
 // has it
@@ -74911,8 +75003,10 @@ function answer(bytes) {
 
 module.exports = { question, answer };
 "
+}
 
-pub const dgram = "\"use strict\";
+pub fn dgram() -> String {
+  "\"use strict\";
 
 // node's dgram, over the datagram sockets of spark:handles
 
@@ -76102,8 +76196,10 @@ const load = internal.port(require, {
 
 module.exports = load(\"dgram\");
 "
+}
 
-pub const constants = "\"use strict\";
+pub fn constants() -> String {
+  "\"use strict\";
 
 // node's lib/constants.js, every kind of constant in one object
 
@@ -76119,14 +76215,20 @@ module.exports = Object.freeze({
   ...crypto,
 });
 "
+}
 
-pub const sys = "module.exports = require(\"node:util\");
+pub fn sys() -> String {
+  "module.exports = require(\"node:util\");
 "
+}
 
-pub const readline_promises = "module.exports = require(\"node:readline\").promises;
+pub fn readline_promises() -> String {
+  "module.exports = require(\"node:readline\").promises;
 "
+}
 
-pub const readline = "\"use strict\";
+pub fn readline() -> String {
+  "\"use strict\";
 
 // node's lib/readline.js and lib/internal/readline
 
@@ -79254,8 +79356,10 @@ const load = internal.port(require, {
 
 module.exports = load(\"readline\");
 "
+}
 
-pub const punycode = "\"use strict\";
+pub fn punycode() -> String {
+  "\"use strict\";
 
 // node's lib/punycode.js
 
@@ -79566,8 +79670,10 @@ const load = internal.port(require, {
 
 module.exports = load(\"punycode\");
 "
+}
 
-pub const domain = "\"use strict\";
+pub fn domain() -> String {
+  "\"use strict\";
 
 // node's lib/domain.js
 
@@ -80010,8 +80116,10 @@ const load = internal.port(require, {
 
 module.exports = load(\"domain\");
 "
+}
 
-pub const cluster = "\"use strict\";
+pub fn cluster() -> String {
+  "\"use strict\";
 
 // node's lib/cluster.js
 
@@ -80970,8 +81078,10 @@ const load = internal.port(require, {
 const isChild = \"NODE_UNIQUE_ID\" in require(\"node:process\").env;
 module.exports = load(`internal/cluster/${isChild ? \"child\" : \"primary\"}`);
 "
+}
 
-pub const child_process = "\"use strict\";
+pub fn child_process() -> String {
+  "\"use strict\";
 
 // node's child_process, over the processes and pipes of spark:handles
 
@@ -83195,8 +83305,10 @@ module.exports = load(\"child_process\");
 
 const { _forkChild } = module.exports;
 "
+}
 
-pub const handles = "\"use strict\";
+pub fn handles() -> String {
+  "\"use strict\";
 
 // the sockets, pipes and processes that node's files expect from its native
 // side, under the names node gives them. Everything here answers in a turn of
@@ -84569,8 +84681,10 @@ const noAdvanced = () => {
 };
 internal.addBinding(\"ipc_serdes\", () => ({ serialize: noAdvanced, deserialize: noAdvanced }));
 "
+}
 
-pub const worker_threads = "\"use strict\";
+pub fn worker_threads() -> String {
+  "\"use strict\";
 
 // node's lib/worker_threads.js. Its ports and channels are node's own
 // lib/internal/worker/io.js over the queues below. There's only this one
@@ -85438,3 +85552,4 @@ module.exports = {
   getEnvironmentData,
 };
 "
+}

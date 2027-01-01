@@ -46,7 +46,8 @@
 
   registry.set("spark:loop", { hidden: true, module: { exports: loop } });
 
-  // factory is the compiled source, if the embedder compiled it ahead of time
+  // factory is the compiled source, if the embedder compiled it ahead of time.
+  // Then there is no source
   function register(specifier, source, native, dependencies, hidden, factory) {
     registry.set(specifier, {
       source,
