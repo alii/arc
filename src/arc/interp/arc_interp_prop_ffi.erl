@@ -564,16 +564,12 @@ put_elem(St, {?HANDLE_TAG, Id}, Idx, V)
                                    St, Cells, Proto, Idx) of
                         false -> miss;
                         Free ->
-                            case elem_write_grow(Elems, Idx, V) of
-                                miss -> miss;
-                                NewE ->
-                                    NewCell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Idx + 1},
-                                               Proto, Props, Sym, NewE, true},
-                                    St1 = setelement(?AGENT_CELLS,
-                                                     arc_rt_obj_ffi:remembering(Free, St),
-                                                     arc_rt_arena_ffi:set(Id, NewCell, Cells)),
-                                    ?GROWN(St1, Idx, Idx + 1)
-                            end
+                            NewCell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Idx + 1}, Proto, Props,
+                                       Sym, elem_write_grow(Elems, Idx, V), true},
+                            St1 = setelement(?AGENT_CELLS,
+                                             arc_rt_obj_ffi:remembering(Free, St),
+                                             arc_rt_arena_ffi:set(Id, NewCell, Cells)),
+                            ?GROWN(St1, Idx, Idx + 1)
                     end;
                 true -> miss
             end;
@@ -621,13 +617,9 @@ fill_hole(St, Cells, Id, Cell, Proto, Elems, Idx, V) ->
     case arc_rt_obj_ffi:chain_takes_index_write(St, Cells, Proto, Idx) of
         false -> miss;
         Free ->
-            case elem_write_grow(Elems, Idx, V) of
-                miss -> miss;
-                NewE ->
-                    setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
-                               arc_rt_arena_ffi:set(
-                                 Id, setelement(?SOBJECT_ELEMENTS, Cell, NewE), Cells))
-            end
+            NewCell = setelement(?SOBJECT_ELEMENTS, Cell, elem_write_grow(Elems, Idx, V)),
+            setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
+                       arc_rt_arena_ffi:set(Id, NewCell, Cells))
     end.
 
 length_writable(#{?KEY_ID(?LENGTH_KEY) := {_, Prop}})

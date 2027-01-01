@@ -3,8 +3,9 @@
 %% trie invariant: every leaf below size except the hot one is in the trie
 -module(arc_tree_array_ffi).
 -compile({no_auto_import, [size/1]}).
--export([new/0, from_list/1, trie_from_list/1, repeated/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
-         reset/2, sparse_fold/3, to_list/1, dense_list/2, append_list/2,
+-compile({inline, [in_map/2]}).
+-export([new/0, from_list/1, from_map/2, trie_from_list/1, repeated/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
+         reset/2, holds/2, sparse_fold/3, to_list/1, dense_list/2, append_list/2,
          range_list/3, drop_first/3, moved/2, prepend/3, splice/5]).
 
 %% how many empty slots to leave in front of N values, for the next to go in
@@ -27,6 +28,26 @@ from_list(L) ->
     case length(L) of
         N when N =< ?FLAT_MAX -> list_to_tuple(L);
         N -> build(L, N)
+    end.
+
+%% for a map of indices with Size - 1 as the highest
+from_map(M, Size) when Size =< ?FLAT_MAX ->
+    list_to_tuple([in_map(I, M) || I <- lists:seq(0, Size - 1)]);
+from_map(M, Size) -> build_leaves(leaves_from_map(0, Size, M), Size).
+
+leaves_from_map(I, Size, M) when I < Size ->
+    Leaf = {in_map(I, M), in_map(I + 1, M), in_map(I + 2, M), in_map(I + 3, M),
+            in_map(I + 4, M), in_map(I + 5, M), in_map(I + 6, M), in_map(I + 7, M),
+            in_map(I + 8, M), in_map(I + 9, M), in_map(I + 10, M), in_map(I + 11, M),
+            in_map(I + 12, M), in_map(I + 13, M), in_map(I + 14, M), in_map(I + 15, M)},
+    Shared = case Leaf of ?EMPTY -> ?EMPTY; _ -> Leaf end,
+    [Shared | leaves_from_map(I + ?FANOUT, Size, M)];
+leaves_from_map(_, _, _) -> [].
+
+in_map(I, M) ->
+    case M of
+        #{I := V} -> V;
+        _ -> ?HOLE
     end.
 
 %% for a list whose slots are written far more often than it is read whole
@@ -139,11 +160,34 @@ indexed([], _) -> [].
 
 promote(T) -> build(tuple_to_list(T), tuple_size(T)).
 
-%% adds the missing leaves between the old size and the new hot one
+%% adds the missing leaves between the old size and the new hot one. They are all the
+%% same tuple, and so are the nodes with nothing below them
 fill(L, To, S, N) when L < To ->
-    {S1, N1} = put_leaf(L bsl ?LEVEL_BITS, ?EMPTY, S, N),
-    fill(L + 1, To, S1, N1);
+    {Bits, Empty} = empty_subtree(L, To - L, 0, ?EMPTY),
+    {S1, N1} = put_subtree(L bsl ?LEVEL_BITS, Empty, Bits, S, N),
+    fill(L + (1 bsl Bits), To, S1, N1);
 fill(_, _, S, N) -> {S, N}.
+
+%% the largest that can begin at leaf L and has no more than Left leaves
+empty_subtree(L, Left, Bits, Empty) ->
+    Leaves = 1 bsl (Bits + ?LEVEL_BITS),
+    case L band (Leaves - 1) of
+        0 when Left >= Leaves ->
+            empty_subtree(L, Left, Bits + ?LEVEL_BITS, erlang:make_tuple(?FANOUT, Empty));
+        _ -> {Bits, Empty}
+    end.
+
+%% one whose own slots take Bits bits more than a leaf's, in place of what is there
+put_subtree(I, T, Bits, S, N) when S > Bits, I bsr S < ?FANOUT ->
+    {S, put_subtree_walk(I, T, Bits, S, N)};
+put_subtree(I, T, Bits, S, N) ->
+    put_subtree(I, T, Bits, S + ?LEVEL_BITS, setelement(1, ?EMPTY, N)).
+
+put_subtree_walk(_, T, S, S, _) -> T;
+put_subtree_walk(I, T, Bits, S, N) ->
+    Ix = ((I bsr S) band ?MASK) + 1,
+    Node = if is_tuple(N) -> N; true -> ?EMPTY end,
+    setelement(Ix, Node, put_subtree_walk(I, T, Bits, S - ?LEVEL_BITS, element(Ix, Node))).
 
 put_leaf(I, L, 0, _) when I < ?FANOUT -> {0, L};
 put_leaf(I, L, 4, N) when I bsr 4 < ?FANOUT ->
@@ -215,6 +259,25 @@ prune(I, S, N) ->
 settle({?VEC_TAG, Size, S, N, HotIx, Hot}) ->
     {S1, N1} = put_leaf(HotIx bsl ?LEVEL_BITS, Hot, S, N),
     {?VEC_TAG, Size, S1, N1, HotIx, Hot}.
+
+%% whether at least Least slots hold a value
+holds({?VEC_TAG, _, _, _, _, _} = A, Least) ->
+    {?VEC_TAG, _, S, N, _, _} = settle(A),
+    lacking(N, S, Least) =< 0;
+holds(A, Least) -> lacking(A, 0, Least) =< 0.
+
+lacking(_, _, Least) when Least =< 0 -> Least;
+lacking(N, _, Least) when not is_tuple(N); N =:= ?EMPTY -> Least;
+lacking(N, S, Least) -> lacking(N, S, Least, tuple_size(N)).
+
+lacking(_, _, Least, Ix) when Ix =:= 0; Least =< 0 -> Least;
+lacking(N, 0, Least, Ix) ->
+    case element(Ix, N) of
+        ?HOLE -> lacking(N, 0, Least, Ix - 1);
+        _ -> lacking(N, 0, Least - 1, Ix - 1)
+    end;
+lacking(N, S, Least, Ix) ->
+    lacking(N, S, lacking(element(Ix, N), S - ?LEVEL_BITS, Least), Ix - 1).
 
 sparse_fold(F, Acc, {?VEC_TAG, _, _, _, _, _} = V) ->
     {?VEC_TAG, Size, S, N, _, _} = settle(V),

@@ -6,11 +6,8 @@ import gleam/string
 // cap for methods that materialise o(length) data
 pub const max_iteration = 10_000_000
 
-// past this index arrays go sparse
+// past this index an array with a gap before it goes sparse
 pub const max_dense_index = 10_000_000
-
-// max hole run before dense promotes to sparse
-pub const max_gap = 1024
 
 // arraybuffer byte length cap, 2^31 - 1
 pub const max_buffer_byte_length = 2_147_483_647

@@ -417,7 +417,7 @@
 -define(MAX_SHAPE_SLOTS, 64).
 %% limits.shapes_to_spare
 -define(SHAPES_TO_SPARE, 4096).
-%% dense promotion policy, mirrors rt/elements
+%% an index up to here, or this far past the end, needs no map to hold it
 -define(MAX_GAP, 1024).
 -define(MAX_DENSE_INDEX, 10000000).
 
@@ -482,27 +482,16 @@
              _ -> ?ELEMS_HOLE
          end)).
 
-%% append at idx while the dense gap policy allows it, else miss
+%% a value where there was none
 -define(ELEM_WRITE_GROW(Els, Idx, V),
         (case Els of
              {?ELEMS_DENSE, GrowVec} ->
-                 case Idx - arc_tree_array_ffi:size(GrowVec) =< ?MAX_GAP
+                 case Idx =< arc_tree_array_ffi:size(GrowVec)
                       andalso Idx < ?MAX_DENSE_INDEX of
                      true -> {?ELEMS_DENSE, arc_tree_array_ffi:set(Idx, V, GrowVec)};
-                     false -> miss
+                     false -> arc_rt_elements_ffi:set(Els, Idx, V)
                  end;
-             {?ELEMS_SPARSE, GrowMap} -> {?ELEMS_SPARSE, GrowMap#{Idx => V}};
-             {?ELEMS_SHIFTED, GrowOff, GrowVec} ->
-                 case GrowOff + (Idx) - arc_tree_array_ffi:size(GrowVec) =< ?MAX_GAP
-                      andalso Idx < ?MAX_DENSE_INDEX of
-                     true ->
-                         {?ELEMS_SHIFTED, GrowOff,
-                          arc_tree_array_ffi:set(GrowOff + (Idx), V, GrowVec)};
-                     false -> miss
-                 end;
-             ?ELEMS_NONE when Idx =< ?MAX_GAP ->
-                 {?ELEMS_DENSE, arc_tree_array_ffi:set(Idx, V, {})};
-             _ -> miss
+             _ -> arc_rt_elements_ffi:set(Els, Idx, V)
          end)).
 
 %% what a shape files the transition for adding K under
