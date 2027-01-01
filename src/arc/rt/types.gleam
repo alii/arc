@@ -1684,7 +1684,15 @@ pub type ObjKind {
     unit: Unit,
     birth: FnBirth,
   )
-  NativeFn(token: NativeToken, name: String, length: Int, constructible: Bool)
+  // one that can't construct starts with no props: length and name turn into them
+  // the first time something needs them there
+  NativeFn(
+    token: NativeToken,
+    name: String,
+    length: Int,
+    constructible: Bool,
+    birth: FnBirth,
+  )
   // length and the target's name are fixed when bound; they turn into props
   // the first time something needs them there
   BoundFn(

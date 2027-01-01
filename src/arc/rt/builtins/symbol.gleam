@@ -78,6 +78,7 @@ pub fn init(
           name: "Symbol",
           length: 0,
           constructible: True,
+          birth: types.BirthSettled,
         ),
         Some(fn_proto),
         ctor_props,

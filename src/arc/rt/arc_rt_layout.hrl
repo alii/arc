@@ -91,6 +91,7 @@
 -define(REALMSHARED_CONSTRUCTOR_BIRTH, 6).
 -define(REALMSHARED_ARRAY_VALUES, 7).
 -define(REALMSHARED_THROW_TYPE_ERROR, 8).
+-define(REALMSHARED_PROMISE_PROTO, 9).
 -define(REALM_SHARES(Field, Realm), element(Field, element(?REALM_SHARED, Realm))).
 -define(BUILTINPAIR_TAG, builtin_pair).
 -define(BUILTINPAIR_PROTOTYPE, 2).
@@ -364,7 +365,8 @@
 -define(NATIVEFN_NAME, 3).
 -define(NATIVEFN_LENGTH, 4).
 -define(NATIVEFN_CONSTRUCTIBLE, 5).
--define(NATIVEFN_SIZE, 5).
+-define(NATIVEFN_BIRTH, 6).
+-define(NATIVEFN_SIZE, 6).
 
 -define(BOUNDFN_TAG, bound_fn).
 -define(BOUNDFN_BIRTH, 7).
@@ -402,6 +404,9 @@
 -define(FULFILLEDJOB_TAG, fulfilled_job).
 -define(ADOPTJOB_TAG, adopt_job).
 -define(TOKEN_PROMISE_THEN, {promise_n, promise_then}).
+-define(TOKEN_PROMISE, {promise_n, promise_constructor}).
+-define(PROMISERESOLVEFN_TAG, promise_resolve_fn).
+-define(PROMISEREJECTFN_TAG, promise_reject_fn).
 -define(IDENTITY_PASS_THROUGH, identity_pass_through).
 -define(THROWER_PASS_THROUGH, thrower_pass_through).
 
@@ -439,7 +444,7 @@
         {?NATIVEFN_TAG,
          {reg_exp_n, {reg_exp_constructor,
                       {reg_exp_memo, {?SOME, {untouched_proto, Seen, Symbols}}, _}}},
-         _, _, _}).
+         _, _, _, _}).
 -define(LEGACY_STATICS(Constructor, Input, Subject, Found, Others),
         {legacy_statics, Constructor, Input, Subject, Found, Others}).
 -define(STRINGOBJ_TAG, string_obj).
@@ -751,6 +756,8 @@
                          birth_plain(element(?BYTECODEFN_BIRTH, Kind), K);
                      ?COMPILEDFN_TAG ->
                          birth_plain(element(?COMPILEDFN_BIRTH, Kind), K);
+                     ?NATIVEFN_TAG ->
+                         birth_plain(element(?NATIVEFN_BIRTH, Kind), K);
                      ?BOUNDFN_TAG ->
                          birth_plain(element(?BOUNDFN_BIRTH, Kind), K);
                      _ -> true

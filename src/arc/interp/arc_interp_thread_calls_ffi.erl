@@ -158,7 +158,7 @@ apply_arguments(Slot, {N, Pc1, _, _} = Site) ->
             Obj when ?IS_HANDLE(Obj) -> ?CORE:via_op(undefined, [T | St], ?ENV, N, Pc1 - 1, c);
             _ ->
                 case arc_interp_ffi:cell_of(A, Apply) of
-                    {?SOBJECT_TAG, {?NATIVEFN_TAG, {function_n, function_apply}, _, _, _},
+                    {?SOBJECT_TAG, {?NATIVEFN_TAG, {function_n, function_apply}, _, _, _, _},
                      _, _, _, _} ->
                         call(Fn, St1, ?ENV, Site, F#frame.call_args, T);
                     _ -> ?CORE:via_op(undefined, [T | St], ?ENV, N, Pc1 - 1, c)
@@ -198,7 +198,7 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
                         call_bytecode(Fn, St, ?ENV, Site, Args, This, Closure);
                     {?SOBJECT_TAG, #bytecode_fn{} = Kind, _, _, _, _} ->
                         call_kind(Fn, St, ?ENV, Site, Args, This, Kind);
-                    {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _}, _, _, _, _} ->
+                    {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _, _}, _, _, _, _} ->
                         call_native(Fn, St, ?ENV, Site, Args, This, Token);
                     {?SOBJECT_TAG, {?BOUNDFN_TAG, Target, BoundThis, BoundArgs, _, _, _},
                      _, _, _, _} ->
@@ -320,6 +320,15 @@ call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_PROMISE_THEN = Token) ->
     case arc_rt_async_ffi:quick_then(A, This, Args) of
         {?SOME, {Child, A1}} -> ?MADE(Child, A1);
         ?NONE -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+    end;
+call_native(Fn, St, ?ENV, Site, Args, This, {?PROMISERESOLVEFN_TAG, Promise, 0} = Token) ->
+    V = case Args of
+        [] -> undefined;
+        [V1 | _] -> V1
+    end,
+    case arc_rt_async_ffi:quick_resolve(A, Promise, V) of
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        A1 -> ?GO(?NEXT, undefined, St, A1)
     end;
 %% §27.5.1.2 generator.prototype.next
 call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_GENERATOR_NEXT = Token) ->
@@ -662,7 +671,7 @@ construct(Fn, St, ?ENV, Site, Args, NewTarget) when ?IS_HANDLE(Fn) ->
                     {_, A1} = 'arc@interp@thread':settle(A, Fn, Template),
                     construct(Fn, St, F, L, A1, ?FAR, C, ?RS, Site, Args, NewTarget)
             end;
-        {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, true}, _, _, _, _} ->
+        {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, true, _}, _, _, _, _} ->
             construct_native(Fn, St, ?ENV, Site, Args, NewTarget, Token);
         _ -> construct_general(Fn, St, ?ENV, Site, Args, NewTarget)
     end;
@@ -702,9 +711,43 @@ at_home(#agent{cells = Cells} = A, H, Proto) ->
     Cell = arc_rt_arena_ffi:get(H, Cells),
     with_kind(A, H, Cell, (element(?SOBJECT_KIND, Cell))#bytecode_fn{home_object = {?SOME, Proto}}).
 
+construct_native(Fn, St, ?ENV, Site, [Executor | _] = Args, Fn, ?TOKEN_PROMISE = Token)
+  when ?IS_HANDLE(Executor) ->
+    Cell = arena_get(Executor, ?CELLS(A)),
+    case closure_in(Cell) =/= none andalso element(?REALM_PROMISE, A#agent.realm) of
+        {?BUILTINPAIR_TAG, _, Fn} ->
+            ?NATIVELY(A1, new_promise(A1, Executor, Cell),
+                      construct_general(Fn, St, ?ENV, Site, Args, Fn));
+        _ -> construct_any(Fn, St, ?ENV, Site, Args, Fn, Token)
+    end;
 construct_native(Fn, St, ?ENV, Site, Args, NewTarget, Token) ->
+    construct_any(Fn, St, ?ENV, Site, Args, NewTarget, Token).
+
+construct_any(Fn, St, ?ENV, Site, Args, NewTarget, Token) ->
     ?NATIVELY(A1, 'arc@rt@builtins':dispatch_native_construct(A1, Token, Args, NewTarget),
               construct_general(Fn, St, ?ENV, Site, Args, NewTarget)).
+
+%% §27.2.3.1 promise. The functions that settle it come right after it
+new_promise(#agent{cells = Cells, next_id = Id, realm = Realm} = A, Executor, Cell) ->
+    FnProto = ?REALM_SHARES(?REALMSHARED_FUNCTION_PROTO, Realm),
+    Promise = {?SPROMISE_TAG, ?STAGE_PENDING, ?REALM_SHARES(?REALMSHARED_PROMISE_PROTO, Realm), []},
+    Cells1 = arc_rt_arena_ffi:set(Id, Promise, Cells),
+    Cells2 = arc_rt_arena_ffi:set(Id + 1, settles({?PROMISERESOLVEFN_TAG, Id, 0}, FnProto), Cells1),
+    Cells3 = arc_rt_arena_ffi:set(Id + 2, settles({?PROMISEREJECTFN_TAG, Id, 0}, FnProto), Cells2),
+    A1 = A#agent{cells = Cells3, next_id = Id + 3},
+    try call_bytecode(A1, Executor, Cell, undefined, [Id + 1, Id + 2]) of
+        {_, A2} -> {Id, A2}
+    catch
+        error:?JS_THROW(A2, Thrown) ->
+            {_, A3} = 'arc@rt@async':promise_reject_fn(A2, Id, 0, [Thrown]),
+            {Id, A3}
+    end.
+
+%% as arc@rt@call:native_new makes it
+-compile({inline, [settles/2]}).
+settles(Token, Proto) ->
+    {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, <<>>, 1, false, {?BIRTHPENDING_TAG, ?NONE}}, Proto, #{},
+     ?ELEMS_NONE, true}.
 
 construct_general(Fn, St, ?ENV, Site, Args, NewTarget) ->
     Pc = ?PC1 - 1,

@@ -1,7 +1,7 @@
 -module(arc_rt_async_ffi).
 -export([apply_state_machine/5, new_pending/2, new_fulfilled/3, kept_cell/2, promise_data/2,
          set_promise/5, quick_await/3, quick_then/3, quick_adopt/3,
-         fulfill_promise/3]).
+         fulfill_promise/3, quick_resolve/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -21,6 +21,16 @@ new_fulfilled(St, Proto, V) -> made(St, {?SPROMISE_TAG, ?STAGE_FULFILLED, Proto,
 made(St, Cell) ->
     Id = element(?AGENT_NEXT_ID, St),
     {Id, ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell)}.
+
+%% what a call of the function that resolves Promise does, where nothing has to ask V
+%% for a then method
+quick_resolve(St, Promise, V) when not ?IS_HANDLE(V) ->
+    case arena_get(Promise, element(?AGENT_CELLS, St)) of
+        {?SPROMISE_TAG, ?STAGE_PENDING, _, _} -> fulfill_promise(St, Promise, V);
+        {?SPROMISE_TAG, _, _, _} -> St;
+        _ -> miss
+    end;
+quick_resolve(_, _, _) -> miss.
 
 kept_cell(St, Id) -> arena_get(Id, element(?AGENT_CELLS, St)).
 

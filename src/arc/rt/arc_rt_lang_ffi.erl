@@ -28,9 +28,9 @@ native(Cells, IterH, NId) when ?IS_HANDLE(NId), ?IS_HANDLE(IterH) ->
     case arc_rt_arena_ffi:probe(NId, Cells) of
         NCell when element(1, NCell) =:= ?SOBJECT_TAG ->
             case element(?SOBJECT_KIND, NCell) of
-                {?NATIVEFN_TAG, {?ITERATORN_TAG, Which}, _, _, _} ->
+                {?NATIVEFN_TAG, {?ITERATORN_TAG, Which}, _, _, _, _} ->
                     {native_next, Which, IterH};
-                {?NATIVEFN_TAG, ?TOKEN_GENERATOR_NEXT, _, _, _} ->
+                {?NATIVEFN_TAG, ?TOKEN_GENERATOR_NEXT, _, _, _, _} ->
                     case arc_rt_arena_ffi:probe(IterH, Cells) of
                         {?SGENERATOR_TAG, _, _} -> {native_generator, IterH};
                         {?SOBJECT_TAG, {?GENERATOROBJ_TAG, _}, _, _, _, _} ->

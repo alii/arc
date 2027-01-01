@@ -317,6 +317,7 @@ pub fn init_type_on(
           name:,
           length: arity,
           constructible:,
+          birth: types.BirthSettled,
         ),
         Some(ctor_parent),
         named_props(ctor_all_props),

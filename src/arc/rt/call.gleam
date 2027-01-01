@@ -916,13 +916,18 @@ pub fn native_new(
   len: Int,
   constructible constructible: Bool,
 ) -> #(Handle, Agent) {
-  alloc_fn_cell(
-    st,
-    proto,
-    NativeFn(token:, name:, length: len, constructible:),
-    mk_int(len),
-    name,
-  )
+  case constructible {
+    True -> {
+      let birth = BirthSettled
+      let kind = NativeFn(token:, name:, length: len, constructible:, birth:)
+      alloc_fn_cell(st, proto, kind, mk_int(len), name)
+    }
+    False -> {
+      let birth = BirthPending(None)
+      let kind = NativeFn(token:, name:, length: len, constructible:, birth:)
+      rt_store.cell_new(st, types.plain_object(kind, proto, prop_map.new()))
+    }
+  }
 }
 
 // length may be +infinity (wrappedfunctioncreate)
@@ -940,7 +945,7 @@ pub fn native_new_computed_length(
   alloc_fn_cell(
     st,
     Some(proto),
-    NativeFn(token:, name:, length:, constructible: False),
+    NativeFn(token:, name:, length:, constructible: False, birth: BirthSettled),
     length_v,
     name,
   )
