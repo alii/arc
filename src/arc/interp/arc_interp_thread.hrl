@@ -140,6 +140,13 @@
 -define(GO1(N, Top, Stack, Agent), N(Top, Stack, F, L, Agent, ?NEAR1, C, ?RS)).
 %% no change
 -define(STAY, NearId1 = NearId, Near1 = Near, PastId1 = PastId, Past1 = Past).
+%% the cell at H, when nothing goes on with ?ENV1
+-define(CELL_AT(H),
+        (case H of
+             NearId -> Near;
+             PastId -> Past;
+             _ -> arena_get(H, ?CELLS(A))
+         end)).
 %% Near1 is the cell at H
 -define(LOOK(H),
         case H of
@@ -394,6 +401,8 @@
                      _ -> Fast
                  end;
              {Id, _} when IsAt -> Fast;
+             {Id, _, builtin, Token} when IsAt ->
+                 ?CALLS:call_native(Method, St, ?ENV1, Site, Args, Recv, Token);
              _ -> Slow
          end)).
 %% runs that callee, in the caller's own run

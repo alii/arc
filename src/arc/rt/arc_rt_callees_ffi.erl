@@ -4,7 +4,8 @@
 %% of the prototypes it was found through, or a full gc that finds the function or
 %% prototype dead. So neither a site nor its function keeps the other's code alive
 %%
-%% A place holds {number, function} and then all that calling it takes, if known.
+%% A place holds {number, function} and then all that calling it takes, if known. For
+%% a builtin that is {builtin, token}
 %% The first place is no site's. It holds
 %%   the next number
 %%   places by what was looked up: a function, or {prototype, key}
@@ -13,7 +14,7 @@
 %%   the free places
 %% The one after it is arc_rt_iteration_ffi's, and rests on watched prototypes too
 -module(arc_rt_callees_ffi).
--export([new/0, add/5, fill/3, watch/3, iterating/2, forget/2, keep/2]).
+-export([new/0, add/5, fill/3, watch/3, is_listed/2, iterating/2, forget/2, keep/2]).
 
 -include("arc_rt_layout.hrl").
 
@@ -79,6 +80,8 @@ fill_place(Place, Facts, Callees) ->
                        list_to_tuple(tuple_to_list(Callee) ++ tuple_to_list(Facts)));
         _ -> Callees
     end.
+
+is_listed(P, Callees) -> is_map_key(P, element(4, element(1, Callees))).
 
 %% P has become ?WATCHEDOBJ, and was of the shape Was or none
 watch(P, Was, Callees) ->

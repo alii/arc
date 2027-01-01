@@ -3,7 +3,7 @@
 -export([call/3, call_method/3, call_new/2, call_constructor/2, apply_arguments/2,
          call_spread/2, call_method_spread/2, call_constructor_spread/2,
          return/2, entry/3, draft_entry/3, laid_out/1]).
--export([end_step/9, returned/2, call/21, call_at/22, call_bytecode/5, call_bytecode/22, callee/1,
+-export([end_step/9, returned/2, call/21, call_at/22, call_bytecode/5, call_bytecode/22, callee/1, call_native/22,
          closure_in/1, prepare_call/4]).
 
 -include("arc_interp_thread.hrl").
@@ -21,6 +21,44 @@
             #agent{next_id = Id, gc_at = Due} when ?DUE_IN_RUN(Id, Due, F#frame.began) ->
                 ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1));
             _ -> ?GO(?NEXT, V, St, A1)
+        end).
+
+%% a call where the builtin that Token names was called before, and likely is again
+-define(CALL_BUILTIN(Fn, St, Args, This),
+        case element(Place, A#agent.callees) of
+            {Id, Fn, _, _} -> call_native(Fn, St, ?ENV, Site, Args, This, Token);
+            _ -> call(Fn, St, ?ENV, Site, Args, This)
+        end).
+%% one that takes a number, with what it gives for a whole one and for ?ROUNDS
+-define(MATH(OfInt, OfFloat),
+        ?FN ->
+            [Fn, This | St1] = St,
+            case element(Place, A#agent.callees) of
+                {Id, Fn, _, _} when ?IS_INT(T) -> ?GO(?NEXT, OfInt, St1);
+                {Id, Fn, _, _} when ?ROUNDS(T) -> ?GO(?NEXT, OfFloat, St1);
+                _ -> ?CALL_MATH(Fn, St1, [T], This)
+            end
+        end).
+%% one of two numbers, the first if First
+-define(PICK(First),
+        ?FN ->
+            [X, Fn, This | St1] = St,
+            case element(Place, A#agent.callees) of
+                {Id, Fn, _, _} when ?IS_INT(X), ?IS_INT(T) ->
+                    if First -> ?GO(?NEXT, X, St1);
+                       true -> ?GO(?NEXT, T, St1)
+                    end;
+                _ -> ?CALL_MATH(Fn, St1, [X, T], This)
+            end
+        end).
+-define(CALL_MATH(Fn, St, Args, This),
+        case element(Place, A#agent.callees) of
+            {Id, Fn, _, _} ->
+                case arc_rt_math_ffi:math_kernel(Which, Args) of
+                    miss -> call_native(Fn, St, ?ENV, Site, Args, This, Token);
+                    V -> ?GO(?NEXT, V, St)
+                end;
+            _ -> call(Fn, St, ?ENV, Site, Args, This)
         end).
 
 call(0, Site, {none, _}) ->
@@ -56,6 +94,18 @@ call(3, Site, {known, Place, Id}) ->
     ?FN ->
         [Y, X, Fn | St1] = St,
         call_same(Fn, St1, ?ENV, Site, [X, Y, T], undefined, Place, Id)
+    end;
+call(0, Site, {builtin, Place, Id, Token}) ->
+    ?FN -> ?CALL_BUILTIN(T, St, [], undefined) end;
+call(1, Site, {builtin, Place, Id, Token}) ->
+    ?FN ->
+        [Fn | St1] = St,
+        ?CALL_BUILTIN(Fn, St1, [T], undefined)
+    end;
+call(2, Site, {builtin, Place, Id, Token}) ->
+    ?FN ->
+        [X, Fn | St1] = St,
+        ?CALL_BUILTIN(Fn, St1, [X, T], undefined)
     end;
 call(Arity, Site, _) ->
     ?FN -> call_popping(T, St, ?ENV, Site, [T], Arity - 1) end.
@@ -104,6 +154,48 @@ call_method(3, Site, {known, Place, Id}) ->
     ?FN ->
         [Y, X, Fn, This | St1] = St,
         call_same(Fn, St1, ?ENV, Site, [X, Y, T], This, Place, Id)
+    end;
+call_method(1, Site, {builtin, Place, Id, {math_n, math_floor = Which} = Token}) ->
+    ?MATH(T, floor(T));
+call_method(1, Site, {builtin, Place, Id, {math_n, math_ceil = Which} = Token}) ->
+    ?MATH(T, ceil(T));
+call_method(1, Site, {builtin, Place, Id, {math_n, math_trunc = Which} = Token}) ->
+    ?MATH(T, trunc(T));
+call_method(1, Site, {builtin, Place, Id, {math_n, math_abs = Which} = Token}) ->
+    ?MATH(abs(T), abs(T));
+call_method(1, Site, {builtin, Place, Id, {math_n, Which} = Token}) ->
+    ?FN ->
+        [Fn, This | St1] = St,
+        ?CALL_MATH(Fn, St1, [T], This)
+    end;
+call_method(2, Site, {builtin, Place, Id, {math_n, math_max = Which} = Token}) ->
+    ?PICK(X >= T);
+call_method(2, Site, {builtin, Place, Id, {math_n, math_min = Which} = Token}) ->
+    ?PICK(X =< T);
+call_method(2, Site, {builtin, Place, Id, {math_n, Which} = Token}) ->
+    ?FN ->
+        [X, Fn, This | St1] = St,
+        ?CALL_MATH(Fn, St1, [X, T], This)
+    end;
+call_method(0, Site, {builtin, Place, Id, Token}) ->
+    ?FN ->
+        [This | St1] = St,
+        ?CALL_BUILTIN(T, St1, [], This)
+    end;
+call_method(1, Site, {builtin, Place, Id, Token}) ->
+    ?FN ->
+        [Fn, This | St1] = St,
+        ?CALL_BUILTIN(Fn, St1, [T], This)
+    end;
+call_method(2, Site, {builtin, Place, Id, Token}) ->
+    ?FN ->
+        [X, Fn, This | St1] = St,
+        ?CALL_BUILTIN(Fn, St1, [X, T], This)
+    end;
+call_method(3, Site, {builtin, Place, Id, Token}) ->
+    ?FN ->
+        [Y, X, Fn, This | St1] = St,
+        ?CALL_BUILTIN(Fn, St1, [X, Y, T], This)
     end;
 call_method(Arity, Site, _) ->
     ?FN -> method_popping(T, St, ?ENV, Site, [T], Arity - 1) end.
@@ -372,13 +464,17 @@ of_string(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
 of_array(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
     case Which of
         array_prototype_push ->
-            case arc_rt_array_ffi:push(A, This, Args) of
+            Pushed = case Args of
+                [V] when ?IS_HANDLE(This) -> arc_rt_array_ffi:push_one(A, This, ?CELL_AT(This), V);
+                _ -> arc_rt_array_ffi:push(A, This, Args)
+            end,
+            case Pushed of
                 {pushed, Length, A1} -> ?GO(?NEXT, Length, St, A1);
                 push_miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
             end;
         array_prototype_pop ->
             case arc_rt_array_ffi:pop(A, This) of
-                {popped, V, A1} -> ?GO(?NEXT, V, St, A1);
+                {popped, Popped, A1} -> ?GO(?NEXT, Popped, St, A1);
                 pop_miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
             end;
         _ when Which =:= array_is_array; Which =:= array_prototype_slice;
@@ -387,7 +483,7 @@ of_array(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
                Which =:= array_prototype_fill; Which =:= array_prototype_shift;
                Which =:= array_prototype_unshift; Which =:= array_prototype_splice ->
             case arc_rt_plain_array_ffi:call(Which, A, This, Args) of
-                {done, V, A1} -> ?MADE(V, A1);
+                {done, Done, A1} -> ?MADE(Done, A1);
                 miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
             end;
         _ when Which =:= array_prototype_includes; Which =:= array_prototype_index_of ->
@@ -396,7 +492,7 @@ of_array(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
     end.
 
 of_keyed(Fn, St, ?ENV, Site, [Key | More] = Args, This, Token, Which) when ?IS_HANDLE(This) ->
-    case arena_get(This, ?CELLS(A)) of
+    case ?CELL_AT(This) of
         {?SOBJECT_TAG, {?MAPOBJ_TAG, Table}, _, _, _, _} = Cell ->
             K = arc_rt_val_ffi:map_key(Key),
             case Which of
