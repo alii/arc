@@ -2921,7 +2921,7 @@ pub fn buffer_module_exports_test() {
     )
   assert out_lines(rt)
     == [
-      "Buffer INSPECT_MAX_BYTES atob btoa constants isAscii isLatin1 isUtf8 kMaxLength kStringMaxLength",
+      "Blob Buffer File INSPECT_MAX_BYTES atob btoa constants isAscii isLatin1 isUtf8 kMaxLength kStringMaxLength resolveObjectURL",
     ]
 }
 

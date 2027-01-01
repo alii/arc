@@ -54,6 +54,12 @@ fn sort_by_element(
   pairs: List(#(BitArray, List(JsVal))),
 ) -> List(#(BitArray, List(JsVal)))
 
+@external(erlang, "spark_url_ffi", "percent_decode_text")
+fn percent_decode(text: String) -> BitArray
+
+@external(erlang, "spark_url_ffi", "decode_base64")
+fn decode_base64(text: BitArray) -> Result(BitArray, Nil)
+
 type Reply(host) =
   #(Result(JsVal, JsVal), Context(host))
 
@@ -103,6 +109,11 @@ fn url_reply(
       #(Ok(pair), ctx)
     }
   }
+}
+
+fn bytes_reply(ctx: Context(host), bytes: BitArray) -> Reply(host) {
+  let #(buffer, ctx) = host.array_buffer(ctx, bytes)
+  #(Ok(buffer), ctx)
 }
 
 fn text_native(
@@ -176,6 +187,26 @@ pub fn builtin() -> Builtin(host) {
         text_native("domainToASCII", domain_to_ascii),
         text_native("domainToUnicode", domain_to_unicode),
         text_native("toASCII", idna_to_ascii),
+        HostMethod("percentDecode", 1, fn(ctx, args, _this) {
+          use text, ctx <- host.validate_string(
+            ctx,
+            host.first_arg(args),
+            "text",
+          )
+          bytes_reply(ctx, percent_decode(text))
+        }),
+        // undefined if it isn't base64
+        HostMethod("percentDecodeBase64", 1, fn(ctx, args, _this) {
+          use text, ctx <- host.validate_string(
+            ctx,
+            host.first_arg(args),
+            "text",
+          )
+          case percent_decode(text) |> decode_base64 {
+            Ok(bytes) -> bytes_reply(ctx, bytes)
+            Error(Nil) -> #(Ok(mk_undefined()), ctx)
+          }
+        }),
       ]
     },
     dependencies: [

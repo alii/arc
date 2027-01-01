@@ -917,7 +917,7 @@ const holders = new Map(
       "timers", "timers/promises", "internal/timers", "internal/linkedlist",
       "internal/priority_queue",
     ],
-    "node:url": ["internal/url"],
+    "node:url": ["internal/data_url", "internal/url"],
     "node:util": [
       "util", "internal/assert/myers_diff", "internal/mime",
       "internal/util/comparisons", "internal/util/debounce",
@@ -942,6 +942,7 @@ const madeBindings = new Map();
 // the builtins that add the bindings a test can ask for first
 const bindingHomes = {
   __proto__: null,
+  blob: "spark:blob",
   cares_wrap: "spark:handles",
   fs: "node:fs",
   js_stream: "spark:handles",

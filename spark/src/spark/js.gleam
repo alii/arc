@@ -1668,7 +1668,7 @@ const holders = new Map(
       \"timers\", \"timers/promises\", \"internal/timers\", \"internal/linkedlist\",
       \"internal/priority_queue\",
     ],
-    \"node:url\": [\"internal/url\"],
+    \"node:url\": [\"internal/data_url\", \"internal/url\"],
     \"node:util\": [
       \"util\", \"internal/assert/myers_diff\", \"internal/mime\",
       \"internal/util/comparisons\", \"internal/util/debounce\",
@@ -1693,6 +1693,7 @@ const madeBindings = new Map();
 // the builtins that add the bindings a test can ask for first
 const bindingHomes = {
   __proto__: null,
+  blob: \"spark:blob\",
   cares_wrap: \"spark:handles\",
   fs: \"node:fs\",
   js_stream: \"spark:handles\",
@@ -31047,6 +31048,25 @@ Object.defineProperties(module.exports, {
     },
   },
 });
+
+// these load what's behind them when first read. Then they are plain values
+for (const name of [\"Blob\", \"resolveObjectURL\", \"File\"]) {
+  const settle = (value) =>
+    Object.defineProperty(module.exports, name, {
+      __proto__: null,
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  Object.defineProperty(module.exports, name, {
+    __proto__: null,
+    get: () => settle(require(\"spark:blob\")[name])[name],
+    set: settle,
+    enumerable: true,
+    configurable: true,
+  });
+}
 "
 }
 
@@ -37025,9 +37045,8 @@ function decodeStr(s, decoder) {
 pub fn url() -> String {
   "\"use strict\";
 
-// node's lib/internal/url.js and lib/url.js over a native parser. We don't
-// have URL.createObjectURL or URL.revokeObjectURL, and url.parse gives no
-// warning
+// node's lib/internal/url.js and lib/url.js over a native parser, where
+// url.parse gives no warning
 
 const {
   typeError,
@@ -37042,7 +37061,8 @@ const { Buffer } = require(\"node:buffer\");
 const querystring = require(\"node:querystring\");
 const { encodeStr, hexTable, isHexTable } = require(\"spark:querystring\");
 const process = require(\"node:process\");
-const { markTransferMode } = require(\"spark:internal\").transferable;
+const internal = require(\"spark:internal\");
+const { markTransferMode } = internal.transferable;
 
 const CHAR_TAB = 9;
 const CHAR_LINE_FEED = 10;
@@ -37116,36 +37136,6 @@ function validateObject(value, name, allowObjects = false) {
       (typeof value === \"object\" || typeof value === \"function\")
     : value !== null && !Array.isArray(value) && typeof value === \"object\";
   if (!fine) throw invalidArgType(name, \"Object\", value);
-}
-
-function isHexByte(byte) {
-  return (
-    (byte >= 0x30 && byte <= 0x39) ||
-    (byte >= 0x41 && byte <= 0x46) ||
-    (byte >= 0x61 && byte <= 0x66)
-  );
-}
-
-// node's internal/data_url percentDecode
-function percentDecode(input) {
-  const length = input.length;
-  const output = new Uint8Array(length);
-  let j = 0;
-  for (let i = 0; i < length; ++i) {
-    const byte = input[i];
-    if (byte !== 0x25) {
-      output[j++] = byte;
-    } else if (!(isHexByte(input[i + 1]) && isHexByte(input[i + 2]))) {
-      output[j++] = 0x25;
-    } else {
-      output[j++] = Number.parseInt(
-        String.fromCharCode(input[i + 1], input[i + 2]),
-        16,
-      );
-      i += 2;
-    }
-  }
-  return length === j ? output : output.subarray(0, j);
 }
 
 // the code below calls these with `new`, like node's error classes
@@ -38286,6 +38276,36 @@ class URL {
   }
 }
 
+function createObjectURL(obj) {
+  const { isBlob, kHandle } = internal.find(\"internal/blob\");
+  if (!isBlob(obj)) throw new ERR_INVALID_ARG_TYPE(\"obj\", \"Blob\", obj);
+  const id = internal.find(\"internal/crypto/random\").randomUUID();
+  internal.internalBinding(\"blob\").storeDataObject(id, obj[kHandle], obj.size, obj.type);
+  return `blob:nodedata:${id}`;
+}
+
+function revokeObjectURL(url) {
+  if (arguments.length === 0) throw new ERR_MISSING_ARGS(\"url\");
+  internal.internalBinding(\"blob\").revokeObjectURL(`${url}`);
+}
+
+Object.defineProperties(URL, {
+  createObjectURL: {
+    __proto__: null,
+    configurable: true,
+    writable: true,
+    enumerable: true,
+    value: createObjectURL,
+  },
+  revokeObjectURL: {
+    __proto__: null,
+    configurable: true,
+    writable: true,
+    enumerable: true,
+    value: revokeObjectURL,
+  },
+});
+
 Object.defineProperties(URL.prototype, {
   [Symbol.toStringTag]: { __proto__: null, configurable: true, value: \"URL\" },
   toString: kEnumerableProperty,
@@ -38502,10 +38522,7 @@ function getPathBufferFromURLWin32(url) {
 
   pathname = pathname.replace(FORWARD_SLASH, \"\\\\\");
 
-  const decodedu8 = percentDecode(Buffer.from(pathname, \"utf8\"));
-  const decodedPathname = Buffer.from(decodedu8.buffer,
-                                      decodedu8.byteOffset,
-                                      decodedu8.byteLength);
+  const decodedPathname = Buffer.from(native.percentDecode(pathname));
   if (hostname !== \"\") {
 
     const prefix = Buffer.from(\"\\\\\\\\\", \"ascii\");
@@ -38548,12 +38565,7 @@ function getPathBufferFromURLPosix(url) {
   if (url.hostname !== \"\") {
     throw new ERR_INVALID_FILE_URL_HOST(platform);
   }
-  const pathname = url.pathname;
-
-  const u8 = percentDecode(Buffer.from(pathname, \"utf8\"));
-  return Buffer.from(u8.buffer,
-                     u8.byteOffset,
-                     u8.byteLength);
+  return Buffer.from(native.percentDecode(url.pathname));
 }
 
 function fileURLToPath(path, options = kEmptyObject) {
@@ -39383,6 +39395,27 @@ function pathToFileURL(path, options) {
   return _pathToFileURL(path, options);
 }
 
+// node's lib/internal/data_url.js, which gives \"failure\" or the type and the
+// bytes of a data: url
+function dataURLProcessor(url) {
+  const { MIMEType } = internal.find(\"internal/mime\");
+  const end = url.href.indexOf(\"#\");
+  const text = url.href.slice(\"data:\".length, end === -1 ? undefined : end);
+  const comma = text.indexOf(\",\");
+  if (comma === -1) return \"failure\";
+  let type = text.slice(0, comma).replace(/^[\\t\\n\\f\\r ]+|[\\t\\n\\f\\r ]+$/g, \"\");
+  let body = text.slice(comma + 1);
+  const plain = type.replace(/; *base64$/i, \"\");
+  body = plain === type ? native.percentDecode(body) : native.percentDecodeBase64(body);
+  if (body === undefined) return \"failure\";
+  type = plain;
+  if (type.startsWith(\";\")) type = `text/plain${type}`;
+  return {
+    mimeType: MIMEType.parse(type) ?? new MIMEType(\"text/plain;charset=US-ASCII\"),
+    body: new Uint8Array(body),
+  };
+}
+
 // what node's own files ask of lib/internal/url.js
 const internalUrl = {
   fileURLToPath,
@@ -39404,10 +39437,11 @@ const internalUrl = {
   hostlessProtocol,
   slashedProtocol,
 };
-require(\"spark:internal\").addLoader(
+internal.addLoader(
   (id) => {
-    if (id !== \"internal/url\") throw new Error(\"no module \" + id + \" here\");
-    return internalUrl;
+    if (id === \"internal/url\") return internalUrl;
+    if (id === \"internal/data_url\") return { dataURLProcessor };
+    throw new Error(\"no module \" + id + \" here\");
   },
   (id) => {
     throw new Error(\"no module \" + id + \" here\");
@@ -61492,8 +61526,7 @@ pub fn blob() -> String {
 // Node keeps their bytes in a c++ store, which we write out below
 
 const internal = require(\"spark:internal\");
-// these files use the webidl helpers that come with the web streams
-require(\"node:stream/web\");
+const { URL } = require(\"node:url\");
 
 internal.addLoader(shared, own);
 
@@ -61514,37 +61547,57 @@ function joined(parts) {
   return all;
 }
 
-// holds a blob's bytes in one piece. Node reads them through a reader that
-// gives one piece and then says it's done
+const { kClone, kDeserialize, markTransferMode } = internal.transferable;
+
+// a blob's bytes, in the pieces it was made from. Node reads them through a
+// reader that gives a piece at a time and then says it's done
 class Stored {
-  constructor(bytes) {
-    this.bytes = bytes;
+  constructor(pieces) {
+    markTransferMode(this, true, false);
+    this.pieces = pieces;
+  }
+
+  [kClone]() {
+    return { data: this.pieces, deserializeInfo: \"blob:Stored\" };
+  }
+
+  [kDeserialize](pieces) {
+    this.pieces = pieces;
   }
 
   getReader() {
-    let given = false;
-    const bytes = this.bytes;
+    const { pieces } = this;
+    let at = 0;
     return {
       pull(callback) {
-        if (given || bytes.byteLength === 0) {
-          callback(0);
-          return;
-        }
-        given = true;
-        callback(1, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+        if (at === pieces.length) callback(0);
+        else callback(1, pieces[at++].slice().buffer);
       },
       setWakeup() {},
     };
   }
 
   slice(start, end) {
-    return new Stored(this.bytes.subarray(start, end));
+    const pieces = [];
+    for (const piece of this.pieces) {
+      const part = piece.subarray(Math.max(start, 0), Math.max(end, 0));
+      if (part.byteLength > 0) pieces.push(part);
+      start -= piece.byteLength;
+      end -= piece.byteLength;
+    }
+    return new Stored(pieces);
   }
 }
 
+// what URL.createObjectURL has given out
+const dataObjects = new Map();
+
 const blob = {
   createBlob(sources) {
-    return new Stored(joined(sources.map((source) => (source instanceof Stored ? source.bytes : source))));
+    const pieces = sources.flatMap((source) =>
+      source instanceof Stored ? source.pieces : source.byteLength > 0 ? [source] : [],
+    );
+    return new Stored(pieces);
   },
   createBlobFromFilePath() {
     throw notHere(\"a blob backed by a file\");
@@ -61552,16 +61605,23 @@ const blob = {
   concat(buffers) {
     return joined(buffers).buffer;
   },
-  getDataObject() {
-    return undefined;
+  storeDataObject(id, handle, size, type) {
+    dataObjects.set(id, [handle, size, type]);
+  },
+  getDataObject(id) {
+    return dataObjects.get(id);
+  },
+  revokeObjectURL(url) {
+    const [base, id, ...rest] = URL.parse(url)?.pathname.split(\":\") ?? [];
+    if (base === \"nodedata\" && rest.length === 0) dataObjects.delete(id);
   },
 };
+internal.addBinding(\"blob\", () => blob);
 
 const shims = {
   process: internal.process,
   primordials: internal.primordials,
   internalBinding(name) {
-    if (name === \"blob\") return blob;
     if (name === \"buffer\") {
       return { ...internal.internalBinding(\"buffer\"), kMaxLength: require(\"node:buffer\").kMaxLength };
     }
@@ -61569,7 +61629,9 @@ const shims = {
   },
   fallback: internal.find,
   timers: () => require(\"node:timers\"),
-  \"internal/url\": () => require(\"node:url\"),
+  \"internal/url\": () => ({ URL }),
+  \"internal/webstreams/encoding\": () => require(\"node:stream/web\"),
+  \"internal/webstreams/readablestream\": () => require(\"node:stream/web\"),
 };
 
 const files = {
@@ -62314,15 +62376,16 @@ const files = {
   \"blob\": function (module, exports, require, process, primordials, internalBinding) {
     \"use strict\";
 
-    const { Blob, kHandle } = require(\"internal/blob\");
+    const { Blob, kHandle, resolveObjectURL } = require(\"internal/blob\");
     const { File } = require(\"internal/file\");
 
-    module.exports = { Blob, File };
+    module.exports = { Blob, File, resolveObjectURL };
 
-    // fetch uses this to send a blob's bytes without waiting on a stream
-    Object.defineProperty(module.exports, \"bytesOf\", {
-      value: (blob) => blob[kHandle].bytes,
-      enumerable: false,
+    Object.defineProperties(module.exports, {
+      // fetch uses this to send a blob's bytes without waiting on a stream
+      bytesOf: { value: (blob) => joined(blob[kHandle].pieces) },
+      // and structuredClone this, to make a clone's
+      Stored: { value: Stored },
     });
   },
 };
@@ -77788,248 +77851,6 @@ import.meta.done();
     module.exports = {
       executeUserEntryPoint,
       runEntryPointWithESMLoader,
-    };
-  },
-
-  \"internal/data_url\": function (module, exports, require, process, primordials, internalBinding) {
-    'use strict';
-
-    const {
-      RegExpPrototypeExec,
-      RegExpPrototypeSymbolReplace,
-      StringFromCharCodeApply,
-      StringPrototypeCharCodeAt,
-      StringPrototypeIndexOf,
-      StringPrototypeSlice,
-      TypedArrayPrototypeSubarray,
-      Uint8Array,
-    } = primordials;
-
-    const assert = require('internal/assert');
-    const { Buffer } = require('buffer');
-    const { MIMEType } = require('internal/mime');
-
-    let encoder;
-    function lazyEncoder() {
-      if (encoder === undefined) {
-        const { TextEncoder } = require('internal/encoding');
-        encoder = new TextEncoder();
-      }
-
-      return encoder;
-    }
-
-    const ASCII_WHITESPACE_REPLACE_REGEX = /[\\u0009\\u000A\\u000C\\u000D\\u0020]/g
-
-    function dataURLProcessor(dataURL) {
-
-      assert(dataURL.protocol === 'data:');
-
-      let input = URLSerializer(dataURL, true);
-
-      input = StringPrototypeSlice(input, 5);
-
-      const position = { position: 0 };
-
-      let mimeType = collectASequenceOfCodePointsFast(
-        ',',
-        input,
-        position,
-      );
-
-      const mimeTypeLength = mimeType.length;
-      mimeType = removeASCIIWhitespace(mimeType, true, true);
-
-      if (position.position >= input.length) {
-        return 'failure';
-      }
-
-      position.position++;
-
-      const encodedBody = StringPrototypeSlice(input, mimeTypeLength + 1);
-
-      let body = stringPercentDecode(encodedBody);
-
-      if (RegExpPrototypeExec(/;(\\u0020){0,}base64$/i, mimeType) !== null) {
-
-        const stringBody = isomorphicDecode(body);
-
-        body = forgivingBase64(stringBody);
-
-        if (body === 'failure') {
-          return 'failure';
-        }
-
-        mimeType = StringPrototypeSlice(mimeType, 0, -6);
-
-        mimeType = RegExpPrototypeSymbolReplace(/(\\u0020)+$/, mimeType, '');
-
-        mimeType = StringPrototypeSlice(mimeType, 0, -1);
-      }
-
-      if (mimeType[0] === ';') {
-        mimeType = 'text/plain' + mimeType;
-      }
-
-      const mimeTypeRecord = MIMEType.parse(mimeType) ||
-          new MIMEType('text/plain;charset=US-ASCII');
-
-      return { mimeType: mimeTypeRecord, body };
-    }
-
-    function URLSerializer(url, excludeFragment = false) {
-      const { href } = url;
-
-      if (!excludeFragment) {
-        return href;
-      }
-
-      const hashLength = url.hash.length;
-      const serialized = hashLength === 0 ? href : StringPrototypeSlice(href, 0, href.length - hashLength);
-
-      if (!hashLength && href[href.length - 1] === '#') {
-        return StringPrototypeSlice(serialized, 0, -1);
-      }
-
-      return serialized;
-    }
-
-    function collectASequenceOfCodePointsFast(char, input, position) {
-      const idx = StringPrototypeIndexOf(input, char, position.position);
-      const start = position.position;
-
-      if (idx === -1) {
-        position.position = input.length;
-        return StringPrototypeSlice(input, start);
-      }
-
-      position.position = idx;
-      return StringPrototypeSlice(input, start, position.position);
-    }
-
-    function stringPercentDecode(input) {
-
-      const bytes = lazyEncoder().encode(input);
-
-      return percentDecode(bytes);
-    }
-
-    function isHexCharByte(byte) {
-
-      return (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x46) || (byte >= 0x61 && byte <= 0x66);
-    }
-
-    function hexByteToNumber(byte) {
-      return (
-
-        byte >= 0x30 && byte <= 0x39 ?
-          (byte - 48) :
-
-          ((byte & 0xDF) - 55)
-      );
-    }
-
-    function percentDecode(input) {
-      const length = input.length;
-
-      const output = new Uint8Array(length);
-      let j = 0;
-
-      for (let i = 0; i < length; ++i) {
-        const byte = input[i];
-
-        if (byte !== 0x25) {
-          output[j++] = byte;
-
-        } else if (
-          byte === 0x25 &&
-          !(isHexCharByte(input[i + 1]) && isHexCharByte(input[i + 2]))
-        ) {
-          output[j++] = 0x25;
-
-        } else {
-
-          output[j++] = (hexByteToNumber(input[i + 1]) << 4) | hexByteToNumber(input[i + 2]);
-
-          i += 2;
-        }
-      }
-
-      return length === j ? output : TypedArrayPrototypeSubarray(output, 0, j);
-    }
-
-    function forgivingBase64(data) {
-
-      data = RegExpPrototypeSymbolReplace(ASCII_WHITESPACE_REPLACE_REGEX, data, '');
-
-      let dataLength = data.length;
-
-      if (dataLength % 4 === 0) {
-
-        if (data[dataLength - 1] === '=') {
-          --dataLength;
-          if (data[dataLength - 1] === '=') {
-            --dataLength;
-          }
-        }
-      }
-
-      if (dataLength % 4 === 1) {
-        return 'failure';
-      }
-
-      if (RegExpPrototypeExec(/[^+/0-9A-Za-z]/, data.length === dataLength ? data : StringPrototypeSlice(data, 0, dataLength)) !== null) {
-        return 'failure';
-      }
-
-      const buffer = Buffer.from(data, 'base64');
-      return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-    }
-
-    function isASCIIWhitespace(char) {
-
-      return char === 0x00d || char === 0x00a || char === 0x009 || char === 0x00c || char === 0x020;
-    }
-
-    function removeASCIIWhitespace(str, leading = true, trailing = true) {
-      return removeChars(str, leading, trailing, isASCIIWhitespace);
-    }
-
-    function removeChars(str, leading, trailing, predicate) {
-      let lead = 0;
-      let trail = str.length - 1;
-
-      if (leading) {
-        while (lead < str.length && predicate(StringPrototypeCharCodeAt(str, lead))) lead++;
-      }
-
-      if (trailing) {
-        while (trail > 0 && predicate(StringPrototypeCharCodeAt(str, trail))) trail--;
-      }
-
-      return lead === 0 && trail === str.length - 1 ? str : StringPrototypeSlice(str, lead, trail + 1);
-    }
-
-    function isomorphicDecode(input) {
-
-      const length = input.length;
-      if ((2 << 15) - 1 > length) {
-        return StringFromCharCodeApply(input);
-      }
-      let result = ''; let i = 0;
-      let addition = (2 << 15) - 1;
-      while (i < length) {
-        if (i + addition > length) {
-          addition = length - i;
-        }
-        result += StringFromCharCodeApply(TypedArrayPrototypeSubarray(input, i, i += addition));
-      }
-      return result;
-    }
-
-    module.exports = {
-      dataURLProcessor,
-      percentDecode,
     };
   },
 }, {

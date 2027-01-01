@@ -2,7 +2,7 @@
 %% https://url.spec.whatwg.org/
 -module(spark_url_ffi).
 -export([parse/2, can_parse/2, update/3, domain_to_ascii/1, domain_to_unicode/1,
-         idna_to_ascii/1]).
+         idna_to_ascii/1, percent_decode_text/1, decode_base64/1]).
 %% for spark_url_pattern_ffi. These throw `failure`
 -export([parts/2, hostname/1, pathname/1, encode_all/2, strip_tab_newline/1,
          special/1, default_port/1]).
@@ -603,6 +603,45 @@ percent_decode([$%, A, B | Rest]) when ?IS_HEX(A), ?IS_HEX(B) ->
     [list_to_integer([A, B], 16) | percent_decode(Rest)];
 percent_decode([C | Rest]) -> binary_to_list(<<C/utf8>>) ++ percent_decode(Rest);
 percent_decode([]) -> [].
+
+%% the same for a text that can be long
+percent_decode_text(Text) ->
+    case binary:split(Text, <<"%">>, [global]) of
+        [_] -> Text;
+        [First | Rest] -> iolist_to_binary([First | [after_percent(Part) || Part <- Rest]])
+    end.
+
+after_percent(<<A, B, Rest/binary>>) when ?IS_HEX(A), ?IS_HEX(B) ->
+    [binary_to_integer(<<A, B>>, 16) | Rest];
+after_percent(Part) ->
+    [$% | Part].
+
+%% ---- data: urls
+
+%% the forgiving base64 of the infra standard, which can have white space
+%% anywhere and do without its padding
+decode_base64(Text) ->
+    Packed = binary:replace(Text, [<<" ">>, <<"\t">>, <<"\n">>, <<"\f">>, <<"\r">>],
+                            <<>>, [global]),
+    Digits = case byte_size(Packed) rem 4 of
+        0 -> without_padding(without_padding(Packed));
+        _ -> Packed
+    end,
+    case binary:match(Digits, <<"=">>) of
+        nomatch ->
+            try {ok, base64:decode(Digits, #{padding => false})}
+            catch error:_ -> {error, nil}
+            end;
+        _ ->
+            {error, nil}
+    end.
+
+without_padding(Text) ->
+    Size = byte_size(Text) - 1,
+    case Text of
+        <<Rest:Size/binary, "=">> -> Rest;
+        _ -> Text
+    end.
 
 %% ---- hosts
 
