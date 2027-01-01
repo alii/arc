@@ -23,7 +23,7 @@ import arc/rt/realm as rt_realm
 import arc/rt/sab
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type BufferStorage, type Handle, type JsVal, type WaiterRef, Agent,
+  type Agent, type BufferStorage, type Handle, type JsVal, type WaiterRef,
   ArrayBufferObj, ArrayObj, DataProperty, Detached, JFloat, JInt, KHandle, KStr,
   KUndef, Ordinary, ProxyObj, SObject, SShapedObject, Shared, StringKey,
   classify, mk_int, mk_null, mk_object, mk_string, mk_undefined, plain_object,
@@ -95,7 +95,11 @@ fn warm_caches() -> Nil {
 fn boot_agent(metadata: TestMetadata) -> Agent {
   let st = boot_base_agent()
   case list.contains(metadata.flags, "CanBlockIsFalse") {
-    True -> Agent(..st, hooks: HostHooks(..st.hooks, can_block: False))
+    True ->
+      rt_store.with_hooks(
+        st,
+        HostHooks(..st.store.meta.hooks, can_block: False),
+      )
     False -> st
   }
 }
@@ -1040,7 +1044,7 @@ fn agent_sleep_native(
     JFloat(f) -> float.truncate(f)
     _ -> 0
   }
-  let Nil = st.hooks.sleep_ms(ms)
+  let Nil = st.store.meta.hooks.sleep_ms(ms)
   done(ctx, st)
 }
 
@@ -1049,7 +1053,7 @@ fn agent_monotonic_now_native(
   _args: List(JsVal),
   _this: JsVal,
 ) -> #(Result(JsVal, JsVal), HostContext) {
-  #(Ok(mk_int(ctx.agent.hooks.monotonic_now())), ctx)
+  #(Ok(mk_int(ctx.agent.store.meta.hooks.monotonic_now())), ctx)
 }
 
 fn agent_leaving_native(

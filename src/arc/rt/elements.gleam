@@ -17,6 +17,68 @@ pub type OwnElement {
 @external(erlang, "arc_rt_elements_ffi", "own_element")
 pub fn own_element(st: Agent, this: JsVal, idx: Int) -> OwnElement
 
+// The loops of the array methods that take a callback. Each goes from idx towards end
+// for as long as own_element would hit, and answers with where it got to
+
+pub type Callback =
+  fn(Agent, List(JsVal)) -> #(JsVal, Agent)
+
+pub type FoundAt {
+  Found(element: JsVal, index: Int)
+  NotFound
+}
+
+@external(erlang, "arc_rt_elements_ffi", "each")
+pub fn each(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  with call: Callback,
+) -> #(Int, Agent)
+
+@external(erlang, "arc_rt_elements_ffi", "map")
+pub fn map(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  with call: Callback,
+  onto acc: List(JsVal),
+) -> #(Int, List(JsVal), Agent)
+
+@external(erlang, "arc_rt_elements_ffi", "filter")
+pub fn filter(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  with call: Callback,
+  onto acc: List(JsVal),
+) -> #(Int, List(JsVal), Agent)
+
+@external(erlang, "arc_rt_elements_ffi", "reduce")
+pub fn reduce(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  by step: Int,
+  with call: Callback,
+  onto acc: JsVal,
+) -> #(Int, JsVal, Agent)
+
+@external(erlang, "arc_rt_elements_ffi", "until")
+pub fn until(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  by step: Int,
+  with call: Callback,
+  is wanted: Bool,
+) -> #(Int, FoundAt, Agent)
+
 pub fn new() -> JsElements {
   NoElements
 }

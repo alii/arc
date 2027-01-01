@@ -1,10 +1,8 @@
 // helpers to allocate and install builtin objects
 
 import arc/bytecode/key.{named}
-import arc/bytecode/names
 import arc/internal/tree_array
 import arc/rt/call as rt_call
-import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -401,37 +399,12 @@ pub fn add_species_accessor(
 }
 
 // true when a species lookup on pair still yields its ctor without running user code
-pub fn species_intact(st: Agent, pair: BuiltinPair) -> Bool {
-  let BuiltinPair(prototype:, constructor:) = pair
-  case
-    rt_obj.ordinary_own_property(
-      st,
-      prototype,
-      types.StringKey(names.constructor),
-    ),
-    rt_obj.ordinary_own_property(
-      st,
-      constructor,
-      types.SymbolKey(types.symbol_species),
-    )
-  {
-    Some(DataProperty(value:, ..)),
-      Some(AccessorProperty(get: Some(getter), ..))
-    -> value == mk_object(constructor) && is_return_this(st, getter)
-    _, _ -> False
-  }
-}
+@external(erlang, "arc_rt_species_ffi", "species_intact")
+pub fn species_intact(st: Agent, pair: BuiltinPair) -> Bool
 
-fn is_return_this(st: Agent, f: JsVal) -> Bool {
-  case types.classify(f) {
-    types.KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: NativeFn(token: types.ReturnThis, ..), ..) -> True
-        _ -> False
-      }
-    _ -> False
-  }
-}
+// true when the prototype's constructor is still the constructor
+@external(erlang, "arc_rt_species_ffi", "makes")
+pub fn constructor_intact(st: Agent, pair: BuiltinPair) -> Bool
 
 pub fn alloc_error_object(
   st: Agent,

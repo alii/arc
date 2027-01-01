@@ -12,10 +12,10 @@ pub fn builtin() -> Builtin(host) {
     natives: fn(_io) {
       [
         HostMethod("now", 0, fn(ctx, _args, _this) {
-          #(Ok(mk_int(ctx.agent.hooks.monotonic_now())), ctx)
+          #(Ok(mk_int(ctx.agent.store.meta.hooks.monotonic_now())), ctx)
         }),
         HostMethod("wallClock", 0, fn(ctx, _args, _this) {
-          #(Ok(mk_int(ctx.agent.hooks.wall_clock_ms())), ctx)
+          #(Ok(mk_int(ctx.agent.store.meta.hooks.wall_clock_ms())), ctx)
         }),
       ]
     },

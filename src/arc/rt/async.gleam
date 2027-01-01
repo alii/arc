@@ -1,31 +1,35 @@
 import arc/bytecode/error_kind.{RangeError, TypeError}
 import arc/bytecode/names
+import arc/rt/builtins/common
 import arc/rt/call.{
   type Completion, type Frame, NormalCompletion, ThrowCompletion, try_call,
 } as rt_call
+import arc/rt/gather
 import arc/rt/gc as rt_gc
 import arc/rt/inspect as rt_inspect
+import arc/rt/iteration
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type AsyncGenRequest, type AsyncGenResumeKind, type AsyncGenState,
-  type AsyncWaiter, type Cell, type GeneratorCompletion, type Handle, type Job,
-  type JsVal, type Locals, type NativeToken, type PromiseReaction,
-  type PromiseState, type ReactionHandler, type Resume, type SabOwner,
-  type StateMachine, type Step, type WaiterRef, Agent, AsyncGenAwaitingReturn,
-  AsyncGenCompleted, AsyncGenExecuting, AsyncGenRequest, AsyncGenResume,
-  AsyncGenSuspendedStart, AsyncGenSuspendedYield, AsyncGeneratorObj, AsyncWaiter,
-  AwaitingReturnKind, DataProperty, GenCompleted, GenExecuting, GenNext,
-  GenReturn, GenSuspendedStart, GenSuspendedYield, GenThrow, GeneratorObj,
-  Handle, Handler, HostJob, IdentityPassThrough, KHandle, PromiseFulfilled,
-  PromiseObj, PromisePending, PromiseReaction, PromiseRejectFn, PromiseRejected,
-  PromiseResolveFn, ReactionJob, ResolveThenableJob, ResumeCompiled, ResumeFrame,
-  ReturnUnwindKind, SAsyncContext, SAsyncGen, SBox, SGenerator, SObject,
-  SPromiseData, StepAwait, StepReturn, StepThrow, StepYield, Store, StoreMeta,
-  StringKey, ThrowerPassThrough, classify, job_queue_pop, job_queue_push,
-  mk_bool, mk_object, mk_string, mk_undefined,
+  type AsyncWaiter, type Cell, type GatherKind, type GeneratorCompletion,
+  type Handle, type Job, type JsVal, type Locals, type NativeToken,
+  type PromiseReaction, type PromiseState, type ReactionHandler, type Resume,
+  type SabOwner, type StateMachine, type Step, type WaiterRef, AdoptJob, Agent,
+  AsyncGenAwaitingReturn, AsyncGenCompleted, AsyncGenExecuting, AsyncGenRequest,
+  AsyncGenResume, AsyncGenSuspendedStart, AsyncGenSuspendedYield,
+  AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind, DataProperty, GatherErrors,
+  GatherOutcomes, GatherReason, GatherValue, GatherValues, GenCompleted,
+  GenExecuting, GenNext, GenReturn, GenSuspendedStart, GenSuspendedYield,
+  GenThrow, GeneratorObj, Handle, Handler, HostJob, IdentityPassThrough, KHandle,
+  PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejectFn,
+  PromiseRejected, PromiseResolveFn, ReactionJob, ResolveThenableJob,
+  ResumeCompiled, ResumeFrame, ReturnUnwindKind, SAsyncContext, SAsyncGen,
+  SGenerator, SObject, StepAwait, StepReturn, StepThrow, StepYield, Store,
+  StoreMeta, StringKey, ThrowerPassThrough, classify, job_queue_pop,
+  job_queue_push, mk_bool, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val.{is_callable} as rt_val
 import gleam/int
@@ -88,11 +92,14 @@ pub fn alloc_resolving_fns(
   st: Agent,
   promise_h: Handle,
 ) -> #(ResolvingFunctions, Agent) {
-  let #(already_resolved, st) = rt_store.box_new(st, mk_bool(False))
+  let turn = case promise_data(st, promise_h).state {
+    PromisePending(turn:, ..) -> turn
+    PromiseFulfilled(_) | PromiseRejected(_) -> 0
+  }
   let #(resolve_h, st) =
-    alloc_native_fn(st, PromiseResolveFn(promise_h, already_resolved), "", 1)
+    alloc_native_fn(st, PromiseResolveFn(promise_h, turn), "", 1)
   let #(reject_h, st) =
-    alloc_native_fn(st, PromiseRejectFn(promise_h, already_resolved), "", 1)
+    alloc_native_fn(st, PromiseRejectFn(promise_h, turn), "", 1)
   #(ResolvingFunctions(resolve: resolve_h, reject: reject_h), st)
 }
 
@@ -207,7 +214,7 @@ pub fn add_waiter(
 }
 
 fn service_waiters(st: Agent) -> Agent {
-  fire_due_waiters(apply_pending_wakes(st), st.hooks.monotonic_now())
+  fire_due_waiters(apply_pending_wakes(st), st.store.meta.hooks.monotonic_now())
 }
 
 fn pending_refs(st: Agent) -> List(WaiterRef) {
@@ -223,7 +230,7 @@ fn apply_pending_wakes(st: Agent) -> Agent {
 
 // waits in real time so a frozen host clock cannot stall the drain
 fn idle_until(st: Agent, deadline: Int) -> Agent {
-  let wait_ms = int.max(deadline - st.hooks.monotonic_now(), 0) + 1
+  let wait_ms = int.max(deadline - st.store.meta.hooks.monotonic_now(), 0) + 1
   case take_wake(pending_refs(st), wait_ms) {
     Some(ref) -> wake_waiter(st, ref)
     None if wait_ms <= max_receive_ms -> fire_due_waiters(st, deadline)
@@ -289,7 +296,7 @@ fn earliest_deadline(st: Agent) -> Option(Int) {
 fn finish_drain(st: Agent) -> Agent {
   let #(unhandled, st) = take_unhandled(st)
   list.each(unhandled, fn(rejection) {
-    st.hooks.report_uncaught(
+    st.store.meta.hooks.report_uncaught(
       "Uncaught (in promise) " <> describe_thrown(st, rejection.1),
     )
   })
@@ -368,7 +375,7 @@ fn report_job_throw(outcome: #(Completion(JsVal), Agent)) -> Agent {
   case outcome {
     #(NormalCompletion(_), st) -> st
     #(ThrowCompletion(thrown), st) -> {
-      st.hooks.report_uncaught(
+      st.store.meta.hooks.report_uncaught(
         "Uncaught (in promise job) " <> describe_thrown(st, thrown),
       )
       st
@@ -399,7 +406,9 @@ pub fn set_async_context(st: Agent, mapping: JsVal) -> Agent {
 fn run_job(st: Agent, job: Job) -> Agent {
   let outer = async_context(st)
   let snapshot = case job {
-    ReactionJob(snapshot:, ..) | ResolveThenableJob(snapshot:, ..) -> snapshot
+    ReactionJob(snapshot:, ..)
+    | ResolveThenableJob(snapshot:, ..)
+    | AdoptJob(snapshot:, ..) -> snapshot
     HostJob(..) -> outer
   }
   case snapshot == outer {
@@ -417,6 +426,10 @@ fn execute_job(st: Agent, job: Job) -> Agent {
       case handler {
         IdentityPassThrough -> settle(st, resolve, Fulfil, arg)
         ThrowerPassThrough -> settle(st, reject, Reject, arg)
+        GatherValue(into:, index:) ->
+          settle_gathered(gather.add(st, into, index, True, arg))
+        GatherReason(into:, index:) ->
+          settle_gathered(gather.add(st, into, index, False, arg))
         Handler(fun) ->
           case try_call(st, fun, mk_undefined(), [arg]) {
             #(NormalCompletion(v), st) -> settle(st, resolve, Fulfil, v)
@@ -428,10 +441,87 @@ fn execute_job(st: Agent, job: Job) -> Agent {
         #(NormalCompletion(_), st) -> st
         #(ThrowCompletion(e), st) -> call_settle(st, reject, [e])
       }
+    AdoptJob(promise:, by:, then_fn:, snapshot:) ->
+      case is_plain(st, promise) && option.is_some(intrinsic_then(st)) {
+        True -> {
+          let by = mk_object(by)
+          perform_then_handlers(
+            st,
+            promise,
+            IdentityPassThrough,
+            ThrowerPassThrough,
+            by,
+            by,
+          )
+        }
+        False -> {
+          let thenable = mk_object(promise)
+          let #(job, st) = thenable_job(st, thenable, then_fn, by, snapshot)
+          execute_job(st, job)
+        }
+      }
     HostJob(run:) ->
       report_job_throw(
         rt_call.try_run(st, fn(st) { #(mk_undefined(), run(st)) }),
       )
+  }
+}
+
+/// settles promise once all of values have, or one of them decides it. Each has to
+/// be a primitive or a promise that is_plain, while there is an intrinsic_then
+pub fn gather(
+  st: Agent,
+  kind: GatherKind,
+  promise: Handle,
+  values: List(JsVal),
+) -> Agent {
+  case values {
+    [] -> settle_gathered(gather.of_none(st, kind, promise))
+    _ -> {
+      let count = list.length(values)
+      let #(into, st) = gather.new(st, kind, promise, count)
+      let #(resolve, st) = case kind {
+        // the one that comes first can have got a then method since
+        GatherErrors -> {
+          let #(ResolvingFunctions(resolve:, ..), st) =
+            alloc_resolving_fns(st, promise)
+          #(resolve, st)
+        }
+        GatherValues | GatherOutcomes -> #(promise, st)
+      }
+      let resolve = mk_object(resolve)
+      let reject = mk_object(promise)
+      use st, value, index <- list.index_fold(values, st)
+      let on_fulfill = case kind {
+        GatherErrors -> IdentityPassThrough
+        GatherValues | GatherOutcomes -> GatherValue(into:, index:)
+      }
+      let on_reject = case kind {
+        GatherValues -> ThrowerPassThrough
+        GatherErrors | GatherOutcomes -> GatherReason(into:, index:)
+      }
+      react(st, value, on_fulfill, on_reject, resolve, reject)
+    }
+  }
+}
+
+/// gives promise what the first of values to settle does, under the same conditions
+pub fn race(st: Agent, promise: Handle, values: List(JsVal)) -> Agent {
+  let #(ResolvingFunctions(resolve:, reject:), st) =
+    alloc_resolving_fns(st, promise)
+  let resolve = mk_object(resolve)
+  let reject = mk_object(reject)
+  use st, value <- list.fold(values, st)
+  react(st, value, IdentityPassThrough, ThrowerPassThrough, resolve, reject)
+}
+
+fn settle_gathered(gathered: #(gather.Gathered, Agent)) -> Agent {
+  case gathered {
+    #(gather.Waiting, st) -> st
+    #(gather.Fulfil(promise:, value:), st) ->
+      promise_resolve(st, promise, value)
+    #(gather.Reject(promise:, reason:), st) ->
+      promise_reject(st, promise, reason)
   }
 }
 
@@ -642,29 +732,36 @@ pub fn as_promise(st: Agent, v: JsVal) -> Option(Handle) {
 }
 
 pub type PromiseRecord {
-  PromiseRecord(data: Handle, state: PromiseState, is_handled: Bool)
+  PromiseRecord(cell: Cell, state: PromiseState, is_handled: Bool)
 }
 
 pub fn promise_data(st: Agent, promise_h: Handle) -> PromiseRecord {
   case rt_store.cell_get(st, promise_h) {
-    SObject(kind: PromiseObj(data:), ..) ->
-      case rt_store.cell_get(st, data) {
-        SPromiseData(state:, is_handled:) ->
-          PromiseRecord(data:, state:, is_handled:)
-        _ ->
-          panic as "rt_async: PromiseObj data is not SPromiseData (engine invariant)"
-      }
+    SObject(kind: PromiseObj(state:, is_handled:), ..) as cell ->
+      PromiseRecord(cell:, state:, is_handled:)
     _ -> panic as "rt_async: Handle is not a promise object (engine invariant)"
   }
 }
+
+fn set_promise(
+  st: Agent,
+  promise_h: Handle,
+  cell: Cell,
+  state: PromiseState,
+  is_handled is_handled: Bool,
+) -> Agent {
+  let assert SObject(..) as cell = cell
+  let kind = PromiseObj(state:, is_handled:)
+  rt_store.cell_set(st, promise_h, SObject(..cell, kind:))
+}
+
+const unsettled = PromisePending(reactions: [], turn: 0)
 
 pub fn new_promise_with_proto(
   st: Agent,
   proto: Option(Handle),
 ) -> #(Handle, Agent) {
-  let #(data, st) =
-    rt_store.cell_new(st, SPromiseData(PromisePending([]), is_handled: False))
-  alloc_shell(st, PromiseObj(data:), proto)
+  alloc_shell(st, PromiseObj(state: unsettled, is_handled: False), proto)
 }
 
 pub fn new_promise(st: Agent) -> #(Handle, Agent) {
@@ -686,13 +783,9 @@ pub fn new_promise_capability(st: Agent) -> #(PromiseCapability, Agent) {
 // §27.2.1.4 fulfillpromise
 fn fulfill_promise(st: Agent, promise_h: Handle, value: JsVal) -> Agent {
   case promise_data(st, promise_h) {
-    PromiseRecord(data:, state: PromisePending(reactions), is_handled:) -> {
+    PromiseRecord(cell:, state: PromisePending(reactions:, ..), is_handled:) -> {
       let st =
-        rt_store.cell_set(
-          st,
-          data,
-          SPromiseData(PromiseFulfilled(value), is_handled:),
-        )
+        set_promise(st, promise_h, cell, PromiseFulfilled(value), is_handled:)
       enqueue_reactions(st, reactions, value, on_fulfill_handler)
     }
     _ -> st
@@ -702,13 +795,9 @@ fn fulfill_promise(st: Agent, promise_h: Handle, value: JsVal) -> Agent {
 // §27.2.1.7 rejectpromise
 pub fn promise_reject(st: Agent, promise_h: Handle, reason: JsVal) -> Agent {
   case promise_data(st, promise_h) {
-    PromiseRecord(data:, state: PromisePending(reactions), is_handled:) -> {
+    PromiseRecord(cell:, state: PromisePending(reactions:, ..), is_handled:) -> {
       let st =
-        rt_store.cell_set(
-          st,
-          data,
-          SPromiseData(PromiseRejected(reason), is_handled:),
-        )
+        set_promise(st, promise_h, cell, PromiseRejected(reason), is_handled:)
       let st = case is_handled {
         False -> {
           let store = st.store
@@ -783,7 +872,9 @@ fn resolve_with_handle(
   resolution: JsVal,
   h: Handle,
 ) -> Agent {
-  case rt_store.cell_get(st, h) {
+  let cell = rt_store.cell_get(st, h)
+  use <- or_adopted(st, promise_h, h, cell)
+  case cell {
     SObject(..) | types.SShapedObject(..) -> {
       let #(outcome, st) =
         rt_call.try_run(st, fn(st) {
@@ -795,18 +886,10 @@ fn resolve_with_handle(
           case is_callable(st, then_val) {
             False -> fulfill_promise(st, promise_h, resolution)
             True -> {
-              let #(ResolvingFunctions(resolve_h, reject_h), st) =
-                alloc_resolving_fns(st, promise_h)
-              enqueue_job(
-                st,
-                ResolveThenableJob(
-                  thenable: resolution,
-                  then_fn: then_val,
-                  resolve: mk_object(resolve_h),
-                  reject: mk_object(reject_h),
-                  snapshot: async_context(st),
-                ),
-              )
+              let snapshot = async_context(st)
+              let #(job, st) =
+                thenable_job(st, resolution, then_val, promise_h, snapshot)
+              enqueue_job(st, job)
             }
           }
       }
@@ -815,13 +898,83 @@ fn resolve_with_handle(
   }
 }
 
-// §27.2.4.7.1 promiseresolve
+fn thenable_job(
+  st: Agent,
+  thenable: JsVal,
+  then_fn: JsVal,
+  promise_h: Handle,
+  snapshot: JsVal,
+) -> #(Job, Agent) {
+  let #(ResolvingFunctions(resolve_h, reject_h), st) =
+    alloc_resolving_fns(st, promise_h)
+  let resolve = mk_object(resolve_h)
+  let reject = mk_object(reject_h)
+  #(ResolveThenableJob(thenable:, then_fn:, resolve:, reject:, snapshot:), st)
+}
+
+// a promise of the engine's own is a thenable that needs no function objects
+fn or_adopted(
+  st: Agent,
+  promise_h: Handle,
+  h: Handle,
+  cell: Cell,
+  otherwise: fn() -> Agent,
+) -> Agent {
+  case cell {
+    SObject(kind: PromiseObj(..), proto: Some(proto), props:, ..)
+      if proto == st.realm.promise.prototype
+    ->
+      case prop_map.has_key(props, names.then), intrinsic_then(st) {
+        False, Some(then_fn) -> {
+          let snapshot = async_context(st)
+          enqueue_job(
+            st,
+            AdoptJob(promise: h, by: promise_h, then_fn:, snapshot:),
+          )
+        }
+        _, _ -> otherwise()
+      }
+    _ -> otherwise()
+  }
+}
+
+/// the then method, if calling it on a promise that is_plain runs none of the
+/// program's code before a job does
+pub fn intrinsic_then(st: Agent) -> Option(JsVal) {
+  let pair = st.realm.promise
+  let token = types.PromiseN(types.PromiseThen)
+  case common.species_intact(st, pair) {
+    True -> iteration.engine_method(st, pair.prototype, names.then, token)
+    False -> None
+  }
+}
+
+/// a promise that gets then and constructor from the engine's own prototype
+pub fn is_plain(st: Agent, promise_h: Handle) -> Bool {
+  is_plain_cell(st, rt_store.cell_get(st, promise_h))
+}
+
+fn is_plain_cell(st: Agent, cell: Cell) -> Bool {
+  case cell {
+    SObject(kind: PromiseObj(..), proto: Some(proto), props:, ..) ->
+      proto == st.realm.promise.prototype
+      && {
+        prop_map.is_empty(props)
+        || !prop_map.has_key(props, names.constructor)
+        && !prop_map.has_key(props, names.then)
+      }
+    _ -> False
+  }
+}
+
+// §27.2.4.7.1 promiseresolve, where what looking for v's constructor throws
+// rejects the promise
 pub fn promise_resolve_static(st: Agent, v: JsVal) -> #(Handle, Agent) {
-  case as_promise(st, v) {
-    Some(h) -> #(h, st)
-    None -> {
+  case resolved_to(st, v) {
+    #(NormalCompletion(h), st) -> #(h, st)
+    #(ThrowCompletion(e), st) -> {
       let #(h, st) = new_promise(st)
-      #(h, promise_resolve(st, h, v))
+      #(h, promise_reject(st, h, e))
     }
   }
 }
@@ -863,16 +1016,75 @@ pub fn perform_then(
 
 // §27.7.5.3 await; always enqueues
 pub fn await(st: Agent, data_h: Handle, awaited: JsVal) -> Agent {
-  let #(awaited_h, st) = promise_resolve_static(st, awaited)
   let target = mk_object(data_h)
-  perform_then_handlers(
-    st,
-    awaited_h,
-    IdentityPassThrough,
-    ThrowerPassThrough,
-    target,
-    target,
-  )
+  react(st, awaited, IdentityPassThrough, ThrowerPassThrough, target, target)
+}
+
+// reacts to the promise that value is or would be wrapped in
+fn react(
+  st: Agent,
+  value: JsVal,
+  on_fulfill: ReactionHandler,
+  on_reject: ReactionHandler,
+  resolve: JsVal,
+  reject: JsVal,
+) -> Agent {
+  case rt_val.is_object(value) {
+    True ->
+      case resolved_to(st, value) {
+        #(NormalCompletion(h), st) ->
+          perform_then_handlers(st, h, on_fulfill, on_reject, resolve, reject)
+        #(ThrowCompletion(e), st) -> settle(st, reject, Reject, e)
+      }
+    // nobody else would ever see that promise
+    False -> {
+      let snapshot = async_context(st)
+      enqueue_job(
+        st,
+        ReactionJob(
+          handler: on_fulfill,
+          arg: value,
+          resolve:,
+          reject:,
+          snapshot:,
+        ),
+      )
+    }
+  }
+}
+
+// §27.2.4.7.1 promiseresolve, which asks a promise for its constructor
+fn resolved_to(st: Agent, value: JsVal) -> #(Completion(Handle), Agent) {
+  case classify(value) {
+    KHandle(h) -> {
+      let cell = rt_store.cell_get(st, h)
+      let pair = st.realm.promise
+      let ours = mk_object(pair.constructor)
+      let is_ours =
+        is_plain_cell(st, cell) && common.constructor_intact(st, pair)
+      case cell {
+        _ if is_ours -> #(NormalCompletion(h), st)
+        SObject(kind: PromiseObj(..), ..) -> {
+          let #(constructor, st) =
+            rt_call.try_run(st, fn(st) {
+              rt_obj.get_prop(st, value, StringKey(names.constructor))
+            })
+          case constructor {
+            NormalCompletion(c) if c == ours -> #(NormalCompletion(h), st)
+            NormalCompletion(_) -> wrapped(st, value)
+            ThrowCompletion(e) -> #(ThrowCompletion(e), st)
+          }
+        }
+        _ -> wrapped(st, value)
+      }
+    }
+    _ -> wrapped(st, value)
+  }
+}
+
+fn wrapped(st: Agent, value: JsVal) -> #(Completion(Handle), Agent) {
+  let #(h, st) = new_promise(st)
+  #(NormalCompletion(h), promise_resolve(st, h, value))
 }
 
 fn perform_then_handlers(
@@ -885,27 +1097,21 @@ fn perform_then_handlers(
 ) -> Agent {
   let snapshot = async_context(st)
   case promise_data(st, promise_h) {
-    PromiseRecord(data:, state: PromisePending(reactions), ..) ->
-      rt_store.cell_set(
-        st,
-        data,
-        SPromiseData(
-          PromisePending([
-            PromiseReaction(
-              on_fulfill: fulfill_handler,
-              on_reject: reject_handler,
-              child_resolve: resolve,
-              child_reject: reject,
-              snapshot:,
-            ),
-            ..reactions
-          ]),
-          is_handled: True,
-        ),
-      )
-    PromiseRecord(data:, state: PromiseFulfilled(value) as state, ..) -> {
-      let st =
-        rt_store.cell_set(st, data, SPromiseData(state, is_handled: True))
+    PromiseRecord(cell:, state: PromisePending(reactions:, turn:), ..) -> {
+      let reaction =
+        PromiseReaction(
+          on_fulfill: fulfill_handler,
+          on_reject: reject_handler,
+          child_resolve: resolve,
+          child_reject: reject,
+          snapshot:,
+        )
+      let reactions = [reaction, ..reactions]
+      let state = PromisePending(reactions:, turn:)
+      set_promise(st, promise_h, cell, state, is_handled: True)
+    }
+    // whether a fulfilled one is handled is of no interest
+    PromiseRecord(state: PromiseFulfilled(value), ..) ->
       enqueue_job(
         st,
         ReactionJob(
@@ -916,10 +1122,8 @@ fn perform_then_handlers(
           snapshot:,
         ),
       )
-    }
-    PromiseRecord(data:, state: PromiseRejected(reason) as state, is_handled:) -> {
-      let st =
-        rt_store.cell_set(st, data, SPromiseData(state, is_handled: True))
+    PromiseRecord(cell:, state: PromiseRejected(reason) as state, is_handled:) -> {
+      let st = set_promise(st, promise_h, cell, state, is_handled: True)
       let st = case is_handled {
         False -> untrack_rejection(st, promise_h)
         True -> st
@@ -1221,18 +1425,24 @@ fn setup_return_await(
   awaited: JsVal,
   kind: AsyncGenResumeKind,
 ) -> Agent {
-  let #(promise_h, st) = promise_resolve_static(st, awaited)
-  let #(on_fulfill, st) =
-    alloc_asyncgen_resume(st, gen_h, is_throw: False, kind:)
-  let #(on_reject, st) = alloc_asyncgen_resume(st, gen_h, is_throw: True, kind:)
-  perform_then_handlers(
-    st,
-    promise_h,
-    Handler(mk_object(on_fulfill)),
-    Handler(mk_object(on_reject)),
-    mk_undefined(),
-    mk_undefined(),
-  )
+  case resolved_to(st, awaited) {
+    #(ThrowCompletion(e), st) ->
+      asyncgen_resume(st, gen_h, is_throw: True, kind:, settled: e)
+    #(NormalCompletion(promise_h), st) -> {
+      let #(on_fulfill, st) =
+        alloc_asyncgen_resume(st, gen_h, is_throw: False, kind:)
+      let #(on_reject, st) =
+        alloc_asyncgen_resume(st, gen_h, is_throw: True, kind:)
+      perform_then_handlers(
+        st,
+        promise_h,
+        Handler(mk_object(on_fulfill)),
+        Handler(mk_object(on_reject)),
+        mk_undefined(),
+        mk_undefined(),
+      )
+    }
+  }
 }
 
 fn fulfill_iter(
@@ -1331,9 +1541,29 @@ pub fn reject(st: Agent, reason: JsVal) -> #(Handle, Agent) {
 }
 
 pub fn run(st: Agent, resume: Resume) -> #(Handle, Agent) {
-  let #(promise_h, st) = new_promise(st)
   let #(step, st) = apply_resume(st, resume, sent_start())
-  #(promise_h, drive_async_step(st, None, promise_h, step))
+  started(st, step)
+}
+
+/// the promise of an async function that got as far as step without waiting
+pub fn started(st: Agent, step: Step) -> #(Handle, Agent) {
+  let state = case step {
+    StepReturn(v) ->
+      case rt_val.is_object(v) {
+        True -> unsettled
+        False -> PromiseFulfilled(v)
+      }
+    StepThrow(_) | StepAwait(..) | StepYield(..) -> unsettled
+  }
+  let kind = PromiseObj(state:, is_handled: False)
+  let #(h, st) = alloc_shell(st, kind, Some(st.realm.promise.prototype))
+  case state {
+    PromiseFulfilled(_) -> #(h, st)
+    PromisePending(..) | PromiseRejected(_) -> #(
+      h,
+      drive_async_step(st, None, h, step),
+    )
+  }
 }
 
 fn drive_async_step(
@@ -1358,46 +1588,48 @@ fn drive_async_step(
   }
 }
 
-// §27.2.1.3.2 promise resolve functions
+// §27.2.1.3.2 promise resolve functions. A promise settles once, and resolving it
+// with an object starts a new turn, so each pair of functions works just once
 pub fn promise_resolve_fn(
   st: Agent,
   promise_h: Handle,
-  already_h: Handle,
+  turn: Int,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  case check_already_resolved(st, already_h) {
-    #(True, st) -> #(mk_undefined(), st)
-    #(False, st) -> #(
-      mk_undefined(),
-      promise_resolve(st, promise_h, first_arg(args)),
+  let value = first_arg(args)
+  let st = case promise_data(st, promise_h) {
+    PromiseRecord(
+      cell:,
+      state: PromisePending(reactions:, turn: now),
+      is_handled:,
     )
+      if now == turn
+    ->
+      case rt_val.is_object(value) {
+        False -> fulfill_promise(st, promise_h, value)
+        True -> {
+          // looking for its then method can run anything
+          let state = PromisePending(reactions:, turn: turn + 1)
+          set_promise(st, promise_h, cell, state, is_handled:)
+          |> promise_resolve(promise_h, value)
+        }
+      }
+    _ -> st
   }
+  #(mk_undefined(), st)
 }
 
 // §27.2.1.3.1 promise reject functions
 pub fn promise_reject_fn(
   st: Agent,
   promise_h: Handle,
-  already_h: Handle,
+  turn: Int,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  case check_already_resolved(st, already_h) {
-    #(True, st) -> #(mk_undefined(), st)
-    #(False, st) -> #(
-      mk_undefined(),
-      promise_reject(st, promise_h, first_arg(args)),
-    )
+  let st = case promise_data(st, promise_h).state {
+    PromisePending(turn: now, ..) if now == turn ->
+      promise_reject(st, promise_h, first_arg(args))
+    _ -> st
   }
-}
-
-fn check_already_resolved(st: Agent, already_h: Handle) -> #(Bool, Agent) {
-  case rt_store.cell_get(st, already_h) {
-    SBox(value: v) ->
-      case classify(v) {
-        types.KBool(True) -> #(True, st)
-        _ -> #(False, rt_store.box_set(st, already_h, mk_bool(True)))
-      }
-    _ ->
-      panic as "rt_async: [[AlreadyResolved]] handle is not SBox (engine invariant)"
-  }
+  #(mk_undefined(), st)
 }

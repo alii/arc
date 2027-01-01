@@ -17,8 +17,8 @@ import arc/rt/inspect as rt_inspect
 import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type Realm, Agent, Handle, KHandle,
-  UnitOrigin, mk_object,
+  type Agent, type Handle, type JsVal, type Realm, Handle, KHandle, UnitOrigin,
+  mk_object,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -123,8 +123,7 @@ pub fn with_host_hooks(
   engine: Engine(host),
   hooks: host_hooks.HostHooks,
 ) -> Engine(host) {
-  let st = engine.agent
-  Engine(..engine, agent: Agent(..st, hooks:))
+  Engine(..engine, agent: rt_store.with_hooks(engine.agent, hooks))
 }
 
 fn host_context(engine: Engine(host)) -> host.Context(host) {
@@ -503,7 +502,7 @@ pub fn global(engine: Engine(host)) -> Handle {
 }
 
 pub fn host_hooks(engine: Engine(host)) -> host_hooks.HostHooks {
-  engine.agent.hooks
+  engine.agent.store.meta.hooks
 }
 
 pub fn eval_error_message(err: EvalError(host)) -> String {

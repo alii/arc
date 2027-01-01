@@ -687,7 +687,9 @@ fn end(
   thrown: JsVal,
   code: JsVal,
 ) -> Agent {
-  st.hooks.report_uncaught(prefix <> rt_inspect.format_error(st, thrown))
+  st.store.meta.hooks.report_uncaught(
+    prefix <> rt_inspect.format_error(st, thrown),
+  )
   die(st, core, code)
 }
 

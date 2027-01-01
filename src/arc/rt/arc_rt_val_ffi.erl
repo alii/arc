@@ -21,20 +21,20 @@ is_miss(V) -> V =:= miss.
 %% no catch-all: a bad wire term should crash
 private_name_key({?KEY_PRIVATE, _, _} = K) -> K.
 
+classify({?HANDLE_TAG, _} = H) -> {k_handle, H};
+classify({?STR_TAG, B, _, _}) -> {k_str, B};
+classify({js_bigint, N}) -> {k_big, N};
+classify({js_sym, S}) -> {k_sym, S};
+classify(N) when is_integer(N) -> {k_num, {j_int, N}};
+classify(B) when is_binary(B) -> {k_str, B};
 classify(undefined) -> k_undef;
 classify(null) -> k_null;
 classify(true) -> {k_bool, true};
 classify(false) -> {k_bool, false};
-classify(N) when is_integer(N) -> {k_num, {j_int, N}};
 classify(N) when is_float(N) -> {k_num, {j_float, N}};
 classify(js_nan) -> {k_num, j_nan};
 classify(js_inf) -> {k_num, j_pos_inf};
 classify(js_neg_inf) -> {k_num, j_neg_inf};
-classify(B) when is_binary(B) -> {k_str, B};
-classify({?STR_TAG, B, _, _}) -> {k_str, B};
-classify({js_bigint, N}) -> {k_big, N};
-classify({js_sym, S}) -> {k_sym, S};
-classify({?HANDLE_TAG, _} = H) -> {k_handle, H};
 classify(js_tdz) -> k_tdz.
 
 type_of(_, undefined) -> <<"undefined">>;

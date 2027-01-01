@@ -3,7 +3,7 @@
 %% trie invariant: every leaf below size except the hot one is in the trie
 -module(arc_tree_array_ffi).
 -compile({no_auto_import, [size/1]}).
--export([new/0, from_list/1, trie_from_list/1, get_or_hole/2, get/2, set/3, overwrite/3, size/1, resize/2,
+-export([new/0, from_list/1, trie_from_list/1, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
          reset/2, sparse_fold/3, to_list/1, dense_list/2, append_list/2,
          range_list/3, drop_first/3, moved/2, prepend/3, splice/5]).
 
@@ -57,6 +57,14 @@ get(I, V) ->
         ?HOLE -> ?NONE;
         X -> {?SOME, X}
     end.
+
+%% the tuple that holds slot I, and the slot that it starts with
+run_at(I, {?VEC_TAG, _, _, _, HotIx, Hot}) when I bsr ?LEVEL_BITS =:= HotIx ->
+    {HotIx bsl ?LEVEL_BITS, Hot};
+run_at(I, {?VEC_TAG, Size, S, N, _, _}) when I < Size, I >= 0 ->
+    {I band bnot ?MASK, leaf(I, S, N)};
+run_at(I, T) when element(1, T) =/= ?VEC_TAG, I < tuple_size(T), I >= 0 -> {0, T};
+run_at(_, _) -> none.
 
 vget(I, 0, N) -> element((I band ?MASK) + 1, N);
 vget(I, 4, N) ->

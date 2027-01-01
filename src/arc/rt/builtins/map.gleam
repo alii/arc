@@ -5,6 +5,7 @@ import arc/rt/builtins/helpers.{first_arg_or_undefined, two_args_or_undefined}
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
+import arc/rt/iteration.{Observable, when_observable}
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -114,13 +115,23 @@ fn map_constructor(
     rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
       r.map.prototype
     })
+  let iterable = first_arg_or_undefined(args)
+  let plain = case iteration.engine_method(st, proto, names.set, MapN(MapSet)) {
+    Some(_) -> iteration.entries(st, iterable)
+    None -> Observable
+  }
+  use <- when_observable(plain, fn(st, entries) {
+    let entries =
+      list.map(entries, fn(entry) { #(js_to_map_key(entry.0), entry.1) })
+      |> ordered_entries.from_list
+    realm_ops.alloc_object(st, MapObj(entries:), proto)
+  })
   let #(map_h, st) =
     realm_ops.alloc_object(st, MapObj(entries: ordered_entries.new()), proto)
   let map = mk_object(map_h)
-  case classify(first_arg_or_undefined(args)) {
+  case classify(iterable) {
     KUndef | KNull -> #(map_h, st)
     _ -> {
-      let iterable = first_arg_or_undefined(args)
       let #(adder, st) = rt_obj.get_prop(st, map, StringKey(names.set))
       case rt_val.is_callable(st, adder) {
         False ->

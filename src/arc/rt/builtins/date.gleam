@@ -147,7 +147,7 @@ pub fn dispatch(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let name = method_name(native)
-  let local = LocalTime(st.hooks.time_zone)
+  let local = LocalTime(st.store.meta.hooks.time_zone)
   case native {
     DateConstructor -> {
       let fields = get_date_fields(now_ms(st), local)
@@ -556,7 +556,7 @@ fn date_constructor(
   args: List(JsVal),
   new_target: JsVal,
 ) -> #(Handle, Agent) {
-  let local = LocalTime(st.hooks.time_zone)
+  let local = LocalTime(st.store.meta.hooks.time_zone)
   let #(tv, st) = case args {
     [] -> #(JInt(now_ms(st)), st)
     [single] -> single_arg_time_value(st, single, local)
@@ -1106,5 +1106,5 @@ fn invoke_to_iso_string(st: Agent, obj: JsVal) -> #(JsVal, Agent) {
 }
 
 fn now_ms(st: Agent) -> Int {
-  st.hooks.wall_clock_ms()
+  st.store.meta.hooks.wall_clock_ms()
 }

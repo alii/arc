@@ -9,9 +9,8 @@ import arc/rt/builtins/helpers
 import arc/rt/builtins/object as b_object
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
-import arc/rt/elements
+import arc/rt/elements.{type FoundAt, Found, NotFound}
 import arc/rt/js_string
-import arc/rt/lang as rt_lang
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
@@ -2016,11 +2015,7 @@ fn step_of(dir: Direction) -> Int {
   }
 }
 
-type FoundAt {
-  Found(element: JsVal, index: Int)
-  NotFound
-}
-
+// calls cb until it answers with something truthy, or falsy when wanted is False
 fn iterate_array(
   st: Agent,
   arr: JsVal,
@@ -2028,22 +2023,14 @@ fn iterate_array(
   dir: Direction,
   cb: ElementFn,
   hole_mode: HoleMode,
-  stop_on: fn(JsVal) -> Bool,
+  wanted: Bool,
   cont: fn(FoundAt, Agent) -> #(JsVal, Agent),
 ) -> #(JsVal, Agent) {
   let IndexRange(start:, stop: end, step:) = bounds(dir, length)
-  iterate_array_loop(
-    st,
-    arr,
-    start,
-    end,
-    step,
-    limits.max_iteration,
-    cb,
-    hole_mode,
-    stop_on,
-    cont,
-  )
+  let fuel = limits.max_iteration
+  let #(found, st) =
+    iterate_array_loop(st, arr, start, end, step, fuel, cb, hole_mode, wanted)
+  cont(found, st)
 }
 
 fn iterate_array_loop(
@@ -2055,63 +2042,31 @@ fn iterate_array_loop(
   fuel: Int,
   cb: ElementFn,
   hole_mode: HoleMode,
-  stop_on: fn(JsVal) -> Bool,
-  cont: fn(FoundAt, Agent) -> #(JsVal, Agent),
-) -> #(JsVal, Agent) {
-  case idx == end, fuel {
-    True, _ -> cont(NotFound, st)
-    False, 0 -> rt_val.throw_range_error(st, iteration_budget_msg)
-    False, _ -> {
-      let #(maybe_elem, st) = case elements.own_element(st, arr, idx) {
-        elements.Hit(elem) -> #(Some(elem), st)
-        elements.Miss -> {
-          let #(maybe_elem, st) = probe_index_if_present(st, arr, idx)
-          case hole_mode {
-            VisitHoles -> #(Some(option.unwrap(maybe_elem, mk_undefined())), st)
-            SkipHoles -> #(maybe_elem, st)
-          }
-        }
-      }
-      case maybe_elem {
-        None ->
-          iterate_array_loop(
-            st,
-            arr,
-            idx + step,
-            end,
-            step,
-            fuel - 1,
-            cb,
-            hole_mode,
-            stop_on,
-            cont,
-          )
-        Some(elem) -> {
-          let #(result, st) = cb(st, [elem, mk_int(idx), arr])
-          case stop_on(result) {
-            True -> cont(Found(elem, idx), st)
-            False ->
-              iterate_array_loop(
-                st,
-                arr,
-                idx + step,
-                end,
-                step,
-                fuel - 1,
-                cb,
-                hole_mode,
-                stop_on,
-                cont,
-              )
-          }
-        }
+  wanted: Bool,
+) -> #(FoundAt, Agent) {
+  let #(idx, found, st) =
+    elements.until(st, arr, from: idx, to: end, by: step, with: cb, is: wanted)
+  use <- bool.guard(found != NotFound || idx == end, #(found, st))
+  check_budget(st, fuel <= 0)
+  let #(maybe_elem, st) = probe_index_if_present(st, arr, idx)
+  let #(found, st) = case maybe_elem, hole_mode {
+    None, SkipHoles -> #(NotFound, st)
+    _, _ -> {
+      let elem = option.unwrap(maybe_elem, mk_undefined())
+      let #(result, st) = cb(st, [elem, mk_int(idx), arr])
+      case rt_val.to_boolean(result) == wanted {
+        True -> #(Found(elem, idx), st)
+        False -> #(NotFound, st)
       }
     }
   }
+  use <- bool.guard(found != NotFound, #(found, st))
+  let idx = idx + step
+  iterate_array_loop(st, arr, idx, end, step, fuel - 1, cb, hole_mode, wanted)
 }
 
 pub type ElementFn =
-  fn(Agent, List(JsVal)) -> #(JsVal, Agent)
+  elements.Callback
 
 fn map_dense(
   st: Agent,
@@ -2121,41 +2076,22 @@ fn map_dense(
   cb: ElementFn,
   acc: List(JsVal),
 ) -> #(JsElements, Agent) {
-  case idx >= length {
+  let #(idx, acc, st) =
+    elements.map(st, arr, from: idx, to: length, with: cb, onto: acc)
+  case idx == length {
     True -> #(elements.from_list(list.reverse(acc)), st)
     False ->
-      case elements.own_element(st, arr, idx) {
-        elements.Hit(elem) ->
-          map_dense_step(st, arr, idx, length, cb, acc, elem)
-        elements.Miss ->
-          case probe_index_if_present(st, arr, idx) {
-            #(Some(elem), st) ->
-              map_dense_step(st, arr, idx, length, cb, acc, elem)
-            #(None, st) ->
-              map_sparse(
-                st,
-                arr,
-                idx + 1,
-                length,
-                cb,
-                elements.from_list(list.reverse(acc)),
-              )
-          }
+      case probe_index_if_present(st, arr, idx) {
+        #(Some(elem), st) -> {
+          let #(result, st) = cb(st, [elem, mk_int(idx), arr])
+          map_dense(st, arr, idx + 1, length, cb, [result, ..acc])
+        }
+        #(None, st) -> {
+          let done = elements.from_list(list.reverse(acc))
+          map_sparse(st, arr, idx + 1, length, cb, done)
+        }
       }
   }
-}
-
-fn map_dense_step(
-  st: Agent,
-  arr: JsVal,
-  idx: Int,
-  length: Int,
-  cb: ElementFn,
-  acc: List(JsVal),
-  elem: JsVal,
-) -> #(JsElements, Agent) {
-  let #(result, st) = cb(st, [elem, mk_int(idx), arr])
-  map_dense(st, arr, idx + 1, length, cb, [result, ..acc])
 }
 
 fn map_sparse(
@@ -2196,34 +2132,22 @@ fn array_filter_loop(
   cb: ElementFn,
   kept: List(JsVal),
 ) -> #(List(JsVal), Agent) {
-  case idx >= length {
+  let #(idx, kept, st) =
+    elements.filter(st, arr, from: idx, to: length, with: cb, onto: kept)
+  case idx == length {
     True -> #(kept, st)
     False ->
-      case elements.own_element(st, arr, idx) {
-        elements.Hit(elem) -> filter_step(st, arr, idx, length, cb, kept, elem)
-        elements.Miss ->
-          case probe_index_if_present(st, arr, idx) {
-            #(Some(elem), st) ->
-              filter_step(st, arr, idx, length, cb, kept, elem)
-            #(None, st) -> array_filter_loop(st, arr, idx + 1, length, cb, kept)
+      case probe_index_if_present(st, arr, idx) {
+        #(Some(elem), st) -> {
+          let #(result, st) = cb(st, [elem, mk_int(idx), arr])
+          let kept = case rt_val.to_boolean(result) {
+            True -> [elem, ..kept]
+            False -> kept
           }
+          array_filter_loop(st, arr, idx + 1, length, cb, kept)
+        }
+        #(None, st) -> array_filter_loop(st, arr, idx + 1, length, cb, kept)
       }
-  }
-}
-
-fn filter_step(
-  st: Agent,
-  arr: JsVal,
-  idx: Int,
-  length: Int,
-  cb: ElementFn,
-  kept: List(JsVal),
-  elem: JsVal,
-) -> #(List(JsVal), Agent) {
-  let #(result, st) = cb(st, [elem, mk_int(idx), arr])
-  case rt_val.to_boolean(result) {
-    True -> array_filter_loop(st, arr, idx + 1, length, cb, [elem, ..kept])
-    False -> array_filter_loop(st, arr, idx + 1, length, cb, kept)
   }
 }
 
@@ -2244,17 +2168,14 @@ fn array_for_each_loop(
   length: Int,
   cb: ElementFn,
 ) -> Agent {
-  case idx >= length, idx == limits.max_iteration {
+  let #(idx, st) = elements.each(st, arr, from: idx, to: length, with: cb)
+  case idx == length, idx >= limits.max_iteration {
     True, _ -> st
     False, True -> rt_val.throw_range_error(st, iteration_budget_msg)
     False, False -> {
-      let st = case elements.own_element(st, arr, idx) {
-        elements.Hit(elem) -> cb(st, [elem, mk_int(idx), arr]).1
-        elements.Miss ->
-          case probe_index_if_present(st, arr, idx) {
-            #(Some(elem), st) -> cb(st, [elem, mk_int(idx), arr]).1
-            #(None, st) -> st
-          }
+      let st = case probe_index_if_present(st, arr, idx) {
+        #(Some(elem), st) -> cb(st, [elem, mk_int(idx), arr]).1
+        #(None, st) -> st
       }
       array_for_each_loop(st, arr, idx + 1, length, cb)
     }
@@ -2331,7 +2252,7 @@ fn every_some(
     Ascending,
     call,
     SkipHoles,
-    fn(r) { rt_val.to_boolean(r) == match_on },
+    match_on,
   )
   let stopped_early = case found {
     Found(_, _) -> True
@@ -2349,15 +2270,7 @@ fn find_via_predicate(
 ) -> #(JsVal, Agent) {
   use this, _h, length, st <- require_array(st, this)
   use call, st <- require_callback(st, args)
-  use found, st <- iterate_array(
-    st,
-    this,
-    length,
-    dir,
-    call,
-    VisitHoles,
-    rt_val.to_boolean,
-  )
+  use found, st <- iterate_array(st, this, length, dir, call, VisitHoles, True)
   cont(found, st)
 }
 
@@ -2440,7 +2353,7 @@ fn reduce_directed(
         end,
         call,
         init,
-        dir,
+        step,
         limits.max_iteration,
       )
     False -> {
@@ -2460,7 +2373,7 @@ fn reduce_directed(
             end,
             call,
             first_val,
-            dir,
+            step,
             limits.max_iteration,
           )
       }
@@ -2496,58 +2409,18 @@ fn reduce_directed_loop(
   end: Int,
   cb: ElementFn,
   acc: JsVal,
-  dir: Direction,
+  step: Int,
   fuel: Int,
 ) -> #(JsVal, Agent) {
-  case idx == end, fuel {
-    True, _ -> #(acc, st)
-    False, 0 -> rt_val.throw_range_error(st, iteration_budget_msg)
-    False, _ -> {
-      let step = step_of(dir)
-      case elements.own_element(st, arr, idx) {
-        elements.Hit(elem) -> {
-          let #(result, st) = cb(st, [acc, elem, mk_int(idx), arr])
-          reduce_directed_loop(
-            st,
-            arr,
-            idx + step,
-            end,
-            cb,
-            result,
-            dir,
-            fuel - 1,
-          )
-        }
-        elements.Miss ->
-          case probe_index_if_present(st, arr, idx) {
-            #(Some(elem), st) -> {
-              let #(result, st) = cb(st, [acc, elem, mk_int(idx), arr])
-              reduce_directed_loop(
-                st,
-                arr,
-                idx + step,
-                end,
-                cb,
-                result,
-                dir,
-                fuel - 1,
-              )
-            }
-            #(None, st) ->
-              reduce_directed_loop(
-                st,
-                arr,
-                idx + step,
-                end,
-                cb,
-                acc,
-                dir,
-                fuel - 1,
-              )
-          }
-      }
-    }
+  let #(idx, acc, st) =
+    elements.reduce(st, arr, from: idx, to: end, by: step, with: cb, onto: acc)
+  use <- bool.guard(idx == end, #(acc, st))
+  check_budget(st, fuel <= 0)
+  let #(acc, st) = case probe_index_if_present(st, arr, idx) {
+    #(Some(elem), st) -> cb(st, [acc, elem, mk_int(idx), arr])
+    #(None, st) -> #(acc, st)
   }
+  reduce_directed_loop(st, arr, idx + step, end, cb, acc, step, fuel - 1)
 }
 
 pub fn delete_trailing(st: Agent, h: Handle, idx: Int, length: Int) -> Agent {
@@ -3052,16 +2925,4 @@ fn array_values(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 
 fn array_entries(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   create_array_iterator(st, this, ArrayIterEntries)
-}
-
-// every element of a plain hole-free array whose iteration observes nothing
-pub fn lazy_guard_spread(
-  plain: rt_lang.PlainSpread,
-  then: fn(List(JsVal)) -> a,
-  otherwise: fn() -> a,
-) -> a {
-  case plain {
-    rt_lang.Spread(values) -> then(values)
-    rt_lang.SpreadMiss -> otherwise()
-  }
 }

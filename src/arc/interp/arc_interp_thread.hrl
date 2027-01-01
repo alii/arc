@@ -5,6 +5,7 @@
 %%   T   the top of the operand stack, when the op is built to find it there
 %%   St  the rest of the operand stack
 %%   F   the frame, L its locals, A the agent
+%%   NearId, Near, PastId, Past  the two objects last touched, see ?NEAR
 %%   C   the function's table of the closures that more than one place goes to
 %%   R0..R7  the locals held in registers, which L has stale
 %% Whether T holds the top (c) or nothing (e) is fixed for each closure when it
@@ -19,7 +20,7 @@
 -compile([nowarn_unused_vars, nowarn_unused_record]).
 
 %% gleam records, checked by arc_rt_layout_test
--record(agent, {cells, next_id, gc_at, prop_seq, call_depth, frames, realm, store, hooks,
+-record(agent, {cells, next_id, gc_at, prop_seq, call_depth, frames, realm, store, callees,
                 globals}).
 -record(store, {regexp_statics, shapes, next_shape, ics, plain_write_protos, global_epoch, ops,
                 microtasks, pinned_roots, meta}).
@@ -27,7 +28,7 @@
                      unhandled_rejections, old_gen, young_start,
                      major_live, minors_since_major, plain_index_protos,
                      async_context_mapping, lazy_code, threaded, threaded_before,
-                     thread_keys, draft_runs, next_template_id, unit_texts,
+                     thread_keys, draft_runs, hooks, next_template_id, unit_texts,
                      unit_origins, kept,
                      template_objects, host_fns, realms, import_hook, waiters, tz_zones,
                      checked_subject}).
@@ -92,10 +93,16 @@
 -define(CALLS, arc_interp_thread_calls_ffi).
 
 -define(RS, R0, R1, R2, R3, R4, R5, R6, R7).
--define(ENV, F, L, A, C, ?RS).
+%% Near is the cell of NearId, the object last looked at or written, and Past that
+%% of the one before, so that another look at either needs no lookup. An op that
+%% may have changed any other cell says ?FAR
+-define(NEAR, NearId, Near, PastId, Past).
+-define(FAR, -1, undefined, -1, undefined).
+-define(ENV, F, L, A, ?NEAR, C, ?RS).
 %% what stays through an op the general path runs, each in the place it has in a
 %% closure's arguments, so that none has to move
--define(KEPT, undefined, F, undefined, undefined, C, ?RS).
+-define(KEPT,
+        undefined, F, undefined, undefined, undefined, undefined, undefined, undefined, C, ?RS).
 %% what #saved_regs and #saved_all_regs keep
 -define(FEW_REGS, r0 = R0, r1 = R1, r2 = R2, r3 = R3).
 -define(ALL_REGS, ?FEW_REGS, r4 = R4, r5 = R5, r6 = R6, r7 = R7).
@@ -104,7 +111,41 @@
 %% ?FN can't be handed to another macro
 -define(OP(Body), ?FN -> Body end).
 -define(GO(N, Top, Stack), N(Top, Stack, ?ENV)).
--define(GO(N, Top, Stack, Agent), N(Top, Stack, F, L, Agent, C, ?RS)).
+-define(GO(N, Top, Stack, Agent), N(Top, Stack, F, L, Agent, ?FAR, C, ?RS)).
+%% these go on with what an op has made of ?NEAR, by one of the macros below
+-define(NEAR1, NearId1, Near1, PastId1, Past1).
+-define(ENV1, F, L, A, ?NEAR1, C, ?RS).
+-define(GO1(N, Top, Stack), N(Top, Stack, ?ENV1)).
+-define(GO1(N, Top, Stack, Agent), N(Top, Stack, F, L, Agent, ?NEAR1, C, ?RS)).
+%% no change
+-define(STAY, NearId1 = NearId, Near1 = Near, PastId1 = PastId, Past1 = Past).
+%% Near1 is the cell at H
+-define(LOOK(H),
+        case H of
+            NearId -> ?STAY;
+            _ -> ?LOOK_PAST(H)
+        end).
+-define(LOOK_PAST(H),
+        PastId1 = NearId,
+        Past1 = Near,
+        case H of
+            PastId -> NearId1 = PastId, Near1 = Past;
+            _ -> NearId1 = H, Near1 = arena_get(H, ?CELLS(A))
+        end).
+%% ?LOOK with what follows it compiled twice, so that finding H near moves nothing
+-define(LOOKING(H, Body),
+        case H of
+            NearId -> ?STAY, Body;
+            _ -> ?LOOK_PAST(H), Body
+        end).
+%% Near1 is Cell, just written to H
+-define(BRING(H, Cell),
+        NearId1 = H,
+        Near1 = Cell,
+        case H of
+            NearId -> PastId1 = PastId, Past1 = Past;
+            _ -> PastId1 = NearId, Past1 = Near
+        end).
 
 %% an op that leaves a value in T, for either way of finding the stack
 -define(PUSHING(S, Body),
@@ -126,7 +167,25 @@
 -define(IN_R5, -3).
 -define(IN_R6, -2).
 -define(IN_R7, -1).
--define(RD(I),
+-define(RD(I), ?RD(I, element(I, L))).
+%% finds one in L faster than ?RD, in more code
+-define(RD_AT_ONCE(I),
+        ?RD(I, case I of
+                   1 -> element(1, L);
+                   2 -> element(2, L);
+                   3 -> element(3, L);
+                   4 -> element(4, L);
+                   5 -> element(5, L);
+                   6 -> element(6, L);
+                   7 -> element(7, L);
+                   8 -> element(8, L);
+                   9 -> element(9, L);
+                   10 -> element(10, L);
+                   11 -> element(11, L);
+                   12 -> element(12, L);
+                   _ -> element(I, L)
+               end)).
+-define(RD(I, InL),
         (case I of
              ?IN_R0 -> R0;
              ?IN_R1 -> R1;
@@ -134,7 +193,7 @@
              ?IN_R3 -> R3;
              _ ->
                  case I > 0 of
-                     true -> element(I, L);
+                     true -> InL;
                      false ->
                          case I of
                              ?IN_R4 -> R4;
@@ -146,19 +205,23 @@
          end)).
 -define(WR(D, V, N, Top, Stack),
         case D of
-            ?IN_R0 -> N(Top, Stack, F, L, A, C, V, R1, R2, R3, R4, R5, R6, R7);
-            ?IN_R1 -> N(Top, Stack, F, L, A, C, R0, V, R2, R3, R4, R5, R6, R7);
-            ?IN_R2 -> N(Top, Stack, F, L, A, C, R0, R1, V, R3, R4, R5, R6, R7);
-            ?IN_R3 -> N(Top, Stack, F, L, A, C, R0, R1, R2, V, R4, R5, R6, R7);
+            ?IN_R0 -> N(Top, Stack, F, L, A, ?NEAR, C, V, R1, R2, R3, R4, R5, R6, R7);
+            ?IN_R1 -> N(Top, Stack, F, L, A, ?NEAR, C, R0, V, R2, R3, R4, R5, R6, R7);
+            ?IN_R2 -> N(Top, Stack, F, L, A, ?NEAR, C, R0, R1, V, R3, R4, R5, R6, R7);
+            ?IN_R3 -> N(Top, Stack, F, L, A, ?NEAR, C, R0, R1, R2, V, R4, R5, R6, R7);
             _ ->
                 case D > 0 of
                     true -> ?CORE:put_local(Top, Stack, ?ENV, N, D, V);
                     false ->
                         case D of
-                            ?IN_R4 -> N(Top, Stack, F, L, A, C, R0, R1, R2, R3, V, R5, R6, R7);
-                            ?IN_R5 -> N(Top, Stack, F, L, A, C, R0, R1, R2, R3, R4, V, R6, R7);
-                            ?IN_R6 -> N(Top, Stack, F, L, A, C, R0, R1, R2, R3, R4, R5, V, R7);
-                            ?IN_R7 -> N(Top, Stack, F, L, A, C, R0, R1, R2, R3, R4, R5, R6, V)
+                            ?IN_R4 ->
+                                N(Top, Stack, F, L, A, ?NEAR, C, R0, R1, R2, R3, V, R5, R6, R7);
+                            ?IN_R5 ->
+                                N(Top, Stack, F, L, A, ?NEAR, C, R0, R1, R2, R3, R4, V, R6, R7);
+                            ?IN_R6 ->
+                                N(Top, Stack, F, L, A, ?NEAR, C, R0, R1, R2, R3, R4, R5, V, R7);
+                            ?IN_R7 ->
+                                N(Top, Stack, F, L, A, ?NEAR, C, R0, R1, R2, R3, R4, R5, R6, V)
                         end
                 end
         end).
@@ -175,7 +238,7 @@
             ?IN_R5 -> Here = ?IN_R5, Closure;
             ?IN_R6 -> Here = ?IN_R6, Closure;
             ?IN_R7 -> Here = ?IN_R7, Closure;
-            Here when is_integer(Here), Here > 0 -> Closure
+            Here when ?IS_PLACE(Here) -> Closure
         end).
 
 %% one closure for each place a local operand can be, found with no test
@@ -200,8 +263,13 @@
             _ -> ?PUSHING(S, begin X = element(I, L), Body end)
         end).
 
-%% a builder that checks this hands its closures an N they can call unchecked
--define(IS_OP(N), is_function(N, 14)).
+%% what a builder checks of what it hands to its closures needs no check in them:
+%% an N to call, a local operand, a call site
+-define(IS_OP(N), is_function(N, 18)).
+-define(IS_PLACE(I), is_integer(I), I >= ?IN_R0, I =< 16#FFFFFF).
+-define(IS_SITE(Site),
+        tuple_size(Site) =:= 4, is_integer(element(4, Site)), element(4, Site) >= 0,
+        element(4, Site) =< ?KEEP_NOTHING + ?KEEP_ALL_REGS).
 
 %% a literal position in a tuple of known size is a copy, not a bif call
 -define(AT1(Tuple, V), 1 -> setelement(1, Tuple, V)).
@@ -237,7 +305,60 @@
 -define(OF15, ?OF14, _).
 -define(OF16, ?OF15, _).
 
+-define(META(A), ((A#agent.store)#store.meta)).
 -define(CELLS(A), A#agent.cells).
 -define(SAFE(N), ((N) =< ?MAX_SAFE_INT andalso (N) >= -?MAX_SAFE_INT)).
+
+-define(CALLEE_FRAME(ReturnTo, Depth),
+        #frame{func = Template, unit_id = Unit, return_to = ReturnTo, outer_depth = Outer,
+               depth = Depth, try_stack = [], call_args = Args, eval_env = ?NONE,
+               realm = Realm}).
+-define(SAVED(CtorThis),
+        (case ?MODE band (?KEEP_NOTHING - 1) of
+             ?KEEP_PLAIN ->
+                 #saved_thread{caller = F, pc = ?PC1, stack = St, locals = L,
+                               constructor_this = CtorThis, next = ?NEXT, code = C};
+             ?KEEP_REGS ->
+                 #saved_regs{caller = F, pc = ?PC1, stack = St, locals = L,
+                             constructor_this = CtorThis, next = ?NEXT, code = C,
+                             ?FEW_REGS};
+             _ ->
+                 #saved_all_regs{caller = F, pc = ?PC1, stack = St, locals = L,
+                                 constructor_this = CtorThis, next = ?NEXT, code = C,
+                                 ?ALL_REGS}
+         end)).
+
+%% the callee known as Id at Place when that is still there, and else is Other
+-define(KNOWN_CALLEE(Place, Id, H, Takes, Enter, Other),
+        (case F of
+             #frame{outer_depth = Outer, depth = Depth, realm = Realm}
+               when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
+                    ?MODE < ?KEEP_NOTHING ->
+                 case element(Place, A#agent.callees) of
+                     {Id, H, Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table} ->
+                         Enter;
+                     _ -> Other
+                 end;
+             _ -> Other
+         end)).
+%% as that, for the method known as Id at Place: Slow when no longer found there, and
+%% Fast when it is but takes more than entering it
+-define(KNOWN_METHOD(IsAt, Place, Id, Enter, Fast, Slow),
+        (case element(Place, A#agent.callees) of
+             {Id, _, _, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsAt ->
+                 case F of
+                     #frame{outer_depth = Outer, depth = Depth, realm = Realm}
+                       when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
+                            ?MODE < ?KEEP_NOTHING ->
+                         Enter;
+                     _ -> Fast
+                 end;
+             {Id, _} when IsAt -> Fast;
+             _ -> Slow
+         end)).
+%% runs that callee, in the caller's own run
+-define(ENTER(Fn, This),
+        Entry(This, Args, ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A, ?NEAR1, Table, Fn,
+              Home, undefined, Start)).
 
 -endif.

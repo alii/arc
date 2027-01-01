@@ -5,22 +5,23 @@ import arc/rt/bytecode.{type SuspendedFrame, SuspendedFrame}
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type AsyncGenRequest, type Cell, type Handle, type IcEntry,
-  type Job, type JobQueue, type JsElements, type JsVal, type Kept, type ObjKind,
-  type PromiseReaction, type PromiseState, type Property, type ReactionHandler,
-  type Resume, type WeakKey, Agent, ArgumentsObj, ArrayBufferObj, ArrayIterator,
-  ArrayObj, AsyncFromSyncIterator, AsyncGenRequest, AsyncGeneratorObj, BigIntObj,
-  BooleanObj, BoundFn, BytecodeFn, CompiledFn, DataViewObj, DateObj, Dense,
-  DisposableStackObj, ErrorObj, FinalizationRegistryObj, GeneratorObj, Handle,
+  type Agent, type AsyncGenRequest, type Callees, type Cell, type Handle,
+  type IcEntry, type Job, type JobQueue, type JsElements, type JsVal, type Kept,
+  type ObjKind, type PromiseReaction, type PromiseState, type Property,
+  type ReactionHandler, type Resume, type WeakKey, Agent, ArgumentsObj,
+  ArrayBufferObj, ArrayIterator, ArrayObj, AsyncFromSyncIterator,
+  AsyncGenRequest, AsyncGeneratorObj, BigIntObj, BooleanObj, BoundFn, BytecodeFn,
+  CompiledFn, DataViewObj, DateObj, Dense, DisposableStackObj, ErrorObj,
+  FinalizationRegistryObj, GatherReason, GatherValue, GeneratorObj, Handle,
   Handler, HostObj, IcCall, IcGlobal, IcInit, IcLiteral, IcOff, IcRead,
   IdentityPassThrough, IntlObj, IteratorHelperObj, KHandle, Kept, MapIterator,
   MapObj, ModuleNamespace, NativeFn, NoElements, NumberObj, Ordinary,
   PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejected,
   ProxyObj, RawJsonObj, RegExpObj, Registration, ResumeCompiled, ResumeFrame,
-  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGenerator, SObject,
-  SPromiseData, SShapedObject, SetIterator, SetObj, Sparse, Store,
-  StringIterator, StringObj, SymbolObj, TemporalObj, ThrowerPassThrough,
-  TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
+  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather, SGenerator,
+  SObject, SShapedObject, SetIterator, SetObj, Sparse, Store, StringIterator,
+  StringObj, SymbolObj, TemporalObj, ThrowerPassThrough, TypedArrayObj,
+  WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
   WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
   job_queue_to_list,
 }
@@ -82,6 +83,7 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
       threaded_before: _,
       thread_keys: _,
       draft_runs: _,
+      hooks: _,
       next_template_id: _,
       unit_texts: _,
       unit_origins: _,
@@ -123,7 +125,6 @@ pub fn push_cell_refs(cell: Cell, acc: List(Int)) -> List(Int) {
     SShapedObject(shape_id: _, proto:, slots:, offsets: _) ->
       push_refs(slots, push_optional_handle(proto, acc))
     SBox(value:) -> push_refs(value, acc)
-    SPromiseData(state:, is_handled: _) -> push_promise_state_refs(state, acc)
     SGenerator(state: _, resume:) -> push_resume_refs(resume, acc)
     SAsyncGen(state: _, resume:, front:, back:) -> {
       let acc = push_resume_refs(resume, acc)
@@ -133,6 +134,12 @@ pub fn push_cell_refs(cell: Cell, acc: List(Int)) -> List(Int) {
     SAsyncContext(resume:, promise:) ->
       push_resume_refs(resume, [promise.id, ..acc])
     SDisposeCapability(resources:) -> push_refs(resources, acc)
+    SGather(kind: _, promise:, remaining: _, values:) ->
+      tree_array.sparse_fold(
+        fn(_, v, acc) { push_refs(v, acc) },
+        [promise.id, ..acc],
+        values,
+      )
   }
 }
 
@@ -178,7 +185,7 @@ fn push_request_refs(acc: List(Int), req: AsyncGenRequest) -> List(Int) {
 // exhaustive; weak keys not traced, see prune_weak_cell
 fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
   case kind {
-    Ordinary | types.GlobalObj -> acc
+    Ordinary | types.GlobalObj | types.WatchedObj -> acc
     ArrayObj(length: _) -> acc
     ArgumentsObj(length: _, mapped:) ->
       case mapped {
@@ -254,7 +261,7 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
     MapIterator(target:, index: _, kind: _) -> [target.id, ..acc]
     SetIterator(target:, index: _, kind: _) -> [target.id, ..acc]
     StringIterator(source: _, index: _) -> acc
-    PromiseObj(data:) -> [data.id, ..acc]
+    PromiseObj(state:, is_handled: _) -> push_promise_state_refs(state, acc)
     GeneratorObj(data:) -> [data.id, ..acc]
     AsyncGeneratorObj(data:) -> [data.id, ..acc]
     AsyncFromSyncIterator(sync_rec:) -> [sync_rec.id, ..acc]
@@ -289,7 +296,8 @@ fn push_elements_refs(elems: JsElements, acc: List(Int)) -> List(Int) {
 
 fn push_promise_state_refs(state: PromiseState, acc: List(Int)) -> List(Int) {
   case state {
-    PromisePending(reactions:) -> list.fold(reactions, acc, push_reaction_refs)
+    PromisePending(reactions:, turn: _) ->
+      list.fold(reactions, acc, push_reaction_refs)
     PromiseFulfilled(v) -> push_refs(v, acc)
     PromiseRejected(v) -> push_refs(v, acc)
   }
@@ -311,6 +319,10 @@ fn push_reaction_refs(acc: List(Int), r: PromiseReaction) -> List(Int) {
 fn push_reaction_handler_refs(h: ReactionHandler, acc: List(Int)) -> List(Int) {
   case h {
     Handler(fun:) -> push_refs(fun, acc)
+    GatherValue(into:, index: _) | GatherReason(into:, index: _) -> [
+      into.id,
+      ..acc
+    ]
     IdentityPassThrough | ThrowerPassThrough -> acc
   }
 }
@@ -448,6 +460,7 @@ fn collect_above_kept(
     cells:,
     next_id:,
     gc_at: next_id + meta.gc_threshold,
+    callees: keep_callees(st.callees, cells),
     store: Store(
       ..store,
       ics: dict.filter(store.ics, fn(_, entry) { is_read_ic(entry) }),
@@ -471,16 +484,15 @@ fn collect_above_kept(
   )
 }
 
+@external(erlang, "arc_rt_callees_ffi", "keep")
+fn keep_callees(callees: Callees, cells: Arena(Cell)) -> Callees
+
 fn drop_handled_rejections(st: Agent) -> Agent {
   let meta = st.store.meta
   let unhandled_rejections = {
     use id <- list.filter(meta.unhandled_rejections)
     case arena.get_option(id, st.cells) {
-      Some(SObject(kind: PromiseObj(data:), ..)) ->
-        case arena.get_option(data.id, st.cells) {
-          Some(SPromiseData(is_handled:, ..)) -> !is_handled
-          _ -> False
-        }
+      Some(SObject(kind: PromiseObj(is_handled:, ..), ..)) -> !is_handled
       _ -> False
     }
   }
@@ -548,6 +560,7 @@ fn collect_above(
   // where ids are handed out from next, given one past the highest survivor
   restart: fn(Int) -> Option(Int),
 ) -> Above {
+  let Nil = rt_store.room_for_binaries()
   let cells = st.cells
   let roots =
     list.fold(extra_roots, roots_with(st, jobs), fn(a, h) { [h.id, ..a] })

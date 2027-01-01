@@ -1,0 +1,119 @@
+//// The array methods that take a callback, when the callback changes the array that
+//// is being walked.
+
+import arc/engine.{Returned}
+
+fn result(source: String) -> String {
+  let assert Ok(#(Returned(value), eng)) = engine.eval(engine.new(), source)
+  engine.inspect(eng, value)
+}
+
+const made =
+  "
+  function seen(method, a, act, answer) {
+    const log = [];
+    const out = Array.prototype[method].call(a, (e, i) => {
+      log.push(i + ':' + e);
+      if (i === 3) act(a);
+      return answer(e, i);
+    });
+    return [log.join(), out];
+  }
+  const numbers = n => Array.from({ length: n }, (_, i) => i);
+  const methods = ['map', 'filter', 'forEach', 'some', 'every', 'find', 'findLastIndex'];
+  // what the callbacks saw, once if all saw the same, and what map and filter made
+  function all(make, act) {
+    const runs = methods.map(m =>
+      seen(m, make(), act, e => m === 'every' || m === 'filter' && e % 2));
+    return [...new Set(runs.map(r => r[0])), runs[0][1], runs[1][1]].join(' / ');
+  }
+"
+
+pub fn writes_ahead_of_the_walk_test() {
+  assert result(
+      made <> "all(() => numbers(6), a => { a[4] = 'new'; a[2] = 'old'; })",
+    )
+    == "'0:0,1:1,2:2,3:3,4:new,5:5 / 5:5,4:4,3:3,2:old,1:1,0:0 / false,false,false,false,false,false / 1,3,5'"
+  assert result(
+      made
+      <> "seen('map', numbers(40), a => { a[20] = 'x'; a[35] = 'y'; }, e => e)[1].slice(20).join()",
+    )
+    == "'x,21,22,23,24,25,26,27,28,29,30,31,32,33,34,y,36,37,38,39'"
+}
+
+pub fn length_changes_during_the_walk_test() {
+  assert result(made <> "all(() => numbers(6), a => { a.length = 5; })")
+    == "'0:0,1:1,2:2,3:3,4:4 / 0:0,1:1,2:2,3:3,4:4,5:undefined / 5:5,4:4,3:3,2:2,1:1,0:0 / false,false,false,false,false, / 1,3'"
+  assert result(made <> "all(() => numbers(6), a => { a.push('more'); })")
+    == "'0:0,1:1,2:2,3:3,4:4,5:5 / 5:5,4:4,3:3,2:2,1:1,0:0 / false,false,false,false,false,false / 1,3,5'"
+  assert result(made <> "all(() => numbers(6), a => { a.shift(); })")
+    == "'0:0,1:1,2:2,3:3,4:5 / 0:0,1:1,2:2,3:3,4:5,5:undefined / 5:5,4:4,3:3,2:3,1:2,0:1 / false,false,false,false,false, / 1,3,5'"
+  assert result(made <> "all(() => numbers(6), a => { a.unshift('first'); })")
+    == "'0:0,1:1,2:2,3:3,4:3,5:4 / 5:5,4:4,3:3,2:1,1:0,0:first / false,false,false,false,false,false / 1,3,3'"
+  assert result(made <> "all(() => numbers(6), a => { a.splice(1, 3); })")
+    == "'0:0,1:1,2:2,3:3 / 0:0,1:1,2:2,3:3,4:undefined,5:undefined / 5:5,4:4,3:3,2:5,1:4,0:0 / false,false,false,false,, / 1,3'"
+}
+
+pub fn holes_and_what_they_inherit_test() {
+  assert result(
+      made <> "all(() => [0, , 2, 3, , 5], a => { Array.prototype[4] = 'far'; })
+  + delete Array.prototype[4]",
+    )
+    == "'0:0,2:2,3:3,4:far,5:5 / 0:0,1:undefined,2:2,3:3,4:far,5:5 / 5:5,4:far,3:3,2:2,1:undefined,0:0 / false,,false,false,false,false / 3,5true'"
+  assert result(made <> "all(() => numbers(6), a => { delete a[4]; })")
+    == "'0:0,1:1,2:2,3:3,5:5 / 0:0,1:1,2:2,3:3,4:undefined,5:5 / 5:5,4:4,3:3,2:2,1:1,0:0 / false,false,false,false,,false / 1,3,5'"
+}
+
+pub fn accessors_that_appear_during_the_walk_test() {
+  assert result(made <> "all(() => numbers(6), a => {
+      Object.defineProperty(a, 5, { get: () => 'got', configurable: true });
+    })") == "'0:0,1:1,2:2,3:3,4:4,5:got / 5:5,4:4,3:3,2:2,1:1,0:0 / false,false,false,false,false,false / 1,3'"
+  assert result(made <> "all(() => numbers(6), a => { Object.freeze(a); })")
+    == "'0:0,1:1,2:2,3:3,4:4,5:5 / 5:5,4:4,3:3,2:2,1:1,0:0 / false,false,false,false,false,false / 1,3,5'"
+}
+
+pub fn array_likes_test() {
+  assert result(
+      made
+      <> "all(() => (function () { return arguments; })(0, 1, 2, 3, 4), a => { a[4] = 'new'; })",
+    )
+    == "'0:0,1:1,2:2,3:3,4:new / 4:4,3:3,2:2,1:1,0:0 / false,false,false,false,false / 1,3'"
+  assert result(
+      made
+      <> "all(() => ({ length: 5, 0: 'a', 3: 'd', 4: 'e' }), a => { a[4] = 'new'; })",
+    )
+    == "'0:a,3:d,4:new / 0:a,1:undefined,2:undefined,3:d,4:new / 4:e,3:d,2:undefined,1:undefined,0:a / false,,,false,false / '"
+  assert result(
+      made
+      <> "all(() => Object.assign(numbers(5), { name: 1 }), a => { a[4] = 'new'; })",
+    )
+    == "'0:0,1:1,2:2,3:3,4:new / 4:4,3:3,2:2,1:1,0:0 / false,false,false,false,false / 1,3'"
+  assert result(made <> "all(() => 'hello', () => 0)")
+    == "'0:h,1:e,2:l,3:l,4:o / 4:o,3:l,2:l,1:e,0:h / false,false,false,false,false / '"
+}
+
+pub fn reduce_during_changes_test() {
+  assert result(
+      made
+      <> "['reduce', 'reduceRight'].map(m => numbers(40)[m]((p, e, i, a) => {
+      if (i === 20) { a[21] = 'up'; a[19] = 'down'; a.length = 30; }
+      return p + ',' + e;
+    })).join(' ')",
+    )
+    == "'0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,up,22,23,24,25,26,27,28,29 39,38,37,36,35,34,33,32,31,30,29,28,27,26,25,24,23,22,21,20,down,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0'"
+  assert result(
+      made
+      <> "['reduce', 'reduceRight'].map(m => [, 1, , 2, ,][m]((p, e, i) => p + ',' + e + '@' + i, 's')).join(' ')",
+    )
+    == "'s,1@1,2@3 s,2@3,1@1'"
+}
+
+pub fn throws_leave_the_walk_test() {
+  assert result(made <> "let last, made = '';
+  for (const m of methods) {
+    try { numbers(40)[m](e => { last = e; if (e === 20) throw m; return m === 'every'; }); }
+    catch (e) { last += e; }
+    made += last + ' ';
+  }
+  made") == "'20map 20filter 20forEach 20some 20every 20find 20findLastIndex '"
+}

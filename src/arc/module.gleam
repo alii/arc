@@ -840,7 +840,7 @@ pub fn waiting_line(st: Agent, waiting: Handle) -> Option(Int) {
   case rt_store.cell_get(st, waiting) {
     SAsyncContext(resume: types.ResumeFrame(frame:), promise:) ->
       case rt_async.promise_data(st, promise).state {
-        PromisePending(_) -> Some(frames.suspended_line(frame))
+        PromisePending(..) -> Some(frames.suspended_line(frame))
         PromiseFulfilled(_) | PromiseRejected(_) -> None
       }
     _ -> None
@@ -948,7 +948,7 @@ fn drive_top_level_await(
       BodyThrew(reason),
       st,
     )
-    rt_async.PromiseRecord(state: PromisePending(_), ..) -> #(
+    rt_async.PromiseRecord(state: PromisePending(..), ..) -> #(
       BodyPending(promise:, waiting: ctx),
       st,
     )

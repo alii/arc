@@ -1,8 +1,8 @@
 -module(arc_rt_store_ffi).
 -export([throw/2, is_handle/1, as_object_key/1,
          cell_get/2, cell_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
-         global_written/1, new_iter_result/3, iter_result_offsets/0,
-         shared_start/1, with_room/1, weighed/2]).
+         global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_offsets/0,
+         shared_start/1, with_room/1, room_for_binaries/0, weighed/2]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -61,7 +61,9 @@ shared() ->
 %% putting one over another costs every process a collection, so one that some
 %% other process has put there in the meantime stays
 share_start(Make) ->
-    St = set_stored(?STORE_OPS, setelement(?AGENT_HOOKS, Make(), none), none),
+    Made = Make(),
+    Meta = setelement(?STOREMETA_HOOKS, ?STORED(?STORE_META, Made), none),
+    St = set_stored(?STORE_OPS, set_stored(?STORE_META, Made, Meta), none),
     case shared() of
         none ->
             Modules = [M || M <- erlang:loaded(), is_runtime(atom_to_list(M))],
@@ -80,17 +82,38 @@ versions(Modules) -> [erlang:module_loaded(M) andalso M:module_info(md5) || M <-
 %% running code makes short-lived terms without end, and a heap sized for what
 %% little it keeps would be collected every few hundred of them
 with_room(Run) ->
-    try process_flag(min_heap_size, ?ROOM) of
-        Before when Before > ?ROOM ->
-            process_flag(min_heap_size, Before),
-            Run();
-        Before ->
+    try {process_flag(min_heap_size, ?ROOM), process_flag(min_bin_vheap_size, ?ROOM)} of
+        {Words, Binaries} ->
+            process_flag(min_heap_size, max(Words, ?ROOM)),
+            process_flag(min_bin_vheap_size, max(Binaries, ?ROOM)),
+            room_for_binaries(),
             try Run()
-            after process_flag(min_heap_size, Before)
+            after
+                process_flag(min_heap_size, Words),
+                process_flag(min_bin_vheap_size, Binaries)
             end
     catch
-        %% not a flag atomvm has
+        %% not flags atomvm has
         error:badarg -> Run()
+    end.
+
+%% The room for old binaries never grows by itself. While a process keeps more than
+%% that, like the text of a big script, it goes on making full collections however
+%% long it has had them
+room_for_binaries() ->
+    try process_info(self(), garbage_collection_info) of
+        {_, Info} ->
+            #{bin_vheap_size := Young, bin_old_vheap_size := Old,
+              bin_old_vheap_block_size := Room} = maps:from_list(Info),
+            case Young + Old of
+                Held when 2 * Held > Room, Held > ?ROOM div 2 ->
+                    process_flag(min_bin_vheap_size, 3 * Held),
+                    nil;
+                _ -> nil
+            end
+    catch
+        %% something else that atomvm doesn't have
+        error:badarg -> nil
     end.
 
 new_iter_result(St, V, Done) -> cell_new(St, ?ITER_RESULT(St, V, Done)).
@@ -103,6 +126,7 @@ cell_set(St, {?HANDLE_TAG, Id}, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
     Store = element(?AGENT_STORE, St),
     case Cell of
         {?SOBJECT_TAG, ?GLOBALOBJ, _, _, _, _, _} -> global_written(forget(St1, Store, Id));
+        {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _, _} -> watched_written(forget(St1, Store, Id), Id);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, Els, _} when Len > 64, ?IS_DENSE(Els) ->
             St2 = case arena_get(Id, element(?AGENT_CELLS, St)) of
                 {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Was}, _, _, _, Els1, _} when ?IS_DENSE(Els1) ->
@@ -146,6 +170,45 @@ global_written(St) when tuple_size(St) =:= ?AGENT_SIZE ->
                                   setelement(?STORE_GLOBAL_EPOCH, Store, Epoch)),
                        #{})
     end.
+
+%% has every write to the prototype Id noticed from now on
+watched(Id, St) when tuple_size(St) =:= ?AGENT_SIZE ->
+    Cells = element(?AGENT_CELLS, St),
+    Cell = arena_get(Id, Cells),
+    case Cell of
+        {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _, _} -> St;
+        _ ->
+            Was = case Cell of
+                {?SSHAPEDOBJECT_TAG, Shape, _, _, Offs} -> {Shape, Offs};
+                _ -> none
+            end,
+            Cell1 = setelement(?SOBJECT_KIND, 'arc@rt@obj':as_sobject(Cell), ?WATCHEDOBJ),
+            setelement(?AGENT_CALLEES, with_cells(St, arc_rt_arena_ffi:set(Id, Cell1, Cells)),
+                       arc_rt_callees_ffi:watch(Id, Was, element(?AGENT_CALLEES, St)))
+    end.
+
+%% the object goes back to the shape it had, where it still fits that
+watched_written(St, Id) when tuple_size(St) =:= ?AGENT_SIZE ->
+    Cells = element(?AGENT_CELLS, St),
+    {Shape, Callees} = arc_rt_callees_ffi:forget(Id, element(?AGENT_CALLEES, St)),
+    Cell = setelement(?SOBJECT_KIND, arena_get(Id, Cells), ?ORDINARY),
+    setelement(?AGENT_CALLEES,
+               with_cells(St, arc_rt_arena_ffi:set(Id, reshaped(Cell, Shape), Cells)), Callees).
+
+reshaped({?SOBJECT_TAG, _, Proto, Props, [], ?ELEMS_NONE, true} = Cell, {Shape, Offs})
+  when map_size(Props) =:= map_size(Offs) ->
+    try
+        Slots = [begin
+                     #{Id := {Text, ?PLAIN_PROPERTY(V, _)}} = Props,
+                     Text = ?KEY_TEXT(K),
+                     {Off, V}
+                 end || {Id, {K, Off}} <- maps:to_list(Offs)],
+        {?SSHAPEDOBJECT_TAG, Shape, Proto,
+         list_to_tuple([V || {_, V} <- lists:sort(Slots)]), Offs}
+    catch
+        error:{badmatch, _} -> Cell
+    end;
+reshaped(Cell, _) -> Cell.
 
 set_stored(Field, St, V) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_STORE, St, setelement(Field, element(?AGENT_STORE, St), V)).

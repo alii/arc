@@ -255,7 +255,7 @@ pub fn top_level_await_without_a_drain_is_pending_test() {
   let assert #(Ok(linked), st) = module.link_for_evaluation(agent(), bundle)
   let assert #(_, Error(module.EvaluationPending(promise)), st) =
     module.evaluate_linked_tracking(st, linked, rt_async.no_drain, set.new())
-  let assert PromisePending(_) = rt_async.promise_data(st, promise).state
+  let assert PromisePending(..) = rt_async.promise_data(st, promise).state
   assert registry.read_module_status(st, "/main.js")
     == Some(registry.Evaluating)
   let st = rt_async.drain(st)

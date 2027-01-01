@@ -1,6 +1,6 @@
 -module(rt_helpers_ffi).
 -export([record/1, recorded/0, counter_state_machine/0, reductions/1,
-         improper_list/1]).
+         improper_list/1, least_binary_room/0, collect/0]).
 
 record(Term) ->
     self() ! {rt_test_record, Term},
@@ -26,3 +26,12 @@ reductions(Run) ->
     After - Before.
 
 improper_list(Head) -> [Head | <<"tail">>].
+
+%% in words
+least_binary_room() ->
+    {garbage_collection, Flags} = process_info(self(), garbage_collection),
+    proplists:get_value(min_bin_vheap_size, Flags).
+
+collect() ->
+    true = erlang:garbage_collect(),
+    nil.

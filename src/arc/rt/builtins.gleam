@@ -72,7 +72,7 @@ pub fn new_agent(hooks: HostHooks) -> Agent {
     let #(_realm, st) = init_realm(seed_ops(rt_store.new_agent(hooks)))
     rt_gc.keep_all(st)
   }
-  seed_ops(Agent(..st, hooks:))
+  seed_ops(rt_store.with_hooks(st, hooks))
 }
 
 // every agent starts out the same, so where the vm can share a term between
@@ -547,10 +547,10 @@ pub fn dispatch_native(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   case token {
-    PromiseResolveFn(promise:, already_resolved:) ->
-      rt_async.promise_resolve_fn(st, promise, already_resolved, args)
-    PromiseRejectFn(promise:, already_resolved:) ->
-      rt_async.promise_reject_fn(st, promise, already_resolved, args)
+    PromiseResolveFn(promise:, turn:) ->
+      rt_async.promise_resolve_fn(st, promise, turn, args)
+    PromiseRejectFn(promise:, turn:) ->
+      rt_async.promise_reject_fn(st, promise, turn, args)
     AsyncGenResume(gen:, is_throw:, kind:) -> #(
       mk_undefined(),
       rt_async.asyncgen_resume(
