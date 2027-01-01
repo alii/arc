@@ -1919,6 +1919,13 @@ pub type PromiseReaction {
   // the others were made under no async context. This one settles child with what fun
   // makes of the value, or rejects it
   ThenReaction(fun: JsVal, child: JsVal)
+  // the same for a promise that is rejected
+  CatchReaction(fun: JsVal, child: JsVal)
+  // runs fun and then hands the outcome on to child (§27.2.5.3)
+  FinallyReaction(fun: JsVal, child: JsVal)
+  // what comes of what such a fun gave: unless that is a promise that was rejected,
+  // value fulfills child or is the reason to reject it
+  AfterwardsReaction(fulfills: Bool, value: JsVal, child: JsVal)
   // hands the outcome on to target, which is a promise or a coroutine
   PassReaction(target: JsVal)
   // tells a gather cell about the promise at index

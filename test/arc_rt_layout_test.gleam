@@ -360,6 +360,13 @@ pub fn kind_tags_test() {
     == dyn(#(tag("FULFILLEDJOB_TAG"), #(tag("PASSREACTION_TAG"), 1), 2))
   assert dyn(types.ThenReaction(mk_int(1), mk_int(2)))
     == dyn(#(tag("THENREACTION_TAG"), 1, 2))
+  assert dyn(types.RejectedJob(
+      types.CatchReaction(mk_int(1), mk_int(2)),
+      mk_int(3),
+    ))
+    == dyn(#(tag("REJECTEDJOB_TAG"), #(tag("CATCHREACTION_TAG"), 1, 2), 3))
+  assert dyn(types.FinallyReaction(mk_int(1), mk_int(2)))
+    == dyn(#(tag("FINALLYREACTION_TAG"), 1, 2))
   assert dyn(types.Handler(mk_int(1))) == dyn(#(tag("HANDLER_TAG"), 1))
   assert dyn(types.AdoptJob(
       promise: object_at(1),
@@ -369,6 +376,7 @@ pub fn kind_tags_test() {
     ))
     == dyn(#(tag("ADOPTJOB_TAG"), object_at(1), object_at(2), 3, 4))
   assert dyn(types.PromiseN(types.PromiseThen)) == tag("TOKEN_PROMISE_THEN")
+  assert dyn(types.PromiseN(types.PromiseCatch)) == tag("TOKEN_PROMISE_CATCH")
   assert dyn(types.PromiseN(types.PromiseConstructor)) == tag("TOKEN_PROMISE")
   assert dyn(types.PromiseResolveFn(object_at(1), 2))
     == dyn(#(tag("PROMISERESOLVEFN_TAG"), object_at(1), 2))
