@@ -1,3 +1,4 @@
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -7,9 +8,22 @@ pub type Program {
   Module(body: List(ModuleItem))
 }
 
-// half-open [start, end) utf-8 byte offsets
-pub type Span {
-  Span(start: Int, end: Int)
+/// half-open [start, end) utf-8 byte offsets, the start above the end in one
+/// integer: nearly every node of a tree has a span
+pub type Span =
+  Int
+
+/// how far up the start is. Both fit a small integer for any real source
+pub const span_shift = 32
+
+pub const no_span: Span = 0
+
+pub fn span_start(span: Span) -> Int {
+  int.bitwise_shift_right(span, span_shift)
+}
+
+pub fn span_end(span: Span) -> Int {
+  int.bitwise_and(span, 0xffffffff)
 }
 
 pub type NamedBinding {

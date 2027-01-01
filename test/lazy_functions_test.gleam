@@ -10,8 +10,9 @@ import arc/parser/ast
 import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/call.{NormalCompletion, ThrowCompletion}
-import arc/rt/types.{type JsValKind, KStr}
+import arc/rt/types.{type JsValKind, JFloat, KNum, KStr}
 import gleam/dict
+import gleam/int
 import gleam/list
 import gleam/option.{Some}
 import gleam/set
@@ -21,6 +22,9 @@ import rt_helpers
 fn compile(source: String) -> FuncTemplate {
   compile_except(source, [])
 }
+
+@external(erlang, "rt_helpers_ffi", "reductions")
+fn reductions(run: fn() -> a) -> Int
 
 // compiles lazily, except functions starting with these words compile now
 fn compile_except(source: String, compile_now: List(String)) -> FuncTemplate {
@@ -38,8 +42,12 @@ fn compile_except(source: String, compile_now: List(String)) -> FuncTemplate {
 
 // runs the script for its value, compiling each plain function on its first call
 fn run(source: String) -> Result(JsValKind, JsValKind) {
+  run_template(compile(source))
+}
+
+fn run_template(template: FuncTemplate) -> Result(JsValKind, JsValKind) {
   let agent = rt_builtins.new_agent(host_hooks.default()) |> entry.link
-  let #(completion, agent) = entry.run_script(agent, compile(source))
+  let #(completion, agent) = entry.run_script(agent, template)
   let value = case completion {
     NormalCompletion(value) -> value
     ThrowCompletion(value) -> value
@@ -336,4 +344,32 @@ pub fn a_waiting_method_keeps_its_class_test() {
     == Ok(KStr(
       "4,base+counter,true,false,6,2,4,proto+own,proto+ownproto+own,42,bump,made,0",
     ))
+}
+
+// by its first call the code that calls it has settled, and others like it have run
+pub fn a_function_first_called_late_costs_the_same_after_that_test() {
+  let source = fn(calls) { "(function () {
+       function early(n) { /* long enough to be worth leaving for later */ return n; }
+       function late(n) { /* long enough to be worth leaving for later */ return n & 1; }
+       class A {
+         early(n) { /* long enough to be worth leaving for later */ return n; }
+         odd(n) { /* long enough to be worth leaving for later */ return n & 1; }
+       }
+       const a = new A(), wait = early(99) + a.early(1);
+       function caller(n) { return n < wait ? 0 : late(n) + a.odd(n); }
+       let sum = 0;
+       for (let n = 0; n < wait + " <> int.to_string(calls) <> "; n++) sum += caller(n);
+       return sum;
+     })()" }
+  let cost = fn(calls, compile_now) {
+    let template = compile_except(source(calls), compile_now)
+    use <- reductions
+    assert run_template(template) == Ok(KNum(JFloat(int.to_float(calls))))
+  }
+  let each = fn(compile_now) {
+    cost(20_000, compile_now) - cost(10_000, compile_now)
+  }
+  let compiled = each(["function late", "odd(n) {"])
+  let waiting = each([])
+  assert waiting < compiled + compiled / 10
 }
