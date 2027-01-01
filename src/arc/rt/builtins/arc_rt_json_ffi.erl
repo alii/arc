@@ -176,10 +176,9 @@ named_entry(B, Prop) -> {arc_bytecode_key_ffi:hash(B) * 2, {B, Prop}}.
 %% is most of it, it gets a copy
 -define(TEXT_PART(Bin, P, Len),
         (case Len of
-             0 -> <<>>;
              Long when Long > 64, Long * 2 < byte_size(Bin) ->
                  binary:copy(binary_part(Bin, P, Long));
-             Short -> binary_part(Bin, P, Short)
+             Short -> ?PIECE(Bin, P, Short)
          end)).
 
 %% src: keep source slices for the reviver context

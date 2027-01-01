@@ -1158,6 +1158,12 @@ op({array_from, Count}, Pc, S, X) ->
                 ?ARRAY(arc_tree_array_ffi:from_list(Items), St1)
             end)
     end;
+op({new_reg_exp, Pattern, Flags}, Pc, S, X) ->
+    N = ?ON(c),
+    ?PUSHING(S, begin
+        {RegExp, A1} = 'arc@rt@builtins@regexp':create_literal(A, Pattern, Flags),
+        ?GO(N, RegExp, St, A1)
+    end);
 op({create_rest_array, From}, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, begin
