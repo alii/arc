@@ -1296,7 +1296,7 @@ pub fn binop_kind_terms_test() {
     #(binop.LessEq, dyn(False)),
     #(binop.Greater, dyn(True)),
     #(binop.GreaterEq, dyn(True)),
-    #(binop.Exp, dyn(kernel.Miss)),
+    #(binop.Exp, dyn(mk_int(216))),
     #(binop.In, dyn(kernel.Miss)),
     #(binop.InstanceOf, dyn(kernel.Miss)),
   ]

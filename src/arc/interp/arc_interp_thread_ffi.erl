@@ -807,6 +807,9 @@ wants(Op) ->
         put_field_pop -> c;
         define_field -> c;
         object_rest_copy -> c;
+        delete_elem -> c;
+        private_in_dyn -> c;
+        define_private_method -> c;
         define_method -> c;
         define_accessor -> c;
         delete_field -> c;
@@ -1556,6 +1559,7 @@ taking(get_private_field_dyn, Pc, X) -> ?PROPS:get_private(?ON(c), Pc);
 taking(get_private_field_dyn_keep, Pc, X) -> ?PROPS:get_private_keep(?ON(c), Pc);
 taking(put_private_field_dyn, Pc, X) -> ?PROPS:put_private(?ON(c), Pc);
 taking(define_private_field, Pc, X) -> ?PROPS:define_private(?ON(c), Pc);
+taking(define_private_method, Pc, X) -> ?PROPS:define_private_method(?ON(c), Pc);
 taking(get_iterator, Pc, X) ->
     N = ?ON(c),
     Site = taken_at(?ITER:takes_iterator(N, Pc), Pc, X),
@@ -1660,6 +1664,29 @@ taking({delete_field, K} = Op, Pc, X) ->
              andalso 'arc@rt@obj':delete_prop(A, T, K) of
             {true, A1} -> ?GO(N, true, St, A1);
             _ -> via(Op, [T | St], ?ENV, N, Pc, c)
+        end
+    end;
+taking(delete_elem = Op, Pc, X) ->
+    N = ?ON(c),
+    fun(T, [Obj | St1], ?ENV) ->
+        case ?IS_HANDLE(Obj) andalso is_plain(arena_get(Obj, ?CELLS(A)))
+             andalso arc_rt_val_ffi:property_key_of(T) of
+            K when is_tuple(K) ->
+                case 'arc@rt@obj':delete_prop(A, Obj, K) of
+                    {true, A1} -> ?GO(N, true, St1, A1);
+                    _ -> via(Op, [T, Obj | St1], ?ENV, N, Pc, c)
+                end;
+            _ -> via(Op, [T, Obj | St1], ?ENV, N, Pc, c)
+        end
+    end;
+%% §13.10.1 #x in obj
+taking(private_in_dyn = Op, Pc, X) ->
+    N = ?ON(c),
+    fun({?KEY_PRIVATE, Id, _} = T, [Obj | St1], ?ENV) ->
+        case ?IS_HANDLE(Obj) andalso arena_get(Obj, ?CELLS(A)) of
+            Cell when ?IS_SHAPED(Cell) -> ?GO(N, is_map_key(Id, ?OFFSETS(Cell)), St1);
+            {?SOBJECT_TAG, _, _, Props, _, _} -> ?GO(N, is_map_key(Id, Props), St1);
+            _ -> via(Op, [T, Obj | St1], ?ENV, N, Pc, c)
         end
     end;
 %% §14.7.5.6 every key is looked up at once

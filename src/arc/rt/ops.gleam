@@ -657,6 +657,13 @@ fn exp_is_positive(exp: JsNum) -> Bool {
   }
 }
 
+/// the power of two numbers. Called by name from arc_rt_ops_ffi
+pub fn power(base: JsVal, exp: JsVal) -> JsVal {
+  let assert KNum(base) = classify(base)
+  let assert KNum(exp) = classify(exp)
+  mk_number(num_exp(base, exp))
+}
+
 // §6.1.6.1.3 number exponentiate
 fn num_exp(base: JsNum, exp: JsNum) -> JsNum {
   case exp {
