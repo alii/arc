@@ -137,12 +137,16 @@ assign(St, {?HANDLE_TAG, TId} = To, {?HANDLE_TAG, SId}) ->
     case same_but_proto(St, bare_proto(Target), Source) of
         miss -> assign_each(St, Cells, To, Target, source_pairs(St, Source));
         NewCell ->
-            case takes_any_name(St, ?PROTO_OF(NewCell)) of
+            case not has_proto_key(NewCell) andalso takes_any_name(St, ?PROTO_OF(NewCell)) of
                 true -> {copied, with_cells(St, arc_rt_arena_ffi:set(TId, NewCell, Cells))};
                 false -> assign_each(St, Cells, To, Target, source_pairs(St, Source))
             end
     end;
 assign(_, _, _) -> copy_miss.
+
+%% writing this key sets the prototype of an object instead
+has_proto_key(Cell) when ?IS_SHAPED(Cell) -> is_map_key(?KEY_ID(?PROTO_KEY), ?OFFSETS(Cell));
+has_proto_key(Cell) -> is_map_key(?KEY_ID(?PROTO_KEY), element(?SOBJECT_PROPS, Cell)).
 
 %% whether a chain is known to leave every write alone but one to __proto__
 takes_any_name(_, ?NONE) -> true;
