@@ -183,6 +183,18 @@ pub fn running_a_long_chain_of_reads_test() {
   )
 }
 
+pub fn writing_json_that_runs_code_test() {
+  assert_linear(
+    "var a = []; for (var i = 0; i < n; i++) a.push({ toJSON: () => i }, () => 1);
+     JSON.stringify(a)",
+  )
+  assert_linear(
+    "var o = {}; for (var i = 0; i < n; i++) o['k' + i] = new Map;
+     JSON.stringify(o, null, 1)",
+  )
+  assert_linear("JSON.stringify(Array(n).fill(1), (k, v) => v)")
+}
+
 // a method call and a for...of loop each mark the prototypes they go past
 pub fn writing_objects_that_were_used_test() {
   let rows =
