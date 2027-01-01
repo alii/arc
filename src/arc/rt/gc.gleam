@@ -1,28 +1,28 @@
 import arc/internal/ordered_entries
 import arc/internal/tree_array
 import arc/rt/arena.{type Arena}
-import arc/rt/bytecode.{type SuspendedFrame, SuspendedFrame}
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type AsyncGenRequest, type Callees, type Cell, type Handle,
-  type HeldForJob, type IcEntry, type Job, type JobQueue, type JsElements,
-  type JsVal, type Kept, type ObjKind, type PromiseReaction, type PromiseState,
-  type Property, type ReactionHandler, type Resume, type StoreMeta, type WeakKey,
-  Agent, ArgumentsObj, ArrayBufferObj, ArrayIterator, ArrayObj,
-  AsyncFromSyncIterator, AsyncGenRequest, AsyncGeneratorObj, BigIntObj,
-  BooleanObj, BoundFn, BytecodeFn, CleanupJob, CompiledFn, DataViewObj, DateObj,
-  Dense, DisposableStackObj, ErrorObj, FinalizationRegistryObj, GatherReason,
+  type Agent, type AsyncGenRequest, type Callees, type Cell, type GeneratorBody,
+  type Handle, type HeldForJob, type IcEntry, type Job, type JobQueue,
+  type JsElements, type JsVal, type Kept, type ObjKind, type PromiseReaction,
+  type PromiseState, type Property, type ReactionHandler, type Resume,
+  type StoreMeta, type WeakKey, Agent, ArgumentsObj, ArrayBufferObj,
+  ArrayIterator, ArrayObj, AsyncFromSyncIterator, AsyncGenRequest,
+  AsyncGeneratorObj, BigIntObj, BodyEnded, BodyRuns, BodyWaits, BooleanObj,
+  BoundFn, BytecodeFn, CleanupJob, CompiledFn, DataViewObj, DateObj, Dense,
+  DisposableStackObj, ErrorObj, FinalizationRegistryObj, GatherReason,
   GatherValue, GeneratorObj, Handle, Handler, HeldForJob, HostObj, IcCall,
   IcGlobal, IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
   IteratorHelperObj, KHandle, Kept, MapIterator, MapObj, ModuleNamespace,
   NativeFn, NoElements, NothingHeld, NumberObj, Ordinary, PromiseFulfilled,
   PromiseObj, PromisePending, PromiseReaction, PromiseRejected, ProxyObj,
   RawJsonObj, RegExpObj, RegExpStringIterator, Registration, ResumeCompiled,
-  ResumeFrame, SArray, SAsyncContext, SAsyncGen, SBox, SDisposeCapability,
-  SGather, SGenerator, SObject, SShapedObject, SetIterator, SetObj, Sparse,
-  Store, StringIterator, StringObj, SymbolObj, TemporalObj, ThrowerPassThrough,
-  TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
+  SArray, SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather, SObject,
+  SShapedObject, SetIterator, SetObj, Sparse, Store, StringIterator, StringObj,
+  SuspendedFrame, SymbolObj, TemporalObj, ThrowerPassThrough, TypedArrayObj,
+  WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
   WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
   job_queue_push, job_queue_to_list,
 }
@@ -149,7 +149,6 @@ pub fn push_cell_refs(cell: Cell, acc: List(Int)) -> List(Int) {
     SArray(items:, proto:) ->
       push_elements_refs(Dense(items), push_optional_handle(proto, acc))
     SBox(value:) -> push_refs(value, acc)
-    SGenerator(state: _, resume:) -> push_resume_refs(resume, acc)
     SAsyncGen(state: _, resume:, front:, back:) -> {
       let acc = push_resume_refs(resume, acc)
       let acc = list.fold(front, acc, push_request_refs)
@@ -171,31 +170,32 @@ fn push_resume_refs(resume: Resume, acc: List(Int)) -> List(Int) {
   case resume {
     ResumeCompiled(machine:, locals:, ..) ->
       push_refs(locals, push_refs(machine, acc))
-    ResumeFrame(frame:) -> push_suspended_frame_refs(frame, acc)
+    SuspendedFrame(
+      // compiled code holds primitives only
+      template: _,
+      pc: _,
+      locals:,
+      stack:,
+      try_stack: _,
+      eval_env:,
+      parked: _,
+      call_args:,
+      realm: _,
+      unit_id: _,
+    ) -> {
+      let acc = push_refs(locals, acc)
+      let acc = list.fold(stack, acc, fn(a, v) { push_refs(v, a) })
+      let acc = list.fold(call_args, acc, fn(a, v) { push_refs(v, a) })
+      push_refs(eval_env, acc)
+    }
   }
 }
 
-fn push_suspended_frame_refs(
-  frame: SuspendedFrame,
-  acc: List(Int),
-) -> List(Int) {
-  let SuspendedFrame(
-    // compiled code holds primitives only
-    template: _,
-    pc: _,
-    locals:,
-    stack:,
-    try_stack: _,
-    eval_env:,
-    parked: _,
-    call_args:,
-    realm: _,
-    unit_id: _,
-  ) = frame
-  let acc = push_refs(locals, acc)
-  let acc = list.fold(stack, acc, fn(a, v) { push_refs(v, a) })
-  let acc = list.fold(call_args, acc, fn(a, v) { push_refs(v, a) })
-  push_refs(eval_env, acc)
+fn push_body_refs(body: GeneratorBody, acc: List(Int)) -> List(Int) {
+  case body {
+    BodyWaits(resume:) -> push_resume_refs(resume, acc)
+    BodyRuns | BodyEnded -> acc
+  }
 }
 
 fn push_request_refs(acc: List(Int), req: AsyncGenRequest) -> List(Int) {
@@ -287,7 +287,7 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
     StringIterator(source: _, index: _) -> acc
     RegExpStringIterator(matcher:, subject: _, step: _) -> [matcher.id, ..acc]
     PromiseObj(state:, is_handled: _) -> push_promise_state_refs(state, acc)
-    GeneratorObj(data:) -> [data.id, ..acc]
+    GeneratorObj(body:) -> push_body_refs(body, acc)
     AsyncGeneratorObj(data:) -> [data.id, ..acc]
     AsyncFromSyncIterator(sync_rec:) -> [sync_rec.id, ..acc]
     IteratorHelperObj(gen_state: _, body:) -> push_refs(body, acc)
@@ -738,9 +738,9 @@ pub fn forget_dead_units(st: Agent, running: List(Int)) -> Agent {
     use live, _, cell <- fold_cells(st.cells, set.from_list(running))
     case cell {
       SObject(kind: BytecodeFn(unit_id:, ..), ..)
-      | SGenerator(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..)
-      | SAsyncGen(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..)
-      | SAsyncContext(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..) ->
+      | SObject(kind: GeneratorObj(BodyWaits(SuspendedFrame(unit_id:, ..))), ..)
+      | SAsyncGen(resume: SuspendedFrame(unit_id:, ..), ..)
+      | SAsyncContext(resume: SuspendedFrame(unit_id:, ..), ..) ->
         set.insert(live, unit_id)
       // its text is written when something asks for it
       SObject(kind: ErrorObj(stack: types.Stack(frames:, ..)), ..) ->

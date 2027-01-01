@@ -1,8 +1,6 @@
 import arc/bytecode/error_kind.{TypeError}
 import arc/bytecode/key.{named}
-import arc/bytecode/opcode.{
-  AsyncYieldStarNext, CatchOnly, Finally, IterCloseGuard, YieldStar,
-}
+import arc/bytecode/opcode.{AsyncYieldStarNext, YieldStar}
 import arc/internal/tuple_array
 import arc/interp/call
 import arc/interp/frames
@@ -16,8 +14,8 @@ import arc/interp/state.{
 import arc/rt/async as rt_async
 import arc/rt/builtins/iter_protocol
 import arc/rt/bytecode.{
-  type ParkedAt, type SuspendedFrame, ParkedDelegateClose, ParkedDelegateReturn,
-  ParkedOp, ParkedReturnValue, ParkedStart, TryFrame,
+  type ParkedAt, ParkedDelegateClose, ParkedDelegateReturn, ParkedOp,
+  ParkedReturnValue, ParkedStart,
 }
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
@@ -26,9 +24,9 @@ import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/realm as rt_realm
 import arc/rt/types.{
-  type Agent, type Handle, type IteratorRecord, type JsVal, type Step, Agent,
-  KNull, KUndef, ResumeFrame, StepAwait, StepReturn, StepThrow, StepYield,
-  classify, mk_int, mk_object, mk_undefined,
+  type Agent, type Handle, type IteratorRecord, type JsVal, type Resume,
+  type Step, Agent, KNull, KUndef, StepAwait, StepHandOn, StepReturn, StepThrow,
+  StepYield, SuspendedFrame, classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/option.{type Option, None, Some}
@@ -152,14 +150,7 @@ pub fn start_coroutine(
   caller: State,
   c: call.CoroutineCall,
 ) -> Result(State, StepExit) {
-  let call.CoroutineCall(
-    fn_h:,
-    template:,
-    unit_id:,
-    locals:,
-    args:,
-    rest_stack:,
-  ) = c
+  let call.CoroutineCall(template:, unit_id:, locals:, args:, rest_stack:) = c
   let caller = State(..caller, stack: rest_stack)
   let m = frames.mark(caller.agent)
   use agent <- with_call_depth(caller)
@@ -181,7 +172,6 @@ pub fn start_coroutine(
         realm: agent.realm.id,
       ),
     )
-  let callee = mk_object(fn_h)
   let resume = fn(agent: Agent, value: JsVal) {
     let agent = frames.settle(agent, m)
     Ok(State(..caller, agent:, stack: [value, ..rest_stack], pc: caller.pc + 1))
@@ -189,33 +179,11 @@ pub fn start_coroutine(
   let threw = fn(agent: Agent, thrown: JsVal) {
     Error(state.Threw(thrown, State(..caller, agent: frames.settle(agent, m))))
   }
-  case template.is_generator {
-    False -> {
-      let run = fn(_) { step_of(executed(body)) }
-      let #(step, agent) = backstopped(body.agent, m, run, StepThrow)
-      case guard.guard2(rt_async.started, agent, step) {
-        guard.Value(value: promise, agent:) -> resume(agent, mk_object(promise))
-        guard.Thrown(agent:, thrown:) -> threw(agent, thrown)
-      }
-    }
-    True ->
-      case executed(body) {
-        Parked(state.Yield, _, state) -> {
-          let frame = ResumeFrame(park.park(state, ParkedStart))
-          let agent = frames.settle(state.agent, m)
-          let #(obj, agent) = case template.is_async {
-            False -> rt_async.gen_new(agent, callee, frame)
-            True -> rt_async.asyncgen_new(agent, callee, frame)
-          }
-          resume(agent, mk_object(obj))
-        }
-        Finished(Error(thrown), state) -> threw(state.agent, thrown)
-        Finished(Ok(_), state) | Parked(state.Await, _, state) ->
-          Error(state.VmFailed(
-            InternalError("start_coroutine", "body missed InitialYield"),
-            State(..caller, agent: frames.settle(state.agent, m)),
-          ))
-      }
+  let run = fn(_) { step_of(executed(body)) }
+  let #(step, agent) = backstopped(body.agent, m, run, StepThrow)
+  case guard.guard2(rt_async.started, agent, step) {
+    guard.Value(value: promise, agent:) -> resume(agent, mk_object(promise))
+    guard.Thrown(agent:, thrown:) -> threw(agent, thrown)
   }
 }
 
@@ -233,16 +201,18 @@ fn with_call_depth(
 
 pub fn resume_frame(
   agent: Agent,
-  frame: SuspendedFrame,
+  frame: Resume,
   sent: #(Int, JsVal),
 ) -> #(Step, Agent) {
-  use agent <- rt_realm.with_realm(agent, frame.realm)
+  let assert SuspendedFrame(template:, realm:, unit_id:, parked:, ..) = frame
+    as "resume_frame: not a frame of bytecode"
+  use agent <- rt_realm.with_realm(agent, realm)
   let mark = frames.mark(agent)
-  let agent = frames.push_frame_info(agent, frame.template, frame.unit_id)
+  let agent = frames.push_frame_info(agent, template, unit_id)
   let #(mode, value) = sent
   let turn = fn(agent) {
     let state = park.unpark(agent, frame)
-    case frame.parked, mode {
+    case parked, mode {
       ParkedStart, _ if mode == rt_async.sent_next -> step_of(executed(state))
       ParkedOp, _ if mode == rt_async.sent_next ->
         step_of(executed(State(..state, stack: [value, ..state.stack])))
@@ -266,7 +236,11 @@ pub fn step_of(outcome: Executed) -> #(Step, Agent) {
     Finished(Ok(v), state) -> #(StepReturn(v), state.agent)
     Finished(Error(e), state) -> #(StepThrow(e), state.agent)
     Parked(state.Yield, v, state) -> #(
-      StepYield(v, ResumeFrame(park.park(state, ParkedOp))),
+      StepYield(v, park.park(state, ParkedOp)),
+      state.agent,
+    )
+    Parked(state.HandOn, result, state) -> #(
+      StepHandOn(result, park.park(state, ParkedOp)),
       state.agent,
     )
     Parked(state.Await, v, state) -> await_at(state, v, ParkedOp)
@@ -274,13 +248,13 @@ pub fn step_of(outcome: Executed) -> #(Step, Agent) {
 }
 
 fn await_at(state: State, v: JsVal, parked: ParkedAt) -> #(Step, Agent) {
-  #(StepAwait(v, ResumeFrame(park.park(state, parked))), state.agent)
+  #(StepAwait(v, park.park(state, parked)), state.agent)
 }
 
 fn throw_into(state: State, thrown: JsVal) -> Executed {
   case interpreter.unwind_to_catch(state, thrown) {
-    Some(caught) -> executed(caught)
-    None -> Finished(Error(thrown), state)
+    Ok(caught) -> executed(caught)
+    Error(outermost) -> Finished(Error(thrown), outermost)
   }
 }
 
@@ -481,14 +455,14 @@ fn delegate_result(
   rest: List(JsVal),
   on_done: fn(JsVal, State) -> #(Step, Agent),
 ) -> #(Step, Agent) {
-  use #(#(done, val), state) <- or_delegate_exit(guard.guarded2(
+  use #(ended, state) <- or_delegate_exit(guard.guarded2(
     state,
-    iter_protocol.read_iter_result,
+    iter_protocol.read_delegated,
     res,
   ))
-  case done {
-    False -> step_of(Parked(state.Yield, val, state))
-    True -> on_done(val, State(..state, stack: rest))
+  case ended {
+    None -> step_of(Parked(state.HandOn, res, state))
+    Some(val) -> on_done(val, State(..state, stack: rest))
   }
 }
 
@@ -497,9 +471,15 @@ fn delegate_returned(state: State, settled: JsVal) -> #(Step, Agent) {
     [_rec, ..rest] -> rest
     [] -> []
   }
-  delegate_result(state, settled, rest, fn(val, state) {
-    step_of(return_into(state, val))
-  })
+  use #(#(done, val), state) <- or_delegate_exit(guard.guarded2(
+    state,
+    iter_protocol.read_iter_result,
+    settled,
+  ))
+  case done {
+    False -> step_of(Parked(state.Yield, val, state))
+    True -> step_of(return_into(State(..state, stack: rest), val))
+  }
 }
 
 fn delegate_closed(state: State, settled: JsVal) -> #(Step, Agent) {
@@ -509,77 +489,10 @@ fn delegate_closed(state: State, settled: JsVal) -> #(Step, Agent) {
   }
 }
 
-type ReturnHandler {
-  FinallyHandler(fin_pc: Int, stack_depth: Int, rest: List(bytecode.TryFrame))
-  IterCloseHandler(stack_depth: Int, rest: List(bytecode.TryFrame))
-}
-
-fn find_return_handler(
-  try_stack: List(bytecode.TryFrame),
-) -> Option(ReturnHandler) {
-  case try_stack {
-    [] -> None
-    [TryFrame(kind: Finally(fin_label: fin_pc), stack_depth:, ..), ..rest] ->
-      Some(FinallyHandler(fin_pc, stack_depth, rest))
-    [TryFrame(kind: IterCloseGuard, stack_depth:, ..), ..rest] ->
-      Some(IterCloseHandler(stack_depth, rest))
-    [TryFrame(kind: CatchOnly, ..), ..rest] -> find_return_handler(rest)
-  }
-}
-
-// §27.5.3.4 return: run finallys, close iterators outwards
 fn return_into(state: State, value: JsVal) -> Executed {
-  case find_return_handler(state.frame.try_stack) {
-    None -> Finished(Ok(value), state)
-    Some(IterCloseHandler(stack_depth, rest)) ->
-      case state.truncate_stack(state.stack, stack_depth) {
-        [iter, ..base] -> {
-          let state =
-            State(
-              ..state,
-              frame: Frame(..state.frame, try_stack: rest),
-              stack: base,
-            )
-          case interpreter.closable_record(state, iter) {
-            Ok(#(iter, state)) ->
-              case iter == mk_undefined() {
-                False -> close_for_return(state, iter, value)
-                True -> return_into(state, value)
-              }
-            Error(exit) -> exit_executed(exit, "return_into")
-          }
-        }
-        [] ->
-          return_into(
-            State(
-              ..state,
-              frame: Frame(..state.frame, try_stack: rest),
-              stack: [],
-            ),
-            value,
-          )
-      }
-    Some(FinallyHandler(fin_pc, stack_depth, rest)) -> {
-      let base = state.truncate_stack(state.stack, stack_depth)
-      let fin =
-        State(
-          ..state,
-          frame: Frame(..state.frame, try_stack: rest),
-          stack: [mk_int(bytecode.return_retpc), value, ..base],
-          pc: fin_pc,
-        )
-      case executed(fin) {
-        Finished(Ok(v), state) -> return_into(state, v)
-        other -> other
-      }
-    }
-  }
-}
-
-fn close_for_return(state: State, record: JsVal, value: JsVal) -> Executed {
-  case guard.guarded_unit(state, rt_lang.iter_close(_, record, abrupt: False)) {
-    Ok(state) -> return_into(state, value)
-    Error(exit) -> exit_executed(exit, "close_for_return")
+  case interpreter.return_to_handler(state, value) {
+    Ok(state) -> executed(state)
+    Error(exit) -> exit_executed(exit, "return_into")
   }
 }
 

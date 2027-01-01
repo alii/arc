@@ -7,11 +7,13 @@ import arc/internal/tuple_array.{type TupleArray}
 import arc/interp/guard
 import arc/interp/kernel
 import arc/interp/state.{
-  type ReturnTo, type State, type StepExit, Direct, Frame, Outermost, Resumption,
-  SavedAllRegs, SavedCont, SavedFrame, SavedRegs, SavedThread, State, Threw,
+  type Expects, type ReturnTo, type State, type StepExit, AnyValue, Direct,
+  Frame, Instance, LoopValue, Outermost, Resumption, SavedAllRegs, SavedCont,
+  SavedFrame, SavedRegs, SavedThread, State, StepOf, Threw,
 }
 import arc/interp/thread
 import arc/rt/abstract_ops as rt_abstract_ops
+import arc/rt/async as rt_async
 import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode.{type EnvTuple, type FnFlags, type FuncTemplate}
 import arc/rt/call as rt_call
@@ -47,7 +49,6 @@ fn leave_frame(agent: Agent, depth: Int) -> Agent {
 
 pub type CoroutineCall {
   CoroutineCall(
-    fn_h: Handle,
     template: FuncTemplate,
     unit_id: Int,
     locals: TupleArray(JsVal),
@@ -122,6 +123,14 @@ fn class_constructor_call_error(
   )
 }
 
+// a generator has the function there until it is made, for its prototype
+fn first_stack(template: FuncTemplate, callee: JsVal) -> List(JsVal) {
+  case template.is_generator {
+    True -> [callee]
+    False -> []
+  }
+}
+
 // §10.2.1 flat entry: park caller, switch to callee
 fn call_function(
   state: State,
@@ -134,7 +143,7 @@ fn call_function(
   args: List(JsVal),
   rest_stack: List(JsVal),
   this_arg: JsVal,
-  constructor_this: Option(JsVal),
+  expects: Expects,
   new_target: JsVal,
 ) -> Result(State, StepExit) {
   call_function_then(
@@ -148,7 +157,7 @@ fn call_function(
     args,
     rest_stack,
     this_arg,
-    constructor_this,
+    expects,
     new_target,
     None,
   )
@@ -166,7 +175,7 @@ pub fn call_function_then(
   args: List(JsVal),
   rest_stack: List(JsVal),
   this_arg: JsVal,
-  constructor_this: Option(JsVal),
+  expects: Expects,
   new_target: JsVal,
   cont: Option(fn(JsVal, State) -> Result(State, StepExit)),
 ) -> Result(State, StepExit) {
@@ -192,18 +201,12 @@ pub fn call_function_then(
           this_arg,
           new_target,
         )
-      case template.is_generator || template.is_async {
+      // a generator's first run ends at the yield before its body
+      case template.is_async && !template.is_generator {
         True ->
           start_coroutine(
             State(..state, agent:),
-            CoroutineCall(
-              fn_h:,
-              template:,
-              unit_id:,
-              locals:,
-              args:,
-              rest_stack:,
-            ),
+            CoroutineCall(template:, unit_id:, locals:, args:, rest_stack:),
           )
         False -> {
           let depth = state.frame.depth
@@ -220,7 +223,7 @@ pub fn call_function_then(
                     pc: state.pc + 1,
                     stack: rest_stack,
                     locals: state.locals,
-                    constructor_this:,
+                    expects:,
                   )
                 Some(cont) ->
                   SavedCont(
@@ -228,14 +231,14 @@ pub fn call_function_then(
                     pc: state.pc + 1,
                     stack: rest_stack,
                     locals: state.locals,
-                    constructor_this: None,
+                    expects: AnyValue,
                     cont:,
                     resume: None,
                   )
               }
               Ok(State(
                 agent:,
-                stack: [],
+                stack: first_stack(template, kernel.object_val([fn_h])),
                 locals:,
                 pc: 1,
                 frame: Frame(
@@ -268,8 +271,6 @@ fn at_tail_call(state: State) -> Bool {
     tuple_array.element(state.pc + 1, func.bytecode)
   {
     opcode.CallEval(..), opcode.Return
-    | opcode.CallApply, opcode.Return
-    | opcode.CallMethodApply, opcode.Return
     | opcode.ApplyArguments(..), opcode.Return
     -> True
     _, _ -> False
@@ -278,11 +279,11 @@ fn at_tail_call(state: State) -> Bool {
 
 fn gives_up_frame(state: State, callee: FuncTemplate) -> Bool {
   case state.frame.try_stack, state.frame.return_to {
-    [], SavedFrame(constructor_this: None, ..)
-    | [], SavedThread(constructor_this: None, ..)
-    | [], SavedRegs(constructor_this: None, ..)
-    | [], SavedAllRegs(constructor_this: None, ..)
-    -> !callee.is_generator && !callee.is_async
+    [], SavedFrame(expects: AnyValue, ..)
+    | [], SavedThread(expects: AnyValue, ..)
+    | [], SavedRegs(expects: AnyValue, ..)
+    | [], SavedAllRegs(expects: AnyValue, ..)
+    -> callee.is_generator || !callee.is_async
     _, _ -> False
   }
 }
@@ -389,7 +390,7 @@ fn call_cell(
           args,
           rest_stack,
           this,
-          None,
+          AnyValue,
           kernel.literal([kernel.Undefined]),
         )
       case in_tail && gives_up_frame(state, template) {
@@ -606,7 +607,7 @@ fn construct_handle(
             args,
             rest_stack,
             mk_tdz(),
-            None,
+            AnyValue,
             new_target,
           )
         False -> {
@@ -627,7 +628,7 @@ fn construct_handle(
             args,
             rest_stack,
             this_val,
-            Some(this_val),
+            Instance(this_val),
             new_target,
           )
         }
@@ -791,12 +792,26 @@ pub fn restore_frame(
   }
 }
 
-// this frame has no handlers left, so carry on the search in the caller
-pub fn unwind_frame(state: State) -> Option(State) {
+// this frame has no handlers left, so carry on the search in the caller. The error
+// is the same frame, when nothing here called it
+pub fn unwind_frame(state: State) -> Result(State, State) {
+  let agent = leave_frame(state.agent, state.frame.depth)
   case state.frame.return_to {
-    Outermost | Direct -> None
-    saved ->
-      restore_frame(leave_frame(state.agent, state.frame.depth), saved, [])
+    Outermost | Direct -> Error(state)
+    SavedThread(expects: StepOf(generator:, wants:, ..), ..) as saved
+    | SavedRegs(expects: StepOf(generator:, wants:, ..), ..) as saved
+    | SavedAllRegs(expects: StepOf(generator:, wants:, ..), ..) as saved -> {
+      let agent = rt_async.end_generator(agent, generator)
+      use state <- result.map(
+        restore_frame(agent, saved, []) |> option.to_result(state),
+      )
+      case wants, state.stack {
+        LoopValue, [_iterator, ..rest] ->
+          State(..state, stack: [mk_undefined(), ..rest])
+        _, _ -> state
+      }
+    }
+    saved -> restore_frame(agent, saved, []) |> option.to_result(state)
   }
 }
 
@@ -916,7 +931,7 @@ fn root_state(
   State(
     agent:,
     pc: 1,
-    stack: [],
+    stack: first_stack(template, callee),
     locals:,
     frame: Frame(
       func: template,
@@ -932,9 +947,8 @@ fn root_state(
   )
 }
 
-pub fn root_coroutine(state: State, fn_h: Handle) -> CoroutineCall {
+pub fn root_coroutine(state: State) -> CoroutineCall {
   CoroutineCall(
-    fn_h:,
     template: state.frame.func,
     unit_id: state.frame.unit_id,
     locals: state.locals,

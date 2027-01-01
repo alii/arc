@@ -3,7 +3,7 @@ import arc/interp/state.{
   type Frame, Direct, Outermost, SavedAllRegs, SavedCont, SavedFrame, SavedRegs,
   SavedThread,
 }
-import arc/rt/bytecode.{type FuncTemplate, type SuspendedFrame}
+import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/types.{type Agent, type FrameInfo, Agent, FrameInfo, Unlisted}
 import gleam/int
 import gleam/option
@@ -47,8 +47,8 @@ pub fn name_top(agent: Agent, template: FuncTemplate) -> Agent {
 }
 
 /// the line of the await or yield that a frame waits at
-pub fn suspended_line(frame: SuspendedFrame) -> Int {
-  line_table.at(frame.pc - 1, frame.template.lines)
+pub fn suspended_line(template: FuncTemplate, pc: Int) -> Int {
+  line_table.at(pc - 1, template.lines)
 }
 
 // catch frames and call_depth up with the calls threaded code made

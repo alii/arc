@@ -4,8 +4,8 @@
 -module(arc_tree_array_ffi).
 -compile({no_auto_import, [size/1]}).
 -compile({inline, [in_map/2]}).
--export([new/0, from_list/1, from_map/2, from_lists/2, trie_from_list/1, filled/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
-         reset/2, holds/2, sparse_fold/3, to_list/1, settled/1, dense_list/2, append_list/2,
+-export([new/0, from_list/1, from_map/2, trie_from_list/1, filled/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
+         reset/2, holds/2, sparse_fold/3, to_list/1, settled/1, is_whole/1, dense_list/2, append_list/2, joined/2,
          range_list/3, drop_first/3, moved/2, prepend/3, splice/5]).
 
 %% how many empty slots to leave in front of N values, for the next to go in
@@ -48,14 +48,6 @@ in_map(I, M) ->
     case M of
         #{I := V} -> V;
         _ -> ?HOLE
-    end.
-
-%% with the values of both. A long list isn't copied for a few more to follow it
-from_lists(L, []) -> from_list(L);
-from_lists(L, More) ->
-    case length(L) of
-        N when N > ?FLAT_MAX, length(More) =< ?FANOUT -> append_list(build(L, N), More);
-        _ -> from_list(L ++ More)
     end.
 
 %% for a list whose slots are written far more often than it is read whole
@@ -394,6 +386,55 @@ append_list({?VEC_TAG, Size, _, _, _, _} = V, L) ->
     V1;
 append_list(T, L) ->
     from_list(tuple_to_list(T) ++ L).
+
+%% A with the values of L after its own
+joined(A, []) -> A;
+joined({?VEC_TAG, Size, _, _, _, _} = A, L) ->
+    case is_shorter(L, Size bsr 3) of
+        true -> append_list(A, L);
+        false -> from_list(to_list(A) ++ L)
+    end;
+joined(T, [V]) when tuple_size(T) < ?FLAT_MAX -> erlang:append_element(T, V);
+joined(A, L) -> from_list(tuple_to_list(A) ++ L).
+
+is_shorter(_, 0) -> false;
+is_shorter([_ | L], Most) -> is_shorter(L, Most - 1);
+is_shorter([], _) -> true.
+
+%% whether no slot is a hole
+is_whole({?VEC_TAG, Size, S, N, HotIx, Hot}) ->
+    {S1, N1} = put_leaf(HotIx bsl ?LEVEL_BITS, Hot, S, N),
+    is_whole(N1, S1, Size);
+is_whole(T) -> is_set(T, tuple_size(T)).
+
+%% the first Size slots under a node
+is_whole(_, _, Size) when Size =< 0 -> true;
+is_whole(N, _, _) when not is_tuple(N) -> false;
+is_whole(N, ?LEVEL_BITS, Size) -> are_set(tuple_to_list(N), Size);
+is_whole(N, 0, Size) -> is_set(N, min(Size, ?FANOUT));
+is_whole(N, S, Size) ->
+    is_whole(element(1, N), S - ?LEVEL_BITS, min(Size, 1 bsl S))
+        andalso are_whole(N, 2, S, Size - (1 bsl S)).
+
+are_whole(N, Ix, S, Size) when Ix =< ?FANOUT, Size > 0 ->
+    is_whole(element(Ix, N), S - ?LEVEL_BITS, min(Size, 1 bsl S))
+        andalso are_whole(N, Ix + 1, S, Size - (1 bsl S));
+are_whole(_, _, _, _) -> true.
+
+%% the first Size slots of leaves side by side
+are_set([{V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16} | Leaves], Size)
+  when Size >= ?FANOUT,
+       V1 =/= ?HOLE, V2 =/= ?HOLE, V3 =/= ?HOLE, V4 =/= ?HOLE,
+       V5 =/= ?HOLE, V6 =/= ?HOLE, V7 =/= ?HOLE, V8 =/= ?HOLE,
+       V9 =/= ?HOLE, V10 =/= ?HOLE, V11 =/= ?HOLE, V12 =/= ?HOLE,
+       V13 =/= ?HOLE, V14 =/= ?HOLE, V15 =/= ?HOLE, V16 =/= ?HOLE ->
+    are_set(Leaves, Size - ?FANOUT);
+are_set([Leaf | _], Size) when Size > 0, Size < ?FANOUT, is_tuple(Leaf) -> is_set(Leaf, Size);
+are_set(_, Size) -> Size =< 0.
+
+is_set(T, I) when I > 8, I =:= tuple_size(T) -> not lists:member(?HOLE, tuple_to_list(T));
+is_set(_, 0) -> true;
+is_set(T, I) -> element(I, T) =/= ?HOLE andalso is_set(T, I - 1).
 
 %% the rest is for values that begin at slot Off, with only holes before it, and
 %% gives {Off, A} again

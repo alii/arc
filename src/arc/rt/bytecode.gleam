@@ -342,8 +342,7 @@ fn takes_all_arguments(op: Op) -> Bool {
   case op {
     opcode.CreateArguments(..)
     | opcode.ApplyArguments(..)
-    | opcode.CreateRestArray(..)
-    | opcode.ListOfArguments -> True
+    | opcode.CreateRestArray(..) -> True
     _ -> False
   }
 }
@@ -396,21 +395,6 @@ pub type ParkedAt {
   ParkedReturnValue
   // §27.5.3.8 step 7.b.iii
   ParkedDelegateClose
-}
-
-pub type SuspendedFrame {
-  SuspendedFrame(
-    template: FuncTemplate,
-    pc: Int,
-    locals: TupleArray(JsVal),
-    stack: List(JsVal),
-    try_stack: List(TryFrame),
-    eval_env: Option(JsVal),
-    parked: ParkedAt,
-    call_args: List(JsVal),
-    realm: Int,
-    unit_id: Int,
-  )
 }
 
 // positions of the hot locals threaded code passes along as arguments
