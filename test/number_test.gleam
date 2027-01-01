@@ -114,6 +114,86 @@ pub fn eval_non_octal_decimal_escape_strict_is_syntax_error_test() {
     == KStr("SyntaxError")
 }
 
+pub fn eval_number_of_text_test() {
+  assert eval(
+      "['', ' ', '7', '-7', '+7', '\\t42\\n', '4 2', '12px', '0x1f', '-0x1f', '.5', '5.', '1.50', '1.2.3', '1e3', '1e', '-0',
+        '00012', '123456789012345', '12345678901234567', '0.12345678901234', '0.1234567890123456789', 'Infinity', 'Infinit',
+        '0b11', '1_0', '\\u00a07', '7\\u00a0', '7\\u00a0x', '１', '.', '-.5e-1', '-Infinity', '- 1', '0x', '0o18']
+        .map(t => Object.is(+t, -0) ? '-0' : +t).join()",
+    )
+    == KStr(
+      "0,0,7,-7,7,42,NaN,NaN,31,NaN,0.5,5,1.5,NaN,1000,NaN,-0,"
+      <> "12,123456789012345,12345678901234568,0.12345678901234,0.12345678901234568,Infinity,NaN,"
+      <> "3,NaN,7,7,NaN,NaN,NaN,-0.05,-Infinity,NaN,NaN,NaN",
+    )
+}
+
+pub fn eval_number_of_text_skips_every_space_test() {
+  assert eval(
+      "let space = '\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff';
+      [Number(space), Number(space + '7' + space), parseInt(space + '-7'), parseFloat(space + '.5'),
+        ...['\\u180e', '\\u200b', '\\x85', '\\0', '\\ud800'].map(c => Number(c + '7'))].join()",
+    )
+    == KStr("0,7,-7,0.5,NaN,NaN,NaN,NaN,NaN")
+}
+
+// halves go to the even neighbour, and one digit far behind decides otherwise
+pub fn eval_number_of_text_rounds_to_nearest_test() {
+  assert eval(
+      "let zeros = '0'.repeat(800), half = '9007199254740993', up = '9007199254740995';
+      [half, half + '.' + zeros, half + '.' + zeros + '1', up, '9007199254740992.9999', half + zeros + 'e-800',
+        '0x20000000000001', '0x200000000000011', '0x20000000000001' + '0'.repeat(20), '0x20000000000001' + '0'.repeat(20) + '1',
+        '4.9e-324', '2.4703282292062327e-324', '2.4703282292062328e-324', '2.2250738585072011e-308',
+        '1.7976931348623157e308', '1.7976931348623158e308', '1.7976931348623159e308', '1e-400', '1e99999999999999999999',
+        '0.' + zeros + '1e801', '1' + zeros + 'e-800', '0e99999999999999999999'].map(Number).join()",
+    )
+    == KStr(
+      "9007199254740992,9007199254740992,9007199254740994,9007199254740996,9007199254740992,9007199254740992,"
+      <> "9007199254740992,144115188075855900,1.0889035741470031e+40,1.7422457186352053e+41,"
+      <> "5e-324,0,5e-324,2.225073858507201e-308,"
+      <> "1.7976931348623157e+308,1.7976931348623157e+308,Infinity,0,Infinity,1,1,0",
+    )
+}
+
+pub fn eval_parse_number_at_the_start_of_text_test() {
+  assert eval(
+      "[parseFloat('1.5e3px'), parseFloat('1.5e+px'), parseFloat('.e1'), parseFloat('-.5.5'), parseFloat('Infinityx'),
+        parseFloat('0x10'), parseFloat('5.'), parseFloat('3€'), 1 / parseFloat('-0'),
+        parseInt('12.9'), parseInt('1e3'), parseInt('-0x1F'), parseInt('0x'), parseInt('0x10', 10), parseInt('10', 2), parseInt('19', 8),
+        parseInt('z', 36), parseInt('z', 35), parseInt('5', 1), parseInt('5', 37), parseInt('0x1f', 16.9), parseInt('7', '-1'),
+        parseInt('12345678901234567890x'), parseInt('zzzzzzzzzzzzzzz', 36), parseInt('2'.repeat(2000), 3), 1 / parseInt('-0'),
+        parseInt(-0.5), parseInt(1e21), parseInt(1e-7), parseInt(-12.7), parseInt(null, 36), parseInt(15, 16)].join()",
+    )
+    == KStr(
+      "1500,1.5,NaN,-0.5,Infinity,"
+      <> "0,5,3,-Infinity,"
+      <> "12,1,-31,NaN,0,2,1,"
+      <> "35,NaN,NaN,NaN,31,NaN,"
+      <> "12345678901234567000,2.2107391972073336e+23,Infinity,-Infinity,"
+      <> "0,1,1,-12,1112745,21",
+    )
+}
+
+pub fn eval_operators_on_text_test() {
+  assert eval(
+      "function f(t) { let p = t, q = t; return [t * 2, t - 1, t / 4, t % 4, -t, ~t, t | 1, t << 1, t >>> 1, t == 6, 6 == t, t != 6, t < 7, t > true, p++, p, --q, q]; }
+      [f('6'), f(' 6.5 '), f('x'), f(null), f(true), f(undefined)].map(a => a.join()).join('; ')",
+    )
+    == KStr(
+      "12,5,1.5,2,-6,-7,7,12,3,true,true,false,true,true,6,7,5,5; "
+      <> "13,5.5,1.625,2.5,-6.5,-7,7,12,3,false,false,true,true,true,6.5,7.5,5.5,5.5; "
+      <> "NaN,NaN,NaN,NaN,NaN,-1,1,0,0,false,false,true,false,false,NaN,NaN,NaN,NaN; "
+      <> "0,-1,0,0,0,-1,1,0,0,false,false,true,true,false,0,1,-1,-1; "
+      <> "2,0,0.25,1,-1,-2,1,2,0,false,false,true,true,false,1,2,0,0; "
+      <> "NaN,NaN,NaN,NaN,NaN,-1,1,0,0,false,false,true,false,false,NaN,NaN,NaN,NaN",
+    )
+  assert eval(
+      "[() => '5' * 1n, () => 1n - '5', () => '5' & Symbol(), () => -Symbol(), () => '5' < Symbol()]
+        .map(f => { try { return f(); } catch (e) { return e.name; } }).join() + ('5' == 5n) + ('5' < 6n)",
+    )
+    == KStr("TypeError,TypeError,TypeError,TypeError,TypeErrortruetrue")
+}
+
 pub fn eval_number_of_huge_decimal_string_is_infinity_test() {
   assert eval("Number('1' + '0'.repeat(400))") == KNum(JPosInf)
   assert eval("Number('-' + '9'.repeat(400))") == KNum(JNegInf)

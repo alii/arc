@@ -1,7 +1,10 @@
 //// Going through a built-in iterable all at once, when nobody could tell
 
 import arc/bytecode/key.{type PropertyKey}
-import arc/rt/types.{type Agent, type Handle, type JsVal, type NativeToken}
+import arc/rt/types.{
+  type Agent, type Handle, type JsElements, type JsVal, type NativeToken,
+  type TypedArrayKind,
+}
 import gleam/option.{type Option}
 
 pub type Iterated(a) {
@@ -12,6 +15,17 @@ pub type Iterated(a) {
 
 @external(erlang, "arc_rt_iteration_ffi", "values")
 pub fn values(st: Agent, iterable: JsVal) -> Iterated(JsVal)
+
+/// where all that iterating gives already is
+pub type Held {
+  /// one of them may be missing, and then iterating can be observed after all
+  HeldElements(elements: JsElements, length: Int)
+  HeldBytes(kind: TypedArrayKind, bytes: BitArray)
+}
+
+/// for an array or a typed array
+@external(erlang, "arc_rt_iteration_ffi", "held")
+pub fn held(st: Agent, iterable: JsVal) -> Option(#(Held, Agent))
 
 // plain only if every value is an array that starts with a key and a value
 @external(erlang, "arc_rt_iteration_ffi", "entries")

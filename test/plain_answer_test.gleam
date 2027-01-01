@@ -61,3 +61,34 @@ pub fn short_answers_agree_with_the_full_call_test() {
     )
     == "'held,true,,nan,zero,false,true,true,233,NaN,NaN,true,-1,true,-1,true,true,3,0,0,0'"
 }
+
+const compare =
+  "
+  var wrong = [], answers = 0;
+  function outcome(f) { try { return f(); } catch (e) { return e.constructor.name; } }
+  function same(name, direct, full) {
+    var a = outcome(direct), b = outcome(full);
+    answers++;
+    if (!Object.is(a, b)) wrong.push(name + ' ' + String(a) + ' vs ' + String(b));
+  }"
+
+pub fn number_builtins_agree_with_the_full_call_test() {
+  assert run(compare <> "
+  var texts = ['', ' ', '7', '-7', '+7', ' 42 ', '42 x', '12px', '0x1f', '-0x1f', '1f', 'zz', '-', '.5', '5.', '1.50', '1.2.3',
+    '1e3', '1e', '-0', '-0.0', '00012', '123456789012345', '1234567890123456', '0.12345678901234', '0.123456789012345678',
+    'Infinity', '-Infinity', 'Infinit', 'NaN', '0b11', '0o17', '1_0', '\\u00a07', '7\\u00a0', '7\\n', 'é', '１'];
+  var values = texts.concat([0, -0, 1, -1, 1.5, -1.5, 0.5, -0.5, 1e-7, 1e15, -1e15, 1e21, 255, 2 ** 53, 2 ** 53 - 1, NaN, Infinity,
+    -Infinity, undefined, null, true, [], ['8'], {}, 10n, Symbol(), { valueOf() { return 42; }, toString() { return '43'; } }]);
+  var radixes = [undefined, 10, 16, 0, 2, 36, 1, 37, '16', 16.5, null, NaN];
+  for (let v of values) {
+    for (let f of [parseInt, parseFloat, isNaN, isFinite, Number, Number.isNaN, Number.isFinite, Number.isInteger, Number.isSafeInteger])
+      same(f.name, () => f(v), () => Reflect.apply(f, undefined, [v]));
+    for (let r of radixes) {
+      same('parseInt ' + String(r), () => parseInt(v, r), () => Reflect.apply(parseInt, undefined, [v, r]));
+      for (let f of [Number.prototype.toString, Number.prototype.toFixed, Number.prototype.toPrecision, Number.prototype.toExponential])
+        same(f.name + ' ' + String(r), () => f.call(v, r), () => Reflect.apply(f, v, [r]));
+    }
+  }
+  same('none', () => [parseInt(), parseFloat(), isNaN(), isFinite(), Number.isInteger()].join(), () => 'NaN,NaN,true,false,false');
+  wrong.concat(answers).join()") == "'4486'"
+}

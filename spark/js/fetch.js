@@ -1443,15 +1443,20 @@ function drop(handle) {
   native.dropBody(handle).then(undefined, () => {});
 }
 
+// a program may let go of a response without reading it
+const forgotten = new FinalizationRegistry((body) => {
+  if (!body.finished) drop(body.handle);
+});
+
 // pulls a response's body from the embedder one piece at a time
 function networkBody(handle, signal) {
-  let finished = false;
+  const body = { handle, finished: false };
   let cancel;
   const stream = new ReadableStream({
     start(controller) {
       cancel = () => {
-        if (finished) return;
-        finished = true;
+        if (body.finished) return;
+        body.finished = true;
         drop(handle);
         try {
           controller.error(signal.reason);
@@ -1469,8 +1474,8 @@ function networkBody(handle, signal) {
         try {
           piece = await native.readBodyLater(handle);
         } catch (thrown) {
-          if (finished) return;
-          finished = true;
+          if (body.finished) return;
+          body.finished = true;
           signal.removeEventListener("abort", cancel);
           controller.error(
             typeof thrown === "string"
@@ -1481,9 +1486,9 @@ function networkBody(handle, signal) {
           );
           return;
         }
-        if (finished) return;
+        if (body.finished) return;
         if (piece === undefined) {
-          finished = true;
+          body.finished = true;
           signal.removeEventListener("abort", cancel);
           controller.close();
           return;
@@ -1495,13 +1500,14 @@ function networkBody(handle, signal) {
       }
     },
     cancel() {
-      if (finished) return;
-      finished = true;
+      if (body.finished) return;
+      body.finished = true;
       signal.removeEventListener("abort", cancel);
       drop(handle);
     },
     type: "bytes",
   });
+  forgotten.register(stream, body);
   return stream;
 }
 

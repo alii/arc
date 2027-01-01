@@ -2,10 +2,11 @@
 -export([start/0, close/2, clean/1, kind/2]).
 -export([bind/3, listen/3, connect/4, accept/2, name_of/3]).
 -export([configure/3, buffer_size/3, reset/2]).
--export([bind_datagram/3, send_to/4, receive_from/2]).
+-export([bind_datagram/3, send_to/4, offer_to/4, receive_from/2]).
 -export([receive_some/2, offer/3, send/3, shutdown/2]).
 -export([spawn_child/3, wait_for/2, run/7]).
 -export([lookup/2]).
+-export([start_zlib/2, feed_zlib/4]).
 -export([pass/5, receive_passed/2]).
 -export([watch_signal/3, next_signal/2, take_signal/2, hold_signal/3,
          plain_signals/0]).
@@ -227,6 +228,15 @@ endpoint(#{addr := Ip, port := Port, scope_id := Scope}) when Scope =/= 0 ->
     {endpoint, unicode:characters_to_binary([inet:ntoa(Ip), "%", Zone]), Port};
 endpoint(#{addr := Ip, port := Port}) -> {endpoint, list_to_binary(inet:ntoa(Ip)), Port}.
 
+configure(Handles, Fd, {zlib_params, Level, Strategy}) ->
+    case find(Handles, Fd) of
+        {zlib, Stream} ->
+            case spark_zlib_ffi:tune(Stream, Level, Strategy) of
+                ok -> {ok, done};
+                {error, Code} -> {error, {failure, Code}}
+            end;
+        _ -> failure(ebadf)
+    end;
 configure(Handles, Fd, Setting) ->
     with_socket(Handles, Fd, fun(Socket) ->
         #{domain := Domain} = socket:info(Socket),
@@ -312,6 +322,14 @@ bind_datagram(Handles, Address, How) ->
 
 send_to(Handles, Fd, Data, Address) ->
     with_socket(Handles, Fd, fun(S) -> done(socket:sendto(S, Data, address(Address))) end).
+
+offer_to(Handles, Fd, Data, Address) ->
+    with_socket(Handles, Fd, fun(S) ->
+        case socket:sendto(S, Data, address(Address), [], 0) of
+            {error, timeout} -> failure(eagain);
+            Sent -> done(Sent)
+        end
+    end).
 
 receive_from(Handles, Fd) ->
     with_socket(Handles, Fd, fun(S) ->
@@ -460,9 +478,29 @@ close({handles, Keeper, Table} = Handles, Fd) ->
     case Thing of
         {socket, Socket} -> ask(Keeper, {let_go, Socket}), {ok, done};
         none -> {error, {failure, <<"EBADF">>}};
+        {zlib, Stream} -> spark_zlib_ffi:close(Stream), {ok, done};
         {_, Pid} ->
             Pid ! {finish, self(), make_ref()},
             {ok, done}
+    end.
+
+%% compressed streams. Only the process that opened one can use it, and that is the
+%% program's own, since all of these come through `now`
+
+start_zlib(Handles, Stream) ->
+    case spark_zlib_ffi:open(Stream) of
+        {ok, Opened} -> {ok, {number, add(Handles, {zlib, Opened})}};
+        {error, Code} -> {error, {failure, Code}}
+    end.
+
+feed_zlib(Handles, Fd, Data, Flush) ->
+    case find(Handles, Fd) of
+        {zlib, Stream} ->
+            case spark_zlib_ffi:feed(Stream, Data, Flush) of
+                {ok, Out} -> {ok, {bytes, Out}};
+                {error, Code} -> {error, {failure, Code}}
+            end;
+        _ -> failure(ebadf)
     end.
 
 %% children. Each of a child's pipes is a named one, which is open on both ends

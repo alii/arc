@@ -23,17 +23,18 @@ function missing(name) {
   };
 }
 
-// like node, read a string as utf8 if node doesn't know its encoding
+// like node, read a string as utf8 if node doesn't know its encoding. Bytes
+// stay where the caller has them
 function bytesOf(data, encoding) {
   if (typeof data === "string") {
-    return Buffer.from(data, Buffer.isEncoding(encoding) ? encoding : "utf8");
+    const known = encoding !== undefined && Buffer.isEncoding(encoding);
+    return Buffer.from(data, known ? encoding : "utf8");
   }
-  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 }
 
-function joined(chunks) {
-  let size = 0;
-  for (const chunk of chunks) size += chunk.length;
+function joined(chunks, size) {
+  if (chunks.length === 1) return chunks[0];
   const all = new Uint8Array(size);
   let at = 0;
   for (const chunk of chunks) {
@@ -49,60 +50,99 @@ function encoded(bytes, encoding) {
   return Buffer.isEncoding(encoding) ? buffer.toString(encoding) : buffer;
 }
 
-// a digest in progress. It keeps every chunk it's given and works out the
-// digest at the end, in one call that leaves nothing behind
-class Hash {
+// the names that the natives are known to take
+const hashes = new Set();
+const hmacs = new Set();
+
+// most digests are of little, which goes to the natives in one call
+const KEPT = 65536;
+
+// a digest in progress, or an hmac if it has a key. It keeps what it's given up to
+// KEPT bytes, and past that what the natives have made of it so far
+class Digest {
   #name;
   #length;
-  #chunks;
+  #key;
+  #chunks = [];
+  #size = 0;
+  #state;
 
-  constructor(algorithm, length) {
-    if (algorithm instanceof Hash) {
-      this.#name = algorithm.#name;
-      this.#length = length ?? algorithm.#length;
-      this.#chunks = [...algorithm.#chunks];
-      return;
-    }
-    if (native.hash(algorithm, new Uint8Array(0), length) === undefined) {
-      throw new Error("Digest method not supported");
-    }
-    this.#name = algorithm;
+  constructor(name, length, key) {
+    this.#name = name;
     this.#length = length;
-    this.#chunks = [];
+    this.#key = key;
+  }
+
+  // goes on from where another digest is
+  follow(other) {
+    this.#name = other.#name;
+    this.#length ??= other.#length;
+    this.#chunks = [...other.#chunks];
+    this.#size = other.#size;
+    this.#state = other.#state;
   }
 
   update(data, encoding) {
-    this.#chunks.push(bytesOf(data, encoding));
+    const bytes = bytesOf(data, encoding);
+    const size = this.#size + bytes.length;
+    if (size < KEPT) {
+      this.#chunks.push(typeof data === "string" ? bytes : bytes.slice());
+      this.#size = size;
+      return true;
+    }
+    this.#chunks.push(bytes);
+    const all = joined(this.#chunks, size);
+    this.#state = native.digestMore(this.#state, all, this.#name, this.#key);
+    this.#chunks = [];
+    this.#size = 0;
     return true;
   }
 
   digest(encoding) {
-    return encoded(native.hash(this.#name, joined(this.#chunks), this.#length), encoding);
+    const rest = joined(this.#chunks, this.#size);
+    const state = this.#state;
+    if (state !== undefined) return encoded(native.digestEnd(state, rest, this.#length), encoding);
+    const key = this.#key;
+    if (key !== undefined) return encoded(native.hmac(this.#name, key, rest), encoding);
+    return encoded(native.hash(this.#name, rest, this.#length), encoding);
+  }
+}
+
+class Hash extends Digest {
+  constructor(algorithm, length) {
+    super(algorithm, length);
+    if (algorithm instanceof Hash) {
+      this.follow(algorithm);
+    } else if (!hashes.has(algorithm)) {
+      if (native.hash(algorithm, new Uint8Array(0), length) === undefined) {
+        throw new Error("Digest method not supported");
+      }
+      hashes.add(algorithm);
+    }
   }
 }
 
 class Hmac {
-  #name;
-  #key;
-  #chunks = [];
+  #digest;
 
   init(name, key) {
-    const { codes } = internal.load("internal/errors");
-    key = bytesOf(key);
-    if (native.hmac(name, key, new Uint8Array(0)) === undefined) {
-      throw new codes.ERR_CRYPTO_INVALID_DIGEST(name);
+    key = bytesOf(key).slice();
+    if (!hmacs.has(name)) {
+      if (native.hmac(name, key, new Uint8Array(0)) === undefined) {
+        const { codes } = internal.load("internal/errors");
+        throw new codes.ERR_CRYPTO_INVALID_DIGEST(name);
+      }
+      hmacs.add(name);
     }
-    this.#name = name;
-    this.#key = key;
+    this.#digest = new Digest(name, undefined, key);
   }
 
   update(data, encoding) {
-    this.#chunks.push(bytesOf(data, encoding));
-    return true;
+    return this.#digest.update(data, encoding);
   }
 
   digest(encoding) {
-    return encoded(native.hmac(this.#name, this.#key, joined(this.#chunks)), encoding);
+    return this.#digest.digest(encoding);
   }
 }
 

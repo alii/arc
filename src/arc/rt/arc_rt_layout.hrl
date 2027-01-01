@@ -56,6 +56,7 @@
 -define(REALM_MAP, 18).
 -define(REALM_SET, 19).
 -define(REALM_DATE, 24).
+-define(REALM_TYPED_ARRAYS, 30).
 -define(REALM_ITERATOR_PROTO, 36).
 -define(REALM_ARRAY_ITER_PROTO, 37).
 -define(REALM_STRING_ITER_PROTO, 38).
@@ -130,6 +131,8 @@
 -define(IS_NULLISH(V), (V =:= undefined orelse V =:= null)).
 -define(IS_JS_NUMBER(V),
         (is_number(V) orelse V =:= js_nan orelse ?IS_INF(V))).
+%% a primitive that tonumber takes: no object, symbol or bigint
+-define(IS_COERCIBLE(V), (not is_tuple(V) orelse element(1, V) =:= ?STR_TAG)).
 
 %% cells
 -define(SBOX_TAG, s_box).
@@ -298,6 +301,7 @@
 -define(TOKEN_ARRAY_KEYS, {array_n, array_prototype_keys}).
 -define(TOKEN_ARRAY_VALUES, {array_n, array_prototype_values}).
 -define(TOKEN_ARRAY_ENTRIES, {array_n, array_prototype_entries}).
+-define(TOKEN_TYPED_ARRAY_VALUES, {typed_array_n, typed_array_prototype_values}).
 -define(TOKEN_STRING_ITER, {string_n, string_prototype_symbol_iterator}).
 -define(TOKEN_STRING_ITER_NEXT, {?ITERATORN_TAG, string_iterator_next}).
 -define(TOKEN_MAP_KEYS, {map_n, map_keys}).

@@ -73,8 +73,10 @@ zone_offset_at_local_ms(none, _LocalMs) -> 0;
 zone_offset_at_local_ms(Zone, LocalMs) when is_integer(LocalMs) ->
     LocalSec = floor_div(LocalMs, 1000),
     Before = zone_offset(Zone, LocalSec - 86400),
-    After = zone_offset(Zone, LocalSec + 86400),
-    to_minutes(local_offset(Zone, LocalSec, Before, After)).
+    to_minutes(case zone_offset(Zone, LocalSec + 86400) of
+        Before -> Before;
+        After -> local_offset(Zone, LocalSec, Before, After)
+    end).
 
 %% ambiguous or skipped wall times use the earlier offset
 local_offset(Zone, LocalSec, Before, After) ->

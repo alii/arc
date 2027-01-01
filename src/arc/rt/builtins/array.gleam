@@ -695,7 +695,13 @@ fn array_join(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
     TooLong -> rt_val.throw_range_error(st, "Invalid string length")
     JoinMiss -> {
       let separator = js_string.text(separator)
-      let #(joined, st) = join_elements(st, this, length, separator)
+      let #(joined, st) = join_elements(st, this, 0, length, separator, [])
+      #(mk_string(joined), st)
+    }
+    JoinedUntil(idx, texts_rev) -> {
+      let separator = js_string.text(separator)
+      let #(joined, st) =
+        join_elements(st, this, idx, length, separator, texts_rev)
       #(mk_string(joined), st)
     }
   }
@@ -705,6 +711,7 @@ type PlainJoin {
   Joined(JsVal)
   TooLong
   JoinMiss
+  JoinedUntil(idx: Int, texts_rev: List(String))
 }
 
 // of an array without holes whose elements are all primitives
@@ -714,15 +721,32 @@ fn join_plain(
   length: Int,
   separator: JsVal,
 ) -> PlainJoin {
-  dense_snapshot(st, this)
-  |> option.then(fn(snapshot) { elements.dense_list(snapshot.0, length) })
-  |> option.map(join_values(_, separator, limits.max_string_bytes))
-  |> option.unwrap(JoinMiss)
+  let joined = {
+    use #(elements, _proto) <- option.then(dense_snapshot(st, this))
+    case length > long_join {
+      True ->
+        Some(join_long(elements, length, separator, limits.max_string_bytes))
+      False ->
+        elements.dense_list(elements, length)
+        |> option.map(join_values(_, separator, limits.max_string_bytes))
+    }
+  }
+  option.unwrap(joined, JoinMiss)
 }
+
+const long_join = 1024
 
 @external(erlang, "arc_rt_array_ffi", "join")
 fn join_values(
   values: List(JsVal),
+  separator: JsVal,
+  max_bytes: Int,
+) -> PlainJoin
+
+@external(erlang, "arc_rt_array_ffi", "join_long")
+fn join_long(
+  elements: JsElements,
+  length: Int,
   separator: JsVal,
   max_bytes: Int,
 ) -> PlainJoin
@@ -741,13 +765,15 @@ fn finish_join(
 fn join_elements(
   st: Agent,
   this: JsVal,
+  idx: Int,
   length: Int,
   separator: String,
+  acc: List(String),
 ) -> #(String, Agent) {
   case dense_snapshot(st, this) {
     Some(#(els, proto)) ->
-      join_elements_snapshot(st, this, els, proto, 0, length, separator, [])
-    None -> join_elements_generic(st, this, 0, length, separator, [])
+      join_elements_snapshot(st, this, els, proto, idx, length, separator, acc)
+    None -> join_elements_generic(st, this, idx, length, separator, acc)
   }
 }
 

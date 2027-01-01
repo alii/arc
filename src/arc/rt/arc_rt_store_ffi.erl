@@ -133,23 +133,34 @@ with_room(Run) ->
 %% that, like the text of a big script, it goes on making full collections however
 %% long it has had them
 room_for_binaries() ->
-    try process_info(self(), garbage_collection_info) of
-        {_, Info} ->
+    try process_info(self(), [garbage_collection_info, garbage_collection]) of
+        [{_, Info}, {_, Flags}] ->
             #{bin_vheap_size := Young, bin_old_vheap_size := Old,
               bin_old_vheap_block_size := Room} = maps:from_list(Info),
-            Held = Young + Old,
-            Needed = case Held > ?ROOM div 2 of
-                true -> 3 * Held;
-                false -> ?ROOM
+            %% what a full collection keeps is old after the next one. Later on much
+            %% of what's old is garbage, and room for that would only let more of it
+            %% gather
+            Held = case {get(?ROOM_FOR_BINARIES), proplists:get_value(minor_gcs, Flags)} of
+                {undefined, _} -> Young + Old;
+                {_, 1} -> Old;
+                _ -> unknown
             end,
-            put(?ROOM_FOR_BINARIES, Needed),
-            Needed > ?ROOM andalso 2 * Held > Room andalso
-                process_flag(min_bin_vheap_size, Needed),
-            nil
+            make_room(Held, Room)
     catch
         %% something else that atomvm doesn't have
         error:badarg -> nil
     end.
+
+make_room(unknown, _) -> nil;
+make_room(Held, Room) ->
+    Needed = case Held > ?ROOM div 2 of
+        true -> 3 * Held;
+        false -> ?ROOM
+    end,
+    put(?ROOM_FOR_BINARIES, Needed),
+    Needed > ?ROOM andalso 2 * Held > Room andalso
+        process_flag(min_bin_vheap_size, Needed),
+    nil.
 
 new_iter_result(St, V, Done) -> cell_new(St, ?ITER_RESULT(St, V, Done)).
 

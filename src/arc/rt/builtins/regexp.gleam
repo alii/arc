@@ -839,6 +839,16 @@ fn run_program(
   well_formed: Bool,
 ) -> Match
 
+@external(erlang, "arc_regexp_ffi", "find_all")
+fn run_all(
+  program: types.RegExpProgram,
+  group_count: Int,
+  s: String,
+  sticky: Bool,
+  well_formed: Bool,
+  at_most: Int,
+) -> List(Match)
+
 // only if it takes no more than a look at the text
 @external(erlang, "arc_regexp_ffi", "find_short")
 fn run_short(
@@ -934,6 +944,28 @@ pub fn find(
         subject.well_formed,
       )
     NotCompiled -> NoMatch
+  }
+}
+
+/// the first `at_most` matches, or the first from the start on that follow on from
+/// each other if sticky. The last comes first
+pub fn find_all(
+  compiled: CompiledRegExp,
+  subject: Subject,
+  sticky sticky: Bool,
+  at_most at_most: Int,
+) -> List(Match) {
+  case compiled {
+    CompiledRegExp(program:, group_count:, ..) ->
+      run_all(
+        program,
+        group_count,
+        subject.text,
+        sticky,
+        subject.well_formed,
+        at_most,
+      )
+    NotCompiled -> []
   }
 }
 
