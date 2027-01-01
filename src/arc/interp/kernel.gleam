@@ -31,11 +31,19 @@ pub fn capture_env(
   from: Int,
 ) -> EnvTuple
 
-// the captures of a frame that keeps them nested; position is always 1
+// what a frame keeps in a tuple of its own: its captures, if it nests them, at
+// position 1, and groups of locals at the last ones
 @external(erlang, "erlang", "element")
 pub fn nested_captures(
   position: Int,
   locals: TupleArray(JsVal),
+) -> TupleArray(JsVal)
+
+@external(erlang, "erlang", "setelement")
+pub fn set_nested(
+  position: Int,
+  locals: TupleArray(JsVal),
+  nested: TupleArray(JsVal),
 ) -> TupleArray(JsVal)
 
 @external(erlang, "arc_interp_ffi", "list_from_array_like")

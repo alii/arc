@@ -194,6 +194,7 @@ effect(Op) ->
         {put_local, _} -> {1, 0};
         {put_boxed, _} -> {1, 0};
         {put_env_boxed, _} -> {1, 0};
+        {put_grouped_boxed, _, _} -> {1, 0};
         {put_global, _} -> {1, 0};
         {put_field, _} -> {2, 1};
         {put_field_pop, _} -> {2, 0};

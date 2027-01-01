@@ -1,6 +1,7 @@
 import arc/bytecode/binop
 import arc/bytecode/key.{type PropertyKey}
 import arc/compiler/scope.{type Holder, type VisibleName, VisibleName}
+import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/wire.{type JsVal}
 import gleam/int
 import gleam/list
@@ -222,6 +223,15 @@ pub type Op {
   PutEnvBoxedCheckInit(index: Int)
   // reads such a capture itself
   GetEnv(index: Int)
+  // comes first in a function that keeps its locals from that slot on in groups,
+  // see arc/compiler/grouped_locals. These are the last elements of its frame
+  GroupLocals(from: Int, groups: List(TupleArray(JsVal)))
+  // the ops on a local for one that is the nth of the group at that position
+  GetGrouped(group: Int, nth: Int)
+  PutGrouped(group: Int, nth: Int)
+  BoxGrouped(group: Int, nth: Int)
+  GetGroupedBoxed(group: Int, nth: Int)
+  PutGroupedBoxed(group: Int, nth: Int)
 
   // build with bin_op, never classify at execution time
   BinOp(kind: binop.BinOp)

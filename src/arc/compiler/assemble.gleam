@@ -240,6 +240,8 @@ fn may_allocate(op: IrOp) -> Bool {
         | opcode.LowerIterator(_)
         | opcode.GetLocal(_)
         | opcode.PutLocal(_)
+        | opcode.GetGrouped(..)
+        | opcode.PutGrouped(..)
         | opcode.PutLocalCheckInit(_)
         | opcode.GetGlobal(_)
         | opcode.PutGlobal(_)
@@ -274,6 +276,8 @@ fn may_allocate(op: IrOp) -> Bool {
         | opcode.GetBoxed(_)
         | opcode.GetBoxedOnce(_)
         | opcode.PutBoxed(_)
+        | opcode.GetGroupedBoxed(..)
+        | opcode.PutGroupedBoxed(..)
         | opcode.PutBoxedCheckInit(_)
         | opcode.BinOp(_)
         | opcode.UnaryOp(_)
@@ -367,7 +371,8 @@ fn may_allocate(op: IrOp) -> Bool {
   }
 }
 
-fn label_refs(op: IrOp) -> List(LabelId) {
+/// the labels an op goes to
+pub fn label_refs(op: IrOp) -> List(LabelId) {
   case op {
     IrJump(l)
     | IrJumpIfFalse(l)

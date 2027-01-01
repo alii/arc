@@ -126,9 +126,27 @@ pub fn env_for(template: FuncTemplate, values: List(JsVal)) -> EnvTuple {
 @external(erlang, "arc_rt_env_ffi", "nest")
 fn nest_env(values: List(JsVal), nested: Int) -> EnvTuple
 
+/// how many locals a group of them holds
+pub const group_size = 32
+
 /// the slots a child captures from `parent`, which it names as they were
 /// before the parent's frame was trimmed
 pub fn capture_slots(parent: FuncTemplate, slots: List(Int)) -> List(Int) {
+  case packed_ops.at(1, parent.bytecode) {
+    opcode.GroupLocals(from:, ..) -> {
+      // past the end of the frame, where captures find the grouped ones
+      let nested = int.max(parent.nested_captures - 1, 0)
+      use slot <- list.flat_map(slots)
+      case slot < from {
+        True -> trimmed_slots(parent, [slot])
+        False -> [slot - from + parent.local_count + nested]
+      }
+    }
+    _ -> trimmed_slots(parent, slots)
+  }
+}
+
+fn trimmed_slots(parent: FuncTemplate, slots: List(Int)) -> List(Int) {
   case parent.lexical {
     lexical.TrimmedLexicalSlots(..) -> {
       let flat =
