@@ -1,5 +1,6 @@
 import arc/internal/int_math.{floor_div}
 import arc/rt/builtins/helpers
+import arc/rt/builtins/intl
 import arc/rt/builtins/options.{get_option, get_options_object}
 import arc/rt/builtins/temporal_common.{
   has_date_units, instant_slot_of, make_duration, make_instant, make_zoned,
@@ -229,10 +230,8 @@ pub fn instant_method(
 ) -> #(JsVal, Agent) {
   let ns = require_instant(st, this, instant_method_name(m))
   case m {
-    InstantToJson | InstantToLocaleString -> #(
-      mk_string(format_instant(ns, AutoPrecision)),
-      st,
-    )
+    InstantToJson -> #(mk_string(format_instant(ns, AutoPrecision)), st)
+    InstantToLocaleString -> intl.temporal_to_locale_string(st, this, args)
     InstantToString -> {
       let opts = get_options_object(st, helpers.arg_at(args, 0))
       let #(digits, st) = get_fractional_digits(st, opts)

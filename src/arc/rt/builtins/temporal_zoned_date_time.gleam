@@ -2,6 +2,7 @@ import arc/bytecode/error_kind.{JsError, RangeError}
 import arc/internal/int_math.{floor_div}
 import arc/internal/temporal_calendar
 import arc/rt/builtins/helpers
+import arc/rt/builtins/intl
 import arc/rt/builtins/options.{get_options_object}
 import arc/rt/builtins/temporal_common.{
   date_part, has_date_units, make_date_cal, make_date_time_cal, make_duration,
@@ -301,10 +302,9 @@ pub fn method(
   let off = tz_offset_ns_at(tz, ns)
   let #(d, t) = epoch_ns_to_iso(ns, off)
   case m {
-    ZonedDateTimeToJson | ZonedDateTimeToLocaleString -> #(
-      mk_string(format_zoned(ns, tz)),
-      st,
-    )
+    ZonedDateTimeToJson -> #(mk_string(format_zoned(ns, tz)), st)
+    ZonedDateTimeToLocaleString ->
+      intl.temporal_to_locale_string(st, this, args)
     ZonedDateTimeToString -> {
       let opts = get_options_object(st, helpers.arg_at(args, 0))
       let #(cal_name, st) = get_calendar_name_option(st, opts)

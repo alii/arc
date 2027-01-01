@@ -14,8 +14,8 @@ import arc/rt/bytecode.{
 }
 import arc/rt/integrity.{type Integrity}
 import arc/rt/intl_data.{
-  type BoundGetterService, type ConstructibleService, type IntlData,
-  type IntlService,
+  type BoundGetterService, type ConstructibleService, type DateTimePattern,
+  type IntlData, type IntlService,
 }
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/temporal_data.{type TemporalData}
@@ -24,6 +24,7 @@ import arc/time_zone
 import gleam/dict.{type Dict}
 import gleam/option.{type Option, Some}
 import gleam/set.{type Set}
+import glintl/date_time
 
 pub type JsVal =
   wire.JsVal
@@ -2290,6 +2291,9 @@ pub type StoreMeta {
     waiters: List(AsyncWaiter),
     // zones loaded through hooks.load_time_zone, by proper id
     tz_zones: Dict(String, time_zone.Zone),
+    // the last few date formatters, newest first. Making one costs as much as
+    // some fifty uses of it
+    date_formatters: List(#(DateTimePattern, date_time.Formatter)),
     // the long string a regexp last ran on, known to be well formed. It takes
     // a look at all of a string's text to make its value
     checked_subject: JsVal,
