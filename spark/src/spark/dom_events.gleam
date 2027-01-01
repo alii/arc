@@ -1,5 +1,3 @@
-import arc/host.{HostMethod}
-import arc/rt/types.{mk_int}
 import spark/builtin.{type Builtin, Builtin}
 import spark/js
 
@@ -14,13 +12,7 @@ pub fn builtin() -> Builtin(host) {
   Builtin(
     specifier: "spark:dom_events",
     source: js.dom_events,
-    natives: fn(_io) {
-      [
-        HostMethod("now", 0, fn(ctx, _args, _this) {
-          #(Ok(mk_int(ctx.agent.store.meta.hooks.monotonic_now())), ctx)
-        }),
-      ]
-    },
+    natives: fn(_io) { [] },
     dependencies: ["spark:internal", "node:events", "node:timers"],
     optional: ["node:worker_threads"],
     exports: names,

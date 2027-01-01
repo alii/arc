@@ -1,12 +1,11 @@
 import arc/host.{HostMethod}
-import arc/rt/types.{mk_int}
 import gleam/bit_array
 import gleam/list
 import gleam/option.{None, Some}
 import spark/async_hooks
 import spark/builtin.{type Builtin, Builtin}
 import spark/io.{
-  AboutProcess, Clock, CpuTime, Exit, Kill, Memory, Stderr, Stdout, Write,
+  AboutProcess, CpuTime, Exit, Kill, Memory, Stderr, Stdout, Write,
 }
 import spark/js
 import spark/natives
@@ -22,9 +21,6 @@ pub fn builtin() -> Builtin(host) {
       [
         HostMethod("facts", 0, fn(ctx, _args, _this) {
           io.ask(io, ctx, AboutProcess)
-        }),
-        HostMethod("now", 0, fn(ctx, _args, _this) {
-          #(Ok(mk_int(ctx.agent.store.meta.hooks.monotonic_now())), ctx)
         }),
         HostMethod("write", 2, fn(ctx, args, _this) {
           use fd, ctx <- host.validate_integer(
@@ -75,7 +71,6 @@ pub fn builtin() -> Builtin(host) {
           )
           io.ask(io, ctx, Kill(pid:, signal:))
         }),
-        HostMethod("clock", 0, fn(ctx, _args, _this) { io.ask(io, ctx, Clock) }),
         HostMethod("cpuTime", 0, fn(ctx, _args, _this) {
           io.ask(io, ctx, CpuTime)
         }),

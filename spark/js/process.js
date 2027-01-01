@@ -5,7 +5,6 @@
 
 const loop = require("spark:loop");
 const given = native.facts();
-const startedAt = native.now();
 
 // node's process is an EventEmitter two steps up. Its prototype is an object
 // named process, whose own prototype is EventEmitter's
@@ -146,7 +145,7 @@ function measured(name, count) {
   }
 }
 
-const nanoseconds = () => measured("clock", 1)[0] || native.now() * 1e6;
+const nanoseconds = loop.times.clock;
 
 const cpu = (values) => {
   const [user, system] = measured("cpuTime", 2);
@@ -1067,7 +1066,7 @@ process.dlopen = function dlopen() {
 };
 // seconds since this module was first loaded
 process.uptime = function uptime() {
-  return (native.now() - startedAt) / 1000;
+  return (loop.times.clock() - loop.times.nodeStart) / 1e9;
 };
 process._getActiveRequests = () => [];
 process._getActiveHandles = () => [];

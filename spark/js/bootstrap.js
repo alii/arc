@@ -1,7 +1,28 @@
-(function () {
+(function (clock) {
   "use strict";
 
   const compile = Function;
+  // when things happened by the host's clock, in nanoseconds
+  const times = {
+    clock,
+    // what the others are counted from, and the time of day it was then
+    origin: clock(),
+    startedAt: Date.now(),
+    nodeStart: clock(),
+    v8Start: clock(),
+    environment: clock(),
+    bootstrapComplete: -1,
+    loopStart: -1,
+    loopExit: -1,
+    // how long the loop has waited for its host, and how often it asked
+    idle: 0,
+    turns: 0,
+    answers: 0,
+    now: () => (clock() - times.origin) / 1e6,
+  };
+  // told of each wait: `prepare` with its milliseconds ahead of it, and `check`
+  // once it's over
+  const watchers = new Set();
   const registry = new Map();
   const sources = [];
 
@@ -9,6 +30,8 @@
   let unfinished;
 
   const loop = {
+    times,
+    watchers,
     addSource(source) {
       sources.push(source);
     },
@@ -44,8 +67,32 @@
     },
   };
 
+  // the loop asks the host to wait, runs the ticks that there aren't after
+  // that, and what runs next does so because the wait is over
+  const awake = 0;
+  const justAsked = 1;
+  const asleep = 2;
+  let waiting = awake;
+  let askedAt = 0;
+
+  function wake() {
+    waiting = awake;
+    if (askedAt !== 0) {
+      times.idle += clock() - askedAt;
+      askedAt = 0;
+    }
+    if (watchers.size > 0) for (const watcher of watchers) watcher.check();
+  }
+
   // one tick per call, so a throwing tick leaves the rest queued
   function runTick() {
+    if (waiting !== awake) {
+      if (waiting === justAsked) waiting = asleep;
+      else {
+        times.answers++;
+        wake();
+      }
+    }
     if (ticks.length === 0) return false;
     const tick = ticks.shift();
     if (typeof tick === "function") tick();
@@ -129,6 +176,7 @@
   }
 
   function runCommonJs(filename, dirname, source) {
+    times.bootstrapComplete = clock();
     if (registry.has("node:module")) {
       load("node:module");
       return loop.runSource(filename, source);
@@ -148,6 +196,7 @@
   }
 
   function runMain() {
+    times.bootstrapComplete = clock();
     load("node:module");
     return loop.runMain();
   }
@@ -157,8 +206,12 @@
   let going = false;
 
   function step() {
-    going ||= alive();
-    if (!going) return false;
+    if (waiting !== awake) wake();
+    if (!going) {
+      if (times.loopStart === -1) times.loopStart = clock();
+      going = alive();
+      if (!going) return false;
+    }
     if (unfinished !== undefined) {
       const run = unfinished;
       unfinished = undefined;
@@ -178,6 +231,10 @@
       const ms = sources[i].wait();
       if (ms >= 0 && (soonest < 0 || ms < soonest)) soonest = ms;
     }
+    times.turns++;
+    if (watchers.size > 0) for (const watcher of watchers) watcher.prepare(soonest);
+    if (soonest !== 0) askedAt = clock();
+    waiting = justAsked;
     return soonest;
   }
 
@@ -191,7 +248,9 @@
 
   // node has getters for these for good. Classes are getters too, up to when
   // something first reads them
-  const accessors = ["process", "Buffer"];
+  const accessors = ["process", "Buffer", "performance"];
+  // scripts can list this one
+  const listed = ["performance"];
   // and these are the whole of their module's exports
   const wholeModules = ["process", "console"];
 
@@ -207,7 +266,7 @@
         enumerable: false,
         configurable: true,
       });
-    Object.defineProperty(globalThis, name, {
+    const lazy = {
       get() {
         if (!known) {
           value = load(specifier);
@@ -224,11 +283,18 @@
       },
       enumerable: false,
       configurable: true,
-    });
+    };
+    if (listed.includes(name)) {
+      lazy.enumerable = true;
+      Object.defineProperty(lazy.get, "name", { value: `get ${name}` });
+      Object.defineProperty(lazy.set, "name", { value: `set ${name}` });
+    }
+    Object.defineProperty(globalThis, name, lazy);
   }
 
   function installGlobals(specifier, names) {
-    const isLazy = (name) => isClass(name) || wholeModules.includes(name);
+    const isLazy = (name) =>
+      isClass(name) || wholeModules.includes(name) || accessors.includes(name);
     for (const name of names) if (isLazy(name)) installLazily(specifier, name);
     names = names.filter((name) => !isLazy(name));
     if (names.length === 0) return;
@@ -275,6 +341,9 @@
     handled: (promise) => loop.handled(promise),
     die: (code) => loop.die(code),
     beforeExit: () => loop.beforeExit(),
-    exit: () => loop.exit(),
+    exit() {
+      times.loopExit = clock();
+      return loop.exit();
+    },
   };
 })

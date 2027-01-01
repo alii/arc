@@ -18,7 +18,7 @@ import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type JsVal, JFloat, JInt, KBool, KNum, KUndef, StringKey, classify,
-  mk_bool, mk_string, mk_undefined,
+  mk_bool, mk_int, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import arc/time_zone
@@ -384,8 +384,13 @@ fn duplicate(specifiers: List(String)) -> Option(String) {
 
 fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
   let eng = ask_host(compiled.engine, io)
+  let #(clock, eng) =
+    engine.with_context(eng, fn(ctx) {
+      use ctx, _args, _this <- host.function(ctx, "clock", 0)
+      #(Ok(mk_int(number(io, io.Clock))), ctx)
+    })
   use #(core, eng) <- result.try(
-    case engine.call(eng, compiled.bootstrap, mk_undefined(), []) {
+    case engine.call(eng, compiled.bootstrap, mk_undefined(), [clock]) {
       #(Returned(core), eng) -> Ok(#(core, eng))
       #(Threw(thrown), eng) ->
         Error(BootstrapFailed(engine.format_error(eng, thrown)))
@@ -440,6 +445,14 @@ fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
   Ok(Runtime(engine: eng, core:, builtins: dict.new(), io:))
 }
 
+fn number(io: Io, want: io.Want) -> Int {
+  case io.now(want) {
+    Ok(io.Number(n)) -> n
+    // a clock that the host doesn't have stands still
+    Ok(_) | Error(Failure(_)) -> 0
+  }
+}
+
 // the engine reads and writes through `Io` too, whatever hooks it came with.
 // Whether Atomics.wait may block stays as the embedder made it
 fn ask_host(eng: Engine(host), io: Io) -> Engine(host) {
@@ -448,19 +461,12 @@ fn ask_host(eng: Engine(host), io: Io) -> Engine(host) {
     let _written = io.now(io.Write(stream, bit_array.from_string(line <> "\n")))
     Nil
   }
-  let number = fn(want) {
-    case io.now(want) {
-      Ok(io.Number(n)) -> n
-      // a clock that the host doesn't have stands still
-      Ok(_) | Error(Failure(_)) -> 0
-    }
-  }
   let hooks =
     HostHooks(
       can_block: engine.host_hooks(eng).can_block,
       sleep_ms: fn(_ms) { Nil },
-      monotonic_now: fn() { number(io.Clock) / 1_000_000 },
-      wall_clock_ms: fn() { number(io.TimeOfDay) },
+      monotonic_now: fn() { number(io, io.Clock) / 1_000_000 },
+      wall_clock_ms: fn() { number(io, io.TimeOfDay) },
       time_zone: case io.now(io.LocalTimeZone) {
         Ok(io.Zone(zone)) -> zone
         Ok(_) | Error(Failure(_)) -> time_zone.utc_time_zone()

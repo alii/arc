@@ -6,6 +6,7 @@
 // piece of the body, so a body that never ends (a stream of events) costs
 // nothing extra. Redirects, aborting and decompressing happen here
 
+const internal = require("spark:internal");
 const { AbortController } = require("spark:dom_events");
 const { TextEncoder, TextDecoder } = require("spark:encoding");
 const blobs = require("spark:blob");
@@ -1449,9 +1450,10 @@ const forgotten = new FinalizationRegistry((body) => {
 });
 
 // pulls a response's body from the embedder one piece at a time
-function networkBody(handle, signal) {
+function networkBody(handle, signal, ended) {
   const body = { handle, finished: false };
   let cancel;
+  let size = 0;
   const stream = new ReadableStream({
     start(controller) {
       cancel = () => {
@@ -1491,9 +1493,11 @@ function networkBody(handle, signal) {
           body.finished = true;
           signal.removeEventListener("abort", cancel);
           controller.close();
+          ended(size);
           return;
         }
         if (piece.byteLength > 0) {
+          size += piece.byteLength;
           controller.enqueue(new Uint8Array(piece));
           return;
         }
@@ -1539,7 +1543,36 @@ const DEFAULT_HEADERS = [
   ["accept-encoding", "gzip, deflate"],
 ];
 
+// has node:perf_hooks tell how long a fetch took, once all of it is here
+function ended(request, status, times, encodedBodySize) {
+  const at = { startTime: times[0], postRedirectStartTime: times.at(-2) };
+  if (times.length > 2) Object.assign(at, { redirectStartTime: times[0], redirectEndTime: times.at(-2) });
+  internal.fetched(
+    {
+      redirectStartTime: 0,
+      redirectEndTime: 0,
+      finalServiceWorkerStartTime: 0,
+      finalNetworkRequestStartTime: times.at(-2),
+      finalNetworkResponseStartTime: times.at(-1),
+      firstInterimNetworkResponseStartTime: 0,
+      endTime: internal.now(),
+      encodedBodySize,
+      decodedBodySize: encodedBodySize,
+      finalConnectionTimingInfo: null,
+      ...at,
+    },
+    request.url,
+    "fetch",
+    globalThis,
+    "",
+    "",
+    status,
+  );
+}
+
 async function fetched(request) {
+  // when it began, and each request for it got its headers
+  const times = [internal.now()];
   const signal = request.signal;
   const sent = Request.sent(request);
   let url = new URL(request.url);
@@ -1579,6 +1612,7 @@ async function fetched(request) {
       if (signal.aborted) throw signal.reason;
       throw failed(thrown, { code: thrown });
     }
+    times.push(internal.now());
     const [status, statusText, flat, handle] = head;
     if (signal.aborted) {
       drop(handle);
@@ -1624,8 +1658,12 @@ async function fetched(request) {
     }
 
     const hasBody = method !== "HEAD" && !NULL_BODY_STATUS.includes(status);
-    if (!hasBody) drop(handle);
-    const stream = hasBody ? unpacked(networkBody(handle, signal), pairs) : null;
+    const end = (size) => ended(request, status, times, size);
+    if (!hasBody) {
+      drop(handle);
+      end(0);
+    }
+    const stream = hasBody ? unpacked(networkBody(handle, signal, end), pairs) : null;
     return Response.from(status, statusText, pairs, stream, urls);
   }
 }
