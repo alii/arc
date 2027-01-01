@@ -1,6 +1,6 @@
 -module(spark_buffer_ffi).
 -export([encode/3, decode/2, compare/2, index_of/5, swap/2, atob/1,
-         is_ascii/1, is_latin1/1, utf16_units/1]).
+         is_ascii/1, is_latin1/1, utf16_units/1, low_bytes/1, filling/2]).
 
 %% a string as bytes in one of node's encodings, at most Max of them and
 %% never a split character (utf8) or a split unit (utf16le)
@@ -96,6 +96,20 @@ utf16(<<Unit:16/little, Rest/binary>>, Acc) when Unit >= 16#D800, Unit =< 16#DFF
 utf16(<<Unit:16/little, Rest/binary>>, Acc) ->
     utf16(Rest, [<<Unit/utf8>> | Acc]);
 utf16(_, Acc) -> iolist_to_binary(lists:reverse(Acc)).
+
+%% the low byte of each, as a Uint8Array keeps them. Only for integers
+low_bytes(Numbers) ->
+    case lists:all(fun is_integer/1, Numbers) of
+        true -> {some, << <<N>> || N <- Numbers >>};
+        false -> none
+    end.
+
+%% as much of the pattern as it takes, over and over
+filling(_, 0) -> {some, <<>>};
+filling(<<>>, _) -> none;
+filling(Pattern, Size) ->
+    Whole = binary:copy(Pattern, (Size + byte_size(Pattern) - 1) div byte_size(Pattern)),
+    {some, binary:part(Whole, 0, Size)}.
 
 compare(A, B) when A < B -> -1;
 compare(A, B) when A > B -> 1;
