@@ -7,7 +7,7 @@
 
 -include("arc_interp_thread.hrl").
 
--compile({inline, [reg/2]}).
+-compile({inline, [reg/2, made_room/18]}).
 
 %% what building needs of the function. pcs is the table's
 -record(cx, {ops, lines, pcs, regs, keys, template, returns, shapes, fields, draft, hints,
@@ -125,11 +125,12 @@ stepped({ok, #state{agent = A, pc = Pc1, stack = St, locals = L, frame = F1} = S
     Depth = F#frame.depth,
     case F1 of
         #frame{depth = Depth} when Pc1 =:= Pc + 1 ->
+            A1 = made_room(St, F1, L, A, ?FAR, C, ?RS, Pc),
             case Out of
-                e -> N(undefined, St, F1, L, A, ?FAR, C, ?RS);
+                e -> N(undefined, St, F1, L, A1, ?FAR, C, ?RS);
                 c ->
                     [T | St1] = St,
-                    N(T, St1, F1, L, A, ?FAR, C, ?RS)
+                    N(T, St1, F1, L, A1, ?FAR, C, ?RS)
             end;
         #frame{depth = Inner, return_to = Saved} when Inner =:= Depth + 1 ->
             enter(State#state{frame = F1#frame{return_to = resumable(Saved, C, ?RS, N, Out)}});
@@ -1557,7 +1558,9 @@ iterator_next(Record, St, ?ENV, More, Done, Pc) ->
             ?GO(More, Pair, [Record | St], A2);
         {resume_generator, Generator} = Plan ->
             case resume_generator(A, F, Pc, Generator, undefined, 0) of
-                {false, V, A1} -> ?GO(More, V, [Record | St], A1);
+                {false, V, A1} ->
+                    ?GO(More, V, [Record | St],
+                        made_room([V, Record | St], F, L, A1, ?FAR, C, ?RS, Pc));
                 {true, V, A1} -> ?GO(Done, V, [undefined | St], A1);
                 {threw, Thrown, A1} -> threw(Thrown, [undefined | St], F, L, A1, ?FAR, C, ?RS, Pc);
                 miss -> next_by(Plan, Record, St, F, L, A, ?FAR, C, ?RS, More, Done, Pc);
@@ -1569,7 +1572,8 @@ iterator_next(Record, St, ?ENV, More, Done, Pc) ->
 next_by(Plan, Record, St, ?ENV, More, Done, Pc) ->
     State = state(Pc, [Record | St], F, L, A),
     case 'arc@interp@interpreter':iterator_next_general(State, Record, St, Plan) of
-        {ok, #state{agent = A1, stack = [false, V | St1]}} -> ?GO(More, V, St1, A1);
+        {ok, #state{agent = A1, stack = [false, V | St1]}} ->
+            ?GO(More, V, St1, made_room([V | St1], F, L, A1, ?FAR, C, ?RS, Pc));
         {ok, #state{agent = A1, stack = [true, V | St1]}} -> ?GO(Done, V, St1, A1);
         Exit -> stepped(Exit, ?KEPT, none, Pc, c)
     end.
@@ -1671,6 +1675,14 @@ park(Kind, St, ?ENV, Pc) ->
     end,
     {ok, {{suspended, Kind, V},
           #state{agent = A, pc = Pc + 1, stack = St1, locals = flushed(F, L, ?RS), frame = F}}}.
+
+%% the agent after an op that may have run any code, and a collection if one is due.
+%% The code can't collect what it makes, and a loop that only looks things up has no
+%% safepoint. St is all that the frame still wants
+made_room(St, F, L, #agent{next_id = Id, gc_at = Due} = A, ?NEAR, C, ?RS, Pc)
+  when Id >= Due, F#frame.outer_depth =:= 0 ->
+    collected(St, ?ENV, Pc);
+made_room(_, _, _, A, _, _, _, _, _, ?RS, _) -> A.
 
 %% the agent after a collection at Pc, with St all that the frame still wants
 collected(St, ?ENV, Pc) ->
