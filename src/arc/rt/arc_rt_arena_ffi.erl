@@ -235,8 +235,7 @@ below(Shift) -> Shift - ?NODE_BITS.
 diff_below(W, Old, New) ->
     {OldLow, OldShift, OldRoot} = settle(Old),
     {NewLow, NewShift, NewRoot} = settle(New),
-    Shift = min(OldShift, NewShift),
-    diff_node(descend(OldRoot, OldShift, Shift), descend(NewRoot, NewShift, Shift), Shift, 0, W,
+    diff_node(at_shift(OldRoot, OldShift, NewShift), NewRoot, NewShift, 0, W,
               diff_low(OldLow, NewLow, 1, W, [])).
 
 diff_low(A, B, Ix, W, Acc) when Ix =< ?LOW_LEAVES ->
@@ -244,9 +243,13 @@ diff_low(A, B, Ix, W, Acc) when Ix =< ?LOW_LEAVES ->
     diff_low(A, B, Ix + 1, W, Acc1);
 diff_low(_, _, _, _, Acc) -> Acc.
 
-descend(Node, Shift, Shift) -> Node;
-descend(?FREE, _, _) -> ?FREE;
-descend(Node, Shift, To) -> descend(element(1, Node), Shift - ?NODE_BITS, To).
+%% the root of a trie as if it had grown to Shift, or without the ids past it
+at_shift(Node, Shift, Shift) -> Node;
+at_shift(?FREE, _, _) -> ?FREE;
+at_shift(Node, From, Shift) when From > Shift ->
+    at_shift(element(1, Node), From - ?NODE_BITS, Shift);
+at_shift(Node, From, Shift) ->
+    at_shift(setelement(1, ?EMPTY_NODE, Node), From + ?NODE_BITS, Shift).
 
 diff_node(_, _, _, Base, W, Acc) when Base >= W -> Acc;
 diff_node(A, B, Shift, Base, W, Acc) ->

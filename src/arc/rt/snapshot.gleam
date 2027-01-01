@@ -17,7 +17,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 29
+pub const abi_version = 30
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -150,6 +150,9 @@ fn image(st: Agent) -> Image {
       tz_zones: _,
       checked_subject: _,
       json_keys: _,
+      run_major_live: _,
+      run_major_minors: _,
+      run_major_began: _,
     ),
   ) = store
   Image(

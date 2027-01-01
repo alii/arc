@@ -1,6 +1,7 @@
 //// stable sorts of plain lists
 
 import arc/rt/call as rt_call
+import arc/rt/gc as rt_gc
 import arc/rt/types.{
   type Agent, type JsVal, JFloat, JInt, JNan, JNegInf, JPosInf, mk_undefined,
 }
@@ -16,8 +17,8 @@ pub fn by_comparator(
 ) -> #(List(JsVal), Agent) {
   use <- bool.guard(items == [], #([], st))
   let compare = rt_call.prepare_call(st, comparefn, mk_undefined())
-  let #(sorted, _rest, st) =
-    take_sorted(st, items, list.length(items), True, compare)
+  let #(sorted, _rest, _watch, st) =
+    take_sorted(st, items, list.length(items), True, compare, rt_gc.watch(st))
   #(sorted, st)
 }
 
@@ -29,16 +30,23 @@ fn take_sorted(
   count: Int,
   ascending: Bool,
   compare: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
-) -> #(List(JsVal), List(JsVal), Agent) {
+  watch: rt_gc.Watch,
+) -> #(List(JsVal), List(JsVal), rt_gc.Watch, Agent) {
   case items {
-    [item, ..rest] if count == 1 -> #([item], rest, st)
+    [item, ..rest] if count == 1 -> #([item], rest, watch, st)
     _ -> {
       let half = count / 2
-      let #(left, rest, st) = take_sorted(st, items, half, !ascending, compare)
-      let #(right, rest, st) =
-        take_sorted(st, rest, count - half, !ascending, compare)
+      let #(left, rest, watch, st) =
+        take_sorted(st, items, half, !ascending, compare, watch)
+      let #(right, rest, watch, st) =
+        take_sorted(st, rest, count - half, !ascending, compare, watch)
       let #(merged, st) = merge(st, left, right, !ascending, compare, [])
-      #(merged, rest, st)
+      let #(watch, st) = case rt_gc.is_watch_due(st, watch) {
+        // all that is being sorted was there before the watch began
+        True -> rt_gc.collect_watched(st, watch, [], 0)
+        False -> #(watch, st)
+      }
+      #(merged, rest, watch, st)
     }
   }
 }

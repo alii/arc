@@ -2266,6 +2266,12 @@ pub type StoreMeta {
     // sums of the lists of keys JSON.parse has met that have no shape, and
     // whether the next object with them gets one
     json_keys: Dict(Int, Bool),
+    // live_count and minors_since_major right after the last gc that was a major
+    // one of just what a nested run had made, 0 with none since the last major
+    run_major_live: Int,
+    run_major_minors: Int,
+    // and where that run began
+    run_major_began: Int,
   )
 }
 

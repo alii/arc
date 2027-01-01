@@ -119,6 +119,7 @@ idx(<<"MAX_DENSE_INDEX">>) -> ?MAX_DENSE_INDEX;
 idx(<<"MAX_GAP">>) -> ?MAX_GAP;
 idx(<<"MAX_SHAPE_SLOTS">>) -> ?MAX_SHAPE_SLOTS;
 idx(<<"AGENT_GC_AT">>) -> ?AGENT_GC_AT;
+idx(<<"NESTED_ROOM">>) -> ?NESTED_ROOM;
 idx(<<"AGENT_CALLEES">>) -> ?AGENT_CALLEES;
 idx(<<"AGENT_GLOBALS">>) -> ?AGENT_GLOBALS;
 idx(<<"STORE_OPS">>) -> ?STORE_OPS;

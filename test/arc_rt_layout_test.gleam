@@ -16,6 +16,7 @@ import arc/parser
 import arc/rt/arena
 import arc/rt/bytecode.{type EnvTuple, type FnFlags, type FuncTemplate, FnFlags}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
+import arc/rt/gc as rt_gc
 import arc/rt/integrity
 import arc/rt/lang as rt_lang
 import arc/rt/limits
@@ -183,6 +184,7 @@ pub fn agent_test() {
   assert at(st, "AGENT_CELLS") == dyn(st.cells)
   assert at(st, "AGENT_NEXT_ID") == dyn(13)
   assert at(st, "AGENT_GC_AT") == dyn(14)
+  assert idx("NESTED_ROOM") == rt_gc.nested_room
   assert at(st, "AGENT_PROP_SEQ") == dyn(16)
   assert at(st, "AGENT_CALLEES") == dyn(st.callees)
   assert at(st, "AGENT_GLOBALS") == dyn(st.globals)

@@ -20,6 +20,7 @@ import arc/rt/builtins/uint8_codec
 import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/call as rt_call
 import arc/rt/closure as rt_closure
+import arc/rt/gc as rt_gc
 import arc/rt/inspect as rt_inspect
 import arc/rt/integrity
 import arc/rt/obj as rt_obj
@@ -894,7 +895,7 @@ fn module_activation(
       func: template,
       unit_id:,
       return_to: Outermost,
-      outer_depth: st.call_depth,
+      began: rt_gc.began(st),
       depth: st.call_depth,
       try_stack: [],
       call_args: [],

@@ -20,6 +20,7 @@ import arc/rt/bytecode.{
   ParkedOp, ParkedReturnValue, ParkedStart, TryFrame,
 }
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
+import arc/rt/gc as rt_gc
 import arc/rt/lang as rt_lang
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -143,7 +144,7 @@ pub fn start_coroutine(
         func: template,
         unit_id:,
         return_to: Outermost,
-        outer_depth: agent.call_depth,
+        began: rt_gc.began(agent),
         depth: agent.call_depth,
         try_stack: [],
         call_args: args,

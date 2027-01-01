@@ -209,17 +209,18 @@ fn run_plain_call(
 ) -> #(Result(JsVal, JsVal), Agent) {
   let frames = agent.frames
   let depth = agent.call_depth
+  let gc_at = agent.gc_at
   case call.enter_root(agent, callee, this, args, mk_undefined()) {
     Error(#(thrown, agent)) -> #(Error(thrown), agent)
     Ok(state) ->
       case guard.guard1(resume.complete_call, state) {
         guard.Value(value:, agent:) -> #(
           value,
-          frames.resettle(agent, frames, depth),
+          frames.resettle(agent, frames, depth, gc_at),
         )
         guard.Thrown(agent:, thrown:) -> #(
           Error(thrown),
-          frames.resettle(agent, frames, depth),
+          frames.resettle(agent, frames, depth, gc_at),
         )
       }
   }

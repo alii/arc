@@ -82,7 +82,7 @@ fn root_state(st: Agent, locals: List(JsVal), stack: List(JsVal)) -> State {
       func:,
       unit_id: 0,
       return_to: Outermost,
-      outer_depth: st.call_depth,
+      began: rt_gc.began(st),
       depth: st.call_depth,
       try_stack: [],
       call_args: [],
@@ -113,11 +113,30 @@ pub fn below_threshold_does_not_collect_test() {
   assert rt_gc.is_live(state.agent, dead_h)
 }
 
-pub fn nested_activation_never_collects_test() {
+// more than a nested run waits for before it collects
+const many = 5000
+
+pub fn nested_activation_frees_only_what_it_made_test() {
   let st = rt_store.enter_call(small_agent())
+  let #(older_h, _, st) = new_object(st)
+  let state = root_state(st, [], [])
+  let #(dead_h, _, st) = new_object(st)
+  let #(local_h, local, st) = new_object(st)
+  let st = churn(st, many)
+  let locals = tuple_array.from_list([local])
+  let state =
+    safepoint.maybe_collect_at_return(State(..state, agent: st, locals:))
+  assert rt_gc.is_live(state.agent, older_h)
+  assert rt_gc.is_live(state.agent, local_h)
+  assert !rt_gc.is_live(state.agent, dead_h)
+}
+
+pub fn nested_activation_waits_for_much_to_be_made_test() {
+  let st = rt_store.enter_call(small_agent())
+  let state = root_state(st, [], [])
   let #(dead_h, _, st) = new_object(st)
   let st = churn(st, threshold)
-  let state = safepoint.maybe_collect_at_return(root_state(st, [], []))
+  let state = safepoint.maybe_collect_at_return(State(..state, agent: st))
   assert rt_gc.is_live(state.agent, dead_h)
 }
 
@@ -151,16 +170,21 @@ pub fn inner_frame_return_collects_and_keeps_caller_values_test() {
   assert !rt_gc.is_live(state.agent, dead_h)
 }
 
-pub fn inner_frame_under_nested_entry_never_collects_test() {
+pub fn inner_frame_under_nested_entry_frees_only_what_the_run_made_test() {
   let st = rt_store.enter_call(small_agent())
+  let #(older_h, _, st) = new_object(st)
+  let state = root_state(st, [], [])
   let #(dead_h, _, st) = new_object(st)
-  let st = churn(st, threshold)
+  let #(held_h, held, st) = new_object(st)
+  let st = churn(st, many)
   let state =
     safepoint.maybe_collect_at_return(with_caller_frame(
-      root_state(st, [], []),
-      mk_undefined(),
+      State(..state, agent: st),
+      held,
     ))
-  assert rt_gc.is_live(state.agent, dead_h)
+  assert rt_gc.is_live(state.agent, older_h)
+  assert rt_gc.is_live(state.agent, held_h)
+  assert !rt_gc.is_live(state.agent, dead_h)
 }
 
 pub fn allocation_loop_stays_bounded_test() {

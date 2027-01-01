@@ -104,6 +104,9 @@ pub fn new(hooks: HostHooks) -> Store {
       tz_zones: dict.new(),
       checked_subject: types.mk_string(""),
       json_keys: dict.new(),
+      run_major_live: 0,
+      run_major_minors: 0,
+      run_major_began: 0,
     ),
   )
 }
