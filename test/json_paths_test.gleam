@@ -146,3 +146,26 @@ pub fn space_test() {
     )
     == "'true [1,{\"a\":2}] SSSSSS,SSSSSS,SSSSSS,SSSSSS'"
 }
+
+pub fn escapes_test() {
+  assert eval_string(
+      "const bits = ['a', 'é', '漢', '😀', '\"', '\\\\', '/', '\\n', '\\t', '\\r', '\\b', '\\f', '\\0', '\\x1f', ' and some words '];
+       const short = { '\"': '\\\\\"', '\\\\': '\\\\\\\\', '\\n': '\\\\n', '\\t': '\\\\t', '\\r': '\\\\r', '\\b': '\\\\b', '\\f': '\\\\f', '\\0': '\\\\u0000', '\\x1f': '\\\\u001f' };
+       const unit = c => '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0');
+       let wrong = 0, seed = 5;
+       for (let size = 0; size < 90; size++) for (let round = 0; round < 8; round++) {
+         let text = '', plain = '', units = '';
+         for (let i = 0; i < size; i++) {
+           seed = seed * 48271 % 2147483647;
+           const bit = bits[seed % bits.length];
+           text += bit; plain += short[bit] ?? bit;
+           for (const c of bit) units += c === '😀' ? '\\\\uD83d\\\\uDe00' : unit(c);
+         }
+         if (JSON.stringify(text) !== `\"${plain}\"` || JSON.parse(`\"${plain}\"`) !== text || JSON.parse(`\"${units}\"`) !== text
+             || JSON.stringify([text], (k, v) => v) !== `[\"${plain}\"]` || JSON.parse(`{\"${units}\":1}`)[text] !== 1) wrong++;
+       }
+       const bad = ['\\\\x', '\\\\', '\\\\u12', '\\\\u12g4', '\\\\ud83d\\\\u12', 'x\\\\n\\u0001', 'x\\\\n'].map(t => { try { return JSON.parse('\"' + t) } catch (e) { return e.name } });
+       [wrong, ...bad].join()",
+    )
+    == "'0,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError'"
+}
