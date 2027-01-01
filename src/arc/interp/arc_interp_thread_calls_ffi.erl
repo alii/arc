@@ -174,7 +174,11 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
         _ when ?FEW(Regs) -> ?KEEP_REGS;
         _ -> ?KEEP_ALL_REGS
     end,
-    call(Fn, St, ?ENV, {N, Pc + 1, arc_line_table_ffi:at(Pc, Lines), Mode}, Args, This).
+    Site = {N, Pc + 1, Lines, Mode},
+    case ?IS_HANDLE(Fn) andalso arena_get(Fn, ?CELLS(A)) of
+        #s_closure{} = Closure -> call_bytecode(Fn, St, ?ENV, Site, Args, This, Closure);
+        _ -> call(Fn, St, ?ENV, Site, Args, This)
+    end.
 
 %% §10.2.1.2 what the callee gets as this, or miss
 -define(BOUND_THIS(Takes, This),
@@ -996,15 +1000,31 @@ return_derived(V, St, ?ENV, Pc) ->
         #frame{return_to = Saved, began = Began, depth = Depth}
           when element(#saved_frame.expects, Saved) =:= any_value,
                element(1, Saved) =/= saved_cont ->
-            State = #state{agent = 'arc@interp@frames':sync(F, A, Pc), pc = Pc, stack = St,
-                           locals = L, frame = F},
-            case 'arc@interp@call':constructor_result(State, V, ?NONE) of
-                {ok, Result} -> return_to(Result, Saved, leave(State#state.agent, Depth), Began);
-                {error, {Thrown, #state{agent = A1}}} ->
-                    ?CORE:threw(Thrown, St, F, L, A1, ?FAR, C, ?RS, Pc)
+            case derived(V, F, L, A) of
+                miss ->
+                    State = #state{agent = 'arc@interp@frames':sync(F, A, Pc), pc = Pc,
+                                   stack = St, locals = L, frame = F},
+                    case 'arc@interp@call':constructor_result(State, V, ?NONE) of
+                        {ok, Result} ->
+                            return_to(Result, Saved, leave(State#state.agent, Depth), Began);
+                        {error, {Thrown, #state{agent = A1}}} ->
+                            ?CORE:threw(Thrown, St, F, L, A1, ?FAR, C, ?RS, Pc)
+                    end;
+                Result -> return_to(Result, Saved, leave(A, Depth), Began)
             end;
         _ -> return(V, St, ?ENV, Pc)
     end.
+
+derived(undefined, #frame{func = #func_template{lexical = {owned_lexical_slots, Base}}}, L, A) ->
+    case element(Base + 1, L) of
+        This when ?IS_HANDLE(This) ->
+            case arena_get(This, ?CELLS(A)) of
+                {?SBOX_TAG, _} -> miss;
+                _ -> This
+            end;
+        _ -> miss
+    end;
+derived(_, _, _, _) -> miss.
 
 %% cont finishes the op cut off midway. There's no safepoint because its
 %% captures live only here

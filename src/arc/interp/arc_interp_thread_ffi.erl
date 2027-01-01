@@ -980,6 +980,20 @@ given(#func_template{arity = Arity} = Template) ->
         {nothing, N} -> N
     end.
 
+%% the property K, whose name is Text, of the prototype in T for the object below it
+super_value(Text, K, N, Pc) ->
+    ?FN ->
+        case arc_interp_prop_ffi:get_field(A, T, K) of
+            miss ->
+                case arc_interp_prop_ffi:find_accessor(A, T, K) of
+                    {accessor, {?SOME, Getter}, _} ->
+                        ?CALLS:call_at(Getter, tl(St), ?ENV, N, Pc, [], hd(St));
+                    _ -> via(get_super_value, [Text, T | St], ?ENV, N, Pc, c)
+                end;
+            V -> ?GO(N, V, tl(St))
+        end
+    end.
+
 %% the closure that goes on at Pc with the stack found as S says
 from(Pc, S, X) ->
     case closure_from(Pc, S, X) of
@@ -1137,6 +1151,14 @@ compared(V) -> V.
         end).
 
 %% ops that take the stack as they find it
+%% super.name
+op({push_const, V}, Pc, c, #cx{ops = Ops} = X)
+  when is_binary(V), element(Pc + 1, Ops) =:= get_super_value ->
+    N = from(Pc + 2, c, X),
+    case arc_rt_val_ffi:property_key_of(V) of
+        {?KEY_NAMED, _, _} = K -> super_value(V, key(K, X), N, Pc + 1);
+        _ -> ?FN -> via(get_super_value, [V, T | St], ?ENV, N, Pc + 1, c) end
+    end;
 op({push_const, V}, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, ?GO(N, V, St));

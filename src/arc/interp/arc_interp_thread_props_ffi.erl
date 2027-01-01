@@ -709,16 +709,21 @@ add_slot(V, St, ?ENV, N, Pc, Out, Id, K, Recv, Shape, Step) ->
 put_general(V, St, ?ENV, N, Pc, Out, K, Recv) ->
     case arc_interp_prop_ffi:put_field(A, Recv, K, V, true) of
         miss when Recv =:= js_tdz -> ?CORE:tdz(V, St, ?ENV, Pc);
-        miss when Out =:= c -> ?CORE:via({put_field, K}, [V, Recv | St], ?ENV, N, Pc, c);
         miss ->
-            %% what a setter returns lands in T, where nothing looks for it
             case arc_interp_prop_ffi:find_accessor(A, Recv, K) of
-                {accessor, _, {?SOME, Setter}} ->
+                %% what a setter returns lands in T, where nothing looks for it
+                {accessor, _, {?SOME, Setter}} when Out =:= e ->
                     ?CALLS:call_at(Setter, St, ?ENV, N, Pc, [V], Recv);
-                _ -> ?CORE:via({put_field_pop, K}, [V, Recv | St], ?ENV, N, Pc, e)
+                {accessor, _, {?SOME, Setter}} ->
+                    ?CALLS:call_at(Setter, [V | St], ?ENV, popping(N), Pc, [V], Recv);
+                _ when Out =:= e -> ?CORE:via({put_field_pop, K}, [V, Recv | St], ?ENV, N, Pc, e);
+                _ -> ?CORE:via({put_field, K}, [V, Recv | St], ?ENV, N, Pc, c)
             end;
         A1 -> ?GO(N, V, St, A1)
     end.
+
+%% goes on without what T has
+popping(N) -> fun(_, [V | St], ?ENV) -> ?GO(N, V, St) end.
 
 %% gives Recv a slot with V in it, along a transition already taken, and leaves Recv
 %% in T
