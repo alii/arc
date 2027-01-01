@@ -10,6 +10,7 @@
 
 %% in words
 -define(ROOM, 46422).
+-define(ROOM_FOR_BINARIES, arc_room_for_binaries).
 -define(IS_TABLE(Tag), (Tag =:= ?MAPOBJ_TAG orelse Tag =:= ?SETOBJ_TAG)).
 
 cell_get(St, {?HANDLE_TAG, Id}) ->
@@ -110,8 +111,14 @@ with_room(Run) ->
     try {process_flag(min_heap_size, ?ROOM), process_flag(min_bin_vheap_size, ?ROOM)} of
         {Words, Binaries} ->
             process_flag(min_heap_size, max(Words, ?ROOM)),
-            process_flag(min_bin_vheap_size, max(Binaries, ?ROOM)),
-            room_for_binaries(),
+            Room = case get(?ROOM_FOR_BINARIES) of
+                undefined -> ?ROOM;
+                Needed -> Needed
+            end,
+            process_flag(min_bin_vheap_size, max(Binaries, Room)),
+            %% finding out goes through every message that waits for the process, so
+            %% only the first run does, and the others go by the last collection
+            get(?ROOM_FOR_BINARIES) =:= undefined andalso room_for_binaries(),
             try Run()
             after
                 process_flag(min_heap_size, Words),
@@ -130,12 +137,15 @@ room_for_binaries() ->
         {_, Info} ->
             #{bin_vheap_size := Young, bin_old_vheap_size := Old,
               bin_old_vheap_block_size := Room} = maps:from_list(Info),
-            case Young + Old of
-                Held when 2 * Held > Room, Held > ?ROOM div 2 ->
-                    process_flag(min_bin_vheap_size, 3 * Held),
-                    nil;
-                _ -> nil
-            end
+            Held = Young + Old,
+            Needed = case Held > ?ROOM div 2 of
+                true -> 3 * Held;
+                false -> ?ROOM
+            end,
+            put(?ROOM_FOR_BINARIES, Needed),
+            Needed > ?ROOM andalso 2 * Held > Room andalso
+                process_flag(min_bin_vheap_size, Needed),
+            nil
     catch
         %% something else that atomvm doesn't have
         error:badarg -> nil
