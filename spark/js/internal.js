@@ -640,7 +640,9 @@ const bindings = {
       return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
     },
   }),
-  os: () => ({}),
+  os: () => ({
+    getAvailableParallelism: () => optional("node:os").availableParallelism(),
+  }),
   constants: () => ({
     os: optional("node:os")?.constants ?? { signals: {}, errno: {}, priority: {} },
     fs: fsConstants,
@@ -648,7 +650,12 @@ const bindings = {
     zlib: zlibConstants,
     trace: {},
   }),
-  config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
+  config: () => ({
+    hasIntl: false,
+    hasInspector: false,
+    noBrowserGlobals: false,
+    getDefaultLocale: () => new Intl.NumberFormat().resolvedOptions().locale,
+  }),
   icu: () => ({}),
   messaging: () => ({
     get DOMException() {
@@ -927,6 +934,7 @@ const holders = new Map(
     "node:zlib": ["zlib"],
     "spark:blob": ["blob", "internal/blob", "internal/file"],
     "spark:dom_events": ["internal/abort_controller", "internal/event_target"],
+    "spark:navigator": ["internal/locks", "internal/navigator"],
   }).flatMap(([holder, ids]) => ids.map((id) => [id, holder])),
 );
 

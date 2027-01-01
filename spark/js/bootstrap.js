@@ -202,6 +202,7 @@
     // node lists this one. Its tests take that for a leak in a build that, like
     // spark, has no sqlite
     sessionStorage: { named: true },
+    navigator: { named: true, enumerable: true, readOnly: true },
   };
   // and these are the whole of their module's exports
   const wholeModules = ["process", "console"];
@@ -209,6 +210,7 @@
   const isClass = (name) => name[0] !== name[0].toLowerCase();
 
   function installLazily(specifier, name) {
+    const { named = false, enumerable = false, readOnly = false } = accessors[name] ?? {};
     let value;
     let known = false;
     const settle = () => {
@@ -235,13 +237,14 @@
         known = true;
         settle();
       },
-      enumerable: false,
+      enumerable,
       configurable: true,
     };
-    if (accessors[name]?.named) {
+    if (named) {
       Object.defineProperty(accessor.get, "name", { value: `get ${name}` });
       Object.defineProperty(accessor.set, "name", { value: `set ${name}` });
     }
+    if (readOnly) accessor.set = undefined;
     Object.defineProperty(globalThis, name, accessor);
   }
 

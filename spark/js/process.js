@@ -672,7 +672,8 @@ const load = internal.port(require, {
       }
     }
 
-    const { arch, platform, version } = process;
+    // node runs this file before any script could change these
+    const { arch, platform, version } = given;
 
     let refSymbol;
     function ref(maybeRefable) {

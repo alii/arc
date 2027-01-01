@@ -65,6 +65,7 @@ import spark/io.{
 import spark/minimatch
 import spark/module
 import spark/module_wrap
+import spark/navigator
 import spark/net
 import spark/os
 import spark/path
@@ -180,6 +181,7 @@ fn builtins() -> List(Builtin(Nil)) {
     v8.builtin(),
     serdes.builtin(),
     webstorage.builtin(),
+    navigator.builtin(),
     dns_promises.builtin(),
     dns.builtin(),
     dns_packets.builtin(),
@@ -6522,5 +6524,95 @@ pub fn there_is_no_local_storage_without_a_file_for_it_test() {
   assert list.filter(notes(), string.contains(_, "ExperimentalWarning"))
     == [
       "stderr (node:4242) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.\n(Use `spark --trace-warnings ...` to show where the warning was created)\n",
+    ]
+}
+
+pub fn navigator_tells_what_the_host_says_test() {
+  let rt = run_commonjs(node_runtime(), describe <> "
+        out.push(navigator.hardwareConcurrency, navigator.platform, navigator.userAgent, navigator.languages.join());
+        out.push(describe(() => new Navigator()), describe(() => new navigator.locks.constructor()));
+        ")
+  assert out_lines(rt)
+    == [
+      "3",
+      "Linux pdp11",
+      "Node.js/99",
+      "en-US",
+      "TypeError [ERR_ILLEGAL_CONSTRUCTOR]: Illegal constructor code",
+      "TypeError [ERR_ILLEGAL_CONSTRUCTOR]: Illegal constructor code",
+    ]
+}
+
+pub fn a_lock_goes_to_one_or_to_those_that_share_it_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const { locks } = navigator;
+      const held = {};
+      const names = {};
+      const take = (who, name, options = {}) => {
+        names[who] = name;
+        locks.request(name, options, (lock) => {
+          out.push(who + (lock ? ' has ' + lock.name + ' ' + lock.mode : ' has nothing'));
+          return new Promise((free) => { held[who] = free; });
+        }).then((value) => out.push(who + ' gave ' + value), (error) => out.push(who + ' lost ' + error.name));
+      };
+      const shown = async () => {
+        const { held, pending } = await locks.query();
+        out.push([held, pending].map((all) => all.map(({ name, mode }) => name + ' ' + mode).join()).join(' / '));
+      };
+      (async () => {
+        take('a', 'x');
+        take('b', 'x', { mode: 'shared' });
+        take('c', 'x', { mode: 'shared' });
+        take('d', 'x');
+        take('e', 'y', { ifAvailable: true });
+        take('f', 'x', { ifAvailable: true });
+        held.f(0);
+        await shown();
+        held.a(1);
+        await shown();
+        take('g', 'x', { steal: true });
+        await shown();
+        held.b(2);
+        held.g(3);
+        await shown();
+        const stop = new AbortController();
+        take('h', 'x', { signal: stop.signal });
+        stop.abort();
+        held.d(4);
+        await shown();
+        // one that throws at once doesn't keep it
+        await locks.request('z', () => { throw new RangeError('no'); }).catch((error) => out.push(error.name));
+        await shown();
+      })();
+      ",
+    )
+    |> run_to_end
+  // node's order too
+  assert out_lines(rt)
+    == [
+      "a has x exclusive",
+      "e has y exclusive",
+      "f has nothing",
+      "f gave 0",
+      "x exclusive,y exclusive / x shared,x shared,x exclusive",
+      "b has x shared",
+      "c has x shared",
+      "a gave 1",
+      "x exclusive,y exclusive / x shared,x shared,x exclusive",
+      "g has x exclusive",
+      "b lost AbortError",
+      "c lost AbortError",
+      "x exclusive,y exclusive / x exclusive",
+      "d has x exclusive",
+      "g gave 3",
+      "x exclusive,y exclusive / x exclusive",
+      "h lost AbortError",
+      "d gave 4",
+      "x exclusive,y exclusive / x exclusive",
+      "RangeError",
+      "y exclusive / ",
     ]
 }

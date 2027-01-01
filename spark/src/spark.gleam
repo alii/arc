@@ -179,6 +179,7 @@ const shipped_sources = [
   #("node:v8", js.v8),
   #("spark:serdes", js.serdes),
   #("spark:webstorage", js.webstorage),
+  #("spark:navigator", js.navigator),
 ]
 
 @external(erlang, "erlang", "term_to_binary")

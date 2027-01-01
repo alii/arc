@@ -7567,6 +7567,9 @@ function settleGlobals() {
   } else if (getOptionValue("--localstorage-file") !== "") {
     Object.defineProperty(globalThis, "localStorage", { enumerable: true });
   }
+  if (!getOptionValue("--experimental-global-navigator")) {
+    for (const name of ["Navigator", "navigator"]) delete globalThis[name];
+  }
 }
 
 // runs what the command line asks for

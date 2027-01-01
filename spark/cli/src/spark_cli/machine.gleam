@@ -37,6 +37,7 @@ import spark/handles
 import spark/minimatch
 import spark/module
 import spark/module_wrap
+import spark/navigator
 import spark/net
 import spark/os
 import spark/path
@@ -119,6 +120,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     v8.builtin(),
     serdes.builtin(),
     webstorage.builtin(),
+    navigator.builtin(),
     dns_promises.builtin(),
     dns.builtin(),
     dns_packets.builtin(),
