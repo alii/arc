@@ -12,7 +12,7 @@
 
 -include("arc_rt_layout.hrl").
 
--compile({inline, [norm/1, inf_jsval/1, add/2, sub/2, mul/2,
+-compile({inline, [rank/1, norm/1, inf_jsval/1, add/2, sub/2, mul/2,
                    'div'/2, mod/2, lt/2, le/2, gt/2, ge/2,
                    eq/2, neq/2, strict_eq/2, strict_neq/2,
                    bitand/2, bitor/2, bitxor/2,
@@ -26,6 +26,12 @@ norm(R) -> R.
              Safe when Safe =< ?MAX_SAFE_INT, Safe >= -?MAX_SAFE_INT -> Safe;
              _ -> Rounded
          end)).
+
+%% Op on the numbers that two primitives turn into, which runs no code
+-define(COERCED(Op, A, B),
+        if ?IS_COERCIBLE(A), ?IS_COERCIBLE(B) -> coerced(Op, A, B);
+           true -> miss
+        end).
 
 inf_jsval(false) -> js_inf;
 inf_jsval(true) -> js_neg_inf.
@@ -54,17 +60,23 @@ add(A, B) when ?IS_STR(B) ->
         S -> arc_rt_js_string_ffi:concat(S, B)
     end;
 add({js_bigint, A}, {js_bigint, B}) -> {js_bigint, A + B};
-add(A, B) -> nonfinite_add(A, B).
+add(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> nonfinite_add(A, B);
+add(A, B) -> ?COERCED(add, A, B).
 
-nonfinite_add(js_nan, B) when ?IS_JS_NUMBER(B) -> js_nan;
-nonfinite_add(A, js_nan) when ?IS_JS_NUMBER(A) -> js_nan;
+%% no op comes back here with two numbers
+coerced(Op, A, B) ->
+    case {plus(A), plus(B)} of
+        {miss, _} -> miss;
+        {_, miss} -> miss;
+        {X, Y} -> binop(Op, X, Y)
+    end.
+
+nonfinite_add(js_nan, _) -> js_nan;
+nonfinite_add(_, js_nan) -> js_nan;
 nonfinite_add(js_inf, js_neg_inf) -> js_nan;
 nonfinite_add(js_neg_inf, js_inf) -> js_nan;
-nonfinite_add(js_inf, B) when is_number(B); B =:= js_inf -> js_inf;
-nonfinite_add(js_neg_inf, B) when is_number(B); B =:= js_neg_inf -> js_neg_inf;
-nonfinite_add(A, js_inf) when is_number(A) -> js_inf;
-nonfinite_add(A, js_neg_inf) when is_number(A) -> js_neg_inf;
-nonfinite_add(_, _) -> miss.
+nonfinite_add(A, _) when ?IS_INF(A) -> A;
+nonfinite_add(_, B) -> B.
 
 str_of(S) when ?IS_STR(S) -> S;
 str_of(N) when is_integer(N) -> integer_to_binary(N);
@@ -89,10 +101,10 @@ sub(A, B) when is_number(A), is_number(B) ->
     catch error:badarith -> inf_jsval(A < 0)
     end;
 sub({js_bigint, A}, {js_bigint, B}) -> {js_bigint, A - B};
-sub(A, js_inf) -> nonfinite_add(A, js_neg_inf);
-sub(A, js_neg_inf) -> nonfinite_add(A, js_inf);
-sub(A, B) when is_number(B); B =:= js_nan -> nonfinite_add(A, B);
-sub(_, _) -> miss.
+sub(A, js_inf) when ?IS_JS_NUMBER(A) -> nonfinite_add(A, js_neg_inf);
+sub(A, js_neg_inf) when ?IS_JS_NUMBER(A) -> nonfinite_add(A, js_inf);
+sub(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> nonfinite_add(A, B);
+sub(A, B) -> ?COERCED(sub, A, B).
 
 mul(A, B) when is_integer(A), is_integer(B) ->
     case A * B of
@@ -112,7 +124,7 @@ mul(js_nan, B) when ?IS_JS_NUMBER(B) -> js_nan;
 mul(A, js_nan) when ?IS_JS_NUMBER(A) -> js_nan;
 mul(A, B) when ?IS_INF(A) -> inf_times(A, B);
 mul(A, B) when ?IS_INF(B) -> inf_times(B, A);
-mul(_, _) -> miss.
+mul(A, B) -> ?COERCED(mul, A, B).
 
 inf_times(Inf, B) when is_number(B) ->
     case B == 0 of
@@ -121,7 +133,7 @@ inf_times(Inf, B) when is_number(B) ->
     end;
 inf_times(Inf, Inf) -> js_inf;
 inf_times(_, B) when ?IS_INF(B) -> js_neg_inf;
-inf_times(_, _) -> miss.
+inf_times(Inf, B) -> ?COERCED(mul, Inf, B).
 
 num_is_negative(F) when is_float(F) ->
     F < 0.0 orelse arc_rt_val_ffi:is_neg_zero(F);
@@ -161,7 +173,7 @@ nonfinite_div(A, B) when is_number(A), ?IS_INF(B) ->
         true -> -0.0;
         false -> 0.0
     end;
-nonfinite_div(_, _) -> miss.
+nonfinite_div(A, B) -> ?COERCED('div', A, B).
 
 mod(A, B) when is_integer(A), is_integer(B) ->
     case B of
@@ -180,7 +192,9 @@ mod(A, B) when is_number(A), is_number(B) ->
             catch error:badarith -> js_nan
             end
     end;
-mod(_, _) -> miss.
+mod(A, B) when is_number(A), ?IS_INF(B) -> A;
+mod(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> js_nan;
+mod(A, B) -> ?COERCED(mod, A, B).
 
 neg(0) -> -0.0;
 neg(N) when is_integer(N) -> -N;
@@ -193,10 +207,22 @@ neg(js_nan) -> js_nan;
 neg(js_inf) -> js_neg_inf;
 neg(js_neg_inf) -> js_inf;
 neg({js_bigint, N}) -> {js_bigint, -N};
+neg(A) when ?IS_COERCIBLE(A) ->
+    case plus(A) of
+        miss -> miss;
+        N -> neg(N)
+    end;
 neg(_) -> miss.
 
+%% §7.1.4 tonumber of a primitive
 plus(N) when is_number(N) -> N;
+plus(S) when is_binary(S) -> arc_rt_number_text_ffi:number(S);
 plus(A) when A =:= js_nan; ?IS_INF(A) -> A;
+plus({?STR_TAG, S, _, _}) -> arc_rt_number_text_ffi:number(S);
+plus(undefined) -> js_nan;
+plus(null) -> 0;
+plus(false) -> 0;
+plus(true) -> 1;
 plus(_) -> miss.
 
 %% §7.1.3 tonumeric
@@ -207,52 +233,45 @@ step(A, D) when is_integer(A) -> norm(A + D);
 step(A, D) when is_float(A) -> A + D;
 step(A, _) when A =:= js_nan; ?IS_INF(A) -> A;
 step({js_bigint, A}, D) -> {js_bigint, A + D};
+step(A, D) when ?IS_COERCIBLE(A) ->
+    case plus(A) of
+        miss -> miss;
+        N -> step(N, D)
+    end;
 step(_, _) -> miss.
 
 lt(A, B) when is_number(A), is_number(B) -> A < B;
 lt(A, B) when is_binary(A), is_binary(B) -> A < B;
 lt(A, B) when ?IS_STR(A), ?IS_STR(B) -> arc_rt_js_string_ffi:text(A) < arc_rt_js_string_ffi:text(B);
 lt({js_bigint, A}, {js_bigint, B}) -> A < B;
-lt(A, B) -> cmp_nonfinite(A, B, lt).
+lt(A, B) -> compared(less, A, B).
 
 le(A, B) when is_number(A), is_number(B) -> A =< B;
 le(A, B) when is_binary(A), is_binary(B) -> A =< B;
 le(A, B) when ?IS_STR(A), ?IS_STR(B) -> arc_rt_js_string_ffi:text(A) =< arc_rt_js_string_ffi:text(B);
 le({js_bigint, A}, {js_bigint, B}) -> A =< B;
-le(A, B) -> cmp_nonfinite(A, B, le).
+le(A, B) -> compared(less_eq, A, B).
 
 gt(A, B) when is_number(A), is_number(B) -> A > B;
 gt(A, B) when is_binary(A), is_binary(B) -> A > B;
 gt(A, B) when ?IS_STR(A), ?IS_STR(B) -> arc_rt_js_string_ffi:text(A) > arc_rt_js_string_ffi:text(B);
 gt({js_bigint, A}, {js_bigint, B}) -> A > B;
-gt(A, B) -> cmp_nonfinite(A, B, gt).
+gt(A, B) -> compared(greater, A, B).
 
 ge(A, B) when is_number(A), is_number(B) -> A >= B;
 ge(A, B) when is_binary(A), is_binary(B) -> A >= B;
 ge(A, B) when ?IS_STR(A), ?IS_STR(B) -> arc_rt_js_string_ffi:text(A) >= arc_rt_js_string_ffi:text(B);
 ge({js_bigint, A}, {js_bigint, B}) -> A >= B;
-ge(A, B) -> cmp_nonfinite(A, B, ge).
+ge(A, B) -> compared(greater_eq, A, B).
 
-cmp_nonfinite(A, B, Op) ->
-    case {num_rank(A), num_rank(B)} of
-        {miss, _} -> miss;
-        {_, miss} -> miss;
-        {nan, _} -> false;
-        {_, nan} -> false;
-        {RA, RB} ->
-            case Op of
-                lt -> RA < RB;
-                le -> RA =< RB;
-                gt -> RA > RB;
-                ge -> RA >= RB
-            end
-    end.
+compared(_, A, B) when A =:= js_nan, ?IS_JS_NUMBER(B); B =:= js_nan, ?IS_JS_NUMBER(A) -> false;
+compared(Op, A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> binop(Op, rank(A), rank(B));
+compared(Op, A, B) -> ?COERCED(Op, A, B).
 
-num_rank(js_neg_inf) -> -1;
-num_rank(N) when is_number(N) -> 0;
-num_rank(js_inf) -> 1;
-num_rank(js_nan) -> nan;
-num_rank(_) -> miss.
+%% in order, as one of the two is an infinity
+rank(js_neg_inf) -> -1;
+rank(js_inf) -> 1;
+rank(_) -> 0.
 
 strict_eq(js_tdz, _) -> miss;
 strict_eq(_, js_tdz) -> miss;
@@ -287,15 +306,8 @@ eq({js_bigint, A}, {js_bigint, B}) -> A =:= B;
 eq({js_sym, A}, {js_sym, B}) -> A =:= B;
 eq(js_nan, _) -> false;
 eq(_, js_nan) -> false;
-eq(A, B) when ?IS_INF(A) ->
-    case B of
-        A -> true;
-        _ when is_number(B); ?IS_INF(B) -> false;
-        _ -> miss
-    end;
-eq(A, B) when ?IS_INF(B) ->
-    case is_number(A) of true -> false; false -> miss end;
-eq(_, _) -> miss.
+eq(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> A =:= B;
+eq(A, B) -> ?COERCED(loose_eq, A, B).
 
 neq(A, B) ->
     case eq(A, B) of
@@ -427,33 +439,38 @@ bitand(A, B) when is_integer(A), is_integer(B) ->
     w32(A) band w32(B);
 bitand(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> i32(A) band i32(B);
 bitand({js_bigint, A}, {js_bigint, B}) -> {js_bigint, A band B};
-bitand(_, _) -> miss.
+bitand(A, B) -> ?COERCED(bit_and, A, B).
 bitor(A, B) when is_integer(A), is_integer(B) ->
     w32(A) bor w32(B);
 bitor(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> i32(A) bor i32(B);
 bitor({js_bigint, A}, {js_bigint, B}) -> {js_bigint, A bor B};
-bitor(_, _) -> miss.
+bitor(A, B) -> ?COERCED(bit_or, A, B).
 bitxor(A, B) when is_integer(A), is_integer(B) ->
     w32(A) bxor w32(B);
 bitxor(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> i32(A) bxor i32(B);
 bitxor({js_bigint, A}, {js_bigint, B}) -> {js_bigint, A bxor B};
-bitxor(_, _) -> miss.
+bitxor(A, B) -> ?COERCED(bit_xor, A, B).
 shr(A, B) when is_integer(A), is_integer(B) ->
     w32(A) bsr (B band 31);
 shr(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> i32(A) bsr (u32(B) band 31);
 shr({js_bigint, A}, {js_bigint, B}) -> {js_bigint, A bsr B};
-shr(_, _) -> miss.
+shr(A, B) -> ?COERCED(shift_right, A, B).
 shl(A, B) when is_integer(A), is_integer(B) ->
     w32(w32(A) bsl (B band 31));
 shl(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) ->
     w32(i32(A) bsl (u32(B) band 31));
 shl({js_bigint, A}, {js_bigint, B}) -> {js_bigint, A bsl B};
-shl(_, _) -> miss.
+shl(A, B) -> ?COERCED(shift_left, A, B).
 ushr(A, B) when is_integer(A), is_integer(B) ->
     (A band 16#FFFFFFFF) bsr (B band 31);
 ushr(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> u32(A) bsr (u32(B) band 31);
-ushr(_, _) -> miss.
+ushr(A, B) -> ?COERCED(shift_right_unsigned, A, B).
 bitnot(A) when is_integer(A) -> bnot w32(A);
 bitnot(A) when ?IS_JS_NUMBER(A) -> bnot i32(A);
 bitnot({js_bigint, A}) -> {js_bigint, bnot A};
+bitnot(A) when ?IS_COERCIBLE(A) ->
+    case plus(A) of
+        miss -> miss;
+        N -> bitnot(N)
+    end;
 bitnot(_) -> miss.

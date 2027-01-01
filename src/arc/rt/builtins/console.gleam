@@ -103,10 +103,11 @@ fn spec(
         KSym(_) -> Some(#("NaN", rest, st))
         KBig(n) -> Some(#(int.to_string(n) <> "n", rest, st))
         _ -> {
-          let #(n, st) = case sp {
+          let #(v, st) = case sp {
             "i" -> global_fns.parse_int_value(st, head, mk_int(10))
-            _ -> rt_val.to_number(st, head)
+            _ -> #(head, st)
           }
+          let #(n, st) = rt_val.to_number(st, v)
           Some(#(number_substitution(n), rest, st))
         }
       }
@@ -114,7 +115,8 @@ fn spec(
       case classify(head) {
         KSym(_) -> Some(#("NaN", rest, st))
         _ -> {
-          let #(n, st) = global_fns.parse_float_value(st, head)
+          let #(v, st) = global_fns.parse_float_value(st, head)
+          let #(n, st) = rt_val.to_number(st, v)
           Some(#(number_substitution(n), rest, st))
         }
       }

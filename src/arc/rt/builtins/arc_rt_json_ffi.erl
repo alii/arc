@@ -799,9 +799,9 @@ object({?SOBJECT_TAG, {?DATEOBJ_TAG, Ms}, {?SOME, P}, Props, [], ?ELEMS_NONE, _}
             'arc@rt@builtins@date':json_is_iso_text(element(7, Cx)) orelse throw(json_miss),
             Memo#{dates => plain}
     end,
-    {case 'arc@rt@builtins@date':iso_text(Ms) of
-        {?SOME, Text} -> <<Acc/binary, $", Text/binary, $">>;
-        ?NONE -> <<Acc/binary, "null">>
+    {case Ms of
+        {j_int, T} -> <<Acc/binary, $", ('arc@rt@builtins@date':iso_text(T))/binary, $">>;
+        _ -> <<Acc/binary, "null">>
     end, Memo1};
 object(_, _, _, _, _, _, _) -> throw(json_miss).
 

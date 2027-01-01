@@ -6,7 +6,7 @@ import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/builtins/realm_ops
 import arc/rt/builtins/regexp as b_regexp
-import arc/rt/builtins/substitution
+import arc/rt/builtins/replace
 import arc/rt/call as rt_call
 import arc/rt/js_string
 import arc/rt/limits
@@ -14,28 +14,28 @@ import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type JsVal, type StringNative,
-  type SymbolId, JFloat, JInt, JNan, KHandle, KNull, KStr, KUndef, SObject,
-  StringConstructor, StringFromCharCode, StringFromCodePoint, StringIterator,
-  StringKey, StringN, StringObj, StringPrototypeAnchor, StringPrototypeAt,
-  StringPrototypeBig, StringPrototypeBlink, StringPrototypeBold,
-  StringPrototypeCharAt, StringPrototypeCharCodeAt, StringPrototypeCodePointAt,
-  StringPrototypeConcat, StringPrototypeEndsWith, StringPrototypeFixed,
-  StringPrototypeFontcolor, StringPrototypeFontsize, StringPrototypeIncludes,
-  StringPrototypeIndexOf, StringPrototypeIsWellFormed, StringPrototypeItalics,
-  StringPrototypeLastIndexOf, StringPrototypeLink, StringPrototypeLocaleCompare,
-  StringPrototypeMatch, StringPrototypeMatchAll, StringPrototypeNormalize,
-  StringPrototypePadEnd, StringPrototypePadStart, StringPrototypeRepeat,
-  StringPrototypeReplace, StringPrototypeReplaceAll, StringPrototypeSearch,
-  StringPrototypeSlice, StringPrototypeSmall, StringPrototypeSplit,
-  StringPrototypeStartsWith, StringPrototypeStrike, StringPrototypeSub,
-  StringPrototypeSubstr, StringPrototypeSubstring, StringPrototypeSup,
-  StringPrototypeSymbolIterator, StringPrototypeToLocaleLowerCase,
-  StringPrototypeToLocaleUpperCase, StringPrototypeToLowerCase,
-  StringPrototypeToString, StringPrototypeToUpperCase,
-  StringPrototypeToWellFormed, StringPrototypeTrim, StringPrototypeTrimEnd,
-  StringPrototypeTrimStart, StringPrototypeValueOf, StringRaw, classify, mk_bool,
-  mk_built_string, mk_int, mk_number, mk_object, mk_string, mk_undefined,
-  plain_object, symbol_description,
+  type SymbolId, JFloat, JInt, JNan, KHandle, KNull, KStr, KUndef, NotCompiled,
+  SObject, StringConstructor, StringFromCharCode, StringFromCodePoint,
+  StringIterator, StringKey, StringN, StringObj, StringPrototypeAnchor,
+  StringPrototypeAt, StringPrototypeBig, StringPrototypeBlink,
+  StringPrototypeBold, StringPrototypeCharAt, StringPrototypeCharCodeAt,
+  StringPrototypeCodePointAt, StringPrototypeConcat, StringPrototypeEndsWith,
+  StringPrototypeFixed, StringPrototypeFontcolor, StringPrototypeFontsize,
+  StringPrototypeIncludes, StringPrototypeIndexOf, StringPrototypeIsWellFormed,
+  StringPrototypeItalics, StringPrototypeLastIndexOf, StringPrototypeLink,
+  StringPrototypeLocaleCompare, StringPrototypeMatch, StringPrototypeMatchAll,
+  StringPrototypeNormalize, StringPrototypePadEnd, StringPrototypePadStart,
+  StringPrototypeRepeat, StringPrototypeReplace, StringPrototypeReplaceAll,
+  StringPrototypeSearch, StringPrototypeSlice, StringPrototypeSmall,
+  StringPrototypeSplit, StringPrototypeStartsWith, StringPrototypeStrike,
+  StringPrototypeSub, StringPrototypeSubstr, StringPrototypeSubstring,
+  StringPrototypeSup, StringPrototypeSymbolIterator,
+  StringPrototypeToLocaleLowerCase, StringPrototypeToLocaleUpperCase,
+  StringPrototypeToLowerCase, StringPrototypeToString,
+  StringPrototypeToUpperCase, StringPrototypeToWellFormed, StringPrototypeTrim,
+  StringPrototypeTrimEnd, StringPrototypeTrimStart, StringPrototypeValueOf,
+  StringRaw, classify, mk_bool, mk_built_string, mk_int, mk_number, mk_object,
+  mk_string, mk_undefined, plain_object, symbol_description,
 }
 import arc/rt/unicode_case
 import arc/rt/utf8
@@ -797,128 +797,40 @@ fn replace_string_search(
 ) -> #(JsVal, Agent) {
   let text = js_string.text(s)
   let search_text = js_string.text(search)
-  case rt_val.is_callable(st, replace_val) {
-    True ->
-      case utf8.matches(text, search_text, all:) {
-        [] -> #(s, st)
-        matches ->
-          ReplaceTarget(
-            s:,
-            text:,
-            search:,
-            search_size: string.byte_size(search_text),
-            search_length: js_string.length(search),
-            replace_fn: replace_val,
-          )
-          |> replace_each_with_fn(st, _, matches, 0, 0, [])
+  let #(replacer, st) = replace.replacer(st, replace_val)
+  case replacer {
+    replace.Text(replacement) if search_text != "" -> {
+      let most_hits = case all {
+        True -> string.byte_size(text) / string.byte_size(search_text)
+        False -> 1
       }
-    False -> {
-      let #(template, st) = rt_val.to_js_string(st, replace_val)
-      let segments = substitution.tokenize_plain(js_string.text(template))
-      let literal = case segments {
-        [] -> Some("")
-        [substitution.LiteralSegment(text)] -> Some(text)
-        _ -> None
-      }
-      case literal, search_text {
-        Some(replacement), _ if search_text != "" -> {
-          let replaced =
-            utf8.replace_literal(text, search_text, replacement, all)
-          case string.byte_size(replaced) > limits.max_string_bytes {
-            True -> rt_val.throw_range_error(st, "Invalid string length")
-            False -> #(js_string.from_text_of(replaced, s, template), st)
-          }
+      let most = most_hits * string.byte_size(replacement)
+      case string.byte_size(text) + most > limits.max_string_bytes {
+        True -> replace_hits(st, s, text, search_text, replacer, all)
+        False -> {
+          let text = utf8.replace_literal(text, search_text, replacement, all)
+          #(js_string.from_text_of(text, s, mk_string(replacement)), st)
         }
-        _, _ ->
-          utf8.matches(text, search_text, all:)
-          |> replace_each_with_template(text, search_text, segments, _, 0, [])
-          |> concat_within_limit(st, _)
       }
     }
+    _ -> replace_hits(st, s, text, search_text, replacer, all)
   }
 }
 
-type ReplaceTarget {
-  ReplaceTarget(
-    s: JsVal,
-    text: String,
-    search: JsVal,
-    search_size: Int,
-    search_length: Int,
-    replace_fn: JsVal,
-  )
-}
-
-// matches and done count bytes, index counts characters up to done
-fn replace_each_with_fn(
+fn replace_hits(
   st: Agent,
-  target: ReplaceTarget,
-  matches: List(Int),
-  done: Int,
-  index: Int,
-  acc: List(String),
-) -> #(JsVal, Agent) {
-  case matches {
-    [] -> concat_within_limit(st, [text_from(target.text, done), ..acc])
-    [at, ..matches] -> {
-      let before = utf8.byte_slice(target.text, done, at - done)
-      let index = index + utf8.length(before)
-      let #(result, st) =
-        rt_call.call(st, target.replace_fn, mk_undefined(), [
-          target.search,
-          mk_int(index),
-          target.s,
-        ])
-      let #(replacement, st) = rt_val.to_string(st, result)
-      replace_each_with_fn(
-        st,
-        target,
-        matches,
-        at + target.search_size,
-        index + target.search_length,
-        [replacement, before, ..acc],
-      )
-    }
-  }
-}
-
-fn replace_each_with_template(
+  s: JsVal,
   text: String,
   search_text: String,
-  segments: List(substitution.PlainSegment),
-  matches: List(Int),
-  done: Int,
-  acc: List(String),
-) -> List(String) {
-  case matches {
-    [] -> [text_from(text, done), ..acc]
-    [at, ..matches] -> {
-      let end = at + string.byte_size(search_text)
-      let replacement = case segments {
-        [substitution.LiteralSegment(literal)] -> literal
-        _ ->
-          substitution.expand_without_named(
-            segments,
-            substitution.MatchContext(
-              matched: search_text,
-              before: fn() { utf8.byte_slice(text, 0, at) },
-              after: fn() { text_from(text, end) },
-              capture: fn(_) { "" },
-              capture_count: 0,
-            ),
-          )
-      }
-      replace_each_with_template(text, search_text, segments, matches, end, [
-        replacement,
-        utf8.byte_slice(text, done, at - done),
-        ..acc
-      ])
-    }
+  replacer: replace.Replacer,
+  all: Bool,
+) -> #(JsVal, Agent) {
+  let size = string.byte_size(search_text)
+  let hits = {
+    use at <- list.map(utf8.matches(text, search_text, all:))
+    b_regexp.Match(whole: #(at, size), groups: [])
   }
-}
-
-fn text_from(text: String, start: Int) -> String {
-  utf8.byte_slice(text, start, string.byte_size(text) - start)
+  replace.matches(st, NotCompiled, hits, s, replacer)
 }
 
 fn string_raw(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {

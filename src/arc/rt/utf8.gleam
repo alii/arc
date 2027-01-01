@@ -28,6 +28,10 @@ pub fn replace_literal(
 @external(erlang, "arc_rt_utf8_ffi", "matches")
 pub fn matches(s: String, search: String, all all: Bool) -> List(Int)
 
+// the first `limit` pieces. The separator is not empty
+@external(erlang, "arc_rt_utf8_ffi", "split")
+pub fn split(s: String, separator: String, limit: Int) -> List(String)
+
 // both count bytes, and the slice starts and ends between characters
 @external(erlang, "binary", "part")
 pub fn byte_slice(s: String, start: Int, size: Int) -> String

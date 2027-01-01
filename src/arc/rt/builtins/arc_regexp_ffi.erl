@@ -1,6 +1,10 @@
 -module(arc_regexp_ffi).
--export([compile/2, find/6, find_short/5, run/6, is_well_formed/1]).
+-export([compile/2, find/6, find_short/5, find_all/6, run/6, is_well_formed/1]).
 -export([pair_trail/1, has_flag/2, take_hex/1]).
+
+%% for find_all/6
+-define(PATIENCE, 8).
+-define(NEAR, 48).
 
 has_flag(<<C, _/binary>>, <<C>>) -> true;
 has_flag(<<_, R/binary>>, F) -> has_flag(R, F);
@@ -500,6 +504,51 @@ find_short({_, Short, _}, GroupCount, String, Offset, Sticky) ->
                 Found -> {ok, Found}
             end
     end.
+
+%% every match, the last first, up to AtMost of them
+find_all(never, _, _, _, _, _) -> [];
+find_all({_, Short, _} = Program, GroupCount, String, Sticky, Checked, AtMost) ->
+    Task = {Program, GroupCount, String, Sticky, Checked},
+    if Sticky -> one_by_one(Task, 0, AtMost, []);
+       Short =:= none -> far(Task, 0, AtMost, [], 0);
+       true -> near(Task, 0, AtMost, [], ?PATIENCE)
+    end.
+
+one_by_one({Program, GroupCount, String, Sticky, Checked} = Task, From, Left, Found) ->
+    case find(Program, GroupCount, String, From, Sticky, Checked) of
+        {match, Whole, _} = Match when Left > 1 ->
+            one_by_one(Task, past(Whole, String), Left - 1, [Match | Found]);
+        {match, _, _} = Match -> [Match | Found];
+        no_match -> Found
+    end.
+
+%% matches close together are found without pcre. Patience is how often more that
+%% can come to a stop over what is in the text, having found next to nothing
+near({{_, Short, _}, GroupCount, String, _, _} = Task, From, AtMost, Found, Patience) ->
+    case arc_regexp_short_ffi:all(Short, String, From, GroupCount, AtMost) of
+        {done, More} -> More ++ Found;
+        {stopped, Why, At, Left, More} ->
+            Patience1 = if Why =:= far; AtMost - Left >= 4 -> Patience; true -> Patience - 1 end,
+            %% it can stop in the middle of a character that it passes over
+            At1 = arc_bytes_ffi:next_char_boundary(String, At - 1),
+            far(Task, At1, Left, More ++ Found, Patience1)
+    end.
+
+far({Program, GroupCount, String, Sticky, Checked} = Task, From, Left, Found, Patience) ->
+    case run(Program, GroupCount, String, From, Sticky, Checked) of
+        {match, {Start, _} = Whole, _} = Match when Left > 1 ->
+            case past(Whole, String) of
+                At when At > byte_size(String) -> [Match | Found];
+                At when Patience > 0, Start - From < ?NEAR ->
+                    near(Task, At, Left - 1, [Match | Found], Patience);
+                At -> far(Task, At, Left - 1, [Match | Found], Patience)
+            end;
+        {match, _, _} = Match -> [Match | Found];
+        no_match -> Found
+    end.
+
+past({Start, 0}, String) -> arc_bytes_ffi:next_char_boundary(String, Start);
+past({Start, Length}, _) -> Start + Length.
 
 is_boundary(String, Offset) when Offset < byte_size(String) ->
     binary:at(String, Offset) band 16#C0 =/= 16#80;

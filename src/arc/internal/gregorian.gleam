@@ -53,7 +53,7 @@ pub fn days_from_civil(y: Int, m: Int, d: Int) -> Int {
   }
   let era = floor_div(y, 400)
   let yoe = y - era * 400
-  let mp = floor_mod(m + 9, 12)
+  let mp = { m + 9 } % 12
   let doy = { 153 * mp + 2 } / 5 + d - 1
   let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
   era * 146_097 + doe - 719_468
