@@ -3,7 +3,7 @@
 -export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, memory/0, clock/0, now_ms/0]).
 -export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0]).
 -export([openssl_version/0, user/0, certificates/0]).
--export([preload/0, compiled_js/3, text/1]).
+-export([preload/0, compiled_js/3, in_a_process_of_its_own/1, text/1]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
          homedir/0, tmpdir/0, little_endian/0, parallelism/0]).
 
@@ -263,6 +263,22 @@ compiled_js(Compile, Save, Load) ->
             New = Save(Compiled),
             keep(Path, [seal(Build, New), New]),
             Compiled
+    end.
+
+in_a_process_of_its_own(Work) ->
+    Self = self(),
+    Done = make_ref(),
+    {_, Monitor} = spawn_monitor(fun() ->
+        roomy_binaries(),
+        %% a message leaves what the vm shares where it is. An exit reason
+        %% would copy it
+        Self ! {Done, Work()}
+    end),
+    receive
+        {Done, Result} ->
+            erlang:demonitor(Monitor, [flush]),
+            Result;
+        {'DOWN', Monitor, process, _, Reason} -> exit(Reason)
     end.
 
 seal(Build, Saved) -> crypto:hash(sha256, [Build, Saved]).

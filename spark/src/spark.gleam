@@ -198,6 +198,12 @@ pub fn load(
   Compiled(engine:, bootstrap:, factories:)
 }
 
+/// the same with its engine shared, see `engine.share`. Runtimes started from it
+/// then all use the one copy of spark's js
+pub fn share(compiled: Compiled(host), name: String) -> Compiled(host) {
+  Compiled(..compiled, engine: engine.share(compiled.engine, name))
+}
+
 /// compiles the js of every builtin spark ships, without installing or
 /// running any of it
 pub fn compile(eng: Engine(host)) -> Result(Compiled(host), StartError) {

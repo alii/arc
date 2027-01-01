@@ -98,6 +98,22 @@ pub fn keep_forever(engine: Engine(host)) -> Engine(host) {
   Engine(..engine, agent: rt_gc.keep_all(engine.agent))
 }
 
+/// `keep_forever`, and moves what is kept to memory that no process owns.
+/// Engines made from this one, in any process, all use the one copy. Garbage
+/// collections never go through it, and sending such an engine to another
+/// process costs next to nothing.
+///
+/// It stays there until another engine is shared as the same `name`, which makes
+/// the vm look through every process for what still uses the old one. So do
+/// this once for each engine that many others start from, and not for each of
+/// those.
+pub fn share(engine: Engine(host), name: String) -> Engine(host) {
+  keep_forever(engine) |> shared(name, _)
+}
+
+@external(erlang, "arc_rt_store_ffi", "shared_as")
+fn shared(name: String, engine: Engine(host)) -> Engine(host)
+
 /// Runs a full garbage collection now. The engine collects by itself while
 /// code runs, and sometimes that is a slow full collection. If you know the
 /// engine has gone quiet, call this so the next full one doesn't land in the

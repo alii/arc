@@ -100,8 +100,11 @@ pub fn blank_engine() -> Engine(host) {
   engine.new_with_hooks(host_hooks.none())
 }
 
-/// spark's own js, which only the first program of each build has to compile
+/// spark's own js, which only the first program of each build has to compile.
+/// Getting it ready takes far more memory than it does, so that is left to a
+/// process that ends
 pub fn compiled() -> Compiled(Nil) {
+  use <- in_a_process_of_its_own
   compiled_js(
     fn() {
       let assert Ok(compiled) = spark.compile(blank_engine())
@@ -116,7 +119,11 @@ pub fn compiled() -> Compiled(Nil) {
       compiled
     },
   )
+  |> spark.share("spark")
 }
+
+@external(erlang, "spark_cli_ffi", "in_a_process_of_its_own")
+fn in_a_process_of_its_own(work: fn() -> a) -> a
 
 @external(erlang, "spark_cli_ffi", "compiled_js")
 fn compiled_js(
