@@ -624,6 +624,7 @@ makes(Op) ->
         new_object_shaped -> true;
         array_from -> true;
         array_from_with_holes -> true;
+        array_from_list -> true;
         object_rest_copy -> true;
         make_closure -> true;
         make_lazy_closure -> true;
@@ -1158,6 +1159,31 @@ op({array_from, Count}, Pc, S, X) ->
                 ?ARRAY(arc_tree_array_ffi:from_list(Items), St1)
             end)
     end;
+op({list_from, 0}, Pc, S, X) ->
+    N = ?ON(c),
+    ?PUSHING(S, ?GO(N, [], St));
+op({list_from, Count}, Pc, S, X) ->
+    N = ?ON(c),
+    ?PUSHING(S, begin
+        {Items, St1} = popped(Count, St, []),
+        ?GO(N, Items, St1)
+    end);
+op({list_add, Count}, Pc, S, X) ->
+    N = ?ON(c),
+    ?PUSHING(S, begin
+        {Items, [List | St1]} = popped(Count, St, []),
+        ?GO(N, (List ++ Items), St1)
+    end);
+op({array_from_list, Count}, Pc, S, X) ->
+    N = ?ON(c),
+    ?PUSHING(S, begin
+        {Items, [List | St1]} = popped(Count, St, []),
+        Kind = {?ARRAYOBJ_TAG, length(List) + Count},
+        ?ARRAY(arc_tree_array_ffi:from_lists(List, Items), St1)
+    end);
+op(list_of_arguments, Pc, S, X) ->
+    N = ?ON(c),
+    ?PUSHING(S, ?GO(N, F#frame.call_args, St));
 op({create_rest_array, From}, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, begin
@@ -1282,6 +1308,9 @@ taking({call_method, Arity}, Pc, X) ->
 taking({call_new, Arity}, Pc, X) -> ?CALLS:call_new(Arity, site(?ON(c), Pc, X));
 taking({call_constructor, Arity}, Pc, X) ->
     ?CALLS:call_constructor(Arity, site(?ON(c), Pc, X));
+taking(call_apply, Pc, X) -> ?CALLS:call_apply(site(?ON(c), Pc, X));
+taking(call_method_apply, Pc, X) -> ?CALLS:call_method_apply(site(?ON(c), Pc, X));
+taking(call_constructor_apply, Pc, X) -> ?CALLS:call_constructor_apply(site(?ON(c), Pc, X));
 taking({apply_arguments, Slot, _}, Pc, X) ->
     ?CALLS:apply_arguments(Slot, site(?ON(c), Pc, X));
 taking({bin_op, Op}, Pc, X) -> ?ARITH:binop(Op, stack, none, c, ?ON(c), Pc);
@@ -1455,6 +1484,16 @@ taking(define_private_field, Pc, X) ->
         case arc_interp_prop_ffi:private_define(A, Obj, Name, T) of
             miss -> via(define_private_field, [T | St], ?ENV, N, Pc, c);
             A1 -> ?GO(N, Obj, St1, A1)
+        end
+    end;
+taking(list_spread, Pc, X) ->
+    N = ?ON(c),
+    ?FN ->
+        case arc_rt_iteration_ffi:values(A, T) of
+            {plain, Values, A1} ->
+                [List | St1] = St,
+                ?GO(N, (List ++ Values), St1, A1);
+            observable -> via(list_spread, [T | St], ?ENV, N, Pc, c)
         end
     end;
 taking(get_iterator, Pc, X) ->
