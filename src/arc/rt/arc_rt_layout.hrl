@@ -530,6 +530,8 @@
 -define(TOKEN_MAP_VALUES, {map_n, map_values}).
 -define(TOKEN_MAP_ENTRIES, {map_n, map_entries}).
 -define(TOKEN_MAP_ITER_NEXT, {?ITERATORN_TAG, map_iterator_next}).
+-define(TOKEN_SET_HAS, {set_n, set_has}).
+-define(TOKEN_SET_SIZE, {set_n, set_get_size}).
 -define(TOKEN_SET_VALUES, {set_n, set_values}).
 -define(TOKEN_SET_ENTRIES, {set_n, set_entries}).
 -define(TOKEN_SET_ITER_NEXT, {?ITERATORN_TAG, set_iterator_next}).
@@ -623,6 +625,8 @@
 -define(ITERATOR_KEY, {?KEY_NAMED, 2987535397367754, <<"iterator">>}).
 -define(NEXT_KEY, {?KEY_NAMED, 24588444114, <<"next">>}).
 -define(CONSTRUCTOR_KEY, {?KEY_NAMED, 194569011983933316, <<"constructor">>}).
+-define(SIZE_KEY, {?KEY_NAMED, 24925038998, <<"size">>}).
+-define(HAS_KEY, {?KEY_NAMED, 94471630, <<"has">>}).
 -define(KEYS_KEY, {?KEY_NAMED, 24387118542, <<"keys">>}).
 -define(VALUES_KEY, {?KEY_NAMED, 1646543120995790, <<"values">>}).
 -define(ENTRIES_KEY, {?KEY_NAMED, 402432052401903054, <<"entries">>}).

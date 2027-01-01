@@ -8,7 +8,8 @@
          put_elem/2, put_elem_pop/2,
          get_global/4, typeof_global/4, put_global/4,
          get_boxed/4, get_env_boxed/4, put_boxed/3, put_env_boxed/3, box_local/2,
-         first_fields/6, next_value/20, new_cell/20, new_function/20, define_private_method/2]).
+         first_fields/6, next_value/20, next_entry/20, new_cell/20, new_function/20,
+         define_private_method/2]).
 
 -include("arc_interp_thread.hrl").
 
@@ -1173,6 +1174,13 @@ elem(Key, St, ?ENV, N, Pc, Recv) ->
         _ -> elem_general(Key, St, ?ENV, N, Pc, Recv)
     end.
 
+%% what a map or a set has under K, see arc_ordered_entries_ffi
+-define(HELD_BY(K, Form, Entries),
+        case map_get(K, Entries) of
+            {_, InOrder} when Form =:= ?ORDERED_TAG -> InOrder;
+            Alone -> Alone
+        end).
+
 %% the next step of a for-of over the values of an array, when that is to go on
 next_value(Record, St, ?ENV, Site, Done) ->
     {?ARC_ITER, H, I, _, _} = Record,
@@ -1181,12 +1189,19 @@ next_value(Record, St, ?ENV, Site, Done) ->
           when is_integer(I), 0 =< I, I =< ?MAX_ARRAY_INDEX ->
             ?READ_SLOT(I, Els, ?GO1(?NEXT, V, [setelement(3, Record, I + 1) | St]),
                        ?CORE:iterator_next(Record, St, ?ENV1, Site, Done));
-        _ -> next_argument(Record, St, ?ENV1, Site, Done)
+        _ -> next_held(Record, St, ?ENV1, Site, Done)
     end).
 
 %% in a function of its own, so that a loop over an array has one tag to check
-next_argument(Record, St, ?ENV, Site, Done) ->
+next_held(Record, St, ?ENV, Site, Done) ->
     case Near of
+        {?SOBJECT_TAG, {Tag, {Form, Entries, Order, _, First, Base}}, _, _, _, _}
+          when Tag =:= ?SETOBJ_TAG; Tag =:= ?MAPOBJ_TAG ->
+            I = max(element(3, Record), First) - Base,
+            ?READ_SLOT(I, Order,
+                       ?GO(?NEXT, ?HELD_BY(V, Form, Entries),
+                           [setelement(3, Record, Base + I + 1) | St]),
+                       ?CORE:iterator_next(Record, St, ?ENV, Site, Done));
         {?SARGUMENTS_TAG, Els, _, _}
           when is_integer(element(3, Record)), 0 =< element(3, Record),
                element(3, Record) =< ?MAX_ARRAY_INDEX ->
@@ -1195,6 +1210,20 @@ next_argument(Record, St, ?ENV, Site, Done) ->
                        ?CORE:iterator_next(Record, St, ?ENV, Site, Done));
         _ -> ?CORE:iterator_next(Record, St, ?ENV, Site, Done)
     end.
+
+%% the same for what goes on with {iter_pair, key, value}
+next_entry(Record, St, ?ENV, Site, Done) ->
+    {?ARC_ITER, H, From, _, _} = Record,
+    ?LOOKING(H, case Near1 of
+        {?SOBJECT_TAG, {?MAPOBJ_TAG, {Form, Entries, Order, _, First, Base}}, _, _, _, _} ->
+            I = max(From, First) - Base,
+            ?READ_SLOT(I, Order,
+                       ?GO1(?NEXT, {iter_pair, arc_rt_val_ffi:map_key_value(V),
+                                    ?HELD_BY(V, Form, Entries)},
+                            [setelement(3, Record, Base + I + 1) | St]),
+                       ?CORE:next_pair(Record, St, ?ENV1, Site, Done));
+        _ -> ?CORE:next_pair(Record, St, ?ENV1, Site, Done)
+    end).
 
 typed_elem(Key, St, ?ENV, N, Pc, Recv, {_, Buf, Kind, Offset, Length}) when ?IS_HANDLE(Buf) ->
     ?LOOK(Buf),

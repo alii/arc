@@ -239,18 +239,19 @@ array_iter_next(St, {?ARC_ITER, T, I, _, View} = R) when ?IS_HANDLE(T) ->
             {iter_step, true, undefined, undefined};
         {?SOBJECT_TAG, {Tag, Entries}, _, _, _, _}
           when Tag =:= ?MAPOBJ_TAG; Tag =:= ?SETOBJ_TAG ->
-            case arc_ordered_entries_ffi:next_from(Entries, I) of
-                ?NONE -> {iter_step, true, undefined, undefined};
-                {?SOME, {Next, _, V}} when View =:= ?VIEW_VALUES ->
-                    {iter_step, false, V, setelement(3, R, Next)};
-                {?SOME, {Next, _, V}} when Tag =:= ?SETOBJ_TAG ->
-                    {iter_pair, V, V, setelement(3, R, Next)};
-                {?SOME, {Next, MK, _}} when View =:= ?VIEW_KEYS ->
-                    {iter_step, false, arc_rt_val_ffi:map_key_value(MK),
-                     setelement(3, R, Next)};
-                {?SOME, {Next, MK, V}} ->
-                    {iter_pair, arc_rt_val_ffi:map_key_value(MK), V,
-                     setelement(3, R, Next)}
+            case arc_ordered_entries_ffi:next_key(Entries, I) of
+                none -> {iter_step, true, undefined, undefined};
+                {Next, K} when View =:= ?VIEW_KEYS ->
+                    {iter_step, false, arc_rt_val_ffi:map_key_value(K), setelement(3, R, Next)};
+                {Next, K} ->
+                    V = arc_ordered_entries_ffi:value(K, Entries),
+                    case View of
+                        ?VIEW_VALUES -> {iter_step, false, V, setelement(3, R, Next)};
+                        _ when Tag =:= ?SETOBJ_TAG -> {iter_pair, V, V, setelement(3, R, Next)};
+                        _ ->
+                            {iter_pair, arc_rt_val_ffi:map_key_value(K), V,
+                             setelement(3, R, Next)}
+                    end
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} when View =:= ?VIEW_KEYS ->
             {iter_step, false, I, setelement(3, R, I + 1)};

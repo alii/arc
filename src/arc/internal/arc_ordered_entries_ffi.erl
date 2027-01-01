@@ -8,7 +8,8 @@
 %% form `ordered_entries`, where Entries has each key's {Seq, Value}, and stays in it
 %% until it is empty
 -module(arc_ordered_entries_ffi).
--export([insert/3, delete/2, clear/1, next_from/2, keys_from/2, from_list/1, to_list/2]).
+-export([insert/3, delete/2, clear/1, next_from/2, next_key/2, keys_from/2, value/2, from_list/1,
+         to_list/2]).
 
 -include("../rt/arc_rt_layout.hrl").
 
@@ -189,15 +190,23 @@ keys_from({_, _, Order, _, First, Base}, Cursor) ->
     end.
 
 %% the first live entry at or after Cursor, with the cursor past it
-next_from({Form, Entries, Order, NextSeq, First, Base}, Cursor) ->
-    case first_live(Order, max(Cursor, First), NextSeq, Base) of
-        NextSeq -> ?NONE;
-        Seq when Seq > NextSeq -> ?NONE;
-        Seq ->
-            K = key_at(Order, Seq, Base),
-            V = case Entries of
-                #{K := Value} when Form =:= ?APPENDED_TAG -> Value;
-                #{K := {_, Value}} -> Value
-            end,
-            {?SOME, {Seq + 1, K, V}}
+next_from(Table, Cursor) ->
+    case next_key(Table, Cursor) of
+        none -> ?NONE;
+        {Next, K} -> {?SOME, {Next, K, value(K, Table)}}
     end.
+
+%% {the cursor past it, its key}, or none
+next_key({_, _, Order, NextSeq, First, Base}, Cursor) ->
+    Seq = max(Cursor, First),
+    case not is_map(Order) andalso arc_tree_array_ffi:get_or_hole(Seq - Base, Order) of
+        K when K =/= false, K =/= ?ELEMS_HOLE -> {Seq + 1, K};
+        _ ->
+            case first_live(Order, Seq, NextSeq, Base) of
+                Live when Live < NextSeq -> {Live + 1, key_at(Order, Live, Base)};
+                _ -> none
+            end
+    end.
+
+value(K, {?APPENDED_TAG, Entries, _, _, _, _}) -> map_get(K, Entries);
+value(K, {?ORDERED_TAG, Entries, _, _, _, _}) -> element(2, map_get(K, Entries)).

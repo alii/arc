@@ -8,10 +8,13 @@
 %%   {that number, the realm's id, what is known of each way to iterate}
 %% where each is none or {prototype of what is iterated, what it had there, next}
 -module(arc_rt_iteration_ffi).
--export([start/2, start_rows/2, over_array/2, returns_as_made/2, start_view/3, of_array/2, learn/2, spread/2, values/2,
-         held/2, entries/2, engine_method/4]).
+-export([start/2, start_rows/2, over_array/2, returns_as_made/2, start_view/3, of_array/2,
+         learn/2, spread/2, values/2, held/2, entries/2, entries_or_table/2, values_or_table/3,
+         set_record/2, engine_method/4]).
 
 -include("arc_rt_layout.hrl").
+
+-compile({inline, [there/2, method/1]}).
 
 %% the ways to iterate, by their places in that tuple
 -define(ARRAY, 3).
@@ -382,26 +385,57 @@ typed_array_bytes(St, Id, Cell) ->
         _ -> ?NONE
     end.
 
+%% what the set V holds, when asking it for its size, has and keys() can't be observed
+set_record(St, V) when ?IS_HANDLE(V) ->
+    Cells = element(?AGENT_CELLS, St),
+    case arc_rt_arena_ffi:get(V, Cells) of
+        {?SOBJECT_TAG, {?SETOBJ_TAG, Table}, {?SOME, P} = Proto, Props, _, _} when Props =:= #{} ->
+            case arc_rt_arena_ffi:get(P, Cells) of
+                {?SOBJECT_TAG, _, _,
+                 #{?KEY_ID(?SIZE_KEY) := {_, {?ACCESSORPROPERTY_TAG, {?SOME, Size}, _, _, _, _}},
+                   ?KEY_ID(?HAS_KEY) := [Has | _]}, _, _} ->
+                    case token_of(Cells, Size) =:= ?TOKEN_SET_SIZE
+                         andalso token_of(Cells, Has) =:= ?TOKEN_SET_HAS
+                         andalso known(St, ?SET_KEYS, Proto) of
+                        St1 when is_tuple(St1) -> {?SOME, {Table, St1}};
+                        _ -> ?NONE
+                    end;
+                _ -> ?NONE
+            end;
+        _ -> ?NONE
+    end;
+set_record(_, _) -> ?NONE.
+
 %% the same when every value is an array that starts with a key and a value
 entries(St, V) ->
-    case values_or_table(St, V) of
+    case entries_or_table(St, V) of
         {table, Table, St1} ->
             {plain, [{arc_rt_val_ffi:map_key_value(K), X} || {K, X} <- live(Table, 0)], St1};
-        {plain, Arrays, St1} -> plain(firsts(Arrays, element(?AGENT_CELLS, St1)), St1);
-        observable -> observable
+        Entries -> Entries
     end.
 
-values_or_table(St, V) when ?IS_HANDLE(V) ->
+%% or {table, what it holds, agent} for a map
+entries_or_table(St, V) ->
+    case values_or_table(St, V, ?MAPOBJ_TAG) of
+        {plain, Arrays, St1} -> plain(firsts(Arrays, element(?AGENT_CELLS, St1)), St1);
+        Other -> Other
+    end.
+
+%% values/2, or {table, what it holds, agent} for a map or a set, whichever Kind is
+values_or_table(St, V, Kind) when ?IS_HANDLE(V) ->
     case arc_rt_arena_ffi:get(V, element(?AGENT_CELLS, St)) of
-        {?SOBJECT_TAG, {?MAPOBJ_TAG, Table}, Proto, Props, _, _}
-          when ?ITERATES_AS_CLASS(Props) ->
-            case known(St, ?MAP, Proto) of
+        {?SOBJECT_TAG, {Kind, Table}, Proto, Props, _, _} when ?ITERATES_AS_CLASS(Props) ->
+            Way = case Kind of
+                ?MAPOBJ_TAG -> ?MAP;
+                ?SETOBJ_TAG -> ?SET
+            end,
+            case known(St, Way, Proto) of
                 miss -> observable;
                 St1 -> {table, Table, St1}
             end;
         _ -> values(St, V)
     end;
-values_or_table(_, _) -> observable.
+values_or_table(St, V, _) -> values(St, V).
 
 firsts([Id | Arrays], Cells) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, Cells) of

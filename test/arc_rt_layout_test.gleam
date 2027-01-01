@@ -679,6 +679,8 @@ pub fn keys_and_elements_test() {
       #("ADD_KEY", "add"),
       #("CONSTRUCTOR_KEY", "constructor"),
       #("KEYS_KEY", "keys"),
+      #("SIZE_KEY", "size"),
+      #("HAS_KEY", "has"),
       #("VALUES_KEY", "values"),
       #("ENTRIES_KEY", "entries"),
       #("RETURN_KEY", "return"),
@@ -1521,6 +1523,8 @@ pub fn iterator_kinds_test() {
   assert dyn(types.IteratorN(types.MapIteratorNext))
     == tag("TOKEN_MAP_ITER_NEXT")
   assert dyn(types.SetN(types.SetValues)) == tag("TOKEN_SET_VALUES")
+  assert dyn(types.SetN(types.SetHas)) == tag("TOKEN_SET_HAS")
+  assert dyn(types.SetN(types.SetGetSize)) == tag("TOKEN_SET_SIZE")
   assert dyn(types.IteratorN(types.SetIteratorNext))
     == tag("TOKEN_SET_ITER_NEXT")
   assert dyn(types.IteratorN(types.RegExpStringIteratorNext))

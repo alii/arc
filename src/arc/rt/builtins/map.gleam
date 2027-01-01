@@ -1,13 +1,13 @@
 import arc/bytecode/names
 import arc/internal/ordered_entries
+import arc/rt/builtins/collections
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers.{first_arg_or_undefined, two_args_or_undefined}
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
-import arc/rt/elements
 import arc/rt/gc as rt_gc
-import arc/rt/iteration.{Observable, when_observable}
+import arc/rt/iteration
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -121,16 +121,19 @@ fn map_constructor(
       r.map.prototype
     })
   let iterable = first_arg_or_undefined(args)
-  let plain = case iteration.engine_method(st, proto, names.set, MapN(MapSet)) {
-    Some(_) -> iteration.entries(st, iterable)
-    None -> Observable
+  let unseen = case
+    iteration.engine_method(st, proto, names.set, MapN(MapSet))
+  {
+    Some(_) -> collections.of_entries(st, iterable)
+    None -> None
   }
-  use <- when_observable(plain, fn(st, entries) {
-    let entries =
-      list.map(entries, fn(entry) { #(js_to_map_key(entry.0), entry.1) })
-      |> ordered_entries.from_list
-    realm_ops.alloc_object(st, MapObj(entries:), proto)
-  })
+  case unseen {
+    Some(#(entries, st)) -> realm_ops.alloc_object(st, MapObj(entries:), proto)
+    None -> filled_map(st, iterable, proto)
+  }
+}
+
+fn filled_map(st: Agent, iterable: JsVal, proto: Handle) -> #(Handle, Agent) {
   let #(map_h, st) =
     realm_ops.alloc_object(st, MapObj(entries: ordered_entries.new()), proto)
   let map = mk_object(map_h)
@@ -300,37 +303,8 @@ fn map_for_each(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
     rt_val.type_of(st, cb) <> " is not a function"
   })
   let call = rt_call.prepare_call(st, cb, this_arg)
-  map_for_each_loop(st, map, 0, call, this, rt_gc.watch(st))
-}
-
-/// the rest of forEach from a cursor on. Called by name from arc_interp_each_ffi
-pub fn for_each_from(
-  st: Agent,
-  map: Handle,
-  cursor: Int,
-  call: elements.Callback,
-) -> #(JsVal, Agent) {
-  let handle = MapHandle(handle: map)
-  map_for_each_loop(st, handle, cursor, call, mk_object(map), rt_gc.watch(st))
-}
-
-// the store is read again each step, so entries added on the way are seen
-fn map_for_each_loop(
-  st: Agent,
-  map: MapHandle,
-  cursor: Int,
-  call: elements.Callback,
-  map_this: JsVal,
-  watch: rt_gc.Watch,
-) -> #(JsVal, Agent) {
-  case ordered_entries.next_from(read_map_store(st, map), cursor) {
-    None -> #(mk_undefined(), st)
-    Some(#(next_cursor, key, val)) -> {
-      let #(_result, st) = call(st, [val, map_key_to_js(key), map_this])
-      let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
-      map_for_each_loop(st, map, next_cursor, call, map_this, watch)
-    }
-  }
+  let st = collections.each(st, map.handle, call, this, rt_gc.watch(st))
+  #(mk_undefined(), st)
 }
 
 fn map_get_size(st: Agent, this: JsVal) -> #(JsVal, Agent) {

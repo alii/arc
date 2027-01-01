@@ -2,7 +2,7 @@
 -module(arc_interp_thread_ffi).
 -export([enter/1, build/2, kept_arguments/2, reads_arguments/1]).
 -export([put_local/21, store_top/2, fill/1, values_of/3, via/21, via_op/21, via_flushed/21,
-         via_local/22, stepped/21, tdz/19, threw/19, iterator_next/20,
+         via_local/22, stepped/21, tdz/19, threw/19, iterator_next/20, next_pair/20,
          waiting/2, run_body/8, yielded/2, handed_on/2, resume_async/5,
          resume_asyncgen/4, resume_turns/1,
          redrafted/2, ran/2, completed/3, collected/18, park/19, edges/2,
@@ -2083,14 +2083,18 @@ next_to_unpack(Site, Done) ->
         case T of
             {?ARC_ITER, Obj, _, _, ?VIEW_VALUES} when ?IS_HANDLE(Obj) ->
                 ?PROPS:next_value(T, St, ?ENV, Site, Done);
-            {?ARC_ITER, _, _, _, ?VIEW_ENTRIES} ->
-                case arc_rt_lang_ffi:array_iter_next(A, T) of
-                    {iter_pair, Key, V, T1} -> ?GO(?NEXT, {iter_pair, Key, V}, [T1 | St]);
-                    {iter_step, true, V, T1} -> ?GO(Done, V, [T1 | St]);
-                    _ -> iterator_next(T, St, ?ENV, Site, Done)
-                end;
+            {?ARC_ITER, Obj, _, _, ?VIEW_ENTRIES} when ?IS_HANDLE(Obj) ->
+                ?PROPS:next_entry(T, St, ?ENV, Site, Done);
+            {?ARC_ITER, _, _, _, ?VIEW_ENTRIES} -> next_pair(T, St, ?ENV, Site, Done);
             _ -> iterator_next(T, St, ?ENV, Site, Done)
         end
+    end.
+
+next_pair(Record, St, ?ENV, Site, Done) ->
+    case arc_rt_lang_ffi:array_iter_next(A, Record) of
+        {iter_pair, Key, V, Record1} -> ?GO(?NEXT, {iter_pair, Key, V}, [Record1 | St]);
+        {iter_step, true, V, Record1} -> ?GO(Done, V, [Record1 | St]);
+        _ -> iterator_next(Record, St, ?ENV, Site, Done)
     end.
 
 on_nullish(Yes, No) when ?IS_OP(Yes), ?IS_OP(No) ->

@@ -396,9 +396,9 @@ first_entry(A, Obj, Fn, This) ->
             Closure = arc_interp_thread_calls_ffi:closure_in(arena_get(Fn, ?CELLS(A1))),
             case calls(A1, Obj, {Fn, Closure}, This) of
                 #calls{} = Calls -> tables(Cursor, A1, Calls, none);
-                _ when Tag =:= ?MAPOBJ_TAG ->
-                    'arc@rt@builtins@map':for_each_from(A1, Obj, Cursor, Call);
-                _ -> 'arc@rt@builtins@set':for_each_from(A1, Obj, Cursor, Call)
+                _ ->
+                    Watch = 'arc@rt@gc':watch(A1),
+                    {undefined, arc_rt_collections_ffi:each(A1, Obj, Cursor, Call, Obj, Watch)}
             end
     end.
 
