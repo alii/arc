@@ -123,11 +123,15 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
         }
     },
   )
-  let #(template, agent) = thread.threaded(agent, template)
   // a name given at run time is on this closure's own copy of the stub
   let template = case template.name, state.frame.func.name {
     None, Some(_) as name -> FuncTemplate(..template, name:)
     _, _ -> template
+  }
+  let #(threaded, runs, agent) = thread.threaded(agent, template)
+  let kept = case runs {
+    thread.Once -> template
+    thread.Again -> threaded
   }
   let lexical_at = fn(ref) {
     tuple_array.get_unchecked(env_size + lexical.ref_offset(ref), state.locals)
@@ -149,8 +153,8 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
     )
   State(
     ..state,
-    agent: adopt(agent, callee, template, env),
-    frame: Frame(..state.frame, func: template),
+    agent: adopt(agent, callee, kept, env),
+    frame: Frame(..state.frame, func: threaded),
     locals:,
     pc: 1,
   )

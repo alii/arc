@@ -28,8 +28,8 @@ pub fn prepare(
   general: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
 ) -> fn(Agent, List(JsVal)) -> #(JsVal, Agent)
 
-/// the template of the function at `fn_h`, ready to run. The function keeps
-/// it, and so do closures of the same code made later
+/// the template of the function at `fn_h`, ready to run. From the second call of
+/// its code on, the function keeps it
 pub fn for_call(
   agent: Agent,
   fn_h: Handle,
@@ -37,50 +37,84 @@ pub fn for_call(
 ) -> #(FuncTemplate, Agent) {
   case bytecode.is_threaded(template) {
     True -> #(template, agent)
-    False -> first_call(agent, fn_h, template)
+    False -> {
+      let #(threaded, runs, agent) = threaded(agent, template)
+      case runs {
+        Once -> #(threaded, agent)
+        Again -> #(threaded, keep(agent, fn_h, threaded))
+      }
+    }
   }
 }
 
-// called by name from threaded code
-pub fn first_call(
+/// has the function keep the code from now on, whether or not it ran before
+pub fn settle(
   agent: Agent,
   fn_h: Handle,
   template: FuncTemplate,
 ) -> #(FuncTemplate, Agent) {
-  let #(threaded, agent) = threaded(agent, template)
-  let agent = {
-    use cell <- rt_store.cell_update(agent, fn_h)
-    case cell {
-      SObject(kind: BytecodeFn(..) as kind, ..) ->
-        SObject(..cell, kind: BytecodeFn(..kind, template: threaded))
-      _ -> cell
-    }
+  let #(threaded, runs, agent) = threaded(agent, template)
+  let agent = case runs {
+    Once -> remember(agent, threaded)
+    Again -> agent
   }
-  #(threaded, agent)
+  #(threaded, keep(agent, fn_h, threaded))
 }
 
-/// the template ready to run, built now unless it was before
+fn keep(agent: Agent, fn_h: Handle, threaded: FuncTemplate) -> Agent {
+  use cell <- rt_store.cell_update(agent, fn_h)
+  case cell {
+    SObject(kind: BytecodeFn(..) as kind, ..) ->
+      SObject(..cell, kind: BytecodeFn(..kind, template: threaded))
+    _ -> cell
+  }
+}
+
+/// much of what a program runs, such as the body of a module, runs just once.
+/// Its code is several times the size of its ops, so nothing holds on to code
+/// for longer than to the next gc until it runs again
+pub type Runs {
+  Once
+  Again
+}
+
+/// the template ready to run, built now unless it is still there
 pub fn threaded(
   agent: Agent,
   template: FuncTemplate,
-) -> #(FuncTemplate, Agent) {
+) -> #(FuncTemplate, Runs, Agent) {
   let meta = agent.store.meta
-  case
-    dict.get(meta.threaded, template.id),
-    dict.get(meta.threaded_before, template.id)
-  {
-    Ok(threaded), _ -> #(named_as(threaded, template), agent)
+  let id = template.id
+  case dict.get(meta.threaded, id), dict.get(meta.threaded_before, id) {
+    Ok(threaded), _ -> #(named_as(threaded, template), Again, agent)
     Error(Nil), Ok(threaded) -> #(
       named_as(threaded, template),
+      Again,
       remember(agent, threaded),
     )
-    Error(Nil), Error(Nil) -> {
-      let #(template, agent) = with_id(agent, template)
-      let #(threaded, agent) = build(agent, template)
-      #(threaded, remember(agent, threaded))
-    }
+    Error(Nil), Error(Nil) ->
+      case dict.get(meta.ran_once, id), ran(agent, template) {
+        Ok(threaded), _ -> #(
+          named_as(threaded, template),
+          Again,
+          remember(agent, threaded),
+        )
+        Error(Nil), True -> {
+          let #(template, agent) = with_id(agent, template)
+          let #(threaded, agent) = build(agent, template)
+          #(threaded, Again, remember(agent, threaded))
+        }
+        Error(Nil), False -> {
+          let #(threaded, agent) = build(agent, template)
+          #(threaded, Once, remember_once(agent, threaded))
+        }
+      }
   }
 }
+
+/// whether its code has run before, or there is no telling
+@external(erlang, "arc_interp_thread_ffi", "ran")
+fn ran(agent: Agent, template: FuncTemplate) -> Bool
 
 /// the template as it has been threaded lately, or else as it came
 pub fn known(agent: Agent, template: FuncTemplate) -> FuncTemplate {
@@ -99,8 +133,20 @@ fn named_as(threaded: FuncTemplate, template: FuncTemplate) -> FuncTemplate {
 
 fn remember(agent: Agent, threaded: FuncTemplate) -> Agent {
   let meta = agent.store.meta
-  let known = dict.insert(meta.threaded, threaded.id, threaded)
-  rt_store.with_meta(agent, StoreMeta(..meta, threaded: known))
+  rt_store.with_meta(
+    agent,
+    StoreMeta(
+      ..meta,
+      threaded: dict.insert(meta.threaded, threaded.id, threaded),
+      ran_once: dict.delete(meta.ran_once, threaded.id),
+    ),
+  )
+}
+
+fn remember_once(agent: Agent, threaded: FuncTemplate) -> Agent {
+  let meta = agent.store.meta
+  let ran_once = dict.insert(meta.ran_once, threaded.id, threaded)
+  rt_store.with_meta(agent, StoreMeta(..meta, ran_once:))
 }
 
 /// the template under an id its threaded form can be remembered by

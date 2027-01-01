@@ -173,14 +173,49 @@ fn run_loop(rt: Runtime(Nil), running: Running, pending: Int) -> Runtime(Nil) {
     Ok(message), _, _ -> handle(rt, running, pending, message)
     Error(Nil), Finished, 0 -> rt
     Error(Nil), Finished, _ | Error(Nil), Waiting, _ ->
-      handle(rt, running, pending, process.receive_forever(inbox))
+      case worth_tidying() {
+        True -> wait_or_tidy(rt, running, pending)
+        False -> handle(rt, running, pending, process.receive_forever(inbox))
+      }
     Error(Nil), WakeIn(ms:), _ ->
-      case process.receive(inbox, ms) {
-        Ok(message) -> handle(rt, running, pending, message)
-        Error(Nil) -> run_loop(rt, running, pending)
+      case ms > quiet_ms && worth_tidying() {
+        True -> wait_or_tidy(rt, running, pending)
+        False ->
+          case process.receive(inbox, ms) {
+            Ok(message) -> handle(rt, running, pending, message)
+            Error(Nil) -> run_loop(rt, running, pending)
+          }
       }
   }
 }
+
+/// how long a program has nothing to do before we tidy up after it
+const quiet_ms = 100
+
+// a program that waits may do so for long, so it shouldn't sit on what it left
+// behind until then
+fn wait_or_tidy(
+  rt: Runtime(Nil),
+  running: Running,
+  pending: Int,
+) -> Runtime(Nil) {
+  case process.receive(running.inbox, quiet_ms) {
+    Ok(message) -> handle(rt, running, pending, message)
+    Error(Nil) ->
+      {
+        use <- tidied
+        spark.collect_garbage(rt)
+      }
+      |> run_loop(running, pending)
+  }
+}
+
+/// whether the process has done enough since it was last tidied to pay for that
+@external(erlang, "spark_cli_ffi", "worth_tidying")
+fn worth_tidying() -> Bool
+
+@external(erlang, "spark_cli_ffi", "tidied")
+fn tidied(collect: fn() -> a) -> a
 
 fn handle(
   rt: Runtime(Nil),

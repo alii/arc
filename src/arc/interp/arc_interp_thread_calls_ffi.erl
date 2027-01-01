@@ -182,15 +182,22 @@ call_bytecode(Fn, St, ?ENV, Site, Args, This,
                             end
                     end;
                 {} ->
-                    {#func_template{code = ?CODE(_, _, _, Table)} = Threaded, A1} =
-                        'arc@interp@thread':first_call(A, Fn, Template),
-                    A2 = case element(?TABLE_DRAFT, Table) of
-                        true -> A1;
-                        false -> ?CORE:completed(A1, Fn, Kind#bytecode_fn{template = Threaded})
-                    end,
-                    call(Fn, St, F, L, A2, ?FAR, C, ?RS, Site, Args, This)
+                    case ?CORE:ran(A, Template) of
+                        true ->
+                            call(Fn, St, F, L, settled(A, Fn, Kind), ?FAR, C, ?RS, Site, Args,
+                                 This);
+                        false -> call_general(Fn, St, ?ENV, Site, Args, This)
+                    end
             end;
         _ -> call_general(Fn, St, ?ENV, Site, Args, This)
+    end.
+
+settled(A, Fn, #bytecode_fn{template = Template} = Kind) ->
+    {#func_template{code = ?CODE(_, _, _, Table)} = Threaded, A1} =
+        'arc@interp@thread':settle(A, Fn, Template),
+    case element(?TABLE_DRAFT, Table) of
+        true -> A1;
+        false -> ?CORE:completed(A1, Fn, Kind#bytecode_fn{template = Threaded})
     end.
 
 %% call/21 when it is likely the callee known as Id
@@ -475,7 +482,7 @@ construct({?HANDLE_TAG, H} = Fn, St, ?ENV, Site, Args, NewTarget) ->
                         _ -> construct_general(Fn, St, ?ENV, Site, Args, NewTarget)
                     end;
                 {} ->
-                    {_, A1} = 'arc@interp@thread':first_call(A, Fn, Template),
+                    {_, A1} = 'arc@interp@thread':settle(A, Fn, Template),
                     construct(Fn, St, F, L, A1, ?FAR, C, ?RS, Site, Args, NewTarget)
             end;
         {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, true}, _, _, _, _, _} ->

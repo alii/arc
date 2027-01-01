@@ -130,6 +130,8 @@ fn image(st: Agent) -> Image {
       lazy_code: _,
       threaded: _,
       threaded_before: _,
+      ran_once: _,
+      ran_before: _,
       thread_keys: _,
       draft_runs: _,
       hooks: _,

@@ -120,9 +120,10 @@ fn shared(name: String, engine: Engine(host)) -> Engine(host)
 /// middle of later work. It costs nothing when hardly anything was made since
 /// the last full collection.
 pub fn collect_garbage(engine: Engine(host)) -> Engine(host) {
-  case engine.agent.store.meta.minors_since_major {
-    0 -> engine
-    _ -> Engine(..engine, agent: rt_gc.collect(engine.agent, []))
+  let meta = engine.agent.store.meta
+  case meta.minors_since_major == 0 && dict.is_empty(meta.ran_once) {
+    True -> engine
+    False -> Engine(..engine, agent: rt_gc.collect(engine.agent, []))
   }
 }
 

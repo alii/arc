@@ -75,6 +75,8 @@ pub fn new(hooks: HostHooks) -> Store {
       lazy_code: dict.new(),
       threaded: dict.new(),
       threaded_before: dict.new(),
+      ran_once: dict.new(),
+      ran_before: dict.new(),
       thread_keys: dict.new(),
       draft_runs: dict.new(),
       hooks:,

@@ -3,7 +3,7 @@
 -export([enter/1, build/2]).
 -export([put_local/21, store_top/2, fill/1, via/21, via_op/21, via_flushed/21,
          via_local/22, stepped/21, tdz/19, threw/19, iterator_next/21,
-         resume_generator/6, redrafted/2, completed/3, collected/18]).
+         resume_generator/6, redrafted/2, ran/2, completed/3, collected/18]).
 
 -include("arc_interp_thread.hrl").
 
@@ -199,7 +199,7 @@ build(A, Template) -> build(A, Template, false, #{}).
 
 build(#agent{store = #store{meta = Meta}} = A, Template, Draft, Hints) ->
     #func_template{bytecode = Ops, functions = Functions} = Template,
-    {Named, NextId} = name_children(tuple_to_list(Functions), Meta#store_meta.next_template_id),
+    {Numbered, NextId} = number_children(Functions, Meta#store_meta.next_template_id),
     FirstFields = first_fields(Template),
     Joins = case FirstFields of
         {First, _, Fields} -> [First + length(Fields)];
@@ -207,7 +207,7 @@ build(#agent{store = #store{meta = Meta}} = A, Template, Draft, Hints) ->
     end,
     {Heads, Keys} = survey(Ops, 1, tuple_size(Ops), 1, #{}, Joins, Meta#store_meta.thread_keys),
     Pcs = maps:from_list(places(Heads, ?TABLE_DRAFT + 1, Ops)),
-    Template1 = Template#func_template{functions = list_to_tuple(Named)},
+    Template1 = Template#func_template{functions = Numbered},
     X0 = fields_shape(FirstFields, cx(A, Template1, Pcs, Keys)),
     X = case Draft of
         true -> X0#cx{draft = true};
@@ -235,6 +235,7 @@ redrafted(A, #func_template{id = Id, name = Name}) ->
     Known = case ?META(A) of
         #store_meta{threaded = #{Id := Lately}} -> Lately;
         #store_meta{threaded_before = #{Id := Before}} -> Before;
+        #store_meta{ran_once = #{Id := Once}} -> Once;
         _ -> none
     end,
     case Known of
@@ -242,6 +243,17 @@ redrafted(A, #func_template{id = Id, name = Name}) ->
         #func_template{name = Name} -> Known;
         #func_template{} -> Known#func_template{name = Name};
         none -> none
+    end.
+
+%% whether a function's code has run before, or has no id to tell by
+ran(_, #func_template{id = 0}) -> true;
+ran(A, #func_template{id = Id}) ->
+    case ?META(A) of
+        #store_meta{threaded = #{Id := _}} -> true;
+        #store_meta{ran_once = #{Id := _}} -> true;
+        #store_meta{ran_before = #{Id := _}} -> true;
+        #store_meta{threaded_before = #{Id := _}} -> true;
+        _ -> false
     end.
 
 %% counts a draft's way out or trip round a loop, and after a few of them builds
@@ -254,13 +266,15 @@ draft_ran(#frame{func = #func_template{id = Id} = Draft} = F, L, A, ?RS) ->
         {none, _} ->
             {Hints, A1} = placed(hints(A, Draft, flushed(F, L, ?RS)), A),
             {Template, A2} = build(A1, Draft, false, Hints),
-            #store_meta{threaded = Threaded} = Meta1 = ?META(A2),
-            Threaded1 = case Id of
-                0 -> Threaded;
-                _ -> Threaded#{Id => Template}
+            Meta1 = (?META(A2))#store_meta{draft_runs = maps:remove(Id, Runs)},
+            Meta2 = case Meta1 of
+                _ when Id =:= 0 -> Meta1;
+                #store_meta{ran_once = #{Id := _} = Once} ->
+                    Meta1#store_meta{ran_once = Once#{Id := Template}};
+                #store_meta{threaded = Threaded} ->
+                    Meta1#store_meta{threaded = Threaded#{Id => Template}}
             end,
-            {Template, with_meta(A2, Meta1#store_meta{threaded = Threaded1,
-                                                      draft_runs = maps:remove(Id, Runs)})};
+            {Template, with_meta(A2, Meta2)};
         {Template, _} -> {Template, A}
     end.
 
@@ -619,13 +633,17 @@ makes(Op) ->
         _ -> false
     end.
 
-name_children([#func_template{id = 0} = Child | Rest], Id) ->
-    {Named, NextId} = name_children(Rest, Id + 1),
-    {[Child#func_template{id = Id} | Named], NextId};
-name_children([Child | Rest], Id) ->
-    {Named, NextId} = name_children(Rest, Id),
-    {[Child | Named], NextId};
-name_children([], Id) -> {[], Id}.
+%% gives an id to each function inside one and inside those, unless they have
+%% theirs. They keep it whether or not the code around them is built again
+number_children(Functions, Next)
+  when Functions =/= {}, (element(1, Functions))#func_template.id =:= 0 ->
+    {Numbered, Next1} = lists:mapfoldl(fun number/2, Next, tuple_to_list(Functions)),
+    {list_to_tuple(Numbered), Next1};
+number_children(Functions, Next) -> {Functions, Next}.
+
+number(#func_template{functions = Functions} = Template, Id) ->
+    {Numbered, Next} = number_children(Functions, Id + 1),
+    {Template#func_template{id = Id, functions = Numbered}, Next}.
 
 takes_this(#func_template{is_generator = true}) -> special;
 takes_this(#func_template{is_async = true}) -> special;

@@ -25,7 +25,7 @@ import arc/rt/types.{
   WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
   job_queue_to_list,
 }
-import gleam/dict
+import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -81,6 +81,8 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
       lazy_code: _,
       threaded: _,
       threaded_before: _,
+      ran_once: _,
+      ran_before: _,
       thread_keys: _,
       draft_runs: _,
       hooks: _,
@@ -475,6 +477,8 @@ fn collect_above_kept(
         plain_index_protos: dict.new(),
         threaded: dict.new(),
         threaded_before: meta.threaded,
+        ran_once: dict.new(),
+        ran_before: ran(meta),
         thread_keys: dict.new(),
         draft_runs: dict.new(),
         checked_subject: types.mk_string(""),
@@ -530,10 +534,26 @@ fn collect_minor(st: Agent, extra_roots: List(Handle)) -> Agent {
         old_gen: cells,
         young_start: st.next_id,
         minors_since_major: meta.minors_since_major + thresholds,
+        ran_once: dict.new(),
+        ran_before: ran(meta),
         checked_subject: types.mk_string(""),
       ),
     ),
   )
+}
+
+/// the ids of functions that are gone stay in here, and a program that evals in
+/// a loop never stops making them. So past this many it starts over, and then a
+/// function that ran once counts as new again
+const most_ran_before = 4096
+
+fn ran(meta: types.StoreMeta) -> Dict(Int, Nil) {
+  let before = case dict.size(meta.ran_before) > most_ran_before {
+    True -> dict.new()
+    False -> meta.ran_before
+  }
+  use ids, id, _ <- dict.fold(meta.ran_once, before)
+  dict.insert(ids, id, Nil)
 }
 
 type Above {

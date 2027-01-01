@@ -2214,6 +2214,10 @@ pub type StoreMeta {
     // and the next drops those that nothing asked for in between
     threaded: Dict(Int, FuncTemplate),
     threaded_before: Dict(Int, FuncTemplate),
+    // those of functions called just once so far, which any gc drops, and the
+    // ids of the ones that it dropped
+    ran_once: Dict(Int, FuncTemplate),
+    ran_before: Dict(Int, Nil),
     // the names threaded code shares, and how often each first draft has run;
     // a full gc drops both
     thread_keys: Dict(Int, PropertyKey),

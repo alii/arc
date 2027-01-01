@@ -4,6 +4,7 @@
 -export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0]).
 -export([openssl_version/0, user/0, certificates/0]).
 -export([preload/0, compiled_js/3, in_a_process_of_its_own/1, text/1]).
+-export([worth_tidying/0, tidied/1]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
          homedir/0, tmpdir/0, little_endian/0, parallelism/0]).
 
@@ -280,6 +281,24 @@ in_a_process_of_its_own(Work) ->
             Result;
         {'DOWN', Monitor, process, _, Reason} -> exit(Reason)
     end.
+
+%% a collection takes time by how much there is to go through, so there has to
+%% have been about that much work
+worth_tidying() ->
+    [{reductions, Done}, {total_heap_size, Words}] =
+        process_info(self(), [reductions, total_heap_size]),
+    Before = case get({?MODULE, tidied}) of
+        undefined -> 0;
+        Then -> Then
+    end,
+    Done - Before > Words.
+
+tidied(Collect) ->
+    Result = Collect(),
+    erlang:garbage_collect(),
+    {reductions, Done} = process_info(self(), reductions),
+    put({?MODULE, tidied}, Done),
+    Result.
 
 seal(Build, Saved) -> crypto:hash(sha256, [Build, Saved]).
 
