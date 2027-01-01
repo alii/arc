@@ -354,34 +354,11 @@ fn own_string_keys(
 ) -> #(JsVal, Agent) {
   case classify(first_arg_or_undefined(args)) {
     KHandle(h) -> {
-      let plain = case enumerable_only {
-        True -> plain_own_enum_pairs(st, mk_object(h))
-        False -> Miss
-      }
-      use <- lazy_guard_pairs(plain, fn(pairs) {
-        realm_ops.new_array(
-          st,
-          list.map(pairs, fn(entry) { mk_string(pair.first(entry)) }),
-        )
-      })
       let #(names, st) = case enumerable_only {
-        True -> rt_obj.enumerable_own_keys(st, h)
-        False -> {
-          let #(keys, st) = rt_obj.own_keys(st, h)
-          let names =
-            list.filter_map(keys, fn(k) {
-              case k {
-                StringKey(pk) -> Ok(pk)
-                SymbolKey(_) -> Error(Nil)
-              }
-            })
-          #(names, st)
-        }
+        True -> enumerable_names(st, h)
+        False -> own_names(st, h)
       }
-      realm_ops.new_array(
-        st,
-        list.map(names, fn(pk) { mk_string(key.to_text(pk)) }),
-      )
+      realm_ops.new_array(st, names)
     }
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
     KStr(s) -> {
@@ -396,25 +373,36 @@ fn own_string_keys(
   }
 }
 
-// holds plain named data only, see arc_rt_obj_ffi
+fn enumerable_names(st: Agent, h: Handle) -> #(List(JsVal), Agent) {
+  case rt_obj.plain_own_enum_keys(st, mk_object(h)) {
+    rt_obj.PlainKeys(names) -> #(names, st)
+    rt_obj.Miss -> {
+      let #(keys, st) = rt_obj.enumerable_own_keys(st, h)
+      #(list.map(keys, fn(pk) { mk_string(key.to_text(pk)) }), st)
+    }
+  }
+}
+
+fn own_names(st: Agent, h: Handle) -> #(List(JsVal), Agent) {
+  let #(keys, st) = rt_obj.own_keys(st, h)
+  let names =
+    list.filter_map(keys, fn(k) {
+      case k {
+        StringKey(pk) -> Ok(mk_string(key.to_text(pk)))
+        SymbolKey(_) -> Error(Nil)
+      }
+    })
+  #(names, st)
+}
+
+// for plain objects and arrays, see arc_rt_own_props_ffi
 type PlainPairs {
   PlainPairs(List(#(String, JsVal)))
   Miss
 }
 
-@external(erlang, "arc_rt_obj_ffi", "plain_own_enum_pairs")
+@external(erlang, "arc_rt_own_props_ffi", "pairs")
 fn plain_own_enum_pairs(st: Agent, obj: JsVal) -> PlainPairs
-
-fn lazy_guard_pairs(
-  plain: PlainPairs,
-  then: fn(List(#(String, JsVal))) -> a,
-  otherwise: fn() -> a,
-) -> a {
-  case plain {
-    PlainPairs(pairs) -> then(pairs)
-    Miss -> otherwise()
-  }
-}
 
 fn values(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   let #(pairs, st) = own_enumerable_pairs(st, args)
@@ -586,33 +574,39 @@ fn assign(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
 fn assign_one(st: Agent, target_h: Handle, src: JsVal) -> Agent {
   case classify(src) {
     KNull | KUndef -> st
-    _ -> {
-      let #(src_h, st) = rt_val.to_object(st, src)
-      let #(keys, st) = rt_obj.own_keys(st, src_h)
-      list.fold(keys, st, fn(st, k) {
-        let #(prop, st) = rt_obj.get_own_property(st, src_h, k)
-        let enumerable =
-          option.map(prop, types.prop_enumerable) |> option.unwrap(False)
-        case enumerable {
-          False -> st
-          True -> {
-            let #(v, st) = rt_obj.get_prop(st, mk_object(src_h), k)
-            let #(ok, st) = rt_obj.set_prop(st, mk_object(target_h), k, v)
-            case ok {
-              True -> st
-              False ->
-                rt_val.throw_type_error(
-                  st,
-                  "Cannot assign to read only property '"
-                    <> key_text(k)
-                    <> "' of object",
-                )
-            }
-          }
-        }
-      })
-    }
+    _ ->
+      case rt_obj.plain_assign(st, mk_object(target_h), src) {
+        rt_obj.Copied(st) -> st
+        rt_obj.CopyMiss -> assign_each(st, target_h, src)
+      }
   }
+}
+
+fn assign_each(st: Agent, target_h: Handle, src: JsVal) -> Agent {
+  let #(src_h, st) = rt_val.to_object(st, src)
+  let #(keys, st) = rt_obj.own_keys(st, src_h)
+  list.fold(keys, st, fn(st, k) {
+    let #(prop, st) = rt_obj.get_own_property(st, src_h, k)
+    let enumerable =
+      option.map(prop, types.prop_enumerable) |> option.unwrap(False)
+    case enumerable {
+      False -> st
+      True -> {
+        let #(v, st) = rt_obj.get_prop(st, mk_object(src_h), k)
+        let #(ok, st) = rt_obj.set_prop(st, mk_object(target_h), k, v)
+        case ok {
+          True -> st
+          False ->
+            rt_val.throw_type_error(
+              st,
+              "Cannot assign to read only property '"
+                <> key_text(k)
+                <> "' of object",
+            )
+        }
+      }
+    }
+  })
 }
 
 fn object_is(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {

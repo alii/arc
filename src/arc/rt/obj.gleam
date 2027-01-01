@@ -2147,10 +2147,11 @@ fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(ObjectKey), Agent) {
       |> list.index_map(fn(name, i) { #(i, key.named(name)) })
     _ -> named
   }
-  let index_keys =
-    list.append(elem_idx, dict_idx)
-    |> list.sort(int.compare)
-    |> list.map(fn(i) { StringKey(Index(i)) })
+  let indices = case dict_idx {
+    [] -> elem_idx
+    _ -> list.append(elem_idx, dict_idx) |> list.sort(int.compare)
+  }
+  let index_keys = list.map(indices, fn(i) { StringKey(Index(i)) })
   let length_key = case has_virtual_length {
     True -> [StringKey(names.length)]
     False -> []
@@ -2240,18 +2241,22 @@ pub fn for_in_keys(st: Agent, obj: JsVal) -> #(List(JsVal), Agent) {
   }
 }
 
-// spread of plain data onto a fresh literal in one write
+// what is plain data goes over in one write
 pub type PlainCopy {
   Copied(Agent)
   CopyMiss
 }
 
-@external(erlang, "arc_rt_obj_ffi", "plain_copy_data_props")
+@external(erlang, "arc_rt_own_props_ffi", "spread")
 pub fn plain_copy_data_props(
   st: Agent,
   target: JsVal,
   source: JsVal,
+  excluded: List(ObjectKey),
 ) -> PlainCopy
+
+@external(erlang, "arc_rt_own_props_ffi", "assign")
+pub fn plain_assign(st: Agent, target: JsVal, source: JsVal) -> PlainCopy
 
 @external(erlang, "arc_rt_obj_ffi", "set_named")
 pub fn set_named(
@@ -2262,14 +2267,17 @@ pub fn set_named(
   strict strict: Bool,
 ) -> Agent
 
-// plain chains only, see arc_rt_obj_ffi
-type PlainKeys {
+// for plain objects and arrays, see arc_rt_own_props_ffi
+pub type PlainKeys {
   PlainKeys(List(JsVal))
   Miss
 }
 
-@external(erlang, "arc_rt_obj_ffi", "plain_for_in_keys")
+@external(erlang, "arc_rt_own_props_ffi", "for_in_keys")
 fn plain_for_in_keys(st: Agent, obj: JsVal) -> PlainKeys
+
+@external(erlang, "arc_rt_own_props_ffi", "keys")
+pub fn plain_own_enum_keys(st: Agent, obj: JsVal) -> PlainKeys
 
 // non-enumerable own key still shadows proto keys; fuel bounds trap loops
 fn for_in_keys_loop(

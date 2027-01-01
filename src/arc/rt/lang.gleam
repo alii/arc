@@ -329,13 +329,7 @@ pub fn copy_data_props(
   target: JsVal,
   source: JsVal,
 ) -> #(JsVal, Agent) {
-  case rt_obj.plain_copy_data_props(st, target, source) {
-    rt_obj.Copied(st) -> #(target, st)
-    rt_obj.CopyMiss -> {
-      let assert KHandle(target_h) = classify(target)
-      #(target, copy_data_properties(st, target_h, source, []))
-    }
-  }
+  #(target, copy_data_properties(st, target, source, []))
 }
 
 // object rest pattern, excluded keys skipped
@@ -346,10 +340,26 @@ pub fn object_rest(
 ) -> #(JsVal, Agent) {
   let #(h, st) = rt_obj.new_object(st, st.realm.shared.object_proto)
   let excluded = list.map(excluded, rt_store.as_object_key)
-  #(mk_object(h), copy_data_properties(st, h, source, excluded))
+  let target = mk_object(h)
+  #(target, copy_data_properties(st, target, source, excluded))
 }
 
 fn copy_data_properties(
+  st: Agent,
+  target: JsVal,
+  source: JsVal,
+  excluded: List(ObjectKey),
+) -> Agent {
+  case rt_obj.plain_copy_data_props(st, target, source, excluded) {
+    rt_obj.Copied(st) -> st
+    rt_obj.CopyMiss -> {
+      let assert KHandle(target) = classify(target)
+      copy_each_property(st, target, source, excluded)
+    }
+  }
+}
+
+fn copy_each_property(
   st: Agent,
   target: Handle,
   source: JsVal,

@@ -205,3 +205,11 @@ pub fn filling_typed_arrays_test() {
      for (let i = 0; i < n; i++) { a[i] = i; a[i * 37] = i; b[i] = i + 0.5 }",
   )
 }
+
+pub fn copying_big_objects_test() {
+  assert_linear(
+    "const o = {}; for (let i = 0; i < n; i++) o[i * 3] = i;
+     const copy = Object.assign({}, { a: 1, ...Object.freeze({ ...o }) });
+     const { a, ...rest } = copy; Object.keys(rest); Object.entries(rest); for (const k in rest) noop(k)",
+  )
+}
