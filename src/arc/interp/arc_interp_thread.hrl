@@ -140,6 +140,13 @@
 -define(GO1(N, Top, Stack, Agent), N(Top, Stack, F, L, Agent, ?NEAR1, C, ?RS)).
 %% no change
 -define(STAY, NearId1 = NearId, Near1 = Near, PastId1 = PastId, Past1 = Past).
+%% the cell at H, when nothing goes on with ?ENV1
+-define(CELL_AT(H),
+        (case H of
+             NearId -> Near;
+             PastId -> Past;
+             _ -> arena_get(H, ?CELLS(A))
+         end)).
 %% Near1 is the cell at H
 -define(LOOK(H),
         case H of
@@ -349,6 +356,20 @@
 -define(MAY_COLLECT(A, F),
         ?DUE_IN_RUN(A#agent.next_id, A#agent.gc_at, F#frame.began)).
 
+%% §10.2.1.2 what the callee gets as this, or miss
+-define(BOUND_THIS(Takes, This),
+        (case Takes of
+             as_given -> This;
+             coerced ->
+                 case This of
+                     Obj when ?IS_HANDLE(Obj) -> This;
+                     undefined -> element(?REALM_GLOBAL_OBJECT, A#agent.realm);
+                     null -> element(?REALM_GLOBAL_OBJECT, A#agent.realm);
+                     _ -> miss
+                 end;
+             _ -> miss
+         end)).
+
 %% the Entry of a function that reads its arguments puts them there
 -define(CALLEE_FRAME(ReturnTo, Depth),
         #frame{func = Template, unit = Unit, return_to = ReturnTo, began = Began,
@@ -394,6 +415,8 @@
                      _ -> Fast
                  end;
              {Id, _} when IsAt -> Fast;
+             {Id, _, builtin, Token} when IsAt ->
+                 ?CALLS:call_native(Method, St, ?ENV1, Site, Args, Recv, Token);
              _ -> Slow
          end)).
 %% runs that callee, in the caller's own run

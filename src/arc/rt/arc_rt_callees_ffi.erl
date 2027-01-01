@@ -4,20 +4,22 @@
 %% of the prototypes it was found through, or a full gc that finds the function or
 %% prototype dead. So neither a site nor its function keeps the other's code alive
 %%
-%% A place holds {number, function} and then all that calling it takes, if known.
+%% A place holds {number, function} and then all that calling it takes, if known. For
+%% a builtin that is {builtin, token}
 %% The first place is no site's. It holds
 %%   the next number
 %%   places by what was looked up: a function, or {prototype, key}
 %%   places by function
 %%   by prototype, what was looked up through it, and the shape it had before
 %%   the free places
-%% The one after it is arc_rt_iteration_ffi's, and rests on watched prototypes too
+%% The two after it, of arc_rt_iteration_ffi and arc_rt_species_ffi, rest on what is
+%% watched too
 -module(arc_rt_callees_ffi).
--export([new/0, add/5, fill/3, watch/3, iterating/2, forget/2, keep/2]).
+-export([new/0, add/5, fill/3, watch/3, is_listed/2, iterating/2, makes_arrays/3, forget/2, keep/2]).
 
 -include("arc_rt_layout.hrl").
 
-new() -> {{1, #{}, #{}, #{}, []}, 0}.
+new() -> {{1, #{}, #{}, #{}, []}, 0, none}.
 
 %% {place, number, callees} for a value found by looking up Sought, by way of the
 %% prototypes Through. Facts are what calling it takes, {} while that isn't known
@@ -52,10 +54,15 @@ sought(Sought, Through, Watched) ->
         end, Watched, Through).
 
 %% ?CALLEES_ITERATION holds for as long as nobody writes to the prototypes Through
-iterating(Through, Callees) ->
+iterating(Through, Callees) -> resting(iteration, Through, Callees).
+
+%% ?CALLEES_SPECIES is Proto for as long as nobody writes there or to Class
+makes_arrays(Proto, Class, Callees) ->
+    resting(species, [Proto, Class], setelement(?CALLEES_SPECIES, Callees, Proto)).
+
+resting(What, Through, Callees) ->
     {Next, Places, ByFn, Watched, Free} = element(1, Callees),
-    setelement(1, Callees,
-               {Next, Places, ByFn, sought(iteration, Through, Watched), Free}).
+    setelement(1, Callees, {Next, Places, ByFn, sought(What, Through, Watched), Free}).
 
 not_iterating(Callees, More) ->
     case element(?CALLEES_ITERATION, Callees) of
@@ -80,6 +87,8 @@ fill_place(Place, Facts, Callees) ->
         _ -> Callees
     end.
 
+is_listed(P, Callees) -> is_map_key(P, element(4, element(1, Callees))).
+
 %% P has become ?WATCHEDOBJ, and was of the shape Was or none
 watch(P, Was, Callees) ->
     {Next, Places, ByFn, Watched, Free} = element(1, Callees),
@@ -92,10 +101,15 @@ forget(P, Callees) ->
             {Next, Places, ByFn, Watched, Free} = element(1, Callees),
             Watched1 = maps:remove(P, Watched),
             Callees1 = setelement(1, Callees, {Next, Places, ByFn, Watched1, Free}),
-            {Was, without(Soughts, case lists:member(iteration, Soughts) of
-                                       true -> not_iterating(Callees1, 1);
-                                       false -> Callees1
-                                   end)};
+            Callees2 = case lists:member(iteration, Soughts) of
+                true -> not_iterating(Callees1, 1);
+                false -> Callees1
+            end,
+            Callees3 = case lists:member(species, Soughts) of
+                true -> setelement(?CALLEES_SPECIES, Callees2, none);
+                false -> Callees2
+            end,
+            {Was, without(Soughts, Callees3)};
         _ -> {none, Callees}
     end.
 
@@ -117,7 +131,7 @@ without(Soughts, Callees) ->
 
 %% only what is of cells still there, whose ids may go to others
 keep(Callees0, Cells) ->
-    Callees = not_iterating(Callees0, 0),
+    Callees = setelement(?CALLEES_SPECIES, not_iterating(Callees0, 0), none),
     {Next, Places, ByFn, Watched, Free} = element(1, Callees),
     Lives = fun(H) -> arc_rt_arena_ffi:probe(H, Cells) =/= ?STORE_FREE_CELL end,
     Dead = [Sought || Sought <- maps:keys(Places),

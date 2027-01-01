@@ -303,6 +303,17 @@ fn map_for_each(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   map_for_each_loop(st, map, 0, call, this, rt_gc.watch(st))
 }
 
+/// the rest of forEach from a cursor on. Called by name from arc_interp_each_ffi
+pub fn for_each_from(
+  st: Agent,
+  map: Handle,
+  cursor: Int,
+  call: elements.Callback,
+) -> #(JsVal, Agent) {
+  let handle = MapHandle(handle: map)
+  map_for_each_loop(st, handle, cursor, call, mk_object(map), rt_gc.watch(st))
+}
+
 // the store is read again each step, so entries added on the way are seen
 fn map_for_each_loop(
   st: Agent,

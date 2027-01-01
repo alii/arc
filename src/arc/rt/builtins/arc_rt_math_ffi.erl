@@ -6,8 +6,6 @@
 
 -include("../arc_rt_layout.hrl").
 
--define(ROUNDS(X),
-        is_float(X), X < 1.0e15, X > -1.0e15, (X >= 1.0 orelse X =< -1.0)).
 
 %% sends plain number args straight to the kernels, otherwise returns miss
 math_kernel(math_floor, [X | _]) -> math_floor(X);

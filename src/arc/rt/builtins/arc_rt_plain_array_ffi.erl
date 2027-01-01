@@ -1,13 +1,15 @@
 %% What the methods of an array give for a plain one, worked out on its items, while
 %% none of the program's code could run on the way and nothing could be thrown
 -module(arc_rt_plain_array_ffi).
--export([call/4]).
+-export([call/4, species/2]).
 
 -include("../arc_rt_layout.hrl").
 
 -define(TREE, arc_tree_array_ffi).
 %% more than this many are shared or added to, where fewer are copied
 -define(MANY_ITEMS, 256).
+%% the method itself joins a longer array piece by piece
+-define(JOIN_AT_ONCE, 1024).
 
 %% {done, value, agent}, or miss, which leaves the call to the method itself
 call(array_is_array, St, _, [V | _]) -> is_array(St, V);
@@ -41,22 +43,29 @@ method(array_prototype_slice, St, _, Items, Proto, Args) ->
     Len = ?ITEM_COUNT(Items),
     case between(Args, Len) of
         {From, To} ->
-            case makes_arrays(St, Proto) andalso part(St, Proto, Items, Len, From, To) of
-                Part when is_tuple(Part) -> made(St, Part, Proto);
-                _ -> miss
+            case species(St, Proto) of
+                no -> miss;
+                St1 ->
+                    case part(St1, Proto, Items, Len, From, To) of
+                        Part when is_tuple(Part) -> made(St1, Part, Proto);
+                        _ -> miss
+                    end
             end;
         miss -> miss
     end;
 method(array_prototype_concat, St, _, Items, Proto, Args) ->
-    Cells = element(?AGENT_CELLS, St),
-    case makes_arrays(St, Proto) andalso not_spread(Cells, Proto, ?MAX_PROTO_HOPS)
-         andalso given(Args, Proto, Cells) of
-        More when is_list(More) ->
-            case with_after(St, Proto, Items, ?ITEM_COUNT(Items), More, length(More)) of
-                miss -> miss;
-                Whole -> made(St, Whole, Proto)
-            end;
-        _ -> miss
+    case species(St, Proto) of
+        no -> miss;
+        St1 ->
+            Cells = element(?AGENT_CELLS, St1),
+            case not_spread(Cells, Proto, ?MAX_PROTO_HOPS) andalso given(Args, Proto, Cells) of
+                More when is_list(More) ->
+                    case with_after(St1, Proto, Items, ?ITEM_COUNT(Items), More, length(More)) of
+                        miss -> miss;
+                        Whole -> made(St1, Whole, Proto)
+                    end;
+                _ -> miss
+            end
     end;
 method(array_prototype_reverse, St, This, Items, Proto, _) ->
     case values(Items) of
@@ -68,7 +77,7 @@ method(array_prototype_join, St, _, Items, _, Args) ->
         [S | _] when S =/= undefined -> S;
         _ -> <<",">>
     end,
-    case ?IS_STR(Separator) andalso values(Items) of
+    case ?ITEM_COUNT(Items) =< ?JOIN_AT_ONCE andalso ?IS_STR(Separator) andalso values(Items) of
         Values when is_list(Values) ->
             case arc_rt_array_ffi:join(Values, Separator, ?MAX_STRING_BYTES) of
                 {joined, Joined} -> {done, Joined, St};
@@ -100,22 +109,30 @@ method(array_prototype_splice, St, This, Items, Proto, [_ | _] = Args)
         [A] -> {place(A, Len, 0), Len, []};
         [A, C | More] -> {place(A, Len, 0), C, More}
     end,
-    case ?IS_INT(At) andalso ?IS_INT(Count) andalso makes_arrays(St, Proto)
-         andalso values(Items) of
+    case ?IS_INT(At) andalso ?IS_INT(Count) andalso values(Items) of
         Values when is_list(Values) ->
-            case arc_rt_array_ffi:chain_free(St, element(?AGENT_CELLS, St), Proto, Len,
-                                             length(New)) of
-                false -> miss;
-                Free ->
-                    St1 = arc_rt_obj_ffi:remembering(Free, St),
-                    {Before, Rest} = lists:split(At, Values),
-                    {Gone, After} = lists:split(max(0, min(Count, Len - At)), Rest),
-                    Items1 = ?TREE:from_list(Before ++ New ++ After),
-                    made(kept(St1, This, Items1, Proto), ?TREE:from_list(Gone), Proto)
+            case species(St, Proto) of
+                no -> miss;
+                St1 -> splice(St1, This, Items, Values, Proto, Len, At, max(0, min(Count, Len - At)),
+                              New)
             end;
         _ -> miss
     end;
 method(_, _, _, _, _, _) -> miss.
+
+splice(St, This, Items, _, Proto, _, At, 1, []) ->
+    made(kept(St, This, erlang:delete_element(At + 1, Items), Proto), {element(At + 1, Items)},
+         Proto);
+splice(St, This, _, Values, Proto, Len, At, Count, New) ->
+    case arc_rt_array_ffi:chain_free(St, element(?AGENT_CELLS, St), Proto, Len, length(New)) of
+        false -> miss;
+        Free ->
+            {Before, Rest} = lists:split(At, Values),
+            {Gone, After} = lists:split(Count, Rest),
+            Items1 = ?TREE:from_list(Before ++ New ++ After),
+            made(kept(arc_rt_obj_ffi:remembering(Free, St), This, Items1, Proto),
+                 ?TREE:from_list(Gone), Proto)
+    end.
 
 %% of an array that has more length than items, or begins after some empty slots
 loosely(array_prototype_fill, St, This, Len, ?ELEMS_NONE, Proto, Args) ->
@@ -281,11 +298,23 @@ not_spread(_, _, _) -> false.
 no_index_above(St, Proto, Len) ->
     arc_rt_array_ffi:chain_index_range_plain(St, Proto, 0, Len).
 
-%% §10.4.2.2 gives an ordinary array
-makes_arrays(St, Proto) ->
-    Pair = element(?REALM_ARRAY, element(?AGENT_REALM, St)),
-    Proto =:= {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}
-        andalso arc_rt_species_ffi:species_intact(St, Pair).
+%% §10.4.2.2 the agent if what a method makes from an array with that prototype is another
+%% plain one, and no if it may not be. What was proved of the running realm's class is kept
+species(St, {?SOME, Proto}) when tuple_size(St) =:= ?AGENT_SIZE ->
+    {?BUILTINPAIR_TAG, Own, Class} = Pair = element(?REALM_ARRAY, element(?AGENT_REALM, St)),
+    Callees = element(?AGENT_CALLEES, St),
+    if
+        Proto =/= Own -> no;
+        element(?CALLEES_SPECIES, Callees) =:= Proto -> St;
+        true ->
+            case arc_rt_species_ffi:species_intact(St, Pair) of
+                true ->
+                    setelement(?AGENT_CALLEES, St,
+                               arc_rt_callees_ffi:makes_arrays(Proto, Class, Callees));
+                false -> no
+            end
+    end;
+species(_, _) -> no.
 
 values(Items) ->
     Values = ?TREE:to_list(Items),

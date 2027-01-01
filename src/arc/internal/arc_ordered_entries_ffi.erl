@@ -8,7 +8,7 @@
 %% form `ordered_entries`, where Entries has each key's {Seq, Value}, and stays in it
 %% until it is empty
 -module(arc_ordered_entries_ffi).
--export([insert/3, delete/2, clear/1, next_from/2, from_list/1, to_list/2]).
+-export([insert/3, delete/2, clear/1, next_from/2, keys_from/2, from_list/1, to_list/2]).
 
 -include("../rt/arc_rt_layout.hrl").
 
@@ -171,6 +171,22 @@ fitted(?ORDERED_TAG, Entries, Order, NextSeq, First, Base)
     {?ORDERED_TAG, Entries, Seqs, NextSeq, First, Base};
 fitted(Form, Entries, Order, NextSeq, First, Base) ->
     {Form, Entries, Order, NextSeq, First, Base}.
+
+%% {seq, keys} that sit side by side from there on, holes among them, and none of those
+%% that are left out between Cursor and seq is live
+keys_from({_, _, Order, _, _, _} = Table, Cursor) when is_map(Order) ->
+    case next_from(Table, Cursor) of
+        {?SOME, {Next, K, _}} -> {Next - 1, [K]};
+        ?NONE -> none
+    end;
+keys_from({_, _, Order, _, First, Base}, Cursor) ->
+    Seq = max(Cursor, First),
+    Slot = Seq - Base,
+    case arc_tree_array_ffi:run_at(Slot, Order) of
+        {Slot, Keys} -> {Seq, tuple_to_list(Keys)};
+        {From, Keys} -> {Seq, lists:nthtail(Slot - From, tuple_to_list(Keys))};
+        none -> none
+    end.
 
 %% the first live entry at or after Cursor, with the cursor past it
 next_from({Form, Entries, Order, NextSeq, First, Base}, Cursor) ->

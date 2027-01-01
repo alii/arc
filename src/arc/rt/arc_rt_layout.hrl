@@ -22,6 +22,7 @@
 -define(AGENT_CALLEES, 10).
 %% the place in them that arc_rt_iteration_ffi keeps
 -define(CALLEES_ITERATION, 2).
+-define(CALLEES_SPECIES, 3).
 -define(AGENT_GLOBALS, 11).
 -define(AGENT_SIZE, 11).
 
@@ -87,6 +88,8 @@
 -define(REALMSHARED_ARRAY_VALUES, 7).
 -define(REALMSHARED_THROW_TYPE_ERROR, 8).
 -define(REALMSHARED_PROMISE_PROTO, 9).
+-define(REALMSHARED_MAP_PROTO, 10).
+-define(REALMSHARED_SET_PROTO, 11).
 -define(REALM_SHARES(Field, Realm), element(Field, element(?REALM_SHARED, Realm))).
 -define(BUILTINPAIR_TAG, builtin_pair).
 -define(BUILTINPAIR_PROTOTYPE, 2).
@@ -113,6 +116,9 @@
         (is_integer(V) andalso V >= -?MAX_SAFE_INT andalso V =< ?MAX_SAFE_INT)).
 -endif.
 -define(IS_NUM(V), (?IS_INT(V) orelse is_float(V))).
+%% a float away from zero, where rounding could give -0, and from where floats are whole
+-define(ROUNDS(X),
+        is_float(X), X < 1.0e15, X > -1.0e15, (X >= 1.0 orelse X =< -1.0)).
 -define(STR_TAG, js_str).
 -define(IS_STR(V), (is_binary(V) orelse
                     (is_tuple(V) andalso tuple_size(V) =:= 4
@@ -568,6 +574,8 @@
 -define(INPUT_KEY, {?KEY_NAMED, 6209344230866, <<"input">>}).
 -define(GROUPS_KEY, {?KEY_NAMED, 1580864682443214, <<"groups">>}).
 -define(THEN_KEY, {?KEY_NAMED, 24991864250, <<"then">>}).
+-define(SET_KEY, {?KEY_NAMED, 97359314, <<"set">>}).
+-define(ADD_KEY, {?KEY_NAMED, 92639634, <<"add">>}).
 -define(WELL_KNOWN(N, Which), {?KEY_SYMBOL, -(1 bsl 33) + 2 - 4 * (N), {well_known_symbol, Which}}).
 -define(SYMBOL_TO_STRING_TAG, ?WELL_KNOWN(1, sym_to_string_tag)).
 -define(SYMBOL_ITERATOR, ?WELL_KNOWN(2, sym_iterator)).
@@ -633,6 +641,12 @@
 -define(GLOBAL_WRITTEN(St), arc_rt_store_ffi:global_written(St)).
 %% and after one to a prototype that calls go straight past
 -define(WATCHED_WRITTEN(St, Id), arc_rt_store_ffi:watched_written(St, Id)).
+%% a prototype or constructor of the engine's own that keeps its kind when calls go
+%% past it, as others look at that kind. arc_rt_callees_ffi knows which ones do
+-define(IS_LISTED_KIND(Kind),
+        (element(1, Kind) =:= ?NATIVEFN_TAG orelse element(1, Kind) =:= ?ARRAYOBJ_TAG
+         orelse element(1, Kind) =:= ?STRINGOBJ_TAG)).
+-define(LISTED_WRITTEN(St, Id), arc_rt_store_ffi:listed_written(St, Id)).
 
 %% this many elements count as one cell towards the next collection
 -define(ELEMENTS_PER_CELL_BITS, 4).

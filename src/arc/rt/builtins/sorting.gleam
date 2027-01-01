@@ -29,6 +29,15 @@ pub fn by_comparator(
     _ -> None
   }
   use <- option.lazy_unwrap(option.map(uncalled, pair.new(_, st)))
+  by_calls(st, items, comparefn)
+}
+
+/// of at least one item. Called by name from arc_interp_each_ffi too
+pub fn by_calls(
+  st: Agent,
+  items: List(JsVal),
+  comparefn: JsVal,
+) -> #(List(JsVal), Agent) {
   let compare = rt_call.prepare_call(st, comparefn, mk_undefined())
   let #(sorted, _rest, _watch, st) =
     take_sorted(st, items, list.length(items), True, compare, rt_gc.watch(st))
@@ -76,19 +85,25 @@ fn merge(
       // the later item goes first, as in other engines. A comparator that never
       // gives 0, such as (a, b) => a < b ? -1 : 1, then keeps equal items in order
       let #(res, st) = compare(st, [r, l])
-      let #(num, st) = rt_val.to_number(st, res)
-      let in_order = case num {
-        JInt(n) -> n >= 0
-        JFloat(f) -> f >=. 0.0
-        JPosInf | JNan -> True
-        JNegInf -> False
-      }
+      let #(in_order, st) = is_in_order(st, res)
       case in_order == ascending {
         True -> merge(st, ls, right, ascending, compare, [l, ..acc])
         False -> merge(st, left, rs, ascending, compare, [r, ..acc])
       }
     }
   }
+}
+
+/// what a comparator gave for the later of two items and the earlier one
+pub fn is_in_order(st: Agent, res: JsVal) -> #(Bool, Agent) {
+  let #(num, st) = rt_val.to_number(st, res)
+  let in_order = case num {
+    JInt(n) -> n >= 0
+    JFloat(f) -> f >=. 0.0
+    JPosInf | JNan -> True
+    JNegInf -> False
+  }
+  #(in_order, st)
 }
 
 @external(erlang, "lists", "reverse")

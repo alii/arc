@@ -375,11 +375,13 @@ hints(A, #func_template{bytecode = Ops}, L) ->
                              {From, {?KEY_NAMED, _, _} = K} <- [field_use(element(Pc, Ops))]],
     Met = [begin
                Recv = receiver(From, Pc, Ops, A, L),
-               {Pc, K, known(A, element(Pc, Ops), Recv, K, met(A, Recv, K))}
+               {Pc, K, known(A, element(Pc, Ops), Recv, K, met(A, Recv, K)), Recv}
            end || {Pc, From, K} <- Uses],
-    ByKey = maps:from_list([{K, Hint} || {_, K, {_, At} = Hint} <- Met, At >= 0]),
-    [{Pc, Hint} || {Pc, K, Own} <- Met,
+    ByKey = maps:from_list([{K, Hint} || {_, K, {_, At} = Hint, _} <- Met, At >= 0]),
+    [{Pc, Hint} || {Pc, K, Own, Recv} <- Met,
                    Hint <- [case Own of
+                                none when Recv =:= miss, not is_map_key(K, ByKey) ->
+                                    guessed(A, element(Pc, Ops), K);
                                 none -> maps:get(K, ByKey, none);
                                 _ -> Own
                             end],
@@ -400,7 +402,10 @@ placed(Hints, A) ->
 
 placed_one({callee, Fn, Facts}, A) when ?IS_HANDLE(Fn) ->
     {Place, Id, A1} = remembered(A, Fn, [], Fn, Facts),
-    {{known, Place, Id}, A1};
+    case Facts of
+        {builtin, Token} -> {{builtin, Place, Id, Token}, A1};
+        _ -> {{known, Place, Id}, A1}
+    end;
 placed_one({Seen, P, {found, K, V, Facts, Through}}, A) ->
     {Place, Id, A1} = remembered(lists:foldl(fun arc_rt_store_ffi:watched/2, A, Through), {P, K}, Through, V,
                                  Facts),
@@ -526,7 +531,68 @@ known(A, Op, Recv, K, {Shape, -1} = Hint) ->
             end;
         _ -> Hint
     end;
+%% for a call of a method that isn't one of an object with a shape, the same with what
+%% the receiver is in place of its shape
+known(A, Op, Recv, K, none) when ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) ->
+    case is_method_use(element(1, Op)) of
+        true ->
+            case unshaped(A, Recv, K) of
+                {Is, {?SOME, P} = Above} ->
+                    case found(A, Above, K, 3, []) of
+                        none -> none;
+                        Found -> {Is, P, Found}
+                    end;
+                own ->
+                    case found(A, {?SOME, Recv}, K, 1, []) of
+                        {found, _, _, {builtin, _}, _} = Found -> {this, Recv, Found};
+                        _ -> none
+                    end;
+                _ -> none
+            end;
+        false -> none
+    end;
 known(_, _, _, _, Hint) -> Hint.
+
+%% the same for a receiver that nothing tells of yet, where only an array or only a
+%% string has such a method
+guessed(A, Op, K) ->
+    Protos = [{?ARRAYOBJ_TAG, ?REALM_ARRAY}, {string, ?REALM_STRING}],
+    case [Guess || {Is, At} <- Protos,
+                   P <- [element(?BUILTINPAIR_PROTOTYPE, element(At, A#agent.realm))],
+                   {found, _, _, _, _} = Found <- [found(A, {?SOME, P}, K, 1, [])],
+                   Guess <- [{Is, P, Found}]] of
+        [Guess] when is_tuple(Op) ->
+            case is_method_use(element(1, Op)) of
+                true -> Guess;
+                false -> none
+            end;
+        _ -> none
+    end.
+
+is_method_use(Name) ->
+    Name =:= get_local_field_call orelse Name =:= get_field_call orelse
+        Name =:= get_field_call1 orelse Name =:= get_local_field_keep orelse
+        Name =:= get_field_keep.
+
+%% {what V is, its prototype} when it has no K of its own, or own
+unshaped(A, V, _) when ?IS_STR(V) ->
+    {string, {?SOME, element(?BUILTINPAIR_PROTOTYPE, element(?REALM_STRING, A#agent.realm))}};
+unshaped(A, V, K) ->
+    case arc_interp_ffi:cell_of(A, V) of
+        {?SARRAY_TAG, _, Proto} -> {?ARRAYOBJ_TAG, Proto};
+        #s_closure{template = Template, unit = Unit} when ?CLOSURE_KEY_IS_PLAIN(Template, K) ->
+            {closure, ?CLOSURE_PROTO(Template, Unit)};
+        {?SPROMISE_TAG, _, Proto, _} -> {?PROMISEOBJ_TAG, Proto};
+        {?SOBJECT_TAG, Kind, _, #{?KEY_ID(K) := _}, _, _}
+          when ?IS_PLAIN_KIND(Kind); ?IS_LISTED_KIND(Kind) -> own;
+        {?SOBJECT_TAG, Kind, Proto, Props, _, _}
+          when is_tuple(Kind), not is_map_key(?KEY_ID(K), Props) ->
+            case arc_rt_obj_ffi:named_plain(Kind, K) of
+                true -> {element(1, Kind), Proto};
+                false -> none
+            end;
+        _ -> none
+    end.
 
 found(A, {?SOME, Proto}, K, Left, Through) when ?IS_HANDLE(Proto), Left > 0 ->
     case held(arc_interp_ffi:cell_of(A, Proto), K) of
@@ -541,10 +607,12 @@ found(A, {?SOME, Proto}, K, Left, Through) when ?IS_HANDLE(Proto), Left > 0 ->
     end;
 found(_, _, _, _, _) -> none.
 
-held({?SOBJECT_TAG, Kind, Above, Props, _, _}, K) when ?IS_PLAIN_KIND(Kind) ->
-    case Props of
+held({?SOBJECT_TAG, Kind, Above, Props, _, _}, K)
+  when ?IS_PLAIN_KIND(Kind); ?IS_LISTED_KIND(Kind) ->
+    case arc_rt_obj_ffi:named_plain(Kind, K) andalso Props of
         #{?KEY_ID(K) := {Text, V, _}} when Text =:= ?KEY_TEXT(K) -> {found, V};
         #{?KEY_ID(K) := _} -> none;
+        false -> none;
         _ -> {above, Above}
     end;
 held(Cell, K) when ?IS_SHAPED(Cell) ->
@@ -568,7 +636,11 @@ callee(A, Fn) ->
                     end;
                 Final -> ?CALLS:callee(Closure#s_closure{template = Final})
             end;
-        none -> none
+        none ->
+            case arc_interp_ffi:cell_of(A, Fn) of
+                {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _, _}, _, _, _, _} -> {builtin, Token};
+                _ -> none
+            end
     end.
 
 hint(Pc, #cx{hints = Hints}) -> maps:get(Pc, Hints, {none, 0}).
@@ -2302,7 +2374,9 @@ made_room(_, _, _, A, _, _, _, _, _, ?RS, _) -> A.
 %% the agent after a collection at Pc, with St all that the frame still wants
 collected(St, ?ENV, Pc) ->
     State = state(Pc, St, F, flushed(F, L, ?RS), A),
-    ('arc@interp@safepoint':maybe_collect_at_return(State))#state.agent.
+    A1 = ('arc@interp@safepoint':maybe_collect_at_return(State))#state.agent,
+    arc_rt_store_ffi:collected(),
+    A1.
 
 %% whatever is left goes by the general path
 general(Op, Pc, S, #cx{ops = Ops} = X) ->

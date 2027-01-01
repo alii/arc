@@ -399,7 +399,11 @@ pub fn maybe_collect(st: Agent) -> Agent {
     HeldForJob(..) -> end_job(st)
   }
   case is_due(st) {
-    True -> collect_some(st, []) |> forget_gone_code |> forget_dead_units([])
+    True -> {
+      let st = collect_some(st, []) |> forget_gone_code |> forget_dead_units([])
+      rt_store.collected()
+      st
+    }
     False -> st
   }
 }

@@ -409,6 +409,9 @@ set_plain(St, Id, Cell, Cells, ?GLOBALOBJ) when tuple_size(St) =:= ?AGENT_SIZE -
     ?GLOBAL_WRITTEN(setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)));
 set_plain(St, Id, Cell, Cells, ?WATCHEDOBJ) when tuple_size(St) =:= ?AGENT_SIZE ->
     ?WATCHED_WRITTEN(setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)), Id);
+set_plain(St, Id, Cell, Cells, Kind)
+  when ?IS_LISTED_KIND(Kind), tuple_size(St) =:= ?AGENT_SIZE ->
+    ?LISTED_WRITTEN(setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)), Id);
 set_plain(St, Id, Cell, Cells, _) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)).
 
