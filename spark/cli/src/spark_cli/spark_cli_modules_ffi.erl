@@ -66,7 +66,7 @@
 %% goes to the modules loaded next
 -define(NEVER_USED, [erl_parse, erl_lint, erl_eval]).
 
-unload(Module) -> code:delete(Module) andalso code:purge(Module).
+unload(Module) -> code:delete(Module) andalso code:soft_purge(Module).
 
 preload_first() ->
     lists:foreach(fun unload/1, ?NEVER_USED),
