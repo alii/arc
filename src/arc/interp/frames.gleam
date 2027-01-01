@@ -1,4 +1,4 @@
-import arc/internal/tuple_array
+import arc/bytecode/line_table
 import arc/interp/state.{
   type Frame, Direct, Outermost, SavedAllRegs, SavedCont, SavedFrame, SavedRegs,
   SavedThread,
@@ -40,7 +40,7 @@ pub fn name_top(agent: Agent, template: FuncTemplate) -> Agent {
 // catch frames and call_depth up with the calls threaded code made
 pub fn sync(frame: Frame, agent: Agent, pc: Int) -> Agent {
   let depth = frame.depth
-  let line = tuple_array.element(pc, frame.func.lines)
+  let line = line_table.at(pc, frame.func.lines)
   case depth - agent.call_depth {
     0 ->
       case agent.frames {
@@ -66,8 +66,8 @@ pub fn set_top_line(frames: List(FrameInfo), line: Int) -> List(FrameInfo) {
   case frames {
     [FrameInfo(line: l, ..), ..] if l == line -> frames
     [FrameInfo(..) as top, ..rest] -> [FrameInfo(..top, line:), ..rest]
-    [Unlisted(innermost:, line: at, behind:), ..rest] ->
-      pending_frames(rest, running(innermost), at, behind, all_frames)
+    [Unlisted(innermost:, pc:, behind:), ..rest] ->
+      listed(rest, running(innermost), pc, behind, all_frames)
       |> set_top_line(line)
     [] -> [FrameInfo("", stack_source, line)]
   }
@@ -76,8 +76,19 @@ pub fn set_top_line(frames: List(FrameInfo), line: Int) -> List(FrameInfo) {
 @external(erlang, "gleam_stdlib", "identity")
 fn running(frame: types.RunningFrame) -> Frame
 
-// called by name from rt/builtins/error
-pub fn pending_frames(
+// called by name from rt/error_stack
+pub fn listed(
+  below: List(FrameInfo),
+  innermost: Frame,
+  pc: Int,
+  behind: Int,
+  wanted: Int,
+) -> List(FrameInfo) {
+  let line = line_table.at(pc, innermost.func.lines)
+  pending_frames(below, innermost, line, behind, wanted)
+}
+
+fn pending_frames(
   frames: List(FrameInfo),
   frame: Frame,
   line: Int,
@@ -98,7 +109,7 @@ pub fn pending_frames(
       ..pending_frames(
         frames,
         caller,
-        tuple_array.element(pc - 1, caller.func.lines),
+        line_table.at(pc - 1, caller.func.lines),
         behind - 1,
         wanted - 1,
       )

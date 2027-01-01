@@ -1,4 +1,5 @@
 import arc/bytecode/lexical
+import arc/bytecode/line_table
 import arc/bytecode/opcode.{CallMethod, GetLocal, Pop, PushConst, Return}
 import arc/internal/tuple_array
 import arc/rt/builtins/disposable_stack as b_disposable_stack
@@ -85,7 +86,7 @@ fn sync_fallback_template() -> FuncTemplate {
       PushConst(mk_undefined()),
       Return,
     ]),
-    lines: tuple_array.from_list([0, 0, 0, 0, 0, 0]),
+    lines: line_table.from_list([0, 0, 0, 0, 0, 0]),
     functions: tuple_array.from_list([]),
     env_descriptors: [0, 1],
     is_strict: True,

@@ -2297,8 +2297,9 @@ pub type AsyncWaiter {
 
 pub type FrameInfo {
   FrameInfo(name: String, script: String, line: Int)
-  // the interpreter's `behind` innermost frames, which nothing has looked at yet
-  Unlisted(innermost: RunningFrame, line: Int, behind: Int)
+  // the interpreter's `behind` innermost frames, which nothing has looked at
+  // yet. The innermost is at `pc`
+  Unlisted(innermost: RunningFrame, pc: Int, behind: Int)
 }
 
 /// see arc/rt/error_stack

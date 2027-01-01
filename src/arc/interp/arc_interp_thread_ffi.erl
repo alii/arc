@@ -968,8 +968,8 @@ site(N, Pc, #cx{lines = Lines, regs = Regs} = X) ->
         _ -> ?KEEP_ALL_REGS
     end,
     case in_tail_position(Pc, X) of
-        true -> {N, Pc + 1, element(Pc, Lines), Keep + ?KEEP_NOTHING};
-        false -> {N, Pc + 1, element(Pc, Lines), Keep}
+        true -> {N, Pc + 1, arc_line_table_ffi:at(Pc, Lines), Keep + ?KEEP_NOTHING};
+        false -> {N, Pc + 1, arc_line_table_ffi:at(Pc, Lines), Keep}
     end.
 
 in_tail_position(Pc, #cx{ops = Ops, template = Template}) ->
@@ -1580,7 +1580,7 @@ next_by(Plan, Record, St, ?ENV, More, Done, Pc) ->
 %% resumption would have been made from
 resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames} = A, F, Pc,
                  {?HANDLE_TAG, H} = Generator, Sent, Between) ->
-    #frame{func = #func_template{lines = Lines}, depth = Depth, realm = Realm} = F,
+    #frame{depth = Depth, realm = Realm} = F,
     case arc_rt_arena_ffi:get(H, Cells) of
         {s_generator, Status,
          {resume_frame,
@@ -1595,7 +1595,7 @@ resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames} = A
             A1 = A#agent{cells = arc_rt_arena_ffi:set(H, {s_generator, gen_executing, Resume},
                                                       Cells),
                          call_depth = From,
-                         frames = [{unlisted, F, element(Pc, Lines), Depth - Synced} | Frames]},
+                         frames = [{unlisted, F, Pc, Depth - Synced} | Frames]},
             F1 = #frame{func = Template, unit_id = Unit, return_to = outermost,
                         outer_depth = From + 1, depth = From + 1, try_stack = Tries,
                         call_args = Args, eval_env = ?NONE, realm = Realm},

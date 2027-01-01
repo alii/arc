@@ -1,4 +1,4 @@
-import arc/internal/tuple_array
+import arc/bytecode/line_table
 import arc/interp/frames
 import arc/interp/kernel
 import arc/interp/state.{type State, Frame, Outermost, State}
@@ -42,7 +42,7 @@ pub fn unpark_with(
     realm: _,
     unit_id:,
   ) = frame
-  let line = tuple_array.element(pc, template.lines)
+  let line = line_table.at(pc, template.lines)
   // callers push this frame first
   let agent = case agent.frames {
     [FrameInfo(line: l, ..), ..] if l == line -> agent

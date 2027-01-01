@@ -1,4 +1,5 @@
 import arc/bytecode/lexical
+import arc/bytecode/line_table
 import arc/internal/tuple_array
 import arc/interp/safepoint
 import arc/interp/state.{type State, Frame, Outermost, SavedFrame, State}
@@ -50,7 +51,7 @@ fn empty_template() -> FuncTemplate {
     length: 0,
     local_count: 1,
     bytecode: tuple_array.from_list([]),
-    lines: tuple_array.from_list([]),
+    lines: line_table.from_list([]),
     functions: tuple_array.from_list([]),
     env_descriptors: [],
     is_strict: True,

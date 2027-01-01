@@ -120,7 +120,7 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
         _ when ?FEW(Regs) -> ?KEEP_REGS;
         _ -> ?KEEP_ALL_REGS
     end,
-    call(Fn, St, ?ENV, {N, Pc + 1, element(Pc, Lines), Mode}, Args, This).
+    call(Fn, St, ?ENV, {N, Pc + 1, arc_line_table_ffi:at(Pc, Lines), Mode}, Args, This).
 
 %% §10.2.1.2 what the callee gets as this, or miss
 -define(BOUND_THIS(Takes, This),
@@ -371,7 +371,7 @@ call_plain(Fn, St, ?ENV, Site, Args, This, Token) ->
                 Line = ?AT_LINE,
                 Frames1 = case Frames of
                     [#frame_info{line = Line} | _] when Synced =:= Depth -> Frames;
-                    _ -> [{unlisted, F, Line, Depth - Synced} | Frames]
+                    _ -> [{unlisted, F, ?PC1 - 1, Depth - Synced} | Frames]
                 end,
                 A1 = A#agent{call_depth = Depth + 1, frames = Frames1},
                 try Call of
