@@ -2,6 +2,7 @@ import arc/host_hooks.{type HostHooks}
 import arc/rt/arena.{type Arena}
 import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode
+import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
   type ShapeDesc, type UnitOrigin, type UnitText, Agent, BytecodeFn, CompiledFn,
@@ -17,7 +18,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 31
+pub const abi_version = 33
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -73,7 +74,19 @@ fn decode(
 ) -> Result(Parts(Arena(Cell)), DeserializeError)
 
 pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
-  let start = rt_builtins.new_agent(st.store.meta.hooks)
+  apart_from(rt_builtins.new_agent(st.store.meta.hooks), st)
+}
+
+/// with the builtins in it too, so that loading it makes none
+pub fn serialize_with_builtins(st: Agent) -> Result(BitArray, SnapshotError) {
+  apart_from(without_builtins(st.store.meta.hooks), st)
+}
+
+fn without_builtins(hooks: HostHooks) -> Agent {
+  rt_store.new_agent(hooks) |> rt_builtins.seed_ops
+}
+
+fn apart_from(start: Agent, st: Agent) -> Result(BitArray, SnapshotError) {
   let cells =
     list.map(arena.changes(start.next_id, start.cells, st.cells), fn(changed) {
       let #(id, cell) = changed
@@ -181,7 +194,17 @@ pub fn deserialize(
   data: BitArray,
   hooks: HostHooks,
 ) -> Result(Agent, DeserializeError) {
-  let start = rt_builtins.new_agent(hooks)
+  onto(rt_builtins.new_agent(hooks), data)
+}
+
+pub fn deserialize_with_builtins(
+  data: BitArray,
+  hooks: HostHooks,
+) -> Result(Agent, DeserializeError) {
+  onto(without_builtins(hooks), data)
+}
+
+fn onto(start: Agent, data: BitArray) -> Result(Agent, DeserializeError) {
   use restored <- result.map(decode(abi_version, parts(start), data))
   restore(start, restored)
 }
