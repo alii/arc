@@ -259,6 +259,7 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
         async_proto: Some(async_fn.prototype),
         constructor_birth: types.BirthPending(Some(object.prototype)),
       ),
+      regexp_string_iter_proto: iters.regexp_string_iter_proto,
     )
   let st = list.fold(realm_handles(realm), st, rt_store.pin_root)
   let realms = dict.insert(st.store.meta.realms, id, realm)
@@ -324,6 +325,7 @@ fn realm_handles(r: Realm) -> List(Handle) {
       r.async_from_sync_proto,
       r.iterator_helper_proto,
       r.wrap_for_valid_proto,
+      r.regexp_string_iter_proto,
       r.throw_type_error,
       r.global_object,
     ],
@@ -594,8 +596,6 @@ pub fn dispatch_native(
           regexp_symbol.symbol_replace(st, this, args)
         types.RegExpSymbolSearch -> regexp_symbol.symbol_search(st, this, args)
         types.RegExpSymbolSplit -> regexp_symbol.symbol_split(st, this, args)
-        types.RegExpStringIteratorNext ->
-          regexp_symbol.string_iterator_next(st, this)
         _ -> b_regexp.dispatch(st, n, this, args)
       }
     PromiseN(n) -> b_promise.dispatch(st, n, this, args)
@@ -609,6 +609,8 @@ pub fn dispatch_native(
           async_from_sync.unwrap(st, args, done:)
         types.AsyncFromSyncClose(sync_iter:) ->
           async_from_sync.close(st, args, sync_iter)
+        types.RegExpStringIteratorNext ->
+          regexp_symbol.string_iterator_next(st, this)
         _ -> b_iterator.dispatch(st, n, this, args)
       }
     GeneratorN(n) -> generator.dispatch(st, n, this, args)

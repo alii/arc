@@ -287,13 +287,23 @@ pub type DirectEntry {
 // what matching a pattern takes, as the regexp ffi makes it
 pub type RegExpProgram
 
+pub type GroupNames {
+  NoGroupNames
+  // each name once, in order, with the numbers of the groups that have it, and
+  // the shape of an object with those for its keys if it can have one
+  GroupNames(
+    names: List(#(PropertyKey, List(Int))),
+    shape: Option(#(Int, ShapeOffsets)),
+  )
+}
+
 pub type CompiledRegExp {
   // until its first match
   NotCompiled
   CompiledRegExp(
     program: RegExpProgram,
     group_count: Int,
-    names: List(#(String, Int)),
+    names: GroupNames,
     global: Bool,
     sticky: Bool,
     has_indices: Bool,
@@ -632,6 +642,7 @@ pub type IteratorNative {
   MapIteratorNext
   SetIteratorNext
   StringIteratorNext
+  RegExpStringIteratorNext
 }
 
 pub type GeneratorNative {
@@ -822,7 +833,6 @@ pub type RegExpNative {
   RegExpSymbolReplace
   RegExpSymbolSearch
   RegExpSymbolSplit
-  RegExpStringIteratorNext
 }
 
 pub type ArrayBufferNative {
@@ -1629,6 +1639,16 @@ pub type IteratorRecord {
   IteratorRecord(iterator: JsVal, next_method: JsVal)
 }
 
+// how what matchAll gives finds the next match
+pub type MatchAllStep {
+  // from this byte offset. Nobody else has the matcher, so its lastIndex is not
+  // kept up to date
+  MatchFrom(offset: Int)
+  // by calling the matcher's exec
+  MatchByExec(global: Bool)
+  MatchesDone
+}
+
 pub type IteratorHelperKind {
   HelperMap(func: JsVal)
   HelperFilter(func: JsVal)
@@ -1743,6 +1763,7 @@ pub type ObjKind {
   MapIterator(target: Handle, index: Int, kind: MapIterKind)
   SetIterator(target: Handle, index: Int, kind: SetIterKind)
   StringIterator(source: String, index: Int)
+  RegExpStringIterator(matcher: Handle, subject: JsVal, step: MatchAllStep)
   PromiseObj(state: PromiseState, is_handled: Bool)
   GeneratorObj(data: Handle)
   AsyncGeneratorObj(data: Handle)
@@ -2066,6 +2087,7 @@ pub type Realm {
     lexical_globals: PropMap(LexicalGlobal),
     suppressed_error: BuiltinPair,
     shared: RealmShared,
+    regexp_string_iter_proto: Handle,
   )
 }
 
@@ -2145,6 +2167,7 @@ pub fn unset_realm() -> Realm {
       async_proto: option.None,
       constructor_birth: BirthPending(option.None),
     ),
+    regexp_string_iter_proto: h,
   )
 }
 

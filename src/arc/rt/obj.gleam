@@ -1161,6 +1161,23 @@ pub fn literal_shape(
   )
 }
 
+/// a shape for an object with these keys, all different, when they come from data.
+/// None if a shape is no good for them or there are enough
+pub fn shape_for_data(
+  st: Agent,
+  keys: List(PropertyKey),
+) -> #(Option(#(Int, types.ShapeOffsets)), Agent) {
+  let ids = set.from_list(list.map([names.proto, ..keys], key.id))
+  let count = list.length(keys)
+  let fits =
+    count <= limits.max_shape_slots
+    && set.size(ids) == count + 1
+    && st.store.next_shape < limits.shapes_to_spare
+  use <- bool.guard(!fits, #(None, st))
+  let #(shape, offsets, st) = literal_shape(st, keys)
+  #(Some(#(shape, offsets)), st)
+}
+
 // called by name from threaded code
 pub fn literal_step(keys: List(PropertyKey)) -> types.ShapeStep {
   list.fold(keys, <<>>, fn(joined, k) {

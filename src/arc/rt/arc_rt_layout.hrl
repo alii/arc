@@ -65,7 +65,7 @@
 -define(REALM_ID, 53).
 -define(REALM_LEXICAL_GLOBALS, 54).
 -define(REALM_SHARED, 56).
--define(REALM_SIZE, 56).
+-define(REALM_SIZE, 57).
 
 %% RealmShared
 -define(REALMSHARED_OBJECT_PROTO, 2).
@@ -415,6 +415,8 @@
 -define(MAX_PROTO_HOPS, 64).
 %% limits.max_shape_slots
 -define(MAX_SHAPE_SLOTS, 64).
+%% limits.shapes_to_spare
+-define(SHAPES_TO_SPARE, 4096).
 %% dense promotion policy, mirrors rt/elements
 -define(MAX_GAP, 1024).
 -define(MAX_DENSE_INDEX, 10000000).

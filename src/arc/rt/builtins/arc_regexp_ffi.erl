@@ -1,5 +1,5 @@
 -module(arc_regexp_ffi).
--export([compile/2, find/6, find_short/5, is_well_formed/1]).
+-export([compile/2, find/6, find_short/5, run/6, is_well_formed/1]).
 -export([pair_trail/1, has_flag/2, take_hex/1]).
 
 has_flag(<<C, _/binary>>, <<C>>) -> true;

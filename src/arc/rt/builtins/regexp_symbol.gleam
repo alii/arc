@@ -1,10 +1,9 @@
 // §22.2.6 regexp.prototype [symbol.*] methods and the regexp string iterator
 
-import arc/bytecode/key.{Index, named}
+import arc/bytecode/key.{type PropertyKey, Index}
 import arc/bytecode/names
 import arc/internal/bytes
 import arc/rt/async as rt_async
-import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/builtins/realm_ops
 import arc/rt/builtins/regexp.{
@@ -20,11 +19,11 @@ import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type CompiledRegExp, type Handle, type JsVal, CompiledRegExp,
-  KHandle, KNull, KUndef, NotCompiled, Ordinary, RegExpN,
-  RegExpStringIteratorNext, SObject, StringKey, classify, mk_bool,
-  mk_built_string, mk_int, mk_null, mk_object, mk_string, mk_undefined,
-  plain_object,
+  type Agent, type Cell, type CompiledRegExp, type Handle, type JsVal,
+  type MatchAllStep, CompiledRegExp, GroupNames, KHandle, KNull, KUndef,
+  MatchByExec, MatchFrom, MatchesDone, NoGroupNames, NotCompiled,
+  RegExpStringIterator, SObject, StringKey, classify, mk_built_string, mk_int,
+  mk_null, mk_object, mk_string, mk_undefined, plain_object,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -32,6 +31,7 @@ import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 
 pub fn symbol_match(
@@ -84,6 +84,13 @@ fn all_matches(
     [] -> st
   }
   #(hits, subject, st)
+}
+
+fn is_global(compiled: CompiledRegExp) -> Bool {
+  case compiled {
+    CompiledRegExp(global:, ..) -> global
+    NotCompiled -> False
+  }
 }
 
 fn is_sticky(compiled: CompiledRegExp) -> Bool {
@@ -216,6 +223,8 @@ type Replacer {
     with_named: List(substitution.NamedSegment),
     without_named: List(substitution.PlainSegment),
   )
+  // a template in which every `$<name>` is the number of a group
+  NumberedReplacer(segments: List(substitution.PlainSegment))
 }
 
 fn read_replacer(st: Agent, replace_value: JsVal) -> #(Replacer, Agent) {
@@ -255,7 +264,10 @@ pub fn symbol_replace(
       let #(found, s, st) = regexp.run_ready(st, h, compiled, last_index, s)
       case found {
         NoMatch -> #(s, st)
-        Match(..) -> replace_matches(st, compiled, [found], s, replacer)
+        Match(..) -> {
+          let st = update_legacy_statics(st, js_string.text(s), found)
+          replace_matches(st, compiled, [found], s, replacer)
+        }
       }
     }
     None -> {
@@ -291,7 +303,45 @@ fn replace_matches(
       mk_built_string(replace_spans(js_string.text(s), hits, replacement)),
       st,
     )
-    _, _ -> replace_each(st, compiled, hits, s, replacer, 0, "")
+    _, _ -> {
+      let replacer = with_names_numbered(compiled, replacer)
+      replace_each(st, compiled, hits, s, replacer, 0, "")
+    }
+  }
+}
+
+// a template can do without the `groups` object, unless two groups have a name
+// in it and only the match says which of them it stands for
+fn with_names_numbered(
+  compiled: CompiledRegExp,
+  replacer: Replacer,
+) -> Replacer {
+  case replacer, compiled {
+    TemplateReplacer(without_named:, ..),
+      CompiledRegExp(names: NoGroupNames, ..)
+    -> NumberedReplacer(without_named)
+    TemplateReplacer(with_named:, ..),
+      CompiledRegExp(names: GroupNames(names:, ..), ..)
+    ->
+      list.try_map(with_named, numbered(_, names))
+      |> result.map(NumberedReplacer)
+      |> result.unwrap(replacer)
+    _, _ -> replacer
+  }
+}
+
+fn numbered(
+  segment: substitution.NamedSegment,
+  names: List(#(PropertyKey, List(Int))),
+) -> Result(substitution.PlainSegment, Nil) {
+  case segment {
+    substitution.Plain(segment) -> Ok(segment)
+    substitution.NamedGroupSegment(name) ->
+      case list.key_find(names, key.named(name)) {
+        Ok([group]) -> Ok(substitution.CaptureSegment(group))
+        Ok(_) -> Error(Nil)
+        Error(Nil) -> Ok(substitution.LiteralSegment(""))
+      }
   }
 }
 
@@ -316,7 +366,10 @@ fn replace_each(
     )
     [Match(whole: #(start, size), groups:), ..rest] -> {
       let captures = regexp.captures(s, groups)
-      let #(named_captures, st) = groups_object(st, compiled, captures)
+      let #(named_captures, st) = case replacer {
+        NumberedReplacer(_) -> #(mk_undefined(), st)
+        _ -> groups_object(st, compiled, captures)
+      }
       let #(replacement, st) =
         compute_replacement(
           st,
@@ -454,26 +507,41 @@ fn compute_replacement(
         KNull -> null_groups(st)
         _ -> #(text, st)
       }
+    NumberedReplacer(segments) ->
+      segments
+      |> substitution.expand_plain_parts(match_context(
+        matched,
+        s,
+        position,
+        captures,
+      ))
+      |> finish_replacement(st, _)
     TemplateReplacer(with_named, without_named) -> {
-      let ctx =
-        substitution.MatchContext(
-          matched: js_string.text(matched),
-          before: fn() { js_string.text(js_string.substring(s, 0, position)) },
-          after: fn() { text_from(s, position + js_string.length(matched)) },
-          capture: fn(idx) { capture_or_empty(captures, idx) },
-          capture_count: list.length(captures),
-        )
+      let ctx = match_context(matched, s, position, captures)
       case classify(named_captures) {
         KUndef ->
-          finish_replacement(
-            st,
-            list.reverse(substitution.expand_plain_parts(without_named, ctx)),
-          )
+          substitution.expand_plain_parts(without_named, ctx)
+          |> finish_replacement(st, _)
         KNull -> null_groups(st)
         _ -> expand_segments(st, with_named, ctx, named_captures, [])
       }
     }
   }
+}
+
+fn match_context(
+  matched: JsVal,
+  s: JsVal,
+  position: Int,
+  captures: List(JsVal),
+) -> substitution.MatchContext {
+  substitution.MatchContext(
+    matched: js_string.text(matched),
+    before: fn() { js_string.text(js_string.substring(s, 0, position)) },
+    after: fn() { text_from(s, position + js_string.length(matched)) },
+    capture: fn(idx) { capture_or_empty(captures, idx) },
+    capture_count: list.length(captures),
+  )
 }
 
 fn null_groups(st: Agent) -> a {
@@ -488,7 +556,7 @@ fn expand_segments(
   acc: List(String),
 ) -> #(String, Agent) {
   case segments {
-    [] -> finish_replacement(st, acc)
+    [] -> finish_replacement(st, list.reverse(acc))
     [segment, ..rest] ->
       case substitution.expand(segment, ctx) {
         substitution.Text(text) ->
@@ -507,8 +575,7 @@ fn expand_segments(
   }
 }
 
-fn finish_replacement(st: Agent, rev_parts: List(String)) -> #(String, Agent) {
-  let parts = list.reverse(rev_parts)
+fn finish_replacement(st: Agent, parts: List(String)) -> #(String, Agent) {
   let total = list.fold(parts, 0, fn(sum, p) { sum + string.byte_size(p) })
   case total > limits.max_string_bytes {
     True -> rt_val.throw_range_error(st, "Invalid string length")
@@ -539,15 +606,11 @@ pub fn symbol_split(
   let h = require_object(st, this, "[Symbol.split]")
   let #(s, st) = rt_val.to_js_string(st, helpers.first_arg_or_undefined(args))
   let limit_arg = helpers.arg_at(args, 1)
-  let regexp_ctor = st.realm.regexp.constructor
-  let #(c, st) = species_constructor(st, mk_object(h), regexp_ctor)
-  let unwatched =
-    is_handle(c, regexp_ctor)
-    && !rt_val.is_object(limit_arg)
-    && regexp.inherits_plain_match(st)
-  let #(plain, st) = case unwatched {
-    True -> plain_matcher(st, h)
-    False -> #(None, st)
+  let #(c, st) =
+    species_constructor(st, mk_object(h), st.realm.regexp.constructor)
+  let #(plain, st) = case rt_val.is_object(limit_arg) {
+    True -> #(None, st)
+    False -> plain_to_copy(st, h, c)
   }
   case plain {
     // nobody could tell the splitter the spec makes from this regexp
@@ -755,64 +818,65 @@ pub fn symbol_match_all(
 ) -> #(JsVal, Agent) {
   let h = require_object(st, this, "[Symbol.matchAll]")
   let #(s, st) = rt_val.to_js_string(st, helpers.first_arg_or_undefined(args))
-  let realm = st.realm
-  let #(c, st) = species_constructor(st, mk_object(h), realm.regexp.constructor)
-  let #(flags, st) = read_flags(st, this)
-  let #(m_h, st) = rt_call.construct(st, c, [this, mk_string(flags)], c)
+  let #(c, st) =
+    species_constructor(st, mk_object(h), st.realm.regexp.constructor)
+  let #(plain, st) = plain_to_copy(st, h, c)
+  let #(matcher, global, st) = case plain {
+    Some(compiled) -> {
+      let #(matcher, st) = regexp.copy(st, h)
+      #(matcher, is_global(compiled), st)
+    }
+    None -> {
+      let #(flags, st) = read_flags(st, this)
+      let #(matcher, st) = rt_call.construct(st, c, [this, mk_string(flags)], c)
+      #(matcher, has_flag(flags, "g"), st)
+    }
+  }
   let #(li_v, st) = rt_val.get_named(st, this, names.last_index, None)
   let #(last_index, st) = rt_val.to_length(st, li_v)
-  let st = set_last_index(st, m_h, mk_int(last_index))
-  let global = has_flag(flags, "g")
-  create_regexp_string_iterator(st, m_h, s, global)
-}
-
-// state lives in own props on an ordinary object
-fn create_regexp_string_iterator(
-  st: Agent,
-  matcher: Handle,
-  s: JsVal,
-  global global: Bool,
-) -> #(JsVal, Agent) {
-  let realm = st.realm
-  let #(next_h, st) =
-    rt_call.native_new(
-      st,
-      Some(realm.function.prototype),
-      RegExpN(RegExpStringIteratorNext),
-      "next",
-      0,
-      constructible: False,
-    )
-  let #(next_prop, st) = rt_store.builtin_property(st, mk_object(next_h))
-  let #(matcher_prop, st) = rt_store.frozen_property(st, mk_object(matcher))
-  let #(string_prop, st) = rt_store.frozen_property(st, s)
-  let #(global_prop, st) = rt_store.frozen_property(st, mk_bool(global))
-  let #(done_prop, st) = rt_store.plain_property(st, mk_bool(False))
+  let #(step, st) = case plain {
+    Some(_) if global ->
+      case last_index <= js_string.length(s) {
+        True -> #(MatchFrom(js_string.byte_offset(s, last_index)), st)
+        False -> by_exec(st, matcher, last_index, global)
+      }
+    _ -> by_exec(st, matcher, last_index, global)
+  }
   let #(iter_h, st) =
     rt_store.cell_new(
       st,
       plain_object(
-        Ordinary,
-        Some(realm.iterator_proto),
-        common.named_props([
-          #("next", next_prop),
-          #(iter_matcher_key, matcher_prop),
-          #(iter_subject_key, string_prop),
-          #(iter_global_key, global_prop),
-          #(iter_done_key, done_prop),
-        ]),
+        RegExpStringIterator(matcher:, subject: s, step:),
+        Some(st.realm.regexp_string_iter_proto),
+        prop_map.new(),
       ),
     )
   #(mk_object(iter_h), st)
 }
 
-const iter_matcher_key = "[[IteratingRegExp]]"
+/// `plain_matcher`, for a method that the spec has work on a copy made by the
+/// constructor `c`. None if anybody could tell that there is no copy
+fn plain_to_copy(
+  st: Agent,
+  h: Handle,
+  c: JsVal,
+) -> #(Option(CompiledRegExp), Agent) {
+  let unwatched =
+    is_handle(c, st.realm.regexp.constructor) && regexp.inherits_plain_match(st)
+  case unwatched {
+    True -> plain_matcher(st, h)
+    False -> #(None, st)
+  }
+}
 
-const iter_subject_key = "[[IteratedString]]"
-
-const iter_global_key = "[[Global]]"
-
-const iter_done_key = "[[Done]]"
+fn by_exec(
+  st: Agent,
+  matcher: Handle,
+  last_index: Int,
+  global: Bool,
+) -> #(MatchAllStep, Agent) {
+  #(MatchByExec(global:), set_last_index(st, matcher, mk_int(last_index)))
+}
 
 pub fn string_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   let h = case classify(this) {
@@ -823,99 +887,108 @@ pub fn string_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
         "next method called on incompatible receiver: not an Object",
       )
   }
-  let RegExpIterState(matcher:, subject: s, global:, done:) = case
-    read_iter_state(st, h)
-  {
-    Some(state) -> state
-    None ->
+  let cell = rt_store.cell_get(st, h)
+  case unwatched_step(st, h, cell), cell {
+    Some(#(Some(found), st)), _ -> iter_result(st, found, done: False)
+    Some(#(None, st)), _ -> iter_result(st, mk_undefined(), done: True)
+    None, SObject(kind: RegExpStringIterator(matcher:, subject:, step:), ..) -> {
+      let #(global, st) = case step {
+        MatchFrom(offset) -> {
+          // an empty match at the end leaves it one past that
+          let last_index = case
+            offset > string.byte_size(js_string.text(subject))
+          {
+            True -> js_string.length(subject) + 1
+            False -> js_string.index_at(subject, offset)
+          }
+          let #(step, st) = by_exec(st, matcher, last_index, True)
+          #(True, set_step(st, h, step))
+        }
+        MatchByExec(global:) -> #(global, st)
+        MatchesDone -> #(False, st)
+      }
+      step_by_exec(st, h, matcher, subject, global)
+    }
+    None, _ ->
       rt_val.throw_type_error(
         st,
         "next method called on incompatible receiver: not a RegExp String Iterator",
       )
   }
-  case done {
-    True -> iter_result(st, mk_undefined(), done: True)
-    False -> {
-      let #(match, st) = regexp.exec_abstract(st, mk_object(matcher), s)
-      case classify(match) {
-        KNull -> {
-          let st = mark_iter_done(st, h)
-          iter_result(st, mk_undefined(), done: True)
-        }
-        _ ->
-          case global {
-            False -> {
-              let st = mark_iter_done(st, h)
-              iter_result(st, match, done: False)
-            }
-            True -> {
-              let #(m_v, st) = rt_obj.get_prop(st, match, StringKey(Index(0)))
-              let #(match_text, st) = rt_val.to_js_string(st, m_v)
-              let st = advance_if_empty(st, matcher, match_text)
-              iter_result(st, match, done: False)
-            }
-          }
-      }
+}
+
+fn step_by_exec(
+  st: Agent,
+  h: Handle,
+  matcher: Handle,
+  subject: JsVal,
+  global: Bool,
+) -> #(JsVal, Agent) {
+  let #(found, st) = regexp.exec_abstract(st, mk_object(matcher), subject)
+  case classify(found), global {
+    KNull, _ ->
+      set_step(st, h, MatchesDone)
+      |> iter_result(mk_undefined(), done: True)
+    _, False -> set_step(st, h, MatchesDone) |> iter_result(found, done: False)
+    _, True -> {
+      let #(m_v, st) = rt_obj.get_prop(st, found, StringKey(Index(0)))
+      let #(match_text, st) = rt_val.to_js_string(st, m_v)
+      let st = advance_if_empty(st, matcher, match_text)
+      iter_result(st, found, done: False)
     }
   }
 }
 
-type RegExpIterState {
-  RegExpIterState(matcher: Handle, subject: JsVal, global: Bool, done: Bool)
+fn set_step(st: Agent, h: Handle, step: MatchAllStep) -> Agent {
+  use cell <- rt_store.cell_update(st, h)
+  case cell {
+    SObject(kind: RegExpStringIterator(matcher:, subject:, ..), ..) ->
+      SObject(..cell, kind: RegExpStringIterator(matcher:, subject:, step:))
+    _ -> cell
+  }
 }
 
-fn read_iter_state(st: Agent, h: Handle) -> Option(RegExpIterState) {
-  case rt_store.cell_get(st, h) {
-    SObject(props:, ..) -> {
-      use m <- option.then(case prop_map.get(props, named(iter_matcher_key)) {
-        Ok(types.DataProperty(value:, ..)) ->
-          case classify(value) {
-            KHandle(mh) -> Some(mh)
-            _ -> None
+/// the next match of a matchAll iterator, or a None in the Some when there are
+/// no more. None if finding it could run somebody's code. Called by name from
+/// iter_protocol, which this module depends on
+pub fn unwatched_step(
+  st: Agent,
+  h: Handle,
+  cell: Cell,
+) -> Option(#(Option(JsVal), Agent)) {
+  case cell {
+    SObject(kind: RegExpStringIterator(step: MatchesDone, ..), ..) ->
+      Some(#(None, st))
+    SObject(
+      kind: RegExpStringIterator(matcher:, subject:, step: MatchFrom(offset)),
+      ..,
+    ) ->
+      case regexp.proto_pristine(st) {
+        #(False, _) -> None
+        #(True, st) -> {
+          let #(compiled, st) = regexp.matcher(st, matcher)
+          let #(found, subject, st) =
+            regexp.run_once(st, compiled, subject, offset, is_sticky(compiled))
+          let step = case found {
+            NoMatch -> MatchesDone
+            Match(whole: #(start, 0), ..) ->
+              MatchFrom(bytes.next_char_boundary(js_string.text(subject), start))
+            Match(whole: #(start, size), ..) -> MatchFrom(start + size)
           }
-        _ -> None
-      })
-      use s <- option.then(case prop_map.get(props, named(iter_subject_key)) {
-        Ok(types.DataProperty(value:, ..)) ->
-          case js_string.is_str(value) {
-            True -> Some(value)
-            False -> None
+          let kind = RegExpStringIterator(matcher:, subject:, step:)
+          let st = rt_store.cell_set(st, h, SObject(..cell, kind:))
+          case found {
+            NoMatch -> Some(#(None, st))
+            Match(whole:, groups:) -> {
+              let #(result, st) =
+                regexp.build_exec_result(st, compiled, subject, whole, groups)
+              Some(#(Some(result), st))
+            }
           }
-        _ -> None
-      })
-      use g <- option.then(case prop_map.get(props, named(iter_global_key)) {
-        Ok(types.DataProperty(value:, ..)) -> Some(rt_val.to_boolean(value))
-        _ -> None
-      })
-      use d <- option.map(case prop_map.get(props, named(iter_done_key)) {
-        Ok(types.DataProperty(value:, ..)) -> Some(rt_val.to_boolean(value))
-        _ -> None
-      })
-      RegExpIterState(matcher: m, subject: s, global: g, done: d)
-    }
+        }
+      }
     _ -> None
   }
-}
-
-fn mark_iter_done(st: Agent, h: Handle) -> Agent {
-  rt_store.cell_update(st, h, fn(cell) {
-    case cell {
-      SObject(props:, ..) ->
-        case prop_map.get(props, named(iter_done_key)) {
-          Ok(types.DataProperty(seq:, ..)) ->
-            SObject(
-              ..cell,
-              props: prop_map.insert(
-                props,
-                named(iter_done_key),
-                types.plain_property(mk_bool(True), seq),
-              ),
-            )
-          _ -> cell
-        }
-      _ -> cell
-    }
-  })
 }
 
 fn iter_result(st: Agent, v: JsVal, done done: Bool) -> #(JsVal, Agent) {

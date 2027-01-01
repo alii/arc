@@ -38,6 +38,12 @@ pub fn record_in_each_text_test() {
   assert words_each("JSON.parse(" <> text <> ", (k, v) => v)") <= written + 6
 }
 
+pub fn match_array_test() {
+  // three strings and three numbers fewer than these take
+  let array = words_each("['ab', 'a', 'b']")
+  assert words_each("/(a)(b)/.exec('xaby')") <= array + 40
+}
+
 pub fn keys_made_up_by_a_text_test() {
   let assert Ok(#(Returned(value), eng)) =
     engine.eval(

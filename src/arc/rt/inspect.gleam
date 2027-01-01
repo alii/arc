@@ -21,9 +21,9 @@ import arc/rt/types.{
   FinalizationRegistryObj, GeneratorObj, HostObj, IntlObj, IteratorHelperObj,
   KBig, KBool, KHandle, KNull, KNum, KStr, KSym, KTdz, KUndef, MapIterator,
   MapObj, ModuleNamespace, NativeFn, NumberObj, Ordinary, PromiseObj, ProxyObj,
-  RawJsonObj, RegExpObj, SObject, SetIterator, SetObj, Shared, StringIterator,
-  StringObj, SymbolObj, TemporalObj, TypedArrayObj, WeakMapObj, WeakSetObj,
-  WrapForValidIteratorObj, classify,
+  RawJsonObj, RegExpObj, RegExpStringIterator, SObject, SetIterator, SetObj,
+  Shared, StringIterator, StringObj, SymbolObj, TemporalObj, TypedArrayObj,
+  WeakMapObj, WeakSetObj, WrapForValidIteratorObj, classify,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -128,6 +128,7 @@ fn inspect_object(
         WeakSetObj(_) -> "WeakSet {}"
         ArrayIterator(..) -> "Object [Array Iterator] {}"
         StringIterator(..) -> "Object [String Iterator] {}"
+        RegExpStringIterator(..) -> "Object [RegExp String Iterator] {}"
         SetIterator(..) -> "Object [Set Iterator] {}"
         MapIterator(..) -> "Object [Map Iterator] {}"
         AsyncFromSyncIterator(..) -> "Object [Async-from-Sync Iterator] {}"

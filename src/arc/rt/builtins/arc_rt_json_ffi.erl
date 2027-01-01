@@ -552,8 +552,6 @@ array_cell(St, Items) ->
     {?SOBJECT_TAG, {?ARRAYOBJ_TAG, length(Items)},
      ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)), #{}, [], Els, true}.
 
--define(SHAPES_TO_SPARE, 4096).
-
 %% the cell for an object of entries that were read some other way
 parsed_object(St, Entries) -> parsed_object(Entries, St, [], []).
 
