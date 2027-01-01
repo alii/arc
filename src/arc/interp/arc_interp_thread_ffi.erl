@@ -1194,11 +1194,11 @@ op({make_closure, Ix}, Pc, S, #cx{template = Parent} = X) ->
                 ?GO(N, Fn, St, A1)
             end)
     end;
-op({make_lazy_closure, Ix, Start, Slots, Record}, Pc, S, X) ->
+op({make_lazy_closure, Ix, Record}, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, begin
         {Fn, A1} = 'arc@interp@lazy':make_closure(A, F#frame.func, F#frame.unit_id, L, Ix,
-                                                  Start, Slots, Record),
+                                                  Record),
         ?GO(N, Fn, St, A1)
     end);
 op({gosub, To}, Pc, S, X) ->

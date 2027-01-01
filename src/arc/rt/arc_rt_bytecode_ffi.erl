@@ -79,7 +79,7 @@ ops([{new_object_shaped = Tag, Ks, N} = Op | Ops], Seen, Done) ->
     end;
 ops([{keep_unit_text, _, _} = Op | Ops], Seen, Done) -> ops(Ops, Seen, [Op | Done]);
 %% each is its function's own
-ops([{make_lazy_closure, _, _, _, _} = Op | Ops], Seen, Done) -> ops(Ops, Seen, [Op | Done]);
+ops([{make_lazy_closure, _, _} = Op | Ops], Seen, Done) -> ops(Ops, Seen, [Op | Done]);
 ops([Op | Ops], Seen, Done) ->
     {Op1, Seen1} = parts(2, Op, Seen),
     ops(Ops, Seen1, [Op1 | Done]);

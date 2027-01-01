@@ -2074,7 +2074,7 @@ fn add_child(e: Emitter, child: FunctionCode) -> #(Int, Emitter) {
 // the op that makes a closure of a function that waits. Its stub is shared with
 // those before it that are alike
 fn add_waiting(e: Emitter, stub: Stub, closure: LazyClosure) {
-  let LazyClosure(start:, slots:, record:) = closure
+  let LazyClosure(slots:, record:) = closure
   let lent = [slots, ..e.made.lent]
   let #(stub_index, made) = case dict.get(e.made.stub_indices, stub) {
     Ok(index) -> #(index, Made(..e.made, lent:))
@@ -2091,10 +2091,7 @@ fn add_waiting(e: Emitter, stub: Stub, closure: LazyClosure) {
       #(index, made)
     }
   }
-  #(
-    opcode.MakeLazyClosure(stub_index:, start:, slots:, record:),
-    Emitter(..e, made:),
-  )
+  #(opcode.MakeLazyClosure(stub_index:, record:), Emitter(..e, made:))
 }
 
 fn arguments_in_arrow(e: Emitter) -> Emitter {
@@ -2755,9 +2752,8 @@ fn waiting_code_kind(
 }
 
 type LazyClosure {
-  // where the function's text starts, the parent's slots for what it captures,
-  // and its packed LazyFunction
-  LazyClosure(start: Int, slots: List(Int), record: BitArray)
+  // the parent's slots for what it captures, and its packed LazyFunction
+  LazyClosure(slots: List(Int), record: BitArray)
 }
 
 // what a closure of a function is made from while the function waits for its
@@ -2795,7 +2791,7 @@ fn lazy_closure(
       },
       code_kind: waiting_code_kind(parent, shape),
     ))
-  LazyClosure(start: source.start, slots: parent_slots, record:)
+  LazyClosure(slots: parent_slots, record:)
 }
 
 fn compile_function_now(

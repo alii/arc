@@ -40,20 +40,18 @@ fn renest(env: EnvTuple, nested: Int) -> EnvTuple
 @external(erlang, "erlang", "element")
 fn record_at(position: Int, locals: TupleArray(JsVal)) -> BitArray
 
-/// makes a closure of an uncompiled function, whose text starts at `start`,
-/// from the stub its kind shares. It captures the parent's values at `slots`
-/// and then the function's record. Once any closure of the function has been
-/// called, later ones are ordinary closures of the real code
+/// makes a closure of an uncompiled function from the stub its kind shares,
+/// with the function's record as its last capture. Once any closure of the
+/// function has been called, later ones are ordinary closures of the real code
 pub fn make_closure(
   agent: Agent,
   parent: FuncTemplate,
   unit_id: Int,
   locals: TupleArray(JsVal),
   stub_index: Int,
-  start: Int,
-  slots: List(Int),
   record: BitArray,
 ) -> #(Handle, Agent) {
+  let #(start, slots) = lazy.creation(record)
   let slots = bytecode.capture_slots(parent, slots)
   case dict.get(agent.store.meta.lazy_code, #(unit_id, start)) {
     Ok(template) ->

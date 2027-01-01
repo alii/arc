@@ -37,8 +37,8 @@ pub type LazyFunction {
   )
 }
 
-/// packs the record each closure of a lazy function carries. The text's start
-/// goes first, and not packed, because most first calls read only that
+/// packs the record each closure of a lazy function carries. What making a
+/// closure reads goes first
 pub fn pack(function: LazyFunction) -> BitArray {
   let LazyFunction(
     source: FnSource(start:, end:, line:, form:, strict:, in_class:),
@@ -85,19 +85,20 @@ pub fn pack(function: LazyFunction) -> BitArray {
       }
   }
   let numbers = [
-    end - start,
-    line,
-    flag(strict, 1) + flag(in_class, 512) + form_bits,
-    code_kind_number(code_kind),
-    lexical,
-    arity,
-    length,
-    // none is 0
-    option.map(name, string.byte_size)
-      |> option.map(int.add(_, 1))
-      |> option.unwrap(0),
     list.length(parent_slots),
-    ..parent_slots
+    ..list.append(parent_slots, [
+      end - start,
+      line,
+      flag(strict, 1) + flag(in_class, 512) + form_bits,
+      code_kind_number(code_kind),
+      lexical,
+      arity,
+      length,
+      // none is 0
+      option.map(name, string.byte_size)
+        |> option.map(int.add(_, 1))
+        |> option.unwrap(0),
+    ])
   ]
   let record = list.fold(numbers, <<start:32>>, put)
   let name = option.unwrap(name, "")
@@ -113,24 +114,48 @@ pub fn start(record: BitArray) -> Result(Int, Nil) {
   }
 }
 
+/// also reads the parent's slots for what a closure captures
+pub fn creation(record: BitArray) -> #(Int, List(Int)) {
+  let assert <<start:32, packed:bits>> = record
+    as "lazy: a function's record does not read back"
+  #(start, counted_slots(packed, 0, 1))
+}
+
+// like take, which also gives what comes after
+fn counted_slots(packed: BitArray, low: Int, unit: Int) -> List(Int) {
+  case packed {
+    <<byte, rest:bits>> if byte < 128 -> slots(rest, low + byte * unit, 0, 1)
+    <<byte, rest:bits>> ->
+      counted_slots(rest, low + { byte - 128 } * unit, unit * 128)
+    _ -> panic as "lazy: a record ends before its slots"
+  }
+}
+
+fn slots(packed: BitArray, count: Int, low: Int, unit: Int) -> List(Int) {
+  case packed {
+    // matching on packed first keeps it one match all the way
+    <<_:bits>> if count == 0 -> []
+    <<byte, rest:bits>> if byte < 128 -> [
+      low + byte * unit,
+      ..slots(rest, count - 1, 0, 1)
+    ]
+    <<byte, rest:bits>> ->
+      slots(rest, count, low + { byte - 128 } * unit, unit * 128)
+    _ -> panic as "lazy: a record ends before its slots"
+  }
+}
+
 pub fn unpack(record: BitArray) -> Result(LazyFunction, Nil) {
   use #(start, rest) <- result.try(case record {
     <<start:32, rest:bits>> -> Ok(#(start, rest))
     _ -> Error(Nil)
   })
-  use #(numbers, rest) <- result.try(take(rest, 9, 0, 1, []))
-  let assert [
-    size,
-    line,
-    flags,
-    code_kind,
-    lexical,
-    arity,
-    length,
-    name_size,
-    slot_count,
-  ] = numbers
+  use #(slot_counts, rest) <- result.try(take(rest, 1, 0, 1, []))
+  let slot_count = int.sum(slot_counts)
   use #(parent_slots, rest) <- result.try(take(rest, slot_count, 0, 1, []))
+  use #(numbers, rest) <- result.try(take(rest, 8, 0, 1, []))
+  let assert [size, line, flags, code_kind, lexical, arity, length, name_size] =
+    numbers
   use #(name, free) <- result.map(case name_size, rest {
     0, _ -> Ok(#(None, rest))
     _, _ -> {
