@@ -617,7 +617,7 @@ type Frame {
     is_strict: Bool,
     // names that are boxed whatever uses them
     forced: Set(NameId),
-    // each name has a slot for itself, so that a direct eval finds it
+    // no two blocks share a slot
     fixed_slots: Bool,
     lexical: LexicalFrame,
   )
@@ -650,10 +650,9 @@ type Laid {
     opts: AnalyzeOpts,
     facts: Dict(ScopeId, Facts),
     // about the function we are in: how many slots it has, the functions right
-    // inside it, newest first, and the names it declares, newest first
+    // inside it, newest first
     local_count: Int,
     inside: List(ScopeId),
-    declares: List(#(NameId, Int)),
     // what is finished
     scopes: List(#(ScopeId, Scope)),
     functions: List(#(ScopeId, FunctionInfo)),
@@ -703,14 +702,17 @@ pub fn lay_out(settled: Settled, opts: AnalyzeOpts) -> ScopeTree {
         forced_names(opts, root_facts),
         fn(forced, name) { set.insert(forced, name_id.of(name)) },
       ),
-      fixed_slots: !opts.share_sibling_slots || root_facts.own_eval,
+      fixed_slots: !opts.share_sibling_slots,
       lexical:,
     )
-  // seeds win, except names a strict direct eval declares itself
-  let strict_eval = opts.strict && raw.kind == Script
+  // the vars of a sloppy direct eval are those of its caller, when it has them
+  let shares_vars = raw.kind != Script || !opts.strict
   let is_local = fn(name, kind) {
     root_binding_is_local(raw.kind, opts, kind)
-    && { strict_eval || !dict.has_key(seeds, name) }
+    && case raw.kind, kind {
+      Script, LetBinding | Script, ConstBinding -> True
+      _, _ -> !shares_vars || !dict.has_key(seeds, name)
+    }
   }
   let laid =
     Laid(
@@ -722,7 +724,6 @@ pub fn lay_out(settled: Settled, opts: AnalyzeOpts) -> ScopeTree {
         False -> 0
       },
       inside: [],
-      declares: [],
       scopes: [],
       functions: [],
     )
@@ -749,13 +750,6 @@ pub fn lay_out(settled: Settled, opts: AnalyzeOpts) -> ScopeTree {
       lexical_boxed: lexical.boxed,
       captures: [],
       lexical_captures: lexical.captures,
-      slot_by_name: {
-        use by_name, name, slot <- dict.fold(
-          opts.parent_names,
-          slots_by_name(laid),
-        )
-        dict.insert(by_name, name, slot)
-      },
       fallthrough: opts.fallthrough,
       contains_direct_eval: root_facts.own_eval,
       eval_in_subtree: root_facts.eval_inside,
@@ -791,12 +785,6 @@ fn forced_names(opts: AnalyzeOpts, facts: Facts) -> Set(NameId) {
     True -> set.from_list(facts.guarded)
     False -> set.new()
   }
-}
-
-// a name that two of its scopes declare goes to the first
-fn slots_by_name(laid: Laid) -> Dict(String, Int) {
-  use by_name, #(name, slot) <- list.fold(laid.declares, dict.new())
-  dict.insert(by_name, name_id.text(name), slot)
 }
 
 // non-arrow functions and a plain script root own all four slots
@@ -908,7 +896,6 @@ fn lay_out_function(
           lexical_boxed: lexical.boxed,
           captures:,
           lexical_captures: lexical.captures,
-          slot_by_name: dict.new(),
           fallthrough: ToGlobal,
           contains_direct_eval: False,
           eval_in_subtree: False,
@@ -932,16 +919,8 @@ fn lay_out_function(
 fn seed_of(held: Binding) -> scope.CaptureSeed {
   CaptureSeed(
     boxed: held.boxed,
-    declared_kind: captured_kind(held.declared_kind),
+    declared_kind: scope.captured_kind(held.declared_kind),
   )
-}
-
-// a captured const stays const, and a let stays in its dead zone
-fn captured_kind(declared_kind: BindingKind) -> BindingKind {
-  case declared_kind {
-    ConstBinding | FnNameBinding | LetBinding -> declared_kind
-    VarBinding | ParamBinding | CaptureBinding -> CaptureBinding
-  }
 }
 
 fn lay_out_whole(
@@ -984,7 +963,7 @@ fn lay_out_whole(
       facts:,
       is_strict:,
       forced: forced_names(laid.opts, facts),
-      fixed_slots: !laid.opts.share_sibling_slots || facts.own_eval,
+      fixed_slots: !laid.opts.share_sibling_slots,
       lexical:,
     )
   let inner =
@@ -997,7 +976,6 @@ fn lay_out_whole(
             False -> dict.size(lexical.captures)
           },
         inside: [],
-        declares: [],
       ),
       frame,
       node,
@@ -1015,22 +993,6 @@ fn lay_out_whole(
       lexical_boxed: lexical.boxed,
       captures: list.map(captured, fn(capture) { capture.0 }),
       lexical_captures: lexical.captures,
-      slot_by_name: case facts.eval_inside {
-        False -> dict.new()
-        True -> {
-          // an own name shadows a capture, and the body of a function with
-          // non-simple parameters counts as the top of it
-          let shadowed = own_names(node, facts.annexb.declared)
-          use by_name, #(NameCapture(name:, ..), binding) <- list.fold(
-            captured,
-            slots_by_name(inner),
-          )
-          case set.contains(shadowed, name) {
-            True -> by_name
-            False -> dict.insert(by_name, name_id.text(name), binding.slot)
-          }
-        }
-      },
       fallthrough: case facts.eval_inside && !is_strict {
         True -> ToEvalEnv
         False -> ToGlobal
@@ -1046,25 +1008,8 @@ fn lay_out_whole(
     ..inner,
     local_count: laid.local_count,
     inside: [raw.id, ..laid.inside],
-    declares: laid.declares,
     functions: [#(raw.id, info), ..inner.functions],
   )
-}
-
-// what a function declares at its top, its Annex B vars included, and at the
-// top of its body when that is a scope of its own
-fn own_names(top: Node, twins: List(#(NameId, RawBinding))) -> Set(NameId) {
-  let assert Node(scope:, children:, ..) = top
-  let names =
-    list.fold(twins, set.from_list(scope.declared), fn(names, twin) {
-      set.insert(names, twin.0)
-    })
-  use names, child <- list.fold(children, names)
-  case child {
-    Node(scope:, function: None, ..) if scope.is_var_boundary ->
-      list.fold(scope.declared, names, set.insert)
-    _ -> names
-  }
 }
 
 // lays out the scope at the top of a function and everything inside it
@@ -1101,7 +1046,7 @@ fn lay_out_top(
     list.index_map(list.reverse(twins), fn(twin, i) {
       declaration(frame, twin.0, twin.1, VarBinding, used + i)
     })
-  let laid = Laid(..note_declares(laid, frame, declares), local_count: after)
+  let laid = Laid(..laid, local_count: after)
   let declares = list.append(declares, twins)
   let laid =
     lay_out_scope(
@@ -1118,25 +1063,7 @@ fn lay_out_top(
         top: after,
       ),
     )
-    |> note_declares(frame, twins)
   Laid(..laid, local_count: laid.local_count + list.length(twins))
-}
-
-// only a direct eval and a module's linker find variables by name
-fn note_declares(
-  laid: Laid,
-  frame: Frame,
-  declares: List(Declaration),
-) -> Laid {
-  use <- bool.guard(
-    !frame.facts.eval_inside && frame.fn_id != root_scope_id,
-    laid,
-  )
-  let declares =
-    list.fold(declares, laid.declares, fn(noted, declaration) {
-      [#(declaration.name, declaration.binding.slot), ..noted]
-    })
-  Laid(..laid, declares:)
 }
 
 fn see(
@@ -1288,7 +1215,6 @@ fn lay_out_scope(
         place(frame, block, from, [], list.reverse(block.declared), fn(_, _) {
           True
         })
-      let laid = note_declares(laid, frame, declares)
       lay_out_scope(
         Laid(..laid, local_count: int.max(laid.local_count, top)),
         frame,

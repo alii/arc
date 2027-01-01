@@ -1687,6 +1687,21 @@ pub fn function_expression_named_name_test() -> Nil {
   assert_normal("var f = function bar() {}; f.name", KStr("bar"))
 }
 
+pub fn assigning_a_const_before_its_declaration_test() -> Nil {
+  use #(code, error) <- list.each([
+    #("c = 1; const c = 2;", "ReferenceError"),
+    #("const c = (c = 1);", "ReferenceError"),
+    #("const f = () => { c = 1; }; f(); const c = 2;", "ReferenceError"),
+    #("[c] = [1]; const c = 2;", "ReferenceError"),
+    #("const c = 2; c = 1;", "TypeError"),
+    #("const f = () => { c = 1; }; const c = 2; f();", "TypeError"),
+  ])
+  assert_normal(
+    "(function () { try { " <> code <> " } catch (e) { return e.name; } })()",
+    KStr(error),
+  )
+}
+
 // each iteration makes the names of a loop's head anew, so what the right side
 // captured never gets a value
 pub fn closure_in_the_right_side_of_a_loop_head_test() -> Nil {
@@ -1702,14 +1717,48 @@ pub fn closure_in_the_right_side_of_a_loop_head_test() -> Nil {
   )
 }
 
-pub fn eval_finds_the_var_of_a_function_in_a_block_test() -> Nil {
+// a direct eval sees the variables that are in scope where it stands
+pub fn eval_sees_the_names_around_it_test() -> Nil {
+  use #(body, expected) <- list.each([
+    #("{ let x = 1; } { let x = 2; return eval('x'); }", "2"),
+    #("{ let x = 1; } var y = 3; return eval('typeof x');", "undefined"),
+    #("let x = 1; { eval('x'); let x = 2; }", "ReferenceError"),
+    #("let x = 1; for (let x of [2]) { eval('x = 3'); } return x;", "1"),
+    #("{ let x = 1; } eval('var x = 3'); return x;", "3"),
+    #("try { return eval('typeof c'); } catch ({ c }) {}", "undefined"),
+    #("const c = 1; eval('c = 2');", "TypeError"),
+    #("eval('l = 2'); let l;", "ReferenceError"),
+    #("const c = 1; eval('let c = 2'); return c;", "1"),
+    #("var v = 1; eval('var v = 2'); return v;", "2"),
+    #("return (function f() { eval('f = 1'); return typeof f; })()", "function"),
+    #(
+      "return (function (x = eval('typeof f')) { function f() {} return x; })()",
+      "undefined",
+    ),
+    #("return (function f({}) { eval('f'); let f; })({})", "ReferenceError"),
+    #(
+      "var f = 1; return (() => { { function f() {} } return eval('typeof f') })()",
+      "function",
+    ),
+  ])
   assert_normal(
-    "(function () {
-      var b = 1;
-      return (function () { { function b() {} } return eval('typeof b'); })();
-    })()",
-    KStr("function"),
+    "(function () { try { "
+      <> body
+      <> " } catch (e) { return e.name; } })() + ''",
+    KStr(expected),
   )
+}
+
+// names the body declares are not in scope where defaults run
+pub fn function_expression_name_in_a_default_test() -> Nil {
+  use body <- list.each([
+    "var f = 1;", "let f = 1;", "function f() {}", "{ function f() {} }",
+  ])
+  let source = fn(default) {
+    "(function f(a = " <> default <> ") { " <> body <> " return a; })()"
+  }
+  assert_normal(source("typeof f"), KStr("function"))
+  assert_normal(source("eval('typeof f')"), KStr("function"))
 }
 
 pub fn function_expression_anonymous_name_test() -> Nil {

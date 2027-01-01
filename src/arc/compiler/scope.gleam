@@ -155,6 +155,11 @@ pub type CaptureSeed {
   CaptureSeed(boxed: Bool, declared_kind: BindingKind)
 }
 
+/// a variable that a direct eval can use, with where its caller has it
+pub type VisibleName {
+  VisibleName(name: String, slot: Int, declared_kind: BindingKind)
+}
+
 pub type FunctionInfo {
   FunctionInfo(
     local_count: Int,
@@ -162,9 +167,6 @@ pub type FunctionInfo {
     lexical_boxed: LexicalRefs,
     captures: List(NameCapture),
     lexical_captures: Dict(LexicalRef, Int),
-    // what a direct eval or a module's linker finds variables by. Empty for a
-    // function that neither looks into
-    slot_by_name: Dict(String, Int),
     fallthrough: GlobalFallthrough,
     contains_direct_eval: Bool,
     eval_in_subtree: Bool,
@@ -331,6 +333,25 @@ pub fn find(scope: Scope, name: String) -> Option(Binding) {
       list.find(scope.declares, fn(declaration) { declaration.name == id })
       |> option.from_result
       |> option.map(fn(declaration) { declaration.binding })
+  }
+}
+
+/// every name that code right in this scope finds without leaving its function,
+/// for a direct eval there
+pub fn visible_names(scope: Scope) -> List(VisibleName) {
+  use names, name, binding <- dict.fold(scope.visible, [])
+  let declared_kind = captured_kind(binding.declared_kind)
+  [
+    VisibleName(name: name_id.text(name), slot: binding.slot, declared_kind:),
+    ..names
+  ]
+}
+
+/// a captured const stays const, and a let stays in its dead zone
+pub fn captured_kind(declared_kind: BindingKind) -> BindingKind {
+  case declared_kind {
+    ConstBinding | FnNameBinding | LetBinding -> declared_kind
+    VarBinding | ParamBinding | CaptureBinding -> CaptureBinding
   }
 }
 

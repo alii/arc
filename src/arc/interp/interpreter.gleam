@@ -1558,7 +1558,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       }
 
     // direct eval only if the callee is the intrinsic %eval%
-    CallEval(arity, param_scope_names, with_names, private_names) ->
+    CallEval(arity, visible, param_scope_names, with_names, private_names) ->
       case pop_n(state.stack, arity) {
         Some(#(args, [callee, ..rest_stack])) ->
           case global_fns.is_intrinsic_eval(state.agent, callee) {
@@ -1568,6 +1568,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
                 eval.direct(
                   State(..state, stack: rest_stack),
                   args,
+                  visible,
                   param_scope_names,
                   with_names,
                   private_names,

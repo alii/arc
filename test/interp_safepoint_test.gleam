@@ -61,7 +61,7 @@ fn empty_template() -> FuncTemplate {
     is_async: False,
     is_constructor: False,
     is_class_constructor: False,
-    local_names: None,
+    eval_var_env: None,
     lexical: lexical.NoLexicalSlots,
     code_kind: lexical.ScriptCode,
     regs: bytecode.NoRegs,
