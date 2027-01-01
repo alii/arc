@@ -302,3 +302,13 @@ pub fn a_target_is_not_taken_for_the_iterator_test() {
     )
     == "'closed,next,next,next,set,closed,s,set,closed,s,s,return,p,q'"
 }
+
+pub fn the_rest_of_a_text_test() {
+  assert eval_string(
+      "var of = s => { var [...all] = s, [a, ...b] = s, [, , ...c] = s; return [all, a, b, c] },
+         long = ''; for (let i = 0; i < 40; i++) long += i;
+       var [x, y, ...z] = long;
+       JSON.stringify([of(''), of('a'), of('ab'), of('aé😀b'), of(new String('abc')), [y, z.length, z[3]]])",
+    )
+    == "[[[],null,[],[]],[[\"a\"],\"a\",[],[]],[[\"a\",\"b\"],\"a\",[\"b\"],[]],[[\"a\",\"é\",\"😀\",\"b\"],\"a\",[\"é\",\"😀\",\"b\"],[\"😀\",\"b\"]],[[\"a\",\"b\",\"c\"],\"a\",[\"b\",\"c\"],[\"c\"]],[\"1\",68,\"5\"]]"
+}
