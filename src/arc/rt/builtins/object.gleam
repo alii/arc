@@ -216,9 +216,13 @@ fn get_own_prop_desc(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   let #(target, key_val) = two_args_or_undefined(args)
   require_object_coercible(st, target)
   let #(key, st) = rt_val.to_property_key(st, key_val)
-  case own_property_of(st, target, key) {
-    #(Some(prop), st) -> from_property_descriptor(st, prop)
-    #(None, st) -> #(mk_undefined(), st)
+  let #(prop, st) = case classify(target) {
+    KHandle(h) -> rt_obj.describe_own_property(st, h, key)
+    _ -> own_property_of(st, target, key)
+  }
+  case prop {
+    Some(prop) -> from_property_descriptor(st, prop)
+    None -> #(mk_undefined(), st)
   }
 }
 
@@ -557,7 +561,7 @@ fn descriptors_from_keys(
   case keys {
     [] -> #(mk_object(result_h), st)
     [k, ..rest] -> {
-      let #(desc, st) = rt_obj.get_own_property(st, src_h, k)
+      let #(desc, st) = rt_obj.describe_own_property(st, src_h, k)
       case desc {
         None -> descriptors_from_keys(st, src_h, result_h, rest)
         Some(prop) -> {

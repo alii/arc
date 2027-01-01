@@ -14,10 +14,10 @@ import arc/rt/types.{
   type ObjectKey, type ParsedDesc, type Property, type ShapeSlots, type SymbolId,
   type TypedArrayKind, AccessorProperty, Agent, ArgumentsObj, ArrayObj,
   BirthPending, BirthSettled, BoundFn, BytecodeFn, CompiledFn, DataProperty,
-  Dense, KHandle, KNull, KTdz, KUndef, ModuleNamespace, NoElements, Ordinary,
-  ParsedDesc, ProxyObj, SAsyncContext, SAsyncGen, SBox, SDisposeCapability,
-  SGather, SGenerator, SObject, SShapedObject, ShapeDesc, Store, StringKey,
-  StringObj, SymbolKey, TypedArrayObj,
+  Dense, KHandle, KNull, KTdz, KUndef, LazyGetter, ModuleNamespace, NativeFn,
+  NoElements, Ordinary, ParsedDesc, ProxyObj, SAsyncContext, SAsyncGen, SBox,
+  SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, ShapeDesc,
+  Store, StringKey, StringObj, SymbolKey, TypedArrayObj,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -2358,6 +2358,38 @@ pub fn get_own_property(
       #(own_and_proto_of_cell(st, cell, key).0, st)
     }
     cell, _ -> #(own_and_proto_of_cell(st, cell, key).0, st)
+  }
+}
+
+/// what scripts are told a property is. One with a `LazyGetter` gets its value
+/// first, so that the getter never shows
+pub fn describe_own_property(
+  st: Agent,
+  h: Handle,
+  key: ObjectKey,
+) -> #(Option(Property), Agent) {
+  let #(prop, st) = get_own_property(st, h, key)
+  case prop {
+    Some(AccessorProperty(get: Some(getter), ..) as prop) ->
+      case is_lazy_getter(st, getter) {
+        True -> {
+          let #(_value, st) = property_get_value(st, prop, types.mk_object(h))
+          get_own_property(st, h, key)
+        }
+        False -> #(Some(prop), st)
+      }
+    _ -> #(prop, st)
+  }
+}
+
+fn is_lazy_getter(st: Agent, getter: JsVal) -> Bool {
+  case types.classify(getter) {
+    KHandle(h) ->
+      case read_object(st, h) {
+        SObject(kind: NativeFn(token: LazyGetter(..), ..), ..) -> True
+        _ -> False
+      }
+    _ -> False
   }
 }
 
