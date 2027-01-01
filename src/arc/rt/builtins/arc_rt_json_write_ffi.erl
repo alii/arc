@@ -2,7 +2,8 @@
 %% can run code when read, and objects out of the ordinary, go to json_write.gleam
 %% one at a time, and the walk carries on after each of them
 -module(arc_rt_json_write_ffi).
--export([root/4, walk/6, write_scalar/5, opened/4, key_of/1, shape_names/4, entered_as/4, depth/1]).
+-export([root/4, walk/6, write_scalar/5, opened/4, key_of/1, shape_names/4, entered_as/4, depth/1,
+         all_entries/2]).
 
 -include("../arc_rt_layout.hrl").
 
@@ -471,69 +472,66 @@ is_inherited(K, {?SOME, Id}, Cells) ->
         _ -> true
     end.
 
-%% place in the order, key and value of each property that is written, in order
+%% the keys and the values of the properties that are written, in order
 entries(Props, Els, Proto, Cx, State) ->
     case Cx#writer.replacer of
         {only, Pick} ->
             Found = [picked_entry(K, Props, Els, Proto, State) || K <- Pick],
             case lists:member(special, Found) of
                 true -> special;
-                false -> [Entry || {_, _, _} = Entry <- Found]
+                false -> lists:unzip([Entry || {_, _} = Entry <- Found])
             end;
-        _ -> lists:keysort(1, all_entries(Props, Els))
+        _ -> all_entries(Props, Els)
     end.
 
 picked_entry({?KEY_INDEX, I} = K, Props, Els, Proto, State) when Els =/= ?ELEMS_NONE ->
     case ?ELEM_AT(Els, I) of
         ?ELEMS_HOLE -> picked_entry(K, Props, ?ELEMS_NONE, Proto, State);
-        V -> {0, K, V}
+        V -> {K, V}
     end;
 picked_entry(K, Props, _, Proto, State) ->
     case arc_rt_prop_map_ffi:data_value(Props, K) of
-        {?SOME, V} -> {0, K, V};
+        {?SOME, V} -> {K, V};
         ?NONE ->
             case arc_rt_prop_map_ffi:has_key(Props, K) of
-                true -> {0, K, json_get};
+                true -> {K, json_get};
                 false -> not_own(K, Proto, State)
             end
     end.
 
+%% a getter with a number for a name is in Props
 all_entries(Props, Els) ->
-    [{I - 16#100000000, {?KEY_INDEX, I}, V} || {I, V} <- arc_rt_elements_ffi:numbered(Els)]
-        ++ plain_entries(maps:to_list(Props)).
+    case arc_rt_in_order_ffi:foldr(fun plain_entry/3, [[]], Props) of
+        [Names | Values] when Els =:= ?ELEMS_NONE -> {Names, Values};
+        [Names | Values] -> numbered_first(Els, [], Names, Values);
+        {Names, Values, Numbered} -> numbered_first(Els, Numbered, Names, Values)
+    end.
 
-%% Indices come first, so their places are below 0. json_get for a getter, which is
-%% no value and so goes to special/7
-plain_entries([{Slot, [V | Meta]} | Rest]) ->
-    case ?IS_ENUMERABLE(Meta) of
-        true ->
-            K = {?KEY_NAMED, Slot, arc_bytecode_key_ffi:spelled(Slot)},
-            [{?META_SEQ(Meta), K, V} | plain_entries(Rest)];
-        false -> plain_entries(Rest)
-    end;
-plain_entries([{_, {?MOVED, Id, _, Entry}} | Rest]) -> plain_entries([{Id, Entry} | Rest]);
-plain_entries([{Slot, _} | Rest]) when ?IS_PRIVATE_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
-    plain_entries(Rest);
-plain_entries([{Slot, {Text, V, Meta}} | Rest]) ->
-    if
-        not ?IS_ENUMERABLE(Meta) -> plain_entries(Rest);
-        Slot >= 0 -> [{?META_SEQ(Meta), {?KEY_NAMED, Slot, Text}, V} | plain_entries(Rest)];
-        true ->
-            I = -1 - Slot,
-            [{I - 16#100000000, {?KEY_INDEX, I}, V} | plain_entries(Rest)]
-    end;
-plain_entries([{_, {_, {?ACCESSORPROPERTY_TAG, _, _, false, _, _}}} | Rest]) -> plain_entries(Rest);
-plain_entries([{Slot, {Text, {?ACCESSORPROPERTY_TAG, _, _, _, _, Seq}}} | Rest]) ->
-    Entry = case Slot >= 0 of
-        true -> {Seq, {?KEY_NAMED, Slot, Text}, json_get};
-        false -> {-1 - Slot - 16#100000000, {?KEY_INDEX, -1 - Slot}, json_get}
-    end,
-    [Entry | plain_entries(Rest)];
-plain_entries([]) -> [].
+numbered_first(Els, Numbered, Names, Values) ->
+    First = [{{?KEY_INDEX, I}, V} || {I, V} <- arc_rt_elements_ffi:numbered(Els)] ++ Numbered,
+    {Indices, Firsts} = lists:unzip(lists:keysort(1, First)),
+    {Indices ++ Names, Firsts ++ Values}.
 
-unshaped(Entries, Cx, Line, Seen, Acc, State) ->
-    members([K || {_, K, _} <- Entries], [V || {_, _, V} <- Entries], Cx, deeper(Line, Cx),
-            ended(Line, $}), Seen, Acc, State, ${).
+%% json_get for a getter, which is no value and so goes to special/7
+plain_entry(_, {?MOVED, Slot, _, Entry}, Acc) -> plain_entry(Slot, Entry, Acc);
+plain_entry(Slot, _, Acc) when ?IS_PRIVATE_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) -> Acc;
+plain_entry(Slot, [V | Meta], Acc) ->
+    entry(Slot, arc_bytecode_key_ffi:spelled(Slot), V, ?IS_ENUMERABLE(Meta), Acc);
+plain_entry(Slot, {Text, V, Meta}, Acc) -> entry(Slot, Text, V, ?IS_ENUMERABLE(Meta), Acc);
+plain_entry(Slot, {Text, Accessor}, Acc) ->
+    entry(Slot, Text, json_get, element(?ACCESSORPROPERTY_ENUMERABLE, Accessor), Acc).
+
+entry(_, _, _, false, Acc) -> Acc;
+entry(Slot, Text, V, true, [Names | Values]) when Slot >= 0 ->
+    [[{?KEY_NAMED, Slot, Text} | Names], V | Values];
+entry(Slot, Text, V, true, {Names, Values, Numbered}) when Slot >= 0 ->
+    {[{?KEY_NAMED, Slot, Text} | Names], [V | Values], Numbered};
+entry(Slot, Text, V, true, [Names | Values]) -> entry(Slot, Text, V, true, {Names, Values, []});
+entry(Slot, _, V, true, {Names, Values, Numbered}) ->
+    {Names, Values, [{{?KEY_INDEX, -1 - Slot}, V} | Numbered]}.
+
+unshaped({Names, Values}, Cx, Line, Seen, Acc, State) ->
+    members(Names, Values, Cx, deeper(Line, Cx), ended(Line, $}), Seen, Acc, State, ${).
 
 array([], _, _, _, Acc, State) -> {<<Acc/binary, "[]">>, State};
 array(Items, Cx, Line, Seen, Acc, State) when Line =:= <<>> ->
@@ -710,7 +708,8 @@ held_as(V, Holder, Cells) ->
             Items = items_of(Cell),
             lists:zip(lists:seq(0, length(Items) - 1), Items);
         {?SOBJECT_TAG, _, _, Props, Els, _} ->
-            [{K, Held} || {_, K, Held} <- lists:keysort(1, all_entries(Props, Els))]
+            {Names, Values} = all_entries(Props, Els),
+            lists:zip(Names, Values)
     end,
     case lists:keyfind(V, 2, Held) of
         {K, _} -> key_of(K);

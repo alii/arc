@@ -806,6 +806,8 @@
              false -> K
          end)).
 -define(WITHOUT_STEP(K), (bnot ?KEY_ID(K))).
+%% from this many properties on, a sort is not the fastest way to go over them in order
+-define(LARGE_DICTIONARY, 128).
 %% known successor shape for a step, as its objects hold it, else miss
 -define(SHAPED_NEXT(Shapes, Sid, Step),
         (case Shapes of

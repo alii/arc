@@ -7,7 +7,7 @@
 
 -include("arc_rt_layout.hrl").
 
--compile({inline, [with_cells/2, shape_of/2, item/3]}).
+-compile({inline, [with_cells/2, shape_of/2, item/3, plain_entry/4]}).
 
 %% an index takes its place by this among names, which go by their seqs
 -define(BEFORE_NAMES(Idx), ((Idx) - (1 bsl 33))).
@@ -143,14 +143,46 @@ all_pairs(_, {?SOBJECT_TAG, Kind, _, Props, Elems, _}) when ?IS_PLAIN_KIND(Kind)
     Numbers = arc_rt_elements_ffi:numbered(Elems),
     case map_size(Props) of
         0 -> [{{?KEY_INDEX, I}, V} || {I, V} <- Numbers];
-        Size ->
-            Found = [{?BEFORE_NAMES(I), {{?KEY_INDEX, I}, V}} || {I, V} <- Numbers],
-            case plain_entries(maps:to_list(Props), Found) of
-                miss -> miss;
-                Pairs -> in_order(Pairs, Size + length(Found))
-            end
+        Size when Size >= ?LARGE_DICTIONARY ->
+            case in_turn(Props, fun pair/4) of
+                miss -> sorted_pairs(Props, Numbers);
+                Pairs -> [{{?KEY_INDEX, I}, V} || {I, V} <- Numbers] ++ Pairs
+            end;
+        _ -> sorted_pairs(Props, Numbers)
     end;
 all_pairs(_, _) -> miss.
+
+sorted_pairs(Props, Numbers) ->
+    Found = [{?BEFORE_NAMES(I), {{?KEY_INDEX, I}, V}} || {I, V} <- Numbers],
+    case plain_entries(maps:to_list(Props), Found) of
+        miss -> miss;
+        Pairs -> in_order(Pairs, map_size(Props) + length(Found))
+    end.
+
+%% what Add makes of each property of a large dictionary in the order they were added,
+%% or miss where one has a number for a name or a getter
+in_turn(Props, Add) ->
+    arc_rt_in_order_ffi:foldr(fun(Slot, Entry, Acc) -> plain_entry(Slot, Entry, Add, Acc) end,
+                              [], Props).
+
+plain_entry(_, _, _, miss) -> miss;
+plain_entry(Slot, [V | Meta], Add, Acc) ->
+    case ?IS_ENUMERABLE(Meta) of
+        true -> Add(Slot, arc_bytecode_key_ffi:spelled(Slot), V, Acc);
+        false -> Acc
+    end;
+plain_entry(Slot, {Text, V, Meta}, Add, Acc) when ?IS_NAMED_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
+    case ?IS_ENUMERABLE(Meta) of
+        true -> Add(Slot, Text, V, Acc);
+        false -> Acc
+    end;
+plain_entry(Slot, _, _, Acc) when ?IS_PRIVATE_SLOT(Slot) -> Acc;
+plain_entry(_, _, _, _) -> miss.
+
+%% a key in its own slot has the slot as its id
+pair(Slot, Text, V, Acc) ->
+    Tag = if Slot < 0 -> ?KEY_SYMBOL; true -> ?KEY_NAMED end,
+    [{{Tag, Slot, Text}, V} | Acc].
 
 %% the last key added comes first, and has the last value
 with_slots([K | Keys], N, Cell, Pairs)
@@ -161,7 +193,6 @@ with_slots([], _, _, Pairs) -> Pairs.
 
 shape_of(St, Cell) -> map_get(?SHAPE_ID(Cell), ?STORED(?STORE_SHAPES, St)).
 
-%% a key in its own slot has the slot as its id
 plain_entries([{Slot, [V | Meta]} | Rest], Acc) ->
     case ?IS_ENUMERABLE(Meta) of
         true ->
@@ -388,15 +419,29 @@ items(What, {?SOBJECT_TAG, Kind, _, Props, Elems, _}) ->
                 {?ELEMS_DENSE, Items} -> in_slots(arc_tree_array_ffi:to_list(Items), 0, What);
                 _ -> [item(What, I, V) || {I, V} <- arc_rt_elements_ffi:numbered(Elems)]
             end;
-        true ->
-            Found = [{?BEFORE_NAMES(I), item(What, I, V)}
-                     || {I, V} <- arc_rt_elements_ffi:numbered(Elems)],
-            in_entries(maps:to_list(Props), What, map_size(Props) + length(Found), Found);
+        true when map_size(Props) >= ?LARGE_DICTIONARY ->
+            case in_turn(Props, adder(What)) of
+                miss -> sorted_items(What, Props, Elems);
+                Named -> [item(What, I, V) || {I, V} <- arc_rt_elements_ffi:numbered(Elems)] ++ Named
+            end;
+        true -> sorted_items(What, Props, Elems);
         false -> miss
     end;
 items(_, Cell) when element(1, Cell) =:= ?SCLOSURE_TAG; element(1, Cell) =:= ?SPROMISE_TAG;
                     element(1, Cell) =:= ?SGENERATOR_TAG -> [];
 items(_, _) -> miss.
+
+sorted_items(What, Props, Elems) ->
+    Found = [{?BEFORE_NAMES(I), item(What, I, V)} || {I, V} <- arc_rt_elements_ffi:numbered(Elems)],
+    in_entries(maps:to_list(Props), What, map_size(Props) + length(Found), Found).
+
+adder(keys) -> fun(Slot, Text, V, Acc) -> add_item(keys, Slot, Text, V, Acc) end;
+adder(values) -> fun(Slot, Text, V, Acc) -> add_item(values, Slot, Text, V, Acc) end;
+adder(entries) -> fun(Slot, Text, V, Acc) -> add_item(entries, Slot, Text, V, Acc) end.
+
+%% without symbols
+add_item(_, Slot, _, _, Acc) when Slot < 0 -> Acc;
+add_item(What, _, Text, V, Acc) -> [item(What, {Text}, V) | Acc].
 
 in_slots([?ELEMS_HOLE | Items], I, What) -> in_slots(Items, I + 1, What);
 in_slots([V | Items], I, What) -> [item(What, I, V) | in_slots(Items, I + 1, What)];
@@ -667,8 +712,7 @@ for_in_chain(St, Cells, {?SOME, Id}, Keys, Below, Fuel) ->
                 {?ARRAYOBJ_TAG, _} -> [?KEY_TEXT(?LENGTH_KEY)];
                 _ -> []
             end,
-            case for_in_named(maps:to_list(Props), map_size(Props) + length(Numbers), Numbers,
-                              Hidden0) of
+            case for_in_own(Props, Numbers, Hidden0) of
                 miss -> miss;
                 {Own, Hidden} -> for_in_next(St, Cells, Proto, Own, Hidden, Keys, Below, Fuel)
             end;
@@ -688,7 +732,33 @@ for_in_next(St, Cells, Proto, Own, Hidden, Keys, Below, Fuel) ->
             Seen = #{K => [] || Names <- Below, K <- Names},
             Keys ++ [K || K <- Own, not is_map_key(K, Seen)]
     end,
-    for_in_chain(St, Cells, Proto, Keys1, [Own, Hidden | Below], Fuel - 1).
+    case lists_nothing(Cells, Proto, Fuel - 1) of
+        true -> Keys1;
+        false -> for_in_chain(St, Cells, Proto, Keys1, [Own, Hidden | Below], Fuel - 1)
+    end.
+
+for_in_own(Props, Numbers, Hidden) when map_size(Props) >= ?LARGE_DICTIONARY ->
+    case arc_rt_in_order_ffi:foldr(fun for_in_named/3, [[] | Hidden], Props) of
+        miss -> for_in_sorted(Props, Numbers, Hidden);
+        [Named | Hidden1] -> {[K || {_, K} <- Numbers] ++ Named, Hidden1}
+    end;
+for_in_own(Props, Numbers, Hidden) -> for_in_sorted(Props, Numbers, Hidden).
+
+for_in_sorted(Props, Numbers, Hidden) ->
+    for_in_named(maps:to_list(Props), map_size(Props) + length(Numbers), Numbers, Hidden).
+
+for_in_named(_, _, miss) -> miss;
+for_in_named(Slot, _, _) when ?IS_INDEX_SLOT(Slot) -> miss;
+for_in_named(Slot, _, Found) when not ?IS_NAMED_SLOT(Slot) -> Found;
+for_in_named(Slot, [_ | Meta], Found) ->
+    for_in_name(arc_bytecode_key_ffi:spelled(Slot), ?IS_ENUMERABLE(Meta), Found);
+for_in_named(_, {K, _, Meta}, Found) -> for_in_name(K, ?IS_ENUMERABLE(Meta), Found);
+for_in_named(_, {K, Accessor}, Found) ->
+    for_in_name(K, element(?ACCESSORPROPERTY_ENUMERABLE, Accessor), Found);
+for_in_named(_, _, _) -> miss.
+
+for_in_name(K, true, [Named | Hidden]) -> [[K | Named] | Hidden];
+for_in_name(K, false, [Named | Hidden]) -> [Named, K | Hidden].
 
 %% enumerable keys in order plus hidden names
 for_in_named([], Most, Enum, Hidden) -> {in_order(Enum, Most), Hidden};

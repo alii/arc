@@ -238,3 +238,46 @@ pub fn objects_with_names_from_data_act_the_same_with_and_without_a_shape_test()
     )
     == "'[[\"1\",2],[\"b\",\"b\"],[\"c\",\"c\"],[\"a\",1]], TypeError, [[\"b\",\"b\"],[\"a\",\"a\"]] false [[\"h\",1],[\"b\",\"b\"],[\"a\",\"a\"]], [[\"1\",2],[\"b\",\"b\"],[\"c\",\"c\"],[\"a\",1]], TypeError, [[\"b\",\"b\"],[\"a\",\"a\"]] false [[\"h\",1],[\"b\",\"b\"],[\"a\",\"a\"]], [[\"1\",2],[\"b\",\"b\"],[\"c\",\"c\"],[\"a\",1]], TypeError, [[\"b\",\"b\"],[\"a\",\"a\"]] false [[\"h\",1],[\"b\",\"b\"],[\"a\",\"a\"]], [[\"1\",2],[\"b\",\"b\"],[\"c\",\"c\"],[\"a\",1]], TypeError, [[\"b\",\"b\"],[\"a\",\"a\"]] false [[\"h\",1],[\"b\",\"b\"],[\"a\",\"a\"]], [[\"y\",\"y\"],[\"x\",\"x\"],[\"z\",\"z\"]] 100 63 64 99'"
 }
+
+// a Map keeps the same order, and says what each list has to be
+pub fn large_objects_are_listed_in_the_order_of_adding_test() {
+  assert logged(
+      "const fill = (count, between) => {
+    const o = {}, known = new Map, other = {};
+    const put = (k, v) => { o[k] = v; known.set(k, v); }, drop = (k) => { delete o[k]; known.delete(k); };
+    for (let i = 0; i < count; i++) {
+      put(['k', 'a longer name ', 'é'][i % 3] + i, i);
+      for (let j = 0; j < between; j++) other['o' + i + j] = j;
+      if (i % 5 === 4) drop('k' + (i - i % 3));
+      if (i % 7 === 6) { const k = [...known.keys()][i % known.size]; drop(k); put(k, -i); }
+      if (i % 11 === 10) put([...known.keys()][3], i);
+    }
+    o[Symbol('s')] = 1; Object.defineProperty(o, 'hidden', { value: 2, configurable: true });
+    return [o, known];
+  };
+  const same = (o, known) => {
+    const names = [...known.keys()], seen = []; for (const k in o) seen.push(k);
+    const is = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const text = '{' + names.map((k) => JSON.stringify(k) + ':' + known.get(k)).join() + '}';
+    return [is(seen, names), is(Object.keys(o), names), is(Object.values(o), [...known.values()]), is(Object.entries(o), [...known]),
+      JSON.stringify(o) === text, is(Object.keys({ ...o }), names), is(Object.keys(Object.assign({ last: 0 }, { ...o, last: 1 })).sort(), [...names, 'last'].sort()),
+      is(Object.keys((({ hidden, ...rest }) => rest)(o)), names)].join('');
+  };
+  for (const [count, between] of [[4, 0], [60, 0], [400, 0], [400, 9]]) {
+    const [o, known] = fill(count, between); const before = same(o, known);
+    for (const n of [7, 3, 12]) o[n] = n; Object.defineProperty(o, 5, { get: () => 5, enumerable: true }); Object.defineProperty(o, 7, { configurable: false }); Object.defineProperty(o, 'got', { get: () => 6, enumerable: true });
+    log(count, before === 'true'.repeat(8), same(o, new Map([['3', 3], ['5', 5], ['7', 7], ['12', 12], ...known, ['got', 6]])) === 'true'.repeat(8));
+  }",
+    )
+    == "'4 true true, 60 true true, 400 true true, 400 true true'"
+}
+
+// both have 0 for when they were added
+pub fn a_locked_number_does_not_hide_the_first_name_test() {
+  assert logged(
+      "const o = { first: 0 }, names = ['7', 'first']; for (let i = 0; i < 300; i++) { o['k' + i] = i; names.push('k' + i); }
+  o[7] = 7; Object.defineProperty(o, 7, { configurable: false }); const seen = []; for (const k in o) seen.push(k);
+  log(...[seen, Object.keys(o), Object.entries(o).map((e) => e[0]), Object.keys(JSON.parse(JSON.stringify(o))), Object.keys({ ...o })].map((l) => l.join() === names.join()));",
+    )
+    == "'true true true true true'"
+}

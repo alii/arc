@@ -11,25 +11,8 @@
 
 %% §10.1.11 order over a props map: indices ascending, names by seq
 plain_enumerable_keys(Props) ->
-    {Idx, Named} = maps:fold(fun plain_key/3, {[], []}, Props),
-    NamedKeys = [K || {_, K} <- lists:keysort(1, Named)],
-    case Idx of
-        [] -> NamedKeys;
-        _ -> [{?KEY_INDEX, I} || I <- lists:sort(Idx)] ++ NamedKeys
-    end.
-
-plain_key(Slot, Entry, Acc) ->
-    plain_key(arc_rt_prop_map_ffi:key_at(Slot, Entry), Entry, Slot, Acc).
-
-plain_key(K, {?MOVED, _, _, Entry}, Slot, Acc) -> plain_key(K, Entry, Slot, Acc);
-plain_key(K, [_ | Meta], _, Acc) when ?IS_ENUMERABLE(Meta) -> listed(K, ?META_SEQ(Meta), Acc);
-plain_key(K, {_, _, Meta}, _, Acc) when ?IS_ENUMERABLE(Meta) -> listed(K, ?META_SEQ(Meta), Acc);
-plain_key(K, {_, {?ACCESSORPROPERTY_TAG, _, _, true, _, Seq}}, _, Acc) -> listed(K, Seq, Acc);
-plain_key(_, _, _, Acc) -> Acc.
-
-listed({?KEY_INDEX, I}, _, {Idx, Named}) -> {[I | Idx], Named};
-listed({?KEY_NAMED, _, _} = K, Seq, {Idx, Named}) -> {Idx, [{Seq, K} | Named]};
-listed(_, _, Acc) -> Acc.
+    {Names, _} = arc_rt_json_write_ffi:all_entries(Props, ?ELEMS_NONE),
+    Names.
 
 shaped_keys(Shape) ->
     Offs = element(2, Shape),
