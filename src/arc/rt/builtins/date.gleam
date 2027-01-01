@@ -1,3 +1,4 @@
+import arc/bytecode/key
 import arc/bytecode/names
 import arc/internal/digits
 import arc/internal/gregorian.{civil_from_days, days_from_year}
@@ -869,6 +870,42 @@ fn format_iso(f: DateFields) -> String {
   <> "."
   <> digits.pad3(f.ms)
   <> "Z"
+}
+
+// whether JSON writes a plain date as its iso_text, since toJSON and all that it
+// calls are still the builtins. called by name from arc_rt_json_ffi
+pub fn json_is_iso_text(st: Agent) -> Bool {
+  use #(name, native) <- list.all([
+    #(StringKey(names.to_json), DatePrototypeToJSON),
+    #(StringKey(names.to_iso_string), DatePrototypeToISOString),
+    #(StringKey(key.named("valueOf")), DatePrototypeValueOf),
+    #(
+      types.SymbolKey(types.symbol_to_primitive),
+      DatePrototypeSymbolToPrimitive,
+    ),
+  ])
+  case rt_obj.ordinary_own_property(st, st.realm.date.prototype, name) {
+    Some(types.DataProperty(value:, ..)) -> is_date_native(st, value, native)
+    _ -> False
+  }
+}
+
+fn is_date_native(st: Agent, v: JsVal, native: DateNative) -> Bool {
+  case classify(v) {
+    KHandle(h) ->
+      case rt_store.cell_get(st, h) {
+        types.SObject(kind: types.NativeFn(token: DateN(own), ..), ..) ->
+          own == native
+        _ -> False
+      }
+    _ -> False
+  }
+}
+
+// none for an invalid date. called by name from arc_rt_json_ffi
+pub fn iso_text(ms: JsNum) -> Option(String) {
+  use ms <- option.map(finite_int(ms))
+  format_iso(get_date_fields(ms, UtcTime))
 }
 
 fn format_utc(f: DateFields) -> String {

@@ -123,7 +123,9 @@ fn parse_general(
       let #(record, st) = materialize(st, val)
       let #(root, st) = alloc_holder(st, record_value(record))
       let ctx = ReviveContext(reviver:, caller: caller_realm)
-      internalize_json_property(st, ctx, root, "", Some(record))
+      let #(_, value, st) =
+        internalize_json_property(st, ctx, root, names.empty, Some(record))
+      #(value, st)
     }
   }
 }
@@ -164,16 +166,16 @@ pub fn module_value(st: Agent, json: JsonValue) -> #(JsVal, Agent) {
   materialize_plain(st, json)
 }
 
-// §25.5.1.1 internalizejsonproperty
+// §25.5.1.1 internalizejsonproperty, giving what was there and what the reviver
+// made of it
 fn internalize_json_property(
   st: Agent,
   ctx: ReviveContext,
   holder: Handle,
-  name: String,
+  pk: PropertyKey,
   node: Option(ParseRecord),
-) -> #(JsVal, Agent) {
-  let #(val, st) =
-    rt_obj.get_prop(st, mk_object(holder), StringKey(key.canonical(name)))
+) -> #(JsVal, JsVal, Agent) {
+  let #(val, st) = get_by_key(st, holder, pk)
   let node = fresh_record(node, val)
   let st = case classify(val) {
     KHandle(h) ->
@@ -185,18 +187,28 @@ fn internalize_json_property(
         }
         False -> {
           let #(keys, st) = enumerable_string_keys(st, h)
-          let keys = list.map(keys, key.to_text)
           internalize_keys(st, ctx, h, keys, record_members(node))
         }
       }
     _ -> st
   }
   let #(context, st) = alloc_context(st, record_source(node))
-  call_in_caller_realm(st, ctx.caller, ctx.reviver, mk_object(holder), [
-    mk_string(name),
-    val,
-    mk_object(context),
-  ])
+  let #(new, st) =
+    call_in_caller_realm(st, ctx.caller, ctx.reviver, mk_object(holder), [
+      mk_string(key.to_text(pk)),
+      val,
+      mk_object(context),
+    ])
+  #(val, new, st)
+}
+
+fn get_by_key(st: Agent, holder: Handle, pk: PropertyKey) -> #(JsVal, Agent) {
+  // canonical keys, so a named key never spells an index
+  case pk {
+    Named(..) -> rt_val.get_named(st, mk_object(holder), pk, None)
+    Index(i) -> rt_abstract_ops.get_index(st, mk_object(holder), i)
+    Private(..) -> #(mk_undefined(), st)
+  }
 }
 
 type ReviveContext {
@@ -227,10 +239,7 @@ fn internalize_elements(
         [child, ..rest] -> #(Some(child), rest)
         [] -> #(None, [])
       }
-      let name = int.to_string(i)
-      let #(new_element, st) =
-        internalize_json_property(st, ctx, h, name, child)
-      let st = replace_or_delete(st, h, name, new_element)
+      let st = revive_member(st, ctx, h, key.index(i), child)
       internalize_elements(st, ctx, h, i + 1, len, rest_children)
     }
   }
@@ -240,47 +249,38 @@ fn internalize_keys(
   st: Agent,
   ctx: ReviveContext,
   h: Handle,
-  keys: List(String),
+  keys: List(PropertyKey),
   members: dict.Dict(String, ParseRecord),
 ) -> Agent {
-  case keys {
-    [] -> st
-    [p, ..rest] -> {
-      let #(new_element, st) =
-        internalize_json_property(
-          st,
-          ctx,
-          h,
-          p,
-          dict.get(members, p) |> option.from_result,
-        )
-      let st = replace_or_delete(st, h, p, new_element)
-      internalize_keys(st, ctx, h, rest, members)
-    }
-  }
+  use st, pk <- list.fold(keys, st)
+  let child = dict.get(members, key.to_text(pk)) |> option.from_result
+  revive_member(st, ctx, h, pk, child)
 }
 
 // false delete/define results deliberately discarded per spec
-fn replace_or_delete(
+fn revive_member(
   st: Agent,
+  ctx: ReviveContext,
   h: Handle,
-  name: String,
-  new_element: JsVal,
+  pk: PropertyKey,
+  child: Option(ParseRecord),
 ) -> Agent {
-  let k = StringKey(key.canonical(name))
-  case classify(new_element) {
+  let #(old, new, st) = internalize_json_property(st, ctx, h, pk, child)
+  let k = StringKey(pk)
+  case classify(new) {
     KUndef -> {
       let #(_, st) = rt_obj.delete_prop(st, h, k)
       st
     }
     _ -> {
+      use <- bool.guard(old == new && holds_plainly(st, h, k, new), st)
       let #(_, st) =
         rt_obj.define_own_prop(
           st,
           h,
           k,
           types.ParsedDesc(
-            value: Some(new_element),
+            value: Some(new),
             get: None,
             set: None,
             writable: Some(True),
@@ -290,6 +290,20 @@ fn replace_or_delete(
         )
       st
     }
+  }
+}
+
+// whether defining v there would change nothing
+fn holds_plainly(st: Agent, h: Handle, k: types.ObjectKey, v: JsVal) -> Bool {
+  case rt_obj.ordinary_own_property(st, h, k) {
+    Some(types.DataProperty(
+      value:,
+      writable: True,
+      enumerable: True,
+      configurable: True,
+      ..,
+    )) -> value == v
+    _ -> False
   }
 }
 
@@ -397,12 +411,9 @@ fn materialize(st: Agent, val: JsonValue) -> #(ParseRecord, Agent) {
     }
     JsonObject(entries) -> {
       let #(entries, st) = materialize_object_entries(st, entries, [])
-      let #(props, st) = props_from_entries(st, entries, prop_map.new())
-      let #(h, st) =
-        rt_store.cell_new(
-          st,
-          plain_object(Ordinary, st.realm.shared.object_proto, props),
-        )
+      let values =
+        list.map(entries, fn(entry) { #(entry.0, record_value(entry.1)) })
+      let #(h, st) = alloc_parsed_object(st, values)
       #(ObjectRecord(value: mk_object(h), entries:), st)
     }
   }
@@ -421,18 +432,23 @@ fn materialize_plain(st: Agent, val: JsonValue) -> #(JsVal, Agent) {
     }
     JsonObject(entries) -> {
       let #(entries, st) = materialize_plain_entries(st, entries, [])
-      let object_proto = st.realm.shared.object_proto
-      let #(h, st) = {
-        use seq <- rt_store.cell_new_with(st, list.length(entries))
-        let props = case plain_prop_dict(entries, seq) {
-          PlainProps(props:, ..) -> props
-          PropsMiss -> plain_props(entries, prop_map.new(), seq)
-        }
-        plain_object(Ordinary, object_proto, props)
-      }
+      let #(h, st) = alloc_parsed_object(st, entries)
       #(mk_object(h), st)
     }
   }
+}
+
+fn alloc_parsed_object(
+  st: Agent,
+  entries: List(#(String, JsVal)),
+) -> #(Handle, Agent) {
+  let object_proto = st.realm.shared.object_proto
+  use seq <- rt_store.cell_new_with(st, list.length(entries))
+  let props = case plain_prop_dict(entries, seq) {
+    PlainProps(props:, ..) -> props
+    PropsMiss -> plain_props(entries, prop_map.new(), seq)
+  }
+  plain_object(Ordinary, object_proto, props)
 }
 
 fn materialize_plain_list(
@@ -471,6 +487,7 @@ type PlainProps {
 @external(erlang, "arc_rt_json_ffi", "plain_prop_dict")
 fn plain_prop_dict(entries: List(#(String, JsVal)), seq: Int) -> PlainProps
 
+// a duplicate key keeps its first position and its last value
 fn plain_props(
   entries: List(#(String, JsVal)),
   acc: PropMap(types.Property),
@@ -518,31 +535,6 @@ fn materialize_object_entries(
     [#(name, val), ..rest] -> {
       let #(record, st) = materialize(st, val)
       materialize_object_entries(st, rest, [#(name, record), ..acc])
-    }
-  }
-}
-
-// a duplicate key keeps its first position and its last value
-fn props_from_entries(
-  st: Agent,
-  entries: List(#(String, ParseRecord)),
-  acc: PropMap(types.Property),
-) -> #(PropMap(types.Property), Agent) {
-  case entries {
-    [] -> #(acc, st)
-    [#(name, record), ..rest] -> {
-      let pk = key.canonical(name)
-      let value = record_value(record)
-      case prop_map.get(acc, pk) {
-        Ok(first) -> {
-          let prop = types.plain_property(value, types.prop_seq(first))
-          props_from_entries(st, rest, prop_map.insert(acc, pk, prop))
-        }
-        Error(Nil) -> {
-          let #(prop, st) = rt_store.plain_property(st, value)
-          props_from_entries(st, rest, prop_map.insert(acc, pk, prop))
-        }
-      }
     }
   }
 }
@@ -746,8 +738,10 @@ fn json_stringify(
   let #(replacer, st) = build_replacer(st, replacer_arg)
   let #(gap, st) = compute_gap(st, space)
   let plain = case replacer {
-    NoReplacer -> plain_stringify(st, val, gap)
-    _ -> JsonMiss
+    NoReplacer -> plain_stringify(st, val, gap, All)
+    PropertyList(names) ->
+      plain_stringify(st, val, gap, Only(list.map(names, key.canonical)))
+    ReplacerFn(_) -> JsonMiss
   }
   use <- bool.lazy_guard(plain != JsonMiss, fn() {
     case plain {
@@ -883,12 +877,7 @@ fn serialize_property(
   pk: PropertyKey,
   holder: Handle,
 ) -> #(Option(StringTree), Agent) {
-  // canonical keys, so a named key never spells an index
-  let #(val, st) = case pk {
-    Named(..) -> rt_val.get_named(st, mk_object(holder), pk, None)
-    Index(i) -> rt_abstract_ops.get_index(st, mk_object(holder), i)
-    Private(..) -> #(mk_undefined(), st)
-  }
+  let #(val, st) = get_by_key(st, holder, pk)
   let #(val, st) = case classify(val) {
     KHandle(_) | KBig(_) -> {
       let #(to_json, st) = rt_val.get_named(st, val, names.to_json, None)
@@ -1109,9 +1098,20 @@ type Stringified {
   JsonMiss
 }
 
+// which of an object's properties to write
+type Picked {
+  All
+  Only(List(PropertyKey))
+}
+
 // whole value in one pass when nothing can run user code
 @external(erlang, "arc_rt_json_ffi", "plain_stringify")
-fn plain_stringify(st: Agent, value: JsVal, gap: String) -> Stringified
+fn plain_stringify(
+  st: Agent,
+  value: JsVal,
+  gap: String,
+  picked: Picked,
+) -> Stringified
 
 @external(erlang, "arc_rt_json_ffi", "quote_tree")
 fn quote_tree(s: String) -> StringTree

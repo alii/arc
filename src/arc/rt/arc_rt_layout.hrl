@@ -52,6 +52,7 @@
 -define(REALM_NUMBER, 6).
 -define(REALM_MAP, 18).
 -define(REALM_SET, 19).
+-define(REALM_DATE, 24).
 -define(REALM_ITERATOR_PROTO, 36).
 -define(REALM_ARRAY_ITER_PROTO, 37).
 -define(REALM_STRING_ITER_PROTO, 38).
@@ -241,6 +242,7 @@
 -define(ORDERED_ENTRIES, 2).
 %% and how many it has ever been given
 -define(ORDERED_NEXT_SEQ, 4).
+-define(DATEOBJ_TAG, date_obj).
 -define(PROXYOBJ_TAG, proxy_obj).
 -define(STRINGOBJ_TAG, string_obj).
 -define(STRINGOBJ_VALUE, 2).
