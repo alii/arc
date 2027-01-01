@@ -17,10 +17,11 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type IteratorRecord, type JsElements,
   type JsVal, type ObjKind, type Property, ArrayObj, AsyncFromSyncIterator,
-  DataProperty, IteratorRecord, KHandle, KNull, KStr, KUndef, MapIterEntries,
-  MapIterKeys, MapIterValues, MapIterator, MapObj, SObject, SetIterEntries,
-  SetIterValues, SetIterator, SetObj, StringIterator, classify, map_key_to_js,
-  mk_int, mk_object, mk_string, mk_undefined, plain_object,
+  DataProperty, Ends, HandsOn, IteratorRecord, KHandle, KNull, KStr, KUndef,
+  MapIterEntries, MapIterKeys, MapIterValues, MapIterator, MapObj, SObject,
+  SetIterEntries, SetIterValues, SetIterator, SetObj, StringIterator, Yields,
+  classify, map_key_to_js, mk_int, mk_object, mk_string, mk_undefined,
+  plain_object,
 }
 import arc/rt/utf8
 import arc/rt/val.{is_callable} as rt_val
@@ -239,10 +240,16 @@ pub fn generator_step_value(
   st: Agent,
   generator: Handle,
 ) -> #(Option(JsVal), Agent) {
-  case rt_async.gen_step(st, generator, mk_undefined()) {
-    #(rt_async.Ends(_), st) -> #(None, st)
-    #(rt_async.Yields(v), st) -> #(Some(v), st)
-    #(rt_async.HandsOn(result), st) -> {
+  let #(step, st) = rt_async.gen_step(st, generator, mk_undefined())
+  step_value(st, step)
+}
+
+// for who leaves what a generator returns alone
+fn step_value(st: Agent, step: types.GenStep) -> #(Option(JsVal), Agent) {
+  case step {
+    Ends(_) -> #(None, st)
+    Yields(v) -> #(Some(v), st)
+    HandsOn(result) -> {
       let #(#(done, v), st) = read_step(st, result)
       case done {
         True -> #(None, st)
@@ -435,6 +442,10 @@ pub fn walk_from(rec: IteratorRecord) -> Walk {
   unsafe.coerce(rec)
 }
 
+/// the iterator that it goes through, if there is one
+@external(erlang, "arc_rt_lang_ffi", "stack_record")
+pub fn record_of(walk: Walk) -> Option(IteratorRecord)
+
 /// Calls `step` with each value and how many came before it. It is also given what the
 /// steps hold so far, the newest first, and answers with that and at most `adds` more.
 /// A throw from it stops the walk early. Ends in what they held and the number of steps
@@ -493,8 +504,76 @@ pub fn iterator_to_list(
           use <- option.lazy_unwrap(rest_of_helper(st, next, iter_h))
           native_to_list(st, rec, next, iter_h, [], 0, rt_gc.watch(st))
         }
-        None -> iterator_to_list_loop(st, rec, [], 0, rt_gc.watch(st))
+        None -> {
+          let #(all, st) = rest_of(st, rec, gathered_none(st))
+          #(list.reverse(all.values), st)
+        }
       }
+  }
+}
+
+/// What an iterator gave so far, for a builtin that only keeps it: nobody can tell then
+/// that a generator runs ahead. The newest value comes first, and count is how many there
+/// were in all, also of those that the builtin has taken off since
+pub type Gathered {
+  Gathered(values: List(JsVal), count: Int, done: Bool, watch: rt_gc.Watch)
+}
+
+pub fn gathered_none(st: Agent) -> Gathered {
+  Gathered(values: [], count: 0, done: False, watch: rt_gc.watch(st))
+}
+
+fn rest_of(
+  st: Agent,
+  rec: IteratorRecord,
+  so_far: Gathered,
+) -> #(Gathered, Agent) {
+  case gather(st, rec, so_far, up_to: limits.max_iteration) {
+    #(Gathered(done: False, ..) as so_far, st) -> rest_of(st, rec, so_far)
+    all -> all
+  }
+}
+
+/// one more value at least, unless there is none, and no more than make `most`
+pub fn gather(
+  st: Agent,
+  rec: IteratorRecord,
+  so_far: Gathered,
+  up_to most: Int,
+) -> #(Gathered, Agent) {
+  let Gathered(values:, count:, watch:, ..) = so_far
+  let #(#(values, count, done), st) = case
+    iteration.iter_step(st, as_stack_record(rec))
+  {
+    iteration.ResumeGenerator(generator) -> {
+      let until = rt_gc.next_at(watch)
+      let #(types.GenTaken(values:, count:, end:), st) =
+        rt_async.gen_take(st, generator, values, count, most, until)
+      case end {
+        None -> #(#(values, count, False), st)
+        Some(step) -> {
+          let #(value, st) = step_value(st, step)
+          #(with_value(values, count, value), st)
+        }
+      }
+    }
+    _ -> {
+      let #(value, st) = iterator_step_value(st, rec)
+      #(with_value(values, count, value), st)
+    }
+  }
+  let #(watch, st) = rt_gc.between_calls(st, watch, held: values, count:)
+  #(Gathered(values:, count:, done:, watch:), st)
+}
+
+fn with_value(
+  values: List(JsVal),
+  count: Int,
+  value: Option(JsVal),
+) -> #(List(JsVal), Int, Bool) {
+  case value {
+    Some(v) -> #([v, ..values], count + 1, False)
+    None -> #(values, count, True)
   }
 }
 
@@ -538,24 +617,6 @@ fn native_to_list(
       let count = count + 1
       let #(watch, st) = rt_gc.between_calls(st, watch, held: acc, count:)
       native_to_list(st, rec, next, iter_h, acc, count, watch)
-    }
-  }
-}
-
-fn iterator_to_list_loop(
-  st: Agent,
-  rec: IteratorRecord,
-  acc: List(JsVal),
-  count: Int,
-  watch: rt_gc.Watch,
-) -> #(List(JsVal), Agent) {
-  case iterator_step_value(st, rec) {
-    #(None, st) -> #(list.reverse(acc), st)
-    #(Some(v), st) -> {
-      let acc = [v, ..acc]
-      let count = count + 1
-      let #(watch, st) = rt_gc.between_calls(st, watch, held: acc, count:)
-      iterator_to_list_loop(st, rec, acc, count, watch)
     }
   }
 }
@@ -976,12 +1037,7 @@ fn add_entries_with_sink_loop(
     #(Some(entry), st) -> {
       case rt_val.is_object(entry) {
         True -> {
-          use k, st <- or_close(st, rec.iterator, fn(st) {
-            rt_obj.get_prop(st, entry, Index(0))
-          })
-          use v, st <- or_close(st, rec.iterator, fn(st) {
-            rt_obj.get_prop(st, entry, Index(1))
-          })
+          use #(k, v), st <- key_and_value(st, rec.iterator, entry)
           use Nil, st <- or_close(st, rec.iterator, fn(st) {
             #(Nil, add_entry(st, k, v))
           })
@@ -997,6 +1053,22 @@ fn add_entries_with_sink_loop(
               <> " is not an entry object",
           )
       }
+    }
+  }
+}
+
+fn key_and_value(
+  st: Agent,
+  iter: JsVal,
+  entry: JsVal,
+  cont: fn(#(JsVal, JsVal), Agent) -> #(a, Agent),
+) -> #(a, Agent) {
+  case elements.own_element(st, entry, 0), elements.own_element(st, entry, 1) {
+    elements.Hit(k), elements.Hit(v) -> cont(#(k, v), st)
+    _, _ -> {
+      use k, st <- or_close(st, iter, rt_obj.get_prop(_, entry, Index(0)))
+      use v, st <- or_close(st, iter, rt_obj.get_prop(_, entry, Index(1)))
+      cont(#(k, v), st)
     }
   }
 }

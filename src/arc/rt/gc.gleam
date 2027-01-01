@@ -559,6 +559,11 @@ pub fn watch(st: Agent) -> Watch {
   Watch(began: st.next_id, next_at: due_at, gc_at: st.gc_at, due_at:, seen: 0)
 }
 
+/// the id from which on between_calls has something to do
+pub fn next_at(watch: Watch) -> Int {
+  watch.next_at
+}
+
 /// Between two calls, collects if that is due. `held` is all that the builtin got
 /// since the watch began and still wants, the newest first, and `count` at least
 /// how many values it has held so far.

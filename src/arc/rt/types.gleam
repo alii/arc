@@ -2295,6 +2295,18 @@ pub type UnitOrigin {
 pub const eval_unit_name = "<anonymous>"
 
 // late-bound upcalls seeded by builtins.seed_ops and interp entry
+pub type GenStep {
+  Yields(JsVal)
+  /// the result of an iterator that it yields from, whose done was false
+  HandsOn(result: JsVal)
+  Ends(JsVal)
+}
+
+/// the last value first, their number, and the step after them if that wasn't another value
+pub type GenTaken {
+  GenTaken(values: List(JsVal), count: Int, end: Option(GenStep))
+}
+
 pub type JsOps {
   JsOps(
     get_prop: fn(Agent, JsVal, PropertyKey) -> #(JsVal, Agent),
@@ -2320,6 +2332,20 @@ pub type JsOps {
     // the same for the body of the async generator with that cell, which is asked for
     // something and says that it is executing
     resume_asyncgen: fn(Agent, Handle, Resume, JsVal) -> Option(Agent),
+    // steps of a generator for next or a builtin that goes through it, the first of
+    // which sends the value. What it yields goes onto the list with so many values, until
+    // there are as many as the next number says, or a cell has got the id at the end.
+    // None if that takes the long way
+    take_from_generator: fn(
+      Agent,
+      Handle,
+      Resume,
+      JsVal,
+      List(JsVal),
+      Int,
+      Int,
+      Int,
+    ) -> Option(#(GenTaken, Agent)),
     // runs the jobs at the front of the queue, for as long as each is that and no
     // collection is due
     resume_turns: fn(Agent) -> Agent,

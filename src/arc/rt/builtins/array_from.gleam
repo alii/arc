@@ -183,6 +183,21 @@ fn from_walk(
   mapping: Mapping,
   target: FromTarget,
 ) -> #(JsVal, Agent) {
+  case target, mapping, iter_protocol.record_of(walk) {
+    FreshArray, AsTheyAre, Some(rec) -> {
+      let #(values, st) = iter_protocol.iterator_to_list(st, rec)
+      realm_ops.new_array(st, values)
+    }
+    _, _, _ -> from_steps(st, walk, mapping, target)
+  }
+}
+
+fn from_steps(
+  st: Agent,
+  walk: iter_protocol.Walk,
+  mapping: Mapping,
+  target: FromTarget,
+) -> #(JsVal, Agent) {
   let #(walk, steps, held, st) = case target, mapping {
     FreshArray, Through(call:) -> elements.from_array(st, walk, call, [])
     _, _ -> #(walk, 0, [], st)

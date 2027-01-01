@@ -5,8 +5,8 @@ import arc/interp/state.{type Outcome, type State, type VmError}
 import arc/rt/bytecode.{type FuncTemplate, FuncTemplate}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Cell, type Handle, type JsVal, type Resume, BytecodeFn,
-  SObject, StoreMeta,
+  type Agent, type Cell, type GenTaken, type Handle, type JsVal, type Resume,
+  BytecodeFn, SObject, StoreMeta,
 }
 import gleam/dict
 import gleam/option.{type Option}
@@ -88,6 +88,19 @@ pub fn resume_asyncgen(
   resume: Resume,
   value: JsVal,
 ) -> Option(Agent)
+
+/// JsOps.take_from_generator
+@external(erlang, "arc_interp_thread_ffi", "take_from_generator")
+pub fn take_from_generator(
+  agent: Agent,
+  generator: Handle,
+  resume: Resume,
+  sent: JsVal,
+  onto values: List(JsVal),
+  count count: Int,
+  up_to most: Int,
+  until id: Int,
+) -> Option(#(GenTaken, Agent))
 
 /// JsOps.resume_turns
 @external(erlang, "arc_interp_thread_ffi", "resume_turns")

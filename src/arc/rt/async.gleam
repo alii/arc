@@ -17,27 +17,28 @@ import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type AsyncGenRequest, type AsyncGenResumeKind, type AsyncGenState,
-  type AsyncWaiter, type Cell, type GatherKind, type GeneratorBody,
-  type GeneratorCompletion, type Handle, type Job, type JobQueue, type JsVal,
-  type Locals, type NativeToken, type PromiseReaction, type PromiseState,
-  type ReactionHandler, type Resume, type SabOwner, type StateMachine, type Step,
-  type WaiterRef, AdoptJob, AfterwardsReaction, Agent, AsyncGenAwaitingReturn,
-  AsyncGenCompleted, AsyncGenExecuting, AsyncGenRequest, AsyncGenResume,
-  AsyncGenSuspendedStart, AsyncGenSuspendedYield, AsyncGeneratorObj, AsyncWaiter,
-  AwaitingReturnKind, BodyEnded, BodyRuns, BodyWaits, CallJob, CatchReaction,
-  CleanupJob, DataProperty, FinallyReaction, FulfilledJob, GatherErrors,
-  GatherJob, GatherOutcomes, GatherReaction, GatherReason, GatherValue,
-  GatherValues, GenNext, GenReturn, GenThrow, GeneratorObj, Handler, HostJob,
-  IdentityPassThrough, KHandle, LoopReaction, LoopRequest, LoopStep,
+  type AsyncWaiter, type Cell, type GatherKind, type GenStep, type GenTaken,
+  type GeneratorBody, type GeneratorCompletion, type Handle, type Job,
+  type JobQueue, type JsVal, type Locals, type NativeToken, type PromiseReaction,
+  type PromiseState, type ReactionHandler, type Resume, type SabOwner,
+  type StateMachine, type Step, type WaiterRef, AdoptJob, AfterwardsReaction,
+  Agent, AsyncGenAwaitingReturn, AsyncGenCompleted, AsyncGenExecuting,
+  AsyncGenRequest, AsyncGenResume, AsyncGenSuspendedStart,
+  AsyncGenSuspendedYield, AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind,
+  BodyEnded, BodyRuns, BodyWaits, CallJob, CatchReaction, CleanupJob,
+  DataProperty, Ends, FinallyReaction, FulfilledJob, GatherErrors, GatherJob,
+  GatherOutcomes, GatherReaction, GatherReason, GatherValue, GatherValues,
+  GenNext, GenReturn, GenTaken, GenThrow, GeneratorObj, Handler, HandsOn,
+  HostJob, IdentityPassThrough, KHandle, LoopReaction, LoopRequest, LoopStep,
   LoopValueReaction, PassReaction, PromiseFinallyThrower,
   PromiseFinallyValueThunk, PromiseFulfilled, PromiseN, PromiseObj,
   PromisePending, PromiseReaction, PromiseRejectFn, PromiseRejected,
   PromiseResolveFn, RejectedJob, Rejection, RelayJob, ResolveThenableJob,
   ResumeCompiled, ReturnUnwindKind, SAsyncContext, SAsyncGen, SGenerator,
   SObject, SPromise, StepAwait, StepHandOn, StepReturn, StepThrow, StepYield,
-  Store, StoreMeta, SuspendedFrame, ThenReaction, ThrowerPassThrough, classify,
-  job_queue_new, job_queue_pop, job_queue_push, job_queue_to_list, mk_bool,
-  mk_object, mk_string, mk_undefined,
+  Store, StoreMeta, SuspendedFrame, ThenReaction, ThrowerPassThrough, Yields,
+  classify, job_queue_new, job_queue_pop, job_queue_push, job_queue_to_list,
+  mk_bool, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val.{is_callable} as rt_val
 import gleam/int
@@ -926,13 +927,6 @@ pub fn gen_next(st: Agent, gen_h: Handle, sent: JsVal) -> #(Handle, Agent) {
 }
 
 /// what a step of a generator came to
-pub type GenStep {
-  Yields(JsVal)
-  /// the result of an iterator that it yields from, whose done was false
-  HandsOn(result: JsVal)
-  Ends(JsVal)
-}
-
 fn iter_result_of(st: Agent, step: GenStep) -> #(Handle, Agent) {
   case step {
     Yields(v) -> alloc_iter_result(st, v, False)
@@ -949,7 +943,49 @@ pub fn gen_step(st: Agent, gen_h: Handle, sent: JsVal) -> #(GenStep, Agent) {
   case generator_body(st, gen_h) {
     BodyEnded -> #(Ends(mk_undefined()), st)
     BodyRuns -> rt_val.throw_type_error(st, "Generator is already running")
-    BodyWaits(resume:) -> gen_resume(st, gen_h, resume, #(sent_next, sent))
+    BodyWaits(resume:) ->
+      case
+        st.store.ops.take_from_generator(st, gen_h, resume, sent, [], 0, 1, 0)
+      {
+        Some(#(GenTaken(end: Some(step), ..), st)) -> #(step, st)
+        Some(#(GenTaken(values:, end: None, ..), st)) -> {
+          let assert [value] = values as "rt_async: one step takes one value"
+          #(Yields(value), st)
+        }
+        None -> gen_resume(st, gen_h, resume, #(sent_next, sent))
+      }
+  }
+}
+
+/// Steps of a generator that runs ahead of what is done with its values, when nobody can
+/// tell. They go onto `values`, of which there are `count`. It stops when that is `most`,
+/// or once a cell has got the id `until`
+pub fn gen_take(
+  st: Agent,
+  gen_h: Handle,
+  onto values: List(JsVal),
+  count count: Int,
+  up_to most: Int,
+  until id: Int,
+) -> #(GenTaken, Agent) {
+  let taken = case generator_body(st, gen_h) {
+    BodyWaits(resume:) ->
+      st.store.ops.take_from_generator(
+        st,
+        gen_h,
+        resume,
+        mk_undefined(),
+        values,
+        count,
+        most,
+        id,
+      )
+    BodyEnded | BodyRuns -> None
+  }
+  use <- option.lazy_unwrap(taken)
+  case gen_step(st, gen_h, mk_undefined()) {
+    #(Yields(value), st) -> #(GenTaken([value, ..values], count + 1, None), st)
+    #(step, st) -> #(GenTaken(values, count, Some(step)), st)
   }
 }
 

@@ -78,11 +78,11 @@ import arc/rt/ops as rt_ops
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type LexicalGlobal, AccessorProperty,
-  Agent, BytecodeFn, DataProperty, FunctionApply, FunctionN, HintString, KHandle,
-  KNull, KNum, KStr, KSym, KUndef, NativeFn, Realm, SBox, SObject, SShapedObject,
-  UnitSite, classify, mk_bool, mk_int, mk_object, mk_string, mk_tdz,
-  mk_undefined,
+  type Agent, type GenStep, type Handle, type JsVal, type LexicalGlobal,
+  AccessorProperty, Agent, BytecodeFn, DataProperty, Ends, FunctionApply,
+  FunctionN, HandsOn, HintString, KHandle, KNull, KNum, KStr, KSym, KUndef,
+  NativeFn, Realm, SBox, SObject, SShapedObject, UnitSite, Yields, classify,
+  mk_bool, mk_int, mk_object, mk_string, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -1953,11 +1953,10 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
             arg,
           ))
           case step {
-            rt_async.Ends(val) ->
+            Ends(val) ->
               Ok(State(..state, stack: [val, ..rest], pc: state.pc + 1))
-            rt_async.Yields(val) -> Error(Yielded(DelegateYield, val, state))
-            rt_async.HandsOn(result) ->
-              Error(Yielded(DelegateHandOn, result, state))
+            Yields(val) -> Error(Yielded(DelegateYield, val, state))
+            HandsOn(result) -> Error(Yielded(DelegateHandOn, result, state))
           }
         }
         _ -> underflow(state, "YieldStar")
@@ -2723,7 +2722,7 @@ fn delegate_step(
   iterator: JsVal,
   next_fn: JsVal,
   arg: JsVal,
-) -> Result(#(rt_async.GenStep, State), StepExit) {
+) -> Result(#(GenStep, State), StepExit) {
   use #(step, state) <- result.try(
     case native_generator(state.agent, iterator, next_fn) {
       Some(generator) -> guarded3(state, rt_async.gen_step, generator, arg)
@@ -2731,16 +2730,16 @@ fn delegate_step(
         use #(res, state) <- result.map(
           guarded4(state, rt_call.call, next_fn, iterator, [arg]),
         )
-        #(rt_async.HandsOn(res), state)
+        #(HandsOn(res), state)
       }
     },
   )
   case step {
-    rt_async.HandsOn(res) -> {
+    HandsOn(res) -> {
       use #(ended, state) <- result.map(delegate_result_general(state, res))
-      #(option.map(ended, rt_async.Ends) |> option.unwrap(step), state)
+      #(option.map(ended, Ends) |> option.unwrap(step), state)
     }
-    rt_async.Yields(_) | rt_async.Ends(_) -> Ok(#(step, state))
+    Yields(_) | Ends(_) -> Ok(#(step, state))
   }
 }
 

@@ -4,7 +4,7 @@
 -export([put_local/21, store_top/2, fill/1, values_of/3, via/21, via_op/21, via_flushed/21,
          via_local/22, stepped/21, tdz/19, threw/19, iterator_next/20, next_pair/20,
          waiting/2, run_body/8, yielded/2, handed_on/2, resume_async/5,
-         resume_asyncgen/4, resume_turns/1,
+         resume_asyncgen/4, take_from_generator/8, resume_turns/1,
          redrafted/2, ran/2, completed/3, collected/18, park/19, edges/2,
          moves/1]).
 
@@ -2231,6 +2231,71 @@ waiting(Cell, #frame{depth = Depth, unit = #unit{realm = Realm}})
         _ -> none
     end;
 waiting(_, _) -> none.
+
+%% see JsOps. §27.5.3.3 for a builtin, so with no frame that the body could go on top of
+take_from_generator(#agent{call_depth = Synced} = A, Generator,
+                    #suspended_frame{template = #func_template{code = ?CODE(_, _, _, C)},
+                                     unit = #unit{realm = Realm}, parked = Parked} = Waits,
+                    Sent, Values, Count, Most, Until)
+  when not element(?TABLE_DRAFT, C), Synced < ?MAX_CALL_DEPTH,
+       Parked =:= parked_op orelse Parked =:= parked_start,
+       element(?REALM_ID, element(?AGENT_REALM, A)) =:= Realm ->
+    #suspended_frame{template = Template, pc = Pc, locals = L, stack = St, try_stack = Tries,
+                     eval_env = EvalEnv, call_args = Args, unit = Unit} = Waits,
+    Cell = ?WITH_BODY(arena_get(Generator, ?CELLS(A)), ?BODYRUNS),
+    A1 = A#agent{cells = arc_rt_arena_ffi:set(Generator, Cell, ?CELLS(A))},
+    F = #frame{func = Template, unit = Unit, return_to = outermost, began = A#agent.next_id,
+               depth = Synced + 1, try_stack = Tries, call_args = Args, eval_env = EvalEnv},
+    St1 = case Parked of
+        parked_op -> [Sent | St];
+        parked_start -> St
+    end,
+    {?SOME, took(Pc, St1, F, L, A1, A, Generator, Values, Count + 1, Most, Until)};
+take_from_generator(_, _, _, _, _, _, _, _) -> ?NONE.
+
+%% the body in F goes on to the value that makes Count, from a call that began with A0
+took(Pc, St, #frame{func = #func_template{code = ?CODE(_, _, _, C), regs = Regs}} = F, L, A, A0,
+     Generator, Values, Count, Most, Until) ->
+    ?LOAD(Regs, L),
+    try resume(Pc, St, F, L, A, ?FAR, C, ?RS) of
+        {ok, {{suspended, yield, V},
+              #state{agent = #agent{next_id = Id} = A1, pc = Pc1, stack = St1, locals = L1,
+                     frame = F1}}}
+          when Count < Most, Id < Until, A1#agent.gc_at =:= A0#agent.gc_at,
+               A1#agent.frames =:= A0#agent.frames,
+               A1#agent.call_depth =:= A0#agent.call_depth ->
+            %% a collection while it runs must leave alone what came before
+            F2 = if ?IS_HANDLE(V) -> F1#frame{began = Id};
+                    true -> F1
+                 end,
+            took(Pc1, [undefined | St1], F2, L1, A1, A0, Generator, [V | Values], Count + 1, Most,
+                 Until);
+        {ok, {{suspended, yield, V}, #state{agent = A1} = State}} ->
+            {{gen_taken, [V | Values], Count, ?NONE},
+             stepped_off(A0, A1, Generator, waits_in(State))};
+        {ok, {{suspended, hand_on, V}, #state{agent = A1} = State}} ->
+            {{gen_taken, Values, Count - 1, {?SOME, {hands_on, V}}},
+             stepped_off(A0, A1, Generator, waits_in(State))};
+        {ok, {{completed, {?COMPLETION_NORMAL, V}}, #state{agent = A1}}} ->
+            {{gen_taken, Values, Count - 1, {?SOME, {ends, V}}},
+             stepped_off(A0, A1, Generator, ?BODYENDED)};
+        Outcome ->
+            {{?STEP_THROW, Thrown}, A1} = 'arc@interp@resume':step_ended(A, Outcome),
+            arc_rt_store_ffi:throw(stepped_off(A0, A1, Generator, ?BODYENDED), Thrown)
+    catch
+        error:?JS_THROW(A1, Thrown) ->
+            arc_rt_store_ffi:throw(stepped_off(A0, A1, Generator, ?BODYENDED), Thrown)
+    end.
+
+%% A1 as it goes back to what called with A0, with Generator's body so
+stepped_off(#agent{call_depth = Synced, frames = Frames, gc_at = Due}, #agent{cells = Cells} = A1,
+            Generator, Body) ->
+    Cell = ?WITH_BODY(arena_get(Generator, Cells), Body),
+    A1#agent{cells = arc_rt_arena_ffi:set(Generator, Cell, Cells), call_depth = Synced,
+             frames = Frames, gc_at = ?DUE_AFTER(Due, A1)}.
+
+waits_in(#state{pc = Pc, stack = St, locals = L, frame = F}) ->
+    {?BODYWAITS_TAG, ?WAITS(parked_op, Pc, L, St)}.
 
 %% runs Generator's body from there, on top of the frame that Saved keeps, which is at
 %% Depth of a run that Began. What it comes to goes to ?CALLS:end_step/9

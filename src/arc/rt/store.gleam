@@ -162,6 +162,7 @@ fn unseeded_ops() -> JsOps {
     resume_frame: fn(_, _, _) { unseeded() },
     resume_async: fn(_, _, _, _, _) { unseeded() },
     resume_asyncgen: fn(_, _, _, _) { unseeded() },
+    take_from_generator: fn(_, _, _, _, _, _, _, _) { unseeded() },
     resume_turns: fn(_) { unseeded() },
   )
 }

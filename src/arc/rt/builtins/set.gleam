@@ -21,6 +21,7 @@ import arc/rt/types.{
   mk_undefined,
 }
 import arc/rt/val as rt_val
+import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
 
@@ -131,15 +132,49 @@ fn set_constructor(
       r.set.prototype
     })
   let iterable = first_arg_or_undefined(args)
-  let unseen = case
-    iteration.engine_method(st, proto, names.add, SetN(SetAdd))
-  {
-    Some(_) -> collections.of_values(st, iterable)
-    None -> None
-  }
-  case unseen {
+  let add = iteration.engine_method(st, proto, names.add, SetN(SetAdd))
+  use <- bool.lazy_guard(add == None || rt_val.is_nullish(iterable), fn() {
+    filled_set(st, iterable, proto)
+  })
+  case collections.of_values(st, iterable) {
     Some(#(entries, st)) -> realm_ops.alloc_object(st, SetObj(entries:), proto)
-    None -> filled_set(st, iterable, proto)
+    None -> gathered_set(st, iterable, proto)
+  }
+}
+
+// how many values are held as a list until they go in the set
+const batch = 4096
+
+// the same as filled_set, when nobody can tell that add isn't called
+fn gathered_set(st: Agent, iterable: JsVal, proto: Handle) -> #(Handle, Agent) {
+  let #(handle, st) =
+    realm_ops.alloc_object(st, SetObj(entries: ordered_entries.new()), proto)
+  let #(rec, st) = iter_protocol.get_iterator_sync(st, iterable)
+  let so_far = iter_protocol.gathered_none(st)
+  #(handle, add_gathered(st, SetHandle(handle:), rec, so_far, batch))
+}
+
+fn add_gathered(
+  st: Agent,
+  set: SetHandle,
+  rec: types.IteratorRecord,
+  so_far: iter_protocol.Gathered,
+  most: Int,
+) -> Agent {
+  let #(so_far, st) = iter_protocol.gather(st, rec, so_far, up_to: most)
+  let is_full = so_far.count >= most
+  use <- bool.lazy_guard(!so_far.done && !is_full, fn() {
+    add_gathered(st, set, rec, so_far, most)
+  })
+  let st =
+    list.fold_right(so_far.values, read_set_store(st, set), set_data_append)
+    |> update_set(st, set, _)
+  case so_far.done {
+    True -> st
+    False -> {
+      let so_far = iter_protocol.Gathered(..so_far, values: [])
+      add_gathered(st, set, rec, so_far, so_far.count + batch)
+    }
   }
 }
 
