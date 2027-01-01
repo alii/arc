@@ -51,3 +51,16 @@ pub fn when_observable(
     Observable -> otherwise()
   }
 }
+
+pub type IterPlan {
+  Advanced(done: Bool, value: JsVal, st: Agent)
+  // an entry that still needs its pair array
+  PairAdvanced(key: JsVal, value: JsVal, st: Agent)
+  ResumeGenerator(gen_h: Handle)
+  IterMiss
+}
+
+/// what the next step of the record's iterator is, or what makes it. IterMiss unless the
+/// iterator is the engine's own and the step observes nothing
+@external(erlang, "arc_rt_lang_ffi", "iter_step")
+pub fn iter_step(st: Agent, rec: JsVal) -> IterPlan

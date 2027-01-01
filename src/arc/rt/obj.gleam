@@ -407,7 +407,7 @@ fn key_quoted(key: PropertyKey) -> String {
 pub fn object_key_value(key: PropertyKey) -> JsVal {
   case key {
     Symbol(symbol:, ..) -> types.mk_symbol(symbol)
-    _ -> types.mk_string(key.to_text(key))
+    _ -> types.mk_key(key)
   }
 }
 

@@ -174,7 +174,8 @@ pub fn resettle(
   {
     True -> agent
     False -> {
-      let gc_at = int.min(agent.gc_at, gc_at)
+      // due, but not by how much, as is_due_in_run would take that for the next run's
+      let gc_at = int.min(agent.gc_at, int.max(gc_at, agent.next_id))
       Agent(..agent, frames:, call_depth: depth, gc_at:)
     }
   }

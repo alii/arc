@@ -53,6 +53,17 @@ pub fn a_callback_frees_its_garbage_test() {
     < bound
 }
 
+// a thousand cells are too few to collect for, unless they are this big
+pub fn a_callback_frees_big_arrays_and_buffers_test() {
+  use big <- list.each(["new Array(5000).fill(i)", "bytes.slice()"])
+  assert grown("const bytes = new Uint8Array(50000);
+       function run(n) {
+         let s = 0;
+         [1].forEach(() => { for (let i = 0; i < n / 40; i++) s += " <> big <> ".length; });
+         return s;
+       }") < 300
+}
+
 pub fn a_generator_frees_its_garbage_test() {
   assert grown(
       "function* g(n) { let s = 0; for (let i = 0; i < n; i++) { s += [i].length; if (i % 9000 === 0) yield s; } }
@@ -106,6 +117,27 @@ pub fn a_long_run_of_short_callbacks_frees_its_garbage_test() {
     "list.reduceRight((sum, x) => [sum[0] + x], [0])",
     "list.filter(x => [x].length === 2)", "list.map(x => [x].length)",
     "list.slice(0, 4000).sort((a, b) => [b][0] - [a][0])",
+    "list.flatMap(x => [x])", "Array.from(list, x => [x].length)",
+    "Array.from(list.values(), x => [x].length)",
+    "Array.from({ length: n }, (_, i) => [i].length)",
+    "new Set(list).forEach(x => [x])",
+    "new Map(list.entries()).forEach(x => [x])",
+    "Map.groupBy(list, x => [x].length)",
+    "Object.groupBy(list, x => [x].length)",
+    "list.values().filter(x => [x].length).map(x => [x].length).forEach(x => [x])",
+    "new Int8Array(n).forEach(x => [x])",
+    "new Int8Array(n).map(x => [x].length)",
+    "new Int8Array(n).reduce((sum, x) => [sum[0] + x], [0])",
+    "new Int8Array(n).reduceRight((sum, x) => [sum[0] + x], [0])",
+    "Int8Array.from(list, x => [x].length)",
+    "'a'.repeat(n).replace(/a/g, x => [x].length)",
+    "'a'.repeat(n).replaceAll('a', x => [x].length)",
+    "JSON.parse(JSON.stringify(list), (k, v) => [v][0])",
+    "JSON.parse(JSON.stringify([list, { list }]), (k, v) => [v][0])",
+    "JSON.stringify(list, (k, v) => [v][0])",
+    "JSON.stringify({ ...list }, (k, v) => [v][0])",
+    "const g = function* () { for (const x of list) yield [x].length; }; [...g()]; new Set(g())",
+    "new Map(function* () { for (const x of list) yield [x % 9, 1]; }())",
   ])
   let source = "function run(n) {
       const list = Array.from({ length: n }, (_, i) => i); " <> body <> "; return 1; }"
@@ -118,7 +150,7 @@ pub fn a_long_run_of_short_callbacks_keeps_what_it_gave_test() {
       "const list = Array.from({ length: 3000 }, (_, i) => i);
        const junk = x => { for (let i = 0; i < 8; i++) [x, i]; return x; };
        function run(n) {
-         const own = list.map(i => ({ i }));
+         const own = list.map(i => ({ i })), few = own.slice(0, 7);
          const wanted = {
            map: list.map(i => junk({ v: { i } })).every((o, i) => junk(o).v.i === i),
            same: list.map(i => junk(own[i % 7])).every((o, i) => o === own[i % 7]),
@@ -126,6 +158,19 @@ pub fn a_long_run_of_short_callbacks_keeps_what_it_gave_test() {
            reduce: list.reduce((all, i) => junk({ v: { i: all.v.i + i } }), { v: { i: 0 } }).v.i === 4498500,
            right: list.reduceRight((all, i) => junk([all, i]), null)[0][0][1] === 2,
            find: list.map(i => ({ i })).find(o => junk(o).i === 2900).i === 2900,
+           flat: list.flatMap(i => junk([{ i }, { i }])).every((o, i) => o.i === i >> 1),
+           from: Array.from(list, i => junk({ v: { i } })).every((o, i) => junk(o).v.i === i),
+           walked: Array.from(list.values(), i => junk({ v: { i } })).every((o, i) => o.v.i === i),
+           groups: Map.groupBy(list, i => junk(few[i % 7])).get(few[3])[2] === 17,
+           names: Object.groupBy(list.map(i => ({ i })), o => junk(o).i % 9)[4][3].i === 31,
+           steps: list.values().map(i => junk({ i })).filter(o => junk(o)).toArray().every((o, i) => o.i === i),
+           typed: new Int8Array(3000).reduce((all, _, i) => junk({ v: { i: all.v.i + i } }), { v: { i: 0 } }).v.i === 4498500,
+           back: new Int8Array(3000).reduceRight((all, _, i) => junk([all, i]), null)[0][0][1] === 2,
+           pairs: new Map(list.map(i => [{ i }, { i }])).forEach((v, k) => { if (junk(v).i !== junk(k).i) few[0] = null; }) ?? few[0].i === 0,
+           replaced: 'a'.repeat(3000).replace(/a/g, (a, i) => junk({ toString: () => i % 10 })).slice(-13) === '7890123456789',
+           all: 'a'.repeat(3000).replaceAll('a', (a, i) => junk({ toString: () => i % 10 })).slice(-13) === '7890123456789',
+           revived: JSON.parse(JSON.stringify(list.map(i => ({ i }))), (k, v) => junk(typeof v === 'object' ? { k, v } : v)).v.every((o, i) => junk(o).v.i === i),
+           spread: [...function* () { for (const i of list) yield junk({ i }); }()].every((o, i) => o.i === i),
            sort: list.map(i => ({ v: { i } })).sort((a, b) => junk(b).v.i - junk(a).v.i).every((o, i) => o.v.i === 2999 - i),
          };
          return Object.keys(wanted).filter(k => !wanted[k]).join();
@@ -133,6 +178,34 @@ pub fn a_long_run_of_short_callbacks_keeps_what_it_gave_test() {
     )
   let #(wrong, _) = run(st, "run", [])
   assert wrong == types.mk_string("")
+}
+
+// objects that nothing but the walk through them has
+pub fn json_keeps_what_it_goes_through_test() {
+  let st =
+    load(
+      "const busy = () => { for (let i = 0; i < 9000; i++) [i]; };
+       function run() {
+         const seen = [];
+         let root;
+         JSON.parse('{\"a\":1,\"b\":0}', function (k, v) {
+           if (k === 'a') { root = this; this.b = { c: 1, d: 2, e: { f: 3, g: [4, 5] } }; }
+           if (k === 'c') root.b = 0;
+           busy();
+           seen.push(k + (typeof v === 'object' ? '' : v));
+           return v;
+         });
+         return seen.join() + JSON.stringify([0, 6], (k, v) => {
+           busy();
+           return v === 0 ? { c: 1, d: { e: 2 }, f: [3, { g: 4 }] } : v;
+         });
+       }",
+    )
+  let #(said, _) = run(st, "run", [])
+  assert said
+    == types.mk_string(
+      "a1,c1,d2,f3,04,15,g,e,b,[{\"c\":1,\"d\":{\"e\":2},\"f\":[3,{\"g\":4}]},6]",
+    )
 }
 
 pub fn what_waits_for_a_run_keeps_its_values_test() {

@@ -3,6 +3,7 @@ import arc/bytecode/names
 import arc/internal/tree_array
 import arc/internal/unsafe
 import arc/rt/bytecode.{type CallView, type FnFlags, FnFlags}
+import arc/rt/elements.{type Callback}
 import arc/rt/integrity
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -115,11 +116,8 @@ pub fn try_call(
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
         SObject(kind: BytecodeFn(..) as kind, ..) -> {
-          let #(res, st) = st.store.ops.call_bytecode(st, h, kind, this, args)
-          case res {
-            Ok(v) -> #(NormalCompletion(v), st)
-            Error(e) -> #(ThrowCompletion(e), st)
-          }
+          use st <- try_run(st)
+          st.store.ops.call_bytecode(st, h, kind, this, args)
         }
         cell -> call_cell(st, callee, h, cell, this, args)
       }
@@ -295,40 +293,18 @@ pub fn call(
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
         SObject(kind: BytecodeFn(..) as kind, ..) ->
-          case st.store.ops.call_bytecode(st, h, kind, this, args) {
-            #(Ok(v), st) -> #(v, st)
-            #(Error(e), st) -> rt_store.throw(st, e)
-          }
+          st.store.ops.call_bytecode(st, h, kind, this, args)
         cell -> rethrown(call_cell(st, callee, h, cell, this, args))
       }
     _ -> rethrown(bracketed(st, fn(st) { not_a_function(st, callee) }))
   }
 }
 
-pub fn prepare_call(
-  st: Agent,
-  callee: JsVal,
-  this: JsVal,
-) -> fn(Agent, List(JsVal)) -> #(JsVal, Agent) {
-  let generic = fn(st, args) { call(st, callee, this, args) }
-  case classify(callee) {
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: BytecodeFn(..) as kind, ..) ->
-          st.store.ops.prepare_call(st, h, kind, this)
-        SObject(kind: NativeFn(token:, ..), ..) -> fn(st, args) {
-          call_native(st, token, this, args)
-        }
-        SObject(kind: CompiledFn(code:, home_object:, flags:, ..), ..) -> fn(
-          st,
-          args,
-        ) {
-          call_compiled(st, h, code, home_object, flags, this, args)
-        }
-        _ -> generic
-      }
-    _ -> generic
-  }
+/// for a builtin that calls back again and again. One that can't be called
+/// throws at the first call
+pub fn prepare_call(st: Agent, callee: JsVal, this: JsVal) -> Callback {
+  use <- option.lazy_unwrap(try_prepare_call(st, callee, this))
+  fn(st, args) { call(st, callee, this, args) }
 }
 
 fn call_compiled(
@@ -377,7 +353,26 @@ pub fn try_prepare_call(
   st: Agent,
   callee: JsVal,
   this: JsVal,
-) -> Option(fn(Agent, List(JsVal)) -> #(JsVal, Agent)) {
+) -> Option(Callback) {
+  try_prepare(st, callee, this, counted: True)
+}
+
+/// for the array methods. Calls of a compiled function don't count towards how
+/// deep calls may go
+pub fn try_prepare_element_call(
+  st: Agent,
+  callee: JsVal,
+  this: JsVal,
+) -> Option(Callback) {
+  try_prepare(st, callee, this, counted: False)
+}
+
+fn try_prepare(
+  st: Agent,
+  callee: JsVal,
+  this: JsVal,
+  counted counted: Bool,
+) -> Option(Callback) {
   let generic = fn(st, args) { call(st, callee, this, args) }
   case classify(callee) {
     KHandle(h) ->
@@ -386,13 +381,16 @@ pub fn try_prepare_call(
           Some(st.store.ops.prepare_call(st, h, kind, this))
         SObject(kind: NativeFn(token:, ..), ..) ->
           Some(fn(st, args) { call_native(st, token, this, args) })
-        SObject(kind: CompiledFn(code:, home_object:, flags:, ..) as kind, ..) ->
-          prepare_compiled_call(st, callee, kind, this)
-          |> option.or(
-            Some(fn(st, args) {
-              call_compiled(st, h, code, home_object, flags, this, args)
-            }),
-          )
+        SObject(kind: CompiledFn(code:, home_object:, flags:, ..) as kind, ..) -> {
+          let uncounted = case counted {
+            True -> None
+            False -> prepare_compiled_call(st, callee, kind, this)
+          }
+          use <- option.lazy_or(uncounted)
+          Some(fn(st, args) {
+            call_compiled(st, h, code, home_object, flags, this, args)
+          })
+        }
         SObject(kind: BoundFn(..), ..) -> Some(generic)
         SObject(kind: ProxyObj(target:, ..), ..) ->
           case rt_val.is_callable(st, mk_object(target)) {

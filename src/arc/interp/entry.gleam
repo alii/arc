@@ -30,8 +30,8 @@ fn linked_ops(ops: JsOps) -> JsOps {
   JsOps(
     ..ops,
     eval_hook: eval_source,
-    call_bytecode:,
-    prepare_call:,
+    call_bytecode: thread.call_bytecode,
+    prepare_call: thread.prepare_call,
     settle: lazy.settle,
     construct_bytecode:,
     resume_frame: resume.resume_frame,
@@ -75,24 +75,30 @@ pub fn run_script_from(
   #(to_completion(res), agent)
 }
 
-fn call_bytecode(
+/// a call that threaded code can't make by itself, which calls this by name
+pub fn call_general(
   agent: Agent,
   fn_h: Handle,
-  kind: types.ObjKind,
   this: JsVal,
   args: List(JsVal),
-) -> #(Result(JsVal, JsVal), Agent) {
-  let assert BytecodeFn(
-    template:,
-    env:,
-    home_object:,
-    flags:,
-    realm:,
-    unit_id:,
+) -> #(JsVal, Agent) {
+  let assert SObject(
+    kind: BytecodeFn(
+      template:,
+      env:,
+      home_object:,
+      flags:,
+      realm:,
+      unit_id:,
+      ..,
+    ),
     ..,
-  ) = kind
-    as "call_bytecode: not a BytecodeFn kind"
-  case agent.call_depth >= limits.max_call_depth, realm == agent.realm.id {
+  ) = rt_store.cell_get(agent, fn_h)
+    as "call_general: handle is not a BytecodeFn cell"
+  let outcome = case
+    agent.call_depth >= limits.max_call_depth,
+    realm == agent.realm.id
+  {
     True, _ -> depth_exceeded(agent)
     False, True ->
       run_call(
@@ -121,42 +127,6 @@ fn call_bytecode(
       )
     }
   }
-}
-
-fn prepare_call(
-  agent: Agent,
-  fn_h: Handle,
-  kind: types.ObjKind,
-  this: JsVal,
-) -> fn(Agent, List(JsVal)) -> #(JsVal, Agent) {
-  let assert BytecodeFn(template:, realm:, ..) = kind
-    as "prepare_call: not a BytecodeFn kind"
-  let general = fn(kind) {
-    fn(agent, args) { raised(call_bytecode(agent, fn_h, kind, this, args)) }
-  }
-  let settled = bytecode.is_threaded(template) && !bytecode.is_stub(template)
-  case
-    realm == agent.realm.id
-    && !template.is_generator
-    && !template.is_async
-    && !template.is_class_constructor
-  {
-    // its first call leaves the function with the code to run from then on
-    True if !settled -> fn(agent, args) {
-      let assert SObject(kind: BytecodeFn(template:, ..) as kind, ..) =
-        rt_store.cell_get(agent, fn_h)
-        as "prepare_call: the function's cell went away"
-      case bytecode.is_threaded(template) && !bytecode.is_stub(template) {
-        True -> thread.prepare(fn_h, kind, this, general(kind))(agent, args)
-        False -> general(kind)(agent, args)
-      }
-    }
-    True -> thread.prepare(fn_h, kind, this, general(kind))
-    False -> general(kind)
-  }
-}
-
-fn raised(outcome: #(Result(JsVal, JsVal), Agent)) -> #(JsVal, Agent) {
   case outcome {
     #(Ok(v), agent) -> #(v, agent)
     #(Error(e), agent) -> rt_store.throw(agent, e)

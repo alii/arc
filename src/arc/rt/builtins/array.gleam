@@ -10,6 +10,7 @@ import arc/rt/builtins/object as b_object
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
 import arc/rt/elements.{type FoundAt, Found, NotFound}
+import arc/rt/gc as rt_gc
 import arc/rt/integrity
 import arc/rt/js_string
 import arc/rt/limits
@@ -373,7 +374,7 @@ fn length_of_properties(
 fn require_callback(
   st: Agent,
   args: List(JsVal),
-  cont: fn(ElementFn, Agent) -> #(JsVal, Agent),
+  cont: fn(elements.Callback, Agent) -> #(JsVal, Agent),
 ) -> #(JsVal, Agent) {
   let #(cb, this_arg) = helpers.two_args_or_undefined(args)
   use call <- require_prepared_call(st, cb, this_arg)
@@ -384,9 +385,9 @@ fn require_prepared_call(
   st: Agent,
   cb: JsVal,
   this: JsVal,
-  cont: fn(ElementFn) -> #(JsVal, Agent),
+  cont: fn(elements.Callback) -> #(JsVal, Agent),
 ) -> #(JsVal, Agent) {
-  case rt_call.try_prepare_call(st, cb, this) {
+  case rt_call.try_prepare_element_call(st, cb, this) {
     Some(call) -> cont(call)
     None -> rt_val.throw_type_error(st, not_a_function(st, cb))
   }
@@ -2033,7 +2034,7 @@ fn iterate_array(
   arr: JsVal,
   length: Int,
   dir: Direction,
-  cb: ElementFn,
+  cb: elements.Callback,
   hole_mode: HoleMode,
   wanted: Bool,
   cont: fn(FoundAt, Agent) -> #(JsVal, Agent),
@@ -2052,7 +2053,7 @@ fn iterate_array_loop(
   end: Int,
   step: Int,
   fuel: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
   hole_mode: HoleMode,
   wanted: Bool,
 ) -> #(FoundAt, Agent) {
@@ -2077,15 +2078,12 @@ fn iterate_array_loop(
   iterate_array_loop(st, arr, idx, end, step, fuel - 1, cb, hole_mode, wanted)
 }
 
-pub type ElementFn =
-  elements.Callback
-
 fn map_dense(
   st: Agent,
   arr: JsVal,
   idx: Int,
   length: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
   acc: List(JsVal),
 ) -> #(JsElements, Agent) {
   let #(idx, acc, st) =
@@ -2111,7 +2109,7 @@ fn map_sparse(
   arr: JsVal,
   idx: Int,
   length: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
   acc: JsElements,
 ) -> #(JsElements, Agent) {
   case idx >= length {
@@ -2141,7 +2139,7 @@ fn array_filter_loop(
   arr: JsVal,
   idx: Int,
   length: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
   kept: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   let #(idx, kept, st) =
@@ -2178,7 +2176,7 @@ fn array_for_each_loop(
   arr: JsVal,
   idx: Int,
   length: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
 ) -> Agent {
   let #(idx, st) = elements.each(st, arr, from: idx, to: length, with: cb)
   case idx == length, idx >= limits.max_iteration {
@@ -2419,7 +2417,7 @@ fn reduce_directed_loop(
   arr: JsVal,
   idx: Int,
   end: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
   acc: JsVal,
   step: Int,
   fuel: Int,
@@ -2588,7 +2586,10 @@ fn flatten_into(
   acc: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   use <- within_budget(st, length)
-  flatten_into_loop(st, src, 0, length, depth, acc)
+  case elements.plain_items(st, src) {
+    Some(items) if depth == 0 -> #(list.fold(items, acc, list.prepend), st)
+    _ -> flatten_into_loop(st, src, 0, length, depth, acc)
+  }
 }
 
 fn flatten_into_loop(
@@ -2639,7 +2640,8 @@ fn array_flat_map(
   use call, st <- require_callback(st, args)
   use <- within_budget(st, length)
   let #(species, st) = array_species_create(st, this, 0)
-  let #(kept_rev, st) = array_flat_map_loop(st, this, 0, length, call, [])
+  let #(kept_rev, st) =
+    array_flat_map_loop(st, this, 0, length, call, [], 0, rt_gc.watch(st))
   finish_species_list(st, kept_rev, species)
 }
 
@@ -2648,29 +2650,99 @@ fn array_flat_map_loop(
   arr: JsVal,
   idx: Int,
   length: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
   acc: List(JsVal),
+  count: Int,
+  watch: rt_gc.Watch,
 ) -> #(List(JsVal), Agent) {
-  case idx >= length {
-    True -> #(acc, st)
-    False -> {
-      let #(maybe_elem, st) = get_index_if_present(st, arr, idx)
-      case maybe_elem {
-        None -> array_flat_map_loop(st, arr, idx + 1, length, cb, acc)
-        Some(elem) -> {
-          let #(mapped, st) = cb(st, [elem, mk_int(idx), arr])
-          case classify(mapped), rt_abstract_ops.is_array(st, mapped) {
-            KHandle(sub_h), True -> {
-              let #(sub_len, st) = object_length(st, sub_h)
-              let #(new_acc, st) = flatten_into(st, mapped, sub_len, 0, acc)
-              array_flat_map_loop(st, arr, idx + 1, length, cb, new_acc)
-            }
-            _, _ ->
-              array_flat_map_loop(st, arr, idx + 1, length, cb, [mapped, ..acc])
+  case idx < length {
+    False -> #(acc, st)
+    True ->
+      case elements.own_element(st, arr, idx) {
+        elements.Hit(elem) ->
+          array_flat_map_element(
+            st,
+            arr,
+            idx,
+            length,
+            cb,
+            elem,
+            acc,
+            count,
+            watch,
+          )
+        elements.Miss ->
+          case probe_index_if_present(st, arr, idx) {
+            #(Some(elem), st) ->
+              array_flat_map_element(
+                st,
+                arr,
+                idx,
+                length,
+                cb,
+                elem,
+                acc,
+                count,
+                watch,
+              )
+            #(None, st) ->
+              array_flat_map_loop(
+                st,
+                arr,
+                idx + 1,
+                length,
+                cb,
+                acc,
+                count,
+                watch,
+              )
           }
-        }
       }
-    }
+  }
+}
+
+fn array_flat_map_element(
+  st: Agent,
+  arr: JsVal,
+  idx: Int,
+  length: Int,
+  cb: elements.Callback,
+  elem: JsVal,
+  acc: List(JsVal),
+  count: Int,
+  watch: rt_gc.Watch,
+) -> #(List(JsVal), Agent) {
+  let #(mapped, st) = cb(st, [elem, mk_int(idx), arr])
+  let #(acc, count, st) = case classify(mapped) {
+    KHandle(sub_h) -> flat_map_object(st, mapped, sub_h, acc, count)
+    _ -> #([mapped, ..acc], count + 1, st)
+  }
+  let #(watch, st) = rt_gc.between_calls(st, watch, held: acc, count:)
+  array_flat_map_loop(st, arr, idx + 1, length, cb, acc, count, watch)
+}
+
+fn flat_map_object(
+  st: Agent,
+  mapped: JsVal,
+  mapped_h: Handle,
+  acc: List(JsVal),
+  count: Int,
+) -> #(List(JsVal), Int, Agent) {
+  case elements.plain_items(st, mapped) {
+    Some(items) -> #(
+      list.fold(items, acc, list.prepend),
+      count + list.length(items),
+      st,
+    )
+    None ->
+      case rt_abstract_ops.is_array(st, mapped) {
+        True -> {
+          let #(length, st) = object_length(st, mapped_h)
+          let #(acc, st) = flatten_into(st, mapped, length, 0, acc)
+          #(acc, count + length, st)
+        }
+        False -> #([mapped, ..acc], count + 1, st)
+      }
   }
 }
 

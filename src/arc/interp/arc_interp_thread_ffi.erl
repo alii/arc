@@ -1253,7 +1253,7 @@ op(safepoint, Pc, S, X) ->
     N = ?ON(e),
     ?PUSHING(S, case A of
                     #agent{next_id = Id, gc_at = Due}
-                      when Id >= Due, Id - F#frame.began >= ?NESTED_ROOM ->
+                      when ?DUE_IN_RUN(Id, Due, F#frame.began) ->
                         ?GO(N, T, St, collected(St, ?ENV, Pc));
                     _ -> ?GO(N, T, St)
                 end);
@@ -1629,7 +1629,8 @@ resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames, gc_
                                                  try_stack = Tries1, parked = parked_op},
                     Cell = {s_generator, gen_suspended_yield, {resume_frame, Body1}},
                     {false, V, A2#agent{cells = arc_rt_arena_ffi:set(H, Cell, ?CELLS(A2)),
-                                        call_depth = Synced, frames = Frames, gc_at = Due}};
+                                        call_depth = Synced, frames = Frames,
+                                        gc_at = ?DUE_AFTER(Due, A2)}};
                 Outcome ->
                     generator_stopped(A, F, Pc, Generator, Resume, {value, Outcome, A1})
             catch
@@ -1672,16 +1673,19 @@ resume_async(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A,
                                          try_stack = Tries1},
             Cells = arc_rt_arena_ffi:set(H, {s_async_context, {resume_frame, Body1}, Promise},
                                          ?CELLS(A1)),
-            A2 = A1#agent{cells = Cells, call_depth = Synced, frames = Frames, gc_at = Due},
+            A2 = A1#agent{cells = Cells, call_depth = Synced, frames = Frames,
+                          gc_at = ?DUE_AFTER(Due, A1)},
             {?SOME, 'arc@rt@async':await(A2, Context, V)};
         {ok, {{completed, {?COMPLETION_NORMAL, V}}, #state{agent = A1}}} ->
-            A2 = A1#agent{call_depth = Synced, frames = Frames, gc_at = Due},
+            A2 = A1#agent{call_depth = Synced, frames = Frames,
+                          gc_at = ?DUE_AFTER(Due, A1)},
             {?SOME, 'arc@rt@async':promise_resolve(A2, Promise, V)};
         Outcome ->
             {?SOME, 'arc@interp@resume':async_turn_ended(A, Context, Promise, Outcome)}
     catch
         error:?JS_THROW(A1, Thrown) ->
-            A2 = A1#agent{call_depth = Synced, frames = Frames, gc_at = Due},
+            A2 = A1#agent{call_depth = Synced, frames = Frames,
+                          gc_at = ?DUE_AFTER(Due, A1)},
             {?SOME, 'arc@rt@async':promise_reject(A2, Promise, Thrown)}
     end;
 resume_async(_, _, _, _, _) -> ?NONE.

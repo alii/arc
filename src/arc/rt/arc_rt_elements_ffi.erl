@@ -1,7 +1,7 @@
 %% element kernels; exports may answer miss
 -module(arc_rt_elements_ffi).
--export([own_element/3, each/5, map/6, filter/6, reduce/7, until/7, arg_list/2, run/3,
-         set/3]).
+-export([plain_items/2, own_element/3, each/5, map/6, filter/6, reduce/7, until/7,
+         arg_list/2, run/3, set/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -129,26 +129,22 @@ until(St, Obj, Idx, End, Step, Call, Wanted) ->
 stretches(St, Obj, Idx, End, Step, How, Call, Acc) when (End - Idx) * Step =< ?STRETCH ->
     walk(St, Obj, Idx, End, Step, How, Call, Acc);
 stretches(St, Obj, Idx, End, Step, How, Call, Acc) ->
-    stretches(St, Obj, Idx, End, Step, How, Call, Acc, Idx, 'arc@rt@gc':watch(St)).
+    stretches(St, Obj, Idx, End, Step, How, Call, Acc, 0, 'arc@rt@gc':watch(St)).
 
 stretches(St, Obj, Idx, End, Step, How, Call, Acc, _, _) when (End - Idx) * Step =< ?STRETCH ->
     walk(St, Obj, Idx, End, Step, How, Call, Acc);
-stretches(St, Obj, Idx, End, Step, How, Call, Acc, Seen, Watch) ->
+stretches(St, Obj, Idx, End, Step, How, Call, Acc, Calls, Watch) ->
     Stop = Idx + Step * ?STRETCH,
     case walk(St, Obj, Idx, Stop, Step, How, Call, Acc) of
         {Stop, Acc1, St1} ->
-            case 'arc@rt@gc':is_watch_due(St1, Watch) of
-                true ->
-                    Held = case How of
-                        reduce -> [Acc1];
-                        _ when is_list(Acc1) -> Acc1;
-                        _ -> []
-                    end,
-                    {Watch1, St2} =
-                        'arc@rt@gc':collect_watched(St1, Watch, Held, abs(Stop - Seen)),
-                    stretches(St2, Obj, Stop, End, Step, How, Call, Acc1, Stop, Watch1);
-                false -> stretches(St1, Obj, Stop, End, Step, How, Call, Acc1, Seen, Watch)
-            end;
+            Held = case How of
+                reduce -> [Acc1];
+                _ when is_list(Acc1) -> Acc1;
+                _ -> []
+            end,
+            Calls1 = Calls + ?STRETCH,
+            {Watch1, St2} = 'arc@rt@gc':between_calls(St1, Watch, Held, Calls1),
+            stretches(St2, Obj, Stop, End, Step, How, Call, Acc1, Calls1, Watch1);
         Stopped -> Stopped
     end.
 
@@ -224,6 +220,17 @@ run_at(Idx, {?ELEMS_SHIFTED, Offset, Slots}) when is_integer(Offset) ->
         none -> none
     end;
 run_at(_, _) -> none.
+
+plain_items(St, {?HANDLE_TAG, Id}) ->
+    case arc_rt_store_ffi:opened(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, _} when Props =:= #{} ->
+            case dense_prefix(Els, Len) of
+                {dense_args, Items} -> {?SOME, Items};
+                miss -> ?NONE
+            end;
+        _ -> ?NONE
+    end;
+plain_items(_, _) -> ?NONE.
 
 %% {the values from Idx on that sit side by side, the index after them}, or none past
 %% the end. None are from End on, and a hole is among them as such

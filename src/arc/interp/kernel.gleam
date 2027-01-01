@@ -103,15 +103,3 @@ pub fn find_accessor(st: Agent, obj: JsVal, key: PropertyKey) -> Accessor
 // for-in keeps its pending keys on the operand stack, never in the heap
 @external(erlang, "arc_interp_ffi", "for_in_list")
 pub fn for_in_list(keys: List(JsVal)) -> JsVal
-
-pub type IterPlan {
-  Advanced(done: Bool, value: JsVal, st: Agent)
-  // an entry that still needs its pair array
-  PairAdvanced(key: JsVal, value: JsVal, st: Agent)
-  ResumeGenerator(gen_h: Handle)
-  IterMiss
-}
-
-// steps in the kernel only when the step observes nothing
-@external(erlang, "arc_rt_lang_ffi", "iter_step")
-pub fn iter_step(st: Agent, rec: JsVal) -> IterPlan
