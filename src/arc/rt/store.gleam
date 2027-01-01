@@ -26,7 +26,7 @@ pub fn new_agent(hooks: HostHooks) -> Agent {
     frames: [],
     realm: types.unset_realm(),
     store: new(hooks),
-    callees: no_callees(),
+    regexp_statics: types.no_legacy_statics(-1),
     globals: dict.new(),
   )
 }
@@ -49,7 +49,7 @@ pub fn room_for_binaries() -> Nil
 
 pub fn new(hooks: HostHooks) -> Store {
   Store(
-    regexp_statics: dict.new(),
+    callees: no_callees(),
     // 0 is where `new` receivers start, 1 where `{}` starts, and 2 is an
     // iterator result's
     shapes: dict.from_list([
@@ -155,17 +155,6 @@ pub fn cell_new_with(
     Handle(id),
     Agent(..st, cells:, next_id: id + 1, prop_seq: st.prop_seq + seqs),
   )
-}
-
-/// `cell_new` that sets the store in the same go
-pub fn cell_new_storing(
-  st: Agent,
-  store: Store,
-  cell: Cell,
-) -> #(Handle, Agent) {
-  let id = st.next_id
-  let cells = arena.set(id, cell, st.cells)
-  #(Handle(id), Agent(..st, cells:, next_id: id + 1, store:))
 }
 
 pub fn cell_new_pair(

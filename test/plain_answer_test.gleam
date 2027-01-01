@@ -92,3 +92,61 @@ pub fn number_builtins_agree_with_the_full_call_test() {
   same('none', () => [parseInt(), parseFloat(), isNaN(), isFinite(), Number.isInteger()].join(), () => 'NaN,NaN,true,false,false');
   wrong.concat(answers).join()") == "'4486'"
 }
+
+pub fn regexp_calls_agree_with_the_full_call_test() {
+  assert run(compare <> "
+  var makers = [() => /b(c)?/, () => /b/g, () => /b/y, () => /(?=b)b|(é)\\1/, () => /[^]/u, () => /(?<x>b)(?<y>c)?/dg, () => /$/g,
+    () => { var r = /b/g; r.lastIndex = 2; return r; }, () => { var r = /b/g; r.lastIndex = '1'; return r; },
+    () => { var r = /b/y; r.lastIndex = 1; return r; }, () => { var r = /b/gy; r.lastIndex = 1000; return r; },
+    () => { var r = /b/y; r.lastIndex = { valueOf() { RegExp.input = 'seen'; return 1; } }; return r; },
+    () => { var r = /b/g; r.extra = 1; return r; }, () => Object.freeze(/b/g), () => Object.freeze(/b/),
+    () => { var r = /b/; r.exec = () => ({}); return r; }, () => new (class extends RegExp {})('b', 'g'),
+    () => { var r = /b/; r[Symbol.match] = r[Symbol.search] = r[Symbol.replace] = () => 'own'; return r; },
+    () => Object.setPrototypeOf(/b/, null), () => RegExp.prototype, () => ({ exec() { return null; } }), () => 'b', () => undefined];
+  var calls = [
+    [(r, s) => r.test(s), (r, s) => Reflect.apply(r.test, r, [s])],
+    [(r, s) => r.exec(s), (r, s) => Reflect.apply(r.exec, r, [s])],
+    [(r, s) => s.match(r), (r, s) => Reflect.apply(String.prototype.match, s, [r])],
+    [(r, s) => s.search(r), (r, s) => Reflect.apply(String.prototype.search, s, [r])],
+    [(r, s) => s.replace(r, '<$1$&>'), (r, s) => Reflect.apply(String.prototype.replace, s, [r, '<$1$&>'])],
+    [(r, s) => s.replace(r, 'é'), (r, s) => Reflect.apply(String.prototype.replace, s, [r, 'é'])],
+    [(r, s) => s.replace(r, x => x + x), (r, s) => Reflect.apply(String.prototype.replace, s, [r, x => x + x])],
+    [(r, s) => s.replaceAll(r, '<$1$&>'), (r, s) => Reflect.apply(String.prototype.replaceAll, s, [r, '<$1$&>'])],
+    [(r, s) => s.split(r), (r, s) => Reflect.apply(String.prototype.split, s, [r])],
+    ...[0, 1, 2 ** 32, -1, '2', undefined, null].map(n => [(r, s) => s.split(r, n), (r, s) => Reflect.apply(String.prototype.split, s, [r, n])]),
+    [(r, s) => [...s.matchAll(r)].map(m => m.concat(m.index)), (r, s) => [...Reflect.apply(String.prototype.matchAll, s, [r])].map(m => m.concat(m.index))],
+    [(r, s) => s.matchAll(r).next().value, (r, s) => Reflect.apply(String.prototype.matchAll, s, [r]).next().value]];
+  function after(r, v) {
+    return [JSON.stringify(v), v && v.index, v && v.input, v && JSON.stringify(v.groups), v && JSON.stringify(v.indices),
+      typeof r === 'object' && r.lastIndex, RegExp.lastMatch, RegExp.$1, RegExp.leftContext, RegExp.input].join();
+  }
+  function check() {
+    for (let make of makers) for (let s of ['abc', 'xbéé', '', 'ééb', 'a'.repeat(100) + 'b', 5, null, undefined, { toString() { return 'b'; } }])
+      for (let [direct, full] of calls) {
+        let a = make(), b = make();
+        if (direct !== calls[0][0] && direct !== calls[1][0] && typeof s !== 'string') continue;
+        for (let again = 0; again < 3; again++) {
+          /(q)/.test('pq');
+          same(direct + String(s), () => after(a, direct(a, s)), () => after(b, full(b, s)));
+        }
+      }
+  }
+  check();
+  var exec = RegExp.prototype.exec, replace = RegExp.prototype[Symbol.replace], called = 0;
+  RegExp.prototype.exec = function (s) { called++; return exec.call(this, s); };
+  check(); /b/.test('b');
+  RegExp.prototype.exec = exec;
+  RegExp.prototype[Symbol.replace] = function (s, x) { called++; return replace.call(this, s, x); };
+  check(); 'b'.replace(/b/, '');
+  RegExp.prototype[Symbol.replace] = replace;
+  check();
+  var made = 0, species = Object.getOwnPropertyDescriptor(RegExp, Symbol.species);
+  Object.defineProperty(RegExp, Symbol.species, { get() { made++; return this; }, configurable: true });
+  check(); [...'b'.matchAll(/b/g), ...'b'.split(/b/)];
+  Object.defineProperty(RegExp, Symbol.species, species);
+  RegExp.prototype.constructor = function (r, f) { made++; return new RegExp(r, f); };
+  check(); [...'b'.matchAll(/b/g), ...'b'.split(/b/)];
+  RegExp.prototype.constructor = RegExp;
+  check();
+  wrong.concat(answers > 30000, called > 100, made > 100).join()") == "'true,true,true'"
+}

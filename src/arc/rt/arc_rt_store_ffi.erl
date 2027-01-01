@@ -229,16 +229,16 @@ watched(Id, St) when tuple_size(St) =:= ?AGENT_SIZE ->
                 _ -> none
             end,
             Cell1 = setelement(?SOBJECT_KIND, 'arc@rt@obj':as_sobject(Cell), ?WATCHEDOBJ),
-            setelement(?AGENT_CALLEES, with_cells(St, arc_rt_arena_ffi:set(Id, Cell1, Cells)),
-                       arc_rt_callees_ffi:watch(Id, Was, element(?AGENT_CALLEES, St)))
+            set_stored(?STORE_CALLEES, with_cells(St, arc_rt_arena_ffi:set(Id, Cell1, Cells)),
+                       arc_rt_callees_ffi:watch(Id, Was, ?STORED(?STORE_CALLEES, St)))
     end.
 
 %% the object goes back to the shape it had, where it still fits that
 watched_written(St, Id) when tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    {Shape, Callees} = arc_rt_callees_ffi:forget(Id, element(?AGENT_CALLEES, St)),
+    {Shape, Callees} = arc_rt_callees_ffi:forget(Id, ?STORED(?STORE_CALLEES, St)),
     Cell = setelement(?SOBJECT_KIND, arena_get(Id, Cells), ?ORDINARY),
-    setelement(?AGENT_CALLEES,
+    set_stored(?STORE_CALLEES,
                with_cells(St, arc_rt_arena_ffi:set(Id, reshaped(Cell, Shape), Cells)), Callees).
 
 reshaped({?SOBJECT_TAG, _, Proto, Props, [], ?ELEMS_NONE, true} = Cell, {Shape, Offs})

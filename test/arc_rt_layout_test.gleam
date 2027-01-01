@@ -7,6 +7,7 @@ import arc/bytecode/key.{
 import arc/bytecode/names
 import arc/bytecode/opcode
 import arc/compiler
+import arc/engine
 import arc/host_hooks
 import arc/internal/ordered_entries
 import arc/internal/tree_array
@@ -115,6 +116,10 @@ fn elem_write_grow(els: types.JsElements, idx: Int, v: JsVal) -> Dynamic
 @external(erlang, "arc_rt_layout_root_ffi", "native_token")
 fn native_token(cell: types.Cell) -> Dynamic
 
+// as the patterns in arc_rt_layout.hrl find them
+@external(erlang, "arc_rt_layout_root_ffi", "fields")
+fn fields(record: a) -> List(Dynamic)
+
 @external(erlang, "arc_rt_layout_root_ffi", "named_plain")
 fn named_plain(kind: types.ObjKind, key: PropertyKey) -> Bool
 
@@ -189,7 +194,7 @@ pub fn agent_test() {
   assert at(st, "AGENT_GC_AT") == dyn(14)
   assert idx("NESTED_ROOM") == rt_gc.nested_room
   assert at(st, "AGENT_PROP_SEQ") == dyn(16)
-  assert at(st, "AGENT_CALLEES") == dyn(st.callees)
+  assert at(st, "AGENT_REGEXP_STATICS") == dyn(st.regexp_statics)
   assert at(st, "AGENT_GLOBALS") == dyn(st.globals)
   assert dyn(arena.get(3, arena.free(3, st.cells))) == tag("STORE_FREE_CELL")
   assert tag_of(at(st, "AGENT_STORE")) == tag("STORE_TAG")
@@ -223,6 +228,7 @@ pub fn store_test() {
   assert tag_of(store) == tag("STORE_TAG")
   assert size_of(store) == idx("STORE_SIZE")
   assert at(store, "STORE_PINNED_ROOTS") == dyn(store.pinned_roots)
+  assert at(store, "STORE_CALLEES") == dyn(store.callees)
   assert at(store, "STORE_SHAPES") == dyn(store.shapes)
   assert at(store, "STORE_NEXT_SHAPE") == dyn(15)
   assert at(store, "STORE_ICS") == dyn(store.ics)
@@ -322,11 +328,13 @@ pub fn realm_test() {
   assert at(realm, "REALM_STRING_ITER_PROTO") == dyn(realm.string_iter_proto)
   assert at(realm, "REALM_MAP") == dyn(realm.map)
   assert at(realm, "REALM_DATE") == dyn(realm.date)
+  assert at(realm, "REALM_REGEXP") == dyn(realm.regexp)
   assert at(realm, "REALM_SET") == dyn(realm.set)
   assert at(realm, "REALM_MAP_ITER_PROTO") == dyn(realm.map_iter_proto)
   assert at(realm, "REALM_SET_ITER_PROTO") == dyn(realm.set_iter_proto)
   assert at(realm, "REALM_GLOBAL_OBJECT") == dyn(realm.global_object)
   assert at(realm, "REALM_ID") == dyn(realm.id)
+  assert at(realm, "REALM_MATCHES_PROTO") == dyn(realm.regexp_string_iter_proto)
   assert realm.id == 0
   assert realm.object != realm.function
   assert realm.function != realm.array
@@ -375,6 +383,48 @@ pub fn constants_test() {
   assert idx("MAX_ARRAY_INDEX") == max_array_index
   assert idx("MAX_SAFE_INT") == limits.max_safe_integer
   assert idx("MAX_DENSE_INDEX") == limits.max_dense_index
+}
+
+pub fn regexp_test() {
+  let statics =
+    types.LegacyStatics(1, "in", "on", types.NoMatch, dict.from_list([]))
+  assert fields(statics)
+    == [
+      dyn(statics.constructor),
+      dyn(statics.input),
+      dyn(statics.subject),
+      dyn(statics.found),
+      dyn(statics.others),
+    ]
+  let assert Ok(#(_, eng)) =
+    engine.eval(engine.new(), "var r = /a(b)/g; r.test('ab')")
+  let assert Ok(#(engine.Returned(r), eng)) = engine.eval(eng, "r")
+  let st = engine.agent(eng)
+  let assert KHandle(h) = types.classify(r)
+  let assert SObject(kind: types.RegExpObj(compiled:, ..) as kind, ..) =
+    rt_store.cell_get(st, h)
+  assert tag_of(kind) == tag("REGEXPOBJ_TAG")
+  assert size_of(kind) == 4
+  assert element_of(4, dyn(kind)) == dyn(compiled)
+  let assert types.CompiledRegExp(program:, ..) = compiled
+  assert fields(compiled)
+    == [
+      dyn(program),
+      dyn(1),
+      tag("NO_GROUP_NAMES"),
+      dyn(True),
+      dyn(False),
+      dyn(False),
+    ]
+  assert dyn(types.NotCompiled) == tag("NOT_COMPILED")
+  assert dyn(types.NoGroupNames) == tag("NO_GROUP_NAMES")
+  let assert SObject(kind: constructor, ..) =
+    rt_store.cell_get(st, st.realm.regexp.constructor)
+  assert fields(constructor)
+    == [
+      dyn(rt_store.cell_get(st, st.realm.regexp.prototype)),
+      dyn(True),
+    ]
 }
 
 pub fn handle_test() {
@@ -1131,6 +1181,15 @@ pub fn iterator_kinds_test() {
     == tag("TOKEN_STRING_ITER")
   assert dyn(types.IteratorN(types.StringIteratorNext))
     == tag("TOKEN_STRING_ITER_NEXT")
+  assert dyn(types.IteratorN(types.RegExpStringIteratorNext))
+    == tag("TOKEN_MATCHES_NEXT")
+  let r =
+    types.RegExpStringIterator(
+      subject: types.mk_string("a"),
+      step: types.MatchesDone,
+    )
+  assert tag_of(r) == tag("REGEXPSTRINGITERATOR_TAG")
+  assert dyn(types.MatchesDone) == tag("MATCHES_DONE")
   assert dyn(types.MapN(types.MapEntries)) == tag("TOKEN_MAP_ENTRIES")
   assert dyn(types.IteratorN(types.MapIteratorNext))
     == tag("TOKEN_MAP_ITER_NEXT")

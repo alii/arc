@@ -244,6 +244,17 @@ callee(#bytecode_fn{template = #func_template{code = ?CODE(Takes, Entry, Start, 
     {Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table};
 callee(_) -> none.
 
+%% a call that gives {value, agent} without running code or throwing, or is not_plain
+-define(PLAINLY(Call),
+        case Call of
+            {V, #agent{next_id = Id, gc_at = Due} = A1}
+              when Id >= Due, Id - F#frame.began >= ?NESTED_ROOM ->
+                ?GO(?NEXT, V, St,
+                    ?CORE:collected([V | St], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1));
+            {V, A1} -> ?GO(?NEXT, V, St, A1);
+            not_plain -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+        end).
+
 %% §20.2.3.3 function.prototype.call
 call_native(_, St, ?ENV, Site, Args, This, {function_n, function_call}) ->
     case Args of
@@ -295,6 +306,13 @@ call_native(_, St, ?ENV, Site, [That], This,
     Order = 'arc@rt@builtins@intl_collate':default_compare(arc_rt_js_string_ffi:text(This),
                                                            arc_rt_js_string_ffi:text(That)),
     ?GO(?NEXT, Order, St);
+call_native(Fn, St, ?ENV, Site, [{?HANDLE_TAG, _} = Regexp | More] = Args, This,
+            {string_n, Which} = Token)
+  when ?IS_STR(This),
+       Which =:= string_prototype_match orelse Which =:= string_prototype_replace
+         orelse Which =:= string_prototype_split orelse Which =:= string_prototype_match_all
+         orelse Which =:= string_prototype_search orelse Which =:= string_prototype_replace_all ->
+    ?PLAINLY(arc_rt_regexp_ffi:string_method(Which, A, This, Regexp, More));
 call_native(Fn, St, ?ENV, Site, Args, This, {string_n, Which} = Token) when is_binary(This) ->
     case arc_rt_string_ffi:ascii_method(Which, This, Args) of
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
@@ -370,6 +388,14 @@ call_native(Fn, St, ?ENV, Site, [_ | _] = Args, This, {Group, Which} = Token)
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
         V -> ?GO(?NEXT, V, St)
     end;
+call_native(Fn, St, ?ENV, Site, [S | _] = Args, {?HANDLE_TAG, _} = This,
+            {reg_exp_n, reg_exp_prototype_test} = Token)
+  when ?IS_STR(S) ->
+    ?PLAINLY(arc_rt_regexp_ffi:test(A, This, S));
+call_native(Fn, St, ?ENV, Site, [S | _] = Args, {?HANDLE_TAG, _} = This,
+            {reg_exp_n, reg_exp_prototype_exec} = Token)
+  when ?IS_STR(S) ->
+    ?PLAINLY(arc_rt_regexp_ffi:exec(A, This, S));
 call_native(Fn, St, ?ENV, Site, [Key] = Args, This,
             {object_n, object_prototype_has_own_property} = Token) ->
     case arc_interp_prop_ffi:has_own(A, This, Key) of

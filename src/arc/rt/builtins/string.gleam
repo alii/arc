@@ -846,7 +846,7 @@ fn replace_hits(
   let size = string.byte_size(search_text)
   let hits = {
     use at <- list.map(utf8.matches(text, search_text, all:))
-    b_regexp.Match(whole: #(at, size), groups: [])
+    types.Match(whole: #(at, size), groups: [])
   }
   replace.matches(st, NotCompiled, hits, s, replacer)
 }

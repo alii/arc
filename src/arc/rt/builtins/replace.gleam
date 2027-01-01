@@ -3,7 +3,7 @@
 import arc/bytecode/key
 import arc/internal/bytes
 import arc/rt/builtins/helpers
-import arc/rt/builtins/regexp.{type Match, Match, NoMatch, groups_object}
+import arc/rt/builtins/regexp.{groups_object}
 import arc/rt/builtins/substitution.{
   type Segment, After, Before, Capture, Literal, Matched, NamedCapture,
 }
@@ -11,9 +11,9 @@ import arc/rt/call as rt_call
 import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/types.{
-  type Agent, type CompiledRegExp, type JsVal, CompiledRegExp, GroupNames, KNull,
-  KUndef, NoGroupNames, NotCompiled, classify, mk_built_string, mk_int,
-  mk_undefined,
+  type Agent, type CompiledRegExp, type JsVal, type Match, CompiledRegExp,
+  GroupNames, KNull, KUndef, Match, NoGroupNames, NoMatch, NotCompiled, classify,
+  mk_built_string, mk_int, mk_undefined,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -22,6 +22,7 @@ import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 
+// arc_rt_regexp_ffi makes the last two as well
 pub type Replacer {
   Function(call: fn(Agent, List(JsVal)) -> #(JsVal, Agent))
   // with no $ in it

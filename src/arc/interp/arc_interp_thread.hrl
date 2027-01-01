@@ -20,9 +20,9 @@
 -compile([nowarn_unused_vars, nowarn_unused_record]).
 
 %% gleam records, checked by arc_rt_layout_test
--record(agent, {cells, next_id, gc_at, prop_seq, call_depth, frames, realm, store, callees,
-                globals}).
--record(store, {regexp_statics, shapes, next_shape, ics, plain_write_protos, global_epoch, ops,
+-record(agent, {cells, next_id, gc_at, prop_seq, call_depth, frames, realm, store,
+                regexp_statics, globals}).
+-record(store, {callees, shapes, next_shape, ics, plain_write_protos, global_epoch, ops,
                 microtasks, pinned_roots, meta}).
 -record(store_meta, {gc_threshold, live_count, next_private_id, next_symbol_id, next_unit_id,
                      unhandled_rejections, old_gen, young_start,
@@ -334,13 +334,15 @@
                                  ?ALL_REGS}
          end)).
 
+-define(CALLEES(A), A#agent.store#store.callees).
+
 %% the callee known as Id at Place when that is still there, and else is Other
 -define(KNOWN_CALLEE(Place, Id, H, Takes, Enter, Other),
         (case F of
              #frame{began = Began, depth = Depth, realm = Realm}
                when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
                     ?MODE < ?KEEP_NOTHING ->
-                 case element(Place, A#agent.callees) of
+                 case element(Place, ?CALLEES(A)) of
                      {Id, H, Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table} ->
                          Enter;
                      _ -> Other
@@ -350,7 +352,7 @@
 %% as that, for the method known as Id at Place: Slow when no longer found there, and
 %% Fast when it is but takes more than entering it
 -define(KNOWN_METHOD(IsAt, Place, Id, Enter, Fast, Slow),
-        (case element(Place, A#agent.callees) of
+        (case element(Place, ?CALLEES(A)) of
              {Id, _, _, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsAt ->
                  case F of
                      #frame{began = Began, depth = Depth, realm = Realm}

@@ -1,7 +1,7 @@
 %% whether iterating a plain array, map, set or string can be observed. Nobody can
 %% tell while its iterator method, the iterator's next and the lack of a return
 %% method are all as the realm made them, which takes ten lookups to prove. So what
-%% was proved is kept in the agent's callees, until a write to one of the prototypes
+%% was proved is kept in the store's callees, until a write to one of the prototypes
 %% that the iterator has
 %%
 %% ?CALLEES_ITERATION is how many times that has happened, or
@@ -27,8 +27,11 @@
 -define(SET_VALUES, 13).
 -define(SET_ENTRIES, 14).
 -define(SET_KEYS, 15).
+%% what matchAll gives
+-define(MATCHES, 16).
 -define(NOTHING_KNOWN(Times, RealmId),
-        {Times, RealmId, none, none, none, none, none, none, none, none, none, none, none, none, none}).
+        {Times, RealmId, none, none, none, none, none, none, none, none, none, none, none, none, none,
+         none}).
 %% a program that keeps writing there is better off proving it each time
 -define(MAX_TIMES, 20).
 
@@ -41,6 +44,14 @@ start(St, {?HANDLE_TAG, Id} = V) ->
                 ?ARRAYOBJ_TAG -> record(by_itself(St, ?ARRAY, Proto), V, ?VIEW_VALUES);
                 ?MAPOBJ_TAG -> record(by_itself(St, ?MAP, Proto), V, ?VIEW_ENTRIES);
                 ?SETOBJ_TAG -> record(by_itself(St, ?SET, Proto), V, ?VIEW_VALUES);
+                _ -> miss
+            end;
+        {?SOBJECT_TAG, {?REGEXPSTRINGITERATOR_TAG, _, _}, Proto, Props, [], _, _}
+          when Props =:= #{} ->
+            case of_matches(St, Proto) of
+                {lesson, _, {_, _, Next}} = Lesson ->
+                    {learned, {?ITERATORRECORD_TAG, V, Next}, Lesson};
+                {?HANDLE_TAG, _} = Next -> {?ITERATORRECORD_TAG, V, Next};
                 _ -> miss
             end;
         _ -> miss
@@ -74,7 +85,7 @@ start_view(_, _, _) -> miss.
 %% true when neither iterating an array with this prototype nor stopping early can
 %% be observed, or a lesson when it took proving
 of_array(St, {?SOME, {?HANDLE_TAG, P}} = Proto) ->
-    Known = element(?CALLEES_ITERATION, element(?AGENT_CALLEES, St)),
+    Known = element(?CALLEES_ITERATION, ?STORED(?STORE_CALLEES, St)),
     if
         is_tuple(Known),
         element(2, Known) =:= element(?REALM_ID, element(?AGENT_REALM, St)) ->
@@ -125,6 +136,12 @@ values(St, {?HANDLE_TAG, Id}) ->
                         {?SOME, {ElemKind, Bytes}} ->
                             {plain, arc_rt_typed_elements_ffi:values(ElemKind, Bytes), St};
                         ?NONE -> observable
+                    end;
+                {?REGEXPSTRINGITERATOR_TAG, _, _} when Props =:= #{} ->
+                    case of_matches(St, Proto) of
+                        {?HANDLE_TAG, _} -> matches(St, Id, Cell);
+                        {lesson, _, _} = Lesson -> matches(learn(St, Lesson), Id, Cell);
+                        _ -> observable
                     end;
                 _ -> observable
             end;
@@ -244,6 +261,29 @@ rest(St, Id, {?SOBJECT_TAG, {Tag, {?HANDLE_TAG, Of}, From, Kind}, Proto, _, _, _
         _ -> observable
     end.
 
+%% by_itself, for what matchAll gives
+of_matches(St, Proto) ->
+    Realm = element(?AGENT_REALM, St),
+    case Proto =:= {?SOME, element(?REALM_MATCHES_PROTO, Realm)} of
+        true ->
+            Regexp = element(?REALM_REGEXP, Realm),
+            by_itself(St, ?MATCHES, {?SOME, element(?BUILTINPAIR_PROTOTYPE, Regexp)});
+        false -> miss
+    end.
+
+%% once one could be found with nobody's code, so can the rest
+matches(St, Id, Cell) ->
+    case arc_rt_regexp_ffi:next_match(St, Id, Cell) of
+        {advanced, Done, V, St1} -> matches(St1, Id, Done, V, []);
+        iter_miss -> observable
+    end.
+
+matches(St, _, true, _, Found) -> {plain, lists:reverse(Found), St};
+matches(St, Id, false, V, Found) ->
+    Cell = arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)),
+    {advanced, Done, Next, St1} = arc_rt_regexp_ffi:next_match(St, Id, Cell),
+    matches(St1, Id, Done, Next, [V | Found]).
+
 pairs(Entries, St) ->
     {Arrays, St1} = lists:mapfoldl(
         fun({K, V}, S) -> 'arc@rt@obj':new_array(S, [arc_rt_val_ffi:map_key_value(K), V]) end,
@@ -317,7 +357,7 @@ view_way(_, _) -> miss.
 by_itself(St, Way, {?SOME, {?HANDLE_TAG, P}}) ->
     Cells = element(?AGENT_CELLS, St),
     Realm = element(?AGENT_REALM, St),
-    Known = element(?CALLEES_ITERATION, element(?AGENT_CALLEES, St)),
+    Known = element(?CALLEES_ITERATION, ?STORED(?STORE_CALLEES, St)),
     if
         is_tuple(Known), element(2, Known) =:= element(?REALM_ID, Realm) ->
             case element(Way, Known) of
@@ -334,6 +374,7 @@ by_itself(_, _, ?NONE) -> miss.
 
 %% what its iterator method is found in, or for a view the method
 there(Way, {?SOBJECT_TAG, _, _, _, Syms, _, _}) when Way =< ?STRING -> Syms;
+there(?MATCHES, _) -> none;
 there(Way, {?SOBJECT_TAG, _, _, Props, _, _, _}) ->
     Key = ?KEY_ID(method(Way)),
     case Props of
@@ -418,6 +459,8 @@ made_as(?SET_VALUES) -> of_sets(?TOKEN_SET_VALUES);
 %% Set.prototype.keys is the values function
 made_as(?SET_KEYS) -> of_sets(?TOKEN_SET_VALUES);
 made_as(?SET_ENTRIES) -> of_sets(?TOKEN_SET_ENTRIES);
+%% not by way of a method
+made_as(?MATCHES) -> {?REALM_REGEXP, ?REALM_MATCHES_PROTO, none, ?TOKEN_MATCHES_NEXT};
 made_as(?STRING) ->
     {?REALM_STRING, ?REALM_STRING_ITER_PROTO, ?TOKEN_STRING_ITER, ?TOKEN_STRING_ITER_NEXT}.
 
@@ -430,7 +473,7 @@ of_sets(Method) -> {?REALM_SET, ?REALM_SET_ITER_PROTO, Method, ?TOKEN_SET_ITER_N
 learn(St, {lesson, Way, Entry}) ->
     Realm = element(?AGENT_REALM, St),
     RealmId = element(?REALM_ID, Realm),
-    Known = case element(?CALLEES_ITERATION, element(?AGENT_CALLEES, St)) of
+    Known = case element(?CALLEES_ITERATION, ?STORED(?STORE_CALLEES, St)) of
         Times when is_integer(Times), Times < ?MAX_TIMES -> ?NOTHING_KNOWN(Times, RealmId);
         K when is_tuple(K), element(2, K) =:= RealmId -> K;
         _ -> full
@@ -441,9 +484,9 @@ learn(St, {lesson, Way, Entry}) ->
             {_, IterProto, _, _} = made_as(Way),
             Protos = chain(element(?AGENT_CELLS, St), {?SOME, element(IterProto, Realm)}),
             St1 = lists:foldl(fun arc_rt_store_ffi:watched/2, St, Protos),
-            Callees = setelement(?CALLEES_ITERATION, element(?AGENT_CALLEES, St1),
+            Callees = setelement(?CALLEES_ITERATION, ?STORED(?STORE_CALLEES, St1),
                                  setelement(Way, Known, Entry)),
-            setelement(?AGENT_CALLEES, St1, arc_rt_callees_ffi:iterating(Protos, Callees))
+            ?SET_STORED(?STORE_CALLEES, St1, arc_rt_callees_ffi:iterating(Protos, Callees))
     end.
 
 chain(_, ?NONE) -> [];

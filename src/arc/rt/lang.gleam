@@ -474,7 +474,7 @@ fn array_iter_record(
 // §7.4.3 for a holder that drops the record once done; nothing goes on the heap
 pub fn for_of_start(st: Agent, iterable: JsVal) -> #(JsVal, Agent) {
   let #(rec, st) = array_iter_start(st, iterable)
-  case is_array_iter(rec) {
+  case is_array_iter(rec) || stack_record(rec) != None {
     True -> #(rec, st)
     False -> {
       let #(record, st) = iter_protocol.get_iterator_sync(st, iterable)

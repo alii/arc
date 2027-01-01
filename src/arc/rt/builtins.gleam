@@ -69,8 +69,9 @@ import gleam/result
 pub fn new_agent(hooks: HostHooks) -> Agent {
   let st = {
     use <- shared_start
-    let #(_realm, st) = init_realm(seed_ops(rt_store.new_agent(hooks)))
-    rt_gc.keep_all(st)
+    let #(realm, st) = init_realm(seed_ops(rt_store.new_agent(hooks)))
+    let regexp_statics = types.no_legacy_statics(realm.regexp.constructor.id)
+    rt_gc.keep_all(Agent(..st, regexp_statics:))
   }
   seed_ops(rt_store.with_hooks(st, hooks))
 }
