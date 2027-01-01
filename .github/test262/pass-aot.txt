@@ -7332,6 +7332,7 @@ built-ins/Iterator/prototype/windows/windows-size-1.js
 built-ins/Iterator/prototype/windows/windows-size-3.js
 built-ins/Iterator/prototype/windows/yields-distinct-arrays.js
 built-ins/Iterator/subclassable.js
+built-ins/Iterator/zip/basic-longest.js
 built-ins/Iterator/zip/basic-shortest.js
 built-ins/Iterator/zip/basic-strict.js
 built-ins/Iterator/zip/is-function.js
@@ -13341,6 +13342,7 @@ built-ins/RegExp/S15.10.2.7_A1_T6.js
 built-ins/RegExp/S15.10.2.7_A1_T7.js
 built-ins/RegExp/S15.10.2.7_A1_T8.js
 built-ins/RegExp/S15.10.2.7_A1_T9.js
+built-ins/RegExp/S15.10.2.7_A2_T1.js
 built-ins/RegExp/S15.10.2.7_A2_T2.js
 built-ins/RegExp/S15.10.2.7_A2_T3.js
 built-ins/RegExp/S15.10.2.7_A2_T4.js
@@ -30343,8 +30345,10 @@ language/expressions/await/await-non-promise-thenable.js
 language/expressions/await/await-non-promise.js
 language/expressions/await/await-throws-rejections.js
 language/expressions/await/early-errors-await-not-simple-assignment-target.js
+language/expressions/await/for-await-of-interleaved.js
 language/expressions/await/no-operand.js
 language/expressions/await/syntax-await-has-UnaryExpression-with-MultiplicativeExpression.js
+language/expressions/await/syntax-await-has-UnaryExpression.js
 language/expressions/await/syntax-await-in-ConditionalExpression.js
 language/expressions/bitwise-and/S11.10.1_A2.1_T1.js
 language/expressions/bitwise-and/S11.10.1_A2.1_T2.js
@@ -49032,6 +49036,7 @@ staging/sm/PrivateName/constructor-args.js
 staging/sm/PrivateName/home-object-when-preceded-by-computed-key.js
 staging/sm/PrivateName/modify-non-extensible.js
 staging/sm/PrivateName/names.js
+staging/sm/PrivateName/nested-class-in-computed-property-key.js
 staging/sm/PrivateName/nested-class-name-used.js
 staging/sm/PrivateName/not-iterable.js
 staging/sm/PrivateName/parse-utf8-non-ascii-identifier.js
@@ -49127,6 +49132,7 @@ staging/sm/RegExp/replace-local-tolength-recompilation.js
 staging/sm/RegExp/replace-sticky-lastIndex.js
 staging/sm/RegExp/replace-sticky.js
 staging/sm/RegExp/replace-this.js
+staging/sm/RegExp/replace-twoBytes.js
 staging/sm/RegExp/replace.js
 staging/sm/RegExp/search-this.js
 staging/sm/RegExp/search-trace.js
@@ -49487,6 +49493,8 @@ staging/sm/generators/delegating-yield-11.js
 staging/sm/generators/delegating-yield-12.js
 staging/sm/generators/delegating-yield-2.js
 staging/sm/generators/delegating-yield-4.js
+staging/sm/generators/delegating-yield-8.js
+staging/sm/generators/delegating-yield-9.js
 staging/sm/generators/gen-with-call-obj.js
 staging/sm/generators/iterator-next-non-object.js
 staging/sm/generators/objects.js
