@@ -88,7 +88,7 @@ fn json_parse(
     False ->
       case plain_parse(st, bytes) {
         Parsed(value:, st:) -> #(value, st)
-        ParseMiss -> materialize_plain(st, parsed(st, bytes, False))
+        ParseMiss -> parse_unusual(st, bytes)
       }
     True -> {
       let #(reviver, st) = json_callback.new(st, reviver, caller_realm)
@@ -110,8 +110,13 @@ fn json_parse(
 fn parse_plainly(st: Agent, bytes: BitArray) -> #(JsVal, Agent) {
   case plain_parse(st, bytes) {
     Parsed(value:, st:) -> #(value, st)
-    ParseMiss -> materialize_plain(st, parsed(st, bytes, False))
+    ParseMiss -> parse_unusual(st, bytes)
   }
+}
+
+/// text in which plain_parse found something wrong
+pub fn parse_unusual(st: Agent, bytes: BitArray) -> #(JsVal, Agent) {
+  materialize_plain(st, parsed(st, bytes, False))
 }
 
 fn parsed(
