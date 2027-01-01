@@ -27,6 +27,8 @@ norm(R) -> R.
              _ -> Rounded
          end)).
 
+%% a bigint, or miss if the machine can't hold it
+-define(BIG(E), try {js_bigint, E} catch error:_ -> miss end).
 %% Op on the numbers that two primitives turn into, which runs no code
 -define(COERCED(Op, A, B),
         if ?IS_COERCIBLE(A), ?IS_COERCIBLE(B) -> coerced(Op, A, B);
@@ -59,7 +61,7 @@ add(A, B) when ?IS_STR(B) ->
         miss -> miss;
         S -> arc_rt_js_string_ffi:concat(S, B)
     end;
-add({js_bigint, A}, {js_bigint, B}) -> {js_bigint, A + B};
+add({js_bigint, A}, {js_bigint, B}) -> ?BIG(A + B);
 add(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> nonfinite_add(A, B);
 add(A, B) -> ?COERCED(add, A, B).
 
@@ -100,7 +102,7 @@ sub(A, B) when ?IS_NUM(A), ?IS_NUM(B) ->
     try A - B
     catch error:badarith -> inf_jsval(A < 0)
     end;
-sub({js_bigint, A}, {js_bigint, B}) -> {js_bigint, A - B};
+sub({js_bigint, A}, {js_bigint, B}) -> ?BIG(A - B);
 sub(A, js_inf) when ?IS_JS_NUMBER(A) -> nonfinite_add(A, js_neg_inf);
 sub(A, js_neg_inf) when ?IS_JS_NUMBER(A) -> nonfinite_add(A, js_inf);
 sub(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> nonfinite_add(A, B);
@@ -119,7 +121,7 @@ mul(A, B) when ?IS_NUM(A), ?IS_NUM(B) ->
     try A * B
     catch error:badarith -> inf_jsval((A < 0) =/= (B < 0))
     end;
-mul({js_bigint, A}, {js_bigint, B}) -> {js_bigint, A * B};
+mul({js_bigint, A}, {js_bigint, B}) -> ?BIG(A * B);
 mul(js_nan, B) when ?IS_JS_NUMBER(B) -> js_nan;
 mul(A, js_nan) when ?IS_JS_NUMBER(A) -> js_nan;
 mul(A, B) when ?IS_INF(A) -> inf_times(A, B);
@@ -240,7 +242,7 @@ numeric(A) -> plus(A).
 step(A, D) when ?IS_INT(A) -> norm(A + D);
 step(A, D) when is_float(A) -> A + D;
 step(A, _) when A =:= js_nan; ?IS_INF(A) -> A;
-step({js_bigint, A}, D) -> {js_bigint, A + D};
+step({js_bigint, A}, D) -> ?BIG(A + D);
 step(A, D) when ?IS_COERCIBLE(A) ->
     case plus(A) of
         miss -> miss;
@@ -440,7 +442,8 @@ w32(I) ->
     end.
 
 int_of(I) when ?IS_INT(I) -> I;
-int_of(F) when is_float(F) -> trunc(F);
+int_of(F) when is_float(F), F < 1.0e15, F > -1.0e15 -> trunc(F);
+int_of(F) when is_float(F) -> arc_rt_bigint_ffi:whole(F);
 int_of(_) -> 0.
 i32(X) -> w32(int_of(X)).
 u32(X) -> int_of(X) band 16#FFFFFFFF.
@@ -463,13 +466,13 @@ bitxor(A, B) -> ?COERCED(bit_xor, A, B).
 shr(A, B) when ?IS_INT(A), ?IS_INT(B) ->
     w32(A) bsr (B band 31);
 shr(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> i32(A) bsr (u32(B) band 31);
-shr({js_bigint, A}, {js_bigint, B}) -> {js_bigint, A bsr B};
+shr({js_bigint, A}, {js_bigint, B}) -> ?BIG(A bsr B);
 shr(A, B) -> ?COERCED(shift_right, A, B).
 shl(A, B) when ?IS_INT(A), ?IS_INT(B) ->
     w32(w32(A) bsl (B band 31));
 shl(A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) ->
     w32(i32(A) bsl (u32(B) band 31));
-shl({js_bigint, A}, {js_bigint, B}) -> {js_bigint, A bsl B};
+shl({js_bigint, A}, {js_bigint, B}) -> ?BIG(A bsl B);
 shl(A, B) -> ?COERCED(shift_left, A, B).
 ushr(A, B) when ?IS_INT(A), ?IS_INT(B) ->
     (A band 16#FFFFFFFF) bsr (B band 31);

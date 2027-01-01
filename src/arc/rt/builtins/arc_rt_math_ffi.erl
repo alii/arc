@@ -124,12 +124,12 @@ math_sqrt(js_neg_inf) -> js_nan;
 math_sqrt(_) -> miss.
 
 math_floor(X) when ?IS_INT(X) -> X;
-math_floor(X) when is_float(X) ->
+math_floor(X) when is_float(X), X =< ?MAX_SAFE_INT, X >= -?MAX_SAFE_INT ->
     case floor(X) of
         0 -> case neg_sign(X) of true -> X; false -> 0 end;
-        R when R > ?MAX_SAFE_INT; R < -?MAX_SAFE_INT -> X;
         R -> R
     end;
+math_floor(X) when is_float(X) -> X;
 math_floor(js_nan) -> js_nan;
 math_floor(js_inf) -> js_inf;
 math_floor(js_neg_inf) -> js_neg_inf;

@@ -11,9 +11,8 @@ import arc/rt/types.{
   type JsElements, type JsNum, type JsVal, type NumberKind, type Property,
   type SabOwner, type TypedArrayKind, AccessorProperty, ArgumentsObj,
   ArrayBufferObj, ArrayObj, BigKind, Bytes, Chunked, DataProperty, Detached,
-  Immutable, JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, LocalBlock, NumKind,
-  Ordinary, OwnerBlock, SObject, SShapedObject, Shared, TypedArrayObj, classify,
-  mk_bigint, mk_int, mk_number,
+  Immutable, KHandle, LocalBlock, NumKind, Ordinary, OwnerBlock, SObject,
+  SShapedObject, Shared, TypedArrayObj, classify, mk_bigint, mk_int, mk_number,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -659,14 +658,6 @@ pub fn is_canonical_numeric_string(s: String) -> Bool {
   }
 }
 
-fn jsnum_to_store_int(n: JsNum) -> Int {
-  case n {
-    JInt(i) -> i
-    JFloat(f) -> rt_val.float_to_int(f)
-    JNan | JPosInf | JNegInf -> 0
-  }
-}
-
 pub fn typed_array_store(
   st: Agent,
   view: View,
@@ -773,7 +764,7 @@ fn encode_typed_number(
   case typed_array_bytes.store_elem_of_kind(NumKind(elem_kind)) {
     typed_array_bytes.StoreClampedU8 -> set_int(data, off, U8, clamp_uint8(num))
     typed_array_bytes.StoreInt(e) ->
-      set_int(data, off, e, jsnum_to_store_int(num))
+      set_int(data, off, e, rt_val.num_to_uint32(num))
     typed_array_bytes.StoreFloat(e) -> set_float(data, off, e, num)
   }
 }

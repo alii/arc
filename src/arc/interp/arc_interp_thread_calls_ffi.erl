@@ -418,6 +418,11 @@ call_native(Fn, St, ?ENV, Site, Args, This, {Group, Which} = Token) ->
         set_n -> of_keyed(Fn, St, ?ENV, Site, Args, This, Token, Which);
         weak_n -> of_weak(Fn, St, ?ENV, Site, Args, This, Token, Which);
         number_n -> of_number(Fn, St, ?ENV, Site, Args, This, Token, Which);
+        big_int_n ->
+            case arc_rt_number_ffi:bigint_kernel(Which, This, Args) of
+                miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+                V -> ?GO(?NEXT, V, St)
+            end;
         global_n
           when Which =:= global_parse_int; Which =:= global_parse_float;
                Which =:= global_is_na_n; Which =:= global_is_finite ->

@@ -136,7 +136,7 @@ encode({_, Kind}, Values, Acc) when is_binary(Acc) ->
 encode_numbers({big_kind, _}, Ns, Acc) -> to_64(Ns, Acc);
 encode_numbers(Kind, Ns, Acc) -> encode(Kind, Ns, Acc).
 
-to_64([N | Ns], Acc) -> to_64(Ns, <<Acc/binary, N:64/little>>);
+to_64([N | Ns], Acc) -> to_64(Ns, <<Acc/binary, (arc_rt_bigint_ffi:low_64(N)):64/little>>);
 to_64([], Acc) -> Acc.
 
 %% four at a time where it can be, since each time takes a new reference to Acc.
@@ -182,7 +182,8 @@ to_float16([V | Vs], Acc) ->
     end;
 to_float16([], Acc) -> Acc.
 
-to_big64([{js_bigint, N} | Vs], Acc) -> to_big64(Vs, <<Acc/binary, N:64/little>>);
+to_big64([{js_bigint, N} | Vs], Acc) ->
+    to_big64(Vs, <<Acc/binary, (arc_rt_bigint_ffi:low_64(N)):64/little>>);
 to_big64([_ | _], _) -> miss;
 to_big64([], Acc) -> Acc.
 
@@ -204,7 +205,8 @@ bytes_float32(miss) -> miss;
 bytes_float32(N) -> <<N:32/little-float>>.
 
 whole(N) when is_integer(N) -> N;
-whole(N) when is_float(N) -> trunc(N);
+whole(N) when is_float(N), N < 1.0e15, N > -1.0e15 -> trunc(N);
+whole(N) when is_float(N) -> arc_rt_bigint_ffi:low_bits(N);
 whole(_) -> 0.
 
 clamped(js_nan) -> 0;

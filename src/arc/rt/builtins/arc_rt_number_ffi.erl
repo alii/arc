@@ -1,6 +1,7 @@
 -module(arc_rt_number_ffi).
 -export([
     kernel/3,
+    bigint_kernel/3,
     format_to_fixed/2,
     format_to_exponential/2,
     format_to_exponential_auto/1,
@@ -47,8 +48,22 @@ kernel(number_prototype_to_exponential, N, [Digits])
     format_to_exponential(float(N), Digits);
 kernel(_, _, _) -> miss.
 
+%% the same for functions of bigints
+-define(FEW_BITS(Bits), (?IS_INT(Bits) andalso Bits > 0 andalso Bits =< 128)).
+bigint_kernel(big_int_as_uint_n, _, [Bits, {js_bigint, N} | _]) when ?FEW_BITS(Bits) ->
+    {js_bigint, N band ((1 bsl Bits) - 1)};
+bigint_kernel(big_int_as_int_n, _, [Bits, {js_bigint, N} | _]) when ?FEW_BITS(Bits) ->
+    case N band ((1 bsl Bits) - 1) of
+        Low when Low bsr (Bits - 1) =:= 1 -> {js_bigint, Low - (1 bsl Bits)};
+        Low -> {js_bigint, Low}
+    end;
+bigint_kernel(big_int_global, _, [V | _]) when ?IS_INT(V) -> {js_bigint, V};
+bigint_kernel(big_int_global, _, [{js_bigint, _} = V | _]) -> V;
+bigint_kernel(big_int_prototype_to_string, {js_bigint, N}, []) -> integer_to_binary(N);
+bigint_kernel(_, _, _) -> miss.
+
 is_whole(V) when ?IS_INT(V) -> true;
-is_whole(V) when is_float(V) -> trunc(V) == V;
+is_whole(V) when is_float(V) -> V > ?MAX_SAFE_INT orelse V < -?MAX_SAFE_INT orelse trunc(V) == V;
 is_whole(_) -> false.
 
 parse_int(V, Radix) when is_binary(V) -> arc_rt_number_text_ffi:leading_int(V, Radix);
@@ -179,7 +194,14 @@ format_float_radix(F, Base) ->
     with_abs(F, fun(A) -> radix_pos(A, Base) end).
 
 radix_pos(A, Base) ->
-    Int = trunc(A),
+    try trunc(A) of
+        Int -> radix_pos(A, Int, Base)
+    catch
+        %% too large for atomvm. Zeros for the digits beyond what a float holds, like V8
+        error:overflow -> list_to_binary(radix_huge(A, Base, []))
+    end.
+
+radix_pos(A, Int, Base) ->
     Frac = A - float(Int),
     {FracDigits, Carry} =
         case Frac > 0.0 of
@@ -199,6 +221,9 @@ radix_pos(A, Base) ->
         Ds -> [$. | [radix_digit(D) || D <- Ds]]
     end,
     list_to_binary(IntStr ++ FracStr).
+
+radix_huge(A, Base, Zeros) when A > ?MAX_SAFE_INT -> radix_huge(A / Base, Base, [$0 | Zeros]);
+radix_huge(A, Base, Zeros) -> lower(integer_to_list(trunc(A), Base)) ++ Zeros.
 
 radix_fraction_digits(Frac, Delta, Base, Acc) ->
     BaseF = float(Base),

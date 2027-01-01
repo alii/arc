@@ -233,7 +233,8 @@ to_number(St, V) when is_float(V) -> {{j_float, V}, St};
 to_number(St, V) -> 'arc@rt@val':to_number_general(St, V).
 
 to_integer_or_infinity(St, V) when ?IS_INT(V) -> {V, St};
-to_integer_or_infinity(St, V) when is_float(V) -> {trunc(V), St};
+to_integer_or_infinity(St, V) when is_float(V), V < 1.0e15, V > -1.0e15 -> {trunc(V), St};
+to_integer_or_infinity(St, V) when is_float(V) -> {arc_rt_bigint_ffi:whole(V), St};
 to_integer_or_infinity(St, undefined) -> {0, St};
 to_integer_or_infinity(St, V) -> 'arc@rt@val':to_integer_or_infinity_general(St, V).
 

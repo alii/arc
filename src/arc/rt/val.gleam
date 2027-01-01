@@ -16,7 +16,6 @@ import arc/rt/types.{
 }
 import arc/rt/utf8
 import gleam/bit_array
-import gleam/float
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -325,10 +324,20 @@ fn float_same_term(a: Float, b: Float) -> Bool
 @external(erlang, "arc_rt_val_ffi", "is_neg_zero")
 pub fn is_neg_zero(x: Float) -> Bool
 
-pub fn float_to_int(f: Float) -> Int {
-  case f <. 0.0 {
-    True -> 0 - float.truncate(float.negate(f))
-    False -> float.truncate(f)
+/// without its fraction. Atomvm has no integers beyond 256 bits, and there this gives one
+/// close to the largest instead, with the same low bits
+@external(erlang, "arc_rt_bigint_ffi", "whole")
+pub fn float_to_int(f: Float) -> Int
+
+/// the integer that `compute` gives, none if the machine can't hold it
+@external(erlang, "arc_rt_bigint_ffi", "within_limits")
+fn within_limits(compute: fn() -> Int) -> Option(Int)
+
+/// the BigInt that `compute` gives
+pub fn bigint_of(st: Agent, compute: fn() -> Int) -> #(JsVal, Agent) {
+  case within_limits(compute) {
+    Some(n) -> #(types.mk_bigint(n), st)
+    None -> throw_range_error(st, "Maximum BigInt size exceeded")
   }
 }
 
@@ -359,7 +368,7 @@ pub fn num_to_int32(n: JsNum) -> Int {
   case n {
     JNan | JPosInf | JNegInf -> 0
     JInt(i) -> wrap_int32(i)
-    JFloat(f) -> wrap_int32(float.truncate(f))
+    JFloat(f) -> wrap_int32(float_to_int(f))
   }
 }
 
@@ -368,7 +377,7 @@ pub fn num_to_uint32(n: JsNum) -> Int {
   case n {
     JNan | JPosInf | JNegInf -> 0
     JInt(i) -> wrap_uint32(i)
-    JFloat(f) -> wrap_uint32(float.truncate(f))
+    JFloat(f) -> wrap_uint32(float_to_int(f))
   }
 }
 

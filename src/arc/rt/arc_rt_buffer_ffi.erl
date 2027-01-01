@@ -350,7 +350,11 @@ encode(Kind, Bin, Off, Size, V) ->
             <<Bin:Off/binary, (arc_rt_typed_array_bytes_ffi:clamp_uint8(Num)), Rest/binary>>;
         _ ->
             %% the segment keeps the low bits, as the conversions wrap
-            I = if is_integer(V) -> V; true -> trunc(V) end,
+            I = if
+                is_integer(V) -> V;
+                V < 1.0e15, V > -1.0e15 -> trunc(V);
+                true -> arc_rt_bigint_ffi:low_bits(V)
+            end,
             case Size of
                 1 -> <<Bin:Off/binary, I:8, Rest/binary>>;
                 2 -> <<Bin:Off/binary, I:16/little, Rest/binary>>;

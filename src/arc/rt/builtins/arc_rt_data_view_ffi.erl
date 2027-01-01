@@ -118,14 +118,16 @@ encode({view_num, Element} = Type, Little, V) ->
         view_float16 -> of_int(16, Little, 'arc@rt@typed_array_bytes':f16_bits(double(V)));
         _ -> of_int(8 * size_of(Type), Little, whole(V))
     end;
-encode({view_big, _}, Little, {js_bigint, N}) -> of_int(64, Little, N).
+encode({view_big, _}, Little, {js_bigint, N}) ->
+    of_int(64, Little, arc_rt_bigint_ffi:low_64(N)).
 
 %% which keeps the low bits, as the conversions wrap
 of_int(Bits, true, N) -> <<N:Bits/little>>;
 of_int(Bits, false, N) -> <<N:Bits>>.
 
 whole(V) when is_integer(V) -> V;
-whole(V) when is_float(V) -> trunc(V);
+whole(V) when is_float(V), V < 1.0e15, V > -1.0e15 -> trunc(V);
+whole(V) when is_float(V) -> arc_rt_bigint_ffi:low_bits(V);
 whole(_) -> 0.
 
 %% a JsNum

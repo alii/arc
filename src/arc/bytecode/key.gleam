@@ -74,9 +74,14 @@ pub fn index(n: Int) -> PropertyKey {
 pub fn array_index_of_float(f: Float) -> Option(Int) {
   // normalizes -0.0 to 0.0
   let n = f +. 0.0
-  let i = float.truncate(n)
-  case int.to_float(i) == n && i >= 0 && i <= max_array_index {
-    True -> Some(i)
+  case n >=. 0.0 && n <=. 4_294_967_294.0 {
+    True -> {
+      let i = float.truncate(n)
+      case int.to_float(i) == n {
+        True -> Some(i)
+        False -> None
+      }
+    }
     False -> None
   }
 }
