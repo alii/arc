@@ -2266,6 +2266,9 @@ pub type JsOps {
       #(JsVal, Agent),
     prepare_call: fn(Agent, Handle, Cell, JsVal) ->
       fn(Agent, List(JsVal)) -> #(JsVal, Agent),
+    // what the comparator in the cell would sort the items into, where none of the
+    // program's code can tell that it is not called
+    sorted: fn(Agent, Cell, List(JsVal)) -> Option(List(JsVal)),
     settle: fn(Agent, Handle) -> #(CallView, Agent),
     construct_bytecode: fn(Agent, Handle, List(JsVal), JsVal) ->
       #(Handle, Agent),

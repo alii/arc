@@ -57,6 +57,14 @@ pub fn prepare_call(
   this: JsVal,
 ) -> fn(Agent, List(JsVal)) -> #(JsVal, Agent)
 
+/// JsOps.sorted
+@external(erlang, "arc_interp_sort_ffi", "sorted")
+pub fn sorted(
+  agent: Agent,
+  comparator: Cell,
+  items: List(JsVal),
+) -> Option(List(JsVal))
+
 /// JsOps.resume_async
 @external(erlang, "arc_interp_thread_ffi", "resume_async")
 pub fn resume_async(

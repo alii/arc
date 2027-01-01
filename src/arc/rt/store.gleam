@@ -152,6 +152,7 @@ fn unseeded_ops() -> JsOps {
     eval_hook: fn(_, _, _) { unseeded() },
     call_bytecode: fn(_, _, _, _, _) { unseeded() },
     prepare_call: fn(_, _, _, _) { unseeded() },
+    sorted: fn(_, _, _) { unseeded() },
     settle: fn(_, _) { unseeded() },
     construct_bytecode: fn(_, _, _, _) { unseeded() },
     resume_frame: fn(_, _, _) { unseeded() },
