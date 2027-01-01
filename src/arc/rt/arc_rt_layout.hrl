@@ -23,6 +23,12 @@
 -define(AGENT_GLOBALS, 11).
 -define(AGENT_SIZE, 11).
 
+%% arc@rt@gc:watch
+-define(WATCH_TAG, watch).
+-define(WATCH_NEXT_AT, 3).
+-define(WATCH_GC_AT, 4).
+-define(WATCH_SIZE, 6).
+
 %% Store
 -define(STORE_TAG, store).
 -define(STORE_CALLEES, 2).

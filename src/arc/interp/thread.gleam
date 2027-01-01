@@ -19,14 +19,23 @@ pub fn enter(state: State) -> Result(#(Outcome, State), VmError)
 @external(erlang, "arc_interp_thread_ffi", "build")
 fn build(agent: Agent, template: FuncTemplate) -> #(FuncTemplate, Agent)
 
-/// calls to a threaded plain function of the running realm; `general` takes
-/// the ones it can't
-@external(erlang, "arc_interp_thread_calls_ffi", "prepare")
-pub fn prepare(
+/// JsOps.call_bytecode
+@external(erlang, "arc_interp_thread_calls_ffi", "call_bytecode")
+pub fn call_bytecode(
+  agent: Agent,
   fn_h: Handle,
   kind: ObjKind,
   this: JsVal,
-  general: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
+  args: List(JsVal),
+) -> #(JsVal, Agent)
+
+/// JsOps.prepare_call
+@external(erlang, "arc_interp_thread_calls_ffi", "prepare_call")
+pub fn prepare_call(
+  agent: Agent,
+  fn_h: Handle,
+  kind: ObjKind,
+  this: JsVal,
 ) -> fn(Agent, List(JsVal)) -> #(JsVal, Agent)
 
 /// JsOps.resume_async

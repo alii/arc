@@ -1,6 +1,7 @@
 //// stable sorts of plain lists
 
 import arc/rt/call as rt_call
+import arc/rt/elements
 import arc/rt/gc as rt_gc
 import arc/rt/types.{
   type Agent, type JsVal, JFloat, JInt, JNan, JNegInf, JPosInf, mk_undefined,
@@ -29,7 +30,7 @@ fn take_sorted(
   items: List(JsVal),
   count: Int,
   ascending: Bool,
-  compare: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
+  compare: elements.Callback,
   watch: rt_gc.Watch,
 ) -> #(List(JsVal), List(JsVal), rt_gc.Watch, Agent) {
   case items {
@@ -41,11 +42,8 @@ fn take_sorted(
       let #(right, rest, watch, st) =
         take_sorted(st, rest, count - half, !ascending, compare, watch)
       let #(merged, st) = merge(st, left, right, !ascending, compare, [])
-      let #(watch, st) = case rt_gc.is_watch_due(st, watch) {
-        // all that is being sorted was there before the watch began
-        True -> rt_gc.collect_watched(st, watch, [], 0)
-        False -> #(watch, st)
-      }
+      // all that is being sorted was there before the watch began
+      let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
       #(merged, rest, watch, st)
     }
   }
@@ -56,7 +54,7 @@ fn merge(
   left: List(JsVal),
   right: List(JsVal),
   ascending: Bool,
-  compare: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
+  compare: elements.Callback,
   acc: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   case left, right {

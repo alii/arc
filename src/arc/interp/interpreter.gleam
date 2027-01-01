@@ -70,6 +70,7 @@ import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/class as rt_class
 import arc/rt/env as rt_env
 import arc/rt/inspect as rt_inspect
+import arc/rt/iteration
 import arc/rt/lang as rt_lang
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -1768,8 +1769,8 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
               use <- bool.lazy_guard(rt_lang.is_array_iter(rec), fn() {
                 array_iter_next_general(state, rec, rest)
               })
-              case kernel.iter_step(state.agent, rec) {
-                kernel.Advanced(done, val, agent) -> {
+              case iteration.iter_step(state.agent, rec) {
+                iteration.Advanced(done, val, agent) -> {
                   let record = case done {
                     True -> mk_undefined()
                     False -> rec
@@ -1783,7 +1784,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
                     ),
                   )
                 }
-                kernel.PairAdvanced(key, value, agent) -> {
+                iteration.PairAdvanced(key, value, agent) -> {
                   let #(pair, agent) = rt_obj.new_array(agent, [key, value])
                   Ok(
                     State(
@@ -2607,7 +2608,7 @@ pub fn iterator_next_general(
   state: State,
   rec: JsVal,
   rest: List(JsVal),
-  plan: kernel.IterPlan,
+  plan: iteration.IterPlan,
 ) -> Result(State, StepExit) {
   case next_by_plan(state, rec, plan) {
     Ok(#(#(done, val), state)) -> {
@@ -2635,11 +2636,11 @@ pub fn iterator_next_general(
 fn next_by_plan(
   state: State,
   rec: JsVal,
-  plan: kernel.IterPlan,
+  plan: iteration.IterPlan,
 ) -> Result(#(#(Bool, JsVal), State), StepExit) {
   case plan {
-    kernel.ResumeGenerator(gen_h) -> gen_step(state, gen_h, mk_undefined())
-    kernel.Advanced(..) | kernel.PairAdvanced(..) | kernel.IterMiss ->
+    iteration.ResumeGenerator(gen_h) -> gen_step(state, gen_h, mk_undefined())
+    iteration.Advanced(..) | iteration.PairAdvanced(..) | iteration.IterMiss ->
       guarded2(state, rt_lang.iter_next, rec)
   }
 }

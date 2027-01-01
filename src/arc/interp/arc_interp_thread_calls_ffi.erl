@@ -3,9 +3,16 @@
 -export([call/3, call_method/3, call_new/2, call_constructor/2, call_apply/1,
          call_method_apply/1, call_constructor_apply/1, apply_arguments/2, return/2, entry/1,
          draft_entry/1]).
--export([call/21, call_at/22, callee/1, prepare/4]).
+-export([call/21, call_at/22, call_bytecode/5, callee/1, prepare_call/4]).
 
 -include("arc_interp_thread.hrl").
+
+%% goes on after a key was deleted from a map or set, or wasn't there
+-define(DELETED(H, Cell, Deleted),
+        case Deleted of
+            {true, Left} -> ?GO(?NEXT, true, St, with_table(A, H, Cell, Left));
+            {false, _} -> ?GO(?NEXT, false, St)
+        end).
 
 call(0, Site, {none, _}) ->
     ?FN -> call(T, St, ?ENV, Site, [], undefined) end;
@@ -363,6 +370,7 @@ call_native(Fn, St, ?ENV, Site, [Key | More] = Args, {?HANDLE_TAG, H} = This,
                 map_set when More =/= [] ->
                     Table1 = arc_ordered_entries_ffi:insert(Table, K, hd(More)),
                     ?GO(?NEXT, This, St, with_table(A, H, Cell, Table1));
+                map_delete -> ?DELETED(H, Cell, arc_ordered_entries_ffi:delete(Table, K));
                 _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
             end;
         {?SOBJECT_TAG, {?SETOBJ_TAG, Table}, _, _, _, _} = Cell when Group =:= set_n ->
@@ -374,6 +382,7 @@ call_native(Fn, St, ?ENV, Site, [Key | More] = Args, {?HANDLE_TAG, H} = This,
                 set_add when not is_float(Key) ->
                     Table1 = arc_ordered_entries_ffi:insert(Table, K, Key),
                     ?GO(?NEXT, This, St, with_table(A, H, Cell, Table1));
+                set_delete -> ?DELETED(H, Cell, arc_ordered_entries_ffi:delete(Table, K));
                 _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
             end;
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
@@ -469,7 +478,7 @@ call_plain(Fn, St, ?ENV, Site, Args, This, Token) ->
                 A1 = A#agent{call_depth = Depth + 1, frames = Frames1},
                 try Call of
                     {V, #agent{next_id = Id, gc_at = Due} = A2}
-                      when Id >= Due, Id - F#frame.began >= ?NESTED_ROOM ->
+                      when ?DUE_IN_RUN(Id, Due, F#frame.began) ->
                         A3 = A2#agent{call_depth = Synced, frames = Frames},
                         ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A3, ?FAR, C, ?RS,
                                                      ?PC1 - 1));
@@ -525,7 +534,8 @@ started(Fn, #bytecode_fn{template = Template, env = Env, home_object = Home, rea
     catch
         error:?JS_THROW(A1, Thrown) -> {{step_throw, Thrown}, A1}
     end,
-    'arc@rt@async':started(A2#agent{call_depth = Depth, frames = Frames, gc_at = Due}, Step).
+    'arc@rt@async':started(A2#agent{call_depth = Depth, frames = Frames,
+                                     gc_at = ?DUE_AFTER(Due, A2)}, Step).
 
 %% a loop that only calls has no safepoint, and neither has every callee
 call_general(Fn, St, ?ENV, Site, Args, This)
@@ -669,36 +679,67 @@ construct_general(Fn, St, ?ENV, Site, Args, NewTarget) ->
                    locals = L, frame = F},
     ?CORE:stepped('arc@interp@call':construct(State, Fn, Args, St, NewTarget), ?KEPT, ?NEXT, Pc, c).
 
-%% calls from a builtin, each a run of its own
-prepare(Fn, #bytecode_fn{template = Template, env = Env, home_object = Home, realm = Realm,
-                         unit_id = Unit}, This, General) ->
-    ?CODE(Takes, Entry, Start, Table) = Template#func_template.code,
-    %% known here, it needs no check on each call
-    true = is_function(Entry, 14),
-    fun(#agent{call_depth = Depth, frames = Frames, gc_at = Due} = A, Args)
-          when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
+%% §10.2.1 call from a builtin, a run of its own
+call_bytecode(#agent{call_depth = Depth, realm = Running} = A, Fn,
+              #bytecode_fn{template = Template, env = Env, home_object = Home, realm = Realm,
+                           unit_id = Unit}, This, Args) ->
+    case Template#func_template.code of
+        ?CODE(Takes, Entry, Start, Table)
+          when element(?REALM_ID, Running) =:= Realm, is_integer(Depth), 0 =< Depth,
+               Depth < ?MAX_CALL_DEPTH ->
             case ?BOUND_THIS(Takes, This) of
-                miss -> General(A, Args);
+                miss -> 'arc@interp@entry':call_general(A, Fn, This, Args);
                 This1 ->
-                    Began = A#agent.next_id,
-                    try Entry(This1, Args, ?CALLEE_FRAME(direct, Depth + 1), Env, A, ?FAR, Table,
-                              Fn, Home, undefined, Start) of
-                        %% one that collected has synced too
-                        [V | #agent{call_depth = Depth, frames = Frames} = A1] -> {V, A1};
-                        [V | A1] ->
-                            {V, A1#agent{call_depth = Depth, frames = Frames, gc_at = Due}};
-                        Outcome ->
-                            {{error, Thrown}, A1} =
-                                'arc@interp@resume':call_result(A, Outcome),
-                            erlang:error(?JS_THROW(A1#agent{call_depth = Depth, frames = Frames,
-                                                            gc_at = Due}, Thrown))
-                    catch
-                        error:?JS_THROW(A1, Thrown) ->
-                            erlang:error(?JS_THROW(A1#agent{call_depth = Depth, frames = Frames,
-                                                            gc_at = Due}, Thrown))
-                    end
+                    run(A, Fn, This1, Args, Template, Env, Home, Realm, Unit, Entry, Start, Table)
             end;
-       (A, Args) -> General(A, Args)
+        _ -> 'arc@interp@entry':call_general(A, Fn, This, Args)
+    end.
+
+%% the same again and again, with all that doesn't change between calls looked up once
+prepare_call(#agent{realm = Running}, Fn,
+             #bytecode_fn{template = Template, env = Env, home_object = Home, realm = Realm,
+                          unit_id = Unit}, This) ->
+    case Template#func_template.code of
+        ?CODE(Takes, Entry, Start, Table)
+          when element(?REALM_ID, Running) =:= Realm, is_function(Entry, 14),
+               element(1, Template#func_template.bytecode) =/= compile_self ->
+            fun(#agent{call_depth = Depth} = A, Args)
+                  when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
+                    case ?BOUND_THIS(Takes, This) of
+                        miss -> 'arc@interp@entry':call_general(A, Fn, This, Args);
+                        This1 ->
+                            run(A, Fn, This1, Args, Template, Env, Home, Realm, Unit, Entry, Start,
+                                Table)
+                    end;
+               (A, Args) -> 'arc@interp@entry':call_general(A, Fn, This, Args)
+            end;
+        %% its first call leaves the function with the code to run from then on
+        _ ->
+            fun(A, Args) ->
+                Cell = arena_get(element(2, Fn), ?CELLS(A)),
+                call_bytecode(A, Fn, element(2, Cell), This, Args)
+            end
+    end.
+
+-compile({inline, [run/12]}).
+run(#agent{call_depth = Depth, frames = Frames, gc_at = Due, next_id = Began} = A, Fn, This, Args,
+    Template, Env, Home, Realm, Unit, Entry, Start, Table) ->
+    try Entry(This, Args, ?CALLEE_FRAME(direct, Depth + 1), Env, A, ?FAR, Table, Fn, Home,
+              undefined, Start) of
+        %% one that collected has synced too
+        [V | #agent{call_depth = Depth, frames = Frames} = A1] -> {V, A1};
+        [V | A1] ->
+            {V, A1#agent{call_depth = Depth, frames = Frames, gc_at = ?DUE_AFTER(Due, A1)}};
+        Outcome ->
+            {{error, Thrown}, A1} = 'arc@interp@resume':call_result(A, Outcome),
+            erlang:error(?JS_THROW(A1#agent{call_depth = Depth, frames = Frames,
+                                            gc_at = ?DUE_AFTER(Due, A1)},
+                                   Thrown))
+    catch
+        error:?JS_THROW(A1, Thrown) ->
+            erlang:error(?JS_THROW(A1#agent{call_depth = Depth, frames = Frames,
+                                            gc_at = ?DUE_AFTER(Due, A1)},
+                                   Thrown))
     end.
 
 %% frames above agent.call_depth were never pushed
@@ -743,7 +784,7 @@ leave(A, _) -> A.
 %% built with the value in T
 return(plain, Pc) -> ?OP(?RETURN(Synced =:= Depth));
 return(collecting, Pc) ->
-    ?OP(?RETURN(Synced =:= Depth orelse Id >= Due andalso Id - Began >= ?NESTED_ROOM));
+    ?OP(?RETURN(Synced =:= Depth orelse ?DUE_IN_RUN(Id, Due, Began)));
 return(derived, Pc) -> ?FN -> return_derived(T, St, ?ENV, Pc) end.
 
 return(V, St, ?ENV, Pc) ->
@@ -794,7 +835,7 @@ return_to(V, #saved_cont{caller = F, pc = Pc1, stack = St, locals = L, cont = Co
     end;
 return_to(V, Saved, A, Began) ->
     A1 = case A of
-        #agent{next_id = Id, gc_at = Due} when Id >= Due, Id - Began >= ?NESTED_ROOM ->
+        #agent{next_id = Id, gc_at = Due} when ?DUE_IN_RUN(Id, Due, Began) ->
             Synced = 'arc@interp@frames':sync(element(#saved_frame.caller, Saved), A,
                                               element(#saved_frame.pc, Saved)),
             {?SOME, State} = 'arc@interp@call':restore_frame(Synced, Saved, [V]),

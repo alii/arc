@@ -1,7 +1,7 @@
 %% iterator kernels for aot and the interpreter; exports may answer miss
 -module(arc_rt_lang_ffi).
--export([plain_iter_record/2, array_iter_start/2, array_iter_next/2, is_array_iter/1,
-         array_iter_parts/1, array_iter_record/4, array_iter_proto/2,
+-export([plain_iter_record/2, array_iter_start/2, is_started/1, array_iter_next/2,
+         is_array_iter/1, array_iter_parts/1, array_iter_record/4, array_iter_proto/2,
          view_iter_start/3,
          stack_record/1, iter_step/2, for_of_next/2, unpack_array/3,
          unpack_array/4, unpack_pair/5]).
@@ -191,6 +191,8 @@ view_iter_start(St, V, View) ->
         {learned, Record, _} -> Record;
         Started -> Started
     end.
+
+is_started(Record) -> Record =/= miss.
 
 started(St, {learned, Record, Lesson}) -> {Record, arc_rt_iteration_ffi:learn(St, Lesson)};
 started(St, Started) -> {Started, St}.

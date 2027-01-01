@@ -1,12 +1,23 @@
 -module(arc_rt_gc_ffi).
 -export([push_refs/2, push_props_refs/2,
          cell_refs/2, diff_cells/3, diff_refs/3, diffed/1, mark/4, mark_by_key/4,
-         is_marked/2]).
+         is_marked/2, between_calls/4]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
 
 -define(EPHEMERON, ephemeron).
+
+%% so many that a list of them would weigh
+-define(FEW_PROPS, 1024).
+
+%% mostly there is nothing to do yet
+between_calls(St, {?WATCH_TAG, _, NextAt, GcAt, _, _} = Watch, Held, Count)
+  when tuple_size(St) =:= ?AGENT_SIZE ->
+    if
+        element(?AGENT_NEXT_ID, St) < NextAt, element(?AGENT_GC_AT, St) =:= GcAt -> {Watch, St};
+        true -> 'arc@rt@gc':between_calls_when_near(St, Watch, Held, Count)
+    end.
 
 %% walks fun env too so closures keep captured handles alive
 push_refs({?HANDLE_TAG, N}, Acc) when is_integer(N) -> [N | Acc];
@@ -26,6 +37,8 @@ push_refs(_, Acc) -> Acc.
 push_tuple_refs(_, 0, Acc) -> Acc;
 push_tuple_refs(T, I, Acc) -> push_tuple_refs(T, I - 1, push_refs(element(I, T), Acc)).
 
+push_props_refs(Props, Acc) when map_size(Props) > ?FEW_PROPS ->
+    maps:fold(fun(_, Entry, A) -> push_prop_list_refs([Entry], A) end, Acc, Props);
 push_props_refs(Props, Acc) -> push_prop_list_refs(maps:values(Props), Acc).
 
 push_prop_list_refs([Entry | T], Acc) ->
@@ -175,6 +188,8 @@ mark([Id | Rest], Cells, W, Ix, Bits, Marks, N, Weak) when ?IS_CELL_ID(Id), Id >
                 _ -> visit(Id, Rest, Cells, W, Ix1, Bit, Marks#{Ix => Bits}, N, Weak)
             end
     end;
+mark([{Shift, Node, I} | Rest], Cells, W, Ix, Bits, Marks, N, Weak) ->
+    mark(part(Shift, Node, I, W, Rest), Cells, W, Ix, Bits, Marks, N, Weak);
 mark([_ | Rest], Cells, W, Ix, Bits, Marks, N, Weak) ->
     mark(Rest, Cells, W, Ix, Bits, Marks, N, Weak);
 mark([], _, _, Ix, Bits, Marks, N, Weak) -> {maps:remove(-1, Marks#{Ix => Bits}), N, Weak}.
@@ -259,8 +274,23 @@ shaped(Cell, W, Acc) -> vals(?SLOT_VALUES(Cell), W, Acc).
 vals([V | Vs], W, Acc) -> vals(Vs, W, val(V, W, Acc));
 vals([], _, Acc) -> Acc.
 
-dense({?VEC_TAG, _, _, _, _, _} = Vec, W, Acc) -> vals(arc_tree_array_ffi:to_list(Vec), W, Acc);
+%% an array can hold more than all else there is to mark, so a long one goes on the
+%% list as {Shift, Node, I}, a part of its trie with the kids after I done. Going
+%% backwards suits vals/3, which ends up with the last value first
+dense({?VEC_TAG, _, _, _, _, _} = Vec, W, Acc) ->
+    {Shift, Root} = arc_tree_array_ffi:settled(Vec),
+    part(Shift, Root, tuple_size(Root), W, Acc);
 dense(Flat, W, Acc) -> slots(Flat, W, Acc).
+
+part(0, Leaf, _, W, Acc) -> vals(tuple_to_list(Leaf), W, Acc);
+part(_, _, 0, _, Acc) -> Acc;
+part(Shift, Node, I, W, Acc) ->
+    Acc1 = [{Shift, Node, I - 1} | Acc],
+    case element(I, Node) of
+        Leaf when Shift =:= ?LEAF_BITS, is_tuple(Leaf) -> vals(tuple_to_list(Leaf), W, Acc1);
+        Kid when is_tuple(Kid) -> [{Shift - ?LEAF_BITS, Kid, tuple_size(Kid)} | Acc1];
+        _ -> part(Shift, Node, I - 1, W, Acc)
+    end.
 
 past_highest(Marks) when map_size(Marks) =:= 0 -> 0;
 past_highest(Marks) ->

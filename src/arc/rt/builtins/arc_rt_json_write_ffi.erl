@@ -44,6 +44,10 @@
          orelse (Cx)#writer.replacer =:= all
          andalso ?CELL(hd(Seen), State) =:= ?CELL(hd(Seen), State1))).
 
+%% between two properties or items, before any code has run
+-define(RAN_NOTHING(Watch, State, State1),
+        Watch =:= none, (State1)#state.round =:= (State)#state.round).
+
 %% Acc with what goes before a value: Before, which is a bracket or comma, and the
 %% Name. That is {Text, Key} with the text as it is written, line and colon included,
 %% or for an object without a shape only the key, and for an array the index. For the
@@ -499,9 +503,9 @@ unshaped(Entries, Cx, Line, Seen, Acc, State) ->
 
 array([], _, _, _, Acc, State) -> {<<Acc/binary, "[]">>, State};
 array(Items, Cx, Line, Seen, Acc, State) when Line =:= <<>> ->
-    items(Items, Cx, <<>>, <<"]">>, Seen, Acc, State, $[, 0);
+    items(Items, Cx, <<>>, <<"]">>, Seen, Acc, State, $[, 0, none);
 array(Items, Cx, Line, Seen, Acc, State) ->
-    items(Items, Cx, deeper(Line, Cx), ended(Line, $]), Seen, Acc, State, $[, 0).
+    items(Items, Cx, deeper(Line, Cx), ended(Line, $]), Seen, Acc, State, $[, 0, none).
 
 %% special if an item isn't there, as a prototype may have one
 items_of({?SARRAY_TAG, Items, _}) -> elems({?ELEMS_DENSE, Items}, ?ITEM_COUNT(Items));
@@ -522,10 +526,14 @@ ended(<<>>, $}) -> <<"}">>;
 ended(Line, Bracket) -> <<Line:(byte_size(Line))/binary, Bracket>>.
 
 %% Before is the bracket until something has been written, then the comma, and End
-%% closes the object
-members([_ | _], _, _, _, _, _, Acc, #state{st = St}, _) when byte_size(Acc) > ?MOST_BYTES ->
+%% closes the object. Watch is for what the code that runs leaves behind, and none
+%% before there has been any
+members(Names, Values, Cx, Line, End, Seen, Acc, State, Before) ->
+    members(Names, Values, Cx, Line, End, Seen, Acc, State, Before, none).
+
+members([_ | _], _, _, _, _, _, Acc, #state{st = St}, _, _) when byte_size(Acc) > ?MOST_BYTES ->
     ?GENERAL:throw_too_long(St);
-members([Name | Names], [V | Values], Cx, Line, End, Seen, Acc, State, Before) ->
+members([Name | Names], [V | Values], Cx, Line, End, Seen, Acc, State, Before, Watch) ->
     case V of
         _ when ?IS_HELD(V) ->
             {Acc1, State1} = case V of
@@ -539,23 +547,36 @@ members([Name | Names], [V | Values], Cx, Line, End, Seen, Acc, State, Before) -
                 _ -> $,
             end,
             case ?GOES_ON(Cx, Seen, State, State1) of
-                true -> members(Names, Values, Cx, Line, End, Seen, Acc1, State1, Before1);
+                true when ?RAN_NOTHING(Watch, State, State1) ->
+                    members(Names, Values, Cx, Line, End, Seen, Acc1, State1, Before1, none);
+                true ->
+                    {Watch1, State2} = tidied(Watch, State, State1),
+                    members(Names, Values, Cx, Line, End, Seen, Acc1, State2, Before1, Watch1);
                 false ->
                     Left = names_after(Name, Names, Cx),
                     ?GENERAL:write_members(State1, Cx, Line, Seen, {?HANDLE_TAG, hd(Seen)}, Left,
                                            <<Before1>>, End, Acc1)
             end;
         _ when ?IS_LEFT_OUT(V) ->
-            members(Names, Values, Cx, Line, End, Seen, Acc, State, Before);
+            members(Names, Values, Cx, Line, End, Seen, Acc, State, Before, Watch);
         _ ->
             Acc1 = case Name of
                 {Written, _} when is_binary(Written) -> scalar(V, Acc, Before, Written);
                 _ -> scalar(V, Acc, Before, Name, Line)
             end,
-            members(Names, Values, Cx, Line, End, Seen, Acc1, State, $,)
+            members(Names, Values, Cx, Line, End, Seen, Acc1, State, $,, Watch)
     end;
-members([], [], _, _, _, _, Acc, State, ${) -> {<<Acc/binary, "{}">>, State};
-members([], [], _, _, End, _, Acc, State, _) -> {<<Acc/binary, End/binary>>, State}.
+members([], [], _, _, _, _, Acc, State, ${, _) -> {<<Acc/binary, "{}">>, State};
+members([], [], _, _, End, _, Acc, State, _, _) -> {<<Acc/binary, End/binary>>, State}.
+
+%% between two properties or items
+tidied(none, #state{st = Before}, State) -> tidied('arc@rt@gc':watch(Before), State);
+tidied(Watch, _, State) -> tidied(Watch, State).
+
+%% the objects in Seen were all there before the watch began
+tidied(Watch, #state{st = St} = State) ->
+    {Watch1, St1} = arc_rt_gc_ffi:between_calls(St, Watch, [], 0),
+    {Watch1, State#state{st = St1}}.
 
 %% those of a list that the object didn't have are not in Names
 names_after(Name, Names, #writer{replacer = Replacer}) ->
@@ -565,12 +586,12 @@ names_after(Name, Names, #writer{replacer = Replacer}) ->
     end.
 
 %% I is where the next item is
-items([_ | _], _, _, _, _, Acc, #state{st = St}, _, _) when byte_size(Acc) > ?MOST_BYTES ->
+items([_ | _], _, _, _, _, Acc, #state{st = St}, _, _, _) when byte_size(Acc) > ?MOST_BYTES ->
     ?GENERAL:throw_too_long(St);
-items([V | Items], Cx, Line, End, Seen, Acc, State, Before, I) when is_integer(V) ->
+items([V | Items], Cx, Line, End, Seen, Acc, State, Before, I, Watch) when is_integer(V) ->
     Acc1 = <<Acc/binary, Before, Line/binary, (integer_to_binary(V))/binary>>,
-    items(Items, Cx, Line, End, Seen, Acc1, State, $,, I + 1);
-items([V | Items], Cx, Line, End, Seen, Acc, State, Before, I) ->
+    items(Items, Cx, Line, End, Seen, Acc1, State, $,, I + 1, Watch);
+items([V | Items], Cx, Line, End, Seen, Acc, State, Before, I, Watch) ->
     case V of
         _ when ?IS_HELD(V) ->
             {Acc1, State1} = case V of
@@ -580,19 +601,23 @@ items([V | Items], Cx, Line, End, Seen, Acc, State, Before, I) ->
             end,
             true = is_binary(Acc1),
             case ?GOES_ON(Cx, Seen, State, State1) of
-                true -> items(Items, Cx, Line, End, Seen, Acc1, State1, $,, I + 1);
+                true when ?RAN_NOTHING(Watch, State, State1) ->
+                    items(Items, Cx, Line, End, Seen, Acc1, State1, $,, I + 1, none);
+                true ->
+                    {Watch1, State2} = tidied(Watch, State, State1),
+                    items(Items, Cx, Line, End, Seen, Acc1, State2, $,, I + 1, Watch1);
                 false ->
                     ?GENERAL:write_items(State1, Cx, Line, Seen, {?HANDLE_TAG, hd(Seen)}, I + 1,
                                          I + 1 + length(Items), End, Acc1)
             end;
         _ when ?IS_LEFT_OUT(V) ->
             Acc1 = <<Acc/binary, Before, Line/binary, "null">>,
-            items(Items, Cx, Line, End, Seen, Acc1, State, $,, I + 1);
+            items(Items, Cx, Line, End, Seen, Acc1, State, $,, I + 1, Watch);
         _ ->
             Acc1 = scalar(V, Acc, Before, Line),
-            items(Items, Cx, Line, End, Seen, Acc1, State, $,, I + 1)
+            items(Items, Cx, Line, End, Seen, Acc1, State, $,, I + 1, Watch)
     end;
-items([], _, _, End, _, Acc, State, _, _) -> {<<Acc/binary, End/binary>>, State}.
+items([], _, _, End, _, Acc, State, _, _, _) -> {<<Acc/binary, End/binary>>, State}.
 
 special(Cx, Line, _, _, State, root, V) -> ?GENERAL:write_root(State, Cx, Line, V);
 special(Cx, Line, Seen, Acc, State, Before, Name) ->

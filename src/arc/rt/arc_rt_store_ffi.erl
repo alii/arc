@@ -60,7 +60,7 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
         {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {bytes, Bytes, _}}, _, _, _, _} ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, byte_size(Bytes) bsr 3)};
-        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {chunked, _, Size, _}}, _, _, _, _} ->
+        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {chunked, _, Size, _, _}}, _, _, _, _} ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, Size bsr 3)};
         {?SOBJECT_TAG, {Tag, Table}, _, _, _, _}
