@@ -1,7 +1,7 @@
 %% array kernels. an export may return miss
 -module(arc_rt_array_ffi).
 -export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, pop/2, join/3,
-         scan_whole_array/4]).
+         scan_whole_array/4, chain_index_range_plain/4, has_index_key/1]).
 
 -include("../arc_rt_layout.hrl").
 -compile({inline, [elem_at/2]}).
@@ -37,8 +37,10 @@ chain_index_range_plain(Cells, {?SOME, {?HANDLE_TAG, Id}}, Start, Count) ->
 props_have_index(Props, Start, 1) -> is_map_key(?INDEX_SLOT(Start), Props);
 props_have_index(_, _, Count) when Count =< 0 -> false;
 props_have_index(Props, _, _) when map_size(Props) =:= 0 -> false;
-props_have_index(Props, _, Count) when Count > 4 -> any_index_key(maps:next(maps:iterator(Props)));
+props_have_index(Props, _, Count) when Count > 4 -> has_index_key(Props);
 props_have_index(Props, Start, Count) -> probe_keys(Props, Start, Start + Count).
+
+has_index_key(Props) -> any_index_key(maps:next(maps:iterator(Props))).
 
 any_index_key(none) -> false;
 any_index_key({Slot, _, _}) when Slot < 0 -> true;

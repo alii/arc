@@ -11,7 +11,6 @@ import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
 import arc/rt/elements.{type FoundAt, Found, NotFound}
 import arc/rt/integrity
-import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
@@ -679,6 +678,29 @@ pub fn hole_is_inherited(
 }
 
 fn array_join(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
+  case join_whole(st, this, args, limits.max_string_bytes) {
+    Joined(s) -> #(s, st)
+    TooLong -> rt_val.throw_range_error(st, "Invalid string length")
+    JoinMiss -> join_general(st, this, args)
+  }
+}
+
+type WholeJoin {
+  Joined(JsVal)
+  TooLong
+  JoinMiss
+}
+
+// of an array without holes whose elements are all primitives
+@external(erlang, "arc_rt_whole_array_ffi", "join")
+fn join_whole(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+  max_bytes: Int,
+) -> WholeJoin
+
+fn join_general(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use this, _h, length, st <- require_array(st, this)
   let sep_val = case args {
     [v, ..] ->
@@ -688,44 +710,11 @@ fn array_join(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
       }
     [] -> mk_string(",")
   }
-  let #(separator, st) = rt_val.to_js_string(st, sep_val)
+  let #(separator, st) = rt_val.to_string(st, sep_val)
   use <- within_budget(st, length)
-  case join_plain(st, this, length, separator) {
-    Joined(s) -> #(s, st)
-    TooLong -> rt_val.throw_range_error(st, "Invalid string length")
-    JoinMiss -> {
-      let separator = js_string.text(separator)
-      let #(joined, st) = join_elements(st, this, length, separator)
-      #(mk_string(joined), st)
-    }
-  }
+  let #(joined, st) = join_elements(st, this, length, separator)
+  #(mk_string(joined), st)
 }
-
-type PlainJoin {
-  Joined(JsVal)
-  TooLong
-  JoinMiss
-}
-
-// of an array without holes whose elements are all primitives
-fn join_plain(
-  st: Agent,
-  this: JsVal,
-  length: Int,
-  separator: JsVal,
-) -> PlainJoin {
-  dense_snapshot(st, this)
-  |> option.then(fn(snapshot) { elements.dense_list(snapshot.0, length) })
-  |> option.map(join_values(_, separator, limits.max_string_bytes))
-  |> option.unwrap(JoinMiss)
-}
-
-@external(erlang, "arc_rt_array_ffi", "join")
-fn join_values(
-  values: List(JsVal),
-  separator: JsVal,
-  max_bytes: Int,
-) -> PlainJoin
 
 fn finish_join(
   st: Agent,
@@ -937,6 +926,14 @@ fn pop_general(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 }
 
 fn array_shift(st: Agent, this: JsVal, _args: List(JsVal)) -> #(JsVal, Agent) {
+  use <- option.lazy_unwrap(shift_whole(st, this))
+  shift_general(st, this)
+}
+
+@external(erlang, "arc_rt_whole_array_ffi", "shift")
+fn shift_whole(st: Agent, this: JsVal) -> Option(#(JsVal, Agent))
+
+fn shift_general(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   use _this, h, length, st <- require_array(st, this)
   case length == 0 {
     True -> #(mk_undefined(), generic_set_length(st, h, 0))
@@ -995,6 +992,24 @@ fn move_range(
 }
 
 fn array_unshift(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
+  case unshift_whole(st, this, args) {
+    Some(#(length, st)) -> #(mk_int(length), st)
+    None -> unshift_general(st, this, args)
+  }
+}
+
+@external(erlang, "arc_rt_whole_array_ffi", "unshift")
+fn unshift_whole(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+) -> Option(#(Int, Agent))
+
+fn unshift_general(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+) -> #(JsVal, Agent) {
   use this, h, length, st <- require_array(st, this)
   let arg_count = list.length(args)
   let new_len = length + arg_count
@@ -1041,6 +1056,21 @@ fn write_list_at(st: Agent, h: Handle, idx: Int, vals: List(JsVal)) -> Agent {
 }
 
 fn array_slice(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
+  case slice_whole(st, this, args) {
+    Some(#(length, els)) -> finish_array(st, els, length)
+    None -> slice_general(st, this, args)
+  }
+}
+
+// the length and elements of the new array
+@external(erlang, "arc_rt_whole_array_ffi", "slice")
+fn slice_whole(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+) -> Option(#(Int, JsElements))
+
+fn slice_general(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let array_proto = st.realm.array.prototype
   use this, _h, length, st <- require_array(st, this)
   let #(start, st) =
@@ -1234,6 +1264,24 @@ fn copy_range_generic(
 }
 
 fn array_concat(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
+  case concat_whole(st, this, args) {
+    Some(#(length, els)) -> finish_array(st, els, length)
+    None -> concat_general(st, this, args)
+  }
+}
+
+@external(erlang, "arc_rt_whole_array_ffi", "concat")
+fn concat_whole(
+  st: Agent,
+  this: JsVal,
+  items: List(JsVal),
+) -> Option(#(Int, JsElements))
+
+fn concat_general(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+) -> #(JsVal, Agent) {
   let array_proto = st.realm.array.prototype
   use this, _this_h, st <- require_object(st, this)
   let #(species, st) = array_species_create(st, this, 0)
@@ -2433,6 +2481,24 @@ pub fn delete_trailing(st: Agent, h: Handle, idx: Int, length: Int) -> Agent {
 }
 
 fn array_splice(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
+  case splice_whole(st, this, args) {
+    Some(#(#(length, removed), st)) -> finish_array(st, removed, length)
+    None -> splice_general(st, this, args)
+  }
+}
+
+@external(erlang, "arc_rt_whole_array_ffi", "splice")
+fn splice_whole(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+) -> Option(#(#(Int, JsElements), Agent))
+
+fn splice_general(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+) -> #(JsVal, Agent) {
   let array_proto = st.realm.array.prototype
   use this, h, length, st <- require_array(st, this)
   let #(actual_start, st) =

@@ -372,6 +372,7 @@
 %% SymbolId
 -define(SYMBOL_ITERATOR, {well_known_symbol, sym_iterator}).
 -define(SYMBOL_SPECIES, {well_known_symbol, sym_species}).
+-define(SYMBOL_IS_CONCAT_SPREADABLE, {well_known_symbol, sym_is_concat_spreadable}).
 
 %% Elements
 -define(ELEMS_NONE, no_elements).

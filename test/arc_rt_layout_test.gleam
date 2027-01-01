@@ -516,6 +516,8 @@ pub fn keys_and_elements_test() {
   assert tag_of(SymbolKey(types.symbol_iterator)) == tag("SYMBOLKEY_TAG")
   assert dyn(types.symbol_iterator) == tag("SYMBOL_ITERATOR")
   assert dyn(types.symbol_species) == tag("SYMBOL_SPECIES")
+  assert dyn(types.symbol_is_concat_spreadable)
+    == tag("SYMBOL_IS_CONCAT_SPREADABLE")
   assert dyn(NoElements) == tag("ELEMS_NONE")
   assert dyn(integrity.Frozen) == tag("FROZEN")
   assert dyn(integrity.True) == dyn(True)

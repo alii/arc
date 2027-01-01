@@ -261,6 +261,7 @@ tag(<<"INPUT_KEY">>) -> ?INPUT_KEY;
 tag(<<"GROUPS_KEY">>) -> ?GROUPS_KEY;
 tag(<<"SYMBOL_ITERATOR">>) -> ?SYMBOL_ITERATOR;
 tag(<<"SYMBOL_SPECIES">>) -> ?SYMBOL_SPECIES;
+tag(<<"SYMBOL_IS_CONCAT_SPREADABLE">>) -> ?SYMBOL_IS_CONCAT_SPREADABLE;
 tag(<<"IC_READ">>) -> ?IC_READ;
 tag(<<"IC_CALL">>) -> ?IC_CALL;
 tag(<<"IC_INIT">>) -> ?IC_INIT;
