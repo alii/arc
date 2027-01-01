@@ -2,7 +2,7 @@
 -export([throw/2, is_handle/1,
          cell_get/2, cell_kept/2, callee_get/2, opened/1, cell_new/2, cell_set/3, kept_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, listed_written/2, new_iter_result/3, iter_result_shape/0,
-         shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0,
+         shared_start/1, once_for_start/2, shared_as/2, with_room/1, collected/0, room_for_binaries/0,
          weighed/2, small_promise/3]).
 
 -include("arc_rt_layout.hrl").
@@ -12,6 +12,10 @@
 
 %% in words
 -define(ROOM, 46422).
+%% and how much it is for a run that the engine has collected in so many times
+-define(MORE_ROOM, 121536).
+-define(MANY_COLLECTIONS, 4).
+-define(COLLECTIONS, arc_collections).
 -define(ROOM_FOR_BINARIES, arc_room_for_binaries).
 -define(IS_TABLE(Tag), (Tag =:= ?MAPOBJ_TAG orelse Tag =:= ?SETOBJ_TAG)).
 
@@ -250,8 +254,10 @@ with_room(Run) ->
             %% finding out goes through every message that waits for the process, so
             %% only the first run does, and the others go by the last collection
             get(?ROOM_FOR_BINARIES) =:= undefined andalso room_for_binaries(),
+            Collections = put(?COLLECTIONS, 0),
             try Run()
             after
+                put(?COLLECTIONS, Collections),
                 process_flag(min_heap_size, Words),
                 process_flag(min_bin_vheap_size, Binaries)
             end
@@ -259,6 +265,32 @@ with_room(Run) ->
         %% not flags atomvm has
         error:badarg -> Run()
     end.
+
+%% A run that goes on making objects gets more room. Most of them are garbage when the
+%% engine next collects, and with room for all until then the VM needn't copy them once
+collected() ->
+    case get(?COLLECTIONS) of
+        undefined -> nil;
+        N when is_integer(N), N < ?MANY_COLLECTIONS -> put(?COLLECTIONS, N + 1);
+        N when is_integer(N) ->
+            Words = process_flag(min_heap_size, ?MORE_ROOM),
+            Words > ?MORE_ROOM andalso process_flag(min_heap_size, Words),
+            put(?COLLECTIONS, {minor_gcs, minor_gcs()});
+        {minor_gcs, Before} ->
+            Now = case minor_gcs() of
+                %% all had room, and this is the time to drop them
+                N when N =:= Before; N =:= Before + 1 ->
+                    erlang:garbage_collect(self(), [{type, minor}]),
+                    minor_gcs();
+                N -> N
+            end,
+            put(?COLLECTIONS, {minor_gcs, Now})
+    end,
+    nil.
+
+minor_gcs() ->
+    {garbage_collection, Flags} = process_info(self(), garbage_collection),
+    proplists:get_value(minor_gcs, Flags).
 
 %% The room for old binaries never grows by itself. While a process keeps more than
 %% that, like the text of a big script, it goes on making full collections however

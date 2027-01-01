@@ -43,6 +43,10 @@ pub fn new_iter_result(st: Agent, value: JsVal, done: JsVal) -> #(Handle, Agent)
 @external(erlang, "arc_rt_store_ffi", "with_room")
 pub fn with_room(run: fn() -> a) -> a
 
+/// for after each collection in such a run, when nothing holds the agent from before
+@external(erlang, "arc_rt_store_ffi", "collected")
+pub fn collected() -> Nil
+
 /// For a run that goes on for long: has the process's own collections stay cheap
 /// while it keeps long strings and buffers
 @external(erlang, "arc_rt_store_ffi", "room_for_binaries")

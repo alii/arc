@@ -2374,7 +2374,9 @@ made_room(_, _, _, A, _, _, _, _, _, ?RS, _) -> A.
 %% the agent after a collection at Pc, with St all that the frame still wants
 collected(St, ?ENV, Pc) ->
     State = state(Pc, St, F, flushed(F, L, ?RS), A),
-    ('arc@interp@safepoint':maybe_collect_at_return(State))#state.agent.
+    A1 = ('arc@interp@safepoint':maybe_collect_at_return(State))#state.agent,
+    arc_rt_store_ffi:collected(),
+    A1.
 
 %% whatever is left goes by the general path
 general(Op, Pc, S, #cx{ops = Ops} = X) ->
