@@ -188,7 +188,7 @@ pub fn dispatch_construct(
         rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
           r.promise.prototype
         })
-      let #(promise_h, st) = rt_async.new_promise_with_proto(st, Some(proto))
+      let #(promise_h, st) = rt_async.new_promise_with_proto(st, proto)
       let #(rt_async.ResolvingFunctions(resolve_h, reject_h), st) =
         rt_async.alloc_resolving_fns(st, promise_h)
       let resolve = mk_object(resolve_h)

@@ -103,6 +103,8 @@ read_named(St, Cells, Recv, {?SARRAY_TAG, _, Proto}, K, _) ->
     read_proto(St, Cells, ?STORED(?STORE_SHAPES, St), Proto, Recv, K);
 read_named(St, Cells, Recv, {?SGENERATOR_TAG, Proto, _}, K, _) ->
     read_proto(St, Cells, ?STORED(?STORE_SHAPES, St), {?SOME, Proto}, Recv, K);
+read_named(St, Cells, Recv, {?SPROMISE_TAG, _, Proto, _}, K, _) ->
+    read_proto(St, Cells, ?STORED(?STORE_SHAPES, St), Proto, Recv, K);
 read_named(St, _, Recv, _, K, _) -> general_get(St, Recv, K).
 
 read_proto(St, Cells, Shapes, Proto, Recv, K) ->
@@ -297,6 +299,7 @@ index_chain_ids(Cells, {?SOME, PId}, Fuel, Ids) when Fuel > 0 ->
         Cell when ?IS_SHAPED(Cell) ->
             index_chain_ids(Cells, ?SHAPED_PROTO(Cell), Fuel - 1, [PId | Ids]);
         {?SARRAY_TAG, _, P2} -> index_chain_ids(Cells, P2, Fuel - 1, [PId | Ids]);
+        {?SPROMISE_TAG, _, P2, _} -> index_chain_ids(Cells, P2, Fuel - 1, [PId | Ids]);
         {?SOBJECT_TAG, _, _, _, Els, ?FROZEN} when Els =/= ?ELEMS_NONE -> false;
         {?SOBJECT_TAG, Kind, P2, Props, _, _} ->
             index_writes_pass(Kind)
@@ -449,7 +452,8 @@ proto_has(St, VId, PId, Fuel) when ?IS_HANDLE(VId), Fuel > 0 ->
                   element(1, Cell) =:= ?SARRAY_TAG;
                   element(1, Cell) =:= ?SCLOSURE_TAG;
                   element(1, Cell) =:= ?SARGUMENTS_TAG;
-                  element(1, Cell) =:= ?SGENERATOR_TAG ->
+                  element(1, Cell) =:= ?SGENERATOR_TAG;
+                  element(1, Cell) =:= ?SPROMISE_TAG ->
             case ?PROTO_OF(Cell) of
                 ?NONE -> 0;
                 {?SOME, PId} -> 1;
@@ -580,6 +584,8 @@ named_read(Cells, Shapes, {?SARRAY_TAG, _, Proto}, K) ->
     proto_read(Cells, Shapes, Proto, K, ?MAX_PROTO_HOPS);
 named_read(Cells, Shapes, {?SGENERATOR_TAG, Proto, _}, K) ->
     proto_read(Cells, Shapes, {?SOME, Proto}, K, ?MAX_PROTO_HOPS);
+named_read(Cells, Shapes, {?SPROMISE_TAG, _, Proto, _}, K) ->
+    proto_read(Cells, Shapes, Proto, K, ?MAX_PROTO_HOPS);
 named_read(_, _, _, _) -> miss.
 
 index_keys_in_props(Kind) when is_atom(Kind) -> true;
@@ -733,6 +739,7 @@ index_write_walk(Cells, {?SOME, PId}, Idx, Fuel) ->
         Cell when ?IS_SHAPED(Cell) ->
             index_write_walk(Cells, ?SHAPED_PROTO(Cell), Idx, Fuel - 1);
         {?SARRAY_TAG, _, P2} -> index_write_walk(Cells, P2, Idx, Fuel - 1);
+        {?SPROMISE_TAG, _, P2, _} -> index_write_walk(Cells, P2, Idx, Fuel - 1);
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             case index_writes_pass(element(?SOBJECT_KIND, Cell)) of
                 false -> false;
@@ -933,6 +940,7 @@ symbol_walk(Cells, Id, K, Recv, Fuel) ->
                 _ -> symbol_next(Cells, ?SHAPED_PROTO(Cell), K, Recv, Fuel)
             end;
         {?SARRAY_TAG, _, Proto} -> symbol_next(Cells, Proto, K, Recv, Fuel);
+        {?SPROMISE_TAG, _, Proto, _} -> symbol_next(Cells, Proto, K, Recv, Fuel);
         {?SOBJECT_TAG, Kind, Proto, Props, _, _} ->
             case named_plain(Kind, K) andalso Props of
                 false -> miss;

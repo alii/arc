@@ -13,6 +13,7 @@ import arc/rt/types.{
   GatherErrors, GatherOutcomes, GatherValues, NoStack, SGather, SObject,
   mk_object, mk_string, mk_undefined,
 }
+import gleam/bool
 import gleam/list
 
 pub type Gathered {
@@ -41,6 +42,9 @@ pub fn add(
 ) -> #(Gathered, Agent) {
   let assert SGather(kind:, promise:, remaining:, values:) =
     rt_store.cell_get(st, gather)
+  use <- bool.lazy_guard(!fulfilled && kind == GatherValues, fn() {
+    #(Reject(promise:, reason: value), st)
+  })
   let #(value, st) = case kind {
     GatherOutcomes -> settled_record(st, fulfilled:, value:)
     GatherValues | GatherErrors -> #(value, st)

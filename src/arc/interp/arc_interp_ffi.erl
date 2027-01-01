@@ -47,6 +47,7 @@ type_of(St, Id) when ?IS_HANDLE(Id) ->
         {?SARRAY_TAG, _, _} -> <<"object">>;
         {?SARGUMENTS_TAG, _, _, _} -> <<"object">>;
         {?SGENERATOR_TAG, _, _} -> <<"object">>;
+        {?SPROMISE_TAG, _, _, _} -> <<"object">>;
         Cell when ?IS_SHAPED(Cell) -> <<"object">>;
         _ -> miss
     end;
@@ -167,7 +168,8 @@ chain_reaches(Cells, VId, PId, Fuel) ->
                   element(1, Cell) =:= ?SARRAY_TAG;
                   element(1, Cell) =:= ?SCLOSURE_TAG;
                   element(1, Cell) =:= ?SARGUMENTS_TAG;
-                  element(1, Cell) =:= ?SGENERATOR_TAG ->
+                  element(1, Cell) =:= ?SGENERATOR_TAG;
+                  element(1, Cell) =:= ?SPROMISE_TAG ->
             case element(1, Cell) =:= ?SOBJECT_TAG
                  andalso kind_tag(element(?SOBJECT_KIND, Cell)) =:= ?PROXYOBJ_TAG of
                 true -> miss;
