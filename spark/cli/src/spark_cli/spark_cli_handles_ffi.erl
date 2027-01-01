@@ -228,15 +228,6 @@ endpoint(#{addr := Ip, port := Port, scope_id := Scope}) when Scope =/= 0 ->
     {endpoint, unicode:characters_to_binary([inet:ntoa(Ip), "%", Zone]), Port};
 endpoint(#{addr := Ip, port := Port}) -> {endpoint, list_to_binary(inet:ntoa(Ip)), Port}.
 
-configure(Handles, Fd, {zlib_params, Level, Strategy}) ->
-    case find(Handles, Fd) of
-        {zlib, Stream} ->
-            case spark_zlib_ffi:tune(Stream, Level, Strategy) of
-                ok -> {ok, done};
-                {error, Code} -> {error, {failure, Code}}
-            end;
-        _ -> failure(ebadf)
-    end;
 configure(Handles, Fd, Setting) ->
     with_socket(Handles, Fd, fun(Socket) ->
         #{domain := Domain} = socket:info(Socket),
@@ -478,7 +469,7 @@ close({handles, Keeper, Table} = Handles, Fd) ->
     case Thing of
         {socket, Socket} -> ask(Keeper, {let_go, Socket}), {ok, done};
         none -> {error, {failure, <<"EBADF">>}};
-        {zlib, Stream} -> spark_zlib_ffi:close(Stream), {ok, done};
+        {zlib, Stream} -> spark_inflate_ffi:close(Stream), {ok, done};
         {_, Pid} ->
             Pid ! {finish, self(), make_ref()},
             {ok, done}
@@ -488,15 +479,12 @@ close({handles, Keeper, Table} = Handles, Fd) ->
 %% program's own, since all of these come through `now`
 
 start_zlib(Handles, Stream) ->
-    case spark_zlib_ffi:open(Stream) of
-        {ok, Opened} -> {ok, {number, add(Handles, {zlib, Opened})}};
-        {error, Code} -> {error, {failure, Code}}
-    end.
+    {ok, {number, add(Handles, {zlib, spark_inflate_ffi:open(Stream)})}}.
 
-feed_zlib(Handles, Fd, Data, Flush) ->
+feed_zlib(Handles, Fd, Data, IsLast) ->
     case find(Handles, Fd) of
         {zlib, Stream} ->
-            case spark_zlib_ffi:feed(Stream, Data, Flush) of
+            case spark_inflate_ffi:feed(Stream, Data, IsLast) of
                 {ok, Out} -> {ok, {bytes, Out}};
                 {error, Code} -> {error, {failure, Code}}
             end;

@@ -233,30 +233,21 @@ pub type Want {
   /// go on with a compressed stream that has grown too long for spark to keep.
   /// These only ever come through `now`. An embedder that can't answers with a
   /// Failure, and then spark keeps all of the stream. The answer is Number, for
-  /// FeedZlib, Configure and Hangup
+  /// FeedZlib and Hangup
   StartZlib(stream: ZlibStream)
-  /// write these bytes to the stream, with zlib's number for the flush. The
-  /// answer is Bytes, what comes out. What's wrong with the data is a Failure by
-  /// zlib's name, such as "Z_DATA_ERROR", or "trailing" if it's all after the
-  /// end of something whole
-  FeedZlib(fd: Int, data: BitArray, flush: Int)
+  /// give the stream these bytes. The answer is Bytes, what comes out. What's
+  /// wrong with the data is a Failure by zlib's name, such as "Z_DATA_ERROR", or
+  /// "trailing" if it's all after the end of something whole
+  FeedZlib(fd: Int, data: BitArray, is_last: Bool)
   /// the program is over, for process.exit and for an error nobody caught.
   /// `now` must not return from this. An embedder that can't stop answers with
   /// a Failure, and then the script carries on
   Exit(code: Int)
 }
 
-/// how zlib writes or reads a stream, in zlib's own numbers
+/// how zlib reads a stream. `window_bits` is in zlib's own numbers
 pub type ZlibStream {
-  Pack(
-    format: ZlibFormat,
-    level: Int,
-    window_bits: Int,
-    mem_level: Int,
-    strategy: Int,
-    dictionary: Option(BitArray),
-  )
-  Unpack(format: ZlibFormat, window_bits: Int, dictionary: Option(BitArray))
+  Unpack(format: ZlibFormat, window_bits: Int, dictionary: BitArray)
 }
 
 pub type ZlibFormat {
@@ -311,8 +302,6 @@ pub type Setting {
   LeaveGroup(group: String, interface: String, source: String)
   SendBuffer(bytes: Int)
   ReceiveBuffer(bytes: Int)
-  /// how a stream from StartZlib is compressed from here on
-  ZlibParams(level: Int, strategy: Int)
 }
 
 /// how a socket takes its address

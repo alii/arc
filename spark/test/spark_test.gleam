@@ -4596,6 +4596,105 @@ pub fn a_file_read_is_a_want_the_embedder_answers_test() {
     == ["now: hello", "later: deep,inner.bin", "later: hello"]
 }
 
+const zlib_streams_script =
+  "
+const log = (...words) => out.push(words.join(\" \"));
+const zlib = require(\"zlib\");
+const { once } = require(\"events\");
+const pairs = {
+  Deflate: \"inflateSync\",
+  Gzip: \"gunzipSync\",
+  DeflateRaw: \"inflateRawSync\",
+  BrotliCompress: \"brotliDecompressSync\",
+  ZstdCompress: \"zstdDecompressSync\",
+};
+const words = [\"one \", \"two \", \"three \".repeat(4000), \"\", \"four\"];
+async function main() {
+  for (const [name, back] of Object.entries(pairs)) {
+    const stream = zlib[\"create\" + name]();
+    const made = [];
+    stream.on(\"data\", (piece) => made.push(piece));
+    const seen = [];
+    for (const word of words) {
+      stream.write(word);
+      await new Promise((done) => stream.flush(done));
+      const flush = name.startsWith(\"Brotli\")
+        ? zlib.constants.BROTLI_OPERATION_FLUSH
+        : name.startsWith(\"Zstd\")
+          ? zlib.constants.ZSTD_e_flush
+          : zlib.constants.Z_SYNC_FLUSH;
+      seen.push(zlib[back](Buffer.concat(made), { finishFlush: flush }).length);
+    }
+    stream.end(\"five\");
+    await once(stream, \"end\");
+    const all = Buffer.concat(made);
+    const text = zlib[back](all).toString();
+    log(name, seen.join(), text === words.join(\"\") + \"five\");
+
+    // one byte at a time, with little room
+    const reader = new zlib[name.replace(\"Compress\", \"\").replace(\"Zstd\", \"ZstdDecompress\").replace(\"Brotli\", \"BrotliDecompress\").replace(\"Deflate\", \"Inflate\").replace(\"Gzip\", \"Gunzip\")]({ chunkSize: 64 });
+    let length = 0;
+    reader.on(\"data\", (piece) => (length += piece.length));
+    for (const byte of all) reader.write(Buffer.from([byte]));
+    reader.end();
+    await once(reader, \"end\");
+    log(length);
+    for (const bad of [all.subarray(0, all.length - 1), Buffer.from(\"not compressed\")]) {
+      try {
+        log(zlib[back](bad).length);
+      } catch (error) {
+        log(error.code, error.errno, error.message);
+      }
+    }
+  }
+  const dictionary = Buffer.from(\"a word that both ends know\");
+  const packed = zlib.deflateSync(dictionary, { dictionary });
+  log(packed.length < 20, zlib.inflateSync(packed, { dictionary }).toString());
+  for (const other of [undefined, Buffer.from(\"another\")]) {
+    try {
+      zlib.inflateSync(packed, { dictionary: other });
+    } catch (error) {
+      log(error.code, error.message);
+    }
+  }
+  log(zlib.brotliDecompressSync(Buffer.from(\"G1MA4J0JNk6odze8JjNjo9MgZ3h68g0trEHK5vKCQw4cLpAXSUsp2AF7LwzDkA8TdpCV4BrZUx/sTJ0HNgo=\", \"base64\")).toString());
+}
+main();
+"
+
+// each line is what node prints for the same script. A stream that's flushed can be
+// read up to there, and one can be read a byte at a time
+pub fn zlib_streams_match_node_test() {
+  let rt = run_to_end(run_commonjs(node_runtime(), zlib_streams_script))
+  assert out_lines(rt)
+    == [
+      "Deflate 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "Z_DATA_ERROR -3 incorrect header check",
+      "Gzip 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "Z_DATA_ERROR -3 incorrect header check",
+      "DeflateRaw 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "Z_DATA_ERROR -3 invalid block type",
+      "BrotliCompress 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "ERR__ERROR_FORMAT_PADDING_2 -15 Decompression failed",
+      "ZstdCompress 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "ZSTD_error_prefix_unknown 10 Unknown frame descriptor",
+      "true a word that both ends know",
+      "Z_NEED_DICT Missing dictionary",
+      "Z_NEED_DICT Bad dictionary",
+      "the quick brown fox jumps over the lazy dog, and the government of the United States",
+    ]
+}
+
 const zlib_script =
   "
 globalThis.__zlibSamples = [[\"deflate text\",\"inflateSync\",\"789c2b4ecc2dc849552849ad28d15128c6c1d1c32933aa6c54d9a8b25165a3ca86993200e6db3457\"],[\"deflate bin\",\"inflateSync\",\"789c6390b78bad99bdebe60f71b3d092c99b2e7ee0d7f3cde95e75f205bb9a6b4af3a2830ffecbd9c654cfda79e3bb986948f1a48d17def3e9fa6477ad3cf19c4dd525b969e181fbff646da2ab66eeb8fe4dd424b868e286f3ef7875bcb33a571c7fc6aae29cd4b860ffbdbf32d6519533b65ffb2a621c543861fdb9b73cda5e991dcb8f3d6551764a6c98bfefee1f69abc88ae9dbae7e11360a2ce85f77f60db7966746fbb2a34f98951c13eae7edbdf35bca32a27cdad62b9f850c03f2fbd69e79cda5e991deb6f4c863264587f8bab97b6eff92b4082f9bbae5f2274103ffbcde35a75f716ab8a7b52e39fc8851c13eae76ceee5b3f25ccc34aa76cbef45140df2fb767f5a9971cea6ea92d8b0f3d6418f5ff90f53f0001995ca6\"],[\"deflate empty\",\"inflateSync\",\"789c030000000001\"],[\"deflate9 text\",\"inflateSync\",\"78da2b4ecc2dc849552849ad28d15128c6c1d1c32933aa6c54d9a8b25165a3ca86993200e6db3457\"],[\"deflate9 bin\",\"inflateSync\",\"78da6390b78bad99bdebe60f71b3d092c99b2e7ee0d7f3cde95e75f205bb9a6b4af3a2830ffecbd9c654cfda79e3bb986948f1a48d17def3e9fa6477ad3cf19c4dd525b969e181fbff646da2ab66eeb8fe4dd424b868e286f3ef7875bcb33a571c7fc6aae29cd4b860ffbdbf32d6519533b65ffb2a621c543861fdb9b73cda5e991dcb8f3d6551764a6c98bfefee1f69abc88ae9dbae7e11360a2ce85f77f60db7966746fbb2a34f98951c13eae7edbdf35bca32a27cdad62b9f850c03f2fbd69e79cda5e991deb6f4c863264587f8bab97b6eff92b4082f9bbae5f2274103ffbcde35a75f716ab8a7b52e39fc8851c13eae76ceee5b3f25ccc34aa76cbef45140df2fb767f5a9971cea6ea92d8b0f3d6418f5ff90f53f0001995ca6\"],[\"deflate9 empty\",\"inflateSync\",\"78da030000000001\"],[\"deflate0 text\",\"inflateSync\",\"7801011806e7f973616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e20e6db3457\"],[\"deflate0 bin\",\"inflateSync\",\"780101bc0243fd001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a501995ca6\"],[\"deflate0 empty\",\"inflateSync\",\"7801010000ffff00000001\"],[\"gzip text\",\"gunzipSync\",\"1f8b08000000000000132b4ecc2dc849552849ad28d15128c6c1d1c32933aa6c54d9a8b25165a3ca869932000f26a63918060000\"],[\"gzip bin\",\"gunzipSync\",\"1f8b08000000000000136390b78bad99bdebe60f71b3d092c99b2e7ee0d7f3cde95e75f205bb9a6b4af3a2830ffecbd9c654cfda79e3bb986948f1a48d17def3e9fa6477ad3cf19c4dd525b969e181fbff646da2ab66eeb8fe4dd424b868e286f3ef7875bcb33a571c7fc6aae29cd4b860ffbdbf32d6519533b65ffb2a621c543861fdb9b73cda5e991dcb8f3d6551764a6c98bfefee1f69abc88ae9dbae7e11360a2ce85f77f60db7966746fbb2a34f98951c13eae7edbdf35bca32a27cdad62b9f850c03f2fbd69e79cda5e991deb6f4c863264587f8bab97b6eff92b4082f9bbae5f2274103ffbcde35a75f716ab8a7b52e39fc8851c13eae76ceee5b3f25ccc34aa76cbef45140df2fb767f5a9971cea6ea92d8b0f3d6418f5ff90f53f007f2f6a1cbc020000\"],[\"gzip empty\",\"gunzipSync\",\"1f8b080000000000001303000000000000000000\"],[\"raw text\",\"inflateRawSync\",\"2b4ecc2dc849552849ad28d15128c6c1d1c32933aa6c54d9a8b25165a3ca86993200\"],[\"raw bin\",\"inflateRawSync\",\"6390b78bad99bdebe60f71b3d092c99b2e7ee0d7f3cde95e75f205bb9a6b4af3a2830ffecbd9c654cfda79e3bb986948f1a48d17def3e9fa6477ad3cf19c4dd525b969e181fbff646da2ab66eeb8fe4dd424b868e286f3ef7875bcb33a571c7fc6aae29cd4b860ffbdbf32d6519533b65ffb2a621c543861fdb9b73cda5e991dcb8f3d6551764a6c98bfefee1f69abc88ae9dbae7e11360a2ce85f77f60db7966746fbb2a34f98951c13eae7edbdf35bca32a27cdad62b9f850c03f2fbd69e79cda5e991deb6f4c863264587f8bab97b6eff92b4082f9bbae5f2274103ffbcde35a75f716ab8a7b52e39fc8851c13eae76ceee5b3f25ccc34aa76cbef45140df2fb767f5a9971cea6ea92d8b0f3d6418f5ff90f53f00\"],[\"raw empty\",\"inflateRawSync\",\"0300\"],[\"wbits9 text\",\"inflateSync\",\"18952b4ecc2dc849552849ad28d15128c6c1d1c32933aa6c54d9a8b25165a3ca86993200e6db3457\"],[\"wbits9 bin\",\"inflateSync\",\"189501bc0243fd001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a501995ca6\"],[\"wbits9 empty\",\"inflateSync\",\"1895030000000001\"],[\"huffman text\",\"inflateSync\",\"780105c1b10d00400802c05518c0fc4e14749a9848c1f87f779c6dc18a0bc7d916acb8709c6dc18a1f8eb32d5871e138db8215178eb32d58f1c371b6052b2e1c675bb0e2c271b6052b7e38ceb660c585e36c0b565c38ceb660c50fc7d916acb8709c6dc18a0bc7d916acf8e138db8215178eb32d5871e138db82153f1c675bb0e2c271b6052b2e1c675bb0e287e36c0b565c38ceb660c585e36c0b56fc709c6dc18a0bc7d916acb8709c6dc18a1f8eb32d5871e138db8215178eb32d58f1c371b6052b2e1c675bb0e2c271b6052b7e38ceb660c585e36c0b565c38ceb660c50fc7d916acb8709c6dc18a0bc7d916acf8e138db8215178eb32d5871e138db82153f1c675bb0e2c271b6052b2e1c675bb0e287e36c0b565c38ceb660c585e36c0b56fc709c6dc18a0bc7d916acb8709c6dc18a1f8eb32d5871e138db8215178eb32d58f1c371b6052b2e1c675bb0e2c271b6052b7e38ceb660c585e36c0b565c38ceb660c50fc7d916acb8709c6dc18a0bc7d916acf8e138db8215178eb32d5871e138db82153f1c675bb0e2c271b6052b2e1c675bb0e287e36c0b565c38ceb660c585e36c0b56fc709c6dc18a0bc7d916acb8709c6dc18a1f8eb32d5871e138db8215178eb32d58f1c371b6052b2e1c675bb0e2c271b6052b7e38ceb660c585e36c0b565c38ceb660c50fc7d916acb8709c6dc18a0bc7d916acf8e138db8215178eb32d5871e138db82153f1c675bb0e2c271b6052b2e1c675bb0e287e36c0b565c38ceb660c585e36c0b56fc709c6dc18a0bc7d916acb8709c6dc18a1f8eb32d5871e138db8215178eb32d58f1c371b6052b2e1c675bb0e2c271b6052b7e38ceb660c585e36c0b565c38ceb660c50fc7d916acb8709c6dc18a0bc7d916acf8e138db8215178eb32d5871e138db82153f1c675bb0e2c271b6052b2e1c675bb0e287e36c0b565c38ceb660c585e36c0b56fcf001e6db3457\"],[\"huffman bin\",\"inflateSync\",\"780101bc0243fd001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a501995ca6\"],[\"huffman empty\",\"inflateSync\",\"7801030000000001\"],[\"zstd text\",\"zstdDecompressSync\",\"28b52ffd6018054d0200d2450a10c025c301c02cc0628afe0f4ae1abc301d2b66ddbb66ddbb66ddbb66ddbb66d93a39821130c0240044fa810f0fb1be0e711bc61f8133ffbffd7fffff5ff7ffdffd7870630a5\"],[\"zstd bin\",\"zstdDecompressSync\",\"28b52ffd60bc015508000410001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1010000b903ea9a02\"],[\"zstd empty\",\"zstdDecompressSync\",\"28b52ffd2000010000\"],[\"zstd19 text\",\"zstdDecompressSync\",\"28b52ffd601805cd00007873616d706c6520746578742c202e200200ee29f56300ce2f\"],[\"zstd19 bin\",\"zstdDecompressSync\",\"28b52ffd60bc015508000410001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1010000b903ea9a02\"],[\"zstd19 empty\",\"zstdDecompressSync\",\"28b52ffd2000010000\"],[\"unzip gzip text\",\"unzipSync\",\"1f8b08000000000000132b4ecc2dc849552849ad28d15128c6c1d1c32933aa6c54d9a8b25165a3ca869932000f26a63918060000\"],[\"unzip gzip bin\",\"unzipSync\",\"1f8b08000000000000136390b78bad99bdebe60f71b3d092c99b2e7ee0d7f3cde95e75f205bb9a6b4af3a2830ffecbd9c654cfda79e3bb986948f1a48d17def3e9fa6477ad3cf19c4dd525b969e181fbff646da2ab66eeb8fe4dd424b868e286f3ef7875bcb33a571c7fc6aae29cd4b860ffbdbf32d6519533b65ffb2a621c543861fdb9b73cda5e991dcb8f3d6551764a6c98bfefee1f69abc88ae9dbae7e11360a2ce85f77f60db7966746fbb2a34f98951c13eae7edbdf35bca32a27cdad62b9f850c03f2fbd69e79cda5e991deb6f4c863264587f8bab97b6eff92b4082f9bbae5f2274103ffbcde35a75f716ab8a7b52e39fc8851c13eae76ceee5b3f25ccc34aa76cbef45140df2fb767f5a9971cea6ea92d8b0f3d6418f5ff90f53f007f2f6a1cbc020000\"],[\"unzip gzip empty\",\"unzipSync\",\"1f8b080000000000001303000000000000000000\"]];
@@ -4819,19 +4918,14 @@ fn zlib_answer(want: Want) -> Result(Answer, Failure) {
       note("start")
       Ok(Number(start_zlib(stream)))
     }
-    io.FeedZlib(fd:, data:, flush:) -> {
-      case bit_array.byte_size(data) > 50_000 {
+    io.FeedZlib(fd:, data:, is_last:) -> {
+      case bit_array.byte_size(data) > 400_000 {
         True -> note("much")
         False -> Nil
       }
-      feed_zlib(fd, data, flush)
+      feed_zlib(fd, data, is_last)
       |> result.map(Bytes)
       |> result.map_error(Failure)
-    }
-    Configure(fd:, setting: io.ZlibParams(level:, strategy:)) -> {
-      note("params")
-      tune_zlib(fd, level, strategy)
-      Ok(Done)
     }
     Hangup(fd:) -> {
       note("hangup")
@@ -4846,16 +4940,13 @@ fn zlib_answer(want: Want) -> Result(Answer, Failure) {
 fn start_zlib(stream: io.ZlibStream) -> Int
 
 @external(erlang, "spark_test_ffi", "feed_zlib")
-fn feed_zlib(fd: Int, data: BitArray, flush: Int) -> Result(BitArray, String)
-
-@external(erlang, "spark_test_ffi", "tune_zlib")
-fn tune_zlib(fd: Int, level: Int, strategy: Int) -> Nil
+fn feed_zlib(fd: Int, data: BitArray, is_last: Bool) -> Result(BitArray, String)
 
 @external(erlang, "spark_test_ffi", "close_zlib")
 fn close_zlib(fd: Int) -> Nil
 
-// what comes out is node's. Each of these streams is handed over once, and let go
-// of at its end
+// what comes out is node's. Each stream that inflates is handed over once, and let
+// go of at its end
 pub fn a_long_compressed_stream_goes_through_the_wants_test() {
   let rt =
     runtime_answering(builtins(), zlib_answer)
@@ -4923,23 +5014,7 @@ pub fn a_long_compressed_stream_goes_through_the_wants_test() {
       "true",
     ]
   assert list.sort(notes(), string.compare)
-    == list.flatten([
-      list.repeat("hangup", 10),
-      ["params"],
-      list.repeat("start", 10),
-    ])
-}
-
-pub fn brotli_says_it_is_not_here_test() {
-  let rt =
-    run_commonjs(
-      node_runtime(),
-      "const zlib = require('zlib');
-      try { zlib.brotliCompressSync('x'); } catch (error) { out.push(error.code); }
-      try { zlib.createBrotliDecompress(); } catch (error) { out.push(error.code); }",
-    )
-  assert out_lines(rt)
-    == ["ERR_METHOD_NOT_IMPLEMENTED", "ERR_METHOD_NOT_IMPLEMENTED"]
+    == list.append(list.repeat("hangup", 6), list.repeat("start", 6))
 }
 
 pub fn the_user_comes_from_the_embedder_test() {
