@@ -132,3 +132,23 @@ pub fn functions_survive_a_snapshot_test() {
   assert engine.inspect(eng, value)
     == "'1 2 1 5 6 m K own own3 true 0,1,2 small true true'"
 }
+
+// §10.4.1.3 step 1
+pub fn a_bound_function_has_the_prototype_of_its_target_test() {
+  assert run(
+      "const out = [];
+       class Base { constructor(t) { this.t = t; } }
+       class D extends Base {}
+       const d = D.bind(null, 3);
+       out.push(Object.getPrototypeOf(d) === Base, d.prototype === Base.prototype);
+       class Z extends d {}
+       out.push(new Z().t, new Z() instanceof Base, Object.getPrototypeOf((() => 1).bind()) === Function.prototype);
+       const bind = Function.prototype.bind;
+       out.push(Object.getPrototypeOf(bind.call(Object.setPrototypeOf(() => 1, null))));
+       const trap = h => bind.call(new Proxy(function f(a) {}, h));
+       out.push(Object.getPrototypeOf(trap({ getPrototypeOf() { out.push('trap'); return Base; } })) === Base);
+       try { trap({ getPrototypeOf() { throw 'no'; } }); } catch (e) { out.push(e); }
+       out.join()",
+    )
+    == "'true,true,3,true,true,,trap,true,no'"
+}

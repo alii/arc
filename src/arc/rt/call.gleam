@@ -960,6 +960,7 @@ pub fn bound_new(
   bound_args: List(JsVal),
 ) -> #(Handle, Agent) {
   let target_v = mk_object(target)
+  let #(proto, st) = rt_obj.get_prototype_of(st, target)
   let #(own_length, st) = rt_obj.get_own_property(st, target, names.length)
   let #(target_len, st) = case own_length {
     Some(_) -> rt_obj.get_prop(st, target_v, names.length)
@@ -986,6 +987,5 @@ pub fn bound_new(
       target_name:,
       birth: BirthPending(None),
     )
-  let proto = Some(st.realm.function.prototype)
   rt_store.cell_new(st, types.plain_object(kind, proto, prop_map.new()))
 }
