@@ -340,6 +340,7 @@ fn internal_builtin() -> Builtin(host) {
       list.flatten([
         inspect_natives.natives(),
         async_hooks.context_natives(),
+        async_hooks.hook_natives(),
         natives.kind_of(io),
       ])
     },

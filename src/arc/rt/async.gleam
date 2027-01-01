@@ -17,21 +17,22 @@ import arc/rt/types.{
   type Agent, type AsyncGenRequest, type AsyncGenResumeKind, type AsyncGenState,
   type AsyncWaiter, type Cell, type GatherKind, type GeneratorCompletion,
   type Handle, type Job, type JsVal, type Locals, type NativeToken,
-  type PromiseReaction, type PromiseState, type ReactionHandler, type Resume,
-  type SabOwner, type StateMachine, type Step, type WaiterRef, AdoptJob, Agent,
-  AsyncGenAwaitingReturn, AsyncGenCompleted, AsyncGenExecuting, AsyncGenRequest,
-  AsyncGenResume, AsyncGenSuspendedStart, AsyncGenSuspendedYield,
-  AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind, CleanupJob, DataProperty,
-  GatherErrors, GatherOutcomes, GatherReason, GatherValue, GatherValues,
-  GenCompleted, GenExecuting, GenNext, GenReturn, GenSuspendedStart,
-  GenSuspendedYield, GenThrow, GeneratorObj, Handle, Handler, HostJob,
-  IdentityPassThrough, KHandle, PromiseFulfilled, PromiseObj, PromisePending,
-  PromiseReaction, PromiseRejectFn, PromiseRejected, PromiseResolveFn,
+  type PromiseEvent, type PromiseHook, type PromiseReaction, type PromiseState,
+  type ReactionHandler, type Resume, type SabOwner, type StateMachine, type Step,
+  type WaiterRef, AdoptJob, Agent, AsyncGenAwaitingReturn, AsyncGenCompleted,
+  AsyncGenExecuting, AsyncGenRequest, AsyncGenResume, AsyncGenSuspendedStart,
+  AsyncGenSuspendedYield, AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind,
+  CallJob, CleanupJob, DataProperty, GatherErrors, GatherOutcomes, GatherReason,
+  GatherValue, GatherValues, GenCompleted, GenExecuting, GenNext, GenReturn,
+  GenSuspendedStart, GenSuspendedYield, GenThrow, GeneratorObj, Handle, Handler,
+  HostJob, IdentityPassThrough, KHandle, NativeFn, PromiseAfter, PromiseBefore,
+  PromiseFulfilled, PromiseMade, PromiseObj, PromisePending, PromiseReaction,
+  PromiseRejectFn, PromiseRejected, PromiseResolveFn, PromiseSettled,
   ReactionJob, Rejection, ResolveThenableJob, ResumeCompiled, ResumeFrame,
   ReturnUnwindKind, SAsyncContext, SAsyncGen, SGenerator, SObject, StepAwait,
   StepReturn, StepThrow, StepYield, Store, StoreMeta, StringKey,
-  ThrowerPassThrough, classify, job_queue_new, job_queue_pop, job_queue_push,
-  job_queue_to_list, mk_bool, mk_object, mk_string, mk_undefined,
+  ThrowerPassThrough, Watched, classify, job_queue_new, job_queue_pop,
+  job_queue_push, job_queue_to_list, mk_bool, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val.{is_callable} as rt_val
 import gleam/int
@@ -122,6 +123,12 @@ pub fn enqueue_job(st: Agent, job: Job) -> Agent {
   )
 }
 
+/// calls a function with nothing once the jobs already queued have run. What it
+/// throws is an error no js can catch
+pub fn queue_call(st: Agent, callback: JsVal) -> Agent {
+  enqueue_job(st, CallJob(callback:, snapshot: async_context(st)))
+}
+
 // runs when a turn ends to drain microtasks and any embedder loop
 pub type Drain =
   fn(Agent) -> Agent
@@ -138,7 +145,7 @@ pub fn drain(st: Agent) -> Agent {
 }
 
 // what to do with an error no js can catch: one from a FinalizationRegistry's
-// callback or from a host's own job
+// callback, from a queued call or from a host's own job
 pub type Thrown =
   fn(Agent, JsVal) -> Agent
 
@@ -444,15 +451,88 @@ fn run_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
   let snapshot = case job {
     ReactionJob(snapshot:, ..)
     | ResolveThenableJob(snapshot:, ..)
-    | AdoptJob(snapshot:, ..) -> snapshot
+    | AdoptJob(snapshot:, ..)
+    | CallJob(snapshot:, ..) -> snapshot
     CleanupJob(..) | HostJob(..) -> outer
   }
   case snapshot == outer {
-    True -> execute_job(st, job, thrown)
+    True -> watched_job(st, job, thrown)
     False ->
       set_async_context(st, snapshot)
-      |> execute_job(job, thrown)
+      |> watched_job(job, thrown)
       |> set_async_context(outer)
+  }
+}
+
+fn watched_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
+  let st = case st.store.meta.promise_hook {
+    None -> st
+    Some(hook) -> tell_of_job(st, hook, PromiseBefore, job)
+  }
+  let st = execute_job(st, job, thrown)
+  // the job itself may have set it
+  case st.store.meta.promise_hook {
+    None -> st
+    Some(hook) -> tell_of_job(st, hook, PromiseAfter, job)
+  }
+}
+
+fn tell_of_job(
+  st: Agent,
+  hook: PromiseHook,
+  event: PromiseEvent,
+  job: Job,
+) -> Agent {
+  let promise = case job {
+    ReactionJob(handler: Watched(promise:, ..), ..) -> Some(promise)
+    ReactionJob(handler: GatherValue(..), ..)
+    | ReactionJob(handler: GatherReason(..), ..) -> None
+    ReactionJob(resolve:, ..) | ResolveThenableJob(resolve:, ..) ->
+      settled_by(st, resolve)
+    AdoptJob(by:, ..) -> Some(by)
+    CleanupJob(..) | CallJob(..) | HostJob(..) -> None
+  }
+  case promise {
+    Some(promise) -> hook(st, event, promise, None)
+    None -> st
+  }
+}
+
+fn settled_by(st: Agent, target: JsVal) -> Option(Handle) {
+  case classify(target) {
+    KHandle(h) ->
+      case rt_store.cell_get(st, h) {
+        SObject(kind: PromiseObj(..), ..) -> Some(h)
+        SObject(kind: NativeFn(token: PromiseResolveFn(promise, _), ..), ..) ->
+          Some(promise)
+        _ -> None
+      }
+    _ -> None
+  }
+}
+
+/// runs something with no promise hook set
+pub fn untold(st: Agent, run: fn(Agent) -> #(a, Agent)) -> #(a, Agent) {
+  let set = fn(st: Agent, promise_hook) {
+    rt_store.with_meta(st, StoreMeta(..st.store.meta, promise_hook:))
+  }
+  case st.store.meta.promise_hook {
+    None -> run(st)
+    hook -> {
+      let #(result, st) = run(set(st, None))
+      #(result, set(st, hook))
+    }
+  }
+}
+
+fn tell_settled(st: Agent, promise_h: Handle) -> Agent {
+  case st.store.meta.promise_hook {
+    None -> st
+    Some(hook) ->
+      case promise_data(st, promise_h).state {
+        PromisePending(..) -> hook(st, PromiseSettled, promise_h, None)
+        PromiseFulfilled(_) | PromiseRejected(_) -> st
+      }
   }
 }
 
@@ -466,6 +546,10 @@ fn execute_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
           settle_gathered(gather.add(st, into, index, True, arg))
         GatherReason(into:, index:) ->
           settle_gathered(gather.add(st, into, index, False, arg))
+        Watched(promise:, handler:) ->
+          ReactionJob(..job, handler:)
+          |> execute_job(st, _, thrown)
+          |> promise_resolve(promise, mk_undefined())
         Handler(fun) ->
           case try_call(st, fun, mk_undefined(), [arg]) {
             #(NormalCompletion(v), st) -> settle(st, resolve, Fulfil, v)
@@ -498,6 +582,8 @@ fn execute_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
       }
     CleanupJob(callback:, held:) ->
       try_call(st, callback, mk_undefined(), [held]) |> handing(thrown)
+    CallJob(callback:, snapshot: _) ->
+      try_call(st, callback, mk_undefined(), []) |> handing(thrown)
     HostJob(run:) ->
       rt_call.try_run(st, fn(st) { #(mk_undefined(), run(st)) })
       |> handing(thrown)
@@ -798,11 +884,28 @@ pub fn new_promise_with_proto(
   st: Agent,
   proto: Option(Handle),
 ) -> #(Handle, Agent) {
-  alloc_shell(st, PromiseObj(state: unsettled, is_handled: False), proto)
+  make_promise(st, proto, None)
 }
 
 pub fn new_promise(st: Agent) -> #(Handle, Agent) {
-  new_promise_with_proto(st, Some(st.realm.promise.prototype))
+  new_promise_from(st, None)
+}
+
+fn new_promise_from(st: Agent, parent: Option(Handle)) -> #(Handle, Agent) {
+  make_promise(st, Some(st.realm.promise.prototype), parent)
+}
+
+fn make_promise(
+  st: Agent,
+  proto: Option(Handle),
+  parent: Option(Handle),
+) -> #(Handle, Agent) {
+  let kind = PromiseObj(state: unsettled, is_handled: False)
+  let #(h, st) as made = alloc_shell(st, kind, proto)
+  case st.store.meta.promise_hook {
+    None -> made
+    Some(hook) -> #(h, hook(st, PromiseMade, h, parent))
+  }
 }
 
 pub type PromiseCapability {
@@ -819,6 +922,7 @@ pub fn new_promise_capability(st: Agent) -> #(PromiseCapability, Agent) {
 
 // §27.2.1.4 fulfillpromise
 fn fulfill_promise(st: Agent, promise_h: Handle, value: JsVal) -> Agent {
+  let st = tell_settled(st, promise_h)
   case promise_data(st, promise_h) {
     PromiseRecord(cell:, state: PromisePending(reactions:, ..), is_handled:) -> {
       let st =
@@ -831,6 +935,7 @@ fn fulfill_promise(st: Agent, promise_h: Handle, value: JsVal) -> Agent {
 
 // §27.2.1.7 rejectpromise
 pub fn promise_reject(st: Agent, promise_h: Handle, reason: JsVal) -> Agent {
+  let st = tell_settled(st, promise_h)
   case promise_data(st, promise_h) {
     PromiseRecord(cell:, state: PromisePending(reactions:, ..), is_handled:) -> {
       let st =
@@ -983,9 +1088,9 @@ fn or_adopted(
 pub fn intrinsic_then(st: Agent) -> Option(JsVal) {
   let pair = st.realm.promise
   let token = types.PromiseN(types.PromiseThen)
-  case common.species_intact(st, pair) {
-    True -> iteration.engine_method(st, pair.prototype, names.then, token)
-    False -> None
+  case st.store.meta.promise_hook, common.species_intact(st, pair) {
+    None, True -> iteration.engine_method(st, pair.prototype, names.then, token)
+    _, _ -> None
   }
 }
 
@@ -1010,7 +1115,7 @@ fn is_plain_cell(st: Agent, cell: Cell) -> Bool {
 // §27.2.4.7.1 promiseresolve, where what looking for v's constructor throws
 // rejects the promise
 pub fn promise_resolve_static(st: Agent, v: JsVal) -> #(Handle, Agent) {
-  case resolved_to(st, v) {
+  case resolved_to(st, v, None) {
     #(NormalCompletion(h), st) -> #(h, st)
     #(ThrowCompletion(e), st) -> {
       let #(h, st) = new_promise(st)
@@ -1026,7 +1131,7 @@ pub fn promise_then(
   on_fulfilled: JsVal,
   on_rejected: JsVal,
 ) -> #(Handle, Agent) {
-  let #(child_h, st) = new_promise(st)
+  let #(child_h, st) = new_promise_from(st, Some(promise_h))
   let child = mk_object(child_h)
   #(
     child_h,
@@ -1057,7 +1162,38 @@ pub fn perform_then(
 // §27.7.5.3 await; always enqueues
 pub fn await(st: Agent, data_h: Handle, awaited: JsVal) -> Agent {
   let target = mk_object(data_h)
-  react(st, awaited, IdentityPassThrough, ThrowerPassThrough, target, target)
+  case st.store.meta.promise_hook {
+    None ->
+      react(
+        st,
+        awaited,
+        IdentityPassThrough,
+        ThrowerPassThrough,
+        target,
+        target,
+      )
+    Some(_) -> watched_await(st, data_h, awaited)
+  }
+}
+
+// like v8, makes the promises that are left out when nothing can see them: the
+// awaited one even for a plain value, and one that stands for the wait
+fn watched_await(st: Agent, data_h: Handle, awaited: JsVal) -> Agent {
+  let waiting = case rt_store.cell_get(st, data_h) {
+    SAsyncContext(promise:, ..) -> Some(promise)
+    SAsyncGen(front: [request, ..], ..) -> settled_by(st, request.resolve)
+    _ -> None
+  }
+  let target = mk_object(data_h)
+  case resolved_to(st, awaited, waiting) {
+    #(NormalCompletion(h), st) -> {
+      let #(promise, st) = new_promise_from(st, Some(h))
+      let on_fulfill = Watched(promise:, handler: IdentityPassThrough)
+      let on_reject = Watched(promise:, handler: ThrowerPassThrough)
+      perform_then_handlers(st, h, on_fulfill, on_reject, target, target)
+    }
+    #(ThrowCompletion(e), st) -> settle(st, target, Reject, e)
+  }
 }
 
 // reacts to the promise that value is or would be wrapped in
@@ -1071,7 +1207,7 @@ fn react(
 ) -> Agent {
   case rt_val.is_object(value) {
     True ->
-      case resolved_to(st, value) {
+      case resolved_to(st, value, None) {
         #(NormalCompletion(h), st) ->
           perform_then_handlers(st, h, on_fulfill, on_reject, resolve, reject)
         #(ThrowCompletion(e), st) -> settle(st, reject, Reject, e)
@@ -1094,7 +1230,11 @@ fn react(
 }
 
 // §27.2.4.7.1 promiseresolve, which asks a promise for its constructor
-fn resolved_to(st: Agent, value: JsVal) -> #(Completion(Handle), Agent) {
+fn resolved_to(
+  st: Agent,
+  value: JsVal,
+  parent: Option(Handle),
+) -> #(Completion(Handle), Agent) {
   case classify(value) {
     KHandle(h) -> {
       let cell = rt_store.cell_get(st, h)
@@ -1111,19 +1251,23 @@ fn resolved_to(st: Agent, value: JsVal) -> #(Completion(Handle), Agent) {
             })
           case constructor {
             NormalCompletion(c) if c == ours -> #(NormalCompletion(h), st)
-            NormalCompletion(_) -> wrapped(st, value)
+            NormalCompletion(_) -> wrapped(st, value, parent)
             ThrowCompletion(e) -> #(ThrowCompletion(e), st)
           }
         }
-        _ -> wrapped(st, value)
+        _ -> wrapped(st, value, parent)
       }
     }
-    _ -> wrapped(st, value)
+    _ -> wrapped(st, value, parent)
   }
 }
 
-fn wrapped(st: Agent, value: JsVal) -> #(Completion(Handle), Agent) {
-  let #(h, st) = new_promise(st)
+fn wrapped(
+  st: Agent,
+  value: JsVal,
+  parent: Option(Handle),
+) -> #(Completion(Handle), Agent) {
+  let #(h, st) = new_promise_from(st, parent)
   #(NormalCompletion(h), promise_resolve(st, h, value))
 }
 
@@ -1465,7 +1609,7 @@ fn setup_return_await(
   awaited: JsVal,
   kind: AsyncGenResumeKind,
 ) -> Agent {
-  case resolved_to(st, awaited) {
+  case resolved_to(st, awaited, None) {
     #(ThrowCompletion(e), st) ->
       asyncgen_resume(st, gen_h, is_throw: True, kind:, settled: e)
     #(NormalCompletion(promise_h), st) -> {
@@ -1581,12 +1725,36 @@ pub fn reject(st: Agent, reason: JsVal) -> #(Handle, Agent) {
 }
 
 pub fn run(st: Agent, resume: Resume) -> #(Handle, Agent) {
+  let #(ahead, st) = promise_ahead(st)
   let #(step, st) = apply_resume(st, resume, sent_start())
-  started(st, step)
+  started(st, ahead, step)
+}
+
+/// an async function's promise is made when it first waits or ends, except for a
+/// promise hook, which has to hear of it before anything that the function does
+pub fn promise_ahead(st: Agent) -> #(Option(Handle), Agent) {
+  case st.store.meta.promise_hook {
+    None -> #(None, st)
+    Some(_) -> {
+      let #(h, st) = new_promise(st)
+      #(Some(h), st)
+    }
+  }
 }
 
 /// the promise of an async function that got as far as step without waiting
-pub fn started(st: Agent, step: Step) -> #(Handle, Agent) {
+pub fn started(
+  st: Agent,
+  ahead: Option(Handle),
+  step: Step,
+) -> #(Handle, Agent) {
+  case ahead {
+    None -> first_step(st, step)
+    Some(h) -> #(h, drive_async_step(st, None, h, step))
+  }
+}
+
+fn first_step(st: Agent, step: Step) -> #(Handle, Agent) {
   let state = case step {
     StepReturn(v) ->
       case rt_val.is_object(v) {

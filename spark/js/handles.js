@@ -8,7 +8,11 @@ const loop = require("spark:loop");
 const internal = require("spark:internal");
 const { Buffer } = require("node:buffer");
 
-const { errnoOf } = internal;
+const { AsyncWrap, asyncHooks, callInside, errnoOf, makeCallback } = internal;
+const kState = Symbol("state");
+// these run with whatever a program left of the builtins, so no spreading: it
+// reads Array.prototype[Symbol.iterator]
+const { apply } = Reflect;
 const { signals } = internal.internalBinding("constants").os;
 const UV_EOF = -4095;
 const UV_EBADF = errnoOf("EBADF");
@@ -55,7 +59,12 @@ function attempt(name, ...args) {
 
 // `done` gets libuv's number for the error, or 0 and the answer
 function later(frame, done, name, ...args) {
-  native[`${name}Later`](...args).then(
+  ask(frame, done, name, args);
+}
+
+function ask(frame, done, name, args) {
+  internal.whenDone(
+    apply(native[`${name}Later`], native, args),
     (answer) => arrive(frame, () => done(0, answer)),
     (code) => {
       if (typeof code !== "string") throw code;
@@ -77,43 +86,10 @@ function request(frame, done, name, ...args) {
   );
 }
 
-let lastId = 1_000_000;
-
-class AsyncWrap {
-  constructor() {
-    this.asyncId = ++lastId;
-    this.frame = native.getContext();
-  }
-  getAsyncId() {
-    return this.asyncId;
-  }
-  getProviderType() {
-    return 0;
-  }
-  asyncReset() {
-    this.frame = native.getContext();
-  }
-}
-for (const field of ["asyncId", "frame"]) {
-  // node keeps these out of sight
-  const key = Symbol(field);
-  Object.defineProperty(AsyncWrap.prototype, field, {
-    get() {
-      return this[key];
-    },
-    set(value) {
-      Object.defineProperty(this, key, { value, writable: true, configurable: true });
-    },
-  });
-}
-
-const kState = Symbol("state");
-
-internal.hostKinds.push(AsyncWrap);
-
 class HandleWrap extends AsyncWrap {
-  constructor() {
-    super();
+  constructor(provider) {
+    super(provider);
+    // node keeps this out of sight
     Object.defineProperty(this, kState, {
       value: { refed: true, closed: false, busy: false },
     });
@@ -144,20 +120,47 @@ class HandleWrap extends AsyncWrap {
     state.closed = true;
     this.settle();
     this.release();
-    arrive(this.frame, () => {
-      if (typeof callback === "function") callback.call(this);
+    internal.closed(() => {
+      try {
+        if (typeof callback === "function") makeCallback(this, callback, []);
+      } finally {
+        this.endAsync();
+      }
     });
   }
   release() {}
 }
 
-class Request extends AsyncWrap {}
+// these only start to be anything once a handle has them wait
+class Request extends AsyncWrap {
+  begin(handle) {
+    if (this.getAsyncId() !== -1) return;
+    const { provider } = this.constructor;
+    if (handle === undefined || !asyncHooks.on) {
+      this.beginAsync(provider, this);
+      return;
+    }
+    asyncHooks.defaultTriggerAsyncIdScope(handle.getAsyncId(), () => {
+      this.beginAsync(provider, this);
+    });
+  }
+  finish(...args) {
+    internal.completeRequest(this, args);
+  }
+}
 class WriteWrap extends Request {
+  static provider = "WRITEWRAP";
   writeStatus = null;
 }
-class ShutdownWrap extends Request {}
-class TCPConnectWrap extends Request {}
-class PipeConnectWrap extends Request {}
+class ShutdownWrap extends Request {
+  static provider = "SHUTDOWNWRAP";
+}
+class TCPConnectWrap extends Request {
+  static provider = "TCPCONNECTWRAP";
+}
+class PipeConnectWrap extends Request {
+  static provider = "PIPECONNECTWRAP";
+}
 
 const kReadBytesOrError = 0;
 const kArrayBufferOffset = 1;
@@ -169,8 +172,8 @@ const streamBaseState = new Int32Array(5);
 const hidden = (value) => ({ value, writable: true, configurable: true });
 
 class LibuvStreamWrap extends HandleWrap {
-  constructor() {
-    super();
+  constructor(provider) {
+    super(provider);
     Object.defineProperties(this, {
       fd: { ...hidden(-1), enumerable: true },
       bytesRead: hidden(0),
@@ -246,7 +249,7 @@ class LibuvStreamWrap extends HandleWrap {
     if (size === 0) {
       this.occupy(false);
       streamBaseState[kReadBytesOrError] = status === 0 ? UV_EOF : status;
-      this.onread(undefined);
+      makeCallback(this, this.onread, [undefined]);
       return;
     }
     try {
@@ -256,7 +259,7 @@ class LibuvStreamWrap extends HandleWrap {
         this.bytesRead += size;
         streamBaseState[kReadBytesOrError] = size;
         streamBaseState[kArrayBufferOffset] = 0;
-        this.onread(bytes);
+        makeCallback(this, this.onread, [bytes]);
       }
     } finally {
       // a listener that throws doesn't stop the reading
@@ -272,7 +275,7 @@ class LibuvStreamWrap extends HandleWrap {
     ).set(part);
     this.bytesRead += part.byteLength;
     streamBaseState[kReadBytesOrError] = part.byteLength;
-    const next = this.onread(undefined);
+    const next = makeCallback(this, this.onread, [undefined]);
     if (next !== undefined) this.userBuffer = next;
     if (part.byteLength === bytes.byteLength || this[kState].closed) return;
     const rest = bytes.slice(part.byteLength);
@@ -301,6 +304,7 @@ class LibuvStreamWrap extends HandleWrap {
       if (taken === size) return 0;
     }
     const wrap = given ?? new WriteWrap();
+    wrap.begin(this);
     streamBaseState[kLastWriteWasAsync] = 1;
     const left = bytes.subarray(taken);
     this.writeQueueSize += left.byteLength;
@@ -310,7 +314,7 @@ class LibuvStreamWrap extends HandleWrap {
         (status) => {
           this.writeQueueSize -= left.byteLength;
           done();
-          wrap.oncomplete(status, this, undefined);
+          wrap.finish(status, this, undefined);
         },
         "send",
         this.fd,
@@ -353,10 +357,11 @@ class LibuvStreamWrap extends HandleWrap {
       if (status !== errnoOf("ETIMEDOUT")) return status;
     }
     streamBaseState[kLastWriteWasAsync] = 1;
+    req.begin(this);
     this.queue((done) => {
       const finish = (status) => {
         done();
-        req.oncomplete(status, this, undefined);
+        req.finish(status, this, undefined);
       };
       request(req.frame, finish, "pass", this.fd, bytes, handle.fd, -1);
     });
@@ -386,10 +391,11 @@ class LibuvStreamWrap extends HandleWrap {
   }
   shutdown(req) {
     if (this.fd < 0) return errnoOf("ENOTCONN");
+    req.begin(this);
     this.queue((done) => {
       const finish = (status) => {
         done();
-        req.oncomplete(status);
+        req.finish(status, this, undefined);
       };
       if (this.fd < 0) arrive(req.frame, () => finish(errnoOf("ECANCELED")));
       else if (this.fd <= 2) arrive(req.frame, () => finish(0));
@@ -418,13 +424,16 @@ class LibuvStreamWrap extends HandleWrap {
           return;
         }
         if (status !== 0) {
-          this.onconnection(status, undefined);
+          makeCallback(this, this.onconnection, [status, undefined]);
           return;
         }
         this.acceptNext();
-        const client = new this.constructor(0);
+        const client = asyncHooks.defaultTriggerAsyncIdScope(
+          this.getAsyncId(),
+          () => new this.constructor(0),
+        );
         client.adopt(fd);
-        this.onconnection(0, client);
+        makeCallback(this, this.onconnection, [0, client]);
       },
       "accept",
       this.fd,
@@ -435,20 +444,21 @@ class LibuvStreamWrap extends HandleWrap {
     this.bound = from;
     this.fd = -1;
     this.occupy(true);
+    req.begin(this);
     request(
       req.frame,
       (status, fd) => {
         this.occupy(this.wantsBytes);
         if (this[kState].closed) {
           if (status === 0) attempt("hangup", fd);
-          req.oncomplete(errnoOf("ECANCELED"), this, req, false, false);
+          req.finish(errnoOf("ECANCELED"), this, req, false, false);
           return;
         }
         if (status === 0) {
           this.adopt(fd);
           if (this.wantsBytes) this.askForBytes();
         }
-        req.oncomplete(status, this, req, true, true);
+        req.finish(status, this, req, true, true);
       },
       "connect",
       ...address,
@@ -489,10 +499,19 @@ function canUseIPv6() {
 const tcpConstants = { SOCKET: 0, SERVER: 1, UV_TCP_IPV6ONLY: 1, UV_TCP_REUSEPORT: 2 };
 const udpConstants = { UV_UDP_IPV6ONLY: 1, UV_UDP_REUSEADDR: 4, UV_UDP_REUSEPORT: 8 };
 
+function providerOf(type, ...names) {
+  if (names[type] === undefined) throw new TypeError("type is not a number");
+  return names[type];
+}
+
 class TCP extends LibuvStreamWrap {
   constructor(type) {
-    super();
-    if (type !== 0 && type !== 1) throw new TypeError("type is not a number");
+    super(providerOf(type, "TCPWRAP", "TCPSERVERWRAP"));
+    this[kState].isServer = type === 1;
+  }
+  // what node calls it in process.getActiveResourcesInfo
+  get kind() {
+    return this[kState].isServer ? "TCPServerWrap" : "TCPSocketWrap";
   }
   bind(address, port, flags = 0) {
     if (this.fd >= 0) return UV_EINVAL;
@@ -556,10 +575,7 @@ function fromHere(path) {
 
 class Pipe extends LibuvStreamWrap {
   constructor(type) {
-    super();
-    if (type !== 0 && type !== 1 && type !== 2) {
-      throw new TypeError("type is not a number");
-    }
+    super(providerOf(type, "PIPEWRAP", "PIPESERVERWRAP", "PIPEWRAP"));
     this.pendingHandle = undefined;
     Object.defineProperty(this, "path", hidden(undefined));
     Object.defineProperty(this, "isChannel", hidden(type === 2));
@@ -666,6 +682,12 @@ const signalName = (number) =>
   number === 0 ? null : (signalNames.get(number) ?? `SIG${number}`);
 
 class Process extends HandleWrap {
+  constructor() {
+    super("PROCESSWRAP");
+  }
+  get kind() {
+    return "ProcessWrap";
+  }
   spawn(file, args, cwd, envPairs, stdio) {
     const { answer, status } = attempt(
       "spawn",
@@ -688,7 +710,7 @@ class Process extends HandleWrap {
         this.occupy(false);
         this[kState].ended = true;
         const [code, signal] = ended ?? [0, 0];
-        this.onexit(code, signalName(signal) ?? "");
+        makeCallback(this, this.onexit, [code, signalName(signal) ?? ""]);
       },
       "waitFor",
       pid,
@@ -704,6 +726,12 @@ class Process extends HandleWrap {
 }
 
 class Signal extends HandleWrap {
+  constructor() {
+    super("SIGNALWRAP");
+  }
+  get kind() {
+    return "SignalWrap";
+  }
   start(signal) {
     const { answer, status } = attempt("watchSignal", signal);
     if (status !== 0) return status;
@@ -719,7 +747,7 @@ class Signal extends HandleWrap {
       (status) => {
         if (status !== 0 || this[kState].fd !== fd) return;
         this.next(signal);
-        this.onsignal(signal);
+        makeCallback(this, this.onsignal, [signal]);
       },
       "nextSignal",
       fd,
@@ -766,9 +794,20 @@ function spawnSync(options) {
   return result;
 }
 
+function finishInside(req, args) {
+  try {
+    callInside(req, req.oncomplete, args);
+  } finally {
+    req.endAsync();
+  }
+}
+
 // a stream that's written in js. js_stream_socket.js puts its own functions on
 // each one: onreadstart, onwrite and so on
 class JSStream extends LibuvStreamWrap {
+  constructor() {
+    super("JSSTREAM");
+  }
   settle() {}
   askForBytes() {}
   release() {}
@@ -785,6 +824,7 @@ class JSStream extends LibuvStreamWrap {
   }
   write(given, bytes) {
     const wrap = given ?? new WriteWrap();
+    wrap.begin(this);
     streamBaseState[kBytesWritten] = bytes.byteLength;
     streamBaseState[kLastWriteWasAsync] = 1;
     this.bytesWritten += bytes.byteLength;
@@ -794,6 +834,7 @@ class JSStream extends LibuvStreamWrap {
     return given ? 0 : wrap;
   }
   shutdown(req) {
+    req.begin(this);
     return this.onshutdown(req);
   }
   readBuffer(bytes) {
@@ -803,10 +844,10 @@ class JSStream extends LibuvStreamWrap {
     this.deliver(0, new ArrayBuffer(0));
   }
   finishWrite(req, status) {
-    req.oncomplete(status, this, undefined);
+    finishInside(req, [status, this, undefined]);
   }
   finishShutdown(req, status) {
-    req.oncomplete(status);
+    finishInside(req, [status, this, undefined]);
   }
 }
 
@@ -845,16 +886,17 @@ internal.addBinding("signal_wrap", () => ({ Signal }));
 internal.addBinding("spawn_sync", () => ({ spawn: spawnSync }));
 
 exports.HandleWrap = HandleWrap;
-exports.AsyncWrap = AsyncWrap;
 exports.attempt = attempt;
 exports.request = request;
 exports.later = later;
 
-class SendWrap extends Request {}
+class SendWrap extends Request {
+  static provider = "UDPSENDWRAP";
+}
 
 class UDP extends HandleWrap {
   constructor() {
-    super();
+    super("UDPWRAP");
     Object.defineProperties(this, {
       fd: { ...hidden(-1), enumerable: true },
       receiving: hidden(false),
@@ -902,12 +944,14 @@ class UDP extends HandleWrap {
     }
     this.queued[0] += data.byteLength;
     this.queued[1]++;
+    req.begin(this);
     request(
       req.frame,
       (status) => {
         this.queued[0] -= data.byteLength;
         this.queued[1]--;
-        req.oncomplete?.(status, data.byteLength);
+        if (req.oncomplete === undefined) req.endAsync();
+        else req.finish(status, data.byteLength);
       },
       "sendTo",
       address,
@@ -939,7 +983,7 @@ class UDP extends HandleWrap {
         this.asked = false;
         if (this[kState].closed || !this.receiving) return;
         if (status !== 0) {
-          this.onerror(status, this, undefined);
+          makeCallback(this, this.onerror, [status, this, undefined]);
           return;
         }
         this.receiveNext();
@@ -951,12 +995,13 @@ class UDP extends HandleWrap {
         ) {
           return;
         }
-        this.onmessage(buffer.byteLength, this, buffer, {
+        const from = {
           address,
           family: address.includes(":") ? "IPv6" : "IPv4",
           port,
           size: buffer.byteLength,
-        });
+        };
+        makeCallback(this, this.onmessage, [buffer.byteLength, this, buffer, from]);
       },
       "receiveFrom",
       this.fd,
@@ -1045,16 +1090,23 @@ const DNS_ORDER_VERBATIM = 0;
 const DNS_ORDER_IPV4_FIRST = 1;
 const DNS_ORDER_IPV6_FIRST = 2;
 
-class GetAddrInfoReqWrap extends Request {}
-class GetNameInfoReqWrap extends Request {}
-class QueryReqWrap extends Request {}
+class GetAddrInfoReqWrap extends Request {
+  static provider = "GETADDRINFOREQWRAP";
+}
+class GetNameInfoReqWrap extends Request {
+  static provider = "GETNAMEINFOREQWRAP";
+}
+class QueryReqWrap extends Request {
+  static provider = "QUERYWRAP";
+}
 
 function getaddrinfo(req, hostname, family, _hints, order) {
+  req.begin();
   request(
     req.frame,
     (status, found) => {
       if (status !== 0) {
-        req.oncomplete(status);
+        req.finish(status);
         return;
       }
       const isV6 = (address) => address.includes(":");
@@ -1062,7 +1114,7 @@ function getaddrinfo(req, hostname, family, _hints, order) {
       const v6 = found.filter(isV6);
       if (order === DNS_ORDER_IPV4_FIRST) found = [...v4, ...v6];
       if (order === DNS_ORDER_IPV6_FIRST) found = [...v6, ...v4];
-      req.oncomplete(null, found);
+      req.finish(null, found);
     },
     "lookup",
     hostname,
@@ -1080,18 +1132,22 @@ function getnameinfo(req, address, port) {
   const service = services.get(port) ?? `${port}`;
   if (address === "127.0.0.1" || address === "::1") {
     requests++;
+    req.begin();
     arrive(req.frame, () => {
       requests--;
-      req.oncomplete(null, "localhost", service);
+      req.finish(null, "localhost", service);
     });
     return 0;
   }
   const found = {
-    frame: req.frame,
-    oncomplete: (error, names) => {
+    begin: () => req.begin(),
+    get frame() {
+      return req.frame;
+    },
+    finish(error, names) {
       const known = error === null ? names[0] : undefined;
-      if (known === undefined) req.oncomplete(errnoOf("EAI_NONAME"));
-      else req.oncomplete(null, known, service);
+      if (known === undefined) req.finish(errnoOf("EAI_NONAME"));
+      else req.finish(null, known, service);
     },
   };
   return new ChannelWrap(-1, 2, 0).getHostByAddr(found, address);
@@ -1112,6 +1168,7 @@ class Query {
     this.fd = -1;
     this.timer = undefined;
     channel.queries.add(this);
+    req.begin();
   }
   finish(error, records) {
     this.stop();
@@ -1164,7 +1221,7 @@ class Query {
       }
     }
     this.error = "ECONNREFUSED";
-    arrive(this.frame, () => this.channel.queries.has(this) && this.next());
+    arrive(this.req.frame, () => this.channel.queries.has(this) && this.next());
   }
   hear(fd, id, atLength) {
     later(
@@ -1231,7 +1288,7 @@ const timers = () => require("node:timers");
 
 class ChannelWrap extends AsyncWrap {
   constructor(timeout, tries, maxTimeout) {
-    super();
+    super("DNSCHANNEL");
     Object.defineProperties(this, {
       servers: hidden(undefined),
       queries: hidden(new Set()),
@@ -1306,8 +1363,8 @@ class ChannelWrap extends AsyncWrap {
       const found = kinds.flatMap((kind) =>
         (records ?? []).filter(({ type }) => type === kind).map(shown),
       );
-      if (error !== undefined || found.length === 0) req.oncomplete(error ?? "ENODATA");
-      else req.oncomplete(null, found);
+      if (error !== undefined || found.length === 0) req.finish(error ?? "ENODATA");
+      else req.finish(null, found);
     });
   }
 }
@@ -1332,12 +1389,12 @@ for (const [kind, show] of Object.entries(shownAs)) {
     return this.look(req, name, wanted, (error, records) => {
       const found = (records ?? []).filter(({ type }) => type === wanted);
       if (error !== undefined || found.length === 0) {
-        req.oncomplete(error ?? "ENODATA");
+        req.finish(error ?? "ENODATA");
         return;
       }
       const shown = found.map(({ data }) => show(data));
       const ttls = found.map(({ ttl }) => ttl);
-      req.oncomplete(null, kind === "Soa" ? shown[0] : shown, ttls);
+      req.finish(null, kind === "Soa" ? shown[0] : shown, ttls);
     });
   };
 }
@@ -1392,7 +1449,7 @@ const dnsErrors = new Map([
 const isTTY = (fd) => native.kindOf(fd) === "TTY";
 class TTY extends LibuvStreamWrap {
   constructor(fd, context) {
-    super();
+    super("TTYWRAP");
     if (isTTY(fd)) {
       this.adopt(fd);
       return;

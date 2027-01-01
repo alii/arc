@@ -4,6 +4,7 @@ import arc/engine.{type Engine}
 import arc/host_hooks
 import arc/zoneinfo
 import gleam/bit_array
+import gleam/bool
 import gleam/erlang/process.{type Subject}
 import gleam/float
 import gleam/option.{type Option, None, Some}
@@ -178,22 +179,46 @@ fn worth_tidying() -> Bool
 @external(erlang, "spark_cli_ffi", "tidied")
 fn tidied(collect: fn() -> a) -> a
 
+// like libuv, all that's there is for one turn of the loop, as otherwise a program
+// whose turns each ask for more than one thing falls behind for good
 fn handle(
   rt: Runtime(Nil),
   running: Running,
   pending: Int,
   message: Message,
 ) -> Runtime(Nil) {
+  let #(rt, pending) = take(rt, pending, message)
+  take_waiting(rt, running, pending, most_at_once - 1)
+}
+
+// and the turn comes even if there's always more
+const most_at_once = 1000
+
+fn take_waiting(
+  rt: Runtime(Nil),
+  running: Running,
+  pending: Int,
+  left: Int,
+) -> Runtime(Nil) {
+  use <- bool.lazy_guard(left == 0, fn() { run_loop(rt, running, pending) })
+  case process.receive(running.inbox, 0) {
+    Ok(message) -> {
+      let #(rt, pending) = take(rt, pending, message)
+      take_waiting(rt, running, pending, left - 1)
+    }
+    Error(Nil) -> run_loop(rt, running, pending)
+  }
+}
+
+fn take(
+  rt: Runtime(Nil),
+  pending: Int,
+  message: Message,
+) -> #(Runtime(Nil), Int) {
   case message {
-    Asked -> run_loop(rt, running, pending + 1)
-    Answered(slip:, result:) -> {
-      let #(_outcome, rt) = spark.answer(rt, slip, result)
-      run_loop(rt, running, pending - 1)
-    }
-    Overheard(slip:, result:) -> {
-      let #(_outcome, rt) = spark.answer(rt, slip, result)
-      run_loop(rt, running, pending)
-    }
+    Asked -> #(rt, pending + 1)
+    Answered(slip:, result:) -> #(spark.answer(rt, slip, result).1, pending - 1)
+    Overheard(slip:, result:) -> #(spark.answer(rt, slip, result).1, pending)
   }
 }
 

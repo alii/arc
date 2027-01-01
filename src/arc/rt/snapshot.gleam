@@ -18,7 +18,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 34
+pub const abi_version = 72
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -159,6 +159,7 @@ fn image(st: Agent) -> Image {
       host_fns: _,
       realms:,
       import_hook: _,
+      promise_hook: _,
       waiters: _,
       tz_zones: _,
       date_formatters: _,
@@ -348,7 +349,8 @@ fn check_jobs(jobs: List(Job)) -> Result(Nil, SnapshotError) {
         ReactionJob(..)
         | ResolveThenableJob(..)
         | types.AdoptJob(..)
-        | types.CleanupJob(..) -> False
+        | types.CleanupJob(..)
+        | types.CallJob(..) -> False
       }
     })
   case has_host_job {

@@ -1,10 +1,9 @@
 "use strict";
 
-const { validateFunction } = require("spark:errors");
+const internal = require("spark:internal");
 
 function queueMicrotask(callback) {
-  validateFunction(callback, "callback");
-  Promise.resolve().then(callback);
+  internal.queueMicrotask(callback);
 }
 
 module.exports = { global: globalThis, queueMicrotask };

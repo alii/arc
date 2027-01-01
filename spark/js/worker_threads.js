@@ -6,7 +6,7 @@
 
 const loop = require("spark:loop");
 const internal = require("spark:internal");
-const { transferable } = internal;
+const { AsyncWrap, makeCallback, transferable } = internal;
 const { clone, movers } = require("spark:structured_clone");
 const { DOMException } = require("spark:domexception");
 const { codes } = internal.load("internal/errors");
@@ -43,14 +43,19 @@ class Queue {
 
 class MessagePort {
   #queue;
-  #refed = true;
+  // false for one being made and one being closed, undefined once that's over
+  #refed = false;
   #started = false;
+  // node gives ports other prototypes than its native side does
+  #wrap = new AsyncWrap();
 
   constructor(key, queue) {
     if (key !== making) throw notConstructed();
     this.#queue = queue;
     queue.port = this;
     open.add(this);
+    this.#wrap.beginAsync("MESSAGEPORT", this);
+    this.#refed = true;
     this[oninit]?.();
   }
 
@@ -116,13 +121,21 @@ class MessagePort {
   }
 
   hasRef() {
-    return this.#queue === undefined ? undefined : this.#refed;
+    return this.#refed;
   }
 
   static #leave(port, queue) {
     port.#queue = undefined;
     open.delete(port);
-    closing.push(port);
+    closing.push(() => {
+      port.#refed = false;
+      try {
+        if (port[onclose]) makeCallback(port.#wrap, () => port[onclose](), []);
+      } finally {
+        port.#refed = undefined;
+        port.#wrap.endAsync();
+      }
+    });
     if (queue.name !== undefined) broadcasts.get(queue.name)?.delete(queue);
   }
 
@@ -168,7 +181,7 @@ class MessagePort {
       if (queue.ended) port.close();
       return false;
     }
-    deliver(port, message.value, message.ports, "message");
+    makeCallback(port.#wrap, deliver, [port, message.value, message.ports, "message"]);
     return true;
   }
 }
@@ -281,7 +294,7 @@ internal.addBinding("messaging", () => ({
 loop.addSource({
   step() {
     if (closing.length > 0) {
-      closing.shift()[onclose]?.();
+      closing.shift()();
       return true;
     }
     for (const port of open) {

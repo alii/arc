@@ -7,7 +7,7 @@ const loop = require("spark:loop");
 const internal = require("spark:internal");
 const { Buffer } = require("node:buffer");
 const { UVException } = internal.load("internal/errors");
-const { errnoOf } = internal;
+const { AsyncWrap, asyncHooks, callInside, errnoOf, makeCallback } = internal;
 const { fs: constants } = internal.internalBinding("constants");
 
 const {
@@ -74,7 +74,8 @@ function later(steps, done) {
       return;
     }
     const [name, ...args] = step.value;
-    native[`${name}Later`](...args).then(
+    internal.whenDone(
+      native[`${name}Later`](...args),
       (answer) => go("next", answer),
       (code) => go("throw", code),
     );
@@ -91,10 +92,7 @@ loop.addSource({
     const next = finished.shift();
     if (next === undefined) return false;
     waiting--;
-    // left as it is if this throws, for the listeners of uncaughtException
-    const prior = native.setContext(next.frame);
-    next.run();
-    native.setContext(prior);
+    next();
     return true;
   },
   wait: () => (finished.length > 0 ? 0 : -1),
@@ -103,15 +101,15 @@ loop.addSource({
 });
 
 function finish(steps, callback) {
-  const frame = native.getContext();
   waiting++;
   later(steps, (error, value) => {
-    finished.push({ frame, run: () => callback(error, value) });
+    finished.push(() => callback(error, value));
   });
 }
 
-class FSReqCallback {
+class FSReqCallback extends AsyncWrap {
   constructor(bigint) {
+    super("FSREQCALLBACK");
     this.bigint = bigint;
   }
 }
@@ -122,6 +120,35 @@ function failure(thrown, syscall, path, dest) {
   if (path !== undefined) context.path = path;
   if (dest !== undefined) context.dest = dest;
   return new UVException(context);
+}
+
+class FSReqPromise extends AsyncWrap {
+  constructor() {
+    super("FSREQPROMISE");
+  }
+}
+class FileHandleCloseReq extends AsyncWrap {
+  constructor() {
+    super("FILEHANDLECLOSEREQ");
+  }
+}
+
+function promised(steps, Request, syscall, path, dest) {
+  const request = asyncHooks.on ? new Request() : undefined;
+  return new Promise((resolve, reject) => {
+    later(steps, (error, value) => {
+      const settle = () => {
+        if (error) reject(failure(error, syscall, path, dest));
+        else resolve(value);
+      };
+      if (request === undefined) {
+        settle();
+        return;
+      }
+      callInside(request, settle, []);
+      request.endAsync();
+    });
+  });
 }
 
 // runs an operation the way the caller asked for: at once, with a request's
@@ -141,17 +168,11 @@ function perform(steps, request, syscall, path, dest, context) {
     }
   }
   if (request === kUsePromises) {
-    return new Promise((resolve, reject) => {
-      later(steps, (error, value) => {
-        if (error) reject(failure(error, syscall, path, dest));
-        else resolve(value);
-      });
-    });
+    return promised(steps, FSReqPromise, syscall, path, dest);
   }
   finish(steps, (error, value) => {
-    if (error) request.oncomplete(failure(error, syscall, path, dest));
-    else if (value === undefined) request.oncomplete(null);
-    else request.oncomplete(null, value);
+    const answer = value === undefined ? [null] : [null, value];
+    internal.completeRequest(request, error ? [failure(error, syscall, path, dest)] : answer);
   });
   return undefined;
 }
@@ -525,13 +546,23 @@ function copyTree(source, destination, force, dereference, errorOnExist, verbati
 }
 
 // a job runs an operation and hands its `ondone` the answers
-class Job {
+class Job extends AsyncWrap {
+  constructor() {
+    super("FSREQCALLBACK");
+  }
   run() {
     finish(this.steps(), (error, answers) => {
-      if (error) this.ondone(failure(error, this.syscall, this.path));
-      else this.ondone(null, ...(answers ?? []));
+      if (error) this.end(failure(error, this.syscall, this.path));
+      else this.end(null, ...(answers ?? []));
     });
     return undefined;
+  }
+  end(...args) {
+    try {
+      makeCallback(this, this.ondone, args);
+    } finally {
+      this.endAsync();
+    }
   }
 }
 
@@ -576,8 +607,9 @@ class WriteFileJob extends Job {
   }
 }
 
-class CpDirJob {
+class CpDirJob extends Job {
   constructor(...args) {
+    super();
     this.args = args;
   }
   run() {
@@ -587,21 +619,19 @@ class CpDirJob {
     } catch (thrown) {
       error = thrown;
     }
-    finish((function* () {})(), () => this.ondone(error));
+    finish((function* () {})(), () => this.end(error));
   }
 }
 
-class OpenFile {
+class FileHandle extends AsyncWrap {
   constructor(fd) {
+    super("FILEHANDLE");
     this.fd = fd;
-  }
-  getAsyncId() {
-    return 0;
   }
   close() {
     const { fd } = this;
     this.fd = -1;
-    return perform(quiet("close", fd), kUsePromises, "close");
+    return promised(quiet("close", fd), FileHandleCloseReq, "close");
   }
   closeSync() {
     const { fd } = this;
@@ -616,12 +646,13 @@ class OpenFile {
 }
 
 function* handle(path, flags, mode) {
-  return new OpenFile(yield* openings(path, flags, mode));
+  return new FileHandle(yield* openings(path, flags, mode));
 }
 
 // watches a path by asking for its stats over and over
-class StatWatcher {
+class StatWatcher extends AsyncWrap {
   constructor(bigint) {
+    super("STATWATCHER");
     this.bigint = bigint;
     this.timer = undefined;
   }
@@ -637,10 +668,10 @@ class StatWatcher {
     const values = (stats) => (Array.isArray(stats) ? stats : new Array(18).fill(0));
     let old = look();
     const tell = (next) => {
-      this.onchange(
+      makeCallback(this, this.onchange, [
         Array.isArray(next) ? 0 : errnoOf(next.code),
         numbers([...values(next), ...values(old)], this.bigint),
-      );
+      ]);
     };
     if (!Array.isArray(old)) {
       finish((function* () {})(), () => {
@@ -665,9 +696,7 @@ class StatWatcher {
   close() {
     if (this.timer !== undefined) require("node:timers").clearInterval(this.timer);
     this.timer = undefined;
-  }
-  getAsyncId() {
-    return 0;
+    this.endAsync();
   }
 }
 
@@ -699,7 +728,7 @@ const binding = {
   ReadFileJob,
   WriteFileJob,
   CpDirJob,
-  FileHandle: OpenFile,
+  FileHandle,
   StatWatcher,
   kUsePromises,
   kFsStatsFieldsNumber: 18,
@@ -936,8 +965,9 @@ const binding = {
 };
 internal.addBinding("fs", () => binding);
 
-class DirectoryHandle {
+class DirHandle extends AsyncWrap {
   constructor(path) {
+    super("DIRHANDLE");
     this.path = path;
     this.entries = undefined;
   }
@@ -960,7 +990,7 @@ class DirectoryHandle {
 function* openDirectory(path) {
   // libuv opens the directory here, so a bad path fails now
   yield ["readdir", located(path)];
-  return new DirectoryHandle(path);
+  return new DirHandle(path);
 }
 
 internal.addBinding("fs_dir", () => ({
