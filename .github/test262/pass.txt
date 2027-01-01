@@ -15412,6 +15412,8 @@ built-ins/RegExp/unicode_restricted_octal_escape.js
 built-ins/RegExp/unicode_restricted_quantifiable_assertion.js
 built-ins/RegExp/unicode_restricted_quantifier_without_atom.js
 built-ins/RegExp/valid-flags-y.js
+built-ins/RegExpStringIteratorPrototype/Symbol.toStringTag.js
+built-ins/RegExpStringIteratorPrototype/ancestry.js
 built-ins/RegExpStringIteratorPrototype/next/custom-regexpexec-call-throws.js
 built-ins/RegExpStringIteratorPrototype/next/custom-regexpexec-get-throws.js
 built-ins/RegExpStringIteratorPrototype/next/custom-regexpexec-match-get-0-throws.js
@@ -15419,9 +15421,12 @@ built-ins/RegExpStringIteratorPrototype/next/custom-regexpexec-match-get-0-tostr
 built-ins/RegExpStringIteratorPrototype/next/custom-regexpexec-match-get-0-tostring.js
 built-ins/RegExpStringIteratorPrototype/next/custom-regexpexec-not-callable.js
 built-ins/RegExpStringIteratorPrototype/next/custom-regexpexec.js
+built-ins/RegExpStringIteratorPrototype/next/length.js
+built-ins/RegExpStringIteratorPrototype/next/name.js
 built-ins/RegExpStringIteratorPrototype/next/next-iteration-global.js
 built-ins/RegExpStringIteratorPrototype/next/next-iteration.js
 built-ins/RegExpStringIteratorPrototype/next/next-missing-internal-slots.js
+built-ins/RegExpStringIteratorPrototype/next/prop-desc.js
 built-ins/RegExpStringIteratorPrototype/next/regexp-tolength-lastindex-throws.js
 built-ins/RegExpStringIteratorPrototype/next/this-is-not-object-throws.js
 built-ins/Set/bigint-number-same-value.js
@@ -52568,6 +52573,7 @@ staging/sm/String/match-forward-lookahead.js
 staging/sm/String/match-throws-nonwritable-lastIndex-global.js
 staging/sm/String/match-updates-global-lastIndex.js
 staging/sm/String/match.js
+staging/sm/String/matchAll.js
 staging/sm/String/normalize-form-non-atom.js
 staging/sm/String/normalize-generic.js
 staging/sm/String/normalize-parameter.js
