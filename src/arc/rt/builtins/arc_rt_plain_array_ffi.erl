@@ -61,8 +61,8 @@ method(array_prototype_concat, St, _, Items, Proto, Args) ->
             case not_spread(Cells, Proto) andalso given(Args, Proto, Cells) of
                 More when is_list(More) ->
                     case with_after(St1, Proto, Items, ?ITEM_COUNT(Items), More, length(More)) of
-                        miss -> miss;
-                        Whole -> made(St1, Whole, Proto)
+                        Whole when is_tuple(Whole) -> made(St1, Whole, Proto);
+                        _ -> miss
                     end;
                 _ -> miss
             end
@@ -103,35 +103,28 @@ method(array_prototype_shift, St, This, Items, Proto, _) ->
 method(array_prototype_unshift, St, This, Items, Proto, [_ | _] = Args) ->
     unshift(St, This, ?ITEM_COUNT(Items), 0, Items, Proto, Args);
 method(array_prototype_splice, St, This, Items, Proto, [_ | _] = Args)
-  when element(1, Items) =/= ?VEC_TAG ->
+  when Items =:= {}; element(1, Items) =/= ?VEC_TAG ->
     Len = tuple_size(Items),
     {At, Count, New} = case Args of
         [A] -> {place(A, Len, 0), Len, []};
         [A, C | More] -> {place(A, Len, 0), C, More}
     end,
-    case ?IS_INT(At) andalso ?IS_INT(Count) andalso values(Items) of
-        Values when is_list(Values) ->
-            case species(St, Proto) of
-                no -> miss;
-                St1 -> splice(St1, This, Items, Values, Proto, Len, At, max(0, min(Count, Len - At)),
-                              New)
-            end;
+    case ?IS_INT(At) andalso ?IS_INT(Count) andalso ?TREE:is_whole(Items)
+         andalso species(St, Proto) of
+        St1 when is_tuple(St1) ->
+            splice(St1, This, Items, Proto, Len, At, max(0, min(Count, Len - At)), New);
         _ -> miss
     end;
 method(_, _, _, _, _, _) -> miss.
 
-splice(St, This, Items, _, Proto, _, At, 1, []) ->
-    made(kept(St, This, erlang:delete_element(At + 1, Items), Proto), {element(At + 1, Items)},
-         Proto);
-splice(St, This, _, Values, Proto, Len, At, Count, New) ->
-    case arc_rt_array_ffi:chain_free(St, element(?AGENT_CELLS, St), Proto, Len, length(New)) of
+splice(St, This, Items, Proto, Len, At, Count, New) ->
+    Adds = length(New),
+    case Adds =< Count
+         orelse arc_rt_array_ffi:chain_free(St, element(?AGENT_CELLS, St), Proto, Len, Adds) of
         false -> miss;
         Free ->
-            {Before, Rest} = lists:split(At, Values),
-            {Gone, After} = lists:split(Count, Rest),
-            Items1 = ?TREE:from_list(Before ++ New ++ After),
-            made(kept(arc_rt_obj_ffi:remembering(Free, St), This, Items1, Proto),
-                 ?TREE:from_list(Gone), Proto)
+            {Items1, Gone} = spliced(Items, At, Count, New),
+            made(kept(arc_rt_obj_ffi:remembering(Free, St), This, Items1, Proto), Gone, Proto)
     end.
 
 %% of an array that has more length than items, or begins after some empty slots
@@ -197,8 +190,8 @@ unshift(St, Id, Len, Off, Slots, Proto, Args) when ?IS_HANDLE(Id) ->
             {done, Len1, ?GROWN(St1, Len, Len1)}
     end.
 
-moves_freely(_, Len, 0, Slots, _) when element(1, Slots) =/= ?VEC_TAG, Len =:= tuple_size(Slots) ->
-    not lists:member(?ELEMS_HOLE, tuple_to_list(Slots));
+moves_freely(_, Len, 0, Slots, _) when tuple_size(Slots) =:= Len, element(1, Slots) =/= ?VEC_TAG ->
+    ?TREE:is_whole(Slots);
 moves_freely(St, Len, Off, Slots, Proto) ->
     ?TREE:size(Slots) =:= Off + Len andalso no_index_above(St, Proto, Len).
 
@@ -227,16 +220,32 @@ place(_, _, _) -> miss.
 part(_, _, _, _, From, To) when From >= To -> {};
 part(St, Proto, {?VEC_TAG, _, _, _, _, _} = Items, Len, 0, To) when To > ?MANY_ITEMS ->
     no_index_above(St, Proto, Len) andalso ?TREE:resize(Items, To);
-part(_, _, Items, Len, From, To) ->
+part(_, _, Items, Len, 0, Len) -> ?TREE:is_whole(Items) andalso Items;
+part(_, _, Items, Len, From, To)
+  when To - From =:= Len - 1, element(1, Items) =/= ?VEC_TAG ->
+    ?TREE:is_whole(Items)
+        andalso erlang:delete_element(case From of 0 -> Len; 1 -> 1 end, Items);
+part(_, _, Items, _, From, To) ->
     case ?TREE:range_list(Items, From, To - From) of
-        {?SOME, _} when From =:= 0, To =:= Len -> Items;
         {?SOME, Values} -> ?TREE:from_list(Values);
         ?NONE -> false
     end.
 
+%% with New in place of the Count items from At on, and those
+spliced(Items, At, 1, []) ->
+    {erlang:delete_element(At + 1, Items), {element(At + 1, Items)}};
+spliced(Items, At, 1, [V]) ->
+    {setelement(At + 1, Items, V), {element(At + 1, Items)}};
+spliced(Items, At, 0, [V]) -> {?TREE:inserted(At, V, Items), {}};
+spliced(Items, At, Count, New) ->
+    {Before, Rest} = lists:split(At, tuple_to_list(Items)),
+    {Gone, After} = lists:split(Count, Rest),
+    {?TREE:from_list(Before ++ New ++ After), list_to_tuple(Gone)}.
+
 %% of items that have no holes
 few(_, _, From, To) when From >= To -> {};
 few(Items, Len, 0, Len) -> Items;
+few(Items, Len, 1, Len) when element(1, Items) =/= ?VEC_TAG -> erlang:delete_element(1, Items);
 few(Items, _, From, To) ->
     {?SOME, Values} = ?TREE:range_list(Items, From, To - From),
     ?TREE:from_list(Values).
@@ -248,10 +257,7 @@ with_after(St, Proto, {?VEC_TAG, _, _, _, _, _} = Items, Len, More, Count)
         false -> miss
     end;
 with_after(_, _, Items, Len, More, Count) when Len + Count =< ?MAX_DENSE_INDEX ->
-    case values(Items) of
-        miss -> miss;
-        Values -> ?TREE:from_list(Values ++ More)
-    end;
+    ?TREE:is_whole(Items) andalso ?TREE:joined(Items, More);
 with_after(_, _, _, _, _, _) -> miss.
 
 %% every value that concat's arguments stand for

@@ -6,7 +6,7 @@
 -compile({inline, [in_map/2, in_node/2]}).
 -export([new/0, from_list/1, from_map/2, trie_from_list/1, filled/2, filled_in_parts/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
          reset/2, holds/2, sparse_fold/3, to_list/1, settled/1, is_whole/1, dense_list/2, append_list/2, joined/2,
-         range_list/3, drop_first/3, moved/2, prepend/3, splice/5]).
+         range_list/3, drop_first/3, moved/2, inserted/3, prepend/3, splice/5]).
 
 %% how many empty slots to leave in front of N values, for the next to go in
 -define(ROOM_BEFORE(N), (((N) bsr 7) + 1) bsl ?LEVEL_BITS).
@@ -272,7 +272,7 @@ resize({?VEC_TAG, Size, S, N, HotIx, Hot}, NewSize) when NewSize > 0 ->
              clear_from(leaf(Last, S1, N2), (Last band ?MASK) + 1)}
     end;
 resize(T, NewSize) when NewSize >= tuple_size(T) -> T;
-resize(T, NewSize) when NewSize =:= tuple_size(T) - 1, NewSize >= 0 ->
+resize(T, NewSize) when NewSize >= 0, NewSize =:= tuple_size(T) - 1 ->
     erlang:delete_element(NewSize + 1, T);
 resize(T, NewSize) when NewSize >= 0 ->
     list_to_tuple(lists:sublist(tuple_to_list(T), NewSize)).
@@ -403,6 +403,10 @@ between(N, S, Lo, Hi, Ix, Acc) ->
                    min(Hi - Base, (1 bsl S) - 1), Acc),
     between(N, S, Lo, Hi, Ix - 1, Acc1).
 
+slots(T, Lo, I, Acc) when I - Lo >= 7 ->
+    slots(T, Lo, I - 8,
+          [element(I - 6, T), element(I - 5, T), element(I - 4, T), element(I - 3, T),
+           element(I - 2, T), element(I - 1, T), element(I, T), element(I + 1, T) | Acc]);
 slots(_, Lo, I, Acc) when I < Lo -> Acc;
 slots(T, Lo, I, Acc) -> slots(T, Lo, I - 1, [element(I + 1, T) | Acc]).
 
@@ -459,7 +463,13 @@ are_set([{V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16}
 are_set([Leaf | _], Size) when Size > 0, Size < ?FANOUT, is_tuple(Leaf) -> is_set(Leaf, Size);
 are_set(_, Size) -> Size =< 0.
 
-is_set(T, I) when I > 8, I =:= tuple_size(T) -> not lists:member(?HOLE, tuple_to_list(T));
+is_set(T, I)
+  when I >= 8,
+       element(I, T) =/= ?HOLE, element(I - 1, T) =/= ?HOLE,
+       element(I - 2, T) =/= ?HOLE, element(I - 3, T) =/= ?HOLE,
+       element(I - 4, T) =/= ?HOLE, element(I - 5, T) =/= ?HOLE,
+       element(I - 6, T) =/= ?HOLE, element(I - 7, T) =/= ?HOLE ->
+    is_set(T, I - 8);
 is_set(_, 0) -> true;
 is_set(T, I) -> element(I, T) =/= ?HOLE andalso is_set(T, I - 1).
 
@@ -502,7 +512,14 @@ drop(_, []) -> [];
 drop(0, L) -> L;
 drop(N, [_ | L]) -> drop(N - 1, L).
 
+%% a bare tuple with V before the slot I
+inserted(I, V, T) when tuple_size(T) < ?FLAT_MAX -> erlang:insert_element(I + 1, T, V);
+inserted(I, V, T) ->
+    {_, A} = splice(0, T, I, 0, [V]),
+    A.
+
 %% with the values of L before the first
+prepend(0, T, [V]) when element(1, T) =/= ?VEC_TAG -> {0, inserted(0, V, T)};
 prepend(Off, A, L) ->
     case Off - length(L) of
         Off1 when Off1 >= 0 -> {Off1, set_all(L, Off1, A)};

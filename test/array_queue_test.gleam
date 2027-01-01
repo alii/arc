@@ -126,3 +126,36 @@ pub fn a_long_shifted_array_is_read_and_written_in_place_test() {
     )
     == "'8998,,,false'"
 }
+
+// one element more or less is done without a list of all the others
+pub fn one_element_more_or_less_test() {
+  assert run(
+      "
+  const upTo = n => Array.from({ length: n }, (_, i) => i), wrong = [];
+  const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]) && Object.keys(a).length === b.length;
+  for (const n of [0, 1, 2, 9, 62, 63, 64, 65, 66, 130]) {
+    const check = (name, got, ...want) => { if (!got.every((g, i) => Array.isArray(g) ? same(g, want[i]) : g === want[i])) wrong.push(name + n); };
+    const all = upTo(n), but = i => all.filter(x => x !== i), last = n - 1;
+    let a = upTo(n); check('pop', [a.pop(), a], n ? last : undefined, but(last));
+    a = upTo(n); a.length = n ? n - 1 : 0; check('length', [a], but(last));
+    a = upTo(n); check('push', [a.push('x'), a.push('y', 'z'), a], n + 1, n + 3, [...all, 'x', 'y', 'z']);
+    a = upTo(n); a.push(...upTo(40)); check('push many', [a], [...all, ...upTo(40)]);
+    a = upTo(n); check('unshift', [a.unshift('x'), a], n + 1, ['x', ...all]);
+    a = upTo(n); check('concat', [a.concat('x'), a.concat(), a.concat(a), [].concat(a), a], [...all, 'x'], all, [...all, ...all], all, all);
+    a = upTo(n); check('slice', [a.slice(1), a.slice(0, -1), a.slice(), a], but(0), but(last), all, all);
+    const [first, ...others] = a; check('rest', [others], but(0));
+    (function () { const args = Array.prototype.slice.call(arguments, 1); args.push('x'); check('arguments', [args], [...but(0), 'x']); })(...a);
+    for (const at of new Set([0, 1, 7, 8, n >> 1, n - 1, n, n + 1].filter(x => x >= 0))) {
+      const before = all.slice(0, at), i = Math.min(at, n);
+      a = upTo(n); check('less' + at + ':', [a.splice(at, 1), a], all.filter(x => x === at), but(at));
+      a = upTo(n); check('other' + at + ':', [a.splice(at, 1, 'x'), a], all.filter(x => x === at), [...before, 'x', ...all.filter(x => x > at)]);
+      a = upTo(n); check('more' + at + ':', [a.splice(at, 0, 'x'), a], [], [...before, 'x', ...all.filter(x => x >= at)]);
+      a = upTo(n); check('many' + at + ':', [a.splice(at, 3, 'x', 'y'), a], all.filter(x => x >= at && x < at + 3), [...before, 'x', 'y', ...all.filter(x => x >= at + 3)]);
+    }
+    const hole = upTo(n); if (n > 1) { delete hole[1]; hole.pop(); hole.splice(0, 1); if (n > 2 && 0 in hole || hole.length !== n - 2) wrong.push('hole' + n); }
+  }
+  wrong.join()
+  ",
+    )
+    == "''"
+}

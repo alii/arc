@@ -42,3 +42,50 @@ pub fn includes_and_index_of_agree_with_a_plain_loop_test() {
     )
     == "'false,2,false,true,true,2'"
 }
+
+// the slots are compared some at a time
+pub fn every_slot_is_looked_at_test() {
+  assert run(
+      "
+  var obj = {}, long = 'long '.repeat(20), wrong = [], looked = 0;
+  for (var [other, search] of [[1, 2], [1, 2.5], ['a', 1], [1, 'a'], ['a', 'b'], [{}, obj], [1, obj],
+      [288230376151711744, obj], [obj, 288230376151711744], [1.5, -0], [null, undefined], [5n, 5], [5, 5n], [long + 1, 'long '.repeat(20)]]) {
+    for (var n of [1, 7, 8, 9, 16, 17, 63, 64, 65, 80, 81, 200]) {
+      var none = Array(n).fill(other);
+      if (none.indexOf(search) !== -1 || none.includes(search)) wrong.push('found ' + String(search));
+      for (var at = 0; at < n; at += n > 70 ? 3 : 1) {
+        var a = none.slice(); a[at] = search; looked++;
+        var hole = a.slice(); delete hole[at >> 1];
+        if (a.indexOf(search) !== at || !a.includes(search) || a.indexOf(search, at) !== at || !a.includes(search, at)
+          || a.indexOf(search, at + 1) !== -1 || a.includes(search, at + 1) || a.indexOf(search, at - n) !== at
+          || hole.indexOf(search) !== (at ? at : -1) || !hole.includes(undefined))
+          wrong.push([String(other), String(search), n, at].join(' '));
+      }
+    }
+  }
+  [looked, wrong.slice(0, 5).join(), [0].indexOf(-0), [-0].indexOf(0), [NaN].indexOf(NaN), [1, NaN].includes(NaN), [1, 2].indexOf(1, Infinity), [1, 2].indexOf(1, -Infinity), [].indexOf(1, 5)].join(' ')
+  ",
+    )
+    == "'5194  0 0 -1 true -1 0 -1'"
+}
+
+pub fn the_largest_and_smallest_of_a_list_test() {
+  assert run(
+      "
+  var wrong = [];
+  for (var n of [1, 2, 3, 4, 5, 8, 9, 30]) for (var at = 0; at < n; at++) for (var v of [7, -7, 0, -0, 1.5, 3, NaN, Infinity, -Infinity, '9', 2 ** 60]) for (var rest of [0, -0, 3, 2.5]) {
+    var a = Array(n).fill(rest), most = -Infinity, least = Infinity; a[at] = v;
+    for (var x of a.map(Number)) {
+      if (x !== x || most !== most) most = least = NaN;
+      else {
+        if (x > most || x === 0 && most === 0 && Object.is(most, -0)) most = x;
+        if (x < least || x === 0 && least === 0 && Object.is(x, -0)) least = x;
+      }
+    }
+    if (!Object.is(Math.max(...a), most) || !Object.is(Math.min(...a), least)) wrong.push([n, at, v, rest]);
+  }
+  wrong.join(' ') + Math.max(...[1, 2, 3, 4, 5, 6].map(x => ({ valueOf: () => x })))
+  ",
+    )
+    == "'6'"
+}

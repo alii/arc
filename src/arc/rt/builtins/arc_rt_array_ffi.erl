@@ -1,7 +1,7 @@
 %% array kernels. an export may return miss
 -module(arc_rt_array_ffi).
--export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, push_one/4, pop/2, join/3, join_long/4,
-         scan_whole_array/4, chain_free/5, chain_index_range_plain/4]).
+-export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, push_one/4, pop/2, join/3,
+         join_long/4, scan_plain_array/4, chain_free/5, chain_index_range_plain/4]).
 
 -include("../arc_rt_layout.hrl").
 -compile({inline, [elem_at/2]}).
@@ -86,17 +86,23 @@ probe_sparse(_, Idx, End) when Idx >= End -> false;
 probe_sparse(M, Idx, End) ->
     is_map_key(Idx, M) orelse probe_sparse(M, Idx + 1, End).
 
-%% a whole array with no properties of its own; a hole means take the long way
-scan_whole_array(St, Id, Search, Eq) when ?IS_HANDLE(Id) ->
+%% a whole array with no properties of its own, or what comes from a slot on; a hole
+%% means take the long way
+scan_plain_array(St, Id, [Search], Eq) -> scan_from(St, Id, Search, 0, Eq);
+scan_plain_array(St, Id, [Search, From], Eq) when ?IS_INT(From), From >= 0 ->
+    scan_from(St, Id, Search, From, Eq);
+scan_plain_array(_, _, _, _) -> {hole_at, 0}.
+
+scan_from(St, Id, Search, From, Eq) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, _} ->
-            scan_forward({?ELEMS_DENSE, Items}, Search, 0, ?ITEM_COUNT(Items), Eq);
+            scan_forward({?ELEMS_DENSE, Items}, Search, From, ?ITEM_COUNT(Items), Eq);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, Els, _}
           when map_size(Props) =:= 0 ->
-            scan_forward(Els, Search, 0, Length, Eq);
+            scan_forward(Els, Search, From, Length, Eq);
         _ -> {hole_at, 0}
     end;
-scan_whole_array(_, _, _, _) -> {hole_at, 0}.
+scan_from(_, _, _, _, _) -> {hole_at, 0}.
 
 %% how Search compares is settled once: a number by ==, nan by the mode,
 %% anything else by =:=, save long text
@@ -105,45 +111,75 @@ scan_forward(Els, js_nan, Idx, End, strict) ->
 scan_forward(Els, {?STR_TAG, Text, _, _} = Search, Idx, End, _) when not ?IS_ONE_TERM(Search) ->
     forward_text(Els, Text, Idx, End);
 scan_forward({?ELEMS_DENSE, Slots}, Search, Idx, End, _) ->
-    forward(Slots, Search, Idx, End);
+    forward(compared(Search), Slots, Search, Idx, End);
 scan_forward({?ELEMS_SHIFTED, Off, Slots}, Search, Idx, End, _) ->
-    case forward(Slots, Search, Off + Idx, Off + End) of
+    case forward(compared(Search), Slots, Search, Off + Idx, Off + End) of
         {Found, At} -> {Found, At - Off};
         absent -> absent
     end;
 scan_forward(Els, Search, Idx, End, _) ->
     forward_each(Els, Search, Idx, End).
 
+%% no object is equal to a number as small as Search
+compared(Search) when ?IS_NEAR(Search) -> number;
+compared(_) -> exact.
+
 %% goes over a run of slots at a time, and over each slot only where one of them
 %% ends the search
-forward(Slots, Search, Idx, End) when Idx < End ->
+forward(_, _, _, Idx, End) when Idx >= End -> absent;
+forward(How, Slots, Search, Idx, End) ->
     case arc_tree_array_ffi:run_at(Idx, Slots) of
         none -> {hole_at, Idx};
         {Idx, Run} when End - Idx >= ?RUN, tuple_size(Run) =:= ?RUN ->
             case ends_search(Run, Search) of
-                false -> forward(Slots, Search, Idx + ?RUN, End);
-                true -> in_run(tuple_to_list(Run), Search, Idx, End)
+                false -> forward(How, Slots, Search, Idx + ?RUN, End);
+                true -> in_run(How, Slots, Search, Idx, End, Idx, Run)
             end;
-        {Start, Run} ->
-            Next = Start + tuple_size(Run),
-            case in_run(lists:nthtail(Idx - Start, tuple_to_list(Run)), Search, Idx,
-                        min(Next, End)) of
-                absent -> forward(Slots, Search, Next, End);
-                Found -> Found
-            end
-    end;
-forward(_, _, _, _) -> absent.
+        {From, Run} -> in_run(How, Slots, Search, Idx, End, From, Run)
+    end.
+
+in_run(How, Slots, Search, Idx, End, From, Run) ->
+    Stop = min(End - From, tuple_size(Run)),
+    Found = case How of
+        exact -> exact_in(Run, Search, Idx - From, Stop);
+        number -> number_in(Run, Search, Idx - From, Stop)
+    end,
+    if
+        Found =:= Stop -> forward(How, Slots, Search, From + Stop, End);
+        element(Found + 1, Run) =:= ?ELEMS_HOLE -> {hole_at, From + Found};
+        true -> {match, From + Found}
+    end.
 
 ends_search({A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P}, S) when ?IS_NEAR(S) ->
     ?ANY_ENDS(==, S);
 ends_search({A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P}, S) ->
     ?ANY_ENDS(=:=, S).
 
-in_run(_, _, Idx, End) when Idx >= End -> absent;
-in_run([?ELEMS_HOLE | _], _, Idx, _) -> {hole_at, Idx};
-in_run([V | _], Search, Idx, _) when V =:= Search -> {match, Idx};
-in_run([V | _], Search, Idx, _) when V == Search, ?IS_NEAR(Search) -> {match, Idx};
-in_run([_ | Vs], Search, Idx, End) -> in_run(Vs, Search, Idx + 1, End).
+%% both give the first slot before Stop that is Search or a hole, or else Stop
+-define(NOT_EXACT(K), element(K, Run) =/= Search, element(K, Run) =/= ?ELEMS_HOLE).
+-define(NOT_NUMBER(K), element(K, Run) /= Search, element(K, Run) =/= ?ELEMS_HOLE).
+
+exact_in(Run, Search, I, Stop)
+  when Stop - I >= 8,
+       ?NOT_EXACT(I + 1), ?NOT_EXACT(I + 2), ?NOT_EXACT(I + 3), ?NOT_EXACT(I + 4),
+       ?NOT_EXACT(I + 5), ?NOT_EXACT(I + 6), ?NOT_EXACT(I + 7), ?NOT_EXACT(I + 8) ->
+    exact_in(Run, Search, I + 8, Stop);
+exact_in(Run, Search, I, Stop) -> exact_from(Run, Search, I, Stop).
+
+exact_from(Run, Search, I, Stop) when I < Stop, ?NOT_EXACT(I + 1) ->
+    exact_from(Run, Search, I + 1, Stop);
+exact_from(_, _, I, _) -> I.
+
+number_in(Run, Search, I, Stop)
+  when Stop - I >= 8,
+       ?NOT_NUMBER(I + 1), ?NOT_NUMBER(I + 2), ?NOT_NUMBER(I + 3), ?NOT_NUMBER(I + 4),
+       ?NOT_NUMBER(I + 5), ?NOT_NUMBER(I + 6), ?NOT_NUMBER(I + 7), ?NOT_NUMBER(I + 8) ->
+    number_in(Run, Search, I + 8, Stop);
+number_in(Run, Search, I, Stop) -> number_from(Run, Search, I, Stop).
+
+number_from(Run, Search, I, Stop) when I < Stop, ?NOT_NUMBER(I + 1) ->
+    number_from(Run, Search, I + 1, Stop);
+number_from(_, _, I, _) -> I.
 
 forward_each(_, _, Idx, End) when Idx >= End -> absent;
 forward_each(Els, Search, Idx, End) ->
@@ -195,7 +231,12 @@ push(St, Id, Args) when ?IS_HANDLE(Id) ->
                  andalso chain_free(St, Cells, Proto, Len, N) of
                 false -> push_miss;
                 Free ->
-                    Cell = {?SARRAY_TAG, set_each(Args, Len, Items), Proto},
+                    Items1 = case Args of
+                        [V] -> arc_tree_array_ffi:set(Len, V, Items);
+                        _ when N =< 3 -> set_each(Args, Len, Items);
+                        _ -> arc_tree_array_ffi:joined(Items, Args)
+                    end,
+                    Cell = {?SARRAY_TAG, Items1, Proto},
                     St1 = setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
                                      arc_rt_arena_ffi:set(Id, Cell, Cells)),
                     {pushed, NewLen, ?GROWN(St1, Len, NewLen)}
@@ -254,7 +295,7 @@ append({?ELEMS_DENSE, A}, Len, Args) ->
     case arc_tree_array_ffi:size(A) of
         %% so many more that making it anew is less work
         Len when length(Args) > ?MANY, length(Args) >= 4 * Len ->
-            {?ELEMS_DENSE, arc_tree_array_ffi:from_list(arc_tree_array_ffi:to_list(A) ++ Args)};
+            {?ELEMS_DENSE, arc_tree_array_ffi:joined(A, Args)};
         Size when Size =< Len, Len - Size =< ?MAX_GAP ->
             {?ELEMS_DENSE, set_each(Args, Len, A)};
         _ -> miss

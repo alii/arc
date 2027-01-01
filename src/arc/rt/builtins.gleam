@@ -545,10 +545,10 @@ pub fn plain_answer(
     WeakN(types.WeakMapHas), [key] -> weak.plain_map_has(st, this, key)
     MapN(types.MapGetSize), [] -> b_map.plain_size(st, this)
     SetN(types.SetGetSize), [] -> b_set.plain_size(st, this)
-    ArrayN(types.ArrayPrototypeIncludes), [search] ->
-      b_array.plain_includes(st, this, search)
-    ArrayN(types.ArrayPrototypeIndexOf), [search] ->
-      b_array.plain_index_of(st, this, search)
+    ArrayN(types.ArrayPrototypeIncludes), _ ->
+      b_array.plain_includes(st, this, args)
+    ArrayN(types.ArrayPrototypeIndexOf), _ ->
+      b_array.plain_index_of(st, this, args)
     TypedArrayN(types.TypedArrayGetLength), [] ->
       typed_array.plain_length(st, this)
     DateN(n), _ -> b_date.plain_answer(st, n, this)
