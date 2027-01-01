@@ -1,4 +1,4 @@
-import arc/bytecode/key.{Named, Private}
+import arc/bytecode/key.{Index, Named, Private}
 import arc/bytecode/names
 import gleam/list
 
@@ -32,6 +32,32 @@ pub fn numbers_fit_in_59_bits_test() {
     fn(s) {
       let assert Private(id:, ..) = key.private(s)
       assert id >= 0 && id < 576_460_752_303_423_488
+    },
+  )
+}
+
+pub fn digits_alone_make_an_index_test() {
+  list.each(
+    [
+      #("0", 0),
+      #("7", 7),
+      #("10", 10),
+      #("9999999", 9_999_999),
+      #("10000000", 10_000_000),
+      #("4294967294", 4_294_967_294),
+    ],
+    fn(pair) {
+      assert key.canonical(pair.0) == Index(pair.1)
+    },
+  )
+  list.each(
+    [
+      "", "00", "01", "0123456789", "4294967295", "9999999999", "42949672940",
+      "-0", "-1", "1.5", "1a", "0x1", "12345678a", "1 ", " 1", "1\u{0}", "é",
+      "1é", "a1", ":", "/", "NaN",
+    ],
+    fn(text) {
+      assert key.canonical(text) == key.named(text)
     },
   )
 }

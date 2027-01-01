@@ -1,11 +1,40 @@
 %% works out the 58-bit number a property name is filed under from its bytes
 -module(arc_bytecode_key_ffi).
--export([hash/1, named/1, private/1]).
+-export([hash/1, named/1, private/1, canonical/1]).
+
+%% the number of a text of up to seven bytes, N being all of them
+-define(WHOLE(N, Bits), ((((1 bsl (Bits)) bor (N)) bsl 1) bor 1)).
 
 %% these build the same keys as key.named and key.private
 named(Bin) -> {named, hash(Bin) * 2, Bin}.
 
 private(Bin) -> {private, hash(Bin) * 2 + 1, Bin}.
+
+%% key.max_array_index
+-define(MAX_ARRAY_INDEX, 4294967294).
+
+%% the key a text is: an index when it is digits alone, without a 0 in front of more
+%% and no greater than an index goes, which takes ten digits at most
+canonical(Bin) when byte_size(Bin) =< 7 ->
+    Bits = bit_size(Bin),
+    <<N:Bits>> = Bin,
+    case N bsr (Bits - 8) of
+        C when C >= $0, C =< $9 -> index_or_name(Bin);
+        _ -> {named, ?WHOLE(N, Bits) * 2, Bin}
+    end;
+canonical(Bin) when byte_size(Bin) =< 10 -> index_or_name(Bin);
+canonical(Bin) -> named(Bin).
+
+index_or_name(<<$0, _, _/binary>> = Bin) -> named(Bin);
+index_or_name(Bin) ->
+    case digits(Bin, 0) of
+        N when is_integer(N), N =< ?MAX_ARRAY_INDEX -> {index, N};
+        _ -> named(Bin)
+    end.
+
+digits(<<C, Rest/binary>>, N) when C >= $0, C =< $9 -> digits(Rest, N * 10 + C - $0);
+digits(<<>>, N) -> N;
+digits(_, _) -> none.
 
 -define(MASK, 16#1FFFFFFF).
 %% four bytes from @ up, which takes in a-z, A-Z and _
@@ -22,7 +51,7 @@ private(Bin) -> {private, hash(Bin) * 2 + 1, Bin}.
 hash(Bin) when byte_size(Bin) =< 7 ->
     Bits = bit_size(Bin),
     <<N:Bits>> = Bin,
-    (((1 bsl Bits) bor N) bsl 1) bor 1;
+    ?WHOLE(N, Bits);
 hash(<<A:32, B:32>>) when ?LETTERS(A), ?LETTERS(B) ->
     (((1 bsl 49) bor (packed(A) bsl 24) bor packed(B)) bsl 1) bor 1;
 hash(<<A:32, B:32, C>>) when ?LETTERS(A), ?LETTERS(B), C band 16#C0 =:= 16#40 ->

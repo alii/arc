@@ -119,7 +119,7 @@ property_key_of(N)
   when is_integer(N), N >= 0, N =< ?MAX_ARRAY_INDEX ->
     {?STRINGKEY_TAG, {?KEY_INDEX, N}};
 property_key_of(B) when is_binary(B) ->
-    {?STRINGKEY_TAG, canonical_key_bin(B)};
+    {?STRINGKEY_TAG, arc_bytecode_key_ffi:canonical(B)};
 property_key_of({?STR_TAG, B, _, _}) ->
     {?STRINGKEY_TAG, arc_bytecode_key_ffi:named(B)};
 property_key_of({js_sym, S}) ->
@@ -127,20 +127,8 @@ property_key_of({js_sym, S}) ->
 property_key_of(N) when is_integer(N) ->
     {?STRINGKEY_TAG, arc_bytecode_key_ffi:named(integer_to_binary(N))};
 property_key_of(N) when is_float(N) ->
-    {?STRINGKEY_TAG, canonical_key_bin(js_format_float(N))};
+    {?STRINGKEY_TAG, arc_bytecode_key_ffi:canonical(js_format_float(N))};
 property_key_of(_) -> miss.
-
-canonical_key_bin(<<C, _/binary>> = B) when C >= $0, C =< $9 ->
-    try binary_to_integer(B) of
-        N when N >= 0, N =< ?MAX_ARRAY_INDEX ->
-            case integer_to_binary(N) =:= B of
-                true -> {?KEY_INDEX, N};
-                false -> arc_bytecode_key_ffi:named(B)
-            end;
-        _ -> arc_bytecode_key_ffi:named(B)
-    catch _:_ -> arc_bytecode_key_ffi:named(B)
-    end;
-canonical_key_bin(B) -> arc_bytecode_key_ffi:named(B).
 
 %% not a jsval, classify has no clause for it
 mk_hole() -> ?ELEMS_HOLE.
