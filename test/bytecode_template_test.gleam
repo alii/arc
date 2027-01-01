@@ -94,6 +94,13 @@ pub fn constants_never_hold_heap_references_test() {
   })
 }
 
+// the runtime shares equal constants, which 0 and -0 are not
+pub fn sharing_keeps_numbers_as_they_are_test() {
+  let template =
+    compile("var xs = [0.5, -0, 0.5, 0, 1e21, -0, -0.5]; f(-0, 0, x * 0.5)")
+  assert bytecode.shared(template) == template
+}
+
 fn all_template_sites(t: FuncTemplate) -> List(Int) {
   let own =
     tuple_array.to_list(t.bytecode)
