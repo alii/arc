@@ -8,6 +8,8 @@
 -define(TREE, arc_tree_array_ffi).
 %% more than this many are shared or added to, where fewer are copied
 -define(MANY_ITEMS, 256).
+%% the method itself joins a longer array piece by piece
+-define(JOIN_AT_ONCE, 1024).
 
 %% {done, value, agent}, or miss, which leaves the call to the method itself
 call(array_is_array, St, _, [V | _]) -> is_array(St, V);
@@ -60,7 +62,7 @@ method(array_prototype_join, St, _, Items, _, Args) ->
         [S | _] when S =/= undefined -> S;
         _ -> <<",">>
     end,
-    case ?IS_STR(Separator) andalso values(Items) of
+    case ?ITEM_COUNT(Items) =< ?JOIN_AT_ONCE andalso ?IS_STR(Separator) andalso values(Items) of
         Values when is_list(Values) ->
             case arc_rt_array_ffi:join(Values, Separator, ?MAX_STRING_BYTES) of
                 {joined, Joined} -> {done, Joined, St};
