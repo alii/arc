@@ -809,6 +809,8 @@ wants(Op) ->
         put_field -> c;
         put_field_pop -> c;
         define_field -> c;
+        object_rest_copy -> c;
+        delete_field -> c;
         get_field_call -> c;
         get_field_call1 -> c;
         call -> c;
@@ -1608,7 +1610,77 @@ taking(iterator_next, Pc, #cx{ops = Ops} = X) ->
             next_to_unpack(Site, Done);
         _ -> next(Site, Done)
     end;
+%% §13.2.5.5 {...T}
+taking(object_spread = Op, Pc, X) ->
+    N = ?ON(c),
+    ?FN ->
+        [Obj | St1] = St,
+        case arc_rt_copying_ffi:copy(A, Obj, T) of
+            {copied, A1} -> ?GO(N, Obj, St1, A1);
+            copy_miss -> via(Op, [T | St], ?ENV, N, Pc, c)
+        end
+    end;
+%% §14.3.3.3 {a, ...rest} = T, with the keys that were taken on the stack
+taking({object_rest_copy, Count} = Op, Pc, X) ->
+    N = ?ON(c),
+    ?FN ->
+        {Names, St1} = popped(Count, St, []),
+        Taken = [arc_rt_val_ffi:property_key_of(Name) || Name <- Names],
+        case not lists:member(miss, Taken) andalso arc_rt_copying_ffi:rest(A, T, Taken) of
+            {made, Obj, A1} -> ?GO(N, Obj, St1, A1);
+            _ -> via(Op, [T | St], ?ENV, N, Pc, c)
+        end
+    end;
+%% §13.2.5.5 {[K]: T}
+taking(define_field_computed = Op, Pc, X) ->
+    N = ?ON(c),
+    ?FN ->
+        [K, Obj | St1] = St,
+        case arc_rt_val_ffi:property_key_of(K) of
+            miss -> via(Op, [T | St], ?ENV, N, Pc, c);
+            Key ->
+                case arc_interp_prop_ffi:define_field(A, Obj, Key, T) of
+                    miss -> via(Op, [T | St], ?ENV, N, Pc, c);
+                    A1 -> ?GO(N, Obj, St1, A1)
+                end
+        end
+    end;
+%% §15.4.4 a method knows the object it was written in
+taking(make_method = Op, Pc, X) ->
+    N = ?ON(c),
+    ?FN ->
+        case arena_get(T, ?CELLS(A)) of
+            #s_closure{} = Method when ?IS_HANDLE(hd(St)) ->
+                Cell = Method#s_closure{home_object = {?SOME, hd(St)}},
+                Cells = arc_rt_arena_ffi:set(T, Cell, ?CELLS(A)),
+                ?GO(N, T, St, A#agent{cells = Cells});
+            _ -> via(Op, [T | St], ?ENV, N, Pc, c)
+        end
+    end;
+%% §13.5.1.2 delete of a name
+taking({delete_field, K} = Op, Pc, X) ->
+    N = ?ON(c),
+    ?FN ->
+        case ?IS_HANDLE(T) andalso is_plain(arena_get(T, ?CELLS(A)))
+             andalso 'arc@rt@obj':delete_prop(A, T, K) of
+            {true, A1} -> ?GO(N, true, St, A1);
+            _ -> via(Op, [T | St], ?ENV, N, Pc, c)
+        end
+    end;
+%% §14.7.5.6 every key is looked up at once
+taking(for_in_start = Op, Pc, X) ->
+    N = ?ON(c),
+    ?FN ->
+        case arc_rt_copying_ffi:for_in(A, T) of
+            {plain_keys, Keys, A1} -> ?GO(N, arc_interp_ffi:for_in_list(Keys), St, A1);
+            _ -> via(Op, [T | St], ?ENV, N, Pc, c)
+        end
+    end;
+taking(throw, Pc, _) -> ?FN -> threw(T, [T | St], ?ENV, Pc) end;
 taking(Op, Pc, X) -> general(Op, Pc, c, X).
+
+is_plain({?SOBJECT_TAG, Kind, _, _, _, _}) -> ?IS_PLAIN_KIND(Kind);
+is_plain(Cell) -> ?IS_SHAPED(Cell).
 
 %% the site of a call that the op at Pc makes, whose result goes to Taker. Whatever the
 %% next op is, that is not a tail call

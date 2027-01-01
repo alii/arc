@@ -289,6 +289,35 @@ fn underflow(state: State, op: String) -> Result(a, StepExit) {
 }
 
 // called by name from threaded code, for whatever it does not run itself
+// §13.5.1.2 steps 5.d on
+fn delete_key(
+  state: State,
+  from: Handle,
+  k: PropertyKey,
+) -> Result(State, StepExit) {
+  use #(deleted, state) <- result.try(guarded3(
+    state,
+    rt_obj.delete_prop,
+    from,
+    k,
+  ))
+  case deleted, state.frame.func.is_strict {
+    False, True ->
+      state.throw_type_error(
+        state,
+        "Cannot delete property '" <> key.to_text(k) <> "'",
+      )
+    _, _ ->
+      Ok(
+        State(
+          ..state,
+          stack: [mk_bool(deleted), ..state.stack],
+          pc: state.pc + 1,
+        ),
+      )
+  }
+}
+
 pub fn step(state: State, op: Op) -> Result(State, StepExit) {
   case op {
     CompileSelf -> lazy.first_call(state)
@@ -1416,74 +1445,24 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
 
     DeleteField(k) ->
       case state.stack {
-        [obj, ..rest] ->
-          case handle_of(obj) {
-            Some(h) -> {
-              use #(deleted, state) <- result.try(guarded3(
-                state,
-                rt_obj.delete_prop,
-                h,
-                k,
-              ))
-              // §13.5.1.2 step 5.b.i
-              case deleted, state.frame.func.is_strict {
-                False, True ->
-                  state.throw_type_error(
-                    state,
-                    "Cannot delete property '" <> key.to_text(k) <> "'",
-                  )
-                _, _ ->
-                  Ok(
-                    State(
-                      ..state,
-                      stack: [mk_bool(deleted), ..rest],
-                      pc: state.pc + 1,
-                    ),
-                  )
-              }
-            }
-            None ->
-              Ok(
-                State(..state, stack: [mk_bool(True), ..rest], pc: state.pc + 1),
-              )
-          }
+        [obj, ..rest] -> {
+          use #(h, state) <- result.try(guarded2(state, rt_val.to_object, obj))
+          delete_key(State(..state, stack: rest), h, k)
+        }
         _ -> underflow(state, "DeleteField")
       }
 
     DeleteElem ->
       case state.stack {
-        [k, obj, ..rest] ->
-          case handle_of(obj) {
-            Some(h) -> {
-              use #(pk, state) <- result.try(guarded2(
-                state,
-                rt_val.to_property_key,
-                k,
-              ))
-              use #(deleted, state) <- result.try(guarded3(
-                state,
-                rt_obj.delete_prop,
-                h,
-                pk,
-              ))
-              case deleted, state.frame.func.is_strict {
-                False, True ->
-                  state.throw_type_error(state, "Cannot delete property")
-                _, _ ->
-                  Ok(
-                    State(
-                      ..state,
-                      stack: [mk_bool(deleted), ..rest],
-                      pc: state.pc + 1,
-                    ),
-                  )
-              }
-            }
-            None ->
-              Ok(
-                State(..state, stack: [mk_bool(True), ..rest], pc: state.pc + 1),
-              )
-          }
+        [k, obj, ..rest] -> {
+          use #(h, state) <- result.try(guarded2(state, rt_val.to_object, obj))
+          use #(k, state) <- result.try(guarded2(
+            state,
+            rt_val.to_property_key,
+            k,
+          ))
+          delete_key(State(..state, stack: rest), h, k)
+        }
         _ -> underflow(state, "DeleteElem")
       }
 
