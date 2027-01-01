@@ -146,12 +146,11 @@ unpack_cell(Cell, _, Realms, Code, Seen) ->
             {with_frame(At, Cell, Template, Unit), Seen2}
     end.
 
-unpack_kind({?BYTECODEFN_TAG, Ref, Env, Home, Flags, Init, Unit, Birth}, Realms, Code, Seen) ->
+unpack_kind({?BYTECODEFN_TAG, Ref, Env, Home, Init, Unit, Birth}, Realms, Code, Seen) ->
     {Template, Seen1} = template_at(Ref, Code, Seen),
-    {Flags1, Seen2} = once(Flags, Seen1),
-    {Birth1, Seen3} = once(Birth, Seen2),
-    {Unit1, Seen4} = unit_at(Unit, Realms, Seen3),
-    {{?BYTECODEFN_TAG, Template, Env, Home, Flags1, Init, Unit1, Birth1}, Seen4};
+    {Birth1, Seen2} = once(Birth, Seen1),
+    {Unit1, Seen3} = unit_at(Unit, Realms, Seen2),
+    {{?BYTECODEFN_TAG, Template, Env, Home, Init, Unit1, Birth1}, Seen3};
 unpack_kind(Kind, _, _, Seen) ->
     {Kind, Seen}.
 

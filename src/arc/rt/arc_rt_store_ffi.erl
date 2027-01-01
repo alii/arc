@@ -1,6 +1,6 @@
 -module(arc_rt_store_ffi).
 -export([throw/2, is_handle/1,
-         cell_get/2, opened/1, cell_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
+         cell_get/2, cell_kept/2, callee_get/2, opened/1, cell_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0,
          shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0,
          weighed/2]).
@@ -19,6 +19,21 @@ cell_get(St, Id) when ?IS_HANDLE(Id) ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
         {?SOBJECT_TAG, _, _, _, _, _} = Cell -> Cell;
         ?STORE_FREE_CELL -> dangling(<<"cell_get">>);
+        Cell -> opened(Cell)
+    end.
+
+cell_kept(St, Id) when ?IS_HANDLE(Id) ->
+    case arena_get(Id, element(?AGENT_CELLS, St)) of
+        ?STORE_FREE_CELL -> dangling(<<"cell_kept">>);
+        Cell -> Cell
+    end.
+
+callee_get(St, Id) when ?IS_HANDLE(Id) ->
+    case arena_get(Id, element(?AGENT_CELLS, St)) of
+        {?SCLOSURE_TAG, _, _, _, _} = Closure -> Closure;
+        {?SOBJECT_TAG, {?BYTECODEFN_TAG, Template, Env, Home, _, Unit, _}, _, _, _, _} ->
+            {?SCLOSURE_TAG, Template, Env, Home, Unit};
+        ?STORE_FREE_CELL -> dangling(<<"callee_get">>);
         Cell -> opened(Cell)
     end.
 
@@ -56,8 +71,7 @@ opened_arguments(Items, Callee, Shared) ->
 
 opened_closure({_, Template, Env, Home, Unit}) ->
     {?SOBJECT_TAG,
-     {?BYTECODEFN_TAG, Template, Env, Home, 'arc@rt@closure':flags_of(Template), ?NONE, Unit,
-      ?CLOSURE_BIRTH(Template, Unit)},
+     {?BYTECODEFN_TAG, Template, Env, Home, ?NONE, Unit, ?CLOSURE_BIRTH(Template, Unit)},
      ?CLOSURE_PROTO(Template, Unit), #{}, ?ELEMS_NONE, true}.
 
 %% and as the heap keeps it
@@ -77,7 +91,7 @@ compact_array({?SOBJECT_TAG, {_, Len}, Proto, Props, Els, true} = Cell) when Pro
     end;
 compact_array(Cell) -> Cell.
 
-compact_closure({?SOBJECT_TAG, {_, Template, Env, Home, _, ?NONE, Unit, _}, _, Props, _, _} = Cell)
+compact_closure({?SOBJECT_TAG, {_, Template, Env, Home, ?NONE, Unit, _}, _, Props, _, _} = Cell)
   when Props =:= #{} ->
     Small = {?SCLOSURE_TAG, Template, Env, Home, Unit},
     case opened_closure(Small) of

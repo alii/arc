@@ -3202,10 +3202,7 @@ fn call_as_frame(
   otherwise: fn() -> Result(State, StepExit),
 ) -> Result(State, StepExit) {
   case kernel.cell_of(state.agent, f) {
-    SObject(
-      kind: BytecodeFn(template:, env:, home_object:, flags:, unit:, ..),
-      ..,
-    )
+    SObject(kind: BytecodeFn(template:, env:, home_object:, unit:, ..), ..)
       if unit.realm == state.agent.realm.id
       && !template.is_generator
       && !template.is_async
@@ -3218,7 +3215,6 @@ fn call_as_frame(
         unit,
         env,
         home_object,
-        flags,
         args,
         rest,
         this,

@@ -298,9 +298,9 @@
 
 -define(BYTECODEFN_TAG, bytecode_fn).
 -define(BYTECODEFN_TEMPLATE, 2).
--define(BYTECODEFN_UNIT, 7).
--define(BYTECODEFN_BIRTH, 8).
--define(BYTECODEFN_SIZE, 8).
+-define(BYTECODEFN_UNIT, 6).
+-define(BYTECODEFN_BIRTH, 7).
+-define(BYTECODEFN_SIZE, 7).
 
 -define(FUNCTEMPLATE_TAG, func_template).
 -define(FUNCTEMPLATE_NAME, 2).

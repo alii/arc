@@ -152,3 +152,47 @@ pub fn a_bound_function_has_the_prototype_of_its_target_test() {
     )
     == "'true,true,3,true,true,,trap,true,no'"
 }
+
+pub fn what_a_bound_function_takes_over_test() {
+  let source =
+    "const out = [], told = (f, ...args) => {
+       const b = f.bind(null, ...args);
+       out.push([b.name, b.length, Object.getPrototypeOf(b) === Object.getPrototypeOf(f)].join());
+     };
+     told(function named(a, b, c) {}, 1);
+     told(function named(a) {}, 1, 2, 3);
+     told((() => () => 1)());
+     told(async (a) => a);
+     told(class Made { constructor(a, b) {} });
+     const called = (a, b) => a + b;
+     called(1, 2);
+     told(called, 1);
+     const changed = (a, b) => a;
+     Object.defineProperty(changed, 'length', { value: 7 });
+     Object.defineProperty(changed, 'name', { value: 'other' });
+     told(changed, 1);
+     const less = (a, b) => a;
+     delete less.length;
+     delete less.name;
+     told(less);
+     out.join(';')"
+  assert run(source)
+    == "'bound named,2,true;bound named,0,true;bound ,0,true;bound ,1,true;"
+    <> "bound Made,2,true;bound called,1,true;bound other,6,true;bound ,0,true'"
+}
+
+// the first call leaves it with other code than the function was made with
+pub fn callbacks_made_on_the_spot_test() {
+  let source =
+    "const out = [];
+     out.push([3, 1, 2].sort((a, b) => b - a).join(''));
+     out.push(Array.from({ length: 3 }, (_, i) => i * 2).join(''));
+     out.push([1, 2, 3].map(function (x) { 'use strict'; return this.k + x; }, { k: 1 }).join(''));
+     out.push([1].map(function () { return typeof this; }, 'boxed')[0]);
+     const f = (v, k) => { f.calls = (f.calls || 0) + 1; out.push(k + v + f.calls); };
+     new Map([['a', 1], ['b', 2], ['c', 3]]).forEach(f);
+     try { [2, 1].sort(() => { throw 'thrown'; }); } catch (e) { out.push(e); }
+     try { [2, 1].sort(class {}); } catch (e) { out.push(e.name); }
+     out.join()"
+  assert run(source) == "'321,024,234,object,a11,b22,c33,thrown,TypeError'"
+}

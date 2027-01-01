@@ -206,6 +206,17 @@ pub fn cell_new_pair(
 @external(erlang, "arc_rt_store_ffi", "cell_get")
 pub fn cell_get(st: Agent, h: Handle) -> Cell
 
+/// cell_get for a callee: a function in bytecode, changed or not, is an SClosure
+/// of what calling it takes
+@external(erlang, "arc_rt_store_ffi", "callee_get")
+pub fn callee_get(st: Agent, h: Handle) -> Cell
+
+/// a cell as the heap keeps it. Only what nothing has changed since it was made
+/// is an SClosure, an SArray or an SArguments there, and a shaped object is a
+/// tuple that is no Cell
+@external(erlang, "arc_rt_store_ffi", "cell_kept")
+pub fn cell_kept(st: Agent, h: Handle) -> Cell
+
 /// what cell_get gives for a cell taken from the arena itself
 @external(erlang, "arc_rt_store_ffi", "opened")
 pub fn opened(cell: Cell) -> Cell

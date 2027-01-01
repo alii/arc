@@ -52,7 +52,7 @@
                         is_generator, is_async, is_constructor, is_class_constructor,
                         local_names, lexical, code_kind, regs, nested_captures, code,
                         id}).
--record(bytecode_fn, {template, env, home_object, flags, fields_init, unit, birth}).
+-record(bytecode_fn, {template, env, home_object, fields_init, unit, birth}).
 %% also what a call is given of any function of the interpreter's
 -record(s_closure, {template, env, home_object, unit}).
 -record(suspended_frame, {template, pc, locals, stack, try_stack, eval_env, parked, call_args,

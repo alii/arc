@@ -1630,7 +1630,6 @@ pub type ObjKind {
     template: FuncTemplate,
     env: EnvTuple,
     home_object: Option(Handle),
-    flags: FnFlags,
     fields_init: Option(Handle),
     unit: Unit,
     birth: FnBirth,
@@ -2161,9 +2160,10 @@ pub type JsOps {
     to_object: fn(Agent, JsVal) -> #(Handle, Agent),
     new_error: fn(Agent, ErrorKind, String) -> #(JsVal, Agent),
     eval_hook: fn(Agent, String, EvalKind) -> #(JsVal, Agent),
-    call_bytecode: fn(Agent, Handle, ObjKind, JsVal, List(JsVal)) ->
+    // the cell is an SClosure
+    call_bytecode: fn(Agent, Handle, Cell, JsVal, List(JsVal)) ->
       #(Result(JsVal, JsVal), Agent),
-    prepare_call: fn(Agent, Handle, ObjKind, JsVal) ->
+    prepare_call: fn(Agent, Handle, Cell, JsVal) ->
       fn(Agent, List(JsVal)) -> #(JsVal, Agent),
     settle: fn(Agent, Handle) -> #(CallView, Agent),
     construct_bytecode: fn(Agent, Handle, List(JsVal), JsVal) ->

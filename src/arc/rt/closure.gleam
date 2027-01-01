@@ -1,5 +1,5 @@
 import arc/bytecode/names
-import arc/rt/bytecode.{type EnvTuple, type FnFlags, type FuncTemplate}
+import arc/rt/bytecode.{type EnvTuple, type FuncTemplate}
 import arc/rt/call as rt_call
 import arc/rt/integrity
 import arc/rt/obj as rt_obj
@@ -25,19 +25,6 @@ pub fn new_bytecode_function(
   }
 }
 
-// called by name from arc_rt_store_ffi
-pub fn flags_of(template: FuncTemplate) -> FnFlags {
-  bytecode.flags(
-    is_constructor: template.is_constructor,
-    is_class_constructor: template.is_class_constructor,
-    is_derived_constructor: template.is_derived_constructor,
-    is_arrow: template.is_arrow,
-    is_generator: template.is_generator,
-    is_async: template.is_async,
-    is_strict: template.is_strict,
-  )
-}
-
 fn new_with_eager_prototype(
   st: Agent,
   template: FuncTemplate,
@@ -45,10 +32,9 @@ fn new_with_eager_prototype(
   unit: Unit,
 ) -> #(Handle, Agent) {
   let realm = st.realm
-  let flags = flags_of(template)
   let #(fn_proto, proto_parent, proto_props) = case
-    flags.is_generator,
-    flags.is_async
+    template.is_generator,
+    template.is_async
   {
     True, True -> #(
       rt_call.async_generator_fn_prototype(st, st.realm),
@@ -71,7 +57,7 @@ fn new_with_eager_prototype(
     let prototype_prop =
       DataProperty(
         value: mk_object(proto),
-        writable: !flags.is_class_constructor,
+        writable: !template.is_class_constructor,
         enumerable: False,
         configurable: False,
         seq: rt_obj.prototype_seq,
@@ -81,7 +67,6 @@ fn new_with_eager_prototype(
         template:,
         env:,
         home_object: Some(proto),
-        flags:,
         fields_init: None,
         unit:,
         birth: BirthPending(None),

@@ -229,15 +229,7 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Handle)) -> List(Handle) {
       let acc = push_refs(code, acc)
       push_refs(direct_entry, acc)
     }
-    BytecodeFn(
-      template: _,
-      env:,
-      home_object:,
-      flags: _,
-      fields_init:,
-      unit: _,
-      birth:,
-    ) -> {
+    BytecodeFn(template: _, env:, home_object:, fields_init:, unit: _, birth:) -> {
       let acc = push_optional_handle(home_object, acc)
       let acc = push_optional_handle(fields_init, acc)
       let acc = push_birth_refs(birth, acc)

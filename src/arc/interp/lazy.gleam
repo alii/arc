@@ -178,9 +178,9 @@ fn compiled(
 /// does what a function's first call would to get ready, for a caller with many
 /// to make, and says what the function can tell about them
 pub fn settle(agent: Agent, fn_h: Handle) -> #(bytecode.CallView, Agent) {
-  let assert SObject(kind: BytecodeFn(template:, env:, unit:, ..), ..) =
-    rt_store.cell_get(agent, fn_h)
-    as "settle: not a BytecodeFn cell"
+  let assert types.SClosure(template:, env:, unit:, ..) =
+    rt_store.callee_get(agent, fn_h)
+    as "settle: not a function in bytecode"
   case bytecode.is_stub(template), template.lexical {
     True, lexical.OwnedLexicalSlots(base: env_size) ->
       case compiled(agent, template, unit.id, last_capture(env_size, env)) {

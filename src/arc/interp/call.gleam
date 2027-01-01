@@ -13,7 +13,7 @@ import arc/interp/state.{
 import arc/interp/thread
 import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/builtins as rt_builtins
-import arc/rt/bytecode.{type EnvTuple, type FnFlags, type FuncTemplate}
+import arc/rt/bytecode.{type EnvTuple, type FuncTemplate}
 import arc/rt/call as rt_call
 import arc/rt/elements
 import arc/rt/inspect as rt_inspect
@@ -69,12 +69,11 @@ fn setup_frame(
   callee: JsVal,
   home: JsVal,
   template: FuncTemplate,
-  flags: FnFlags,
   args: List(JsVal),
   this_arg: JsVal,
   new_target: JsVal,
 ) -> #(TupleArray(JsVal), Agent) {
-  let #(this_val, agent) = case template.is_arrow || flags.is_strict {
+  let #(this_val, agent) = case template.is_arrow || template.is_strict {
     True -> #(this_arg, agent)
     False ->
       case kernel.is(this_arg, kernel.Undefined) {
@@ -83,7 +82,7 @@ fn setup_frame(
           let coerced = kernel.sloppy_this(this_arg, agent.realm.global_object)
           case kernel.is(coerced, kernel.Miss) {
             False -> #(coerced, agent)
-            True -> rt_call.callee_this(agent, flags, this_arg)
+            True -> rt_call.sloppy_this(agent, this_arg)
           }
         }
       }
@@ -132,7 +131,6 @@ fn call_function(
   unit: Unit,
   env: EnvTuple,
   home_object: Option(Handle),
-  flags: FnFlags,
   args: List(JsVal),
   rest_stack: List(JsVal),
   this_arg: JsVal,
@@ -146,7 +144,6 @@ fn call_function(
     unit,
     env,
     home_object,
-    flags,
     args,
     rest_stack,
     this_arg,
@@ -164,7 +161,6 @@ pub fn call_function_then(
   unit: Unit,
   env: EnvTuple,
   home_object: Option(Handle),
-  flags: FnFlags,
   args: List(JsVal),
   rest_stack: List(JsVal),
   this_arg: JsVal,
@@ -189,7 +185,6 @@ pub fn call_function_then(
           kernel.object_val([fn_h]),
           home,
           template,
-          flags,
           args,
           this_arg,
           new_target,
@@ -357,10 +352,7 @@ fn call_cell(
   in_tail: Bool,
 ) -> Result(State, StepExit) {
   case cell {
-    SObject(
-      kind: BytecodeFn(template:, env:, home_object:, flags:, unit:, ..),
-      ..,
-    )
+    SObject(kind: BytecodeFn(template:, env:, home_object:, unit:, ..), ..)
       if unit.realm == state.agent.realm.id
     -> {
       let res =
@@ -371,7 +363,6 @@ fn call_cell(
           unit,
           env,
           home_object,
-          flags,
           args,
           rest_stack,
           this,
@@ -590,10 +581,7 @@ fn construct_handle(
   new_target: JsVal,
 ) -> Result(State, StepExit) {
   case rt_store.cell_get(state.agent, ctor_h) {
-    SObject(
-      kind: BytecodeFn(template:, env:, home_object:, flags:, unit:, ..),
-      ..,
-    )
+    SObject(kind: BytecodeFn(template:, env:, home_object:, unit:, ..), ..)
       if unit.realm == state.agent.realm.id
     ->
       case template.is_derived_constructor {
@@ -606,7 +594,6 @@ fn construct_handle(
             unit,
             env,
             home_object,
-            flags,
             args,
             rest_stack,
             mk_tdz(),
@@ -627,7 +614,6 @@ fn construct_handle(
             unit,
             env,
             home_object,
-            flags,
             args,
             rest_stack,
             this_val,
@@ -855,7 +841,6 @@ pub type RootCallee {
     template: FuncTemplate,
     env: EnvTuple,
     home: JsVal,
-    flags: FnFlags,
     unit: Unit,
   )
 }
@@ -865,7 +850,6 @@ pub fn root_callee(
   template: FuncTemplate,
   env: EnvTuple,
   home_object: Option(Handle),
-  flags: FnFlags,
   unit: Unit,
 ) -> RootCallee {
   RootCallee(
@@ -873,7 +857,6 @@ pub fn root_callee(
     template:,
     env:,
     home: home_value(home_object),
-    flags:,
     unit:,
   )
 }
@@ -902,19 +885,9 @@ fn root_state(
   args: List(JsVal),
   new_target: JsVal,
 ) -> State {
-  let RootCallee(callee:, template:, env:, home:, flags:, unit:) = callee
+  let RootCallee(callee:, template:, env:, home:, unit:) = callee
   let #(locals, agent) =
-    setup_frame(
-      agent,
-      env,
-      callee,
-      home,
-      template,
-      flags,
-      args,
-      this_arg,
-      new_target,
-    )
+    setup_frame(agent, env, callee, home, template, args, this_arg, new_target)
   // frame push and depth bump happen lazily at the first sync
   let depth = agent.call_depth + 1
   State(

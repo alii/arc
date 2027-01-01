@@ -4,7 +4,7 @@ import arc/internal/tuple_array
 import arc/interp/safepoint
 import arc/interp/state.{type State, Frame, Outermost, SavedFrame, State}
 import arc/rt/async as rt_async
-import arc/rt/bytecode.{type FuncTemplate, FnFlags, FuncTemplate, ParkedOp}
+import arc/rt/bytecode.{type FuncTemplate, FuncTemplate, ParkedOp}
 import arc/rt/gc as rt_gc
 import arc/rt/lang as rt_lang
 import arc/rt/obj as rt_obj
@@ -271,16 +271,6 @@ pub fn closure_environment_is_traced_test() {
   let #(captured_h, captured, st) = new_object(st)
   let #(dead_h, _, st) = new_object(st)
   let template = empty_template()
-  let flags =
-    FnFlags(
-      is_constructor: False,
-      is_class_constructor: False,
-      is_derived_constructor: False,
-      is_arrow: True,
-      is_generator: False,
-      is_async: False,
-      is_strict: True,
-    )
   let #(fn_h, st) =
     rt_store.cell_new(
       st,
@@ -289,7 +279,6 @@ pub fn closure_environment_is_traced_test() {
           template:,
           env: bytecode.env_from_list([captured]),
           home_object: None,
-          flags:,
           fields_init: None,
           unit: rt_helpers.unit(st),
           birth: BirthSettled,

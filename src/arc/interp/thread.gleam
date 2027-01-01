@@ -5,7 +5,7 @@ import arc/interp/state.{type Outcome, type State, type VmError}
 import arc/rt/bytecode.{type FuncTemplate, FuncTemplate}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type ObjKind, type Resume, BytecodeFn,
+  type Agent, type Cell, type Handle, type JsVal, type Resume, BytecodeFn,
   SObject, StoreMeta,
 }
 import gleam/dict
@@ -19,14 +19,12 @@ pub fn enter(state: State) -> Result(#(Outcome, State), VmError)
 @external(erlang, "arc_interp_thread_ffi", "build")
 fn build(agent: Agent, template: FuncTemplate) -> #(FuncTemplate, Agent)
 
-/// calls to a threaded plain function of the running realm; `general` takes
-/// the ones it can't
+/// calls to a threaded plain function of the running realm
 @external(erlang, "arc_interp_thread_calls_ffi", "prepare")
 pub fn prepare(
   fn_h: Handle,
-  kind: ObjKind,
+  closure: Cell,
   this: JsVal,
-  general: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
 ) -> fn(Agent, List(JsVal)) -> #(JsVal, Agent)
 
 /// JsOps.resume_async

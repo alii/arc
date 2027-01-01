@@ -2,7 +2,7 @@
 -module(arc_interp_thread_calls_ffi).
 -export([call/3, call_method/3, call_new/2, call_constructor/2, apply_arguments/2,
          return/2, entry/1, draft_entry/1]).
--export([call/21, call_at/22, callee/1, closure_in/1, prepare/4]).
+-export([call/21, call_at/22, callee/1, closure_in/1, prepare/3]).
 
 -include("arc_interp_thread.hrl").
 
@@ -502,9 +502,9 @@ construct(Fn, St, ?ENV, Site, Args, NewTarget) when ?IS_HANDLE(Fn) ->
     case arena_get(Fn, Cells) of
         {?SOBJECT_TAG,
          #bytecode_fn{template = #func_template{code = Code} = Template, env = Env,
-                      home_object = Home, flags = Flags, unit = #unit{realm = Realm} = Unit},
+                      home_object = Home, unit = #unit{realm = Realm} = Unit},
          _, Props, _, _}
-          when element(?FNFLAGS_IS_CONSTRUCTOR, Flags), is_integer(Depth), 0 =< Depth,
+          when Template#func_template.is_constructor, is_integer(Depth), 0 =< Depth,
                Depth < ?MAX_CALL_DEPTH ->
             case Code of
                 ?CODE(_, Entry, Start, Table)
@@ -587,15 +587,15 @@ construct_general(Fn, St, ?ENV, Site, Args, NewTarget) ->
     ?CORE:stepped('arc@interp@call':construct(State, Fn, Args, St, NewTarget), ?KEPT, ?NEXT, Pc, c).
 
 %% calls from a builtin, each a run of its own
-prepare(Fn, #bytecode_fn{template = Template, env = Env, home_object = Home, unit = Unit}, This,
-        General) ->
+prepare(Fn, Closure, This) ->
+    #s_closure{template = Template, env = Env, home_object = Home, unit = Unit} = Closure,
     ?CODE(Takes, Entry, Start, Table) = Template#func_template.code,
     %% known here, it needs no check on each call
     true = is_function(Entry, 14),
     fun(#agent{call_depth = Depth, frames = Frames, gc_at = Due} = A, Args)
           when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
             case ?BOUND_THIS(Takes, This) of
-                miss -> General(A, Args);
+                miss -> 'arc@interp@entry':call_closure(A, Fn, Closure, This, Args);
                 This1 ->
                     Began = A#agent.next_id,
                     try Entry(This1, Args, ?CALLEE_FRAME(direct, Depth + 1), Env, A, ?FAR, Table,
@@ -615,7 +615,7 @@ prepare(Fn, #bytecode_fn{template = Template, env = Env, home_object = Home, uni
                                                             gc_at = Due}, Thrown))
                     end
             end;
-       (A, Args) -> General(A, Args)
+       (A, Args) -> 'arc@interp@entry':call_closure(A, Fn, Closure, This, Args)
     end.
 
 %% frames above agent.call_depth were never pushed

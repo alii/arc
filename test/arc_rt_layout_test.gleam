@@ -1130,13 +1130,12 @@ pub fn bytecode_function_kernels_miss_test() {
   let st = seeded()
   let assert Ok(#(body, scopes)) = parser.parse_script("")
   let assert Ok(template) = compiler.compile_script(body, scopes)
-  let flags = FnFlags(..no_flags(), is_constructor: True, is_strict: True)
+  let template = bytecode.FuncTemplate(..template, is_constructor: True)
   let kind =
     BytecodeFn(
       template:,
       env: env([]),
       home_object: None,
-      flags:,
       fields_init: None,
       unit: rt_helpers.unit(st),
       birth: BirthSettled,

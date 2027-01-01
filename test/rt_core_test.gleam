@@ -3,7 +3,7 @@ import arc/compiler
 import arc/internal/unsafe
 import arc/parser
 import arc/rt/builtins as rt_builtins
-import arc/rt/bytecode.{type EnvTuple, type FuncTemplate, FnFlags}
+import arc/rt/bytecode.{type EnvTuple, type FuncTemplate, FnFlags, FuncTemplate}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
 import arc/rt/lang as rt_lang
@@ -269,10 +269,9 @@ pub fn bytecode_call_and_construct_use_js_ops_test() {
   let st = Agent(..st, store: Store(..st.store, ops:))
   let kind =
     BytecodeFn(
-      template: template(),
+      template: FuncTemplate(..template(), is_constructor: True),
       env: env([]),
       home_object: None,
-      flags: FnFlags(..flags(strict: True), is_constructor: True),
       fields_init: None,
       unit: rt_helpers.unit(st),
       birth: BirthSettled,

@@ -3,7 +3,6 @@
 
 import arc/host.{type Context, type HostMethod, HostMethod}
 import arc/internal/ordered_entries
-import arc/rt/bytecode.{type FnFlags}
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -137,7 +136,9 @@ fn kind_name(kind: types.ObjKind) -> String {
     BooleanObj(..) -> "boolean_object"
     BigIntObj(..) -> "bigint_object"
     SymbolObj(..) -> "symbol_object"
-    BytecodeFn(flags:, ..) | CompiledFn(flags:, ..) -> function_name(flags)
+    BytecodeFn(template:, ..) ->
+      function_name(template.is_async, template.is_generator)
+    CompiledFn(flags:, ..) -> function_name(flags.is_async, flags.is_generator)
     NativeFn(..) | BoundFn(..) -> "function"
     ErrorObj(..) -> "error"
     MapObj(..) -> "map"
@@ -174,8 +175,8 @@ fn kind_name(kind: types.ObjKind) -> String {
   }
 }
 
-fn function_name(flags: FnFlags) -> String {
-  case flags.is_async, flags.is_generator {
+fn function_name(is_async: Bool, is_generator: Bool) -> String {
+  case is_async, is_generator {
     True, True -> "async_generator_function"
     True, False -> "async_function"
     False, True -> "generator_function"
