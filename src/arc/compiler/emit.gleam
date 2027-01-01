@@ -68,7 +68,8 @@ pub type EmitOutput {
     is_strict: Bool,
     // must replace the caller's tree: scratch slots bumped local_count
     tree: scope.ScopeTree,
-    module_hoisted_funcs: List(#(String, Int)),
+    // each with the op that makes its closure
+    module_hoisted_funcs: List(#(String, opcode.Op)),
   )
 }
 
@@ -275,13 +276,6 @@ pub fn module(
 
   use #(hoisted_funcs, e) <- result.try(collect_hoisted_funcs(e, stmts))
   let e = emit_hoisted_funcs(e, hoisted_funcs)
-  let hoisted_funcs =
-    list.filter_map(hoisted_funcs, fn(hf) {
-      case hf.1 {
-        opcode.MakeClosure(index) -> Ok(#(hf.0, index))
-        _ -> Error(Nil)
-      }
-    })
 
   use e <- result.try(case has_module_using {
     False -> emit_stmts_tail(e, stmts)
@@ -3585,7 +3579,7 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
       let template =
         ast.IntrinsicTemplateObject(
           // no two tagged templates end at the same offset
-          site: span.end,
+          site: ast.span_end(span),
           quasis: ast.template_quasis(parts),
           span:,
         )
@@ -6082,9 +6076,9 @@ fn with_this_pushed(
 
 fn static_block_iife(body: List(ast.StmtWithLine)) -> ast.Expression {
   ast.CallExpression(
-    span: ast.Span(0, 0),
+    span: ast.no_span,
     callee: ast.ArrowFunctionExpression(
-      span: ast.Span(0, 0),
+      span: ast.no_span,
       params: [],
       body: ast.ArrowBodyBlock(body),
       is_async: False,

@@ -1,5 +1,6 @@
 // how much a run may keep outside its process's heap before every collection is a full one
 
+import arc/compiler/compile_task
 import arc/rt/store
 import gleam/string
 
@@ -50,4 +51,13 @@ pub fn later_runs_have_the_room_the_last_collection_found_test() {
     store.room_for_binaries()
   }
   assert least_binary_room() == before
+}
+
+pub fn a_big_compile_has_room_for_its_source_test() {
+  let bytes = 1_048_576
+  let inside = {
+    use <- compile_task.run(bytes, lazy: True)
+    least_binary_room()
+  }
+  assert inside >= 2 * bytes / 8
 }

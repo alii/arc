@@ -1,5 +1,6 @@
 -module(arc_parser_ffi).
 -export([decode_string_escapes/1, cook_template_string/1]).
+-compile({inline, [escape/5, with_run/4, encode_codepoint/1]}).
 
 -define(IS_HEX1(C),
     ((C >= $0 andalso C =< $9) orelse
@@ -27,89 +28,89 @@ decode_escapes(S, Mode) ->
         nomatch -> {ok, S};
         _ ->
             try
-                {ok, iolist_to_binary(decode_escapes_loop(S, Mode, []))}
+                {ok, iolist_to_binary(unescape(S, S, 0, 0, Mode, []))}
             catch
                 throw:invalid_escape -> {error, invalid_escape}
             end
     end.
 
-decode_escapes_loop(<<>>, _Mode, Acc) ->
-    lists:reverse(Acc);
-decode_escapes_loop(<<"\\", Rest/binary>>, Mode, Acc) ->
-    case Rest of
+%% the Len bytes of S at From hold no backslash and are taken in one piece
+unescape(<<A, B, C, D, E, F, G, H, T/binary>>, S, From, Len, Mode, Acc)
+    when A =/= $\\, B =/= $\\, C =/= $\\, D =/= $\\,
+         E =/= $\\, F =/= $\\, G =/= $\\, H =/= $\\ ->
+    unescape(T, S, From, Len + 8, Mode, Acc);
+unescape(<<"\\", T/binary>>, S, From, Len, Mode, Acc) ->
+    escape(T, S, From + Len + 1, Mode, with_run(S, From, Len, Acc));
+unescape(<<_, T/binary>>, S, From, Len, Mode, Acc) ->
+    unescape(T, S, From, Len + 1, Mode, Acc);
+unescape(<<>>, S, From, Len, _Mode, Acc) ->
+    lists:reverse(with_run(S, From, Len, Acc)).
+
+with_run(_S, _From, 0, Acc) -> Acc;
+with_run(S, From, Len, Acc) -> [binary_part(S, From, Len) | Acc].
+
+%% At is where the character after the backslash is
+escape(Bin, S, At, Mode, Acc) ->
+    case Bin of
         <<>> -> throw(invalid_escape);
-        <<"b", T/binary>> -> decode_escapes_loop(T, Mode, [<<8>> | Acc]);
-        <<"t", T/binary>> -> decode_escapes_loop(T, Mode, [<<9>> | Acc]);
-        <<"n", T/binary>> -> decode_escapes_loop(T, Mode, [<<10>> | Acc]);
-        <<"v", T/binary>> -> decode_escapes_loop(T, Mode, [<<11>> | Acc]);
-        <<"f", T/binary>> -> decode_escapes_loop(T, Mode, [<<12>> | Acc]);
-        <<"r", T/binary>> -> decode_escapes_loop(T, Mode, [<<13>> | Acc]);
-        <<"\"", T/binary>> -> decode_escapes_loop(T, Mode, [<<34>> | Acc]);
-        <<"'", T/binary>> -> decode_escapes_loop(T, Mode, [<<39>> | Acc]);
-        <<"`", T/binary>> -> decode_escapes_loop(T, Mode, [<<"`">> | Acc]);
-        <<"$", T/binary>> -> decode_escapes_loop(T, Mode, [<<"$">> | Acc]);
-        <<"\\", T/binary>> -> decode_escapes_loop(T, Mode, [<<"\\">> | Acc]);
-        <<"\r\n", T/binary>> -> decode_escapes_loop(T, Mode, Acc);
-        <<"\r", T/binary>> -> decode_escapes_loop(T, Mode, Acc);
-        <<"\n", T/binary>> -> decode_escapes_loop(T, Mode, Acc);
+        <<"b", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [8 | Acc]);
+        <<"t", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [9 | Acc]);
+        <<"n", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [10 | Acc]);
+        <<"v", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [11 | Acc]);
+        <<"f", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [12 | Acc]);
+        <<"r", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [13 | Acc]);
+        <<"\r\n", T/binary>> -> unescape(T, S, At + 2, 0, Mode, Acc);
+        <<"\r", T/binary>> -> unescape(T, S, At + 1, 0, Mode, Acc);
+        <<"\n", T/binary>> -> unescape(T, S, At + 1, 0, Mode, Acc);
         %% u+2028 / u+2029 line continuations
-        <<16#E2, 16#80, 16#A8, T/binary>> -> decode_escapes_loop(T, Mode, Acc);
-        <<16#E2, 16#80, 16#A9, T/binary>> -> decode_escapes_loop(T, Mode, Acc);
+        <<16#E2, 16#80, 16#A8, T/binary>> -> unescape(T, S, At + 3, 0, Mode, Acc);
+        <<16#E2, 16#80, 16#A9, T/binary>> -> unescape(T, S, At + 3, 0, Mode, Acc);
         <<"x", H1, H2, T/binary>> when ?IS_HEX1(H1), ?IS_HEX1(H2) ->
             CP = list_to_integer([H1, H2], 16),
-            decode_escapes_loop(T, Mode, [encode_codepoint(CP) | Acc]);
+            unescape(T, S, At + 3, 0, Mode, [encode_codepoint(CP) | Acc]);
         <<"x", _/binary>> -> throw(invalid_escape);
         <<"u{", T/binary>> ->
             case read_braced_hex(T) of
-                {ok, CU, Rest1} -> unicode_escape(CU, Rest1, Mode, Acc);
+                {ok, CU, Rest} -> unicode_escape(CU, Rest, S, Mode, Acc);
                 error -> throw(invalid_escape)
             end;
         <<"u", H1, H2, H3, H4, T/binary>> when ?IS_HEX4(H1, H2, H3, H4) ->
-            CU = list_to_integer([H1, H2, H3, H4], 16),
-            unicode_escape(CU, T, Mode, Acc);
-        <<"u", _/binary>> -> throw(invalid_escape);
-        <<"0", T/binary>> ->
-            case T of
-                <<D, _/binary>> when D >= $0, D =< $9 ->
-                    decode_octal(<<"0", T/binary>>, Mode, Acc);
-                _ ->
-                    decode_escapes_loop(T, Mode, [<<0>> | Acc])
+            case list_to_integer([H1, H2, H3, H4], 16) of
+                High when High >= 16#D800, High =< 16#DBFF ->
+                    unicode_escape(High, T, S, Mode, Acc);
+                CU ->
+                    unescape(T, S, At + 5, 0, Mode, [encode_codepoint(CU) | Acc])
             end;
+        <<"u", _/binary>> -> throw(invalid_escape);
+        <<"0", D, _/binary>> when D >= $0, D =< $9 ->
+            octal_escape(Bin, S, At, Mode, Acc);
+        <<"0", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [0 | Acc]);
         <<D, _/binary>> when D >= $1, D =< $7 ->
-            decode_octal(Rest, Mode, Acc);
-        <<D, T/binary>> when D =:= $8; D =:= $9 ->
+            octal_escape(Bin, S, At, Mode, Acc);
+        <<D, _/binary>> when D =:= $8; D =:= $9 ->
             ok = require_legacy_octal(Mode),
-            decode_escapes_loop(T, Mode, [<<D>> | Acc]);
-        <<C/utf8, T/binary>> ->
-            decode_escapes_loop(T, Mode, [<<C/utf8>> | Acc]);
-        <<B, T/binary>> ->
-            decode_escapes_loop(T, Mode, [<<B>> | Acc])
-    end;
-decode_escapes_loop(<<C/utf8, Rest/binary>>, Mode, Acc) ->
-    decode_escapes_loop(Rest, Mode, [<<C/utf8>> | Acc]);
-decode_escapes_loop(<<B, Rest/binary>>, Mode, Acc) ->
-    decode_escapes_loop(Rest, Mode, [<<B>> | Acc]).
+            unescape(Bin, S, At, 0, Mode, Acc);
+        %% any other character, a backslash too, stands for itself
+        <<_, T/binary>> -> unescape(T, S, At, 1, Mode, Acc)
+    end.
 
 %% annex b: legacy octal and \8 \9 only in string literals
 require_legacy_octal(string) -> ok;
 require_legacy_octal(template) -> throw(invalid_escape).
 
-decode_octal(<<D1, Rest/binary>>, Mode, Acc) when D1 >= $0, D1 =< $7 ->
+octal_escape(Bin, S, At, Mode, Acc) ->
     ok = require_legacy_octal(Mode),
-    case Rest of
-        <<D2, T/binary>> when D2 >= $0, D2 =< $7 ->
-            case T of
-                <<D3, T2/binary>> when D3 >= $0, D3 =< $7, D1 =< $3 ->
-                    CP = list_to_integer([D1, D2, D3], 8),
-                    decode_escapes_loop(T2, Mode, [encode_codepoint(CP) | Acc]);
-                _ ->
-                    CP = list_to_integer([D1, D2], 8),
-                    decode_escapes_loop(T, Mode, [encode_codepoint(CP) | Acc])
-            end;
-        _ ->
-            CP = list_to_integer([D1], 8),
-            decode_escapes_loop(Rest, Mode, [encode_codepoint(CP) | Acc])
-    end.
+    {Digits, T} = octal_digits(Bin),
+    CP = list_to_integer(Digits, 8),
+    unescape(T, S, At + length(Digits), 0, Mode, [encode_codepoint(CP) | Acc]).
+
+octal_digits(<<D1, D2, D3, T/binary>>)
+    when D1 =< $3, D2 >= $0, D2 =< $7, D3 >= $0, D3 =< $7 ->
+    {[D1, D2, D3], T};
+octal_digits(<<D1, D2, T/binary>>) when D2 >= $0, D2 =< $7 ->
+    {[D1, D2], T};
+octal_digits(<<D1, T/binary>>) ->
+    {[D1], T}.
 
 read_braced_hex(Bin) -> read_braced_hex(Bin, []).
 
@@ -126,16 +127,20 @@ read_braced_hex(<<C, Rest/binary>>, Acc) when ?IS_HEX1(C) ->
 read_braced_hex(_, _Acc) ->
     error.
 
-unicode_escape(CU, Rest, Mode, Acc) when CU >= 16#D800, CU =< 16#DBFF ->
+unicode_escape(CU, Rest, S, Mode, Acc) when CU >= 16#D800, CU =< 16#DBFF ->
     case read_low_surrogate_escape(Rest) of
         {ok, Low, Rest1} ->
             CP = 16#10000 + (CU - 16#D800) * 16#400 + (Low - 16#DC00),
-            decode_escapes_loop(Rest1, Mode, [encode_codepoint(CP) | Acc]);
+            unescape_rest(CP, Rest1, S, Mode, Acc);
         error ->
-            decode_escapes_loop(Rest, Mode, [encode_codepoint(CU) | Acc])
+            unescape_rest(CU, Rest, S, Mode, Acc)
     end;
-unicode_escape(CU, Rest, Mode, Acc) ->
-    decode_escapes_loop(Rest, Mode, [encode_codepoint(CU) | Acc]).
+unicode_escape(CU, Rest, S, Mode, Acc) ->
+    unescape_rest(CU, Rest, S, Mode, Acc).
+
+unescape_rest(CP, Rest, S, Mode, Acc) ->
+    From = byte_size(S) - byte_size(Rest),
+    unescape(Rest, S, From, 0, Mode, [encode_codepoint(CP) | Acc]).
 
 read_low_surrogate_escape(<<"\\u{", T/binary>>) ->
     case read_braced_hex(T) of
@@ -154,7 +159,7 @@ classify_low_surrogate(_, _) ->
     error.
 
 encode_codepoint(CP) when CP =< 16#7F ->
-    <<CP>>;
+    CP;
 %% a lone surrogate has no utf-8 encoding, so it becomes u+fffd
 encode_codepoint(CP) when CP >= 16#D800, CP =< 16#DFFF ->
     <<16#EF, 16#BF, 16#BD>>;

@@ -127,7 +127,9 @@ pub fn collect_garbage(engine: Engine(host)) -> Engine(host) {
     False ->
       Engine(
         ..engine,
-        agent: rt_gc.collect(engine.agent, []) |> rt_gc.forget_dead_units([]),
+        agent: rt_gc.collect(engine.agent, [])
+          |> rt_gc.forget_gone_code
+          |> rt_gc.forget_dead_units([]),
       )
   }
 }

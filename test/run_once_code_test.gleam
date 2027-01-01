@@ -1,7 +1,9 @@
-import arc/engine.{type Engine, Returned}
+import arc/engine.{type Engine, OnFirstCall, Returned}
+import arc/hints
+import arc/rt/async as rt_async
 import arc/rt/bytecode
 import arc/rt/store as rt_store
-import arc/rt/types.{BytecodeFn, KHandle, SObject}
+import arc/rt/types.{BytecodeFn, ForAll, KHandle, LetGo, RanBy, SObject}
 import gleam/dict
 import rt_helpers
 
@@ -119,4 +121,49 @@ pub fn functions_that_are_gone_are_forgotten_test() {
     )
   assert seen == "17997000"
   assert dict.size(engine.agent(eng).store.meta.ran_before) < 5000
+}
+
+// how many functions of a script have code that one function object ran, that
+// went with the object, and that stays
+fn codes(eng: Engine(Nil)) -> #(Int, Int, Int) {
+  use #(by_one, gone, for_all), _, code <- dict.fold(
+    engine.agent(eng).store.meta.lazy_code,
+    #(0, 0, 0),
+  )
+  case code {
+    RanBy(..) -> #(by_one + 1, gone, for_all)
+    LetGo -> #(by_one, gone + 1, for_all)
+    ForAll(..) -> #(by_one, gone, for_all + 1)
+  }
+}
+
+pub fn code_made_on_a_first_call_goes_with_its_only_function_test() {
+  let assert Ok(#(Returned(value), _script, eng)) =
+    engine.eval_script(
+      engine.new(),
+      "var made = 0;
+       function adder(a) { /* long enough to be worth leaving for later */
+         return function (b) { /* long enough to be worth leaving for later */ return a + b }
+       }
+       function counted() { /* long enough to be worth leaving for later */
+         var next = () => { /* long enough to be worth leaving for later */ return ++made }; return next()
+       }
+       var add = adder(1);
+       add(1) + counted()",
+      called: "script",
+      compile_functions: OnFirstCall(hints.none()),
+      drain: rt_async.drain,
+    )
+  assert engine.inspect(eng, value) == "3"
+  let eng = engine.collect_garbage(eng)
+  assert codes(eng) == #(3, 1, 0)
+  // both inner functions are wanted again, one of them anew
+  let #(seen, eng) =
+    run(eng, "var ten = adder(10); [add(2), ten(2), counted()]")
+  assert seen == "[ 3, 12, 2 ]"
+  assert codes(eng) == #(2, 0, 2)
+  let eng = engine.collect_garbage(eng)
+  assert codes(eng) == #(2, 0, 2)
+  let #(seen, _) = run(eng, "[adder(20)(3), counted()]")
+  assert seen == "[ 23, 3 ]"
 }

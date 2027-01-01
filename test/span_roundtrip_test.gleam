@@ -6,7 +6,11 @@ import gleam/list
 fn slice_span(source: String, span: ast.Span) -> String {
   let bytes = bit_array.from_string(source)
   let assert Ok(slice) =
-    bit_array.slice(bytes, span.start, span.end - span.start)
+    bit_array.slice(
+      bytes,
+      ast.span_start(span),
+      ast.span_end(span) - ast.span_start(span),
+    )
   let assert Ok(text) = bit_array.to_string(slice)
   text
 }
