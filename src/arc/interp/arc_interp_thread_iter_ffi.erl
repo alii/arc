@@ -57,19 +57,19 @@ takes_step(N, Done, Pc) when ?IS_OP(N), ?IS_OP(Done) ->
         end
     end.
 
-%% §14.4.14 step 7.a, with the record on top of St
+%% §27.5.3.8 step 7.a, with the record on top of St
 delegate(Sent, [{_, Iterator, Next} | _] = St, ?ENV, Site, Kind) ->
     ?CALLS:call_bytecode(Next, St, ?ENV, Site, [Sent], Iterator, Kind).
 
 takes_delegated(N, Done, Pc) when ?IS_OP(N), ?IS_OP(Done) ->
     ?FN ->
         case ?RESULT of
-            {V, false} -> ?GO(N, V, St);
+            {_, false} -> ?GO(N, T, St);
             {V, true} when V =/= miss -> ?GO(Done, V, St);
             _ ->
                 case 'arc@interp@interpreter':delegate_result_general(?HERE(St), T) of
-                    {ok, {{false, V}, #state{agent = A1}}} -> ?GO(N, V, St, A1);
-                    {ok, {{true, V}, #state{agent = A1}}} -> ?GO(Done, V, St, A1);
+                    {ok, {?NONE, #state{agent = A1}}} -> ?GO(N, T, St, A1);
+                    {ok, {{?SOME, V}, #state{agent = A1}}} -> ?GO(Done, V, St, A1);
                     Exit -> ?CORE:stepped(Exit, ?KEPT, none, Pc, c)
                 end
         end

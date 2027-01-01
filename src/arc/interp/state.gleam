@@ -111,9 +111,8 @@ pub type Expects {
   // §10.2.2: this, unless the value is an object
   Instance(this: JsVal)
   // the frame is the body of a generator, and the caller takes one step of it. On
-  // a yield the caller goes on as after any call, and at the end of the body at
-  // `done`
-  StepOf(generator: Handle, wants: StepWants, done: Code)
+  // a yield the caller goes on as after any call, and otherwise as `site` has it
+  StepOf(generator: Handle, wants: StepWants, site: Code)
 }
 
 pub type StepWants {
@@ -300,7 +299,7 @@ fn push_expected_roots(acc: List(Int), expects: Expects) -> List(Int) {
   case expects {
     AnyValue -> acc
     Instance(this:) -> rt_gc.push_refs(this, acc)
-    StepOf(generator:, wants: _, done: _) -> [generator.id, ..acc]
+    StepOf(generator:, wants: _, site: _) -> [generator.id, ..acc]
   }
 }
 
@@ -318,6 +317,8 @@ pub type Outcome {
 
 pub type SuspendKind {
   Yield
+  // the same with the result of another iterator, see StepHandOn
+  HandOn
   Await
 }
 
@@ -344,6 +345,7 @@ pub fn vm_error_message(err: VmError) -> String {
 fn suspend_kind_name(kind: SuspendKind) -> String {
   case kind {
     Yield -> "yield"
+    HandOn -> "yield*"
     Await -> "await"
   }
 }
@@ -357,6 +359,7 @@ pub type StepExit {
 
 pub type YieldKind {
   DelegateYield
+  DelegateHandOn
   AsyncDelegateResume(next_pc: Int)
 }
 

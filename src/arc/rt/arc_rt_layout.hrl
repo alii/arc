@@ -395,6 +395,7 @@
 -define(STEP_RETURN, step_return).
 -define(STEP_THROW, step_throw).
 -define(STEP_YIELD, step_yield).
+-define(STEP_HAND_ON, step_hand_on).
 -define(STEP_AWAIT, step_await).
 -define(RESUMECOMPILED_TAG, resume_compiled).
 -define(SUSPENDEDFRAME_TAG, suspended_frame).

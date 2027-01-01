@@ -20,6 +20,13 @@ pub fn enter(state: State) -> Result(#(Outcome, State), VmError)
 @external(erlang, "arc_interp_thread_ffi", "yielded")
 pub fn yielded(state: State, value: JsVal) -> Result(#(Outcome, State), VmError)
 
+/// the same for a yield* that hands on the result of another iterator
+@external(erlang, "arc_interp_thread_ffi", "handed_on")
+pub fn handed_on(
+  state: State,
+  result: JsVal,
+) -> Result(#(Outcome, State), VmError)
+
 /// the same for a body that returned
 @external(erlang, "arc_interp_thread_calls_ffi", "returned")
 pub fn returned(

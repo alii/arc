@@ -927,3 +927,10 @@ console.log(new C(1, 2).m(3, 4)());",
     "3\n1,2,3,9\n1,3,3,2\n6\n2,3\n2,3,4\n1\n",
   )
 }
+
+pub fn yield_star_hands_on_results_diff_test() {
+  diff(
+    "var log=[];var spy=(v,d,n)=>({get done(){log.push(n+'d');return d},get value(){log.push(n+'v');return v}});var own=l=>{let i=0;return {[Symbol.iterator](){return this},next(){return l[i++]},return(){return l[i++]}}};function* g(l){return yield* own(l)}var a={done:false,value:1},b={done:false};var it=g([a,b,{done:true,value:9}]);console.log(it.next()===a,it.return(5)===b,it.next().value);var s=[];for(const x of g([spy(1,false,'a'),spy(2,0,'b'),spy(3,1,'c')]))s.push(x);console.log(s.join(),log.join())",
+    "true true 9\n1,2 ad,ad,av,bd,bd,bv,cd,cv\n",
+  )
+}

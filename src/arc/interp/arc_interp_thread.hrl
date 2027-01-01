@@ -37,7 +37,7 @@
 -record(frame, {func, unit_id, return_to, began, depth, try_stack, call_args, eval_env,
                 realm}).
 %% what a frame that was called ends with goes to one of these. expects is any_value,
-%% {instance, this} or {step_of, generator, wants, done}, see state.Expects
+%% {instance, this} or {step_of, generator, wants, site}, see state.Expects
 -record(saved_frame, {caller, pc, stack, locals, expects}).
 %% a return binds these fields in order into the registers N is called with, so
 %% they come in the order N takes them, with N last. Any other order has the

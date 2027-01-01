@@ -25,8 +25,8 @@ import arc/rt/obj as rt_obj
 import arc/rt/realm as rt_realm
 import arc/rt/types.{
   type Agent, type IteratorRecord, type JsVal, type Resume, type Step, Agent,
-  KNull, KUndef, StepAwait, StepReturn, StepThrow, StepYield, StringKey,
-  SuspendedFrame, classify, mk_object, mk_undefined,
+  KNull, KUndef, StepAwait, StepHandOn, StepReturn, StepThrow, StepYield,
+  StringKey, SuspendedFrame, classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/option.{type Option, None, Some}
@@ -208,6 +208,10 @@ pub fn step_of(outcome: Executed) -> #(Step, Agent) {
     Finished(Error(e), state) -> #(StepThrow(e), state.agent)
     Parked(state.Yield, v, state) -> #(
       StepYield(v, park.park(state, ParkedOp)),
+      state.agent,
+    )
+    Parked(state.HandOn, result, state) -> #(
+      StepHandOn(result, park.park(state, ParkedOp)),
       state.agent,
     )
     Parked(state.Await, v, state) -> await_at(state, v, ParkedOp)
@@ -422,14 +426,14 @@ fn delegate_result(
   rest: List(JsVal),
   on_done: fn(JsVal, State) -> #(Step, Agent),
 ) -> #(Step, Agent) {
-  use #(#(done, val), state) <- or_delegate_exit(guard.guarded2(
+  use #(ended, state) <- or_delegate_exit(guard.guarded2(
     state,
-    iter_protocol.read_iter_result,
+    iter_protocol.read_delegated,
     res,
   ))
-  case done {
-    False -> step_of(Parked(state.Yield, val, state))
-    True -> on_done(val, State(..state, stack: rest))
+  case ended {
+    None -> step_of(Parked(state.HandOn, res, state))
+    Some(val) -> on_done(val, State(..state, stack: rest))
   }
 }
 
@@ -438,9 +442,15 @@ fn delegate_returned(state: State, settled: JsVal) -> #(Step, Agent) {
     [_rec, ..rest] -> rest
     [] -> []
   }
-  delegate_result(state, settled, rest, fn(val, state) {
-    step_of(return_into(state, val))
-  })
+  use #(#(done, val), state) <- or_delegate_exit(guard.guarded2(
+    state,
+    iter_protocol.read_iter_result,
+    settled,
+  ))
+  case done {
+    False -> step_of(Parked(state.Yield, val, state))
+    True -> step_of(return_into(State(..state, stack: rest), val))
+  }
 }
 
 fn delegate_closed(state: State, settled: JsVal) -> #(Step, Agent) {

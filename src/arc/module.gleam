@@ -31,9 +31,9 @@ import arc/rt/types.{
   Immutable, KHandle, KStr, KTdz, ModuleNamespace, NoElements, PromiseFulfilled,
   PromisePending, PromiseRejected, ProxyObj, ReflectDefineProperty,
   ReflectDeleteProperty, ReflectGet, ReflectGetOwnPropertyDescriptor, ReflectHas,
-  ReflectOwnKeys, SAsyncContext, SBox, SObject, StepAwait, StepReturn, StepThrow,
-  StepYield, StringKey, UnitOrigin, classify, mk_object, mk_string, mk_tdz,
-  mk_undefined,
+  ReflectOwnKeys, SAsyncContext, SBox, SObject, StepAwait, StepHandOn,
+  StepReturn, StepThrow, StepYield, StringKey, UnitOrigin, classify, mk_object,
+  mk_string, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -916,7 +916,7 @@ pub fn run_body(st: Agent, body: Body, drain: Drain) -> #(BodyOutcome, Agent) {
       let spec = specifier.registry_key(compiled.specifier)
       drive_top_level_await(st, spec, awaited, resume, drain)
     }
-    StepYield(..) -> {
+    StepYield(..) | StepHandOn(..) -> {
       let #(err, st) =
         rt_val.new_error(st, TypeError, "InternalError: module body yielded")
       #(BodyThrew(err), safepoint.finish_turn(st, [err], drain))

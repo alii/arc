@@ -616,7 +616,7 @@ return(generator, Pc) ->
     ?FN ->
         case F of
             #frame{return_to = outermost} -> return(T, St, ?ENV, Pc);
-            _ -> end_step(T, true, ?BODYENDED, F, A, ?NEAR)
+            _ -> end_step(T, return, ?BODYENDED, F, A, ?NEAR)
         end
     end.
 
@@ -636,42 +636,55 @@ return(V, St, ?ENV, Pc) ->
 returned(#state{agent = A, frame = F} = State, V) ->
     case F of
         #frame{return_to = outermost} -> {ok, {{completed, {?COMPLETION_NORMAL, V}}, State}};
-        _ -> end_step(V, true, ?BODYENDED, F, A, ?FAR)
+        _ -> end_step(V, return, ?BODYENDED, F, A, ?FAR)
     end.
 
 %% a step of a generator came to V, and its body, which ran in this frame, is now Body.
 %% The frame that took the step goes on
-end_step(V, Ended, Body, #frame{return_to = Saved, began = Began, depth = Depth}, A, ?NEAR) ->
-    {step_of, Generator, Wants, Done} = element(#saved_frame.expects, Saved),
+end_step(V, How, Body, #frame{return_to = Saved, began = Began, depth = Depth}, A, ?NEAR) ->
+    {step_of, Generator, Wants, Site} = element(#saved_frame.expects, Saved),
     {?HANDLE_TAG, H} = Generator,
     ?LOOK(H),
     Cell = ?WITH_BODY(Near1, Body),
     A1 = leave(A#agent{cells = arc_rt_arena_ffi:set(H, Cell, ?CELLS(A))}, Depth),
     case A1 of
         #agent{next_id = Id, gc_at = Due} when Id >= Due, Id - Began >= ?NESTED_ROOM ->
-            stepped_to(V, Ended, Wants, Done, Saved, collected(V, Saved, A1), ?FAR);
-        _ -> stepped_to(V, Ended, Wants, Done, Saved, A1, H, Cell, -1, undefined)
+            stepped_to(V, How, Wants, Site, Saved, collected(V, Saved, A1), ?FAR);
+        _ -> stepped_to(V, How, Wants, Site, Saved, A1, H, Cell, -1, undefined)
     end.
 
-stepped_to(V, Ended, Wants, Done, Saved, A, ?NEAR) ->
+stepped_to(V, How, Wants, Site, Saved, A, ?NEAR) ->
     case Saved of
         #saved_thread{caller = F, stack = St, locals = L, code = C, next = N} ->
             step_made(V, St, F, L, A, ?NEAR, C, undefined, undefined, undefined, undefined,
-                      undefined, undefined, undefined, undefined, N, Ended, Wants, Done);
+                      undefined, undefined, undefined, undefined, N, How, Wants, Site);
         #saved_regs{caller = F, stack = St, locals = L, code = C, ?FEW_REGS, next = N} ->
             step_made(V, St, F, L, A, ?NEAR, C, R0, R1, R2, R3, undefined, undefined, undefined,
-                      undefined, N, Ended, Wants, Done);
+                      undefined, N, How, Wants, Site);
         #saved_all_regs{caller = F, stack = St, locals = L, code = C, ?ALL_REGS, next = N} ->
-            step_made(V, St, ?ENV, N, Ended, Wants, Done)
+            step_made(V, St, ?ENV, N, How, Wants, Site)
     end.
 
-step_made(V, St, ?ENV, N, false, loop_value, _) -> ?GO(N, V, St);
+step_made(V, St, ?ENV, N, yield, iter_result_object, _) ->
+    ?PROPS:new_cell(V, St, ?ENV, N, ?ITER_RESULT(A, V, false));
+step_made(V, St, ?ENV, N, yield, _, _) -> ?GO(N, V, St);
 %% nobody is given what a generator returns but yield* and whoever calls next
-step_made(_, [_ | St], ?ENV, _, true, loop_value, Done) -> ?GO(Done, undefined, [undefined | St]);
-step_made(V, St, ?ENV, N, false, bare_value, _) -> ?GO(N, V, St);
-step_made(V, St, ?ENV, _, true, bare_value, Done) -> ?GO(Done, V, St);
-step_made(V, St, ?ENV, N, Ended, iter_result_object, _) ->
-    ?PROPS:new_cell(V, St, ?ENV, N, ?ITER_RESULT(A, V, Ended)).
+step_made(_, [_ | St], ?ENV, _, return, loop_value, Site) ->
+    Done = element(6, Site),
+    ?GO(Done, undefined, [undefined | St]);
+step_made(V, St, ?ENV, _, return, bare_value, Site) ->
+    Done = element(6, Site),
+    ?GO(Done, V, St);
+step_made(V, St, ?ENV, N, hand_on, iter_result_object, _) -> ?GO(N, V, St);
+%% the result of an iterator that it yields from is read as if this frame had called next
+step_made(V, [Record | St], ?ENV, _, hand_on, loop_value, Site) ->
+    Takes = element(1, element(5, Site)),
+    ?GO(Takes, V, [Record, undefined | St]);
+step_made(V, St, ?ENV, _, hand_on, bare_value, Site) ->
+    Takes = element(1, element(5, Site)),
+    ?GO(Takes, V, St);
+step_made(V, St, ?ENV, N, return, iter_result_object, _) ->
+    ?PROPS:new_cell(V, St, ?ENV, N, ?ITER_RESULT(A, V, true)).
 
 %% §10.2.2 steps 10-12
 return_derived(V, St, ?ENV, Pc) ->

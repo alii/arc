@@ -2,7 +2,6 @@ import arc/bytecode/key.{type PropertyKey}
 import arc/bytecode/names
 import arc/bytecode/opcode.{type IterView, EntriesView, KeysView, ValuesView}
 import arc/internal/unsafe
-import arc/rt/async as rt_async
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/object as b_object
 import arc/rt/call.{NormalCompletion, ThrowCompletion, call} as rt_call
@@ -194,10 +193,9 @@ pub fn generator_step(
   rec: JsVal,
   generator: Handle,
 ) -> #(Option(JsVal), Agent) {
-  let step = fn(st) { rt_async.gen_step(st, generator, mk_undefined()) }
+  let step = iter_protocol.generator_step_value(_, generator)
   case rt_call.try_run(st, step) {
-    #(NormalCompletion(#(True, _)), st) -> #(None, st)
-    #(NormalCompletion(#(False, v)), st) -> #(Some(v), st)
+    #(NormalCompletion(v), st) -> #(v, st)
     #(ThrowCompletion(thrown), st) -> rt_store.throw(mark_done(st, rec), thrown)
   }
 }

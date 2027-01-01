@@ -230,6 +230,23 @@ pub fn read_step(st: Agent, result: JsVal) -> #(#(Bool, JsVal), Agent) {
   }
 }
 
+pub fn generator_step_value(
+  st: Agent,
+  generator: Handle,
+) -> #(Option(JsVal), Agent) {
+  case rt_async.gen_step(st, generator, mk_undefined()) {
+    #(rt_async.Ends(_), st) -> #(None, st)
+    #(rt_async.Yields(v), st) -> #(Some(v), st)
+    #(rt_async.HandsOn(result), st) -> {
+      let #(#(done, v), st) = read_step(st, result)
+      case done {
+        True -> #(None, st)
+        False -> #(Some(v), st)
+      }
+    }
+  }
+}
+
 // §7.4.8
 pub fn iterator_step_value(
   st: Agent,
@@ -237,11 +254,7 @@ pub fn iterator_step_value(
 ) -> #(Option(JsVal), Agent) {
   case generator_of(st, rec.iterator, rec.next_method) {
     // nobody else would see the object its result came in
-    Some(generator) ->
-      case rt_async.gen_step(st, generator, mk_undefined()) {
-        #(#(True, _), st) -> #(None, st)
-        #(#(False, v), st) -> #(Some(v), st)
-      }
+    Some(generator) -> generator_step_value(st, generator)
     None -> {
       use result, done, st <- iterator_step_result(st, rec)
       case done {
@@ -778,6 +791,19 @@ fn add_values_from_iterable_loop(
       })
       add_values_from_iterable_loop(st, target, rec, adder)
     }
+  }
+}
+
+// §27.5.3.8 steps 7.a.iii-v, the value of a result that says its iterator is done.
+// None is for one that yield* hands on without a look at its value
+pub fn read_delegated(st: Agent, result: JsVal) -> #(Option(JsVal), Agent) {
+  use done, st <- read_done(st, result)
+  case done {
+    True -> {
+      let #(v, st) = rt_obj.get_prop(st, result, StringKey(names.value))
+      #(Some(v), st)
+    }
+    False -> #(None, st)
   }
 }
 

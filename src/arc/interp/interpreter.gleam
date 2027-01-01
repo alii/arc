@@ -50,8 +50,9 @@ import arc/interp/kernel
 import arc/interp/lazy
 import arc/interp/state.{
   type Outcome, type State, type StepExit, type VmError, AnyValue,
-  AsyncDelegateResume, Completed, DelegateYield, Frame, InternalError, Returned,
-  StackUnderflow, State, Suspended, SuspensionLeak, Threw, VmFailed, Yielded,
+  AsyncDelegateResume, Completed, DelegateHandOn, DelegateYield, Frame,
+  InternalError, Returned, StackUnderflow, State, Suspended, SuspensionLeak,
+  Threw, VmFailed, Yielded,
 }
 import arc/interp/thread
 import arc/interp/using
@@ -190,20 +191,18 @@ pub fn after_exit(exit: StepExit) -> Result(#(Outcome, State), VmError) {
     VmFailed(err, _) -> Error(err)
     Yielded(kind, yielded_value, post) -> {
       // must spread from post: the step may have run user code
-      let parked = case kind {
+      let below =
+        State(..post, stack: case post.stack {
+          [_arg_or_result, ..rest] -> rest
+          [] -> []
+        })
+      case kind {
         // keep pc so the resume re-executes yieldstar
-        DelegateYield ->
-          State(..post, stack: case post.stack {
-            [_arg, ..rest] -> rest
-            [] -> []
-          })
+        DelegateYield -> thread.yielded(below, yielded_value)
+        DelegateHandOn -> thread.handed_on(below, yielded_value)
         AsyncDelegateResume(next_pc:) ->
-          State(..post, pc: next_pc, stack: case post.stack {
-            [_result_obj, ..rest] -> rest
-            [] -> []
-          })
+          thread.yielded(State(..below, pc: next_pc), yielded_value)
       }
-      thread.yielded(parked, yielded_value)
     }
     Threw(thrown, post) ->
       case unwind_to_catch(post, thrown) {
@@ -2012,15 +2011,18 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
           use #(types.IteratorRecord(iterator, next_fn), state) <- result.try(
             delegate_target(state, record),
           )
-          use #(#(done, val), state) <- result.try(delegate_step(
+          use #(step, state) <- result.try(delegate_step(
             state,
             iterator,
             next_fn,
             arg,
           ))
-          case done {
-            True -> Ok(State(..state, stack: [val, ..rest], pc: state.pc + 1))
-            False -> Error(Yielded(DelegateYield, val, state))
+          case step {
+            rt_async.Ends(val) ->
+              Ok(State(..state, stack: [val, ..rest], pc: state.pc + 1))
+            rt_async.Yields(val) -> Error(Yielded(DelegateYield, val, state))
+            rt_async.HandsOn(result) ->
+              Error(Yielded(DelegateHandOn, result, state))
           }
         }
         _ -> underflow(state, "YieldStar")
@@ -2825,8 +2827,8 @@ pub fn step_result_general(
 pub fn delegate_result_general(
   state: State,
   result: JsVal,
-) -> Result(#(#(Bool, JsVal), State), StepExit) {
-  guarded2(state, iter_protocol.read_iter_result, result)
+) -> Result(#(Option(JsVal), State), StepExit) {
+  guarded2(state, iter_protocol.read_delegated, result)
 }
 
 fn next_by_plan(
@@ -2836,16 +2838,15 @@ fn next_by_plan(
 ) -> Result(#(#(Bool, JsVal), State), StepExit) {
   case plan {
     kernel.ResumeGenerator(generator) -> {
-      use #(#(done, value), state) <- result.map(guarded3(
+      use #(value, state) <- result.map(guarded2(
         state,
-        rt_async.gen_step,
+        iter_protocol.generator_step_value,
         generator,
-        mk_undefined(),
       ))
-      case done {
+      case value {
         // what it returned is for yield* and whoever calls next
-        True -> #(#(True, mk_undefined()), state)
-        False -> #(#(False, value), state)
+        None -> #(#(True, mk_undefined()), state)
+        Some(value) -> #(#(False, value), state)
       }
     }
     kernel.Advanced(..) | kernel.PairAdvanced(..) | kernel.IterMiss ->
@@ -2858,15 +2859,24 @@ fn delegate_step(
   iterator: JsVal,
   next_fn: JsVal,
   arg: JsVal,
-) -> Result(#(#(Bool, JsVal), State), StepExit) {
-  case native_generator(state.agent, iterator, next_fn) {
-    Some(generator) -> guarded3(state, rt_async.gen_step, generator, arg)
-    None -> {
-      use #(res, state) <- result.try(
-        guarded4(state, rt_call.call, next_fn, iterator, [arg]),
-      )
-      guarded2(state, iter_protocol.read_iter_result, res)
+) -> Result(#(rt_async.GenStep, State), StepExit) {
+  use #(step, state) <- result.try(
+    case native_generator(state.agent, iterator, next_fn) {
+      Some(generator) -> guarded3(state, rt_async.gen_step, generator, arg)
+      None -> {
+        use #(res, state) <- result.map(
+          guarded4(state, rt_call.call, next_fn, iterator, [arg]),
+        )
+        #(rt_async.HandsOn(res), state)
+      }
+    },
+  )
+  case step {
+    rt_async.HandsOn(res) -> {
+      use #(ended, state) <- result.map(delegate_result_general(state, res))
+      #(option.map(ended, rt_async.Ends) |> option.unwrap(step), state)
     }
+    rt_async.Yields(_) | rt_async.Ends(_) -> Ok(#(step, state))
   }
 }
 

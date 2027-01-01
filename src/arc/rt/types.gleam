@@ -1999,6 +1999,8 @@ pub type Step {
   StepReturn(JsVal)
   StepThrow(JsVal)
   StepYield(value: JsVal, resume: Resume)
+  // §27.5.3.8 yield* gives the result of another iterator as it got it
+  StepHandOn(result: JsVal, resume: Resume)
   StepAwait(value: JsVal, resume: Resume)
 }
 

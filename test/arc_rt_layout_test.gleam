@@ -33,8 +33,8 @@ import arc/rt/types.{
   GlobalObj, Handle, IteratorRecord, KHandle, MapObj, ModuleNamespace, NativeFn,
   NoElements, Ordinary, ProxyObj, ResumeCompiled, ReturnThis, SAsyncContext,
   SAsyncGen, SBox, SObject, SShapedObject, SetObj, ShapeDesc, Sparse, StepAwait,
-  StepReturn, StepThrow, StepYield, Store, StringKey, StringObj, SuspendedFrame,
-  SymbolKey, TypedArrayObj, mk_int, plain_object,
+  StepHandOn, StepReturn, StepThrow, StepYield, Store, StringKey, StringObj,
+  SuspendedFrame, SymbolKey, TypedArrayObj, mk_int, plain_object,
 }
 import arc/rt/val as rt_val
 import erlang_kernels
@@ -908,6 +908,7 @@ pub fn step_and_resume_test() {
   assert tag_of(StepYield(v, compiled)) == tag("STEP_YIELD")
   assert element_of(2, dyn(StepYield(v, compiled))) == dyn(v)
   assert element_of(3, dyn(StepYield(v, compiled))) == dyn(compiled)
+  assert tag_of(StepHandOn(v, compiled)) == tag("STEP_HAND_ON")
   assert tag_of(StepAwait(v, parked)) == tag("STEP_AWAIT")
   assert element_of(3, dyn(StepAwait(v, parked))) == dyn(parked)
 }

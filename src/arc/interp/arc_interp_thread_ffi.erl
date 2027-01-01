@@ -3,7 +3,7 @@
 -export([enter/1, build/2]).
 -export([put_local/21, store_top/2, fill/1, via/21, via_op/21, via_flushed/21,
          via_local/22, stepped/21, tdz/19, threw/19, iterator_next/20,
-         waiting/2, run_body/8, yielded/2, redrafted/2, ran/2, completed/3, collected/18]).
+         waiting/2, run_body/8, yielded/2, handed_on/2, redrafted/2, ran/2, completed/3, collected/18]).
 
 -include("arc_interp_thread.hrl").
 
@@ -1240,10 +1240,11 @@ op(yield_star, Pc, S, X) ->
     Done = ?FN -> ?GO(N, T, tl(St)) end,
     %% a value of the inner generator's goes straight out, and then this op goes on
     Yield = ?OP(yielded(T, St, ?ENV, Pc)),
-    Site = step_site(Yield, ?ITER:takes_delegated(Yield, Done, Pc), Pc, X),
+    HandOn = ?OP(handed_on(T, St, ?ENV, Pc)),
+    Site = step_site(Yield, ?ITER:takes_delegated(HandOn, Done, Pc), Done, Pc, X),
     ?PUSHING(S, case St of
                     [Sent, {?ITERATORRECORD_TAG, _, _} = Record | _] ->
-                        delegate(Sent, tl(St), ?ENV, Site, Done, Record);
+                        delegate(Sent, tl(St), ?ENV, Site, Record);
                     _ -> via_jumping(yield_star, St, ?ENV, Pc)
                 end);
 op({push_try, Catch, Kind}, Pc, S, X) ->
@@ -1533,7 +1534,7 @@ taking(for_in_next, Pc, X) ->
     end;
 taking(iterator_next, Pc, #cx{ops = Ops} = X) ->
     {More, Done} = after_next(Pc, X),
-    Site = step_site(More, ?ITER:takes_step(More, Done, Pc), Pc, X),
+    Site = step_site(More, ?ITER:takes_step(More, Done, Pc), Done, Pc, X),
     case {element(Pc + 1, Ops), element(Pc + 2, Ops)} of
         {{jump_if_true, _}, {unpack_array, _, _}} when not is_map_key(Pc + 1, X#cx.pcs) ->
             next_to_unpack(Site, Done);
@@ -1547,11 +1548,11 @@ taken_at(Taker, Pc, X) ->
     {_, Pc1, Line, Mode} = site(Taker, Pc, X),
     {Taker, Pc1, Line, Mode band (?KEEP_NOTHING - 1)}.
 
-%% the site of a step of a generator, and as a fifth field that of a step of an iterator
-%% with a method of its own
-step_site(N, Taker, Pc, X) ->
+%% the site of a step of a generator, with two more fields: the site of a step of an
+%% iterator with a method of its own, and what goes on once there are no more
+step_site(N, Taker, Done, Pc, X) ->
     {_, Pc1, Line, Mode} = Taken = taken_at(Taker, Pc, X),
-    {N, Pc1, Line, Mode, Taken}.
+    {N, Pc1, Line, Mode, Taken, Done}.
 
 next(Site, Done) ->
     ?FN ->
@@ -1617,7 +1618,7 @@ iterator_next({?ITERATORRECORD_TAG, {?HANDLE_TAG, Id}, {?HANDLE_TAG, NextId}} = 
         {?SOBJECT_TAG, {?NATIVEFN_TAG, ?TOKEN_GENERATOR_NEXT, _, _, _}, _, _, _, _, _} ->
             ?LOOK(Id),
             case waiting(Near1, F) of
-                #suspended_frame{} = Waits -> step_of([Record | St], ?ENV1, Site, Done, Waits);
+                #suspended_frame{} = Waits -> step_of([Record | St], ?ENV1, Site, Waits);
                 _ -> step_any(Record, St, ?ENV1, Site, Done)
             end;
         {?SOBJECT_TAG, #bytecode_fn{} = Method, _, _, _, _, _} ->
@@ -1627,8 +1628,8 @@ iterator_next({?ITERATORRECORD_TAG, {?HANDLE_TAG, Id}, {?HANDLE_TAG, NextId}} = 
 iterator_next(Record, St, ?ENV, Site, Done) -> step_any(Record, St, ?ENV, Site, Done).
 
 %% for the generator Near
-step_of([{_, Generator, _} | _] = St, ?ENV, Site, Done, Waits) ->
-    Saved = ?SAVED({step_of, Generator, loop_value, Done}),
+step_of([{_, Generator, _} | _] = St, ?ENV, Site, Waits) ->
+    Saved = ?SAVED({step_of, Generator, loop_value, Site}),
     run_body(Generator, Near, Waits, undefined, Saved, F#frame.began, F#frame.depth, A).
 
 step_any(Record, St, ?ENV, Site, Done) ->
@@ -1651,13 +1652,13 @@ next_by(Plan, Record, St, ?ENV, Site, Done) ->
     end.
 
 %% §14.4.14 step 7.a, where the iterator is a generator
-delegate(Sent, St, ?ENV, Site, Done, Record) ->
+delegate(Sent, St, ?ENV, Site, Record) ->
     case arc_rt_lang_ffi:iter_step(A, Record) of
         {resume_generator, {?HANDLE_TAG, H} = Generator} ->
             Cell = arena_get(H, ?CELLS(A)),
             case waiting(Cell, F) of
                 #suspended_frame{} = Waits ->
-                    Saved = ?SAVED({step_of, Generator, bare_value, Done}),
+                    Saved = ?SAVED({step_of, Generator, bare_value, Site}),
                     run_body(Generator, Cell, Waits, Sent, Saved, F#frame.began, F#frame.depth, A);
                 _ -> via_jumping(yield_star, [Sent | St], ?ENV, ?PC1 - 1)
             end;
@@ -1716,17 +1717,23 @@ run_body({_, H}, Cell, Waits, Sent, Saved, Began, Depth, A) ->
     resume(Pc, St1, F, L, A1, H, Cell1, -1, undefined, C, ?RS).
 
 %% §27.5.3.7 the body in F yields V, to go on at Pc
-yielded(V, St, ?ENV, Pc) -> yielded(V, St, F, flushed(F, L, ?RS), A, ?NEAR, Pc).
+yielded(V, St, ?ENV, Pc) -> gives(V, St, F, flushed(F, L, ?RS), A, ?NEAR, Pc, yield).
+
+%% §27.5.3.8 step 7.a.vi, the same where V is the result of another iterator
+handed_on(V, St, ?ENV, Pc) -> gives(V, St, F, flushed(F, L, ?RS), A, ?NEAR, Pc, hand_on).
 
 %% the same for a yield that the general path came to
 yielded(#state{agent = A, pc = Pc, stack = St, locals = L, frame = F}, V) ->
-    yielded(V, St, F, L, A, ?FAR, Pc).
+    gives(V, St, F, L, A, ?FAR, Pc, yield).
 
-yielded(V, St, #frame{return_to = outermost} = F, L, A, ?NEAR, Pc) ->
-    {ok, {{suspended, yield, V}, #state{agent = A, pc = Pc, stack = St, locals = L, frame = F}}};
-yielded(V, St, F, L, A, ?NEAR, Pc) ->
+handed_on(#state{agent = A, pc = Pc, stack = St, locals = L, frame = F}, V) ->
+    gives(V, St, F, L, A, ?FAR, Pc, hand_on).
+
+gives(V, St, #frame{return_to = outermost} = F, L, A, ?NEAR, Pc, How) ->
+    {ok, {{suspended, How, V}, #state{agent = A, pc = Pc, stack = St, locals = L, frame = F}}};
+gives(V, St, F, L, A, ?NEAR, Pc, How) ->
     Waits = ?WAITS(parked_op, Pc, L, St),
-    ?CALLS:end_step(V, false, {?BODYWAITS_TAG, Waits}, F, A, ?NEAR).
+    ?CALLS:end_step(V, How, {?BODYWAITS_TAG, Waits}, F, A, ?NEAR).
 
 on_done(More, Done) ->
     fun(false, [V | St], ?ENV) -> ?GO(More, V, St);

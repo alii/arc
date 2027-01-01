@@ -29,9 +29,9 @@ import arc/rt/types.{
   PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejectFn,
   PromiseRejected, PromiseResolveFn, ReactionJob, Rejection, ResolveThenableJob,
   ResumeCompiled, ReturnUnwindKind, SAsyncContext, SAsyncGen, SObject, StepAwait,
-  StepReturn, StepThrow, StepYield, Store, StoreMeta, StringKey, SuspendedFrame,
-  ThrowerPassThrough, classify, job_queue_new, job_queue_pop, job_queue_push,
-  job_queue_to_list, mk_bool, mk_object, mk_string, mk_undefined,
+  StepHandOn, StepReturn, StepThrow, StepYield, Store, StoreMeta, StringKey,
+  SuspendedFrame, ThrowerPassThrough, classify, job_queue_new, job_queue_pop,
+  job_queue_push, job_queue_to_list, mk_bool, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val.{is_callable} as rt_val
 import gleam/int
@@ -675,17 +675,33 @@ fn generator_prototype(
 
 // §27.5.3.3 generatorresume
 pub fn gen_next(st: Agent, gen_h: Handle, sent: JsVal) -> #(Handle, Agent) {
-  let #(#(done, v), st) = gen_step(st, gen_h, sent)
-  alloc_iter_result(st, v, done)
+  let #(step, st) = gen_step(st, gen_h, sent)
+  iter_result_of(st, step)
 }
 
-pub fn gen_step(
-  st: Agent,
-  gen_h: Handle,
-  sent: JsVal,
-) -> #(#(Bool, JsVal), Agent) {
+/// what a step of a generator came to
+pub type GenStep {
+  Yields(JsVal)
+  /// the result of an iterator that it yields from, whose done was false
+  HandsOn(result: JsVal)
+  Ends(JsVal)
+}
+
+fn iter_result_of(st: Agent, step: GenStep) -> #(Handle, Agent) {
+  case step {
+    Yields(v) -> alloc_iter_result(st, v, False)
+    Ends(v) -> alloc_iter_result(st, v, True)
+    HandsOn(result) -> {
+      let assert Some(h) = rt_val.handle_of(result)
+        as "rt_async: yield* handed on what is not an object"
+      #(h, st)
+    }
+  }
+}
+
+pub fn gen_step(st: Agent, gen_h: Handle, sent: JsVal) -> #(GenStep, Agent) {
   case generator_body(st, gen_h) {
-    BodyEnded -> #(#(True, mk_undefined()), st)
+    BodyEnded -> #(Ends(mk_undefined()), st)
     BodyRuns -> rt_val.throw_type_error(st, "Generator is already running")
     BodyWaits(resume:) -> gen_resume(st, gen_h, resume, #(sent_next, sent))
   }
@@ -694,11 +710,11 @@ pub fn gen_step(
 // §27.5.3.4 generatorresumeabrupt, return
 pub fn gen_return(st: Agent, gen_h: Handle, v: JsVal) -> #(Handle, Agent) {
   use st, resume <- gen_abrupt(st, gen_h)
-  let #(#(done, v), st) = case resume {
-    None -> #(#(True, v), st)
+  let #(step, st) = case resume {
+    None -> #(Ends(v), st)
     Some(resume) -> gen_resume(st, gen_h, resume, #(sent_return, v))
   }
-  alloc_iter_result(st, v, done)
+  iter_result_of(st, step)
 }
 
 // §27.5.3.4 generatorresumeabrupt, throw
@@ -707,8 +723,8 @@ pub fn gen_throw(st: Agent, gen_h: Handle, e: JsVal) -> #(Handle, Agent) {
   case resume {
     None -> rt_store.throw(st, e)
     Some(resume) -> {
-      let #(#(done, v), st) = gen_resume(st, gen_h, resume, #(sent_throw, e))
-      alloc_iter_result(st, v, done)
+      let #(step, st) = gen_resume(st, gen_h, resume, #(sent_throw, e))
+      iter_result_of(st, step)
     }
   }
 }
@@ -735,15 +751,19 @@ fn gen_resume(
   gen_h: Handle,
   resume: Resume,
   sent: #(Int, JsVal),
-) -> #(#(Bool, JsVal), Agent) {
+) -> #(GenStep, Agent) {
   let st = set_generator_body(st, gen_h, BodyRuns) |> rt_store.enter_call
   let #(step, st) = apply_resume(st, resume, sent)
   let st = rt_store.leave_call(st)
   case step {
-    StepReturn(v) -> #(#(True, v), end_generator(st, gen_h))
+    StepReturn(v) -> #(Ends(v), end_generator(st, gen_h))
     StepThrow(e) -> end_generator(st, gen_h) |> rt_store.throw(e)
     StepYield(value:, resume:) -> #(
-      #(False, value),
+      Yields(value),
+      set_generator_body(st, gen_h, BodyWaits(resume:)),
+    )
+    StepHandOn(result:, resume:) -> #(
+      HandsOn(result),
       set_generator_body(st, gen_h, BodyWaits(resume:)),
     )
     StepAwait(..) ->
@@ -1400,6 +1420,8 @@ fn drive_asyncgen_step(
       let st = fulfill_iter(st, req.resolve, value, done: False)
       drain_queue(st, gen_h)
     }
+    StepHandOn(..) ->
+      panic as "rt_async: async generator body handed on a result"
     StepAwait(value:, resume:) -> {
       let st = write_asyncgen(st, gen_h, fn(ag) { AsyncGenLive(..ag, resume:) })
       await(st, gen_h, value)
@@ -1588,7 +1610,7 @@ pub fn started(st: Agent, step: Step) -> #(Handle, Agent) {
         True -> unsettled
         False -> PromiseFulfilled(v)
       }
-    StepThrow(_) | StepAwait(..) | StepYield(..) -> unsettled
+    StepThrow(_) | StepAwait(..) | StepYield(..) | StepHandOn(..) -> unsettled
   }
   let kind = PromiseObj(state:, is_handled: False)
   let #(h, st) = alloc_shell(st, kind, Some(st.realm.promise.prototype))
@@ -1618,7 +1640,7 @@ fn drive_async_step(
       }
       await(st, ctx_h, value)
     }
-    StepYield(..) ->
+    StepYield(..) | StepHandOn(..) ->
       panic as "rt_async: plain async function body produced a yield step"
   }
 }
