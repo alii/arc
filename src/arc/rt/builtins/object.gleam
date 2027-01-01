@@ -7,6 +7,7 @@ import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
 import arc/rt/elements
+import arc/rt/gc as rt_gc
 import arc/rt/integrity.{type Integrity, Frozen, Sealed}
 import arc/rt/iteration.{Observable, Plain}
 import arc/rt/js_string
@@ -1013,11 +1014,24 @@ fn group_by(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
       rt_val.throw_type_error(st, "Object.groupBy callback is not callable")
     True -> {
       let call = rt_call.prepare_call(st, callback, mk_undefined())
+      let name_of = fn(st, args) {
+        let #(name, st) = call(st, args)
+        rt_val.to_primitive(st, name, types.HintString)
+      }
       let #(walk, st) = iter_protocol.walk(st, items)
+      let #(walk, steps, held, st) =
+        elements.keyed_array(st, walk, with: name_of)
+      let watch = rt_gc.watch(st)
       let #(#(held, _steps), st) = {
-        use st, held, item, k <- iter_protocol.walk_through(st, walk, adds: 2)
-        let #(name, st) = call(st, [item, mk_int(k)])
-        let #(name, st) = rt_val.to_primitive(st, name, types.HintString)
+        use st, held, item, k <- iter_protocol.walk_on_through(
+          st,
+          walk,
+          adds: 2,
+          held:,
+          steps:,
+          watch:,
+        )
+        let #(name, st) = name_of(st, [item, mk_int(k)])
         #([item, name, ..held], st)
       }
       // of a primitive, which nobody sees

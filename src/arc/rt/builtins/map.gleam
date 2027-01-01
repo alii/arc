@@ -6,6 +6,7 @@ import arc/rt/builtins/helpers.{first_arg_or_undefined, two_args_or_undefined}
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
+import arc/rt/elements
 import arc/rt/gc as rt_gc
 import arc/rt/iteration
 import arc/rt/obj as rt_obj
@@ -162,8 +163,17 @@ fn map_group_by(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   })
   let call = rt_call.prepare_call(st, callback, mk_undefined())
   let #(walk, st) = iter_protocol.walk(st, items)
+  let #(walk, steps, held, st) = elements.keyed_array(st, walk, with: call)
+  let watch = rt_gc.watch(st)
   let #(#(held, _steps), st) = {
-    use st, held, item, k <- iter_protocol.walk_through(st, walk, adds: 2)
+    use st, held, item, k <- iter_protocol.walk_on_through(
+      st,
+      walk,
+      adds: 2,
+      held:,
+      steps:,
+      watch:,
+    )
     let #(key, st) = call(st, [item, mk_int(k)])
     #([item, key, ..held], st)
   }

@@ -17,21 +17,23 @@ pub type OwnElement {
 @external(erlang, "arc_rt_elements_ffi", "own_element")
 pub fn own_element(st: Agent, this: JsVal, idx: Int) -> OwnElement
 
-/// what Array.prototype.flat gives for a plain array, unless it could run code
-@external(erlang, "arc_rt_elements_ffi", "flattened")
-pub fn flattened(st: Agent, v: JsVal, depth: Int) -> Option(List(JsVal))
-
-/// what flatMap takes from v, put on a reversed list, and how many values that is
-@external(erlang, "arc_rt_elements_ffi", "flat_onto")
-pub fn flat_onto(
-  st: Agent,
-  v: JsVal,
-  acc: List(JsVal),
-) -> Option(#(List(JsVal), Int))
+/// what an array with nothing but its items holds, unless it has holes
+@external(erlang, "arc_rt_elements_ffi", "plain_items")
+pub fn plain_items(st: Agent, v: JsVal) -> Option(List(JsVal))
 
 // all of a plain array or arguments object, when none is missing
 @external(erlang, "arc_rt_elements_ffi", "arg_list")
 pub fn arg_list(st: Agent, arr: JsVal) -> Option(List(JsVal))
+
+/// The elements of an array of that length with nothing but its items and no holes. They
+/// can go in another array as they are
+@external(erlang, "arc_rt_elements_ffi", "whole")
+pub fn whole(st: Agent, v: JsVal, length: Int) -> Option(JsElements)
+
+/// All that such an array holds, going into arrays up to `depth` deep in it, the last one
+/// first. None unless they are all like that
+@external(erlang, "arc_rt_elements_ffi", "flat")
+pub fn flat(st: Agent, v: JsVal, length: Int, depth: Int) -> Option(List(JsVal))
 
 // The loops of the array methods that take a callback. Each goes from idx towards end
 // for as long as own_element would hit, and answers with where it got to
@@ -62,6 +64,29 @@ pub fn map(
   with call: Callback,
   onto acc: List(JsVal),
 ) -> #(Int, List(JsVal), Agent)
+
+/// It got to `index` with `count` values in `acc`, the last one first. `left` is what the
+/// callback gave for the element there, when that is for the caller to take apart
+pub type FlatMapped {
+  FlatMapped(
+    index: Int,
+    left: Option(JsVal),
+    count: Int,
+    acc: List(JsVal),
+    st: Agent,
+  )
+}
+
+@external(erlang, "arc_rt_elements_ffi", "flat_map")
+pub fn flat_map(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  with call: Callback,
+  count count: Int,
+  onto acc: List(JsVal),
+) -> FlatMapped
 
 @external(erlang, "arc_rt_elements_ffi", "filter")
 pub fn filter(
@@ -105,7 +130,15 @@ pub fn from_array(
   onto acc: List(JsVal),
 ) -> #(walk, Int, List(JsVal), Agent)
 
-/// the same by the indices of an object, where undefined stands for what isn't there
+/// the same with each value in front of what the callback gave for it
+@external(erlang, "arc_rt_elements_ffi", "keyed_array")
+pub fn keyed_array(
+  st: Agent,
+  walk: walk,
+  with call: Callback,
+) -> #(walk, Int, List(JsVal), Agent)
+
+/// from_array by the indices of an object, where undefined stands for what isn't there
 @external(erlang, "arc_rt_elements_ffi", "from_like")
 pub fn from_like(
   st: Agent,
@@ -234,6 +267,22 @@ pub fn splice(
       }
     }
     _ -> in_place()
+  }
+}
+
+/// the same for a new array, of elements without holes that another one keeps. It begins
+/// with the first slot, so that it is as quick to read as any
+pub fn spliced(
+  elements: JsElements,
+  len: Int,
+  start: Int,
+  removed: Int,
+  items: List(JsVal),
+) -> JsElements {
+  case elements, start {
+    Dense(data), 0 ->
+      tree_array.splice(0, data, start, removed, items) |> from_offset
+    _, _ -> splice(elements, len, start, removed, items)
   }
 }
 

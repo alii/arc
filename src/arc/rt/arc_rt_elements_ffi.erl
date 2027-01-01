@@ -1,12 +1,16 @@
 %% element kernels; exports may answer miss
 -module(arc_rt_elements_ffi).
--export([flattened/3, flat_onto/3, own_element/3, each/5, map/6, filter/6, reduce/7, until/7,
-         from_array/4, from_like/6, has_none/3, arg_list/2, run/3, set/3, set_numbered/3,
-         delete_numbered/2, numbered/1, chain_lacks_index/4, index_kind_is_plain/1, elem_has/2]).
+-export([plain_items/2, whole/3, own_element/3, each/5, map/6, flat_map/7, filter/6, reduce/7,
+         until/7, flat/4, from_array/4, keyed_array/3, from_like/6, has_none/3, arg_list/2, run/3,
+         set/3, set_numbered/3, delete_numbered/2, numbered/1, chain_lacks_index/4,
+         index_kind_is_plain/1, elem_has/2]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
 -compile({inline, [own_read/2, elem_at/2, walked/12]}).
+
+%% how deep flat goes by itself
+-define(DEEP, 500).
 
 -define(HIT(Expr),
         case Expr of
@@ -154,6 +158,13 @@ each(St, Obj, Idx, End, Call) ->
     {Idx1, _, St1} = stretches(St, Obj, Idx, End, 1, each, Call, undefined),
     {Idx1, St1}.
 map(St, Obj, Idx, End, Call, Acc) -> stretches(St, Obj, Idx, End, 1, map, Call, Acc).
+%% Call gives what each element becomes, or an array of that
+flat_map(St, Obj, Idx, End, Call, Count, Acc) ->
+    case stretches(St, Obj, Idx, End, 1, flat, Call, [Count | Acc]) of
+        {left, Value, [Count1 | Acc1], Idx1, St1} ->
+            {flat_mapped, Idx1, {?SOME, Value}, Count1, Acc1, St1};
+        {Idx1, [Count1 | Acc1], St1} -> {flat_mapped, Idx1, ?NONE, Count1, Acc1, St1}
+    end.
 filter(St, Obj, Idx, End, Call, Acc) -> stretches(St, Obj, Idx, End, 1, filter, Call, Acc).
 reduce(St, Obj, Idx, End, Step, Call, Acc) ->
     stretches(St, Obj, Idx, End, Step, reduce, Call, Acc).
@@ -164,7 +175,12 @@ until(St, Obj, Idx, End, Step, Call, Wanted) ->
 %% These two are for Array.from, whose callback isn't given the object. The first goes on
 %% with an iterator's record for as long as it gives what an array has or inherits without
 %% code of anyone's. Answers with the record it got to too
-from_array(St, {?ARC_ITER, Id, From, _, ?VIEW_VALUES} = Record, Call, Acc) when ?IS_HANDLE(Id) ->
+from_array(St, Record, Call, Acc) -> from_array(St, Record, from, Call, Acc).
+%% with each element in front of what Call gave for it
+keyed_array(St, Record, Call) -> from_array(St, Record, keyed, Call, []).
+
+from_array(St, {?ARC_ITER, Id, From, _, ?VIEW_VALUES} = Record, How, Call, Acc)
+  when ?IS_HANDLE(Id) ->
     End = case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, _} -> ?ITEM_COUNT(Items);
         {?SARGUMENTS_TAG, Items, _, _} -> ?ITEM_COUNT(Items);
@@ -181,9 +197,9 @@ from_array(St, {?ARC_ITER, Id, From, _, ?VIEW_VALUES} = Record, Call, Acc) when 
                 arc_rt_store_ffi:throw(S2, Thrown)
         end
     end,
-    {Idx1, Acc1, St1} = stretches(St, Id, From, max(From, End), 1, from, OrStop, Acc),
+    {Idx1, Acc1, St1} = stretches(St, Id, From, max(From, End), 1, How, OrStop, Acc),
     {setelement(3, Record, Idx1), Idx1, Acc1, St1};
-from_array(St, Record, _, Acc) -> {Record, 0, Acc, St}.
+from_array(St, Record, _, _, Acc) -> {Record, 0, Acc, St}.
 %% and the second goes by an object's indices
 from_like(St, Obj, Idx, End, Call, Acc) -> stretches(St, Obj, Idx, End, 1, like, Call, Acc).
 
@@ -206,13 +222,15 @@ stretches(St, Obj, Idx, End, Step, How, Call, Acc, Calls, Watch) ->
     Stop = Idx + Step * ?STRETCH,
     case walk(St, Obj, Idx, Stop, Step, How, Call, Acc) of
         {Stop, Acc1, St1} ->
-            Held = case How of
-                reduce -> [Acc1];
-                _ when is_list(Acc1) -> Acc1;
-                _ -> []
-            end,
             Calls1 = Calls + ?STRETCH,
-            {Watch1, St2} = 'arc@rt@gc':between_calls(St1, Watch, Held, Calls1),
+            {Held, Count} = case How of
+                reduce -> {[Acc1], Calls1};
+                flat -> {tl(Acc1), hd(Acc1)};
+                keyed -> {Acc1, 2 * Calls1};
+                _ when is_list(Acc1) -> {Acc1, Calls1};
+                _ -> {[], Calls1}
+            end,
+            {Watch1, St2} = 'arc@rt@gc':between_calls(St1, Watch, Held, Count),
             stretches(St2, Obj, Stop, End, Step, How, Call, Acc1, Calls1, Watch1);
         Stopped -> Stopped
     end.
@@ -234,7 +252,8 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc)
                 none -> absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell)
             end;
         %% they have a length of their own, for which an iterator looks
-        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, _, _, _, _} when How =:= from -> {Idx, Acc, St};
+        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, _, _, _, _} when How =:= from; How =:= keyed ->
+            {Idx, Acc, St};
         Cell when ?IS_SHAPED(Cell) -> absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell);
         Cell ->
             case own_element(St, Obj, Idx) of
@@ -245,7 +264,8 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc)
 walk(St, _, Idx, _, _, _, _, Acc) -> {Idx, Acc, St}.
 
 %% the object has no such element
-absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell) when How =:= from; How =:= like ->
+absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell)
+  when How =:= from; How =:= like; How =:= keyed ->
     IsPast = case Cell of
         _ when How =:= like -> false;
         {?SARRAY_TAG, Items, _} -> Idx >= ?ITEM_COUNT(Items);
@@ -272,6 +292,7 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell)
             {R, St1} = Call(St, case How of
                                     reduce -> [Acc, V, Idx, Obj];
                                     from -> [V, Idx];
+                                    keyed -> [V, Idx];
                                     like -> [V, Idx];
                                     _ -> [V, Idx, Obj]
                                 end),
@@ -281,6 +302,14 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell)
                 like -> walked(St1, Obj, Idx, End, Step, How, Call, [R | Acc], K, Run, Cells, Cell);
                 reduce -> walked(St1, Obj, Idx, End, Step, How, Call, R, K, Run, Cells, Cell);
                 each -> walked(St1, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell);
+                keyed ->
+                    walked(St1, Obj, Idx, End, Step, How, Call, [V, R | Acc], K, Run, Cells, Cell);
+                flat ->
+                    case flattened(St1, R, Acc) of
+                        miss -> {left, R, Acc, Idx, St1};
+                        Acc1 ->
+                            walked(St1, Obj, Idx, End, Step, How, Call, Acc1, K, Run, Cells, Cell)
+                    end;
                 _ ->
                     case arc_rt_val_ffi:to_boolean(R) of
                         true when How =:= filter ->
@@ -307,6 +336,58 @@ walked(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell) ->
             end
     end.
 
+%% Acc with V, or with all that V holds when that is an array
+flattened(St, V, [Count | Values]) when ?IS_HANDLE(V) ->
+    case arena_get(V, element(?AGENT_CELLS, St)) of
+        {?SARRAY_TAG, {A, B}, _} when A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
+            [Count + 2, B, A | Values];
+        Cell ->
+            case held(Cell) of
+                alone -> [Count + 1, V | Values];
+                {?SOME, L} -> [Count + length(L) | lists:reverse(L, Values)];
+                ?NONE -> miss
+            end
+    end;
+flattened(_, V, [Count | Values]) -> [Count + 1, V | Values].
+
+%% {some, what an array holds}, or alone for what is no array
+held({?SARRAY_TAG, Items, _}) -> hole_free(arc_tree_array_ffi:to_list(Items));
+held({?SOBJECT_TAG, Kind, _, _, _, _})
+  when element(1, Kind) =:= ?ARRAYOBJ_TAG; element(1, Kind) =:= ?PROXYOBJ_TAG -> ?NONE;
+held(_) -> alone.
+
+%% All that the array Obj of Len elements holds, going into arrays up to Depth deep in it,
+%% the last one first, when they are all plain and without holes
+flat(St, Obj, Len, Depth) ->
+    case whole(St, Obj, Len) of
+        {?SOME, {?ELEMS_DENSE, Items}} ->
+            case flat(arc_tree_array_ffi:to_list(Items), Depth, element(?AGENT_CELLS, St), [], 0) of
+                miss -> ?NONE;
+                Values -> {?SOME, Values}
+            end;
+        ?NONE -> ?NONE
+    end.
+
+flat(_, _, _, _, ?DEEP) -> miss;
+flat(Values, 0, _, Acc, _) -> lists:reverse(Values, Acc);
+flat([V | Values], Left, Cells, Acc, Depth) when ?IS_HANDLE(V) ->
+    case arena_get(V, Cells) of
+        {?SARRAY_TAG, {A, B}, _} when Left =:= 1, A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
+            flat(Values, Left, Cells, [B, A | Acc], Depth);
+        Cell ->
+            case held(Cell) of
+                alone -> flat(Values, Left, Cells, [V | Acc], Depth);
+                {?SOME, L} ->
+                    case flat(L, Left - 1, Cells, Acc, Depth + 1) of
+                        miss -> miss;
+                        Acc1 -> flat(Values, Left, Cells, Acc1, Depth)
+                    end;
+                ?NONE -> miss
+            end
+    end;
+flat([V | Values], Left, Cells, Acc, Depth) -> flat(Values, Left, Cells, [V | Acc], Depth);
+flat([], _, _, Acc, _) -> Acc.
+
 run_at(Idx, {?ELEMS_DENSE, Slots}) -> arc_tree_array_ffi:run_at(Idx, Slots);
 run_at(Idx, {?ELEMS_SHIFTED, Offset, Slots}) when is_integer(Offset) ->
     case arc_tree_array_ffi:run_at(Idx + Offset, Slots) of
@@ -315,56 +396,28 @@ run_at(Idx, {?ELEMS_SHIFTED, Offset, Slots}) when is_integer(Offset) ->
     end;
 run_at(_, _) -> none.
 
--define(IS_ARRAY_OR_PROXY(Kind),
-        element(1, Kind) =:= ?ARRAYOBJ_TAG orelse element(1, Kind) =:= ?PROXYOBJ_TAG).
-%% an array that holds itself would go on without end
--define(MAX_NESTING, 100).
+%% the elements of an array of length Len without holes, for an array of its own to start
+%% with. Nobody could tell them from a copy
+whole(St, Id, Len) when ?IS_HANDLE(Id) ->
+    Items = case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SARRAY_TAG, Slots, _} -> Slots;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, {?ELEMS_DENSE, Slots}, _} when Props =:= #{} ->
+            Slots;
+        _ -> {}
+    end,
+    case ?ITEM_COUNT(Items) =:= Len andalso arc_tree_array_ffi:is_whole(Items) of
+        true -> {?SOME, {?ELEMS_DENSE, Items}};
+        false -> ?NONE
+    end;
+whole(_, _, _) -> ?NONE.
 
-%% §23.1.3.13.1 flattenintoarray, or none when it comes to anything but plain arrays
-%% without holes, as then it could run code
-flattened(St, Id, Depth) when ?IS_HANDLE(Id) ->
-    Cells = element(?AGENT_CELLS, St),
-    case arena_get(Id, Cells) of
-        {?SARRAY_TAG, Items, _} ->
-            case flat(arc_tree_array_ffi:to_list(Items), Depth, 0, Cells, []) of
-                miss -> ?NONE;
-                Flat -> {?SOME, lists:reverse(Flat)}
-            end;
+plain_items(St, Id) when ?IS_HANDLE(Id) ->
+    case arc_rt_store_ffi:opened(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, _} when Props =:= #{} ->
+            dense_prefix(Els, Len);
         _ -> ?NONE
     end;
-flattened(_, _, _) -> ?NONE.
-
-flat([V | Vs], Depth, Level, Cells, Acc) when Level < Depth, ?IS_HANDLE(V) ->
-    case arena_get(V, Cells) of
-        {?SARRAY_TAG, {A, B}, _} when Level + 1 =:= Depth, A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
-            flat(Vs, Depth, Level, Cells, [B, A | Acc]);
-        {?SARRAY_TAG, Items, _} when Level < ?MAX_NESTING ->
-            case flat(arc_tree_array_ffi:to_list(Items), Depth, Level + 1, Cells, Acc) of
-                miss -> miss;
-                Acc1 -> flat(Vs, Depth, Level, Cells, Acc1)
-            end;
-        {?SARRAY_TAG, _, _} -> miss;
-        {?SOBJECT_TAG, Kind, _, _, _, _} when ?IS_ARRAY_OR_PROXY(Kind) -> miss;
-        _ -> flat(Vs, Depth, Level, Cells, [V | Acc])
-    end;
-flat([?ELEMS_HOLE | _], _, _, _, _) -> miss;
-flat([V | Vs], Depth, Level, Cells, Acc) -> flat(Vs, Depth, Level, Cells, [V | Acc]);
-flat([], _, _, _, Acc) -> Acc.
-
-%% V, or what it holds as an array, on a reversed list, and how many that is
-flat_onto(St, Id, Acc) when ?IS_HANDLE(Id) ->
-    case arena_get(Id, element(?AGENT_CELLS, St)) of
-        {?SARRAY_TAG, {A, B}, _} when A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
-            {?SOME, {[B, A | Acc], 2}};
-        {?SARRAY_TAG, Items, _} ->
-            case hole_free(arc_tree_array_ffi:to_list(Items)) of
-                {?SOME, L} -> {?SOME, {lists:reverse(L, Acc), ?ITEM_COUNT(Items)}};
-                ?NONE -> ?NONE
-            end;
-        {?SOBJECT_TAG, Kind, _, _, _, _} when ?IS_ARRAY_OR_PROXY(Kind) -> ?NONE;
-        _ -> {?SOME, {[Id | Acc], 1}}
-    end;
-flat_onto(_, V, Acc) -> {?SOME, {[V | Acc], 1}}.
+plain_items(_, _) -> ?NONE.
 
 %% {the values from Idx on that sit side by side, the index after them}, or none past
 %% the end. None are from End on, and a hole is among them as such

@@ -2556,20 +2556,19 @@ fn array_flat(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
     }
   }
   let #(species, st) = array_species_create(st, this, 0)
-  case elements.flattened(st, this, depth) {
-    Some(kept) -> finish_species_list(st, kept, species)
-    None -> {
-      let #(kept_rev, st) = flatten_into(st, this, length, depth, 0, [])
-      finish_species_list(st, list.reverse(kept_rev), species)
-    }
+  let #(kept_rev, st) = case elements.flat(st, this, length, depth) {
+    Some(kept_rev) -> #(kept_rev, st)
+    None -> flatten_into(st, this, length, depth, 0, [])
   }
+  finish_species_list(st, kept_rev, species)
 }
 
 fn finish_species_list(
   st: Agent,
-  kept: List(JsVal),
+  kept_rev: List(JsVal),
   species: Option(Handle),
 ) -> #(JsVal, Agent) {
+  let kept = list.reverse(kept_rev)
   case species {
     None -> realm_ops.new_array(st, kept)
     Some(target) -> {
@@ -2581,21 +2580,24 @@ fn finish_species_list(
   }
 }
 
-// returns elements reversed
+// returns elements reversed. `nested` is how many arrays it went into, without end when
+// one holds itself
 fn flatten_into(
   st: Agent,
   src: JsVal,
   length: Int,
   depth: Int,
-  level: Int,
+  nested: Int,
   acc: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   use <- within_budget(st, length)
-  // an array that holds itself never comes to an end
-  use <- bool.lazy_guard(level > limits.max_call_depth, fn() {
+  use <- bool.lazy_guard(nested > limits.max_call_depth, fn() {
     rt_val.throw_range_error(st, "Maximum call stack size exceeded")
   })
-  flatten_into_loop(st, src, 0, length, depth, level, acc)
+  case elements.plain_items(st, src) {
+    Some(items) if depth == 0 -> #(list.fold(items, acc, list.prepend), st)
+    _ -> flatten_into_loop(st, src, 0, length, depth, nested, acc)
+  }
 }
 
 fn flatten_into_loop(
@@ -2604,48 +2606,36 @@ fn flatten_into_loop(
   idx: Int,
   length: Int,
   depth: Int,
-  level: Int,
+  nested: Int,
   acc: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   case idx >= length {
     True -> #(acc, st)
     False -> {
       let #(maybe_elem, st) = get_index_if_present(st, src, idx)
-      case maybe_elem {
-        None -> flatten_into_loop(st, src, idx + 1, length, depth, level, acc)
-        Some(elem) ->
-          case depth > 0 {
-            True -> {
-              case classify(elem), rt_abstract_ops.is_array(st, elem) {
-                KHandle(sub_h), True -> {
-                  let #(sub_len, st) = object_length(st, sub_h)
-                  let #(new_acc, st) =
-                    flatten_into(st, elem, sub_len, depth - 1, level + 1, acc)
-                  flatten_into_loop(
-                    st,
-                    src,
-                    idx + 1,
-                    length,
-                    depth,
-                    level,
-                    new_acc,
-                  )
-                }
-                _, _ ->
-                  flatten_into_loop(st, src, idx + 1, length, depth, level, [
-                    elem,
-                    ..acc
-                  ])
-              }
-            }
-            False ->
-              flatten_into_loop(st, src, idx + 1, length, depth, level, [
-                elem,
-                ..acc
-              ])
-          }
+      let #(acc, st) = case maybe_elem {
+        None -> #(acc, st)
+        Some(elem) -> flatten_element(st, elem, depth, nested, acc)
       }
+      flatten_into_loop(st, src, idx + 1, length, depth, nested, acc)
     }
+  }
+}
+
+fn flatten_element(
+  st: Agent,
+  elem: JsVal,
+  depth: Int,
+  nested: Int,
+  acc: List(JsVal),
+) -> #(List(JsVal), Agent) {
+  let is_array = depth > 0 && rt_abstract_ops.is_array(st, elem)
+  case classify(elem) {
+    KHandle(elem_h) if is_array -> {
+      let #(length, st) = object_length(st, elem_h)
+      flatten_into(st, elem, length, depth - 1, nested + 1, acc)
+    }
+    _ -> #([elem, ..acc], st)
   }
 }
 
@@ -2660,7 +2650,7 @@ fn array_flat_map(
   let #(species, st) = array_species_create(st, this, 0)
   let #(kept_rev, st) =
     array_flat_map_loop(st, this, 0, length, call, [], 0, rt_gc.watch(st))
-  finish_species_list(st, list.reverse(kept_rev), species)
+  finish_species_list(st, kept_rev, species)
 }
 
 fn array_flat_map_loop(
@@ -2673,85 +2663,74 @@ fn array_flat_map_loop(
   count: Int,
   watch: rt_gc.Watch,
 ) -> #(List(JsVal), Agent) {
-  case idx < length {
-    False -> #(acc, st)
-    True ->
-      case elements.own_element(st, arr, idx) {
-        elements.Hit(elem) ->
-          array_flat_map_element(
-            st,
-            arr,
-            idx,
-            length,
-            cb,
-            elem,
-            acc,
-            count,
-            watch,
-          )
-        elements.Miss ->
-          case probe_index_if_present(st, arr, idx) {
-            #(Some(elem), st) ->
-              array_flat_map_element(
-                st,
-                arr,
-                idx,
-                length,
-                cb,
-                elem,
-                acc,
-                count,
-                watch,
-              )
-            #(None, st) ->
-              array_flat_map_loop(
-                st,
-                arr,
-                idx + 1,
-                length,
-                cb,
-                acc,
-                count,
-                watch,
-              )
-          }
+  let elements.FlatMapped(index: idx, left:, count:, acc:, st:) =
+    elements.flat_map(
+      st,
+      arr,
+      from: idx,
+      to: length,
+      with: cb,
+      count:,
+      onto: acc,
+    )
+  let #(left, st) = case left {
+    None if idx < length ->
+      case probe_index_if_present(st, arr, idx) {
+        #(Some(elem), st) -> {
+          let #(mapped, st) = cb(st, [elem, mk_int(idx), arr])
+          #(Some(mapped), st)
+        }
+        #(None, st) -> #(None, st)
       }
+    _ -> #(left, st)
+  }
+  let #(acc, count, st) = case left {
+    Some(mapped) -> flat_map_value(st, mapped, acc, count)
+    None -> #(acc, count, st)
+  }
+  case idx >= length {
+    True -> #(acc, st)
+    False -> {
+      let #(watch, st) = rt_gc.between_calls(st, watch, held: acc, count:)
+      array_flat_map_loop(st, arr, idx + 1, length, cb, acc, count, watch)
+    }
   }
 }
 
-fn array_flat_map_element(
-  st: Agent,
-  arr: JsVal,
-  idx: Int,
-  length: Int,
-  cb: elements.Callback,
-  elem: JsVal,
-  acc: List(JsVal),
-  count: Int,
-  watch: rt_gc.Watch,
-) -> #(List(JsVal), Agent) {
-  let #(mapped, st) = cb(st, [elem, mk_int(idx), arr])
-  let #(acc, count, st) = case elements.flat_onto(st, mapped, acc) {
-    Some(#(acc, added)) -> #(acc, count + added, st)
-    None -> flat_map_object(st, mapped, acc, count)
-  }
-  let #(watch, st) = rt_gc.between_calls(st, watch, held: acc, count:)
-  array_flat_map_loop(st, arr, idx + 1, length, cb, acc, count, watch)
-}
-
-fn flat_map_object(
+fn flat_map_value(
   st: Agent,
   mapped: JsVal,
   acc: List(JsVal),
   count: Int,
 ) -> #(List(JsVal), Int, Agent) {
-  case classify(mapped), rt_abstract_ops.is_array(st, mapped) {
-    KHandle(h), True -> {
-      let #(length, st) = object_length(st, h)
-      let #(acc, st) = flatten_into(st, mapped, length, 0, 0, acc)
-      #(acc, count + length, st)
-    }
-    _, _ -> #([mapped, ..acc], count + 1, st)
+  case classify(mapped) {
+    KHandle(mapped_h) -> flat_map_object(st, mapped, mapped_h, acc, count)
+    _ -> #([mapped, ..acc], count + 1, st)
+  }
+}
+
+fn flat_map_object(
+  st: Agent,
+  mapped: JsVal,
+  mapped_h: Handle,
+  acc: List(JsVal),
+  count: Int,
+) -> #(List(JsVal), Int, Agent) {
+  case elements.plain_items(st, mapped) {
+    Some(items) -> #(
+      list.fold(items, acc, list.prepend),
+      count + list.length(items),
+      st,
+    )
+    None ->
+      case rt_abstract_ops.is_array(st, mapped) {
+        True -> {
+          let #(length, st) = object_length(st, mapped_h)
+          let #(acc, st) = flatten_into(st, mapped, length, 0, 0, acc)
+          #(acc, count + length, st)
+        }
+        False -> #([mapped, ..acc], count + 1, st)
+      }
   }
 }
 
@@ -2840,6 +2819,13 @@ fn array_to_spliced(
   let item_count = list.length(items)
   let new_len = length + item_count - actual_skip_count
   use <- guard_safe_length(st, new_len)
+  use <- option.lazy_unwrap({
+    use whole <- option.map(elements.whole(st, this, length))
+    let new_elements =
+      elements.spliced(whole, length, actual_start, actual_skip_count, items)
+      |> elements.truncate(new_len)
+    alloc_array(st, new_len, new_elements, array_proto)
+  })
   let #(new_elements, st) =
     copy_range_dense(st, this, 0, 0, actual_start, elements.new())
   let new_elements = elements.write_list(new_elements, actual_start, items)
@@ -2869,6 +2855,11 @@ fn array_with(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
         [_, r, ..] -> r
         _ -> mk_undefined()
       }
+      use <- option.lazy_unwrap({
+        use whole <- option.map(elements.whole(st, this, length))
+        let new_elements = elements.set(whole, actual_index, replacement)
+        alloc_array(st, length, new_elements, array_proto)
+      })
       let #(new_elements, st) =
         copy_range_dense(st, this, 0, 0, actual_index, elements.new())
       let new_elements = elements.set(new_elements, actual_index, replacement)
@@ -2894,7 +2885,10 @@ fn array_to_reversed(
   let array_proto = st.realm.array.prototype
   use this, _h, length, st <- require_array(st, this)
   use <- within_budget(st, length)
-  let #(reversed, st) = collect_elements_descending(st, this, length - 1, [])
+  let #(reversed, st) = case elements.plain_items(st, this) {
+    Some(items) -> #(list.reverse(items), st)
+    None -> collect_elements_descending(st, this, length - 1, [])
+  }
   alloc_array(st, length, elements.from_list(reversed), array_proto)
 }
 
