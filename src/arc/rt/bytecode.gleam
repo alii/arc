@@ -11,12 +11,6 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option}
 
-/// where a sloppy direct eval puts its vars
-pub type VarEnvKind {
-  GlobalVarEnv
-  FrameVarEnv
-}
-
 pub type FnFlags {
   FnFlags(
     is_constructor: Bool,
@@ -54,7 +48,8 @@ pub type FuncTemplate {
     is_constructor: Bool,
     is_class_constructor: Bool,
     // only for functions containing direct eval
-    eval_var_env: Option(VarEnvKind),
+    // some eval in it runs as a direct one, which finds its variables by name
+    has_direct_eval: Bool,
     lexical: LexicalSlots,
     code_kind: CodeKind,
     regs: Regs,
@@ -105,7 +100,7 @@ pub fn call_view(
     reaches_all
     || template.is_generator
     || template.is_async
-    || option.is_some(template.eval_var_env)
+    || template.has_direct_eval
   case reaches_all {
     True -> CallView(..full_view, this:)
     False -> CallView(this:, arguments: template.arity)

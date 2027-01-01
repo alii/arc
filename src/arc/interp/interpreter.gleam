@@ -17,27 +17,26 @@ import arc/bytecode/opcode.{
   DefinePrivateMethod, DeleteElem, DeleteField, DeleteGlobalVar, Dup,
   DynamicImport, DynamicImportDefer, DynamicImportSource, ForInNext, ForInStart,
   GetAsyncIterator, GetBoxed, GetBoxedOnce, GetDisposer, GetElem, GetElemKeep,
-  GetElemLocals, GetElemPostInc, GetEnv, GetEnvBoxed, GetEnvBoxedOnce,
-  GetEvalVar, GetField, GetFieldCall, GetFieldCall1, GetFieldKeep, GetGlobal,
-  GetIterator, GetLocal, GetLocalField, GetLocalFieldCall, GetLocalFieldKeep,
-  GetPrivateFieldDyn, GetPrivateFieldDynKeep, GetPrototypeOf, GetSuperValue,
-  GetSuperValueKeep, GetTemplateObject, Gosub, IncLocal, IncLocalCmpConstJump,
-  IncLocalCmpLocalJump, IncLocalJump, InitGlobalLex, InitialYield, IterateView,
-  IteratorCheckObject, IteratorClose, IteratorCloseThrow, IteratorNext,
-  IteratorRecord, Jump, JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal,
-  JumpIfNotNullish, JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue,
-  JumpIfTrueOrPop, JumpUndefinedIfNullish, KeepSyntax, LiftIterator,
-  LowerIterator, MakeClosure, MakeLazyClosure, MakeMethod, MakeSuppressed,
-  NewObject, NewObjectShaped, NewObjectWith, NewPrivateName, NewRegExp,
-  ObjectRestCopy, ObjectSpread, Pop, PopTry, PostDecLocal, PostIncLocal,
-  PrivateInDyn, PushConst, PushTry, PutBoxed, PutBoxedCheckInit, PutElem,
-  PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit, PutEvalVar, PutField,
-  PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit, PutLocalConstField,
-  PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue, RequireObjectCoercible,
-  Ret, Return, Rot3, Safepoint, SetProto, SetupDerivedClass, Spread,
-  SpreadArguments, SpreadEnd, SpreadPush, SpreadStart, StartAsyncLoop, Swap,
-  Throw, ThrowConstAssign, ThrowReferenceError, ToObject, ToPropertyKey,
-  ToStringVal, TypeOf, TypeofEvalVar, TypeofGlobal, UnaryOp, UnpackArray,
+  GetElemLocals, GetElemPostInc, GetEnv, GetEnvBoxed, GetEnvBoxedOnce, GetField,
+  GetFieldCall, GetFieldCall1, GetFieldKeep, GetGlobal, GetIterator, GetLocal,
+  GetLocalField, GetLocalFieldCall, GetLocalFieldKeep, GetPrivateFieldDyn,
+  GetPrivateFieldDynKeep, GetPrototypeOf, GetSuperValue, GetSuperValueKeep,
+  GetTemplateObject, Gosub, IncLocal, IncLocalCmpConstJump, IncLocalCmpLocalJump,
+  IncLocalJump, InitGlobalLex, InitialYield, IterateView, IteratorCheckObject,
+  IteratorClose, IteratorCloseThrow, IteratorNext, IteratorRecord, Jump,
+  JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal, JumpIfNotNullish,
+  JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue, JumpIfTrueOrPop,
+  JumpUndefinedIfNullish, KeepSyntax, LiftIterator, LowerIterator, MakeClosure,
+  MakeLazyClosure, MakeMethod, MakeSuppressed, NewObject, NewObjectShaped,
+  NewObjectWith, NewPrivateName, NewRegExp, ObjectRestCopy, ObjectSpread, Pop,
+  PopTry, PostDecLocal, PostIncLocal, PrivateInDyn, PushConst, PushTry, PutBoxed,
+  PutBoxedCheckInit, PutElem, PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit,
+  PutEvalVar, PutField, PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit,
+  PutLocalConstField, PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue,
+  RequireObjectCoercible, Ret, Return, Rot3, Safepoint, SetProto,
+  SetupDerivedClass, Spread, SpreadArguments, SpreadEnd, SpreadPush, SpreadStart,
+  StartAsyncLoop, Swap, Throw, ThrowConstAssign, ThrowReferenceError, ToObject,
+  ToPropertyKey, ToStringVal, TypeOf, TypeofGlobal, UnaryOp, UnpackArray,
   WithDeleteVar, WithGetRefValue, WithGetVar, WithGetVarThis, WithMakeRef,
   WithPutRefValue, WithPutVar, Yield, YieldStar,
 }
@@ -585,58 +584,20 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       State(..state, pc: state.pc + 1)
     }
 
-    GetEvalVar(name) ->
-      case lookup_eval_env(state, name) {
-        Some(v) ->
-          Ok(State(..state, stack: [v, ..state.stack], pc: state.pc + 1))
-        None -> step(state, GetGlobal(key.named(name)))
-      }
+    DeclareEvalVar(name, slot) -> {
+      use #(object, state) <- eval_vars(state, slot)
+      let agent = rt_env.eval_var_declare(state.agent, object, name)
+      Ok(State(..state, agent:, pc: state.pc + 1))
+    }
 
-    TypeofEvalVar(name) ->
-      case lookup_eval_env(state, name) {
-        Some(v) -> {
-          let t = rt_val.type_of(state.agent, v)
-          Ok(
-            State(
-              ..state,
-              stack: [mk_string(t), ..state.stack],
-              pc: state.pc + 1,
-            ),
-          )
+    PutEvalVar(name, slot) ->
+      case state.stack {
+        [value, ..stack] -> {
+          use #(object, state) <- eval_vars(state, slot)
+          let agent = rt_env.eval_var_set(state.agent, object, name, value)
+          Ok(State(..state, agent:, stack:, pc: state.pc + 1))
         }
-        None -> step(state, TypeofGlobal(key.named(name)))
-      }
-
-    PutEvalVar(name) ->
-      case state.frame.eval_env, state.stack {
-        Some(env), [v, ..rest] ->
-          case rt_env.eval_env_has(state.agent, env, name) {
-            False -> step(state, PutGlobal(key.named(name)))
-            True ->
-              Ok(
-                State(
-                  ..state,
-                  agent: rt_env.eval_env_set(state.agent, env, name, v),
-                  stack: rest,
-                  pc: state.pc + 1,
-                ),
-              )
-          }
-        _, _ -> step(state, PutGlobal(key.named(name)))
-      }
-
-    // §19.2.1.3 no eval scope: global var, deletable
-    DeclareEvalVar(name) ->
-      case state.frame.eval_env {
-        None -> step(state, DeclareGlobalVar(name, deletable: True))
-        Some(env) ->
-          Ok(
-            State(
-              ..state,
-              agent: rt_env.eval_env_declare(state.agent, env, name),
-              pc: state.pc + 1,
-            ),
-          )
+        [] -> underflow(state, "PutEvalVar")
       }
 
     ToStringVal ->
@@ -1592,7 +1553,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       }
 
     // direct eval only if the callee is the intrinsic %eval%
-    CallEval(arity, visible, param_scope_names, with_names, private_names) ->
+    CallEval(arity, place) ->
       case pop_n(state.stack, arity) {
         Some(#(args, [callee, ..rest_stack])) ->
           case global_fns.is_intrinsic_eval(state.agent, callee) {
@@ -1602,10 +1563,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
                 eval.direct(
                   State(..state, stack: rest_stack),
                   args,
-                  visible,
-                  param_scope_names,
-                  with_names,
-                  private_names,
+                  place,
                   run_eval_body,
                 )
               case res {
@@ -2107,8 +2065,25 @@ fn read_box(state: State, local: JsVal) -> Option(JsVal) {
   }
 }
 
-fn lookup_eval_env(state: State, name: String) -> Option(JsVal) {
-  option.then(state.frame.eval_env, rt_env.eval_env_lookup(state.agent, _, name))
+// what the sloppy direct evals of a function declare, which the box in the slot
+// has once there is something
+fn eval_vars(
+  state: State,
+  slot: Int,
+  then: fn(#(Handle, State)) -> Result(State, StepExit),
+) -> Result(State, StepExit) {
+  case handle_of(tuple_array.element(slot, state.locals)) {
+    Some(box) ->
+      case handle_of(rt_store.box_get(state.agent, box)) {
+        Some(object) -> then(#(object, state))
+        None -> {
+          let #(object, agent) = rt_env.new_eval_vars(state.agent)
+          let agent = rt_store.box_set(agent, box, mk_object(object))
+          then(#(object, State(..state, agent:)))
+        }
+      }
+    None -> panic as "a direct eval's caller has no box for its vars"
+  }
 }
 
 // §6.2.5.6 putvalue, static key

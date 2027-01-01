@@ -6,8 +6,9 @@ import arc/bytecode/packed_ops
 import arc/compiler/assemble
 import arc/compiler/ast_util
 import arc/compiler/emit
+import arc/compiler/name_id.{type NameId}
 import arc/compiler/registers
-import arc/compiler/scope
+import arc/compiler/scope.{CaptureBinding, CaptureSeed}
 import arc/compiler/scope_analysis
 import arc/compiler/scope_builder
 import arc/internal/tuple_array
@@ -15,11 +16,10 @@ import arc/module/summary
 import arc/parser
 import arc/parser/ast
 import arc/parser/packed_syntax
-import arc/rt/bytecode.{
-  type FuncTemplate, type VarEnvKind, FrameVarEnv, FuncTemplate, GlobalVarEnv,
-}
+import arc/rt/bytecode.{type FuncTemplate, FuncTemplate}
 import gleam/bool
 import gleam/dict.{type Dict}
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -40,6 +40,7 @@ pub fn compile_function_alone(
     parent_slots:,
     name:,
     free: seeds,
+    holders:,
     lexical: packed_lexical,
     code_kind:,
     ..,
@@ -60,6 +61,27 @@ pub fn compile_function_alone(
     |> list.filter_map(fn(name) {
       option.map(name.1, fn(seed) { #(name.0, seed) }) |> option.to_result(Nil)
     })
+  // any name does for what the evals of the functions around it declared, if code
+  // can't write it
+  let holders = {
+    use n <- list.map(
+      list.repeat(Nil, holders) |> list.index_map(fn(_, n) { n }),
+    )
+    "<holder" <> int.to_string(n) <> ">"
+  }
+  let captures =
+    list.append(captures, {
+      use name <- list.map(holders)
+      #(
+        name,
+        CaptureSeed(
+          boxed: True,
+          once: False,
+          declared_kind: CaptureBinding,
+          within: 0,
+        ),
+      )
+    })
   // parent_slots lists the names' slots first, then the lexical refs'
   let #(name_slots, lexical_slots) =
     list.split(parent_slots, list.length(captures))
@@ -71,6 +93,10 @@ pub fn compile_function_alone(
         name_slots,
       )),
       parent_seeds: dict.from_list(captures),
+      holders: {
+        use name <- list.map(holders)
+        scope.Holder(variable: name_id.of(name), of_with: False)
+      },
       lexical_captures: dict.from_list(list.zip(
         list.map(lexical_seeds, fn(seed) { seed.0 }),
         lexical_slots,
@@ -132,15 +158,11 @@ fn internal_error(context: String) -> String {
 
 pub type DirectEvalCaller {
   DirectEvalCaller(
-    // seeded into capture slots 0..n-1 in this order
-    visible: List(scope.VisibleName),
+    // its names are seeded into capture slots 0..n-1 in their order
+    place: opcode.EvalPlace,
     lexical: LexicalSlots,
     code_kind: CodeKind,
     is_strict: Bool,
-    var_env: VarEnvKind,
-    param_scope_names: List(String),
-    with_names: List(String),
-    private_names: List(String),
   )
 }
 
@@ -205,7 +227,7 @@ pub fn compile_module(
     template: top_template(
       out.top,
       tree,
-      eval_var_env: None,
+      evals_see_it: False,
       use_registers: !has_tla,
     ),
     packed:,
@@ -292,21 +314,15 @@ pub fn compile_eval_direct(
     body,
     tree,
     caller.is_strict,
-    caller.param_scope_names,
-    caller.private_names,
+    caller.place,
     caller.code_kind,
   ))
   // §19.2.1.1 evaldeclarationinstantiation step 3.d
   use Nil <- result.try(case out.is_strict {
     True -> Ok(Nil)
-    False -> check_param_scope_var_conflict(body, caller.param_scope_names)
+    False -> check_var_conflicts(body, caller)
   })
-  Ok(top_template(
-    out,
-    tree,
-    eval_var_env: Some(caller.var_env),
-    use_registers: True,
-  ))
+  Ok(top_template(out, tree, evals_see_it: True, use_registers: True))
 }
 
 fn direct_eval_opts(
@@ -315,43 +331,57 @@ fn direct_eval_opts(
 ) -> scope.AnalyzeOpts {
   // finalize does not scan directives, so check the body too
   let strict = caller.is_strict || ast_util.has_use_strict_directive(body)
+  let holders = {
+    use holder <- list.map(caller.place.holders)
+    scope.Holder(..holder, variable: name_id.of(callers(holder.variable)))
+  }
+  let variables = list.map(caller.place.holders, fn(holder) { holder.variable })
+  let visible = {
+    use variable <- list.map(caller.place.visible)
+    let id = name_id.of(variable.name)
+    case list.contains(variables, id) {
+      True -> scope.VisibleName(..variable, name: callers(id))
+      False -> variable
+    }
+  }
   let parent_names =
-    indexed_names(list.map(caller.visible, fn(variable) { variable.name }))
+    indexed_names(list.map(visible, fn(variable) { variable.name }))
   let parent_seeds =
-    list.map(caller.visible, fn(variable) {
-      let declared_kind = variable.declared_kind
-      #(
-        variable.name,
-        scope.CaptureSeed(boxed: True, once: False, declared_kind:),
-      )
+    list.map(visible, fn(variable) {
+      let scope.VisibleName(name:, declared_kind:, within:, ..) = variable
+      #(name, CaptureSeed(boxed: True, once: False, declared_kind:, within:))
     })
     |> dict.from_list
   // lexical box refs come after the names, one slot for each ref the caller has
   let lexical_captures = {
-    use ref <- lexical.number_refs(from: list.length(caller.visible))
+    use ref <- lexical.number_refs(from: list.length(caller.place.visible))
     option.is_some(lexical.slot_of(caller.lexical, ref))
   }
-  // every with holder must be one of caller.visible
-  let with_stack =
-    list.map(caller.with_names, fn(n) {
-      let assert Ok(slot) = dict.get(parent_names, n)
-        as "direct-eval caller's with-holder is not one of its local names"
-      slot
-    })
-  let fallthrough = case strict || caller.var_env == GlobalVarEnv {
-    True -> scope.ToGlobal
-    False -> scope.ToEvalEnv
+  let vars_go_to = case strict, eval_holder(holders) {
+    False, Some(holder) -> scope.ToHolder(holder)
+    _, _ -> scope.ToGlobal
   }
   scope.AnalyzeOpts(
     ..scope.default_analyze_opts(),
     top_lex: scope.LocalLexical,
-    fallthrough:,
+    vars_go_to:,
     strict:,
     parent_names:,
     parent_seeds:,
     lexical_captures:,
-    with_stack:,
+    holders:,
   )
+}
+
+// a name that no scope of the eval gives a holder of its own
+fn callers(holder: NameId) -> String {
+  "^" <> name_id.text(holder)
+}
+
+// where the function that a sloppy direct eval is in has what its evals declare,
+// none when the eval is in no function
+fn eval_holder(holders: List(scope.Holder)) -> Option(scope.Holder) {
+  list.find(holders, fn(holder) { !holder.of_with }) |> option.from_result
 }
 
 fn contains_with(tree: scope.ScopeTree) -> Bool {
@@ -374,27 +404,25 @@ fn compile_top_level(
     deletable_global_vars:,
     keeps_syntax: option.map(packed, opcode.KeepSyntax),
   ))
-  top_template(top, tree, eval_var_env: Some(GlobalVarEnv), use_registers: True)
+  top_template(top, tree, evals_see_it: True, use_registers: True)
 }
 
 fn top_template(
   top: emit.FunctionCode,
   tree: scope.ScopeTree,
-  eval_var_env eval_var_env: Option(VarEnvKind),
+  // whether the direct evals in it run as such
+  evals_see_it evals_see_it: Bool,
   use_registers use_registers: Bool,
 ) -> FuncTemplate {
   let info = scope.function_info(tree, scope.root_scope_id)
-  let eval_var_env = case info.contains_direct_eval {
-    True -> eval_var_env
-    False -> None
-  }
+  let has_direct_eval = evals_see_it && info.contains_direct_eval
   template_of(
     top,
     tree,
     info,
     [],
-    eval_var_env,
-    use_registers: use_registers && option.is_none(eval_var_env),
+    has_direct_eval:,
+    use_registers: use_registers && !has_direct_eval,
     trims: False,
   )
 }
@@ -404,7 +432,7 @@ fn template_of(
   tree: scope.ScopeTree,
   info: scope.FunctionInfo,
   env_descriptors: List(Int),
-  eval_var_env: Option(VarEnvKind),
+  has_direct_eval has_direct_eval: Bool,
   use_registers use_registers: Bool,
   // whether calls are all that lay the frame out and look into it
   trims trims: Bool,
@@ -456,7 +484,7 @@ fn template_of(
     is_async: function.is_async,
     is_constructor: function.is_constructor,
     is_class_constructor: function.is_class_constructor,
-    eval_var_env:,
+    has_direct_eval:,
     lexical:,
     code_kind: function.code_kind,
     regs:,
@@ -516,16 +544,12 @@ fn function_template(
   let env_descriptors =
     list.map(info.captures, fn(c) { c.parent_slot })
     |> list.append(scope.lexical_capture_parent_slots(info, parent))
-  let eval_var_env = case info.contains_direct_eval {
-    True -> Some(FrameVarEnv)
-    False -> None
-  }
   template_of(
     function,
     tree,
     info,
     env_descriptors,
-    eval_var_env,
+    has_direct_eval: info.contains_direct_eval,
     use_registers: !info.eval_in_subtree,
     trims: !info.eval_in_subtree && !function.is_derived_constructor,
   )
@@ -564,7 +588,7 @@ fn stub_template(stub: emit.Stub) -> FuncTemplate {
     is_async:,
     is_constructor:,
     is_class_constructor: False,
-    eval_var_env: None,
+    has_direct_eval: False,
     lexical: lexical.OwnedLexicalSlots(base: env_size),
     code_kind:,
     regs: bytecode.NoRegs,
@@ -574,20 +598,19 @@ fn stub_template(stub: emit.Stub) -> FuncTemplate {
   )
 }
 
-fn check_param_scope_var_conflict(
+// a var of a sloppy direct eval is the caller's, so nothing between the two may
+// have a let of its name
+fn check_var_conflicts(
   body: List(ast.StmtWithLine),
-  param_scope_names: List(String),
+  caller: DirectEvalCaller,
 ) -> Result(Nil, CompileError) {
-  use <- bool.guard(param_scope_names == [], Ok(Nil))
-  let conflict =
+  let found =
     ast_util.var_scoped_names(body)
-    |> list.find(list.contains(param_scope_names, _))
-  case conflict {
+    |> list.find(list.contains(caller.place.no_vars, _))
+  case found {
     Ok(name) ->
       Error(emit.EarlySyntaxError(
-        "variable '"
-        <> name
-        <> "' declared by direct eval conflicts with a parameter-scope binding",
+        "Identifier '" <> name <> "' has already been declared",
       ))
     Error(Nil) -> Ok(Nil)
   }

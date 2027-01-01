@@ -10,11 +10,11 @@ import arc/bytecode/lexical.{
 import arc/compiler/name_id.{type NameId}
 import arc/compiler/scope.{
   type AnalyzeOpts, type Binding, type BindingKind, type Declaration,
-  type FunctionInfo, type Scope, type ScopeId, type ScopeKind, type ScopeTree,
-  Binding, CaptureBinding, CaptureSeed, Catch, ConstBinding, Declaration,
-  FnNameBinding, FunctionInfo, LetBinding, LocalLexical, Module, NameCapture,
-  ParamBinding, Scope, ScopeTree, Script, ToEvalEnv, ToGlobal, VarBinding,
-  Waiting, With, root_scope_id,
+  type FunctionInfo, type Holder, type Scope, type ScopeId, type ScopeKind,
+  type ScopeTree, Binding, CaptureBinding, CaptureSeed, Catch, ConstBinding,
+  Declaration, FnNameBinding, Function, FunctionInfo, Holder, LetBinding,
+  LocalLexical, Module, NameCapture, ParamBinding, Scope, ScopeTree, Script,
+  ToGlobal, VarBinding, Waiting, With, root_scope_id,
 }
 import arc/compiler/scope_builder.{
   type Node, type RawBinding, type RawScope, type Region, type ScopeBuilder,
@@ -184,8 +184,6 @@ type Gathered {
 type Around {
   Around(
     regions: Dict(Int, Region),
-    // the objects of the with statements around it
-    withs: List(NameId),
     // no write in it has an earlier stamp, or a lesser guard
     stamps_from: ScopeId,
     guards_from: ScopeId,
@@ -193,12 +191,7 @@ type Around {
 }
 
 fn around(regions: Dict(Int, Region)) -> Around {
-  Around(
-    regions:,
-    withs: [],
-    stamps_from: 0,
-    guards_from: scope_builder.no_guard,
-  )
+  Around(regions:, stamps_from: 0, guards_from: scope_builder.no_guard)
 }
 
 /// a whole unit
@@ -258,8 +251,7 @@ fn settle_function(node: Node, around: Around) -> Closed {
       declared,
       around,
       Gathered(
-        // every function in a with statement looks into its object
-        free: around.withs,
+        free: [],
         writes: [],
         captured: dict.new(),
         own_writes: [],
@@ -519,11 +511,6 @@ fn gather(
       let declared = case dict.is_empty(block.bindings) {
         True -> declared
         False -> dict.merge(declared, block.bindings)
-      }
-      let around = case block.kind {
-        With(holder:) ->
-          Around(..around, withs: [name_id.of(holder), ..around.withs])
-        _ -> around
       }
       gather(child, declared, around, gathered)
     }
@@ -907,7 +894,7 @@ type View {
     parent: Option(ScopeId),
     visible: Dict(NameId, Binding),
     is_strict: Bool,
-    in_with: Bool,
+    holders: List(Holder),
     // the first slot that is free, when blocks share slots
     top: Int,
   )
@@ -936,16 +923,22 @@ pub fn lay_out(root: Settled, opts: AnalyzeOpts) -> ScopeTree {
   }
   let seeds = {
     use seeds, name, slot <- dict.fold(opts.parent_names, dict.new())
-    let CaptureSeed(boxed:, once:, declared_kind:) =
+    let CaptureSeed(boxed:, once:, declared_kind:, within:) =
       dict.get(opts.parent_seeds, name)
-      |> result.unwrap(CaptureSeed(True, False, parent_declared_kind))
+      |> result.unwrap(CaptureSeed(True, False, parent_declared_kind, within: 0))
     dict.insert(
       seeds,
       name_id.of(name),
-      Binding(slot:, kind: CaptureBinding, boxed:, once:, declared_kind:),
+      Binding(
+        slot:,
+        kind: CaptureBinding,
+        boxed:,
+        once:,
+        declared_kind:,
+        within:,
+      ),
     )
   }
-  // with_stack indexes parent_names so it adds no slots
   let base = dict.size(opts.parent_names) + dict.size(opts.lexical_captures)
   // owner iff base == 0, not merely empty lexical_captures
   let owns_lexical =
@@ -1007,7 +1000,7 @@ pub fn lay_out(root: Settled, opts: AnalyzeOpts) -> ScopeTree {
       twins,
       is_local,
       parent: None,
-      in_with: { opts.with_stack != [] },
+      holders: opts.holders,
     )
   let info =
     FunctionInfo(
@@ -1016,7 +1009,7 @@ pub fn lay_out(root: Settled, opts: AnalyzeOpts) -> ScopeTree {
       lexical_boxed: lexical.boxed,
       captures: [],
       lexical_captures: lexical.captures,
-      fallthrough: opts.fallthrough,
+      vars_go_to: opts.vars_go_to,
       contains_direct_eval: root_facts.own_eval,
       eval_in_subtree: root_facts.eval_inside,
       reads_home_object: reads_home_object(root_facts),
@@ -1030,7 +1023,6 @@ pub fn lay_out(root: Settled, opts: AnalyzeOpts) -> ScopeTree {
     functions: dict.from_list([#(root_scope_id, info), ..laid.functions]),
     top_lex: opts.top_lex,
     linker_seeded_exports: opts.linker_seeded_exports,
-    inherited_with_stack: opts.with_stack,
   )
 }
 
@@ -1137,6 +1129,11 @@ fn lay_out_function(
           use held <- result.map(option.to_result(used.1, Nil))
           NameCapture(name: used.0, parent_slot: held.slot)
         })
+        |> list.append({
+          use holder <- list.map(view.holders)
+          let held = see_holder(view, holder)
+          NameCapture(name: holder.variable, parent_slot: held.slot)
+        })
       let base = list.length(captures)
       let lexical = case is_arrow {
         True -> arrow_lexical(base, lexical_refs, False, parent)
@@ -1155,7 +1152,7 @@ fn lay_out_function(
           lexical_boxed: lexical.boxed,
           captures:,
           lexical_captures: lexical.captures,
-          fallthrough: ToGlobal,
+          vars_go_to: ToGlobal,
           contains_direct_eval: False,
           eval_in_subtree: False,
           reads_home_object: lexical_refs.home_object,
@@ -1165,6 +1162,7 @@ fn lay_out_function(
           waiting: Some(Waiting(
             at: packed_at,
             free: list.map(seeds, option.map(_, seed_of)),
+            holders: list.length(view.holders),
           )),
         )
       Laid(..laid, inside: [id, ..laid.inside], functions: [
@@ -1184,7 +1182,14 @@ fn seed_of(held: Binding) -> scope.CaptureSeed {
     boxed: held.boxed,
     once: held.once,
     declared_kind: scope.captured_kind(held.declared_kind),
+    within: held.within,
   )
+}
+
+fn see_holder(view: View, holder: Holder) -> Binding {
+  let assert Ok(held) = dict.get(view.visible, holder.variable)
+    as "scope_analysis: a holder that the code in it doesn't see"
+  held
 }
 
 fn lay_out_whole(
@@ -1196,17 +1201,28 @@ fn lay_out_whole(
   parent: LexicalFrame,
 ) -> Laid {
   let facts = facts_of(function)
+  // what it uses is known without the holders around it, which come last
   let names = case facts.eval_inside {
-    True -> dict.keys(view.visible)
-    False -> list.filter(facts.free, dict.has_key(view.visible, _))
+    True -> dict.keys(view.visible) |> name_id.sorted
+    False ->
+      list.filter(facts.free, dict.has_key(view.visible, _))
+      |> name_id.sorted
+      |> list.append(list.map(view.holders, fn(holder) { holder.variable }))
   }
   let captured = {
-    use name, slot <- list.index_map(name_id.sorted(names))
+    use name, slot <- list.index_map(names)
     let assert Ok(held) = dict.get(view.visible, name)
-    let CaptureSeed(boxed:, once:, declared_kind:) = seed_of(held)
+    let CaptureSeed(boxed:, once:, declared_kind:, within:) = seed_of(held)
     #(
       NameCapture(name:, parent_slot: held.slot),
-      Binding(slot:, kind: CaptureBinding, boxed:, once:, declared_kind:),
+      Binding(
+        slot:,
+        kind: CaptureBinding,
+        boxed:,
+        once:,
+        declared_kind:,
+        within:,
+      ),
     )
   }
   let base = list.length(captured)
@@ -1244,7 +1260,7 @@ fn lay_out_whole(
         kind != FnNameBinding || facts.eval_inside || facts.uses_own_name
       },
       parent: view.parent,
-      in_with: view.in_with,
+      holders: view.holders,
     )
   let info =
     FunctionInfo(
@@ -1253,10 +1269,7 @@ fn lay_out_whole(
       lexical_boxed: lexical.boxed,
       captures: list.map(captured, fn(capture) { capture.0 }),
       lexical_captures: lexical.captures,
-      fallthrough: case facts.eval_inside && !is_strict {
-        True -> ToEvalEnv
-        False -> ToGlobal
-      },
+      vars_go_to: ToGlobal,
       contains_direct_eval: facts.own_eval,
       eval_in_subtree: facts.eval_inside,
       reads_home_object: reads_home_object(facts),
@@ -1283,22 +1296,26 @@ fn lay_out_top(
   twins: List(Held),
   is_local: fn(NameId, BindingKind) -> Bool,
   parent parent: Option(ScopeId),
-  in_with in_with: Bool,
+  // those around it
+  holders holders: List(Holder),
 ) -> Laid {
-  let assert Settled(declares:, inside:, ..) = top
+  let assert Settled(inside:, ..) = top
+  let holders = holders_in(frame, top, holders)
+  let within = list.length(holders)
   let #(declares, after) =
-    place(frame, laid.local_count, [], declares, is_local)
+    declared(frame, top)
+    |> place(frame, laid.local_count, [], _, within, is_local)
   // the Annex B vars come last, past the slots of every block
   let used = case twins {
     [] -> after
     _ ->
       list.fold(inside, after, fn(used, child) {
-        slots_used(child, after, used, frame.fixed_slots)
+        slots_used(frame, child, after, used)
       })
   }
   let twins =
     list.index_map(list.reverse(twins), fn(twin, i) {
-      declaration(frame, twin, used + i)
+      declaration(frame, twin, used + i, within)
     })
   let laid = Laid(..laid, local_count: after)
   let declares = list.append(declares, twins)
@@ -1312,7 +1329,7 @@ fn lay_out_top(
         parent:,
         visible: see(outer, declares),
         is_strict: frame.is_strict,
-        in_with:,
+        holders:,
         top: after,
       ),
     )
@@ -1328,18 +1345,72 @@ fn see(
 }
 
 // how many slots a function has used once it has been through this child
-fn slots_used(child: Settled, top: Int, used: Int, fixed_slots: Bool) -> Int {
+fn slots_used(frame: Frame, child: Settled, top: Int, used: Int) -> Int {
   case child {
-    Settled(function: None, declares:, inside:, ..) -> {
-      let from = case fixed_slots {
+    Settled(function: None, inside:, ..) -> {
+      let from = case frame.fixed_slots {
         True -> used
         False -> top
       }
-      let top = from + list.length(declares)
+      let top = from + list.length(declared(frame, child))
       use used, child <- list.fold(inside, int.max(used, top))
-      slots_used(child, top, used, fixed_slots)
+      slots_used(frame, child, top, used)
     }
     Settled(function: Some(_), ..) | SettledLeft(..) -> used
+  }
+}
+
+// §19.2.1.3 what a sloppy direct eval declares goes around what the function
+// declares itself. Evals in parameters have a place of their own (§10.2.11)
+fn holds_eval_vars(frame: Frame, settled: Settled) -> Bool {
+  case settled {
+    Settled(kind:, is_var_boundary:, ..) ->
+      frame.facts.own_eval
+      && !frame.is_strict
+      && { kind == Function || is_var_boundary }
+    SettledLeft(..) -> False
+  }
+}
+
+fn eval_vars(id: ScopeId) -> NameId {
+  name_id.of(scope.eval_vars_name(id))
+}
+
+// the holders that code right in the scope has around it
+fn holders_in(
+  frame: Frame,
+  settled: Settled,
+  around: List(Holder),
+) -> List(Holder) {
+  case settled, holds_eval_vars(frame, settled) {
+    _, True -> [
+      Holder(variable: eval_vars(settled.id), of_with: False),
+      ..around
+    ]
+    Settled(kind: With(holder:), ..), False -> [
+      Holder(variable: name_id.of(holder), of_with: True),
+      ..around
+    ]
+    _, False -> around
+  }
+}
+
+// what a scope declares, along with what it needs for evals
+fn declared(frame: Frame, settled: Settled) -> List(Held) {
+  let assert Settled(id:, declares:, ..) = settled
+    as "scope_analysis: a waiting function declares nothing here"
+  case holds_eval_vars(frame, settled) {
+    True ->
+      list.append(declares, [
+        Held(
+          name: eval_vars(id),
+          kind: VarBinding,
+          boxed: True,
+          once: False,
+          declared_before_use: False,
+        ),
+      ])
+    False -> declares
   }
 }
 
@@ -1349,28 +1420,45 @@ fn place(
   slot: Int,
   placed: List(Declaration),
   declares: List(Held),
+  within: Int,
   is_local: fn(NameId, BindingKind) -> Bool,
 ) -> #(List(Declaration), Int) {
   case declares {
     [] -> #(list.reverse(placed), slot)
     [held, ..declares] ->
       case is_local(held.name, held.kind) {
-        False -> place(frame, slot, placed, declares, is_local)
+        False -> place(frame, slot, placed, declares, within, is_local)
         True -> {
-          let placed = [declaration(frame, held, slot), ..placed]
-          place(frame, slot + 1, placed, declares, is_local)
+          let placed = [declaration(frame, held, slot, within), ..placed]
+          place(frame, slot + 1, placed, declares, within, is_local)
         }
       }
   }
 }
 
-fn declaration(frame: Frame, held: Held, slot: Int) -> Declaration {
+fn declaration(
+  frame: Frame,
+  held: Held,
+  slot: Int,
+  within: Int,
+) -> Declaration {
   let Held(name:, kind:, boxed:, once:, declared_before_use:) = held
   let boxed =
     boxed || frame.facts.eval_inside || set.contains(frame.forced, name)
   Declaration(
     name:,
-    binding: Binding(slot:, kind:, boxed:, once:, declared_kind: kind),
+    binding: Binding(
+      slot:,
+      kind:,
+      boxed:,
+      once:,
+      declared_kind: kind,
+      within: case kind {
+        // the name a function expression has inside is around its evals' vars
+        FnNameBinding if frame.facts.own_eval && !frame.is_strict -> within - 1
+        _ -> within
+      },
+    ),
     declared_before_use:,
   )
 }
@@ -1400,7 +1488,7 @@ fn lay_out_scope(
           Settled(function: Some(_), ..) | SettledLeft(..) -> Error(Nil)
         }
       }),
-      in_with: view.in_with,
+      holders: view.holders,
       annexb_blocked:,
       is_strict: view.is_strict,
       is_var_boundary:,
@@ -1409,12 +1497,15 @@ fn lay_out_scope(
   let inner = View(..view, parent: Some(id))
   use laid, child <- list.fold(inside, laid)
   case child {
-    Settled(kind:, is_strict:, declares:, function: None, ..) -> {
+    Settled(is_strict:, function: None, ..) -> {
       let from = case frame.fixed_slots {
         True -> laid.local_count
         False -> view.top
       }
-      let #(declares, top) = place(frame, from, [], declares, fn(_, _) { True })
+      let holders = holders_in(frame, child, view.holders)
+      let #(declares, top) =
+        declared(frame, child)
+        |> place(frame, from, [], _, list.length(holders), fn(_, _) { True })
       lay_out_scope(
         Laid(..laid, local_count: int.max(laid.local_count, top)),
         frame,
@@ -1424,7 +1515,7 @@ fn lay_out_scope(
           parent: inner.parent,
           visible: see(view.visible, declares),
           is_strict: view.is_strict || is_strict,
-          in_with: view.in_with || scope.is_with_kind(kind),
+          holders:,
           top:,
         ),
       )

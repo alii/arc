@@ -755,7 +755,7 @@
 -define(RESUMECOMPILED_TAG, resume_compiled).
 -define(SUSPENDEDFRAME_TAG, suspended_frame).
 -define(SUSPENDEDFRAME_TEMPLATE, 2).
--define(SUSPENDEDFRAME_UNIT, 10).
+-define(SUSPENDEDFRAME_UNIT, 9).
 -define(ITERATORRECORD_TAG, iterator_record).
 -define(ARC_ITER, arc_iter).
 %% IterView

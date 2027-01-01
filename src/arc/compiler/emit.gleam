@@ -14,9 +14,9 @@ import arc/compiler/ast_util
 import arc/compiler/const_fold
 import arc/compiler/name_id
 import arc/compiler/scope.{
-  type BindingKind, type GlobalFallthrough, type ScopeId, CaptureBinding,
-  ConstBinding, FnNameBinding, GlobalLexical, LetBinding, LocalLexical,
-  ParamBinding, ToEvalEnv, ToGlobal, VarBinding, root_scope_id,
+  type BindingKind, type ScopeId, CaptureBinding, ConstBinding, FnNameBinding,
+  GlobalLexical, LetBinding, LocalLexical, ParamBinding, ToGlobal, ToHolder,
+  VarBinding, root_scope_id,
 }
 import arc/module/summary
 import arc/parser/ast
@@ -138,8 +138,6 @@ type Place {
     in_block: Bool,
     frame_stack: List(Frame),
     pending_label: Option(String),
-    // innermost first, includes withs from enclosing functions
-    with_stack: List(String),
     // scratch slot tracking the §14 completion value in tail position
     completion_var: Option(Int),
   )
@@ -185,8 +183,12 @@ type Function {
     deletable_global_vars: Bool,
     // synthesized derived default ctor: its super(...args) must not iterate
     in_implicit_derived_ctor: Bool,
-    // non-empty only while emitting parameter initializers
-    param_scope_names: List(String),
+    // §19.2.1.3 the names that no var of a direct eval here may have, other than
+    // the lets and consts of this function
+    no_eval_vars: List(String),
+    // §B.3.4 such a var goes past the catch parameters around the eval: for each,
+    // the variable of its name that the function has outside the catch, if any
+    catch_params: List(#(String, Option(scope.Binding))),
     private_env: List(String),
   )
 }
@@ -267,8 +269,7 @@ pub fn eval_direct(
   stmts: List(ast.StmtWithLine),
   tree: scope.ScopeTree,
   caller_is_strict caller_is_strict: Bool,
-  inherit_param_scope inherit_param_scope: List(String),
-  inherit_private_env inherit_private_env: List(String),
+  place place: opcode.EvalPlace,
   code_kind code_kind: lexical.CodeKind,
 ) -> Result(FunctionCode, EmitError) {
   let script_strict =
@@ -283,11 +284,13 @@ pub fn eval_direct(
           has_name_table: function.info.contains_direct_eval,
         ),
         strict: script_strict,
-        param_scope_names: case script_strict {
-          True -> []
-          False -> inherit_param_scope
+        no_eval_vars: place.no_vars,
+        catch_params: {
+          let root = scope.get(tree, root_scope_id)
+          use name <- list.map(place.catch_params)
+          #(name, scope.find(root, scope.past_catch(name)))
         },
-        private_env: inherit_private_env,
+        private_env: place.private_names,
         deletable_global_vars: True,
       ),
     )
@@ -910,22 +913,16 @@ fn emit_top_level_body(
     False -> e
     True ->
       e
-      |> list.fold(
-        ast_util.var_declared_names(stmts),
-        _,
-        emit_declare_var_global,
-      )
-      |> list.fold(
-        ast_util.top_level_function_names(stmts),
-        _,
-        emit_declare_fn_global,
-      )
+      |> list.fold(ast_util.var_declared_names(stmts), _, emit_declare_var)
+      |> list.fold(ast_util.top_level_function_names(stmts), _, emit_declare_fn)
   }
   // annex b §B.3.3: sloppy block function names get a var binding first
   let e = case script_strict {
     True -> e
     False ->
-      list.fold(e.function.info.annexb_candidates, e, emit_declare_var_global)
+      e.function.info.annexb_candidates
+      |> list.filter(fn(name) { !list.contains(e.function.no_eval_vars, name) })
+      |> list.fold(e, emit_declare_var)
   }
   // §16.1.7 top-level let/const/class go to the global lexical record
   let e = case e.function.tree.top_lex {
@@ -956,7 +953,8 @@ fn top_function(tree: scope.ScopeTree) -> Function {
     field_init: NoFieldInit,
     deletable_global_vars: False,
     in_implicit_derived_ctor: False,
-    param_scope_names: [],
+    no_eval_vars: [],
+    catch_params: [],
     private_env: [],
   )
 }
@@ -991,7 +989,6 @@ fn new_emitter(function: Function) -> Emitter {
       in_block: False,
       frame_stack: [],
       pending_label: None,
-      with_stack: [],
       completion_var: None,
     ),
     made: Made(
@@ -1018,8 +1015,95 @@ fn at_global_lex(e: Emitter) -> Bool {
   && e.place.scope.id == e.function.fn_scope
 }
 
-fn fn_fallthrough(e: Emitter) -> GlobalFallthrough {
-  e.function.info.fallthrough
+type VarHome {
+  HomeLocal(scope.Binding)
+  HomeGlobal
+  // with what the caller's other evals have declared
+  HomeEvals(slot: Int)
+}
+
+// where a var of this unit goes, or anything that code right in the scope
+// declares. What a direct eval's caller has itself is as good as the eval's own
+fn var_home(e: Emitter, scope: scope.Scope, name: String) -> VarHome {
+  let found = case dict.get(scope.visible, name_id.of(name)) {
+    Ok(scope.Binding(kind: CaptureBinding, ..) as binding) ->
+      list.key_find(e.function.catch_params, name)
+      |> result.unwrap(Some(binding))
+      |> option.to_result(Nil)
+    found -> found
+  }
+  case found, e.function.info.vars_go_to {
+    Ok(binding), ToGlobal -> HomeLocal(binding)
+    Error(Nil), ToGlobal -> HomeGlobal
+    _, ToHolder(holder) -> {
+      // the caller's own names are in the holder, and those around it are not
+      let #(_inside, around) =
+        list.split_while(scope.holders, fn(h) { h != holder })
+      let depth = list.length(around)
+      case found {
+        Ok(binding) if binding.within >= depth -> HomeLocal(binding)
+        _ -> HomeEvals(slot: scope.holder_ref(scope, holder).slot)
+      }
+    }
+  }
+}
+
+// the variable that a var of a direct eval in a catch is, when the function
+// around both has one of that name already
+fn var_past_catch(e: Emitter, name: String) -> Option(scope.Binding) {
+  use <- option.lazy_unwrap(
+    list.key_find(e.function.catch_params, name) |> option.from_result,
+  )
+  let scope.Scope(visible:, holders:, ..) = e.place.scope
+  let depth =
+    list.drop_while(holders, fn(holder) { holder.of_with }) |> list.length
+  case dict.get(visible, name_id.of(name)) {
+    Ok(binding) if depth > 0 && binding.within >= depth -> Some(binding)
+    Ok(_) | Error(Nil) -> None
+  }
+}
+
+// for a direct eval right in this scope
+fn eval_place(e: Emitter) -> opcode.EvalPlace {
+  let Function(no_eval_vars:, catch_params:, private_env:, ..) = e.function
+  opcode.EvalPlace(
+    visible: names_for_eval(e),
+    holders: e.place.scope.holders,
+    no_vars: list.append(lexical_names(e, e.place.scope), no_eval_vars),
+    catch_params: list.map(catch_params, fn(param) { param.0 }),
+    private_names: private_env,
+  )
+}
+
+fn names_for_eval(e: Emitter) -> List(scope.VisibleName) {
+  let hidden =
+    list.filter_map(e.function.catch_params, fn(param) {
+      let #(name, outside) = param
+      use binding <- result.map(option.to_result(outside, Nil))
+      scope.visible_name(scope.past_catch(name), binding)
+    })
+  let names = scope.visible_names(e.place.scope)
+  use <- bool.guard(hidden == [], names)
+  list.filter(names, fn(visible) {
+    !list.any(hidden, fn(param) { param.name == visible.name })
+  })
+  |> list.append(hidden, _)
+}
+
+// the lets and consts from a scope up to the top of its function, hidden or not
+fn lexical_names(e: Emitter, from: scope.Scope) -> List(String) {
+  let own =
+    list.filter_map(from.declares, fn(declaration) {
+      case declaration.binding.kind {
+        LetBinding | ConstBinding -> Ok(name_id.text(declaration.name))
+        _ -> Error(Nil)
+      }
+    })
+  case from.is_var_boundary, scope_parent_in_fn(e, from.id) {
+    False, Some(parent) ->
+      list.append(own, lexical_names(e, scope.get(e.function.tree, parent)))
+    _, _ -> own
+  }
 }
 
 // stops at the function root so walks never read the parent frame
@@ -1263,9 +1347,12 @@ fn emit_annexb_promote(e: Emitter, name: String) -> Emitter {
           |> emit_slot_put(target)
         AnnexBFallthrough -> {
           let e = emit_slot_get(e, scope.binding_ref(source))
-          case fn_fallthrough(e) {
+          case e.function.info.vars_go_to {
             ToGlobal -> emit_op(e, opcode.PutGlobal(key.named(name)))
-            ToEvalEnv -> emit_op(e, opcode.PutEvalVar(name))
+            ToHolder(holder) -> {
+              let slot = scope.holder_ref(e.place.scope, holder).slot
+              emit_op(e, opcode.PutEvalVar(name, slot:))
+            }
           }
         }
       }
@@ -1306,6 +1393,16 @@ fn annexb_find_target(
             Some(scope.Binding(kind: LetBinding, ..))
             | Some(scope.Binding(kind: ConstBinding, ..))
             | Some(scope.Binding(kind: FnNameBinding, ..)) -> AnnexBBlocked
+            Some(scope.Binding(kind: CaptureBinding, ..)) ->
+              case
+                // §B.3.2.3 the caller's let keeps it from becoming a var
+                list.contains(e.function.no_eval_vars, name),
+                var_home(e, node, name)
+              {
+                True, _ -> AnnexBBlocked
+                False, HomeLocal(b) -> AnnexBLocal(scope.binding_ref(b))
+                False, HomeGlobal | False, HomeEvals(..) -> AnnexBFallthrough
+              }
             Some(b) -> AnnexBLocal(scope.binding_ref(b))
             None -> annexb_find_target(e, scope_parent_in_fn(e, id), name)
           }
@@ -1330,32 +1427,23 @@ fn emit_slot_put(e: Emitter, ref: scope.SlotRef) -> Emitter {
   }
 }
 
-// routed by fallthrough so sloppy direct eval vars land in the caller's env
-fn emit_declare_var_global(e: Emitter, name: String) -> Emitter {
-  case fn_fallthrough(e) {
-    ToGlobal ->
-      emit_op(
-        e,
-        opcode.DeclareGlobalVar(
-          name,
-          deletable: e.function.deletable_global_vars,
-        ),
-      )
-    ToEvalEnv -> emit_op(e, opcode.DeclareEvalVar(name))
-  }
+// a top-level var, which for a sloppy direct eval is one of its caller's
+fn emit_declare_var(e: Emitter, name: String) -> Emitter {
+  let deletable = e.function.deletable_global_vars
+  emit_declare(e, name, opcode.DeclareGlobalVar(name, deletable:))
 }
 
-fn emit_declare_fn_global(e: Emitter, name: String) -> Emitter {
-  case fn_fallthrough(e) {
-    ToGlobal ->
-      emit_op(
-        e,
-        opcode.DeclareGlobalFn(
-          name,
-          deletable: e.function.deletable_global_vars,
-        ),
-      )
-    ToEvalEnv -> emit_op(e, opcode.DeclareEvalVar(name))
+fn emit_declare_fn(e: Emitter, name: String) -> Emitter {
+  let deletable = e.function.deletable_global_vars
+  emit_declare(e, name, opcode.DeclareGlobalFn(name, deletable:))
+}
+
+fn emit_declare(e: Emitter, name: String, global: opcode.Op) -> Emitter {
+  case e.function.info.vars_go_to, var_home(e, e.place.scope, name) {
+    ToGlobal, _ -> emit_op(e, global)
+    ToHolder(_), HomeEvals(slot:) ->
+      emit_op(e, opcode.DeclareEvalVar(name, slot:))
+    ToHolder(_), HomeLocal(_) | ToHolder(_), HomeGlobal -> e
   }
 }
 
@@ -1439,7 +1527,20 @@ fn emit_var_get(e: Emitter, name: String) -> Emitter {
 fn emit_var_get_as_callee(e: Emitter, name: String) -> Emitter {
   let e = track_arguments_ref(e, name)
   let #(crossed, fallback) = split_with_chain(resolve(e, name))
-  use e <- emit_with_chain(e, crossed, opcode.IrWithGetVarThis(name, _))
+  let probe = fn(e, holder: scope.Crossed, done) {
+    case holder.of_with {
+      True ->
+        emit_slot_get(e, holder.object)
+        |> emit_ir(opcode.IrWithGetVarThis(name, done))
+      // what an eval declared is called like any other variable
+      False ->
+        push_const(e, mk_undefined())
+        |> emit_slot_get(holder.object)
+        |> emit_ir(opcode.IrWithGetVar(name, done))
+        |> emit_op(opcode.Pop)
+    }
+  }
+  use e <- emit_probes(e, crossed, probe)
   let e = push_const(e, mk_undefined())
   emit_target_get(e, fallback)
 }
@@ -1453,22 +1554,20 @@ fn emit_var_put(e: Emitter, name: String) -> Emitter {
 
 // init store, bypasses const/tdz checks, not an arguments reference
 fn emit_var_init(e: Emitter, name: String) -> Emitter {
-  let assert scope.Plain(target) = resolve(e, name)
-    as "emit: var init crossed a with-scope"
-  case target {
-    scope.Local(slot:, boxed:, kind:, ..) ->
+  case var_home(e, e.place.scope, name) {
+    HomeLocal(scope.Binding(slot:, kind:, ..) as binding) ->
       case kind {
         // only a store to a let asks
         LetBinding -> Emitter(..e, initialized: set.insert(e.initialized, slot))
         _ -> e
       }
-      |> emit_slot_put(scope.SlotRef(slot:, boxed:))
-    scope.Global(name:) -> emit_op(e, opcode.PutGlobal(key.named(name)))
-    scope.EvalEnv(name:) -> emit_op(e, opcode.PutEvalVar(name))
+      |> emit_slot_put(scope.binding_ref(binding))
+    HomeGlobal -> emit_op(e, opcode.PutGlobal(key.named(name)))
+    HomeEvals(slot:) -> emit_op(e, opcode.PutEvalVar(name, slot:))
   }
 }
 
-// fallthrough typeof never throws (§13.5.3)
+// typeof a name that nothing has never throws (§13.5.3)
 fn emit_var_typeof(e: Emitter, name: String) -> Emitter {
   let e = track_arguments_ref(e, name)
   let #(crossed, fallback) = split_with_chain(resolve(e, name))
@@ -1476,7 +1575,6 @@ fn emit_var_typeof(e: Emitter, name: String) -> Emitter {
     case fallback {
       scope.Local(..) -> emit_target_get(e, fallback) |> emit_op(opcode.TypeOf)
       scope.Global(name:) -> emit_op(e, opcode.TypeofGlobal(key.named(name)))
-      scope.EvalEnv(name:) -> emit_op(e, opcode.TypeofEvalVar(name))
     }
   }
   case crossed {
@@ -1485,9 +1583,9 @@ fn emit_var_typeof(e: Emitter, name: String) -> Emitter {
       let #(hit, e) = fresh_label(e)
       let #(end, e) = fresh_label(e)
       let e =
-        list.fold(crossed, e, fn(e, w) {
+        list.fold(crossed, e, fn(e, holder) {
           e
-          |> emit_slot_get(w)
+          |> emit_slot_get(holder.object)
           |> emit_ir(opcode.IrWithGetVar(name, hit))
         })
       let e = typeof_fallback(e)
@@ -1499,7 +1597,6 @@ fn emit_var_typeof(e: Emitter, name: String) -> Emitter {
   }
 }
 
-// gap: eval-env bindings report true but are not removed
 fn emit_var_delete(e: Emitter, name: String) -> Emitter {
   let e = track_arguments_ref(e, name)
   let #(crossed, fallback) = split_with_chain(resolve(e, name))
@@ -1507,7 +1604,6 @@ fn emit_var_delete(e: Emitter, name: String) -> Emitter {
   case fallback {
     scope.Local(..) -> push_const(e, mk_bool(False))
     scope.Global(name:) -> emit_op(e, opcode.DeleteGlobalVar(name))
-    scope.EvalEnv(name: _) -> push_const(e, mk_bool(True))
   }
 }
 
@@ -1531,9 +1627,9 @@ fn emit_var_ref_make(e: Emitter, name: String) -> #(VarRef, Emitter) {
       let #(slot, e) = acquire_ref_slot(e)
       let #(lref, e) = fresh_label(e)
       let e =
-        list.fold(crossed, e, fn(e, w) {
+        list.fold(crossed, e, fn(e, holder) {
           e
-          |> emit_slot_get(w)
+          |> emit_slot_get(holder.object)
           |> emit_ir(opcode.IrWithMakeRef(name, lref))
         })
       // undefined base means take the static fallback
@@ -1601,7 +1697,7 @@ fn with_identifier_read_write(
 // §14.7.4.2 per-iteration copy into a fresh box, no-op when unboxed
 fn emit_var_rebox(e: Emitter, name: String) -> Emitter {
   let assert scope.Plain(target) = resolve(e, name)
-    as "emit: var rebox crossed a with-scope"
+    as "emit: a loop's own variable is outside of a holder"
   case target {
     scope.Local(slot:, boxed: True, ..) ->
       e
@@ -1613,14 +1709,14 @@ fn emit_var_rebox(e: Emitter, name: String) -> Emitter {
 }
 
 fn resolve(e: Emitter, name: String) -> scope.Resolution {
-  scope.lookup(e.function.tree, e.place.scope, name)
+  scope.lookup(e.place.scope, name)
 }
 
 fn split_with_chain(
   res: scope.Resolution,
-) -> #(List(scope.SlotRef), scope.BindingTarget) {
+) -> #(List(scope.Crossed), scope.BindingTarget) {
   case res {
-    scope.WithChain(crossed_slots:, fallback:) -> #(crossed_slots, fallback)
+    scope.WithChain(crossed:, fallback:) -> #(crossed, fallback)
     scope.Plain(target) -> #([], target)
   }
 }
@@ -1632,7 +1728,6 @@ fn emit_target_get(e: Emitter, res: scope.BindingTarget) -> Emitter {
     scope.Local(slot:, boxed:, ..) ->
       emit_slot_get(e, scope.SlotRef(slot:, boxed:))
     scope.Global(name:) -> emit_op(e, opcode.GetGlobal(key.named(name)))
-    scope.EvalEnv(name:) -> emit_op(e, opcode.GetEvalVar(name))
   }
 }
 
@@ -1645,7 +1740,6 @@ fn emit_target_put(
 ) -> Emitter {
   case res {
     scope.Global(name:) -> emit_op(e, opcode.PutGlobal(key.named(name)))
-    scope.EvalEnv(name:) -> emit_op(e, opcode.PutEvalVar(name))
     scope.Local(slot:, boxed:, kind:, declared_kind:, ..) -> {
       let ref = scope.SlotRef(slot:, boxed:)
       case declared_kind, kind {
@@ -1689,21 +1783,31 @@ fn emit_checked_put(e: Emitter, ref: scope.SlotRef) -> Emitter {
   |> emit_slot_put(ref)
 }
 
-// §14.11 probe each crossed with object innermost first, else fallback
+// §14.11 probe each holder the search crosses innermost first, else fallback
 fn emit_with_chain(
   e: Emitter,
-  crossed: List(scope.SlotRef),
+  crossed: List(scope.Crossed),
   with_op: fn(LabelId) -> IrOp,
+  fallback: fn(Emitter) -> Emitter,
+) -> Emitter {
+  let probe = fn(e, holder: scope.Crossed, done) {
+    emit_slot_get(e, holder.object) |> emit_ir(with_op(done))
+  }
+  emit_probes(e, crossed, probe, fallback)
+}
+
+// `probe` goes to the label when the holder has the name
+fn emit_probes(
+  e: Emitter,
+  crossed: List(scope.Crossed),
+  probe: fn(Emitter, scope.Crossed, LabelId) -> Emitter,
   fallback: fn(Emitter) -> Emitter,
 ) -> Emitter {
   case crossed {
     [] -> fallback(e)
     _ -> {
       let #(done, e) = fresh_label(e)
-      let e =
-        list.fold(crossed, e, fn(e, w) {
-          e |> emit_slot_get(w) |> emit_ir(with_op(done))
-        })
+      let e = list.fold(crossed, e, fn(e, holder) { probe(e, holder, done) })
       let e = fallback(e)
       emit_ir(e, IrLabel(done))
     }
@@ -2485,9 +2589,16 @@ fn emit_catch_clause(
   let e = emit_ir(e, IrLabel(catch_label))
   case param {
     Some(pattern) -> {
+      let Function(catch_params:, ..) = e.function
+      let params =
+        list.fold(ast.pattern_bound_names(pattern), catch_params, fn(all, name) {
+          list.key_set(all, name, var_past_catch(e, name))
+        })
       use e <- in_child_scope(e, in_block: e.place.in_block)
       use e <- result.try(emit_destructuring_bind(e, pattern, ParamBinding))
-      emit_body(e)
+      let function = Function(..e.function, catch_params: params)
+      use e <- result.map(emit_body(Emitter(..e, function:)))
+      Emitter(..e, function: Function(..e.function, catch_params:))
     }
     None -> emit_body(emit_op(e, opcode.Pop))
   }
@@ -2575,7 +2686,7 @@ fn emit_hoisted_funcs(
 ) -> Emitter {
   list.fold(hoisted_funcs, e, fn(e, hf) {
     let #(name, make) = hf
-    e |> emit_op(make) |> emit_var_put(name)
+    e |> emit_op(make) |> emit_var_init(name)
   })
 }
 
@@ -2597,14 +2708,12 @@ fn emit_body_param_copies(
     && list.contains(parameter_bindings, bname)
     && !list.contains(function_names, bname)
   use <- bool.guard(!copies, e)
-  case scope.lookup(e.function.tree, fn_scope, bname) {
+  case scope.lookup(fn_scope, bname) {
     scope.Plain(scope.Local(..) as source) -> {
       let e = track_arguments_ref(e, bname)
       emit_target_get(e, source) |> emit_slot_put(scope.binding_ref(b))
     }
-    scope.Plain(scope.Global(_))
-    | scope.Plain(scope.EvalEnv(_))
-    | scope.WithChain(..) -> e
+    scope.Plain(scope.Global(_)) | scope.WithChain(..) -> e
   }
 }
 
@@ -2792,7 +2901,7 @@ fn lazy_closure(
   shape: FunctionShape,
 ) -> LazyClosure {
   let layout = param_layout(params, traits_of(shape).is_arrow)
-  let scope.Waiting(at:, free:) = waiting
+  let scope.Waiting(at:, free:, holders:) = waiting
   let parent_slots =
     list.map(info.captures, fn(capture) { capture.parent_slot })
     |> list.append(scope.lexical_capture_parent_slots(
@@ -2807,6 +2916,7 @@ fn lazy_closure(
       arity: list.length(layout.fixed),
       length: expected_argument_count(layout.fixed),
       free: lazy.pack_free(free),
+      holders:,
       lexical: {
         use ref <- lazy.pack_lexical
         case dict.has_key(info.lexical_captures, ref) {
@@ -2876,16 +2986,11 @@ fn compile_function_now(
       field_init:,
       deletable_global_vars: False,
       in_implicit_derived_ctor: parent.function.in_implicit_derived_ctor,
-      param_scope_names: [],
+      no_eval_vars: [],
+      catch_params: [],
       private_env: parent.function.private_env,
     ))
-  let e =
-    Emitter(
-      ..e,
-      next_label: parent.next_label,
-      place: Place(..e.place, with_stack: parent.place.with_stack),
-    )
-  let e = enter_root_scope(e)
+  let e = enter_root_scope(Emitter(..e, next_label: parent.next_label))
 
   let layout = param_layout(params, is_arrow)
 
@@ -2978,11 +3083,10 @@ fn emit_parameter_bindings(
   e: Emitter,
   layout: ParamLayout,
 ) -> Result(Emitter, EmitError) {
-  // param_scope_names lets direct eval in defaults do the §19.2.1.1 3.d check
   let e =
     Emitter(
       ..e,
-      function: Function(..e.function, param_scope_names: layout.bindings),
+      function: Function(..e.function, no_eval_vars: layout.bindings),
     )
   let shim_params = case layout.non_simple_fixed {
     False -> []
@@ -3008,7 +3112,7 @@ fn emit_parameter_bindings(
       emit_destructuring_bind(e, rest_target, rest_kind)
     }
   })
-  Emitter(..e, function: Function(..e.function, param_scope_names: []))
+  Emitter(..e, function: Function(..e.function, no_eval_vars: []))
 }
 
 // after the body, once arguments references are known
@@ -3021,16 +3125,13 @@ fn splice_arguments_setup(
     !e.function.is_arrow
     && !layout.declares_arguments
     && e.made.references_arguments
-  let put_args = case
-    scope.lookup(e.function.tree, e.place.scope, "arguments")
-  {
+  let put_args = case scope.lookup(e.place.scope, "arguments") {
     scope.Plain(scope.Local(slot:, boxed: True, ..)) ->
       IrFinal(opcode.PutBoxed(slot))
     scope.Plain(scope.Local(slot:, boxed: False, ..)) ->
       IrFinal(opcode.PutLocal(slot))
-    scope.Plain(scope.Global(_))
-    | scope.Plain(scope.EvalEnv(_))
-    | scope.WithChain(..) -> IrFinal(opcode.PutGlobal(key.named("arguments")))
+    scope.Plain(scope.Global(_)) | scope.WithChain(..) ->
+      IrFinal(opcode.PutGlobal(key.named("arguments")))
   }
   let simple_params = !layout.non_simple_fixed && layout.rest == None
   let forward =
@@ -3394,15 +3495,11 @@ fn emit_with(
     as "emit_with: With scope is missing its holder binding"
   let e = Emitter(..e, initialized: set.insert(e.initialized, holder.slot))
   let e = emit_slot_put(e, scope.binding_ref(holder))
-  let with_stack = [synth, ..e.place.with_stack]
-  let e = Emitter(..e, place: Place(..e.place, with_stack:))
   use e <- result.map(case tail {
     True -> emit_stmt_tail(e, body)
     False -> emit_stmt(e, body)
   })
-  let assert [_, ..with_rest] = e.place.with_stack
-  Emitter(..e, place: Place(..e.place, with_stack: with_rest))
-  |> leave_scope(save)
+  leave_scope(e, save)
 }
 
 // one short-circuit exit per stack shape: [base] or [f, receiver]
@@ -4107,16 +4204,7 @@ fn emit_call(
           use e <- result.map(list.try_fold(args, e, emit_expr))
           // what it runs may use them
           let e = track_arguments_ref(e, "arguments")
-          emit_op(
-            e,
-            opcode.CallEval(
-              list.length(args),
-              scope.visible_names(e.place.scope),
-              e.function.param_scope_names,
-              e.place.with_stack,
-              e.function.private_env,
-            ),
-          )
+          emit_op(e, opcode.CallEval(list.length(args), eval_place(e)))
         }
         True -> {
           use e <- result.map(list.try_fold(args, e, emit_arg))
@@ -4127,7 +4215,7 @@ fn emit_call(
 
     // §13.3.6.2 callee inside with: this may be the with object
     _ ->
-      case ast_util.unwrap_parens(callee), e.place.with_stack {
+      case ast_util.unwrap_parens(callee), e.place.scope.holders {
         ast.Identifier(name:, ..), [_, ..] ->
           emit_var_get_as_callee(e, name) |> emit_call_args(args, MethodCall)
         _, _ -> {

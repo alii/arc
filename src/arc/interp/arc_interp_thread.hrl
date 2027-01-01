@@ -35,7 +35,7 @@
                      run_major_minors, run_major_began, times_put_off, boxes_known,
                      held_for_job, shapes_rested}).
 -record(state, {agent, pc, stack, locals, frame}).
--record(frame, {func, unit, return_to, began, depth, try_stack, call_args, eval_env}).
+-record(frame, {func, unit, return_to, began, depth, try_stack, call_args}).
 -record(unit, {id, realm, shared}).
 %% what a frame that was called ends with goes to one of these. expects is any_value,
 %% {instance, this} or {step_of, generator, wants, site}, see state.Expects
@@ -53,12 +53,12 @@
 -record(func_template, {name, arity, length, local_count, bytecode, lines, functions,
                         env_descriptors, is_strict, is_arrow, is_derived_constructor,
                         is_generator, is_async, is_constructor, is_class_constructor,
-                        eval_var_env, lexical, code_kind, regs, nested_captures, code,
+                        has_direct_eval, lexical, code_kind, regs, nested_captures, code,
                         id}).
 -record(bytecode_fn, {template, env, home_object, fields_init, unit, birth}).
 %% also what a call is given of any function of the interpreter's
 -record(s_closure, {template, env, home_object, unit}).
--record(suspended_frame, {template, pc, locals, stack, try_stack, eval_env, parked, call_args,
+-record(suspended_frame, {template, pc, locals, stack, try_stack, parked, call_args,
                           unit}).
 -record(frame_info, {name, unit_id, line}).
 
@@ -375,7 +375,7 @@
 %% the Entry of a function that reads its arguments puts them there
 -define(CALLEE_FRAME(ReturnTo, Depth),
         #frame{func = Template, unit = Unit, return_to = ReturnTo, began = Began,
-               depth = Depth, try_stack = [], call_args = [], eval_env = ?NONE}).
+               depth = Depth, try_stack = [], call_args = []}).
 -define(SAVED_PLAIN(Expects, Next, Pc1),
         #saved_thread{caller = F, pc = Pc1, stack = St, locals = L,
                       expects = Expects, next = Next, code = C}).

@@ -444,7 +444,7 @@ fn annexb_promote(e: Emitter, name: String, k: Next) -> EmitResult {
         Some(scope.Binding(kind: LetBinding, ..))
         | Some(scope.Binding(kind: ConstBinding, ..))
         | Some(scope.Binding(kind: FnNameBinding, ..)) -> None
-        Some(scope.Binding(slot:, kind:, boxed:, declared_kind:, once:)) ->
+        Some(scope.Binding(slot:, kind:, boxed:, declared_kind:, once:, ..)) ->
           Some(scope.Local(
             slot:,
             boxed: boxed || state.in_region_box(e, slot),
@@ -580,8 +580,6 @@ fn store_declared(
             k,
           )
       }
-    scope.Plain(scope.EvalEnv(_)) ->
-      Error(state.UnsupportedFeature("direct eval"))
     scope.WithChain(..) -> Error(state.UnsupportedFeature("with"))
   }
 }
@@ -1448,8 +1446,6 @@ fn for_lhs_ident_assign(
             k,
           )
       }
-    scope.Plain(scope.EvalEnv(_)) ->
-      Error(state.UnsupportedFeature("direct eval"))
     scope.WithChain(..) -> Error(state.UnsupportedFeature("with"))
   }
 }

@@ -97,7 +97,7 @@ fn sync_fallback_template() -> FuncTemplate {
     is_async: True,
     is_constructor: False,
     is_class_constructor: False,
-    eval_var_env: None,
+    has_direct_eval: False,
     lexical: lexical.NoLexicalSlots,
     code_kind: lexical.FunctionCode,
     regs: bytecode.NoRegs,

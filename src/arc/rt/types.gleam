@@ -2054,7 +2054,6 @@ pub type Resume {
     locals: TupleArray(JsVal),
     stack: List(JsVal),
     try_stack: List(TryFrame),
-    eval_env: Option(Handle),
     parked: ParkedAt,
     call_args: List(JsVal),
     unit: Unit,
