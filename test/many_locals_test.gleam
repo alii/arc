@@ -174,3 +174,44 @@ pub fn a_function_finished_while_it_waits_test() {
     }
     f('x')") == "'x,1,,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17'"
 }
+
+// a function of a long script waits for its first call to be compiled. Here that of
+// the second closure comes after the first one's code was built for its writes
+pub fn a_closure_that_waited_until_the_code_was_built_test() {
+  let names = "a, b, c, d, e, g, h, i, j, k, l, m, n, p, q, r, s, u"
+  let source = "
+    function make(o) {
+      return function (x) {
+        let " <> names <> ";
+        for (let t = 0; t < 2; t++) {
+          a = x; b = 1; c = o; d = 3; e = 4; g = 5; h = 6; i = 7; j = 8; k = 9; l = 10;
+          m = 11; n = 12; p = 13; q = 14; r = 15; s = 16; u = 17;
+        }
+        return [" <> names <> "].join();
+      };
+    }
+    const first = make('o'), second = make(2);
+    for (let i = 0; i < 20; i++) first(i);
+    second('x')"
+  let long = "/*" <> string.repeat("-", 70_000) <> "*/"
+  assert result(long <> source)
+    == "'x,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17'"
+}
+
+// and a generator or an async function has such code from its first call on
+pub fn a_generator_that_waited_for_its_first_call_test() {
+  let names = "a, b, c, d, e, g, h, i, j, k, l, m, n, p, q, r, s, u"
+  let body = "
+      let " <> names <> ";
+      for (let t = 0; t < 2; t++) {
+        a = x; b = 1; c = 2; d = 3; e = 4; g = 5; h = 6; i = 7; j = 8; k = 9; l = 10;
+        m = 11; n = 12; p = 13; q = 14; r = 15; s = 16; u = 17;
+      }
+      out = [" <> names <> "].join();"
+  let long = "/*" <> string.repeat("-", 70_000) <> "*/ let out; "
+  let expected = "'x,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17'"
+  assert result(long <> "function* f(x) { " <> body <> " } f('x').next(); out")
+    == expected
+  assert result(long <> "async function f(x) { " <> body <> " } f('x'); out")
+    == expected
+}
