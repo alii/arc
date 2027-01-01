@@ -7,8 +7,9 @@ import arc/rt/types.{
   type SymbolNative, BuiltinPair, KHandle, KSym, KUndef, NativeFn, Ordinary,
   RegisteredSymbol, SObject, SymbolConstructor, SymbolDescriptionGetter,
   SymbolFor, SymbolKeyFor, SymbolN, SymbolObj, SymbolToPrimitive, SymbolToString,
-  SymbolValueOf, UserSymbol, classify, mk_object, mk_string, mk_symbol,
-  mk_undefined, plain_object, symbol_description, symbol_descriptive_string,
+  SymbolValueOf, UserSymbol, classify, mk_built_string, mk_object, mk_string,
+  mk_symbol, mk_undefined, plain_object, symbol_description,
+  symbol_descriptive_string,
 }
 import arc/rt/val as rt_val
 import gleam/option.{type Option, None, Some}
@@ -205,7 +206,7 @@ fn symbol_key_for(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
 
 fn to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   let id = this_symbol_value(st, this, "toString")
-  #(mk_string(symbol_descriptive_string(id)), st)
+  #(mk_built_string(symbol_descriptive_string(id)), st)
 }
 
 fn description_getter(st: Agent, this: JsVal) -> #(JsVal, Agent) {

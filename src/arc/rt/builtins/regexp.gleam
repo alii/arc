@@ -28,8 +28,8 @@ import arc/rt/types.{
   RegExpPrototypeToString, RegExpStringIteratorNext, RegExpSymbolMatch,
   RegExpSymbolMatchAll, RegExpSymbolReplace, RegExpSymbolSearch,
   RegExpSymbolSplit, SObject, StickyFlag, Store, UnicodeFlag, UnicodeSetsFlag,
-  classify, mk_bool, mk_int, mk_null, mk_object, mk_string, mk_undefined,
-  plain_object,
+  classify, mk_bool, mk_built_string, mk_int, mk_null, mk_object, mk_string,
+  mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -636,7 +636,7 @@ fn build_flags(
   acc: String,
 ) -> #(JsVal, Agent) {
   case remaining {
-    [] -> #(mk_string(acc), st)
+    [] -> #(mk_built_string(acc), st)
     [flag, ..rest] -> {
       let #(v, st) =
         rt_val.get_named(st, this, named(flag_property(flag)), None)
@@ -668,7 +668,7 @@ fn to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   let #(src_v, st) = rt_val.get_named(st, this, names.source, None)
   let #(src, st) = rt_val.to_string(st, src_v)
   let #(flags, st) = read_flags(st, this)
-  #(mk_string("/" <> src <> "/" <> flags), st)
+  #(mk_built_string("/" <> src <> "/" <> flags), st)
 }
 
 fn pattern_and_flags_from_strings(

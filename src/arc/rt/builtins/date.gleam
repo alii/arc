@@ -31,8 +31,8 @@ import arc/rt/types.{
   DatePrototypeToLocaleString, DatePrototypeToLocaleTimeString,
   DatePrototypeToString, DatePrototypeToTimeString, DatePrototypeToUTCString,
   DatePrototypeValueOf, DateUTC, HintDefault, HintNumber, HintString, JFloat,
-  JInt, JNan, JNegInf, JPosInf, KHandle, KNum, KStr, StringKey, classify, mk_int,
-  mk_null, mk_number, mk_object, mk_string,
+  JInt, JNan, JNegInf, JPosInf, KHandle, KNum, KStr, StringKey, classify,
+  mk_built_string, mk_int, mk_null, mk_number, mk_object, mk_string,
 }
 import arc/rt/val as rt_val
 import arc/time_zone.{
@@ -152,7 +152,7 @@ pub fn dispatch(
   case native {
     DateConstructor -> {
       let fields = get_date_fields(now_ms(st), local)
-      #(mk_string(format_date(LocalFormat(DateAndTime), fields)), st)
+      #(mk_built_string(format_date(LocalFormat(DateAndTime), fields)), st)
     }
     DateNow -> #(mk_int(now_ms(st)), st)
     DateParse -> date_parse(st, args, local)
@@ -826,7 +826,7 @@ fn date_to_string(
   case finite_int(tv) {
     Some(ms) -> {
       let fields = get_date_fields(ms, basis)
-      #(mk_string(format_date(format, fields)), st)
+      #(mk_built_string(format_date(format, fields)), st)
     }
     None ->
       case format {

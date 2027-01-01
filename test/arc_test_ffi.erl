@@ -1,5 +1,5 @@
 -module(arc_test_ffi).
--export([main/0]).
+-export([words/1, referenced_bytes/1, main/0]).
 
 main() ->
     GleamFiles = filelib:wildcard("**/*.gleam", "test"),
@@ -318,3 +318,7 @@ is_slow_test(Name) ->
         <<"staging/sm/regress/regress-610026">>
     ],
     lists:any(fun(P) -> binary:match(Name, P) =/= nomatch end, Slow).
+
+words(Term) -> erts_debug:size_shared(Term).
+
+referenced_bytes(S) -> binary:referenced_byte_size(arc_rt_js_string_ffi:text(S)).

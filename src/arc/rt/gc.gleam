@@ -96,6 +96,7 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
       waiters:,
       tz_zones: _,
       checked_subject: _,
+      json_keys: _,
     ),
   ) = st.store
   let acc = push_refs(async_context_mapping, set.to_list(pinned_roots))

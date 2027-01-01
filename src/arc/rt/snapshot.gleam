@@ -18,7 +18,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 25
+pub const abi_version = 26
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -123,6 +123,7 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
       waiters:,
       tz_zones: _,
       checked_subject: _,
+      json_keys: _,
     ),
   ) = store
   use Nil <- result.try(case waiters {

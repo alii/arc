@@ -24,6 +24,22 @@ pub fn class_instances_test() {
     == "'[{\"a\":\"x\"},{\"b\":[{\"a\":1}]},\"25\",\"own\"] [{\"a\":3},{\"a\":3}] [\"late\",\"late\"] {\"own\":2}'"
 }
 
+// a prototype is marked once calls go straight past it
+pub fn instances_whose_methods_ran_test() {
+  assert eval_string(
+      "class P { constructor(a) { this.a = a } m() { return this.a } }
+       class Q extends P { m() { return super.m() } }
+       var v = [new P(1), new Q(2)], out = [], run = () => v.reduce((n, p) => n + p.m(), 0);
+       var write = (...rest) => { run(); run(); out.push(JSON.stringify(v, ...rest)) };
+       write(); write(['a', 'b']); P.prototype.b = 3; write(['a', 'b']); write();
+       P.prototype.toJSON = function () { return this.m() + '!' }; write();
+       delete P.prototype.toJSON; write();
+       v = [v[0], P.prototype, Q.prototype]; run = () => v[0].m(); write();
+       out.join(' ')",
+    )
+    == "'[{\"a\":1},{\"a\":2}] [{\"a\":1},{\"a\":2}] [{\"a\":1,\"b\":3},{\"a\":2,\"b\":3}] [{\"a\":1},{\"a\":2}] [\"1!\",\"2!\"] [{\"a\":1},{\"a\":2}] [{\"a\":1},{\"b\":3},{}]'"
+}
+
 pub fn indented_test() {
   assert eval_string(
       "var v = { a: [1, 'x', [], {}, [[2]]], 'q\"': { b: null, u: undefined }, f() {} };

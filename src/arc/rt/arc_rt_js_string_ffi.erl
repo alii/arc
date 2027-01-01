@@ -45,6 +45,7 @@ build_crumbs(Bin, Off, N, Acc) ->
     case advance(Bin, ?CRUMB_STRIDE, Off) of
         {?CRUMB_STRIDE, Off1, Rest} ->
             build_crumbs(Rest, Off1, N + ?CRUMB_STRIDE, Acc1);
+        {Got, _, _} when N =:= 0 -> {Got, {0}};
         {Got, _, _} -> {N + Got, list_to_tuple(lists:reverse(Acc1))}
     end.
 

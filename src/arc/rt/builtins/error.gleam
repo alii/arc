@@ -15,8 +15,8 @@ import arc/rt/types.{
   ErrorCaptureStackTrace, ErrorConstructor, ErrorIsError, ErrorN, ErrorObj,
   ErrorPrototypeToString, ErrorStackGetter, ErrorStackSetter, JFloat, KHandle,
   KNull, KStr, KUndef, Ordinary, ParsedDesc, SObject, StringKey,
-  SuppressedErrorConstructor, classify, mk_bool, mk_number, mk_object, mk_string,
-  mk_undefined,
+  SuppressedErrorConstructor, classify, mk_bool, mk_built_string, mk_number,
+  mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict
@@ -418,7 +418,7 @@ fn stack_getter(st: Agent, this: JsVal) -> #(JsVal, Agent) {
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
         SObject(kind: ErrorObj(stack:), ..) -> #(
-          mk_string(error_stack.text(st, stack) |> option.unwrap("")),
+          mk_built_string(error_stack.text(st, stack) |> option.unwrap("")),
           st,
         )
         _ -> #(mk_undefined(), st)
@@ -543,7 +543,7 @@ fn error_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
         _, "" -> name
         _, _ -> name <> ": " <> msg
       }
-      #(mk_string(result), st)
+      #(mk_built_string(result), st)
     }
     _ ->
       rt_val.throw_type_error(

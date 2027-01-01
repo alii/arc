@@ -31,7 +31,7 @@
                      thread_keys, draft_runs, hooks, next_template_id, unit_texts,
                      unit_origins, kept,
                      template_objects, host_fns, realms, import_hook, waiters, tz_zones,
-                     checked_subject}).
+                     checked_subject, json_keys}).
 -record(state, {agent, pc, stack, locals, frame}).
 -record(frame, {func, unit_id, return_to, outer_depth, depth, try_stack, call_args, eval_env,
                 realm}).
