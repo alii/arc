@@ -22,6 +22,9 @@ set -euo pipefail
 #   * 0003: =:= took 0.0 and -0.0 for the same number;
 #   * 0004: taking the rest of a binary in a match also skipped past it.
 #
+# 0005 raises the number of registers to 32: arc's interpreter keeps more than 16
+# values in them, and each one past the limit was an entry in an allocated list.
+#
 # It is also linked with memory growth allowed (256MB initial, 2GB max): the
 # copying collector's alloc/free of ever larger heaps fragments a fixed arena
 # and OOM'd at 256MB on programs that need ~70MB.

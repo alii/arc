@@ -1,0 +1,45 @@
+diff --git a/src/libAtomVM/context.h b/src/libAtomVM/context.h
+index 52ac76d..931a036 100644
+--- a/src/libAtomVM/context.h
++++ b/src/libAtomVM/context.h
+@@ -81,7 +81,9 @@ enum HeapGrowthStrategy
+ // BEAM sets this to 1024.
+ // x regs have an additional register that is used for storing an additional working element
+ // so the number of registers is MAX_REG + 1, but only MAX_REG are addressable as x registers
+-#define MAX_REG 16
++// arc/playground patch: 32 and not 16, as arc's interpreter passes more than 16 values to
++// the code of an op, and a register past the limit is an entry in a list
++#define MAX_REG 32
+ 
+ struct Context
+ {
+diff --git a/src/libAtomVM/opcodesswitch.h b/src/libAtomVM/opcodesswitch.h
+index 8441b7c..8b17c64 100644
+--- a/src/libAtomVM/opcodesswitch.h
++++ b/src/libAtomVM/opcodesswitch.h
+@@ -546,7 +546,7 @@ static inline term *to_x_reg_ptr(term *xptr)
+ 
+ #ifndef AVM_NO_EMU
+ 
+-static dreg_t extended_register_ptr(Context *ctx, unsigned int index)
++static dreg_t far_register_ptr(Context *ctx, unsigned int index)
+ {
+     struct ListHead *item;
+     LIST_FOR_EACH (item, &ctx->extended_x_regs) {
+@@ -563,6 +563,16 @@ static dreg_t extended_register_ptr(Context *ctx, unsigned int index)
+     return &new_ext_reg->value;
+ }
+ 
++// arc/playground patch: a register from 16 up comes here whatever MAX_REG is, as its number
++// takes a second byte
++static inline dreg_t extended_register_ptr(Context *ctx, unsigned int index)
++{
++    if (LIKELY(index < MAX_REG)) {
++        return &ctx->x[index];
++    }
++    return far_register_ptr(ctx, index);
++}
++
+ #endif
+ 
+ static void destroy_extended_registers(Context *ctx, unsigned int live)
