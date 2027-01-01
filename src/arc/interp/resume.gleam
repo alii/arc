@@ -11,6 +11,7 @@ import arc/interp/state.{
   type Outcome, type State, type StepExit, type VmError, Completed, Frame,
   InternalError, Outermost, State, Suspended, SuspensionLeak,
 }
+import arc/interp/thread
 import arc/rt/async as rt_async
 import arc/rt/builtins/iter_protocol
 import arc/rt/bytecode.{
@@ -178,7 +179,7 @@ pub fn start_coroutine(
         began: rt_gc.began(agent),
         depth: agent.call_depth,
         try_stack: [],
-        call_args: args,
+        call_args: thread.kept_arguments(template, args),
         eval_env: None,
       ),
     )
