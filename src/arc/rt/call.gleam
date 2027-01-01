@@ -325,6 +325,23 @@ pub fn try_prepare_call(
   try_prepare(st, callee, this, counted: True)
 }
 
+/// None for all but functions that the interpreter runs
+pub fn try_prepare_closure_call(
+  st: Agent,
+  callee: JsVal,
+  this: JsVal,
+) -> Option(Callback) {
+  case classify(callee) {
+    KHandle(h) ->
+      case rt_store.callee_get(st, h) {
+        SClosure(..) as closure ->
+          Some(st.store.ops.prepare_call(st, h, closure, this))
+        _ -> None
+      }
+    _ -> None
+  }
+}
+
 /// for the array methods. Calls of a compiled function don't count towards how
 /// deep calls may go
 pub fn try_prepare_element_call(

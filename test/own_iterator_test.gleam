@@ -186,3 +186,51 @@ pub fn a_method_can_be_any_function_test() {
     )
     == "'gave RangeErrortrue'"
 }
+
+pub fn builtins_go_through_an_iterator_to_its_end_test() {
+  assert run(
+      "const uses = [x => new Set(x), x => Array.from(x), x => Array.from(x, (v, i) => v * i), x => new Uint8Array(x), x => Iterator.from(x).toArray(),
+         x => Iterator.from(x).map((v, i) => v * i).toArray(), x => [Iterator.from(x).reduce((a, b) => a + b)], x => Iterator.from(x).drop(2).toArray()];
+       const pairs = over(); let k;
+       pairs[Symbol.iterator] = () => { k = 0; return { next: () => k < 3 ? { value: ['k' + k, k++], done: false } : { value: undefined, done: true } }; };
+       return uses.map(f => [...f(upTo(5, closing))].join('')).join(' ') + JSON.stringify([...new Map(pairs), Object.fromEntries(pairs)]);",
+    )
+    == "'gave 01234 01234 014916 01234 01234 014916 10 234[[\"k0\",0],[\"k1\",1],[\"k2\",2],{\"k0\":0,\"k1\":1,\"k2\":2}]'"
+}
+
+pub fn builtins_read_a_result_as_far_as_they_need_it_test() {
+  assert run(
+      "const seen = i => ({ get done() { note('done'); return i > 2 ? 'yes' : 0; }, get value() { note('value'); return i; } });
+       const uses = [x => new Set(x), x => Array.from(x), x => Array.from(x, v => v), x => Iterator.from(x).toArray(), x => Iterator.from(x).drop(1).toArray(), x => [Iterator.from(x).drop(1).next().value]];
+       return uses.map(f => { let i = 0; note('/'); return [...f(over(() => seen(i++)))].join(''); }).join(' ');",
+    )
+    == "'/,done,value,done,value,done,value,done,/,done,value,done,value,done,value,done,/,done,value,done,value,done,value,done,/,done,value,done,value,done,value,done,/,done,done,value,done,value,done,/,done,done,value,gave 012 012 012 012 12 1'"
+}
+
+pub fn builtins_take_any_result_test() {
+  assert run(
+      "const of = (...results) => Array.from(over(() => results.shift())).map(v => typeof v + v).join();
+       const extra = [1]; extra.value = 5;
+       return [of({ value: 1 }, { done: 0 }, { done: null, value: 2 }, extra, { done: 1 }), of(Object.create({ value: 3, done: false }), { done: true }), of({ value: 1, done: false, more: 2 }, { __proto__: null, done: true })].join('/');",
+    )
+    == "'gave number1,undefinedundefined,number2,number5/number3/number1'"
+}
+
+pub fn a_step_for_a_builtin_that_goes_wrong_test() {
+  assert run(
+      "const uses = [x => new Set(x), x => Array.from(x), x => Array.from(x, v => v), x => new Map(x), x => Iterator.from(x).toArray(), x => Iterator.from(x).drop(1).toArray(), x => Iterator.from(x).forEach(v => v)];
+       const ways = [() => { throw new Error('broken'); }, () => 5, () => ({ get done() { throw new Error('no done'); } }), () => ({ get value() { throw new Error('no value'); } })];
+       return uses.map(f => ways.map(way => { let i = 0; try { f(over(() => i++ ? way() : { value: [1, 2], done: false }, closing)); return 'fine'; } catch (e) { return e instanceof TypeError ? 'TypeError' : e.message; } }).join()).join(' / ');",
+    )
+    == "'gave broken,TypeError,no done,no value / broken,TypeError,no done,no value / broken,TypeError,no done,no value / broken,TypeError,no done,no value / broken,TypeError,no done,no value / broken,TypeError,no done,no value / broken,TypeError,no done,no value'"
+}
+
+pub fn next_is_looked_up_once_for_a_builtin_test() {
+  assert run(
+      "return [x => new Set(x), x => Array.from(x), x => Iterator.from(x).toArray()].map(f => {
+         let k = 0; const it = { next() { note(this === it, arguments.length); it.next = () => ({ done: true }); return { value: k, done: k++ > 2 }; } };
+         return [...f({ [Symbol.iterator]: () => it })].join('');
+       }).join(' ');",
+    )
+    == "'true 0,true 0,true 0,true 0,true 0,true 0,true 0,true 0,true 0,true 0,true 0,true 0,gave 012 012 012'"
+}

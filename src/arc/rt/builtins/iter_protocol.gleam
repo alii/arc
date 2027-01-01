@@ -249,13 +249,7 @@ fn step_value(st: Agent, step: types.GenStep) -> #(Option(JsVal), Agent) {
   case step {
     Ends(_) -> #(None, st)
     Yields(v) -> #(Some(v), st)
-    HandsOn(result) -> {
-      let #(#(done, v), st) = read_step(st, result)
-      case done {
-        True -> #(None, st)
-        False -> #(Some(v), st)
-      }
-    }
+    HandsOn(result) -> value_in(st, result)
   }
 }
 
@@ -282,6 +276,51 @@ pub fn iterator_step_value(
       use <- option.lazy_unwrap(step)
       protocol_step(st, rec, native)
     }
+  }
+}
+
+/// gives the next value of an iterator, or None once there is none
+pub type Stepper =
+  fn(Agent) -> #(Option(JsVal), Agent)
+
+/// iterator_step_value for who takes many steps. What stays the same between them is
+/// looked up once
+pub fn stepper(st: Agent, rec: IteratorRecord) -> Stepper {
+  let IteratorRecord(iterator:, next_method:) = rec
+  case rt_call.try_prepare_closure_call(st, next_method, iterator) {
+    Some(next) -> fn(st) {
+      let #(result, st) = next(st, [])
+      case iteration.plain_result(st, result) {
+        iteration.PlainValue(v) -> #(Some(v), st)
+        iteration.PlainDone -> #(None, st)
+        iteration.ResultMiss -> value_in(st, result)
+      }
+    }
+    None ->
+      case
+        iteration.iter_step(st, as_stack_record(rec)),
+        intrinsic_next(st, rec)
+      {
+        iteration.ResumeGenerator(generator), _ -> generator_step_value(
+          _,
+          generator,
+        )
+        _, Some(#(types.WrapForValidIteratorNext, iter_h)) ->
+          case rt_store.cell_get(st, iter_h) {
+            SObject(kind: types.WrapForValidIteratorObj(record:), ..) ->
+              stepper(st, record)
+            _ -> iterator_step_value(_, rec)
+          }
+        _, _ -> iterator_step_value(_, rec)
+      }
+  }
+}
+
+fn value_in(st: Agent, result: JsVal) -> #(Option(JsVal), Agent) {
+  let #(#(done, v), st) = read_step(st, result)
+  case done {
+    True -> #(None, st)
+    False -> #(Some(v), st)
   }
 }
 
@@ -468,7 +507,29 @@ pub fn walk_on_through(
   watch watch: rt_gc.Watch,
   step step: fn(Agent, List(JsVal), JsVal, Int) -> #(List(JsVal), Agent),
 ) -> #(#(List(JsVal), Int), Agent) {
-  let #(#(done, v, walk), st) = walk_on(st, walk)
+  let next = option.map(record_of(walk), stepper(st, _))
+  steps_through(st, walk, next, adds, held, steps, watch, step)
+}
+
+// next is for a walk that goes through an iterator
+fn steps_through(
+  st: Agent,
+  walk: Walk,
+  next: Option(Stepper),
+  adds: Int,
+  held: List(JsVal),
+  steps: Int,
+  watch: rt_gc.Watch,
+  step: fn(Agent, List(JsVal), JsVal, Int) -> #(List(JsVal), Agent),
+) -> #(#(List(JsVal), Int), Agent) {
+  let #(#(done, v, walk), st) = case next {
+    None -> walk_on(st, walk)
+    Some(next) ->
+      case next(st) {
+        #(Some(v), st) -> #(#(False, v, walk), st)
+        #(None, st) -> #(#(True, mk_undefined(), walk), st)
+      }
+  }
   case done {
     True -> #(#(held, steps), st)
     False ->
@@ -479,7 +540,7 @@ pub fn walk_on_through(
           let steps = steps + 1
           let #(watch, st) =
             rt_gc.between_calls(st, watch, held:, count: adds * steps)
-          walk_on_through(st, walk, adds, held, steps, watch, step)
+          steps_through(st, walk, next, adds, held, steps, watch, step)
         }
       }
   }
@@ -487,8 +548,23 @@ pub fn walk_on_through(
 
 // §7.4.6 done only, must not read value
 pub fn iterator_step_done(st: Agent, rec: IteratorRecord) -> #(Bool, Agent) {
-  use _result, done, st <- iterator_step_result(st, rec)
-  #(done, st)
+  case iteration.iter_step(st, as_stack_record(rec)) {
+    iteration.ResumeGenerator(generator) ->
+      case rt_async.gen_step(st, generator, mk_undefined()) {
+        #(Ends(_), st) -> #(True, st)
+        #(Yields(_), st) -> #(False, st)
+        #(HandsOn(result), st) -> {
+          use done, st <- read_done(st, result)
+          #(done, st)
+        }
+      }
+    iteration.Advanced(done:, st:, ..) -> #(done, st)
+    iteration.PairAdvanced(st:, ..) -> #(False, st)
+    iteration.IterMiss -> {
+      use _result, done, st <- iterator_step_result(st, rec)
+      #(done, st)
+    }
+  }
 }
 
 // §7.4.14
@@ -505,7 +581,7 @@ pub fn iterator_to_list(
           native_to_list(st, rec, next, iter_h, [], 0, rt_gc.watch(st))
         }
         None -> {
-          let #(all, st) = rest_of(st, rec, gathered_none(st))
+          let #(all, st) = rest_of(st, gathering(st, rec))
           #(list.reverse(all.values), st)
         }
       }
@@ -516,20 +592,32 @@ pub fn iterator_to_list(
 /// that a generator runs ahead. The newest value comes first, and count is how many there
 /// were in all, also of those that the builtin has taken off since
 pub type Gathered {
-  Gathered(values: List(JsVal), count: Int, done: Bool, watch: rt_gc.Watch)
+  Gathered(
+    from: Source,
+    values: List(JsVal),
+    count: Int,
+    done: Bool,
+    watch: rt_gc.Watch,
+  )
 }
 
-pub fn gathered_none(st: Agent) -> Gathered {
-  Gathered(values: [], count: 0, done: False, watch: rt_gc.watch(st))
+pub type Source {
+  Generator(Handle)
+  Steps(Stepper)
 }
 
-fn rest_of(
-  st: Agent,
-  rec: IteratorRecord,
-  so_far: Gathered,
-) -> #(Gathered, Agent) {
-  case gather(st, rec, so_far, up_to: limits.max_iteration) {
-    #(Gathered(done: False, ..) as so_far, st) -> rest_of(st, rec, so_far)
+/// with nothing taken from the iterator yet
+pub fn gathering(st: Agent, rec: IteratorRecord) -> Gathered {
+  let from = case iteration.iter_step(st, as_stack_record(rec)) {
+    iteration.ResumeGenerator(generator) -> Generator(generator)
+    _ -> Steps(stepper(st, rec))
+  }
+  Gathered(from:, values: [], count: 0, done: False, watch: rt_gc.watch(st))
+}
+
+fn rest_of(st: Agent, so_far: Gathered) -> #(Gathered, Agent) {
+  case gather(st, so_far, up_to: limits.max_iteration) {
+    #(Gathered(done: False, ..) as so_far, st) -> rest_of(st, so_far)
     all -> all
   }
 }
@@ -537,15 +625,12 @@ fn rest_of(
 /// one more value at least, unless there is none, and no more than make `most`
 pub fn gather(
   st: Agent,
-  rec: IteratorRecord,
   so_far: Gathered,
   up_to most: Int,
 ) -> #(Gathered, Agent) {
-  let Gathered(values:, count:, watch:, ..) = so_far
-  let #(#(values, count, done), st) = case
-    iteration.iter_step(st, as_stack_record(rec))
-  {
-    iteration.ResumeGenerator(generator) -> {
+  let Gathered(from:, values:, count:, watch:, ..) = so_far
+  let #(#(values, count, done), st) = case from {
+    Generator(generator) -> {
       let until = rt_gc.next_at(watch)
       let #(types.GenTaken(values:, count:, end:), st) =
         rt_async.gen_take(st, generator, values, count, most, until)
@@ -557,13 +642,13 @@ pub fn gather(
         }
       }
     }
-    _ -> {
-      let #(value, st) = iterator_step_value(st, rec)
+    Steps(step) -> {
+      let #(value, st) = step(st)
       #(with_value(values, count, value), st)
     }
   }
   let #(watch, st) = rt_gc.between_calls(st, watch, held: values, count:)
-  #(Gathered(values:, count:, done:, watch:), st)
+  #(Gathered(from:, values:, count:, done:, watch:), st)
 }
 
 fn with_value(
@@ -1021,7 +1106,8 @@ pub fn add_entries_with_sink(
   add_entry: EntrySink,
 ) -> #(JsVal, Agent) {
   let #(rec, st) = get_iterator_sync(st, iterable)
-  add_entries_with_sink_loop(st, target, rec, add_entry, rt_gc.watch(st))
+  let next = stepper(st, rec)
+  add_entries_with_sink_loop(st, target, rec, next, add_entry, rt_gc.watch(st))
 }
 
 // throws from next, done or value skip close. throws from entry reads or the sink close first
@@ -1029,10 +1115,11 @@ fn add_entries_with_sink_loop(
   st: Agent,
   target: JsVal,
   rec: IteratorRecord,
+  next: Stepper,
   add_entry: EntrySink,
   watch: rt_gc.Watch,
 ) -> #(JsVal, Agent) {
-  case iterator_step_value(st, rec) {
+  case next(st) {
     #(None, st) -> #(target, st)
     #(Some(entry), st) -> {
       case rt_val.is_object(entry) {
@@ -1042,7 +1129,7 @@ fn add_entries_with_sink_loop(
             #(Nil, add_entry(st, k, v))
           })
           let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
-          add_entries_with_sink_loop(st, target, rec, add_entry, watch)
+          add_entries_with_sink_loop(st, target, rec, next, add_entry, watch)
         }
         False ->
           close_throw_type(
@@ -1094,22 +1181,24 @@ pub fn add_values_from_iterable(
 ) -> #(JsVal, Agent) {
   let #(rec, st) = get_iterator_sync(st, iterable)
   let add = rt_call.prepare_call(st, adder, target)
-  add_values_from_iterable_loop(st, target, rec, add, rt_gc.watch(st))
+  let next = stepper(st, rec)
+  add_values_from_iterable_loop(st, target, rec, next, add, rt_gc.watch(st))
 }
 
 fn add_values_from_iterable_loop(
   st: Agent,
   target: JsVal,
   rec: IteratorRecord,
+  next: Stepper,
   add: elements.Callback,
   watch: rt_gc.Watch,
 ) -> #(JsVal, Agent) {
-  case iterator_step_value(st, rec) {
+  case next(st) {
     #(None, st) -> #(target, st)
     #(Some(v), st) -> {
       use _add_result, st <- or_close(st, rec.iterator, add(_, [v]))
       let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
-      add_values_from_iterable_loop(st, target, rec, add, watch)
+      add_values_from_iterable_loop(st, target, rec, next, add, watch)
     }
   }
 }

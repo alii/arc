@@ -3,7 +3,7 @@
 -export([plain_iter_record/2, array_iter_start/2, is_started/1, array_iter_next/2,
          is_array_iter/1, array_iter_parts/1, array_iter_record/4, array_iter_proto/2,
          view_iter_start/3,
-         stack_record/1, iter_step/2, for_of_next/2, unpack_array/3,
+         stack_record/1, iter_step/2, plain_result/2, for_of_next/2, unpack_array/3,
          unpack_array/4, unpack_pair/5]).
 
 -include("arc_rt_layout.hrl").
@@ -184,6 +184,23 @@ iter_step_with(?TOKEN_SET_ITER_NEXT,
 iter_step_with(?TOKEN_MATCHES_NEXT, {?REGEXPSTRINGITERATOR_TAG, _, _}, St, _, IterId, IterCell) ->
     arc_rt_regexp_ffi:next_match(St, IterId, IterCell);
 iter_step_with(_, _, _, _, _, _) -> iter_miss.
+
+plain_result(St, Result) when ?IS_HANDLE(Result) ->
+    case arc_rt_arena_ffi:get(Result, element(?AGENT_CELLS, St)) of
+        Cell when ?IS_SHAPED(Cell) ->
+            case ?OFFSETS(Cell) of
+                #{?KEY_ID(?DONE_KEY) := {D, DoneAt}, ?KEY_ID(?VALUE_KEY) := {V, ValueAt}}
+                  when ?SAME_TEXT(D, ?DONE_KEY), ?SAME_TEXT(V, ?VALUE_KEY) ->
+                    case ?SLOT_AT(Cell, DoneAt) of
+                        false -> {plain_value, ?SLOT_AT(Cell, ValueAt)};
+                        true -> plain_done;
+                        _ -> result_miss
+                    end;
+                _ -> result_miss
+            end;
+        _ -> result_miss
+    end;
+plain_result(_, _) -> result_miss.
 
 %% unobserved for-of state {arc_iter, Target, Index, NextFn, View}, where strings index
 %% by byte, or a generator's record. {record or miss, agent}

@@ -64,3 +64,13 @@ pub type IterPlan {
 /// iterator is the engine's own and the step observes nothing
 @external(erlang, "arc_rt_lang_ffi", "iter_step")
 pub fn iter_step(st: Agent, rec: JsVal) -> IterPlan
+
+pub type PlainResult {
+  PlainValue(JsVal)
+  PlainDone
+  ResultMiss
+}
+
+/// what a next method returned. ResultMiss unless it's as plain as `{ done, value }`
+@external(erlang, "arc_rt_lang_ffi", "plain_result")
+pub fn plain_result(st: Agent, result: JsVal) -> PlainResult

@@ -150,21 +150,20 @@ fn gathered_set(st: Agent, iterable: JsVal, proto: Handle) -> #(Handle, Agent) {
   let #(handle, st) =
     realm_ops.alloc_object(st, SetObj(entries: ordered_entries.new()), proto)
   let #(rec, st) = iter_protocol.get_iterator_sync(st, iterable)
-  let so_far = iter_protocol.gathered_none(st)
-  #(handle, add_gathered(st, SetHandle(handle:), rec, so_far, batch))
+  let so_far = iter_protocol.gathering(st, rec)
+  #(handle, add_gathered(st, SetHandle(handle:), so_far, batch))
 }
 
 fn add_gathered(
   st: Agent,
   set: SetHandle,
-  rec: types.IteratorRecord,
   so_far: iter_protocol.Gathered,
   most: Int,
 ) -> Agent {
-  let #(so_far, st) = iter_protocol.gather(st, rec, so_far, up_to: most)
+  let #(so_far, st) = iter_protocol.gather(st, so_far, up_to: most)
   let is_full = so_far.count >= most
   use <- bool.lazy_guard(!so_far.done && !is_full, fn() {
-    add_gathered(st, set, rec, so_far, most)
+    add_gathered(st, set, so_far, most)
   })
   let st =
     list.fold_right(so_far.values, read_set_store(st, set), set_data_append)
@@ -173,7 +172,7 @@ fn add_gathered(
     True -> st
     False -> {
       let so_far = iter_protocol.Gathered(..so_far, values: [])
-      add_gathered(st, set, rec, so_far, so_far.count + batch)
+      add_gathered(st, set, so_far, so_far.count + batch)
     }
   }
 }
