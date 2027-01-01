@@ -1,7 +1,7 @@
 %% string methods on an ascii receiver, where a byte is a character. misses
 %% unless the arguments need no converting
 -module(arc_rt_string_ffi).
--export([ascii_method/3]).
+-export([ascii_method/3, made/2]).
 
 -include("../arc_rt_layout.hrl").
 
@@ -83,6 +83,31 @@ ascii_method(string_prototype_value_of, S, _) -> S;
 ascii_method(_, _, _) -> miss.
 
 joined(A, B) -> ?JOINED(A, B).
+
+%% what the builtin Which made in St, which brings the next collection nearer when it
+%% is a long text. A piece of a text, or one that was there, takes nothing new
+made({V, St} = Made, Which) when is_binary(V) ->
+    case byte_size(V) >= ?LONG_TEXT andalso makes_text(Which) of
+        true -> {V, arc_rt_store_ffi:weighed_text(St, byte_size(V))};
+        false -> Made
+    end;
+made({{?STR_TAG, Text, _, _} = V, St} = Made, Which) ->
+    case byte_size(Text) >= ?LONG_TEXT andalso makes_text(Which) of
+        true -> {V, arc_rt_store_ffi:weighed_text(St, byte_size(Text))};
+        false -> Made
+    end;
+made(Made, _) -> Made.
+
+makes_text(string_prototype_repeat) -> true;
+makes_text(string_prototype_replace) -> true;
+makes_text(string_prototype_replace_all) -> true;
+makes_text(string_prototype_to_lower_case) -> true;
+makes_text(string_prototype_to_upper_case) -> true;
+makes_text(string_prototype_normalize) -> true;
+makes_text(string_raw) -> true;
+makes_text({json_stringify, _}) -> true;
+makes_text(array_prototype_join) -> true;
+makes_text(_) -> false.
 
 filler(Needed, With) when Needed =< 0; With =:= <<>> -> <<>>;
 filler(Needed, With) when Needed =< byte_size(With) -> binary_part(With, 0, Needed);

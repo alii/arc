@@ -585,13 +585,13 @@ pub fn dispatch_native(
         types.ArrayOf -> array_from.of(st, this, args)
         _ -> b_array.dispatch(st, n, this, args)
       }
-    StringN(n) -> b_string.dispatch(st, n, this, args)
+    StringN(n) -> b_string.dispatch(st, n, this, args) |> string_made(n)
     NumberN(n) -> b_number.dispatch(st, n, this, args)
     BooleanN(n) -> b_boolean.dispatch(st, n, this, args)
     SymbolN(n) -> b_symbol.dispatch(st, n, this, args)
     BigIntN(n) -> b_bigint.dispatch(st, n, this, args)
     MathN(n) -> b_math.dispatch(st, n, this, args)
-    JsonN(n) -> b_json.dispatch(st, n, this, args)
+    JsonN(n) -> b_json.dispatch(st, n, this, args) |> text_made(n)
     ReflectN(n) -> b_reflect.dispatch(st, n, this, args)
     ConsoleN(n) -> b_console.dispatch(st, n, this, args)
     GlobalN(n) -> global_fns.dispatch(st, n, this, args)
@@ -756,6 +756,13 @@ fn require_handle(v: JsVal) -> Handle {
       panic as "dispatch_native_construct: native constructor returned non-object"
   }
 }
+
+// counts a long text that a builtin made towards the next collection
+@external(erlang, "arc_rt_string_ffi", "made")
+fn string_made(made: #(JsVal, Agent), by: types.StringNative) -> #(JsVal, Agent)
+
+@external(erlang, "arc_rt_string_ffi", "made")
+fn text_made(made: #(JsVal, Agent), by: types.JsonNative) -> #(JsVal, Agent)
 
 fn call_host_fn(
   st: Agent,

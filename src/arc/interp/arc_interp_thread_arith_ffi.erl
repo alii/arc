@@ -150,7 +150,12 @@ Name(X, St, ?ENV, N, Pc, Y, Op) when ?IS_INT(X), is_float(Y) ->
     Name(float(X), St, ?ENV, N, Pc, Y, Op)).
 
 ?FLOATS(add, X + Y);
-add(X, St, ?ENV, N, _, Y, _) when is_binary(X), is_binary(Y) -> ?GO(N, ?JOINED(X, Y), St);
+add(X, St, ?ENV, N, _, Y, _) when is_binary(X), is_binary(Y) ->
+    V = ?JOINED(X, Y),
+    if ?COPIES_LONG(X, Y) ->
+            ?GO(N, V, St, arc_rt_store_ffi:weighed_text(A, byte_size(Y)));
+        true -> ?GO(N, V, St)
+    end;
 add(X, St, ?ENV, N, _, Y, _) when is_binary(X), ?IS_INT(Y) ->
     Digits = integer_to_binary(Y),
     ?GO(N, ?JOINED(X, Digits), St);
@@ -290,8 +295,14 @@ Name(X, St, ?ENV, N, Pc, Y, Op, D) when ?IS_INT(X), is_float(Y) ->
 ?FLOATS_PUT(add_put, X + Y);
 add_put(X, St, ?ENV, N, _, Y, _, D) when is_binary(X), is_binary(Y) ->
     V = ?JOINED(X, Y),
-    ?WR(D, V, N, X, St);
+    if ?COPIES_LONG(X, Y) ->
+            written(X, St, F, L, arc_rt_store_ffi:weighed_text(A, byte_size(Y)), ?FAR, C, ?RS,
+                    N, V, D);
+        true -> ?WR(D, V, N, X, St)
+    end;
 add_put(X, St, ?ENV, N, Pc, Y, Op, D) -> general_put(X, St, ?ENV, N, Pc, Y, Op, D).
+
+written(X, St, ?ENV, N, V, D) -> ?WR(D, V, N, X, St).
 
 ?FLOATS_PUT(sub_put, X - Y);
 sub_put(X, St, ?ENV, N, Pc, Y, Op, D) -> general_put(X, St, ?ENV, N, Pc, Y, Op, D).

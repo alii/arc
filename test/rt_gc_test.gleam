@@ -1,3 +1,4 @@
+import arc/engine
 import arc/rt/arena
 import arc/rt/gc as rt_gc
 import arc/rt/lang as rt_lang
@@ -105,4 +106,36 @@ pub fn a_change_to_an_improper_list_is_traced_test() {
   let assert KHandle(handle) = classify(held)
   assert diff_refs(improper_list(mk_int(1)), improper_list(held), [])
     == [handle]
+}
+
+fn cells_left_by(body: String) -> Int {
+  let source =
+    "const long = 'y'.repeat(100_000), words = Array.from({ length: 100 }, () => 'w'.repeat(1000));
+    const each = [[1, 'a']]; let last; for (let i = 0; i < 300; i++) { "
+    <> body
+    <> " } 0"
+  let assert Ok(#(engine.Returned(_), eng)) = engine.eval(engine.new(), source)
+  rt_gc.alloc_since_gc(engine.agent(eng))
+}
+
+pub fn long_texts_bring_the_next_collection_nearer_test() {
+  use body <- list.each([
+    "last = { s: 'x'.repeat(100_000) };", "last = { s: words.join(',') };",
+    "last = { s: JSON.stringify(words) };", "last = { s: '<p>' + long };",
+    "last = { s: `<p>${i}${long}</p>` };",
+    "const s = '<p>' + long; last = { s };",
+    "last = { s: long.replace('y', 'z') };",
+    "last = { s: 'é'.repeat(50_000).toUpperCase() };",
+  ])
+  let left = cells_left_by(body)
+  assert left < 100 as { body <> " left " <> int.to_string(left) }
+}
+
+pub fn a_piece_of_a_long_text_counts_as_nothing_new_test() {
+  use body <- list.each([
+    "last = { s: long.slice(1) };", "last = { s: long.substring(i) };",
+    "last = { s: long.trim() };", "last = { s: String(long) };",
+  ])
+  let left = cells_left_by(body)
+  assert left >= 300 as { body <> " left " <> int.to_string(left) }
 }

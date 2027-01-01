@@ -350,6 +350,9 @@ of_string(Fn, St, ?ENV, Site, Args, This, Token, Which) when is_binary(This) ->
         _ ->
             case arc_rt_string_ffi:ascii_method(Which, This, Args) of
                 miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+                V when is_binary(V), byte_size(V) >= ?LONG_TEXT ->
+                    {_, A1} = arc_rt_string_ffi:made({V, A}, Which),
+                    ?MADE(V, A1);
                 V -> ?GO(?NEXT, V, St)
             end
     end;

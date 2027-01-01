@@ -638,6 +638,14 @@
 %% this many elements count as one cell towards the next collection
 -define(ELEMENTS_PER_CELL_BITS, 4).
 
+%% and so does this much text. It's made faster than what fills an array
+-define(TEXT_PER_CELL_BITS, 12).
+%% less than that is taken for what an object may have
+-define(LONG_TEXT, (1 bsl ?TEXT_PER_CELL_BITS)).
+
+%% whether ?JOINED(X, Y) is a copy of a long Y, where a long X may only grow
+-define(COPIES_LONG(X, Y), byte_size(Y) >= ?LONG_TEXT, byte_size(X) < byte_size(Y)).
+
 %% the agent after an array grew, which brings the next collection nearer
 -define(GROWN(St, Was, Len),
         (case (Len) bsr 8 =:= (Was) bsr 8 of
