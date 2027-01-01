@@ -13,7 +13,7 @@ import arc/rt/closure as rt_closure
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type UnitText, Agent, BytecodeFn, KHandle,
-  SObject, Store, StoreMeta, UnitText, classify,
+  SObject, Store, StoreMeta, UnitText, classify, mk_object,
 }
 import gleam/dict
 import gleam/option.{None, Some}
@@ -32,6 +32,12 @@ fn captured_with(
   from: Int,
   record: BitArray,
 ) -> EnvTuple
+
+@external(erlang, "arc_interp_locals_ffi", "captured")
+fn first_captures(env: EnvTuple, count: Int) -> EnvTuple
+
+@external(erlang, "erlang", "element")
+fn last_capture(count: Int, env: EnvTuple) -> BitArray
 
 @external(erlang, "arc_rt_env_ffi", "renest")
 fn renest(env: EnvTuple, nested: Int) -> EnvTuple
@@ -86,55 +92,11 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
   let assert lexical.OwnedLexicalSlots(base: env_size) =
     state.frame.func.lexical
     as "interp: a stub's frame is not laid out as one"
-  let agent = state.agent
-  use UnitText(bytes:, is_module:) <- result.try(
-    case dict.get(agent.store.meta.unit_texts, state.frame.unit_id) {
-      Ok(text) -> Ok(text)
-      Error(Nil) ->
-        state.throw_syntax_error(state, "a function's unit kept no text")
-    },
-  )
-  use function <- result.try(
-    case lazy.unpack(record_at(env_size, state.locals)) {
-      Ok(function) -> Ok(function)
-      Error(Nil) ->
-        state.throw_syntax_error(
-          state,
-          "a function's record does not read back",
-        )
-    },
-  )
-  let key = #(state.frame.unit_id, function.source.start)
+  let record = record_at(env_size, state.locals)
   use #(template, agent) <- result.map(
-    case dict.get(agent.store.meta.lazy_code, key) {
-      Ok(template) -> Ok(#(template, agent))
-      Error(Nil) ->
-        case
-          {
-            let scope.FnSource(start:, end:, ..) = function.source
-            use <- compile_task.run(end - start, lazy: True)
-            compiler.compile_function_alone(
-              bytes,
-              is_module:,
-              function:,
-              lazy: True,
-            )
-          }
-        {
-          Ok(template) -> {
-            let #(template, agent) =
-              thread.with_id(agent, bytecode.shared(template))
-            Ok(#(template, remember(agent, key, template)))
-          }
-          Error(error) -> state.throw_syntax_error(state, string.inspect(error))
-        }
-    },
+    compiled(state.agent, state.frame.func, state.frame.unit_id, record)
+    |> result.try_recover(state.throw_syntax_error(state, _)),
   )
-  // a name given at run time is on this closure's own copy of the stub
-  let template = case template.name, state.frame.func.name {
-    None, Some(_) as name -> FuncTemplate(..template, name:)
-    _, _ -> template
-  }
   let #(threaded, runs, agent) = thread.threaded(agent, template)
   let kept = case runs {
     thread.Once -> template
@@ -165,6 +127,81 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
     locals:,
     pc: 1,
   )
+}
+
+/// the real code of a stub with this record
+fn compiled(
+  agent: Agent,
+  stub: FuncTemplate,
+  unit_id: Int,
+  record: BitArray,
+) -> Result(#(FuncTemplate, Agent), String) {
+  use UnitText(bytes:, is_module:) <- result.try(
+    dict.get(agent.store.meta.unit_texts, unit_id)
+    |> result.replace_error("a function's unit kept no text"),
+  )
+  use function <- result.try(
+    lazy.unpack(record)
+    |> result.replace_error("a function's record does not read back"),
+  )
+  let key = #(unit_id, function.source.start)
+  use #(template, agent) <- result.map(
+    case dict.get(agent.store.meta.lazy_code, key) {
+      Ok(template) -> Ok(#(template, agent))
+      Error(Nil) -> {
+        let scope.FnSource(start:, end:, ..) = function.source
+        use template <- result.map(
+          {
+            use <- compile_task.run(end - start, lazy: True)
+            compiler.compile_function_alone(
+              bytes,
+              is_module:,
+              function:,
+              lazy: True,
+            )
+          }
+          |> result.map_error(string.inspect),
+        )
+        let #(template, agent) =
+          thread.with_id(agent, bytecode.shared(template))
+        #(template, remember(agent, key, template))
+      }
+    },
+  )
+  // a name given at run time is on this closure's own copy of the stub
+  case template.name, stub.name {
+    None, Some(_) as name -> #(FuncTemplate(..template, name:), agent)
+    _, _ -> #(template, agent)
+  }
+}
+
+/// does what a function's first call would to get ready, for a caller with many
+/// to make, and says what the function can tell about them
+pub fn settle(agent: Agent, fn_h: Handle) -> #(bytecode.CallView, Agent) {
+  let assert SObject(kind: BytecodeFn(template:, env:, unit_id:, ..), ..) =
+    rt_store.cell_get(agent, fn_h)
+    as "settle: not a BytecodeFn cell"
+  case bytecode.is_stub(template), template.lexical {
+    True, lexical.OwnedLexicalSlots(base: env_size) ->
+      case compiled(agent, template, unit_id, last_capture(env_size, env)) {
+        Ok(#(template, agent)) -> {
+          let captures = first_captures(env, env_size - 1)
+          let env = renest(captures, template.nested_captures)
+          let agent = adopt(agent, mk_object(fn_h), template, env)
+          let #(template, agent) = thread.settle(agent, fn_h, template)
+          #(bytecode.call_view(template), agent)
+        }
+        // left for its first call to throw
+        Error(_message) -> #(bytecode.full_view, agent)
+      }
+    _, _ -> {
+      let #(template, agent) = case bytecode.is_threaded(template) {
+        True -> #(template, agent)
+        False -> thread.settle(agent, fn_h, template)
+      }
+      #(bytecode.call_view(template), agent)
+    }
+  }
 }
 
 /// stores the text a unit's functions compile from when first called

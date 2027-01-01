@@ -1,8 +1,8 @@
 %% §25.5.1 json text to json.gleam's JsonValue, by offset into one binary.
 %% plain_stringify may return json_miss
 -module(arc_rt_json_ffi).
--export([parse_value/2, parsed_object/2, plain_enumerable_keys/1, quote_tree/1,
-         plain_stringify/4, plain_parse/2]).
+-export([parse_value/2, parsed_object/2, plain_enumerable_keys/1, shaped_keys/1, quote_tree/1,
+         plain_stringify/4, plain_parse/2, put_plainly/4]).
 
 -include("../arc_rt_layout.hrl").
 
@@ -37,6 +37,43 @@ plain_key(Slot, Entry, {Idx, Named} = Acc) ->
                 _ -> Acc
             end
     end.
+
+shaped_keys(Offs) -> [K || {K, _} <- lists:keysort(2, maps:values(Offs))].
+
+%% gives a property that is already plain another value
+put_plainly(St, {?HANDLE_TAG, Id} = Holder, K, V) ->
+    case plainly(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)), K) of
+        miss -> {error, nil};
+        Was when Was =:= V -> {ok, St};
+        _ ->
+            Written = case K of
+                {?KEY_INDEX, I} -> arc_rt_obj_ffi:set_elem(St, Holder, I, V);
+                _ -> arc_rt_obj_ffi:set_prop_own_data(St, Holder, K, V)
+            end,
+            case Written of
+                miss -> {error, nil};
+                St1 -> {ok, St1}
+            end
+    end.
+
+%% the value an object holds as a writable, enumerable and configurable property
+plainly({?SSHAPEDOBJECT_TAG, _, _, Slots, Offs}, {?KEY_NAMED, KId, _} = K) ->
+    case Offs of
+        #{KId := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Slots, Off);
+        _ -> miss
+    end;
+plainly({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Els, true}, {?KEY_INDEX, I})
+  when I < Len, map_size(Props) =:= 0 ->
+    case ?ELEM_AT(Els, I) of
+        ?ELEMS_HOLE -> miss;
+        V -> V
+    end;
+plainly({?SOBJECT_TAG, ?ORDINARY, _, Props, _, ?ELEMS_NONE, _}, K) ->
+    case arc_rt_prop_map_ffi:get(Props, K) of
+        {ok, {?DATAPROPERTY_TAG, V, true, true, true, _}} -> V;
+        _ -> miss
+    end;
+plainly(_, _) -> miss.
 
 %% §25.5.2.3 quotejsonstring as iodata
 quote_tree(Bin) ->
