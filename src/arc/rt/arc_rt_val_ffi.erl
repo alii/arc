@@ -109,6 +109,7 @@ as_integer(_) -> ?NONE.
 strict_eq(js_nan, _) -> false;
 strict_eq(_, js_nan) -> false;
 strict_eq(A, B) when is_number(A), is_number(B) -> A == B;
+strict_eq({?STR_TAG, A, _, _}, {?STR_TAG, B, _, _}) -> A =:= B;
 strict_eq(A, B) -> A =:= B.
 
 same_value_zero(js_nan, js_nan) -> true;
