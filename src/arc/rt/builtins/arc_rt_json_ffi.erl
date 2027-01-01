@@ -6,6 +6,8 @@
 
 -include("../arc_rt_layout.hrl").
 
+-compile({inline, [hex/1]}).
+
 -define(DIGIT(C), (C >= $0 andalso C =< $9)).
 -define(IS_FUNCTION_KIND(Kind),
         (element(1, Kind) =:= ?BYTECODEFN_TAG orelse element(1, Kind) =:= ?NATIVEFN_TAG orelse
@@ -40,7 +42,9 @@ plain_key(Slot, Entry, {Idx, Named} = Acc) ->
 quote_tree(Bin) ->
     case clean(Bin, 0) of
         true -> [$", Bin, $"];
-        P -> [$", binary:part(Bin, 0, P) | quote_esc(Bin, P)]
+        P ->
+            Quoted = escaped_from(Bin, P, <<$">>),
+            ?SETTLED(Quoted)
     end.
 
 -define(SAFE(C), (C =/= $" andalso C =/= $\\ andalso C >= 16#20)).
@@ -55,24 +59,34 @@ clean_from(<<A, Rest/binary>>, P) when ?SAFE(A) -> clean_from(Rest, P + 1);
 clean_from(<<>>, _) -> true;
 clean_from(_, P) -> P.
 
-%% p sits on a byte that needs escaping
-quote_esc(Bin, P) ->
-    <<_:P/binary, C, _/binary>> = Bin,
-    Esc = case C of
-        $" -> <<"\\\"">>;
-        $\\ -> <<"\\\\">>;
-        $\b -> <<"\\b">>;
-        $\t -> <<"\\t">>;
-        $\n -> <<"\\n">>;
-        $\f -> <<"\\f">>;
-        $\r -> <<"\\r">>;
-        _ -> [<<"\\u00">>, hexc(C bsr 4), hexc(C band 15)]
+escaped_from(Bin, P, Acc) ->
+    <<_:P/binary, Rest/binary>> = Bin,
+    escaped(Rest, Bin, 0, P, Acc).
+
+%% Acc with the text from Start on, escaped, and the closing quote. Before P, where
+%% the match is, nothing needs escaping
+escaped(<<A, B, C, D, R/binary>>, Bin, Start, P, Acc)
+  when ?SAFE(A), ?SAFE(B), ?SAFE(C), ?SAFE(D) ->
+    escaped(R, Bin, Start, P + 4, Acc);
+escaped(<<C, R/binary>>, Bin, Start, P, Acc) when ?SAFE(C) ->
+    escaped(R, Bin, Start, P + 1, Acc);
+escaped(<<C, R/binary>>, Bin, Start, P, Acc) ->
+    Part = binary_part(Bin, Start, P - Start),
+    Acc1 = case C of
+        $" -> <<Acc/binary, Part/binary, $\\, $">>;
+        $\\ -> <<Acc/binary, Part/binary, $\\, $\\>>;
+        $\b -> <<Acc/binary, Part/binary, $\\, $b>>;
+        $\t -> <<Acc/binary, Part/binary, $\\, $t>>;
+        $\n -> <<Acc/binary, Part/binary, $\\, $n>>;
+        $\f -> <<Acc/binary, Part/binary, $\\, $f>>;
+        $\r -> <<Acc/binary, Part/binary, $\\, $r>>;
+        _ -> <<Acc/binary, Part/binary, "\\u00", (hexc(C bsr 4)), (hexc(C band 15))>>
     end,
-    P1 = P + 1,
-    case clean(Bin, P1) of
-        true -> [Esc, binary:part(Bin, P1, byte_size(Bin) - P1), $"];
-        P2 -> [Esc, binary:part(Bin, P1, P2 - P1) | quote_esc(Bin, P2)]
-    end.
+    escaped(R, Bin, P + 1, P + 1, Acc1);
+escaped(<<>>, _, P, P, Acc) -> <<Acc/binary, $">>;
+escaped(<<>>, Bin, Start, P, Acc) ->
+    Part = binary_part(Bin, Start, P - Start),
+    <<Acc/binary, Part/binary, $">>.
 
 hexc(N) when N < 10 -> $0 + N;
 hexc(N) -> $a + N - 10.
@@ -103,6 +117,23 @@ entry(B, Prop) -> named_entry(B, Prop).
 
 named_entry(B, Prop) -> {arc_bytecode_key_ffi:hash(B) * 2, {B, Prop}}.
 -define(PLAIN(C), (C =/= $" andalso C =/= $\\ andalso C >= 16#20)).
+%% Acc with the N bytes of Bin from Start and a character after it. It is a plain
+%% copy for as long as it is short, and then grows in place. Not a function, as a
+%% call between two reads of Bin makes the match on it start over
+-define(ADDED(Acc, Bin, Start, N, Char),
+        (case N of
+             0 when byte_size(Acc) > 60 -> <<Acc/binary, Char/utf8>>;
+             Len ->
+                 Part = binary_part(Bin, Start, Len),
+                 case byte_size(Acc) of
+                     Size when Size + Len =< 60; Size < Len ->
+                         <<Acc:Size/binary, Part/binary, Char/utf8>>;
+                     _ -> <<Acc/binary, Part/binary, Char/utf8>>
+                 end
+         end)).
+%% past 16#FFFF when one of the four is no hex digit
+-define(HEX4(A, B, C, D),
+        ((hex(A) bsl 12) bor (hex(B) bsl 8) bor (hex(C) bsl 4) bor hex(D))).
 
 %% part of the text. a long one would keep all of the text with it, so unless it
 %% is most of it, it gets a copy
@@ -175,97 +206,80 @@ str(Bin, Start, P) ->
         <<_:P/binary, $", _/binary>> ->
             {?TEXT_PART(Bin, Start, P - Start), P + 1};
         <<_:P/binary, $\\, _/binary>> ->
-            escape(Bin, P + 1, binary:part(Bin, Start, P - Start));
+            str_acc(Bin, Start, P, <<>>);
         <<_:P/binary, C, _/binary>> when C < 16#20 ->
             fail(bad_control_character, P);
         <<_:P/binary, _, _/binary>> -> str(Bin, Start, P + 1);
         _ -> fail(unterminated_string, P)
     end.
 
+%% the same from the first escape on, with what came before in Acc
 str_acc(Bin, Start, P, Acc) ->
     case Bin of
+        <<_:P/binary, A, B, C, D, _/binary>>
+          when ?PLAIN(A), ?PLAIN(B), ?PLAIN(C), ?PLAIN(D) ->
+            str_acc(Bin, Start, P + 4, Acc);
+        <<_:P/binary, $", _/binary>> when Start =:= P -> {Acc, P + 1};
         <<_:P/binary, $", _/binary>> ->
-            {iolist_to_binary([Acc | binary:part(Bin, Start, P - Start)]),
-             P + 1};
-        <<_:P/binary, $\\, _/binary>> ->
-            escape(Bin, P + 1, [Acc | binary:part(Bin, Start, P - Start)]);
+            Part = binary_part(Bin, Start, P - Start),
+            {?JOINED(Acc, Part), P + 1};
+        <<_:P/binary, $\\, C, _/binary>>
+          when C =:= $n; C =:= $"; C =:= $\\; C =:= $/; C =:= $t; C =:= $r; C =:= $b;
+               C =:= $f ->
+            Char = case C of
+                $n -> $\n;
+                $t -> $\t;
+                $r -> $\r;
+                $b -> $\b;
+                $f -> $\f;
+                _ -> C
+            end,
+            str_acc(Bin, P + 2, P + 2, ?ADDED(Acc, Bin, Start, P - Start, Char));
+        <<_:P/binary, $\\, $u, A, B, C, D, _/binary>> ->
+            {Char, P1} = case ?HEX4(A, B, C, D) of
+                High when High >= 16#D800, High =< 16#DBFF ->
+                    case low_surrogate(Bin, P + 6) of
+                        none -> {16#FFFD, P + 6};
+                        Low -> {16#10000 + (High - 16#D800) * 1024 + (Low - 16#DC00), P + 12}
+                    end;
+                Low when Low >= 16#DC00, Low =< 16#DFFF -> {16#FFFD, P + 6};
+                Unit when Unit =< 16#FFFF -> {Unit, P + 6};
+                _ -> fail(bad_unicode_escape, not_hex(Bin, P + 2))
+            end,
+            str_acc(Bin, P1, P1, ?ADDED(Acc, Bin, Start, P - Start, Char));
+        <<_:P/binary, $\\, _/binary>> -> bad_escape(Bin, P + 1);
         <<_:P/binary, C, _/binary>> when C < 16#20 ->
             fail(bad_control_character, P);
         <<_:P/binary, _, _/binary>> -> str_acc(Bin, Start, P + 1, Acc);
         _ -> fail(unterminated_string, P)
     end.
 
-escape(Bin, P, Acc) ->
+%% P is past the backslash
+bad_escape(Bin, P) ->
     case Bin of
-        <<_:P/binary, C, _/binary>> when C =:= $"; C =:= $\\; C =:= $/ ->
-            str_acc(Bin, P + 1, P + 1, [Acc, C]);
-        <<_:P/binary, $b, _/binary>> -> str_acc(Bin, P + 1, P + 1, [Acc, $\b]);
-        <<_:P/binary, $f, _/binary>> -> str_acc(Bin, P + 1, P + 1, [Acc, $\f]);
-        <<_:P/binary, $n, _/binary>> -> str_acc(Bin, P + 1, P + 1, [Acc, $\n]);
-        <<_:P/binary, $r, _/binary>> -> str_acc(Bin, P + 1, P + 1, [Acc, $\r]);
-        <<_:P/binary, $t, _/binary>> -> str_acc(Bin, P + 1, P + 1, [Acc, $\t]);
-        <<_:P/binary, $u, _/binary>> ->
-            {Utf8, P1} = unicode_escape(Bin, P + 1),
-            str_acc(Bin, P1, P1, [Acc | Utf8]);
+        <<_:P/binary, $u, _/binary>> -> fail(bad_unicode_escape, not_hex(Bin, P + 1));
         <<_:P/binary>> -> fail(unexpected_end, P);
         <<_:P/binary, C/utf8, _/binary>> when C > 16#FF ->
             fail(unexpected_character, P);
         _ -> fail(bad_escaped_character, P)
     end.
 
-unicode_escape(Bin, P) ->
-    Cp = hex4(Bin, P),
-    P1 = P + 4,
-    if
-        Cp >= 16#D800, Cp =< 16#DBFF ->
-            case Bin of
-                <<_:P1/binary, $\\, $u, _/binary>> ->
-                    case low_surrogate(Bin, P1 + 2) of
-                        none -> {<<16#FFFD/utf8>>, P1};
-                        Low ->
-                            U = 16#10000 + (Cp - 16#D800) * 1024 + (Low - 16#DC00),
-                            {<<U/utf8>>, P1 + 6}
-                    end;
-                _ -> {<<16#FFFD/utf8>>, P1}
-            end;
-        Cp >= 16#DC00, Cp =< 16#DFFF -> {<<16#FFFD/utf8>>, P1};
-        true -> {<<Cp/utf8>>, P1}
-    end.
-
 low_surrogate(Bin, P) ->
     case Bin of
-        <<_:P/binary, A, B, C, D, _/binary>> ->
-            case hex(A) bor hex(B) bor hex(C) bor hex(D) of
-                Bad when Bad > 15 -> none;
-                _ ->
-                    Low = (hex(A) bsl 12) bor (hex(B) bsl 8) bor (hex(C) bsl 4)
-                        bor hex(D),
-                    case Low >= 16#DC00 andalso Low =< 16#DFFF of
-                        true -> Low;
-                        false -> none
-                    end
+        <<_:P/binary, $\\, $u, A, B, C, D, _/binary>> ->
+            case ?HEX4(A, B, C, D) of
+                Low when Low >= 16#DC00, Low =< 16#DFFF -> Low;
+                _ -> none
             end;
         _ -> none
-    end.
-
-hex4(Bin, P) ->
-    case Bin of
-        <<_:P/binary, A, B, C, D, _/binary>> ->
-            case hex(A) bor hex(B) bor hex(C) bor hex(D) of
-                Bad when Bad > 15 -> fail(bad_unicode_escape, not_hex(Bin, P));
-                _ ->
-                    (hex(A) bsl 12) bor (hex(B) bsl 8) bor (hex(C) bsl 4)
-                        bor hex(D)
-            end;
-        _ -> fail(bad_unicode_escape, not_hex(Bin, P))
     end.
 
 not_hex(Bin, P) ->
     case Bin of
         <<_:P/binary, C, _/binary>> ->
-            case hex(C) of
-                16 -> P;
-                _ -> not_hex(Bin, P + 1)
+            case hex(C) > 15 of
+                true -> P;
+                false -> not_hex(Bin, P + 1)
             end;
         _ -> P
     end.
@@ -273,7 +287,7 @@ not_hex(Bin, P) ->
 hex(C) when C >= $0, C =< $9 -> C - $0;
 hex(C) when C >= $a, C =< $f -> C - $a + 10;
 hex(C) when C >= $A, C =< $F -> C - $A + 10;
-hex(_) -> 16.
+hex(_) -> 16#10000.
 
 number(Bin, P, Src) ->
     P1 = case Bin of
@@ -662,7 +676,7 @@ scalar(_, _) -> throw(json_miss).
 quoted(S, Acc) ->
     case clean(S, 0) of
         true -> <<Acc/binary, $", S/binary, $">>;
-        P -> <<Acc/binary, $", S:P/binary, (iolist_to_binary(quote_esc(S, P)))/binary>>
+        P -> escaped_from(S, P, <<Acc/binary, $">>)
     end.
 
 %% skip for a function, which is left out
