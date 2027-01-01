@@ -807,6 +807,8 @@ wants(Op) ->
         put_field_pop -> c;
         define_field -> c;
         object_rest_copy -> c;
+        define_method -> c;
+        define_accessor -> c;
         delete_field -> c;
         get_field_call -> c;
         get_field_call1 -> c;
@@ -1648,6 +1650,8 @@ taking(make_method = Op, Pc, X) ->
             _ -> via(Op, [T | St], ?ENV, N, Pc, c)
         end
     end;
+taking({define_method, K} = Op, Pc, X) when ?IS_NAMED(K) -> installs(Op, K, ?ON(c), Pc);
+taking({define_accessor, K, _, _} = Op, Pc, X) when ?IS_NAMED(K) -> installs(Op, K, ?ON(c), Pc);
 %% §13.5.1.2 delete of a name
 taking({delete_field, K} = Op, Pc, X) ->
     N = ?ON(c),
@@ -1669,6 +1673,49 @@ taking(for_in_start = Op, Pc, X) ->
     end;
 taking(throw, Pc, _) -> ?FN -> threw(T, [T | St], ?ENV, Pc) end;
 taking(Op, Pc, X) -> general(Op, Pc, c, X).
+
+%% §15.4.5 a method or an accessor T of the object below it
+installs(Op, K, N, Pc) ->
+    ?FN ->
+        case installed(Op, K, T, hd(St), A) of
+            miss -> via(Op, [T | St], ?ENV, N, Pc, c);
+            A1 -> ?GO(N, hd(St), tl(St), A1)
+        end
+    end.
+
+%% the agent once Obj has it, where nothing looks at the object yet, as is so for one
+%% that a class or a literal has just made, and it has nothing by that name
+installed(Op, K, Fn, Obj, #agent{cells = Cells, prop_seq = Seq} = A)
+  when ?IS_HANDLE(Fn), ?IS_HANDLE(Obj) ->
+    Found = case arena_get(Obj, Cells) of
+        Shaped when ?IS_SHAPED(Shaped) -> arc_rt_store_ffi:opened(Shaped);
+        Other -> Other
+    end,
+    case Found of
+        {?SOBJECT_TAG, ?ORDINARY, Proto, Props, Elems, true}
+          when not is_map_key(?KEY_ID(K), Props) ->
+            case arena_get(Fn, Cells) of
+                #s_closure{template = #func_template{name = {?SOME, _}}} = Method ->
+                    Props1 = Props#{?KEY_ID(K) => installing(Op, K, Fn, Seq)},
+                    Cell = {?SOBJECT_TAG, ?ORDINARY, Proto, Props1, Elems, true},
+                    Cells1 = arc_rt_arena_ffi:set(Obj, Cell, Cells),
+                    Method1 = Method#s_closure{home_object = {?SOME, Obj}},
+                    A#agent{cells = arc_rt_arena_ffi:set(Fn, Method1, Cells1),
+                            prop_seq = Seq + 1};
+                _ -> miss
+            end;
+        _ -> miss
+    end;
+installed(_, _, _, _, _) -> miss.
+
+installing({define_method, _}, K, Fn, Seq) ->
+    {?KEY_TEXT(K), Fn, ?META(Seq, ?WRITABLE bor ?CONFIGURABLE)};
+installing({define_accessor, _, Kind, Enumerable}, K, Fn, Seq) ->
+    {Get, Set} = case Kind of
+        getter -> {{?SOME, Fn}, ?NONE};
+        setter -> {?NONE, {?SOME, Fn}}
+    end,
+    {?KEY_TEXT(K), {?ACCESSORPROPERTY_TAG, Get, Set, Enumerable, true, Seq}}.
 
 is_plain({?SOBJECT_TAG, Kind, _, _, _, _}) -> ?IS_PLAIN_KIND(Kind);
 is_plain(Cell) -> ?IS_SHAPED(Cell).
