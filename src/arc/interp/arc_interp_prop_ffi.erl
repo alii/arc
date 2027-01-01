@@ -109,8 +109,8 @@ private_define(St, Id, K, V) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE
         {?SOBJECT_TAG, Kind, Proto, Props, Elems, true}
           when not is_map_key(?KEY_ID(K), Props) ->
             Seq = element(?AGENT_PROP_SEQ, St),
-            Entry = {?KEY_TEXT(K), V, ?META(Seq, ?WRITABLE bor ?CONFIGURABLE)},
-            Cell = {?SOBJECT_TAG, Kind, Proto, Props#{?KEY_ID(K) => Entry}, Elems, true},
+            Cell = {?SOBJECT_TAG, Kind, Proto, Props#{?KEY_ID(K) => ?HIDDEN_ENTRY(K, V, Seq)},
+                    Elems, true},
             setelement(?AGENT_PROP_SEQ, set_plain(St, Id, Cell, Cells, Kind), Seq + 1);
         _ -> miss
     end.
@@ -187,6 +187,7 @@ object_get(St, Id, K, Absent) ->
             end;
         {?SOBJECT_TAG, Kind, Proto, Props, _, _} when ?IS_PLAIN_KIND(Kind) ->
             case Props of
+                #{?KEY_ID(K) := [V | _]} -> V;
                 #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> V;
                 #{?KEY_ID(K) := _} -> miss;
                 _ -> proto_get(Cells, Proto, K, ?MAX_PROTO_HOPS, Absent)
@@ -215,6 +216,7 @@ chain_get(Cells, Cell, K, Fuel, Absent) ->
                 false -> named_virtual(Kind, K);
                 true ->
                     case element(?SOBJECT_PROPS, Cell) of
+                        #{?KEY_ID(K) := [V | _]} -> V;
                         #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> V;
                         #{?KEY_ID(K) := _} -> miss;
                         _ ->
@@ -415,6 +417,9 @@ put_field(_, _, _, _, _) -> miss.
 put_prop(St, Cells, Id, Cell, K, Slot, Text, V, Create) ->
     {_, Kind, Proto, Props, Elems, Ext} = Cell,
     case Props of
+        #{Slot := [_ | Meta]} when ?IS_WRITABLE(Meta) ->
+            NewCell = {?SOBJECT_TAG, Kind, Proto, Props#{Slot := [V | Meta]}, Elems, Ext},
+            set_plain(St, Id, NewCell, Cells, Kind);
         #{Slot := {T, _, Meta}}
           when ?IS_WRITABLE(Meta), (?ID_IS_EXACT(Slot) orelse T =:= Text) ->
             NewCell = {?SOBJECT_TAG, Kind, Proto, Props#{Slot := {Text, V, Meta}}, Elems, Ext},
@@ -441,7 +446,7 @@ put_new(St, Cells, Id, Cell, Slot, Text, V) when tuple_size(St) =:= ?AGENT_SIZE 
     {_, Kind, Proto, Props, Elems, Ext} = Cell,
     Seq = element(?AGENT_PROP_SEQ, St),
     NewCell = {?SOBJECT_TAG, Kind, Proto,
-               Props#{Slot => ?PLAIN_ENTRY(Text, V, Seq)}, Elems, Ext},
+               Props#{Slot => ?PLAIN_ENTRY(Slot, Text, V, Seq)}, Elems, Ext},
     setelement(?AGENT_PROP_SEQ, set_plain(St, Id, NewCell, Cells, Kind), Seq + 1).
 
 %% some objects are read past, which a write puts an end to
@@ -476,6 +481,10 @@ define_field(St, Id, K, V)
             define_numbered(St, Cells, Id, Cell, element(2, K), V);
         {?SOBJECT_TAG, ?ORDINARY, Proto, Props, Elems, true} ->
             case Props of
+                #{?KEY_ID(K) := [_ | Meta]} when ?IS_CONFIGURABLE(Meta) ->
+                    NewCell = {?SOBJECT_TAG, ?ORDINARY, Proto,
+                               Props#{?KEY_ID(K) := [V | Meta bor ?PLAIN_FLAGS]}, Elems, true},
+                    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells));
                 #{?KEY_ID(K) := {T, _, Meta}} when ?IS_TEXT_OF(T, K), ?IS_CONFIGURABLE(Meta) ->
                     NewCell = {?SOBJECT_TAG, ?ORDINARY, Proto,
                                Props#{?KEY_ID(K) := {T, V, Meta bor ?PLAIN_FLAGS}}, Elems, true},
@@ -674,9 +683,7 @@ fill_hole(St, Cells, Id, Cell, Proto, Elems, Idx, V) ->
                        arc_rt_arena_ffi:set(Id, NewCell, Cells))
     end.
 
-length_writable(#{?KEY_ID(?LENGTH_KEY) := {_, _, Meta}}) -> ?IS_WRITABLE(Meta);
-%% some other name sits where length would be, so let the general path look
-length_writable(#{?KEY_ID(?LENGTH_KEY) := _}) -> false;
+length_writable(#{?KEY_ID(?LENGTH_KEY) := [_ | Meta]}) -> ?IS_WRITABLE(Meta);
 length_writable(_) -> true.
 
 chain_lacks_index(_, ?NONE, _, _) -> true;

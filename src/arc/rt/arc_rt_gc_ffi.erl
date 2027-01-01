@@ -41,6 +41,7 @@ push_props_refs(Props, Acc) when map_size(Props) > ?FEW_PROPS ->
     maps:fold(fun(_, Entry, A) -> push_prop_list_refs([Entry], A) end, Acc, Props);
 push_props_refs(Props, Acc) -> push_prop_list_refs(maps:values(Props), Acc).
 
+push_prop_list_refs([[V | _] | T], Acc) -> push_prop_list_refs(T, val(V, 0, Acc));
 push_prop_list_refs([{_, V, _} | T], Acc) -> push_prop_list_refs(T, val(V, 0, Acc));
 push_prop_list_refs([{_, {?ACCESSORPROPERTY_TAG, G, S, _, _, _}} | T], Acc) ->
     push_prop_list_refs(T, push_refs(G, push_refs(S, Acc)));

@@ -115,7 +115,7 @@ returns_as_made(Cells, Proto) ->
             case ?SHAPED_PROTO(Cell) of
                 {?SOME, P} ->
                     case arc_rt_arena_ffi:get(P, Cells) of
-                        {?SOBJECT_TAG, _, _, #{?KEY_ID(?RETURN_KEY) := {_, Return, _}}, _, _} ->
+                        {?SOBJECT_TAG, _, _, #{?KEY_ID(?RETURN_KEY) := [Return | _]}, _, _} ->
                             token_of(Cells, Return) =:= ?TOKEN_GENERATOR_RETURN;
                         _ -> false
                     end;
@@ -323,7 +323,7 @@ values(St, S) when ?IS_STR(S) ->
     end;
 values(_, _) -> observable.
 
-arguments_values(St, #{?KEY_ID(?LENGTH_KEY) := {_, Len, _}, ?KEY_ID(?CALLEE_KEY) := _,
+arguments_values(St, #{?KEY_ID(?LENGTH_KEY) := [Len | _], ?KEY_ID(?CALLEE_KEY) := _,
                        ?KEY_ID(?SYMBOL_ITERATOR) := {_, Method, _}}, Els, Proto)
   when ?IS_INT(Len), Len >= 0 ->
     Arrays = ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)),
@@ -367,7 +367,7 @@ typed_array_bytes(St, Id, Cell) ->
     case {element(?SOBJECT_PROTO, Cell), arc_rt_arena_ffi:get(P, Cells),
           arc_rt_arena_ffi:get(I, Cells)} of
         {{?SOME, P}, {?SOBJECT_TAG, _, {?SOME, Up}, Own, _, _},
-         {?SOBJECT_TAG, _, _, #{?KEY_ID(?NEXT_KEY) := {_, Next, _}}, _, _}}
+         {?SOBJECT_TAG, _, _, #{?KEY_ID(?NEXT_KEY) := [Next | _]}, _, _}}
           when ?ITERATES_AS_CLASS(Own) ->
             case arc_rt_arena_ffi:get(Up, Cells) of
                 {?SOBJECT_TAG, _, _, #{?KEY_ID(?SYMBOL_ITERATOR) := {_, Method, _}}, _, _} ->
@@ -539,16 +539,19 @@ dense_list({?ELEMS_SHIFTED, Off, A}, Len) ->
     end;
 dense_list(_, _) -> miss.
 
+made_for(Cells, Token, Fn) ->
+    case token_of(Cells, Fn) of
+        Token -> {?SOME, Fn};
+        _ -> ?NONE
+    end.
+
 %% the object's own Key, if that is still the function that the engine made for Token
 engine_method(St, Id, Key, Token) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     Slot = ?KEY_ID(Key),
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, _, _, #{Slot := {_, Fn, _}}, _, _} ->
-            case token_of(Cells, Fn) of
-                Token -> {?SOME, Fn};
-                _ -> ?NONE
-            end;
+        {?SOBJECT_TAG, _, _, #{Slot := {_, Fn, _}}, _, _} -> made_for(Cells, Token, Fn);
+        {?SOBJECT_TAG, _, _, #{Slot := [Fn | _]}, _, _} -> made_for(Cells, Token, Fn);
         _ -> ?NONE
     end.
 
@@ -595,6 +598,7 @@ there(Way, {?SOBJECT_TAG, _, _, Props, _, _}) ->
     Key = ?KEY_ID(method(Way)),
     case Props of
         #{Key := {_, V, _}} -> V;
+        #{Key := [V | _]} -> V;
         _ -> none
     end;
 there(_, _) -> none.
@@ -618,7 +622,7 @@ prove(Cells, Realm, Way, P) ->
             Iter = element(IterProto, Realm),
             Method = there(Way, arc_rt_arena_ffi:get(P, Cells)),
             case arc_rt_arena_ffi:get(Iter, Cells) of
-                {?SOBJECT_TAG, _, Above, #{?KEY_ID(?NEXT_KEY) := {_, Next, _}} = Props, _, _} ->
+                {?SOBJECT_TAG, _, Above, #{?KEY_ID(?NEXT_KEY) := [Next | _]} = Props, _, _} ->
                     case token_of(Cells, Method) =:= MethodToken
                          andalso token_of(Cells, Next) =:= NextToken
                          andalso (Way =< ?STRING orelse Way =:= ?TYPED_ARRAY

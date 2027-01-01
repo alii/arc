@@ -659,6 +659,7 @@ found(_, _, _, _, _) -> none.
 held({?SOBJECT_TAG, Kind, Above, Props, _, _}, K)
   when ?IS_PLAIN_KIND(Kind); ?IS_LISTED_KIND(Kind) ->
     case arc_rt_obj_ffi:named_plain(Kind, K) andalso Props of
+        #{?KEY_ID(K) := [V | _]} -> {found, V};
         #{?KEY_ID(K) := {Text, V, _}} when Text =:= ?KEY_TEXT(K) -> {found, V};
         #{?KEY_ID(K) := _} -> none;
         false -> none;
@@ -2016,8 +2017,7 @@ installed(Op, K, Fn, Obj, #agent{cells = Cells, prop_seq = Seq} = A)
     end;
 installed(_, _, _, _, _) -> miss.
 
-installing({define_method, _}, K, Fn, Seq) ->
-    {?KEY_TEXT(K), Fn, ?META(Seq, ?WRITABLE bor ?CONFIGURABLE)};
+installing({define_method, _}, K, Fn, Seq) -> ?HIDDEN_ENTRY(K, Fn, Seq);
 installing({define_accessor, _, Kind, Enumerable}, K, Fn, Seq) ->
     {Get, Set} = case Kind of
         getter -> {{?SOME, Fn}, ?NONE};
@@ -2170,7 +2170,7 @@ delegate(Sent, St, ?ENV, Site, Record) ->
 generator_proto(#frame{func = #func_template{is_async = true}}, _, _) -> asyncgen_new;
 generator_proto(_, Fn, #agent{cells = Cells}) ->
     case arena_get(Fn, Cells) of
-        {?SOBJECT_TAG, _, _, #{?KEY_ID(?PROTOTYPE_KEY) := {_, Proto, _}}, _, _}
+        {?SOBJECT_TAG, _, _, #{?KEY_ID(?PROTOTYPE_KEY) := [Proto | _]}, _, _}
           when ?IS_HANDLE(Proto) ->
             Proto;
         _ -> gen_new

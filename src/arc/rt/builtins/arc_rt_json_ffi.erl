@@ -22,6 +22,7 @@ plain_key(Slot, Entry, Acc) ->
     plain_key(arc_rt_prop_map_ffi:key_at(Slot, Entry), Entry, Slot, Acc).
 
 plain_key(K, {?MOVED, _, _, Entry}, Slot, Acc) -> plain_key(K, Entry, Slot, Acc);
+plain_key(K, [_ | Meta], _, Acc) when ?IS_ENUMERABLE(Meta) -> listed(K, ?META_SEQ(Meta), Acc);
 plain_key(K, {_, _, Meta}, _, Acc) when ?IS_ENUMERABLE(Meta) -> listed(K, ?META_SEQ(Meta), Acc);
 plain_key(K, {_, {?ACCESSORPROPERTY_TAG, _, _, true, _, Seq}}, _, Acc) -> listed(K, Seq, Acc);
 plain_key(_, _, _, Acc) -> Acc.

@@ -459,9 +459,7 @@ reshaped({?SOBJECT_TAG, _, Proto, Props, ?ELEMS_NONE, true} = Cell, {_, Offs} = 
   when map_size(Props) =:= map_size(Offs) ->
     try
         Slots = [begin
-                     #{Id := {Text, V, Meta}} = Props,
-                     true = ?IS_PLAIN_META(Meta),
-                     Text = ?KEY_TEXT(K),
+                     {value, V} = as_assigned(Props, Id, ?KEY_TEXT(K)),
                      {Off, V}
                  end || {Id, {K, Off}} <- maps:to_list(Offs)],
         list_to_tuple([Shape, Proto | [V || {_, V} <- lists:sort(Slots)]])
@@ -469,6 +467,13 @@ reshaped({?SOBJECT_TAG, _, Proto, Props, ?ELEMS_NONE, true} = Cell, {_, Offs} = 
         error:{badmatch, _} -> Cell
     end;
 reshaped(Cell, _) -> Cell.
+
+as_assigned(Props, Id, Text) ->
+    case Props of
+        #{Id := [V | Meta]} when ?IS_PLAIN_META(Meta) -> {value, V};
+        #{Id := {Text, V, Meta}} when ?IS_PLAIN_META(Meta) -> {value, V};
+        _ -> none
+    end.
 
 set_stored(Field, St, V) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_STORE, St, setelement(Field, element(?AGENT_STORE, St), V)).

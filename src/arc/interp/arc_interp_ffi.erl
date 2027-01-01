@@ -126,7 +126,7 @@ instance_of(St, V, CId) when ?IS_HANDLE(CId) ->
                     case V of
                         VId when ?IS_HANDLE(VId) ->
                             case element(?SOBJECT_PROPS, Cell) of
-                                #{?KEY_ID(?PROTOTYPE_KEY) := {_, PId, _}} when ?IS_HANDLE(PId) ->
+                                #{?KEY_ID(?PROTOTYPE_KEY) := [PId | _]} when ?IS_HANDLE(PId) ->
                                     chain_reaches(Cells, VId, PId, ?MAX_PROTO_HOPS);
                                 _ -> miss
                             end;

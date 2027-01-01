@@ -42,10 +42,19 @@ global_get_ic_fill(St, K, Site) ->
 global_plain(Cell, K, V)
   when tuple_size(Cell) =:= ?SOBJECT_SIZE, element(1, Cell) =:= ?SOBJECT_TAG ->
     case element(?SOBJECT_PROPS, Cell) of
+        #{?KEY_ID(K) := [Held | _]} -> Held =:= V;
         #{?KEY_ID(K) := {T, Held, _}} when ?IS_TEXT_OF(T, K) -> Held =:= V;
         _ -> false
     end;
 global_plain(_, _, _) -> false.
+
+%% V, unless an object of this kind has K in another way
+unless_virtual(Cell, K, V) ->
+    Kind = element(?SOBJECT_KIND, Cell),
+    case is_atom(Kind) orelse arc_rt_obj_ffi:named_plain(Kind, K) of
+        true -> V;
+        false -> miss
+    end.
 
 %% shaped receivers only, this reads
 get_named_ic_shaped(St, Id, K, Site) when ?IS_HANDLE(Id) ->
@@ -78,13 +87,8 @@ get_named_ic(St, Id, K, Site) when ?IS_HANDLE(Id) ->
             end;
         ?SOBJECT_TAG ->
             case element(?SOBJECT_PROPS, Cell) of
-                #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) ->
-                    Kind = element(?SOBJECT_KIND, Cell),
-                    case is_atom(Kind)
-                         orelse arc_rt_obj_ffi:named_plain(Kind, K) of
-                        true -> V;
-                        false -> miss
-                    end;
+                #{?KEY_ID(K) := [V | _]} -> unless_virtual(Cell, K, V);
+                #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> unless_virtual(Cell, K, V);
                 _ ->
                     case element(?SOBJECT_KIND, Cell) of
                         {?ARRAYOBJ_TAG, Len} when ?KEY_ID(K) =:= ?KEY_ID(?LENGTH_KEY) -> Len;
@@ -116,6 +120,9 @@ set_named(St, Obj, K, V, Strict)
                   element(?SOBJECT_KIND, Cell) =:= ?ORDINARY ->
             Props = element(?SOBJECT_PROPS, Cell),
             case Props of
+                #{?KEY_ID(K) := [_ | Meta]} when ?IS_WRITABLE(Meta) ->
+                    NewCell = setelement(?SOBJECT_PROPS, Cell, Props#{?KEY_ID(K) := [V | Meta]}),
+                    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Obj, NewCell, Cells));
                 #{?KEY_ID(K) := {T, _, Meta}} when ?IS_TEXT_OF(T, K), ?IS_WRITABLE(Meta) ->
                     NewCell = setelement(?SOBJECT_PROPS, Cell,
                                          Props#{?KEY_ID(K) := {T, V, Meta}}),

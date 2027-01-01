@@ -504,6 +504,13 @@ all_entries(Props, Els) ->
 
 %% Indices come first, so their places are below 0. json_get for a getter, which is
 %% no value and so goes to special/7
+plain_entries([{Slot, [V | Meta]} | Rest]) ->
+    case ?IS_ENUMERABLE(Meta) of
+        true ->
+            K = {?KEY_NAMED, Slot, arc_bytecode_key_ffi:spelled(Slot)},
+            [{?META_SEQ(Meta), K, V} | plain_entries(Rest)];
+        false -> plain_entries(Rest)
+    end;
 plain_entries([{_, {?MOVED, Id, _, Entry}} | Rest]) -> plain_entries([{Id, Entry} | Rest]);
 plain_entries([{Slot, _} | Rest]) when ?IS_PRIVATE_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
     plain_entries(Rest);

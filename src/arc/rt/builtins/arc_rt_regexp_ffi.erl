@@ -104,7 +104,7 @@ plain(St, Regexp, Read) ->
 plain_cell(Read, St, Cell) ->
     case Cell of
         {?SOBJECT_TAG, {?REGEXPOBJ_TAG, _, _, Compiled}, Proto,
-         #{?KEY_ID(?LAST_INDEX_KEY) := {_, LastIndex, Meta}} = Props,
+         #{?KEY_ID(?LAST_INDEX_KEY) := [LastIndex | Meta]} = Props,
          _, _}
           when ?IS_INT(LastIndex), LastIndex >= 0, ?IS_WRITABLE(Meta),
                (Read =:= itself orelse map_size(Props) =:= 1) ->
@@ -237,9 +237,9 @@ moved(Cells, Regexp, Next) ->
 
 with_last_index(
   {?SOBJECT_TAG, Kind, Proto,
-   #{?KEY_ID(?LAST_INDEX_KEY) := {Text, _, Meta}} = Props,
+   #{?KEY_ID(?LAST_INDEX_KEY) := [_ | Meta]} = Props,
    Els, Extensible}, Next) ->
-    {?SOBJECT_TAG, Kind, Proto, Props#{?KEY_ID(?LAST_INDEX_KEY) := {Text, Next, Meta}},
+    {?SOBJECT_TAG, Kind, Proto, Props#{?KEY_ID(?LAST_INDEX_KEY) := [Next | Meta]},
      Els, Extensible}.
 
 %% always, like v8, because leaving one out would leave stale statics

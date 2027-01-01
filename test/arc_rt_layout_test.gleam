@@ -84,7 +84,7 @@ fn direct_entry(
 fn is_plain_fn(flags: FnFlags) -> Bool
 
 @external(erlang, "arc_rt_layout_root_ffi", "plain_entry")
-fn plain_entry(text: String, v: JsVal, seq: Int) -> Dynamic
+fn plain_entry(slot: Int, text: String, v: JsVal, seq: Int) -> Dynamic
 
 @external(erlang, "gleam_stdlib", "identity")
 fn raw_props(props: PropMap(Property)) -> dict.Dict(Int, Dynamic)
@@ -1131,7 +1131,21 @@ pub fn plain_entry_test() {
   let prop = types.plain_property(v, 9)
   let assert [#(-4, entry)] =
     dict.to_list(raw_props(prop_map.from_list([#(Index(3), prop)])))
-  assert entry == plain_entry("", v, 9)
+  assert entry == plain_entry(-4, "", v, 9)
+  // a short name is left out, as the slot spells it
+  use text <- list.each([
+    "", "a", "~", "é", "\u{0}", "ab", "abc", "né", "日", "four", "fives",
+    "sixsix", "seven77", "日本a", "writable", "__proto__", "@ABCZ_zy", "lastIndex",
+    "eight888", "enumerable",
+  ])
+  let key = key.named(text)
+  let props = prop_map.from_list([#(key, prop)])
+  let assert [#(slot, entry)] = dict.to_list(raw_props(props))
+  assert entry == plain_entry(slot, text, v, 9)
+  assert prop_map.to_list(props) == [#(key, prop)]
+  assert prop_map.get(props, key) == Ok(prop)
+  assert prop_map.has_key(props, key)
+  assert prop_map.delete(props, key) |> prop_map.is_empty
 }
 
 pub fn accessor_entry_test() {
