@@ -8,8 +8,8 @@ import arc/rt/limits
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, ArrayBufferObj, Bytes, KHandle, KStr,
-  KUndef, NumKind, SObject, TypedArrayObj, Uint8Kind, classify, mk_int,
-  mk_object, mk_string,
+  KUndef, NumKind, SObject, TypedArrayObj, Uint8Kind, classify, mk_built_string,
+  mk_int, mk_object,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -222,13 +222,13 @@ pub fn to_base64(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
     Base64Url -> bit_array.base64_url_encode(bytes, padding)
     Base64 -> bit_array.base64_encode(bytes, padding)
   }
-  #(mk_string(out), st)
+  #(mk_built_string(out), st)
 }
 
 pub fn to_hex(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   let Nil = validate_uint8_array(st, this)
   let bytes = view_bytes(st, live_view(st, this))
-  #(mk_string(string.lowercase(bit_array.base16_encode(bytes))), st)
+  #(mk_built_string(string.lowercase(bit_array.base16_encode(bytes))), st)
 }
 
 pub fn set_from_base64(

@@ -36,7 +36,8 @@
 -define(STORE_SIZE, 11).
 -define(STOREMETA_PLAIN_INDEX_PROTOS, 12).
 -define(STOREMETA_HOOKS, 21).
--define(STOREMETA_SIZE, 33).
+-define(STOREMETA_JSON_KEYS, 34).
+-define(STOREMETA_SIZE, 34).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
 -define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).
@@ -96,6 +97,13 @@
              JoinedSize when JoinedSize + byte_size(B) =< 64; JoinedSize < byte_size(B) ->
                  <<A:JoinedSize/binary, B/binary>>;
              _ -> <<A/binary, B/binary>>
+         end)).
+%% a binary built by appending is off the heap, with room for more. a short one
+%% takes less on the heap
+-define(SETTLED(B),
+        (case B of
+             Built when byte_size(Built) =< 64 -> binary:copy(Built);
+             Built -> Built
          end)).
 %% the string of one ascii character, made once
 -define(ASCII_CHAR(C), element((C) + 1, ?ASCII_CHARS)).

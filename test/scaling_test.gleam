@@ -182,3 +182,19 @@ pub fn running_a_long_chain_of_reads_test() {
        + '('.repeat(n / 8) + 'o' + '.a)'.repeat(n / 8))(o)",
   )
 }
+
+// a method call and a for...of loop each mark the prototypes they go past
+pub fn writing_objects_that_were_used_test() {
+  let rows =
+    "class P { constructor(a) { this.a = a } m() {} }
+     const v = Array.from({ length: n }, (_, i) => new P(i));"
+  let writing = fn(setup) {
+    let _loads_what_it_needs =
+      cost(engine.new(), setup <> "JSON.stringify(v)", 1)
+    cost(engine.new(), setup <> "JSON.stringify(v)", few)
+    - cost(engine.new(), setup, few)
+  }
+  let unused = writing(rows)
+  assert writing(rows <> "for (let i = 0; i < n; i++) v[i].m();") < unused * 2
+  assert writing(rows <> "for (const p of v) p;") < unused * 2
+}

@@ -34,8 +34,8 @@ import arc/rt/types.{
   StringPrototypeToString, StringPrototypeToUpperCase,
   StringPrototypeToWellFormed, StringPrototypeTrim, StringPrototypeTrimEnd,
   StringPrototypeTrimStart, StringPrototypeValueOf, StringRaw, classify, mk_bool,
-  mk_int, mk_number, mk_object, mk_string, mk_undefined, plain_object,
-  symbol_description,
+  mk_built_string, mk_int, mk_number, mk_object, mk_string, mk_undefined,
+  plain_object, symbol_description,
 }
 import arc/rt/unicode_case
 import arc/rt/utf8
@@ -212,7 +212,10 @@ fn call_as_function(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
     [] -> #(mk_string(""), st)
     [v, ..] ->
       case classify(v) {
-        types.KSym(id) -> #(mk_string(types.symbol_descriptive_string(id)), st)
+        types.KSym(id) -> #(
+          mk_built_string(types.symbol_descriptive_string(id)),
+          st,
+        )
         _ -> {
           let #(s, st) = rt_val.to_string(st, v)
           #(mk_string(s), st)
@@ -1052,7 +1055,7 @@ fn string_from_code_point_loop(
 // annex b §b.2.2 html methods
 fn html_wrap(st: Agent, this: JsVal, tag: String) -> #(JsVal, Agent) {
   let #(s, st) = with_this_text(st, this)
-  #(mk_string("<" <> tag <> ">" <> s <> "</" <> tag <> ">"), st)
+  #(mk_built_string("<" <> tag <> ">" <> s <> "</" <> tag <> ">"), st)
 }
 
 fn html_wrap_attr(

@@ -80,6 +80,11 @@ pub fn mk_int(n: Int) -> JsVal
 @external(erlang, "arc_rt_val_ffi", "mk_string")
 pub fn mk_string(s: String) -> JsVal
 
+/// for text just built with `<>`. That leaves room to append more, which a
+/// short string is smaller without
+@external(erlang, "arc_rt_val_ffi", "mk_built_string")
+pub fn mk_built_string(s: String) -> JsVal
+
 @external(erlang, "arc_rt_val_ffi", "mk_bigint")
 pub fn mk_bigint(n: Int) -> JsVal
 
@@ -2257,6 +2262,9 @@ pub type StoreMeta {
     // the long string a regexp last ran on, known to be well formed. It takes
     // a look at all of a string's text to make its value
     checked_subject: JsVal,
+    // sums of the lists of keys JSON.parse has met that have no shape, and
+    // whether the next object with them gets one
+    json_keys: Dict(Int, Bool),
   )
 }
 

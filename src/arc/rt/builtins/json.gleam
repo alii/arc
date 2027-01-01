@@ -443,13 +443,18 @@ fn alloc_parsed_object(
   st: Agent,
   entries: List(#(String, JsVal)),
 ) -> #(Handle, Agent) {
-  let object_proto = st.realm.shared.object_proto
-  use seq <- rt_store.cell_new_with(st, list.length(entries))
-  let props = case plain_prop_dict(entries, seq) {
-    PlainProps(props:, ..) -> props
-    PropsMiss -> plain_props(entries, prop_map.new(), seq)
+  case parsed_object(st, entries) {
+    ParsedObject(cell:, st:) -> rt_store.cell_new(st, cell)
+    RepeatedKey -> {
+      let object_proto = st.realm.shared.object_proto
+      use seq <- rt_store.cell_new_with(st, list.length(entries))
+      plain_object(
+        Ordinary,
+        object_proto,
+        plain_props(entries, prop_map.new(), seq),
+      )
+    }
   }
-  plain_object(Ordinary, object_proto, props)
 }
 
 fn materialize_plain_list(
@@ -480,13 +485,13 @@ fn materialize_plain_entries(
   }
 }
 
-type PlainProps {
-  PlainProps(props: PropMap(types.Property), seq: Int)
-  PropsMiss
+type ParsedObject {
+  ParsedObject(cell: types.Cell, st: Agent)
+  RepeatedKey
 }
 
-@external(erlang, "arc_rt_json_ffi", "plain_prop_dict")
-fn plain_prop_dict(entries: List(#(String, JsVal)), seq: Int) -> PlainProps
+@external(erlang, "arc_rt_json_ffi", "parsed_object")
+fn parsed_object(st: Agent, entries: List(#(String, JsVal))) -> ParsedObject
 
 // a duplicate key keeps its first position and its last value
 fn plain_props(

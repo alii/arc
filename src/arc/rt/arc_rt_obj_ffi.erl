@@ -14,7 +14,7 @@
          named_write_walk/5, chain_takes_named_write/4, named_plain/2,
          chain_takes_index_write/4, index_chain_plain/3, remembering/2,
          shape_slots_new/0, shape_slots_get/2, shape_slots_set/3,
-         shape_slots_append/2, shape_step/1, get_symbol_data/3]).
+         shape_slots_append/2, shape_step/1, shaped_own_keys/1, get_symbol_data/3]).
 
 -include("arc_rt_layout.hrl").
 
@@ -396,6 +396,10 @@ shaped_define(Shapes, {?SSHAPEDOBJECT_TAG, Sid, P, Slots, Offs} = Shaped, K, V) 
                     {?SSHAPEDOBJECT_TAG, To, P, erlang:append_element(Slots, V), ToOffs}
             end
     end.
+
+%% in the order they were added
+shaped_own_keys(Offs) ->
+    [{?STRINGKEY_TAG, K} || {K, _} <- lists:keysort(2, maps:values(Offs))].
 
 shaped_next(Shapes, Sid, K) ->
     Step = ?SHAPE_STEP(K),

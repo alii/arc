@@ -1,7 +1,7 @@
 %% §25.5.1 json text to json.gleam's JsonValue, by offset into one binary.
 %% plain_stringify may return json_miss
 -module(arc_rt_json_ffi).
--export([parse_value/2, plain_prop_dict/2, plain_enumerable_keys/1, quote_tree/1,
+-export([parse_value/2, parsed_object/2, plain_enumerable_keys/1, quote_tree/1,
          plain_stringify/4, plain_parse/2]).
 
 -include("../arc_rt_layout.hrl").
@@ -78,8 +78,6 @@ hexc(N) when N < 10 -> $0 + N;
 hexc(N) -> $a + N - 10.
 
 %% own data props from parsed entries, or props_miss when two keys want one slot
-plain_prop_dict(Entries, Seq) -> plain_props(Entries, Seq, []).
-
 plain_props([{Name, V} | Rest], Seq, Acc) ->
     Prop = ?PLAIN_PROPERTY(V, Seq),
     plain_props(Rest, Seq + 1, [entry(Name, Prop) | Acc]);
@@ -105,6 +103,16 @@ entry(B, Prop) -> named_entry(B, Prop).
 
 named_entry(B, Prop) -> {arc_bytecode_key_ffi:hash(B) * 2, {B, Prop}}.
 -define(PLAIN(C), (C =/= $" andalso C =/= $\\ andalso C >= 16#20)).
+
+%% part of the text. a long one would keep all of the text with it, so unless it
+%% is most of it, it gets a copy
+-define(TEXT_PART(Bin, P, Len),
+        (case Len of
+             0 -> <<>>;
+             Long when Long > 64, Long * 2 < byte_size(Bin) ->
+                 binary:copy(binary_part(Bin, P, Long));
+             Short -> binary_part(Bin, P, Short)
+         end)).
 
 %% src: keep source slices for the reviver context
 parse_value(Bin, Src) ->
@@ -165,7 +173,7 @@ str(Bin, Start, P) ->
                ?PLAIN(G), ?PLAIN(H) ->
             str(Bin, Start, P + 8);
         <<_:P/binary, $", _/binary>> ->
-            {binary:part(Bin, Start, P - Start), P + 1};
+            {?TEXT_PART(Bin, Start, P - Start), P + 1};
         <<_:P/binary, $\\, _/binary>> ->
             escape(Bin, P + 1, binary:part(Bin, Start, P - Start));
         <<_:P/binary, C, _/binary>> when C < 16#20 ->
@@ -373,14 +381,26 @@ object(Bin, P, Src, Acc) ->
             object(Bin, ws(Bin, P4), Src, [{Key, V} | Acc])
     end.
 
+-define(SEEN(St), element(?STOREMETA_JSON_KEYS, ?STORED(?STORE_META, St))).
+%% lists of keys remembered between texts
+-define(MAX_SEEN, 1024).
+
 %% §25.5.1 with no reviver, straight to cells in one pass over the text. text
 %% with anything wrong in it returns parse_miss, for parse_value/2 to say what.
 %% Stack holds the arrays and objects still open, and Seen the lists of keys
-%% met once so far
+%% met once so far, here or in a text before it
 plain_parse(St, Bin) ->
-    try p_value(Bin, Bin, 0, [], St, #{})
+    try p_value(Bin, Bin, 0, [], St, ?SEEN(St))
     catch throw:{json, _} -> parse_miss
     end.
+
+seen_keys(St, Seen) ->
+    Kept = case map_size(Seen) =< ?MAX_SEEN of
+        true -> Seen;
+        false -> #{}
+    end,
+    Meta = ?STORED(?STORE_META, St),
+    ?SET_STORED(?STORE_META, St, setelement(?STOREMETA_JSON_KEYS, Meta, Kept)).
 
 -define(WS(C), (C =:= $\s orelse C =:= $\n orelse C =:= $\t orelse C =:= $\r)).
 -define(ASCII(C), (C >= 16#20 andalso C < 16#80 andalso C =/= $" andalso C =/= $\\)).
@@ -451,7 +471,7 @@ p_string(<<A, B, C, D, R/binary>>, Bin, P, Len, Stack, St, Seen)
   when ?ASCII(A), ?ASCII(B), ?ASCII(C), ?ASCII(D) ->
     p_string(R, Bin, P, Len + 4, Stack, St, Seen);
 p_string(<<$", R/binary>>, Bin, P, Len, Stack, St, Seen) ->
-    p_next(R, Bin, P + Len + 1, Stack, St, Seen, binary_part(Bin, P, Len));
+    p_next(R, Bin, P + Len + 1, Stack, St, Seen, ?TEXT_PART(Bin, P, Len));
 p_string(<<C, R/binary>>, Bin, P, Len, Stack, St, Seen) when ?ASCII(C) ->
     p_string(R, Bin, P, Len + 1, Stack, St, Seen);
 p_string(_, Bin, P, Len, Stack, St, Seen) ->
@@ -504,7 +524,8 @@ p_next(<<C, R/binary>>, Bin, P, Stack, St, Seen, V) ->
             end;
         _ -> parse_miss
     end;
-p_next(<<>>, _, _, [], St, _, V) -> {parsed, V, St};
+p_next(<<>>, _, _, [], St, Seen, V) when Seen =:= ?SEEN(St) -> {parsed, V, St};
+p_next(<<>>, _, _, [], St, Seen, V) -> {parsed, V, seen_keys(St, Seen)};
 p_next(_, _, _, _, _, _, _) -> parse_miss.
 
 minus(0) -> -0.0;
@@ -533,21 +554,48 @@ array_cell(St, Items) ->
 
 -define(SHAPES_TO_SPARE, 4096).
 
+%% the cell for an object of entries that were read some other way
+parsed_object(St, Entries) -> parsed_object(Entries, St, [], []).
+
+parsed_object([{Key, V} | Entries], St, Keys, Values) ->
+    parsed_object(Entries, St, [Key | Keys], [V | Values]);
+parsed_object([], St, Keys, Values) ->
+    Seen = ?SEEN(St),
+    case object_cell(St, Seen, Keys, Values) of
+        {Cell, St1, Seen} -> {parsed_object, Cell, St1};
+        {Cell, St1, Seen1} -> {parsed_object, Cell, seen_keys(St1, Seen1)};
+        miss -> repeated_key
+    end.
+
 %% Keys and Values come last first. a shape is there for good, so keys get one
 %% only when they turn up a second time, as a record's do, and only while there
 %% are few enough shapes that text nobody vouches for cannot fill memory with them
-object_cell(St, Seen, Keys, Values) ->
+object_cell(St, Seen, Keys, Values) when length(Keys) =< ?MAX_SHAPE_SLOTS ->
     Step = iolist_to_binary(joined(Keys, [])),
     case ?SHAPED_NEXT(?STORED(?STORE_SHAPES, St), 0, Step) of
         {Shape, Offs} -> {shaped_cell(St, Shape, Offs, Values), St, Seen};
-        miss when is_map_key(Step, Seen), ?STORED(?STORE_NEXT_SHAPE, St) < ?SHAPES_TO_SPARE ->
-            case shape_keys(Keys, [], #{?KEY_ID(?PROTO_KEY) => nil}) of
-                miss -> dict_cell(St, Seen, Keys, Values);
-                Named ->
-                    {Shape, Offs, St1} = 'arc@rt@obj':literal_shape(St, Named),
-                    {shaped_cell(St1, Shape, Offs, Values), St1, Seen}
+        miss -> new_keys(erlang:crc32(Step), St, Seen, Keys, Values)
+    end;
+object_cell(St, Seen, Keys, Values) -> dict_cell(St, Seen, Keys, Values).
+
+%% Seen has whether to give keys with this sum a shape. two lists with one sum
+%% only get theirs sooner
+new_keys(Sum, St, Seen, Keys, Values) ->
+    case Seen of
+        #{Sum := true} ->
+            case new_shape(St, Keys) of
+                {Shape, Offs, St1} -> {shaped_cell(St1, Shape, Offs, Values), St1, Seen};
+                miss -> dict_cell(St, Seen#{Sum := false}, Keys, Values)
             end;
-        miss -> dict_cell(St, Seen#{Step => nil}, Keys, Values)
+        #{Sum := false} -> dict_cell(St, Seen, Keys, Values);
+        _ -> dict_cell(St, Seen#{Sum => true}, Keys, Values)
+    end.
+
+new_shape(St, Keys) ->
+    case ?STORED(?STORE_NEXT_SHAPE, St) < ?SHAPES_TO_SPARE
+         andalso shape_keys(Keys, [], #{?KEY_ID(?PROTO_KEY) => nil}) of
+        Named when is_list(Named) -> 'arc@rt@obj':literal_shape(St, Named);
+        _ -> miss
     end.
 
 %% as rt/obj.literal_shape files a list of keys
@@ -556,20 +604,19 @@ joined([], Acc) -> Acc.
 
 %% names with ids of their own. the shape outlives the text, so it gets copies
 shape_keys([<<C, _/binary>> | _], _, _) when ?DIGIT(C) -> miss;
-shape_keys([Text | Texts], Acc, Ids) when map_size(Ids) =< 32 ->
+shape_keys([Text | Texts], Acc, Ids) ->
     case arc_bytecode_key_ffi:named(binary:copy(Text)) of
         K when is_map_key(?KEY_ID(K), Ids) -> miss;
         K -> shape_keys(Texts, [K | Acc], Ids#{?KEY_ID(K) => nil})
     end;
-shape_keys([], Acc, _) -> Acc;
-shape_keys(_, _, _) -> miss.
+shape_keys([], Acc, _) -> Acc.
 
 shaped_cell(St, Shape, Offs, Values) ->
     {?SSHAPEDOBJECT_TAG, Shape, object_proto(St), list_to_tuple(lists:reverse(Values)), Offs}.
 
 dict_cell(St, Seen, Keys, Values) when tuple_size(St) =:= ?AGENT_SIZE ->
     Entries = lists:reverse(lists:zip(Keys, Values)),
-    case plain_prop_dict(Entries, element(?AGENT_PROP_SEQ, St)) of
+    case plain_props(Entries, element(?AGENT_PROP_SEQ, St), []) of
         {plain_props, Props, Seq} ->
             {{?SOBJECT_TAG, ?ORDINARY, object_proto(St), Props, [], ?ELEMS_NONE, true},
              setelement(?AGENT_PROP_SEQ, St, Seq), Seen};
@@ -593,14 +640,15 @@ plain_stringify(St, {?HANDLE_TAG, Id}, Gap, Pick) ->
             skip -> json_miss;
             Cell ->
                 {Text, _} = object(Cell, Id, Cx, Line, [], <<>>, #{}),
-                {json_done, Text}
+                {json_done, ?SETTLED(Text)}
         end
     catch
         throw:json_miss -> json_miss
     end;
 plain_stringify(_, V, _, _) when ?IS_LEFT_OUT(V) -> json_miss;
 plain_stringify(_, V, _, _) ->
-    try {json_done, scalar(V, <<>>)}
+    try scalar(V, <<>>) of
+        Text -> {json_done, ?SETTLED(Text)}
     catch throw:json_miss -> json_miss
     end.
 
@@ -638,7 +686,7 @@ without_to_json(Cells, {?SOME, {?HANDLE_TAG, Id}}, Hops) when Hops > 0 ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, Kind, Proto, Props, _, _, _}
           when not is_map_key(?KEY_ID(?TO_JSON_KEY), Props),
-               (Kind =:= ?ORDINARY orelse ?IS_FUNCTION_KIND(Kind)
+               (?IS_PLAIN_KIND(Kind) orelse ?IS_FUNCTION_KIND(Kind)
                 orelse element(1, Kind) =:= ?ARRAYOBJ_TAG) ->
             without_to_json(Cells, Proto, Hops - 1);
         {?SSHAPEDOBJECT_TAG, _, Proto, _, Offs}
@@ -665,8 +713,8 @@ object({?SSHAPEDOBJECT_TAG, Shape, Proto, Slots, Offs}, Id, Cx, Line, Seen, Acc,
             object({?SSHAPEDOBJECT_TAG, Shape, Proto, Slots, Offs}, Id, Cx, Line, Seen, Acc,
                    Memo#{Key => Plan})
     end;
-object({?SOBJECT_TAG, ?ORDINARY, Proto, Props, _, ?ELEMS_NONE, _}, Id, Cx, Line, Seen, Acc, Memo)
-  when not is_map_key(?KEY_ID(?TO_JSON_KEY), Props) ->
+object({?SOBJECT_TAG, Kind, Proto, Props, _, ?ELEMS_NONE, _}, Id, Cx, Line, Seen, Acc, Memo)
+  when ?IS_PLAIN_KIND(Kind), not is_map_key(?KEY_ID(?TO_JSON_KEY), Props) ->
     Seen1 = entered(Id, Seen),
     Line1 = deeper(Line, Cx),
     inherits_plainly(Proto, Cx),
@@ -767,7 +815,7 @@ picked_text(K) -> ?KEY_TEXT(K).
 not_inherited(_, ?NONE, _) -> ok;
 not_inherited(K, {?SOME, {?HANDLE_TAG, Id}}, Cells) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, ?ORDINARY, Proto, Props, _, ?ELEMS_NONE, _} ->
+        {?SOBJECT_TAG, Kind, Proto, Props, _, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
             arc_rt_prop_map_ffi:has_key(Props, K) andalso throw(json_miss),
             not_inherited(K, Proto, Cells);
         _ -> throw(json_miss)

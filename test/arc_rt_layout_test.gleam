@@ -226,6 +226,7 @@ pub fn store_test() {
   assert size_of(store.meta) == idx("STOREMETA_SIZE")
   assert at(store.meta, "STOREMETA_PLAIN_INDEX_PROTOS")
     == dyn(store.meta.plain_index_protos)
+  assert at(store.meta, "STOREMETA_JSON_KEYS") == dyn(store.meta.json_keys)
   assert at(store, "STORE_GLOBAL_EPOCH") == dyn(store.global_epoch)
   assert at(store, "STORE_OPS") == dyn(store.ops)
 }

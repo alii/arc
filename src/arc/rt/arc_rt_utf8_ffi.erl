@@ -11,6 +11,8 @@
 -export([ascii_upper/1, ascii_lower/1, uppercase/1, lowercase/1]).
 -export([trim_js_ws/1, trim_leading_js_ws/1, trim_trailing_js_ws/1]).
 
+-include("arc_rt_layout.hrl").
+
 %% match window bytes per backward step
 -define(LAST_INDEX_CHUNK, 65536).
 -define(SHORT_SEARCH, 64).
@@ -249,18 +251,31 @@ ascii_lower(Bin) -> ascii_map(Bin, 16#3F3F3F3F3F3F3F, 16#25252525252525).
 -define(IS_ASCII(W), (W) band 16#80808080808080 =:= 0).
 -define(RECASED(W), ((W) bxor (((((W) + Lo) band (bnot ((W) + Hi))) band 16#80808080808080) bsr 2))).
 
-%% a word or two is made at once, with no binary to grow
+%% up to four words are made at once, with no binary to grow
 ascii_map(Bin, Lo, Hi) when byte_size(Bin) =< 7 ->
-    Bits = bit_size(Bin),
+    N = bit_size(Bin),
     case Bin of
-        <<W:Bits>> when ?IS_ASCII(W) -> {some, <<?RECASED(W):Bits>>};
+        <<A:N>> when ?IS_ASCII(A) -> {some, <<?RECASED(A):N>>};
         _ -> none
     end;
 ascii_map(Bin, Lo, Hi) when byte_size(Bin) =< 14 ->
-    Bits = bit_size(Bin) - 56,
+    N = bit_size(Bin) - 56,
     case Bin of
-        <<W1:56, W2:Bits>> when ?IS_ASCII(W1 bor W2) ->
-            {some, <<?RECASED(W1):56, ?RECASED(W2):Bits>>};
+        <<A:56, B:N>> when ?IS_ASCII(A bor B) -> {some, <<?RECASED(A):56, ?RECASED(B):N>>};
+        _ -> none
+    end;
+ascii_map(Bin, Lo, Hi) when byte_size(Bin) =< 21 ->
+    N = bit_size(Bin) - 112,
+    case Bin of
+        <<A:56, B:56, C:N>> when ?IS_ASCII(A bor B bor C) ->
+            {some, <<?RECASED(A):56, ?RECASED(B):56, ?RECASED(C):N>>};
+        _ -> none
+    end;
+ascii_map(Bin, Lo, Hi) when byte_size(Bin) =< 28 ->
+    N = bit_size(Bin) - 168,
+    case Bin of
+        <<A:56, B:56, C:56, D:N>> when ?IS_ASCII(A bor B bor C bor D) ->
+            {some, <<?RECASED(A):56, ?RECASED(B):56, ?RECASED(C):56, ?RECASED(D):N>>};
         _ -> none
     end;
 ascii_map(Bin, Lo, Hi) -> ascii_map(Bin, Lo, Hi, <<>>).
@@ -276,8 +291,8 @@ ascii_map(_Bin, _Lo, _Hi, _Acc) -> none.
 
 %% the case pairs of latin-1 are 32 apart and all begin with 16#C3. From the first
 %% character past it, otp does the rest
-uppercase(Bin) -> upper(Bin, <<>>).
-lowercase(Bin) -> lower(Bin, <<>>).
+uppercase(Bin) -> ?SETTLED(upper(Bin, <<>>)).
+lowercase(Bin) -> ?SETTLED(lower(Bin, <<>>)).
 
 upper(<<C, R/binary>>, Acc) when C >= $a, C =< $z -> upper(R, <<Acc/binary, (C - 32)>>);
 upper(<<C, R/binary>>, Acc) when C < 16#80 -> upper(R, <<Acc/binary, C>>);

@@ -2086,11 +2086,8 @@ pub fn own_keys(st: Agent, obj: Handle) -> #(List(ObjectKey), Agent) {
   }
 }
 
-fn shaped_own_keys(offsets: types.ShapeOffsets) -> List(ObjectKey) {
-  dict.values(offsets)
-  |> list.sort(fn(a, b) { int.compare(a.1, b.1) })
-  |> list.map(fn(slot) { StringKey(slot.0) })
-}
+@external(erlang, "arc_rt_obj_ffi", "shaped_own_keys")
+fn shaped_own_keys(offsets: types.ShapeOffsets) -> List(ObjectKey)
 
 fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(ObjectKey), Agent) {
   let assert SObject(kind:, props:, symbol_props:, elements:, ..) = cell

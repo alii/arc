@@ -22,8 +22,9 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type CompiledRegExp, type Handle, type JsVal, CompiledRegExp,
   KHandle, KNull, KUndef, NotCompiled, Ordinary, RegExpN,
-  RegExpStringIteratorNext, SObject, StringKey, classify, mk_bool, mk_int,
-  mk_null, mk_object, mk_string, mk_undefined, plain_object,
+  RegExpStringIteratorNext, SObject, StringKey, classify, mk_bool,
+  mk_built_string, mk_int, mk_null, mk_object, mk_string, mk_undefined,
+  plain_object,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -287,7 +288,7 @@ fn replace_matches(
   case hits, replacer {
     [], _ -> #(s, st)
     _, LiteralReplacer(replacement) -> #(
-      mk_string(replace_spans(js_string.text(s), hits, replacement)),
+      mk_built_string(replace_spans(js_string.text(s), hits, replacement)),
       st,
     )
     _, _ -> replace_each(st, compiled, hits, s, replacer, 0, "")
@@ -309,7 +310,10 @@ fn replace_each(
 ) -> #(JsVal, Agent) {
   let text = js_string.text(s)
   case hits {
-    [] | [NoMatch, ..] -> #(mk_string(acc <> bytes.drop_start(text, from)), st)
+    [] | [NoMatch, ..] -> #(
+      mk_built_string(acc <> bytes.drop_start(text, from)),
+      st,
+    )
     [Match(whole: #(start, size), groups:), ..rest] -> {
       let captures = regexp.captures(s, groups)
       let #(named_captures, st) = groups_object(st, compiled, captures)
@@ -359,7 +363,7 @@ fn process_replace_results(
   acc: String,
 ) -> #(JsVal, Agent) {
   case results {
-    [] -> #(mk_string(acc <> text_from(s, next_pos)), st)
+    [] -> #(mk_built_string(acc <> text_from(s, next_pos)), st)
     [result, ..rest] -> {
       let #(len_v, st) = rt_val.get_named(st, result, names.length, None)
       let #(result_length, st) = rt_val.to_length(st, len_v)
