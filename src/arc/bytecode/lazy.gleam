@@ -91,7 +91,7 @@ pub fn pack(function: LazyFunction) -> BitArray {
       <<varint.put(<<>>, bit_array.byte_size(bytes) + 1):bits, bytes:bits>>
     }
   }
-  [start, list.length(parent_slots), ..parent_slots]
+  [1 + list.length(parent_slots), start, ..parent_slots]
   |> list.append([
     end - start,
     line,
@@ -110,20 +110,27 @@ pub fn pack(function: LazyFunction) -> BitArray {
 /// reads where a packed function's text starts and the parent's slots for its
 /// captures, which is all that making a closure of it needs
 pub fn creation(record: BitArray) -> Result(#(Int, List(Int)), Nil) {
-  use #(start, rest) <- result.try(varint.take(record))
-  use #(count, rest) <- result.try(varint.take(rest))
-  use #(slots, _rest) <- result.map(take_many(rest, count, []))
-  #(start, slots)
+  case varint.take_list(record) {
+    Ok(#([start, ..slots], _rest)) -> Ok(#(start, slots))
+    Ok(#([], _rest)) | Error(Nil) -> Error(Nil)
+  }
 }
 
 pub fn unpack(record: BitArray) -> Result(LazyFunction, Nil) {
-  use #(start, rest) <- result.try(varint.take(record))
-  use #(count, rest) <- result.try(varint.take(rest))
-  use #(parent_slots, rest) <- result.try(take_many(rest, count, []))
-  use #(numbers, rest) <- result.try(take_many(rest, 8, []))
-  let assert [size, line, flags, code_kind, lexical, arity, length, note] =
-    numbers
-  use #(name_size, rest) <- result.try(varint.take(rest))
+  use #(creation, rest) <- result.try(varint.take_list(record))
+  let assert [start, ..parent_slots] = creation
+  use #(numbers, rest) <- result.try(varint.take_many(rest, 9))
+  let assert [
+    size,
+    line,
+    flags,
+    code_kind,
+    lexical,
+    arity,
+    length,
+    note,
+    name_size,
+  ] = numbers
   use #(name, free) <- result.map(case name_size {
     0 -> Ok(#(None, rest))
     _ -> {
@@ -178,20 +185,6 @@ pub fn unpack(record: BitArray) -> Result(LazyFunction, Nil) {
     lexical:,
     code_kind: numbered_code_kind(code_kind),
   )
-}
-
-fn take_many(
-  packed: BitArray,
-  count: Int,
-  taken: List(Int),
-) -> Result(#(List(Int), BitArray), Nil) {
-  case count {
-    0 -> Ok(#(list.reverse(taken), packed))
-    _ -> {
-      use #(number, rest) <- result.try(varint.take(packed))
-      take_many(rest, count - 1, [number, ..taken])
-    }
-  }
 }
 
 fn code_kind_number(kind: CodeKind) -> Int {
