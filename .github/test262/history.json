@@ -520,5 +520,14 @@
     "tested": 54111,
     "total": 54111,
     "percent": 98.34
+  },
+  {
+    "date": "2027-01-01",
+    "pass": 53218,
+    "fail": 893,
+    "skip": 0,
+    "tested": 54111,
+    "total": 54111,
+    "percent": 98.34
   }
 ]
