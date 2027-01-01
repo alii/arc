@@ -86,11 +86,10 @@ pub type ParsedClassElement {
   ParsedClassElement(element: ast.ClassElement, scopes: ClassElementScopes)
 }
 
-// children_at is newest-first, so new ids are the prefix
 pub fn class_new_children(
   scopes: scope_builder.ScopeBuilder,
   parent_id: scope.ScopeId,
-  before: List(scope.ScopeId),
+  before: Int,
 ) -> List(scope.ScopeId) {
   scope_builder.children_since(scopes, parent_id, before) |> list.reverse
 }
@@ -138,6 +137,7 @@ pub fn class_scope_finalize(
     finalize_field_shell(
       scopes,
       ids.init_id,
+      ids.class_id,
       elements,
       is_static: False,
       needed: needs_instance_init,
@@ -146,6 +146,7 @@ pub fn class_scope_finalize(
     finalize_field_shell(
       scopes,
       ids.static_id,
+      ids.class_id,
       elements,
       is_static: True,
       needed: needs_static_init,
@@ -153,11 +154,7 @@ pub fn class_scope_finalize(
   // (2) constructor: always one function child
   let #(scopes, ctor_id) = case constructor {
     Some(id) -> #(scopes, id)
-    None ->
-      scope_builder.push(
-        scope_builder.enter(scopes, ids.class_id),
-        scope.Function,
-      )
+    None -> scope_builder.push(scopes, scope.Function)
   }
   let scopes =
     class_seed_ctor_shell(
@@ -185,8 +182,8 @@ pub fn class_scope_finalize(
       static_methods,
       static_part,
     ])
-  scope_builder.set_children(scopes, ids.class_id, ordered)
-  |> scope_builder.enter(ids.class_id)
+  scope_builder.enter(scopes, ids.class_id)
+  |> scope_builder.set_children(ids.class_id, ordered)
 }
 
 type MethodScopeBuckets {
@@ -238,6 +235,7 @@ fn method_scope_buckets(
 fn finalize_field_shell(
   scopes: scope_builder.ScopeBuilder,
   shell_id: scope.ScopeId,
+  class_id: scope.ScopeId,
   elements: List(ast.ClassElement),
   is_static is_static: Bool,
   needed needed: Bool,
@@ -245,10 +243,9 @@ fn finalize_field_shell(
   use <- bool.lazy_guard(!needed, fn() {
     scope_builder.discard(scopes, shell_id)
   })
-  let children =
-    scope_builder.children_newest_first(scopes, shell_id) |> list.reverse
   class_seed_field_shell(scopes, shell_id, elements, is_static:)
-  |> scope_builder.set_children(shell_id, children)
+  |> scope_builder.reorder_block_children(shell_id)
+  |> scope_builder.enter(class_id)
 }
 
 // ref to the field-key stash const emit reads

@@ -60,6 +60,7 @@ pub fn compile_function_alone(
     parser.parse_function_at(bytes, mode, source, lazy:)
     |> result.map_error(AloneParseError),
   )
+  let settled = scope_analysis.settle(scopes)
   let unseeded =
     scope.AnalyzeOpts(
       ..scope.default_analyze_opts(),
@@ -69,10 +70,7 @@ pub fn compile_function_alone(
   // its text gives the names it uses, and the stub kept which of them the
   // parent supplies and how
   let captures =
-    list.zip(
-      scope_analysis.lone_free_names(scopes, unseeded),
-      lazy.unpack_free(free),
-    )
+    list.zip(scope_analysis.lone_free_names(settled), lazy.unpack_free(free))
     |> list.filter_map(fn(name) {
       option.map(name.1, fn(seed) { #(name.0, seed) }) |> option.to_result(Nil)
     })
@@ -103,7 +101,7 @@ pub fn compile_function_alone(
         )
       },
     )
-  let tree = scope_analysis.finalize(scopes, opts)
+  let tree = scope_analysis.lay_out(settled, opts)
   use #(child, tree) <- result.map(
     emit.function_alone(
       literal,
@@ -348,10 +346,10 @@ fn compile_top_level(
   use out <- result.map(emit.program(stmts, tree, deletable_global_vars:))
   // functions left for later are compiled from the script's text, so the
   // script hands it over before anything else
-  let out = case scopes.any_waits {
+  let out = case scopes.unit.any_waits {
     True ->
       emit.EmitOutput(..out, code: [
-        opcode.IrFinal(opcode.KeepUnitText(scopes.source, is_module: False)),
+        opcode.IrFinal(opcode.KeepUnitText(scopes.unit.source, is_module: False)),
         ..out.code
       ])
     False -> out

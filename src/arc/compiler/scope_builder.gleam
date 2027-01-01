@@ -1,7 +1,12 @@
+//// Takes down, while the parser runs, what each scope declares and what the
+//// code in it reads and writes. Nothing is looked up here. A scope that has
+//// closed becomes a node in a tree, which scope_analysis goes through once.
+
 import arc/bytecode/lexical.{
   type LexicalRef, type LexicalRefs, ActiveFuncRef, HomeObjectRef, NewTargetRef,
   ThisRef,
 }
+import arc/compiler/name_id.{type NameId}
 import arc/compiler/scope.{
   type BindingKind, type FnSource, type ScopeId, type ScopeKind, Block,
   CaptureBinding, Catch, ClassBody, ClassStaticBlock, ConstBinding,
@@ -13,43 +18,70 @@ import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/result
-import gleam/set.{type Set}
 
 pub type RawBinding {
-  RawBinding(kind: BindingKind, synthetic: Bool, decl_order: Int)
+  RawBinding(
+    kind: BindingKind,
+    // says which scope declares it and in what order (see declaration)
+    declaration: Int,
+    origin: Origin,
+    // a let or const that no code can reach before its declaration has run,
+    // unless a closure made earlier does
+    declared_before_use: Bool,
+  )
+}
+
+/// how a binding came to be
+pub type Origin {
+  Written
+  // a var statement or a hoisted function names it
+  ByVar
+  Synthetic
+}
+
+const declarations_in_a_scope = 16_777_216
+
+/// the number of the declaration of a scope that comes `order`th. It tells it
+/// from all others, and the later ones of a scope have higher ones
+fn declaration(scope_id: ScopeId, order: Int) -> Int {
+  scope_id * declarations_in_a_scope + order
+}
+
+/// the scope a binding is declared in
+pub fn declared_in(binding: RawBinding) -> ScopeId {
+  binding.declaration / declarations_in_a_scope
 }
 
 pub type SourceTag {
   FnDeclSource
   SwitchTestSource
+  // the two functions that run a class's initializers
+  ClassShellSource
   OtherSource
 }
 
 pub type RawScope {
   RawScope(
     id: ScopeId,
-    parent: Option(ScopeId),
-    function_scope: ScopeId,
     kind: ScopeKind,
-    bindings: Dict(String, RawBinding),
-    next_decl_order: Int,
-    contains_direct_eval: Bool,
     is_strict: Bool,
+    bindings: Dict(NameId, RawBinding),
+    // the names in bindings, newest first
+    declared: List(NameId),
+    // in a block, the vars declared inside it, newest first. They reach the
+    // scope that takes them when the block closes
+    vars: List(NameId),
+    contains_direct_eval: Bool,
     catch_param_simple: Bool,
     source_tag: SourceTag,
-    // vars hoisting through here; early errors only, not bindings
-    hoisted_vars: Set(String),
     // <paramN> shim count for a non-simple parameter list
     non_simple_shim_count: Int,
     // §10.2.11 step 28 var sink body block for non-simple params
     is_var_boundary: Bool,
-    // ref_count when it was opened
-    opened_at_ref: Int,
     // a switch: a case can be entered past the declarations of earlier ones
     entered_midway: Bool,
-    // see Scope.declared_before_use
-    declared_before_use: Set(String),
+    // how many withs it is in, itself included
+    with_depth: Int,
   )
 }
 
@@ -57,10 +89,11 @@ pub type RawFunctionInfo {
   RawFunctionInfo(
     is_arrow: Bool,
     is_derived_constructor: Bool,
-    annexb_candidates: List(#(ScopeId, String)),
+    // newest first, with the block each is in
+    annexb_candidates: List(#(ScopeId, NameId)),
+    // the lexical refs it makes itself
+    lexical_refs: LexicalRefs,
     source: Option(FnSource),
-    // left for its first call to compile
-    waits: Bool,
   )
 }
 
@@ -69,52 +102,47 @@ const blank_raw_fn_info =
     is_arrow: False,
     is_derived_constructor: False,
     annexb_candidates: [],
+    lexical_refs: lexical.no_lexical_refs,
     source: None,
-    waits: False,
   )
 
 fn new_raw_scope(
   id: ScopeId,
-  parent: Option(ScopeId),
-  function_scope: ScopeId,
   kind: ScopeKind,
   is_strict is_strict: Bool,
-  opened_at_ref opened_at_ref: Int,
+  with_depth with_depth: Int,
 ) -> RawScope {
   RawScope(
     id:,
-    parent:,
-    function_scope:,
     kind:,
-    bindings: dict.new(),
-    next_decl_order: 0,
-    contains_direct_eval: False,
     is_strict:,
+    bindings: dict.new(),
+    declared: [],
+    vars: [],
+    contains_direct_eval: False,
     catch_param_simple: True,
     source_tag: OtherSource,
-    hoisted_vars: set.new(),
     non_simple_shim_count: 0,
     is_var_boundary: False,
-    opened_at_ref:,
     entered_midway: False,
-    declared_before_use: set.new(),
+    with_depth:,
   )
 }
 
-pub type NameRef {
-  NameRef(scope: ScopeId, name: String)
-}
-
-// order_stamp is next_id at the write, so later scopes compare greater
-pub type AssignRef {
-  AssignRef(
-    scope: ScopeId,
-    name: String,
+pub type Write {
+  Write(
+    name: NameId,
+    // next_id at the write, so later scopes compare greater
     order_stamp: ScopeId,
     // the innermost region the write is in, 0 for none
     region: Int,
+    // the scope of the innermost try statement that guards it. Only a function
+    // that can suspend needs to know
+    guard: ScopeId,
   )
 }
+
+pub const no_guard: ScopeId = -1
 
 /// Code that may run again, or in another order than it is written in: a loop
 /// or a class body. A write in it may run after anything else in it.
@@ -123,156 +151,153 @@ pub type Region {
   Region(outer: Int, opens: ScopeId, closes: ScopeId)
 }
 
-pub type Regions {
-  Regions(
-    // numbered from 1
-    all: Dict(Int, Region),
-    // the innermost open one, 0 for none
-    current: Int,
+/// a scope that has closed
+pub type Node {
+  Node(
+    scope: RawScope,
+    // Some when it is the top of a function
+    function: Option(RawFunctionInfo),
+    // the first read_count of these are the names it reads, and the same goes
+    // for what it writes. What comes after them belongs to scopes around it.
+    // Blocks inside it that declare nothing count as part of it
+    reads: List(NameId),
+    read_count: Int,
+    writes: List(Write),
+    write_count: Int,
+    // in the order emit takes them
+    children: List(Node),
+    // no write inside it has an earlier stamp than this, or a lesser guard
+    stamps_from: ScopeId,
+    guards_from: ScopeId,
+  )
+  /// A function left for its first call. The code around it reads each of
+  /// `free` and writes each of `writes` through it, and that is all we keep
+  Left(
+    id: ScopeId,
+    is_strict: Bool,
+    source_tag: SourceTag,
+    function: RawFunctionInfo,
+    free: List(NameId),
+    writes: List(Write),
+    stamps_from: ScopeId,
+    guards_from: ScopeId,
   )
 }
 
-pub type TryAssignRef {
-  TryAssignRef(scope: ScopeId, name: String, try_scope: ScopeId)
-}
-
+/// Everything the parser has met so far. A value of this is small and is
+/// built anew at each name, so what changes less often sits in `here` and
+/// `unit`. Keep an earlier value to come back to where it was.
 pub type ScopeBuilder {
   ScopeBuilder(
-    scopes: Dict(ScopeId, RawScope),
-    functions: Dict(ScopeId, RawFunctionInfo),
-    // newest first while open, then emit's consumption order, not source order
-    children_at: Dict(ScopeId, List(ScopeId)),
-    next_id: Int,
-    current: ScopeId,
-    current_fn: ScopeId,
-    raw_refs: List(NameRef),
-    // the length of raw_refs
-    ref_count: Int,
-    assign_refs: List(AssignRef),
-    // the length of assign_refs
-    assign_count: Int,
-    regions: Regions,
-    try_scopes: List(ScopeId),
-    try_assign_refs: List(TryAssignRef),
-    // the length of try_assign_refs
-    try_assign_count: Int,
-    own_lexical_refs: Dict(ScopeId, LexicalRefs),
+    // newest first. A block starts from what the scope around it holds, so one
+    // that declares nothing has nothing to hand over when it closes
+    reads: List(NameId),
+    read_count: Int,
+    // how many names the whole program has read
+    mentions: Int,
+    writes: List(Write),
+    write_count: Int,
+    children: List(Node),
+    child_count: Int,
+    // the innermost open scope, and the function it is in
+    here: RawScope,
+    function: RawFunctionInfo,
+    // how it was when `here` opened; None at the root
+    around: Option(ScopeBuilder),
+    unit: Unit,
+  )
+}
+
+pub type Unit {
+  Unit(
+    next_id: ScopeId,
     // the text every offset in here points into
     source: BitArray,
+    // numbered from 1
+    regions: Dict(Int, Region),
+    region_count: Int,
+    // the innermost open one, 0 for none
+    region: Int,
+    // the scopes of the try statements we are in, innermost first
+    try_scopes: List(ScopeId),
     // how many direct evals have been seen
     eval_marks: Int,
     // some function was left for its first call
     any_waits: Bool,
+    // the initializer functions of the classes we are in
+    shells: List(Node),
   )
 }
 
 pub fn init(root_kind: ScopeKind, source: BitArray) -> ScopeBuilder {
-  let root =
-    new_raw_scope(
-      root_scope_id,
-      None,
+  ScopeBuilder(
+    reads: [],
+    read_count: 0,
+    mentions: 0,
+    writes: [],
+    write_count: 0,
+    children: [],
+    child_count: 0,
+    here: new_raw_scope(
       root_scope_id,
       root_kind,
-      root_kind == Module,
-      opened_at_ref: 0,
-    )
-  ScopeBuilder(
-    scopes: dict.from_list([#(root_scope_id, root)]),
-    functions: dict.from_list([#(root_scope_id, blank_raw_fn_info)]),
-    children_at: dict.from_list([#(root_scope_id, [])]),
-    next_id: 1,
-    current: root_scope_id,
-    current_fn: root_scope_id,
-    raw_refs: [],
-    ref_count: 0,
-    assign_refs: [],
-    assign_count: 0,
-    regions: Regions(all: dict.new(), current: 0),
-    try_scopes: [],
-    try_assign_refs: [],
-    try_assign_count: 0,
-    own_lexical_refs: dict.new(),
-    source:,
-    eval_marks: 0,
-    any_waits: False,
-  )
-}
-
-pub fn set_fn_source(
-  sb: ScopeBuilder,
-  fn_id: ScopeId,
-  source: FnSource,
-) -> ScopeBuilder {
-  let info = fn_info_at(sb, fn_id)
-  ScopeBuilder(
-    ..sb,
-    functions: dict.insert(
-      sb.functions,
-      fn_id,
-      RawFunctionInfo(..info, source: Some(source)),
+      is_strict: root_kind == Module,
+      with_depth: 0,
+    ),
+    function: blank_raw_fn_info,
+    around: None,
+    unit: Unit(
+      next_id: 1,
+      source:,
+      regions: dict.new(),
+      region_count: 0,
+      region: 0,
+      try_scopes: [],
+      eval_marks: 0,
+      any_waits: False,
+      shells: [],
     ),
   )
 }
 
-pub fn scope_at(sb: ScopeBuilder, id: ScopeId) -> RawScope {
-  let assert Ok(s) = dict.get(sb.scopes, id)
-    as "scope_builder.scope_at: unknown ScopeId"
-  s
-}
-
-pub fn fn_info_at(sb: ScopeBuilder, fn_id: ScopeId) -> RawFunctionInfo {
-  let assert Ok(info) = dict.get(sb.functions, fn_id)
-    as "scope_builder.fn_info_at: unknown function scope"
-  info
-}
+// ---------------------------------------------------------------------------
+// opening and closing
 
 pub fn push(sb: ScopeBuilder, kind: ScopeKind) -> #(ScopeBuilder, ScopeId) {
-  let id = sb.next_id
-  let parent = scope_at(sb, sb.current)
-  let is_fn = is_function_kind(kind)
-  let function_scope = case is_fn {
-    True -> id
-    False -> parent.function_scope
-  }
+  let id = sb.unit.next_id
   let is_strict = case kind {
     Module | ClassBody | ClassStaticBlock -> True
-    Script | Function | Block | Catch | With(_) -> parent.is_strict
+    Script | Function | Block | Catch | With(_) -> sb.here.is_strict
   }
-  let node =
-    new_raw_scope(
-      id,
-      Some(sb.current),
-      function_scope,
-      kind,
-      is_strict,
-      opened_at_ref: sb.ref_count,
-    )
-  let functions = case is_fn {
-    False -> sb.functions
-    True -> dict.insert(sb.functions, id, blank_raw_fn_info)
+  let with_depth = case kind {
+    With(_) -> sb.here.with_depth + 1
+    _ -> sb.here.with_depth
   }
-  let children_at =
-    dict.upsert(sb.children_at, sb.current, fn(prev) {
-      [id, ..option.unwrap(prev, [])]
-    })
-    |> dict.insert(id, [])
-  #(
-    ScopeBuilder(
-      ..sb,
-      scopes: dict.insert(sb.scopes, id, node),
-      functions:,
-      children_at:,
-      next_id: id + 1,
-      current: id,
-      current_fn: function_scope,
-    ),
-    id,
-  )
+  let here = new_raw_scope(id, kind, is_strict:, with_depth:)
+  let unit = Unit(..sb.unit, next_id: id + 1)
+  let inner = case is_function_kind(kind) {
+    True ->
+      ScopeBuilder(
+        reads: [],
+        read_count: 0,
+        mentions: sb.mentions,
+        writes: [],
+        write_count: 0,
+        children: [],
+        child_count: 0,
+        here:,
+        function: blank_raw_fn_info,
+        around: Some(sb),
+        unit:,
+      )
+    False -> ScopeBuilder(..sb, here:, around: Some(sb), unit:)
+  }
+  #(inner, id)
 }
 
 // §14.11 the only way to build a with scope; declares its holder
 pub fn push_with(sb: ScopeBuilder) -> #(ScopeBuilder, ScopeId) {
-  let holder = with_object_name(with_depth(sb), sb.next_id)
+  let holder = with_object_name(with_depth(sb), sb.unit.next_id)
   let #(sb, id) = push(sb, With(holder:))
   #(declare(sb, holder, LetBinding, synthetic: True), id)
 }
@@ -280,19 +305,205 @@ pub fn push_with(sb: ScopeBuilder) -> #(ScopeBuilder, ScopeId) {
 // §10.2.11 step 28 body scope for a non-simple parameter list
 pub fn push_var_boundary(sb: ScopeBuilder) -> #(ScopeBuilder, ScopeId) {
   let #(sb, id) = push(sb, Block)
-  let scope = scope_at(sb, id)
-  #(
+  #(ScopeBuilder(..sb, here: RawScope(..sb.here, is_var_boundary: True)), id)
+}
+
+/// makes one of the two functions that run a class's initializers. It is out
+/// of the way, and no child of the class, until enter or set_children names it
+pub fn add_class_shell(sb: ScopeBuilder) -> #(ScopeBuilder, ScopeId) {
+  let #(shell, id) = push(sb, Function)
+  let shell =
     ScopeBuilder(
-      ..sb,
-      scopes: dict.insert(
-        sb.scopes,
-        id,
-        RawScope(..scope, is_var_boundary: True),
-      ),
-    ),
-    id,
+      ..shell,
+      here: RawScope(..shell.here, source_tag: ClassShellSource),
+    )
+  #(close(shell, sb), id)
+}
+
+/// Goes to the scope `id`. That closes the scopes we are in up to it. Or it is
+/// one inside `here` that had closed, which opens again.
+pub fn enter(sb: ScopeBuilder, id: ScopeId) -> ScopeBuilder {
+  use <- bool.guard(sb.here.id == id, sb)
+  case is_open(sb, id), sb.around {
+    True, Some(around) -> enter(close(sb, around), id)
+    _, _ -> reopen(sb, id)
+  }
+}
+
+fn is_open(sb: ScopeBuilder, id: ScopeId) -> Bool {
+  case sb.around {
+    _ if sb.here.id == id -> True
+    // a scope opens after the ones around it
+    Some(around) if sb.here.id > id -> is_open(around, id)
+    Some(_) | None -> False
+  }
+}
+
+// `around` is how it was when here opened
+fn close(sb: ScopeBuilder, around: ScopeBuilder) -> ScopeBuilder {
+  let here = sb.here
+  case is_function_kind(here.kind) {
+    True -> {
+      let node =
+        Node(
+          scope: here,
+          function: Some(sb.function),
+          reads: sb.reads,
+          read_count: sb.read_count,
+          writes: sb.writes,
+          write_count: sb.write_count,
+          children: sb.children,
+          stamps_from: 0,
+          guards_from: no_guard,
+        )
+      case here.source_tag {
+        ClassShellSource ->
+          ScopeBuilder(
+            ..around,
+            mentions: sb.mentions,
+            unit: Unit(..sb.unit, shells: [node, ..sb.unit.shells]),
+          )
+        FnDeclSource | SwitchTestSource | OtherSource ->
+          ScopeBuilder(
+            ..around,
+            mentions: sb.mentions,
+            children: [node, ..around.children],
+            child_count: around.child_count + 1,
+            unit: sb.unit,
+          )
+      }
+    }
+    False -> {
+      let node =
+        Node(
+          scope: here,
+          function: None,
+          reads: sb.reads,
+          read_count: sb.read_count - around.read_count,
+          writes: sb.writes,
+          write_count: sb.write_count - around.write_count,
+          children: list.take(sb.children, sb.child_count - around.child_count),
+          stamps_from: 0,
+          guards_from: no_guard,
+        )
+      ScopeBuilder(
+        ..around,
+        mentions: sb.mentions,
+        children: [node, ..around.children],
+        child_count: around.child_count + 1,
+        here: take_vars(around.here, here.vars),
+        function: sb.function,
+        unit: sb.unit,
+      )
+    }
+  }
+}
+
+// opens again a scope inside here that had closed
+fn reopen(sb: ScopeBuilder, id: ScopeId) -> ScopeBuilder {
+  let is_it = fn(node) { node_id(node) == id }
+  let #(node, sb) = case list.split_while(sb.unit.shells, fn(n) { !is_it(n) }) {
+    #(before, [shell, ..after]) -> {
+      let unit = Unit(..sb.unit, shells: list.append(before, after))
+      #(shell, ScopeBuilder(..sb, unit:))
+    }
+    #(_, []) -> {
+      let assert #(before, [node, ..after]) =
+        list.split_while(sb.children, fn(n) { !is_it(n) })
+        as "scope_builder.enter: no such scope in here"
+      #(
+        node,
+        ScopeBuilder(
+          ..sb,
+          children: list.append(before, after),
+          child_count: sb.child_count - 1,
+        ),
+      )
+    }
+  }
+  let assert Node(
+    scope:,
+    function: Some(function),
+    reads:,
+    read_count:,
+    writes:,
+    write_count:,
+    children:,
+    ..,
+  ) = node
+    as "scope_builder.enter: only a whole function opens again"
+  ScopeBuilder(
+    reads:,
+    read_count:,
+    mentions: sb.mentions,
+    writes:,
+    write_count:,
+    children:,
+    child_count: list.length(children),
+    here: scope,
+    function:,
+    around: Some(sb),
+    unit: sb.unit,
   )
 }
+
+pub fn node_id(node: Node) -> ScopeId {
+  case node {
+    Node(scope:, ..) -> scope.id
+    Left(id:, ..) -> id
+  }
+}
+
+/// drops one of a class's initializer functions
+pub fn discard(sb: ScopeBuilder, shell_id: ScopeId) -> ScopeBuilder {
+  let shells = list.filter(sb.unit.shells, fn(n) { node_id(n) != shell_id })
+  ScopeBuilder(..sb, unit: Unit(..sb.unit, shells:))
+}
+
+/// Closes a block. One that declares nothing leaves nothing behind, and what
+/// is in it is then in the scope around it.
+pub fn close_block(sb: ScopeBuilder, block_id: ScopeId) -> ScopeBuilder {
+  let here = sb.here
+  let prunable =
+    here.kind == Block
+    && here.id == block_id
+    && !here.is_var_boundary
+    && dict.is_empty(here.bindings)
+  case prunable, sb.around {
+    True, Some(around) -> {
+      let outer = take_vars(around.here, here.vars)
+      // keep the eval flag or eval() silently goes indirect
+      let outer = case here.contains_direct_eval {
+        True -> RawScope(..outer, contains_direct_eval: True)
+        False -> outer
+      }
+      ScopeBuilder(..sb, here: outer, around: around.around)
+    }
+    _, _ -> reorder_block_children(sb, block_id)
+  }
+}
+
+/// everything taken down, once the parse is over
+pub fn finished(sb: ScopeBuilder) -> Node {
+  case sb.around {
+    Some(around) -> finished(close(sb, around))
+    None ->
+      Node(
+        scope: sb.here,
+        function: Some(sb.function),
+        reads: sb.reads,
+        read_count: sb.read_count,
+        writes: sb.writes,
+        write_count: sb.write_count,
+        children: sb.children,
+        stamps_from: 0,
+        guards_from: no_guard,
+      )
+  }
+}
+
+// ---------------------------------------------------------------------------
+// declaring
 
 // first declaration wins
 pub fn declare(
@@ -301,254 +512,14 @@ pub fn declare(
   kind: BindingKind,
   synthetic synthetic: Bool,
 ) -> ScopeBuilder {
-  let target_id = case kind {
-    VarBinding -> var_target(sb)
-    LetBinding | ConstBinding | ParamBinding | CaptureBinding | FnNameBinding ->
-      sb.current
+  let origin = case synthetic {
+    True -> Synthetic
+    False -> Written
   }
-  declare_in(sb, target_id, name, kind, synthetic:)
+  ScopeBuilder(..sb, here: bind(sb.here, name_id.of(name), kind, origin))
 }
 
-fn var_target(sb: ScopeBuilder) -> ScopeId {
-  use id, scope, acc <- fold_up(
-    sb,
-    from: sb.current,
-    stop_at_fn: True,
-    init: sb.current_fn,
-  )
-  case is_function_kind(scope.kind) || scope.is_var_boundary {
-    True -> list.Stop(id)
-    False -> list.Continue(acc)
-  }
-}
-
-pub fn declare_var(sb: ScopeBuilder, name: String) -> ScopeBuilder {
-  let sb = mark_hoisted_var(sb, sb.current, name)
-  declare(sb, name, VarBinding, synthetic: False)
-}
-
-fn fold_up(
-  sb: ScopeBuilder,
-  from at: ScopeId,
-  stop_at_fn stop_at_fn: Bool,
-  init acc: a,
-  step step: fn(ScopeId, RawScope, a) -> list.ContinueOrStop(a),
-) -> a {
-  let scope = scope_at(sb, at)
-  case step(at, scope, acc) {
-    list.Stop(acc) -> acc
-    list.Continue(acc) ->
-      case stop_at_fn && at == sb.current_fn, scope.parent {
-        False, Some(pid) -> fold_up(sb, pid, stop_at_fn, acc, step)
-        _, _ -> acc
-      }
-  }
-}
-
-fn mark_hoisted_var(
-  sb: ScopeBuilder,
-  at: ScopeId,
-  name: String,
-) -> ScopeBuilder {
-  use id, scope, sb <- fold_up(sb, from: at, stop_at_fn: True, init: sb)
-  let updated =
-    ScopeBuilder(
-      ..sb,
-      scopes: dict.insert(
-        sb.scopes,
-        id,
-        RawScope(..scope, hoisted_vars: set.insert(scope.hoisted_vars, name)),
-      ),
-    )
-  case is_function_kind(scope.kind) || scope.is_var_boundary {
-    True -> list.Stop(updated)
-    False -> list.Continue(updated)
-  }
-}
-
-pub fn ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
-  ScopeBuilder(
-    ..sb,
-    raw_refs: [NameRef(sb.current, name), ..sb.raw_refs],
-    ref_count: sb.ref_count + 1,
-  )
-}
-
-pub fn enter_region(sb: ScopeBuilder) -> ScopeBuilder {
-  let Regions(all:, current: outer) = sb.regions
-  let current = dict.size(all) + 1
-  let region = Region(outer:, opens: sb.next_id, closes: sb.next_id)
-  let all = dict.insert(all, current, region)
-  ScopeBuilder(..sb, regions: Regions(all:, current:))
-}
-
-pub fn leave_region(sb: ScopeBuilder) -> ScopeBuilder {
-  let Regions(all:, current:) = sb.regions
-  let assert Ok(region) = dict.get(all, current)
-    as "scope_builder.leave_region: no region is open"
-  let all = dict.insert(all, current, Region(..region, closes: sb.next_id))
-  ScopeBuilder(..sb, regions: Regions(all:, current: region.outer))
-}
-
-/// leaves a region that turned out to run once and in order
-pub fn drop_region(sb: ScopeBuilder) -> ScopeBuilder {
-  let Regions(all:, current:) = sb.regions
-  let assert Ok(region) = dict.get(all, current)
-    as "scope_builder.drop_region: no region is open"
-  ScopeBuilder(..sb, regions: Regions(all:, current: region.outer))
-}
-
-/// The order stamp of a write to a name that the scope `declared_in` declares.
-/// A region that the name comes from outside of is over only where it closes.
-/// One that the name is declared inside makes a new binding each time round.
-pub fn settled_stamp(
-  sb: ScopeBuilder,
-  write: AssignRef,
-  declared_in: ScopeId,
-) -> ScopeId {
-  settle(sb.regions.all, write.region, declared_in, write.order_stamp)
-}
-
-fn settle(
-  regions: Dict(Int, Region),
-  region: Int,
-  declared_in: ScopeId,
-  stamp: ScopeId,
-) -> ScopeId {
-  case dict.get(regions, region) {
-    Ok(Region(outer:, opens:, closes:)) if declared_in < opens ->
-      settle(regions, outer, declared_in, int.max(stamp, closes))
-    Ok(_) | Error(Nil) -> stamp
-  }
-}
-
-/// Moves the writes recorded between two earlier readings of this builder to
-/// where it is now. That suits code that runs after what is written behind it.
-pub fn delay_writes(
-  sb: ScopeBuilder,
-  from from: ScopeBuilder,
-  to to: ScopeBuilder,
-) -> ScopeBuilder {
-  use <- bool.guard(to.assign_count == from.assign_count, sb)
-  let #(later, rest) =
-    list.split(sb.assign_refs, sb.assign_count - to.assign_count)
-  let #(delayed, earlier) =
-    list.split(rest, to.assign_count - from.assign_count)
-  let delayed =
-    list.map(delayed, fn(write) { AssignRef(..write, order_stamp: sb.next_id) })
-  ScopeBuilder(..sb, assign_refs: list.flatten([later, delayed, earlier]))
-}
-
-/// whether anything in the whole program refers to a name
-pub fn mentions(sb: ScopeBuilder, name: String) -> Bool {
-  list.any(sb.raw_refs, fn(reference) { reference.name == name })
-}
-
-pub fn assign_ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
-  assign_ref_at(sb, name, sb.next_id)
-}
-
-/// a function declaration is written when its scope is entered
-pub fn hoisted_ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
-  assign_ref_at(sb, name, 0)
-}
-
-fn assign_ref_at(
-  sb: ScopeBuilder,
-  name: String,
-  order_stamp: ScopeId,
-) -> ScopeBuilder {
-  let #(try_assign_refs, try_assign_count) = case sb.try_scopes {
-    [try_scope, ..] -> #(
-      [TryAssignRef(scope: sb.current, name:, try_scope:), ..sb.try_assign_refs],
-      sb.try_assign_count + 1,
-    )
-    [] -> #(sb.try_assign_refs, sb.try_assign_count)
-  }
-  let assign_ref =
-    AssignRef(
-      scope: sb.current,
-      name:,
-      order_stamp:,
-      region: sb.regions.current,
-    )
-  ScopeBuilder(
-    ..sb,
-    assign_refs: [assign_ref, ..sb.assign_refs],
-    assign_count: sb.assign_count + 1,
-    try_assign_refs:,
-    try_assign_count:,
-  )
-}
-
-pub fn enter_try(sb: ScopeBuilder) -> ScopeBuilder {
-  ScopeBuilder(..sb, try_scopes: [sb.current, ..sb.try_scopes])
-}
-
-pub fn leave_try(sb: ScopeBuilder) -> ScopeBuilder {
-  ScopeBuilder(..sb, try_scopes: list.drop(sb.try_scopes, 1))
-}
-
-// a finally guards its catch clause too: count the writes made since before_catch
-pub fn reenter_try(
-  sb: ScopeBuilder,
-  try_scope: ScopeId,
-  before_catch: ScopeBuilder,
-) -> ScopeBuilder {
-  let in_catch =
-    list.take(sb.assign_refs, sb.assign_count - before_catch.assign_count)
-  let try_assign_refs =
-    list.fold(in_catch, sb.try_assign_refs, fn(refs, write) {
-      [TryAssignRef(scope: write.scope, name: write.name, try_scope:), ..refs]
-    })
-  ScopeBuilder(
-    ..sb,
-    try_scopes: [try_scope, ..sb.try_scopes],
-    try_assign_refs:,
-    try_assign_count: sb.try_assign_count + list.length(in_catch),
-  )
-}
-
-pub fn lexical_ref(sb: ScopeBuilder, ref: LexicalRef) -> ScopeBuilder {
-  let own_lexical_refs =
-    dict.upsert(sb.own_lexical_refs, sb.current_fn, fn(prev) {
-      let prev = option.unwrap(prev, lexical.no_lexical_refs)
-      case ref {
-        ThisRef -> lexical.LexicalRefs(..prev, this: True)
-        ActiveFuncRef -> lexical.LexicalRefs(..prev, active_func: True)
-        HomeObjectRef -> lexical.LexicalRefs(..prev, home_object: True)
-        NewTargetRef -> lexical.LexicalRefs(..prev, new_target: True)
-      }
-    })
-  ScopeBuilder(..sb, own_lexical_refs:)
-}
-
-pub fn mark_eval(sb: ScopeBuilder) -> ScopeBuilder {
-  update_current(ScopeBuilder(..sb, eval_marks: sb.eval_marks + 1), fn(s) {
-    RawScope(..s, contains_direct_eval: True)
-  })
-}
-
-pub fn set_children(
-  sb: ScopeBuilder,
-  parent_id: ScopeId,
-  ordered: List(ScopeId),
-) -> ScopeBuilder {
-  ScopeBuilder(
-    ..sb,
-    children_at: dict.insert(sb.children_at, parent_id, ordered),
-  )
-}
-
-pub fn enter(sb: ScopeBuilder, id: ScopeId) -> ScopeBuilder {
-  let scope = scope_at(sb, id)
-  ScopeBuilder(..sb, current: id, current_fn: scope.function_scope)
-}
-
-pub fn children_newest_first(sb: ScopeBuilder, id: ScopeId) -> List(ScopeId) {
-  dict.get(sb.children_at, id) |> result.unwrap([])
-}
-
+/// the same in the scope `scope_id`, which is here or the newest one inside it
 pub fn declare_in(
   sb: ScopeBuilder,
   scope_id: ScopeId,
@@ -556,281 +527,160 @@ pub fn declare_in(
   kind: BindingKind,
   synthetic synthetic: Bool,
 ) -> ScopeBuilder {
-  let scope = scope_at(sb, scope_id)
-  case dict.has_key(scope.bindings, name) {
-    True -> sb
-    False -> {
-      let decl_order = scope.next_decl_order
-      let updated =
-        RawScope(
-          ..scope,
-          bindings: dict.insert(
-            scope.bindings,
-            name,
-            RawBinding(kind:, synthetic:, decl_order:),
-          ),
-          next_decl_order: decl_order + 1,
-        )
-      ScopeBuilder(..sb, scopes: dict.insert(sb.scopes, scope_id, updated))
+  use <- bool.lazy_guard(sb.here.id == scope_id, fn() {
+    declare(sb, name, kind, synthetic:)
+  })
+  enter(sb, scope_id)
+  |> declare(name, kind, synthetic:)
+  |> enter(sb.here.id)
+}
+
+fn bind(
+  scope: RawScope,
+  name: NameId,
+  kind: BindingKind,
+  origin: Origin,
+) -> RawScope {
+  let bindings = scope.bindings
+  case dict.get(bindings, name) {
+    Error(Nil) -> {
+      let declaration = declaration(scope.id, dict.size(bindings))
+      let binding =
+        RawBinding(kind:, declaration:, origin:, declared_before_use: False)
+      RawScope(
+        ..scope,
+        bindings: dict.insert(bindings, name, binding),
+        declared: [name, ..scope.declared],
+      )
+    }
+    // a var that names the implicit arguments makes it the code's own
+    Ok(RawBinding(kind: VarBinding, origin: Synthetic, ..) as binding)
+      if origin == ByVar
+    -> {
+      let binding = RawBinding(..binding, origin: ByVar)
+      RawScope(..scope, bindings: dict.insert(bindings, name, binding))
+    }
+    Ok(_) -> scope
+  }
+}
+
+// §14.2.1 duplicate lexical declaration check; the implicit arguments
+// placeholder is exempt. Error when the name is taken
+pub fn declare_lexical(
+  sb: ScopeBuilder,
+  name: String,
+  kind: BindingKind,
+) -> Result(ScopeBuilder, Nil) {
+  let id = name_id.of(name)
+  let here = sb.here
+  case dict.get(here.bindings, id) {
+    Ok(RawBinding(kind: VarBinding, origin: Synthetic, ..))
+      if name == "arguments"
+    -> Ok(sb)
+    Ok(_) -> Error(Nil)
+    Error(Nil) -> {
+      let taken =
+        list.contains(here.vars, id) || boundary_param_conflict(sb, id)
+      use <- bool.guard(taken, Error(Nil))
+      Ok(ScopeBuilder(..sb, here: bind(here, id, kind, Written)))
     }
   }
 }
 
+// §15.2.1 / §14.15.1 body lexical names vs param or catch names
+fn boundary_param_conflict(sb: ScopeBuilder, name: NameId) -> Bool {
+  case sb.here.kind, sb.around {
+    Block, Some(ScopeBuilder(here: parent, ..)) -> {
+      use <- bool.guard(!sb.here.is_var_boundary && parent.kind != Catch, False)
+      case raw_binding_kind(parent, name) {
+        Some(ParamBinding) -> True
+        Some(_) | None -> False
+      }
+    }
+    _, _ -> False
+  }
+}
+
+/// Error when the name is taken by a let, a const, or a module's function
+pub fn declare_var(
+  sb: ScopeBuilder,
+  name: String,
+) -> Result(ScopeBuilder, Nil) {
+  let id = name_id.of(name)
+  use <- bool.guard(
+    var_conflicts_lexical(sb, id) || var_conflicts_module_fn(sb, id),
+    Error(Nil),
+  )
+  Ok(ScopeBuilder(..sb, here: take_var(sb.here, id)))
+}
+
+fn take_var(scope: RawScope, name: NameId) -> RawScope {
+  case is_function_kind(scope.kind) || scope.is_var_boundary {
+    True -> bind(scope, name, VarBinding, ByVar)
+    False -> RawScope(..scope, vars: [name, ..scope.vars])
+  }
+}
+
+fn take_vars(scope: RawScope, newest_first: List(NameId)) -> RawScope {
+  case newest_first {
+    [] -> scope
+    _ -> list.fold_right(newest_first, scope, take_var)
+  }
+}
+
+fn var_conflicts_lexical(sb: ScopeBuilder, name: NameId) -> Bool {
+  case dict.get(sb.here.bindings, name) {
+    Ok(RawBinding(kind: LetBinding, ..))
+    | Ok(RawBinding(kind: ConstBinding, ..)) -> True
+    // nfe self name excluded, a var of that name is legal
+    Ok(_) | Error(Nil) ->
+      case is_function_kind(sb.here.kind), sb.around {
+        False, Some(around) -> var_conflicts_lexical(around, name)
+        _, _ -> False
+      }
+  }
+}
+
+// §16.2.1.1 module top fn decls are lexical, so var conflicts
+fn var_conflicts_module_fn(sb: ScopeBuilder, name: NameId) -> Bool {
+  case sb.here.kind, sb.around {
+    Module, _ ->
+      case dict.get(sb.here.bindings, name) {
+        Ok(RawBinding(origin:, ..)) -> origin != ByVar
+        Error(Nil) -> False
+      }
+    kind, Some(around) ->
+      !is_function_kind(kind) && var_conflicts_module_fn(around, name)
+    _, None -> False
+  }
+}
+
+/// the binding of a var that the function at whose top `scope` is gets only
+/// once its whole body is known, the `index`th of those
+pub fn later_var(scope: RawScope, index: Int) -> RawBinding {
+  RawBinding(
+    kind: VarBinding,
+    declaration: declaration(scope.id, dict.size(scope.bindings) + index),
+    origin: ByVar,
+    declared_before_use: False,
+  )
+}
+
+/// puts a hidden name for each of the first `count` parameters ahead of
+/// everything the current scope declares
 pub fn insert_param_shims(sb: ScopeBuilder, count: Int) -> ScopeBuilder {
   use <- bool.guard(count <= 0, sb)
-  let fn_id = sb.current_fn
-  let scope = scope_at(sb, fn_id)
-  // stays param kind here, finalize_scope rekinds to let
-  let shifted =
-    dict.map_values(scope.bindings, fn(_name, rb) {
-      RawBinding(..rb, decl_order: rb.decl_order + count)
-    })
-  let with_shims = insert_param_shims_loop(shifted, 0, count)
-  let scope =
-    RawScope(
-      ..scope,
-      bindings: with_shims,
-      next_decl_order: scope.next_decl_order + count,
-      non_simple_shim_count: count,
-    )
-  ScopeBuilder(..sb, scopes: dict.insert(sb.scopes, fn_id, scope))
-}
-
-fn insert_param_shims_loop(
-  bindings: Dict(String, RawBinding),
-  i: Int,
-  count: Int,
-) -> Dict(String, RawBinding) {
-  case i >= count {
-    True -> bindings
-    False ->
-      insert_param_shims_loop(
-        dict.insert(
-          bindings,
-          param_shim(i),
-          RawBinding(kind: ParamBinding, synthetic: True, decl_order: i),
-        ),
-        i + 1,
-        count,
-      )
+  let here = sb.here
+  let #(here, shims) = {
+    use #(scope, shims), i <- int.range(from: 0, to: count, with: #(here, []))
+    let name = name_id.of(param_shim(i))
+    #(bind(scope, name, ParamBinding, Synthetic), [name, ..shims])
   }
-}
-
-pub fn discard(sb: ScopeBuilder, id: ScopeId) -> ScopeBuilder {
-  let scope = scope_at(sb, id)
-  let children_at = case scope.parent {
-    Some(pid) -> {
-      let siblings = children_newest_first(sb, pid)
-      dict.insert(sb.children_at, pid, list.filter(siblings, fn(c) { c != id }))
-    }
-    None -> sb.children_at
-  }
+  let declared = list.append(sb.here.declared, shims)
   ScopeBuilder(
     ..sb,
-    functions: dict.delete(sb.functions, id),
-    children_at: dict.delete(children_at, id),
-    own_lexical_refs: dict.delete(sb.own_lexical_refs, id),
+    here: RawScope(..here, declared:, non_simple_shim_count: count),
   )
-}
-
-fn block_prunable(scope: RawScope) -> Bool {
-  scope.kind == Block && dict.is_empty(scope.bindings) && !scope.is_var_boundary
-}
-
-// v8 finalize_block_scope: splice out a block with no bindings
-fn prune_empty_block(sb: ScopeBuilder, id: ScopeId) -> ScopeBuilder {
-  let scope = scope_at(sb, id)
-  case block_prunable(scope), scope.parent {
-    True, Some(parent_id) -> {
-      // keep the eval flag or eval() silently goes indirect
-      let sb = case scope.contains_direct_eval {
-        False -> sb
-        True -> {
-          let parent = scope_at(sb, parent_id)
-          ScopeBuilder(
-            ..sb,
-            scopes: dict.insert(
-              sb.scopes,
-              parent_id,
-              RawScope(..parent, contains_direct_eval: True),
-            ),
-          )
-        }
-      }
-      let own_children = children_newest_first(sb, id)
-      let spliced = case children_newest_first(sb, parent_id) {
-        [head, ..rest] if head == id -> list.append(own_children, rest)
-        parent_children ->
-          list.flat_map(parent_children, fn(c) {
-            case c == id {
-              True -> own_children
-              False -> [c]
-            }
-          })
-      }
-      // perf: tombstone stays in sb.scopes, never remap raw_refs (quadratic)
-      let scopes =
-        list.fold(own_children, sb.scopes, fn(acc, child_id) {
-          let child = scope_at(sb, child_id)
-          dict.insert(acc, child_id, RawScope(..child, parent: Some(parent_id)))
-        })
-      ScopeBuilder(
-        ..sb,
-        scopes:,
-        children_at: sb.children_at
-          |> dict.insert(parent_id, spliced)
-          |> dict.delete(id),
-      )
-    }
-    _, _ -> sb
-  }
-}
-
-pub fn set_source_tag(
-  sb: ScopeBuilder,
-  id: ScopeId,
-  tag: SourceTag,
-) -> ScopeBuilder {
-  let scope = scope_at(sb, id)
-  ScopeBuilder(
-    ..sb,
-    scopes: dict.insert(sb.scopes, id, RawScope(..scope, source_tag: tag)),
-  )
-}
-
-// children opened under parent_id after the before snapshot, newest first
-pub fn children_since(
-  sb: ScopeBuilder,
-  parent_id: ScopeId,
-  before: List(ScopeId),
-) -> List(ScopeId) {
-  let now = children_newest_first(sb, parent_id)
-  list.take(now, list.length(now) - list.length(before))
-}
-
-// moves the children a scope opened after `mid` ahead of the ones it opened
-// between `before` and `mid`, for a construct whose later part runs first.
-// `before` and `mid` are earlier readings of children_newest_first
-pub fn later_children_first(
-  sb: ScopeBuilder,
-  scope_id: ScopeId,
-  before before: List(ScopeId),
-  mid mid: List(ScopeId),
-) -> ScopeBuilder {
-  let opened_until = fn(children: List(ScopeId), reading: List(ScopeId)) {
-    case reading {
-      [] -> children
-      [newest, ..] -> list.take_while(children, fn(id) { id != newest })
-    }
-  }
-  let late = opened_until(children_newest_first(sb, scope_id), mid)
-  let early = opened_until(mid, before)
-  use <- bool.guard(late == [] || early == [], sb)
-  set_children_newest_first(sb, scope_id, list.flatten([early, late, before]))
-}
-
-fn set_children_newest_first(
-  sb: ScopeBuilder,
-  scope_id: ScopeId,
-  children: List(ScopeId),
-) -> ScopeBuilder {
-  ScopeBuilder(
-    ..sb,
-    children_at: dict.insert(sb.children_at, scope_id, children),
-  )
-}
-
-pub fn tag_children_since(
-  sb: ScopeBuilder,
-  parent_id: ScopeId,
-  before: List(ScopeId),
-  tag: SourceTag,
-) -> ScopeBuilder {
-  use sb, id <- list.fold(children_since(sb, parent_id, before), sb)
-  set_source_tag(sb, id, tag)
-}
-
-fn tag_of(sb: ScopeBuilder, id: ScopeId) -> SourceTag {
-  scope_at(sb, id).source_tag
-}
-
-pub fn reorder_block_children(
-  sb: ScopeBuilder,
-  scope_id: ScopeId,
-) -> ScopeBuilder {
-  reorder_body_children(sb, scope_id, [])
-}
-
-// scopes opened before the body keep their place ahead of it
-pub fn reorder_body_children(
-  sb: ScopeBuilder,
-  scope_id: ScopeId,
-  before: List(ScopeId),
-) -> ScopeBuilder {
-  use <- bool.guard(children_newest_first(sb, scope_id) == [], sb)
-  let body_src = children_since(sb, scope_id, before) |> list.reverse
-  let #(fn_decls, rest) =
-    list.partition(body_src, fn(id) { tag_of(sb, id) == FnDeclSource })
-  set_children(
-    sb,
-    scope_id,
-    list.flatten([list.reverse(before), fn_decls, rest]),
-  )
-}
-
-// order: case-body fn decls, case-test scopes, other case-body scopes
-pub fn reorder_switch_children(
-  sb: ScopeBuilder,
-  switch_id: ScopeId,
-) -> ScopeBuilder {
-  let rev = children_newest_first(sb, switch_id)
-  use <- bool.guard(rev == [], sb)
-  let src_order = list.reverse(rev)
-  let #(fn_decls, non_decl) =
-    list.partition(src_order, fn(id) { tag_of(sb, id) == FnDeclSource })
-  let #(tests, rest) =
-    list.partition(non_decl, fn(id) { tag_of(sb, id) == SwitchTestSource })
-  set_children(sb, switch_id, list.flatten([fn_decls, tests, rest]))
-}
-
-pub fn close_block(sb: ScopeBuilder, block_id: ScopeId) -> ScopeBuilder {
-  case block_prunable(scope_at(sb, block_id)) {
-    True -> prune_empty_block(sb, block_id)
-    False -> reorder_block_children(sb, block_id)
-  }
-}
-
-pub fn set_fn_end(sb: ScopeBuilder, fn_id: ScopeId, end: Int) -> ScopeBuilder {
-  let info = fn_info_at(sb, fn_id)
-  case info.source {
-    None -> sb
-    Some(source) ->
-      ScopeBuilder(
-        ..sb,
-        functions: dict.insert(
-          sb.functions,
-          fn_id,
-          RawFunctionInfo(..info, source: Some(scope.FnSource(..source, end:))),
-        ),
-      )
-  }
-}
-
-pub fn set_fn_waits(sb: ScopeBuilder, fn_id: ScopeId) -> ScopeBuilder {
-  let info = fn_info_at(sb, fn_id)
-  ScopeBuilder(
-    ..sb,
-    functions: dict.insert(
-      sb.functions,
-      fn_id,
-      RawFunctionInfo(..info, waits: True),
-    ),
-    any_waits: True,
-  )
-}
-
-pub fn mark_entered_midway(sb: ScopeBuilder) -> ScopeBuilder {
-  update_current(sb, fn(s) { RawScope(..s, entered_midway: True) })
 }
 
 // how far back declaration_done looks before it gives up
@@ -840,27 +690,414 @@ const furthest_look_back = 128
 /// parsed to its end. It notes which of its names nothing in the scope has
 /// mentioned yet, counting the statement's own initializers.
 pub fn declaration_done(sb: ScopeBuilder, names: List(String)) -> ScopeBuilder {
-  let scope = scope_at(sb, sb.current)
-  let since_opened = sb.ref_count - scope.opened_at_ref
+  let mentions_before =
+    option.map(sb.around, fn(around) { around.mentions }) |> option.unwrap(0)
   use <- bool.guard(
-    scope.entered_midway || since_opened > furthest_look_back,
+    sb.here.entered_midway || sb.mentions - mentions_before > furthest_look_back,
     sb,
   )
-  let recent = list.take(sb.raw_refs, since_opened)
-  let unmentioned = {
-    use name <- list.filter(names)
-    !list.any(recent, fn(ref) { ref.name == name })
+  let recent =
+    list.take(sb.reads, sb.read_count - first_read(sb))
+    |> mentioned_inside(
+      list.take(sb.children, sb.child_count - first_child(sb)),
+      _,
+    )
+  let bindings = {
+    use bindings, name <- list.fold(names, sb.here.bindings)
+    let id = name_id.of(name)
+    use <- bool.guard(list.contains(recent, id), bindings)
+    case dict.get(bindings, id) {
+      Ok(binding) ->
+        dict.insert(
+          bindings,
+          id,
+          RawBinding(..binding, declared_before_use: True),
+        )
+      Error(Nil) -> bindings
+    }
   }
-  use <- bool.guard(unmentioned == [], sb)
-  use s <- update_current(sb)
-  RawScope(
-    ..s,
-    declared_before_use: list.fold(
-      unmentioned,
-      s.declared_before_use,
-      set.insert,
-    ),
+  ScopeBuilder(..sb, here: RawScope(..sb.here, bindings:))
+}
+
+fn mentioned_inside(nodes: List(Node), names: List(NameId)) -> List(NameId) {
+  use names, node <- list.fold(nodes, names)
+  case node {
+    Left(free:, ..) -> list.append(free, names)
+    Node(reads:, read_count:, children:, ..) ->
+      list.append(list.take(reads, read_count), names)
+      |> mentioned_inside(children, _)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// reading and writing
+
+pub fn ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
+  ScopeBuilder(
+    ..sb,
+    reads: [name_id.of(name), ..sb.reads],
+    read_count: sb.read_count + 1,
+    mentions: sb.mentions + 1,
   )
+}
+
+pub fn assign_ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
+  write_at(sb, name, sb.unit.next_id)
+}
+
+/// a function declaration is written when its scope is entered
+pub fn hoisted_ref(sb: ScopeBuilder, name: String) -> ScopeBuilder {
+  write_at(sb, name, 0)
+}
+
+fn write_at(
+  sb: ScopeBuilder,
+  name: String,
+  order_stamp: ScopeId,
+) -> ScopeBuilder {
+  let guard = case sb.unit.try_scopes {
+    [try_scope, ..] -> try_scope
+    [] -> no_guard
+  }
+  let write =
+    Write(name: name_id.of(name), order_stamp:, region: sb.unit.region, guard:)
+  ScopeBuilder(
+    ..sb,
+    writes: [write, ..sb.writes],
+    write_count: sb.write_count + 1,
+  )
+}
+
+pub fn lexical_ref(sb: ScopeBuilder, ref: LexicalRef) -> ScopeBuilder {
+  let refs = sb.function.lexical_refs
+  use <- bool.guard(lexical.refs_get(refs, ref), sb)
+  let lexical_refs = case ref {
+    ThisRef -> lexical.LexicalRefs(..refs, this: True)
+    ActiveFuncRef -> lexical.LexicalRefs(..refs, active_func: True)
+    HomeObjectRef -> lexical.LexicalRefs(..refs, home_object: True)
+    NewTargetRef -> lexical.LexicalRefs(..refs, new_target: True)
+  }
+  ScopeBuilder(..sb, function: RawFunctionInfo(..sb.function, lexical_refs:))
+}
+
+pub fn mark_eval(sb: ScopeBuilder) -> ScopeBuilder {
+  ScopeBuilder(
+    ..sb,
+    here: RawScope(..sb.here, contains_direct_eval: True),
+    unit: Unit(..sb.unit, eval_marks: sb.unit.eval_marks + 1),
+  )
+}
+
+pub fn enter_region(sb: ScopeBuilder) -> ScopeBuilder {
+  let unit = sb.unit
+  let region = unit.region_count + 1
+  let opened =
+    Region(outer: unit.region, opens: unit.next_id, closes: unit.next_id)
+  let regions = dict.insert(unit.regions, region, opened)
+  ScopeBuilder(
+    ..sb,
+    unit: Unit(..unit, regions:, region_count: region, region:),
+  )
+}
+
+pub fn leave_region(sb: ScopeBuilder) -> ScopeBuilder {
+  let unit = sb.unit
+  let assert Ok(region) = dict.get(unit.regions, unit.region)
+    as "scope_builder.leave_region: no region is open"
+  let regions =
+    dict.insert(
+      unit.regions,
+      unit.region,
+      Region(..region, closes: unit.next_id),
+    )
+  ScopeBuilder(..sb, unit: Unit(..unit, regions:, region: region.outer))
+}
+
+/// leaves a region that turned out to run once and in order
+pub fn drop_region(sb: ScopeBuilder) -> ScopeBuilder {
+  let unit = sb.unit
+  let assert Ok(region) = dict.get(unit.regions, unit.region)
+    as "scope_builder.drop_region: no region is open"
+  ScopeBuilder(..sb, unit: Unit(..unit, region: region.outer))
+}
+
+/// The order stamp of a write to a name that the scope `declared_in` declares.
+/// A region that the name comes from outside of is over only where it closes.
+/// One that the name is declared inside makes a new binding each time round.
+pub fn settled_stamp(
+  regions: Dict(Int, Region),
+  region: Int,
+  declared_in: ScopeId,
+  stamp: ScopeId,
+) -> ScopeId {
+  case region {
+    0 -> stamp
+    _ ->
+      case dict.get(regions, region) {
+        Ok(Region(outer:, opens:, closes:)) if declared_in < opens ->
+          settled_stamp(regions, outer, declared_in, int.max(stamp, closes))
+        Ok(_) | Error(Nil) -> stamp
+      }
+  }
+}
+
+pub fn enter_try(sb: ScopeBuilder) -> ScopeBuilder {
+  with_try_scopes(sb, [sb.here.id, ..sb.unit.try_scopes])
+}
+
+pub fn leave_try(sb: ScopeBuilder) -> ScopeBuilder {
+  with_try_scopes(sb, list.drop(sb.unit.try_scopes, 1))
+}
+
+fn with_try_scopes(
+  sb: ScopeBuilder,
+  try_scopes: List(ScopeId),
+) -> ScopeBuilder {
+  ScopeBuilder(..sb, unit: Unit(..sb.unit, try_scopes:))
+}
+
+// a finally guards its catch clause too, so this goes for the writes made since
+// before_catch as well
+pub fn reenter_try(
+  sb: ScopeBuilder,
+  try_scope: ScopeId,
+  before_catch: ScopeBuilder,
+) -> ScopeBuilder {
+  let writes =
+    map_first(sb.writes, sb.write_count - before_catch.write_count, fn(write) {
+      Write(..write, guard: int.max(write.guard, try_scope))
+    })
+  let children =
+    map_first(sb.children, sb.child_count - before_catch.child_count, fn(node) {
+      case node {
+        Node(guards_from:, ..) ->
+          Node(..node, guards_from: int.max(guards_from, try_scope))
+        Left(guards_from:, ..) ->
+          Left(..node, guards_from: int.max(guards_from, try_scope))
+      }
+    })
+  ScopeBuilder(..sb, writes:, children:)
+  |> with_try_scopes([try_scope, ..sb.unit.try_scopes])
+}
+
+fn map_first(items: List(a), count: Int, with f: fn(a) -> a) -> List(a) {
+  case items {
+    [item, ..rest] if count > 0 -> [f(item), ..map_first(rest, count - 1, f)]
+    _ -> items
+  }
+}
+
+// ---------------------------------------------------------------------------
+// the order of the scopes inside a scope
+
+/// how many scopes `scope_id`, which is here, has inside it by now
+pub fn children_so_far(sb: ScopeBuilder, scope_id: ScopeId) -> Int {
+  let assert True = sb.here.id == scope_id
+    as "scope_builder.children_so_far: not the current scope"
+  sb.child_count
+}
+
+// children opened under parent_id since an earlier children_so_far, newest first
+pub fn children_since(
+  sb: ScopeBuilder,
+  parent_id: ScopeId,
+  before: Int,
+) -> List(ScopeId) {
+  let count = children_so_far(sb, parent_id) - before
+  list.take(sb.children, count) |> list.map(node_id)
+}
+
+/// Moves the children a scope opened after `mid` ahead of the ones it opened
+/// between `before` and `mid`, for a construct whose later part runs first.
+/// All three are readings at the same scope
+pub fn later_children_first(
+  sb: ScopeBuilder,
+  before before: ScopeBuilder,
+  mid mid: ScopeBuilder,
+) -> ScopeBuilder {
+  let late = sb.child_count - mid.child_count
+  let early = mid.child_count - before.child_count
+  use <- bool.guard(late == 0 || early == 0, sb)
+  let #(late, rest) = list.split(sb.children, late)
+  let #(early, rest) = list.split(rest, early)
+  ScopeBuilder(..sb, children: list.flatten([early, late, rest]))
+}
+
+/// Moves the writes made between two earlier readings of this builder, at the
+/// same scope, to where it is now. That suits code that runs after what is
+/// written behind it. Call it before later_children_first, which breaks the
+/// order that it counts on.
+pub fn delay_writes(
+  sb: ScopeBuilder,
+  from from: ScopeBuilder,
+  to to: ScopeBuilder,
+) -> ScopeBuilder {
+  let now = sb.unit.next_id
+  let writes =
+    map_between(
+      sb.writes,
+      sb.write_count - to.write_count,
+      to.write_count - from.write_count,
+      fn(write) { Write(..write, order_stamp: now) },
+    )
+  let children =
+    map_between(
+      sb.children,
+      sb.child_count - to.child_count,
+      to.child_count - from.child_count,
+      fn(node) {
+        case node {
+          Node(..) -> Node(..node, stamps_from: now)
+          Left(..) -> Left(..node, stamps_from: now)
+        }
+      },
+    )
+  ScopeBuilder(..sb, writes:, children:)
+}
+
+// maps `count` items from the `skip`th on
+fn map_between(
+  items: List(a),
+  skip: Int,
+  count: Int,
+  f: fn(a) -> a,
+) -> List(a) {
+  use <- bool.guard(count == 0, items)
+  let #(before, rest) = list.split(items, skip)
+  list.append(before, map_first(rest, count, f))
+}
+
+pub fn set_source_tag(
+  sb: ScopeBuilder,
+  id: ScopeId,
+  tag: SourceTag,
+) -> ScopeBuilder {
+  let assert True = sb.here.id == id
+    as "scope_builder.set_source_tag: not the current scope"
+  ScopeBuilder(..sb, here: RawScope(..sb.here, source_tag: tag))
+}
+
+pub fn tag_children_since(
+  sb: ScopeBuilder,
+  parent_id: ScopeId,
+  before: Int,
+  tag: SourceTag,
+) -> ScopeBuilder {
+  let count = children_so_far(sb, parent_id) - before
+  use <- bool.guard(count == 0, sb)
+  let children = {
+    use node <- map_first(sb.children, count)
+    case node {
+      Node(scope:, ..) ->
+        Node(..node, scope: RawScope(..scope, source_tag: tag))
+      Left(..) -> Left(..node, source_tag: tag)
+    }
+  }
+  ScopeBuilder(..sb, children:)
+}
+
+fn tag_of(node: Node) -> SourceTag {
+  case node {
+    Node(scope:, ..) -> scope.source_tag
+    Left(source_tag:, ..) -> source_tag
+  }
+}
+
+/// puts the children of the current scope in the order emit takes them, when
+/// no more will come
+pub fn reorder_block_children(
+  sb: ScopeBuilder,
+  scope_id: ScopeId,
+) -> ScopeBuilder {
+  reorder_body_children(sb, scope_id, first_child(sb))
+}
+
+// what child_count was when the current scope opened
+fn first_child(sb: ScopeBuilder) -> Int {
+  case is_function_kind(sb.here.kind), sb.around {
+    False, Some(around) -> around.child_count
+    _, _ -> 0
+  }
+}
+
+// and read_count
+fn first_read(sb: ScopeBuilder) -> Int {
+  case is_function_kind(sb.here.kind), sb.around {
+    False, Some(around) -> around.read_count
+    _, _ -> 0
+  }
+}
+
+// scopes opened before the body keep their place ahead of it
+pub fn reorder_body_children(
+  sb: ScopeBuilder,
+  scope_id: ScopeId,
+  before: Int,
+) -> ScopeBuilder {
+  use own <- reorder(sb, scope_id)
+  let #(body, heads) = list.split(own, sb.child_count - before)
+  let #(fn_decls, rest) =
+    list.partition(list.reverse(body), fn(n) { tag_of(n) == FnDeclSource })
+  list.flatten([list.reverse(heads), fn_decls, rest])
+}
+
+// order: case-body fn decls, case-test scopes, other case-body scopes
+pub fn reorder_switch_children(
+  sb: ScopeBuilder,
+  switch_id: ScopeId,
+) -> ScopeBuilder {
+  use own <- reorder(sb, switch_id)
+  let #(fn_decls, non_decl) =
+    list.partition(list.reverse(own), fn(n) { tag_of(n) == FnDeclSource })
+  let #(tests, rest) =
+    list.partition(non_decl, fn(n) { tag_of(n) == SwitchTestSource })
+  list.flatten([fn_decls, tests, rest])
+}
+
+/// gives the current scope the children `ordered` names, in that order. They
+/// are its own or class shells
+pub fn set_children(
+  sb: ScopeBuilder,
+  parent_id: ScopeId,
+  ordered: List(ScopeId),
+) -> ScopeBuilder {
+  let #(shells, others) =
+    list.partition(sb.unit.shells, fn(shell) {
+      list.contains(ordered, node_id(shell))
+    })
+  let sb = ScopeBuilder(..sb, unit: Unit(..sb.unit, shells: others))
+  use own <- reorder(sb, parent_id)
+  let by_id =
+    list.append(shells, own)
+    |> list.map(fn(node) { #(node_id(node), node) })
+    |> dict.from_list
+  use id <- list.map(ordered)
+  let assert Ok(node) = dict.get(by_id, id)
+    as "scope_builder.set_children: not a child of the current scope"
+  node
+}
+
+fn reorder(
+  sb: ScopeBuilder,
+  scope_id: ScopeId,
+  arrange: fn(List(Node)) -> List(Node),
+) -> ScopeBuilder {
+  let assert True = sb.here.id == scope_id
+    as "scope_builder.reorder: not the current scope"
+  let #(own, outer) = list.split(sb.children, sb.child_count - first_child(sb))
+  let arranged = arrange(own)
+  ScopeBuilder(
+    ..sb,
+    children: list.append(arranged, outer),
+    child_count: first_child(sb) + list.length(arranged),
+  )
+}
+
+// ---------------------------------------------------------------------------
+// the current scope and function
+
+pub fn mark_entered_midway(sb: ScopeBuilder) -> ScopeBuilder {
+  update_current(sb, fn(s) { RawScope(..s, entered_midway: True) })
 }
 
 // a use strict directive makes the current scope strict, and the scopes
@@ -873,243 +1110,150 @@ pub fn update_current(
   sb: ScopeBuilder,
   f: fn(RawScope) -> RawScope,
 ) -> ScopeBuilder {
-  let scope = scope_at(sb, sb.current)
-  ScopeBuilder(..sb, scopes: dict.insert(sb.scopes, sb.current, f(scope)))
+  ScopeBuilder(..sb, here: f(sb.here))
 }
 
 pub fn update_current_fn(
   sb: ScopeBuilder,
   f: fn(RawFunctionInfo) -> RawFunctionInfo,
 ) -> ScopeBuilder {
+  ScopeBuilder(..sb, function: f(sb.function))
+}
+
+pub fn annexb_candidate(sb: ScopeBuilder, name: String) -> ScopeBuilder {
+  use function <- update_current_fn(sb)
+  RawFunctionInfo(..function, annexb_candidates: [
+    #(sb.here.id, name_id.of(name)),
+    ..function.annexb_candidates
+  ])
+}
+
+pub fn set_fn_source(sb: ScopeBuilder, source: FnSource) -> ScopeBuilder {
+  use function <- update_current_fn(sb)
+  RawFunctionInfo(..function, source: Some(source))
+}
+
+/// notes where the text of the function that has just closed ends, and gives
+/// back where it is
+pub fn set_fn_end(
+  sb: ScopeBuilder,
+  end: Int,
+) -> #(ScopeBuilder, Option(FnSource)) {
+  case sb.children {
+    [
+      Node(function: Some(RawFunctionInfo(source: Some(source), ..) as fi), ..) as node,
+      ..rest
+    ] -> {
+      let source = Some(scope.FnSource(..source, end:))
+      let function = Some(RawFunctionInfo(..fi, source:))
+      #(ScopeBuilder(..sb, children: [Node(..node, function:), ..rest]), source)
+    }
+    _ -> #(sb, None)
+  }
+}
+
+/// Forgets what is inside the function that has just closed, whose parse began
+/// at the reading `before`, and leaves it for its first call. `free` and
+/// `writes` are what the code around it can see of it.
+pub fn leave_for_later(
+  sb: ScopeBuilder,
+  before before: ScopeBuilder,
+  free free: List(NameId),
+  writes writes: List(Write),
+  lexical_refs lexical_refs: LexicalRefs,
+) -> ScopeBuilder {
+  let assert [
+    Node(scope:, function: Some(function), children: inside, ..),
+    ..rest
+  ] = sb.children
+    as "scope_builder.leave_for_later: no function has just closed"
+  // a body block that takes the vars of a function with non-simple
+  // parameters is where its use strict directive lands
+  let is_strict =
+    scope.is_strict
+    || list.any(inside, fn(child) {
+      case child {
+        Node(scope:, ..) -> scope.is_var_boundary && scope.is_strict
+        Left(..) -> False
+      }
+    })
+  let function =
+    RawFunctionInfo(..function, annexb_candidates: [], lexical_refs:)
+  let left =
+    Left(
+      id: scope.id,
+      is_strict:,
+      source_tag: scope.source_tag,
+      function:,
+      free:,
+      writes:,
+      stamps_from: 0,
+      guards_from: no_guard,
+    )
   ScopeBuilder(
     ..sb,
-    functions: dict.insert(
-      sb.functions,
-      sb.current_fn,
-      f(fn_info_at(sb, sb.current_fn)),
+    mentions: before.mentions + list.length(free),
+    children: [left, ..rest],
+    unit: Unit(
+      ..sb.unit,
+      regions: before.unit.regions,
+      region_count: before.unit.region_count,
+      any_waits: True,
     ),
   )
 }
 
-pub fn annexb_candidate(sb: ScopeBuilder, name: String) -> ScopeBuilder {
-  update_current_fn(sb, fn(fi) {
-    RawFunctionInfo(..fi, annexb_candidates: [
-      #(sb.current, name),
-      ..fi.annexb_candidates
-    ])
-  })
-}
+// ---------------------------------------------------------------------------
+// questions the parser asks
 
-// nfe self name excluded, a var of that name is legal
-fn is_lexical_kind(kind: BindingKind) -> Bool {
-  case kind {
-    LetBinding | ConstBinding -> True
-    VarBinding | ParamBinding | CaptureBinding | FnNameBinding -> False
-  }
-}
-
-pub fn raw_binding_kind(scope: RawScope, name: String) -> Option(BindingKind) {
+pub fn raw_binding_kind(scope: RawScope, name: NameId) -> Option(BindingKind) {
   case dict.get(scope.bindings, name) {
     Ok(rb) -> Some(rb.kind)
     Error(Nil) -> None
   }
 }
 
-// §14.2.1 duplicate lexical declaration check
-pub fn lexical_conflict(sb: ScopeBuilder, name: String) -> Bool {
-  let scope = scope_at(sb, sb.current)
-  dict.has_key(scope.bindings, name)
-  || set.contains(scope.hoisted_vars, name)
-  || boundary_param_conflict(sb, scope, name)
-}
-
-// §15.2.1 / §14.15.1 body lexical names vs param or catch names
-fn boundary_param_conflict(
-  sb: ScopeBuilder,
-  scope: RawScope,
-  name: String,
-) -> Bool {
-  case scope.kind, scope.parent {
-    Block, Some(parent_id) -> {
-      let parent = scope_at(sb, parent_id)
-      use <- bool.guard(!scope.is_var_boundary && parent.kind != Catch, False)
-      case raw_binding_kind(parent, name) {
-        Some(ParamBinding) -> True
-        Some(_) | None -> False
-      }
-    }
-    _, _ -> False
-  }
-}
-
-// only the implicit arguments placeholder blocks a let arguments
-pub fn only_implicit_arguments(sb: ScopeBuilder, name: String) -> Bool {
-  use <- bool.guard(name != "arguments", False)
-  let scope = scope_at(sb, sb.current)
-  use <- bool.guard(set.contains(scope.hoisted_vars, name), False)
-  case dict.get(scope.bindings, name) {
-    Ok(RawBinding(kind: VarBinding, synthetic: True, ..)) -> True
-    Ok(_) | Error(Nil) -> False
-  }
-}
-
-pub fn current_has_kind(
-  sb: ScopeBuilder,
-  name: String,
-  kind: BindingKind,
-) -> Bool {
-  raw_binding_kind(scope_at(sb, sb.current), name) == Some(kind)
-}
-
-pub fn var_conflicts_lexical(sb: ScopeBuilder, name: String) -> Bool {
-  use _id, scope, _acc <- fold_up(
-    sb,
-    from: sb.current,
-    stop_at_fn: True,
-    init: False,
-  )
-  case raw_binding_kind(scope, name) |> option.map(is_lexical_kind) {
-    Some(True) -> list.Stop(True)
-    Some(False) | None -> list.Continue(False)
-  }
-}
-
-// §16.2.1.1 module top fn decls are lexical, so var conflicts
-pub fn var_conflicts_module_fn(sb: ScopeBuilder, name: String) -> Bool {
-  use <- bool.guard(sb.current_fn != root_scope_id, False)
-  let root = scope_at(sb, root_scope_id)
-  use <- bool.guard(root.kind != Module, False)
-  dict.has_key(root.bindings, name) && !set.contains(root.hoisted_vars, name)
-}
-
+/// whether the root declares the name, once the parse is over
 pub fn root_has(sb: ScopeBuilder, name: String) -> Bool {
-  dict.has_key(scope_at(sb, root_scope_id).bindings, name)
+  dict.has_key(sb.here.bindings, name_id.of(name))
 }
 
 pub fn nearest_catch_params(sb: ScopeBuilder) -> List(String) {
-  use _id, scope, _acc <- fold_up(
-    sb,
-    from: sb.current,
-    stop_at_fn: True,
-    init: [],
-  )
-  case scope.kind {
-    Catch ->
-      list.Stop({
-        use #(name, rb) <- list.filter_map(dict.to_list(scope.bindings))
-        case rb.kind {
-          ParamBinding -> Ok(name)
-          _ -> Error(Nil)
-        }
-      })
-    _ -> list.Continue([])
+  case sb.here.kind, sb.around {
+    Catch, _ -> {
+      use #(name, rb) <- list.filter_map(dict.to_list(sb.here.bindings))
+      case rb.kind {
+        ParamBinding -> Ok(name_id.text(name))
+        VarBinding
+        | LetBinding
+        | ConstBinding
+        | CaptureBinding
+        | FnNameBinding -> Error(Nil)
+      }
+    }
+    kind, Some(around) ->
+      case is_function_kind(kind) {
+        True -> []
+        False -> nearest_catch_params(around)
+      }
+    _, None -> []
   }
 }
 
 pub fn with_depth(sb: ScopeBuilder) -> Int {
-  use _id, scope, acc <- fold_up(
-    sb,
-    from: sb.current,
-    stop_at_fn: False,
-    init: 0,
-  )
-  list.Continue(case scope.kind {
-    With(_) -> acc + 1
-    _ -> acc
-  })
+  sb.here.with_depth
 }
 
-/// the reads, writes and guarded writes recorded since `before`, which is an
-/// earlier reading of this builder
-pub fn recorded_since(
-  sb: ScopeBuilder,
-  before: ScopeBuilder,
-) -> #(List(NameRef), List(AssignRef), List(TryAssignRef)) {
-  #(
-    list.take(sb.raw_refs, sb.ref_count - before.ref_count),
-    list.take(sb.assign_refs, sb.assign_count - before.assign_count),
-    list.take(sb.try_assign_refs, sb.try_assign_count - before.try_assign_count),
-  )
+/// whether anything in the whole program refers to a name
+pub fn mentions(sb: ScopeBuilder, name: String) -> Bool {
+  node_mentions(finished(sb), name_id.of(name))
 }
 
-/// Forgets everything inside the function `fn_id`, whose parse began at the
-/// reading `before` and has just ended. In its place it leaves only what the
-/// code around it can see. The function has no names of its own, reads each
-/// of `free` and uses `lexical_refs`. It writes each of `writes` (with its
-/// latest order stamp) and each of `try_writes` (under the try block given,
-/// or one of its own when None).
-pub fn forget_inside(
-  sb: ScopeBuilder,
-  fn_id: ScopeId,
-  before before: ScopeBuilder,
-  free free: List(String),
-  writes writes: List(#(String, Int)),
-  try_writes try_writes: List(#(String, Option(ScopeId))),
-  lexical_refs lexical_refs: LexicalRefs,
-) -> ScopeBuilder {
-  let own = scope_at(sb, fn_id)
-  // a body block that takes the vars of a function with non-simple
-  // parameters is where its use strict directive lands
-  let is_strict =
-    own.is_strict
-    || list.any(children_newest_first(sb, fn_id), fn(id) {
-      let child = scope_at(sb, id)
-      child.is_var_boundary && child.is_strict
-    })
-  let inside = inside_ids(fn_id + 1, sb.next_id, [])
-  let scopes =
-    list.fold(inside, sb.scopes, dict.delete)
-    |> dict.insert(
-      fn_id,
-      RawScope(
-        ..new_raw_scope(
-          fn_id,
-          own.parent,
-          fn_id,
-          own.kind,
-          is_strict:,
-          opened_at_ref: own.opened_at_ref,
-        ),
-        source_tag: own.source_tag,
-      ),
-    )
-  let info = fn_info_at(sb, fn_id)
-  ScopeBuilder(
-    ..sb,
-    scopes:,
-    functions: list.fold(inside, sb.functions, dict.delete)
-      |> dict.insert(fn_id, RawFunctionInfo(..info, annexb_candidates: [])),
-    children_at: list.fold(inside, sb.children_at, dict.delete)
-      |> dict.insert(fn_id, []),
-    raw_refs: list.fold(free, before.raw_refs, fn(refs, name) {
-      [NameRef(fn_id, name), ..refs]
-    }),
-    ref_count: before.ref_count + list.length(free),
-    assign_refs: list.fold(writes, before.assign_refs, fn(refs, write) {
-      [
-        AssignRef(scope: fn_id, name: write.0, order_stamp: write.1, region: 0),
-        ..refs
-      ]
-    }),
-    assign_count: before.assign_count + list.length(writes),
-    regions: before.regions,
-    try_assign_refs: list.fold(
-      try_writes,
-      before.try_assign_refs,
-      fn(refs, write) {
-        let try_scope = option.unwrap(write.1, fn_id)
-        [TryAssignRef(scope: fn_id, name: write.0, try_scope:), ..refs]
-      },
-    ),
-    try_assign_count: before.try_assign_count + list.length(try_writes),
-    own_lexical_refs: list.fold(inside, sb.own_lexical_refs, dict.delete)
-      |> dict.insert(fn_id, lexical_refs),
-  )
-}
-
-fn inside_ids(from: Int, until: Int, ids: List(Int)) -> List(Int) {
-  case from >= until {
-    True -> ids
-    False -> inside_ids(from + 1, until, [from, ..ids])
+fn node_mentions(node: Node, name: NameId) -> Bool {
+  case node {
+    Left(free:, ..) -> list.contains(free, name)
+    Node(reads:, read_count:, children:, ..) ->
+      list.contains(list.take(reads, read_count), name)
+      || list.any(children, node_mentions(_, name))
   }
 }

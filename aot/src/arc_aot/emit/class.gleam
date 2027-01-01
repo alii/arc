@@ -17,8 +17,7 @@ import gleam/result
 import gleam/set
 
 fn class_scope_binding(e: Emitter, name: String) -> Binding {
-  let assert Ok(b) =
-    dict.get(scope.get(e.scope_tree, e.cur_scope).bindings, name)
+  let assert Some(b) = scope.find(scope.get(e.scope_tree, e.cur_scope), name)
     as "emit/class: name missing from ClassBody-scope bindings"
   b
 }
@@ -321,8 +320,8 @@ pub fn emit(
   use e <- emit_static_init(e, parts, ctor)
   // the superclass and the computed keys can write to locals from outside
   let own =
-    dict.values(scope.get(e.scope_tree, e.cur_scope).bindings)
-    |> list.map(fn(binding) { binding.slot })
+    state.declared_names(e.scope_tree, e.cur_scope)
+    |> list.map(fn(entry) { { entry.1 }.slot })
   let outer = dict.drop(e.slot_vars, own)
   let slot_vars =
     dict.map_values(save.slot_vars, fn(slot, held) {

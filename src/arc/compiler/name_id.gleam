@@ -1,0 +1,23 @@
+//// Scope code looks a name up in many small maps, and comparing two texts is
+//// slow next to comparing two numbers. So it files names under ids, which for
+//// a short name is a number.
+
+/// stands for one name and no other
+pub type NameId
+
+@external(erlang, "arc_compiler_name_ffi", "of_text")
+pub fn of(name: String) -> NameId
+
+@external(erlang, "arc_compiler_name_ffi", "to_text")
+pub fn text(id: NameId) -> String
+
+/// in the order of the texts
+@external(erlang, "arc_compiler_name_ffi", "sorted")
+pub fn sorted(ids: List(NameId)) -> List(NameId)
+
+/// each once, in no useful order
+@external(erlang, "arc_compiler_name_ffi", "distinct")
+pub fn distinct(ids: List(NameId)) -> List(NameId)
+
+@external(erlang, "arc_compiler_name_ffi", "is_arguments")
+pub fn is_arguments(id: NameId) -> Bool
