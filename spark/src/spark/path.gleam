@@ -5,6 +5,7 @@ import gleam/string
 import spark/builtin.{type Builtin, Builtin}
 import spark/io.{type Io}
 import spark/js
+import spark/split
 
 const exports = [
   "_makeLong", "basename", "delimiter", "dirname", "extname", "format",
@@ -82,7 +83,7 @@ fn normalize_string(
     "\\" -> string.replace(path, "/", "\\")
     _ -> path
   }
-  string.split(path, separator)
+  split.at_each(path, separator)
   |> list.fold([], fn(kept, segment) {
     case segment, kept {
       "", _ | ".", _ -> kept

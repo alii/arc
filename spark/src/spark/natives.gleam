@@ -6,8 +6,8 @@ import arc/rt/types.{type Agent, type JsVal, JFloat, JInt, KNum, classify}
 import gleam/float
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/string
 import spark/io.{type Io, type Want, KindOf}
+import spark/split
 
 pub type Next(host) =
   fn(Want, Context(host)) -> #(Result(JsVal, JsVal), Context(host))
@@ -87,6 +87,6 @@ pub fn texts(ctx, args, at: Int, next) {
 
 /// the strings that each end in a zero byte here
 pub fn ended(joined: String) -> List(String) {
-  let pieces = string.split(joined, "\u{0}")
+  let pieces = split.at_each(joined, "\u{0}")
   list.take(pieces, list.length(pieces) - 1)
 }

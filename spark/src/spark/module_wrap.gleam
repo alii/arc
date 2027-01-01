@@ -19,10 +19,10 @@ import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/string
 import spark/builtin.{type Builtin, Builtin}
 import spark/js
 import spark/natives.{in_realm, text, texts, whole}
+import spark/split
 import spark/syntax.{AsFunctionBody, AsModule, AsScript}
 
 /// what node's loader of es modules stands on: single modules that arc
@@ -147,7 +147,7 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
             |> bit_array.slice(0, error.pos)
             |> result.try(bit_array.to_string)
             |> result.unwrap("")
-          let lines = string.split(before, "\n")
+          let lines = split.at_each(before, "\n")
           let column = list.last(lines) |> result.unwrap("")
           let #(place, ctx) =
             host.array(ctx, [

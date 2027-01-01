@@ -3,7 +3,7 @@
 -export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, memory/0, clock/0, now_ms/0]).
 -export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0]).
 -export([openssl_version/0, user/0, certificates/0]).
--export([kept_for/4, in_a_process_of_its_own/1, text/1]).
+-export([kept_for/4, in_a_process_of_its_own/1, text/1, code_name/1]).
 -export([worth_tidying/0, tidied/1]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
          homedir/0, tmpdir/0, little_endian/0, parallelism/0]).
@@ -128,9 +128,17 @@ platform() ->
         {_, Name} -> {error, atom_to_binary(Name, utf8)}
     end.
 
+%% ENOENT for enoent. string:uppercase loads a megabyte of unicode tables
+code_name(Reason) ->
+    list_to_binary([upper(C) || C <- atom_to_list(Reason)]).
+
+upper(C) when $a =< C, C =< $z -> C - 32;
+upper(C) -> C.
+
 arch() ->
     Triple = erlang:system_info(system_architecture),
-    case hd(string:split(Triple, "-")) of
+    %% string:split loads a megabyte of unicode tables
+    case lists:takewhile(fun(C) -> C =/= $- end, Triple) of
         "aarch64" -> <<"arm64">>;
         "arm64" -> <<"arm64">>;
         "x86_64" -> <<"x64">>;

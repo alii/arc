@@ -88,7 +88,7 @@ zone_from_localtime_link() ->
 
 zone_from_timezone_file() ->
     case prim_file:read_file("/etc/timezone") of
-        {ok, Bin} -> known_zone(string:trim(binary_to_list(Bin)));
+        {ok, Bin} -> known_zone(trimmed(trimmed(binary_to_list(Bin))));
         {error, _NoSuchFile} -> none
     end.
 
@@ -112,14 +112,23 @@ match_zone_contents(Root, Bin, [Id | Rest]) ->
         _Miss -> match_zone_contents(Root, Bin, Rest)
     end.
 
+%% without string:split and string:trim, which load a megabyte of unicode tables
 zone_from_path(Path) ->
-    case string:split(Path, "zoneinfo/", trailing) of
-        [_, Id] -> known_zone(Id);
-        _ -> none
+    Text = unicode:characters_to_binary(Path),
+    case binary:matches(Text, <<"zoneinfo/">>) of
+        [] -> none;
+        Found ->
+            {At, Size} = lists:last(Found),
+            <<_:(At + Size)/binary, Id/binary>> = Text,
+            known_zone(unicode:characters_to_list(Id))
     end.
 
+%% the other way round, without the space it starts with
+trimmed(Text) ->
+    lists:reverse(lists:dropwhile(fun(C) -> C =< $\s end, Text)).
+
 zone_from_tz_env(Raw) ->
-    Tz = string:trim(Raw, leading, ":"),
+    Tz = lists:dropwhile(fun(C) -> C =:= $: end, Raw),
     case known_zone(Tz) of
         none -> zone_from_path_or_posix(Tz);
         Zone -> Zone
