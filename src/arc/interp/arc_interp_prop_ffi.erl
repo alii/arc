@@ -431,13 +431,25 @@ put_field(St, {?HANDLE_TAG, Id}, K, V, Create)
             end;
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             case named_plain(element(?SOBJECT_KIND, Cell), K) of
-                false -> miss;
+                false -> put_length(St, Cells, Id, Cell, K, V);
                 true ->
                     put_prop(St, Cells, Id, Cell, K, ?KEY_ID(K), ?KEY_TEXT(K), V, Create)
             end;
         _ -> miss
     end;
 put_field(_, _, _, _, _) -> miss.
+
+%% §10.4.2.4 for an array with nothing to it but elements
+put_length(St, Cells, Id, {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Was}, Proto, Props, Sym, Elems, true},
+           ?LENGTH_KEY_BY_ID, Len)
+  when Props =:= #{}, is_integer(Len), 0 =< Len, Len =< ?MAX_ARRAY_INDEX + 1 ->
+    Elems1 = case Len < Was of
+        true -> 'arc@rt@elements':truncate(Elems, Len);
+        false -> Elems
+    end,
+    Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Sym, Elems1, true},
+    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells));
+put_length(_, _, _, _, _, _) -> miss.
 
 %% Slot and Text come from K, passed apart because an index key holds neither
 put_prop(St, Cells, Id, Cell, K, Slot, Text, V, Create) ->

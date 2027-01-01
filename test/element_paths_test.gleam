@@ -47,3 +47,29 @@ pub fn odd_numbers_as_keys_test() {
     )
     == "'0,1,-1,1.5,4294967295,1e+21,NaN:0!,2,-1!,1.5!,4294967295!,1e+21!,NaN!|0,-1,1.5,4294967295,1e+21,NaN:0!,-1!,1.5!,4294967295!,1e+21!,NaN!|0,a,-1,1.5,4294967295,1e+21,NaN:0!,1,-1!,1.5!,4294967295!,1e+21!,NaN!|0,-1,1.5,4294967295,1e+21,NaN:0!,-1!,1.5!,4294967295!,1e+21!,NaN!|0,length0,length|TypeError'"
 }
+
+pub fn writing_a_length_test() {
+  assert run(
+      "
+  const seen = [], t = f => { try { f() } catch (e) { seen.push(e.name) } };
+  const long = []; for (let i = 0; i < 300; i++) long[i] = i;
+  const queue = [1, 2, 3, 4]; queue.shift();
+  const sparse = []; sparse[5000000] = 1;
+  for (const a of [[1, 2, 3], [1, , 3], long, queue, sparse, class extends Array {}.of(1, 2, 3)]) {
+    a.length = 2; seen.push(a.join() + a.length);
+    a.length = 4; seen.push(a.join() + a.length + (3 in a));
+    a[1] = 9; a.length = 0; seen.push(a.join() + a.length);
+    a.push(5); seen.push(a.join() + a.length);
+  }
+  const fixed = Object.defineProperty([1, 2], 'length', { writable: false });
+  fixed.length = 0; t(() => { 'use strict'; fixed.length = 0 });
+  const stuck = Object.defineProperty([1, 2, 3], 1, { configurable: false });
+  stuck.length = 0; t(() => { 'use strict'; stuck.length = 1 });
+  seen.push(fixed.length, stuck.length, Object.freeze([1]).length = 0);
+  for (const n of [-1, 1.5, 4294967296, NaN, {}]) t(() => { [].length = n });
+  const odd = [1, 2, 3]; odd.length = '1'; odd.length = { valueOf: () => 2 }; seen.push(odd.length);
+  seen.join('|')
+  ",
+    )
+    == "'1,22|1,2,,4false|0|51|1,2|1,,,4false|0|51|0,12|0,1,,4false|0|51|2,32|2,3,,4false|0|51|,2|,,,4false|0|51|1,22|1,2,,4false|0|51|TypeError|TypeError|2|2|0|RangeError|RangeError|RangeError|RangeError|RangeError|2'"
+}
