@@ -71,6 +71,9 @@ Name(Recv, St, ?ENV, More, Id, K) ->
                     Found;
                 {?SARRAY_TAG, _, Proto} ->
                     Walk(Recv, St, ?ENV1, More, Id, K, Cells, Proto, ?MAX_PROTO_HOPS);
+                {?SARGUMENTS_TAG, Items, _, _} when Id =:= ?KEY_ID(?LENGTH_KEY) ->
+                    V = ?ITEM_COUNT(Items),
+                    Found;
                 #s_closure{template = Template, unit = Unit}
                   when ?CLOSURE_KEY_IS_PLAIN(Template, K) ->
                     Walk(Recv, St, ?ENV1, More, Id, K, Cells, ?CLOSURE_PROTO(Template, Unit),
@@ -925,6 +928,9 @@ elem(Key, St, ?ENV, N, Pc, Recv) ->
                     I = Off + Key,
                     ?READ_SLOT(I, Els, ?GO1(N, V, St),
                                elem_general(Key, St, ?ENV1, N, Pc, Recv));
+                {?SARGUMENTS_TAG, Els, _, _} ->
+                    ?READ_SLOT(Key, Els, ?GO1(N, V, St),
+                               elem_general(Key, St, ?ENV1, N, Pc, Recv));
                 {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = View, _, _, _, _} ->
                     typed_elem(Key, St, ?ENV1, N, Pc, Recv, View);
                 _ -> elem_general(Key, St, ?ENV1, N, Pc, Recv)
@@ -940,8 +946,20 @@ next_value(Record, St, ?ENV, More, Done, Pc) ->
           when is_integer(I), 0 =< I, I =< ?MAX_ARRAY_INDEX ->
             ?READ_SLOT(I, Els, ?GO1(More, V, [setelement(3, Record, I + 1) | St]),
                        ?CORE:iterator_next(Record, St, ?ENV1, More, Done, Pc));
-        _ -> ?CORE:iterator_next(Record, St, ?ENV1, More, Done, Pc)
+        _ -> next_argument(Record, St, ?ENV1, More, Done, Pc)
     end).
+
+%% in a function of its own, so that a loop over an array has one tag to check
+next_argument(Record, St, ?ENV, More, Done, Pc) ->
+    case Near of
+        {?SARGUMENTS_TAG, Els, _, _}
+          when is_integer(element(3, Record)), 0 =< element(3, Record),
+               element(3, Record) =< ?MAX_ARRAY_INDEX ->
+            I = element(3, Record),
+            ?READ_SLOT(I, Els, ?GO(More, V, [setelement(3, Record, I + 1) | St]),
+                       ?CORE:iterator_next(Record, St, ?ENV, More, Done, Pc));
+        _ -> ?CORE:iterator_next(Record, St, ?ENV, More, Done, Pc)
+    end.
 
 typed_elem(Key, St, ?ENV, N, Pc, Recv, {_, {?HANDLE_TAG, Buf}, Kind, Offset, Length}) ->
     ?LOOK(Buf),
@@ -1002,6 +1020,13 @@ put_elem(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
                             set_cell(V, St, ?ENV1, N, H,
                                      {?SOBJECT_TAG, Kind, Proto, Props,
                                       {?ELEMS_SHIFTED, Off, Els1}, true})
+                    end;
+                {?SARGUMENTS_TAG, Items, Callee, Shared} ->
+                    case arc_tree_array_ffi:overwrite(Key, V, Items) of
+                        hole -> put_elem_general(V, St, ?ENV1, N, Pc, Out, Key, Recv);
+                        Items1 ->
+                            set_cell(V, St, ?ENV1, N, H,
+                                     {?SARGUMENTS_TAG, Items1, Callee, Shared})
                     end;
                 {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = View, _, _, _, _} ->
                     put_typed_elem(V, St, ?ENV1, N, Pc, Out, Key, Recv, View);

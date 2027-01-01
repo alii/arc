@@ -1719,6 +1719,9 @@ pub type Cell {
     home_object: Option(Handle),
     unit: Unit,
   )
+  // an arguments object nothing but its elements has changed in since it was
+  // made. callee is undefined when it is not to be told (§10.4.4.6)
+  SArguments(items: TreeArray(JsVal), callee: JsVal, shared: RealmShared)
 }
 
 // extensible ordinary-shaped cell with no symbol props or elements
@@ -2045,6 +2048,9 @@ pub type RealmShared {
     function_proto: Option(Handle),
     async_proto: Option(Handle),
     constructor_birth: FnBirth,
+    // %Array.prototype.values% and %ThrowTypeError%, for arguments objects
+    array_values: JsVal,
+    throw_type_error: JsVal,
   )
 }
 
@@ -2112,6 +2118,8 @@ pub fn unset_realm() -> Realm {
       function_proto: option.None,
       async_proto: option.None,
       constructor_birth: BirthPending(option.None),
+      array_values: mk_undefined(),
+      throw_type_error: mk_undefined(),
     ),
     regexp_string_iter_proto: h,
   )

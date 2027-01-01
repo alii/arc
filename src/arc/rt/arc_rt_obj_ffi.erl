@@ -87,6 +87,8 @@ read_named(St, Cells, Recv, Cell, K, _)
         false -> general_get(St, Recv, K)
     end;
 read_named(St, _, _, {?SARRAY_TAG, Items, _}, ?LENGTH_KEY_BY_ID, _) -> {?ITEM_COUNT(Items), St};
+read_named(St, _, _, {?SARGUMENTS_TAG, Items, _, _}, ?LENGTH_KEY_BY_ID, _) ->
+    {?ITEM_COUNT(Items), St};
 read_named(St, Cells, Recv, {?SARRAY_TAG, _, Proto}, K, _) ->
     read_proto(St, Cells, ?STORED(?STORE_SHAPES, St), Proto, Recv, K);
 read_named(St, _, Recv, _, K, _) -> general_get(St, Recv, K).
@@ -427,7 +429,8 @@ proto_has(St, {?HANDLE_TAG, VId}, PId, Fuel) when Fuel > 0 ->
         Cell when element(1, Cell) =:= ?SOBJECT_TAG;
                   ?IS_SHAPED(Cell);
                   element(1, Cell) =:= ?SARRAY_TAG;
-                  element(1, Cell) =:= ?SCLOSURE_TAG ->
+                  element(1, Cell) =:= ?SCLOSURE_TAG;
+                  element(1, Cell) =:= ?SARGUMENTS_TAG ->
             case ?PROTO_OF(Cell) of
                 ?NONE -> 0;
                 {?SOME, {?HANDLE_TAG, PId}} -> 1;
@@ -553,6 +556,7 @@ named_read(Cells, Shapes, Cell, K) when element(1, Cell) =:= ?SOBJECT_TAG ->
         false -> miss
     end;
 named_read(_, _, {?SARRAY_TAG, Items, _}, ?LENGTH_KEY_BY_ID) -> ?ITEM_COUNT(Items);
+named_read(_, _, {?SARGUMENTS_TAG, Items, _, _}, ?LENGTH_KEY_BY_ID) -> ?ITEM_COUNT(Items);
 named_read(Cells, Shapes, {?SARRAY_TAG, _, Proto}, K) ->
     proto_read(Cells, Shapes, Proto, K, ?MAX_PROTO_HOPS);
 named_read(_, _, _, _) -> miss.

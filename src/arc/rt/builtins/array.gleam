@@ -65,11 +65,12 @@ pub fn within_budget(st: Agent, length: Int, k: fn() -> a) -> a {
 
 const cannot_convert = "Cannot convert undefined or null to object"
 
+// and %Array.prototype.values%
 pub fn init(
   st: Agent,
   object_proto: Handle,
   fn_proto: Handle,
-) -> #(BuiltinPair, Agent) {
+) -> #(#(BuiltinPair, JsVal), Agent) {
   let #(proto_methods, st) =
     common.alloc_methods(st, fn_proto, [
       #("join", ArrayN(ArrayPrototypeJoin), 1),
@@ -181,7 +182,7 @@ pub fn init(
       ),
     )
   let st = common.add_species_accessor(st, fn_proto, bt.constructor)
-  #(bt, st)
+  #(#(bt, values_fn), st)
 }
 
 pub fn dispatch(

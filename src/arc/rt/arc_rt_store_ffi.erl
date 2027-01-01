@@ -30,7 +30,29 @@ opened({?SARRAY_TAG, {}, Proto}) ->
 opened({?SARRAY_TAG, Items, Proto}) ->
     {?SOBJECT_TAG, {?ARRAYOBJ_TAG, ?ITEM_COUNT(Items)}, Proto, #{}, {?ELEMS_DENSE, Items}, true};
 opened(Cell) when element(1, Cell) =:= ?SCLOSURE_TAG -> opened_closure(Cell);
+opened({?SARGUMENTS_TAG, Items, Callee, Shared}) ->
+    opened_arguments(Items, Callee, Shared);
 opened(Cell) -> Cell.
+
+%% §10.4.4.6 and §10.4.4.7. Its properties are its first, so they have the lowest
+%% seqs
+opened_arguments(Items, Callee, Shared) ->
+    Length = ?ITEM_COUNT(Items),
+    {Mapped, CalleeEntry} =
+        case Callee of
+            undefined ->
+                Thrower = {?SOME, element(?REALMSHARED_THROW_TYPE_ERROR, Shared)},
+                {?NONE, {?KEY_TEXT(?CALLEE_KEY),
+                         {?ACCESSORPROPERTY_TAG, Thrower, Thrower, false, false, 1}}};
+            _ -> {{?SOME, []}, ?HIDDEN_ENTRY(?CALLEE_KEY, Callee, 1)}
+        end,
+    {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, Length, Mapped},
+     element(?REALMSHARED_OBJECT_PROTO, Shared),
+     #{?KEY_ID(?LENGTH_KEY) => ?HIDDEN_ENTRY(?LENGTH_KEY, Length, 0),
+       ?KEY_ID(?CALLEE_KEY) => CalleeEntry,
+       ?KEY_ID(?SYMBOL_ITERATOR) =>
+           ?HIDDEN_ENTRY(?SYMBOL_ITERATOR, element(?REALMSHARED_ARRAY_VALUES, Shared), 2)},
+     {?ELEMS_DENSE, Items}, true}.
 
 opened_closure({_, Template, Env, Home, Unit}) ->
     {?SOBJECT_TAG,
@@ -86,6 +108,9 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
         {?SOBJECT_TAG, Kind, _, _, _, _} when element(1, Kind) =:= ?BYTECODEFN_TAG ->
             made(St, compact_closure(Cell));
         {?SARRAY_TAG, {?VEC_TAG, Len, _, _, _, _}, _} when Len > 64 ->
+            {Made, St1} = made(St, Cell),
+            {Made, weighed(St1, Len)};
+        {?SARGUMENTS_TAG, {?VEC_TAG, Len, _, _, _, _}, _, _} when Len > 64 ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, Len)};
         _ -> made(St, Cell)

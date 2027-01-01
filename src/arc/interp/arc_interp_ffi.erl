@@ -45,6 +45,7 @@ type_of(St, {?HANDLE_TAG, Id}) ->
             end;
         {?SCLOSURE_TAG, _, _, _, _} -> <<"function">>;
         {?SARRAY_TAG, _, _} -> <<"object">>;
+        {?SARGUMENTS_TAG, _, _, _} -> <<"object">>;
         Cell when ?IS_SHAPED(Cell) -> <<"object">>;
         _ -> miss
     end;
@@ -70,18 +71,10 @@ opened_cell_of(St, V) ->
 list_from_array_like(St, {?HANDLE_TAG, Id}) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, _} -> hole_free(arc_tree_array_ffi:to_list(Items));
+        {?SARGUMENTS_TAG, Items, _, _} -> arc_tree_array_ffi:to_list(Items);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, {?ELEMS_DENSE, A}, _}
           when map_size(Props) =:= 0 ->
             dense_list(A, Len);
-        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, Mapped}, _, Props,
-         {?ELEMS_DENSE, A}, _}
-          when map_size(Props) =:= 2, (Mapped =:= ?NONE orelse Mapped =:= {?SOME, []}) ->
-            case Props of
-                #{?KEY_ID(?LENGTH_KEY) := {_, Len, _}, ?KEY_ID(?CALLEE_KEY) := _}
-                  when is_integer(Len) ->
-                    dense_list(A, Len);
-                _ -> miss
-            end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, _, Props, _, _}
           when map_size(Props) =:= 0 ->
             [];
@@ -171,7 +164,8 @@ chain_reaches(Cells, VId, PId, Fuel) ->
         Cell when element(1, Cell) =:= ?SOBJECT_TAG;
                   ?IS_SHAPED(Cell);
                   element(1, Cell) =:= ?SARRAY_TAG;
-                  element(1, Cell) =:= ?SCLOSURE_TAG ->
+                  element(1, Cell) =:= ?SCLOSURE_TAG;
+                  element(1, Cell) =:= ?SARGUMENTS_TAG ->
             case element(1, Cell) =:= ?SOBJECT_TAG
                  andalso kind_tag(element(?SOBJECT_KIND, Cell)) =:= ?PROXYOBJ_TAG of
                 true -> miss;

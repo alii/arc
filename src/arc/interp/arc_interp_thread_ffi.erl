@@ -994,6 +994,9 @@ compared(V) -> V.
 -define(IS_NAMED(K), element(1, K) =:= ?KEY_NAMED).
 
 -define(OBJECT(Cell, Stack), ?PROPS:new_cell(T, Stack, ?ENV, N, Cell)).
+-define(ARGUMENTS(Callee),
+        ?OBJECT({?SARGUMENTS_TAG, arc_tree_array_ffi:from_list(F#frame.call_args), Callee,
+                 (F#frame.unit)#unit.shared}, St)).
 -define(OBJECT_PROTO, ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, A#agent.realm)).
 -define(ARRAY(Items, Stack),
         ?PROPS:new_cell(T, Stack, ?ENV, N,
@@ -1155,13 +1158,25 @@ op({create_rest_array, From}, Pc, S, X) ->
         {Array, A1} = 'arc@rt@obj':new_array(A, dropped(From, F#frame.call_args)),
         ?GO(N, Array, St, A1)
     end);
-op({create_arguments, Simple}, Pc, S, X) ->
+op({create_arguments, Simple}, Pc, S, #cx{template = Template} = X) ->
     N = ?ON(c),
-    ?PUSHING(S, begin
-        State = #state{agent = A, pc = Pc, stack = St, locals = L, frame = F},
-        {Arguments, A1} = 'arc@interp@call':arguments_object(State, Simple),
-        ?GO(N, Arguments, St, A1)
-    end);
+    #func_template{is_strict = Strict, lexical = Lexical} = Template,
+    case Simple andalso not Strict andalso 'arc@bytecode@lexical':slot_of(Lexical, active_func_ref) of
+        {some, I} ->
+            At = I + 1,
+            ?PUSHING(S, begin
+                Callee = case element(At, L) of
+                    {?HANDLE_TAG, Id} = Fn ->
+                        case arena_get(Id, ?CELLS(A)) of
+                            {?SBOX_TAG, Boxed} -> Boxed;
+                            _ -> Fn
+                        end;
+                    Fn -> Fn
+                end,
+                ?ARGUMENTS(Callee)
+            end);
+        _ -> ?PUSHING(S, ?ARGUMENTS(undefined))
+    end;
 op({make_closure, Ix}, Pc, S, #cx{template = Parent} = X) ->
     #func_template{id = Id, name = Name, env_descriptors = Slots, nested_captures = Nested} = Child =
         element(Ix + 1, Parent#func_template.functions),

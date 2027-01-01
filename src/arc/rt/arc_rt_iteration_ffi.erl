@@ -39,6 +39,10 @@
 start(St, {?HANDLE_TAG, Id} = V) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, _, Proto} -> record(by_itself(St, ?ARRAY, Proto), V, ?VIEW_VALUES);
+        %% its iterator is the one an array has, until somebody changes the array's
+        {?SARGUMENTS_TAG, _, _, Shared} ->
+            Proto = element(?REALMSHARED_ARRAY_PROTO, Shared),
+            record(by_itself(St, ?ARRAY, Proto), V, ?VIEW_VALUES);
         {?SOBJECT_TAG, {Tag, _}, Proto, Props, _, _} when ?ITERATES_AS_CLASS(Props) ->
             case Tag of
                 ?ARRAYOBJ_TAG -> record(by_itself(St, ?ARRAY, Proto), V, ?VIEW_VALUES);
@@ -109,6 +113,11 @@ values(St, {?HANDLE_TAG, Id}) ->
             case known(St, ?ARRAY, Proto) of
                 miss -> observable;
                 St1 -> plain(without_holes(Items), St1)
+            end;
+        {?SARGUMENTS_TAG, Items, _, Shared} ->
+            case known(St, ?ARRAY, element(?REALMSHARED_ARRAY_PROTO, Shared)) of
+                miss -> observable;
+                St1 -> {plain, arc_tree_array_ffi:to_list(Items), St1}
             end;
         {?SOBJECT_TAG, Kind, Proto, Props, Els, _} = Cell ->
             case Kind of

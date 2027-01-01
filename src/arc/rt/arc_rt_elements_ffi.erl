@@ -27,6 +27,7 @@ own_element(St, {?HANDLE_TAG, Id}, Idx)
                 _ -> own_read({?ELEMS_DENSE, Items}, Idx)
             end;
         {?SARRAY_TAG, Items, _} -> own_read({?ELEMS_DENSE, Items}, Idx);
+        {?SARGUMENTS_TAG, Items, _, _} -> own_read({?ELEMS_DENSE, Items}, Idx);
         {?SOBJECT_TAG, Kind, _, Props, Els, _}
           when element(1, Kind) =:= ?ARRAYOBJ_TAG;
                element(1, Kind) =:= ?ARGUMENTSOBJ_TAG ->
@@ -230,12 +231,9 @@ run_at(_, _) -> none.
 arg_list(St, {?HANDLE_TAG, Id}) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, _} -> hole_free(arc_tree_array_ffi:to_list(Items));
+        {?SARGUMENTS_TAG, Items, _, _} -> {dense_args, arc_tree_array_ffi:to_list(Items)};
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, _}
           when map_size(Props) =:= 0 ->
-            dense_prefix(Els, Len);
-        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, _,
-         #{?KEY_ID(?LENGTH_KEY) := {_, Len, _}, ?KEY_ID(?CALLEE_KEY) := _} = Props, Els, _}
-          when map_size(Props) =:= 2, is_integer(Len) ->
             dense_prefix(Els, Len);
         _ -> miss
     end;

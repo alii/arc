@@ -488,13 +488,18 @@ pub fn array_iter_next_general(
   rec: JsVal,
 ) -> #(#(Bool, JsVal, JsVal), Agent) {
   let #(target, index, next_fn, view) = array_iter_parts(rec)
-  let len = case classify(target) {
+  let #(len, st) = case classify(target) {
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
-        SObject(kind: types.ArrayObj(length:), ..) -> length
-        _ -> 0
+        SObject(kind: types.ArrayObj(length:), ..) -> #(length, st)
+        // a property like any other once something has written to it
+        SObject(kind: types.ArgumentsObj(..), ..) -> {
+          let #(length, st) = rt_obj.get_prop(st, target, names.length)
+          rt_val.to_length(st, length)
+        }
+        _ -> #(0, st)
       }
-    _ -> 0
+    _ -> #(0, st)
   }
   case index >= len {
     True -> #(#(True, mk_undefined(), mk_undefined()), st)

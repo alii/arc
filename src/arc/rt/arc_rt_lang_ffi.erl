@@ -94,6 +94,11 @@ iter_step_with(?TOKEN_ARRAY_ITER_NEXT,
                {?ARRAYITERATOR_TAG = Tag, {?HANDLE_TAG, T} = Target, Index, Kind},
                St, Cells, IterId, IterCell) ->
     case arc_rt_arena_ffi:get(T, Cells) of
+        {?SARGUMENTS_TAG, Items, _, _} when Kind =:= ?ARRAYITER_VALUES ->
+            case Index < ?ITEM_COUNT(Items) of
+                true -> ?ADVANCE(Index + 1, false, arc_tree_array_ffi:get_or_hole(Index, Items));
+                false -> ?ADVANCE(-1, true, undefined)
+            end;
         {?SARRAY_TAG, Items, _} ->
             case arc_tree_array_ffi:get_or_hole(Index, Items) of
                 ?ELEMS_HOLE ->
@@ -196,6 +201,13 @@ is_array_iter(_) -> false.
 %% holes and index props go the long way
 array_iter_next(St, {?ARC_ITER, {?HANDLE_TAG, T}, I, _, View} = R) ->
     case arc_rt_arena_ffi:get(T, element(?AGENT_CELLS, St)) of
+        {?SARGUMENTS_TAG, Items, _, _} when View =:= ?VIEW_VALUES ->
+            case I < ?ITEM_COUNT(Items) of
+                true ->
+                    V = arc_tree_array_ffi:get_or_hole(I, Items),
+                    {iter_step, false, V, setelement(3, R, I + 1)};
+                false -> {iter_step, true, undefined, undefined}
+            end;
         {?SARRAY_TAG, Items, _} ->
             case arc_tree_array_ffi:get_or_hole(I, Items) of
                 ?ELEMS_HOLE ->
@@ -314,6 +326,9 @@ unpack_array(St, {?HANDLE_TAG, Id}, N, Tail) ->
             unpacked([A, B | Tail], St, Proto);
         {?SARRAY_TAG, Items, Proto} ->
             unpacked(unpack({?ELEMS_DENSE, Items}, ?ITEM_COUNT(Items), N - 1, Tail), St, Proto);
+        {?SARGUMENTS_TAG, Items, _, Shared} ->
+            unpacked(unpack({?ELEMS_DENSE, Items}, ?ITEM_COUNT(Items), N - 1, Tail), St,
+                     element(?REALMSHARED_ARRAY_PROTO, Shared));
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, _} when Props =:= #{} ->
             unpacked(unpack(Els, Len, N - 1, Tail), St, Proto);
         _ -> miss

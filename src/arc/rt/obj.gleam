@@ -3,7 +3,6 @@ import arc/bytecode/key.{
 }
 import arc/bytecode/names
 import arc/internal/tree_array
-import arc/internal/unsafe
 import arc/rt/buffer
 import arc/rt/bytecode.{FuncTemplate}
 import arc/rt/elements
@@ -16,9 +15,10 @@ import arc/rt/types.{
   type ParsedDesc, type Property, type ShapeSlots, type TypedArrayKind,
   AccessorProperty, Agent, ArgumentsObj, ArrayObj, BirthPending, BirthSettled,
   BoundFn, BytecodeFn, CompiledFn, DataProperty, Dense, KHandle, KNull, KTdz,
-  KUndef, ModuleNamespace, NoElements, Ordinary, ParsedDesc, ProxyObj, SArray,
-  SAsyncContext, SAsyncGen, SBox, SClosure, SDisposeCapability, SGather,
-  SGenerator, SObject, SShapedObject, ShapeDesc, Store, StringObj, TypedArrayObj,
+  KUndef, ModuleNamespace, NoElements, Ordinary, ParsedDesc, ProxyObj,
+  SArguments, SArray, SAsyncContext, SAsyncGen, SBox, SClosure,
+  SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, ShapeDesc,
+  Store, StringObj, TypedArrayObj, mk_undefined,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -53,6 +53,7 @@ fn read_object(st: Agent, h: Handle) -> Cell {
     SShapedObject(..) as s -> s
     SArray(..)
     | SClosure(..)
+    | SArguments(..)
     | SBox(..)
     | SGenerator(..)
     | SAsyncGen(..)
@@ -3591,65 +3592,22 @@ pub fn create_data_prop_general(
   }
 }
 
-// mapped is undefined or a cons-list of param boxes
+// mapped is a list for sloppy functions with simple parameters, which are told
+// their callee, and undefined for the rest. Nothing is linked to the parameters
 pub fn new_arguments(
   st: Agent,
   args: List(JsVal),
-  mapped: m,
-  callee: JsVal,
+  mapped mapped: m,
+  callee callee: JsVal,
 ) -> #(JsVal, Agent) {
-  let len = list.length(args)
   // wire-level check, a list is not a JsVal
-  let mapped_boxes = case is_list(mapped) {
-    True -> Some(unsafe.coerce(mapped))
-    False -> None
+  let callee = case is_list(mapped) {
+    True -> callee
+    False -> mk_undefined()
   }
-  let elements = tree_array.from_list(args)
-  let realm = st.realm
-  let iterator_prop =
-    ordinary_own_property(st, realm.array.prototype, names.symbol_iterator)
-  let #(h, st) = {
-    use seq <- rt_store.cell_new_with(st, 2)
-    let length_prop =
-      types.DataProperty(
-        value: types.mk_int(len),
-        writable: True,
-        enumerable: False,
-        configurable: True,
-        seq: seq,
-      )
-    let callee_prop = case mapped_boxes {
-      Some(_) ->
-        types.DataProperty(
-          value: callee,
-          writable: True,
-          enumerable: False,
-          configurable: True,
-          seq: seq + 1,
-        )
-      None -> {
-        let thrower = Some(types.mk_object(realm.throw_type_error))
-        AccessorProperty(
-          get: thrower,
-          set: thrower,
-          enumerable: False,
-          configurable: False,
-          seq: seq + 1,
-        )
-      }
-    }
-    let named = [#(names.length, length_prop), #(names.callee, callee_prop)]
-    SObject(
-      kind: ArgumentsObj(length: len, mapped: mapped_boxes),
-      proto: realm.shared.object_proto,
-      props: prop_map.from_list(case iterator_prop {
-        Some(values) -> [#(names.symbol_iterator, values), ..named]
-        None -> named
-      }),
-      elements: Dense(elements),
-      extensible: integrity.True,
-    )
-  }
+  let items = tree_array.from_list(args)
+  let #(h, st) =
+    rt_store.cell_new(st, SArguments(items:, callee:, shared: st.realm.shared))
   #(types.mk_object(h), st)
 }
 

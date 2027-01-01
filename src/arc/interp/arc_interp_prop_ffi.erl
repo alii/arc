@@ -193,6 +193,10 @@ chain_get(Cells, Cell, K, Fuel, Absent) ->
             end;
         {?SARRAY_TAG, Items, _} when ?KEY_ID(K) =:= ?KEY_ID(?LENGTH_KEY) -> ?ITEM_COUNT(Items);
         {?SARRAY_TAG, _, Proto} -> proto_get(Cells, Proto, K, Fuel, Absent);
+        {?SARGUMENTS_TAG, Items, _, _} when ?KEY_ID(K) =:= ?KEY_ID(?LENGTH_KEY) ->
+            ?ITEM_COUNT(Items);
+        {?SARGUMENTS_TAG, _, _, _} when ?ARGUMENTS_KEY_IS_PLAIN(K) ->
+            proto_get(Cells, ?PROTO_OF(Cell), K, Fuel, Absent);
         _ when element(1, Cell) =:= ?SOBJECT_TAG ->
             Kind = element(?SOBJECT_KIND, Cell),
             case named_plain(Kind, K) of
@@ -233,6 +237,11 @@ get_elem(St, {?HANDLE_TAG, Id}, Idx) when is_integer(Idx), Idx >= 0 ->
     Cells = element(?AGENT_CELLS, St),
     case arena_get(Id, Cells) of
         {?SARRAY_TAG, Items, _} ->
+            case arc_tree_array_ffi:get_or_hole(Idx, Items) of
+                ?ELEMS_HOLE -> miss;
+                V -> V
+            end;
+        {?SARGUMENTS_TAG, Items, _, _} ->
             case arc_tree_array_ffi:get_or_hole(Idx, Items) of
                 ?ELEMS_HOLE -> miss;
                 V -> V

@@ -29,10 +29,10 @@ import arc/rt/types.{
   AccessorProperty, ArgumentsObj, ArrayObj, BirthPending, BirthSettled, BoundFn,
   BytecodeFn, CompiledFn, DataProperty, Dense, DirectEntry, GlobalObj, Handle,
   IteratorRecord, KHandle, MapObj, ModuleNamespace, NativeFn, NoElements,
-  Ordinary, ProxyObj, ResumeCompiled, ResumeFrame, ReturnThis, SArray,
-  SAsyncContext, SAsyncGen, SBox, SClosure, SGenerator, SObject, SShapedObject,
-  SetObj, ShapeDesc, Sparse, StepAwait, StepReturn, StepThrow, StepYield, Store,
-  StringObj, TypedArrayObj, mk_int, plain_object,
+  Ordinary, ProxyObj, ResumeCompiled, ResumeFrame, ReturnThis, SArguments,
+  SArray, SAsyncContext, SAsyncGen, SBox, SClosure, SGenerator, SObject,
+  SShapedObject, SetObj, ShapeDesc, Sparse, StepAwait, StepReturn, StepThrow,
+  StepYield, Store, StringObj, TypedArrayObj, mk_int, plain_object,
 }
 import arc/rt/val as rt_val
 import erlang_kernels
@@ -286,6 +286,9 @@ pub fn realm_shared_test() {
   assert at(shared, "REALMSHARED_ASYNC_PROTO") == dyn(shared.async_proto)
   assert at(shared, "REALMSHARED_CONSTRUCTOR_BIRTH")
     == dyn(shared.constructor_birth)
+  assert at(shared, "REALMSHARED_ARRAY_VALUES") == dyn(shared.array_values)
+  assert at(shared, "REALMSHARED_THROW_TYPE_ERROR")
+    == dyn(shared.throw_type_error)
 }
 
 pub fn born_shapes_test() {
@@ -679,6 +682,51 @@ pub fn sarray_test() {
   assert at(array, "SARRAY_PROTO") == dyn(Some(Handle(2)))
   // what PROTO_OF reads for either
   assert idx("SOBJECT_PROTO") == idx("SARRAY_PROTO")
+}
+
+pub fn sarguments_test() {
+  let shared = seeded().realm.shared
+  let items = tree_array.from_list([mk_int(1), mk_int(2)])
+  let callee = types.mk_object(Handle(7))
+  let arguments = SArguments(items:, callee:, shared:)
+  assert tag_of(arguments) == tag("SARGUMENTS_TAG")
+  assert size_of(arguments) == idx("SARGUMENTS_SIZE")
+  assert at(arguments, "SARGUMENTS_ITEMS") == dyn(items)
+  assert at(arguments, "SARGUMENTS_CALLEE") == dyn(callee)
+  assert at(arguments, "SARGUMENTS_SHARED") == dyn(shared)
+  let hidden = fn(value, seq) {
+    DataProperty(
+      value:,
+      writable: True,
+      enumerable: False,
+      configurable: True,
+      seq:,
+    )
+  }
+  assert rt_store.opened(arguments)
+    == SObject(
+      kind: ArgumentsObj(length: 2, mapped: Some([])),
+      proto: shared.object_proto,
+      props: prop_map.from_list([
+        #(names.length, hidden(mk_int(2), 0)),
+        #(names.callee, hidden(callee, 1)),
+        #(names.symbol_iterator, hidden(shared.array_values, 2)),
+      ]),
+      elements: Dense(items),
+      extensible: integrity.True,
+    )
+  let strict = SArguments(items:, callee: types.mk_undefined(), shared:)
+  let assert SObject(kind: ArgumentsObj(length: 2, mapped: None), props:, ..) =
+    rt_store.opened(strict)
+  let thrower = Some(shared.throw_type_error)
+  assert prop_map.get(props, names.callee)
+    == Ok(AccessorProperty(
+      get: thrower,
+      set: thrower,
+      enumerable: False,
+      configurable: False,
+      seq: 1,
+    ))
 }
 
 pub fn sclosure_test() {

@@ -76,6 +76,8 @@
 -define(REALMSHARED_FUNCTION_PROTO, 4).
 -define(REALMSHARED_ASYNC_PROTO, 5).
 -define(REALMSHARED_CONSTRUCTOR_BIRTH, 6).
+-define(REALMSHARED_ARRAY_VALUES, 7).
+-define(REALMSHARED_THROW_TYPE_ERROR, 8).
 -define(REALM_SHARES(Field, Realm), element(Field, element(?REALM_SHARED, Realm))).
 -define(BUILTINPAIR_TAG, builtin_pair).
 -define(BUILTINPAIR_PROTOTYPE, 2).
@@ -206,6 +208,17 @@
              false -> {?BIRTHPENDING_TAG, ?NONE}
          end)).
 
+%% an arguments object of which nothing but elements has changed since it was made.
+%% Its callee is undefined when it is not to be told
+-define(SARGUMENTS_TAG, s_arguments).
+-define(SARGUMENTS_ITEMS, 2).
+-define(SARGUMENTS_CALLEE, 3).
+-define(SARGUMENTS_SHARED, 4).
+-define(SARGUMENTS_SIZE, 4).
+-define(ARGUMENTS_KEY_IS_PLAIN(K),
+        (?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) andalso ?KEY_ID(K) =/= ?KEY_ID(?CALLEE_KEY) andalso
+         ?KEY_ID(K) =/= ?KEY_ID(?SYMBOL_ITERATOR))).
+
 -define(UNIT_TAG, unit).
 -define(UNIT_ID, 2).
 -define(UNIT_REALM, 3).
@@ -218,6 +231,8 @@
              Tag when is_tuple(Tag) -> ?SHAPED_PROTO(Cell);
              ?SCLOSURE_TAG ->
                  ?CLOSURE_PROTO(element(?SCLOSURE_TEMPLATE, Cell), element(?SCLOSURE_UNIT, Cell));
+             ?SARGUMENTS_TAG ->
+                 element(?REALMSHARED_OBJECT_PROTO, element(?SARGUMENTS_SHARED, Cell));
              _ -> element(?SOBJECT_PROTO, Cell)
          end)).
 
@@ -428,6 +443,8 @@
 -define(IS_SYMBOL_SLOT(Slot), (Slot < -(1 bsl 33))).
 -define(PLAIN_ENTRY(Text, V, Seq), {Text, V, ?META(Seq, ?PLAIN_FLAGS)}).
 -define(NAMED_ENTRY(K, V, Seq), ?PLAIN_ENTRY(?KEY_TEXT(K), V, Seq)).
+%% and one that listing an object's keys leaves out
+-define(HIDDEN_ENTRY(K, V, Seq), {?KEY_TEXT(K), V, ?META(Seq, ?WRITABLE bor ?CONFIGURABLE)}).
 %% an id with this bit holds its whole text, so equal ids are equal keys
 -define(ID_IS_EXACT(Id), ((Id) band 2 =:= 2)).
 %% T was found under K's id: is it K's text?

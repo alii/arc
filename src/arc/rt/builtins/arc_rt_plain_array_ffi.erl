@@ -14,6 +14,14 @@ call(array_is_array, St, _, [V | _]) -> is_array(St, V);
 call(Which, St, {?HANDLE_TAG, Id} = This, Args) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, Proto} -> method(Which, St, This, Items, Proto, Args);
+        %% §23.1.3.28 makes an ordinary array of what is not one
+        {?SARGUMENTS_TAG, Items, _, _} when Which =:= array_prototype_slice ->
+            Proto = ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)),
+            Len = ?ITEM_COUNT(Items),
+            case between(Args, Len) of
+                {From, To} -> made(St, few(Items, Len, From, To), Proto);
+                miss -> miss
+            end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, true} when Props =:= #{} ->
             loosely(Which, St, This, Len, Els, Proto, Args);
         _ -> miss
@@ -204,6 +212,13 @@ part(_, _, Items, Len, From, To) ->
         {?SOME, Values} -> ?TREE:from_list(Values);
         ?NONE -> false
     end.
+
+%% of items that have no holes
+few(_, _, From, To) when From >= To -> {};
+few(Items, Len, 0, Len) -> Items;
+few(Items, _, From, To) ->
+    {?SOME, Values} = ?TREE:range_list(Items, From, To - From),
+    ?TREE:from_list(Values).
 
 with_after(Cells, Proto, {?VEC_TAG, _, _, _, _, _} = Items, Len, More, Count)
   when Len > ?MANY_ITEMS, Count * 8 < Len, Len + Count =< ?MAX_DENSE_INDEX ->

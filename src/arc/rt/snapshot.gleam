@@ -7,9 +7,10 @@ import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
   type ShapeDesc, type UnitOrigin, type UnitText, Agent, BytecodeFn, CompiledFn,
   Handle, HostJob, NativeFn, NotCompiled, ReactionJob, RegExpConstructor,
-  RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled, ResumeFrame, SArray,
-  SAsyncContext, SAsyncGen, SBox, SClosure, SDisposeCapability, SGather,
-  SGenerator, SObject, SShapedObject, Store, SuspendedFrame,
+  RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled, ResumeFrame,
+  SArguments, SArray, SAsyncContext, SAsyncGen, SBox, SClosure,
+  SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, Store,
+  SuspendedFrame,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -18,7 +19,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 33
+pub const abi_version = 34
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -257,6 +258,7 @@ fn holds_compiled_code(cell: Cell) -> Bool {
     SObject(..)
     | SArray(..)
     | SClosure(..)
+    | SArguments(..)
     | SBox(..)
     | SShapedObject(..)
     | SDisposeCapability(..)
@@ -290,6 +292,8 @@ fn drop_regexp_matcher(cell: Cell) -> Cell {
 // closures don't outlive the module they were made in
 fn drop_threaded_code(cell: Cell) -> Cell {
   case cell {
+    // what its realm shares would be written out again for each of these
+    SArguments(..) -> rt_store.opened(cell)
     SObject(kind: BytecodeFn(template:, ..) as kind, ..) ->
       SObject(
         ..cell,

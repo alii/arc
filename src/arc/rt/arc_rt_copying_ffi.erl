@@ -214,6 +214,8 @@ keys(St, {?HANDLE_TAG, Id}) ->
         Cell when ?IS_SHAPED(Cell) ->
             {Names, St1} = names(St, Cell),
             array_of(St1, Names);
+        {?SARRAY_TAG, Items, _} -> indices(St, arc_tree_array_ffi:to_list(Items));
+        {?SARGUMENTS_TAG, Items, _, _} -> indices(St, arc_tree_array_ffi:to_list(Items));
         Cell ->
             case source_pairs(St, Cell) of
                 miss -> not_plain;
@@ -221,6 +223,12 @@ keys(St, {?HANDLE_TAG, Id}) ->
             end
     end;
 keys(_, _) -> not_plain.
+
+indices(St, Items) -> array_of(St, arc_tree_array_ffi:from_list(indices(Items, 0, []))).
+
+indices([?ELEMS_HOLE | Items], I, Acc) -> indices(Items, I + 1, Acc);
+indices([_ | Items], I, Acc) -> indices(Items, I + 1, [integer_to_binary(I) | Acc]);
+indices([], _, Acc) -> lists:reverse(Acc).
 
 %% and Object.values, which needs no more than the slots when all have a name
 values(St, {?HANDLE_TAG, Id}) ->
@@ -231,6 +239,14 @@ values(St, {?HANDLE_TAG, Id}) ->
                 true -> array_of(St1, list_to_tuple(?SLOT_VALUES(Cell)));
                 false -> values_of(St1, Cell)
             end;
+        {?SARRAY_TAG, Items, _} ->
+            Values = arc_tree_array_ffi:to_list(Items),
+            case lists:member(?ELEMS_HOLE, Values) of
+                true ->
+                    array_of(St, arc_tree_array_ffi:from_list([V || V <- Values, V =/= ?ELEMS_HOLE]));
+                false -> array_of(St, Items)
+            end;
+        {?SARGUMENTS_TAG, Items, _, _} -> array_of(St, Items);
         Cell -> values_of(St, Cell)
     end;
 values(_, _) -> not_plain.

@@ -17,8 +17,8 @@ import arc/rt/types.{
   KHandle, Kept, MapIterator, MapObj, ModuleNamespace, NativeFn, NoElements,
   NumberObj, Ordinary, PromiseFulfilled, PromiseObj, PromisePending,
   PromiseReaction, PromiseRejected, ProxyObj, RawJsonObj, RegExpObj,
-  RegExpStringIterator, Registration, ResumeCompiled, ResumeFrame, SArray,
-  SAsyncContext, SAsyncGen, SBox, SClosure, SDisposeCapability, SGather,
+  RegExpStringIterator, Registration, ResumeCompiled, ResumeFrame, SArguments,
+  SArray, SAsyncContext, SAsyncGen, SBox, SClosure, SDisposeCapability, SGather,
   SGenerator, SObject, SShapedObject, SetIterator, SetObj, Sparse, Store,
   StringIterator, StringObj, SuspendedFrame, SymbolObj, TemporalObj,
   ThrowerPassThrough, TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj,
@@ -139,6 +139,8 @@ pub fn push_cell_refs(cell: Cell, acc: List(Int)) -> List(Int) {
     // what its realm has is pinned
     SClosure(template: _, env:, home_object:, unit: _) ->
       push_refs(env, push_optional_handle(home_object, acc))
+    SArguments(items:, callee:, shared: _) ->
+      push_elements_refs(Dense(items), push_refs(callee, acc))
     SBox(value:) -> push_refs(value, acc)
     SGenerator(state: _, resume:) -> push_resume_refs(resume, acc)
     SAsyncGen(state: _, resume:, front:, back:) -> {

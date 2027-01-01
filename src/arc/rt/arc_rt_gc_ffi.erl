@@ -194,6 +194,9 @@ visit(Id, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
         %% what its realm has is pinned
         {?SCLOSURE_TAG, _, Env, Home, _} ->
             mark(slots(Env, W, proto(Home, W, Rest)), Cells, W, Ix, Bits, Marks, N + 1, Weak);
+        {?SARGUMENTS_TAG, Items, Callee, _} = Cell ->
+            mark(dense(Items, W, val(Callee, W, Rest)), Cells, W, Ix, Bits, Marks,
+                 N + weight(Cell), Weak);
         {?SOBJECT_TAG, {?PROMISEOBJ_TAG, {?PROMISEFULFILLED_TAG, V}, _}, Proto, Props,
          ?ELEMS_NONE, _}
           when Props =:= #{} ->
@@ -221,6 +224,8 @@ visit_other(Id, Cell, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
 
 %% in cells, as arc_rt_store_ffi counts them when they are made
 weight({?SARRAY_TAG, {?VEC_TAG, Size, _, _, _, _}, _}) ->
+    1 + (Size bsr ?ELEMENTS_PER_CELL_BITS);
+weight({?SARGUMENTS_TAG, {?VEC_TAG, Size, _, _, _, _}, _, _}) ->
     1 + (Size bsr ?ELEMENTS_PER_CELL_BITS);
 weight({?SOBJECT_TAG, {Tag, Table}, _, _, _, _}) when Tag =:= ?MAPOBJ_TAG; Tag =:= ?SETOBJ_TAG ->
     1 + (map_size(element(?ORDERED_ENTRIES, Table)) bsr (?ELEMENTS_PER_CELL_BITS - 2));

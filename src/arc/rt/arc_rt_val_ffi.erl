@@ -46,6 +46,7 @@ type_of(St, {?HANDLE_TAG, Id} = V) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         Cell when ?IS_SHAPED(Cell) -> <<"object">>;
         {?SARRAY_TAG, _, _} -> <<"object">>;
+        {?SARGUMENTS_TAG, _, _, _} -> <<"object">>;
         {?SCLOSURE_TAG, _, _, _, _} -> <<"function">>;
         {?SOBJECT_TAG, Kind, _, _, _, _} when is_atom(Kind) -> <<"object">>;
         {?SOBJECT_TAG, Kind, _, _, _, _} ->
