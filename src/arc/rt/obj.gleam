@@ -2479,38 +2479,43 @@ pub fn locked_at_once(
 ) -> Option(#(Bool, Agent)) {
   let #(cell, st) = settle(st, h, read_object(st, h))
   case cell {
-    SObject(kind:, props:, symbol_props:, elements:, extensible:, ..) -> {
-      use <- bool.guard(!owns_its_properties(kind), None)
-      use <- bool.guard(is_locked(extensible, level), Some(#(True, st)))
-      let locked = fn(prop) {
-        !types.prop_configurable(prop)
-        && {
-          level == integrity.Sealed
-          || case prop {
-            DataProperty(writable:, ..) -> !writable
-            AccessorProperty(..) -> True
-          }
-        }
+    SObject(kind:, extensible:, ..) ->
+      case owns_its_properties(kind), is_locked(extensible, level) {
+        False, _ -> None
+        True, True -> Some(#(True, st))
+        True, False -> Some(#(each_is_locked(cell, level), st))
       }
-      let length_locked = case kind {
-        ArrayObj(_) ->
-          level == integrity.Sealed || !array_length_writable(props, extensible)
-        _ -> True
-      }
-      let all_locked =
-        length_locked
-        && elements.indices(elements) == []
-        && list.all(symbol_props, fn(entry) { locked(entry.1) })
-        && prop_map.fold(props, True, fn(acc, key, prop) {
-          case key {
-            Private(..) -> acc
-            Index(_) | Named(..) -> acc && locked(prop)
-          }
-        })
-      Some(#(all_locked, st))
-    }
     _ -> Some(#(False, st))
   }
+}
+
+fn each_is_locked(cell: Cell, level: Integrity) -> Bool {
+  let assert SObject(kind:, props:, symbol_props:, elements:, extensible:, ..) =
+    cell
+  let locked = fn(prop) {
+    !types.prop_configurable(prop)
+    && {
+      level == integrity.Sealed
+      || case prop {
+        DataProperty(writable:, ..) -> !writable
+        AccessorProperty(..) -> True
+      }
+    }
+  }
+  let length_locked = case kind {
+    ArrayObj(_) ->
+      level == integrity.Sealed || !array_length_writable(props, extensible)
+    _ -> True
+  }
+  length_locked
+  && elements.indices(elements) == []
+  && list.all(symbol_props, fn(entry) { locked(entry.1) })
+  && prop_map.fold(props, True, fn(acc, key, prop) {
+    case key {
+      Private(..) -> acc
+      Index(_) | Named(..) -> acc && locked(prop)
+    }
+  })
 }
 
 // §10.4.6 exports map to live binding boxes

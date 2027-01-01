@@ -882,28 +882,32 @@ fn test_integrity_level(
   level: Integrity,
 ) -> #(JsVal, Agent) {
   case classify(first_arg_or_undefined(args)) {
-    KHandle(h) -> {
-      let #(extensible, st) = rt_obj.is_extensible(st, h)
-      use <- bool.guard(extensible, #(mk_bool(False), st))
-      let at_once =
-        rt_obj.locked_at_once(st, h, level)
-        |> option.map(pair.map_first(_, mk_bool))
-      use <- option.lazy_unwrap(at_once)
-      let #(keys, st) = rt_obj.own_keys(st, h)
-      let #(ok, st) =
-        list.fold(keys, #(True, st), fn(acc, k) {
-          let #(ok, st) = acc
-          use <- bool.guard(!ok, acc)
-          let #(desc, st) = rt_obj.get_own_property(st, h, k)
-          case desc {
-            None -> #(True, st)
-            Some(p) -> #(prop_at_integrity_level(p, level), st)
+    KHandle(h) ->
+      case rt_obj.is_extensible(st, h) {
+        #(True, st) -> #(mk_bool(False), st)
+        #(False, st) ->
+          case rt_obj.locked_at_once(st, h, level) {
+            Some(#(locked, st)) -> #(mk_bool(locked), st)
+            None -> test_each_key(st, h, level)
           }
-        })
-      #(mk_bool(ok), st)
-    }
+      }
     _ -> #(mk_bool(True), st)
   }
+}
+
+fn test_each_key(st: Agent, h: Handle, level: Integrity) -> #(JsVal, Agent) {
+  let #(keys, st) = rt_obj.own_keys(st, h)
+  let #(ok, st) =
+    list.fold(keys, #(True, st), fn(acc, k) {
+      let #(ok, st) = acc
+      use <- bool.guard(!ok, acc)
+      let #(desc, st) = rt_obj.get_own_property(st, h, k)
+      case desc {
+        None -> #(True, st)
+        Some(p) -> #(prop_at_integrity_level(p, level), st)
+      }
+    })
+  #(mk_bool(ok), st)
 }
 
 fn prop_at_integrity_level(prop: Property, level: Integrity) -> Bool {
