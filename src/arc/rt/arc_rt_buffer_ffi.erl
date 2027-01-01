@@ -8,7 +8,7 @@
 
 -include("arc_rt_layout.hrl").
 
--compile({inline, [size_bits/1, decode/3, pieces/1, piece/2, settled/5, made_whole/2]}).
+-compile({inline, [uint8/2, size_bits/1, pieces/1, piece/2, settled/5, made_whole/2]}).
 
 -define(BLOCK_BITS, 10).
 -define(IN_BLOCK(Off), ((Off) band 1023)).
@@ -205,23 +205,44 @@ size_bits(float64_kind) -> 3.
 
 size_of(Kind) -> 1 bsl size_bits(Kind).
 
+%% no buffer is longer, and knowing so saves the sums below the checks for bignums
+-define(IS_SIZE(N), is_integer(N), 0 =< N, N < 1 bsl 53).
+%% the element at Idx, whose size is 1 bsl Size, as At(Binary, OffsetInBinary) reads it
+-define(READ(Size, At),
+        begin
+            End = Offset + Len * (1 bsl Size),
+            Off = Offset + Idx * (1 bsl Size),
+            case Storage of
+                ?CHUNKED(Tree, Total, _, _, LastNo, Last) when End =< Total ->
+                    case ?PIECE_NO(Off) of
+                        LastNo -> At(Last, ?IN_PIECE(Off));
+                        PieceNo ->
+                            case ?BLOCK(Off, Tree) of
+                                Block when is_tuple(Block) ->
+                                    At(element(?SLOT(PieceNo), Block), ?IN_PIECE(Off));
+                                Block -> At(Block, ?IN_BLOCK(Off))
+                            end
+                    end;
+                {bytes, Bytes, _} when End =< byte_size(Bytes) -> At(Bytes, Off);
+                _ -> miss
+            end
+        end).
+
 %% §10.4.5.17 for a number element inside a view of fixed length, else miss. a
 %% view's offset is a multiple of its element size, so no element spans pieces
 element_at(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx)
-  when is_integer(Offset), is_integer(Len), is_integer(Idx), 0 =< Idx, Idx < Len ->
-    Size = size_bits(Kind),
-    Off = Offset + (Idx bsl Size),
-    case Storage of
-        {bytes, Bin, _} when Offset + (Len bsl Size) =< byte_size(Bin) -> decode(Kind, Bin, Off);
-        ?CHUNKED(Tree, Total, _, _, At, Last) when Offset + (Len bsl Size) =< Total ->
-            case ?PIECE_NO(Off) of
-                At -> decode(Kind, Last, ?IN_PIECE(Off));
-                PieceNo ->
-                    case ?BLOCK(Off, Tree) of
-                        Block when is_binary(Block) -> decode(Kind, Block, ?IN_BLOCK(Off));
-                        Block -> decode(Kind, element(?SLOT(PieceNo), Block), ?IN_PIECE(Off))
-                    end
-            end;
+  when ?IS_SIZE(Offset), ?IS_SIZE(Len), is_integer(Idx), 0 =< Idx, Idx < Len ->
+    case Kind of
+        uint8_kind -> ?READ(0, uint8);
+        uint8_clamped_kind -> ?READ(0, uint8);
+        int32_kind -> ?READ(2, int32);
+        uint16_kind -> ?READ(1, uint16);
+        float64_kind -> ?READ(3, float64);
+        float32_kind -> ?READ(2, float32);
+        float16_kind -> ?READ(1, float16);
+        uint32_kind -> ?READ(2, uint32);
+        int16_kind -> ?READ(1, int16);
+        int8_kind -> ?READ(0, int8);
         _ -> miss
     end;
 element_at(_, _, _, _, _) -> miss.
@@ -280,35 +301,34 @@ storage_at(Cells, Buf) ->
 %% which takes no memory, unlike matching. Atomvm gives the upper half as negative
 -define(BYTE_AT(Bin, Off), (binary:at(Bin, Off) band 16#FF)).
 -define(AT(Segment), begin <<_:Off/binary, Segment, _/binary>> = Bin, V end).
-decode(uint8_kind, Bin, Off) -> ?BYTE_AT(Bin, Off);
-decode(int32_kind, Bin, Off) -> ?AT(V:32/little-signed);
-decode(uint32_kind, Bin, Off) -> ?AT(V:32/little);
-decode(uint16_kind, Bin, Off) -> ?AT(V:16/little);
-decode(int16_kind, Bin, Off) -> ?AT(V:16/little-signed);
-decode(int8_kind, Bin, Off) -> ?AT(V:8/signed);
-decode(uint8_clamped_kind, Bin, Off) -> ?BYTE_AT(Bin, Off);
+uint8(Bin, Off) -> ?BYTE_AT(Bin, Off).
+int32(Bin, Off) -> ?AT(V:32/little-signed).
+uint32(Bin, Off) -> ?AT(V:32/little).
+uint16(Bin, Off) -> ?AT(V:16/little).
+int16(Bin, Off) -> ?AT(V:16/little-signed).
+int8(Bin, Off) -> ?AT(V:8/signed).
 %% nan and the infinities do not match as floats
-decode(float64_kind, Bin, Off) ->
+float64(Bin, Off) ->
     case Bin of
         <<_:Off/binary, V:64/float-little, _/binary>> -> V;
         <<_:Off/binary, 0:48, 16#F0, 16#7F, _/binary>> -> js_inf;
         <<_:Off/binary, 0:48, 16#F0, 16#FF, _/binary>> -> js_neg_inf;
         _ -> js_nan
-    end;
-decode(float32_kind, Bin, Off) ->
+    end.
+float32(Bin, Off) ->
     case Bin of
         <<_:Off/binary, V:32/float-little, _/binary>> -> V;
         <<_:Off/binary, 0:16, 16#80, 16#7F, _/binary>> -> js_inf;
         <<_:Off/binary, 0:16, 16#80, 16#FF, _/binary>> -> js_neg_inf;
         _ -> js_nan
-    end;
-decode(float16_kind, Bin, Off) ->
+    end.
+float16(Bin, Off) ->
     <<_:Off/binary, Bits:16/little, _/binary>> = Bin,
     arc_rt_typed_array_bytes_ffi:half(Bits).
 
 %% §10.4.5.18 likewise, for a finite number; the storage after, else miss
 with_element(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx, V)
-  when is_integer(Offset), is_integer(Len), is_integer(Idx), 0 =< Idx, Idx < Len,
+  when ?IS_SIZE(Offset), ?IS_SIZE(Len), is_integer(Idx), 0 =< Idx, Idx < Len,
        ?IS_NUM(V) ->
     Size = size_bits(Kind),
     Off = Offset + (Idx bsl Size),
