@@ -318,14 +318,10 @@ pub fn kind_tags_test() {
     ))
   assert dyn(types.PromiseFulfilled(mk_int(1)))
     == dyn(#(tag("PROMISEFULFILLED_TAG"), 1))
-  assert dyn(types.ReactionJob(
-      types.IdentityPassThrough,
-      mk_int(1),
-      mk_int(2),
-      mk_int(3),
-      mk_int(4),
-    ))
-    == dyn(#(tag("REACTIONJOB_TAG"), tag("IDENTITY_PASS_THROUGH"), 1, 2, 3, 4))
+  assert dyn(types.PromiseRejected(mk_int(1)))
+    == dyn(#(tag("PROMISEREJECTED_TAG"), 1))
+  assert dyn(types.FulfilledJob(types.PassReaction(mk_int(1)), mk_int(2)))
+    == dyn(#(tag("FULFILLEDJOB_TAG"), #(tag("PASSREACTION_TAG"), 1), 2))
   assert tag_of(types.ArrayBufferObj(unsafe.coerce(Nil)))
     == tag("ARRAYBUFFEROBJ_TAG")
   let appended = ordered_entries.insert(ordered_entries.new(), "k", 1)
@@ -662,6 +658,12 @@ fn offsets_of(names: List(String)) -> types.ShapeOffsets {
 
 pub fn sarray_test() {
   let items = tree_array.from_list([mk_int(1), mk_int(2)])
+  let held = unsafe.coerce([1])
+  assert dyn(types.SPromise(types.StagePending, Some(Handle(2)), held))
+    == dyn(#(tag("SPROMISE_TAG"), tag("STAGE_PENDING"), Some(Handle(2)), [1]))
+  assert dyn(types.StageFulfilled) == dyn(tag("STAGE_FULFILLED"))
+  assert dyn(types.StageRejected) == dyn(tag("STAGE_REJECTED"))
+  assert dyn(types.StageCaught) == dyn(tag("STAGE_CAUGHT"))
   let array = SArray(items:, proto: Some(Handle(2)))
   assert tag_of(array) == tag("SARRAY_TAG")
   assert size_of(array) == idx("SARRAY_SIZE")

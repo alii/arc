@@ -258,6 +258,7 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
         function_proto: Some(function.prototype),
         async_proto: Some(async_fn.prototype),
         constructor_birth: types.BirthPending(Some(object.prototype)),
+        promise_proto: Some(promise.prototype),
       ),
       regexp_string_iter_proto: iters.regexp_string_iter_proto,
     )

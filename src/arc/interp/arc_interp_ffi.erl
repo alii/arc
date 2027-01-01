@@ -44,6 +44,7 @@ type_of(St, {?HANDLE_TAG, Id}) ->
                 _ -> <<"object">>
             end;
         {?SARRAY_TAG, _, _} -> <<"object">>;
+        {?SPROMISE_TAG, _, _, _} -> <<"object">>;
         Cell when ?IS_SHAPED(Cell) -> <<"object">>;
         _ -> miss
     end;
@@ -155,7 +156,8 @@ ordinary_has_instance(Cells, Cell, FP, Fuel) ->
     Keys = case element(1, Cell) of
         ?SOBJECT_TAG -> element(?SOBJECT_PROPS, Cell);
         {_, Offs} -> Offs;
-        ?SARRAY_TAG -> #{}
+        ?SARRAY_TAG -> #{};
+        ?SPROMISE_TAG -> #{}
     end,
     (not is_map_key(?KEY_ID(?SYMBOL_HAS_INSTANCE), Keys))
         andalso case ?PROTO_OF(Cell) of
@@ -177,7 +179,8 @@ chain_reaches(Cells, VId, PId, Fuel) ->
     case arc_rt_arena_ffi:get(VId, Cells) of
         Cell when element(1, Cell) =:= ?SOBJECT_TAG;
                   ?IS_SHAPED(Cell);
-                  element(1, Cell) =:= ?SARRAY_TAG ->
+                  element(1, Cell) =:= ?SARRAY_TAG;
+                  element(1, Cell) =:= ?SPROMISE_TAG ->
             case element(1, Cell) =:= ?SOBJECT_TAG
                  andalso kind_tag(element(?SOBJECT_KIND, Cell)) =:= ?PROXYOBJ_TAG of
                 true -> miss;

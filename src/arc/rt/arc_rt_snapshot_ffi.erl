@@ -118,6 +118,9 @@ unpack_cell(Cell, Shapes, _, Seen) when is_integer(element(1, Cell)) ->
 unpack_cell({?SARRAY_TAG, Items, Proto}, _, _, Seen) ->
     {Proto1, Seen1} = once(Proto, Seen),
     {{?SARRAY_TAG, Items, Proto1}, Seen1};
+unpack_cell({?SPROMISE_TAG, Stage, Proto, Held}, _, _, Seen) ->
+    {Proto1, Seen1} = once(Proto, Seen),
+    {{?SPROMISE_TAG, Stage, Proto1, Held}, Seen1};
 unpack_cell({?SOBJECT_TAG, Kind, Proto, Props, Els, Extensible}, _, Code, Seen) ->
     {Proto1, Seen1} = once(Proto, Seen),
     {Kind1, Seen2} = unpack_kind(Kind, Code, Seen1),

@@ -57,6 +57,7 @@ has_own(St, {?HANDLE_TAG, Id}, Key) ->
                         _ -> false
                     end;
                 {?SARRAY_TAG, _, _} -> ?KEY_ID(K) =:= ?KEY_ID(?LENGTH_KEY);
+                {?SPROMISE_TAG, _, _, _} -> false;
                 {?SOBJECT_TAG, Kind, _, Props, _, _} ->
                     case named_plain(Kind, K) andalso Props of
                         false -> miss;
@@ -78,6 +79,7 @@ has_walk(Cells, Cell, K, Fuel) when ?IS_SHAPED(Cell) ->
     end;
 has_walk(_, {?SARRAY_TAG, _, _}, ?LENGTH_KEY_BY_ID, _) -> true;
 has_walk(Cells, {?SARRAY_TAG, _, Proto}, K, Fuel) -> has_next(Cells, Proto, K, Fuel);
+has_walk(Cells, {?SPROMISE_TAG, _, Proto, _}, K, Fuel) -> has_next(Cells, Proto, K, Fuel);
 has_walk(Cells, Cell, K, Fuel) when element(1, Cell) =:= ?SOBJECT_TAG ->
     case named_plain(element(?SOBJECT_KIND, Cell), K) of
         false -> miss;
@@ -135,6 +137,8 @@ accessor_walk(Cells, Cell, K, Fuel) when ?IS_SHAPED(Cell) ->
     end;
 accessor_walk(Cells, {?SARRAY_TAG, _, Proto}, K, Fuel)
   when ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) ->
+    accessor_next(Cells, Proto, K, Fuel);
+accessor_walk(Cells, {?SPROMISE_TAG, _, Proto, _}, K, Fuel) ->
     accessor_next(Cells, Proto, K, Fuel);
 accessor_walk(_, _, _, _) -> no_accessor.
 
@@ -197,6 +201,7 @@ chain_get(Cells, Cell, K, Fuel, Absent) ->
             end;
         {?SARRAY_TAG, Items, _} when ?KEY_ID(K) =:= ?KEY_ID(?LENGTH_KEY) -> ?ITEM_COUNT(Items);
         {?SARRAY_TAG, _, Proto} -> proto_get(Cells, Proto, K, Fuel, Absent);
+        {?SPROMISE_TAG, _, Proto, _} -> proto_get(Cells, Proto, K, Fuel, Absent);
         _ when element(1, Cell) =:= ?SOBJECT_TAG ->
             Kind = element(?SOBJECT_KIND, Cell),
             case named_plain(Kind, K) of

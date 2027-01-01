@@ -12,15 +12,16 @@ import arc/rt/types.{
   ArgumentsObj, ArrayBufferObj, ArrayIterator, ArrayObj, AsyncFromSyncIterator,
   AsyncGenRequest, AsyncGeneratorObj, BigIntObj, BooleanObj, BoundFn, BytecodeFn,
   CleanupJob, CompiledFn, DataViewObj, DateObj, Dense, DisposableStackObj,
-  ErrorObj, FinalizationRegistryObj, GatherReason, GatherValue, GeneratorObj,
-  Handle, Handler, HostObj, IcCall, IcGlobal, IcInit, IcLiteral, IcOff, IcRead,
-  IdentityPassThrough, IntlObj, IteratorHelperObj, KHandle, Kept, MapIterator,
-  MapObj, ModuleNamespace, NativeFn, NoElements, NumberObj, Ordinary,
-  PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejected,
-  ProxyObj, RawJsonObj, RegExpObj, RegExpStringIterator, Registration,
-  ResumeCompiled, ResumeFrame, SArray, SAsyncContext, SAsyncGen, SBox,
-  SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, SetIterator,
-  SetObj, Sparse, Store, StringIterator, StringObj, SymbolObj, TemporalObj,
+  ErrorObj, FinalizationRegistryObj, GatherReaction, GatherReason, GatherValue,
+  GeneratorObj, Handle, Handler, HostObj, IcCall, IcGlobal, IcInit, IcLiteral,
+  IcOff, IcRead, IdentityPassThrough, IntlObj, IteratorHelperObj, KHandle, Kept,
+  MapIterator, MapObj, ModuleNamespace, NativeFn, NoElements, NumberObj,
+  Ordinary, PassReaction, PromiseFulfilled, PromiseObj, PromisePending,
+  PromiseReaction, PromiseRejected, ProxyObj, RawJsonObj, RegExpObj,
+  RegExpStringIterator, Registration, ResumeCompiled, ResumeFrame, SArray,
+  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather, SGenerator,
+  SObject, SPromise, SShapedObject, SetIterator, SetObj, Sparse, Store,
+  StringIterator, StringObj, SymbolObj, TemporalObj, ThenReaction,
   ThrowerPassThrough, TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj,
   WeakSetObj, WeakSymKey, WrapForValidIteratorObj, classify, job_queue_aged,
   job_queue_fresh, job_queue_push, job_queue_to_list,
@@ -136,6 +137,8 @@ pub fn push_cell_refs(cell: Cell, acc: List(Int)) -> List(Int) {
       push_refs(slots, push_optional_handle(proto, acc))
     SArray(items:, proto:) ->
       push_elements_refs(Dense(items), push_optional_handle(proto, acc))
+    SPromise(stage: _, proto:, held:) ->
+      push_refs(held, push_optional_handle(proto, acc))
     SBox(value:) -> push_refs(value, acc)
     SGenerator(state: _, resume:) -> push_resume_refs(resume, acc)
     SAsyncGen(state: _, resume:, front:, back:) -> {
@@ -317,16 +320,25 @@ fn push_promise_state_refs(state: PromiseState, acc: List(Int)) -> List(Int) {
 }
 
 fn push_reaction_refs(acc: List(Int), r: PromiseReaction) -> List(Int) {
-  let PromiseReaction(
-    on_fulfill:,
-    on_reject:,
-    child_resolve:,
-    child_reject:,
-    snapshot:,
-  ) = r
-  let acc = push_reaction_handler_refs(on_fulfill, acc)
-  let acc = push_reaction_handler_refs(on_reject, acc)
-  push_refs(snapshot, push_refs(child_reject, push_refs(child_resolve, acc)))
+  case r {
+    PromiseReaction(
+      on_fulfill:,
+      on_reject:,
+      child_resolve:,
+      child_reject:,
+      snapshot:,
+    ) -> {
+      let acc = push_reaction_handler_refs(on_fulfill, acc)
+      let acc = push_reaction_handler_refs(on_reject, acc)
+      push_refs(
+        snapshot,
+        push_refs(child_reject, push_refs(child_resolve, acc)),
+      )
+    }
+    ThenReaction(fun:, child:) -> push_refs(fun, push_refs(child, acc))
+    PassReaction(target:) -> push_refs(target, acc)
+    GatherReaction(into:, index: _) -> [into.id, ..acc]
+  }
 }
 
 fn push_reaction_handler_refs(h: ReactionHandler, acc: List(Int)) -> List(Int) {
@@ -688,6 +700,7 @@ fn drop_handled_rejections(st: Agent) -> Agent {
   let unhandled_rejections = {
     use rejection <- list.filter(meta.unhandled_rejections)
     case arena.get_option(rejection.promise, st.cells) {
+      Some(SPromise(stage: types.StageRejected, ..)) -> True
       Some(SObject(kind: PromiseObj(is_handled:, ..), ..)) -> !is_handled
       _ -> False
     }

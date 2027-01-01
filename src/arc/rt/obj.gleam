@@ -52,6 +52,7 @@ fn read_object(st: Agent, h: Handle) -> Cell {
     SObject(..) as obj -> obj
     SShapedObject(..) as s -> s
     SArray(..)
+    | types.SPromise(..)
     | SBox(..)
     | SGenerator(..)
     | SAsyncGen(..)

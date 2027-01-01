@@ -1711,7 +1711,21 @@ pub type Cell {
   // an extensible array with no properties but its items, as long as those are.
   // The heap keeps every such array this way, and cell_get gives an SObject
   SArray(items: TreeArray(JsVal), proto: Option(Handle))
+  // an extensible promise with no properties that no thenable is settling. The heap
+  // keeps every such promise this way, and cell_get gives an SObject
+  SPromise(stage: PromiseStage, proto: Option(Handle), held: PromiseHeld)
 }
+
+pub type PromiseStage {
+  StagePending
+  StageFulfilled
+  StageRejected
+  // rejected, and something reacts to it
+  StageCaught
+}
+
+/// the reactions to a promise that is pending, and what any other came to
+pub type PromiseHeld
 
 // extensible ordinary-shaped cell with no symbol props or elements
 pub fn plain_object(
@@ -1811,6 +1825,7 @@ pub type GatherKind {
   GatherErrors
 }
 
+/// made by async.reaction, which picks the smallest that will do
 pub type PromiseReaction {
   PromiseReaction(
     on_fulfill: ReactionHandler,
@@ -1820,6 +1835,13 @@ pub type PromiseReaction {
     // async context mapping when the reaction was made
     snapshot: JsVal,
   )
+  // the others were made under no async context. This one settles child with what fun
+  // makes of the value, or rejects it
+  ThenReaction(fun: JsVal, child: JsVal)
+  // hands the outcome on to target, which is a promise or a coroutine
+  PassReaction(target: JsVal)
+  // tells a gather cell about the promise at index
+  GatherReaction(into: Handle, index: Int)
 }
 
 pub type PromiseState {
@@ -1830,13 +1852,8 @@ pub type PromiseState {
 }
 
 pub type Job {
-  ReactionJob(
-    handler: ReactionHandler,
-    arg: JsVal,
-    resolve: JsVal,
-    reject: JsVal,
-    snapshot: JsVal,
-  )
+  FulfilledJob(reaction: PromiseReaction, value: JsVal)
+  RejectedJob(reaction: PromiseReaction, reason: JsVal)
   ResolveThenableJob(
     thenable: JsVal,
     then_fn: JsVal,
@@ -2016,6 +2033,7 @@ pub type RealmShared {
     function_proto: Option(Handle),
     async_proto: Option(Handle),
     constructor_birth: FnBirth,
+    promise_proto: Option(Handle),
   )
 }
 
@@ -2083,6 +2101,7 @@ pub fn unset_realm() -> Realm {
       function_proto: option.None,
       async_proto: option.None,
       constructor_birth: BirthPending(option.None),
+      promise_proto: option.None,
     ),
     regexp_string_iter_proto: h,
   )

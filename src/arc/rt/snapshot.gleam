@@ -6,10 +6,10 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
   type ShapeDesc, type UnitOrigin, type UnitText, Agent, BytecodeFn, CompiledFn,
-  Handle, HostJob, NativeFn, NotCompiled, ReactionJob, RegExpConstructor,
-  RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled, ResumeFrame, SArray,
-  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather, SGenerator,
-  SObject, SShapedObject, Store,
+  FulfilledJob, Handle, HostJob, NativeFn, NotCompiled, RegExpConstructor,
+  RegExpN, RegExpObj, RejectedJob, ResolveThenableJob, ResumeCompiled,
+  ResumeFrame, SArray, SAsyncContext, SAsyncGen, SBox, SDisposeCapability,
+  SGather, SGenerator, SObject, SShapedObject, Store,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -18,7 +18,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 32
+pub const abi_version = 35
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -257,6 +257,7 @@ fn holds_compiled_code(cell: Cell) -> Bool {
     | SAsyncContext(resume: ResumeFrame(..), ..) -> False
     SObject(..)
     | SArray(..)
+    | types.SPromise(..)
     | SBox(..)
     | SShapedObject(..)
     | SDisposeCapability(..)
@@ -323,7 +324,8 @@ fn check_jobs(jobs: List(Job)) -> Result(Nil, SnapshotError) {
     list.any(jobs, fn(job) {
       case job {
         HostJob(..) -> True
-        ReactionJob(..)
+        FulfilledJob(..)
+        | RejectedJob(..)
         | ResolveThenableJob(..)
         | types.AdoptJob(..)
         | types.CleanupJob(..) -> False

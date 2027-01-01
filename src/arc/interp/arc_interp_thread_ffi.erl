@@ -1388,6 +1388,7 @@ taking(get_prototype_of, Pc, X) ->
             Cell when ?IS_SHAPED(Cell), element(1, ?SHAPED_PROTO(Cell)) =:= ?SOME ->
                 ?GO(N, element(2, ?SHAPED_PROTO(Cell)), St);
             {?SARRAY_TAG, _, {?SOME, Proto}} -> ?GO(N, Proto, St);
+            {?SPROMISE_TAG, _, {?SOME, Proto}, _} -> ?GO(N, Proto, St);
             _ -> via(get_prototype_of, [T | St], ?ENV, N, Pc, c)
         end
     end;
@@ -1633,24 +1634,32 @@ resume_async(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A,
     end;
 resume_async(_, _, _, _, _) -> ?NONE.
 
-resume_turns(#agent{cells = Cells, next_id = Id, gc_at = Due, store = Store} = A) when Id < Due ->
+resume_turns(#agent{next_id = Id, gc_at = Due, store = Store} = A) when Id < Due ->
     #store{microtasks = Jobs, meta = #store_meta{waiters = Waiters,
                                                  async_context_mapping = Mapping}} = Store,
     case arc_rt_job_queue_ffi:job_queue_pop(Jobs) of
-        {?SOME, {{?REACTIONJOB_TAG, ?IDENTITY_PASS_THROUGH, V, {?HANDLE_TAG, H} = Context, _,
-                  Mapping}, Rest}} when Waiters =:= [] ->
-            case arena_get(H, Cells) of
-                {s_async_context, Resume, Promise} ->
-                    A1 = A#agent{store = Store#store{microtasks = Rest}},
-                    case resume_async(A1, Context, Resume, Promise, V) of
-                        {?SOME, A2} -> resume_turns(A2);
-                        ?NONE -> A
-                    end;
-                _ -> A
-            end;
+        {?SOME, {{?FULFILLEDJOB_TAG, {?PASSREACTION_TAG, Context}, V}, Rest}}
+          when Waiters =:= [], Mapping =:= undefined ->
+            resume_turn(A, Store, Rest, Context, V);
+        {?SOME, {{?FULFILLEDJOB_TAG,
+                  {?PROMISEREACTION_TAG, ?IDENTITY_PASS_THROUGH, _, Context, _, Mapping}, V}, Rest}}
+          when Waiters =:= [] ->
+            resume_turn(A, Store, Rest, Context, V);
         _ -> A
     end;
 resume_turns(A) -> A.
+
+resume_turn(A, Store, Rest, {?HANDLE_TAG, H} = Context, V) ->
+    case arena_get(H, ?CELLS(A)) of
+        {s_async_context, Resume, Promise} ->
+            A1 = A#agent{store = Store#store{microtasks = Rest}},
+            case resume_async(A1, Context, Resume, Promise, V) of
+                {?SOME, A2} -> resume_turns(A2);
+                ?NONE -> A
+            end;
+        _ -> A
+    end;
+resume_turn(A, _, _, _, _) -> A.
 
 on_done(More, Done) ->
     fun(false, [V | St], ?ENV) -> ?GO(More, V, St);

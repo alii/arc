@@ -3,7 +3,7 @@
          cell_get/2, opened/1, cell_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0,
          shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0,
-         weighed/2]).
+         weighed/2, small_promise/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -29,6 +29,14 @@ opened({?SARRAY_TAG, {}, Proto}) ->
     {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, Proto, #{}, ?ELEMS_NONE, true};
 opened({?SARRAY_TAG, Items, Proto}) ->
     {?SOBJECT_TAG, {?ARRAYOBJ_TAG, ?ITEM_COUNT(Items)}, Proto, #{}, {?ELEMS_DENSE, Items}, true};
+opened({?SPROMISE_TAG, Stage, Proto, Held}) ->
+    {State, Handled} = case Stage of
+        ?STAGE_PENDING -> {{?PROMISEPENDING_TAG, Held, 0}, Held =/= []};
+        ?STAGE_FULFILLED -> {{?PROMISEFULFILLED_TAG, Held}, true};
+        ?STAGE_REJECTED -> {{?PROMISEREJECTED_TAG, Held}, false};
+        ?STAGE_CAUGHT -> {{?PROMISEREJECTED_TAG, Held}, true}
+    end,
+    {?SOBJECT_TAG, {?PROMISEOBJ_TAG, State, Handled}, Proto, #{}, ?ELEMS_NONE, true};
 opened(Cell) -> Cell.
 
 %% and as the heap keeps it
@@ -47,6 +55,22 @@ compact_array({?SOBJECT_TAG, {_, Len}, Proto, Props, Els, true} = Cell) when Pro
         _ -> Cell
     end;
 compact_array(Cell) -> Cell.
+
+compact_promise({?SOBJECT_TAG, {_, State, Handled}, Proto, Props, ?ELEMS_NONE, true} = Cell)
+  when Props =:= #{} ->
+    case State of
+        {?PROMISEPENDING_TAG, _, Turn} when Turn =/= 0 -> Cell;
+        _ -> small_promise(State, Handled, Proto)
+    end;
+compact_promise(Cell) -> Cell.
+
+small_promise({?PROMISEPENDING_TAG, Reactions, 0}, _, Proto) ->
+    {?SPROMISE_TAG, ?STAGE_PENDING, Proto, Reactions};
+small_promise({?PROMISEFULFILLED_TAG, V}, _, Proto) ->
+    {?SPROMISE_TAG, ?STAGE_FULFILLED, Proto, V};
+small_promise({?PROMISEREJECTED_TAG, V}, Handled, Proto) ->
+    Stage = case Handled of true -> ?STAGE_CAUGHT; false -> ?STAGE_REJECTED end,
+    {?SPROMISE_TAG, Stage, Proto, V}.
 
 cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
     case Cell of
@@ -67,6 +91,7 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, element(?ORDERED_NEXT_SEQ, Table) bsl 2)};
         {?SSHAPEDOBJECT_TAG, _, _, _} -> made(St, compact_shaped(Cell));
+        {?SOBJECT_TAG, {?PROMISEOBJ_TAG, _, _}, _, _, _, _} -> made(St, compact_promise(Cell));
         {?SARRAY_TAG, {?VEC_TAG, Len, _, _, _, _}, _} when Len > 64 ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, Len)};
@@ -220,6 +245,8 @@ cell_set(St, {?HANDLE_TAG, Id}, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
             forget(St2, Store, Id);
         {?SSHAPEDOBJECT_TAG, _, _, _} ->
             forget(put_cell(St, Id, compact_shaped(Cell)), Store, Id);
+        {?SOBJECT_TAG, {?PROMISEOBJ_TAG, _, _}, _, _, _, _} ->
+            forget(put_cell(St, Id, compact_promise(Cell)), Store, Id);
         _ -> forget(put_cell(St, Id, Cell), Store, Id)
     end.
 

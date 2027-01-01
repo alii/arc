@@ -196,9 +196,10 @@ visit(Id, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
           when Props =:= #{} ->
             Rest1 = slots(Env, W, proto(Home, W, proto(Parent, W, proto(Proto, W, Rest)))),
             mark(Rest1, Cells, W, Ix, Bits, Marks, N + 1, Weak);
-        {?SOBJECT_TAG, {?PROMISEOBJ_TAG, {?PROMISEFULFILLED_TAG, V}, _}, Proto, Props,
-         ?ELEMS_NONE, _}
-          when Props =:= #{} ->
+        {?SPROMISE_TAG, ?STAGE_PENDING, Proto, Reactions} ->
+            mark(push_refs(Reactions, proto(Proto, W, Rest)), Cells, W, Ix, Bits, Marks, N + 1,
+                 Weak);
+        {?SPROMISE_TAG, _, Proto, V} ->
             mark(val(V, W, proto(Proto, W, Rest)), Cells, W, Ix, Bits, Marks, N + 1, Weak);
         Cell when ?IS_SHAPED(Cell) ->
             Rest1 = proto(?SHAPED_PROTO(Cell), W, Rest),

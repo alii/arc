@@ -272,6 +272,7 @@ ic_probe(Cells, RId, RCell, K, Ways) when element(1, RCell) =:= ?SOBJECT_TAG ->
 ic_probe(Cells, _, {?SARRAY_TAG, _, Proto}, K, Ways)
   when ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) ->
     ic_plain(Cells, Proto, Ways);
+ic_probe(Cells, _, {?SPROMISE_TAG, _, Proto, _}, _, Ways) -> ic_plain(Cells, Proto, Ways);
 ic_probe(_, _, _, _, _) -> miss.
 
 ic_plain(Cells, {?SOME, {?HANDLE_TAG, PId}} = Proto, Ways) ->
@@ -307,8 +308,11 @@ call_via_walk(St, Recv = {?HANDLE_TAG, RId}, RCell, K, Args, Site)
                 false -> {own_named(RCell, K), none}
             end;
         ?SARRAY_TAG when ?KEY_ID(K) =:= ?KEY_ID(?LENGTH_KEY) -> {miss, none};
-        ?SARRAY_TAG when Site =:= none -> {absent, none};
-        ?SARRAY_TAG -> {absent, {Site, ?ICPLAIN_TAG, []}};
+        Tag when Tag =:= ?SARRAY_TAG; Tag =:= ?SPROMISE_TAG ->
+            case Site of
+                none -> {absent, none};
+                _ -> {absent, {Site, ?ICPLAIN_TAG, []}}
+            end;
         {_, _} when Site =:= none -> {own_shaped(RCell, K), none};
         {Sid, _} -> {own_shaped(RCell, K), {Site, {ic_shaped, Sid}, []}};
         _ -> {miss, none}

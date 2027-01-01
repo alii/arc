@@ -22,16 +22,16 @@ import arc/rt/types.{
   AsyncGenAwaitingReturn, AsyncGenCompleted, AsyncGenExecuting, AsyncGenRequest,
   AsyncGenResume, AsyncGenSuspendedStart, AsyncGenSuspendedYield,
   AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind, CleanupJob, DataProperty,
-  GatherErrors, GatherOutcomes, GatherReason, GatherValue, GatherValues,
-  GenCompleted, GenExecuting, GenNext, GenReturn, GenSuspendedStart,
-  GenSuspendedYield, GenThrow, GeneratorObj, Handle, Handler, HostJob,
-  IdentityPassThrough, KHandle, PromiseFulfilled, PromiseObj, PromisePending,
-  PromiseReaction, PromiseRejectFn, PromiseRejected, PromiseResolveFn,
-  ReactionJob, Rejection, ResolveThenableJob, ResumeCompiled, ResumeFrame,
-  ReturnUnwindKind, SAsyncContext, SAsyncGen, SGenerator, SObject, StepAwait,
-  StepReturn, StepThrow, StepYield, Store, StoreMeta, ThrowerPassThrough,
-  classify, job_queue_new, job_queue_pop, job_queue_push, job_queue_to_list,
-  mk_bool, mk_object, mk_string, mk_undefined,
+  FulfilledJob, GatherErrors, GatherOutcomes, GatherReaction, GatherReason,
+  GatherValue, GatherValues, GenCompleted, GenExecuting, GenNext, GenReturn,
+  GenSuspendedStart, GenSuspendedYield, GenThrow, GeneratorObj, Handle, Handler,
+  HostJob, IdentityPassThrough, KHandle, PassReaction, PromiseFulfilled,
+  PromiseObj, PromisePending, PromiseReaction, PromiseRejectFn, PromiseRejected,
+  PromiseResolveFn, RejectedJob, Rejection, ResolveThenableJob, ResumeCompiled,
+  ResumeFrame, ReturnUnwindKind, SAsyncContext, SAsyncGen, SGenerator, SObject,
+  SPromise, StepAwait, StepReturn, StepThrow, StepYield, Store, StoreMeta,
+  ThenReaction, ThrowerPassThrough, classify, job_queue_new, job_queue_pop,
+  job_queue_push, job_queue_to_list, mk_bool, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val.{is_callable} as rt_val
 import gleam/int
@@ -276,12 +276,9 @@ pub fn wake_waiter(st: Agent, ref: WaiterRef) -> Agent {
 fn enqueue_resolve_ok(st: Agent, w: AsyncWaiter) -> Agent {
   enqueue_job(
     st,
-    ReactionJob(
-      handler: IdentityPassThrough,
-      arg: wait_result_js(Woken),
-      resolve: mk_object(w.promise),
-      reject: mk_object(w.promise),
-      snapshot: async_context(st),
+    FulfilledJob(
+      pass_reaction(mk_object(w.promise), async_context(st)),
+      value: wait_result_js(Woken),
     ),
   )
 }
@@ -363,10 +360,10 @@ fn settle(st: Agent, target: JsVal, side: Side, value: JsVal) -> Agent {
   case classify(target) {
     types.KUndef -> st
     KHandle(h) ->
-      case rt_store.cell_get(st, h), side {
-        SObject(kind: PromiseObj(..), ..), Fulfil ->
+      case kept_cell(st, h), side {
+        SPromise(..), Fulfil | SObject(kind: PromiseObj(..), ..), Fulfil ->
           promise_resolve(st, h, value)
-        SObject(kind: PromiseObj(..), ..), Reject ->
+        SPromise(..), Reject | SObject(kind: PromiseObj(..), ..), Reject ->
           promise_reject(st, h, value)
         SAsyncContext(resume:, promise:), Fulfil ->
           case st.store.ops.resume_async(st, h, resume, promise, value) {
@@ -457,9 +454,9 @@ pub fn set_async_context(st: Agent, mapping: JsVal) -> Agent {
 fn run_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
   let outer = async_context(st)
   let snapshot = case job {
-    ReactionJob(snapshot:, ..)
-    | ResolveThenableJob(snapshot:, ..)
-    | AdoptJob(snapshot:, ..) -> snapshot
+    FulfilledJob(reaction:, value: _) | RejectedJob(reaction:, reason: _) ->
+      reaction_context(reaction)
+    ResolveThenableJob(snapshot:, ..) | AdoptJob(snapshot:, ..) -> snapshot
     CleanupJob(..) | HostJob(..) -> outer
   }
   case snapshot == outer {
@@ -473,19 +470,24 @@ fn run_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
 
 fn execute_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
   case job {
-    ReactionJob(handler:, arg:, resolve:, reject:, snapshot: _) ->
-      case handler {
-        IdentityPassThrough -> settle(st, resolve, Fulfil, arg)
-        ThrowerPassThrough -> settle(st, reject, Reject, arg)
-        GatherValue(into:, index:) ->
-          settle_gathered(gather.add(st, into, index, True, arg))
-        GatherReason(into:, index:) ->
-          settle_gathered(gather.add(st, into, index, False, arg))
-        Handler(fun) ->
-          case try_call(st, fun, mk_undefined(), [arg]) {
-            #(NormalCompletion(v), st) -> settle(st, resolve, Fulfil, v)
-            #(ThrowCompletion(e), st) -> settle(st, reject, Reject, e)
-          }
+    FulfilledJob(reaction:, value:) ->
+      case reaction {
+        PassReaction(target:) -> settle(st, target, Fulfil, value)
+        ThenReaction(fun:, child:) ->
+          settle_with_result(st, fun, value, child, child)
+        GatherReaction(into:, index:) ->
+          settle_gathered(gather.add(st, into, index, True, value))
+        PromiseReaction(on_fulfill:, child_resolve:, child_reject:, ..) ->
+          handle(st, on_fulfill, value, child_resolve, child_reject)
+      }
+    RejectedJob(reaction:, reason:) ->
+      case reaction {
+        PassReaction(target:) | ThenReaction(fun: _, child: target) ->
+          settle(st, target, Reject, reason)
+        GatherReaction(into:, index:) ->
+          settle_gathered(gather.add(st, into, index, False, reason))
+        PromiseReaction(on_reject:, child_resolve:, child_reject:, ..) ->
+          handle(st, on_reject, reason, child_resolve, child_reject)
       }
     ResolveThenableJob(thenable:, then_fn:, resolve:, reject:, snapshot: _) ->
       case try_call(st, then_fn, thenable, [resolve, reject]) {
@@ -516,6 +518,77 @@ fn execute_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
     HostJob(run:) ->
       rt_call.try_run(st, fn(st) { #(mk_undefined(), run(st)) })
       |> handing(thrown)
+  }
+}
+
+fn handle(
+  st: Agent,
+  handler: ReactionHandler,
+  arg: JsVal,
+  resolve: JsVal,
+  reject: JsVal,
+) -> Agent {
+  case handler {
+    IdentityPassThrough -> settle(st, resolve, Fulfil, arg)
+    ThrowerPassThrough -> settle(st, reject, Reject, arg)
+    GatherValue(into:, index:) ->
+      settle_gathered(gather.add(st, into, index, True, arg))
+    GatherReason(into:, index:) ->
+      settle_gathered(gather.add(st, into, index, False, arg))
+    Handler(fun) -> settle_with_result(st, fun, arg, resolve, reject)
+  }
+}
+
+fn settle_with_result(
+  st: Agent,
+  fun: JsVal,
+  arg: JsVal,
+  resolve: JsVal,
+  reject: JsVal,
+) -> Agent {
+  case try_call(st, fun, mk_undefined(), [arg]) {
+    #(NormalCompletion(v), st) -> settle(st, resolve, Fulfil, v)
+    #(ThrowCompletion(e), st) -> settle(st, reject, Reject, e)
+  }
+}
+
+/// what reacts to a promise and settles others, in as few words as it can be kept in
+fn reaction(
+  on_fulfill: ReactionHandler,
+  on_reject: ReactionHandler,
+  child_resolve: JsVal,
+  child_reject: JsVal,
+  snapshot: JsVal,
+) -> PromiseReaction {
+  let fits = snapshot == mk_undefined() && child_resolve == child_reject
+  case on_fulfill, on_reject {
+    Handler(fun:), ThrowerPassThrough if fits ->
+      ThenReaction(fun:, child: child_resolve)
+    IdentityPassThrough, ThrowerPassThrough if fits ->
+      PassReaction(target: child_resolve)
+    GatherValue(into:, index:), ThrowerPassThrough
+    | GatherValue(into:, index:), GatherReason(..)
+      if fits
+    -> GatherReaction(into:, index:)
+    _, _ ->
+      PromiseReaction(
+        on_fulfill:,
+        on_reject:,
+        child_resolve:,
+        child_reject:,
+        snapshot:,
+      )
+  }
+}
+
+fn pass_reaction(target: JsVal, snapshot: JsVal) -> PromiseReaction {
+  reaction(IdentityPassThrough, ThrowerPassThrough, target, target, snapshot)
+}
+
+fn reaction_context(reaction: PromiseReaction) -> JsVal {
+  case reaction {
+    PromiseReaction(snapshot:, ..) -> snapshot
+    ThenReaction(..) | PassReaction(..) | GatherReaction(..) -> mk_undefined()
   }
 }
 
@@ -774,50 +847,50 @@ fn gen_resume(
 pub fn as_promise(st: Agent, v: JsVal) -> Option(Handle) {
   case classify(v) {
     KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: PromiseObj(..), ..) -> Some(h)
+      case kept_cell(st, h) {
+        SPromise(..) | SObject(kind: PromiseObj(..), ..) -> Some(h)
         _ -> None
       }
     _ -> None
   }
 }
 
+// a cell as the heap has it
+@external(erlang, "arc_rt_async_ffi", "kept_cell")
+fn kept_cell(st: Agent, h: Handle) -> Cell
+
 pub type PromiseRecord {
   PromiseRecord(cell: Cell, state: PromiseState, is_handled: Bool)
 }
 
-pub fn promise_data(st: Agent, promise_h: Handle) -> PromiseRecord {
-  case rt_store.cell_get(st, promise_h) {
-    SObject(kind: PromiseObj(state:, is_handled:), ..) as cell ->
-      PromiseRecord(cell:, state:, is_handled:)
-    _ -> panic as "rt_async: Handle is not a promise object (engine invariant)"
-  }
-}
+/// the handle has to be a promise's. Whether one that isn't rejected is handled is not
+/// kept as such: it is once it has reactions, and no matter when it is fulfilled
+@external(erlang, "arc_rt_async_ffi", "promise_data")
+pub fn promise_data(st: Agent, promise_h: Handle) -> PromiseRecord
 
+// cell is the one that promise_data gave
+@external(erlang, "arc_rt_async_ffi", "set_promise")
 fn set_promise(
   st: Agent,
   promise_h: Handle,
   cell: Cell,
   state: PromiseState,
   is_handled is_handled: Bool,
-) -> Agent {
-  let assert SObject(..) as cell = cell
-  let kind = PromiseObj(state:, is_handled:)
-  rt_store.cell_set(st, promise_h, SObject(..cell, kind:))
-}
+) -> Agent
 
-const unsettled = PromisePending(reactions: [], turn: 0)
-
-pub fn new_promise_with_proto(
-  st: Agent,
-  proto: Option(Handle),
-) -> #(Handle, Agent) {
-  alloc_shell(st, PromiseObj(state: unsettled, is_handled: False), proto)
+pub fn new_promise_with_proto(st: Agent, proto: Handle) -> #(Handle, Agent) {
+  case proto == st.realm.promise.prototype {
+    True -> new_promise(st)
+    False -> new_pending(st, Some(proto))
+  }
 }
 
 pub fn new_promise(st: Agent) -> #(Handle, Agent) {
-  new_promise_with_proto(st, Some(st.realm.promise.prototype))
+  new_pending(st, st.realm.shared.promise_proto)
 }
+
+@external(erlang, "arc_rt_async_ffi", "new_pending")
+fn new_pending(st: Agent, proto: Option(Handle)) -> #(Handle, Agent)
 
 pub type PromiseCapability {
   PromiseCapability(promise: Handle, resolve: Handle, reject: Handle)
@@ -837,7 +910,7 @@ fn fulfill_promise(st: Agent, promise_h: Handle, value: JsVal) -> Agent {
     PromiseRecord(cell:, state: PromisePending(reactions:, ..), is_handled:) -> {
       let st =
         set_promise(st, promise_h, cell, PromiseFulfilled(value), is_handled:)
-      enqueue_reactions(st, reactions, value, on_fulfill_handler)
+      enqueue_reactions(st, reactions, FulfilledJob(_, value:))
     }
     _ -> st
   }
@@ -868,7 +941,7 @@ pub fn promise_reject(st: Agent, promise_h: Handle, reason: JsVal) -> Agent {
         }
         True -> st
       }
-      enqueue_reactions(st, reactions, reason, on_reject_handler)
+      enqueue_reactions(st, reactions, RejectedJob(_, reason:))
     }
     _ -> st
   }
@@ -878,29 +951,10 @@ pub fn promise_reject(st: Agent, promise_h: Handle, reason: JsVal) -> Agent {
 fn enqueue_reactions(
   st: Agent,
   reactions: List(PromiseReaction),
-  arg: JsVal,
-  pick: fn(PromiseReaction) -> ReactionHandler,
+  job: fn(PromiseReaction) -> Job,
 ) -> Agent {
-  list.fold(list.reverse(reactions), st, fn(st, r) {
-    enqueue_job(
-      st,
-      ReactionJob(
-        handler: pick(r),
-        arg:,
-        resolve: r.child_resolve,
-        reject: r.child_reject,
-        snapshot: r.snapshot,
-      ),
-    )
-  })
-}
-
-fn on_fulfill_handler(r: PromiseReaction) -> ReactionHandler {
-  r.on_fulfill
-}
-
-fn on_reject_handler(r: PromiseReaction) -> ReactionHandler {
-  r.on_reject
+  use st, reaction <- list.fold(list.reverse(reactions), st)
+  enqueue_job(st, job(reaction))
 }
 
 // §27.2.1.3.2 promise resolve functions steps 7-16
@@ -926,9 +980,8 @@ fn resolve_with_handle(
   resolution: JsVal,
   h: Handle,
 ) -> Agent {
-  let cell = rt_store.cell_get(st, h)
-  use <- or_adopted(st, promise_h, h, cell)
-  case cell {
+  use <- or_adopted(st, promise_h, h)
+  case rt_store.cell_get(st, h) {
     SObject(..) | types.SShapedObject(..) -> {
       let #(outcome, st) =
         rt_call.try_run(st, fn(st) {
@@ -971,24 +1024,25 @@ fn or_adopted(
   st: Agent,
   promise_h: Handle,
   h: Handle,
-  cell: Cell,
   otherwise: fn() -> Agent,
 ) -> Agent {
-  case cell {
-    SObject(kind: PromiseObj(..), proto: Some(proto), props:, ..)
-      if proto == st.realm.promise.prototype
-    ->
-      case prop_map.has_key(props, names.then), intrinsic_then(st) {
-        False, Some(then_fn) -> {
-          let snapshot = async_context(st)
-          enqueue_job(
-            st,
-            AdoptJob(promise: h, by: promise_h, then_fn:, snapshot:),
-          )
-        }
-        _, _ -> otherwise()
-      }
-    _ -> otherwise()
+  let proto = Some(st.realm.promise.prototype)
+  let has_no_then = case kept_cell(st, h) {
+    SPromise(proto: of, ..) -> of == proto
+    SObject(kind: PromiseObj(..), proto: of, props:, ..) ->
+      of == proto && !prop_map.has_key(props, names.then)
+    _ -> False
+  }
+  let then_fn = case has_no_then {
+    True -> intrinsic_then(st)
+    False -> None
+  }
+  case then_fn {
+    Some(then_fn) -> {
+      let snapshot = async_context(st)
+      enqueue_job(st, AdoptJob(promise: h, by: promise_h, then_fn:, snapshot:))
+    }
+    None -> otherwise()
   }
 }
 
@@ -1005,11 +1059,12 @@ pub fn intrinsic_then(st: Agent) -> Option(JsVal) {
 
 /// a promise that gets then and constructor from the engine's own prototype
 pub fn is_plain(st: Agent, promise_h: Handle) -> Bool {
-  is_plain_cell(st, rt_store.cell_get(st, promise_h))
+  is_plain_cell(st, kept_cell(st, promise_h))
 }
 
 fn is_plain_cell(st: Agent, cell: Cell) -> Bool {
   case cell {
+    SPromise(proto: Some(proto), ..) -> proto == st.realm.promise.prototype
     SObject(kind: PromiseObj(..), proto: Some(proto), props:, ..) ->
       proto == st.realm.promise.prototype
       && {
@@ -1097,16 +1152,8 @@ fn react(
     // nobody else would ever see that promise
     False -> {
       let snapshot = async_context(st)
-      enqueue_job(
-        st,
-        ReactionJob(
-          handler: on_fulfill,
-          arg: value,
-          resolve:,
-          reject:,
-          snapshot:,
-        ),
-      )
+      let reaction = reaction(on_fulfill, on_reject, resolve, reject, snapshot)
+      enqueue_job(st, FulfilledJob(reaction:, value:))
     }
   }
 }
@@ -1115,14 +1162,14 @@ fn react(
 fn resolved_to(st: Agent, value: JsVal) -> #(Completion(Handle), Agent) {
   case classify(value) {
     KHandle(h) -> {
-      let cell = rt_store.cell_get(st, h)
+      let cell = kept_cell(st, h)
       let pair = st.realm.promise
       let ours = mk_object(pair.constructor)
       let is_ours =
         is_plain_cell(st, cell) && common.constructor_intact(st, pair)
       case cell {
         _ if is_ours -> #(NormalCompletion(h), st)
-        SObject(kind: PromiseObj(..), ..) -> {
+        SPromise(..) | SObject(kind: PromiseObj(..), ..) -> {
           let #(constructor, st) =
             rt_call.try_run(st, fn(st) {
               rt_obj.get_prop(st, value, names.constructor)
@@ -1154,48 +1201,24 @@ fn perform_then_handlers(
   reject: JsVal,
 ) -> Agent {
   let snapshot = async_context(st)
+  let reaction =
+    reaction(fulfill_handler, reject_handler, resolve, reject, snapshot)
   case promise_data(st, promise_h) {
     PromiseRecord(cell:, state: PromisePending(reactions:, turn:), ..) -> {
-      let reaction =
-        PromiseReaction(
-          on_fulfill: fulfill_handler,
-          on_reject: reject_handler,
-          child_resolve: resolve,
-          child_reject: reject,
-          snapshot:,
-        )
       let reactions = [reaction, ..reactions]
       let state = PromisePending(reactions:, turn:)
       set_promise(st, promise_h, cell, state, is_handled: True)
     }
     // whether a fulfilled one is handled is of no interest
     PromiseRecord(state: PromiseFulfilled(value), ..) ->
-      enqueue_job(
-        st,
-        ReactionJob(
-          handler: fulfill_handler,
-          arg: value,
-          resolve:,
-          reject:,
-          snapshot:,
-        ),
-      )
+      enqueue_job(st, FulfilledJob(reaction:, value:))
     PromiseRecord(cell:, state: PromiseRejected(reason) as state, is_handled:) -> {
       let st = set_promise(st, promise_h, cell, state, is_handled: True)
       let st = case is_handled {
         False -> untrack_rejection(st, promise_h)
         True -> st
       }
-      enqueue_job(
-        st,
-        ReactionJob(
-          handler: reject_handler,
-          arg: reason,
-          resolve:,
-          reject:,
-          snapshot:,
-        ),
-      )
+      enqueue_job(st, RejectedJob(reaction:, reason:))
     }
   }
 }
@@ -1605,24 +1628,29 @@ pub fn run(st: Agent, resume: Resume) -> #(Handle, Agent) {
 
 /// the promise of an async function that got as far as step without waiting
 pub fn started(st: Agent, step: Step) -> #(Handle, Agent) {
-  let state = case step {
+  let plain = case step {
     StepReturn(v) ->
       case rt_val.is_object(v) {
-        True -> unsettled
-        False -> PromiseFulfilled(v)
+        True -> None
+        False -> Some(v)
       }
-    StepThrow(_) | StepAwait(..) | StepYield(..) -> unsettled
+    StepThrow(_) | StepAwait(..) | StepYield(..) -> None
   }
-  let kind = PromiseObj(state:, is_handled: False)
-  let #(h, st) = alloc_shell(st, kind, Some(st.realm.promise.prototype))
-  case state {
-    PromiseFulfilled(_) -> #(h, st)
-    PromisePending(..) | PromiseRejected(_) -> #(
-      h,
-      drive_async_step(st, None, h, step),
-    )
+  case plain {
+    Some(value) -> new_fulfilled(st, st.realm.shared.promise_proto, value)
+    None -> {
+      let #(h, st) = new_promise(st)
+      #(h, drive_async_step(st, None, h, step))
+    }
   }
 }
+
+@external(erlang, "arc_rt_async_ffi", "new_fulfilled")
+fn new_fulfilled(
+  st: Agent,
+  proto: Option(Handle),
+  value: JsVal,
+) -> #(Handle, Agent)
 
 pub fn drive_async_step(
   st: Agent,

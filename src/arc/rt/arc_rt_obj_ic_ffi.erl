@@ -257,7 +257,8 @@ chain_of(Cells, {?SOME, {?HANDLE_TAG, PId}}, Fuel, Acc) ->
     case arc_rt_arena_ffi:get(PId, Cells) of
         PCell when element(1, PCell) =:= ?SOBJECT_TAG;
                    ?IS_SHAPED(PCell);
-                   element(1, PCell) =:= ?SARRAY_TAG ->
+                   element(1, PCell) =:= ?SARRAY_TAG;
+                   element(1, PCell) =:= ?SPROMISE_TAG ->
             chain_of(Cells, ?PROTO_OF(PCell), Fuel - 1,
                      [{PId, PCell} | Acc]);
         _ -> none
