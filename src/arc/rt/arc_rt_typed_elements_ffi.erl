@@ -139,10 +139,16 @@ to_64([], Acc) -> Acc.
 
 %% four at a time where it can be, since each time takes a new reference to Acc.
 %% The segment keeps the low bits, as the conversions wrap
--define(ENCODER(Name, Test, Segment, Bytes),
-        Name([A, B, C, D | Vs], Acc) when Test(A), Test(B), Test(C), Test(D) ->
+-define(OF_INTS(Name, Segment, Bytes),
+        ?ENCODER(Name, (?IS_INT(A) andalso ?IS_INT(B) andalso ?IS_INT(C) andalso ?IS_INT(D)),
+                 ?IS_INT(V), Segment, Bytes)).
+-define(OF_NUMBERS(Name, Segment, Bytes),
+        ?ENCODER(Name, (?IS_NUM(A) andalso ?IS_NUM(B) andalso ?IS_NUM(C) andalso ?IS_NUM(D)),
+                 ?IS_NUM(V), Segment, Bytes)).
+-define(ENCODER(Name, FourFit, Fits, Segment, Bytes),
+        Name([A, B, C, D | Vs], Acc) when FourFit ->
             Name(Vs, <<Acc/binary, A:Segment, B:Segment, C:Segment, D:Segment>>);
-        Name([V | Vs], Acc) when Test(V) -> Name(Vs, <<Acc/binary, V:Segment>>);
+        Name([V | Vs], Acc) when Fits -> Name(Vs, <<Acc/binary, V:Segment>>);
         Name([V | Vs], Acc) ->
             case Bytes(number(V)) of
                 miss -> miss;
@@ -150,11 +156,11 @@ to_64([], Acc) -> Acc.
             end;
         Name([], Acc) -> Acc).
 
-?ENCODER(to_8, is_integer, 8, bytes_8).
-?ENCODER(to_16, is_integer, 16/little, bytes_16).
-?ENCODER(to_32, is_integer, 32/little, bytes_32).
-?ENCODER(to_float64, is_number, 64/little-float, bytes_float64).
-?ENCODER(to_float32, is_number, 32/little-float, bytes_float32).
+?OF_INTS(to_8, 8, bytes_8).
+?OF_INTS(to_16, 16/little, bytes_16).
+?OF_INTS(to_32, 32/little, bytes_32).
+?OF_NUMBERS(to_float64, 64/little-float, bytes_float64).
+?OF_NUMBERS(to_float32, 32/little-float, bytes_float32).
 
 to_clamped([V | Vs], Acc) when is_integer(V), 0 =< V, V =< 255 ->
     to_clamped(Vs, <<Acc/binary, V>>);
@@ -206,7 +212,7 @@ clamped(N) when is_integer(N) -> arc_rt_typed_array_bytes_ffi:clamp_uint8({j_int
 clamped(N) -> arc_rt_typed_array_bytes_ffi:clamp_uint8({j_float, N}).
 
 %% tonumber of what needs no code for it, else miss
-number(V) when is_number(V); V =:= js_nan; ?IS_INF(V) -> V;
+number(V) when ?IS_NUM(V); V =:= js_nan; ?IS_INF(V) -> V;
 number(?ELEMS_HOLE) -> miss;
 number(V) ->
     case 'arc@rt@val':prim_to_number(V) of

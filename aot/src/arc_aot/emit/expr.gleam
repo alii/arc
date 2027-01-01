@@ -487,7 +487,7 @@ fn loose_eq(l: ir.Value, r: ir.Value) -> Build(ir.Value) {
 }
 
 fn loose_eq_int_const(v: ir.Value, c: ir.Value) -> Build(ir.Value) {
-  use is_i <- anf.then(anf.let_(ir.TermTest(ir.IsInt, v)))
+  use is_i <- anf.then(anf.is_int(v))
   anf.let_if(is_i, anf.let_(ir.NumTerm(ir.NEq, v, c)), loose_eq_general(v, c))
 }
 
@@ -1076,7 +1076,7 @@ fn bitop_with_const(
   v: ir.Value,
   c: ir.Value,
 ) -> Build(ir.Value) {
-  use is_i <- anf.then(anf.let_(ir.TermTest(ir.IsInt, v)))
+  use is_i <- anf.then(anf.is_int(v))
   anf.let_if(is_i, anf.host(bif, [v, c]), with_kernel(kernel, general, v, c))
 }
 
@@ -1094,7 +1094,7 @@ fn shift_small_const(
         "bsl" -> int.bitwise_shift_left(1, 31 - c) - 1
         _ -> 0x7FFFFFFF
       }
-      use is_i <- anf.then(anf.let_(ir.TermTest(ir.IsInt, l)))
+      use is_i <- anf.then(anf.is_int(l))
       anf.let_if(
         is_i,
         {
@@ -3002,7 +3002,7 @@ fn emit_update(
           }
         }
         False -> {
-          use is_num <- anf.then(anf.let_(ir.TermTest(ir.IsNumber, old)))
+          use is_num <- anf.then(anf.is_number(old))
           use #(old_n, new) <- anf.then(
             anf.let_if_pair(
               is_num,

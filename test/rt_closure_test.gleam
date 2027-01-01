@@ -32,11 +32,12 @@ fn find(t: FuncTemplate, name: String) -> Result(FuncTemplate, Nil) {
 
 fn make(source: String, name: String) -> #(Handle, Agent) {
   let assert Ok(t) = find(compile(source), name)
+  let st = rt_helpers.agent()
   rt_closure.new_bytecode_function(
-    rt_helpers.agent(),
+    st,
     t,
     bytecode.env_from_list([]),
-    0,
+    rt_helpers.unit(st),
   )
 }
 
@@ -84,10 +85,10 @@ pub fn plain_function_shape_test() {
   assert proto_of(st, proto) == st.realm.object.prototype
   assert own_handle(st, proto, "constructor") == Ok(f)
   let assert SObject(
-    kind: BytecodeFn(home_object: None, birth: BirthSettled, flags:, ..),
+    kind: BytecodeFn(home_object: None, birth: BirthSettled, template:, ..),
     ..,
   ) = rt_store.cell_get(st, f)
-  assert flags.is_constructor && !flags.is_class_constructor
+  assert template.is_constructor && !template.is_class_constructor
 }
 
 pub fn birth_props_precede_later_props_test() {
@@ -144,7 +145,12 @@ pub fn birth_props_precede_later_props_test() {
   assert pkeys == [names.constructor, named("method")]
   let assert Ok(t) = find(compile("function Bar() {}"), "Bar")
   let #(g, st) =
-    rt_closure.new_bytecode_function(st, t, bytecode.env_from_list([]), 0)
+    rt_closure.new_bytecode_function(
+      st,
+      t,
+      bytecode.env_from_list([]),
+      rt_helpers.unit(st),
+    )
   let #(_, st) =
     rt_obj.define_own_data(
       st,
@@ -207,12 +213,12 @@ pub fn async_function_has_no_prototype_test() {
 pub fn arrow_and_method_have_no_prototype_test() {
   let #(arrow, st) = make("var arrow = () => 1;", "arrow")
   assert rt_obj.ordinary_own_property(st, arrow, names.prototype) == None
-  let assert SObject(kind: BytecodeFn(flags: af, ..), ..) =
+  let assert SObject(kind: BytecodeFn(template: af, ..), ..) =
     rt_store.cell_get(st, arrow)
   assert af.is_arrow
   let #(m, st) = make("var o = { m() {} };", "m")
   assert rt_obj.ordinary_own_property(st, m, names.prototype) == None
-  let assert SObject(kind: BytecodeFn(flags: mf, ..), ..) =
+  let assert SObject(kind: BytecodeFn(template: mf, ..), ..) =
     rt_store.cell_get(st, m)
   assert !mf.is_arrow && !mf.is_constructor
 }

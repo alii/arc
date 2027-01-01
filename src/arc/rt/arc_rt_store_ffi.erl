@@ -1,7 +1,7 @@
 -module(arc_rt_store_ffi).
 -export([throw/2, is_handle/1,
-         cell_get/2, opened/1, cell_new/2, cells_new/2, cell_set/3, box_get/2, box_set/3,
-         set_stored/3,
+         cell_get/2, cell_kept/2, callee_get/2, opened/1, cell_new/2, cells_new/2, cell_set/3,
+         box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0,
          shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0,
          weighed/2]).
@@ -16,10 +16,25 @@
 -define(ROOM_FOR_BINARIES, arc_room_for_binaries).
 -define(IS_TABLE(Tag), (Tag =:= ?MAPOBJ_TAG orelse Tag =:= ?SETOBJ_TAG)).
 
-cell_get(St, {?HANDLE_TAG, Id}) ->
+cell_get(St, Id) when ?IS_HANDLE(Id) ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
         {?SOBJECT_TAG, _, _, _, _, _} = Cell -> Cell;
         ?STORE_FREE_CELL -> dangling(<<"cell_get">>);
+        Cell -> opened(Cell)
+    end.
+
+cell_kept(St, Id) when ?IS_HANDLE(Id) ->
+    case arena_get(Id, element(?AGENT_CELLS, St)) of
+        ?STORE_FREE_CELL -> dangling(<<"cell_kept">>);
+        Cell -> Cell
+    end.
+
+callee_get(St, Id) when ?IS_HANDLE(Id) ->
+    case arena_get(Id, element(?AGENT_CELLS, St)) of
+        {?SCLOSURE_TAG, _, _, _, _} = Closure -> Closure;
+        {?SOBJECT_TAG, {?BYTECODEFN_TAG, Template, Env, Home, _, Unit, _}, _, _, _, _} ->
+            {?SCLOSURE_TAG, Template, Env, Home, Unit};
+        ?STORE_FREE_CELL -> dangling(<<"callee_get">>);
         Cell -> opened(Cell)
     end.
 
@@ -30,7 +45,37 @@ opened({?SARRAY_TAG, {}, Proto}) ->
     {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, Proto, #{}, ?ELEMS_NONE, true};
 opened({?SARRAY_TAG, Items, Proto}) ->
     {?SOBJECT_TAG, {?ARRAYOBJ_TAG, ?ITEM_COUNT(Items)}, Proto, #{}, {?ELEMS_DENSE, Items}, true};
+opened(Cell) when element(1, Cell) =:= ?SCLOSURE_TAG -> opened_closure(Cell);
+opened({?SARGUMENTS_TAG, Items, Callee, Shared}) ->
+    opened_arguments(Items, Callee, Shared);
+opened({?SGENERATOR_TAG, Proto, Body}) ->
+    {?SOBJECT_TAG, {?GENERATOROBJ_TAG, Body}, {?SOME, Proto}, #{}, ?ELEMS_NONE, true};
 opened(Cell) -> Cell.
+
+%% §10.4.4.6 and §10.4.4.7. Its properties are its first, so they have the lowest
+%% seqs
+opened_arguments(Items, Callee, Shared) ->
+    Length = ?ITEM_COUNT(Items),
+    {Mapped, CalleeEntry} =
+        case Callee of
+            undefined ->
+                Thrower = {?SOME, element(?REALMSHARED_THROW_TYPE_ERROR, Shared)},
+                {?NONE, {?KEY_TEXT(?CALLEE_KEY),
+                         {?ACCESSORPROPERTY_TAG, Thrower, Thrower, false, false, 1}}};
+            _ -> {{?SOME, []}, ?HIDDEN_ENTRY(?CALLEE_KEY, Callee, 1)}
+        end,
+    {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, Length, Mapped},
+     element(?REALMSHARED_OBJECT_PROTO, Shared),
+     #{?KEY_ID(?LENGTH_KEY) => ?HIDDEN_ENTRY(?LENGTH_KEY, Length, 0),
+       ?KEY_ID(?CALLEE_KEY) => CalleeEntry,
+       ?KEY_ID(?SYMBOL_ITERATOR) =>
+           ?HIDDEN_ENTRY(?SYMBOL_ITERATOR, element(?REALMSHARED_ARRAY_VALUES, Shared), 2)},
+     {?ELEMS_DENSE, Items}, true}.
+
+opened_closure({_, Template, Env, Home, Unit}) ->
+    {?SOBJECT_TAG,
+     {?BYTECODEFN_TAG, Template, Env, Home, ?NONE, Unit, ?CLOSURE_BIRTH(Template, Unit)},
+     ?CLOSURE_PROTO(Template, Unit), #{}, ?ELEMS_NONE, true}.
 
 %% and as the heap keeps it
 compact_shaped({_, Shape, Proto, Slots}) ->
@@ -48,6 +93,20 @@ compact_array({?SOBJECT_TAG, {_, Len}, Proto, Props, Els, true} = Cell) when Pro
         _ -> Cell
     end;
 compact_array(Cell) -> Cell.
+
+compact_closure({?SOBJECT_TAG, {_, Template, Env, Home, ?NONE, Unit, _}, _, Props, _, _} = Cell)
+  when Props =:= #{} ->
+    Small = {?SCLOSURE_TAG, Template, Env, Home, Unit},
+    case opened_closure(Small) of
+        Cell -> Small;
+        _ -> Cell
+    end;
+compact_closure(Cell) -> Cell.
+
+compact_generator({?SOBJECT_TAG, {_, Body}, {?SOME, Proto}, Props, ?ELEMS_NONE, true})
+  when Props =:= #{} ->
+    {?SGENERATOR_TAG, Proto, Body};
+compact_generator(Cell) -> Cell.
 
 cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
     case Cell of
@@ -68,7 +127,12 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, element(?ORDERED_NEXT_SEQ, Table) bsl 2)};
         {?SSHAPEDOBJECT_TAG, _, _, _} -> made(St, compact_shaped(Cell));
+        {?SOBJECT_TAG, Kind, _, _, _, _} when element(1, Kind) =:= ?BYTECODEFN_TAG ->
+            made(St, compact_closure(Cell));
         {?SARRAY_TAG, {?VEC_TAG, Len, _, _, _, _}, _} when Len > 64 ->
+            {Made, St1} = made(St, Cell),
+            {Made, weighed(St1, Len)};
+        {?SARGUMENTS_TAG, {?VEC_TAG, Len, _, _, _, _}, _, _} when Len > 64 ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, Len)};
         _ -> made(St, Cell)
@@ -76,7 +140,7 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
 
 made(St, Cell) ->
     Id = element(?AGENT_NEXT_ID, St),
-    {{?HANDLE_TAG, Id}, ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell)}.
+    {Id, ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell)}.
 
 %% the agent with Cells, of which none weighs much, at the next ids
 cells_new(St, Cells) when tuple_size(St) =:= ?AGENT_SIZE ->
@@ -216,7 +280,7 @@ new_iter_result(St, V, Done) -> cell_new(St, ?ITER_RESULT(St, V, Done)).
 iter_result_shape() -> ?ITER_RESULT_HELD.
 
 %% drops whatever was remembered of the cell as it stood
-cell_set(St, {?HANDLE_TAG, Id}, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
+cell_set(St, Id, Cell) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
     Store = element(?AGENT_STORE, St),
     case Cell of
         {?SOBJECT_TAG, ?GLOBALOBJ, _, _, _, _} ->
@@ -238,6 +302,10 @@ cell_set(St, {?HANDLE_TAG, Id}, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
             forget(St2, Store, Id);
         {?SSHAPEDOBJECT_TAG, _, _, _} ->
             forget(put_cell(St, Id, compact_shaped(Cell)), Store, Id);
+        {?SOBJECT_TAG, Kind, _, _, _, _} when element(1, Kind) =:= ?BYTECODEFN_TAG ->
+            forget(put_cell(St, Id, compact_closure(Cell)), Store, Id);
+        {?SOBJECT_TAG, {?GENERATOROBJ_TAG, _}, _, _, _, _} ->
+            forget(put_cell(St, Id, compact_generator(Cell)), Store, Id);
         _ -> forget(put_cell(St, Id, Cell), Store, Id)
     end.
 
@@ -308,7 +376,8 @@ reshaped({?SOBJECT_TAG, _, Proto, Props, ?ELEMS_NONE, true} = Cell, {_, Offs} = 
   when map_size(Props) =:= map_size(Offs) ->
     try
         Slots = [begin
-                     #{Id := {Text, ?PLAIN_PROPERTY(V, _)}} = Props,
+                     #{Id := {Text, V, Meta}} = Props,
+                     true = ?IS_PLAIN_META(Meta),
                      Text = ?KEY_TEXT(K),
                      {Off, V}
                  end || {Id, {K, Off}} <- maps:to_list(Offs)],
@@ -321,7 +390,7 @@ reshaped(Cell, _) -> Cell.
 set_stored(Field, St, V) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_STORE, St, setelement(Field, element(?AGENT_STORE, St), V)).
 
-box_get(St, {?HANDLE_TAG, Id}) ->
+box_get(St, Id) when ?IS_HANDLE(Id) ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
         ?STORE_FREE_CELL -> dangling(<<"box_get">>);
         {?SBOX_TAG, V} -> V
@@ -333,11 +402,10 @@ dangling(Who) ->
 
 throw(St, V) -> erlang:error(?JS_THROW(St, V)).
 
-is_handle({?HANDLE_TAG, N}) when is_integer(N) -> true;
-is_handle(_) -> false.
+is_handle(V) -> ?IS_HANDLE(V).
 
 %% a box is never a prototype or a global object, so nothing watches this write
-box_set(St, {?HANDLE_TAG, Id}, V) when tuple_size(St) =:= ?AGENT_SIZE ->
+box_set(St, Id, V) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = arc_rt_arena_ffi:set(Id, {?SBOX_TAG, V}, element(?AGENT_CELLS, St)),
     with_cells(St, Cells).
 

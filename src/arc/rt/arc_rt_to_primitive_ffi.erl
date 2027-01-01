@@ -58,7 +58,7 @@ on_dates(St, Op, X, Y) ->
             end
     end.
 
-operand(St, {?HANDLE_TAG, _} = V) -> date_number(St, V);
+operand(St, V) when ?IS_HANDLE(V) -> date_number(St, V);
 operand(_, V) -> V.
 
 %% the number that arithmetic takes a date for, or miss
@@ -66,7 +66,7 @@ date_number(St, V) ->
     case kind(St, V) of
         {?DATEOBJ_TAG, _} ->
             case arc_rt_obj_ffi:get_symbol_data(St, V, ?SYMBOL_TO_PRIMITIVE) of
-                {?HANDLE_TAG, _} = Exotic ->
+                Exotic when ?IS_HANDLE(Exotic) ->
                     case token(St, Exotic) of
                         ?TOKEN_DATE_TO_PRIMITIVE ->
                             case arc_rt_obj_ffi:get_named_data(St, V, ?VALUE_OF_KEY) of
@@ -94,7 +94,7 @@ method(St, V, ?TOKEN_DATE_TO_STRING) ->
         _ -> miss
     end;
 method(St, V, ?TOKEN_OBJECT_TO_STRING) -> tagged(St, V);
-method(St, {?HANDLE_TAG, _} = V, ?TOKEN_ERROR_TO_STRING) ->
+method(St, V, ?TOKEN_ERROR_TO_STRING) when ?IS_HANDLE(V) ->
     case text_or(<<"Error">>, arc_rt_obj_ffi:get_named_data(St, V, ?NAME_KEY)) of
         miss -> miss;
         Name ->
@@ -111,7 +111,7 @@ method(_, _, _) -> miss.
 %% §20.1.3.6
 tagged(_, undefined) -> <<"[object Undefined]">>;
 tagged(_, null) -> <<"[object Null]">>;
-tagged(St, {?HANDLE_TAG, _} = V) ->
+tagged(St, V) when ?IS_HANDLE(V) ->
     case arc_rt_obj_ffi:get_symbol_data(St, V, ?SYMBOL_TO_STRING_TAG) of
         miss -> miss;
         Tag when ?IS_STR(Tag) -> in_brackets(arc_rt_js_string_ffi:text(Tag));
@@ -148,7 +148,7 @@ text_or(_, V) when ?IS_STR(V) -> arc_rt_js_string_ffi:text(V);
 text_or(_, _) -> miss.
 
 %% what an object is, and none for a primitive
-kind(St, {?HANDLE_TAG, Id}) ->
+kind(St, Id) when ?IS_HANDLE(Id) ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
         Cell when ?IS_SHAPED(Cell) -> ?ORDINARY;
         {?SOBJECT_TAG, Kind, _, _, _, _} -> Kind;

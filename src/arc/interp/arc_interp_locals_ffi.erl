@@ -270,7 +270,7 @@ pad(3) -> [undefined, undefined, undefined];
 pad(N) when N > 3 -> [undefined, undefined, undefined, undefined | pad(N - 4)].
 
 %% §10.2.1.2 sloppy this, miss means primitive needs a wrapper
-sloppy_this({?HANDLE_TAG, _} = This, _Global) -> This;
+sloppy_this(This, _Global) when ?IS_HANDLE(This) -> This;
 sloppy_this(undefined, Global) -> Global;
 sloppy_this(null, Global) -> Global;
 sloppy_this(js_tdz, _Global) -> js_tdz;

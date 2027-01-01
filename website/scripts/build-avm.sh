@@ -127,6 +127,13 @@ echo "==> gleam build (aot)"
 (cd "$REPO_ROOT/aot" && gleam deps download >/dev/null && gleam build --target erlang)
 AOT_BUILD="$REPO_ROOT/aot/build/dev/erlang"
 
+# The JS runtime's own Erlang again, as atomvm likes it (see ATOMVM in
+# arc_rt_layout.hrl): an integer past 28 bits costs a box there.
+echo "==> compile the runtime for AtomVM"
+ARC_OUT="$WORK/arc"
+rm -rf "$ARC_OUT" && mkdir -p "$ARC_OUT"
+erlc -DATOMVM -o "$ARC_OUT" $(grep -rlE 'arc_rt_layout.hrl|arc_interp_thread.hrl' "$REPO_ROOT/src" --include='*.erl')
+
 echo "==> compile shims"
 SHIM_OUT="$WORK/shims"
 rm -rf "$SHIM_OUT" && mkdir -p "$SHIM_OUT"
@@ -227,6 +234,7 @@ echo "==> pack arc.avm"
 # interpreter, arc_wasm_ffi's loop) and `aot` (JS → IR / Core / Erlang text).
 escript "$WEBSITE/scripts/pack_avm.escript" "$OUT/arc.avm" arc_aot_wasm_ffi \
   "$SHIM_OUT"/*.beam \
+  "$ARC_OUT"/*.beam \
   "$AOT_BUILD"/arc_aot/ebin/*.beam \
   "$REPO_ROOT"/build/dev/erlang/arc/ebin/*.beam \
   "$REPO_ROOT"/build/dev/erlang/gleam_stdlib/ebin/*.beam \

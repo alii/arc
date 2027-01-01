@@ -13,8 +13,9 @@
             V -> {hit, V}
         end).
 
-own_element(St, {?HANDLE_TAG, Id}, Idx)
-  when is_integer(Idx), Idx >= 0, Idx =< ?MAX_ARRAY_INDEX, tuple_size(St) =:= ?AGENT_SIZE ->
+own_element(St, Id, Idx)
+  when ?IS_HANDLE(Id), is_integer(Idx), Idx >= 0, Idx =< ?MAX_ARRAY_INDEX,
+       tuple_size(St) =:= ?AGENT_SIZE ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, {?VEC_TAG, Size, Shift, Root, HotIx, _} = Items, _}
           when Idx < Size, Idx bsr 4 =/= HotIx ->
@@ -27,6 +28,7 @@ own_element(St, {?HANDLE_TAG, Id}, Idx)
                 _ -> own_read({?ELEMS_DENSE, Items}, Idx)
             end;
         {?SARRAY_TAG, Items, _} -> own_read({?ELEMS_DENSE, Items}, Idx);
+        {?SARGUMENTS_TAG, Items, _, _} -> own_read({?ELEMS_DENSE, Items}, Idx);
         {?SOBJECT_TAG, Kind, _, Props, Els, _}
           when element(1, Kind) =:= ?ARRAYOBJ_TAG;
                element(1, Kind) =:= ?ARGUMENTSOBJ_TAG ->
@@ -148,10 +150,10 @@ stretches(St, Obj, Idx, End, Step, How, Call, Acc, Calls, Watch) ->
         Stopped -> Stopped
     end.
 
-walk(St, {?HANDLE_TAG, Id} = Obj, Idx, End, Step, How, Call, Acc)
-  when Idx =/= End, tuple_size(St) =:= ?AGENT_SIZE ->
+walk(St, Obj, Idx, End, Step, How, Call, Acc)
+  when ?IS_HANDLE(Obj), Idx =/= End, tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    case arena_get(Id, Cells) of
+    case arena_get(Obj, Cells) of
         {?SARRAY_TAG, Items, _} = Cell ->
             case arc_tree_array_ffi:run_at(Idx, Items) of
                 {Base, Run} ->
@@ -201,12 +203,12 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell)
 walk(St, Obj, Idx, End, Step, How, Call, Acc, _, _, _, _) ->
     walk(St, Obj, Idx, End, Step, How, Call, Acc).
 
-walked(St, {_, Id} = Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell) ->
+walked(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell) ->
     case element(?AGENT_CELLS, St) of
         Cells ->
             walk(St, Obj, Idx + Step, End, Step, How, Call, Acc, K + Step, Run, Cells, Cell);
         Now ->
-            case arena_get(Id, Now) of
+            case arena_get(Obj, Now) of
                 Cell ->
                     walk(St, Obj, Idx + Step, End, Step, How, Call, Acc, K + Step, Run, Now, Cell);
                 _ -> walk(St, Obj, Idx + Step, End, Step, How, Call, Acc)
@@ -221,7 +223,7 @@ run_at(Idx, {?ELEMS_SHIFTED, Offset, Slots}) when is_integer(Offset) ->
     end;
 run_at(_, _) -> none.
 
-plain_items(St, {?HANDLE_TAG, Id}) ->
+plain_items(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_store_ffi:opened(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))) of
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, _} when Props =:= #{} ->
             case dense_prefix(Els, Len) of
@@ -248,18 +250,13 @@ slots(_, Before, Before, Acc) -> Acc;
 slots(Run, Before, K, Acc) -> slots(Run, Before, K - 1, [element(K, Run) | Acc]).
 
 %% §7.3.19 createlistfromarraylike for plain arrays and arguments, else miss
-arg_list(St, {?HANDLE_TAG, Id}) ->
+arg_list(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, _} -> hole_free(arc_tree_array_ffi:to_list(Items));
+        {?SARGUMENTS_TAG, Items, _, _} -> {dense_args, arc_tree_array_ffi:to_list(Items)};
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, _}
           when map_size(Props) =:= 0 ->
             dense_prefix(Els, Len);
-        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, _,
-         #{?KEY_ID(?LENGTH_KEY) := {_, LenProp}, ?KEY_ID(?CALLEE_KEY) := {_, _}} = Props, Els, _}
-          when map_size(Props) =:= 2,
-               element(1, LenProp) =:= ?DATAPROPERTY_TAG,
-               is_integer(element(?DATAPROPERTY_VALUE, LenProp)) ->
-            dense_prefix(Els, element(?DATAPROPERTY_VALUE, LenProp));
         _ -> miss
     end;
 arg_list(_, _) -> miss.

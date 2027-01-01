@@ -79,7 +79,7 @@ target({num_kind, float16_kind} = Kind, V, NanToo) ->
     if
         V == 0 -> zero;
         V =:= js_nan, NanToo -> nan;
-        is_number(V); V =:= js_inf; V =:= js_neg_inf ->
+        ?IS_NUM(V); V =:= js_inf; V =:= js_neg_inf ->
             {?SOME, Bytes} = arc_rt_typed_elements_ffi:encode(Kind, [V]),
             case arc_rt_typed_elements_ffi:values(Kind, Bytes) of
                 [Same] when Same == V ->
@@ -89,7 +89,7 @@ target({num_kind, float16_kind} = Kind, V, NanToo) ->
             end;
         true -> nowhere
     end;
-target({num_kind, Kind}, V, NanToo) when is_number(V) ->
+target({num_kind, Kind}, V, NanToo) when ?IS_NUM(V) ->
     case Kind of
         float64_kind when V == 0 -> zero;
         float64_kind ->

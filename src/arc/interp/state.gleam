@@ -6,7 +6,7 @@ import arc/interp/kernel
 import arc/rt/bytecode.{type Code, type FuncTemplate, type TryFrame}
 import arc/rt/call.{type Completion}
 import arc/rt/gc as rt_gc
-import arc/rt/types.{type Agent, type Handle, type JsVal, Handle}
+import arc/rt/types.{type Agent, type Handle, type JsVal, type Unit}
 import arc/rt/val as rt_val
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -25,7 +25,7 @@ pub type State {
 pub type Frame {
   Frame(
     func: FuncTemplate,
-    unit_id: Int,
+    unit: Unit,
     return_to: ReturnTo,
     // what rt_gc.began said as the run did
     began: Int,
@@ -34,8 +34,6 @@ pub type Frame {
     try_stack: List(TryFrame),
     call_args: List(JsVal),
     eval_env: Option(Handle),
-    // the id of the realm the frame runs in
-    realm: Int,
   )
 }
 
@@ -147,7 +145,7 @@ pub fn with_agent(state: State, agent: Agent) -> State {
 pub fn frame_roots(state: State) -> List(Handle) {
   let State(agent: _, pc: _, stack:, locals:, frame:) = state
   let acc = push_frame_roots([], frame, stack, locals)
-  push_caller_roots(acc, frame.return_to) |> list.map(Handle)
+  push_caller_roots(acc, frame.return_to)
 }
 
 /// the units of the frames that run now
@@ -156,7 +154,7 @@ pub fn running_units(state: State) -> List(Int) {
 }
 
 fn push_units(acc: List(Int), frame: Frame) -> List(Int) {
-  let acc = [frame.unit_id, ..acc]
+  let acc = [frame.unit.id, ..acc]
   case frame.return_to {
     Outermost | Direct -> acc
     SavedFrame(caller:, ..)
@@ -168,21 +166,20 @@ fn push_units(acc: List(Int), frame: Frame) -> List(Int) {
 }
 
 fn push_frame_roots(
-  acc: List(Int),
+  acc: List(Handle),
   frame: Frame,
   stack: List(JsVal),
   locals: TupleArray(JsVal),
-) -> List(Int) {
+) -> List(Handle) {
   let Frame(
     func: _,
-    unit_id: _,
+    unit: _,
     return_to: _,
     began: _,
     depth: _,
     try_stack: _,
     call_args:,
     eval_env:,
-    realm: _,
   ) = frame
   acc
   |> rt_gc.push_refs(stack, _)
@@ -191,7 +188,7 @@ fn push_frame_roots(
   |> push_optional_handle(eval_env)
 }
 
-fn push_caller_roots(acc: List(Int), saved: ReturnTo) -> List(Int) {
+fn push_caller_roots(acc: List(Handle), saved: ReturnTo) -> List(Handle) {
   case saved {
     Outermost | Direct -> acc
     SavedFrame(caller:, pc: _, stack:, locals:, expects:) ->
@@ -295,17 +292,17 @@ fn resumed_locals(
   }
 }
 
-fn push_expected_roots(acc: List(Int), expects: Expects) -> List(Int) {
+fn push_expected_roots(acc: List(Handle), expects: Expects) -> List(Handle) {
   case expects {
     AnyValue -> acc
     Instance(this:) -> rt_gc.push_refs(this, acc)
-    StepOf(generator:, wants: _, site: _) -> [generator.id, ..acc]
+    StepOf(generator:, wants: _, site: _) -> [generator, ..acc]
   }
 }
 
-fn push_optional_handle(acc: List(Int), oh: Option(Handle)) -> List(Int) {
+fn push_optional_handle(acc: List(Handle), oh: Option(Handle)) -> List(Handle) {
   case oh {
-    Some(h) -> [h.id, ..acc]
+    Some(h) -> [h, ..acc]
     None -> acc
   }
 }

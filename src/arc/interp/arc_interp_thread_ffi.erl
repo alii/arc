@@ -21,8 +21,7 @@
 -define(WAITS(Parked, Pc, Locals, Stack),
         #suspended_frame{template = F#frame.func, pc = Pc, locals = Locals, stack = Stack,
                          try_stack = F#frame.try_stack, eval_env = F#frame.eval_env,
-                         parked = Parked, call_args = F#frame.call_args, realm = F#frame.realm,
-                         unit_id = F#frame.unit_id}).
+                         parked = Parked, call_args = F#frame.call_args, unit = F#frame.unit}).
 
 %% running
 
@@ -293,8 +292,8 @@ with_callees(#agent{store = Store} = A, Callees) ->
     A#agent{store = Store#store{callees = Callees}}.
 
 %% Fn has its last code now, for the sites that knew it before
-completed(A, Fn, Kind) ->
-    case ?CALLS:callee(Kind) of
+completed(A, Fn, Closure) ->
+    case ?CALLS:callee(Closure) of
         none -> A;
         Facts -> with_callees(A, arc_rt_callees_ffi:fill(Fn, Facts, ?CALLEES(A)))
     end.
@@ -368,8 +367,8 @@ placed(Hints, A) ->
                                   end, A, Hints),
     {maps:from_list(Placed), A1}.
 
-placed_one({callee, {?HANDLE_TAG, H} = Fn, Facts}, A) ->
-    {Place, Id, A1} = remembered(A, H, [], Fn, Facts),
+placed_one({callee, Fn, Facts}, A) when ?IS_HANDLE(Fn) ->
+    {Place, Id, A1} = remembered(A, Fn, [], Fn, Facts),
     {{known, Place, Id}, A1};
 placed_one({Seen, P, {found, K, V, Facts, Through}}, A) ->
     {Place, Id, A1} = remembered(lists:foldl(fun arc_rt_store_ffi:watched/2, A, Through), {P, K}, Through, V,
@@ -472,10 +471,10 @@ pushed(Pc, Ops, A, L, Back) ->
 met(A, V, K) ->
     case arc_interp_ffi:cell_of(A, V) of
         Cell when ?IS_SHAPED(Cell) ->
-            case ?HELD_SHAPE(Cell) of
-                {Shape, #{?KEY_ID(K) := {SK, At}}} when ?SAME_TEXT(SK, K) -> {Shape, At};
-                {_, #{?KEY_ID(K) := _}} -> none;
-                {Shape, _} -> {Shape, -1}
+            case ?OFFSETS(Cell) of
+                #{?KEY_ID(K) := {SK, At}} when ?SAME_TEXT(SK, K) -> {?SHAPE_ID(Cell), At};
+                #{?KEY_ID(K) := _} -> none;
+                _ -> {?SHAPE_ID(Cell), -1}
             end;
         _ -> none
     end.
@@ -491,30 +490,29 @@ known(A, Op, Recv, K, {Shape, -1} = Hint) ->
             case found(A, Above, K, 3, []) of
                 none -> Hint;
                 Found ->
-                    {?SOME, {?HANDLE_TAG, P}} = Above,
+                    {?SOME, P} = Above,
                     {Shape, P, Found}
             end;
         _ -> Hint
     end;
 known(_, _, _, _, Hint) -> Hint.
 
-found(A, {?SOME, {?HANDLE_TAG, H} = Proto}, K, Left, Through) when Left > 0 ->
+found(A, {?SOME, Proto}, K, Left, Through) when ?IS_HANDLE(Proto), Left > 0 ->
     case held(arc_interp_ffi:cell_of(A, Proto), K) of
         {found, V} ->
             Facts = case callee(A, V) of
                 none -> {};
                 Known -> Known
             end,
-            {found, K, V, Facts, [H | Through]};
-        {above, Above} -> found(A, Above, K, Left - 1, [H | Through]);
+            {found, K, V, Facts, [Proto | Through]};
+        {above, Above} -> found(A, Above, K, Left - 1, [Proto | Through]);
         none -> none
     end;
 found(_, _, _, _, _) -> none.
 
 held({?SOBJECT_TAG, Kind, Above, Props, _, _}, K) when ?IS_PLAIN_KIND(Kind) ->
     case Props of
-        #{?KEY_ID(K) := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}} when Text =:= ?KEY_TEXT(K) ->
-            {found, V};
+        #{?KEY_ID(K) := {Text, V, _}} when Text =:= ?KEY_TEXT(K) -> {found, V};
         #{?KEY_ID(K) := _} -> none;
         _ -> {above, Above}
     end;
@@ -529,25 +527,30 @@ held(_, _) -> none.
 %% what arc_rt_callees_ffi keeps of a function, {} when it has yet to get its last
 %% code, or none
 callee(A, Fn) ->
-    case arc_interp_ffi:cell_of(A, Fn) of
-        {?SOBJECT_TAG, #bytecode_fn{template = Template} = Kind, _, _, _, _} ->
+    case ?CALLS:closure_in(arc_interp_ffi:cell_of(A, Fn)) of
+        #s_closure{template = Template} = Closure ->
             case redrafted(A, Template) of
                 none ->
                     case Template#func_template.code of
-                        ?CODE(_, _, _, C) when not element(?TABLE_DRAFT, C) -> ?CALLS:callee(Kind);
+                        ?CODE(_, _, _, C) when not element(?TABLE_DRAFT, C) -> ?CALLS:callee(Closure);
                         _ -> {}
                     end;
-                Final -> ?CALLS:callee(Kind#bytecode_fn{template = Final})
+                Final -> ?CALLS:callee(Closure#s_closure{template = Final})
             end;
-        _ -> none
+        none -> none
     end.
 
 hint(Pc, #cx{hints = Hints}) -> maps:get(Pc, Hints, {none, 0}).
 
-put_hint(Pc, X) ->
+%% that may come from a read, and a frozen object is there to be read
+put_hint(Pc, #cx{shapes = Shapes} = X) ->
     case hint(Pc, X) of
         {_, -1} -> {none, 0};
-        Hint -> Hint
+        {Shape, _} = Hint ->
+            case Shapes of
+                #{Shape := {?SHAPE_TAG, _, {_, _, ?FROZEN, _}, _, _, _, _}} -> {none, 0};
+                _ -> Hint
+            end
     end.
 
 cx(A, #func_template{bytecode = Ops, lines = Lines, regs = Regs} = Template, Pcs, Keys) ->
@@ -1018,6 +1021,9 @@ compared(V) -> V.
 -define(IS_NAMED(K), element(1, K) =:= ?KEY_NAMED).
 
 -define(OBJECT(Cell, Stack), ?PROPS:new_cell(T, Stack, ?ENV, N, Cell)).
+-define(ARGUMENTS(Callee),
+        ?OBJECT({?SARGUMENTS_TAG, arc_tree_array_ffi:from_list(F#frame.call_args), Callee,
+                 (F#frame.unit)#unit.shared}, St)).
 -define(OBJECT_PROTO, ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, A#agent.realm)).
 -define(ARRAY(Items, Stack),
         ?PROPS:new_cell(T, Stack, ?ENV, N,
@@ -1032,21 +1038,15 @@ compared(V) -> V.
              _ -> Child
          end)).
 %% as rt/closure makes a function whose prototype can wait
--define(CLOSURE(Birth),
+-define(CLOSURE,
         begin
             Env = case Captures of
                 [] -> {};
                 _ -> arc_rt_env_ffi:capture(Captures, Nested, L, From)
             end,
-            #frame{unit_id = Unit, realm = Realm} = F,
-            Shared = element(?REALM_SHARED, A#agent.realm),
-            Kind = #bytecode_fn{template = ?THREADED(Id, Name, Child), env = Env, home_object = ?NONE,
-                                flags = Flags, fields_init = ?NONE, realm = Realm,
-                                unit_id = Unit, birth = Birth},
             ?PROPS:new_function(T, St, F, L, A, ?FAR, C, ?RS, N,
-                                {?SOBJECT_TAG, Kind,
-                                 element(?REALMSHARED_FUNCTION_PROTO, Shared), #{},
-                                 ?ELEMS_NONE, true})
+                                #s_closure{template = ?THREADED(Id, Name, Child), env = Env,
+                                           home_object = ?NONE, unit = F#frame.unit})
         end).
 
 %% ops that take the stack as they find it
@@ -1204,43 +1204,52 @@ op({create_rest_array, From}, Pc, S, X) ->
 op({get_template_object, Site, _} = Op, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, begin
-        Key = {element(?REALM_ID, A#agent.realm), ?UNIT_SITE(F#frame.unit_id, Site)},
+        Key = {element(?REALM_ID, A#agent.realm), ?UNIT_SITE(F#frame.unit#unit.id, Site)},
         case ?META(A)#store_meta.template_objects of
             #{Key := Object} -> ?GO(N, Object, St);
             _ -> via(Op, St, ?ENV, N, Pc, c)
         end
     end);
-op({create_arguments, Simple}, Pc, S, X) ->
+op({create_arguments, Simple}, Pc, S, #cx{template = Template} = X) ->
     N = ?ON(c),
-    ?PUSHING(S, begin
-        State = #state{agent = A, pc = Pc, stack = St, locals = L, frame = F},
-        {Arguments, A1} = 'arc@interp@call':arguments_object(State, Simple),
-        ?GO(N, Arguments, St, A1)
-    end);
+    #func_template{is_strict = Strict, lexical = Lexical} = Template,
+    case Simple andalso not Strict andalso 'arc@bytecode@lexical':slot_of(Lexical, active_func_ref) of
+        {some, I} ->
+            At = I + 1,
+            ?PUSHING(S, begin
+                Callee = case element(At, L) of
+                    Fn when ?IS_HANDLE(Fn) ->
+                        case arena_get(Fn, ?CELLS(A)) of
+                            {?SBOX_TAG, Boxed} -> Boxed;
+                            _ -> Fn
+                        end;
+                    Fn -> Fn
+                end,
+                ?ARGUMENTS(Callee)
+            end);
+        _ -> ?PUSHING(S, ?ARGUMENTS(undefined))
+    end;
 op({make_closure, Ix}, Pc, S, #cx{template = Parent} = X) ->
     #func_template{id = Id, name = Name, env_descriptors = Slots, nested_captures = Nested} = Child =
         element(Ix + 1, Parent#func_template.functions),
     Captures = 'arc@rt@bytecode':capture_slots(Parent, Slots),
     From = Parent#func_template.nested_captures,
-    Flags = 'arc@rt@closure':flags_of(Child),
     N = ?ON(c),
     case Child of
-        #func_template{is_generator = false, is_async = false, is_constructor = false} ->
-            ?PUSHING(S, ?CLOSURE({birth_pending, ?NONE}));
-        #func_template{is_generator = false, is_async = false, is_class_constructor = false} ->
-            ?PUSHING(S, ?CLOSURE(element(?REALMSHARED_CONSTRUCTOR_BIRTH, Shared)));
+        #func_template{is_generator = false, is_class_constructor = false} ->
+            ?PUSHING(S, ?CLOSURE);
         _ ->
             ?PUSHING(S, begin
                 Env = arc_rt_env_ffi:capture(Captures, Nested, L, From),
                 {Fn, A1} = 'arc@rt@closure':new_bytecode_function(
-                               A, ?THREADED(Id, Name, Child), Env, F#frame.unit_id),
+                               A, ?THREADED(Id, Name, Child), Env, F#frame.unit),
                 ?GO(N, Fn, St, A1)
             end)
     end;
 op({make_lazy_closure, Ix, Record}, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, begin
-        {Fn, A1} = 'arc@interp@lazy':make_closure(A, F#frame.func, F#frame.unit_id, L, Ix,
+        {Fn, A1} = 'arc@interp@lazy':make_closure(A, F#frame.func, F#frame.unit, L, Ix,
                                                   Record),
         ?GO(N, Fn, St, A1)
     end);
@@ -1264,10 +1273,9 @@ op(initial_yield, Pc, S, _) ->
         [Fn] = St,
         Waits = ?WAITS(parked_start, Pc + 1, flushed(F, L, ?RS), []),
         case generator_proto(F, Fn, A) of
-            {?HANDLE_TAG, _} = Proto ->
-                Kind = {?GENERATOROBJ_TAG, {?BODYWAITS_TAG, Waits}},
+            Proto when ?IS_HANDLE(Proto) ->
                 ?PROPS:new_cell(undefined, [], ?ENV, Return,
-                                {?SOBJECT_TAG, Kind, {?SOME, Proto}, #{}, ?ELEMS_NONE, true});
+                                {?SGENERATOR_TAG, Proto, {?BODYWAITS_TAG, Waits}});
             New ->
                 {Generator, A1} = 'arc@rt@async':New(A, Fn, Waits),
                 ?GO(Return, Generator, [], A1)
@@ -1475,7 +1483,7 @@ taking({unpack_array, Count, To}, Pc, X) ->
     end;
 taking(ret, Pc, _) ->
     ?FN ->
-        if is_integer(T), T > 0 -> resume(T, St, ?ENV);
+        if ?IS_INT(T), T > 0 -> resume(T, St, ?ENV);
            true -> via(ret, [T | St], ?ENV, none, Pc, e)
         end
     end;
@@ -1483,7 +1491,7 @@ taking(to_object, Pc, X) ->
     N = ?ON(c),
     ?FN ->
         case T of
-            {?HANDLE_TAG, _} -> ?GO(N, T, St);
+            Obj when ?IS_HANDLE(Obj) -> ?GO(N, T, St);
             _ -> via(to_object, [T | St], ?ENV, N, Pc, c)
         end
     end;
@@ -1491,7 +1499,7 @@ taking(to_string_val, Pc, X) ->
     N = ?ON(c),
     ?FN ->
         if ?IS_STR(T) -> ?GO(N, T, St);
-           is_integer(T) -> ?GO(N, integer_to_binary(T), St);
+           ?IS_INT(T) -> ?GO(N, integer_to_binary(T), St);
            true -> via(to_string_val, [T | St], ?ENV, N, Pc, c)
         end
     end;
@@ -1522,6 +1530,7 @@ taking(get_prototype_of, Pc, X) ->
             Cell when ?IS_SHAPED(Cell), element(1, ?SHAPED_PROTO(Cell)) =:= ?SOME ->
                 ?GO(N, element(2, ?SHAPED_PROTO(Cell)), St);
             {?SARRAY_TAG, _, {?SOME, Proto}} -> ?GO(N, Proto, St);
+            #s_closure{} = Cell -> ?GO(N, element(2, ?PROTO_OF(Cell)), St);
             _ -> via(get_prototype_of, [T | St], ?ENV, N, Pc, c)
         end
     end;
@@ -1530,7 +1539,7 @@ taking(get_super_value, Pc, X) ->
     N = ?ON(c),
     ?FN ->
         case St of
-            [{?HANDLE_TAG, _} = Base, _ | St1] when is_binary(T) ->
+            [Base, _ | St1] when ?IS_HANDLE(Base), is_binary(T) ->
                 case arc_interp_prop_ffi:get_elem(A, Base, T) of
                     miss -> via(get_super_value, [T | St], ?ENV, N, Pc, c);
                     V -> ?GO(N, V, St1)
@@ -1567,7 +1576,7 @@ taking(iterator_close, Pc, X) ->
     Site = taken_at(?ITER:takes_closed(N, Pc), Pc, X),
     ?FN ->
         case T of
-            {?ITERATORRECORD_TAG, {?HANDLE_TAG, Id}, _} ->
+            {?ITERATORRECORD_TAG, Id, _} when ?IS_HANDLE(Id) ->
                 ?LOOK(Id),
                 case ended_early(Near1, ?CELLS(A)) of
                     none -> ?ITER:close(T, St, ?ENV, N, Site);
@@ -1615,7 +1624,7 @@ step_site(N, Taker, Done, Pc, X) ->
 next(Site, Done) ->
     ?FN ->
         case T of
-            {?ARC_ITER, {?HANDLE_TAG, _}, _, _, ?VIEW_VALUES} ->
+            {?ARC_ITER, Obj, _, _, ?VIEW_VALUES} when ?IS_HANDLE(Obj) ->
                 ?PROPS:next_value(T, St, ?ENV, Site, Done);
             {?ARC_ITER, S, Off, _, _} when is_binary(S) ->
                 case S of
@@ -1632,7 +1641,7 @@ next(Site, Done) ->
 next_to_unpack(Site, Done) ->
     ?FN ->
         case T of
-            {?ARC_ITER, {?HANDLE_TAG, _}, _, _, ?VIEW_VALUES} ->
+            {?ARC_ITER, Obj, _, _, ?VIEW_VALUES} when ?IS_HANDLE(Obj) ->
                 ?PROPS:next_value(T, St, ?ENV, Site, Done);
             {?ARC_ITER, _, _, _, ?VIEW_ENTRIES} ->
                 case arc_rt_lang_ffi:array_iter_next(A, T) of
@@ -1676,23 +1685,28 @@ iterator_next({?ARC_ITER, _, _, _, _} = Record, St, ?ENV, Site, Done) ->
         iter_miss ->
             via(iterator_next, [Record | St], ?ENV, on_done(?NEXT, Done), ?PC1 - 1, c)
     end;
-iterator_next({?ITERATORRECORD_TAG, {?HANDLE_TAG, Id}, {?HANDLE_TAG, NextId}} = Record, St,
-              ?ENV, Site, Done) ->
-    case arena_get(NextId, ?CELLS(A)) of
+iterator_next({?ITERATORRECORD_TAG, Id, Next} = Record, St, ?ENV, Site, Done)
+  when ?IS_HANDLE(Id), ?IS_HANDLE(Next) ->
+    case arena_get(Next, ?CELLS(A)) of
         {?SOBJECT_TAG, {?NATIVEFN_TAG, ?TOKEN_GENERATOR_NEXT, _, _, _}, _, _, _, _} ->
             ?LOOK(Id),
             case waiting(Near1, F) of
-                #suspended_frame{} = Waits -> step_of([Record | St], ?ENV1, Site, Waits);
+                #suspended_frame{} = Waits -> step_of(Id, [Record | St], ?ENV1, Site, Waits);
                 _ -> step_any(Record, St, ?ENV1, Site, Done)
             end;
-        {?SOBJECT_TAG, #bytecode_fn{} = Method, _, _, _, _} ->
-            ?ITER:step(Record, St, ?ENV, element(5, Site), Method);
-        _ -> step_any(Record, St, ?ENV, Site, Done)
+        Method -> step_own(Record, St, ?ENV, Site, Done, Method)
     end;
 iterator_next(Record, St, ?ENV, Site, Done) -> step_any(Record, St, ?ENV, Site, Done).
 
-%% for the generator Near
-step_of([{_, Generator, _} | _] = St, ?ENV, Site, Waits) ->
+step_own(Record, St, ?ENV, Site, Done, Method) ->
+    case Method of
+        #s_closure{} -> ?ITER:step(Record, St, ?ENV, element(5, Site), Method);
+        {?SOBJECT_TAG, #bytecode_fn{} = Kind, _, _, _, _} ->
+            ?ITER:step(Record, St, ?ENV, element(5, Site), ?CLOSURE_OF(Kind));
+        _ -> step_any(Record, St, ?ENV, Site, Done)
+    end.
+
+step_of(Generator, St, ?ENV, Site, Waits) ->
     Saved = ?SAVED({step_of, Generator, loop_value, Site}),
     run_body(Generator, Near, Waits, undefined, Saved, F#frame.began, F#frame.depth, A).
 
@@ -1718,8 +1732,8 @@ next_by(Plan, Record, St, ?ENV, Site, Done) ->
 %% §14.4.14 step 7.a, where the iterator is a generator
 delegate(Sent, St, ?ENV, Site, Record) ->
     case arc_rt_lang_ffi:iter_step(A, Record) of
-        {resume_generator, {?HANDLE_TAG, H} = Generator} ->
-            Cell = arena_get(H, ?CELLS(A)),
+        {resume_generator, Generator} ->
+            Cell = arena_get(Generator, ?CELLS(A)),
             case waiting(Cell, F) of
                 #suspended_frame{} = Waits ->
                     Saved = ?SAVED({step_of, Generator, bare_value, Site}),
@@ -1727,57 +1741,56 @@ delegate(Sent, St, ?ENV, Site, Record) ->
                 _ -> via_jumping(yield_star, [Sent | St], ?ENV, ?PC1 - 1)
             end;
         _ ->
-            case ?ITER:bytecode_in(A, element(3, Record)) of
+            case ?ITER:closure_of(A, element(3, Record)) of
                 none -> via_jumping(yield_star, [Sent | St], ?ENV, ?PC1 - 1);
-                Kind -> ?ITER:delegate(Sent, St, ?ENV, element(5, Site), Kind)
+                Closure -> ?ITER:delegate(Sent, St, ?ENV, element(5, Site), Closure)
             end
     end.
 
 %% §10.1.14 for a call in F of the generator function Fn, or what does it in full
 generator_proto(#frame{func = #func_template{is_async = true}}, _, _) -> asyncgen_new;
-generator_proto(_, {_, H}, #agent{cells = Cells}) ->
-    case arena_get(H, Cells) of
-        {?SOBJECT_TAG, _, _, #{?KEY_ID(?PROTOTYPE_KEY) := {_, {?DATAPROPERTY_TAG, Value, _, _, _, _}}}, _, _}
-          when element(1, Value) =:= ?HANDLE_TAG ->
-            Value;
+generator_proto(_, Fn, #agent{cells = Cells}) ->
+    case arena_get(Fn, Cells) of
+        {?SOBJECT_TAG, _, _, #{?KEY_ID(?PROTOTYPE_KEY) := {_, Proto, _}}, _, _}
+          when ?IS_HANDLE(Proto) ->
+            Proto;
         _ -> gen_new
     end.
 
 %% §27.5.3.3, for a generator with this cell: what its body waits with, when it can
 %% go on as a frame on top of F, body_ended, or none when that is for the general path
-waiting(Cell, #frame{depth = Depth, realm = Realm})
+waiting(Cell, #frame{depth = Depth, unit = #unit{realm = Realm}})
   when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
-    case Cell of
-        {?SOBJECT_TAG, {?GENERATOROBJ_TAG, Body}, _, _, _, _} ->
-            case Body of
-                {?BODYWAITS_TAG,
-                 #suspended_frame{template = #func_template{code = ?CODE(_, _, _, _)},
-                                  realm = Realm} = Waits} ->
-                    Waits;
-                ?BODYENDED -> ?BODYENDED;
-                _ -> none
-            end;
+    Body = case Cell of
+        {?SGENERATOR_TAG, _, Own} -> Own;
+        {?SOBJECT_TAG, {?GENERATOROBJ_TAG, Own}, _, _, _, _} -> Own;
+        _ -> none
+    end,
+    case Body of
+        {?BODYWAITS_TAG, #suspended_frame{template = #func_template{code = ?CODE(_, _, _, _)},
+                                          unit = #unit{realm = Realm}} = Waits} ->
+            Waits;
+        ?BODYENDED -> ?BODYENDED;
         _ -> none
     end;
 waiting(_, _) -> none.
 
 %% runs Generator's body from there, on top of the frame that Saved keeps, which is at
 %% Depth of a run that Began. What it comes to goes to ?CALLS:end_step/9
-run_body({_, H}, Cell, Waits, Sent, Saved, Began, Depth, A) ->
+run_body(Generator, Cell, Waits, Sent, Saved, Began, Depth, A) ->
     #suspended_frame{template = Template, pc = Pc, locals = L, stack = St, try_stack = Tries,
-                     eval_env = EvalEnv, parked = Parked, call_args = Args, realm = Realm,
-                     unit_id = Unit} = Waits,
+                     eval_env = EvalEnv, parked = Parked, call_args = Args, unit = Unit} = Waits,
     #func_template{code = ?CODE(_, _, _, C), regs = Regs} = Template,
     Cell1 = ?WITH_BODY(Cell, ?BODYRUNS),
-    A1 = A#agent{cells = arc_rt_arena_ffi:set(H, Cell1, ?CELLS(A))},
-    F = #frame{func = Template, unit_id = Unit, return_to = Saved, began = Began, depth = Depth + 1,
-               try_stack = Tries, call_args = Args, eval_env = EvalEnv, realm = Realm},
+    A1 = A#agent{cells = arc_rt_arena_ffi:set(Generator, Cell1, ?CELLS(A))},
+    F = #frame{func = Template, unit = Unit, return_to = Saved, began = Began, depth = Depth + 1,
+               try_stack = Tries, call_args = Args, eval_env = EvalEnv},
     ?LOAD(Regs, L),
     St1 = case Parked of
         parked_op -> [Sent | St];
         parked_start -> St
     end,
-    resume(Pc, St1, F, L, A1, H, Cell1, -1, undefined, C, ?RS).
+    resume(Pc, St1, F, L, A1, Generator, Cell1, -1, undefined, C, ?RS).
 
 %% §27.5.3.7 the body in F yields V, to go on at Pc
 yielded(V, St, ?ENV, Pc) -> gives(V, St, F, flushed(F, L, ?RS), A, ?NEAR, Pc, yield).
@@ -1800,17 +1813,16 @@ gives(V, St, F, L, A, ?NEAR, Pc, How) ->
 
 %% see JsOps
 resume_async(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A,
-             {?HANDLE_TAG, H} = Context,
+             Context,
              #suspended_frame{template = #func_template{code = ?CODE(_, _, _, C)} = Template,
-                              eval_env = ?NONE, parked = parked_op, realm = Realm} = Body,
+                              eval_env = ?NONE, parked = parked_op,
+                              unit = #unit{realm = Realm} = Unit} = Body,
              Promise, Value)
-  when not element(?TABLE_DRAFT, C), Synced < ?MAX_CALL_DEPTH,
+  when ?IS_HANDLE(Context), not element(?TABLE_DRAFT, C), Synced < ?MAX_CALL_DEPTH,
        element(?REALM_ID, element(?AGENT_REALM, A)) =:= Realm ->
-    #suspended_frame{pc = Pc, locals = L, stack = St, try_stack = Tries, call_args = Args,
-                     unit_id = Unit} = Body,
-    F = #frame{func = Template, unit_id = Unit, return_to = outermost, began = A#agent.next_id,
-               depth = Synced + 1, try_stack = Tries, call_args = Args, eval_env = ?NONE,
-               realm = Realm},
+    #suspended_frame{pc = Pc, locals = L, stack = St, try_stack = Tries, call_args = Args} = Body,
+    F = #frame{func = Template, unit = Unit, return_to = outermost, began = A#agent.next_id,
+               depth = Synced + 1, try_stack = Tries, call_args = Args, eval_env = ?NONE},
     ?LOAD(Template#func_template.regs, L),
     try resume(Pc, [Value | St], F, L, A, ?FAR, C, ?RS) of
         {ok, {{suspended, await, V},
@@ -1818,7 +1830,7 @@ resume_async(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A,
                      frame = #frame{try_stack = Tries1, eval_env = ?NONE}}}} ->
             Body1 = Body#suspended_frame{pc = Pc1, locals = L1, stack = St1,
                                          try_stack = Tries1},
-            Cells = arc_rt_arena_ffi:set(H, {s_async_context, Body1, Promise},
+            Cells = arc_rt_arena_ffi:set(Context, {s_async_context, Body1, Promise},
                                          ?CELLS(A1)),
             A2 = A1#agent{cells = Cells, call_depth = Synced, frames = Frames,
                           gc_at = ?DUE_AFTER(Due, A1)},
@@ -1841,9 +1853,9 @@ resume_turns(#agent{cells = Cells, next_id = Id, gc_at = Due, store = Store} = A
     #store{microtasks = Jobs, meta = #store_meta{waiters = Waiters,
                                                  async_context_mapping = Mapping}} = Store,
     case arc_rt_job_queue_ffi:job_queue_pop(Jobs) of
-        {?SOME, {{?REACTIONJOB_TAG, ?IDENTITY_PASS_THROUGH, V, {?HANDLE_TAG, H} = Context, _,
-                  Mapping}, Rest}} when Waiters =:= [] ->
-            case arena_get(H, Cells) of
+        {?SOME, {{?REACTIONJOB_TAG, ?IDENTITY_PASS_THROUGH, V, Context, _, Mapping}, Rest}}
+          when ?IS_HANDLE(Context), Waiters =:= [] ->
+            case arena_get(Context, Cells) of
                 {s_async_context, Resume, Promise} ->
                     A1 = A#agent{store = Store#store{microtasks = Rest}},
                     case resume_async(A1, Context, Resume, Promise, V) of
@@ -1863,13 +1875,11 @@ on_done(More, Done) ->
 
 %% §27.5.3.4 what the cell of a generator becomes when a loop over it stops, or none
 %% when something has to run for that
-ended_early({?SOBJECT_TAG, {?GENERATOROBJ_TAG, {?BODYWAITS_TAG, #suspended_frame{} = Waits}},
-             {?SOME, Proto}, Props, _, _} = Cell, Cells)
-  when Props =:= #{} ->
+ended_early({?SGENERATOR_TAG, Proto, {?BODYWAITS_TAG, #suspended_frame{} = Waits}}, Cells) ->
     #suspended_frame{template = Template, pc = Pc, try_stack = Tries} = Waits,
     case Tries =:= [] andalso element(Pc, Template#func_template.bytecode) =/= yield_star
          andalso arc_rt_iteration_ffi:returns_as_made(Cells, Proto) of
-        true -> ?WITH_BODY(Cell, ?BODYENDED);
+        true -> {?SGENERATOR_TAG, Proto, ?BODYENDED};
         false -> none
     end;
 ended_early(_, _) -> none.

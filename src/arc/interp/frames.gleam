@@ -91,7 +91,7 @@ pub fn set_top_line(frames: List(FrameInfo), line: Int) -> List(FrameInfo) {
 pub fn innermost_unit(agent: Agent) -> Int {
   case agent.frames {
     [FrameInfo(unit_id:, ..), ..] -> unit_id
-    [Unlisted(innermost:, ..), ..] -> running(innermost).unit_id
+    [Unlisted(innermost:, ..), ..] -> running(innermost).unit.id
     [] -> no_unit
   }
 }
@@ -122,7 +122,7 @@ fn pending_frames(
     _, _ if wanted <= 0 -> []
     _, _ if behind <= 0 -> set_top_line(frames, line)
     _, Outermost | _, Direct -> [
-      frame_info_at(frame.func, frame.unit_id, line),
+      frame_info_at(frame.func, frame.unit.id, line),
       ..frames
     ]
     _, SavedFrame(caller:, pc:, ..)
@@ -131,7 +131,7 @@ fn pending_frames(
     | _, SavedAllRegs(caller:, pc:, ..)
     | _, SavedCont(caller:, pc:, ..)
     -> [
-      frame_info_at(frame.func, frame.unit_id, line),
+      frame_info_at(frame.func, frame.unit.id, line),
       ..pending_frames(
         frames,
         caller,

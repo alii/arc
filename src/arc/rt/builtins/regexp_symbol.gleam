@@ -22,8 +22,8 @@ import arc/rt/types.{
   type Agent, type Cell, type CompiledRegExp, type Handle, type JsVal,
   type Match, type MatchAllStep, KHandle, KNull, KUndef, Match, MatchByExec,
   MatchFrom, MatchesDone, NoMatch, RegExpStringIterator, SObject, classify,
-  mk_built_string, mk_int, mk_null, mk_object, mk_string, mk_undefined,
-  plain_object,
+  handle_id, mk_built_string, mk_int, mk_null, mk_object, mk_string,
+  mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -727,7 +727,7 @@ pub fn unwatched_step(
   h: Handle,
   cell: Cell,
 ) -> Option(#(Option(JsVal), Agent)) {
-  case next_match(st, h.id, cell) {
+  case next_match(st, handle_id(h), cell) {
     Advanced(done: True, agent:, ..) -> Some(#(None, agent))
     Advanced(done: False, value:, agent:) -> Some(#(Some(value), agent))
     IterMiss -> None

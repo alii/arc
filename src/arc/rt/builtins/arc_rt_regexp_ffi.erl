@@ -20,21 +20,21 @@
 %% The first three are for the interpreter, and give {value, agent}, or not_plain when
 %% the call could run code or throw, which it then has to prepare for
 
-test(St, {?HANDLE_TAG, Id} = Regexp, S) ->
-    case plain_cell(itself_and_prototype, St, arena_get(Id, element(?AGENT_CELLS, St))) of
+test(St, Regexp, S) ->
+    case plain_cell(itself_and_prototype, St, arena_get(Regexp, element(?AGENT_CELLS, St))) of
         {plain, Compiled, LastIndex} -> run(test, St, Regexp, Compiled, LastIndex, S);
         _ -> not_plain
     end.
 
-exec(St, {?HANDLE_TAG, Id} = Regexp, S) ->
-    case plain_cell(itself, St, arena_get(Id, element(?AGENT_CELLS, St))) of
+exec(St, Regexp, S) ->
+    case plain_cell(itself, St, arena_get(Regexp, element(?AGENT_CELLS, St))) of
         {plain, Compiled, LastIndex} -> run(exec, St, Regexp, Compiled, LastIndex, S);
         _ -> not_plain
     end.
 
 %% a method of the string S that is given a regexp first
-string_method(Method, St, S, {?HANDLE_TAG, Id} = Regexp, More) ->
-    case plain_cell(itself_and_symbols, St, arena_get(Id, element(?AGENT_CELLS, St))) of
+string_method(Method, St, S, Regexp, More) ->
+    case plain_cell(itself_and_symbols, St, arena_get(Regexp, element(?AGENT_CELLS, St))) of
         {plain, Compiled, LastIndex} ->
             string_method(Method, St, S, Regexp, Compiled, LastIndex, More);
         _ -> not_plain
@@ -89,11 +89,11 @@ replacer(With) ->
 %%   itself_and_prototype   exec and flags too, which its prototype has
 %%   itself_and_symbols     and what that has under symbols
 %% and its lastIndex is an index that can be written. Else not_plain
-plain(St, {?HANDLE_TAG, Id} = Regexp, Read) ->
-    case plain_cell(Read, St, arena_get(Id, element(?AGENT_CELLS, St))) of
+plain(St, Regexp, Read) ->
+    case plain_cell(Read, St, arena_get(Regexp, element(?AGENT_CELLS, St))) of
         unknown ->
             St1 = ?REGEXP:looked_into(St, Regexp),
-            case plain_cell(Read, St1, arena_get(Id, element(?AGENT_CELLS, St1))) of
+            case plain_cell(Read, St1, arena_get(Regexp, element(?AGENT_CELLS, St1))) of
                 unknown -> {not_plain, St1};
                 Plain -> {Plain, St1}
             end;
@@ -104,9 +104,9 @@ plain(St, {?HANDLE_TAG, Id} = Regexp, Read) ->
 plain_cell(Read, St, Cell) ->
     case Cell of
         {?SOBJECT_TAG, {?REGEXPOBJ_TAG, _, _, Compiled}, Proto,
-         #{?KEY_ID(?LAST_INDEX_KEY) := {_, {?DATAPROPERTY_TAG, LastIndex, true, _, _, _}}} = Props,
+         #{?KEY_ID(?LAST_INDEX_KEY) := {_, LastIndex, Meta}} = Props,
          _, _}
-          when is_integer(LastIndex), LastIndex >= 0,
+          when ?IS_INT(LastIndex), LastIndex >= 0, ?IS_WRITABLE(Meta),
                (Read =:= itself orelse map_size(Props) =:= 1) ->
             case Read =:= itself orelse untouched(Read, St, Proto) of
                 true when Compiled =:= ?NOT_COMPILED -> unknown;
@@ -121,11 +121,10 @@ plain_cell(Read, St, Cell) ->
 untouched(Read, St, {?SOME, Proto}) ->
     Cells = element(?AGENT_CELLS, St),
     case element(?REALM_REGEXP, element(?AGENT_REALM, St)) of
-        {?BUILTINPAIR_TAG, {?HANDLE_TAG, Id} = Own, {?HANDLE_TAG, Constructor}}
-          when Proto =:= Own ->
+        {?BUILTINPAIR_TAG, Proto, Constructor} ->
             case arena_get(Constructor, Cells) of
                 {?SOBJECT_TAG, ?REGEXP_CONSTRUCTOR(Seen, Symbols), _, _, _, _} ->
-                    case arena_get(Id, Cells) of
+                    case arena_get(Proto, Cells) of
                         Seen -> Symbols orelse Read =:= itself_and_prototype;
                         _ -> unknown
                     end;
@@ -233,15 +232,14 @@ ran(Want, St, Regexp, Compiled, Moves, LastIndex, S, {match, {Start, Size}, _} =
     end.
 
 %% the cells with a plain regexp's lastIndex at Next
-moved(Cells, {?HANDLE_TAG, Id}, Next) ->
-    arc_rt_arena_ffi:set(Id, with_last_index(arena_get(Id, Cells), Next), Cells).
+moved(Cells, Regexp, Next) ->
+    arc_rt_arena_ffi:set(Regexp, with_last_index(arena_get(Regexp, Cells), Next), Cells).
 
 with_last_index(
   {?SOBJECT_TAG, Kind, Proto,
-   #{?KEY_ID(?LAST_INDEX_KEY) := {Text, {_, _, Writable, Enumerable, Configurable, Seq}}} = Props,
+   #{?KEY_ID(?LAST_INDEX_KEY) := {Text, _, Meta}} = Props,
    Els, Extensible}, Next) ->
-    LastIndex = {?DATAPROPERTY_TAG, Next, Writable, Enumerable, Configurable, Seq},
-    {?SOBJECT_TAG, Kind, Proto, Props#{?KEY_ID(?LAST_INDEX_KEY) := {Text, LastIndex}},
+    {?SOBJECT_TAG, Kind, Proto, Props#{?KEY_ID(?LAST_INDEX_KEY) := {Text, Next, Meta}},
      Els, Extensible}.
 
 %% always, like v8, because leaving one out would leave stale statics
@@ -250,7 +248,7 @@ matched(St, Cells, S, Match) when tuple_size(St) =:= ?AGENT_SIZE ->
 
 statics(St, S, Match) ->
     Regexp = element(?REALM_REGEXP, element(?AGENT_REALM, St)),
-    {?BUILTINPAIR_TAG, _, {?HANDLE_TAG, Constructor}} = Regexp,
+    {?BUILTINPAIR_TAG, _, Constructor} = Regexp,
     Text = text(S),
     case element(?AGENT_REGEXP_STATICS, St) of
         ?LEGACY_STATICS(Constructor, _, _, _, Others) ->
@@ -268,7 +266,7 @@ exec_answer(St, Cells, ?COMPILED_REGEXP(_, _, ?NO_GROUP_NAMES, _, _, false), S,
     Id = element(?AGENT_NEXT_ID, St),
     Cell = exec_result(St, Values, index_at(S, Start), S, undefined),
     Cells1 = arc_rt_arena_ffi:set(Id, Cell, Cells),
-    {{?HANDLE_TAG, Id},
+    {Id,
      setelement(?AGENT_REGEXP_STATICS,
                 setelement(?AGENT_NEXT_ID, setelement(?AGENT_CELLS, St, Cells1), Id + 1),
                 statics(St, S, Match))};
@@ -293,11 +291,11 @@ slice(S, Start, Size) -> arc_rt_js_string_ffi:byte_slice(S, Start, Size).
 %% No seq handed out since is below 3, so what gets added later comes after these
 exec_result(St, Values, Index, Subject, GroupsValue) ->
     Groups = case GroupsValue of
-        undefined -> ?NAMED_ENTRY(?GROUPS_KEY, ?PLAIN_PROPERTY(undefined, 2));
-        _ -> ?NAMED_ENTRY(?GROUPS_KEY, ?PLAIN_PROPERTY(GroupsValue, 2))
+        undefined -> ?NAMED_ENTRY(?GROUPS_KEY, undefined, 2);
+        _ -> ?NAMED_ENTRY(?GROUPS_KEY, GroupsValue, 2)
     end,
-    Props = #{?KEY_ID(?INDEX_KEY) => ?NAMED_ENTRY(?INDEX_KEY, ?PLAIN_PROPERTY(Index, 0)),
-              ?KEY_ID(?INPUT_KEY) => ?NAMED_ENTRY(?INPUT_KEY, ?PLAIN_PROPERTY(Subject, 1)),
+    Props = #{?KEY_ID(?INDEX_KEY) => ?NAMED_ENTRY(?INDEX_KEY, Index, 0),
+              ?KEY_ID(?INPUT_KEY) => ?NAMED_ENTRY(?INPUT_KEY, Subject, 1),
               ?KEY_ID(?GROUPS_KEY) => Groups},
     {?SOBJECT_TAG, {?ARRAYOBJ_TAG, length(Values)},
      ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)), Props,

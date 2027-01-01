@@ -18,26 +18,25 @@ plain_enumerable_keys(Props) ->
         _ -> [{?KEY_INDEX, I} || I <- lists:sort(Idx)] ++ NamedKeys
     end.
 
-%% enumerable and seq sit at the same positions in both property records
-plain_key(Slot, Entry, {Idx, Named} = Acc) ->
-    Prop = element(2, Entry),
-    case element(?DATAPROPERTY_ENUMERABLE, Prop) of
-        false -> Acc;
-        true ->
-            case arc_rt_prop_map_ffi:key_at(Slot, Entry) of
-                {?KEY_INDEX, I} -> {[I | Idx], Named};
-                {?KEY_NAMED, _, _} = K ->
-                    {Idx, [{element(?DATAPROPERTY_SEQ, Prop), K} | Named]};
-                _ -> Acc
-            end
-    end.
+plain_key(Slot, Entry, Acc) ->
+    plain_key(arc_rt_prop_map_ffi:key_at(Slot, Entry), Entry, Slot, Acc).
 
-shaped_keys(Offs) ->
+plain_key(K, {?MOVED, _, _, Entry}, Slot, Acc) -> plain_key(K, Entry, Slot, Acc);
+plain_key(K, {_, _, Meta}, _, Acc) when ?IS_ENUMERABLE(Meta) -> listed(K, ?META_SEQ(Meta), Acc);
+plain_key(K, {_, {?ACCESSORPROPERTY_TAG, _, _, true, _, Seq}}, _, Acc) -> listed(K, Seq, Acc);
+plain_key(_, _, _, Acc) -> Acc.
+
+listed({?KEY_INDEX, I}, _, {Idx, Named}) -> {[I | Idx], Named};
+listed({?KEY_NAMED, _, _} = K, Seq, {Idx, Named}) -> {Idx, [{Seq, K} | Named]};
+listed(_, _, Acc) -> Acc.
+
+shaped_keys(Shape) ->
+    Offs = element(2, Shape),
     [K || {{?KEY_NAMED, _, _} = K, _} <- lists:keysort(2, maps:values(Offs))].
 
 %% gives a property that is already plain another value
-put_plainly(St, {?HANDLE_TAG, Id} = Holder, K, V) ->
-    case plainly(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)), K) of
+put_plainly(St, Holder, K, V) when ?IS_HANDLE(Holder) ->
+    case plainly(arc_rt_arena_ffi:get(Holder, element(?AGENT_CELLS, St)), K) of
         miss -> {error, nil};
         Was when Was =:= V -> {ok, St};
         _ ->
@@ -52,7 +51,7 @@ put_plainly(St, {?HANDLE_TAG, Id} = Holder, K, V) ->
     end.
 
 %% the value an object holds as a writable, enumerable and configurable property
-plainly(Cell, {?KEY_NAMED, KId, _} = K) when ?IS_SHAPED(Cell) ->
+plainly(Cell, {?KEY_NAMED, KId, _} = K) when ?IS_SHAPED(Cell), ?CAN_GROW(Cell) ->
     case ?OFFSETS(Cell) of
         #{KId := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Cell, Off);
         _ -> miss
@@ -77,8 +76,7 @@ plainly(_, _) -> miss.
 
 %% own data props from names and values in turns, or props_miss when two want one slot
 plain_props([Name, V | Rest], Seq, Acc) ->
-    Prop = ?PLAIN_PROPERTY(V, Seq),
-    plain_props(Rest, Seq + 1, [entry(Name, Prop) | Acc]);
+    plain_props(Rest, Seq + 1, [entry(Name, V, Seq) | Acc]);
 plain_props([], Seq, Acc) ->
     Map = maps:from_list(Acc),
     case map_size(Map) =:= length(Acc) of
@@ -86,20 +84,20 @@ plain_props([], Seq, Acc) ->
         false -> props_miss
     end.
 
-entry(<<C, _/binary>> = B, Prop) when ?DIGIT(C) ->
+entry(<<C, _/binary>> = B, V, Seq) when ?DIGIT(C) ->
     try binary_to_integer(B) of
         N when N >= 0, N =< ?MAX_ARRAY_INDEX ->
             case integer_to_binary(N) =:= B of
-                true -> {?INDEX_SLOT(N), ?INDEX_ENTRY(Prop)};
-                false -> named_entry(B, Prop)
+                true -> {?INDEX_SLOT(N), ?PLAIN_ENTRY(<<>>, V, Seq)};
+                false -> named_entry(B, V, Seq)
             end;
-        _ -> named_entry(B, Prop)
+        _ -> named_entry(B, V, Seq)
     catch
-        error:badarg -> named_entry(B, Prop)
+        error:badarg -> named_entry(B, V, Seq)
     end;
-entry(B, Prop) -> named_entry(B, Prop).
+entry(B, V, Seq) -> named_entry(B, V, Seq).
 
-named_entry(B, Prop) -> {arc_bytecode_key_ffi:hash(B) * 2, {B, Prop}}.
+named_entry(B, V, Seq) -> {arc_bytecode_key_ffi:hash(B) * 2, ?PLAIN_ENTRY(B, V, Seq)}.
 -define(PLAIN(C), (C =/= $" andalso C =/= $\\ andalso C >= 16#20)).
 %% Acc with the N bytes of Bin from Start and a character after it. It is a plain
 %% copy for as long as it is short, and then grows in place. Not a function, as a
@@ -599,8 +597,8 @@ p_made(<<R/binary>>, Bin, P, In, Acc, Stack, Env, [Id | Cells], Cell) ->
     case Id band ?MADE_MASK of
         ?MADE_MASK ->
             Env2 = setelement(1, Env1, stored(element(1, Env1), Made)),
-            p_next(R, Bin, P, In, Acc, Stack, Env2, [Id + 1], {?HANDLE_TAG, Id});
-        _ -> p_next(R, Bin, P, In, Acc, Stack, Env1, Made, {?HANDLE_TAG, Id})
+            p_next(R, Bin, P, In, Acc, Stack, Env2, [Id + 1], Id);
+        _ -> p_next(R, Bin, P, In, Acc, Stack, Env1, Made, Id)
     end.
 
 object_proto(St) -> ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)).

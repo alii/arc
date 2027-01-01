@@ -5,13 +5,15 @@ import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 
+const first = arena.first_id
+
 fn check(a: arena.Arena(Int), model: dict.Dict(Int, Int), upto: Int) -> Nil {
   int.range(from: -1, to: upto, with: Nil, run: fn(nil, id) {
     let want = case dict.get(model, id) {
       Ok(v) -> Some(v)
       Error(Nil) -> None
     }
-    assert arena.get_option(id, a) == want
+    assert arena.get_option(first + id, a) == want
     nil
   })
 }
@@ -21,11 +23,11 @@ pub fn set_get_across_levels_test() {
   let #(a, model) =
     list.fold(ids, #(arena.new(), dict.new()), fn(acc, id) {
       let #(a, m) = acc
-      #(arena.set(id, id * 7, a), dict.insert(m, id, id * 7))
+      #(arena.set(first + id, id * 7, a), dict.insert(m, id, id * 7))
     })
   check(a, model, 70_100)
   list.each(ids, fn(id) {
-    assert arena.get(id, a) == id * 7
+    assert arena.get(first + id, a) == id * 7
   })
   assert arena.count(a) == list.length(ids)
 }
@@ -33,18 +35,18 @@ pub fn set_get_across_levels_test() {
 pub fn overwrite_and_free_test() {
   let a =
     int.range(from: 0, to: 300, with: arena.new(), run: fn(a, id) {
-      arena.set(id, id, a)
+      arena.set(first + id, id, a)
     })
-  let a = arena.set(5, -5, a)
-  let a = arena.set(299, -299, a)
-  let a = arena.free(6, a)
-  let a = arena.free(298, a)
-  let a = arena.free(10_000, a)
-  assert arena.get(5, a) == -5
-  assert arena.get(299, a) == -299
-  assert arena.get_option(6, a) == None
-  assert arena.get_option(298, a) == None
-  assert arena.get(7, a) == 7
+  let a = arena.set(first + 5, -5, a)
+  let a = arena.set(first + 299, -299, a)
+  let a = arena.free(first + 6, a)
+  let a = arena.free(first + 298, a)
+  let a = arena.free(first + 10_000, a)
+  assert arena.get(first + 5, a) == -5
+  assert arena.get(first + 299, a) == -299
+  assert arena.get_option(first + 6, a) == None
+  assert arena.get_option(first + 298, a) == None
+  assert arena.get(first + 7, a) == 7
   assert arena.count(a) == 298
 }
 
@@ -58,7 +60,7 @@ fn ids(from: Int, count: Int) -> List(Int) {
 
 // around the end of a leaf, of the low leaves, and of a trie of each height
 pub fn add_is_a_set_for_each_test() {
-  use first <- list.each([
+  use at <- list.each([
     0,
     1,
     13,
@@ -72,8 +74,9 @@ pub fn add_is_a_set_for_each_test() {
     524_280,
   ])
   use count <- list.each([0, 1, 3, 4, 5, 15, 16, 17, 20, 33, 600])
+  let first = first + at
   let before =
-    ids(int.max(first - 40, 0), int.min(first, 40))
+    ids(int.max(first - 40, arena.first_id), int.min(at, 40))
     |> list.fold(arena.new(), fn(a, id) { arena.set(id, -id, a) })
   let new = ids(first, count)
   let one_by_one = list.fold(new, before, fn(a, id) { arena.set(id, id, a) })
@@ -83,7 +86,8 @@ pub fn add_is_a_set_for_each_test() {
   // and what follows finds the arena in order
   let next = first + count
   let later = fn(a) {
-    arena.set(next, 7, a) |> arena.set(int.max(first - 20, 0), 8, _)
+    arena.set(next, 7, a)
+    |> arena.set(int.max(first - 20, arena.first_id), 8, _)
   }
   assert all(later(added)) == all(later(one_by_one))
   list.each(new, fn(id) {
@@ -100,36 +104,44 @@ fn mark(
 ) -> #(arena.Marks, Int, List(Int), Int)
 
 pub fn keep_marked_test() {
-  let live = [2, 3, 40, 41, 42, 1000, 1001, 5000, 20_001]
-  let cell = fn(id) { SBox(mk_int(id)) }
+  let live =
+    [2, 3, 40, 41, 42, 1000, 1001, 5000, 20_001] |> list.map(int.add(first, _))
+  let cell = fn(id) { SBox(mk_int(id - first)) }
   let a =
     int.range(from: 0, to: 600_000, with: arena.new(), run: fn(a, id) {
-      arena.set(id, cell(id), a)
+      arena.set(first + id, cell(first + id), a)
     })
   use watermark <- list.each([0, 41, 2047, 2048, 4099])
+  let watermark = first + watermark
   let #(marks, count, weak, past) = mark(a, live, watermark, [])
   let young = list.filter(live, fn(id) { id >= watermark })
   assert count == list.length(young)
   assert weak == []
-  assert past == 20_002
+  assert past == first + 20_002
   let b = arena.keep_marked(watermark, marks, past, a)
   let kept = arena.fold(fn(id, _, acc) { [id, ..acc] }, [], b)
-  let old = int.range(from: 0, to: watermark, with: [], run: list.prepend)
+  let old = int.range(from: first, to: watermark, with: [], run: list.prepend)
   assert kept == list.append(list.reverse(young), old)
   assert arena.diff_below(watermark, a, b) == []
-  let b = arena.set(20_002, cell(9), arena.set(700_000, cell(8), b))
-  assert arena.get(20_002, b) == cell(9)
-  assert arena.get(700_000, b) == cell(8)
-  assert arena.get(5000, b) == cell(5000)
+  let b =
+    arena.set(
+      first + 20_002,
+      cell(first + 9),
+      arena.set(first + 700_000, cell(first + 8), b),
+    )
+  assert arena.get(first + 20_002, b) == cell(first + 9)
+  assert arena.get(first + 700_000, b) == cell(first + 8)
+  assert arena.get(first + 5000, b) == cell(first + 5000)
 }
 
 // an arena grows a level where the other has none
 pub fn diff_of_unlike_depths_test() {
   let of = fn(ids) {
-    list.fold(ids, arena.new(), fn(a, id) { arena.set(id, id, a) })
+    list.fold(ids, arena.new(), fn(a, id) { arena.set(first + id, id, a) })
   }
   let diff = fn(old, new) {
-    arena.diff_below(600_000, old, new)
+    arena.diff_below(first + 600_000, old, new)
+    |> list.map(int.subtract(_, first))
     |> list.sort(int.compare)
   }
   let low = [3, 2100, 9000]
@@ -142,8 +154,8 @@ pub fn diff_of_unlike_depths_test() {
 pub fn ascending_fold_order_test() {
   let a =
     [900, 1, 300, 16, 0]
-    |> list.fold(arena.new(), fn(a, id) { arena.set(id, id, a) })
-  let seen = arena.fold(fn(id, _, acc) { [id, ..acc] }, [], a)
+    |> list.fold(arena.new(), fn(a, id) { arena.set(first + id, id, a) })
+  let seen = arena.fold(fn(id, _, acc) { [id - first, ..acc] }, [], a)
   assert seen == [900, 300, 16, 1, 0]
   assert int.sum(seen) == 1217
 }
@@ -169,10 +181,10 @@ pub fn sparse_deep_arena_test() {
   }
   list.fold(ids, #(arena.new(), dict.new()), fn(acc, id) {
     let #(a, m) = acc
-    let a = arena.set(id, id * 3, a)
+    let a = arena.set(first + id, id * 3, a)
     let m = dict.insert(m, id, id * 3)
     list.each(list.flat_map(ids, near), fn(probe) {
-      assert arena.get_option(probe, a)
+      assert arena.get_option(first + probe, a)
         == option.from_result(dict.get(m, probe))
     })
     #(a, m)

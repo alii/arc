@@ -5,7 +5,7 @@ import arc/interp/state.{type Outcome, type State, type VmError}
 import arc/rt/bytecode.{type FuncTemplate, FuncTemplate}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type ObjKind, type Resume, BytecodeFn,
+  type Agent, type Cell, type Handle, type JsVal, type Resume, BytecodeFn,
   SObject, StoreMeta,
 }
 import gleam/dict
@@ -43,7 +43,7 @@ fn build(agent: Agent, template: FuncTemplate) -> #(FuncTemplate, Agent)
 pub fn call_bytecode(
   agent: Agent,
   fn_h: Handle,
-  kind: ObjKind,
+  cell: Cell,
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent)
@@ -53,7 +53,7 @@ pub fn call_bytecode(
 pub fn prepare_call(
   agent: Agent,
   fn_h: Handle,
-  kind: ObjKind,
+  closure: Cell,
   this: JsVal,
 ) -> fn(Agent, List(JsVal)) -> #(JsVal, Agent)
 

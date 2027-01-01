@@ -15,8 +15,7 @@ pub fn park(state: State, parked: ParkedAt) -> Resume {
     eval_env: state.frame.eval_env,
     parked:,
     call_args: state.frame.call_args,
-    realm: state.frame.realm,
-    unit_id: state.frame.unit_id,
+    unit: state.frame.unit,
   )
 }
 
@@ -30,8 +29,7 @@ pub fn unpark(agent: Agent, resume: Resume) -> State {
     eval_env:,
     parked: _,
     call_args:,
-    realm: _,
-    unit_id:,
+    unit:,
   ) = resume
     as "unpark: not a frame of bytecode"
   let line = line_table.at(pc, template.lines)
@@ -48,14 +46,13 @@ pub fn unpark(agent: Agent, resume: Resume) -> State {
     locals:,
     frame: Frame(
       func: template,
-      unit_id:,
+      unit:,
       return_to: Outermost,
       began: rt_gc.began(agent),
       depth: agent.call_depth,
       try_stack:,
       call_args:,
       eval_env:,
-      realm: agent.realm.id,
     ),
   )
 }

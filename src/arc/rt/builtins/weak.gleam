@@ -15,7 +15,7 @@ import arc/rt/types.{
   SObject, WeakMapConstructor, WeakMapDelete, WeakMapGet, WeakMapGetOrInsert,
   WeakMapGetOrInsertComputed, WeakMapHas, WeakMapObj, WeakMapSet, WeakN,
   WeakObjKey, WeakSetAdd, WeakSetConstructor, WeakSetDelete, WeakSetHas,
-  WeakSetObj, WeakSymKey, classify, mk_bool, mk_object, mk_undefined,
+  WeakSetObj, WeakSymKey, classify, handle_id, mk_bool, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict.{type Dict}
@@ -378,7 +378,7 @@ fn require_weak_set(
 
 fn to_weak_key(v: JsVal) -> Option(WeakKey) {
   case classify(v) {
-    KHandle(h) -> Some(WeakObjKey(h.id))
+    KHandle(h) -> Some(WeakObjKey(handle_id(h)))
     KSym(id) ->
       case symbol.is_registered(id) {
         True -> None

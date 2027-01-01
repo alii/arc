@@ -16,16 +16,16 @@
 %% a typed array whose length is right, and the storage of its buffer
 -record(view, {id, buffer, storage, kind, size, offset, len, tracks}).
 
-method(St, {data_view_n, {data_view_get, Element}}, {?HANDLE_TAG, Id}, [At | More])
-  when is_integer(At), At >= 0 ->
+method(St, {data_view_n, {data_view_get, Element}}, Id, [At | More])
+  when ?IS_HANDLE(Id), ?IS_INT(At), At >= 0 ->
     Little = flag(More),
     Size = element_size(Element),
     case place(St, Id, At, Size) of
         {_, Storage, Pos} -> value(Element, Little, read(Storage, Pos, Size), St);
         _ -> not_plain
     end;
-method(St, {data_view_n, {data_view_set, Element}}, {?HANDLE_TAG, Id}, [At, V | More])
-  when is_integer(At), At >= 0 ->
+method(St, {data_view_n, {data_view_set, Element}}, Id, [At, V | More])
+  when ?IS_HANDLE(Id), ?IS_INT(At), At >= 0 ->
     Little = flag(More),
     case chunk(Element, V) of
         miss -> not_plain;
@@ -37,18 +37,24 @@ method(St, {data_view_n, {data_view_set, Element}}, {?HANDLE_TAG, Id}, [At, V | 
                 _ -> not_plain
             end
     end;
-method(St, {typed_array_n, Which}, {?HANDLE_TAG, Id} = This, Args)
-  when Which =:= typed_array_prototype_set; Which =:= typed_array_prototype_subarray;
-       Which =:= typed_array_prototype_slice; Which =:= typed_array_prototype_fill;
-       Which =:= typed_array_prototype_index_of; Which =:= typed_array_prototype_includes;
-       Which =:= typed_array_prototype_last_index_of; Which =:= typed_array_prototype_at;
-       Which =:= typed_array_prototype_join; Which =:= typed_array_prototype_copy_within;
-       Which =:= typed_array_prototype_reverse ->
+method(St, {typed_array_n, Which}, Id = This, Args)
+  when ?IS_HANDLE(Id),
+       (Which =:= typed_array_prototype_set orelse
+        Which =:= typed_array_prototype_subarray orelse
+        Which =:= typed_array_prototype_slice orelse
+        Which =:= typed_array_prototype_fill orelse
+        Which =:= typed_array_prototype_index_of orelse
+        Which =:= typed_array_prototype_includes orelse
+        Which =:= typed_array_prototype_last_index_of orelse
+        Which =:= typed_array_prototype_at orelse
+        Which =:= typed_array_prototype_join orelse
+        Which =:= typed_array_prototype_copy_within orelse
+        Which =:= typed_array_prototype_reverse) ->
     case view(St, Id) of
         #view{} = View -> typed(Which, St, View, This, Args);
         _ -> not_plain
     end;
-method(St, {array_buffer_n, array_buffer_slice}, {?HANDLE_TAG, Id}, Args) ->
+method(St, {array_buffer_n, array_buffer_slice}, Id, Args) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     Pair = element(?REALM_ARRAY_BUFFER, element(?AGENT_REALM, St)),
     case kind(Cells, Id) of
@@ -90,7 +96,7 @@ total(_) -> miss.
 view(St, Id) ->
     Cells = element(?AGENT_CELLS, St),
     case kind(Cells, Id) of
-        {?TYPEDARRAYOBJ_TAG, {?HANDLE_TAG, Buffer}, Kind, Offset, Declared} ->
+        {?TYPEDARRAYOBJ_TAG, Buffer, Kind, Offset, Declared} ->
             {_, Storage} = kind(Cells, Buffer),
             Size = ?ELEMENTS:size_of(Kind),
             case {total(Storage), Declared} of
@@ -109,7 +115,7 @@ view(St, Id) ->
 place(St, Id, At, Size) ->
     Cells = element(?AGENT_CELLS, St),
     case kind(Cells, Id) of
-        {?DATAVIEWOBJ_TAG, {?HANDLE_TAG, Buffer}, Offset, Declared} ->
+        {?DATAVIEWOBJ_TAG, Buffer, Offset, Declared} ->
             {_, Storage} = kind(Cells, Buffer),
             case {total(Storage), Declared} of
                 {Total, {?SOME, Len}}
@@ -133,7 +139,7 @@ written(St, Buffer, Storage, At, Bytes) ->
     {?SOME, Storage1} = ?BUFFER:region_written(Storage, At, Bytes),
     Cell = arc_rt_arena_ffi:get(Buffer, element(?AGENT_CELLS, St)),
     Cell1 = setelement(?SOBJECT_KIND, Cell, {?ARRAYBUFFEROBJ_TAG, Storage1}),
-    arc_rt_store_ffi:cell_set(St, {?HANDLE_TAG, Buffer}, Cell1).
+    arc_rt_store_ffi:cell_set(St, Buffer, Cell1).
 
 new_object(St, Kind, Pair) ->
     'arc@rt@builtins@realm_ops':alloc_object(St, Kind, element(?BUILTINPAIR_PROTOTYPE, Pair)).
@@ -154,8 +160,8 @@ range([From, To | _], Len) ->
     end.
 
 relative(undefined, Default, _) -> Default;
-relative(I, _, Len) when is_integer(I), I >= 0 -> min(I, Len);
-relative(I, _, Len) when is_integer(I) -> max(I + Len, 0);
+relative(I, _, Len) when ?IS_INT(I), I >= 0 -> min(I, Len);
+relative(I, _, Len) when ?IS_INT(I) -> max(I + Len, 0);
 relative(_, _, _) -> miss.
 
 ends_with_the_array([_, To | _]) -> To =:= undefined;
@@ -163,11 +169,11 @@ ends_with_the_array(_) -> true.
 
 %% the methods of typed arrays
 
-typed(typed_array_prototype_set, St, View, _, [{?HANDLE_TAG, Id} | More]) ->
+typed(typed_array_prototype_set, St, View, _, [Id | More]) when ?IS_HANDLE(Id) ->
     Start = case More of [] -> 0; [undefined | _] -> 0; [I | _] -> I end,
     #view{buffer = Buffer, storage = Storage, kind = Kind, size = Size, offset = Offset,
           len = Len} = View,
-    case is_integer(Start) andalso Start >= 0 andalso source(St, Id, Kind) of
+    case ?IS_INT(Start) andalso Start >= 0 andalso source(St, Id, Kind) of
         {?SOME, Bytes} when Start * Size + byte_size(Bytes) =< Len * Size ->
             {undefined, written(St, Buffer, Storage, Offset + Start * Size, Bytes)};
         _ -> not_plain
@@ -184,7 +190,7 @@ typed(typed_array_prototype_subarray, St, View, _, Args) ->
                         true -> ?NONE;
                         false -> {?SOME, Count}
                     end,
-                    new_object(St, {?TYPEDARRAYOBJ_TAG, {?HANDLE_TAG, Buffer}, Kind,
+                    new_object(St, {?TYPEDARRAYOBJ_TAG, Buffer, Kind,
                                     Offset + From * Size, Length}, Pair)
             end;
         _ -> not_plain
@@ -229,7 +235,7 @@ typed(typed_array_prototype_includes, St, View, _, [V | More]) ->
 typed(typed_array_prototype_last_index_of, St, View, _, [V]) ->
     #view{storage = Storage, kind = Kind, offset = Offset, len = Len} = View,
     {?SEARCH:find_last(Kind, Storage, Offset, Len, V), St};
-typed(typed_array_prototype_at, St, View, _, [I | _]) when is_integer(I) ->
+typed(typed_array_prototype_at, St, View, _, [I | _]) when ?IS_INT(I) ->
     #view{storage = Storage, kind = Kind, size = Size, offset = Offset, len = Len} = View,
     case if I < 0 -> Len + I; true -> I end of
         Idx when Idx >= 0, Idx < Len ->
@@ -351,7 +357,7 @@ turned(Byte) -> Byte.
 
 %% V as little-endian bytes, or miss. A segment keeps the low bits, as the
 %% conversions wrap
-chunk({view_num, Element}, V) when is_number(V) ->
+chunk({view_num, Element}, V) when ?IS_NUM(V) ->
     case Element of
         view_float64 -> <<V:64/little-float>>;
         view_float32 when abs(V) < 3.0e38 -> <<V:32/little-float>>;

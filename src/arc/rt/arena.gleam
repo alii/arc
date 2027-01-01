@@ -2,6 +2,9 @@ import gleam/option.{type Option}
 
 pub type Arena(a)
 
+/// FIRST_ID in arc_rt_layout.hrl, far above every integer that is a number in JS
+pub const first_id = 0x400000000000000
+
 @external(erlang, "arc_rt_arena_ffi", "new")
 pub fn new() -> Arena(a)
 

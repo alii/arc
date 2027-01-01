@@ -30,8 +30,8 @@ import arc/rt/types.{
   RegExpPrototypeTest, RegExpPrototypeToString, RegExpSymbolMatch,
   RegExpSymbolMatchAll, RegExpSymbolReplace, RegExpSymbolSearch,
   RegExpSymbolSplit, SObject, StickyFlag, UnicodeFlag, UnicodeSetsFlag,
-  UntouchedProto, classify, mk_bool, mk_built_string, mk_int, mk_null, mk_object,
-  mk_string, mk_undefined, plain_object,
+  UntouchedProto, classify, handle_id, mk_bool, mk_built_string, mk_int, mk_null,
+  mk_object, mk_string, mk_undefined, plain_object,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -338,9 +338,9 @@ pub fn is_handle(v: JsVal, h: Handle) -> Bool {
 
 fn legacy_statics(st: Agent, ctor: Handle) -> LegacyStatics {
   let last = st.regexp_statics
-  use <- bool.guard(last.constructor == ctor.id, last)
-  dict.get(last.others, ctor.id)
-  |> result.lazy_unwrap(fn() { types.no_legacy_statics(ctor.id) })
+  use <- bool.guard(last.constructor == handle_id(ctor), last)
+  dict.get(last.others, handle_id(ctor))
+  |> result.lazy_unwrap(fn() { types.no_legacy_statics(handle_id(ctor)) })
 }
 
 fn legacy_statics_with(
@@ -351,17 +351,17 @@ fn legacy_statics_with(
   found: Match,
 ) -> LegacyStatics {
   let last = st.regexp_statics
-  let others = case last.constructor == ctor.id {
+  let others = case last.constructor == handle_id(ctor) {
     True -> last.others
     False ->
       last.others
-      |> dict.delete(ctor.id)
+      |> dict.delete(handle_id(ctor))
       |> dict.insert(
         last.constructor,
         LegacyStatics(..last, others: dict.new()),
       )
   }
-  LegacyStatics(constructor: ctor.id, input:, subject:, found:, others:)
+  LegacyStatics(constructor: handle_id(ctor), input:, subject:, found:, others:)
 }
 
 fn memo(st: Agent) -> RegExpMemo {

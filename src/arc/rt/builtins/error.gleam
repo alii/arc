@@ -390,8 +390,8 @@ fn string_property(
   props: PropMap(Property),
   key: PropertyKey,
 ) -> Option(#(String, JsVal)) {
-  case prop_map.get(props, key) {
-    Ok(DataProperty(value:, ..)) ->
+  case prop_map.data_value(props, key) {
+    Some(value) ->
       case classify(value) {
         KStr(text) -> Some(#(text, value))
         _ -> None

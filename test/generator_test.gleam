@@ -1,6 +1,13 @@
-//// Generators, which run as calls of whoever asks for their next value.
+//// Generators, which the heap keeps small for as long as nobody adds a property
+//// to one, and which run as calls of whoever asks for their next value.
 
 import arc/engine.{Returned}
+import arc/rt/arena
+import arc/rt/types.{
+  type Agent, type Cell, BodyEnded, BodyWaits, GeneratorObj, KHandle, SGenerator,
+  SObject, classify,
+}
+import gleam/option.{Some}
 
 fn run(source: String) -> String {
   let assert Ok(#(Returned(value), eng)) = engine.eval(engine.new(), source)
@@ -12,9 +19,34 @@ fn log(source: String) -> String {
   run("var log = []; " <> source <> "; log.join(' ')")
 }
 
+// the cell of the object `source` gives, as the heap keeps it
+fn cell_of(source: String) -> Cell {
+  let assert Ok(#(Returned(value), eng)) = engine.eval(engine.new(), source)
+  let agent: Agent = engine.agent(eng)
+  let assert KHandle(handle) = classify(value)
+  let assert Some(cell) = arena.get_option(types.handle_id(handle), agent.cells)
+  cell
+}
+
 const two = "function* two() { yield 1; yield 2 } var g = two(); "
 
+pub fn generators_are_small_test() {
+  let assert SGenerator(body: BodyWaits(_), ..) = cell_of(two <> "g")
+  let assert SGenerator(body: BodyWaits(_), ..) = cell_of(two <> "g.next(); g")
+  let assert SGenerator(body: BodyEnded, ..) = cell_of(two <> "[...g]; g")
+  let assert SGenerator(body: BodyEnded, ..) =
+    cell_of(two <> "for (const x of g) break; g")
+  let assert SGenerator(..) =
+    cell_of(
+      two
+      <> "typeof g; String(g); g.nope; 'next' in g; Object.keys(g); JSON.stringify(g);
+          g instanceof two; Object.getPrototypeOf(g); g",
+    )
+}
+
 pub fn a_generator_with_a_property_is_an_object_test() {
+  let assert SObject(kind: GeneratorObj(BodyWaits(_)), ..) =
+    cell_of(two <> "g.x = 1; g.next(); g")
   assert run(two <> "g.x = 5; g.next(); [g.x, g.next().value].join()")
     == "'5,2'"
   assert run(

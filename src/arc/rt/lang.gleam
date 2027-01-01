@@ -15,9 +15,9 @@ import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type IteratorNative, type IteratorRecord, type JsVal,
-  type TemplateSite, Agent, DataProperty, GeneratorN, GeneratorNext,
-  GeneratorObj, IteratorN, IteratorRecord, KHandle, KNull, KUndef, NativeFn,
-  Ordinary, SObject, classify, mk_bool, mk_object, mk_string, mk_undefined,
+  type TemplateSite, Agent, GeneratorN, GeneratorNext, GeneratorObj, IteratorN,
+  IteratorRecord, KHandle, KNull, KUndef, NativeFn, Ordinary, SObject, classify,
+  mk_bool, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -114,12 +114,9 @@ fn record_props(st: Agent, rec: JsVal) -> Option(PropMap(types.Property)) {
 }
 
 fn parts_of(props: PropMap(types.Property)) -> Option(IteratorRecord) {
-  case prop_map.get(props, names.iterator), prop_map.get(props, names.next) {
-    Ok(DataProperty(value: iterator, ..)),
-      Ok(DataProperty(value: next_method, ..))
-    -> Some(IteratorRecord(iterator:, next_method:))
-    _, _ -> None
-  }
+  use iterator <- option.then(prop_map.data_value(props, names.iterator))
+  use next_method <- option.map(prop_map.data_value(props, names.next))
+  IteratorRecord(iterator:, next_method:)
 }
 
 type PlainRecord {
@@ -146,15 +143,10 @@ fn read_record(st: Agent, rec: JsVal) -> #(Bool, IteratorRecord, Agent) {
 }
 
 fn record_fields(st: Agent, rec: JsVal) -> Option(#(Bool, IteratorRecord)) {
-  case record_props(st, rec) {
-    Some(props) ->
-      case prop_map.get(props, names.done), parts_of(props) {
-        Ok(DataProperty(value: done, ..)), Some(record) ->
-          Some(#(rt_val.to_boolean(done), record))
-        _, _ -> None
-      }
-    None -> None
-  }
+  use props <- option.then(record_props(st, rec))
+  use done <- option.then(prop_map.data_value(props, names.done))
+  use record <- option.map(parts_of(props))
+  #(rt_val.to_boolean(done), record)
 }
 
 fn mark_done(st: Agent, rec: JsVal) -> Agent {
@@ -503,10 +495,10 @@ pub fn array_iter_next_general(
   rec: JsVal,
 ) -> #(#(Bool, JsVal, JsVal), Agent) {
   let #(target, index, next_fn, view) = array_iter_parts(rec)
-  let len = case classify(target) {
+  let #(len, st) = case classify(target) {
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
-        SObject(kind: types.ArrayObj(length:), ..) -> length
+        SObject(kind: types.ArrayObj(length:), ..) -> #(length, st)
         SObject(
           kind: types.TypedArrayObj(
             buffer: b,
@@ -515,17 +507,24 @@ pub fn array_iter_next_general(
             length:,
           ),
           ..,
-        ) ->
+        ) -> #(
           buffer.typed_array_length_or_throw(
             st,
             b,
             elem_kind,
             byte_offset,
             length,
-          )
-        _ -> 0
+          ),
+          st,
+        )
+        // a property like any other once something has written to it
+        SObject(kind: types.ArgumentsObj(..), ..) -> {
+          let #(length, st) = rt_obj.get_prop(st, target, names.length)
+          rt_val.to_length(st, length)
+        }
+        _ -> #(0, st)
       }
-    _ -> 0
+    _ -> #(0, st)
   }
   case index >= len {
     True -> #(#(True, mk_undefined(), mk_undefined()), st)
