@@ -133,11 +133,11 @@ last_find(Hay, Needle, From, Last) ->
 
 scan_back(Hay, Needle, Lo, Hi, Chunk) ->
     M = byte_size(Needle),
-    case binary:matches(Hay, Needle, [{scope, {Lo, Hi + M - Lo}}]) of
-        [] when Lo =:= 0 -> none;
-        [] -> scan_back(Hay, Needle, max(0, Lo - Chunk), Lo - 1, Chunk);
-        Matches ->
-            {L, _} = lists:last(Matches),
+    case binary:split(binary:part(Hay, Lo, Hi + M - Lo), Needle, [global]) of
+        [_] when Lo =:= 0 -> none;
+        [_] -> scan_back(Hay, Needle, max(0, Lo - Chunk), Lo - 1, Chunk);
+        Parts ->
+            L = Hi - byte_size(lists:last(Parts)),
             {some, latest_overlap(Hay, Needle, L, min(L + M - 1, Hi))}
     end.
 
@@ -170,7 +170,12 @@ matches(Hay, Needle, false) ->
         At -> [At]
     end;
 matches(Hay, Needle, true) when byte_size(Hay) =< ?SHORT_SEARCH -> each(Hay, Needle, 0);
-matches(Hay, Needle, true) -> [At || {At, _} <- binary:matches(Hay, Needle)].
+matches(Hay, Needle, true) ->
+    case erlang:system_info(machine) of
+        "BEAM" -> [At || {At, _} <- binary:matches(Hay, Needle)];
+        %% atomvm has no binary:matches
+        _ -> each(Hay, Needle, 0)
+    end.
 
 each(Hay, Needle, From) ->
     case find(Hay, Needle, From) of

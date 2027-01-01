@@ -98,9 +98,11 @@ decimals_exact(X, D) ->
         _ -> {F + (1 bsl 52), BE - 1075}
     end,
     P = pow10(D, 1),
-    N = case E >= 0 of
-        true -> (M bsl E) * P;
-        false -> (M * P + (1 bsl (-E - 1))) bsr -E
+    N = if E >= 0 -> (M bsl E) * P;
+           %% under a quarter of the last digit. the shift would be past what the
+           %% playground's vm holds
+           E < -54 - 4 * D -> 0;
+           true -> (M * P + (1 bsl (-E - 1))) bsr -E
     end,
     S = integer_to_list(N),
     case D of
