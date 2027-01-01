@@ -1,6 +1,6 @@
 -module(arc_rt_store_ffi).
 -export([throw/2, is_handle/1,
-         cell_get/2, cell_kept/2, callee_get/2, opened/1, cell_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
+         cell_get/2, cell_kept/2, callee_get/2, opened/1, cell_new/2, cell_set/3, kept_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0,
          shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0,
          weighed/2, small_promise/3]).
@@ -328,6 +328,10 @@ cell_set(St, Id, Cell) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
             forget(put_cell(St, Id, compact_promise(Cell)), Store, Id);
         _ -> forget(put_cell(St, Id, Cell), Store, Id)
     end.
+
+%% cell_set for an object with a shape, as the heap keeps it
+kept_set(St, Id, Cell) when ?IS_SHAPED(Cell) ->
+    forget(put_cell(St, Id, Cell), element(?AGENT_STORE, St), Id).
 
 put_cell(St, Id, Cell) ->
     with_cells(St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).

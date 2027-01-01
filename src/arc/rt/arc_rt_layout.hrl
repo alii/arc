@@ -197,6 +197,9 @@
 -define(SLOT_VALUES(Cell), tl(tl(tuple_to_list(Cell)))).
 %% the cell once it has one more, which takes it to Shape
 -define(SLOT_ADDED(Cell, Shape, V), erlang:append_element(setelement(1, Cell, Shape), V)).
+%% and once it has one less
+-define(SLOT_DROPPED(Cell, Shape, Off),
+        erlang:delete_element((Off) + 3, setelement(1, Cell, Shape))).
 %% an object that is frozen, sealed or takes no new property has {ShapeId, Offsets,
 %% Integrity, Shape} there, a shape of its own beside the pair it had before. That is
 %% a shape like any other to read. Nothing may add to it, nor write to a frozen one:
@@ -706,6 +709,7 @@
              false when element(1, K) =:= ?KEY_NAMED -> ?KEY_TEXT(K);
              false -> K
          end)).
+-define(WITHOUT_STEP(K), (?KEY_ID(K) bor (1 bsl 58))).
 %% known successor shape for a step, as its objects hold it, else miss
 -define(SHAPED_NEXT(Shapes, Sid, Step),
         (case Shapes of
