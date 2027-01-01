@@ -4063,9 +4063,13 @@ built-ins/ArrayIteratorPrototype/next/Uint32Array.js
 built-ins/ArrayIteratorPrototype/next/Uint8Array.js
 built-ins/ArrayIteratorPrototype/next/Uint8ClampedArray.js
 built-ins/ArrayIteratorPrototype/next/args-mapped-expansion-after-exhaustion.js
+built-ins/ArrayIteratorPrototype/next/args-mapped-expansion-before-exhaustion.js
 built-ins/ArrayIteratorPrototype/next/args-mapped-iteration.js
+built-ins/ArrayIteratorPrototype/next/args-mapped-truncation-before-exhaustion.js
 built-ins/ArrayIteratorPrototype/next/args-unmapped-expansion-after-exhaustion.js
+built-ins/ArrayIteratorPrototype/next/args-unmapped-expansion-before-exhaustion.js
 built-ins/ArrayIteratorPrototype/next/args-unmapped-iteration.js
+built-ins/ArrayIteratorPrototype/next/args-unmapped-truncation-before-exhaustion.js
 built-ins/ArrayIteratorPrototype/next/detach-typedarray-in-progress.js
 built-ins/ArrayIteratorPrototype/next/iteration-mutable.js
 built-ins/ArrayIteratorPrototype/next/iteration.js
@@ -4182,9 +4186,11 @@ built-ins/AsyncFromSyncIteratorPrototype/next/for-await-iterator-next-rejected-p
 built-ins/AsyncFromSyncIteratorPrototype/next/for-await-next-rejected-promise-close.js
 built-ins/AsyncFromSyncIteratorPrototype/next/iterator-result-poisoned-done.js
 built-ins/AsyncFromSyncIteratorPrototype/next/iterator-result-poisoned-value.js
+built-ins/AsyncFromSyncIteratorPrototype/next/iterator-result-poisoned-wrapper.js
 built-ins/AsyncFromSyncIteratorPrototype/next/iterator-result-prototype.js
 built-ins/AsyncFromSyncIteratorPrototype/next/iterator-result-rejected.js
 built-ins/AsyncFromSyncIteratorPrototype/next/iterator-result-unwrap-promise.js
+built-ins/AsyncFromSyncIteratorPrototype/next/next-result-poisoned-wrapper.js
 built-ins/AsyncFromSyncIteratorPrototype/next/return-promise.js
 built-ins/AsyncFromSyncIteratorPrototype/next/yield-iterator-next-rejected-promise-close.js
 built-ins/AsyncFromSyncIteratorPrototype/next/yield-next-rejected-promise-close.js
@@ -4205,6 +4211,7 @@ built-ins/AsyncFromSyncIteratorPrototype/throw/poisoned-get-throw.js
 built-ins/AsyncFromSyncIteratorPrototype/throw/poisoned-throw.js
 built-ins/AsyncFromSyncIteratorPrototype/throw/result-object-error.js
 built-ins/AsyncFromSyncIteratorPrototype/throw/throw-null.js
+built-ins/AsyncFromSyncIteratorPrototype/throw/throw-result-poisoned-wrapper.js
 built-ins/AsyncFromSyncIteratorPrototype/throw/throw-undefined-get-return-undefined.js
 built-ins/AsyncFromSyncIteratorPrototype/throw/throw-undefined-poisoned-return.js
 built-ins/AsyncFromSyncIteratorPrototype/throw/throw-undefined-return-not-object.js
@@ -4270,9 +4277,12 @@ built-ins/AsyncGeneratorPrototype/return/name.js
 built-ins/AsyncGeneratorPrototype/return/prop-desc.js
 built-ins/AsyncGeneratorPrototype/return/request-queue-order-state-executing.js
 built-ins/AsyncGeneratorPrototype/return/return-promise.js
+built-ins/AsyncGeneratorPrototype/return/return-state-completed-broken-promise.js
 built-ins/AsyncGeneratorPrototype/return/return-state-completed.js
+built-ins/AsyncGeneratorPrototype/return/return-suspendedStart-broken-promise.js
 built-ins/AsyncGeneratorPrototype/return/return-suspendedStart-promise.js
 built-ins/AsyncGeneratorPrototype/return/return-suspendedStart.js
+built-ins/AsyncGeneratorPrototype/return/return-suspendedYield-broken-promise-try-catch.js
 built-ins/AsyncGeneratorPrototype/return/return-suspendedYield-promise.js
 built-ins/AsyncGeneratorPrototype/return/return-suspendedYield-try-finally-return.js
 built-ins/AsyncGeneratorPrototype/return/return-suspendedYield-try-finally-throw.js
@@ -4638,6 +4648,7 @@ built-ins/BigInt/prototype/constructor.js
 built-ins/BigInt/prototype/prop-desc.js
 built-ins/BigInt/prototype/proto.js
 built-ins/BigInt/prototype/toLocaleString/not-a-constructor.js
+built-ins/BigInt/prototype/toString/a-z.js
 built-ins/BigInt/prototype/toString/default-radix.js
 built-ins/BigInt/prototype/toString/length.js
 built-ins/BigInt/prototype/toString/name.js
@@ -13215,11 +13226,14 @@ built-ins/RegExp/S15.10.2.13_A1_T6.js
 built-ins/RegExp/S15.10.2.13_A1_T7.js
 built-ins/RegExp/S15.10.2.13_A1_T8.js
 built-ins/RegExp/S15.10.2.13_A1_T9.js
+built-ins/RegExp/S15.10.2.13_A2_T1.js
+built-ins/RegExp/S15.10.2.13_A2_T2.js
 built-ins/RegExp/S15.10.2.13_A2_T3.js
 built-ins/RegExp/S15.10.2.13_A2_T4.js
 built-ins/RegExp/S15.10.2.13_A2_T5.js
 built-ins/RegExp/S15.10.2.13_A2_T6.js
 built-ins/RegExp/S15.10.2.13_A2_T7.js
+built-ins/RegExp/S15.10.2.13_A2_T8.js
 built-ins/RegExp/S15.10.2.13_A3_T1.js
 built-ins/RegExp/S15.10.2.13_A3_T2.js
 built-ins/RegExp/S15.10.2.13_A3_T3.js
@@ -21658,6 +21672,7 @@ built-ins/TypedArray/prototype/every/BigInt/callbackfn-not-callable-throws.js
 built-ins/TypedArray/prototype/every/BigInt/callbackfn-not-called-on-empty.js
 built-ins/TypedArray/prototype/every/BigInt/callbackfn-return-does-not-change-instance.js
 built-ins/TypedArray/prototype/every/BigInt/callbackfn-returns-abrupt.js
+built-ins/TypedArray/prototype/every/BigInt/callbackfn-set-value-during-interaction.js
 built-ins/TypedArray/prototype/every/BigInt/callbackfn-this.js
 built-ins/TypedArray/prototype/every/BigInt/detached-buffer.js
 built-ins/TypedArray/prototype/every/BigInt/get-length-uses-internal-arraylength.js
@@ -21695,6 +21710,7 @@ built-ins/TypedArray/prototype/every/this-is-not-typedarray-instance.js
 built-ins/TypedArray/prototype/every/values-are-not-cached.js
 built-ins/TypedArray/prototype/fill/BigInt/coerced-indexes.js
 built-ins/TypedArray/prototype/fill/BigInt/detached-buffer.js
+built-ins/TypedArray/prototype/fill/BigInt/fill-values-conversion-once.js
 built-ins/TypedArray/prototype/fill/BigInt/fill-values-custom-start-and-end.js
 built-ins/TypedArray/prototype/fill/BigInt/fill-values-non-numeric-throw.js
 built-ins/TypedArray/prototype/fill/BigInt/fill-values-non-numeric.js
@@ -21756,6 +21772,7 @@ built-ins/TypedArray/prototype/filter/BigInt/callbackfn-not-callable-throws.js
 built-ins/TypedArray/prototype/filter/BigInt/callbackfn-not-called-on-empty.js
 built-ins/TypedArray/prototype/filter/BigInt/callbackfn-return-does-not-change-instance.js
 built-ins/TypedArray/prototype/filter/BigInt/callbackfn-returns-abrupt.js
+built-ins/TypedArray/prototype/filter/BigInt/callbackfn-set-value-during-iteration.js
 built-ins/TypedArray/prototype/filter/BigInt/callbackfn-shrink-kept-undefined.js
 built-ins/TypedArray/prototype/filter/BigInt/callbackfn-this.js
 built-ins/TypedArray/prototype/filter/BigInt/detached-buffer.js
@@ -21991,6 +22008,7 @@ built-ins/TypedArray/prototype/forEach/BigInt/callbackfn-no-interaction-over-non
 built-ins/TypedArray/prototype/forEach/BigInt/callbackfn-not-called-on-empty.js
 built-ins/TypedArray/prototype/forEach/BigInt/callbackfn-return-does-not-change-instance.js
 built-ins/TypedArray/prototype/forEach/BigInt/callbackfn-returns-abrupt.js
+built-ins/TypedArray/prototype/forEach/BigInt/callbackfn-set-value-during-interaction.js
 built-ins/TypedArray/prototype/forEach/BigInt/callbackfn-this.js
 built-ins/TypedArray/prototype/forEach/BigInt/detached-buffer.js
 built-ins/TypedArray/prototype/forEach/BigInt/return-abrupt-from-this-out-of-bounds.js
@@ -22233,6 +22251,7 @@ built-ins/TypedArray/prototype/map/BigInt/callbackfn-return-affects-returned-obj
 built-ins/TypedArray/prototype/map/BigInt/callbackfn-return-does-not-change-instance.js
 built-ins/TypedArray/prototype/map/BigInt/callbackfn-return-does-not-copy-non-integer-properties.js
 built-ins/TypedArray/prototype/map/BigInt/callbackfn-returns-abrupt.js
+built-ins/TypedArray/prototype/map/BigInt/callbackfn-set-value-during-interaction.js
 built-ins/TypedArray/prototype/map/BigInt/callbackfn-this.js
 built-ins/TypedArray/prototype/map/BigInt/detached-buffer.js
 built-ins/TypedArray/prototype/map/BigInt/return-abrupt-from-this-out-of-bounds.js
@@ -22314,6 +22333,7 @@ built-ins/TypedArray/prototype/reduce/BigInt/callbackfn-no-iteration-over-non-in
 built-ins/TypedArray/prototype/reduce/BigInt/callbackfn-not-called-on-empty.js
 built-ins/TypedArray/prototype/reduce/BigInt/callbackfn-return-does-not-change-instance.js
 built-ins/TypedArray/prototype/reduce/BigInt/callbackfn-returns-abrupt.js
+built-ins/TypedArray/prototype/reduce/BigInt/callbackfn-set-value-during-iteration.js
 built-ins/TypedArray/prototype/reduce/BigInt/callbackfn-this.js
 built-ins/TypedArray/prototype/reduce/BigInt/detached-buffer.js
 built-ins/TypedArray/prototype/reduce/BigInt/empty-instance-return-initialvalue.js
@@ -22363,6 +22383,7 @@ built-ins/TypedArray/prototype/reduceRight/BigInt/callbackfn-no-iteration-over-n
 built-ins/TypedArray/prototype/reduceRight/BigInt/callbackfn-not-called-on-empty.js
 built-ins/TypedArray/prototype/reduceRight/BigInt/callbackfn-return-does-not-change-instance.js
 built-ins/TypedArray/prototype/reduceRight/BigInt/callbackfn-returns-abrupt.js
+built-ins/TypedArray/prototype/reduceRight/BigInt/callbackfn-set-value-during-iteration.js
 built-ins/TypedArray/prototype/reduceRight/BigInt/callbackfn-this.js
 built-ins/TypedArray/prototype/reduceRight/BigInt/detached-buffer.js
 built-ins/TypedArray/prototype/reduceRight/BigInt/empty-instance-return-initialvalue.js
@@ -22637,6 +22658,7 @@ built-ins/TypedArray/prototype/some/BigInt/callbackfn-not-callable-throws.js
 built-ins/TypedArray/prototype/some/BigInt/callbackfn-not-called-on-empty.js
 built-ins/TypedArray/prototype/some/BigInt/callbackfn-return-does-not-change-instance.js
 built-ins/TypedArray/prototype/some/BigInt/callbackfn-returns-abrupt.js
+built-ins/TypedArray/prototype/some/BigInt/callbackfn-set-value-during-interaction.js
 built-ins/TypedArray/prototype/some/BigInt/callbackfn-this.js
 built-ins/TypedArray/prototype/some/BigInt/detached-buffer.js
 built-ins/TypedArray/prototype/some/BigInt/get-length-uses-internal-arraylength.js
@@ -37991,6 +38013,7 @@ language/expressions/postfix-decrement/S11.3.2_A6_T2.js
 language/expressions/postfix-decrement/S11.3.2_A6_T3.js
 language/expressions/postfix-decrement/arguments-nostrict.js
 language/expressions/postfix-decrement/arguments.js
+language/expressions/postfix-decrement/bigint.js
 language/expressions/postfix-decrement/eval-nostrict.js
 language/expressions/postfix-decrement/eval.js
 language/expressions/postfix-decrement/line-terminator-carriage-return.js
@@ -38024,6 +38047,7 @@ language/expressions/postfix-increment/S11.3.1_A6_T2.js
 language/expressions/postfix-increment/S11.3.1_A6_T3.js
 language/expressions/postfix-increment/arguments-nostrict.js
 language/expressions/postfix-increment/arguments.js
+language/expressions/postfix-increment/bigint.js
 language/expressions/postfix-increment/eval-nostrict.js
 language/expressions/postfix-increment/eval.js
 language/expressions/postfix-increment/line-terminator-carriage-return.js
@@ -38057,6 +38081,7 @@ language/expressions/prefix-decrement/S11.4.5_A6_T2.js
 language/expressions/prefix-decrement/S11.4.5_A6_T3.js
 language/expressions/prefix-decrement/arguments-nostrict.js
 language/expressions/prefix-decrement/arguments.js
+language/expressions/prefix-decrement/bigint.js
 language/expressions/prefix-decrement/eval-nostrict.js
 language/expressions/prefix-decrement/eval.js
 language/expressions/prefix-decrement/operator-prefix-decrement-x-calls-putvalue-lhs-newvalue--1.js
@@ -38085,6 +38110,7 @@ language/expressions/prefix-increment/S11.4.4_A6_T2.js
 language/expressions/prefix-increment/S11.4.4_A6_T3.js
 language/expressions/prefix-increment/arguments-nostrict.js
 language/expressions/prefix-increment/arguments.js
+language/expressions/prefix-increment/bigint.js
 language/expressions/prefix-increment/eval-nostrict.js
 language/expressions/prefix-increment/eval.js
 language/expressions/prefix-increment/operator-prefix-increment-x-calls-putvalue-lhs-newvalue--1.js
@@ -45769,7 +45795,9 @@ language/statements/for-await-of/iterator-close-throw-get-method-non-callable.js
 language/statements/for-await-of/let-array-with-newline.js
 language/statements/for-await-of/let-block-with-newline.js
 language/statements/for-await-of/let-identifier-with-newline.js
+language/statements/for-await-of/ticks-with-async-iter-resolved-promise-and-constructor-lookup-two.js
 language/statements/for-await-of/ticks-with-async-iter-resolved-promise-and-constructor-lookup.js
+language/statements/for-await-of/ticks-with-sync-iter-resolved-promise-and-constructor-lookup.js
 language/statements/for-in/12.6.4-1.js
 language/statements/for-in/12.6.4-2.js
 language/statements/for-in/S12.6.4_A1.js
@@ -48715,6 +48743,7 @@ staging/sm/AsyncGenerators/async-generator-declaration-in-modules.js
 staging/sm/AsyncGenerators/create-function-parse-before-getprototype.js
 staging/sm/Atomics/cross-compartment.js
 staging/sm/Atomics/detached-buffers.js
+staging/sm/BigInt/Number-conversion-rounding.js
 staging/sm/BigInt/decimal.js
 staging/sm/BigInt/mod.js
 staging/sm/Boolean/15.6.4.2.js
@@ -49152,6 +49181,7 @@ staging/sm/RegExp/test-trailing.js
 staging/sm/RegExp/toString.js
 staging/sm/RegExp/unicode-back-reference.js
 staging/sm/RegExp/unicode-character-class-escape.js
+staging/sm/RegExp/unicode-class-empty.js
 staging/sm/RegExp/unicode-class-ignoreCase.js
 staging/sm/RegExp/unicode-everything.js
 staging/sm/RegExp/unicode-ignoreCase-ascii.js
