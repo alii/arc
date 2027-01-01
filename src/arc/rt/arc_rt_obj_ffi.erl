@@ -890,16 +890,28 @@ shared_copy(Target, {?SOBJECT_TAG, ?ORDINARY, _, Props, [], ?ELEMS_NONE, _})
         {?SOBJECT_TAG, ?ORDINARY, P, TProps, [], ?ELEMS_NONE, true} when TProps =:= #{} -> P;
         _ -> miss
     end,
-    case Proto =/= miss andalso all_as_assigned(maps:next(maps:iterator(Props))) of
+    case Proto =/= miss andalso all_as_assigned(maps:next(maps:iterator(Props)), true) of
         true -> {?SOBJECT_TAG, ?ORDINARY, Proto, Props, [], ?ELEMS_NONE, true};
+        locked -> {?SOBJECT_TAG, ?ORDINARY, Proto, unlocked(Props), [], ?ELEMS_NONE, true};
         false -> miss
     end;
 shared_copy(_, _) -> miss.
 
-%% every entry is a string-keyed property as an assignment makes them
-all_as_assigned({Slot, {_, ?PLAIN_PROPERTY(_, _)}, Rest}) when Slot < 0; Slot band 1 =:= 0 ->
-    all_as_assigned(maps:next(Rest));
-all_as_assigned(End) -> End =:= none.
+%% whether every entry is a string-keyed property as an assignment makes them, or
+%% locked when some are that but for what may be done to them
+all_as_assigned({Slot, {_, ?PLAIN_PROPERTY(_, _)}, Rest}, So) when Slot < 0; Slot band 1 =:= 0 ->
+    all_as_assigned(maps:next(Rest), So);
+all_as_assigned({Slot, {_, {?DATAPROPERTY_TAG, _, _, true, _, _}}, Rest}, _)
+  when Slot < 0; Slot band 1 =:= 0 ->
+    all_as_assigned(maps:next(Rest), locked);
+all_as_assigned(none, So) -> So;
+all_as_assigned(_, _) -> false.
+
+unlocked(Props) ->
+    maps:map(fun(_, {Text, P}) ->
+                 {Text, ?PLAIN_PROPERTY(element(?DATAPROPERTY_VALUE, P),
+                                        element(?DATAPROPERTY_SEQ, P))}
+             end, Props).
 
 copy_each(St, Cells, TId, Target, Source) ->
     case Target of
