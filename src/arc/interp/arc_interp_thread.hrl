@@ -36,16 +36,18 @@
 -record(state, {agent, pc, stack, locals, frame}).
 -record(frame, {func, unit_id, return_to, began, depth, try_stack, call_args, eval_env,
                 realm}).
--record(saved_frame, {caller, pc, stack, locals, constructor_this}).
+%% what a frame that was called ends with goes to one of these. expects is any_value,
+%% {instance, this} or {step_of, generator, wants, site}, see state.Expects
+-record(saved_frame, {caller, pc, stack, locals, expects}).
 %% a return binds these fields in order into the registers N is called with, so
 %% they come in the order N takes them, with N last. Any other order has the
 %% compiler swap them one by one, which costs more than the rest of the return
--record(saved_thread, {caller, pc, stack, locals, constructor_this, code, next}).
--record(saved_regs, {caller, pc, stack, locals, constructor_this, code,
+-record(saved_thread, {caller, pc, stack, locals, expects, code, next}).
+-record(saved_regs, {caller, pc, stack, locals, expects, code,
                      r0, r1, r2, r3, next}).
--record(saved_all_regs, {caller, pc, stack, locals, constructor_this, code,
+-record(saved_all_regs, {caller, pc, stack, locals, expects, code,
                          r0, r1, r2, r3, r4, r5, r6, r7, next}).
--record(saved_cont, {caller, pc, stack, locals, constructor_this, cont, resume}).
+-record(saved_cont, {caller, pc, stack, locals, expects, cont, resume}).
 -record(resumption, {next, takes_top, r0, r1, r2, r3, r4, r5, r6, r7}).
 -record(func_template, {name, arity, length, local_count, bytecode, lines, functions,
                         env_descriptors, is_strict, is_arrow, is_derived_constructor,
@@ -93,6 +95,7 @@
 -define(ARITH, arc_interp_thread_arith_ffi).
 -define(PROPS, arc_interp_thread_props_ffi).
 -define(CALLS, arc_interp_thread_calls_ffi).
+-define(ITER, arc_interp_thread_iter_ffi).
 
 -define(RS, R0, R1, R2, R3, R4, R5, R6, R7).
 %% Near is the cell of NearId, the object last looked at or written, and Past that
@@ -134,6 +137,13 @@
             PastId -> NearId1 = PastId, Near1 = Past;
             _ -> NearId1 = H, Near1 = arena_get(H, ?CELLS(A))
         end).
+%% the cell of a generator with its body so
+-define(WITH_BODY(Cell, Body),
+        (case Cell of
+             {?SOBJECT_TAG, _, GenProto, GenProps, GenElems, GenExtensible} ->
+                 {?SOBJECT_TAG, {?GENERATOROBJ_TAG, Body}, GenProto, GenProps,
+                  GenElems, GenExtensible}
+         end)).
 %% ?LOOK with what follows it compiled twice, so that finding H near moves nothing
 -define(LOOKING(H, Body),
         case H of
@@ -326,18 +336,18 @@
         #frame{func = Template, unit_id = Unit, return_to = ReturnTo, began = Began,
                depth = Depth, try_stack = [], call_args = Args, eval_env = ?NONE,
                realm = Realm}).
--define(SAVED(CtorThis),
+-define(SAVED(Expects),
         (case ?MODE band (?KEEP_NOTHING - 1) of
              ?KEEP_PLAIN ->
                  #saved_thread{caller = F, pc = ?PC1, stack = St, locals = L,
-                               constructor_this = CtorThis, next = ?NEXT, code = C};
+                               expects = Expects, next = ?NEXT, code = C};
              ?KEEP_REGS ->
                  #saved_regs{caller = F, pc = ?PC1, stack = St, locals = L,
-                             constructor_this = CtorThis, next = ?NEXT, code = C,
+                             expects = Expects, next = ?NEXT, code = C,
                              ?FEW_REGS};
              _ ->
                  #saved_all_regs{caller = F, pc = ?PC1, stack = St, locals = L,
-                                 constructor_this = CtorThis, next = ?NEXT, code = C,
+                                 expects = Expects, next = ?NEXT, code = C,
                                  ?ALL_REGS}
          end)).
 
@@ -373,7 +383,7 @@
          end)).
 %% runs that callee, in the caller's own run
 -define(ENTER(Fn, This),
-        Entry(This, Args, ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A, ?NEAR1, Table, Fn,
+        Entry(This, Args, ?CALLEE_FRAME(?SAVED(any_value), Depth + 1), Env, A, ?NEAR1, Table, Fn,
               Home, undefined, Start)).
 
 -endif.

@@ -606,6 +606,20 @@ pub fn typed_array_iter_length(
   }
 }
 
+// §23.1.5.1 step 1.b.iii, which throws for a view that is out of bounds
+pub fn typed_array_length_or_throw(
+  st: Agent,
+  buffer: Handle,
+  elem_kind: TypedArrayKind,
+  byte_offset: Int,
+  length: Option(Int),
+) -> Int {
+  case typed_array_iter_length(st, buffer, elem_kind, byte_offset, length) {
+    Ok(len) -> len
+    Error(err) -> rt_val.throw_type_error(st, view_witness_error_message(err))
+  }
+}
+
 pub fn typed_array_live_count(
   st: Agent,
   buffer: Handle,

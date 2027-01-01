@@ -8,8 +8,8 @@
 %%   {that number, the realm's id, what is known of each way to iterate}
 %% where each is none or {prototype of what is iterated, what it had there, next}
 -module(arc_rt_iteration_ffi).
--export([start/2, start_view/3, of_array/2, learn/2, values/2, held/2, entries/2,
-         engine_method/4]).
+-export([start/2, returns_as_made/2, start_view/3, of_array/2, learn/2, spread/2, values/2,
+         held/2, entries/2, engine_method/4]).
 
 -include("arc_rt_layout.hrl").
 
@@ -27,13 +27,17 @@
 -define(SET_VALUES, 13).
 -define(SET_ENTRIES, 14).
 -define(SET_KEYS, 15).
+-define(GENERATOR, 16).
+-define(TYPED_ARRAY, 17).
 %% what matchAll gives
--define(MATCHES, 16).
+-define(MATCHES, 18).
 -define(NOTHING_KNOWN(Times, RealmId),
         {Times, RealmId, none, none, none, none, none, none, none, none, none, none, none, none, none,
-         none}).
+         none, none, none}).
 %% a program that keeps writing there is better off proving it each time
 -define(MAX_TIMES, 20).
+%% an array with no more than this may be all holes
+-define(MANY_SLOTS, 100000).
 
 %% an object with these properties has no iterator method of its own
 -define(ITERATES_AS_CLASS(Props), (not is_map_key(?KEY_ID(?SYMBOL_ITERATOR), Props))).
@@ -48,6 +52,7 @@ start(St, {?HANDLE_TAG, Id} = V) ->
                 ?ARRAYOBJ_TAG -> record(by_itself(St, ?ARRAY, Proto), V, ?VIEW_VALUES);
                 ?MAPOBJ_TAG -> record(by_itself(St, ?MAP, Proto), V, ?VIEW_ENTRIES);
                 ?SETOBJ_TAG -> record(by_itself(St, ?SET, Proto), V, ?VIEW_VALUES);
+                ?GENERATOROBJ_TAG -> start_generator(St, V, Proto, Props);
                 _ -> miss
             end;
         {?SOBJECT_TAG, {?REGEXPSTRINGITERATOR_TAG, _, _}, Proto, Props, _, _}
@@ -58,13 +63,57 @@ start(St, {?HANDLE_TAG, Id} = V) ->
                 {?HANDLE_TAG, _} = Next -> {?ITERATORRECORD_TAG, V, Next};
                 _ -> miss
             end;
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = Array, Proto, Props, _, _}
+          when ?ITERATES_AS_CLASS(Props) ->
+            record(typed(St, Array, Proto), V, ?VIEW_VALUES);
         _ -> miss
     end;
 start(St, S) when ?IS_STR(S) ->
     Pair = element(?REALM_STRING, element(?AGENT_REALM, St)),
     Proto = {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)},
     record(by_itself(St, ?STRING, Proto), S, ?VIEW_VALUES);
+%% from start_view
+start(_, {?ARC_ITER, _, _, _, _} = Record) -> Record;
 start(_, _) -> miss.
+
+%% a generator is its own iterator, and stopping early calls its return method
+start_generator(St, V, {?SOME, {?HANDLE_TAG, P}}, Props)
+  when not is_map_key(?KEY_ID(?NEXT_KEY), Props) ->
+    case arc_rt_arena_ffi:get(P, element(?AGENT_CELLS, St)) of
+        Cell when ?IS_SHAPED(Cell), not is_map_key(?KEY_ID(?NEXT_KEY), ?OFFSETS(Cell)) ->
+            case by_itself(St, ?GENERATOR, ?SHAPED_PROTO(Cell)) of
+                miss -> miss;
+                {lesson, _, {_, _, Next}} = Lesson ->
+                    {learned, {?ITERATORRECORD_TAG, V, Next}, Lesson};
+                Next -> {?ITERATORRECORD_TAG, V, Next}
+            end;
+        _ -> miss
+    end;
+start_generator(_, _, _, _) -> miss.
+
+%% by_itself/3 for a typed array, whose iterator method is two prototypes up
+typed(St, Array, {?SOME, {?HANDLE_TAG, P}}) ->
+    Cells = element(?AGENT_CELLS, St),
+    case arc_rt_buffer_ffi:is_in_bounds(Cells, Array) andalso arc_rt_arena_ffi:get(P, Cells) of
+        {?SOBJECT_TAG, _, Above, Props, _, _} when ?ITERATES_AS_CLASS(Props) ->
+            by_itself(St, ?TYPED_ARRAY, Above);
+        _ -> miss
+    end;
+typed(_, _, ?NONE) -> miss.
+
+%% whether what stops a generator with the prototype Proto early is the return method
+%% that they all have
+returns_as_made(Cells, {?HANDLE_TAG, Proto}) ->
+    case arc_rt_arena_ffi:get(Proto, Cells) of
+        Cell when ?IS_SHAPED(Cell), not is_map_key(?KEY_ID(?RETURN_KEY), ?OFFSETS(Cell)) ->
+            {?SOME, {?HANDLE_TAG, P}} = ?SHAPED_PROTO(Cell),
+            case arc_rt_arena_ffi:get(P, Cells) of
+                {?SOBJECT_TAG, _, _, #{?KEY_ID(?RETURN_KEY) := {_, Return}}, _, _} ->
+                    token_of(Cells, value(Return)) =:= ?TOKEN_GENERATOR_RETURN;
+                _ -> false
+            end;
+        _ -> false
+    end.
 
 %% the same for V.keys(), V.values() or V.entries(), when neither the call nor
 %% GetIterator on its result can be observed
@@ -114,6 +163,77 @@ prove_of_array(St, Proto) ->
         _ -> false
     end.
 
+%% all that ...V gives, or what the iterator V, which a loop has gone part of the way with,
+%% has yet to give: {spread, items of an array without holes} for whoever can share them,
+%% or else a list. {changed, that, agent} when it isn't the same agent any more.
+%% observable when it takes calling next to know
+spread(St, {?HANDLE_TAG, Id} = V) ->
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SARRAY_TAG, Items, Proto} ->
+            shared(St, {?ELEMS_DENSE, Items}, ?ITEM_COUNT(Items), Proto,
+                   by_itself(St, ?ARRAY, Proto));
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, _} when Props =:= #{} ->
+            shared(St, Els, Len, Proto, by_itself(St, ?ARRAY, Proto));
+        _ -> changed(values(St, V))
+    end;
+spread(St, {?ARC_ITER, {?HANDLE_TAG, Id}, From, _, View}) ->
+    case arc_rt_store_ffi:opened(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _} when View =:= ?VIEW_KEYS ->
+            if From < Len -> lists:seq(From, Len - 1); true -> [] end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, _}
+          when Props =:= #{}, View =:= ?VIEW_VALUES, From =:= 0 ->
+            shared(St, Els, Len, Proto, known);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, _} when Props =:= #{} ->
+            case slots(St, Els, Len, Proto) of
+                miss -> observable;
+                All ->
+                    Left = lists:nthtail(min(From, Len), All),
+                    case View of
+                        ?VIEW_VALUES -> Left;
+                        ?VIEW_ENTRIES ->
+                            Keys = lists:seq(From, From + length(Left) - 1),
+                            changed(pairs(lists:zip(Keys, Left), St))
+                    end
+            end;
+        {?SOBJECT_TAG, {Tag, Table}, _, _, _, _} when Tag =:= ?MAPOBJ_TAG; Tag =:= ?SETOBJ_TAG ->
+            Entries = live(Table, From),
+            case View of
+                ?VIEW_VALUES -> [X || {_, X} <- Entries];
+                ?VIEW_KEYS -> [arc_rt_val_ffi:map_key_value(K) || {K, _} <- Entries];
+                ?VIEW_ENTRIES when Tag =:= ?SETOBJ_TAG ->
+                    changed(pairs([{X, X} || {_, X} <- Entries], St));
+                ?VIEW_ENTRIES -> changed(pairs(Entries, St))
+            end;
+        _ -> observable
+    end;
+spread(_, {?ARC_ITER, S, From, _, _}) when ?IS_STR(S) ->
+    <<_:From/binary, Left/binary>> = arc_rt_js_string_ffi:text(S),
+    arc_rt_js_string_ffi:chars(Left);
+spread(_, {?ARC_ITER, _, _, _, _}) -> observable;
+spread(St, V) -> changed(values(St, V)).
+
+changed({plain, Values, St}) -> {changed, Values, St};
+changed(observable) -> observable.
+
+listed({spread, Items}) -> arc_tree_array_ffi:to_list(Items);
+listed(Values) -> Values.
+
+shared(_, _, _, _, miss) -> observable;
+shared(St, Els, Len, Proto, Lesson) ->
+    Values = case Els of
+        {?ELEMS_DENSE, Items} ->
+            case arc_tree_array_ffi:size(Items) =:= Len andalso arc_tree_array_ffi:is_whole(Items) of
+                true -> {spread, Items};
+                false -> slots(St, Els, Len, Proto)
+            end;
+        _ -> slots(St, Els, Len, Proto)
+    end,
+    case Lesson of
+        _ when Values =:= miss -> observable;
+        {lesson, _, _} -> {changed, Values, learn(St, Lesson)};
+        _ -> Values
+    end.
+
 %% {plain, every value that iterating V gives, agent}, or observable
 values(St, {?HANDLE_TAG, Id}) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
@@ -127,7 +247,7 @@ values(St, {?HANDLE_TAG, Id}) ->
                 {?ARRAYOBJ_TAG, Len} when Props =:= #{} ->
                     case known(St, ?ARRAY, Proto) of
                         miss -> observable;
-                        St1 -> plain(dense_list(Els, Len), St1)
+                        St1 -> plain(slots(St1, Els, Len, Proto), St1)
                     end;
                 {?SETOBJ_TAG, Table} when ?ITERATES_AS_CLASS(Props) ->
                     case known(St, ?SET, Proto) of
@@ -154,9 +274,19 @@ values(St, {?HANDLE_TAG, Id}) ->
                         {lesson, _, _} = Lesson -> matches(learn(St, Lesson), Id, Cell);
                         _ -> observable
                     end;
+                %% it has an iterator method, a length and a callee of its own
+                {?ARGUMENTSOBJ_TAG, _, Mapped}
+                  when map_size(Props) =:= 3, (Mapped =:= ?NONE orelse Mapped =:= {?SOME, []}) ->
+                    arguments_values(St, Props, Els, Proto);
                 _ -> observable
             end;
         _ -> observable
+    end;
+values(St, {?ARC_ITER, _, _, _, _} = Record) ->
+    case spread(St, Record) of
+        observable -> observable;
+        {changed, Values, St1} -> {plain, listed(Values), St1};
+        Values -> {plain, listed(Values), St}
     end;
 values(St, S) when ?IS_STR(S) ->
     Pair = element(?REALM_STRING, element(?AGENT_REALM, St)),
@@ -165,6 +295,21 @@ values(St, S) when ?IS_STR(S) ->
         St1 -> {plain, arc_rt_js_string_ffi:chars(S), St1}
     end;
 values(_, _) -> observable.
+
+arguments_values(St, #{?KEY_ID(?LENGTH_KEY) := {_, LengthProp}, ?KEY_ID(?CALLEE_KEY) := _,
+                       ?KEY_ID(?SYMBOL_ITERATOR) := {_, Prop}}, Els, Proto) ->
+    Arrays = ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)),
+    {?SOME, {?HANDLE_TAG, P}} = Arrays,
+    OfArrays = arc_rt_arena_ffi:get(P, element(?AGENT_CELLS, St)),
+    case value(Prop) =:= there(?ARRAY, OfArrays) andalso known(St, ?ARRAY, Arrays) of
+        St1 when is_tuple(St1) ->
+            case value(LengthProp) of
+                Len when is_integer(Len), Len >= 0 -> plain(slots(St1, Els, Len, Proto), St1);
+                _ -> observable
+            end;
+        _ -> observable
+    end;
+arguments_values(_, _, _, _) -> observable.
 
 %% {some, {what holds every value that iterating V gives, agent}} for an array, which
 %% may still have holes in it, and a typed array, else none
@@ -322,8 +467,25 @@ plain(Values, St) -> {plain, Values, St}.
 known(St, Way, Proto) ->
     case by_itself(St, Way, Proto) of
         miss -> miss;
-        {lesson, _, _} = Lesson -> learn(St, Lesson);
-        _ -> St
+        Lesson -> learnt(St, Lesson)
+    end.
+
+learnt(St, {lesson, _, _} = Lesson) -> learn(St, Lesson);
+learnt(St, _) -> St.
+
+%% the values of an array, where a hole is as good as undefined unless something it
+%% inherits from has an index, or miss
+slots(St, Els, Len, Proto) ->
+    case dense_list(Els, Len) of
+        miss when Len =< ?MANY_SLOTS ->
+            filled(St, [?ELEM_AT(Els, I) || I <- lists:seq(0, Len - 1)], Len, Proto);
+        L -> L
+    end.
+
+filled(St, L, Len, Proto) ->
+    case arc_rt_array_ffi:index_range_plain(St, #{}, Proto, 0, Len) of
+        true -> [if V =:= ?ELEMS_HOLE -> undefined; true -> V end || V <- L];
+        false -> miss
     end.
 
 without_holes(Items) ->
@@ -410,9 +572,21 @@ there(_, _) -> none.
 value(Prop) when element(1, Prop) =:= ?DATAPROPERTY_TAG -> element(?DATAPROPERTY_VALUE, Prop);
 value(_) -> none.
 
+prove(Cells, Realm, ?GENERATOR, P) ->
+    case element(?BUILTINPAIR_PROTOTYPE, element(?REALM_GENERATOR, Realm)) of
+        {?HANDLE_TAG, P} ->
+            {?SOBJECT_TAG, _, Above, Props, _, _} = Cell = arc_rt_arena_ffi:get(P, Cells),
+            Next = there(?GENERATOR, Cell),
+            case token_of(Cells, Next) =:= ?TOKEN_GENERATOR_NEXT
+                 andalso iterates_itself(Cells, Realm, Above, Props) of
+                true -> {lesson, ?GENERATOR, {P, Next, Next}};
+                false -> miss
+            end;
+        _ -> miss
+    end;
 prove(Cells, Realm, Way, P) ->
-    {Class, IterProto, MethodToken, NextToken} = made_as(Way),
-    case element(?BUILTINPAIR_PROTOTYPE, element(Class, Realm)) of
+    {_, IterProto, MethodToken, NextToken} = made_as(Way),
+    case class_proto(Way, Cells, Realm) of
         {?HANDLE_TAG, P} ->
             {?HANDLE_TAG, I} = Iter = element(IterProto, Realm),
             Method = there(Way, arc_rt_arena_ffi:get(P, Cells)),
@@ -421,7 +595,7 @@ prove(Cells, Realm, Way, P) ->
                     Next = value(Prop),
                     case token_of(Cells, Method) =:= MethodToken
                          andalso token_of(Cells, Next) =:= NextToken
-                         andalso (Way =< ?STRING
+                         andalso (Way =< ?STRING orelse Way =:= ?TYPED_ARRAY
                                   orelse iterates_itself(Cells, Realm, Above, Props))
                          andalso lacks_return(Cells, {?SOME, Iter}) of
                         false -> miss;
@@ -432,6 +606,15 @@ prove(Cells, Realm, Way, P) ->
             end;
         _ -> miss
     end.
+
+class_proto(?TYPED_ARRAY, Cells, Realm) ->
+    {_, ByKind} = element(?REALM_TYPED_ARRAYS, Realm),
+    {?HANDLE_TAG, Of} = element(?BUILTINPAIR_PROTOTYPE, map_get({num_kind, uint8_kind}, ByKind)),
+    case element(?SOBJECT_PROTO, arc_rt_arena_ffi:get(Of, Cells)) of
+        {?SOME, P} -> P;
+        ?NONE -> none
+    end;
+class_proto(Way, _, Realm) -> element(?BUILTINPAIR_PROTOTYPE, element(element(1, made_as(Way)), Realm)).
 
 %% a view is an iterator, whose own @@iterator for-of calls
 iterates_itself(Cells, Realm, Above, Props) ->
@@ -458,7 +641,9 @@ lacks_return(Cells, {?SOME, {?HANDLE_TAG, Id}}) ->
 
 method(Way) when Way =:= ?ARRAY_KEYS; Way =:= ?MAP_KEYS; Way =:= ?SET_KEYS -> ?KEYS_KEY;
 method(Way) when Way =:= ?ARRAY_VALUES; Way =:= ?MAP_VALUES; Way =:= ?SET_VALUES -> ?VALUES_KEY;
-method(Way) when Way =< ?STRING -> ?SYMBOL_ITERATOR;
+method(Way) when Way =< ?STRING; Way =:= ?TYPED_ARRAY -> ?SYMBOL_ITERATOR;
+%% a generator's iterator is found with the base of all of them
+method(?GENERATOR) -> ?NEXT_KEY;
 method(_) -> ?ENTRIES_KEY.
 
 %% {class, iterator prototype, the method, next}
@@ -477,6 +662,8 @@ made_as(?SET_KEYS) -> of_sets(?TOKEN_SET_VALUES);
 made_as(?SET_ENTRIES) -> of_sets(?TOKEN_SET_ENTRIES);
 %% not by way of a method
 made_as(?MATCHES) -> {?REALM_REGEXP, ?REALM_MATCHES_PROTO, none, ?TOKEN_MATCHES_NEXT};
+made_as(?TYPED_ARRAY) ->
+    {?REALM_TYPED_ARRAYS, ?REALM_ARRAY_ITER_PROTO, ?TOKEN_TYPED_ARRAY_VALUES, ?TOKEN_ARRAY_ITER_NEXT};
 made_as(?STRING) ->
     {?REALM_STRING, ?REALM_STRING_ITER_PROTO, ?TOKEN_STRING_ITER, ?TOKEN_STRING_ITER_NEXT}.
 
@@ -497,13 +684,18 @@ learn(St, {lesson, Way, Entry}) ->
     case Known of
         full -> St;
         _ ->
-            {_, IterProto, _, _} = made_as(Way),
-            Protos = chain(element(?AGENT_CELLS, St), {?SOME, element(IterProto, Realm)}),
+            Protos = chain(element(?AGENT_CELLS, St), {?SOME, iterator_proto(Way, Realm)}),
             St1 = lists:foldl(fun arc_rt_store_ffi:watched/2, St, Protos),
             Callees = setelement(?CALLEES_ITERATION, ?STORED(?STORE_CALLEES, St1),
                                  setelement(Way, Known, Entry)),
             ?SET_STORED(?STORE_CALLEES, St1, arc_rt_callees_ffi:iterating(Protos, Callees))
     end.
+
+iterator_proto(?GENERATOR, Realm) ->
+    element(?BUILTINPAIR_PROTOTYPE, element(?REALM_GENERATOR, Realm));
+iterator_proto(Way, Realm) ->
+    {_, IterProto, _, _} = made_as(Way),
+    element(IterProto, Realm).
 
 chain(_, ?NONE) -> [];
 chain(Cells, {?SOME, {?HANDLE_TAG, Id}}) ->

@@ -1,9 +1,10 @@
 %% threaded code for calls and returns
 -module(arc_interp_thread_calls_ffi).
--export([call/3, call_method/3, call_new/2, call_constructor/2, call_apply/1,
-         call_method_apply/1, call_constructor_apply/1, apply_arguments/2, return/2, entry/1,
-         draft_entry/1]).
--export([call/21, call_at/22, call_bytecode/5, callee/1, prepare_call/4]).
+-export([call/3, call_method/3, call_new/2, call_constructor/2, apply_arguments/2,
+         call_spread/2, call_method_spread/2, call_constructor_spread/2,
+         return/2, entry/1, draft_entry/1]).
+-export([end_step/9, returned/2, call/21, call_at/22, call_bytecode/5, call_bytecode/22, callee/1,
+         prepare_call/4]).
 
 -include("arc_interp_thread.hrl").
 
@@ -104,24 +105,42 @@ method_popping(T, [Fn, This | St], ?ENV, Site, Args, 0) ->
 method_popping(T, [X | St], ?ENV, Site, Args, Left) ->
     method_popping(T, St, ?ENV, Site, [X | Args], Left - 1).
 
-%% the same with the arguments in a list
-call_apply(Site) ->
+%% the same where an argument may be all that a spread gave
+call_spread(1, Site) ->
     ?FN ->
         [Fn | St1] = St,
-        call(Fn, St1, ?ENV, Site, T, undefined)
+        call(Fn, St1, ?ENV, Site, arguments(T), undefined)
+    end;
+call_spread(Count, Site) ->
+    ?FN ->
+        {Args, [Fn | St1]} = ?CORE:values_of(Count - 1, St, arguments(T)),
+        call(Fn, St1, ?ENV, Site, Args, undefined)
     end.
 
-call_method_apply(Site) ->
+call_method_spread(1, Site) ->
     ?FN ->
         [Fn, This | St1] = St,
-        call(Fn, St1, ?ENV, Site, T, This)
+        call(Fn, St1, ?ENV, Site, arguments(T), This)
+    end;
+call_method_spread(Count, Site) ->
+    ?FN ->
+        {Args, [Fn, This | St1]} = ?CORE:values_of(Count - 1, St, arguments(T)),
+        call(Fn, St1, ?ENV, Site, Args, This)
     end.
 
-call_constructor_apply(Site) ->
+call_constructor_spread(1, Site) ->
     ?FN ->
         [NewTarget, Fn | St1] = St,
-        construct(Fn, St1, ?ENV, Site, T, NewTarget)
+        construct(Fn, St1, ?ENV, Site, arguments(T), NewTarget)
+    end;
+call_constructor_spread(Count, Site) ->
+    ?FN ->
+        {Args, [NewTarget, Fn | St1]} = ?CORE:values_of(Count - 1, St, arguments(T)),
+        construct(Fn, St1, ?ENV, Site, Args, NewTarget)
     end.
+
+arguments(Values) when is_list(Values) -> Values;
+arguments(T) -> [T].
 
 %% f.apply(this, arguments) while nothing has needed the arguments object
 apply_arguments(Slot, {N, Pc1, _, _} = Site) ->
@@ -192,19 +211,19 @@ call_bytecode(Fn, St, ?ENV, Site, Args, This,
                     case ?BOUND_THIS(Takes, This) of
                         miss -> call_async(Fn, St, ?ENV, Site, Args, This, Kind);
                         This1 when ?MODE < ?KEEP_NOTHING ->
-                            Entry(This1, Args, ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A,
+                            Entry(This1, Args, ?CALLEE_FRAME(?SAVED(any_value), Depth + 1), Env, A,
                                   ?NEAR, Table, Fn, Home, undefined, Start);
                         This1 ->
                             case F of
                                 #frame{try_stack = [], return_to = Saved}
-                                  when element(#saved_frame.constructor_this, Saved) =:= ?NONE,
+                                  when element(#saved_frame.expects, Saved) =:= any_value,
                                        element(1, Saved) =/= saved_cont ->
                                     Entry(This1, Args, ?CALLEE_FRAME(Saved, Depth), Env,
                                           leave(A, Depth), ?NEAR, Table, Fn, Home,
                                           undefined, Start);
                                 _ ->
                                     Entry(This1, Args,
-                                          ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A,
+                                          ?CALLEE_FRAME(?SAVED(any_value), Depth + 1), Env, A,
                                           ?NEAR, Table, Fn, Home, undefined, Start)
                             end
                     end;
@@ -282,23 +301,7 @@ call_native(Fn, St, ?ENV, Site, Args, This, {reflect_n, reflect_apply}) ->
     call_general(Fn, St, ?ENV, Site, Args, This);
 %% §27.5.1.2 generator.prototype.next
 call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_GENERATOR_NEXT = Token) ->
-    Sent = case Args of
-        [First | _] -> First;
-        [] -> undefined
-    end,
-    case arc_interp_ffi:cell_of(A, This) of
-        _ when ?MAY_COLLECT(A, F) ->
-            call_general(Fn, St, ?ENV, Site, Args, This);
-        {?SOBJECT_TAG, {?GENERATOROBJ_TAG, Generator}, _, _, _, _} ->
-            case ?CORE:resume_generator(A, F, ?PC1 - 1, Generator, Sent, 1) of
-                {threw, Thrown, A1} -> ?CORE:threw(Thrown, St, F, L, A1, ?FAR, C, ?RS, ?PC1 - 1);
-                {Done, V, A1} ->
-                    ?PROPS:new_cell(V, St, F, L, A1, ?FAR, C, ?RS, ?NEXT, ?ITER_RESULT(A1, V, Done));
-                miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
-                Failed -> Failed
-            end;
-        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
-    end;
+    call_next(Fn, St, ?ENV, Site, Args, This, Token);
 %% the builtins that mostly answer without running or observing anything
 call_native(Fn, St, ?ENV, Site, Args, This, {string_n, string_prototype_char_code_at} = Token) ->
     case Args of
@@ -451,6 +454,21 @@ call_native(Fn, St, ?ENV, Site, Args, This, {Group, _} = Token)
 call_native(Fn, St, ?ENV, Site, Args, This, Token) ->
     dispatch(Fn, St, ?ENV, Site, Args, This, Token).
 
+call_next(Fn, St, ?ENV, Site, Args, {?HANDLE_TAG, H} = This, Token) ->
+    Cell = arena_get(H, ?CELLS(A)),
+    case ?CORE:waiting(Cell, F) of
+        #suspended_frame{} = Waits ->
+            Sent = case Args of
+                [First | _] -> First;
+                [] -> undefined
+            end,
+            Saved = ?SAVED({step_of, This, iter_result_object, ?NEXT}),
+            ?CORE:run_body(This, Cell, Waits, Sent, Saved, F#frame.began, F#frame.depth, A);
+        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+    end;
+call_next(Fn, St, ?ENV, Site, Args, This, Token) ->
+    dispatch(Fn, St, ?ENV, Site, Args, This, Token).
+
 with_kind(#agent{cells = Cells} = A, H, {Tag, _, Proto, Props, Els, Extensible}, Kind) ->
     Cell = {Tag, Kind, Proto, Props, Els, Extensible},
     A#agent{cells = arc_rt_arena_ffi:set(H, Cell, Cells)}.
@@ -599,7 +617,7 @@ construct({?HANDLE_TAG, H} = Fn, St, ?ENV, Site, Args, NewTarget) ->
             case Code of
                 ?CODE(_, Entry, Start, Table)
                   when Template#func_template.is_derived_constructor ->
-                    F1 = ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1),
+                    F1 = ?CALLEE_FRAME(?SAVED(any_value), Depth + 1),
                     Entry(js_tdz, Args, F1, Env, A, ?NEAR, Table, Fn, Home, NewTarget,
                           Start);
                 ?CODE(_, Entry, Start, Table) ->
@@ -614,7 +632,7 @@ construct({?HANDLE_TAG, H} = Fn, St, ?ENV, Site, Args, NewTarget) ->
                             A1 = A#agent{cells = arc_rt_arena_ffi:set(Id, Cell, Cells),
                                          next_id = Id + 1},
                             This = {?HANDLE_TAG, Id},
-                            F1 = ?CALLEE_FRAME(?SAVED({?SOME, This}), Depth + 1),
+                            F1 = ?CALLEE_FRAME(?SAVED({instance, This}), Depth + 1),
                             ?BRING(Id, Cell),
                             Entry(This, Args, F1, Env, A1, ?NEAR1, Table, Fn, Home, NewTarget,
                                   Start);
@@ -751,10 +769,10 @@ leave(#agent{call_depth = Depth, frames = Frames} = A, Depth) ->
                      end};
 leave(A, _) -> A.
 
--define(RESULT(CtorThis),
-        (if CtorThis =:= ?NONE -> V;
+-define(RESULT(Expects),
+        (if Expects =:= any_value -> V;
             element(1, V) =:= ?HANDLE_TAG -> V;
-            true -> element(2, CtorThis)
+            true -> element(2, Expects)
          end)).
 
 -define(RETURN(Eventful),
@@ -766,17 +784,17 @@ leave(A, _) -> A.
                 direct -> [V | A];
                 _ when Eventful -> return(V, St, ?ENV, Pc);
                 #saved_thread{caller = F1, stack = St1, locals = L1,
-                              constructor_this = CtorThis, code = C1, next = N} ->
-                    N(?RESULT(CtorThis), St1, F1, L1, A, ?NEAR, C1, ?RS);
+                              expects = Expects, code = C1, next = N} ->
+                    N(?RESULT(Expects), St1, F1, L1, A, ?NEAR, C1, ?RS);
                 #saved_regs{caller = F1, stack = St1, locals = L1,
-                            constructor_this = CtorThis, code = C1,
+                            expects = Expects, code = C1,
                             r0 = Q0, r1 = Q1, r2 = Q2, r3 = Q3, next = N} ->
-                    N(?RESULT(CtorThis), St1, F1, L1, A, ?NEAR, C1, Q0, Q1, Q2, Q3, R4, R5, R6, R7);
+                    N(?RESULT(Expects), St1, F1, L1, A, ?NEAR, C1, Q0, Q1, Q2, Q3, R4, R5, R6, R7);
                 #saved_all_regs{caller = F1, stack = St1, locals = L1,
-                                constructor_this = CtorThis, code = C1,
+                                expects = Expects, code = C1,
                                 r0 = Q0, r1 = Q1, r2 = Q2, r3 = Q3, r4 = Q4, r5 = Q5, r6 = Q6,
                                 r7 = Q7, next = N} ->
-                    N(?RESULT(CtorThis), St1, F1, L1, A, ?NEAR, C1, Q0, Q1, Q2, Q3, Q4, Q5, Q6, Q7);
+                    N(?RESULT(Expects), St1, F1, L1, A, ?NEAR, C1, Q0, Q1, Q2, Q3, Q4, Q5, Q6, Q7);
                 _ -> return(V, St, ?ENV, Pc)
             end
         end).
@@ -785,7 +803,14 @@ leave(A, _) -> A.
 return(plain, Pc) -> ?OP(?RETURN(Synced =:= Depth));
 return(collecting, Pc) ->
     ?OP(?RETURN(Synced =:= Depth orelse ?DUE_IN_RUN(Id, Due, Began)));
-return(derived, Pc) -> ?FN -> return_derived(T, St, ?ENV, Pc) end.
+return(derived, Pc) -> ?FN -> return_derived(T, St, ?ENV, Pc) end;
+return(generator, Pc) ->
+    ?FN ->
+        case F of
+            #frame{return_to = outermost} -> return(T, St, ?ENV, Pc);
+            _ -> end_step(T, return, ?BODYENDED, F, A, ?NEAR)
+        end
+    end.
 
 return(V, St, ?ENV, Pc) ->
     case F of
@@ -795,15 +820,69 @@ return(V, St, ?ENV, Pc) ->
             {ok, {{completed, {?COMPLETION_NORMAL, V}},
                   #state{agent = A, pc = Pc, stack = St, locals = L, frame = F}}};
         #frame{return_to = Saved, began = Began, depth = Depth} ->
-            CtorThis = element(#saved_frame.constructor_this, Saved),
-            return_to(?RESULT(CtorThis), Saved, leave(A, Depth), Began)
+            Expects = element(#saved_frame.expects, Saved),
+            return_to(?RESULT(Expects), Saved, leave(A, Depth), Began)
     end.
+
+%% the same when the general path ran the op
+returned(#state{agent = A, frame = F} = State, V) ->
+    case F of
+        #frame{return_to = outermost} -> {ok, {{completed, {?COMPLETION_NORMAL, V}}, State}};
+        _ -> end_step(V, return, ?BODYENDED, F, A, ?FAR)
+    end.
+
+%% a step of a generator came to V, and its body, which ran in this frame, is now Body.
+%% The frame that took the step goes on
+end_step(V, How, Body, #frame{return_to = Saved, began = Began, depth = Depth}, A, ?NEAR) ->
+    {step_of, Generator, Wants, Site} = element(#saved_frame.expects, Saved),
+    {?HANDLE_TAG, H} = Generator,
+    ?LOOK(H),
+    Cell = ?WITH_BODY(Near1, Body),
+    A1 = leave(A#agent{cells = arc_rt_arena_ffi:set(H, Cell, ?CELLS(A))}, Depth),
+    case A1 of
+        #agent{next_id = Id, gc_at = Due} when Id >= Due, Id - Began >= ?NESTED_ROOM ->
+            stepped_to(V, How, Wants, Site, Saved, collected(V, Saved, A1), ?FAR);
+        _ -> stepped_to(V, How, Wants, Site, Saved, A1, H, Cell, -1, undefined)
+    end.
+
+stepped_to(V, How, Wants, Site, Saved, A, ?NEAR) ->
+    case Saved of
+        #saved_thread{caller = F, stack = St, locals = L, code = C, next = N} ->
+            step_made(V, St, F, L, A, ?NEAR, C, undefined, undefined, undefined, undefined,
+                      undefined, undefined, undefined, undefined, N, How, Wants, Site);
+        #saved_regs{caller = F, stack = St, locals = L, code = C, ?FEW_REGS, next = N} ->
+            step_made(V, St, F, L, A, ?NEAR, C, R0, R1, R2, R3, undefined, undefined, undefined,
+                      undefined, N, How, Wants, Site);
+        #saved_all_regs{caller = F, stack = St, locals = L, code = C, ?ALL_REGS, next = N} ->
+            step_made(V, St, ?ENV, N, How, Wants, Site)
+    end.
+
+step_made(V, St, ?ENV, N, yield, iter_result_object, _) ->
+    ?PROPS:new_cell(V, St, ?ENV, N, ?ITER_RESULT(A, V, false));
+step_made(V, St, ?ENV, N, yield, _, _) -> ?GO(N, V, St);
+%% nobody is given what a generator returns but yield* and whoever calls next
+step_made(_, [_ | St], ?ENV, _, return, loop_value, Site) ->
+    Done = element(6, Site),
+    ?GO(Done, undefined, [undefined | St]);
+step_made(V, St, ?ENV, _, return, bare_value, Site) ->
+    Done = element(6, Site),
+    ?GO(Done, V, St);
+step_made(V, St, ?ENV, N, hand_on, iter_result_object, _) -> ?GO(N, V, St);
+%% the result of an iterator that it yields from is read as if this frame had called next
+step_made(V, [Record | St], ?ENV, _, hand_on, loop_value, Site) ->
+    Takes = element(1, element(5, Site)),
+    ?GO(Takes, V, [Record, undefined | St]);
+step_made(V, St, ?ENV, _, hand_on, bare_value, Site) ->
+    Takes = element(1, element(5, Site)),
+    ?GO(Takes, V, St);
+step_made(V, St, ?ENV, N, return, iter_result_object, _) ->
+    ?PROPS:new_cell(V, St, ?ENV, N, ?ITER_RESULT(A, V, true)).
 
 %% §10.2.2 steps 10-12
 return_derived(V, St, ?ENV, Pc) ->
     case F of
         #frame{return_to = Saved, began = Began, depth = Depth}
-          when element(#saved_frame.constructor_this, Saved) =:= ?NONE,
+          when element(#saved_frame.expects, Saved) =:= any_value,
                element(1, Saved) =/= saved_cont ->
             State = #state{agent = 'arc@interp@frames':sync(F, A, Pc), pc = Pc, stack = St,
                            locals = L, frame = F},
@@ -836,10 +915,7 @@ return_to(V, #saved_cont{caller = F, pc = Pc1, stack = St, locals = L, cont = Co
 return_to(V, Saved, A, Began) ->
     A1 = case A of
         #agent{next_id = Id, gc_at = Due} when ?DUE_IN_RUN(Id, Due, Began) ->
-            Synced = 'arc@interp@frames':sync(element(#saved_frame.caller, Saved), A,
-                                              element(#saved_frame.pc, Saved)),
-            {?SOME, State} = 'arc@interp@call':restore_frame(Synced, Saved, [V]),
-            ('arc@interp@safepoint':maybe_collect_at_return(State))#state.agent;
+            collected(V, Saved, A);
         _ -> A
     end,
     case Saved of
@@ -855,6 +931,13 @@ return_to(V, Saved, A, Began) ->
         #saved_frame{caller = F, pc = Pc, stack = St, locals = L} ->
             ?CORE:enter(#state{agent = A1, pc = Pc, stack = [V | St], locals = L, frame = F})
     end.
+
+%% the agent after a collection as the frame that Saved keeps goes on with V
+collected(V, Saved, A) ->
+    Synced = 'arc@interp@frames':sync(element(#saved_frame.caller, Saved), A,
+                                      element(#saved_frame.pc, Saved)),
+    {?SOME, State} = 'arc@interp@call':restore_frame(Synced, Saved, [V]),
+    ('arc@interp@safepoint':maybe_collect_at_return(State))#state.agent.
 
 %% a function still holding a draft that has been built again takes that
 draft_entry(Draft) ->
@@ -927,6 +1010,12 @@ entry(Keeps, N, Arity, 5) -> ?ENTRY(EnvPattern, ArgsPattern, {First, ?U, ?U, ?U,
 -define(NOTHING_2_3, ?E2, ?A3).
 -define(NOTHING_2_4, ?E2, ?A4).
 
+%% a generator function starts with itself on the stack, for initial_yield
+entry(#func_template{is_generator = true} = Template) ->
+    Entry = entry(Template#func_template{is_generator = false}),
+    fun(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
+        Entry(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, holding(Fn, Start))
+    end;
 entry(#func_template{arity = Arity, local_count = Count, env_descriptors = Captures,
                      nested_captures = Nested, lexical = Lexical}) ->
     case Lexical of
@@ -939,6 +1028,8 @@ entry(#func_template{arity = Arity, local_count = Count, env_descriptors = Captu
             end,
             entry(nothing, N, Arity, Count - N - Arity)
     end.
+
+holding(V, Start) -> ?FN -> ?GO(Start, T, [V | St]) end.
 
 entry(nothing, 0, 0, Count) when Count < 8 ->
     Locals = erlang:make_tuple(Count, ?U),

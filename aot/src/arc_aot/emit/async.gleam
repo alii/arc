@@ -2255,10 +2255,24 @@ fn step_throw(v: ir.Value) -> ir.Expr {
 }
 
 fn step_yield(v: ir.Value, resume_state: Int, loc: ir.Value) -> ir.Expr {
+  step_out("yield", v, resume_state, loc)
+}
+
+// yield* giving the result of the iterator it runs as it got it
+fn step_hand_on(result: ir.Value, resume_state: Int, loc: ir.Value) -> ir.Expr {
+  step_out("hand_on", result, resume_state, loc)
+}
+
+fn step_out(
+  how: String,
+  v: ir.Value,
+  resume_state: Int,
+  loc: ir.Value,
+) -> ir.Expr {
   ir.Let(
     [step_var],
     ir.TermOp(ir.MakeTuple, [
-      ir.ConstAtom("yield"),
+      ir.ConstAtom(how),
       v,
       ir.ConstI32(resume_state),
       loc,
@@ -2847,21 +2861,23 @@ fn delegate_result(
     {
       use done_t <- anf.then(get_named(res, "done"))
       use done <- anf.then(anf.host("to_boolean_i32", [done_t]))
-      use v <- anf.then(get_named(res, "value"))
       if_terminal(
         done,
-        if_terminal(
-          is_return,
-          anf.pure(route_return(ctx, current_try(ctx), v)),
-          {
-            use loc2 <- anf.then(repack_saved_locals(
-              ctx,
-              dict.from_list([#(result_idx, v)]),
-            ))
-            use rs <- anf.then(resume_state_term(delegate_spec.next_state))
-            anf.pure(ir.Continue(ctx.resume_loop_label, [rs, loc2]))
-          },
-        ),
+        {
+          use v <- anf.then(get_named(res, "value"))
+          if_terminal(
+            is_return,
+            anf.pure(route_return(ctx, current_try(ctx), v)),
+            {
+              use loc2 <- anf.then(repack_saved_locals(
+                ctx,
+                dict.from_list([#(result_idx, v)]),
+              ))
+              use rs <- anf.then(resume_state_term(delegate_spec.next_state))
+              anf.pure(ir.Continue(ctx.resume_loop_label, [rs, loc2]))
+            },
+          )
+        },
         {
           use loc2 <- anf.then(anf.let_if(
             first,
@@ -2871,7 +2887,13 @@ fn delegate_result(
             ),
             anf.pure(ctx.saved_locals),
           ))
-          anf.pure(step_yield(v, delegate_spec.state_id, loc2))
+          case delegate_spec.await_state {
+            None -> anf.pure(step_hand_on(res, delegate_spec.state_id, loc2))
+            Some(_) -> {
+              use v <- anf.then(get_named(res, "value"))
+              anf.pure(step_yield(v, delegate_spec.state_id, loc2))
+            }
+          }
         },
       )
     },

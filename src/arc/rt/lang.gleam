@@ -2,7 +2,7 @@ import arc/bytecode/key.{type PropertyKey}
 import arc/bytecode/names
 import arc/bytecode/opcode.{type IterView, EntriesView, KeysView, ValuesView}
 import arc/internal/unsafe
-import arc/rt/async as rt_async
+import arc/rt/buffer
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/object as b_object
 import arc/rt/call.{NormalCompletion, ThrowCompletion, call} as rt_call
@@ -165,7 +165,7 @@ fn mark_done(st: Agent, rec: JsVal) -> Agent {
 
 type NativeIter {
   NativeNext(next: IteratorNative, iter_h: Handle)
-  NativeGenerator(data: Handle)
+  NativeGenerator(generator: Handle)
   NativeMiss
 }
 
@@ -177,7 +177,7 @@ fn native_iter(st: Agent, record: IteratorRecord) -> NativeIter {
           NativeNext(next, iter_h)
         SObject(kind: NativeFn(token: GeneratorN(GeneratorNext), ..), ..) ->
           case rt_store.cell_get(st, iter_h) {
-            SObject(kind: GeneratorObj(data:), ..) -> NativeGenerator(data)
+            SObject(kind: GeneratorObj(..), ..) -> NativeGenerator(iter_h)
             _ -> NativeMiss
           }
         _ -> NativeMiss
@@ -190,12 +190,11 @@ fn native_iter(st: Agent, record: IteratorRecord) -> NativeIter {
 pub fn generator_step(
   st: Agent,
   rec: JsVal,
-  data: Handle,
+  generator: Handle,
 ) -> #(Option(JsVal), Agent) {
-  let step = fn(st) { rt_async.gen_step(st, data, mk_undefined()) }
+  let step = iter_protocol.generator_step_value(_, generator)
   case rt_call.try_run(st, step) {
-    #(NormalCompletion(#(True, _)), st) -> #(None, st)
-    #(NormalCompletion(#(False, v)), st) -> #(Some(v), st)
+    #(NormalCompletion(v), st) -> #(v, st)
     #(ThrowCompletion(thrown), st) -> rt_store.throw(mark_done(st, rec), thrown)
   }
 }
@@ -221,7 +220,7 @@ pub fn iter_next(st: Agent, rec: JsVal) -> #(#(Bool, JsVal), Agent) {
   use <- bool.guard(done, #(#(True, mk_undefined()), st))
   let stepped = case native {
     NativeNext(next, iter_h) -> iter_protocol.native_step(st, next, iter_h)
-    NativeGenerator(data) -> Some(generator_step(st, rec, data))
+    NativeGenerator(generator) -> Some(generator_step(st, rec, generator))
     NativeMiss -> None
   }
   case stepped {
@@ -449,6 +448,9 @@ pub type ArrayIterStep {
 @external(erlang, "arc_rt_lang_ffi", "array_iter_start")
 fn array_iter_start(st: Agent, iterable: JsVal) -> #(JsVal, Agent)
 
+@external(erlang, "arc_rt_lang_ffi", "is_started")
+fn is_started(rec: JsVal) -> Bool
+
 @external(erlang, "arc_rt_lang_ffi", "array_iter_next")
 pub fn array_iter_next(st: Agent, rec: JsVal) -> ArrayIterStep
 
@@ -476,13 +478,19 @@ fn array_iter_record(
 // §7.4.3 for a holder that drops the record once done; nothing goes on the heap
 pub fn for_of_start(st: Agent, iterable: JsVal) -> #(JsVal, Agent) {
   let #(rec, st) = array_iter_start(st, iterable)
-  case is_array_iter(rec) || stack_record(rec) != None {
+  case is_started(rec) {
     True -> #(rec, st)
     False -> {
       let #(record, st) = iter_protocol.get_iterator_sync(st, iterable)
       #(as_stack_record(record), st)
     }
   }
+}
+
+// what for_of_start gives, when the iterable's own method returned this iterator
+pub fn iterator_made(st: Agent, iterator: JsVal) -> #(JsVal, Agent) {
+  let #(record, st) = iter_protocol.iterator_returned(st, iterator)
+  #(as_stack_record(record), st)
 }
 
 // done, value, next record; the record is undefined once done
@@ -499,6 +507,22 @@ pub fn array_iter_next_general(
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
         SObject(kind: types.ArrayObj(length:), ..) -> length
+        SObject(
+          kind: types.TypedArrayObj(
+            buffer: b,
+            elem_kind:,
+            byte_offset:,
+            length:,
+          ),
+          ..,
+        ) ->
+          buffer.typed_array_length_or_throw(
+            st,
+            b,
+            elem_kind,
+            byte_offset,
+            length,
+          )
         _ -> 0
       }
     _ -> 0

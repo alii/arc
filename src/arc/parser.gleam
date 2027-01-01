@@ -1032,7 +1032,7 @@ fn parse_single_statement_in_position(
             )
           use #(p2, stmt) <- result.map(parse_statement(p_inner))
           let scopes =
-            scope_builder.close_block(p2.scopes, block_id)
+            scope_builder.close_block(p2.scopes, block_id, declares: True)
             |> scope_builder.enter(p.scopes.current)
           #(
             Parser(
@@ -1125,8 +1125,9 @@ fn parse_scoped_block_body(
   )
   use p4 <- result.try(expect(p3, RightBrace))
   // prune or reorder in lockstep with emit_block
+  let declares = ast_util.block_has_declarations(stmts)
   let scopes =
-    scope_builder.close_block(p4.scopes, block_id)
+    scope_builder.close_block(p4.scopes, block_id, declares:)
     |> scope_builder.enter(p2.scopes.current)
   Ok(#(
     Parser(
