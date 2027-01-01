@@ -2309,8 +2309,15 @@ pub type Rejection {
 /// what was compiled for the closures of a function that waited
 pub type LazyCode {
   /// Just one of them, this function object, has run it. Much of what a bundle
-  /// runs at load is made and called once, so the code goes with it
-  RanBy(function: Handle, template: FuncTemplate)
+  /// runs at load is made and called once, so the code goes with it, or when it
+  /// hasn't run in `rests` full gcs. Then it is the stub with the record again
+  RanBy(
+    function: Handle,
+    template: FuncTemplate,
+    stub: FuncTemplate,
+    record: BitArray,
+    rests: Int,
+  )
   /// it went
   LetGo
   /// several use it, or it was let go too early, so it stays

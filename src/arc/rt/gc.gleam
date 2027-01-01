@@ -2,6 +2,7 @@ import arc/internal/ordered_entries
 import arc/internal/tree_array
 import arc/rt/arena.{type Arena}
 import arc/rt/prop_map.{type PropMap}
+import arc/rt/resting_code
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type AsyncGenRequest, type Callees, type Cell, type GeneratorBody,
@@ -400,7 +401,7 @@ pub fn maybe_collect(st: Agent) -> Agent {
     HeldForJob(..) -> end_job(st)
   }
   case is_due(st) {
-    True -> collect_some(st, []) |> forget_gone_code |> forget_dead_units([])
+    True -> collect_some(st, []) |> resting_code.let_go |> forget_dead_units([])
     False -> st
   }
 }
@@ -717,32 +718,6 @@ fn collect_above_kept(
   )
 }
 
-/// Lets go of the code of each function that only one function object ran, when
-/// that object is gone. This goes through all of them, so it's for between two
-/// runs. Does nothing unless a full gc just ended
-pub fn forget_gone_code(st: Agent) -> Agent {
-  let meta = st.store.meta
-  use <- bool.guard(
-    meta.minors_since_major > 0 || dict.is_empty(meta.lazy_code),
-    st,
-  )
-  let lazy_code = {
-    use codes, key, code <- dict.fold(meta.lazy_code, meta.lazy_code)
-    case code {
-      types.RanBy(function:, template:) ->
-        case arena.get_option(handle_id(function), st.cells) {
-          Some(SClosure(template: now, ..))
-            | Some(SObject(kind: BytecodeFn(template: now, ..), ..))
-            if now.id == template.id
-          -> codes
-          _ -> dict.insert(codes, key, types.LetGo)
-        }
-      types.LetGo | types.ForAll(..) -> codes
-    }
-  }
-  rt_store.with_meta(st, types.StoreMeta(..meta, lazy_code:))
-}
-
 // looking for dead units goes through every cell, so there has to be about as
 // much new as there was left the last time, and at least this many bytes
 const least_new_units = 1_000_000
@@ -932,6 +907,8 @@ fn collect_run(st: Agent, extra_roots: List(Handle), began: Int) -> Agent {
         run_major_live: live_count,
         run_major_minors: meta.minors_since_major + 1,
         run_major_began: began,
+        threaded: dict.new(),
+        threaded_before: meta.threaded,
         ran_once: dict.new(),
         ran_before: ran(meta),
         checked_subject: types.mk_string(""),

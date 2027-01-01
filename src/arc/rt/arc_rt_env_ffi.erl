@@ -1,7 +1,7 @@
 %% closures capture a tuple of values. When the function's code wants it, the
 %% first Nested of them sit in a tuple of their own
 -module(arc_rt_env_ffi).
--export([nest/2, renest/2, capture/4, capture_with/4]).
+-export([nest/2, renest/2, capture/4, capture_with/4, of_stub/3]).
 
 nest(Values, 0) -> list_to_tuple(Values);
 nest(Values, Nested) ->
@@ -19,6 +19,12 @@ first(N, [V | Values]) -> [V | first(N - 1, Values)].
 %% does the same for values already in a flat tuple
 renest(Env, 0) -> Env;
 renest(Env, Nested) -> nest(tuple_to_list(Env), Nested).
+
+%% what the stub of a function has, given the captures of its code and its record
+of_stub(Env, 0, Record) -> erlang:append_element(Env, Record);
+of_stub(Env, _, Record) ->
+    [Nested | Rest] = tuple_to_list(Env),
+    list_to_tuple(tuple_to_list(Nested) ++ Rest ++ [Record]).
 
 %% picks the parent's values at Slots. Slots count as if the parent's frame were
 %% flat; From is how many of its own captures it keeps nested in slot 0
