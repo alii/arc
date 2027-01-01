@@ -54,7 +54,8 @@ chain_plain(Cells, Memo, {?SOME, Id}, Start, Count) ->
             (Start >= ?ITEM_COUNT(Items)
                 orelse not elements_have_index({?ELEMS_DENSE, Items}, Start, Count))
             andalso chain_plain(Cells, Memo, Proto, Start, Count);
-        _ -> true
+        %% arguments and functions have a cell of their own, and may have indices
+        _ -> false
     end.
 
 props_have_index(Props, Start, 1) -> is_map_key(?INDEX_SLOT(Start), Props);
