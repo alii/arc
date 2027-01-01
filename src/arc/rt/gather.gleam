@@ -59,30 +59,37 @@ pub fn add(
   }
 }
 
-/// add for several that were fulfilled, in any order
-pub fn add_all(
+/// whether each of values is a primitive or a promise that is_plain
+@external(erlang, "arc_rt_gather_ffi", "all_plain")
+pub fn all_plain(st: Agent, values: List(JsVal)) -> Bool
+
+/// has promise settled by all of values, which are all_plain, where awaiting any of them
+/// would run none of the program's code
+@external(erlang, "arc_rt_gather_ffi", "at_once")
+pub fn at_once(
   st: Agent,
-  gather: Handle,
-  added: List(#(Int, JsVal)),
+  kind: GatherKind,
+  promise: Handle,
+  values: List(JsVal),
+) -> Agent
+
+/// all of them have been fulfilled, with values
+pub fn all_fulfilled(
+  st: Agent,
+  kind: GatherKind,
+  promise: Handle,
+  values: TreeArray(JsVal),
 ) -> #(Gathered, Agent) {
-  let assert SGather(kind:, promise:, remaining:, values:) =
-    rt_store.cell_get(st, gather)
-  let #(values, st) =
-    list.fold(added, #(values, st), fn(acc, one) {
-      let #(values, st) = acc
-      let #(index, value) = one
-      let #(value, st) = case kind {
-        GatherOutcomes -> settled_record(st, fulfilled: True, value:)
-        GatherValues | GatherErrors -> #(value, st)
-      }
-      #(tree_array.set(index, value, values), st)
-    })
-  let remaining = remaining - list.length(added)
-  let st =
-    rt_store.cell_set(st, gather, SGather(kind:, promise:, remaining:, values:))
-  case remaining {
-    0 -> finish(st, kind, promise, values)
-    _ -> #(Waiting, st)
+  case kind {
+    GatherValues | GatherErrors -> finish(st, kind, promise, values)
+    GatherOutcomes -> {
+      let #(st, records) =
+        list.map_fold(tree_array.to_list(values), st, fn(st, value) {
+          let #(record, st) = settled_record(st, fulfilled: True, value:)
+          #(st, record)
+        })
+      finish(st, kind, promise, tree_array.from_list(records))
+    }
   }
 }
 
@@ -94,7 +101,7 @@ pub fn of_none(
   finish(st, kind, promise, tree_array.new())
 }
 
-fn finish(
+pub fn finish(
   st: Agent,
   kind: GatherKind,
   promise: Handle,

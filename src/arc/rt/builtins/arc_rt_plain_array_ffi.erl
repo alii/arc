@@ -58,7 +58,7 @@ method(array_prototype_concat, St, _, Items, Proto, Args) ->
         no -> miss;
         St1 ->
             Cells = element(?AGENT_CELLS, St1),
-            case not_spread(Cells, Proto, ?MAX_PROTO_HOPS) andalso given(Args, Proto, Cells) of
+            case not_spread(Cells, Proto) andalso given(Args, Proto, Cells) of
                 More when is_list(More) ->
                     case with_after(St1, Proto, Items, ?ITEM_COUNT(Items), More, length(More)) of
                         miss -> miss;
@@ -265,7 +265,7 @@ given([V | Args], Proto, Cells) when ?IS_HANDLE(V) ->
         {?SARRAY_TAG, _, _} -> miss;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} -> miss;
         Cell ->
-            case not_spread(Cells, Cell, ?MAX_PROTO_HOPS) of
+            case not_spread(Cells, Cell) of
                 true -> and_given([V], Args, Proto, Cells);
                 false -> miss
             end
@@ -281,18 +281,7 @@ and_given(Values, Args, Proto, Cells) ->
     end.
 
 %% no object on the way up says how concat is to treat it
-not_spread(_, ?NONE, _) -> true;
-not_spread(Cells, {?SOME, Id}, Fuel) when Fuel > 0 ->
-    not_spread(Cells, arc_rt_arena_ffi:get(Id, Cells), Fuel - 1);
-not_spread(Cells, Cell, Fuel) when ?IS_SHAPED(Cell) ->
-    (not is_map_key(?KEY_ID(?SYMBOL_IS_CONCAT_SPREADABLE), ?OFFSETS(Cell)))
-        andalso not_spread(Cells, ?SHAPED_PROTO(Cell), Fuel);
-not_spread(Cells, {?SOBJECT_TAG, Kind, Proto, Props, _, _}, Fuel) ->
-    (not is_map_key(?KEY_ID(?SYMBOL_IS_CONCAT_SPREADABLE), Props))
-        andalso arc_rt_obj_ffi:named_plain(Kind, ?SYMBOL_IS_CONCAT_SPREADABLE)
-        andalso not_spread(Cells, Proto, Fuel);
-not_spread(Cells, {?SARRAY_TAG, _, Proto}, Fuel) -> not_spread(Cells, Proto, Fuel);
-not_spread(_, _, _) -> false.
+not_spread(Cells, Cell) -> arc_rt_obj_ffi:lacks(Cells, Cell, ?SYMBOL_IS_CONCAT_SPREADABLE).
 
 %% then a hole is as good as undefined to read, and stays one when it is moved
 no_index_above(St, Proto, Len) ->

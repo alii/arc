@@ -453,18 +453,17 @@ fn without_functions(
   otherwise: fn() -> #(JsVal, Agent),
 ) -> #(JsVal, Agent) {
   let constructor = st.realm.promise.constructor
-  let resolve = PromiseN(PromiseResolveStatic)
   let promises = case
     this == mk_object(constructor),
-    iteration.engine_method(st, constructor, names.resolve, resolve),
+    rt_async.resolves_promises(st),
     rt_async.intrinsic_then(st)
   {
-    True, Some(_), Some(_) -> iteration.values(st, iterable)
+    True, True, Some(_) -> iteration.values(st, iterable)
     _, _, _ -> Observable
   }
   case promises {
     Plain(values:, st:) ->
-      case list.all(values, is_settled_by_engine(st, _)) {
+      case gather.all_plain(st, values) {
         True -> {
           let #(promise, st) = rt_async.new_promise(st)
           #(mk_object(promise), combine_directly(st, kind, promise, values))
@@ -486,13 +485,6 @@ fn combine_directly(
     AllSettledCombinator -> rt_async.gather(st, GatherOutcomes, promise, values)
     AnyCombinator -> rt_async.gather(st, GatherErrors, promise, values)
     RaceCombinator -> rt_async.race(st, promise, values)
-  }
-}
-
-fn is_settled_by_engine(st: Agent, value: JsVal) -> Bool {
-  case classify(value) {
-    KHandle(h) -> rt_async.is_plain(st, h)
-    _ -> True
   }
 }
 
