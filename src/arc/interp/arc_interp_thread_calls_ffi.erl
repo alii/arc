@@ -1,7 +1,8 @@
 %% threaded code for calls and returns
 -module(arc_interp_thread_calls_ffi).
--export([call/3, call_method/3, call_new/2, call_constructor/2, apply_arguments/2,
-         return/2, entry/1, draft_entry/1]).
+-export([call/3, call_method/3, call_new/2, call_constructor/2, call_apply/1,
+         call_method_apply/1, call_constructor_apply/1, apply_arguments/2, return/2, entry/1,
+         draft_entry/1]).
 -export([call/21, call_at/22, callee/1, prepare/4]).
 
 -include("arc_interp_thread.hrl").
@@ -95,6 +96,25 @@ method_popping(T, [Fn, This | St], ?ENV, Site, Args, 0) ->
     call(Fn, St, ?ENV, Site, Args, This);
 method_popping(T, [X | St], ?ENV, Site, Args, Left) ->
     method_popping(T, St, ?ENV, Site, [X | Args], Left - 1).
+
+%% the same with the arguments in a list
+call_apply(Site) ->
+    ?FN ->
+        [Fn | St1] = St,
+        call(Fn, St1, ?ENV, Site, T, undefined)
+    end.
+
+call_method_apply(Site) ->
+    ?FN ->
+        [Fn, This | St1] = St,
+        call(Fn, St1, ?ENV, Site, T, This)
+    end.
+
+call_constructor_apply(Site) ->
+    ?FN ->
+        [NewTarget, Fn | St1] = St,
+        construct(Fn, St1, ?ENV, Site, T, NewTarget)
+    end.
 
 %% f.apply(this, arguments) while nothing has needed the arguments object
 apply_arguments(Slot, {N, Pc1, _, _} = Site) ->
