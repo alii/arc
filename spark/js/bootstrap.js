@@ -137,15 +137,9 @@
     return module.exports;
   }
 
-  // true if the program turned out to be an es module, which the embedder has
-  // to run itself
-  function runMain(filename, dirname, source) {
-    if (registry.has("node:module")) {
-      load("node:module");
-      return loop.runMain(filename, source);
-    }
-    runCommonJs(filename, dirname, source);
-    return false;
+  function runMain() {
+    load("node:module");
+    return loop.runMain();
   }
 
   function step() {

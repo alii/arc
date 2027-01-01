@@ -1,5 +1,5 @@
 -module(node_tests_ffi).
--export([get_env/2, share/1, end_process/0, limit_heap/1]).
+-export([get_env/2, share/1, end_process/0, limit_heap/1, end_children/1]).
 
 get_env(Name, Default) ->
     case os:getenv(binary_to_list(Name)) of
@@ -19,3 +19,25 @@ limit_heap(Megabytes) ->
     Words = Megabytes * 1024 * 1024 div erlang:system_info(wordsize),
     process_flag(max_heap_size, #{size => Words, kill => true, error_logger => false}),
     nil.
+
+%% ends the programs that a test started and left behind. They and whatever they
+%% started have the mark in their environment, and only linux shows us that. One
+%% may start another while we look, so this looks until there are none
+end_children(Mark) ->
+    case [pid_of(Environ) || Environ <- filelib:wildcard("/proc/[0-9]*/environ"),
+                             has_mark(Environ, Mark)] of
+        [] -> nil;
+        Pids ->
+            os:cmd(lists:join($\s, ["kill -9" | Pids])),
+            end_children(Mark)
+    end.
+
+pid_of(Environ) ->
+    ["/", "proc", Pid, "environ"] = filename:split(Environ),
+    Pid.
+
+has_mark(Environ, Mark) ->
+    case file:read_file(Environ) of
+        {ok, Env} -> binary:match(Env, Mark) =/= nomatch;
+        {error, _} -> false
+    end.

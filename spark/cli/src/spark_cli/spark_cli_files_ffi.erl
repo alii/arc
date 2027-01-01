@@ -1,5 +1,5 @@
 -module(spark_cli_files_ffi).
--export([start/0, open/4, close/2, read/4, write/4, stat_open/2, truncate/3, sync/2]).
+-export([start/0, open/4, close/2, path/2, read/4, write/4, stat_open/2, truncate/3, sync/2]).
 -export([access/2, realpath/1, stat/2, readlink/1, readdir/1, read_file/1]).
 -export([mkdir/2, rmdir/1, unlink/1, rename/2, link/2, symlink/2]).
 -export([set_mode/3, set_owner/4, set_times/4, stat_fs/1]).
@@ -180,16 +180,22 @@ close({files, Files, _}, Fd) ->
         [] -> failure(ebadf)
     end.
 
+path(Files, Fd) ->
+    case use(Files, Fd, {path}) of
+        {ok, Path} -> {some, unicode:characters_to_binary(Path)};
+        {error, _} -> none
+    end.
+
 place(none) -> current;
 place({some, At}) -> At.
 
 %% standard input is opened on its first read, since erlang has no raw file for
-%% it. A read takes what is there and doesn't wait to fill `Length`
+%% it
 read({files, Files, Table} = All, 0, Length, At) ->
     case ets:member(Table, 0) of
         true -> read_open(All, 0, Length, At);
         false ->
-            case start_file("/dev/stdin", 0, 0) of
+            case start_input() of
                 {ok, File} ->
                     ok = ask(Files, {stdin, File}),
                     read_open(All, 0, Length, none);
@@ -197,6 +203,48 @@ read({files, Files, Table} = All, 0, Length, At) ->
             end
     end;
 read(Files, Fd, Length, At) -> read_open(Files, Fd, Length, At).
+
+start_input() ->
+    case spark_cli_terminal_ffi:kind(0) of
+        <<"FILE">> -> start_file("/dev/stdin", 0, 0);
+        <<"UNKNOWN">> -> {error, ebadf};
+        _ -> {ok, spawn(fun() -> take_input(<<>>) end)}
+    end.
+
+%% a file would wait for a pipe or a terminal to fill all of `Length`, so a port
+%% reads those. It's only open while somebody wants more, since another program
+%% may be given what's left
+take_input(Left) ->
+    receive
+        {read, From, Ref, {Length, current}} ->
+            All = case Left of <<>> -> next_input(); _ -> Left end,
+            case All of
+                <<Some:Length/binary, Rest/binary>> ->
+                    From ! {Ref, {ok, Some}},
+                    take_input(Rest);
+                <<>> -> From ! {Ref, eof}, take_input(<<>>);
+                _ -> From ! {Ref, {ok, All}}, take_input(<<>>)
+            end;
+        {read, From, Ref, _} -> From ! {Ref, {error, espipe}}, take_input(Left);
+        {close, From, Ref} -> From ! {Ref, ok};
+        {_, From, Ref} -> From ! {Ref, {error, einval}}, take_input(Left);
+        {_, From, Ref, _} -> From ! {Ref, {error, ebadf}}, take_input(Left)
+    end.
+
+next_input() ->
+    Port = open_port({fd, 0, 0}, [in, eof, binary]),
+    receive
+        {Port, eof} -> port_close(Port), <<>>;
+        {Port, {data, Data}} -> port_close(Port), left_by(Port, Data)
+    end.
+
+%% what a port sent before it was closed
+left_by(Port, Data) ->
+    receive
+        {Port, {data, More}} -> left_by(Port, <<Data/binary, More/binary>>);
+        {Port, eof} -> Data
+    after 0 -> Data
+    end.
 
 read_open(Files, Fd, Length, At) ->
     case use(Files, Fd, {read, {Length, place(At)}}) of
@@ -211,11 +259,11 @@ write(Files, Fd, Data, At) ->
         {error, Reason} -> failure(Reason)
     end.
 
+stat_open(_, Fd) when Fd >= 0, Fd < 3 ->
+    stat("/dev/fd/" ++ integer_to_list(Fd), true);
 stat_open(Files, Fd) ->
     case use(Files, Fd, {info}) of
         {ok, Info} -> {ok, {info, info(Info)}};
-        {error, _} when Fd >= 0, Fd < 3 ->
-            stat("/dev/fd/" ++ integer_to_list(Fd), true);
         {error, Reason} -> failure(Reason)
     end.
 

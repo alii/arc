@@ -5,7 +5,6 @@ import arc/host.{type Context}
 import arc/rt/types.{type JsVal, mk_bool, mk_int, mk_null, mk_string}
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/result
 import spark/platform.{type Platform}
 
 pub type Facts {
@@ -13,6 +12,8 @@ pub type Facts {
   Process(
     env: List(#(String, String)),
     argv: List(String),
+    /// the name the program was called by
+    argv0: String,
     cwd: String,
     platform: Platform,
     arch: String,
@@ -29,8 +30,6 @@ pub type Facts {
     /// what `process.version` reports, such as "v26.11.1"
     version: String,
     versions: List(#(String, String)),
-    stdout_is_tty: Bool,
-    stderr_is_tty: Bool,
   )
   /// what scripts see through `os`
   Os(
@@ -49,11 +48,28 @@ pub type Facts {
     /// who `os.userInfo()` says is running the script
     user: User,
   )
+  /// what scripts see through `os.networkInterfaces()`
+  Interfaces(interfaces: List(Interface))
   /// the certificate authorities scripts see through `tls`, each as PEM text.
   /// `bundled` is what tls.rootCertificates lists (in node, the roots it ships
   /// with), `system` is what the machine's own store holds and `extra` is any
   /// added on top
   Certificates(bundled: List(String), system: List(String), extra: List(String))
+}
+
+/// one address of a network interface. `netmask` is written as an address too
+pub type Interface {
+  Interface(
+    name: String,
+    address: String,
+    netmask: String,
+    /// such as "02:fc:00:00:00:01"
+    mac: String,
+    /// whether it only reaches this machine
+    internal: Bool,
+    /// the zone an ipv6 address belongs to, or 0
+    scope: Int,
+  )
 }
 
 pub type User {
@@ -73,7 +89,6 @@ pub fn encode(ctx: Context(host), facts: Facts) -> #(JsVal, Context(host)) {
       let #(env, ctx) = host.object(ctx, strings(facts.env))
       let #(argv, ctx) = texts(ctx, facts.argv)
       let #(exec_argv, ctx) = texts(ctx, facts.exec_argv)
-      let argv0 = list.first(facts.argv) |> result.unwrap("node")
       let #(versions, ctx) = host.object(ctx, strings(facts.versions))
       host.object(ctx, [
         #("env", env),
@@ -85,14 +100,12 @@ pub fn encode(ctx: Context(host), facts: Facts) -> #(JsVal, Context(host)) {
         #("ppid", mk_int(facts.ppid)),
         #("execPath", mk_string(facts.exec_path)),
         #("execArgv", exec_argv),
-        #("argv0", mk_string(argv0)),
+        #("argv0", mk_string(facts.argv0)),
         #("uid", mk_int(facts.uid)),
         #("gid", mk_int(facts.gid)),
         #("umask", mk_int(facts.umask)),
         #("version", mk_string(facts.version)),
         #("versions", versions),
-        #("stdoutIsTTY", mk_bool(facts.stdout_is_tty)),
-        #("stderrIsTTY", mk_bool(facts.stderr_is_tty)),
       ])
     }
     Os(..) ->
@@ -121,6 +134,23 @@ pub fn encode(ctx: Context(host), facts: Facts) -> #(JsVal, Context(host)) {
           None -> mk_null()
         }),
       ])
+    Interfaces(interfaces:) -> {
+      let #(interfaces, ctx) =
+        list.fold(interfaces, #([], ctx), fn(done, interface) {
+          let #(entries, ctx) = done
+          let #(entry, ctx) =
+            host.object(ctx, [
+              #("name", mk_string(interface.name)),
+              #("address", mk_string(interface.address)),
+              #("netmask", mk_string(interface.netmask)),
+              #("mac", mk_string(interface.mac)),
+              #("internal", mk_bool(interface.internal)),
+              #("scope", mk_int(interface.scope)),
+            ])
+          #([entry, ..entries], ctx)
+        })
+      host.array(ctx, list.reverse(interfaces))
+    }
     Certificates(bundled:, system:, extra:) -> {
       let #(bundled, ctx) = texts(ctx, bundled)
       let #(system, ctx) = texts(ctx, system)

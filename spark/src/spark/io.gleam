@@ -5,7 +5,7 @@ import arc/rt/types.{
 import arc/time_zone.{type Rules, type TimeZone, type TzError}
 import gleam/int
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
 import spark/facts.{type Facts}
 
 /// everything a script can ask the outside world for
@@ -127,11 +127,101 @@ pub type Want {
   AboutProcess
   /// what `os` shows. The answer is Facts with an Os
   AboutOs
+  /// the machine's network interfaces. The answer is Facts with Interfaces
+  AboutNetwork
+  /// where to ask for a host's name. The answer is Names, each an address or an
+  /// address and a port, such as "1.1.1.1" or "[::1]:53"
+  NameServers
   /// what `tls` trusts. The answer is Facts with Certificates
   TrustedRoots
-  /// the file descriptors that are terminals, such as 1 and 2. The answer is
-  /// Numbers
-  Terminals
+  /// what a file descriptor is open on. The answer is Text: "TTY", "FILE",
+  /// "PIPE", "TCP", "UDP" or "UNKNOWN"
+  KindOf(fd: Int)
+  /// how large a terminal is. The answer is Numbers, its columns and rows
+  WindowSize(fd: Int)
+  /// whether a terminal hands over each key as it's pressed, without showing it
+  /// or acting on ones like ctrl-c, or whole lines
+  SetRawMode(fd: Int, raw: Bool)
+  /// where a program that fork started finds the one that started it. The answer
+  /// is Text, the path of a local socket, or nothing if it wasn't forked
+  ParentChannel
+  /// start another program and answer once it's running. The answer is Numbers:
+  /// its process id, then a descriptor for each of its `stdio` that is Piped or
+  /// a Channel and -1 for the others
+  Spawn(command: Command)
+  /// how a child that Spawn started ended, once it has. The answer is Numbers:
+  /// its exit code, then the signal that ended it or 0
+  WaitFor(pid: Int)
+  /// start another program, give it `input` and answer with Ran once it's over.
+  /// After `timeout` milliseconds, unless that's 0, or once a stream has more
+  /// than `limit` bytes, unless that's negative, it's sent `kill_signal`
+  Run(
+    command: Command,
+    input: BitArray,
+    timeout: Int,
+    limit: Int,
+    kill_signal: Int,
+  )
+  /// a new stream socket at this address, which can go on to listen or
+  /// connect. The answer is Number, its descriptor
+  Bind(at: Address, how: List(BindOption))
+  /// let others connect to a bound socket. The answer is Done
+  Listen(fd: Int, backlog: Int)
+  /// the next connection to a socket that listens. The answer is Number, a
+  /// descriptor for it
+  Accept(fd: Int)
+  /// connect to an address, from a bound socket or else a new one, and give up
+  /// after `timeout` milliseconds. The answer is Number, a descriptor
+  Connect(from: Option(Int), to: Address, timeout: Int)
+  /// where a socket is, or with `peer` where its other end is. The answer is
+  /// Endpoint
+  NameOf(fd: Int, peer: Bool)
+  /// the next bytes from a child's stream, a Channel or a socket, however many
+  /// there are, or from the program's own standard input if `fd` is 0. The
+  /// answer is Bytes, and none means the end
+  Receive(fd: Int)
+  /// write as many of these bytes to a child's stream, a Channel or a socket as
+  /// can go without waiting. The answer is Number, how many that was
+  Offer(fd: Int, data: BitArray)
+  /// write all of these bytes to a child's stream, a Channel or a socket. The
+  /// answer is Done
+  Send(fd: Int, data: BitArray)
+  /// send the program at the other end of a Channel these bytes and one of our
+  /// open sockets, which stays open here too. A `timeout` of 0 gives up if that
+  /// has to wait, with "ETIMEDOUT", and a negative one never does. The answer is
+  /// Done
+  Pass(fd: Int, data: BitArray, socket: Int, timeout: Int)
+  /// the next bytes on a Channel, and the socket that came along. The answer is
+  /// Passed
+  ReceivePassed(fd: Int)
+  /// nothing more will be written, though there may be more to read. The answer
+  /// is Done
+  Shutdown(fd: Int)
+  /// change how a socket works. The answer is Done
+  Configure(fd: Int, setting: Setting)
+  /// how many bytes a socket holds that wait to be read, or to be sent if not
+  /// `receiving`. The answer is Number
+  BufferSize(fd: Int, receiving: Bool)
+  /// let go of a connection, telling the other end that it was cut short. The
+  /// answer is Done
+  Reset(fd: Int)
+  /// let go of anything the wants above opened. One that was waiting on it can
+  /// answer with any Failure
+  Hangup(fd: Int)
+  /// a new datagram socket at this address. The answer is Number
+  BindDatagram(at: Address, how: List(BindOption))
+  /// The answer is Done
+  SendTo(fd: Int, data: BitArray, to: Address)
+  /// the next datagram. The answer is Datagram
+  ReceiveFrom(fd: Int)
+  /// the numeric addresses of a host's name, only ipv4 ones if `family` is 4,
+  /// only ipv6 ones if it's 6, and both if it's 0. The answer is Names
+  Lookup(host: String, family: Int)
+  /// keep this signal from ending the program. The answer is Number, for
+  /// NextSignal and Hangup
+  WatchSignal(signal: Int)
+  /// the next time that signal comes. The answer is Done
+  NextSignal(fd: Int)
   /// the program is over, for process.exit and for an error nobody caught.
   /// `now` must not return from this. An embedder that can't stop answers with
   /// a Failure, and then the script carries on
@@ -143,6 +233,74 @@ pub type Want {
 pub type Target {
   AtPath(path: String, follow: Bool)
   OpenFile(fd: Int)
+}
+
+/// a program to start. `env` is the whole of its environment, and a `file`
+/// with no slash is looked for in that environment's PATH
+pub type Command {
+  Command(
+    file: String,
+    /// its argv[0], most often the same as `file`
+    called: String,
+    args: List(String),
+    env: List(#(String, String)),
+    cwd: String,
+    stdio: List(ChildStream),
+  )
+}
+
+pub type Setting {
+  /// send what's written at once instead of gathering small pieces
+  NoDelay(on: Bool)
+  /// check on a quiet connection after so many seconds and then every so many,
+  /// and call it lost when so many checks go unanswered. 0 leaves a number as
+  /// the system has it
+  KeepAlive(on: Bool, after: Int, every: Int, times: Int)
+  /// how many networks a datagram may cross
+  TimeToLive(hops: Int)
+  MulticastTimeToLive(hops: Int)
+  /// whether datagrams may go to everyone on a network
+  Broadcast(on: Bool)
+  /// whether what's sent to a group comes back to this machine too
+  MulticastLoopback(on: Bool)
+  /// where datagrams for a group leave the machine, as an ipv4 address or an
+  /// ipv6 one with its zone, such as "::%eth0"
+  MulticastInterface(address: String)
+  /// take datagrams for a group, or stop that. `interface` and `source` are
+  /// empty for any
+  JoinGroup(group: String, interface: String, source: String)
+  LeaveGroup(group: String, interface: String, source: String)
+  SendBuffer(bytes: Int)
+  ReceiveBuffer(bytes: Int)
+}
+
+/// how a socket takes its address
+pub type BindOption {
+  /// an ipv6 address doesn't take ipv4 too
+  OnlyV6
+  /// others may have the same address already
+  ShareAddress
+  /// others that ask for this too may have the same port, and what arrives is
+  /// split between them
+  ReusePort
+}
+
+/// what a child gets as one of its standard streams, or as one after those
+pub type ChildStream {
+  /// it reads as empty, and writes go nowhere
+  Nothing
+  Piped
+  /// a socket both sides write to, for fork's messages. How the child finds its
+  /// end is up to the embedder
+  Channel
+  /// the program's own standard stream with this number
+  Same(fd: Int)
+}
+
+pub type Address {
+  /// `host` is an ip address, not a name
+  Internet(host: String, port: Int)
+  Local(path: String)
 }
 
 pub type Stream {
@@ -163,10 +321,29 @@ pub type Answer {
   Zone(TimeZone)
   ZoneRules(Result(Rules, TzError))
   Facts(Facts)
+  /// an ip address and port, or for a local socket its path and 0
+  Endpoint(host: String, port: Int)
+  Datagram(data: BitArray, host: String, port: Int)
+  Passed(data: BitArray, socket: Option(#(Int, SocketKind)))
+  /// the answer to a Run: like WaitFor's, then what each Piped stream wrote, by
+  /// number. `error` is "ETIMEDOUT" or "ENOBUFS" if the child was stopped, else ""
+  Ran(
+    pid: Int,
+    code: Int,
+    signal: Int,
+    output: List(#(Int, BitArray)),
+    error: String,
+  )
   /// the answer to a Fetch: the status code and reason, the headers in the
   /// order they came, and a number the embedder picks for the body, which
   /// ReadBody and DropBody then use
   Head(status: Int, reason: String, headers: List(#(String, String)), body: Int)
+}
+
+pub type SocketKind {
+  Tcp
+  Udp
+  LocalSocket
 }
 
 pub type FileKind {
@@ -220,6 +397,21 @@ pub type Io {
     /// keep the slip and return; answer it later with spark.answer
     later: fn(Want, ReplySlip) -> Nil,
   )
+}
+
+/// whether a program that has nothing else left to do still waits for this
+/// want's answer. It doesn't for the ones that can take forever, such as the
+/// next connection to a server. When it should, `spark.turn` says Waiting
+pub fn holds_program(want: Want) -> Bool {
+  case want {
+    Accept(..)
+    | Receive(..)
+    | ReceiveFrom(..)
+    | ReceivePassed(..)
+    | WaitFor(..)
+    | NextSignal(..) -> False
+    _ -> True
+  }
 }
 
 /// the right to answer one want that went through the `later` door
@@ -280,6 +472,46 @@ fn encode(
     Ok(Facts(facts)) -> {
       let #(object, ctx) = facts.encode(ctx, facts)
       #(Ok(object), ctx)
+    }
+    Ok(Endpoint(host:, port:)) -> {
+      let #(array, ctx) = host.array(ctx, [mk_string(host), mk_int(port)])
+      #(Ok(array), ctx)
+    }
+    Ok(Datagram(data:, host:, port:)) -> {
+      let #(buffer, ctx) = host.array_buffer(ctx, data)
+      let #(array, ctx) =
+        host.array(ctx, [buffer, mk_string(host), mk_int(port)])
+      #(Ok(array), ctx)
+    }
+    Ok(Passed(data:, socket:)) -> {
+      let #(buffer, ctx) = host.array_buffer(ctx, data)
+      let #(fd, kind) = case socket {
+        None -> #(-1, "")
+        Some(#(fd, Tcp)) -> #(fd, "tcp")
+        Some(#(fd, Udp)) -> #(fd, "udp")
+        Some(#(fd, LocalSocket)) -> #(fd, "pipe")
+      }
+      let #(array, ctx) = host.array(ctx, [buffer, mk_int(fd), mk_string(kind)])
+      #(Ok(array), ctx)
+    }
+    Ok(Ran(pid:, code:, signal:, output:, error:)) -> {
+      let #(ctx, streams) =
+        list.map_fold(output, ctx, fn(ctx, stream) {
+          let #(number, bytes) = stream
+          let #(buffer, ctx) = host.array_buffer(ctx, bytes)
+          let #(pair, ctx) = host.array(ctx, [mk_int(number), buffer])
+          #(ctx, pair)
+        })
+      let #(streams, ctx) = host.array(ctx, streams)
+      let #(array, ctx) =
+        host.array(ctx, [
+          mk_int(pid),
+          mk_int(code),
+          mk_int(signal),
+          streams,
+          mk_string(error),
+        ])
+      #(Ok(array), ctx)
     }
     Ok(Bytes(bytes)) -> {
       let #(buffer, ctx) = host.array_buffer(ctx, bytes)

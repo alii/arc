@@ -71,6 +71,9 @@ fn end_process() -> Nil
 @external(erlang, "node_tests_ffi", "limit_heap")
 fn limit_heap(megabytes: Int) -> Nil
 
+@external(erlang, "node_tests_ffi", "end_children")
+fn end_children(mark: String) -> Nil
+
 pub fn main() -> Nil {
   let #(flags, names) =
     list.partition(argv.load().arguments, string.starts_with(_, "--"))
@@ -117,11 +120,11 @@ fn suite(folder: String) -> Suite {
     Program(
       platform:,
       options: [],
-      script:,
-      args: [],
+      arguments: [script],
       env: machine.env,
       cwd: fn() { folder },
       write: fn(_stream, _data) { Ok(Done) },
+      owns_vm: False,
       kill:,
       exit: fn(_code) { Nil },
     )
@@ -207,6 +210,7 @@ fn run_test(suite: Suite, worker: Int, name: String) -> Ran {
         |> list.filter_map(string.split_once(_, "="))
         |> list.append([
           #("TEST_THREAD_ID", int.to_string(worker)),
+          #("SPARK_TEST", name),
           ..machine.env()
         ])
       },
@@ -251,6 +255,7 @@ fn run_test(suite: Suite, worker: Int, name: String) -> Ran {
     |> process.select_specific_monitor(monitor, Died)
   let #(ending, output) = watch(selector, deadline(), [])
   process.kill(pid)
+  end_children("SPARK_TEST=" <> name)
   process.demonitor_process(monitor)
   let output =
     list.reverse(output)

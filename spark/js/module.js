@@ -23,8 +23,18 @@ const schemeOnly = new Set([
 
 const bare = (name) => (name.startsWith("node:") ? name.slice(5) : name);
 
+// node's own files are only in here once a test has asked for one
+class BuiltinModules extends Map {
+  get(id) {
+    const known = super.get(id);
+    if (known !== undefined || !id.startsWith("internal/")) return known;
+    const exports = internalModule(id);
+    return exports && { id, filename: `${id}.js`, exports, compileForPublicLoader: () => exports };
+  }
+}
+
 class BuiltinModule {
-  static map = new Map(
+  static map = new BuiltinModules(
     loop.modules
       .names()
       .filter((name) => name.startsWith("node:"))
@@ -85,18 +95,25 @@ class BuiltinModule {
   getESMFacade() {}
 }
 
+let testBinding;
+function makeTestBinding() {
+  process.emitWarning(
+    "These APIs are for internal testing only. Do not use them.",
+    "internal/test/binding",
+  );
+  return {
+    internalBinding: internal.internalBinding,
+    primordials: internal.primordials,
+    filterOwnProperties: (source, keys) =>
+      Object.fromEntries(
+        keys.filter((key) => Object.hasOwn(source, key)).map((key) => [key, source[key]]),
+      ),
+  };
+}
+
 // what node's --expose-internals lets a test require
 function internalModule(id) {
-  if (id === "internal/test/binding") {
-    return {
-      internalBinding: internal.internalBinding,
-      primordials: internal.primordials,
-      filterOwnProperties: (source, keys) =>
-        Object.fromEntries(
-          keys.filter((key) => Object.hasOwn(source, key)).map((key) => [key, source[key]]),
-        ),
-    };
-  }
+  if (id === "internal/test/binding") return (testBinding ??= makeTestBinding());
   for (const [port, prefixes] of Object.entries(homes)) {
     if (prefixes.some((prefix) => id.startsWith(prefix)) && loop.modules.find(port)) {
       loop.modules.load(port);
@@ -290,7 +307,8 @@ internal.addBinding("module_wrap", () => ({
 }));
 internal.addBinding("wasm_web_api", () => ({}));
 
-// set when the program's own file turns out to be an es module
+// set when the program's own file turns out to be an es module, which the
+// embedder has to run itself
 let mainIsModule = false;
 
 const load = internal.port(require, {
@@ -4545,15 +4563,89 @@ function runSource(filename, source) {
 }
 
 loop.runSource = runSource;
-// like runSource, but says whether the program is an es module, which the
-// embedder has to run itself
-loop.runMain = (filename, source) => {
-  mainIsModule = false;
-  runSource(filename, source);
-  return mainIsModule;
-};
+
+// a program that fork started talks to the one that did over a channel, and
+// node tells it so through its environment
+function openChannel() {
+  const { env } = require("node:process");
+  const { NODE_CHANNEL_FD: fd, NODE_CHANNEL_SERIALIZATION_MODE: mode } = env;
+  if (fd === undefined) return;
+  delete env.NODE_CHANNEL_FD;
+  delete env.NODE_CHANNEL_SERIALIZATION_MODE;
+  if (!loop.modules.has("node:child_process")) return;
+  loop.modules.load("node:child_process")._forkChild(Number(fd), mode ?? "json");
+  if (env.NODE_UNIQUE_ID) {
+    loop.modules.load("node:cluster")._setupWorker();
+    delete env.NODE_UNIQUE_ID;
+  }
+}
 
 const helpers = load("internal/modules/helpers");
+const log = (text) => loop.modules.load("node:console").log(text);
+
+// runs code that has no file: `spark -e`, or a script on stdin
+function runCode(name, code) {
+  const type = getOptionValue("--input-type");
+  const cwd = process.cwd();
+  if (type === "module" || (type === "" && !native.isScript(code) && native.isModule(code))) {
+    return [path.join(cwd, "[eval1]"), code];
+  }
+  const module = new Module(name);
+  module.filename = path.join(cwd, name);
+  module.paths = Module._nodeModulePaths(cwd);
+  globalThis.__filename = name;
+  globalThis.__dirname = ".";
+  globalThis.module = module;
+  globalThis.exports = module.exports;
+  globalThis.require = helpers.makeRequireFunction(module);
+  helpers.addBuiltinLibsToObject(globalThis, "<eval>");
+  const result = evaluate(code);
+  if (getOptionValue("--print")) process.on("exit", () => log(result));
+}
+
+const rejectionModes = ["none", "strict", "throw", "warn", "warn-with-error-codes"];
+
+// what node says when it can't go by the options it got
+function badOption() {
+  const mode = getOptionValue("--unhandled-rejections");
+  if (mode !== "" && mode !== false && !rejectionModes.includes(mode)) {
+    return "invalid value for --unhandled-rejections";
+  }
+  // a program that counts on it must not run without it
+  if (getOptionValue("--permission")) return "--permission isn't supported";
+  return undefined;
+}
+
+// runs what the command line asks for. An es module comes back as its path and
+// its source
+loop.runMain = () => {
+  mainIsModule = false;
+  openChannel();
+  const problem = badOption();
+  if (problem !== undefined) {
+    process._rawDebug(`${process.argv0}: ${problem}`);
+    process.reallyExit(9);
+  }
+  if (getOptionValue("--version")) return log(process.version);
+  const { argv } = process;
+  const code = getOptionValue("--eval");
+  const main = argv[1];
+  const named = code === false && main !== undefined && main !== "-";
+  if (named) argv[1] = path.resolve(main);
+  Module._preloadModules(getOptionValue("--require"));
+  if (code !== false) return runCode("[eval]", code);
+  if (!named) return runCode("[stdin]", fs.readFileSync(0, "utf8"));
+  const found = Module._findPath(argv[1], null, true);
+  const isModule = found && (found.endsWith(".mjs")
+    || (found.endsWith(".js") && nearestPackage(found)?.[2] === "module"));
+  if (!isModule && getOptionValue("--check")) {
+    evaluate(wrapped(fs.readFileSync(found || argv[1], "utf8")));
+    return;
+  }
+  if (!isModule) loader.wrapModuleLoad(argv[1], null, true);
+  if (isModule || mainIsModule) return [found, fs.readFileSync(found, "utf8")];
+};
+
 const packages = load("internal/modules/package_json_reader");
 
 class SourceMap {

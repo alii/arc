@@ -3,8 +3,10 @@
 import arc/host.{type Context, type HostMethod, HostMethod}
 import arc/rt/types.{type JsVal, JFloat, JInt, KNum, classify}
 import gleam/float
+import gleam/list
 import gleam/option.{type Option, None, Some}
-import spark/io.{type Io, type Want}
+import gleam/string
+import spark/io.{type Io, type Want, KindOf}
 
 pub type Next(host) =
   fn(Want, Context(host)) -> #(Result(JsVal, JsVal), Context(host))
@@ -25,6 +27,16 @@ pub fn both(
     HostMethod(name <> "Later", 0, fn(ctx, args, _this) {
       use want, ctx <- read(ctx, args)
       io.ask_later(io, ctx, want)
+    }),
+  ]
+}
+
+/// asks what a file descriptor is open on
+pub fn kind_of(io: Io) -> List(HostMethod(host)) {
+  [
+    HostMethod("kindOf", 1, fn(ctx, args, _this) {
+      use fd, ctx <- whole(ctx, args, 0)
+      io.ask(io, ctx, KindOf(fd:))
     }),
   ]
 }
@@ -53,4 +65,15 @@ pub fn bytes(ctx, args, at: Int, next) {
     Some(data) -> next(data, ctx)
     None -> host.type_error(ctx, "expected bytes")
   }
+}
+
+/// a list of strings, which the js joins with a zero byte after each. None of
+/// what an operating system takes can hold one
+pub fn texts(ctx, args, at: Int, next) {
+  use joined, ctx <- text(ctx, args, at)
+  next(string.split(joined, "\u{0}") |> list.take(ended(joined)), ctx)
+}
+
+fn ended(joined: String) -> Int {
+  list.length(string.split(joined, "\u{0}")) - 1
 }

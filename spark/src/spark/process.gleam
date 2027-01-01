@@ -1,6 +1,7 @@
 import arc/host.{HostMethod}
 import arc/rt/types.{mk_int}
 import gleam/bit_array
+import gleam/list
 import gleam/option.{None, Some}
 import spark/async_hooks
 import spark/builtin.{type Builtin, Builtin}
@@ -8,6 +9,7 @@ import spark/io.{
   AboutProcess, Clock, CpuTime, Exit, Kill, Memory, Stderr, Stdout, Write,
 }
 import spark/js
+import spark/natives
 
 /// node:process and the `process` global, which shows what the host answers to
 /// AboutProcess. It ends the program through the Exit want, so an embedder that
@@ -80,13 +82,13 @@ pub fn builtin() -> Builtin(host) {
         HostMethod("memory", 0, fn(ctx, _args, _this) {
           io.ask(io, ctx, Memory)
         }),
-        ..async_hooks.context_natives()
+        ..list.append(async_hooks.context_natives(), natives.kind_of(io))
       ]
     },
     dependencies: ["spark:internal", "spark:loop", "node:events"],
     optional: [
       "node:buffer", "node:diagnostics_channel", "node:fs", "node:os",
-      "node:path", "node:stream", "node:util",
+      "node:path", "node:stream", "node:util", "node:net", "node:tty",
     ],
     exports: [
       "_debugEnd",

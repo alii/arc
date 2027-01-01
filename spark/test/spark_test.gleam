@@ -12,7 +12,7 @@ import gleam/option
 import gleam/result
 import gleam/string
 import spark.{
-  type Runtime, DuplicateBuiltin, Finished, MissingDependency, WakeIn,
+  type Runtime, DuplicateBuiltin, Finished, MissingDependency, Waiting, WakeIn,
 }
 import spark/assertion
 import spark/async_hooks
@@ -24,26 +24,38 @@ import spark/cluster
 import spark/console
 import spark/constants
 import spark/crypto
+import spark/dgram
 import spark/diagnostics_channel
+import spark/dns
+import spark/dns_packets
+import spark/dns_promises
 import spark/dom_events
 import spark/domain
 import spark/domexception
 import spark/encoding
 import spark/events
-import spark/facts.{type Facts, BigEndian, Certificates, Os, Process, User}
+import spark/facts.{
+  type Facts, type Interface, BigEndian, Certificates, Interface, Interfaces, Os,
+  Process, User,
+}
 import spark/fetch
 import spark/fs
 import spark/global
+import spark/handles
 import spark/io.{
   type Answer, type Failure, type FileInfo, type Io, type ReplySlip, type Want,
-  AboutOs, AboutProcess, Access, AnyFraction, Bytes, Clock, Close, CpuTime,
+  AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction, Bind,
+  BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect, CpuTime,
   Directory, Done, DropBody, Entries, Entry, Exit, Facts, Failure, Fetch, File,
-  FileInfo, Fraction, Head, Info, Io, Kill, Link, LocalTimeZone, MakeSymlink,
-  Memory, Mkdir, Names, Number, Numbers, Open, Random, Read, ReadBody, ReadFile,
-  Readdir, Readlink, Realpath, Rename, Rmdir, SetMode, SetOwner, SetTimes, Stat,
-  StatFs, StatOpen, Stderr, Stdout, Symlink, Sync, Terminals, Text, TimeOfDay,
-  TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink, Write, WriteAt,
-  Zone, ZoneRules,
+  FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf, Link, Listen,
+  LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf, NameServers, Names,
+  NextSignal, Number, Numbers, Offer, Open, ParentChannel, Pass, Random, Read,
+  ReadBody, ReadFile, Readdir, Readlink, Realpath, Receive, ReceiveFrom,
+  ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo, SetMode, SetOwner,
+  SetRawMode, SetTimes, Shutdown, Spawn, Stat, StatFs, StatOpen, Stderr, Stdout,
+  Symlink, Sync, Text, TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate,
+  TrustedRoots, Unlink, WaitFor, WatchSignal, WindowSize, Write, WriteAt, Zone,
+  ZoneRules,
 }
 import spark/module
 import spark/net
@@ -143,6 +155,10 @@ fn builtins() -> List(Builtin(Nil)) {
     console.builtin(),
     diagnostics_channel.builtin(),
     module.builtin(),
+    dns_promises.builtin(),
+    dns.builtin(),
+    dns_packets.builtin(),
+    dgram.builtin(),
     constants.builtin(),
     sys.builtin(),
     readline_promises.builtin(),
@@ -151,6 +167,7 @@ fn builtins() -> List(Builtin(Nil)) {
     domain.builtin(),
     cluster.builtin(),
     child_process.builtin(),
+    handles.builtin(),
     worker_threads.builtin(),
     tty.builtin(),
     tls.builtin(),
@@ -192,11 +209,33 @@ fn made_up_os(platform: Platform) -> Facts {
   )
 }
 
+fn made_up_interfaces() -> List(Interface) {
+  [
+    Interface(
+      name: "lo",
+      address: "127.0.0.1",
+      netmask: "255.0.0.0",
+      mac: "00:00:00:00:00:00",
+      internal: True,
+      scope: 0,
+    ),
+    Interface(
+      name: "lan",
+      address: "fe80::1",
+      netmask: "ffff:ffff:ffff:ffff::",
+      mac: "02:00:00:00:00:01",
+      internal: False,
+      scope: 7,
+    ),
+  ]
+}
+
 // nothing here comes from the machine running the tests
 fn made_up_process() -> Facts {
   Process(
     env: [#("HOME", "/home/spark"), #("EMPTY", "")],
     argv: ["spark", "/app/main.cjs", "--flag"],
+    argv0: "spark",
     cwd: "/work",
     platform: Linux,
     arch: "pdp11",
@@ -209,8 +248,6 @@ fn made_up_process() -> Facts {
     umask: 0o022,
     version: "v99.1.2",
     versions: [#("node", "99.1.2"), #("spark", "0.1.0")],
-    stdout_is_tty: True,
-    stderr_is_tty: False,
   )
 }
 
@@ -432,6 +469,30 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     | Kill(..)
     | CpuTime
     | Memory
+    | Spawn(..)
+    | WaitFor(..)
+    | Run(..)
+    | Bind(..)
+    | Listen(..)
+    | Accept(..)
+    | Connect(..)
+    | NameOf(..)
+    | Receive(..)
+    | Offer(..)
+    | Send(..)
+    | Shutdown(..)
+    | Hangup(..)
+    | BindDatagram(..)
+    | SendTo(..)
+    | ReceiveFrom(..)
+    | Lookup(..)
+    | Pass(..)
+    | ReceivePassed(..)
+    | NextSignal(..)
+    | SetRawMode(..)
+    | Configure(..)
+    | BufferSize(..)
+    | Reset(..)
     | Exit(..) -> Error(Failure("ENOSYS"))
     // the tests wait for real, so this clock has to move
     Clock -> Ok(Number(host_hooks.default().monotonic_now() * 1_000_000))
@@ -443,7 +504,13 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     AboutProcess -> Ok(Facts(made_up_process()))
     AboutOs -> Ok(Facts(made_up_os(Linux)))
     TrustedRoots -> Ok(Facts(made_up_roots()))
-    Terminals -> Ok(Numbers([1]))
+    KindOf(fd: 1) -> Ok(Text("TTY"))
+    KindOf(..) -> Ok(Text("FILE"))
+    WindowSize(..) -> Ok(Numbers([100, 30]))
+    WatchSignal(..) -> Ok(Number(70))
+    AboutNetwork -> Ok(Facts(Interfaces(made_up_interfaces())))
+    NameServers -> Ok(Names(["9.9.9.9", "[2620:fe::fe]:5353"]))
+    ParentChannel -> Ok(Text(""))
   }
 }
 
@@ -563,15 +630,25 @@ fn made_info(path: String, made: Made) -> FileInfo {
 // answers every want sent to `later` with `fake_answer`, until the script has
 // nothing left to do
 fn run_answering(rt: Runtime(Nil)) -> Runtime(Nil) {
-  let rt = run_to_end(rt)
-  case kept() {
-    [] -> rt
-    asked ->
-      run_answering(
-        list.fold(asked, rt, fn(rt, one) {
-          spark.answer(rt, one.1, fake_answer(one.0)).1
-        }),
-      )
+  run_answering_with(rt, fake_answer)
+}
+
+fn run_answering_with(
+  rt: Runtime(Nil),
+  answer: fn(Want) -> Result(Answer, Failure),
+) -> Runtime(Nil) {
+  let #(next, rt) = spark.turn(rt)
+  case kept(), next {
+    [], Finished | [], Waiting -> rt
+    [], WakeIn(ms:) -> {
+      sleep(ms)
+      run_answering_with(rt, answer)
+    }
+    asked, _ ->
+      list.fold(asked, rt, fn(rt, one) {
+        spark.answer(rt, one.1, answer(one.0)).1
+      })
+      |> run_answering_with(answer)
   }
 }
 
@@ -616,7 +693,7 @@ fn frozen_runtime() -> Runtime(Nil) {
 // caller does the waiting
 fn run_to_end(rt: Runtime(Nil)) -> Runtime(Nil) {
   case spark.turn(rt) {
-    #(Finished, rt) -> rt
+    #(Finished, rt) | #(Waiting, rt) -> rt
     #(WakeIn(ms:), rt) -> {
       sleep(ms)
       run_to_end(rt)
@@ -1019,8 +1096,8 @@ pub fn a_program_lives_and_ends_like_node_test() {
       port1.postMessage({ map: new Map([[1, 'one']]) });
       ",
     )
-  let rt = run_to_end(spark.before_exit(run_to_end(rt)))
-  let rt = run_to_end(spark.before_exit(rt))
+  let assert #(True, rt) = spark.before_exit(run_to_end(rt))
+  let assert #(False, rt) = spark.before_exit(run_to_end(rt))
   let #(code, rt) = spark.exit(rt)
   assert code == 3
   assert out_lines(rt)
@@ -2785,16 +2862,125 @@ pub fn net_generated_cases_match_node_test() {
     ]
 }
 
-pub fn net_opens_nothing_test() {
+pub fn the_network_is_what_the_host_says_test() {
   let rt =
     run_commonjs(
       node_runtime(),
-      "out.push(Object.keys(require('net')).sort().join(' '))",
+      "
+      const { lo, lan } = require('os').networkInterfaces();
+      out.push(lo.length, lo[0].cidr, lo[0].internal, lan[0].family, lan[0].cidr, lan[0].scopeid);
+      out.push(require('dns').getServers().join());
+      ",
     )
   assert out_lines(rt)
     == [
-      "BlockList SocketAddress getDefaultAutoSelectFamily getDefaultAutoSelectFamilyAttemptTimeout isIP isIPv4 isIPv6 setDefaultAutoSelectFamily setDefaultAutoSelectFamilyAttemptTimeout",
+      "1", "127.0.0.1/8", "true", "IPv6", "fe80::1/64", "7",
+      "9.9.9.9,[2620:fe::fe]:5353",
     ]
+}
+
+// a made-up network and one made-up program. A connection sends back what it's
+// told, and the name server knows one host
+fn network_answer(want: Want) -> Result(Answer, Failure) {
+  case want {
+    Connect(from: option.None, to: io.Internet(host: "10.0.0.7", port: 7), ..) ->
+      Ok(Number(40))
+    Connect(from: option.None, ..) -> Error(Failure("ECONNREFUSED"))
+    Connect(from: option.Some(fd), ..) -> Ok(Number(fd))
+    BindDatagram(..) -> Ok(Number(50))
+    Offer(fd:, data:) -> {
+      stash(fd, data)
+      Ok(Number(bit_array.byte_size(data)))
+    }
+    Receive(fd:) -> Ok(Bytes(unstash(fd) |> result.unwrap(<<>>)))
+    ReceiveFrom(fd:) -> {
+      let assert Ok(<<id:16, _:80, question:bits>>) = unstash(fd)
+      let answers = <<
+        0xc00c:16, 1:16, 1:16, 300:32, 4:16, 192, 0, 2, 1, 0xc00c:16, 1:16, 1:16,
+        60:32, 4:16, 192, 0, 2, 2,
+      >>
+      let reply = <<
+        id:16, 0x8180:16, 1:16, 2:16, 0:32, question:bits, answers:bits,
+      >>
+      Ok(io.Datagram(data: reply, host: "9.9.9.9", port: 53))
+    }
+    Spawn(command:) -> {
+      note(string.join([command.file, ..command.args], " "))
+      stash(61, <<"made up output">>)
+      Ok(Numbers([77, 60, 61, 62]))
+    }
+    WaitFor(pid: 77) -> Ok(Numbers([3, 0]))
+    NameOf(..) -> Ok(io.Endpoint(host: "10.0.0.1", port: 5000))
+    Configure(..) | Shutdown(..) | Hangup(..) -> Ok(Done)
+    _ -> fake_answer(want)
+  }
+}
+
+fn on_the_network(source: String) -> List(String) {
+  runtime_answering(builtins(), network_answer)
+  |> run_commonjs(source)
+  |> run_answering_with(network_answer)
+  |> out_lines
+}
+
+pub fn sockets_go_through_the_wants_test() {
+  assert on_the_network(
+      "
+      const net = require('net');
+      const socket = net.connect(7, '10.0.0.7', () => {
+        out.push(socket.localAddress + ' ' + socket.localPort);
+        socket.write('hello');
+      });
+      socket.on('data', (data) => out.push('got ' + data));
+      socket.on('close', () => out.push('closed'));
+      net.connect(8, '10.0.0.7').on('error', (error) => out.push(error.code));
+      ",
+    )
+    == ["10.0.0.1 5000", "ECONNREFUSED", "got hello", "closed"]
+}
+
+pub fn name_servers_are_asked_through_the_wants_test() {
+  assert on_the_network(
+      "
+      const dns = require('dns');
+      dns.resolve4('made.up', { ttl: true }, (error, found) => {
+        for (const { address, ttl } of found) out.push(address + ' ' + ttl);
+        dns.resolveMx('made.up', (error) => out.push(error.message));
+      });
+      dns.resolve4('not..a.name', (error) => out.push(error.code));
+      ",
+    )
+    == ["EBADNAME", "192.0.2.1 300", "192.0.2.2 60", "queryMx ENODATA made.up"]
+}
+
+pub fn a_child_goes_through_the_wants_test() {
+  assert on_the_network(
+      "
+      const child = require('child_process').spawn('made-up', ['one', 'two']);
+      child.stdout.on('data', (data) => out.push(String(data)));
+      child.on('close', (code, signal) => out.push(child.pid + ' ' + code + ' ' + signal));
+      ",
+    )
+    == ["made up output", "77 3 null"]
+  assert notes() == ["made-up one two"]
+}
+
+pub fn a_terminal_is_what_the_host_says_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const tty = require('tty');
+      const { stdout, stderr } = process;
+      out.push(stdout instanceof tty.WriteStream, stdout.columns, stdout.rows);
+      out.push(stderr instanceof tty.WriteStream, String(stderr.columns));
+      try { new tty.WriteStream(2); } catch (error) { out.push(error.code); }
+      stdout.write('to the terminal');
+      ",
+    )
+  assert out_lines(rt)
+    == ["true", "100", "30", "false", "undefined", "ERR_TTY_INIT_FAILED"]
+  assert notes() == ["stdout to the terminal"]
 }
 
 const url_class_script =
@@ -4441,13 +4627,11 @@ pub fn a_terminal_is_one_the_embedder_named_test() {
       node_runtime(),
       "const tty = require('tty');
       out.push([0, 1, 2, -1, 1.5, '1', undefined].map((fd) => tty.isatty(fd)).join());
-      try { new tty.WriteStream(1); } catch (error) { out.push(error.code); }
       out.push(Object.keys(tty).join());",
     )
   assert out_lines(rt)
     == [
       "false,true,false,false,false,false,false",
-      "ERR_METHOD_NOT_IMPLEMENTED",
       "isatty,ReadStream,WriteStream",
     ]
 }

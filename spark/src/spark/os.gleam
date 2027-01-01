@@ -1,12 +1,12 @@
 import arc/host.{HostMethod}
 import spark/builtin.{type Builtin, Builtin}
-import spark/io.{AboutOs}
+import spark/io.{AboutNetwork, AboutOs}
 import spark/js
 
 /// node:os, which so far has arch, platform, type, release, version,
 /// machine, hostname, homedir, tmpdir, endianness, availableParallelism,
-/// userInfo, constants, EOL and devNull. The host says what they are when it
-/// answers AboutOs
+/// userInfo, networkInterfaces, constants, EOL and devNull. The host says what
+/// they are when it answers AboutOs and AboutNetwork
 pub fn builtin() -> Builtin(host) {
   Builtin(
     specifier: "node:os",
@@ -16,6 +16,9 @@ pub fn builtin() -> Builtin(host) {
         HostMethod("facts", 0, fn(ctx, _args, _this) {
           io.ask(io, ctx, AboutOs)
         }),
+        HostMethod("interfaces", 0, fn(ctx, _args, _this) {
+          io.ask(io, ctx, AboutNetwork)
+        }),
       ]
     },
     dependencies: [],
@@ -23,7 +26,7 @@ pub fn builtin() -> Builtin(host) {
     exports: [
       "arch", "availableParallelism", "endianness", "homedir", "hostname",
       "platform", "release", "tmpdir", "type", "userInfo", "version", "machine",
-      "constants", "EOL", "devNull",
+      "networkInterfaces", "constants", "EOL", "devNull",
     ],
     globals: [],
   )

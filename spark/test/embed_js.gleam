@@ -48,6 +48,10 @@ const names = [
   "console",
   "diagnostics_channel",
   "module",
+  "dns_promises",
+  "dns",
+  "dns_packets",
+  "dgram",
   "constants",
   "sys",
   "readline_promises",
@@ -56,6 +60,7 @@ const names = [
   "domain",
   "cluster",
   "child_process",
+  "handles",
   "worker_threads",
 ]
 
