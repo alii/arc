@@ -1,19 +1,11 @@
-import gleam/option.{type Option, None, Some}
+import gleam/option.{type Option}
 
-pub fn byte_at(bytes: BitArray, pos: Int) -> Int {
-  case bytes {
-    <<_:bytes-size(pos), b, _:bytes>> -> b
-    _ -> -1
-  }
-}
+// -1 outside of bytes
+@external(erlang, "arc_bytes_ffi", "byte_at")
+pub fn byte_at(bytes: BitArray, pos: Int) -> Int
 
-pub fn ascii_at(bytes: BitArray, pos: Int) -> Option(String) {
-  case bytes {
-    <<_:bytes-size(pos), b, _:bytes>> if b < 0x80 ->
-      Some(unsafe_slice(bytes, pos, 1))
-    _ -> None
-  }
-}
+@external(erlang, "arc_bytes_ffi", "ascii_at")
+pub fn ascii_at(bytes: BitArray, pos: Int) -> Option(String)
 
 // bytes is a BitArray or a String; offsets are clamped char boundaries
 @external(erlang, "arc_bytes_ffi", "unsafe_slice")
