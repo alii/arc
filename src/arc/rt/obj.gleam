@@ -16,8 +16,8 @@ import arc/rt/types.{
   BirthPending, BirthSettled, BoundFn, BytecodeFn, CompiledFn, DataProperty,
   Dense, KHandle, KNull, KTdz, KUndef, ModuleNamespace, NoElements, Ordinary,
   ParsedDesc, ProxyObj, SAsyncContext, SAsyncGen, SBox, SDisposeCapability,
-  SGather, SGenerator, SObject, SShapedObject, ShapeDesc, Store, StringKey,
-  StringObj, SymbolKey, TypedArrayObj,
+  SGather, SGenerator, SObject, SRealm, SShapedObject, ShapeDesc, Store,
+  StringKey, StringObj, SymbolKey, TypedArrayObj,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -53,7 +53,8 @@ fn read_object(st: Agent, h: Handle) -> Cell {
     | SAsyncGen(..)
     | SAsyncContext(..)
     | SDisposeCapability(..)
-    | SGather(..) ->
+    | SGather(..)
+    | SRealm(..) ->
       panic as "rt_obj: internal data cell used as JS receiver (engine invariant)"
   }
 }

@@ -6,15 +6,17 @@ import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type Realm, type Test262Native, Agent,
-  ArrayBufferDetach262, ArrayBufferN, DataProperty, Ordinary, Realm, ScriptEval,
-  StringKey, Test262CreateRealm, Test262EvalScript, Test262Gc, Test262N,
-  mk_object, mk_undefined, plain_object,
+  ArrayBufferDetach262, ArrayBufferN, DataProperty, Handle, Ordinary, Realm,
+  SRealm, ScriptEval, Store, StringKey, Test262CreateRealm, Test262EvalScript,
+  Test262Gc, Test262N, mk_object, mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/bool
 import gleam/dict
 import gleam/int
+import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/set
 
 // restores the caller's realm even when body throws
 pub fn with_realm(
@@ -36,9 +38,44 @@ pub fn with_realm(
 pub fn set_global(st: Agent, id: Int, global_object: Handle) -> Agent {
   let #(Nil, st) = {
     use st <- with_realm(st, id)
-    #(Nil, Agent(..st, realm: Realm(..st.realm, global_object:)))
+    let realm = Realm(..st.realm, global_object:)
+    #(Nil, Agent(..st, realm:) |> rt_store.update_realm_cell(realm))
   }
-  rt_store.pin_root(st, global_object)
+  case id == types.first_realm {
+    True -> rt_store.pin_root(st, global_object)
+    False -> st
+  }
+}
+
+/// what `make` pins lives only as long as the realm, unless it's the first
+pub fn keep_pins(
+  st: Agent,
+  id: Int,
+  make: fn(Agent) -> #(a, Agent),
+) -> #(a, Agent) {
+  use <- bool.lazy_guard(id == types.first_realm, fn() { make(st) })
+  let before = st.store.pinned_roots
+  let #(made, st) = make(st)
+  let pins = set.difference(st.store.pinned_roots, before) |> set.to_list
+  let st = Agent(..st, store: Store(..st.store, pinned_roots: before))
+  #(made, add_to_cell(st, id, pins))
+}
+
+/// a cell that lives as long as the realm
+pub fn keep(st: Agent, id: Int, h: Handle) -> Agent {
+  use <- bool.lazy_guard(id == types.first_realm, fn() {
+    rt_store.pin_root(st, h)
+  })
+  add_to_cell(st, id, [h.id])
+}
+
+fn add_to_cell(st: Agent, id: Int, ids: List(Int)) -> Agent {
+  use cell <- rt_store.cell_update(st, Handle(id))
+  case cell {
+    SRealm(builtins:, ..) ->
+      SRealm(..cell, builtins: list.append(ids, builtins))
+    _ -> cell
+  }
 }
 
 fn enter(st: Agent, id: Int) -> Agent {
@@ -56,6 +93,7 @@ fn enter(st: Agent, id: Int) -> Agent {
 }
 
 pub fn install_test262(st: Agent, realm: Realm) -> #(Handle, Agent) {
+  use st <- keep_pins(st, realm.id)
   let fn_proto = realm.function.prototype
   let #(methods, st) =
     common.alloc_methods(st, fn_proto, [

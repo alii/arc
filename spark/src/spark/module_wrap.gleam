@@ -173,7 +173,7 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
         }
       }
     }),
-    // what import() calls, with the realm it's in, the specifier, who asks, the phase, two values
+    // what import() calls, with the global object where it is, the specifier, who asks, the phase, two values
     // that only an import.defer has, and the attributes' names and values. It
     // gives a promise
     HostMethod("onImport", 1, fn(ctx, args, _this) {
@@ -182,7 +182,10 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
         HostFnEntry(call: fn(agent, args, this, _new_target) {
           let #(result, ctx) =
             host.from_agent(agent, brand)
-            |> host.call(callback, this, [mk_int(agent.realm.id), ..args])
+            |> host.call(callback, this, [
+              mk_object(agent.realm.global_object),
+              ..args
+            ])
           #(result, ctx.agent)
         })
       let agent = ctx.agent

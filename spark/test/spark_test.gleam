@@ -6048,6 +6048,23 @@ pub fn contexts_and_scripts_match_node_test() {
     ]
 }
 
+pub fn a_context_that_nothing_has_ends_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const vm = require('vm');
+      const kept = vm.createContext({});
+      const next = vm.runInNewContext('let n = 1; (function () { return [++n] instanceof Array })');
+      let total = 0;
+      for (let i = 0; i < 60; i++) total += vm.runInNewContext('let q = [1, 2]; q.length + i', { i });
+      out.push(total, next(), vm.runInContext('typeof globalThis.Map', kept));
+      ",
+    )
+  assert out_lines(rt) == ["1890", "true", "function"]
+  assert dict.size(engine.agent(spark.engine(rt)).store.meta.realms) < 30
+}
+
 pub fn the_serializer_writes_what_node_does_test() {
   let rt =
     run_commonjs(

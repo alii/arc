@@ -1813,6 +1813,9 @@ pub type Cell {
     slots: ShapeSlots,
     offsets: ShapeOffsets,
   )
+  /// a realm other than the first, whose id is this cell's. What has that id
+  /// keeps the cell, which keeps the builtins. `realm` is as it was at the last gc
+  SRealm(realm: Realm, builtins: List(Int))
 }
 
 // extensible ordinary-shaped cell with no symbol props or elements
@@ -2103,6 +2106,9 @@ pub type RealmShared {
     constructor_birth: FnBirth,
   )
 }
+
+/// the id of the realm that a program starts in
+pub const first_realm = 0
 
 pub fn unset_realm() -> Realm {
   let h = Handle(-1)
@@ -2413,4 +2419,27 @@ pub type HostFnEntry {
   HostFnEntry(
     call: fn(Agent, List(JsVal), JsVal, JsVal) -> #(Result(JsVal, JsVal), Agent),
   )
+}
+
+/// the realm that a builtin function carries, for those that do
+pub fn native_realm(token: NativeToken) -> Option(Int) {
+  case token {
+    GlobalN(GlobalEval(realm:))
+    | FunctionN(FunctionConstructor(realm:))
+    | GeneratorN(GeneratorFunctionCtor(realm:))
+    | GeneratorN(AsyncFunctionCtor(realm:))
+    | GeneratorN(AsyncGeneratorFunctionCtor(realm:))
+    | JsonN(JsonParse(realm:))
+    | JsonN(JsonStringify(realm:))
+    | JsonN(JsonRawJson(realm:))
+    | JsonN(JsonIsRawJson(realm:))
+    | ErrorN(ErrorStackSetter(realm:))
+    | Test262N(Test262EvalScript(realm:))
+    | Test262N(Test262CreateRealm(realm:))
+    | ShadowRealmN(ShadowRealmEvaluate(realm:))
+    | ShadowRealmN(ShadowRealmImportValue(realm:))
+    | ShadowRealmN(WrappedFunctionCall(caller_realm: realm, ..)) ->
+      option.Some(realm)
+    _ -> option.None
+  }
 }

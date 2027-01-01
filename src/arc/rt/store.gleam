@@ -4,9 +4,11 @@ import arc/rt/arena
 import arc/rt/limits
 import arc/rt/types.{
   type Agent, type Callees, type Cell, type Handle, type JsOps, type JsVal,
-  type ObjectKey, type Property, type Store, type StoreMeta, type UnitOrigin,
-  Agent, DataProperty, Handle, JsOps, SBox, Store, StoreMeta,
+  type ObjectKey, type Property, type Realm, type Store, type StoreMeta,
+  type UnitOrigin, Agent, DataProperty, Handle, JsOps, SBox, SRealm, Store,
+  StoreMeta,
 }
+import gleam/bool
 import gleam/dict
 import gleam/option.{type Option, None}
 import gleam/set
@@ -203,6 +205,16 @@ pub fn cell_update(st: Agent, h: Handle, f: fn(Cell) -> Cell) -> Agent {
 
 pub fn cell_free(st: Agent, h: Handle) -> Agent {
   Agent(..st, cells: arena.free(h.id, st.cells))
+}
+
+/// the cell of a realm other than the first gets the realm as it is now
+pub fn update_realm_cell(st: Agent, realm: Realm) -> Agent {
+  use <- bool.guard(realm.id == types.first_realm, st)
+  use cell <- cell_update(st, Handle(realm.id))
+  case cell {
+    SRealm(builtins:, ..) -> SRealm(realm:, builtins:)
+    _ -> cell
+  }
 }
 
 pub fn pin_root(st: Agent, h: Handle) -> Agent {

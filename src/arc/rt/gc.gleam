@@ -7,24 +7,24 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type AsyncGenRequest, type Callees, type Cell, type Handle,
   type HeldForJob, type IcEntry, type Job, type JobQueue, type JsElements,
-  type JsVal, type Kept, type ObjKind, type PromiseReaction, type PromiseState,
-  type Property, type ReactionHandler, type Resume, type StoreMeta, type WeakKey,
-  Agent, ArgumentsObj, ArrayBufferObj, ArrayIterator, ArrayObj,
-  AsyncFromSyncIterator, AsyncGenRequest, AsyncGeneratorObj, BigIntObj,
-  BooleanObj, BoundFn, BytecodeFn, CleanupJob, CompiledFn, DataViewObj, DateObj,
-  Dense, DisposableStackObj, ErrorObj, FinalizationRegistryObj, GatherReason,
-  GatherValue, GeneratorObj, Handle, Handler, HeldForJob, HostObj, IcCall,
-  IcGlobal, IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
-  IteratorHelperObj, KHandle, Kept, MapIterator, MapObj, ModuleNamespace,
-  NativeFn, NoElements, NothingHeld, NumberObj, Ordinary, PromiseFulfilled,
-  PromiseObj, PromisePending, PromiseReaction, PromiseRejected, ProxyObj,
-  RawJsonObj, RegExpObj, RegExpStringIterator, Registration, ResumeCompiled,
-  ResumeFrame, SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather,
-  SGenerator, SObject, SShapedObject, SetIterator, SetObj, Sparse, Store,
-  StringIterator, StringObj, SymbolObj, TemporalObj, ThrowerPassThrough,
-  TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
-  WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
-  job_queue_push, job_queue_to_list,
+  type JsVal, type Kept, type NativeToken, type ObjKind, type PromiseReaction,
+  type PromiseState, type Property, type ReactionHandler, type Realm,
+  type Resume, type StoreMeta, type WeakKey, Agent, ArgumentsObj, ArrayBufferObj,
+  ArrayIterator, ArrayObj, AsyncFromSyncIterator, AsyncGenRequest,
+  AsyncGeneratorObj, BigIntObj, BooleanObj, BoundFn, BytecodeFn, CleanupJob,
+  CompiledFn, DataViewObj, DateObj, Dense, DisposableStackObj, ErrorObj,
+  FinalizationRegistryObj, GatherReason, GatherValue, GeneratorObj, Handle,
+  Handler, HeldForJob, HostObj, IcCall, IcGlobal, IcInit, IcLiteral, IcOff,
+  IcRead, IdentityPassThrough, IntlObj, IteratorHelperObj, KHandle, Kept,
+  MapIterator, MapObj, ModuleNamespace, NativeFn, NoElements, NothingHeld,
+  NumberObj, Ordinary, PromiseFulfilled, PromiseObj, PromisePending,
+  PromiseReaction, PromiseRejected, ProxyObj, RawJsonObj, RegExpObj,
+  RegExpStringIterator, Registration, ResumeCompiled, ResumeFrame, SAsyncContext,
+  SAsyncGen, SBox, SDisposeCapability, SGather, SGenerator, SObject, SRealm,
+  SShapedObject, SetIterator, SetObj, Sparse, Store, StringIterator, StringObj,
+  SymbolObj, TemporalObj, ThrowerPassThrough, TypedArrayObj, WeakMapObj,
+  WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey, WrapForValidIteratorObj,
+  classify, job_queue_aged, job_queue_fresh, job_queue_push, job_queue_to_list,
 }
 import gleam/bit_array
 import gleam/bool
@@ -52,13 +52,15 @@ fn push_symbol_props_refs(
 ) -> List(Int)
 
 pub fn agent_roots(st: Agent) -> List(Int) {
-  roots_with(st, job_queue_to_list, full: True)
+  roots_with(st, job_queue_to_list, fn(_) { True }, full: True)
 }
 
 // exhaustive destructure: a new store field must be rooted here
 fn roots_with(
   st: Agent,
   jobs: fn(JobQueue) -> List(Job),
+  // the realms that stay even if nothing has them, by id
+  held: fn(Int) -> Bool,
   full full: Bool,
 ) -> List(Int) {
   let Store(
@@ -130,12 +132,12 @@ fn roots_with(
   let acc = push_refs(import_hook, acc)
   let acc = push_refs(waiters, acc)
   // registry copy of the current realm may be stale
-  let realms = dict.insert(realms, st.realm.id, st.realm)
-  dict.fold(realms, acc, fn(acc, _id, realm) {
-    prop_map.fold(realm.lexical_globals, acc, fn(acc, _name, binding) {
-      push_refs(types.lexical_global_value(binding), acc)
-    })
-  })
+  let acc = push_lexical_globals(st.realm, [st.realm.id, ..acc])
+  use acc, id, realm <- dict.fold(realms, acc)
+  case id == st.realm.id || !held(id) {
+    True -> acc
+    False -> push_lexical_globals(realm, [id, ..acc])
+  }
 }
 
 // exhaustive, no wildcard: a new variant must be traced; called by name from
@@ -165,7 +167,17 @@ pub fn push_cell_refs(cell: Cell, acc: List(Int)) -> List(Int) {
         [promise.id, ..acc],
         values,
       )
+    SRealm(realm:, builtins:) ->
+      push_lexical_globals(realm, [
+        realm.global_object.id,
+        ..list.append(builtins, acc)
+      ])
   }
+}
+
+fn push_lexical_globals(realm: Realm, acc: List(Int)) -> List(Int) {
+  use acc, _name, binding <- prop_map.fold(realm.lexical_globals, acc)
+  push_refs(types.lexical_global_value(binding), acc)
 }
 
 fn push_resume_refs(resume: Resume, acc: List(Int)) -> List(Int) {
@@ -190,10 +202,10 @@ fn push_suspended_frame_refs(
     eval_env:,
     parked: _,
     call_args:,
-    realm: _,
+    realm:,
     unit_id: _,
   ) = frame
-  let acc = push_refs(locals, acc)
+  let acc = push_refs(locals, [realm, ..acc])
   let acc = list.fold(stack, acc, fn(a, v) { push_refs(v, a) })
   let acc = list.fold(call_args, acc, fn(a, v) { push_refs(v, a) })
   push_refs(eval_env, acc)
@@ -244,17 +256,17 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
       home_object:,
       flags: _,
       fields_init:,
-      realm: _,
+      realm:,
       unit_id: _,
       birth:,
     ) -> {
-      let acc = push_optional_handle(home_object, acc)
+      let acc = push_optional_handle(home_object, [realm, ..acc])
       let acc = push_optional_handle(fields_init, acc)
       let acc = push_birth_refs(birth, acc)
       push_refs(env, acc)
     }
     NativeFn(token:, name: _, length: _, constructible: _) ->
-      push_refs(token, acc)
+      push_refs(token, push_token_realms(token, acc))
     BoundFn(target:, bound_this:, bound_args:, ..) -> {
       let acc = push_refs(bound_this, [target.id, ..acc])
       list.fold(bound_args, acc, fn(a, v) { push_refs(v, a) })
@@ -305,7 +317,21 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
         push_refs(r.held, a)
       })
     WeakRefObj(target: _) -> acc
-    types.ShadowRealmObj(realm: _) -> acc
+    types.ShadowRealmObj(realm:) -> [realm, ..acc]
+  }
+}
+
+fn push_token_realms(token: NativeToken, acc: List(Int)) -> List(Int) {
+  case token, types.native_realm(token) {
+    types.ShadowRealmN(types.WrappedFunctionCall(
+      caller_realm:,
+      target_realm:,
+      ..,
+    )),
+      _
+    -> [caller_realm, target_realm, ..acc]
+    _, Some(realm) -> [realm, ..acc]
+    _, None -> acc
   }
 }
 
@@ -609,9 +635,8 @@ fn collect_above_kept(
 ) -> Agent {
   let st = drop_handled_rejections(st)
   let store = st.store
-  let meta = store.meta
   let Kept(below:, cells: before, weak_ids:, count:, pins: _) = kept
-  let Above(cells:, survivors:, next_id:, cleanups:, ..) =
+  let Above(cells:, survivors:, next_id:, cleanups:, meta:, ..) =
     collect_above(
       st,
       extra_roots,
@@ -775,15 +800,14 @@ fn drop_handled_rejections(st: Agent) -> Agent {
 // those only if written or made since the last gc
 fn collect_minor(st: Agent, extra_roots: List(Handle), w: Int) -> Agent {
   let store = st.store
-  let meta = store.meta
-  let Above(cells:, survivors:, walked:, cleanups:, ..) =
+  let Above(cells:, survivors:, walked:, cleanups:, meta:, ..) =
     collect_above(
       st,
       extra_roots,
       // a job never changes, so an old one holds only old cells
       job_queue_fresh,
       w,
-      meta.old_gen,
+      store.meta.old_gen,
       // what an old one points at is old, or was just found by its change
       [],
       False,
@@ -836,23 +860,23 @@ fn ran(meta: types.StoreMeta) -> Dict(Int, Nil) {
 // outermost run may yet free them, ids are not handed out again
 fn collect_run(st: Agent, extra_roots: List(Handle), began: Int) -> Agent {
   let store = st.store
-  let meta = store.meta
-  let before = case meta.kept.below {
+  let kept = store.meta.kept
+  let before = case kept.below {
     0 -> arena.new()
-    _ -> meta.kept.cells
+    _ -> kept.cells
   }
-  let Above(cells:, survivors:, older:, cleanups:, ..) =
+  let Above(cells:, survivors:, older:, cleanups:, meta:, ..) =
     collect_above(
       st,
       extra_roots,
       job_queue_to_list,
       began,
       before,
-      meta.kept.weak_ids,
+      kept.weak_ids,
       True,
       fn(_) { None },
     )
-  let live_count = meta.kept.count + older + survivors
+  let live_count = kept.count + older + survivors
   Agent(
     ..st,
     cells:,
@@ -892,12 +916,15 @@ type Above {
     // how much had to be gone through to find the roots
     walked: Int,
     cleanups: List(Job),
+    live: arena.Marks,
+    // without the realms that ended
+    meta: StoreMeta,
   )
 }
 
-// a gc of the ids from w up; cells below w reach them only where they differ
-// from `before`. In a full one a weak map's value lives only if its key does,
-// and every weak container loses its dead entries
+// A realm from w up that nothing names goes, unless something still has one of
+// its builtins. Those mostly lead to a function that names it, but a script can
+// take that away, so then it all runs again with that realm held
 fn collect_above(
   st: Agent,
   extra_roots: List(Handle),
@@ -909,12 +936,76 @@ fn collect_above(
   // where ids are handed out from next, given one past the highest survivor
   restart: fn(Int) -> Option(Int),
 ) -> Above {
+  let run = fn(st, held) {
+    mark_and_sweep(st, extra_roots, jobs, held, w, before, weak, full, restart)
+  }
+  let held = fn(id) { id == types.first_realm || id < w }
+  let meta = st.store.meta
+  let young = dict.keys(meta.realms) |> list.filter(fn(id) { !held(id) })
+  let st = case full {
+    True -> write_realms(st, dict.keys(meta.realms))
+    False -> write_realms(st, young)
+  }
+  let above = run(st, held)
+  use <- bool.guard(young == [], above)
+  let ended = list.filter(young, fn(id) { !is_marked(id, above.live) })
+  let above = case list.filter(ended, is_torn(st, _, above.live)) {
+    [] -> above
+    torn -> run(st, fn(id) { held(id) || list.contains(torn, id) })
+  }
+  case list.filter(ended, fn(id) { !is_marked(id, above.live) }) {
+    [] -> above
+    ended -> Above(..above, meta: without_realms(meta, ended))
+  }
+}
+
+fn without_realms(meta: StoreMeta, ended: List(Int)) -> StoreMeta {
+  let realms = dict.drop(meta.realms, ended)
+  let template_objects = {
+    use #(realm, _site), _ <- dict.filter(meta.template_objects)
+    dict.has_key(realms, realm)
+  }
+  types.StoreMeta(..meta, realms:, template_objects:)
+}
+
+// for what their globals hold now
+fn write_realms(st: Agent, ids: List(Int)) -> Agent {
+  use st, id <- list.fold(ids, st)
+  case id == st.realm.id, dict.get(st.store.meta.realms, id) {
+    False, Ok(realm) -> rt_store.update_realm_cell(st, realm)
+    _, _ -> rt_store.update_realm_cell(st, st.realm)
+  }
+}
+
+fn is_torn(st: Agent, realm: Int, live: arena.Marks) -> Bool {
+  case arena.get_option(realm, st.cells) {
+    Some(SRealm(builtins:, ..)) -> list.any(builtins, is_marked(_, live))
+    _ -> False
+  }
+}
+
+// a gc of the ids from w up; cells below w reach them only where they differ
+// from `before`. In a full one a weak map's value lives only if its key does,
+// and every weak container loses its dead entries
+fn mark_and_sweep(
+  st: Agent,
+  extra_roots: List(Handle),
+  jobs: fn(JobQueue) -> List(Job),
+  held: fn(Int) -> Bool,
+  w: Int,
+  before: Arena(Cell),
+  weak: List(Int),
+  full: Bool,
+  restart: fn(Int) -> Option(Int),
+) -> Above {
   let Nil = rt_store.room_for_binaries()
   let cells = st.cells
   let roots =
-    list.fold(extra_roots, roots_with(st, jobs, full:), fn(a, h) { [h.id, ..a] })
+    list.fold(extra_roots, roots_with(st, jobs, held, full:), fn(a, h) {
+      [h.id, ..a]
+    })
   // less the pins from before keeping, which every engine has
-  let held =
+  let roots_held =
     list.length(roots)
     - int.min(st.store.meta.kept.pins, set.size(st.store.pinned_roots))
   let older = arena.diff_below(w, before, cells)
@@ -937,7 +1028,7 @@ fn collect_above(
       None, _ -> #(acc, weak)
     }
   }
-  let walked = held + diffed(roots)
+  let walked = roots_held + diffed(roots)
   let #(live, survivors, weak, past) = case full {
     True -> mark_by_key(cells, roots, w, weak)
     False -> mark(cells, roots, w, weak)
@@ -967,6 +1058,8 @@ fn collect_above(
     next_id:,
     walked:,
     cleanups:,
+    live:,
+    meta: st.store.meta,
   )
 }
 

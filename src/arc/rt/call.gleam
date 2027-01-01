@@ -636,34 +636,12 @@ fn get_function_realm(st: Agent, obj: Handle) -> Int {
       )
     SObject(kind: ProxyObj(target:, ..), ..) -> get_function_realm(st, target)
     SObject(kind: NativeFn(token:, ..), proto:, ..) ->
-      case native_realm(token) {
+      case types.native_realm(token) {
         Some(id) -> id
         None -> realm_of_function_proto(st, proto)
       }
     SObject(proto:, ..) -> realm_of_function_proto(st, proto)
     _ -> st.realm.id
-  }
-}
-
-fn native_realm(token: NativeToken) -> Option(Int) {
-  case token {
-    types.GlobalN(types.GlobalEval(realm:))
-    | types.FunctionN(types.FunctionConstructor(realm:))
-    | types.GeneratorN(types.GeneratorFunctionCtor(realm:))
-    | types.GeneratorN(types.AsyncFunctionCtor(realm:))
-    | types.GeneratorN(types.AsyncGeneratorFunctionCtor(realm:))
-    | types.JsonN(types.JsonParse(realm:))
-    | types.JsonN(types.JsonStringify(realm:))
-    | types.JsonN(types.JsonRawJson(realm:))
-    | types.JsonN(types.JsonIsRawJson(realm:))
-    | types.ErrorN(types.ErrorStackSetter(realm:))
-    | types.Test262N(types.Test262EvalScript(realm:))
-    | types.Test262N(types.Test262CreateRealm(realm:))
-    | types.ShadowRealmN(types.ShadowRealmEvaluate(realm:))
-    | types.ShadowRealmN(types.ShadowRealmImportValue(realm:))
-    | types.ShadowRealmN(types.WrappedFunctionCall(caller_realm: realm, ..)) ->
-      Some(realm)
-    _ -> None
   }
 }
 

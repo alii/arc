@@ -55,9 +55,9 @@ import arc/rt/types.{
   GlobalN, HostFn, HostFnEntry, IntlN, IteratorN, JInt, JNan, JPosInf, JsOps,
   JsonN, KHandle, MapN, MathN, NumberConstructor, NumberN, NumberObj, ObjectN,
   PromiseN, PromiseRejectFn, PromiseResolveFn, ProxyN, Realm, ReflectN, RegExpN,
-  ReturnThis, SetN, Store, StringConstructor, StringKey, StringN, StringObj,
-  SymbolConstructor, SymbolN, TemporalN, Test262N, TypedArrayN, WeakN, WeakRefN,
-  classify, mk_number, mk_object, mk_undefined, plain_object,
+  ReturnThis, SRealm, SetN, Store, StringConstructor, StringKey, StringN,
+  StringObj, SymbolConstructor, SymbolN, TemporalN, Test262N, TypedArrayN, WeakN,
+  WeakRefN, classify, mk_number, mk_object, mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/dict
@@ -69,7 +69,8 @@ import gleam/result
 pub fn new_agent(hooks: HostHooks) -> Agent {
   let st = {
     use <- shared_start
-    let #(_realm, st) = init_realm(seed_ops(rt_store.new_agent(hooks)))
+    let #(_realm, st) =
+      init_realm(seed_ops(rt_store.new_agent(hooks)), types.first_realm)
     rt_gc.keep_all(st)
   }
   seed_ops(rt_store.with_hooks(st, hooks))
@@ -81,11 +82,7 @@ pub fn new_agent(hooks: HostHooks) -> Agent {
 fn shared_start(make: fn() -> Agent) -> Agent
 
 // allocation order matters for prototype wiring
-fn init_realm(st: Agent) -> #(Realm, Agent) {
-  let id =
-    dict.fold(st.store.meta.realms, st.realm.id + 1, fn(next, known, _realm) {
-      int.max(next, known + 1)
-    })
+fn init_realm(st: Agent, id: Int) -> #(Realm, Agent) {
   let #(object_proto, st) = common.alloc_proto(st, None, prop_map.new())
   let #(#(function, throw_type_error), st) =
     b_function.init(st, object_proto, id)
@@ -334,7 +331,14 @@ fn realm_handles(r: Realm) -> List(Handle) {
 
 pub fn create_realm(st: Agent) -> #(Realm, Agent) {
   let origin = st.realm
-  let #(realm, st) = init_realm(Agent(..st, realm: types.unset_realm()))
+  let st = Agent(..st, realm: types.unset_realm())
+  let #(cell, st) =
+    rt_store.cell_new(st, SRealm(realm: types.unset_realm(), builtins: []))
+  let #(realm, st) = {
+    use st <- rt_realm.keep_pins(st, cell.id)
+    init_realm(st, cell.id)
+  }
+  let st = rt_store.update_realm_cell(st, realm)
   #(realm, Agent(..st, realm: origin, globals: dict.new()))
 }
 

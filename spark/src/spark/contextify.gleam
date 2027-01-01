@@ -1,6 +1,8 @@
 import arc/host.{type HostMethod, HostMethod}
 import arc/rt/realm as rt_realm
-import arc/rt/types.{UnitOrigin, mk_bool, mk_int, mk_object, mk_undefined}
+import arc/rt/types.{
+  type Handle, Handle, UnitOrigin, mk_bool, mk_int, mk_object, mk_undefined,
+}
 import arc/rt/val as rt_val
 import arc/script.{type Script}
 import gleam/option.{None, Some}
@@ -9,12 +11,13 @@ import spark/js
 import spark/natives.{in_realm, text, whole}
 
 /// scripts that are compiled once, and contexts to run them in, for node:vm. A
-/// context is a realm, which js knows by its number
+/// context is a realm, which js knows by its number. It goes once nothing has an
+/// object of its own or the key that came with the number
 pub fn builtin() -> Builtin(host) {
   Builtin(
     specifier: "spark:contextify",
     source: js.contextify,
-    natives: fn(_io) { natives(host.new_brand()) },
+    natives: fn(_io) { natives(host.new_brand(), host.new_brand()) },
     dependencies: [
       "spark:internal",
       "spark:module_wrap",
@@ -27,7 +30,10 @@ pub fn builtin() -> Builtin(host) {
   )
 }
 
-fn natives(brand: host.Brand(Script)) -> List(HostMethod(host)) {
+fn natives(
+  brand: host.Brand(Script),
+  keys: host.Brand(Handle),
+) -> List(HostMethod(host)) {
   [
     // the realm to compile it for, the source, its name and first line in stack
     // traces, and what import() in it asks for modules as
@@ -70,13 +76,16 @@ fn natives(brand: host.Brand(Script)) -> List(HostMethod(host)) {
         }
       }
     }),
-    // a new realm's number and its global object
+    // a new realm's number, its global object and its key
     HostMethod("newRealm", 0, fn(ctx, _args, _this) {
       let #(realm, global, agent) = script.new_realm(ctx.agent)
-      let #(both, ctx) =
-        host.Context(..ctx, agent:)
-        |> host.array([mk_int(realm), mk_object(global)])
-      #(Ok(both), ctx)
+      let #(key, held) =
+        host.from_agent(agent, keys)
+        |> host.alloc_host_object(Handle(realm), None)
+      let #(made, ctx) =
+        host.Context(..ctx, agent: held.agent)
+        |> host.array([mk_int(realm), mk_object(global), key])
+      #(Ok(made), ctx)
     }),
     // makes another object a realm's global one
     HostMethod("setGlobal", 2, fn(ctx, args, _this) {

@@ -10,8 +10,8 @@ import arc/rt/obj as rt_obj
 import arc/rt/realm as rt_realm
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, HostJob, KHandle, KStr, KUndef, StringKey,
-  classify, mk_object, mk_string, mk_undefined,
+  type Agent, type Handle, type JsVal, Handle, HostJob, KHandle, KStr, KUndef,
+  StringKey, classify, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -290,12 +290,13 @@ fn enqueue_host_job(
   capability: List(JsVal),
   run: fn(Agent) -> Agent,
 ) -> Agent {
-  let realm = st.realm.id
+  // a handle, so that a gc sees that the job has the realm
+  let realm = Handle(st.realm.id)
   let job = fn(st) {
     let #(held, st) = rt_gc.hold_roots(st, capability)
     let #(outcome, st) = {
       use st <- rt_call.try_run(st)
-      use st <- rt_realm.with_realm(st, realm)
+      use st <- rt_realm.with_realm(st, realm.id)
       #(mk_undefined(), run(st))
     }
     let st = rt_gc.release_roots(st, held)

@@ -176,10 +176,10 @@ visit(Id, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
         {?SOBJECT_TAG, Kind, Proto, Props, [], ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
             Rest1 = push_props_refs(Props, proto(Proto, W, Rest)),
             mark(Rest1, Cells, W, Ix, Bits, Marks, N + 1, Weak);
-        {?SOBJECT_TAG, {?BYTECODEFN_TAG, _, Env, Home, _, ?NONE, _, _, {_, Parent}}, Proto, Props,
+        {?SOBJECT_TAG, {?BYTECODEFN_TAG, _, Env, Home, _, ?NONE, Realm, _, {_, Parent}}, Proto, Props,
          [], ?ELEMS_NONE, _}
           when Props =:= #{} ->
-            Rest1 = slots(Env, W, proto(Home, W, proto(Parent, W, proto(Proto, W, Rest)))),
+            Rest1 = slots(Env, W, proto(Home, W, proto(Parent, W, proto(Proto, W, realm(Realm, W, Rest))))),
             mark(Rest1, Cells, W, Ix, Bits, Marks, N + 1, Weak);
         {?SOBJECT_TAG, {?PROMISEOBJ_TAG, {?PROMISEFULFILLED_TAG, V}, _}, Proto, Props, [],
          ?ELEMS_NONE, _}
@@ -215,7 +215,11 @@ weight(_) -> 1.
 proto({?SOME, {?HANDLE_TAG, Id}}, W, Acc) when Id >= W -> [Id | Acc];
 proto(_, _, Acc) -> Acc.
 
--compile({inline, [proto/3, val/3, weight/1]}).
+%% the first one is always alive
+realm(Id, W, Acc) when Id >= W, Id =/= 0 -> [Id | Acc];
+realm(_, _, Acc) -> Acc.
+
+-compile({inline, [proto/3, realm/3, val/3, weight/1]}).
 val({?HANDLE_TAG, Id}, W, Acc) when Id >= W -> [Id | Acc];
 val({?HANDLE_TAG, _}, _, Acc) -> Acc;
 val({?STR_TAG, _, _, _}, _, Acc) -> Acc;

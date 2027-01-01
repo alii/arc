@@ -85,19 +85,20 @@ let made = 0;
 
 // `sandbox` is a symbol for a context whose globals nothing outside stands for
 function makeContext(sandbox, _name, _origin, _strings, _wasm, ownJobs, id) {
-  const [realm, inner] = native.newRealm();
+  const [realm, inner, key] = native.newRealm();
   made++;
   let known = inner;
+  let global = inner;
   if (typeof sandbox === "object") {
     known = sandbox;
-    const outer = globalOver(sandbox, inner);
-    Object.defineProperty(inner, "globalThis", hidden(outer));
+    global = globalOver(sandbox, inner);
+    Object.defineProperty(inner, "globalThis", hidden(global));
     const name = internal.internalBinding("util").getConstructorName(sandbox);
     if (name !== "Object") Object.defineProperty(inner, Symbol.toStringTag, hidden(name));
-    native.setGlobal(realm, outer);
+    native.setGlobal(realm, global);
   }
-  contexts.set(known, { realm, ownJobs });
-  wraps.contextIds.set(realm, id);
+  contexts.set(known, { realm, ownJobs, key });
+  wraps.contextIds.set(global, id);
   wraps.setId(known, id);
   return known;
 }

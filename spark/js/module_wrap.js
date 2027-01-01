@@ -34,8 +34,8 @@ const idOf = (object) => ids.get(object);
 const setId = (object, id) => ids.set(object, id);
 // the objects that node:vm made contexts of, with each one's realm
 const contexts = new WeakMap();
-// and who is asked when code in a realm imports something and has no origin
-const contextIds = new Map();
+// and who is asked when code under a global object imports something and has no origin
+const contextIds = new WeakMap();
 const main = { realm: native.realm(), ownJobs: false };
 let importDynamically;
 let fillMeta;
@@ -505,12 +505,12 @@ function sourceMapOf(source) {
 
 // what import() in a module or a script calls. A module asks by its key and a
 // script by its name
-function importModule(realm, specifier, referrer, phase, _fulfill, _reject, ...pairs) {
+function importModule(global, specifier, referrer, phase, _fulfill, _reject, ...pairs) {
   const wrap = known.get(referrer);
   const request = makeRequest([specifier, phase, ...pairs]);
   // nothing but spark's own code called an eval that a promise was given
   const none = referrer === undefined || /^(node|spark):/.test(referrer);
-  const fallback = none ? contextIds.get(realm) : defaultId;
+  const fallback = none ? contextIds.get(global) : defaultId;
   const script = scripts.get(referrer);
   const id = wrap === undefined ? script?.id ?? fallback : idOf(wrap);
   const name = wrap?.url ?? script?.name ?? referrer;

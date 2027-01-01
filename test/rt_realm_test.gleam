@@ -21,6 +21,12 @@ fn two_realms() -> #(Realm, Agent) {
   rt_builtins.create_realm(rt_helpers.agent())
 }
 
+// the one that the program made
+fn other_realm(st: Agent) -> Realm {
+  let assert [realm] = dict.values(dict.delete(st.store.meta.realms, 0))
+  realm
+}
+
 fn handle(v: JsVal) -> Handle {
   let assert KHandle(h) = classify(v)
   h
@@ -39,9 +45,9 @@ pub fn create_realm_registers_a_distinct_realm_test() {
   let st0 = rt_helpers.agent()
   let #(other, st) = rt_builtins.create_realm(st0)
   assert st.realm.id == 0
-  assert other.id == 1
+  assert other.id != 0
   assert dict.size(st.store.meta.realms) == 2
-  assert rt_call.realm_by_id(st, 1) == other
+  assert rt_call.realm_by_id(st, other.id) == other
   assert rt_call.realm_by_id(st, 0) == st.realm
   assert other.object.prototype != st.realm.object.prototype
   assert other.global_object != st.realm.global_object
@@ -106,12 +112,13 @@ pub fn install_262_and_create_realm_test() {
   let #(child, st) = rt_helpers.call_method(st, dollar, "createRealm", [])
   assert st.realm.id == 0
   assert dict.size(st.store.meta.realms) == 2
+  let child_realm = other_realm(st)
   let child_global = get(st, child, "global")
-  assert child_global == mk_object(rt_call.realm_by_id(st, 1).global_object)
+  assert child_global == mk_object(child_realm.global_object)
   assert child_global != mk_object(st.realm.global_object)
   assert get(st, child_global, "$262") == child
   assert get(st, child, "agent") == agent_obj
-  assert proto_of(st, child) == rt_call.realm_by_id(st, 1).object.prototype
+  assert proto_of(st, child) == child_realm.object.prototype
   let #(r, st) = rt_helpers.call_method(st, child, "gc", [])
   assert r == mk_undefined()
   let #(array_buffer_ctor, st) = rt_helpers.global(st, "ArrayBuffer")
@@ -138,7 +145,7 @@ pub fn eval_script_runs_in_its_realm_test() {
     rt_helpers.call_method(st, mk_object(dollar_h), "createRealm", [])
   let #(r, st) =
     rt_helpers.call_method(st, child, "evalScript", [mk_string("1+1")])
-  assert r == mk_string("1+1@1")
+  assert r == mk_string("1+1@" <> int.to_string(other_realm(st).id))
   assert st.realm.id == 0
   let #(r, st) =
     rt_helpers.call_method(st, mk_object(dollar_h), "evalScript", [

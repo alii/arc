@@ -12,6 +12,7 @@ import arc/rt/iteration.{Observable, Plain}
 import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
+import arc/rt/realm as rt_realm
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type IteratorNative, type IteratorRecord, type JsVal,
@@ -413,7 +414,7 @@ pub fn get_template_object(
           configurable: False,
         )
       let st = b_object.freeze(st, tpl_h)
-      let st = rt_store.pin_root(st, tpl_h)
+      let st = rt_realm.keep(st, st.realm.id, tpl_h)
       let st =
         rt_store.with_meta(
           st,
