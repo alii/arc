@@ -1223,7 +1223,9 @@ collected(V, Saved, A) ->
     Synced = 'arc@interp@frames':sync(element(#saved_frame.caller, Saved), A,
                                       element(#saved_frame.pc, Saved)),
     {?SOME, State} = 'arc@interp@call':restore_frame(Synced, Saved, [V]),
-    ('arc@interp@safepoint':maybe_collect_at_return(State))#state.agent.
+    A1 = ('arc@interp@safepoint':maybe_collect_at_return(State))#state.agent,
+    arc_rt_store_ffi:collected(),
+    A1.
 
 %% a function still holding a draft that has been built again takes that
 draft_entry(Draft, Reads, Moved) ->
