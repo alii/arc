@@ -1,6 +1,7 @@
 %% element kernels; exports may answer miss
 -module(arc_rt_elements_ffi).
--export([own_element/3, each/5, map/6, filter/6, reduce/7, until/7, arg_list/2]).
+-export([own_element/3, each/5, map/6, filter/6, reduce/7, until/7, arg_list/2,
+         set/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -51,6 +52,63 @@ own_read(Els, Idx) ->
     end.
 
 elem_at(Els, Idx) -> ?ELEM_AT(Els, Idx).
+
+%% Values sit in a tuple or a trie of tuples with a word for each slot, or in a map
+%% with 4 to 10 words for each value. An array begins as the first. It becomes a map
+%% once it would have 8 slots for each value, and a trie again at 4
+-define(MOST_SLOTS_PER_VALUE, 8).
+-define(FEW_SLOTS_PER_VALUE, 4).
+%% a gap this small needs no look at how full the array is
+-define(SMALL_GAP, 16).
+-define(LEAST_TO_PACK, 64).
+
+set({?ELEMS_DENSE, A}, Idx, V) ->
+    case stays_dense(Idx, A) of
+        true -> {?ELEMS_DENSE, arc_tree_array_ffi:set(Idx, V, A)};
+        false -> {?ELEMS_SPARSE, (sparse(A, 0))#{Idx => V}}
+    end;
+set({?ELEMS_SPARSE, M}, Idx, V) ->
+    M1 = M#{Idx => V},
+    case map_size(M1) of
+        N when N band (N - 1) =:= 0, N >= ?LEAST_TO_PACK, N > map_size(M) -> packed(M1, N);
+        _ -> {?ELEMS_SPARSE, M1}
+    end;
+set({?ELEMS_SHIFTED, Off, A}, Idx, V) ->
+    case stays_dense(Off + Idx, A) of
+        true -> {?ELEMS_SHIFTED, Off, arc_tree_array_ffi:set(Off + Idx, V, A)};
+        false -> {?ELEMS_SPARSE, (sparse(A, Off))#{Idx => V}}
+    end;
+set(?ELEMS_NONE, Idx, V) -> set({?ELEMS_DENSE, {}}, Idx, V).
+
+%% Counting the values takes long, so for all but the widest gaps that waits until the
+%% size gets to the next power of two
+stays_dense(I, A) ->
+    Size = arc_tree_array_ffi:size(A),
+    Gap = I - Size,
+    if
+        Gap =< 0 -> true;
+        I >= ?MAX_DENSE_INDEX -> false;
+        Gap =< ?SMALL_GAP; I =< ?MAX_GAP -> true;
+        Gap =< ?MAX_GAP, I bxor Size < I band Size -> true;
+        Gap =< Size bsr 2, I bxor Size < I band Size -> true;
+        true -> arc_tree_array_ffi:holds(A, I div ?MOST_SLOTS_PER_VALUE + 1)
+    end.
+
+sparse(A, Off) ->
+    maps:from_list(
+      arc_tree_array_ffi:sparse_fold(fun(I, V, Acc) -> [{I - Off, V} | Acc] end, [], A)).
+
+packed(M, N) ->
+    Most = min(N * ?FEW_SLOTS_PER_VALUE, ?MAX_DENSE_INDEX),
+    case highest(maps:next(maps:iterator(M)), Most, 0) of
+        none -> {?ELEMS_SPARSE, M};
+        Last -> {?ELEMS_DENSE, arc_tree_array_ffi:from_map(M, Last + 1)}
+    end.
+
+%% the highest index, unless there is one from Most up
+highest({I, _, _}, Most, _) when I >= Most -> none;
+highest({I, _, Next}, Most, High) -> highest(maps:next(Next), Most, max(I, High));
+highest(none, _, High) -> High.
 
 %% Call on each element from Idx on, for as long as they are there to be read without
 %% the caller's help. Answers with where it got to: End, or an element left to the caller

@@ -750,8 +750,7 @@ remembering({true, St}, _) -> St.
 
 elem_append({?ELEMS_DENSE, A}, Idx, V) ->
     {?ELEMS_DENSE, arc_tree_array_ffi:set(Idx, V, A)};
-elem_append({?ELEMS_SPARSE, M}, Idx, V) ->
-    {?ELEMS_SPARSE, M#{Idx => V}};
+elem_append({?ELEMS_SPARSE, _} = Els, Idx, V) -> arc_rt_elements_ffi:set(Els, Idx, V);
 elem_append({?ELEMS_SHIFTED, Off, A}, Idx, V) ->
     {?ELEMS_SHIFTED, Off, arc_tree_array_ffi:set(Off + Idx, V, A)};
 elem_append(_, _, _) -> miss.

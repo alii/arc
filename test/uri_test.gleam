@@ -63,3 +63,31 @@ pub fn unescape_rejects_signed_hex_test() {
   assert eval_outcome("unescape('%+41') + unescape('%u+0061')")
     == KStr("%+41%u+0061")
 }
+
+// what stays as it is between two escapes, and after the last
+const pieces =
+  "const pieces = [0, 1, 7, 8, 9, 10, 40].flatMap(n =>
+  ['a'.repeat(n), 'é'.repeat(n && 1) + 'b'.repeat(n)]);
+  const texts = pieces.flatMap(a => pieces.flatMap(b => [a + ' ' + b, a + '😀' + b + '&', a + '中/' + b]));"
+
+pub fn long_runs_between_escapes_test() {
+  assert eval_outcome(pieces <> "
+      texts.filter(t => decodeURIComponent(encodeURIComponent(t)) !== t
+        || decodeURI(encodeURI(t)) !== t || unescape(escape(t)) !== t
+        || encodeURIComponent(t) !== [...t].map(encodeURIComponent).join('')
+        || escape(t) !== [...t].map(escape).join('')).length + ' of ' + texts.length") == KStr(
+      "0 of 588",
+    )
+}
+
+pub fn malformed_after_a_long_run_test() {
+  assert eval_outcome(
+      "['%', '%4', '%4g', '%C3', '%C3a', '%C3%', '%C3%41', '%F0%9F%98', '%F8%80%80%80',
+        '%ED%A0%80', '%C1%81', '%E0%9F%BF', '%F0%8F%BF%BF', '%F4%90%80%80', '%BF'].filter(bad =>
+         ['', 'a', 'a'.repeat(40), '%41'].some(before => ['', 'b', '%41'].some(after => {
+           try { return bad + after !== '%41' && bad + after !== '%4b' && decodeURIComponent(before + bad + after) }
+           catch (e) { return !(e instanceof URIError) }
+         }))).join()",
+    )
+    == KStr("")
+}
