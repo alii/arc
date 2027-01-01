@@ -2224,10 +2224,6 @@ fn shaped_own_keys(offsets: types.ShapeOffsets) -> List(PropertyKey)
 fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(PropertyKey), Agent) {
   let assert SObject(kind:, props:, elements:, ..) = cell
   use <- proxy_or(kind, proxy_own_keys(st, _))
-  let has_virtual_length = case kind {
-    ArrayObj(_) | StringObj(_) -> True
-    _ -> False
-  }
   let ascending = fn(n) {
     int.range(from: n - 1, to: -1, with: [], run: fn(acc, i) { [i, ..acc] })
   }
@@ -2246,45 +2242,26 @@ fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(PropertyKey), Agent) {
       ))
     _ -> []
   }
-  let #(dict_idx, named, symbols) =
-    prop_map.fold(props, #([], [], []), fn(acc, k, prop) {
-      let #(idx, named, symbols) = acc
-      case k {
-        Index(i) -> #([i, ..idx], named, symbols)
-        Named(_, "length") if has_virtual_length -> acc
-        Private(..) | PrivateMethod(..) -> acc
-        Named(..) -> #(idx, [#(types.prop_seq(prop), k), ..named], symbols)
-        Symbol(..) -> #(idx, named, [#(types.prop_seq(prop), k), ..symbols])
-      }
-    })
+  let #(dict_idx, named, symbols) = prop_map.own_keys(props)
   let named = case kind {
     ModuleNamespace(exports:) ->
-      list.sort(dict.keys(exports), string.compare)
-      |> list.index_map(fn(name, i) { #(i, key.named(name)) })
+      list.sort(dict.keys(exports), string.compare) |> list.map(key.named)
+    ArrayObj(_) | StringObj(_) -> [
+      names.length,
+      ..list.filter(named, fn(k) { k != names.length })
+    ]
     _ -> named
   }
-  let index_keys =
-    list.append(elem_idx, dict_idx)
-    |> ascending_numbers
-    |> list.map(Index)
-  let length_key = case has_virtual_length {
-    True -> [names.length]
-    False -> []
+  let indices = case elem_idx, dict_idx {
+    _, [] -> elem_idx
+    [], _ -> dict_idx
+    _, _ -> ascending_numbers(list.append(elem_idx, dict_idx))
   }
-  let in_order = fn(found: List(#(Int, PropertyKey))) {
-    by_number(1, found) |> list.map(fn(pair) { pair.1 })
-  }
-  #(
-    list.flatten([index_keys, length_key, in_order(named), in_order(symbols)]),
-    st,
-  )
+  #(list.append(list.map(indices, Index), list.append(named, symbols)), st)
 }
 
 @external(erlang, "lists", "sort")
 fn ascending_numbers(numbers: List(Int)) -> List(Int)
-
-@external(erlang, "lists", "keysort")
-fn by_number(position: Int, pairs: List(#(Int, a))) -> List(#(Int, a))
 
 // the cell of an object that holds all its own properties, so that listing them runs no code
 fn read_listable(st: Agent, obj: Handle) -> Option(#(Cell, Agent)) {

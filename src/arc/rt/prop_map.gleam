@@ -45,6 +45,13 @@ pub fn to_list(props: PropMap(v)) -> List(#(PropertyKey, v))
 @external(erlang, "arc_rt_prop_map_ffi", "keys")
 pub fn keys(props: PropMap(v)) -> List(PropertyKey)
 
+/// the numbers of the indices, the names and the symbols that an object says it has,
+/// each in the order it tells them
+@external(erlang, "arc_rt_prop_map_ffi", "own_keys")
+pub fn own_keys(
+  props: PropMap(v),
+) -> #(List(Int), List(PropertyKey), List(PropertyKey))
+
 @external(erlang, "arc_rt_prop_map_ffi", "values")
 pub fn values(props: PropMap(v)) -> List(v)
 

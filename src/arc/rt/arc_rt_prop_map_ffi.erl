@@ -15,7 +15,7 @@
 %% writes, takes 7 words.
 -module(arc_rt_prop_map_ffi).
 -export([get/2, data_value/2, has_key/2, insert/3, delete/2, to_list/1, keys/1, values/1, fold/3,
-         map_values/2, filter/2, from_list/1, key_at/2]).
+         map_values/2, filter/2, from_list/1, key_at/2, own_keys/1]).
 
 -include("arc_rt_layout.hrl").
 
@@ -160,6 +160,28 @@ to_list(Props) ->
     maps:fold(fun(Slot, E, Acc) -> [{key_at(Slot, E), value(E)} | Acc] end, [], Props).
 
 keys(Props) -> maps:fold(fun(Slot, E, Acc) -> [key_at(Slot, E) | Acc] end, [], Props).
+
+%% the numbers of the indices, the names and the symbols that an object says it has, each
+%% in the order it tells them
+own_keys(Props) when Props =:= #{} -> {[], [], []};
+own_keys(Props) -> own_keys(maps:to_list(Props), [], [], []).
+
+own_keys([{Slot, _} | Rest], Idxs, Names, Symbols) when ?IS_INDEX_SLOT(Slot) ->
+    own_keys(Rest, [?INDEX_SLOT(Slot) | Idxs], Names, Symbols);
+own_keys([{Slot, Entry} | Rest], Idxs, Names, Symbols) ->
+    case key_at(Slot, Entry) of
+        {?KEY_NAMED, _, _} = K -> own_keys(Rest, Idxs, [{seq(Entry), K} | Names], Symbols);
+        {?KEY_SYMBOL, _, _} = K -> own_keys(Rest, Idxs, Names, [{seq(Entry), K} | Symbols]);
+        _ -> own_keys(Rest, Idxs, Names, Symbols)
+    end;
+own_keys([], Idxs, Names, Symbols) -> {lists:sort(Idxs), in_order(Names), in_order(Symbols)}.
+
+in_order(Keys) -> [K || {_, K} <- lists:keysort(1, Keys)].
+
+seq([_ | Meta]) -> ?META_SEQ(Meta);
+seq({_, _, Meta}) -> ?META_SEQ(Meta);
+seq({_, Accessor}) -> element(?ACCESSORPROPERTY_SEQ, Accessor);
+seq({?MOVED, _, _, Entry}) -> seq(Entry).
 
 values(Props) -> [value(E) || E <- maps:values(Props)].
 
