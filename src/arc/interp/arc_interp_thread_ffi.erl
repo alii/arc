@@ -168,6 +168,11 @@ tdz(_, St, ?ENV, Pc) ->
     Op = {throw_reference_error, <<"Cannot access variable before initialization (TDZ)">>},
     via(Op, St, ?ENV, none, Pc, e).
 
+%% the innermost try of the same call goes on right here
+threw(Thrown, St, #frame{try_stack = [{try_frame, Catch, Depth, _} | Tries]} = F, L, A, ?NEAR, C,
+      ?RS, _) when not element(?TABLE_DRAFT, C) ->
+    resume(Catch, [Thrown | 'arc@interp@state':truncate_stack(St, Depth)],
+           F#frame{try_stack = Tries}, L, A, ?FAR, C, ?RS);
 threw(Thrown, St, ?ENV, Pc) ->
     State = #state{agent = A, pc = Pc, stack = St, locals = flushed(F, L, ?RS), frame = F},
     'arc@interp@interpreter':after_exit({threw, Thrown, State}).
