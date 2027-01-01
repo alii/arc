@@ -112,3 +112,21 @@ pub fn module_syntax_in_a_script_is_named_test() {
       "Cannot use import statement outside a module|Unexpected token 'export'|Cannot use 'import.meta' outside a module",
     )
 }
+
+pub fn object_prototype_to_string_names_what_it_is_given_test() {
+  assert eval_js(
+      "
+  const tag = v => { try { return Object.prototype.toString.call(v).slice(8, -1) } catch (e) { return e.name } };
+  const gone = Proxy.revocable([], {}); gone.revoke();
+  class T { get [Symbol.toStringTag]() { return 'T' + this.n } n = 1 }
+  const asked = [];
+  [undefined, null, 1, 'a', true, 1n, Symbol(), {}, [], () => 1, class {}, (function () { return arguments })(), new Error, new Date, /a/, Object(1), Object('a'), Object(false), Object(1n),
+    new Map, new Uint8Array, Promise.resolve(), Math, JSON, (function* () {})(), Object.create(null), new T, { [Symbol.toStringTag]: 'own' }, { [Symbol.toStringTag]: 1 },
+    Object.assign([], { [Symbol.toStringTag]: 'list' }), Object.create([]), [].bind, new Proxy([], {}), new Proxy(() => 1, {}), new Proxy(new Date, {}), new Proxy(new Proxy([], {}), {}), gone.proxy,
+    new Proxy({}, { get(t, k) { asked.push(k); return 'trap' } })].map(tag).join() + asked.length",
+    )
+    == KStr(
+      "Undefined,Null,Number,String,Boolean,BigInt,Symbol,Object,Array,Function,Function,Arguments,Error,Date,RegExp,Number,String,Boolean,BigInt,"
+      <> "Map,Uint8Array,Promise,Math,JSON,Generator,Object,T1,own,Object,list,Object,Undefined,Array,Function,Object,Array,TypeError,trap1",
+    )
+}

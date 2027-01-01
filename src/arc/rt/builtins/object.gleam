@@ -648,11 +648,13 @@ fn object_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   case classify(this) {
     KUndef -> #(mk_string("[object Undefined]"), st)
     KNull -> #(mk_string("[object Null]"), st)
-    _ -> {
+    kind -> {
       // isarray in builtin_tag must run before the get
       let fallback = builtin_tag(st, this)
-      let #(tag_val, st) =
-        rt_obj.get_prop(st, this, SymbolKey(types.symbol_to_string_tag))
+      let #(tag_val, st) = case kind {
+        KHandle(_) -> rt_val.get_symbol(st, this, types.symbol_to_string_tag)
+        _ -> rt_obj.get_prop(st, this, SymbolKey(types.symbol_to_string_tag))
+      }
       let t = case classify(tag_val) {
         KStr(s) -> s
         _ -> fallback
@@ -669,18 +671,22 @@ fn builtin_tag(st: Agent, this: JsVal) -> String {
     KStr(_) -> "String"
     KSym(_) -> "Symbol"
     KBig(_) -> "Object"
-    KHandle(h) -> {
-      use <- bool.guard(rt_abstract_ops.is_array_handle(st, h), "Array")
+    KHandle(h) ->
       case rt_store.cell_get(st, h) {
         SObject(kind:, ..) ->
           case kind {
+            types.ArrayObj(..) -> "Array"
             ArgumentsObj(..) -> "Arguments"
             CompiledFn(..) | BytecodeFn(..) | NativeFn(..) -> "Function"
             types.BoundFn(..) -> "Function"
             ProxyObj(target:, ..) ->
-              case rt_val.is_callable(st, mk_object(target)) {
-                True -> "Function"
-                False -> "Object"
+              case
+                rt_abstract_ops.is_array_handle(st, h),
+                rt_val.is_callable(st, mk_object(target))
+              {
+                True, _ -> "Array"
+                _, True -> "Function"
+                _, _ -> "Object"
               }
             ErrorObj(..) -> "Error"
             BooleanObj(..) -> "Boolean"
@@ -692,7 +698,6 @@ fn builtin_tag(st: Agent, this: JsVal) -> String {
           }
         _ -> "Object"
       }
-    }
     _ -> "Object"
   }
 }

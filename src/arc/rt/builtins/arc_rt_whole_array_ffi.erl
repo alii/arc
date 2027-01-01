@@ -47,14 +47,12 @@ part(Els, _, From, To) ->
     end.
 
 concat(St, This, Items) ->
-    Cells = element(?AGENT_CELLS, St),
     case copied_by_array(St, This) of
         ?NONE -> ?NONE;
         {Len, Els} ->
             {?HANDLE_TAG, Id} = This,
-            {?SOBJECT_TAG, _, Proto, _, Symbols, _, _} = arc_rt_arena_ffi:get(Id, Cells),
-            case Symbols =:= [] andalso says_nothing_above(Cells, Proto)
-                 andalso all_spread(Cells, Proto, Items) of
+            Proto = element(?SOBJECT_PROTO, arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))),
+            case says_nothing(St, This) andalso all_spread(St, Proto, Items) of
                 More when is_list(More) -> followed(Els, Len, More);
                 _ -> ?NONE
             end
@@ -72,48 +70,39 @@ followed(Els, Len, More) ->
         _ -> ?NONE
     end.
 
-%% what concat takes of each, Silent being a prototype known to say nothing of that
+%% what concat takes of each. Silent is a prototype known to say nothing of that
 all_spread(_, _, []) -> [];
-all_spread(Cells, Silent, [Item | Items]) ->
-    case spread(Cells, Silent, Item) of
+all_spread(St, Silent, [Item | Items]) ->
+    case spread(St, Silent, Item) of
         ?NONE -> ?NONE;
         L ->
-            case all_spread(Cells, Silent, Items) of
+            case all_spread(St, Silent, Items) of
                 ?NONE -> ?NONE;
                 [] -> L;
                 More -> L ++ More
             end
     end.
 
-spread(Cells, Silent, {?HANDLE_TAG, Id} = Item) ->
-    case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, [], Els, _} when Props =:= #{} ->
-            case Proto =:= Silent orelse says_nothing_above(Cells, Proto) of
-                true -> values(Els, Len);
-                false -> ?NONE
-            end;
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _, _} -> ?NONE;
+spread(St, Silent, {?HANDLE_TAG, Id} = Item) ->
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Silent, Props, [], Els, _} when Props =:= #{} ->
+            values(Els, Len);
         Cell ->
-            case says_nothing(Cells, Cell) of
-                true -> [Item];
-                false -> ?NONE
+            case says_nothing(St, Item) of
+                false -> ?NONE;
+                true ->
+                    case Cell of
+                        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Els, _}
+                          when Props =:= #{} -> values(Els, Len);
+                        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _, _} -> ?NONE;
+                        _ -> [Item]
+                    end
             end
     end;
 spread(_, _, Value) -> [Value].
 
-%% whether an object and its prototypes lack @@isConcatSpreadable
-says_nothing(_, {?SOBJECT_TAG, Kind, _, _, _, _, _}) when element(1, Kind) =:= ?PROXYOBJ_TAG ->
-    false;
-says_nothing(Cells, {?SOBJECT_TAG, _, Proto, _, Symbols, _, _}) ->
-    (Symbols =:= [] orelse not lists:keymember(?SYMBOL_IS_CONCAT_SPREADABLE, 1, Symbols))
-        andalso says_nothing_above(Cells, Proto);
-says_nothing(Cells, Cell) when element(1, Cell) =:= ?SSHAPEDOBJECT_TAG ->
-    says_nothing_above(Cells, element(?SSHAPEDOBJECT_PROTO, Cell));
-says_nothing(_, _) -> false.
-
-says_nothing_above(_, ?NONE) -> true;
-says_nothing_above(Cells, {?SOME, {?HANDLE_TAG, Id}}) ->
-    says_nothing(Cells, arc_rt_arena_ffi:get(Id, Cells)).
+says_nothing(St, Object) ->
+    arc_rt_obj_ffi:get_symbol_data(St, Object, ?SYMBOL_IS_CONCAT_SPREADABLE) =:= undefined.
 
 %% {joined, String} | too_long | join_miss
 join(St, {?HANDLE_TAG, Id}, Args, MaxBytes) ->
