@@ -32,6 +32,7 @@ import arc/rt/types.{
   UnicodeSetsFlag, classify, mk_bool, mk_built_string, mk_int, mk_null,
   mk_object, mk_string, mk_undefined, plain_object,
 }
+import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bit_array
 import gleam/bool
@@ -882,37 +883,33 @@ pub type Subject {
   Subject(value: JsVal, text: String, well_formed: Bool)
 }
 
-// the matcher has to look through a string before it runs on it. Below this
-// that is as quick as finding out if it has been done
+// the matcher has to look through a string before it runs on it, unless it is
+// known to be fine. Below this that is as quick as finding out if it has been done
 const long_subject = 96
 
 /// goes through a long string once, and remembers it, so a loop over the matches
-/// in one doesn't do so at every match
+/// in one doesn't do so at every match. Nor does one that cuts off what it matched
 pub fn subject(st: Agent, value: JsVal) -> #(Subject, Agent) {
   let text = js_string.text(value)
-  case string.byte_size(text) < long_subject {
-    True -> #(Subject(value:, text:, well_formed: False), st)
+  let well_formed = js_string.is_ascii(value)
+  case well_formed || string.byte_size(text) < long_subject {
+    True -> #(Subject(value:, text:, well_formed:), st)
     False -> long_subject_of(st, value, text)
   }
 }
 
 fn long_subject_of(st: Agent, value: JsVal, text: String) -> #(Subject, Agent) {
   let meta = st.store.meta
-  let known = text == js_string.text(meta.checked_subject)
-  case known || is_well_formed(text) {
+  let checked = js_string.text(meta.checked_subject)
+  let known = text == checked
+  let cut = string.byte_size(checked) - string.byte_size(text)
+  case known || utf8.is_at(checked, text, cut) || is_well_formed(text) {
     False -> #(Subject(value:, text:, well_formed: False), st)
-    True if known -> #(
-      Subject(value: meta.checked_subject, text:, well_formed: True),
-      st,
+    True if known -> #(Subject(value:, text:, well_formed: True), st)
+    True -> #(
+      Subject(value:, text:, well_formed: True),
+      rt_store.with_meta(st, types.StoreMeta(..meta, checked_subject: value)),
     )
-    True -> {
-      // made again, since one that was put together may have no index of its own
-      let value = mk_string(text)
-      #(
-        Subject(value:, text:, well_formed: True),
-        rt_store.with_meta(st, types.StoreMeta(..meta, checked_subject: value)),
-      )
-    }
   }
 }
 
