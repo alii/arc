@@ -1947,6 +1947,9 @@ pub type Job {
   AdoptJob(promise: Handle, by: Handle, then_fn: JsVal, snapshot: JsVal)
   // for a registration in a FinalizationRegistry whose target is gone
   CleanupJob(callback: JsVal, held: JsVal)
+  // the jobs of several promises that something waits for, one right after the
+  // other in the queue and with none of the program's code in between
+  GatherJob(into: Handle, values: List(#(Int, JsVal)))
   // a call of its own, for queueMicrotask
   CallJob(callback: JsVal, snapshot: JsVal)
   HostJob(run: fn(Agent) -> Agent)

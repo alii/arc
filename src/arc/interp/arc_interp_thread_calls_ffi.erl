@@ -800,13 +800,15 @@ construct_general(Fn, St, ?ENV, Site, Args, NewTarget) ->
 %% §10.2.1 call from a builtin, a run of its own. Cell is Fn's
 call_bytecode(#agent{call_depth = Depth, realm = Running} = A0, Fn, Cell, This, Args) ->
     #s_closure{template = Template0, env = Env, home_object = Home,
-               unit = #unit{realm = Realm} = Unit} = closure_in(Cell),
+               unit = #unit{realm = Realm} = Unit} = Closure = closure_in(Cell),
     {Template, A} = case Template0#func_template.code of
         {} when element(?REALM_ID, Running) =:= Realm ->
             'arc@interp@thread':for_call(A0, Fn, Template0);
         _ -> {Template0, A0}
     end,
     case Template#func_template.code of
+        ?CODE({async, Takes}, _, _, _) when element(?REALM_ID, Running) =:= Realm ->
+            run_async(A, Fn, Closure#s_closure{template = Template}, Takes, This, Args);
         ?CODE(Takes, Entry, Start, Table)
           when element(?REALM_ID, Running) =:= Realm, is_integer(Depth), 0 =< Depth,
                Depth < ?MAX_CALL_DEPTH ->
@@ -817,11 +819,23 @@ call_bytecode(#agent{call_depth = Depth, realm = Running} = A0, Fn, Cell, This, 
         _ -> 'arc@interp@entry':call_general(A, Fn, This, Args)
     end.
 
+run_async(#agent{call_depth = Depth} = A, Fn, Closure, Takes, This, Args)
+  when Depth < ?MAX_CALL_DEPTH ->
+    case ?BOUND_THIS(Takes, This) of
+        miss -> 'arc@interp@entry':call_general(A, Fn, This, Args);
+        This1 -> started(Fn, Closure, This1, Args, A)
+    end;
+run_async(A, Fn, _, _, This, Args) -> 'arc@interp@entry':call_general(A, Fn, This, Args).
+
 %% the same again and again, with all that doesn't change between calls looked up once
 prepare_call(#agent{realm = Running}, Fn, Cell, This) ->
     #s_closure{template = Template, env = Env, home_object = Home,
-               unit = #unit{realm = Realm} = Unit} = closure_in(Cell),
+               unit = #unit{realm = Realm} = Unit} = Closure = closure_in(Cell),
     case Template#func_template.code of
+        ?CODE({async, Takes}, _, _, _)
+          when element(?REALM_ID, Running) =:= Realm,
+               element(1, Template#func_template.bytecode) =/= compile_self ->
+            fun(A, Args) -> run_async(A, Fn, Closure, Takes, This, Args) end;
         ?CODE(Takes, Entry, Start, Table)
           when element(?REALM_ID, Running) =:= Realm, is_function(Entry, 14),
                element(1, Template#func_template.bytecode) =/= compile_self ->
