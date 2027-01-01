@@ -240,6 +240,12 @@ pub type Want {
   /// zlib's name, such as "Z_DATA_ERROR", or "trailing" if it's all after the
   /// end of something whole
   FeedZlib(fd: Int, data: BitArray, flush: Int)
+  /// look out for changes to a file, or to a directory and the files in it. The
+  /// answer is Number, for NextChanges and Hangup
+  Watch(path: String)
+  /// what changed since the last time this was asked, or if nothing did, what
+  /// changes next. The answer is Changes
+  NextChanges(fd: Int)
   /// the program is over, for process.exit and for an error nobody caught.
   /// `now` must not return from this. An embedder that can't stop answers with
   /// a Failure, and then the script carries on
@@ -366,6 +372,7 @@ pub type Answer {
   Endpoint(host: String, port: Int)
   Datagram(data: BitArray, host: String, port: Int)
   Passed(data: BitArray, socket: Option(#(Int, SocketKind)))
+  Changes(List(Change))
   /// the answer to a Run: like WaitFor's, then what each Piped stream wrote, by
   /// number. `error` is "ETIMEDOUT" or "ENOBUFS" if the child was stopped, else ""
   Ran(
@@ -379,6 +386,14 @@ pub type Answer {
   /// order they came, and a number the embedder picks for the body, which
   /// ReadBody and DropBody then use
   Head(status: Int, reason: String, headers: List(#(String, String)), body: Int)
+}
+
+/// what happened to the file with this name
+pub type Change {
+  /// it came, went or is another file now
+  Renamed(name: String)
+  /// what's in it or its mode, times or owner changed
+  Changed(name: String)
 }
 
 pub type SocketKind {
@@ -450,7 +465,8 @@ pub fn holds_program(want: Want) -> Bool {
     | ReceiveFrom(..)
     | ReceivePassed(..)
     | WaitFor(..)
-    | NextSignal(..) -> False
+    | NextSignal(..)
+    | NextChanges(..) -> False
     _ -> True
   }
 }
@@ -533,6 +549,17 @@ fn encode(
         Some(#(fd, LocalSocket)) -> #(fd, "pipe")
       }
       let #(array, ctx) = host.array(ctx, [buffer, mk_int(fd), mk_string(kind)])
+      #(Ok(array), ctx)
+    }
+    Ok(Changes(changes)) -> {
+      let #(array, ctx) =
+        list.flat_map(changes, fn(change) {
+          case change {
+            Renamed(name:) -> [mk_string("rename"), mk_string(name)]
+            Changed(name:) -> [mk_string("change"), mk_string(name)]
+          }
+        })
+        |> host.array(ctx, _)
       #(Ok(array), ctx)
     }
     Ok(Ran(pid:, code:, signal:, output:, error:)) -> {

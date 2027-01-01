@@ -35,8 +35,8 @@
     filepath, 'gleam@dynamic@decode', 'gleam@uri', node_tests, node_tests_ffi, rt_helpers_ffi,
     simplifile, simplifile_erl, 'spark@js', 'spark_cli@@main', 'spark_cli@files',
     'spark_cli@handles', 'spark_cli@load', spark_cli_http_ffi, spark_cli_load_ffi,
-    spark_cli_network_ffi, spark_idna, spark_idna_tables, spark_test_ffi, spark_zlib_ffi,
-    test262_exec_ffi,
+    spark_cli_network_ffi, 'spark_cli@watch', spark_cli_watch_ffi, spark_idna, spark_idna_tables,
+    spark_test_ffi, spark_zlib_ffi, test262_exec_ffi,
     wpt, wpt_ffi
 ]).
 

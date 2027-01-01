@@ -512,6 +512,8 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     | Pass(..)
     | ReceivePassed(..)
     | NextSignal(..)
+    | io.Watch(..)
+    | io.NextChanges(..)
     | SetRawMode(..)
     | Configure(..)
     | BufferSize(..)
@@ -4573,6 +4575,37 @@ pub fn fs_reads_match_node_test() {
       "shape 1 2156372516",
       "finished",
     ]
+}
+
+pub fn fs_watch_tells_what_the_embedder_saw_test() {
+  let answer = fn(want) {
+    case want {
+      io.Watch(path: "/dir") -> Ok(Number(80))
+      io.Watch(..) -> Error(Failure("ENOENT"))
+      io.NextChanges(fd: 80) ->
+        Ok(io.Changes([io.Changed(name: "a"), io.Renamed(name: "b")]))
+      Hangup(fd: 80) -> {
+        note("hangup")
+        Ok(Done)
+      }
+      _ -> fake_answer(want)
+    }
+  }
+  let rt =
+    runtime_answering(builtins(), answer)
+    |> run_commonjs(
+      "
+      const fs = require(\"fs\");
+      const watcher = fs.watch(\"/dir\", (type, name) => {
+        out.push(type + \" \" + name);
+        if (name === \"b\") watcher.close();
+      });
+      try { fs.watch(\"/nowhere\"); } catch (error) { out.push(error.code + \" \" + error.syscall); }
+      ",
+    )
+    |> run_answering_with(answer)
+  assert out_lines(rt) == ["ENOENT watch", "change a", "rename b"]
+  assert notes() == ["hangup"]
 }
 
 pub fn a_file_read_is_a_want_the_embedder_answers_test() {
