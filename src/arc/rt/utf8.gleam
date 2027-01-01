@@ -48,15 +48,13 @@ pub fn index_of(haystack: String, needle: String, from: Int) -> Option(Int)
 @external(erlang, "arc_rt_utf8_ffi", "has_byte")
 pub fn has_byte(s: String, byte: Int) -> Bool
 
+// whether the needle begins at a byte offset or after it
 @external(erlang, "arc_rt_utf8_ffi", "contains")
-pub fn contains(haystack: String, needle: String) -> Bool
+pub fn contains(haystack: String, needle: String, from: Int) -> Bool
 
-// from the very end, no position clamp needed
-@external(erlang, "arc_rt_utf8_ffi", "last_index_of_all")
-pub fn last_index_of_all(haystack: String, needle: String) -> Option(Int)
-
-@external(erlang, "arc_rt_utf8_ffi", "last_index_of")
-pub fn last_index_of(haystack: String, needle: String, from: Int) -> Option(Int)
+// whether the needle begins at a byte offset, which may be negative
+@external(erlang, "arc_rt_utf8_ffi", "is_at")
+pub fn is_at(haystack: String, needle: String, at: Int) -> Bool
 
 @external(erlang, "arc_rt_utf8_ffi", "replacement_codepoint")
 pub fn replacement_codepoint() -> UtfCodepoint

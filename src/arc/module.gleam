@@ -1,9 +1,11 @@
 import arc/bytecode/error_kind.{SyntaxError, TypeError}
 import arc/bytecode/key.{named}
+import arc/bytecode/opcode
 import arc/compiler.{type ExportSeed}
 import arc/internal/tuple_array.{type TupleArray}
 import arc/interp/entry
 import arc/interp/frames
+import arc/interp/lazy
 import arc/interp/safepoint
 import arc/interp/state.{type State, Frame, Outermost, State}
 import arc/module/graph
@@ -49,13 +51,15 @@ pub type CompiledModule {
     specifier: specifier.Resolved,
     origin: UnitOrigin,
     template: FuncTemplate,
+    // what the functions left for their first calls compile from
+    text: Option(types.UnitText),
     import_bindings: List(#(specifier.Request, List(summary.ImportBinding))),
     export_entries: List(summary.ExportEntry),
     export_names: Dict(String, Int),
     specifier_map: specifier.SpecifierMap,
     requested_modules: List(RequestedModule),
     export_seeds: Dict(String, ExportSeed),
-    hoisted_funcs: List(#(String, Int)),
+    hoisted_funcs: List(#(String, opcode.Op)),
     has_tla: Bool,
   )
 }
@@ -324,15 +328,13 @@ fn compile_source_module(
   let graph.SourceModule(
     parsed: graph.ParsedModule(
       specifier: resolved,
-      source: _,
-      items:,
-      scopes:,
       summary: module_summary,
+      body:,
     ),
     edges:,
   ) = node
   use body <- result.map(
-    compiler.compile_module(items, scopes, module_summary)
+    body
     |> result.map_error(fn(error) {
       CompileError(specifier: specifier.resolved_path(resolved), error:)
     }),
@@ -342,6 +344,7 @@ fn compile_source_module(
     specifier: resolved,
     origin: UnitOrigin(name: path, first_line: 1, referrer: path),
     template: bytecode.shared(body.template),
+    text: option.map(body.text, types.UnitText(bytes: _, is_module: True)),
     import_bindings: module_summary.imports,
     export_entries: module_summary.exports,
     export_names: body.export_names,
@@ -907,6 +910,7 @@ fn module_activation(
 
 pub fn run_body(st: Agent, body: Body, drain: Drain) -> #(BodyOutcome, Agent) {
   let Body(compiled:, unit_id:, seeds:) = body
+  let st = keep_text(st, compiled, unit_id)
   let #(step, st) =
     entry.run_turn(module_activation(st, compiled.template, unit_id, seeds))
   case step {
@@ -1227,29 +1231,54 @@ fn instantiate_hoisted_functions(
     let lm = linked_module(linked, compiled)
     let Body(seeds:, ..) = body_of(linked, compiled)
     let locals = module_locals(compiled.template, seeds)
+    let st = case compiled.hoisted_funcs {
+      [] -> st
+      _ -> keep_text(st, compiled, lm.unit_id)
+    }
     list.fold(compiled.hoisted_funcs, st, fn(st, hf) {
-      let #(name, func_idx) = hf
+      let #(name, make) = hf
       case dict.get(lm.local_boxes, name) {
         Error(Nil) -> st
         Ok(box) -> {
-          let child =
-            tuple_array.get_unchecked(func_idx, compiled.template.functions)
-          let captured =
-            list.map(child.env_descriptors, fn(desc) {
-              tuple_array.get_unchecked(desc, locals)
-            })
           let #(closure, st) =
-            rt_closure.new_bytecode_function(
-              st,
-              child,
-              bytecode.env_for(child, captured),
-              lm.unit_id,
-            )
+            hoisted_closure(st, compiled.template, lm.unit_id, locals, make)
           rt_store.box_set(st, box, mk_object(closure))
         }
       }
     })
   })
+}
+
+fn hoisted_closure(
+  st: Agent,
+  template: FuncTemplate,
+  unit_id: Int,
+  locals: TupleArray(JsVal),
+  make: opcode.Op,
+) -> #(Handle, Agent) {
+  case make {
+    opcode.MakeLazyClosure(index, record) ->
+      lazy.make_closure(st, template, unit_id, locals, index, record)
+    opcode.MakeClosure(index) -> {
+      let child = tuple_array.get_unchecked(index, template.functions)
+      let captured =
+        list.map(child.env_descriptors, tuple_array.get_unchecked(_, locals))
+      rt_closure.new_bytecode_function(
+        st,
+        child,
+        bytecode.env_for(child, captured),
+        unit_id,
+      )
+    }
+    _ -> panic as "arc/module: a hoisted function is not made by a closure op"
+  }
+}
+
+// the text has to be there before a function of the module is called, which
+// another module can do before the module itself runs
+fn keep_text(st: Agent, compiled: CompiledModule, unit_id: Int) -> Agent {
+  option.map(compiled.text, lazy.keep_unit_text(st, unit_id, _))
+  |> option.unwrap(st)
 }
 
 fn stale_reused_export(

@@ -69733,12 +69733,12 @@ internal.addBinding(\"modules\", () => ({
 
 const compiler = {
   containsModuleSyntax(source) {
-    return !native.isScript(wrapped(source)) && native.isModule(source);
+    return !native.isFunctionBody(source, parameters) && native.isModule(source);
   },
   compileFunctionForCJSLoader(source, filename, isSeaMain, detectModule) {
     let compiled;
     try {
-      compiled = wraps.evaluate(wrapped(source), filename, opening.length);
+      compiled = wraps.compileFunction(source, filename, parameters);
     } catch (error) {
       if (detectModule && native.isModule(source)) {
         return { canParseAsESM: true, function: undefined, sourceMapURL: undefined };
@@ -69755,13 +69755,8 @@ const compiler = {
   },
 };
 
-// the parameters share the first line with the source to keep its line numbers
-// right
-const opening = \"(function (exports, require, module, __filename, __dirname) {\";
-function wrapped(source) {
-  if (source.startsWith(\"#!\")) source = \"//\" + source;
-  return `${opening}${source}\\n})`;
-}
+// what a CommonJS file is given, joined the way natives take a list
+const parameters = \"exports\\0require\\0module\\0__filename\\0__dirname\\0\";
 
 internal.addBinding(\"contextify\", () => ({ ...compiler }));
 internal.addBinding(\"credentials\", () => ({
@@ -77051,7 +77046,7 @@ function check(file) {
     || (found.endsWith(\".js\") && nearestPackage(found)?.[2] === \"module\")
     || compiler.containsModuleSyntax(source);
   if (isModule) new ModuleWrap(pathToFileURL(found).href, undefined, source, 0, 0);
-  else wraps.evaluate(wrapped(source), found, opening.length);
+  else wraps.compileFunction(source, found, parameters);
 }
 
 const packages = load(\"internal/modules/package_json_reader\");
@@ -78328,7 +78323,7 @@ class ContextifyScript {
         realmOf(context).realm, source, this.#name, this.#firstLine, referrer,
       );
     } catch (error) {
-      wraps.decorate(wraps.placed(error, name, source, false, 0, this.#firstLine));
+      wraps.decorate(wraps.placed(error, name, source, \"script\", this.#firstLine));
       throw error;
     }
     noteCache(this, source, cachedData, produce);
@@ -78373,14 +78368,14 @@ function compileFunction(
   let make;
   try {
     // code that ends the function early to start another is no function's body
-    if (wraps.placeOf(`[${opening}${code}\\n}]`, false) && !wraps.placeOf(source, false)) {
+    if (wraps.mistake(`[${opening}${code}\\n}]`, \"script\", \"\") && !wraps.mistake(source, \"script\", \"\")) {
       native.compile(realm, \"}\", file, lineOffset, \"\");
     }
     make = native.run(
       realm, native.compile(realm, source, file, lineOffset, wraps.referrerFor(id, name)), false,
     );
   } catch (error) {
-    wraps.decorate(wraps.placed(error, name, source, false, 0, lineOffset));
+    wraps.decorate(wraps.placed(error, name, source, \"script\", lineOffset));
     throw error;
   }
   const compiled = make(...extensions);
@@ -100194,14 +100189,11 @@ function setPlace(error, value) {
   Object.defineProperties(error, { [arrow]: { ...hidden, value }, [decorated]: hidden });
 }
 
-// marks where a source is invalid on the error that says so. `added` is how
-// much we put before its first line, and `first` that line's number
-function placed(error, name, source, isModule, added = 0, first = 1) {
-  const place = native.mistake(source, isModule);
-  if (place === undefined) return error;
-  const [line, column] = place;
-  const skipped = line === 0 ? added : 0;
-  setPlace(error, pointAt(name, source.slice(added), line, Math.max(column - skipped, 0), first));
+// marks where a source is invalid on the error that says so. `goal` is what it was
+// to be, and `first` the number of its first line
+function placed(error, name, source, goal, first = 1, parameters = \"\") {
+  const place = native.mistake(source, goal, parameters);
+  if (place !== undefined) setPlace(error, pointAt(name, source, ...place, first));
   return error;
 }
 
@@ -100215,11 +100207,23 @@ function decorate(error, place) {
   error[decorated] = true;
 }
 
-function evaluate(source, name, added) {
+function evaluate(source, name) {
   try {
     return native.evaluate(source, name);
   } catch (error) {
-    throw error instanceof SyntaxError ? placed(error, name, source, false, added) : error;
+    throw error instanceof SyntaxError ? placed(error, name, source, \"script\") : error;
+  }
+}
+
+// makes a function out of the text of its body. The names of its parameters are
+// joined, with a zero byte after each
+function compileFunction(source, name, parameters) {
+  try {
+    return native.compileFunction(source, name, parameters);
+  } catch (error) {
+    throw error instanceof SyntaxError
+      ? placed(error, name, source, \"function\", 1, parameters)
+      : error;
   }
 }
 
@@ -100286,7 +100290,7 @@ class ModuleWrap {
       try {
         compiled = native.compile(this.#key, url, first, source, this.#context.realm);
       } catch (error) {
-        throw placed(error, url, source, true, 0, first);
+        throw placed(error, url, source, \"module\", first);
       }
       const [code, awaits, meta, requests] = compiled;
       this.#code = code;
@@ -100655,8 +100659,9 @@ let defaultId;
 module.exports = {
   decorate,
   evaluate,
+  compileFunction,
   placed,
-  placeOf: native.mistake,
+  mistake: native.mistake,
   setPlace,
   sourceMapOf,
   referrerFor,
