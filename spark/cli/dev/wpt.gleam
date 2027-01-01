@@ -299,13 +299,12 @@ fn limit_ms(page: Page) -> Int {
   page.timeout_ms + 5000
 }
 
-const node_options = [
-  "--no-warnings", "--expose-gc", "--experimental-eventsource",
-  "--localstorage-file=:memory:",
+const options = [
+  "--expose-gc", "--experimental-eventsource", "--localstorage-file=:memory:",
 ]
 
 fn in_node(node: String, page: Page) -> #(Result(Nil, String), BitArray) {
-  let arguments = list.append(node_options, arguments(page))
+  let arguments = ["--no-warnings", ..list.append(options, arguments(page))]
   run_node(node, arguments, tests_folder, limit_ms(page))
 }
 
@@ -324,7 +323,7 @@ fn run_page(
   let program =
     Program(
       platform:,
-      options: ["--expose-gc"],
+      options:,
       arguments: arguments(page),
       env: machine.env,
       cwd: fn() { cwd },
