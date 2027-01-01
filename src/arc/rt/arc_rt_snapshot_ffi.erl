@@ -199,11 +199,11 @@ template_at({Ix, Name} = Ref, Code, Seen) ->
     case Seen of
         #{Ref := Known} -> {Known, Seen};
         _ ->
-            Named = setelement(?FUNCTEMPLATE_NAME, template(Ix, Code, []), Name),
+            Named = setelement(?FUNCTEMPLATE_NAME, template(Ix, Code), Name),
             {Named, Seen#{Ref => Named}}
     end;
 template_at(Ix, Code, Seen) ->
-    {template(Ix, Code, []), Seen}.
+    {template(Ix, Code), Seen}.
 
 %% a template by its place in the list, or that and the name it was given at run
 %% time. Code is {all their ops so far, the place of each other thing that many
@@ -218,14 +218,13 @@ pack_template(T, {_, _, Known, _} = Code) ->
     end.
 
 add_template(T, Id, Name, Code) ->
-    {Functions, {Library, Values, Known, Templates}} =
-        lists:mapfoldl(fun pack_template/2, Code, tuple_to_list(element(?FUNCTEMPLATE_FUNCTIONS, T))),
+    {Library, Values, Known, Templates} = Code,
     {T1, Library1} = arc_rt_packed_code_ffi:add(T, Library),
     {Captures, Values1} = ix(element(?FUNCTEMPLATE_ENV_DESCRIPTORS, T), Values),
     {Lexical, Values2} = ix(element(?FUNCTEMPLATE_LEXICAL, T), Values1),
     {Regs, Values3} = ix(element(?FUNCTEMPLATE_REGS, T), Values2),
     {NameIx, Values4} = ix(Name, Values3),
-    T2 = with_parts(T1, NameIx, Functions, Captures, Lexical, Regs),
+    T2 = with_parts(T1, NameIx, Captures, Lexical, Regs),
     Ix = case Templates of
         [{Last, _} | _] -> Last + 1;
         [] -> 0
@@ -237,14 +236,13 @@ add_template(T, Id, Name, Code) ->
     end,
     {Ix, {Library1, Values4, Known1, [{Ix, setelement(?FUNCTEMPLATE_CODE, T2, {})} | Templates]}}.
 
-%% knowing its size, erlang makes one new tuple here and not five
-with_parts(T, Name, Functions, Captures, Lexical, Regs)
+%% knowing its size, erlang makes one new tuple here and not four
+with_parts(T, Name, Captures, Lexical, Regs)
   when tuple_size(T) =:= ?FUNCTEMPLATE_SIZE ->
     T1 = setelement(?FUNCTEMPLATE_REGS, T, Regs),
     T2 = setelement(?FUNCTEMPLATE_LEXICAL, T1, Lexical),
     T3 = setelement(?FUNCTEMPLATE_ENV_DESCRIPTORS, T2, Captures),
-    T4 = setelement(?FUNCTEMPLATE_FUNCTIONS, T3, Functions),
-    setelement(?FUNCTEMPLATE_NAME, T4, Name).
+    setelement(?FUNCTEMPLATE_NAME, T3, Name).
 
 ix(Term, Places) ->
     case Places of
@@ -267,29 +265,15 @@ unpack_blocks(0, Bytes, _, _, Code) -> {Code, Bytes};
 unpack_blocks(N, Bytes, Library, Values, Code) ->
     leave_behind(N),
     {Templates, More} = read_part(Bytes),
-    Block = lists:foldl(
-        fun(T, Block) -> [unpack_template(T, Library, Values, Code, Block) | Block] end,
-        [], Templates),
-    Code1 = Code#{map_size(Code) => list_to_tuple(lists:reverse(Block))},
-    unpack_blocks(N - 1, More, Library, Values, Code1).
+    Block = list_to_tuple([unpack_template(T, Library, Values) || T <- Templates]),
+    unpack_blocks(N - 1, More, Library, Values, Code#{map_size(Code) => Block}).
 
-unpack_template(T, Library, Values, Code, Block) ->
-    Functions = [case Ref of
-                     {Ix, Name} -> setelement(?FUNCTEMPLATE_NAME, template(Ix, Code, Block), Name);
-                     Ix -> template(Ix, Code, Block)
-                 end || Ref <- element(?FUNCTEMPLATE_FUNCTIONS, T)],
+unpack_template(T, Library, Values) ->
     arc_rt_packed_code_ffi:packed(
         with_parts(T, element(element(?FUNCTEMPLATE_NAME, T), Values),
-                   list_to_tuple(Functions),
                    element(element(?FUNCTEMPLATE_ENV_DESCRIPTORS, T), Values),
                    element(element(?FUNCTEMPLATE_LEXICAL, T), Values),
                    element(element(?FUNCTEMPLATE_REGS, T), Values)),
         Library).
 
-%% a template comes after the ones inside it. Block has those of a block that
-%% isn't all there yet, the last one first
-template(Ix, Code, Block) ->
-    case Code of
-        #{Ix div ?BLOCK := Full} -> element(Ix rem ?BLOCK + 1, Full);
-        _ -> lists:nth(length(Block) - Ix rem ?BLOCK, Block)
-    end.
+template(Ix, Code) -> element(Ix rem ?BLOCK + 1, map_get(Ix div ?BLOCK, Code)).
