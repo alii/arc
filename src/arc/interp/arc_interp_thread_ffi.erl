@@ -2,8 +2,8 @@
 -module(arc_interp_thread_ffi).
 -export([enter/1, build/2]).
 -export([put_local/21, store_top/2, fill/1, via/21, via_op/21, via_flushed/21,
-         via_local/22, stepped/21, tdz/19, threw/19, iterator_next/21,
-         resume_generator/6, redrafted/2, ran/2, completed/3, collected/18]).
+         via_local/22, stepped/21, tdz/19, threw/19, iterator_next/20,
+         waiting/2, run_body/8, yielded/2, redrafted/2, ran/2, completed/3, collected/18]).
 
 -include("arc_interp_thread.hrl").
 
@@ -15,6 +15,13 @@
 
 -define(DRAFT_RUNS, 8).
 -define(OPS_PER_CELL, 4).
+
+%% what is kept of F while it waits
+-define(WAITS(Parked, Pc, Locals, Stack),
+        #suspended_frame{template = F#frame.func, pc = Pc, locals = Locals, stack = Stack,
+                         try_stack = F#frame.try_stack, eval_env = F#frame.eval_env,
+                         parked = Parked, call_args = F#frame.call_args, realm = F#frame.realm,
+                         unit_id = F#frame.unit_id}).
 
 %% running
 
@@ -142,14 +149,14 @@ stepped({error, Exit}, _, F, _, _, _, _, _, _, _, ?RS, _, _, _) ->
     'arc@interp@interpreter':after_exit('arc@interp@state':map_exit(Exit, Flush)).
 
 resumable(#saved_frame{caller = F, pc = Pc, stack = St, locals = L,
-                       constructor_this = CtorThis}, C, ?RS, N, c) ->
+                       expects = Expects}, C, ?RS, N, c) ->
     case (F#frame.func)#func_template.regs of
         Regs when ?FEW(Regs) ->
-            #saved_regs{caller = F, pc = Pc, stack = St, locals = L, constructor_this = CtorThis,
+            #saved_regs{caller = F, pc = Pc, stack = St, locals = L, expects = Expects,
                         code = C, ?FEW_REGS, next = N};
         _ ->
             #saved_all_regs{caller = F, pc = Pc, stack = St, locals = L,
-                            constructor_this = CtorThis, code = C, ?ALL_REGS, next = N}
+                            expects = Expects, code = C, ?ALL_REGS, next = N}
     end;
 resumable(#saved_frame{} = Saved, C, ?RS, N, e) -> resumable(Saved, C, ?RS, spill(N), c);
 resumable(#saved_cont{} = Saved, _, ?RS, N, Out) ->
@@ -591,6 +598,7 @@ shape_after(_, _, Reached) -> Reached.
 
 %% a function that makes nothing itself leaves collecting to one that does
 returns(#func_template{is_derived_constructor = true}) -> derived;
+returns(#func_template{is_generator = true}) -> generator;
 returns(#func_template{bytecode = Ops}) ->
     case lists:any(fun makes/1, tuple_to_list(Ops)) of
         true -> collecting;
@@ -646,8 +654,8 @@ number(#func_template{functions = Functions} = Template, Id) ->
     {Numbered, Next} = number_children(Functions, Id + 1),
     {Template#func_template{id = Id, functions = Numbered}, Next}.
 
-takes_this(#func_template{is_generator = true}) -> special;
-takes_this(#func_template{is_async = true}) -> special;
+%% a generator function just returns what it makes, so a call of one is like any other
+takes_this(#func_template{is_generator = false, is_async = true}) -> special;
 takes_this(#func_template{is_class_constructor = true}) -> special;
 takes_this(#func_template{is_arrow = true}) -> as_given;
 takes_this(#func_template{is_strict = true}) -> as_given;
@@ -1208,9 +1216,35 @@ op(pop_try, Pc, S, X) ->
         [_ | Tries] = F#frame.try_stack,
         N(T, St, F#frame{try_stack = Tries}, L, A, ?NEAR, C, ?RS)
     end;
-op(yield, Pc, S, _) -> ?PUSHING(S, park(yield, St, ?ENV, Pc));
-op(await, Pc, S, _) -> ?PUSHING(S, park(await, St, ?ENV, Pc));
-op(initial_yield, Pc, S, _) -> ?PUSHING(S, park(yield, [undefined | St], ?ENV, Pc));
+op(yield, Pc, c, _) -> ?OP(yielded(T, St, ?ENV, Pc + 1));
+op(yield, Pc, e, X) -> fill(op(yield, Pc, c, X));
+op(await, Pc, S, _) -> ?PUSHING(S, park(St, ?ENV, Pc));
+%% §27.5.3.1, where a call of a generator function returns what it has made
+op(initial_yield, Pc, S, _) ->
+    Return = ?CALLS:return(collecting, Pc),
+    ?PUSHING(S, begin
+        [Fn] = St,
+        Waits = ?WAITS(parked_start, Pc + 1, flushed(F, L, ?RS), []),
+        case generator_proto(F, Fn, A) of
+            {?HANDLE_TAG, _} = Proto ->
+                Kind = {?GENERATOROBJ_TAG, {?BODYWAITS_TAG, Waits}},
+                ?PROPS:new_cell(undefined, [], ?ENV, Return,
+                                {?SOBJECT_TAG, Kind, {?SOME, Proto}, #{}, [], ?ELEMS_NONE, true});
+            New ->
+                {Generator, A1} = 'arc@rt@async':New(A, Fn, Waits),
+                ?GO(Return, Generator, [], A1)
+        end
+    end);
+op(yield_star, Pc, S, X) ->
+    N = ?ON(c),
+    Done = ?FN -> ?GO(N, T, tl(St)) end,
+    %% a value of the inner generator's goes straight out, and then this op goes on
+    Site = site(?OP(yielded(T, St, ?ENV, Pc)), Pc, X),
+    ?PUSHING(S, case St of
+                    [Sent, {?ITERATORRECORD_TAG, _, _} = Record | _] ->
+                        delegate(Sent, tl(St), ?ENV, Site, Done, Record);
+                    _ -> via_jumping(yield_star, St, ?ENV, Pc)
+                end);
 op({push_try, Catch, Kind}, Pc, S, X) ->
     N = ?ON(e),
     ?PUSHING(S, begin
@@ -1470,9 +1504,20 @@ taking(get_iterator, Pc, X) ->
 taking(iterator_close, Pc, X) ->
     N = ?ON(e),
     ?FN ->
-        case T =:= undefined orelse closes_quietly(A, T) of
-            true -> ?GO(N, T, St);
-            false -> via(iterator_close, [T | St], ?ENV, N, Pc, e)
+        case T of
+            {?ITERATORRECORD_TAG, {?HANDLE_TAG, Id}, _} ->
+                ?LOOK(Id),
+                case ended_early(Near1, ?CELLS(A)) of
+                    none -> via(iterator_close, [T | St], ?ENV, N, Pc, e);
+                    Cell ->
+                        Cells = arc_rt_arena_ffi:set(Id, Cell, ?CELLS(A)),
+                        N(T, St, F, L, A#agent{cells = Cells}, Id, Cell, PastId1, Past1, C, ?RS)
+                end;
+            _ ->
+                case T =:= undefined orelse closes_quietly(A, T) of
+                    true -> ?GO(N, T, St);
+                    false -> via(iterator_close, [T | St], ?ENV, N, Pc, e)
+                end
         end
     end;
 taking(for_in_next, Pc, X) ->
@@ -1485,36 +1530,37 @@ taking(for_in_next, Pc, X) ->
     end;
 taking(iterator_next, Pc, #cx{ops = Ops} = X) ->
     {More, Done} = after_next(Pc, X),
+    Site = site(More, Pc, X),
     case {element(Pc + 1, Ops), element(Pc + 2, Ops)} of
         {{jump_if_true, _}, {unpack_array, _, _}} when not is_map_key(Pc + 1, X#cx.pcs) ->
-            next_to_unpack(More, Done, Pc);
-        _ -> next(More, Done, Pc)
+            next_to_unpack(Site, Done);
+        _ -> next(Site, Done)
     end;
 taking(Op, Pc, X) -> general(Op, Pc, c, X).
 
-next(More, Done, Pc) ->
+next(Site, Done) ->
     ?FN ->
         case T of
             {?ARC_ITER, {?HANDLE_TAG, _}, _, _, ?VIEW_VALUES} ->
-                ?PROPS:next_value(T, St, ?ENV, More, Done, Pc);
-            _ -> iterator_next(T, St, ?ENV, More, Done, Pc)
+                ?PROPS:next_value(T, St, ?ENV, Site, Done);
+            _ -> iterator_next(T, St, ?ENV, Site, Done)
         end
     end.
 
 %% More starts with an unpack_array, which takes {iter_pair, key, value} for the
 %% array of the two
-next_to_unpack(More, Done, Pc) ->
+next_to_unpack(Site, Done) ->
     ?FN ->
         case T of
             {?ARC_ITER, {?HANDLE_TAG, _}, _, _, ?VIEW_VALUES} ->
-                ?PROPS:next_value(T, St, ?ENV, More, Done, Pc);
+                ?PROPS:next_value(T, St, ?ENV, Site, Done);
             {?ARC_ITER, _, _, _, ?VIEW_ENTRIES} ->
                 case arc_rt_lang_ffi:array_iter_next(A, T) of
-                    {iter_pair, Key, V, T1} -> ?GO(More, {iter_pair, Key, V}, [T1 | St]);
+                    {iter_pair, Key, V, T1} -> ?GO(?NEXT, {iter_pair, Key, V}, [T1 | St]);
                     {iter_step, true, V, T1} -> ?GO(Done, V, [T1 | St]);
-                    _ -> iterator_next(T, St, ?ENV, More, Done, Pc)
+                    _ -> iterator_next(T, St, ?ENV, Site, Done)
                 end;
-            _ -> iterator_next(T, St, ?ENV, More, Done, Pc)
+            _ -> iterator_next(T, St, ?ENV, Site, Done)
         end
     end.
 
@@ -1539,107 +1585,150 @@ after_next(Pc, #cx{ops = Ops, pcs = Pcs} = X) ->
             {?FN -> ?GO(N, false, [T | St]) end, ?FN -> ?GO(N, true, [T | St]) end}
     end.
 
-iterator_next(undefined, St, ?ENV, _, Done, _) -> ?GO(Done, undefined, [undefined | St]);
-iterator_next({?ARC_ITER, _, _, _, _} = Record, St, ?ENV, More, Done, Pc) ->
+iterator_next(undefined, St, ?ENV, _, Done) -> ?GO(Done, undefined, [undefined | St]);
+iterator_next({?ARC_ITER, _, _, _, _} = Record, St, ?ENV, Site, Done) ->
     case arc_rt_lang_ffi:array_iter_next(A, Record) of
-        {iter_step, false, V, Record1} -> ?GO(More, V, [Record1 | St]);
+        {iter_step, false, V, Record1} -> ?GO(?NEXT, V, [Record1 | St]);
         {iter_step, true, V, Record1} -> ?GO(Done, V, [Record1 | St]);
         {iter_pair, Key, V, Record1} ->
             {Pair, A1} = 'arc@rt@obj':new_array(A, [Key, V]),
-            ?GO(More, Pair, [Record1 | St], A1);
-        iter_miss -> via(iterator_next, [Record | St], ?ENV, on_done(More, Done), Pc, c)
+            ?GO(?NEXT, Pair, [Record1 | St], A1);
+        iter_miss ->
+            via(iterator_next, [Record | St], ?ENV, on_done(?NEXT, Done), ?PC1 - 1, c)
     end;
-iterator_next(Record, St, ?ENV, More, Done, Pc) ->
+iterator_next({?ITERATORRECORD_TAG, {?HANDLE_TAG, Id}, _} = Record, St, ?ENV, Site, Done) ->
+    ?LOOK(Id),
+    case waiting(Near1, F) of
+        #suspended_frame{} = Waits ->
+            step_of([Record | St], ?ENV1, Site, Done, Waits);
+        _ -> step_any(Record, St, ?ENV1, Site, Done)
+    end;
+iterator_next(Record, St, ?ENV, Site, Done) -> step_any(Record, St, ?ENV, Site, Done).
+
+%% for the generator Near, when the record's next method is the one all generators have
+step_of([{_, Generator, Next} = Record | Rest] = St, ?ENV, Site, Done, Waits) ->
+    case Next of
+        {?HANDLE_TAG, H} ->
+            case arena_get(H, ?CELLS(A)) of
+                {?SOBJECT_TAG, {?NATIVEFN_TAG, ?TOKEN_GENERATOR_NEXT, _, _, _}, _, _, _, _, _} ->
+                    Saved = ?SAVED({step_of, Generator, loop_value, Done}),
+                    run_body(Generator, Near, Waits, undefined, Saved, F#frame.began,
+                             F#frame.depth, A);
+                _ -> step_any(Record, Rest, ?ENV, Site, Done)
+            end;
+        _ -> step_any(Record, Rest, ?ENV, Site, Done)
+    end.
+
+step_any(Record, St, ?ENV, Site, Done) ->
     case arc_rt_lang_ffi:iter_step(A, Record) of
-        {advanced, false, V, A1} -> ?GO(More, V, [Record | St], A1);
+        {advanced, false, V, A1} -> ?GO(?NEXT, V, [Record | St], A1);
         {advanced, true, V, A1} -> ?GO(Done, V, [undefined | St], A1);
         {pair_advanced, Key, V, A1} ->
             {Pair, A2} = 'arc@rt@obj':new_array(A1, [Key, V]),
-            ?GO(More, Pair, [Record | St], A2);
-        {resume_generator, Generator} = Plan ->
-            case resume_generator(A, F, Pc, Generator, undefined, 0) of
-                {false, V, A1} ->
-                    ?GO(More, V, [Record | St],
-                        made_room([V, Record | St], F, L, A1, ?FAR, C, ?RS, Pc));
-                {true, V, A1} -> ?GO(Done, V, [undefined | St], A1);
-                {threw, Thrown, A1} -> threw(Thrown, [undefined | St], F, L, A1, ?FAR, C, ?RS, Pc);
-                miss -> next_by(Plan, Record, St, F, L, A, ?FAR, C, ?RS, More, Done, Pc);
-                Failed -> Failed
-            end;
-        Plan -> next_by(Plan, Record, St, F, L, A, ?FAR, C, ?RS, More, Done, Pc)
+            ?GO(?NEXT, Pair, [Record | St], A2);
+        Plan -> next_by(Plan, Record, St, ?ENV, Site, Done)
     end.
 
-next_by(Plan, Record, St, ?ENV, More, Done, Pc) ->
-    State = state(Pc, [Record | St], F, L, A),
+next_by(Plan, Record, St, ?ENV, Site, Done) ->
+    State = state(?PC1 - 1, [Record | St], F, L, A),
     case 'arc@interp@interpreter':iterator_next_general(State, Record, St, Plan) of
         {ok, #state{agent = A1, stack = [false, V | St1]}} ->
-            ?GO(More, V, St1, made_room([V | St1], F, L, A1, ?FAR, C, ?RS, Pc));
+            ?GO(?NEXT, V, St1, made_room([V | St1], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1));
         {ok, #state{agent = A1, stack = [true, V | St1]}} -> ?GO(Done, V, St1, A1);
-        Exit -> stepped(Exit, ?KEPT, none, Pc, c)
+        Exit -> stepped(Exit, ?KEPT, none, ?PC1 - 1, c)
     end.
 
-%% §27.5.3.3 for the op at Pc of frame F, as {Done, value, agent} or {threw,
-%% value, agent}, or the error the run ends with; misses unless the body can
-%% just go on from where it parked. Between is how many builtin calls deep the
-%% resumption would have been made from
-resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames, gc_at = Due} = A,
-                 F, Pc, {?HANDLE_TAG, H} = Generator, Sent, Between) ->
-    #frame{depth = Depth, realm = Realm} = F,
-    case arc_rt_arena_ffi:get(H, Cells) of
-        {s_generator, Status,
-         {resume_frame,
-          #suspended_frame{template = #func_template{code = ?CODE(_, _, _, C)} = Template,
-                           eval_env = ?NONE, parked = Parked, realm = Realm} = Body} = Resume}
-          when (Status =:= gen_suspended_yield orelse Status =:= gen_suspended_start),
-               (Parked =:= parked_op orelse Parked =:= parked_start),
-               Depth + Between < ?MAX_CALL_DEPTH ->
-            From = Depth + Between,
-            #suspended_frame{pc = At, locals = L, stack = St, try_stack = Tries,
-                             call_args = Args, unit_id = Unit} = Body,
-            A1 = A#agent{cells = arc_rt_arena_ffi:set(H, {s_generator, gen_executing, Resume},
-                                                      Cells),
-                         call_depth = From,
-                         frames = [{unlisted, F, Pc, Depth - Synced} | Frames]},
-            F1 = #frame{func = Template, unit_id = Unit, return_to = outermost,
-                        began = A#agent.next_id, depth = From + 1, try_stack = Tries,
-                        call_args = Args, eval_env = ?NONE, realm = Realm},
-            ?LOAD(Template#func_template.regs, L),
-            St1 = case Parked of
-                parked_op -> [Sent | St];
-                parked_start -> St
-            end,
-            try resume(At, St1, F1, L, A1, ?FAR, C, ?RS) of
-                {ok, {{suspended, yield, V},
-                      #state{agent = A2, pc = At1, stack = St2, locals = L1,
-                             frame = #frame{try_stack = Tries1, eval_env = ?NONE}}}} ->
-                    Body1 = Body#suspended_frame{pc = At1, locals = L1, stack = St2,
-                                                 try_stack = Tries1, parked = parked_op},
-                    Cell = {s_generator, gen_suspended_yield, {resume_frame, Body1}},
-                    {false, V, A2#agent{cells = arc_rt_arena_ffi:set(H, Cell, ?CELLS(A2)),
-                                        call_depth = Synced, frames = Frames, gc_at = Due}};
-                Outcome ->
-                    generator_stopped(A, F, Pc, Generator, Resume, {value, Outcome, A1})
-            catch
-                error:?JS_THROW(A2, Thrown) ->
-                    generator_stopped(A, F, Pc, Generator, Resume, {thrown, Thrown, A2})
+%% §14.4.14 step 7.a, where the iterator is a generator
+delegate(Sent, St, ?ENV, Site, Done, Record) ->
+    case arc_rt_lang_ffi:iter_step(A, Record) of
+        {resume_generator, {?HANDLE_TAG, H} = Generator} ->
+            Cell = arena_get(H, ?CELLS(A)),
+            case waiting(Cell, F) of
+                #suspended_frame{} = Waits ->
+                    Saved = ?SAVED({step_of, Generator, bare_value, Done}),
+                    run_body(Generator, Cell, Waits, Sent, Saved, F#frame.began, F#frame.depth, A);
+                _ -> via_jumping(yield_star, [Sent | St], ?ENV, ?PC1 - 1)
             end;
-        _ -> miss
+        _ -> via_jumping(yield_star, [Sent | St], ?ENV, ?PC1 - 1)
     end.
 
-generator_stopped(#agent{call_depth = Depth, frames = Frames} = A, F, Pc, Generator, Resume,
-                  Outcome) ->
-    State = #state{agent = A, pc = Pc, stack = [], locals = {}, frame = F},
-    case 'arc@interp@interpreter':generator_stopped(State, Generator, Resume, Depth, Frames,
-                                                    Outcome) of
-        {ok, {{Done, V}, #state{agent = A1}}} -> {Done, V, A1};
-        {error, {threw, Thrown, #state{agent = A1}}} -> {threw, Thrown, A1};
-        {error, {vm_failed, Error, _}} -> {error, Error}
+%% §10.1.14 for a call in F of the generator function Fn, or what does it in full
+generator_proto(#frame{func = #func_template{is_async = true}}, _, _) -> asyncgen_new;
+generator_proto(_, {_, H}, #agent{cells = Cells}) ->
+    case arena_get(H, Cells) of
+        {?SOBJECT_TAG, _, _, #{?KEY_ID(?PROTOTYPE_KEY) := {_, {?DATAPROPERTY_TAG, Value, _, _, _, _}}},
+         _, _, _}
+          when element(1, Value) =:= ?HANDLE_TAG ->
+            Value;
+        _ -> gen_new
     end.
+
+%% §27.5.3.3, for a generator with this cell: what its body waits with, when it can
+%% go on as a frame on top of F, body_ended, or none when that is for the general path
+waiting(Cell, #frame{depth = Depth, realm = Realm})
+  when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
+    case Cell of
+        {?SOBJECT_TAG, {?GENERATOROBJ_TAG, Body}, _, _, _, _, _} ->
+            case Body of
+                {?BODYWAITS_TAG,
+                 #suspended_frame{template = #func_template{code = ?CODE(_, _, _, _)},
+                                  realm = Realm} = Waits} ->
+                    Waits;
+                ?BODYENDED -> ?BODYENDED;
+                _ -> none
+            end;
+        _ -> none
+    end;
+waiting(_, _) -> none.
+
+%% runs Generator's body from there, on top of the frame that Saved keeps, which is at
+%% Depth of a run that Began. What it comes to goes to ?CALLS:end_step/9
+run_body({_, H}, Cell, Waits, Sent, Saved, Began, Depth, A) ->
+    #suspended_frame{template = Template, pc = Pc, locals = L, stack = St, try_stack = Tries,
+                     eval_env = EvalEnv, parked = Parked, call_args = Args, realm = Realm,
+                     unit_id = Unit} = Waits,
+    #func_template{code = ?CODE(_, _, _, C), regs = Regs} = Template,
+    Cell1 = ?WITH_BODY(Cell, ?BODYRUNS),
+    A1 = A#agent{cells = arc_rt_arena_ffi:set(H, Cell1, ?CELLS(A))},
+    F = #frame{func = Template, unit_id = Unit, return_to = Saved, began = Began, depth = Depth + 1,
+               try_stack = Tries, call_args = Args, eval_env = EvalEnv, realm = Realm},
+    ?LOAD(Regs, L),
+    St1 = case Parked of
+        parked_op -> [Sent | St];
+        parked_start -> St
+    end,
+    resume(Pc, St1, F, L, A1, H, Cell1, -1, undefined, C, ?RS).
+
+%% §27.5.3.7 the body in F yields V, to go on at Pc
+yielded(V, St, ?ENV, Pc) -> yielded(V, St, F, flushed(F, L, ?RS), A, ?NEAR, Pc).
+
+%% the same for a yield that the general path came to
+yielded(#state{agent = A, pc = Pc, stack = St, locals = L, frame = F}, V) ->
+    yielded(V, St, F, L, A, ?FAR, Pc).
+
+yielded(V, St, #frame{return_to = outermost} = F, L, A, ?NEAR, Pc) ->
+    {ok, {{suspended, yield, V}, #state{agent = A, pc = Pc, stack = St, locals = L, frame = F}}};
+yielded(V, St, F, L, A, ?NEAR, Pc) ->
+    Waits = ?WAITS(parked_op, Pc, L, St),
+    ?CALLS:end_step(V, false, {?BODYWAITS_TAG, Waits}, F, A, ?NEAR).
 
 on_done(More, Done) ->
     fun(false, [V | St], ?ENV) -> ?GO(More, V, St);
        (true, [V | St], ?ENV) -> ?GO(Done, V, St)
     end.
+
+%% §27.5.3.4 what the cell of a generator becomes when a loop over it stops, or none
+%% when something has to run for that
+ended_early({?SOBJECT_TAG, {?GENERATOROBJ_TAG, {?BODYWAITS_TAG, #suspended_frame{} = Waits}},
+             {?SOME, Proto}, Props, _, _, _} = Cell, Cells)
+  when Props =:= #{} ->
+    #suspended_frame{template = Template, pc = Pc, try_stack = Tries} = Waits,
+    case Tries =:= [] andalso element(Pc, Template#func_template.bytecode) =/= yield_star
+         andalso arc_rt_iteration_ffi:returns_as_made(Cells, Proto) of
+        true -> ?WITH_BODY(Cell, ?BODYENDED);
+        false -> none
+    end;
+ended_early(_, _) -> none.
 
 closes_quietly(A, {?ARC_ITER, _, _, _, _} = Record) ->
     Proto = arc_rt_lang_ffi:array_iter_proto(A, Record),
@@ -1668,12 +1757,12 @@ literal(Shape, Offs, Count, S, N) when ?IS_OP(N) ->
             end)
     end.
 
-park(Kind, St, ?ENV, Pc) ->
+park(St, ?ENV, Pc) ->
     {V, St1} = case St of
         [Top | Rest] -> {Top, Rest};
         [] -> {undefined, []}
     end,
-    {ok, {{suspended, Kind, V},
+    {ok, {{suspended, await, V},
           #state{agent = A, pc = Pc + 1, stack = St1, locals = flushed(F, L, ?RS), frame = F}}}.
 
 %% the agent after an op that may have run any code, and a collection if one is due.

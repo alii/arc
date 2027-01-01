@@ -4,11 +4,11 @@ import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
-  type ShapeDesc, type UnitOrigin, type UnitText, Agent, BytecodeFn, CompiledFn,
-  Handle, HostJob, NativeFn, NotCompiled, ReactionJob, RegExpConstructor,
-  RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled, ResumeFrame,
-  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather, SGenerator,
-  SObject, SShapedObject, Store,
+  type ShapeDesc, type UnitOrigin, type UnitText, Agent, BodyWaits, BytecodeFn,
+  CompiledFn, GeneratorObj, Handle, HostJob, NativeFn, NotCompiled, ReactionJob,
+  RegExpConstructor, RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled,
+  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather, SObject,
+  SShapedObject, Store,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -17,7 +17,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 31
+pub const abi_version = 32
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -248,12 +248,11 @@ fn check_cells(cells: List(#(Int, Cell))) -> Result(Nil, SnapshotError) {
 fn holds_compiled_code(cell: Cell) -> Bool {
   case cell {
     SObject(kind: CompiledFn(..), ..) -> True
-    SGenerator(resume: ResumeCompiled(..), ..)
+    SObject(kind: GeneratorObj(body: BodyWaits(ResumeCompiled(..))), ..)
     | SAsyncGen(resume: ResumeCompiled(..), ..)
     | SAsyncContext(resume: ResumeCompiled(..), ..) -> True
-    SGenerator(resume: ResumeFrame(..), ..)
-    | SAsyncGen(resume: ResumeFrame(..), ..)
-    | SAsyncContext(resume: ResumeFrame(..), ..) -> False
+    SAsyncGen(resume: types.SuspendedFrame(..), ..)
+    | SAsyncContext(resume: types.SuspendedFrame(..), ..) -> False
     SObject(..)
     | SBox(..)
     | SShapedObject(..)
@@ -293,8 +292,8 @@ fn drop_threaded_code(cell: Cell) -> Cell {
         ..cell,
         kind: BytecodeFn(..kind, template: bytecode.unthreaded(template)),
       )
-    SGenerator(resume:, ..) ->
-      SGenerator(..cell, resume: unthreaded_resume(resume))
+    SObject(kind: GeneratorObj(body:), ..) ->
+      SObject(..cell, kind: GeneratorObj(unthreaded_body(body)))
     SAsyncGen(resume:, ..) ->
       SAsyncGen(..cell, resume: unthreaded_resume(resume))
     SAsyncContext(resume:, ..) ->
@@ -303,15 +302,17 @@ fn drop_threaded_code(cell: Cell) -> Cell {
   }
 }
 
+fn unthreaded_body(body: types.GeneratorBody) -> types.GeneratorBody {
+  case body {
+    BodyWaits(resume:) -> BodyWaits(resume: unthreaded_resume(resume))
+    types.BodyRuns | types.BodyEnded -> body
+  }
+}
+
 fn unthreaded_resume(resume: types.Resume) -> types.Resume {
   case resume {
-    ResumeFrame(frame:) ->
-      ResumeFrame(
-        bytecode.SuspendedFrame(
-          ..frame,
-          template: bytecode.unthreaded(frame.template),
-        ),
-      )
+    types.SuspendedFrame(template:, ..) ->
+      types.SuspendedFrame(..resume, template: bytecode.unthreaded(template))
     ResumeCompiled(..) -> resume
   }
 }

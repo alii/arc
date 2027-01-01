@@ -43,34 +43,31 @@ import arc/interp/call
 import arc/interp/eval
 import arc/interp/frames
 import arc/interp/guard.{
-  Thrown, Value, guarded2, guarded3, guarded4, guarded5, guarded7, guarded_unit3,
-  guarded_unit4, guarded_unit5, guarded_unit6,
+  guarded2, guarded3, guarded4, guarded5, guarded7, guarded_unit3, guarded_unit4,
+  guarded_unit5, guarded_unit6,
 }
 import arc/interp/kernel
 import arc/interp/lazy
-import arc/interp/park
 import arc/interp/state.{
-  type Outcome, type State, type StepExit, type VmError, AsyncDelegateResume,
-  Completed, DelegateYield, Frame, InternalError, Returned, StackUnderflow,
-  State, Suspended, SuspensionLeak, Threw, VmFailed, Yielded,
+  type Outcome, type State, type StepExit, type VmError, AnyValue,
+  AsyncDelegateResume, Completed, DelegateYield, Frame, InternalError, Returned,
+  StackUnderflow, State, Suspended, SuspensionLeak, Threw, VmFailed, Yielded,
 }
 import arc/interp/thread
 import arc/interp/using
 import arc/module/dynamic_import
-import arc/rt/arena
 import arc/rt/async as rt_async
 import arc/rt/builtins/error as b_error
 import arc/rt/builtins/global_fns
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/regexp as b_regexp
-import arc/rt/bytecode.{type SuspendedFrame, ParkedOp, ParkedStart, TryFrame}
+import arc/rt/bytecode.{TryFrame}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/class as rt_class
 import arc/rt/elements
 import arc/rt/env as rt_env
 import arc/rt/inspect as rt_inspect
 import arc/rt/lang as rt_lang
-import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/ops as rt_ops
 import arc/rt/prop_map
@@ -184,7 +181,12 @@ pub fn closable_record(
 // called by name from threaded code, for a step that did not go on
 pub fn after_exit(exit: StepExit) -> Result(#(Outcome, State), VmError) {
   case exit {
-    Returned(value, post) -> Ok(#(Completed(NormalCompletion(value)), post))
+    Returned(value, post) ->
+      case return_to_handler(post, value) {
+        Ok(handling) -> execute(handling)
+        Error(Returned(value, post)) -> thread.returned(post, value)
+        Error(exit) -> after_exit(exit)
+      }
     VmFailed(err, _) -> Error(err)
     Yielded(kind, yielded_value, post) -> {
       // must spread from post: the step may have run user code
@@ -201,21 +203,66 @@ pub fn after_exit(exit: StepExit) -> Result(#(Outcome, State), VmError) {
             [] -> []
           })
       }
-      Ok(#(Suspended(state.Yield, yielded_value), parked))
+      thread.yielded(parked, yielded_value)
     }
     Threw(thrown, post) ->
       case unwind_to_catch(post, thrown) {
-        Some(caught) -> execute(caught)
-        None -> Ok(#(Completed(ThrowCompletion(thrown)), post))
+        Ok(caught) -> execute(caught)
+        Error(outermost) -> Ok(#(Completed(ThrowCompletion(thrown)), outermost))
       }
   }
 }
 
-// walks up caller frames when this frame has no handler
-pub fn unwind_to_catch(state: State, thrown: JsVal) -> Option(State) {
+// §27.5.3.4 what a return from outside goes on with: the finally around where the
+// body waits, which comes back here with the value when it is done, or once the
+// iterators of the loops around it are closed, the return itself
+pub fn return_to_handler(
+  state: State,
+  value: JsVal,
+) -> Result(State, StepExit) {
+  case state.frame.try_stack {
+    [] -> Error(Returned(value, state))
+    [TryFrame(kind:, stack_depth:, ..), ..rest] -> {
+      let below = State(..state, frame: Frame(..state.frame, try_stack: rest))
+      let stack = state.truncate_stack(state.stack, stack_depth)
+      case kind, stack {
+        opcode.Finally(fin_label:), _ ->
+          Ok(
+            State(
+              ..below,
+              stack: [mk_int(bytecode.return_retpc), value, ..stack],
+              pc: fin_label,
+            ),
+          )
+        opcode.IterCloseGuard, [iterator, ..stack] -> {
+          use #(iterator, below) <- result.try(closable_record(
+            State(..below, stack:),
+            iterator,
+          ))
+          use below <- result.try(case iterator == mk_undefined() {
+            True -> Ok(below)
+            False ->
+              guard.guarded_unit(below, rt_lang.iter_close(
+                _,
+                iterator,
+                abrupt: False,
+              ))
+          })
+          return_to_handler(below, value)
+        }
+        opcode.IterCloseGuard, [] -> return_to_handler(below, value)
+        opcode.CatchOnly, _ -> return_to_handler(below, value)
+      }
+    }
+  }
+}
+
+// walks up caller frames when this frame has no handler. The error is the outermost
+// frame, when that has none either
+pub fn unwind_to_catch(state: State, thrown: JsVal) -> Result(State, State) {
   case state.frame.try_stack {
     [TryFrame(catch_target:, stack_depth:, kind: _), ..rest_try] ->
-      Some(
+      Ok(
         State(
           ..state,
           stack: [thrown, ..state.truncate_stack(state.stack, stack_depth)],
@@ -223,7 +270,7 @@ pub fn unwind_to_catch(state: State, thrown: JsVal) -> Option(State) {
           pc: catch_target,
         ),
       )
-    [] -> option.then(call.unwind_frame(state), unwind_to_catch(_, thrown))
+    [] -> result.try(call.unwind_frame(state), unwind_to_catch(_, thrown))
   }
 }
 
@@ -2765,203 +2812,21 @@ fn next_by_plan(
   plan: kernel.IterPlan,
 ) -> Result(#(#(Bool, JsVal), State), StepExit) {
   case plan {
-    kernel.ResumeGenerator(gen_h) -> gen_step(state, gen_h, mk_undefined())
+    kernel.ResumeGenerator(generator) -> {
+      use #(#(done, value), state) <- result.map(guarded3(
+        state,
+        rt_async.gen_step,
+        generator,
+        mk_undefined(),
+      ))
+      case done {
+        // what it returned is for yield* and whoever calls next
+        True -> #(#(True, mk_undefined()), state)
+        False -> #(#(False, value), state)
+      }
+    }
     kernel.Advanced(..) | kernel.PairAdvanced(..) | kernel.IterMiss ->
       guarded2(state, rt_lang.iter_next, rec)
-  }
-}
-
-// §27.5.3.3; same-realm parked body resumes on this stack
-fn gen_step(
-  state: State,
-  gen_h: Handle,
-  sent: JsVal,
-) -> Result(#(#(Bool, JsVal), State), StepExit) {
-  let agent = state.agent
-  case rt_store.cell_get(agent, gen_h) {
-    types.SGenerator(
-      state: types.GenSuspendedYield,
-      resume: types.ResumeFrame(frame:) as resume,
-    )
-      | types.SGenerator(
-        state: types.GenSuspendedStart,
-        resume: types.ResumeFrame(frame:) as resume,
-      )
-      if frame.realm == agent.realm.id
-      && agent.call_depth < limits.max_call_depth
-    ->
-      case frame.parked {
-        ParkedOp ->
-          resume_inline(state, gen_h, resume, frame, [sent, ..frame.stack])
-        ParkedStart -> resume_inline(state, gen_h, resume, frame, frame.stack)
-        _ -> guarded3(state, rt_async.gen_step, gen_h, sent)
-      }
-    _ -> guarded3(state, rt_async.gen_step, gen_h, sent)
-  }
-}
-
-fn resume_inline(
-  state: State,
-  gen_h: Handle,
-  resume: types.Resume,
-  frame: SuspendedFrame,
-  stack: List(JsVal),
-) -> Result(#(#(Bool, JsVal), State), StepExit) {
-  let agent = state.agent
-  let depth = agent.call_depth
-  let frames = agent.frames
-  let running =
-    Agent(
-      ..agent,
-      cells: arena.set(
-        gen_h.id,
-        types.SGenerator(state: types.GenExecuting, resume:),
-        agent.cells,
-      ),
-      call_depth: depth + 1,
-      frames: [
-        frames.frame_info_at(
-          frame.template,
-          frame.unit_id,
-          bytecode.line_at(frame.template, frame.pc),
-        ),
-        ..frames
-      ],
-    )
-  let body = park.unpark_with(running, frame, stack)
-  generator_stopped(
-    state,
-    gen_h,
-    resume,
-    depth,
-    frames,
-    guard.guard1(run_resumed, body),
-  )
-}
-
-// what a run of a generator's body came to, back in the state that resumed it;
-// also called by name from threaded code
-pub fn generator_stopped(
-  state: State,
-  gen_h: Handle,
-  resume: types.Resume,
-  depth: Int,
-  frames: List(types.FrameInfo),
-  outcome: guard.Guarded(Result(#(Outcome, State), VmError)),
-) -> Result(#(#(Bool, JsVal), State), StepExit) {
-  let completed = types.SGenerator(state: types.GenCompleted, resume:)
-  let gc_at = state.agent.gc_at
-  case outcome {
-    Value(value: Ok(#(Suspended(state.Yield, v), post)), ..) -> {
-      let parked = types.ResumeFrame(park.park(post, ParkedOp))
-      let gen = types.SGenerator(state: types.GenSuspendedYield, resume: parked)
-      Ok(#(
-        #(False, v),
-        State(
-          ..state,
-          agent: settle_generator(post.agent, gen_h, depth, frames, gc_at, gen),
-        ),
-      ))
-    }
-    Value(value: Ok(#(Completed(NormalCompletion(v)), post)), ..) ->
-      Ok(#(
-        #(True, v),
-        State(
-          ..state,
-          agent: settle_generator(
-            post.agent,
-            gen_h,
-            depth,
-            frames,
-            gc_at,
-            completed,
-          ),
-        ),
-      ))
-    Value(value: Ok(#(Completed(ThrowCompletion(e)), post)), ..) ->
-      Error(Threw(
-        e,
-        State(
-          ..state,
-          agent: settle_generator(
-            post.agent,
-            gen_h,
-            depth,
-            frames,
-            gc_at,
-            completed,
-          ),
-        ),
-      ))
-    Value(value: Ok(#(Suspended(state.Await, _), post)), ..) ->
-      Error(VmFailed(
-        SuspensionLeak(site: "gen_step", kind: state.Await),
-        State(
-          ..state,
-          agent: settle_generator(
-            post.agent,
-            gen_h,
-            depth,
-            frames,
-            gc_at,
-            completed,
-          ),
-        ),
-      ))
-    Value(value: Error(err), agent:) -> {
-      let #(e, state) =
-        state.new_error(
-          State(..state, agent:),
-          TypeError,
-          "internal error: " <> state.vm_error_message(err),
-        )
-      Error(Threw(
-        e,
-        State(
-          ..state,
-          agent: settle_generator(
-            state.agent,
-            gen_h,
-            depth,
-            frames,
-            gc_at,
-            completed,
-          ),
-        ),
-      ))
-    }
-    Thrown(agent:, thrown:) ->
-      Error(Threw(
-        thrown,
-        State(
-          ..state,
-          agent: settle_generator(agent, gen_h, depth, frames, gc_at, completed),
-        ),
-      ))
-  }
-}
-
-fn settle_generator(
-  agent: Agent,
-  gen_h: Handle,
-  depth: Int,
-  frames: List(types.FrameInfo),
-  gc_at: Int,
-  cell: types.Cell,
-) -> Agent {
-  Agent(
-    ..agent,
-    cells: arena.set(gen_h.id, cell, agent.cells),
-    call_depth: depth,
-    frames:,
-    gc_at:,
-  )
-}
-
-fn run_resumed(body: State) -> #(Result(#(Outcome, State), VmError), Agent) {
-  case execute(body) {
-    Ok(#(_, post)) as res -> #(res, post.agent)
-    Error(err) -> #(Error(err), body.agent)
   }
 }
 
@@ -2972,7 +2837,7 @@ fn delegate_step(
   arg: JsVal,
 ) -> Result(#(#(Bool, JsVal), State), StepExit) {
   case native_generator(state.agent, iterator, next_fn) {
-    Some(gen_h) -> gen_step(state, gen_h, arg)
+    Some(generator) -> guarded3(state, rt_async.gen_step, generator, arg)
     None -> {
       use #(res, state) <- result.try(
         guarded4(state, rt_call.call, next_fn, iterator, [arg]),
@@ -2994,8 +2859,8 @@ fn native_generator(
       kind: types.NativeFn(token: types.GeneratorN(types.GeneratorNext), ..),
       ..,
     ),
-      SObject(kind: types.GeneratorObj(data: gen_h), ..)
-    -> Some(gen_h)
+      SObject(kind: types.GeneratorObj(..), ..)
+    -> Some(iter_h)
     _, _ -> None
   }
 }
@@ -3240,7 +3105,7 @@ fn call_as_frame(
         args,
         rest,
         this,
-        None,
+        AnyValue,
         mk_undefined(),
         then,
       )

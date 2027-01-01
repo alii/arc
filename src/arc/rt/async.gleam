@@ -1,6 +1,7 @@
 import arc/bytecode/error_kind.{RangeError, TypeError}
 import arc/bytecode/names
 import arc/rt/builtins/common
+import arc/rt/bytecode.{ParkedStart}
 import arc/rt/call.{
   type Completion, type Frame, NormalCompletion, ThrowCompletion, try_call,
 } as rt_call
@@ -15,21 +16,20 @@ import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type AsyncGenRequest, type AsyncGenResumeKind, type AsyncGenState,
-  type AsyncWaiter, type Cell, type GatherKind, type GeneratorCompletion,
-  type Handle, type Job, type JsVal, type Locals, type NativeToken,
-  type PromiseReaction, type PromiseState, type ReactionHandler, type Resume,
-  type SabOwner, type StateMachine, type Step, type WaiterRef, AdoptJob, Agent,
-  AsyncGenAwaitingReturn, AsyncGenCompleted, AsyncGenExecuting, AsyncGenRequest,
-  AsyncGenResume, AsyncGenSuspendedStart, AsyncGenSuspendedYield,
-  AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind, CleanupJob, DataProperty,
-  GatherErrors, GatherOutcomes, GatherReason, GatherValue, GatherValues,
-  GenCompleted, GenExecuting, GenNext, GenReturn, GenSuspendedStart,
-  GenSuspendedYield, GenThrow, GeneratorObj, Handle, Handler, HostJob,
-  IdentityPassThrough, KHandle, PromiseFulfilled, PromiseObj, PromisePending,
-  PromiseReaction, PromiseRejectFn, PromiseRejected, PromiseResolveFn,
-  ReactionJob, Rejection, ResolveThenableJob, ResumeCompiled, ResumeFrame,
-  ReturnUnwindKind, SAsyncContext, SAsyncGen, SGenerator, SObject, StepAwait,
-  StepReturn, StepThrow, StepYield, Store, StoreMeta, StringKey,
+  type AsyncWaiter, type Cell, type GatherKind, type GeneratorBody,
+  type GeneratorCompletion, type Handle, type Job, type JsVal, type Locals,
+  type NativeToken, type PromiseReaction, type PromiseState,
+  type ReactionHandler, type Resume, type SabOwner, type StateMachine, type Step,
+  type WaiterRef, AdoptJob, Agent, AsyncGenAwaitingReturn, AsyncGenCompleted,
+  AsyncGenExecuting, AsyncGenRequest, AsyncGenResume, AsyncGenSuspendedStart,
+  AsyncGenSuspendedYield, AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind,
+  BodyEnded, BodyRuns, BodyWaits, CleanupJob, DataProperty, GatherErrors,
+  GatherOutcomes, GatherReason, GatherValue, GatherValues, GenNext, GenReturn,
+  GenThrow, GeneratorObj, Handle, Handler, HostJob, IdentityPassThrough, KHandle,
+  PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejectFn,
+  PromiseRejected, PromiseResolveFn, ReactionJob, Rejection, ResolveThenableJob,
+  ResumeCompiled, ReturnUnwindKind, SAsyncContext, SAsyncGen, SObject, StepAwait,
+  StepReturn, StepThrow, StepYield, Store, StoreMeta, StringKey, SuspendedFrame,
   ThrowerPassThrough, classify, job_queue_new, job_queue_pop, job_queue_push,
   job_queue_to_list, mk_bool, mk_object, mk_string, mk_undefined,
 }
@@ -66,7 +66,7 @@ fn apply_resume(
   case resume {
     ResumeCompiled(machine:, resume_point:, locals:) ->
       apply_state_machine(st, machine, resume_point, sent, locals)
-    ResumeFrame(frame:) -> st.store.ops.resume_frame(st, frame, sent)
+    SuspendedFrame(..) -> st.store.ops.resume_frame(st, resume, sent)
   }
 }
 
@@ -590,40 +590,46 @@ fn alloc_shell(
 }
 
 // §27.5.3.2 generatorvalidate
-pub fn generator_data(st: Agent, this: JsVal) -> Handle {
-  let data = case classify(this) {
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: GeneratorObj(data:), ..) -> Some(data)
-        _ -> None
-      }
-    _ -> None
+pub fn validate_generator(st: Agent, this: JsVal) -> Handle {
+  let generator = {
+    use h <- option.then(rt_val.handle_of(this))
+    case rt_store.cell_get(st, h) {
+      SObject(kind: GeneratorObj(..), ..) -> Some(h)
+      _ -> None
+    }
   }
-  case data {
-    Some(data) -> data
-    None ->
-      rt_val.throw_type_error(
-        st,
-        "Generator.prototype method called on incompatible receiver",
-      )
-  }
+  use <- option.lazy_unwrap(generator)
+  rt_val.throw_type_error(
+    st,
+    "Generator.prototype method called on incompatible receiver",
+  )
 }
 
-fn read_generator(st: Agent, gen_h: Handle) -> Cell {
-  case rt_store.cell_get(st, gen_h) {
-    SGenerator(..) as gen -> gen
-    _ -> panic as "rt_async: Handle is not an SGenerator cell (engine invariant)"
-  }
+fn generator_body(st: Agent, gen_h: Handle) -> GeneratorBody {
+  let assert SObject(kind: GeneratorObj(body:), ..) =
+    rt_store.cell_get(st, gen_h)
+    as "rt_async: no generator at this handle (engine invariant)"
+  body
 }
 
-fn set_gen_state(
-  st: Agent,
-  gen_h: Handle,
-  gen: Cell,
-  new_state: types.GeneratorState,
-) -> Agent {
-  let assert SGenerator(resume:, ..) = gen
-  rt_store.cell_set(st, gen_h, SGenerator(state: new_state, resume:))
+fn set_generator_body(st: Agent, gen_h: Handle, body: GeneratorBody) -> Agent {
+  use cell <- rt_store.cell_update(st, gen_h)
+  let assert SObject(..) = cell
+    as "rt_async: no generator at this handle (engine invariant)"
+  SObject(..cell, kind: GeneratorObj(body:))
+}
+
+// its body returned or threw
+pub fn end_generator(st: Agent, gen_h: Handle) -> Agent {
+  set_generator_body(st, gen_h, BodyEnded)
+}
+
+// its body has yet to run, past the parameters
+fn is_at_start(resume: Resume) -> Bool {
+  case resume {
+    ResumeCompiled(resume_point:, ..) -> resume_point == 0
+    SuspendedFrame(parked:, ..) -> parked == ParkedStart
+  }
 }
 
 // §27.5.1.2 generatorstart
@@ -641,11 +647,10 @@ pub fn gen_start(
   )
 }
 
+// also called by name from threaded code
 pub fn gen_new(st: Agent, callee: JsVal, resume: Resume) -> #(Handle, Agent) {
-  let #(data, st) =
-    rt_store.cell_new(st, SGenerator(state: GenSuspendedStart, resume:))
   let proto = generator_prototype(st, callee, fn(r) { r.generator.prototype })
-  alloc_shell(st, GeneratorObj(data:), Some(proto))
+  alloc_shell(st, GeneratorObj(BodyWaits(resume:)), Some(proto))
 }
 
 // §10.1.14 getprototypefromconstructor
@@ -679,78 +684,68 @@ pub fn gen_step(
   gen_h: Handle,
   sent: JsVal,
 ) -> #(#(Bool, JsVal), Agent) {
-  let gen = read_generator(st, gen_h)
-  let assert SGenerator(state:, resume:) = gen
-  case state {
-    GenCompleted -> #(#(True, mk_undefined()), st)
-    GenExecuting -> rt_val.throw_type_error(st, "Generator is already running")
-    GenSuspendedStart | GenSuspendedYield ->
-      gen_resume(st, gen_h, gen, resume, #(sent_next, sent))
+  case generator_body(st, gen_h) {
+    BodyEnded -> #(#(True, mk_undefined()), st)
+    BodyRuns -> rt_val.throw_type_error(st, "Generator is already running")
+    BodyWaits(resume:) -> gen_resume(st, gen_h, resume, #(sent_next, sent))
   }
 }
 
 // §27.5.3.4 generatorresumeabrupt, return
 pub fn gen_return(st: Agent, gen_h: Handle, v: JsVal) -> #(Handle, Agent) {
-  let gen = read_generator(st, gen_h)
-  let assert SGenerator(state:, resume:) = gen
-  case state {
-    GenExecuting -> rt_val.throw_type_error(st, "Generator is already running")
-    GenCompleted | GenSuspendedStart -> {
-      let st = set_gen_state(st, gen_h, gen, GenCompleted)
-      alloc_iter_result(st, v, done: True)
-    }
-    GenSuspendedYield -> {
-      let #(#(done, v), st) =
-        gen_resume(st, gen_h, gen, resume, #(sent_return, v))
+  use st, resume <- gen_abrupt(st, gen_h)
+  let #(#(done, v), st) = case resume {
+    None -> #(#(True, v), st)
+    Some(resume) -> gen_resume(st, gen_h, resume, #(sent_return, v))
+  }
+  alloc_iter_result(st, v, done)
+}
+
+// §27.5.3.4 generatorresumeabrupt, throw
+pub fn gen_throw(st: Agent, gen_h: Handle, e: JsVal) -> #(Handle, Agent) {
+  use st, resume <- gen_abrupt(st, gen_h)
+  case resume {
+    None -> rt_store.throw(st, e)
+    Some(resume) -> {
+      let #(#(done, v), st) = gen_resume(st, gen_h, resume, #(sent_throw, e))
       alloc_iter_result(st, v, done)
     }
   }
 }
 
-// §27.5.3.4 generatorresumeabrupt, throw
-pub fn gen_throw(st: Agent, gen_h: Handle, e: JsVal) -> #(Handle, Agent) {
-  let gen = read_generator(st, gen_h)
-  let assert SGenerator(state:, resume:) = gen
-  case state {
-    GenExecuting -> rt_val.throw_type_error(st, "Generator is already running")
-    GenCompleted | GenSuspendedStart -> {
-      let st = set_gen_state(st, gen_h, gen, GenCompleted)
-      rt_store.throw(st, e)
-    }
-    GenSuspendedYield -> {
-      let #(#(done, v), st) =
-        gen_resume(st, gen_h, gen, resume, #(sent_throw, e))
-      alloc_iter_result(st, v, done)
-    }
+// §27.5.3.4 steps 1-3. A body that hasn't begun never will
+fn gen_abrupt(
+  st: Agent,
+  gen_h: Handle,
+  then: fn(Agent, Option(Resume)) -> #(Handle, Agent),
+) -> #(Handle, Agent) {
+  case generator_body(st, gen_h) {
+    BodyRuns -> rt_val.throw_type_error(st, "Generator is already running")
+    BodyEnded -> then(st, None)
+    BodyWaits(resume:) ->
+      case is_at_start(resume) {
+        True -> then(end_generator(st, gen_h), None)
+        False -> then(st, Some(resume))
+      }
   }
 }
 
 fn gen_resume(
   st: Agent,
   gen_h: Handle,
-  gen: Cell,
   resume: Resume,
   sent: #(Int, JsVal),
 ) -> #(#(Bool, JsVal), Agent) {
-  let st = set_gen_state(st, gen_h, gen, GenExecuting)
-  let st = rt_store.enter_call(st)
+  let st = set_generator_body(st, gen_h, BodyRuns) |> rt_store.enter_call
   let #(step, st) = apply_resume(st, resume, sent)
   let st = rt_store.leave_call(st)
   case step {
-    StepReturn(v) -> #(#(True, v), set_gen_state(st, gen_h, gen, GenCompleted))
-    StepThrow(e) -> {
-      let st = set_gen_state(st, gen_h, gen, GenCompleted)
-      rt_store.throw(st, e)
-    }
-    StepYield(value:, resume:) -> {
-      let st =
-        rt_store.cell_set(
-          st,
-          gen_h,
-          SGenerator(state: GenSuspendedYield, resume:),
-        )
-      #(#(False, value), st)
-    }
+    StepReturn(v) -> #(#(True, v), end_generator(st, gen_h))
+    StepThrow(e) -> end_generator(st, gen_h) |> rt_store.throw(e)
+    StepYield(value:, resume:) -> #(
+      #(False, value),
+      set_generator_body(st, gen_h, BodyWaits(resume:)),
+    )
     StepAwait(..) ->
       panic as "rt_async: sync generator body produced an await step"
   }

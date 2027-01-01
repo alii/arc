@@ -8,7 +8,7 @@
 %%   {that number, the realm's id, what is known of each way to iterate}
 %% where each is none or {prototype of what is iterated, what it had there, next}
 -module(arc_rt_iteration_ffi).
--export([start/2, start_view/3, of_array/2, learn/2, values/2, entries/2, engine_method/4]).
+-export([start/2, returns_as_made/2, start_view/3, of_array/2, learn/2, values/2, entries/2, engine_method/4]).
 
 -include("arc_rt_layout.hrl").
 
@@ -26,8 +26,10 @@
 -define(SET_VALUES, 13).
 -define(SET_ENTRIES, 14).
 -define(SET_KEYS, 15).
+-define(GENERATOR, 16).
 -define(NOTHING_KNOWN(Times, RealmId),
-        {Times, RealmId, none, none, none, none, none, none, none, none, none, none, none, none, none}).
+        {Times, RealmId, none, none, none, none, none, none, none, none, none, none, none, none, none,
+         none}).
 %% a program that keeps writing there is better off proving it each time
 -define(MAX_TIMES, 20).
 
@@ -35,11 +37,12 @@
 %% it took proving, which learn/2 saves the next time
 start(St, {?HANDLE_TAG, Id} = V) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
-        {?SOBJECT_TAG, {Tag, _}, Proto, _, [], _, _} ->
+        {?SOBJECT_TAG, {Tag, _}, Proto, Props, [], _, _} ->
             case Tag of
                 ?ARRAYOBJ_TAG -> record(by_itself(St, ?ARRAY, Proto), V, ?VIEW_VALUES);
                 ?MAPOBJ_TAG -> record(by_itself(St, ?MAP, Proto), V, ?VIEW_ENTRIES);
                 ?SETOBJ_TAG -> record(by_itself(St, ?SET, Proto), V, ?VIEW_VALUES);
+                ?GENERATOROBJ_TAG -> start_generator(St, V, Proto, Props);
                 _ -> miss
             end;
         _ -> miss
@@ -49,6 +52,35 @@ start(St, S) when ?IS_STR(S) ->
     Proto = {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)},
     record(by_itself(St, ?STRING, Proto), S, ?VIEW_VALUES);
 start(_, _) -> miss.
+
+%% a generator is its own iterator, and stopping early calls its return method
+start_generator(St, V, {?SOME, {?HANDLE_TAG, P}}, Props)
+  when not is_map_key(?KEY_ID(?NEXT_KEY), Props) ->
+    case arc_rt_arena_ffi:get(P, element(?AGENT_CELLS, St)) of
+        {?SSHAPEDOBJECT_TAG, _, Above, _, Offs} when not is_map_key(?KEY_ID(?NEXT_KEY), Offs) ->
+            case by_itself(St, ?GENERATOR, Above) of
+                miss -> miss;
+                {lesson, _, {_, _, Next}} = Lesson ->
+                    {learned, {?ITERATORRECORD_TAG, V, Next}, Lesson};
+                Next -> {?ITERATORRECORD_TAG, V, Next}
+            end;
+        _ -> miss
+    end;
+start_generator(_, _, _, _) -> miss.
+
+%% whether what stops a generator with the prototype Proto early is the return method
+%% that they all have
+returns_as_made(Cells, {?HANDLE_TAG, Proto}) ->
+    case arc_rt_arena_ffi:get(Proto, Cells) of
+        {?SSHAPEDOBJECT_TAG, _, {?SOME, {?HANDLE_TAG, P}}, _, Offs}
+          when not is_map_key(?KEY_ID(?RETURN_KEY), Offs) ->
+            case arc_rt_arena_ffi:get(P, Cells) of
+                {?SOBJECT_TAG, _, _, #{?KEY_ID(?RETURN_KEY) := {_, Return}}, _, _, _} ->
+                    token_of(Cells, value(Return)) =:= ?TOKEN_GENERATOR_RETURN;
+                _ -> false
+            end;
+        _ -> false
+    end.
 
 %% the same for V.keys(), V.values() or V.entries(), when neither the call nor
 %% GetIterator on its result can be observed
@@ -302,6 +334,18 @@ symbol_iterator(Syms) ->
         false -> none
     end.
 
+prove(Cells, Realm, ?GENERATOR, P) ->
+    case element(?BUILTINPAIR_PROTOTYPE, element(?REALM_GENERATOR, Realm)) of
+        {?HANDLE_TAG, P} ->
+            {?SOBJECT_TAG, _, Above, _, Syms, _, _} = Cell = arc_rt_arena_ffi:get(P, Cells),
+            Next = there(?GENERATOR, Cell),
+            case token_of(Cells, Next) =:= ?TOKEN_GENERATOR_NEXT
+                 andalso iterates_itself(Cells, Realm, Above, Syms) of
+                true -> {lesson, ?GENERATOR, {P, Next, Next}};
+                false -> miss
+            end;
+        _ -> miss
+    end;
 prove(Cells, Realm, Way, P) ->
     {Class, IterProto, MethodToken, NextToken} = made_as(Way),
     case element(?BUILTINPAIR_PROTOTYPE, element(Class, Realm)) of
@@ -353,6 +397,8 @@ lacks_return(Cells, {?SOME, {?HANDLE_TAG, Id}}) ->
 
 method(Way) when Way =:= ?ARRAY_KEYS; Way =:= ?MAP_KEYS; Way =:= ?SET_KEYS -> ?KEYS_KEY;
 method(Way) when Way =:= ?ARRAY_VALUES; Way =:= ?MAP_VALUES; Way =:= ?SET_VALUES -> ?VALUES_KEY;
+%% a generator's iterator is found with the base of all of them
+method(?GENERATOR) -> ?NEXT_KEY;
 method(_) -> ?ENTRIES_KEY.
 
 %% {class, iterator prototype, the method, next}
@@ -389,13 +435,18 @@ learn(St, {lesson, Way, Entry}) ->
     case Known of
         full -> St;
         _ ->
-            {_, IterProto, _, _} = made_as(Way),
-            Protos = chain(element(?AGENT_CELLS, St), {?SOME, element(IterProto, Realm)}),
+            Protos = chain(element(?AGENT_CELLS, St), {?SOME, iterator_proto(Way, Realm)}),
             St1 = lists:foldl(fun arc_rt_store_ffi:watched/2, St, Protos),
             Callees = setelement(?CALLEES_ITERATION, element(?AGENT_CALLEES, St1),
                                  setelement(Way, Known, Entry)),
             setelement(?AGENT_CALLEES, St1, arc_rt_callees_ffi:iterating(Protos, Callees))
     end.
+
+iterator_proto(?GENERATOR, Realm) ->
+    element(?BUILTINPAIR_PROTOTYPE, element(?REALM_GENERATOR, Realm));
+iterator_proto(Way, Realm) ->
+    {_, IterProto, _, _} = made_as(Way),
+    element(IterProto, Realm).
 
 chain(_, ?NONE) -> [];
 chain(Cells, {?SOME, {?HANDLE_TAG, Id}}) ->

@@ -2,6 +2,7 @@ import arc/bytecode/error_kind.{TypeError}
 import arc/bytecode/key.{Index}
 import arc/bytecode/names
 import arc/internal/ordered_entries
+import arc/rt/async as rt_async
 import arc/rt/call.{NormalCompletion, ThrowCompletion, call, try_call} as rt_call
 import arc/rt/elements
 import arc/rt/obj as rt_obj
@@ -13,7 +14,7 @@ import arc/rt/types.{
   IteratorRecord, KHandle, KNull, KStr, KUndef, MapIterEntries, MapIterKeys,
   MapIterValues, MapIterator, MapObj, SObject, SetIterEntries, SetIterValues,
   SetIterator, SetObj, StringIterator, StringKey, SymbolKey, classify,
-  map_key_to_js, mk_int, mk_object, mk_string, plain_object,
+  map_key_to_js, mk_int, mk_object, mk_string, mk_undefined, plain_object,
   symbol_async_iterator, symbol_iterator,
 }
 import arc/rt/utf8
@@ -208,15 +209,29 @@ pub fn iterator_step_value(
   st: Agent,
   rec: IteratorRecord,
 ) -> #(Option(JsVal), Agent) {
-  use result, done, st <- iterator_step_result(st, rec)
-  case done {
-    True -> #(None, st)
-    False -> {
-      let #(v, st) = rt_obj.get_prop(st, result, StringKey(names.value))
-      #(Some(v), st)
+  case generator_of(st, rec.iterator, rec.next_method) {
+    // nobody else would see the object its result came in
+    Some(generator) ->
+      case rt_async.gen_step(st, generator, mk_undefined()) {
+        #(#(True, _), st) -> #(None, st)
+        #(#(False, v), st) -> #(Some(v), st)
+      }
+    None -> {
+      use result, done, st <- iterator_step_result(st, rec)
+      case done {
+        True -> #(None, st)
+        False -> {
+          let #(v, st) = rt_obj.get_prop(st, result, StringKey(names.value))
+          #(Some(v), st)
+        }
+      }
     }
   }
 }
+
+// the iterator, if it is a generator and the method the next of all generators
+@external(erlang, "arc_rt_lang_ffi", "generator_of")
+fn generator_of(st: Agent, iterator: JsVal, next: JsVal) -> Option(Handle)
 
 // §7.4.6 done only, must not read value
 pub fn iterator_step_done(st: Agent, rec: IteratorRecord) -> #(Bool, Agent) {

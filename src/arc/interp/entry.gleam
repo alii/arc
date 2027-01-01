@@ -135,8 +135,7 @@ fn prepare_call(
   let settled = bytecode.is_threaded(template) && !bytecode.is_stub(template)
   case
     realm == agent.realm.id
-    && !template.is_generator
-    && !template.is_async
+    && { template.is_generator || !template.is_async }
     && !template.is_class_constructor
   {
     // its first call leaves the function with the code to run from then on
@@ -180,7 +179,7 @@ fn run_call(
   let #(template, agent) = thread.for_call(agent, fn_h, template)
   let callee =
     call.root_callee(fn_h, template, env, home_object, flags, unit_id)
-  case template.is_generator || template.is_async {
+  case template.is_async && !template.is_generator {
     False -> run_plain_call(agent, callee, this, args)
     True -> {
       let m = frames.mark(agent)
@@ -192,7 +191,7 @@ fn run_call(
             let #(res, state) =
               resume.start_coroutine_root(
                 State(..state, agent:),
-                call.root_coroutine(state, fn_h),
+                call.root_coroutine(state),
               )
             #(res, state.agent)
           }

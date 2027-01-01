@@ -840,9 +840,9 @@ pub type BodyOutcome {
 /// has ended
 pub fn waiting_line(st: Agent, waiting: Handle) -> Option(Int) {
   case rt_store.cell_get(st, waiting) {
-    SAsyncContext(resume: types.ResumeFrame(frame:), promise:) ->
+    SAsyncContext(resume: types.SuspendedFrame(template:, pc:, ..), promise:) ->
       case rt_async.promise_data(st, promise).state {
-        PromisePending(..) -> Some(frames.suspended_line(frame))
+        PromisePending(..) -> Some(frames.suspended_line(template, pc))
         PromiseFulfilled(_) | PromiseRejected(_) -> None
       }
     _ -> None

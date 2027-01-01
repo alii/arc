@@ -167,7 +167,7 @@ fn mark_done(st: Agent, rec: JsVal) -> Agent {
 
 type NativeIter {
   NativeNext(next: IteratorNative, iter_h: Handle)
-  NativeGenerator(data: Handle)
+  NativeGenerator(generator: Handle)
   NativeMiss
 }
 
@@ -179,7 +179,7 @@ fn native_iter(st: Agent, record: IteratorRecord) -> NativeIter {
           NativeNext(next, iter_h)
         SObject(kind: NativeFn(token: GeneratorN(GeneratorNext), ..), ..) ->
           case rt_store.cell_get(st, iter_h) {
-            SObject(kind: GeneratorObj(data:), ..) -> NativeGenerator(data)
+            SObject(kind: GeneratorObj(..), ..) -> NativeGenerator(iter_h)
             _ -> NativeMiss
           }
         _ -> NativeMiss
@@ -192,9 +192,9 @@ fn native_iter(st: Agent, record: IteratorRecord) -> NativeIter {
 pub fn generator_step(
   st: Agent,
   rec: JsVal,
-  data: Handle,
+  generator: Handle,
 ) -> #(Option(JsVal), Agent) {
-  let step = fn(st) { rt_async.gen_step(st, data, mk_undefined()) }
+  let step = fn(st) { rt_async.gen_step(st, generator, mk_undefined()) }
   case rt_call.try_run(st, step) {
     #(NormalCompletion(#(True, _)), st) -> #(None, st)
     #(NormalCompletion(#(False, v)), st) -> #(Some(v), st)
@@ -223,7 +223,7 @@ pub fn iter_next(st: Agent, rec: JsVal) -> #(#(Bool, JsVal), Agent) {
   use <- bool.guard(done, #(#(True, mk_undefined()), st))
   let stepped = case native {
     NativeNext(next, iter_h) -> iter_protocol.native_step(st, next, iter_h)
-    NativeGenerator(data) -> Some(generator_step(st, rec, data))
+    NativeGenerator(generator) -> Some(generator_step(st, rec, generator))
     NativeMiss -> None
   }
   case stepped {
@@ -447,6 +447,9 @@ pub type ArrayIterStep {
 @external(erlang, "arc_rt_lang_ffi", "array_iter_start")
 fn array_iter_start(st: Agent, iterable: JsVal) -> #(JsVal, Agent)
 
+@external(erlang, "arc_rt_lang_ffi", "is_started")
+fn is_started(rec: JsVal) -> Bool
+
 @external(erlang, "arc_rt_lang_ffi", "array_iter_next")
 pub fn array_iter_next(st: Agent, rec: JsVal) -> ArrayIterStep
 
@@ -474,7 +477,7 @@ fn array_iter_record(
 // §7.4.3 for a holder that drops the record once done; nothing goes on the heap
 pub fn for_of_start(st: Agent, iterable: JsVal) -> #(JsVal, Agent) {
   let #(rec, st) = array_iter_start(st, iterable)
-  case is_array_iter(rec) {
+  case is_started(rec) {
     True -> #(rec, st)
     False -> {
       let #(record, st) = iter_protocol.get_iterator_sync(st, iterable)

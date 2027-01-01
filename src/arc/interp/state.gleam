@@ -49,7 +49,7 @@ pub type ReturnTo {
     pc: Int,
     stack: List(JsVal),
     locals: TupleArray(JsVal),
-    constructor_this: Option(JsVal),
+    expects: Expects,
   )
   // threaded code to go on with, in a function that has no registers
   SavedThread(
@@ -57,7 +57,7 @@ pub type ReturnTo {
     pc: Int,
     stack: List(JsVal),
     locals: TupleArray(JsVal),
-    constructor_this: Option(JsVal),
+    expects: Expects,
     code: TupleArray(Code),
     next: Code,
   )
@@ -67,7 +67,7 @@ pub type ReturnTo {
     pc: Int,
     stack: List(JsVal),
     locals: TupleArray(JsVal),
-    constructor_this: Option(JsVal),
+    expects: Expects,
     code: TupleArray(Code),
     r0: JsVal,
     r1: JsVal,
@@ -80,7 +80,7 @@ pub type ReturnTo {
     pc: Int,
     stack: List(JsVal),
     locals: TupleArray(JsVal),
-    constructor_this: Option(JsVal),
+    expects: Expects,
     code: TupleArray(Code),
     r0: JsVal,
     r1: JsVal,
@@ -98,11 +98,30 @@ pub type ReturnTo {
     pc: Int,
     stack: List(JsVal),
     locals: TupleArray(JsVal),
-    constructor_this: Option(JsVal),
+    expects: Expects,
     cont: fn(JsVal, State) -> Result(State, StepExit),
     // filled in by the threaded code the op was run from
     resume: Option(Resumption),
   )
+}
+
+// what the caller makes of the value a frame ends with
+pub type Expects {
+  AnyValue
+  // §10.2.2: this, unless the value is an object
+  Instance(this: JsVal)
+  // the frame is the body of a generator, and the caller takes one step of it. On
+  // a yield the caller goes on as after any call, and at the end of the body at
+  // `done`
+  StepOf(generator: Handle, wants: StepWants, done: Code)
+}
+
+pub type StepWants {
+  // the value, for a loop with its iterator on top of the stack, which a step
+  // that isn't a yield replaces by undefined
+  LoopValue
+  BareValue
+  IterResultObject
 }
 
 // where threaded code goes on after an op, and the registers it held
@@ -176,28 +195,20 @@ fn push_frame_roots(
 fn push_caller_roots(acc: List(Int), saved: ReturnTo) -> List(Int) {
   case saved {
     Outermost | Direct -> acc
-    SavedFrame(caller:, pc: _, stack:, locals:, constructor_this:) ->
+    SavedFrame(caller:, pc: _, stack:, locals:, expects:) ->
       push_frame_roots(acc, caller, stack, locals)
-      |> push_optional_val(constructor_this)
+      |> push_expected_roots(expects)
       |> push_caller_roots(caller.return_to)
-    SavedThread(
-      caller:,
-      pc: _,
-      stack:,
-      locals:,
-      constructor_this:,
-      next: _,
-      code: _,
-    ) ->
+    SavedThread(caller:, pc: _, stack:, locals:, expects:, next: _, code: _) ->
       push_frame_roots(acc, caller, stack, locals)
-      |> push_optional_val(constructor_this)
+      |> push_expected_roots(expects)
       |> push_caller_roots(caller.return_to)
     SavedRegs(
       caller:,
       pc: _,
       stack:,
       locals:,
-      constructor_this:,
+      expects:,
       next: _,
       code: _,
       r0:,
@@ -207,14 +218,14 @@ fn push_caller_roots(acc: List(Int), saved: ReturnTo) -> List(Int) {
     ) ->
       kernel.flush_few_registers(locals, caller.func.regs, r0, r1, r2, r3)
       |> push_frame_roots(acc, caller, stack, _)
-      |> push_optional_val(constructor_this)
+      |> push_expected_roots(expects)
       |> push_caller_roots(caller.return_to)
     SavedAllRegs(
       caller:,
       pc: _,
       stack:,
       locals:,
-      constructor_this:,
+      expects:,
       next: _,
       code: _,
       r0:,
@@ -240,20 +251,12 @@ fn push_caller_roots(acc: List(Int), saved: ReturnTo) -> List(Int) {
         r7,
       )
       |> push_frame_roots(acc, caller, stack, _)
-      |> push_optional_val(constructor_this)
+      |> push_expected_roots(expects)
       |> push_caller_roots(caller.return_to)
-    SavedCont(
-      caller:,
-      pc: _,
-      stack:,
-      locals:,
-      constructor_this:,
-      cont:,
-      resume:,
-    ) ->
+    SavedCont(caller:, pc: _, stack:, locals:, expects:, cont:, resume:) ->
       resumed_locals(locals, caller, resume)
       |> push_frame_roots(acc, caller, stack, _)
-      |> push_optional_val(constructor_this)
+      |> push_expected_roots(expects)
       |> rt_gc.push_refs(cont, _)
       |> push_caller_roots(caller.return_to)
   }
@@ -293,10 +296,11 @@ fn resumed_locals(
   }
 }
 
-fn push_optional_val(acc: List(Int), ov: Option(JsVal)) -> List(Int) {
-  case ov {
-    Some(v) -> rt_gc.push_refs(v, acc)
-    None -> acc
+fn push_expected_roots(acc: List(Int), expects: Expects) -> List(Int) {
+  case expects {
+    AnyValue -> acc
+    Instance(this:) -> rt_gc.push_refs(this, acc)
+    StepOf(generator:, wants: _, done: _) -> [generator.id, ..acc]
   }
 }
 

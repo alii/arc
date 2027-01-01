@@ -15,6 +15,18 @@ import gleam/result
 @external(erlang, "arc_interp_thread_ffi", "enter")
 pub fn enter(state: State) -> Result(#(Outcome, State), VmError)
 
+/// ends the step of the generator whose body parked as `state`, and goes on with
+/// what took it if that is of this run
+@external(erlang, "arc_interp_thread_ffi", "yielded")
+pub fn yielded(state: State, value: JsVal) -> Result(#(Outcome, State), VmError)
+
+/// the same for a body that returned
+@external(erlang, "arc_interp_thread_calls_ffi", "returned")
+pub fn returned(
+  state: State,
+  value: JsVal,
+) -> Result(#(Outcome, State), VmError)
+
 @external(erlang, "arc_interp_thread_ffi", "build")
 fn build(agent: Agent, template: FuncTemplate) -> #(FuncTemplate, Agent)
 

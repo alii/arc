@@ -98,23 +98,29 @@ pack_cell({?SOBJECT_TAG, Kind, _, _, _, _, _} = Cell, _, Code)
     {Ref, Code1} = pack_template(element(?BYTECODEFN_TEMPLATE, Kind), Code),
     {setelement(?SOBJECT_KIND, Cell, setelement(?BYTECODEFN_TEMPLATE, Kind, Ref)), Code1};
 pack_cell(Cell, _, Code) ->
-    case resume_at(Cell) of
+    case frame_at(Cell) of
         none -> {Cell, Code};
-        At ->
-            {?RESUMEFRAME_TAG, Frame} = element(At, Cell),
-            {Ref, Code1} = pack_template(element(?SUSPENDEDFRAME_TEMPLATE, Frame), Code),
-            {with_frame_template(At, Cell, Ref), Code1}
+        Path ->
+            {Ref, Code1} = pack_template(at(Path ++ [?SUSPENDEDFRAME_TEMPLATE], Cell), Code),
+            {with_frame_template(Path, Cell, Ref), Code1}
     end.
 
-%% where a parked function's cell has its frame
-resume_at({?SGENERATOR_TAG, _, {?RESUMEFRAME_TAG, _}}) -> 3;
-resume_at({?SASYNCGEN_TAG, _, {?RESUMEFRAME_TAG, _}, _, _}) -> 3;
-resume_at({?SASYNCCONTEXT_TAG, {?RESUMEFRAME_TAG, _}, _}) -> 2;
-resume_at(_) -> none.
+%% the way to where a parked function's cell has its frame
+frame_at({?SOBJECT_TAG, {?GENERATOROBJ_TAG, {?BODYWAITS_TAG, Resume}}, _, _, _, _, _})
+  when element(1, Resume) =:= ?SUSPENDEDFRAME_TAG ->
+    [?SOBJECT_KIND, ?GENERATOROBJ_BODY, ?BODYWAITS_RESUME];
+frame_at({?SASYNCGEN_TAG, _, Resume, _, _}) when element(1, Resume) =:= ?SUSPENDEDFRAME_TAG -> [3];
+frame_at({?SASYNCCONTEXT_TAG, Resume, _}) when element(1, Resume) =:= ?SUSPENDEDFRAME_TAG -> [2];
+frame_at(_) -> none.
 
-with_frame_template(At, Cell, Template) ->
-    {?RESUMEFRAME_TAG, Frame} = element(At, Cell),
-    setelement(At, Cell, {?RESUMEFRAME_TAG, setelement(?SUSPENDEDFRAME_TEMPLATE, Frame, Template)}).
+with_frame_template(Path, Cell, Template) ->
+    put_at(Path ++ [?SUSPENDEDFRAME_TEMPLATE], Cell, Template).
+
+at([], Term) -> Term;
+at([I | Path], Term) -> at(Path, element(I, Term)).
+
+put_at([], _, New) -> New;
+put_at([I | Path], Term, New) -> setelement(I, Term, put_at(Path, element(I, Term), New)).
 
 unpack_cell([Shape, Proto | Slots], Shapes, _, Seen) ->
     {Proto1, Seen1} = once(Proto, Seen),
@@ -123,14 +129,16 @@ unpack_cell([Shape, Proto | Slots], Shapes, _, Seen) ->
 unpack_cell({?SOBJECT_TAG, Kind, Proto, Props, Symbols, Els, Extensible}, _, Code, Seen) ->
     {Proto1, Seen1} = once(Proto, Seen),
     {Kind1, Seen2} = unpack_kind(Kind, Code, Seen1),
-    {{?SOBJECT_TAG, Kind1, Proto1, Props, Symbols, Els, Extensible}, Seen2};
-unpack_cell(Cell, _, Code, Seen) ->
-    case resume_at(Cell) of
+    unpack_frame({?SOBJECT_TAG, Kind1, Proto1, Props, Symbols, Els, Extensible}, Code, Seen2);
+unpack_cell(Cell, _, Code, Seen) -> unpack_frame(Cell, Code, Seen).
+
+unpack_frame(Cell, Code, Seen) ->
+    case frame_at(Cell) of
         none -> {Cell, Seen};
-        At ->
-            {?RESUMEFRAME_TAG, Frame} = element(At, Cell),
-            {Template, Seen1} = template_at(element(?SUSPENDEDFRAME_TEMPLATE, Frame), Code, Seen),
-            {with_frame_template(At, Cell, Template), Seen1}
+        Path ->
+            {Template, Seen1} =
+                template_at(at(Path ++ [?SUSPENDEDFRAME_TEMPLATE], Cell), Code, Seen),
+            {with_frame_template(Path, Cell, Template), Seen1}
     end.
 
 unpack_kind({?BYTECODEFN_TAG, Ref, Env, Home, Flags, Init, Realm, Unit, Birth}, Code, Seen) ->

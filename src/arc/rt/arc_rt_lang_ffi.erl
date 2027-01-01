@@ -1,6 +1,6 @@
 %% iterator kernels for aot and the interpreter; exports may answer miss
 -module(arc_rt_lang_ffi).
--export([plain_iter_record/2, array_iter_start/2, array_iter_next/2, is_array_iter/1,
+-export([generator_of/3, plain_iter_record/2, array_iter_start/2, is_started/1, array_iter_next/2, is_array_iter/1,
          array_iter_parts/1, array_iter_record/4, array_iter_proto/2,
          view_iter_start/3,
          stack_record/1, iter_step/2, for_of_next/2, unpack_array/3,
@@ -8,6 +8,18 @@
 
 -include("arc_rt_layout.hrl").
 
+
+generator_of(St, {?HANDLE_TAG, IId} = Iter, {?HANDLE_TAG, NId}) ->
+    Cells = element(?AGENT_CELLS, St),
+    case native_token(arc_rt_arena_ffi:get(NId, Cells)) of
+        ?TOKEN_GENERATOR_NEXT ->
+            case arc_rt_arena_ffi:get(IId, Cells) of
+                {?SOBJECT_TAG, {?GENERATOROBJ_TAG, _}, _, _, _, _, _} -> {?SOME, Iter};
+                _ -> ?NONE
+            end;
+        _ -> ?NONE
+    end;
+generator_of(_, _, _) -> ?NONE.
 
 plain_iter_record(St, {?ITERATORRECORD_TAG, Iter, Next} = R) ->
     {plain_record, false, R,
@@ -38,12 +50,8 @@ native(Cells, {?HANDLE_TAG, IId} = IterH, {?HANDLE_TAG, NId}) ->
                     {native_next, Which, IterH};
                 {?NATIVEFN_TAG, ?TOKEN_GENERATOR_NEXT, _, _, _} ->
                     case arc_rt_arena_ffi:probe(IId, Cells) of
-                        ICell when element(1, ICell) =:= ?SOBJECT_TAG,
-                                   element(1, element(?SOBJECT_KIND, ICell))
-                                       =:= ?GENERATOROBJ_TAG ->
-                            {native_generator,
-                             element(?GENERATOROBJ_DATA,
-                                     element(?SOBJECT_KIND, ICell))};
+                        {?SOBJECT_TAG, {?GENERATOROBJ_TAG, _}, _, _, _, _, _} ->
+                            {native_generator, IterH};
                         _ -> native_miss
                     end;
                 _ -> native_miss
@@ -90,8 +98,8 @@ iter_step_ids(St, Cells, IterId, NextId) ->
         _ -> iter_miss
     end.
 
-iter_step_with(?TOKEN_GENERATOR_NEXT, {?GENERATOROBJ_TAG, DataH}, _, _, _, _) ->
-    {resume_generator, DataH};
+iter_step_with(?TOKEN_GENERATOR_NEXT, {?GENERATOROBJ_TAG, _}, _, _, IterId, _) ->
+    {resume_generator, {?HANDLE_TAG, IterId}};
 iter_step_with(?TOKEN_ARRAY_ITER_NEXT, {?ARRAYITERATOR_TAG, _, Index, _}, St, _, _, _)
   when Index < 0 ->
     {advanced, true, undefined, St};
@@ -168,9 +176,11 @@ iter_step_with(?TOKEN_SET_ITER_NEXT,
     end;
 iter_step_with(_, _, _, _, _, _) -> iter_miss.
 
-%% unobserved for-of state {arc_iter, Target, Index, NextFn, View}; strings index by
-%% byte. {record or miss, agent}
+%% unobserved for-of state {arc_iter, Target, Index, NextFn, View}, where strings index
+%% by byte, or a generator's record. {record or miss, agent}
 array_iter_start(St, V) -> started(St, arc_rt_iteration_ffi:start(St, V)).
+
+is_started(Record) -> Record =/= miss.
 
 %% the record for V.keys(), V.values() or V.entries(), when the call and
 %% GetIterator on its result observe nothing
@@ -257,8 +267,8 @@ for_of_next(St, R) ->
         {pair_advanced, K, V, St1} ->
             {Pair, St2} = 'arc@rt@obj':new_array(St1, [K, V]),
             {{false, Pair, R}, St2};
-        {resume_generator, DataH} ->
-            case 'arc@rt@lang':generator_step(St, R, DataH) of
+        {resume_generator, Generator} ->
+            case 'arc@rt@lang':generator_step(St, R, Generator) of
                 {{?SOME, V}, St2} -> {{false, V, R}, St2};
                 {?NONE, St2} -> {{true, undefined, undefined}, St2}
             end;

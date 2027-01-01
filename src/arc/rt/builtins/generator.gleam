@@ -170,17 +170,17 @@ pub fn dispatch(
   case n {
     GeneratorNext -> {
       let #(h, st) =
-        rt_async.gen_next(st, rt_async.generator_data(st, this), arg)
+        rt_async.gen_next(st, rt_async.validate_generator(st, this), arg)
       #(mk_object(h), st)
     }
     GeneratorReturn -> {
       let #(h, st) =
-        rt_async.gen_return(st, rt_async.generator_data(st, this), arg)
+        rt_async.gen_return(st, rt_async.validate_generator(st, this), arg)
       #(mk_object(h), st)
     }
     GeneratorThrow -> {
       let #(h, st) =
-        rt_async.gen_throw(st, rt_async.generator_data(st, this), arg)
+        rt_async.gen_throw(st, rt_async.validate_generator(st, this), arg)
       #(mk_object(h), st)
     }
     AsyncGeneratorNext -> {

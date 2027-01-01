@@ -7,7 +7,7 @@
          put_elem/2, put_elem_pop/2,
          get_global/4, typeof_global/4, put_global/4,
          get_boxed/4, get_env_boxed/4, put_boxed/3, put_env_boxed/3, box_local/2,
-         first_fields/7, next_value/21, new_cell/20, new_function/20]).
+         first_fields/7, next_value/20, new_cell/20, new_function/20]).
 
 -include("arc_interp_thread.hrl").
 
@@ -532,7 +532,7 @@ put_local_field(const, I, V, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?IS_PLACE
 -define(FILLING(This, Slots, Unset),
         ?FN ->
             case F#frame.return_to of
-                Saved when element(#saved_frame.constructor_this, Saved) =/= ?NONE ->
+                Saved when element(#saved_frame.expects, Saved) =/= any_value ->
                     case Slots of
                         Unset -> ?GO(OneByOne, T, St);
                         Filled -> fill(T, St, ?ENV, OneByOne, N, This, Ids, Shape, Offs, Filled)
@@ -797,14 +797,14 @@ elem(Key, St, ?ENV, N, Pc, Recv) ->
     end.
 
 %% the next step of a for-of over the values of an array, when that is to go on
-next_value(Record, St, ?ENV, More, Done, Pc) ->
+next_value(Record, St, ?ENV, Site, Done) ->
     {?ARC_ITER, {?HANDLE_TAG, H}, I, _, _} = Record,
     ?LOOKING(H, case Near1 of
         {?SOBJECT_TAG, _, _, _, _, {?ELEMS_DENSE, Els}, _}
           when is_integer(I), 0 =< I, I =< ?MAX_ARRAY_INDEX ->
-            ?READ_SLOT(I, Els, ?GO1(More, V, [setelement(3, Record, I + 1) | St]),
-                       ?CORE:iterator_next(Record, St, ?ENV1, More, Done, Pc));
-        _ -> ?CORE:iterator_next(Record, St, ?ENV1, More, Done, Pc)
+            ?READ_SLOT(I, Els, ?GO1(?NEXT, V, [setelement(3, Record, I + 1) | St]),
+                       ?CORE:iterator_next(Record, St, ?ENV1, Site, Done));
+        _ -> ?CORE:iterator_next(Record, St, ?ENV1, Site, Done)
     end).
 
 typed_elem(Key, St, ?ENV, N, Pc, Recv, {_, {?HANDLE_TAG, Buf}, Kind, Offset, Length}) ->

@@ -10,11 +10,14 @@ import arc/compiler
 import arc/host_hooks
 import arc/internal/ordered_entries
 import arc/internal/tree_array
+import arc/internal/tuple_array
 import arc/internal/unsafe
 import arc/interp/kernel
 import arc/parser
 import arc/rt/arena
-import arc/rt/bytecode.{type EnvTuple, type FnFlags, type FuncTemplate, FnFlags}
+import arc/rt/bytecode.{
+  type EnvTuple, type FnFlags, type FuncTemplate, FnFlags, ParkedOp,
+}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
 import arc/rt/integrity
@@ -25,12 +28,12 @@ import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type CompiledCode, type JsVal, type ShapeSlots, AccessorProperty,
-  ArgumentsObj, ArrayObj, BirthPending, BirthSettled, BoundFn, BytecodeFn,
-  CompiledFn, DataProperty, Dense, DirectEntry, GlobalObj, Handle,
-  IteratorRecord, KHandle, MapObj, ModuleNamespace, NativeFn, NoElements,
-  Ordinary, ProxyObj, ResumeCompiled, ResumeFrame, ReturnThis, SAsyncContext,
-  SAsyncGen, SBox, SGenerator, SObject, SShapedObject, SetObj, ShapeDesc, Sparse,
-  StepAwait, StepReturn, StepThrow, StepYield, Store, StringKey, StringObj,
+  ArgumentsObj, ArrayObj, BirthPending, BirthSettled, BodyWaits, BoundFn,
+  BytecodeFn, CompiledFn, DataProperty, Dense, DirectEntry, GeneratorObj,
+  GlobalObj, Handle, IteratorRecord, KHandle, MapObj, ModuleNamespace, NativeFn,
+  NoElements, Ordinary, ProxyObj, ResumeCompiled, ReturnThis, SAsyncContext,
+  SAsyncGen, SBox, SObject, SShapedObject, SetObj, ShapeDesc, Sparse, StepAwait,
+  StepReturn, StepThrow, StepYield, Store, StringKey, StringObj, SuspendedFrame,
   SymbolKey, TypedArrayObj, mk_int, plain_object,
 }
 import arc/rt/val as rt_val
@@ -144,10 +147,6 @@ fn state_machine(label: String) -> types.StateMachine {
 }
 
 fn locals(label: String) -> types.Locals {
-  unsafe.coerce(label)
-}
-
-fn suspended_frame(label: String) -> bytecode.SuspendedFrame {
   unsafe.coerce(label)
 }
 
@@ -323,6 +322,7 @@ pub fn realm_test() {
   assert at(realm, "REALM_SET_ITER_PROTO") == dyn(realm.set_iter_proto)
   assert at(realm, "REALM_GLOBAL_OBJECT") == dyn(realm.global_object)
   assert at(realm, "REALM_ID") == dyn(realm.id)
+  assert at(realm, "REALM_GENERATOR") == dyn(realm.generator)
   assert realm.id == 0
   assert realm.object != realm.function
   assert realm.function != realm.array
@@ -615,6 +615,24 @@ fn offsets_of(names: List(String)) -> types.ShapeOffsets {
   )
 }
 
+pub fn generator_kind_test() {
+  let resume =
+    ResumeCompiled(
+      machine: state_machine("sm"),
+      resume_point: 3,
+      locals: locals("L"),
+    )
+  let body = BodyWaits(resume:)
+  assert tag_of(body) == tag("BODYWAITS_TAG")
+  assert at(body, "BODYWAITS_RESUME") == dyn(resume)
+  assert dyn(types.BodyRuns) == tag("BODYRUNS")
+  assert dyn(types.BodyEnded) == tag("BODYENDED")
+  let kind = GeneratorObj(body:)
+  assert tag_of(kind) == tag("GENERATOROBJ_TAG")
+  assert size_of(kind) == idx("GENERATOROBJ_SIZE")
+  assert at(kind, "GENERATOROBJ_BODY") == dyn(body)
+}
+
 pub fn sshaped_object_test() {
   let s0 = types.mk_string("s0")
   let s1 = types.mk_string("s1")
@@ -857,12 +875,21 @@ pub fn step_and_resume_test() {
   assert element_of(2, dyn(compiled)) == dyn("sm")
   assert element_of(3, dyn(compiled)) == dyn(3)
   assert element_of(4, dyn(compiled)) == dyn("L")
-  let parked = ResumeFrame(frame: suspended_frame("F"))
-  assert tag_of(parked) == tag("RESUMEFRAME_TAG")
-  assert element_of(2, dyn(parked)) == dyn("F")
-  let generator = SGenerator(state: types.GenSuspendedYield, resume: parked)
-  assert tag_of(generator) == tag("SGENERATOR_TAG")
-  assert element_of(3, dyn(generator)) == dyn(parked)
+  let parked =
+    SuspendedFrame(
+      template: template("tpl"),
+      pc: 3,
+      locals: tuple_array.from_list([]),
+      stack: [],
+      try_stack: [],
+      eval_env: None,
+      parked: ParkedOp,
+      call_args: [],
+      realm: 0,
+      unit_id: 7,
+    )
+  assert tag_of(parked) == tag("SUSPENDEDFRAME_TAG")
+  assert at(parked, "SUSPENDEDFRAME_TEMPLATE") == dyn("tpl")
   let async_generator =
     SAsyncGen(
       state: types.AsyncGenSuspendedYield,
@@ -1096,14 +1123,12 @@ pub fn iterator_kinds_test() {
   assert at(s, "ARRAYITERATOR_TARGET") == dyn(h)
   assert at(s, "ARRAYITERATOR_INDEX") == dyn(6)
   assert at(s, "ARRAYITERATOR_KIND") == tag("SETITER_VALUES")
-  let g = types.GeneratorObj(data: h)
-  assert tag_of(g) == tag("GENERATOROBJ_TAG")
-  assert size_of(g) == idx("GENERATOROBJ_SIZE")
-  assert at(g, "GENERATOROBJ_DATA") == dyn(h)
   assert dyn(types.IteratorN(types.ArrayIteratorNext))
     == tag("TOKEN_ARRAY_ITER_NEXT")
   assert dyn(types.GeneratorN(types.GeneratorNext))
     == tag("TOKEN_GENERATOR_NEXT")
+  assert dyn(types.GeneratorN(types.GeneratorReturn))
+    == tag("TOKEN_GENERATOR_RETURN")
   assert dyn(types.ArrayN(types.ArrayPrototypeKeys)) == tag("TOKEN_ARRAY_KEYS")
   assert dyn(types.ArrayN(types.ArrayPrototypeEntries))
     == tag("TOKEN_ARRAY_ENTRIES")
