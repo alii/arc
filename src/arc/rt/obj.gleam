@@ -2784,7 +2784,8 @@ fn proxy_trap(st: Agent, p: Proxy, name: String) -> #(Option(JsVal), Agent) {
       "Cannot perform '" <> name <> "' on a proxy that has been revoked",
     )
   })
-  let #(trap, st) = get_prop(st, types.mk_object(p.handler), named(name))
+  let #(trap, st) =
+    rt_val.get_named(st, types.mk_object(p.handler), trap_key(name), None)
   case types.classify(trap) {
     KUndef | KNull -> #(None, st)
     _ -> {
@@ -2797,6 +2798,23 @@ fn proxy_trap(st: Agent, p: Proxy, name: String) -> #(Option(JsVal), Agent) {
           )
       }
     }
+  }
+}
+
+// its key, for the ones programs mostly have without working out its id
+pub fn trap_key(name: String) -> PropertyKey {
+  case name {
+    "get" -> names.get
+    "set" -> names.set
+    "has" -> names.has
+    "apply" -> names.apply
+    "construct" -> names.construct
+    "ownKeys" -> names.own_keys
+    "deleteProperty" -> names.delete_property
+    "defineProperty" -> names.define_property
+    "getOwnPropertyDescriptor" -> names.get_own_property_descriptor
+    "getPrototypeOf" -> names.get_prototype_of
+    _ -> named(name)
   }
 }
 
@@ -3176,7 +3194,7 @@ fn proxy_get(
           object_key_value(key),
           receiver,
         ])
-      let #(target_desc, st) = get_own_property(st, p.target, key)
+      let #(target_desc, st) = fixed_property(st, p.target, key)
       case target_desc {
         Some(DataProperty(value: tv, writable: False, configurable: False, ..)) ->
           case same_value(res, tv) {
@@ -3226,7 +3244,7 @@ fn proxy_set(
           receiver,
         ])
       use <- bool.guard(!rt_val.to_boolean(res), #(False, st))
-      let #(target_desc, st) = get_own_property(st, p.target, key)
+      let #(target_desc, st) = fixed_property(st, p.target, key)
       case target_desc {
         Some(DataProperty(value: tv, writable: False, configurable: False, ..)) ->
           case same_value(v, tv) {
@@ -3339,19 +3357,22 @@ fn proxy_own_keys(st: Agent, p: Proxy) -> #(List(PropertyKey), Agent) {
     Some(trap_fn) -> {
       let #(res, st) = call_trap(st, p, trap_fn, [types.mk_object(p.target)])
       let #(keys, st) = keys_from_array_like(st, res)
-      use <- bool.lazy_guard(has_duplicate_keys(keys, []), fn() {
+      let given = set.from_list(keys)
+      let has_duplicates = set.size(given) != list.length(keys)
+      use <- bool.lazy_guard(has_duplicates, fn() {
         rt_val.throw_type_error(
           st,
           "'ownKeys' on proxy: trap returned duplicate entries",
         )
       })
+      use <- bool.guard(nothing_is_fixed(st, p.target), #(keys, st))
       let #(ext, st) = is_extensible(st, p.target)
       let #(target_keys, st) = own_keys(st, p.target)
       let #(#(nonconf, conf), st) =
         partition_configurable(st, p.target, target_keys, [], [])
       use <- bool.guard(ext && nonconf == [], #(keys, st))
       let missing = fn(required) {
-        list.find(required, fn(k) { !list.contains(keys, k) })
+        list.find(required, fn(k) { !set.contains(given, k) })
       }
       use <- lazy_guard_found(missing(nonconf), fn(k) {
         rt_val.throw_type_error(
@@ -3370,7 +3391,8 @@ fn proxy_own_keys(st: Agent, p: Proxy) -> #(List(PropertyKey), Agent) {
             <> ", a key of the non-extensible proxy target",
         )
       })
-      case list.find(keys, fn(k) { !list.contains(target_keys, k) }) {
+      let expected = set.from_list(target_keys)
+      case list.find(keys, fn(k) { !set.contains(expected, k) }) {
         Ok(_) ->
           rt_val.throw_type_error(
             st,
@@ -3416,24 +3438,39 @@ fn partition_configurable(
   }
 }
 
-fn has_duplicate_keys(
-  keys: List(PropertyKey),
-  seen: List(PropertyKey),
-) -> Bool {
-  case keys {
-    [] -> False
-    [k, ..rest] ->
-      case list.contains(seen, k) {
-        True -> True
-        False -> has_duplicate_keys(rest, [k, ..seen])
-      }
+// whether an object is extensible and all its properties are configurable. False also
+// for one that has to be asked
+fn nothing_is_fixed(st: Agent, h: Handle) -> Bool {
+  case rt_store.cell_get(st, h) {
+    SShapedObject(shape:, ..) -> can_grow(shape)
+    _ -> False
+  }
+}
+
+// what the answer of a get or set trap must agree with, if anything
+fn fixed_property(
+  st: Agent,
+  target: Handle,
+  key: PropertyKey,
+) -> #(Option(Property), Agent) {
+  let all_plain = case rt_store.cell_get(st, target), key {
+    SShapedObject(shape:, ..), _ -> can_grow(shape)
+    // a length that can't be written is in the props
+    SObject(kind: ArrayObj(_), props:, extensible: integrity.True, ..), _ ->
+      prop_map.is_empty(props)
+    _, _ -> False
+  }
+  case all_plain {
+    True -> #(None, st)
+    False -> get_own_property(st, target, key)
   }
 }
 
 // §7.3.20 createlistfromarraylike, property-key
 fn keys_from_array_like(st: Agent, v: JsVal) -> #(List(PropertyKey), Agent) {
-  case types.classify(v) {
-    KHandle(_) -> {
+  case elements.arg_list(st, v), types.classify(v) {
+    Some(values), _ -> #(list.map(values, key_from_trap(st, _)), st)
+    _, KHandle(_) -> {
       let #(len_v, st) = get_prop(st, v, names.length)
       let #(len, st) = rt_val.to_length(st, len_v)
       use <- bool.lazy_guard(len > limits.max_iteration, fn() {
@@ -3444,7 +3481,7 @@ fn keys_from_array_like(st: Agent, v: JsVal) -> #(List(PropertyKey), Agent) {
       })
       gather_keys_via_get(st, v, 0, len, [])
     }
-    _ ->
+    _, _ ->
       rt_val.throw_type_error(
         st,
         "CreateListFromArrayLike called on non-object",
@@ -3461,8 +3498,13 @@ fn gather_keys_via_get(
 ) -> #(List(PropertyKey), Agent) {
   use <- bool.guard(idx >= len, #(list.reverse(acc), st))
   let #(item, st) = get_prop(st, obj, key.index(idx))
-  case object_key_of_value(item) {
-    Some(k) -> gather_keys_via_get(st, obj, idx + 1, len, [k, ..acc])
+  let acc = [key_from_trap(st, item), ..acc]
+  gather_keys_via_get(st, obj, idx + 1, len, acc)
+}
+
+fn key_from_trap(st: Agent, v: JsVal) -> PropertyKey {
+  case object_key_of_value(v) {
+    Some(k) -> k
     None ->
       rt_val.throw_type_error(
         st,
