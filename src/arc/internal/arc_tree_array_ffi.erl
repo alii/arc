@@ -478,8 +478,21 @@ moved(Off, A) ->
         Size -> {0, from_list(between(A, Off, Size - 1))}
     end.
 
+%% the hot leaf comes along with the first slot of one only, as the next value of a queue
+%% goes in where it is now
+clear(I, End, {?VEC_TAG, Size, S, N, HotIx, Hot})
+  when I < End, I bsr ?LEVEL_BITS =/= HotIx, I band ?MASK =/= 0 ->
+    clear(I + 1, End, {?VEC_TAG, Size, S, clear_walk(I, S, N), HotIx, Hot});
 clear(I, End, A) when I < End -> clear(I + 1, End, set(I, ?HOLE, A));
 clear(_, _, A) -> A.
+
+%% a leaf whose last slot goes has nothing left
+clear_walk(I, 0, _) when I band ?MASK =:= ?MASK -> ?EMPTY;
+clear_walk(I, 0, Leaf) when is_tuple(Leaf) -> setelement((I band ?MASK) + 1, Leaf, ?HOLE);
+clear_walk(I, S, N) when is_tuple(N) ->
+    Ix = ((I bsr S) band ?MASK) + 1,
+    setelement(Ix, N, clear_walk(I, S - ?LEVEL_BITS, element(Ix, N)));
+clear_walk(_, _, N) -> N.
 
 drop(_, []) -> [];
 drop(0, L) -> L;
