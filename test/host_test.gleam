@@ -359,3 +359,24 @@ pub fn host_object_typed_roundtrip_test() {
   assert eval_string(ctx, "readHost({})") == "not-a-host-object"
   assert eval_bool(ctx, "var p = makePid(); p === p") == True
 }
+
+pub fn a_queued_microtask_waits_its_turn_test() {
+  let ctx =
+    new_state()
+    |> host.define_fn("queueMicrotask", 1, fn(ctx, args, _this) {
+      let ctx = host.queue_microtask(ctx, host.first_arg(args))
+      #(Ok(mk_undefined()), ctx)
+    })
+  let source =
+    "globalThis.log = [];
+     Promise.resolve().then(() => log.push('a'));
+     queueMicrotask((...args) => {
+       log.push('b' + args.length);
+       queueMicrotask(() => log.push('d'));
+     });
+     Promise.resolve().then(() => log.push('c'));
+     log.push('now')"
+  let assert #(NormalCompletion(_), agent) = run(ctx, source)
+  let ctx = host.Context(..ctx, agent:)
+  assert eval_string(ctx, "log.join()") == "now,a,b0,c,d"
+}
