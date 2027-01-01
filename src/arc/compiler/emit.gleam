@@ -2650,8 +2650,7 @@ type ParamLayout {
     rest: Option(ast.Pattern),
     // must agree with ast_util.all_simple_params
     non_simple_fixed: Bool,
-    declared_names: List(String),
-    // declared names plus the implicit arguments binding for non-arrows
+    // the names it declares plus the implicit arguments binding for non-arrows
     bindings: List(String),
   )
 }
@@ -2670,7 +2669,6 @@ fn param_layout(
     fixed:,
     rest:,
     non_simple_fixed: !ast_util.all_simple_params(fixed),
-    declared_names:,
     bindings:,
   )
 }
@@ -2876,7 +2874,7 @@ fn compile_function_now(
   let e = Emitter(..e, code: [])
 
   let e = case self_name {
-    Some(fname) -> emit_self_name_binding(e, fname, layout, stmts)
+    Some(fname) -> emit_self_name_binding(e, fname)
     None -> e
   }
 
@@ -2945,34 +2943,13 @@ fn compile_function_now(
   Ok(#(child, parent))
 }
 
-// §13.2.5.5 nfe self-name, skipped when shadowed by params/vars/functions
-fn emit_self_name_binding(
-  e: Emitter,
-  fname: String,
-  layout: ParamLayout,
-  stmts: List(ast.StmtWithLine),
-) -> Emitter {
-  // B.3.3.1 annex b promotion also shadows (sloppy function code only)
-  let annexb_shadow =
-    !e.function.strict
-    && list.contains(e.function.info.annexb_candidates, fname)
-  // names of the body shadow nothing for defaults, which have their own scope
-  let shadowed_in_body =
-    !layout.non_simple_fixed
-    && {
-      list.contains(ast_util.var_scoped_names(stmts), fname)
-      || list.any(ast_util.lexically_declared_names(stmts), fn(lex) {
-        lex.0 == fname
-      })
-      || annexb_shadow
-    }
-  let shadowed =
-    list.contains(layout.declared_names, fname)
-    || fname == "arguments"
-    || shadowed_in_body
-  case shadowed {
-    True -> e
-    False -> emit_lexical_get(e, lexical.ActiveFuncRef) |> emit_var_init(fname)
+// §13.2.5.5 a function expression's name, which has a slot when the function
+// uses it and nothing at its top shadows it
+fn emit_self_name_binding(e: Emitter, fname: String) -> Emitter {
+  case scope.find(e.place.scope, fname) {
+    Some(scope.Binding(kind: FnNameBinding, ..)) ->
+      emit_lexical_get(e, lexical.ActiveFuncRef) |> emit_var_init(fname)
+    Some(_) | None -> e
   }
 }
 

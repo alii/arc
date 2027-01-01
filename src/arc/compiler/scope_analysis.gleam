@@ -55,6 +55,8 @@ type Facts {
     eval_inside: Bool,
     // it uses an `arguments` that it declares
     uses_arguments: Bool,
+    // a function expression that itself uses the name it has inside
+    uses_own_name: Bool,
     // its own, and those of the arrows inside it, which it serves
     lexical_refs: LexicalRefs,
     // one of the arrows right inside it uses this
@@ -103,6 +105,7 @@ type Gathered {
     own_eval: Bool,
     eval_inside: Bool,
     uses_arguments: Bool,
+    uses_own_name: Bool,
     lexical_refs: LexicalRefs,
     lends_this: Bool,
     // of every function inside it
@@ -204,6 +207,7 @@ fn settle_function(
         own_eval: False,
         eval_inside: False,
         uses_arguments: False,
+        uses_own_name: False,
         lexical_refs: function.lexical_refs,
         lends_this: False,
         facts: [],
@@ -233,6 +237,7 @@ fn settle_function(
       own_eval: gathered.own_eval,
       eval_inside: gathered.own_eval || gathered.eval_inside,
       uses_arguments: gathered.uses_arguments,
+      uses_own_name: gathered.uses_own_name,
       lexical_refs: gathered.lexical_refs,
       lends_this: gathered.lends_this,
       annexb:,
@@ -265,7 +270,7 @@ fn gather(
       stamps_from: int.max(around.stamps_from, stamps_from),
       guards_from: int.max(around.guards_from, guards_from),
     )
-  let #(free, early, uses_arguments) =
+  let #(free, early, uses_arguments, uses_own_name) =
     gather_reads(
       reads,
       read_count,
@@ -274,6 +279,7 @@ fn gather(
       gathered.free,
       gathered.early,
       gathered.uses_arguments,
+      gathered.uses_own_name,
     )
   let gathered =
     Gathered(
@@ -281,6 +287,7 @@ fn gather(
       free:,
       early:,
       uses_arguments:,
+      uses_own_name:,
       own_eval: gathered.own_eval || scope.contains_direct_eval,
     )
     |> gather_writes(writes, write_count, declared, around, _)
@@ -355,7 +362,8 @@ fn gather_reads(
   free: List(NameId),
   early: List(Int),
   uses_arguments: Bool,
-) -> #(List(NameId), List(Int), Bool) {
+  uses_own_name: Bool,
+) -> #(List(NameId), List(Int), Bool, Bool) {
   case reads {
     [name, ..reads] if left > 0 ->
       case dict.get(declared, name) {
@@ -369,6 +377,7 @@ fn gather_reads(
             free,
             early,
             uses_arguments,
+            uses_own_name,
           )
         }
         Ok(binding) -> {
@@ -377,6 +386,7 @@ fn gather_reads(
             False -> early
           }
           let uses_arguments = uses_arguments || name_id.is_arguments(name)
+          let uses_own_name = uses_own_name || binding.kind == FnNameBinding
           gather_reads(
             reads,
             left - 1,
@@ -385,10 +395,11 @@ fn gather_reads(
             free,
             early,
             uses_arguments,
+            uses_own_name,
           )
         }
       }
-    _ -> #(free, early, uses_arguments)
+    _ -> #(free, early, uses_arguments, uses_own_name)
   }
 }
 
@@ -436,6 +447,8 @@ fn gather_writes(
           Gathered(
             ..gathered,
             own_writes: [#(binding.declaration, stamp), ..gathered.own_writes],
+            uses_own_name: gathered.uses_own_name
+              || binding.kind == FnNameBinding,
             guarded: case declared_in <= guard {
               True -> [name, ..gathered.guarded]
               False -> gathered.guarded
@@ -1004,7 +1017,13 @@ fn lay_out_whole(
       list.map(captured, fn(capture) { #({ capture.0 }.name, capture.1) })
         |> dict.from_list,
       facts.annexb.declared,
-      fn(_name, _kind) { True },
+      // a name that only its stack traces show needs no slot
+      fn(name, kind) {
+        kind != FnNameBinding
+        || facts.eval_inside
+        || facts.uses_own_name
+        || is_captured(facts, raw, name)
+      },
       parent: view.parent,
       in_with: view.in_with,
     )
@@ -1049,6 +1068,12 @@ fn lay_out_whole(
     declares: laid.declares,
     functions: [#(raw.id, info), ..inner.functions],
   )
+}
+
+fn is_captured(facts: Facts, raw: RawScope, name: NameId) -> Bool {
+  dict.get(raw.bindings, name)
+  |> result.map(fn(raw) { dict.has_key(facts.captured, raw.declaration) })
+  |> result.unwrap(False)
 }
 
 // what a function declares at its top, and at the top of its body when that is
