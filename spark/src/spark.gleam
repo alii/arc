@@ -607,7 +607,10 @@ fn drain(rt: Runtime(host)) -> rt_async.Drain {
 
 fn run_ticks(st: Agent, core: Core) -> Agent {
   let #(ran, st) = each_tick(st, core, False)
-  let st = rt_async.drain_only(st)
+  let st = {
+    use st, thrown <- rt_async.drain_only(st)
+    uncaught_in(st, core, thrown)
+  }
   use <- bool.lazy_guard(ran, fn() { run_ticks(st, core) })
   case rt_async.take_unhandled(st) {
     #([], st) -> st

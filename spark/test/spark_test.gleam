@@ -1126,6 +1126,22 @@ pub fn an_error_nobody_caught_ends_the_program_test() {
   assert string.contains(report, "TypeError: nobody\n    at ")
 }
 
+pub fn an_error_in_a_finalization_callback_goes_the_same_way_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      process.on('uncaughtException', (error, origin) => out.push(`${origin} ${error.message}`));
+      globalThis.registry = new FinalizationRegistry((held) => { throw new Error(`${held} is gone`) });
+      registry.register({}, 'it');
+      let junk;
+      for (let i = 0; i < 200_000; i++) junk = { i };
+      setTimeout(() => out.push('later'), 1);
+      ",
+    )
+  assert out_lines(run_to_end(rt)) == ["uncaughtException it is gone", "later"]
+}
+
 fn script_builtin(
   specifier: String,
   source: String,
