@@ -7,7 +7,7 @@ import arc/bytecode/opcode.{
   IrDefineAccessor, IrDefineField, IrDefineMethod, IrDeleteField, IrFinal,
   IrGetField, IrGetFieldKeep, IrGosub, IrIterateView, IrJump, IrJumpIfFalse,
   IrJumpIfNotNullish, IrJumpIfNullish, IrJumpIfTrue, IrLabel, IrPushTry,
-  IrPutField, IrUnpackArray, IterCloseGuard,
+  IrPutField, IrSpread, IrUnpackArray, IterCloseGuard,
 }
 import arc/compiler/ast_util
 import arc/compiler/const_fold
@@ -3492,14 +3492,14 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     ast.OptionalMemberExpression(..) | ast.OptionalCallExpression(..) ->
       emit_chain_root(e, expr)
 
-    ast.ArrayExpression(_, elements) ->
-      case ast_util.has_spread_element(elements) {
-        False -> emit_array_no_spread(e, elements)
-        True -> {
-          use #(e, count) <- result.map(emit_list_with_spread(e, elements))
-          emit_op(e, opcode.ArrayFromList(count))
-        }
-      }
+    ast.ArrayExpression(_, elements) -> {
+      use #(count, holes, e) <- result.map(emit_elements(e, elements))
+      emit_op(e, case ast_util.has_spread_element(elements), holes {
+        False, [] -> opcode.ArrayFrom(count)
+        True, [] -> opcode.ArrayFromItems(count)
+        _, _ -> opcode.ArrayFromWithHoles(count:, holes:)
+      })
+    }
 
     ast.FunctionExpression(_, name, params, body, is_generator, is_async) ->
       emit_function_closure(
@@ -3828,8 +3828,8 @@ fn emit_call(
         True ->
           Ok(
             e
-            |> emit_op(opcode.ListOfArguments)
-            |> emit_op(opcode.CallConstructorApply),
+            |> emit_op(opcode.SpreadArguments)
+            |> emit_op(opcode.CallConstructorSpread(items: 1)),
           )
         False -> emit_call_args(e, args, Construct)
       })
@@ -3885,8 +3885,8 @@ fn emit_call(
           )
         }
         True -> {
-          use e <- result.map(emit_args_list(e, args))
-          emit_op(e, opcode.CallApply)
+          use e <- result.map(list.try_fold(args, e, emit_arg))
+          emit_op(e, opcode.CallSpread(items: list.length(args)))
         }
       }
     }
@@ -4375,84 +4375,67 @@ fn emit_computed_method_property(
   |> emit_op(opcode.DefineFieldComputed)
 }
 
-fn emit_array_no_spread(
+// leaves the values of each element but a hole, which are one item of the stack
+// also where the element is a spread. Also says how many elements there are and
+// which of them are holes
+fn emit_elements(
   e: Emitter,
   elements: List(Option(ast.Expression)),
-) -> Result(Emitter, EmitError) {
-  let count = list.length(elements)
-  use #(_idx, holes_rev, e) <- result.map(
-    list.try_fold(elements, #(0, [], e), fn(acc, elem) {
-      let #(idx, holes_rev, e) = acc
-      case elem {
-        Some(expr) -> {
-          use e <- result.map(emit_expr(e, expr))
-          #(idx + 1, holes_rev, e)
-        }
-        None -> Ok(#(idx + 1, [idx, ..holes_rev], e))
-      }
-    }),
-  )
-  case holes_rev {
-    [] -> emit_op(e, opcode.ArrayFrom(count))
-    _ -> emit_op(e, opcode.ArrayFromWithHoles(count, list.reverse(holes_rev)))
-  }
-}
-
-/// leaves a list of what the elements give up to the last that spreads, and then
-/// as many more values as it says
-fn emit_list_with_spread(
-  e: Emitter,
-  elements: List(Option(ast.Expression)),
-) -> Result(#(Emitter, Int), EmitError) {
-  use #(e, count, rest) <- result.try(emit_until_spread(e, elements, 0))
-  emit_spreads(emit_op(e, opcode.ListFrom(count)), rest)
-}
-
-fn emit_spreads(
-  e: Emitter,
-  elements: List(Option(ast.Expression)),
-) -> Result(#(Emitter, Int), EmitError) {
-  use #(e, count, rest) <- result.try(emit_until_spread(e, elements, 0))
-  case rest {
-    [Some(ast.SpreadElement(argument:, ..)), ..rest] -> {
-      use e <- result.try(emit_expr(emit_list_add(e, count), argument))
-      emit_spreads(emit_op(e, opcode.ListSpread), rest)
+) -> Result(#(Int, List(Int), Emitter), EmitError) {
+  use #(count, holes, e) <- result.map({
+    use #(index, holes, e), element <- list.try_fold(elements, #(0, [], e))
+    use e <- result.map(case element {
+      Some(ast.SpreadElement(argument:, ..)) ->
+        emit_spread(e, argument, shares: index == 0)
+      Some(element) -> emit_expr(e, element)
+      None -> Ok(e)
+    })
+    case element {
+      Some(_) -> #(index + 1, holes, e)
+      None -> #(index + 1, [index, ..holes], e)
     }
-    _ -> Ok(#(e, count))
-  }
+  })
+  #(count, list.reverse(holes), e)
 }
 
-fn emit_list_add(e: Emitter, count: Int) -> Emitter {
-  case count {
-    0 -> e
-    _ -> emit_op(e, opcode.ListAdd(count))
-  }
-}
-
-fn emit_args_list(
+// what iterates runs in this code's own loop, and is no call from the host
+fn emit_spread(
   e: Emitter,
-  args: List(ast.Expression),
+  iterable: ast.Expression,
+  shares shares: Bool,
 ) -> Result(Emitter, EmitError) {
-  use #(e, count) <- result.map(emit_list_with_spread(e, list.map(args, Some)))
-  emit_list_add(e, count)
+  let #(done, e) = fresh_label(e)
+  use e <- result.map(emit_iterable(e, iterable, fn(e) { e }))
+  e
+  |> emit_ir(IrSpread(done:, shares:))
+  |> emit_op(opcode.GetIterator)
+  |> emit_drain
+  |> emit_ir(IrLabel(done))
 }
 
-// how many it emitted, and the ones left
-fn emit_until_spread(
-  e: Emitter,
-  elements: List(Option(ast.Expression)),
-  count: Int,
-) -> Result(#(Emitter, Int, List(Option(ast.Expression))), EmitError) {
-  case elements {
-    [] | [Some(ast.SpreadElement(..)), ..] -> Ok(#(e, count, elements))
-    [Some(expr), ..rest] -> {
-      use e <- result.try(emit_expr(e, expr))
-      emit_until_spread(e, rest, count + 1)
-    }
-    [None, ..rest] ->
-      emit_op(e, opcode.PushConst(types.mk_hole()))
-      |> emit_until_spread(rest, count + 1)
-  }
+// [iterator] -> [values], without closing it
+fn emit_drain(e: Emitter) -> Emitter {
+  let #(next, e) = fresh_label(e)
+  let #(exhausted, e) = fresh_label(e)
+  e
+  |> emit_op(opcode.SpreadStart)
+  |> emit_ir(IrLabel(next))
+  |> emit_op(opcode.IteratorNext)
+  |> emit_ir(IrJumpIfTrue(exhausted))
+  |> emit_op(opcode.SpreadPush)
+  |> emit_ir(IrJump(next))
+  |> emit_ir(IrLabel(exhausted))
+  |> emit_op(opcode.SpreadEnd)
+}
+
+// §13.15.5.3 [iterator] -> [array], for a rest element
+fn emit_iterator_rest(e: Emitter) -> Emitter {
+  let #(done, e) = fresh_label(e)
+  e
+  |> emit_ir(IrSpread(done:, shares: True))
+  |> emit_drain
+  |> emit_ir(IrLabel(done))
+  |> emit_op(opcode.ArrayFromItems(1))
 }
 
 // what sits under the arguments: [f], [f, receiver], or [new_target, ctor]
@@ -4481,13 +4464,22 @@ fn emit_call_args(
       })
     }
     True -> {
-      use e <- result.map(emit_args_list(e, args))
+      use e <- result.map(list.try_fold(args, e, emit_arg))
+      let items = list.length(args)
       emit_op(e, case form {
-        PlainCall -> opcode.CallApply
-        MethodCall -> opcode.CallMethodApply
-        Construct | NewCall -> opcode.CallConstructorApply
+        PlainCall -> opcode.CallSpread(items:)
+        MethodCall -> opcode.CallMethodSpread(items:)
+        Construct | NewCall -> opcode.CallConstructorSpread(items:)
       })
     }
+  }
+}
+
+// one item of the stack, whichever it is
+fn emit_arg(e: Emitter, arg: ast.Expression) -> Result(Emitter, EmitError) {
+  case arg {
+    ast.SpreadElement(argument:, ..) -> emit_spread(e, argument, shares: False)
+    _ -> emit_expr(e, arg)
   }
 }
 
@@ -4611,11 +4603,20 @@ fn emit_for_of_common(
   e |> emit_ir(IrLabel(end)) |> pop_frame |> leave_for_scope(save)
 }
 
-// leaves the iterator record. m.keys(), m.values() and m.entries() skip the
-// call when no code could notice
+// leaves the iterator record
 fn emit_sync_iterator(
   e: Emitter,
   iterable: ast.Expression,
+) -> Result(Emitter, EmitError) {
+  emit_iterable(e, iterable, emit_op(_, opcode.GetIterator))
+}
+
+// m.keys(), m.values() and m.entries() skip the call when no code could notice, and
+// leave the iterator record. Anything else has `finish` after it
+fn emit_iterable(
+  e: Emitter,
+  iterable: ast.Expression,
+  finish: fn(Emitter) -> Emitter,
 ) -> Result(Emitter, EmitError) {
   case ast_util.collection_view(iterable) {
     Some(#(object, ast.Dot(name:, ..), view)) -> {
@@ -4625,10 +4626,10 @@ fn emit_sync_iterator(
       |> emit_ir(IrIterateView(view, hit))
       |> emit_get_field_keep(name)
       |> emit_op(opcode.CallMethod(0))
-      |> emit_op(opcode.GetIterator)
+      |> finish
       |> emit_ir(IrLabel(hit))
     }
-    _ -> result.map(emit_expr(e, iterable), emit_op(_, opcode.GetIterator))
+    _ -> result.map(emit_expr(e, iterable), finish)
   }
 }
 
@@ -5105,34 +5106,24 @@ fn emit_array_assign_elements(
   }
 }
 
-// member lrefs evaluate before IteratorStep; rot3/unrot4 park iter at guard depth
+// member lrefs evaluate before IteratorStep, which finds the iterator under them
 fn emit_array_assign_element(
   e: Emitter,
   target: ast.Expression,
 ) -> Result(Emitter, EmitError) {
   case classify_assign_target(target) {
-    // [iter] -> [iter, obj] -> next -> [value, iter, obj] -> rot3, swap -> PutField -> [iter]
     StaticMember(object:, prop:) -> {
       use e <- result.map(emit_expr(e, object))
       e
-      |> emit_op(opcode.Swap)
-      |> emit_op(opcode.IteratorNext)
-      |> emit_op(opcode.Pop)
-      |> emit_op(opcode.Rot3)
-      |> emit_op(opcode.Swap)
+      |> emit_iterator_next_under(1)
       |> emit_put_field(prop)
       |> emit_op(opcode.Pop)
     }
-    // [key, obj, iter] -> rot3 -> next -> swap, unrot4 -> [value, key, obj, iter] -> PutElem
     ComputedMember(object:, key:) -> {
       use e <- result.try(emit_expr(e, object))
       use e <- result.map(emit_expr(e, key))
       e
-      |> emit_op(opcode.Rot3)
-      |> emit_op(opcode.IteratorNext)
-      |> emit_op(opcode.Pop)
-      |> emit_op(opcode.Swap)
-      |> emit_op(opcode.Unrot4)
+      |> emit_iterator_next_under(2)
       |> emit_op(opcode.PutElem)
       |> emit_op(opcode.Pop)
     }
@@ -5145,19 +5136,28 @@ fn emit_array_assign_element(
   }
 }
 
-// non-pattern rest targets evaluate their ref before draining; pop F_body before IteratorRest
+// [..over, iter] -> [value, ..over, iter]
+fn emit_iterator_next_under(e: Emitter, over: Int) -> Emitter {
+  e
+  |> emit_op(opcode.LiftIterator(over))
+  |> emit_op(opcode.IteratorNext)
+  |> emit_op(opcode.Pop)
+  |> emit_op(opcode.LowerIterator(over))
+}
+
+// non-pattern rest targets evaluate their ref before draining; pop F_body before that
 fn emit_array_assign_rest(
   e: Emitter,
   target: ast.Expression,
   close_throw: LabelId,
 ) -> Result(#(Bool, Emitter), EmitError) {
   case classify_assign_target(target) {
-    // [iter] -> [obj, iter] -> swap -> PopTry -> IteratorRest -> PutField
+    // [iter] -> [obj, iter] -> swap -> PopTry -> rest -> PutField
     StaticMember(object:, prop:) -> {
       use e <- result.map(emit_expr(e, object))
       let e = emit_op(e, opcode.Swap)
       let e = emit_op(e, opcode.PopTry)
-      let e = emit_op(e, opcode.IteratorRest)
+      let e = emit_iterator_rest(e)
       let e = emit_put_field(e, prop)
       #(True, emit_op(e, opcode.Pop))
     }
@@ -5170,14 +5170,14 @@ fn emit_array_assign_rest(
       use e <- result.map(emit_expr(e, key))
       let e = emit_op(e, opcode.Swap)
       let e = emit_op(e, opcode.PopTry)
-      let e = emit_op(e, opcode.IteratorRest)
+      let e = emit_iterator_rest(e)
       let e = emit_op(e, opcode.PutElem)
       #(True, emit_op(e, opcode.Pop))
     }
     // identifiers and nested patterns: drain first
     SuperMember(..) | PlainTarget(_) -> {
       let e = emit_op(e, opcode.PopTry)
-      let e = emit_op(e, opcode.IteratorRest)
+      let e = emit_iterator_rest(e)
       use e <- result.map(emit_destructuring_assign(e, target))
       #(True, e)
     }
@@ -5496,7 +5496,7 @@ fn emit_array_elements(
   case el {
     // pop F_body before draining: no close on any later throw
     ast.RestElement(argument:) -> {
-      let e = e |> emit_op(opcode.PopTry) |> emit_op(opcode.IteratorRest)
+      let e = e |> emit_op(opcode.PopTry) |> emit_iterator_rest
       use e <- result.map(emit_destructuring_bind(e, argument, binding_kind))
       #(True, e)
     }

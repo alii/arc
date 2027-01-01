@@ -37,12 +37,8 @@ native(Cells, {?HANDLE_TAG, IId} = IterH, {?HANDLE_TAG, NId}) ->
                     {native_next, Which, IterH};
                 {?NATIVEFN_TAG, ?TOKEN_GENERATOR_NEXT, _, _, _} ->
                     case arc_rt_arena_ffi:probe(IId, Cells) of
-                        ICell when element(1, ICell) =:= ?SOBJECT_TAG,
-                                   element(1, element(?SOBJECT_KIND, ICell))
-                                       =:= ?GENERATOROBJ_TAG ->
-                            {native_generator,
-                             element(?GENERATOROBJ_DATA,
-                                     element(?SOBJECT_KIND, ICell))};
+                        {?SOBJECT_TAG, {?GENERATOROBJ_TAG, _}, _, _, _, _} ->
+                            {native_generator, IterH};
                         _ -> native_miss
                     end;
                 _ -> native_miss
@@ -89,8 +85,8 @@ iter_step_ids(St, Cells, IterId, NextId) ->
         _ -> iter_miss
     end.
 
-iter_step_with(?TOKEN_GENERATOR_NEXT, {?GENERATOROBJ_TAG, DataH}, _, _, _, _) ->
-    {resume_generator, DataH};
+iter_step_with(?TOKEN_GENERATOR_NEXT, {?GENERATOROBJ_TAG, _}, _, _, IterId, _) ->
+    {resume_generator, {?HANDLE_TAG, IterId}};
 iter_step_with(?TOKEN_ARRAY_ITER_NEXT, {?ARRAYITERATOR_TAG, _, Index, _}, St, _, _, _)
   when Index < 0 ->
     {advanced, true, undefined, St};
@@ -120,6 +116,14 @@ iter_step_with(?TOKEN_ARRAY_ITER_NEXT,
             ?ADVANCE(-1, true, undefined);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} when Kind =:= ?ARRAYITER_KEYS ->
             ?ADVANCE(Index + 1, false, Index);
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = Array, _, _, _, _} ->
+            case arc_rt_buffer_ffi:next_element(Cells, Array, Index) of
+                {ok, _} when Kind =:= ?ARRAYITER_KEYS -> ?ADVANCE(Index + 1, false, Index);
+                {ok, V} when Kind =:= ?ARRAYITER_VALUES -> ?ADVANCE(Index + 1, false, V);
+                {ok, V} -> ?ADVANCE_PAIR(Index + 1, Index, V);
+                done -> ?ADVANCE(-1, true, undefined);
+                miss -> iter_miss
+            end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, Els, _} ->
             case map_size(Props) =/= 0
                  andalso is_map_key(?INDEX_SLOT(Index), Props) of
@@ -178,9 +182,11 @@ iter_step_with(?TOKEN_SET_ITER_NEXT,
     end;
 iter_step_with(_, _, _, _, _, _) -> iter_miss.
 
-%% unobserved for-of state {arc_iter, Target, Index, NextFn, View}; strings index by
-%% byte. {record or miss, agent}
+%% unobserved for-of state {arc_iter, Target, Index, NextFn, View}, where strings index
+%% by byte, or a generator's record. {record or miss, agent}
 array_iter_start(St, V) -> started(St, arc_rt_iteration_ffi:start(St, V)).
+
+is_started(Record) -> Record =/= miss.
 
 %% the record for V.keys(), V.values() or V.entries(), when the call and
 %% GetIterator on its result observe nothing
@@ -189,8 +195,6 @@ view_iter_start(St, V, View) ->
         {learned, Record, _} -> Record;
         Started -> Started
     end.
-
-is_started(Record) -> Record =/= miss.
 
 started(St, {learned, Record, Lesson}) -> {Record, arc_rt_iteration_ffi:learn(St, Lesson)};
 started(St, Started) -> {Started, St}.
@@ -240,6 +244,13 @@ array_iter_next(St, {?ARC_ITER, {?HANDLE_TAG, T}, I, _, View} = R) ->
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} when View =:= ?VIEW_KEYS ->
             {iter_step, false, I, setelement(3, R, I + 1)};
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = Array, _, _, _, _}
+          when View =:= ?VIEW_VALUES ->
+            case arc_rt_buffer_ffi:next_element(element(?AGENT_CELLS, St), Array, I) of
+                {ok, V} -> {iter_step, false, V, setelement(3, R, I + 1)};
+                done -> {iter_step, true, undefined, undefined};
+                miss -> iter_miss
+            end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, Els, _} ->
             case map_size(Props) =/= 0
                  andalso is_map_key(?INDEX_SLOT(I), Props) of
@@ -282,8 +293,8 @@ for_of_next(St, R) ->
         {pair_advanced, K, V, St1} ->
             {Pair, St2} = 'arc@rt@obj':new_array(St1, [K, V]),
             {{false, Pair, R}, St2};
-        {resume_generator, DataH} ->
-            case 'arc@rt@lang':generator_step(St, R, DataH) of
+        {resume_generator, Generator} ->
+            case 'arc@rt@lang':generator_step(St, R, Generator) of
                 {{?SOME, V}, St2} -> {{false, V, R}, St2};
                 {?NONE, St2} -> {{true, undefined, undefined}, St2}
             end;

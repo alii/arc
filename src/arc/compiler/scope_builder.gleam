@@ -638,15 +638,11 @@ pub fn discard(sb: ScopeBuilder, id: ScopeId) -> ScopeBuilder {
   )
 }
 
-fn block_prunable(scope: RawScope) -> Bool {
-  scope.kind == Block && dict.is_empty(scope.bindings) && !scope.is_var_boundary
-}
-
-// v8 finalize_block_scope: splice out a block with no bindings
-fn prune_empty_block(sb: ScopeBuilder, id: ScopeId) -> ScopeBuilder {
+// v8 finalize_block_scope: splice out a block with no declarations
+fn prune_block(sb: ScopeBuilder, id: ScopeId) -> ScopeBuilder {
   let scope = scope_at(sb, id)
-  case block_prunable(scope), scope.parent {
-    True, Some(parent_id) -> {
+  case scope.parent {
+    Some(parent_id) -> {
       // keep the eval flag or eval() silently goes indirect
       let sb = case scope.contains_direct_eval {
         False -> sb
@@ -687,7 +683,7 @@ fn prune_empty_block(sb: ScopeBuilder, id: ScopeId) -> ScopeBuilder {
           |> dict.delete(id),
       )
     }
-    _, _ -> sb
+    None -> sb
   }
 }
 
@@ -798,10 +794,14 @@ pub fn reorder_switch_children(
   set_children(sb, switch_id, list.flatten([fn_decls, tests, rest]))
 }
 
-pub fn close_block(sb: ScopeBuilder, block_id: ScopeId) -> ScopeBuilder {
-  case block_prunable(scope_at(sb, block_id)) {
-    True -> prune_empty_block(sb, block_id)
-    False -> reorder_block_children(sb, block_id)
+pub fn close_block(
+  sb: ScopeBuilder,
+  block_id: ScopeId,
+  declares declares: Bool,
+) -> ScopeBuilder {
+  case declares {
+    True -> reorder_block_children(sb, block_id)
+    False -> prune_block(sb, block_id)
   }
 }
 

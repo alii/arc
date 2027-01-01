@@ -45,6 +45,7 @@ idx(<<"REALM_MAP_ITER_PROTO">>) -> ?REALM_MAP_ITER_PROTO;
 idx(<<"REALM_SET_ITER_PROTO">>) -> ?REALM_SET_ITER_PROTO;
 idx(<<"REALM_GLOBAL_OBJECT">>) -> ?REALM_GLOBAL_OBJECT;
 idx(<<"REALM_ID">>) -> ?REALM_ID;
+idx(<<"REALM_GENERATOR">>) -> ?REALM_GENERATOR;
 idx(<<"REALM_SIZE">>) -> ?REALM_SIZE;
 idx(<<"BUILTINPAIR_PROTOTYPE">>) -> ?BUILTINPAIR_PROTOTYPE;
 idx(<<"BUILTINPAIR_CONSTRUCTOR">>) -> ?BUILTINPAIR_CONSTRUCTOR;
@@ -98,8 +99,9 @@ idx(<<"ARRAYITERATOR_TARGET">>) -> ?ARRAYITERATOR_TARGET;
 idx(<<"ARRAYITERATOR_INDEX">>) -> ?ARRAYITERATOR_INDEX;
 idx(<<"ARRAYITERATOR_KIND">>) -> ?ARRAYITERATOR_KIND;
 idx(<<"ARRAYITERATOR_SIZE">>) -> ?ARRAYITERATOR_SIZE;
-idx(<<"GENERATOROBJ_DATA">>) -> ?GENERATOROBJ_DATA;
+idx(<<"GENERATOROBJ_BODY">>) -> ?GENERATOROBJ_BODY;
 idx(<<"GENERATOROBJ_SIZE">>) -> ?GENERATOROBJ_SIZE;
+idx(<<"BODYWAITS_RESUME">>) -> ?BODYWAITS_RESUME;
 idx(<<"SBOX_VALUE">>) -> ?SBOX_VALUE;
 idx(<<"FNFLAGS_IS_CONSTRUCTOR">>) -> ?FNFLAGS_IS_CONSTRUCTOR;
 idx(<<"FNFLAGS_IS_CLASS_CONSTRUCTOR">>) -> ?FNFLAGS_IS_CLASS_CONSTRUCTOR;
@@ -179,14 +181,17 @@ tag(<<"SHAPE_TAG">>) -> ?SHAPE_TAG;
 tag(<<"STEP_RETURN">>) -> ?STEP_RETURN;
 tag(<<"STEP_THROW">>) -> ?STEP_THROW;
 tag(<<"STEP_YIELD">>) -> ?STEP_YIELD;
+tag(<<"STEP_HAND_ON">>) -> ?STEP_HAND_ON;
 tag(<<"STEP_AWAIT">>) -> ?STEP_AWAIT;
 tag(<<"RESUMECOMPILED_TAG">>) -> ?RESUMECOMPILED_TAG;
-tag(<<"RESUMEFRAME_TAG">>) -> ?RESUMEFRAME_TAG;
+tag(<<"SUSPENDEDFRAME_TAG">>) -> ?SUSPENDEDFRAME_TAG;
+tag(<<"BODYWAITS_TAG">>) -> ?BODYWAITS_TAG;
+tag(<<"BODYRUNS">>) -> ?BODYRUNS;
+tag(<<"BODYENDED">>) -> ?BODYENDED;
 tag(<<"COMPILEDFN_TAG">>) -> ?COMPILEDFN_TAG;
 tag(<<"DIRECT_ENTRY_TAG">>) -> ?DIRECT_ENTRY_TAG;
 tag(<<"BIRTH_SETTLED">>) -> ?BIRTH_SETTLED;
 tag(<<"BIRTHPENDING_TAG">>) -> ?BIRTHPENDING_TAG;
-tag(<<"SGENERATOR_TAG">>) -> ?SGENERATOR_TAG;
 tag(<<"SASYNCGEN_TAG">>) -> ?SASYNCGEN_TAG;
 tag(<<"SASYNCCONTEXT_TAG">>) -> ?SASYNCCONTEXT_TAG;
 tag(<<"BYTECODEFN_TAG">>) -> ?BYTECODEFN_TAG;
@@ -204,7 +209,9 @@ tag(<<"SETITER_VALUES">>) -> ?SETITER_VALUES;
 tag(<<"GENERATOROBJ_TAG">>) -> ?GENERATOROBJ_TAG;
 tag(<<"TOKEN_ARRAY_ITER_NEXT">>) -> ?TOKEN_ARRAY_ITER_NEXT;
 tag(<<"TOKEN_GENERATOR_NEXT">>) -> ?TOKEN_GENERATOR_NEXT;
+tag(<<"TOKEN_GENERATOR_RETURN">>) -> ?TOKEN_GENERATOR_RETURN;
 tag(<<"TOKEN_ARRAY_VALUES">>) -> ?TOKEN_ARRAY_VALUES;
+tag(<<"TOKEN_TYPED_ARRAY_VALUES">>) -> ?TOKEN_TYPED_ARRAY_VALUES;
 tag(<<"TOKEN_ARRAY_KEYS">>) -> ?TOKEN_ARRAY_KEYS;
 tag(<<"TOKEN_ARRAY_ENTRIES">>) -> ?TOKEN_ARRAY_ENTRIES;
 tag(<<"TOKEN_MAP_KEYS">>) -> ?TOKEN_MAP_KEYS;
@@ -305,7 +312,7 @@ thread_records() ->
      ?FIELDS("arc@rt@types_BytecodeFn", bytecode_fn),
      ?FIELDS("arc@rt@types_FrameInfo", frame_info),
      ?FIELDS("arc@rt@bytecode_FuncTemplate", func_template),
-     ?FIELDS("arc@rt@bytecode_SuspendedFrame", suspended_frame),
+     ?FIELDS("arc@rt@types_SuspendedFrame", suspended_frame),
      ?FIELDS("arc@interp@state_State", state),
      ?FIELDS("arc@interp@state_Frame", frame),
      ?FIELDS("arc@interp@state_SavedFrame", saved_frame),

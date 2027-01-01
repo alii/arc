@@ -8,10 +8,11 @@ import arc/bytecode/symbol.{type SymbolId}
 import arc/host_hooks.{type ConsoleLevel, type HostHooks}
 import arc/internal/ordered_entries.{type OrderedEntries}
 import arc/internal/tree_array.{type TreeArray}
+import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/arena.{type Arena}
 import arc/rt/bytecode.{
-  type CallView, type EnvTuple, type FnFlags, type FuncTemplate,
-  type SuspendedFrame,
+  type CallView, type EnvTuple, type FnFlags, type FuncTemplate, type ParkedAt,
+  type TryFrame,
 }
 import arc/rt/integrity.{type Integrity}
 import arc/rt/intl_data.{
@@ -1681,7 +1682,7 @@ pub type ObjKind {
   StringIterator(source: String, index: Int)
   RegExpStringIterator(matcher: Handle, subject: JsVal, step: MatchAllStep)
   PromiseObj(state: PromiseState, is_handled: Bool)
-  GeneratorObj(data: Handle)
+  GeneratorObj(body: GeneratorBody)
   AsyncGeneratorObj(data: Handle)
   AsyncFromSyncIterator(sync_rec: Handle)
   IteratorHelperObj(gen_state: GeneratorState, body: HelperBody)
@@ -1704,7 +1705,6 @@ pub type Cell {
     extensible: Integrity,
   )
   SBox(value: JsVal)
-  SGenerator(state: GeneratorState, resume: Resume)
   SAsyncGen(
     state: AsyncGenState,
     resume: Resume,
@@ -1901,15 +1901,35 @@ pub type StateMachine
 // the state machine's saved locals tuple
 pub type Locals
 
+/// how to go on with the body of a generator or async function that waits
 pub type Resume {
   ResumeCompiled(machine: StateMachine, resume_point: Int, locals: Locals)
-  ResumeFrame(frame: SuspendedFrame)
+  SuspendedFrame(
+    template: FuncTemplate,
+    pc: Int,
+    locals: TupleArray(JsVal),
+    stack: List(JsVal),
+    try_stack: List(TryFrame),
+    eval_env: Option(Handle),
+    parked: ParkedAt,
+    call_args: List(JsVal),
+    realm: Int,
+    unit_id: Int,
+  )
+}
+
+pub type GeneratorBody {
+  BodyWaits(resume: Resume)
+  BodyRuns
+  BodyEnded
 }
 
 pub type Step {
   StepReturn(JsVal)
   StepThrow(JsVal)
   StepYield(value: JsVal, resume: Resume)
+  // §27.5.3.8 yield* gives the result of another iterator as it got it
+  StepHandOn(result: JsVal, resume: Resume)
   StepAwait(value: JsVal, resume: Resume)
 }
 
@@ -2142,7 +2162,7 @@ pub type JsOps {
     settle: fn(Agent, Handle) -> #(CallView, Agent),
     construct_bytecode: fn(Agent, Handle, List(JsVal), JsVal) ->
       #(Handle, Agent),
-    resume_frame: fn(Agent, SuspendedFrame, #(Int, JsVal)) -> #(Step, Agent),
+    resume_frame: fn(Agent, Resume, #(Int, JsVal)) -> #(Step, Agent),
     // the whole turn of an async function, by its context's id, resume and
     // promise and the value its await ended with. None if that takes the long way
     resume_async: fn(Agent, Handle, Resume, Handle, JsVal) -> Option(Agent),

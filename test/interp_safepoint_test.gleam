@@ -2,19 +2,19 @@ import arc/bytecode/lexical
 import arc/bytecode/line_table
 import arc/internal/tuple_array
 import arc/interp/safepoint
-import arc/interp/state.{type State, Frame, Outermost, SavedFrame, State}
-import arc/rt/async as rt_async
-import arc/rt/bytecode.{
-  type FuncTemplate, FnFlags, FuncTemplate, ParkedOp, SuspendedFrame,
+import arc/interp/state.{
+  type State, AnyValue, Frame, Outermost, SavedFrame, State,
 }
+import arc/rt/async as rt_async
+import arc/rt/bytecode.{type FuncTemplate, FnFlags, FuncTemplate, ParkedOp}
 import arc/rt/gc as rt_gc
 import arc/rt/lang as rt_lang
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, Agent, BirthSettled, BytecodeFn,
-  GenSuspendedYield, HostJob, KHandle, ResumeFrame, SGenerator, classify,
+  type Agent, type Handle, type JsVal, Agent, BirthSettled, BodyWaits,
+  BytecodeFn, GeneratorObj, HostJob, KHandle, SuspendedFrame, classify,
   mk_object, mk_undefined, plain_object,
 }
 import gleam/option.{None, Some}
@@ -147,7 +147,7 @@ fn with_caller_frame(state: State, held: JsVal) -> State {
       pc: 1,
       stack: [held],
       locals: state.locals,
-      constructor_this: None,
+      expects: AnyValue,
     )
   State(
     ..state,
@@ -241,14 +241,15 @@ pub fn parked_frame_roots_its_registers_test() {
   let #(arg_h, arg, st) = new_object(st)
   let #(env_h, _, st) = new_object(st)
   let #(dead_h, _, st) = new_object(st)
-  let frame =
+  let #(proto_h, _, st) = new_object(st)
+  let resume =
     SuspendedFrame(
       template: empty_template(),
       pc: 3,
       locals: tuple_array.from_list([mk_undefined(), local]),
       stack: [stacked],
       try_stack: [],
-      eval_env: Some(mk_object(env_h)),
+      eval_env: Some(env_h),
       parked: ParkedOp,
       call_args: [arg],
       realm: st.realm.id,
@@ -257,13 +258,18 @@ pub fn parked_frame_roots_its_registers_test() {
   let #(gen_h, st) =
     rt_store.cell_new(
       st,
-      SGenerator(state: GenSuspendedYield, resume: ResumeFrame(frame)),
+      plain_object(
+        GeneratorObj(BodyWaits(resume:)),
+        Some(proto_h),
+        prop_map.new(),
+      ),
     )
   let st = rt_gc.collect(st, [gen_h])
   assert rt_gc.is_live(st, local_h)
   assert rt_gc.is_live(st, stacked_h)
   assert rt_gc.is_live(st, arg_h)
   assert rt_gc.is_live(st, env_h)
+  assert rt_gc.is_live(st, proto_h)
   assert !rt_gc.is_live(st, dead_h)
   let st = rt_gc.collect(st, [])
   assert !rt_gc.is_live(st, local_h)

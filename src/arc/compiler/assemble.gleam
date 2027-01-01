@@ -8,9 +8,9 @@ import arc/bytecode/opcode.{
   IrIncLocalCmpLocalJump, IrIncLocalJump, IrIterateView, IrJump, IrJumpIfFalse,
   IrJumpIfFalseOrPop, IrJumpIfLocal, IrJumpIfNotNullish, IrJumpIfNotNullishOrPop,
   IrJumpIfNullish, IrJumpIfTrue, IrJumpIfTrueOrPop, IrJumpUndefinedIfNullish,
-  IrLabel, IrLine, IrPushTry, IrPutField, IrUnpackArray, IrWithDeleteVar,
-  IrWithGetRefValue, IrWithGetVar, IrWithGetVarThis, IrWithMakeRef,
-  IrWithPutRefValue, IrWithPutVar,
+  IrLabel, IrLine, IrPushTry, IrPutField, IrSpread, IrUnpackArray,
+  IrWithDeleteVar, IrWithGetRefValue, IrWithGetVar, IrWithGetVarThis,
+  IrWithMakeRef, IrWithPutRefValue, IrWithPutVar,
 }
 import arc/compiler/peephole
 import arc/internal/tuple_array
@@ -221,7 +221,8 @@ fn may_allocate(op: IrOp) -> Bool {
         | opcode.Dup
         | opcode.Swap
         | opcode.Rot3
-        | opcode.Unrot4
+        | opcode.LiftIterator(_)
+        | opcode.LowerIterator(_)
         | opcode.GetLocal(_)
         | opcode.PutLocal(_)
         | opcode.PutLocalCheckInit(_)
@@ -244,6 +245,11 @@ fn may_allocate(op: IrOp) -> Bool {
         | opcode.JumpIfNotNullish(_)
         | opcode.UnpackArray(..)
         | opcode.IterateView(..)
+        | opcode.Spread(..)
+        | opcode.SpreadStart
+        | opcode.SpreadPush
+        | opcode.SpreadEnd
+        | opcode.SpreadArguments
         | opcode.Gosub(_)
         | opcode.Ret
         | opcode.Throw
@@ -292,6 +298,8 @@ fn may_allocate(op: IrOp) -> Bool {
         | opcode.GetFieldCall(_)
         | opcode.GetFieldCall1(..)
         | opcode.GetLocalFieldCall(..)
+        | opcode.CallSpread(_)
+        | opcode.CallMethodSpread(_)
         | opcode.IteratorNext
         | opcode.ForInNext
         | opcode.Yield -> False
@@ -310,6 +318,7 @@ fn may_allocate(op: IrOp) -> Bool {
     | IrJumpUndefinedIfNullish(_)
     | IrUnpackArray(..)
     | IrIterateView(..)
+    | IrSpread(..)
     | IrPushTry(..)
     | IrGosub(_)
     | IrGetField(_)
@@ -361,6 +370,7 @@ fn label_refs(op: IrOp) -> List(LabelId) {
     | IrJumpUndefinedIfNullish(l)
     | IrUnpackArray(_, l)
     | IrIterateView(_, l)
+    | IrSpread(done: l, ..)
     | IrGosub(l)
     | IrAsyncYieldStarResume(l)
     | IrWithGetVar(_, l)
@@ -489,6 +499,7 @@ fn assemble_op(op: IrOp, labels: Dict(LabelId, Pc), pc: Pc) -> Op {
       opcode.JumpUndefinedIfNullish(label_pc(labels, l))
     IrIterateView(view, l) -> opcode.IterateView(view, label_pc(labels, l))
     IrUnpackArray(count, l) -> opcode.UnpackArray(count, label_pc(labels, l))
+    IrSpread(done:, shares:) -> opcode.Spread(label_pc(labels, done), shares:)
     IrPushTry(l, kind) ->
       opcode.PushTry(label_pc(labels, l), assemble_try_kind(labels, kind))
     IrGosub(l) -> opcode.Gosub(label_pc(labels, l))

@@ -3,7 +3,7 @@
 %% pieces of them
 -module(arc_rt_buffer_ffi).
 -export([split/1, zeros/1, kept/1, join/1, locate/3, read_region/3, write_region/4, update/5,
-         element_at/5, with_element/6]).
+         element_at/5, next_element/3, elements_from/3, is_in_bounds/2, with_element/6]).
 
 -include("arc_rt_layout.hrl").
 
@@ -138,6 +138,53 @@ element_at(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx)
         _ -> miss
     end;
 element_at(_, _, _, _, _) -> miss.
+
+%% for a typed array of this kind, {ok, its element at Idx}, done when it has fewer,
+%% or miss
+next_element(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len} = Length} = Array, Idx) ->
+    case element_at(storage_at(Cells, Buf), Kind, Offset, Length, Idx) of
+        miss when Idx >= Len ->
+            case is_in_bounds(Cells, Array) of
+                true -> done;
+                false -> miss
+            end;
+        miss -> miss;
+        V -> {ok, V}
+    end;
+next_element(_, _, _) -> miss.
+
+%% all its elements from Idx on, or miss
+elements_from(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len} = Length} = Array, Idx) ->
+    case is_in_bounds(Cells, Array) andalso storage_at(Cells, Buf) of
+        false -> miss;
+        {bytes, Bin, _} when Kind =:= {num_kind, uint8_kind}, Idx =< Len ->
+            binary_to_list(binary:part(Bin, Offset + Idx, Len - Idx));
+        Storage -> elements(Storage, Kind, Offset, Length, Idx, Len - 1, [])
+    end;
+elements_from(_, _, _) -> miss.
+
+elements(_, _, _, _, From, Idx, Acc) when Idx < From -> Acc;
+elements(Storage, Kind, Offset, Length, From, Idx, Acc) ->
+    case element_at(Storage, Kind, Offset, Length, Idx) of
+        miss -> miss;
+        V -> elements(Storage, Kind, Offset, Length, From, Idx - 1, [V | Acc])
+    end.
+
+%% whether it has a fixed length, all of it within its buffer, and numbers in it
+is_in_bounds(Cells, {?TYPEDARRAYOBJ_TAG, Buf, {num_kind, Kind}, Offset, {?SOME, Len}}) ->
+    End = Offset + (Len bsl size_bits(Kind)),
+    case storage_at(Cells, Buf) of
+        {bytes, Bin, _} -> End =< byte_size(Bin);
+        {chunked, _, Total, _} -> End =< Total;
+        _ -> false
+    end;
+is_in_bounds(_, _) -> false.
+
+storage_at(Cells, {?HANDLE_TAG, Buf}) ->
+    case arc_rt_arena_ffi:get(Buf, Cells) of
+        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, _, _, _, _} -> Storage;
+        _ -> none
+    end.
 
 -define(AT(Segment), begin <<_:Off/binary, Segment, _/binary>> = Bin, V end).
 decode(uint8_kind, Bin, Off) -> ?AT(V:8);

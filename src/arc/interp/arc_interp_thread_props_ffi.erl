@@ -8,7 +8,7 @@
          put_elem/2, put_elem_pop/2,
          get_global/4, typeof_global/4, put_global/4,
          get_boxed/4, get_env_boxed/4, put_boxed/3, put_env_boxed/3, box_local/2,
-         first_fields/6, next_value/21, new_cell/20, new_function/20]).
+         first_fields/6, next_value/20, new_cell/20, new_function/20]).
 
 -include("arc_interp_thread.hrl").
 
@@ -96,25 +96,28 @@ Name(Recv, St, ?ENV, More, Id, K) ->
     end).
 
 %% what an object with Kind, Proto and Props on the way up has for K
--define(ON_PLAIN(Walk, More, PropText, Found, Missed, Left),
+-define(ON_PLAIN(Walk, More, PropText, Found, Gets, Missed, Left),
         case named_plain(Kind, K) of
             true ->
                 case Props of
                     #{Id := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}} when PropText -> Found;
+                    #{Id := {Text, {?ACCESSORPROPERTY_TAG, {?SOME, Getter}, _, _, _, _}}}
+                      when PropText ->
+                        Gets;
                     #{Id := _} -> Missed;
                     _ -> Walk(Recv, St, ?ENV1, More, Id, K, Cells, Proto, Left)
                 end;
             false -> Missed
         end).
 
--define(WALK(Walk, More, ShapeKey, PropText, Found, Missed),
+-define(WALK(Walk, More, ShapeKey, PropText, Found, Gets, Missed),
 Walk(Recv, St, ?ENV, More, Id, K, Cells, From, Fuel) ->
     ?STAY,
     case From of
         {?SOME, {?HANDLE_TAG, H}} when Fuel > 1 ->
             case arena_get(H, Cells) of
                 {?SOBJECT_TAG, Kind, Proto, Props, _, _} ->
-                    ?ON_PLAIN(Walk, More, PropText, Found, Missed, Fuel - 1);
+                    ?ON_PLAIN(Walk, More, PropText, Found, Gets, Missed, Fuel - 1);
                 Cell when ?IS_SHAPED(Cell) ->
                     case ?OFFSETS(Cell) of
                         #{Id := {SK, Off}} when ShapeKey ->
@@ -137,20 +140,46 @@ Walk(Recv, St, ?ENV, More, Id, K, Cells, From, Fuel) ->
 
 -define(PUSH_FOUND, ?GO1(N, V, St)).
 -define(PUSH_MISSED, get_missed(Recv, St, ?ENV1, N, Pc, K)).
+-define(PUSH_GOT, got(Getter, Recv, St, ?ENV1, N, Pc)).
 -define(CALL_FOUND, ?CALLS:call(V, St, ?ENV1, Site, Args, Recv)).
 -define(CALL_MISSED, call_missed(Recv, St, ?ENV1, ?CALL_MORE, K)).
 -define(SAME_KEY, ?KEY_TEXT(SK) =:= ?KEY_TEXT(K)).
 -define(SAME_NAME, Text =:= ?KEY_TEXT(K)).
 
 ?GET(get_exact, walk_exact, ?PUSH_MORE, true, true, ?PUSH_FOUND, ?PUSH_MISSED).
-?WALK(walk_exact, ?PUSH_MORE, true, true, ?PUSH_FOUND, ?PUSH_MISSED).
+?WALK(walk_exact, ?PUSH_MORE, true, true, ?PUSH_FOUND, ?PUSH_GOT, ?PUSH_MISSED).
 ?GET(get_hashed, walk_hashed, ?PUSH_MORE, ?SAME_KEY, ?SAME_NAME, ?PUSH_FOUND, ?PUSH_MISSED).
-?WALK(walk_hashed, ?PUSH_MORE, ?SAME_KEY, ?SAME_NAME, ?PUSH_FOUND, ?PUSH_MISSED).
+?WALK(walk_hashed, ?PUSH_MORE, ?SAME_KEY, ?SAME_NAME, ?PUSH_FOUND, ?PUSH_GOT, ?PUSH_MISSED).
 ?GET(call_exact, call_walk_exact, ?CALL_MORE, true, true, ?CALL_FOUND, ?CALL_MISSED).
-?WALK(call_walk_exact, ?CALL_MORE, true, true, ?CALL_FOUND, ?CALL_MISSED).
+?WALK(call_walk_exact, ?CALL_MORE, true, true, ?CALL_FOUND, ?CALL_MISSED, ?CALL_MISSED).
 ?GET(call_hashed, call_walk_hashed, ?CALL_MORE, ?SAME_KEY, ?SAME_NAME, ?CALL_FOUND,
      ?CALL_MISSED).
-?WALK(call_walk_hashed, ?CALL_MORE, ?SAME_KEY, ?SAME_NAME, ?CALL_FOUND, ?CALL_MISSED).
+?WALK(call_walk_hashed, ?CALL_MORE, ?SAME_KEY, ?SAME_NAME, ?CALL_FOUND, ?CALL_MISSED,
+      ?CALL_MISSED).
+
+%% goes on with what Getter gives for Recv
+got({?HANDLE_TAG, GetterId} = Getter, {?HANDLE_TAG, H} = Recv, St, ?ENV, N, Pc)
+  when H =:= NearId ->
+    case arena_get(GetterId, ?CELLS(A)) of
+        {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _}, _, _, _, _} ->
+            case counted(Token, element(?SOBJECT_KIND, Near), ?CELLS(A)) of
+                miss -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv);
+                Count -> ?GO(N, Count, St)
+            end;
+        _ -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv)
+    end;
+got(Getter, Recv, St, ?ENV, N, Pc) -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv).
+
+%% size and length of the engine's own collections, when there is nothing to throw
+counted({map_n, map_get_size}, {?MAPOBJ_TAG, Table}, _) -> 'arc@internal@ordered_entries':size(Table);
+counted({set_n, set_get_size}, {?SETOBJ_TAG, Table}, _) -> 'arc@internal@ordered_entries':size(Table);
+counted({typed_array_n, typed_array_get_length},
+        {?TYPEDARRAYOBJ_TAG, _, _, _, {?SOME, Len}} = Array, Cells) ->
+    case arc_rt_buffer_ffi:is_in_bounds(Cells, Array) of
+        true -> Len;
+        false -> miss
+    end;
+counted(_, _, _) -> miss.
 
 get_missed(js_tdz, St, ?ENV, _, Pc, _) -> ?CORE:tdz(js_tdz, St, ?ENV, Pc);
 get_missed(Recv, St, ?ENV, N, Pc, K) ->
@@ -188,7 +217,7 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
                 Slow
         end).
 %% the object hasn't the key, so its prototype likely has, as with a method
--define(ON_PROTO(Walk, More, PropText, Found, Missed, Slow),
+-define(ON_PROTO(Walk, More, PropText, Found, Gets, Missed, Slow),
         case Recv of
             {?HANDLE_TAG, H} ->
                 Cells = ?CELLS(A),
@@ -198,7 +227,7 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
                         {?SOME, {?HANDLE_TAG, P}} = Above = ?SHAPED_PROTO(Near1),
                         case arena_get(P, Cells) of
                             {?SOBJECT_TAG, Kind, Proto, Props, _, _} ->
-                                ?ON_PLAIN(Walk, More, PropText, Found, Missed,
+                                ?ON_PLAIN(Walk, More, PropText, Found, Gets, Missed,
                                           ?MAX_PROTO_HOPS - 1);
                             _ -> Walk(Recv, St, ?ENV1, More, Id, K, Cells, Above, ?MAX_PROTO_HOPS)
                         end;
@@ -213,19 +242,21 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
 -define(GET_ON_PROTO,
         case ?ID_IS_EXACT(Id) of
             true ->
-                ?ON_PROTO(walk_exact, ?PUSH_MORE, true, ?PUSH_FOUND, ?PUSH_MISSED,
+                ?ON_PROTO(walk_exact, ?PUSH_MORE, true, ?PUSH_FOUND, ?PUSH_GOT, ?PUSH_MISSED,
                           get_exact(Recv, St, ?ENV1, ?PUSH_MORE, Id, K));
             false ->
-                ?ON_PROTO(walk_hashed, ?PUSH_MORE, ?SAME_NAME, ?PUSH_FOUND, ?PUSH_MISSED,
+                ?ON_PROTO(walk_hashed, ?PUSH_MORE, ?SAME_NAME, ?PUSH_FOUND, ?PUSH_GOT, ?PUSH_MISSED,
                           get_hashed(Recv, St, ?ENV1, ?PUSH_MORE, Id, K))
         end).
 -define(CALL_ON_PROTO,
         case ?ID_IS_EXACT(Id) of
             true ->
                 ?ON_PROTO(call_walk_exact, ?CALL_MORE, true, ?CALL_FOUND, ?CALL_MISSED,
+                          ?CALL_MISSED,
                           call_exact(Recv, St, ?ENV1, ?CALL_MORE, Id, K));
             false ->
                 ?ON_PROTO(call_walk_hashed, ?CALL_MORE, ?SAME_NAME, ?CALL_FOUND, ?CALL_MISSED,
+                          ?CALL_MISSED,
                           call_hashed(Recv, St, ?ENV1, ?CALL_MORE, Id, K))
         end).
 
@@ -261,23 +292,24 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
                 ?STAY,
                 Slow
         end).
--define(ON_ABOVE(Walk, More, Found, Missed),
+-define(ON_ABOVE(Walk, More, Found, Gets, Missed),
         case arena_get(P, ?CELLS(A)) of
             {?SOBJECT_TAG, Kind, Proto, Props, _, _} ->
                 Cells = ?CELLS(A),
-                ?ON_PLAIN(Walk, More, ?ID_IS_EXACT(Id) orelse ?SAME_NAME, Found, Missed,
+                ?ON_PLAIN(Walk, More, ?ID_IS_EXACT(Id) orelse ?SAME_NAME, Found, Gets, Missed,
                           ?MAX_PROTO_HOPS - 1);
             _ -> Walk(Recv, St, ?ENV1, More, Id, K, ?CELLS(A), Above, ?MAX_PROTO_HOPS)
         end).
 -define(CALL_ON_KNOWN,
         ?ON_KNOWN(?KNOWN_METHOD(P =:= At, Place, Id1, ?ENTER(Method, Recv),
                                 ?CALLS:call(Method, St, ?ENV1, Site, Args, Recv),
-                                ?ON_ABOVE(call_walk_hashed, ?CALL_MORE, ?CALL_FOUND, ?CALL_MISSED)),
+                                ?ON_ABOVE(call_walk_hashed, ?CALL_MORE, ?CALL_FOUND, ?CALL_MISSED,
+                                          ?CALL_MISSED)),
                   call(Recv, St, ?ENV1, ?CALL_MORE, Id, K))).
 -define(GET_ON_KNOWN,
         ?ON_KNOWN(case element(Place, A#agent.callees) of
                       Left when P =:= At, element(1, Left) =:= Id1 -> ?GO1(N, Known, St);
-                      _ -> ?ON_ABOVE(walk_hashed, ?PUSH_MORE, ?PUSH_FOUND, ?PUSH_MISSED)
+                      _ -> ?ON_ABOVE(walk_hashed, ?PUSH_MORE, ?PUSH_FOUND, ?PUSH_GOT, ?PUSH_MISSED)
                   end,
                   get(Recv, St, ?ENV1, N, Pc, Id, K))).
 
@@ -554,7 +586,7 @@ put_local_field(const, I, V, {_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?IS_PLACE
 -define(FILLING(This, Slots, Unset),
         ?FN ->
             case F#frame.return_to of
-                Saved when element(#saved_frame.constructor_this, Saved) =/= ?NONE ->
+                Saved when element(#saved_frame.expects, Saved) =/= any_value ->
                     case Slots of
                         Unset -> ?GO(OneByOne, T, St);
                         Filled -> fill(T, St, ?ENV, OneByOne, N, This, Ids, Shape, Filled)
@@ -936,14 +968,14 @@ elem(Key, St, ?ENV, N, Pc, Recv) ->
     end.
 
 %% the next step of a for-of over the values of an array, when that is to go on
-next_value(Record, St, ?ENV, More, Done, Pc) ->
+next_value(Record, St, ?ENV, Site, Done) ->
     {?ARC_ITER, {?HANDLE_TAG, H}, I, _, _} = Record,
     ?LOOKING(H, case Near1 of
         {?SARRAY_TAG, Els, _}
           when is_integer(I), 0 =< I, I =< ?MAX_ARRAY_INDEX ->
-            ?READ_SLOT(I, Els, ?GO1(More, V, [setelement(3, Record, I + 1) | St]),
-                       ?CORE:iterator_next(Record, St, ?ENV1, More, Done, Pc));
-        _ -> ?CORE:iterator_next(Record, St, ?ENV1, More, Done, Pc)
+            ?READ_SLOT(I, Els, ?GO1(?NEXT, V, [setelement(3, Record, I + 1) | St]),
+                       ?CORE:iterator_next(Record, St, ?ENV1, Site, Done));
+        _ -> ?CORE:iterator_next(Record, St, ?ENV1, Site, Done)
     end).
 
 typed_elem(Key, St, ?ENV, N, Pc, Recv, {_, {?HANDLE_TAG, Buf}, Kind, Offset, Length}) ->

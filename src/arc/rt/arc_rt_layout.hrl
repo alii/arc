@@ -71,6 +71,7 @@
 -define(REALM_STRING_ITER_PROTO, 38).
 -define(REALM_MAP_ITER_PROTO, 39).
 -define(REALM_SET_ITER_PROTO, 40).
+-define(REALM_GENERATOR, 46).
 -define(REALM_GLOBAL_OBJECT, 51).
 -define(REALM_ID, 53).
 -define(REALM_LEXICAL_GLOBALS, 54).
@@ -149,7 +150,6 @@
 -define(SBOX_TAG, s_box).
 -define(SBOX_VALUE, 2).
 
--define(SGENERATOR_TAG, s_generator).
 -define(SASYNCGEN_TAG, s_async_gen).
 -define(SASYNCCONTEXT_TAG, s_async_context).
 
@@ -306,8 +306,13 @@
 -define(THROWER_PASS_THROUGH, thrower_pass_through).
 
 -define(GENERATOROBJ_TAG, generator_obj).
--define(GENERATOROBJ_DATA, 2).
+-define(GENERATOROBJ_BODY, 2).
 -define(GENERATOROBJ_SIZE, 2).
+%% GeneratorBody
+-define(BODYWAITS_TAG, body_waits).
+-define(BODYWAITS_RESUME, 2).
+-define(BODYRUNS, body_runs).
+-define(BODYENDED, body_ended).
 
 -define(WEAKMAPOBJ_TAG, weak_map_obj).
 -define(WEAKOBJKEY_TAG, weak_obj_key).
@@ -347,6 +352,7 @@
 -define(TOKEN_RETURN_THIS, return_this).
 -define(TOKEN_ARRAY_ITER_NEXT, {?ITERATORN_TAG, array_iterator_next}).
 -define(TOKEN_GENERATOR_NEXT, {generator_n, generator_next}).
+-define(TOKEN_GENERATOR_RETURN, {generator_n, generator_return}).
 -define(TOKEN_ARRAY_KEYS, {array_n, array_prototype_keys}).
 -define(TOKEN_ARRAY_VALUES, {array_n, array_prototype_values}).
 -define(TOKEN_ARRAY_ENTRIES, {array_n, array_prototype_entries}).
@@ -450,9 +456,10 @@
 -define(STEP_RETURN, step_return).
 -define(STEP_THROW, step_throw).
 -define(STEP_YIELD, step_yield).
+-define(STEP_HAND_ON, step_hand_on).
 -define(STEP_AWAIT, step_await).
 -define(RESUMECOMPILED_TAG, resume_compiled).
--define(RESUMEFRAME_TAG, resume_frame).
+-define(SUSPENDEDFRAME_TAG, suspended_frame).
 -define(SUSPENDEDFRAME_TEMPLATE, 2).
 -define(ITERATORRECORD_TAG, iterator_record).
 -define(ARC_ITER, arc_iter).
