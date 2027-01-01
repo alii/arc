@@ -5076,6 +5076,16 @@ pub fn fetch_matches_node_test() {
 }
 
 // uses the made-up network in `fake_answer`, so nothing here opens a connection
+pub fn a_page_gives_fetch_the_url_that_relative_ones_start_from_test() {
+  let script =
+    "
+    globalThis[Symbol.for('undici.globalOrigin.1')] = new URL('http://a.example/b/c');
+    out.push(new Request('d?e').url);
+    out.push(Response.redirect('/f').headers.get('location'));
+    "
+  assert out_after(script) == "'http://a.example/b/d?e,http://a.example/f'"
+}
+
 pub fn a_fetch_is_wants_the_embedder_answers_test() {
   let rt =
     run_answering(run_commonjs(
