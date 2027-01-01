@@ -1,14 +1,14 @@
 import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/builtins/array.{
-  alloc_array, generic_set_length, lazy_guard_spread, not_a_function,
-  within_budget, write_species_element,
+  alloc_array, generic_set_length, not_a_function, within_budget,
+  write_species_element,
 }
 import arc/rt/builtins/helpers
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
 import arc/rt/elements
-import arc/rt/lang as rt_lang
+import arc/rt/iteration.{Observable, when_observable}
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, KHandle, KNull, KUndef, SymbolKey,
@@ -97,12 +97,10 @@ fn array_from_array_like(
       // a plain array or a string under the intrinsic constructor is spread
       let plain = case classify(ctor), map_fn {
         KHandle(h), None if h == st.realm.array.constructor ->
-          rt_lang.array_spread(st, items)
-        _, _ -> rt_lang.SpreadMiss
+          iteration.values(st, items)
+        _, _ -> Observable
       }
-      use <- lazy_guard_spread(plain, fn(values, st) {
-        realm_ops.new_array(st, values)
-      })
+      use <- when_observable(plain, realm_ops.new_array)
       let #(iter_method, st) =
         rt_obj.get_prop(st, items, SymbolKey(symbol_iterator))
       case classify(iter_method) {

@@ -34,6 +34,9 @@ pub fn insert(
   val: v,
 ) -> OrderedEntries(k, v)
 
+@external(erlang, "arc_ordered_entries_ffi", "from_list")
+pub fn from_list(entries: List(#(k, v))) -> OrderedEntries(k, v)
+
 @external(erlang, "arc_ordered_entries_ffi", "delete")
 pub fn delete(
   table: OrderedEntries(k, v),

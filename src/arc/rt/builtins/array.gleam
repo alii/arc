@@ -11,7 +11,6 @@ import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
 import arc/rt/elements.{type FoundAt, Found, NotFound}
 import arc/rt/js_string
-import arc/rt/lang as rt_lang
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
@@ -2926,16 +2925,4 @@ fn array_values(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 
 fn array_entries(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   create_array_iterator(st, this, ArrayIterEntries)
-}
-
-// every element of a plain hole-free array whose iteration observes nothing
-pub fn lazy_guard_spread(
-  plain: rt_lang.PlainSpread,
-  then: fn(List(JsVal), Agent) -> a,
-  otherwise: fn() -> a,
-) -> a {
-  case plain {
-    rt_lang.Spread(values, st) -> then(values, st)
-    rt_lang.SpreadMiss -> otherwise()
-  }
 }

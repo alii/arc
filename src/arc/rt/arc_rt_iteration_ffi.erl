@@ -8,7 +8,7 @@
 %%   {that number, the realm's id, what is known of each way to iterate}
 %% where each is none or {prototype of what is iterated, what it had there, next}
 -module(arc_rt_iteration_ffi).
--export([start/2, start_view/3, of_array/2, learn/2]).
+-export([start/2, start_view/3, of_array/2, learn/2, values/2, entries/2, has_method/4]).
 
 -include("arc_rt_layout.hrl").
 
@@ -93,6 +93,152 @@ prove_of_array(St, Proto) ->
     case by_itself(St, ?ARRAY, Proto) of
         {?HANDLE_TAG, _} -> true;
         {lesson, _, _} = Lesson -> Lesson;
+        _ -> false
+    end.
+
+%% {plain, every value that iterating V gives, agent}, or observable
+values(St, {?HANDLE_TAG, Id}) ->
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, Kind, Proto, Props, [], Els, _} = Cell ->
+            case Kind of
+                {?ARRAYOBJ_TAG, Len} when Props =:= #{} ->
+                    case known(St, ?ARRAY, Proto) of
+                        miss -> observable;
+                        St1 -> plain(dense_list(Els, Len), St1)
+                    end;
+                {?SETOBJ_TAG, Table} ->
+                    case known(St, ?SET, Proto) of
+                        miss -> observable;
+                        St1 -> {plain, [V || {_, V} <- live(Table, 0)], St1}
+                    end;
+                {?MAPOBJ_TAG, Table} ->
+                    case known(St, ?MAP, Proto) of
+                        miss -> observable;
+                        St1 -> pairs(live(Table, 0), St1)
+                    end;
+                {Tag, _, _, _} when Props =:= #{}, Tag =:= ?MAPITERATOR_TAG;
+                                    Props =:= #{}, Tag =:= ?SETITERATOR_TAG ->
+                    rest(St, Id, Cell);
+                _ -> observable
+            end;
+        _ -> observable
+    end;
+values(St, S) when ?IS_STR(S) ->
+    Pair = element(?REALM_STRING, element(?AGENT_REALM, St)),
+    case known(St, ?STRING, {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}) of
+        miss -> observable;
+        St1 -> {plain, arc_rt_js_string_ffi:chars(S), St1}
+    end;
+values(_, _) -> observable.
+
+%% the same when every value is an array that starts with a key and a value
+entries(St, V) ->
+    case values_or_table(St, V) of
+        {table, Table, St1} ->
+            {plain, [{arc_rt_val_ffi:map_key_value(K), X} || {K, X} <- live(Table, 0)], St1};
+        {plain, Arrays, St1} -> plain(firsts(Arrays, element(?AGENT_CELLS, St1)), St1);
+        observable -> observable
+    end.
+
+values_or_table(St, {?HANDLE_TAG, Id} = V) ->
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, {?MAPOBJ_TAG, Table}, Proto, _, [], _, _} ->
+            case known(St, ?MAP, Proto) of
+                miss -> observable;
+                St1 -> {table, Table, St1}
+            end;
+        _ -> values(St, V)
+    end;
+values_or_table(_, _) -> observable.
+
+firsts([{?HANDLE_TAG, Id} | Arrays], Cells) ->
+    case arc_rt_arena_ffi:get(Id, Cells) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Els, _} when Len >= 2, Props =:= #{} ->
+            case {?ELEM_AT(Els, 0), ?ELEM_AT(Els, 1)} of
+                {K, V} when K =:= ?ELEMS_HOLE; V =:= ?ELEMS_HOLE -> miss;
+                Entry ->
+                    case firsts(Arrays, Cells) of
+                        miss -> miss;
+                        Entries -> [Entry | Entries]
+                    end
+            end;
+        _ -> miss
+    end;
+firsts([], _) -> [];
+firsts(_, _) -> miss.
+
+%% what an iterator of a map or a set has yet to give, which leaves it done
+rest(St, Id, {?SOBJECT_TAG, {Tag, {?HANDLE_TAG, Of}, From, Kind}, Proto, _, _, _, _} = Cell) ->
+    {Way, Class, IterProto} = case Tag of
+        ?MAPITERATOR_TAG -> {?MAP_ENTRIES, ?REALM_MAP, ?REALM_MAP_ITER_PROTO};
+        ?SETITERATOR_TAG -> {?SET_ENTRIES, ?REALM_SET, ?REALM_SET_ITER_PROTO}
+    end,
+    Realm = element(?AGENT_REALM, St),
+    case Proto =:= {?SOME, element(IterProto, Realm)}
+         andalso known(St, Way, {?SOME, element(?BUILTINPAIR_PROTOTYPE, element(Class, Realm))}) of
+        St1 when is_tuple(St1) ->
+            Entries = case arc_rt_arena_ffi:get(Of, element(?AGENT_CELLS, St)) of
+                {?SOBJECT_TAG, {_, Table}, _, _, _, _, _} when From >= 0 -> live(Table, From);
+                _ -> []
+            end,
+            St2 = arc_rt_store_ffi:cell_set(
+                St1, {?HANDLE_TAG, Id},
+                setelement(?SOBJECT_KIND, Cell, {Tag, {?HANDLE_TAG, Of}, -1, Kind})),
+            case Kind of
+                ?MAPITER_KEYS ->
+                    {plain, [arc_rt_val_ffi:map_key_value(K) || {K, _} <- Entries], St2};
+                _ when Kind =:= ?MAPITER_VALUES; Kind =:= ?SETITER_VALUES ->
+                    {plain, [V || {_, V} <- Entries], St2};
+                _ when Tag =:= ?SETITERATOR_TAG -> pairs([{V, V} || {_, V} <- Entries], St2);
+                _ -> pairs(Entries, St2)
+            end;
+        _ -> observable
+    end.
+
+pairs(Entries, St) ->
+    {Arrays, St1} = lists:mapfoldl(
+        fun({K, V}, S) -> 'arc@rt@obj':new_array(S, [arc_rt_val_ffi:map_key_value(K), V]) end,
+        St, Entries),
+    {plain, Arrays, St1}.
+
+live(Table, From) -> arc_ordered_entries_ffi:to_list(Table, From).
+
+plain(miss, _) -> observable;
+plain(Values, St) -> {plain, Values, St}.
+
+%% when going through all of it can't be observed, the agent, which knows that now
+known(St, Way, Proto) ->
+    case by_itself(St, Way, Proto) of
+        miss -> miss;
+        {lesson, _, _} = Lesson -> learn(St, Lesson);
+        _ -> St
+    end.
+
+dense_list(_, 0) -> [];
+dense_list({?ELEMS_DENSE, A}, Len) ->
+    case arc_tree_array_ffi:size(A) of
+        Len ->
+            L = arc_tree_array_ffi:to_list(A),
+            case lists:member(?ELEMS_HOLE, L) of
+                true -> miss;
+                false -> L
+            end;
+        _ -> miss
+    end;
+dense_list({?ELEMS_SHIFTED, Off, A}, Len) ->
+    case arc_tree_array_ffi:range_list(A, Off, Len) of
+        {?SOME, L} -> L;
+        ?NONE -> miss
+    end;
+dense_list(_, _) -> miss.
+
+%% whether the object's own Key is still the function that the engine made for Token
+has_method(St, {?HANDLE_TAG, Id}, Key, Token) ->
+    Cells = element(?AGENT_CELLS, St),
+    Slot = ?KEY_ID(Key),
+    case arc_rt_arena_ffi:get(Id, Cells) of
+        {?SOBJECT_TAG, _, _, #{Slot := {_, Prop}}, _, _, _} ->
+            token_of(Cells, value(Prop)) =:= Token;
         _ -> false
     end.
 

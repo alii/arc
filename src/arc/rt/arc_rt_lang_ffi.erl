@@ -3,7 +3,7 @@
 -export([plain_iter_record/2, array_iter_start/2, array_iter_next/2, is_array_iter/1,
          array_iter_parts/1, array_iter_record/4, array_iter_proto/2,
          view_iter_start/3,
-         stack_record/1, array_spread/2, iter_step/2, for_of_next/2, unpack_array/3,
+         stack_record/1, iter_step/2, for_of_next/2, unpack_array/3,
          unpack_array/4, unpack_pair/5]).
 
 -include("arc_rt_layout.hrl").
@@ -337,43 +337,3 @@ unpack(Els, Len, I, Acc) ->
         ?ELEMS_HOLE -> miss;
         V -> unpack(Els, Len, I - 1, [V | Acc])
     end.
-
-%% every element of a plain hole-free array or character of a string, when
-%% iterating it observes nothing
-array_spread(St, S) when ?IS_STR(S) ->
-    case array_iter_start(St, S) of
-        {miss, _} -> spread_miss;
-        {_, St1} -> {spread, arc_rt_js_string_ffi:chars(S), St1}
-    end;
-array_spread(St, {?HANDLE_TAG, Id}) ->
-    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, [], Els, _} when Props =:= #{} ->
-            case arc_rt_iteration_ffi:of_array(St, Proto) of
-                false -> spread_miss;
-                true -> spread(dense_list(Els, Len), St);
-                Lesson -> spread(dense_list(Els, Len), arc_rt_iteration_ffi:learn(St, Lesson))
-            end;
-        _ -> spread_miss
-    end;
-array_spread(_, _) -> spread_miss.
-
-spread(miss, _) -> spread_miss;
-spread(Values, St) -> {spread, Values, St}.
-
-dense_list(_, 0) -> [];
-dense_list({?ELEMS_DENSE, A}, Len) ->
-    case arc_tree_array_ffi:size(A) of
-        Len ->
-            L = arc_tree_array_ffi:to_list(A),
-            case lists:member(?ELEMS_HOLE, L) of
-                true -> miss;
-                false -> L
-            end;
-        _ -> miss
-    end;
-dense_list({?ELEMS_SHIFTED, Off, A}, Len) ->
-    case arc_tree_array_ffi:range_list(A, Off, Len) of
-        {?SOME, L} -> L;
-        ?NONE -> miss
-    end;
-dense_list(_, _) -> miss.
