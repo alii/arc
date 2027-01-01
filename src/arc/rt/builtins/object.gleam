@@ -453,17 +453,17 @@ fn plain_array_values(st: Agent, h: Handle) -> Option(List(JsVal)) {
 }
 
 fn entries(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
-  let array_proto = st.realm.array.prototype
   let #(pairs, st) = own_enumerable_pairs(st, args)
-  let #(rows, st) =
-    list.fold(pairs, #([], st), fn(acc, kv) {
-      let #(rows, st) = acc
-      let #(k, v) = kv
-      let #(row_h, st) = common.alloc_array(st, [mk_string(k), v], array_proto)
-      #([mk_object(row_h), ..rows], st)
-    })
-  realm_ops.new_array(st, list.reverse(rows))
+  let #(rows, st) = pair_arrays(st, pairs, mk_string)
+  realm_ops.new_array(st, rows)
 }
+
+@external(erlang, "arc_rt_obj_ffi", "pair_arrays")
+fn pair_arrays(
+  st: Agent,
+  pairs: List(#(k, JsVal)),
+  of: fn(k) -> JsVal,
+) -> #(List(JsVal), Agent)
 
 fn own_enumerable_pairs(
   st: Agent,
