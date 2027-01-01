@@ -169,6 +169,34 @@ pub fn an_engine_saved_over_other_builtins_is_refused_test() {
   assert result == Error(IncompatibleSnapshot)
 }
 
+pub fn code_that_has_yet_to_run_survives_being_saved_twice_test() {
+  let source =
+    "function outer(n) {
+       const inner = (a = -0, b = 1.5) => [a + n, b, 'text', 12345678901n, { k: [a, b] }.k.length];
+       class Box { #v = n; static make() { return new Box() } get v() { return this.#v } }
+       return [inner().join(), Box.make().v, 1 / (() => -0)()].join(';');
+     }
+     function fails() {
+
+       null.x;
+     }
+     function* counts() { yield 1; yield* [2, 3] }
+     var parked = counts(); parked.next();
+     0"
+  let seen = fn(eng) {
+    run(
+      eng,
+      "var at; try { fails() } catch (error) { at = error.stack.match(/fails.*?:(\\d+)/)[1] }
+       [outer(2), at, [...parked].join(), [...counts()].join()].join('|')",
+    ).0
+  }
+  let before = seen(started(source))
+  assert before == "'2,1.5,text,12345678901,2;2;-Infinity|8|2,3|1,2,3'"
+  let once = loaded(saved(started(source)))
+  assert seen(loaded(saved(once))) == before
+  assert seen(once) == before
+}
+
 @external(erlang, "rt_helpers_ffi", "in_another_process")
 fn in_another_process(work: fn() -> a) -> a
 

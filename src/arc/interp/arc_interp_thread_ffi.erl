@@ -191,6 +191,8 @@ put_local(T, St, ?ENV, N, D, V) ->
 %% building
 
 %% code that works on objects is built twice
+build(A, #func_template{bytecode = ?PACKED_CODE(_, _)} = Template) ->
+    build(A, arc_rt_packed_code_ffi:unpacked(Template));
 build(A, #func_template{is_generator = false, is_async = false, bytecode = Ops} = Template) ->
     case lists:any(fun on_shapes/1, tuple_to_list(Ops)) of
         true -> build(A, Template, true, #{});

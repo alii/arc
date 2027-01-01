@@ -211,6 +211,7 @@
 -define(FUNCTEMPLATE_TAG, func_template).
 -define(FUNCTEMPLATE_NAME, 2).
 -define(FUNCTEMPLATE_BYTECODE, 6).
+-define(FUNCTEMPLATE_LINES, 7).
 -define(FUNCTEMPLATE_FUNCTIONS, 8).
 -define(FUNCTEMPLATE_ENV_DESCRIPTORS, 9).
 -define(FUNCTEMPLATE_LEXICAL, 18).
@@ -218,6 +219,11 @@
 -define(FUNCTEMPLATE_CODE, 22).
 -define(FUNCTEMPLATE_ID, 23).
 -define(FUNCTEMPLATE_SIZE, 23).
+%% what a function of a saved engine has for its ops until it first runs, see
+%% arc_rt_packed_code_ffi
+-define(PACKED_CODE(Library, Start), {packed_code, Library, Start}).
+%% the first of the two ops that stand in for a function yet to be compiled
+-define(COMPILE_SELF_TAG, compile_self).
 
 -define(BIRTH_SETTLED, birth_settled).
 -define(BIRTHPENDING_TAG, birth_pending).

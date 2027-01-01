@@ -4,7 +4,11 @@ export SPARK_EXEC_PATH="$(readlink -f "$0")"
 # the vm keeps freed memory for later, and by default up to ten pieces of any
 # size, which can come to more than a program uses. It also sets aside 16 bytes
 # for each process and each port there may ever be: a million and, where files
-# may be many, as many as those. +L leaves out the line numbers of erlang code,
-# which only the trace of a crash in spark itself would show
+# may be many, as many as those. A socket or a file takes a process, and so does
+# a call that waits. +L leaves out the line numbers of erlang code, which only the
+# trace of a crash in spark itself would show
 build="${SPARK_EXEC_PATH%/bin/spark}/build/dev/erlang"
-exec erl +fnu +Bd +MMmcs 1 +P 262144 +Q 16384 +L -noinput -pa "$build"/*/ebin -s spark_cli main -extra "$@"
+files="$(ulimit -n)"
+processes=262144
+[ "$files" != unlimited ] && [ "$files" -le 20000 ] && processes=65536
+exec erl +fnu +Bd +MMmcs 1 +P "$processes" +Q 16384 +L -noinput -pa "$build"/*/ebin -s spark_cli main -extra "$@"
