@@ -301,8 +301,8 @@ flat_onto(St, Id, Acc) when ?IS_HANDLE(Id) ->
             {?SOME, {[B, A | Acc], 2}};
         {?SARRAY_TAG, Items, _} ->
             case hole_free(arc_tree_array_ffi:to_list(Items)) of
-                {dense_args, L} -> {?SOME, {lists:reverse(L, Acc), ?ITEM_COUNT(Items)}};
-                miss -> ?NONE
+                {?SOME, L} -> {?SOME, {lists:reverse(L, Acc), ?ITEM_COUNT(Items)}};
+                ?NONE -> ?NONE
             end;
         {?SOBJECT_TAG, Kind, _, _, _, _} when ?IS_ARRAY_OR_PROXY(Kind) -> ?NONE;
         _ -> {?SOME, {[Id | Acc], 1}}
@@ -324,30 +324,30 @@ run(Els, Idx, End) ->
 slots(_, Before, Before, Acc) -> Acc;
 slots(Run, Before, K, Acc) -> slots(Run, Before, K - 1, [element(K, Run) | Acc]).
 
-%% §7.3.19 createlistfromarraylike for plain arrays and arguments, else miss
+%% §7.3.19 createlistfromarraylike for plain arrays and arguments, else none
 arg_list(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, _} -> hole_free(arc_tree_array_ffi:to_list(Items));
-        {?SARGUMENTS_TAG, Items, _, _} -> {dense_args, arc_tree_array_ffi:to_list(Items)};
+        {?SARGUMENTS_TAG, Items, _, _} -> {?SOME, arc_tree_array_ffi:to_list(Items)};
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, _}
           when map_size(Props) =:= 0 ->
             dense_prefix(Els, Len);
-        _ -> miss
+        _ -> ?NONE
     end;
-arg_list(_, _) -> miss.
+arg_list(_, _) -> ?NONE.
 
-dense_prefix(_, 0) -> {dense_args, []};
+dense_prefix(_, 0) -> {?SOME, []};
 dense_prefix({?ELEMS_DENSE, A}, Len) when Len > 0 ->
     case arc_tree_array_ffi:size(A) of
         Len -> hole_free(arc_tree_array_ffi:to_list(A));
         Size when Size > Len ->
             hole_free(lists:sublist(arc_tree_array_ffi:to_list(A), Len));
-        _ -> miss
+        _ -> ?NONE
     end;
-dense_prefix(_, _) -> miss.
+dense_prefix(_, _) -> ?NONE.
 
 hole_free(L) ->
     case lists:member(?ELEMS_HOLE, L) of
-        true -> miss;
-        false -> {dense_args, L}
+        true -> ?NONE;
+        false -> {?SOME, L}
     end.

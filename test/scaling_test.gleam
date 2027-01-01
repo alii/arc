@@ -280,3 +280,11 @@ pub fn reading_a_string_object_test() {
   assert_linear(text_of_n <> "const object = new String(text);
         for (let i = 0; i < object.length; i++) object[i]")
 }
+
+pub fn listing_what_a_proxy_has_test() {
+  assert_linear(
+    "const o = {}; for (let i = 0; i < n; i++) o['k' + i] = i;
+     const ownKeys = t => Reflect.ownKeys(t);
+     Object.keys(new Proxy(o, { ownKeys })); Object.keys(new Proxy(Object.freeze(o), { ownKeys }))",
+  )
+}
