@@ -1,7 +1,7 @@
 %% What a property descriptor says, and properties defined by one and described in one,
 %% while none of the program's code could run on the way and nothing could be thrown
 -module(arc_rt_descriptor_ffi).
--export([read/2, define/4, describe/2, call/3]).
+-export([read/2, define/4, describe/2, define_named/2, describe_named/2]).
 
 -include("arc_rt_layout.hrl").
 
@@ -39,8 +39,9 @@ describe(St, Property) ->
         miss -> 'arc@rt@obj':describe_property_general(St, Property)
     end.
 
-%% {done, value, agent}, or miss, which leaves the call to the function itself
-call(object_define_property, St, [Id, Name, Given | _]) when ?IS_HANDLE(Id) ->
+%% §20.1.2.4 and §20.1.2.8 with the object and what else was given. They say {done, value,
+%% agent}, or miss, which leaves the call to the function itself
+define_named(St, [Id, Name, Given | _]) ->
     case arc_rt_val_ffi:property_key_of(Name) of
         {_, _, _} = K ->
             case said(St, Given) of
@@ -53,12 +54,14 @@ call(object_define_property, St, [Id, Name, Given | _]) when ?IS_HANDLE(Id) ->
             end;
         _ -> miss
     end;
-call(object_get_own_property_descriptor, St, [Id, Name | _]) when ?IS_HANDLE(Id) ->
+define_named(_, _) -> miss.
+
+describe_named(St, [Id, Name | _]) ->
     case arc_rt_val_ffi:property_key_of(Name) of
         {_, _, _} = K -> described(St, Id, K);
         _ -> miss
     end;
-call(_, _, _) -> miss.
+describe_named(_, _) -> miss.
 
 said(St, Given) when ?IS_HANDLE(Given) ->
     Cells = element(?AGENT_CELLS, St),

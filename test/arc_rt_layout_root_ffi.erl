@@ -297,6 +297,7 @@ tag(<<"KEY_PRIVATE_METHOD">>) -> ?KEY_PRIVATE_METHOD;
 tag(<<"KEY_SYMBOL">>) -> ?KEY_SYMBOL;
 tag(<<"SYMBOL_HAS_INSTANCE">>) -> ?SYMBOL_HAS_INSTANCE;
 tag(<<"ELEMS_NONE">>) -> ?ELEMS_NONE;
+tag(<<"SEALED">>) -> ?SEALED;
 tag(<<"FROZEN">>) -> ?FROZEN;
 tag(<<"ELEMS_DENSE">>) -> ?ELEMS_DENSE;
 tag(<<"ELEMS_SPARSE">>) -> ?ELEMS_SPARSE;

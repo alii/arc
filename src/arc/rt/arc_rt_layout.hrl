@@ -198,6 +198,7 @@
 -define(SOBJECT_ELEMENTS, 5).
 -define(SOBJECT_EXTENSIBLE, 6).
 %% what that holds besides a boolean, where it matters here
+-define(SEALED, sealed).
 -define(FROZEN, frozen).
 -define(SOBJECT_SIZE, 6).
 

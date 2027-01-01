@@ -2,12 +2,15 @@
 %% case nothing a program wrote can run along the way. The exports say copy_miss or
 %% not_plain for what the general path in obj.gleam has to do
 -module(arc_rt_copying_ffi).
--export([copy/3, assign/3, rest/3, keys/2, values/2, entries/2, rows/2, array_of_rows/2, from_entries/2, for_in/2,
-         listed/3, next_listed/2]).
+-export([copy/3, assign/3, rest/3, keys/2, values/2, entries/2, rows/2, array_of_rows/2,
+         from_entries/2, for_in/2, listed/3, next_listed/2]).
 
 -include("arc_rt_layout.hrl").
 
--compile({inline, [with_cells/2, shape_of/2]}).
+-compile({inline, [with_cells/2, shape_of/2, item/3]}).
+
+%% an index takes its place by this among names, which go by their seqs
+-define(BEFORE_NAMES(Idx), ((Idx) - (1 bsl 33))).
 
 %% object spread onto a fresh literal
 copy(St, TId, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(TId) ->
@@ -123,25 +126,22 @@ shaped_merge([{K, V} | Pairs], Shapes, Cell) ->
         _ -> miss
     end.
 
-%% what of an object a copy gets, in the order it was added, unless there are
-%% getters to run or indices, which come first
-source_pairs(_, {?SOBJECT_TAG, Kind, _, Props, ?ELEMS_NONE, _}) when ?IS_PLAIN_KIND(Kind) ->
-    case plain_entries(maps:to_list(Props), []) of
-        miss -> miss;
-        Pairs -> [{K, V} || {_, K, V} <- lists:keysort(1, Pairs)]
-    end;
-source_pairs(St, Cell) when ?IS_SHAPED(Cell) ->
+%% what of an object a copy gets, the indices first and the rest in the order it was added,
+%% unless there are getters to run
+all_pairs(St, Cell) when ?IS_SHAPED(Cell) ->
     with_slots(element(?SHAPE_KEYS, shape_of(St, Cell)), tuple_size(Cell), Cell, []);
-source_pairs(_, _) -> miss.
-
-%% and with those that have a number for a name, which come first
-all_pairs(St, {?SOBJECT_TAG, Kind, _, _, Elems, _} = Cell)
-  when Elems =/= ?ELEMS_NONE, ?IS_PLAIN_KIND(Kind) ->
-    case source_pairs(St, setelement(?SOBJECT_ELEMENTS, Cell, ?ELEMS_NONE)) of
-        miss -> miss;
-        Pairs -> [{{?KEY_INDEX, I}, V} || {I, V} <- arc_rt_elements_ffi:numbered(Elems)] ++ Pairs
+all_pairs(_, {?SOBJECT_TAG, Kind, _, Props, Elems, _}) when ?IS_PLAIN_KIND(Kind) ->
+    Numbers = arc_rt_elements_ffi:numbered(Elems),
+    case map_size(Props) of
+        0 -> [{{?KEY_INDEX, I}, V} || {I, V} <- Numbers];
+        Size ->
+            Found = [{?BEFORE_NAMES(I), {{?KEY_INDEX, I}, V}} || {I, V} <- Numbers],
+            case plain_entries(maps:to_list(Props), Found) of
+                miss -> miss;
+                Pairs -> in_order(Pairs, Size + length(Found))
+            end
     end;
-all_pairs(St, Cell) -> source_pairs(St, Cell).
+all_pairs(_, _) -> miss.
 
 %% the last key added comes first, and has the last value
 with_slots([K | Keys], N, Cell, Pairs)
@@ -157,7 +157,7 @@ plain_entries([{Slot, [V | Meta]} | Rest], Acc) ->
     case ?IS_ENUMERABLE(Meta) of
         true ->
             K = {?KEY_NAMED, Slot, arc_bytecode_key_ffi:spelled(Slot)},
-            plain_entries(Rest, [{?META_SEQ(Meta), K, V} | Acc]);
+            plain_entries(Rest, [{?META_SEQ(Meta), {K, V}} | Acc]);
         false -> plain_entries(Rest, Acc)
     end;
 plain_entries([{Slot, {Text, V, Meta}} | Rest], Acc)
@@ -165,12 +165,24 @@ plain_entries([{Slot, {Text, V, Meta}} | Rest], Acc)
     case ?IS_ENUMERABLE(Meta) of
         true ->
             Tag = if Slot < 0 -> ?KEY_SYMBOL; true -> ?KEY_NAMED end,
-            plain_entries(Rest, [{?META_SEQ(Meta), {Tag, Slot, Text}, V} | Acc]);
+            plain_entries(Rest, [{?META_SEQ(Meta), {{Tag, Slot, Text}, V}} | Acc]);
+        false -> plain_entries(Rest, Acc)
+    end;
+plain_entries([{Slot, {_, V, Meta}} | Rest], Acc) when ?IS_INDEX_SLOT(Slot) ->
+    case ?IS_ENUMERABLE(Meta) of
+        true ->
+            Idx = ?INDEX_SLOT(Slot),
+            plain_entries(Rest, [{?BEFORE_NAMES(Idx), {{?KEY_INDEX, Idx}, V}} | Acc]);
         false -> plain_entries(Rest, Acc)
     end;
 plain_entries([{Slot, _} | Rest], Acc) when ?IS_PRIVATE_SLOT(Slot) -> plain_entries(Rest, Acc);
 plain_entries([], Acc) -> Acc;
 plain_entries(_, _) -> miss.
+
+%% what stands behind the first elements of Pairs, sorted by those, which are integers.
+%% There are no more than Most. The vm keeps a small map sorted
+in_order(Pairs, Most) when Most =< 32 -> maps:values(maps:from_list(Pairs));
+in_order(Pairs, _) -> [X || {_, X} <- lists:keysort(1, Pairs)].
 
 %% Object.assign of plain data onto an object that takes it without running any
 %% code. Nothing tells how much of it was there already, so the general path can
@@ -182,16 +194,23 @@ assign(St, To, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(To) ->
     case same_but_proto(St, bare_proto(Target), Source) of
         miss -> assign_each(St, Cells, To, Target, all_pairs(St, Source));
         NewCell ->
-            case not has_proto_key(NewCell) andalso takes_any_name(St, ?PROTO_OF(NewCell)) of
+            case takes_all(St, Cells, ?PROTO_OF(NewCell), NewCell) of
+                false -> assign_each(St, Cells, To, Target, all_pairs(St, Source));
                 true -> {copied, with_cells(St, arc_rt_arena_ffi:set(To, NewCell, Cells))};
-                false -> assign_each(St, Cells, To, Target, all_pairs(St, Source))
+                {true, St1} -> {copied, with_cells(St1, arc_rt_arena_ffi:set(To, NewCell, Cells))}
             end
     end;
 assign(_, _, _) -> copy_miss.
 
-%% writing this key sets the prototype of an object instead
-has_proto_key(Cell) when ?IS_SHAPED(Cell) -> is_map_key(?KEY_ID(?PROTO_KEY), ?OFFSETS(Cell));
-has_proto_key(Cell) -> is_map_key(?KEY_ID(?PROTO_KEY), element(?SOBJECT_PROPS, Cell)).
+%% true | false | {true, St1}: whether a chain leaves alone each write that makes Cell.
+%% Writing __proto__ sets the prototype of an object instead
+takes_all(St, Cells, Proto, {?SOBJECT_TAG, _, _, Props, _, _}) ->
+    case takes_any_name(St, Proto) andalso not is_map_key(?KEY_ID(?PROTO_KEY), Props) of
+        true -> arc_rt_obj_ffi:index_chain_plain(St, Cells, Proto);
+        false -> false
+    end;
+takes_all(St, _, Proto, Cell) ->
+    takes_any_name(St, Proto) andalso not is_map_key(?KEY_ID(?PROTO_KEY), ?OFFSETS(Cell)).
 
 %% whether a chain is known to leave every write alone but one to __proto__
 takes_any_name(_, ?NONE) -> true;
@@ -246,27 +265,47 @@ assign_kept([{K, V} | Pairs], St, To) ->
 
 %% the object a rest pattern makes of plain data without the keys that are Bound
 rest(St, Id, Bound) when ?IS_HANDLE(Id) ->
-    case source_pairs(St, arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))) of
-        miss -> not_plain;
-        Pairs ->
-            Left = [Pair || {K, _} = Pair <- Pairs, not lists:member(K, Bound)],
-            case shape_through(Left, ?STORED(?STORE_SHAPES, St), ?PLAIN_EMPTY_HELD) of
-                miss ->
-                    case 'arc@rt@obj':shape_through(St, [K || {K, _} <- Left]) of
-                        {?SOME, {Shape, St1}} -> new_rest(St1, Shape, Left);
-                        ?NONE -> not_plain
-                    end;
-                Shape -> new_rest(St, Shape, Left)
-            end
+    Cell = arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)),
+    case same_but_proto(St, {?SOME, Id}, Cell) of
+        {?SOBJECT_TAG, _, _, Props, Elems, _} ->
+            {Props1, Elems1} = lists:foldl(fun without/2, {Props, Elems}, Bound),
+            made(St, {?SOBJECT_TAG, ?ORDINARY, object_proto(St), Props1, Elems1, true});
+        _ -> rest_of(St, all_pairs(St, Cell), Bound)
     end;
 rest(_, _, _) -> not_plain.
 
-new_rest(St, Shape, Pairs) ->
-    Proto = ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)),
-    made(St, list_to_tuple([Shape, Proto | [V || {_, V} <- Pairs]])).
+without({?KEY_INDEX, Idx}, {Props, Elems}) ->
+    {maps:remove(?INDEX_SLOT(Idx), Props), arc_rt_elements_ffi:delete_numbered(Elems, Idx)};
+without(K, {Props, Elems} = All) ->
+    case Props of
+        #{?KEY_ID(K) := [_ | _]} -> {maps:remove(?KEY_ID(K), Props), Elems};
+        #{?KEY_ID(K) := {T, _, _}} when ?IS_TEXT_OF(T, K) ->
+            {maps:remove(?KEY_ID(K), Props), Elems};
+        _ -> All
+    end.
 
-%% follows shape transitions that exist already, for keys that are all new
+rest_of(_, miss, _) -> not_plain;
+rest_of(St, Pairs, Bound) ->
+    Left = [Pair || {K, _} = Pair <- Pairs, not lists:member(K, Bound)],
+    case shape_through(Left, ?STORED(?STORE_SHAPES, St), ?PLAIN_EMPTY_HELD) of
+        miss ->
+            case 'arc@rt@obj':shape_through(St, [K || {K, _} <- Left]) of
+                {?SOME, {Shape, St1}} -> new_rest(St1, Shape, Left);
+                ?NONE -> dictionary_of(St, Left)
+            end;
+        none -> dictionary_of(St, Left);
+        Shape -> new_rest(St, Shape, Left)
+    end.
+
+object_proto(St) -> ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)).
+
+new_rest(St, Shape, Pairs) ->
+    made(St, list_to_tuple([Shape, object_proto(St) | [V || {_, V} <- Pairs]])).
+
+%% follows shape transitions that exist already, for keys that are all new. None holds
+%% an index
 shape_through([], _, Shape) -> Shape;
+shape_through([{{?KEY_INDEX, _}, _} | _], _, _) -> none;
 shape_through([{K, _} | Rest], Shapes, {Sid, _}) ->
     case arc_rt_obj_ffi:shaped_next(Shapes, Sid, K) of
         miss -> miss;
@@ -280,21 +319,9 @@ keys(St, Id) when ?IS_HANDLE(Id) ->
         Cell when ?IS_SHAPED(Cell) ->
             {Names, St1} = names(St, Cell),
             array_of(St1, Names);
-        {?SARRAY_TAG, Items, _} -> indices(St, arc_tree_array_ffi:to_list(Items));
-        {?SARGUMENTS_TAG, Items, _, _} -> indices(St, arc_tree_array_ffi:to_list(Items));
-        Cell ->
-            case all_pairs(St, Cell) of
-                miss -> not_plain;
-                Pairs -> array_of(St, arc_tree_array_ffi:from_list(named(Pairs, fun(K, _) -> K end)))
-            end
+        Cell -> array_from(St, items(keys, Cell))
     end;
 keys(_, _) -> not_plain.
-
-indices(St, Items) -> array_of(St, arc_tree_array_ffi:from_list(indices(Items, 0, []))).
-
-indices([?ELEMS_HOLE | Items], I, Acc) -> indices(Items, I + 1, Acc);
-indices([_ | Items], I, Acc) -> indices(Items, I + 1, [integer_to_binary(I) | Acc]);
-indices([], _, Acc) -> lists:reverse(Acc).
 
 %% and Object.values, which needs no more than the slots when all have a name
 values(St, Id) when ?IS_HANDLE(Id) ->
@@ -303,25 +330,18 @@ values(St, Id) when ?IS_HANDLE(Id) ->
             {Names, St1} = names(St, Cell),
             case tuple_size(Names) =:= ?SLOT_COUNT(Cell) of
                 true -> array_of(St1, list_to_tuple(?SLOT_VALUES(Cell)));
-                false -> values_of(St1, Cell)
+                false ->
+                    Pairs = all_pairs(St1, Cell),
+                    array_from(St1, [V || {{?KEY_NAMED, _, _}, V} <- Pairs])
             end;
-        {?SARRAY_TAG, Items, _} ->
-            Values = arc_tree_array_ffi:to_list(Items),
-            case lists:member(?ELEMS_HOLE, Values) of
-                true ->
-                    array_of(St, arc_tree_array_ffi:from_list([V || V <- Values, V =/= ?ELEMS_HOLE]));
-                false -> array_of(St, Items)
+        {?SARRAY_TAG, Items, _} = Cell ->
+            case arc_tree_array_ffi:is_whole(Items) of
+                true -> array_of(St, Items);
+                false -> array_from(St, items(values, Cell))
             end;
-        {?SARGUMENTS_TAG, Items, _, _} -> array_of(St, Items);
-        Cell -> values_of(St, Cell)
+        Cell -> array_from(St, items(values, Cell))
     end;
 values(_, _) -> not_plain.
-
-values_of(St, Cell) ->
-    case all_pairs(St, Cell) of
-        miss -> not_plain;
-        Pairs -> array_of(St, arc_tree_array_ffi:from_list(named(Pairs, fun(_, V) -> V end)))
-    end.
 
 entries(St, Id) ->
     case rows(St, Id) of
@@ -329,11 +349,16 @@ entries(St, Id) ->
         Rows -> array_of_rows(St, Rows)
     end.
 
+array_from(_, miss) -> not_plain;
+array_from(St, List) -> array_of(St, arc_tree_array_ffi:from_list(List)).
+
 %% {key, value} of each, or miss
 rows(St, Id) when ?IS_HANDLE(Id) ->
-    case all_pairs(St, arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))) of
-        miss -> miss;
-        Pairs -> named(Pairs, fun(K, V) -> {K, V} end)
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        Cell when ?IS_SHAPED(Cell) ->
+            [{arc_rt_js_string_ffi:from_text(Text), V}
+             || {{?KEY_NAMED, _, Text}, V} <- all_pairs(St, Cell)];
+        Cell -> items(entries, Cell)
     end;
 rows(_, _) -> miss.
 
@@ -342,6 +367,76 @@ array_of_rows(St, Pairs) ->
                                    element(?AGENT_NEXT_ID, St), []),
     array_of(setelement(?AGENT_NEXT_ID, with_cells(St, Cells), Next),
              arc_tree_array_ffi:from_list(Rows)).
+
+%% the keys, values or both of what Object.keys lists, where no getter has to run
+items(What, {?SARRAY_TAG, Items, _}) -> in_slots(arc_tree_array_ffi:to_list(Items), 0, What);
+items(What, {?SARGUMENTS_TAG, Items, _, _}) ->
+    in_slots(arc_tree_array_ffi:to_list(Items), 0, What);
+items(What, {?SOBJECT_TAG, Kind, _, Props, Elems, _}) ->
+    case is_atom(Kind) orelse arc_rt_elements_ffi:index_kind_is_plain(Kind) of
+        true when Props =:= #{} ->
+            case Elems of
+                {?ELEMS_DENSE, Items} -> in_slots(arc_tree_array_ffi:to_list(Items), 0, What);
+                _ -> [item(What, I, V) || {I, V} <- arc_rt_elements_ffi:numbered(Elems)]
+            end;
+        true ->
+            Found = [{?BEFORE_NAMES(I), item(What, I, V)}
+                     || {I, V} <- arc_rt_elements_ffi:numbered(Elems)],
+            in_entries(maps:to_list(Props), What, map_size(Props) + length(Found), Found);
+        false -> miss
+    end;
+items(_, Cell) when element(1, Cell) =:= ?SCLOSURE_TAG; element(1, Cell) =:= ?SPROMISE_TAG;
+                    element(1, Cell) =:= ?SGENERATOR_TAG -> [];
+items(_, _) -> miss.
+
+in_slots([?ELEMS_HOLE | Items], I, What) -> in_slots(Items, I + 1, What);
+in_slots([V | Items], I, What) -> [item(What, I, V) | in_slots(Items, I + 1, What)];
+in_slots([], _, _) -> [].
+
+in_entries([{Slot, [V | Meta]} | Rest], What, Most, Found) ->
+    Found1 = case ?IS_ENUMERABLE(Meta) of
+        true -> [{?META_SEQ(Meta), item(What, {arc_bytecode_key_ffi:spelled(Slot)}, V)} | Found];
+        false -> Found
+    end,
+    in_entries(Rest, What, Most, Found1);
+in_entries([{Slot, {Text, V, Meta}} | Rest], What, Most, Found) when ?IS_NAMED_SLOT(Slot) ->
+    Found1 = case ?IS_ENUMERABLE(Meta) of
+        true -> [{?META_SEQ(Meta), item(What, {Text}, V)} | Found];
+        false -> Found
+    end,
+    in_entries(Rest, What, Most, Found1);
+in_entries([{Slot, {_, V, Meta}} | Rest], What, Most, Found) when ?IS_INDEX_SLOT(Slot) ->
+    Idx = ?INDEX_SLOT(Slot),
+    Found1 = case ?IS_ENUMERABLE(Meta) of
+        true -> [{?BEFORE_NAMES(Idx), item(What, Idx, V)} | Found];
+        false -> Found
+    end,
+    in_entries(Rest, What, Most, Found1);
+in_entries([{Slot, {Text, Accessor}} | Rest], What, Most, Found)
+  when ?IS_NAMED_SLOT(Slot); ?IS_INDEX_SLOT(Slot) ->
+    case element(?ACCESSORPROPERTY_ENUMERABLE, Accessor) of
+        false -> in_entries(Rest, What, Most, Found);
+        true when What =/= keys -> miss;
+        true when Slot < 0 ->
+            Idx = ?INDEX_SLOT(Slot),
+            Item = {?BEFORE_NAMES(Idx), integer_to_binary(Idx)},
+            in_entries(Rest, What, Most, [Item | Found]);
+        true ->
+            Item = {element(?ACCESSORPROPERTY_SEQ, Accessor), arc_rt_js_string_ffi:from_text(Text)},
+            in_entries(Rest, What, Most, [Item | Found])
+    end;
+in_entries([{Slot, _} | Rest], What, Most, Found)
+  when ?IS_PRIVATE_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
+    in_entries(Rest, What, Most, Found);
+in_entries([], _, Most, Found) -> in_order(Found, Most);
+in_entries(_, _, _, _) -> miss.
+
+%% a name comes as {Text}
+item(values, _, V) -> V;
+item(keys, {Text}, _) -> arc_rt_js_string_ffi:from_text(Text);
+item(keys, Idx, _) -> integer_to_binary(Idx);
+item(entries, {Text}, V) -> {arc_rt_js_string_ffi:from_text(Text), V};
+item(entries, Idx, V) -> {integer_to_binary(Idx), V}.
 
 %% the object that Object.fromEntries makes of V
 from_entries(St, V) ->
@@ -354,57 +449,53 @@ from_entries(St, V) ->
         observable -> not_plain
     end.
 
-%% a key that is an index, a symbol or still to be made a string is left alone
-keyed([{K, V} | Entries]) when ?IS_STR(K) ->
-    case arc_rt_val_ffi:property_key_of(K) of
-        {?KEY_NAMED, _, _} = Key ->
-            case keyed(Entries) of
-                miss -> miss;
-                Pairs -> [{Key, V} | Pairs]
-            end;
-        _ -> miss
+%% a key that is a symbol or still to be made a string is left alone
+keyed([{K, V} | Entries]) when ?IS_STR(K); ?IS_NUM(K) ->
+    case keyed(Entries) of
+        miss -> miss;
+        Pairs -> [{arc_rt_val_ffi:property_key_of(K), V} | Pairs]
     end;
 keyed([]) -> [];
 keyed(_) -> miss.
 
+any_index([{{?KEY_INDEX, _}, _} | _]) -> true;
+any_index([_ | Pairs]) -> any_index(Pairs);
+any_index([]) -> false.
+
 of_pairs(St, Pairs) ->
-    Empty = {?PLAIN_EMPTY_HELD, ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St))},
-    case length(Pairs) =< ?MAX_SHAPE_SLOTS
-         andalso shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St), Empty) of
+    case length(Pairs) =< ?MAX_SHAPE_SLOTS andalso not any_index(Pairs)
+         andalso shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St), new_object(St)) of
         miss ->
             case 'arc@rt@obj':shape_through(St, keys_of(Pairs, #{})) of
                 {?SOME, {_, St1}} ->
-                    made(St1, shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St1), Empty));
-                ?NONE -> dictionary_of(St, Pairs, element(2, Empty))
+                    made(St1, shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St1), new_object(St)));
+                ?NONE -> dictionary_of(St, Pairs)
             end;
-        false -> dictionary_of(St, Pairs, element(2, Empty));
+        false -> dictionary_of(St, Pairs);
         Cell -> made(St, Cell)
     end.
+
+new_object(St) -> {?PLAIN_EMPTY_HELD, object_proto(St)}.
 
 %% each once
 keys_of([{K, _} | Pairs], Seen) when is_map_key(K, Seen) -> keys_of(Pairs, Seen);
 keys_of([{K, _} | Pairs], Seen) -> [K | keys_of(Pairs, Seen#{K => true})];
 keys_of([], _) -> [].
 
-dictionary_of(St, Pairs, Proto) ->
-    case merge_pairs(Pairs, #{}, element(?AGENT_PROP_SEQ, St)) of
+dictionary_of(St, Pairs) ->
+    {Numbers, Names} = lists:partition(fun({K, _}) -> element(1, K) =:= ?KEY_INDEX end, Pairs),
+    {[], Elems} = merge_numbers(Numbers, #{}, ?ELEMS_NONE),
+    case merge_pairs(Names, #{}, element(?AGENT_PROP_SEQ, St)) of
         miss -> not_plain;
         {Props, Seq} ->
             made(setelement(?AGENT_PROP_SEQ, St, Seq),
-                 {?SOBJECT_TAG, ?ORDINARY, Proto, Props, ?ELEMS_NONE, true})
+                 {?SOBJECT_TAG, ?ORDINARY, object_proto(St), Props, Elems, true})
     end.
 
 add_rows([KV | Left], Proto, Cells, Id, Rows) ->
     Cells1 = arc_rt_arena_ffi:set(Id, {?SARRAY_TAG, KV, Proto}, Cells),
     add_rows(Left, Proto, Cells1, Id + 1, [Id | Rows]);
 add_rows([], _, Cells, Id, Rows) -> {lists:reverse(Rows), Cells, Id}.
-
-%% Of(Name, Value) for what has a name and not a symbol
-named([{{?KEY_NAMED, _, Text}, V} | Pairs], Of) ->
-    [Of(arc_rt_js_string_ffi:from_text(Text), V) | named(Pairs, Of)];
-named([{{?KEY_INDEX, I}, V} | Pairs], Of) -> [Of(integer_to_binary(I), V) | named(Pairs, Of)];
-named([_ | Pairs], Of) -> named(Pairs, Of);
-named([], _) -> [].
 
 array_of(St, Items) -> made(St, {?SARRAY_TAG, Items, array_proto(St)}).
 
@@ -532,14 +623,21 @@ for_in_chain(St, Cells, {?SOME, Id}, Keys, Below, Fuel) ->
             Own = lists:reverse([Text || {?KEY_NAMED, _, Text} <- Keys0]),
             for_in_next(St, Cells, ?SHAPED_PROTO(Cell), Own, [], Keys, Below, Fuel);
         {?SOBJECT_TAG, Kind, Proto, Props, Elems, _}
-          when ?IS_PLAIN_KIND(Kind); Kind =:= ?GLOBALOBJ ->
-            case for_in_named(maps:to_list(Props), [], []) of
+          when ?IS_PLAIN_KIND(Kind); Kind =:= ?GLOBALOBJ; element(1, Kind) =:= ?ARRAYOBJ_TAG ->
+            Numbers = [{?BEFORE_NAMES(I), integer_to_binary(I)}
+                       || {I, _} <- arc_rt_elements_ffi:numbered(Elems)],
+            Hidden0 = case Kind of
+                {?ARRAYOBJ_TAG, _} -> [?KEY_TEXT(?LENGTH_KEY)];
+                _ -> []
+            end,
+            case for_in_named(maps:to_list(Props), map_size(Props) + length(Numbers), Numbers,
+                              Hidden0) of
                 miss -> miss;
-                {Named, Hidden} ->
-                    Own = [integer_to_binary(I) || {I, _} <- arc_rt_elements_ffi:numbered(Elems)]
-                        ++ Named,
-                    for_in_next(St, Cells, Proto, Own, Hidden, Keys, Below, Fuel)
+                {Own, Hidden} -> for_in_next(St, Cells, Proto, Own, Hidden, Keys, Below, Fuel)
             end;
+        {?SARRAY_TAG, _, Proto} = Cell ->
+            for_in_next(St, Cells, Proto, items(keys, Cell), [?KEY_TEXT(?LENGTH_KEY)], Keys,
+                        Below, Fuel);
         _ -> miss
     end.
 
@@ -555,25 +653,33 @@ for_in_next(St, Cells, Proto, Own, Hidden, Keys, Below, Fuel) ->
     end,
     for_in_chain(St, Cells, Proto, Keys1, [Own, Hidden | Below], Fuel - 1).
 
-%% enumerable named keys by seq plus hidden
-for_in_named([], Enum, Hidden) ->
-    {[K || {_, K} <- lists:keysort(1, Enum)], Hidden};
-for_in_named([{Slot, [_ | Meta]} | Rest], Enum, Hidden) ->
-    for_in_named(arc_bytecode_key_ffi:spelled(Slot), Meta, Rest, Enum, Hidden);
-for_in_named([{Slot, {K, _, Meta}} | Rest], Enum, Hidden) when ?IS_NAMED_SLOT(Slot) ->
-    for_in_named(K, Meta, Rest, Enum, Hidden);
-for_in_named([{Slot, {K, Accessor}} | Rest], Enum, Hidden) when ?IS_NAMED_SLOT(Slot) ->
+%% enumerable keys in order plus hidden names
+for_in_named([], Most, Enum, Hidden) -> {in_order(Enum, Most), Hidden};
+for_in_named([{Slot, [_ | Meta]} | Rest], Most, Enum, Hidden) ->
+    for_in_named(arc_bytecode_key_ffi:spelled(Slot), Meta, Rest, Most, Enum, Hidden);
+for_in_named([{Slot, {K, _, Meta}} | Rest], Most, Enum, Hidden) when ?IS_NAMED_SLOT(Slot) ->
+    for_in_named(K, Meta, Rest, Most, Enum, Hidden);
+for_in_named([{Slot, {K, Accessor}} | Rest], Most, Enum, Hidden) when ?IS_NAMED_SLOT(Slot) ->
     case element(?ACCESSORPROPERTY_ENUMERABLE, Accessor) of
         true ->
-            for_in_named(Rest, [{element(?ACCESSORPROPERTY_SEQ, Accessor), K} | Enum], Hidden);
-        false -> for_in_named(Rest, Enum, [K | Hidden])
+            for_in_named(Rest, Most, [{element(?ACCESSORPROPERTY_SEQ, Accessor), K} | Enum],
+                         Hidden);
+        false -> for_in_named(Rest, Most, Enum, [K | Hidden])
     end;
-for_in_named([{Slot, _} | Rest], Enum, Hidden) when not ?IS_INDEX_SLOT(Slot), not ?IS_NAMED_SLOT(Slot) ->
-    for_in_named(Rest, Enum, Hidden);
-for_in_named(_, _, _) -> miss.
+for_in_named([{Slot, {_, _, Meta}} | Rest], Most, Enum, Hidden) when ?IS_INDEX_SLOT(Slot) ->
+    Idx = ?INDEX_SLOT(Slot),
+    K = integer_to_binary(Idx),
+    case ?IS_ENUMERABLE(Meta) of
+        true -> for_in_named(Rest, Most, [{?BEFORE_NAMES(Idx), K} | Enum], Hidden);
+        false -> for_in_named(Rest, Most, Enum, [K | Hidden])
+    end;
+for_in_named([{Slot, _} | Rest], Most, Enum, Hidden)
+  when ?IS_PRIVATE_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
+    for_in_named(Rest, Most, Enum, Hidden);
+for_in_named(_, _, _, _) -> miss.
 
-for_in_named(K, Meta, Rest, Enum, Hidden) when ?IS_ENUMERABLE(Meta) ->
-    for_in_named(Rest, [{?META_SEQ(Meta), K} | Enum], Hidden);
-for_in_named(K, _, Rest, Enum, Hidden) -> for_in_named(Rest, Enum, [K | Hidden]).
+for_in_named(K, Meta, Rest, Most, Enum, Hidden) when ?IS_ENUMERABLE(Meta) ->
+    for_in_named(Rest, Most, [{?META_SEQ(Meta), K} | Enum], Hidden);
+for_in_named(K, _, Rest, Most, Enum, Hidden) -> for_in_named(Rest, Most, Enum, [K | Hidden]).
 
 with_cells(St, Cells) when tuple_size(St) =:= ?AGENT_SIZE -> setelement(?AGENT_CELLS, St, Cells).

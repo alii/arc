@@ -437,9 +437,7 @@ call_native(Fn, St, ?ENV, Site, Args, This, {Group, Which} = Token) ->
         array_buffer_n -> of_bytes(Fn, St, ?ENV, Site, Args, This, Token);
         intl_n when Which =:= {intl_host_override, string_locale_compare} ->
             locale_compare(Fn, St, ?ENV, Site, Args, This, Token);
-        %% it finds what it calls before a frame for it is there
-        reflect_n when Which =:= reflect_apply ->
-            call_general(Fn, St, ?ENV, Site, Args, This);
+        reflect_n -> of_reflect(Fn, St, ?ENV, Site, Args, This, Token, Which);
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
 call_native(Fn, St, ?ENV, Site, Args, This, {?PROMISERESOLVEFN_TAG, Promise, 0} = Token) ->
@@ -607,6 +605,18 @@ number_kernel(Fn, St, ?ENV, Site, [_ | _] = Args, This, Token, Which) ->
 number_kernel(Fn, St, ?ENV, Site, Args, This, Token, _) ->
     dispatch(Fn, St, ?ENV, Site, Args, This, Token).
 
+%% Call is a way to answer without preparing for code of the program's to run
+-define(IF_DONE(Call),
+        case Call of
+            {done, V, A1} -> ?MADE(V, A1);
+            miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+        end).
+-define(UNLESS_MISS(Call),
+        case Call of
+            miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+            V -> ?GO(?NEXT, V, St)
+        end).
+
 of_object(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
     case Args of
         [Key] when Which =:= object_prototype_has_own_property ->
@@ -624,13 +634,26 @@ of_object(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
             end;
         _ when Which =:= object_prototype_to_string ->
             to_primitive(Fn, St, ?ENV, Site, Args, This, Token);
-        _ when Which =:= object_define_property;
-               Which =:= object_get_own_property_descriptor ->
-            case arc_rt_descriptor_ffi:call(Which, A, Args) of
-                {done, V, A1} -> ?MADE(V, A1);
-                miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+        _ when Which =:= object_prototype_is_prototype_of;
+               Which =:= object_prototype_property_is_enumerable ->
+            ?IF_DONE(arc_rt_object_calls_ffi:of_this(Which, A, This, Args));
+        _ -> ?IF_DONE(arc_rt_object_calls_ffi:object(Which, A, Args))
+    end.
+
+of_reflect(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
+    case Args of
+        [Of, Key | _] when Which =:= reflect_get, ?IS_HANDLE(Of) ->
+            ?UNLESS_MISS(arc_interp_prop_ffi:get_elem(A, Of, Key));
+        [Of, Key | _] when Which =:= reflect_has ->
+            ?UNLESS_MISS(arc_interp_prop_ffi:has_property(A, Key, Of));
+        [Of, Key, V | On] when Which =:= reflect_set, On =:= [] orelse hd(On) =:= Of ->
+            case arc_interp_prop_ffi:put_elem(A, Of, Key, V) of
+                miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+                A1 -> ?GO(?NEXT, true, St, A1)
             end;
-        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+        %% it finds what it calls before a frame for it is there
+        _ when Which =:= reflect_apply -> call_general(Fn, St, ?ENV, Site, Args, This);
+        _ -> ?IF_DONE(arc_rt_object_calls_ffi:reflect(Which, A, Args))
     end.
 
 has_own(Fn, St, ?ENV, Site, Args, This, Token, Of, Key) ->
