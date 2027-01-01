@@ -2,7 +2,8 @@ import arc/internal/digits
 import arc/internal/gregorian.{civil_from_days, days_from_civil}
 import arc/internal/int_math.{floor_div, floor_mod}
 import arc/internal/temporal_calendar_data.{
-  chinese_data, dangi_data, umalqura_month_length, umalqura_year_start_fix,
+  chinese_data, dangi_data, persian_leap_day_is_late, umalqura_month_length,
+  umalqura_year_start_fix,
 }
 import gleam/int
 import gleam/list
@@ -238,8 +239,12 @@ fn umalqura_from_days(days: Int) -> CalendarDate {
 
 const persian_epoch = -492_268
 
+// the 33-year rule holds up to 1501
 fn persian_is_leap(year: Int) -> Bool {
-  floor_mod(25 * year + 11, 33) < 8
+  case floor_mod(25 * year + 11, 33) < 8 {
+    True -> year < 1502 || !persian_leap_day_is_late(year)
+    False -> year > 1502 && persian_leap_day_is_late(year - 1)
+  }
 }
 
 fn persian_to_days(year: Int, month: Int, day: Int) -> Int {
@@ -248,13 +253,18 @@ fn persian_to_days(year: Int, month: Int, day: Int) -> Int {
     True -> 31 * mo
     False -> 30 * mo + 6
   }
-  persian_epoch
-  - 1
-  + 365
-  * { year - 1 }
-  + floor_div(8 * year + 21, 33)
-  + offset
-  + day
+  let days =
+    persian_epoch
+    - 1
+    + 365
+    * { year - 1 }
+    + floor_div(8 * year + 21, 33)
+    + offset
+    + day
+  case year > 1502 && persian_leap_day_is_late(year - 1) {
+    True -> days - 1
+    False -> days
+  }
 }
 
 fn persian_days_in_month(year: Int, month: Int) -> Int {
