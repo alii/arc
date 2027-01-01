@@ -384,8 +384,12 @@
 -define(PROMISEFULFILLED_TAG, promise_fulfilled).
 -define(PROMISEREJECTED_TAG, promise_rejected).
 -define(PROMISEREACTION_TAG, promise_reaction).
+-define(THENREACTION_TAG, then_reaction).
 -define(PASSREACTION_TAG, pass_reaction).
+-define(HANDLER_TAG, handler).
 -define(FULFILLEDJOB_TAG, fulfilled_job).
+-define(ADOPTJOB_TAG, adopt_job).
+-define(TOKEN_PROMISE_THEN, {promise_n, promise_then}).
 -define(IDENTITY_PASS_THROUGH, identity_pass_through).
 -define(THROWER_PASS_THROUGH, thrower_pass_through).
 
@@ -538,6 +542,7 @@
 -define(INDEX_KEY, {?KEY_NAMED, 6209341068770, <<"index">>}).
 -define(INPUT_KEY, {?KEY_NAMED, 6209344230866, <<"input">>}).
 -define(GROUPS_KEY, {?KEY_NAMED, 1580864682443214, <<"groups">>}).
+-define(THEN_KEY, {?KEY_NAMED, 24991864250, <<"then">>}).
 -define(WELL_KNOWN(N, Which), {?KEY_SYMBOL, -(1 bsl 33) + 2 - 4 * (N), {well_known_symbol, Which}}).
 -define(SYMBOL_TO_STRING_TAG, ?WELL_KNOWN(1, sym_to_string_tag)).
 -define(SYMBOL_ITERATOR, ?WELL_KNOWN(2, sym_iterator)).
