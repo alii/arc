@@ -5,6 +5,12 @@
 
 -include("arc_rt_layout.hrl").
 
+-define(BIRTH_PROPS(LengthV, Name),
+        #{?KEY_ID(?LENGTH_KEY) =>
+              {?KEY_TEXT(?LENGTH_KEY), LengthV, ?META(0, ?CONFIGURABLE)},
+          ?KEY_ID(?NAME_KEY) =>
+              {?KEY_TEXT(?NAME_KEY), Name, ?META(1, ?CONFIGURABLE)}}).
+
 direct_callee(St, Id, This) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
@@ -47,8 +53,7 @@ try_run(St, Body) -> ?PROTECT(Body(St)).
 new_frame(This, ActiveFunc, HomeObj, NewTarget) ->
     ?FRAME(This, ActiveFunc, HomeObj, NewTarget).
 
-birth_props(LengthV, Name) ->
-    #{?KEY_ID(?LENGTH_KEY) =>
-          {?KEY_TEXT(?LENGTH_KEY), LengthV, ?META(0, ?CONFIGURABLE)},
-      ?KEY_ID(?NAME_KEY) =>
-          {?KEY_TEXT(?NAME_KEY), Name, ?META(1, ?CONFIGURABLE)}}.
+%% what the functions that settle a promise, and others without a name, all share
+birth_props(0, <<>>) -> ?BIRTH_PROPS(0, <<>>);
+birth_props(1, <<>>) -> ?BIRTH_PROPS(1, <<>>);
+birth_props(LengthV, Name) -> ?BIRTH_PROPS(LengthV, Name).
