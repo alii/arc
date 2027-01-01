@@ -76,6 +76,7 @@ import spark/readline
 import spark/readline_promises
 import spark/serdes
 import spark/stream
+import spark/stream_iter
 import spark/string_decoder
 import spark/structured_clone
 import spark/sys
@@ -91,6 +92,7 @@ import spark/vm
 import spark/web_streams
 import spark/worker_threads
 import spark/zlib
+import spark/zlib_iter
 
 @external(erlang, "spark_test_ffi", "main")
 pub fn main() -> Nil
@@ -154,6 +156,8 @@ fn builtins() -> List(Builtin(Nil)) {
     stream.builtin(),
     stream.promises_builtin(),
     stream.consumers_builtin(),
+    stream_iter.builtin(),
+    zlib_iter.builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
     util.types_builtin(),
@@ -720,6 +724,15 @@ fn runtime_answering(
   rt
 }
 
+fn runtime_given(options: List(String)) -> Runtime(Nil) {
+  let assert Process(..) as about = made_up_process()
+  use want <- runtime_answering(builtins())
+  case want {
+    AboutProcess -> Ok(Facts(Process(..about, exec_argv: options)))
+    _ -> fake_answer(want)
+  }
+}
+
 fn node_runtime() -> Runtime(Nil) {
   start_on(blank_engine(), builtins())
 }
@@ -1085,7 +1098,8 @@ pub fn declared_exports_match_the_module_test() {
       string.starts_with(builtin.specifier, "node:")
     })
   // one program, so each module only loads once
-  use rt, builtin <- list.fold(public, node_runtime())
+  let rt = runtime_given(["--experimental-stream-iter"])
+  use rt, builtin <- list.fold(public, rt)
   let rt =
     run_commonjs(
       rt,
@@ -5142,6 +5156,52 @@ globalThis.out.push(\"finished\"); })();
 // cover byte streams, pipeTo and its options, transforms, tee, the text and
 // compression streams and the node stream adapters. Each line gives a kind of
 // case, how many there were and a hash of what node 26.11.1 printed
+pub fn streams_of_iterables_match_node_test() {
+  let program =
+    "
+globalThis.out = [];
+const { from, fromSync, pull, push, text, textSync, bytes, share, broadcast, pipeTo, merge, Stream } = require('stream/iter');
+const { compressGzip, decompressGzip } = require('zlib/iter');
+const upper = (chunks) => chunks === null ? null : chunks.map((c) => Buffer.from(Buffer.from(c).toString().toUpperCase()));
+(async () => {
+  out.push(await text(from(['a', new Uint8Array([98]), ['c', 'd']])));
+  out.push(textSync(fromSync('sync')));
+  out.push(await text(pull(from('shout'), upper)));
+  out.push(await text(pull(from('there and back'), compressGzip(), decompressGzip())));
+  const { writer, readable } = push({ highWaterMark: 2 });
+  (async () => { await writer.write('one,'); await writer.write('two,'); await writer.write('three'); out.push('end ' + await writer.end()); })();
+  out.push(await text(readable));
+  const shared = share(from('shared'), { highWaterMark: 4 });
+  out.push((await Promise.all([text(shared.pull()), text(shared.pull(upper))])).join());
+  async function* endless() { for (;;) yield [Buffer.from('x')]; }
+  for await (const batch of pull(endless())) { out.push(batch.length + ' ' + batch[0]); break; }
+  const controller = new AbortController();
+  async function* slow() { for (;;) { await new Promise((r) => setTimeout(r, 1)); yield [Buffer.from('y')]; } }
+  const wait = text(pull(slow(), { signal: controller.signal })).catch((e) => out.push(e.name));
+  setTimeout(() => controller.abort(), 5);
+  await wait;
+  await bytes(from('12345'), { limit: 3 }).catch((e) => out.push(e.code));
+})().catch((e) => out.push('failed ' + e.stack));
+    "
+  let rt =
+    runtime_given(["--experimental-stream-iter", "--eval", program])
+    |> spark.run_main
+    |> run_to_end
+  assert out_lines(rt)
+    == [
+      "abcd",
+      "sync",
+      "SHOUT",
+      "there and back",
+      "end 13",
+      "one,two,three",
+      "shared,SHARED",
+      "1 x",
+      "AbortError",
+      "ERR_OUT_OF_RANGE",
+    ]
+}
+
 pub fn web_streams_match_node_test() {
   let rt =
     run_to_end(run_commonjs(node_runtime(), web_streams_match_node_script))

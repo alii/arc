@@ -398,6 +398,8 @@ const binding = {
   },
 };
 
+internal.addBinding("zlib", () => binding);
+
 const shims = {
   process: internal.process,
   primordials: internal.primordials,
