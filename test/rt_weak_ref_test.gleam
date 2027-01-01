@@ -1,10 +1,13 @@
 import arc/engine.{type Engine, Returned}
+import arc/interp/entry
 import arc/rt/call as rt_call
 import arc/rt/gc as rt_gc
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, KHandle, KUndef, classify, mk_object,
+  type Agent, type Handle, type JsVal, KHandle, KUndef, UnitOrigin, classify,
+  mk_object,
 }
+import arc/script
 import rt_helpers.{agent, call_method, global}
 
 fn handle(v: JsVal) -> Handle {
@@ -76,6 +79,20 @@ pub fn deref_holds_the_target_until_the_job_ends_test() {
   assert seen == "'objectobject'"
   let #(seen, _) = run(engine.collect_garbage(eng), "typeof ref.deref()")
   assert seen == "'undefined'"
+}
+
+pub fn jobs_run_from_a_job_let_go_of_nothing_test() {
+  let st = entry.link(agent())
+  let #(target, st) = rt_obj.new_object_literal(st)
+  let #(ref, st) = new_weak_ref(st, target)
+  let origin = UnitOrigin(name: "test", first_line: 1, referrer: "test")
+  let #(compiled, st) =
+    script.compile(st, "Promise.resolve().then(() => 0); 0", origin)
+  let assert Ok(compiled) = compiled
+  let #(result, st) = script.with_own_jobs(st, script.run(_, compiled))
+  let assert Ok(_) = result
+  let st = rt_gc.collect(st, [handle(ref)])
+  assert rt_gc.is_live(st, handle(target))
 }
 
 pub fn symbol_target_test() {

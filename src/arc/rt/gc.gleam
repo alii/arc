@@ -370,11 +370,13 @@ fn push_birth_refs(birth: types.FnBirth, acc: List(Int)) -> List(Int) {
 
 // turn boundary only, call_depth 0; called by name from arc_aot_run_ffi
 pub fn maybe_collect(st: Agent) -> Agent {
+  // deeper, these are jobs run from a job that isn't over
+  use <- bool.guard(st.call_depth != 0, st)
   let st = case st.store.meta.held_for_job {
     NothingHeld -> st
     HeldForJob(..) -> end_job(st)
   }
-  case st.call_depth == 0 && is_due(st) {
+  case is_due(st) {
     True -> collect_some(st, []) |> forget_dead_units([])
     False -> st
   }
