@@ -46,6 +46,31 @@ pub fn shape_slots_set(slots: ShapeSlots, off: Int, v: JsVal) -> ShapeSlots
 @external(erlang, "arc_rt_obj_ffi", "shape_slots_append")
 pub fn shape_slots_append(slots: ShapeSlots, v: JsVal) -> ShapeSlots
 
+@external(erlang, "erlang", "element")
+fn id_at(place: Int, shape: types.HeldShape) -> Int
+
+@external(erlang, "erlang", "element")
+fn offsets_at(place: Int, shape: types.HeldShape) -> types.ShapeOffsets
+
+pub fn shape_id(shape: types.HeldShape) -> Int {
+  id_at(1, shape)
+}
+
+fn shape_offsets(shape: types.HeldShape) -> types.ShapeOffsets {
+  offsets_at(2, shape)
+}
+
+@external(erlang, "erlang", "tuple_size")
+fn parts(shape: types.HeldShape) -> Int
+
+// one that is locked says how as well
+fn can_grow(shape: types.HeldShape) -> Bool {
+  parts(shape) == 2
+}
+
+@external(erlang, "arc_rt_obj_ffi", "shape_integrity")
+fn shape_integrity(shape: types.HeldShape) -> Integrity
+
 // returns SObject or SShapedObject only
 fn read_object(st: Agent, h: Handle) -> Cell {
   case rt_store.cell_get(st, h) {
@@ -70,7 +95,8 @@ fn own_property_shaped(
   pk: PropertyKey,
 ) -> Option(Property) {
   case look_up_shape(shape, pk) {
-    SlotAt(held, off) -> Some(shaped_property(held, slots, off))
+    SlotAt(held, off) ->
+      Some(shaped_property(held, slots, off, shape_integrity(shape)))
     NoSlot | IdTaken -> None
   }
 }
@@ -81,17 +107,30 @@ fn shaped_property(
   held: PropertyKey,
   slots: types.ShapeSlots,
   off: Int,
+  integrity: Integrity,
 ) -> Property {
-  DataProperty(
-    value: shape_slots_get(slots, off),
-    writable: case held {
-      PrivateMethod(..) -> False
-      _ -> True
-    },
-    enumerable: !key.is_private(held),
-    configurable: True,
-    seq: off,
-  )
+  let value = shape_slots_get(slots, off)
+  case held {
+    Private(..) | PrivateMethod(..) ->
+      DataProperty(
+        value:,
+        writable: case held {
+          PrivateMethod(..) -> False
+          _ -> True
+        },
+        enumerable: False,
+        configurable: True,
+        seq: off,
+      )
+    Named(..) | Index(_) | Symbol(..) ->
+      DataProperty(
+        value:,
+        writable: integrity != integrity.Frozen,
+        enumerable: True,
+        configurable: stays_configurable(integrity),
+        seq: off,
+      )
+  }
 }
 
 type ShapeLookup {
@@ -102,7 +141,7 @@ type ShapeLookup {
 }
 
 fn look_up_shape(shape: types.HeldShape, pk: PropertyKey) -> ShapeLookup {
-  case dict.get(shape.1, key.id(pk)) {
+  case dict.get(shape_offsets(shape), key.id(pk)) {
     Ok(#(held, off)) ->
       case same_key(held, pk) {
         True -> SlotAt(held, off)
@@ -155,17 +194,22 @@ fn typed_array_absorbs(cell: Cell, key: PropertyKey) -> Bool {
 pub fn as_sobject(cell: Cell) -> Cell {
   case cell {
     SShapedObject(shape:, proto:, slots:) -> {
+      let extensible = shape_integrity(shape)
       let props =
-        dict.fold(shape.1, prop_map.new(), fn(acc, _id, slot) {
+        dict.fold(shape_offsets(shape), prop_map.new(), fn(acc, _id, slot) {
           let #(key, off) = slot
-          prop_map.insert(acc, key, shaped_property(key, slots, off))
+          prop_map.insert(
+            acc,
+            key,
+            shaped_property(key, slots, off, extensible),
+          )
         })
       types.SObject(
         kind: Ordinary,
         proto: proto,
         props: props,
         elements: types.NoElements,
-        extensible: integrity.True,
+        extensible:,
       )
     }
     _ -> cell
@@ -193,9 +237,10 @@ pub fn devolve_dictionary(
         SShapedObject(proto: Some(proto), shape:, ..) as s
           if proto == st.realm.object.prototype
         ->
-          case look_up_shape(shape, key) {
-            SlotAt(..) -> st
-            NoSlot | IdTaken -> rt_store.cell_set(st, h, as_sobject(s))
+          case look_up_shape(shape, key), can_grow(shape) {
+            NoSlot, True | IdTaken, True ->
+              rt_store.cell_set(st, h, as_sobject(s))
+            _, _ -> st
           }
         _ -> st
       }
@@ -282,7 +327,7 @@ fn own_property_of(
             value: _,
             writable: extensible != integrity.Frozen,
             enumerable: True,
-            configurable: elements_configurable(extensible),
+            configurable: stays_configurable(extensible),
             seq: 0,
           ))
       }
@@ -309,7 +354,7 @@ fn own_property_of(
   }
 }
 
-fn elements_configurable(extensible: Integrity) -> Bool {
+fn stays_configurable(extensible: Integrity) -> Bool {
   case extensible {
     integrity.True | integrity.False -> True
     integrity.Sealed | integrity.Frozen -> False
@@ -460,12 +505,15 @@ pub fn new_object(st: Agent, proto: Option(Handle)) -> #(Handle, Agent) {
   )
 }
 
+@external(erlang, "arc_rt_obj_ffi", "receiver_shape")
+fn receiver_shape() -> types.HeldShape
+
 // §10.1.13 for `new`, born on the empty shape
 pub fn new_receiver(st: Agent, proto: Handle) -> #(Handle, Agent) {
   rt_store.cell_new(
     st,
     SShapedObject(
-      shape: #(0, dict.new()),
+      shape: receiver_shape(),
       proto: Some(proto),
       slots: shape_slots_new(),
     ),
@@ -1004,8 +1052,10 @@ fn set_on_receiver(
   case types.classify(receiver) {
     KHandle(recv_h) -> {
       case read_object(st, recv_h), key {
-        SShapedObject(..), Index(_) ->
+        SShapedObject(shape:, ..), Index(_) -> {
+          use <- bool.guard(!can_grow(shape), #(False, st))
           set_own(devolve(st, recv_h), recv_h, key, v)
+        }
         SShapedObject(shape:, proto:, slots:), _ ->
           set_own_shaped(st, recv_h, shape, proto, slots, key, v)
         SObject(kind: ProxyObj(..), ..), Private(..)
@@ -1037,11 +1087,18 @@ fn set_own_shaped(
   let as_dictionary = fn() {
     set_on_receiver(devolve(st, h), types.mk_object(h), key, v)
   }
+  let growing = can_grow(shape)
   case look_up_shape(shape, key) {
-    SlotAt(_, off) -> {
+    SlotAt(held, off) -> {
+      let refused =
+        !growing
+        && !key.is_private(held)
+        && shape_integrity(shape) == integrity.Frozen
+      use <- bool.guard(refused, #(False, st))
       let slots = shape_slots_set(slots, off, v)
       #(True, rt_store.cell_set(st, h, SShapedObject(shape:, proto:, slots:)))
     }
+    NoSlot | IdTaken if !growing -> #(False, st)
     IdTaken -> as_dictionary()
     NoSlot ->
       case append_shaped(st, h, shape, proto, slots, key, v) {
@@ -1061,8 +1118,9 @@ fn append_shaped(
   key: PropertyKey,
   v: JsVal,
 ) -> Option(Agent) {
-  use <- bool.guard(dict.size(shape.1) >= limits.max_shape_slots, None)
-  use #(shape, st) <- option.map(shape_after(st, shape.0, key))
+  let full = dict.size(shape_offsets(shape)) >= limits.max_shape_slots
+  use <- bool.guard(full, None)
+  use #(shape, st) <- option.map(shape_after(st, shape_id(shape), key))
   let slots = shape_slots_append(slots, v)
   rt_store.cell_set(st, h, SShapedObject(shape:, proto:, slots:))
 }
@@ -1086,7 +1144,7 @@ pub fn literal_shape(
     dict.from_list(
       list.index_map(keys, fn(k, slot) { #(key.id(k), #(k, slot)) }),
     )
-  let held = #(to, offsets)
+  let held = types.held_shape(to, offsets)
   let shapes =
     store.shapes
     |> dict.insert(
@@ -1153,7 +1211,10 @@ fn shape_after(
   use <- option.lazy_or(option.from_result(known))
   use <- bool.guard(store.next_shape >= most_shapes(pk), None)
   let to = store.next_shape
-  let held = #(to, dict.insert(held.1, key.id(pk), #(pk, slot_count)))
+  let held =
+    shape_offsets(held)
+    |> dict.insert(key.id(pk), #(pk, slot_count))
+    |> types.held_shape(to, _)
   let shapes =
     store.shapes
     |> dict.insert(
@@ -1184,10 +1245,53 @@ pub fn shape_through(
     list.length(keys) > limits.max_shape_slots
     || st.store.next_shape >= limits.shapes_to_spare
   use <- bool.guard(too_many, None)
-  use found, key <- list.fold(keys, Some(#(#(1, dict.new()), st)))
+  let empty = types.held_shape(1, dict.new())
+  use found, key <- list.fold(keys, Some(#(empty, st)))
   use #(shape, st) <- option.then(found)
-  shape_after(st, shape.0, key)
+  shape_after(st, shape_id(shape), key)
 }
+
+/// the shape that objects of this one go to when they are frozen, sealed or can
+/// get no new property. They then share what a property of their own would say
+fn locked_shape(
+  st: Agent,
+  shape: types.HeldShape,
+  level: Integrity,
+) -> Option(#(types.HeldShape, Agent)) {
+  let store = st.store
+  let before = unlocked_shape(shape)
+  use from <- option.then(
+    dict.get(store.shapes, shape_id(before)) |> option.from_result,
+  )
+  let step = integrity_step(level)
+  let known =
+    dict.get(from.transitions, step) |> result.map(fn(to) { #(to, st) })
+  use <- option.lazy_or(option.from_result(known))
+  use <- bool.guard(store.next_shape >= limits.shapes_to_spare, None)
+  let to = store.next_shape
+  let held = locked_from(to, before, level)
+  let shapes =
+    store.shapes
+    |> dict.insert(
+      shape_id(before),
+      ShapeDesc(..from, transitions: dict.insert(from.transitions, step, held)),
+    )
+    |> dict.insert(to, ShapeDesc(..from, held:, transitions: dict.new()))
+  Some(#(held, Agent(..st, store: Store(..store, shapes:, next_shape: to + 1))))
+}
+
+@external(erlang, "arc_rt_obj_ffi", "locked_shape")
+fn locked_from(
+  id: Int,
+  before: types.HeldShape,
+  level: Integrity,
+) -> types.HeldShape
+
+@external(erlang, "arc_rt_obj_ffi", "unlocked_shape")
+fn unlocked_shape(shape: types.HeldShape) -> types.HeldShape
+
+@external(erlang, "gleam_stdlib", "identity")
+fn integrity_step(level: Integrity) -> types.ShapeStep
 
 fn is_copied(key: PropertyKey) -> Bool {
   case key {
@@ -1433,7 +1537,7 @@ fn array_set_length(
       // a non-configurable index stops the shrink at index + 1
       let assert SObject(props:, elements:, extensible:, ..) =
         read_object(st, h)
-      let last_sealed = case elements_configurable(extensible) {
+      let last_sealed = case stays_configurable(extensible) {
         True -> None
         False ->
           elements.indices(elements)
@@ -1556,7 +1660,7 @@ pub fn define_own_prop(
     }
     _, _ -> {
       let writable_here = extensible != integrity.Frozen
-      let configurable_here = elements_configurable(extensible)
+      let configurable_here = stays_configurable(extensible)
       // exactly one store owns an index: elements or dict
       let st =
         rt_store.cell_update(st, obj, fn(cell) {
@@ -1895,7 +1999,22 @@ fn has_from(st: Agent, h: Handle, key: PropertyKey) -> #(Bool, Agent) {
 
 // §10.1.10.1, false when non-configurable
 pub fn delete_prop(st: Agent, obj: Handle, key: PropertyKey) -> #(Bool, Agent) {
-  let st = devolve(st, obj)
+  case rt_store.cell_get(st, obj) {
+    SShapedObject(shape:, ..) as s ->
+      case stays_configurable(shape_integrity(shape)) {
+        True ->
+          delete_entry(rt_store.cell_set(st, obj, as_sobject(s)), obj, key)
+        False ->
+          case look_up_shape(shape, key) {
+            SlotAt(..) -> #(False, st)
+            NoSlot | IdTaken -> #(True, st)
+          }
+      }
+    _ -> delete_entry(st, obj, key)
+  }
+}
+
+fn delete_entry(st: Agent, obj: Handle, key: PropertyKey) -> #(Bool, Agent) {
   let #(cell, st) = read_settled(st, obj, key)
   let assert SObject(kind:, props:, elements:, extensible:, ..) = cell
   let ordinary_delete = fn() {
@@ -1940,7 +2059,7 @@ pub fn delete_prop(st: Agent, obj: Handle, key: PropertyKey) -> #(Bool, Agent) {
           case elements.has(elements, i) {
             False -> #(True, st)
             True -> {
-              use <- bool.guard(!elements_configurable(extensible), #(False, st))
+              use <- bool.guard(!stays_configurable(extensible), #(False, st))
               let st =
                 rt_store.cell_update(st, obj, fn(cell) {
                   let assert SObject(elements: e, ..) = cell
@@ -1982,7 +2101,7 @@ pub fn delete_prop(st: Agent, obj: Handle, key: PropertyKey) -> #(Bool, Agent) {
 // §10.1.11 / §10.5.11; settles pending fn birth props first
 pub fn own_keys(st: Agent, obj: Handle) -> #(List(PropertyKey), Agent) {
   case read_object(st, obj) {
-    SShapedObject(shape:, ..) -> #(shaped_own_keys(shape.1), st)
+    SShapedObject(shape:, ..) -> #(shaped_own_keys(shape_offsets(shape)), st)
     cell -> {
       let #(cell, st) = settle(st, obj, cell)
       sobject_own_keys(st, cell)
@@ -2316,13 +2435,15 @@ pub fn ordinary_is_extensible(st: Agent, h: Handle) -> Bool {
 fn cell_extensible(cell: Cell) -> Bool {
   case cell {
     SObject(extensible:, ..) -> extensible == integrity.True
-    SShapedObject(..) -> True
+    SShapedObject(shape:, ..) -> can_grow(shape)
     _ -> False
   }
 }
 
 // §10.5.4 / §10.1.4.1
 pub fn prevent_extensions(st: Agent, h: Handle) -> #(Bool, Agent) {
+  let in_shape = lock_shaped(st, h, integrity.False)
+  use <- option.lazy_unwrap(option.map(in_shape, fn(st) { #(True, st) }))
   let st = devolve(st, h)
   let assert SObject(kind:, extensible:, ..) = read_object(st, h)
   use <- proxy_or(kind, proxy_prevent_extensions(st, _))
@@ -2345,8 +2466,21 @@ fn owns_its_properties(kind: ObjKind) -> Bool {
   }
 }
 
+// none for an object that has no shape, or is better off without
+fn lock_shaped(st: Agent, h: Handle, level: Integrity) -> Option(Agent) {
+  case rt_store.cell_get(st, h) {
+    SShapedObject(shape:, proto:, slots:) -> {
+      use <- bool.guard(is_locked(shape_integrity(shape), level), Some(st))
+      use #(shape, st) <- option.map(locked_shape(st, shape, level))
+      rt_store.cell_set(st, h, SShapedObject(shape:, proto:, slots:))
+    }
+    _ -> None
+  }
+}
+
 // §7.3.15 setintegritylevel in one write, none for an object it must ask key by key
 pub fn lock_at_once(st: Agent, h: Handle, level: Integrity) -> Option(Agent) {
+  use <- option.lazy_or(lock_shaped(st, h, level))
   let st = devolve(st, h)
   let #(cell, st) = settle(st, h, read_object(st, h))
   let assert SObject(kind:, props:, extensible:, ..) = cell
@@ -2377,8 +2511,14 @@ pub fn lock_at_once(st: Agent, h: Handle, level: Integrity) -> Option(Agent) {
   |> Some
 }
 
+// as far as level at least
 fn is_locked(extensible: Integrity, level: Integrity) -> Bool {
-  extensible == level || extensible == integrity.Frozen
+  case extensible {
+    integrity.True -> False
+    integrity.False -> level == integrity.False
+    integrity.Sealed -> level != integrity.Frozen
+    integrity.Frozen -> True
+  }
 }
 
 // §7.3.16 testintegritylevel for an object that takes no new property, none for one
@@ -2418,6 +2558,13 @@ pub fn locked_at_once(
           }
         })
       Some(#(all_locked, st))
+    }
+    SShapedObject(shape:, ..) -> {
+      let locked =
+        is_locked(shape_integrity(shape), level)
+        || dict.values(shape_offsets(shape))
+        |> list.all(fn(slot) { key.is_private(slot.0) })
+      Some(#(locked, st))
     }
     _ -> Some(#(False, st))
   }
@@ -3397,19 +3544,30 @@ pub fn define_own_data(
     _, True ->
       case rt_store.cell_get(st, h) {
         SShapedObject(shape:, proto:, slots:) ->
-          set_own_shaped(st, h, shape, proto, slots, key, value)
-        _ ->
-          write_own_data(
-            st,
-            h,
-            key,
-            value,
-            writable: True,
-            enumerable: True,
-            configurable: True,
-          )
+          case can_grow(shape) {
+            True -> set_own_shaped(st, h, shape, proto, slots, key, value)
+            False -> write_plain_data(st, h, key, value)
+          }
+        _ -> write_plain_data(st, h, key, value)
       }
   }
+}
+
+fn write_plain_data(
+  st: Agent,
+  h: Handle,
+  key: PropertyKey,
+  value: JsVal,
+) -> #(Bool, Agent) {
+  write_own_data(
+    st,
+    h,
+    key,
+    value,
+    writable: True,
+    enumerable: True,
+    configurable: True,
+  )
 }
 
 /// adds a field (`Private`) or a method (`PrivateMethod`) to an object that

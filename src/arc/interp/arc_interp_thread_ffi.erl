@@ -462,10 +462,10 @@ pushed(Pc, Ops, A, L, Back) ->
 met(A, V, K) ->
     case arc_interp_ffi:cell_of(A, V) of
         Cell when ?IS_SHAPED(Cell) ->
-            case ?HELD_SHAPE(Cell) of
-                {Shape, #{?KEY_ID(K) := {SK, At}}} when ?SAME_TEXT(SK, K) -> {Shape, At};
-                {_, #{?KEY_ID(K) := _}} -> none;
-                {Shape, _} -> {Shape, -1}
+            case ?OFFSETS(Cell) of
+                #{?KEY_ID(K) := {SK, At}} when ?SAME_TEXT(SK, K) -> {?SHAPE_ID(Cell), At};
+                #{?KEY_ID(K) := _} -> none;
+                _ -> {?SHAPE_ID(Cell), -1}
             end;
         _ -> none
     end.
@@ -533,10 +533,15 @@ callee(A, Fn) ->
 
 hint(Pc, #cx{hints = Hints}) -> maps:get(Pc, Hints, {none, 0}).
 
-put_hint(Pc, X) ->
+%% that may come from a read, and a frozen object is there to be read
+put_hint(Pc, #cx{shapes = Shapes} = X) ->
     case hint(Pc, X) of
         {_, -1} -> {none, 0};
-        Hint -> Hint
+        {Shape, _} = Hint ->
+            case Shapes of
+                #{Shape := {?SHAPE_TAG, _, {_, _, ?FROZEN, _}, _, _, _, _}} -> {none, 0};
+                _ -> Hint
+            end
     end.
 
 cx(A, #func_template{bytecode = Ops, lines = Lines, regs = Regs} = Template, Pcs, Keys) ->

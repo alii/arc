@@ -1711,8 +1711,9 @@ pub type Cell {
     remaining: Int,
     values: TreeArray(JsVal),
   )
-  // an extensible object whose properties are all plain. The heap keeps one in
-  // fewer words, see arc_rt_layout.hrl, and cell_get gives this
+  // an object whose properties are all plain, or as Object.freeze and its like
+  // leave plain ones. The heap keeps one in fewer words, see arc_rt_layout.hrl,
+  // and cell_get gives this
   SShapedObject(shape: HeldShape, proto: Option(Handle), slots: ShapeSlots)
   // an extensible array with no properties but its items, as long as those are.
   // The heap keeps every such array this way, and cell_get gives an SObject
@@ -1754,10 +1755,14 @@ pub type ShapeOffsets =
   Dict(Int, #(PropertyKey, Int))
 
 /// what an object holds of its shape: the id, and the offsets so that reads
-/// skip the table. Take it from the table or from another object, since a new
-/// pair would be the object's own to keep
-pub type HeldShape =
-  #(Int, ShapeOffsets)
+/// skip the table. That of an object that is frozen, sealed or takes no new
+/// property says so as well, and its shape is another. Take it from the table or
+/// from another object, since a new one would be the object's own to keep
+pub type HeldShape
+
+/// for a shape that objects can grow from
+@external(erlang, "arc_rt_obj_ffi", "held_shape")
+pub fn held_shape(id: Int, offsets: ShapeOffsets) -> HeldShape
 
 pub type ShapeDesc {
   ShapeDesc(
@@ -1778,7 +1783,7 @@ pub type ShapeDesc {
 /// a tuple of the keys that are names, as strings, see arc_rt_copying_ffi
 pub type ListedNames
 
-// what a shape files a transition under
+// what a shape files a transition under: a key, or what an object is locked to
 pub type ShapeStep
 
 // what of a prototype chain gets in the way of a plain named write

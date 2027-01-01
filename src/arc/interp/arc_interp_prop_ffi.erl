@@ -346,6 +346,10 @@ put_field(St, Id, K, V, Create)
                                 {true, St1} -> shaped_grow(St1, Cells, Id, Cell, Next, V)
                             end
                     end;
+                {_, #{?KEY_ID(K) := {SK, Off}}, Integrity, _}
+                  when Integrity =/= ?FROZEN, ?SAME_TEXT(SK, K) ->
+                    setelement(?AGENT_CELLS, St,
+                               arc_rt_arena_ffi:set(Id, ?SLOT_SET(Cell, Off, V), Cells));
                 _ -> miss
             end;
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
@@ -416,7 +420,8 @@ define_field(St, Id, K, V)
                     case shaped_next(St, Sid, K) of
                         miss -> miss;
                         Next -> shaped_grow(St, Cells, Id, Cell, Next, V)
-                    end
+                    end;
+                _ -> miss
             end;
         {?SOBJECT_TAG, ?ORDINARY, Proto, Props, Elems, true}
           when element(1, K) =/= ?KEY_INDEX ->

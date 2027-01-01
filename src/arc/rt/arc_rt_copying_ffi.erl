@@ -29,6 +29,8 @@ bare_proto(_) -> miss.
 same_but_proto(_, miss, _) -> miss;
 same_but_proto(St, Proto, Source) when ?IS_SHAPED(Source) ->
     case element(?SHAPE_COPIES, shape_of(St, Source)) of
+        true when not (?CAN_GROW(Source)) ->
+            setelement(1, setelement(2, Source, Proto), element(4, ?HELD_SHAPE(Source)));
         true when ?SHAPED_PROTO(Source) =:= Proto -> Source;
         true -> setelement(2, Source, Proto);
         false -> miss
@@ -83,7 +85,8 @@ shaped_merge([{K, V} | Pairs], Shapes, Cell) ->
             case arc_rt_obj_ffi:shaped_next(Shapes, Sid, K) of
                 miss -> miss;
                 To -> shaped_merge(Pairs, Shapes, ?SLOT_ADDED(Cell, To, V))
-            end
+            end;
+        _ -> miss
     end.
 
 %% what of an object a copy gets, in the order it was added, unless there are
@@ -168,7 +171,11 @@ assign_shaped([{K, V} | Pairs], St, Cells, Cell) ->
                             assign_shaped(Pairs, arc_rt_obj_ffi:remembering(Free, St), Cells,
                                           ?SLOT_ADDED(Cell, To, V))
                     end
-            end
+            end;
+        {_, #{?KEY_ID(K) := {SK, Off}}, Integrity, _}
+          when Integrity =/= ?FROZEN, ?SAME_TEXT(SK, K) ->
+            assign_shaped(Pairs, St, Cells, ?SLOT_SET(Cell, Off, V));
+        _ -> miss
     end.
 
 assign_kept([], St, _) -> {copied, St};
@@ -320,7 +327,7 @@ for_in(_, _) -> miss.
 lists_nothing(_, ?NONE, _) -> true;
 lists_nothing(Cells, {?SOME, Id}, Fuel) when Fuel > 0 ->
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {{_, _}, Proto} -> lists_nothing(Cells, Proto, Fuel - 1);
+        {Held, Proto} when is_tuple(Held) -> lists_nothing(Cells, Proto, Fuel - 1);
         {?SOBJECT_TAG, Kind, Proto, Props, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
             all_hidden(maps:values(Props)) andalso lists_nothing(Cells, Proto, Fuel - 1);
         _ -> false

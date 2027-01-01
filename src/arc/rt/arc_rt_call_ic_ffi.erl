@@ -309,8 +309,9 @@ call_via_walk(St, Recv, RCell, K, Args, Site)
         ?SARRAY_TAG when ?KEY_ID(K) =:= ?KEY_ID(?LENGTH_KEY) -> {miss, none};
         ?SARRAY_TAG when Site =:= none -> {absent, none};
         ?SARRAY_TAG -> {absent, {Site, ?ICPLAIN_TAG, []}};
-        {_, _} when Site =:= none -> {own_shaped(RCell, K), none};
-        {Sid, _} -> {own_shaped(RCell, K), {Site, {ic_shaped, Sid}, []}};
+        Held when is_tuple(Held), Site =:= none -> {own_shaped(RCell, K), none};
+        Held when is_tuple(Held) ->
+            {own_shaped(RCell, K), {Site, {ic_shaped, element(1, Held)}, []}};
         _ -> {miss, none}
     end,
     case Own of
@@ -322,9 +323,9 @@ call_via_walk(St, Recv, RCell, K, Args, Site)
             call_found_fill(St, Cells, V, K, Recv, Args,
                             {Site, {?ICOWN_TAG, Recv, RCell}, []});
         V when Ic =/= none ->
-            {Shape, #{?KEY_ID(K) := {_, Off}}} = ?HELD_SHAPE(RCell),
+            #{?KEY_ID(K) := {_, Off}} = ?OFFSETS(RCell),
             call_found_fill(St, Cells, V, K, Recv, Args,
-                            {Site, {ic_shaped_own, Shape, Off}, []});
+                            {Site, {ic_shaped_own, ?SHAPE_ID(RCell), Off}, []});
         V -> call_found(St, Cells, V, Recv, Args)
     end;
 call_via_walk(St, _, _, _, _, _) -> {miss, St}.

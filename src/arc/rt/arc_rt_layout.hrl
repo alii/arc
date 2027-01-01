@@ -182,6 +182,12 @@
 -define(SLOT_VALUES(Cell), tl(tl(tuple_to_list(Cell)))).
 %% the cell once it has one more, which takes it to Shape
 -define(SLOT_ADDED(Cell, Shape, V), erlang:append_element(setelement(1, Cell, Shape), V)).
+%% an object that is frozen, sealed or takes no new property has {ShapeId, Offsets,
+%% Integrity, Shape} there, a shape of its own beside the pair it had before. That is
+%% a shape like any other to read. Nothing may add to it, nor write to a frozen one:
+%% what writes matches the pair
+-define(CAN_GROW(Cell), tuple_size(element(1, Cell)) =:= 2).
+-define(IS_FROZEN(Cell), element(3, element(1, Cell)) =:= ?FROZEN).
 
 -define(SSHAPEDOBJECT_TAG, s_shaped_object).
 -define(SSHAPEDOBJECT_SHAPE, 2).

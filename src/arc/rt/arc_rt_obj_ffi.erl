@@ -13,7 +13,8 @@
          named_write_walk/5, chain_takes_named_write/4, named_plain/2,
          chain_takes_index_write/4, index_chain_plain/3, remembering/2,
          shape_slots_new/0, shape_slots_from/1, shape_slots_get/2, shape_slots_set/3,
-         shape_slots_append/2, shape_step/1, shaped_own_keys/1, shaped_next/3, same_key/2,
+         shape_slots_append/2, held_shape/2, receiver_shape/0, locked_shape/3, unlocked_shape/1,
+         shape_integrity/1, shape_step/1, shaped_own_keys/1, shaped_next/3, same_key/2,
          get_symbol_data/3]).
 
 -include("arc_rt_layout.hrl").
@@ -63,9 +64,9 @@ get_named_site(St, Recv, K, Site) when ?IS_HANDLE(Recv) ->
 get_named_site(St, Recv, K, _) -> read_prim(St, Recv, K).
 
 read_named(St, Cells, Recv, Cell, K, Site) when ?IS_SHAPED(Cell) ->
-    case ?HELD_SHAPE(Cell) of
-        {Sid, #{?KEY_ID(K) := {SK, Off}}} when ?SAME_TEXT(SK, K) ->
-            {?SLOT_AT(Cell, Off), ic_fill(St, Site, Sid, Off, K)};
+    case ?OFFSETS(Cell) of
+        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) ->
+            {?SLOT_AT(Cell, Off), ic_fill(St, Site, ?SHAPE_ID(Cell), Off, K)};
         _ ->
             read_proto(St, Cells, ?STORED(?STORE_SHAPES, St), ?SHAPED_PROTO(Cell), Recv,
                        K)
@@ -375,7 +376,8 @@ shaped_define(Shapes, Cell, K, V) ->
             case shaped_next(Shapes, Sid, K) of
                 miss -> miss;
                 To -> ?SLOT_ADDED(Cell, To, V)
-            end
+            end;
+        _ -> miss
     end.
 
 %% in the order they were added, symbols last
@@ -776,6 +778,18 @@ shape_slots_set(Slots, Off, V) -> ?SLOT_SET(Slots, Off, V).
 
 shape_slots_append(Slots, V) -> erlang:append_element(Slots, V).
 
+held_shape(Id, Offsets) -> {Id, Offsets}.
+
+receiver_shape() -> ?RECEIVER_HELD.
+
+locked_shape(Id, {_, Offsets} = Before, Integrity) -> {Id, Offsets, Integrity, Before}.
+
+unlocked_shape({_, _, _, Before}) -> Before;
+unlocked_shape(Shape) -> Shape.
+
+shape_integrity({_, _, Integrity, _}) -> Integrity;
+shape_integrity(_) -> true.
+
 shaped_write(Cells, Shapes, Cell, K, V) ->
     case ?HELD_SHAPE(Cell) of
         {_, #{?KEY_ID(K) := {SK, Off}}} when ?SAME_TEXT(SK, K) -> ?SLOT_SET(Cell, Off, V);
@@ -788,7 +802,11 @@ shaped_write(Cells, Shapes, Cell, K, V) ->
                         true -> ?SLOT_ADDED(Cell, To, V);
                         false -> miss
                     end
-            end
+            end;
+        {_, #{?KEY_ID(K) := {SK, Off}}, Integrity, _}
+          when Integrity =/= ?FROZEN, ?SAME_TEXT(SK, K) ->
+            ?SLOT_SET(Cell, Off, V);
+        _ -> miss
     end.
 
 %% true | false | {true, St1} once a chain is remembered
@@ -805,6 +823,9 @@ remember_plain_chain(St, Cells, {?SOME, PId} = Proto, K) ->
 chain_memos(_, ?NONE, _, Memos) -> Memos;
 chain_memos(Cells, {?SOME, PId}, Fuel, Memos) when Fuel > 0 ->
     case arc_rt_arena_ffi:get(PId, Cells) of
+        Cell when ?IS_FROZEN(Cell) ->
+            with_memo(Cells, PId, ?SHAPED_PROTO(Cell),
+                      maps:keys(maps:remove(?KEY_ID(?PROTO_KEY), ?OFFSETS(Cell))), Fuel, Memos);
         Cell when ?IS_SHAPED(Cell) ->
             with_memo(Cells, PId, ?SHAPED_PROTO(Cell), [], Fuel, Memos);
         {?SOBJECT_TAG, Kind, Above, Props, _, _} when ?IS_PLAIN_KIND(Kind) ->
@@ -846,6 +867,7 @@ named_write_walk(Cells, Shapes, {?SOME, PId}, K, Fuel) ->
     case arc_rt_arena_ffi:get(PId, Cells) of
         Cell when ?IS_SHAPED(Cell) ->
             case ?OFFSETS(Cell) of
+                #{?KEY_ID(K) := {SK, _}} when ?SAME_TEXT(SK, K), ?IS_FROZEN(Cell) -> false;
                 #{?KEY_ID(K) := {SK, _}} when ?SAME_TEXT(SK, K) -> true;
                 _ -> named_write_walk_next(Cells, Shapes, ?SHAPED_PROTO(Cell), K, Fuel)
             end;

@@ -623,7 +623,11 @@ Name(V, St, ?ENV, N, Pc, Out, Id, K, Recv) ->
                         {_, #{Id := {SK, Off}}} when ShapeKey ->
                             put_slot(V, St, ?ENV1, N, H, Off);
                         {Shape, _} ->
-                            add_slot(V, St, ?ENV1, N, Pc, Out, Id, K, Recv, Shape, Step)
+                            add_slot(V, St, ?ENV1, N, Pc, Out, Id, K, Recv, Shape, Step);
+                        {_, #{Id := {SK, Off}}, Integrity, _}
+                          when Integrity =/= ?FROZEN, ShapeKey ->
+                            put_slot(V, St, ?ENV1, N, H, Off);
+                        _ -> put_general(V, St, ?ENV1, N, Pc, Out, K, Recv)
                     end;
                 _ -> put_general(V, St, ?ENV1, N, Pc, Out, K, Recv)
             end;

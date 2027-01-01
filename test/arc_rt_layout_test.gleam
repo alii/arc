@@ -202,7 +202,7 @@ pub fn store_test() {
   let desc =
     ShapeDesc(
       slot_count: 1,
-      held: #(7, offsets_of(["k"])),
+      held: types.held_shape(7, offsets_of(["k"])),
       transitions: dict.new(),
       keys: [named("k")],
       copies: True,
@@ -297,8 +297,8 @@ pub fn born_shapes_test() {
   let st = seeded()
   let #(h, st) = rt_store.new_iter_result(st, mk_int(1), types.mk_bool(True))
   let assert SShapedObject(shape:, ..) = rt_store.cell_get(st, h)
-  assert shape.0 == idx("ITER_RESULT_SHAPE")
-  let assert Ok(desc) = dict.get(st.store.shapes, shape.0)
+  assert rt_obj.shape_id(shape) == idx("ITER_RESULT_SHAPE")
+  let assert Ok(desc) = dict.get(st.store.shapes, rt_obj.shape_id(shape))
   assert desc.held == shape
   assert desc.slot_count == 2
   let assert Ok(empty) = dict.get(st.store.shapes, idx("PLAIN_EMPTY_SHAPE"))
@@ -647,7 +647,7 @@ pub fn kernel_macros_test() {
   let to =
     ShapeDesc(
       slot_count: 1,
-      held: #(9, offsets_of(["k"])),
+      held: types.held_shape(9, offsets_of(["k"])),
       transitions: dict.new(),
       keys: [named("k")],
       copies: True,
@@ -656,7 +656,7 @@ pub fn kernel_macros_test() {
   let from =
     ShapeDesc(
       slot_count: 0,
-      held: #(7, dict.new()),
+      held: types.held_shape(7, dict.new()),
       transitions: dict.from_list([#(k, to.held)]),
       keys: [],
       copies: True,
@@ -761,7 +761,7 @@ pub fn sclosure_test() {
 pub fn sshaped_object_test() {
   let s0 = types.mk_string("s0")
   let s1 = types.mk_string("s1")
-  let shape = #(21, offsets_of(["a", "b"]))
+  let shape = types.held_shape(21, offsets_of(["a", "b"]))
   let proto = Some(object_at(2))
   let slots =
     rt_obj.shape_slots_new()
@@ -795,9 +795,12 @@ pub fn shape_desc_test() {
   let desc =
     ShapeDesc(
       slot_count: 2,
-      held: #(4, offsets_of(["a", "b"])),
+      held: types.held_shape(4, offsets_of(["a", "b"])),
       transitions: dict.from_list([
-        #(rt_obj.shape_step(named("c")), #(9, offsets_of(["a", "b", "c"]))),
+        #(
+          rt_obj.shape_step(named("c")),
+          types.held_shape(9, offsets_of(["a", "b", "c"])),
+        ),
       ]),
       keys: [named("b"), named("a")],
       copies: True,

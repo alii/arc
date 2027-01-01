@@ -48,14 +48,25 @@ pub fn with_room(run: fn() -> a) -> a
 @external(erlang, "arc_rt_store_ffi", "room_for_binaries")
 pub fn room_for_binaries() -> Nil
 
+fn empty_shape(id: Int) -> types.ShapeDesc {
+  types.ShapeDesc(
+    slot_count: 0,
+    held: types.held_shape(id, dict.new()),
+    transitions: dict.new(),
+    keys: [],
+    copies: True,
+    names: None,
+  )
+}
+
 pub fn new(hooks: HostHooks) -> Store {
   Store(
     regexp_statics: dict.new(),
     // 0 is where `new` receivers start, 1 where `{}` starts, and 2 is an
     // iterator result's
     shapes: dict.from_list([
-      #(0, types.ShapeDesc(0, #(0, dict.new()), dict.new(), [], True, None)),
-      #(1, types.ShapeDesc(0, #(1, dict.new()), dict.new(), [], True, None)),
+      #(0, empty_shape(0)),
+      #(1, empty_shape(1)),
       #(
         2,
         types.ShapeDesc(

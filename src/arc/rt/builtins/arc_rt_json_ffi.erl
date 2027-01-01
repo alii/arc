@@ -36,7 +36,8 @@ listed({?KEY_INDEX, I}, _, {Idx, Named}) -> {[I | Idx], Named};
 listed({?KEY_NAMED, _, _} = K, Seq, {Idx, Named}) -> {Idx, [{Seq, K} | Named]};
 listed(_, _, Acc) -> Acc.
 
-shaped_keys(Offs) ->
+shaped_keys(Shape) ->
+    Offs = element(2, Shape),
     [K || {{?KEY_NAMED, _, _} = K, _} <- lists:keysort(2, maps:values(Offs))].
 
 %% gives a property that is already plain another value
@@ -56,7 +57,7 @@ put_plainly(St, Holder, K, V) when ?IS_HANDLE(Holder) ->
     end.
 
 %% the value an object holds as a writable, enumerable and configurable property
-plainly(Cell, {?KEY_NAMED, KId, _} = K) when ?IS_SHAPED(Cell) ->
+plainly(Cell, {?KEY_NAMED, KId, _} = K) when ?IS_SHAPED(Cell), ?CAN_GROW(Cell) ->
     case ?OFFSETS(Cell) of
         #{KId := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Cell, Off);
         _ -> miss
@@ -752,7 +753,7 @@ without_to_json(_, _, _) -> throw(json_miss).
 %% Line starts the line that the object is on, and is empty with no gap. Memo
 %% holds how each shape met so far is written, for objects with one prototype
 object(Cell, Id, Cx, Line, Seen, Acc, Memo) when ?IS_SHAPED(Cell) ->
-    {Shape, Offs} = ?HELD_SHAPE(Cell),
+    Shape = ?SHAPE_ID(Cell),
     Proto = ?SHAPED_PROTO(Cell),
     Line1 = deeper(Line, Cx),
     Key = case Line of <<>> -> Shape; _ -> [Shape | byte_size(Line)] end,
@@ -764,7 +765,7 @@ object(Cell, Id, Cx, Line, Seen, Acc, Memo) when ?IS_SHAPED(Cell) ->
             end,
             members(Names, Values, Cx, Line1, ended(Line, $}), entered(Id, Seen), Acc, Memo, ${);
         _ ->
-            Plan = shape_plan(Proto, Offs, Cx, Line1),
+            Plan = shape_plan(Proto, ?OFFSETS(Cell), Cx, Line1),
             object(Cell, Id, Cx, Line, Seen, Acc, Memo#{Key => Plan})
     end;
 object({?SOBJECT_TAG, Kind, Proto, Props, ?ELEMS_NONE, _}, Id, Cx, Line, Seen, Acc, Memo)

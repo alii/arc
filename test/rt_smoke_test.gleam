@@ -78,12 +78,10 @@ pub fn shaped_set_transitions_test() {
   assert ok
   let #(ok, st) = rt_obj.set_prop(st, mk_object(a), x, mk_int(4))
   assert ok
-  let assert types.SShapedObject(shape: #(shape_a, _), ..) =
-    rt_store.cell_get(st, a)
-  let assert types.SShapedObject(shape: #(shape_b, _), ..) =
-    rt_store.cell_get(st, b)
-  assert shape_a == first_shape + 1
-  assert shape_b == first_shape
+  let assert types.SShapedObject(shape: shape_a, ..) = rt_store.cell_get(st, a)
+  let assert types.SShapedObject(shape: shape_b, ..) = rt_store.cell_get(st, b)
+  assert rt_obj.shape_id(shape_a) == first_shape + 1
+  assert rt_obj.shape_id(shape_b) == first_shape
   let #(ax, st) = rt_obj.get_prop(st, mk_object(a), x)
   let #(ay, st) = rt_obj.get_prop(st, mk_object(a), y)
   let #(bx, st) = rt_obj.get_prop(st, mk_object(b), x)

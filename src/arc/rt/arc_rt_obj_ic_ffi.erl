@@ -6,7 +6,7 @@
 
 -include("arc_rt_layout.hrl").
 
--compile({inline, [slot_offset/2]}).
+-compile({inline, [writable_slot/2]}).
 
 -define(IC_GLOBAL_REFILLS, 16).
 
@@ -105,13 +105,11 @@ set_named(St, Obj, K, V, Strict)
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Obj, Cells) of
         Cell when ?IS_SHAPED(Cell) ->
-            case slot_offset(Cell, K) of
-                miss ->
-                    arc_rt_obj_ffi:set_named(St, Obj, K, V,
-                                                    Strict);
-                Off ->
+            case writable_slot(Cell, K) of
+                Off when is_integer(Off) ->
                     setelement(?AGENT_CELLS, St,
-                               arc_rt_arena_ffi:set(Obj, ?SLOT_SET(Cell, Off, V), Cells))
+                               arc_rt_arena_ffi:set(Obj, ?SLOT_SET(Cell, Off, V), Cells));
+                _ -> arc_rt_obj_ffi:set_named(St, Obj, K, V, Strict)
             end;
         Cell when element(1, Cell) =:= ?SOBJECT_TAG,
                   tuple_size(Cell) =:= ?SOBJECT_SIZE,
@@ -137,10 +135,11 @@ set_named_ic(St, Obj, K, V, Strict, Site)
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Obj, Cells) of
         Cell when ?IS_SHAPED(Cell) ->
-            case slot_offset(Cell, K) of
-                miss ->
+            case writable_slot(Cell, K) of
+                new ->
                     shaped_init(St, Cells, Obj, Cell, Obj,
                                 [K], [V], Strict, Site);
+                miss -> arc_rt_obj_ffi:set_named(St, Obj, K, V, Strict);
                 Off ->
                     setelement(?AGENT_CELLS, St,
                                arc_rt_arena_ffi:set(Obj, ?SLOT_SET(Cell, Off, V), Cells))
@@ -150,9 +149,14 @@ set_named_ic(St, Obj, K, V, Strict, Site)
 set_named_ic(St, Obj, K, V, Strict, _) ->
     arc_rt_obj_ffi:set_named(St, Obj, K, V, Strict).
 
-slot_offset(Cell, K) ->
-    case ?OFFSETS(Cell) of
-        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) -> Off;
+%% new for a key that the object may get
+writable_slot(Cell, K) ->
+    case ?HELD_SHAPE(Cell) of
+        {_, #{?KEY_ID(K) := {SK, Off}}} when ?SAME_TEXT(SK, K) -> Off;
+        {_, _} -> new;
+        {_, #{?KEY_ID(K) := {SK, Off}}, Integrity, _}
+          when Integrity =/= ?FROZEN, ?SAME_TEXT(SK, K) ->
+            Off;
         _ -> miss
     end.
 
@@ -163,7 +167,7 @@ set_named_init_ic(St, Obj, Keys, Vals, Strict, Site)
   when ?IS_HANDLE(Obj), tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Obj, Cells) of
-        Cell when ?IS_SHAPED(Cell) ->
+        Cell when ?CAN_GROW(Cell) ->
             shaped_init(St, Cells, Obj, Cell, Obj, Keys, Vals,
                         Strict, Site);
         _ -> set_named_many(St, Obj, Keys, Vals, Strict)
@@ -259,7 +263,7 @@ chain_of(_, _, _, _) -> none.
 set_named_many(St, Obj, Keys, Vals, Strict) when ?IS_HANDLE(Obj) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Obj, Cells) of
-        Cell when ?IS_SHAPED(Cell) ->
+        Cell when ?CAN_GROW(Cell) ->
             shaped_run(St, Cells, Obj, Obj, Cell, Keys, Vals, Strict,
                        ?STORED(?STORE_SHAPES, St), false);
         _ -> each_named(St, Obj, Keys, Vals, Strict)
