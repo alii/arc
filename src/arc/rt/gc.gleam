@@ -542,14 +542,15 @@ fn collect_run_minor(
 /// How a builtin that calls back again and again collects between two calls,
 /// for callbacks that each make too little to collect by themselves
 pub opaque type Watch {
-  // seen is how many values were held at the last collection
-  Watch(began: Int, next_at: Int, gc_at: Int, seen: Int)
+  // next_at is when to look again, and seen how many values were held at the last
+  // collection
+  Watch(began: Int, next_at: Int, gc_at: Int, due_at: Int, seen: Int)
 }
 
 /// from before the first call
 pub fn watch(st: Agent) -> Watch {
-  let next_at = int.max(st.gc_at, st.next_id + nested_room)
-  Watch(began: st.next_id, next_at:, gc_at: st.gc_at, seen: 0)
+  let due_at = int.max(st.gc_at, st.next_id + nested_room)
+  Watch(began: st.next_id, next_at: due_at, gc_at: st.gc_at, due_at:, seen: 0)
 }
 
 /// Between two calls, collects if that is due. `held` is all that the builtin got
@@ -573,12 +574,19 @@ pub fn between_calls_when_near(
   count: Int,
 ) -> #(Watch, Agent) {
   // what is big lowers gc_at
-  let next_at = watch.next_at - int.max(0, watch.gc_at - st.gc_at)
-  let watch = Watch(..watch, next_at:, gc_at: st.gc_at)
-  case st.next_id < next_at {
-    True -> #(watch, st)
+  let due_at = watch.due_at - int.max(0, watch.gc_at - st.gc_at)
+  case st.next_id < due_at {
+    True -> look_later(st, Watch(..watch, due_at:))
     False -> collect_between(st, watch, held, count)
   }
+}
+
+// What waits for the builtin may be due long before the builtin is. The next call
+// would take that for its own if gc_at fell far behind, see is_due_in_run
+fn look_later(st: Agent, watch: Watch) -> #(Watch, Agent) {
+  let gc_at = int.max(st.gc_at, st.next_id)
+  let next_at = int.min(watch.due_at, gc_at + nested_room / 2)
+  #(Watch(..watch, next_at:, gc_at:), Agent(..st, gc_at:))
 }
 
 fn collect_between(
@@ -593,10 +601,9 @@ fn collect_between(
     False ->
       collect_run_minor(st, handles(list.take(held, count - seen)), began)
   }
-  #(
-    Watch(began:, next_at: after.gc_at, gc_at: st.gc_at, seen: count),
-    Agent(..after, gc_at: st.gc_at),
-  )
+  let due_at = after.gc_at
+  Agent(..after, gc_at: st.gc_at)
+  |> look_later(Watch(..watch, due_at:, seen: count))
 }
 
 fn handles(held: List(JsVal)) -> List(Handle) {
