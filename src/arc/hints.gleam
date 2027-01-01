@@ -1,3 +1,4 @@
+import arc/internal/varint
 import gleam/int
 import gleam/list
 import gleam/result
@@ -47,7 +48,7 @@ pub fn to_bit_array(hints: Hints) -> BitArray {
           list.sort(set.to_list(starts), int.compare),
           #(<<>>, 0),
         )
-        #(put(packed, start - last), start)
+        #(varint.put(packed, start - last), start)
       }
       <<format:bits, 1, size:64, checksum:32, packed:bits>>
     }
@@ -66,26 +67,6 @@ pub fn from_bit_array(bits: BitArray) -> Result(Hints, Nil) {
   }
 }
 
-// writes a whole number seven bits to a byte, low bits first, with the top
-// bit set on every byte but the last
-fn put(packed: BitArray, number: Int) -> BitArray {
-  case number < 128 {
-    True -> <<packed:bits, number>>
-    False -> put(<<packed:bits, { number % 128 + 128 }>>, number / 128)
-  }
-}
-
-fn take(packed: BitArray) -> Result(#(Int, BitArray), Nil) {
-  case packed {
-    <<byte, rest:bits>> if byte < 128 -> Ok(#(byte, rest))
-    <<byte, rest:bits>> -> {
-      use #(high, rest) <- result.map(take(rest))
-      #(byte - 128 + high * 128, rest)
-    }
-    _ -> Error(Nil)
-  }
-}
-
 fn take_all(
   packed: BitArray,
   last: Int,
@@ -94,7 +75,7 @@ fn take_all(
   case packed {
     <<>> -> Ok(taken)
     _ -> {
-      use #(distance, rest) <- result.try(take(packed))
+      use #(distance, rest) <- result.try(varint.take(packed))
       take_all(rest, last + distance, [last + distance, ..taken])
     }
   }

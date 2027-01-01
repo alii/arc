@@ -8,6 +8,7 @@ import arc/compiler/scope.{
   FnExpression, FnMethod, FnNameBinding, FnSource, GetterParams, LetBinding,
   ParamBinding, SetterParams, VarBinding,
 }
+import arc/internal/varint
 import gleam/bit_array
 import gleam/int
 import gleam/list
@@ -84,10 +85,10 @@ pub fn pack(function: LazyFunction) -> BitArray {
       }
   }
   let name_bytes = case name {
-    None -> put(<<>>, 0)
+    None -> varint.put(<<>>, 0)
     Some(name) -> {
       let bytes = bit_array.from_string(name)
-      <<put(<<>>, bit_array.byte_size(bytes) + 1):bits, bytes:bits>>
+      <<varint.put(<<>>, bit_array.byte_size(bytes) + 1):bits, bytes:bits>>
     }
   }
   [start, list.length(parent_slots), ..parent_slots]
@@ -100,7 +101,7 @@ pub fn pack(function: LazyFunction) -> BitArray {
     arity,
     length,
   ])
-  |> list.fold(<<>>, put)
+  |> list.fold(<<>>, varint.put)
   |> bit_array.append(name_bytes)
   |> bit_array.append(free)
 }
@@ -108,19 +109,19 @@ pub fn pack(function: LazyFunction) -> BitArray {
 /// reads where a packed function's text starts and the parent's slots for its
 /// captures, which is all that making a closure of it needs
 pub fn creation(record: BitArray) -> Result(#(Int, List(Int)), Nil) {
-  use #(start, rest) <- result.try(take(record))
-  use #(count, rest) <- result.try(take(rest))
+  use #(start, rest) <- result.try(varint.take(record))
+  use #(count, rest) <- result.try(varint.take(rest))
   use #(slots, _rest) <- result.map(take_many(rest, count, []))
   #(start, slots)
 }
 
 pub fn unpack(record: BitArray) -> Result(LazyFunction, Nil) {
-  use #(start, rest) <- result.try(take(record))
-  use #(count, rest) <- result.try(take(rest))
+  use #(start, rest) <- result.try(varint.take(record))
+  use #(count, rest) <- result.try(varint.take(rest))
   use #(parent_slots, rest) <- result.try(take_many(rest, count, []))
   use #(numbers, rest) <- result.try(take_many(rest, 7, []))
   let assert [size, line, flags, code_kind, lexical, arity, length] = numbers
-  use #(name_size, rest) <- result.try(take(rest))
+  use #(name_size, rest) <- result.try(varint.take(rest))
   use #(name, free) <- result.map(case name_size {
     0 -> Ok(#(None, rest))
     _ -> {
@@ -176,26 +177,6 @@ pub fn unpack(record: BitArray) -> Result(LazyFunction, Nil) {
   )
 }
 
-// writes a whole number seven bits to a byte, low bits first, with the top bit
-// set on every byte but the last
-fn put(packed: BitArray, number: Int) -> BitArray {
-  case number < 128 {
-    True -> <<packed:bits, number>>
-    False -> put(<<packed:bits, { number % 128 + 128 }>>, number / 128)
-  }
-}
-
-fn take(packed: BitArray) -> Result(#(Int, BitArray), Nil) {
-  case packed {
-    <<byte, rest:bits>> if byte < 128 -> Ok(#(byte, rest))
-    <<byte, rest:bits>> -> {
-      use #(high, rest) <- result.map(take(rest))
-      #(byte - 128 + high * 128, rest)
-    }
-    _ -> Error(Nil)
-  }
-}
-
 fn take_many(
   packed: BitArray,
   count: Int,
@@ -204,7 +185,7 @@ fn take_many(
   case count {
     0 -> Ok(#(list.reverse(taken), packed))
     _ -> {
-      use #(number, rest) <- result.try(take(packed))
+      use #(number, rest) <- result.try(varint.take(packed))
       take_many(rest, count - 1, [number, ..taken])
     }
   }
