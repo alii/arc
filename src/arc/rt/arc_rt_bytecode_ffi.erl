@@ -78,6 +78,10 @@ ops([{new_object_shaped = Tag, Ks, N} = Op | Ops], Seen, Done) ->
             ops(Ops, Seen1#{As => Op1}, [Op1 | Done])
     end;
 ops([{keep_syntax, _} = Op | Ops], Seen, Done) -> ops(Ops, Seen, [Op | Done]);
+%% most of these groups are empty
+ops([{group_locals, From, Groups} | Ops], Seen, Done) ->
+    {Groups1, Seen1} = lists:mapfoldl(fun alike/2, Seen, Groups),
+    ops(Ops, Seen1, [{group_locals, From, Groups1} | Done]);
 %% each is its function's own
 ops([{make_lazy_closure, _, _} = Op | Ops], Seen, Done) -> ops(Ops, Seen, [Op | Done]);
 ops([Op | Ops], Seen, Done) ->

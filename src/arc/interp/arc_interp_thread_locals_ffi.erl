@@ -18,8 +18,11 @@
 %% how many values wait at most
 -define(MOST, 16).
 
-%% whether a function with so many locals may have runs of writes
-has_runs(Count) -> Count >= ?SMALLEST andalso Count =< ?LARGEST.
+%% whether a function has as many locals as it takes to look for runs of writes. One
+%% with groups of locals finds these by their distance from the end of the frame
+has_runs(#func_template{bytecode = Ops}) when element(1, element(1, Ops)) =:= group_locals ->
+    false;
+has_runs(#func_template{local_count = Count}) -> Count >= ?SMALLEST andalso Count =< ?LARGEST.
 
 %% the frames of a function that has some come in few sizes
 padded(Count) -> (Count + ?WIDE - 1) div ?WIDE * ?WIDE.
@@ -38,8 +41,8 @@ sized(L, _) -> L.
 
 %% by pc, which writes only wait and which one writes what has waited, as the places
 %% for the top of the stack and what is below it
-runs(#func_template{local_count = Count, bytecode = Ops, regs = Regs}) ->
-    case has_runs(Count) andalso sources(Ops, 1, #{}) of
+runs(#func_template{bytecode = Ops, regs = Regs} = Template) ->
+    case has_runs(Template) andalso sources(Ops, 1, #{}) of
         false -> none;
         none -> none;
         Sources ->

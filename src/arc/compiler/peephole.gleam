@@ -18,6 +18,14 @@ pub fn run(code: List(IrOp)) -> List(IrOp) {
   peephole(code, [])
 }
 
+/// the slots that the marks in front of the code are for, unless nothing needs
+/// them, and the code after those
+pub fn needed_marks(code: List(IrOp)) -> #(List(Int), List(IrOp)) {
+  let #(marked, rest) = take_marks(code, types.mk_tdz(), [])
+  let stored = stored_before_use(rest, set.from_list(marked), set.new())
+  #(list.filter(marked, fn(slot) { !set.contains(stored, slot) }), rest)
+}
+
 // the slots that a scope marks one after the other, newest first
 fn take_marks(
   code: List(IrOp),
@@ -179,11 +187,9 @@ fn peephole(code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
         // a let or const slot need not be marked uninitialised when its first
         // value is stored before anything could read it or jump
         True, _ -> {
-          let #(marked, rest) = take_marks(code, value, [])
-          let stored = stored_before_use(rest, set.from_list(marked), set.new())
+          let #(marked, rest) = needed_marks(code)
           let acc = {
             use acc, slot <- list.fold_right(marked, acc)
-            use <- bool.guard(set.contains(stored, slot), acc)
             [IrFinal(opcode.PutLocal(slot)), push, ..acc]
           }
           peephole(rest, acc)

@@ -229,7 +229,7 @@ put_local(T, St, ?ENV, N, D, V) ->
 
 %% code that works on objects or has many locals is built twice
 build(A, #func_template{is_generator = false, is_async = false, bytecode = Ops} = Template) ->
-    Draft = ?LOCALS:has_runs(Template#func_template.local_count)
+    Draft = ?LOCALS:has_runs(Template)
         orelse lists:any(fun on_shapes/1, tuple_to_list(Ops)),
     build(A, Template, Draft, #{});
 build(A, Template) -> build(A, Template, false, #{}).
@@ -467,6 +467,8 @@ moves(Op) ->
         {get_env, _} -> {0, 1};
         {get_boxed, _} -> {0, 1};
         {get_env_boxed, _} -> {0, 1};
+        {get_grouped, _, _} -> {0, 1};
+        {get_grouped_boxed, _, _} -> {0, 1};
         {get_global, _} -> {0, 1};
         {get_local_field, _, _} -> {0, 1};
         {get_local_field_call, _, _} -> {0, 1};
@@ -489,6 +491,7 @@ moves(Op) ->
         {unary_op, _} -> {1, 1};
         {get_field_keep, _} -> {1, 2};
         {put_local, _} -> {1, 0};
+        {put_grouped, _, _} -> {1, 0};
         {bin_op, _} -> {2, 1};
         get_elem -> {2, 1};
         {array_from, Count} -> {Count, 1};
@@ -516,6 +519,8 @@ pushed(Pc, Ops, A, L, Back) ->
         {get_env, I} -> element(I, element(1, L));
         {get_boxed, I} -> arc_interp_ffi:box_get(A, element(I, L));
         {get_env_boxed, I} -> arc_interp_ffi:box_get(A, element(I, element(1, L)));
+        {get_grouped, G, I} -> element(I, element(G, L));
+        {get_grouped_boxed, G, I} -> arc_interp_ffi:box_get(A, element(I, element(G, L)));
         {get_global, K} ->
             arc_interp_prop_ffi:get_global(A, element(?REALM_LEXICAL_GLOBALS, A#agent.realm), K);
         _ -> miss
@@ -768,6 +773,7 @@ makes(Op) ->
         make_lazy_closure -> true;
         box_local -> true;
         box_locals -> true;
+        box_grouped -> true;
         create_arguments -> true;
         create_rest_array -> true;
         _ -> false
@@ -964,6 +970,8 @@ wants(Op) ->
         call_method_spread -> c;
         call_constructor_spread -> c;
         put_boxed -> c;
+        put_grouped -> c;
+        put_grouped_boxed -> c;
         put_env_boxed -> c;
         bin_op -> c;
         unary_op -> c;
@@ -1307,9 +1315,23 @@ op({get_env, I}, Pc, S, X) ->
                     js_tdz -> tdz(js_tdz, St, ?ENV, Pc);
                     V -> ?GO(N, V, St)
                 end);
+op({group_locals, _, Groups}, Pc, S, X) ->
+    N = ?ON(S),
+    ?FN ->
+        Before = lists:sublist(tuple_to_list(L), tuple_size(L) - length(Groups)),
+        N(T, St, F, list_to_tuple(Before ++ Groups), A, ?NEAR, C, ?RS)
+    end;
+op({get_grouped, G, I}, Pc, S, X) ->
+    N = ?ON(c),
+    ?PUSHING(S, case element(I, element(G, L)) of
+                    js_tdz -> tdz(js_tdz, St, ?ENV, Pc);
+                    V -> ?GO(N, V, St)
+                end);
 op({get_boxed, I}, Pc, S, X) -> ?PROPS:get_boxed(I, S, ?ON(c), Pc);
 op({get_env_boxed, I}, Pc, S, X) -> ?PROPS:get_env_boxed(I, S, ?ON(c), Pc);
+op({get_grouped_boxed, G, I}, Pc, S, X) -> ?PROPS:get_grouped_boxed(G, I, S, ?ON(c), Pc);
 op({box_local, I}, Pc, S, X) -> ?PROPS:box_local(I, ?ON(S));
+op({box_grouped, G, I}, Pc, S, X) -> ?PROPS:box_grouped(G, I, ?ON(S));
 op({get_global, K}, Pc, S, X) when ?IS_NAMED(K) ->
     ?PROPS:get_global(key(K, X), S, ?ON(c), Pc);
 op({typeof_global, K}, Pc, S, X) when ?IS_NAMED(K) ->
@@ -1563,6 +1585,10 @@ taking({lower_iterator, 1}, Pc, X) ->
 taking({lower_iterator, 2}, Pc, X) ->
     N = ?ON(c),
     fun(T, [Iter, U, V, _ | St], ?ENV) -> ?GO(N, T, [U, V, Iter | St]) end;
+taking({put_grouped, G, I}, Pc, X) ->
+    N = ?ON(e),
+    ?FN -> N(T, St, F, ?WITH_GROUPED(G, I, T), A, ?NEAR, C, ?RS) end;
+taking({put_grouped_boxed, G, I}, Pc, X) -> ?PROPS:put_grouped_boxed(G, I, ?ON(e), Pc);
 taking({put_boxed, I}, Pc, X) -> ?PROPS:put_boxed(I, ?ON(e), Pc);
 taking({put_env_boxed, I}, Pc, X) -> ?PROPS:put_env_boxed(I, ?ON(e), Pc);
 taking({put_global, K}, Pc, X) when ?IS_NAMED(K) ->
