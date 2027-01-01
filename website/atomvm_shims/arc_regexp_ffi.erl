@@ -16,6 +16,7 @@
 -export([compile/2, find_short/5, find_few/5, find_all/7, run/6, is_well_formed/1, has_flag/2]).
 
 -define(RS, 30).   %% U+001E record separator inside a payload
+-define(GS, 29).   %% U+001D between matches
 
 %% {{js, Pattern, Flags, units | whole} | never, how many groups, [{Name, Group}]}.
 %% A pattern without the u or v flag goes over text by UTF-16 unit, as the real
@@ -51,43 +52,54 @@ run(Program, GroupCount, String, Offset, Sticky, Checked) ->
 %% {match, {Start, Length}, Groups} in bytes, or no_match
 find(never, _, _, _, _, _) ->
     no_match;
-find({js, Pattern, Flags, _}, GroupCount, String, Offset, Sticky, _Checked) ->
+find(Program, GroupCount, String, Offset, Sticky, _Checked) ->
+    case some(Program, GroupCount, String, Offset, Sticky, 1) of
+        {[], _} -> no_match;
+        {[Match], _} -> Match
+    end.
+
+%% up to Most matches, each from the end of the one before it, the last first, and if
+%% there may be more
+some({js, Pattern, Flags, _}, GroupCount, String, Offset, Sticky, Most) ->
     Script = <<"globalThis.__arcJsBridge.regexpExec(",
                (arc_js_bridge:js_string(Pattern))/binary, ", ",
                (arc_js_bridge:js_string(Flags))/binary, ", ",
                (arc_js_bridge:js_string(String))/binary, ", ",
                (integer_to_binary(Offset))/binary, ", ",
-               (atom_to_binary(Sticky))/binary, ")">>,
+               (atom_to_binary(Sticky))/binary, ", ",
+               (integer_to_binary(Most))/binary, ")">>,
     case arc_js_bridge:call(Script) of
-        {ok, <<"nomatch">>} ->
-            no_match;
+        {ok, <<>>} -> {[], false};
         {ok, Reply} ->
-            [WholeBin, GroupsBin] = binary:split(Reply, <<?RS>>),
-            Groups = [parse_span(G) || G <- binary:split(GroupsBin, <<";">>, [global]), G =/= <<>>],
-            Padded = Groups ++ lists:duplicate(max(0, GroupCount - length(Groups)), {-1, 0}),
-            {match, parse_span(WholeBin), Padded};
+            parse_matches(binary:split(Reply, <<?GS>>, [global]), GroupCount, []);
         {error, Reason} ->
             erlang:error({regexp_bridge_failed, Reason})
     end.
 
-%% every match from a byte offset on, the last first, up to AtMost of them
-find_all(Program, GroupCount, String, From, Sticky, Checked, AtMost) ->
-    find_all(Program, GroupCount, String, Sticky, Checked, AtMost, From, []).
+parse_matches([<<>>], _, Found) -> {Found, true};
+parse_matches([Match | Matches], GroupCount, Found) ->
+    [Whole, Spans] = binary:split(Match, <<?RS>>),
+    Groups = [parse_span(G) || G <- binary:split(Spans, <<";">>, [global]), G =/= <<>>],
+    Padded = Groups ++ lists:duplicate(max(0, GroupCount - length(Groups)), {-1, 0}),
+    parse_matches(Matches, GroupCount, [{match, parse_span(Whole), Padded} | Found]);
+parse_matches([], _, Found) -> {Found, false}.
 
-find_all(_, _, _, _, _, 0, _, Found) -> Found;
-find_all(Program, GroupCount, String, Sticky, Checked, Left, From, Found) ->
-    %% past the end nothing matches
-    case From =< byte_size(String) andalso
-         find(Program, GroupCount, String, From, Sticky, Checked) of
-        {match, {Start, Length}, _} = Match ->
+%% every match from a byte offset on, the last first, as {done, Found}, or
+%% {part, Found, Next} after Batch of them, where Next() finds more
+find_all(never, _, _, _, _, _, _) -> {done, []};
+find_all(Program, GroupCount, String, From, Sticky, _Checked, Batch) ->
+    find_more({Program, GroupCount, String, Sticky}, From, Batch).
+
+find_more({Program, GroupCount, String, Sticky} = Task, From, Batch) ->
+    case some(Program, GroupCount, String, From, Sticky, Batch) of
+        {Found, false} -> {done, Found};
+        {[{match, {Start, Length}, _} | _] = Found, true} ->
             Next = case Program of
                 _ when Length > 0 -> Start + Length;
                 {js, _, _, units} -> arc_rt_wtf8_ffi:after_unit(String, Start);
                 _ -> arc_bytes_ffi:next_char_boundary(String, Start)
             end,
-            find_all(Program, GroupCount, String, Sticky, Checked, Left - 1, Next,
-                     [Match | Found]);
-        _ -> Found
+            {part, Found, fun() -> find_more(Task, Next, Batch) end}
     end.
 
 parse_span(Bin) ->

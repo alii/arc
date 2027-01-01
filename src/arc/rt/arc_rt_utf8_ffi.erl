@@ -1,7 +1,7 @@
 %% searches text by byte offset and changes its case
 -module(arc_rt_utf8_ffi).
 -export([find/3, find_last/3, is_at/3, contains/3, has_byte/2]).
--export([matches/3, split/3, next_parts/1, repeat/2, replace_literal/4]).
+-export([matches/3, some_matches/3, split/3, next_parts/1, repeat/2, replace_literal/4]).
 -export([ascii_upper/1, ascii_lower/1, uppercase/1, lowercase/1]).
 -export([trim_js_ws/1, trim_leading_js_ws/1, trim_trailing_js_ws/1]).
 
@@ -12,6 +12,8 @@
 -define(LAST_CHUNK, 65536).
 -define(SHORT_SEARCH, 64).
 -define(FEW_PARTS, 16).
+%% a text longer than this can have so many matches that they are found a part at a time
+-define(PART, 8192).
 %% a few parts of a text longer than this don't keep all of it
 -define(WORTH_LETTING_GO, 1024).
 -define(WINDOW, 65536).
@@ -123,6 +125,31 @@ matches(Hay, Needle, true) ->
         _ -> each(Hay, Needle, 0)
     end.
 
+%% The matches that start in the next part of Hay with any, with their sizes and the last
+%% first, and where to go on from, or none at the end. Needle is not empty
+some_matches(Hay, Needle, From) ->
+    {Spans, Next} = some_spans(Hay, Needle, From),
+    {lists:reverse(Spans), Next}.
+
+some_spans(Hay, Needle, From) ->
+    Size = byte_size(Needle),
+    case erlang:system_info(machine) of
+        "BEAM" when byte_size(Hay) - From > ?PART + Size ->
+            Scope = {From, ?PART + Size - 1},
+            case binary:matches(Hay, Needle, [{scope, Scope}]) of
+                [] ->
+                    case find(Hay, Needle, From + ?PART) of
+                        nomatch -> {[], none};
+                        At -> some_spans(Hay, Needle, At)
+                    end;
+                Spans ->
+                    {Last, _} = lists:last(Spans),
+                    {Spans, {some, max(From + ?PART, Last + Size)}}
+            end;
+        "BEAM" -> {binary:matches(Hay, Needle, [{scope, {From, byte_size(Hay) - From}}]), none};
+        _ -> {[{At, Size} || At <- each(Hay, Needle, From)], none}
+    end.
+
 each(Hay, Needle, From) ->
     case find(Hay, Needle, From) of
         nomatch -> [];
@@ -169,8 +196,9 @@ next_parts({Hay, Sep, Start, Seen, Lim}) ->
 
 %% search is non-empty. atomvm's replace refuses an empty text
 replace_literal(<<>>, _, _, _) -> <<>>;
-replace_literal(Hay, Search, Repl, true) ->
+replace_literal(Hay, Search, Repl, true) when byte_size(Hay) =< ?PART ->
     binary:replace(Hay, Search, Repl, [global]);
+replace_literal(Hay, Search, Repl, true) -> replace_parts(Hay, Search, Repl, 0, 0, []);
 replace_literal(Hay, Search, Repl, false) ->
     case find(Hay, Search, 0) of
         nomatch -> Hay;
@@ -179,6 +207,24 @@ replace_literal(Hay, Search, Repl, false) ->
             <<_:Past/binary, Rest/binary>> = Hay,
             <<Hay:At/binary, Repl/binary, Rest/binary>>
     end.
+
+%% what Hay up to Done becomes is in Parts, the last first, and the matches before From are
+%% found. Put together at the end, it takes no more room than it needs
+replace_parts(Hay, Search, Repl, Done, From, Parts) ->
+    {Spans, Next} = some_spans(Hay, Search, From),
+    {Done1, Part} = replaced(Spans, Hay, Repl, Done, <<>>),
+    case Next of
+        {some, From1} -> replace_parts(Hay, Search, Repl, Done1, From1, [Part | Parts]);
+        none when Done1 =:= 0 -> Hay;
+        none ->
+            Rest = binary_part(Hay, Done1, byte_size(Hay) - Done1),
+            iolist_to_binary(lists:reverse(Parts, [Part, Rest]))
+    end.
+
+replaced([{At, Size} | Spans], Hay, Repl, Done, Acc) ->
+    Acc1 = <<Acc/binary, (binary_part(Hay, Done, At - Done))/binary, Repl/binary>>,
+    replaced(Spans, Hay, Repl, At + Size, Acc1);
+replaced([], _, _, Done, Acc) -> {Done, Acc}.
 
 repeat(Bin, N) when N > 1024, byte_size(Bin) < 1024 ->
     Block = binary:copy(Bin, 1024),

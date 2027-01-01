@@ -5,11 +5,11 @@
 -export([codepoint_start/2, after_unit/2]).
 -export([codepoints/1, units/1, from_units/1, to_utf16/2, from_utf16/2]).
 -export([order/2, sort_key/1]).
--export([can_split/1, stand_ins/2, there/2, back/2, last_near/3, back_by/3]).
+-export([can_split/1, stand_ins/2, there/2, back/2, pairs_before/2, last_near/3, back_by/3]).
 
 -include("arc_rt_wtf8.hrl").
 
--compile({inline, [between/3]}).
+-compile({inline, [between/3, back_by/3, pairs_before/3]}).
 
 %% where the first half at or after a byte offset is, or none
 half_at(B, From) ->
@@ -255,19 +255,21 @@ stand_ins(<<>>, _, B, From, At, Text, Map) ->
 
 %% where a byte offset of B is in the text with stand-ins, and the other way around
 there(Map, At) ->
-    case last(Map, 0, At) of
-        none -> At;
-        {Here, There} -> There + At - Here
+    case pairs_before(Map, 0, At) of
+        0 -> At;
+        Count ->
+            Skip = Count * 8 - 8,
+            <<_:Skip/binary, Here:32, There:32, _/binary>> = Map,
+            There + At - Here
     end.
 
-back(Map, At) ->
-    case last(Map, 4, At) of
-        none -> At;
-        {Here, There} -> Here + At - There
-    end.
+back(Map, At) -> back_by(Map, pairs_before(Map, At), At).
 
 %% back/2 in two steps, the first of which gives how many of the map's pairs are at or
-%% before At. It looks from Near down, for an At that is where that was found or before it
+%% before At. last_near/3 looks from Near down, for an At that is where that was found or
+%% before it
+pairs_before(Map, At) -> pairs_before(Map, 4, At).
+
 last_near(_, _, 0) -> 0;
 last_near(Map, At, Near) ->
     Skip = Near * 8 - 4,
@@ -282,19 +284,16 @@ back_by(Map, Count, At) ->
     <<_:Skip/binary, Here:32, There:32, _/binary>> = Map,
     Here + At - There.
 
-%% the last of the map's pairs that is at or before At, by what it has Column bytes in
-last(Map, Column, At) -> last(Map, Column, At, 0, byte_size(Map) div 8).
+%% by what a pair has Column bytes in
+pairs_before(Map, Column, At) -> pairs_before(Map, Column, At, 0, byte_size(Map) div 8).
 
-last(_, _, _, 0, 0) -> none;
-last(Map, _, _, Lo, Lo) ->
-    Skip = (Lo - 1) * 8,
-    <<_:Skip/binary, Here:32, There:32, _/binary>> = Map,
-    {Here, There};
+pairs_before(_, _, _, Lo, Lo) -> Lo;
 %% the ones before Lo are, and the ones from Hi are not
-last(Map, Column, At, Lo, Hi) ->
+pairs_before(Map, Column, At, Lo, Hi) ->
     Mid = (Lo + Hi) div 2,
     Skip = Mid * 8 + Column,
     case Map of
-        <<_:Skip/binary, Off:32, _/binary>> when Off =< At -> last(Map, Column, At, Mid + 1, Hi);
-        _ -> last(Map, Column, At, Lo, Mid)
+        <<_:Skip/binary, Off:32, _/binary>> when Off =< At ->
+            pairs_before(Map, Column, At, Mid + 1, Hi);
+        _ -> pairs_before(Map, Column, At, Lo, Mid)
     end.

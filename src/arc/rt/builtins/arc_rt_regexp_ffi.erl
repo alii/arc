@@ -4,9 +4,10 @@
          offset/2, exec_answer/4, next_match/3, all_matches/3]).
 -export([exec_result/5, captures/2, captures/3, by_name/2]).
 -export([replace_spans/4, fill_spans/4, spliced/5]).
+-export([replace_part/6, fill_part/6, with_rest/4, pack/2, unpack/2]).
 -export([reading/2, program_from/3, for_halves/1, in_original/4, all_in_original/4]).
 -export([escaped_source/1]).
--compile({inline, [joined/5, replacer/1, plain_cell/3, first/3, began/3, statics/3,
+-compile({inline, [joined/5, filled/5, replacer/1, plain_cell/3, first/3, began/3, statics/3,
                    offset/2, text/1, index_at/2, slice/3, past_empty/3, go_on/4, ahead/4,
                    advanced/8]}).
 
@@ -245,21 +246,35 @@ ahead(St, ?COMPILED_REGEXP({_, Short, _, Wide} = Program, Groups, _, _, false, _
 ahead(St, Compiled, S, From) -> find(St, Compiled, S, From).
 
 rest(St, Id, Cell, S, Offset, Compiled) ->
-    {Found, St1} = ?REGEXP:find_rest(St, Compiled, S, began(Compiled, S, Offset)),
+    {Hits, St1} = ?REGEXP:find_rest(St, Compiled, S, began(Compiled, S, Offset)),
     Cells = stepped(St1, Id, Cell, S, ?MATCHES_DONE),
     St2 = setelement(?AGENT_CELLS, St1, Cells),
-    case {Found, Compiled} of
-        {[], _} -> {matches, [], St2};
-        {[Last | _], ?COMPILED_REGEXP(_, _, ?NO_GROUP_NAMES, _, _, false)} ->
+    case {Hits, Compiled} of
+        {{done, []}, _} -> {matches, [], St2};
+        {_, ?COMPILED_REGEXP(_, _, ?NO_GROUP_NAMES, _, _, false)} ->
             First = element(?AGENT_NEXT_ID, St2),
-            St3 = arc_rt_store_ffi:cells_new(St2, results(St2, S, Found, [])),
+            {Last, St3} = all_results(Hits, no_match, St2, S),
             {matches, lists:seq(First, element(?AGENT_NEXT_ID, St3) - 1),
              setelement(?AGENT_REGEXP_STATICS, St3, statics(St3, S, Last))};
         _ ->
             Answer = fun(Match, A) -> exec_answer(A, Compiled, S, Match) end,
-            {Arrays, St3} = lists:mapfoldl(Answer, St2, lists:reverse(Found)),
+            {Arrays, St3} = answers(Hits, Answer, St2),
             {matches, Arrays, St3}
     end.
+
+%% makes the results of all the matches, and gives the last match
+all_results({done, []}, Last, St, _) -> {Last, St};
+all_results({done, [Last | _] = Found}, _, St, S) ->
+    {Last, arc_rt_store_ffi:cells_new(St, results(St, S, Found, []))};
+all_results({part, [Last | _] = Found, Next}, _, St, S) ->
+    St1 = arc_rt_store_ffi:cells_new(St, results(St, S, Found, [])),
+    all_results(Next(), Last, St1, S).
+
+answers({done, Found}, Answer, St) -> lists:mapfoldl(Answer, St, lists:reverse(Found));
+answers({part, Found, Next}, Answer, St) ->
+    {Arrays, St1} = lists:mapfoldl(Answer, St, lists:reverse(Found)),
+    {More, St2} = answers(Next(), Answer, St1),
+    {Arrays ++ More, St2}.
 
 %% Found has the last first
 results(_, _, [], Results) -> Results;
@@ -338,8 +353,10 @@ in_original(no_match, _, _, _) -> no_match.
 
 %% the same for matches that come last first. Each is looked for from where the one
 %% before it was, as they can be close together
-all_in_original(Found, Map, Cut, CutThere) ->
-    all_in_original(Found, Map, Cut, CutThere, byte_size(Map) div 8).
+all_in_original([{match, {Start, Size}, _} | _] = Found, Map, Cut, CutThere) ->
+    Near = arc_rt_wtf8_ffi:pairs_before(Map, CutThere + Start + Size),
+    all_in_original(Found, Map, Cut, CutThere, Near);
+all_in_original([], _, _, _) -> [].
 
 all_in_original([{match, {Start, Size}, Groups} | Found], Map, Cut, CutThere, Near) ->
     From = CutThere + Start,
@@ -525,33 +542,89 @@ taken([N | Ns], Groups) ->
 
 %% the text of S with each of the spans, which are in order, replaced by the same text,
 %% or an error past Most bytes
-replace_spans({?STR_TAG, Text, _, {_, _}}, Spans, Replacement, Most) ->
-    flat(wide_replaced(Text, Spans, Replacement, 0), Most);
+replace_spans({?STR_TAG, Text, _, {_, _}} = S, Spans, Replacement, Most) ->
+    whole(S, wide(Text, Spans, Replacement, Most, 0, <<>>), Most);
 replace_spans(S, Spans, Replacement, Most) ->
-    replace_spans(text(S), Spans, Replacement, Most, 0, <<>>).
+    replace_spans(text(S), Spans, Replacement, Most, 0, <<>>, whole).
 
-%% here a span can begin or end halfway a codepoint
-wide_replaced(Text, [{match, {Start, Length}, _} | Spans], Replacement, From) ->
-    [arc_rt_wtf8_ffi:part(Text, From, Start), Replacement
-     | wide_replaced(Text, Spans, Replacement, Start + Length)];
-wide_replaced(Text, [], _, From) -> [arc_rt_wtf8_ffi:part(Text, From, byte_size(Text))].
+%% Acc with the text from From up to the end of the last of the spans, and where that is
+replace_part(S, Spans, Replacement, Most, From, Acc) ->
+    Room = Most - byte_size(Acc),
+    Part = case S of
+        {?STR_TAG, Text, _, {_, _}} -> wide(Text, Spans, Replacement, Room, From, <<>>);
+        _ -> replace_spans(text(S), Spans, Replacement, Room, From, <<>>, part)
+    end,
+    part_onto(Acc, Part).
 
-flat(Parts, Most) ->
-    case iolist_size(Parts) =< Most of
-        true -> {ok, iolist_to_binary(Parts)};
-        false -> {error, nil}
+part_onto(Acc, {ok, {From, Part}}) -> {ok, {From, <<Acc/binary, Part/binary>>}};
+part_onto(_, Error) -> Error.
+
+whole(S, {ok, {From, Acc}}, Most) -> with_rest(S, Most, From, Acc);
+whole(_, Error, _) -> Error.
+
+%% here a span can begin or end halfway a codepoint. Fill is a text or a template's segments
+wide(Text, [{match, {Start, Length} = Whole, Groups} | Spans], Fill, Most, From, Acc) ->
+    Before = arc_rt_wtf8_ffi:part(Text, From, Start),
+    case filled(Fill, Text, Whole, Groups, Most - byte_size(Acc) - byte_size(Before)) of
+        too_long -> {error, nil};
+        More ->
+            wide(Text, Spans, Fill, Most, Start + Length,
+                 <<Acc/binary, Before/binary, More/binary>>)
+    end;
+wide(_, [], _, _, From, Acc) -> {ok, {From, Acc}}.
+
+filled(Fill, _, _, _, Room) when byte_size(Fill) =< Room -> Fill;
+filled(Fill, _, _, _, _) when is_binary(Fill) -> too_long;
+filled(Segments, Text, Whole, Groups, Room) ->
+    More = [wide_segment(Segment, Text, Whole, Groups) || Segment <- Segments],
+    case iolist_size(More) =< Room of
+        true -> iolist_to_binary(More);
+        false -> too_long
     end.
 
-replace_spans(Text, [{match, {Start, Length}, _} | Spans], Replacement, Most, From, Acc)
+%% End is whole if Spans are all there are, or else part
+replace_spans(Text, [{match, {Start, Length}, _} | Spans], Replacement, Most, From, Acc, End)
   when byte_size(Acc) + Start - From + byte_size(Replacement) =< Most ->
     replace_spans(Text, Spans, Replacement, Most, Start + Length,
-                  joined(Acc, Text, From, Start, Replacement));
-replace_spans(Text, [], _, Most, From, Acc) -> with_rest(Text, Most, From, Acc);
-replace_spans(_, _, _, _, _, _) -> {error, nil}.
+                  joined(Acc, Text, From, Start, Replacement), End);
+replace_spans(Text, [], _, Most, From, Acc, whole) -> rest_onto(Text, Most, From, Acc);
+replace_spans(_, [], _, _, From, Acc, part) -> {ok, {From, Acc}};
+replace_spans(_, _, _, _, _, _, _) -> {error, nil}.
 
-with_rest(Text, Most, From, Acc) when byte_size(Acc) + byte_size(Text) - From =< Most ->
+%% Acc with the text from From on
+with_rest({?STR_TAG, Text, _, {_, _}}, Most, From, Acc) ->
+    Rest = arc_rt_wtf8_ffi:part(Text, From, byte_size(Text)),
+    rest_onto(Rest, Most, 0, Acc);
+with_rest(S, Most, From, Acc) -> rest_onto(text(S), Most, From, Acc).
+
+rest_onto(Text, Most, From, Acc) when byte_size(Acc) + byte_size(Text) - From =< Most ->
     {ok, joined(Acc, Text, From, byte_size(Text), <<>>)};
-with_rest(_, _, _, _) -> {error, nil}.
+rest_onto(_, _, _, _) -> {error, nil}.
+
+%% matches, the last first, in 8 bytes for each place, as a text can have millions
+pack(Found, GroupCount) -> pack(lists:reverse(Found), GroupCount, <<>>).
+
+pack([{match, {Start, Length}, _} | Hits], 0, Acc) ->
+    pack(Hits, 0, <<Acc/binary, Start:32, Length:32>>);
+pack([{match, Whole, Groups} | Hits], GroupCount, Acc) ->
+    pack(Hits, GroupCount, pack_places([Whole | Groups], Acc));
+pack([], _, Acc) -> Acc.
+
+pack_places([{At, Size} | Places], Acc) ->
+    pack_places(Places, <<Acc/binary, At:32/signed, Size:32>>);
+pack_places([], Acc) -> Acc.
+
+unpack(Packed, GroupCount) -> unpack(Packed, GroupCount, []).
+
+unpack(<<Start:32, Length:32, Rest/binary>>, 0, Acc) ->
+    unpack(Rest, 0, [{match, {Start, Length}, []} | Acc]);
+unpack(<<Start:32, Length:32, At:32/signed, Size:32, Rest/binary>>, 1, Acc) ->
+    unpack(Rest, 1, [{match, {Start, Length}, [{At, Size}]} | Acc]);
+unpack(<<Start:32, Length:32, Packed/binary>>, GroupCount, Acc) ->
+    <<Places:(8 * GroupCount)/binary, Rest/binary>> = Packed,
+    Groups = [{At, Size} || <<At:32/signed, Size:32>> <= Places],
+    unpack(Rest, GroupCount, [{match, {Start, Length}, Groups} | Acc]);
+unpack(<<>>, _, Acc) -> Acc.
 
 %% Acc with the text of S from From to Until and then More after it
 spliced(Acc, {?STR_TAG, Text, _, {_, _}}, From, Until, More) ->
@@ -562,15 +635,18 @@ joined(Acc, Text, From, Until, More) ->
     <<Acc/binary, (binary_part(Text, From, Until - From))/binary, More/binary>>.
 
 %% the same with a template's segments for each match
-fill_spans({?STR_TAG, Text, _, {_, _}}, Spans, Segments, Most) ->
-    flat(wide_filled(Text, Spans, Segments, 0), Most);
-fill_spans(S, Spans, Segments, Most) -> fill_spans(text(S), Spans, Segments, Most, 0, <<>>).
+fill_spans({?STR_TAG, Text, _, {_, _}} = S, Spans, Segments, Most) ->
+    whole(S, wide(Text, Spans, Segments, Most, 0, <<>>), Most);
+fill_spans(S, Spans, Segments, Most) ->
+    fill_spans(text(S), Spans, Segments, Most, 0, <<>>, whole).
 
-wide_filled(Text, [{match, {Start, Length} = Whole, Groups} | Spans], Segments, From) ->
-    [arc_rt_wtf8_ffi:part(Text, From, Start),
-     [wide_segment(Segment, Text, Whole, Groups) || Segment <- Segments]
-     | wide_filled(Text, Spans, Segments, Start + Length)];
-wide_filled(Text, [], _, From) -> [arc_rt_wtf8_ffi:part(Text, From, byte_size(Text))].
+fill_part(S, Spans, Segments, Most, From, Acc) ->
+    Room = Most - byte_size(Acc),
+    Part = case S of
+        {?STR_TAG, Text, _, {_, _}} -> wide(Text, Spans, Segments, Room, From, <<>>);
+        _ -> fill_spans(text(S), Spans, Segments, Room, From, <<>>, part)
+    end,
+    part_onto(Acc, Part).
 
 wide_segment({literal, More}, _, _, _) -> More;
 wide_segment(matched, Text, {Start, Length}, _) ->
@@ -584,14 +660,16 @@ wide_segment(before, Text, {Start, _}, _) -> arc_rt_wtf8_ffi:part(Text, 0, Start
 wide_segment('after', Text, {Start, Length}, _) ->
     arc_rt_wtf8_ffi:part(Text, Start + Length, byte_size(Text)).
 
-fill_spans(Text, [{match, {Start, _} = Whole, Groups} | Spans], Segments, Most, From, Acc)
+fill_spans(Text, [{match, {Start, _} = Whole, Groups} | Spans], Segments, Most, From, Acc, End)
   when byte_size(Acc) + Start - From =< Most ->
     fill(Segments, Text, Whole, Groups, Spans, Segments, Most,
-         joined(Acc, Text, From, Start, <<>>));
-fill_spans(Text, [], _, Most, From, Acc) -> with_rest(Text, Most, From, Acc);
-fill_spans(_, _, _, _, _, _) -> {error, nil}.
+         joined(Acc, Text, From, Start, <<>>), End);
+fill_spans(Text, [], _, Most, From, Acc, whole) -> rest_onto(Text, Most, From, Acc);
+fill_spans(_, [], _, _, From, Acc, part) -> {ok, {From, Acc}};
+fill_spans(_, _, _, _, _, _, _) -> {error, nil}.
 
-fill([Segment | Left], Text, {Start, Length} = Whole, Groups, Spans, Segments, Most, Acc) ->
+fill([Segment | Left], Text, {Start, Length} = Whole, Groups, Spans, Segments, Most, Acc,
+     End) ->
     Piece = case Segment of
         {literal, More} -> More;
         matched -> binary_part(Text, Start, Length);
@@ -606,8 +684,8 @@ fill([Segment | Left], Text, {Start, Length} = Whole, Groups, Spans, Segments, M
     case byte_size(Acc) + byte_size(Piece) =< Most of
         true ->
             fill(Left, Text, Whole, Groups, Spans, Segments, Most,
-                 <<Acc/binary, Piece/binary>>);
+                 <<Acc/binary, Piece/binary>>, End);
         false -> {error, nil}
     end;
-fill([], Text, {Start, Length}, _, Spans, Segments, Most, Acc) ->
-    fill_spans(Text, Spans, Segments, Most, Start + Length, Acc).
+fill([], Text, {Start, Length}, _, Spans, Segments, Most, Acc, End) ->
+    fill_spans(Text, Spans, Segments, Most, Start + Length, Acc, End).

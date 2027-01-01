@@ -769,11 +769,36 @@ find_short({_, Short, _, _}, GroupCount, String, Offset, Sticky) ->
 find_few({_, Short, _, _}, GroupCount, String, From, AtMost) ->
     arc_regexp_short_ffi:all(Short, String, From, GroupCount, AtMost).
 
-%% every match from a byte offset on, the last first, up to AtMost of them
-find_all(never, _, _, _, _, _, _) -> [];
-find_all(_, _, String, From, _, _, _) when From > byte_size(String) -> [];
-find_all({_, Short, _, _} = Program, GroupCount, String, From, Sticky, Checked, AtMost) ->
-    Task = {Program, GroupCount, String, Sticky, Checked},
+%% every match from a byte offset on, the last first, as {done, Found}. A text can have
+%% millions, so after Batch of them it is {part, Found, Next}, where Next() finds more
+find_all(never, _, _, _, _, _, _) -> {done, []};
+find_all(_, _, String, From, _, _, _) when From > byte_size(String) -> {done, []};
+find_all({_, Short, _, _} = Program, GroupCount, String, From, Sticky, Checked, Batch) ->
+    Near = Short =/= none andalso not Sticky
+        andalso arc_regexp_short_ffi:all(Short, String, From, GroupCount, Batch),
+    case Near of
+        {done, Found} when length(Found) < Batch -> Near;
+        _ ->
+            Task = {Program, GroupCount, String, Sticky, Checked},
+            Found = case Near of
+                false -> some(Task, From, Batch);
+                {done, Batched} -> Batched;
+                _ -> went(Near, Task, Batch, [], ?PATIENCE)
+            end,
+            and_more(Found, Task, Batch)
+    end.
+
+and_more(Found, _, Batch) when length(Found) < Batch -> {done, Found};
+and_more([{match, Whole, _} | _] = Found, Task, Batch) ->
+    {part, Found, fun() -> and_more(after_match(Whole, Task, Batch), Task, Batch) end}.
+
+after_match(Whole, {_, _, String, _, _} = Task, AtMost) ->
+    case past(Whole, String) of
+        At when At > byte_size(String) -> [];
+        At -> some(Task, At, AtMost)
+    end.
+
+some({{_, Short, _, _}, _, _, Sticky, _} = Task, From, AtMost) ->
     if Sticky -> one_by_one(Task, From, AtMost, []);
        Short =:= none -> far(Task, From, AtMost, [], 0);
        true -> near(Task, From, AtMost, [], ?PATIENCE)
@@ -790,14 +815,15 @@ one_by_one({Program, GroupCount, String, Sticky, Checked} = Task, From, Left, Fo
 %% matches close together are found without pcre. Patience is how often more that
 %% can come to a stop over what is in the text, having found next to nothing
 near({{_, Short, _, _}, GroupCount, String, _, _} = Task, From, AtMost, Found, Patience) ->
-    case arc_regexp_short_ffi:all(Short, String, From, GroupCount, AtMost) of
-        {done, More} -> More ++ Found;
-        {stopped, Why, At, Left, More} ->
-            Patience1 = if Why =:= far; AtMost - Left >= 4 -> Patience; true -> Patience - 1 end,
-            %% it can stop in the middle of a character that it passes over
-            At1 = arc_bytes_ffi:next_char_boundary(String, At - 1),
-            far(Task, At1, Left, More ++ Found, Patience1)
-    end.
+    Went = arc_regexp_short_ffi:all(Short, String, From, GroupCount, AtMost),
+    went(Went, Task, AtMost, Found, Patience).
+
+went({done, More}, _, _, Found, _) -> More ++ Found;
+went({stopped, Why, At, Left, More}, {_, _, String, _, _} = Task, AtMost, Found, Patience) ->
+    Patience1 = if Why =:= far; AtMost - Left >= 4 -> Patience; true -> Patience - 1 end,
+    %% it can stop in the middle of a character that it passes over
+    At1 = arc_bytes_ffi:next_char_boundary(String, At - 1),
+    far(Task, At1, Left, More ++ Found, Patience1).
 
 far({Program, GroupCount, String, Sticky, Checked} = Task, From, Left, Found, Patience) ->
     case run(Program, GroupCount, String, From, Sticky, Checked) of

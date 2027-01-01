@@ -817,29 +817,60 @@ fn replace_string_search(
       }
       let most = most_hits * string.byte_size(replacement)
       case string.byte_size(text) + most > limits.max_string_bytes {
-        True -> replace_hits(st, s, search_text, replacer, all)
+        True -> replace_hits(st, s, text, search_text, replacer, all)
         False -> {
           let text = utf8.replace_literal(text, search_text, replacement, all)
           #(js_string.from_text_of(text, s, mk_string(replacement)), st)
         }
       }
     }
-    _ -> replace_hits(st, s, search_text, replacer, all)
+    _ -> replace_hits(st, s, text, search_text, replacer, all)
+  }
+}
+
+// a longer text can have so many matches that they are found a part at a time
+const short_text = 8192
+
+fn hits_from(text: String, search_text: String, from: Int) -> b_regexp.Hits {
+  let #(spans, next) = utf8.some_matches(text, search_text, from)
+  let hits = {
+    use whole <- list.map(spans)
+    types.Match(whole:, groups: [])
+  }
+  case next {
+    None -> b_regexp.Done(hits)
+    Some(from) ->
+      b_regexp.Part(hits, fn() { hits_from(text, search_text, from) })
   }
 }
 
 fn replace_hits(
   st: Agent,
   s: JsVal,
+  text: String,
   search_text: String,
   replacer: replace.Replacer,
   all: Bool,
 ) -> #(JsVal, Agent) {
-  let hits = {
-    use whole <- list.map(js_string.matches(s, search_text, all:))
-    types.Match(whole:, groups: [])
+  let in_parts =
+    all
+    && string.byte_size(text) > short_text
+    && search_text != ""
+    && !js_string.can_split(s, search_text)
+  case in_parts {
+    True ->
+      case hits_from(text, search_text, 0) {
+        b_regexp.Done([]) -> #(s, st)
+        found -> replace.parts(st, NotCompiled, found, s, replacer)
+      }
+    False -> {
+      let hits = {
+        use whole <- list.map(js_string.matches(s, search_text, all:))
+        types.Match(whole:, groups: [])
+      }
+      replace.matches(st, NotCompiled, hits, s, replacer)
+    }
   }
-  replace.matches(st, NotCompiled, hits, s, replacer)
 }
 
 fn string_raw(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
