@@ -1,4 +1,3 @@
-import arc/internal/digits
 import arc/rt/buffer
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers
@@ -17,7 +16,6 @@ import gleam/bit_array
 import gleam/bool
 import gleam/dict
 import gleam/int
-import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 
@@ -330,7 +328,7 @@ fn alloc_from_bytes(st: Agent, bytes: BitArray) -> #(JsVal, Agent) {
   use <- bool.lazy_guard(len > limits.max_buffer_byte_length, fn() {
     rt_val.throw_range_error(st, "Invalid typed array length")
   })
-  alloc_uint8_array(st, Bytes(bytes:, max_byte_length: None))
+  alloc_uint8_array(st, Bytes(bytes: buffer.kept(bytes), max_byte_length: None))
 }
 
 // a fixed-length uint8array over a fresh buffer holding storage
@@ -370,10 +368,6 @@ type DecodeResult {
   DecodeFailed(partial: BitArray)
 }
 
-fn decode_bytes(acc: List(BitArray)) -> BitArray {
-  bit_array.concat(list.reverse(acc))
-}
-
 fn from_base64(
   s: String,
   alphabet: Base64Alphabet,
@@ -381,19 +375,40 @@ fn from_base64(
   max_len: Int,
 ) -> DecodeResult {
   use <- bool.guard(max_len == 0, Decoded(0, <<>>))
-  from_base64_loop(
+  from_base64_groups(
     bit_array.from_string(s),
     0,
-    0,
-    [],
-    0,
-    0,
-    0,
+    <<>>,
     alphabet,
     handling,
     max_len,
   )
 }
+
+// where no group has begun
+fn from_base64_groups(
+  bin: BitArray,
+  index: Int,
+  acc: BitArray,
+  alphabet: Base64Alphabet,
+  handling: LastChunkHandling,
+  max_len: Int,
+) -> DecodeResult {
+  let before = bit_array.byte_size(bin)
+  let room = max_len - bit_array.byte_size(acc)
+  let #(bin, acc) = base64_groups(bin, alphabet == Base64Url, room, acc)
+  let index = index + before - bit_array.byte_size(bin)
+  use <- bool.guard(bit_array.byte_size(acc) == max_len, Decoded(index, acc))
+  from_base64_loop(bin, index, index, acc, 0, 0, alphabet, handling, max_len)
+}
+
+@external(erlang, "arc_rt_codec_ffi", "base64")
+fn base64_groups(
+  text: BitArray,
+  url: Bool,
+  room: Int,
+  acc: BitArray,
+) -> #(BitArray, BitArray)
 
 // tab lf ff cr space
 fn base64_skip_whitespace(bin: BitArray, index: Int) -> #(BitArray, Int) {
@@ -408,8 +423,7 @@ fn from_base64_loop(
   bin: BitArray,
   index: Int,
   read: Int,
-  acc: List(BitArray),
-  written: Int,
+  acc: BitArray,
   chunk: Int,
   chunk_len: Int,
   alphabet: Base64Alphabet,
@@ -422,10 +436,10 @@ fn from_base64_loop(
       case chunk_len > 0 {
         True ->
           case handling {
-            StopBeforePartial -> Decoded(read, decode_bytes(acc))
+            StopBeforePartial -> Decoded(read, acc)
             Loose ->
               case chunk_len == 1 {
-                True -> DecodeFailed(decode_bytes(acc))
+                True -> DecodeFailed(acc)
                 False ->
                   case
                     base64_decode_partial(
@@ -434,57 +448,45 @@ fn from_base64_loop(
                       throw_on_extra_bits: False,
                     )
                   {
-                    Some(tail) -> Decoded(index, decode_bytes([tail, ..acc]))
-                    None -> DecodeFailed(decode_bytes(acc))
+                    Some(tail) -> Decoded(index, <<acc:bits, tail:bits>>)
+                    None -> DecodeFailed(acc)
                   }
               }
-            Strict -> DecodeFailed(decode_bytes(acc))
+            Strict -> DecodeFailed(acc)
           }
-        False -> Decoded(index, decode_bytes(acc))
+        False -> Decoded(index, acc)
       }
     // '='
     <<61, rest:bits>> ->
       base64_padding(rest, index + 1, read, acc, chunk, chunk_len, handling)
     <<c, rest:bits>> ->
       case base64_value(c, alphabet) {
-        None -> DecodeFailed(decode_bytes(acc))
+        None -> DecodeFailed(acc)
         Some(v) -> {
-          let remaining = max_len - written
+          let remaining = max_len - bit_array.byte_size(acc)
           let stop =
             { remaining == 1 && chunk_len == 2 }
             || { remaining == 2 && chunk_len == 3 }
           case stop {
-            True -> Decoded(read, decode_bytes(acc))
+            True -> Decoded(read, acc)
             False -> {
               let chunk = chunk * 64 + v
               case chunk_len + 1 == 4 {
-                True -> {
-                  let acc = [<<chunk:size(24)>>, ..acc]
-                  let written = written + 3
-                  case written == max_len {
-                    True -> Decoded(index + 1, decode_bytes(acc))
-                    False ->
-                      from_base64_loop(
-                        rest,
-                        index + 1,
-                        index + 1,
-                        acc,
-                        written,
-                        0,
-                        0,
-                        alphabet,
-                        handling,
-                        max_len,
-                      )
-                  }
-                }
+                True ->
+                  from_base64_groups(
+                    rest,
+                    index + 1,
+                    <<acc:bits, chunk:size(24)>>,
+                    alphabet,
+                    handling,
+                    max_len,
+                  )
                 False ->
                   from_base64_loop(
                     rest,
                     index + 1,
                     read,
                     acc,
-                    written,
                     chunk,
                     chunk_len + 1,
                     alphabet,
@@ -496,7 +498,7 @@ fn from_base64_loop(
           }
         }
       }
-    _ -> DecodeFailed(decode_bytes(acc))
+    _ -> DecodeFailed(acc)
   }
 }
 
@@ -504,27 +506,27 @@ fn base64_padding(
   bin: BitArray,
   index: Int,
   read: Int,
-  acc: List(BitArray),
+  acc: BitArray,
   chunk: Int,
   chunk_len: Int,
   handling: LastChunkHandling,
 ) -> DecodeResult {
-  use <- bool.guard(chunk_len < 2, DecodeFailed(decode_bytes(acc)))
+  use <- bool.guard(chunk_len < 2, DecodeFailed(acc))
   let #(bin, index) = base64_skip_whitespace(bin, index)
   case chunk_len == 2 {
     True ->
       case bin {
         <<>> ->
           case handling {
-            StopBeforePartial -> Decoded(read, decode_bytes(acc))
-            Loose | Strict -> DecodeFailed(decode_bytes(acc))
+            StopBeforePartial -> Decoded(read, acc)
+            Loose | Strict -> DecodeFailed(acc)
           }
         // second '='
         <<61, rest:bits>> -> {
           let #(rest, index) = base64_skip_whitespace(rest, index + 1)
           base64_finish_padding(rest, index, acc, chunk, chunk_len, handling)
         }
-        _ -> DecodeFailed(decode_bytes(acc))
+        _ -> DecodeFailed(acc)
       }
     False -> base64_finish_padding(bin, index, acc, chunk, chunk_len, handling)
   }
@@ -533,7 +535,7 @@ fn base64_padding(
 fn base64_finish_padding(
   bin: BitArray,
   index: Int,
-  acc: List(BitArray),
+  acc: BitArray,
   chunk: Int,
   chunk_len: Int,
   handling: LastChunkHandling,
@@ -541,10 +543,10 @@ fn base64_finish_padding(
   case bin {
     <<>> ->
       case base64_decode_partial(chunk, chunk_len, handling == Strict) {
-        Some(tail) -> Decoded(index, decode_bytes([tail, ..acc]))
-        None -> DecodeFailed(decode_bytes(acc))
+        Some(tail) -> Decoded(index, <<acc:bits, tail:bits>>)
+        None -> DecodeFailed(acc)
       }
-    _ -> DecodeFailed(decode_bytes(acc))
+    _ -> DecodeFailed(acc)
   }
 }
 
@@ -589,30 +591,17 @@ fn base64_value(c: Int, alphabet: Base64Alphabet) -> Option(Int) {
 
 fn from_hex(s: String, max_len: Int) -> DecodeResult {
   // odd check is on utf-16 length, not bytes
-  case utf8.length(s) % 2 != 0 {
-    True -> DecodeFailed(<<>>)
-    False -> from_hex_loop(bit_array.from_string(s), 0, [], 0, max_len)
+  use <- bool.guard(utf8.length(s) % 2 != 0, DecodeFailed(<<>>))
+  let text = bit_array.from_string(s)
+  let bytes = hex_bytes(text, max_len)
+  let written = bit_array.byte_size(bytes)
+  let read = written * 2
+  case written == max_len || read == bit_array.byte_size(text) {
+    True -> Decoded(read, bytes)
+    False -> DecodeFailed(bytes)
   }
 }
 
-fn from_hex_loop(
-  bin: BitArray,
-  read: Int,
-  acc: List(BitArray),
-  written: Int,
-  max_len: Int,
-) -> DecodeResult {
-  case bin {
-    <<>> -> Decoded(read, decode_bytes(acc))
-    _ if written >= max_len -> Decoded(read, decode_bytes(acc))
-    <<h1, h2, rest:bits>> ->
-      case digits.hex_value_code(h1), digits.hex_value_code(h2) {
-        Some(a), Some(b) -> {
-          let byte = a * 16 + b
-          from_hex_loop(rest, read + 2, [<<byte>>, ..acc], written + 1, max_len)
-        }
-        _, _ -> DecodeFailed(decode_bytes(acc))
-      }
-    _ -> DecodeFailed(decode_bytes(acc))
-  }
-}
+// stops at the first bad pair of digits
+@external(erlang, "arc_rt_codec_ffi", "hex")
+fn hex_bytes(text: BitArray, max_len: Int) -> BitArray

@@ -1,6 +1,6 @@
 %% array kernels. an export may return miss
 -module(arc_rt_array_ffi).
--export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, pop/2, join/3,
+-export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, pop/2, join/3, join_long/4,
          scan_whole_array/4]).
 
 -include("../arc_rt_layout.hrl").
@@ -165,11 +165,16 @@ chain_free(St, Cells, Proto, Start, Count) ->
         Plain -> Plain
     end.
 
+-define(MANY, 32).
+
 append(?ELEMS_NONE, 0, Args) -> {?ELEMS_DENSE, arc_tree_array_ffi:from_list(Args)};
 append(?ELEMS_NONE, Len, Args) when Len =< ?MAX_GAP ->
     {?ELEMS_DENSE, set_each(Args, Len, {})};
 append({?ELEMS_DENSE, A}, Len, Args) ->
     case arc_tree_array_ffi:size(A) of
+        %% so many more that making it anew is less work
+        Len when length(Args) > ?MANY, length(Args) >= 4 * Len ->
+            {?ELEMS_DENSE, arc_tree_array_ffi:from_list(arc_tree_array_ffi:to_list(A) ++ Args)};
         Size when Size =< Len, Len - Size =< ?MAX_GAP ->
             {?ELEMS_DENSE, set_each(Args, Len, A)};
         _ -> miss
@@ -218,6 +223,52 @@ join([First | Rest], Sep, MaxBytes) ->
     catch
         throw:join_miss -> join_miss
     end.
+
+%% The same for all Len elements of an array. It goes by a piece at a time, as a list of
+%% all the texts takes up several times what they do. Where a piece has a hole or needs
+%% running code, {joined_until, its index, the texts before it, last one first}
+join_long(Els, Len, Sep, MaxBytes) ->
+    pieces(Els, 0, Len, arc_rt_js_string_ffi:text(Sep), MaxBytes, []).
+
+-define(PIECE, 512).
+
+pieces(_, Len, Len, Sep, _, Acc) ->
+    Joined = iolist_to_binary(lists:join(Sep, lists:reverse(Acc))),
+    {joined, arc_rt_js_string_ffi:from_text(Joined)};
+pieces(Els, Idx, Len, Sep, Left, Acc) ->
+    Count = min(?PIECE, Len - Idx),
+    case piece(Els, Idx, Count, Sep) of
+        none -> {joined_until, Idx, Acc};
+        Texts ->
+            Size = iolist_size(Texts),
+            if
+                Size > Left -> too_long;
+                %% long ones aren't copied twice
+                Size > ?PIECE * 64 ->
+                    Acc1 = without_seps(Texts, Acc),
+                    pieces(Els, Idx + Count, Len, Sep, Left - Size, Acc1);
+                true ->
+                    Acc1 = [iolist_to_binary(Texts) | Acc],
+                    pieces(Els, Idx + Count, Len, Sep, Left - Size, Acc1)
+            end
+    end.
+
+piece(Els, Idx, Count, Sep) ->
+    Values = case Els of
+        {?ELEMS_DENSE, A} -> arc_tree_array_ffi:range_list(A, Idx, Count);
+        {?ELEMS_SHIFTED, Off, A} -> arc_tree_array_ffi:range_list(A, Off + Idx, Count);
+        _ -> ?NONE
+    end,
+    case Values of
+        {?SOME, [First | Rest]} ->
+            try [text(First) | texts(Rest, Sep)]
+            catch throw:join_miss -> none
+            end;
+        ?NONE -> none
+    end.
+
+without_seps([Text], Acc) -> [Text | Acc];
+without_seps([Text, _ | Rest], Acc) -> without_seps(Rest, [Text | Acc]).
 
 texts([V | Rest], Sep) -> [Sep, text(V) | texts(Rest, Sep)];
 texts([], _) -> [].

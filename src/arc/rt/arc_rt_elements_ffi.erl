@@ -1,6 +1,6 @@
 %% element kernels; exports may answer miss
 -module(arc_rt_elements_ffi).
--export([own_element/3, each/5, map/6, filter/6, reduce/7, until/7, arg_list/2,
+-export([own_element/3, each/5, map/6, filter/6, reduce/7, until/7, arg_list/2, run/3,
          set/3]).
 
 -include("arc_rt_layout.hrl").
@@ -219,6 +219,20 @@ run_at(Idx, {?ELEMS_SHIFTED, Offset, Slots}) when is_integer(Offset) ->
     end;
 run_at(_, _) -> none.
 
+%% {the values from Idx on that sit side by side, the index after them}, or none past
+%% the end. None are from End on, and a hole is among them as such
+run(Els, Idx, End) ->
+    case run_at(Idx, Els) of
+        {Idx, Run} when tuple_size(Run) =< End - Idx ->
+            {tuple_to_list(Run), Idx + tuple_size(Run)};
+        {Base, Run} ->
+            Last = min(tuple_size(Run), End - Base),
+            {slots(Run, Idx - Base, Last, []), Base + Last};
+        none -> none
+    end.
+
+slots(_, Before, Before, Acc) -> Acc;
+slots(Run, Before, K, Acc) -> slots(Run, Before, K - 1, [element(K, Run) | Acc]).
 
 %% §7.3.19 createlistfromarraylike for plain arrays and arguments, else miss
 arg_list(St, {?HANDLE_TAG, Id}) ->

@@ -85,7 +85,7 @@ list_from_array_like(_, _) -> miss.
 dense_list(A, Len) ->
     case arc_tree_array_ffi:size(A) of
         Len -> hole_free(arc_tree_array_ffi:to_list(A));
-        Size when Size > Len ->
+        Size when Size > Len, Len >= 0 ->
             hole_free(lists:sublist(arc_tree_array_ffi:to_list(A), Len));
         _ -> miss
     end.

@@ -2,6 +2,9 @@ import arc/engine.{type Engine, Returned}
 import arc/rt/gc as rt_gc
 import arc/rt/snapshot.{IncompatibleSnapshot}
 import gleam/bit_array
+import gleam/int
+import gleam/list
+import gleam/string
 import rt_helpers
 
 fn run(eng: Engine(Nil), source: String) -> #(String, Engine(Nil)) {
@@ -198,4 +201,71 @@ pub fn a_shared_engine_can_be_saved_test() {
     |> engine.share("saved_engine_test.saved")
   let #(_, eng) = run(shared, "f()")
   assert run(loaded(saved(eng)), "f() + ',' + o.a").0 == "'3,4'"
+}
+
+fn saved_with_builtins(eng: Engine(Nil)) -> BitArray {
+  let assert Ok(data) = engine.serialize_with_builtins(eng)
+  data
+}
+
+pub fn an_engine_saved_with_its_builtins_works_the_same_test() {
+  let eng =
+    started(
+      "class A { #n = 1; bump() { return ++this.#n } }
+       var a = new A(), seen = new Map([[a, 'kept']]), s = Symbol.for('mine');
+       Array.prototype.last = function () { return this[this.length - 1] };
+       delete String.prototype.trim;
+       a.bump()",
+    )
+  let after =
+    "[a.bump(), seen.get(a), [1, 2].last(), typeof ''.trim, s === Symbol.for('mine'),
+      [3, 1, 2].sort() instanceof Array, JSON.stringify({ d: new Date(0) }), /b+/.exec('abbc')[0],
+      (() => { try { null.x } catch (e) { return e instanceof TypeError } })()].join()"
+  let hooks = rt_helpers.quiet_hooks()
+  let assert Ok(back) =
+    engine.deserialize_with_builtins(saved_with_builtins(eng), hooks)
+  let #(seen, back) = run(back, after)
+  assert seen == run(eng, after).0
+  let #(seen, _) = run(engine.collect_garbage(back), after)
+  assert string.starts_with(seen, "'4,kept,2,undefined,true,true,")
+}
+
+// enough of them that they are in several parts
+pub fn many_functions_come_back_test() {
+  let functions =
+    int.range(from: 0, to: 700, with: [], run: fn(all, i) {
+      let i = int.to_string(i)
+      ["function f" <> i <> "(x) { return () => x + " <> i <> " }", ..all]
+    })
+    |> list.reverse
+    |> string.join("\n")
+  let all =
+    "var sum = 0; for (let i = 0; i < 700; i++) sum += globalThis['f' + i](1)(); sum"
+  assert same_after_saving(functions, all) == "245350"
+  let assert Ok(back) =
+    engine.deserialize_with_builtins(
+      saved_with_builtins(started(functions)),
+      rt_helpers.quiet_hooks(),
+    )
+  assert run(back, all).0 == "245350"
+}
+
+pub fn an_engine_saved_with_or_without_builtins_loads_only_as_that_test() {
+  let eng = started("var n = 1; n")
+  let without: Result(Engine(Nil), _) =
+    engine.deserialize(saved_with_builtins(eng))
+  assert without == Error(IncompatibleSnapshot)
+  let with: Result(Engine(Nil), _) =
+    engine.deserialize_with_builtins(saved(eng), rt_helpers.quiet_hooks())
+  assert with == Error(IncompatibleSnapshot)
+}
+
+pub fn a_saved_engine_cut_short_is_refused_test() {
+  let data = saved(started("function f() { return 1 } f()"))
+  let size = bit_array.byte_size(data)
+  list.each([30, 31, 40, size / 2, size - 1], fn(kept) {
+    let assert Ok(cut) = bit_array.slice(data, 0, kept)
+    let result: Result(Engine(Nil), _) = engine.deserialize(cut)
+    assert result == Error(IncompatibleSnapshot)
+  })
 }
