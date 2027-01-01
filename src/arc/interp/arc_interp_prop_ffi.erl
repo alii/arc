@@ -1,7 +1,7 @@
 %% property kernels for the interpreter; exports may answer miss, never raise
 -module(arc_interp_prop_ffi).
 -export([has_property/3, has_own/3, private_define/4]).
--export([get_field/3, find_accessor/3, get_elem/3, put_field/5, put_elem/4, define_field/4,
+-export([get_field/3, of_function/3, find_accessor/3, get_elem/3, put_field/5, put_elem/4, define_field/4,
          new_object/4, get_global/3, put_global/6]).
 
 -include("../rt/arc_rt_layout.hrl").
@@ -212,6 +212,33 @@ proto_get(_, _, _, _, _) -> miss.
 
 named_virtual({?ARRAYOBJ_TAG, Length}, ?LENGTH_KEY_BY_ID) -> Length;
 named_virtual(_, _) -> miss.
+
+%% the name or the length of a function that nobody has asked to change
+of_function(St, Id, K) when ?IS_HANDLE(Id) ->
+    case arena_get(Id, element(?AGENT_CELLS, St)) of
+        {?SCLOSURE_TAG, Template, Env, _, _} -> of_template(Template, Env, K);
+        {?SOBJECT_TAG, Kind, _, _, _, _} ->
+            case named_plain(Kind, K) of
+                true -> miss;
+                false when element(1, Kind) =:= ?BYTECODEFN_TAG ->
+                    of_template(element(?BYTECODEFN_TEMPLATE, Kind),
+                                element(?BYTECODEFN_ENV, Kind), K);
+                false when element(1, Kind) =:= ?NATIVEFN_TAG, K =:= ?NAME_KEY ->
+                    arc_rt_val_ffi:mk_string(element(?NATIVEFN_NAME, Kind));
+                false when element(1, Kind) =:= ?NATIVEFN_TAG, K =:= ?LENGTH_KEY ->
+                    element(?NATIVEFN_LENGTH, Kind);
+                false -> miss
+            end;
+        _ -> miss
+    end;
+of_function(_, _, _) -> miss.
+
+of_template(Template, Env, ?NAME_KEY) ->
+    {Name, _} = 'arc@rt@bytecode':birth_name_and_length(Template, Env),
+    arc_rt_val_ffi:mk_string(Name);
+of_template(Template, Env, ?LENGTH_KEY) ->
+    element(2, 'arc@rt@bytecode':birth_name_and_length(Template, Env));
+of_template(_, _, _) -> miss.
 
 -compile({inline, [named_plain/2, named_virtual/2, birth_plain/2, object_get/4,
                    chain_get/5, proto_field/3, put_prop/9, put_new/7, set_plain/5,

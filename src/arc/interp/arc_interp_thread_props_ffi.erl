@@ -199,7 +199,11 @@ get_missed(Recv, St, ?ENV, N, Pc, K) ->
         _ ->
             Op = {get_field, K},
             case ?PROXY:behind(A, Recv) of
-                none -> ?CORE:via(Op, [Recv | St], ?ENV, N, Pc, c);
+                none ->
+                    case arc_interp_prop_ffi:of_function(A, Recv, K) of
+                        miss -> ?CORE:via(Op, [Recv | St], ?ENV, N, Pc, c);
+                        V -> ?GO(N, V, St)
+                    end;
                 Behind -> ?PROXY:get(Recv, St, ?ENV, N, Pc, K, Op, [Recv | St], Behind)
             end
     end.

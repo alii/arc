@@ -782,7 +782,11 @@ fn would_create_cycle(
 // §10.1.8.1 ordinaryget; primitives read without wrapping
 pub fn get_prop(st: Agent, recv: JsVal, key: PropertyKey) -> #(JsVal, Agent) {
   case types.classify(recv) {
-    KHandle(h) -> get_from(st, h, key, recv)
+    KHandle(h) ->
+      case plain_read(st, h, key) {
+        Some(v) -> #(v, st)
+        None -> get_from(st, h, key, recv)
+      }
     KUndef | KNull ->
       rt_val.throw_type_error(
         st,

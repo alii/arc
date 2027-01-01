@@ -1402,6 +1402,7 @@ pub fn bytecode_function_kernels_miss_test() {
   assert tag_of(kind) == tag("BYTECODEFN_TAG")
   assert size_of(kind) == idx("BYTECODEFN_SIZE")
   assert at(kind, "BYTECODEFN_TEMPLATE") == dyn(template)
+  assert at(kind, "BYTECODEFN_ENV") == dyn(kind.env)
   assert at(kind, "BYTECODEFN_UNIT") == dyn(kind.unit)
   assert at(kind, "BYTECODEFN_BIRTH") == tag("BIRTH_SETTLED")
   let #(fh, st) =

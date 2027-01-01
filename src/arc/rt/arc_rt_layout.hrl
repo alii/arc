@@ -357,6 +357,7 @@
 
 -define(BYTECODEFN_TAG, bytecode_fn).
 -define(BYTECODEFN_TEMPLATE, 2).
+-define(BYTECODEFN_ENV, 3).
 -define(BYTECODEFN_UNIT, 6).
 -define(BYTECODEFN_BIRTH, 7).
 -define(BYTECODEFN_SIZE, 7).
