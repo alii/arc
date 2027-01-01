@@ -272,12 +272,12 @@ internal.addBinding("modules", () => ({
 
 const compiler = {
   containsModuleSyntax(source) {
-    return !native.isScript(wrapped(source)) && native.isModule(source);
+    return !native.isFunctionBody(source, parameters) && native.isModule(source);
   },
   compileFunctionForCJSLoader(source, filename, isSeaMain, detectModule) {
     let compiled;
     try {
-      compiled = wraps.evaluate(wrapped(source), filename, opening.length);
+      compiled = wraps.compileFunction(source, filename, parameters);
     } catch (error) {
       if (detectModule && native.isModule(source)) {
         return { canParseAsESM: true, function: undefined, sourceMapURL: undefined };
@@ -294,13 +294,8 @@ const compiler = {
   },
 };
 
-// the parameters share the first line with the source to keep its line numbers
-// right
-const opening = "(function (exports, require, module, __filename, __dirname) {";
-function wrapped(source) {
-  if (source.startsWith("#!")) source = "//" + source;
-  return `${opening}${source}\n})`;
-}
+// what a CommonJS file is given, joined the way natives take a list
+const parameters = "exports\0require\0module\0__filename\0__dirname\0";
 
 internal.addBinding("contextify", () => ({ ...compiler }));
 internal.addBinding("credentials", () => ({
@@ -7355,7 +7350,7 @@ function check(file) {
     || (found.endsWith(".js") && nearestPackage(found)?.[2] === "module")
     || compiler.containsModuleSyntax(source);
   if (isModule) new ModuleWrap(pathToFileURL(found).href, undefined, source, 0, 0);
-  else wraps.evaluate(wrapped(source), found, opening.length);
+  else wraps.compileFunction(source, found, parameters);
 }
 
 const packages = load("internal/modules/package_json_reader");

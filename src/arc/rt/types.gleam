@@ -2183,6 +2183,15 @@ pub type EvalKind {
   ScriptEval
   /// like IndirectEval, for text that came from somewhere
   OriginEval(origin: UnitOrigin)
+  /// gives a function with these parameters, whose body is the text
+  FunctionBody(origin: UnitOrigin, parameters: List(String))
+}
+
+/// a tagged template in the source, which has one object of strings
+pub type TemplateSite {
+  UnitSite(unit_id: Int, site: Int)
+  /// in a module that was compiled ahead
+  ModuleSite(module: String, site: Int)
 }
 
 /// where a unit of code came from: what stack traces call it and its first line,
@@ -2298,7 +2307,8 @@ pub type StoreMeta {
     // for the units that came from a file or another place with a name
     unit_origins: Dict(Int, UnitOrigin),
     kept: Kept,
-    template_objects: Dict(String, Handle),
+    // by the id of their realm too
+    template_objects: Dict(#(Int, TemplateSite), Handle),
     host_fns: Dict(Int, HostFnEntry),
     // stale for the current realm, read the agent's `realm` instead
     realms: Dict(Int, Realm),
