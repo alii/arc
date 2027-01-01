@@ -559,7 +559,17 @@ fn close_fn(p: Parser, fn_id: scope.ScopeId, outer: Parser) -> #(Parser, Bool) {
       scope_builder.set_fn_waits(scopes, fn_id)
       |> scope_analysis.forget_inside(fn_id, before: outer.scopes)
   }
-  #(Parser(..p, scopes:), waits)
+  // what its last expression was says nothing about the function
+  let p =
+    Parser(
+      ..p,
+      scopes:,
+      last_expr_assignable: False,
+      last_expr_is_assignment: False,
+      literal_invalid_as_pattern: outer.literal_invalid_as_pattern,
+      last_expr_name: None,
+    )
+  #(p, waits)
 }
 
 // notes where a function starts so it can be parsed again alone. It skips
@@ -4310,14 +4320,8 @@ fn finish_arrow(
     True -> ast.ArrowBodyBlock([])
     False -> body
   }
-  let p_restored = restore_outer_context(p_body, outer)
-  // §13.15.1: (x => x) = 1 is invalid
   Ok(#(
-    Parser(
-      ..p_restored,
-      last_expr_assignable: False,
-      last_expr_is_assignment: False,
-    ),
+    restore_outer_context(p_body, outer),
     ast.ArrowFunctionExpression(
       params:,
       body:,
@@ -5463,7 +5467,7 @@ fn parse_primary_non_identifier(
     LeftBracket -> parse_array_literal(p) |> set_not_assignable
     LeftBrace -> parse_object_literal(p) |> set_not_assignable
     Function -> parse_function_expression(p, is_async: False)
-    Class -> parse_class_expression(p)
+    Class -> parse_class_expression(p) |> set_not_assignable
     Async ->
       case async_function_start(p) {
         True -> parse_function_expression(p, is_async: True)

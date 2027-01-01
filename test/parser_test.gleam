@@ -742,3 +742,27 @@ pub fn an_accessor_is_neither_async_nor_a_generator_test() {
       parser.Script,
     )
 }
+
+// §13.15.1: what is in a function says nothing about what the function is
+pub fn a_function_is_not_assigned_to_whatever_its_body_test() {
+  list.each(
+    [
+      "(function () { x }) = 1",
+      "(function () { x } = 1)",
+      "(class { f = x } = 1)",
+      "({ m() { [x] } } = 1)",
+      "({ a: function () { x } } = 1)",
+      "[function () { x }] = 1",
+      "for (function () { x } of []);",
+    ],
+    fn(src) {
+      let assert Error(_) = parser.parse(src, parser.Script)
+        as "a function was taken for something to assign to"
+    },
+  )
+  let assert Ok(Nil) =
+    expect_parses(
+      "'use strict'; (function () { return arguments; }).x++;",
+      parser.Script,
+    )
+}
