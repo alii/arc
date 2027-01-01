@@ -7,35 +7,12 @@ import arc/bytecode/opcode.{
   IrJumpIfFalse, IrJumpIfLocal, IrJumpIfTrue, IrLabel, IrLine, IrPutField,
 }
 import arc/rt/types
-import gleam/list
 import gleam/option.{type Option, None, Some}
 
-// runs before labels become pcs so fusion can't break jumps
+// runs before labels become pcs so fusion can't break jumps, and gives the
+// code newest first
 pub fn run(code: List(IrOp)) -> List(IrOp) {
-  peephole(drop_dead_tdz_stores(code, []), [])
-}
-
-// a let or const slot need not be marked uninitialised when its first value
-// is stored before anything could read it or jump
-fn drop_dead_tdz_stores(code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
-  case code {
-    [] -> list.reverse(acc)
-    [
-      IrFinal(opcode.PushConst(c)) as push,
-      IrFinal(opcode.PutLocal(slot)),
-      ..rest
-    ] ->
-      case c == types.mk_tdz() && stored_before_use(rest, slot) {
-        True -> drop_dead_tdz_stores(rest, acc)
-        False ->
-          drop_dead_tdz_stores(rest, [
-            IrFinal(opcode.PutLocal(slot)),
-            push,
-            ..acc
-          ])
-      }
-    [op, ..rest] -> drop_dead_tdz_stores(rest, [op, ..acc])
-  }
+  peephole(code, [])
 }
 
 // looks only past ops that run straight on and leave the slot alone
@@ -87,7 +64,7 @@ fn stored_before_use(code: List(IrOp), slot: Int) -> Bool {
 
 fn peephole(code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
   case code {
-    [] -> list.reverse(acc)
+    [] -> acc
 
     // postfix update statement on a plain local
     [
@@ -166,15 +143,20 @@ fn peephole(code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
       ..rest
     ] -> peephole(rest, [IrFinal(opcode.PutBoxed(i)), ..acc])
 
-    // seed immediately overwritten
     [
-      IrFinal(opcode.PushConst(_)),
-      IrFinal(opcode.PutLocal(i)),
-      IrFinal(opcode.PutLocal(j)),
+      IrFinal(opcode.PushConst(value)) as push,
+      IrFinal(opcode.PutLocal(slot)) as put,
       ..rest
-    ]
-      if i == j
-    -> peephole(rest, put_local(acc, i))
+    ] ->
+      case value == types.mk_tdz() && stored_before_use(rest, slot), rest {
+        // a let or const slot need not be marked uninitialised when its first
+        // value is stored before anything could read it or jump
+        True, _ -> peephole(rest, acc)
+        // seed immediately overwritten
+        False, [IrFinal(opcode.PutLocal(again)), ..rest] if again == slot ->
+          peephole(rest, put_local(acc, slot))
+        False, _ -> peephole(rest, [put, push, ..acc])
+      }
 
     // compare and branch
     [

@@ -32,16 +32,24 @@ import gleam/result
 import gleam/set.{type Set}
 import gleam/string
 
-pub type CompiledChild {
-  CompiledChild(
+/// the code of a function or of a whole unit, and what its frame has to hold
+pub type FunctionCode {
+  FunctionCode(
     scope_id: ScopeId,
     name: Option(String),
     arity: Int,
     length: Int,
+    // newest first
+    code: List(IrOp),
+    children: List(Child),
     // with the scratch slots
     local_count: Int,
-    code: List(IrOp),
-    functions: List(CompiledChild),
+    // how many captures sit together in a tuple instead of in slots
+    nested_captures: Int,
+    // which of its own lexical slots the code reads
+    lexical_read: lexical.LexicalRefs,
+    // for each closure of a waiting function, the slots it captures
+    lent: List(List(Int)),
     is_strict: Bool,
     is_arrow: Bool,
     is_derived_constructor: Bool,
@@ -51,28 +59,34 @@ pub type CompiledChild {
     is_class_constructor: Bool,
     references_arguments: Bool,
     code_kind: lexical.CodeKind,
-    // Some when the body was left for the first call to compile
-    lazy: Option(LazyChild),
   )
 }
 
-/// a function left to compile on its first call. `start` is where its text
-/// starts, `slots` are the parent's slots for what it captures, and its
-/// closures carry `record` too. Those that differ in nothing else but how many
-/// values they capture, `env_size` with the record, share one child, where the
-/// rest is blank
-pub type LazyChild {
-  LazyChild(start: Int, slots: List(Int), record: BitArray, env_size: Int)
+pub type Child {
+  Compiled(FunctionCode)
+  // left for its first call to compile. All that are alike in this share one
+  // child, and the rest is in the op that makes the closure
+  Waits(Stub)
 }
 
-pub type EmitOutput {
-  EmitOutput(
-    code: List(IrOp),
-    children: List(CompiledChild),
+pub type Stub {
+  Stub(
+    // the captured values and the function's record
+    env_size: Int,
     is_strict: Bool,
-    // with the scratch slots
-    local_count: Int,
-    module_hoisted_funcs: List(#(String, Int)),
+    is_arrow: Bool,
+    is_generator: Bool,
+    is_async: Bool,
+    is_constructor: Bool,
+    code_kind: lexical.CodeKind,
+  )
+}
+
+pub type ModuleCode {
+  ModuleCode(
+    top: FunctionCode,
+    // the functions hoisted to its top, each with its child's index
+    hoisted_funcs: List(#(String, Int)),
   )
 }
 
@@ -132,11 +146,12 @@ type Place {
 // what the code so far has asked for
 type Made {
   Made(
-    functions: List(CompiledChild),
-    next_func: Int,
+    children: List(Child),
+    next_child: Int,
     // the child each kind of lazy function shares
-    stub_indices: Dict(CompiledChild, Int),
-    // child function scope ids in emission order, popped by compile_function_body
+    stub_indices: Dict(Stub, Int),
+    lent: List(List(Int)),
+    // child function scope ids in emission order, taken one at a time
     child_fn_cursor: List(ScopeId),
     references_arguments: Bool,
     // false while arguments only appears as f.apply(t, arguments)
@@ -144,6 +159,7 @@ type Made {
     // with the scratch slots, which come after the named ones
     local_count: Int,
     free_ref_slots: List(Int),
+    lexical_read: lexical.LexicalRefs,
   )
 }
 
@@ -155,6 +171,8 @@ type Function {
     info: scope.FunctionInfo,
     // scope-chain walks stop here, never reading the parent frame
     fn_scope: ScopeId,
+    // captures below this are not in slots but together in a tuple
+    nested_captures: Int,
     strict: Bool,
     is_async: Bool,
     is_generator: Bool,
@@ -220,16 +238,25 @@ pub fn program(
   stmts: List(ast.StmtWithLine),
   tree: scope.ScopeTree,
   deletable_global_vars deletable_global_vars: Bool,
-) -> Result(EmitOutput, EmitError) {
+  // the script's text, when it leaves functions for later
+  keeps_text keeps_text: Option(opcode.Op),
+) -> Result(FunctionCode, EmitError) {
   let script_strict = ast_util.has_use_strict_directive(stmts)
+  let function = top_function(tree)
   let e =
     new_emitter(
       Function(
-        ..top_function(tree),
+        ..function,
+        nested_captures: nested_captures(
+          function.info,
+          has_name_table: function.info.contains_direct_eval,
+        ),
         strict: script_strict,
         deletable_global_vars:,
       ),
     )
+  // those are compiled from it, so it is handed over before anything else
+  let e = option.map(keeps_text, emit_op(e, _)) |> option.unwrap(e)
   emit_top_level_body(e, stmts, script_strict:, vars_to_global: True)
 }
 
@@ -240,13 +267,19 @@ pub fn eval_direct(
   caller_is_strict caller_is_strict: Bool,
   inherit_param_scope inherit_param_scope: List(String),
   inherit_private_env inherit_private_env: List(String),
-) -> Result(EmitOutput, EmitError) {
+  code_kind code_kind: lexical.CodeKind,
+) -> Result(FunctionCode, EmitError) {
   let script_strict =
     caller_is_strict || ast_util.has_use_strict_directive(stmts)
+  let function = top_function(tree)
   let e =
     new_emitter(
       Function(
-        ..top_function(tree),
+        ..function,
+        nested_captures: nested_captures(
+          function.info,
+          has_name_table: function.info.contains_direct_eval,
+        ),
         strict: script_strict,
         param_scope_names: case script_strict {
           True -> []
@@ -257,7 +290,13 @@ pub fn eval_direct(
       ),
     )
   // no this prologue: direct eval uses the caller's boxed slots
-  emit_top_level_body(e, stmts, script_strict:, vars_to_global: !script_strict)
+  use top <- result.map(emit_top_level_body(
+    e,
+    stmts,
+    script_strict:,
+    vars_to_global: !script_strict,
+  ))
+  FunctionCode(..top, code_kind:)
 }
 
 /// emits one plain function as the only child of an otherwise empty root.
@@ -270,7 +309,7 @@ pub fn function_alone(
   name: Option(String),
   strict strict: Bool,
   code_kind code_kind: lexical.CodeKind,
-) -> Result(CompiledChild, EmitError) {
+) -> Result(FunctionCode, EmitError) {
   let ast.FunctionLiteral(
     name: written,
     params:,
@@ -300,10 +339,18 @@ pub fn function_alone(
 pub fn module(
   items: List(ast.ModuleItem),
   tree: scope.ScopeTree,
-) -> Result(EmitOutput, EmitError) {
+) -> Result(ModuleCode, EmitError) {
   let stmts = ast_util.module_items_to_stmts(items)
   let has_module_using = ast_util.has_using_decl(stmts)
-  let e = new_emitter(Function(..top_function(tree), strict: True))
+  let function = top_function(tree)
+  let e =
+    new_emitter(
+      Function(
+        ..function,
+        nested_captures: nested_captures(function.info, has_name_table: False),
+        strict: True,
+      ),
+    )
   let e = enter_root_scope(e)
 
   use #(hoisted_funcs, e) <- result.try(collect_hoisted_funcs(e, stmts))
@@ -321,14 +368,7 @@ pub fn module(
     True -> emit_module_using_top(e, stmts)
   })
 
-  let Finished(code:, children:) = finish(e)
-  Ok(EmitOutput(
-    code:,
-    children:,
-    is_strict: True,
-    local_count: e.made.local_count,
-    module_hoisted_funcs: hoisted_funcs,
-  ))
+  Ok(ModuleCode(top: finish(e), hoisted_funcs:))
 }
 
 // every field but disposers and has_async is a scratch slot index
@@ -869,7 +909,7 @@ fn emit_top_level_body(
   stmts: List(ast.StmtWithLine),
   script_strict script_strict: Bool,
   vars_to_global vars_to_global: Bool,
-) -> Result(EmitOutput, EmitError) {
+) -> Result(FunctionCode, EmitError) {
   let e = enter_root_scope(e)
   let e = case vars_to_global {
     False -> e
@@ -903,17 +943,8 @@ fn emit_top_level_body(
   }
   use #(hoisted_funcs, e) <- result.try(collect_hoisted_funcs(e, stmts))
   let e = emit_hoisted_funcs(e, hoisted_funcs)
-  use e <- result.try(emit_stmts_tail(e, stmts))
-  let Finished(code:, children:) = finish(e)
-  Ok(
-    EmitOutput(
-      code:,
-      children:,
-      is_strict: script_strict,
-      local_count: e.made.local_count,
-      module_hoisted_funcs: [],
-    ),
-  )
+  use e <- result.map(emit_stmts_tail(e, stmts))
+  finish(e)
 }
 
 fn top_function(tree: scope.ScopeTree) -> Function {
@@ -921,6 +952,7 @@ fn top_function(tree: scope.ScopeTree) -> Function {
     tree:,
     info: scope.function_info(tree, root_scope_id),
     fn_scope: root_scope_id,
+    nested_captures: 0,
     strict: False,
     is_async: False,
     is_generator: False,
@@ -932,6 +964,23 @@ fn top_function(tree: scope.ScopeTree) -> Function {
     param_scope_names: [],
     private_env: [],
   )
+}
+
+// fewer captures than this stay spread over the frame's first slots
+const fewest_nested_captures = 2
+
+// every write to a local copies the whole frame and every call fills it in,
+// so captures, which never change, live outside it in one tuple. Not when a
+// direct eval finds the variables by slot, with a table of their names
+fn nested_captures(
+  info: scope.FunctionInfo,
+  has_name_table has_name_table: Bool,
+) -> Int {
+  let captures = list.length(info.captures)
+  case has_name_table || captures < fewest_nested_captures {
+    True -> 0
+    False -> captures
+  }
 }
 
 fn new_emitter(function: Function) -> Emitter {
@@ -951,14 +1000,16 @@ fn new_emitter(function: Function) -> Emitter {
       completion_var: None,
     ),
     made: Made(
-      functions: [],
-      next_func: 0,
+      children: [],
+      next_child: 0,
       stub_indices: dict.new(),
+      lent: [],
       child_fn_cursor: function.info.functions,
       references_arguments: False,
       arguments_escape: False,
       local_count: function.info.local_count,
       free_ref_slots: [],
+      lexical_read: lexical.no_lexical_refs,
     ),
     function:,
   )
@@ -1065,7 +1116,7 @@ fn enter_root_scope(e: Emitter) -> Emitter {
   let info = e.function.info
   use e, ref <- list.fold(lexical.all_lexical_refs, e)
   case owned_boxed_lexical_slot(info, ref) {
-    Some(slot) -> emit_op(e, opcode.BoxLocal(slot))
+    Some(slot) -> reads_lexical(e, ref) |> emit_op(opcode.BoxLocal(slot))
     None -> e
   }
 }
@@ -1269,6 +1320,8 @@ fn annexb_find_target(
 fn emit_slot_get(e: Emitter, ref: scope.SlotRef) -> Emitter {
   case ref.boxed {
     True -> emit_op(e, opcode.GetBoxed(ref.slot))
+    False if ref.slot < e.function.nested_captures ->
+      emit_op(e, opcode.GetEnv(ref.slot))
     False -> emit_op(e, opcode.GetLocal(ref.slot))
   }
 }
@@ -2005,47 +2058,46 @@ fn rewrite_apply_arguments(
   }
 }
 
-fn add_child_function(e: Emitter, child: CompiledChild) -> #(Int, Emitter) {
+fn add_child(e: Emitter, child: FunctionCode) -> #(Int, Emitter) {
   // arrow refs propagate to the parent; non-arrows own their slots
   let e = case child.is_arrow && child.references_arguments {
-    True ->
-      Emitter(
-        ..e,
-        made: Made(..e.made, references_arguments: True, arguments_escape: True),
-      )
+    True -> arguments_in_arrow(e)
     False -> e
   }
-  // lazy functions that differ only in their records share one child
-  let #(child, shared) = case child.lazy {
-    None -> #(child, None)
-    Some(LazyChild(env_size:, ..)) -> {
-      let stub =
-        CompiledChild(
-          ..child,
-          references_arguments: False,
-          lazy: Some(LazyChild(start: 0, slots: [], record: <<>>, env_size:)),
+  let index = e.made.next_child
+  let children = [Compiled(child), ..e.made.children]
+  #(index, Emitter(..e, made: Made(..e.made, children:, next_child: index + 1)))
+}
+
+// the op that makes a closure of a function that waits. Its stub is shared with
+// those before it that are alike
+fn add_waiting(e: Emitter, stub: Stub, closure: LazyClosure) {
+  let LazyClosure(start:, slots:, record:) = closure
+  let lent = [slots, ..e.made.lent]
+  let #(stub_index, made) = case dict.get(e.made.stub_indices, stub) {
+    Ok(index) -> #(index, Made(..e.made, lent:))
+    Error(Nil) -> {
+      let index = e.made.next_child
+      let made =
+        Made(
+          ..e.made,
+          lent:,
+          children: [Waits(stub), ..e.made.children],
+          next_child: index + 1,
+          stub_indices: dict.insert(e.made.stub_indices, stub, index),
         )
-      #(stub, dict.get(e.made.stub_indices, stub) |> option.from_result)
+      #(index, made)
     }
   }
-  use <- option.lazy_unwrap(option.map(shared, fn(idx) { #(idx, e) }))
-  let idx = e.made.next_func
-  let stub_indices = case child.lazy {
-    None -> e.made.stub_indices
-    Some(_) -> dict.insert(e.made.stub_indices, child, idx)
-  }
   #(
-    idx,
-    Emitter(
-      ..e,
-      made: Made(
-        ..e.made,
-        functions: [child, ..e.made.functions],
-        next_func: idx + 1,
-        stub_indices:,
-      ),
-    ),
+    opcode.MakeLazyClosure(stub_index:, start:, slots:, record:),
+    Emitter(..e, made:),
   )
+}
+
+fn arguments_in_arrow(e: Emitter) -> Emitter {
+  let made = Made(..e.made, references_arguments: True, arguments_escape: True)
+  Emitter(..e, made:)
 }
 
 // None at script/module root: top-level this has no slot, reads undefined
@@ -2061,8 +2113,19 @@ fn resolve_lexical(
 
 fn emit_lexical_get(e: Emitter, ref: lexical.LexicalRef) -> Emitter {
   case resolve_lexical(e, ref) {
-    Some(slot) -> emit_slot_get(e, slot)
+    Some(slot) -> reads_lexical(e, ref) |> emit_slot_get(slot)
     None -> push_const(e, mk_undefined())
+  }
+}
+
+fn reads_lexical(e: Emitter, ref: lexical.LexicalRef) -> Emitter {
+  let read = e.made.lexical_read
+  case lexical.refs_get(read, ref) {
+    True -> e
+    False -> {
+      let lexical_read = lexical.refs_with(read, ref)
+      Emitter(..e, made: Made(..e.made, lexical_read:))
+    }
   }
 }
 
@@ -2072,6 +2135,7 @@ fn emit_this_get(e: Emitter) -> Emitter {
 
 // §10.2.4 writing an initialized this is a ReferenceError
 fn emit_this_bind(e: Emitter) -> Emitter {
+  let e = reads_lexical(e, lexical.ThisRef)
   case resolve_lexical(e, lexical.ThisRef) {
     Some(scope.SlotRef(slot:, boxed: True)) ->
       emit_op(e, opcode.PutBoxedCheckInit(slot))
@@ -2159,12 +2223,48 @@ fn emit_field_init_call(e: Emitter) -> Emitter {
   |> emit_op(opcode.Pop)
 }
 
-type Finished {
-  Finished(code: List(IrOp), children: List(CompiledChild))
-}
-
-fn finish(e: Emitter) -> Finished {
-  Finished(code: list.reverse(e.code), children: list.reverse(e.made.functions))
+// what an emitter that is through says of its function, but for what only the
+// code around that knows
+fn finish(e: Emitter) -> FunctionCode {
+  let Function(
+    fn_scope:,
+    nested_captures:,
+    strict:,
+    is_async:,
+    is_generator:,
+    is_arrow:,
+    code_kind:,
+    ..,
+  ) = e.function
+  let Made(
+    children:,
+    local_count:,
+    lexical_read:,
+    lent:,
+    references_arguments:,
+    ..,
+  ) = e.made
+  FunctionCode(
+    scope_id: fn_scope,
+    name: None,
+    arity: 0,
+    length: 0,
+    code: e.code,
+    children: list.reverse(children),
+    local_count:,
+    nested_captures:,
+    lexical_read:,
+    lent:,
+    is_strict: strict,
+    is_arrow:,
+    is_derived_constructor: False,
+    is_generator:,
+    is_async:,
+    is_constructor: False,
+    is_class_constructor: False,
+    references_arguments:,
+    code_kind:,
+  )
 }
 
 fn emit_stmt_tail(
@@ -2429,15 +2529,14 @@ fn collect_hoisted_funcs(
           is_generator,
           is_async,
         ) -> {
-          use #(child, e) <- result.map(compile_function_body(
+          use #(make, e) <- result.map(closure_of(
             e,
             Some(name),
             params,
-            StmtsBody(body),
+            body,
             shape: FnDecl(is_generator:, is_async:),
           ))
-          let #(idx, e) = add_child_function(e, child)
-          #([#(name, closure_op(child, idx)), ..funcs], e)
+          #([#(name, make), ..funcs], e)
         }
         _ -> Ok(#(funcs, e))
       }
@@ -2582,57 +2681,61 @@ fn expected_argument_count(fixed_params: List(ast.Pattern)) -> Int {
   |> list.length
 }
 
-fn compile_function_body(
+// the op that makes a closure of the next function inside, which is compiled
+// now unless the parser left it for its first call
+fn closure_of(
   parent: Emitter,
   name: Option(String),
   params: List(ast.Pattern),
-  body: FnBody,
+  body: List(ast.StmtWithLine),
   shape shape: FunctionShape,
-) -> Result(#(CompiledChild, Emitter), EmitError) {
-  case waiting_source(parent, shape) {
-    None -> compile_function_now(parent, name, params, body, shape:)
-    Some(#(waiting, fn_id, rest)) -> {
+) -> Result(#(opcode.Op, Emitter), EmitError) {
+  let assert [fn_id, ..rest] = parent.made.child_fn_cursor
+    as "emit: the analyzer saw fewer functions"
+  let info = scope.function_info(parent.function.tree, fn_id)
+  case info.waiting {
+    None -> {
+      use #(child, e) <- result.map(compile_function_now(
+        parent,
+        name,
+        params,
+        StmtsBody(body),
+        shape:,
+      ))
+      let #(index, e) = add_child(e, child)
+      #(opcode.MakeClosure(index), e)
+    }
+    Some(waiting) -> {
       let FnTraits(is_arrow:, is_generator:, is_async:, is_constructor:, ..) =
         traits_of(shape)
-      let stmts = case body {
-        StmtsBody(stmts:) -> stmts
-        FieldInitsBody(..) -> []
-      }
       let code_kind = waiting_code_kind(parent, shape)
-      let info = scope.function_info(parent.function.tree, fn_id)
-      let lazy = waiting_child(parent, info, waiting, name, params, shape)
-      // name, arity and length live in the record, so most stubs are alike
-      let child =
-        CompiledChild(
-          scope_id: root_scope_id,
-          name: None,
-          arity: 0,
-          length: 0,
-          local_count: 0,
-          code: [],
-          functions: [],
+      let closure = lazy_closure(parent, info, waiting, name, params, shape)
+      let stub =
+        Stub(
+          env_size: list.length(closure.slots) + 1,
           // its body may be gone, so its scope answers for its directive
           is_strict: parent.function.strict
-            || ast_util.has_use_strict_directive(stmts)
+            || ast_util.has_use_strict_directive(body)
             || info.is_strict,
           is_arrow:,
-          is_derived_constructor: False,
           is_generator:,
           is_async:,
           is_constructor:,
-          is_class_constructor: False,
-          // an arrow that captures arguments makes its function create them
-          references_arguments: is_arrow
-            && list.any(info.captures, fn(capture) {
-            name_id.is_arguments(capture.name)
-          }),
           code_kind:,
-          lazy: Some(lazy),
         )
-      Ok(#(
-        child,
-        Emitter(..parent, made: Made(..parent.made, child_fn_cursor: rest)),
-      ))
+      // an arrow that captures arguments makes its function create them
+      let takes_arguments =
+        is_arrow
+        && list.any(info.captures, fn(capture) {
+          name_id.is_arguments(capture.name)
+        })
+      let e =
+        Emitter(..parent, made: Made(..parent.made, child_fn_cursor: rest))
+      let e = case takes_arguments {
+        True -> arguments_in_arrow(e)
+        False -> e
+      }
+      Ok(add_waiting(e, stub, closure))
     }
   }
 }
@@ -2649,16 +2752,22 @@ fn waiting_code_kind(
   }
 }
 
+type LazyClosure {
+  // where the function's text starts, the parent's slots for what it captures,
+  // and its packed LazyFunction
+  LazyClosure(start: Int, slots: List(Int), record: BitArray)
+}
+
 // what a closure of a function is made from while the function waits for its
 // first call
-fn waiting_child(
+fn lazy_closure(
   parent: Emitter,
   info: scope.FunctionInfo,
   waiting: scope.Waiting,
   name: Option(String),
   params: List(ast.Pattern),
   shape: FunctionShape,
-) -> LazyChild {
+) -> LazyClosure {
   let layout = param_layout(params, traits_of(shape).is_arrow)
   let scope.Waiting(source:, free:) = waiting
   let parent_slots =
@@ -2684,40 +2793,7 @@ fn waiting_child(
       },
       code_kind: waiting_code_kind(parent, shape),
     ))
-  LazyChild(
-    start: source.start,
-    slots: parent_slots,
-    record:,
-    env_size: list.length(parent_slots) + 1,
-  )
-}
-
-// the op that makes a closure of the child at index
-fn closure_op(child: CompiledChild, index: Int) -> opcode.Op {
-  case child.lazy {
-    Some(LazyChild(start:, slots:, record:, ..)) ->
-      opcode.MakeLazyClosure(stub_index: index, start:, slots:, record:)
-    None -> opcode.MakeClosure(index)
-  }
-}
-
-// the next child function, when the parser left it for its first call
-fn waiting_source(
-  parent: Emitter,
-  shape: FunctionShape,
-) -> Option(#(scope.Waiting, ScopeId, List(ScopeId))) {
-  case shape, parent.made.child_fn_cursor {
-    FnDecl(..), [fn_id, ..rest]
-    | FnExpr(..), [fn_id, ..rest]
-    | Arrow(..), [fn_id, ..rest]
-    | Method(..), [fn_id, ..rest]
-    -> {
-      let info = scope.function_info(parent.function.tree, fn_id)
-      use waiting <- option.map(info.waiting)
-      #(waiting, fn_id, rest)
-    }
-    _, _ -> None
-  }
+  LazyClosure(start: source.start, slots: parent_slots, record:)
 }
 
 fn compile_function_now(
@@ -2726,7 +2802,7 @@ fn compile_function_now(
   params: List(ast.Pattern),
   body: FnBody,
   shape shape: FunctionShape,
-) -> Result(#(CompiledChild, Emitter), EmitError) {
+) -> Result(#(FunctionCode, Emitter), EmitError) {
   let FnTraits(is_arrow:, is_generator:, is_async:, is_constructor:, self_name:) =
     traits_of(shape)
   // exhausted cursor means analyzer walk-order desync, crash
@@ -2759,11 +2835,16 @@ fn compile_function_now(
       NoFieldInit
   }
 
+  let info = scope.function_info(parent.function.tree, fn_id)
   let e =
     new_emitter(Function(
       tree: parent.function.tree,
-      info: scope.function_info(parent.function.tree, fn_id),
+      info:,
       fn_scope: fn_id,
+      nested_captures: nested_captures(
+        info,
+        has_name_table: info.eval_in_subtree,
+      ),
       strict: child_strict,
       is_async:,
       is_generator:,
@@ -2842,27 +2923,19 @@ fn compile_function_now(
   let e = push_const(e, mk_undefined())
   let e = emit_op(e, opcode.Return)
   let e = splice_arguments_setup(e, layout, pre_args_code)
-  let Finished(code:, children:) = finish(e)
-
+  let #(is_class_constructor, is_derived_constructor) = case shape {
+    ClassCtor(is_derived:, ..) -> #(True, is_derived)
+    _ -> #(False, False)
+  }
   let child =
-    CompiledChild(
-      scope_id: e.function.fn_scope,
+    FunctionCode(
+      ..finish(e),
       name:,
       arity: list.length(layout.fixed),
       length: expected_argument_count(layout.fixed),
-      local_count: e.made.local_count,
-      code:,
-      functions: children,
-      is_strict: child_strict,
-      is_arrow:,
-      is_derived_constructor: False,
-      is_generator:,
-      is_async:,
+      is_derived_constructor:,
       is_constructor:,
-      is_class_constructor: False,
-      references_arguments: e.made.references_arguments,
-      code_kind:,
-      lazy: None,
+      is_class_constructor:,
     )
   Ok(#(child, parent))
 }
@@ -2959,6 +3032,11 @@ fn splice_arguments_setup(
   let args_setup_rev = case uses_args && !forward {
     True -> [put_args, IrFinal(opcode.CreateArguments(simple_params:))]
     False -> []
+  }
+  // the arguments object names the function
+  let e = case uses_args {
+    True -> reads_lexical(e, lexical.ActiveFuncRef)
+    False -> e
   }
   Emitter(..e, code: list.flatten([code, args_setup_rev, pre_args_code]))
 }
@@ -4200,12 +4278,15 @@ fn emit_named_expr(
   }
 }
 
-fn register_closure(
-  compiled: Result(#(CompiledChild, Emitter), EmitError),
+fn emit_closure(
+  e: Emitter,
+  name: Option(String),
+  params: List(ast.Pattern),
+  body: List(ast.StmtWithLine),
+  shape shape: FunctionShape,
 ) -> Result(Emitter, EmitError) {
-  use #(child, e) <- result.map(compiled)
-  let #(idx, e) = add_child_function(e, child)
-  emit_op(e, closure_op(child, idx))
+  use #(make, e) <- result.map(closure_of(e, name, params, body, shape:))
+  emit_op(e, make)
 }
 
 // never a constructor: new o.m() must throw
@@ -4215,14 +4296,7 @@ fn emit_method_value(
   name: Option(String),
 ) -> Result(Emitter, EmitError) {
   let ast.FunctionLiteral(params:, body:, is_generator:, is_async:, ..) = value
-  compile_function_body(
-    e,
-    name,
-    params,
-    StmtsBody(body),
-    shape: Method(is_generator:, is_async:),
-  )
-  |> register_closure
+  emit_closure(e, name, params, body, shape: Method(is_generator:, is_async:))
 }
 
 fn emit_function_closure(
@@ -4239,14 +4313,13 @@ fn emit_function_closure(
     True -> name
     False -> None
   }
-  compile_function_body(
+  emit_closure(
     e,
     name,
     params,
-    StmtsBody(body),
+    body,
     shape: FnExpr(self_name:, is_generator:, is_async:),
   )
-  |> register_closure
 }
 
 fn emit_arrow_closure(
@@ -4262,14 +4335,7 @@ fn emit_arrow_closure(
     ]
     ast.ArrowBodyBlock(stmts) -> stmts
   }
-  compile_function_body(
-    e,
-    name,
-    params,
-    StmtsBody(body_stmts),
-    shape: Arrow(is_async:),
-  )
-  |> register_closure
+  emit_closure(e, name, params, body_stmts, shape: Arrow(is_async:))
 }
 
 type NamedMember {
@@ -5794,7 +5860,7 @@ fn compile_class_body(
     Some(_), True -> FieldInitAfterSuper
     Some(_), False -> FieldInitAtStart
   }
-  use #(child, e) <- result.try(compile_function_body(
+  use #(child, e) <- result.try(compile_function_now(
     Emitter(
       ..e,
       function: Function(
@@ -5812,13 +5878,7 @@ fn compile_class_body(
       ..e,
       function: Function(..e.function, in_implicit_derived_ctor: False),
     )
-  let child =
-    CompiledChild(
-      ..child,
-      is_derived_constructor: is_derived,
-      is_class_constructor: True,
-    )
-  let #(ctor_idx, e) = add_child_function(e, child)
+  let #(ctor_idx, e) = add_child(e, child)
 
   use e <- result.try(case super_class {
     Some(parent_expr) -> {
@@ -5907,14 +5967,14 @@ fn compile_class_init_fn(
   case inits {
     [] -> Ok(#(None, e))
     _ -> {
-      use #(child, e) <- result.map(compile_function_body(
+      use #(child, e) <- result.map(compile_function_now(
         e,
         None,
         [],
         FieldInitsBody(inits),
         shape: ClassInitFn,
       ))
-      let #(idx, e) = add_child_function(e, child)
+      let #(idx, e) = add_child(e, child)
       #(Some(idx), e)
     }
   }
