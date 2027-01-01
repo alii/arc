@@ -8,8 +8,8 @@ import arc/rt/prop_map
 import arc/rt/realm as rt_realm
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type Realm, AccessorProperty, Agent,
-  JsOps, KHandle, ScriptEval, Store, StringKey, classify, mk_int, mk_object,
-  mk_string, mk_undefined,
+  JsOps, KHandle, ModuleSite, ScriptEval, Store, StringKey, classify, mk_int,
+  mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict
@@ -217,7 +217,9 @@ pub fn stack_setter_uses_its_own_realm_test() {
 pub fn template_objects_are_cached_per_realm_test() {
   let #(other, st) = two_realms()
   let tpl = fn(st) {
-    rt_lang.get_template_object(st, "site-1", [mk_string("a")], ["a"])
+    rt_lang.get_template_object(st, ModuleSite("m", 1), [mk_string("a")], [
+      "a",
+    ])
   }
   let #(t0, st) = tpl(st)
   let #(t0_again, st) = tpl(st)

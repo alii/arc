@@ -97,6 +97,9 @@ fn is_js_number(v: JsVal) -> Bool
 @external(erlang, "arc_rt_layout_root_ffi", "is_inf")
 fn is_inf(v: JsVal) -> Bool
 
+@external(erlang, "arc_rt_layout_root_ffi", "unit_site")
+fn unit_site(unit: Int, site: Int) -> types.TemplateSite
+
 @external(erlang, "arc_rt_layout_root_ffi", "is_str")
 fn is_str(v: JsVal) -> Bool
 
@@ -332,6 +335,7 @@ pub fn realm_test() {
   assert at(pair, "BUILTINPAIR_PROTOTYPE") == dyn(pair.prototype)
   assert at(pair, "BUILTINPAIR_CONSTRUCTOR") == dyn(pair.constructor)
   assert pair.prototype != pair.constructor
+  assert unit_site(1, 2) == types.UnitSite(unit_id: 1, site: 2)
   let v = types.mk_string("g")
   assert at(types.Let(v), "LEXICAL_GLOBAL_VALUE") == dyn(v)
   assert at(types.Const(v), "LEXICAL_GLOBAL_VALUE") == dyn(v)
