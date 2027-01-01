@@ -4766,6 +4766,32 @@ pub fn zlib_matches_node_test() {
     ]
 }
 
+pub fn files_in_memory_and_in_zip_archives_test() {
+  let rt =
+    run_commonjs(
+      runtime_given(["--experimental-vfs"]),
+      "
+      const vfs = require('node:vfs');
+      const fs = require('node:fs');
+      const zlib = require('node:zlib');
+      globalThis.out = [];
+      const files = vfs.create();
+      files.mkdirSync('/lib');
+      files.writeFileSync('/lib/index.js', 'module.exports = \"from memory\"');
+      const at = files.mount();
+      out.push(fs.readdirSync(at), fs.existsSync(at + '/none'), require(at + '/lib'));
+      files.unmount();
+      out.push(fs.existsSync(at + '/lib'));
+      const entry = zlib.ZipEntry.createSync('a.txt', Buffer.from('zipped'));
+      const zip = new zlib.ZipBuffer(Buffer.concat([...zlib.createZipArchiveSync([entry])]));
+      out.push([...zip.keys()], zip.get('a.txt').contentSync());
+      out.push(vfs.create(new vfs.ZipProvider(zip)).readFileSync('/a.txt', 'utf8'));
+      ",
+    )
+  assert out_lines(rt)
+    == ["lib", "false", "from memory", "false", "a.txt", "zipped", "zipped"]
+}
+
 const a_stream_in_small_pieces_script =
   "
   const zlib = require(\"zlib\");
@@ -6090,30 +6116,4 @@ pub fn the_serializer_writes_what_node_does_test() {
       "√",
       "Error Symbol(x) could not be cloned.",
     ]
-}
-
-pub fn files_in_memory_and_in_zip_archives_test() {
-  let rt =
-    run_commonjs(
-      runtime_given(["--experimental-vfs"]),
-      "
-      const vfs = require('node:vfs');
-      const fs = require('node:fs');
-      const zlib = require('node:zlib');
-      globalThis.out = [];
-      const files = vfs.create();
-      files.mkdirSync('/lib');
-      files.writeFileSync('/lib/index.js', 'module.exports = \"from memory\"');
-      const at = files.mount();
-      out.push(fs.readdirSync(at), fs.existsSync(at + '/none'), require(at + '/lib'));
-      files.unmount();
-      out.push(fs.existsSync(at + '/lib'));
-      const entry = zlib.ZipEntry.createSync('a.txt', Buffer.from('zipped'));
-      const zip = new zlib.ZipBuffer(Buffer.concat([...zlib.createZipArchiveSync([entry])]));
-      out.push([...zip.keys()], zip.get('a.txt').contentSync());
-      out.push(vfs.create(new vfs.ZipProvider(zip)).readFileSync('/a.txt', 'utf8'));
-      ",
-    )
-  assert out_lines(rt)
-    == ["lib", "false", "from memory", "false", "a.txt", "zipped", "zipped"]
 }
