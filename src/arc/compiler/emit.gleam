@@ -11,6 +11,7 @@ import arc/bytecode/opcode.{
 }
 import arc/compiler/ast_util
 import arc/compiler/const_fold
+import arc/compiler/name_id
 import arc/compiler/scope.{
   type BindingKind, type GlobalFallthrough, type ScopeId, CaptureBinding,
   ConstBinding, FnNameBinding, GlobalLexical, LetBinding, LocalLexical,
@@ -25,7 +26,6 @@ import arc/rt/types.{
 import arc/rt/val as rt_val
 import gleam/bool
 import gleam/dict.{type Dict}
-import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -894,8 +894,8 @@ fn new_emitter(tree: scope.ScopeTree, fn_id: ScopeId) -> Emitter {
     scope_tree: tree,
     fn_scope: fn_id,
     current_scope: fn_id,
-    scope_cursor: block_child_scopes(tree, fn_id),
-    child_fn_cursor: scope.child_function_scopes(tree, fn_id),
+    scope_cursor: scope.get(tree, fn_id).blocks,
+    child_fn_cursor: scope.function_info(tree, fn_id).functions,
     stub_indices: dict.new(),
     field_init: NoFieldInit,
     in_block: False,
@@ -927,12 +927,6 @@ fn fn_fallthrough(e: Emitter) -> GlobalFallthrough {
   fn_info(e).fallthrough
 }
 
-// block-kind children only; function children come from child_fn_cursor
-fn block_child_scopes(t: scope.ScopeTree, id: ScopeId) -> List(ScopeId) {
-  use c <- list.filter(scope.child_scopes(t, id))
-  !scope.is_function_kind(scope.get(t, c).kind)
-}
-
 // stops at the function root so walks never read the parent frame
 fn scope_parent_in_fn(e: Emitter, id: ScopeId) -> Option(ScopeId) {
   case id == e.fn_scope {
@@ -959,7 +953,7 @@ fn enter_scope(e: Emitter, in_block in_block: Bool) -> #(ScopeSave, Emitter) {
         Emitter(
           ..e,
           current_scope: child_id,
-          scope_cursor: block_child_scopes(e.scope_tree, child_id),
+          scope_cursor: scope.get(e.scope_tree, child_id).blocks,
           in_block:,
         )
       #(save, emit_binding_prologue(e, child_id))
@@ -1019,7 +1013,7 @@ fn enter_root_scope(e: Emitter) -> Emitter {
     Emitter(
       ..e,
       current_scope: e.fn_scope,
-      scope_cursor: block_child_scopes(e.scope_tree, e.fn_scope),
+      scope_cursor: scope.get(e.scope_tree, e.fn_scope).blocks,
     )
   let e = emit_binding_prologue(e, e.fn_scope)
   // inherited (captured) lexical slots are already boxed by the owner
@@ -1043,11 +1037,6 @@ fn owned_boxed_lexical_slot(
   }
 }
 
-fn bindings_in_slot_order(s: scope.Scope) -> List(#(String, scope.Binding)) {
-  dict.to_list(s.bindings)
-  |> list.sort(fn(a, b) { int.compare({ a.1 }.slot, { b.1 }.slot) })
-}
-
 // a scope boxing this many slots makes them with BoxLocals
 const batch_boxing_min = 64
 
@@ -1057,31 +1046,30 @@ fn emit_binding_prologue(e: Emitter, scope_id: ScopeId) -> Emitter {
   // nothing can look at these before they are given a value. A boxed one may
   // be looked at by a closure made earlier
   let bindings = {
-    use #(name, b) <- list.filter(bindings_in_slot_order(entered))
-    b.boxed || !set.contains(entered.declared_before_use, name)
+    use declaration <- list.filter(entered.declares)
+    declaration.binding.boxed || !declaration.declared_before_use
   }
   let at_module_root = scope_id == root_scope_id && e.fn_scope == root_scope_id
   // the frame already pads root-scope vars with undefined
   let is_function_root = scope_id == e.fn_scope
   let bindings = case at_module_root {
     True ->
-      list.filter(bindings, fn(entry) {
-        !set.contains(e.scope_tree.linker_seeded_exports, entry.0)
+      list.filter(bindings, fn(declaration) {
+        !set.contains(
+          e.scope_tree.linker_seeded_exports,
+          name_id.text(declaration.name),
+        )
       })
     False -> bindings
   }
+  let bindings = list.map(bindings, fn(declaration) { declaration.binding })
   // an earlier block may have used, and initialized, the same slots
   let e =
     Emitter(
       ..e,
-      initialized: set.drop(
-        e.initialized,
-        list.map(bindings, fn(entry) { { entry.1 }.slot }),
-      ),
+      initialized: set.drop(e.initialized, list.map(bindings, fn(b) { b.slot })),
     )
-  let boxed =
-    list.map(bindings, fn(entry) { entry.1 })
-    |> list.filter(fn(b) { b.boxed && b.kind != CaptureBinding })
+  let boxed = list.filter(bindings, fn(b) { b.boxed })
   case list.length(boxed) >= batch_boxing_min {
     True -> emit_batched_prologue(e, bindings, boxed, is_function_root)
     False -> emit_slotwise_prologue(e, bindings, is_function_root)
@@ -1091,12 +1079,12 @@ fn emit_binding_prologue(e: Emitter, scope_id: ScopeId) -> Emitter {
 // like the slotwise one, but a boxed let or const is born holding tdz
 fn emit_batched_prologue(
   e: Emitter,
-  bindings: List(#(String, scope.Binding)),
+  bindings: List(scope.Binding),
   boxed: List(scope.Binding),
   is_function_root: Bool,
 ) -> Emitter {
   let e = {
-    use e, #(_name, b) <- list.fold(bindings, e)
+    use e, b <- list.fold(bindings, e)
     case b.kind, b.boxed {
       VarBinding, _ if is_function_root -> e
       VarBinding, _ -> emit_store_const(e, b.slot, mk_undefined())
@@ -1126,10 +1114,10 @@ fn emit_boxes(e: Emitter, slots: List(Int), uninit: Bool) -> Emitter {
 
 fn emit_slotwise_prologue(
   e: Emitter,
-  bindings: List(#(String, scope.Binding)),
+  bindings: List(scope.Binding),
   is_function_root: Bool,
 ) -> Emitter {
-  use e, #(_name, b) <- list.fold(bindings, e)
+  use e, b <- list.fold(bindings, e)
   let e = case b.kind {
     VarBinding if is_function_root -> e
     VarBinding -> emit_store_const(e, b.slot, mk_undefined())
@@ -1158,7 +1146,8 @@ fn emit_scratch_put(e: Emitter, slot: Int) -> Emitter {
 }
 
 fn is_annexb_blocked(e: Emitter, name: String) -> Bool {
-  set.contains(scope.get(e.scope_tree, e.current_scope).annexb_blocked, name)
+  scope.get(e.scope_tree, e.current_scope).annexb_blocked
+  |> list.contains(name_id.of(name))
 }
 
 type AnnexBTarget {
@@ -1196,9 +1185,9 @@ fn annexb_find_source(
   name: String,
 ) -> Option(#(scope.Binding, Option(ScopeId))) {
   let node = scope.get(e.scope_tree, from)
-  case dict.get(node.bindings, name) {
-    Ok(b) -> Some(#(b, scope_parent_in_fn(e, from)))
-    Error(Nil) ->
+  case scope.find(node, name) {
+    Some(b) -> Some(#(b, scope_parent_in_fn(e, from)))
+    None ->
       case scope_parent_in_fn(e, from) {
         Some(parent) -> annexb_find_source(e, parent, name)
         None -> None
@@ -1220,12 +1209,12 @@ fn annexb_find_target(
         // §B.3.4 simple catch params are var-transparent, step over
         scope.Catch -> annexb_find_target(e, scope_parent_in_fn(e, id), name)
         _ ->
-          case dict.get(node.bindings, name) {
-            Ok(scope.Binding(kind: LetBinding, ..))
-            | Ok(scope.Binding(kind: ConstBinding, ..))
-            | Ok(scope.Binding(kind: FnNameBinding, ..)) -> AnnexBBlocked
-            Ok(b) -> AnnexBLocal(scope.binding_ref(b))
-            Error(Nil) -> annexb_find_target(e, scope_parent_in_fn(e, id), name)
+          case scope.find(node, name) {
+            Some(scope.Binding(kind: LetBinding, ..))
+            | Some(scope.Binding(kind: ConstBinding, ..))
+            | Some(scope.Binding(kind: FnNameBinding, ..)) -> AnnexBBlocked
+            Some(b) -> AnnexBLocal(scope.binding_ref(b))
+            None -> annexb_find_target(e, scope_parent_in_fn(e, id), name)
           }
       }
     }
@@ -2411,8 +2400,9 @@ fn emit_body_param_copies(
   // defensive: cursor fallback left us at the fn scope
   use <- bool.guard(body_id == fn_scope_id, e)
   let function_names = ast_util.top_level_function_names(stmts)
-  let body_bindings = bindings_in_slot_order(scope.get(e.scope_tree, body_id))
-  use e, #(bname, b) <- list.fold(body_bindings, e)
+  let declares = scope.get(e.scope_tree, body_id).declares
+  use e, scope.Declaration(name:, binding: b, ..) <- list.fold(declares, e)
+  let bname = name_id.text(name)
   let copies =
     b.kind == VarBinding
     && list.contains(parameter_bindings, bname)
@@ -2534,7 +2524,7 @@ fn compile_function_body(
 ) -> Result(#(CompiledChild, Emitter), EmitError) {
   case waiting_source(parent, shape) {
     None -> compile_function_now(parent, name, params, body, shape:)
-    Some(#(source, fn_id, rest)) -> {
+    Some(#(waiting, fn_id, rest)) -> {
       let FnTraits(is_arrow:, is_generator:, is_async:, is_constructor:, ..) =
         traits_of(shape)
       let stmts = case body {
@@ -2543,9 +2533,8 @@ fn compile_function_body(
       }
       let code_kind = waiting_code_kind(parent, shape)
       let info = scope.function_info(parent.scope_tree, fn_id)
-      let own = scope.get(parent.scope_tree, fn_id)
       let #(record, captured) =
-        waiting_record(parent, fn_id, source, name, params, shape)
+        waiting_record(parent, info, waiting, name, params, shape)
       // name, arity and length live in the record, so most stubs are alike
       let child =
         CompiledChild(
@@ -2558,7 +2547,7 @@ fn compile_function_body(
           // its body may be gone, so its scope answers for its directive
           is_strict: parent.strict
             || ast_util.has_use_strict_directive(stmts)
-            || own.is_strict,
+            || info.is_strict,
           is_arrow:,
           is_derived_constructor: False,
           is_generator:,
@@ -2568,7 +2557,7 @@ fn compile_function_body(
           // an arrow that captures arguments makes its function create them
           references_arguments: is_arrow
             && list.any(info.captures, fn(capture) {
-            capture.name == "arguments"
+            name_id.is_arguments(capture.name)
           }),
           code_kind:,
           lazy: Some(LazyChild(record:, env_size: captured + 1)),
@@ -2590,36 +2579,21 @@ fn waiting_code_kind(
   }
 }
 
-// the record a closure of fn_id carries while fn_id waits for its first call,
-// and how many values that closure captures
+// the record a closure of a function carries while the function waits for its
+// first call, and how many values that closure captures
 fn waiting_record(
   parent: Emitter,
-  fn_id: ScopeId,
-  source: scope.FnSource,
+  info: scope.FunctionInfo,
+  waiting: scope.Waiting,
   name: Option(String),
   params: List(ast.Pattern),
   shape: FunctionShape,
 ) -> #(BitArray, Int) {
   let layout = param_layout(params, traits_of(shape).is_arrow)
-  let tree = parent.scope_tree
-  let info = scope.function_info(tree, fn_id)
-  let own = scope.get(tree, fn_id)
-  let captured =
-    set.from_list(list.map(info.captures, fn(capture) { capture.name }))
-  let free =
-    list.sort(set.to_list(info.free), string.compare)
-    |> list.map(fn(free_name) {
-      use <- bool.guard(!set.contains(captured, free_name), None)
-      let assert Ok(binding) = dict.get(own.bindings, free_name)
-        as "emit: a captured name is not bound in its function's scope"
-      Some(scope.CaptureSeed(binding.boxed, binding.declared_kind))
-    })
+  let scope.Waiting(source:, free:) = waiting
   let parent_slots =
     list.map(info.captures, fn(capture) { capture.parent_slot })
-    |> list.append(scope.lexical_capture_parent_slots(
-      info,
-      scope.function_info(tree, parent.fn_scope),
-    ))
+    |> list.append(scope.lexical_capture_parent_slots(info, fn_info(parent)))
   let record =
     lazy.pack(LazyFunction(
       source:,
@@ -2652,7 +2626,7 @@ fn closure_op(child: CompiledChild, index: Int) -> opcode.Op {
 fn waiting_source(
   parent: Emitter,
   shape: FunctionShape,
-) -> Option(#(scope.FnSource, ScopeId, List(ScopeId))) {
+) -> Option(#(scope.Waiting, ScopeId, List(ScopeId))) {
   case shape, parent.child_fn_cursor {
     FnDecl(..), [fn_id, ..rest]
     | FnExpr(..), [fn_id, ..rest]
@@ -2660,9 +2634,8 @@ fn waiting_source(
     | Method(..), [fn_id, ..rest]
     -> {
       let info = scope.function_info(parent.scope_tree, fn_id)
-      use <- bool.guard(!info.waits, None)
-      use source <- option.map(info.source)
-      #(source, fn_id, rest)
+      use waiting <- option.map(info.waiting)
+      #(waiting, fn_id, rest)
     }
     _, _ -> None
   }
@@ -3230,7 +3203,7 @@ fn emit_with(
   let with_scope = scope.get(e.scope_tree, e.current_scope)
   let assert scope.With(holder: synth) = with_scope.kind
     as "emit_with: emitter cursor is not on the analyzer's With scope"
-  let assert Ok(holder) = dict.get(with_scope.bindings, synth)
+  let assert Some(holder) = scope.find(with_scope, synth)
     as "emit_with: With scope is missing its holder binding"
   let e = Emitter(..e, initialized: set.insert(e.initialized, holder.slot))
   let e = emit_slot_put(e, scope.binding_ref(holder))

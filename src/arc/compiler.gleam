@@ -60,6 +60,7 @@ pub fn compile_function_alone(
     parser.parse_function_at(bytes, mode, source, lazy:)
     |> result.map_error(AloneParseError),
   )
+  let settled = scope_analysis.settle(scopes)
   let unseeded =
     scope.AnalyzeOpts(
       ..scope.default_analyze_opts(),
@@ -69,10 +70,7 @@ pub fn compile_function_alone(
   // its text gives the names it uses, and the stub kept which of them the
   // parent supplies and how
   let captures =
-    list.zip(
-      scope_analysis.lone_free_names(scopes, unseeded),
-      lazy.unpack_free(free),
-    )
+    list.zip(scope_analysis.lone_free_names(settled), lazy.unpack_free(free))
     |> list.filter_map(fn(name) {
       option.map(name.1, fn(seed) { #(name.0, seed) }) |> option.to_result(Nil)
     })
@@ -103,7 +101,7 @@ pub fn compile_function_alone(
         )
       },
     )
-  let tree = scope_analysis.finalize(scopes, opts)
+  let tree = scope_analysis.lay_out(settled, opts)
   use #(child, tree) <- result.map(
     emit.function_alone(
       literal,
@@ -226,8 +224,8 @@ pub fn compile_module(
 
 /// The source, if functions in it wait for their first call.
 fn text_for_later(scopes: scope_builder.ScopeBuilder) -> Option(BitArray) {
-  case scopes.any_waits {
-    True -> Some(scopes.source)
+  case scopes.unit.any_waits {
+    True -> Some(scopes.unit.source)
     False -> None
   }
 }

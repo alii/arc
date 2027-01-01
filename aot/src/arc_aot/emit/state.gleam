@@ -1,4 +1,5 @@
 import arc/bytecode/lexical
+import arc/compiler/name_id
 import arc/compiler/scope.{type ScopeId, type ScopeTree}
 import arc/parser/ast
 import arc_aot/emit/split
@@ -508,13 +509,18 @@ pub fn get_slot_var(e: Emitter, slot: Int) -> String {
 }
 
 fn slot_base_names(tree: ScopeTree) -> Dict(#(ScopeId, Int), String) {
+  let captured =
+    dict.map_values(tree.functions, fn(_id, info) {
+      use capture, slot <- list.index_map(info.captures)
+      #(slot, name_id.text(capture.name))
+    })
   let by_frame =
-    dict.fold(tree.scopes, dict.new(), fn(acc, _id, sc) {
-      dict.fold(sc.bindings, acc, fn(acc, js_name, b) {
-        dict.upsert(acc, sc.function_scope, fn(existing) {
-          [#(b.slot, js_name), ..option.unwrap(existing, [])]
-        })
+    dict.fold(tree.scopes, captured, fn(acc, id, sc) {
+      use existing <- dict.upsert(acc, sc.function_scope)
+      list.map(declared_names(tree, id), fn(entry) {
+        #({ entry.1 }.slot, entry.0)
       })
+      |> list.append(option.unwrap(existing, []))
     })
   dict.fold(by_frame, dict.new(), fn(acc, frame, entries) {
     let sorted =
@@ -837,9 +843,13 @@ pub fn find_continue_target(
   find_target(e.frame_stack, name, continue_target_of, ContinueOutsideLoop, [])
 }
 
-pub fn block_child_scopes(tree: ScopeTree, id: ScopeId) -> List(ScopeId) {
-  use c <- list.filter(scope.child_scopes(tree, id))
-  !scope.is_function_kind(scope.get(tree, c).kind)
+/// what a scope declares itself, in the order of the slots
+pub fn declared_names(
+  tree: ScopeTree,
+  id: ScopeId,
+) -> List(#(String, scope.Binding)) {
+  use declaration <- list.map(scope.get(tree, id).declares)
+  #(name_id.text(declaration.name), declaration.binding)
 }
 
 pub fn new_emitter(
@@ -853,8 +863,8 @@ pub fn new_emitter(
     scope_tree: tree,
     fn_scope: root,
     cur_scope: root,
-    scope_cursor: block_child_scopes(tree, root),
-    child_fn_cursor: scope.child_function_scopes(tree, root),
+    scope_cursor: scope.get(tree, root).blocks,
+    child_fn_cursor: scope.function_info(tree, root).functions,
     in_block: False,
     slot_base_names: slot_base_names(tree),
     cap_names: [],
@@ -916,8 +926,8 @@ pub fn in_region_box(e: Emitter, slot: Int) -> Bool {
 }
 
 pub fn arguments_is_implicit(e: Emitter) -> Bool {
-  case dict.get(scope.get(e.scope_tree, e.fn_scope).bindings, "arguments") {
-    Ok(scope.Binding(slot: fs, kind: scope.VarBinding, ..)) ->
+  case scope.find(scope.get(e.scope_tree, e.fn_scope), "arguments") {
+    Some(scope.Binding(slot: fs, kind: scope.VarBinding, ..)) ->
       case resolve(e, "arguments") {
         scope.Plain(scope.Local(slot:, kind: scope.VarBinding, ..)) ->
           slot == fs
@@ -951,7 +961,7 @@ pub fn enter_scope(
         Emitter(
           ..e,
           cur_scope: child_id,
-          scope_cursor: block_child_scopes(e.scope_tree, child_id),
+          scope_cursor: scope.get(e.scope_tree, child_id).blocks,
           in_block:,
         )
       #(save, e)
@@ -1060,8 +1070,8 @@ pub fn enter_function(
       ..e,
       fn_scope: child_id,
       cur_scope: child_id,
-      scope_cursor: block_child_scopes(e.scope_tree, child_id),
-      child_fn_cursor: scope.child_function_scopes(e.scope_tree, child_id),
+      scope_cursor: scope.get(e.scope_tree, child_id).blocks,
+      child_fn_cursor: scope.function_info(e.scope_tree, child_id).functions,
       in_block: False,
       frame_stack: [],
       pending_label: None,

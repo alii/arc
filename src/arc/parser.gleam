@@ -539,25 +539,24 @@ fn arrow_inherits(outer: Parser) -> scope.ArrowInherits {
   )
 }
 
-// runs once the fn_id function is parsed to its last token, with `outer` at
-// its first. Decides whether it waits for its first call. If it does, this
-// forgets what is inside it and returns true, and the caller drops its body
-fn close_fn(p: Parser, fn_id: scope.ScopeId, outer: Parser) -> #(Parser, Bool) {
-  let scopes = scope_builder.set_fn_end(p.scopes, fn_id, p.prev_end)
-  let waits = case p.waiting, scope_builder.fn_info_at(scopes, fn_id).source {
+// runs once a function is parsed to its last token and the scopes are back in
+// the one around it, with `outer` at its first token. Decides whether it waits
+// for its first call. If it does, this forgets what is inside it and returns
+// true, and the caller drops its body
+fn close_fn(p: Parser, outer: Parser) -> #(Parser, Bool) {
+  let #(scopes, source) = scope_builder.set_fn_end(p.scopes, p.prev_end)
+  let waits = case p.waiting, source {
     Wait(compile_now:), Some(source) ->
       source.end - source.start >= wait_min_bytes
       && !set.contains(compile_now, source.start)
       && source.start != outer.called_now_at
       // a direct eval inside it sees its names as they are laid out
-      && scopes.eval_marks == outer.scopes.eval_marks
+      && scopes.unit.eval_marks == outer.scopes.unit.eval_marks
     NoneWait, _ | _, None -> False
   }
   let scopes = case waits {
     False -> scopes
-    True ->
-      scope_builder.set_fn_waits(scopes, fn_id)
-      |> scope_analysis.forget_inside(fn_id, before: outer.scopes)
+    True -> scope_analysis.forget_inside(scopes, before: outer.scopes)
   }
   #(Parser(..p, scopes:), waits)
 }
@@ -583,14 +582,7 @@ fn note_fn_source(inner: Parser, outer: Parser, form: scope.FnForm) -> Parser {
       strict: outer.ctx.strict,
       in_class: outer.class_body_depth > 0,
     )
-  Parser(
-    ..inner,
-    scopes: scope_builder.set_fn_source(
-      inner.scopes,
-      inner.scopes.current,
-      source,
-    ),
-  )
+  Parser(..inner, scopes: scope_builder.set_fn_source(inner.scopes, source))
 }
 
 pub fn parse(
@@ -1022,7 +1014,7 @@ fn parse_single_statement_in_position(
           use #(p2, stmt) <- result.map(parse_statement(p_inner))
           let scopes =
             scope_builder.close_block(p2.scopes, block_id)
-            |> scope_builder.enter(p.scopes.current)
+            |> scope_builder.enter(p.scopes.here.id)
           #(
             Parser(
               ..p2,
@@ -1052,10 +1044,10 @@ fn enter_block_scope(p: Parser) -> Parser {
 
 fn restore_block_scope(after p: Parser, before saved: Parser) -> Parser {
   // flip for-head children to source order for finalize
-  let scopes = scope_builder.reorder_block_children(p.scopes, p.scopes.current)
+  let scopes = scope_builder.reorder_block_children(p.scopes, p.scopes.here.id)
   Parser(
     ..p,
-    scopes: scope_builder.enter(scopes, saved.scopes.current),
+    scopes: scope_builder.enter(scopes, saved.scopes.here.id),
     ctx: GrammarContext(..p.ctx, in_block: saved.ctx.in_block),
   )
 }
@@ -1116,7 +1108,7 @@ fn parse_scoped_block_body(
   // prune or reorder in lockstep with emit_block
   let scopes =
     scope_builder.close_block(p4.scopes, block_id)
-    |> scope_builder.enter(p2.scopes.current)
+    |> scope_builder.enter(p2.scopes.here.id)
   Ok(#(
     Parser(
       ..p4,
@@ -1272,14 +1264,13 @@ fn right_side_first(
   before before: Parser,
   at_equal at_equal: Parser,
 ) -> Parser {
-  let p = later_scopes_first(p, before:, mid: at_equal)
   let scopes =
     scope_builder.delay_writes(
       p.scopes,
       from: before.scopes,
       to: at_equal.scopes,
     )
-  Parser(..p, scopes:)
+  later_scopes_first(Parser(..p, scopes:), before:, mid: at_equal)
 }
 
 // let x; stores undefined where it stands, var x; does nothing
@@ -1485,17 +1476,11 @@ fn register_lexical_name(
   kind: scope.BindingKind,
   pos: Int,
 ) -> Result(Parser, ParseError) {
-  use <- bool.guard(
-    scope_builder.lexical_conflict(p.scopes, name)
-      && !scope_builder.only_implicit_arguments(p.scopes, name),
-    Error(IdentifierAlreadyDeclared(pos, name)),
+  use scopes <- result.map(
+    scope_builder.declare_lexical(p.scopes, name, kind)
+    |> result.replace_error(IdentifierAlreadyDeclared(pos, name)),
   )
-  Ok(
-    Parser(
-      ..p,
-      scopes: scope_builder.declare(p.scopes, name, kind, synthetic: False),
-    ),
-  )
+  Parser(..p, scopes:)
 }
 
 fn register_scope_binding(
@@ -1517,17 +1502,22 @@ fn register_scope_binding(
           ),
         ),
       )
-    DeclaringVar -> {
-      // §14.3.2, and §16.2.1.1 at module root
-      use <- bool.guard(
-        scope_builder.var_conflicts_lexical(p.scopes, name)
-          || scope_builder.var_conflicts_module_fn(p.scopes, name),
-        Error(IdentifierAlreadyDeclared(pos_of(p), name)),
-      )
-      Ok(Parser(..p, scopes: scope_builder.declare_var(p.scopes, name)))
-    }
+    DeclaringVar -> register_var_name(p, name, pos_of(p))
     NotDeclaring -> Ok(p)
   }
+}
+
+// §14.3.2, and §16.2.1.1 at module root
+fn register_var_name(
+  p: Parser,
+  name: String,
+  pos: Int,
+) -> Result(Parser, ParseError) {
+  use scopes <- result.map(
+    scope_builder.declare_var(p.scopes, name)
+    |> result.replace_error(IdentifierAlreadyDeclared(pos, name)),
+  )
+  Parser(..p, scopes:)
 }
 
 // is_plain: annex b §B.3.2 applies to plain functions only
@@ -1541,7 +1531,7 @@ fn register_function_name(
   use <- bool.guard(!p.ctx.strict && p.ctx.in_single_stmt_pos, Ok(p))
   // §16.1.1 script vs §16.2.1.1 module top-level functions
   case p.ctx.in_block, p.ctx.module_top_level {
-    // having no hoisted_vars entry is what marks a module function
+    // it is no var, so a var of its name is an error
     False, True ->
       register_lexical_name(p, name, scope.VarBinding, name_pos)
       |> result.map(mark_hoisted_function(_, name))
@@ -1560,16 +1550,9 @@ fn register_function_name(
           Parser(..p2, scopes: scope_builder.annexb_candidate(p2.scopes, name))
       }
     }
-    False, False -> {
-      use <- bool.guard(
-        scope_builder.current_has_kind(p.scopes, name, scope.LetBinding)
-          || scope_builder.current_has_kind(p.scopes, name, scope.ConstBinding),
-        Error(IdentifierAlreadyDeclared(name_pos, name)),
-      )
-      Parser(..p, scopes: scope_builder.declare_var(p.scopes, name))
-      |> mark_hoisted_function(name)
-      |> Ok
-    }
+    False, False ->
+      register_var_name(p, name, name_pos)
+      |> result.map(mark_hoisted_function(_, name))
   }
 }
 
@@ -2101,14 +2084,15 @@ fn parse_for_declaration(
     ast.ForInitDeclaration(kind:, declarations: [
       ast.VariableDeclarator(id: pattern, init: None),
     ])
-  // §14.7.5.9: the head binding is written on each iteration
-  let p_in_of = fn() {
-    let p = exit_declaration_context(p3, p)
-    Parser(..p, scopes: class_scopes.mark_pattern_assigned(p.scopes, pattern))
-  }
   case peek(p3) {
     In ->
-      parse_for_in_of_rest(p_in_of(), p, decl, is_of: False, is_await: False)
+      parse_for_in_of_rest(
+        exit_declaration_context(p3, p),
+        p,
+        decl,
+        is_of: False,
+        is_await: False,
+      )
     Of -> {
       use Nil <- result.try(case kind {
         ast.Var ->
@@ -2119,7 +2103,13 @@ fn parse_for_declaration(
           )
         _ -> Ok(Nil)
       })
-      parse_for_in_of_rest(p_in_of(), p, decl, is_of: True, is_await:)
+      parse_for_in_of_rest(
+        exit_declaration_context(p3, p),
+        p,
+        decl,
+        is_of: True,
+        is_await:,
+      )
     }
     Semicolon | Comma ->
       case kind {
@@ -2323,9 +2313,17 @@ fn parse_for_in_of_rest(
     True -> parse_assignment_expression(p2)
     False -> parse_expression(p2)
   })
+  // §14.7.5.9: each iteration writes the names of the head, and a closure the
+  // right side made before that never sees them
   let p3 = case left {
-    ast.ForInitDeclaration(kind:, declarations:) ->
-      declaration_done(p3, kind, declarations)
+    ast.ForInitDeclaration(kind:, declarations:) -> {
+      use p, declarator <- list.fold(
+        declarations,
+        declaration_done(p3, kind, declarations),
+      )
+      let scopes = class_scopes.mark_pattern_assigned(p.scopes, declarator.id)
+      Parser(..p, scopes:)
+    }
     _ -> p3
   }
   use p4 <- result.try(expect(p3, RightParen))
@@ -2379,14 +2377,12 @@ fn later_scopes_first(
   before before: Parser,
   mid mid: Parser,
 ) -> Parser {
-  let here = p.scopes.current
   Parser(
     ..p,
     scopes: scope_builder.later_children_first(
       p.scopes,
-      here,
-      before: scope_builder.children_newest_first(before.scopes, here),
-      mid: scope_builder.children_newest_first(mid.scopes, here),
+      before: before.scopes,
+      mid: mid.scopes,
     ),
   )
 }
@@ -2491,7 +2487,7 @@ fn parse_try_statement(
   p: Parser,
 ) -> Result(#(Parser, ast.Statement), ParseError) {
   let p2 = advance(p)
-  let try_scope = p2.scopes.current
+  let try_scope = p2.scopes.here.id
   // only a body that can suspend needs its guarded writes known up front
   let tracking = fn(p: Parser, f) {
     case p2.ctx.in_generator || p2.ctx.in_async {
@@ -2542,7 +2538,7 @@ fn parse_catch_clause(
         Parser(
           ..p6,
           scopes: scope_builder.reorder_block_children(p6.scopes, catch_id)
-            |> scope_builder.enter(p3.scopes.current),
+            |> scope_builder.enter(p3.scopes.here.id),
           ctx: GrammarContext(
             ..p6.ctx,
             in_block: p3.ctx.in_block,
@@ -2626,7 +2622,7 @@ fn parse_switch_statement(
   // never pruned: emit_switch always enters this scope
   let scopes =
     scope_builder.reorder_switch_children(p7.scopes, switch_id)
-    |> scope_builder.enter(p6.scopes.current)
+    |> scope_builder.enter(p6.scopes.here.id)
   Ok(#(
     Parser(
       ..p7,
@@ -2667,8 +2663,8 @@ fn parse_switch_cases(
     Case -> {
       let p2 = advance(p)
       // §14.12.4: case tests run before any case body
-      let switch_id = p2.scopes.current
-      let mark = scope_builder.children_newest_first(p2.scopes, switch_id)
+      let switch_id = p2.scopes.here.id
+      let mark = scope_builder.children_so_far(p2.scopes, switch_id)
       use #(p3, condition) <- result.try(parse_expression(p2))
       let p3 =
         Parser(
@@ -2685,7 +2681,7 @@ fn parse_switch_cases(
         HasDefault(captured_after:) ->
           HasDefault(
             captured_after: captured_after
-            || p3.scopes.next_id > p2.scopes.next_id,
+            || p3.scopes.unit.next_id > p2.scopes.unit.next_id,
           )
       }
       use p4 <- result.try(expect(p3, Colon))
@@ -2824,7 +2820,7 @@ fn parse_function_declaration(
         ..p_fn,
         scopes: scope_builder.set_source_tag(
           p_fn.scopes,
-          p_fn.scopes.current,
+          p_fn.scopes.here.id,
           scope_builder.FnDeclSource,
         ),
       )
@@ -2834,7 +2830,7 @@ fn parse_function_declaration(
   use #(p5, params, body) <- result.try(
     parse_function_params_and_body(p_fn) |> restore_context_fn(p),
   )
-  let #(p5, forgotten) = close_fn(p5, p_fn.scopes.current, p)
+  let #(p5, forgotten) = close_fn(p5, p)
   let body = case forgotten {
     True -> []
     False -> body
@@ -2931,8 +2927,8 @@ fn parse_body_statements(
   top_level top_level: Bool,
 ) -> Result(#(Parser, List(ast.StmtWithLine)), ParseError) {
   // snapshot so the reorder only moves body children
-  let body_id = p.scopes.current
-  let mark = scope_builder.children_newest_first(p.scopes, body_id)
+  let body_id = p.scopes.here.id
+  let mark = scope_builder.children_so_far(p.scopes, body_id)
   use #(p2, stmts) <- result.try(parse_statement_list(p, top_level:, acc: []))
   // backstop for deferred cover-grammar errors
   use Nil <- result.map(check_cover_grammar_errors(p2, pos_of(p2)))
@@ -2949,7 +2945,7 @@ fn parse_function_body(
   case ast_util.fixed_params_non_simple(params) {
     False -> parse_braced_body(p)
     True -> {
-      let fn_id = p.scopes.current
+      let fn_id = p.scopes.here.id
       let #(scopes, _body_id) = scope_builder.push_var_boundary(p.scopes)
       use #(p2, body) <- result.map(parse_braced_body(Parser(..p, scopes:)))
       // flip fn root children to source order
@@ -3149,11 +3145,10 @@ fn parse_method_params_body(
         ),
       )
   }
-  let fn_id = ctx.scopes.current
   use #(p_done, params, body) <- result.map(
     method_params_and_body(ctx, prefix.accessor) |> restore_context_fn(outer),
   )
-  let #(p_done, forgotten) = close_fn(p_done, fn_id, p)
+  let #(p_done, forgotten) = close_fn(p_done, p)
   #(p_done, params, case forgotten {
     True -> []
     False -> body
@@ -3388,7 +3383,7 @@ fn parse_class_tail(
   ParseError,
 ) {
   let saved_strict = p.ctx.strict
-  let outer_current = p.scopes.current
+  let outer_current = p.scopes.here.id
   // §15.7.14: class scope is pushed before the heritage
   let #(scopes, class_id) = scope_builder.push(p.scopes, scope.ClassBody)
   let p = Parser(..p, scopes:, ctx: GrammarContext(..p.ctx, strict: True))
@@ -3402,13 +3397,15 @@ fn parse_class_tail(
     False -> Ok(#(p, None))
   })
   let heritage_scopes =
-    scope_builder.children_newest_first(p2.scopes, class_id) |> list.reverse
+    class_scopes.class_new_children(
+      p2.scopes,
+      class_id,
+      scope_builder.children_so_far(p.scopes, class_id),
+    )
   use p3 <- result.try(expect(p2, LeftBrace))
   // create the init shells up front and drop unneeded ones at }
-  let #(scopes, init_id) = scope_builder.push(p3.scopes, scope.Function)
-  let scopes = scope_builder.enter(scopes, class_id)
-  let #(scopes, static_id) = scope_builder.push(scopes, scope.Function)
-  let scopes = scope_builder.enter(scopes, class_id)
+  let #(scopes, init_id) = scope_builder.add_class_shell(p3.scopes)
+  let #(scopes, static_id) = scope_builder.add_class_shell(scopes)
   let ids = class_scopes.ClassScopeIds(class_id:, init_id:, static_id:)
   // §15.7.14: heritage uses the outer private depth
   let outer_depth = p3.class_body_depth
@@ -3587,7 +3584,7 @@ fn parse_class_element(
     Error(UnexpectedToken(pos_of(p2), Async)),
   )
   // snapshot to diff out computed-key scopes
-  let key_before = scope_builder.children_newest_first(p3.scopes, ids.class_id)
+  let key_before = scope_builder.children_so_far(p3.scopes, ids.class_id)
   use #(p4, key) <- result.try(parse_property_name(p3))
   let key_scopes =
     class_scopes.class_new_children(p4.scopes, ids.class_id, key_before)
@@ -3729,7 +3726,7 @@ fn parse_class_method_value(
   has_extends has_extends: Bool,
 ) -> Result(#(Parser, ast.FunctionLiteral, scope.ScopeId), ParseError) {
   // the method scope is a direct child of class_id, so find it by diffing
-  let body_before = scope_builder.children_newest_first(p.scopes, ids.class_id)
+  let body_before = scope_builder.children_so_far(p.scopes, ids.class_id)
   use #(p2, params, body) <- result.map(parse_method_params_body(
     p,
     outer,
@@ -3931,7 +3928,7 @@ fn parse_with_statement(
   // flip children to source order for finalize
   let scopes = scope_builder.reorder_block_children(p6.scopes, with_id)
   Ok(#(
-    Parser(..p6, scopes: scope_builder.enter(scopes, p5.scopes.current)),
+    Parser(..p6, scopes: scope_builder.enter(scopes, p5.scopes.here.id)),
     ast.WithStatement(object:, body:),
   ))
 }
@@ -4369,12 +4366,12 @@ fn finish_arrow(
 ) -> Result(#(Parser, ast.Expression), ArrowAttempt) {
   use #(p_body, body) <- result.try(result.map_error(body_result, ArrowError))
   let body_end = p_body.prev_end
-  let #(p_body, forgotten) = close_fn(p_body, p_body.scopes.current_fn, outer)
+  let #(p_restored, forgotten) =
+    close_fn(restore_outer_context(p_body, outer), outer)
   let body = case forgotten {
     True -> ast.ArrowBodyBlock([])
     False -> body
   }
-  let p_restored = restore_outer_context(p_body, outer)
   // §13.15.1: (x => x) = 1 is invalid
   Ok(#(
     Parser(
@@ -4410,7 +4407,7 @@ fn parse_arrow_body(
       use Nil <- result.try(check_cover_grammar_errors(p2, start))
       // flip arrow children to source order for finalize
       let scopes =
-        scope_builder.reorder_block_children(p2.scopes, p.scopes.current)
+        scope_builder.reorder_block_children(p2.scopes, p.scopes.here.id)
       Ok(#(Parser(..p2, scopes:), ast.ArrowBodyExpression(expr)))
     }
   }
@@ -5894,10 +5891,7 @@ fn parse_function_expression(
   let p_inner =
     enter_function_context(p4, is_generator:, is_async:, strict_name: name)
     |> note_fn_source(p, scope.FnExpression)
-  let fn_scope = p_inner.scopes.current
-  use #(p5, params, body) <- result.map(
-    parse_function_params_and_body(p_inner) |> restore_context_fn(p),
-  )
+  use #(p5, params, body) <- result.map(parse_function_params_and_body(p_inner))
   // §15.2.6 a named function expression's name has its own scope and is
   // declared after the body, where the first declaration wins
   let p5 = case name {
@@ -5905,16 +5899,15 @@ fn parse_function_expression(
     Some(name) ->
       Parser(
         ..p5,
-        scopes: scope_builder.declare_in(
+        scopes: scope_builder.declare(
           p5.scopes,
-          fn_scope,
           name,
           scope.FnNameBinding,
           synthetic: True,
         ),
       )
   }
-  let #(p5, forgotten) = close_fn(p5, fn_scope, p)
+  let #(p5, forgotten) = close_fn(restore_outer_context(p5, p), p)
   let body = case forgotten {
     True -> []
     False -> body
@@ -6845,7 +6838,7 @@ fn restore_outer_context(p: Parser, outer: Parser) -> Parser {
   Parser(
     ..p,
     ctx: outer.ctx,
-    scopes: scope_builder.enter(p.scopes, outer.scopes.current),
+    scopes: scope_builder.enter(p.scopes, outer.scopes.here.id),
   )
 }
 

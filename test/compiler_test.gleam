@@ -17,6 +17,7 @@ import arc/rt/types.{
   PromiseRejected, StringKey, mk_int, mk_object, mk_undefined,
 }
 import gleam/dict
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
@@ -1684,6 +1685,31 @@ pub fn function_declaration_name_test() -> Nil {
 
 pub fn function_expression_named_name_test() -> Nil {
   assert_normal("var f = function bar() {}; f.name", KStr("bar"))
+}
+
+// each iteration makes the names of a loop's head anew, so what the right side
+// captured never gets a value
+pub fn closure_in_the_right_side_of_a_loop_head_test() -> Nil {
+  use head <- list.each([
+    "const x of [f = () => x]", "let x in { a: (f = () => x) }",
+    "const [x] of [[f = () => x]]",
+  ])
+  assert_normal(
+    "(function () { let f; for ("
+      <> head
+      <> ") ; try { return f(); } catch (e) { return e.name; } })()",
+    KStr("ReferenceError"),
+  )
+}
+
+pub fn eval_finds_the_var_of_a_function_in_a_block_test() -> Nil {
+  assert_normal(
+    "(function () {
+      var b = 1;
+      return (function () { { function b() {} } return eval('typeof b'); })();
+    })()",
+    KStr("function"),
+  )
 }
 
 pub fn function_expression_anonymous_name_test() -> Nil {
