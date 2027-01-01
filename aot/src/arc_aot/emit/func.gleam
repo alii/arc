@@ -15,6 +15,7 @@ import arc_aot/emit/state.{
 }
 import carder/ir
 import gleam/bit_array
+import gleam/bool
 import gleam/dict
 import gleam/int
 import gleam/list
@@ -453,10 +454,12 @@ fn bind_rest(
     None -> k(e)
     Some(target) -> {
       use arr, e <- cps.host(e, "new_array", [tail])
-      let mode = case non_simple {
-        True -> state.BindLet
-        False -> state.BindVar
+      // parameters after non-simple ones have their boxes from the prologue
+      let #(mode, unopened) = case non_simple {
+        True -> #(state.BindLet, [])
+        False -> #(state.BindVar, ast.pattern_bound_names(target))
       }
+      use e <- open_boxes(e, unopened)
       use #(dtree, e) <- result.try(e.dispatch.emit_destructure(
         e,
         target,
@@ -467,6 +470,17 @@ fn bind_rest(
       k(e)
     }
   }
+}
+
+// makes the boxes of the names that live in one
+fn open_boxes(e: Emitter, names: List(String), k: Next) -> EmitResult {
+  use e, name, next <- cps.each(e, names, then: k)
+  let b = fn_scope_binding(e, name)
+  use <- bool.lazy_guard(!b.boxed, fn() { next(e) })
+  use box, e <- cps.host(e, "box_new", [e.consts.undef])
+  let vn = state.slot_base_name(e, b.slot)
+  use body <- state.map_tree(next(state.set_slot_var(e, b.slot, vn)))
+  ir.Let([vn], ir.Values([box]), body)
 }
 
 // §8.6.3 contains arguments. Arrows are transparent and direct eval counts as a use

@@ -3118,13 +3118,23 @@ fn parse_formal_parameters(
       )
       // parameter defaults owe their cover-grammar errors now
       use Nil <- result.map(check_cover_grammar_errors(p2, start))
-      // simple ones are there from the start, and need no mark
-      let scopes = case p2.ctx.has_non_simple_param {
-        True -> list.fold(params, p2.scopes, class_scopes.mark_pattern_assigned)
-        False -> p2.scopes
+      // names alone, and a rest name after them, are there from the start and
+      // need no mark
+      let scopes = case list.all(params, is_name_or_rest_name) {
+        True -> p2.scopes
+        False ->
+          list.fold(params, p2.scopes, class_scopes.mark_pattern_assigned)
       }
       #(Parser(..p2, scopes:), params)
     }
+  }
+}
+
+fn is_name_or_rest_name(param: ast.Pattern) -> Bool {
+  case param {
+    ast.IdentifierPattern(..)
+    | ast.RestElement(argument: ast.IdentifierPattern(..)) -> True
+    _ -> False
   }
 }
 
