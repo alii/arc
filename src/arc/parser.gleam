@@ -81,6 +81,7 @@ import arc/parser/token.{
 import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -631,6 +632,15 @@ pub fn parse_module(
 ) -> Result(#(List(ast.ModuleItem), scope_builder.ScopeBuilder), ParseError) {
   use p <- init_parser(source, Module)
   module_body(p)
+}
+
+/// like parse_module, but leaves plain functions for their first calls, as
+/// parse_script_lazily does
+pub fn parse_module_lazily(
+  source: String,
+) -> Result(#(List(ast.ModuleItem), scope_builder.ScopeBuilder), ParseError) {
+  use p <- init_parser(source, Module)
+  module_body(Parser(..p, waiting: Wait(compile_now: set.new())))
 }
 
 pub fn parse_direct_eval(
@@ -2750,7 +2760,7 @@ fn parse_function_declaration(
   let FunctionHead(after_name: p4, is_generator:, name:, name_span:) = head
   use <- bool.guard(
     option.is_none(name) && name_required,
-    Error(ExpectedIdentifier(name_span.start)),
+    Error(ExpectedIdentifier(span_start(name_span))),
   )
   // tag only what emit's collect_hoisted_funcs hoists
   let is_hoisted_decl = option.is_some(name) && !p4.ctx.in_single_stmt_pos
@@ -2783,7 +2793,7 @@ fn parse_function_declaration(
       register_function_name(
         p5,
         name,
-        name_span.start,
+        span_start(name_span),
         is_plain: !is_generator && !is_async,
       )
   })
@@ -3914,7 +3924,7 @@ fn parse_expression(
             Parser(..p4, last_expr_assignable: False),
             ast.SequenceExpression(
               expressions: [first_expr, rest_expr],
-              span: ast.Span(first_expr.span.start, p4.prev_end),
+              span: new_span(span_start(first_expr.span), p4.prev_end),
             ),
           ))
         }
@@ -4091,7 +4101,7 @@ fn finish_assignment(
       operator: op,
       left: lhs,
       right: rhs,
-      span: ast.Span(lhs.span.start, p2.prev_end),
+      span: new_span(span_start(lhs.span), p2.prev_end),
     ),
   )
 }
@@ -4321,7 +4331,7 @@ fn finish_arrow(
       params:,
       body:,
       is_async:,
-      span: ast.Span(start: pos_of(outer), end: body_end),
+      span: new_span(start: pos_of(outer), end: body_end),
     ),
   ))
 }
@@ -4423,7 +4433,7 @@ fn parse_conditional_expression(
           condition: test_expr,
           consequent:,
           alternate:,
-          span: ast.Span(test_expr.span.start, p6.prev_end),
+          span: new_span(span_start(test_expr.span), p6.prev_end),
         ),
       ))
     }
@@ -4466,7 +4476,7 @@ fn parse_binary_rhs(
         _ -> precedence
       }
       use #(p3, right) <- result.try(parse_binary_expression(p2, next_min))
-      let span = ast.Span(left.span.start, p3.prev_end)
+      let span = new_span(span_start(left.span), p3.prev_end)
       use expr <- result.try(binary_node(op, left, right, span, op_pos))
       parse_binary_rhs(
         Parser(..p3, last_expr_assignable: False),
@@ -4717,7 +4727,7 @@ fn parse_postfix_expression(
         expr,
         op,
         prefix: False,
-        span_start: expr.span.start,
+        span_start: span_start(expr.span),
         at: pos_of(p2),
       )
     }
@@ -4889,7 +4899,7 @@ fn parse_super_expression(
         ast.CallExpression(
           callee: ast.SuperExpression(span: super_span),
           arguments: args,
-          span: span_from(super_span.start, p3),
+          span: span_from(span_start(super_span), p3),
         )
       #(Parser(..p3, scopes:), call)
     }
@@ -5039,7 +5049,7 @@ fn parse_call_chain(
   p: Parser,
   callee: ast.Expression,
 ) -> Result(#(Parser, ast.Expression), ParseError) {
-  let start = callee.span.start
+  let start = span_start(callee.span)
   case peek(p) {
     LeftParen -> {
       use #(p2, args) <- result.try(parse_arguments(p))
@@ -5196,7 +5206,7 @@ fn parse_tagged_template(
     ast.TaggedTemplateExpression(
       tag:,
       parts:,
-      span: span_from(tag.span.start, p2),
+      span: span_from(span_start(tag.span), p2),
     )
   #(Parser(..p2, last_expr_assignable: False), expr)
 }
@@ -5304,7 +5314,7 @@ fn parse_member_chain(
   // no ?. here: new a?.b must fail downstream (§13.3)
   case peek(p) {
     Dot | LeftBracket ->
-      case parse_member_suffix(p, object, object.span.start) {
+      case parse_member_suffix(p, object, span_start(object.span)) {
         Ok(#(p2, expr)) -> parse_member_chain(p2, expr)
         // the caller reparses this suffix and reports it
         Error(_reported_by_caller) -> #(p, object)
@@ -5417,7 +5427,7 @@ fn parse_primary_non_identifier(
       )
       #(
         Parser(..p, last_expr_assignable: False),
-        ast.TemplateLiteral(parts:, span: ast.Span(start:, end: p.prev_end)),
+        ast.TemplateLiteral(parts:, span: new_span(start:, end: p.prev_end)),
       )
     }
     This ->
@@ -5805,7 +5815,7 @@ fn parse_shorthand_property(
           operator: ast.Assign,
           left: key_ident,
           right: rhs,
-          span: ast.Span(key_span.start, p2.prev_end),
+          span: new_span(span_start(key_span), p2.prev_end),
         )
       let ctx = GrammarContext(..p2.ctx, has_cover_initializer: True)
       #(Parser(..p2, ctx:), value)
@@ -5902,7 +5912,7 @@ fn parse_regex_literal(
     bytes.unsafe_slice(p.bytes, body_start, end_pos - 1 - body_start)
   // window past / is garbage; relex after the flags
   let p2 = rescan_from(p, flags_end)
-  let span = ast.Span(start: start_pos, end: flags_end)
+  let span = new_span(start: start_pos, end: flags_end)
   Ok(#(p2, ast.RegExpLiteral(pattern:, flags: flags.text, span:)))
 }
 
@@ -6018,7 +6028,7 @@ fn finish_import_from(
       source:,
       attributes:,
       phase:,
-      span: ast.Span(start: span_start, end: span_end),
+      span: new_span(start: span_start, end: span_end),
     ),
   )
 }
@@ -6079,7 +6089,7 @@ fn parse_import_declaration(
           source: value,
           attributes:,
           phase: ast.PhaseEvaluation,
-          span: ast.Span(start: span_start, end: span_end),
+          span: new_span(start: span_start, end: span_end),
         ),
       )
     }
@@ -6265,7 +6275,7 @@ fn export_named_decl(
     ast.ExportDeclaration(
       declaration:,
       line: line_of(before),
-      span: ast.Span(start: pos_of(before), end: consumed_end(before, p)),
+      span: new_span(start: pos_of(before), end: consumed_end(before, p)),
     ),
   )
 }
@@ -6328,7 +6338,7 @@ fn finish_export_default_decl(
     ast.ExportDefaultDeclaration(
       declaration: default_export_expr(decl, decl_span),
       line: line_of(p_export),
-      span: ast.Span(start: pos_of(p_export), end: consumed_end(p_export, p4)),
+      span: new_span(start: pos_of(p_export), end: consumed_end(p_export, p4)),
     ),
   )
 }
@@ -6345,7 +6355,7 @@ fn finish_export_default_expr(
     ast.ExportDefaultDeclaration(
       declaration: expr,
       line: line_of(p_export),
-      span: ast.Span(start: pos_of(p_export), end: consumed_end(p_export, p5)),
+      span: new_span(start: pos_of(p_export), end: consumed_end(p_export, p5)),
     ),
   )
 }
@@ -6365,7 +6375,7 @@ fn finish_export_all(
       exported:,
       source: value,
       attributes:,
-      span: ast.Span(start: span_start, end: span_end),
+      span: new_span(start: span_start, end: span_end),
     ),
   )
 }
@@ -6451,7 +6461,7 @@ fn parse_export_list(
 ) -> Result(#(Parser, ast.ModuleItem), ParseError) {
   use #(p2, specifiers) <- result.try(parse_export_specifiers(p))
   let span = fn(p_end) {
-    ast.Span(start: pos_of(p_export), end: consumed_end(p_export, p_end))
+    new_span(start: pos_of(p_export), end: consumed_end(p_export, p_end))
   }
   case peek(p2) {
     From -> {
@@ -6466,7 +6476,7 @@ fn parse_export_list(
       // only local exports must resolve to module bindings
       let export_local_refs =
         list.fold(specifiers, p3.export_local_refs, fn(refs, specifier) {
-          [#(specifier.local, specifier.local_span.start), ..refs]
+          [#(specifier.local, span_start(specifier.local_span)), ..refs]
         })
       let p3 = Parser(..p3, export_local_refs:)
       let item =
@@ -6860,8 +6870,8 @@ fn pos_of(p: Parser) -> Int {
 fn span_of(p: Parser) -> ast.Span {
   case p.tokens {
     [token.Token(pos:, raw_len:, ..), ..] ->
-      ast.Span(start: pos, end: pos + raw_len)
-    [] -> ast.Span(start: 0, end: 0)
+      new_span(start: pos, end: pos + raw_len)
+    [] -> ast.no_span
   }
 }
 
@@ -6873,8 +6883,17 @@ fn consumed_end(before: Parser, after: Parser) -> Int {
   }
 }
 
+// these two are small and here so that the compiler inlines them
+fn new_span(start start: Int, end end: Int) -> ast.Span {
+  int.bitwise_shift_left(start, ast.span_shift) + end
+}
+
+fn span_start(span: ast.Span) -> Int {
+  int.bitwise_shift_right(span, ast.span_shift)
+}
+
 fn span_from(start: Int, p_after: Parser) -> ast.Span {
-  ast.Span(start:, end: p_after.prev_end)
+  new_span(start:, end: p_after.prev_end)
 }
 
 // falls back to the previous line at eof

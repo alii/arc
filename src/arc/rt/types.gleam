@@ -2236,6 +2236,17 @@ pub type Rejection {
   Rejection(promise: Int, context: JsVal)
 }
 
+/// what was compiled for the closures of a function that waited
+pub type LazyCode {
+  /// Just one of them, the function object at this id, has run it. Much of what
+  /// a bundle runs at load is made and called once, so the code goes with it
+  RanBy(function: Int, template: FuncTemplate)
+  /// it went
+  LetGo
+  /// several use it, or it was let go too early, so it stays
+  ForAll(template: FuncTemplate)
+}
+
 // written even less often
 pub type StoreMeta {
   StoreMeta(
@@ -2260,7 +2271,7 @@ pub type StoreMeta {
     // embedder value carried across promise jobs, undefined until a host sets it
     async_context_mapping: JsVal,
     // functions compiled on first call, by unit and where their text starts
-    lazy_code: Dict(#(Int, Int), FuncTemplate),
+    lazy_code: Dict(#(Int, Int), LazyCode),
     // threaded forms by template id. A full gc moves them to `threaded_before`
     // and the next drops those that nothing asked for in between
     threaded: Dict(Int, FuncTemplate),
