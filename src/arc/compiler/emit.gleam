@@ -5110,34 +5110,24 @@ fn emit_array_assign_elements(
   }
 }
 
-// member lrefs evaluate before IteratorStep; rot3/unrot4 park iter at guard depth
+// member lrefs evaluate before IteratorStep, which finds the iterator under them
 fn emit_array_assign_element(
   e: Emitter,
   target: ast.Expression,
 ) -> Result(Emitter, EmitError) {
   case classify_assign_target(target) {
-    // [iter] -> [iter, obj] -> next -> [value, iter, obj] -> rot3, swap -> PutField -> [iter]
     StaticMember(object:, prop:) -> {
       use e <- result.map(emit_expr(e, object))
       e
-      |> emit_op(opcode.Swap)
-      |> emit_op(opcode.IteratorNext)
-      |> emit_op(opcode.Pop)
-      |> emit_op(opcode.Rot3)
-      |> emit_op(opcode.Swap)
+      |> emit_iterator_next_under(1)
       |> emit_put_field(prop)
       |> emit_op(opcode.Pop)
     }
-    // [key, obj, iter] -> rot3 -> next -> swap, unrot4 -> [value, key, obj, iter] -> PutElem
     ComputedMember(object:, key:) -> {
       use e <- result.try(emit_expr(e, object))
       use e <- result.map(emit_expr(e, key))
       e
-      |> emit_op(opcode.Rot3)
-      |> emit_op(opcode.IteratorNext)
-      |> emit_op(opcode.Pop)
-      |> emit_op(opcode.Swap)
-      |> emit_op(opcode.Unrot4)
+      |> emit_iterator_next_under(2)
       |> emit_op(opcode.PutElem)
       |> emit_op(opcode.Pop)
     }
@@ -5148,6 +5138,15 @@ fn emit_array_assign_element(
       emit_destructuring_assign(e, target)
     }
   }
+}
+
+// [..over, iter] -> [value, ..over, iter]
+fn emit_iterator_next_under(e: Emitter, over: Int) -> Emitter {
+  e
+  |> emit_op(opcode.LiftIterator(over))
+  |> emit_op(opcode.IteratorNext)
+  |> emit_op(opcode.Pop)
+  |> emit_op(opcode.LowerIterator(over))
 }
 
 // non-pattern rest targets evaluate their ref before draining; pop F_body before that

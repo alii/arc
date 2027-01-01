@@ -157,3 +157,43 @@ pub fn arrays_of_holes_test() {
     )
     == "'[[null,null,null],[null,null,7,null],[null,null],[0,1]]'"
 }
+
+pub fn an_iterator_that_threw_is_not_closed_test() {
+  assert run(
+      "var IP = Object.getPrototypeOf([].values()), out = [];
+       IP.return = function () { out.push('closed'); return {} };
+       function t(f) { try { f() } catch (e) { out.push(e.name || e) } }
+       t(() => { for (var x of [1, 2]) throw 'body' });
+       var b = new ArrayBuffer(4, { maxByteLength: 8 }), view = new Uint8Array(b, 0, 4);
+       t(() => { for (var x of view) b.resize(3) });
+       Object.defineProperty(Array.prototype, 1, { configurable: true, get() { throw 'get' } });
+       t(() => { for (var x of [1, , 3]); });
+       t(() => { var [p, q] = [1, , 3] });
+       t(() => { for (var x of [1, , 3].entries()); });
+       delete Array.prototype[1]; delete IP.return;
+       out.join()",
+    )
+    == "'closed,body,TypeError,get,get,get'"
+}
+
+pub fn a_target_is_not_taken_for_the_iterator_test() {
+  assert run(
+      "var out = [], o = { set s(v) { out.push('set'); throw 's' }, return() { out.push('wrong') } };
+       function from(bad) {
+         var k = 0;
+         return { [Symbol.iterator]: () => ({
+           next() { if (k == bad) throw 'next'; return { value: k++, done: false } },
+           return() { out.push('closed'); return {} } }) }
+       }
+       function t(f) { try { f() } catch (e) { out.push(e) } }
+       t(() => { [o.p, o['q']] = from(9) });
+       t(() => { [o.p] = from(0) });
+       t(() => { [o['p']] = from(0) });
+       t(() => { [o.p, o['q' + 1]] = from(1) });
+       t(() => { [o.s] = from(9) });
+       t(() => { [o['s']] = from(9) });
+       out.push(Object.keys(o));
+       out.join()",
+    )
+    == "'closed,next,next,next,set,closed,s,set,closed,s,s,return,p,q'"
+}

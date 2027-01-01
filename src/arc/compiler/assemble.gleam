@@ -221,7 +221,8 @@ fn may_allocate(op: IrOp) -> Bool {
         | opcode.Dup
         | opcode.Swap
         | opcode.Rot3
-        | opcode.Unrot4
+        | opcode.LiftIterator(_)
+        | opcode.LowerIterator(_)
         | opcode.GetLocal(_)
         | opcode.PutLocal(_)
         | opcode.PutLocalCheckInit(_)

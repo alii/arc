@@ -792,6 +792,8 @@ wants(Op) when is_atom(Op) ->
 wants(Op) ->
     case element(1, Op) of
         put_local -> c;
+        lift_iterator -> c;
+        lower_iterator -> c;
         put_local_check_init -> c;
         put_global -> c;
         get_field -> c;
@@ -1315,9 +1317,18 @@ taking(swap, Pc, X) ->
 taking(rot3, Pc, X) ->
     N = ?ON(c),
     fun(T, [U, V | St], ?ENV) -> ?GO(N, V, [T, U | St]) end;
-taking(unrot4, Pc, X) ->
+taking({lift_iterator, 1}, Pc, X) ->
     N = ?ON(c),
-    fun(T, [U, V, W | St], ?ENV) -> ?GO(N, U, [V, W, T | St]) end;
+    fun(T, [Iter | St], ?ENV) -> ?GO(N, Iter, [T, undefined | St]) end;
+taking({lift_iterator, 2}, Pc, X) ->
+    N = ?ON(c),
+    fun(T, [U, Iter | St], ?ENV) -> ?GO(N, Iter, [T, U, undefined | St]) end;
+taking({lower_iterator, 1}, Pc, X) ->
+    N = ?ON(c),
+    fun(T, [Iter, U, _ | St], ?ENV) -> ?GO(N, T, [U, Iter | St]) end;
+taking({lower_iterator, 2}, Pc, X) ->
+    N = ?ON(c),
+    fun(T, [Iter, U, V, _ | St], ?ENV) -> ?GO(N, T, [U, V, Iter | St]) end;
 taking({put_boxed, I}, Pc, X) -> ?PROPS:put_boxed(I, ?ON(e), Pc);
 taking({put_env_boxed, I}, Pc, X) -> ?PROPS:put_env_boxed(I, ?ON(e), Pc);
 taking({put_global, K}, Pc, X) when ?IS_NAMED(K) ->

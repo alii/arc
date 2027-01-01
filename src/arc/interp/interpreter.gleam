@@ -25,18 +25,19 @@ import arc/bytecode/opcode.{
   IteratorClose, IteratorCloseThrow, IteratorNext, IteratorRecord, Jump,
   JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal, JumpIfNotNullish,
   JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue, JumpIfTrueOrPop,
-  JumpUndefinedIfNullish, KeepUnitText, MakeClosure, MakeLazyClosure, MakeMethod,
-  MakeSuppressed, NewObject, NewObjectShaped, NewObjectWith, NewPrivateName,
-  NewRegExp, ObjectRestCopy, ObjectSpread, Pop, PopTry, PostDecLocal,
-  PostIncLocal, PrivateInDyn, PushConst, PushTry, PutBoxed, PutBoxedCheckInit,
-  PutElem, PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit, PutEvalVar, PutField,
-  PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit, PutLocalConstField,
-  PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue, Ret, Return, Rot3,
-  Safepoint, SetProto, SetupDerivedClass, Spread, SpreadArguments, SpreadEnd,
-  SpreadPush, SpreadStart, Swap, Throw, ThrowConstAssign, ThrowReferenceError,
-  ToObject, ToPropertyKey, ToStringVal, TypeOf, TypeofEvalVar, TypeofGlobal,
-  UnaryOp, UnpackArray, Unrot4, WithDeleteVar, WithGetRefValue, WithGetVar,
-  WithGetVarThis, WithMakeRef, WithPutRefValue, WithPutVar, Yield, YieldStar,
+  JumpUndefinedIfNullish, KeepUnitText, LiftIterator, LowerIterator, MakeClosure,
+  MakeLazyClosure, MakeMethod, MakeSuppressed, NewObject, NewObjectShaped,
+  NewObjectWith, NewPrivateName, NewRegExp, ObjectRestCopy, ObjectSpread, Pop,
+  PopTry, PostDecLocal, PostIncLocal, PrivateInDyn, PushConst, PushTry, PutBoxed,
+  PutBoxedCheckInit, PutElem, PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit,
+  PutEvalVar, PutField, PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit,
+  PutLocalConstField, PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue, Ret,
+  Return, Rot3, Safepoint, SetProto, SetupDerivedClass, Spread, SpreadArguments,
+  SpreadEnd, SpreadPush, SpreadStart, Swap, Throw, ThrowConstAssign,
+  ThrowReferenceError, ToObject, ToPropertyKey, ToStringVal, TypeOf,
+  TypeofEvalVar, TypeofGlobal, UnaryOp, UnpackArray, WithDeleteVar,
+  WithGetRefValue, WithGetVar, WithGetVarThis, WithMakeRef, WithPutRefValue,
+  WithPutVar, Yield, YieldStar,
 }
 import arc/internal/tuple_array
 import arc/interp/call
@@ -156,12 +157,23 @@ fn array_iter_next_general(
   rec: JsVal,
   rest: List(JsVal),
 ) -> Result(State, StepExit) {
-  use #(#(done, value, rec), state) <- result.map(guarded2(
-    state,
-    rt_lang.for_of_next,
-    rec,
-  ))
-  State(..state, stack: [mk_bool(done), value, rec, ..rest], pc: state.pc + 1)
+  case guarded2(state, rt_lang.for_of_next, rec) {
+    Ok(#(#(done, value, rec), state)) ->
+      Ok(
+        State(
+          ..state,
+          stack: [mk_bool(done), value, rec, ..rest],
+          pc: state.pc + 1,
+        ),
+      )
+    Error(exit) -> Error(finished(exit, rest))
+  }
+}
+
+/// §7.4.6: an iterator whose next threw isn't closed
+fn finished(exit: StepExit, rest: List(JsVal)) -> StepExit {
+  use state <- state.map_exit(exit)
+  State(..state, stack: [mk_undefined(), ..rest])
 }
 
 fn materialize_record(
@@ -310,7 +322,8 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | Dup
     | Swap
     | Rot3
-    | Unrot4
+    | LiftIterator(_)
+    | LowerIterator(_)
     | GetLocal(..)
     | PutLocal(..)
     | BoxLocal(..)
@@ -2620,12 +2633,7 @@ pub fn iterator_next_general(
         ),
       )
     }
-    Error(exit) ->
-      Error(
-        state.map_exit(exit, fn(state) {
-          State(..state, stack: [mk_undefined(), ..rest])
-        }),
-      )
+    Error(exit) -> Error(finished(exit, rest))
   }
 }
 

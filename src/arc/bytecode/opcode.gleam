@@ -32,8 +32,6 @@ pub type Op {
   Swap
   // [a, b, c] -> [c, a, b]
   Rot3
-  // [a, b, c, d] -> [b, c, d, a]
-  Unrot4
 
   GetLocal(index: Int)
   PutLocal(index: Int)
@@ -292,6 +290,11 @@ pub type Op {
   // caches next method for async yield*
   IteratorRecord
   IteratorNext
+  // around an IteratorNext under `over` operands, which a throw has to find undefined:
+  // [..over, iter] -> [iter, ..over, undefined]
+  LiftIterator(over: Int)
+  // [value, iter, ..over, undefined] -> [value, ..over, iter]
+  LowerIterator(over: Int)
   // §7.4.11 normal close: [iter] -> []
   IteratorClose
   // §7.4.11 throw close: [thrown, iter], rethrows thrown
