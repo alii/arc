@@ -37136,6 +37136,8 @@ function ERR_INVALID_TUPLE(name, kind) {
 
 function ERR_INVALID_URL(input, base = null) {
   const error = typeError(\"ERR_INVALID_URL\", \"Invalid URL\");
+  // node makes this one in c++, so as a string it goes without its code
+  delete error.toString;
   error.input = input;
   if (base != null) error.base = base;
   return error;

@@ -1751,6 +1751,9 @@ test-url-parse-invalid-input.js
 test-url-parse-query.js
 test-url-relative.js
 test-url-urltooptions.js
+test-urlpattern-invalidthis.js
+test-urlpattern-types.js
+test-urlpattern.js
 test-utf8-scripts.js
 test-util-convert-signal-to-exit-code.mjs
 test-util-deprecate-invalid-code.js
