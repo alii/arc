@@ -23,6 +23,35 @@
             _ -> ?GO(?NEXT, V, St, A1)
         end).
 
+%% Call runs a builtin on A1, which tells it what is running, and General is for
+%% when the calls are nested too deep
+-define(NATIVELY(A1, Call, General),
+        case F#frame.depth of
+            Depth when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
+                #agent{call_depth = Synced, frames = Frames} = A,
+                Line = ?AT_LINE,
+                Frames1 = case Frames of
+                    [#frame_info{line = Line} | _] when Synced =:= Depth -> Frames;
+                    _ -> [{unlisted, F, ?PC1 - 1, Depth - Synced} | Frames]
+                end,
+                A1 = A#agent{call_depth = Depth + 1, frames = Frames1},
+                try Call of
+                    {V, #agent{next_id = Id, gc_at = Due} = A2}
+                      when ?DUE_IN_RUN(Id, Due, F#frame.began) ->
+                        A3 = A2#agent{call_depth = Synced, frames = Frames},
+                        ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A3, ?FAR, C, ?RS,
+                                                     ?PC1 - 1));
+                    {V, #agent{} = A2} ->
+                        ?GO(?NEXT, V, St, A2#agent{call_depth = Synced, frames = Frames})
+                catch
+                    error:?JS_THROW(A2, Thrown) ->
+                        ?CORE:threw(Thrown, St, F, L,
+                                    A2#agent{call_depth = Synced, frames = Frames}, ?FAR, C, ?RS,
+                                    ?PC1 - 1)
+                end;
+            _ -> General
+        end).
+
 %% a call where the builtin that Token names was called before, and likely is again
 -define(CALL_BUILTIN(Fn, St, Args, This),
         case element(Place, A#agent.callees) of
@@ -272,19 +301,6 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
         _ -> call(Fn, St, ?ENV, Site, Args, This)
     end.
 
-%% §10.2.1.2 what the callee gets as this, or miss
--define(BOUND_THIS(Takes, This),
-        (case Takes of
-             as_given -> This;
-             coerced ->
-                 case This of
-                     Obj when ?IS_HANDLE(Obj) -> This;
-                     undefined -> element(?REALM_GLOBAL_OBJECT, A#agent.realm);
-                     null -> element(?REALM_GLOBAL_OBJECT, A#agent.realm);
-                     _ -> miss
-                 end;
-             _ -> miss
-         end)).
 %% §10.2.1 call, in the caller's own run when the callee is bytecode of its realm
 -define(CALL_ANY,
         case Fn of
@@ -488,6 +504,12 @@ of_array(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
             end;
         _ when Which =:= array_prototype_includes; Which =:= array_prototype_index_of ->
             call_plain(Fn, St, ?ENV, Site, Args, This, Token);
+        _ when Which =:= array_prototype_map; Which =:= array_prototype_filter;
+               Which =:= array_prototype_for_each; Which =:= array_prototype_reduce;
+               Which =:= array_prototype_some; Which =:= array_prototype_every;
+               Which =:= array_prototype_find; Which =:= array_prototype_find_index ->
+            ?NATIVELY(A1, arc_interp_over_array_ffi:call(Which, A1, Token, This, Args),
+                      call_general(Fn, St, ?ENV, Site, Args, This));
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end.
 
@@ -640,35 +662,6 @@ call_plain(Fn, St, ?ENV, Site, Args, This, Token) ->
         {?SOME, V} -> ?GO(?NEXT, V, St);
         ?NONE -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end.
-
-%% Call runs a builtin on A1, which tells it what is running, and General is for
-%% when the calls are nested too deep
--define(NATIVELY(A1, Call, General),
-        case F#frame.depth of
-            Depth when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
-                #agent{call_depth = Synced, frames = Frames} = A,
-                Line = ?AT_LINE,
-                Frames1 = case Frames of
-                    [#frame_info{line = Line} | _] when Synced =:= Depth -> Frames;
-                    _ -> [{unlisted, F, ?PC1 - 1, Depth - Synced} | Frames]
-                end,
-                A1 = A#agent{call_depth = Depth + 1, frames = Frames1},
-                try Call of
-                    {V, #agent{next_id = Id, gc_at = Due} = A2}
-                      when ?DUE_IN_RUN(Id, Due, F#frame.began) ->
-                        A3 = A2#agent{call_depth = Synced, frames = Frames},
-                        ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A3, ?FAR, C, ?RS,
-                                                     ?PC1 - 1));
-                    {V, #agent{} = A2} ->
-                        ?GO(?NEXT, V, St, A2#agent{call_depth = Synced, frames = Frames})
-                catch
-                    error:?JS_THROW(A2, Thrown) ->
-                        ?CORE:threw(Thrown, St, F, L,
-                                    A2#agent{call_depth = Synced, frames = Frames}, ?FAR, C, ?RS,
-                                    ?PC1 - 1)
-                end;
-            _ -> General
-        end).
 
 dispatch(Fn, St, ?ENV, Site, Args, This, Token) ->
     ?NATIVELY(A1, 'arc@rt@builtins':dispatch_native(A1, Token, This, Args),
@@ -997,25 +990,27 @@ leave(A, _) -> A.
 
 -define(RETURN(Eventful),
         begin
-            V = T,
-            #frame{return_to = Saved, began = Began, depth = Depth} = F,
-            #agent{call_depth = Synced, next_id = Id, gc_at = Due} = A,
-            case Saved of
-                direct -> [V | A];
-                _ when Eventful -> return(V, St, ?ENV, Pc);
-                #saved_thread{caller = F1, stack = St1, locals = L1,
-                              expects = Expects, code = C1, next = N} ->
-                    N(?RESULT(Expects), St1, F1, L1, A, ?NEAR, C1, ?RS);
-                #saved_regs{caller = F1, stack = St1, locals = L1,
-                            expects = Expects, code = C1,
-                            r0 = Q0, r1 = Q1, r2 = Q2, r3 = Q3, next = N} ->
-                    N(?RESULT(Expects), St1, F1, L1, A, ?NEAR, C1, Q0, Q1, Q2, Q3, R4, R5, R6, R7);
-                #saved_all_regs{caller = F1, stack = St1, locals = L1,
-                                expects = Expects, code = C1,
-                                r0 = Q0, r1 = Q1, r2 = Q2, r3 = Q3, r4 = Q4, r5 = Q5, r6 = Q6,
-                                r7 = Q7, next = N} ->
-                    N(?RESULT(Expects), St1, F1, L1, A, ?NEAR, C1, Q0, Q1, Q2, Q3, Q4, Q5, Q6, Q7);
-                _ -> return(V, St, ?ENV, Pc)
+            case F of
+                #frame{return_to = direct} -> [T | A];
+                #frame{return_to = Saved, began = Began, depth = Depth} ->
+                    V = T,
+                    #agent{call_depth = Synced, next_id = Id, gc_at = Due} = A,
+                    case Saved of
+                        _ when Eventful -> return(V, St, ?ENV, Pc);
+                        #saved_thread{caller = F1, stack = St1, locals = L1,
+                                      expects = Expects, code = C1, next = N} ->
+                            N(?RESULT(Expects), St1, F1, L1, A, ?NEAR, C1, ?RS);
+                        #saved_regs{caller = F1, stack = St1, locals = L1,
+                                    expects = Expects, code = C1,
+                                    r0 = Q0, r1 = Q1, r2 = Q2, r3 = Q3, next = N} ->
+                            N(?RESULT(Expects), St1, F1, L1, A, ?NEAR, C1, Q0, Q1, Q2, Q3, R4, R5, R6, R7);
+                        #saved_all_regs{caller = F1, stack = St1, locals = L1,
+                                        expects = Expects, code = C1,
+                                        r0 = Q0, r1 = Q1, r2 = Q2, r3 = Q3, r4 = Q4, r5 = Q5, r6 = Q6,
+                                        r7 = Q7, next = N} ->
+                            N(?RESULT(Expects), St1, F1, L1, A, ?NEAR, C1, Q0, Q1, Q2, Q3, Q4, Q5, Q6, Q7);
+                        _ -> return(V, St, ?ENV, Pc)
+                    end
             end
         end).
 

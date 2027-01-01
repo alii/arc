@@ -22,6 +22,7 @@
 -define(AGENT_CALLEES, 10).
 %% the place in them that arc_rt_iteration_ffi keeps
 -define(CALLEES_ITERATION, 2).
+-define(CALLEES_SPECIES, 3).
 -define(AGENT_GLOBALS, 11).
 -define(AGENT_SIZE, 11).
 

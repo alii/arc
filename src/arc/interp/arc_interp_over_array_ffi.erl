@@ -1,0 +1,309 @@
+%% The methods of an array that call a function for each element, for a plain array and a
+%% function that runs as bytecode. What the method itself would look up first, one thing
+%% after the other, can only come out one way for these
+-module(arc_interp_over_array_ffi).
+-export([call/5]).
+
+-include("../rt/arc_rt_layout.hrl").
+-include("../rt/arc_rt_arena.hrl").
+-include("arc_interp_thread.hrl").
+-compile({inline, [back/3, still/3, framed/2]}).
+
+-define(ARRAY, 'arc@rt@builtins@array').
+-define(ELEMENTS, arc_rt_elements_ffi).
+-define(MOST_ROUNDS, 10000000).
+%% between two stretches of a long array it may collect what the calls left behind
+-define(STRETCH, 256).
+
+%% what all the calls have in common
+-record(calls, {obj, fn, this, env, home, entry, start, code, frame, depth, frames,
+                due}).
+%% a part of the array whose elements sit side by side. They are still those of the array
+%% while the heap is cells, or else while the array is cell
+-record(run, {cells, cell}).
+
+call(Which, A, Token, This, [Fn | More] = Args) when ?IS_HANDLE(This), ?IS_HANDLE(Fn) ->
+    Cells = ?CELLS(A),
+    case arena_get(This, Cells) of
+        {?SARRAY_TAG, Items, _} = Cell ->
+            Len = ?ITEM_COUNT(Items),
+            case arc_interp_thread_calls_ffi:closure_in(arena_get(Fn, Cells)) of
+                #s_closure{} = Closure when Len =< ?MOST_ROUNDS ->
+                    try over(Which, A, This, Len, Cell, {Fn, Closure}, More) of
+                        miss -> generally(A, Token, This, Args);
+                        Done -> Done
+                    catch
+                        error:?JS_THROW(A1, Thrown) ->
+                            erlang:error(
+                              ?JS_THROW(A1#agent{gc_at = ?DUE_AFTER(A#agent.gc_at, A1)}, Thrown))
+                    end;
+                _ -> generally(A, Token, This, Args)
+            end;
+        _ -> generally(A, Token, This, Args)
+    end;
+call(_, A, Token, This, Args) -> generally(A, Token, This, Args).
+
+generally(A, Token, This, Args) -> 'arc@rt@builtins':dispatch_native(A, Token, This, Args).
+
+%% going over it ends early at a hole, or where the program changed the array on the way,
+%% and the method itself goes on from there
+over(array_prototype_for_each, A, Obj, Len, Cell, Fn, More) ->
+    This = this(More),
+    case each(each, 0, Len, undefined, A, Obj, Cell, Fn, This) of
+        {Len, _, A1} -> {undefined, A1};
+        {Idx, _, A1} ->
+            Call = prepared(A1, Fn, This),
+            {undefined, ?ARRAY:array_for_each_loop(A1, Obj, Idx, Len, Call)}
+    end;
+over(array_prototype_map, A, Obj, Len, {_, _, Proto} = Cell, Fn, More) ->
+    case arc_rt_plain_array_ffi:species(A, Proto) of
+        no -> miss;
+        A0 ->
+            This = this(More),
+            case each(map, 0, Len, [], A0, Obj, Cell, Fn, This) of
+                {Len, Made, A1} -> array_of(A1, Made, Proto);
+                {Idx, Made, A1} ->
+                    Call = prepared(A1, Fn, This),
+                    {Els, A2} = ?ARRAY:map_dense(A1, Obj, Idx, Len, Call, Made),
+                    ?ARRAY:finish_array(A2, Els, Len)
+            end
+    end;
+over(array_prototype_filter, A, Obj, Len, {_, _, Proto} = Cell, Fn, More) ->
+    case arc_rt_plain_array_ffi:species(A, Proto) of
+        no -> miss;
+        A0 ->
+            This = this(More),
+            case each(filter, 0, Len, [], A0, Obj, Cell, Fn, This) of
+                {Len, Kept, A1} -> array_of(A1, Kept, Proto);
+                {Idx, Kept, A1} ->
+                    Call = prepared(A1, Fn, This),
+                    {Kept1, A2} = ?ARRAY:array_filter_loop(A1, Obj, Idx, Len, Call, Kept),
+                    array_of(A2, Kept1, Proto)
+            end
+    end;
+over(array_prototype_reduce, A, Obj, Len, Cell, Fn, [Init | _]) ->
+    reduce(0, Len, Init, A, Obj, Cell, Fn);
+over(array_prototype_reduce, A, Obj, Len, Cell, Fn, []) ->
+    case Len > 0 andalso ?ELEMENTS:own_element(A, Obj, 0) of
+        {hit, First} -> reduce(1, Len, First, A, Obj, Cell, Fn);
+        _ -> miss
+    end;
+over(array_prototype_some, A, Obj, Len, Cell, Fn, More) ->
+    {Found, A1} = found(true, A, Obj, Len, Cell, Fn, More, skip_holes),
+    {Found =/= not_found, A1};
+over(array_prototype_every, A, Obj, Len, Cell, Fn, More) ->
+    {Found, A1} = found(false, A, Obj, Len, Cell, Fn, More, skip_holes),
+    {Found =:= not_found, A1};
+over(array_prototype_find, A, Obj, Len, Cell, Fn, More) ->
+    case found(true, A, Obj, Len, Cell, Fn, More, visit_holes) of
+        {{found, V, _}, A1} -> {V, A1};
+        {not_found, A1} -> {undefined, A1}
+    end;
+over(array_prototype_find_index, A, Obj, Len, Cell, Fn, More) ->
+    case found(true, A, Obj, Len, Cell, Fn, More, visit_holes) of
+        {{found, _, Idx}, A1} -> {Idx, A1};
+        {not_found, A1} -> {-1, A1}
+    end.
+
+this([V | _]) -> V;
+this([]) -> undefined.
+
+prepared(A, {Fn, _}, This) ->
+    arc_interp_thread_calls_ffi:prepare_call(A, Fn, arena_get(Fn, ?CELLS(A)), This).
+
+reduce(From, Len, Init, A, Obj, Cell, Fn) ->
+    case each(reduce, From, Len, Init, A, Obj, Cell, Fn, undefined) of
+        {Len, Made, A1} -> {Made, A1};
+        {Idx, Made, A1} ->
+            Call = prepared(A1, Fn, undefined),
+            ?ARRAY:reduce_directed_loop(A1, Obj, Idx, Len, Call, Made, 1, ?MOST_ROUNDS)
+    end.
+
+found(Wanted, A, Obj, Len, Cell, Fn, More, Holes) ->
+    This = this(More),
+    case each(until, 0, Len, Wanted, A, Obj, Cell, Fn, This) of
+        {Len, _, A1} -> {not_found, A1};
+        {Idx, _, A1} ->
+            Call = prepared(A1, Fn, This),
+            ?ARRAY:iterate_array_loop(A1, Obj, Idx, Len, 1, ?MOST_ROUNDS, Call, Holes, Wanted);
+        {found, V, Idx, A1} -> {{found, V, Idx}, A1}
+    end.
+
+%% of a list that was made from the end
+array_of(A, Made, Proto) ->
+    Items = arc_tree_array_ffi:from_list(lists:reverse(Made)),
+    arc_rt_store_ffi:cell_new(A, {?SARRAY_TAG, Items, Proto}).
+
+%% calls Fn on each element from Idx on, and answers with how far it got, what was made
+%% of the results and the agent. What the calls make is How, and for until, Acc is the
+%% truth of a result that ends it
+each(_, End, End, Acc, A, _, _, _, _) -> {End, Acc, A};
+each(How, Idx, End, Acc, A, Obj, Cell, Fn, This) ->
+    case calls(A, Obj, Fn, This) of
+        #calls{} = Calls when End - Idx =< ?STRETCH ->
+            runs(How, Idx, End, Acc, A, Calls, ?CELLS(A), Cell);
+        #calls{} = Calls -> stretches(How, Idx, End, Acc, A, Calls, 0, 'arc@rt@gc':watch(A));
+        %% a function gets its code to run when it is called for the first time
+        not_yet when How =/= until -> first(How, Idx, End, Acc, A, Obj, Fn, This);
+        _ -> {Idx, Acc, A}
+    end.
+
+first(How, Idx, End, Acc, A, Obj, {H, _} = Fn, This) ->
+    Call = prepared(A, Fn, This),
+    Next = Idx + 1,
+    {Idx1, Acc1, A1} = case How of
+        map -> ?ELEMENTS:map(A, Obj, Idx, Next, Call, Acc);
+        filter -> ?ELEMENTS:filter(A, Obj, Idx, Next, Call, Acc);
+        reduce -> ?ELEMENTS:reduce(A, Obj, Idx, Next, 1, Call, Acc);
+        each ->
+            {At, After} = ?ELEMENTS:each(A, Obj, Idx, Next, Call),
+            {At, Acc, After}
+    end,
+    Fn1 = {H, arc_interp_thread_calls_ffi:closure_in(arena_get(H, ?CELLS(A1)))},
+    case Idx1 =:= Next andalso Next < End andalso calls(A1, Obj, Fn1, This) of
+        #calls{} ->
+            each(How, Next, End, Acc1, A1, Obj, arena_get(Obj, ?CELLS(A1)), Fn1, This);
+        _ -> {Idx1, Acc1, A1}
+    end.
+
+calls(#agent{realm = Running, call_depth = Depth, frames = Frames, gc_at = Due} = A, Obj,
+      {Fn, #s_closure{template = Template, env = Env, home_object = Home,
+                      unit = #unit{realm = Realm} = Unit}},
+      This) ->
+    case Template#func_template.code of
+        ?CODE(Takes, Entry, Start, Table)
+          when element(?REALM_ID, Running) =:= Realm, is_function(Entry, 14),
+               element(1, Template#func_template.bytecode) =/= compile_self,
+               is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
+            case ?BOUND_THIS(Takes, This) of
+                miss -> miss;
+                This1 ->
+                    Began = -1,
+                    #calls{obj = Obj, fn = Fn, this = This1, env = Env, home = Home,
+                           entry = Entry, start = Start, code = Table,
+                           frame = ?CALLEE_FRAME(direct, Depth + 1), depth = Depth,
+                           frames = Frames, due = Due}
+            end;
+        ?CODE(_, _, _, _) -> miss;
+        _ -> not_yet
+    end.
+
+stretches(How, Idx, End, Acc, A, Calls, _, _) when End - Idx =< ?STRETCH ->
+    runs(How, Idx, End, Acc, A, Calls);
+stretches(How, Idx, End, Acc, A, Calls, Made, Watch) ->
+    Stop = Idx + ?STRETCH,
+    case runs(How, Idx, Stop, Acc, A, Calls) of
+        {Stop, Acc1, A1} ->
+            Held = case How of
+                reduce -> [Acc1];
+                _ when is_list(Acc1) -> Acc1;
+                _ -> []
+            end,
+            Made1 = Made + ?STRETCH,
+            {Watch1, A2} = arc_rt_gc_ffi:between_calls(A1, Watch, Held, Made1),
+            stretches(How, Stop, End, Acc1, A2, Calls, Made1, Watch1);
+        Stopped -> Stopped
+    end.
+
+runs(How, Idx, End, Acc, A, #calls{obj = Obj} = Calls) ->
+    Cells = ?CELLS(A),
+    runs(How, Idx, End, Acc, A, Calls, Cells, arena_get(Obj, Cells)).
+
+runs(How, Idx, End, Acc, A, #calls{frame = F} = Calls, Cells, Cell) ->
+    case Cell of
+        {?SARRAY_TAG, Items, _} ->
+            case arc_tree_array_ffi:run_at(Idx, Items) of
+                {Base, Slots} ->
+                    Vs = side_by_side(Slots, Idx - Base, End - Base),
+                    Run = #run{cells = Cells, cell = Cell},
+                    Went = case How of
+                        each -> each(Vs, Idx, Run, F, Acc, A, Calls);
+                        map -> map(Vs, Idx, Run, F, Acc, A, Calls);
+                        filter -> filter(Vs, Idx, Run, F, Acc, A, Calls);
+                        reduce -> reduced(Vs, Idx, Run, F, Acc, A, Calls);
+                        until -> until(Vs, Idx, Run, F, Acc, A, Calls)
+                    end,
+                    case Went of
+                        {Idx1, Acc1, A1} when Idx1 =/= End, Idx1 =/= Idx ->
+                            runs(How, Idx1, End, Acc1, A1, Calls);
+                        _ -> Went
+                    end;
+                none -> {Idx, Acc, A}
+            end;
+        _ -> {Idx, Acc, A}
+    end.
+
+side_by_side(Slots, 0, Size) when tuple_size(Slots) =< Size -> tuple_to_list(Slots);
+side_by_side(Slots, From, To) ->
+    lists:sublist(tuple_to_list(Slots), From + 1, min(To, tuple_size(Slots)) - From).
+
+%% these end early at a hole, and where the array isn't what it was
+-define(HERE(V), [V | Vs], Idx, Run, F, Acc, A, Calls).
+-define(R_OF(Args),
+        #calls{obj = Obj, fn = Fn, this = This, env = Env, home = Home, entry = Entry,
+               start = Start, code = C} = Calls,
+        F1 = framed(F, A),
+        [R | A1] = back(Entry(This, Args, F1, Env, A, ?FAR, C, Fn, Home, undefined, Start), A,
+                        Calls)).
+-define(ON(Name, Acc1),
+        case still(A1, Run, Obj) of
+            changed -> {Idx + 1, Acc1, A1};
+            Run1 -> Name(Vs, Idx + 1, Run1, F1, Acc1, A1, Calls)
+        end).
+-define(TRUTH(R), (if is_boolean(R) -> R; true -> arc_rt_val_ffi:to_boolean(R) end)).
+
+each(?HERE(V)) when V =/= ?ELEMS_HOLE ->
+    ?R_OF([V, Idx, Obj]),
+    _ = R,
+    ?ON(each, Acc);
+each(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
+
+map(?HERE(V)) when V =/= ?ELEMS_HOLE ->
+    ?R_OF([V, Idx, Obj]),
+    ?ON(map, [R | Acc]);
+map(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
+
+reduced(?HERE(V)) when V =/= ?ELEMS_HOLE ->
+    ?R_OF([Acc, V, Idx, Obj]),
+    ?ON(reduced, R);
+reduced(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
+
+filter(?HERE(V)) when V =/= ?ELEMS_HOLE ->
+    ?R_OF([V, Idx, Obj]),
+    Kept = case ?TRUTH(R) of
+        true -> [V | Acc];
+        false -> Acc
+    end,
+    ?ON(filter, Kept);
+filter(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
+
+until(?HERE(V)) when V =/= ?ELEMS_HOLE ->
+    ?R_OF([V, Idx, Obj]),
+    case ?TRUTH(R) of
+        Acc -> {found, V, Idx, A1};
+        _ -> ?ON(until, Acc)
+    end;
+until(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
+
+%% one frame does for all the calls between which nothing was made
+framed(#frame{began = Id} = F, #agent{next_id = Id}) -> F;
+framed(F, #agent{next_id = Id}) -> F#frame{began = Id}.
+
+back([_ | #agent{call_depth = Depth, frames = Frames}] = Came, _,
+     #calls{depth = Depth, frames = Frames}) -> Came;
+back(Came, A, Calls) -> put_back(Came, A, Calls).
+
+%% one that collected has synced too
+put_back([V | A], _, #calls{depth = Depth, frames = Frames, due = Due}) ->
+    [V | A#agent{call_depth = Depth, frames = Frames, gc_at = ?DUE_AFTER(Due, A)}];
+put_back(Outcome, A0, #calls{depth = Depth, frames = Frames}) ->
+    {{error, Thrown}, A} = 'arc@interp@resume':call_result(A0, Outcome),
+    erlang:error(?JS_THROW(A#agent{call_depth = Depth, frames = Frames}, Thrown)).
+
+still(#agent{cells = Cells}, #run{cells = Cells} = Run, _) -> Run;
+still(A, #run{cell = Cell} = Run, Obj) ->
+    case arena_get(Obj, ?CELLS(A)) of
+        Cell when Run#run.cells =:= none -> Run;
+        Cell -> Run#run{cells = none};
+        _ -> changed
+    end.
