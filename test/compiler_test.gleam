@@ -1687,6 +1687,21 @@ pub fn function_expression_named_name_test() -> Nil {
   assert_normal("var f = function bar() {}; f.name", KStr("bar"))
 }
 
+pub fn assigning_a_const_before_its_declaration_test() -> Nil {
+  use #(code, error) <- list.each([
+    #("c = 1; const c = 2;", "ReferenceError"),
+    #("const c = (c = 1);", "ReferenceError"),
+    #("const f = () => { c = 1; }; f(); const c = 2;", "ReferenceError"),
+    #("[c] = [1]; const c = 2;", "ReferenceError"),
+    #("const c = 2; c = 1;", "TypeError"),
+    #("const f = () => { c = 1; }; const c = 2; f();", "TypeError"),
+  ])
+  assert_normal(
+    "(function () { try { " <> code <> " } catch (e) { return e.name; } })()",
+    KStr(error),
+  )
+}
+
 // names the body declares are not in scope where defaults run
 pub fn function_expression_name_in_a_default_test() -> Nil {
   use body <- list.each([

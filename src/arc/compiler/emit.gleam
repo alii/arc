@@ -1652,8 +1652,15 @@ fn emit_target_put(
     scope.Local(slot:, boxed:, kind:, declared_kind:) -> {
       let ref = scope.SlotRef(slot:, boxed:)
       case declared_kind, kind {
-        // const always throws; nfe self-name throws only in strict, else drops
-        ConstBinding, _ -> emit_op(e, opcode.ThrowConstAssign(name))
+        // const always throws, but before its declaration it is the read that
+        // does; nfe self-name throws only in strict, else drops
+        ConstBinding, _ -> {
+          let e = case after_read {
+            True -> e
+            False -> emit_slot_get(e, ref) |> emit_op(opcode.Pop)
+          }
+          emit_op(e, opcode.ThrowConstAssign(name))
+        }
         FnNameBinding, _ ->
           case e.function.strict {
             True -> emit_op(e, opcode.ThrowConstAssign(name))
