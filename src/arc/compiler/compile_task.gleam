@@ -4,6 +4,10 @@
 /// first calls
 pub const few_bytes = 4096
 
+/// the same for a file, which is a module or a part of a library even when it
+/// is small
+pub const few_bytes_of_file = 1024
+
 /// runs the compilation of that many bytes of text, or of packed syntax, in a
 /// process of its own when they are many. Its heap starts out with room for
 /// what the compiler makes of them, which is little when functions are left for
