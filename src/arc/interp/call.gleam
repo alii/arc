@@ -244,7 +244,6 @@ pub fn call_function_then(
                   depth: depth + 1,
                   try_stack: [],
                   call_args: thread.kept_arguments(template, args),
-                  eval_env: None,
                 ),
               ))
             }
@@ -897,7 +896,6 @@ fn root_state(
       depth:,
       try_stack: [],
       call_args: thread.kept_arguments(template, args),
-      eval_env: None,
     ),
   )
 }

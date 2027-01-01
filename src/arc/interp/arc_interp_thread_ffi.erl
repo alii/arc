@@ -25,7 +25,7 @@
 %% what is kept of F while it waits
 -define(WAITS(Parked, Pc, Locals, Stack),
         #suspended_frame{template = F#frame.func, pc = Pc, locals = Locals, stack = Stack,
-                         try_stack = F#frame.try_stack, eval_env = F#frame.eval_env,
+                         try_stack = F#frame.try_stack,
                          parked = Parked, call_args = F#frame.call_args, unit = F#frame.unit}).
 
 %% running
@@ -2215,12 +2215,12 @@ waiting(_, _) -> none.
 %% Depth of a run that Began. What it comes to goes to ?CALLS:end_step/9
 run_body(Generator, Cell, Waits, Sent, Saved, Began, Depth, A) ->
     #suspended_frame{template = Template, pc = Pc, locals = L, stack = St, try_stack = Tries,
-                     eval_env = EvalEnv, parked = Parked, call_args = Args, unit = Unit} = Waits,
+                     parked = Parked, call_args = Args, unit = Unit} = Waits,
     #func_template{code = ?CODE(_, _, _, C), regs = Regs} = Template,
     Cell1 = ?WITH_BODY(Cell, ?BODYRUNS),
     A1 = A#agent{cells = arc_rt_arena_ffi:set(Generator, Cell1, ?CELLS(A))},
     F = #frame{func = Template, unit = Unit, return_to = Saved, began = Began, depth = Depth + 1,
-               try_stack = Tries, call_args = Args, eval_env = EvalEnv},
+               try_stack = Tries, call_args = Args},
     ?LOAD(Regs, L),
     St1 = case Parked of
         parked_op -> [Sent | St];
@@ -2296,14 +2296,14 @@ asyncgen_ended(A, Generator, Step) ->
 %% Nothing is above it, so that A is as it was but for what that did
 turn(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A, Coroutine,
      #suspended_frame{template = #func_template{code = ?CODE(_, _, _, C)} = Template,
-                      eval_env = ?NONE, parked = Parked, unit = #unit{realm = Realm} = Unit} = Body,
+                      parked = Parked, unit = #unit{realm = Realm} = Unit} = Body,
      Value)
   when ?IS_HANDLE(Coroutine), not element(?TABLE_DRAFT, C), Synced < ?MAX_CALL_DEPTH,
        element(?REALM_ID, element(?AGENT_REALM, A)) =:= Realm,
        Parked =:= parked_op orelse Parked =:= parked_start ->
     #suspended_frame{pc = Pc, locals = L, stack = St, try_stack = Tries, call_args = Args} = Body,
     F = #frame{func = Template, unit = Unit, return_to = outermost, began = A#agent.next_id,
-               depth = Synced + 1, try_stack = Tries, call_args = Args, eval_env = ?NONE},
+               depth = Synced + 1, try_stack = Tries, call_args = Args},
     ?LOAD(Template#func_template.regs, L),
     St0 = case Parked of
         parked_op -> [Value | St];
@@ -2312,7 +2312,7 @@ turn(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A, Coroutine,
     try resume(Pc, St0, F, L, A, ?FAR, C, ?RS) of
         {ok, {{suspended, How, V},
               #state{agent = A1, pc = Pc1, stack = St1, locals = L1,
-                     frame = #frame{try_stack = Tries1, eval_env = ?NONE}}}}
+                     frame = #frame{try_stack = Tries1}}}}
           when How =:= await; How =:= yield; How =:= await_to_yield ->
             Body1 = Body#suspended_frame{pc = Pc1, locals = L1, stack = St1, try_stack = Tries1,
                                          parked = parked_op},

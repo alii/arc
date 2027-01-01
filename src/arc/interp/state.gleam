@@ -33,7 +33,6 @@ pub type Frame {
     depth: Int,
     try_stack: List(TryFrame),
     call_args: List(JsVal),
-    eval_env: Option(Handle),
   )
 }
 
@@ -179,13 +178,11 @@ fn push_frame_roots(
     depth: _,
     try_stack: _,
     call_args:,
-    eval_env:,
   ) = frame
   acc
   |> rt_gc.push_refs(stack, _)
   |> rt_gc.push_refs(locals, _)
   |> rt_gc.push_refs(call_args, _)
-  |> push_optional_handle(eval_env)
 }
 
 fn push_caller_roots(acc: List(Handle), saved: ReturnTo) -> List(Handle) {
@@ -297,13 +294,6 @@ fn push_expected_roots(acc: List(Handle), expects: Expects) -> List(Handle) {
     AnyValue -> acc
     Instance(this:) -> rt_gc.push_refs(this, acc)
     StepOf(generator:, wants: _, site: _) -> [generator, ..acc]
-  }
-}
-
-fn push_optional_handle(acc: List(Handle), oh: Option(Handle)) -> List(Handle) {
-  case oh {
-    Some(h) -> [h, ..acc]
-    None -> acc
   }
 }
 

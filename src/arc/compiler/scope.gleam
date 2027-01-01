@@ -7,12 +7,21 @@ import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/result
 import gleam/set.{type Set}
 
-pub type GlobalFallthrough {
+/// where the vars of a unit's own code go when it has no slots for them
+pub type VarsGoTo {
   ToGlobal
-  ToEvalEnv
+  // those of a sloppy direct eval in a function
+  ToHolder(Holder)
+}
+
+/// An object that code looks for names in while it runs: that of a with
+/// statement, or what the direct evals of a sloppy function declare in it
+pub type Holder {
+  // the variable that has the object. One for evals has undefined until the
+  // first of them declares something
+  Holder(variable: NameId, of_with: Bool)
 }
 
 pub type BindingKind {
@@ -62,7 +71,14 @@ pub type TopLevelLex {
 
 // declared_kind survives capture so a captured const stays const
 pub type Binding {
-  Binding(slot: Int, kind: BindingKind, boxed: Bool, declared_kind: BindingKind)
+  Binding(
+    slot: Int,
+    kind: BindingKind,
+    boxed: Bool,
+    declared_kind: BindingKind,
+    // how many holders are around its declaration
+    within: Int,
+  )
 }
 
 /// a name that a scope declares itself
@@ -90,8 +106,8 @@ pub type Scope {
     // the scopes right inside it that are no functions, in the order emit
     // enters them
     blocks: List(ScopeId),
-    // some with statement is around it
-    in_with: Bool,
+    // those around code in here, innermost first
+    holders: List(Holder),
     annexb_blocked: List(NameId),
     is_strict: Bool,
     // §10.2.11 step 28 body block of a non-simple-params function
@@ -124,12 +140,12 @@ pub type FnSource {
 
 /// how the code around a function compiled alone hands it one captured name
 pub type CaptureSeed {
-  CaptureSeed(boxed: Bool, declared_kind: BindingKind)
+  CaptureSeed(boxed: Bool, declared_kind: BindingKind, within: Int)
 }
 
 /// a variable that a direct eval can use, with where its caller has it
 pub type VisibleName {
-  VisibleName(name: String, slot: Int, declared_kind: BindingKind)
+  VisibleName(name: String, slot: Int, declared_kind: BindingKind, within: Int)
 }
 
 pub type FunctionInfo {
@@ -139,7 +155,7 @@ pub type FunctionInfo {
     lexical_boxed: LexicalRefs,
     captures: List(NameCapture),
     lexical_captures: Dict(LexicalRef, Int),
-    fallthrough: GlobalFallthrough,
+    vars_go_to: VarsGoTo,
     contains_direct_eval: Bool,
     eval_in_subtree: Bool,
     annexb_candidates: List(String),
@@ -159,6 +175,8 @@ pub type Waiting {
     // for each outer name it or a function inside it uses, in the order of the
     // text, how the code around it supplies that name, if it does
     free: List(Option(CaptureSeed)),
+    // how many holders are around it. They come after the names it captures
+    holders: Int,
   )
 }
 
@@ -168,30 +186,33 @@ pub type ScopeTree {
     functions: Dict(ScopeId, FunctionInfo),
     top_lex: TopLevelLex,
     linker_seeded_exports: Set(String),
-    // direct eval caller's with holders as root slots, innermost first
-    inherited_with_stack: List(Int),
   )
 }
 
 pub type BindingTarget {
   Local(slot: Int, boxed: Bool, kind: BindingKind, declared_kind: BindingKind)
   Global(name: String)
-  EvalEnv(name: String)
 }
 
 pub type SlotRef {
   SlotRef(slot: Int, boxed: Bool)
 }
 
+/// a holder that a search for a name goes past, where the code has it
+pub type Crossed {
+  Crossed(object: SlotRef, of_with: Bool)
+}
+
 pub type Resolution {
   Plain(target: BindingTarget)
-  WithChain(crossed_slots: List(SlotRef), fallback: BindingTarget)
+  // the holders to ask first, innermost first
+  WithChain(crossed: List(Crossed), fallback: BindingTarget)
 }
 
 pub type AnalyzeOpts {
   AnalyzeOpts(
     top_lex: TopLevelLex,
-    fallthrough: GlobalFallthrough,
+    vars_go_to: VarsGoTo,
     strict: Bool,
     parent_names: Dict(String, Int),
     // a parent name not listed here is boxed, as a direct eval's caller's are
@@ -206,8 +227,9 @@ pub type AnalyzeOpts {
     module_slot_globals: Bool,
     // box bindings declared outside a try and written inside it
     box_try_writes: Bool,
-    // slot indices into parent_names, innermost first
-    with_stack: List(Int),
+    // those around the unit, innermost first. Their variables are among
+    // parent_names
+    holders: List(Holder),
     // blocks that are never live together use the same slots
     share_sibling_slots: Bool,
   )
@@ -216,7 +238,7 @@ pub type AnalyzeOpts {
 pub fn default_analyze_opts() -> AnalyzeOpts {
   AnalyzeOpts(
     top_lex: LocalLexical,
-    fallthrough: ToGlobal,
+    vars_go_to: ToGlobal,
     strict: False,
     parent_names: dict.new(),
     parent_seeds: dict.new(),
@@ -226,7 +248,7 @@ pub fn default_analyze_opts() -> AnalyzeOpts {
     linker_seeded_exports: set.new(),
     module_slot_globals: False,
     box_try_writes: False,
-    with_stack: [],
+    holders: [],
     share_sibling_slots: True,
   )
 }
@@ -239,61 +261,40 @@ pub fn param_shim(idx: Int) -> String {
   "<param" <> int.to_string(idx) <> ">"
 }
 
+/// the variable that holds what direct evals declare in the function, or the
+/// body block of one, whose scope is `id`
+pub fn eval_vars_name(id: ScopeId) -> String {
+  "<vars" <> int.to_string(id) <> ">"
+}
+
 /// what a name means to code in the scope `from`
-pub fn lookup(tree: ScopeTree, from: Scope, name: String) -> Resolution {
-  let found = dict.get(from.visible, name_id.of(name))
-  let target = case found {
-    Ok(Binding(slot:, kind:, boxed:, declared_kind:)) ->
-      Local(slot:, boxed:, kind:, declared_kind:)
-    Error(Nil) ->
-      case function_info(tree, from.function_scope).fallthrough {
-        ToGlobal -> Global(name)
-        ToEvalEnv -> EvalEnv(name)
-      }
+pub fn lookup(from: Scope, name: String) -> Resolution {
+  let #(target, within) = case dict.get(from.visible, name_id.of(name)) {
+    Ok(Binding(slot:, kind:, boxed:, declared_kind:, within:)) -> #(
+      Local(slot:, boxed:, kind:, declared_kind:),
+      within,
+    )
+    Error(Nil) -> #(Global(name), 0)
   }
-  use <- bool.guard(!from.in_with, Plain(target))
-  let is_outer = case found {
-    Ok(Binding(kind:, ..)) -> kind == CaptureBinding
-    Error(Nil) -> True
-  }
-  let own = own_withs(tree, from, name_id.of(name), [])
-  let crossed = case is_outer {
-    // §9.1.2.1 inherited withs are probed before the closure env
-    True -> list.append(own, inherited_withs(tree, from.function_scope))
-    False -> own
-  }
-  case crossed {
+  case list.take(from.holders, list.length(from.holders) - within) {
     [] -> Plain(target)
-    _ -> WithChain(crossed_slots: crossed, fallback: target)
+    crossed ->
+      WithChain(
+        crossed: list.map(crossed, crossed_in(from, _)),
+        fallback: target,
+      )
   }
 }
 
-// the objects of the withs of its function that a search for name goes past
-// before it finds it, innermost first
-fn own_withs(
-  tree: ScopeTree,
-  scope: Scope,
-  name: NameId,
-  crossed: List(SlotRef),
-) -> List(SlotRef) {
-  let crossed_it = case scope.kind {
-    With(holder:) -> {
-      let assert Some(b) = find(scope, holder)
-        as "scope: With(holder) whose holder binding is not in its own scope"
-      [binding_ref(b), ..crossed]
-    }
-    _ -> crossed
-  }
-  case declares(scope, name), is_function_kind(scope.kind), scope.parent {
-    False, False, Some(parent_id) ->
-      own_withs(tree, get(tree, parent_id), name, crossed_it)
-    True, _, _ -> list.reverse(crossed)
-    False, _, _ -> list.reverse(crossed_it)
-  }
+fn crossed_in(scope: Scope, holder: Holder) -> Crossed {
+  Crossed(object: holder_ref(scope, holder), of_with: holder.of_with)
 }
 
-fn declares(scope: Scope, name: NameId) -> Bool {
-  list.any(scope.declares, fn(declaration) { declaration.name == name })
+/// where code in the scope has one of its holders
+pub fn holder_ref(scope: Scope, holder: Holder) -> SlotRef {
+  let assert Ok(binding) = dict.get(scope.visible, holder.variable)
+    as "scope: a holder that the code around it doesn't see"
+  binding_ref(binding)
 }
 
 /// what a name is in this very scope, which at the top of a function may be
@@ -313,11 +314,23 @@ pub fn find(scope: Scope, name: String) -> Option(Binding) {
 /// for a direct eval there
 pub fn visible_names(scope: Scope) -> List(VisibleName) {
   use names, name, binding <- dict.fold(scope.visible, [])
-  let declared_kind = captured_kind(binding.declared_kind)
-  [
-    VisibleName(name: name_id.text(name), slot: binding.slot, declared_kind:),
-    ..names
-  ]
+  [visible_name(name_id.text(name), binding), ..names]
+}
+
+pub fn visible_name(name: String, binding: Binding) -> VisibleName {
+  let Binding(slot:, declared_kind:, within:, ..) = binding
+  VisibleName(
+    name:,
+    slot:,
+    declared_kind: captured_kind(declared_kind),
+    within:,
+  )
+}
+
+/// what a direct eval in a catch calls the variable that the catch parameter of
+/// this name hides
+pub fn past_catch(name: String) -> String {
+  "^" <> name
 }
 
 /// a captured const stays const, and a let stays in its dead zone
@@ -351,36 +364,6 @@ pub fn lexical_capture_parent_slots(
     Some(parent_slot) -> Ok(parent_slot)
     None ->
       panic as "scope analyzer recorded a lexical capture the parent has no slot for"
-  }
-}
-
-// the objects of the withs around a function, innermost first
-fn inherited_withs(tree: ScopeTree, fn_id: ScopeId) -> List(SlotRef) {
-  let fn_root = get(tree, fn_id)
-  case fn_root.parent {
-    None -> list.map(tree.inherited_with_stack, SlotRef(slot: _, boxed: True))
-    Some(parent) -> {
-      use holder <- list.filter_map(enclosing_withs(tree, Some(parent), []))
-      use b <- result.map(dict.get(fn_root.visible, name_id.of(holder)))
-      SlotRef(slot: b.slot, boxed: True)
-    }
-  }
-}
-
-fn enclosing_withs(
-  tree: ScopeTree,
-  scope_id: Option(ScopeId),
-  outside_in: List(String),
-) -> List(String) {
-  case scope_id {
-    None -> list.reverse(outside_in)
-    Some(id) -> {
-      let scope = get(tree, id)
-      enclosing_withs(tree, scope.parent, case scope.kind {
-        With(holder:) -> [holder, ..outside_in]
-        _ -> outside_in
-      })
-    }
   }
 }
 

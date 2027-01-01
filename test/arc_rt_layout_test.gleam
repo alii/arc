@@ -1121,7 +1121,6 @@ pub fn step_and_resume_test() {
       locals: tuple_array.from_list([]),
       stack: [],
       try_stack: [],
-      eval_env: None,
       parked: ParkedOp,
       call_args: [],
       unit: rt_helpers.unit(seeded()),

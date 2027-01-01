@@ -1,6 +1,6 @@
 import arc/bytecode/binop
 import arc/bytecode/key.{type PropertyKey}
-import arc/compiler/scope.{type VisibleName, VisibleName}
+import arc/compiler/scope.{type Holder, type VisibleName, VisibleName}
 import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/wire.{type JsVal}
 import gleam/int
@@ -27,6 +27,20 @@ pub type TryKind(target) {
   IterCloseGuard
 }
 
+/// what the code around a direct eval is to the code in it
+pub type EvalPlace {
+  EvalPlace(
+    visible: List(VisibleName),
+    // the objects that are searched there for names, innermost first
+    holders: List(Holder),
+    // §19.2.1.3 those that no var of the eval may have
+    no_vars: List(String),
+    // those of the catch parameters around it
+    catch_params: List(String),
+    private_names: List(String),
+  )
+}
+
 pub type Op {
   PushConst(value: JsVal)
   Pop
@@ -43,11 +57,10 @@ pub type Op {
   PutGlobal(key: PropertyKey)
   // §9.1.1.4.7 sloppy delete identifier at global scope
   DeleteGlobalVar(name: String)
-  // eval_env first, else global; sloppy direct-eval contexts
-  GetEvalVar(name: String)
-  PutEvalVar(name: String)
-  DeclareEvalVar(name: String)
-  TypeofEvalVar(name: String)
+  // §19.2.1.3 a var of a sloppy direct eval, in the object that the box in the slot
+  // has for what the evals of its caller declare. That is made with the first one
+  DeclareEvalVar(name: String, slot: Int)
+  PutEvalVar(name: String, slot: Int)
 
   ToObject
   // §7.2.1 throws for null and undefined, leaves the rest
@@ -136,14 +149,7 @@ pub type Op {
 
   Call(arity: Int)
   // direct eval if callee is intrinsic eval, else call
-  CallEval(
-    arity: Int,
-    // the variables in scope where the call stands
-    visible: List(VisibleName),
-    param_scope_names: List(String),
-    with_names: List(String),
-    private_names: List(String),
-  )
+  CallEval(arity: Int, place: EvalPlace)
   // [arg_n .. arg_1, receiver, fn] -> [result]
   CallMethod(arity: Int)
   // [arg_n .. arg_1, new_target, ctor] -> [instance]
@@ -569,14 +575,16 @@ pub fn to_positions(op: Op, nested: Int, position: fn(Int) -> Int) -> Op {
     ApplyArguments(slot:, simple_params:) ->
       ApplyArguments(slot: position(slot), simple_params:)
     BoxLocal(i) -> BoxLocal(position(i))
+    DeclareEvalVar(name:, slot:) -> DeclareEvalVar(name:, slot: position(slot))
+    PutEvalVar(name:, slot:) -> PutEvalVar(name:, slot: position(slot))
     BoxLocals(slots:, uninit:) ->
       BoxLocals(slots: list.map(slots, position), uninit:)
-    CallEval(visible:, ..) -> {
+    CallEval(arity:, place:) -> {
       let visible = {
-        use variable <- list.map(visible)
+        use variable <- list.map(place.visible)
         VisibleName(..variable, slot: position(variable.slot))
       }
-      CallEval(..op, visible:)
+      CallEval(arity:, place: EvalPlace(..place, visible:))
     }
     IncLocal(i) -> IncLocal(position(i))
     DecLocal(i) -> DecLocal(position(i))

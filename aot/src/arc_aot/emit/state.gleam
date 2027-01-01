@@ -914,10 +914,22 @@ pub fn lexical_is_boxed(
 
 pub fn resolve(e: Emitter, name: String) -> scope.Resolution {
   let from = scope.get(e.scope_tree, e.cur_scope)
-  case scope.lookup(e.scope_tree, from, name) {
-    scope.Plain(scope.Local(slot:, boxed: False, ..) as local) ->
-      scope.Plain(scope.Local(..local, boxed: in_region_box(e, slot)))
-    other -> other
+  case scope.lookup(from, name) {
+    scope.Plain(target) -> scope.Plain(in_its_box(e, target))
+    scope.WithChain(crossed:, fallback:) as chain ->
+      // a direct eval throws here, so none has declared anything
+      case list.any(crossed, fn(holder) { holder.of_with }) {
+        True -> chain
+        False -> scope.Plain(in_its_box(e, fallback))
+      }
+  }
+}
+
+fn in_its_box(e: Emitter, target: scope.BindingTarget) -> scope.BindingTarget {
+  case target {
+    scope.Local(slot:, boxed: False, ..) ->
+      scope.Local(..target, boxed: in_region_box(e, slot))
+    _ -> target
   }
 }
 

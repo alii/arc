@@ -29,6 +29,8 @@ pub type LazyFunction {
     length: Int,
     // how the parent hands over each outer name it uses, in order (see pack_free)
     free: BitArray,
+    // how many of the values it captures, after those, are holders of names
+    holders: Int,
     // the lexical refs it captures, like an arrow's this (see pack_lexical)
     lexical: Int,
     // an arrow takes the kind of the code it is written in
@@ -46,6 +48,7 @@ pub fn pack(function: LazyFunction) -> BitArray {
     arity:,
     length:,
     free:,
+    holders:,
     lexical:,
     code_kind:,
   ) = function
@@ -53,6 +56,7 @@ pub fn pack(function: LazyFunction) -> BitArray {
     list.length(parent_slots),
     ..list.append(parent_slots, [
       code_kind_number(code_kind),
+      holders,
       lexical,
       arity,
       length,
@@ -115,8 +119,8 @@ pub fn unpack(record: BitArray) -> Result(LazyFunction, Nil) {
   use #(slot_counts, rest) <- result.try(take(rest, 1, 0, 1, []))
   let slot_count = int.sum(slot_counts)
   use #(parent_slots, rest) <- result.try(take(rest, slot_count, 0, 1, []))
-  use #(numbers, rest) <- result.try(take(rest, 5, 0, 1, []))
-  let assert [code_kind, lexical, arity, length, name_size] = numbers
+  use #(numbers, rest) <- result.try(take(rest, 6, 0, 1, []))
+  let assert [code_kind, holders, lexical, arity, length, name_size] = numbers
   use #(name, free) <- result.map(case name_size, rest {
     0, _ -> Ok(#(None, rest))
     _, _ -> {
@@ -136,6 +140,7 @@ pub fn unpack(record: BitArray) -> Result(LazyFunction, Nil) {
     arity:,
     length:,
     free:,
+    holders:,
     lexical:,
     code_kind: numbered_code_kind(code_kind),
   )
@@ -190,17 +195,22 @@ fn numbered_code_kind(number: Int) -> CodeKind {
 }
 
 /// packs one byte per outer name. A global the parent doesn't supply is 255,
-/// and anything else is its declared kind doubled, plus one when it is boxed
+/// and anything else is its declared kind doubled, plus one when it is boxed. One
+/// declared inside holders has 128 added, and their number after it
 pub fn pack_free(names: List(Option(CaptureSeed))) -> BitArray {
   use packed, name <- list.fold(names, <<>>)
   case name {
     None -> <<packed:bits, 255>>
-    Some(CaptureSeed(boxed:, declared_kind:)) -> {
+    Some(CaptureSeed(boxed:, declared_kind:, within:)) -> {
       let boxed = case boxed {
         True -> 1
         False -> 0
       }
-      <<packed:bits, { kind_number(declared_kind) * 2 + boxed }>>
+      let kind = kind_number(declared_kind) * 2 + boxed
+      case within {
+        0 -> <<packed:bits, kind>>
+        _ -> put(<<packed:bits, { 128 + kind }>>, within)
+      }
     }
   }
 }
@@ -208,15 +218,25 @@ pub fn pack_free(names: List(Option(CaptureSeed))) -> BitArray {
 pub fn unpack_free(packed: BitArray) -> List(Option(CaptureSeed)) {
   case packed {
     <<255, rest:bits>> -> [None, ..unpack_free(rest)]
-    <<byte, rest:bits>> -> [
-      Some(CaptureSeed(
-        boxed: byte % 2 == 1,
-        declared_kind: numbered_kind(byte / 2),
-      )),
+    <<byte, rest:bits>> if byte < 128 -> [
+      Some(numbered_seed(byte, within: 0)),
       ..unpack_free(rest)
     ]
+    <<byte, rest:bits>> ->
+      case take(rest, 1, 0, 1, []) {
+        Ok(#([within], rest)) -> [
+          Some(numbered_seed(byte - 128, within:)),
+          ..unpack_free(rest)
+        ]
+        _ -> panic as "lazy: a record ends before its names"
+      }
     _ -> []
   }
+}
+
+fn numbered_seed(number: Int, within within: Int) -> CaptureSeed {
+  let declared_kind = numbered_kind(number / 2)
+  CaptureSeed(boxed: number % 2 == 1, declared_kind:, within:)
 }
 
 fn kind_number(kind: BindingKind) -> Int {

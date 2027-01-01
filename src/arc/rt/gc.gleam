@@ -187,15 +187,13 @@ fn push_resume_refs(resume: Resume, acc: List(Handle)) -> List(Handle) {
       locals:,
       stack:,
       try_stack: _,
-      eval_env:,
       parked: _,
       call_args:,
       unit: _,
     ) -> {
       let acc = push_refs(locals, acc)
       let acc = list.fold(stack, acc, fn(a, v) { push_refs(v, a) })
-      let acc = list.fold(call_args, acc, fn(a, v) { push_refs(v, a) })
-      push_refs(eval_env, acc)
+      list.fold(call_args, acc, fn(a, v) { push_refs(v, a) })
     }
   }
 }

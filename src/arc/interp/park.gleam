@@ -12,7 +12,6 @@ pub fn park(state: State, parked: ParkedAt) -> Resume {
     locals: state.locals,
     stack: state.stack,
     try_stack: state.frame.try_stack,
-    eval_env: state.frame.eval_env,
     parked:,
     call_args: state.frame.call_args,
     unit: state.frame.unit,
@@ -26,7 +25,6 @@ pub fn unpark(agent: Agent, resume: Resume) -> State {
     locals:,
     stack:,
     try_stack:,
-    eval_env:,
     parked: _,
     call_args:,
     unit:,
@@ -52,7 +50,6 @@ pub fn unpark(agent: Agent, resume: Resume) -> State {
       depth: agent.call_depth,
       try_stack:,
       call_args:,
-      eval_env:,
     ),
   )
 }

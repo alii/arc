@@ -2,6 +2,7 @@
 
 import arc/bytecode/error_kind.{SyntaxError, TypeError}
 import arc/bytecode/lexical
+import arc/bytecode/opcode.{type EvalPlace}
 import arc/compiler
 import arc/compiler/compile_task
 import arc/compiler/scope.{type VisibleName}
@@ -12,15 +13,14 @@ import arc/interp/state.{type State, Frame, Outermost, State}
 import arc/parser
 import arc/parser/ast
 import arc/rt/async as rt_async
-import arc/rt/bytecode.{type FuncTemplate, FrameVarEnv, GlobalVarEnv}
-import arc/rt/env as rt_env
+import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/gc as rt_gc
 import arc/rt/limits
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type EvalKind, type Handle, type JsVal, type UnitOrigin, Agent,
-  BytecodeFn, DynamicFunction, FunctionBody, IndirectEval, KHandle, KStr,
-  OriginEval, SObject, ScriptEval, UnitOrigin, classify, mk_object, mk_undefined,
+  type Agent, type EvalKind, type JsVal, type UnitOrigin, Agent, BytecodeFn,
+  DynamicFunction, FunctionBody, IndirectEval, KHandle, KStr, OriginEval,
+  SObject, ScriptEval, UnitOrigin, classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/int
@@ -112,7 +112,6 @@ fn top_level_activation(
   agent: Agent,
   template: FuncTemplate,
   locals: TupleArray(JsVal),
-  eval_env: Option(Handle),
   origin: Option(UnitOrigin),
 ) -> State {
   let #(unit, agent) = rt_store.next_unit(agent)
@@ -132,7 +131,6 @@ fn top_level_activation(
       depth: agent.call_depth,
       try_stack: [],
       call_args: [],
-      eval_env:,
     ),
   )
 }
@@ -154,7 +152,7 @@ pub fn script_activation(
 ) -> State {
   let global = mk_object(agent.realm.global_object)
   let locals = top_level_locals(template, global)
-  top_level_activation(agent, template, locals, None, origin)
+  top_level_activation(agent, template, locals, origin)
 }
 
 // holds one call_depth unit, caller frame is not a gc root
@@ -243,29 +241,16 @@ fn name_anonymous(agent: Agent, f: JsVal) -> Agent {
 pub fn direct(
   caller: State,
   args: List(JsVal),
-  visible: List(VisibleName),
-  param_scope_names: List(String),
-  with_names: List(String),
-  private_names: List(String),
+  place: EvalPlace,
   run: Run,
 ) -> #(Result(JsVal, JsVal), State) {
   let source = case args {
     [x, ..] -> x
     [] -> mk_undefined()
   }
-  case classify(source), caller.frame.func.eval_var_env {
-    KStr(source), Some(var_env) ->
-      run_direct_eval(
-        caller,
-        source,
-        var_env,
-        visible,
-        param_scope_names,
-        with_names,
-        private_names,
-        run,
-      )
-    KStr(source), None -> {
+  case classify(source), caller.frame.func.has_direct_eval {
+    KStr(source), True -> run_direct_eval(caller, source, place, run)
+    KStr(source), False -> {
       let outcome = {
         use template <- result.map(compile_global(
           caller.agent,
@@ -279,7 +264,7 @@ pub fn direct(
           run,
         )
       }
-      return_to_caller(caller, outcome, caller.frame.eval_env)
+      return_to_caller(caller, outcome)
     }
     _, _ -> #(Ok(source), caller)
   }
@@ -292,25 +277,17 @@ fn origin(caller: State) -> Option(UnitOrigin) {
 fn run_direct_eval(
   caller: State,
   source: String,
-  var_env: bytecode.VarEnvKind,
-  visible: List(VisibleName),
-  param_scope_names: List(String),
-  with_names: List(String),
-  private_names: List(String),
+  place: EvalPlace,
   run: Run,
 ) -> #(Result(JsVal, JsVal), State) {
   let func = caller.frame.func
   let code_kind = func.code_kind
   let eval_caller =
     compiler.DirectEvalCaller(
-      visible:,
+      place:,
       lexical: func.lexical,
       code_kind:,
       is_strict: func.is_strict,
-      var_env:,
-      param_scope_names:,
-      with_names:,
-      private_names:,
     )
   let parse = parser.parse_direct_eval(
     _,
@@ -319,7 +296,7 @@ fn run_direct_eval(
     allow_super_property: lexical.super_prop_allowed(code_kind),
     allow_super_call: lexical.super_call_allowed(code_kind),
     allow_arguments: lexical.arguments_allowed(code_kind),
-    outer_private_names: private_names,
+    outer_private_names: place.private_names,
   )
   let compile = fn(body, scopes) {
     compiler.compile_eval_direct(body, scopes, eval_caller)
@@ -332,57 +309,29 @@ fn run_direct_eval(
       compile,
       lazy: False,
     ))
-    use boxes <- result.try(caller_boxes(caller, visible))
+    use boxes <- result.try(caller_boxes(caller, place.visible))
     let padding = template.local_count - list.length(boxes)
     let locals =
       list.append(boxes, list.repeat(mk_undefined(), padding))
       |> tuple_array.from_list
-    let #(eval_env, agent) = case
-      func.is_strict,
-      var_env,
-      caller.frame.eval_env
-    {
-      True, _, _ | _, GlobalVarEnv, _ -> #(None, caller.agent)
-      False, FrameVarEnv, Some(h) -> #(Some(h), caller.agent)
-      False, FrameVarEnv, None -> {
-        let #(h, agent) = rt_env.new_eval_env(caller.agent)
-        #(Some(h), agent)
-      }
-    }
-    let #(res, agent) =
-      run_bracketed(
-        agent,
-        top_level_activation(_, template, locals, eval_env, origin(caller)),
-        run,
-      )
-    Ok(#(res, eval_env, agent))
+    Ok(run_bracketed(
+      caller.agent,
+      top_level_activation(_, template, locals, origin(caller)),
+      run,
+    ))
   }
-  case outcome {
-    Ok(#(res, eval_env, agent)) ->
-      return_to_caller(
-        caller,
-        Ok(#(res, agent)),
-        option.or(eval_env, caller.frame.eval_env),
-      )
-    Error(err) -> return_to_caller(caller, Error(err), caller.frame.eval_env)
-  }
+  return_to_caller(caller, outcome)
 }
 
 fn return_to_caller(
   caller: State,
   outcome: Result(#(Result(JsVal, JsVal), Agent), #(JsVal, Agent)),
-  eval_env: Option(Handle),
 ) -> #(Result(JsVal, JsVal), State) {
-  case outcome {
-    Ok(#(res, agent)) -> #(
-      res,
-      State(..caller, agent:, frame: Frame(..caller.frame, eval_env:)),
-    )
-    Error(#(thrown, agent)) -> #(
-      Error(thrown),
-      State(..caller, agent:, frame: Frame(..caller.frame, eval_env:)),
-    )
+  let #(res, agent) = case outcome {
+    Ok(ran) -> ran
+    Error(#(thrown, agent)) -> #(Error(thrown), agent)
   }
+  #(res, State(..caller, agent:))
 }
 
 fn caller_boxes(
