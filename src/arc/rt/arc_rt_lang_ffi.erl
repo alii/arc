@@ -283,6 +283,9 @@ array_iter_next(_, {?ARC_ITER, S, Off, _, _} = R) when ?IS_STR(S) ->
              setelement(3, R, Off + byte_size(Ch))};
         _ -> {iter_step, true, undefined, undefined}
     end;
+array_iter_next(_, {?ARC_ITER, [{K, V} | Rows], _, _, _} = R) ->
+    {iter_pair, K, V, setelement(2, R, Rows)};
+array_iter_next(_, {?ARC_ITER, [], _, _, _}) -> {iter_step, true, undefined, undefined};
 array_iter_next(_, _) -> iter_miss.
 
 for_of_next(St, {?ARC_ITER, _, _, _, _} = R) ->
@@ -318,6 +321,7 @@ array_iter_proto(St, R) ->
     element(iter_proto_ix(St, R), element(?AGENT_REALM, St)).
 
 iter_proto_ix(_, {?ARC_ITER, S, _, _, _}) when ?IS_STR(S) -> ?REALM_STRING_ITER_PROTO;
+iter_proto_ix(_, {?ARC_ITER, Rows, _, _, _}) when is_list(Rows) -> ?REALM_ARRAY_ITER_PROTO;
 iter_proto_ix(St, {?ARC_ITER, T, _, _, _}) when ?IS_HANDLE(T) ->
     Cells = element(?AGENT_CELLS, St),
     case element(?SOBJECT_KIND, arc_rt_arena_ffi:get(T, Cells)) of

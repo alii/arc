@@ -1090,8 +1090,8 @@ store_top(?IN_R7, N) when ?IS_OP(N) ->
     ?FN -> N(T, St, F, L, A, ?NEAR, C, R0, R1, R2, R3, R4, R5, R6, T) end;
 store_top(D, N) -> ?FN -> put_local(T, St, ?ENV, N, D, T) end.
 
-%% the line and mode of a call at Pc
-site(N, Pc, #cx{lines = Lines, regs = Regs} = X) ->
+%% the line and mode of a call at Pc, and whether a loop goes over what it gives
+site(N, Pc, #cx{lines = Lines, regs = Regs, ops = Ops} = X) ->
     Keep = case Regs of
         no_regs -> ?KEEP_PLAIN;
         _ when ?FEW(Regs) -> ?KEEP_REGS;
@@ -1099,6 +1099,8 @@ site(N, Pc, #cx{lines = Lines, regs = Regs} = X) ->
     end,
     case in_tail_position(Pc, X) of
         true -> {N, Pc + 1, arc_line_table_ffi:at(Pc, Lines), Keep + ?KEEP_NOTHING};
+        false when element(Pc + 1, Ops) =:= get_iterator ->
+            {N, Pc + 1, {looped, arc_line_table_ffi:at(Pc, Lines)}, Keep};
         false -> {N, Pc + 1, arc_line_table_ffi:at(Pc, Lines), Keep}
     end.
 

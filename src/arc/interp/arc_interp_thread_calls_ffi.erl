@@ -459,6 +459,13 @@ of_object(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
             has_own(Fn, St, ?ENV, Site, Args, This, Token, Of, Key);
         [Object | _] when Which =:= object_constructor, ?IS_HANDLE(Object) ->
             ?GO(?NEXT, Object, St);
+        [Object | _] when Which =:= object_entries, ?IS_LOOPED(Site) ->
+            case arc_rt_iteration_ffi:start_rows(A, Object) of
+                miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+                {learned, Record, Lesson} ->
+                    ?GO(?NEXT, Record, St, arc_rt_iteration_ffi:learn(A, Lesson));
+                Record -> ?GO(?NEXT, Record, St)
+            end;
         _ when Which =:= object_prototype_to_string ->
             to_primitive(Fn, St, ?ENV, Site, Args, This, Token);
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
