@@ -528,22 +528,16 @@ pub fn classify_class_body(body: List(ast.ClassElement)) -> ClassBodyParts {
 pub const class_fields_init = "<class_fields_init>"
 
 pub fn class_private_names(body: List(ast.ClassElement)) -> List(String) {
-  list.fold(body, [], fn(acc, elem) {
-    let name = case elem {
+  let names = {
+    use elem <- list.filter_map(body)
+    case elem {
       ast.ClassMethod(key: ast.PrivateName(name:, ..), ..)
-      | ast.ClassField(key: ast.PrivateName(name:, ..), ..) -> Some(name)
-      _ -> None
+      | ast.ClassField(key: ast.PrivateName(name:, ..), ..) -> Ok(name)
+      _ -> Error(Nil)
     }
-    case name {
-      Some(n) ->
-        case list.contains(acc, n) {
-          True -> acc
-          False -> [n, ..acc]
-        }
-      None -> acc
-    }
-  })
-  |> list.reverse
+  }
+  // a getter and a setter can share a name
+  list.unique(names)
 }
 
 // nul prefix so source can never name it

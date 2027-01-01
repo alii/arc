@@ -4,6 +4,7 @@ import arc/bytecode/error_kind.{SyntaxError, TypeError}
 import arc/bytecode/lexical
 import arc/compiler
 import arc/compiler/compile_task
+import arc/compiler/scope.{type VisibleName}
 import arc/compiler/scope_builder
 import arc/internal/tuple_array.{type TupleArray}
 import arc/interp/frames
@@ -11,9 +12,7 @@ import arc/interp/state.{type State, Frame, Outermost, State}
 import arc/parser
 import arc/parser/ast
 import arc/rt/async as rt_async
-import arc/rt/bytecode.{
-  type FuncTemplate, EvalNameTable, FrameVarEnv, GlobalVarEnv,
-}
+import arc/rt/bytecode.{type FuncTemplate, FrameVarEnv, GlobalVarEnv}
 import arc/rt/env as rt_env
 import arc/rt/gc as rt_gc
 import arc/rt/limits
@@ -245,6 +244,7 @@ fn name_anonymous(agent: Agent, f: JsVal) -> Agent {
 pub fn direct(
   caller: State,
   args: List(JsVal),
+  visible: List(VisibleName),
   param_scope_names: List(String),
   with_names: List(String),
   private_names: List(String),
@@ -254,12 +254,13 @@ pub fn direct(
     [x, ..] -> x
     [] -> mk_undefined()
   }
-  case classify(source), caller.frame.func.local_names {
-    KStr(source), Some(names) ->
+  case classify(source), caller.frame.func.eval_var_env {
+    KStr(source), Some(var_env) ->
       run_direct_eval(
         caller,
         source,
-        names,
+        var_env,
+        visible,
         param_scope_names,
         with_names,
         private_names,
@@ -292,21 +293,18 @@ fn origin(caller: State) -> Option(UnitOrigin) {
 fn run_direct_eval(
   caller: State,
   source: String,
-  names: bytecode.EvalNameTable,
+  var_env: bytecode.VarEnvKind,
+  visible: List(VisibleName),
   param_scope_names: List(String),
   with_names: List(String),
   private_names: List(String),
   run: Run,
 ) -> #(Result(JsVal, JsVal), State) {
-  let EvalNameTable(var_env:, names: name_table) = names
   let func = caller.frame.func
   let code_kind = func.code_kind
   let eval_caller =
     compiler.DirectEvalCaller(
-      slot_names: list.map(name_table, fn(entry) {
-        let #(name, _slot) = entry
-        name
-      }),
+      visible:,
       lexical: func.lexical,
       code_kind:,
       is_strict: func.is_strict,
@@ -335,7 +333,7 @@ fn run_direct_eval(
       compile,
       lazy: False,
     ))
-    use boxes <- result.try(caller_boxes(caller, name_table))
+    use boxes <- result.try(caller_boxes(caller, visible))
     let padding = template.local_count - list.length(boxes)
     let locals =
       list.append(boxes, list.repeat(mk_undefined(), padding))
@@ -390,17 +388,15 @@ fn return_to_caller(
 
 fn caller_boxes(
   caller: State,
-  name_table: List(#(String, Int)),
+  visible: List(VisibleName),
 ) -> Result(List(JsVal), #(JsVal, Agent)) {
   let read = fn(idx) {
     tuple_array.get(idx, caller.locals) |> option.to_result(idx)
   }
   let boxes = {
     use named <- result.try(
-      list.try_map(name_table, fn(entry) {
-        let #(_name, slot) = entry
-        read(slot)
-      }),
+      // the slots in an op count from 1
+      list.try_map(visible, fn(variable) { read(variable.slot - 1) }),
     )
     use lex <- result.map(
       lexical.all_lexical_refs

@@ -31,7 +31,7 @@
     continue_statement => 69, try_statement => 70, function_declaration => 71,
     function_literal => 72, plain_method => 73, class_method => 74, method_property => 75,
     object_pattern => 76, pattern_property => 77, assignment_pattern => 78, scope_node => 79,
-    function => 80, block => 81, waiting_scope => 82, shims => 83, written => 84, lexical => 85,
+    function => 80, block => 81, waiting_scope => 82, boxed => 83, hoisted => 84, twin => 85,
     new_target => 86, import_meta => 87, empty_statement => 88, debugger_statement => 89,
     constructor_method => 90, getter_method => 91, setter_method => 92, using => 93,
     await_using => 94, infinite_number => 95, phase_evaluation => 96, phase_source => 97,
@@ -53,7 +53,7 @@
     await_expression => 151, spread_element => 152, meta_property => 153,
     import_expression => 154, number_name => 155, big_int_name => 156, private_name => 157,
     computed_name => 158, accessor_property => 159, spread_property => 160,
-    array_pattern => 161, rest_element => 162, rest_property => 163, with => 164, hoisted => 165
+    array_pattern => 161, rest_element => 162, rest_property => 163, with => 164, blocked => 165
 }).
 
 %% What each of those numbers stands for, in the same order. The letters say what
@@ -87,8 +87,8 @@
     {switch_statement, ab}, {switch_case, ab}, {break_statement, a}, {continue_statement, a},
     {try_statement, ab}, {function_declaration, abcde}, {function_literal, abcde}, plain_method,
     {class_method, abcd}, {method_property, ab}, {object_pattern, a}, {pattern_property, abc},
-    {assignment_pattern, ab}, {scope_node, abcd}, function, block, {waiting_scope, ab},
-    {shims, a}, {written, ab}, {lexical, a}, new_target, import_meta, empty_statement,
+    {assignment_pattern, ab}, {scope_node, abcd}, function, block, {waiting_scope, a},
+    boxed, {hoisted, a}, {twin, a}, new_target, import_meta, empty_statement,
     debugger_statement, constructor_method, getter_method, setter_method, using, await_using,
     infinite_number, phase_evaluation, phase_source, phase_defer, get_accessor, set_accessor,
     decrement, 'catch', class_body, class_static_block, {binary_expression, multiply},
@@ -115,7 +115,7 @@
     {spread_element, sa}, {meta_property, sa}, {import_expression, sabc}, {number_name, n},
     {big_int_name, as}, {private_name, as}, {computed_name, a}, {accessor_property, abc},
     {spread_property, a}, {array_pattern, a}, {rest_element, a}, {rest_property, as}, {with, a},
-    {hoisted, ab}
+    {blocked, a}
 }).
 -define(COMMON, 86).
 
@@ -168,7 +168,7 @@
 -define(FN_NAME, 136).
 -define(EARLY_LET, 138).
 -define(EARLY_CONST, 140).
--define(READS, 142).
+-define(USES, 142).
 %% an identifier with one of the first names
 -define(FIRST_IDENTIFIER, 144).
 -define(SHORT_NAMES, 112).
@@ -180,9 +180,9 @@ no_names() -> {#{}, [], {?OPS, ?NODES}}.
 
 %% Where its text starts and its size, what the code around it needs to know,
 %% and then its syntax
-pack({packed_function, {outline, Info, Free}, Function, Facts, Inside}, Start, {Ids, Names, T}) ->
+pack({packed_function, {outline, Info, Free}, Function, Top}, Start, {Ids, Names, T}) ->
     {Numbers, Ids1, Names1} = numbers(Free, [], Ids, Names),
-    {Line, Out, Ids2, Names2} = pack([Inside, Facts, Function], 0, [], Ids1, Names1, T),
+    {Line, Out, Ids2, Names2} = pack([Top, Function], 0, [], Ids1, Names1, T),
     Bytes = iolist_to_binary([<<Info:16>>, number(length(Free)), Numbers, number(Line) | Out]),
     {iolist_to_binary([number(Start), number(byte_size(Bytes)), Bytes]), {Ids2, Names2, T}}.
 
@@ -266,8 +266,8 @@ pack([{early_let, Name} | Left], Line, Out, Ids, Names, T) ->
     name(?EARLY_LET, Name, Left, Line, Out, Ids, Names, T);
 pack([{early_const, Name} | Left], Line, Out, Ids, Names, T) ->
     name(?EARLY_CONST, Name, Left, Line, Out, Ids, Names, T);
-pack([{reads, Name} | Left], Line, Out, Ids, Names, T) ->
-    name(?READS, Name, Left, Line, Out, Ids, Names, T);
+pack([{uses, Name} | Left], Line, Out, Ids, Names, T) ->
+    name(?USES, Name, Left, Line, Out, Ids, Names, T);
 pack([{optional_member_expression, _, A, {dot, Name, _}} | Left], Line, Out, Ids, Names, T) ->
     pack([Name, A | Left], Line, [?OPTIONAL_DOT | Out], Ids, Names, T);
 pack([{tagged_template_expression, Span, A, B} | Left], Line, Out, Ids, Names, T) ->
@@ -393,8 +393,8 @@ unpack(Packed, At) ->
     <<Bytes:Size/binary, _/binary>> = Rest,
     {Outline, Rest1} = read_outline(Bytes, Packed),
     {Line, Syntax} = read_number(Rest1),
-    [Inside, Facts, Function] = unpack(Syntax, Packed, ?NODES, Line, []),
-    {packed_function, Outline, Function, Facts, Inside}.
+    [Top, Function] = unpack(Syntax, Packed, ?NODES, Line, []),
+    {packed_function, Outline, Function, Top}.
 
 function_at(Packed, At) ->
     <<_:At/binary, Rest/binary>> = Packed,
@@ -489,7 +489,7 @@ named(?CONST, Name, Stack) -> [{declared_const, Name} | Stack];
 named(?FN_NAME, Name, Stack) -> [{declared_fn_name, Name} | Stack];
 named(?EARLY_LET, Name, Stack) -> [{early_let, Name} | Stack];
 named(?EARLY_CONST, Name, Stack) -> [{early_const, Name} | Stack];
-named(?READS, Name, Stack) -> [{reads, Name} | Stack];
+named(?USES, Name, Stack) -> [{uses, Name} | Stack];
 named(?NAME, Name, Stack) -> [Name | Stack].
 
 %% a short one is copied, since a piece of a binary takes more room than it

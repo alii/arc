@@ -1,4 +1,5 @@
 import arc/compiler/ast_util
+import arc/compiler/name_id
 import arc/compiler/scope.{
   type Binding, type ScopeId, CaptureBinding, ConstBinding, FnNameBinding,
   LetBinding, VarBinding,
@@ -239,7 +240,8 @@ fn emit_stmt(e: Emitter, s: ast.Statement, k: Next) -> EmitResult {
       ..,
     ) -> {
       let blocked =
-        set.contains(scope.get(e.scope_tree, e.cur_scope).annexb_blocked, name)
+        scope.get(e.scope_tree, e.cur_scope).annexb_blocked
+        |> list.contains(name_id.of(name))
       case e.in_block && !e.strict && !blocked {
         True -> annexb_promote(e, name, k)
         False -> k(e)
@@ -376,8 +378,7 @@ fn guarded_names(s: ast.Statement, acc: List(String)) -> List(String) {
 }
 
 fn cur_scope_binding(e: Emitter, name: String) -> Binding {
-  let assert Ok(b) =
-    dict.get(scope.get(e.scope_tree, e.cur_scope).bindings, name)
+  let assert Some(b) = scope.find(scope.get(e.scope_tree, e.cur_scope), name)
     as "aot/stmt: name missing from block-scope bindings"
   b
 }
@@ -490,9 +491,9 @@ fn annexb_find_source(
   name: String,
 ) -> Option(#(Binding, Option(ScopeId))) {
   let node = scope.get(e.scope_tree, from)
-  case dict.get(node.bindings, name) {
-    Ok(b) -> Some(#(b, scope_parent_in_fn(e, from)))
-    Error(Nil) ->
+  case scope.find(node, name) {
+    Some(b) -> Some(#(b, scope_parent_in_fn(e, from)))
+    None ->
       case scope_parent_in_fn(e, from) {
         Some(parent) -> annexb_find_source(e, parent, name)
         None -> None
@@ -512,9 +513,9 @@ fn annexb_find_target(
       case node.kind {
         scope.Catch -> annexb_find_target(e, scope_parent_in_fn(e, id), name)
         _ ->
-          case dict.get(node.bindings, name) {
-            Error(Nil) -> annexb_find_target(e, scope_parent_in_fn(e, id), name)
-            Ok(b) -> Some(b)
+          case scope.find(node, name) {
+            None -> annexb_find_target(e, scope_parent_in_fn(e, id), name)
+            Some(b) -> Some(b)
           }
       }
     }

@@ -1,5 +1,6 @@
 import arc/bytecode/binop
 import arc/bytecode/key.{type PropertyKey}
+import arc/compiler/scope.{type VisibleName, VisibleName}
 import arc/rt/wire.{type JsVal}
 import gleam/int
 import gleam/list
@@ -134,6 +135,8 @@ pub type Op {
   // direct eval if callee is intrinsic eval, else call
   CallEval(
     arity: Int,
+    // the variables in scope where the call stands
+    visible: List(VisibleName),
     param_scope_names: List(String),
     with_names: List(String),
     private_names: List(String),
@@ -184,7 +187,9 @@ pub type Op {
 
   MakeClosure(func_index: Int)
   // makes a closure of a function not compiled yet from the template at
-  // stub_index, with the function's packed record as its last capture
+  // stub_index, with the function's packed record as its last capture. What it
+  // captures is read from the record, which a script with thousands of
+  // functions would otherwise hold twice
   MakeLazyClosure(stub_index: Int, record: BitArray)
   // is the whole body of a stub. It compiles the function its closure's record
   // names from its unit's packed syntax, then runs it
@@ -518,90 +523,66 @@ pub fn pinned_slots(op: Op) -> List(Int) {
   }
 }
 
-/// Rewrites the op for a frame that keeps its first `count` slots, which are
-/// all captures, as one tuple in slot 0. Returns an error if the op does
-/// something to a capture that only a slot can take.
-pub fn nest_captures(op: Op, count: Int) -> Result(Op, Nil) {
-  let moved = fn(slot) { slot - count + 1 }
-  case op {
-    GetBoxed(i) if i < count -> Ok(GetEnvBoxed(i))
-    PutBoxed(i) if i < count -> Ok(PutEnvBoxed(i))
-    PutBoxedCheckInit(i) if i < count -> Ok(PutEnvBoxedCheckInit(i))
-    PutLocalCheckInit(i) if i >= count -> Ok(PutLocalCheckInit(moved(i)))
-    ApplyArguments(slot:, simple_params:) if slot >= count ->
-      Ok(ApplyArguments(slot: moved(slot), simple_params:))
-    BoxLocal(i) if i >= count -> Ok(BoxLocal(moved(i)))
-    GetBoxed(i) -> Ok(GetBoxed(moved(i)))
-    PutBoxed(i) -> Ok(PutBoxed(moved(i)))
-    PutBoxedCheckInit(i) -> Ok(PutBoxedCheckInit(moved(i)))
-    BoxLocals(slots:, uninit:) ->
-      case list.any(slots, fn(slot) { slot < count }) {
-        True -> Error(Nil)
-        False -> Ok(BoxLocals(slots: list.map(slots, moved), uninit:))
-      }
-    PutLocalCheckInit(_) | ApplyArguments(..) | BoxLocal(_) -> Error(Nil)
-    _ ->
-      case list.any(slot_uses(op), fn(use_) { use_.0 < count }) {
-        True -> Error(Nil)
-        False -> Ok(map_slots(op, moved))
-      }
-  }
-}
-
-pub fn map_slots(op: Op, f: fn(Int) -> Int) -> Op {
-  case op {
-    GetLocal(i) -> GetLocal(f(i))
-    PutLocal(i) -> PutLocal(f(i))
-    IncLocal(i) -> IncLocal(f(i))
-    DecLocal(i) -> DecLocal(f(i))
-    JumpIfLocal(i, t, w) -> JumpIfLocal(f(i), t, w)
-    IncLocalJump(i, t) -> IncLocalJump(f(i), t)
-    IncLocalCmpConstJump(i, by, c, k, t, w) ->
-      IncLocalCmpConstJump(f(i), by, c, k, t, w)
-    IncLocalCmpLocalJump(i, by, r, k, t, w) ->
-      IncLocalCmpLocalJump(f(i), by, f(r), k, t, w)
-    CmpLocalLocalJump(a, b, k, t, w) -> CmpLocalLocalJump(f(a), f(b), k, t, w)
-    CmpLocalConstJump(a, c, k, t, w) -> CmpLocalConstJump(f(a), c, k, t, w)
-    GetLocalField(i, k) -> GetLocalField(f(i), k)
-    GetLocalFieldKeep(i, k) -> GetLocalFieldKeep(f(i), k)
-    GetFieldCall1(k, i) -> GetFieldCall1(k, f(i))
-    GetLocalFieldCall(i, k) -> GetLocalFieldCall(f(i), k)
-    PutLocalLocalField(a, b, k) -> PutLocalLocalField(f(a), f(b), k)
-    PutLocalConstField(a, c, k) -> PutLocalConstField(f(a), c, k)
-    BinOpLocal(k, i) -> BinOpLocal(k, f(i))
-    BinOpLocalLocal(k, a, b) -> BinOpLocalLocal(k, f(a), f(b))
-    BinOpLocalConst(k, a, c) -> BinOpLocalConst(k, f(a), c)
-    PostIncLocal(i) -> PostIncLocal(f(i))
-    PostDecLocal(i) -> PostDecLocal(f(i))
-    GetElemLocals(a, b) -> GetElemLocals(f(a), f(b))
-    GetElemPostInc(a, b) -> GetElemPostInc(f(a), f(b))
-    BinOpLocalField(k, i, key) -> BinOpLocalField(k, f(i), key)
-    BinOpPut(k, d) -> BinOpPut(k, f(d))
-    BinOpConstPut(k, c, d) -> BinOpConstPut(k, c, f(d))
-    BinOpLocalPut(k, i, d) -> BinOpLocalPut(k, f(i), f(d))
-    BinOpLocalLocalPut(k, a, b, d) -> BinOpLocalLocalPut(k, f(a), f(b), f(d))
-    other -> other
-  }
-}
-
 /// Turns every slot the op names into its position in the tuple that holds
-/// it, counted from 1, which is what a finished template's ops carry.
-pub fn to_positions(op: Op, position: fn(Int) -> Int) -> Op {
+/// it, counted from 1, which is what a finished template's ops carry. The first
+/// `nested` slots, which are all captures, sit in a tuple of their own
+pub fn to_positions(op: Op, nested: Int, position: fn(Int) -> Int) -> Op {
   case op {
+    GetLocal(i) -> GetLocal(position(i))
+    PutLocal(i) -> PutLocal(position(i))
+    GetEnv(i) -> GetEnv(i + 1)
+    GetBoxed(i) if i < nested -> GetEnvBoxed(i + 1)
+    PutBoxed(i) if i < nested -> PutEnvBoxed(i + 1)
+    PutBoxedCheckInit(i) if i < nested -> PutEnvBoxedCheckInit(i + 1)
+    GetBoxed(i) -> GetBoxed(position(i))
+    PutBoxed(i) -> PutBoxed(position(i))
+    PutBoxedCheckInit(i) -> PutBoxedCheckInit(position(i))
     PutLocalCheckInit(i) -> PutLocalCheckInit(position(i))
     ApplyArguments(slot:, simple_params:) ->
       ApplyArguments(slot: position(slot), simple_params:)
     BoxLocal(i) -> BoxLocal(position(i))
     BoxLocals(slots:, uninit:) ->
       BoxLocals(slots: list.map(slots, position), uninit:)
-    GetBoxed(i) -> GetBoxed(position(i))
-    PutBoxed(i) -> PutBoxed(position(i))
-    PutBoxedCheckInit(i) -> PutBoxedCheckInit(position(i))
-    GetEnvBoxed(i) -> GetEnvBoxed(i + 1)
-    PutEnvBoxed(i) -> PutEnvBoxed(i + 1)
-    PutEnvBoxedCheckInit(i) -> PutEnvBoxedCheckInit(i + 1)
-    GetEnv(i) -> GetEnv(i + 1)
-    _ -> map_slots(op, position)
+    CallEval(visible:, ..) -> {
+      let visible = {
+        use variable <- list.map(visible)
+        VisibleName(..variable, slot: position(variable.slot))
+      }
+      CallEval(..op, visible:)
+    }
+    IncLocal(i) -> IncLocal(position(i))
+    DecLocal(i) -> DecLocal(position(i))
+    JumpIfLocal(i, t, w) -> JumpIfLocal(position(i), t, w)
+    IncLocalJump(i, t) -> IncLocalJump(position(i), t)
+    IncLocalCmpConstJump(i, by, c, k, t, w) ->
+      IncLocalCmpConstJump(position(i), by, c, k, t, w)
+    IncLocalCmpLocalJump(i, by, r, k, t, w) ->
+      IncLocalCmpLocalJump(position(i), by, position(r), k, t, w)
+    CmpLocalLocalJump(a, b, k, t, w) ->
+      CmpLocalLocalJump(position(a), position(b), k, t, w)
+    CmpLocalConstJump(a, c, k, t, w) ->
+      CmpLocalConstJump(position(a), c, k, t, w)
+    GetLocalField(i, k) -> GetLocalField(position(i), k)
+    GetLocalFieldKeep(i, k) -> GetLocalFieldKeep(position(i), k)
+    GetFieldCall1(k, i) -> GetFieldCall1(k, position(i))
+    GetLocalFieldCall(i, k) -> GetLocalFieldCall(position(i), k)
+    PutLocalLocalField(a, b, k) ->
+      PutLocalLocalField(position(a), position(b), k)
+    PutLocalConstField(a, c, k) -> PutLocalConstField(position(a), c, k)
+    BinOpLocal(k, i) -> BinOpLocal(k, position(i))
+    BinOpLocalLocal(k, a, b) -> BinOpLocalLocal(k, position(a), position(b))
+    BinOpLocalConst(k, a, c) -> BinOpLocalConst(k, position(a), c)
+    PostIncLocal(i) -> PostIncLocal(position(i))
+    PostDecLocal(i) -> PostDecLocal(position(i))
+    GetElemLocals(a, b) -> GetElemLocals(position(a), position(b))
+    GetElemPostInc(a, b) -> GetElemPostInc(position(a), position(b))
+    BinOpLocalField(k, i, key) -> BinOpLocalField(k, position(i), key)
+    BinOpPut(k, d) -> BinOpPut(k, position(d))
+    BinOpConstPut(k, c, d) -> BinOpConstPut(k, c, position(d))
+    BinOpLocalPut(k, i, d) -> BinOpLocalPut(k, position(i), position(d))
+    BinOpLocalLocalPut(k, a, b, d) ->
+      BinOpLocalLocalPut(k, position(a), position(b), position(d))
+    other -> other
   }
 }
 
