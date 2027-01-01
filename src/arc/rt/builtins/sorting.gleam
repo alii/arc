@@ -82,9 +82,14 @@ fn merge(
 @external(erlang, "lists", "reverse")
 fn reverse_onto(items: List(a), tail: List(a)) -> List(a)
 
-/// strings in the order of their text, none when something else is among them
-@external(erlang, "arc_rt_sorting_ffi", "strings")
-pub fn strings(items: List(JsVal)) -> Option(List(JsVal))
+pub type Plain {
+  Sorted(List(JsVal))
+  Unsorted(List(JsVal))
+}
+
+/// in the order of their text when all are strings or all are whole numbers
+@external(erlang, "arc_rt_sorting_ffi", "plain")
+pub fn plain(items: List(JsVal)) -> Plain
 
 /// finite numbers by size, none when -0 or something else is among them
 @external(erlang, "arc_rt_sorting_ffi", "numbers")
