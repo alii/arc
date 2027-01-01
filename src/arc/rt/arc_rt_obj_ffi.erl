@@ -170,6 +170,8 @@ proto_read(Cells, Shapes, {?SOME, Id}, K, Fuel) ->
                                        Fuel - 1)
                     end
             end;
+        {?SARRAY_TAG, _, Proto} when ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) ->
+            proto_read(Cells, Shapes, Proto, K, Fuel - 1);
         _ -> miss
     end;
 proto_read(_, _, _, _, _) -> miss.

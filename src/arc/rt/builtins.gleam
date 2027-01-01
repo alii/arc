@@ -541,8 +541,6 @@ pub fn plain_answer(
   args: List(JsVal),
 ) -> Option(JsVal) {
   case token, args {
-    StringN(types.StringPrototypeCharCodeAt), [idx] ->
-      b_string.plain_char_code_at(this, idx)
     WeakN(types.WeakMapGet), [key] -> weak.plain_map_get(st, this, key)
     WeakN(types.WeakMapHas), [key] -> weak.plain_map_has(st, this, key)
     MapN(types.MapGetSize), [] -> b_map.plain_size(st, this)

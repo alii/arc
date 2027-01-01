@@ -217,9 +217,9 @@ get_elem(St, Id, Idx) when ?IS_HANDLE(Id), ?IS_INT(Idx), Idx >= 0 ->
         _ -> miss
     end;
 get_elem(St, S, Idx) when ?IS_INT(Idx), Idx >= 0, ?IS_STR(S) ->
-    case arc_rt_js_string_ffi:char_at(S, Idx) of
-        {?SOME, Ch} -> Ch;
-        ?NONE -> elem_lacking(element(?AGENT_CELLS, St), {?SOME, string_proto(St)}, Idx)
+    case arc_rt_js_string_ffi:char_at(S, Idx, lacking) of
+        lacking -> elem_lacking(element(?AGENT_CELLS, St), {?SOME, string_proto(St)}, Idx);
+        Ch -> Ch
     end;
 get_elem(St, Obj, Key) when ?IS_HANDLE(Obj), (?IS_STR(Key) orelse is_float(Key)) ->
     case arc_rt_val_ffi:property_key_of(Key) of

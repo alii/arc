@@ -102,7 +102,7 @@ new_object(St, Kind, Pair) ->
     'arc@rt@builtins@realm_ops':alloc_object(St, Kind, element(?BUILTINPAIR_PROTOTYPE, Pair)).
 
 new_buffer(St, Pair, Bytes) ->
-    Storage = {bytes, ?BUFFER:kept(Bytes), ?NONE},
+    Storage = {bytes, arc_bytes_ffi:kept(Bytes), ?NONE},
     new_object(St, {?ARRAYBUFFEROBJ_TAG, Storage}, Pair).
 
 %% the arguments

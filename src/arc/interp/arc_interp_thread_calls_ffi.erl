@@ -16,6 +16,7 @@
         end).
 
 %% goes on with V, which a builtin made in A1
+-define(REALM_OPS, 'arc@rt@builtins@realm_ops').
 -define(MADE(V, A1),
         case A1 of
             #agent{next_id = Id, gc_at = Due} when ?DUE_IN_RUN(Id, Due, F#frame.began) ->
@@ -532,39 +533,47 @@ call_native(Fn, St, ?ENV, Site, Args, This, {?PROMISERESOLVEFN_TAG, Promise, 0} 
 call_native(Fn, St, ?ENV, Site, Args, This, Token) ->
     dispatch(Fn, St, ?ENV, Site, Args, This, Token).
 
-of_string(Fn, St, ?ENV, Site, Args, This, Token, Which) when is_binary(This) ->
+of_string(Fn, St, ?ENV, Site, Args, This, Token, Which) when ?IS_STR(This) ->
     case Which of
         string_prototype_char_code_at ->
             case Args of
-                [I] when is_integer(I), I >= 0, I < byte_size(This) ->
+                [I] when is_binary(This), is_integer(I), I >= 0, I < byte_size(This) ->
                     <<_:I/binary, Code, _/binary>> = This,
                     ?GO(?NEXT, Code, St);
-                _ -> call_plain(Fn, St, ?ENV, Site, Args, This, Token)
+                _ -> ?UNLESS_MISS(arc_rt_string_ffi:method(Which, This, Args))
             end;
         string_prototype_symbol_iterator ->
             ?IF_DONE(arc_rt_iterators_ffi:made(A, Which, This));
-        _ ->
-            case arc_rt_string_ffi:ascii_method(Which, This, Args) of
+        string_prototype_split ->
+            case arc_rt_string_ffi:split(This, Args) of
                 miss -> of_regexp(Fn, St, ?ENV, Site, Args, This, Token, Which);
-                V when is_binary(V), byte_size(V) >= ?LONG_TEXT ->
+                Pieces ->
+                    {Array, A1} = ?REALM_OPS:new_array_of(A, Pieces),
+                    ?MADE(Array, A1)
+            end;
+        _ ->
+            case arc_rt_string_ffi:method(Which, This, Args) of
+                miss -> of_regexp(Fn, St, ?ENV, Site, Args, This, Token, Which);
+                V when ?IS_LONG_STR(V) ->
                     {_, A1} = arc_rt_string_ffi:made({V, A}, Which),
                     ?MADE(V, A1);
                 V -> ?GO(?NEXT, V, St)
             end
     end;
+of_string(Fn, St, ?ENV, Site, Args, This, Token, Which)
+  when Which =:= string_constructor; Which =:= string_from_char_code;
+       Which =:= string_from_code_point ->
+    case arc_rt_string_ffi:function(Which, Args) of
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        V when ?IS_LONG_STR(V) ->
+            {_, A1} = arc_rt_string_ffi:made({V, A}, Which),
+            ?MADE(V, A1);
+        V -> ?GO(?NEXT, V, St)
+    end;
+of_string(Fn, St, ?ENV, Site, Args, This, Token, string_prototype_symbol_iterator = Which) ->
+    ?IF_DONE(arc_rt_iterators_ffi:made(A, Which, This));
 of_string(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
-    case Which of
-        string_prototype_char_code_at -> call_plain(Fn, St, ?ENV, Site, Args, This, Token);
-        string_constructor ->
-            case Args of
-                [V | _] when ?IS_NUM(V); is_binary(V) ->
-                    ?GO(?NEXT, arc_rt_ops_ffi:str_of(V), St);
-                _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
-            end;
-        string_prototype_symbol_iterator ->
-            ?IF_DONE(arc_rt_iterators_ffi:made(A, Which, This));
-        _ -> of_regexp(Fn, St, ?ENV, Site, Args, This, Token, Which)
-    end.
+    of_regexp(Fn, St, ?ENV, Site, Args, This, Token, Which).
 
 %% a call that gives {value, agent} without running code or throwing, or is not_plain
 -define(PLAINLY(Call),
@@ -640,6 +649,8 @@ of_array(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
         _ when Which =:= array_prototype_values; Which =:= array_prototype_keys;
                Which =:= array_prototype_entries ->
             ?IF_DONE(arc_rt_iterators_ffi:made(A, Which, This));
+        array_prototype_to_string when ?IS_HANDLE(This) ->
+            ?IF_DONE(arc_rt_to_primitive_ffi:joined(A, This));
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end.
 

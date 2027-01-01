@@ -29,7 +29,7 @@ sort(Kind, Bin) ->
         [Run] -> Run;
         _ -> merged(Kind, Size, PerRun * Size, Runs)
     end,
-    arc_rt_buffer_ffi:kept(with_apart(Kind, Apart, Sorted)).
+    arc_bytes_ffi:kept(with_apart(Kind, Apart, Sorted)).
 
 %% the numbers of a tree array from the lowest up, or for -1 from the highest down. False
 %% when something else or a -0 is among them

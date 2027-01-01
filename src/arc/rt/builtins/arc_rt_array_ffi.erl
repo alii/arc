@@ -397,6 +397,7 @@ piece(Els, Idx, Count, Sep) ->
 without_seps([Text], Acc) -> [Text | Acc];
 without_seps([Text, _ | Rest], Acc) -> without_seps(Rest, [Text | Acc]).
 
+texts([V | Rest], Sep) when is_binary(V) -> [Sep, V | texts(Rest, Sep)];
 texts([V | Rest], Sep) -> [Sep, text(V) | texts(Rest, Sep)];
 texts([], _) -> [].
 

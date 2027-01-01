@@ -95,7 +95,7 @@ float16(<<>>, T) -> T.
 encode(Kind, Values) -> found(encode(Kind, Values, <<>>)).
 
 found(miss) -> ?NONE;
-found(Bin) -> {?SOME, arc_rt_buffer_ffi:kept(Bin)}.
+found(Bin) -> {?SOME, arc_bytes_ffi:kept(Bin)}.
 
 %% one more after what is there
 append(Kind, Bin, V) -> encode(Kind, [V], Bin).
@@ -230,7 +230,7 @@ number(V) ->
 %% the bytes of From's elements, as To's
 converted(Kind, Kind, Bin) -> Bin;
 converted(From, To, Bin) ->
-    arc_rt_buffer_ffi:kept(converted(From, To, Bin, ?CHUNK * size_of(From), <<>>)).
+    arc_bytes_ffi:kept(converted(From, To, Bin, ?CHUNK * size_of(From), <<>>)).
 
 converted(From, To, Bin, Bytes, Acc) ->
     case Bin of
