@@ -1,4 +1,6 @@
+import arc/bytecode/opcode
 import arc/compiler
+import arc/internal/tuple_array
 import arc/interp/entry
 import arc/module
 import arc/module/dynamic_import
@@ -650,10 +652,101 @@ pub fn import_meta_is_one_empty_object_unless_the_host_says_more_test() {
   let source =
     "const same = () => import.meta;
      export const v = String([same() === import.meta, Object.getPrototypeOf(import.meta), Object.keys(import.meta).length]);"
+  use source <- list.each([source, long(source)])
   let #(resolve, load) = loader.no_imports()
   let assert Ok(bundle) =
     module.compile_bundle("/main.js", source, resolve, load)
   let assert #(Ok(evaluated), st) =
     module.evaluate_bundle(agent(), bundle, rt_async.no_drain)
   assert classify(export(st, evaluated, "v")) == KStr("true,,0")
+}
+
+// more text than a module may have and still be compiled whole
+fn long(source: String) -> String {
+  source <> "\n//" <> string.repeat(" and more", 500)
+}
+
+fn waiting_functions(compiled: module.CompiledModule) -> Int {
+  use op <- list.count(tuple_array.to_list(compiled.template.bytecode))
+  case op {
+    opcode.MakeLazyClosure(..) -> True
+    _ -> False
+  }
+}
+
+pub fn the_functions_of_a_long_module_wait_for_their_first_calls_test() {
+  let source =
+    "export function used(a) { /* long enough to be worth leaving for later */ return a; }
+     export const unused = (a) => { /* long enough to be worth leaving for later */ return a; };"
+  assert waiting_functions(alone("/short.js", source)) == 0
+  assert waiting_functions(alone("/long.js", long(source))) == 2
+}
+
+pub fn a_waiting_function_is_callable_before_its_module_runs_test() {
+  let assert #(Ok(evaluated), st) =
+    evaluate(
+      [
+        #(
+          "/a.js",
+          long(
+            "import { early } from '/b.js'; import { n } from '/n.js';
+             export let count = 0;
+             export function a(by) { const add = () => { count += by; return [count, n]; }; return add(); }
+             export class C { #v = 1; get v() { const read = () => { /* long enough to wait */ return this.#v + count; }; return read(); } }
+             export const r = [...early, ...a(2), new C().v].join();",
+          ),
+        ),
+        #(
+          "/b.js",
+          "import { a } from '/a.js';
+           export let early; try { early = a(1); } catch (e) { early = [e.name]; }",
+        ),
+        #("/n.js", "export const n = 'n';"),
+      ],
+      rt_async.drain,
+    )
+  // count is not there yet for the first call
+  assert classify(export(st, evaluated, "r")) == KStr("ReferenceError,2,n,3")
+}
+
+pub fn a_waiting_function_has_its_text_after_collections_test() {
+  let #(resolve, load) =
+    files([
+      #(
+        "/main.js",
+        "import { later } from '/dep.js'; export const r = later();",
+      ),
+      #(
+        "/dep.js",
+        long(churning_module("x"))
+          <> "\nexport const later = () => { /* long enough to be worth leaving for later */ return v; };",
+      ),
+    ])
+  let assert Ok(source) = load("/main.js", [])
+  let assert loader.SourceText(source) = source
+  let assert Ok(bundle) =
+    module.compile_bundle("/main.js", source, resolve, load)
+  let assert #(Ok(evaluated), st) =
+    module.evaluate_bundle(small_gc_agent(), bundle, rt_async.drain)
+  assert classify(export(st, evaluated, "r")) == KStr("x300300")
+}
+
+pub fn a_long_module_s_lines_and_syntax_errors_stay_the_same_test() {
+  let source =
+    "export function bad() {\n  /* long enough to be worth leaving for later */\n  throw new Error('no');\n}\nbad();"
+  let assert #(Error(module.EvaluationError(thrown)), st) =
+    evaluate([#("/bad.js", long(source))], rt_async.drain)
+  assert string.starts_with(
+    rt_inspect.format_error(st, thrown),
+    "Error: no\n    at bad (/bad.js:3)\n    at /bad.js:5",
+  )
+  let #(resolve, load) = loader.no_imports()
+  let broken =
+    "function f() { /* long enough to be left for later */ let a; let a; }"
+  let message = fn(source) {
+    let assert Error(error) =
+      module.compile_bundle("/m.js", source, resolve, load)
+    module.format_compile_bundle_error(error)
+  }
+  assert message(long(broken)) == message(broken)
 }
