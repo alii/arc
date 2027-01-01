@@ -14,8 +14,8 @@ import arc/rt/types.{
   BoundFn, BytecodeFn, CompiledFn, DataProperty, DynamicFunction, FunctionApply,
   FunctionBind, FunctionCall, FunctionConstructor, FunctionHasInstance,
   FunctionN, FunctionPrototypeCall, FunctionToString, KHandle, KNull, KStr,
-  KUndef, NativeFn, NoElements, ProxyObj, SObject, StringKey, ThrowTypeErrorFn,
-  classify, mk_bool, mk_int, mk_object, mk_string, mk_undefined,
+  KUndef, NativeFn, NoElements, ProxyObj, SObject, ThrowTypeErrorFn, classify,
+  mk_bool, mk_int, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -51,7 +51,6 @@ pub fn init(
         ),
         proto: Some(func_proto),
         props: common.named_props([#("length", len_p), #("name", name_p)]),
-        symbol_props: [],
         elements: NoElements,
         extensible: integrity.False,
       ),
@@ -83,7 +82,7 @@ pub fn init(
     common.add_symbol_property(
       st,
       func_proto,
-      types.symbol_has_instance,
+      names.symbol_has_instance,
       has_instance_prop,
     )
   let #(proto_len, st) = common.fn_length_property(st, 0)
@@ -247,7 +246,7 @@ pub fn create_dynamic_function(
         rt_obj.define_own_data(
           st,
           h,
-          StringKey(names.name),
+          names.name,
           mk_string("anonymous"),
           writable: False,
           enumerable: False,
@@ -291,9 +290,7 @@ fn function_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
         SObject(kind: CompiledFn(..), ..)
         | SObject(kind: BytecodeFn(..), ..)
         | SObject(kind: NativeFn(..), ..) -> {
-          let name = case
-            rt_obj.ordinary_own_property(st, h, StringKey(names.name))
-          {
+          let name = case rt_obj.ordinary_own_property(st, h, names.name) {
             Some(DataProperty(value: v, ..)) ->
               case classify(v) {
                 KStr(n) -> n

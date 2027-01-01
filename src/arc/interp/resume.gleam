@@ -26,9 +26,9 @@ import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/realm as rt_realm
 import arc/rt/types.{
-  type Agent, type IteratorRecord, type JsVal, type Step, Agent, KNull, KUndef,
-  ResumeFrame, StepAwait, StepReturn, StepThrow, StepYield, StringKey, classify,
-  mk_int, mk_object, mk_undefined,
+  type Agent, type Handle, type IteratorRecord, type JsVal, type Step, Agent,
+  KNull, KUndef, ResumeFrame, StepAwait, StepReturn, StepThrow, StepYield,
+  classify, mk_int, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/option.{type Option, None, Some}
@@ -63,6 +63,35 @@ pub fn complete(state: State, site: String) -> #(Result(JsVal, JsVal), State) {
 
 pub fn complete_call(state: State) -> #(Result(JsVal, JsVal), Agent) {
   call_result(state.agent, interpreter.execute(state))
+}
+
+// what an async function's turn came to that threaded code began from a job, for
+// threaded code to call by name
+pub fn async_turn_ended(
+  agent: Agent,
+  context: Handle,
+  promise: Handle,
+  outcome: Result(#(Outcome, State), VmError),
+) -> Agent {
+  let m = frames.mark(agent)
+  let #(step, agent) = step_ended(agent, outcome)
+  frames.settle(agent, m)
+  |> rt_async.drive_async_step(Some(context), promise, step)
+}
+
+// called by name from threaded code
+pub fn step_ended(
+  agent: Agent,
+  outcome: Result(#(Outcome, State), VmError),
+) -> #(Step, Agent) {
+  case outcome {
+    Ok(#(Suspended(kind, v), state)) -> step_of(Parked(kind, v, state))
+    _ ->
+      case call_result(agent, outcome) {
+        #(Ok(v), agent) -> #(StepReturn(v), agent)
+        #(Error(e), agent) -> #(StepThrow(e), agent)
+      }
+  }
 }
 
 // called by name from threaded code
@@ -298,7 +327,7 @@ fn delegate_method(
     state,
     rt_obj.get_prop,
     iterator,
-    StringKey(named(name)),
+    named(name),
   ))
   case classify(method) {
     KUndef | KNull -> #(None, state)

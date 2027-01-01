@@ -2,7 +2,7 @@
 -module(arc_interp_ffi).
 -export([for_in_list/1,
          type_of/2, type_name/1,
-         box_get/2, cell_of/2, list_from_array_like/2, instance_of/4]).
+         box_get/2, cell_of/2, opened_cell_of/2, list_from_array_like/2, instance_of/3]).
 
 -include("../rt/arc_rt_layout.hrl").
 -include("../rt/arc_rt_arena.hrl").
@@ -16,7 +16,7 @@ type_of(A) when A =:= js_nan; ?IS_INF(A) -> <<"number">>;
 type_of(B) when is_binary(B) -> <<"string">>;
 type_of({?STR_TAG, _, _, _}) -> <<"string">>;
 type_of({js_bigint, _}) -> <<"bigint">>;
-type_of({js_sym, _}) -> <<"symbol">>;
+type_of({?KEY_SYMBOL, _, _}) -> <<"symbol">>;
 type_of(js_tdz) -> <<"undefined">>;
 type_of(_) -> miss.
 
@@ -43,7 +43,8 @@ type_of(St, {?HANDLE_TAG, Id}) ->
                 ?PROXYOBJ_TAG -> miss;
                 _ -> <<"object">>
             end;
-        Cell when element(1, Cell) =:= ?SSHAPEDOBJECT_TAG -> <<"object">>;
+        {?SARRAY_TAG, _, _} -> <<"object">>;
+        Cell when ?IS_SHAPED(Cell) -> <<"object">>;
         _ -> miss
     end;
 type_of(_St, V) -> type_of(V).
@@ -58,13 +59,20 @@ cell_of(St, {?HANDLE_TAG, Id}) ->
     end;
 cell_of(_, _) -> miss.
 
+opened_cell_of(St, V) ->
+    case cell_of(St, V) of
+        miss -> miss;
+        Cell -> arc_rt_store_ffi:opened(Cell)
+    end.
+
 %% §7.3.20 for plain arrays and unmapped arguments, holes miss
 list_from_array_like(St, {?HANDLE_TAG, Id}) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, {?ELEMS_DENSE, A}, _}
+        {?SARRAY_TAG, Items, _} -> hole_free(arc_tree_array_ffi:to_list(Items));
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, {?ELEMS_DENSE, A}, _}
           when map_size(Props) =:= 0 ->
             dense_list(A, Len);
-        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, Mapped}, _, Props, _,
+        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, Mapped}, _, Props,
          {?ELEMS_DENSE, A}, _}
           when map_size(Props) =:= 2, (Mapped =:= ?NONE orelse Mapped =:= {?SOME, []}) ->
             case Props of
@@ -75,7 +83,7 @@ list_from_array_like(St, {?HANDLE_TAG, Id}) ->
                     dense_list(A, element(?DATAPROPERTY_VALUE, Prop));
                 _ -> miss
             end;
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, _, Props, _, _, _}
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, _, Props, _, _}
           when map_size(Props) =:= 0 ->
             [];
         _ -> miss
@@ -106,8 +114,8 @@ box_get(St, {?HANDLE_TAG, Id}) ->
 box_get(_, _) -> miss.
 
 %% §13.10.2 + §7.3.22 when @@hasInstance is provably the intrinsic; proxies miss
-instance_of(_, js_tdz, _, _) -> miss;
-instance_of(St, V, {?HANDLE_TAG, CId}, Sym) ->
+instance_of(_, js_tdz, _) -> miss;
+instance_of(St, V, {?HANDLE_TAG, CId}) ->
     Cells = element(?AGENT_CELLS, St),
     {?HANDLE_TAG, FP} =
         element(?BUILTINPAIR_PROTOTYPE,
@@ -118,7 +126,7 @@ instance_of(St, V, {?HANDLE_TAG, CId}, Sym) ->
             case
                 (Kind =:= ?BYTECODEFN_TAG orelse Kind =:= ?COMPILEDFN_TAG
                  orelse Kind =:= ?NATIVEFN_TAG)
-                andalso ordinary_has_instance(Cells, Cell, FP, Sym, ?MAX_PROTO_HOPS)
+                andalso ordinary_has_instance(Cells, Cell, FP, ?MAX_PROTO_HOPS)
             of
                 false -> miss;
                 true ->
@@ -140,44 +148,41 @@ instance_of(St, V, {?HANDLE_TAG, CId}, Sym) ->
             end;
         _ -> miss
     end;
-instance_of(_, _, _, _) -> miss.
+instance_of(_, _, _) -> miss.
 
-ordinary_has_instance(_, _, _, _, 0) -> false;
-ordinary_has_instance(Cells, Cell, FP, Sym, Fuel) ->
-    (not lists:keymember(Sym, 1, element(?SOBJECT_SYMBOL_PROPS, Cell)))
-        andalso case element(?SOBJECT_PROTO, Cell) of
+ordinary_has_instance(_, _, _, 0) -> false;
+ordinary_has_instance(Cells, Cell, FP, Fuel) ->
+    Keys = case element(1, Cell) of
+        ?SOBJECT_TAG -> element(?SOBJECT_PROPS, Cell);
+        {_, Offs} -> Offs;
+        ?SARRAY_TAG -> #{}
+    end,
+    (not is_map_key(?KEY_ID(?SYMBOL_HAS_INSTANCE), Keys))
+        andalso case ?PROTO_OF(Cell) of
                     ?NONE -> true;
                     {?SOME, {?HANDLE_TAG, FP}} -> true;
-                    {?SOME, {?HANDLE_TAG, P}} -> plain_above(Cells, P, FP, Sym, Fuel - 1);
+                    {?SOME, {?HANDLE_TAG, P}} -> plain_above(Cells, P, FP, Fuel - 1);
                     _ -> false
                 end.
 
-plain_above(Cells, P, FP, Sym, Fuel) ->
-    case arc_rt_arena_ffi:get(P, Cells) of
-        %% shapes hold string keys only
-        {?SSHAPEDOBJECT_TAG, _, ?NONE, _, _} -> true;
-        {?SSHAPEDOBJECT_TAG, _, {?SOME, {?HANDLE_TAG, FP}}, _, _} -> true;
-        {?SSHAPEDOBJECT_TAG, _, {?SOME, {?HANDLE_TAG, Q}}, _, _} ->
-            plain_above(Cells, Q, FP, Sym, Fuel - 1);
-        Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
-            case kind_tag(element(?SOBJECT_KIND, Cell)) of
-                ?PROXYOBJ_TAG -> false;
-                _ -> ordinary_has_instance(Cells, Cell, FP, Sym, Fuel)
-            end;
-        _ -> false
-    end.
+plain_above(Cells, P, FP, Fuel) ->
+    Cell = arc_rt_arena_ffi:get(P, Cells),
+    (element(1, Cell) =/= ?SOBJECT_TAG
+     orelse kind_tag(element(?SOBJECT_KIND, Cell)) =/= ?PROXYOBJ_TAG)
+        andalso ordinary_has_instance(Cells, Cell, FP, Fuel).
 
 %% §7.3.22 step 7
 chain_reaches(_, _, _, 0) -> miss;
 chain_reaches(Cells, VId, PId, Fuel) ->
     case arc_rt_arena_ffi:get(VId, Cells) of
         Cell when element(1, Cell) =:= ?SOBJECT_TAG;
-                  element(1, Cell) =:= ?SSHAPEDOBJECT_TAG ->
+                  ?IS_SHAPED(Cell);
+                  element(1, Cell) =:= ?SARRAY_TAG ->
             case element(1, Cell) =:= ?SOBJECT_TAG
                  andalso kind_tag(element(?SOBJECT_KIND, Cell)) =:= ?PROXYOBJ_TAG of
                 true -> miss;
                 false ->
-                    case element(?CELL_PROTO, Cell) of
+                    case ?PROTO_OF(Cell) of
                         ?NONE -> false;
                         {?SOME, {?HANDLE_TAG, PId}} -> true;
                         {?SOME, {?HANDLE_TAG, Next}} ->

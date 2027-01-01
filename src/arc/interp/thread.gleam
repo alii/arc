@@ -5,10 +5,11 @@ import arc/interp/state.{type Outcome, type State, type VmError}
 import arc/rt/bytecode.{type FuncTemplate, FuncTemplate}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type ObjKind, BytecodeFn, SObject,
-  StoreMeta,
+  type Agent, type Handle, type JsVal, type ObjKind, type Resume, BytecodeFn,
+  SObject, StoreMeta,
 }
 import gleam/dict
+import gleam/option.{type Option}
 import gleam/result
 
 /// runs from state.pc until the outermost frame finishes or parks
@@ -27,6 +28,20 @@ pub fn prepare(
   this: JsVal,
   general: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
 ) -> fn(Agent, List(JsVal)) -> #(JsVal, Agent)
+
+/// JsOps.resume_async
+@external(erlang, "arc_interp_thread_ffi", "resume_async")
+pub fn resume_async(
+  agent: Agent,
+  context: Handle,
+  resume: Resume,
+  promise: Handle,
+  value: JsVal,
+) -> Option(Agent)
+
+/// JsOps.resume_turns
+@external(erlang, "arc_interp_thread_ffi", "resume_turns")
+pub fn resume_turns(agent: Agent) -> Agent
 
 /// the template of the function at `fn_h`, ready to run. From the second call of
 /// its code on, the function keeps it

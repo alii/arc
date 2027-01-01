@@ -1,4 +1,5 @@
 import arc/bytecode/key.{named}
+import arc/bytecode/names
 import arc/host.{Context}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
@@ -7,8 +8,7 @@ import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, Handle, HostObj, KHandle, KStr, NativeFn,
-  SObject, StringKey, classify, mk_int, mk_number, mk_object, mk_string,
-  mk_undefined,
+  SObject, classify, mk_int, mk_number, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict
@@ -271,7 +271,7 @@ pub fn host_object_round_trips_typed_test() {
     rt_obj.define_own_data(
       ctx.agent,
       handle(tagged_proto),
-      types.SymbolKey(types.symbol_to_string_tag),
+      names.symbol_to_string_tag,
       mk_string("Pid"),
       writable: False,
       enumerable: False,
@@ -404,7 +404,7 @@ pub fn with_context_runs_body_and_drains_test() {
             rt_obj.set_prop(
               st,
               global(st, "shared").0,
-              StringKey(named("v")),
+              named("v"),
               host.first_arg(args),
             )
           #(Ok(mk_undefined()), Context(..ctx, agent: st))

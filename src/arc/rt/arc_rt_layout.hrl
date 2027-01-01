@@ -33,10 +33,12 @@
 -define(STORE_PLAIN_WRITE_PROTOS, 6).
 -define(STORE_GLOBAL_EPOCH, 7).
 -define(STORE_OPS, 8).
+-define(STORE_MICROTASKS, 9).
 -define(STORE_PINNED_ROOTS, 10).
 -define(STORE_META, 11).
 -define(STORE_SIZE, 11).
 -define(STOREMETA_PLAIN_INDEX_PROTOS, 12).
+-define(STOREMETA_ASYNC_CONTEXT, 13).
 -define(STOREMETA_HOOKS, 21).
 -define(STOREMETA_JSON_KEYS, 35).
 -define(STOREMETA_SIZE, 38).
@@ -56,6 +58,7 @@
 -define(REALM_MAP, 18).
 -define(REALM_SET, 19).
 -define(REALM_DATE, 24).
+-define(REALM_PROMISE, 26).
 -define(REALM_ITERATOR_PROTO, 36).
 -define(REALM_ARRAY_ITER_PROTO, 37).
 -define(REALM_STRING_ITER_PROTO, 38).
@@ -143,34 +146,67 @@
 -define(SOBJECT_KIND, 2).
 -define(SOBJECT_PROTO, 3).
 -define(SOBJECT_PROPS, 4).
--define(SOBJECT_SYMBOL_PROPS, 5).
--define(SOBJECT_ELEMENTS, 6).
--define(SOBJECT_EXTENSIBLE, 7).
+-define(SOBJECT_ELEMENTS, 5).
+-define(SOBJECT_EXTENSIBLE, 6).
 %% what that holds besides a boolean, where it matters here
 -define(FROZEN, frozen).
--define(SOBJECT_SIZE, 7).
+-define(SOBJECT_SIZE, 6).
+
+%% an object with a shape is {{ShapeId, Offsets}, Prototype, V1, .., Vn}, its values
+%% in the order the keys were added. The pair is one term for all objects of the
+%% shape, and no other cell has a tuple there. Only kernels that read the arena
+%% themselves see this: cell_get gives an SShapedObject, with the cell as its slots
+-define(IS_SHAPED(Cell), is_tuple(element(1, Cell))).
+-define(HELD_SHAPE(Cell), element(1, Cell)).
+-define(SHAPE_ID(Cell), element(1, element(1, Cell))).
+-define(OFFSETS(Cell), element(2, element(1, Cell))).
+-define(SHAPED_PROTO(Cell), element(2, Cell)).
+-define(SLOT_AT(Cell, Off), element((Off) + 3, Cell)).
+-define(SLOT_SET(Cell, Off, V), setelement((Off) + 3, Cell, V)).
+-define(SLOT_COUNT(Cell), (tuple_size(Cell) - 2)).
+-define(SLOT_VALUES(Cell), tl(tl(tuple_to_list(Cell)))).
+%% the cell once it has one more, which takes it to Shape
+-define(SLOT_ADDED(Cell, Shape, V), erlang:append_element(setelement(1, Cell, Shape), V)).
 
 -define(SSHAPEDOBJECT_TAG, s_shaped_object).
--define(SSHAPEDOBJECT_SHAPE_ID, 2).
+-define(SSHAPEDOBJECT_SHAPE, 2).
 -define(SSHAPEDOBJECT_PROTO, 3).
 -define(SSHAPEDOBJECT_SLOTS, 4).
--define(SSHAPEDOBJECT_OFFSETS, 5).
--define(SSHAPEDOBJECT_SIZE, 5).
+-define(SSHAPEDOBJECT_SIZE, 4).
 
-%% proto sits at the same position in both object cells
--define(CELL_PROTO, ?SOBJECT_PROTO).
+%% an array that is as long as its items, can grow and has no other property. Only
+%% kernels that read the arena themselves see one: cell_get gives it as an SObject
+-define(SARRAY_TAG, s_array).
+-define(SARRAY_ITEMS, 2).
+-define(SARRAY_PROTO, 3).
+-define(SARRAY_SIZE, 3).
+-define(ITEM_COUNT(Items),
+        (case Items of
+             {?VEC_TAG, ItemCount, _, _, _, _} -> ItemCount;
+             _ -> tuple_size(Items)
+         end)).
+
+%% the prototype of any kind of object
+-define(PROTO_OF(Cell),
+        (case ?IS_SHAPED(Cell) of
+             true -> ?SHAPED_PROTO(Cell);
+             false -> element(?SOBJECT_PROTO, Cell)
+         end)).
 
 %% the shape an empty `{}` is born on; `new` receivers are born on 0
 -define(PLAIN_EMPTY_SHAPE, 1).
+-define(PLAIN_EMPTY_HELD, {?PLAIN_EMPTY_SHAPE, #{}}).
+-define(RECEIVER_HELD, {0, #{}}).
 -define(ITER_RESULT_SHAPE, 2).
-%% ShapeDesc and the shape slots tuple
+%% ShapeDesc
 -define(SHAPE_TAG, shape_desc).
 -define(SHAPE_SLOT_COUNT, 2).
--define(SHAPE_OFFSETS, 3).
+-define(SHAPE_HELD, 3).
 -define(SHAPE_TRANSITIONS, 4).
--define(SHAPE_SIZE, 4).
--define(SLOT_AT(Slots, Off), element((Off) + 1, Slots)).
--define(SLOT_SET(Slots, Off, V), setelement((Off) + 1, Slots, V)).
+-define(SHAPE_KEYS, 5).
+-define(SHAPE_COPIES, 6).
+-define(SHAPE_NAMES, 7).
+-define(SHAPE_SIZE, 7).
 
 %% ObjKind
 -define(ORDINARY, ordinary).
@@ -251,7 +287,12 @@
 -define(SETITER_VALUES, set_iter_values).
 
 -define(PROMISEOBJ_TAG, promise_obj).
+-define(PROMISEPENDING_TAG, promise_pending).
 -define(PROMISEFULFILLED_TAG, promise_fulfilled).
+-define(PROMISEREACTION_TAG, promise_reaction).
+-define(REACTIONJOB_TAG, reaction_job).
+-define(IDENTITY_PASS_THROUGH, identity_pass_through).
+-define(THROWER_PASS_THROUGH, thrower_pass_through).
 
 -define(GENERATOROBJ_TAG, generator_obj).
 -define(GENERATOROBJ_DATA, 2).
@@ -323,13 +364,14 @@
 %% writable, enumerable, configurable data property
 -define(PLAIN_PROPERTY(V, Seq), {?DATAPROPERTY_TAG, V, true, true, true, Seq}).
 
-%% PropertyKey and ObjectKey
+%% PropertyKey
 -define(KEY_NAMED, named).
 -define(KEY_INDEX, index).
 -define(KEY_PRIVATE, private).
--define(STRINGKEY_TAG, string_key).
--define(SYMBOLKEY_TAG, symbol_key).
-%% named and private keys are {Tag, Id, Text}
+-define(KEY_PRIVATE_METHOD, private_method).
+-define(KEY_SYMBOL, symbol).
+%% every key but an index is {Tag, Id, Text}. A symbol's "text" is its SymbolId,
+%% and a symbol as a value is its key
 -define(KEY_ID(K), element(2, K)).
 -define(KEY_TEXT(K), element(3, K)).
 %% an object's props are #{Slot => {Text, Property}}. A name's slot is its id,
@@ -338,6 +380,11 @@
 %% there they answer miss, and if nothing is there the name is absent.
 %% An index has a slot no id can be, and no text
 -define(INDEX_SLOT(Idx), (-1 - (Idx))).
+%% what a slot tells of the key in it
+-define(IS_NAMED_SLOT(Slot), (Slot >= 0 andalso Slot band 1 =:= 0)).
+-define(IS_PRIVATE_SLOT(Slot), (Slot >= 0 andalso Slot band 1 =:= 1)).
+-define(IS_INDEX_SLOT(Slot), (Slot < 0 andalso Slot >= -(1 bsl 33))).
+-define(IS_SYMBOL_SLOT(Slot), (Slot < -(1 bsl 33))).
 -define(NAMED_ENTRY(K, Prop), {?KEY_TEXT(K), Prop}).
 -define(INDEX_ENTRY(Prop), {<<>>, Prop}).
 %% an id with this bit holds its whole text, so equal ids are equal keys
@@ -367,9 +414,11 @@
 -define(INDEX_KEY, {?KEY_NAMED, 6209341068770, <<"index">>}).
 -define(INPUT_KEY, {?KEY_NAMED, 6209344230866, <<"input">>}).
 -define(GROUPS_KEY, {?KEY_NAMED, 1580864682443214, <<"groups">>}).
-%% SymbolId
--define(SYMBOL_ITERATOR, {well_known_symbol, sym_iterator}).
--define(SYMBOL_SPECIES, {well_known_symbol, sym_species}).
+-define(WELL_KNOWN(N, Which), {?KEY_SYMBOL, -(1 bsl 33) + 2 - 4 * (N), {well_known_symbol, Which}}).
+-define(SYMBOL_ITERATOR, ?WELL_KNOWN(2, sym_iterator)).
+-define(SYMBOL_HAS_INSTANCE, ?WELL_KNOWN(3, sym_has_instance)).
+-define(SYMBOL_IS_CONCAT_SPREADABLE, ?WELL_KNOWN(4, sym_is_concat_spreadable)).
+-define(SYMBOL_SPECIES, ?WELL_KNOWN(6, sym_species)).
 
 %% Elements
 -define(ELEMS_NONE, no_elements).
@@ -413,13 +462,14 @@
 -define(MAX_SAFE_INT, 9007199254740991).
 %% proto chain hops a kernel walks before it answers miss
 -define(MAX_PROTO_HOPS, 64).
-%% limits.max_shape_slots
--define(MAX_SHAPE_SLOTS, 64).
 %% limits.shapes_to_spare
 -define(SHAPES_TO_SPARE, 4096).
+%% limits.max_shape_slots
+-define(MAX_SHAPE_SLOTS, 64).
 %% an index up to here, or this far past the end, needs no map to hold it
 -define(MAX_GAP, 1024).
 -define(MAX_DENSE_INDEX, 10000000).
+-define(MAX_STRING_BYTES, 268435456).
 
 %% the agent after a write to a global object, which its readers have to hear of
 -define(GLOBAL_WRITTEN(St), arc_rt_store_ffi:global_written(St)).
@@ -452,12 +502,12 @@
                    Id + 1)).
 
 %% §7.4.16 the cell createiteratorresultobject makes
--define(ITER_RESULT_OFFSETS,
-        #{?KEY_ID(?VALUE_KEY) => {?VALUE_KEY, 0}, ?KEY_ID(?DONE_KEY) => {?DONE_KEY, 1}}).
+-define(ITER_RESULT_HELD,
+        {?ITER_RESULT_SHAPE,
+         #{?KEY_ID(?VALUE_KEY) => {?VALUE_KEY, 0}, ?KEY_ID(?DONE_KEY) => {?DONE_KEY, 1}}}).
 -define(ITER_RESULT(St, V, Done),
-        {?SSHAPEDOBJECT_TAG, ?ITER_RESULT_SHAPE,
-         ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)), {V, Done},
-         ?ITER_RESULT_OFFSETS}).
+        {?ITER_RESULT_HELD,
+         ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)), V, Done}).
 
 %% which builtin a native fn cell dispatches to, else none
 -define(NATIVE_TOKEN(Cell),
@@ -498,12 +548,13 @@
 -define(SHAPE_STEP(K),
         (case ?ID_IS_EXACT(?KEY_ID(K)) of
              true -> ?KEY_ID(K);
-             false -> ?KEY_TEXT(K)
+             false when element(1, K) =:= ?KEY_NAMED -> ?KEY_TEXT(K);
+             false -> K
          end)).
-%% known successor shape for a step, as {To, ToOffsets}, else miss
+%% known successor shape for a step, as its objects hold it, else miss
 -define(SHAPED_NEXT(Shapes, Sid, Step),
         (case Shapes of
-             #{Sid := {?SHAPE_TAG, _, _, #{Step := NextShape}}} -> NextShape;
+             #{Sid := {?SHAPE_TAG, _, _, #{Step := NextShape}, _, _, _}} -> NextShape;
              _ -> miss
          end)).
 
@@ -529,7 +580,7 @@
                          case K of
                              {?KEY_NAMED, _, <<KeyC, _/binary>>}
                                when KeyC >= $a, KeyC =< $z -> true;
-                             _ -> false
+                             _ -> element(1, K) =/= ?KEY_NAMED
                          end;
                      ?ARRAYOBJ_TAG -> ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY);
                      ?STRINGOBJ_TAG -> ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY);

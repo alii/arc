@@ -1,7 +1,7 @@
 %% array kernels. an export may return miss
 -module(arc_rt_array_ffi).
 -export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, pop/2, join/3,
-         scan_whole_array/4]).
+         scan_whole_array/4, chain_free/5, chain_index_range_plain/4]).
 
 -include("../arc_rt_layout.hrl").
 -compile({inline, [elem_at/2]}).
@@ -16,10 +16,10 @@ index_range_plain(St, Props, Proto, Start, Count) ->
 chain_index_range_plain(_, ?NONE, _, _) -> true;
 chain_index_range_plain(Cells, {?SOME, {?HANDLE_TAG, Id}}, Start, Count) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, Proto, _, _, _, _}
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, Proto, _, _, _}
           when Start >= Length ->
             chain_index_range_plain(Cells, Proto, Start, Count);
-        {?SOBJECT_TAG, Kind, Proto, Props, _, Els, _} ->
+        {?SOBJECT_TAG, Kind, Proto, Props, Els, _} ->
             case Kind of
                 _ when element(1, Kind) =:= ?PROXYOBJ_TAG -> false;
                 {?STRINGOBJ_TAG, S} when S =/= <<>> -> false;
@@ -29,20 +29,24 @@ chain_index_range_plain(Cells, {?SOME, {?HANDLE_TAG, Id}}, Start, Count) ->
                     andalso (not props_have_index(Props, Start, Count))
                     andalso chain_index_range_plain(Cells, Proto, Start, Count)
             end;
-        Shaped when element(1, Shaped) =:= ?SSHAPEDOBJECT_TAG ->
-            chain_index_range_plain(Cells, element(?SSHAPEDOBJECT_PROTO, Shaped), Start, Count);
+        Shaped when ?IS_SHAPED(Shaped) ->
+            chain_index_range_plain(Cells, ?SHAPED_PROTO(Shaped), Start, Count);
+        {?SARRAY_TAG, Items, Proto} ->
+            (Start >= ?ITEM_COUNT(Items)
+                orelse not elements_have_index({?ELEMS_DENSE, Items}, Start, Count))
+            andalso chain_index_range_plain(Cells, Proto, Start, Count);
         _ -> true
     end.
 
 props_have_index(Props, Start, 1) -> is_map_key(?INDEX_SLOT(Start), Props);
 props_have_index(_, _, Count) when Count =< 0 -> false;
 props_have_index(Props, _, _) when map_size(Props) =:= 0 -> false;
-props_have_index(Props, _, Count) when Count > 4 -> any_index_key(maps:next(maps:iterator(Props)));
+props_have_index(Props, _, Count) when Count > 4 -> any_index_key(maps:keys(Props));
 props_have_index(Props, Start, Count) -> probe_keys(Props, Start, Start + Count).
 
-any_index_key(none) -> false;
-any_index_key({Slot, _, _}) when Slot < 0 -> true;
-any_index_key({_, _, I}) -> any_index_key(maps:next(I)).
+any_index_key([Slot | _]) when ?IS_INDEX_SLOT(Slot) -> true;
+any_index_key([_ | Slots]) -> any_index_key(Slots);
+any_index_key([]) -> false.
 
 probe_keys(_, Idx, End) when Idx >= End -> false;
 probe_keys(Props, Idx, End) ->
@@ -69,7 +73,9 @@ probe_sparse(M, Idx, End) ->
 %% a whole array with no properties of its own; a hole means take the long way
 scan_whole_array(St, {?HANDLE_TAG, Id}, Search, Eq) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, _, Els, _}
+        {?SARRAY_TAG, Items, _} ->
+            scan_forward({?ELEMS_DENSE, Items}, Search, 0, ?ITEM_COUNT(Items), Eq);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, Els, _}
           when map_size(Props) =:= 0 ->
             scan_forward(Els, Search, 0, Length, Eq);
         _ -> {hole_at, 0}
@@ -136,7 +142,20 @@ eq(same_value_zero, A, B) -> arc_rt_val_ffi:same_value_zero(A, B).
 push(St, {?HANDLE_TAG, Id}, Args) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Sym, Els, true}
+        {?SARRAY_TAG, Items, Proto} ->
+            Len = ?ITEM_COUNT(Items),
+            N = length(Args),
+            NewLen = Len + N,
+            case NewLen =< ?MAX_DENSE_INDEX
+                 andalso chain_free(St, Cells, Proto, Len, N) of
+                false -> push_miss;
+                Free ->
+                    Cell = {?SARRAY_TAG, set_each(Args, Len, Items), Proto},
+                    St1 = setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
+                                     arc_rt_arena_ffi:set(Id, Cell, Cells)),
+                    {pushed, NewLen, ?GROWN(St1, Len, NewLen)}
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, true}
           when Props =:= #{} ->
             N = length(Args),
             NewLen = Len + N,
@@ -147,8 +166,7 @@ push(St, {?HANDLE_TAG, Id}, Args) ->
                     case append(Els, Len, Args) of
                         miss -> push_miss;
                         NewEls ->
-                            Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, NewLen}, Proto, Props,
-                                    Sym, NewEls, true},
+                            Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, NewLen}, Proto, Props, NewEls, true},
                             St1 = setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
                                              arc_rt_arena_ffi:set(Id, Cell, Cells)),
                             {pushed, NewLen, ?GROWN(St1, Len, NewLen)}
@@ -187,16 +205,12 @@ set_each([], _, A) -> A.
 pop(St, {?HANDLE_TAG, Id}) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Sym, {?ELEMS_DENSE, A}, true}
-          when Props =:= #{}, Len > 0 ->
-            Last = Len - 1,
-            case arc_tree_array_ffi:size(A) =:= Len
-                 andalso arc_tree_array_ffi:get_or_hole(Last, A) of
-                false -> pop_miss;
+        {?SARRAY_TAG, Items, Proto} when Items =/= {} ->
+            Last = ?ITEM_COUNT(Items) - 1,
+            case arc_tree_array_ffi:get_or_hole(Last, Items) of
                 ?ELEMS_HOLE -> pop_miss;
                 V ->
-                    Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Last}, Proto, Props, Sym,
-                            {?ELEMS_DENSE, arc_tree_array_ffi:resize(A, Last)}, true},
+                    Cell = {?SARRAY_TAG, arc_tree_array_ffi:resize(Items, Last), Proto},
                     {popped, V,
                      setelement(?AGENT_CELLS, St,
                                            arc_rt_arena_ffi:set(Id, Cell, Cells))}

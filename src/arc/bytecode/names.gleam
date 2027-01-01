@@ -2,7 +2,13 @@
 //// `length` doesn't work out its number again every time. The numbers are
 //// what `key.named` gives; names_test checks every one.
 
-import arc/bytecode/key.{type PropertyKey, Named}
+import arc/bytecode/key.{type PropertyKey, Named, Symbol}
+import arc/bytecode/symbol.{
+  SymAsyncDispose, SymAsyncIterator, SymDispose, SymHasInstance,
+  SymIsConcatSpreadable, SymIterator, SymMatch, SymMatchAll, SymReplace,
+  SymSearch, SymSpecies, SymSplit, SymToPrimitive, SymToStringTag,
+  SymUnscopables, WellKnownSymbol,
+}
 
 pub const add = Named(92_639_634, "add")
 
@@ -161,4 +167,59 @@ pub const all: List(PropertyKey) = [
   to_string,
   value,
   with,
+]
+
+pub const symbol_to_string_tag =
+  Symbol(-8_589_934_594, WellKnownSymbol(SymToStringTag))
+
+pub const symbol_iterator = Symbol(-8_589_934_598, WellKnownSymbol(SymIterator))
+
+pub const symbol_has_instance =
+  Symbol(-8_589_934_602, WellKnownSymbol(SymHasInstance))
+
+pub const symbol_is_concat_spreadable =
+  Symbol(-8_589_934_606, WellKnownSymbol(SymIsConcatSpreadable))
+
+pub const symbol_to_primitive =
+  Symbol(-8_589_934_610, WellKnownSymbol(SymToPrimitive))
+
+pub const symbol_species = Symbol(-8_589_934_614, WellKnownSymbol(SymSpecies))
+
+pub const symbol_async_iterator =
+  Symbol(-8_589_934_618, WellKnownSymbol(SymAsyncIterator))
+
+pub const symbol_match = Symbol(-8_589_934_622, WellKnownSymbol(SymMatch))
+
+pub const symbol_match_all = Symbol(-8_589_934_626, WellKnownSymbol(SymMatchAll))
+
+pub const symbol_replace = Symbol(-8_589_934_630, WellKnownSymbol(SymReplace))
+
+pub const symbol_search = Symbol(-8_589_934_634, WellKnownSymbol(SymSearch))
+
+pub const symbol_split = Symbol(-8_589_934_638, WellKnownSymbol(SymSplit))
+
+pub const symbol_unscopables =
+  Symbol(-8_589_934_642, WellKnownSymbol(SymUnscopables))
+
+pub const symbol_dispose = Symbol(-8_589_934_646, WellKnownSymbol(SymDispose))
+
+pub const symbol_async_dispose =
+  Symbol(-8_589_934_650, WellKnownSymbol(SymAsyncDispose))
+
+pub const symbols: List(PropertyKey) = [
+  symbol_to_string_tag,
+  symbol_iterator,
+  symbol_has_instance,
+  symbol_is_concat_spreadable,
+  symbol_to_primitive,
+  symbol_species,
+  symbol_async_iterator,
+  symbol_match,
+  symbol_match_all,
+  symbol_replace,
+  symbol_search,
+  symbol_split,
+  symbol_unscopables,
+  symbol_dispose,
+  symbol_async_dispose,
 ]

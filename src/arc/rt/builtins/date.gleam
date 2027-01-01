@@ -31,8 +31,8 @@ import arc/rt/types.{
   DatePrototypeToLocaleString, DatePrototypeToLocaleTimeString,
   DatePrototypeToString, DatePrototypeToTimeString, DatePrototypeToUTCString,
   DatePrototypeValueOf, DateUTC, HintDefault, HintNumber, HintString, JFloat,
-  JInt, JNan, JNegInf, JPosInf, KHandle, KNum, KStr, StringKey, classify,
-  mk_built_string, mk_int, mk_null, mk_number, mk_object, mk_string,
+  JInt, JNan, JNegInf, JPosInf, KHandle, KNum, KStr, classify, mk_built_string,
+  mk_int, mk_null, mk_number, mk_object, mk_string,
 }
 import arc/rt/val as rt_val
 import arc/time_zone.{
@@ -134,7 +134,7 @@ pub fn init(
     common.add_symbol_property(
       st,
       bt.prototype,
-      types.symbol_to_primitive,
+      names.symbol_to_primitive,
       common.make_configurable(prop),
     )
 
@@ -876,13 +876,10 @@ fn format_iso(f: DateFields) -> String {
 // calls are still the builtins. called by name from arc_rt_json_ffi
 pub fn json_is_iso_text(st: Agent) -> Bool {
   use #(name, native) <- list.all([
-    #(StringKey(names.to_json), DatePrototypeToJSON),
-    #(StringKey(names.to_iso_string), DatePrototypeToISOString),
-    #(StringKey(key.named("valueOf")), DatePrototypeValueOf),
-    #(
-      types.SymbolKey(types.symbol_to_primitive),
-      DatePrototypeSymbolToPrimitive,
-    ),
+    #(names.to_json, DatePrototypeToJSON),
+    #(names.to_iso_string, DatePrototypeToISOString),
+    #(key.named("valueOf"), DatePrototypeValueOf),
+    #(names.symbol_to_primitive, DatePrototypeSymbolToPrimitive),
   ])
   case rt_obj.ordinary_own_property(st, st.realm.date.prototype, name) {
     Some(types.DataProperty(value:, ..)) -> is_date_native(st, value, native)
@@ -1135,7 +1132,7 @@ fn date_to_json(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 }
 
 fn invoke_to_iso_string(st: Agent, obj: JsVal) -> #(JsVal, Agent) {
-  let #(method, st) = rt_obj.get_prop(st, obj, StringKey(names.to_iso_string))
+  let #(method, st) = rt_obj.get_prop(st, obj, names.to_iso_string)
   case rt_val.is_callable(st, method) {
     True -> rt_call.call(st, method, obj, [])
     False -> rt_val.throw_type_error(st, "toISOString is not a function")

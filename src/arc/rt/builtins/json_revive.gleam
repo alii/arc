@@ -10,8 +10,8 @@ import arc/rt/builtins/json_keys
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, KHandle, KUndef, StringKey, classify,
-  mk_object, mk_string,
+  type Agent, type Handle, type JsVal, KHandle, KUndef, classify, mk_object,
+  mk_string,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -136,7 +136,7 @@ fn revive_elements(
 // false delete/define results deliberately discarded per spec
 fn put(st: Agent, h: Handle, pk: PropertyKey, new: JsVal) -> Agent {
   case classify(new) {
-    KUndef -> rt_obj.delete_prop(st, h, StringKey(pk)).1
+    KUndef -> rt_obj.delete_prop(st, h, pk).1
     _ ->
       case put_plainly(st, h, pk, new) {
         Ok(st) -> st
@@ -150,7 +150,7 @@ fn put(st: Agent, h: Handle, pk: PropertyKey, new: JsVal) -> Agent {
               enumerable: Some(True),
               configurable: Some(True),
             )
-          rt_obj.define_own_prop(st, h, StringKey(pk), desc).1
+          rt_obj.define_own_prop(st, h, pk, desc).1
         }
       }
   }

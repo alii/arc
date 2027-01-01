@@ -12,9 +12,8 @@ import arc/rt/types.{
   type JsVal, type Property, ArrayObj, AsyncFromSyncIterator, DataProperty,
   IteratorRecord, KHandle, KNull, KStr, KUndef, MapIterEntries, MapIterKeys,
   MapIterValues, MapIterator, MapObj, SObject, SetIterEntries, SetIterValues,
-  SetIterator, SetObj, StringIterator, StringKey, SymbolKey, classify,
-  map_key_to_js, mk_int, mk_object, mk_string, plain_object,
-  symbol_async_iterator, symbol_iterator,
+  SetIterator, SetObj, StringIterator, classify, map_key_to_js, mk_int,
+  mk_object, mk_string, plain_object,
 }
 import arc/rt/utf8
 import arc/rt/val.{is_callable} as rt_val
@@ -35,7 +34,7 @@ pub fn get_iterator_direct(
 ) -> #(IteratorRecord, Agent) {
   case rt_val.is_object(obj) {
     True -> {
-      let #(next, st) = rt_obj.get_prop(st, obj, StringKey(names.next))
+      let #(next, st) = rt_obj.get_prop(st, obj, names.next)
       #(IteratorRecord(iterator: obj, next_method: next), st)
     }
     False -> rt_val.throw_type_error(st, non_object_msg)
@@ -44,7 +43,7 @@ pub fn get_iterator_direct(
 
 // §7.4.3 sync
 pub fn get_iterator_sync(st: Agent, obj: JsVal) -> #(IteratorRecord, Agent) {
-  let #(method, st) = rt_obj.get_prop(st, obj, SymbolKey(symbol_iterator))
+  let #(method, st) = rt_obj.get_prop(st, obj, names.symbol_iterator)
   case is_callable(st, method) {
     False ->
       rt_val.throw_type_error(st, rt_val.type_of(st, obj) <> " is not iterable")
@@ -68,11 +67,10 @@ pub fn get_iterator_from_method(
 
 // §7.4.3 async, falls back to wrapped sync iterator
 pub fn get_iterator_async(st: Agent, obj: JsVal) -> #(IteratorRecord, Agent) {
-  let #(method, st) = rt_obj.get_prop(st, obj, SymbolKey(symbol_async_iterator))
+  let #(method, st) = rt_obj.get_prop(st, obj, names.symbol_async_iterator)
   case classify(method) {
     KUndef | KNull -> {
-      let #(sync_method, st) =
-        rt_obj.get_prop(st, obj, SymbolKey(symbol_iterator))
+      let #(sync_method, st) = rt_obj.get_prop(st, obj, names.symbol_iterator)
       case is_callable(st, sync_method) {
         False ->
           rt_val.throw_type_error(
@@ -97,9 +95,9 @@ pub fn get_iterator_async(st: Agent, obj: JsVal) -> #(IteratorRecord, Agent) {
   }
 }
 
-const iterator_key = StringKey(names.iterator)
+const iterator_key = names.iterator
 
-const next_key = StringKey(names.next)
+const next_key = names.next
 
 // §27.1.6.1, proto must be %AsyncFromSyncIteratorPrototype%
 pub fn create_async_from_sync(
@@ -137,7 +135,7 @@ pub fn create_async_from_sync(
       ),
     )
   let wrapper = mk_object(wrapper_h)
-  let #(next, st) = rt_obj.get_prop(st, wrapper, StringKey(names.next))
+  let #(next, st) = rt_obj.get_prop(st, wrapper, names.next)
   #(IteratorRecord(iterator: wrapper, next_method: next), st)
 }
 
@@ -173,7 +171,7 @@ pub fn get_iterator_flattenable(
   case acceptable {
     False -> rt_val.throw_type_error(st, what <> " is not an object")
     True -> {
-      let #(method, st) = rt_obj.get_prop(st, obj, SymbolKey(symbol_iterator))
+      let #(method, st) = rt_obj.get_prop(st, obj, names.symbol_iterator)
       let #(iter, st) = case classify(method) {
         KUndef | KNull -> #(obj, st)
         _ ->
@@ -196,7 +194,7 @@ pub fn iterator_step_result(
   let #(result, st) = call(st, rec.next_method, rec.iterator, [])
   case rt_val.is_object(result) {
     True -> {
-      let #(done, st) = rt_obj.get_prop(st, result, StringKey(names.done))
+      let #(done, st) = rt_obj.get_prop(st, result, names.done)
       cont(result, rt_val.to_boolean(done), st)
     }
     False -> rt_val.throw_type_error(st, "Iterator result is not an object")
@@ -212,7 +210,7 @@ pub fn iterator_step_value(
   case done {
     True -> #(None, st)
     False -> {
-      let #(v, st) = rt_obj.get_prop(st, result, StringKey(names.value))
+      let #(v, st) = rt_obj.get_prop(st, result, names.value)
       #(Some(v), st)
     }
   }
@@ -571,9 +569,7 @@ pub fn call_return(
   obj: JsVal,
 ) -> #(Result(ReturnCall, JsVal), Agent) {
   let #(get_c, st) =
-    rt_call.try_run(st, fn(st) {
-      rt_obj.get_prop(st, obj, StringKey(names.return))
-    })
+    rt_call.try_run(st, fn(st) { rt_obj.get_prop(st, obj, names.return) })
   case get_c {
     ThrowCompletion(e) -> #(Error(e), st)
     NormalCompletion(ret_fn) ->
@@ -672,14 +668,14 @@ fn add_entries_with_sink_loop(
   case done {
     True -> #(target, st)
     False -> {
-      let #(entry, st) = rt_obj.get_prop(st, step, StringKey(names.value))
+      let #(entry, st) = rt_obj.get_prop(st, step, names.value)
       case rt_val.is_object(entry) {
         True -> {
           use k, st <- or_close(st, rec.iterator, fn(st) {
-            rt_obj.get_prop(st, entry, StringKey(Index(0)))
+            rt_obj.get_prop(st, entry, Index(0))
           })
           use v, st <- or_close(st, rec.iterator, fn(st) {
-            rt_obj.get_prop(st, entry, StringKey(Index(1)))
+            rt_obj.get_prop(st, entry, Index(1))
           })
           use Nil, st <- or_close(st, rec.iterator, fn(st) {
             #(Nil, add_entry(st, k, v))
@@ -731,7 +727,7 @@ fn add_values_from_iterable_loop(
   case done {
     True -> #(target, st)
     False -> {
-      let #(v, st) = rt_obj.get_prop(st, step, StringKey(names.value))
+      let #(v, st) = rt_obj.get_prop(st, step, names.value)
       use _add_result, st <- or_close(st, rec.iterator, fn(st) {
         call(st, adder, target, [v])
       })
@@ -744,8 +740,8 @@ fn add_values_from_iterable_loop(
 pub fn read_iter_result(st: Agent, res: JsVal) -> #(#(Bool, JsVal), Agent) {
   case rt_val.is_object(res) {
     True -> {
-      let #(done, st) = rt_obj.get_prop(st, res, StringKey(names.done))
-      let #(val, st) = rt_obj.get_prop(st, res, StringKey(names.value))
+      let #(done, st) = rt_obj.get_prop(st, res, names.done)
+      let #(val, st) = rt_obj.get_prop(st, res, names.value)
       #(#(rt_val.to_boolean(done), val), st)
     }
     False -> rt_val.throw_type_error(st, "Iterator result is not an object")

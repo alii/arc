@@ -3,7 +3,8 @@
 -export([enter/1, build/2]).
 -export([put_local/21, store_top/2, fill/1, via/21, via_op/21, via_flushed/21,
          via_local/22, stepped/21, tdz/19, threw/19, iterator_next/21,
-         resume_generator/6, redrafted/2, ran/2, completed/3, collected/18]).
+         resume_generator/6, resume_async/5, resume_turns/1,
+         redrafted/2, ran/2, completed/3, collected/18]).
 
 -include("arc_interp_thread.hrl").
 
@@ -460,11 +461,11 @@ pushed(Pc, Ops, A, L, Back) ->
 
 met(A, V, K) ->
     case arc_interp_ffi:cell_of(A, V) of
-        {?SSHAPEDOBJECT_TAG, Shape, _, _, Offs} ->
-            case Offs of
-                #{?KEY_ID(K) := {SK, At}} when ?SAME_TEXT(SK, K) -> {Shape, At};
-                #{?KEY_ID(K) := _} -> none;
-                _ -> {Shape, -1}
+        Cell when ?IS_SHAPED(Cell) ->
+            case ?HELD_SHAPE(Cell) of
+                {Shape, #{?KEY_ID(K) := {SK, At}}} when ?SAME_TEXT(SK, K) -> {Shape, At};
+                {_, #{?KEY_ID(K) := _}} -> none;
+                {Shape, _} -> {Shape, -1}
             end;
         _ -> none
     end.
@@ -476,7 +477,7 @@ known(A, Op, Recv, K, {Shape, -1} = Hint) ->
         Name when Name =:= get_local_field_call; Name =:= get_field_call;
                   Name =:= get_field_call1; Name =:= get_local_field; Name =:= get_field;
                   Name =:= get_local_field_keep; Name =:= get_field_keep ->
-            {?SSHAPEDOBJECT_TAG, _, Above, _, _} = arc_interp_ffi:cell_of(A, Recv),
+            Above = ?SHAPED_PROTO(arc_interp_ffi:cell_of(A, Recv)),
             case found(A, Above, K, 3, []) of
                 none -> Hint;
                 Found ->
@@ -500,18 +501,18 @@ found(A, {?SOME, {?HANDLE_TAG, H} = Proto}, K, Left, Through) when Left > 0 ->
     end;
 found(_, _, _, _, _) -> none.
 
-held({?SOBJECT_TAG, Kind, Above, Props, _, _, _}, K) when ?IS_PLAIN_KIND(Kind) ->
+held({?SOBJECT_TAG, Kind, Above, Props, _, _}, K) when ?IS_PLAIN_KIND(Kind) ->
     case Props of
         #{?KEY_ID(K) := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}} when Text =:= ?KEY_TEXT(K) ->
             {found, V};
         #{?KEY_ID(K) := _} -> none;
         _ -> {above, Above}
     end;
-held({?SSHAPEDOBJECT_TAG, _, Above, Slots, Offs}, K) ->
-    case Offs of
-        #{?KEY_ID(K) := {SK, At}} when ?SAME_TEXT(SK, K) -> {found, element(At + 1, Slots)};
+held(Cell, K) when ?IS_SHAPED(Cell) ->
+    case ?OFFSETS(Cell) of
+        #{?KEY_ID(K) := {SK, At}} when ?SAME_TEXT(SK, K) -> {found, ?SLOT_AT(Cell, At)};
         #{?KEY_ID(K) := _} -> none;
-        _ -> {above, Above}
+        _ -> {above, ?SHAPED_PROTO(Cell)}
     end;
 held(_, _) -> none.
 
@@ -519,7 +520,7 @@ held(_, _) -> none.
 %% code, or none
 callee(A, Fn) ->
     case arc_interp_ffi:cell_of(A, Fn) of
-        {?SOBJECT_TAG, #bytecode_fn{template = Template} = Kind, _, _, _, _, _} ->
+        {?SOBJECT_TAG, #bytecode_fn{template = Template} = Kind, _, _, _, _} ->
             case redrafted(A, Template) of
                 none ->
                     case Template#func_template.code of
@@ -578,8 +579,8 @@ fields_shape({Pc, _, Fields} = Run, #cx{pcs = Pcs, shapes = Shapes} = X) ->
     Past = Pc + length(Fields),
     case is_map_key(Past, Pcs)
          andalso not lists:any(fun(P) -> is_map_key(P, Pcs) end, lists:seq(Pc + 1, Past - 1))
-         andalso shape_after(Fields, Shapes, {0, #{}}) of
-        {Shape, Offs} -> X#cx{fields = {Run, Shape, Offs}};
+         andalso shape_after(Fields, Shapes, ?RECEIVER_HELD) of
+        {_, _} = Shape -> X#cx{fields = {Run, Shape}};
         _ -> X
     end;
 fields_shape(none, X) -> X.
@@ -647,7 +648,8 @@ number(#func_template{functions = Functions} = Template, Id) ->
     {Template#func_template{id = Id, functions = Numbered}, Next}.
 
 takes_this(#func_template{is_generator = true}) -> special;
-takes_this(#func_template{is_async = true}) -> special;
+takes_this(#func_template{is_async = true} = Template) ->
+    {async, takes_this(Template#func_template{is_async = false})};
 takes_this(#func_template{is_class_constructor = true}) -> special;
 takes_this(#func_template{is_arrow = true}) -> as_given;
 takes_this(#func_template{is_strict = true}) -> as_given;
@@ -889,14 +891,14 @@ at(Pc, S, #cx{draft = true, here = Here, ops = Ops, template = Template} = X) wh
         true -> leaving(N);
         false -> N
     end;
-at(Pc, e, #cx{ops = Ops, fields = {{Pc, I, Fields}, Shape, Offs}} = X) ->
+at(Pc, e, #cx{ops = Ops, fields = {{Pc, I, Fields}, Shape}} = X) ->
     Sources = [case From of
                    {_} -> From;
                    _ -> place(From, X)
                end || {_, From} <- Fields],
-    ?PROPS:first_fields(place(I, X), [?KEY_ID(K) || {K, _} <- Fields], Sources, Shape, Offs,
+    ?PROPS:first_fields(place(I, X), [?KEY_ID(K) || {K, _} <- Fields], Sources, Shape,
                         op(element(Pc, Ops), Pc, e, X), from(Pc + length(Fields), e, X));
-at(Pc, c, #cx{fields = {{Pc, _, _}, _, _}} = X) -> spill(at(Pc, e, X));
+at(Pc, c, #cx{fields = {{Pc, _, _}, _}} = X) -> spill(at(Pc, e, X));
 at(Pc, S, #cx{ops = Ops} = X) -> op(element(Pc, Ops), Pc, S, X).
 
 %% a literal place in the table is quicker to read, and needs no closure made
@@ -992,15 +994,12 @@ compared(V) -> V.
 -define(ON(S), from(Pc + 1, S, X)).
 -define(IS_NAMED(K), element(1, K) =:= ?KEY_NAMED).
 
--define(SHAPED(Shape, Slots, Offs, Stack),
+-define(OBJECT(Cell, Stack), ?PROPS:new_cell(T, Stack, ?ENV, N, Cell)).
+-define(OBJECT_PROTO, ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, A#agent.realm)).
+-define(ARRAY(Items, Stack),
         ?PROPS:new_cell(T, Stack, ?ENV, N,
-                        {?SSHAPEDOBJECT_TAG, Shape,
-                         ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, A#agent.realm), Slots, Offs})).
--define(ARRAY(Elements, Stack),
-        ?PROPS:new_cell(T, Stack, ?ENV, N,
-                        {?SOBJECT_TAG, Kind,
-                         ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, A#agent.realm), #{}, [],
-                         {?ELEMS_DENSE, Elements}, true})).
+                        {?SARRAY_TAG, Items,
+                         ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, A#agent.realm)})).
 %% the code another closure over this template has already been given
 -define(THREADED(Id, Name, Child),
         (case ?META(A)#store_meta.threaded of
@@ -1023,7 +1022,7 @@ compared(V) -> V.
                                 unit_id = Unit, birth = Birth},
             ?PROPS:new_function(T, St, F, L, A, ?FAR, C, ?RS, N,
                                 {?SOBJECT_TAG, Kind,
-                                 element(?REALMSHARED_FUNCTION_PROTO, Shared), #{}, [],
+                                 element(?REALMSHARED_FUNCTION_PROTO, Shared), #{},
                                  ?ELEMS_NONE, true})
         end).
 
@@ -1112,7 +1111,7 @@ op({cmp_local_const_jump, I, V, Op, Yes, No}, Pc, S, X) ->
                    ?SIGNED(Pc, S));
 op(new_object, Pc, S, X) ->
     N = ?ON(c),
-    ?PUSHING(S, ?SHAPED(?PLAIN_EMPTY_SHAPE, {}, #{}, St));
+    ?PUSHING(S, ?OBJECT({?PLAIN_EMPTY_HELD, ?OBJECT_PROTO}, St));
 op({new_object_with, [], 0}, Pc, S, X) -> op(new_object, Pc, S, X);
 op({new_object_with, Keys0, Count}, Pc, S, X) ->
     Keys = [key(K, X) || K <- Keys0],
@@ -1126,21 +1125,20 @@ op({new_object_shaped, Keys0, Count}, Pc, S, X) ->
     Step = 'arc@rt@obj':literal_step(Keys),
     N = ?ON(c),
     case literal_shape(X#cx.shapes, Step) of
-        {Shape, Offs} -> literal(Shape, Offs, Count, S, N);
         %% a shape is there for good, so a literal that never runs gets none
         miss ->
             ?FN ->
                 case literal_shape((A#agent.store)#store.shapes, Step) of
-                    {Shape, Offs} -> ?GO((literal(Shape, Offs, Count, S, N)), T, St);
                     miss ->
-                        {Shape, Offs, A1} = 'arc@rt@obj':literal_shape(A, Keys),
-                        ?GO((literal(Shape, Offs, Count, S, N)), T, St, A1)
+                        {Shape, A1} = 'arc@rt@obj':literal_shape(A, Keys),
+                        ?GO((literal(Shape, Count, S, N)), T, St, A1);
+                    Shape -> ?GO((literal(Shape, Count, S, N)), T, St)
                 end
-            end
+            end;
+        Shape -> literal(Shape, Count, S, N)
     end;
 op({array_from, Count}, Pc, S, X) ->
     N = ?ON(c),
-    Kind = {?ARRAYOBJ_TAG, Count},
     case {Count, S} of
         {0, _} -> ?PUSHING(S, ?ARRAY({}, St));
         {1, c} -> ?FN -> ?ARRAY({T}, St) end;
@@ -1386,8 +1384,10 @@ taking(get_prototype_of, Pc, X) ->
     N = ?ON(c),
     ?FN ->
         case arc_interp_ffi:cell_of(A, T) of
-            {?SOBJECT_TAG, _, {?SOME, Proto}, _, _, _, _} -> ?GO(N, Proto, St);
-            {?SSHAPEDOBJECT_TAG, _, {?SOME, Proto}, _, _} -> ?GO(N, Proto, St);
+            {?SOBJECT_TAG, _, {?SOME, Proto}, _, _, _} -> ?GO(N, Proto, St);
+            Cell when ?IS_SHAPED(Cell), element(1, ?SHAPED_PROTO(Cell)) =:= ?SOME ->
+                ?GO(N, element(2, ?SHAPED_PROTO(Cell)), St);
+            {?SARRAY_TAG, _, {?SOME, Proto}} -> ?GO(N, Proto, St);
             _ -> via(get_prototype_of, [T | St], ?ENV, N, Pc, c)
         end
     end;
@@ -1412,51 +1412,11 @@ taking({put_local_check_init, I} = Op, Pc, X) ->
             _ -> via(Op, [T | St], ?ENV, N, Pc, e)
         end
     end;
-taking({define_field, K0}, Pc, X) when ?IS_NAMED(K0) ->
-    K = key(K0, X),
-    N = ?ON(c),
-    ?FN ->
-        [Obj | St1] = St,
-        case arc_interp_prop_ffi:define_field(A, Obj, K, T) of
-            miss -> via({define_field, K}, [T | St], ?ENV, N, Pc, c);
-            A1 -> ?GO(N, Obj, St1, A1)
-        end
-    end;
-taking(get_private_field_dyn, Pc, X) ->
-    N = ?ON(c),
-    ?FN ->
-        [Obj | St1] = St,
-        case arc_interp_prop_ffi:private_get(A, Obj, T) of
-            miss -> via(get_private_field_dyn, [T | St], ?ENV, N, Pc, c);
-            V -> ?GO(N, V, St1)
-        end
-    end;
-taking(get_private_field_dyn_keep, Pc, X) ->
-    N = ?ON(c),
-    ?FN ->
-        case arc_interp_prop_ffi:private_get(A, hd(St), T) of
-            miss -> via(get_private_field_dyn_keep, [T | St], ?ENV, N, Pc, c);
-            V -> ?GO(N, V, St)
-        end
-    end;
-taking(put_private_field_dyn, Pc, X) ->
-    N = ?ON(c),
-    ?FN ->
-        [V, Obj | St1] = St,
-        case arc_interp_prop_ffi:private_put(A, Obj, T, V) of
-            miss -> via(put_private_field_dyn, [T | St], ?ENV, N, Pc, c);
-            A1 -> ?GO(N, V, St1, A1)
-        end
-    end;
-taking(define_private_field, Pc, X) ->
-    N = ?ON(c),
-    ?FN ->
-        [Name, Obj | St1] = St,
-        case arc_interp_prop_ffi:private_define(A, Obj, Name, T) of
-            miss -> via(define_private_field, [T | St], ?ENV, N, Pc, c);
-            A1 -> ?GO(N, Obj, St1, A1)
-        end
-    end;
+taking({define_field, K0}, Pc, X) when ?IS_NAMED(K0) -> ?PROPS:define_field(key(K0, X), ?ON(c), Pc);
+taking(get_private_field_dyn, Pc, X) -> ?PROPS:get_private(?ON(c), Pc);
+taking(get_private_field_dyn_keep, Pc, X) -> ?PROPS:get_private_keep(?ON(c), Pc);
+taking(put_private_field_dyn, Pc, X) -> ?PROPS:put_private(?ON(c), Pc);
+taking(define_private_field, Pc, X) -> ?PROPS:define_private(?ON(c), Pc);
 taking(get_iterator, Pc, X) ->
     N = ?ON(c),
     ?FN ->
@@ -1636,6 +1596,62 @@ generator_stopped(#agent{call_depth = Depth, frames = Frames} = A, F, Pc, Genera
         {error, {vm_failed, Error, _}} -> {error, Error}
     end.
 
+%% see JsOps
+resume_async(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A,
+             {?HANDLE_TAG, H} = Context,
+             {resume_frame,
+              #suspended_frame{template = #func_template{code = ?CODE(_, _, _, C)} = Template,
+                               eval_env = ?NONE, parked = parked_op, realm = Realm} = Body},
+             Promise, Value)
+  when not element(?TABLE_DRAFT, C), Synced < ?MAX_CALL_DEPTH,
+       element(?REALM_ID, element(?AGENT_REALM, A)) =:= Realm ->
+    #suspended_frame{pc = Pc, locals = L, stack = St, try_stack = Tries, call_args = Args,
+                     unit_id = Unit} = Body,
+    F = #frame{func = Template, unit_id = Unit, return_to = outermost, began = A#agent.next_id,
+               depth = Synced + 1, try_stack = Tries, call_args = Args, eval_env = ?NONE,
+               realm = Realm},
+    ?LOAD(Template#func_template.regs, L),
+    try resume(Pc, [Value | St], F, L, A, ?FAR, C, ?RS) of
+        {ok, {{suspended, await, V},
+              #state{agent = A1, pc = Pc1, stack = St1, locals = L1,
+                     frame = #frame{try_stack = Tries1, eval_env = ?NONE}}}} ->
+            Body1 = Body#suspended_frame{pc = Pc1, locals = L1, stack = St1,
+                                         try_stack = Tries1},
+            Cells = arc_rt_arena_ffi:set(H, {s_async_context, {resume_frame, Body1}, Promise},
+                                         ?CELLS(A1)),
+            A2 = A1#agent{cells = Cells, call_depth = Synced, frames = Frames, gc_at = Due},
+            {?SOME, 'arc@rt@async':await(A2, Context, V)};
+        {ok, {{completed, {?COMPLETION_NORMAL, V}}, #state{agent = A1}}} ->
+            A2 = A1#agent{call_depth = Synced, frames = Frames, gc_at = Due},
+            {?SOME, 'arc@rt@async':promise_resolve(A2, Promise, V)};
+        Outcome ->
+            {?SOME, 'arc@interp@resume':async_turn_ended(A, Context, Promise, Outcome)}
+    catch
+        error:?JS_THROW(A1, Thrown) ->
+            A2 = A1#agent{call_depth = Synced, frames = Frames, gc_at = Due},
+            {?SOME, 'arc@rt@async':promise_reject(A2, Promise, Thrown)}
+    end;
+resume_async(_, _, _, _, _) -> ?NONE.
+
+resume_turns(#agent{cells = Cells, next_id = Id, gc_at = Due, store = Store} = A) when Id < Due ->
+    #store{microtasks = Jobs, meta = #store_meta{waiters = Waiters,
+                                                 async_context_mapping = Mapping}} = Store,
+    case arc_rt_job_queue_ffi:job_queue_pop(Jobs) of
+        {?SOME, {{?REACTIONJOB_TAG, ?IDENTITY_PASS_THROUGH, V, {?HANDLE_TAG, H} = Context, _,
+                  Mapping}, Rest}} when Waiters =:= [] ->
+            case arena_get(H, Cells) of
+                {s_async_context, Resume, Promise} ->
+                    A1 = A#agent{store = Store#store{microtasks = Rest}},
+                    case resume_async(A1, Context, Resume, Promise, V) of
+                        {?SOME, A2} -> resume_turns(A2);
+                        ?NONE -> A
+                    end;
+                _ -> A
+            end;
+        _ -> A
+    end;
+resume_turns(A) -> A.
+
 on_done(More, Done) ->
     fun(false, [V | St], ?ENV) -> ?GO(More, V, St);
        (true, [V | St], ?ENV) -> ?GO(Done, V, St)
@@ -1655,16 +1671,17 @@ dropped(Count, [_ | List]) -> dropped(Count - 1, List).
 
 literal_shape(Shapes, Step) -> ?SHAPED_NEXT(Shapes, 0, Step).
 
-literal(Shape, Offs, Count, S, N) when ?IS_OP(N) ->
+literal(Shape, Count, S, N) when ?IS_OP(N) ->
     case {Count, S} of
-        {1, c} -> ?FN -> ?SHAPED(Shape, {T}, Offs, St) end;
-        {2, c} -> fun(T, [U | St], ?ENV) -> ?SHAPED(Shape, {U, T}, Offs, St) end;
-        {3, c} -> fun(T, [V, U | St], ?ENV) -> ?SHAPED(Shape, {U, V, T}, Offs, St) end;
-        {4, c} -> fun(T, [W, V, U | St], ?ENV) -> ?SHAPED(Shape, {U, V, W, T}, Offs, St) end;
+        {1, c} -> ?FN -> ?OBJECT({Shape, ?OBJECT_PROTO, T}, St) end;
+        {2, c} -> fun(T, [U | St], ?ENV) -> ?OBJECT({Shape, ?OBJECT_PROTO, U, T}, St) end;
+        {3, c} -> fun(T, [V, U | St], ?ENV) -> ?OBJECT({Shape, ?OBJECT_PROTO, U, V, T}, St) end;
+        {4, c} ->
+            fun(T, [W, V, U | St], ?ENV) -> ?OBJECT({Shape, ?OBJECT_PROTO, U, V, W, T}, St) end;
         _ ->
             ?PUSHING(S, begin
                 {Values, St1} = popped(Count, St, []),
-                ?SHAPED(Shape, list_to_tuple(Values), Offs, St1)
+                ?OBJECT(list_to_tuple([Shape, ?OBJECT_PROTO | Values]), St1)
             end)
     end.
 

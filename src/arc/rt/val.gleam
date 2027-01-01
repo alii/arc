@@ -9,12 +9,11 @@ import arc/bytecode/names
 import arc/rt/limits
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsNum, type JsVal, type ObjectKey, type SymbolId,
-  type ToPrimHint, BoundFn, BytecodeFn, CompiledFn, HintDefault, HintNumber,
-  HintString, JFloat, JInt, JNan, JNegInf, JPosInf, KBig, KBool, KHandle, KNull,
-  KNum, KStr, KSym, KTdz, KUndef, NativeFn, ProxyObj, SObject, StringKey,
-  SymbolKey, classify, mk_int, mk_number, mk_object, mk_string,
-  symbol_to_primitive,
+  type Agent, type Handle, type JsNum, type JsVal, type ToPrimHint, BoundFn,
+  BytecodeFn, CompiledFn, HintDefault, HintNumber, HintString, JFloat, JInt,
+  JNan, JNegInf, JPosInf, KBig, KBool, KHandle, KNull, KNum, KStr, KSym, KTdz,
+  KUndef, NativeFn, ProxyObj, SObject, classify, mk_int, mk_number, mk_object,
+  mk_string,
 }
 import arc/rt/utf8
 import gleam/bit_array
@@ -197,7 +196,7 @@ pub fn to_primitive(st: Agent, v: JsVal, hint: ToPrimHint) -> #(JsVal, Agent) {
     KTdz -> panic as "ToPrimitive on the TDZ sentinel"
     KHandle(h) -> {
       let ops = st.store.ops
-      let #(exotic, st) = get_symbol(st, v, symbol_to_primitive)
+      let #(exotic, st) = get_symbol(st, v, names.symbol_to_primitive)
       case is_nullish(exotic) {
         True -> ordinary_to_primitive(st, h, hint)
         False -> {
@@ -238,7 +237,7 @@ pub fn is_miss(v: a) -> Bool
 
 // bound here, not in obj, because obj imports val
 @external(erlang, "arc_rt_obj_ffi", "get_symbol_data")
-fn get_symbol_data(st: Agent, recv: JsVal, sym: SymbolId) -> JsVal
+fn get_symbol_data(st: Agent, recv: JsVal, sym: PropertyKey) -> JsVal
 
 // site is an aot ic slot, none from gleam
 @external(erlang, "arc_rt_obj_ffi", "get_named")
@@ -249,10 +248,10 @@ pub fn get_named(
   site: Option(Int),
 ) -> #(JsVal, Agent)
 
-pub fn get_symbol(st: Agent, recv: JsVal, sym: SymbolId) -> #(JsVal, Agent) {
+pub fn get_symbol(st: Agent, recv: JsVal, sym: PropertyKey) -> #(JsVal, Agent) {
   let v = get_symbol_data(st, recv, sym)
   case is_miss(v) {
-    True -> st.store.ops.get_prop(st, recv, SymbolKey(sym))
+    True -> st.store.ops.get_prop(st, recv, sym)
     False -> #(v, st)
   }
 }
@@ -455,7 +454,7 @@ pub fn to_string_general(st: Agent, v: JsVal) -> #(String, Agent) {
 }
 
 // §7.1.19 topropertykey, symbol check runs after toprimitive
-pub fn to_property_key(st: Agent, v: JsVal) -> #(ObjectKey, Agent) {
+pub fn to_property_key(st: Agent, v: JsVal) -> #(PropertyKey, Agent) {
   case classify(v) {
     KHandle(_) -> {
       let #(prim, st) = to_primitive(st, v, HintString)
@@ -470,7 +469,7 @@ pub fn to_property_key_of(
   st: Agent,
   base: JsVal,
   v: JsVal,
-) -> #(ObjectKey, Agent) {
+) -> #(PropertyKey, Agent) {
   case classify(base) {
     KNull | KUndef ->
       throw_type_error(st, "Cannot read properties of " <> nullish_label(base))
@@ -479,22 +478,22 @@ pub fn to_property_key_of(
 }
 
 // §7.1.19 steps 2-3 for a primitive
-fn primitive_to_prop_key(st: Agent, v: JsVal) -> #(ObjectKey, Agent) {
+fn primitive_to_prop_key(st: Agent, v: JsVal) -> #(PropertyKey, Agent) {
   case classify(v) {
-    KSym(id) -> #(SymbolKey(id), st)
-    KNum(JInt(n)) -> #(StringKey(key.index(n)), st)
+    KSym(id) -> #(key.symbol(id), st)
+    KNum(JInt(n)) -> #(key.index(n), st)
     KNum(JFloat(f)) ->
       case array_index_of_float(f) {
-        Some(i) -> #(StringKey(Index(i)), st)
-        None -> #(StringKey(key.named(js_format_float(f))), st)
+        Some(i) -> #(Index(i), st)
+        None -> #(key.named(js_format_float(f)), st)
       }
-    KNum(JNan) -> #(StringKey(names.nan), st)
-    KNum(JPosInf) -> #(StringKey(names.infinity), st)
-    KNum(JNegInf) -> #(StringKey(names.neg_infinity), st)
-    KStr(s) -> #(StringKey(key.canonical(s)), st)
+    KNum(JNan) -> #(names.nan, st)
+    KNum(JPosInf) -> #(names.infinity, st)
+    KNum(JNegInf) -> #(names.neg_infinity, st)
+    KStr(s) -> #(key.canonical(s), st)
     _ -> {
       let #(s, st) = to_string(st, v)
-      #(StringKey(key.canonical(s)), st)
+      #(key.canonical(s), st)
     }
   }
 }

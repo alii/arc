@@ -15,9 +15,9 @@ import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type IteratorNative, type IteratorRecord, type JsVal,
-  type ObjectKey, Agent, DataProperty, GeneratorN, GeneratorNext, GeneratorObj,
-  IteratorN, IteratorRecord, KHandle, KNull, KUndef, NativeFn, Ordinary, SObject,
-  StringKey, classify, mk_bool, mk_object, mk_string, mk_undefined,
+  Agent, DataProperty, GeneratorN, GeneratorNext, GeneratorObj, IteratorN,
+  IteratorRecord, KHandle, KNull, KUndef, NativeFn, Ordinary, SObject, classify,
+  mk_bool, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -35,11 +35,11 @@ pub type IterHint {
   Async
 }
 
-const iterator_key = StringKey(names.iterator)
+const iterator_key = names.iterator
 
-const next_key = StringKey(names.next)
+const next_key = names.next
 
-const done_key = StringKey(names.done)
+const done_key = names.done
 
 pub fn alloc_record(st: Agent, rec: IteratorRecord) -> #(JsVal, Agent) {
   let seq = st.prop_seq
@@ -84,7 +84,6 @@ pub fn alloc_record(st: Agent, rec: IteratorRecord) -> #(JsVal, Agent) {
         kind: Ordinary,
         proto: None,
         props: props,
-        symbol_props: [],
         elements: types.NoElements,
         extensible: integrity.True,
       ),
@@ -243,7 +242,7 @@ fn protocol_step(
     case done {
       True -> #(#(True, mk_undefined()), st)
       False -> {
-        let #(v, st) = rt_obj.get_prop(st, result, StringKey(names.value))
+        let #(v, st) = rt_obj.get_prop(st, result, names.value)
         #(#(False, v), st)
       }
     }
@@ -342,18 +341,22 @@ pub fn copy_data_props(
 pub fn object_rest(
   st: Agent,
   source: JsVal,
-  excluded: List(k),
+  excluded: List(PropertyKey),
 ) -> #(JsVal, Agent) {
-  let #(h, st) = rt_obj.new_object(st, st.realm.shared.object_proto)
-  let excluded = list.map(excluded, rt_store.as_object_key)
-  #(mk_object(h), copy_data_properties(st, h, source, excluded))
+  case rt_obj.plain_rest(st, source, excluded) {
+    rt_obj.Made(h, st) -> #(mk_object(h), st)
+    rt_obj.NotPlain -> {
+      let #(h, st) = rt_obj.new_object(st, st.realm.shared.object_proto)
+      #(mk_object(h), copy_data_properties(st, h, source, excluded))
+    }
+  }
 }
 
 fn copy_data_properties(
   st: Agent,
   target: Handle,
   source: JsVal,
-  excluded: List(ObjectKey),
+  excluded: List(PropertyKey),
 ) -> Agent {
   case classify(source) {
     KNull | KUndef -> st
@@ -406,7 +409,7 @@ pub fn get_template_object(
         rt_obj.define_own_data(
           st,
           tpl_h,
-          StringKey(names.raw),
+          names.raw,
           raw_v,
           writable: False,
           enumerable: False,
@@ -433,7 +436,7 @@ pub fn get_template_object(
 
 // §13.5.1.2 step 5 sloppy delete on the global
 pub fn global_delete(st: Agent, name: String) -> #(Bool, Agent) {
-  rt_obj.delete_prop(st, st.realm.global_object, StringKey(key.canonical(name)))
+  rt_obj.delete_prop(st, st.realm.global_object, key.canonical(name))
 }
 
 // for-of over plain arrays and strings keeps this record on the operand stack
@@ -506,10 +509,9 @@ pub fn array_iter_next_general(
     False -> {
       let #(v, st) = case view {
         KeysView -> #(types.mk_int(index), st)
-        ValuesView -> rt_obj.get_prop(st, target, StringKey(key.Index(index)))
+        ValuesView -> rt_obj.get_prop(st, target, key.Index(index))
         EntriesView -> {
-          let #(v, st) =
-            rt_obj.get_prop(st, target, StringKey(key.Index(index)))
+          let #(v, st) = rt_obj.get_prop(st, target, key.Index(index))
           rt_obj.new_array(st, [types.mk_int(index), v])
         }
       }
@@ -551,7 +553,6 @@ pub fn materialize_record(st: Agent, rec: JsVal) -> #(JsVal, Agent) {
         kind:,
         proto: Some(array_iter_proto(st, rec)),
         props: prop_map.new(),
-        symbol_props: [],
         elements: types.NoElements,
         extensible: integrity.True,
       ),
@@ -569,11 +570,7 @@ pub fn materialize_record(st: Agent, rec: JsVal) -> #(JsVal, Agent) {
 pub fn closable_record(st: Agent, rec: JsVal) -> #(JsVal, Agent) {
   use <- bool.guard(!is_array_iter(rec), #(rec, st))
   let #(ret, st) =
-    rt_obj.get_prop(
-      st,
-      mk_object(array_iter_proto(st, rec)),
-      StringKey(names.return),
-    )
+    rt_obj.get_prop(st, mk_object(array_iter_proto(st, rec)), names.return)
   case classify(ret) {
     KUndef | KNull -> #(mk_undefined(), st)
     _ -> materialize_record(st, rec)
@@ -583,7 +580,7 @@ pub fn closable_record(st: Agent, rec: JsVal) -> #(JsVal, Agent) {
 // absent name throws referenceerror; called by name from arc_rt_obj_ffi
 pub fn global_get(st: Agent, name: BitArray) -> #(JsVal, Agent) {
   let g = types.mk_object(st.realm.global_object)
-  let key = StringKey(binary_key(name))
+  let key = binary_key(name)
   let #(has, st) = rt_obj.has_prop(st, g, key)
   case has {
     True -> rt_obj.get_prop(st, g, key)
@@ -605,15 +602,14 @@ pub fn global_this(st: Agent) -> JsVal {
 // sloppy: failed set ignored
 pub fn global_set(st: Agent, name: BitArray, v: JsVal) -> Agent {
   let g = st.realm.global_object
-  let #(_, st) =
-    rt_obj.set_prop(st, types.mk_object(g), StringKey(binary_key(name)), v)
+  let #(_, st) = rt_obj.set_prop(st, types.mk_object(g), binary_key(name), v)
   st
 }
 
 // strict: unresolvable throws referenceerror, failed set typeerror
 pub fn global_set_strict(st: Agent, name: BitArray, v: JsVal) -> Agent {
   let g = types.mk_object(st.realm.global_object)
-  let key = StringKey(binary_key(name))
+  let key = binary_key(name)
   let text = bit_array.to_string(name) |> result.unwrap("")
   let #(has, st) = rt_obj.has_prop(st, g, key)
   case has {
@@ -635,7 +631,7 @@ pub fn global_set_strict(st: Agent, name: BitArray, v: JsVal) -> Agent {
 // unresolvable global yields "undefined" without throwing
 pub fn global_typeof(st: Agent, name: BitArray) -> #(String, Agent) {
   let g = st.realm.global_object
-  let key = StringKey(binary_key(name))
+  let key = binary_key(name)
   let #(has, st) = rt_obj.has_prop(st, types.mk_object(g), key)
   case has {
     False -> {

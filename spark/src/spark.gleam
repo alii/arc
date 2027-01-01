@@ -16,7 +16,7 @@ import arc/rt/obj as rt_obj
 import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type JsVal, JFloat, JInt, KBool, KNum, KUndef, StringKey, classify,
+  type Agent, type JsVal, JFloat, JInt, KBool, KNum, KUndef, classify,
   mk_bool, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
@@ -395,7 +395,7 @@ fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
         None -> ctx.agent
       }
       let get = fn(st, name) {
-        rt_obj.get_prop(st, core, StringKey(key.canonical(name)))
+        rt_obj.get_prop(st, core, key.canonical(name))
       }
       let #(register, st) = get(st, "register")
       let #(require, st) = get(st, "require")
@@ -699,7 +699,7 @@ fn end_unless_taken(
 }
 
 fn element(index: Int) {
-  StringKey(key.canonical(int.to_string(index)))
+  key.canonical(int.to_string(index))
 }
 
 fn end(

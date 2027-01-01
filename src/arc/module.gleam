@@ -32,8 +32,7 @@ import arc/rt/types.{
   PromisePending, PromiseRejected, ProxyObj, ReflectDefineProperty,
   ReflectDeleteProperty, ReflectGet, ReflectGetOwnPropertyDescriptor, ReflectHas,
   ReflectOwnKeys, SAsyncContext, SBox, SObject, StepAwait, StepReturn, StepThrow,
-  StepYield, StringKey, UnitOrigin, classify, mk_object, mk_string, mk_tdz,
-  mk_undefined,
+  StepYield, UnitOrigin, classify, mk_object, mk_string, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -1426,7 +1425,7 @@ fn fill_deferred_namespace(
         rt_obj.define_own_data(
           st,
           handler,
-          StringKey(named(t.name)),
+          named(t.name),
           mk_object(fn_h),
           writable: True,
           enumerable: True,
@@ -1441,7 +1440,6 @@ fn fill_deferred_namespace(
       kind: ProxyObj(target:, handler:, revoked: False),
       proto: None,
       props: prop_map.new(),
-      symbol_props: [],
       elements: NoElements,
       // private field checks read this directly
       extensible: integrity.False,

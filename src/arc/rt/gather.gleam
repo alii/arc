@@ -87,7 +87,6 @@ fn array_of(st: Agent, values: TreeArray(JsVal)) -> #(JsVal, Agent) {
         kind: ArrayObj(tree_array.size(values)),
         proto: st.realm.shared.array_proto,
         props: prop_map.new(),
-        symbol_props: [],
         elements: Dense(values),
         extensible: integrity.True,
       ),

@@ -1,11 +1,33 @@
 %% works out the 58-bit number a property name is filed under from its bytes
 -module(arc_bytecode_key_ffi).
--export([hash/1, named/1, private/1]).
+-export([hash/1, named/1, symbol/1]).
 
-%% these build the same keys as key.named and key.private
+%% builds the same key as key.named
 named(Bin) -> {named, hash(Bin) * 2, Bin}.
 
-private(Bin) -> {private, hash(Bin) * 2 + 1, Bin}.
+%% an index's slot is never below this
+-define(SYMBOLS, -(1 bsl 33)).
+
+%% only a registered symbol needs its text looked at, and its number is odd
+symbol({user_symbol, Uid, _} = S) -> {symbol, ?SYMBOLS + 2 - 4 * (Uid + 16), S};
+symbol({well_known_symbol, Which} = S) -> {symbol, ?SYMBOLS + 2 - 4 * place(Which), S};
+symbol({registered_symbol, Text} = S) -> {symbol, ?SYMBOLS - 3 - 4 * (hash(Text) bsr 1), S}.
+
+place(sym_to_string_tag) -> 1;
+place(sym_iterator) -> 2;
+place(sym_has_instance) -> 3;
+place(sym_is_concat_spreadable) -> 4;
+place(sym_to_primitive) -> 5;
+place(sym_species) -> 6;
+place(sym_async_iterator) -> 7;
+place(sym_match) -> 8;
+place(sym_match_all) -> 9;
+place(sym_replace) -> 10;
+place(sym_search) -> 11;
+place(sym_split) -> 12;
+place(sym_unscopables) -> 13;
+place(sym_dispose) -> 14;
+place(sym_async_dispose) -> 15.
 
 -define(MASK, 16#1FFFFFFF).
 %% four bytes from @ up, which takes in a-z, A-Z and _

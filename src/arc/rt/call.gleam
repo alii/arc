@@ -1,4 +1,4 @@
-import arc/bytecode/key.{named}
+import arc/bytecode/key.{type PropertyKey, named}
 import arc/bytecode/names
 import arc/internal/tree_array
 import arc/internal/unsafe
@@ -13,8 +13,8 @@ import arc/rt/types.{
   type NativeToken, type ObjKind, type Property, type Realm, Agent, ArrayObj,
   BirthPending, BirthSettled, BoundFn, BytecodeFn, CompiledFn, DataProperty,
   Dense, JInt, JPosInf, KHandle, KNull, KNum, KStr, KTdz, KUndef, NativeFn,
-  NoElements, ProxyObj, SObject, StringKey, classify, mk_int, mk_number,
-  mk_object, mk_tdz, mk_undefined,
+  NoElements, ProxyObj, SObject, classify, mk_int, mk_number, mk_object, mk_tdz,
+  mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -258,8 +258,7 @@ fn proxy_trap(
       "Cannot perform '" <> name <> "' on a proxy that has been revoked",
     )
   })
-  let #(trap, st) =
-    rt_obj.get_prop(st, mk_object(handler), StringKey(named(name)))
+  let #(trap, st) = rt_obj.get_prop(st, mk_object(handler), named(name))
   case classify(trap) {
     KUndef | KNull -> #(None, st)
     _ ->
@@ -424,7 +423,7 @@ fn rethrown(outcome: #(Completion(JsVal), Agent)) -> #(JsVal, Agent) {
 pub fn call_method(
   st: Agent,
   recv: JsVal,
-  key: types.ObjectKey,
+  key: PropertyKey,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let #(callee, st) = rt_obj.get_prop(st, recv, key)
@@ -579,8 +578,7 @@ pub fn get_prototype_from_constructor(
       case own_prototype(st, ctor_h) {
         Some(proto) -> #(proto, st)
         None -> {
-          let #(proto, st) =
-            rt_obj.get_prop(st, constructor, StringKey(names.prototype))
+          let #(proto, st) = rt_obj.get_prop(st, constructor, names.prototype)
           case classify(proto) {
             KHandle(h) -> #(h, st)
             _ -> #(intrinsic(function_realm(st, ctor_h)), st)
@@ -697,7 +695,7 @@ pub fn async_generator_fn_prototype(st: Agent, realm: types.Realm) -> Handle {
     rt_obj.ordinary_own_property(
       st,
       realm.async_gen.constructor,
-      StringKey(names.prototype),
+      names.prototype,
     )
   {
     Some(DataProperty(value:, ..)) ->
@@ -768,7 +766,6 @@ fn alloc_args_array(st: Agent, items: List(JsVal)) -> #(Handle, Agent) {
       kind: ArrayObj(length: len),
       proto: st.realm.shared.array_proto,
       props: prop_map.new(),
-      symbol_props: [],
       elements:,
       extensible: integrity.True,
     ),
@@ -792,7 +789,6 @@ fn alloc_fn_cell(
       kind: kind,
       proto: proto,
       props: birth_props(length_v, name),
-      symbol_props: [],
       elements: types.NoElements,
       extensible: integrity.True,
     ),
@@ -889,7 +885,6 @@ pub fn new_closure(
         ),
         proto: Some(proto),
         props: prop_map.new(),
-        symbol_props: [],
         elements: types.NoElements,
         extensible: integrity.True,
       ),
@@ -906,7 +901,7 @@ pub fn new_closure(
         rt_obj.define_own_data(
           st,
           h,
-          StringKey(names.prototype),
+          names.prototype,
           mk_object(own_proto),
           writable: True,
           enumerable: False,
@@ -965,10 +960,9 @@ pub fn bound_new(
   bound_args: List(JsVal),
 ) -> #(Handle, Agent) {
   let target_v = mk_object(target)
-  let #(own_length, st) =
-    rt_obj.get_own_property(st, target, StringKey(names.length))
+  let #(own_length, st) = rt_obj.get_own_property(st, target, names.length)
   let #(target_len, st) = case own_length {
-    Some(_) -> rt_obj.get_prop(st, target_v, StringKey(names.length))
+    Some(_) -> rt_obj.get_prop(st, target_v, names.length)
     None -> #(mk_undefined(), st)
   }
   let n_args = list.length(bound_args)
@@ -978,7 +972,7 @@ pub fn bound_new(
       mk_int(int.max(rt_val.jsnum_to_integer_or_infinity(n) - n_args, 0))
     _ -> mk_int(0)
   }
-  let #(target_name, st) = rt_obj.get_prop(st, target_v, StringKey(names.name))
+  let #(target_name, st) = rt_obj.get_prop(st, target_v, names.name)
   let target_name = case classify(target_name) {
     KStr(s) -> s
     _ -> ""

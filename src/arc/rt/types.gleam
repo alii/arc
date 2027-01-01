@@ -4,6 +4,7 @@
 
 import arc/bytecode/error_kind.{type ErrorKind}
 import arc/bytecode/key.{type PropertyKey}
+import arc/bytecode/symbol.{type SymbolId}
 import arc/host_hooks.{type ConsoleLevel, type HostHooks}
 import arc/internal/ordered_entries.{type OrderedEntries}
 import arc/internal/tree_array.{type TreeArray}
@@ -22,7 +23,7 @@ import arc/rt/temporal_data.{type TemporalData}
 import arc/rt/wire
 import arc/time_zone
 import gleam/dict.{type Dict}
-import gleam/option.{type Option, Some}
+import gleam/option.{type Option}
 import gleam/set.{type Set}
 import glintl/date_time
 
@@ -105,107 +106,9 @@ pub type ToPrimHint {
   HintNumber
 }
 
-pub type ObjectKey {
-  StringKey(PropertyKey)
-  SymbolKey(SymbolId)
-}
-
-pub type WellKnown {
-  SymToStringTag
-  SymIterator
-  SymHasInstance
-  SymIsConcatSpreadable
-  SymToPrimitive
-  SymSpecies
-  SymAsyncIterator
-  SymMatch
-  SymMatchAll
-  SymReplace
-  SymSearch
-  SymSplit
-  SymUnscopables
-  SymDispose
-  SymAsyncDispose
-}
-
-pub type SymbolId {
-  WellKnownSymbol(which: WellKnown)
-  UserSymbol(uid: Int, description: Option(String))
-  RegisteredSymbol(key: String)
-}
-
-pub const symbol_to_string_tag = WellKnownSymbol(SymToStringTag)
-
-pub const symbol_iterator = WellKnownSymbol(SymIterator)
-
-pub const symbol_has_instance = WellKnownSymbol(SymHasInstance)
-
-pub const symbol_is_concat_spreadable = WellKnownSymbol(SymIsConcatSpreadable)
-
-pub const symbol_to_primitive = WellKnownSymbol(SymToPrimitive)
-
-pub const symbol_species = WellKnownSymbol(SymSpecies)
-
-pub const symbol_async_iterator = WellKnownSymbol(SymAsyncIterator)
-
-pub const symbol_match = WellKnownSymbol(SymMatch)
-
-pub const symbol_match_all = WellKnownSymbol(SymMatchAll)
-
-pub const symbol_replace = WellKnownSymbol(SymReplace)
-
-pub const symbol_search = WellKnownSymbol(SymSearch)
-
-pub const symbol_split = WellKnownSymbol(SymSplit)
-
-pub const symbol_unscopables = WellKnownSymbol(SymUnscopables)
-
-pub const symbol_dispose = WellKnownSymbol(SymDispose)
-
-pub const symbol_async_dispose = WellKnownSymbol(SymAsyncDispose)
-
-fn well_known_description(which: WellKnown) -> String {
-  case which {
-    SymToStringTag -> "Symbol.toStringTag"
-    SymIterator -> "Symbol.iterator"
-    SymHasInstance -> "Symbol.hasInstance"
-    SymIsConcatSpreadable -> "Symbol.isConcatSpreadable"
-    SymToPrimitive -> "Symbol.toPrimitive"
-    SymSpecies -> "Symbol.species"
-    SymAsyncIterator -> "Symbol.asyncIterator"
-    SymMatch -> "Symbol.match"
-    SymMatchAll -> "Symbol.matchAll"
-    SymReplace -> "Symbol.replace"
-    SymSearch -> "Symbol.search"
-    SymSplit -> "Symbol.split"
-    SymUnscopables -> "Symbol.unscopables"
-    SymDispose -> "Symbol.dispose"
-    SymAsyncDispose -> "Symbol.asyncDispose"
-  }
-}
-
-pub fn symbol_description(id: SymbolId) -> Option(String) {
-  case id {
-    WellKnownSymbol(which) -> Some(well_known_description(which))
-    UserSymbol(description:, ..) -> description
-    RegisteredSymbol(key:) -> Some(key)
-  }
-}
-
-pub fn is_registered_symbol(id: SymbolId) -> Bool {
-  case id {
-    RegisteredSymbol(..) -> True
-    WellKnownSymbol(_) | UserSymbol(..) -> False
-  }
-}
-
 pub type WeakKey {
   WeakObjKey(id: Int)
   WeakSymKey(id: SymbolId)
-}
-
-pub fn symbol_descriptive_string(id: SymbolId) -> String {
-  "Symbol(" <> option.unwrap(symbol_description(id), "") <> ")"
 }
 
 pub type NumberKind {
@@ -293,10 +196,7 @@ pub type GroupNames {
   NoGroupNames
   // each name once, in order, with the numbers of the groups that have it, and
   // the shape of an object with those for its keys if it can have one
-  GroupNames(
-    names: List(#(PropertyKey, List(Int))),
-    shape: Option(#(Int, ShapeOffsets)),
-  )
+  GroupNames(names: List(#(PropertyKey, List(Int))), shape: Option(HeldShape))
 }
 
 pub type CompiledRegExp {
@@ -1690,7 +1590,7 @@ pub type HelperBody {
   ZipHelper(
     members: List(ZipMember),
     mode: ZipMode,
-    keys: Option(List(ObjectKey)),
+    keys: Option(List(PropertyKey)),
   )
   ConcatHelper(remaining: List(ConcatItem), inner: Option(IteratorRecord))
 }
@@ -1786,7 +1686,6 @@ pub type Cell {
     kind: ObjKind,
     proto: Option(Handle),
     props: PropMap(Property),
-    symbol_props: List(#(SymbolId, Property)),
     elements: JsElements,
     extensible: Integrity,
   )
@@ -1806,13 +1705,12 @@ pub type Cell {
     remaining: Int,
     values: TreeArray(JsVal),
   )
-  // offsets mirrors the shape so reads skip the table
-  SShapedObject(
-    shape_id: Int,
-    proto: Option(Handle),
-    slots: ShapeSlots,
-    offsets: ShapeOffsets,
-  )
+  // an extensible object whose properties are all plain. The heap keeps one in
+  // fewer words, see arc_rt_layout.hrl, and cell_get gives this
+  SShapedObject(shape: HeldShape, proto: Option(Handle), slots: ShapeSlots)
+  // an extensible array with no properties but its items, as long as those are.
+  // The heap keeps every such array this way, and cell_get gives an SObject
+  SArray(items: TreeArray(JsVal), proto: Option(Handle))
 }
 
 // extensible ordinary-shaped cell with no symbol props or elements
@@ -1825,12 +1723,12 @@ pub fn plain_object(
     kind:,
     proto:,
     props:,
-    symbol_props: [],
     elements: NoElements,
     extensible: integrity.True,
   )
 }
 
+/// the values of an object with a shape, for rt/obj's functions alone
 pub type ShapeSlots
 
 /// which slot each name has, filed under the key's id. No two names in one
@@ -1838,13 +1736,30 @@ pub type ShapeSlots
 pub type ShapeOffsets =
   Dict(Int, #(PropertyKey, Int))
 
+/// what an object holds of its shape: the id, and the offsets so that reads
+/// skip the table. Take it from the table or from another object, since a new
+/// pair would be the object's own to keep
+pub type HeldShape =
+  #(Int, ShapeOffsets)
+
 pub type ShapeDesc {
   ShapeDesc(
     slot_count: Int,
-    offsets: ShapeOffsets,
-    transitions: Dict(ShapeStep, #(Int, ShapeOffsets)),
+    held: HeldShape,
+    transitions: Dict(ShapeStep, HeldShape),
+    // the one added last comes first, so the rest of the list is the list of
+    // the shape this one came from
+    keys: List(PropertyKey),
+    // whether an object that gets all of it gets this shape. Private names
+    // stay behind, and __proto__ may be a setter
+    copies: Bool,
+    // kept from the first time that an object of this shape has its keys listed
+    names: Option(ListedNames),
   )
 }
+
+/// a tuple of the keys that are names, as strings, see arc_rt_copying_ffi
+pub type ListedNames
 
 // what a shape files a transition under
 pub type ShapeStep
@@ -2193,7 +2108,7 @@ pub const eval_unit_name = "<anonymous>"
 // late-bound upcalls seeded by builtins.seed_ops and interp entry
 pub type JsOps {
   JsOps(
-    get_prop: fn(Agent, JsVal, ObjectKey) -> #(JsVal, Agent),
+    get_prop: fn(Agent, JsVal, PropertyKey) -> #(JsVal, Agent),
     call: fn(Agent, JsVal, JsVal, List(JsVal)) -> #(JsVal, Agent),
     to_object: fn(Agent, JsVal) -> #(Handle, Agent),
     new_error: fn(Agent, ErrorKind, String) -> #(JsVal, Agent),
@@ -2206,6 +2121,12 @@ pub type JsOps {
     construct_bytecode: fn(Agent, Handle, List(JsVal), JsVal) ->
       #(Handle, Agent),
     resume_frame: fn(Agent, SuspendedFrame, #(Int, JsVal)) -> #(Step, Agent),
+    // the whole turn of an async function, by its context's id, resume and
+    // promise and the value its await ended with. None if that takes the long way
+    resume_async: fn(Agent, Handle, Resume, Handle, JsVal) -> Option(Agent),
+    // runs the jobs at the front of the queue, for as long as each is that and no
+    // collection is due
+    resume_turns: fn(Agent) -> Agent,
   )
 }
 

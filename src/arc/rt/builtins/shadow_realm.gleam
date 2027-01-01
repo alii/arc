@@ -14,8 +14,8 @@ import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type JsVal, type Realm,
   type ShadowRealmNative, IndirectEval, JPosInf, KHandle, KNum, KStr,
   ShadowRealmConstructor, ShadowRealmEvaluate, ShadowRealmImportValue,
-  ShadowRealmN, ShadowRealmObj, StringKey, WrappedFunctionCall, classify, mk_int,
-  mk_number, mk_object, mk_undefined,
+  ShadowRealmN, ShadowRealmObj, WrappedFunctionCall, classify, mk_int, mk_number,
+  mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/int
@@ -198,10 +198,9 @@ fn copy_name_and_length(
   target: Handle,
 ) -> #(#(String, JsVal), Agent) {
   let target_v = mk_object(target)
-  let #(len_desc, st) =
-    rt_obj.get_own_property(st, target, StringKey(names.length))
+  let #(len_desc, st) = rt_obj.get_own_property(st, target, names.length)
   let #(len_val, st) = case len_desc {
-    Some(_) -> rt_obj.get_prop(st, target_v, StringKey(names.length))
+    Some(_) -> rt_obj.get_prop(st, target_v, names.length)
     None -> #(mk_undefined(), st)
   }
   let length = case classify(len_val) {
@@ -209,7 +208,7 @@ fn copy_name_and_length(
     KNum(n) -> mk_int(int.max(rt_val.jsnum_to_integer_or_infinity(n), 0))
     _ -> mk_int(0)
   }
-  let #(name_val, st) = rt_obj.get_prop(st, target_v, StringKey(names.name))
+  let #(name_val, st) = rt_obj.get_prop(st, target_v, names.name)
   let name = case classify(name_val) {
     KStr(s) -> s
     _ -> ""

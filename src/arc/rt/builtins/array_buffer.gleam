@@ -21,8 +21,8 @@ import arc/rt/types.{
   OwnerBlock, SObject, Shared, SharedArrayBufferConstructor,
   SharedArrayBufferGetByteLength, SharedArrayBufferGetGrowable,
   SharedArrayBufferGetMaxByteLength, SharedArrayBufferGrow,
-  SharedArrayBufferSlice, StringKey, TypedArrayObj, classify, mk_bool, mk_int,
-  mk_object, mk_undefined,
+  SharedArrayBufferSlice, TypedArrayObj, classify, mk_bool, mk_int, mk_object,
+  mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -248,8 +248,7 @@ pub fn alloc_buffer(
 fn max_byte_length_option(st: Agent, options: JsVal) -> #(Option(Int), Agent) {
   case classify(options) {
     KHandle(_) -> {
-      let #(max_val, st) =
-        rt_obj.get_prop(st, options, StringKey(names.max_byte_length))
+      let #(max_val, st) = rt_obj.get_prop(st, options, names.max_byte_length)
       case classify(max_val) {
         KUndef -> #(None, st)
         _ -> {
@@ -746,12 +745,11 @@ fn species_constructor(
   o: JsVal,
   default_ctor: Handle,
 ) -> #(JsVal, Agent) {
-  let #(c, st) = rt_obj.get_prop(st, o, StringKey(names.constructor))
+  let #(c, st) = rt_obj.get_prop(st, o, names.constructor)
   case classify(c) {
     KUndef -> #(mk_object(default_ctor), st)
     KHandle(_) -> {
-      let #(s, st) =
-        rt_obj.get_prop(st, c, types.SymbolKey(types.symbol_species))
+      let #(s, st) = rt_obj.get_prop(st, c, names.symbol_species)
       case classify(s) {
         KUndef | types.KNull -> #(mk_object(default_ctor), st)
         _ ->

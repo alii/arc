@@ -16,8 +16,7 @@ plain_iter_record(St, {?HANDLE_TAG, Id}) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, ?ORDINARY, _,
-         #{?KEY_ID(?DONE_KEY) := {_, DoneP}, ?KEY_ID(?ITERATOR_KEY) := {_, IterP}, ?KEY_ID(?NEXT_KEY) := {_, NextP}},
-         _, _, _}
+         #{?KEY_ID(?DONE_KEY) := {_, DoneP}, ?KEY_ID(?ITERATOR_KEY) := {_, IterP}, ?KEY_ID(?NEXT_KEY) := {_, NextP}}, _, _}
           when element(1, DoneP) =:= ?DATAPROPERTY_TAG,
                element(1, IterP) =:= ?DATAPROPERTY_TAG,
                element(1, NextP) =:= ?DATAPROPERTY_TAG ->
@@ -69,7 +68,7 @@ iter_step(St, {?HANDLE_TAG, RecId}) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(RecId, Cells) of
         {?SOBJECT_TAG, ?ORDINARY, _,
-         #{?KEY_ID(?ITERATOR_KEY) := {_, IP}, ?KEY_ID(?NEXT_KEY) := {_, NP}}, _, _, _}
+         #{?KEY_ID(?ITERATOR_KEY) := {_, IP}, ?KEY_ID(?NEXT_KEY) := {_, NP}}, _, _}
           when element(1, IP) =:= ?DATAPROPERTY_TAG,
                element(1, NP) =:= ?DATAPROPERTY_TAG ->
             case {element(?DATAPROPERTY_VALUE, NP), element(?DATAPROPERTY_VALUE, IP)} of
@@ -105,11 +104,23 @@ iter_step_with(?TOKEN_ARRAY_ITER_NEXT,
                {?ARRAYITERATOR_TAG = Tag, {?HANDLE_TAG, T} = Target, Index, Kind},
                St, Cells, IterId, IterCell) ->
     case arc_rt_arena_ffi:get(T, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _, _} when Index >= Len ->
+        {?SARRAY_TAG, Items, _} ->
+            case arc_tree_array_ffi:get_or_hole(Index, Items) of
+                ?ELEMS_HOLE ->
+                    case Index >= ?ITEM_COUNT(Items) of
+                        true -> ?ADVANCE(-1, true, undefined);
+                        false when Kind =:= ?ARRAYITER_KEYS -> ?ADVANCE(Index + 1, false, Index);
+                        false -> iter_miss
+                    end;
+                _ when Kind =:= ?ARRAYITER_KEYS -> ?ADVANCE(Index + 1, false, Index);
+                V when Kind =:= ?ARRAYITER_VALUES -> ?ADVANCE(Index + 1, false, V);
+                V -> ?ADVANCE_PAIR(Index + 1, Index, V)
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _} when Index >= Len ->
             ?ADVANCE(-1, true, undefined);
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _, _} when Kind =:= ?ARRAYITER_KEYS ->
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} when Kind =:= ?ARRAYITER_KEYS ->
             ?ADVANCE(Index + 1, false, Index);
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, _, Els, _} ->
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, Els, _} ->
             case map_size(Props) =/= 0
                  andalso is_map_key(?INDEX_SLOT(Index), Props) of
                 true -> iter_miss;
@@ -122,8 +133,7 @@ iter_step_with(?TOKEN_ARRAY_ITER_NEXT,
             end;
         %% its length is a property like any other, and mapped ones read elsewhere
         {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, Mapped}, _,
-         #{?KEY_ID(?LENGTH_KEY) := {_, {?DATAPROPERTY_TAG, Len, _, _, _, _}}} = Props,
-         _, Els, _}
+         #{?KEY_ID(?LENGTH_KEY) := {_, {?DATAPROPERTY_TAG, Len, _, _, _, _}}} = Props, Els, _}
           when is_integer(Len), Kind =:= ?ARRAYITER_VALUES,
                (Mapped =:= ?NONE orelse Mapped =:= {?SOME, []}) ->
             if
@@ -141,7 +151,7 @@ iter_step_with(?TOKEN_MAP_ITER_NEXT,
                {?MAPITERATOR_TAG = Tag, {?HANDLE_TAG, T} = Target, Index, Kind},
                St, Cells, IterId, IterCell) ->
     case arc_rt_arena_ffi:get(T, Cells) of
-        {?SOBJECT_TAG, {?MAPOBJ_TAG, Entries}, _, _, _, _, _} ->
+        {?SOBJECT_TAG, {?MAPOBJ_TAG, Entries}, _, _, _, _} ->
             case arc_ordered_entries_ffi:next_from(Entries, Index) of
                 ?NONE -> ?ADVANCE(-1, true, undefined);
                 {?SOME, {Next, _, V}} when Kind =:= ?MAPITER_VALUES ->
@@ -157,7 +167,7 @@ iter_step_with(?TOKEN_SET_ITER_NEXT,
                {?SETITERATOR_TAG = Tag, {?HANDLE_TAG, T} = Target, Index, Kind},
                St, Cells, IterId, IterCell) ->
     case arc_rt_arena_ffi:get(T, Cells) of
-        {?SOBJECT_TAG, {?SETOBJ_TAG, Entries}, _, _, _, _, _} ->
+        {?SOBJECT_TAG, {?SETOBJ_TAG, Entries}, _, _, _, _} ->
             case arc_ordered_entries_ffi:next_from(Entries, Index) of
                 ?NONE -> ?ADVANCE(-1, true, undefined);
                 {?SOME, {Next, _, V}} when Kind =:= ?SETITER_VALUES ->
@@ -196,9 +206,22 @@ is_array_iter(_) -> false.
 %% holes and index props go the long way
 array_iter_next(St, {?ARC_ITER, {?HANDLE_TAG, T}, I, _, View} = R) ->
     case arc_rt_arena_ffi:get(T, element(?AGENT_CELLS, St)) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _, _} when I >= Len ->
+        {?SARRAY_TAG, Items, _} ->
+            case arc_tree_array_ffi:get_or_hole(I, Items) of
+                ?ELEMS_HOLE ->
+                    case I >= ?ITEM_COUNT(Items) of
+                        true -> {iter_step, true, undefined, undefined};
+                        false when View =:= ?VIEW_KEYS ->
+                            {iter_step, false, I, setelement(3, R, I + 1)};
+                        false -> iter_miss
+                    end;
+                _ when View =:= ?VIEW_KEYS -> {iter_step, false, I, setelement(3, R, I + 1)};
+                V when View =:= ?VIEW_VALUES -> {iter_step, false, V, setelement(3, R, I + 1)};
+                V -> {iter_pair, I, V, setelement(3, R, I + 1)}
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _} when I >= Len ->
             {iter_step, true, undefined, undefined};
-        {?SOBJECT_TAG, {Tag, Entries}, _, _, _, _, _}
+        {?SOBJECT_TAG, {Tag, Entries}, _, _, _, _}
           when Tag =:= ?MAPOBJ_TAG; Tag =:= ?SETOBJ_TAG ->
             case arc_ordered_entries_ffi:next_from(Entries, I) of
                 ?NONE -> {iter_step, true, undefined, undefined};
@@ -213,9 +236,9 @@ array_iter_next(St, {?ARC_ITER, {?HANDLE_TAG, T}, I, _, View} = R) ->
                     {iter_pair, arc_rt_val_ffi:map_key_value(MK), V,
                      setelement(3, R, Next)}
             end;
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _, _} when View =:= ?VIEW_KEYS ->
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} when View =:= ?VIEW_KEYS ->
             {iter_step, false, I, setelement(3, R, I + 1)};
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, _, Els, _} ->
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, Els, _} ->
             case map_size(Props) =/= 0
                  andalso is_map_key(?INDEX_SLOT(I), Props) of
                 true -> iter_miss;
@@ -297,18 +320,22 @@ unpack_array(St, V, N) ->
 %% a lesson when it took proving that
 unpack_array(St, {?HANDLE_TAG, Id}, N, Tail) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, [], Els, _} when Props =:= #{} ->
-            case arc_rt_iteration_ffi:of_array(St, Proto) of
-                false -> miss;
-                Lesson ->
-                    case unpack(Els, Len, N - 1, Tail) of
-                        miss -> miss;
-                        L -> {L, Lesson}
-                    end
-            end;
+        {?SARRAY_TAG, {A, B}, Proto} when N =:= 2, A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
+            unpacked([A, B | Tail], St, Proto);
+        {?SARRAY_TAG, Items, Proto} ->
+            unpacked(unpack({?ELEMS_DENSE, Items}, ?ITEM_COUNT(Items), N - 1, Tail), St, Proto);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, _} when Props =:= #{} ->
+            unpacked(unpack(Els, Len, N - 1, Tail), St, Proto);
         _ -> miss
     end;
 unpack_array(_, _, _, _) -> miss.
+
+unpacked(miss, _, _) -> miss;
+unpacked(Values, St, Proto) ->
+    case arc_rt_iteration_ffi:of_array(St, Proto) of
+        false -> miss;
+        Lesson -> {Values, Lesson}
+    end.
 
 %% the same of the array [Key, V], which then needs no making
 unpack_pair(St, Key, V, N, Tail) ->

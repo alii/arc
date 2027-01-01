@@ -105,7 +105,7 @@ apply_arguments(Slot, {N, Pc1, _, _} = Site) ->
             _ ->
                 case arc_interp_ffi:cell_of(A, Apply) of
                     {?SOBJECT_TAG, {?NATIVEFN_TAG, {function_n, function_apply}, _, _, _},
-                     _, _, _, _, _} ->
+                     _, _, _, _} ->
                         call(Fn, St1, ?ENV, Site, F#frame.call_args, T);
                     _ -> ?CORE:via_op(undefined, [T | St], ?ENV, N, Pc1 - 1, c)
                 end
@@ -133,19 +133,19 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
                      null -> element(?REALM_GLOBAL_OBJECT, A#agent.realm);
                      _ -> miss
                  end;
-             special -> miss
+             _ -> miss
          end)).
 %% §10.2.1 call, in the caller's own run when the callee is bytecode of its realm
 -define(CALL_ANY,
         case Fn of
             {?HANDLE_TAG, H} ->
                 case arena_get(H, ?CELLS(A)) of
-                    {?SOBJECT_TAG, #bytecode_fn{} = Kind, _, _, _, _, _} ->
+                    {?SOBJECT_TAG, #bytecode_fn{} = Kind, _, _, _, _} ->
                         call_bytecode(Fn, St, ?ENV, Site, Args, This, Kind);
-                    {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _}, _, _, _, _, _} ->
+                    {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _}, _, _, _, _} ->
                         call_native(Fn, St, ?ENV, Site, Args, This, Token);
                     {?SOBJECT_TAG, {?BOUNDFN_TAG, Target, BoundThis, BoundArgs, _, _, _},
-                     _, _, _, _, _} ->
+                     _, _, _, _} ->
                         call(Target, St, ?ENV, Site, BoundArgs ++ Args, BoundThis);
                     _ -> call_general(Fn, St, ?ENV, Site, Args, This)
                 end;
@@ -163,7 +163,7 @@ call_bytecode(Fn, St, ?ENV, Site, Args, This,
             case Template#func_template.code of
                 ?CODE(Takes, Entry, Start, Table) ->
                     case ?BOUND_THIS(Takes, This) of
-                        miss -> call_general(Fn, St, ?ENV, Site, Args, This);
+                        miss -> call_async(Fn, St, ?ENV, Site, Args, This, Kind);
                         This1 when ?MODE < ?KEEP_NOTHING ->
                             Entry(This1, Args, ?CALLEE_FRAME(?SAVED(?NONE), Depth + 1), Env, A,
                                   ?NEAR, Table, Fn, Home, undefined, Start);
@@ -219,7 +219,7 @@ call_same(Fn, St, ?ENV, Site, Args, This, Place, Id) ->
 callee(#bytecode_fn{template = #func_template{code = ?CODE(Takes, Entry, Start, Table)}
                                    = Template,
                     env = Env, home_object = Home, realm = Realm, unit_id = Unit})
-  when Takes =/= special ->
+  when is_atom(Takes), Takes =/= special ->
     {Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table};
 callee(_) -> none.
 
@@ -250,7 +250,7 @@ call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_GENERATOR_NEXT = Token) ->
     case arc_interp_ffi:cell_of(A, This) of
         _ when ?MAY_COLLECT(A, F) ->
             call_general(Fn, St, ?ENV, Site, Args, This);
-        {?SOBJECT_TAG, {?GENERATOROBJ_TAG, Generator}, _, _, _, _, _} ->
+        {?SOBJECT_TAG, {?GENERATOROBJ_TAG, Generator}, _, _, _, _} ->
             case ?CORE:resume_generator(A, F, ?PC1 - 1, Generator, Sent, 1) of
                 {threw, Thrown, A1} -> ?CORE:threw(Thrown, St, F, L, A1, ?FAR, C, ?RS, ?PC1 - 1);
                 {Done, V, A1} ->
@@ -288,11 +288,24 @@ call_native(Fn, St, ?ENV, Site, Args, This, {array_n, array_prototype_pop} = Tok
         {popped, V, A1} -> ?GO(?NEXT, V, St, A1);
         pop_miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
+call_native(Fn, St, ?ENV, Site, Args, This, {array_n, Which} = Token)
+  when Which =:= array_is_array; Which =:= array_prototype_slice;
+       Which =:= array_prototype_concat; Which =:= array_prototype_reverse;
+       Which =:= array_prototype_join; Which =:= array_prototype_at;
+       Which =:= array_prototype_fill; Which =:= array_prototype_shift;
+       Which =:= array_prototype_unshift; Which =:= array_prototype_splice ->
+    case arc_rt_plain_array_ffi:call(Which, A, This, Args) of
+        {done, V, #agent{next_id = Id, gc_at = Due} = A1}
+          when Id >= Due, Id - F#frame.began >= ?NESTED_ROOM ->
+            ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1));
+        {done, V, A1} -> ?GO(?NEXT, V, St, A1);
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+    end;
 call_native(Fn, St, ?ENV, Site, [Key | More] = Args, {?HANDLE_TAG, H} = This,
             {Group, Which} = Token)
   when Group =:= map_n; Group =:= set_n ->
     case arena_get(H, ?CELLS(A)) of
-        {?SOBJECT_TAG, {?MAPOBJ_TAG, Table}, _, _, _, _, _} = Cell when Group =:= map_n ->
+        {?SOBJECT_TAG, {?MAPOBJ_TAG, Table}, _, _, _, _} = Cell when Group =:= map_n ->
             K = arc_rt_val_ffi:map_key(Key),
             case Which of
                 map_get ->
@@ -307,7 +320,7 @@ call_native(Fn, St, ?ENV, Site, [Key | More] = Args, {?HANDLE_TAG, H} = This,
                     ?GO(?NEXT, This, St, with_table(A, H, Cell, Table1));
                 _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
             end;
-        {?SOBJECT_TAG, {?SETOBJ_TAG, Table}, _, _, _, _, _} = Cell when Group =:= set_n ->
+        {?SOBJECT_TAG, {?SETOBJ_TAG, Table}, _, _, _, _} = Cell when Group =:= set_n ->
             K = arc_rt_val_ffi:map_key(Key),
             case Which of
                 set_has -> ?GO(?NEXT, is_map_key(K, element(?ORDERED_ENTRIES, Table)), St);
@@ -341,19 +354,24 @@ call_native(Fn, St, ?ENV, Site, [Key] = Args, This,
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
         Has -> ?GO(?NEXT, Has, St)
     end;
+call_native(Fn, St, ?ENV, Site, [Of, Key | _] = Args, This, {object_n, object_has_own} = Token) ->
+    case arc_interp_prop_ffi:has_own(A, Of, Key) of
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        Has -> ?GO(?NEXT, Has, St)
+    end;
 call_native(Fn, St, ?ENV, Site, Args, This, {Group, Which} = Token)
   when Group =:= map_n; Group =:= set_n; Group =:= weak_n;
        Which =:= array_prototype_includes; Which =:= array_prototype_index_of;
-       Which =:= array_is_array; Which =:= typed_array_get_length ->
+       Which =:= typed_array_get_length ->
     call_plain(Fn, St, ?ENV, Site, Args, This, Token);
 call_native(Fn, St, ?ENV, Site, Args, This, Token) ->
     dispatch(Fn, St, ?ENV, Site, Args, This, Token).
 
-with_kind(#agent{cells = Cells} = A, H, {Tag, _, Proto, Props, Symbols, Els, Extensible}, Kind) ->
-    Cell = {Tag, Kind, Proto, Props, Symbols, Els, Extensible},
+with_kind(#agent{cells = Cells} = A, H, {Tag, _, Proto, Props, Els, Extensible}, Kind) ->
+    Cell = {Tag, Kind, Proto, Props, Els, Extensible},
     A#agent{cells = arc_rt_arena_ffi:set(H, Cell, Cells)}.
 
-with_table(A, H, {_, {Tag, Was}, _, _, _, _, _} = Cell, Table) ->
+with_table(A, H, {_, {Tag, Was}, _, _, _, _} = Cell, Table) ->
     ?TABLE_GROWN(with_kind(A, H, Cell, {Tag, Table}), Was, Table).
 
 call_plain(Fn, St, ?ENV, Site, Args, This, Token) ->
@@ -394,6 +412,32 @@ call_plain(Fn, St, ?ENV, Site, Args, This, Token) ->
 dispatch(Fn, St, ?ENV, Site, Args, This, Token) ->
     ?NATIVELY(A1, 'arc@rt@builtins':dispatch_native(A1, Token, This, Args),
               call_general(Fn, St, ?ENV, Site, Args, This)).
+
+%% a call that takes the general path unless it is of an async function
+call_async(Fn, St, ?ENV, Site, Args, This,
+           #bytecode_fn{template = #func_template{code = ?CODE({async, Takes}, _, _, _)}} = Kind) ->
+    case ?BOUND_THIS(Takes, This) of
+        miss -> call_general(Fn, St, ?ENV, Site, Args, This);
+        This1 ->
+            ?NATIVELY(A1, started(Fn, Kind, This1, Args, A1),
+                      call_general(Fn, St, ?ENV, Site, Args, This))
+    end;
+call_async(Fn, St, ?ENV, Site, Args, This, _) -> call_general(Fn, St, ?ENV, Site, Args, This).
+
+%% §27.7.5.1 runs an async function until it first waits, a run of its own, and gives
+%% its promise
+started(Fn, #bytecode_fn{template = Template, env = Env, home_object = Home, realm = Realm,
+                         unit_id = Unit}, This, Args,
+        #agent{next_id = Began, call_depth = Depth, frames = Frames, gc_at = Due} = A) ->
+    ?CODE(_, Entry, Start, Table) = Template#func_template.code,
+    {Step, A2} = try Entry(This, Args, ?CALLEE_FRAME(direct, Depth + 1), Env, A, ?FAR, Table, Fn,
+                           Home, undefined, Start) of
+        [V | A1] -> {{step_return, V}, A1};
+        Outcome -> 'arc@interp@resume':step_ended(A, Outcome)
+    catch
+        error:?JS_THROW(A1, Thrown) -> {{step_throw, Thrown}, A1}
+    end,
+    'arc@rt@async':started(A2#agent{call_depth = Depth, frames = Frames, gc_at = Due}, Step).
 
 %% a loop that only calls has no safepoint, and neither has every callee
 call_general(Fn, St, ?ENV, Site, Args, This)
@@ -451,7 +495,7 @@ construct({?HANDLE_TAG, H} = Fn, St, ?ENV, Site, Args, NewTarget) ->
         {?SOBJECT_TAG,
          #bytecode_fn{template = #func_template{code = Code} = Template, env = Env,
                       home_object = Home, flags = Flags, realm = Realm, unit_id = Unit},
-         _, Props, _, _, _}
+         _, Props, _, _}
           when element(?FNFLAGS_IS_CONSTRUCTOR, Flags), is_integer(Depth), 0 =< Depth,
                Depth < ?MAX_CALL_DEPTH ->
             case Code of
@@ -468,7 +512,7 @@ construct({?HANDLE_TAG, H} = Fn, St, ?ENV, Site, Args, NewTarget) ->
                     case Made of
                         %% §10.1.13
                         {?SOME, _} ->
-                            Cell = {?SSHAPEDOBJECT_TAG, 0, Made, {}, #{}},
+                            Cell = {?RECEIVER_HELD, Made},
                             A1 = A#agent{cells = arc_rt_arena_ffi:set(Id, Cell, Cells),
                                          next_id = Id + 1},
                             This = {?HANDLE_TAG, Id},
@@ -486,7 +530,7 @@ construct({?HANDLE_TAG, H} = Fn, St, ?ENV, Site, Args, NewTarget) ->
                     {_, A1} = 'arc@interp@thread':settle(A, Fn, Template),
                     construct(Fn, St, F, L, A1, ?FAR, C, ?RS, Site, Args, NewTarget)
             end;
-        {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, true}, _, _, _, _, _} ->
+        {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, true}, _, _, _, _} ->
             construct_native(Fn, St, ?ENV, Site, Args, NewTarget, Token);
         _ -> construct_general(Fn, St, ?ENV, Site, Args, NewTarget)
     end;
@@ -510,7 +554,7 @@ made_with(Props, Home) ->
 
 made_for(A, {?HANDLE_TAG, H} = NewTarget) ->
     Made = case arc_rt_arena_ffi:get(H, ?CELLS(A)) of
-        {?SOBJECT_TAG, #bytecode_fn{home_object = Home}, _, Props, _, _, _} ->
+        {?SOBJECT_TAG, #bytecode_fn{home_object = Home}, _, Props, _, _} ->
             made_with(Props, Home);
         _ -> miss
     end,

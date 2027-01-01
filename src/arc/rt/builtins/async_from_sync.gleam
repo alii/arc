@@ -10,8 +10,8 @@ import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, AsyncFromSyncClose, AsyncFromSyncIterator,
-  AsyncFromSyncUnwrap, IteratorN, KHandle, SObject, StringKey, classify,
-  mk_object, mk_undefined,
+  AsyncFromSyncUnwrap, IteratorN, KHandle, SObject, classify, mk_object,
+  mk_undefined,
 }
 import arc/rt/val as rt_val
 
@@ -90,8 +90,8 @@ fn forward_to_sync_iterator(
   }
   let #(method, st) = case kind {
     ForwardNext -> #(sync.next_method, st)
-    ForwardReturn -> rt_obj.get_prop(st, sync_iter, StringKey(names.return))
-    ForwardThrow -> rt_obj.get_prop(st, sync_iter, StringKey(names.throw))
+    ForwardReturn -> rt_obj.get_prop(st, sync_iter, names.return)
+    ForwardThrow -> rt_obj.get_prop(st, sync_iter, names.throw)
   }
   case kind, rt_val.is_callable(st, method) {
     ForwardReturn, False -> {
@@ -143,9 +143,9 @@ fn forward_continuation(
   cap_reject cap_reject: JsVal,
 ) -> #(JsVal, Agent) {
   let result = mk_object(result_h)
-  let #(done_v, st) = rt_obj.get_prop(st, result, StringKey(names.done))
+  let #(done_v, st) = rt_obj.get_prop(st, result, names.done)
   let done = rt_val.to_boolean(done_v)
-  let #(inner, st) = rt_obj.get_prop(st, result, StringKey(names.value))
+  let #(inner, st) = rt_obj.get_prop(st, result, names.value)
   let #(on_fulfilled, st) =
     common.alloc_native_closure(st, IteratorN(AsyncFromSyncUnwrap(done:)), 1)
   let #(on_rejected, st) = case done || !close_on_rejection {

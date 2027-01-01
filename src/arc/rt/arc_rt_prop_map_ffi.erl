@@ -1,4 +1,4 @@
-%% rt/prop_map: an object's own string-keyed properties.
+%% rt/prop_map: an object's own properties.
 %%
 %% They're stored as #{Slot => {Text, Value}}. A name's slot is its key's id, a small integer,
 %% which the vm finds in a map far faster than it finds a text. Two names can
@@ -9,7 +9,8 @@
 %%   its own text there        -> found
 %%   anything else there       -> keep looking four further on
 %% The kernels elsewhere only handle the first two and answer miss on the third.
-%% An index n has slot -1 - n, which no id is, and an empty text.
+%% An index n has slot -1 - n, which no id is, and an empty text. A symbol's id is
+%% below all of those, and what stands for its text is its SymbolId.
 -module(arc_rt_prop_map_ffi).
 -export([get/2, has_key/2, insert/3, delete/2, to_list/1, keys/1, values/1, fold/3,
          map_values/2, filter/2, from_list/1, key_at/2]).
@@ -77,11 +78,12 @@ close_up(Props, Slot) ->
         _ -> Props
     end.
 
-key_at(Slot, _) when Slot < 0 -> {?KEY_INDEX, -1 - Slot};
+key_at(Slot, _) when ?IS_INDEX_SLOT(Slot) -> {?KEY_INDEX, -1 - Slot};
 key_at(Slot, {Text, _}) -> text_key(Slot, Text);
 key_at(_, {Text, _, Id}) -> text_key(Id, Text).
 
-text_key(Id, Text) when Id band 1 =:= 0 -> {?KEY_NAMED, Id, Text};
+text_key(Id, Text) when ?IS_NAMED_SLOT(Id) -> {?KEY_NAMED, Id, Text};
+text_key(Id, Text) when ?IS_SYMBOL_SLOT(Id) -> {?KEY_SYMBOL, Id, Text};
 text_key(Id, Text) -> {?KEY_PRIVATE, Id, Text}.
 
 from_list(Pairs) -> lists:foldl(fun({K, V}, Props) -> insert(Props, K, V) end, #{}, Pairs).

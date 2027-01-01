@@ -188,7 +188,7 @@ general(X, St, ?ENV, N, _, Y, mul) when ?INTS, ?SAFE(X * Y), X * Y =/= 0 -> ?GO(
 general(X, St, ?ENV, N, Pc, Y, Op) ->
     V = case Op of
         instance_of ->
-            arc_interp_ffi:instance_of(A, X, Y, {well_known_symbol, sym_has_instance});
+            arc_interp_ffi:instance_of(A, X, Y);
         in -> arc_interp_prop_ffi:has_property(A, X, Y);
         _ -> arc_rt_ops_ffi:binop(Op, X, Y)
     end,
@@ -459,14 +459,14 @@ of_type(Name, Yes, No, _) when ?IS_OP(Yes), ?IS_OP(No) ->
 ?OF_TYPE(<<"number">>, ?IS_JS_NUMBER(T));
 ?OF_TYPE(<<"undefined">>, T =:= undefined orelse T =:= js_tdz);
 ?OF_TYPE(<<"boolean">>, is_boolean(T));
-?OF_TYPE(<<"symbol">>, element(1, T) =:= js_sym);
+?OF_TYPE(<<"symbol">>, element(1, T) =:= ?KEY_SYMBOL);
 of_type(<<"function">> = Name, Yes, No, Pc) when ?IS_OP(Yes), ?IS_OP(No) ->
     ?FN ->
         case T of
             {?HANDLE_TAG, H} ->
                 case arena_get(H, ?CELLS(A)) of
-                    {?SOBJECT_TAG, #bytecode_fn{}, _, _, _, _, _} -> ?GO(Yes, T, St);
-                    {?SSHAPEDOBJECT_TAG, _, _, _, _} -> ?GO(No, T, St);
+                    {?SOBJECT_TAG, #bytecode_fn{}, _, _, _, _} -> ?GO(Yes, T, St);
+                    Cell when ?IS_SHAPED(Cell) -> ?GO(No, T, St);
                     _ -> named_type(T, St, ?ENV, Yes, No, Pc, Name)
                 end;
             _ -> ?GO(No, T, St)
@@ -477,8 +477,8 @@ of_type(<<"object">> = Name, Yes, No, Pc) when ?IS_OP(Yes), ?IS_OP(No) ->
         case T of
             {?HANDLE_TAG, H} ->
                 case arena_get(H, ?CELLS(A)) of
-                    {?SSHAPEDOBJECT_TAG, _, _, _, _} -> ?GO(Yes, T, St);
-                    {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _, _} -> ?GO(Yes, T, St);
+                    Cell when ?IS_SHAPED(Cell) -> ?GO(Yes, T, St);
+                    {?SARRAY_TAG, _, _} -> ?GO(Yes, T, St);
                     _ -> named_type(T, St, ?ENV, Yes, No, Pc, Name)
                 end;
             null -> ?GO(Yes, T, St);
