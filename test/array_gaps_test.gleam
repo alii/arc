@@ -88,3 +88,15 @@ pub fn one_far_value_test() {
            a.findLastIndex(x => x === 2999), a.filter(() => true).length].join(' ')")
   assert text == "12001 3002 2999,5000,12000 false false far near 2999 3002"
 }
+
+// `arguments` and functions have cells of their own, and indices like any object
+pub fn indices_of_arguments_and_functions_up_the_chain_test() {
+  let #(text, _) =
+    run(
+      "const out = [], up = (a, p) => Object.setPrototypeOf(a, p), call = (name, a, ...args) => Array.prototype[name].call(a, ...args);
+    const a = up([, , , 4], (function () { return arguments; })('x', 'y', 'z')); call('reverse', a); out.push(Object.values(a).join());
+    const f = function () {}; f[1] = 'f'; const b = up([1, , 3], f); out.push(call('join', b)); call('reverse', b); out.push(Object.values(b).join());
+    const c = up([1, , 3], up(() => {}, { 1: 'g' })); out.push(call('indexOf', c, 'g'), call('slice', c).join(), call('shift', c), Object.values(c).join()); out.join(' ')",
+    )
+  assert text == "4,z,y,x 1,f,3 3,1 1 1,g,3 1 g,3"
+}

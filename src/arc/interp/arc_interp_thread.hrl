@@ -76,10 +76,13 @@
 %% the table starts with where each pc that can be resumed at is in it, negated
 %% when that closure takes the top in T; then, when Start loads registers
 %% first, the closure for pc 1; then whether this is a first draft, to be built
-%% again once a run has shown what its code works on
+%% again once a run has shown what its code works on; then whether any op asks for
+%% the call's arguments; then its moved parameters, see moved_parameters/1
 -define(TABLE_PCS, 1).
 -define(TABLE_FIRST, 2).
 -define(TABLE_DRAFT, 3).
+-define(TABLE_READS_ARGUMENTS, 4).
+-define(TABLE_MOVED, 5).
 
 %% a call site's mode says what to keep of the caller: no registers, the first
 %% four for a function that uses no more, or all of them
@@ -338,9 +341,10 @@
 -define(MAY_COLLECT(A, F),
         ?DUE_IN_RUN(A#agent.next_id, A#agent.gc_at, F#frame.began)).
 
+%% the Entry of a function that reads its arguments puts them there
 -define(CALLEE_FRAME(ReturnTo, Depth),
         #frame{func = Template, unit = Unit, return_to = ReturnTo, began = Began,
-               depth = Depth, try_stack = [], call_args = Args, eval_env = ?NONE}).
+               depth = Depth, try_stack = [], call_args = [], eval_env = ?NONE}).
 -define(SAVED(Expects),
         (case ?MODE band (?KEEP_NOTHING - 1) of
              ?KEEP_PLAIN ->

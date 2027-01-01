@@ -234,7 +234,7 @@ pub fn store_test() {
       plain_write_protos: dict.from_list([#(17, plain_memo(Nil))]),
       meta: types.StoreMeta(
         ..rt_store.new(host_hooks.default()).meta,
-        plain_index_protos: dict.from_list([#(18, Nil)]),
+        plain_index_protos: dict.from_list([#(18, index_memo(Nil))]),
       ),
     )
   assert tag_of(store) == tag("STORE_TAG")
@@ -715,6 +715,9 @@ pub fn kernel_macros_test() {
   assert shaped_next(shapes, 7, rt_obj.shape_step(named("z"))) == dyn(Miss)
   assert shaped_next(shapes, 3, k) == dyn(Miss)
 }
+
+@external(erlang, "gleam_stdlib", "identity")
+fn index_memo(x: Nil) -> types.IndexMemo
 
 @external(erlang, "gleam_stdlib", "identity")
 fn plain_memo(memo: Nil) -> types.WriteMemo

@@ -2,7 +2,7 @@
 -module(arc_interp_thread_calls_ffi).
 -export([call/3, call_method/3, call_new/2, call_constructor/2, apply_arguments/2,
          call_spread/2, call_method_spread/2, call_constructor_spread/2,
-         return/2, entry/1, draft_entry/1]).
+         return/2, entry/3, draft_entry/3, laid_out/1]).
 -export([end_step/9, returned/2, call/21, call_at/22, call_bytecode/5, call_bytecode/22, callee/1,
          closure_in/1, prepare_call/4]).
 
@@ -800,13 +800,15 @@ construct_general(Fn, St, ?ENV, Site, Args, NewTarget) ->
 %% §10.2.1 call from a builtin, a run of its own. Cell is Fn's
 call_bytecode(#agent{call_depth = Depth, realm = Running} = A0, Fn, Cell, This, Args) ->
     #s_closure{template = Template0, env = Env, home_object = Home,
-               unit = #unit{realm = Realm} = Unit} = closure_in(Cell),
+               unit = #unit{realm = Realm} = Unit} = Closure = closure_in(Cell),
     {Template, A} = case Template0#func_template.code of
         {} when element(?REALM_ID, Running) =:= Realm ->
             'arc@interp@thread':for_call(A0, Fn, Template0);
         _ -> {Template0, A0}
     end,
     case Template#func_template.code of
+        ?CODE({async, Takes}, _, _, _) when element(?REALM_ID, Running) =:= Realm ->
+            run_async(A, Fn, Closure#s_closure{template = Template}, Takes, This, Args);
         ?CODE(Takes, Entry, Start, Table)
           when element(?REALM_ID, Running) =:= Realm, is_integer(Depth), 0 =< Depth,
                Depth < ?MAX_CALL_DEPTH ->
@@ -817,11 +819,23 @@ call_bytecode(#agent{call_depth = Depth, realm = Running} = A0, Fn, Cell, This, 
         _ -> 'arc@interp@entry':call_general(A, Fn, This, Args)
     end.
 
+run_async(#agent{call_depth = Depth} = A, Fn, Closure, Takes, This, Args)
+  when Depth < ?MAX_CALL_DEPTH ->
+    case ?BOUND_THIS(Takes, This) of
+        miss -> 'arc@interp@entry':call_general(A, Fn, This, Args);
+        This1 -> started(Fn, Closure, This1, Args, A)
+    end;
+run_async(A, Fn, _, _, This, Args) -> 'arc@interp@entry':call_general(A, Fn, This, Args).
+
 %% the same again and again, with all that doesn't change between calls looked up once
 prepare_call(#agent{realm = Running}, Fn, Cell, This) ->
     #s_closure{template = Template, env = Env, home_object = Home,
-               unit = #unit{realm = Realm} = Unit} = closure_in(Cell),
+               unit = #unit{realm = Realm} = Unit} = Closure = closure_in(Cell),
     case Template#func_template.code of
+        ?CODE({async, Takes}, _, _, _)
+          when element(?REALM_ID, Running) =:= Realm,
+               element(1, Template#func_template.bytecode) =/= compile_self ->
+            fun(A, Args) -> run_async(A, Fn, Closure, Takes, This, Args) end;
         ?CODE(Takes, Entry, Start, Table)
           when element(?REALM_ID, Running) =:= Realm, is_function(Entry, 14),
                element(1, Template#func_template.bytecode) =/= compile_self ->
@@ -1038,9 +1052,9 @@ collected(V, Saved, A) ->
     ('arc@interp@safepoint':maybe_collect_at_return(State))#state.agent.
 
 %% a function still holding a draft that has been built again takes that
-draft_entry(Draft) ->
-    Entry = entry(Draft),
-    fun(This, Args, #frame{func = Held} = F, Env, A, ?NEAR, C, Fn, Home,
+draft_entry(Draft, Reads, Moved) ->
+    {Slot, Entry} = entry(Draft, Reads, Moved),
+    {Slot, fun(This, Args, #frame{func = Held} = F, Env, A, ?NEAR, C, Fn, Home,
         NewTarget, Start) ->
         case ?CORE:redrafted(A, Held) of
             none -> Entry(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start);
@@ -1064,27 +1078,28 @@ draft_entry(Draft) ->
                 Entry1(This, Args, F#frame{func = Template}, Env, A1, ?FAR, C1, Fn, Home,
                        NewTarget, Start1)
         end
-    end.
+    end}.
 
 %% how a call comes into a function: lays out the locals, as
 %% arc_interp_locals_ffi:frame_locals/9 would, and starts
 -define(U, undefined).
 -define(START(Locals), 
         Start(This, [], F, Locals, A, ?NEAR, C, ?U, ?U, ?U, ?U, ?U, ?U, ?U, ?U)).
--define(ENTRY(EnvPattern, ArgsPattern, Locals),
-        fun(This, ArgsPattern, F, EnvPattern, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
+-define(ENTRY(Arity, EnvPattern, ArgsPattern, Locals),
+        fun Entry(This, ArgsPattern, F, EnvPattern, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
                 ?START(Locals);
-           (This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
-                entry_general(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start)
+            Entry(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
+                enter_fitting(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start, Entry,
+                              Arity)
         end).
 %% N captures and Arity parameters, laid out as First, then up to five more locals
 -define(ENTRIES(Keeps, N, Arity, EnvPattern, ArgsPattern, First),
-entry(Keeps, N, Arity, 0) -> ?ENTRY(EnvPattern, ArgsPattern, {First});
-entry(Keeps, N, Arity, 1) -> ?ENTRY(EnvPattern, ArgsPattern, {First, ?U});
-entry(Keeps, N, Arity, 2) -> ?ENTRY(EnvPattern, ArgsPattern, {First, ?U, ?U});
-entry(Keeps, N, Arity, 3) -> ?ENTRY(EnvPattern, ArgsPattern, {First, ?U, ?U, ?U});
-entry(Keeps, N, Arity, 4) -> ?ENTRY(EnvPattern, ArgsPattern, {First, ?U, ?U, ?U, ?U});
-entry(Keeps, N, Arity, 5) -> ?ENTRY(EnvPattern, ArgsPattern, {First, ?U, ?U, ?U, ?U, ?U})).
+entry(Keeps, N, Arity, 0) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First});
+entry(Keeps, N, Arity, 1) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U});
+entry(Keeps, N, Arity, 2) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, ?U});
+entry(Keeps, N, Arity, 3) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, ?U, ?U});
+entry(Keeps, N, Arity, 4) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, ?U, ?U, ?U});
+entry(Keeps, N, Arity, 5) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, ?U, ?U, ?U, ?U})).
 
 -define(E1, E1).
 -define(E2, E1, E2).
@@ -1115,24 +1130,48 @@ entry(Keeps, N, Arity, 5) -> ?ENTRY(EnvPattern, ArgsPattern, {First, ?U, ?U, ?U,
 -define(NOTHING_2_3, ?E2, ?A3).
 -define(NOTHING_2_4, ?E2, ?A4).
 
+%% Entry, and the slot of the parameter that it hands to Start in T, out of those that
+%% Moved lists, or 0 for none. Reads says whether the function's ops ask for the
+%% arguments, which the frame keeps then
+entry(Template, Reads, Moved) ->
+    {Slot, Entry} = case Moved of
+        [{J, Place}] ->
+            case entry_handing(Template, J) of
+                none -> {0, entry(Template)};
+                Handing -> {Place, Handing}
+            end;
+        _ -> {0, entry(Template)}
+    end,
+    case Reads of
+        false -> {Slot, Entry};
+        true ->
+            {Slot, fun(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
+                       Entry(This, Args, F#frame{call_args = Args}, Env, A, ?NEAR, C, Fn, Home,
+                             NewTarget, Start)
+                   end}
+    end.
+
 %% a generator function starts with itself on the stack, for initial_yield
 entry(#func_template{is_generator = true} = Template) ->
     Entry = entry(Template#func_template{is_generator = false}),
     fun(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
         Entry(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, holding(Fn, Start))
     end;
-entry(#func_template{arity = Arity, local_count = Count, env_descriptors = Captures,
-                     nested_captures = Nested, lexical = Lexical}) ->
-    case Lexical of
-        {owned_lexical_slots, _} -> fun entry_general/14;
-        {trimmed_lexical_slots, N, true} -> entry(this, N, Arity, Count - N - 1 - Arity);
-        _ ->
-            N = case Nested of
-                0 -> length(Captures);
-                _ -> length(Captures) - Nested + 1
-            end,
-            entry(nothing, N, Arity, Count - N - Arity)
+entry(#func_template{arity = Arity, local_count = Count} = Template) ->
+    case laid_out(Template) of
+        {owned, _} -> fun entry_general/14;
+        {this, N} -> entry(this, N, Arity, Count - N - 1 - Arity);
+        {nothing, N} -> entry(nothing, N, Arity, Count - N - Arity)
     end.
+
+%% what comes before the parameters: N captures, and after them nothing, this, or all
+%% that lexical.gleam lists
+laid_out(#func_template{lexical = {owned_lexical_slots, N}}) -> {owned, N};
+laid_out(#func_template{lexical = {trimmed_lexical_slots, N, true}}) -> {this, N};
+laid_out(#func_template{env_descriptors = Captures, nested_captures = 0}) ->
+    {nothing, length(Captures)};
+laid_out(#func_template{env_descriptors = Captures, nested_captures = Nested}) ->
+    {nothing, length(Captures) - Nested + 1}.
 
 holding(V, Start) -> ?FN -> ?GO(Start, T, [V | St]) end.
 
@@ -1178,3 +1217,94 @@ entry_general(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
     end,
     ?START(arc_interp_locals_ffi:frame_locals(Env, Lexical, This, Fn, HomeObject, NewTarget,
                                               Args, Arity, Count)).
+
+%% Entry, which Args has too few for, or anything at all when it wants none
+enter_fitting(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start, Entry, Arity)
+  when length(Args) < Arity; Arity =:= 0, Args =/= [] ->
+    Entry(This, padded(Args, Arity), F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start).
+
+padded(_, 0) -> [];
+padded([], Arity) -> lists:duplicate(Arity, ?U);
+padded([V], 2) -> [V, ?U];
+padded([V | Args], Arity) -> [V | padded(Args, Arity - 1)].
+
+%% an Entry like those, for a function that gives its parameter J a new value. That one
+%% goes to Start in T, and its place in the locals starts out empty
+-define(ENTRY_HANDING(Arity, J, EnvPattern, ArgsPattern, Locals),
+        fun Entry(This, ArgsPattern, F, EnvPattern, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
+                Start(V, [], F, Locals, A, ?NEAR, C, ?U, ?U, ?U, ?U, ?U, ?U, ?U, ?U);
+            Entry(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
+                enter_fitting(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start, Entry,
+                              Arity)
+        end).
+-define(ENTRIES_HANDING(Keeps, N, Arity, J, EnvPattern, ArgsPattern, First),
+entry_handing(Keeps, N, Arity, 0, J) ->
+    ?ENTRY_HANDING(Arity, J, EnvPattern, ArgsPattern, {First});
+entry_handing(Keeps, N, Arity, 1, J) ->
+    ?ENTRY_HANDING(Arity, J, EnvPattern, ArgsPattern, {First, ?U});
+entry_handing(Keeps, N, Arity, 2, J) ->
+    ?ENTRY_HANDING(Arity, J, EnvPattern, ArgsPattern, {First, ?U, ?U});
+entry_handing(Keeps, N, Arity, 3, J) ->
+    ?ENTRY_HANDING(Arity, J, EnvPattern, ArgsPattern, {First, ?U, ?U, ?U});
+entry_handing(Keeps, N, Arity, 4, J) ->
+    ?ENTRY_HANDING(Arity, J, EnvPattern, ArgsPattern, {First, ?U, ?U, ?U, ?U});
+entry_handing(Keeps, N, Arity, 5, J) ->
+    ?ENTRY_HANDING(Arity, J, EnvPattern, ArgsPattern, {First, ?U, ?U, ?U, ?U, ?U})).
+
+-define(M1_1, ?U).
+-define(M2_1, ?U, Y).
+-define(M2_2, X, ?U).
+-define(M3_1, ?U, Y, Z).
+-define(M3_2, X, ?U, Z).
+-define(M3_3, X, Y, ?U).
+-define(THIS_M1_1, This, ?M1_1).
+-define(THIS_M2_1, This, ?M2_1).
+-define(THIS_M2_2, This, ?M2_2).
+-define(THIS_M3_1, This, ?M3_1).
+-define(THIS_M3_2, This, ?M3_2).
+-define(THIS_M3_3, This, ?M3_3).
+-define(E1_M1_1, ?E1, ?M1_1).
+-define(E1_M2_1, ?E1, ?M2_1).
+-define(E1_M2_2, ?E1, ?M2_2).
+-define(E1_M3_1, ?E1, ?M3_1).
+-define(E1_M3_2, ?E1, ?M3_2).
+-define(E1_M3_3, ?E1, ?M3_3).
+-define(E1_THIS_M1_1, ?E1, ?THIS_M1_1).
+-define(E1_THIS_M2_1, ?E1, ?THIS_M2_1).
+-define(E1_THIS_M2_2, ?E1, ?THIS_M2_2).
+-define(E1_THIS_M3_1, ?E1, ?THIS_M3_1).
+-define(E1_THIS_M3_2, ?E1, ?THIS_M3_2).
+-define(E1_THIS_M3_3, ?E1, ?THIS_M3_3).
+
+entry_handing(#func_template{arity = Arity, local_count = Count} = Template, J) ->
+    case laid_out(Template) of
+        {owned, _} -> none;
+        {this, N} -> entry_handing(this, N, Arity, Count - N - 1 - Arity, J);
+        {nothing, N} -> entry_handing(nothing, N, Arity, Count - N - Arity, J)
+    end.
+
+?ENTRIES_HANDING(nothing, 0, 1, 1, _, [V | _], ?M1_1);
+?ENTRIES_HANDING(nothing, 0, 2, 1, _, [V, Y | _], ?M2_1);
+?ENTRIES_HANDING(nothing, 0, 2, 2, _, [X, V | _], ?M2_2);
+?ENTRIES_HANDING(nothing, 0, 3, 1, _, [V, Y, Z | _], ?M3_1);
+?ENTRIES_HANDING(nothing, 0, 3, 2, _, [X, V, Z | _], ?M3_2);
+?ENTRIES_HANDING(nothing, 0, 3, 3, _, [X, Y, V | _], ?M3_3);
+?ENTRIES_HANDING(nothing, 1, 1, 1, {?E1}, [V | _], ?E1_M1_1);
+?ENTRIES_HANDING(nothing, 1, 2, 1, {?E1}, [V, Y | _], ?E1_M2_1);
+?ENTRIES_HANDING(nothing, 1, 2, 2, {?E1}, [X, V | _], ?E1_M2_2);
+?ENTRIES_HANDING(nothing, 1, 3, 1, {?E1}, [V, Y, Z | _], ?E1_M3_1);
+?ENTRIES_HANDING(nothing, 1, 3, 2, {?E1}, [X, V, Z | _], ?E1_M3_2);
+?ENTRIES_HANDING(nothing, 1, 3, 3, {?E1}, [X, Y, V | _], ?E1_M3_3);
+?ENTRIES_HANDING(this, 0, 1, 1, _, [V | _], ?THIS_M1_1);
+?ENTRIES_HANDING(this, 0, 2, 1, _, [V, Y | _], ?THIS_M2_1);
+?ENTRIES_HANDING(this, 0, 2, 2, _, [X, V | _], ?THIS_M2_2);
+?ENTRIES_HANDING(this, 0, 3, 1, _, [V, Y, Z | _], ?THIS_M3_1);
+?ENTRIES_HANDING(this, 0, 3, 2, _, [X, V, Z | _], ?THIS_M3_2);
+?ENTRIES_HANDING(this, 0, 3, 3, _, [X, Y, V | _], ?THIS_M3_3);
+?ENTRIES_HANDING(this, 1, 1, 1, {?E1}, [V | _], ?E1_THIS_M1_1);
+?ENTRIES_HANDING(this, 1, 2, 1, {?E1}, [V, Y | _], ?E1_THIS_M2_1);
+?ENTRIES_HANDING(this, 1, 2, 2, {?E1}, [X, V | _], ?E1_THIS_M2_2);
+?ENTRIES_HANDING(this, 1, 3, 1, {?E1}, [V, Y, Z | _], ?E1_THIS_M3_1);
+?ENTRIES_HANDING(this, 1, 3, 2, {?E1}, [X, V, Z | _], ?E1_THIS_M3_2);
+?ENTRIES_HANDING(this, 1, 3, 3, {?E1}, [X, Y, V | _], ?E1_THIS_M3_3);
+entry_handing(_, _, _, _, _) -> none.

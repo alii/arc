@@ -101,5 +101,5 @@ pub type Accessor {
 pub fn find_accessor(st: Agent, obj: JsVal, key: PropertyKey) -> Accessor
 
 // for-in keeps its pending keys on the operand stack, never in the heap
-@external(erlang, "arc_interp_ffi", "for_in_list")
-pub fn for_in_list(keys: List(JsVal)) -> JsVal
+@external(erlang, "arc_rt_copying_ffi", "listed")
+pub fn for_in_list(st: Agent, obj: JsVal, keys: List(JsVal)) -> JsVal

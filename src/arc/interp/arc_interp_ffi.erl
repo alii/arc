@@ -1,7 +1,6 @@
 %% interpreter kernels; exports may answer miss when anything observable is needed
 -module(arc_interp_ffi).
--export([for_in_list/1,
-         type_of/2, type_name/1,
+-export([type_of/2, type_name/1,
          box_get/2, cell_of/2, opened_cell_of/2, list_from_array_like/2, instance_of/3]).
 
 -include("../rt/arc_rt_layout.hrl").
@@ -185,4 +184,3 @@ chain_reaches(Cells, VId, PId, Fuel) ->
         _ -> miss
     end.
 
-for_in_list(Keys) -> {for_in, Keys}.

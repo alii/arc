@@ -1,6 +1,6 @@
 %% builds a function's threaded code and runs it; see arc_interp_thread.hrl
 -module(arc_interp_thread_ffi).
--export([enter/1, build/2]).
+-export([enter/1, build/2, kept_arguments/2]).
 -export([put_local/21, store_top/2, fill/1, values_of/3, via/21, via_op/21, via_flushed/21,
          via_local/22, stepped/21, tdz/19, threw/19, iterator_next/20,
          waiting/2, run_body/8, yielded/2, handed_on/2, resume_async/5,
@@ -9,12 +9,13 @@
 
 -include("arc_interp_thread.hrl").
 
--compile({inline, [reg/2, made_room/18]}).
+-compile({inline, [reg/2, reg/3, made_room/18]}).
 
 %% what building needs of the function. pcs is the table's
 -record(cx, {ops, lines, pcs, regs, keys, template, returns, shapes, fields, draft, hints,
              here}).
 
+-define(OPCODE, 'arc@bytecode@opcode').
 -define(DRAFT_RUNS, 8).
 -define(OPS_PER_CELL, 4).
 
@@ -36,8 +37,16 @@ enter(#state{agent = A, pc = Pc, stack = St, locals = L, frame = F} = State) ->
         #func_template{code = ?CODE(_, _, _, _)} -> enter(Pc, St, F, L, A);
         Template ->
             {Threaded, A1} = build(A, Template),
-            enter(State#state{agent = A1, frame = F#frame{func = Threaded}})
+            F1 = F#frame{func = Threaded,
+                         call_args = kept_arguments(Threaded, F#frame.call_args)},
+            enter(State#state{agent = A1, frame = F1})
     end.
+
+%% what a frame keeps of a call's arguments besides its parameters: nothing when
+%% no op of the function asks for them
+kept_arguments(#func_template{code = ?CODE(_, _, _, C)}, _)
+  when not element(?TABLE_READS_ARGUMENTS, C) -> [];
+kept_arguments(_, Args) -> Args.
 
 %% binds each register to what its slot has, with no tuple made to say it
 -define(LOAD(Regs, L),
@@ -54,9 +63,14 @@ enter(Pc, St, F, L, A) ->
     {?NEAR} = {?FAR},
     case Pc of
         1 when element(?TABLE_FIRST, C) =:= none -> ?GO(Start, undefined, St);
-        1 -> ?GO((element(?TABLE_FIRST, C)), undefined, St);
+        1 ->
+            N = element(?TABLE_FIRST, C),
+            N(undefined, St, F, without_moved(element(?TABLE_MOVED, C), L), A, ?NEAR, C, ?RS);
         _ -> resume(Pc, St, ?ENV)
     end.
+
+without_moved([{_, Slot} | Moved], L) -> without_moved(Moved, setelement(Slot, L, undefined));
+without_moved([], L) -> L.
 
 resume(Pc, St, ?ENV) ->
     case element(?TABLE_PCS, C) of
@@ -220,7 +234,7 @@ build(#agent{store = #store{meta = Meta}} = A, Template, Draft, Hints) ->
         none -> []
     end,
     {Heads, Keys} = survey(Ops, 1, tuple_size(Ops), 1, #{}, Joins, Meta#store_meta.thread_keys),
-    Pcs = maps:from_list(places(Heads, ?TABLE_DRAFT + 1, Ops)),
+    Pcs = maps:from_list(places(Heads, ?TABLE_MOVED + 1, Ops)),
     Template1 = Template#func_template{functions = Numbered},
     X0 = fields_shape(FirstFields, cx(A, Template1, Pcs, Keys)),
     X = case Draft of
@@ -228,15 +242,18 @@ build(#agent{store = #store{meta = Meta}} = A, Template, Draft, Hints) ->
         false -> X0#cx{hints = Hints}
     end,
     Rest = [at(Pc, wants(element(Pc, Ops)), X) || Pc <- Heads],
-    {Start, AtOne} = case loader(Template) of
+    Moved = moved_parameters(Template),
+    Reads = lists:any(fun reads_arguments/1, tuple_to_list(Ops)),
+    {Handed, Entry} = case Draft of
+        true -> ?CALLS:draft_entry(Template1, Reads, Moved);
+        false -> ?CALLS:entry(Template, Reads, Moved)
+    end,
+    {Start, AtOne} = case loader(Template, Handed) of
         none -> {from(1, e, X), none};
         Loader -> {Loader, from(1, e, X)}
     end,
-    Entry = case Draft of
-        true -> ?CALLS:draft_entry(Template1);
-        false -> ?CALLS:entry(Template)
-    end,
-    Code = ?CODE(takes_this(Template), Entry, Start, list_to_tuple([Pcs, AtOne, Draft | Rest])),
+    Table = list_to_tuple([Pcs, AtOne, Draft, Reads, Moved | Rest]),
+    Code = ?CODE(takes_this(Template), Entry, Start, Table),
     %% code takes room too, and it is a full gc that lets go of it
     Weight = (tuple_size(Ops) + 32) div ?OPS_PER_CELL,
     Meta1 = Meta#store_meta{next_template_id = NextId, thread_keys = Keys,
@@ -318,6 +335,17 @@ leaving(N) when ?IS_OP(N) ->
             {_, A1} -> ?GO(N, T, St, A1)
         end
     end.
+
+reads_arguments(spread_arguments) -> true;
+reads_arguments(compile_self) -> true;
+reads_arguments(Op) when is_tuple(Op) ->
+    case element(1, Op) of
+        create_arguments -> true;
+        apply_arguments -> true;
+        create_rest_array -> true;
+        _ -> false
+    end;
+reads_arguments(_) -> false.
 
 on_shapes({new_object_shaped, _, _}) -> true;
 on_shapes(Op) -> field_use(Op) =/= none.
@@ -864,21 +892,22 @@ wants(Op) ->
 -define(FIRST(C), (element(?TABLE_FIRST, C))).
 
 %% a call starts the registers out undefined, as it does the locals past the
-%% parameters
-loader(#func_template{regs = no_regs}) -> none;
-loader(#func_template{regs = {regs, P0, P1, P2, P3, P4, P5, P6, P7}} = Template) ->
+%% parameters. The one for the slot Handed is in T, any other parameter's in L
+loader(#func_template{regs = no_regs}, _) -> none;
+loader(#func_template{regs = Regs} = Template, Handed) ->
     Given = given(Template),
-    case {unless_unset(P0, Given), unless_unset(P1, Given), unless_unset(P2, Given),
-          unless_unset(P3, Given)} of
-        _ when P4 > 0, P4 =< Given; P5 > 0, P5 =< Given; P6 > 0, P6 =< Given;
-               P7 > 0, P7 =< Given ->
-            load_all(P0, P1, P2, P3, P4, P5, P6, P7);
-        {0, 0, 0, 0} -> none;
-        {I, 0, 0, 0} -> load_one(?IN_R0, I);
-        {0, J, 0, 0} -> load_one(?IN_R1, J);
-        {0, 0, K, 0} -> load_one(?IN_R2, K);
-        {0, 0, 0, M} -> load_one(?IN_R3, M);
-        {I, J, K, M} -> load_all(I, J, K, M, 0, 0, 0, 0)
+    From = [case P of
+                _ when P > Given -> 0;
+                Handed when P > 0 -> -1;
+                _ -> P
+            end || P <- tl(tuple_to_list(Regs))],
+    [P0, P1, P2, P3, P4, P5, P6, P7] = From,
+    case [I || {I, P} <- lists:zip(lists:seq(?IN_R0, ?IN_R7), From), P =/= 0] of
+        [] -> none;
+        [I] when Handed > 0 -> load_top(I);
+        [I] when I =< ?IN_R3 -> load_one(I, lists:sum(From));
+        _ when Handed > 0 -> load_all_and_top(P0, P1, P2, P3, P4, P5, P6, P7);
+        _ -> load_all(P0, P1, P2, P3, P4, P5, P6, P7)
     end.
 
 load_all(P0, P1, P2, P3, P4, P5, P6, P7) ->
@@ -896,17 +925,60 @@ load_one(I, Slot) ->
         ?WR(Here, V, N, T, St)
     end)).
 
-given(#func_template{lexical = {owned_lexical_slots, Base}, arity = Arity}) ->
-    Base + 4 + Arity;
-given(#func_template{lexical = {trimmed_lexical_slots, Base, _}, arity = Arity}) ->
-    Base + 1 + Arity;
-given(#func_template{env_descriptors = Captures, nested_captures = 0, arity = Arity}) ->
-    length(Captures) + Arity;
-given(#func_template{env_descriptors = Captures, nested_captures = Nested, arity = Arity}) ->
-    length(Captures) - Nested + 1 + Arity.
+load_top(I) ->
+    ?BY_REGISTER(I, Here, ?OP(begin
+        N = ?FIRST(C),
+        ?WR(Here, T, N, undefined, St)
+    end)).
 
-unless_unset(P, Given) when P > Given -> 0;
-unless_unset(P, _) -> P.
+load_all_and_top(P0, P1, P2, P3, P4, P5, P6, P7) ->
+    ?FN ->
+        Q0 = reg(P0, L, T), Q1 = reg(P1, L, T), Q2 = reg(P2, L, T), Q3 = reg(P3, L, T),
+        Q4 = reg(P4, L, T), Q5 = reg(P5, L, T), Q6 = reg(P6, L, T), Q7 = reg(P7, L, T),
+        N = ?FIRST(C),
+        N(undefined, St, F, L, A, ?NEAR, C, Q0, Q1, Q2, Q3, Q4, Q5, Q6, Q7)
+    end.
+
+reg(0, _, _) -> undefined;
+reg(-1, _, T) -> T;
+reg(I, L, _) -> element(I, L).
+
+%% the parameters kept in registers that the function gives new values, each as
+%% {which, slot}. Where a call starts out with what they were given in L too, that stays
+%% alive for as long as the call runs. It doesn't matter for a function with no loop and
+%% no call, and one that can wait writes its registers back when it does
+moved_parameters(#func_template{regs = Regs, arity = Arity, local_count = Count,
+                                is_generator = false, is_async = false} = Template)
+  when Regs =/= no_regs, Arity > 0 ->
+    Given = given(Template),
+    First = Given - Arity,
+    case [P || P <- tl(tuple_to_list(Regs)), P > First, P =< Given] of
+        [_ | _] = Slots when Count >= Given ->
+            Ops = tuple_to_list(Template#func_template.bytecode),
+            case lists:any(fun ?OPCODE:is_call/1, Ops) orelse goes_back(Ops, 1) of
+                true ->
+                    Written = [I || Op <- Ops, {I, true} <- ?OPCODE:slot_uses(Op)],
+                    [{P - First, P} || P <- lists:sort(Slots), lists:member(P, Written)];
+                false -> []
+            end;
+        _ -> []
+    end;
+moved_parameters(_) -> [].
+
+goes_back([Op | Ops], Pc) ->
+    case ?OPCODE:jump_target(Op) of
+        {?SOME, To} when To =< Pc -> true;
+        _ -> goes_back(Ops, Pc + 1)
+    end;
+goes_back([], _) -> false.
+
+%% how many locals a call gives a value
+given(#func_template{arity = Arity} = Template) ->
+    Arity + case ?CALLS:laid_out(Template) of
+        {owned, N} -> N + 4;
+        {this, N} -> N + 1;
+        {nothing, N} -> N
+    end.
 
 %% the closure that goes on at Pc with the stack found as S says
 from(Pc, S, X) ->
@@ -950,22 +1022,22 @@ goto_spilling(Ix) -> ?FN -> ?GO((element(Ix, C)), T, [T | St]) end).
 -define(GOTO_FILLING(Ix),
 goto_filling(Ix) -> fun(_, [T | St], ?ENV) -> ?GO((element(Ix, C)), T, St) end).
 
-?GOTO(4); ?GOTO(5); ?GOTO(6); ?GOTO(7); ?GOTO(8);
-?GOTO(9); ?GOTO(10); ?GOTO(11); ?GOTO(12); ?GOTO(13); ?GOTO(14);
-?GOTO(15); ?GOTO(16); ?GOTO(17); ?GOTO(18); ?GOTO(19); ?GOTO(20);
-?GOTO(21); ?GOTO(22); ?GOTO(23); ?GOTO(24); ?GOTO(25); ?GOTO(26);
-?GOTO(27); ?GOTO(28); ?GOTO(29); ?GOTO(30); ?GOTO(31); ?GOTO(32);
-?GOTO(33); ?GOTO(34); ?GOTO(35); ?GOTO(36); ?GOTO(37); ?GOTO(38);
+?GOTO(6); ?GOTO(7); ?GOTO(8); ?GOTO(9); ?GOTO(10);
+?GOTO(11); ?GOTO(12); ?GOTO(13); ?GOTO(14); ?GOTO(15); ?GOTO(16);
+?GOTO(17); ?GOTO(18); ?GOTO(19); ?GOTO(20); ?GOTO(21); ?GOTO(22);
+?GOTO(23); ?GOTO(24); ?GOTO(25); ?GOTO(26); ?GOTO(27); ?GOTO(28);
+?GOTO(29); ?GOTO(30); ?GOTO(31); ?GOTO(32); ?GOTO(33); ?GOTO(34);
+?GOTO(35); ?GOTO(36); ?GOTO(37); ?GOTO(38); ?GOTO(39); ?GOTO(40);
 ?GOTO(Ix).
 
-?GOTO_SPILLING(4); ?GOTO_SPILLING(5); ?GOTO_SPILLING(6);
-?GOTO_SPILLING(7); ?GOTO_SPILLING(8); ?GOTO_SPILLING(9); ?GOTO_SPILLING(10);
-?GOTO_SPILLING(11); ?GOTO_SPILLING(12); ?GOTO_SPILLING(13); ?GOTO_SPILLING(14);
-?GOTO_SPILLING(15); ?GOTO_SPILLING(16); ?GOTO_SPILLING(17); ?GOTO_SPILLING(18);
+?GOTO_SPILLING(6); ?GOTO_SPILLING(7); ?GOTO_SPILLING(8);
+?GOTO_SPILLING(9); ?GOTO_SPILLING(10); ?GOTO_SPILLING(11); ?GOTO_SPILLING(12);
+?GOTO_SPILLING(13); ?GOTO_SPILLING(14); ?GOTO_SPILLING(15); ?GOTO_SPILLING(16);
+?GOTO_SPILLING(17); ?GOTO_SPILLING(18); ?GOTO_SPILLING(19); ?GOTO_SPILLING(20);
 ?GOTO_SPILLING(Ix).
 
-?GOTO_FILLING(4); ?GOTO_FILLING(5); ?GOTO_FILLING(6);
-?GOTO_FILLING(7); ?GOTO_FILLING(8); ?GOTO_FILLING(9); ?GOTO_FILLING(10);
+?GOTO_FILLING(6); ?GOTO_FILLING(7); ?GOTO_FILLING(8);
+?GOTO_FILLING(9); ?GOTO_FILLING(10); ?GOTO_FILLING(11); ?GOTO_FILLING(12);
 ?GOTO_FILLING(Ix).
 
 spill(N) when ?IS_OP(N) -> ?FN -> ?GO(N, T, [T | St]) end.
@@ -1206,10 +1278,7 @@ op({array_from_with_holes, Count, Holes}, Pc, S, X) ->
     end);
 op({create_rest_array, From}, Pc, S, X) ->
     N = ?ON(c),
-    ?PUSHING(S, begin
-        {Array, A1} = 'arc@rt@obj':new_array(A, dropped(From, F#frame.call_args)),
-        ?GO(N, Array, St, A1)
-    end);
+    ?PUSHING(S, ?ARRAY(arc_tree_array_ffi:from_list(dropped(From, F#frame.call_args)), St));
 op({get_template_object, Site, _} = Op, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, begin
@@ -1609,9 +1678,9 @@ taking(iterator_close, Pc, X) ->
 taking(for_in_next, Pc, X) ->
     {More, Done} = after_next(Pc, X),
     ?FN ->
-        case T of
-            {for_in, [Key | Keys]} -> ?GO(More, Key, [{for_in, Keys} | St]);
-            _ -> ?GO(Done, undefined, [T | St])
+        case arc_rt_copying_ffi:next_listed(A, T) of
+            {Key, Left} -> ?GO(More, Key, [Left | St]);
+            done -> ?GO(Done, undefined, [T | St])
         end
     end;
 taking(iterator_next, Pc, #cx{ops = Ops} = X) ->
@@ -1676,7 +1745,7 @@ taking({delete_field, K} = Op, Pc, X) ->
     N = ?ON(c),
     ?FN ->
         case ?IS_HANDLE(T) andalso is_plain(arena_get(T, ?CELLS(A)))
-             andalso 'arc@rt@obj':delete_prop(A, T, K) of
+             andalso arc_rt_obj_ffi:delete_named(A, T, K) of
             {true, A1} -> ?GO(N, true, St, A1);
             _ -> via(Op, [T | St], ?ENV, N, Pc, c)
         end
@@ -1687,7 +1756,7 @@ taking(delete_elem = Op, Pc, X) ->
         case ?IS_HANDLE(Obj) andalso is_plain(arena_get(Obj, ?CELLS(A)))
              andalso arc_rt_val_ffi:property_key_of(T) of
             K when is_tuple(K) ->
-                case 'arc@rt@obj':delete_prop(A, Obj, K) of
+                case arc_rt_obj_ffi:delete_named(A, Obj, K) of
                     {true, A1} -> ?GO(N, true, St1, A1);
                     _ -> via(Op, [T, Obj | St1], ?ENV, N, Pc, c)
                 end;
@@ -1709,7 +1778,7 @@ taking(for_in_start = Op, Pc, X) ->
     N = ?ON(c),
     ?FN ->
         case arc_rt_copying_ffi:for_in(A, T) of
-            {plain_keys, Keys, A1} -> ?GO(N, arc_interp_ffi:for_in_list(Keys), St, A1);
+            {plain_keys, Keys, A1} -> ?GO(N, arc_rt_copying_ffi:listed(A1, T, Keys), St, A1);
             _ -> via(Op, [T | St], ?ENV, N, Pc, c)
         end
     end;

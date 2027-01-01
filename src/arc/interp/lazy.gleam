@@ -138,7 +138,11 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
   State(
     ..state,
     agent: adopt(agent, callee, kept, env) |> frames.name_top(template),
-    frame: Frame(..state.frame, func: threaded),
+    frame: Frame(
+      ..state.frame,
+      func: threaded,
+      call_args: thread.kept_arguments(threaded, state.frame.call_args),
+    ),
     locals:,
     pc: 1,
   )

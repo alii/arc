@@ -26,8 +26,8 @@ import arc/rt/types.{
   AsyncGenSuspendedStart, AsyncGenSuspendedYield, AsyncGeneratorObj, AsyncWaiter,
   AwaitingReturnKind, BodyEnded, BodyRuns, BodyWaits, CallJob, CatchReaction,
   CleanupJob, DataProperty, FinallyReaction, FulfilledJob, GatherErrors,
-  GatherOutcomes, GatherReaction, GatherReason, GatherValue, GatherValues,
-  GenNext, GenReturn, GenThrow, GeneratorObj, Handler, HostJob,
+  GatherJob, GatherOutcomes, GatherReaction, GatherReason, GatherValue,
+  GatherValues, GenNext, GenReturn, GenThrow, GeneratorObj, Handler, HostJob,
   IdentityPassThrough, KHandle, LoopReaction, LoopRequest, LoopStep,
   LoopValueReaction, PassReaction, PromiseFinallyThrower,
   PromiseFinallyValueThunk, PromiseFulfilled, PromiseN, PromiseObj,
@@ -472,6 +472,7 @@ fn run_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
     ResolveThenableJob(snapshot:, ..)
     | AdoptJob(snapshot:, ..)
     | CallJob(snapshot:, ..) -> snapshot
+    GatherJob(..) -> mk_undefined()
     CleanupJob(..) | HostJob(..) -> outer
   }
   case snapshot == outer {
@@ -551,6 +552,8 @@ fn execute_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
           execute_job(st, job, thrown)
         }
       }
+    GatherJob(into:, values:) ->
+      settle_gathered(gather.add_all(st, into, values))
     CleanupJob(callback:, held:) ->
       try_call(st, callback, mk_undefined(), [held]) |> handing(thrown)
     CallJob(callback:, snapshot: _) ->
@@ -717,17 +720,66 @@ pub fn gather(
       }
       let resolve = mk_object(resolve)
       let reject = mk_object(promise)
-      use st, value, index <- list.index_fold(values, st)
-      let on_fulfill = case kind {
-        GatherErrors -> IdentityPassThrough
-        GatherValues | GatherOutcomes -> GatherValue(into:, index:)
+      let wait = fn(st, value, index) {
+        let on_fulfill = case kind {
+          GatherErrors -> IdentityPassThrough
+          GatherValues | GatherOutcomes -> GatherValue(into:, index:)
+        }
+        let on_reject = case kind {
+          GatherValues -> ThrowerPassThrough
+          GatherErrors | GatherOutcomes -> GatherReason(into:, index:)
+        }
+        react(st, value, on_fulfill, on_reject, resolve, reject)
       }
-      let on_reject = case kind {
-        GatherValues -> ThrowerPassThrough
-        GatherErrors | GatherOutcomes -> GatherReason(into:, index:)
+      let at_once =
+        kind != GatherErrors
+        && async_context(st) == mk_undefined()
+        && common.constructor_intact(st, st.realm.promise)
+      case at_once {
+        True -> wait_for_each(st, values, 0, into, [], wait)
+        False -> list.index_fold(values, st, wait)
       }
-      react(st, value, on_fulfill, on_reject, resolve, reject)
     }
+  }
+}
+
+// one job does for all that are fulfilled already, up to one that was rejected
+fn wait_for_each(
+  st: Agent,
+  values: List(JsVal),
+  index: Int,
+  into: Handle,
+  fulfilled: List(#(Int, JsVal)),
+  wait: fn(Agent, JsVal, Int) -> Agent,
+) -> Agent {
+  case values {
+    [] -> gathers_at_once(st, into, fulfilled)
+    [value, ..rest] -> {
+      let state = case classify(value) {
+        KHandle(h) -> promise_data(st, h).state
+        _ -> types.PromiseFulfilled(value)
+      }
+      let #(st, fulfilled) = case state {
+        types.PromiseFulfilled(value) -> #(st, [#(index, value), ..fulfilled])
+        types.PromisePending(..) -> #(wait(st, value, index), fulfilled)
+        types.PromiseRejected(..) -> #(
+          wait(gathers_at_once(st, into, fulfilled), value, index),
+          [],
+        )
+      }
+      wait_for_each(st, rest, index + 1, into, fulfilled, wait)
+    }
+  }
+}
+
+fn gathers_at_once(
+  st: Agent,
+  into: Handle,
+  fulfilled: List(#(Int, JsVal)),
+) -> Agent {
+  case fulfilled {
+    [] -> st
+    _ -> enqueue_job(st, GatherJob(into:, values: fulfilled))
   }
 }
 

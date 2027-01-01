@@ -6,19 +6,37 @@
 -include("../arc_rt_layout.hrl").
 -compile({inline, [elem_at/2]}).
 
+%% a number that == compares right with any value. A whole float past the safe
+%% integers could be equal to an object's id
+-define(IS_NEAR(S),
+        (is_number(S) andalso S >= -?MAX_SAFE_INT andalso S =< ?MAX_SAFE_INT)).
+%% the slots of a leaf of arc_tree_array_ffi
+-define(RUN, 16).
+-define(ENDS(V, Equals, S), (V =:= ?ELEMS_HOLE orelse V Equals S)).
+-define(ANY_ENDS(Equals, S),
+        (?ENDS(A, Equals, S) orelse ?ENDS(B, Equals, S) orelse ?ENDS(C, Equals, S)
+         orelse ?ENDS(D, Equals, S) orelse ?ENDS(E, Equals, S) orelse ?ENDS(F, Equals, S)
+         orelse ?ENDS(G, Equals, S) orelse ?ENDS(H, Equals, S) orelse ?ENDS(I, Equals, S)
+         orelse ?ENDS(J, Equals, S) orelse ?ENDS(K, Equals, S) orelse ?ENDS(L, Equals, S)
+         orelse ?ENDS(M, Equals, S) orelse ?ENDS(N, Equals, S) orelse ?ENDS(O, Equals, S)
+         orelse ?ENDS(P, Equals, S))).
+
 elem_at(Els, Idx) -> ?ELEM_AT(Els, Idx).
 
 index_range_plain(St, Props, Proto, Start, Count) ->
     (not props_have_index(Props, Start, Count))
-        andalso chain_index_range_plain(element(?AGENT_CELLS, St),
-                           Proto, Start, Count).
+        andalso chain_index_range_plain(St, Proto, Start, Count).
 
-chain_index_range_plain(_, ?NONE, _, _) -> true;
-chain_index_range_plain(Cells, {?SOME, Id}, Start, Count) ->
+chain_index_range_plain(St, Proto, Start, Count) ->
+    Memo = element(?STOREMETA_PLAIN_INDEX_PROTOS, ?STORED(?STORE_META, St)),
+    chain_plain(element(?AGENT_CELLS, St), Memo, Proto, Start, Count).
+
+chain_plain(_, _, ?NONE, _, _) -> true;
+chain_plain(Cells, Memo, {?SOME, Id}, Start, Count) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, Proto, _, _, _}
           when Start >= Length ->
-            chain_index_range_plain(Cells, Proto, Start, Count);
+            chain_plain(Cells, Memo, Proto, Start, Count);
         {?SOBJECT_TAG, Kind, Proto, Props, Els, _} ->
             case Kind of
                 _ when element(1, Kind) =:= ?PROXYOBJ_TAG -> false;
@@ -26,16 +44,18 @@ chain_index_range_plain(Cells, {?SOME, Id}, Start, Count) ->
                 _ ->
                     (Els =:= ?ELEMS_NONE
                         orelse not elements_have_index(Els, Start, Count))
-                    andalso (not props_have_index(Props, Start, Count))
-                    andalso chain_index_range_plain(Cells, Proto, Start, Count)
+                    andalso (arc_rt_obj_ffi:known_without_index(Memo, Id, Props)
+                        orelse not props_have_index(Props, Start, Count))
+                    andalso chain_plain(Cells, Memo, Proto, Start, Count)
             end;
         Shaped when ?IS_SHAPED(Shaped) ->
-            chain_index_range_plain(Cells, ?SHAPED_PROTO(Shaped), Start, Count);
+            chain_plain(Cells, Memo, ?SHAPED_PROTO(Shaped), Start, Count);
         {?SARRAY_TAG, Items, Proto} ->
             (Start >= ?ITEM_COUNT(Items)
                 orelse not elements_have_index({?ELEMS_DENSE, Items}, Start, Count))
-            andalso chain_index_range_plain(Cells, Proto, Start, Count);
-        _ -> true
+            andalso chain_plain(Cells, Memo, Proto, Start, Count);
+        %% arguments and functions have a cell of their own, and may have indices
+        _ -> false
     end.
 
 props_have_index(Props, Start, 1) -> is_map_key(?INDEX_SLOT(Start), Props);
@@ -84,21 +104,58 @@ scan_whole_array(_, _, _, _) -> {hole_at, 0}.
 
 %% how Search compares is settled once: a number by ==, nan by the mode,
 %% anything else by =:=, save long text
-scan_forward(Els, Search, Idx, End, _) when ?IS_NUM(Search) ->
-    forward_number(Els, Search, Idx, End);
 scan_forward(Els, js_nan, Idx, End, strict) ->
     forward_hole(Els, Idx, End);
 scan_forward(Els, {?STR_TAG, Text, _, _} = Search, Idx, End, _) when not ?IS_ONE_TERM(Search) ->
     forward_text(Els, Text, Idx, End);
+scan_forward({?ELEMS_DENSE, Slots}, Search, Idx, End, _) ->
+    forward(Slots, Search, Idx, End);
+scan_forward({?ELEMS_SHIFTED, Off, Slots}, Search, Idx, End, _) ->
+    case forward(Slots, Search, Off + Idx, Off + End) of
+        {Found, At} -> {Found, At - Off};
+        absent -> absent
+    end;
 scan_forward(Els, Search, Idx, End, _) ->
-    forward_exact(Els, Search, Idx, End).
+    forward_each(Els, Search, Idx, End).
 
-forward_exact(_, _, Idx, End) when Idx >= End -> absent;
-forward_exact(Els, Search, Idx, End) ->
+%% goes over a run of slots at a time, and over each slot only where one of them
+%% ends the search
+forward(Slots, Search, Idx, End) when Idx < End ->
+    case arc_tree_array_ffi:run_at(Idx, Slots) of
+        none -> {hole_at, Idx};
+        {Idx, Run} when End - Idx >= ?RUN, tuple_size(Run) =:= ?RUN ->
+            case ends_search(Run, Search) of
+                false -> forward(Slots, Search, Idx + ?RUN, End);
+                true -> in_run(tuple_to_list(Run), Search, Idx, End)
+            end;
+        {Start, Run} ->
+            Next = Start + tuple_size(Run),
+            case in_run(lists:nthtail(Idx - Start, tuple_to_list(Run)), Search, Idx,
+                        min(Next, End)) of
+                absent -> forward(Slots, Search, Next, End);
+                Found -> Found
+            end
+    end;
+forward(_, _, _, _) -> absent.
+
+ends_search({A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P}, S) when ?IS_NEAR(S) ->
+    ?ANY_ENDS(==, S);
+ends_search({A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P}, S) ->
+    ?ANY_ENDS(=:=, S).
+
+in_run(_, _, Idx, End) when Idx >= End -> absent;
+in_run([?ELEMS_HOLE | _], _, Idx, _) -> {hole_at, Idx};
+in_run([V | _], Search, Idx, _) when V =:= Search -> {match, Idx};
+in_run([V | _], Search, Idx, _) when V == Search, ?IS_NEAR(Search) -> {match, Idx};
+in_run([_ | Vs], Search, Idx, End) -> in_run(Vs, Search, Idx + 1, End).
+
+forward_each(_, _, Idx, End) when Idx >= End -> absent;
+forward_each(Els, Search, Idx, End) ->
     case elem_at(Els, Idx) of
         ?ELEMS_HOLE -> {hole_at, Idx};
         V when V =:= Search -> {match, Idx};
-        _ -> forward_exact(Els, Search, Idx + 1, End)
+        V when V == Search, ?IS_NEAR(Search) -> {match, Idx};
+        _ -> forward_each(Els, Search, Idx + 1, End)
     end.
 
 forward_text(_, _, Idx, End) when Idx >= End -> absent;
@@ -107,14 +164,6 @@ forward_text(Els, Text, Idx, End) ->
         ?ELEMS_HOLE -> {hole_at, Idx};
         {?STR_TAG, Text, _, _} -> {match, Idx};
         _ -> forward_text(Els, Text, Idx + 1, End)
-    end.
-
-forward_number(_, _, Idx, End) when Idx >= End -> absent;
-forward_number(Els, Search, Idx, End) ->
-    case elem_at(Els, Idx) of
-        ?ELEMS_HOLE -> {hole_at, Idx};
-        V when ?IS_NUM(V), V == Search -> {match, Idx};
-        _ -> forward_number(Els, Search, Idx + 1, End)
     end.
 
 forward_hole(_, Idx, End) when Idx >= End -> absent;
@@ -179,7 +228,7 @@ push(_, _, _) -> push_miss.
 %% true | false | {true, St1}
 chain_free(St, Cells, Proto, Start, Count) ->
     case arc_rt_obj_ffi:index_chain_plain(St, Cells, Proto) of
-        false -> chain_index_range_plain(Cells, Proto, Start, Count);
+        false -> chain_index_range_plain(St, Proto, Start, Count);
         Plain -> Plain
     end.
 

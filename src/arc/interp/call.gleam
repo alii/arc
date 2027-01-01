@@ -243,7 +243,7 @@ pub fn call_function_then(
                   began: state.frame.began,
                   depth: depth + 1,
                   try_stack: [],
-                  call_args: args,
+                  call_args: thread.kept_arguments(template, args),
                   eval_env: None,
                 ),
               ))
@@ -896,7 +896,7 @@ fn root_state(
       began: agent.next_id,
       depth:,
       try_stack: [],
-      call_args: args,
+      call_args: thread.kept_arguments(template, args),
       eval_env: None,
     ),
   )
