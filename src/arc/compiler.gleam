@@ -102,7 +102,7 @@ pub fn compile_function_alone(
       },
     )
   let tree = scope_analysis.lay_out(settled, opts)
-  use #(child, tree) <- result.map(
+  use child <- result.map(
     emit.function_alone(
       literal,
       tree,
@@ -204,13 +204,14 @@ pub fn compile_module(
     )
   let tree = scope_analysis.finalize(scopes, opts)
   use out <- result.map(emit.module(items, tree))
-  let template = finish_top_level(out, lexical.ScriptCode, eval_var_env: None)
+  let template =
+    finish_top_level(out, tree, lexical.ScriptCode, eval_var_env: None)
   let has_tla =
     tuple_array.to_list(template.bytecode)
     |> list.any(fn(op) { op == opcode.Await })
   CompiledModuleBody(
     template:,
-    export_names: scope.function_info(out.tree, scope.root_scope_id).slot_by_name,
+    export_names: scope.function_info(tree, scope.root_scope_id).slot_by_name,
     hoisted_funcs: out.module_hoisted_funcs,
     export_seeds: module_export_seeds(items, summary.exports),
     has_tla:,
@@ -294,7 +295,12 @@ pub fn compile_eval_direct(
     True -> Ok(Nil)
     False -> check_param_scope_var_conflict(body, caller.param_scope_names)
   })
-  Ok(finish_top_level(out, caller.code_kind, eval_var_env: Some(caller.var_env)))
+  Ok(finish_top_level(
+    out,
+    tree,
+    caller.code_kind,
+    eval_var_env: Some(caller.var_env),
+  ))
 }
 
 fn direct_eval_opts(
@@ -354,16 +360,22 @@ fn compile_top_level(
       ])
     False -> out
   }
-  finish_top_level(out, lexical.ScriptCode, eval_var_env: Some(GlobalVarEnv))
+  finish_top_level(
+    out,
+    tree,
+    lexical.ScriptCode,
+    eval_var_env: Some(GlobalVarEnv),
+  )
 }
 
 fn finish_top_level(
   out: emit.EmitOutput,
+  tree: scope.ScopeTree,
   code_kind: CodeKind,
   eval_var_env eval_var_env: Option(VarEnvKind),
 ) -> FuncTemplate {
-  let info = scope.function_info(out.tree, scope.root_scope_id)
-  let functions = compile_children(out.children, out.tree, scope.root_scope_id)
+  let info = scope.function_info(tree, scope.root_scope_id)
+  let functions = compile_children(out.children, tree, scope.root_scope_id)
   let local_names = case eval_var_env, info.contains_direct_eval {
     Some(var_env), True -> Some(eval_name_table(var_env, info))
     _, _ -> None
@@ -371,6 +383,7 @@ fn finish_top_level(
   build_template(
     out.code,
     info,
+    out.local_count,
     functions,
     [],
     local_names,
@@ -393,6 +406,7 @@ fn eval_name_table(
 fn build_template(
   code: List(opcode.IrOp),
   info: scope.FunctionInfo,
+  local_count: Int,
   functions: List(FuncTemplate),
   env_descriptors: List(Int),
   local_names: Option(EvalNameTable),
@@ -437,7 +451,7 @@ fn build_template(
     name: None,
     arity: 0,
     length: 0,
-    local_count: lexical.trimmed_slot(lexical, moved(info.local_count)),
+    local_count: lexical.trimmed_slot(lexical, moved(local_count)),
     bytecode:,
     lines:,
     functions: tuple_array.from_list(functions),
@@ -573,6 +587,7 @@ fn compile_child(
     build_template(
       child.code,
       info,
+      child.local_count,
       functions,
       env_descriptors,
       local_names,

@@ -38,6 +38,8 @@ pub type CompiledChild {
     name: Option(String),
     arity: Int,
     length: Int,
+    // with the scratch slots
+    local_count: Int,
     code: List(IrOp),
     functions: List(CompiledChild),
     is_strict: Bool,
@@ -68,8 +70,8 @@ pub type EmitOutput {
     code: List(IrOp),
     children: List(CompiledChild),
     is_strict: Bool,
-    // must replace the caller's tree: scratch slots bumped local_count
-    tree: scope.ScopeTree,
+    // with the scratch slots
+    local_count: Int,
     module_hoisted_funcs: List(#(String, Int)),
   )
 }
@@ -94,52 +96,78 @@ type LoopIter {
   AsyncIter
 }
 
+// an op copies the fields right in here, so all that changes less often is a
+// level down
 type Emitter {
   Emitter(
     code: List(IrOp),
+    // 0 when unknown, reset at every label
+    line: Int,
     next_label: Int,
+    // let slots already initialized, others get tdz-checked stores
+    initialized: Set(Int),
+    place: Place,
+    made: Made,
+    function: Function,
+  )
+}
+
+// where in the function's text the code is for
+type Place {
+  Place(
+    scope: scope.Scope,
+    // unentered child scope ids of the scope, source order
+    scope_cursor: List(ScopeId),
+    // true directly inside a block, where function decls are annex b candidates
+    in_block: Bool,
     frame_stack: List(Frame),
+    pending_label: Option(String),
+    // innermost first, includes withs from enclosing functions
+    with_stack: List(String),
+    // scratch slot tracking the §14 completion value in tail position
+    completion_var: Option(Int),
+  )
+}
+
+// what the code so far has asked for
+type Made {
+  Made(
     functions: List(CompiledChild),
     next_func: Int,
-    pending_label: Option(String),
+    // the child each kind of lazy function shares
+    stub_indices: Dict(CompiledChild, Int),
+    // child function scope ids in emission order, popped by compile_function_body
+    child_fn_cursor: List(ScopeId),
+    references_arguments: Bool,
+    // false while arguments only appears as f.apply(t, arguments)
+    arguments_escape: Bool,
+    // with the scratch slots, which come after the named ones
+    local_count: Int,
+    free_ref_slots: List(Int),
+  )
+}
+
+// what holds all through a function, or at least a class body
+type Function {
+  Function(
+    // GlobalLexical only for the repl program emitter
+    tree: scope.ScopeTree,
+    info: scope.FunctionInfo,
+    // scope-chain walks stop here, never reading the parent frame
+    fn_scope: ScopeId,
     strict: Bool,
     is_async: Bool,
     is_generator: Bool,
     is_arrow: Bool,
-    references_arguments: Bool,
-    // false while arguments only appears as f.apply(t, arguments)
-    arguments_escape: Bool,
     code_kind: lexical.CodeKind,
-    // GlobalLexical only for the repl program emitter
-    scope_tree: scope.ScopeTree,
-    // scope-chain walks stop here, never reading the parent frame
-    fn_scope: ScopeId,
-    current_scope: ScopeId,
-    // unentered child scope ids of current_scope, source order
-    scope_cursor: List(ScopeId),
     field_init: FieldInitMode,
-    // true directly inside a block, where function decls are annex b candidates
-    in_block: Bool,
     // true only for eval units (§19.2.1.3 passes D = true)
     deletable_global_vars: Bool,
     // synthesized derived default ctor: its super(...args) must not iterate
     in_implicit_derived_ctor: Bool,
     // non-empty only while emitting parameter initializers
     param_scope_names: List(String),
-    // innermost first, includes withs from enclosing functions
-    with_stack: List(String),
     private_env: List(String),
-    // scratch slot tracking the §14 completion value in tail position
-    completion_var: Option(Int),
-    free_ref_slots: List(Int),
-    // let slots already initialized, others get tdz-checked stores
-    initialized: Set(Int),
-    // 0 when unknown, reset at every label
-    line: Int,
-    // child function scope ids in emission order, popped by compile_function_body
-    child_fn_cursor: List(ScopeId),
-    // the child each kind of lazy function shares
-    stub_indices: Dict(CompiledChild, Int),
   )
 }
 
@@ -195,10 +223,12 @@ pub fn program(
 ) -> Result(EmitOutput, EmitError) {
   let script_strict = ast_util.has_use_strict_directive(stmts)
   let e =
-    Emitter(
-      ..new_emitter(tree, root_scope_id),
-      strict: script_strict,
-      deletable_global_vars:,
+    new_emitter(
+      Function(
+        ..top_function(tree),
+        strict: script_strict,
+        deletable_global_vars:,
+      ),
     )
   emit_top_level_body(e, stmts, script_strict:, vars_to_global: True)
 }
@@ -214,15 +244,17 @@ pub fn eval_direct(
   let script_strict =
     caller_is_strict || ast_util.has_use_strict_directive(stmts)
   let e =
-    Emitter(
-      ..new_emitter(tree, root_scope_id),
-      strict: script_strict,
-      param_scope_names: case script_strict {
-        True -> []
-        False -> inherit_param_scope
-      },
-      private_env: inherit_private_env,
-      deletable_global_vars: True,
+    new_emitter(
+      Function(
+        ..top_function(tree),
+        strict: script_strict,
+        param_scope_names: case script_strict {
+          True -> []
+          False -> inherit_param_scope
+        },
+        private_env: inherit_private_env,
+        deletable_global_vars: True,
+      ),
     )
   // no this prologue: direct eval uses the caller's boxed slots
   emit_top_level_body(e, stmts, script_strict:, vars_to_global: !script_strict)
@@ -238,7 +270,7 @@ pub fn function_alone(
   name: Option(String),
   strict strict: Bool,
   code_kind code_kind: lexical.CodeKind,
-) -> Result(#(CompiledChild, scope.ScopeTree), EmitError) {
+) -> Result(CompiledChild, EmitError) {
   let ast.FunctionLiteral(
     name: written,
     params:,
@@ -254,16 +286,15 @@ pub fn function_alone(
     scope.FnMethod(..) -> Method(is_generator:, is_async:)
   }
   // an arrow takes its code kind from here; the others set their own
-  let root = Emitter(..new_emitter(tree, root_scope_id), strict:, code_kind:)
-  use #(child, root) <- result.map(compile_function_now(
+  let root = new_emitter(Function(..top_function(tree), strict:, code_kind:))
+  use #(child, _) <- result.map(compile_function_now(
     root,
     name,
     params,
     StmtsBody(body),
     shape:,
   ))
-  // emitting takes scratch slots, which the tree counts
-  #(child, root.scope_tree)
+  child
 }
 
 pub fn module(
@@ -272,7 +303,7 @@ pub fn module(
 ) -> Result(EmitOutput, EmitError) {
   let stmts = ast_util.module_items_to_stmts(items)
   let has_module_using = ast_util.has_using_decl(stmts)
-  let e = Emitter(..new_emitter(tree, root_scope_id), strict: True)
+  let e = new_emitter(Function(..top_function(tree), strict: True))
   let e = enter_root_scope(e)
 
   use #(hoisted_funcs, e) <- result.try(collect_hoisted_funcs(e, stmts))
@@ -295,7 +326,7 @@ pub fn module(
     code:,
     children:,
     is_strict: True,
-    tree: e.scope_tree,
+    local_count: e.made.local_count,
     module_hoisted_funcs: hoisted_funcs,
   ))
 }
@@ -714,7 +745,7 @@ fn emit_for_using_classic(
   update: Option(ast.Expression),
   body: ast.Statement,
 ) -> Result(Emitter, EmitError) {
-  use e <- in_child_scope(e, in_block: e.in_block)
+  use e <- in_child_scope(e, in_block: e.place.in_block)
   // line 0: the enclosing emit_stmt already emitted the IrLine
   let head = [
     ast.StmtWithLine(0, ast.VariableDeclaration(kind:, declarations:)),
@@ -858,10 +889,11 @@ fn emit_top_level_body(
   // annex b §B.3.3: sloppy block function names get a var binding first
   let e = case script_strict {
     True -> e
-    False -> list.fold(fn_info(e).annexb_candidates, e, emit_declare_var_global)
+    False ->
+      list.fold(e.function.info.annexb_candidates, e, emit_declare_var_global)
   }
   // §16.1.7 top-level let/const/class go to the global lexical record
-  let e = case e.scope_tree.top_lex {
+  let e = case e.function.tree.top_lex {
     LocalLexical -> e
     GlobalLexical ->
       list.fold(ast_util.lexically_declared_names(stmts), e, fn(e, lex) {
@@ -878,99 +910,107 @@ fn emit_top_level_body(
       code:,
       children:,
       is_strict: script_strict,
-      tree: e.scope_tree,
+      local_count: e.made.local_count,
       module_hoisted_funcs: [],
     ),
   )
 }
 
-fn new_emitter(tree: scope.ScopeTree, fn_id: ScopeId) -> Emitter {
-  Emitter(
-    code: [],
-    next_label: 0,
-    frame_stack: [],
-    functions: [],
-    next_func: 0,
-    pending_label: None,
+fn top_function(tree: scope.ScopeTree) -> Function {
+  Function(
+    tree:,
+    info: scope.function_info(tree, root_scope_id),
+    fn_scope: root_scope_id,
     strict: False,
     is_async: False,
     is_generator: False,
     is_arrow: False,
-    references_arguments: False,
-    arguments_escape: False,
     code_kind: lexical.ScriptCode,
-    scope_tree: tree,
-    fn_scope: fn_id,
-    current_scope: fn_id,
-    scope_cursor: scope.get(tree, fn_id).blocks,
-    child_fn_cursor: scope.function_info(tree, fn_id).functions,
-    stub_indices: dict.new(),
     field_init: NoFieldInit,
-    in_block: False,
     deletable_global_vars: False,
     in_implicit_derived_ctor: False,
     param_scope_names: [],
-    with_stack: [],
     private_env: [],
-    completion_var: None,
-    free_ref_slots: [],
-    initialized: set.new(),
+  )
+}
+
+fn new_emitter(function: Function) -> Emitter {
+  let scope = scope.get(function.tree, function.fn_scope)
+  Emitter(
+    code: [],
     line: 0,
+    next_label: 0,
+    initialized: set.new(),
+    place: Place(
+      scope:,
+      scope_cursor: scope.blocks,
+      in_block: False,
+      frame_stack: [],
+      pending_label: None,
+      with_stack: [],
+      completion_var: None,
+    ),
+    made: Made(
+      functions: [],
+      next_func: 0,
+      stub_indices: dict.new(),
+      child_fn_cursor: function.info.functions,
+      references_arguments: False,
+      arguments_escape: False,
+      local_count: function.info.local_count,
+      free_ref_slots: [],
+    ),
+    function:,
   )
 }
 
 // fn_scope check required: child emitters inherit top_lex
 fn at_global_lex(e: Emitter) -> Bool {
-  e.scope_tree.top_lex == GlobalLexical
-  && e.fn_scope == root_scope_id
-  && !e.in_block
-  && e.current_scope == e.fn_scope
-}
-
-fn fn_info(e: Emitter) -> scope.FunctionInfo {
-  scope.function_info(e.scope_tree, e.fn_scope)
+  e.function.tree.top_lex == GlobalLexical
+  && e.function.fn_scope == root_scope_id
+  && !e.place.in_block
+  && e.place.scope.id == e.function.fn_scope
 }
 
 fn fn_fallthrough(e: Emitter) -> GlobalFallthrough {
-  fn_info(e).fallthrough
+  e.function.info.fallthrough
 }
 
 // stops at the function root so walks never read the parent frame
 fn scope_parent_in_fn(e: Emitter, id: ScopeId) -> Option(ScopeId) {
-  case id == e.fn_scope {
+  case id == e.function.fn_scope {
     True -> None
-    False -> scope.get(e.scope_tree, id).parent
+    False -> scope.get(e.function.tree, id).parent
   }
 }
 
 type ScopeSave {
-  ScopeSave(scope: ScopeId, cursor: List(ScopeId), in_block: Bool)
+  ScopeSave(scope: scope.Scope, cursor: List(ScopeId), in_block: Bool)
 }
 
 // no ir marker, only the cursor moves; emits the child's binding prologue
 fn enter_scope(e: Emitter, in_block in_block: Bool) -> #(ScopeSave, Emitter) {
-  case e.scope_cursor {
+  case e.place.scope_cursor {
     [child_id, ..parent_rest] -> {
       let save =
         ScopeSave(
-          scope: e.current_scope,
+          scope: e.place.scope,
           cursor: parent_rest,
-          in_block: e.in_block,
+          in_block: e.place.in_block,
         )
+      let scope = scope.get(e.function.tree, child_id)
       let e =
         Emitter(
           ..e,
-          current_scope: child_id,
-          scope_cursor: scope.get(e.scope_tree, child_id).blocks,
-          in_block:,
+          place: Place(..e.place, scope:, scope_cursor: scope.blocks, in_block:),
         )
-      #(save, emit_binding_prologue(e, child_id))
+      #(save, emit_binding_prologue(e, scope))
     }
     // scope omitted by the analyzer: stay in place, no prologue, no cursor change
     [] -> {
       let save =
-        ScopeSave(scope: e.current_scope, cursor: [], in_block: e.in_block)
-      #(save, Emitter(..e, in_block:))
+        ScopeSave(scope: e.place.scope, cursor: [], in_block: e.place.in_block)
+      #(save, Emitter(..e, place: Place(..e.place, in_block:)))
     }
   }
 }
@@ -978,9 +1018,12 @@ fn enter_scope(e: Emitter, in_block in_block: Bool) -> #(ScopeSave, Emitter) {
 fn leave_scope(e: Emitter, save: ScopeSave) -> Emitter {
   Emitter(
     ..e,
-    current_scope: save.scope,
-    scope_cursor: save.cursor,
-    in_block: save.in_block,
+    place: Place(
+      ..e.place,
+      scope: save.scope,
+      scope_cursor: save.cursor,
+      in_block: save.in_block,
+    ),
   )
 }
 
@@ -1001,7 +1044,7 @@ fn enter_for_scope(
 ) -> #(Option(ScopeSave), Emitter) {
   case has_lex_head {
     True -> {
-      let #(save, e) = enter_scope(e, in_block: e.in_block)
+      let #(save, e) = enter_scope(e, in_block: e.place.in_block)
       #(Some(save), e)
     }
     False -> #(None, e)
@@ -1017,15 +1060,9 @@ fn leave_for_scope(e: Emitter, save: Option(ScopeSave)) -> Emitter {
 
 // root scope has no parent, so not via enter_scope
 fn enter_root_scope(e: Emitter) -> Emitter {
-  let e =
-    Emitter(
-      ..e,
-      current_scope: e.fn_scope,
-      scope_cursor: scope.get(e.scope_tree, e.fn_scope).blocks,
-    )
-  let e = emit_binding_prologue(e, e.fn_scope)
+  let e = emit_binding_prologue(e, e.place.scope)
   // inherited (captured) lexical slots are already boxed by the owner
-  let info = fn_info(e)
+  let info = e.function.info
   use e, ref <- list.fold(lexical.all_lexical_refs, e)
   case owned_boxed_lexical_slot(info, ref) {
     Some(slot) -> emit_op(e, opcode.BoxLocal(slot))
@@ -1049,22 +1086,22 @@ fn owned_boxed_lexical_slot(
 const batch_boxing_min = 64
 
 // var -> undef, let/const -> uninit, param/catch -> box only, capture -> nothing
-fn emit_binding_prologue(e: Emitter, scope_id: ScopeId) -> Emitter {
-  let entered = scope.get(e.scope_tree, scope_id)
+fn emit_binding_prologue(e: Emitter, entered: scope.Scope) -> Emitter {
   // nothing can look at these before they are given a value. A boxed one may
   // be looked at by a closure made earlier
   let bindings = {
     use declaration <- list.filter(entered.declares)
     declaration.binding.boxed || !declaration.declared_before_use
   }
-  let at_module_root = scope_id == root_scope_id && e.fn_scope == root_scope_id
+  let at_module_root =
+    entered.id == root_scope_id && e.function.fn_scope == root_scope_id
   // the frame already pads root-scope vars with undefined
-  let is_function_root = scope_id == e.fn_scope
+  let is_function_root = entered.id == e.function.fn_scope
   let bindings = case at_module_root {
     True ->
       list.filter(bindings, fn(declaration) {
         !set.contains(
-          e.scope_tree.linker_seeded_exports,
+          e.function.tree.linker_seeded_exports,
           name_id.text(declaration.name),
         )
       })
@@ -1154,7 +1191,7 @@ fn emit_scratch_put(e: Emitter, slot: Int) -> Emitter {
 }
 
 fn is_annexb_blocked(e: Emitter, name: String) -> Bool {
-  scope.get(e.scope_tree, e.current_scope).annexb_blocked
+  e.place.scope.annexb_blocked
   |> list.contains(name_id.of(name))
 }
 
@@ -1167,7 +1204,7 @@ type AnnexBTarget {
 
 // annex b §B.3.2.6: copy the block function into the enclosing var binding
 fn emit_annexb_promote(e: Emitter, name: String) -> Emitter {
-  case annexb_find_source(e, e.current_scope, name) {
+  case annexb_find_source(e, e.place.scope.id, name) {
     None -> e
     Some(#(source, outside)) ->
       case annexb_find_target(e, outside, name) {
@@ -1192,7 +1229,7 @@ fn annexb_find_source(
   from: ScopeId,
   name: String,
 ) -> Option(#(scope.Binding, Option(ScopeId))) {
-  let node = scope.get(e.scope_tree, from)
+  let node = scope.get(e.function.tree, from)
   case scope.find(node, name) {
     Some(b) -> Some(#(b, scope_parent_in_fn(e, from)))
     None ->
@@ -1212,7 +1249,7 @@ fn annexb_find_target(
   case from {
     None -> AnnexBFallthrough
     Some(id) -> {
-      let node = scope.get(e.scope_tree, id)
+      let node = scope.get(e.function.tree, id)
       case node.kind {
         // §B.3.4 simple catch params are var-transparent, step over
         scope.Catch -> annexb_find_target(e, scope_parent_in_fn(e, id), name)
@@ -1249,7 +1286,10 @@ fn emit_declare_var_global(e: Emitter, name: String) -> Emitter {
     ToGlobal ->
       emit_op(
         e,
-        opcode.DeclareGlobalVar(name, deletable: e.deletable_global_vars),
+        opcode.DeclareGlobalVar(
+          name,
+          deletable: e.function.deletable_global_vars,
+        ),
       )
     ToEvalEnv -> emit_op(e, opcode.DeclareEvalVar(name))
   }
@@ -1260,7 +1300,10 @@ fn emit_declare_fn_global(e: Emitter, name: String) -> Emitter {
     ToGlobal ->
       emit_op(
         e,
-        opcode.DeclareGlobalFn(name, deletable: e.deletable_global_vars),
+        opcode.DeclareGlobalFn(
+          name,
+          deletable: e.function.deletable_global_vars,
+        ),
       )
     ToEvalEnv -> emit_op(e, opcode.DeclareEvalVar(name))
   }
@@ -1295,7 +1338,10 @@ fn emit_op(e: Emitter, op: opcode.Op) -> Emitter {
 fn track_arguments_ref(e: Emitter, name: String) -> Emitter {
   case name {
     "arguments" ->
-      Emitter(..e, references_arguments: True, arguments_escape: True)
+      Emitter(
+        ..e,
+        made: Made(..e.made, references_arguments: True, arguments_escape: True),
+      )
     _ -> e
   }
 }
@@ -1309,7 +1355,7 @@ fn apply_arguments_forwarding(
   e: Emitter,
   call: ast.Expression,
 ) -> Option(ApplyArgumentsForwarding) {
-  let own_binding = case e.is_arrow, e.code_kind {
+  let own_binding = case e.function.is_arrow, e.function.code_kind {
     False, lexical.FunctionCode | False, lexical.MethodCode -> True
     _, _ -> False
   }
@@ -1360,12 +1406,13 @@ fn emit_var_init(e: Emitter, name: String) -> Emitter {
   let assert scope.Plain(target) = resolve(e, name)
     as "emit: var init crossed a with-scope"
   case target {
-    scope.Local(slot:, boxed: True, ..) ->
-      Emitter(..e, initialized: set.insert(e.initialized, slot))
-      |> emit_op(opcode.PutBoxed(slot))
-    scope.Local(slot:, boxed: False, ..) ->
-      Emitter(..e, initialized: set.insert(e.initialized, slot))
-      |> emit_op(opcode.PutLocal(slot))
+    scope.Local(slot:, boxed:, kind:, ..) ->
+      case kind {
+        // only a store to a let asks
+        LetBinding -> Emitter(..e, initialized: set.insert(e.initialized, slot))
+        _ -> e
+      }
+      |> emit_slot_put(scope.SlotRef(slot:, boxed:))
     scope.Global(name:) -> emit_op(e, opcode.PutGlobal(key.named(name)))
     scope.EvalEnv(name:) -> emit_op(e, opcode.PutEvalVar(name))
   }
@@ -1467,7 +1514,8 @@ fn emit_var_ref_put(e: Emitter, ref: VarRef) -> Emitter {
   case ref.base_slot {
     None -> emit_target_put(e, ref.fallback, ref.name, after_read: ref.read)
     Some(slot) -> {
-      let e = Emitter(..e, free_ref_slots: [slot, ..e.free_ref_slots])
+      let free_ref_slots = [slot, ..e.made.free_ref_slots]
+      let e = Emitter(..e, made: Made(..e.made, free_ref_slots:))
       let #(done, e) = fresh_label(e)
       let e = emit_op(e, opcode.GetLocal(slot))
       let e = emit_ir(e, opcode.IrWithPutRefValue(ref.name, done))
@@ -1515,7 +1563,7 @@ fn emit_var_rebox(e: Emitter, name: String) -> Emitter {
 }
 
 fn resolve(e: Emitter, name: String) -> scope.Resolution {
-  scope.lookup(e.scope_tree, e.current_scope, name)
+  scope.lookup(e.function.tree, e.place.scope, name)
 }
 
 fn split_with_chain(
@@ -1552,7 +1600,7 @@ fn emit_target_put(
         // const always throws; nfe self-name throws only in strict, else drops
         ConstBinding, _ -> emit_op(e, opcode.ThrowConstAssign(name))
         FnNameBinding, _ ->
-          case e.strict {
+          case e.function.strict {
             True -> emit_op(e, opcode.ThrowConstAssign(name))
             False -> emit_op(e, opcode.Pop)
           }
@@ -1605,8 +1653,11 @@ fn emit_with_chain(
 
 // reuse a freed scratch slot (lifo) or mint a new one
 fn acquire_ref_slot(e: Emitter) -> #(Int, Emitter) {
-  case e.free_ref_slots {
-    [slot, ..rest] -> #(slot, Emitter(..e, free_ref_slots: rest))
+  case e.made.free_ref_slots {
+    [slot, ..rest] -> #(
+      slot,
+      Emitter(..e, made: Made(..e.made, free_ref_slots: rest)),
+    )
     [] -> fresh_slot(e)
   }
 }
@@ -1671,12 +1722,17 @@ fn fresh_label(e: Emitter) -> #(LabelId, Emitter) {
 
 // anonymous slot past all named bindings, never captured
 fn fresh_slot(e: Emitter) -> #(Int, Emitter) {
-  let #(slot, tree) = scope.alloc_scratch(e.scope_tree, e.fn_scope)
-  #(slot, Emitter(..e, scope_tree: tree))
+  let slot = e.made.local_count
+  #(slot, Emitter(..e, made: Made(..e.made, local_count: slot + 1)))
+}
+
+fn completing(e: Emitter, completion_var: Option(Int)) -> Emitter {
+  Emitter(..e, place: Place(..e.place, completion_var:))
 }
 
 fn push_frame(e: Emitter, frame: Frame) -> Emitter {
-  Emitter(..e, frame_stack: [frame, ..e.frame_stack], pending_label: None)
+  let frame_stack = [frame, ..e.place.frame_stack]
+  Emitter(..e, place: Place(..e.place, frame_stack:, pending_label: None))
 }
 
 // iterator loops: call after the body PushTry so the crossing PopTry lines up
@@ -1691,14 +1747,14 @@ fn push_loop(
     LoopFrame(
       break_target:,
       continue_target:,
-      label: e.pending_label,
+      label: e.place.pending_label,
       iterator:,
     ),
   )
 }
 
 fn push_switch(e: Emitter, break_target: LabelId) -> Emitter {
-  push_frame(e, SwitchFrame(break_target:, label: e.pending_label))
+  push_frame(e, SwitchFrame(break_target:, label: e.place.pending_label))
 }
 
 // not via push_frame: pending_label must survive a barrier
@@ -1708,15 +1764,16 @@ fn push_barrier(
   label_finally label_finally: Option(LabelId),
   drop drop: Int,
 ) -> Emitter {
-  Emitter(..e, frame_stack: [
+  let frame_stack = [
     BarrierFrame(pop_try:, label_finally:, drop_count: drop),
-    ..e.frame_stack
-  ])
+    ..e.place.frame_stack
+  ]
+  Emitter(..e, place: Place(..e.place, frame_stack:))
 }
 
 fn pop_frame(e: Emitter) -> Emitter {
-  let assert [_, ..rest] = e.frame_stack
-  Emitter(..e, frame_stack: rest)
+  let assert [_, ..rest] = e.place.frame_stack
+  Emitter(..e, place: Place(..e.place, frame_stack: rest))
 }
 
 fn repeat_ir(e: Emitter, op: IrOp, n: Int) -> Emitter {
@@ -1759,10 +1816,10 @@ fn emit_finally_subroutine(
 
   let e = emit_ir(e, IrLabel(fin_label))
   let e = push_barrier(e, pop_try: 0, label_finally: None, drop: 2)
-  let saved_cv = e.completion_var
-  let e = Emitter(..e, completion_var: None)
+  let saved_cv = e.place.completion_var
+  let e = completing(e, None)
   use e <- result.try(emit_finally(e))
-  let e = Emitter(..e, completion_var: saved_cv)
+  let e = completing(e, saved_cv)
   let e = pop_frame(e)
   Ok(emit_op(e, opcode.Ret))
 }
@@ -1903,7 +1960,7 @@ fn emit_goto_loop(
   name: Option(String),
   is_continue is_continue: Bool,
 ) -> Result(Emitter, EmitError) {
-  emit_goto_loop_walk(e, e.frame_stack, name, is_continue)
+  emit_goto_loop_walk(e, e.place.frame_stack, name, is_continue)
 }
 
 fn emit_goto_loop_walk(
@@ -1950,14 +2007,14 @@ fn rewrite_apply_arguments(
 
 fn add_child_function(e: Emitter, child: CompiledChild) -> #(Int, Emitter) {
   // arrow refs propagate to the parent; non-arrows own their slots
-  let #(references_arguments, arguments_escape) = case child.is_arrow {
-    True -> #(
-      e.references_arguments || child.references_arguments,
-      e.arguments_escape || child.references_arguments,
-    )
-    False -> #(e.references_arguments, e.arguments_escape)
+  let e = case child.is_arrow && child.references_arguments {
+    True ->
+      Emitter(
+        ..e,
+        made: Made(..e.made, references_arguments: True, arguments_escape: True),
+      )
+    False -> e
   }
-  let e = Emitter(..e, references_arguments:, arguments_escape:)
   // lazy functions that differ only in their records share one child
   let #(child, shared) = case child.lazy {
     None -> #(child, None)
@@ -1968,22 +2025,25 @@ fn add_child_function(e: Emitter, child: CompiledChild) -> #(Int, Emitter) {
           references_arguments: False,
           lazy: Some(LazyChild(start: 0, slots: [], record: <<>>, env_size:)),
         )
-      #(stub, dict.get(e.stub_indices, stub) |> option.from_result)
+      #(stub, dict.get(e.made.stub_indices, stub) |> option.from_result)
     }
   }
   use <- option.lazy_unwrap(option.map(shared, fn(idx) { #(idx, e) }))
-  let idx = e.next_func
+  let idx = e.made.next_func
   let stub_indices = case child.lazy {
-    None -> e.stub_indices
-    Some(_) -> dict.insert(e.stub_indices, child, idx)
+    None -> e.made.stub_indices
+    Some(_) -> dict.insert(e.made.stub_indices, child, idx)
   }
   #(
     idx,
     Emitter(
       ..e,
-      functions: [child, ..e.functions],
-      next_func: idx + 1,
-      stub_indices:,
+      made: Made(
+        ..e.made,
+        functions: [child, ..e.made.functions],
+        next_func: idx + 1,
+        stub_indices:,
+      ),
     ),
   )
 }
@@ -1993,7 +2053,7 @@ fn resolve_lexical(
   e: Emitter,
   ref: lexical.LexicalRef,
 ) -> Option(scope.SlotRef) {
-  let info = fn_info(e)
+  let info = e.function.info
   let boxed = lexical.refs_get(info.lexical_boxed, ref)
   scope.lexical_slot_in(info, ref)
   |> option.map(fn(slot) { scope.SlotRef(slot:, boxed:) })
@@ -2104,7 +2164,7 @@ type Finished {
 }
 
 fn finish(e: Emitter) -> Finished {
-  Finished(code: list.reverse(e.code), children: list.reverse(e.functions))
+  Finished(code: list.reverse(e.code), children: list.reverse(e.made.functions))
 }
 
 fn emit_stmt_tail(
@@ -2149,11 +2209,11 @@ fn emit_stmt_tail_completion(
   stmt: ast.Statement,
 ) -> Result(Emitter, EmitError) {
   let #(slot, e) = fresh_slot(e)
-  let saved_var = e.completion_var
+  let saved_var = e.place.completion_var
   let e = emit_store_const(e, slot, mk_undefined())
-  let e = Emitter(..e, completion_var: Some(slot))
+  let e = completing(e, Some(slot))
   use e <- result.map(emit_stmt(e, stmt))
-  let e = Emitter(..e, completion_var: saved_var)
+  let e = completing(e, saved_var)
   emit_scratch_get(e, slot)
 }
 
@@ -2206,20 +2266,20 @@ fn emit_block_using(
 ) -> Result(Emitter, EmitError) {
   let #(slots, items, e) = build_using_slots(e, body)
   let e = emit_using_prelude(e, slots)
-  let saved_cv = e.completion_var
+  let saved_cv = e.place.completion_var
   let #(cv, e) = case tail {
     False -> #(None, e)
     True -> {
       let #(slot, e) = fresh_slot(e)
       let e = emit_store_const(e, slot, mk_undefined())
-      #(Some(slot), Emitter(..e, completion_var: Some(slot)))
+      #(Some(slot), completing(e, Some(slot)))
     }
   }
   use e <- result.map({
     use e <- emit_using_try_wrap(e, slots)
     emit_using_body(e, items)
   })
-  let e = Emitter(..e, completion_var: saved_cv)
+  let e = completing(e, saved_cv)
   case cv {
     Some(slot) -> emit_scratch_get(e, slot)
     None -> e
@@ -2302,7 +2362,7 @@ fn emit_catch_clause(
   let e = emit_ir(e, IrLabel(catch_label))
   case param {
     Some(pattern) -> {
-      use e <- in_child_scope(e, in_block: e.in_block)
+      use e <- in_child_scope(e, in_block: e.place.in_block)
       use e <- result.try(emit_destructuring_bind(e, pattern, ParamBinding))
       emit_body(e)
     }
@@ -2400,23 +2460,22 @@ fn emit_hoisted_funcs(
 // §10.2.11 28.f.i.2: a body var shadowing a param or arguments copies it
 fn emit_body_param_copies(
   e: Emitter,
-  fn_scope_id: ScopeId,
+  fn_scope: scope.Scope,
   parameter_bindings: List(String),
   stmts: List(ast.StmtWithLine),
 ) -> Emitter {
-  let body_id = e.current_scope
+  let body = e.place.scope
   // defensive: cursor fallback left us at the fn scope
-  use <- bool.guard(body_id == fn_scope_id, e)
+  use <- bool.guard(body.id == fn_scope.id, e)
   let function_names = ast_util.top_level_function_names(stmts)
-  let declares = scope.get(e.scope_tree, body_id).declares
-  use e, scope.Declaration(name:, binding: b, ..) <- list.fold(declares, e)
+  use e, scope.Declaration(name:, binding: b, ..) <- list.fold(body.declares, e)
   let bname = name_id.text(name)
   let copies =
     b.kind == VarBinding
     && list.contains(parameter_bindings, bname)
     && !list.contains(function_names, bname)
   use <- bool.guard(!copies, e)
-  case scope.lookup(e.scope_tree, fn_scope_id, bname) {
+  case scope.lookup(e.function.tree, fn_scope, bname) {
     scope.Plain(scope.Local(..) as source) -> {
       let e = track_arguments_ref(e, bname)
       emit_target_get(e, source) |> emit_slot_put(scope.binding_ref(b))
@@ -2540,7 +2599,7 @@ fn compile_function_body(
         FieldInitsBody(..) -> []
       }
       let code_kind = waiting_code_kind(parent, shape)
-      let info = scope.function_info(parent.scope_tree, fn_id)
+      let info = scope.function_info(parent.function.tree, fn_id)
       let lazy = waiting_child(parent, info, waiting, name, params, shape)
       // name, arity and length live in the record, so most stubs are alike
       let child =
@@ -2549,10 +2608,11 @@ fn compile_function_body(
           name: None,
           arity: 0,
           length: 0,
+          local_count: 0,
           code: [],
           functions: [],
           // its body may be gone, so its scope answers for its directive
-          is_strict: parent.strict
+          is_strict: parent.function.strict
             || ast_util.has_use_strict_directive(stmts)
             || info.is_strict,
           is_arrow:,
@@ -2569,7 +2629,10 @@ fn compile_function_body(
           code_kind:,
           lazy: Some(lazy),
         )
-      Ok(#(child, Emitter(..parent, child_fn_cursor: rest)))
+      Ok(#(
+        child,
+        Emitter(..parent, made: Made(..parent.made, child_fn_cursor: rest)),
+      ))
     }
   }
 }
@@ -2579,7 +2642,7 @@ fn waiting_code_kind(
   shape: FunctionShape,
 ) -> lexical.CodeKind {
   case shape {
-    Arrow(..) -> parent.code_kind
+    Arrow(..) -> parent.function.code_kind
     Method(..) -> lexical.MethodCode
     FnDecl(..) | FnExpr(..) | ClassCtor(..) | ClassInitFn ->
       lexical.FunctionCode
@@ -2600,7 +2663,10 @@ fn waiting_child(
   let scope.Waiting(source:, free:) = waiting
   let parent_slots =
     list.map(info.captures, fn(capture) { capture.parent_slot })
-    |> list.append(scope.lexical_capture_parent_slots(info, fn_info(parent)))
+    |> list.append(scope.lexical_capture_parent_slots(
+      info,
+      parent.function.info,
+    ))
   let record =
     lazy.pack(LazyFunction(
       source:,
@@ -2640,13 +2706,13 @@ fn waiting_source(
   parent: Emitter,
   shape: FunctionShape,
 ) -> Option(#(scope.Waiting, ScopeId, List(ScopeId))) {
-  case shape, parent.child_fn_cursor {
+  case shape, parent.made.child_fn_cursor {
     FnDecl(..), [fn_id, ..rest]
     | FnExpr(..), [fn_id, ..rest]
     | Arrow(..), [fn_id, ..rest]
     | Method(..), [fn_id, ..rest]
     -> {
-      let info = scope.function_info(parent.scope_tree, fn_id)
+      let info = scope.function_info(parent.function.tree, fn_id)
       use waiting <- option.map(info.waiting)
       #(waiting, fn_id, rest)
     }
@@ -2664,18 +2730,20 @@ fn compile_function_now(
   let FnTraits(is_arrow:, is_generator:, is_async:, is_constructor:, self_name:) =
     traits_of(shape)
   // exhausted cursor means analyzer walk-order desync, crash
-  let assert [fn_id, ..rest] = parent.child_fn_cursor
-  let parent = Emitter(..parent, child_fn_cursor: rest)
+  let assert [fn_id, ..rest] = parent.made.child_fn_cursor
+  let parent =
+    Emitter(..parent, made: Made(..parent.made, child_fn_cursor: rest))
   let stmts = case body {
     StmtsBody(stmts:) -> stmts
     FieldInitsBody(..) -> []
   }
   let body_has_using = ast_util.has_using_decl(stmts)
 
-  let child_strict = parent.strict || ast_util.has_use_strict_directive(stmts)
+  let child_strict =
+    parent.function.strict || ast_util.has_use_strict_directive(stmts)
 
   let code_kind = case shape {
-    Arrow(..) -> parent.code_kind
+    Arrow(..) -> parent.function.code_kind
     FnDecl(..) | FnExpr(..) -> lexical.FunctionCode
     Method(..) -> lexical.MethodCode
     ClassCtor(is_derived: True, ..) -> lexical.DerivedCtorCode
@@ -2683,7 +2751,7 @@ fn compile_function_now(
     ClassInitFn -> lexical.FieldInitCode
   }
   // only FieldInitAfterSuper is inherited by arrows; AtStart would re-run per call
-  let field_init = case shape, parent.field_init {
+  let field_init = case shape, parent.function.field_init {
     Arrow(..), FieldInitAfterSuper -> FieldInitAfterSuper
     Arrow(..), FieldInitAtStart | Arrow(..), NoFieldInit -> NoFieldInit
     ClassCtor(field_init:, ..), _ -> field_init
@@ -2692,18 +2760,26 @@ fn compile_function_now(
   }
 
   let e =
-    Emitter(
-      ..new_emitter(parent.scope_tree, fn_id),
-      next_label: parent.next_label,
+    new_emitter(Function(
+      tree: parent.function.tree,
+      info: scope.function_info(parent.function.tree, fn_id),
+      fn_scope: fn_id,
       strict: child_strict,
       is_async:,
       is_generator:,
       is_arrow:,
       code_kind:,
       field_init:,
-      with_stack: parent.with_stack,
-      private_env: parent.private_env,
-      in_implicit_derived_ctor: parent.in_implicit_derived_ctor,
+      deletable_global_vars: False,
+      in_implicit_derived_ctor: parent.function.in_implicit_derived_ctor,
+      param_scope_names: [],
+      private_env: parent.function.private_env,
+    ))
+  let e =
+    Emitter(
+      ..e,
+      next_label: parent.next_label,
+      place: Place(..e.place, with_stack: parent.place.with_stack),
     )
   let e = enter_root_scope(e)
 
@@ -2724,7 +2800,7 @@ fn compile_function_now(
   let #(body_save, e) = case layout.non_simple_fixed {
     False -> #(None, e)
     True -> {
-      let #(save, e) = enter_scope(e, in_block: e.in_block)
+      let #(save, e) = enter_scope(e, in_block: e.place.in_block)
       let e = emit_body_param_copies(e, save.scope, layout.bindings, stmts)
       #(Some(save), e)
     }
@@ -2770,10 +2846,11 @@ fn compile_function_now(
 
   let child =
     CompiledChild(
-      scope_id: e.fn_scope,
+      scope_id: e.function.fn_scope,
       name:,
       arity: list.length(layout.fixed),
       length: expected_argument_count(layout.fixed),
+      local_count: e.made.local_count,
       code:,
       functions: children,
       is_strict: child_strict,
@@ -2783,12 +2860,11 @@ fn compile_function_now(
       is_async:,
       is_constructor:,
       is_class_constructor: False,
-      references_arguments: e.references_arguments,
+      references_arguments: e.made.references_arguments,
       code_kind:,
       lazy: None,
     )
-  // take the child's tree back: it holds scratch-slot local_count bumps
-  Ok(#(child, Emitter(..parent, scope_tree: e.scope_tree)))
+  Ok(#(child, parent))
 }
 
 // §13.2.5.5 nfe self-name, skipped when shadowed by params/vars/functions
@@ -2800,7 +2876,8 @@ fn emit_self_name_binding(
 ) -> Emitter {
   // B.3.3.1 annex b promotion also shadows (sloppy function code only)
   let annexb_shadow =
-    !e.strict && list.contains(fn_info(e).annexb_candidates, fname)
+    !e.function.strict
+    && list.contains(e.function.info.annexb_candidates, fname)
   let shadowed =
     list.contains(layout.declared_names, fname)
     || fname == "arguments"
@@ -2821,7 +2898,11 @@ fn emit_parameter_bindings(
   layout: ParamLayout,
 ) -> Result(Emitter, EmitError) {
   // param_scope_names lets direct eval in defaults do the §19.2.1.1 3.d check
-  let e = Emitter(..e, param_scope_names: layout.bindings)
+  let e =
+    Emitter(
+      ..e,
+      function: Function(..e.function, param_scope_names: layout.bindings),
+    )
   let shim_params = case layout.non_simple_fixed {
     False -> []
     True ->
@@ -2846,7 +2927,7 @@ fn emit_parameter_bindings(
       emit_destructuring_bind(e, rest_target, rest_kind)
     }
   })
-  Emitter(..e, param_scope_names: [])
+  Emitter(..e, function: Function(..e.function, param_scope_names: []))
 }
 
 // after the body, once arguments references are known
@@ -2855,8 +2936,10 @@ fn splice_arguments_setup(
   layout: ParamLayout,
   pre_args_code: List(IrOp),
 ) -> Emitter {
-  let uses_args = !e.is_arrow && e.references_arguments
-  let put_args = case scope.lookup(e.scope_tree, e.fn_scope, "arguments") {
+  let uses_args = !e.function.is_arrow && e.made.references_arguments
+  let put_args = case
+    scope.lookup(e.function.tree, e.place.scope, "arguments")
+  {
     scope.Plain(scope.Local(slot:, boxed: True, ..)) ->
       IrFinal(opcode.PutBoxed(slot))
     scope.Plain(scope.Local(slot:, boxed: False, ..)) ->
@@ -2866,9 +2949,10 @@ fn splice_arguments_setup(
     | scope.WithChain(..) -> IrFinal(opcode.PutGlobal(key.named("arguments")))
   }
   let simple_params = !layout.non_simple_fixed && layout.rest == None
-  let forward = uses_args && !e.arguments_escape && !fn_info(e).eval_in_subtree
+  let forward =
+    uses_args && !e.made.arguments_escape && !e.function.info.eval_in_subtree
   // an ApplyArguments site sets references_arguments, so without it there is none
-  let code = case e.references_arguments {
+  let code = case e.made.references_arguments {
     True -> rewrite_apply_arguments(e.code, forward:, simple_params:)
     False -> e.code
   }
@@ -2905,7 +2989,7 @@ fn emit_stmts(
 
 fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
   // completion mode: loops/if/switch reset V to undefined on entry
-  let e = case e.completion_var {
+  let e = case e.place.completion_var {
     Some(v) ->
       case stmt {
         ast.WhileStatement(..)
@@ -2928,7 +3012,7 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
     ast.EmptyStatement | ast.DebuggerStatement -> Ok(e)
 
     ast.ExpressionStatement(expression: expr, ..) ->
-      case e.completion_var {
+      case e.place.completion_var {
         Some(v) -> result.map(emit_expr(e, expr), emit_scratch_put(_, v))
         None ->
           result.map(emit_expr(e, for_effect(expr)), emit_op(_, opcode.Pop))
@@ -2991,7 +3075,7 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
           #([], emit_op(e, opcode.Pop))
         }
         Some(ast.ForInitDeclaration(kind:, declarations:)) -> {
-          let functions_before = e.child_fn_cursor
+          let functions_before = e.made.child_fn_cursor
           use e <- result.map(emit_stmt(
             e,
             ast.VariableDeclaration(kind:, declarations:),
@@ -2999,7 +3083,7 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
           let names = ast_util.for_let_names(kind, declarations)
           // §14.7.4.3 step 2: the first round has its own copy too, which only
           // a function made in the head can tell
-          let e = case e.child_fn_cursor == functions_before {
+          let e = case e.made.child_fn_cursor == functions_before {
             True -> e
             False -> list.fold(names, e, emit_var_rebox)
           }
@@ -3021,7 +3105,7 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
       use e <- result.try(case arg {
         Some(expr) -> {
           use e <- result.map(emit_expr(e, expr))
-          case e.is_async && e.is_generator {
+          case e.function.is_async && e.function.is_generator {
             True -> emit_op(e, opcode.Await)
             False -> e
           }
@@ -3029,7 +3113,7 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
         None -> Ok(push_const(e, mk_undefined()))
       })
       let e =
-        list.fold(e.frame_stack, e, fn(e, frame) {
+        list.fold(e.place.frame_stack, e, fn(e, frame) {
           emit_cross_frame(e, frame, value_on_top: True)
         })
       Ok(emit_op(e, opcode.Return))
@@ -3056,7 +3140,8 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
         | ast.ForStatement(..)
         | ast.ForInStatement(..)
         | ast.ForOfStatement(..) -> {
-          let e = Emitter(..e, pending_label: Some(label))
+          let e =
+            Emitter(..e, place: Place(..e.place, pending_label: Some(label)))
           emit_stmt(e, body)
         }
         _ -> {
@@ -3074,8 +3159,8 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
       case name {
         Some(ast.NamedBinding(name: fname, ..)) -> {
           let promote =
-            e.in_block
-            && !e.strict
+            e.place.in_block
+            && !e.function.strict
             && !is_generator
             && !is_async
             && !is_annexb_blocked(e, fname)
@@ -3211,22 +3296,24 @@ fn emit_with(
 ) -> Result(Emitter, EmitError) {
   use e <- result.try(emit_expr(e, object))
   let e = emit_op(e, opcode.ToObject)
-  let #(save, e) = enter_scope(e, in_block: e.in_block)
+  let #(save, e) = enter_scope(e, in_block: e.place.in_block)
   // non-With kind here means cursor desync, crash
-  let with_scope = scope.get(e.scope_tree, e.current_scope)
+  let with_scope = e.place.scope
   let assert scope.With(holder: synth) = with_scope.kind
     as "emit_with: emitter cursor is not on the analyzer's With scope"
   let assert Some(holder) = scope.find(with_scope, synth)
     as "emit_with: With scope is missing its holder binding"
   let e = Emitter(..e, initialized: set.insert(e.initialized, holder.slot))
   let e = emit_slot_put(e, scope.binding_ref(holder))
-  let e = Emitter(..e, with_stack: [synth, ..e.with_stack])
+  let with_stack = [synth, ..e.place.with_stack]
+  let e = Emitter(..e, place: Place(..e.place, with_stack:))
   use e <- result.map(case tail {
     True -> emit_stmt_tail(e, body)
     False -> emit_stmt(e, body)
   })
-  let assert [_, ..with_rest] = e.with_stack
-  leave_scope(Emitter(..e, with_stack: with_rest), save)
+  let assert [_, ..with_rest] = e.place.with_stack
+  Emitter(..e, place: Place(..e.place, with_stack: with_rest))
+  |> leave_scope(save)
 }
 
 // one short-circuit exit per stack shape: [base] or [f, receiver]
@@ -3807,7 +3894,7 @@ fn emit_call(
         |> emit_lexical_get(lexical.ActiveFuncRef)
         |> emit_op(opcode.GetPrototypeOf)
         |> emit_lexical_get(lexical.NewTargetRef)
-      use e <- result.map(case e.in_implicit_derived_ctor {
+      use e <- result.map(case e.function.in_implicit_derived_ctor {
         // default derived ctor forwards args without observable iteration
         True ->
           Ok(
@@ -3818,7 +3905,7 @@ fn emit_call(
         False -> emit_call_args(e, args, Construct)
       })
       let e = e |> emit_op(opcode.Dup) |> emit_this_bind
-      case e.field_init {
+      case e.function.field_init {
         FieldInitAfterSuper -> emit_field_init_call(e)
         NoFieldInit | FieldInitAtStart -> e
       }
@@ -3836,7 +3923,7 @@ fn emit_call(
       case forwarding {
         Some(ApplyArgumentsForwarding(this_arg:, arguments_slot:)) -> {
           use e <- result.map(emit_expr(e, this_arg))
-          let e = Emitter(..e, references_arguments: True)
+          let e = Emitter(..e, made: Made(..e.made, references_arguments: True))
           emit_op(
             e,
             opcode.ApplyArguments(slot: arguments_slot, simple_params: False),
@@ -3862,9 +3949,9 @@ fn emit_call(
             e,
             opcode.CallEval(
               list.length(args),
-              e.param_scope_names,
-              e.with_stack,
-              e.private_env,
+              e.function.param_scope_names,
+              e.place.with_stack,
+              e.function.private_env,
             ),
           )
         }
@@ -3877,7 +3964,7 @@ fn emit_call(
 
     // §13.3.6.2 callee inside with: this may be the with object
     _ ->
-      case ast_util.unwrap_parens(callee), e.with_stack {
+      case ast_util.unwrap_parens(callee), e.place.with_stack {
         ast.Identifier(name:, ..), [_, ..] ->
           emit_var_get_as_callee(e, name) |> emit_call_args(args, MethodCall)
         _, _ -> {
@@ -3917,7 +4004,7 @@ fn emit_member(
 
 // operand already on the stack
 fn emit_yield(e: Emitter, is_delegate is_delegate: Bool) -> Emitter {
-  case is_delegate, e.is_async {
+  case is_delegate, e.function.is_async {
     False, False -> emit_op(e, opcode.Yield)
     // async generators await the operand before yielding
     False, True -> e |> emit_op(opcode.Await) |> emit_op(opcode.Yield)
@@ -4460,7 +4547,7 @@ fn emit_call_args(
 fn emit_for_per_iteration_env(e: Emitter, left: ast.ForInit) -> Emitter {
   case ast_util.for_head_lex_names(left) {
     [] -> e
-    _ -> emit_binding_prologue(e, e.current_scope)
+    _ -> emit_binding_prologue(e, e.place.scope)
   }
 }
 
@@ -5625,17 +5712,20 @@ fn compile_class(
   body: List(ast.ClassElement),
 ) -> Result(Emitter, EmitError) {
   // class bodies are always strict; restore on exit
-  let saved_strict = e.strict
-  let saved_private_env = e.private_env
+  let saved_strict = e.function.strict
+  let saved_private_env = e.function.private_env
   let private_names = ast_util.class_private_names(body)
   let e =
     Emitter(
       ..e,
-      strict: True,
-      private_env: list.append(private_names, e.private_env),
+      function: Function(
+        ..e.function,
+        strict: True,
+        private_env: list.append(private_names, e.function.private_env),
+      ),
     )
   // class scope slot layout must match ast_util.class_body_bindings
-  let #(save, e) = enter_scope(e, in_block: e.in_block)
+  let #(save, e) = enter_scope(e, in_block: e.place.in_block)
   // mint private names now; inner name bound after elements so [C] = 1 hits tdz
   let e =
     list.fold(private_names, e, fn(e, pname) {
@@ -5656,7 +5746,14 @@ fn compile_class(
   }
   let e = emit_call_static_init(e, static_init_idx)
   let e = leave_scope(e, save)
-  Emitter(..e, strict: saved_strict, private_env: saved_private_env)
+  Emitter(
+    ..e,
+    function: Function(
+      ..e.function,
+      strict: saved_strict,
+      private_env: saved_private_env,
+    ),
+  )
 }
 
 // exit stack [ctor]; static-init child returned, emitted after inner-name binding
@@ -5698,13 +5795,23 @@ fn compile_class_body(
     Some(_), False -> FieldInitAtStart
   }
   use #(child, e) <- result.try(compile_function_body(
-    Emitter(..e, in_implicit_derived_ctor: synth_super_forward),
+    Emitter(
+      ..e,
+      function: Function(
+        ..e.function,
+        in_implicit_derived_ctor: synth_super_forward,
+      ),
+    ),
     name,
     ctor_params,
     StmtsBody(ctor_body),
     shape: ClassCtor(is_derived:, field_init:),
   ))
-  let e = Emitter(..e, in_implicit_derived_ctor: False)
+  let e =
+    Emitter(
+      ..e,
+      function: Function(..e.function, in_implicit_derived_ctor: False),
+    )
   let child =
     CompiledChild(
       ..child,

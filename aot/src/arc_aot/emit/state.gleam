@@ -913,7 +913,8 @@ pub fn lexical_is_boxed(
 }
 
 pub fn resolve(e: Emitter, name: String) -> scope.Resolution {
-  case scope.lookup(e.scope_tree, e.cur_scope, name) {
+  let from = scope.get(e.scope_tree, e.cur_scope)
+  case scope.lookup(e.scope_tree, from, name) {
     scope.Plain(scope.Local(slot:, boxed: False, ..) as local) ->
       scope.Plain(scope.Local(..local, boxed: in_region_box(e, slot)))
     other -> other
