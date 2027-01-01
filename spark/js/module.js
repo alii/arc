@@ -58,6 +58,8 @@ class BuiltinModule {
   }
   static canBeRequiredByUsers(id) {
     if (BuiltinModule.map.has(id)) return true;
+    // node never shows this one
+    if (id === "internal/bootstrap/realm") return false;
     return id.startsWith("internal/") && exposed() && internalModule(id) !== undefined;
   }
   static canBeRequiredWithoutScheme(id) {
@@ -281,6 +283,12 @@ const compiler = {
     } catch (error) {
       if (detectModule && native.isModule(source)) {
         return { canParseAsESM: true, function: undefined, sourceMapURL: undefined };
+      }
+      if (native.isModule(source)) {
+        internal.find("internal/process/warning").emitWarningSync(
+          `Failed to load the ES module: ${filename}. Make sure to set "type": "module" in the ` +
+            "nearest package.json file or use the .mjs extension.",
+        );
       }
       wraps.decorate(error);
       throw error;
@@ -7176,16 +7184,14 @@ import.meta.done();
     stripTypeScriptTypesForCoverage: (source) => source,
   }),
   // these run in a thread of their own
-  "internal/modules/esm/hooks": () => {
-    throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM("module.register()");
-  },
+  "internal/modules/esm/hooks": () => loop.modules.load("spark:loader_hooks").hooks,
 });
 
 const loader = load("internal/modules/cjs/loader");
 const { Module } = loader;
 const { privateSymbols } = internal.internalBinding("util");
 loader.initializeCJS();
-load("internal/modules/esm/utils").initializeESM(false);
+load("internal/modules/esm/utils").initializeESM();
 const { runEntryPointWithESMLoader } = load("internal/modules/run_main");
 
 // runs a program whose source the embedder has already read
@@ -7250,6 +7256,20 @@ function runCode(name, code) {
     runEntryPointWithESMLoader((loader) => loader.eval(code, url, true));
     return;
   }
+  if (loop.thread.id === 0) afterImports(() => runScriptCode(name, code));
+  else runScriptCode(name, code);
+}
+
+// what --import and --experimental-loader ask for comes before a program without
+// a file of its own
+function afterImports(run) {
+  const asked = ["--import", "--experimental-loader"].some((name) => getOptionValue(name).length > 0);
+  if (asked) runEntryPointWithESMLoader(run);
+  else run();
+}
+
+function runScriptCode(name, code) {
+  const cwd = process.cwd();
   const module = new Module(name);
   module.filename = path.join(cwd, name);
   module.paths = Module._nodeModulePaths(cwd);
@@ -7275,9 +7295,6 @@ function badOption() {
   }
   // a program that counts on it must not run without it
   if (getOptionValue("--permission")) return "--permission isn't supported";
-  if (getOptionValue("--experimental-loader").length > 0) {
-    return "--experimental-loader isn't supported";
-  }
   if (getOptionValue("--test")) {
     const isolation = getOptionValue("--test-isolation");
     if (isolation !== "none" && isolation !== "process") {
@@ -7411,9 +7428,12 @@ function setUpThread(message, io) {
   };
   io.sharedCwdCounter = cwdCounter;
 
-  Module._preloadModules(getOptionValue("--require"));
-  if (getOptionValue("--import").length === 0) {
-    load("internal/process/pre_execution").finishVfsMounts();
+  // the thread for loader hooks does it once they are there
+  if (message.doEval !== "internal") {
+    Module._preloadModules(getOptionValue("--require"));
+    if (getOptionValue("--import").length === 0) {
+      load("internal/process/pre_execution").finishVfsMounts();
+    }
   }
   if (!message.hasStdin) process.stdin.push(null);
 }
@@ -7425,7 +7445,11 @@ function runWebWorker(source, { type, url }, onError) {
   webworker.runModuleScriptSource(source, url).catch(onError);
 }
 
-function runWorker({ doEval, filename, webWorkerData }, onError) {
+function runWorker({ doEval, filename, webWorkerData, workerData, publicPort }, onError) {
+  if (doEval === "internal") {
+    loop.modules.load("spark:loader_hooks").run(workerData, publicPort);
+    return;
+  }
   if (webWorkerData !== undefined) {
     const source = webWorkerData.source ?? fs.readFileSync(filename, "utf8");
     runWebWorker(source, webWorkerData, onError);
@@ -7467,11 +7491,13 @@ loop.runMain = () => {
   }
   const main = argv[1];
   const named = code === false && main !== undefined && main !== "-";
-  if (named) argv[1] = path.resolve(main);
+  const isUrl = named && getOptionValue("--entry-url");
+  if (named && !isUrl) argv[1] = path.resolve(main);
   Module._preloadModules(getOptionValue("--require"));
+  if (isUrl) load("internal/util").emitExperimentalWarning("--entry-url");
   if (code !== false) return runCode("[eval]", code);
   if (!named) return runCode("[stdin]", fs.readFileSync(0, "utf8"));
-  if (getOptionValue("--check")) return check(argv[1]);
+  if (getOptionValue("--check")) return afterImports(() => check(argv[1]));
   Module.runMain();
 };
 
@@ -7511,9 +7537,7 @@ Module.getSourceMapsSupport = () => ({
   generatedCode: false,
 });
 Module.setSourceMapsSupport = () => {};
-Module.register = function register() {
-  throw new codes.ERR_METHOD_NOT_IMPLEMENTED("module.register()");
-};
+Module.register = load("internal/modules/esm/loader").register;
 Module.stripTypeScriptTypes = function stripTypeScriptTypes() {
   throw new codes.ERR_NO_TYPESCRIPT();
 };

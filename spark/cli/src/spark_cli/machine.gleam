@@ -35,6 +35,7 @@ import spark/fetch
 import spark/fs
 import spark/global
 import spark/handles
+import spark/loader_hooks
 import spark/minimatch
 import spark/module
 import spark/module_wrap
@@ -104,6 +105,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     structured_clone.builtin(),
     zlib.builtin(),
     webworker.builtin(),
+    loader_hooks.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
     blob.builtin(),

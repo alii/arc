@@ -38,6 +38,7 @@ const names = [
   "structured_clone",
   "zlib",
   "webworker",
+  "loader_hooks",
   "util_types",
   "tty",
   "tls",

@@ -391,7 +391,8 @@ class ModuleWrap {
       meta.filename = filename;
     }
     meta.main = this.isMain === true;
-    meta.resolve = makeResolve(this.url);
+    // the thread for loader hooks has none
+    if (makeResolve !== undefined) meta.resolve = makeResolve(this.url);
     meta.url = this.url;
   }
 

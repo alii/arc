@@ -64,6 +64,7 @@ import spark/io.{
   UseOfThread, WaitFor, WaitForThread, WatchSignal, WindowSize, Write, WriteAt,
   Zone, ZoneRules,
 }
+import spark/loader_hooks
 import spark/minimatch
 import spark/module
 import spark/module_wrap
@@ -166,6 +167,7 @@ fn builtins() -> List(Builtin(Nil)) {
     structured_clone.builtin(),
     zlib.builtin(),
     webworker.builtin(),
+    loader_hooks.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
     blob.builtin(),
@@ -6479,11 +6481,22 @@ fn run_program(
   compiled: spark.Compiled(Nil),
   arguments: List(String),
 ) -> #(List(String), Int) {
+  run_program_with(compiled, [], arguments)
+}
+
+fn run_program_with(
+  compiled: spark.Compiled(Nil),
+  options: List(String),
+  arguments: List(String),
+) -> #(List(String), Int) {
   let about = made_up_process()
   let assert Process(..) = about
   let answer = fn(want) {
     case want {
-      AboutProcess -> Ok(Facts(Process(..about, argv: ["spark", ..arguments])))
+      AboutProcess ->
+        Process(..about, argv: ["spark", ..arguments], exec_argv: options)
+        |> Facts
+        |> Ok
       _ -> fake_answer(want)
     }
   }
@@ -6521,6 +6534,19 @@ pub fn es_modules_match_node_test() {
   }
   assert #(entry, ended, written_to("stdout"), written_to("stderr"))
     == #(entry, code, stdout, stderr)
+}
+
+pub fn modules_asked_for_by_import_come_first_test() {
+  let assert Ok(compiled) = spark.compile(blank_engine())
+  let run = fn(options, arguments) {
+    run_program_with(compiled, ["--no-warnings", ..options], arguments)
+  }
+  let first = "--import=data:text/javascript,console.log('first')"
+  assert run([first, "--eval=console.log('then')"], [])
+    == #(["stdout first\n", "stdout then\n"], 0)
+  assert run(["--entry-url"], ["file:///es/old.cjs?a=b"]) == #([], 0)
+  assert run([], ["/es/stuck.js"]).1 == 13
+  assert !list.any(run([], ["/es/stuck.js"]).0, string.contains(_, "Warning"))
 }
 
 pub fn node_test_reports_what_ran_test() {
