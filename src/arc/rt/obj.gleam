@@ -1,7 +1,6 @@
 import arc/bytecode/key.{type PropertyKey, Index, Named, Private, named}
 import arc/bytecode/names
 import arc/internal/tree_array
-import arc/internal/unsafe
 import arc/rt/buffer
 import arc/rt/bytecode.{FuncTemplate}
 import arc/rt/elements
@@ -3621,9 +3620,6 @@ pub fn define_own_accessor(
   )
 }
 
-@external(erlang, "erlang", "is_list")
-fn is_list(a: a) -> Bool
-
 // called by name from arc_rt_obj_ffi
 pub fn get_prop_untyped_key(st: Agent, recv: JsVal, key: k) -> #(JsVal, Agent) {
   get_prop(st, recv, rt_store.as_object_key(key))
@@ -3729,74 +3725,13 @@ pub fn create_data_prop_general(
 }
 
 // mapped is undefined or a cons-list of param boxes
+@external(erlang, "arc_rt_arguments_ffi", "new")
 pub fn new_arguments(
   st: Agent,
   args: List(JsVal),
   mapped: m,
   callee: JsVal,
-) -> #(JsVal, Agent) {
-  let len = list.length(args)
-  // wire-level check, a list is not a JsVal
-  let mapped_boxes = case is_list(mapped) {
-    True -> Some(unsafe.coerce(mapped))
-    False -> None
-  }
-  let elements = tree_array.from_list(args)
-  let realm = st.realm
-  let symbol_props = case
-    ordinary_own_property(
-      st,
-      realm.array.prototype,
-      SymbolKey(types.symbol_iterator),
-    )
-  {
-    Some(values_prop) -> [#(types.symbol_iterator, values_prop)]
-    None -> []
-  }
-  let #(h, st) = {
-    use seq <- rt_store.cell_new_with(st, 2)
-    let length_prop =
-      types.DataProperty(
-        value: types.mk_int(len),
-        writable: True,
-        enumerable: False,
-        configurable: True,
-        seq: seq,
-      )
-    let callee_prop = case mapped_boxes {
-      Some(_) ->
-        types.DataProperty(
-          value: callee,
-          writable: True,
-          enumerable: False,
-          configurable: True,
-          seq: seq + 1,
-        )
-      None -> {
-        let thrower = Some(types.mk_object(realm.throw_type_error))
-        AccessorProperty(
-          get: thrower,
-          set: thrower,
-          enumerable: False,
-          configurable: False,
-          seq: seq + 1,
-        )
-      }
-    }
-    SObject(
-      kind: ArgumentsObj(length: len, mapped: mapped_boxes),
-      proto: realm.shared.object_proto,
-      props: prop_map.from_list([
-        #(names.length, length_prop),
-        #(names.callee, callee_prop),
-      ]),
-      symbol_props:,
-      elements: Dense(elements),
-      extensible: integrity.True,
-    )
-  }
-  #(types.mk_object(h), st)
-}
+) -> #(JsVal, Agent)
 
 // holes arrive as mk_hole() and stay; called by name from arc_rt_obj_ffi
 pub fn new_array(st: Agent, elems: List(JsVal)) -> #(JsVal, Agent) {

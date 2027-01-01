@@ -322,6 +322,7 @@ pub fn realm_test() {
   assert at(realm, "REALM_SET") == dyn(realm.set)
   assert at(realm, "REALM_MAP_ITER_PROTO") == dyn(realm.map_iter_proto)
   assert at(realm, "REALM_SET_ITER_PROTO") == dyn(realm.set_iter_proto)
+  assert at(realm, "REALM_THROW_TYPE_ERROR") == dyn(realm.throw_type_error)
   assert at(realm, "REALM_GLOBAL_OBJECT") == dyn(realm.global_object)
   assert at(realm, "REALM_ID") == dyn(realm.id)
   assert realm.id == 0
