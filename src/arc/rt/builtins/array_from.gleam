@@ -14,7 +14,7 @@ import arc/rt/iteration.{Observable, when_observable}
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, KHandle, KNull, KUndef, classify, mk_int,
-  mk_object,
+  mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -85,20 +85,29 @@ pub fn from(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
         False -> Observable
       }
       use <- when_observable(plain, realm_ops.new_array)
-      from_items(st, this, items, fn(st, v, _k) { #(v, st) })
+      from_items(st, this, items, AsTheyAre)
     }
     _ -> {
       use map_fn <- helpers.require_callable(st, map_fn, fn() {
         not_a_function(st, map_fn)
       })
       let call = rt_call.prepare_call(st, map_fn, this_arg)
-      from_items(st, this, items, fn(st, v, k) { call(st, [v, mk_int(k)]) })
+      from_items(st, this, items, Through(call))
     }
   }
 }
 
-type Mapping =
-  fn(Agent, JsVal, Int) -> #(JsVal, Agent)
+type Mapping {
+  AsTheyAre
+  Through(call: elements.Callback)
+}
+
+fn mapped(st: Agent, mapping: Mapping, v: JsVal, idx: Int) -> #(JsVal, Agent) {
+  case mapping {
+    AsTheyAre -> #(v, st)
+    Through(call:) -> call(st, [v, mk_int(idx)])
+  }
+}
 
 fn is_array_constructor(st: Agent, ctor: JsVal) -> Bool {
   case classify(ctor) {
@@ -142,8 +151,18 @@ fn from_seen(
           let #(length, st) = rt_abstract_ops.length_of_array_like(st, items)
           use <- within_budget(st, length)
           let #(target, st) = from_target(st, ctor, [mk_int(length)])
+          let #(idx, held, st) = case target, mapping {
+            FreshArray, Through(call:) ->
+              elements.from_like(st, items, 0, length, call, [])
+            FreshArray, AsTheyAre ->
+              case elements.has_none(st, items, length) {
+                True -> #(length, list.repeat(mk_undefined(), length), st)
+                False -> #(0, [], st)
+              }
+            Constructed(_), _ -> #(0, [], st)
+          }
           let watch = rt_gc.watch(st)
-          from_array_like(st, items, 0, length, mapping, target, [], watch)
+          from_array_like(st, items, idx, length, mapping, target, held, watch)
         }
         _ -> {
           use m <- helpers.require_callable(st, iter_method, fn() {
@@ -164,10 +183,22 @@ fn from_walk(
   mapping: Mapping,
   target: FromTarget,
 ) -> #(JsVal, Agent) {
+  let #(walk, steps, held, st) = case target, mapping {
+    FreshArray, Through(call:) -> elements.from_array(st, walk, call, [])
+    _, _ -> #(walk, 0, [], st)
+  }
+  let watch = rt_gc.watch(st)
   let #(#(held, len), st) = {
-    use st, held, item, k <- iter_protocol.walk_through(st, walk, adds: 1)
-    let #(mapped, st) = mapping(st, item, k)
-    from_put(st, target, held, k, mapped)
+    use st, held, item, k <- iter_protocol.walk_on_through(
+      st,
+      walk,
+      adds: 1,
+      held:,
+      steps:,
+      watch:,
+    )
+    let #(v, st) = mapped(st, mapping, item, k)
+    from_put(st, target, held, k, v)
   }
   from_finish(st, target, held, len)
 }
@@ -186,8 +217,8 @@ fn from_array_like(
     True -> from_finish(st, target, held, length)
     False -> {
       let #(elem, st) = rt_abstract_ops.get_index(st, items, idx)
-      let #(mapped, st) = mapping(st, elem, idx)
-      let #(held, st) = from_put(st, target, held, idx, mapped)
+      let #(v, st) = mapped(st, mapping, elem, idx)
+      let #(held, st) = from_put(st, target, held, idx, v)
       let idx = idx + 1
       let #(watch, st) = rt_gc.between_calls(st, watch, held:, count: idx)
       from_array_like(st, items, idx, length, mapping, target, held, watch)

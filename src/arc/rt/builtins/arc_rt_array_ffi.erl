@@ -38,16 +38,12 @@ chain_plain(Cells, Memo, {?SOME, Id}, Start, Count) ->
           when Start >= Length ->
             chain_plain(Cells, Memo, Proto, Start, Count);
         {?SOBJECT_TAG, Kind, Proto, Props, Els, _} ->
-            case Kind of
-                _ when element(1, Kind) =:= ?PROXYOBJ_TAG -> false;
-                {?STRINGOBJ_TAG, S} when S =/= <<>> -> false;
-                _ ->
-                    (Els =:= ?ELEMS_NONE
-                        orelse not elements_have_index(Els, Start, Count))
-                    andalso (arc_rt_obj_ffi:known_without_index(Memo, Id, Props)
-                        orelse not props_have_index(Props, Start, Count))
-                    andalso chain_plain(Cells, Memo, Proto, Start, Count)
-            end;
+            arc_rt_elements_ffi:index_kind_is_plain(Kind)
+                andalso (Els =:= ?ELEMS_NONE
+                    orelse not elements_have_index(Els, Start, Count))
+                andalso (arc_rt_obj_ffi:known_without_index(Memo, Id, Props)
+                    orelse not props_have_index(Props, Start, Count))
+                andalso chain_plain(Cells, Memo, Proto, Start, Count);
         Shaped when ?IS_SHAPED(Shaped) ->
             chain_plain(Cells, Memo, ?SHAPED_PROTO(Shaped), Start, Count);
         {?SARRAY_TAG, Items, Proto} ->

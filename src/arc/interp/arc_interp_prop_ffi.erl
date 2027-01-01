@@ -30,7 +30,7 @@ has_property(St, Key, Id) when ?IS_HANDLE(Id) ->
             Cell = arc_rt_arena_ffi:get(Id, Cells),
             case owns_index(Cell, Idx) of
                 false ->
-                    case chain_lacks_index(Cells, ?PROTO_OF(Cell), Idx, ?MAX_PROTO_HOPS) of
+                    case arc_rt_elements_ffi:chain_lacks_index(Cells, ?PROTO_OF(Cell), Idx, ?MAX_PROTO_HOPS) of
                         true -> false;
                         false -> miss
                     end;
@@ -46,7 +46,7 @@ owns_index({?SARRAY_TAG, Items, _}, Idx) ->
     arc_tree_array_ffi:get_or_hole(Idx, Items) =/= ?ELEMS_HOLE;
 owns_index({?SOBJECT_TAG, Kind, _, Props, Elems, _}, Idx)
   when ?IS_PLAIN_KIND(Kind); element(1, Kind) =:= ?ARRAYOBJ_TAG ->
-    (Props =/= #{} andalso is_map_key(?INDEX_SLOT(Idx), Props)) orelse elem_has(Elems, Idx);
+    (Props =/= #{} andalso is_map_key(?INDEX_SLOT(Idx), Props)) orelse arc_rt_elements_ffi:elem_has(Elems, Idx);
 owns_index(_, _) -> miss.
 
 %% §7.3.12 hasownproperty of a name on an object that keeps it plainly
@@ -258,6 +258,13 @@ get_elem(St, Id, Idx) when ?IS_HANDLE(Id), ?IS_INT(Idx), Idx >= 0 ->
                 ?ELEMS_HOLE -> elem_lacking(Cells, Proto, Idx);
                 V -> V
             end;
+        %% which has names only, and no name spells an index
+        Cell when ?IS_SHAPED(Cell), Idx =< ?MAX_ARRAY_INDEX ->
+            case arc_rt_elements_ffi:chain_lacks_index(Cells, ?SHAPED_PROTO(Cell), Idx,
+                                                       ?MAX_PROTO_HOPS) of
+                true -> undefined;
+                false -> miss
+            end;
         {?SARGUMENTS_TAG, Items, _, _} = Cell ->
             case arc_tree_array_ffi:get_or_hole(Idx, Items) of
                 ?ELEMS_HOLE -> elem_lacking(Cells, ?PROTO_OF(Cell), Idx);
@@ -284,15 +291,15 @@ get_elem(St, Id, Idx) when ?IS_HANDLE(Id), ?IS_INT(Idx), Idx >= 0 ->
         {?SOBJECT_TAG, Kind, Proto, Props, Elems, _} when ?IS_PLAIN_KIND(Kind) ->
             own_elem(Cells, Proto, Props, Elems, Idx);
         {?SOBJECT_TAG, Kind, Proto, Props, _, _} when Idx =< ?MAX_ARRAY_INDEX ->
-            case index_kind_is_plain(Kind) of
+            case arc_rt_elements_ffi:index_kind_is_plain(Kind) of
                 false -> miss;
                 true ->
                     case Props of
                         #{?INDEX_SLOT(Idx) := {_, V, _}} -> V;
                         #{?INDEX_SLOT(Idx) := _} -> miss;
                         _ ->
-                            case chain_lacks_index(Cells, Proto, Idx,
-                                                   ?MAX_PROTO_HOPS) of
+                            case arc_rt_elements_ffi:chain_lacks_index(Cells, Proto, Idx,
+                                                                       ?MAX_PROTO_HOPS) of
                                 true -> undefined;
                                 false -> miss
                             end
@@ -336,7 +343,7 @@ own_elem(Cells, Proto, Props, Elems, Idx) ->
     end.
 
 elem_lacking(Cells, Proto, Idx) when Idx =< ?MAX_ARRAY_INDEX ->
-    case chain_lacks_index(Cells, Proto, Idx, ?MAX_PROTO_HOPS) of
+    case arc_rt_elements_ffi:chain_lacks_index(Cells, Proto, Idx, ?MAX_PROTO_HOPS) of
         true -> undefined;
         false -> miss
     end;
@@ -607,7 +614,7 @@ put_numbered(St, Cells, Id, {_, Kind, Proto, Props, Elems, true} = Cell, Idx, V)
         true ->
             put_prop(St, Cells, Id, Cell, {?KEY_INDEX, Idx}, ?INDEX_SLOT(Idx), <<>>, V, true);
         false ->
-            case elem_has(Elems, Idx)
+            case arc_rt_elements_ffi:elem_has(Elems, Idx)
                  orelse arc_rt_obj_ffi:chain_takes_index_write(St, Cells, Proto, Idx) of
                 false -> miss;
                 Free ->
@@ -685,49 +692,6 @@ fill_hole(St, Cells, Id, Cell, Proto, Elems, Idx, V) ->
 
 length_writable(#{?KEY_ID(?LENGTH_KEY) := [_ | Meta]}) -> ?IS_WRITABLE(Meta);
 length_writable(_) -> true.
-
-chain_lacks_index(_, ?NONE, _, _) -> true;
-chain_lacks_index(_, _, _, 0) -> false;
-chain_lacks_index(Cells, {?SOME, P}, Idx, Fuel) ->
-    case arc_rt_arena_ffi:get(P, Cells) of
-        %% a shape holds names only, and no name spells an index
-        Cell when ?IS_SHAPED(Cell) ->
-            chain_lacks_index(Cells, ?SHAPED_PROTO(Cell), Idx, Fuel - 1);
-        {?SARRAY_TAG, Items, Proto} ->
-            arc_tree_array_ffi:get_or_hole(Idx, Items) =:= ?ELEMS_HOLE
-                andalso chain_lacks_index(Cells, Proto, Idx, Fuel - 1);
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, Proto, _, _, _}
-          when Idx >= Length ->
-            chain_lacks_index(Cells, Proto, Idx, Fuel - 1);
-        {?SOBJECT_TAG, {?STRINGOBJ_TAG, <<>>}, Proto, Props, ?ELEMS_NONE, _}
-          when not is_map_key(?INDEX_SLOT(Idx), Props) ->
-            chain_lacks_index(Cells, Proto, Idx, Fuel - 1);
-        Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
-            index_kind_is_plain(element(?SOBJECT_KIND, Cell))
-                andalso (not is_map_key(?INDEX_SLOT(Idx),
-                                        element(?SOBJECT_PROPS, Cell)))
-                andalso (not elem_has(element(?SOBJECT_ELEMENTS, Cell), Idx))
-                andalso chain_lacks_index(Cells, element(?SOBJECT_PROTO, Cell),
-                                          Idx, Fuel - 1);
-        _ -> false
-    end;
-chain_lacks_index(_, _, _, _) -> false.
-
-index_kind_is_plain(Kind) when is_atom(Kind) -> true;
-index_kind_is_plain(Kind) ->
-    case element(1, Kind) of
-        ?PROXYOBJ_TAG -> false;
-        ?MODULENS_TAG -> false;
-        ?TYPEDARRAYOBJ_TAG -> false;
-        ?STRINGOBJ_TAG -> false;
-        _ -> true
-    end.
-
-elem_has({?ELEMS_DENSE, A}, Idx) -> arc_tree_array_ffi:get_or_hole(Idx, A) =/= ?ELEMS_HOLE;
-elem_has({?ELEMS_SPARSE, M}, Idx) -> is_map_key(Idx, M);
-elem_has({?ELEMS_SHIFTED, Off, A}, Idx) ->
-    arc_tree_array_ffi:get_or_hole(Off + Idx, A) =/= ?ELEMS_HOLE;
-elem_has(_, _) -> false.
 
 elem_overwrite({?ELEMS_DENSE, A}, Idx, V) ->
     case arc_tree_array_ffi:overwrite(Idx, V, A) of

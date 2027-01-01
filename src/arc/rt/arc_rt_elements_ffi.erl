@@ -1,7 +1,8 @@
 %% element kernels; exports may answer miss
 -module(arc_rt_elements_ffi).
 -export([flattened/3, flat_onto/3, own_element/3, each/5, map/6, filter/6, reduce/7, until/7,
-         arg_list/2, run/3, set/3, set_numbered/3, delete_numbered/2, numbered/1]).
+         from_array/4, from_like/6, has_none/3, arg_list/2, run/3, set/3, set_numbered/3,
+         delete_numbered/2, numbered/1, chain_lacks_index/4, index_kind_is_plain/1, elem_has/2]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -160,6 +161,37 @@ reduce(St, Obj, Idx, End, Step, Call, Acc) ->
 until(St, Obj, Idx, End, Step, Call, Wanted) ->
     stretches(St, Obj, Idx, End, Step, Wanted, Call, not_found).
 
+%% These two are for Array.from, whose callback isn't given the object. The first goes on
+%% with an iterator's record for as long as it gives what an array has or inherits without
+%% code of anyone's. Answers with the record it got to too
+from_array(St, {?ARC_ITER, Id, From, _, ?VIEW_VALUES} = Record, Call, Acc) when ?IS_HANDLE(Id) ->
+    End = case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SARRAY_TAG, Items, _} -> ?ITEM_COUNT(Items);
+        {?SARGUMENTS_TAG, Items, _, _} -> ?ITEM_COUNT(Items);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _} -> Len;
+        _ -> From
+    end,
+    %% a throw stops the iterator, for which there is a method to call once somebody adds one
+    OrStop = fun(S, [_, Idx] = Args) ->
+        try
+            Call(S, Args)
+        catch
+            error:?JS_THROW(S1, Thrown) ->
+                S2 = 'arc@rt@lang':iter_close(S1, setelement(3, Record, Idx + 1), true),
+                arc_rt_store_ffi:throw(S2, Thrown)
+        end
+    end,
+    {Idx1, Acc1, St1} = stretches(St, Id, From, max(From, End), 1, from, OrStop, Acc),
+    {setelement(3, Record, Idx1), Idx1, Acc1, St1};
+from_array(St, Record, _, Acc) -> {Record, 0, Acc, St}.
+%% and the second goes by an object's indices
+from_like(St, Obj, Idx, End, Call, Acc) -> stretches(St, Obj, Idx, End, 1, like, Call, Acc).
+
+%% whether Obj neither has nor inherits any of its first Len indices, for all anyone could tell
+has_none(St, Obj, Len) when ?IS_HANDLE(Obj) ->
+    arc_rt_array_ffi:chain_index_range_plain(St, {?SOME, Obj}, 0, Len);
+has_none(_, _, _) -> false.
+
 %% between two stretches of a long walk it may collect what the callbacks left behind
 -define(STRETCH, 256).
 
@@ -193,35 +225,60 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc)
             case arc_tree_array_ffi:run_at(Idx, Items) of
                 {Base, Run} ->
                     walk(St, Obj, Idx, End, Step, How, Call, Acc, Idx - Base + 1, Run, Cells, Cell);
-                none -> {Idx, Acc, St}
+                none -> absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell)
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, Els, _} = Cell when Props =:= #{} ->
             case run_at(Idx, Els) of
                 {Base, Run} ->
                     walk(St, Obj, Idx, End, Step, How, Call, Acc, Idx - Base + 1, Run, Cells, Cell);
-                none -> {Idx, Acc, St}
+                none -> absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell)
             end;
+        %% they have a length of their own, for which an iterator looks
+        {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, _, _, _, _} when How =:= from -> {Idx, Acc, St};
+        Cell when ?IS_SHAPED(Cell) -> absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell);
         Cell ->
             case own_element(St, Obj, Idx) of
                 {hit, V} -> walk(St, Obj, Idx, End, Step, How, Call, Acc, 1, {V}, Cells, Cell);
-                miss -> {Idx, Acc, St}
+                miss -> absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell)
             end
     end;
 walk(St, _, Idx, _, _, _, _, Acc) -> {Idx, Acc, St}.
+
+%% the object has no such element
+absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell) when How =:= from; How =:= like ->
+    IsPast = case Cell of
+        _ when How =:= like -> false;
+        {?SARRAY_TAG, Items, _} -> Idx >= ?ITEM_COUNT(Items);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _} -> Idx >= Len;
+        _ -> true
+    end,
+    Nearest = case Cell of
+        _ when ?IS_SHAPED(Cell) -> ?SHAPED_PROTO(Cell);
+        _ -> {?SOME, Obj}
+    end,
+    case not IsPast andalso chain_lacks_index(Cells, Nearest, Idx, ?MAX_PROTO_HOPS) of
+        true -> walk(St, Obj, Idx, End, Step, How, Call, Acc, 1, {undefined}, Cells, Cell);
+        false -> {Idx, Acc, St}
+    end;
+absent(St, _, Idx, _, _, _, _, Acc, _, _) -> {Idx, Acc, St}.
 
 %% Run is the part of the array that holds element Idx, in slot K, when the heap is Cells
 %% and the array is Cell. A heap is a new tuple after any write
 walk(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell)
   when Idx =/= End, is_integer(K), 1 =< K, K =< tuple_size(Run) ->
     case element(K, Run) of
-        ?ELEMS_HOLE -> {Idx, Acc, St};
+        ?ELEMS_HOLE -> absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell);
         V ->
             {R, St1} = Call(St, case How of
                                     reduce -> [Acc, V, Idx, Obj];
+                                    from -> [V, Idx];
+                                    like -> [V, Idx];
                                     _ -> [V, Idx, Obj]
                                 end),
             case How of
                 map -> walked(St1, Obj, Idx, End, Step, How, Call, [R | Acc], K, Run, Cells, Cell);
+                from -> walked(St1, Obj, Idx, End, Step, How, Call, [R | Acc], K, Run, Cells, Cell);
+                like -> walked(St1, Obj, Idx, End, Step, How, Call, [R | Acc], K, Run, Cells, Cell);
                 reduce -> walked(St1, Obj, Idx, End, Step, How, Call, R, K, Run, Cells, Cell);
                 each -> walked(St1, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell);
                 _ ->
@@ -351,3 +408,44 @@ hole_free(L) ->
         true -> ?NONE;
         false -> {?SOME, L}
     end.
+
+%% nothing from Proto up has the index, nor code that could run to tell
+chain_lacks_index(_, ?NONE, _, _) -> true;
+chain_lacks_index(_, _, _, 0) -> false;
+chain_lacks_index(Cells, {?SOME, P}, Idx, Fuel) ->
+    case arena_get(P, Cells) of
+        %% a shape holds names only, and no name spells an index
+        Cell when ?IS_SHAPED(Cell) ->
+            chain_lacks_index(Cells, ?SHAPED_PROTO(Cell), Idx, Fuel - 1);
+        {?SARRAY_TAG, Items, Proto} ->
+            arc_tree_array_ffi:get_or_hole(Idx, Items) =:= ?ELEMS_HOLE
+                andalso chain_lacks_index(Cells, Proto, Idx, Fuel - 1);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, Proto, _, _, _}
+          when Idx >= Length ->
+            chain_lacks_index(Cells, Proto, Idx, Fuel - 1);
+        Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
+            index_kind_is_plain(element(?SOBJECT_KIND, Cell))
+                andalso (not is_map_key(?INDEX_SLOT(Idx),
+                                        element(?SOBJECT_PROPS, Cell)))
+                andalso (not elem_has(element(?SOBJECT_ELEMENTS, Cell), Idx))
+                andalso chain_lacks_index(Cells, element(?SOBJECT_PROTO, Cell),
+                                          Idx, Fuel - 1);
+        _ -> false
+    end;
+chain_lacks_index(_, _, _, _) -> false.
+
+index_kind_is_plain(Kind) when is_atom(Kind) -> true;
+index_kind_is_plain(Kind) ->
+    case element(1, Kind) of
+        ?PROXYOBJ_TAG -> false;
+        ?MODULENS_TAG -> false;
+        ?TYPEDARRAYOBJ_TAG -> false;
+        ?STRINGOBJ_TAG -> element(2, Kind) =:= <<>>;
+        _ -> true
+    end.
+
+elem_has({?ELEMS_DENSE, A}, Idx) -> arc_tree_array_ffi:get_or_hole(Idx, A) =/= ?ELEMS_HOLE;
+elem_has({?ELEMS_SPARSE, M}, Idx) -> is_map_key(Idx, M);
+elem_has({?ELEMS_SHIFTED, Off, A}, Idx) ->
+    arc_tree_array_ffi:get_or_hole(Off + Idx, A) =/= ?ELEMS_HOLE;
+elem_has(_, _) -> false.

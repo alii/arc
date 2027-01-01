@@ -95,6 +95,31 @@ pub fn until(
   is wanted: Bool,
 ) -> #(Int, FoundAt, Agent)
 
+/// Goes on with an iterator, whose record is `walk`, for as long as it gives what an array
+/// holds. Answers with the record, and the index, that it got to
+@external(erlang, "arc_rt_elements_ffi", "from_array")
+pub fn from_array(
+  st: Agent,
+  walk: walk,
+  with call: Callback,
+  onto acc: List(JsVal),
+) -> #(walk, Int, List(JsVal), Agent)
+
+/// the same by the indices of an object, where undefined stands for what isn't there
+@external(erlang, "arc_rt_elements_ffi", "from_like")
+pub fn from_like(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  with call: Callback,
+  onto acc: List(JsVal),
+) -> #(Int, List(JsVal), Agent)
+
+/// whether an object neither has nor inherits any of its first `length` indices
+@external(erlang, "arc_rt_elements_ffi", "has_none")
+pub fn has_none(st: Agent, this: JsVal, length: Int) -> Bool
+
 pub fn new() -> JsElements {
   NoElements
 }

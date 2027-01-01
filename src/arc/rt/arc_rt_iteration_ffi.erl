@@ -289,6 +289,7 @@ values(St, Id) when ?IS_HANDLE(Id) ->
                 {Tag, _, _, _} when Props =:= #{}, Tag =:= ?MAPITERATOR_TAG;
                                     Props =:= #{}, Tag =:= ?SETITERATOR_TAG ->
                     rest(St, Id, Cell);
+                {?ARRAYITERATOR_TAG, _, _, _} when Props =:= #{} -> rest_of_array(St, Id, Cell);
                 {?TYPEDARRAYOBJ_TAG, _, _, _, _} when ?ITERATES_AS_CLASS(Props) ->
                     case typed_array_bytes(St, Id, Cell) of
                         {?SOME, {ElemKind, Bytes}} ->
@@ -476,6 +477,28 @@ matches(St, Id, false, V, Found) ->
     Cell = arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)),
     {advanced, Done, Next, St1} = arc_rt_regexp_ffi:next_match(St, Id, Cell),
     matches(St1, Id, Done, Next, [V | Found]).
+
+%% the same for an iterator of an array
+rest_of_array(St, Id, {?SOBJECT_TAG, {Tag, Of, From, Kind}, Proto, _, _, _} = Cell) ->
+    Realm = element(?AGENT_REALM, St),
+    Arrays = {?SOME, element(?BUILTINPAIR_PROTOTYPE, element(?REALM_ARRAY, Realm))},
+    Way = ?ARRAY_ENTRIES,
+    case Proto =:= {?SOME, element(?REALM_ARRAY_ITER_PROTO, Realm)} andalso known(St, Way, Arrays) of
+        St1 when is_tuple(St1), From < 0 -> {plain, [], St1};
+        St1 when is_tuple(St1) ->
+            View = case Kind of
+                ?ARRAYITER_KEYS -> ?VIEW_KEYS;
+                ?ARRAYITER_VALUES -> ?VIEW_VALUES;
+                _ -> ?VIEW_ENTRIES
+            end,
+            case values(St1, {?ARC_ITER, Of, From, none, View}) of
+                {plain, Values, St2} ->
+                    Done = setelement(?SOBJECT_KIND, Cell, {Tag, Of, -1, Kind}),
+                    {plain, Values, arc_rt_store_ffi:cell_set(St2, Id, Done)};
+                observable -> observable
+            end;
+        _ -> observable
+    end.
 
 pairs(Entries, St) ->
     {Arrays, St1} =

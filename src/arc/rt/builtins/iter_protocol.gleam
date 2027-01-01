@@ -327,17 +327,18 @@ pub fn walk_through(
   adds adds: Int,
   step step: fn(Agent, List(JsVal), JsVal, Int) -> #(List(JsVal), Agent),
 ) -> #(#(List(JsVal), Int), Agent) {
-  walk_through_loop(st, walk, adds, step, [], 0, rt_gc.watch(st))
+  walk_on_through(st, walk, adds, [], 0, rt_gc.watch(st), step)
 }
 
-fn walk_through_loop(
+/// the rest of a walk that the caller has gone part of the way with
+pub fn walk_on_through(
   st: Agent,
   walk: Walk,
-  adds: Int,
-  step: fn(Agent, List(JsVal), JsVal, Int) -> #(List(JsVal), Agent),
-  held: List(JsVal),
-  steps: Int,
-  watch: rt_gc.Watch,
+  adds adds: Int,
+  held held: List(JsVal),
+  steps steps: Int,
+  watch watch: rt_gc.Watch,
+  step step: fn(Agent, List(JsVal), JsVal, Int) -> #(List(JsVal), Agent),
 ) -> #(#(List(JsVal), Int), Agent) {
   let #(#(done, v, walk), st) = walk_on(st, walk)
   case done {
@@ -350,7 +351,7 @@ fn walk_through_loop(
           let steps = steps + 1
           let #(watch, st) =
             rt_gc.between_calls(st, watch, held:, count: adds * steps)
-          walk_through_loop(st, walk, adds, step, held, steps, watch)
+          walk_on_through(st, walk, adds, held, steps, watch, step)
         }
       }
   }
