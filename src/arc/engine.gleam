@@ -512,6 +512,25 @@ pub fn deserialize_with_hooks(
   |> result.map(from_agent)
 }
 
+/// `serialize`, with the builtins saved as well. It takes half a megabyte more,
+/// and loading it is faster as it makes no builtins
+pub fn serialize_with_builtins(
+  engine: Engine(host),
+) -> Result(BitArray, snapshot.SnapshotError) {
+  snapshot.serialize_with_builtins(engine.agent)
+}
+
+/// Loads what `serialize_with_builtins` saved. Nothing here can tell whether
+/// the builtins have changed since, so only load what the very same build of
+/// arc saved
+pub fn deserialize_with_builtins(
+  data: BitArray,
+  hooks: host_hooks.HostHooks,
+) -> Result(Engine(host), snapshot.DeserializeError) {
+  snapshot.deserialize_with_builtins(data, hooks)
+  |> result.map(from_agent)
+}
+
 pub fn inspect(engine: Engine(host), value: JsVal) -> String {
   rt_inspect.describe(engine.agent, value)
 }
