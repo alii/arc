@@ -28,8 +28,8 @@
                      unhandled_rejections, old_gen, young_start,
                      major_live, minors_since_major, plain_index_protos,
                      async_context_mapping, lazy_code, threaded, threaded_before,
-                     thread_keys, draft_runs, hooks, next_template_id, unit_texts,
-                     unit_origins, kept,
+                     ran_once, ran_before, thread_keys, draft_runs, hooks, next_template_id,
+                     unit_texts, units_kept, unit_origins, kept,
                      template_objects, host_fns, realms, import_hook, waiters, tz_zones,
                      checked_subject}).
 -record(state, {agent, pc, stack, locals, frame}).

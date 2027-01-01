@@ -3,11 +3,14 @@
 -export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, memory/0, clock/0, now_ms/0]).
 -export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0]).
 -export([openssl_version/0, user/0, certificates/0]).
--export([preload/0, compiled_js/3, text/1]).
+-export([preload/0, compiled_js/3, in_a_process_of_its_own/1, text/1]).
+-export([worth_tidying/0, tidied/1]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
          homedir/0, tmpdir/0, little_endian/0, parallelism/0]).
 
 -include_lib("kernel/include/file.hrl").
+
+-define(JS_TEXT, 'spark@js').
 
 %% bytes go out through ports of our own, since erlang's own standard output
 %% takes text and may lose the end of it when the program halts
@@ -236,14 +239,22 @@ openssl_version() ->
 %% loads every module of this program now, as a release does when it boots.
 %% A module loaded on first use costs the process that first calls it a full
 %% garbage collection, which is slow once a big script is in memory
-preload() ->
-    _ = code:ensure_modules_loaded(modules()),
-    nil.
+%%
+%% What the vm allocates to load a module is freed once all those loaded with it
+%% are in place, but seldom goes back to the system. So only a few go together
+preload() -> load(modules()).
 
+load([]) -> nil;
+load(Modules) ->
+    {Now, Later} = lists:split(min(32, length(Modules)), Modules),
+    _ = code:ensure_modules_loaded(Now),
+    load(Later).
+
+%% all but the text of spark's own js, which only its compiler reads
 modules() ->
     Packages = filename:dirname(filename:dirname(filename:dirname(code:which(?MODULE)))),
     [list_to_atom(filename:basename(Beam, ".beam"))
-     || Beam <- filelib:wildcard(filename:join(Packages, "*/ebin/*.beam"))].
+     || Beam <- filelib:wildcard(filename:join(Packages, "*/ebin/*.beam"))] -- [?JS_TEXT].
 
 %% spark's own js, compiled once for each build and kept in that build's folder.
 %% One that can't be written there is compiled every time, and so is one that
@@ -251,8 +262,12 @@ modules() ->
 %% against someone who can write to the folder, who could change its modules too
 compiled_js(Compile, Save, Load) ->
     Path = filename:join(filename:dirname(filename:dirname(code:which(?MODULE))), "compiled_js"),
-    Build = [erlang:system_info(version) | [M:module_info(md5) || M <- modules()]],
-    Kept = case file:read_file(Path) of
+    {ok, Text} = file:read_file_info(code:which(?JS_TEXT), [{time, posix}]),
+    Build = [erlang:system_info(version), integer_to_list(Text#file_info.size),
+             integer_to_list(Text#file_info.mtime) | [M:module_info(md5) || M <- modules()]],
+    %% read any other way, the whole file would stay in memory with the process that
+    %% reads files for the others
+    Kept = case file:read_file(Path, [raw]) of
         {ok, <<Seal:32/binary, Saved/binary>>} -> {Seal =:= seal(Build, Saved), Saved};
         _ -> none
     end,
@@ -264,6 +279,40 @@ compiled_js(Compile, Save, Load) ->
             keep(Path, [seal(Build, New), New]),
             Compiled
     end.
+
+in_a_process_of_its_own(Work) ->
+    Self = self(),
+    Done = make_ref(),
+    {_, Monitor} = spawn_monitor(fun() ->
+        roomy_binaries(),
+        %% a message leaves what the vm shares where it is. An exit reason
+        %% would copy it
+        Self ! {Done, Work()}
+    end),
+    receive
+        {Done, Result} ->
+            erlang:demonitor(Monitor, [flush]),
+            Result;
+        {'DOWN', Monitor, process, _, Reason} -> exit(Reason)
+    end.
+
+%% a collection takes time by how much there is to go through, so there has to
+%% have been about that much work
+worth_tidying() ->
+    [{reductions, Done}, {total_heap_size, Words}] =
+        process_info(self(), [reductions, total_heap_size]),
+    Before = case get({?MODULE, tidied}) of
+        undefined -> 0;
+        Then -> Then
+    end,
+    Done - Before > Words.
+
+tidied(Collect) ->
+    Result = Collect(),
+    erlang:garbage_collect(),
+    {reductions, Done} = process_info(self(), reductions),
+    put({?MODULE, tidied}, Done),
+    Result.
 
 seal(Build, Saved) -> crypto:hash(sha256, [Build, Saved]).
 

@@ -1,5 +1,6 @@
 import arc/bytecode/lazy.{type LazyFunction, LazyFunction}
 import arc/bytecode/lexical.{type CodeKind, type LexicalSlots}
+import arc/bytecode/line_table
 import arc/bytecode/opcode
 import arc/compiler/assemble
 import arc/compiler/ast_util
@@ -621,7 +622,7 @@ fn stub_template(child: emit.CompiledChild, env_size: Int) -> FuncTemplate {
       opcode.CompileSelf,
       opcode.Return,
     ]),
-    lines: tuple_array.from_list([0, 0]),
+    lines: line_table.from_list([0, 0]),
     functions: tuple_array.from_list([]),
     env_descriptors: [],
     is_strict: child.is_strict,

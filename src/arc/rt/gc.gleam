@@ -11,9 +11,9 @@ import arc/rt/types.{
   type ReactionHandler, type Resume, type WeakKey, Agent, ArgumentsObj,
   ArrayBufferObj, ArrayIterator, ArrayObj, AsyncFromSyncIterator,
   AsyncGenRequest, AsyncGeneratorObj, BigIntObj, BooleanObj, BoundFn, BytecodeFn,
-  CompiledFn, DataViewObj, DateObj, Dense, DisposableStackObj, ErrorObj,
-  FinalizationRegistryObj, GatherReason, GatherValue, GeneratorObj, Handle,
-  Handler, HostObj, IcCall, IcGlobal, IcInit, IcLiteral, IcOff, IcRead,
+  CleanupJob, CompiledFn, DataViewObj, DateObj, Dense, DisposableStackObj,
+  ErrorObj, FinalizationRegistryObj, GatherReason, GatherValue, GeneratorObj,
+  Handle, Handler, HostObj, IcCall, IcGlobal, IcInit, IcLiteral, IcOff, IcRead,
   IdentityPassThrough, IntlObj, IteratorHelperObj, KHandle, Kept, MapIterator,
   MapObj, ModuleNamespace, NativeFn, NoElements, NumberObj, Ordinary,
   PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejected,
@@ -23,9 +23,11 @@ import arc/rt/types.{
   StringObj, SymbolObj, TemporalObj, ThrowerPassThrough, TypedArrayObj,
   WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
   WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
-  job_queue_to_list,
+  job_queue_push, job_queue_to_list,
 }
-import gleam/dict
+import gleam/bit_array
+import gleam/bool
+import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -81,11 +83,14 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
       lazy_code: _,
       threaded: _,
       threaded_before: _,
+      ran_once: _,
+      ran_before: _,
       thread_keys: _,
       draft_runs: _,
       hooks: _,
       next_template_id: _,
       unit_texts: _,
+      units_kept: _,
       unit_origins: _,
       kept: _,
       // pinned when made
@@ -345,7 +350,7 @@ fn push_birth_refs(birth: types.FnBirth, acc: List(Int)) -> List(Int) {
 // turn boundary only, call_depth 0; called by name from arc_aot_run_ffi
 pub fn maybe_collect(st: Agent) -> Agent {
   case st.call_depth == 0 && is_due(st) {
-    True -> collect_some(st, [])
+    True -> collect_some(st, []) |> forget_dead_units([])
     False -> st
   }
 }
@@ -443,7 +448,7 @@ fn collect_above_kept(
   let store = st.store
   let meta = store.meta
   let Kept(below:, cells: before, weak_ids:, count:, pins: _) = kept
-  let Above(cells:, survivors:, next_id:, walked: _) =
+  let Above(cells:, survivors:, next_id:, walked: _, cleanups:) =
     collect_above(
       st,
       extra_roots,
@@ -451,7 +456,7 @@ fn collect_above_kept(
       below,
       before,
       weak_ids,
-      fn(_) { True },
+      True,
       Some,
     )
   let live_count = count + survivors
@@ -465,7 +470,11 @@ fn collect_above_kept(
       ..store,
       ics: dict.filter(store.ics, fn(_, entry) { is_read_ic(entry) }),
       plain_write_protos: dict.new(),
-      microtasks: job_queue_aged(store.microtasks),
+      microtasks: list.fold(
+        cleanups,
+        job_queue_aged(store.microtasks),
+        job_queue_push,
+      ),
       meta: types.StoreMeta(
         ..meta,
         live_count:,
@@ -476,12 +485,83 @@ fn collect_above_kept(
         plain_index_protos: dict.new(),
         threaded: dict.new(),
         threaded_before: meta.threaded,
+        ran_once: dict.new(),
+        ran_before: ran(meta),
         thread_keys: dict.new(),
         draft_runs: dict.new(),
         checked_subject: types.mk_string(""),
       ),
     ),
   )
+}
+
+// looking for dead units goes through every cell, so there has to be about as
+// much new as there was left the last time, and at least this many bytes
+const least_new_units = 1_000_000
+
+const origin_bytes = 72
+
+/// Lets go of the text and the origin of each unit that nothing can run a
+/// function of any more, and of what was compiled from it. `running` names the
+/// units of the frames that run now. Does nothing unless a full gc just ended and
+/// there is much that is new.
+pub fn forget_dead_units(st: Agent, running: List(Int)) -> Agent {
+  let meta = st.store.meta
+  let size = units_size(meta.unit_texts, meta.unit_origins)
+  use <- bool.guard(
+    meta.minors_since_major > 0 || size < 2 * meta.units_kept + least_new_units,
+    st,
+  )
+  let live = {
+    use live, _, cell <- fold_cells(st.cells, set.from_list(running))
+    case cell {
+      SObject(kind: BytecodeFn(unit_id:, ..), ..)
+      | SGenerator(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..)
+      | SAsyncGen(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..)
+      | SAsyncContext(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..) ->
+        set.insert(live, unit_id)
+      // its text is written when something asks for it
+      SObject(kind: ErrorObj(stack: types.Stack(frames:, ..)), ..) ->
+        list.fold(frames, live, fn(live, frame) {
+          case frame {
+            types.FrameInfo(unit_id:, ..) -> set.insert(live, unit_id)
+            types.Unlisted(..) -> live
+          }
+        })
+      _ -> live
+    }
+  }
+  let unit_texts =
+    dict.filter(meta.unit_texts, fn(unit, _) { set.contains(live, unit) })
+  let lazy_code =
+    dict.filter(meta.lazy_code, fn(key, _) { dict.has_key(unit_texts, key.0) })
+  // a host may hold a module that it has yet to run, which no cell shows
+  let unit_origins =
+    dict.filter(meta.unit_origins, fn(unit, origin) {
+      origin.name != types.eval_unit_name || set.contains(live, unit)
+    })
+  rt_store.with_meta(
+    st,
+    types.StoreMeta(
+      ..meta,
+      unit_texts:,
+      unit_origins:,
+      lazy_code:,
+      units_kept: units_size(unit_texts, unit_origins),
+    ),
+  )
+}
+
+fn fold_cells(cells: Arena(Cell), initial: a, f: fn(a, Int, Cell) -> a) -> a {
+  arena.fold(fn(id, cell, acc) { f(acc, id, cell) }, initial, cells)
+}
+
+fn units_size(
+  texts: Dict(Int, types.UnitText),
+  origins: Dict(Int, types.UnitOrigin),
+) -> Int {
+  use size, _, text <- dict.fold(texts, origin_bytes * dict.size(origins))
+  size + bit_array.byte_size(text.bytes)
 }
 
 @external(erlang, "arc_rt_callees_ffi", "keep")
@@ -503,7 +583,7 @@ fn drop_handled_rejections(st: Agent) -> Agent {
 fn collect_minor(st: Agent, extra_roots: List(Handle)) -> Agent {
   let store = st.store
   let meta = store.meta
-  let Above(cells:, survivors:, next_id: _, walked:) =
+  let Above(cells:, survivors:, next_id: _, walked:, cleanups:) =
     collect_above(
       st,
       extra_roots,
@@ -513,7 +593,7 @@ fn collect_minor(st: Agent, extra_roots: List(Handle)) -> Agent {
       meta.old_gen,
       // what an old one points at is old, or was just found by its change
       [],
-      holds_weak_targets,
+      False,
       fn(_) { None },
     )
   // the next one will likely walk as much, so as much has to be made first
@@ -524,17 +604,37 @@ fn collect_minor(st: Agent, extra_roots: List(Handle)) -> Agent {
     gc_at: st.next_id + thresholds * meta.gc_threshold,
     store: Store(
       ..store,
-      microtasks: job_queue_aged(store.microtasks),
+      microtasks: list.fold(
+        cleanups,
+        job_queue_aged(store.microtasks),
+        job_queue_push,
+      ),
       meta: types.StoreMeta(
         ..meta,
         live_count: meta.live_count + survivors,
         old_gen: cells,
         young_start: st.next_id,
         minors_since_major: meta.minors_since_major + thresholds,
+        ran_once: dict.new(),
+        ran_before: ran(meta),
         checked_subject: types.mk_string(""),
       ),
     ),
   )
+}
+
+/// the ids of functions that are gone stay in here, and a program that evals in
+/// a loop never stops making them. So past this many it starts over, and then a
+/// function that ran once counts as new again
+const most_ran_before = 4096
+
+fn ran(meta: types.StoreMeta) -> Dict(Int, Nil) {
+  let before = case dict.size(meta.ran_before) > most_ran_before {
+    True -> dict.new()
+    False -> meta.ran_before
+  }
+  use ids, id, _ <- dict.fold(meta.ran_once, before)
+  dict.insert(ids, id, Nil)
 }
 
 type Above {
@@ -544,11 +644,13 @@ type Above {
     next_id: Int,
     // how much had to be gone through to find the roots
     walked: Int,
+    cleanups: List(Job),
   )
 }
 
 // a gc of the ids from w up; cells below w reach them only where they differ
-// from `before`. Weak containers that `prunes` picks lose their dead entries
+// from `before`. In a full one a weak map's value lives only if its key does,
+// and every weak container loses its dead entries
 fn collect_above(
   st: Agent,
   extra_roots: List(Handle),
@@ -556,7 +658,7 @@ fn collect_above(
   w: Int,
   before: Arena(Cell),
   weak: List(Int),
-  prunes: fn(Cell) -> Bool,
+  full: Bool,
   // where ids are handed out from next, given one past the highest survivor
   restart: fn(Int) -> Option(Int),
 ) -> Above {
@@ -571,34 +673,60 @@ fn collect_above(
   let roots = {
     use acc, id <- list.fold(arena.diff_below(w, before, cells), roots)
     case arena.get_option(id, cells), arena.get_option(id, before) {
+      Some(cell), Some(before) if full ->
+        diff_refs(without_weak_values(before), without_weak_values(cell), acc)
       Some(cell), Some(before) -> diff_refs(before, cell, acc)
       Some(cell), None -> push_cell_refs(cell, acc)
       None, _ -> acc
     }
   }
   let walked = held + diffed(roots)
-  let #(live, survivors, weak, past) = mark(cells, roots, w, weak)
+  let #(live, survivors, weak, past) = case full {
+    True -> mark_by_key(cells, roots, w, weak)
+    False -> mark(cells, roots, w, weak)
+  }
   let is_live = fn(id) { id < w || is_marked(id, live) }
   let next_id = restart(past) |> option.unwrap(st.next_id)
   let kept = arena.keep_marked(w, live, next_id, cells)
   // ids are never reused, so stale weak keys only cost memory until a major
-  let kept = {
-    use kept, id <- list.fold(weak, kept)
+  let #(kept, cleanups) = {
+    use #(kept, cleanups) as unchanged, id <- list.fold(weak, #(kept, []))
     case arena.get_option(id, kept) {
       Some(cell) ->
-        case prunes(cell) {
-          True -> arena.set(id, prune_weak_cell(cell, is_live), kept)
-          False -> kept
+        case full || holds_weak_targets(cell) {
+          True -> #(
+            arena.set(id, prune_weak_cell(cell, is_live), kept),
+            push_cleanups(cell, is_live, cleanups),
+          )
+          False -> unchanged
         }
-      None -> kept
+      None -> unchanged
     }
   }
-  Above(cells: kept, survivors:, next_id:, walked:)
+  Above(cells: kept, survivors:, next_id:, walked:, cleanups:)
 }
 
 // how much diff_refs says it went through
 @external(erlang, "arc_rt_gc_ffi", "diffed")
 fn diffed(roots: List(Int)) -> Int
+
+// the last registered is the first in the list
+fn push_cleanups(
+  cell: Cell,
+  is_live: fn(Int) -> Bool,
+  cleanups: List(Job),
+) -> List(Job) {
+  case cell {
+    SObject(kind: FinalizationRegistryObj(callback:, registrations:), ..) -> {
+      use cleanups, r <- list.fold(registrations, cleanups)
+      case weak_live(r.target, is_live) {
+        Some(_) -> cleanups
+        None -> [CleanupJob(callback:, held: r.held), ..cleanups]
+      }
+    }
+    _ -> cleanups
+  }
+}
 
 fn holds_weak_targets(cell: Cell) -> Bool {
   case cell {
@@ -619,6 +747,15 @@ pub fn is_weak_cell(cell: Cell) -> Bool {
   }
 }
 
+// called by name from arc_rt_gc_ffi
+pub fn without_weak_values(cell: Cell) -> Cell {
+  case cell {
+    SObject(kind: WeakMapObj(..), ..) ->
+      SObject(..cell, kind: WeakMapObj(entries: dict.new()))
+    _ -> cell
+  }
+}
+
 // call ics name cell ids that sweep hands out again
 fn is_read_ic(entry: IcEntry) -> Bool {
   case entry {
@@ -633,6 +770,16 @@ fn is_read_ic(entry: IcEntry) -> Bool {
 // added to weak, and one past the highest
 @external(erlang, "arc_rt_gc_ffi", "mark")
 fn mark(
+  cells: Arena(Cell),
+  roots: List(Int),
+  w: Int,
+  weak: List(Int),
+) -> #(arena.Marks, Int, List(Int), Int)
+
+// the same, with the values of weak maps only where the key is live. Weak names
+// the weak containers below w
+@external(erlang, "arc_rt_gc_ffi", "mark_by_key")
+fn mark_by_key(
   cells: Arena(Cell),
   roots: List(Int),
   w: Int,

@@ -7,6 +7,7 @@ import arc/rt/call.{
 import arc/rt/gather
 import arc/rt/gc as rt_gc
 import arc/rt/inspect as rt_inspect
+import arc/rt/integrity
 import arc/rt/iteration
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -20,16 +21,17 @@ import arc/rt/types.{
   type SabOwner, type StateMachine, type Step, type WaiterRef, AdoptJob, Agent,
   AsyncGenAwaitingReturn, AsyncGenCompleted, AsyncGenExecuting, AsyncGenRequest,
   AsyncGenResume, AsyncGenSuspendedStart, AsyncGenSuspendedYield,
-  AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind, DataProperty, GatherErrors,
-  GatherOutcomes, GatherReason, GatherValue, GatherValues, GenCompleted,
-  GenExecuting, GenNext, GenReturn, GenSuspendedStart, GenSuspendedYield,
-  GenThrow, GeneratorObj, Handle, Handler, HostJob, IdentityPassThrough, KHandle,
-  PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejectFn,
-  PromiseRejected, PromiseResolveFn, ReactionJob, ResolveThenableJob,
-  ResumeCompiled, ResumeFrame, ReturnUnwindKind, SAsyncContext, SAsyncGen,
-  SGenerator, SObject, StepAwait, StepReturn, StepThrow, StepYield, Store,
-  StoreMeta, StringKey, ThrowerPassThrough, classify, job_queue_pop,
-  job_queue_push, mk_bool, mk_object, mk_string, mk_undefined,
+  AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind, CleanupJob, DataProperty,
+  GatherErrors, GatherOutcomes, GatherReason, GatherValue, GatherValues,
+  GenCompleted, GenExecuting, GenNext, GenReturn, GenSuspendedStart,
+  GenSuspendedYield, GenThrow, GeneratorObj, Handle, Handler, HostJob,
+  IdentityPassThrough, KHandle, PromiseFulfilled, PromiseObj, PromisePending,
+  PromiseReaction, PromiseRejectFn, PromiseRejected, PromiseResolveFn,
+  ReactionJob, ResolveThenableJob, ResumeCompiled, ResumeFrame, ReturnUnwindKind,
+  SAsyncContext, SAsyncGen, SGenerator, SObject, StepAwait, StepReturn,
+  StepThrow, StepYield, Store, StoreMeta, StringKey, ThrowerPassThrough,
+  classify, job_queue_pop, job_queue_push, mk_bool, mk_object, mk_string,
+  mk_undefined,
 }
 import arc/rt/val.{is_callable} as rt_val
 import gleam/int
@@ -132,16 +134,21 @@ pub fn no_drain(st: Agent) -> Agent {
 // gc safepoint between jobs only; called by name from arc_aot_run_ffi
 pub fn drain(st: Agent) -> Agent {
   use <- rt_store.with_room
-  finish_drain(drain_jobs(st))
+  finish_drain(drain_jobs(st, report_thrown))
 }
+
+// what to do with an error no js can catch: one from a FinalizationRegistry's
+// callback or from a host's own job
+pub type Thrown =
+  fn(Agent, JsVal) -> Agent
 
 // drain, leaving unhandled rejections listed for `take_unhandled`
-pub fn drain_only(st: Agent) -> Agent {
+pub fn drain_only(st: Agent, thrown: Thrown) -> Agent {
   use <- rt_store.with_room
-  drain_jobs(st)
+  drain_jobs(st, thrown)
 }
 
-fn drain_jobs(st: Agent) -> Agent {
+fn drain_jobs(st: Agent, thrown: Thrown) -> Agent {
   let st = case st.store.meta.waiters {
     [] -> st
     [_, ..] -> service_waiters(st)
@@ -150,14 +157,14 @@ fn drain_jobs(st: Agent) -> Agent {
   case job_queue_pop(store.microtasks) {
     None ->
       case earliest_deadline(st) {
-        Some(deadline) -> drain_jobs(idle_until(st, deadline))
+        Some(deadline) -> drain_jobs(idle_until(st, deadline), thrown)
         None -> st
       }
     Some(#(job, rest)) -> {
       let st = Agent(..st, store: Store(..store, microtasks: rest))
-      let st = run_job(st, job)
+      let st = run_job(st, job, thrown)
       let st = rt_gc.maybe_collect(st)
-      drain_jobs(st)
+      drain_jobs(st, thrown)
     }
   }
 }
@@ -372,15 +379,21 @@ fn call_settle(st: Agent, target: JsVal, args: List(JsVal)) -> Agent {
 }
 
 fn report_job_throw(outcome: #(Completion(JsVal), Agent)) -> Agent {
+  handing(outcome, report_thrown)
+}
+
+fn handing(outcome: #(Completion(JsVal), Agent), thrown: Thrown) -> Agent {
   case outcome {
     #(NormalCompletion(_), st) -> st
-    #(ThrowCompletion(thrown), st) -> {
-      st.store.meta.hooks.report_uncaught(
-        "Uncaught (in promise job) " <> describe_thrown(st, thrown),
-      )
-      st
-    }
+    #(ThrowCompletion(error), st) -> thrown(st, error)
   }
+}
+
+fn report_thrown(st: Agent, error: JsVal) -> Agent {
+  st.store.meta.hooks.report_uncaught(
+    "Uncaught (in promise job) " <> describe_thrown(st, error),
+  )
+  st
 }
 
 fn describe_thrown(st: Agent, thrown: JsVal) -> String {
@@ -403,24 +416,24 @@ pub fn set_async_context(st: Agent, mapping: JsVal) -> Agent {
 }
 
 // a job runs under the mapping current when it was made
-fn run_job(st: Agent, job: Job) -> Agent {
+fn run_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
   let outer = async_context(st)
   let snapshot = case job {
     ReactionJob(snapshot:, ..)
     | ResolveThenableJob(snapshot:, ..)
     | AdoptJob(snapshot:, ..) -> snapshot
-    HostJob(..) -> outer
+    CleanupJob(..) | HostJob(..) -> outer
   }
   case snapshot == outer {
-    True -> execute_job(st, job)
+    True -> execute_job(st, job, thrown)
     False ->
       set_async_context(st, snapshot)
-      |> execute_job(job)
+      |> execute_job(job, thrown)
       |> set_async_context(outer)
   }
 }
 
-fn execute_job(st: Agent, job: Job) -> Agent {
+fn execute_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
   case job {
     ReactionJob(handler:, arg:, resolve:, reject:, snapshot: _) ->
       case handler {
@@ -457,13 +470,14 @@ fn execute_job(st: Agent, job: Job) -> Agent {
         False -> {
           let thenable = mk_object(promise)
           let #(job, st) = thenable_job(st, thenable, then_fn, by, snapshot)
-          execute_job(st, job)
+          execute_job(st, job, thrown)
         }
       }
+    CleanupJob(callback:, held:) ->
+      try_call(st, callback, mk_undefined(), [held]) |> handing(thrown)
     HostJob(run:) ->
-      report_job_throw(
-        rt_call.try_run(st, fn(st) { #(mk_undefined(), run(st)) }),
-      )
+      rt_call.try_run(st, fn(st) { #(mk_undefined(), run(st)) })
+      |> handing(thrown)
   }
 }
 
@@ -547,7 +561,7 @@ fn alloc_shell(
       props: prop_map.new(),
       symbol_props: [],
       elements: types.NoElements,
-      extensible: True,
+      extensible: integrity.True,
     ),
   )
 }

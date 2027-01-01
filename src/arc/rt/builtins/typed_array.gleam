@@ -7,6 +7,7 @@ import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
+import arc/rt/builtins/sorting
 import arc/rt/builtins/uint8_codec
 import arc/rt/call as rt_call
 import arc/rt/limits
@@ -49,6 +50,7 @@ import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/order.{type Order}
 import gleam/string
 
 fn same_content_type(a: TypedArrayKind, b: TypedArrayKind) -> Bool {
@@ -2150,45 +2152,33 @@ fn search_down(st: Agent, typed_array_h: Handle, k: Int, search: JsVal) -> Int {
 }
 
 // §23.2.4.7 default compare: nan last, -0 before +0
-fn default_compare(x: JsVal, y: JsVal) -> Int {
+fn default_compare(x: JsVal, y: JsVal) -> Order {
   case classify(x), classify(y) {
     KNum(a), KNum(b) -> compare_numbers(a, b)
-    KBig(a), KBig(b) ->
-      case a < b, a > b {
-        True, _ -> -1
-        _, True -> 1
-        False, False -> 0
-      }
-    _, _ -> 0
+    KBig(a), KBig(b) -> int.compare(a, b)
+    _, _ -> order.Eq
   }
 }
 
-fn compare_numbers(a: JsNum, b: JsNum) -> Int {
+fn compare_numbers(a: JsNum, b: JsNum) -> Order {
   case a, b {
-    JNan, JNan -> 0
-    JNan, _ -> 1
-    _, JNan -> -1
-    JNegInf, JNegInf -> 0
-    JPosInf, JPosInf -> 0
-    JNegInf, _ -> -1
-    _, JNegInf -> 1
-    JPosInf, _ -> 1
-    _, JPosInf -> -1
+    JNan, JNan | JNegInf, JNegInf | JPosInf, JPosInf -> order.Eq
+    JNan, _ -> order.Gt
+    _, JNan -> order.Lt
+    JNegInf, _ | _, JPosInf -> order.Lt
+    _, JNegInf | JPosInf, _ -> order.Gt
     _, _ -> {
       let fa = finite_to_float(a)
       let fb = finite_to_float(b)
       case fa <. fb, fa >. fb {
-        True, _ -> -1
-        _, True -> 1
-        False, False -> {
-          let a_neg_zero = rt_val.is_neg_zero(fa)
-          let b_neg_zero = rt_val.is_neg_zero(fb)
-          case a_neg_zero, b_neg_zero {
-            True, False -> -1
-            False, True -> 1
-            _, _ -> 0
+        True, _ -> order.Lt
+        _, True -> order.Gt
+        False, False ->
+          case rt_val.is_neg_zero(fa), rt_val.is_neg_zero(fb) {
+            True, False -> order.Lt
+            False, True -> order.Gt
+            _, _ -> order.Eq
           }
-        }
       }
     }
   }
@@ -2202,68 +2192,20 @@ fn finite_to_float(n: JsNum) -> Float {
   }
 }
 
-fn compare_with(st: Agent, cmp: JsVal, x: JsVal, y: JsVal) -> #(Int, Agent) {
-  case classify(cmp) {
-    KUndef -> #(default_compare(x, y), st)
-    _ -> {
-      let #(res, st) = rt_call.call(st, cmp, mk_undefined(), [x, y])
-      let #(n, st) = rt_val.to_number(st, res)
-      let c = case n {
-        JNan -> 0
-        JInt(i) ->
-          case i < 0, i > 0 {
-            True, _ -> -1
-            _, True -> 1
-            False, False -> 0
-          }
-        JFloat(f) ->
-          case f <. 0.0, f >. 0.0 {
-            True, _ -> -1
-            _, True -> 1
-            False, False -> 0
-          }
-        JPosInf -> 1
-        JNegInf -> -1
-      }
-      #(c, st)
-    }
-  }
-}
-
-// stable merge sort. the comparator may run js
 fn sort_values(
   st: Agent,
   items: List(JsVal),
   cmp: JsVal,
 ) -> #(List(JsVal), Agent) {
-  case items {
-    [] | [_] -> #(items, st)
-    _ -> {
-      let #(left, right) = list.split(items, list.length(items) / 2)
-      let #(ls, st) = sort_values(st, left, cmp)
-      let #(rs, st) = sort_values(st, right, cmp)
-      merge_values(st, ls, rs, cmp, [])
+  case classify(cmp) {
+    KUndef -> {
+      let sorted =
+        option.lazy_unwrap(sorting.numbers(items), fn() {
+          list.sort(items, default_compare)
+        })
+      #(sorted, st)
     }
-  }
-}
-
-fn merge_values(
-  st: Agent,
-  left: List(JsVal),
-  right: List(JsVal),
-  cmp: JsVal,
-  acc: List(JsVal),
-) -> #(List(JsVal), Agent) {
-  case left, right {
-    [], _ -> #(list.append(list.reverse(acc), right), st)
-    _, [] -> #(list.append(list.reverse(acc), left), st)
-    [x, ..xs], [y, ..ys] -> {
-      let #(c, st) = compare_with(st, cmp, x, y)
-      case c <= 0 {
-        True -> merge_values(st, xs, right, cmp, [x, ..acc])
-        False -> merge_values(st, left, ys, cmp, [y, ..acc])
-      }
-    }
+    _ -> sorting.by_comparator(st, items, cmp)
   }
 }
 

@@ -120,7 +120,7 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
         _ when ?FEW(Regs) -> ?KEEP_REGS;
         _ -> ?KEEP_ALL_REGS
     end,
-    call(Fn, St, ?ENV, {N, Pc + 1, element(Pc, Lines), Mode}, Args, This).
+    call(Fn, St, ?ENV, {N, Pc + 1, arc_line_table_ffi:at(Pc, Lines), Mode}, Args, This).
 
 %% §10.2.1.2 what the callee gets as this, or miss
 -define(BOUND_THIS(Takes, This),
@@ -182,15 +182,22 @@ call_bytecode(Fn, St, ?ENV, Site, Args, This,
                             end
                     end;
                 {} ->
-                    {#func_template{code = ?CODE(_, _, _, Table)} = Threaded, A1} =
-                        'arc@interp@thread':first_call(A, Fn, Template),
-                    A2 = case element(?TABLE_DRAFT, Table) of
-                        true -> A1;
-                        false -> ?CORE:completed(A1, Fn, Kind#bytecode_fn{template = Threaded})
-                    end,
-                    call(Fn, St, F, L, A2, ?FAR, C, ?RS, Site, Args, This)
+                    case ?CORE:ran(A, Template) of
+                        true ->
+                            call(Fn, St, F, L, settled(A, Fn, Kind), ?FAR, C, ?RS, Site, Args,
+                                 This);
+                        false -> call_general(Fn, St, ?ENV, Site, Args, This)
+                    end
             end;
         _ -> call_general(Fn, St, ?ENV, Site, Args, This)
+    end.
+
+settled(A, Fn, #bytecode_fn{template = Template} = Kind) ->
+    {#func_template{code = ?CODE(_, _, _, Table)} = Threaded, A1} =
+        'arc@interp@thread':settle(A, Fn, Template),
+    case element(?TABLE_DRAFT, Table) of
+        true -> A1;
+        false -> ?CORE:completed(A1, Fn, Kind#bytecode_fn{template = Threaded})
     end.
 
 %% call/21 when it is likely the callee known as Id
@@ -289,8 +296,9 @@ call_native(Fn, St, ?ENV, Site, [Key | More] = Args, {?HANDLE_TAG, H} = This,
             K = arc_rt_val_ffi:map_key(Key),
             case Which of
                 map_get ->
-                    case element(?ORDERED_ENTRIES, Table) of
-                        #{K := {_, V}} -> ?GO(?NEXT, V, St);
+                    case Table of
+                        {?APPENDED_TAG, #{K := V}, _, _, _, _} -> ?GO(?NEXT, V, St);
+                        {?ORDERED_TAG, #{K := {_, V}}, _, _, _, _} -> ?GO(?NEXT, V, St);
                         _ -> ?GO(?NEXT, undefined, St)
                     end;
                 map_has -> ?GO(?NEXT, is_map_key(K, element(?ORDERED_ENTRIES, Table)), St);
@@ -363,7 +371,7 @@ call_plain(Fn, St, ?ENV, Site, Args, This, Token) ->
                 Line = ?AT_LINE,
                 Frames1 = case Frames of
                     [#frame_info{line = Line} | _] when Synced =:= Depth -> Frames;
-                    _ -> [{unlisted, F, Line, Depth - Synced} | Frames]
+                    _ -> [{unlisted, F, ?PC1 - 1, Depth - Synced} | Frames]
                 end,
                 A1 = A#agent{call_depth = Depth + 1, frames = Frames1},
                 try Call of
@@ -475,7 +483,7 @@ construct({?HANDLE_TAG, H} = Fn, St, ?ENV, Site, Args, NewTarget) ->
                         _ -> construct_general(Fn, St, ?ENV, Site, Args, NewTarget)
                     end;
                 {} ->
-                    {_, A1} = 'arc@interp@thread':first_call(A, Fn, Template),
+                    {_, A1} = 'arc@interp@thread':settle(A, Fn, Template),
                     construct(Fn, St, F, L, A1, ?FAR, C, ?RS, Site, Args, NewTarget)
             end;
         {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, true}, _, _, _, _, _} ->

@@ -9,6 +9,7 @@ import arc/rt/builtins/json_error.{
 }
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
+import arc/rt/integrity
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
@@ -564,7 +565,7 @@ fn json_raw_json(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
             props: prop_map.from_list([#(names.raw_json, prop)]),
             symbol_props: [],
             elements: types.NoElements,
-            extensible: False,
+            extensible: integrity.False,
           ),
         )
       #(mk_object(h), st)

@@ -17,8 +17,8 @@ import arc/rt/inspect as rt_inspect
 import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type Realm, Handle, KHandle, UnitOrigin,
-  mk_object,
+  type Agent, type Handle, type JsVal, type Realm, type UnitOrigin, Handle,
+  KHandle, UnitOrigin, mk_object,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -99,15 +99,36 @@ pub fn keep_forever(engine: Engine(host)) -> Engine(host) {
   Engine(..engine, agent: rt_gc.keep_all(engine.agent))
 }
 
+/// `keep_forever`, and moves what is kept to memory that no process owns.
+/// Engines made from this one, in any process, all use the one copy. Garbage
+/// collections never go through it, and sending such an engine to another
+/// process costs next to nothing.
+///
+/// It stays there until another engine is shared as the same `name`, which makes
+/// the vm look through every process for what still uses the old one. So do
+/// this once for each engine that many others start from, and not for each of
+/// those.
+pub fn share(engine: Engine(host), name: String) -> Engine(host) {
+  keep_forever(engine) |> shared(name, _)
+}
+
+@external(erlang, "arc_rt_store_ffi", "shared_as")
+fn shared(name: String, engine: Engine(host)) -> Engine(host)
+
 /// Runs a full garbage collection now. The engine collects by itself while
 /// code runs, and sometimes that is a slow full collection. If you know the
 /// engine has gone quiet, call this so the next full one doesn't land in the
 /// middle of later work. It costs nothing when hardly anything was made since
 /// the last full collection.
 pub fn collect_garbage(engine: Engine(host)) -> Engine(host) {
-  case engine.agent.store.meta.minors_since_major {
-    0 -> engine
-    _ -> Engine(..engine, agent: rt_gc.collect(engine.agent, []))
+  let meta = engine.agent.store.meta
+  case meta.minors_since_major == 0 && dict.is_empty(meta.ran_once) {
+    True -> engine
+    False ->
+      Engine(
+        ..engine,
+        agent: rt_gc.collect(engine.agent, []) |> rt_gc.forget_dead_units([]),
+      )
   }
 }
 
@@ -246,7 +267,15 @@ fn settle(
   #(outcome, Engine(..engine, agent: st))
 }
 
+/// A script from this many bytes up is most often a bundle, of which a program
+/// runs a small part. Of a smaller one it tends to run most functions, and then
+/// reading their text twice costs more than it saves
+const lazy_from_bytes = 65_536
+
 /// §16.1.6 run a script then drain microtasks
+///
+/// The functions of a big script are compiled when they are first called. Use
+/// `eval_script` to choose.
 pub fn eval(
   engine: Engine(host),
   source: String,
@@ -260,18 +289,11 @@ pub fn eval_with(
   source: String,
   drain: Drain,
 ) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
-  use <- rt_store.with_room
-  use template <- result.map(
-    compile_task.run(string.byte_size(source), fn() {
-      use #(body, scopes) <- result.try(
-        parser.parse_script(source) |> result.map_error(ParseError),
-      )
-      compiler.compile_script(body, scopes) |> result.map_error(CompileError)
-    })
-    |> result.map(bytecode.shared),
-  )
-  let #(completion, st) = entry.run_script(engine.agent, template)
-  settle(engine, completion, st, drain)
+  let compile_now = case string.byte_size(source) >= lazy_from_bytes {
+    True -> Some(set.new())
+    False -> None
+  }
+  run_script(engine, source, None, compile_now, drain)
 }
 
 /// like eval_with, but you choose what stack traces call the script and when
@@ -283,32 +305,52 @@ pub fn eval_script(
   compile_functions functions: FunctionCompile,
   drain drain: Drain,
 ) -> Result(#(Outcome, Script, Engine(host)), EvalError(host)) {
-  use <- rt_store.with_room
   let fingerprint = hints.fingerprint(source)
   let compile_now = case functions {
     AtLoad -> None
     OnFirstCall(except:) -> Some(hints.starts_for(except, fingerprint))
   }
-  use template <- result.map(
-    compile_task.run(string.byte_size(source), fn() {
-      use #(body, scopes) <- result.try(
-        case compile_now {
-          None -> parser.parse_script(source)
-          Some(compile_now) -> parser.parse_script_lazily(source, compile_now:)
-        }
-        |> result.map_error(ParseError),
-      )
-      compiler.compile_script(body, scopes) |> result.map_error(CompileError)
-    })
-    |> result.map(bytecode.shared),
-  )
   let unit_id = rt_store.upcoming_unit_id(engine.agent)
-  let origin = UnitOrigin(name:, referrer: name)
-  let #(completion, st) =
-    entry.run_script_from(engine.agent, template, Some(origin))
-  let #(outcome, engine) = settle(engine, completion, st, drain)
+  use #(outcome, engine) <- result.map(run_script(
+    engine,
+    source,
+    Some(UnitOrigin(name:, referrer: name)),
+    compile_now,
+    drain,
+  ))
   let compiled_at_load = option.unwrap(compile_now, set.new())
   #(outcome, Script(unit_id:, fingerprint:, compiled_at_load:), engine)
+}
+
+fn run_script(
+  engine: Engine(host),
+  source: String,
+  origin: Option(UnitOrigin),
+  // where the functions start that don't wait for their first calls, or None
+  // if none waits
+  compile_now: Option(Set(Int)),
+  drain: Drain,
+) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
+  use <- rt_store.with_room
+  let parse = case compile_now {
+    None -> parser.parse_script
+    Some(compile_now) -> parser.parse_script_lazily(_, compile_now:)
+  }
+  use template <- result.map(
+    {
+      use <- compile_task.run(
+        string.byte_size(source),
+        lazy: option.is_some(compile_now),
+      )
+      use #(body, scopes) <- result.try(
+        parse(source) |> result.map_error(ParseError),
+      )
+      compiler.compile_script(body, scopes) |> result.map_error(CompileError)
+    }
+    |> result.map(bytecode.shared),
+  )
+  let #(completion, st) = entry.run_script_from(engine.agent, template, origin)
+  settle(engine, completion, st, drain)
 }
 
 /// The hints `script` was loaded with, plus every function of it this engine

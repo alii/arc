@@ -75,17 +75,18 @@ pub fn main() -> Nil {
 }
 
 fn generate() -> String {
-  let constants =
+  // not constants, because every module that uses one has its own copy
+  let functions =
     list.map(names, fn(name) {
       let assert Ok(source) = simplifile.read("js/" <> name <> ".js")
       let literal =
         source
         |> string.replace("\\", "\\\\")
         |> string.replace("\"", "\\\"")
-      "pub const " <> name <> " = \"" <> literal <> "\"\n"
+      "pub fn " <> name <> "() -> String {\n  \"" <> literal <> "\"\n}\n"
     })
   "//// generated from js/*.js by `gleam run -m embed_js`; edit those instead\n\n"
-  <> string.join(constants, "\n")
+  <> string.join(functions, "\n")
 }
 
 pub fn embedded_js_is_current_test() {

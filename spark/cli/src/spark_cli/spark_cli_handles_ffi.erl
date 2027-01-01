@@ -341,8 +341,16 @@ piped({bytes, Data}) -> {ok, {bytes, Data}};
 piped(canceled) -> failure(ecanceled);
 piped(_) -> {ok, {bytes, <<>>}}.
 
+%% a socket holds on to a buffer as big as what was last asked of it, also while
+%% nothing comes, so the wait is for a first byte that stays where it is
 receive_from_socket(Socket) ->
-    case socket:recv(Socket, 0, [], infinity) of
+    case socket:recv(Socket, 1, [peek], infinity) of
+        {ok, _} -> received(socket:recv(Socket, 0, [], infinity));
+        {error, _} = Error -> received(Error)
+    end.
+
+received(Answer) ->
+    case Answer of
         {ok, Data} -> {ok, {bytes, Data}};
         {error, {closed, Data}} -> {ok, {bytes, Data}};
         {error, closed} -> {ok, {bytes, <<>>}};

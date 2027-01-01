@@ -32,8 +32,8 @@ fn read(owner: SabOwner) -> BitArray
 @external(erlang, "arc_rt_sab_ffi", "write")
 fn write(owner: SabOwner, byte_offset: Int, chunk: BitArray) -> Nil
 
-// a buffer over this many bytes turns into pieces the first time a write of
-// at most small_write_max bytes lands in it
+// a buffer over this many bytes turns into pieces at the first write that
+// leaves most of it as it was
 const chunking_min = 64
 
 const small_write_max = 1024
@@ -76,6 +76,29 @@ fn update(
   count: Int,
   write: fn(BitArray, Int) -> BitArray,
 ) -> TreeArray(BufferBlock)
+
+// pieces that hold zeros, and no memory until they are written
+@external(erlang, "arc_rt_buffer_ffi", "zeros")
+fn zeros(byte_length: Int) -> TreeArray(BufferBlock)
+
+// bytes to hold on to, so not a small part of something far bigger
+@external(erlang, "arc_rt_buffer_ffi", "kept")
+fn kept(bytes: BitArray) -> BitArray
+
+const zero_pieces_min = 65_536
+
+pub fn zeroed_storage(
+  byte_length: Int,
+  max_byte_length: Option(Int),
+) -> BufferStorage {
+  case byte_length >= zero_pieces_min {
+    True -> Chunked(pieces: zeros(byte_length), byte_length:, max_byte_length:)
+    False -> {
+      let bits = byte_length * 8
+      Bytes(bytes: <<0:size(bits)>>, max_byte_length:)
+    }
+  }
+}
 
 pub fn storage_is_shared(storage: BufferStorage) -> Bool {
   case storage {
@@ -175,15 +198,50 @@ pub fn write_region(
   use cell <- rt_store.cell_update(st, buffer)
   let assert SObject(kind: ArrayBufferObj(storage:), ..) = cell
     as "buffer.write_region: handle does not hold an ArrayBuffer"
-  let count = bit_array.byte_size(region)
-  let written =
-    element_written(storage, byte_offset, count, fn(data, off) {
-      typed_array_bytes.splice_clamped(data, off, region).0
-    })
+  let written = region_written(storage, byte_offset, region)
   SObject(
     ..cell,
     kind: ArrayBufferObj(storage: option.unwrap(written, storage)),
   )
+}
+
+// none when detached
+fn region_written(
+  storage: BufferStorage,
+  off: Int,
+  region: BitArray,
+) -> Option(BufferStorage) {
+  let size = bit_array.byte_size(region)
+  let byte_length = storage_byte_size(storage)
+  let at_once = byte_length <= chunking_min || is_most_of(size, byte_length)
+  let in_pieces = fn(pieces, max_byte_length) {
+    let pieces = write_pieces(pieces, byte_length, off, region)
+    Some(Chunked(pieces:, byte_length:, max_byte_length:))
+  }
+  case storage {
+    Bytes(max_byte_length:, ..)
+      | Chunked(max_byte_length:, ..)
+      if size == byte_length
+    -> Some(Bytes(bytes: kept(region), max_byte_length:))
+    Bytes(bytes:, max_byte_length:) if !at_once ->
+      in_pieces(split(bytes), max_byte_length)
+    Chunked(pieces:, max_byte_length:, ..) if !at_once ->
+      in_pieces(pieces, max_byte_length)
+    Chunked(pieces:, max_byte_length:, ..) -> {
+      let after = off + size
+      let bytes =
+        bit_array.concat([
+          read_pieces(pieces, 0, off),
+          region,
+          read_pieces(pieces, after, byte_length - after),
+        ])
+      Some(Bytes(bytes:, max_byte_length:))
+    }
+    Bytes(..) | Immutable(..) | Shared(..) | Detached(..) ->
+      element_written(storage, off, size, fn(data, off) {
+        typed_array_bytes.splice_clamped(data, off, region).0
+      })
+  }
 }
 
 // write_region for a region that may reach past the end: only the part that
@@ -673,9 +731,9 @@ fn element_written(
   case storage {
     Bytes(bytes:, max_byte_length:) -> {
       let byte_length = bit_array.byte_size(bytes)
-      case byte_length > chunking_min && size <= small_write_max {
-        False -> Some(Bytes(bytes: write(bytes, off), max_byte_length:))
-        True ->
+      case byte_length <= chunking_min || is_most_of(size, byte_length) {
+        True -> Some(Bytes(bytes: write(bytes, off), max_byte_length:))
+        False ->
           Some(Chunked(
             pieces: update(split(bytes), byte_length, off, size, write),
             byte_length:,
@@ -683,19 +741,13 @@ fn element_written(
           ))
       }
     }
-    Chunked(pieces:, byte_length:, max_byte_length:) ->
-      case is_most_of(size, byte_length) {
-        True if size == byte_length ->
-          Some(Bytes(bytes: write(zeroed(size), off), max_byte_length:))
-        True -> Some(Bytes(bytes: write(join(pieces), off), max_byte_length:))
-        False ->
-          Some(
-            Chunked(
-              ..storage,
-              pieces: update(pieces, byte_length, off, size, write),
-            ),
-          )
-      }
+    Chunked(pieces:, byte_length:, ..) ->
+      Some(
+        Chunked(
+          ..storage,
+          pieces: update(pieces, byte_length, off, size, write),
+        ),
+      )
     _ -> {
       use data <- option.map(storage_bits(storage))
       storage_store_region(storage, write(data, off), off, size)

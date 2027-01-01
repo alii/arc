@@ -10,6 +10,7 @@ import arc/rt/builtins/object as b_object
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
 import arc/rt/elements.{type FoundAt, Found, NotFound}
+import arc/rt/integrity
 import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -300,7 +301,7 @@ pub fn alloc_array(
         props: prop_map.new(),
         symbol_props: [],
         elements:,
-        extensible: True,
+        extensible: integrity.True,
       ),
     )
   #(mk_object(h), st)
@@ -577,7 +578,7 @@ pub fn with_plain_elements(
       props:,
       elements: els,
       proto:,
-      extensible: True,
+      extensible: integrity.True,
       ..,
     ) as cell -> {
       let length_writable = case prop_map.get(props, names.length) {
@@ -619,7 +620,7 @@ fn push_dense(
       props:,
       elements: els,
       proto:,
-      extensible: True,
+      extensible: integrity.True,
       ..,
     ) -> {
       let arg_count = list.length(args)

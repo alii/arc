@@ -1,3 +1,4 @@
+import arc/rt/async as rt_async
 import arc/rt/call as rt_call
 import arc/rt/gc as rt_gc
 import arc/rt/obj as rt_obj
@@ -56,7 +57,10 @@ pub fn held_value_strong_target_weak_test() {
   let st = rt_gc.collect(st, [handle(reg)])
   assert !rt_gc.is_live(st, handle(target))
   assert registration_count(st, reg) == 0
+  // it lives until the callback has had it
   let st = rt_gc.collect(st, [handle(reg)])
+  assert rt_gc.is_live(st, handle(held))
+  let st = rt_async.drain(st) |> rt_gc.collect([handle(reg)])
   assert !rt_gc.is_live(st, handle(held))
 }
 

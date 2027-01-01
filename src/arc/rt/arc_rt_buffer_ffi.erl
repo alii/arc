@@ -2,7 +2,7 @@
 %% write copies only one. A block is its bytes or, once written, a tuple of
 %% pieces of them
 -module(arc_rt_buffer_ffi).
--export([split/1, join/1, locate/3, read_region/3, write_region/4, update/5,
+-export([split/1, zeros/1, kept/1, join/1, locate/3, read_region/3, write_region/4, update/5,
          element_at/5, with_element/6]).
 
 -include("arc_rt_layout.hrl").
@@ -26,6 +26,26 @@ cut(Bin, Size) ->
         <<Part:Size/binary, Rest/binary>> when Rest =/= <<>> -> [Part | cut(Rest, Size)];
         _ -> [Bin]
     end.
+
+zeros(Size) ->
+    Blocks = ((Size - 1) bsr ?BLOCK_BITS) + 1,
+    Block = <<0:(8 bsl ?BLOCK_BITS)>>,
+    Tree = arc_tree_array_ffi:repeated(Blocks, Block),
+    case ?IN_BLOCK(Size) of
+        0 -> Tree;
+        Last -> ?WITH_BLOCK(Size - 1, binary:part(Block, 0, Last), Tree)
+    end.
+
+kept(Bin) ->
+    case shares_little(Bin) of
+        true -> Bin;
+        false -> binary:copy(Bin)
+    end.
+
+shares_little(Bin) ->
+    %% atomvm can't tell
+    erlang:system_info(machine) =:= "BEAM"
+        andalso binary:referenced_byte_size(Bin) =< 2 * byte_size(Bin).
 
 pieces(Block) when is_binary(Block) -> list_to_tuple(cut(Block, 1 bsl ?PIECE_BITS));
 pieces(Block) -> Block.
@@ -59,15 +79,20 @@ parts(Tree, Off, End) ->
     {Bin, At} = locate(Tree, Off, Len),
     [binary:part(Bin, At, Len) | parts(Tree, Off + Len, End)].
 
-write_region(Tree, _, _, <<>>) -> Tree;
-write_region(Tree, Total, Off, Bin) ->
+%% whole blocks of Bin go in as they are
+write_region(Tree, Total, Off, Bin) when byte_size(Bin) >= 1 bsl ?BLOCK_BITS ->
+    write_blocks(Tree, Total, Off, kept(Bin));
+write_region(Tree, Total, Off, Bin) -> write_blocks(Tree, Total, Off, Bin).
+
+write_blocks(Tree, _, _, <<>>) -> Tree;
+write_blocks(Tree, Total, Off, Bin) ->
     Len = min(byte_size(Bin), (1 bsl ?BLOCK_BITS) - ?IN_BLOCK(Off)),
     <<Part:Len/binary, Rest/binary>> = Bin,
     Tree1 = case Len of
         1 bsl ?BLOCK_BITS -> ?WITH_BLOCK(Off, Part, Tree);
         _ -> update(Tree, Total, Off, Len, fun(Old, At) -> spliced(Old, At, Part) end)
     end,
-    write_region(Tree1, Total, Off + Len, Rest).
+    write_blocks(Tree1, Total, Off + Len, Rest).
 
 spliced(Bin, At, Part) ->
     After = At + byte_size(Part),

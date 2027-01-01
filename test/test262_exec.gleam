@@ -850,7 +850,7 @@ fn run_agent_child(source: String, parent: AgentPid) -> Nil {
     }
     |> option.unwrap(mk_undefined())
   let compiled =
-    compile_task.run(string.byte_size(source), fn() {
+    compile_task.run(string.byte_size(source), lazy: False, task: fn() {
       case parser.parse_script(source) {
         Error(err) -> Error(parser.error_to_string(err))
         Ok(#(body, scopes)) ->
