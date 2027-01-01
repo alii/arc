@@ -8,7 +8,7 @@
          put_elem/2, put_elem_pop/2,
          get_global/4, typeof_global/4, put_global/4,
          get_boxed/4, get_env_boxed/4, put_boxed/3, put_env_boxed/3, box_local/2,
-         first_fields/6, next_value/20, new_cell/20, new_function/20]).
+         first_fields/6, next_value/20, new_cell/20, new_function/20, define_private_method/2]).
 
 -include("arc_interp_thread.hrl").
 
@@ -816,6 +816,20 @@ define_private(V, St, ?ENV, N, Pc, {?KEY_PRIVATE, Id, _} = K, Recv) when ?IS_HAN
     end;
 define_private(V, St, ?ENV, N, Pc, K, Recv) ->
     ?CORE:via(define_private_field, [V, K, Recv | St], ?ENV, N, Pc, c).
+
+%% §7.3.29 PrivateMethodOrAccessorAdd of a method
+define_private_method(N, Pc) when ?IS_OP(N) ->
+    fun(V, [K, Recv | St], ?ENV) -> define_private_method(V, St, ?ENV, N, Pc, K, Recv) end.
+
+define_private_method(V, St, ?ENV, N, Pc, {?KEY_PRIVATE, Id, _} = K, Recv) when ?IS_HANDLE(Recv) ->
+    ?LOOK(Recv),
+    case Near1 of
+        _ when ?IS_SHAPED(Near1), not is_map_key(Id, ?OFFSETS(Near1)) ->
+            ?DEFINE_SLOT(Id, ?CORE:via(define_private_method, [V, K, Recv | St], ?ENV1, N, Pc, c));
+        _ -> ?CORE:via(define_private_method, [V, K, Recv | St], ?ENV1, N, Pc, c)
+    end;
+define_private_method(V, St, ?ENV, N, Pc, K, Recv) ->
+    ?CORE:via(define_private_method, [V, K, Recv | St], ?ENV, N, Pc, c).
 
 -define(IN_LEAF_SET(Leaf, H, Cell), (case ((H) band ?LEAF_MASK) + 1 of ?AT16(Leaf, Cell) end)).
 

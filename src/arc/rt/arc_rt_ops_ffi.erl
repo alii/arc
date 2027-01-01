@@ -126,6 +126,14 @@ mul(A, B) when ?IS_INF(A) -> inf_times(A, B);
 mul(A, B) when ?IS_INF(B) -> inf_times(B, A);
 mul(A, B) -> ?COERCED(mul, A, B).
 
+power(A, B) when ?IS_INT(A), ?IS_INT(B), B > 0, B < 54, A < 1 bsl 18, A > -1 bsl 18 ->
+    ?OR_FLOAT(whole_power(A, B, 1), 'arc@rt@ops':power(A, B));
+power(A, B) -> 'arc@rt@ops':power(A, B).
+
+whole_power(A, 1, Times) -> A * Times;
+whole_power(A, N, Times) when N band 1 =:= 1 -> whole_power(A * A, N bsr 1, A * Times);
+whole_power(A, N, Times) -> whole_power(A * A, N bsr 1, Times).
+
 inf_times(Inf, B) when ?IS_NUM(B) ->
     case B == 0 of
         true -> js_nan;
@@ -322,6 +330,8 @@ binop(Op, A, B) ->
         mul -> mul(A, B);
         'div' -> 'div'(A, B);
         mod -> mod(A, B);
+        exp when ?IS_NUM(A), B =:= 2 -> mul(A, A);
+        exp when ?IS_NUM(A), ?IS_NUM(B) -> power(A, B);
         bit_and -> bitand(A, B);
         bit_or -> bitor(A, B);
         bit_xor -> bitxor(A, B);
