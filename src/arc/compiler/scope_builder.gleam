@@ -18,6 +18,7 @@ import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 
 pub type RawBinding {
   RawBinding(
@@ -77,9 +78,6 @@ pub type RawScope {
     bindings: Dict(NameId, RawBinding),
     // the names in bindings, newest first
     declared: List(NameId),
-    // in a block, the vars declared inside it, newest first. They reach the
-    // scope that takes them when the block closes
-    vars: List(NameId),
     contains_direct_eval: Bool,
     catch_param_simple: Bool,
     source_tag: SourceTag,
@@ -103,6 +101,18 @@ pub type RawFunctionInfo {
     // the lexical refs it makes itself
     lexical_refs: LexicalRefs,
     source: Option(FnSource),
+    block_vars: Option(BlockVars),
+  )
+}
+
+/// The vars declared so far in the blocks that are open. They go to the scope
+/// that takes vars once we are back in it
+pub type BlockVars {
+  BlockVars(
+    newest_first: List(NameId),
+    count: Int,
+    // which one was the last with this name, counted from 1
+    latest: Dict(NameId, Int),
   )
 }
 
@@ -113,6 +123,7 @@ const blank_raw_fn_info =
     annexb_candidates: [],
     lexical_refs: lexical.no_lexical_refs,
     source: None,
+    block_vars: None,
   )
 
 fn new_raw_scope(
@@ -127,7 +138,6 @@ fn new_raw_scope(
     is_strict:,
     bindings: dict.new(),
     declared: [],
-    vars: [],
     contains_direct_eval: False,
     catch_param_simple: True,
     source_tag: OtherSource,
@@ -393,10 +403,10 @@ fn close(sb: ScopeBuilder, around: ScopeBuilder) -> ScopeBuilder {
         ..around,
         children: [node, ..around.children],
         child_count: around.child_count + 1,
-        here: take_vars(around.here, here.vars),
         function: sb.function,
         unit: sb.unit,
       )
+      |> take_block_vars
     }
   }
 }
@@ -472,13 +482,13 @@ pub fn close_block(sb: ScopeBuilder, block_id: ScopeId) -> ScopeBuilder {
     && dict.is_empty(here.bindings)
   case prunable, sb.around {
     True, Some(around) -> {
-      let outer = take_vars(around.here, here.vars)
       // keep the eval flag or eval() silently goes indirect
       let outer = case here.contains_direct_eval {
-        True -> RawScope(..outer, contains_direct_eval: True)
-        False -> outer
+        True -> RawScope(..around.here, contains_direct_eval: True)
+        False -> around.here
       }
       ScopeBuilder(..sb, here: outer, around: around.around)
+      |> take_block_vars
     }
     _, _ -> reorder_block_children(sb, block_id)
   }
@@ -579,8 +589,7 @@ pub fn declare_lexical(
     -> Ok(sb)
     Ok(_) -> Error(Nil)
     Error(Nil) -> {
-      let taken =
-        list.contains(here.vars, id) || boundary_param_conflict(sb, id)
+      let taken = is_block_var(sb, id) || boundary_param_conflict(sb, id)
       use <- bool.guard(taken, Error(Nil))
       Ok(ScopeBuilder(..sb, here: bind(here, id, kind, Written)))
     }
@@ -611,20 +620,63 @@ pub fn declare_var(
     var_conflicts_lexical(sb, id) || var_conflicts_module_fn(sb, id),
     Error(Nil),
   )
-  Ok(ScopeBuilder(..sb, here: take_var(sb.here, id)))
+  Ok(case takes_vars(sb.here) {
+    True -> ScopeBuilder(..sb, here: bind(sb.here, id, VarBinding, ByVar))
+    False -> ScopeBuilder(..sb, function: add_block_var(sb.function, id))
+  })
 }
 
-fn take_var(scope: RawScope, name: NameId) -> RawScope {
-  case is_function_kind(scope.kind) || scope.is_var_boundary {
-    True -> bind(scope, name, VarBinding, ByVar)
-    False -> RawScope(..scope, vars: [name, ..scope.vars])
+fn takes_vars(scope: RawScope) -> Bool {
+  is_function_kind(scope.kind) || scope.is_var_boundary
+}
+
+fn add_block_var(function: RawFunctionInfo, name: NameId) -> RawFunctionInfo {
+  let BlockVars(newest_first:, count:, latest:) =
+    option.lazy_unwrap(function.block_vars, fn() {
+      BlockVars(newest_first: [], count: 0, latest: dict.new())
+    })
+  let count = count + 1
+  let block_vars =
+    BlockVars(
+      newest_first: [name, ..newest_first],
+      count:,
+      latest: dict.insert(latest, name, count),
+    )
+  RawFunctionInfo(..function, block_vars: Some(block_vars))
+}
+
+fn take_block_vars(sb: ScopeBuilder) -> ScopeBuilder {
+  case sb.function.block_vars {
+    Some(BlockVars(newest_first:, ..)) ->
+      case takes_vars(sb.here) {
+        True -> {
+          let here = {
+            use here, name <- list.fold_right(newest_first, sb.here)
+            bind(here, name, VarBinding, ByVar)
+          }
+          let function = RawFunctionInfo(..sb.function, block_vars: None)
+          ScopeBuilder(..sb, here:, function:)
+        }
+        False -> sb
+      }
+    None -> sb
   }
 }
 
-fn take_vars(scope: RawScope, newest_first: List(NameId)) -> RawScope {
-  case newest_first {
-    [] -> scope
-    _ -> list.fold_right(newest_first, scope, take_var)
+// whether a var of this name was declared in the block we are in, or in one
+// inside it
+fn is_block_var(sb: ScopeBuilder, name: NameId) -> Bool {
+  case sb.function.block_vars, sb.around {
+    Some(now), Some(around) -> {
+      let when_opened = case around.function.block_vars {
+        Some(then) -> then.count
+        None -> 0
+      }
+      dict.get(now.latest, name)
+      |> result.map(fn(latest) { latest > when_opened })
+      |> result.unwrap(False)
+    }
+    _, _ -> False
   }
 }
 
