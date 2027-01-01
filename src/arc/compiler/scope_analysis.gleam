@@ -81,14 +81,13 @@ type AnnexB {
   AnnexB(
     // those that get a var of their name too, newest first
     hoisted: List(NameId),
+    hoisted_names: Set(NameId),
     // the vars that nothing else declares
     declared: List(#(NameId, RawBinding)),
-    // those that get none, each with its block
-    blocked: List(#(ScopeId, NameId)),
+    // those that get none, by their block
+    blocked: Dict(ScopeId, List(NameId)),
   )
 }
-
-const no_annexb = AnnexB(hoisted: [], declared: [], blocked: [])
 
 // what has been gathered so far about the function being gone through
 type Gathered {
@@ -529,25 +528,43 @@ fn settle_annexb(
   scope: RawScope,
   candidates: List(#(ScopeId, NameId)),
 ) -> AnnexB {
-  use <- bool.guard(candidates == [], no_annexb)
+  let annexb =
+    AnnexB(
+      hoisted: [],
+      hoisted_names: set.new(),
+      declared: [],
+      blocked: dict.new(),
+    )
+  use <- bool.guard(candidates == [], annexb)
   let blocks = scopes_around_blocks(node, [], dict.new())
-  use annexb, #(block_id, name) <- list.fold(candidates, no_annexb)
+  use annexb, #(block_id, name) <- list.fold(candidates, annexb)
   let assert Ok(outside) = dict.get(blocks, block_id)
     as "scope_analysis: the block of an Annex B function is not there"
   case list.any(outside, annexb_blocked_by(_, name)) {
-    True -> AnnexB(..annexb, blocked: [#(block_id, name), ..annexb.blocked])
+    True -> {
+      let blocked =
+        dict.upsert(annexb.blocked, block_id, fn(names) {
+          [name, ..option.unwrap(names, [])]
+        })
+      AnnexB(..annexb, blocked:)
+    }
     False -> {
       let is_declared =
         dict.has_key(scope.bindings, name)
-        || list.contains(annexb.hoisted, name)
+        || set.contains(annexb.hoisted_names, name)
       let declared = case is_declared {
         True -> annexb.declared
-        False -> [
-          #(name, scope_builder.later_var(scope, list.length(annexb.declared))),
-          ..annexb.declared
-        ]
+        False -> {
+          let index = set.size(annexb.hoisted_names)
+          [#(name, scope_builder.later_var(scope, index)), ..annexb.declared]
+        }
       }
-      AnnexB(..annexb, hoisted: [name, ..annexb.hoisted], declared:)
+      AnnexB(
+        ..annexb,
+        hoisted: [name, ..annexb.hoisted],
+        hoisted_names: set.insert(annexb.hoisted_names, name),
+        declared:,
+      )
     }
   }
 }
@@ -1217,7 +1234,8 @@ fn can_copy(
     FnNameBinding -> last_write == None
     ConstBinding | LetBinding -> settled
     // annex B §B.3.2: a function in a block is copied out to its var
-    VarBinding -> settled && !list.contains(frame.facts.annexb.hoisted, name)
+    VarBinding ->
+      settled && !set.contains(frame.facts.annexb.hoisted_names, name)
     CaptureBinding -> False
   }
 }
@@ -1232,7 +1250,8 @@ fn lay_out_scope(
   declares: List(Declaration),
   view: View,
 ) -> Laid {
-  let blocked = frame.facts.annexb.blocked
+  let annexb_blocked =
+    dict.get(frame.facts.annexb.blocked, raw.id) |> result.unwrap([])
   let scope =
     Scope(
       id: raw.id,
@@ -1248,12 +1267,7 @@ fn lay_out_scope(
         }
       }),
       in_with: view.in_with,
-      annexb_blocked: list.filter_map(blocked, fn(blocked) {
-        case blocked.0 == raw.id {
-          True -> Ok(blocked.1)
-          False -> Error(Nil)
-        }
-      }),
+      annexb_blocked:,
       is_strict: view.is_strict,
       is_var_boundary: raw.is_var_boundary,
     )

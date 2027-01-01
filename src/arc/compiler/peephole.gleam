@@ -7,7 +7,10 @@ import arc/bytecode/opcode.{
   IrJumpIfFalse, IrJumpIfLocal, IrJumpIfTrue, IrLabel, IrLine, IrPutField,
 }
 import arc/rt/types
+import gleam/bool
+import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/set.{type Set}
 
 // runs before labels become pcs so fusion can't break jumps, and gives the
 // code newest first
@@ -15,16 +18,40 @@ pub fn run(code: List(IrOp)) -> List(IrOp) {
   peephole(code, [])
 }
 
-// looks only past ops that run straight on and leave the slot alone
-fn stored_before_use(code: List(IrOp), slot: Int) -> Bool {
+// the slots that a scope marks one after the other, newest first
+fn take_marks(
+  code: List(IrOp),
+  tdz: types.JsVal,
+  slots: List(Int),
+) -> #(List(Int), List(IrOp)) {
+  case code {
+    [IrFinal(opcode.PushConst(value)), IrFinal(opcode.PutLocal(slot)), ..rest]
+      if value == tdz
+    -> take_marks(rest, tdz, [slot, ..slots])
+    _ -> #(slots, code)
+  }
+}
+
+// those of the slots that get a value before anything could read them. Looks
+// only past ops that run straight on and leave the slots alone
+fn stored_before_use(
+  code: List(IrOp),
+  slots: Set(Int),
+  stored: Set(Int),
+) -> Set(Int) {
+  use <- bool.guard(set.is_empty(slots), stored)
   case code {
     [IrFinal(opcode.PutLocal(i)), ..rest] ->
-      i == slot || stored_before_use(rest, slot)
+      case set.contains(slots, i) {
+        True ->
+          stored_before_use(rest, set.delete(slots, i), set.insert(stored, i))
+        False -> stored_before_use(rest, slots, stored)
+      }
     [IrFinal(opcode.GetLocal(i)), ..rest]
     | [IrFinal(opcode.GetBoxed(i)), ..rest]
     | [IrFinal(opcode.PutBoxed(i)), ..rest]
     | [IrFinal(opcode.BoxLocal(i)), ..rest] ->
-      i != slot && stored_before_use(rest, slot)
+      stored_before_use(rest, set.delete(slots, i), stored)
     [IrLine(_), ..rest]
     | [IrBinOp(_), ..rest]
     | [IrGetField(_), ..rest]
@@ -57,8 +84,8 @@ fn stored_before_use(code: List(IrOp), slot: Int) -> Bool {
     | [IrFinal(opcode.CallNew(_)), ..rest]
     | [IrFinal(opcode.MakeClosure(_)), ..rest]
     | [IrFinal(opcode.MakeLazyClosure(..)), ..rest]
-    | [IrFinal(opcode.Await), ..rest] -> stored_before_use(rest, slot)
-    _ -> False
+    | [IrFinal(opcode.Await), ..rest] -> stored_before_use(rest, slots, stored)
+    _ -> stored
   }
 }
 
@@ -148,10 +175,19 @@ fn peephole(code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
       IrFinal(opcode.PutLocal(slot)) as put,
       ..rest
     ] ->
-      case value == types.mk_tdz() && stored_before_use(rest, slot), rest {
+      case value == types.mk_tdz(), rest {
         // a let or const slot need not be marked uninitialised when its first
         // value is stored before anything could read it or jump
-        True, _ -> peephole(rest, acc)
+        True, _ -> {
+          let #(marked, rest) = take_marks(code, value, [])
+          let stored = stored_before_use(rest, set.from_list(marked), set.new())
+          let acc = {
+            use acc, slot <- list.fold_right(marked, acc)
+            use <- bool.guard(set.contains(stored, slot), acc)
+            [IrFinal(opcode.PutLocal(slot)), push, ..acc]
+          }
+          peephole(rest, acc)
+        }
         // seed immediately overwritten
         False, [IrFinal(opcode.PutLocal(again)), ..rest] if again == slot ->
           peephole(rest, put_local(acc, slot))
