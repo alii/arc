@@ -2,14 +2,16 @@
 %% plain_stringify may return json_miss
 -module(arc_rt_json_ffi).
 -export([parse_value/2, plain_prop_dict/2, plain_enumerable_keys/1, quote_tree/1,
-         plain_stringify/3, plain_parse/2]).
+         plain_stringify/4, plain_parse/2]).
 
 -include("../arc_rt_layout.hrl").
 
 -define(DIGIT(C), (C >= $0 andalso C =< $9)).
 -define(IS_FUNCTION_KIND(Kind),
-        element(1, Kind) =:= ?BYTECODEFN_TAG; element(1, Kind) =:= ?NATIVEFN_TAG;
-        element(1, Kind) =:= ?COMPILEDFN_TAG; element(1, Kind) =:= ?BOUNDFN_TAG).
+        (element(1, Kind) =:= ?BYTECODEFN_TAG orelse element(1, Kind) =:= ?NATIVEFN_TAG orelse
+         element(1, Kind) =:= ?COMPILEDFN_TAG orelse element(1, Kind) =:= ?BOUNDFN_TAG)).
+-define(IS_LEFT_OUT(V),
+        (V =:= undefined orelse (tuple_size(V) =:= 2 andalso element(1, V) =:= js_sym))).
 
 %% §10.1.11 order over a props map: indices ascending, names by seq
 plain_enumerable_keys(Props) ->
@@ -302,7 +304,12 @@ number(Bin, P, Src) ->
         true when Int =:= 0, P1 > P -> {j_float, -0.0};
         true when P1 > P -> {j_int, -Int};
         true -> {j_int, Int};
-        false -> 'arc@rt@val':string_to_number(binary:part(Bin, P, P4 - P))
+        false when P3 > P2 ->
+            Text = binary:part(Bin, P, P4 - P),
+            try {j_float, binary_to_float(Text)}
+            catch error:badarg -> arc_rt_val_ffi:string_to_number(Text)
+            end;
+        false -> arc_rt_val_ffi:string_to_number(binary:part(Bin, P, P4 - P))
     end,
     Source = case Src of
         true -> binary:part(Bin, P, P4 - P);
@@ -377,6 +384,12 @@ plain_parse(St, Bin) ->
 
 -define(WS(C), (C =:= $\s orelse C =:= $\n orelse C =:= $\t orelse C =:= $\r)).
 -define(ASCII(C), (C >= 16#20 andalso C < 16#80 andalso C =/= $" andalso C =/= $\\)).
+%% one character of space has been read, and indented text has long runs of them
+-define(SKIP_SPACE(Again),
+        case R of
+            <<"   ", Past/binary>> -> Again(Past, Bin, P + 4, Stack, St, Seen);
+            _ -> Again(R, Bin, P + 1, Stack, St, Seen)
+        end).
 
 p_value(<<$", R/binary>>, Bin, P, Stack, St, Seen) ->
     p_string(R, Bin, P + 1, 0, Stack, St, Seen);
@@ -390,19 +403,45 @@ p_value(<<"false", R/binary>>, Bin, P, Stack, St, Seen) ->
     p_next(R, Bin, P + 5, Stack, St, Seen, false);
 p_value(<<"null", R/binary>>, Bin, P, Stack, St, Seen) ->
     p_next(R, Bin, P + 4, Stack, St, Seen, null);
-p_value(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) ->
-    p_value(R, Bin, P + 1, Stack, St, Seen);
-p_value(<<C, _/binary>>, Bin, P, Stack, St, Seen) when C =:= $-; C =:= $0 ->
-    p_number(Bin, P, Stack, St, Seen);
+p_value(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) -> ?SKIP_SPACE(p_value);
+p_value(<<$0, R/binary>>, Bin, P, Stack, St, Seen) ->
+    case R of
+        <<C, _/binary>> when ?DIGIT(C) -> parse_miss;
+        _ -> p_int(R, Bin, P, 1, 0, Stack, St, Seen)
+    end;
+p_value(<<$-, R/binary>>, Bin, P, Stack, St, Seen) ->
+    p_minus(R, Bin, P + 1, Stack, St, Seen);
 p_value(_, _, _, _, _, _) -> parse_miss.
 
 p_int(<<C, R/binary>>, Bin, P, Len, N, Stack, St, Seen) when ?DIGIT(C), Len < 15 ->
     p_int(R, Bin, P, Len + 1, N * 10 + (C - $0), Stack, St, Seen);
+p_int(<<$., C, R/binary>>, Bin, P, Len, N, Stack, St, Seen) when ?DIGIT(C), Len < 15 ->
+    p_fraction(R, Bin, P, Len + 2, N * 10 + (C - $0), 1, Stack, St, Seen);
 p_int(<<C, _/binary>>, Bin, P, _, _, Stack, St, Seen)
   when ?DIGIT(C); C =:= $.; C =:= $e; C =:= $E ->
     p_number(Bin, P, Stack, St, Seen);
 p_int(R, Bin, P, Len, N, Stack, St, Seen) -> p_next(R, Bin, P + Len, Stack, St, Seen, N).
 
+p_minus(<<C, _/binary>> = R, Bin, P, Stack, St, Seen) when ?DIGIT(C) ->
+    p_value(R, Bin, P, [minus | Stack], St, Seen);
+p_minus(_, _, _, _, _, _) -> parse_miss.
+
+-define(TENS(N),
+        element(N, {1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10,
+                    1.0e11, 1.0e12, 1.0e13, 1.0e14, 1.0e15})).
+
+%% N has the digits so far, Places of them after the point. doubles hold it and
+%% the power of ten exactly, so what one division gives is the nearest there is
+p_fraction(<<C, R/binary>>, Bin, P, Len, N, Places, Stack, St, Seen)
+  when ?DIGIT(C), Len =< 15 ->
+    p_fraction(R, Bin, P, Len + 1, N * 10 + (C - $0), Places + 1, Stack, St, Seen);
+p_fraction(<<C, _/binary>>, Bin, P, _, _, _, Stack, St, Seen)
+  when ?DIGIT(C); C =:= $e; C =:= $E ->
+    p_number(Bin, P, Stack, St, Seen);
+p_fraction(R, Bin, P, Len, N, Places, Stack, St, Seen) ->
+    p_next(R, Bin, P + Len, Stack, St, Seen, N / ?TENS(Places)).
+
+%% from the first digit
 p_number(Bin, P, Stack, St, Seen) ->
     {{json_number, Num, _}, P1} = number(Bin, P, false),
     <<_:P1/binary, R/binary>> = Bin,
@@ -426,27 +465,30 @@ p_string(_, Bin, P, Len, Stack, St, Seen) ->
 
 p_first_item(<<$], R/binary>>, Bin, P, Stack, St, Seen) ->
     p_made(R, Bin, P + 1, Stack, St, Seen, array_cell(St, []));
-p_first_item(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) ->
-    p_first_item(R, Bin, P + 1, Stack, St, Seen);
+p_first_item(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) -> ?SKIP_SPACE(p_first_item);
 p_first_item(R, Bin, P, Stack, St, Seen) -> p_value(R, Bin, P, [item, [] | Stack], St, Seen).
 
 p_first_key(<<$}, R/binary>>, Bin, P, Stack, St, Seen) ->
     Cell = {?SSHAPEDOBJECT_TAG, ?PLAIN_EMPTY_SHAPE, object_proto(St), {}, #{}},
     p_made(R, Bin, P + 1, Stack, St, Seen, Cell);
-p_first_key(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) ->
-    p_first_key(R, Bin, P + 1, Stack, St, Seen);
+p_first_key(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) -> ?SKIP_SPACE(p_first_key);
 p_first_key(R, Bin, P, Stack, St, Seen) -> p_key(R, Bin, P, [[], [] | Stack], St, Seen).
 
 p_key(<<$", R/binary>>, Bin, P, Stack, St, Seen) ->
     p_string(R, Bin, P + 1, 0, [key | Stack], St, Seen);
-p_key(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) ->
-    p_key(R, Bin, P + 1, Stack, St, Seen);
+p_key(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) -> ?SKIP_SPACE(p_key);
 p_key(_, _, _, _, _, _) -> parse_miss.
 
 %% V has just been read; what may follow depends on what it is in
+p_next(<<R/binary>>, Bin, P, [minus | Below], St, Seen, V) ->
+    p_next(R, Bin, P, Below, St, Seen, minus(V));
 p_next(<<C, R/binary>>, Bin, P, Stack, St, Seen, V) ->
     case Stack of
-        _ when ?WS(C) -> p_next(R, Bin, P + 1, Stack, St, Seen, V);
+        _ when ?WS(C) ->
+            case R of
+                <<"   ", Past/binary>> -> p_next(Past, Bin, P + 4, Stack, St, Seen, V);
+                _ -> p_next(R, Bin, P + 1, Stack, St, Seen, V)
+            end;
         [item, Items | Below] when C =:= $, ->
             p_value(R, Bin, P + 1, [item, [V | Items] | Below], St, Seen);
         [item, Items | Below] when C =:= $] ->
@@ -464,6 +506,10 @@ p_next(<<C, R/binary>>, Bin, P, Stack, St, Seen, V) ->
     end;
 p_next(<<>>, _, _, [], St, _, V) -> {parsed, V, St};
 p_next(_, _, _, _, _, _, _) -> parse_miss.
+
+minus(0) -> -0.0;
+minus(js_inf) -> js_neg_inf;
+minus(N) -> -N.
 
 p_made(<<R/binary>>, Bin, P, Stack, St, Seen, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
     Id = element(?AGENT_NEXT_ID, St),
@@ -530,73 +576,42 @@ dict_cell(St, Seen, Keys, Values) when tuple_size(St) =:= ?AGENT_SIZE ->
         props_miss -> miss
     end.
 
-%% §25.5.2 for plain data with no replacer. anything observable returns json_miss
-plain_stringify(St, V, Gap) ->
+%% §25.5.2 for data that runs no code when read, anything else being json_miss.
+%% Pick is all or {only, Keys}, from a list of names given as the replacer
+plain_stringify(St, {?HANDLE_TAG, Id}, Gap, Pick) ->
     Realm = element(?AGENT_REALM, St),
     Cells = element(?AGENT_CELLS, St),
-    {?HANDLE_TAG, OP} = element(?BUILTINPAIR_PROTOTYPE, element(?REALM_OBJECT, Realm)),
-    {?HANDLE_TAG, AP} = element(?BUILTINPAIR_PROTOTYPE, element(?REALM_ARRAY, Realm)),
-    TJ = ?KEY_ID(?TO_JSON_KEY),
-    Clean = fun(Id) ->
-        case arc_rt_arena_ffi:get(Id, Cells) of
-            {?SOBJECT_TAG, _, _, Props, _, _, _} -> not is_map_key(TJ, Props);
-            _ -> false
+    ObjectProto = element(?BUILTINPAIR_PROTOTYPE, element(?REALM_OBJECT, Realm)),
+    ArrayProto = element(?BUILTINPAIR_PROTOTYPE, element(?REALM_ARRAY, Realm)),
+    DateProto = element(?BUILTINPAIR_PROTOTYPE, element(?REALM_DATE, Realm)),
+    Line = case Gap of <<>> -> <<>>; _ -> <<"\n">> end,
+    Cx = {Cells, ObjectProto, ArrayProto, DateProto, Gap, Pick, St},
+    try
+        without_to_json(Cells, {?SOME, ObjectProto}, ?MAX_PROTO_HOPS),
+        without_to_json(Cells, {?SOME, ArrayProto}, ?MAX_PROTO_HOPS),
+        case written_cell(Id, Cx) of
+            skip -> json_miss;
+            Cell ->
+                {Text, _} = object(Cell, Id, Cx, Line, [], <<>>, #{}),
+                {json_done, Text}
         end
-    end,
-    case Clean(OP) andalso Clean(AP) of
-        false -> json_miss;
-        true when Gap =:= <<>> ->
-            try tight(V, {Cells, OP, AP, Gap}, [], <<>>, #{}) of
-                skip -> json_miss;
-                {Text, _} -> {json_done, Text}
-            catch throw:json_miss -> json_miss
-            end;
-        true ->
-            try enc(V, {Cells, OP, AP, Gap}, <<>>, []) of
-                skip -> json_miss;
-                Io -> {json_done, iolist_to_binary(Io)}
-            catch throw:json_miss -> json_miss
-            end
-    end.
-
-%% enc/4 with no gap, appending to Acc. Heads holds what each shape met so far
-%% writes before its values
-tight(S, _, _, Acc, Heads) when is_binary(S) -> {quoted(S, Acc), Heads};
-tight(N, _, _, Acc, Heads) when is_integer(N) ->
-    {<<Acc/binary, (integer_to_binary(N))/binary>>, Heads};
-tight({?HANDLE_TAG, Id} = V, {Cells, OP, AP, _} = Cx, Seen, Acc, Heads) ->
-    case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SSHAPEDOBJECT_TAG, Shape, {?SOME, {?HANDLE_TAG, OP}}, Slots, Offs}
-          when not is_map_key(?KEY_ID(?TO_JSON_KEY), Offs) ->
-            {Names, Heads1} = case Heads of
-                #{Shape := Known} -> {Known, Heads};
-                _ ->
-                    Made = [<<(quoted(?KEY_TEXT(K), <<>>))/binary, $:>>
-                            || {K, _} <- lists:keysort(2, maps:values(Offs))],
-                    {Made, Heads#{Shape => Made}}
-            end,
-            members(Names, tuple_to_list(Slots), Cx, entered(Id, Seen), Acc, Heads1, ${);
-        {?SOBJECT_TAG, ?ORDINARY, {?SOME, {?HANDLE_TAG, OP}}, Props, _, ?ELEMS_NONE, _}
-          when not is_map_key(?KEY_ID(?TO_JSON_KEY), Props) ->
-            {Keys, Values} = lists:unzip(plain_pairs(Props)),
-            Names = [<<(quoted(K, <<>>))/binary, $:>> || K <- Keys],
-            members(Names, Values, Cx, entered(Id, Seen), Acc, Heads, ${);
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, {?SOME, {?HANDLE_TAG, AP}}, Props, _, Els, _}
-          when map_size(Props) =:= 0 ->
-            items(elems(Els, Len), Cx, entered(Id, Seen), Acc, Heads, $[);
-        _ -> appended(enc(V, Cx, <<>>, Seen), Acc, Heads)
+    catch
+        throw:json_miss -> json_miss
     end;
-tight(V, Cx, Seen, Acc, Heads) -> appended(enc(V, Cx, <<>>, Seen), Acc, Heads).
-
-appended(skip, _, _) -> skip;
-appended(Text, Acc, Heads) when is_binary(Text) -> {<<Acc/binary, Text/binary>>, Heads};
-appended(Io, Acc, Heads) -> {<<Acc/binary, (iolist_to_binary(Io))/binary>>, Heads}.
-
-entered(Id, Seen) ->
-    case lists:member(Id, Seen) of
-        true -> throw(json_miss);
-        false -> [Id | Seen]
+plain_stringify(_, V, _, _) when ?IS_LEFT_OUT(V) -> json_miss;
+plain_stringify(_, V, _, _) ->
+    try {json_done, scalar(V, <<>>)}
+    catch throw:json_miss -> json_miss
     end.
+
+scalar(S, Acc) when is_binary(S) -> quoted(S, Acc);
+scalar(N, Acc) when is_integer(N) -> <<Acc/binary, (integer_to_binary(N))/binary>>;
+scalar(F, Acc) when is_float(F) -> <<Acc/binary, (arc_rt_val_ffi:js_format_float(F))/binary>>;
+scalar(true, Acc) -> <<Acc/binary, "true">>;
+scalar(false, Acc) -> <<Acc/binary, "false">>;
+scalar(V, Acc) when V =:= null; V =:= js_nan; ?IS_INF(V) -> <<Acc/binary, "null">>;
+scalar({?STR_TAG, S, _, _}, Acc) -> quoted(S, Acc);
+scalar(_, _) -> throw(json_miss).
 
 quoted(S, Acc) ->
     case clean(S, 0) of
@@ -604,104 +619,230 @@ quoted(S, Acc) ->
         P -> <<Acc/binary, $", S:P/binary, (iolist_to_binary(quote_esc(S, P)))/binary>>
     end.
 
-%% Before is the bracket until something has been written, then the comma
-members([Name | Names], [V | Values], Cx, Seen, Acc, Heads, Before) ->
-    case is_skipped(V, Cx) of
-        true -> members(Names, Values, Cx, Seen, Acc, Heads, Before);
-        false ->
-            {Acc1, Heads1} = tight(V, Cx, Seen, <<Acc/binary, Before, Name/binary>>, Heads),
-            members(Names, Values, Cx, Seen, Acc1, Heads1, $,)
-    end;
-members([], [], _, _, Acc, Heads, $,) -> {<<Acc/binary, $}>>, Heads};
-members([], [], _, _, Acc, Heads, _) -> {<<Acc/binary, "{}">>, Heads}.
-
-items([V | Values], Cx, Seen, Acc, Heads, Before) ->
-    case is_skipped(V, Cx) of
-        true -> items(Values, Cx, Seen, <<Acc/binary, Before, "null">>, Heads, $,);
-        false ->
-            {Acc1, Heads1} = tight(V, Cx, Seen, <<Acc/binary, Before>>, Heads),
-            items(Values, Cx, Seen, Acc1, Heads1, $,)
-    end;
-items([], _, _, Acc, Heads, $,) -> {<<Acc/binary, $]>>, Heads};
-items([], _, _, Acc, Heads, _) -> {<<Acc/binary, "[]">>, Heads}.
-
-is_skipped(undefined, _) -> true;
-is_skipped({js_sym, _}, _) -> true;
-is_skipped({?HANDLE_TAG, Id}, {Cells, _, _, _}) ->
+%% skip for a function, which is left out
+written_cell(Id, Cx) ->
+    Cells = element(1, Cx),
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, Kind, _, _, _, _, _} = Cell when ?IS_FUNCTION_KIND(Kind) ->
-            without_to_json(Cells, Cell, ?MAX_PROTO_HOPS);
-        _ -> false
-    end;
-is_skipped(_, _) -> false.
+        {?SOBJECT_TAG, Kind, Proto, Props, _, _, _} when ?IS_FUNCTION_KIND(Kind) ->
+            case Props of
+                #{?KEY_ID(?TO_JSON_KEY) := _} -> throw(json_miss);
+                _ -> without_to_json(Cells, Proto, ?MAX_PROTO_HOPS)
+            end,
+            skip;
+        Cell -> Cell
+    end.
 
-%% a function is left out only after its toJSON has been looked for
-without_to_json(Cells, {?SOBJECT_TAG, Kind, Proto, Props, _, _, _}, Fuel)
-  when Fuel > 0, not is_map_key(?KEY_ID(?TO_JSON_KEY), Props),
-       (is_atom(Kind) orelse element(1, Kind) =/= ?PROXYOBJ_TAG) ->
-    case Proto of
-        {?SOME, {?HANDLE_TAG, Id}} ->
-            without_to_json(Cells, arc_rt_arena_ffi:get(Id, Cells), Fuel - 1);
-        ?NONE -> true
+%% throws unless nothing from Proto up has a toJSON to call
+without_to_json(_, ?NONE, _) -> ok;
+without_to_json(Cells, {?SOME, {?HANDLE_TAG, Id}}, Hops) when Hops > 0 ->
+    case arc_rt_arena_ffi:get(Id, Cells) of
+        {?SOBJECT_TAG, Kind, Proto, Props, _, _, _}
+          when not is_map_key(?KEY_ID(?TO_JSON_KEY), Props),
+               (Kind =:= ?ORDINARY orelse ?IS_FUNCTION_KIND(Kind)
+                orelse element(1, Kind) =:= ?ARRAYOBJ_TAG) ->
+            without_to_json(Cells, Proto, Hops - 1);
+        {?SSHAPEDOBJECT_TAG, _, Proto, _, Offs}
+          when not is_map_key(?KEY_ID(?TO_JSON_KEY), Offs) ->
+            without_to_json(Cells, Proto, Hops - 1);
+        _ -> throw(json_miss)
     end;
 without_to_json(_, _, _) -> throw(json_miss).
 
-enc(N, _, _, _) when is_integer(N) -> integer_to_binary(N);
-enc(F, _, _, _) when is_float(F) -> arc_rt_val_ffi:js_format_float(F);
-enc(true, _, _, _) -> <<"true">>;
-enc(false, _, _, _) -> <<"false">>;
-enc(null, _, _, _) -> <<"null">>;
-enc(A, _, _, _) when A =:= js_nan; ?IS_INF(A) -> <<"null">>;
-enc(undefined, _, _, _) -> skip;
-enc({js_sym, _}, _, _, _) -> skip;
-enc(S, _, _, _) when ?IS_STR(S) -> quote_tree(arc_rt_js_string_ffi:text(S));
-enc({?HANDLE_TAG, Id}, {Cells, OP, AP, _} = Cx, Ind, Seen) ->
-    case lists:member(Id, Seen) of
-        true -> throw(json_miss);
-        false -> ok
-    end,
-    case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SSHAPEDOBJECT_TAG, _, Proto, Slots, Offs}
-          when (Proto =:= {?SOME, {?HANDLE_TAG, OP}} orelse Proto =:= ?NONE),
-               not is_map_key(?KEY_ID(?TO_JSON_KEY), Offs) ->
-            Pairs = [{?KEY_TEXT(K), ?SLOT_AT(Slots, Off)}
-                     || {K, Off} <- lists:keysort(2, maps:values(Offs))],
-            enc_object(Pairs, Cx, Ind, [Id | Seen]);
-        {?SOBJECT_TAG, ?ORDINARY, Proto, Props, _, ?ELEMS_NONE, _}
-          when (Proto =:= {?SOME, {?HANDLE_TAG, OP}} orelse Proto =:= ?NONE),
-               not is_map_key(?KEY_ID(?TO_JSON_KEY), Props) ->
-            enc_object(plain_pairs(Props), Cx, Ind, [Id | Seen]);
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, {?SOME, {?HANDLE_TAG, AP}}, Props, _, Els, _}
-          when map_size(Props) =:= 0 ->
-            enc_array(elems(Els, Len), Cx, Ind, [Id | Seen]);
-        {?SOBJECT_TAG, Kind, _, _, _, _, _} = Cell when ?IS_FUNCTION_KIND(Kind) ->
-            true = without_to_json(Cells, Cell, ?MAX_PROTO_HOPS),
-            skip;
-        _ -> throw(json_miss)
+%% Line starts the line that the object is on, and is empty with no gap. Memo
+%% holds how each shape met so far is written, for objects with one prototype
+object({?SSHAPEDOBJECT_TAG, Shape, Proto, Slots, Offs}, Id, Cx, Line, Seen, Acc, Memo) ->
+    Seen1 = entered(Id, Seen),
+    Line1 = deeper(Line, Cx),
+    Key = case Line of <<>> -> Shape; _ -> [Shape | byte_size(Line)] end,
+    case Memo of
+        #{Key := {Proto, Names, all}} ->
+            members(Names, tuple_to_list(Slots), Cx, Line1, ended(Line, $}), Seen1, Acc, Memo, ${);
+        #{Key := {Proto, Names, Picked}} ->
+            Values = [?SLOT_AT(Slots, Off) || Off <- Picked],
+            members(Names, Values, Cx, Line1, ended(Line, $}), Seen1, Acc, Memo, ${);
+        _ ->
+            Plan = shape_plan(Proto, Offs, Cx, Line1),
+            object({?SSHAPEDOBJECT_TAG, Shape, Proto, Slots, Offs}, Id, Cx, Line, Seen, Acc,
+                   Memo#{Key => Plan})
     end;
-enc(_, _, _, _) -> throw(json_miss).
+object({?SOBJECT_TAG, ?ORDINARY, Proto, Props, _, ?ELEMS_NONE, _}, Id, Cx, Line, Seen, Acc, Memo)
+  when not is_map_key(?KEY_ID(?TO_JSON_KEY), Props) ->
+    Seen1 = entered(Id, Seen),
+    Line1 = deeper(Line, Cx),
+    inherits_plainly(Proto, Cx),
+    Entries = case element(6, Cx) of
+        all -> lists:keysort(1, plain_entries(maps:to_list(Props)));
+        {only, Pick} -> picked_entries(Pick, Props, Proto, element(1, Cx))
+    end,
+    Names = [name(Text, Line1) || {_, Text, _} <- Entries],
+    Values = [V || {_, _, V} <- Entries],
+    members(Names, Values, Cx, Line1, ended(Line, $}), Seen1, Acc, Memo, ${);
+object({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, _, Els, _}, Id, Cx, Line, Seen, Acc, Memo)
+  when map_size(Props) =:= 0 ->
+    Seen1 = entered(Id, Seen),
+    case Proto of
+        {?SOME, P} when P =:= element(3, Cx) -> ok;
+        _ -> without_to_json(element(1, Cx), Proto, ?MAX_PROTO_HOPS)
+    end,
+    case elems(Els, Len) of
+        [] -> {<<Acc/binary, "[]">>, Memo};
+        Items when Line =:= <<>> ->
+            items(Items, Cx, <<>>, <<",">>, <<"]">>, Seen1, Acc, Memo, <<"[">>);
+        Items ->
+            Line1 = deeper(Line, Cx),
+            items(Items, Cx, Line1, <<$,, Line1/binary>>, ended(Line, $]), Seen1, Acc, Memo,
+                  <<$[, Line1/binary>>)
+    end;
+object({?SOBJECT_TAG, {?DATEOBJ_TAG, Ms}, {?SOME, P}, Props, [], ?ELEMS_NONE, _}, _, Cx, _, _,
+       Acc, Memo)
+  when map_size(Props) =:= 0, P =:= element(4, Cx) ->
+    Memo1 = case Memo of
+        #{dates := plain} -> Memo;
+        _ ->
+            'arc@rt@builtins@date':json_is_iso_text(element(7, Cx)) orelse throw(json_miss),
+            Memo#{dates => plain}
+    end,
+    {case 'arc@rt@builtins@date':iso_text(Ms) of
+        {?SOME, Text} -> <<Acc/binary, $", Text/binary, $">>;
+        ?NONE -> <<Acc/binary, "null">>
+    end, Memo1};
+object(_, _, _, _, _, _, _) -> throw(json_miss).
 
-plain_pairs(Props) ->
-    L = maps:to_list(Props),
-    Idx = lists:sort([{-1 - Slot, element(2, E)} || {Slot, E} <- L, Slot < 0]),
-    Named = lists:keysort(1, [named_entry(E) || {Slot, E} <- L, Slot >= 0, Slot band 1 =:= 0]),
-    [{key_text(K), value_of(P)}
-     || {K, P} <- Idx ++ [{K, P} || {_, K, P} <- Named], enumerable(P)].
+deeper(<<>>, _) -> <<>>;
+deeper(Line, Cx) -> <<Line:(byte_size(Line))/binary, (element(5, Cx))/binary>>.
 
-%% anything else is two names in one slot, or an accessor
-named_entry({K, P}) when element(1, P) =:= ?DATAPROPERTY_TAG ->
-    {element(?DATAPROPERTY_SEQ, P), K, P};
-named_entry(_) -> throw(json_miss).
+ended(<<>>, $}) -> <<"}">>;
+ended(Line, Bracket) -> <<Line:(byte_size(Line))/binary, Bracket>>.
 
-key_text(N) when is_integer(N) -> integer_to_binary(N);
-key_text(B) -> B.
+name(Text, Line) ->
+    Quoted = case clean(Text, 0) of
+        true -> <<$", Text/binary, $">>;
+        _ -> iolist_to_binary(quote_tree(Text))
+    end,
+    case Line of
+        <<>> -> <<Quoted:(byte_size(Quoted))/binary, $:>>;
+        _ -> <<Line:(byte_size(Line))/binary, Quoted/binary, ": ">>
+    end.
+
+inherits_plainly({?SOME, P}, Cx) when P =:= element(2, Cx) -> ok;
+inherits_plainly(Proto, Cx) -> without_to_json(element(1, Cx), Proto, ?MAX_PROTO_HOPS).
+
+%% the names of a shape's properties as they are written, and which slots they're for
+shape_plan(Proto, Offs, Cx, Line) ->
+    is_map_key(?KEY_ID(?TO_JSON_KEY), Offs) andalso throw(json_miss),
+    inherits_plainly(Proto, Cx),
+    case element(6, Cx) of
+        all ->
+            Keys = lists:keysort(2, maps:values(Offs)),
+            {Proto, [name(?KEY_TEXT(K), Line) || {K, _} <- Keys], all};
+        {only, Pick} ->
+            Picked = [{?KEY_TEXT(K), Off}
+                      || K <- Pick, Off <- picked_slot(K, Offs, Proto, element(1, Cx))],
+            {Proto, [name(Text, Line) || {Text, _} <- Picked], [Off || {_, Off} <- Picked]}
+    end.
+
+picked_slot(K, Offs, Proto, Cells) ->
+    case Offs of
+        #{?KEY_ID(K) := {K, Off}} -> [Off];
+        _ ->
+            not_inherited(K, Proto, Cells),
+            []
+    end.
+
+picked_entries(Pick, Props, Proto, Cells) ->
+    [Entry || K <- Pick, Entry <- picked_entry(K, Props, Proto, Cells)].
+
+picked_entry(K, Props, Proto, Cells) ->
+    case arc_rt_prop_map_ffi:get(Props, K) of
+        {ok, P} -> [{K, picked_text(K), value_of(P)}];
+        {error, nil} ->
+            not_inherited(K, Proto, Cells),
+            []
+    end.
+
+picked_text({?KEY_INDEX, I}) -> integer_to_binary(I);
+picked_text(K) -> ?KEY_TEXT(K).
+
+%% a list may name what only a prototype has
+not_inherited(_, ?NONE, _) -> ok;
+not_inherited(K, {?SOME, {?HANDLE_TAG, Id}}, Cells) ->
+    case arc_rt_arena_ffi:get(Id, Cells) of
+        {?SOBJECT_TAG, ?ORDINARY, Proto, Props, _, ?ELEMS_NONE, _} ->
+            arc_rt_prop_map_ffi:has_key(Props, K) andalso throw(json_miss),
+            not_inherited(K, Proto, Cells);
+        _ -> throw(json_miss)
+    end.
+
+%% throws on an object that is inside itself. a few are quicker to look through
+%% as a list, but not many
+entered(Id, Seen) when is_map(Seen) ->
+    is_map_key(Id, Seen) andalso throw(json_miss),
+    Seen#{Id => []};
+entered(Id, Seen) when length(Seen) >= 64 -> entered(Id, maps:from_keys(Seen, []));
+entered(Id, Seen) ->
+    lists:member(Id, Seen) andalso throw(json_miss),
+    [Id | Seen].
+
+%% each name comes with the line it is on. Before is the bracket until something
+%% has been written, then the comma, and End closes the object
+members([Name | Names], [V | Values], Cx, Line, End, Seen, Acc, Memo, Before) ->
+    case V of
+        {?HANDLE_TAG, Id} ->
+            case written_cell(Id, Cx) of
+                skip -> members(Names, Values, Cx, Line, End, Seen, Acc, Memo, Before);
+                Cell ->
+                    {Acc1, Memo1} = object(Cell, Id, Cx, Line, Seen,
+                                           <<Acc/binary, Before, Name/binary>>, Memo),
+                    members(Names, Values, Cx, Line, End, Seen, Acc1, Memo1, $,)
+            end;
+        _ when ?IS_LEFT_OUT(V) ->
+            members(Names, Values, Cx, Line, End, Seen, Acc, Memo, Before);
+        _ ->
+            Acc1 = scalar(V, <<Acc/binary, Before, Name/binary>>),
+            members(Names, Values, Cx, Line, End, Seen, Acc1, Memo, $,)
+    end;
+members([], [], _, _, End, _, Acc, Memo, $,) -> {<<Acc/binary, End/binary>>, Memo};
+members([], [], _, _, _, _, Acc, Memo, _) -> {<<Acc/binary, "{}">>, Memo}.
+
+%% Before goes in front of the next item, and Comma of those after it
+items([V | Items], Cx, Line, Comma, End, Seen, Acc, Memo, Before) when is_integer(V) ->
+    Acc1 = <<Acc/binary, Before/binary, (integer_to_binary(V))/binary>>,
+    items(Items, Cx, Line, Comma, End, Seen, Acc1, Memo, Comma);
+items([{?HANDLE_TAG, Id} | Items], Cx, Line, Comma, End, Seen, Acc, Memo, Before) ->
+    Acc1 = <<Acc/binary, Before/binary>>,
+    {Acc2, Memo1} = case written_cell(Id, Cx) of
+        skip -> {<<Acc1/binary, "null">>, Memo};
+        Cell -> object(Cell, Id, Cx, Line, Seen, Acc1, Memo)
+    end,
+    items(Items, Cx, Line, Comma, End, Seen, Acc2, Memo1, Comma);
+items([V | Items], Cx, Line, Comma, End, Seen, Acc, Memo, Before) ->
+    Item = case V of
+        _ when ?IS_LEFT_OUT(V) -> null;
+        _ -> V
+    end,
+    Acc1 = scalar(Item, <<Acc/binary, Before/binary>>),
+    items(Items, Cx, Line, Comma, End, Seen, Acc1, Memo, Comma);
+items([], _, _, _, End, _, Acc, Memo, _) -> {<<Acc/binary, End/binary>>, Memo}.
+
+%% place in the order, name and value of each property that is written. Indices
+%% come first, so theirs are below 0
+plain_entries([{Slot, Entry} | Rest]) ->
+    case element(2, Entry) of
+        _ when Slot >= 0, Slot band 1 =:= 1 -> plain_entries(Rest); % a private name
+        P when element(1, P) =/= ?DATAPROPERTY_TAG -> throw(json_miss);
+        P when element(?DATAPROPERTY_ENUMERABLE, P) =/= true -> plain_entries(Rest);
+        P when Slot < 0 ->
+            I = -1 - Slot,
+            [{I - 16#100000000, integer_to_binary(I), element(?DATAPROPERTY_VALUE, P)}
+             | plain_entries(Rest)];
+        P ->
+            [{element(?DATAPROPERTY_SEQ, P), element(1, Entry), element(?DATAPROPERTY_VALUE, P)}
+             | plain_entries(Rest)]
+    end;
+plain_entries([]) -> [].
 
 value_of(P) when element(1, P) =:= ?DATAPROPERTY_TAG -> element(?DATAPROPERTY_VALUE, P);
 value_of(_) -> throw(json_miss).
-
-enumerable(P) when element(1, P) =:= ?DATAPROPERTY_TAG ->
-    element(?DATAPROPERTY_ENUMERABLE, P) =:= true;
-enumerable(_) -> throw(json_miss).
 
 elems(_, 0) -> [];
 elems({?ELEMS_DENSE, A}, Len) ->
@@ -715,25 +856,3 @@ elems({?ELEMS_SHIFTED, Off, A}, Len) ->
         ?NONE -> throw(json_miss)
     end;
 elems(_, _) -> throw(json_miss).
-
-enc_object(Pairs, {_, _, _, Gap} = Cx, Ind, Seen) ->
-    Ind1 = <<Ind/binary, Gap/binary>>,
-    Members = [member(quote_tree(K), enc(V, Cx, Ind1, Seen), Gap) || {K, V} <- Pairs],
-    case [M || M <- Members, M =/= skip] of
-        [] -> <<"{}">>;
-        Ms when Gap =:= <<>> -> [${, lists:join($,, Ms), $}];
-        Ms -> [${, $\n, Ind1, lists:join([$,, $\n, Ind1], Ms), $\n, Ind, $}]
-    end.
-
-member(_, skip, _) -> skip;
-member(K, V, <<>>) -> [K, $:, V];
-member(K, V, _) -> [K, <<": ">>, V].
-
-enc_array(Items, {_, _, _, Gap} = Cx, Ind, Seen) ->
-    Ind1 = <<Ind/binary, Gap/binary>>,
-    Vs = [case enc(V, Cx, Ind1, Seen) of skip -> <<"null">>; E -> E end || V <- Items],
-    case Vs of
-        [] -> <<"[]">>;
-        _ when Gap =:= <<>> -> [$[, lists:join($,, Vs), $]];
-        _ -> [$[, $\n, Ind1, lists:join([$,, $\n, Ind1], Vs), $\n, Ind, $]]
-    end.
