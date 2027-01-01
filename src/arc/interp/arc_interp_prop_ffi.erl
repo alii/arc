@@ -343,7 +343,7 @@ get_elem(_, S, Idx) when is_integer(Idx), ?IS_STR(S) ->
         {?SOME, Ch} -> Ch;
         ?NONE -> miss
     end;
-get_elem(St, {?HANDLE_TAG, _} = Obj, Key) when ?IS_STR(Key) ->
+get_elem(St, {?HANDLE_TAG, _} = Obj, Key) when ?IS_STR(Key); is_number(Key) ->
     case arc_rt_val_ffi:property_key_of(Key) of
         {?STRINGKEY_TAG, {?KEY_NAMED, _, _} = K} ->
             object_get(St, element(?HANDLE_ID, Obj), K, undefined);
@@ -592,9 +592,13 @@ put_elem(St, {?HANDLE_TAG, Id}, Idx, V)
           when is_atom(Kind), Idx =< ?MAX_ARRAY_INDEX ->
             put_prop(St, Cells, Id, Cell, {?KEY_INDEX, Idx}, ?INDEX_SLOT(Idx), <<>>, V,
                      true);
+        %% a shape has no place for an index
+        {?SSHAPEDOBJECT_TAG, _, _, _, _} = Cell when Idx =< ?MAX_ARRAY_INDEX ->
+            put_prop(St, Cells, Id, 'arc@rt@obj':as_sobject(Cell), {?KEY_INDEX, Idx},
+                     ?INDEX_SLOT(Idx), <<>>, V, true);
         _ -> miss
     end;
-put_elem(St, {?HANDLE_TAG, Id} = Obj, Key, V) when ?IS_STR(Key) ->
+put_elem(St, {?HANDLE_TAG, Id} = Obj, Key, V) when ?IS_STR(Key); is_number(Key) ->
     case arc_rt_val_ffi:property_key_of(Key) of
         {?STRINGKEY_TAG, {?KEY_NAMED, _, _} = K} ->
             case put_field(St, Obj, K, V, true) of
