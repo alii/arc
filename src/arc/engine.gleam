@@ -123,7 +123,11 @@ pub fn collect_garbage(engine: Engine(host)) -> Engine(host) {
   let meta = engine.agent.store.meta
   case meta.minors_since_major == 0 && dict.is_empty(meta.ran_once) {
     True -> engine
-    False -> Engine(..engine, agent: rt_gc.collect(engine.agent, []))
+    False ->
+      Engine(
+        ..engine,
+        agent: rt_gc.collect(engine.agent, []) |> rt_gc.forget_dead_units([]),
+      )
   }
 }
 
@@ -263,6 +267,9 @@ fn settle(
 }
 
 /// §16.1.6 run a script then drain microtasks
+///
+/// The functions of a big script are compiled when they are first called. Use
+/// `eval_script` to choose.
 pub fn eval(
   engine: Engine(host),
   source: String,
@@ -276,18 +283,11 @@ pub fn eval_with(
   source: String,
   drain: Drain,
 ) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
-  use <- rt_store.with_room
-  use template <- result.map(
-    compile_task.run(string.byte_size(source), fn() {
-      use #(body, scopes) <- result.try(
-        parser.parse_script(source) |> result.map_error(ParseError),
-      )
-      compiler.compile_script(body, scopes) |> result.map_error(CompileError)
-    })
-    |> result.map(bytecode.shared),
-  )
-  let #(completion, st) = entry.run_script(engine.agent, template)
-  settle(engine, completion, st, drain)
+  let compile_now = case compile_task.is_lazy(source) {
+    True -> Some(set.new())
+    False -> None
+  }
+  run_script(engine, source, compile_now, drain)
 }
 
 /// like eval_with, but you choose when the script's functions are compiled.
@@ -298,30 +298,50 @@ pub fn eval_script(
   compile_functions functions: FunctionCompile,
   drain drain: Drain,
 ) -> Result(#(Outcome, Script, Engine(host)), EvalError(host)) {
-  use <- rt_store.with_room
   let fingerprint = hints.fingerprint(source)
   let compile_now = case functions {
     AtLoad -> None
     OnFirstCall(except:) -> Some(hints.starts_for(except, fingerprint))
   }
-  use template <- result.map(
-    compile_task.run(string.byte_size(source), fn() {
-      use #(body, scopes) <- result.try(
-        case compile_now {
-          None -> parser.parse_script(source)
-          Some(compile_now) -> parser.parse_script_lazily(source, compile_now:)
-        }
-        |> result.map_error(ParseError),
-      )
-      compiler.compile_script(body, scopes) |> result.map_error(CompileError)
-    })
-    |> result.map(bytecode.shared),
-  )
   let unit_id = rt_store.upcoming_unit_id(engine.agent)
-  let #(completion, st) = entry.run_script(engine.agent, template)
-  let #(outcome, engine) = settle(engine, completion, st, drain)
+  use #(outcome, engine) <- result.map(run_script(
+    engine,
+    source,
+    compile_now,
+    drain,
+  ))
   let compiled_at_load = option.unwrap(compile_now, set.new())
   #(outcome, Script(unit_id:, fingerprint:, compiled_at_load:), engine)
+}
+
+fn run_script(
+  engine: Engine(host),
+  source: String,
+  // where the functions start that don't wait for their first calls, or None
+  // if none waits
+  compile_now: Option(Set(Int)),
+  drain: Drain,
+) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
+  use <- rt_store.with_room
+  let parse = case compile_now {
+    None -> parser.parse_script
+    Some(compile_now) -> parser.parse_script_lazily(_, compile_now:)
+  }
+  use template <- result.map(
+    {
+      use <- compile_task.run(
+        string.byte_size(source),
+        lazy: option.is_some(compile_now),
+      )
+      use #(body, scopes) <- result.try(
+        parse(source) |> result.map_error(ParseError),
+      )
+      compiler.compile_script(body, scopes) |> result.map_error(CompileError)
+    }
+    |> result.map(bytecode.shared),
+  )
+  let #(completion, st) = entry.run_script(engine.agent, template)
+  settle(engine, completion, st, drain)
 }
 
 /// The hints `script` was loaded with, plus every function of it this engine

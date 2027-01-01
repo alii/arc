@@ -1,7 +1,10 @@
 import arc/bytecode/lazy
 import arc/bytecode/lexical
 import arc/compiler
+import arc/compiler/compile_task
+import arc/compiler/scope
 import arc/internal/tuple_array.{type TupleArray}
+import arc/interp/frames
 import arc/interp/kernel
 import arc/interp/state.{type State, type StepExit, Frame, State}
 import arc/interp/thread
@@ -107,12 +110,16 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
       Ok(template) -> Ok(#(template, agent))
       Error(Nil) ->
         case
-          compiler.compile_function_alone(
-            bytes,
-            is_module:,
-            function:,
-            lazy: True,
-          )
+          {
+            let scope.FnSource(start:, end:, ..) = function.source
+            use <- compile_task.run(end - start, lazy: True)
+            compiler.compile_function_alone(
+              bytes,
+              is_module:,
+              function:,
+              lazy: True,
+            )
+          }
         {
           Ok(template) -> {
             let #(template, agent) =
@@ -153,7 +160,7 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
     )
   State(
     ..state,
-    agent: adopt(agent, callee, kept, env),
+    agent: adopt(agent, callee, kept, env) |> frames.name_top(template),
     frame: Frame(..state.frame, func: threaded),
     locals:,
     pc: 1,

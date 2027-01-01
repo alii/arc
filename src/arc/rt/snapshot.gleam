@@ -137,6 +137,7 @@ fn image(st: Agent) -> Image {
       hooks: _,
       next_template_id:,
       unit_texts:,
+      texts_kept: _,
       kept: _,
       template_objects:,
       host_fns: _,

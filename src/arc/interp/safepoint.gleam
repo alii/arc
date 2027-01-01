@@ -9,7 +9,8 @@ pub fn maybe_collect_at_return(state: State) -> State {
     True ->
       State(
         ..state,
-        agent: rt_gc.collect_some(state.agent, state.frame_roots(state)),
+        agent: rt_gc.collect_some(state.agent, state.frame_roots(state))
+          |> rt_gc.forget_dead_units(state.running_units(state)),
       )
     False -> state
   }

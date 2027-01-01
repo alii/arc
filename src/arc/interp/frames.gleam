@@ -28,6 +28,15 @@ pub fn pop_frame_info(agent: Agent) -> Agent {
   }
 }
 
+/// the innermost call, listed already, turns out to be of `template`
+pub fn name_top(agent: Agent, template: FuncTemplate) -> Agent {
+  case agent.frames {
+    [FrameInfo(line:, ..), ..rest] ->
+      Agent(..agent, frames: [frame_info_at(template, line), ..rest])
+    [Unlisted(..), ..] | [] -> agent
+  }
+}
+
 // catch frames and call_depth up with the calls threaded code made
 pub fn sync(frame: Frame, agent: Agent, pc: Int) -> Agent {
   let depth = frame.depth

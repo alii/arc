@@ -82,6 +82,7 @@ pub fn new(hooks: HostHooks) -> Store {
       hooks:,
       next_template_id: 1,
       unit_texts: dict.new(),
+      texts_kept: 0,
       kept: types.Kept(
         below: 0,
         cells: arena.new(),

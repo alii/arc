@@ -2226,6 +2226,8 @@ pub type StoreMeta {
     next_template_id: Int,
     // the text of each unit that left functions for their first calls
     unit_texts: Dict(Int, UnitText),
+    // how many bytes of those there were after the last look for dead ones
+    texts_kept: Int,
     kept: Kept,
     template_objects: Dict(String, Handle),
     host_fns: Dict(Int, HostFnEntry),

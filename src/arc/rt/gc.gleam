@@ -25,6 +25,8 @@ import arc/rt/types.{
   WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
   job_queue_to_list,
 }
+import gleam/bit_array
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
@@ -88,6 +90,7 @@ fn roots_with(st: Agent, jobs: fn(JobQueue) -> List(Job)) -> List(Int) {
       hooks: _,
       next_template_id: _,
       unit_texts: _,
+      texts_kept: _,
       kept: _,
       // pinned when made
       template_objects: _,
@@ -346,7 +349,7 @@ fn push_birth_refs(birth: types.FnBirth, acc: List(Int)) -> List(Int) {
 // turn boundary only, call_depth 0; called by name from arc_aot_run_ffi
 pub fn maybe_collect(st: Agent) -> Agent {
   case st.call_depth == 0 && is_due(st) {
-    True -> collect_some(st, [])
+    True -> collect_some(st, []) |> forget_dead_units([])
     False -> st
   }
 }
@@ -485,6 +488,56 @@ fn collect_above_kept(
       ),
     ),
   )
+}
+
+// looking for dead units goes through every cell, so there has to be about as
+// much new text as there was left the last time, and at least this many bytes
+const least_new_text = 1_000_000
+
+/// Lets go of the text of each unit that nothing can run a function of any more,
+/// and of what was compiled from it. `running` names the units of the frames
+/// that run now. Does nothing unless a full gc just ended and there is much new
+/// text.
+pub fn forget_dead_units(st: Agent, running: List(Int)) -> Agent {
+  let meta = st.store.meta
+  let texts = text_size(meta.unit_texts)
+  use <- bool.guard(
+    meta.minors_since_major > 0 || texts < 2 * meta.texts_kept + least_new_text,
+    st,
+  )
+  let live = {
+    use live, _, cell <- fold_cells(st.cells, set.from_list(running))
+    case cell {
+      SObject(kind: BytecodeFn(unit_id:, ..), ..)
+      | SGenerator(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..)
+      | SAsyncGen(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..)
+      | SAsyncContext(resume: ResumeFrame(SuspendedFrame(unit_id:, ..)), ..) ->
+        set.insert(live, unit_id)
+      _ -> live
+    }
+  }
+  let unit_texts =
+    dict.filter(meta.unit_texts, fn(unit, _) { set.contains(live, unit) })
+  let lazy_code =
+    dict.filter(meta.lazy_code, fn(key, _) { dict.has_key(unit_texts, key.0) })
+  rt_store.with_meta(
+    st,
+    types.StoreMeta(
+      ..meta,
+      unit_texts:,
+      lazy_code:,
+      texts_kept: text_size(unit_texts),
+    ),
+  )
+}
+
+fn fold_cells(cells: Arena(Cell), initial: a, f: fn(a, Int, Cell) -> a) -> a {
+  arena.fold(fn(id, cell, acc) { f(acc, id, cell) }, initial, cells)
+}
+
+fn text_size(texts: Dict(Int, types.UnitText)) -> Int {
+  use size, _, text <- dict.fold(texts, 0)
+  size + bit_array.byte_size(text.bytes)
 }
 
 @external(erlang, "arc_rt_callees_ffi", "keep")

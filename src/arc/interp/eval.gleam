@@ -26,6 +26,7 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/set
 import gleam/string
 
 // entry.run, passed in to break the import cycle
@@ -43,21 +44,34 @@ type Compile =
   fn(List(ast.StmtWithLine), scope_builder.ScopeBuilder) ->
     Result(FuncTemplate, compiler.CompileError)
 
+// code that sees only globals
+fn compile_global(
+  agent: Agent,
+  source: String,
+  compile: Compile,
+) -> Result(FuncTemplate, #(JsVal, Agent)) {
+  let lazy = compile_task.is_lazy(source)
+  let parse = case lazy {
+    True -> parser.parse_script_lazily(_, compile_now: set.new())
+    False -> parser.parse_script
+  }
+  compile_source(agent, source, parse, compile, lazy:)
+}
+
 fn compile_source(
   agent: Agent,
   source: String,
   parse: Parse,
   compile: Compile,
+  lazy lazy: Bool,
 ) -> Result(FuncTemplate, #(JsVal, Agent)) {
-  let compiled =
-    compile_task.run(string.byte_size(source), fn() {
-      case parse(source) {
-        Error(err) -> Error(parser.error_to_string(err))
-        Ok(#(body, scopes)) ->
-          compile(body, scopes)
-          |> result.map_error(compiler.error_message)
-      }
-    })
+  let compiled = {
+    use <- compile_task.run(string.byte_size(source), lazy:)
+    use #(body, scopes) <- result.try(
+      parse(source) |> result.map_error(parser.error_to_string),
+    )
+    compile(body, scopes) |> result.map_error(compiler.error_message)
+  }
   // a few lines have little to share and are mostly run the once
   case string.byte_size(source) < 4096 {
     True -> compiled
@@ -138,12 +152,7 @@ pub fn hook(
     ScriptEval -> compiler.compile_script
   }
   let outcome = {
-    use template <- result.try(compile_source(
-      agent,
-      source,
-      parser.parse_script,
-      compile,
-    ))
+    use template <- result.try(compile_global(agent, source, compile))
     // compiled code calls builtins at no depth, and its values are no gc roots
     let depth = agent.call_depth
     let agent = Agent(..agent, call_depth: int.max(depth, 1))
@@ -213,10 +222,9 @@ pub fn direct(
       )
     KStr(source), None -> {
       let outcome = {
-        use template <- result.map(compile_source(
+        use template <- result.map(compile_global(
           caller.agent,
           source,
-          parser.parse_script,
           compiler.compile_eval,
         ))
         run_bracketed(caller.agent, script_activation(_, template), run)
@@ -271,6 +279,7 @@ fn run_direct_eval(
       source,
       parse,
       compile,
+      lazy: False,
     ))
     use boxes <- result.try(caller_boxes(caller, name_table))
     let padding = template.local_count - list.length(boxes)

@@ -230,8 +230,17 @@ fn compile_function(
   eng: Engine(host),
   source: String,
 ) -> Result(#(JsVal, Engine(host)), StartError) {
-  case engine.eval(eng, source) {
-    Ok(#(Returned(function), eng)) -> {
+  // every runtime starts from what this makes, so a function compiled here is
+  // one that no runtime has to compile
+  let evaluated =
+    engine.eval_script(
+      eng,
+      source,
+      compile_functions: engine.AtLoad,
+      drain: rt_async.drain,
+    )
+  case evaluated {
+    Ok(#(Returned(function), _script, eng)) -> {
       let #(Nil, eng) =
         engine.with_context(eng, fn(ctx) {
           let st = case rt_val.handle_of(function) {
@@ -242,7 +251,7 @@ fn compile_function(
         })
       Ok(#(function, eng))
     }
-    Ok(#(Threw(thrown), eng)) ->
+    Ok(#(Threw(thrown), _script, eng)) ->
       Error(BootstrapFailed(engine.format_error(eng, thrown)))
     Error(err) -> Error(BootstrapFailed(engine.eval_error_message(err)))
   }

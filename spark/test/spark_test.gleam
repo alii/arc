@@ -5227,18 +5227,19 @@ pub fn a_script_s_functions_can_wait_for_their_first_calls_test() {
     "function joined(a, b) { /* long enough to be worth leaving for later */ return a + '/' + b; }
      function unused(a) { /* long enough to be worth leaving for later */ return a; }
      joined('/a', 'b')"
+  let compiled_late = fn(rt) {
+    dict.size(engine.agent(spark.engine(rt)).store.meta.lazy_code)
+  }
   let load = fn(except) {
+    let rt = node_runtime()
+    // functions of the builtins
+    let before = compiled_late(rt)
     let assert Ok(#(Returned(value), script, rt)) =
-      spark.eval_script(
-        node_runtime(),
-        source,
-        compile_functions: OnFirstCall(except:),
-      )
+      spark.eval_script(rt, source, compile_functions: OnFirstCall(except:))
     assert classify(value) == KStr("/a/b")
     #(
       engine.learned_hints(spark.engine(rt), script),
-      // counts the functions compiled on their first call
-      dict.size(engine.agent(spark.engine(rt)).store.meta.lazy_code),
+      compiled_late(rt) - before,
     )
   }
   let #(learned, late) = load(hints.none())
