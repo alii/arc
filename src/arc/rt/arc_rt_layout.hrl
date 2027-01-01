@@ -225,6 +225,7 @@
 -define(SETITER_VALUES, set_iter_values).
 
 -define(PROMISEOBJ_TAG, promise_obj).
+-define(PROMISEFULFILLED_TAG, promise_fulfilled).
 
 -define(GENERATOROBJ_TAG, generator_obj).
 -define(GENERATOROBJ_DATA, 2).
@@ -326,6 +327,7 @@
 -define(VALUE_KEY, {?KEY_NAMED, 6431809066390, <<"value">>}).
 -define(ITERATOR_KEY, {?KEY_NAMED, 2987535397367754, <<"iterator">>}).
 -define(NEXT_KEY, {?KEY_NAMED, 24588444114, <<"next">>}).
+-define(CONSTRUCTOR_KEY, {?KEY_NAMED, 194569011983933316, <<"constructor">>}).
 -define(KEYS_KEY, {?KEY_NAMED, 24387118542, <<"keys">>}).
 -define(VALUES_KEY, {?KEY_NAMED, 1646543120995790, <<"values">>}).
 -define(ENTRIES_KEY, {?KEY_NAMED, 402432052401903054, <<"entries">>}).
@@ -334,8 +336,9 @@
 -define(INDEX_KEY, {?KEY_NAMED, 6209341068770, <<"index">>}).
 -define(INPUT_KEY, {?KEY_NAMED, 6209344230866, <<"input">>}).
 -define(GROUPS_KEY, {?KEY_NAMED, 1580864682443214, <<"groups">>}).
-%% SymbolId for Symbol.iterator
+%% SymbolId
 -define(SYMBOL_ITERATOR, {well_known_symbol, sym_iterator}).
+-define(SYMBOL_SPECIES, {well_known_symbol, sym_species}).
 
 %% Elements
 -define(ELEMS_NONE, no_elements).

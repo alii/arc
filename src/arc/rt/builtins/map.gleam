@@ -116,9 +116,9 @@ fn map_constructor(
       r.map.prototype
     })
   let iterable = first_arg_or_undefined(args)
-  let plain = case iteration.has_method(st, proto, names.set, MapN(MapSet)) {
-    True -> iteration.entries(st, iterable)
-    False -> Observable
+  let plain = case iteration.engine_method(st, proto, names.set, MapN(MapSet)) {
+    Some(_) -> iteration.entries(st, iterable)
+    None -> Observable
   }
   use <- when_observable(plain, fn(st, entries) {
     let entries =

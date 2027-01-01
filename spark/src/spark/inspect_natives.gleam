@@ -13,9 +13,9 @@ import arc/rt/types.{
   IntlObj, IteratorHelperObj, MapIterEntries, MapIterKeys, MapIterValues,
   MapIterator, MapObj, ModuleNamespace, NativeFn, NumberObj, PromiseFulfilled,
   PromiseObj, PromisePending, PromiseRejected, ProxyObj, RawJsonObj, RegExpObj,
-  SObject, SPromiseData, SetIterEntries, SetIterValues, SetIterator, SetObj,
-  ShadowRealmObj, Shared, StringIterator, StringObj, SymbolObj, TemporalObj,
-  TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
+  SObject, SetIterEntries, SetIterValues, SetIterator, SetObj, ShadowRealmObj,
+  Shared, StringIterator, StringObj, SymbolObj, TemporalObj, TypedArrayObj,
+  WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
   WrapForValidIteratorObj, map_key_to_js, mk_bool, mk_int, mk_null, mk_object,
   mk_string, mk_symbol, mk_undefined,
 }
@@ -37,7 +37,7 @@ pub fn natives() -> List(HostMethod(host)) {
     // [0 pending | 1 fulfilled | 2 rejected, result], undefined if no promise
     HostMethod("promiseDetails", 1, fn(ctx, args, _this) {
       case promise_state(ctx, host.first_arg(args)) {
-        Some(PromisePending(_)) -> pair(ctx, mk_int(0), mk_undefined())
+        Some(PromisePending(..)) -> pair(ctx, mk_int(0), mk_undefined())
         Some(PromiseFulfilled(value)) -> pair(ctx, mk_int(1), value)
         Some(PromiseRejected(reason)) -> pair(ctx, mk_int(2), reason)
         None -> #(Ok(mk_undefined()), ctx)
@@ -97,11 +97,7 @@ fn promise_state(
   value: JsVal,
 ) -> option.Option(types.PromiseState) {
   case object_kind(ctx, value) {
-    Some(PromiseObj(data:)) ->
-      case rt_store.cell_get(ctx.agent, data) {
-        SPromiseData(state:, ..) -> Some(state)
-        _ -> None
-      }
+    Some(PromiseObj(state:, ..)) -> Some(state)
     _ -> None
   }
 }

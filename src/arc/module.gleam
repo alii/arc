@@ -899,7 +899,7 @@ fn drive_top_level_await(
       BodyThrew(reason),
       st,
     )
-    rt_async.PromiseRecord(state: PromisePending(_), ..) -> #(
+    rt_async.PromiseRecord(state: PromisePending(..), ..) -> #(
       BodyPending(promise),
       st,
     )

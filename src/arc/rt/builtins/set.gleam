@@ -124,9 +124,9 @@ fn set_constructor(
       r.set.prototype
     })
   let iterable = first_arg_or_undefined(args)
-  let plain = case iteration.has_method(st, proto, names.add, SetN(SetAdd)) {
-    True -> iteration.values(st, iterable)
-    False -> Observable
+  let plain = case iteration.engine_method(st, proto, names.add, SetN(SetAdd)) {
+    Some(_) -> iteration.values(st, iterable)
+    None -> Observable
   }
   use <- when_observable(plain, fn(st, values) {
     let entries = ordered_entries.from_list(list.map(values, set_entry))

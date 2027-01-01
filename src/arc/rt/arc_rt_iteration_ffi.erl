@@ -8,7 +8,7 @@
 %%   {that number, the realm's id, what is known of each way to iterate}
 %% where each is none or {prototype of what is iterated, what it had there, next}
 -module(arc_rt_iteration_ffi).
--export([start/2, start_view/3, of_array/2, learn/2, values/2, entries/2, has_method/4]).
+-export([start/2, start_view/3, of_array/2, learn/2, values/2, entries/2, engine_method/4]).
 
 -include("arc_rt_layout.hrl").
 
@@ -232,14 +232,18 @@ dense_list({?ELEMS_SHIFTED, Off, A}, Len) ->
     end;
 dense_list(_, _) -> miss.
 
-%% whether the object's own Key is still the function that the engine made for Token
-has_method(St, {?HANDLE_TAG, Id}, Key, Token) ->
+%% the object's own Key, if that is still the function that the engine made for Token
+engine_method(St, {?HANDLE_TAG, Id}, Key, Token) ->
     Cells = element(?AGENT_CELLS, St),
     Slot = ?KEY_ID(Key),
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, _, _, #{Slot := {_, Prop}}, _, _, _} ->
-            token_of(Cells, value(Prop)) =:= Token;
-        _ -> false
+            Fn = value(Prop),
+            case token_of(Cells, Fn) of
+                Token -> {?SOME, Fn};
+                _ -> ?NONE
+            end;
+        _ -> ?NONE
     end.
 
 record({?HANDLE_TAG, _} = Next, V, View) -> {?ARC_ITER, V, 0, Next, View};

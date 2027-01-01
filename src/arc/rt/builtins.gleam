@@ -547,10 +547,10 @@ pub fn dispatch_native(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   case token {
-    PromiseResolveFn(promise:, already_resolved:) ->
-      rt_async.promise_resolve_fn(st, promise, already_resolved, args)
-    PromiseRejectFn(promise:, already_resolved:) ->
-      rt_async.promise_reject_fn(st, promise, already_resolved, args)
+    PromiseResolveFn(promise:, turn:) ->
+      rt_async.promise_resolve_fn(st, promise, turn, args)
+    PromiseRejectFn(promise:, turn:) ->
+      rt_async.promise_reject_fn(st, promise, turn, args)
     AsyncGenResume(gen:, is_throw:, kind:) -> #(
       mk_undefined(),
       rt_async.asyncgen_resume(

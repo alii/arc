@@ -276,7 +276,8 @@ pub fn born_shapes_test() {
 }
 
 pub fn kind_tags_test() {
-  assert tag_of(types.PromiseObj(Handle(1))) == tag("PROMISEOBJ_TAG")
+  assert tag_of(types.PromiseObj(types.PromisePending([], 0), False))
+    == tag("PROMISEOBJ_TAG")
   assert tag_of(types.ArrayBufferObj(unsafe.coerce(Nil)))
     == tag("ARRAYBUFFEROBJ_TAG")
   let entries = ordered_entries.insert(ordered_entries.new(), "k", 1)
@@ -470,6 +471,7 @@ pub fn keys_and_elements_test() {
       #("VALUE_KEY", "value"),
       #("ITERATOR_KEY", "iterator"),
       #("NEXT_KEY", "next"),
+      #("CONSTRUCTOR_KEY", "constructor"),
       #("KEYS_KEY", "keys"),
       #("VALUES_KEY", "values"),
       #("ENTRIES_KEY", "entries"),
@@ -490,6 +492,7 @@ pub fn keys_and_elements_test() {
   assert element_of(2, dyn(StringKey(named("x")))) == dyn(named("x"))
   assert tag_of(SymbolKey(types.symbol_iterator)) == tag("SYMBOLKEY_TAG")
   assert dyn(types.symbol_iterator) == tag("SYMBOL_ITERATOR")
+  assert dyn(types.symbol_species) == tag("SYMBOL_SPECIES")
   assert dyn(NoElements) == tag("ELEMS_NONE")
   let arr = tree_array.from_list([types.mk_string("a")])
   assert tag_of(Dense(arr)) == tag("ELEMS_DENSE")

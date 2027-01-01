@@ -101,7 +101,7 @@ fn inspect_object(
             n -> "[Function: " <> n <> "]"
           }
         }
-        PromiseObj(_) -> "Promise {}"
+        PromiseObj(..) -> "Promise {}"
         ProxyObj(..) ->
           case rt_val.is_callable(st, types.mk_object(h)) {
             True -> "[Function (Proxy)]"

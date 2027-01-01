@@ -420,8 +420,9 @@ pub type MethodInstallKind {
 
 // new tokens: prototype methods are <Type><Method>, statics end in Static
 pub type NativeToken {
-  PromiseResolveFn(promise: Handle, already_resolved: Handle)
-  PromiseRejectFn(promise: Handle, already_resolved: Handle)
+  // of use while the promise is pending and has been resolved that many times
+  PromiseResolveFn(promise: Handle, turn: Int)
+  PromiseRejectFn(promise: Handle, turn: Int)
   AsyncGenResume(gen: Handle, is_throw: Bool, kind: AsyncGenResumeKind)
   ObjectN(ObjectNative)
   FunctionN(FunctionNative)
@@ -1735,7 +1736,7 @@ pub type ObjKind {
   MapIterator(target: Handle, index: Int, kind: MapIterKind)
   SetIterator(target: Handle, index: Int, kind: SetIterKind)
   StringIterator(source: String, index: Int)
-  PromiseObj(data: Handle)
+  PromiseObj(state: PromiseState, is_handled: Bool)
   GeneratorObj(data: Handle)
   AsyncGeneratorObj(data: Handle)
   AsyncFromSyncIterator(sync_rec: Handle)
@@ -1760,7 +1761,6 @@ pub type Cell {
     extensible: Bool,
   )
   SBox(value: JsVal)
-  SPromiseData(state: PromiseState, is_handled: Bool)
   SGenerator(state: GeneratorState, resume: Resume)
   SAsyncGen(
     state: AsyncGenState,
@@ -1770,6 +1770,12 @@ pub type Cell {
   )
   SAsyncContext(resume: Resume, promise: Handle)
   SDisposeCapability(resources: List(DisposeResource))
+  SGather(
+    kind: GatherKind,
+    promise: Handle,
+    remaining: Int,
+    values: TreeArray(JsVal),
+  )
   // offsets mirrors the shape so reads skip the table
   SShapedObject(
     shape_id: Int,
@@ -1850,6 +1856,14 @@ pub type ReactionHandler {
   Handler(fun: JsVal)
   IdentityPassThrough
   ThrowerPassThrough
+  GatherValue(into: Handle, index: Int)
+  GatherReason(into: Handle, index: Int)
+}
+
+pub type GatherKind {
+  GatherValues
+  GatherOutcomes
+  GatherErrors
 }
 
 pub type PromiseReaction {
@@ -1864,7 +1878,8 @@ pub type PromiseReaction {
 }
 
 pub type PromiseState {
-  PromisePending(reactions: List(PromiseReaction))
+  // turn counts the thenables it was resolved with
+  PromisePending(reactions: List(PromiseReaction), turn: Int)
   PromiseFulfilled(JsVal)
   PromiseRejected(JsVal)
 }
@@ -1884,6 +1899,8 @@ pub type Job {
     reject: JsVal,
     snapshot: JsVal,
   )
+  // a promise of the engine's own as the thenable
+  AdoptJob(promise: Handle, by: Handle, then_fn: JsVal, snapshot: JsVal)
   HostJob(run: fn(Agent) -> Agent)
 }
 

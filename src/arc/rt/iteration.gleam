@@ -2,6 +2,7 @@
 
 import arc/bytecode/key.{type PropertyKey}
 import arc/rt/types.{type Agent, type Handle, type JsVal, type NativeToken}
+import gleam/option.{type Option}
 
 pub type Iterated(a) {
   Plain(values: List(a), st: Agent)
@@ -16,14 +17,14 @@ pub fn values(st: Agent, iterable: JsVal) -> Iterated(JsVal)
 @external(erlang, "arc_rt_iteration_ffi", "entries")
 pub fn entries(st: Agent, iterable: JsVal) -> Iterated(#(JsVal, JsVal))
 
-// whether the object's own property is still the function the engine made
-@external(erlang, "arc_rt_iteration_ffi", "has_method")
-pub fn has_method(
+/// the object's own property, if that is still the function the engine made
+@external(erlang, "arc_rt_iteration_ffi", "engine_method")
+pub fn engine_method(
   st: Agent,
   object: Handle,
   key: PropertyKey,
   token: NativeToken,
-) -> Bool
+) -> Option(JsVal)
 
 /// what to do with all of them, or else otherwise
 pub fn when_observable(

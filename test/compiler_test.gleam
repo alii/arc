@@ -83,7 +83,7 @@ fn promise_settlement(
   case rt_async.promise_data(st, promise).state {
     PromiseFulfilled(v) -> Some(Ok(rt_helpers.classify(v)))
     PromiseRejected(r) -> Some(Error(rt_helpers.classify(r)))
-    PromisePending(_) -> None
+    PromisePending(..) -> None
   }
 }
 
