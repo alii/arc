@@ -60,6 +60,11 @@ pub fn get_iterator_from_method(
   method: JsVal,
 ) -> #(IteratorRecord, Agent) {
   let #(iter, st) = call(st, method, obj, [])
+  iterator_returned(st, iter)
+}
+
+// the rest of that, when iter is what the method returned
+pub fn iterator_returned(st: Agent, iter: JsVal) -> #(IteratorRecord, Agent) {
   get_iterator_direct(
     st,
     iter,
@@ -195,12 +200,33 @@ pub fn iterator_step_result(
   cont: fn(JsVal, Bool, Agent) -> #(a, Agent),
 ) -> #(a, Agent) {
   let #(result, st) = call(st, rec.next_method, rec.iterator, [])
+  use done, st <- read_done(st, result)
+  cont(result, done, st)
+}
+
+fn read_done(
+  st: Agent,
+  result: JsVal,
+  cont: fn(Bool, Agent) -> #(a, Agent),
+) -> #(a, Agent) {
   case rt_val.is_object(result) {
     True -> {
       let #(done, st) = rt_obj.get_prop(st, result, StringKey(names.done))
-      cont(result, rt_val.to_boolean(done), st)
+      cont(rt_val.to_boolean(done), st)
     }
     False -> rt_val.throw_type_error(st, "Iterator result is not an object")
+  }
+}
+
+// done and value of what a next method returned, for who reads value only until done
+pub fn read_step(st: Agent, result: JsVal) -> #(#(Bool, JsVal), Agent) {
+  use done, st <- read_done(st, result)
+  case done {
+    True -> #(#(True, mk_undefined()), st)
+    False -> {
+      let #(v, st) = rt_obj.get_prop(st, result, StringKey(names.value))
+      #(#(False, v), st)
+    }
   }
 }
 

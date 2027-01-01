@@ -486,6 +486,12 @@ pub fn for_of_start(st: Agent, iterable: JsVal) -> #(JsVal, Agent) {
   }
 }
 
+// what for_of_start gives, when the iterable's own method returned this iterator
+pub fn iterator_made(st: Agent, iterator: JsVal) -> #(JsVal, Agent) {
+  let #(record, st) = iter_protocol.iterator_returned(st, iterator)
+  #(as_stack_record(record), st)
+}
+
 // done, value, next record; the record is undefined once done
 @external(erlang, "arc_rt_lang_ffi", "for_of_next")
 pub fn for_of_next(st: Agent, rec: JsVal) -> #(#(Bool, JsVal, JsVal), Agent)

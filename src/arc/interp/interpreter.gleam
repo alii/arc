@@ -2806,6 +2806,29 @@ pub fn iterator_next_general(
   }
 }
 
+// these three are called by name from threaded code, for what reading what a method of
+// an iterator returned can run
+pub fn iterator_general(
+  state: State,
+  iterator: JsVal,
+) -> Result(#(JsVal, State), StepExit) {
+  guarded2(state, rt_lang.iterator_made, iterator)
+}
+
+pub fn step_result_general(
+  state: State,
+  result: JsVal,
+) -> Result(#(#(Bool, JsVal), State), StepExit) {
+  guarded2(state, iter_protocol.read_step, result)
+}
+
+pub fn delegate_result_general(
+  state: State,
+  result: JsVal,
+) -> Result(#(#(Bool, JsVal), State), StepExit) {
+  guarded2(state, iter_protocol.read_iter_result, result)
+}
+
 fn next_by_plan(
   state: State,
   rec: JsVal,

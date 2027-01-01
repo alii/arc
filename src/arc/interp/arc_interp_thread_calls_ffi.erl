@@ -2,7 +2,7 @@
 -module(arc_interp_thread_calls_ffi).
 -export([call/3, call_method/3, call_new/2, call_constructor/2, apply_arguments/2,
          return/2, entry/1, draft_entry/1]).
--export([end_step/9, returned/2, call/21, call_at/22, callee/1, prepare/4]).
+-export([end_step/9, returned/2, call/21, call_at/22, call_bytecode/22, callee/1, prepare/4]).
 
 -include("arc_interp_thread.hrl").
 

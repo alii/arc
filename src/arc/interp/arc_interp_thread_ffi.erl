@@ -1239,7 +1239,8 @@ op(yield_star, Pc, S, X) ->
     N = ?ON(c),
     Done = ?FN -> ?GO(N, T, tl(St)) end,
     %% a value of the inner generator's goes straight out, and then this op goes on
-    Site = site(?OP(yielded(T, St, ?ENV, Pc)), Pc, X),
+    Yield = ?OP(yielded(T, St, ?ENV, Pc)),
+    Site = step_site(Yield, ?ITER:takes_delegated(Yield, Done, Pc), Pc, X),
     ?PUSHING(S, case St of
                     [Sent, {?ITERATORRECORD_TAG, _, _} = Record | _] ->
                         delegate(Sent, tl(St), ?ENV, Site, Done, Record);
@@ -1493,9 +1494,10 @@ taking(define_private_field, Pc, X) ->
     end;
 taking(get_iterator, Pc, X) ->
     N = ?ON(c),
+    Site = taken_at(?ITER:takes_iterator(N, Pc), Pc, X),
     ?FN ->
         case arc_rt_iteration_ffi:start(A, T) of
-            miss -> via(get_iterator, [T | St], ?ENV, N, Pc, c);
+            miss -> ?ITER:start(T, St, ?ENV, N, Site);
             {learned, Record, Lesson} ->
                 ?GO(N, Record, St, arc_rt_iteration_ffi:learn(A, Lesson));
             Record -> ?GO(N, Record, St)
@@ -1503,12 +1505,13 @@ taking(get_iterator, Pc, X) ->
     end;
 taking(iterator_close, Pc, X) ->
     N = ?ON(e),
+    Site = taken_at(?ITER:takes_closed(N, Pc), Pc, X),
     ?FN ->
         case T of
             {?ITERATORRECORD_TAG, {?HANDLE_TAG, Id}, _} ->
                 ?LOOK(Id),
                 case ended_early(Near1, ?CELLS(A)) of
-                    none -> via(iterator_close, [T | St], ?ENV, N, Pc, e);
+                    none -> ?ITER:close(T, St, ?ENV, N, Site);
                     Cell ->
                         Cells = arc_rt_arena_ffi:set(Id, Cell, ?CELLS(A)),
                         N(T, St, F, L, A#agent{cells = Cells}, Id, Cell, PastId1, Past1, C, ?RS)
@@ -1530,13 +1533,25 @@ taking(for_in_next, Pc, X) ->
     end;
 taking(iterator_next, Pc, #cx{ops = Ops} = X) ->
     {More, Done} = after_next(Pc, X),
-    Site = site(More, Pc, X),
+    Site = step_site(More, ?ITER:takes_step(More, Done, Pc), Pc, X),
     case {element(Pc + 1, Ops), element(Pc + 2, Ops)} of
         {{jump_if_true, _}, {unpack_array, _, _}} when not is_map_key(Pc + 1, X#cx.pcs) ->
             next_to_unpack(Site, Done);
         _ -> next(Site, Done)
     end;
 taking(Op, Pc, X) -> general(Op, Pc, c, X).
+
+%% the site of a call that the op at Pc makes, whose result goes to Taker. Whatever the
+%% next op is, that is not a tail call
+taken_at(Taker, Pc, X) ->
+    {_, Pc1, Line, Mode} = site(Taker, Pc, X),
+    {Taker, Pc1, Line, Mode band (?KEEP_NOTHING - 1)}.
+
+%% the site of a step of a generator, and as a fifth field that of a step of an iterator
+%% with a method of its own
+step_site(N, Taker, Pc, X) ->
+    {_, Pc1, Line, Mode} = Taken = taken_at(Taker, Pc, X),
+    {N, Pc1, Line, Mode, Taken}.
 
 next(Site, Done) ->
     ?FN ->
@@ -1596,28 +1611,25 @@ iterator_next({?ARC_ITER, _, _, _, _} = Record, St, ?ENV, Site, Done) ->
         iter_miss ->
             via(iterator_next, [Record | St], ?ENV, on_done(?NEXT, Done), ?PC1 - 1, c)
     end;
-iterator_next({?ITERATORRECORD_TAG, {?HANDLE_TAG, Id}, _} = Record, St, ?ENV, Site, Done) ->
-    ?LOOK(Id),
-    case waiting(Near1, F) of
-        #suspended_frame{} = Waits ->
-            step_of([Record | St], ?ENV1, Site, Done, Waits);
-        _ -> step_any(Record, St, ?ENV1, Site, Done)
+iterator_next({?ITERATORRECORD_TAG, {?HANDLE_TAG, Id}, {?HANDLE_TAG, NextId}} = Record, St,
+              ?ENV, Site, Done) ->
+    case arena_get(NextId, ?CELLS(A)) of
+        {?SOBJECT_TAG, {?NATIVEFN_TAG, ?TOKEN_GENERATOR_NEXT, _, _, _}, _, _, _, _, _} ->
+            ?LOOK(Id),
+            case waiting(Near1, F) of
+                #suspended_frame{} = Waits -> step_of([Record | St], ?ENV1, Site, Done, Waits);
+                _ -> step_any(Record, St, ?ENV1, Site, Done)
+            end;
+        {?SOBJECT_TAG, #bytecode_fn{} = Method, _, _, _, _, _} ->
+            ?ITER:step(Record, St, ?ENV, element(5, Site), Method);
+        _ -> step_any(Record, St, ?ENV, Site, Done)
     end;
 iterator_next(Record, St, ?ENV, Site, Done) -> step_any(Record, St, ?ENV, Site, Done).
 
-%% for the generator Near, when the record's next method is the one all generators have
-step_of([{_, Generator, Next} = Record | Rest] = St, ?ENV, Site, Done, Waits) ->
-    case Next of
-        {?HANDLE_TAG, H} ->
-            case arena_get(H, ?CELLS(A)) of
-                {?SOBJECT_TAG, {?NATIVEFN_TAG, ?TOKEN_GENERATOR_NEXT, _, _, _}, _, _, _, _, _} ->
-                    Saved = ?SAVED({step_of, Generator, loop_value, Done}),
-                    run_body(Generator, Near, Waits, undefined, Saved, F#frame.began,
-                             F#frame.depth, A);
-                _ -> step_any(Record, Rest, ?ENV, Site, Done)
-            end;
-        _ -> step_any(Record, Rest, ?ENV, Site, Done)
-    end.
+%% for the generator Near
+step_of([{_, Generator, _} | _] = St, ?ENV, Site, Done, Waits) ->
+    Saved = ?SAVED({step_of, Generator, loop_value, Done}),
+    run_body(Generator, Near, Waits, undefined, Saved, F#frame.began, F#frame.depth, A).
 
 step_any(Record, St, ?ENV, Site, Done) ->
     case arc_rt_lang_ffi:iter_step(A, Record) of
@@ -1649,7 +1661,11 @@ delegate(Sent, St, ?ENV, Site, Done, Record) ->
                     run_body(Generator, Cell, Waits, Sent, Saved, F#frame.began, F#frame.depth, A);
                 _ -> via_jumping(yield_star, [Sent | St], ?ENV, ?PC1 - 1)
             end;
-        _ -> via_jumping(yield_star, [Sent | St], ?ENV, ?PC1 - 1)
+        _ ->
+            case ?ITER:bytecode_in(A, element(3, Record)) of
+                none -> via_jumping(yield_star, [Sent | St], ?ENV, ?PC1 - 1);
+                Kind -> ?ITER:delegate(Sent, St, ?ENV, element(5, Site), Kind)
+            end
     end.
 
 %% §10.1.14 for a call in F of the generator function Fn, or what does it in full
