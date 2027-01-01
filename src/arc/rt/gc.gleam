@@ -12,19 +12,20 @@ import arc/rt/types.{
   ArrayIterator, ArrayObj, AsyncFromSyncIterator, AsyncGenRequest,
   AsyncGeneratorObj, BigIntObj, BodyEnded, BodyRuns, BodyWaits, BooleanObj,
   BoundFn, BytecodeFn, CleanupJob, CompiledFn, DataViewObj, DateObj, Dense,
-  DisposableStackObj, ErrorObj, FinalizationRegistryObj, GatherReason,
-  GatherValue, GeneratorObj, Handler, HeldForJob, HostObj, IcCall, IcGlobal,
-  IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
+  DisposableStackObj, ErrorObj, FinalizationRegistryObj, GatherReaction,
+  GatherReason, GatherValue, GeneratorObj, Handler, HeldForJob, HostObj, IcCall,
+  IcGlobal, IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
   IteratorHelperObj, KHandle, Kept, MapIterator, MapObj, ModuleNamespace,
-  NativeFn, NoElements, NothingHeld, NumberObj, Ordinary, PromiseFulfilled,
-  PromiseObj, PromisePending, PromiseReaction, PromiseRejected, ProxyObj,
-  RawJsonObj, RegExpObj, RegExpStringIterator, Registration, ResumeCompiled,
-  SArguments, SArray, SAsyncContext, SAsyncGen, SBox, SClosure,
-  SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, SetIterator,
-  SetObj, Sparse, Store, StringIterator, StringObj, SuspendedFrame, SymbolObj,
-  TemporalObj, ThrowerPassThrough, TypedArrayObj, WeakMapObj, WeakObjKey,
-  WeakRefObj, WeakSetObj, WeakSymKey, WrapForValidIteratorObj, classify,
-  handle_id, job_queue_aged, job_queue_fresh, job_queue_push, job_queue_to_list,
+  NativeFn, NoElements, NothingHeld, NumberObj, Ordinary, PassReaction,
+  PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejected,
+  ProxyObj, RawJsonObj, RegExpObj, RegExpStringIterator, Registration,
+  ResumeCompiled, SArguments, SArray, SAsyncContext, SAsyncGen, SBox, SClosure,
+  SDisposeCapability, SGather, SGenerator, SObject, SPromise, SShapedObject,
+  SetIterator, SetObj, Sparse, Store, StringIterator, StringObj, SuspendedFrame,
+  SymbolObj, TemporalObj, ThenReaction, ThrowerPassThrough, TypedArrayObj,
+  WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
+  WrapForValidIteratorObj, classify, handle_id, job_queue_aged, job_queue_fresh,
+  job_queue_push, job_queue_to_list,
 }
 import gleam/bit_array
 import gleam/bool
@@ -154,6 +155,8 @@ pub fn push_cell_refs(cell: Cell, acc: List(Handle)) -> List(Handle) {
     SArguments(items:, callee:, shared: _) ->
       push_elements_refs(Dense(items), push_refs(callee, acc))
     SGenerator(proto:, body:) -> push_body_refs(body, [proto, ..acc])
+    SPromise(stage: _, proto:, held:) ->
+      push_refs(held, push_optional_handle(proto, acc))
     SBox(value:) -> push_refs(value, acc)
     SAsyncGen(state: _, resume:, front:, back:) -> {
       let acc = push_resume_refs(resume, acc)
@@ -328,16 +331,25 @@ fn push_promise_state_refs(
 }
 
 fn push_reaction_refs(acc: List(Handle), r: PromiseReaction) -> List(Handle) {
-  let PromiseReaction(
-    on_fulfill:,
-    on_reject:,
-    child_resolve:,
-    child_reject:,
-    snapshot:,
-  ) = r
-  let acc = push_reaction_handler_refs(on_fulfill, acc)
-  let acc = push_reaction_handler_refs(on_reject, acc)
-  push_refs(snapshot, push_refs(child_reject, push_refs(child_resolve, acc)))
+  case r {
+    PromiseReaction(
+      on_fulfill:,
+      on_reject:,
+      child_resolve:,
+      child_reject:,
+      snapshot:,
+    ) -> {
+      let acc = push_reaction_handler_refs(on_fulfill, acc)
+      let acc = push_reaction_handler_refs(on_reject, acc)
+      push_refs(
+        snapshot,
+        push_refs(child_reject, push_refs(child_resolve, acc)),
+      )
+    }
+    ThenReaction(fun:, child:) -> push_refs(fun, push_refs(child, acc))
+    PassReaction(target:) -> push_refs(target, acc)
+    GatherReaction(into:, index: _) -> [into, ..acc]
+  }
 }
 
 fn push_reaction_handler_refs(
@@ -799,6 +811,7 @@ fn drop_handled_rejections(st: Agent) -> Agent {
   let unhandled_rejections = {
     use rejection <- list.filter(meta.unhandled_rejections)
     case arena.get_option(handle_id(rejection.promise), st.cells) {
+      Some(SPromise(stage: types.StageRejected, ..)) -> True
       Some(SObject(kind: PromiseObj(is_handled:, ..), ..)) -> !is_handled
       _ -> False
     }

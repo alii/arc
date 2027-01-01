@@ -3,7 +3,7 @@
          cell_get/2, cell_kept/2, callee_get/2, opened/1, cell_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0,
          shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0,
-         weighed/2]).
+         weighed/2, small_promise/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -49,6 +49,14 @@ opened({?SARGUMENTS_TAG, Items, Callee, Shared}) ->
     opened_arguments(Items, Callee, Shared);
 opened({?SGENERATOR_TAG, Proto, Body}) ->
     {?SOBJECT_TAG, {?GENERATOROBJ_TAG, Body}, {?SOME, Proto}, #{}, ?ELEMS_NONE, true};
+opened({?SPROMISE_TAG, Stage, Proto, Held}) ->
+    {State, Handled} = case Stage of
+        ?STAGE_PENDING -> {{?PROMISEPENDING_TAG, Held, 0}, Held =/= []};
+        ?STAGE_FULFILLED -> {{?PROMISEFULFILLED_TAG, Held}, true};
+        ?STAGE_REJECTED -> {{?PROMISEREJECTED_TAG, Held}, false};
+        ?STAGE_CAUGHT -> {{?PROMISEREJECTED_TAG, Held}, true}
+    end,
+    {?SOBJECT_TAG, {?PROMISEOBJ_TAG, State, Handled}, Proto, #{}, ?ELEMS_NONE, true};
 opened(Cell) -> Cell.
 
 %% §10.4.4.6 and §10.4.4.7. Its properties are its first, so they have the lowest
@@ -107,6 +115,22 @@ compact_generator({?SOBJECT_TAG, {_, Body}, {?SOME, Proto}, Props, ?ELEMS_NONE, 
     {?SGENERATOR_TAG, Proto, Body};
 compact_generator(Cell) -> Cell.
 
+compact_promise({?SOBJECT_TAG, {_, State, Handled}, Proto, Props, ?ELEMS_NONE, true} = Cell)
+  when Props =:= #{} ->
+    case State of
+        {?PROMISEPENDING_TAG, _, Turn} when Turn =/= 0 -> Cell;
+        _ -> small_promise(State, Handled, Proto)
+    end;
+compact_promise(Cell) -> Cell.
+
+small_promise({?PROMISEPENDING_TAG, Reactions, 0}, _, Proto) ->
+    {?SPROMISE_TAG, ?STAGE_PENDING, Proto, Reactions};
+small_promise({?PROMISEFULFILLED_TAG, V}, _, Proto) ->
+    {?SPROMISE_TAG, ?STAGE_FULFILLED, Proto, V};
+small_promise({?PROMISEREJECTED_TAG, V}, Handled, Proto) ->
+    Stage = case Handled of true -> ?STAGE_CAUGHT; false -> ?STAGE_REJECTED end,
+    {?SPROMISE_TAG, Stage, Proto, V}.
+
 cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
     case Cell of
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, Els, _} ->
@@ -128,6 +152,7 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
         {?SSHAPEDOBJECT_TAG, _, _, _} -> made(St, compact_shaped(Cell));
         {?SOBJECT_TAG, Kind, _, _, _, _} when element(1, Kind) =:= ?BYTECODEFN_TAG ->
             made(St, compact_closure(Cell));
+        {?SOBJECT_TAG, {?PROMISEOBJ_TAG, _, _}, _, _, _, _} -> made(St, compact_promise(Cell));
         {?SARRAY_TAG, {?VEC_TAG, Len, _, _, _, _}, _} when Len > 64 ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, Len)};
@@ -299,6 +324,8 @@ cell_set(St, Id, Cell) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
             forget(put_cell(St, Id, compact_closure(Cell)), Store, Id);
         {?SOBJECT_TAG, {?GENERATOROBJ_TAG, _}, _, _, _, _} ->
             forget(put_cell(St, Id, compact_generator(Cell)), Store, Id);
+        {?SOBJECT_TAG, {?PROMISEOBJ_TAG, _, _}, _, _, _, _} ->
+            forget(put_cell(St, Id, compact_promise(Cell)), Store, Id);
         _ -> forget(put_cell(St, Id, Cell), Store, Id)
     end.
 

@@ -260,6 +260,7 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
         constructor_birth: types.BirthPending(Some(object.prototype)),
         array_values:,
         throw_type_error: types.mk_object(throw_type_error),
+        promise_proto: Some(promise.prototype),
       ),
       regexp_string_iter_proto: iters.regexp_string_iter_proto,
     )

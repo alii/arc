@@ -263,6 +263,14 @@
 -define(UNIT_SHARED, 4).
 -define(UNIT_SIZE, 4).
 
+%% {s_promise, Stage, Proto, Held}: a promise that can grow, has no properties and that
+%% no thenable is settling. cell_get gives it as an SObject too
+-define(SPROMISE_TAG, s_promise).
+-define(STAGE_PENDING, stage_pending).
+-define(STAGE_FULFILLED, stage_fulfilled).
+-define(STAGE_REJECTED, stage_rejected).
+-define(STAGE_CAUGHT, stage_caught).
+
 %% the prototype of any kind of object
 -define(PROTO_OF(Cell),
         (case element(1, Cell) of
@@ -374,8 +382,10 @@
 -define(PROMISEOBJ_TAG, promise_obj).
 -define(PROMISEPENDING_TAG, promise_pending).
 -define(PROMISEFULFILLED_TAG, promise_fulfilled).
+-define(PROMISEREJECTED_TAG, promise_rejected).
 -define(PROMISEREACTION_TAG, promise_reaction).
--define(REACTIONJOB_TAG, reaction_job).
+-define(PASSREACTION_TAG, pass_reaction).
+-define(FULFILLEDJOB_TAG, fulfilled_job).
 -define(IDENTITY_PASS_THROUGH, identity_pass_through).
 -define(THROWER_PASS_THROUGH, thrower_pass_through).
 

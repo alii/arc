@@ -49,6 +49,7 @@ type_of(St, V) when ?IS_HANDLE(V) ->
         {?SARGUMENTS_TAG, _, _, _} -> <<"object">>;
         {?SGENERATOR_TAG, _, _} -> <<"object">>;
         {?SCLOSURE_TAG, _, _, _, _} -> <<"function">>;
+        {?SPROMISE_TAG, _, _, _} -> <<"object">>;
         {?SOBJECT_TAG, Kind, _, _, _, _} when is_atom(Kind) -> <<"object">>;
         {?SOBJECT_TAG, Kind, _, _, _, _} ->
             case element(1, Kind) of

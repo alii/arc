@@ -80,6 +80,8 @@ Name(Recv, St, ?ENV, More, Id, K) ->
                          ?MAX_PROTO_HOPS);
                 {?SGENERATOR_TAG, Proto, _} ->
                     Walk(Recv, St, ?ENV1, More, Id, K, Cells, {?SOME, Proto}, ?MAX_PROTO_HOPS);
+                {?SPROMISE_TAG, _, Proto, _} ->
+                    Walk(Recv, St, ?ENV1, More, Id, K, Cells, Proto, ?MAX_PROTO_HOPS);
                 _ -> Missed
             end;
         _ when is_binary(Recv), Id =:= ?KEY_ID(?LENGTH_KEY) ->
