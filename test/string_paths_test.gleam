@@ -29,6 +29,30 @@ pub fn spread_runs_a_replaced_iterator_test() {
     == "'a,b;é;5;x;x'"
 }
 
+pub fn for_of_test() {
+  assert eval_string(
+      "var out = [], texts = ['', 'a', 'abc', 'é', 'aéb', '한b', '😀a'];
+       for (let text of texts) { let seen = []; for (const c of text) seen.push(c, '.'); out.push(seen.join('')) }
+       for (let text of ['abcdef', 'éaéaéa']) {
+         let seen = '';
+         for (let c of text) { if (c === 'b') continue; if (seen.length > 3) break; for (let d of text.slice(0, 2)) seen += d; seen += c; text = 'zz' }
+         out.push(seen);
+       }
+       function* pairs(text) { for (const c of text) yield c + (yield* 'xé') }
+       out.push([...pairs('bé')].join(''));
+       var next = Object.getPrototypeOf(''[Symbol.iterator]()), was = next.next, calls = 0;
+       next.next = function () { calls++; return was.call(this) };
+       for (const c of 'abé') out.push(c); next.next = was;
+       for (const c of 'ab') { next.next = null; out.push(c) } next.next = was;
+       var iterator = 'abc'[Symbol.iterator](); iterator.next(); for (const c of iterator) out.push(c);
+       var it = String.prototype[Symbol.iterator];
+       String.prototype[Symbol.iterator] = function* () { 'use strict'; yield typeof this }; for (const c of 'ab') out.push(c);
+       String.prototype[Symbol.iterator] = it;
+       out.push(calls); out.join()",
+    )
+    == "',a.,a.b.c.,é.,a.é.b.,한.b.,😀.a.,abazzc,éaézza,xébundefinedxééundefined,a,b,é,a,b,b,c,string,4'"
+}
+
 pub fn split_test() {
   assert eval_string(
       "JSON.stringify(['a,b,,c'.split(','), 'a,b,,c'.split(',', 2),
