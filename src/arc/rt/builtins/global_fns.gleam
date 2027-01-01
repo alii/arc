@@ -4,16 +4,13 @@ import arc/rt/builtins/helpers
 import arc/rt/realm as rt_realm
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type GlobalNative, type Handle, type JsNum, type JsVal,
-  GlobalDecodeUri, GlobalDecodeUriComponent, GlobalEncodeUri,
-  GlobalEncodeUriComponent, GlobalEscape, GlobalEval, GlobalIsFinite,
-  GlobalIsNaN, GlobalN, GlobalParseFloat, GlobalParseInt, GlobalUnescape,
-  IndirectEval, JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, KStr, NativeFn,
-  SObject, mk_bool, mk_number, mk_string,
+  type Agent, type GlobalNative, type Handle, type JsVal, GlobalDecodeUri,
+  GlobalDecodeUriComponent, GlobalEncodeUri, GlobalEncodeUriComponent,
+  GlobalEscape, GlobalEval, GlobalIsFinite, GlobalIsNaN, GlobalN,
+  GlobalParseFloat, GlobalParseInt, GlobalUnescape, IndirectEval, JFloat, JInt,
+  JNan, JNegInf, JPosInf, KHandle, KStr, NativeFn, SObject, mk_bool, mk_string,
 }
-import arc/rt/utf8
 import arc/rt/val as rt_val
-import gleam/option.{type Option, None, Some}
 
 pub type GlobalFns {
   GlobalFns(
@@ -80,14 +77,10 @@ pub fn dispatch(
     GlobalEval(realm:) -> indirect_eval(st, realm, args)
     GlobalParseInt -> {
       let #(val, radix) = helpers.two_args_or_undefined(args)
-      let #(n, st) = parse_int_value(st, val, radix)
-      #(mk_number(n), st)
+      parse_int_value(st, val, radix)
     }
-    GlobalParseFloat -> {
-      let val = helpers.first_arg_or_undefined(args)
-      let #(n, st) = parse_float_value(st, val)
-      #(mk_number(n), st)
-    }
+    GlobalParseFloat ->
+      parse_float_value(st, helpers.first_arg_or_undefined(args))
     GlobalIsNaN -> global_is_nan(st, args)
     GlobalIsFinite -> global_is_finite(st, args)
     GlobalEncodeUri -> uri_encode_dispatch(st, args, whole: True)
@@ -133,151 +126,22 @@ pub fn parse_int_value(
   st: Agent,
   val: JsVal,
   radix_val: JsVal,
-) -> #(JsNum, Agent) {
+) -> #(JsVal, Agent) {
   let #(s, st) = rt_val.to_string(st, val)
-  let #(radix_int, st) = rt_val.to_int32(st, radix_val)
-  // strip sign before prefix check so "-0x10" works
-  let #(bytes, negative) = case <<utf8.trim_leading_js_ws(s):utf8>> {
-    <<"-", rest:bits>> -> #(rest, True)
-    <<"+", rest:bits>> -> #(rest, False)
-    bytes -> #(bytes, False)
-  }
-  let #(radix, strip_prefix) = case radix_int {
-    0 -> #(10, True)
-    16 -> #(16, True)
-    n -> #(n, False)
-  }
-  let #(bytes, radix) = case strip_prefix, bytes {
-    True, <<"0x", rest:bits>> | True, <<"0X", rest:bits>> -> #(rest, 16)
-    _, _ -> #(bytes, radix)
-  }
-  case radix >= 2 && radix <= 36 {
-    False -> #(JNan, st)
-    True -> #(parse_int_digits(bytes, radix, negative), st)
-  }
+  let #(radix, st) = rt_val.to_int32(st, radix_val)
+  #(leading_int(s, radix), st)
 }
 
-pub fn parse_float_value(st: Agent, val: JsVal) -> #(JsNum, Agent) {
+pub fn parse_float_value(st: Agent, val: JsVal) -> #(JsVal, Agent) {
   let #(s, st) = rt_val.to_string(st, val)
-  #(parse_decimal_string(utf8.trim_leading_js_ws(s)), st)
+  #(leading_float(s), st)
 }
 
-fn parse_int_digits(
-  bytes: BitArray,
-  radix: Int,
-  negative negative: Bool,
-) -> JsNum {
-  case scan_radix_digits(bytes, radix, 0, 0) {
-    #(0, _) -> JNan
-    #(_, math_int) ->
-      case negative, math_int {
-        True, 0 -> JFloat(-0.0)
-        True, n -> rt_val.int_number(0 - n)
-        False, n -> rt_val.int_number(n)
-      }
-  }
-}
+@external(erlang, "arc_rt_number_text_ffi", "leading_int")
+fn leading_int(text: String, radix: Int) -> JsVal
 
-fn scan_radix_digits(
-  bytes: BitArray,
-  radix: Int,
-  count: Int,
-  acc: Int,
-) -> #(Int, Int) {
-  case bytes {
-    <<c, rest:bits>> ->
-      case digit_value(c, radix) {
-        Some(d) -> scan_radix_digits(rest, radix, count + 1, acc * radix + d)
-        None -> #(count, acc)
-      }
-    _ -> #(count, acc)
-  }
-}
-
-fn digit_value(c: Int, radix: Int) -> Option(Int) {
-  let v = case c {
-    _ if c >= 48 && c <= 57 -> c - 48
-    _ if c >= 65 && c <= 90 -> c - 55
-    _ if c >= 97 && c <= 122 -> c - 87
-    _ -> radix
-  }
-  case v < radix {
-    True -> Some(v)
-    False -> None
-  }
-}
-
-// §19.2.4 longest strdecimalliteral prefix
-fn parse_decimal_string(text: String) -> JsNum {
-  let bytes = <<text:utf8>>
-  case scan_decimal_literal(bytes) {
-    0 -> JNan
-    len -> rt_val.string_to_number(bytes_prefix(bytes, len))
-  }
-}
-
-@external(erlang, "binary", "part")
-fn binary_part(s: BitArray, start: Int, len: Int) -> String
-
-fn bytes_prefix(bytes: BitArray, len: Int) -> String {
-  binary_part(bytes, 0, len)
-}
-
-fn scan_decimal_literal(bytes: BitArray) -> Int {
-  let #(sign_len, rest) = case bytes {
-    <<"+", r:bits>> | <<"-", r:bits>> -> #(1, r)
-    _ -> #(0, bytes)
-  }
-  case rest {
-    <<"Infinity", _:bits>> -> sign_len + 8
-    _ ->
-      case scan_unsigned_decimal(rest) {
-        0 -> 0
-        n -> sign_len + n
-      }
-  }
-}
-
-fn scan_unsigned_decimal(bytes: BitArray) -> Int {
-  let #(icount, after_int) = scan_digit_run(bytes, 0)
-  let #(mantissa_len, after_mantissa) = case after_int {
-    <<".", after_dot:bits>> -> {
-      let #(fcount, after_frac) = scan_digit_run(after_dot, 0)
-      case icount + fcount > 0 {
-        True -> #(icount + 1 + fcount, after_frac)
-        False -> #(0, after_frac)
-      }
-    }
-    _ -> #(icount, after_int)
-  }
-  case mantissa_len {
-    0 -> 0
-    _ -> mantissa_len + scan_exponent_length(after_mantissa)
-  }
-}
-
-fn scan_digit_run(bytes: BitArray, count: Int) -> #(Int, BitArray) {
-  case bytes {
-    <<c, rest:bits>> if c >= 48 && c <= 57 -> scan_digit_run(rest, count + 1)
-    _ -> #(count, bytes)
-  }
-}
-
-fn scan_exponent_length(bytes: BitArray) -> Int {
-  case bytes {
-    <<"e", rest:bits>> | <<"E", rest:bits>> -> {
-      let #(sign_len, digits) = case rest {
-        <<"+", r:bits>> | <<"-", r:bits>> -> #(1, r)
-        _ -> #(0, rest)
-      }
-      case scan_digit_run(digits, 0) {
-        #(0, _) -> 0
-        #(dcount, _) -> 1 + sign_len + dcount
-      }
-    }
-    _ -> 0
-  }
-}
+@external(erlang, "arc_rt_number_text_ffi", "leading_float")
+fn leading_float(text: String) -> JsVal
 
 fn global_is_nan(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   let #(num, st) = rt_val.to_number(st, helpers.first_arg_or_undefined(args))

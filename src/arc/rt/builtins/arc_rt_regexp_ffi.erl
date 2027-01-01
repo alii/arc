@@ -1,6 +1,8 @@
 %% what regexp.gleam does once or more for every match
 -module(arc_rt_regexp_ffi).
--export([last_index/1, exec_result/5, captures/2, by_name/2, replace_spans/3]).
+-export([last_index/1, exec_result/5, captures/2, captures/3, by_name/2]).
+-export([replace_spans/4, fill_spans/4, spliced/5]).
+-compile({inline, [spliced/5]}).
 
 -include("../arc_rt_layout.hrl").
 
@@ -24,8 +26,12 @@ exec_result(St, Values, Index, Subject, GroupsValue) ->
      {?ELEMS_DENSE, arc_tree_array_ffi:from_list(Values)}, true}.
 
 %% Subject is a js string and the spans are in bytes
-captures(Subject, [Span | Spans]) -> [capture(Subject, Span) | captures(Subject, Spans)];
-captures(_, []) -> [].
+captures(_, []) -> [];
+captures(Subject, Spans) -> captures(Subject, Spans, []).
+
+captures(Subject, [Span | Spans], Rest) ->
+    [capture(Subject, Span) | captures(Subject, Spans, Rest)];
+captures(_, [], Rest) -> Rest.
 
 %% a group that took no part starts at -1
 capture(_, {-1, _}) -> undefined;
@@ -43,14 +49,53 @@ taken([N | Ns], Groups) ->
         Value -> Value
     end.
 
-%% Text with each of the spans, which are in order, replaced by the same text
-replace_spans(Text, Spans, Replacement) -> replace_spans(Text, Spans, Replacement, 0, <<>>).
+%% Text with each of the spans, which are in order, replaced by the same text, or an
+%% error past Most bytes
+replace_spans(Text, Spans, Replacement, Most) ->
+    replace_spans(Text, Spans, Replacement, Most, 0, <<>>).
 
-replace_spans(Text, [{match, {Start, Length}, _} | Spans], Replacement, From, Acc) ->
-    Kept = Start - From,
-    <<_:From/binary, Before:Kept/binary, _/binary>> = Text,
-    replace_spans(Text, Spans, Replacement, Start + Length,
-                  <<Acc/binary, Before/binary, Replacement/binary>>);
-replace_spans(Text, [], _, From, Acc) ->
-    <<_:From/binary, Rest/binary>> = Text,
-    <<Acc/binary, Rest/binary>>.
+replace_spans(Text, [{match, {Start, Length}, _} | Spans], Replacement, Most, From, Acc)
+  when byte_size(Acc) + Start - From + byte_size(Replacement) =< Most ->
+    replace_spans(Text, Spans, Replacement, Most, Start + Length,
+                  spliced(Acc, Text, From, Start, Replacement));
+replace_spans(Text, [], _, Most, From, Acc) -> with_rest(Text, Most, From, Acc);
+replace_spans(_, _, _, _, _, _) -> {error, nil}.
+
+with_rest(Text, Most, From, Acc) when byte_size(Acc) + byte_size(Text) - From =< Most ->
+    {ok, spliced(Acc, Text, From, byte_size(Text), <<>>)};
+with_rest(_, _, _, _) -> {error, nil}.
+
+%% Acc with Text from From to Until and then More after it
+spliced(Acc, Text, From, Until, More) ->
+    <<Acc/binary, (binary_part(Text, From, Until - From))/binary, More/binary>>.
+
+%% the same with a template's segments for each match
+fill_spans(Text, Spans, Segments, Most) -> fill_spans(Text, Spans, Segments, Most, 0, <<>>).
+
+fill_spans(Text, [{match, {Start, _} = Whole, Groups} | Spans], Segments, Most, From, Acc)
+  when byte_size(Acc) + Start - From =< Most ->
+    fill(Segments, Text, Whole, Groups, Spans, Segments, Most,
+         spliced(Acc, Text, From, Start, <<>>));
+fill_spans(Text, [], _, Most, From, Acc) -> with_rest(Text, Most, From, Acc);
+fill_spans(_, _, _, _, _, _) -> {error, nil}.
+
+fill([Segment | Left], Text, {Start, Length} = Whole, Groups, Spans, Segments, Most, Acc) ->
+    Piece = case Segment of
+        {literal, More} -> More;
+        matched -> binary_part(Text, Start, Length);
+        {capture, N} ->
+            case lists:nth(N, Groups) of
+                {-1, _} -> <<>>;
+                {At, Size} -> binary_part(Text, At, Size)
+            end;
+        before -> binary_part(Text, 0, Start);
+        'after' -> binary_part(Text, Start + Length, byte_size(Text) - Start - Length)
+    end,
+    case byte_size(Acc) + byte_size(Piece) =< Most of
+        true ->
+            fill(Left, Text, Whole, Groups, Spans, Segments, Most,
+                 <<Acc/binary, Piece/binary>>);
+        false -> {error, nil}
+    end;
+fill([], Text, {Start, Length}, _, Spans, Segments, Most, Acc) ->
+    fill_spans(Text, Spans, Segments, Most, Start + Length, Acc).

@@ -5,28 +5,32 @@
 %% over, on meeting a byte past ascii, the end of what it was willing to look
 %% at, or too much backtracking
 -module(arc_regexp_short_ffi).
--export([compile/2, run/5]).
+-export([compile/2, run/5, all/5]).
 
 %% how many bytes a run looks at, and how often it may go back
 -define(GLANCE, 32).
 -define(WINDOW, 192).
 -define(FUEL, 400).
+%% how far on the next match in a long text can be for this to be the quicker way
+-define(REACH, 48).
 
 -define(ALL, 16#FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF).
 -define(BIT(C), (1 bsl (C))).
-%% in a set that may take something past ascii
+%% in every set that may take something past ascii
 -define(BEYOND, ?BIT(128)).
 -define(SPAN(Lo, Hi), (((1 bsl ((Hi) - (Lo) + 1)) - 1) bsl (Lo))).
 -define(DIGITS, ?SPAN($0, $9)).
 -define(UPPER, ?SPAN($A, $Z)).
 -define(LOWER, ?SPAN($a, $z)).
 -define(WORD, (?DIGITS bor ?UPPER bor ?LOWER bor ?BIT($_))).
--define(SPACE, (?SPAN($\t, $\r) bor ?BIT($\s))).
+-define(SPACE, (?SPAN($\t, $\r) bor ?BIT($\s) bor ?BEYOND)).
 -define(BREAKS, (?BIT($\n) bor ?BIT($\r))).
 
 -record(flags, {caseless, multiline, dot_all}).
+%% kind is one for a set by itself, some for a set with a +, else other. What a
+%% match can start with is the words in first
+-record(short, {anchored, match, first, kind}).
 
-%% {Anchored, matcher, what a match can start with}, or none
 compile(Pattern, _) when byte_size(Pattern) > 2048 -> none;
 compile(Pattern, Flags) ->
     Has = fun(F) -> binary:match(Flags, F) =/= nomatch end,
@@ -35,11 +39,21 @@ compile(Pattern, Flags) ->
         Has(<<"v">>) andalso throw(unsupported),
         {Alt, <<>>, _} = alt(Pattern, Fl, 1),
         Done = fun(_, P, _, Caps, _, _) -> [P | Caps] end,
-        {anchored(Alt), node(Alt, Done, any), words(first(Alt, any))}
+        #short{anchored = anchored(Alt), match = node(Alt, Done, any),
+               first = words(beyond_by_case(first(Alt, any), Fl)), kind = kind(merged(Alt))}
     catch
         throw:unsupported -> none;
         error:{badmatch, _} -> none
     end.
+
+kind({set, _}) -> one;
+kind({alt, [[{repeat, {set, _}, 1, many, greedy}]]}) -> some;
+kind(_) -> other.
+
+%% two letters past ascii have s and k for their other case
+beyond_by_case(Set, #flags{caseless = true})
+  when is_integer(Set), Set band (?BIT($s) bor ?BIT($k)) =/= 0 -> Set bor ?BEYOND;
+beyond_by_case(Set, _) -> Set.
 
 %% parsing. N is the number the next capture gets
 
@@ -62,8 +76,8 @@ atom(<<$^, R/binary>>, #flags{multiline = true}, N) -> {line_start, R, N};
 atom(<<$^, R/binary>>, _, N) -> {text_start, R, N};
 atom(<<$$, R/binary>>, #flags{multiline = true}, N) -> {line_end, R, N};
 atom(<<$$, R/binary>>, _, N) -> {text_end, R, N};
-atom(<<$., R/binary>>, #flags{dot_all = true}, N) -> {{set, ?ALL}, R, N};
-atom(<<$., R/binary>>, _, N) -> {{set, ?ALL bxor ?BREAKS}, R, N};
+atom(<<$., R/binary>>, #flags{dot_all = true}, N) -> {{set, ?ALL bor ?BEYOND}, R, N};
+atom(<<$., R/binary>>, _, N) -> {{set, (?ALL bxor ?BREAKS) bor ?BEYOND}, R, N};
 atom(<<"\\b", R/binary>>, _, N) -> {{edge, true}, R, N};
 atom(<<"\\B", R/binary>>, _, N) -> {{edge, false}, R, N};
 atom(<<"(?:", R/binary>>, Fl, N) -> group(R, Fl, N, fun(Alt) -> Alt end);
@@ -109,11 +123,11 @@ look(Bin, Fl, N, Wanted) ->
 
 %% a character, or the set an escape stands for
 item(<<"\\d", R/binary>>) -> {{set, ?DIGITS}, R};
-item(<<"\\D", R/binary>>) -> {{set, ?ALL bxor ?DIGITS}, R};
+item(<<"\\D", R/binary>>) -> {{set, (?ALL bxor ?DIGITS) bor ?BEYOND}, R};
 item(<<"\\w", R/binary>>) -> {{set, ?WORD}, R};
-item(<<"\\W", R/binary>>) -> {{set, ?ALL bxor ?WORD}, R};
+item(<<"\\W", R/binary>>) -> {{set, (?ALL bxor ?WORD) bor ?BEYOND}, R};
 item(<<"\\s", R/binary>>) -> {{set, ?SPACE}, R};
-item(<<"\\S", R/binary>>) -> {{set, ?ALL bxor ?SPACE}, R};
+item(<<"\\S", R/binary>>) -> {{set, (?ALL band bnot ?SPACE) bor ?BEYOND}, R};
 item(<<"\\n", R/binary>>) -> {$\n, R};
 item(<<"\\r", R/binary>>) -> {$\r, R};
 item(<<"\\t", R/binary>>) -> {$\t, R};
@@ -367,17 +381,25 @@ either_way([{_, Way} | Ways], L, P, B, Caps, Fuel, Back) ->
 either_way([], _, _, _, _, Fuel, _) -> Fuel.
 
 sequence(Terms, K, Next) ->
-    Step = fun(Term, {K1, Next1}) -> {node(Term, K1, Next1), first(Term, Next1)} end,
-    element(1, lists:foldr(Step, {K, Next}, Terms)).
+    Step = fun(Term, {K1, Next1, Term1}) ->
+        {node(Term, K1, next(Term, Term1, Next1)), first(Term, Next1), Term}
+    end,
+    element(1, lists:foldr(Step, {K, Next, none}, Terms)).
+
+%% a \b after word characters is only where another doesn't follow
+next({repeat, {set, Set}, Min, _, _}, {edge, true}, _) when Min > 0, Set band bnot ?WORD =:= 0 ->
+    {ends, (?ALL bxor ?WORD) bor ?BEYOND};
+next(_, _, Next) -> Next.
 
 position(1, N) -> N;
 position(Set, N) when Set band 16#FFFF =:= 0 -> position(Set bsr 16, N + 16);
 position(Set, N) -> position(Set bsr 1, N + 1).
 
-%% giving a character back cannot help when what follows could not take it
+%% giving a character back cannot help when what follows could not take it. None
+%% past ascii is ever taken here
 apart(_, any) -> false;
-apart(Set, {ends, Next}) -> Set band Next =:= 0;
-apart(Set, Next) -> Set band Next =:= 0.
+apart(Set, {ends, Next}) -> apart(Set, Next);
+apart(Set, Next) -> Set band Next band ?ALL =:= 0.
 
 past(_, many) -> many;
 past(P, Max) -> P + Max.
@@ -450,6 +472,8 @@ loop(L, P, B, Caps, Fuel, Back, {Body, K, Min, _, Greed} = Loop, N) ->
            end
     end.
 
+-compile({inline, [before/2, upcoming/1, is_word/1, go_back/6, past/2, dropped/2]}).
+
 before(_, 0) -> none;
 before(B, P) ->
     case binary:at(B, P - 1) of
@@ -467,83 +491,52 @@ is_word(_) -> false.
 %% running. {match, Whole, Groups} as arc_regexp_ffi:find/6 has it, no_match, or
 %% give_up
 
-run({true, _, _}, _, Offset, _, _) when Offset > 0 -> no_match;
-run({Anchored, Match, First}, Bin, Offset, Sticky, Groups) when Anchored; Sticky ->
+-define(SHORT, #short{anchored = Anchored, match = Match, first = First}).
+
+run(#short{anchored = true}, _, Offset, _, _) when Offset > 0 -> no_match;
+run(?SHORT, Bin, Offset, Sticky, Groups) when Anchored; Sticky ->
     case {First, Bin} of
         {{W0, W1, W2}, <<_:Offset/binary, C, _/binary>>} when C < 128, not ?IN(C) -> no_match;
         _ -> within(?GLANCE, Match, Bin, Offset, Groups)
     end;
-run({_, Match, First}, Bin, Offset, _, Groups) when byte_size(Bin) - Offset =< ?WINDOW ->
-    try seek(Offset, Bin, Match, First, Groups, ?FUEL)
-    catch throw:give_up -> give_up
-    end;
-run(_, _, _, _, _) -> give_up.
+run(Short, Bin, Offset, _, Groups) ->
+    if byte_size(Bin) - Offset =< ?WINDOW -> only(all(Short, Bin, Offset, Groups, 1, ?WINDOW));
+       %% a loop's, and its next match tends to be near
+       Offset > 0 -> only(all(Short, Bin, Offset, Groups, 1, ?REACH));
+       true -> give_up
+    end.
+
+only({done, [Found]}) -> Found;
+only({done, []}) -> no_match;
+only(_) -> give_up.
 
 %% most runs from a known start are over in a few bytes
 within(Bytes, Match, Bin, Offset, Groups) ->
-    try at(Match, window(Bin, Offset, Bytes), Offset, Bin, Groups)
+    try Match(window(Bin, Offset, Bytes), Offset, Bin, [], ?FUEL, []) of
+        [End | Caps] -> matched(Offset, End, Groups, Caps);
+        _ -> no_match
     catch
         throw:more when Bytes < ?WINDOW -> within(?WINDOW, Match, Bin, Offset, Groups);
         throw:_ -> give_up
     end.
 
+%% the bytes from Offset on, and more in place of those past the first Bytes, which
+%% are a multiple of 16
+window(Bin, Offset, Bytes) when byte_size(Bin) - Offset > Bytes ->
+    <<_:Offset/binary, Rest/binary>> = Bin,
+    listed(Rest, Bytes);
 window(Bin, Offset, _) when Offset =:= byte_size(Bin) -> [];
-window(Bin, Offset, Bytes) when byte_size(Bin) - Offset =< Bytes ->
-    binary_to_list(Bin, Offset + 1, byte_size(Bin));
-window(Bin, Offset, Bytes) -> binary_to_list(Bin, Offset + 1, Offset + Bytes) ++ more.
+window(Bin, Offset, _) -> binary_to_list(Bin, Offset + 1, byte_size(Bin)).
+
+listed(_, 0) -> more;
+listed(<<A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Rest/binary>>, Left) ->
+    [A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P | listed(Rest, Left - 16)].
 
 %% for what a matcher cannot go on with
 stop(more) -> throw(more);
 stop(_) -> throw(give_up).
 
-at(Match, L, P, Bin, Groups) ->
-    case Match(L, P, Bin, [], ?FUEL, []) of
-        [End | Caps] -> matched(P, End, Groups, Caps);
-        _ -> no_match
-    end.
-
 matched(Start, End, Groups, Caps) -> {match, {Start, End - Start}, groups(1, Groups, Caps)}.
-
-%% what no match can start with is passed over in the binary, so only the bytes
-%% from a likely start on are made a list of
-seek(P, Bin, Match, any, Groups, Fuel) ->
-    search(window(Bin, P, ?WINDOW), P, Bin, Match, any, Groups, Fuel);
-seek(P, Bin, Match, {W0, W1, W2} = First, Groups, Fuel) ->
-    <<_:P/binary, Rest/binary>> = Bin,
-    case start(Rest, P, W0, W1, W2) of
-        none -> no_match;
-        Start ->
-            try search(window(Bin, Start, ?GLANCE), Start, Bin, Match, First, Groups, Fuel)
-            catch throw:more ->
-                search(window(Bin, Start, ?WINDOW), Start, Bin, Match, First, Groups, Fuel)
-            end
-    end.
-
-start(<<C, Rest/binary>>, P, W0, W1, W2) when C < 128 ->
-    case ?IN(C) of
-        true -> P;
-        false -> start(Rest, P + 1, W0, W1, W2)
-    end;
-start(<<>>, _, _, _, _) -> none;
-start(_, _, _, _, _) -> throw(give_up).
-
-search([C | L1] = L, P, Bin, Match, {W0, W1, W2} = First, Groups, Fuel)
-  when is_integer(C), C >= 0, C < 128 ->
-    case ?IN(C) of
-        true -> attempt(L, P, Bin, Match, First, Groups, Fuel);
-        false -> search(L1, P + 1, Bin, Match, First, Groups, Fuel)
-    end;
-search([], _, _, _, {_, _, _}, _, _) -> no_match;
-search([C | _], _, _, _, _, _, _) when C >= 128 -> throw(give_up);
-search(more, P, Bin, Match, First, Groups, Fuel) -> seek(P, Bin, Match, First, Groups, Fuel);
-search(L, P, Bin, Match, First, Groups, Fuel) -> attempt(L, P, Bin, Match, First, Groups, Fuel).
-
-attempt(L, P, Bin, Match, First, Groups, Fuel) ->
-    case Match(L, P, Bin, [], Fuel, []) of
-        [End | Caps] -> matched(P, End, Groups, Caps);
-        _ when L =:= [] -> no_match;
-        Left -> search(tl(L), P + 1, Bin, Match, First, Groups, Left)
-    end.
 
 groups(N, Groups, _) when N > Groups -> [];
 groups(N, Groups, Caps) ->
@@ -551,3 +544,136 @@ groups(N, Groups, Caps) ->
         {_, Start, Length} -> [{Start, Length} | groups(N + 1, Groups, Caps)];
         false -> [{-1, 0} | groups(N + 1, Groups, Caps)]
     end.
+
+%% one match after another from Offset on, up to Left of them: {done, Found}, the
+%% last first, or {stopped, Why, At, Left, Found} where pcre is to go on from. Why
+%% is far when nothing started within reach
+
+all(Short, Bin, Offset, Groups, Left) -> all(Short, Bin, Offset, Groups, Left, ?REACH).
+
+all(#short{match = Match, first = First, kind = Kind}, Bin, Offset, Groups, Left, Reach) ->
+    {W0, W1, W2} = case First of
+        any -> {-1, -1, -1};
+        _ -> First
+    end,
+    Passes = W2 band (?BEYOND bsr 96) =:= 0,
+    case Kind of
+        one ->
+            <<_:Offset/binary, Rest/binary>> = Bin,
+            ones(Rest, Offset, Reach, Left, [], W0, W1, W2, Passes);
+        some ->
+            <<_:Offset/binary, Rest/binary>> = Bin,
+            runs(Rest, Offset, outside, Reach, Left, [], W0, W1, W2, Passes);
+        other ->
+            walk(more, Offset, Reach, ?FUEL, Left, [], none, Bin, Match, Groups, First =:= any,
+                 W0, W1, W2, Passes)
+    end.
+
+%% no match can start with it
+-define(OUT(C),
+        ((C < 48 andalso (W0 bsr C) band 1 =:= 0)
+         orelse (C >= 96 andalso C < 128 andalso (W2 bsr (C - 96)) band 1 =:= 0)
+         orelse (C >= 48 andalso C < 96 andalso (W1 bsr (C - 48)) band 1 =:= 0)
+         orelse (C >= 128 andalso Passes))).
+-define(TAKEN(C), (C < 128 andalso ?IN(C))).
+
+ones(<<A, B, C, D, Rest/binary>>, P, Reach, Left, Found, W0, W1, W2, Passes)
+  when ?OUT(A), ?OUT(B), ?OUT(C), ?OUT(D) ->
+    if Reach > 4 -> ones(Rest, P + 4, Reach - 4, Left, Found, W0, W1, W2, Passes);
+       true -> {stopped, far, P + 4, Left, Found}
+    end;
+ones(<<C, Rest/binary>>, P, Reach, Left, Found, W0, W1, W2, Passes) when ?OUT(C) ->
+    ones(Rest, P + 1, Reach, Left, Found, W0, W1, W2, Passes);
+ones(<<C, Rest/binary>>, P, _, Left, Found, W0, W1, W2, Passes) when C < 128 ->
+    Found1 = [{match, {P, 1}, []} | Found],
+    if Left =:= 1 -> {done, Found1};
+       true -> ones(Rest, P + 1, ?REACH, Left - 1, Found1, W0, W1, W2, Passes)
+    end;
+ones(<<>>, _, _, _, Found, _, _, _, _) -> {done, Found};
+ones(_, P, _, Left, Found, _, _, _, _) -> {stopped, give_up, P, Left, Found}.
+
+%% Start is where the run being read began
+runs(<<A, B, C, D, Rest/binary>>, P, outside, Reach, Left, Found, W0, W1, W2, Passes)
+  when ?OUT(A), ?OUT(B), ?OUT(C), ?OUT(D) ->
+    if Reach > 4 -> runs(Rest, P + 4, outside, Reach - 4, Left, Found, W0, W1, W2, Passes);
+       true -> {stopped, far, P + 4, Left, Found}
+    end;
+runs(<<A, B, C, D, Rest/binary>>, P, Start, Reach, Left, Found, W0, W1, W2, Passes)
+  when is_integer(Start), ?TAKEN(A), ?TAKEN(B), ?TAKEN(C), ?TAKEN(D) ->
+    runs(Rest, P + 4, Start, Reach, Left, Found, W0, W1, W2, Passes);
+runs(<<C, Rest/binary>>, P, outside, Reach, Left, Found, W0, W1, W2, Passes) when ?OUT(C) ->
+    runs(Rest, P + 1, outside, Reach, Left, Found, W0, W1, W2, Passes);
+runs(<<C, Rest/binary>>, P, outside, _, Left, Found, W0, W1, W2, Passes) when C < 128 ->
+    runs(Rest, P + 1, P, ?REACH, Left, Found, W0, W1, W2, Passes);
+runs(<<C, Rest/binary>>, P, Start, Reach, Left, Found, W0, W1, W2, Passes)
+  when is_integer(Start), ?TAKEN(C) ->
+    runs(Rest, P + 1, Start, Reach, Left, Found, W0, W1, W2, Passes);
+runs(<<C, Rest/binary>>, P, Start, Reach, Left, Found, W0, W1, W2, Passes)
+  when is_integer(Start), ?OUT(C) ->
+    Found1 = [{match, {Start, P - Start}, []} | Found],
+    if Left =:= 1 -> {done, Found1};
+       true -> runs(Rest, P + 1, outside, Reach, Left - 1, Found1, W0, W1, W2, Passes)
+    end;
+runs(<<>>, _, outside, _, _, Found, _, _, _, _) -> {done, Found};
+runs(<<>>, P, Start, _, _, Found, _, _, _, _) -> {done, [{match, {Start, P - Start}, []} | Found]};
+runs(_, P, outside, _, Left, Found, _, _, _, _) -> {stopped, give_up, P, Left, Found};
+runs(_, _, Start, _, Left, Found, _, _, _, _) -> {stopped, give_up, Start, Left, Found}.
+
+-define(RUN, Bin, Match, Groups, Ends, W0, W1, W2, Passes).
+
+%% the first argument lists the bytes from P on. Widened is the last place where
+%% a matcher got to see as much as it ever does, and Ends if a match can start at
+%% the end of the text
+walk([A, B, C, D | L], P, Reach, Fuel, Left, Found, Widened, ?RUN)
+  when ?OUT(A), ?OUT(B), ?OUT(C), ?OUT(D) ->
+    if Reach > 4 -> walk(L, P + 4, Reach - 4, Fuel, Left, Found, Widened, ?RUN);
+       true -> {stopped, far, P + 4, Left, Found}
+    end;
+walk([C | L], P, Reach, Fuel, Left, Found, Widened, ?RUN) when ?OUT(C) ->
+    walk(L, P + 1, Reach, Fuel, Left, Found, Widened, ?RUN);
+walk(more, P, Reach, Fuel, Left, Found, Widened, ?RUN) ->
+    <<_:P/binary, Rest/binary>> = Bin,
+    case passed(Rest, P, Reach, W0, W1, W2, Passes) of
+        {far, At} -> {stopped, far, At, Left, Found};
+        At ->
+            walk(window(Bin, At, ?GLANCE), At, Reach - (At - P), Fuel, Left, Found, Widened, ?RUN)
+    end;
+walk([], _, _, _, _, Found, _, _, _, _, false, _, _, _, _) -> {done, Found};
+walk(L, P, Reach, Fuel, Left, Found, Widened, ?RUN) ->
+    try Match(L, P, Bin, [], Fuel, []) of
+        [End | Caps] ->
+            Found1 = [matched(P, End, Groups, Caps) | Found],
+            if Left =:= 1 -> {done, Found1};
+               End > P ->
+                   walk(dropped(End - P, L), End, ?REACH, ?FUEL, Left - 1, Found1, Widened, ?RUN);
+               true -> step(L, P, ?REACH, ?FUEL, Left - 1, Found1, Widened, ?RUN)
+            end;
+        Fuel1 -> step(L, P, Reach - 1, Fuel1, Left, Found, Widened, ?RUN)
+    catch
+        throw:more when Widened =/= P ->
+            walk(window(Bin, P, ?WINDOW), P, Reach, Fuel, Left, Found, P, ?RUN);
+        throw:_ -> {stopped, give_up, P, Left, Found}
+    end.
+
+%% past a place where nothing, or only an empty match, started
+step([], _, _, _, _, Found, _, _, _, _, _, _, _, _, _) -> {done, Found};
+step(_, P, Reach, _, Left, Found, _, _, _, _, _, _, _, _, _) when Reach =< 0 ->
+    {stopped, far, P, Left, Found};
+step([C | L], P, Reach, Fuel, Left, Found, Widened, ?RUN) when C < 128 ->
+    walk(L, P + 1, Reach, Fuel, Left, Found, Widened, ?RUN);
+step(_, P, _, _, Left, Found, _, Bin, _, _, _, _, _, _, _) ->
+    {stopped, give_up, arc_bytes_ffi:next_char_boundary(Bin, P), Left, Found}.
+
+dropped(0, L) -> L;
+dropped(N, [_, _, _, _ | L]) when N >= 4 -> dropped(N - 4, L);
+dropped(N, [_ | L]) -> dropped(N - 1, L).
+
+%% where the next match may start, or the text ends
+passed(<<A, B, C, D, Rest/binary>>, P, Reach, W0, W1, W2, Passes)
+  when ?OUT(A), ?OUT(B), ?OUT(C), ?OUT(D) ->
+    if Reach > 4 -> passed(Rest, P + 4, Reach - 4, W0, W1, W2, Passes);
+       true -> {far, P + 4}
+    end;
+passed(<<C, Rest/binary>>, P, Reach, W0, W1, W2, Passes) when ?OUT(C) ->
+    passed(Rest, P + 1, Reach, W0, W1, W2, Passes);
+passed(_, P, _, _, _, _, _) -> P.
