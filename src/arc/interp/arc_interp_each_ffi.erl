@@ -1,8 +1,8 @@
-%% The methods of an array that call a function for each element, for a plain array and a
-%% function that runs as bytecode. What the method itself would look up first, one thing
-%% after the other, can only come out one way for these
--module(arc_interp_over_array_ffi).
--export([call/5]).
+%% The methods that call a function for each element of an array, a map or a set, for a
+%% plain array and a function that runs as bytecode. What the method itself would look up
+%% first, one thing after the other, can only come out one way for these
+-module(arc_interp_each_ffi).
+-export([call/5, entries/4]).
 
 -include("../rt/arc_rt_layout.hrl").
 -include("../rt/arc_rt_arena.hrl").
@@ -284,6 +284,74 @@ until(?HERE(V)) when V =/= ?ELEMS_HOLE ->
         _ -> ?ON(until, Acc)
     end;
 until(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
+
+%% forEach of a map and a set. What is added on the way gets its turn
+entries(A, Token, Obj, [Fn | More] = Args) when ?IS_HANDLE(Fn) ->
+    This = this(More),
+    case arc_interp_thread_calls_ffi:closure_in(arena_get(Fn, ?CELLS(A))) of
+        #s_closure{} = Closure ->
+            case calls(A, Obj, {Fn, Closure}, This) of
+                #calls{} = Calls -> tables(0, A, Calls, first);
+                not_yet -> first_entry(A, Obj, Fn, This);
+                miss -> generally(A, Token, Obj, Args)
+            end;
+        _ -> generally(A, Token, Obj, Args)
+    end;
+entries(A, Token, Obj, Args) -> generally(A, Token, Obj, Args).
+
+first_entry(A, Obj, Fn, This) ->
+    Call = prepared(A, {Fn, undefined}, This),
+    {_, {Tag, Table}, _, _, _, _} = arena_get(Obj, ?CELLS(A)),
+    case arc_ordered_entries_ffi:next_from(Table, 0) of
+        ?NONE -> {undefined, A};
+        {?SOME, {Cursor, K, V}} ->
+            Key = case Tag of
+                ?MAPOBJ_TAG -> arc_rt_val_ffi:map_key_value(K);
+                ?SETOBJ_TAG -> V
+            end,
+            {_, A1} = Call(A, [V, Key, Obj]),
+            Closure = arc_interp_thread_calls_ffi:closure_in(arena_get(Fn, ?CELLS(A1))),
+            case calls(A1, Obj, {Fn, Closure}, This) of
+                #calls{} = Calls -> tables(Cursor, A1, Calls, none);
+                _ when Tag =:= ?MAPOBJ_TAG ->
+                    'arc@rt@builtins@map':for_each_from(A1, Obj, Cursor, Call);
+                _ -> 'arc@rt@builtins@set':for_each_from(A1, Obj, Cursor, Call)
+            end
+    end.
+
+tables(Cursor, A, #calls{obj = Obj, frame = F} = Calls, Watch) ->
+    Cells = ?CELLS(A),
+    {_, {_, Table} = Kind, _, _, _, _} = Cell = arena_get(Obj, Cells),
+    case arc_ordered_entries_ffi:keys_from(Table, Cursor) of
+        none -> {undefined, A};
+        {Seq, Ks} ->
+            {Seq1, A1} = keyed(Ks, Seq, #run{cells = Cells, cell = Cell}, F, Kind, A, Calls),
+            {Watch1, A2} = case Watch of
+                first -> {none, A1};
+                none -> {'arc@rt@gc':watch(A1), A1};
+                _ -> arc_rt_gc_ffi:between_calls(A1, Watch, [], 0)
+            end,
+            tables(Seq1, A2, Calls, Watch1)
+    end.
+
+keyed([?ELEMS_HOLE | Ks], Seq, Run, F, Kind, A, Calls) ->
+    keyed(Ks, Seq + 1, Run, F, Kind, A, Calls);
+keyed([K | Ks], Seq, Run, F, {Tag, Table} = Kind, A, Calls) ->
+    V = case Table of
+        {?APPENDED_TAG, #{K := X}, _, _, _, _} -> X;
+        {?ORDERED_TAG, #{K := {_, X}}, _, _, _, _} -> X
+    end,
+    Key = case Tag of
+        ?MAPOBJ_TAG -> arc_rt_val_ffi:map_key_value(K);
+        ?SETOBJ_TAG -> V
+    end,
+    ?R_OF([V, Key, Obj]),
+    _ = R,
+    case still(A1, Run, Obj) of
+        changed -> {Seq + 1, A1};
+        Run1 -> keyed(Ks, Seq + 1, Run1, F1, Kind, A1, Calls)
+    end;
+keyed([], Seq, _, _, _, A, _) -> {Seq, A}.
 
 %% one frame does for all the calls between which nothing was made
 framed(#frame{began = Id} = F, #agent{next_id = Id}) -> F;

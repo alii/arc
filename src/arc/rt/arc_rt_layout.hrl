@@ -88,6 +88,8 @@
 -define(REALMSHARED_ARRAY_VALUES, 7).
 -define(REALMSHARED_THROW_TYPE_ERROR, 8).
 -define(REALMSHARED_PROMISE_PROTO, 9).
+-define(REALMSHARED_MAP_PROTO, 10).
+-define(REALMSHARED_SET_PROTO, 11).
 -define(REALM_SHARES(Field, Realm), element(Field, element(?REALM_SHARED, Realm))).
 -define(BUILTINPAIR_TAG, builtin_pair).
 -define(BUILTINPAIR_PROTOTYPE, 2).
@@ -572,6 +574,8 @@
 -define(INPUT_KEY, {?KEY_NAMED, 6209344230866, <<"input">>}).
 -define(GROUPS_KEY, {?KEY_NAMED, 1580864682443214, <<"groups">>}).
 -define(THEN_KEY, {?KEY_NAMED, 24991864250, <<"then">>}).
+-define(SET_KEY, {?KEY_NAMED, 97359314, <<"set">>}).
+-define(ADD_KEY, {?KEY_NAMED, 92639634, <<"add">>}).
 -define(WELL_KNOWN(N, Which), {?KEY_SYMBOL, -(1 bsl 33) + 2 - 4 * (N), {well_known_symbol, Which}}).
 -define(SYMBOL_TO_STRING_TAG, ?WELL_KNOWN(1, sym_to_string_tag)).
 -define(SYMBOL_ITERATOR, ?WELL_KNOWN(2, sym_iterator)).
