@@ -546,6 +546,26 @@ class TCP extends LibuvStreamWrap {
   }
 }
 
+internal.transferable.natives.push({
+  name: "TCP",
+  module: "spark:handles",
+  moves: true,
+  is: (value) => value instanceof TCP,
+  parts(handle) {
+    const { fd } = handle;
+    // what still waits for it finds it closed
+    handle.fd = -1;
+    handle[kState].closed = true;
+    handle.settle();
+    return { fd };
+  },
+  from({ fd }) {
+    const handle = new TCP(0);
+    handle.adopt(fd);
+    return handle;
+  },
+});
+
 // a socket's path, which can't be as long as other paths. One that starts with
 // a zero byte isn't a file
 function fromHere(path) {

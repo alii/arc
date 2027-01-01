@@ -5,99 +5,142 @@
 
 const internal = require("spark:internal");
 
-// those that hold a lock together are all sharing it
-const admits = (held, { mode }) =>
-  held.size === 0 || (mode === "shared" && held.values().next().value.mode === "shared");
+const { ArrayPrototypeSplice, PromisePrototypeThen, PromiseWithResolvers } =
+  internal.primordials;
+const { isPromise } = internal.internalBinding("types");
 
-// who holds which locks and who waits for one. It knows nothing of the callbacks
-// and promises behind a request, only how to tell whoever made it what came of it,
-// so that one table can come to serve many programs. Node's worker threads all
-// share theirs
-class LockTable {
-  #locks = new Map();
+const { locks } = internal;
+// what this thread does once it gets or loses each of its locks, by their ids
+const mine = new Map();
+let made = 0;
 
-  request(request) {
-    const { name, steal, ifAvailable } = request;
-    if (!this.#locks.has(name)) this.#locks.set(name, { held: new Set(), waiting: new Set() });
-    const { held, waiting } = this.#locks.get(name);
-    if (steal) {
-      const robbed = [...held];
-      held.clear();
-      held.add(request);
-      for (const old of robbed) old.tell("stolen");
-      request.tell("granted");
-    } else if (ifAvailable && (waiting.size > 0 || !admits(held, request))) {
-      request.tell("missed");
-    } else {
-      waiting.add(request);
-      this.#grant(name);
-    }
-  }
+const areCompatible = (one, other) =>
+  one.mode === "shared" && other.mode === "shared";
 
-  // changes nothing for one that was stolen, or never granted
-  release(request) {
+const infoOf = ({ name, mode, clientId }) => ({ name, mode, clientId });
+
+// takes this thread's oldest request that can be answered off the queue. One
+// with ifAvailable can always be, if only with no
+function takeRequest(table) {
+  const first = new Map();
+  for (let i = 0; i < table.pending.length; i++) {
+    const request = table.pending[i];
     const { name } = request;
-    const held = this.#locks.get(name)?.held;
-    if (!held?.delete(request)) return;
-    this.#grant(name);
-    if (held.size === 0) this.#locks.delete(name);
+    if (!first.has(name)) first.set(name, request);
+    const earliest = first.get(name);
+    const granted =
+      (earliest === request || areCompatible(earliest, request)) &&
+      (request.steal ||
+        table.held.every((lock) => lock.name !== name || areCompatible(lock, request)));
+    if (!granted && !request.ifAvailable) continue;
+    if (request.thread !== locks.thread) continue;
+    ArrayPrototypeSplice(table.pending, i, 1);
+    if (request.steal) table.held = table.held.filter((lock) => lock.name !== name);
+    if (granted) table.held.push(request);
+    return { request, granted };
   }
+  return undefined;
+}
 
-  // in the order they came. Whoever gets a lock may ask for more at once
-  #grant(name) {
-    const { held, waiting } = this.#locks.get(name);
-    for (const request of waiting) {
-      if (!admits(held, request)) return;
-      waiting.delete(request);
-      held.add(request);
-      request.tell("granted");
-    }
-  }
-
-  query() {
-    const locks = [...this.#locks.values()];
-    const shown = (requests) =>
-      Array.from(requests, ({ name, mode, clientId }) => ({ name, mode, clientId }));
-    return {
-      held: locks.flatMap(({ held }) => shown(held)),
-      pending: locks.flatMap(({ waiting }) => shown(waiting)),
-    };
+function noticeStolen({ held }) {
+  for (const [id, { isHeld, reject }] of mine) {
+    if (!isHeld || held.some((lock) => lock.id === id)) continue;
+    mine.delete(id);
+    reject(new Error("LOCK_STOLEN"));
   }
 }
 
-const table = new LockTable();
-const LOCK_STOLEN_ERROR = "LOCK_STOLEN";
-
-// the promise settles as what the callback gives does, and the lock is held until
-// then. Node never lets go of one whose callback throws before it returns, which
-// would leave everyone after it waiting
-function request(name, clientId, mode, steal, ifAvailable, callback) {
-  const { promise, resolve, reject } = Promise.withResolvers();
-  const asked = { name, clientId, mode, steal, ifAvailable, tell };
-  const finish = (settle) => (result) => {
-    settle(result);
-    table.release(asked);
+// whoever holds a lock has it until the callback's promise settles
+function grant(lock) {
+  const { id } = lock;
+  const one = mine.get(id);
+  one.isHeld = true;
+  const settle = (how) => (value) => {
+    if (mine.delete(id)) {
+      locks.change((table) => {
+        table.held = table.held.filter((other) => other.id !== id);
+      });
+      how(value);
+    }
+    processQueue();
   };
-  function tell(news) {
-    if (news === "stolen") return reject(new Error(LOCK_STOLEN_ERROR));
-    let result;
-    try {
-      result = Promise.resolve(callback(news === "granted" ? { name, mode, clientId } : null));
-    } catch (error) {
-      result = Promise.reject(error);
-    }
-    result.then(finish(resolve), finish(reject));
+  let result;
+  try {
+    result = one.callback(infoOf(lock));
+  } catch (error) {
+    return settle(one.reject)(error);
   }
-  table.request(asked);
-  return promise;
+  if (isPromise(result)) {
+    PromisePrototypeThen(result, settle(one.resolve), settle(one.reject));
+  } else {
+    settle(one.resolve)(result);
+  }
 }
+
+function refuse({ id }) {
+  const { callback, resolve, reject } = mine.get(id);
+  mine.delete(id);
+  let result;
+  try {
+    result = callback(null);
+  } catch (error) {
+    return reject(error);
+  }
+  // resolve would look at the promise some jobs later than node does
+  if (isPromise(result)) PromisePrototypeThen(result, resolve, reject);
+  else resolve(result);
+}
+
+function processQueue() {
+  let next;
+  while ((next = locks.change(takeRequest)) !== undefined) {
+    if (next.request.steal) noticeStolen(locks.read());
+    if (next.granted) grant(next.request);
+    else refuse(next.request);
+  }
+}
+
+// other threads' changes matter for as long as this one holds or wants a lock
+let isListening = false;
+function listen() {
+  if (locks.shared === undefined || isListening || mine.size === 0) return;
+  isListening = true;
+  internal.whenDone(locks.shared.changed(), () => {
+    isListening = false;
+    noticeStolen(locks.read());
+    processQueue();
+    listen();
+  });
+}
+locks.onShared = listen;
 
 internal.addBinding("locks", () => ({
   LOCK_MODE_SHARED: "shared",
   LOCK_MODE_EXCLUSIVE: "exclusive",
-  LOCK_STOLEN_ERROR,
-  request,
-  query: async () => table.query(),
+  LOCK_STOLEN_ERROR: "LOCK_STOLEN",
+  request(name, clientId, mode, steal, ifAvailable, callback) {
+    const { promise, resolve, reject } = PromiseWithResolvers();
+    const { thread } = locks;
+    made += 1;
+    const id = `${thread}${made}`;
+    mine.set(id, { callback, resolve, reject, isHeld: false });
+    const request = { id, thread, name, clientId, mode, steal, ifAvailable };
+    locks.change(({ pending }) => {
+      if (steal) pending.unshift(request);
+      else pending.push(request);
+    });
+    processQueue();
+    listen();
+    return promise;
+  },
+  async query() {
+    const { held, pending } = locks.read();
+    const isMine = (lock) => lock.thread === locks.thread;
+    return {
+      held: held.filter(isMine).map(infoOf),
+      pending: pending.filter(isMine).map(infoOf),
+    };
+  },
 }));
 
 const load = internal.port(require, {
@@ -611,8 +654,7 @@ const load = internal.port(require, {
     };
   },
 }, {
-  // the program's only thread, for now
-  "internal/worker": () => ({ threadId: 0 }),
+  "internal/worker": () => ({ threadId: internal.thread.id }),
 });
 
 module.exports = load("internal/navigator");

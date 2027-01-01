@@ -13,14 +13,15 @@ import arc/rt/gc as rt_gc
 import arc/rt/integrity.{type Integrity}
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
+import arc/rt/sab as rt_sab
 import arc/rt/store as rt_store
 import arc/rt/typed_array_bytes
 import arc/rt/types.{
   type Agent, type EvalKind, type Handle, type HostTerm, type JsVal,
-  type Property, type UnitOrigin, ArrayBufferObj, Bytes, DataViewObj,
-  FunctionBody, HostFnEntry, HostJob, HostObj, JFloat, JInt, KBool, KNum, KStr,
-  NoElements, OriginEval, PromiseObj, SObject, StringKey, TypedArrayObj,
-  classify, mk_object, mk_undefined,
+  type Property, type SabOwner, type UnitOrigin, ArrayBufferObj, Bytes,
+  DataViewObj, FunctionBody, HostFnEntry, HostJob, HostObj, JFloat, JInt, KBool,
+  KNum, KStr, NoElements, OriginEval, OwnerBlock, PromiseObj, SObject, Shared,
+  StringKey, TypedArrayObj, classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -449,6 +450,62 @@ pub fn array_buffer(
       st.realm.array_buffer.prototype,
     )
   #(mk_object(h), Context(..ctx, agent: st))
+}
+
+/// the memory behind a SharedArrayBuffer, which engines in several processes can
+/// have at once. It goes away once every process that holds it has ended or let
+/// go. The one that made it holds it
+pub opaque type SharedMemory {
+  SharedMemory(owner: SabOwner, byte_length: Int, max_byte_length: Option(Int))
+}
+
+/// None for anything that isn't a SharedArrayBuffer
+pub fn shared_memory(
+  ctx: Context(host),
+  val: JsVal,
+) -> #(Option(SharedMemory), Context(host)) {
+  let found = {
+    use h <- option.then(rt_val.handle_of(val))
+    let #(_owner, st) = rt_sab.share(ctx.agent, h)
+    case rt_buffer.storage(st, h) {
+      Some(Shared(block: OwnerBlock(owner:, byte_length:), max_byte_length:)) ->
+        Some(#(SharedMemory(owner:, byte_length:, max_byte_length:), st))
+      Some(_) | None -> None
+    }
+  }
+  case found {
+    Some(#(memory, agent)) -> #(Some(memory), Context(..ctx, agent:))
+    None -> #(None, ctx)
+  }
+}
+
+/// a new SharedArrayBuffer over this memory, which the calling process holds
+/// from then on
+pub fn shared_array_buffer(
+  ctx: Context(host),
+  memory: SharedMemory,
+) -> #(JsVal, Context(host)) {
+  let SharedMemory(owner:, byte_length:, max_byte_length:) = memory
+  rt_sab.hold(owner)
+  let block = OwnerBlock(owner:, byte_length:)
+  let st = ctx.agent
+  let #(h, st) =
+    realm_ops.alloc_object(
+      st,
+      ArrayBufferObj(storage: Shared(block:, max_byte_length:)),
+      st.realm.shared_array_buffer.prototype,
+    )
+  #(mk_object(h), Context(..ctx, agent: st))
+}
+
+/// keeps this memory for as long as the calling process runs, or until it lets
+/// go of it as many times as it held it
+pub fn hold_memory(memory: SharedMemory) -> Nil {
+  rt_sab.hold(memory.owner)
+}
+
+pub fn release_memory(memory: SharedMemory) -> Nil {
+  rt_sab.let_go(memory.owner)
 }
 
 /// the bytes an ArrayBuffer, typed array or DataView covers right now

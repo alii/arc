@@ -2,6 +2,7 @@
 //// about the machine
 
 import gleam/list
+import gleam/option.{type Option}
 import gleam/result
 import spark/assertion
 import spark/async_hooks
@@ -27,8 +28,8 @@ import spark/encoding
 import spark/events
 import spark/eventsource
 import spark/facts.{
-  type Facts, type Interface, type User, BigEndian, Certificates, Interfaces,
-  LittleEndian, Os, Process,
+  type Facts, type Interface, type Thread, type User, BigEndian, Certificates,
+  Interfaces, LittleEndian, Os, Process,
 }
 import spark/fetch
 import spark/fs
@@ -66,6 +67,7 @@ import spark/vm
 import spark/web_streams
 import spark/websocket
 import spark/webstorage
+import spark/webworker
 import spark/worker_threads
 import spark/zlib
 
@@ -101,6 +103,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     stream.consumers_builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
+    webworker.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
     blob.builtin(),
@@ -255,6 +258,7 @@ pub fn this_process(
   argv argv: List(String),
   env env: List(#(String, String)),
   cwd cwd: String,
+  thread thread: Option(Thread),
 ) -> Facts {
   let user = user()
   Process(
@@ -280,5 +284,6 @@ pub fn this_process(
       #("modules", "147"),
       #("openssl", openssl_version()),
     ],
+    thread:,
   )
 }

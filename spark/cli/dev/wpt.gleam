@@ -341,7 +341,7 @@ fn run_page(
   let pid =
     process.spawn_unlinked(fn() {
       limit_heap(2000)
-      case program.run(Some(compiled()), program) {
+      case program.run(fn() { Some(compiled()) }, program) {
         Ok(Nil) -> Nil
         Error(error) -> {
           let message = spark.start_error_message(error)

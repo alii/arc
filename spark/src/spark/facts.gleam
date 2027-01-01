@@ -32,6 +32,8 @@ pub type Facts {
     /// what `process.version` reports, such as "v26.11.1"
     version: String,
     versions: List(#(String, String)),
+    /// which thread of the program this is. None for the one it started with
+    thread: Option(Thread),
   )
   /// what scripts see through `os`
   Os(
@@ -67,6 +69,11 @@ pub type Facts {
   /// with), `system` is what the machine's own store holds and `extra` is any
   /// added on top
   Certificates(bundled: List(String), system: List(String), extra: List(String))
+}
+
+/// `port` is where it gets what the thread that started it posts
+pub type Thread {
+  Thread(id: Int, name: String, port: Int)
 }
 
 /// one address of a network interface. `netmask` is written as an address too
@@ -116,6 +123,7 @@ pub fn encode(ctx: Context(host), facts: Facts) -> #(JsVal, Context(host)) {
       let #(argv, ctx) = texts(ctx, facts.argv)
       let #(exec_argv, ctx) = texts(ctx, facts.exec_argv)
       let #(versions, ctx) = host.object(ctx, strings(facts.versions))
+      let thread = option.unwrap(facts.thread, Thread(0, "", -1))
       host.object(ctx, [
         #("env", env),
         #("argv", argv),
@@ -132,6 +140,9 @@ pub fn encode(ctx: Context(host), facts: Facts) -> #(JsVal, Context(host)) {
         #("umask", mk_int(facts.umask)),
         #("version", mk_string(facts.version)),
         #("versions", versions),
+        #("threadId", mk_int(thread.id)),
+        #("threadName", mk_string(thread.name)),
+        #("threadPort", mk_int(thread.port)),
       ])
     }
     Os(..) ->

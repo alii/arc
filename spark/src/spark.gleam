@@ -17,8 +17,8 @@ import arc/rt/obj as rt_obj
 import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type JsVal, JFloat, JInt, KBool, KNum, KUndef, StringKey, classify,
-  mk_bool, mk_string, mk_undefined,
+  type Agent, type JsVal, type WaiterRef, JFloat, JInt, KBool, KNum, KUndef,
+  StringKey, classify, mk_bool, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import arc/time_zone
@@ -141,6 +141,7 @@ const shipped_sources = [
   #("node:stream/consumers", js.stream_consumers),
   #("spark:structured_clone", js.structured_clone),
   #("node:zlib", js.zlib),
+  #("spark:webworker", js.webworker),
   #("node:util/types", js.util_types),
   #("node:tty", js.tty),
   #("node:tls", js.tls),
@@ -480,7 +481,7 @@ fn ask_host(eng: Engine(host), io: Io) -> Engine(host) {
   }
   let hooks =
     HostHooks(
-      can_block: engine.host_hooks(eng).can_block,
+      can_block: True,
       sleep_ms: fn(_ms) { Nil },
       monotonic_now: fn() { number(io.Clock) / 1_000_000 },
       wall_clock_ms: fn() { number(io.TimeOfDay) },
@@ -630,12 +631,16 @@ pub fn require_function(rt: Runtime(host)) -> JsVal {
 /// run every timer and immediate that is due now, with microtasks between
 /// them, then say what to wait for. It never waits itself
 pub fn turn(rt: Runtime(host)) -> #(Next, Runtime(host)) {
+  let rt = time_out(rt)
   let #(ran, rt) = ask(rt, rt.core.step)
   case classify(ran) {
     KBool(False) -> {
       let #(alive, rt) = ask(rt, rt.core.alive)
       let #(wait, rt) = ask(rt, rt.core.wait)
-      case classify(alive), wait_ms(wait) {
+      case
+        classify(alive),
+        sooner(wait_ms(wait), engine.until_time_out(rt.engine))
+      {
         KBool(True), Some(ms) -> #(WakeIn(ms:), rt)
         KBool(True), None -> #(Waiting, rt)
         _, _ -> #(Finished, rt)
@@ -643,6 +648,42 @@ pub fn turn(rt: Runtime(host)) -> #(Next, Runtime(host)) {
     }
     _ -> turn(rt)
   }
+}
+
+// an Atomics.waitAsync that runs out of time has nobody else to settle it
+fn time_out(rt: Runtime(host)) -> Runtime(host) {
+  case engine.until_time_out(rt.engine) {
+    Some(0) -> settle_waits(rt, fn(st) { st })
+    Some(_) | None -> rt
+  }
+}
+
+fn sooner(a: Option(Int), b: Option(Int)) -> Option(Int) {
+  case a, b {
+    Some(a), Some(b) -> Some(int.min(a, b))
+    Some(_), None -> a
+    None, _ -> b
+  }
+}
+
+/// settle the Atomics.waitAsync that this is about. It comes as a message to
+/// the process that runs the program, `{arc_sab_wake, Ref, async}` in erlang,
+/// once another process notifies it
+pub fn notified(rt: Runtime(host), waiter: WaiterRef) -> Runtime(host) {
+  settle_waits(rt, rt_async.wake_waiter(_, waiter))
+}
+
+fn settle_waits(
+  rt: Runtime(host),
+  change: fn(Agent) -> Agent,
+) -> Runtime(host) {
+  let #(Nil, eng) =
+    engine.with_context_with(
+      rt.engine,
+      fn(ctx) { #(Nil, host.Context(..ctx, agent: change(ctx.agent))) },
+      drain(rt),
+    )
+  Runtime(..rt, engine: eng)
 }
 
 // runs at the end of every call into js: all queued ticks, then all promise
@@ -656,7 +697,7 @@ fn drain(rt: Runtime(host)) -> rt_async.Drain {
 fn run_ticks(st: Agent, core: Core) -> Agent {
   let #(ran, st) = each_tick(st, core, False)
   let st = {
-    use st, thrown <- rt_async.drain_only(st)
+    use st, thrown <- rt_async.drain_due(st)
     uncaught_in(st, core, thrown)
   }
   use <- bool.lazy_guard(ran, fn() { run_ticks(st, core) })

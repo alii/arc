@@ -169,7 +169,7 @@ const homes = {
   "node:readline": ["internal/readline"],
   "node:stream": ["internal/streams"],
   "node:stream/web": ["internal/webstreams"],
-  "node:test": ["internal/test_runner", "internal/error_serdes", "internal/watch_mode"],
+  "node:test": ["internal/test_runner", "internal/watch_mode"],
   "node:timers": ["internal/timers", "internal/linkedlist", "internal/priority_queue"],
   "node:url": ["internal/url"],
   "node:util": [
@@ -177,7 +177,7 @@ const homes = {
   ],
   "node:v8": ["internal/heap_utils", "internal/v8"],
   "node:vm": ["internal/vm"],
-  "node:worker_threads": ["internal/worker"],
+  "node:worker_threads": ["internal/worker", "internal/error_serdes"],
 };
 
 internal.addLoader(
@@ -7240,11 +7240,12 @@ function openChannel() {
 const helpers = load("internal/modules/helpers");
 const log = (text) => loop.modules.load("node:console").log(text);
 
-// runs code that has no file: `spark -e`, or a script on stdin
+// runs code that has no file: `spark -e`, a script on stdin, or a worker's
 function runCode(name, code) {
   const type = getOptionValue("--input-type");
   const cwd = process.cwd();
-  if (type === "module" || (type === "" && !native.isScript(code) && native.isModule(code))) {
+  const mayBeModule = type === "" && getOptionValue("--experimental-detect-module");
+  if (type === "module" || (mayBeModule && !native.isScript(code) && native.isModule(code))) {
     const url = `${pathToFileURL(`${cwd}/`)}[eval1]`;
     runEntryPointWithESMLoader((loader) => loader.eval(code, url, true));
     return;
@@ -7257,15 +7258,17 @@ function runCode(name, code) {
   globalThis.module = module;
   globalThis.exports = module.exports;
   globalThis.require = helpers.makeRequireFunction(module);
-  helpers.addBuiltinLibsToObject(globalThis, "<eval>");
+  if (loop.thread.id === 0) helpers.addBuiltinLibsToObject(globalThis, "<eval>");
   const result = wraps.evaluate(code, name);
-  if (getOptionValue("--print")) process.on("exit", () => log(result));
+  if (loop.thread.id === 0 && getOptionValue("--print")) process.on("exit", () => log(result));
 }
 
 const rejectionModes = ["none", "strict", "throw", "warn", "warn-with-error-codes"];
 
 // what node says when it can't go by the options it got
 function badOption() {
+  const missing = getOptionValue("[missing]");
+  if (missing) return `${missing} requires an argument`;
   const mode = getOptionValue("--unhandled-rejections");
   if (mode !== "" && mode !== false && !rejectionModes.includes(mode)) {
     return "invalid value for --unhandled-rejections";
@@ -7313,10 +7316,140 @@ function settleGlobals() {
   if (!getOptionValue("--experimental-global-navigator")) {
     for (const name of ["Navigator", "navigator"]) delete globalThis[name];
   }
+  if (getOptionValue("--experimental-web-worker")) {
+    load("internal/util").exposeLazyInterfaces(globalThis, "internal/webworker", ["Worker"]);
+  }
+}
+
+// runs what the thread that started this one asks for, as node's
+// lib/internal/main/worker_thread.js does
+function runThread() {
+  const io = loop.modules.load("node:worker_threads") && load("internal/worker/io");
+  const { LOAD_SCRIPT, UP_AND_RUNNING, ERROR_MESSAGE, COULD_NOT_SERIALIZE_ERROR, STDIO_PAYLOAD } =
+    io.messageTypes;
+  const port = internal.internalBinding("worker").getEnvMessagePort();
+
+  const isTaken = process._fatalException;
+  function onError(error, fromPromise) {
+    let threw = false;
+    try {
+      if (isTaken(error, fromPromise)) return true;
+    } catch (thrown) {
+      error = thrown;
+      threw = true;
+    }
+    if (!process._exiting) {
+      process._exiting = true;
+      process.exitCode = 1;
+      try {
+        if (!threw) process.emit("exit", 1);
+      } catch {
+        // it's ending either way
+      }
+    }
+    let message;
+    try {
+      const { serializeError } = load("internal/error_serdes");
+      message = { type: ERROR_MESSAGE, error: serializeError(error) };
+    } catch {
+      message = { type: COULD_NOT_SERIALIZE_ERROR };
+    }
+    port.postMessage(message);
+    process.exit();
+  }
+  process._fatalException = onError;
+
+  port.on("message", (message) => {
+    const { type, stream, chunks } = message;
+    if (type === LOAD_SCRIPT) {
+      port.unref();
+      setUpThread(message, io);
+      port.postMessage({ type: UP_AND_RUNNING });
+      runWorker(message, (error) => onError(error, true));
+    } else if (type === STDIO_PAYLOAD) {
+      for (const { chunk, encoding } of chunks) process[stream].push(chunk, encoding);
+    } else {
+      process[stream][io.kStdioWantsMoreDataCallback]();
+    }
+  });
+  // what came with a message, such as workerData, couldn't be made here
+  port.on("messageerror", onError);
+  port.start();
+}
+
+function setUpThread(message, io) {
+  internal.takeShared(message.sharedOptions);
+  if (getOptionValue("--expose-gc")) addGc();
+  settleGlobals();
+  internal.locks.thread = `${message.locks.thread}${loop.thread.id}/`;
+  internal.locks.share(message.locks.memory);
+  if (message.envMemory !== undefined) internal.shareEnv(message.envMemory);
+  if (message.tracksFiles) internal.internalBinding("fs").trackFiles();
+  if (message.argv !== undefined) process.argv.push(...message.argv);
+  const worker = loop.modules.load("node:worker_threads");
+  worker.parentPort = message.publicPort;
+  worker.workerData = message.workerData;
+  Object.assign(worker.resourceLimits, message.resourceLimits);
+  load("internal/worker").assignEnvironmentData(message.environmentData);
+  load("internal/worker/messaging").setupMainThreadPort(message.mainThreadPort);
+  const { webWorkerData } = message;
+  if (webWorkerData !== undefined) {
+    load("internal/webworker").installDedicatedWorkerGlobalScope(webWorkerData.url, webWorkerData);
+  }
+
+  // the first thread says where the program is
+  const { cwdCounter } = message;
+  let folder;
+  let seen = -1;
+  process.cwd = function () {
+    const counter = Atomics.load(cwdCounter, 0);
+    if (counter !== seen) {
+      seen = counter;
+      folder = io.readFolder(cwdCounter);
+    }
+    return folder;
+  };
+  io.sharedCwdCounter = cwdCounter;
+
+  Module._preloadModules(getOptionValue("--require"));
+  if (getOptionValue("--import").length === 0) {
+    load("internal/process/pre_execution").finishVfsMounts();
+  }
+  if (!message.hasStdin) process.stdin.push(null);
+}
+
+// the script of a web worker, which its own type says how to run
+function runWebWorker(source, { type, url }, onError) {
+  const webworker = load("internal/webworker");
+  if (type !== "module") return webworker.runClassicScriptSource(source, url);
+  webworker.runModuleScriptSource(source, url).catch(onError);
+}
+
+function runWorker({ doEval, filename, webWorkerData }, onError) {
+  if (webWorkerData !== undefined) {
+    const source = webWorkerData.source ?? fs.readFileSync(filename, "utf8");
+    runWebWorker(source, webWorkerData, onError);
+  } else if (doEval === "classic") {
+    Object.defineProperty(process, "_eval", {
+      configurable: true,
+      enumerable: true,
+      value: filename,
+    });
+    process.argv.splice(1, 0, "[worker eval]");
+    runCode("[worker eval]", filename);
+  } else if (doEval === "data-url") {
+    runEntryPointWithESMLoader((loader) =>
+      loader.import(filename, undefined, { __proto__: null }, undefined, true),
+    ).catch(onError);
+  } else {
+    process.argv.splice(1, 0, filename);
+    Module.runMain(filename);
+  }
 }
 
 // runs what the command line asks for
 loop.runMain = () => {
+  if (loop.thread.id !== 0) return runThread();
   openChannel();
   const problem = badOption();
   if (problem !== undefined) {

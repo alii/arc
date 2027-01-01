@@ -6,6 +6,7 @@ import arc/rt/types.{type Agent, type JsVal, JFloat, JInt, KNum, classify}
 import gleam/float
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 import spark/io.{type Io, type Want, KindOf}
 
@@ -89,4 +90,10 @@ pub fn texts(ctx, args, at: Int, next) {
 pub fn ended(joined: String) -> List(String) {
   let pieces = string.split(joined, "\u{0}")
   list.take(pieces, list.length(pieces) - 1)
+}
+
+/// an environment whose variables are each written as NAME=value
+pub fn variables(written: List(String)) -> List(#(String, String)) {
+  use variable <- list.map(written)
+  string.split_once(variable, "=") |> result.unwrap(#(variable, ""))
 }

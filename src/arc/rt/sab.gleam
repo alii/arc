@@ -23,6 +23,14 @@ pub fn share(st: Agent, buffer_h: Handle) -> #(Option(SabOwner), Agent) {
 @external(erlang, "arc_rt_sab_ffi", "spawn_owner")
 fn spawn_owner(bytes: BitArray) -> SabOwner
 
+/// keeps the block for as long as the calling process runs, or until it lets
+/// go as many times as it asked. The process that made the block holds it once
+@external(erlang, "arc_rt_sab_ffi", "hold")
+pub fn hold(owner: SabOwner) -> Nil
+
+@external(erlang, "arc_rt_sab_ffi", "let_go")
+pub fn let_go(owner: SabOwner) -> Nil
+
 @external(erlang, "arc_rt_sab_ffi", "read_part")
 pub fn read_part(owner: SabOwner, byte_offset: Int, size: Int) -> BitArray
 

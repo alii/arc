@@ -13,6 +13,19 @@ type Answered =
 @external(erlang, "spark_cli_files_ffi", "start")
 pub fn start() -> Files
 
+/// the same files, for a thread of the program that closes what it opened when
+/// it ends. The process that calls this is that thread
+@external(erlang, "spark_cli_files_ffi", "for_thread")
+pub fn for_thread(files: Files) -> Files
+
+/// no thread closes this file anymore, and False if it isn't open
+@external(erlang, "spark_cli_files_ffi", "give")
+pub fn give(files: Files, fd: Int) -> Bool
+
+/// it's this thread's now
+@external(erlang, "spark_cli_files_ffi", "take")
+pub fn take(files: Files, fd: Int) -> Bool
+
 @external(erlang, "spark_cli_files_ffi", "open")
 pub fn open(files: Files, path: String, flags: Int, mode: Int) -> Answered
 

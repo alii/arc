@@ -1,5 +1,6 @@
 -module(spark_cli_handles_ffi).
 -export([start/0, close/2, clean/1, kind/2]).
+-export([start_kept/2, add/2, find/2, ask/2, move/3]).
 -export([bind/3, listen/3, connect/4, accept/2, name_of/3]).
 -export([configure/3, buffer_size/3, reset/2]).
 -export([bind_datagram/3, send_to/4, offer_to/4, receive_from/2]).
@@ -455,6 +456,18 @@ receive_passed(Handles, Fd) ->
             {error, Reason} -> failure(Reason)
         end
     end).
+
+%% gives a socket to another thread's handles. What still waits for something to
+%% come to it here hears that it's closed
+move(From, Fd, To) ->
+    case find(From, Fd) of
+        {socket, Socket} ->
+            {ok, Number} = socket:getopt(Socket, {otp, fd}),
+            {New, _} = adopted(To, Number),
+            _ = close(From, Fd),
+            {ok, {number, New}};
+        _ -> {error, {failure, <<"EBADF">>}}
+    end.
 
 adopted(Handles, Number) ->
     {ok, Socket} = socket:open(Number, #{}),

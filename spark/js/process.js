@@ -5,6 +5,8 @@
 
 const loop = require("spark:loop");
 const given = native.facts();
+loop.thread = { id: given.threadId, name: given.threadName, port: given.threadPort };
+const isMainThread = loop.thread.id === 0;
 
 // node's process is an EventEmitter two steps up. Its prototype is an object
 // named process, whose own prototype is EventEmitter's
@@ -58,37 +60,59 @@ Object.defineProperty(process, Symbol.toStringTag, {
   value: "process",
 });
 
+function refusedProperty(message) {
+  const error = new TypeError(message);
+  error.code = "ERR_INVALID_OBJECT_DEFINE_PROPERTY";
+  return error;
+}
+
+const { env } = given;
+// what threads that share their environment have it in
+let shared;
+
+function takeEnv(now) {
+  for (const name of Object.keys(env)) delete env[name];
+  Object.assign(env, now);
+}
+
+function changeEnv(change) {
+  if (shared === undefined) change(env);
+  else shared.change((value) => (change(value), change(env)));
+  return true;
+}
+
 // like node's, setting a variable turns its value into a string
-process.env = new Proxy(given.env, {
-  set(target, name, value) {
+const envTraps = {
+  set(_target, name, value) {
     if (typeof name === "symbol" || typeof value === "symbol") {
       throw new TypeError("Cannot convert a Symbol value to a string");
     }
-    target[name] = `${value}`;
-    return true;
+    const text = `${value}`;
+    // the system has no variables with names like these, and node says nothing
+    if (name === "" || name.includes("=")) return true;
+    return changeEnv((target) => (target[name] = text));
   },
-  defineProperty(target, name, descriptor) {
-    const { ERR_INVALID_OBJECT_DEFINE_PROPERTY } = errors().codes;
+  defineProperty(_target, name, descriptor) {
     if ("value" in descriptor) {
       if (!descriptor.configurable || !descriptor.writable || !descriptor.enumerable) {
-        throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+        throw refusedProperty(
           "'process.env' only accepts a configurable, writable, and enumerable data descriptor",
         );
       }
-      target[name] = `${descriptor.value}`;
-      return true;
+      const text = `${descriptor.value}`;
+      return changeEnv((target) => (target[name] = text));
     }
     if ("get" in descriptor || "set" in descriptor) {
-      throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+      throw refusedProperty(
         "'process.env' does not accept an accessor(getter/setter) descriptor",
       );
     }
-    throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+    throw refusedProperty(
       "'process.env' only accepts a configurable, writable, and enumerable data descriptor",
     );
   },
-});
-process.title = "node";
+};
+process.env = new Proxy(env, envTraps);
 process.argv = given.argv;
 process.execArgv = given.execArgv;
 fixed("pid", given.pid);
@@ -114,6 +138,22 @@ const internal = require("spark:internal");
 const { codes, ErrnoException } = internal.load("internal/errors");
 const errors = () => internal.load("internal/errors");
 const validators = () => internal.load("internal/validators");
+
+internal.transferable.plain.add(process.env);
+
+// the memory for another thread, or from there
+internal.shareEnv = (memory) => {
+  if (shared !== undefined) return shared.memory;
+  shared = new internal.SharedValue(memory, { ...env }, takeEnv);
+  for (const name of ["get", "has", "ownKeys", "getOwnPropertyDescriptor"]) {
+    envTraps[name] = (...args) => {
+      shared.read();
+      return Reflect[name](...args);
+    };
+  }
+  envTraps.deleteProperty = (_target, name) => changeEnv((target) => delete target[name]);
+  return shared.memory;
+};
 
 function optional(specifier) {
   try {
@@ -191,10 +231,159 @@ const processMethods = {
     native.write(2, text + "\n");
   },
   setEmitWarningSync() {},
+  chdir(path) {
+    const before = directory;
+    const resolved = require("node:path").resolve(directory, path);
+    try {
+      if (!require("node:fs").statSync(resolved).isDirectory()) throw { code: "ENOTDIR" };
+      directory = require("node:fs").realpathSync(resolved);
+    } catch (error) {
+      const failed = new ErrnoException(
+        internal.errnoOf(error.code),
+        "chdir",
+        undefined,
+      );
+      failed.message += ` ${before} -> '${path}'`;
+      failed.path = before;
+      failed.dest = path;
+      throw failed;
+    }
+  },
+  cwd: () => directory,
 };
 internal.addBinding("process_methods", () => processMethods);
 
 const load = internal.port(require, {
+  "internal/process/finalization": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      SafeFinalizationRegistry,
+      SafeSet,
+      SafeWeakRef,
+    } = primordials;
+    const { validateObject, kValidateObjectAllowFunction } = require('internal/validators');
+    const { emitExperimentalWarning } = require('internal/util');
+
+    function createFinalization() {
+
+      let registry = null;
+
+      const refs = {
+        __proto__: null,
+        exit: new SafeSet(),
+        beforeExit: new SafeSet(),
+      };
+
+      const functions = {
+        __proto__: null,
+        exit: onExit,
+        beforeExit: onBeforeExit,
+      };
+
+      function install(event) {
+        if (refs[event].size > 0) {
+          return;
+        }
+
+        process.on(event, functions[event]);
+      }
+
+      function uninstall(event) {
+        if (refs[event].size > 0) {
+          return;
+        }
+
+        process.removeListener(event, functions[event]);
+
+        if (refs.exit.size === 0 && refs.beforeExit.size === 0) {
+          registry = null;
+        }
+      }
+
+      function onExit() {
+        callRefsToFree('exit');
+      }
+
+      function onBeforeExit() {
+        callRefsToFree('beforeExit');
+      }
+
+      function callRefsToFree(event) {
+        for (const ref of refs[event]) {
+          const obj = ref.deref();
+          const fn = ref.fn;
+
+          if (obj !== undefined) {
+            fn(obj, event);
+          }
+        }
+        refs[event].clear();
+      }
+
+      function clear(ref) {
+        for (const event of ['exit', 'beforeExit']) {
+          if (refs[event].delete(ref)) {
+            uninstall(event);
+          }
+        }
+      }
+
+      function _register(event, obj, fn) {
+        install(event);
+
+        const ref = new SafeWeakRef(obj);
+        ref.fn = fn;
+
+        registry ||= new SafeFinalizationRegistry(clear);
+        registry.register(obj, ref);
+
+        refs[event].add(ref);
+      }
+
+      function register(obj, fn) {
+        emitExperimentalWarning('process.finalization.register');
+        validateObject(obj, 'obj', kValidateObjectAllowFunction);
+
+        _register('exit', obj, fn);
+      }
+
+      function registerBeforeExit(obj, fn) {
+        emitExperimentalWarning('process.finalization.registerBeforeExit');
+        validateObject(obj, 'obj', kValidateObjectAllowFunction);
+
+        _register('beforeExit', obj, fn);
+      }
+
+      function unregister(obj) {
+        emitExperimentalWarning('process.finalization.unregister');
+        if (!registry) {
+          return;
+        }
+        registry.unregister(obj);
+        for (const event of ['exit', 'beforeExit']) {
+          for (const ref of refs[event]) {
+            const _obj = ref.deref();
+            if (!_obj || _obj === obj) {
+              refs[event].delete(ref);
+            }
+          }
+          uninstall(event);
+        }
+      }
+
+      return {
+        register,
+        registerBeforeExit,
+        unregister,
+      };
+    }
+
+    module.exports = {
+      createFinalization,
+    };
+  },
+
   "internal/process/per_thread": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 
@@ -959,7 +1148,7 @@ const load = internal.port(require, {
     };
   },
 }, {
-  "internal/worker": () => ({ isMainThread: true }),
+  "internal/worker": () => ({ isMainThread }),
 });
 
 let perThread;
@@ -1074,6 +1263,16 @@ process.getActiveResourcesInfo = function getActiveResourcesInfo() {
   return loop.resources();
 };
 process.reallyExit = function reallyExit(code) {
+  if (getOptionValue("--trace-exit")) {
+    const limit = Error.stackTraceLimit;
+    // one more, for this function
+    Reflect.set(Error, "stackTraceLimit", limit + 1);
+    const stack = new Error().stack.split("\n").slice(2).join("\n");
+    const place = isMainThread ? "" : `, thread:${loop.thread.id}`;
+    process._rawDebug(
+      `(node:${process.pid}${place}) WARNING: Exited the environment with code ${code & 0xff}\n${stack}`,
+    );
+  }
   try {
     native.exit(code & 0xff);
   } catch (error) {
@@ -1120,7 +1319,7 @@ process.unref = later("unref", lazyPerThread);
 let finalization;
 Object.defineProperty(process, "finalization", {
   get: () =>
-    (finalization ??= { register() {}, registerBeforeExit() {}, unregister() {} }),
+    (finalization ??= load("internal/process/finalization").createFinalization()),
   set(value) {
     finalization = value;
   },
@@ -1306,8 +1505,12 @@ function reportFatal(error) {
 
 loop.uncaught = (error, fromPromise) => {
   let code;
+  const taken = process._fatalException;
+  if (typeof taken !== "function") {
+    return { taken: false, error, code: 6, reported: reportFatal(error) };
+  }
   try {
-    if (process._fatalException(error, fromPromise)) return { taken: true };
+    if (taken(error, fromPromise)) return { taken: true };
   } catch (thrown) {
     // a listener for the error threw one of its own
     error = thrown;
@@ -1586,10 +1789,23 @@ const streams = {
   stdin: inputStream,
   stderr: () => outputStream(2),
 };
+// another thread's go through the thread that started it
+let threadStreams;
+function streamOfThread(name) {
+  if (threadStreams === undefined) {
+    const io = loop.modules.load("node:worker_threads") && internal.find("internal/worker/io");
+    threadStreams = io.createWorkerStdio();
+    process.on("exit", () => {
+      threadStreams.stdout[io.kStdioWantsMoreDataCallback]();
+      threadStreams.stderr[io.kStdioWantsMoreDataCallback]();
+    });
+  }
+  return threadStreams[name];
+}
 for (const name of Object.keys(streams)) {
   let stream;
   Object.defineProperty(process, name, {
-    get: () => (stream ??= streams[name]()),
+    get: () => (stream ??= isMainThread ? streams[name]() : streamOfThread(name)),
     enumerable: true,
     configurable: true,
   });
@@ -1603,28 +1819,11 @@ process.umask = function (mask) {
   if (mask !== undefined) umask = validators().parseFileMode(mask, "mask") & 0o777;
   return old;
 };
-process.chdir = function (path) {
+process.chdir = function chdir(path) {
   validators().validateString(path, "directory");
-  const before = directory;
-  const resolved = require("node:path").resolve(directory, path);
-  try {
-    if (!require("node:fs").statSync(resolved).isDirectory()) throw { code: "ENOTDIR" };
-    directory = require("node:fs").realpathSync(resolved);
-  } catch (error) {
-    const failed = new ErrnoException(
-      internal.errnoOf(error.code),
-      "chdir",
-      undefined,
-    );
-    failed.message += ` ${before} -> '${path}'`;
-    failed.path = before;
-    failed.dest = path;
-    throw failed;
-  }
+  processMethods.chdir(path);
 };
-process.cwd = function () {
-  return directory;
-};
+process.cwd = () => processMethods.cwd();
 
 const setter = (syscall, type) =>
   ({
@@ -1664,11 +1863,12 @@ process.setgroups = function setgroups(groups) {
   });
 };
 
-// a listener for a signal keeps it from ending the program
-for (const [event, name] of [
+// a listener for a signal keeps it from ending the program. Only the first thread
+// gets any
+for (const [event, name] of isMainThread ? [
   ["newListener", "startListeningIfSignal"],
   ["removeListener", "stopListeningIfSignal"],
-]) {
+] : []) {
   process.on(event, (type) => {
     if (typeof type !== "string" || !type.startsWith("SIG")) return;
     if (!loop.modules.has("spark:handles")) return;
@@ -1677,14 +1877,71 @@ for (const [event, name] of [
   });
 }
 
+function unavailable(name) {
+  function unavailableInWorker() {
+    throw new codes.ERR_WORKER_UNSUPPORTED_OPERATION(name);
+  }
+  unavailableInWorker.disabled = true;
+  return unavailableInWorker;
+}
+
+// what's the whole program's isn't for its other threads to change
+if (!isMainThread) {
+  for (const name of [
+    "abort", "chdir", "initgroups", "setgroups", "setegid", "seteuid", "setgid", "setuid",
+  ]) {
+    process[name] = unavailable(`process.${name}()`);
+  }
+  const { umask } = process;
+  process.umask = (mask) => {
+    if (mask === undefined) return umask();
+    throw new codes.ERR_WORKER_UNSUPPORTED_OPERATION("Setting process.umask()");
+  };
+  delete process._debugProcess;
+  delete process._debugEnd;
+  delete process._startProfilerIdleNotifier;
+  delete process._stopProfilerIdleNotifier;
+  // the program that started this one talks to the first thread
+  if (process.env.NODE_CHANNEL_FD) {
+    for (const name of ["channel", "connected"]) {
+      Object.defineProperty(process, name, {
+        enumerable: false,
+        get: unavailable(`process.${name}`),
+      });
+    }
+    process.send = unavailable("process.send()");
+    process.disconnect = unavailable("process.disconnect()");
+  }
+}
+
 process.binding = function binding(name) {
   return internal.internalBinding(String(name));
 };
 process._linkedBinding = process.binding;
 
-if (
-  process.env.NODE_NO_WARNINGS !== "1" &&
-  internal.find("internal/options").getOptionValue("--warnings")
-) {
+const { getOptionValue } = internal.find("internal/options");
+process.title = getOptionValue("--title") || "node";
+const stackTraceLimit = getOptionValue("--stack-trace-limit");
+if (stackTraceLimit !== Error.stackTraceLimit) Error.stackTraceLimit = stackTraceLimit;
+for (const [name, option, enumerable = true] of [
+  ["_eval", "--eval"],
+  ["_print_eval", "--print"],
+  ["_syntax_check_only", "--check"],
+  ["_forceRepl", "--interactive"],
+  ["_preload_modules", "--require"],
+  ["noDeprecation", "--no-deprecation"],
+  ["noProcessWarnings", "--no-warnings"],
+  ["traceProcessWarnings", "--trace-warnings"],
+  ["throwDeprecation", "--throw-deprecation"],
+  ["profProcess", "--prof-process"],
+  ["traceDeprecation", "--trace-deprecation"],
+  ["_breakFirstLine", "--inspect-brk", false],
+  ["_breakNodeFirstLine", "--inspect-brk-node", false],
+]) {
+  const value = getOptionValue(option);
+  if (value) Object.defineProperty(process, name, { configurable: true, enumerable, value });
+}
+
+if (process.env.NODE_NO_WARNINGS !== "1" && getOptionValue("--warnings")) {
   process.on("warning", (warning) => load("internal/process/warning").onWarning(warning));
 }

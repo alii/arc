@@ -9,7 +9,10 @@ pub fn builtin() -> Builtin(host) {
     specifier: "spark:serdes",
     source: js.serdes,
     natives: fn(_io) { inspect_natives.natives() },
-    dependencies: ["spark:internal", "node:buffer", "spark:structured_clone"],
+    dependencies: [
+      "spark:internal", "spark:structured_clone", "spark:domexception",
+      "node:buffer",
+    ],
     optional: [],
     exports: [],
     globals: [],

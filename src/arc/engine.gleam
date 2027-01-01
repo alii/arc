@@ -21,6 +21,7 @@ import arc/rt/types.{
   KHandle, UnitOrigin, mk_object,
 }
 import gleam/dict.{type Dict}
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -231,6 +232,13 @@ pub fn with_context_with(
     |> list.map(fn(id) { mk_object(Handle(id)) })
   let st = safepoint.finish_turn(ctx.agent, held, drain)
   #(result, Engine(..engine, agent: st))
+}
+
+/// how many milliseconds are left until an Atomics.waitAsync times out, which
+/// takes a call into the engine after that
+pub fn until_time_out(engine: Engine(host)) -> Option(Int) {
+  use deadline <- option.map(rt_async.next_deadline(engine.agent))
+  int.max(deadline - engine.agent.store.meta.hooks.monotonic_now(), 0)
 }
 
 pub fn register_host_module(

@@ -14,7 +14,7 @@ pub fn builtin() -> Builtin(host) {
       "spark:internal", "spark:encoding", "node:buffer", "node:timers",
       "node:url", "node:stream/web",
     ],
-    optional: [],
+    optional: ["node:fs"],
     exports: ["Blob", "File"],
     globals: ["Blob", "File"],
   )

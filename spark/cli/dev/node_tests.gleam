@@ -261,10 +261,11 @@ fn run_test(suite: Suite, worker: Int, name: String) -> Ran {
         end_process()
       },
     )
+  let compiled = fn() { Some(suite.compiled()) }
   let pid =
     process.spawn_unlinked(fn() {
       limit_heap(2000)
-      case program.run(Some(suite.compiled()), program) {
+      case program.run(compiled, program) {
         Ok(Nil) -> Nil
         Error(error) -> {
           let message = spark.start_error_message(error)

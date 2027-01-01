@@ -50,17 +50,19 @@ import spark/handles
 import spark/io.{
   type Answer, type Failure, type FileInfo, type Io, type ReplySlip, type Want,
   AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
-  Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
-  CpuTime, Directory, Done, DropBody, Entries, Entry, Exit, Facts, Failure,
-  Fetch, File, FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf, Link,
-  Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf, NameServers,
-  Names, NextSignal, Number, Numbers, Offer, Open, ParentChannel, Pass, Priority,
-  Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath, Receive,
-  ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo, SetMode,
-  SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat, StatFs,
-  StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay, TimeZoneNames,
-  TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor, WatchSignal,
-  WindowSize, Write, WriteAt, Zone, ZoneRules,
+  AwaitParcel, Bind, BindDatagram, BufferSize, Bytes, Clock, Close, ClosePort,
+  Configure, Connect, CpuTime, Directory, Done, DropBody, Entries, Entry, Exit,
+  Facts, Failure, Fetch, File, FileInfo, Fraction, HandOver, Hangup, Head, Info,
+  Io, JoinPorts, Kill, KindOf, Link, Listen, LocalTimeZone, Lookup, MakePorts,
+  MakeSymlink, Memory, Mkdir, NameOf, NameServers, Names, NextSignal, Number,
+  Numbers, Offer, Open, ParentChannel, Pass, Post, Priority, Random, Read,
+  ReadBody, ReadFile, Readdir, Readlink, Realpath, Receive, ReceiveFrom,
+  ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo, SetMode, SetOwner,
+  SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, StartThread, Stat, StatFs,
+  StatOpen, Stderr, Stdout, StopThread, Symlink, Sync, TakeOver, TakeParcel,
+  Text, TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink,
+  UseOfThread, WaitFor, WaitForThread, WatchSignal, WindowSize, Write, WriteAt,
+  Zone, ZoneRules,
 }
 import spark/minimatch
 import spark/module
@@ -94,6 +96,7 @@ import spark/vm
 import spark/web_streams
 import spark/websocket
 import spark/webstorage
+import spark/webworker
 import spark/worker_threads
 import spark/zlib
 
@@ -162,6 +165,7 @@ fn builtins() -> List(Builtin(Nil)) {
     stream.consumers_builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
+    webworker.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
     blob.builtin(),
@@ -278,6 +282,7 @@ fn made_up_process() -> Facts {
     umask: 0o022,
     version: "v99.1.2",
     versions: [#("node", "99.1.2"), #("spark", "0.1.0")],
+    thread: option.None,
   )
 }
 
@@ -520,6 +525,18 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     | Configure(..)
     | BufferSize(..)
     | Reset(..)
+    | StartThread(..)
+    | WaitForThread(..)
+    | StopThread(..)
+    | MakePorts(..)
+    | JoinPorts(..)
+    | Post(..)
+    | AwaitParcel(..)
+    | TakeParcel(..)
+    | ClosePort(..)
+    | UseOfThread(..)
+    | HandOver(..)
+    | TakeOver(..)
     | Exit(..) -> Error(Failure("ENOSYS"))
     // the tests wait for real, so this clock has to move
     Clock -> Ok(Number(host_hooks.default().monotonic_now() * 1_000_000))
@@ -6744,7 +6761,8 @@ pub fn a_lock_goes_to_one_or_to_those_that_share_it_test() {
       };
       const shown = async () => {
         const { held, pending } = await locks.query();
-        out.push([held, pending].map((all) => all.map(({ name, mode }) => name + ' ' + mode).join()).join(' / '));
+        const [now, next] = [held, pending].map((all) => all.map(({ name, mode }) => name + ' ' + mode));
+        out.push(now.sort().join() + ' / ' + next.join());
       };
       (async () => {
         take('a', 'x');
@@ -6774,7 +6792,7 @@ pub fn a_lock_goes_to_one_or_to_those_that_share_it_test() {
       ",
     )
     |> run_to_end
-  // node's order too
+  // node's order too, other than among held locks, which it shows in any
   assert out_lines(rt)
     == [
       "a has x exclusive",
@@ -6798,5 +6816,128 @@ pub fn a_lock_goes_to_one_or_to_those_that_share_it_test() {
       "x exclusive,y exclusive / x exclusive",
       "RangeError",
       "y exclusive / ",
+    ]
+}
+
+pub fn every_kind_of_view_can_be_sent_test() {
+  let rt =
+    run_answering(run_commonjs(
+      node_runtime(),
+      "
+      const { MessageChannel, receiveMessageOnPort } = require('worker_threads');
+      const { port1, port2 } = new MessageChannel();
+      const kinds = [Int8Array, Uint8ClampedArray, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array];
+      globalThis.out = [...kinds.map((Kind) => new Kind(2)), new DataView(new ArrayBuffer(3))].map((view) => {
+        port1.postMessage(view);
+        const got = receiveMessageOnPort(port2).message;
+        return got.constructor === view.constructor && got.byteLength === view.byteLength;
+      });
+      port1.close();
+      ",
+    ))
+  assert out_lines(rt) == list.repeat("true", 8)
+}
+
+pub fn messages_between_ports_match_node_test() {
+  let rt =
+    run_answering(run_commonjs(
+      node_runtime(),
+      "
+      const { MessageChannel, MessagePort, BroadcastChannel, receiveMessageOnPort, markAsUntransferable, markAsUncloneable } = require('worker_threads');
+      const { BlockList } = require('net');
+      globalThis.out = [];
+      const show = (value) => out.push(require('util').inspect(value));
+      const thrown = (run) => { try { show(run()); } catch (error) { out.push(`${error.name} ${error.code}: ${error.message}`); } };
+      const { port1, port2 } = new MessageChannel();
+      const list = new BlockList();
+      list.addSubnet('10.0.0.0', 8);
+      const loop = { big: 1n, when: new Date(0), list };
+      loop.self = loop;
+      port1.postMessage(loop);
+      const got = receiveMessageOnPort(port2).message;
+      show([got !== loop, got.self === got, got.big, got.when, got.list.check('10.1.2.3')]);
+      show(receiveMessageOnPort(port2));
+      const bytes = new Uint8Array([1, 2, 3]);
+      const inner = new MessageChannel();
+      port1.postMessage({ bytes, port: inner.port2 }, [bytes.buffer, inner.port2]);
+      show(bytes.length);
+      const moved = receiveMessageOnPort(port2).message;
+      show([moved.bytes, moved.port instanceof MessagePort]);
+      moved.port.postMessage('through the port that moved');
+      show(receiveMessageOnPort(inner.port1));
+      thrown(() => port1.postMessage({ port: inner.port1 }));
+      thrown(() => port1.postMessage(port1, [port1]));
+      const pinned = new ArrayBuffer(1);
+      markAsUntransferable(pinned);
+      thrown(() => port1.postMessage(pinned, [pinned]));
+      const own = {};
+      markAsUncloneable(own);
+      thrown(() => structuredClone(own));
+      port2.onmessage = ({ data, target }) => { out.push(`${data} ${target === port2}`); if (data === 'last') port1.close(); };
+      port1.postMessage('first');
+      port1.postMessage('last');
+      const [one, other] = [new BroadcastChannel('news'), new BroadcastChannel('news')];
+      other.onmessage = ({ data }) => { out.push(`heard ${data}`); one.close(); other.close(); };
+      one.postMessage('all of you');
+      ",
+    ))
+  assert out_lines(rt)
+    == [
+      "[ true, true, 1n, 1970-01-01T00:00:00.000Z, true ]",
+      "undefined",
+      "0",
+      "[ Uint8Array(3) [ 1, 2, 3 ], true ]",
+      "{ message: 'through the port that moved' }",
+      "DataCloneError 25: Object that needs transfer was found in message but not listed in transferList",
+      "DataCloneError 25: Transfer list contains source port",
+      "DataCloneError 25: Cannot transfer object of unsupported type.",
+      "DataCloneError 25: Cannot clone object of unsupported type.",
+      "first true",
+      "last true",
+      "heard all of you",
+    ]
+}
+
+fn thread_answer(want: Want) -> Result(Answer, Failure) {
+  case want {
+    StartThread(name:, env:, options:, ..) -> {
+      note(string.inspect(#(name, env, options)))
+      Ok(Numbers([1, 10]))
+    }
+    MakePorts -> Ok(Numbers([20, 21]))
+    Post(port:, parcel:) -> {
+      let is_empty = parcel.data == <<>>
+      note(
+        "posted to " <> int.to_string(port) <> " " <> string.inspect(is_empty),
+      )
+      Ok(Done)
+    }
+    AwaitParcel(..) | ClosePort(..) -> Ok(Done)
+    WaitForThread(id: 1) -> Ok(Numbers([7, 0]))
+    want -> fake_answer(want)
+  }
+}
+
+pub fn a_thread_is_wants_the_embedder_answers_test() {
+  let rt =
+    runtime_answering(builtins(), thread_answer)
+    |> run_commonjs(
+      "
+      globalThis.out = [];
+      const { Worker } = require('worker_threads');
+      const worker = new Worker('no thread runs this', {
+        eval: true, name: 'mine', env: { A: '1' }, execArgv: ['--no-warnings'],
+      });
+      out.push([worker.threadId, worker.threadName].join());
+      worker.on('exit', (code) => out.push('exit ' + code));
+      ",
+    )
+    |> run_answering_with(thread_answer)
+  assert out_lines(rt) == ["1,mine", "exit 7"]
+  // what the thread is to run goes to its port
+  assert list.unique(notes())
+    == [
+      "#(\"mine\", [#(\"A\", \"1\")], [\"--no-warnings\"])",
+      "posted to 10 False",
     ]
 }

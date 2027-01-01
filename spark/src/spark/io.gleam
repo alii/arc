@@ -243,6 +243,47 @@ pub type Want {
   /// zlib's name, such as "Z_DATA_ERROR", or "trailing" if it's all after the
   /// end of something whole
   FeedZlib(fd: Int, data: BitArray, flush: Int)
+  /// run another thread of the program, which has its own engine and shares all
+  /// else. AboutProcess tells it that it's one, and its `env` and `options`. It
+  /// starts once something is posted to its port. `limit` is how many megabytes
+  /// its heap may take, if not 0. The files it opened close when it ends, unless
+  /// it `leaves_files`. The answer is Numbers: its id, from 1 up, and the port at
+  /// our end
+  StartThread(
+    name: String,
+    env: List(#(String, String)),
+    options: List(String),
+    limit: Int,
+    leaves_files: Bool,
+  )
+  /// how a thread ended, once it has. The answer is Numbers: its exit code, and
+  /// whether it ran out of memory as 1 or 0
+  WaitForThread(id: Int)
+  /// end a thread, in the middle of whatever it does. The answer is Done
+  StopThread(id: Int)
+  /// how long a thread ran so far and how much memory it has. The answer is
+  /// Numbers: microseconds and bytes
+  UseOfThread(id: Int)
+  /// let go of an open file or socket, for another thread. The answer is Number,
+  /// for that thread's TakeOver
+  HandOver(fd: Int)
+  /// what another thread let go of. The answer is Number, its descriptor here
+  TakeOver(handed: Int)
+  /// two new ports. Each gets what's posted to the other. The answer is Numbers
+  MakePorts
+  /// a new port that gets what's posted to any other port with this name, and
+  /// the other way around. The answer is Number
+  JoinPorts(name: String)
+  /// send this to the other end of a port. The answer is Done
+  Post(port: Int, parcel: Parcel)
+  /// wait for something to take at a port. The answer is Number, how many parcels
+  /// there are, or 0 once the other end is closed
+  AwaitParcel(port: Int)
+  /// take the next parcel, which is a Failure if there is none. The answer is
+  /// Posted
+  TakeParcel(port: Int)
+  /// The answer is Done
+  ClosePort(port: Int)
   /// the program is over, for process.exit and for an error nobody caught.
   /// `now` must not return from this. An embedder that can't stop answers with
   /// a Failure, and then the script carries on
@@ -275,6 +316,13 @@ pub type ZlibFormat {
 pub type Target {
   AtPath(path: String, follow: Bool)
   OpenFile(fd: Int)
+}
+
+/// what goes through a port: bytes, and what can't be written as bytes. The
+/// `ports` leave the thread that posts them, and belong to the one that takes
+/// them
+pub type Parcel {
+  Parcel(data: BitArray, ports: List(Int), memory: List(host.SharedMemory))
 }
 
 /// a program to start. `env` is the whole of its environment, and a `file`
@@ -369,6 +417,7 @@ pub type Answer {
   Endpoint(host: String, port: Int)
   Datagram(data: BitArray, host: String, port: Int)
   Passed(data: BitArray, socket: Option(#(Int, SocketKind)))
+  Posted(Parcel)
   /// the answer to a Run: like WaitFor's, then what each Piped stream wrote, by
   /// number. `error` is "ETIMEDOUT" or "ENOBUFS" if the child was stopped, else ""
   Ran(
@@ -452,6 +501,8 @@ pub fn holds_program(want: Want) -> Bool {
     | ReceiveFrom(..)
     | ReceivePassed(..)
     | WaitFor(..)
+    | WaitForThread(..)
+    | AwaitParcel(..)
     | NextSignal(..) -> False
     _ -> True
   }
@@ -535,6 +586,18 @@ fn encode(
         Some(#(fd, LocalSocket)) -> #(fd, "pipe")
       }
       let #(array, ctx) = host.array(ctx, [buffer, mk_int(fd), mk_string(kind)])
+      #(Ok(array), ctx)
+    }
+    Ok(Posted(Parcel(data:, ports:, memory:))) -> {
+      let #(buffer, ctx) = host.array_buffer(ctx, data)
+      let #(ports, ctx) = host.array(ctx, list.map(ports, mk_int))
+      let #(ctx, memory) =
+        list.map_fold(memory, ctx, fn(ctx, memory) {
+          let #(buffer, ctx) = host.shared_array_buffer(ctx, memory)
+          #(ctx, buffer)
+        })
+      let #(memory, ctx) = host.array(ctx, memory)
+      let #(array, ctx) = host.array(ctx, [buffer, ports, memory])
       #(Ok(array), ctx)
     }
     Ok(Ran(pid:, code:, signal:, output:, error:)) -> {

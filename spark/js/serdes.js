@@ -4,8 +4,10 @@
 // messages between child processes
 
 const internal = require("spark:internal");
+const { transferable } = internal;
 const { Buffer } = require("node:buffer");
-const { described, inBounds } = require("spark:structured_clone");
+const { described, inBounds, modeOf, moverOf, moving, rebuilt, refused, unlisted, Unmade } = require("spark:structured_clone");
+const { DOMException, QuotaExceededError } = require("spark:domexception");
 
 const { kind, tracksLength } = native;
 
@@ -59,7 +61,7 @@ const views = [
   ["W", Uint16Array], ["d", Int32Array], ["D", Uint32Array], ["h", globalThis.Float16Array],
   ["f", Float32Array], ["F", Float64Array], ["q", BigInt64Array], ["Q", BigUint64Array],
   ["?", DataView],
-].map(([letter, Kind]) => [code(letter), Kind]);
+].filter(([, Kind]) => Kind !== undefined).map(([letter, Kind]) => [code(letter), Kind]);
 const errors = [
   ["E", EvalError], ["R", RangeError], ["F", ReferenceError], ["S", SyntaxError],
   ["T", TypeError], ["U", URIError],
@@ -210,8 +212,8 @@ class Writer {
       return;
     }
     this.ids.set(value, this.ids.size);
-    if (internal.hostKinds.some((Kind) => value instanceof Kind)) return this.host(value);
-    switch (kind(value)) {
+    if (this.isHost(value)) return this.host(value);
+    switch (transferable.plain.has(value) ? "object" : kind(value)) {
       case "object": return this.plain(value);
       case "array": return this.array(value);
       case "date":
@@ -259,6 +261,10 @@ class Writer {
       case "error": return this.error(value);
       default: return this.refuseValue(value);
     }
+  }
+
+  isHost(value) {
+    return internal.hostKinds.some((Kind) => value instanceof Kind);
   }
 
   host(value) {
@@ -843,4 +849,156 @@ function deserialize(bytes) {
   return reader.value();
 }
 
-module.exports = { Serializer, Deserializer, serialize, deserialize };
+// how an object of node's own is written in a message between threads
+const hosts = {
+  // its place among the ports that come along
+  port: 0,
+  // the class to make, and the value that its kDeserialize takes
+  rebuilt: 1,
+  // it arrives as a plain object
+  plain: 2,
+  // one of `transferable.natives`, as its name, its module and its parts
+  native: 3,
+  exception: 4,
+};
+class ParcelWriter extends Writer {
+  memory = [];
+
+  // `letsGo` is for a message that was on its way already, which has nothing in
+  // it that the thread still has
+  constructor({ others, parts }, letsGo) {
+    super({
+      _getDataCloneError: refused,
+      _getSharedArrayBufferId: (buffer) => this.memory.push(buffer) - 1,
+    });
+    this.moving = new Set(others);
+    this.moved = parts;
+    this.letsGo = letsGo;
+    this.ports = others.filter((item) => moverOf(item) !== undefined);
+  }
+
+  isHost(value) {
+    return (
+      (modeOf(value) !== undefined && kind(value) === "object")
+      || moverOf(value) !== undefined
+      || transferable.nativeOf(value) !== undefined
+      || value instanceof DOMException
+    );
+  }
+
+  host(value) {
+    this.byte(tags.host);
+    const native = transferable.nativeOf(value);
+    if (native !== undefined) {
+      if (native.moves && !this.moving.has(value) && !this.letsGo) this.refuse(unlisted);
+      this.byte(hosts.native);
+      this.string(native.name);
+      this.string(native.module);
+      const parts = native.parts(value);
+      if (native.moves) parts.fd = transferable.handOver(parts.fd);
+      return this.value(parts);
+    }
+    if (moverOf(value) !== undefined) {
+      const place = this.ports.indexOf(value);
+      if (place === -1) this.refuse(unlisted);
+      this.byte(hosts.port);
+      return this.varint(place);
+    }
+    const mode = modeOf(value);
+    if (mode === undefined) return this.exception(value);
+    const { kTransferable, kCloneable, kTransfer, kClone } = transferable;
+    const moves = this.moving.has(value) || (this.letsGo && mode & kTransferable);
+    if (!moves && !(mode & kCloneable)) {
+      this.refuse(mode & kTransferable ? unlisted : "Cannot clone object of unsupported type.");
+    }
+    const parts = moves
+      ? this.moved.get(value) ?? value[kTransfer]()
+      : value[kClone]?.();
+    if (parts === undefined) {
+      this.byte(hosts.plain);
+      return this.plain(value);
+    }
+    this.byte(hosts.rebuilt);
+    this.string(parts.deserializeInfo);
+    this.value(parts.data);
+  }
+
+  exception(value) {
+    this.byte(hosts.exception);
+    const { name, message, stack, quota, requested } = value;
+    this.value(
+      value instanceof QuotaExceededError
+        ? { message, stack, quota, requested }
+        : { name, message, stack },
+    );
+  }
+}
+
+class ParcelReader extends Reader {
+  constructor(bytes, ports, memory) {
+    super({ _getSharedArrayBufferFromId: (id) => memory[id] }, bytes);
+    this.ports = ports;
+  }
+
+  host() {
+    const how = this.byte();
+    if (how === hosts.plain) {
+      if (this.byte() !== tags.object) throw broken();
+      const object = this.keep({});
+      if (this.properties(object, tags.objectEnd) !== this.varint()) throw broken();
+      return object;
+    }
+    return this.later(() => {
+      switch (how) {
+        case hosts.port: return this.ports[this.varint()];
+        case hosts.rebuilt: {
+          const info = this.string();
+          return rebuilt(this.value(), info);
+        }
+        case hosts.native: {
+          const name = this.string();
+          const native = transferable.nativeNamed(name, this.string());
+          const parts = this.value();
+          if (native.moves) parts.fd = transferable.takeOver(parts.fd);
+          return native.from(parts);
+        }
+        default: return this.exception(this.value());
+      }
+    });
+  }
+
+  exception({ name, message, stack, quota, requested }) {
+    const made = name === undefined
+      ? new QuotaExceededError(message, {
+          ...(quota !== null && { quota }),
+          ...(requested !== null && { requested }),
+        })
+      : new DOMException(message, name);
+    hidden(made, "stack", stack);
+    return made;
+  }
+}
+
+// a message between threads as bytes, with the ports and the shared buffers that
+// it takes along
+function pack(message, items, letsGo = false) {
+  const moved = moving(items);
+  const writer = new ParcelWriter(moved, letsGo);
+  writer.byte(tags.version);
+  writer.varint(VERSION);
+  writer.value(message);
+  for (const buffer of moved.buffers) buffer.transfer(0);
+  return { data: writer.release(), ports: writer.ports, memory: writer.memory };
+}
+
+function unpack({ data, ports, memory }) {
+  const reader = new ParcelReader(new Uint8Array(data), ports, memory);
+  reader.header();
+  try {
+    return reader.value();
+  } catch (error) {
+    throw error instanceof Unmade ? error.error : error;
+  }
+}
+
+module.exports = { Serializer, Deserializer, serialize, deserialize, pack, unpack };

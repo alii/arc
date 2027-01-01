@@ -251,6 +251,7 @@ function Storage() {
   insides.set(storage, inside);
   internal.exotics.add(storage);
   internal.transferable.markTransferMode(storage);
+  internal.transferable.plain.add(storage);
   return storage;
 }
 

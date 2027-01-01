@@ -592,8 +592,14 @@ class CpDirJob {
 }
 
 class OpenFile {
-  constructor(fd) {
+  #range;
+  constructor(fd, offset = -1, length = -1) {
     this.fd = fd;
+    this.#range = [offset, length];
+  }
+  // where a stream that's piped from here starts, and how much it takes
+  get range() {
+    return this.#range;
   }
   getAsyncId() {
     return 0;
@@ -694,7 +700,39 @@ function validMode(mode) {
 const simple = (name) => (path, request) =>
   perform(quiet(name, located(path)), request, name, path);
 
+// the descriptors that are open without a FileHandle, in a thread that closes
+// them when it ends
+let tracked;
+
+function warn(fd, what) {
+  process.emitWarning(`File descriptor ${fd} ${what}`);
+}
+
+function* opening(path, flags, mode) {
+  const fd = yield* openings(path, flags, mode);
+  if (tracked?.has(fd)) warn(fd, "opened in unmanaged mode twice");
+  tracked?.add(fd);
+  return fd;
+}
+
+function* closing(fd) {
+  yield ["close", fd];
+  if (tracked?.delete(fd) === false) warn(fd, "closed but not opened in unmanaged mode");
+}
+
+internal.transferable.natives.push({
+  name: "FileHandle",
+  module: "node:fs",
+  moves: true,
+  is: (value) => value instanceof OpenFile,
+  parts: (file) => ({ fd: file.releaseFD(), range: file.range }),
+  from: ({ fd, range }) => new OpenFile(fd, ...range),
+});
+
 const binding = {
+  trackFiles() {
+    tracked = new Set();
+  },
   FSReqCallback,
   ReadFileJob,
   WriteFileJob,
@@ -716,11 +754,11 @@ const binding = {
     }
   },
   open: (path, flags, mode, request) =>
-    perform(openings(path, flags, mode), request, "open", path),
+    perform(opening(path, flags, mode), request, "open", path),
   openFileHandle: (path, flags, mode, request) =>
     perform(handle(path, flags, mode), request, "open", path),
   handleToFd: () => -1,
-  close: (fd, request) => perform(quiet("close", fd), request, "close"),
+  close: (fd, request) => perform(closing(fd), request, "close"),
   read: (fd, buffer, offset, length, position, request) =>
     perform(reading(fd, buffer, offset, length, position), request, "read"),
   readBuffers: (fd, buffers, position, request) =>
@@ -12533,19 +12571,6 @@ const load = internal.port(require, {
   "internal/streams/utils": internal.within(require, "node:stream"),
   "internal/streams/destroy": internal.within(require, "node:stream"),
   "internal/blob": internal.within(require, "spark:blob"),
-  "internal/worker/js_transferable": () => {
-    const { privateSymbols } = internal.internalBinding("util");
-    return {
-      markTransferMode(object, cloneable, transferable) {
-        object[privateSymbols.transfer_mode_private_symbol] =
-          (cloneable ? 2 : 0) | (transferable ? 1 : 0);
-      },
-      kClone: Symbol("messaging_clone_symbol"),
-      kDeserialize: Symbol("messaging_deserialize_symbol"),
-      kTransfer: Symbol("messaging_transfer_symbol"),
-      kTransferList: Symbol("messaging_transfer_list_symbol"),
-    };
-  },
 });
 
 module.exports = load("fs");

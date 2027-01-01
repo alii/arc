@@ -171,23 +171,34 @@ pub fn without_cleanup(st: Agent) -> Agent {
   Agent(..st, store: Store(..store, microtasks:))
 }
 
+/// drain_only, but an Atomics.waitAsync that only its timeout would settle stays
+/// waiting. `next_deadline` says when the first of those is due
+pub fn drain_due(st: Agent, thrown: Thrown) -> Agent {
+  use <- rt_store.with_room
+  drain_ready(st, thrown)
+}
+
 fn drain_jobs(st: Agent, thrown: Thrown) -> Agent {
+  let st = drain_ready(st, thrown)
+  case next_deadline(st) {
+    Some(deadline) -> drain_jobs(idle_until(st, deadline), thrown)
+    None -> st
+  }
+}
+
+fn drain_ready(st: Agent, thrown: Thrown) -> Agent {
   let st = case st.store.meta.waiters {
     [] -> st
     [_, ..] -> service_waiters(st)
   }
   let store = st.store
   case job_queue_pop(store.microtasks) {
-    None ->
-      case earliest_deadline(st) {
-        Some(deadline) -> drain_jobs(idle_until(st, deadline), thrown)
-        None -> st
-      }
+    None -> st
     Some(#(job, rest)) -> {
       let st = Agent(..st, store: Store(..store, microtasks: rest))
       let st = run_job(st, job, thrown)
       let st = rt_gc.maybe_collect(st)
-      drain_jobs(st, thrown)
+      drain_ready(st, thrown)
     }
   }
 }
@@ -313,7 +324,8 @@ fn fire_due_waiters(st: Agent, cutoff: Int) -> Agent {
   }
 }
 
-fn earliest_deadline(st: Agent) -> Option(Int) {
+/// when the first Atomics.waitAsync times out, by the host's monotonic clock
+pub fn next_deadline(st: Agent) -> Option(Int) {
   list.fold(st.store.meta.waiters, None, fn(acc, w) {
     case acc, w.deadline {
       None, d -> d

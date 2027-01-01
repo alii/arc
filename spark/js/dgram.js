@@ -1183,7 +1183,7 @@ const load = internal.port(require, {
     };
   },
 }, {
-  "internal/blocklist": () => ({ BlockList: require("node:net").BlockList }),
+  "internal/blocklist": internal.within(require, "node:net"),
 });
 
 module.exports = load("dgram");
