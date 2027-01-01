@@ -11,6 +11,7 @@ import arc/module/file_loader
 import arc/module/loader
 import arc/rt/async as rt_async
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
+import arc/rt/gc as rt_gc
 import arc/rt/inspect as rt_inspect
 import arc/rt/obj as rt_obj
 import arc/rt/snapshot
@@ -644,7 +645,15 @@ fn run_ticks(st: Agent, core: Core) -> Agent {
   }
 }
 
+// how many cells ticks may make between collections. The first collection walks
+// all of spark's own js, which a short program should not pay for
+const tick_room = 6_000
+
 fn each_tick(st: Agent, core: Core, ran: Bool) -> #(Bool, Agent) {
+  let st = case rt_gc.alloc_since_gc(st) >= tick_room {
+    True -> rt_gc.maybe_collect(st)
+    False -> st
+  }
   case rt_call.try_call(st, core.run_tick, mk_undefined(), []) {
     #(NormalCompletion(more), st) ->
       case classify(more) {

@@ -15,15 +15,15 @@ import spark/io.{
   type Answer, type Failure, type Io, type ReplySlip, type Stream, type Want,
   AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
   Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
-  CpuTime, DropBody, Exit, Facts, Fetch, Fraction, Hangup, Io, Kill, KindOf,
-  Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf,
-  NameServers, Names, NextSignal, Number, Offer, Open, ParentChannel, Pass,
-  Priority, Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath,
-  Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo,
-  SetMode, SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat,
-  StatFs, StatOpen, Stderr, Stdout, Sync, Text, TimeOfDay, TimeZoneNames,
-  TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor, WatchSignal,
-  WindowSize, Write, WriteAt, Zone, ZoneRules,
+  CpuTime, DropBody, Exit, Facts, FeedZlib, Fetch, Fraction, Hangup, Io, Kill,
+  KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir,
+  NameOf, NameServers, Names, NextSignal, Number, Offer, OfferTo, Open,
+  ParentChannel, Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir,
+  Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir,
+  Run, Send, SendTo, SetMode, SetOwner, SetPriority, SetRawMode, SetTimes,
+  Shutdown, Spawn, StartZlib, Stat, StatFs, StatOpen, Stderr, Stdout, Sync, Text,
+  TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink,
+  WaitFor, WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
 }
 import spark/platform.{type Platform}
 import spark_cli/files.{type Files}
@@ -318,8 +318,11 @@ fn perform(
     Hangup(fd:) -> handles.close(handles, fd)
     BindDatagram(at:, how:) -> handles.bind_datagram(handles, at, how)
     SendTo(fd:, data:, to:) -> handles.send_to(handles, fd, data, to)
+    OfferTo(fd:, data:, to:) -> handles.offer_to(handles, fd, data, to)
     ReceiveFrom(fd:) -> handles.receive_from(handles, fd)
     Lookup(host:, family:) -> handles.lookup(host, family)
+    StartZlib(stream:) -> handles.start_zlib(handles, stream)
+    FeedZlib(fd:, data:, flush:) -> handles.feed_zlib(handles, fd, data, flush)
     Exit(code:) -> {
       case program.owns_vm {
         True -> {

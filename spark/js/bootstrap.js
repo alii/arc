@@ -12,9 +12,10 @@
     addSource(source) {
       sources.push(source);
     },
-    // runs before promise jobs, once the current js has returned
-    nextTick(callback) {
-      ticks.push(callback);
+    // runs before promise jobs, once the current js has returned. A tick is a
+    // function, or an object for the `runTick` of node:process
+    nextTick(tick) {
+      ticks.push(tick);
     },
     // for a source that isn't done, but has to let ticks and promise jobs run
     // first. Nothing else in the loop runs before it
@@ -46,7 +47,9 @@
   // one tick per call, so a throwing tick leaves the rest queued
   function runTick() {
     if (ticks.length === 0) return false;
-    ticks.shift()();
+    const tick = ticks.shift();
+    if (typeof tick === "function") tick();
+    else loop.runTick(tick);
     return true;
   }
 

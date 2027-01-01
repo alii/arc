@@ -27,14 +27,20 @@ function fixed(name, value) {
 function nextTick(callback, ...args) {
   validators().validateFunction(callback, "callback");
   if (process._exiting) return;
-  const frame = native.getContext();
-  loop.nextTick(() => {
-    // left as it is if this throws, for the listeners of uncaughtException
-    const prior = native.setContext(frame);
-    Reflect.apply(callback, undefined, args);
-    native.setContext(prior);
+  loop.nextTick({
+    callback,
+    args: args.length > 0 ? args : undefined,
+    context: native.getContext(),
   });
 }
+
+loop.runTick = ({ callback, args, context }) => {
+  // left as it is if this throws, for the listeners of uncaughtException
+  const prior = native.setContext(context);
+  if (args === undefined) callback();
+  else Reflect.apply(callback, undefined, args);
+  native.setContext(prior);
+};
 
 fixed("version", given.version);
 fixed("versions", Object.freeze(given.versions));

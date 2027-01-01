@@ -325,7 +325,8 @@ keep(Path, Bytes) ->
     end.
 
 %% script text and strings soon pass the vm's own floor of 46422 words of
-%% long-lived off-heap binaries, and past it every other collection is full
+%% long-lived off-heap binaries, and past it every other collection is full. This
+%% much can be garbage, though, and arc asks for more when a program keeps more
 roomy_binaries() ->
-    erlang:process_flag(min_bin_vheap_size, 8000000),
+    erlang:process_flag(min_bin_vheap_size, 2000000),
     nil.

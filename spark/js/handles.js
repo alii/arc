@@ -15,6 +15,8 @@ const UV_EBADF = errnoOf("EBADF");
 const UV_EINVAL = errnoOf("EINVAL");
 const UV_ENOTSUP = errnoOf("ENOTSUP");
 const UV_ECANCELED = errnoOf("ECANCELED");
+const UV_EAGAIN = errnoOf("EAGAIN");
+const UV_ENOSYS = errnoOf("ENOSYS");
 
 const arrived = [];
 // handles that are open, doing something and not unrefed
@@ -892,6 +894,11 @@ class UDP extends HandleWrap {
     if (this.fd < 0) {
       const status = this.bind(address.includes(":") ? "::" : "0.0.0.0", 0);
       if (status !== 0) return status;
+    }
+    if (this.queued[1] === 0) {
+      const { status } = attempt("offerTo", address, port, this.fd, data);
+      if (status === 0) return data.byteLength + 1;
+      if (status !== UV_EAGAIN && status !== UV_ENOSYS) return status;
     }
     this.queued[0] += data.byteLength;
     this.queued[1]++;
