@@ -1854,14 +1854,13 @@ resume_turns(#agent{next_id = Id, gc_at = Due, store = Store} = A) when Id < Due
             resume_turn(A, Store, Rest, Context, V);
         {?SOME, {{?FULFILLEDJOB_TAG, {?THENREACTION_TAG, Fn, Child}, V}, Rest}}
           when Waiters =:= [], Mapping =:= undefined, ?IS_HANDLE(Child) ->
-            Cell = arena_get(Fn, ?CELLS(A)),
-            case ?CALLS:closure_in(Cell) =/= none
-                 andalso element(1, arena_get(Child, ?CELLS(A))) =:= ?SPROMISE_TAG of
-                true ->
-                    A1 = A#agent{store = Store#store{microtasks = Rest}},
-                    resume_turns(react(A1, Fn, Cell, V, Child));
-                false -> A
-            end;
+            react(A, Store, Rest, Fn, V, Child);
+        {?SOME, {{?REJECTEDJOB_TAG, {?CATCHREACTION_TAG, Fn, Child}, V}, Rest}}
+          when Waiters =:= [], Mapping =:= undefined, ?IS_HANDLE(Child) ->
+            react(A, Store, Rest, Fn, V, Child);
+        {?SOME, {{?FULFILLEDJOB_TAG, {?CATCHREACTION_TAG, _, Child}, V}, Rest}}
+          when Waiters =:= [], Mapping =:= undefined ->
+            resume_turn(A, Store, Rest, Child, V);
         {?SOME, {{?ADOPTJOB_TAG, Promise, By, _, undefined}, Rest}}
           when Waiters =:= [], Mapping =:= undefined ->
             A1 = A#agent{store = Store#store{microtasks = Rest}},
@@ -1874,11 +1873,18 @@ resume_turns(#agent{next_id = Id, gc_at = Due, store = Store} = A) when Id < Due
 resume_turns(A) -> A.
 
 %% §27.2.2.1 newpromisereactionjob
-react(A, Fn, Cell, V, Child) ->
-    try ?CALLS:call_bytecode(A, Fn, Cell, undefined, [V]) of
-        {Result, A1} -> resolve(A1, Child, Result)
-    catch
-        error:?JS_THROW(A1, Thrown) -> 'arc@rt@async':promise_reject(A1, Child, Thrown)
+react(A, Store, Rest, Fn, V, Child) ->
+    Cell = arena_get(Fn, ?CELLS(A)),
+    case ?CALLS:closure_in(Cell) =/= none
+         andalso element(1, arena_get(Child, ?CELLS(A))) =:= ?SPROMISE_TAG of
+        true ->
+            A1 = A#agent{store = Store#store{microtasks = Rest}},
+            resume_turns(try ?CALLS:call_bytecode(A1, Fn, Cell, undefined, [V]) of
+                {Result, A2} -> resolve(A2, Child, Result)
+            catch
+                error:?JS_THROW(A2, Thrown) -> 'arc@rt@async':promise_reject(A2, Child, Thrown)
+            end);
+        false -> A
     end.
 
 resume_turn(A, Store, Rest, Context, V) when ?IS_HANDLE(Context) ->

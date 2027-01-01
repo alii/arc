@@ -387,11 +387,15 @@
 -define(PROMISEREJECTED_TAG, promise_rejected).
 -define(PROMISEREACTION_TAG, promise_reaction).
 -define(THENREACTION_TAG, then_reaction).
+-define(CATCHREACTION_TAG, catch_reaction).
+-define(FINALLYREACTION_TAG, finally_reaction).
 -define(PASSREACTION_TAG, pass_reaction).
 -define(HANDLER_TAG, handler).
 -define(FULFILLEDJOB_TAG, fulfilled_job).
+-define(REJECTEDJOB_TAG, rejected_job).
 -define(ADOPTJOB_TAG, adopt_job).
 -define(TOKEN_PROMISE_THEN, {promise_n, promise_then}).
+-define(TOKEN_PROMISE_CATCH, {promise_n, promise_catch}).
 -define(TOKEN_PROMISE, {promise_n, promise_constructor}).
 -define(PROMISERESOLVEFN_TAG, promise_resolve_fn).
 -define(PROMISEREJECTFN_TAG, promise_reject_fn).
