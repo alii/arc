@@ -17,6 +17,8 @@
 
 -define(OPCODE, 'arc@bytecode@opcode').
 -define(DRAFT_RUNS, 8).
+%% and from which on it notes what its writes find
+-define(NOTED_RUNS, 4).
 -define(OPS_PER_CELL, 4).
 
 %% what is kept of F while it waits
@@ -291,11 +293,11 @@ ran(A, #func_template{id = Id}) ->
 %% it again for what its locals then hold, which can write to any prototype's cell
 draft_ran(#frame{func = #func_template{id = Id} = Draft} = F, L, A, ?RS) ->
     #store_meta{draft_runs = Runs} = Meta = ?META(A),
-    case {redrafted(A, Draft), maps:get(Id, Runs, 1)} of
-        {none, Run} when Run < ?DRAFT_RUNS ->
-            {none, with_meta(A, Meta#store_meta{draft_runs = Runs#{Id => Run + 1}})};
-        {none, _} ->
-            {Hints, A1} = placed(hints(A, Draft, flushed(F, L, ?RS)), A),
+    case {redrafted(A, Draft), maps:get(Id, Runs, {1, #{}})} of
+        {none, {Run, Notes}} when Run < ?DRAFT_RUNS ->
+            {none, with_meta(A, Meta#store_meta{draft_runs = Runs#{Id => {Run + 1, Notes}}})};
+        {none, {_, Notes}} ->
+            {Hints, A1} = placed(hints(A, Draft, Notes, flushed(F, L, ?RS)), A),
             {Template, A2} = build(A1, Draft, false, Hints),
             Meta1 = (?META(A2))#store_meta{draft_runs = maps:remove(Id, Runs)},
             Meta2 = case Meta1 of
@@ -313,6 +315,29 @@ with_meta(#agent{store = Store} = A, Meta) -> A#agent{store = Store#store{meta =
 
 with_callees(#agent{store = Store} = A, Callees) ->
     A#agent{store = Store#store{callees = Callees}}.
+
+%% what a write at Pc finds, as {shape, slot}, or {adds, shape} where it makes the slot
+noting(below, c, K, Pc, N) when ?IS_OP(N) ->
+    fun(T, [Recv | _] = St, ?ENV) -> ?GO(N, T, St, noted(Recv, K, Pc, F, A)) end;
+noting(below, e, K, Pc, N) when ?IS_OP(N) ->
+    fun(T, [_, Recv | _] = St, ?ENV) -> ?GO(N, T, St, noted(Recv, K, Pc, F, A)) end;
+noting(I, _, K, Pc, N) when ?IS_OP(N) ->
+    ?FN -> ?GO(N, T, St, noted(?RD(I), K, Pc, F, A)) end.
+
+noted(Recv, K, Pc, #frame{func = #func_template{id = Id}}, A) ->
+    case ?META(A) of
+        #store_meta{draft_runs = #{Id := {Run, Notes}} = Runs} = Meta when Run >= ?NOTED_RUNS ->
+            Note = case arc_interp_ffi:cell_of(A, Recv) of
+                Cell when ?IS_SHAPED(Cell) ->
+                    case ?OFFSETS(Cell) of
+                        #{?KEY_ID(K) := {_, At}} -> {?SHAPE_ID(Cell), At};
+                        _ -> {adds, ?SHAPE_ID(Cell)}
+                    end;
+                _ -> none
+            end,
+            with_meta(A, Meta#store_meta{draft_runs = Runs#{Id := {Run, Notes#{Pc => Note}}}});
+        _ -> A
+    end.
 
 %% Fn has its last code now, for the sites that knew it before
 completed(A, Fn, Closure) ->
@@ -373,14 +398,18 @@ field_use(Op) ->
 
 %% by pc, the shape each such op would have met, as far as L tells. One it does
 %% not tell takes what another found for the same key
-hints(A, #func_template{bytecode = Ops}, L) ->
+hints(A, #func_template{bytecode = Ops}, Notes, L) ->
     Uses = [{Pc, From, K} || Pc <- lists:seq(1, tuple_size(Ops)),
                              {From, {?KEY_NAMED, _, _} = K} <- [field_use(element(Pc, Ops))]],
     Met = [begin
                Recv = receiver(From, Pc, Ops, A, L),
-               {Pc, K, known(A, element(Pc, Ops), Recv, K, met(A, Recv, K)), Recv}
+               Own = case Notes of
+                   #{Pc := Note} when is_tuple(Note) -> Note;
+                   _ -> known(A, element(Pc, Ops), Recv, K, met(A, Recv, K))
+               end,
+               {Pc, K, Own, Recv}
            end || {Pc, From, K} <- Uses],
-    ByKey = maps:from_list([{K, Hint} || {_, K, {_, At} = Hint, _} <- Met, At >= 0]),
+    ByKey = maps:from_list([{K, Hint} || {_, K, {Seen, At} = Hint, _} <- Met, Seen =/= adds, At >= 0]),
     [{Pc, Hint} || {Pc, K, Own, Recv} <- Met,
                    Hint <- [case Own of
                                 none when Recv =:= miss, not is_map_key(K, ByKey) ->
@@ -649,9 +678,15 @@ callee(A, Fn) ->
 hint(Pc, #cx{hints = Hints}) -> maps:get(Pc, Hints, {none, 0}).
 
 %% that may come from a read, and a frozen object is there to be read
-put_hint(Pc, #cx{shapes = Shapes} = X) ->
+put_hint(Pc, K, #cx{shapes = Shapes} = X) ->
     case hint(Pc, X) of
         {_, -1} -> {none, 0};
+        {adds, Shape} ->
+            Step = ?SHAPE_STEP(K),
+            case ?SHAPED_NEXT(Shapes, Shape, Step) of
+                {_, _} = Next when ?KEY_ID(K) =/= ?KEY_ID(?PROTO_KEY) -> {adds, Shape, Next};
+                _ -> {none, 0}
+            end;
         {Shape, _} = Hint ->
             case Shapes of
                 #{Shape := {?SHAPE_TAG, _, {_, _, ?FROZEN, _}, _, _, _, _}} -> {none, 0};
@@ -1087,11 +1122,20 @@ closure_from(Pc, S, #cx{pcs = Pcs} = X) ->
 
 at(Pc, S, #cx{draft = true, here = Here, ops = Ops, template = Template} = X) when Here =/= Pc ->
     N = at(Pc, S, X#cx{here = Pc}),
-    %% code with no id runs the once
-    case Template#func_template.id =/= 0
-         andalso (element(Pc, Ops) =:= return orelse in_tail_position(Pc, X)) of
-        true -> leaving(N);
-        false -> N
+    Op = element(Pc, Ops),
+    case field_use(Op) of
+        %% code with no id runs the once
+        _ when Template#func_template.id =:= 0 -> N;
+        {below, {?KEY_NAMED, _, _} = K} -> noting(below, S, K, Pc, N);
+        {I, {?KEY_NAMED, _, _} = K} when element(1, Op) =:= put_local_local_field;
+                                         element(1, Op) =:= put_local_const_field ->
+            noting(place(I, X), S, K, Pc, N);
+        none when Op =:= return -> leaving(N);
+        _ ->
+            case in_tail_position(Pc, X) of
+                true -> leaving(N);
+                false -> N
+            end
     end;
 at(Pc, e, #cx{ops = Ops, fields = {{Pc, I, Fields}, Shape}} = X) ->
     Sources = [case From of
@@ -1495,10 +1539,10 @@ op(safepoint, Pc, S, X) ->
 op({bin_op_local_local_put, Op, I, J, D}, Pc, e, X) ->
     binop_put(Op, local_local, {place(I, X), place(J, X)}, D, Pc, X);
 op({put_local_local_field, I, J, K}, Pc, e, X) when ?IS_NAMED(K) ->
-    ?PROPS:put_local_field(local, place(I, X), place(J, X), key(K, X), put_hint(Pc, X),
+    ?PROPS:put_local_field(local, place(I, X), place(J, X), key(K, X), put_hint(Pc, K, X),
                            ?ON(e), Pc);
 op({put_local_const_field, I, V, K}, Pc, e, X) when ?IS_NAMED(K) ->
-    ?PROPS:put_local_field(const, place(I, X), V, key(K, X), put_hint(Pc, X), ?ON(e), Pc);
+    ?PROPS:put_local_field(const, place(I, X), V, key(K, X), put_hint(Pc, K, X), ?ON(e), Pc);
 op({Tag, _, _, _} = Op, Pc, c, X)
   when Tag =:= put_local_local_field; Tag =:= put_local_const_field ->
     spill(op(Op, Pc, e, X));
@@ -1540,9 +1584,9 @@ taking({get_field, K}, Pc, X) when ?IS_NAMED(K) ->
 taking({get_field_keep, K}, Pc, X) when ?IS_NAMED(K) ->
     ?PROPS:get_field_keep(key(K, X), hint(Pc, X), ?ON(c), Pc);
 taking({put_field, K}, Pc, X) when ?IS_NAMED(K) ->
-    ?PROPS:put_field(key(K, X), put_hint(Pc, X), ?ON(c), Pc);
+    ?PROPS:put_field(key(K, X), put_hint(Pc, K, X), ?ON(c), Pc);
 taking({put_field_pop, K}, Pc, X) when ?IS_NAMED(K) ->
-    ?PROPS:put_field_pop(key(K, X), put_hint(Pc, X), ?ON(e), Pc);
+    ?PROPS:put_field_pop(key(K, X), put_hint(Pc, K, X), ?ON(e), Pc);
 taking({get_field_call, K}, Pc, X) when ?IS_NAMED(K) ->
     ?PROPS:field_call(key(K, X), hint(Pc, X), site(?ON(c), Pc, X));
 taking({get_field_call1, K, J}, Pc, X) when ?IS_NAMED(K) ->
