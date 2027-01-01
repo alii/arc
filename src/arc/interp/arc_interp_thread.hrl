@@ -34,7 +34,7 @@
                      date_formatters, checked_subject, json_keys, run_major_live,
                      run_major_minors, run_major_began, held_for_job}).
 -record(state, {agent, pc, stack, locals, frame}).
--record(frame, {func, unit_id, return_to, began, depth, try_stack, call_args, eval_env,
+-record(frame, {func, unit_id, return_to, began, depth, try_stack, call_args,
                 realm}).
 -record(saved_frame, {caller, pc, stack, locals, constructor_this}).
 %% a return binds these fields in order into the registers N is called with, so
@@ -50,11 +50,11 @@
 -record(func_template, {name, arity, length, local_count, bytecode, lines, functions,
                         env_descriptors, is_strict, is_arrow, is_derived_constructor,
                         is_generator, is_async, is_constructor, is_class_constructor,
-                        eval_var_env, lexical, code_kind, regs, nested_captures, code,
+                        has_direct_eval, lexical, code_kind, regs, nested_captures, code,
                         id}).
 -record(bytecode_fn, {template, env, home_object, flags, fields_init, realm, unit_id,
                       birth}).
--record(suspended_frame, {template, pc, locals, stack, try_stack, eval_env, parked, call_args,
+-record(suspended_frame, {template, pc, locals, stack, try_stack, parked, call_args,
                           realm, unit_id}).
 -record(frame_info, {name, unit_id, line}).
 
@@ -317,7 +317,7 @@
 
 -define(CALLEE_FRAME(ReturnTo, Depth),
         #frame{func = Template, unit_id = Unit, return_to = ReturnTo, began = Began,
-               depth = Depth, try_stack = [], call_args = Args, eval_env = ?NONE,
+               depth = Depth, try_stack = [], call_args = Args,
                realm = Realm}).
 -define(SAVED(CtorThis),
         (case ?MODE band (?KEEP_NOTHING - 1) of

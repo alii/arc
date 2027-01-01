@@ -298,12 +298,17 @@ pub fn emit_named(
   Ok(anf.run(emit(ex, named), e))
 }
 
+/// for a name that the object of a with statement may have
+pub fn throw_unsupported_lookup(name: String) -> Build(ir.Value) {
+  let message = "unsupported: with (" <> name <> ")"
+  throw_at_rt("throw_type_error", message)
+}
+
 fn emit_identifier(name: String) -> Build(ir.Value) {
   use e <- anf.then(ask)
   case state.resolve(e, name) {
     scope.Plain(d) -> emit_target_get(d, name)
-    scope.WithChain(..) ->
-      throw_at_rt("throw_type_error", "unsupported: with (" <> name <> ")")
+    scope.WithChain(..) -> throw_unsupported_lookup(name)
   }
 }
 
@@ -1261,11 +1266,6 @@ fn emit_target_get(d: scope.BindingTarget, name: String) -> Build(ir.Value) {
           }
       }
     }
-    scope.EvalEnv(..) ->
-      throw_at_rt(
-        "throw_type_error",
-        "unsupported: direct eval (" <> name <> ")",
-      )
   }
 }
 
@@ -2049,9 +2049,7 @@ fn emit_typeof_ident(name: String) -> Build(ir.Value) {
     }
     scope.Plain(scope.Global(name: g)) ->
       anf.host("global_typeof", [ir.ConstBinary(bit_array.from_string(g))])
-    scope.Plain(scope.EvalEnv(..)) ->
-      throw_at_rt("throw_type_error", "unsupported: direct eval")
-    scope.WithChain(..) -> throw_at_rt("throw_type_error", "unsupported: with")
+    scope.WithChain(..) -> throw_unsupported_lookup(name)
   }
 }
 
@@ -2062,9 +2060,7 @@ fn emit_delete_ident(name: String) -> Build(ir.Value) {
     scope.Plain(scope.Local(..)) -> anf.pure(e.consts.false_)
     scope.Plain(scope.Global(name: g)) ->
       anf.host("global_delete", [ir.ConstBinary(bit_array.from_string(g))])
-    scope.Plain(scope.EvalEnv(..)) ->
-      throw_at_rt("throw_type_error", "unsupported: direct eval")
-    scope.WithChain(..) -> throw_at_rt("throw_type_error", "unsupported: with")
+    scope.WithChain(..) -> throw_unsupported_lookup(name)
   }
 }
 
@@ -2447,8 +2443,6 @@ pub fn emit_target_put(
         }
       }
     }
-    scope.EvalEnv(_) ->
-      throw_at_rt("throw_type_error", "unsupported: direct eval")
   }
 }
 
@@ -2464,8 +2458,7 @@ pub fn emit_identifier_put(name: String, v: ir.Value) -> Build(ir.Value) {
   use e <- anf.then(ask)
   case state.resolve(e, name) {
     scope.Plain(d) -> emit_target_put(d, name, v)
-    scope.WithChain(..) ->
-      throw_at_rt("throw_type_error", "unsupported: with (" <> name <> ")")
+    scope.WithChain(..) -> throw_unsupported_lookup(name)
   }
 }
 
@@ -2485,10 +2478,7 @@ fn emit_assign_target(target: ast.Expression) -> Build(AssignTarget) {
       case state.resolve(e, name) {
         scope.Plain(d) -> anf.pure(IdentTarget(name, d))
         scope.WithChain(..) -> {
-          use _ <- anf.then(throw_at_rt(
-            "throw_type_error",
-            "unsupported: with (" <> name <> ")",
-          ))
+          use _ <- anf.then(throw_unsupported_lookup(name))
           anf.pure(IdentTarget(name, scope.Global(name)))
         }
       }

@@ -187,7 +187,6 @@ fn push_suspended_frame_refs(
     locals:,
     stack:,
     try_stack: _,
-    eval_env:,
     parked: _,
     call_args:,
     realm: _,
@@ -195,8 +194,7 @@ fn push_suspended_frame_refs(
   ) = frame
   let acc = push_refs(locals, acc)
   let acc = list.fold(stack, acc, fn(a, v) { push_refs(v, a) })
-  let acc = list.fold(call_args, acc, fn(a, v) { push_refs(v, a) })
-  push_refs(eval_env, acc)
+  list.fold(call_args, acc, fn(a, v) { push_refs(v, a) })
 }
 
 fn push_request_refs(acc: List(Int), req: AsyncGenRequest) -> List(Int) {

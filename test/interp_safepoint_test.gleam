@@ -17,7 +17,7 @@ import arc/rt/types.{
   GenSuspendedYield, HostJob, KHandle, ResumeFrame, SGenerator, classify,
   mk_object, mk_undefined, plain_object,
 }
-import gleam/option.{None, Some}
+import gleam/option.{None}
 import gleam/set
 import rt_helpers
 
@@ -61,7 +61,7 @@ fn empty_template() -> FuncTemplate {
     is_async: False,
     is_constructor: False,
     is_class_constructor: False,
-    eval_var_env: None,
+    has_direct_eval: False,
     lexical: lexical.NoLexicalSlots,
     code_kind: lexical.ScriptCode,
     regs: bytecode.NoRegs,
@@ -86,7 +86,6 @@ fn root_state(st: Agent, locals: List(JsVal), stack: List(JsVal)) -> State {
       depth: st.call_depth,
       try_stack: [],
       call_args: [],
-      eval_env: None,
       realm: st.realm.id,
     ),
   )
@@ -239,7 +238,6 @@ pub fn parked_frame_roots_its_registers_test() {
   let #(local_h, local, st) = new_object(st)
   let #(stacked_h, stacked, st) = new_object(st)
   let #(arg_h, arg, st) = new_object(st)
-  let #(env_h, _, st) = new_object(st)
   let #(dead_h, _, st) = new_object(st)
   let frame =
     SuspendedFrame(
@@ -248,7 +246,6 @@ pub fn parked_frame_roots_its_registers_test() {
       locals: tuple_array.from_list([mk_undefined(), local]),
       stack: [stacked],
       try_stack: [],
-      eval_env: Some(mk_object(env_h)),
       parked: ParkedOp,
       call_args: [arg],
       realm: st.realm.id,
@@ -263,7 +260,6 @@ pub fn parked_frame_roots_its_registers_test() {
   assert rt_gc.is_live(st, local_h)
   assert rt_gc.is_live(st, stacked_h)
   assert rt_gc.is_live(st, arg_h)
-  assert rt_gc.is_live(st, env_h)
   assert !rt_gc.is_live(st, dead_h)
   let st = rt_gc.collect(st, [])
   assert !rt_gc.is_live(st, local_h)

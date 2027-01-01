@@ -10,12 +10,6 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option}
 
-/// where a sloppy direct eval puts its vars
-pub type VarEnvKind {
-  GlobalVarEnv
-  FrameVarEnv
-}
-
 pub type FnFlags {
   FnFlags(
     is_constructor: Bool,
@@ -277,7 +271,8 @@ pub type FuncTemplate {
     is_constructor: Bool,
     is_class_constructor: Bool,
     // only for functions containing direct eval
-    eval_var_env: Option(VarEnvKind),
+    // some eval in it runs as a direct one, which finds its variables by name
+    has_direct_eval: Bool,
     lexical: LexicalSlots,
     code_kind: CodeKind,
     regs: Regs,
@@ -327,7 +322,7 @@ pub fn call_view(template: FuncTemplate) -> CallView {
     is_stub(template)
     || template.is_generator
     || template.is_async
-    || option.is_some(template.eval_var_env)
+    || template.has_direct_eval
     || list.any(tuple_array.to_list(template.bytecode), takes_all_arguments)
   case reaches_all {
     True -> CallView(..full_view, this:)
@@ -402,7 +397,6 @@ pub type SuspendedFrame {
     locals: TupleArray(JsVal),
     stack: List(JsVal),
     try_stack: List(TryFrame),
-    eval_env: Option(JsVal),
     parked: ParkedAt,
     call_args: List(JsVal),
     realm: Int,

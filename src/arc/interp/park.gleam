@@ -1,11 +1,9 @@
 import arc/bytecode/line_table
 import arc/interp/frames
-import arc/interp/kernel
 import arc/interp/state.{type State, Frame, Outermost, State}
 import arc/rt/bytecode.{type ParkedAt, type SuspendedFrame, SuspendedFrame}
 import arc/rt/gc as rt_gc
-import arc/rt/types.{type Agent, type JsVal, Agent, FrameInfo, mk_object}
-import gleam/option
+import arc/rt/types.{type Agent, type JsVal, Agent, FrameInfo}
 
 pub fn park(state: State, parked: ParkedAt) -> SuspendedFrame {
   SuspendedFrame(
@@ -14,7 +12,6 @@ pub fn park(state: State, parked: ParkedAt) -> SuspendedFrame {
     locals: state.locals,
     stack: state.stack,
     try_stack: state.frame.try_stack,
-    eval_env: option.map(state.frame.eval_env, mk_object),
     parked:,
     call_args: state.frame.call_args,
     realm: state.frame.realm,
@@ -37,7 +34,6 @@ pub fn unpark_with(
     locals:,
     stack: _,
     try_stack:,
-    eval_env:,
     parked: _,
     call_args:,
     realm: _,
@@ -63,9 +59,6 @@ pub fn unpark_with(
       depth: agent.call_depth,
       try_stack:,
       call_args:,
-      eval_env: option.map(eval_env, fn(env) {
-        kernel.to_handle_unchecked([env])
-      }),
       realm: agent.realm.id,
     ),
   )

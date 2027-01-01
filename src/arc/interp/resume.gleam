@@ -148,7 +148,6 @@ pub fn start_coroutine(
         depth: agent.call_depth,
         try_stack: [],
         call_args: args,
-        eval_env: None,
         realm: agent.realm.id,
       ),
     )

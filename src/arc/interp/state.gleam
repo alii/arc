@@ -33,7 +33,6 @@ pub type Frame {
     depth: Int,
     try_stack: List(TryFrame),
     call_args: List(JsVal),
-    eval_env: Option(Handle),
     // the id of the realm the frame runs in
     realm: Int,
   )
@@ -163,14 +162,12 @@ fn push_frame_roots(
     depth: _,
     try_stack: _,
     call_args:,
-    eval_env:,
     realm: _,
   ) = frame
   acc
   |> rt_gc.push_refs(stack, _)
   |> rt_gc.push_refs(locals, _)
   |> rt_gc.push_refs(call_args, _)
-  |> push_optional_handle(eval_env)
 }
 
 fn push_caller_roots(acc: List(Int), saved: ReturnTo) -> List(Int) {
@@ -296,13 +293,6 @@ fn resumed_locals(
 fn push_optional_val(acc: List(Int), ov: Option(JsVal)) -> List(Int) {
   case ov {
     Some(v) -> rt_gc.push_refs(v, acc)
-    None -> acc
-  }
-}
-
-fn push_optional_handle(acc: List(Int), oh: Option(Handle)) -> List(Int) {
-  case oh {
-    Some(h) -> [h.id, ..acc]
     None -> acc
   }
 }

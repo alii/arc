@@ -432,9 +432,7 @@ fn read_captured_const(
         False -> k(v, e)
       }
     }
-    scope.Plain(scope.Global(_))
-    | scope.Plain(scope.EvalEnv(_))
-    | scope.WithChain(..) ->
+    scope.Plain(scope.Global(_)) | scope.WithChain(..) ->
       cps.host(
         e,
         "throw_reference_error",

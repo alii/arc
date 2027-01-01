@@ -177,32 +177,22 @@ pub fn delete_global_var(st: Agent, name: String) -> #(Bool, Agent) {
   rt_obj.delete_prop(st, st.realm.global_object, StringKey(named(name)))
 }
 
-// §19.2.1.3 sloppy direct eval var scope, never escapes to js
-pub fn new_eval_env(st: Agent) -> #(Handle, Agent) {
+// §19.2.1.3 what the sloppy direct evals of a function declare. Code looks names
+// up in it as in the object of a with statement, and never gets hold of it
+pub fn new_eval_vars(st: Agent) -> #(Handle, Agent) {
   rt_obj.new_object(st, None)
 }
 
-pub fn eval_env_lookup(st: Agent, env: Handle, name: String) -> Option(JsVal) {
-  case rt_obj.ordinary_own_property(st, env, StringKey(named(name))) {
-    Some(DataProperty(value:, ..)) -> Some(value)
-    _ -> None
-  }
-}
-
-pub fn eval_env_has(st: Agent, env: Handle, name: String) -> Bool {
-  option.is_some(rt_obj.ordinary_own_property(st, env, StringKey(named(name))))
-}
-
-pub fn eval_env_set(
+pub fn eval_var_set(
   st: Agent,
-  env: Handle,
+  vars: Handle,
   name: String,
   value: JsVal,
 ) -> Agent {
   let #(_, st) =
     rt_obj.define_own_data(
       st,
-      env,
+      vars,
       StringKey(named(name)),
       value,
       writable: True,
@@ -212,9 +202,9 @@ pub fn eval_env_set(
   st
 }
 
-pub fn eval_env_declare(st: Agent, env: Handle, name: String) -> Agent {
-  case eval_env_has(st, env, name) {
-    True -> st
-    False -> eval_env_set(st, env, name, mk_undefined())
+pub fn eval_var_declare(st: Agent, vars: Handle, name: String) -> Agent {
+  case rt_obj.ordinary_own_property(st, vars, StringKey(named(name))) {
+    Some(_) -> st
+    None -> eval_var_set(st, vars, name, mk_undefined())
   }
 }

@@ -1643,7 +1643,7 @@ resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames, gc_
         {s_generator, Status,
          {resume_frame,
           #suspended_frame{template = #func_template{code = ?CODE(_, _, _, C)} = Template,
-                           eval_env = ?NONE, parked = Parked, realm = Realm} = Body} = Resume}
+                           parked = Parked, realm = Realm} = Body} = Resume}
           when (Status =:= gen_suspended_yield orelse Status =:= gen_suspended_start),
                (Parked =:= parked_op orelse Parked =:= parked_start),
                Depth + Between < ?MAX_CALL_DEPTH ->
@@ -1656,7 +1656,7 @@ resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames, gc_
                          frames = [{unlisted, F, Pc, Depth - Synced} | Frames]},
             F1 = #frame{func = Template, unit_id = Unit, return_to = outermost,
                         began = A#agent.next_id, depth = From + 1, try_stack = Tries,
-                        call_args = Args, eval_env = ?NONE, realm = Realm},
+                        call_args = Args, realm = Realm},
             ?LOAD(Template#func_template.regs, L),
             St1 = case Parked of
                 parked_op -> [Sent | St];
@@ -1665,7 +1665,7 @@ resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames, gc_
             try resume(At, St1, F1, L, A1, ?FAR, C, ?RS) of
                 {ok, {{suspended, yield, V},
                       #state{agent = A2, pc = At1, stack = St2, locals = L1,
-                             frame = #frame{try_stack = Tries1, eval_env = ?NONE}}}} ->
+                             frame = #frame{try_stack = Tries1}}}} ->
                     Body1 = Body#suspended_frame{pc = At1, locals = L1, stack = St2,
                                                  try_stack = Tries1, parked = parked_op},
                     Cell = {s_generator, gen_suspended_yield, {resume_frame, Body1}},

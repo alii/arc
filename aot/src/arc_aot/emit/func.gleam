@@ -307,13 +307,7 @@ fn body_param_copies(
       case copies {
         False -> next(e)
         True ->
-          case
-            scope.lookup(
-              e.scope_tree,
-              scope.get(e.scope_tree, e.fn_scope),
-              bname,
-            )
-          {
+          case scope.lookup(scope.get(e.scope_tree, e.fn_scope), bname) {
             scope.Plain(scope.Local(slot: src_slot, boxed: src_boxed, ..)) -> {
               let src_var = ir.Var(state.get_slot_var(e, src_slot))
               case src_boxed {
@@ -324,9 +318,7 @@ fn body_param_copies(
                 }
               }
             }
-            scope.Plain(scope.Global(_))
-            | scope.Plain(scope.EvalEnv(_))
-            | scope.WithChain(..) -> next(e)
+            scope.Plain(scope.Global(_)) | scope.WithChain(..) -> next(e)
           }
       }
     }

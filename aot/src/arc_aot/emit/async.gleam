@@ -3977,6 +3977,7 @@ fn add_temp_slots(
             kind: scope.VarBinding,
             boxed: False,
             declared_kind: scope.VarBinding,
+            within: 0,
           ),
           declared_before_use: False,
         )

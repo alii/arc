@@ -246,7 +246,6 @@ pub fn call_function_then(
                   depth: depth + 1,
                   try_stack: [],
                   call_args: args,
-                  eval_env: None,
                   realm: state.frame.realm,
                 ),
               ))
@@ -926,7 +925,6 @@ fn root_state(
       depth:,
       try_stack: [],
       call_args: args,
-      eval_env: None,
       realm: agent.realm.id,
     ),
   )

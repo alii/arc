@@ -902,7 +902,6 @@ fn module_activation(
       depth: st.call_depth,
       try_stack: [],
       call_args: [],
-      eval_env: None,
       realm: st.realm.id,
     ),
   )
