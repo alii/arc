@@ -3,7 +3,7 @@
 import gleam/option.{type Option}
 import spark/io.{
   type Address, type Answer, type BindOption, type Command, type Failure,
-  type Setting, type Stream,
+  type Setting, type Stream, type ZlibStream,
 }
 
 pub type Handles
@@ -141,6 +141,14 @@ pub fn send_to(
   to: Address,
 ) -> Result(Answer, Failure)
 
+@external(erlang, "spark_cli_handles_ffi", "offer_to")
+pub fn offer_to(
+  handles: Handles,
+  fd: Int,
+  data: BitArray,
+  to: Address,
+) -> Result(Answer, Failure)
+
 @external(erlang, "spark_cli_handles_ffi", "receive_from")
 pub fn receive_from(handles: Handles, fd: Int) -> Result(Answer, Failure)
 
@@ -175,6 +183,20 @@ pub fn run(
   limit: Int,
   kill_signal: Int,
   vm: Vm,
+) -> Result(Answer, Failure)
+
+@external(erlang, "spark_cli_handles_ffi", "start_zlib")
+pub fn start_zlib(
+  handles: Handles,
+  stream: ZlibStream,
+) -> Result(Answer, Failure)
+
+@external(erlang, "spark_cli_handles_ffi", "feed_zlib")
+pub fn feed_zlib(
+  handles: Handles,
+  fd: Int,
+  data: BitArray,
+  flush: Int,
 ) -> Result(Answer, Failure)
 
 @external(erlang, "spark_cli_handles_ffi", "lookup")

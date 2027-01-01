@@ -1,6 +1,6 @@
 -module(rt_helpers_ffi).
 -export([record/1, recorded/0, counter_state_machine/0, reductions/1,
-         improper_list/1, in_another_process/1, least_binary_room/0, collect/0]).
+         improper_list/1, in_another_process/1, least_binary_room/0, old_garbage/0, collect/0]).
 
 record(Term) ->
     self() ! {rt_test_record, Term},
@@ -41,4 +41,12 @@ least_binary_room() ->
 
 collect() ->
     true = erlang:garbage_collect(),
+    nil.
+
+%% leaves binaries that nothing holds any more, but that only a full collection
+%% would find
+old_garbage() ->
+    put(held, [binary:copy(<<0>>, 10000) || _ <- lists:seq(1, 30)]),
+    [erlang:garbage_collect(self(), [{type, minor}]) || _ <- [1, 2, 3]],
+    erase(held),
     nil.

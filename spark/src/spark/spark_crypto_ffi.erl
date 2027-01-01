@@ -1,5 +1,5 @@
 -module(spark_crypto_ffi).
--export([hash/3, hmac/3, names/0]).
+-export([hash/3, hmac/3, digest_more/4, digest_end/3, names/0]).
 
 %% Length is how many bytes a shake digest should have. Other digests have a
 %% fixed length and ignore it
@@ -25,6 +25,36 @@ hmac(Name, Key, Data) ->
             {ok, crypto:mac(hmac, Algorithm, Key, Data)};
         error ->
             {error, nil}
+    end.
+
+%% a digest of more than is good to keep. Each state is a value of its own, which
+%% taking in more bytes leaves as it was
+digest_more(none, Data, Name, Key) ->
+    {ok, Algorithm} = algorithm(string:lowercase(Name)),
+    digest_more({some, digest_start(Algorithm, Key)}, Data, Name, Key);
+digest_more({some, {Algorithm, State, Outer}}, Data, _, _) ->
+    {Algorithm, crypto:hash_update(State, Data), Outer}.
+
+digest_start(Algorithm, none) -> {Algorithm, crypto:hash_init(Algorithm), none};
+%% an hmac is a digest of a digest, each after the key in a mask of its own
+digest_start(Algorithm, {some, Key}) ->
+    #{block_size := Size} = crypto:hash_info(Algorithm),
+    Short = case byte_size(Key) > Size of
+        true -> crypto:hash(Algorithm, Key);
+        false -> Key
+    end,
+    Full = <<Short/binary, 0:(8 * (Size - byte_size(Short)))>>,
+    Masked = fun(Mask) -> << <<(Byte bxor Mask)>> || <<Byte>> <= Full >> end,
+    Inner = crypto:hash_update(crypto:hash_init(Algorithm), Masked(16#36)),
+    {Algorithm, Inner, {some, Masked(16#5c)}}.
+
+digest_end({Algorithm, State, Outer}, Rest, Length) ->
+    Last = crypto:hash_update(State, Rest),
+    case Outer of
+        {some, Key} -> crypto:hash(Algorithm, [Key, crypto:hash_final(Last)]);
+        none when Algorithm =:= shake128; Algorithm =:= shake256 ->
+            crypto:hash_final_xof(Last, 8 * shake_length(Algorithm, Length));
+        none -> crypto:hash_final(Last)
     end.
 
 %% node's names for the digests, as openssl spells them

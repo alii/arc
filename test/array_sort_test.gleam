@@ -45,3 +45,13 @@ pub fn typed_arrays_sort_by_number_test() {
     )
     == "'-Infinity -0 -0 0 0 1.5 2 Infinity NaN NaN|-3 0 2.5 10|1 9 10 200|-5 1 3|200 10 9 1'"
 }
+
+pub fn whole_numbers_sort_by_their_digits_test() {
+  assert eval_string(
+      "const own = [5, 10, 1, 100, 0, -1, -10, -2, 19, 2, 9007199254740991, 900719925474099, -9007199254740991, -900719925474099, 1e15, 1e16, 12345678901234567890, 10, -0],
+        by = a => a.map(x => [String(x), x]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(p => p[1]).join();
+      const many = Array.from({ length: 9000 }, (_, i) => (i * 7919 % 9001 - 4500) * 10 ** (i % 12)), some = own.filter(x => Math.abs(x) < 1e16);
+      [own.toSorted().join() === by(own), some.toSorted().join() === by(some), many.toSorted().join() === by(many), some.sort().join()].join(' ')",
+    )
+    == "'true true true -1,-10,-2,-900719925474099,-9007199254740991,0,0,1,10,10,100,1000000000000000,19,2,5,900719925474099,9007199254740991'"
+}

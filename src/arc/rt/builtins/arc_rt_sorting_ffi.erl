@@ -1,14 +1,63 @@
 %% sorts by the vm's own order of terms
 -module(arc_rt_sorting_ffi).
--export([strings/1, numbers/1, by_text/1]).
+-export([plain/1, numbers/1, by_text/1]).
 
 -include("../arc_rt_layout.hrl").
+-compile({inline, [digits_key/1, number/1]}).
 
-strings(Items) ->
+%% {sorted, in the order of their text}, or {unsorted, Items} when some are neither
+%% all strings nor all whole numbers
+plain([V | _] = Items) when is_binary(V) ->
     case lists:all(fun is_binary/1, Items) of
-        true -> {?SOME, lists:sort(Items)};
-        false -> ?NONE
-    end.
+        true -> {sorted, lists:sort(Items)};
+        false -> {unsorted, Items}
+    end;
+plain([V | _] = Items) when is_integer(V) ->
+    case are_whole(Items) of
+        true -> {sorted, numbers_of(lists:sort(keys(Items)))};
+        false -> {unsorted, Items}
+    end;
+plain(Items) -> {unsorted, Items}.
+
+%% A whole number of up to 16 digits stands in the order of its text by these digits
+%% followed by zeros and how many they are, all in a small integer
+-define(DIGITS, 10000000000000000).
+-define(BELOW_0, 400000000000000000).
+-define(KEY(N, Digits, Scale), N * (Scale * 32) + Digits).
+%% what makes 16 digits of a number, by how many it has
+-define(SCALES, {1000000000000000, 100000000000000, 10000000000000, 1000000000000,
+                 100000000000, 10000000000, 1000000000, 100000000,
+                 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1}).
+
+are_whole([N | Ns]) when is_integer(N), N > -?DIGITS, N < ?DIGITS -> are_whole(Ns);
+are_whole(Rest) -> Rest =:= [].
+
+keys([N | Ns]) when N < 0 -> [digits_key(-N) - ?BELOW_0 | keys(Ns)];
+keys([N | Ns]) -> [digits_key(N) | keys(Ns)];
+keys([]) -> [].
+
+numbers_of([Key | Keys]) -> [number(Key) | numbers_of(Keys)];
+numbers_of([]) -> [].
+
+digits_key(N) when N < 10 -> ?KEY(N, 1, 1000000000000000);
+digits_key(N) when N < 100 -> ?KEY(N, 2, 100000000000000);
+digits_key(N) when N < 1000 -> ?KEY(N, 3, 10000000000000);
+digits_key(N) when N < 10000 -> ?KEY(N, 4, 1000000000000);
+digits_key(N) when N < 100000 -> ?KEY(N, 5, 100000000000);
+digits_key(N) when N < 1000000 -> ?KEY(N, 6, 10000000000);
+digits_key(N) when N < 10000000 -> ?KEY(N, 7, 1000000000);
+digits_key(N) when N < 100000000 -> ?KEY(N, 8, 100000000);
+digits_key(N) when N < 1000000000 -> ?KEY(N, 9, 10000000);
+digits_key(N) when N < 10000000000 -> ?KEY(N, 10, 1000000);
+digits_key(N) when N < 100000000000 -> ?KEY(N, 11, 100000);
+digits_key(N) when N < 1000000000000 -> ?KEY(N, 12, 10000);
+digits_key(N) when N < 10000000000000 -> ?KEY(N, 13, 1000);
+digits_key(N) when N < 100000000000000 -> ?KEY(N, 14, 100);
+digits_key(N) when N < 1000000000000000 -> ?KEY(N, 15, 10);
+digits_key(N) -> ?KEY(N, 16, 1).
+
+number(Key) when Key < 0 -> -(((Key + ?BELOW_0) bsr 5) div element((Key + ?BELOW_0) band 31, ?SCALES));
+number(Key) -> (Key bsr 5) div element(Key band 31, ?SCALES).
 
 %% the vm takes -0.0 and 0.0 for equal
 numbers(Items) ->

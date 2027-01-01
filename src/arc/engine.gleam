@@ -127,7 +127,9 @@ pub fn collect_garbage(engine: Engine(host)) -> Engine(host) {
     False ->
       Engine(
         ..engine,
-        agent: rt_gc.collect(engine.agent, []) |> rt_gc.forget_dead_units([]),
+        agent: rt_gc.end_job(engine.agent)
+          |> rt_gc.collect([])
+          |> rt_gc.forget_dead_units([]),
       )
   }
 }
@@ -507,6 +509,25 @@ pub fn deserialize_with_hooks(
   hooks: host_hooks.HostHooks,
 ) -> Result(Engine(host), snapshot.DeserializeError) {
   snapshot.deserialize(data, hooks)
+  |> result.map(from_agent)
+}
+
+/// `serialize`, with the builtins saved as well. It takes half a megabyte more,
+/// and loading it is faster as it makes no builtins
+pub fn serialize_with_builtins(
+  engine: Engine(host),
+) -> Result(BitArray, snapshot.SnapshotError) {
+  snapshot.serialize_with_builtins(engine.agent)
+}
+
+/// Loads what `serialize_with_builtins` saved. Nothing here can tell whether
+/// the builtins have changed since, so only load what the very same build of
+/// arc saved
+pub fn deserialize_with_builtins(
+  data: BitArray,
+  hooks: host_hooks.HostHooks,
+) -> Result(Engine(host), snapshot.DeserializeError) {
+  snapshot.deserialize_with_builtins(data, hooks)
   |> result.map(from_agent)
 }
 

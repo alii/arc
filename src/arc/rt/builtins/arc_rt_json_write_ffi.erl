@@ -232,9 +232,10 @@ object({?SOBJECT_TAG, {?DATEOBJ_TAG, Ms}, {?SOME, Proto}, Props, [], ?ELEMS_NONE
         special -> special(Cx, Line, Seen, Acc, State, Before, Name);
         State1 ->
             Acc1 = ?OPENED(Acc, Before, Name, Line),
-            case 'arc@rt@builtins@date':iso_text(Ms) of
-                {?SOME, Text} -> {<<Acc1/binary, $", Text/binary, $">>, State1};
-                ?NONE -> {<<Acc1/binary, "null">>, State1}
+            case Ms of
+                {j_int, T} ->
+                    {<<Acc1/binary, $", ('arc@rt@builtins@date':iso_text(T))/binary, $">>, State1};
+                _ -> {<<Acc1/binary, "null">>, State1}
             end
     end;
 object({?SOBJECT_TAG, Kind, Proto, Props, _, Els, _} = Cell, Id, Cx, Line, Seen, Acc,

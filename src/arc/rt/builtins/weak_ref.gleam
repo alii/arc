@@ -2,6 +2,7 @@ import arc/rt/builtins/common
 import arc/rt/builtins/helpers.{can_be_held_weakly}
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
+import arc/rt/gc as rt_gc
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type JsVal, type Realm,
   type WeakRefNative, WeakRefConstructor, WeakRefN, WeakRefObj,
@@ -73,6 +74,7 @@ fn construct(
     rt_call.get_prototype_from_constructor(st, new_target, fn(realm: Realm) {
       realm.weak_ref.prototype
     })
+  let st = rt_gc.hold_for_job(st, target)
   realm_ops.alloc_object(st, WeakRefObj(target: Some(target)), proto_h)
 }
 
@@ -89,5 +91,6 @@ fn deref(st: Agent, this: JsVal, _args: List(JsVal)) -> #(JsVal, Agent) {
       }
     },
   )
-  #(option.unwrap(target, mk_undefined()), st)
+  let target = option.unwrap(target, mk_undefined())
+  #(target, rt_gc.hold_for_job(st, target))
 }

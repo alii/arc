@@ -9,10 +9,10 @@ import spark/builtin.{type Builtin, Builtin}
 import spark/io.{
   type Address, type BindOption, type ChildStream, type Io, type Setting, Accept,
   Bind, BindDatagram, BufferSize, Command, Configure, Connect, Hangup, Internet,
-  Kill, Listen, Local, Lookup, NameOf, NameServers, NextSignal, Offer, OnlyV6,
-  ParentChannel, Pass, Random, Receive, ReceiveFrom, ReceivePassed, Reset,
-  ReusePort, Run, Same, Send, SendTo, SetRawMode, ShareAddress, Shutdown, Spawn,
-  Stderr, Stdout, WaitFor, WatchSignal, WindowSize, Write,
+  Kill, Listen, Local, Lookup, NameOf, NameServers, NextSignal, Offer, OfferTo,
+  OnlyV6, ParentChannel, Pass, Random, Receive, ReceiveFrom, ReceivePassed,
+  Reset, ReusePort, Run, Same, Send, SendTo, SetRawMode, ShareAddress, Shutdown,
+  Spawn, Stderr, Stdout, WaitFor, WatchSignal, WindowSize, Write,
 }
 import spark/js
 import spark/natives.{both, bytes, text, texts, whole}
@@ -163,6 +163,12 @@ fn natives(io: Io) -> List(HostMethod(host)) {
       use fd, ctx <- whole(ctx, args, 2)
       use data, ctx <- bytes(ctx, args, 3)
       next(SendTo(fd:, data:, to:), ctx)
+    }),
+    both(io, "offerTo", fn(ctx, args, next) {
+      use to, ctx <- address(ctx, args, 0)
+      use fd, ctx <- whole(ctx, args, 2)
+      use data, ctx <- bytes(ctx, args, 3)
+      next(OfferTo(fd:, data:, to:), ctx)
     }),
     both(io, "receiveFrom", on_number(ReceiveFrom)),
     both(io, "lookup", fn(ctx, args, next) {
