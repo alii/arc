@@ -491,7 +491,7 @@ dispatch(Fn, St, ?ENV, Site, Args, This, Token) ->
 
 %% §25.5.1 with no reviver. only text with an error in it needs the preparation
 parse_json(Fn, St, ?ENV, Site, S, This) ->
-    Text = arc_rt_js_string_ffi:text(S),
+    Text = arc_rt_js_string_ffi:wtf8(S),
     case arc_rt_json_ffi:plain_parse(A, Text) of
         {parsed, V, #agent{next_id = Id, gc_at = Due} = A1}
           when Id >= Due, Id - F#frame.began >= ?NESTED_ROOM ->

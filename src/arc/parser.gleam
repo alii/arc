@@ -52,11 +52,11 @@ import arc/parser/error.{
   UndeclaredExportBinding, UndeclaredPrivateName, UndefinedLabel,
   UnexpectedAfterExport, UnexpectedCloseBrace, UnexpectedCloseParen,
   UnexpectedExport, UnexpectedSuper, UnexpectedToken,
-  UnicodeEscapeInMetaProperty, UnterminatedTemplateSubstitution,
-  UsingAtScriptTopLevel, UsingInCaseClause, UsingInForIn,
-  UsingMissingInitializer, UsingPatternBinding, WithNotAllowedStrictMode,
-  YieldInFormalParameter, YieldInGenerator, YieldReservedStrictMode, lex_error,
-  regexp_syntax_error,
+  UnicodeEscapeInMetaProperty, UnpairedSurrogateInModuleName,
+  UnterminatedTemplateSubstitution, UsingAtScriptTopLevel, UsingInCaseClause,
+  UsingInForIn, UsingMissingInitializer, UsingPatternBinding,
+  WithNotAllowedStrictMode, YieldInFormalParameter, YieldInGenerator,
+  YieldReservedStrictMode, lex_error, regexp_syntax_error,
 }
 import arc/parser/lexer
 import arc/parser/number
@@ -95,6 +95,10 @@ fn decode_string_escapes(raw: String) -> String
 // §12.9.6 template value; Error(Nil) on an invalid escape
 @external(erlang, "arc_parser_ffi", "cook_template_string")
 fn cook_template_string(raw: String) -> Result(String, Nil)
+
+// U+FFFD for each half of a surrogate pair by itself
+@external(erlang, "arc_rt_wtf8_ffi", "valid")
+fn with_halves_replaced(text: String) -> String
 
 @external(erlang, "arc_parser_ffi", "unix_lines")
 fn unix_lines(text: String) -> String
@@ -1803,6 +1807,15 @@ fn specifier_name_value(p: Parser) -> Result(String, ParseError) {
   case peek(p) {
     StringLiteral -> module_specifier_value(p)
     _ -> Ok(peek_value(p))
+  }
+}
+
+// ModuleExportName : StringLiteral, which IsStringWellFormedUnicode is asked of
+fn module_export_name(p: Parser) -> Result(String, ParseError) {
+  use name <- result.try(specifier_name_value(p))
+  case with_halves_replaced(name) == name {
+    True -> Ok(name)
+    False -> Error(UnpairedSurrogateInModuleName(pos_of(p)))
   }
 }
 
@@ -6039,7 +6052,10 @@ fn parse_with_clause(
       case
         list.any(seen, fn(a: ast.ImportAttribute) { a.key == attribute.key })
       {
-        True -> Error(DuplicateImportAttribute(pos, attribute.key))
+        True -> {
+          let key = with_halves_replaced(attribute.key)
+          Error(DuplicateImportAttribute(pos, key))
+        }
         False -> Ok([attribute, ..seen])
       }
     }),
@@ -6264,7 +6280,7 @@ fn parse_import_specifier(
     !is_specifier_name(peek(p)),
     Error(ExpectedImportSpecifierName(pos_of(p))),
   )
-  use imported_name <- result.try(specifier_name_value(p))
+  use imported_name <- result.try(module_export_name(p))
   let p2 = advance(p)
   case peek(p2) {
     As -> {
@@ -6497,7 +6513,7 @@ fn parse_export_star(
   case peek(p) {
     As -> {
       let p2 = advance(p)
-      use exported <- result.try(specifier_name_value(p2))
+      use exported <- result.try(module_export_name(p2))
       let p3 = case is_specifier_name(peek(p2)) {
         True -> advance(p2)
         False -> p2
@@ -6567,7 +6583,7 @@ fn parse_export_specifier(
     !is_specifier_name(peek(p)),
     Error(ExpectedExportSpecifierName(pos_of(p))),
   )
-  use local <- result.try(specifier_name_value(p))
+  use local <- result.try(module_export_name(p))
   let local_span = span_of(p)
   let p2 = advance(p)
   // p3 stays on the last token of the specifier
@@ -6577,7 +6593,7 @@ fn parse_export_specifier(
       use <- bool.lazy_guard(!is_specifier_name(peek(p3)), fn() {
         Error(error_at_current(p3, ExpectedExportAlias(pos_of(p3))))
       })
-      use exported <- result.map(specifier_name_value(p3))
+      use exported <- result.map(module_export_name(p3))
       #(p3, exported)
     }
     _ -> Ok(#(p, local))

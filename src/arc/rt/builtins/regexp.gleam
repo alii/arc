@@ -539,7 +539,7 @@ fn escape_string(chars: BitArray) -> String {
         False -> escape_chars(chars, "")
       }
     }
-    _ -> ""
+    _ -> escape_chars(chars, "")
   }
 }
 
