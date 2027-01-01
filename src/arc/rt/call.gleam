@@ -1,4 +1,3 @@
-import arc/bytecode/key.{named}
 import arc/bytecode/names
 import arc/internal/tree_array
 import arc/internal/unsafe
@@ -259,7 +258,7 @@ fn proxy_trap(
     )
   })
   let #(trap, st) =
-    rt_obj.get_prop(st, mk_object(handler), StringKey(named(name)))
+    rt_val.get_named(st, mk_object(handler), rt_obj.trap_key(name), None)
   case classify(trap) {
     KUndef | KNull -> #(None, st)
     _ ->
