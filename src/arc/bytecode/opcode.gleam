@@ -50,6 +50,8 @@ pub type Op {
   TypeofEvalVar(name: String)
 
   ToObject
+  // §7.2.1 throws for null and undefined, leaves the rest
+  RequireObjectCoercible
   // string-hint tostring, for template substitutions
   ToStringVal
   // §13.2.8.4 cached per site and parse id

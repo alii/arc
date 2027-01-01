@@ -18,7 +18,7 @@ import arc/rt/types.{
   KUndef, ModuleNamespace, NativeFn, NoElements, Ordinary, ParsedDesc, ProxyObj,
   SArguments, SArray, SAsyncContext, SAsyncGen, SBox, SClosure,
   SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, ShapeDesc,
-  Store, StringObj, TypedArrayObj, mk_undefined,
+  Store, StringObj, TypedArrayObj, WatchedObj, mk_undefined,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -1142,11 +1142,19 @@ pub fn literal_shape(
   st: Agent,
   keys: List(PropertyKey),
 ) -> #(types.HeldShape, Agent) {
+  shape_of_step(st, literal_step(keys), keys)
+}
+
+// step is literal_step(keys)
+fn shape_of_step(
+  st: Agent,
+  step: types.ShapeStep,
+  keys: List(PropertyKey),
+) -> #(types.HeldShape, Agent) {
   let store = st.store
   let assert Ok(ShapeDesc(transitions:, ..) as empty) =
     dict.get(store.shapes, 0)
     as "rt_obj: the empty shape is missing (engine invariant)"
-  let step = literal_step(keys)
   let known = dict.get(transitions, step) |> result.map(fn(to) { #(to, st) })
   use <- result.lazy_unwrap(known)
   let to = store.next_shape
@@ -2227,15 +2235,14 @@ fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(PropertyKey), Agent) {
   }
   let index_keys =
     list.append(elem_idx, dict_idx)
-    |> list.sort(int.compare)
-    |> list.map(fn(i) { Index(i) })
+    |> ascending_numbers
+    |> list.map(Index)
   let length_key = case has_virtual_length {
     True -> [names.length]
     False -> []
   }
   let in_order = fn(found: List(#(Int, PropertyKey))) {
-    list.sort(found, fn(a, b) { int.compare(a.0, b.0) })
-    |> list.map(fn(pair) { pair.1 })
+    by_number(1, found) |> list.map(fn(pair) { pair.1 })
   }
   #(
     list.flatten([index_keys, length_key, in_order(named), in_order(symbols)]),
@@ -2243,11 +2250,47 @@ fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(PropertyKey), Agent) {
   )
 }
 
+@external(erlang, "lists", "sort")
+fn ascending_numbers(numbers: List(Int)) -> List(Int)
+
+@external(erlang, "lists", "keysort")
+fn by_number(position: Int, pairs: List(#(Int, a))) -> List(#(Int, a))
+
+// the cell of an object that holds all its own properties, so that listing them runs no code
+fn read_listable(st: Agent, obj: Handle) -> Option(#(Cell, Agent)) {
+  case read_object(st, obj) {
+    SObject(kind:, ..) as cell ->
+      case owns_its_properties(kind) {
+        True -> Some(settle(st, obj, cell))
+        False -> None
+      }
+    _ -> None
+  }
+}
+
+// the enumerable keys that are not symbols
+fn listed_keys(st: Agent, cell: Cell) -> List(PropertyKey) {
+  let assert SObject(props:, ..) = cell
+  let #(keys, _st) = sobject_own_keys(st, cell)
+  use key <- list.filter(keys)
+  // what props lacks is an element, a letter of a string or the length of either
+  case key, prop_map.get(props, key) {
+    Symbol(..), _ -> False
+    _, Ok(prop) -> types.prop_enumerable(prop)
+    Index(_), Error(Nil) -> True
+    _, Error(Nil) -> False
+  }
+}
+
 // §7.3.23, per-key descriptor read is observable
 pub fn enumerable_own_keys(
   st: Agent,
   obj: Handle,
 ) -> #(List(PropertyKey), Agent) {
+  use <- option.lazy_unwrap({
+    use #(cell, st) <- option.map(read_listable(st, obj))
+    #(listed_keys(st, cell), st)
+  })
   let #(keys, st) = own_keys(st, obj)
   let #(found, st) =
     list.fold(keys, #([], st), fn(acc, key) {
@@ -2270,11 +2313,33 @@ pub fn enumerable_own_keys(
   #(list.reverse(found), st)
 }
 
+// key and value of each, none when a getter gives one
+fn listed_entries(
+  st: Agent,
+  obj: Handle,
+) -> Option(#(List(#(String, JsVal)), Agent)) {
+  use #(cell, st) <- option.then(read_listable(st, obj))
+  let assert SObject(props:, elements:, ..) = cell
+  listed_keys(st, cell)
+  |> list.try_map(fn(pk) {
+    use value <- result.map(case prop_map.get(props, pk), pk {
+      Ok(DataProperty(value:, ..)), _ -> Ok(value)
+      Error(Nil), Index(i) ->
+        elements.get_option(elements, i) |> option.to_result(Nil)
+      Ok(AccessorProperty(..)), _ | Error(Nil), _ -> Error(Nil)
+    })
+    #(key.to_text(pk), value)
+  })
+  |> option.from_result
+  |> option.map(fn(entries) { #(entries, st) })
+}
+
 // §7.3.23 key+value: descriptor read then get, per key, in order
 pub fn enumerable_own_entries(
   st: Agent,
   obj: Handle,
 ) -> #(List(#(String, JsVal)), Agent) {
+  use <- option.lazy_unwrap(listed_entries(st, obj))
   let #(keys, st) = own_keys(st, obj)
   let #(found, st) =
     list.fold(keys, #([], st), fn(acc, k) {
@@ -2305,7 +2370,8 @@ pub fn for_in_keys(st: Agent, obj: JsVal) -> #(List(JsVal), Agent) {
     KHandle(h) ->
       case plain_for_in_keys(st, obj) {
         PlainKeys(keys, st) -> #(keys, st)
-        Miss ->
+        Miss -> {
+          use <- option.lazy_unwrap(for_in_first_only(st, h))
           for_in_keys_loop(
             st,
             Some(h),
@@ -2313,6 +2379,7 @@ pub fn for_in_keys(st: Agent, obj: JsVal) -> #(List(JsVal), Agent) {
             [],
             limits.max_prototype_depth,
           )
+        }
       }
     _ -> {
       let #(h, st) = st.store.ops.to_object(st, obj)
@@ -2382,6 +2449,33 @@ type PlainKeys {
 
 @external(erlang, "arc_rt_copying_ffi", "for_in")
 fn plain_for_in_keys(st: Agent, obj: JsVal) -> PlainKeys
+
+// what for-in gives when the chain behind the object has nothing to list, as behind an array
+fn for_in_first_only(st: Agent, h: Handle) -> Option(#(List(JsVal), Agent)) {
+  use #(cell, st) <- option.then(read_listable(st, h))
+  let assert SObject(proto:, ..) = cell
+  case lists_nothing(st, proto, limits.max_prototype_depth) {
+    True -> {
+      let text = fn(pk) { types.mk_string(key.to_text(pk)) }
+      Some(#(list.map(listed_keys(st, cell), text), st))
+    }
+    False -> None
+  }
+}
+
+fn lists_nothing(st: Agent, chain: Option(Handle), fuel: Int) -> Bool {
+  case option.map(chain, read_object(st, _)) {
+    None -> True
+    Some(SObject(kind: StringObj(_), ..)) -> False
+    Some(SObject(kind:, proto:, props:, elements:, ..)) ->
+      fuel > 0
+      && owns_its_properties(kind)
+      && elements.indices(elements) == []
+      && !list.any(prop_map.values(props), types.prop_enumerable)
+      && lists_nothing(st, proto, fuel - 1)
+    Some(_) -> False
+  }
+}
 
 // non-enumerable own key still shadows proto keys; fuel bounds trap loops
 fn for_in_keys_loop(
@@ -2595,6 +2689,25 @@ fn is_locked(extensible: Integrity, level: Integrity) -> Bool {
   }
 }
 
+/// §7.3.16 testintegritylevel where the object as a whole tells, without its properties
+pub fn cell_integrity(st: Agent, h: Handle, level: Integrity) -> Option(Bool) {
+  case rt_store.cell_get(st, h) {
+    SShapedObject(shape:, ..) ->
+      case can_grow(shape) {
+        True -> Some(False)
+        False -> None
+      }
+    SObject(kind:, extensible:, ..) ->
+      case owns_its_properties(kind) {
+        True if extensible == integrity.True -> Some(False)
+        True if extensible == integrity.Frozen || extensible == level ->
+          Some(True)
+        _ -> None
+      }
+    _ -> None
+  }
+}
+
 // §7.3.16 testintegritylevel for an object that takes no new property, none for one
 // it must ask key by key
 pub fn locked_at_once(
@@ -2761,7 +2874,8 @@ fn proxy_trap(st: Agent, p: Proxy, name: String) -> #(Option(JsVal), Agent) {
       "Cannot perform '" <> name <> "' on a proxy that has been revoked",
     )
   })
-  let #(trap, st) = get_prop(st, types.mk_object(p.handler), named(name))
+  let #(trap, st) =
+    rt_val.get_named(st, types.mk_object(p.handler), trap_key(name), None)
   case types.classify(trap) {
     KUndef | KNull -> #(None, st)
     _ -> {
@@ -2774,6 +2888,23 @@ fn proxy_trap(st: Agent, p: Proxy, name: String) -> #(Option(JsVal), Agent) {
           )
       }
     }
+  }
+}
+
+// its key, for the ones programs mostly have without working out its id
+pub fn trap_key(name: String) -> PropertyKey {
+  case name {
+    "get" -> names.get
+    "set" -> names.set
+    "has" -> names.has
+    "apply" -> names.apply
+    "construct" -> names.construct
+    "ownKeys" -> names.own_keys
+    "deleteProperty" -> names.delete_property
+    "defineProperty" -> names.define_property
+    "getOwnPropertyDescriptor" -> names.get_own_property_descriptor
+    "getPrototypeOf" -> names.get_prototype_of
+    _ -> named(name)
   }
 }
 
@@ -3153,7 +3284,7 @@ fn proxy_get(
           object_key_value(key),
           receiver,
         ])
-      let #(target_desc, st) = get_own_property(st, p.target, key)
+      let #(target_desc, st) = fixed_property(st, p.target, key)
       case target_desc {
         Some(DataProperty(value: tv, writable: False, configurable: False, ..)) ->
           case same_value(res, tv) {
@@ -3203,7 +3334,7 @@ fn proxy_set(
           receiver,
         ])
       use <- bool.guard(!rt_val.to_boolean(res), #(False, st))
-      let #(target_desc, st) = get_own_property(st, p.target, key)
+      let #(target_desc, st) = fixed_property(st, p.target, key)
       case target_desc {
         Some(DataProperty(value: tv, writable: False, configurable: False, ..)) ->
           case same_value(v, tv) {
@@ -3316,19 +3447,22 @@ fn proxy_own_keys(st: Agent, p: Proxy) -> #(List(PropertyKey), Agent) {
     Some(trap_fn) -> {
       let #(res, st) = call_trap(st, p, trap_fn, [types.mk_object(p.target)])
       let #(keys, st) = keys_from_array_like(st, res)
-      use <- bool.lazy_guard(has_duplicate_keys(keys, []), fn() {
+      let given = set.from_list(keys)
+      let has_duplicates = set.size(given) != list.length(keys)
+      use <- bool.lazy_guard(has_duplicates, fn() {
         rt_val.throw_type_error(
           st,
           "'ownKeys' on proxy: trap returned duplicate entries",
         )
       })
+      use <- bool.guard(nothing_is_fixed(st, p.target), #(keys, st))
       let #(ext, st) = is_extensible(st, p.target)
       let #(target_keys, st) = own_keys(st, p.target)
       let #(#(nonconf, conf), st) =
         partition_configurable(st, p.target, target_keys, [], [])
       use <- bool.guard(ext && nonconf == [], #(keys, st))
       let missing = fn(required) {
-        list.find(required, fn(k) { !list.contains(keys, k) })
+        list.find(required, fn(k) { !set.contains(given, k) })
       }
       use <- lazy_guard_found(missing(nonconf), fn(k) {
         rt_val.throw_type_error(
@@ -3347,7 +3481,8 @@ fn proxy_own_keys(st: Agent, p: Proxy) -> #(List(PropertyKey), Agent) {
             <> ", a key of the non-extensible proxy target",
         )
       })
-      case list.find(keys, fn(k) { !list.contains(target_keys, k) }) {
+      let expected = set.from_list(target_keys)
+      case list.find(keys, fn(k) { !set.contains(expected, k) }) {
         Ok(_) ->
           rt_val.throw_type_error(
             st,
@@ -3393,24 +3528,39 @@ fn partition_configurable(
   }
 }
 
-fn has_duplicate_keys(
-  keys: List(PropertyKey),
-  seen: List(PropertyKey),
-) -> Bool {
-  case keys {
-    [] -> False
-    [k, ..rest] ->
-      case list.contains(seen, k) {
-        True -> True
-        False -> has_duplicate_keys(rest, [k, ..seen])
-      }
+// whether an object is extensible and all its properties are configurable. False also
+// for one that has to be asked
+fn nothing_is_fixed(st: Agent, h: Handle) -> Bool {
+  case rt_store.cell_get(st, h) {
+    SShapedObject(shape:, ..) -> can_grow(shape)
+    _ -> False
+  }
+}
+
+// what the answer of a get or set trap must agree with, if anything
+fn fixed_property(
+  st: Agent,
+  target: Handle,
+  key: PropertyKey,
+) -> #(Option(Property), Agent) {
+  let all_plain = case rt_store.cell_get(st, target), key {
+    SShapedObject(shape:, ..), _ -> can_grow(shape)
+    // a length that can't be written is in the props
+    SObject(kind: ArrayObj(_), props:, extensible: integrity.True, ..), _ ->
+      prop_map.is_empty(props)
+    _, _ -> False
+  }
+  case all_plain {
+    True -> #(None, st)
+    False -> get_own_property(st, target, key)
   }
 }
 
 // §7.3.20 createlistfromarraylike, property-key
 fn keys_from_array_like(st: Agent, v: JsVal) -> #(List(PropertyKey), Agent) {
-  case types.classify(v) {
-    KHandle(_) -> {
+  case elements.arg_list(st, v), types.classify(v) {
+    Some(values), _ -> #(list.map(values, key_from_trap(st, _)), st)
+    _, KHandle(_) -> {
       let #(len_v, st) = get_prop(st, v, names.length)
       let #(len, st) = rt_val.to_length(st, len_v)
       use <- bool.lazy_guard(len > limits.max_iteration, fn() {
@@ -3421,7 +3571,7 @@ fn keys_from_array_like(st: Agent, v: JsVal) -> #(List(PropertyKey), Agent) {
       })
       gather_keys_via_get(st, v, 0, len, [])
     }
-    _ ->
+    _, _ ->
       rt_val.throw_type_error(
         st,
         "CreateListFromArrayLike called on non-object",
@@ -3438,8 +3588,13 @@ fn gather_keys_via_get(
 ) -> #(List(PropertyKey), Agent) {
   use <- bool.guard(idx >= len, #(list.reverse(acc), st))
   let #(item, st) = get_prop(st, obj, key.index(idx))
-  case object_key_of_value(item) {
-    Some(k) -> gather_keys_via_get(st, obj, idx + 1, len, [k, ..acc])
+  let acc = [key_from_trap(st, item), ..acc]
+  gather_keys_via_get(st, obj, idx + 1, len, acc)
+}
+
+fn key_from_trap(st: Agent, v: JsVal) -> PropertyKey {
+  case object_key_of_value(v) {
+    Some(k) -> k
     None ->
       rt_val.throw_type_error(
         st,
@@ -3454,6 +3609,7 @@ pub fn to_property_descriptor(st: Agent, obj: JsVal) -> #(ParsedDesc, Agent) {
     KHandle(_) -> Nil
     _ -> rt_val.throw_type_error(st, "Property description must be an object")
   }
+  use <- option.lazy_unwrap(plain_descriptor(st, obj))
   let #(enumerable, st) = read_desc_bool(st, obj, "enumerable")
   let #(configurable, st) = read_desc_bool(st, obj, "configurable")
   let #(value, st) = read_desc_field(st, obj, "value")
@@ -3471,6 +3627,135 @@ pub fn to_property_descriptor(st: Agent, obj: JsVal) -> #(ParsedDesc, Agent) {
         "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute",
       )
     False -> #(desc, st)
+  }
+}
+
+// the same when it runs no code and ends well, else none
+fn plain_descriptor(st: Agent, obj: JsVal) -> Option(#(ParsedDesc, Agent)) {
+  case plain_fields(st, obj, descriptor_keys) {
+    Some([enumerable, configurable, value, writable, get, set]) -> {
+      let is_data = value != None || writable != None
+      let is_accessor = get != None || set != None
+      let is_fine =
+        !is_accessor
+        || !is_data
+        && may_be_accessor(st, get)
+        && may_be_accessor(st, set)
+      let flag = fn(field) { option.map(field, rt_val.to_boolean) }
+      case is_fine {
+        True ->
+          Some(#(
+            ParsedDesc(
+              get:,
+              set:,
+              value:,
+              writable: flag(writable),
+              enumerable: flag(enumerable),
+              configurable: flag(configurable),
+            ),
+            st,
+          ))
+        False -> None
+      }
+    }
+    _ -> None
+  }
+}
+
+const descriptor_keys = [
+  names.enumerable,
+  names.configurable,
+  names.value,
+  names.writable,
+  names.get,
+  names.set,
+]
+
+fn may_be_accessor(st: Agent, field: Option(JsVal)) -> Bool {
+  case field {
+    None -> True
+    Some(f) -> types.classify(f) == KUndef || rt_val.is_callable(st, f)
+  }
+}
+
+// what reading each of the keys gives, none for one that is nowhere on the chain.
+// None at all where a getter or a trap may have to run
+fn plain_fields(
+  st: Agent,
+  obj: JsVal,
+  keys: List(PropertyKey),
+) -> Option(List(Option(JsVal))) {
+  use h <- option.then(rt_val.handle_of(obj))
+  let cell = read_object(st, h)
+  let own = case cell {
+    SShapedObject(shape:, slots:, ..) ->
+      Some(shaped_fields(keys, shape_offsets(shape), slots))
+    SObject(kind: Ordinary, props:, ..)
+    | SObject(kind: WatchedObj, props:, ..) -> plain_props_fields(keys, props)
+    _ -> None
+  }
+  use fields <- option.then(own)
+  case chain_lacks(st, proto_of(cell), keys, fields) {
+    True -> own
+    False -> None
+  }
+}
+
+@external(erlang, "arc_rt_fields_ffi", "of_shaped")
+fn shaped_fields(
+  keys: List(PropertyKey),
+  offsets: types.ShapeOffsets,
+  slots: ShapeSlots,
+) -> List(Option(JsVal))
+
+@external(erlang, "arc_rt_fields_ffi", "of_props")
+fn plain_props_fields(
+  keys: List(PropertyKey),
+  props: PropMap(Property),
+) -> Option(List(Option(JsVal)))
+
+// whether no prototype has any of the keys that were not found
+fn chain_lacks(
+  st: Agent,
+  proto: Option(Handle),
+  keys: List(PropertyKey),
+  fields: List(Option(JsVal)),
+) -> Bool {
+  case proto {
+    None -> True
+    Some(h) -> {
+      let cell = read_object(st, h)
+      let lacks = case cell {
+        SShapedObject(shape:, ..) ->
+          shape_lacks(shape_offsets(shape), keys, fields)
+        SObject(kind: Ordinary, props:, ..)
+        | SObject(kind: WatchedObj, props:, ..) ->
+          props_lack(props, keys, fields)
+        _ -> False
+      }
+      lacks && chain_lacks(st, proto_of(cell), keys, fields)
+    }
+  }
+}
+
+@external(erlang, "arc_rt_fields_ffi", "lacks")
+fn shape_lacks(
+  offsets: types.ShapeOffsets,
+  keys: List(PropertyKey),
+  fields: List(Option(JsVal)),
+) -> Bool
+
+@external(erlang, "arc_rt_fields_ffi", "lacks")
+fn props_lack(
+  props: PropMap(Property),
+  keys: List(PropertyKey),
+  fields: List(Option(JsVal)),
+) -> Bool
+
+fn proto_of(cell: Cell) -> Option(Handle) {
+  case cell {
+    SObject(proto:, ..) | SShapedObject(proto:, ..) -> proto
+    _ -> None
   }
 }
 
@@ -3520,11 +3805,50 @@ fn require_callable_accessor(
   }
 }
 
-// §6.2.6.4 on a partial desc, present fields only
-pub fn from_property_descriptor(
+/// §6.2.6.4 of a whole property
+pub fn describe_property(st: Agent, prop: Property) -> #(Handle, Agent) {
+  case prop {
+    DataProperty(value:, writable:, enumerable:, configurable:, ..) -> {
+      let writable = types.mk_bool(writable)
+      description(st, data_keys, value, writable, enumerable, configurable)
+    }
+    AccessorProperty(get:, set:, enumerable:, configurable:, ..) -> {
+      let get = option.unwrap(get, types.mk_undefined())
+      let set = option.unwrap(set, types.mk_undefined())
+      description(st, accessor_keys, get, set, enumerable, configurable)
+    }
+  }
+}
+
+fn description(
   st: Agent,
-  desc: ParsedDesc,
+  keys: #(BitArray, List(PropertyKey)),
+  first: JsVal,
+  second: JsVal,
+  enumerable: Bool,
+  configurable: Bool,
 ) -> #(Handle, Agent) {
+  let #(shape, st) = shape_of_step(st, joined_step(keys.0), keys.1)
+  let enumerable = types.mk_bool(enumerable)
+  let configurable = types.mk_bool(configurable)
+  let slots = shape_slots_from([first, second, enumerable, configurable])
+  let proto = Some(st.realm.object.prototype)
+  rt_store.cell_new(st, SShapedObject(shape:, proto:, slots:))
+}
+
+// what literal_step joins, and the keys
+const data_keys = #(
+  <<255, "value", 255, "writable", 255, "enumerable", 255, "configurable">>,
+  [names.value, names.writable, names.enumerable, names.configurable],
+)
+
+const accessor_keys = #(
+  <<255, "get", 255, "set", 255, "enumerable", 255, "configurable">>,
+  [names.get, names.set, names.enumerable, names.configurable],
+)
+
+// §6.2.6.4 on a partial desc, present fields only
+fn from_property_descriptor(st: Agent, desc: ParsedDesc) -> #(Handle, Agent) {
   let field = fn(name, v: Option(JsVal)) {
     option.map(v, fn(x) { [#(name, x)] }) |> option.unwrap([])
   }
@@ -3544,7 +3868,7 @@ pub fn from_property_descriptor(
   )
 }
 
-pub fn parsed_of_property(prop: Property) -> ParsedDesc {
+fn parsed_of_property(prop: Property) -> ParsedDesc {
   case prop {
     DataProperty(value:, writable:, enumerable:, configurable:, ..) ->
       ParsedDesc(

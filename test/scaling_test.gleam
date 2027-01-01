@@ -103,6 +103,16 @@ pub fn filling_a_set_test() {
   assert_linear("const s = new Set(); for (let i = 0; i < n; i++) s.add({ i })")
 }
 
+// each step of the generator comes to where it may collect, as it loops
+pub fn filling_a_map_from_a_generator_test() {
+  let pairs =
+    "function* pairs(n) { for (let i = 0; i < n; i++) yield [i, { i }] }"
+  let filled_in = fn(body) { cost(engine.new(), pairs <> body, 20_000) }
+  let by_a_loop =
+    "const m = new Map(); for (const [k, v] of pairs(n)) m.set(k, v)"
+  assert filled_in("new Map(pairs(n))") < filled_in(by_a_loop) * 2
+}
+
 pub fn filling_a_weak_map_test() {
   assert_linear(
     "const m = new WeakMap(), keys = [];
@@ -250,4 +260,12 @@ pub fn searching_backwards_test() {
     "for (let at = text.length; at > 0;) at = text.lastIndexOf('a', at - 1)"
   assert_linear(text_of_n <> search)
   assert_linear("let text = 'word and '.repeat(n / 9);" <> search)
+}
+
+pub fn listing_what_a_proxy_has_test() {
+  assert_linear(
+    "const o = {}; for (let i = 0; i < n; i++) o['k' + i] = i;
+     const ownKeys = t => Reflect.ownKeys(t);
+     Object.keys(new Proxy(o, { ownKeys })); Object.keys(new Proxy(Object.freeze(o), { ownKeys }))",
+  )
 }

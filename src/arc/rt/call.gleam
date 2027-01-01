@@ -1,4 +1,4 @@
-import arc/bytecode/key.{type PropertyKey, named}
+import arc/bytecode/key.{type PropertyKey}
 import arc/bytecode/names
 import arc/internal/tree_array
 import arc/internal/unsafe
@@ -252,7 +252,8 @@ fn proxy_trap(
       "Cannot perform '" <> name <> "' on a proxy that has been revoked",
     )
   })
-  let #(trap, st) = rt_obj.get_prop(st, mk_object(handler), named(name))
+  let #(trap, st) =
+    rt_val.get_named(st, mk_object(handler), rt_obj.trap_key(name), None)
   case classify(trap) {
     KUndef | KNull -> #(None, st)
     _ ->

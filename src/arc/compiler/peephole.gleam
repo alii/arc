@@ -85,6 +85,7 @@ fn stored_before_use(
     | [IrFinal(opcode.NewObjectShaped(..)), ..rest]
     | [IrFinal(opcode.ArrayFrom(_)), ..rest]
     | [IrFinal(opcode.ToObject), ..rest]
+    | [IrFinal(opcode.RequireObjectCoercible), ..rest]
     | [IrFinal(opcode.ToStringVal), ..rest]
     | [IrFinal(opcode.NewRegExp), ..rest]
     | [IrFinal(opcode.Call(_)), ..rest]

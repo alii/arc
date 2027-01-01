@@ -83,7 +83,7 @@ follow(Pc, Stack, #run{ops = Ops, slots = Slots} = Run) ->
             follow(Pc + 1, Below, Run#run{slots = lists:keystore(I, 1, Slots, {I, V})});
         {dup, [V | _]} -> push(V, Pc, Stack, Run);
         {pop, [_ | Below]} -> follow(Pc + 1, Below, Run);
-        {to_object, [V | Below]} -> push(step(V, object), Pc, Below, Run);
+        {require_object_coercible, [V | Below]} -> push(step(V, object), Pc, Below, Run);
         {{unpack_array, N, _}, [V | Below]} ->
             case step(V, {unpack, N}) of
                 {part, Of, Steps} ->
