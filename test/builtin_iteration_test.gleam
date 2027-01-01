@@ -117,3 +117,52 @@ pub fn a_restored_engine_iterates_test() {
     )
   assert engine.inspect(eng, value) == "'5 5 90'"
 }
+
+pub fn typed_arrays_iterate_test() {
+  assert result(
+      "
+  const log = [], sum = it => { let n = 0; for (const x of it) n += Number(x); return n };
+  for (const T of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
+                   Float32Array, Float64Array]) {
+    const a = new T([1, -2, 300, 4.5]), [first, , ...rest] = a;
+    log.push([...a].join(' '), sum(a), first, rest.length, Array.from(a.subarray(1, 3)).join(' '));
+  }
+  log.push(sum(new BigInt64Array([1n, -5n])), [...new BigUint64Array([7n])][0]);
+  log.push([...new Float64Array([NaN, Infinity, -0, 1])].map(x => Object.is(x, -0) ? '-0' : x).join(' '));
+  log.join()
+  ",
+    )
+    == "'1 -2 44 4,47,1,2,-2 44,1 254 44 4,303,1,2,254 44,1 0 255 4,260,1,2,0 255,1 -2 300 4,303,1,2,-2 300,1 65534 300 4,65839,1,2,65534 300,1 -2 300 4,303,1,2,-2 300,1 4294967294 300 4,4294967599,1,2,4294967294 300,1 -2 300 4.5,303.5,1,2,-2 300,1 -2 300 4.5,303.5,1,2,-2 300,-4,7,NaN Infinity -0 1'"
+}
+
+pub fn iterating_a_typed_array_sees_what_happens_to_it_test() {
+  assert result(
+      "
+  const log = [], through = (a, each) => {
+    let n = 0;
+    try { for (const x of a) { if (++n > 9) break; each(n, a); log.push(x) } } catch (e) { log.push(e.name) }
+    log.push('|');
+  };
+  class Bytes extends Uint8Array {}
+  const made = n => new Uint8Array(new ArrayBuffer(n, { maxByteLength: 20 }));
+  through(new Uint8Array(4), (n, a) => { a[n] = n * 2 });
+  through(new Bytes([1, 2]), () => {});
+  through(made(3), (n, a) => { if (n === 1) a.buffer.resize(5) });
+  through(made(5), (n, a) => { if (n === 2) a.buffer.resize(3) });
+  through(new Uint8Array(made(8).buffer, 0, 8), (n, a) => { if (n === 2) a.buffer.resize(3) });
+  through(made(5), (n, a) => { if (n === 2) a.buffer.transfer() });
+  const gone = made(2); gone.buffer.transfer(); through(gone, () => {});
+  Bytes.prototype[Symbol.iterator] = function* () { yield 'mine' };
+  through(new Bytes(2), () => {});
+  const own = new Uint8Array(2); own[Symbol.iterator] = function* () { yield 'own' };
+  log.push([...own], ...[...new Bytes(3)], Math.max(...new Uint8Array([3, 9, 4])));
+  const next = Object.getPrototypeOf([][Symbol.iterator]()); const was = next.next; let calls = 0;
+  next.next = function () { calls++; return was.call(this) };
+  through(new Uint8Array(2), () => {}); next.next = was; log.push(calls);
+  Object.getPrototypeOf(Uint8Array.prototype)[Symbol.iterator] = function* () { yield 'shared' };
+  through(new Uint8Array(3), () => {});
+  log.join()
+  ",
+    )
+    == "'0,2,4,6,|,1,2,|,0,0,0,0,0,|,0,0,0,|,0,0,TypeError,|,0,0,TypeError,|,TypeError,|,mine,|,own,mine,9,0,0,|,3,shared,|'"
+}

@@ -16,18 +16,20 @@
 -define(ARRAY, 3).
 -define(MAP, 4).
 -define(SET, 5).
--define(STRING, 6).
--define(ARRAY_KEYS, 7).
--define(ARRAY_VALUES, 8).
--define(ARRAY_ENTRIES, 9).
--define(MAP_KEYS, 10).
--define(MAP_VALUES, 11).
--define(MAP_ENTRIES, 12).
--define(SET_VALUES, 13).
--define(SET_ENTRIES, 14).
--define(SET_KEYS, 15).
+-define(TYPED_ARRAY, 6).
+-define(STRING, 7).
+-define(ARRAY_KEYS, 8).
+-define(ARRAY_VALUES, 9).
+-define(ARRAY_ENTRIES, 10).
+-define(MAP_KEYS, 11).
+-define(MAP_VALUES, 12).
+-define(MAP_ENTRIES, 13).
+-define(SET_VALUES, 14).
+-define(SET_ENTRIES, 15).
+-define(SET_KEYS, 16).
 -define(NOTHING_KNOWN(Times, RealmId),
-        {Times, RealmId, none, none, none, none, none, none, none, none, none, none, none, none, none}).
+        {Times, RealmId, none, none, none, none, none, none, none,
+         none, none, none, none, none, none, none}).
 %% a program that keeps writing there is better off proving it each time
 -define(MAX_TIMES, 20).
 
@@ -41,6 +43,13 @@ start(St, {?HANDLE_TAG, Id} = V) ->
                 ?MAPOBJ_TAG -> record(by_itself(St, ?MAP, Proto), V, ?VIEW_ENTRIES);
                 ?SETOBJ_TAG -> record(by_itself(St, ?SET, Proto), V, ?VIEW_VALUES);
                 _ -> miss
+            end;
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, Length}, Proto, _, [], _, _} ->
+            case 'arc@rt@buffer':typed_array_iter_length(St, Buf, Kind, Offset, Length) of
+                {ok, _} ->
+                    From = holder(element(?AGENT_CELLS, St), Proto, ?MAX_PROTO_HOPS),
+                    record(by_itself(St, ?TYPED_ARRAY, From), V, ?VIEW_VALUES);
+                {error, _Throws} -> miss
             end;
         _ -> miss
     end;
@@ -119,6 +128,13 @@ values(St, {?HANDLE_TAG, Id}) ->
                 {Tag, _, _, _} when Props =:= #{}, Tag =:= ?MAPITERATOR_TAG;
                                     Props =:= #{}, Tag =:= ?SETITERATOR_TAG ->
                     rest(St, Id, Cell);
+                {?TYPEDARRAYOBJ_TAG, Buf, ElemKind, Offset, Length} ->
+                    From = holder(element(?AGENT_CELLS, St), Proto, ?MAX_PROTO_HOPS),
+                    case known(St, ?TYPED_ARRAY, From) of
+                        miss -> observable;
+                        St1 ->
+                            plain(typed_elements(St, Buf, ElemKind, Offset, Length), St1)
+                    end;
                 _ -> observable
             end;
         _ -> observable
@@ -232,6 +248,15 @@ dense_list({?ELEMS_SHIFTED, Off, A}, Len) ->
     end;
 dense_list(_, _) -> miss.
 
+typed_elements(St, Buf, Kind, Offset, Length) ->
+    case 'arc@rt@buffer':typed_array_iter_length(St, Buf, Kind, Offset, Length) of
+        {ok, Len} ->
+            Size = Len * 'arc@rt@typed_array_bytes':elem_size(Kind),
+            {?SOME, Bytes} = 'arc@rt@buffer':read_region(St, Buf, Offset, Size),
+            arc_rt_buffer_ffi:numbers(Kind, Bytes);
+        {error, _Throws} -> miss
+    end.
+
 %% the object's own Key, if that is still the function that the engine made for Token
 engine_method(St, {?HANDLE_TAG, Id}, Key, Token) ->
     Cells = element(?AGENT_CELLS, St),
@@ -245,6 +270,21 @@ engine_method(St, {?HANDLE_TAG, Id}, Key, Token) ->
             end;
         _ -> ?NONE
     end.
+
+%% the prototype with the iterator method, which is a typed array's second or, for
+%% a class of them, a later one
+holder(_, _, 0) -> ?NONE;
+holder(Cells, {?SOME, {?HANDLE_TAG, P}} = Proto, Fuel) ->
+    case arc_rt_arena_ffi:get(P, Cells) of
+        {?SSHAPEDOBJECT_TAG, _, Above, _, _} -> holder(Cells, Above, Fuel - 1);
+        {?SOBJECT_TAG, Kind, Above, _, Syms, _, _} when ?IS_PLAIN_KIND(Kind) ->
+            case lists:keymember(?SYMBOL_ITERATOR, 1, Syms) of
+                true -> Proto;
+                false -> holder(Cells, Above, Fuel - 1)
+            end;
+        _ -> ?NONE
+    end;
+holder(_, ?NONE, _) -> ?NONE.
 
 record({?HANDLE_TAG, _} = Next, V, View) -> {?ARC_ITER, V, 0, Next, View};
 record({lesson, _, {_, _, Next}} = Lesson, V, View) ->
@@ -304,7 +344,7 @@ symbol_iterator(Syms) ->
 
 prove(Cells, Realm, Way, P) ->
     {Class, IterProto, MethodToken, NextToken} = made_as(Way),
-    case element(?BUILTINPAIR_PROTOTYPE, element(Class, Realm)) of
+    case class_prototype(Cells, Way, element(Class, Realm)) of
         {?HANDLE_TAG, P} ->
             {?HANDLE_TAG, I} = Iter = element(IterProto, Realm),
             There = there(Way, arc_rt_arena_ffi:get(P, Cells)),
@@ -325,6 +365,15 @@ prove(Cells, Realm, Way, P) ->
             end;
         _ -> miss
     end.
+
+%% the one that all typed arrays have in common is found above any of theirs
+class_prototype(Cells, ?TYPED_ARRAY, {typed_arrays, #{{num_kind, uint8_kind} := Pair}}) ->
+    {?HANDLE_TAG, Id} = element(?BUILTINPAIR_PROTOTYPE, Pair),
+    case element(?CELL_PROTO, arc_rt_arena_ffi:get(Id, Cells)) of
+        {?SOME, P} -> P;
+        ?NONE -> none
+    end;
+class_prototype(_, _, Pair) -> element(?BUILTINPAIR_PROTOTYPE, Pair).
 
 %% a view is an iterator, whose own @@iterator for-of calls
 iterates_itself(Cells, Realm, Above, Syms) ->
@@ -369,6 +418,9 @@ made_as(?SET_VALUES) -> of_sets(?TOKEN_SET_VALUES);
 %% Set.prototype.keys is the values function
 made_as(?SET_KEYS) -> of_sets(?TOKEN_SET_VALUES);
 made_as(?SET_ENTRIES) -> of_sets(?TOKEN_SET_ENTRIES);
+made_as(?TYPED_ARRAY) ->
+    {?REALM_TYPED_ARRAYS, ?REALM_ARRAY_ITER_PROTO, ?TOKEN_TYPED_ARRAY_VALUES,
+     ?TOKEN_ARRAY_ITER_NEXT};
 made_as(?STRING) ->
     {?REALM_STRING, ?REALM_STRING_ITER_PROTO, ?TOKEN_STRING_ITER, ?TOKEN_STRING_ITER_NEXT}.
 

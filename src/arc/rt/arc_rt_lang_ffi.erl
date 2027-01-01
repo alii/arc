@@ -227,6 +227,14 @@ array_iter_next(St, {?ARC_ITER, {?HANDLE_TAG, T}, I, _, View} = R) ->
                         V -> {iter_pair, I, V, setelement(3, R, I + 1)}
                     end
             end;
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, {?HANDLE_TAG, Buf}, Kind, Offset, Length},
+         _, _, _, _, _} ->
+            {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, _, _, _, _, _} =
+                arc_rt_arena_ffi:get(Buf, element(?AGENT_CELLS, St)),
+            case arc_rt_buffer_ffi:element_at(Storage, Kind, Offset, Length, I) of
+                miss -> iter_miss;
+                V -> {iter_step, false, V, setelement(3, R, I + 1)}
+            end;
         _ -> iter_miss
     end;
 array_iter_next(_, {?ARC_ITER, S, Off, _, _} = R) when ?IS_STR(S) ->
