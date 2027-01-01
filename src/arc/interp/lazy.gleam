@@ -12,8 +12,9 @@ import arc/rt/bytecode.{type EnvTuple, type FuncTemplate, FuncTemplate}
 import arc/rt/closure as rt_closure
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type UnitText, Agent, BytecodeFn, KHandle,
-  SObject, Store, StoreMeta, UnitText, classify, mk_object,
+  type Agent, type Handle, type JsVal, type LazyCode, type UnitText, Agent,
+  BytecodeFn, ForAll, KHandle, LetGo, RanBy, SObject, Store, StoreMeta, UnitText,
+  classify, mk_object,
 }
 import gleam/dict
 import gleam/option.{None, Some}
@@ -60,8 +61,8 @@ pub fn make_closure(
   let assert Ok(#(start, slots)) = lazy.creation(record)
     as "interp: a lazy function's record does not read back"
   let slots = bytecode.capture_slots(parent, slots)
-  case dict.get(agent.store.meta.lazy_code, #(unit_id, start)) {
-    Ok(template) ->
+  case kept_code(agent, #(unit_id, start)) {
+    Ok(#(template, agent)) ->
       rt_closure.new_bytecode_function(
         agent,
         thread.known(agent, template),
@@ -83,6 +84,20 @@ pub fn make_closure(
   }
 }
 
+// the code of a function that has been called, for another closure of it
+fn kept_code(
+  agent: Agent,
+  key: #(Int, Int),
+) -> Result(#(FuncTemplate, Agent), Nil) {
+  use code <- result.try(dict.get(agent.store.meta.lazy_code, key))
+  case code {
+    ForAll(template:) -> Ok(#(template, agent))
+    RanBy(template:, ..) ->
+      Ok(#(template, remember(agent, key, ForAll(template:))))
+    LetGo -> Error(Nil)
+  }
+}
+
 /// runs the first call of such a closure. It compiles the function from the
 /// unit's text, or takes what another closure of it compiled, then lays the
 /// frame out again for the real code. A stub's frame holds its captures with
@@ -93,8 +108,12 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
     state.frame.func.lexical
     as "interp: a stub's frame is not laid out as one"
   let record = record_at(env_size, state.locals)
+  let lexical_at = fn(ref) {
+    tuple_array.get_unchecked(env_size + lexical.ref_offset(ref), state.locals)
+  }
+  let callee = lexical_at(lexical.ActiveFuncRef)
   use #(template, agent) <- result.map(
-    compiled(state.agent, state.frame.func, state.frame.unit_id, record)
+    compiled(state.agent, state.frame.func, state.frame.unit_id, record, callee)
     |> result.try_recover(state.throw_syntax_error(state, _)),
   )
   let #(threaded, runs, agent) = thread.threaded(agent, template)
@@ -102,10 +121,6 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
     thread.Once -> template
     thread.Again -> threaded
   }
-  let lexical_at = fn(ref) {
-    tuple_array.get_unchecked(env_size + lexical.ref_offset(ref), state.locals)
-  }
-  let callee = lexical_at(lexical.ActiveFuncRef)
   let env =
     renest(captured(state.locals, env_size - 1), template.nested_captures)
   let locals =
@@ -129,12 +144,13 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
   )
 }
 
-/// the real code of a stub with this record
+/// the real code of a stub with this record, which `callee` is a closure of
 fn compiled(
   agent: Agent,
   stub: FuncTemplate,
   unit_id: Int,
   record: BitArray,
+  callee: JsVal,
 ) -> Result(#(FuncTemplate, Agent), String) {
   use UnitText(bytes:, is_module:) <- result.try(
     dict.get(agent.store.meta.unit_texts, unit_id)
@@ -145,29 +161,31 @@ fn compiled(
     |> result.replace_error("a function's record does not read back"),
   )
   let key = #(unit_id, function.source.start)
-  use #(template, agent) <- result.map(
-    case dict.get(agent.store.meta.lazy_code, key) {
-      Ok(template) -> Ok(#(template, agent))
-      Error(Nil) -> {
-        let scope.FnSource(start:, end:, ..) = function.source
-        use template <- result.map(
-          {
-            use <- compile_task.run(end - start, lazy: True)
-            compiler.compile_function_alone(
-              bytes,
-              is_module:,
-              function:,
-              lazy: True,
-            )
-          }
-          |> result.map_error(string.inspect),
-        )
-        let #(template, agent) =
-          thread.with_id(agent, bytecode.shared(template))
-        #(template, remember(agent, key, template))
+  use #(template, agent) <- result.map(case kept_code(agent, key) {
+    Ok(found) -> Ok(found)
+    Error(Nil) -> {
+      let scope.FnSource(start:, end:, ..) = function.source
+      use template <- result.map(
+        {
+          use <- compile_task.run(end - start, lazy: True)
+          compiler.compile_function_alone(
+            bytes,
+            is_module:,
+            function:,
+            lazy: True,
+          )
+        }
+        |> result.map_error(string.inspect),
+      )
+      let #(template, agent) = thread.with_id(agent, bytecode.shared(template))
+      let was_let_go = dict.has_key(agent.store.meta.lazy_code, key)
+      let code = case classify(callee) {
+        KHandle(handle) if !was_let_go -> RanBy(function: handle.id, template:)
+        _ -> ForAll(template:)
       }
-    },
-  )
+      #(template, remember(agent, key, code))
+    }
+  })
   // a name given at run time is on this closure's own copy of the stub
   case template.name, stub.name {
     None, Some(_) as name -> #(FuncTemplate(..template, name:), agent)
@@ -183,7 +201,15 @@ pub fn settle(agent: Agent, fn_h: Handle) -> #(bytecode.CallView, Agent) {
     as "settle: not a BytecodeFn cell"
   case bytecode.is_stub(template), template.lexical {
     True, lexical.OwnedLexicalSlots(base: env_size) ->
-      case compiled(agent, template, unit_id, last_capture(env_size, env)) {
+      case
+        compiled(
+          agent,
+          template,
+          unit_id,
+          last_capture(env_size, env),
+          mk_object(fn_h),
+        )
+      {
         Ok(#(template, agent)) -> {
           let captures = first_captures(env, env_size - 1)
           let env = renest(captures, template.nested_captures)
@@ -214,9 +240,9 @@ pub fn keep_unit_text(agent: Agent, unit_id: Int, text: UnitText) -> Agent {
   )
 }
 
-fn remember(agent: Agent, key: #(Int, Int), template: FuncTemplate) -> Agent {
+fn remember(agent: Agent, key: #(Int, Int), code: LazyCode) -> Agent {
   let store = agent.store
-  let lazy_code = dict.insert(store.meta.lazy_code, key, template)
+  let lazy_code = dict.insert(store.meta.lazy_code, key, code)
   Agent(
     ..agent,
     store: Store(..store, meta: StoreMeta(..store.meta, lazy_code:)),

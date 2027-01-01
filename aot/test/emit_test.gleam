@@ -1,4 +1,5 @@
 import aot_harness
+import gleam/string
 
 const sum_src =
   "function sum(n){let s=0;for(let i=1;i<=n;i++)s+=i;return s} console.log(sum(10))"
@@ -224,6 +225,22 @@ fn diff(src: String, want: String) {
 
 pub fn for_of_array_diff_test() {
   diff("var s='';for(const x of [1,2,3])s+=x;console.log(s)", "123\n")
+}
+
+// the three ways that a literal which isn't all ascii can be indexed
+pub fn text_literal_diff_test() {
+  let short = "caf\u{e9}"
+  let long = string.repeat("caf\u{e9} ", 30)
+  let late = string.repeat("plain ", 30) <> long
+  let source =
+    "for(const s of ['"
+    <> short
+    <> "','"
+    <> long
+    <> "','"
+    <> late
+    <> "'])console.log(s.length,s.charCodeAt(s.length-2),s.lastIndexOf('c'),s===`${s.slice(0,3)}${s.slice(3)}`)"
+  diff(source, "4 102 0 true\n150 233 145 true\n330 233 325 true\n")
 }
 
 pub fn throw_after_try_diff_test() {

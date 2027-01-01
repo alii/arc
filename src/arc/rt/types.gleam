@@ -2181,6 +2181,15 @@ pub type EvalKind {
   ScriptEval
   /// like IndirectEval, for text that came from somewhere
   OriginEval(origin: UnitOrigin)
+  /// gives a function with these parameters, whose body is the text
+  FunctionBody(origin: UnitOrigin, parameters: List(String))
+}
+
+/// a tagged template in the source, which has one object of strings
+pub type TemplateSite {
+  UnitSite(unit_id: Int, site: Int)
+  /// in a module that was compiled ahead
+  ModuleSite(module: String, site: Int)
 }
 
 /// where a unit of code came from: what stack traces call it and its first line,
@@ -2238,6 +2247,17 @@ pub type Rejection {
   Rejection(promise: Int, context: JsVal)
 }
 
+/// what was compiled for the closures of a function that waited
+pub type LazyCode {
+  /// Just one of them, the function object at this id, has run it. Much of what
+  /// a bundle runs at load is made and called once, so the code goes with it
+  RanBy(function: Int, template: FuncTemplate)
+  /// it went
+  LetGo
+  /// several use it, or it was let go too early, so it stays
+  ForAll(template: FuncTemplate)
+}
+
 // written even less often
 pub type StoreMeta {
   StoreMeta(
@@ -2262,7 +2282,7 @@ pub type StoreMeta {
     // embedder value carried across promise jobs, undefined until a host sets it
     async_context_mapping: JsVal,
     // functions compiled on first call, by unit and where their text starts
-    lazy_code: Dict(#(Int, Int), FuncTemplate),
+    lazy_code: Dict(#(Int, Int), LazyCode),
     // threaded forms by template id. A full gc moves them to `threaded_before`
     // and the next drops those that nothing asked for in between
     threaded: Dict(Int, FuncTemplate),
@@ -2285,7 +2305,8 @@ pub type StoreMeta {
     // for the units that came from a file or another place with a name
     unit_origins: Dict(Int, UnitOrigin),
     kept: Kept,
-    template_objects: Dict(String, Handle),
+    // by the id of their realm too
+    template_objects: Dict(#(Int, TemplateSite), Handle),
     host_fns: Dict(Int, HostFnEntry),
     // stale for the current realm, read the agent's `realm` instead
     realms: Dict(Int, Realm),
