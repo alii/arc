@@ -2636,6 +2636,25 @@ fn is_locked(extensible: Integrity, level: Integrity) -> Bool {
   }
 }
 
+/// §7.3.16 testintegritylevel where the object as a whole tells, without its properties
+pub fn cell_integrity(st: Agent, h: Handle, level: Integrity) -> Option(Bool) {
+  case rt_store.cell_get(st, h) {
+    SShapedObject(shape:, ..) ->
+      case can_grow(shape) {
+        True -> Some(False)
+        False -> None
+      }
+    SObject(kind:, extensible:, ..) ->
+      case owns_its_properties(kind) {
+        True if extensible == integrity.True -> Some(False)
+        True if extensible == integrity.Frozen || extensible == level ->
+          Some(True)
+        _ -> None
+      }
+    _ -> None
+  }
+}
+
 // §7.3.16 testintegritylevel for an object that takes no new property, none for one
 // it must ask key by key
 pub fn locked_at_once(

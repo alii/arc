@@ -896,6 +896,7 @@ fn test_integrity_level(
 ) -> #(JsVal, Agent) {
   case classify(first_arg_or_undefined(args)) {
     KHandle(h) -> {
+      use <- known_integrity(st, rt_obj.cell_integrity(st, h, level))
       let #(extensible, st) = rt_obj.is_extensible(st, h)
       use <- bool.guard(extensible, #(mk_bool(False), st))
       let at_once =
@@ -916,6 +917,17 @@ fn test_integrity_level(
       #(mk_bool(ok), st)
     }
     _ -> #(mk_bool(True), st)
+  }
+}
+
+fn known_integrity(
+  st: Agent,
+  known: Option(Bool),
+  otherwise: fn() -> #(JsVal, Agent),
+) -> #(JsVal, Agent) {
+  case known {
+    Some(locked) -> #(mk_bool(locked), st)
+    None -> otherwise()
   }
 }
 
