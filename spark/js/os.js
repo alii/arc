@@ -1,7 +1,10 @@
 "use strict";
 
 const internal = require("spark:internal");
-const given = native.facts();
+const machine = native.machine();
+let facts;
+// what the host says about the system, once something wants to know
+const given = () => (facts ??= native.facts());
 
 // what node reports for os.constants on each platform. The numbers are that
 // platform's conventions, so we don't read any of them from the machine
@@ -283,14 +286,14 @@ const constantsFor = {
   },
 };
 
-const constants = constantsFor[given.platform];
+const constants = constantsFor[machine.platform];
 
 // node lets these be used where a string is wanted: `${os.platform}`
 function reader(read) {
   read[Symbol.toPrimitive] = () => read();
   return read;
 }
-const fact = (value) => reader(() => value);
+const fact = (name) => reader(() => given()[name]);
 
 // a program can say with its environment where some folders are
 const setTo = (...names) => {
@@ -300,7 +303,7 @@ const setTo = (...names) => {
 };
 
 function tmpdir() {
-  const path = setTo("TMPDIR", "TMP", "TEMP") ?? given.tmpdir;
+  const path = setTo("TMPDIR", "TMP", "TEMP") ?? given().tmpdir;
   return path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
 }
 
@@ -335,11 +338,11 @@ function setPriority(pid, priority) {
 function userInfo(options) {
   if (typeof options !== "object") options = null;
   const user = {
-    uid: given.uid,
-    gid: given.gid,
-    username: given.username,
-    homedir: given.homedir,
-    shell: given.shell,
+    uid: given().uid,
+    gid: given().gid,
+    username: given().username,
+    homedir: given().homedir,
+    shell: given().shell,
   };
   if (options?.encoding === "buffer") {
     const { Buffer } = require("node:buffer");
@@ -389,26 +392,26 @@ function networkInterfaces() {
 }
 
 module.exports = {
-  arch: fact(given.arch),
-  availableParallelism: fact(given.parallelism),
+  arch: reader(() => machine.arch),
+  availableParallelism: fact("parallelism"),
   cpus: () => native.load().cpus,
-  endianness: fact(given.endianness),
+  endianness: reader(() => machine.endianness),
   freemem: reader(() => native.load().free),
   getPriority,
-  homedir: reader(() => setTo("HOME") ?? given.homedir),
-  hostname: fact(given.hostname),
+  homedir: reader(() => setTo("HOME") ?? given().homedir),
+  hostname: fact("hostname"),
   loadavg: () => native.load().averages,
   networkInterfaces,
-  platform: fact(given.platform),
-  release: fact(given.release),
+  platform: reader(() => machine.platform),
+  release: fact("release"),
   setPriority,
   tmpdir: reader(tmpdir),
   totalmem: reader(() => native.load().total),
-  type: fact(given.platform === "darwin" ? "Darwin" : "Linux"),
+  type: reader(() => (machine.platform === "darwin" ? "Darwin" : "Linux")),
   userInfo,
   uptime: reader(() => native.load().uptime),
-  version: fact(given.version),
-  machine: fact(given.machine),
+  version: fact("version"),
+  machine: fact("machine"),
 };
 
 Object.defineProperties(module.exports, {

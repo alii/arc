@@ -7437,8 +7437,11 @@ import.meta.done();
 const loader = load("internal/modules/cjs/loader");
 const { Module } = loader;
 const { privateSymbols } = internal.internalBinding("util");
-loader.initializeCJS();
-load("internal/modules/esm/utils").initializeESM(false);
+const { initializeESM } = load("internal/modules/esm/utils");
+loop.atStart(() => {
+  loader.initializeCJS();
+  initializeESM(false);
+});
 const { runEntryPointWithESMLoader } = load("internal/modules/run_main");
 
 // runs a program whose source the embedder has already read

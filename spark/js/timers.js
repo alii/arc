@@ -6,7 +6,10 @@
 const loop = require("spark:loop");
 const internal = require("spark:internal");
 
-const startedAt = native.now();
+let startedAt;
+loop.atStart(() => {
+  startedAt = native.now();
+});
 const now = () => native.now() - startedAt;
 
 // node counts these in arrays its native side can read
