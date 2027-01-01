@@ -4015,6 +4015,7 @@ fn emit_call(
             e,
             opcode.CallEval(
               list.length(args),
+              scope.visible_names(e.place.scope),
               e.function.param_scope_names,
               e.place.with_stack,
               e.function.private_env,

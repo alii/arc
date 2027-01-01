@@ -14,8 +14,7 @@ import arc/module/summary
 import arc/parser
 import arc/parser/ast
 import arc/rt/bytecode.{
-  type EvalNameTable, type FuncTemplate, type VarEnvKind, EvalNameTable,
-  FrameVarEnv, FuncTemplate, GlobalVarEnv,
+  type FuncTemplate, type VarEnvKind, FrameVarEnv, FuncTemplate, GlobalVarEnv,
 }
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -150,7 +149,7 @@ fn internal_error(context: String) -> String {
 pub type DirectEvalCaller {
   DirectEvalCaller(
     // seeded into capture slots 0..n-1 in this order
-    slot_names: List(String),
+    visible: List(scope.VisibleName),
     lexical: LexicalSlots,
     code_kind: CodeKind,
     is_strict: Bool,
@@ -220,7 +219,14 @@ pub fn compile_module(
       eval_var_env: None,
       use_registers: !has_tla,
     ),
-    export_names: scope.function_info(tree, scope.root_scope_id).slot_by_name,
+    export_names: {
+      let root = scope.get(tree, scope.root_scope_id)
+      use names, scope.VisibleName(name:, slot:, ..) <- list.fold(
+        scope.visible_names(root),
+        dict.new(),
+      )
+      dict.insert(names, name, slot)
+    },
     hoisted_funcs: out.hoisted_funcs,
     export_seeds: module_export_seeds(items, summary.exports),
     has_tla:,
@@ -319,13 +325,20 @@ fn direct_eval_opts(
 ) -> scope.AnalyzeOpts {
   // finalize does not scan directives, so check the body too
   let strict = caller.is_strict || ast_util.has_use_strict_directive(body)
-  let parent_names = indexed_names(caller.slot_names)
+  let parent_names =
+    indexed_names(list.map(caller.visible, fn(variable) { variable.name }))
+  let parent_seeds =
+    list.map(caller.visible, fn(variable) {
+      let declared_kind = variable.declared_kind
+      #(variable.name, scope.CaptureSeed(boxed: True, declared_kind:))
+    })
+    |> dict.from_list
   // lexical box refs come after the names, one slot for each ref the caller has
   let lexical_captures = {
-    use ref <- lexical.number_refs(from: list.length(caller.slot_names))
+    use ref <- lexical.number_refs(from: list.length(caller.visible))
     option.is_some(lexical.slot_of(caller.lexical, ref))
   }
-  // every with holder must be one of caller.slot_names
+  // every with holder must be one of caller.visible
   let with_stack =
     list.map(caller.with_names, fn(n) {
       let assert Ok(slot) = dict.get(parent_names, n)
@@ -342,6 +355,7 @@ fn direct_eval_opts(
     fallthrough:,
     strict:,
     parent_names:,
+    parent_seeds:,
     lexical_captures:,
     with_stack:,
   )
@@ -379,18 +393,19 @@ fn top_template(
   use_registers use_registers: Bool,
 ) -> FuncTemplate {
   let info = scope.function_info(tree, scope.root_scope_id)
-  let local_names = case eval_var_env, info.contains_direct_eval {
-    Some(var_env), True -> Some(eval_name_table(var_env, info))
-    _, _ -> None
+  let eval_var_env = case info.contains_direct_eval {
+    True -> eval_var_env
+    False -> None
   }
-  template_of(top, tree, info, [], local_names, use_registers:, trims: False)
-}
-
-fn eval_name_table(
-  var_env: VarEnvKind,
-  info: scope.FunctionInfo,
-) -> EvalNameTable {
-  EvalNameTable(var_env:, names: dict.to_list(info.slot_by_name))
+  template_of(
+    top,
+    tree,
+    info,
+    [],
+    eval_var_env,
+    use_registers: use_registers && option.is_none(eval_var_env),
+    trims: False,
+  )
 }
 
 fn template_of(
@@ -398,7 +413,7 @@ fn template_of(
   tree: scope.ScopeTree,
   info: scope.FunctionInfo,
   env_descriptors: List(Int),
-  local_names: Option(EvalNameTable),
+  eval_var_env: Option(VarEnvKind),
   use_registers use_registers: Bool,
   // whether calls are all that lay the frame out and look into it
   trims trims: Bool,
@@ -427,7 +442,7 @@ fn template_of(
   let position = fn(slot) { lexical.trimmed_slot(lexical, moved(slot)) + 1 }
   let ops = list.map(ops, opcode.to_positions(_, nested_captures, position))
   let bytecode = tuple_array.from_list(ops)
-  let regs = case use_registers && option.is_none(local_names) {
+  let regs = case use_registers {
     True -> {
       let captured = list.map(captured, position) |> set.from_list
       registers.assign_regs(ops, bytecode, captured)
@@ -450,7 +465,7 @@ fn template_of(
     is_async: function.is_async,
     is_constructor: function.is_constructor,
     is_class_constructor: function.is_class_constructor,
-    local_names:,
+    eval_var_env:,
     lexical:,
     code_kind: function.code_kind,
     regs:,
@@ -510,8 +525,8 @@ fn function_template(
   let env_descriptors =
     list.map(info.captures, fn(c) { c.parent_slot })
     |> list.append(scope.lexical_capture_parent_slots(info, parent))
-  let local_names = case info.eval_in_subtree {
-    True -> Some(eval_name_table(FrameVarEnv, info))
+  let eval_var_env = case info.contains_direct_eval {
+    True -> Some(FrameVarEnv)
     False -> None
   }
   template_of(
@@ -519,9 +534,9 @@ fn function_template(
     tree,
     info,
     env_descriptors,
-    local_names,
-    use_registers: True,
-    trims: option.is_none(local_names) && !function.is_derived_constructor,
+    eval_var_env,
+    use_registers: !info.eval_in_subtree,
+    trims: !info.eval_in_subtree && !function.is_derived_constructor,
   )
 }
 
@@ -558,7 +573,7 @@ fn stub_template(stub: emit.Stub) -> FuncTemplate {
     is_async:,
     is_constructor:,
     is_class_constructor: False,
-    local_names: None,
+    eval_var_env: None,
     lexical: lexical.OwnedLexicalSlots(base: env_size),
     code_kind:,
     regs: bytecode.NoRegs,

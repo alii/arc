@@ -1,5 +1,6 @@
 import arc/bytecode/binop
 import arc/bytecode/key.{type PropertyKey}
+import arc/compiler/scope.{type VisibleName, VisibleName}
 import arc/rt/wire.{type JsVal}
 import gleam/int
 import gleam/list
@@ -127,6 +128,8 @@ pub type Op {
   // direct eval if callee is intrinsic eval, else call
   CallEval(
     arity: Int,
+    // the variables in scope where the call stands
+    visible: List(VisibleName),
     param_scope_names: List(String),
     with_names: List(String),
     private_names: List(String),
@@ -532,6 +535,13 @@ pub fn to_positions(op: Op, nested: Int, position: fn(Int) -> Int) -> Op {
     BoxLocal(i) -> BoxLocal(position(i))
     BoxLocals(slots:, uninit:) ->
       BoxLocals(slots: list.map(slots, position), uninit:)
+    CallEval(visible:, ..) -> {
+      let visible = {
+        use variable <- list.map(visible)
+        VisibleName(..variable, slot: position(variable.slot))
+      }
+      CallEval(..op, visible:)
+    }
     IncLocal(i) -> IncLocal(position(i))
     DecLocal(i) -> DecLocal(position(i))
     JumpIfLocal(i, t, w) -> JumpIfLocal(position(i), t, w)

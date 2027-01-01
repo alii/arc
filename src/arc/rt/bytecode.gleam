@@ -8,13 +8,10 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option}
 
+/// where a sloppy direct eval puts its vars
 pub type VarEnvKind {
   GlobalVarEnv
   FrameVarEnv
-}
-
-pub type EvalNameTable {
-  EvalNameTable(var_env: VarEnvKind, names: List(#(String, Int)))
 }
 
 pub type FnFlags {
@@ -278,7 +275,7 @@ pub type FuncTemplate {
     is_constructor: Bool,
     is_class_constructor: Bool,
     // only for functions containing direct eval
-    local_names: Option(EvalNameTable),
+    eval_var_env: Option(VarEnvKind),
     lexical: LexicalSlots,
     code_kind: CodeKind,
     regs: Regs,
