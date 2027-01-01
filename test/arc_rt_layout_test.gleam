@@ -861,6 +861,13 @@ pub fn generator_kind_test() {
   assert at(kind, "GENERATOROBJ_BODY") == dyn(body)
 }
 
+pub fn iterator_helper_test() {
+  let body = types.ConcatHelper(remaining: [], inner: None)
+  let kind = types.IteratorHelperObj(gen_state: types.GenCompleted, body:)
+  assert tag_of(kind) == tag("ITERATORHELPEROBJ_TAG")
+  assert size_of(kind) == 3
+}
+
 pub fn sarguments_test() {
   let shared = seeded().realm.shared
   let items = tree_array.from_list([mk_int(1), mk_int(2)])

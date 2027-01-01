@@ -385,7 +385,6 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | IterateView(..)
     | UnpackArray(..)
     | Spread(..)
-    | SpreadStart
     | SpreadPush
     | SpreadEnd
     | SpreadArguments
@@ -1734,6 +1733,20 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       }
 
     // §7.4.1 getiterator sync
+    // for map, filter, take and drop of an iterator, which leaves the loop nothing to do
+    SpreadStart ->
+      case state.stack {
+        [record, ..rest] -> {
+          use #(values, state) <- result.map(guarded2(
+            state,
+            rt_lang.helper_values,
+            record,
+          ))
+          State(..state, stack: [record, values, ..rest], pc: state.pc + 1)
+        }
+        _ -> underflow(state, "SpreadStart")
+      }
+
     GetIterator ->
       case state.stack {
         [iterable, ..rest] -> {

@@ -1731,7 +1731,12 @@ taking({spread, To, true}, Pc, X) ->
     end;
 taking(spread_start, Pc, X) ->
     N = ?ON(c),
-    ?FN -> ?GO(N, T, [[] | St]) end;
+    ?FN ->
+        case is_helper(A, T) of
+            true -> via(spread_start, [T | St], ?ENV, N, Pc, c);
+            false -> ?GO(N, T, [[] | St])
+        end
+    end;
 %% the last one first, until spread_end
 taking(spread_push, Pc, X) ->
     N = ?ON(c),
@@ -2153,6 +2158,14 @@ step_own(Record, St, ?ENV, Site, Done, Method) ->
 step_of(Generator, St, ?ENV, Site, Waits) ->
     Saved = ?SAVED({step_of, Generator, loop_value, Site}),
     run_body(Generator, Near, Waits, undefined, Saved, F#frame.began, F#frame.depth, A).
+
+%% whether a loop goes over what map, filter and the like of an iterator returned
+is_helper(A, {?ITERATORRECORD_TAG, Id, _}) when ?IS_HANDLE(Id) ->
+    case arena_get(Id, ?CELLS(A)) of
+        {?SOBJECT_TAG, {?ITERATORHELPEROBJ_TAG, _, _}, _, _, _, _} -> true;
+        _ -> false
+    end;
+is_helper(_, _) -> false.
 
 step_any(Record, St, ?ENV, Site, Done) ->
     case arc_rt_lang_ffi:iter_step(A, Record) of

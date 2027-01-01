@@ -448,6 +448,7 @@
 -define(THROWER_PASS_THROUGH, thrower_pass_through).
 
 -define(GENERATOROBJ_TAG, generator_obj).
+-define(ITERATORHELPEROBJ_TAG, iterator_helper_obj).
 -define(GENERATOROBJ_BODY, 2).
 -define(GENERATOROBJ_SIZE, 2).
 %% GeneratorBody

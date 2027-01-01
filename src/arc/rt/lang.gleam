@@ -291,6 +291,16 @@ pub fn iter_rest(st: Agent, rec: JsVal) -> #(JsVal, Agent) {
   }
 }
 
+/// all that an iterator helper has yet to give, as spreading keeps it on the stack: in a
+/// list with the last first. Empty when it has to be asked one by one
+pub fn helper_values(st: Agent, rec: JsVal) -> #(JsVal, Agent) {
+  let #(_done, record, st) = read_record(st, rec)
+  case iter_protocol.helper_to_list(st, record) {
+    Some(#(values, st)) -> #(unsafe.coerce(list.reverse(values)), st)
+    None -> #(unsafe.coerce([]), st)
+  }
+}
+
 pub fn spread_into_list(
   st: Agent,
   acc: List(JsVal),

@@ -280,6 +280,22 @@ pub fn iterator_step_value(
   }
 }
 
+/// the same when that runs no code of anyone's
+pub fn unseen_step(
+  st: Agent,
+  rec: IteratorRecord,
+) -> Option(#(Option(JsVal), Agent)) {
+  case iteration.iter_step(st, as_stack_record(rec)) {
+    iteration.Advanced(done: False, value:, st:) -> Some(#(Some(value), st))
+    iteration.Advanced(done: True, value: _, st:) -> Some(#(None, st))
+    iteration.PairAdvanced(key:, value:, st:) -> {
+      let #(pair, st) = rt_obj.new_array(st, [key, value])
+      Some(#(Some(pair), st))
+    }
+    iteration.ResumeGenerator(..) | iteration.IterMiss -> None
+  }
+}
+
 // how lang keeps a record nobody else sees
 fn as_stack_record(rec: IteratorRecord) -> JsVal {
   unsafe.coerce(rec)
@@ -372,10 +388,32 @@ pub fn iterator_to_list(
     Some(iter_h) -> array_values_to_list(st, rec, iter_h, [])
     None ->
       case intrinsic_next(st, rec) {
-        Some(#(next, iter_h)) ->
+        Some(#(next, iter_h)) -> {
+          use <- option.lazy_unwrap(rest_of_helper(st, next, iter_h))
           native_to_list(st, rec, next, iter_h, [], 0, rt_gc.watch(st))
+        }
         None -> iterator_to_list_loop(st, rec, [], 0, rt_gc.watch(st))
       }
+  }
+}
+
+/// the same when the iterator is a helper that can give all it has left at once
+pub fn helper_to_list(
+  st: Agent,
+  rec: IteratorRecord,
+) -> Option(#(List(JsVal), Agent)) {
+  use #(next, iter_h) <- option.then(intrinsic_next(st, rec))
+  rest_of_helper(st, next, iter_h)
+}
+
+fn rest_of_helper(
+  st: Agent,
+  next: types.IteratorNative,
+  iter_h: Handle,
+) -> Option(#(List(JsVal), Agent)) {
+  case next {
+    types.IteratorHelperNext -> helper_rest(st, iter_h)
+    _ -> None
   }
 }
 
@@ -550,6 +588,9 @@ fn match_all_step(
 // by name, since the helpers are built on this
 @external(erlang, "arc@rt@builtins@iterator", "helper_step")
 fn helper_step(st: Agent, helper_h: Handle) -> #(Option(JsVal), Agent)
+
+@external(erlang, "arc@rt@builtins@iterator", "helper_rest")
+fn helper_rest(st: Agent, helper_h: Handle) -> Option(#(List(JsVal), Agent))
 
 fn array_iterator_step(
   st: Agent,
