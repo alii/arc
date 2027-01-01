@@ -39,9 +39,15 @@ pub type JsNum {
   JNegInf
 }
 
-pub type Handle {
-  Handle(id: Int)
-}
+/// a reference to a cell, which is its id as the arena has it, and the JsVal of
+/// an object. Ids start far above every integer that is a number in JS
+pub type Handle
+
+@external(erlang, "gleam_stdlib", "identity")
+pub fn handle_id(h: Handle) -> Int
+
+@external(erlang, "gleam_stdlib", "identity")
+pub fn handle_at(id: Int) -> Handle
 
 pub type JsValKind {
   KUndef
@@ -107,7 +113,7 @@ pub fn mk_bigint(n: Int) -> JsVal
 @external(erlang, "arc_rt_val_ffi", "mk_symbol")
 pub fn mk_symbol(id: SymbolId) -> JsVal
 
-@external(erlang, "arc_rt_val_ffi", "mk_object")
+@external(erlang, "gleam_stdlib", "identity")
 pub fn mk_object(h: Handle) -> JsVal
 
 @external(erlang, "arc_rt_val_ffi", "mk_tdz")
@@ -1638,10 +1644,8 @@ pub type ObjKind {
     template: FuncTemplate,
     env: EnvTuple,
     home_object: Option(Handle),
-    flags: FnFlags,
     fields_init: Option(Handle),
-    realm: Int,
-    unit_id: Int,
+    unit: Unit,
     birth: FnBirth,
   )
   NativeFn(token: NativeToken, name: String, length: Int, constructible: Bool)
@@ -1719,12 +1723,27 @@ pub type Cell {
     remaining: Int,
     values: TreeArray(JsVal),
   )
-  // an extensible object whose properties are all plain. The heap keeps one in
-  // fewer words, see arc_rt_layout.hrl, and cell_get gives this
+  // an object whose properties are all plain, or as Object.freeze and its like
+  // leave plain ones. The heap keeps one in fewer words, see arc_rt_layout.hrl,
+  // and cell_get gives this
   SShapedObject(shape: HeldShape, proto: Option(Handle), slots: ShapeSlots)
   // an extensible array with no properties but its items, as long as those are.
   // The heap keeps every such array this way, and cell_get gives an SObject
   SArray(items: TreeArray(JsVal), proto: Option(Handle))
+  // a BytecodeFn nothing has changed since it was made, unless it was born with
+  // a prototype. All but these fields follow from them
+  SClosure(
+    template: FuncTemplate,
+    env: EnvTuple,
+    home_object: Option(Handle),
+    unit: Unit,
+  )
+  // an arguments object nothing but its elements has changed in since it was
+  // made. callee is undefined when it is not to be told (§10.4.4.6)
+  SArguments(items: TreeArray(JsVal), callee: JsVal, shared: RealmShared)
+  // a generator without properties of its own. The heap keeps every such one
+  // this way, and cell_get gives an SObject
+  SGenerator(proto: Handle, body: GeneratorBody)
 }
 
 // extensible ordinary-shaped cell with no symbol props or elements
@@ -1751,10 +1770,14 @@ pub type ShapeOffsets =
   Dict(Int, #(PropertyKey, Int))
 
 /// what an object holds of its shape: the id, and the offsets so that reads
-/// skip the table. Take it from the table or from another object, since a new
-/// pair would be the object's own to keep
-pub type HeldShape =
-  #(Int, ShapeOffsets)
+/// skip the table. That of an object that is frozen, sealed or takes no new
+/// property says so as well, and its shape is another. Take it from the table or
+/// from another object, since a new one would be the object's own to keep
+pub type HeldShape
+
+/// for a shape that objects can grow from
+@external(erlang, "arc_rt_obj_ffi", "held_shape")
+pub fn held_shape(id: Int, offsets: ShapeOffsets) -> HeldShape
 
 pub type ShapeDesc {
   ShapeDesc(
@@ -1775,7 +1798,7 @@ pub type ShapeDesc {
 /// a tuple of the keys that are names, as strings, see arc_rt_copying_ffi
 pub type ListedNames
 
-// what a shape files a transition under
+// what a shape files a transition under: a key, or what an object is locked to
 pub type ShapeStep
 
 // what of a prototype chain gets in the way of a plain named write
@@ -1913,8 +1936,7 @@ pub type Resume {
     eval_env: Option(Handle),
     parked: ParkedAt,
     call_args: List(JsVal),
-    realm: Int,
-    unit_id: Int,
+    unit: Unit,
   )
 }
 
@@ -2042,6 +2064,12 @@ pub type Realm {
   )
 }
 
+/// one run of some source in a realm. Built once, so that its frames and closures
+/// all point at it
+pub type Unit {
+  Unit(id: Int, realm: Int, shared: RealmShared)
+}
+
 // built once per realm, so that the cells made most often all point at these
 pub type RealmShared {
   RealmShared(
@@ -2050,11 +2078,14 @@ pub type RealmShared {
     function_proto: Option(Handle),
     async_proto: Option(Handle),
     constructor_birth: FnBirth,
+    // %Array.prototype.values% and %ThrowTypeError%, for arguments objects
+    array_values: JsVal,
+    throw_type_error: JsVal,
   )
 }
 
 pub fn unset_realm() -> Realm {
-  let h = Handle(-1)
+  let h = handle_at(-1)
   let p = BuiltinPair(prototype: h, constructor: h)
   Realm(
     object: p,
@@ -2117,6 +2148,8 @@ pub fn unset_realm() -> Realm {
       function_proto: option.None,
       async_proto: option.None,
       constructor_birth: BirthPending(option.None),
+      array_values: mk_undefined(),
+      throw_type_error: mk_undefined(),
     ),
     regexp_string_iter_proto: h,
   )
@@ -2154,10 +2187,10 @@ pub type JsOps {
     to_object: fn(Agent, JsVal) -> #(Handle, Agent),
     new_error: fn(Agent, ErrorKind, String) -> #(JsVal, Agent),
     eval_hook: fn(Agent, String, EvalKind) -> #(JsVal, Agent),
-    // these two are given the function's BytecodeFn
-    call_bytecode: fn(Agent, Handle, ObjKind, JsVal, List(JsVal)) ->
+    // the cell is an SClosure
+    call_bytecode: fn(Agent, Handle, Cell, JsVal, List(JsVal)) ->
       #(JsVal, Agent),
-    prepare_call: fn(Agent, Handle, ObjKind, JsVal) ->
+    prepare_call: fn(Agent, Handle, Cell, JsVal) ->
       fn(Agent, List(JsVal)) -> #(JsVal, Agent),
     settle: fn(Agent, Handle) -> #(CallView, Agent),
     construct_bytecode: fn(Agent, Handle, List(JsVal), JsVal) ->
@@ -2189,21 +2222,21 @@ pub type Store {
     global_epoch: Int,
     ops: JsOps,
     microtasks: JobQueue,
-    pinned_roots: Set(Int),
+    pinned_roots: Set(Handle),
     meta: StoreMeta,
   )
 }
 
-/// a promise by its id, and the async context it was rejected in
+/// a promise, and the async context it was rejected in
 pub type Rejection {
-  Rejection(promise: Int, context: JsVal)
+  Rejection(promise: Handle, context: JsVal)
 }
 
 /// what was compiled for the closures of a function that waited
 pub type LazyCode {
-  /// Just one of them, the function object at this id, has run it. Much of what
-  /// a bundle runs at load is made and called once, so the code goes with it
-  RanBy(function: Int, template: FuncTemplate)
+  /// Just one of them, this function object, has run it. Much of what a bundle
+  /// runs at load is made and called once, so the code goes with it
+  RanBy(function: Handle, template: FuncTemplate)
   /// it went
   LetGo
   /// several use it, or it was let go too early, so it stays
@@ -2290,7 +2323,7 @@ pub type StoreMeta {
 /// last gc
 pub type HeldForJob {
   NothingHeld
-  HeldForJob(ids: Dict(Int, Nil), fresh: List(Int))
+  HeldForJob(ids: Dict(Handle, Nil), fresh: List(Handle))
 }
 
 /// the functions that threaded code goes straight to, see arc_rt_callees_ffi

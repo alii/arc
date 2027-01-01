@@ -25,13 +25,14 @@ import arc/rt/types.{
   AsyncGenSuspendedYield, AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind,
   BodyEnded, BodyRuns, BodyWaits, CleanupJob, DataProperty, GatherErrors,
   GatherOutcomes, GatherReason, GatherValue, GatherValues, GenNext, GenReturn,
-  GenThrow, GeneratorObj, Handle, Handler, HostJob, IdentityPassThrough, KHandle,
+  GenThrow, GeneratorObj, Handler, HostJob, IdentityPassThrough, KHandle,
   PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction, PromiseRejectFn,
   PromiseRejected, PromiseResolveFn, ReactionJob, Rejection, ResolveThenableJob,
-  ResumeCompiled, ReturnUnwindKind, SAsyncContext, SAsyncGen, SObject, StepAwait,
-  StepHandOn, StepReturn, StepThrow, StepYield, Store, StoreMeta, SuspendedFrame,
-  ThrowerPassThrough, classify, job_queue_new, job_queue_pop, job_queue_push,
-  job_queue_to_list, mk_bool, mk_object, mk_string, mk_undefined,
+  ResumeCompiled, ReturnUnwindKind, SAsyncContext, SAsyncGen, SGenerator,
+  SObject, StepAwait, StepHandOn, StepReturn, StepThrow, StepYield, Store,
+  StoreMeta, SuspendedFrame, ThrowerPassThrough, classify, job_queue_new,
+  job_queue_pop, job_queue_push, job_queue_to_list, mk_bool, mk_object,
+  mk_string, mk_undefined,
 }
 import arc/rt/val.{is_callable} as rt_val
 import gleam/int
@@ -339,9 +340,9 @@ pub fn take_unhandled(st: Agent) -> #(List(Unhandled), Agent) {
   let unhandled =
     list.fold(meta.unhandled_rejections, [], fn(acc, rejection) {
       let Rejection(promise:, context:) = rejection
-      case promise_data(st, Handle(promise)) {
+      case promise_data(st, promise) {
         PromiseRecord(state: PromiseRejected(reason), is_handled: False, ..) -> [
-          Unhandled(promise: mk_object(Handle(promise)), reason:, context:),
+          Unhandled(promise: mk_object(promise), reason:, context:),
           ..acc
         ]
         _ -> acc
@@ -664,7 +665,7 @@ pub fn gen_start(
 // also called by name from threaded code
 pub fn gen_new(st: Agent, callee: JsVal, resume: Resume) -> #(Handle, Agent) {
   let proto = generator_prototype(st, callee, fn(r) { r.generator.prototype })
-  alloc_shell(st, GeneratorObj(BodyWaits(resume:)), Some(proto))
+  rt_store.cell_new(st, SGenerator(proto:, body: BodyWaits(resume:)))
 }
 
 // §10.1.14 getprototypefromconstructor
@@ -873,7 +874,7 @@ pub fn promise_reject(st: Agent, promise_h: Handle, reason: JsVal) -> Agent {
               ..store,
               meta: StoreMeta(..store.meta, unhandled_rejections: [
                 Rejection(
-                  promise: promise_h.id,
+                  promise: promise_h,
                   context: store.meta.async_context_mapping,
                 ),
                 ..store.meta.unhandled_rejections
@@ -1230,7 +1231,7 @@ fn to_handler(
 fn untrack_rejection(st: Agent, promise_h: Handle) -> Agent {
   let meta = st.store.meta
   case meta.unhandled_rejections {
-    [newest, ..rest] if newest.promise == promise_h.id ->
+    [newest, ..rest] if newest.promise == promise_h ->
       rt_store.with_meta(st, StoreMeta(..meta, unhandled_rejections: rest))
     _ -> st
   }

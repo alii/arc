@@ -180,7 +180,7 @@ is_in_bounds(Cells, {?TYPEDARRAYOBJ_TAG, Buf, {num_kind, Kind}, Offset, {?SOME, 
     end;
 is_in_bounds(_, _) -> false.
 
-storage_at(Cells, {?HANDLE_TAG, Buf}) ->
+storage_at(Cells, Buf) ->
     case arc_rt_arena_ffi:get(Buf, Cells) of
         {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, _, _, _, _} -> Storage;
         _ -> none
@@ -209,7 +209,7 @@ decode(float32_kind, Bin, Off) ->
 %% §10.4.5.18 likewise, for a finite number; the storage after, else miss
 with_element(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx, V)
   when is_integer(Offset), is_integer(Len), is_integer(Idx), 0 =< Idx, Idx < Len,
-       is_number(V) ->
+       ?IS_NUM(V) ->
     Size = size_bits(Kind),
     Off = Offset + (Idx bsl Size),
     case Storage of

@@ -150,26 +150,25 @@ pub fn start_coroutine(
   caller: State,
   c: call.CoroutineCall,
 ) -> Result(State, StepExit) {
-  let call.CoroutineCall(template:, unit_id:, locals:, args:, rest_stack:) = c
+  let call.CoroutineCall(template:, unit:, locals:, args:, rest_stack:) = c
   let caller = State(..caller, stack: rest_stack)
   let m = frames.mark(caller.agent)
   use agent <- with_call_depth(caller)
   let body =
     State(
-      agent: frames.push_frame_info(agent, template, unit_id),
+      agent: frames.push_frame_info(agent, template, unit.id),
       pc: 1,
       stack: [],
       locals:,
       frame: Frame(
         func: template,
-        unit_id:,
+        unit:,
         return_to: Outermost,
         began: rt_gc.began(agent),
         depth: agent.call_depth,
         try_stack: [],
         call_args: args,
         eval_env: None,
-        realm: agent.realm.id,
       ),
     )
   let resume = fn(agent: Agent, value: JsVal) {
@@ -204,11 +203,11 @@ pub fn resume_frame(
   frame: Resume,
   sent: #(Int, JsVal),
 ) -> #(Step, Agent) {
-  let assert SuspendedFrame(template:, realm:, unit_id:, parked:, ..) = frame
+  let assert SuspendedFrame(template:, unit:, parked:, ..) = frame
     as "resume_frame: not a frame of bytecode"
-  use agent <- rt_realm.with_realm(agent, realm)
+  use agent <- rt_realm.with_realm(agent, unit.realm)
   let mark = frames.mark(agent)
-  let agent = frames.push_frame_info(agent, template, unit_id)
+  let agent = frames.push_frame_info(agent, template, unit.id)
   let #(mode, value) = sent
   let turn = fn(agent) {
     let state = park.unpark(agent, frame)

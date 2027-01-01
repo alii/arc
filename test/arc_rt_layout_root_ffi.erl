@@ -1,6 +1,6 @@
 -module(arc_rt_layout_root_ffi).
 -export([idx/1, tag/1, element_of/2, size_of/1,
-         compiled_fn_parts/1, direct_entry/3, is_plain_fn/1, plain_property/2,
+         compiled_fn_parts/1, direct_entry/3, is_plain_fn/1, plain_entry/3,
          slot_at/2, slot_set/3, frame/4, is_js_number/1, is_inf/1, is_str/1,
          is_nullish/1, elem_at/2, elem_write_grow/3, native_token/1,
          named_plain/2, birth_plain/2, shaped_next/3, thread_records/0,
@@ -49,7 +49,7 @@ idx(<<"REALM_GENERATOR">>) -> ?REALM_GENERATOR;
 idx(<<"REALM_SIZE">>) -> ?REALM_SIZE;
 idx(<<"BUILTINPAIR_PROTOTYPE">>) -> ?BUILTINPAIR_PROTOTYPE;
 idx(<<"BUILTINPAIR_CONSTRUCTOR">>) -> ?BUILTINPAIR_CONSTRUCTOR;
-idx(<<"HANDLE_ID">>) -> ?HANDLE_ID;
+idx(<<"FIRST_ID">>) -> ?FIRST_ID;
 idx(<<"SOBJECT_KIND">>) -> ?SOBJECT_KIND;
 idx(<<"SOBJECT_PROTO">>) -> ?SOBJECT_PROTO;
 idx(<<"SOBJECT_PROPS">>) -> ?SOBJECT_PROPS;
@@ -81,7 +81,24 @@ idx(<<"COMPILEDFN_LENGTH">>) -> ?COMPILEDFN_LENGTH;
 idx(<<"COMPILEDFN_BIRTH">>) -> ?COMPILEDFN_BIRTH;
 idx(<<"COMPILEDFN_SIZE">>) -> ?COMPILEDFN_SIZE;
 idx(<<"BYTECODEFN_TEMPLATE">>) -> ?BYTECODEFN_TEMPLATE;
+idx(<<"BYTECODEFN_UNIT">>) -> ?BYTECODEFN_UNIT;
 idx(<<"BYTECODEFN_BIRTH">>) -> ?BYTECODEFN_BIRTH;
+idx(<<"SARGUMENTS_ITEMS">>) -> ?SARGUMENTS_ITEMS;
+idx(<<"SARGUMENTS_CALLEE">>) -> ?SARGUMENTS_CALLEE;
+idx(<<"SARGUMENTS_SHARED">>) -> ?SARGUMENTS_SHARED;
+idx(<<"SARGUMENTS_SIZE">>) -> ?SARGUMENTS_SIZE;
+idx(<<"REALMSHARED_ARRAY_VALUES">>) -> ?REALMSHARED_ARRAY_VALUES;
+idx(<<"REALMSHARED_THROW_TYPE_ERROR">>) -> ?REALMSHARED_THROW_TYPE_ERROR;
+idx(<<"SCLOSURE_TEMPLATE">>) -> ?SCLOSURE_TEMPLATE;
+idx(<<"SCLOSURE_ENV">>) -> ?SCLOSURE_ENV;
+idx(<<"SCLOSURE_HOME_OBJECT">>) -> ?SCLOSURE_HOME_OBJECT;
+idx(<<"SCLOSURE_UNIT">>) -> ?SCLOSURE_UNIT;
+idx(<<"SCLOSURE_SIZE">>) -> ?SCLOSURE_SIZE;
+idx(<<"UNIT_ID">>) -> ?UNIT_ID;
+idx(<<"UNIT_REALM">>) -> ?UNIT_REALM;
+idx(<<"UNIT_SHARED">>) -> ?UNIT_SHARED;
+idx(<<"UNIT_SIZE">>) -> ?UNIT_SIZE;
+idx(<<"SUSPENDEDFRAME_UNIT">>) -> ?SUSPENDEDFRAME_UNIT;
 idx(<<"BOUNDFN_BIRTH">>) -> ?BOUNDFN_BIRTH;
 idx(<<"BIRTHPENDING_PROTOTYPE_PARENT">>) -> ?BIRTHPENDING_PROTOTYPE_PARENT;
 idx(<<"BYTECODEFN_SIZE">>) -> ?BYTECODEFN_SIZE;
@@ -99,6 +116,9 @@ idx(<<"ARRAYITERATOR_TARGET">>) -> ?ARRAYITERATOR_TARGET;
 idx(<<"ARRAYITERATOR_INDEX">>) -> ?ARRAYITERATOR_INDEX;
 idx(<<"ARRAYITERATOR_KIND">>) -> ?ARRAYITERATOR_KIND;
 idx(<<"ARRAYITERATOR_SIZE">>) -> ?ARRAYITERATOR_SIZE;
+idx(<<"SGENERATOR_PROTO">>) -> ?SGENERATOR_PROTO;
+idx(<<"SGENERATOR_BODY">>) -> ?SGENERATOR_BODY;
+idx(<<"SGENERATOR_SIZE">>) -> ?SGENERATOR_SIZE;
 idx(<<"GENERATOROBJ_BODY">>) -> ?GENERATOROBJ_BODY;
 idx(<<"GENERATOROBJ_SIZE">>) -> ?GENERATOROBJ_SIZE;
 idx(<<"BODYWAITS_RESUME">>) -> ?BODYWAITS_RESUME;
@@ -111,14 +131,14 @@ idx(<<"FNFLAGS_IS_GENERATOR">>) -> ?FNFLAGS_IS_GENERATOR;
 idx(<<"FNFLAGS_IS_ASYNC">>) -> ?FNFLAGS_IS_ASYNC;
 idx(<<"FNFLAGS_IS_STRICT">>) -> ?FNFLAGS_IS_STRICT;
 idx(<<"FNFLAGS_SIZE">>) -> ?FNFLAGS_SIZE;
-idx(<<"DATAPROPERTY_VALUE">>) -> ?DATAPROPERTY_VALUE;
-idx(<<"DATAPROPERTY_WRITABLE">>) -> ?DATAPROPERTY_WRITABLE;
-idx(<<"DATAPROPERTY_ENUMERABLE">>) -> ?DATAPROPERTY_ENUMERABLE;
-idx(<<"DATAPROPERTY_CONFIGURABLE">>) -> ?DATAPROPERTY_CONFIGURABLE;
-idx(<<"DATAPROPERTY_SEQ">>) -> ?DATAPROPERTY_SEQ;
-idx(<<"DATAPROPERTY_SIZE">>) -> ?DATAPROPERTY_SIZE;
+idx(<<"WRITABLE">>) -> ?WRITABLE;
+idx(<<"ENUMERABLE">>) -> ?ENUMERABLE;
+idx(<<"CONFIGURABLE">>) -> ?CONFIGURABLE;
+idx(<<"PLAIN_FLAGS">>) -> ?PLAIN_FLAGS;
 idx(<<"ACCESSORPROPERTY_GET">>) -> ?ACCESSORPROPERTY_GET;
 idx(<<"ACCESSORPROPERTY_SET">>) -> ?ACCESSORPROPERTY_SET;
+idx(<<"ACCESSORPROPERTY_ENUMERABLE">>) -> ?ACCESSORPROPERTY_ENUMERABLE;
+idx(<<"ACCESSORPROPERTY_SEQ">>) -> ?ACCESSORPROPERTY_SEQ;
 idx(<<"ACCESSORPROPERTY_SIZE">>) -> ?ACCESSORPROPERTY_SIZE;
 idx(<<"LEXICAL_GLOBAL_VALUE">>) -> ?LEXICAL_GLOBAL_VALUE;
 idx(<<"MAX_ARRAY_INDEX">>) -> ?MAX_ARRAY_INDEX;
@@ -152,6 +172,8 @@ idx(<<"FUNCTEMPLATE_NAME">>) -> ?FUNCTEMPLATE_NAME;
 idx(<<"FUNCTEMPLATE_BYTECODE">>) -> ?FUNCTEMPLATE_BYTECODE;
 idx(<<"FUNCTEMPLATE_FUNCTIONS">>) -> ?FUNCTEMPLATE_FUNCTIONS;
 idx(<<"FUNCTEMPLATE_ENV_DESCRIPTORS">>) -> ?FUNCTEMPLATE_ENV_DESCRIPTORS;
+idx(<<"FUNCTEMPLATE_IS_ASYNC">>) -> ?FUNCTEMPLATE_IS_ASYNC;
+idx(<<"FUNCTEMPLATE_IS_CONSTRUCTOR">>) -> ?FUNCTEMPLATE_IS_CONSTRUCTOR;
 idx(<<"FUNCTEMPLATE_LEXICAL">>) -> ?FUNCTEMPLATE_LEXICAL;
 idx(<<"FUNCTEMPLATE_REGS">>) -> ?FUNCTEMPLATE_REGS;
 idx(<<"FUNCTEMPLATE_CODE">>) -> ?FUNCTEMPLATE_CODE;
@@ -171,7 +193,6 @@ tag(<<"NONE">>) -> ?NONE;
 tag(<<"STORE_TAG">>) -> ?STORE_TAG;
 tag(<<"REALM_TAG">>) -> ?REALM_TAG;
 tag(<<"BUILTINPAIR_TAG">>) -> ?BUILTINPAIR_TAG;
-tag(<<"HANDLE_TAG">>) -> ?HANDLE_TAG;
 tag(<<"STR_TAG">>) -> ?STR_TAG;
 tag(<<"SBOX_TAG">>) -> ?SBOX_TAG;
 tag(<<"SOBJECT_TAG">>) -> ?SOBJECT_TAG;
@@ -195,6 +216,9 @@ tag(<<"BIRTHPENDING_TAG">>) -> ?BIRTHPENDING_TAG;
 tag(<<"SASYNCGEN_TAG">>) -> ?SASYNCGEN_TAG;
 tag(<<"SASYNCCONTEXT_TAG">>) -> ?SASYNCCONTEXT_TAG;
 tag(<<"BYTECODEFN_TAG">>) -> ?BYTECODEFN_TAG;
+tag(<<"SARGUMENTS_TAG">>) -> ?SARGUMENTS_TAG;
+tag(<<"SCLOSURE_TAG">>) -> ?SCLOSURE_TAG;
+tag(<<"UNIT_TAG">>) -> ?UNIT_TAG;
 tag(<<"NATIVEFN_TAG">>) -> ?NATIVEFN_TAG;
 tag(<<"ARRAYOBJ_TAG">>) -> ?ARRAYOBJ_TAG;
 tag(<<"ARGUMENTSOBJ_TAG">>) -> ?ARGUMENTSOBJ_TAG;
@@ -206,6 +230,7 @@ tag(<<"MAPITER_KEYS">>) -> ?MAPITER_KEYS;
 tag(<<"MAPITER_VALUES">>) -> ?MAPITER_VALUES;
 tag(<<"SETITERATOR_TAG">>) -> ?SETITERATOR_TAG;
 tag(<<"SETITER_VALUES">>) -> ?SETITER_VALUES;
+tag(<<"SGENERATOR_TAG">>) -> ?SGENERATOR_TAG;
 tag(<<"GENERATOROBJ_TAG">>) -> ?GENERATOROBJ_TAG;
 tag(<<"TOKEN_ARRAY_ITER_NEXT">>) -> ?TOKEN_ARRAY_ITER_NEXT;
 tag(<<"TOKEN_GENERATOR_NEXT">>) -> ?TOKEN_GENERATOR_NEXT;
@@ -233,7 +258,6 @@ tag(<<"ORDINARY">>) -> ?ORDINARY;
 tag(<<"PROXYOBJ_TAG">>) -> ?PROXYOBJ_TAG;
 tag(<<"STRINGOBJ_TAG">>) -> ?STRINGOBJ_TAG;
 tag(<<"FNFLAGS_TAG">>) -> ?FNFLAGS_TAG;
-tag(<<"DATAPROPERTY_TAG">>) -> ?DATAPROPERTY_TAG;
 tag(<<"ACCESSORPROPERTY_TAG">>) -> ?ACCESSORPROPERTY_TAG;
 tag(<<"KEY_NAMED">>) -> ?KEY_NAMED;
 tag(<<"KEY_INDEX">>) -> ?KEY_INDEX;
@@ -310,6 +334,8 @@ thread_records() ->
      ?FIELDS("arc@rt@types_Store", store),
      ?FIELDS("arc@rt@types_StoreMeta", store_meta),
      ?FIELDS("arc@rt@types_BytecodeFn", bytecode_fn),
+     ?FIELDS("arc@rt@types_SClosure", s_closure),
+     ?FIELDS("arc@rt@types_Unit", unit),
      ?FIELDS("arc@rt@types_FrameInfo", frame_info),
      ?FIELDS("arc@rt@bytecode_FuncTemplate", func_template),
      ?FIELDS("arc@rt@types_SuspendedFrame", suspended_frame),
@@ -343,7 +369,7 @@ direct_entry(Code, Arity, TakesThis) -> ?DIRECT_ENTRY(Code, Arity, TakesThis).
 
 is_plain_fn(Flags) -> ?IS_PLAIN_FN(Flags).
 
-plain_property(V, Seq) -> ?PLAIN_PROPERTY(V, Seq).
+plain_entry(Text, V, Seq) -> ?PLAIN_ENTRY(Text, V, Seq).
 
 slot_at(Slots, Off) -> ?SLOT_AT(Slots, Off).
 

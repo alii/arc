@@ -327,9 +327,10 @@ fn restricted_function_property(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   let is_legacy = case classify(this) {
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
-        SObject(kind: CompiledFn(flags:, ..), ..)
-        | SObject(kind: BytecodeFn(flags:, ..), ..) ->
+        SObject(kind: CompiledFn(flags:, ..), ..) ->
           flags.is_constructor && !flags.is_strict
+        SObject(kind: BytecodeFn(template:, ..), ..) ->
+          template.is_constructor && !template.is_strict
         _ -> False
       }
     _ -> False

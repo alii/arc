@@ -10,10 +10,9 @@ import arc/rt/limits
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsNum, type JsVal, type ToPrimHint, BoundFn,
-  BytecodeFn, CompiledFn, HintDefault, HintNumber, HintString, JFloat, JInt,
-  JNan, JNegInf, JPosInf, KBig, KBool, KHandle, KNull, KNum, KStr, KSym, KTdz,
-  KUndef, NativeFn, ProxyObj, SObject, classify, mk_int, mk_number, mk_object,
-  mk_string,
+  CompiledFn, HintDefault, HintNumber, HintString, JFloat, JInt, JNan, JNegInf,
+  JPosInf, KBig, KBool, KHandle, KNull, KNum, KStr, KSym, KTdz, KUndef, NativeFn,
+  ProxyObj, SObject, classify, mk_int, mk_number, mk_object, mk_string,
 }
 import arc/rt/utf8
 import gleam/bit_array
@@ -144,9 +143,9 @@ pub fn is_callable(st: Agent, v: JsVal) -> Bool {
 }
 
 fn handle_is_callable(st: Agent, h: Handle) -> Bool {
-  case rt_store.cell_get(st, h) {
-    SObject(kind: CompiledFn(..), ..)
-    | SObject(kind: BytecodeFn(..), ..)
+  case rt_store.callee_get(st, h) {
+    types.SClosure(..)
+    | SObject(kind: CompiledFn(..), ..)
     | SObject(kind: NativeFn(..), ..)
     | SObject(kind: BoundFn(..), ..) -> True
     SObject(kind: ProxyObj(target:, ..), ..) -> handle_is_callable(st, target)

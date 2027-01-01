@@ -6,9 +6,9 @@ import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type ErrorStack, type FrameInfo, type JsVal, DataProperty,
-  FrameInfo, JFloat, JInt, JNan, JNegInf, JPosInf, KNum, KStr, NoStack, SObject,
-  Stack, Unlisted, classify,
+  type Agent, type ErrorStack, type FrameInfo, type JsVal, FrameInfo, JFloat,
+  JInt, JNan, JNegInf, JPosInf, KNum, KStr, NoStack, SObject, Stack, Unlisted,
+  classify,
 }
 import gleam/float
 import gleam/int
@@ -48,8 +48,8 @@ fn limit(st: Agent) -> Int {
   let ctor = rt_store.cell_get(st, st.realm.error.constructor)
   case rt_obj.as_sobject(ctor) {
     SObject(props:, ..) ->
-      case prop_map.get(props, names.stack_trace_limit) {
-        Ok(DataProperty(value: v, ..)) ->
+      case prop_map.data_value(props, names.stack_trace_limit) {
+        Some(v) ->
           case classify(v) {
             KNum(JInt(n)) -> int.max(0, n)
             KNum(JFloat(f)) -> int.max(0, float.truncate(f))

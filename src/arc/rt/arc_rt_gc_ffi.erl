@@ -20,7 +20,7 @@ between_calls(St, {?WATCH_TAG, _, NextAt, GcAt, _} = Watch, Held, Count)
     end.
 
 %% walks fun env too so closures keep captured handles alive
-push_refs({?HANDLE_TAG, N}, Acc) when is_integer(N) -> [N | Acc];
+push_refs(Id, Acc) when ?IS_HANDLE(Id) -> [Id | Acc];
 push_refs(F, Acc) when is_function(F) ->
     {env, Env} = erlang:fun_info(F, env),
     lists:foldl(fun push_refs/2, Acc, Env);
@@ -41,12 +41,11 @@ push_props_refs(Props, Acc) when map_size(Props) > ?FEW_PROPS ->
     maps:fold(fun(_, Entry, A) -> push_prop_list_refs([Entry], A) end, Acc, Props);
 push_props_refs(Props, Acc) -> push_prop_list_refs(maps:values(Props), Acc).
 
-push_prop_list_refs([Entry | T], Acc) ->
-    push_prop_list_refs(T, push_prop_refs(element(2, Entry), Acc));
+push_prop_list_refs([{_, V, _} | T], Acc) -> push_prop_list_refs(T, val(V, 0, Acc));
+push_prop_list_refs([{_, {?ACCESSORPROPERTY_TAG, G, S, _, _, _}} | T], Acc) ->
+    push_prop_list_refs(T, push_refs(G, push_refs(S, Acc)));
+push_prop_list_refs([{?MOVED, _, _, Entry} | T], Acc) -> push_prop_list_refs([Entry | T], Acc);
 push_prop_list_refs([], Acc) -> Acc.
-
-push_prop_refs({?DATAPROPERTY_TAG, V, _, _, _, _}, Acc) -> val(V, 0, Acc);
-push_prop_refs({?ACCESSORPROPERTY_TAG, G, S, _, _, _}, Acc) -> push_refs(G, push_refs(S, Acc)).
 
 %% refs of a cell as the arena has it
 cell_refs(Cell, Acc) when ?IS_SHAPED(Cell) ->
@@ -74,7 +73,7 @@ diff_refs(Old, New, Acc) ->
         false -> diff_changed(Old, New, Acc)
     end.
 
-diff_changed(_, {?HANDLE_TAG, N}, Acc) when is_integer(N) -> [N | Acc];
+diff_changed(_, Id, Acc) when ?IS_HANDLE(Id) -> [Id | Acc];
 diff_changed(_, New, Acc) when tuple_size(New) =:= ?FUNCTEMPLATE_SIZE,
                                element(1, New) =:= ?FUNCTEMPLATE_TAG ->
     Acc;
@@ -129,7 +128,8 @@ diff_tuple(O, N, I, Acc) ->
 %% marks what Roots reach among the ids from W up, as {Marks, their weight, the weak
 %% containers among them onto Weak, one past the highest}. Marks holds a word of
 %% bits for each run of ids that has any; cells made together point at each
-%% other, so the word last written rides along outside the map
+%% other, so the word last written rides along outside the map. A root may be no cell, as
+%% a number a cell keeps for itself can look like an id
 mark(Cells, Roots, W, Weak) -> summed(W, reach(Roots, Cells, W, #{}, 0, Weak)).
 
 %% the same, save that a weak map's value is reached only once its key is. Weak
@@ -176,7 +176,7 @@ reach(Ids, Cells, W, Marks, N, Weak) -> mark(Ids, Cells, W, -1, 0, Marks, N, Wea
 
 mark([Id | Rest], Cells, W, Ix, Bits, Marks, N, Weak) when ?IS_CELL_ID(Id), Id >= W ->
     Bit = 1 bsl (Id band ?MARK_MASK),
-    case Id bsr ?MARK_BITS of
+    case ?MARK_NO(Id) of
         Ix when Bits band Bit =/= 0 -> mark(Rest, Cells, W, Ix, Bits, Marks, N, Weak);
         Ix -> visit(Id, Rest, Cells, W, Ix, Bits bor Bit, Marks, N, Weak);
         Ix1 ->
@@ -207,10 +207,12 @@ visit(Id, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
         {?SOBJECT_TAG, Kind, Proto, Props, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
             Rest1 = push_props_refs(Props, proto(Proto, W, Rest)),
             mark(Rest1, Cells, W, Ix, Bits, Marks, N + 1, Weak);
-        {?SOBJECT_TAG, {?BYTECODEFN_TAG, _, Env, Home, _, ?NONE, _, _, {_, Parent}}, Proto, Props, ?ELEMS_NONE, _}
-          when Props =:= #{} ->
-            Rest1 = slots(Env, W, proto(Home, W, proto(Parent, W, proto(Proto, W, Rest)))),
-            mark(Rest1, Cells, W, Ix, Bits, Marks, N + 1, Weak);
+        %% what its realm has is pinned
+        {?SCLOSURE_TAG, _, Env, Home, _} ->
+            mark(slots(Env, W, proto(Home, W, Rest)), Cells, W, Ix, Bits, Marks, N + 1, Weak);
+        {?SARGUMENTS_TAG, Items, Callee, _} = Cell ->
+            mark(dense(Items, W, val(Callee, W, Rest)), Cells, W, Ix, Bits, Marks,
+                 N + weight(Cell), Weak);
         {?SOBJECT_TAG, {?PROMISEOBJ_TAG, {?PROMISEFULFILLED_TAG, V}, _}, Proto, Props,
          ?ELEMS_NONE, _}
           when Props =:= #{} ->
@@ -239,6 +241,8 @@ visit_other(Id, Cell, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
 %% in cells, as arc_rt_store_ffi counts them when they are made
 weight({?SARRAY_TAG, {?VEC_TAG, Size, _, _, _, _}, _}) ->
     1 + (Size bsr ?ELEMENTS_PER_CELL_BITS);
+weight({?SARGUMENTS_TAG, {?VEC_TAG, Size, _, _, _, _}, _, _}) ->
+    1 + (Size bsr ?ELEMENTS_PER_CELL_BITS);
 weight({?SOBJECT_TAG, {Tag, Table}, _, _, _, _}) when Tag =:= ?MAPOBJ_TAG; Tag =:= ?SETOBJ_TAG ->
     1 + (map_size(element(?ORDERED_ENTRIES, Table)) bsr (?ELEMENTS_PER_CELL_BITS - 2));
 weight({?SOBJECT_TAG, _, _, _, {?ELEMS_DENSE, {?VEC_TAG, Size, _, _, _, _}}, _}) ->
@@ -247,14 +251,13 @@ weight({?SOBJECT_TAG, _, _, _, {?ELEMS_SHIFTED, _, Slots}, _}) ->
     1 + (arc_tree_array_ffi:size(Slots) bsr ?ELEMENTS_PER_CELL_BITS);
 weight(_) -> 1.
 
-proto({?SOME, {?HANDLE_TAG, Id}}, W, Acc) when Id >= W -> [Id | Acc];
+proto({?SOME, Id}, W, Acc) when Id >= W -> [Id | Acc];
 proto(_, _, Acc) -> Acc.
 
 -compile({inline, [proto/3, val/3, weight/1]}).
-val({?HANDLE_TAG, Id}, W, Acc) when Id >= W -> [Id | Acc];
-val({?HANDLE_TAG, _}, _, Acc) -> Acc;
+val(Id, W, Acc) when ?IS_HANDLE(Id), Id >= W -> [Id | Acc];
 val({?STR_TAG, _, _, _}, _, Acc) -> Acc;
-val(V, _, Acc) when is_number(V); is_atom(V); is_binary(V) -> Acc;
+val(V, _, Acc) when is_integer(V); is_atom(V); is_binary(V); is_float(V) -> Acc;
 val(V, _, Acc) -> push_refs(V, Acc).
 
 slots({}, _, Acc) -> Acc;
@@ -292,16 +295,16 @@ part(Shift, Node, I, W, Acc) ->
         _ -> part(Shift, Node, I - 1, W, Acc)
     end.
 
-past_highest(Marks) when map_size(Marks) =:= 0 -> 0;
+past_highest(Marks) when map_size(Marks) =:= 0 -> ?FIRST_ID;
 past_highest(Marks) ->
     Ix = lists:max(maps:keys(Marks)),
-    (Ix bsl ?MARK_BITS) + width(map_get(Ix, Marks), 0).
+    ?MARKS_FROM(Ix) + width(map_get(Ix, Marks), 0).
 
 width(0, N) -> N;
 width(Bits, N) -> width(Bits bsr 1, N + 1).
 
 is_marked(Id, Marks) ->
-    Ix = Id bsr ?MARK_BITS,
+    Ix = ?MARK_NO(Id),
     case Marks of
         #{Ix := Bits} -> Bits band (1 bsl (Id band ?MARK_MASK)) =/= 0;
         _ -> false

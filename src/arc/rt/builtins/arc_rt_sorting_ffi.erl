@@ -61,7 +61,7 @@ number(Key) -> (Key bsr 5) div element(Key band 31, ?SCALES).
 
 %% the vm takes -0.0 and 0.0 for equal
 numbers(Items) ->
-    case lists:all(fun(N) -> is_number(N) andalso N =/= -0.0 end, Items) of
+    case lists:all(fun(N) -> ?IS_NUM(N) andalso N =/= -0.0 end, Items) of
         true -> {?SOME, lists:sort(Items)};
         false -> ?NONE
     end.

@@ -298,7 +298,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
           ..state,
           agent: lazy.keep_unit_text(
             state.agent,
-            state.frame.unit_id,
+            state.frame.unit.id,
             types.UnitText(bytes:, is_module:),
           ),
           pc: state.pc + 1,
@@ -635,7 +635,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       let #(tpl, agent) =
         rt_lang.get_template_object(
           state.agent,
-          UnitSite(unit_id: state.frame.unit_id, site:),
+          UnitSite(unit_id: state.frame.unit.id, site:),
           cooked,
           raw,
         )
@@ -853,7 +853,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
             using.using_disposer,
             val,
             is_async,
-            state.frame.unit_id,
+            state.frame.unit,
           ))
           State(..state, stack: [disposer, ..state.stack])
         }
@@ -2030,7 +2030,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
 
 // what import() in the running code tells the host is asking
 fn referrer(state: State) -> Option(String) {
-  rt_store.unit_origin(state.agent, state.frame.unit_id)
+  rt_store.unit_origin(state.agent, state.frame.unit.id)
   |> option.map(fn(origin) { origin.referrer })
 }
 
@@ -2849,8 +2849,8 @@ fn pop_n_loop(
 }
 
 fn run_eval_body(activation: State) -> #(Result(JsVal, JsVal), Agent) {
-  let state.Frame(func:, unit_id:, ..) = activation.frame
-  let agent = frames.push_frame_info(activation.agent, func, unit_id)
+  let state.Frame(func:, unit:, ..) = activation.frame
+  let agent = frames.push_frame_info(activation.agent, func, unit.id)
   let #(res, state) = execute_to_completion(State(..activation, agent:))
   #(res, frames.pop_frame_info(state.agent))
 }
@@ -2929,19 +2929,8 @@ fn call_as_frame(
   otherwise: fn() -> Result(State, StepExit),
 ) -> Result(State, StepExit) {
   case kernel.cell_of(state.agent, f) {
-    SObject(
-      kind: BytecodeFn(
-        template:,
-        env:,
-        home_object:,
-        flags:,
-        realm:,
-        unit_id:,
-        ..,
-      ),
-      ..,
-    )
-      if realm == state.agent.realm.id
+    SObject(kind: BytecodeFn(template:, env:, home_object:, unit:, ..), ..)
+      if unit.realm == state.agent.realm.id
       && !template.is_generator
       && !template.is_async
     -> {
@@ -2950,10 +2939,9 @@ fn call_as_frame(
         state,
         fn_h,
         template,
-        unit_id,
+        unit,
         env,
         home_object,
-        flags,
         args,
         rest,
         this,

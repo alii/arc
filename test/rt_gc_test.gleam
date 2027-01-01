@@ -1,10 +1,11 @@
+import arc/rt/arena
 import arc/rt/gc as rt_gc
 import arc/rt/lang as rt_lang
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
   type Agent, type Job, type JobQueue, type JsVal, KHandle, ResolveThenableJob,
   classify, job_queue_aged, job_queue_fresh, job_queue_new, job_queue_pop,
-  job_queue_push, job_queue_to_list, mk_int, mk_undefined,
+  job_queue_push, job_queue_to_list, mk_bigint, mk_int, mk_undefined,
 }
 import gleam/dynamic.{type Dynamic}
 import gleam/int
@@ -39,6 +40,17 @@ pub fn pins_made_after_keeping_put_off_the_next_collection_test() {
   let #(_, st) = rt_gc.hold_roots(st, pinned)
   let st = rt_gc.set_threshold(st, 64) |> rt_gc.collect_some([])
   assert st.gc_at - st.next_id > 1000
+}
+
+pub fn a_bigint_that_looks_like_an_id_is_no_cell_test() {
+  let st = rt_helpers.agent()
+  let big = mk_bigint(arena.first_id + 0x1000000000)
+  let #(holder, st) = rt_obj.new_array(st, [big])
+  let st = rt_lang.global_set(st, <<"holder">>, holder)
+  let collected = rt_gc.collect(st, [])
+  assert collected.next_id <= st.next_id
+  let assert KHandle(h) = classify(holder)
+  assert rt_gc.is_live(collected, h)
 }
 
 fn job(n: Int) -> Job {
@@ -78,7 +90,11 @@ pub fn fresh_jobs_stay_fresh_as_the_queue_drains_test() {
 }
 
 @external(erlang, "arc_rt_gc_ffi", "diff_refs")
-fn diff_refs(before: Dynamic, after: Dynamic, acc: List(Int)) -> List(Int)
+fn diff_refs(
+  before: Dynamic,
+  after: Dynamic,
+  acc: List(types.Handle),
+) -> List(types.Handle)
 
 @external(erlang, "rt_helpers_ffi", "improper_list")
 fn improper_list(head: JsVal) -> Dynamic
@@ -88,5 +104,5 @@ pub fn a_change_to_an_improper_list_is_traced_test() {
   let #(held, _st) = rt_obj.new_object_literal(rt_helpers.agent())
   let assert KHandle(handle) = classify(held)
   assert diff_refs(improper_list(mk_int(1)), improper_list(held), [])
-    == [handle.id]
+    == [handle]
 }

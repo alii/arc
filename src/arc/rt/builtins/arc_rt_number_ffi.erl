@@ -14,7 +14,7 @@
 %% what functions of numbers answer where that runs no code and can't throw, or miss
 kernel(global_parse_int, _, [V]) -> parse_int(V, 0);
 kernel(global_parse_int, _, [V, undefined | _]) -> parse_int(V, 0);
-kernel(global_parse_int, _, [V, Radix | _]) when is_integer(Radix), Radix >= 0, Radix =< 36 ->
+kernel(global_parse_int, _, [V, Radix | _]) when ?IS_INT(Radix), Radix >= 0, Radix =< 36 ->
     parse_int(V, Radix);
 kernel(global_parse_float, _, [V | _]) -> parse_float(V);
 kernel(global_is_na_n, _, [V | _]) ->
@@ -25,35 +25,35 @@ kernel(global_is_na_n, _, [V | _]) ->
 kernel(global_is_finite, _, [V | _]) ->
     case arc_rt_ops_ffi:plus(V) of
         miss -> miss;
-        N -> is_number(N)
+        N -> ?IS_NUM(N)
     end;
 kernel(number_is_na_n, _, [V | _]) -> V =:= js_nan;
-kernel(number_is_finite, _, [V | _]) -> is_number(V);
+kernel(number_is_finite, _, [V | _]) -> ?IS_NUM(V);
 kernel(number_is_integer, _, [V | _]) -> is_whole(V);
 kernel(number_is_safe_integer, _, [V | _]) ->
     is_whole(V) andalso V >= -?MAX_SAFE_INT andalso V =< ?MAX_SAFE_INT;
 kernel(number_prototype_to_string, N, [Radix])
-  when is_integer(N), is_integer(Radix), Radix >= 2, Radix =< 36 ->
+  when ?IS_INT(N), ?IS_INT(Radix), Radix >= 2, Radix =< 36 ->
     format_int_radix(N, Radix);
 kernel(number_prototype_to_fixed, N, [Digits])
-  when is_number(N), N > -1.0e21, N < 1.0e21,
-       is_integer(Digits), Digits >= 0, Digits =< 100 ->
+  when ?IS_NUM(N), N > -1.0e21, N < 1.0e21,
+       ?IS_INT(Digits), Digits >= 0, Digits =< 100 ->
     format_to_fixed(float(N), Digits);
 kernel(number_prototype_to_precision, N, [Digits])
-  when is_number(N), is_integer(Digits), Digits >= 1, Digits =< 100 ->
+  when ?IS_NUM(N), ?IS_INT(Digits), Digits >= 1, Digits =< 100 ->
     format_to_precision(float(N), Digits);
 kernel(number_prototype_to_exponential, N, [Digits])
-  when is_number(N), is_integer(Digits), Digits >= 0, Digits =< 100 ->
+  when ?IS_NUM(N), ?IS_INT(Digits), Digits >= 0, Digits =< 100 ->
     format_to_exponential(float(N), Digits);
 kernel(_, _, _) -> miss.
 
-is_whole(V) when is_integer(V) -> true;
+is_whole(V) when ?IS_INT(V) -> true;
 is_whole(V) when is_float(V) -> trunc(V) == V;
 is_whole(_) -> false.
 
 parse_int(V, Radix) when is_binary(V) -> arc_rt_number_text_ffi:leading_int(V, Radix);
 parse_int({?STR_TAG, S, _, _}, Radix) -> arc_rt_number_text_ffi:leading_int(S, Radix);
-parse_int(V, Radix) when is_integer(V), (Radix =:= 0 orelse Radix =:= 10) -> V;
+parse_int(V, Radix) when ?IS_INT(V), (Radix =:= 0 orelse Radix =:= 10) -> V;
 %% where the text has no exponent and the answer isn't -0
 parse_int(V, Radix)
   when is_float(V), V > -1.0e15, V < 1.0e15, (V >= 1.0e-6 orelse V =< -1.0),
@@ -63,8 +63,8 @@ parse_int(_, _) -> miss.
 
 parse_float(V) when is_binary(V) -> arc_rt_number_text_ffi:leading_float(V);
 parse_float({?STR_TAG, S, _, _}) -> arc_rt_number_text_ffi:leading_float(S);
-parse_float(V) when is_number(V), V /= 0 -> V;
-parse_float(V) when is_number(V) -> 0;
+parse_float(V) when ?IS_NUM(V), V /= 0 -> V;
+parse_float(V) when ?IS_NUM(V) -> 0;
 parse_float(_) -> miss.
 
 format_int_radix(I, Base) ->
