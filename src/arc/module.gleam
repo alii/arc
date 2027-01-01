@@ -27,12 +27,13 @@ import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type ReflectNative, type UnitOrigin,
-  Immutable, KHandle, KStr, KTdz, ModuleNamespace, NoElements, PromiseFulfilled,
-  PromisePending, PromiseRejected, ProxyObj, ReflectDefineProperty,
-  ReflectDeleteProperty, ReflectGet, ReflectGetOwnPropertyDescriptor, ReflectHas,
-  ReflectOwnKeys, SAsyncContext, SBox, SObject, StepAwait, StepReturn, StepThrow,
-  StepYield, UnitOrigin, classify, mk_object, mk_string, mk_tdz, mk_undefined,
+  type Agent, type Handle, type JsVal, type ReflectNative, type Unit,
+  type UnitOrigin, Immutable, KHandle, KStr, KTdz, ModuleNamespace, NoElements,
+  PromiseFulfilled, PromisePending, PromiseRejected, ProxyObj,
+  ReflectDefineProperty, ReflectDeleteProperty, ReflectGet,
+  ReflectGetOwnPropertyDescriptor, ReflectHas, ReflectOwnKeys, SAsyncContext,
+  SBox, SObject, StepAwait, StepReturn, StepThrow, StepYield, UnitOrigin,
+  classify, mk_object, mk_string, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -399,7 +400,7 @@ pub type LinkedModule {
     local_boxes: Dict(String, Handle),
     exports: Dict(String, Handle),
     namespace_box: Handle,
-    unit_id: Int,
+    unit: Unit,
   )
 }
 
@@ -824,7 +825,7 @@ fn evaluate_with_deps(
 
 /// a linked module's own code, ready to run
 pub opaque type Body {
-  Body(compiled: CompiledModule, unit_id: Int, seeds: List(#(Int, JsVal)))
+  Body(compiled: CompiledModule, unit: Unit, seeds: List(#(Int, JsVal)))
 }
 
 pub type BodyOutcome {
@@ -865,7 +866,7 @@ fn body_of(linked: Linked, compiled: CompiledModule) -> Body {
     import_seeds(linked, compiled.specifier_map, compiled.import_bindings)
     |> assert_link_invariant
     |> list.append(own_export_seeds(lm, compiled))
-  Body(compiled:, unit_id: lm.unit_id, seeds:)
+  Body(compiled:, unit: lm.unit, seeds:)
 }
 
 fn module_locals(
@@ -882,7 +883,7 @@ fn module_locals(
 fn module_activation(
   st: Agent,
   template: FuncTemplate,
-  unit_id: Int,
+  unit: Unit,
   seeds: List(#(Int, JsVal)),
 ) -> State {
   State(
@@ -892,22 +893,21 @@ fn module_activation(
     locals: module_locals(template, seeds),
     frame: Frame(
       func: template,
-      unit_id:,
+      unit: rt_store.unit_here(st, unit),
       return_to: Outermost,
       began: rt_gc.began(st),
       depth: st.call_depth,
       try_stack: [],
       call_args: [],
       eval_env: None,
-      realm: st.realm.id,
     ),
   )
 }
 
 pub fn run_body(st: Agent, body: Body, drain: Drain) -> #(BodyOutcome, Agent) {
-  let Body(compiled:, unit_id:, seeds:) = body
+  let Body(compiled:, unit:, seeds:) = body
   let #(step, st) =
-    entry.run_turn(module_activation(st, compiled.template, unit_id, seeds))
+    entry.run_turn(module_activation(st, compiled.template, unit, seeds))
   case step {
     StepReturn(v) -> #(BodyReturned(v), safepoint.finish_turn(st, [v], drain))
     StepThrow(e) -> #(BodyThrew(e), safepoint.finish_turn(st, [e], drain))
@@ -1110,10 +1110,10 @@ fn build_linked(
       let assert Ok(lb) = dict.get(local_boxes, spec)
       let assert Ok(exp) = dict.get(exports, spec)
       let assert Ok(ns_box) = dict.get(namespace_boxes, spec)
-      let #(unit_id, st) = rt_store.next_unit_id(st)
+      let #(unit, st) = rt_store.next_unit(st)
       let st = case dict.get(bundle.modules, spec) {
         Ok(SourceModule(compiled)) ->
-          rt_store.set_unit_origin(st, unit_id, compiled.origin)
+          rt_store.set_unit_origin(st, unit.id, compiled.origin)
         _ -> st
       }
       let lm =
@@ -1121,7 +1121,7 @@ fn build_linked(
           local_boxes: lb,
           exports: exp,
           namespace_box: ns_box,
-          unit_id:,
+          unit:,
         )
       #(dict.insert(modules, spec, lm), st)
     })
@@ -1242,7 +1242,7 @@ fn instantiate_hoisted_functions(
               st,
               child,
               bytecode.env_for(child, captured),
-              lm.unit_id,
+              lm.unit,
             )
           rt_store.box_set(st, box, mk_object(closure))
         }

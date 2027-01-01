@@ -12,8 +12,8 @@ import arc/rt/bytecode.{type EnvTuple, type FuncTemplate, FuncTemplate}
 import arc/rt/closure as rt_closure
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type UnitText, Agent, BytecodeFn, KHandle,
-  SObject, Store, StoreMeta, UnitText, classify, mk_object,
+  type Agent, type Handle, type JsVal, type Unit, type UnitText, Agent,
+  BytecodeFn, KHandle, SObject, Store, StoreMeta, UnitText, classify, mk_object,
 }
 import gleam/dict
 import gleam/option.{None, Some}
@@ -52,7 +52,7 @@ fn record_at(position: Int, locals: TupleArray(JsVal)) -> BitArray
 pub fn make_closure(
   agent: Agent,
   parent: FuncTemplate,
-  unit_id: Int,
+  unit: Unit,
   locals: TupleArray(JsVal),
   stub_index: Int,
   record: BitArray,
@@ -60,7 +60,7 @@ pub fn make_closure(
   let assert Ok(#(start, slots)) = lazy.creation(record)
     as "interp: a lazy function's record does not read back"
   let slots = bytecode.capture_slots(parent, slots)
-  case dict.get(agent.store.meta.lazy_code, #(unit_id, start)) {
+  case dict.get(agent.store.meta.lazy_code, #(unit.id, start)) {
     Ok(template) ->
       rt_closure.new_bytecode_function(
         agent,
@@ -71,14 +71,14 @@ pub fn make_closure(
           locals,
           parent.nested_captures,
         ),
-        unit_id,
+        unit,
       )
     Error(Nil) ->
       rt_closure.new_bytecode_function(
         agent,
         tuple_array.element(stub_index + 1, parent.functions),
         captured_with(slots, locals, parent.nested_captures, record),
-        unit_id,
+        unit,
       )
   }
 }
@@ -94,7 +94,7 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
     as "interp: a stub's frame is not laid out as one"
   let record = record_at(env_size, state.locals)
   use #(template, agent) <- result.map(
-    compiled(state.agent, state.frame.func, state.frame.unit_id, record)
+    compiled(state.agent, state.frame.func, state.frame.unit.id, record)
     |> result.try_recover(state.throw_syntax_error(state, _)),
   )
   let #(threaded, runs, agent) = thread.threaded(agent, template)
@@ -178,12 +178,12 @@ fn compiled(
 /// does what a function's first call would to get ready, for a caller with many
 /// to make, and says what the function can tell about them
 pub fn settle(agent: Agent, fn_h: Handle) -> #(bytecode.CallView, Agent) {
-  let assert SObject(kind: BytecodeFn(template:, env:, unit_id:, ..), ..) =
+  let assert SObject(kind: BytecodeFn(template:, env:, unit:, ..), ..) =
     rt_store.cell_get(agent, fn_h)
     as "settle: not a BytecodeFn cell"
   case bytecode.is_stub(template), template.lexical {
     True, lexical.OwnedLexicalSlots(base: env_size) ->
-      case compiled(agent, template, unit_id, last_capture(env_size, env)) {
+      case compiled(agent, template, unit.id, last_capture(env_size, env)) {
         Ok(#(template, agent)) -> {
           let captures = first_captures(env, env_size - 1)
           let env = renest(captures, template.nested_captures)

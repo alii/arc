@@ -448,7 +448,8 @@ proto_has(St, {?HANDLE_TAG, VId}, PId, Fuel) when Fuel > 0 ->
             miss;
         Cell when element(1, Cell) =:= ?SOBJECT_TAG;
                   ?IS_SHAPED(Cell);
-                  element(1, Cell) =:= ?SARRAY_TAG ->
+                  element(1, Cell) =:= ?SARRAY_TAG;
+                  element(1, Cell) =:= ?SCLOSURE_TAG ->
             case ?PROTO_OF(Cell) of
                 ?NONE -> 0;
                 {?SOME, {?HANDLE_TAG, PId}} -> 1;

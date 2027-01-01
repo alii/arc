@@ -115,9 +115,9 @@ fn top_level_activation(
   eval_env: Option(Handle),
   origin: Option(UnitOrigin),
 ) -> State {
-  let #(unit_id, agent) = rt_store.next_unit_id(agent)
+  let #(unit, agent) = rt_store.next_unit(agent)
   let agent =
-    option.map(origin, rt_store.set_unit_origin(agent, unit_id, _))
+    option.map(origin, rt_store.set_unit_origin(agent, unit.id, _))
     |> option.unwrap(agent)
   State(
     agent:,
@@ -126,14 +126,13 @@ fn top_level_activation(
     locals:,
     frame: Frame(
       func: template,
-      unit_id:,
+      unit:,
       return_to: Outermost,
       began: rt_gc.began(agent),
       depth: agent.call_depth,
       try_stack: [],
       call_args: [],
       eval_env:,
-      realm: agent.realm.id,
     ),
   )
 }
@@ -283,7 +282,7 @@ pub fn direct(
 }
 
 fn origin(caller: State) -> Option(UnitOrigin) {
-  inherited_origin(caller.agent, caller.frame.unit_id)
+  inherited_origin(caller.agent, caller.frame.unit.id)
 }
 
 fn run_direct_eval(

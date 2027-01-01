@@ -192,10 +192,9 @@ visit(Id, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
         {?SOBJECT_TAG, Kind, Proto, Props, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
             Rest1 = push_props_refs(Props, proto(Proto, W, Rest)),
             mark(Rest1, Cells, W, Ix, Bits, Marks, N + 1, Weak);
-        {?SOBJECT_TAG, {?BYTECODEFN_TAG, _, Env, Home, _, ?NONE, _, _, {_, Parent}}, Proto, Props, ?ELEMS_NONE, _}
-          when Props =:= #{} ->
-            Rest1 = slots(Env, W, proto(Home, W, proto(Parent, W, proto(Proto, W, Rest)))),
-            mark(Rest1, Cells, W, Ix, Bits, Marks, N + 1, Weak);
+        %% what its realm has is pinned
+        {?SCLOSURE_TAG, _, Env, Home, _} ->
+            mark(slots(Env, W, proto(Home, W, Rest)), Cells, W, Ix, Bits, Marks, N + 1, Weak);
         {?SOBJECT_TAG, {?PROMISEOBJ_TAG, {?PROMISEFULFILLED_TAG, V}, _}, Proto, Props,
          ?ELEMS_NONE, _}
           when Props =:= #{} ->

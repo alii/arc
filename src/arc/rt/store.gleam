@@ -5,8 +5,8 @@ import arc/rt/arena
 import arc/rt/limits
 import arc/rt/types.{
   type Agent, type Callees, type Cell, type Handle, type JsOps, type JsVal,
-  type Property, type Store, type StoreMeta, type UnitOrigin, Agent,
-  DataProperty, Handle, JsOps, SBox, Store, StoreMeta,
+  type Property, type Store, type StoreMeta, type Unit, type UnitOrigin, Agent,
+  DataProperty, Handle, JsOps, SBox, Store, StoreMeta, Unit,
 }
 import gleam/dict
 import gleam/option.{type Option, None}
@@ -295,10 +295,19 @@ pub fn upcoming_unit_id(st: Agent) -> Int {
   st.store.meta.next_unit_id
 }
 
-pub fn next_unit_id(st: Agent) -> #(Int, Agent) {
+/// the unit as code of it that runs in the agent's current realm has it
+pub fn unit_here(st: Agent, unit: Unit) -> Unit {
+  case unit.realm == st.realm.id {
+    True -> unit
+    False -> Unit(..unit, realm: st.realm.id, shared: st.realm.shared)
+  }
+}
+
+/// a unit to run in the agent's current realm
+pub fn next_unit(st: Agent) -> #(Unit, Agent) {
   let meta = st.store.meta
   #(
-    meta.next_unit_id,
+    Unit(id: meta.next_unit_id, realm: st.realm.id, shared: st.realm.shared),
     with_meta(st, StoreMeta(..meta, next_unit_id: meta.next_unit_id + 1)),
   )
 }

@@ -625,7 +625,7 @@ pub fn function_realm(st: Agent, obj: Handle) -> Realm {
 // §7.3.24 getfunctionrealm as a realm id
 fn get_function_realm(st: Agent, obj: Handle) -> Int {
   case rt_store.cell_get(st, obj) {
-    SObject(kind: BytecodeFn(realm:, ..), ..) -> realm
+    SObject(kind: BytecodeFn(unit:, ..), ..) -> unit.realm
     SObject(kind: BoundFn(target:, ..), ..) -> get_function_realm(st, target)
     SObject(kind: ProxyObj(revoked: True, ..), ..) ->
       rt_val.throw_type_error(

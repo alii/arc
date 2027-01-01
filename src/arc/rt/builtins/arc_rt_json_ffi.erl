@@ -728,6 +728,9 @@ written_cell(Id, Cx) ->
                 _ -> without_to_json(Cells, Proto, ?MAX_PROTO_HOPS)
             end,
             skip;
+        {?SCLOSURE_TAG, _, _, _, _} = Cell ->
+            without_to_json(Cells, ?PROTO_OF(Cell), ?MAX_PROTO_HOPS),
+            skip;
         Cell -> Cell
     end.
 
@@ -743,6 +746,8 @@ without_to_json(Cells, {?SOME, {?HANDLE_TAG, Id}}, Hops) when Hops > 0 ->
         Cell when ?IS_SHAPED(Cell), not is_map_key(?KEY_ID(?TO_JSON_KEY), ?OFFSETS(Cell)) ->
             without_to_json(Cells, ?SHAPED_PROTO(Cell), Hops - 1);
         {?SARRAY_TAG, _, Proto} -> without_to_json(Cells, Proto, Hops - 1);
+        {?SCLOSURE_TAG, _, _, _, _} = Cell ->
+            without_to_json(Cells, ?PROTO_OF(Cell), Hops - 1);
         _ -> throw(json_miss)
     end;
 without_to_json(_, _, _) -> throw(json_miss).

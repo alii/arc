@@ -34,8 +34,8 @@
                      date_formatters, checked_subject, json_keys, run_major_live,
                      run_major_minors, run_major_began}).
 -record(state, {agent, pc, stack, locals, frame}).
--record(frame, {func, unit_id, return_to, began, depth, try_stack, call_args, eval_env,
-                realm}).
+-record(frame, {func, unit, return_to, began, depth, try_stack, call_args, eval_env}).
+-record(unit, {id, realm, shared}).
 -record(saved_frame, {caller, pc, stack, locals, constructor_this}).
 %% a return binds these fields in order into the registers N is called with, so
 %% they come in the order N takes them, with N last. Any other order has the
@@ -52,14 +52,19 @@
                         is_generator, is_async, is_constructor, is_class_constructor,
                         local_names, lexical, code_kind, regs, nested_captures, code,
                         id}).
--record(bytecode_fn, {template, env, home_object, flags, fields_init, realm, unit_id,
-                      birth}).
+-record(bytecode_fn, {template, env, home_object, flags, fields_init, unit, birth}).
+%% also what a call is given of any function of the interpreter's
+-record(s_closure, {template, env, home_object, unit}).
 -record(suspended_frame, {template, pc, locals, stack, try_stack, eval_env, parked, call_args,
-                          realm, unit_id}).
+                          unit}).
 -record(frame_info, {name, unit_id, line}).
 
 %% limits.max_call_depth
 -define(MAX_CALL_DEPTH, 10000).
+
+-define(CLOSURE_OF(Kind),
+        #s_closure{template = Kind#bytecode_fn.template, env = Kind#bytecode_fn.env,
+                   home_object = Kind#bytecode_fn.home_object, unit = Kind#bytecode_fn.unit}).
 
 %% a template's code once threaded. This says what a plain call does about
 %% this: as_given, coerced, or special for a function no plain call just enters.
@@ -317,9 +322,8 @@
         A#agent.next_id - F#frame.began >= ?NESTED_ROOM).
 
 -define(CALLEE_FRAME(ReturnTo, Depth),
-        #frame{func = Template, unit_id = Unit, return_to = ReturnTo, began = Began,
-               depth = Depth, try_stack = [], call_args = Args, eval_env = ?NONE,
-               realm = Realm}).
+        #frame{func = Template, unit = Unit, return_to = ReturnTo, began = Began,
+               depth = Depth, try_stack = [], call_args = Args, eval_env = ?NONE}).
 -define(SAVED(CtorThis),
         (case ?MODE band (?KEEP_NOTHING - 1) of
              ?KEEP_PLAIN ->
@@ -338,7 +342,7 @@
 %% the callee known as Id at Place when that is still there, and else is Other
 -define(KNOWN_CALLEE(Place, Id, H, Takes, Enter, Other),
         (case F of
-             #frame{began = Began, depth = Depth, realm = Realm}
+             #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
                when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
                     ?MODE < ?KEEP_NOTHING ->
                  case element(Place, A#agent.callees) of
@@ -354,7 +358,7 @@
         (case element(Place, A#agent.callees) of
              {Id, _, _, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsAt ->
                  case F of
-                     #frame{began = Began, depth = Depth, realm = Realm}
+                     #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
                        when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
                             ?MODE < ?KEEP_NOTHING ->
                          Enter;

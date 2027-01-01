@@ -77,7 +77,18 @@ idx(<<"COMPILEDFN_LENGTH">>) -> ?COMPILEDFN_LENGTH;
 idx(<<"COMPILEDFN_BIRTH">>) -> ?COMPILEDFN_BIRTH;
 idx(<<"COMPILEDFN_SIZE">>) -> ?COMPILEDFN_SIZE;
 idx(<<"BYTECODEFN_TEMPLATE">>) -> ?BYTECODEFN_TEMPLATE;
+idx(<<"BYTECODEFN_UNIT">>) -> ?BYTECODEFN_UNIT;
 idx(<<"BYTECODEFN_BIRTH">>) -> ?BYTECODEFN_BIRTH;
+idx(<<"SCLOSURE_TEMPLATE">>) -> ?SCLOSURE_TEMPLATE;
+idx(<<"SCLOSURE_ENV">>) -> ?SCLOSURE_ENV;
+idx(<<"SCLOSURE_HOME_OBJECT">>) -> ?SCLOSURE_HOME_OBJECT;
+idx(<<"SCLOSURE_UNIT">>) -> ?SCLOSURE_UNIT;
+idx(<<"SCLOSURE_SIZE">>) -> ?SCLOSURE_SIZE;
+idx(<<"UNIT_ID">>) -> ?UNIT_ID;
+idx(<<"UNIT_REALM">>) -> ?UNIT_REALM;
+idx(<<"UNIT_SHARED">>) -> ?UNIT_SHARED;
+idx(<<"UNIT_SIZE">>) -> ?UNIT_SIZE;
+idx(<<"SUSPENDEDFRAME_UNIT">>) -> ?SUSPENDEDFRAME_UNIT;
 idx(<<"BOUNDFN_BIRTH">>) -> ?BOUNDFN_BIRTH;
 idx(<<"BIRTHPENDING_PROTOTYPE_PARENT">>) -> ?BIRTHPENDING_PROTOTYPE_PARENT;
 idx(<<"BYTECODEFN_SIZE">>) -> ?BYTECODEFN_SIZE;
@@ -144,6 +155,8 @@ idx(<<"FUNCTEMPLATE_NAME">>) -> ?FUNCTEMPLATE_NAME;
 idx(<<"FUNCTEMPLATE_BYTECODE">>) -> ?FUNCTEMPLATE_BYTECODE;
 idx(<<"FUNCTEMPLATE_FUNCTIONS">>) -> ?FUNCTEMPLATE_FUNCTIONS;
 idx(<<"FUNCTEMPLATE_ENV_DESCRIPTORS">>) -> ?FUNCTEMPLATE_ENV_DESCRIPTORS;
+idx(<<"FUNCTEMPLATE_IS_ASYNC">>) -> ?FUNCTEMPLATE_IS_ASYNC;
+idx(<<"FUNCTEMPLATE_IS_CONSTRUCTOR">>) -> ?FUNCTEMPLATE_IS_CONSTRUCTOR;
 idx(<<"FUNCTEMPLATE_LEXICAL">>) -> ?FUNCTEMPLATE_LEXICAL;
 idx(<<"FUNCTEMPLATE_REGS">>) -> ?FUNCTEMPLATE_REGS;
 idx(<<"FUNCTEMPLATE_CODE">>) -> ?FUNCTEMPLATE_CODE;
@@ -183,6 +196,8 @@ tag(<<"SGENERATOR_TAG">>) -> ?SGENERATOR_TAG;
 tag(<<"SASYNCGEN_TAG">>) -> ?SASYNCGEN_TAG;
 tag(<<"SASYNCCONTEXT_TAG">>) -> ?SASYNCCONTEXT_TAG;
 tag(<<"BYTECODEFN_TAG">>) -> ?BYTECODEFN_TAG;
+tag(<<"SCLOSURE_TAG">>) -> ?SCLOSURE_TAG;
+tag(<<"UNIT_TAG">>) -> ?UNIT_TAG;
 tag(<<"NATIVEFN_TAG">>) -> ?NATIVEFN_TAG;
 tag(<<"ARRAYOBJ_TAG">>) -> ?ARRAYOBJ_TAG;
 tag(<<"ARGUMENTSOBJ_TAG">>) -> ?ARGUMENTSOBJ_TAG;
@@ -296,9 +311,11 @@ thread_records() ->
      ?FIELDS("arc@rt@types_Store", store),
      ?FIELDS("arc@rt@types_StoreMeta", store_meta),
      ?FIELDS("arc@rt@types_BytecodeFn", bytecode_fn),
+     ?FIELDS("arc@rt@types_SClosure", s_closure),
+     ?FIELDS("arc@rt@types_Unit", unit),
      ?FIELDS("arc@rt@types_FrameInfo", frame_info),
      ?FIELDS("arc@rt@bytecode_FuncTemplate", func_template),
-     ?FIELDS("arc@rt@bytecode_SuspendedFrame", suspended_frame),
+     ?FIELDS("arc@rt@types_SuspendedFrame", suspended_frame),
      ?FIELDS("arc@interp@state_State", state),
      ?FIELDS("arc@interp@state_Frame", frame),
      ?FIELDS("arc@interp@state_SavedFrame", saved_frame),

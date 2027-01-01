@@ -73,6 +73,10 @@ Name(Recv, St, ?ENV, More, Id, K) ->
                     Found;
                 {?SARRAY_TAG, _, Proto} ->
                     Walk(Recv, St, ?ENV1, More, Id, K, Cells, Proto, ?MAX_PROTO_HOPS);
+                #s_closure{template = Template, unit = Unit}
+                  when ?CLOSURE_KEY_IS_PLAIN(Template, K) ->
+                    Walk(Recv, St, ?ENV1, More, Id, K, Cells, ?CLOSURE_PROTO(Template, Unit),
+                         ?MAX_PROTO_HOPS);
                 _ -> Missed
             end;
         _ when is_binary(Recv), Id =:= ?KEY_ID(?LENGTH_KEY) ->

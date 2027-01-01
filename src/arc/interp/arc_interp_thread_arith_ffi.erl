@@ -465,6 +465,7 @@ of_type(<<"function">> = Name, Yes, No, Pc) when ?IS_OP(Yes), ?IS_OP(No) ->
         case T of
             {?HANDLE_TAG, H} ->
                 case arena_get(H, ?CELLS(A)) of
+                    #s_closure{} -> ?GO(Yes, T, St);
                     {?SOBJECT_TAG, #bytecode_fn{}, _, _, _, _} -> ?GO(Yes, T, St);
                     Cell when ?IS_SHAPED(Cell) -> ?GO(No, T, St);
                     _ -> named_type(T, St, ?ENV, Yes, No, Pc, Name)

@@ -4,9 +4,7 @@ import arc/internal/tuple_array
 import arc/interp/safepoint
 import arc/interp/state.{type State, Frame, Outermost, SavedFrame, State}
 import arc/rt/async as rt_async
-import arc/rt/bytecode.{
-  type FuncTemplate, FnFlags, FuncTemplate, ParkedOp, SuspendedFrame,
-}
+import arc/rt/bytecode.{type FuncTemplate, FnFlags, FuncTemplate, ParkedOp}
 import arc/rt/gc as rt_gc
 import arc/rt/lang as rt_lang
 import arc/rt/obj as rt_obj
@@ -14,8 +12,8 @@ import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, Agent, BirthSettled, BytecodeFn,
-  GenSuspendedYield, HostJob, KHandle, ResumeFrame, SGenerator, classify,
-  mk_object, mk_undefined, plain_object,
+  GenSuspendedYield, HostJob, KHandle, ResumeFrame, SGenerator, SuspendedFrame,
+  classify, mk_object, mk_undefined, plain_object,
 }
 import gleam/option.{None, Some}
 import gleam/set
@@ -80,14 +78,13 @@ fn root_state(st: Agent, locals: List(JsVal), stack: List(JsVal)) -> State {
     locals: tuple_array.from_list(locals),
     frame: Frame(
       func:,
-      unit_id: 0,
+      unit: rt_helpers.unit(st),
       return_to: Outermost,
       began: rt_gc.began(st),
       depth: st.call_depth,
       try_stack: [],
       call_args: [],
       eval_env: None,
-      realm: st.realm.id,
     ),
   )
 }
@@ -251,8 +248,7 @@ pub fn parked_frame_roots_its_registers_test() {
       eval_env: Some(mk_object(env_h)),
       parked: ParkedOp,
       call_args: [arg],
-      realm: st.realm.id,
-      unit_id: 0,
+      unit: rt_helpers.unit(st),
     )
   let #(gen_h, st) =
     rt_store.cell_new(
@@ -295,8 +291,7 @@ pub fn closure_environment_is_traced_test() {
           home_object: None,
           flags:,
           fields_init: None,
-          realm: 0,
-          unit_id: 0,
+          unit: rt_helpers.unit(st),
           birth: BirthSettled,
         ),
         None,

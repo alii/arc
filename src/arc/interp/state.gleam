@@ -6,7 +6,7 @@ import arc/interp/kernel
 import arc/rt/bytecode.{type Code, type FuncTemplate, type TryFrame}
 import arc/rt/call.{type Completion}
 import arc/rt/gc as rt_gc
-import arc/rt/types.{type Agent, type Handle, type JsVal, Handle}
+import arc/rt/types.{type Agent, type Handle, type JsVal, type Unit, Handle}
 import arc/rt/val as rt_val
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -25,7 +25,7 @@ pub type State {
 pub type Frame {
   Frame(
     func: FuncTemplate,
-    unit_id: Int,
+    unit: Unit,
     return_to: ReturnTo,
     // what rt_gc.began said as the run did
     began: Int,
@@ -34,8 +34,6 @@ pub type Frame {
     try_stack: List(TryFrame),
     call_args: List(JsVal),
     eval_env: Option(Handle),
-    // the id of the realm the frame runs in
-    realm: Int,
   )
 }
 
@@ -138,7 +136,7 @@ pub fn running_units(state: State) -> List(Int) {
 }
 
 fn push_units(acc: List(Int), frame: Frame) -> List(Int) {
-  let acc = [frame.unit_id, ..acc]
+  let acc = [frame.unit.id, ..acc]
   case frame.return_to {
     Outermost | Direct -> acc
     SavedFrame(caller:, ..)
@@ -157,14 +155,13 @@ fn push_frame_roots(
 ) -> List(Int) {
   let Frame(
     func: _,
-    unit_id: _,
+    unit: _,
     return_to: _,
     began: _,
     depth: _,
     try_stack: _,
     call_args:,
     eval_env:,
-    realm: _,
   ) = frame
   acc
   |> rt_gc.push_refs(stack, _)

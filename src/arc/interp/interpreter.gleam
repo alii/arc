@@ -63,7 +63,7 @@ import arc/rt/builtins/error as b_error
 import arc/rt/builtins/global_fns
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/regexp as b_regexp
-import arc/rt/bytecode.{type SuspendedFrame, ParkedOp, ParkedStart, TryFrame}
+import arc/rt/bytecode.{ParkedOp, ParkedStart, TryFrame}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/class as rt_class
 import arc/rt/elements
@@ -76,10 +76,11 @@ import arc/rt/ops as rt_ops
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type LexicalGlobal, AccessorProperty,
-  Agent, BytecodeFn, DataProperty, FunctionApply, FunctionN, HintString, KHandle,
-  KNull, KNum, KStr, KSym, KUndef, NativeFn, Realm, SBox, SObject, SShapedObject,
-  classify, mk_bool, mk_int, mk_object, mk_string, mk_tdz, mk_undefined,
+  type Agent, type Handle, type JsVal, type LexicalGlobal, type SuspendedFrame,
+  AccessorProperty, Agent, BytecodeFn, DataProperty, FunctionApply, FunctionN,
+  HintString, KHandle, KNull, KNum, KStr, KSym, KUndef, NativeFn, Realm, SBox,
+  SObject, SShapedObject, classify, mk_bool, mk_int, mk_object, mk_string,
+  mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -240,7 +241,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
           ..state,
           agent: lazy.keep_unit_text(
             state.agent,
-            state.frame.unit_id,
+            state.frame.unit.id,
             types.UnitText(bytes:, is_module:),
           ),
           pc: state.pc + 1,
@@ -566,7 +567,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       let #(tpl, agent) =
         rt_lang.get_template_object(
           state.agent,
-          int.to_string(state.frame.unit_id) <> "#" <> int.to_string(site),
+          int.to_string(state.frame.unit.id) <> "#" <> int.to_string(site),
           cooked,
           raw,
         )
@@ -784,7 +785,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
             using.using_disposer,
             val,
             is_async,
-            state.frame.unit_id,
+            state.frame.unit,
           ))
           State(..state, stack: [disposer, ..state.stack])
         }
@@ -2087,7 +2088,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
 
 // what import() in the running code tells the host is asking
 fn referrer(state: State) -> Option(String) {
-  rt_store.unit_origin(state.agent, state.frame.unit_id)
+  rt_store.unit_origin(state.agent, state.frame.unit.id)
   |> option.map(fn(origin) { origin.referrer })
 }
 
@@ -2776,7 +2777,7 @@ fn gen_step(
         state: types.GenSuspendedStart,
         resume: types.ResumeFrame(frame:) as resume,
       )
-      if frame.realm == agent.realm.id
+      if frame.unit.realm == agent.realm.id
       && agent.call_depth < limits.max_call_depth
     ->
       case frame.parked {
@@ -2811,7 +2812,7 @@ fn resume_inline(
       frames: [
         frames.frame_info_at(
           frame.template,
-          frame.unit_id,
+          frame.unit.id,
           bytecode.line_at(frame.template, frame.pc),
         ),
         ..frames
@@ -3121,8 +3122,8 @@ fn pop_n_loop(
 }
 
 fn run_eval_body(activation: State) -> #(Result(JsVal, JsVal), Agent) {
-  let state.Frame(func:, unit_id:, ..) = activation.frame
-  let agent = frames.push_frame_info(activation.agent, func, unit_id)
+  let state.Frame(func:, unit:, ..) = activation.frame
+  let agent = frames.push_frame_info(activation.agent, func, unit.id)
   let #(res, state) = execute_to_completion(State(..activation, agent:))
   #(res, frames.pop_frame_info(state.agent))
 }
@@ -3202,18 +3203,10 @@ fn call_as_frame(
 ) -> Result(State, StepExit) {
   case kernel.cell_of(state.agent, f) {
     SObject(
-      kind: BytecodeFn(
-        template:,
-        env:,
-        home_object:,
-        flags:,
-        realm:,
-        unit_id:,
-        ..,
-      ),
+      kind: BytecodeFn(template:, env:, home_object:, flags:, unit:, ..),
       ..,
     )
-      if realm == state.agent.realm.id
+      if unit.realm == state.agent.realm.id
       && !template.is_generator
       && !template.is_async
     -> {
@@ -3222,7 +3215,7 @@ fn call_as_frame(
         state,
         fn_h,
         template,
-        unit_id,
+        unit,
         env,
         home_object,
         flags,

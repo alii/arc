@@ -8,10 +8,11 @@ import arc/bytecode/symbol.{type SymbolId}
 import arc/host_hooks.{type ConsoleLevel, type HostHooks}
 import arc/internal/ordered_entries.{type OrderedEntries}
 import arc/internal/tree_array.{type TreeArray}
+import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/arena.{type Arena}
 import arc/rt/bytecode.{
-  type CallView, type EnvTuple, type FnFlags, type FuncTemplate,
-  type SuspendedFrame,
+  type CallView, type EnvTuple, type FnFlags, type FuncTemplate, type ParkedAt,
+  type TryFrame,
 }
 import arc/rt/integrity.{type Integrity}
 import arc/rt/intl_data.{
@@ -1625,8 +1626,7 @@ pub type ObjKind {
     home_object: Option(Handle),
     flags: FnFlags,
     fields_init: Option(Handle),
-    realm: Int,
-    unit_id: Int,
+    unit: Unit,
     birth: FnBirth,
   )
   NativeFn(token: NativeToken, name: String, length: Int, constructible: Bool)
@@ -1711,6 +1711,14 @@ pub type Cell {
   // an extensible array with no properties but its items, as long as those are.
   // The heap keeps every such array this way, and cell_get gives an SObject
   SArray(items: TreeArray(JsVal), proto: Option(Handle))
+  // a BytecodeFn nothing has changed since it was made, unless it was born with
+  // a prototype. All but these fields follow from them
+  SClosure(
+    template: FuncTemplate,
+    env: EnvTuple,
+    home_object: Option(Handle),
+    unit: Unit,
+  )
 }
 
 // extensible ordinary-shaped cell with no symbol props or elements
@@ -1887,6 +1895,21 @@ pub type StateMachine
 // the state machine's saved locals tuple
 pub type Locals
 
+// a generator or async function that waits
+pub type SuspendedFrame {
+  SuspendedFrame(
+    template: FuncTemplate,
+    pc: Int,
+    locals: TupleArray(JsVal),
+    stack: List(JsVal),
+    try_stack: List(TryFrame),
+    eval_env: Option(JsVal),
+    parked: ParkedAt,
+    call_args: List(JsVal),
+    unit: Unit,
+  )
+}
+
 pub type Resume {
   ResumeCompiled(machine: StateMachine, resume_point: Int, locals: Locals)
   ResumeFrame(frame: SuspendedFrame)
@@ -2006,6 +2029,12 @@ pub type Realm {
     shared: RealmShared,
     regexp_string_iter_proto: Handle,
   )
+}
+
+/// one run of some source in a realm. Built once, so that its frames and closures
+/// all point at it
+pub type Unit {
+  Unit(id: Int, realm: Int, shared: RealmShared)
 }
 
 // built once per realm, so that the cells made most often all point at these

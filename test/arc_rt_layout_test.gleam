@@ -30,8 +30,8 @@ import arc/rt/types.{
   CompiledFn, DataProperty, Dense, DirectEntry, GlobalObj, Handle,
   IteratorRecord, KHandle, MapObj, ModuleNamespace, NativeFn, NoElements,
   Ordinary, ProxyObj, ResumeCompiled, ResumeFrame, ReturnThis, SArray,
-  SAsyncContext, SAsyncGen, SBox, SGenerator, SObject, SShapedObject, SetObj,
-  ShapeDesc, Sparse, StepAwait, StepReturn, StepThrow, StepYield, Store,
+  SAsyncContext, SAsyncGen, SBox, SClosure, SGenerator, SObject, SShapedObject,
+  SetObj, ShapeDesc, Sparse, StepAwait, StepReturn, StepThrow, StepYield, Store,
   StringObj, TypedArrayObj, mk_int, plain_object,
 }
 import arc/rt/val as rt_val
@@ -145,7 +145,7 @@ fn locals(label: String) -> types.Locals {
   unsafe.coerce(label)
 }
 
-fn suspended_frame(label: String) -> bytecode.SuspendedFrame {
+fn suspended_frame(label: String) -> types.SuspendedFrame {
   unsafe.coerce(label)
 }
 
@@ -247,7 +247,8 @@ pub fn thread_records_test() {
 pub fn func_template_test() {
   let assert Ok(#(body, scopes)) = parser.parse_script("function f() {}")
   let assert Ok(script) = compiler.compile_script(body, scopes)
-  let script = bytecode.FuncTemplate(..script, name: Some("script"))
+  let script =
+    bytecode.FuncTemplate(..script, name: Some("script"), is_async: True)
   assert tag_of(script) == tag("FUNCTEMPLATE_TAG")
   assert size_of(script) == idx("FUNCTEMPLATE_SIZE")
   assert at(script, "FUNCTEMPLATE_NAME") == dyn(script.name)
@@ -259,6 +260,12 @@ pub fn func_template_test() {
   assert at(script, "FUNCTEMPLATE_REGS") == dyn(script.regs)
   assert at(script, "FUNCTEMPLATE_CODE") == dyn(script.code)
   assert at(script, "FUNCTEMPLATE_ID") == dyn(script.id)
+  assert at(script, "FUNCTEMPLATE_IS_ASYNC") == dyn(True)
+  assert at(script, "FUNCTEMPLATE_IS_CONSTRUCTOR") == dyn(False)
+  let constructor =
+    bytecode.FuncTemplate(..script, is_async: False, is_constructor: True)
+  assert at(constructor, "FUNCTEMPLATE_IS_ASYNC") == dyn(False)
+  assert at(constructor, "FUNCTEMPLATE_IS_CONSTRUCTOR") == dyn(True)
   assert bytecode.shared(script) == script
 }
 
@@ -671,6 +678,29 @@ pub fn sarray_test() {
   assert idx("SOBJECT_PROTO") == idx("SARRAY_PROTO")
 }
 
+pub fn sclosure_test() {
+  let st = seeded()
+  let unit = rt_helpers.unit(st)
+  let closure =
+    SClosure(
+      template: template("tpl"),
+      env: env([mk_int(1)]),
+      home_object: Some(Handle(2)),
+      unit:,
+    )
+  assert tag_of(closure) == tag("SCLOSURE_TAG")
+  assert size_of(closure) == idx("SCLOSURE_SIZE")
+  assert at(closure, "SCLOSURE_TEMPLATE") == dyn("tpl")
+  assert at(closure, "SCLOSURE_ENV") == dyn([mk_int(1)])
+  assert at(closure, "SCLOSURE_HOME_OBJECT") == dyn(Some(Handle(2)))
+  assert at(closure, "SCLOSURE_UNIT") == dyn(unit)
+  assert tag_of(unit) == tag("UNIT_TAG")
+  assert size_of(unit) == idx("UNIT_SIZE")
+  assert at(unit, "UNIT_ID") == dyn(unit.id)
+  assert at(unit, "UNIT_REALM") == dyn(st.realm.id)
+  assert at(unit, "UNIT_SHARED") == dyn(st.realm.shared)
+}
+
 pub fn sshaped_object_test() {
   let s0 = types.mk_string("s0")
   let s1 = types.mk_string("s1")
@@ -1054,21 +1084,23 @@ pub fn string_object_kernels_miss_test() {
 
 pub fn bytecode_function_kernels_miss_test() {
   let st = seeded()
+  let assert Ok(#(body, scopes)) = parser.parse_script("")
+  let assert Ok(template) = compiler.compile_script(body, scopes)
   let flags = FnFlags(..no_flags(), is_constructor: True, is_strict: True)
   let kind =
     BytecodeFn(
-      template: template("tpl"),
+      template:,
       env: env([]),
       home_object: None,
       flags:,
       fields_init: None,
-      realm: 0,
-      unit_id: 0,
+      unit: rt_helpers.unit(st),
       birth: BirthSettled,
     )
   assert tag_of(kind) == tag("BYTECODEFN_TAG")
   assert size_of(kind) == idx("BYTECODEFN_SIZE")
-  assert at(kind, "BYTECODEFN_TEMPLATE") == dyn(kind.template)
+  assert at(kind, "BYTECODEFN_TEMPLATE") == dyn(template)
+  assert at(kind, "BYTECODEFN_UNIT") == dyn(kind.unit)
   assert at(kind, "BYTECODEFN_BIRTH") == tag("BIRTH_SETTLED")
   let #(fh, st) =
     rt_store.cell_new(

@@ -283,8 +283,8 @@ draft_ran(#frame{func = #func_template{id = Id} = Draft} = F, L, A, ?RS) ->
 with_meta(#agent{store = Store} = A, Meta) -> A#agent{store = Store#store{meta = Meta}}.
 
 %% Fn has its last code now, for the sites that knew it before
-completed(#agent{callees = Callees} = A, Fn, Kind) ->
-    case ?CALLS:callee(Kind) of
+completed(#agent{callees = Callees} = A, Fn, Closure) ->
+    case ?CALLS:callee(Closure) of
         none -> A;
         Facts -> A#agent{callees = arc_rt_callees_ffi:fill(Fn, Facts, Callees)}
     end.
@@ -519,17 +519,17 @@ held(_, _) -> none.
 %% what arc_rt_callees_ffi keeps of a function, {} when it has yet to get its last
 %% code, or none
 callee(A, Fn) ->
-    case arc_interp_ffi:cell_of(A, Fn) of
-        {?SOBJECT_TAG, #bytecode_fn{template = Template} = Kind, _, _, _, _} ->
+    case ?CALLS:closure_in(arc_interp_ffi:cell_of(A, Fn)) of
+        #s_closure{template = Template} = Closure ->
             case redrafted(A, Template) of
                 none ->
                     case Template#func_template.code of
-                        ?CODE(_, _, _, C) when not element(?TABLE_DRAFT, C) -> ?CALLS:callee(Kind);
+                        ?CODE(_, _, _, C) when not element(?TABLE_DRAFT, C) -> ?CALLS:callee(Closure);
                         _ -> {}
                     end;
-                Final -> ?CALLS:callee(Kind#bytecode_fn{template = Final})
+                Final -> ?CALLS:callee(Closure#s_closure{template = Final})
             end;
-        _ -> none
+        none -> none
     end.
 
 hint(Pc, #cx{hints = Hints}) -> maps:get(Pc, Hints, {none, 0}).
@@ -1009,21 +1009,15 @@ compared(V) -> V.
              _ -> Child
          end)).
 %% as rt/closure makes a function whose prototype can wait
--define(CLOSURE(Birth),
+-define(CLOSURE,
         begin
             Env = case Captures of
                 [] -> {};
                 _ -> arc_rt_env_ffi:capture(Captures, Nested, L, From)
             end,
-            #frame{unit_id = Unit, realm = Realm} = F,
-            Shared = element(?REALM_SHARED, A#agent.realm),
-            Kind = #bytecode_fn{template = ?THREADED(Id, Name, Child), env = Env, home_object = ?NONE,
-                                flags = Flags, fields_init = ?NONE, realm = Realm,
-                                unit_id = Unit, birth = Birth},
             ?PROPS:new_function(T, St, F, L, A, ?FAR, C, ?RS, N,
-                                {?SOBJECT_TAG, Kind,
-                                 element(?REALMSHARED_FUNCTION_PROTO, Shared), #{},
-                                 ?ELEMS_NONE, true})
+                                #s_closure{template = ?THREADED(Id, Name, Child), env = Env,
+                                           home_object = ?NONE, unit = F#frame.unit})
         end).
 
 %% ops that take the stack as they find it
@@ -1174,25 +1168,22 @@ op({make_closure, Ix}, Pc, S, #cx{template = Parent} = X) ->
         element(Ix + 1, Parent#func_template.functions),
     Captures = 'arc@rt@bytecode':capture_slots(Parent, Slots),
     From = Parent#func_template.nested_captures,
-    Flags = 'arc@rt@closure':flags_of(Child),
     N = ?ON(c),
     case Child of
-        #func_template{is_generator = false, is_async = false, is_constructor = false} ->
-            ?PUSHING(S, ?CLOSURE({birth_pending, ?NONE}));
-        #func_template{is_generator = false, is_async = false, is_class_constructor = false} ->
-            ?PUSHING(S, ?CLOSURE(element(?REALMSHARED_CONSTRUCTOR_BIRTH, Shared)));
+        #func_template{is_generator = false, is_class_constructor = false} ->
+            ?PUSHING(S, ?CLOSURE);
         _ ->
             ?PUSHING(S, begin
                 Env = arc_rt_env_ffi:capture(Captures, Nested, L, From),
                 {Fn, A1} = 'arc@rt@closure':new_bytecode_function(
-                               A, ?THREADED(Id, Name, Child), Env, F#frame.unit_id),
+                               A, ?THREADED(Id, Name, Child), Env, F#frame.unit),
                 ?GO(N, Fn, St, A1)
             end)
     end;
 op({make_lazy_closure, Ix, Record}, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, begin
-        {Fn, A1} = 'arc@interp@lazy':make_closure(A, F#frame.func, F#frame.unit_id, L, Ix,
+        {Fn, A1} = 'arc@interp@lazy':make_closure(A, F#frame.func, F#frame.unit, L, Ix,
                                                   Record),
         ?GO(N, Fn, St, A1)
     end);
@@ -1388,6 +1379,7 @@ taking(get_prototype_of, Pc, X) ->
             Cell when ?IS_SHAPED(Cell), element(1, ?SHAPED_PROTO(Cell)) =:= ?SOME ->
                 ?GO(N, element(2, ?SHAPED_PROTO(Cell)), St);
             {?SARRAY_TAG, _, {?SOME, Proto}} -> ?GO(N, Proto, St);
+            #s_closure{} = Cell -> ?GO(N, element(2, ?PROTO_OF(Cell)), St);
             _ -> via(get_prototype_of, [T | St], ?ENV, N, Pc, c)
         end
     end;
@@ -1544,25 +1536,26 @@ next_by(Plan, Record, St, ?ENV, More, Done, Pc) ->
 %% resumption would have been made from
 resume_generator(#agent{cells = Cells, call_depth = Synced, frames = Frames, gc_at = Due} = A,
                  F, Pc, {?HANDLE_TAG, H} = Generator, Sent, Between) ->
-    #frame{depth = Depth, realm = Realm} = F,
+    #frame{depth = Depth, unit = #unit{realm = Realm}} = F,
     case arc_rt_arena_ffi:get(H, Cells) of
         {s_generator, Status,
          {resume_frame,
           #suspended_frame{template = #func_template{code = ?CODE(_, _, _, C)} = Template,
-                           eval_env = ?NONE, parked = Parked, realm = Realm} = Body} = Resume}
+                           eval_env = ?NONE, parked = Parked,
+                           unit = #unit{realm = Realm} = Unit} = Body} = Resume}
           when (Status =:= gen_suspended_yield orelse Status =:= gen_suspended_start),
                (Parked =:= parked_op orelse Parked =:= parked_start),
                Depth + Between < ?MAX_CALL_DEPTH ->
             From = Depth + Between,
             #suspended_frame{pc = At, locals = L, stack = St, try_stack = Tries,
-                             call_args = Args, unit_id = Unit} = Body,
+                             call_args = Args} = Body,
             A1 = A#agent{cells = arc_rt_arena_ffi:set(H, {s_generator, gen_executing, Resume},
                                                       Cells),
                          call_depth = From,
                          frames = [{unlisted, F, Pc, Depth - Synced} | Frames]},
-            F1 = #frame{func = Template, unit_id = Unit, return_to = outermost,
+            F1 = #frame{func = Template, unit = Unit, return_to = outermost,
                         began = A#agent.next_id, depth = From + 1, try_stack = Tries,
-                        call_args = Args, eval_env = ?NONE, realm = Realm},
+                        call_args = Args, eval_env = ?NONE},
             ?LOAD(Template#func_template.regs, L),
             St1 = case Parked of
                 parked_op -> [Sent | St];
@@ -1601,15 +1594,14 @@ resume_async(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A,
              {?HANDLE_TAG, H} = Context,
              {resume_frame,
               #suspended_frame{template = #func_template{code = ?CODE(_, _, _, C)} = Template,
-                               eval_env = ?NONE, parked = parked_op, realm = Realm} = Body},
+                               eval_env = ?NONE, parked = parked_op,
+                               unit = #unit{realm = Realm} = Unit} = Body},
              Promise, Value)
   when not element(?TABLE_DRAFT, C), Synced < ?MAX_CALL_DEPTH,
        element(?REALM_ID, element(?AGENT_REALM, A)) =:= Realm ->
-    #suspended_frame{pc = Pc, locals = L, stack = St, try_stack = Tries, call_args = Args,
-                     unit_id = Unit} = Body,
-    F = #frame{func = Template, unit_id = Unit, return_to = outermost, began = A#agent.next_id,
-               depth = Synced + 1, try_stack = Tries, call_args = Args, eval_env = ?NONE,
-               realm = Realm},
+    #suspended_frame{pc = Pc, locals = L, stack = St, try_stack = Tries, call_args = Args} = Body,
+    F = #frame{func = Template, unit = Unit, return_to = outermost, began = A#agent.next_id,
+               depth = Synced + 1, try_stack = Tries, call_args = Args, eval_env = ?NONE},
     ?LOAD(Template#func_template.regs, L),
     try resume(Pc, [Value | St], F, L, A, ?FAR, C, ?RS) of
         {ok, {{suspended, await, V},

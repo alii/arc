@@ -17,8 +17,8 @@ import arc/rt/types.{
   AccessorProperty, Agent, ArgumentsObj, ArrayObj, BirthPending, BirthSettled,
   BoundFn, BytecodeFn, CompiledFn, DataProperty, Dense, KHandle, KNull, KTdz,
   KUndef, ModuleNamespace, NoElements, Ordinary, ParsedDesc, ProxyObj, SArray,
-  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather, SGenerator,
-  SObject, SShapedObject, ShapeDesc, Store, StringObj, TypedArrayObj,
+  SAsyncContext, SAsyncGen, SBox, SClosure, SDisposeCapability, SGather,
+  SGenerator, SObject, SShapedObject, ShapeDesc, Store, StringObj, TypedArrayObj,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -52,6 +52,7 @@ fn read_object(st: Agent, h: Handle) -> Cell {
     SObject(..) as obj -> obj
     SShapedObject(..) as s -> s
     SArray(..)
+    | SClosure(..)
     | SBox(..)
     | SGenerator(..)
     | SAsyncGen(..)

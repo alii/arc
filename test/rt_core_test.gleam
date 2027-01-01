@@ -1,5 +1,7 @@
 import arc/bytecode/key
+import arc/compiler
 import arc/internal/unsafe
+import arc/parser
 import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode.{type EnvTuple, type FuncTemplate, FnFlags}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
@@ -19,8 +21,10 @@ import erlang_kernels
 import gleam/option.{None}
 import rt_helpers.{as_code, frame_at}
 
-fn template(label: String) -> FuncTemplate {
-  unsafe.coerce(label)
+fn template() -> FuncTemplate {
+  let assert Ok(#(body, scopes)) = parser.parse_script("")
+  let assert Ok(template) = compiler.compile_script(body, scopes)
+  template
 }
 
 fn env(vals: List(JsVal)) -> EnvTuple {
@@ -265,13 +269,12 @@ pub fn bytecode_call_and_construct_use_js_ops_test() {
   let st = Agent(..st, store: Store(..st.store, ops:))
   let kind =
     BytecodeFn(
-      template: template("tpl"),
+      template: template(),
       env: env([]),
       home_object: None,
       flags: FnFlags(..flags(strict: True), is_constructor: True),
       fields_init: None,
-      realm: 0,
-      unit_id: 0,
+      unit: rt_helpers.unit(st),
       birth: BirthSettled,
     )
   let #(fh, st) =

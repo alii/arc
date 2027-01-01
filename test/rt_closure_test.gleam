@@ -32,11 +32,12 @@ fn find(t: FuncTemplate, name: String) -> Result(FuncTemplate, Nil) {
 
 fn make(source: String, name: String) -> #(Handle, Agent) {
   let assert Ok(t) = find(compile(source), name)
+  let st = rt_helpers.agent()
   rt_closure.new_bytecode_function(
-    rt_helpers.agent(),
+    st,
     t,
     bytecode.env_from_list([]),
-    0,
+    rt_helpers.unit(st),
   )
 }
 
@@ -144,7 +145,12 @@ pub fn birth_props_precede_later_props_test() {
   assert pkeys == [names.constructor, named("method")]
   let assert Ok(t) = find(compile("function Bar() {}"), "Bar")
   let #(g, st) =
-    rt_closure.new_bytecode_function(st, t, bytecode.env_from_list([]), 0)
+    rt_closure.new_bytecode_function(
+      st,
+      t,
+      bytecode.env_from_list([]),
+      rt_helpers.unit(st),
+    )
   let #(_, st) =
     rt_obj.define_own_data(
       st,

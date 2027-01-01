@@ -16,8 +16,8 @@ import arc/interp/state.{
 import arc/rt/async as rt_async
 import arc/rt/builtins/iter_protocol
 import arc/rt/bytecode.{
-  type ParkedAt, type SuspendedFrame, ParkedDelegateClose, ParkedDelegateReturn,
-  ParkedOp, ParkedReturnValue, ParkedStart, TryFrame,
+  type ParkedAt, ParkedDelegateClose, ParkedDelegateReturn, ParkedOp,
+  ParkedReturnValue, ParkedStart, TryFrame,
 }
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
@@ -26,9 +26,9 @@ import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/realm as rt_realm
 import arc/rt/types.{
-  type Agent, type Handle, type IteratorRecord, type JsVal, type Step, Agent,
-  KNull, KUndef, ResumeFrame, StepAwait, StepReturn, StepThrow, StepYield,
-  classify, mk_int, mk_object, mk_undefined,
+  type Agent, type Handle, type IteratorRecord, type JsVal, type Step,
+  type SuspendedFrame, Agent, KNull, KUndef, ResumeFrame, StepAwait, StepReturn,
+  StepThrow, StepYield, classify, mk_int, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/option.{type Option, None, Some}
@@ -152,33 +152,26 @@ pub fn start_coroutine(
   caller: State,
   c: call.CoroutineCall,
 ) -> Result(State, StepExit) {
-  let call.CoroutineCall(
-    fn_h:,
-    template:,
-    unit_id:,
-    locals:,
-    args:,
-    rest_stack:,
-  ) = c
+  let call.CoroutineCall(fn_h:, template:, unit:, locals:, args:, rest_stack:) =
+    c
   let caller = State(..caller, stack: rest_stack)
   let m = frames.mark(caller.agent)
   use agent <- with_call_depth(caller)
   let body =
     State(
-      agent: frames.push_frame_info(agent, template, unit_id),
+      agent: frames.push_frame_info(agent, template, unit.id),
       pc: 1,
       stack: [],
       locals:,
       frame: Frame(
         func: template,
-        unit_id:,
+        unit:,
         return_to: Outermost,
         began: rt_gc.began(agent),
         depth: agent.call_depth,
         try_stack: [],
         call_args: args,
         eval_env: None,
-        realm: agent.realm.id,
       ),
     )
   let callee = mk_object(fn_h)
@@ -236,9 +229,9 @@ pub fn resume_frame(
   frame: SuspendedFrame,
   sent: #(Int, JsVal),
 ) -> #(Step, Agent) {
-  use agent <- rt_realm.with_realm(agent, frame.realm)
+  use agent <- rt_realm.with_realm(agent, frame.unit.realm)
   let mark = frames.mark(agent)
-  let agent = frames.push_frame_info(agent, frame.template, frame.unit_id)
+  let agent = frames.push_frame_info(agent, frame.template, frame.unit.id)
   let #(mode, value) = sent
   let turn = fn(agent) {
     let state = park.unpark(agent, frame)

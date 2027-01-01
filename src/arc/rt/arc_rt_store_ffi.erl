@@ -29,7 +29,14 @@ opened({?SARRAY_TAG, {}, Proto}) ->
     {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, Proto, #{}, ?ELEMS_NONE, true};
 opened({?SARRAY_TAG, Items, Proto}) ->
     {?SOBJECT_TAG, {?ARRAYOBJ_TAG, ?ITEM_COUNT(Items)}, Proto, #{}, {?ELEMS_DENSE, Items}, true};
+opened(Cell) when element(1, Cell) =:= ?SCLOSURE_TAG -> opened_closure(Cell);
 opened(Cell) -> Cell.
+
+opened_closure({_, Template, Env, Home, Unit}) ->
+    {?SOBJECT_TAG,
+     {?BYTECODEFN_TAG, Template, Env, Home, 'arc@rt@closure':flags_of(Template), ?NONE, Unit,
+      ?CLOSURE_BIRTH(Template, Unit)},
+     ?CLOSURE_PROTO(Template, Unit), #{}, ?ELEMS_NONE, true}.
 
 %% and as the heap keeps it
 compact_shaped({_, Shape, Proto, Slots}) ->
@@ -47,6 +54,15 @@ compact_array({?SOBJECT_TAG, {_, Len}, Proto, Props, Els, true} = Cell) when Pro
         _ -> Cell
     end;
 compact_array(Cell) -> Cell.
+
+compact_closure({?SOBJECT_TAG, {_, Template, Env, Home, _, ?NONE, Unit, _}, _, Props, _, _} = Cell)
+  when Props =:= #{} ->
+    Small = {?SCLOSURE_TAG, Template, Env, Home, Unit},
+    case opened_closure(Small) of
+        Cell -> Small;
+        _ -> Cell
+    end;
+compact_closure(Cell) -> Cell.
 
 cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
     case Cell of
@@ -67,6 +83,8 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, element(?ORDERED_NEXT_SEQ, Table) bsl 2)};
         {?SSHAPEDOBJECT_TAG, _, _, _} -> made(St, compact_shaped(Cell));
+        {?SOBJECT_TAG, Kind, _, _, _, _} when element(1, Kind) =:= ?BYTECODEFN_TAG ->
+            made(St, compact_closure(Cell));
         {?SARRAY_TAG, {?VEC_TAG, Len, _, _, _, _}, _} when Len > 64 ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, Len)};
@@ -220,6 +238,8 @@ cell_set(St, {?HANDLE_TAG, Id}, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
             forget(St2, Store, Id);
         {?SSHAPEDOBJECT_TAG, _, _, _} ->
             forget(put_cell(St, Id, compact_shaped(Cell)), Store, Id);
+        {?SOBJECT_TAG, Kind, _, _, _, _} when element(1, Kind) =:= ?BYTECODEFN_TAG ->
+            forget(put_cell(St, Id, compact_closure(Cell)), Store, Id);
         _ -> forget(put_cell(St, Id, Cell), Store, Id)
     end.
 

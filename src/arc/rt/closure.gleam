@@ -6,8 +6,8 @@ import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, BirthPending, BytecodeFn, DataProperty, Ordinary,
-  mk_object,
+  type Agent, type Handle, type Unit, BirthPending, BytecodeFn, DataProperty,
+  Ordinary, SClosure, mk_object,
 }
 import gleam/option.{None, Some}
 
@@ -16,45 +16,16 @@ pub fn new_bytecode_function(
   st: Agent,
   template: FuncTemplate,
   env: EnvTuple,
-  unit_id: Int,
+  unit: Unit,
 ) -> #(Handle, Agent) {
-  let flags = flags_of(template)
-  let realm = st.realm
-  case flags.is_generator, flags.is_class_constructor {
-    False, False -> {
-      let shared = realm.shared
-      let #(proto, birth) = case flags.is_constructor, flags.is_async {
-        True, _ -> #(shared.function_proto, shared.constructor_birth)
-        False, True -> #(shared.async_proto, BirthPending(None))
-        False, False -> #(shared.function_proto, BirthPending(None))
-      }
-      let kind =
-        BytecodeFn(
-          template:,
-          env:,
-          home_object: None,
-          flags:,
-          fields_init: None,
-          realm: realm.id,
-          unit_id:,
-          birth:,
-        )
-      rt_store.cell_new(
-        st,
-        types.SObject(
-          kind: kind,
-          proto:,
-          props: prop_map.new(),
-          elements: types.NoElements,
-          extensible: integrity.True,
-        ),
-      )
-    }
-    _, _ -> new_with_eager_prototype(st, template, env, unit_id, flags)
+  case template.is_generator || template.is_class_constructor {
+    False ->
+      rt_store.cell_new(st, SClosure(template:, env:, home_object: None, unit:))
+    True -> new_with_eager_prototype(st, template, env, unit)
   }
 }
 
-// called by name from arc_interp_thread_ffi
+// called by name from arc_rt_store_ffi
 pub fn flags_of(template: FuncTemplate) -> FnFlags {
   bytecode.flags(
     is_constructor: template.is_constructor,
@@ -71,10 +42,10 @@ fn new_with_eager_prototype(
   st: Agent,
   template: FuncTemplate,
   env: EnvTuple,
-  unit_id: Int,
-  flags: FnFlags,
+  unit: Unit,
 ) -> #(Handle, Agent) {
   let realm = st.realm
+  let flags = flags_of(template)
   let #(fn_proto, proto_parent, proto_props) = case
     flags.is_generator,
     flags.is_async
@@ -112,8 +83,7 @@ fn new_with_eager_prototype(
         home_object: Some(proto),
         flags:,
         fields_init: None,
-        realm: realm.id,
-        unit_id:,
+        unit:,
         birth: BirthPending(None),
       )
     let props = prop_map.from_list([#(names.prototype, prototype_prop)])

@@ -8,8 +8,8 @@ import arc/rt/types.{
   type ShapeDesc, type UnitOrigin, type UnitText, Agent, BytecodeFn, CompiledFn,
   Handle, HostJob, NativeFn, NotCompiled, ReactionJob, RegExpConstructor,
   RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled, ResumeFrame, SArray,
-  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather, SGenerator,
-  SObject, SShapedObject, Store,
+  SAsyncContext, SAsyncGen, SBox, SClosure, SDisposeCapability, SGather,
+  SGenerator, SObject, SShapedObject, Store, SuspendedFrame,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -49,15 +49,14 @@ type Image {
     regexp_statics: Dict(Int, LegacyStatics),
     realm: Realm,
     unit_origins: Dict(Int, UnitOrigin),
-    realms: Dict(Int, Realm),
     template_objects: Dict(String, Handle),
   )
 }
 
-// cells, next_id, shapes and the image. The cells of a saved agent are only
+// cells, next_id, shapes, realms and the image. The cells of a saved agent are only
 // those a new one doesn't have just so
 type Parts(cells) =
-  #(cells, Int, Dict(Int, ShapeDesc), Image)
+  #(cells, Int, Dict(Int, ShapeDesc), Dict(Int, Realm), Image)
 
 @external(erlang, "arc_rt_snapshot_ffi", "encode")
 fn encode(
@@ -87,11 +86,13 @@ pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
   })
   use Nil <- result.try(check_cells(cells))
   use Nil <- result.map(check_jobs(image.microtasks))
-  encode(abi_version, parts(start), #(cells, st.next_id, st.store.shapes, image))
+  let realms = st.store.meta.realms
+  let saved = #(cells, st.next_id, st.store.shapes, realms, image)
+  encode(abi_version, parts(start), saved)
 }
 
 fn parts(st: Agent) -> Parts(Arena(Cell)) {
-  #(st.cells, st.next_id, st.store.shapes, image(st))
+  #(st.cells, st.next_id, st.store.shapes, st.store.meta.realms, image(st))
 }
 
 fn image(st: Agent) -> Image {
@@ -145,7 +146,7 @@ fn image(st: Agent) -> Image {
       kept: _,
       template_objects:,
       host_fns: _,
-      realms:,
+      realms: _,
       import_hook: _,
       waiters: _,
       tz_zones: _,
@@ -173,7 +174,6 @@ fn image(st: Agent) -> Image {
     unit_origins:,
     regexp_statics:,
     realm:,
-    realms:,
     template_objects:,
   )
 }
@@ -189,7 +189,7 @@ pub fn deserialize(
 
 // as far as the collector knows, all that was saved was just made
 fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
-  let #(cells, next_id, shapes, image) = restored
+  let #(cells, next_id, shapes, realms, image) = restored
   let Image(
     pinned_roots:,
     gc_at:,
@@ -205,7 +205,6 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
     unit_texts:,
     regexp_statics:,
     realm:,
-    realms:,
     template_objects:,
     unit_origins:,
   ) = image
@@ -257,6 +256,7 @@ fn holds_compiled_code(cell: Cell) -> Bool {
     | SAsyncContext(resume: ResumeFrame(..), ..) -> False
     SObject(..)
     | SArray(..)
+    | SClosure(..)
     | SBox(..)
     | SShapedObject(..)
     | SDisposeCapability(..)
@@ -295,6 +295,8 @@ fn drop_threaded_code(cell: Cell) -> Cell {
         ..cell,
         kind: BytecodeFn(..kind, template: bytecode.unthreaded(template)),
       )
+    SClosure(template:, ..) ->
+      SClosure(..cell, template: bytecode.unthreaded(template))
     SGenerator(resume:, ..) ->
       SGenerator(..cell, resume: unthreaded_resume(resume))
     SAsyncGen(resume:, ..) ->
@@ -309,10 +311,7 @@ fn unthreaded_resume(resume: types.Resume) -> types.Resume {
   case resume {
     ResumeFrame(frame:) ->
       ResumeFrame(
-        bytecode.SuspendedFrame(
-          ..frame,
-          template: bytecode.unthreaded(frame.template),
-        ),
+        SuspendedFrame(..frame, template: bytecode.unthreaded(frame.template)),
       )
     ResumeCompiled(..) -> resume
   }

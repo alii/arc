@@ -397,21 +397,6 @@ pub type ParkedAt {
   ParkedDelegateClose
 }
 
-pub type SuspendedFrame {
-  SuspendedFrame(
-    template: FuncTemplate,
-    pc: Int,
-    locals: TupleArray(JsVal),
-    stack: List(JsVal),
-    try_stack: List(TryFrame),
-    eval_env: Option(JsVal),
-    parked: ParkedAt,
-    call_args: List(JsVal),
-    realm: Int,
-    unit_id: Int,
-  )
-}
-
 // positions of the hot locals threaded code passes along as arguments
 pub type Regs {
   NoRegs

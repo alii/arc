@@ -213,6 +213,8 @@ chain_get(Cells, Cell, K, Fuel, Absent) ->
                                        Fuel, Absent)
                     end
             end;
+        {?SCLOSURE_TAG, Template, _, _, _} when ?CLOSURE_KEY_IS_PLAIN(Template, K) ->
+            proto_get(Cells, ?PROTO_OF(Cell), K, Fuel, Absent);
         _ -> miss
     end.
 
@@ -353,6 +355,9 @@ put_field(St, {?HANDLE_TAG, Id}, K, V, Create)
                 true ->
                     put_prop(St, Cells, Id, Cell, K, ?KEY_ID(K), ?KEY_TEXT(K), V, Create)
             end;
+        {?SCLOSURE_TAG, Template, _, _, _} = Cell when ?CLOSURE_KEY_IS_PLAIN(Template, K) ->
+            put_prop(St, Cells, Id, arc_rt_store_ffi:opened(Cell), K, ?KEY_ID(K), ?KEY_TEXT(K), V,
+                     Create);
         _ -> miss
     end;
 put_field(_, _, _, _, _) -> miss.

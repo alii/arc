@@ -186,11 +186,39 @@
              _ -> tuple_size(Items)
          end)).
 
+%% a function of the interpreter's that is as it was made, and made without a
+%% prototype property. What is not here follows from these. Only kernels that read
+%% the arena themselves see one: cell_get gives it as an SObject
+-define(SCLOSURE_TAG, s_closure).
+-define(SCLOSURE_TEMPLATE, 2).
+-define(SCLOSURE_ENV, 3).
+-define(SCLOSURE_HOME_OBJECT, 4).
+-define(SCLOSURE_UNIT, 5).
+-define(SCLOSURE_SIZE, 5).
+-define(CLOSURE_PROTO(Template, Unit),
+        (case element(?FUNCTEMPLATE_IS_ASYNC, Template) of
+             true -> element(?REALMSHARED_ASYNC_PROTO, element(?UNIT_SHARED, Unit));
+             false -> element(?REALMSHARED_FUNCTION_PROTO, element(?UNIT_SHARED, Unit))
+         end)).
+-define(CLOSURE_BIRTH(Template, Unit),
+        (case element(?FUNCTEMPLATE_IS_CONSTRUCTOR, Template) of
+             true -> element(?REALMSHARED_CONSTRUCTOR_BIRTH, element(?UNIT_SHARED, Unit));
+             false -> {?BIRTHPENDING_TAG, ?NONE}
+         end)).
+
+-define(UNIT_TAG, unit).
+-define(UNIT_ID, 2).
+-define(UNIT_REALM, 3).
+-define(UNIT_SHARED, 4).
+-define(UNIT_SIZE, 4).
+
 %% the prototype of any kind of object
 -define(PROTO_OF(Cell),
-        (case ?IS_SHAPED(Cell) of
-             true -> ?SHAPED_PROTO(Cell);
-             false -> element(?SOBJECT_PROTO, Cell)
+        (case element(1, Cell) of
+             Tag when is_tuple(Tag) -> ?SHAPED_PROTO(Cell);
+             ?SCLOSURE_TAG ->
+                 ?CLOSURE_PROTO(element(?SCLOSURE_TEMPLATE, Cell), element(?SCLOSURE_UNIT, Cell));
+             _ -> element(?SOBJECT_PROTO, Cell)
          end)).
 
 %% the shape an empty `{}` is born on; `new` receivers are born on 0
@@ -236,14 +264,17 @@
 
 -define(BYTECODEFN_TAG, bytecode_fn).
 -define(BYTECODEFN_TEMPLATE, 2).
--define(BYTECODEFN_BIRTH, 9).
--define(BYTECODEFN_SIZE, 9).
+-define(BYTECODEFN_UNIT, 7).
+-define(BYTECODEFN_BIRTH, 8).
+-define(BYTECODEFN_SIZE, 8).
 
 -define(FUNCTEMPLATE_TAG, func_template).
 -define(FUNCTEMPLATE_NAME, 2).
 -define(FUNCTEMPLATE_BYTECODE, 6).
 -define(FUNCTEMPLATE_FUNCTIONS, 8).
 -define(FUNCTEMPLATE_ENV_DESCRIPTORS, 9).
+-define(FUNCTEMPLATE_IS_ASYNC, 14).
+-define(FUNCTEMPLATE_IS_CONSTRUCTOR, 15).
 -define(FUNCTEMPLATE_LEXICAL, 18).
 -define(FUNCTEMPLATE_REGS, 20).
 -define(FUNCTEMPLATE_CODE, 22).
@@ -442,6 +473,7 @@
 -define(RESUMECOMPILED_TAG, resume_compiled).
 -define(RESUMEFRAME_TAG, resume_frame).
 -define(SUSPENDEDFRAME_TEMPLATE, 2).
+-define(SUSPENDEDFRAME_UNIT, 10).
 -define(ITERATORRECORD_TAG, iterator_record).
 -define(ARC_ITER, arc_iter).
 %% IterView
@@ -604,6 +636,12 @@
                  element(?BIRTHPENDING_PROTOTYPE_PARENT, Birth) =:= ?NONE;
              _ -> true
          end)).
+
+%% the same for a small closure, none of whose properties are in it
+-define(CLOSURE_KEY_IS_PLAIN(Template, K),
+        (?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) andalso ?KEY_ID(K) =/= ?KEY_ID(?NAME_KEY) andalso
+         (?KEY_ID(K) =/= ?KEY_ID(?PROTOTYPE_KEY) orelse
+          element(?FUNCTEMPLATE_IS_CONSTRUCTOR, Template) =:= false))).
 
 %% inline cache entry tags in store ics
 -define(IC_READ, ic_read).
