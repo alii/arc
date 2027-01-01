@@ -649,7 +649,7 @@ fn require_unshared_bytes(
 ) -> BitArray {
   case buf.storage {
     Bytes(bytes:, ..) | Immutable(bytes:) -> bytes
-    Chunked(pieces:, ..) -> buffer.join(pieces)
+    Chunked(..) as chunked -> buffer.join(chunked)
     Shared(..) -> incompatible(st, method)
     Detached(..) -> detached_error(st, method)
   }
@@ -662,8 +662,8 @@ fn require_resizable_bytes(
 ) -> #(BitArray, Int) {
   case buf.storage {
     Bytes(bytes:, max_byte_length: Some(max)) -> #(bytes, max)
-    Chunked(pieces:, max_byte_length: Some(max), ..) -> #(
-      buffer.join(pieces),
+    Chunked(max_byte_length: Some(max), ..) as chunked -> #(
+      buffer.join(chunked),
       max,
     )
     Bytes(max_byte_length: None, ..)

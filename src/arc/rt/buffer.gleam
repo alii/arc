@@ -37,44 +37,39 @@ const chunking_min = 64
 
 const small_write_max = 1024
 
-@external(erlang, "arc_rt_buffer_ffi", "split")
-fn split(bytes: BitArray) -> TreeArray(BufferBlock)
+// The functions up to zeros take and give a Chunked
+@external(erlang, "arc_rt_buffer_ffi", "chunked")
+fn chunked(bytes: BitArray, max_byte_length: Option(Int)) -> BufferStorage
 
 // joins the pieces into one binary again, which copies the whole buffer
 @external(erlang, "arc_rt_buffer_ffi", "join")
-pub fn join(pieces: TreeArray(BufferBlock)) -> BitArray
+pub fn join(chunked: BufferStorage) -> BitArray
 
 // the bytes at a range and where they start in the binary handed back
 @external(erlang, "arc_rt_buffer_ffi", "locate")
 fn locate(
-  pieces: TreeArray(BufferBlock),
+  chunked: BufferStorage,
   byte_offset: Int,
   count: Int,
 ) -> #(BitArray, Int)
 
 @external(erlang, "arc_rt_buffer_ffi", "read_region")
-fn read_pieces(
-  pieces: TreeArray(BufferBlock),
-  byte_offset: Int,
-  count: Int,
-) -> BitArray
+fn read_pieces(chunked: BufferStorage, byte_offset: Int, count: Int) -> BitArray
 
 @external(erlang, "arc_rt_buffer_ffi", "write_region")
 fn write_pieces(
-  pieces: TreeArray(BufferBlock),
-  byte_length: Int,
+  chunked: BufferStorage,
   byte_offset: Int,
   region: BitArray,
-) -> TreeArray(BufferBlock)
+) -> BufferStorage
 
 @external(erlang, "arc_rt_buffer_ffi", "update")
 fn update(
-  pieces: TreeArray(BufferBlock),
-  byte_length: Int,
+  chunked: BufferStorage,
   byte_offset: Int,
   count: Int,
   write: fn(BitArray, Int) -> BitArray,
-) -> TreeArray(BufferBlock)
+) -> BufferStorage
 
 // pieces that hold zeros, and no memory until they are written
 @external(erlang, "arc_rt_buffer_ffi", "zeros")
@@ -97,6 +92,8 @@ pub fn zeroed_storage(
         byte_length:,
         max_byte_length:,
         written: 0,
+        last_at: -1,
+        last: <<>>,
       )
     False -> {
       let bits = byte_length * 8
@@ -153,7 +150,7 @@ pub fn storage_bits(storage: BufferStorage) -> Option(BitArray) {
   case storage {
     Detached(..) -> None
     Bytes(bytes:, ..) | Immutable(bytes:) -> Some(bytes)
-    Chunked(pieces:, ..) -> Some(join(pieces))
+    Chunked(..) -> Some(join(storage))
     Shared(block: LocalBlock(held:), ..) -> storage_bits(held)
     Shared(block: OwnerBlock(owner:, ..), ..) -> Some(read(owner))
   }
@@ -166,11 +163,11 @@ pub fn storage_read_region(
   count: Int,
 ) -> Option(BitArray) {
   case storage {
-    Chunked(pieces:, byte_length:, ..) ->
+    Chunked(byte_length:, ..) ->
       case
         byte_offset >= 0 && count >= 0 && byte_offset + count <= byte_length
       {
-        True -> Some(read_pieces(pieces, byte_offset, count))
+        True -> Some(read_pieces(storage, byte_offset, count))
         False -> None
       }
     Shared(block: LocalBlock(held:), ..) ->
@@ -219,26 +216,21 @@ pub fn region_written(
   let size = bit_array.byte_size(region)
   let byte_length = storage_byte_size(storage)
   let at_once = byte_length <= chunking_min || is_most_of(size, byte_length)
-  let in_pieces = fn(pieces, max_byte_length, written) {
-    let pieces = write_pieces(pieces, byte_length, off, region)
-    Some(Chunked(pieces:, byte_length:, max_byte_length:, written:))
-  }
   case storage {
     Bytes(max_byte_length:, ..)
       | Chunked(max_byte_length:, ..)
       if size == byte_length
     -> Some(Bytes(bytes: kept(region), max_byte_length:))
     Bytes(bytes:, max_byte_length:) if !at_once ->
-      in_pieces(split(bytes), max_byte_length, 0)
-    Chunked(pieces:, max_byte_length:, written:, ..) if !at_once ->
-      in_pieces(pieces, max_byte_length, written)
-    Chunked(pieces:, max_byte_length:, ..) -> {
+      Some(write_pieces(chunked(bytes, max_byte_length), off, region))
+    Chunked(..) if !at_once -> Some(write_pieces(storage, off, region))
+    Chunked(max_byte_length:, ..) -> {
       let after = off + size
       let bytes =
         bit_array.concat([
-          read_pieces(pieces, 0, off),
+          read_pieces(storage, 0, off),
           region,
-          read_pieces(pieces, after, byte_length - after),
+          read_pieces(storage, after, byte_length - after),
         ])
       Some(Bytes(bytes:, max_byte_length:))
     }
@@ -296,7 +288,7 @@ pub fn storage_store_region(
   case storage {
     Bytes(bytes: _, max_byte_length:) ->
       Bytes(bytes: new_bits, max_byte_length:)
-    Chunked(pieces:, byte_length:, max_byte_length:, ..) ->
+    Chunked(byte_length:, max_byte_length:, ..) ->
       // a same-size image only differs in the region, so the pieces stay
       case
         bit_array.byte_size(new_bits) == byte_length
@@ -305,10 +297,7 @@ pub fn storage_store_region(
         True -> {
           let assert Ok(region) = bit_array.slice(new_bits, byte_offset, count)
             as "storage_store_region: write range outside the new buffer image"
-          Chunked(
-            ..storage,
-            pieces: write_pieces(pieces, byte_length, byte_offset, region),
-          )
+          write_pieces(storage, byte_offset, region)
         }
         False -> Bytes(bytes: new_bits, max_byte_length:)
       }
@@ -535,8 +524,8 @@ fn element_of_view(
       case storage {
         Bytes(bytes:, ..) | Immutable(bytes:) ->
           Some(decode_typed_element(bytes, off, elem_kind))
-        Chunked(pieces:, ..) -> {
-          let #(data, off) = locate(pieces, off, view.elem_size)
+        Chunked(..) -> {
+          let #(data, off) = locate(storage, off, view.elem_size)
           Some(decode_typed_element(data, off, elem_kind))
         }
         Shared(block: LocalBlock(held:), ..) ->
@@ -760,22 +749,10 @@ fn element_written(
       let byte_length = bit_array.byte_size(bytes)
       case byte_length <= chunking_min || is_most_of(size, byte_length) {
         True -> Some(Bytes(bytes: write(bytes, off), max_byte_length:))
-        False ->
-          Some(Chunked(
-            pieces: update(split(bytes), byte_length, off, size, write),
-            byte_length:,
-            max_byte_length:,
-            written: 0,
-          ))
+        False -> Some(update(chunked(bytes, max_byte_length), off, size, write))
       }
     }
-    Chunked(pieces:, byte_length:, ..) ->
-      Some(
-        Chunked(
-          ..storage,
-          pieces: update(pieces, byte_length, off, size, write),
-        ),
-      )
+    Chunked(..) -> Some(update(storage, off, size, write))
     Shared(block: LocalBlock(held:), max_byte_length:) -> {
       use held <- option.map(element_written(held, off, size, write))
       Shared(block: LocalBlock(held:), max_byte_length:)

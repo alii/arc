@@ -173,3 +173,44 @@ pub fn a_big_buffer_takes_no_memory_until_it_is_written_test() {
   assert memory(Binary) - before < 300_000_000
   assert engine.inspect(eng, value) == "'400000001,0,1,0,'"
 }
+
+// a piece that is written twice in a row is kept apart from the others
+pub fn views_see_what_another_view_just_wrote_test() {
+  assert eval_string(
+      "var out = [];
+      for (var size of [128, 1032, 300000]) {
+        var bytes = new Uint8Array(size), at = size - 64;
+        var words = new Uint32Array(bytes.buffer), view = new DataView(bytes.buffer);
+        for (var i = at; i < at + 8; i++) bytes[i] = i - at + 1;
+        out.push(words[at / 4].toString(16), view.getUint16(at - 1), view.getFloat64(at) > 0);
+        words[at / 4 + 1] = 0x01020304;
+        out.push(bytes.subarray(at - 2, at + 10).join(' '), bytes[at + 4]);
+        bytes.copyWithin(at - 3, at, at + 2);
+        bytes.set([9, 9, 9], at + 1);
+        bytes[3] = 7;
+        bytes[at + 63] = 5;
+        out.push(bytes.slice(at - 4, at + 6).join(' '), bytes[3], bytes.at(-1), bytes.indexOf(5));
+      }
+      out.join()",
+    )
+    == "'"
+    <> "4030201,1,true,0 0 1 2 3 4 4 3 2 1 0 0,4,0 1 2 0 1 9 9 9 4 3,7,5,127,"
+    <> "4030201,1,true,0 0 1 2 3 4 4 3 2 1 0 0,4,0 1 2 0 1 9 9 9 4 3,7,5,1031,"
+    <> "4030201,1,true,0 0 1 2 3 4 4 3 2 1 0 0,4,0 1 2 0 1 9 9 9 4 3,7,5,299999'"
+}
+
+pub fn rows_of_writes_in_turns_stay_apart_test() {
+  assert eval_string(
+      "var out = [];
+      for (var size of [600, 20000, 400000]) {
+        var a = new Int16Array(size), want = [], wrong = 0;
+        for (var i = 0; i < 300; i++) {
+          a[i] = i; a[size - 1 - i] = -i; a[i] += 1; a[299 - i] ^= 0;
+        }
+        for (var i = 0; i < 300; i++) if (a[i] !== i + 1 || a[size - 1 - i] !== -i) wrong++;
+        out.push(wrong, new Int16Array(a.buffer.slice(0)).reduce((x, y) => x + y));
+      }
+      out.join()",
+    )
+    == "'0,300,0,300,0,300'"
+}

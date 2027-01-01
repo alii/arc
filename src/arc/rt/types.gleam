@@ -184,8 +184,12 @@ pub type BufferStorage {
     pieces: TreeArray(BufferBlock),
     byte_length: Int,
     max_byte_length: Option(Int),
-    // the block an element was last written to, or -1 - it if that is in pieces
+    // the block that was last written in the tree, or -1 - it if that is in pieces
     written: Int,
+    // the piece with this number, which is newer than in the tree, unless the
+    // number is negative
+    last_at: Int,
+    last: BitArray,
   )
   Immutable(bytes: BitArray)
   Shared(block: SharedBlock, max_byte_length: Option(Int))
