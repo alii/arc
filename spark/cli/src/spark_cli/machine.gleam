@@ -59,9 +59,11 @@ import spark/tty
 import spark/url
 import spark/util
 import spark/v8
+import spark/vfs
 import spark/vm
 import spark/web_streams
 import spark/worker_threads
+import spark/zip
 import spark/zlib
 
 /// every builtin spark ships
@@ -95,6 +97,8 @@ pub fn builtins() -> List(Builtin(Nil)) {
     stream.consumers_builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
+    zip.builtin(),
+    vfs.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
     blob.builtin(),

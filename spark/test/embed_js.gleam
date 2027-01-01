@@ -36,6 +36,8 @@ const names = [
   "stream_consumers",
   "structured_clone",
   "zlib",
+  "zip",
+  "vfs",
   "util_types",
   "tty",
   "tls",

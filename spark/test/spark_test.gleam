@@ -87,9 +87,11 @@ import spark/tty
 import spark/url
 import spark/util
 import spark/v8
+import spark/vfs
 import spark/vm
 import spark/web_streams
 import spark/worker_threads
+import spark/zip
 import spark/zlib
 
 @external(erlang, "spark_test_ffi", "main")
@@ -156,6 +158,8 @@ fn builtins() -> List(Builtin(Nil)) {
     stream.consumers_builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
+    zip.builtin(),
+    vfs.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
     blob.builtin(),
@@ -720,6 +724,15 @@ fn runtime_answering(
   rt
 }
 
+fn runtime_given(options: List(String)) -> Runtime(Nil) {
+  let assert Process(..) as about = made_up_process()
+  use want <- runtime_answering(builtins())
+  case want {
+    AboutProcess -> Ok(Facts(Process(..about, exec_argv: options)))
+    _ -> fake_answer(want)
+  }
+}
+
 fn node_runtime() -> Runtime(Nil) {
   start_on(blank_engine(), builtins())
 }
@@ -1085,7 +1098,8 @@ pub fn declared_exports_match_the_module_test() {
       string.starts_with(builtin.specifier, "node:")
     })
   // one program, so each module only loads once
-  use rt, builtin <- list.fold(public, node_runtime())
+  let rt = runtime_given(["--experimental-vfs"])
+  use rt, builtin <- list.fold(public, rt)
   let rt =
     run_commonjs(
       rt,
@@ -6076,4 +6090,30 @@ pub fn the_serializer_writes_what_node_does_test() {
       "√",
       "Error Symbol(x) could not be cloned.",
     ]
+}
+
+pub fn files_in_memory_and_in_zip_archives_test() {
+  let rt =
+    run_commonjs(
+      runtime_given(["--experimental-vfs"]),
+      "
+      const vfs = require('node:vfs');
+      const fs = require('node:fs');
+      const zlib = require('node:zlib');
+      globalThis.out = [];
+      const files = vfs.create();
+      files.mkdirSync('/lib');
+      files.writeFileSync('/lib/index.js', 'module.exports = \"from memory\"');
+      const at = files.mount();
+      out.push(fs.readdirSync(at), fs.existsSync(at + '/none'), require(at + '/lib'));
+      files.unmount();
+      out.push(fs.existsSync(at + '/lib'));
+      const entry = zlib.ZipEntry.createSync('a.txt', Buffer.from('zipped'));
+      const zip = new zlib.ZipBuffer(Buffer.concat([...zlib.createZipArchiveSync([entry])]));
+      out.push([...zip.keys()], zip.get('a.txt').contentSync());
+      out.push(vfs.create(new vfs.ZipProvider(zip)).readFileSync('/a.txt', 'utf8'));
+      ",
+    )
+  assert out_lines(rt)
+    == ["lib", "false", "from memory", "false", "a.txt", "zipped", "zipped"]
 }
