@@ -1184,7 +1184,7 @@ fn emit_batched_prologue(
     case b.kind, b.boxed {
       VarBinding, _ if is_function_root -> e
       VarBinding, _ -> emit_store_const(e, b.slot, mk_undefined())
-      LetBinding, False | ConstBinding, False | FnNameBinding, False ->
+      LetBinding, False | ConstBinding, False ->
         emit_store_const(e, b.slot, mk_tdz())
       _, _ -> e
     }
@@ -1217,6 +1217,8 @@ fn emit_slotwise_prologue(
   let e = case b.kind {
     VarBinding if is_function_root -> e
     VarBinding -> emit_store_const(e, b.slot, mk_undefined())
+    // the function that gives it its value comes next
+    FnNameBinding if !b.boxed -> e
     LetBinding | ConstBinding | FnNameBinding ->
       emit_store_const(e, b.slot, mk_tdz())
     ParamBinding | CaptureBinding -> e
@@ -2951,14 +2953,20 @@ fn emit_self_name_binding(
   let annexb_shadow =
     !e.function.strict
     && list.contains(e.function.info.annexb_candidates, fname)
+  // names of the body shadow nothing for defaults, which have their own scope
+  let shadowed_in_body =
+    !layout.non_simple_fixed
+    && {
+      list.contains(ast_util.var_scoped_names(stmts), fname)
+      || list.any(ast_util.lexically_declared_names(stmts), fn(lex) {
+        lex.0 == fname
+      })
+      || annexb_shadow
+    }
   let shadowed =
     list.contains(layout.declared_names, fname)
     || fname == "arguments"
-    || list.contains(ast_util.var_scoped_names(stmts), fname)
-    || list.any(ast_util.lexically_declared_names(stmts), fn(lex) {
-      lex.0 == fname
-    })
-    || annexb_shadow
+    || shadowed_in_body
   case shadowed {
     True -> e
     False -> emit_lexical_get(e, lexical.ActiveFuncRef) |> emit_var_init(fname)

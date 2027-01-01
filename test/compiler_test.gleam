@@ -17,6 +17,7 @@ import arc/rt/types.{
   PromiseRejected, StringKey, mk_int, mk_object, mk_undefined,
 }
 import gleam/dict
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
@@ -1684,6 +1685,18 @@ pub fn function_declaration_name_test() -> Nil {
 
 pub fn function_expression_named_name_test() -> Nil {
   assert_normal("var f = function bar() {}; f.name", KStr("bar"))
+}
+
+// names the body declares are not in scope where defaults run
+pub fn function_expression_name_in_a_default_test() -> Nil {
+  use body <- list.each([
+    "var f = 1;", "let f = 1;", "function f() {}", "{ function f() {} }",
+  ])
+  let source = fn(default) {
+    "(function f(a = " <> default <> ") { " <> body <> " return a; })()"
+  }
+  assert_normal(source("typeof f"), KStr("function"))
+  assert_normal(source("eval('typeof f')"), KStr("function"))
 }
 
 pub fn function_expression_anonymous_name_test() -> Nil {
