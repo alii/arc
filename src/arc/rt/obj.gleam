@@ -192,10 +192,20 @@ fn typed_array_absorbs(cell: Cell, key: PropertyKey) -> Bool {
   }
 }
 
+@external(erlang, "arc_rt_obj_ffi", "as_dictionary")
+fn as_dictionary(
+  shape: types.HeldShape,
+  proto: Option(Handle),
+  slots: ShapeSlots,
+) -> Cell
+
 pub fn as_sobject(cell: Cell) -> Cell {
   case cell {
     SShapedObject(shape:, proto:, slots:) -> {
       let extensible = shape_integrity(shape)
+      use <- bool.lazy_guard(extensible == integrity.True, fn() {
+        as_dictionary(shape, proto, slots)
+      })
       let props =
         dict.fold(shape_offsets(shape), prop_map.new(), fn(acc, _id, slot) {
           let #(key, off) = slot
@@ -475,32 +485,6 @@ fn object_key_of_value(v: JsVal) -> Option(PropertyKey) {
     types.KSym(sym) -> Some(key.symbol(sym))
     _ -> None
   }
-}
-
-fn alloc_plain(st: Agent, entries: List(#(String, JsVal))) -> #(Handle, Agent) {
-  let object_proto = st.realm.object.prototype
-  use seq <- rt_store.cell_new_with(st, list.length(entries))
-  let props =
-    list.index_map(entries, fn(entry, i) {
-      let #(name, value) = entry
-      #(
-        named(name),
-        types.DataProperty(
-          value: value,
-          writable: True,
-          enumerable: True,
-          configurable: True,
-          seq: seq + i,
-        ),
-      )
-    })
-  types.SObject(
-    kind: Ordinary,
-    proto: Some(object_proto),
-    props: prop_map.from_list(props),
-    elements: types.NoElements,
-    extensible: integrity.True,
-  )
 }
 
 pub fn new_object(st: Agent, proto: Option(Handle)) -> #(Handle, Agent) {
@@ -1640,7 +1624,16 @@ fn array_set_length(
 }
 
 // §10.1.6 trap-aware, returns the raw boolean
+@external(erlang, "arc_rt_descriptor_ffi", "define")
 pub fn define_own_prop(
+  st: Agent,
+  obj: Handle,
+  key: PropertyKey,
+  desc: ParsedDesc,
+) -> #(Bool, Agent)
+
+// called by name from arc_rt_descriptor_ffi
+pub fn define_own_prop_general(
   st: Agent,
   obj: Handle,
   key: PropertyKey,
@@ -3637,7 +3630,14 @@ fn key_from_trap(st: Agent, v: JsVal) -> PropertyKey {
 }
 
 // §6.2.6.5, field read order is observable
-pub fn to_property_descriptor(st: Agent, obj: JsVal) -> #(ParsedDesc, Agent) {
+@external(erlang, "arc_rt_descriptor_ffi", "read")
+pub fn to_property_descriptor(st: Agent, obj: JsVal) -> #(ParsedDesc, Agent)
+
+// called by name from arc_rt_descriptor_ffi
+pub fn to_property_descriptor_general(
+  st: Agent,
+  obj: JsVal,
+) -> #(ParsedDesc, Agent) {
   case types.classify(obj) {
     KHandle(_) -> Nil
     _ -> rt_val.throw_type_error(st, "Property description must be an object")
@@ -3838,8 +3838,15 @@ fn require_callable_accessor(
   }
 }
 
-/// §6.2.6.4 of a whole property
-pub fn describe_property(st: Agent, prop: Property) -> #(Handle, Agent) {
+/// §6.2.6.4 of a property, which has every field
+@external(erlang, "arc_rt_descriptor_ffi", "describe")
+pub fn describe_property(st: Agent, prop: Property) -> #(Handle, Agent)
+
+// called by name from arc_rt_descriptor_ffi
+pub fn describe_property_general(
+  st: Agent,
+  prop: Property,
+) -> #(Handle, Agent) {
   case prop {
     DataProperty(value:, writable:, enumerable:, configurable:, ..) -> {
       let writable = types.mk_bool(writable)
@@ -3879,6 +3886,32 @@ const accessor_keys = #(
   <<255, "get", 255, "set", 255, "enumerable", 255, "configurable">>,
   [names.get, names.set, names.enumerable, names.configurable],
 )
+
+fn alloc_plain(st: Agent, entries: List(#(String, JsVal))) -> #(Handle, Agent) {
+  let object_proto = st.realm.object.prototype
+  use seq <- rt_store.cell_new_with(st, list.length(entries))
+  let props =
+    list.index_map(entries, fn(entry, i) {
+      let #(name, value) = entry
+      #(
+        named(name),
+        types.DataProperty(
+          value: value,
+          writable: True,
+          enumerable: True,
+          configurable: True,
+          seq: seq + i,
+        ),
+      )
+    })
+  types.SObject(
+    kind: Ordinary,
+    proto: Some(object_proto),
+    props: prop_map.from_list(props),
+    elements: types.NoElements,
+    extensible: integrity.True,
+  )
+}
 
 // §6.2.6.4 on a partial desc, present fields only
 fn from_property_descriptor(st: Agent, desc: ParsedDesc) -> #(Handle, Agent) {

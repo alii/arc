@@ -535,6 +535,7 @@
 
 %% Property
 -define(DATAPROPERTY_TAG, data_property).
+-define(PARSEDDESC_TAG, parsed_desc).
 -define(ACCESSORPROPERTY_TAG, accessor_property).
 -define(ACCESSORPROPERTY_GET, 2).
 -define(ACCESSORPROPERTY_SET, 3).
@@ -613,6 +614,11 @@
 -define(MESSAGE_KEY, {?KEY_NAMED, 411399652123188630, <<"message">>}).
 -define(DONE_KEY, {?KEY_NAMED, 23919966614, <<"done">>}).
 -define(VALUE_KEY, {?KEY_NAMED, 6431809066390, <<"value">>}).
+-define(WRITABLE_KEY, {?KEY_NAMED, 3233293559966870, <<"writable">>}).
+-define(ENUMERABLE_KEY, {?KEY_NAMED, 175309964748154260, <<"enumerable">>}).
+-define(CONFIGURABLE_KEY, {?KEY_NAMED, 235373970354751756, <<"configurable">>}).
+-define(GET_KEY, {?KEY_NAMED, 94213586, <<"get">>}).
+-define(SET_KEY, {?KEY_NAMED, 97359314, <<"set">>}).
 -define(ITERATOR_KEY, {?KEY_NAMED, 2987535397367754, <<"iterator">>}).
 -define(NEXT_KEY, {?KEY_NAMED, 24588444114, <<"next">>}).
 -define(CONSTRUCTOR_KEY, {?KEY_NAMED, 194569011983933316, <<"constructor">>}).
@@ -626,7 +632,6 @@
 -define(GROUPS_KEY, {?KEY_NAMED, 1580864682443214, <<"groups">>}).
 -define(THEN_KEY, {?KEY_NAMED, 24991864250, <<"then">>}).
 -define(RESOLVE_KEY, {?KEY_NAMED, 417029151391865238, <<"resolve">>}).
--define(SET_KEY, {?KEY_NAMED, 97359314, <<"set">>}).
 -define(ADD_KEY, {?KEY_NAMED, 92639634, <<"add">>}).
 -define(WELL_KNOWN(N, Which), {?KEY_SYMBOL, -(1 bsl 33) + 2 - 4 * (N), {well_known_symbol, Which}}).
 -define(SYMBOL_TO_STRING_TAG, ?WELL_KNOWN(1, sym_to_string_tag)).

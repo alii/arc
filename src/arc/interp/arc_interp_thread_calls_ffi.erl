@@ -624,6 +624,12 @@ of_object(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
             end;
         _ when Which =:= object_prototype_to_string ->
             to_primitive(Fn, St, ?ENV, Site, Args, This, Token);
+        _ when Which =:= object_define_property;
+               Which =:= object_get_own_property_descriptor ->
+            case arc_rt_descriptor_ffi:call(Which, A, Args) of
+                {done, V, A1} -> ?MADE(V, A1);
+                miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+            end;
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end.
 

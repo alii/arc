@@ -1,6 +1,6 @@
 %% object model kernels; exports may answer miss for the general path
 -module(arc_rt_obj_ffi).
--export([index_writes_pass/1, set_prop_own_data/4, set_named/5,
+-export([index_writes_pass/1, as_dictionary/1, as_dictionary/3, set_prop_own_data/4, set_named/5,
          create_data_prop/4,
          get_named/4,
          get_named_site/4,
@@ -443,6 +443,20 @@ shaped_define(Shapes, Cell, K, V) ->
             end;
         _ -> miss
     end.
+
+%% a shaped object that leaves its shape
+as_dictionary(Cell) -> as_dictionary(?HELD_SHAPE(Cell), ?SHAPED_PROTO(Cell), Cell).
+
+as_dictionary(Shape, Proto, Cell) ->
+    Props = maps:map(fun(Slot, {K, Off}) -> held_entry(K, Slot, ?SLOT_AT(Cell, Off), Off) end,
+                     element(2, Shape)),
+    {?SOBJECT_TAG, ?ORDINARY, Proto, Props, ?ELEMS_NONE, true}.
+
+held_entry({?KEY_INDEX, _}, Slot, V, Seq) -> ?PLAIN_ENTRY(Slot, <<>>, V, Seq);
+held_entry({?KEY_PRIVATE, _, Text}, _, V, Seq) ->
+    {Text, V, ?META(Seq, ?WRITABLE bor ?CONFIGURABLE)};
+held_entry({?KEY_PRIVATE_METHOD, _, Text}, _, V, Seq) -> {Text, V, ?META(Seq, ?CONFIGURABLE)};
+held_entry({_, _, Text}, Slot, V, Seq) -> ?PLAIN_ENTRY(Slot, Text, V, Seq).
 
 %% in the order they were added, symbols last
 shaped_own_keys(Offs) ->

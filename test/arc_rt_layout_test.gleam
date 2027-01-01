@@ -669,9 +669,13 @@ pub fn keys_and_elements_test() {
       #("MESSAGE_KEY", "message"),
       #("DONE_KEY", "done"),
       #("VALUE_KEY", "value"),
+      #("WRITABLE_KEY", "writable"),
+      #("ENUMERABLE_KEY", "enumerable"),
+      #("CONFIGURABLE_KEY", "configurable"),
+      #("GET_KEY", "get"),
+      #("SET_KEY", "set"),
       #("ITERATOR_KEY", "iterator"),
       #("NEXT_KEY", "next"),
-      #("SET_KEY", "set"),
       #("ADD_KEY", "add"),
       #("CONSTRUCTOR_KEY", "constructor"),
       #("KEYS_KEY", "keys"),
@@ -1168,6 +1172,23 @@ pub fn accessor_entry_test() {
   assert at(acc, "ACCESSORPROPERTY_SET") == dyn(Some(s))
   assert at(acc, "ACCESSORPROPERTY_ENUMERABLE") == dyn(True)
   assert at(acc, "ACCESSORPROPERTY_SEQ") == dyn(78)
+  assert dyn(types.ParsedDesc(
+      value: None,
+      get: Some(g),
+      set: Some(s),
+      writable: None,
+      enumerable: Some(True),
+      configurable: Some(False),
+    ))
+    == dyn(#(
+      tag("PARSEDDESC_TAG"),
+      None,
+      Some(g),
+      Some(s),
+      None,
+      Some(True),
+      Some(False),
+    ))
 }
 
 pub fn step_and_resume_test() {
