@@ -1,16 +1,293 @@
 %% what regexp.gleam does once or more for every match
 -module(arc_rt_regexp_ffi).
--export([only_last_index/1, exec_result/5, captures/2, captures/3, by_name/2]).
+-export([test/3, exec/3, string_method/5, plain/3, run/6, find_plain/5, find/4, offset/2,
+         exec_answer/4, next_match/3]).
+-export([exec_result/5, captures/2, captures/3, by_name/2]).
 -export([replace_spans/4, fill_spans/4, spliced/5]).
--compile({inline, [spliced/5]}).
+-compile({inline, [spliced/5, replacer/1, plain_cell/3, first/3, statics/3, offset/2, text/1,
+                   index_at/2, slice/3]}).
 
 -include("../arc_rt_layout.hrl").
+-include("../arc_rt_arena.hrl").
 
-%% a regexp's own lastIndex when it has nothing else and neither reading nor writing
-%% it can run code or fail, else -1
-only_last_index(#{?KEY_ID(?LAST_INDEX_KEY) := {_, {?DATAPROPERTY_TAG, N, true, _, _, _}}} = Props)
-  when is_integer(N), N >= 0, map_size(Props) =:= 1 -> N;
-only_last_index(_) -> -1.
+-define(REGEXP, 'arc@rt@builtins@regexp').
+-define(REGEXP_SYMBOL, 'arc@rt@builtins@regexp_symbol').
+%% of a split
+-define(NO_LIMIT, 16#FFFFFFFF).
+%% under limits.max_string_bytes
+-define(MAX_ANSWER, 16#8000000).
+
+%% The first three are for the interpreter, and give {value, agent}, or not_plain when
+%% the call could run code or throw, which it then has to prepare for
+
+test(St, {?HANDLE_TAG, Id} = Regexp, S) ->
+    case plain_cell(itself_and_prototype, St, arena_get(Id, element(?AGENT_CELLS, St))) of
+        {plain, Compiled, LastIndex} -> run(test, St, Regexp, Compiled, LastIndex, S);
+        _ -> not_plain
+    end.
+
+exec(St, {?HANDLE_TAG, Id} = Regexp, S) ->
+    case plain_cell(itself, St, arena_get(Id, element(?AGENT_CELLS, St))) of
+        {plain, Compiled, LastIndex} -> run(exec, St, Regexp, Compiled, LastIndex, S);
+        _ -> not_plain
+    end.
+
+%% a method of the string S that is given a regexp first
+string_method(Method, St, S, {?HANDLE_TAG, Id} = Regexp, More) ->
+    case plain_cell(itself_and_symbols, St, arena_get(Id, element(?AGENT_CELLS, St))) of
+        {plain, Compiled, LastIndex} ->
+            string_method(Method, St, S, Regexp, Compiled, LastIndex, More);
+        _ -> not_plain
+    end.
+
+string_method(string_prototype_match, St, S, Regexp, Compiled, LastIndex, _) ->
+    ?REGEXP_SYMBOL:match_plain(St, Regexp, Compiled, LastIndex, S);
+string_method(string_prototype_search, St, S, Regexp, Compiled, LastIndex, _) ->
+    run(search, St, Regexp, Compiled, LastIndex, S);
+string_method(Method, St, S, Regexp, ?COMPILED_REGEXP(_, _, _, Global, _, _) = Compiled, LastIndex,
+              [With | _])
+  when ?IS_STR(With),
+       Method =:= string_prototype_replace
+         orelse Method =:= string_prototype_replace_all andalso Global ->
+    Size = byte_size(text(S)) + 1,
+    %% $' puts in up to all of S at every match
+    case Size * Size * (byte_size(text(With)) + 1) =< ?MAX_ANSWER of
+        true -> ?REGEXP_SYMBOL:replace_plain(St, Regexp, Compiled, LastIndex, S, replacer(text(With)));
+        false -> not_plain
+    end;
+string_method(string_prototype_split, St, S, _, Compiled, _, More) ->
+    Limit = case More of
+        [N | _] when is_integer(N), N >= 0, N < ?NO_LIMIT -> N;
+        [V | _] when V =/= undefined -> none;
+        _ -> ?NO_LIMIT
+    end,
+    case is_integer(Limit) andalso makes_regexps(St) of
+        true -> ?REGEXP_SYMBOL:split_known(St, Compiled, S, Limit);
+        false -> not_plain
+    end;
+string_method(string_prototype_match_all, St, S, Regexp,
+              ?COMPILED_REGEXP(_, _, _, true, _, _) = Compiled, LastIndex, _) ->
+    case makes_regexps(St) of
+        true -> ?REGEXP_SYMBOL:match_all_known(St, Regexp, Compiled, LastIndex, S);
+        false -> not_plain
+    end;
+string_method(_, _, _, _, _, _, _) -> not_plain.
+
+%% whether what a method of a plain regexp has work on a copy is a plain one too
+makes_regexps(St) ->
+    arc_rt_species_ffi:species_intact(St, element(?REALM_REGEXP, element(?AGENT_REALM, St))).
+
+%% replace.gleam's, for a text
+replacer(With) ->
+    case arc_rt_utf8_ffi:has_byte(With, $$) of
+        true -> {template, With};
+        false -> {text, With}
+    end.
+
+%% {plain, matcher, lastIndex} when nobody can tell what is read of a regexp, be it
+%%   itself                 its lastIndex
+%%   itself_and_prototype   exec and flags too, which its prototype has
+%%   itself_and_symbols     and what that has under symbols
+%% and its lastIndex is an index that can be written. Else not_plain
+plain(St, {?HANDLE_TAG, Id} = Regexp, Read) ->
+    case plain_cell(Read, St, arena_get(Id, element(?AGENT_CELLS, St))) of
+        unknown ->
+            St1 = ?REGEXP:looked_into(St, Regexp),
+            case plain_cell(Read, St1, arena_get(Id, element(?AGENT_CELLS, St1))) of
+                unknown -> {not_plain, St1};
+                Plain -> {Plain, St1}
+            end;
+        Plain -> {Plain, St}
+    end.
+
+%% or unknown, when there is no matcher yet or the prototype isn't as it was last seen
+plain_cell(Read, St, Cell) ->
+    case Cell of
+        {?SOBJECT_TAG, {?REGEXPOBJ_TAG, _, _, Compiled}, Proto,
+         #{?KEY_ID(?LAST_INDEX_KEY) := {_, {?DATAPROPERTY_TAG, LastIndex, true, _, _, _}}} = Props,
+         Symbols, _, _}
+          when is_integer(LastIndex), LastIndex >= 0,
+               (Read =:= itself orelse map_size(Props) =:= 1 andalso Symbols =:= []) ->
+            case Read =:= itself orelse untouched(Read, St, Proto) of
+                true when Compiled =:= ?NOT_COMPILED -> unknown;
+                true -> {plain, Compiled, LastIndex};
+                false -> not_plain;
+                unknown -> unknown
+            end;
+        _ -> not_plain
+    end.
+
+%% whether Proto is the realm's own, as it was made
+untouched(Read, St, {?SOME, Proto}) ->
+    Cells = element(?AGENT_CELLS, St),
+    case element(?REALM_REGEXP, element(?AGENT_REALM, St)) of
+        {?BUILTINPAIR_TAG, {?HANDLE_TAG, Id} = Own, {?HANDLE_TAG, Constructor}}
+          when Proto =:= Own ->
+            case arena_get(Constructor, Cells) of
+                {?SOBJECT_TAG, ?REGEXP_CONSTRUCTOR(Seen, Symbols), _, _, _, _, _} ->
+                    case arena_get(Id, Cells) of
+                        Seen -> Symbols orelse Read =:= itself_and_prototype;
+                        _ -> unknown
+                    end;
+                _ -> unknown
+            end;
+        _ -> false
+    end;
+untouched(_, _, ?NONE) -> false.
+
+%% One run of a plain regexp on S: what the caller wants to know of it, which is for
+%%   test     whether there is a match
+%%   exec     the array about it, or null
+%%   search   the index where it begins, or -1
+%%   find     the match itself, or no_match
+%% and the agent with lastIndex and RegExp's statics written in one go
+run(Want, St, Regexp, ?COMPILED_REGEXP(_, _, _, Global, Sticky, _) = Compiled, LastIndex, S) ->
+    %% search puts lastIndex back to what it was
+    Moves = Want =/= search andalso (Global orelse Sticky),
+    Offset = case Moves of
+        true -> offset(S, LastIndex);
+        false -> 0
+    end,
+    case first(Compiled, S, Offset) of
+        give_up ->
+            {Found, St1} = ?REGEXP:find_long(St, Compiled, S, Offset),
+            ran(Want, St1, Regexp, Compiled, Moves, LastIndex, S, Found);
+        Found -> ran(Want, St, Regexp, Compiled, Moves, LastIndex, S, Found)
+    end.
+
+%% a step of the iterator that matchAll gave, which Cell is, as iter_step gives it.
+%% iter_miss if it could run somebody's code
+next_match(St, _, {?SOBJECT_TAG, {?REGEXPSTRINGITERATOR_TAG, _, ?MATCHES_DONE}, _, _, _, _, _}) ->
+    {advanced, true, undefined, St};
+next_match(St, Id, {?SOBJECT_TAG, {?REGEXPSTRINGITERATOR_TAG, S, ?MATCH_FROM(Offset, Matcher)},
+                    _, _, _, _, _} = Cell) ->
+    {?SOBJECT_TAG, {?REGEXPOBJ_TAG, _, _, Compiled}, Proto, _, _, _, _} = Matcher,
+    case Compiled =/= ?NOT_COMPILED andalso untouched(itself_and_prototype, St, Proto) of
+        true -> next_match(St, Id, Cell, S, Offset, Matcher, Compiled);
+        unknown ->
+            case ?REGEXP:proto_pristine(St) of
+                {true, St1} -> next_match(St1, Id, Cell, S, Offset, Matcher, Compiled);
+                {false, _} -> iter_miss
+            end;
+        false -> iter_miss
+    end;
+next_match(_, _, _) -> iter_miss.
+
+next_match(St, Id, Cell, S, Offset, Matcher, Compiled) ->
+    case find(St, Compiled, S, Offset) of
+        {no_match, St1} ->
+            Cells = stepped(St1, Id, Cell, S, ?MATCHES_DONE),
+            {advanced, true, undefined, setelement(?AGENT_CELLS, St1, Cells)};
+        {{match, {Start, Size}, _} = Match, St1} ->
+            Next = case Size of
+                0 -> arc_bytes_ffi:next_char_boundary(text(S), Start);
+                _ -> Start + Size
+            end,
+            Cells = stepped(St1, Id, Cell, S, ?MATCH_FROM(Next, Matcher)),
+            {Array, St2} = exec_answer(St1, Cells, Compiled, S, Match),
+            {advanced, false, Array, St2}
+    end.
+
+stepped(St, Id, Cell, S, Step) ->
+    Kind = {?REGEXPSTRINGITERATOR_TAG, S, Step},
+    arc_rt_arena_ffi:set(Id, setelement(?SOBJECT_KIND, Cell, Kind), element(?AGENT_CELLS, St)).
+
+find_plain(St, Regexp, Compiled, LastIndex, S) ->
+    run(find, St, Regexp, Compiled, LastIndex, S).
+
+%% {match, agent} for the first match at or after a byte offset, or right there if the
+%% regexp is sticky. A long string is only gone through if that takes more than a look
+find(St, Compiled, S, Offset) ->
+    case first(Compiled, S, Offset) of
+        give_up -> ?REGEXP:find_long(St, Compiled, S, Offset);
+        Found -> {Found, St}
+    end.
+
+first(?COMPILED_REGEXP(Program, Groups, _, _, Sticky, _), S, Offset) ->
+    arc_regexp_ffi:find_short(Program, Groups, text(S), Offset, Sticky).
+
+ran(Want, St, Regexp, _, Moves, LastIndex, _, no_match) ->
+    Answer = case Want of
+        test -> false;
+        exec -> null;
+        search -> -1;
+        find -> no_match
+    end,
+    case Moves andalso LastIndex =/= 0 of
+        true ->
+            Cells = moved(element(?AGENT_CELLS, St), Regexp, 0),
+            {Answer, setelement(?AGENT_CELLS, St, Cells)};
+        false -> {Answer, St}
+    end;
+ran(Want, St, Regexp, Compiled, Moves, LastIndex, S, {match, {Start, Size}, _} = Match) ->
+    Cells = element(?AGENT_CELLS, St),
+    Cells1 = case Moves andalso index_at(S, Start + Size) of
+        Next when is_integer(Next), Next =/= LastIndex -> moved(Cells, Regexp, Next);
+        _ -> Cells
+    end,
+    case Want of
+        test -> {true, matched(St, Cells1, S, Match)};
+        exec -> exec_answer(St, Cells1, Compiled, S, Match);
+        search -> {index_at(S, Start), matched(St, Cells1, S, Match)};
+        find -> {Match, matched(St, Cells1, S, Match)}
+    end.
+
+%% the cells with a plain regexp's lastIndex at Next
+moved(Cells, {?HANDLE_TAG, Id}, Next) ->
+    arc_rt_arena_ffi:set(Id, with_last_index(arena_get(Id, Cells), Next), Cells).
+
+with_last_index(
+  {?SOBJECT_TAG, Kind, Proto,
+   #{?KEY_ID(?LAST_INDEX_KEY) := {Text, {_, _, Writable, Enumerable, Configurable, Seq}}} = Props,
+   Symbols, Els, Extensible}, Next) ->
+    LastIndex = {?DATAPROPERTY_TAG, Next, Writable, Enumerable, Configurable, Seq},
+    {?SOBJECT_TAG, Kind, Proto, Props#{?KEY_ID(?LAST_INDEX_KEY) := {Text, LastIndex}},
+     Symbols, Els, Extensible}.
+
+%% always, like v8, because leaving one out would leave stale statics
+matched(St, Cells, S, Match) when tuple_size(St) =:= ?AGENT_SIZE ->
+    setelement(?AGENT_REGEXP_STATICS, setelement(?AGENT_CELLS, St, Cells), statics(St, S, Match)).
+
+statics(St, S, Match) ->
+    Regexp = element(?REALM_REGEXP, element(?AGENT_REALM, St)),
+    {?BUILTINPAIR_TAG, _, {?HANDLE_TAG, Constructor}} = Regexp,
+    Text = text(S),
+    case element(?AGENT_REGEXP_STATICS, St) of
+        ?LEGACY_STATICS(Constructor, _, _, _, Others) ->
+            ?LEGACY_STATICS(Constructor, Text, Text, Match, Others);
+        _ -> ?REGEXP:legacy_statics_after(St, Text, Match)
+    end.
+
+%% the array for a match, for which a regexp's lastIndex has been set
+exec_answer(St, Compiled, S, Match) ->
+    exec_answer(St, element(?AGENT_CELLS, St), Compiled, S, Match).
+
+exec_answer(St, Cells, ?COMPILED_REGEXP(_, _, ?NO_GROUP_NAMES, _, _, false), S,
+            {match, {Start, Size}, Groups} = Match) when tuple_size(St) =:= ?AGENT_SIZE ->
+    Values = [slice(S, Start, Size) | captures(S, Groups, [])],
+    Id = element(?AGENT_NEXT_ID, St),
+    Cell = exec_result(St, Values, index_at(S, Start), S, undefined),
+    Cells1 = arc_rt_arena_ffi:set(Id, Cell, Cells),
+    {{?HANDLE_TAG, Id},
+     setelement(?AGENT_REGEXP_STATICS,
+                setelement(?AGENT_NEXT_ID, setelement(?AGENT_CELLS, St, Cells1), Id + 1),
+                statics(St, S, Match))};
+exec_answer(St, Cells, Compiled, S, {match, Whole, Groups} = Match) ->
+    ?REGEXP:exec_with_names(matched(St, Cells, S, Match), Compiled, S, Whole, Groups).
+
+text(S) when is_binary(S) -> S;
+text({?STR_TAG, Text, _, _}) -> Text.
+
+%% where an index is in the text, or one past the end
+offset(S, I) when is_binary(S); I =:= 0 -> I;
+offset({?STR_TAG, Text, Length, _}, I) when I > Length -> byte_size(Text) + 1;
+offset(S, I) -> arc_rt_js_string_ffi:byte_offset(S, I).
+
+index_at(S, Offset) when is_binary(S) -> Offset;
+index_at(S, Offset) -> arc_rt_js_string_ffi:index_at(S, Offset).
+
+slice(S, Start, Size) when is_binary(S) -> ?PIECE(S, Start, Size);
+slice(S, Start, Size) -> arc_rt_js_string_ffi:byte_slice(S, Start, Size).
 
 %% §22.2.7.2 from step 20, with no indices. Values are the match and its groups.
 %% No seq handed out since is below 3, so what gets added later comes after these
@@ -30,13 +307,11 @@ exec_result(St, Values, Index, Subject, GroupsValue) ->
 captures(_, []) -> [];
 captures(Subject, Spans) -> captures(Subject, Spans, []).
 
-captures(Subject, [Span | Spans], Rest) ->
-    [capture(Subject, Span) | captures(Subject, Spans, Rest)];
-captures(_, [], Rest) -> Rest.
-
 %% a group that took no part starts at -1
-capture(_, {-1, _}) -> undefined;
-capture(Subject, {Start, Length}) -> arc_rt_js_string_ffi:byte_slice(Subject, Start, Length).
+captures(Subject, [{-1, _} | Spans], Rest) -> [undefined | captures(Subject, Spans, Rest)];
+captures(Subject, [{Start, Size} | Spans], Rest) ->
+    [slice(Subject, Start, Size) | captures(Subject, Spans, Rest)];
+captures(_, [], Rest) -> Rest.
 
 %% the value of each name, which is that of the group with it that took part
 by_name(Names, Values) ->

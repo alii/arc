@@ -203,7 +203,10 @@ cat "$WEBSITE"/atomvm_patches/*.patch | shasum -a 256 | cmp -s - "$OUT/AtomVM.pa
 }
 
 # A function the shim lacks is only found missing when a script reaches it.
-for fn in $(grep -rhoE '"arc_regexp_ffi", "[a-z_]+"' "$REPO_ROOT/src" | cut -d'"' -f4 | sort -u); do
+for fn in $({
+  grep -rhoE '"arc_regexp_ffi", "[a-z_]+"' "$REPO_ROOT/src" | cut -d'"' -f4
+  grep -hoE 'arc_regexp_ffi:[a-z_]+' "$REPO_ROOT/src/arc/rt/builtins/arc_rt_regexp_ffi.erl" | cut -d: -f2
+} | sort -u); do
   grep -q "^$fn(" "$WEBSITE/atomvm_shims/arc_regexp_ffi.erl" || {
     echo "atomvm_shims/arc_regexp_ffi.erl has no $fn" >&2
     exit 1

@@ -281,11 +281,14 @@ draft_ran(#frame{func = #func_template{id = Id} = Draft} = F, L, A, ?RS) ->
 
 with_meta(#agent{store = Store} = A, Meta) -> A#agent{store = Store#store{meta = Meta}}.
 
+with_callees(#agent{store = Store} = A, Callees) ->
+    A#agent{store = Store#store{callees = Callees}}.
+
 %% Fn has its last code now, for the sites that knew it before
-completed(#agent{callees = Callees} = A, Fn, Kind) ->
+completed(A, Fn, Kind) ->
     case ?CALLS:callee(Kind) of
         none -> A;
-        Facts -> A#agent{callees = arc_rt_callees_ffi:fill(Fn, Facts, Callees)}
+        Facts -> with_callees(A, arc_rt_callees_ffi:fill(Fn, Facts, ?CALLEES(A)))
     end.
 
 round_again(Pc, S) ->
@@ -366,9 +369,9 @@ placed_one({Seen, P, {found, K, V, Facts, Through}}, A) ->
     {{Seen, P, {V, Place, Id}}, A1};
 placed_one(Hint, A) -> {Hint, A}.
 
-remembered(#agent{callees = Callees} = A, Sought, Through, Found, Facts) ->
-    {Place, Id, Callees1} = arc_rt_callees_ffi:add(Sought, Through, Found, Facts, Callees),
-    {Place, Id, A#agent{callees = Callees1}}.
+remembered(A, Sought, Through, Found, Facts) ->
+    {Place, Id, Callees} = arc_rt_callees_ffi:add(Sought, Through, Found, Facts, ?CALLEES(A)),
+    {Place, Id, with_callees(A, Callees)}.
 
 %% what a call at Pc would call now, or none
 called(A, Pc, Arity, Ops, L) ->

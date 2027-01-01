@@ -801,17 +801,34 @@ pub type LegacyStatic {
   LegacyParen9
 }
 
+/// where one run of a regexp matched, in bytes; a group that took no part starts
+/// at -1
+pub type Match {
+  Match(whole: #(Int, Int), groups: List(#(Int, Int)))
+  NoMatch
+}
+
+/// the last match in a realm, which `RegExp.$1` and the like are read from
 pub type LegacyStatics {
   LegacyStatics(
+    // the id of the RegExp they are read from
+    constructor: Int,
     input: String,
     subject: String,
-    whole: #(Int, Int),
-    groups: List(#(Int, Int)),
+    found: Match,
+    // those of other realms, by the same id. Theirs are empty
+    others: Dict(Int, LegacyStatics),
   )
 }
 
-pub fn empty_legacy_statics() -> LegacyStatics {
-  LegacyStatics(input: "", subject: "", whole: #(0, 0), groups: [])
+pub fn no_legacy_statics(constructor: Int) -> LegacyStatics {
+  LegacyStatics(
+    constructor:,
+    input: "",
+    subject: "",
+    found: NoMatch,
+    others: dict.new(),
+  )
 }
 
 /// what a realm remembers about its regexps
@@ -1658,11 +1675,10 @@ pub type IteratorRecord {
 
 // how what matchAll gives finds the next match
 pub type MatchAllStep {
-  // from this byte offset. Nobody else has the matcher, so its lastIndex is not
-  // kept up to date
-  MatchFrom(offset: Int)
+  // from this byte offset, with a regexp that nobody can get at
+  MatchFrom(offset: Int, matcher: Cell)
   // by calling the matcher's exec
-  MatchByExec(global: Bool)
+  MatchByExec(matcher: Handle, global: Bool)
   MatchesDone
 }
 
@@ -1780,7 +1796,7 @@ pub type ObjKind {
   MapIterator(target: Handle, index: Int, kind: MapIterKind)
   SetIterator(target: Handle, index: Int, kind: SetIterKind)
   StringIterator(source: String, index: Int)
-  RegExpStringIterator(matcher: Handle, subject: JsVal, step: MatchAllStep)
+  RegExpStringIterator(subject: JsVal, step: MatchAllStep)
   PromiseObj(state: PromiseState, is_handled: Bool)
   GeneratorObj(data: Handle)
   AsyncGeneratorObj(data: Handle)
@@ -2235,10 +2251,8 @@ pub type JsOps {
 // what a heap write leaves alone, kept out of the record it copies
 pub type Store {
   Store(
-    // `RegExp.$1` and the like, by the id of the constructor they are read from.
-    // Every match writes them, and a write to the constructor's own cell would
-    // copy the table it is in
-    regexp_statics: Dict(Int, LegacyStatics),
+    // what threaded code goes straight to, see arc_rt_callees_ffi
+    callees: Callees,
     shapes: Dict(Int, ShapeDesc),
     next_shape: Int,
     ics: Dict(Int, IcEntry),
@@ -2387,8 +2401,8 @@ pub type Agent {
     frames: List(FrameInfo),
     realm: Realm,
     store: Store,
-    // what threaded code goes straight to, see arc_rt_callees_ffi
-    callees: Callees,
+    // here because every match writes them
+    regexp_statics: LegacyStatics,
     // what the running realm's global names were last read as, by key id;
     // emptied by whatever could change an answer
     globals: Dict(Int, #(String, JsVal)),
