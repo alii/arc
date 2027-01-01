@@ -464,8 +464,16 @@ char_at_offset(B, Off) when Off >= 0, Off < byte_size(B) ->
 char_at_offset(_, _) -> ?NONE.
 
 %% every unit as a string of its own
-units({?STR_TAG, B, _, {_, _}}) -> [char(U) || U <- arc_rt_wtf8_ffi:units(B)];
+units({?STR_TAG, B, _, {_, _}}) -> wide_units(B);
 units(S) -> chars(S).
+
+wide_units(<<A, B, C, D, R/binary>>) when (A bor B bor C bor D) < 16#80 ->
+    [?ASCII_CHAR(A), ?ASCII_CHAR(B), ?ASCII_CHAR(C), ?ASCII_CHAR(D) | wide_units(R)];
+wide_units(<<C/utf8, R/binary>>) when C >= 16#10000 ->
+    [char(?HIGH_HALF(C)), char(?LOW_HALF(C)) | wide_units(R)];
+wide_units(<<C/utf8, R/binary>>) -> [char(C) | wide_units(R)];
+wide_units(<<?HALF(Hi, Lo), R/binary>>) -> [char(?HALF_OF(Hi, Lo)) | wide_units(R)];
+wide_units(<<>>) -> [].
 
 from_codepoints(Codepoints) -> from_text(?SETTLED(arc_rt_wtf8_ffi:from_units(Codepoints))).
 

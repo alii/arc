@@ -985,6 +985,7 @@ pub fn find_long(
       #(run_on_text(program, group_count, text, from, sticky, True), st)
     }
     CompiledRegExp(program:, group_count:, sticky:, ..), False -> {
+      let program = program_from(program, s, from)
       let #(Subject(text:, well_formed:, places:), st) = subject(st, program, s)
       let found = case places {
         InPlace ->
@@ -1047,6 +1048,13 @@ fn program_for(
     AsItIs | Units -> program
   }
 }
+
+@external(erlang, "arc_rt_regexp_ffi", "program_from")
+fn program_from(
+  program: types.RegExpProgram,
+  s: JsVal,
+  from: Int,
+) -> types.RegExpProgram
 
 @external(erlang, "arc_rt_regexp_ffi", "for_halves")
 fn for_halves(program: types.RegExpProgram) -> types.RegExpProgram

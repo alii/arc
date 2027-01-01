@@ -136,3 +136,22 @@ pub fn regexes_test() {
     )
     == "''"
 }
+
+/// A loop like these takes in both halves, so it can read the text as it is. The ones
+/// after them can't: they can stop halfway
+pub fn regexes_that_loop_over_pairs_test() {
+  assert wrong(
+      "
+    const words = `a${globe} ${globe}b ${high} ${globe}${globe}`, from = (r, at, s = words) => { r.lastIndex = at; const m = r.exec(s); return m && [m.index, r.lastIndex, ...m].join() };
+    is(words.match(/[^ ]+/g).join(), `a${globe},${globe}b,${high},${globe}${globe}`); is(words.replace(/\\S+/g, m => m.length), '3 3 1 4'); is(words.search(/\\W+$/), 7);
+    is(from(/[^ ]+/g, 2), `2,3,${low}`); is(from(/[^ ]+/y, 5), `5,7,${low}b`); is(from(/[^ ]+/g, 3), `4,7,${globe}b`); is(from(/([^ ]+) ([^ ]+)/g, 2), `2,7,${low} ${globe}b,${low},${globe}b`);
+    is(from(/(?<=a)[^ ]+/g, 1), `1,3,${globe}`); is(from(/(?<=\\ud83c)[^ ]+/g, 1), `2,3,${low}`); is(from(/\\b.+/g, 2), `6,14,${words.slice(6)}`);
+    is(globe.match(/[^ ]+?/g).length, 2); is(globe.match(/.+?$/g).length, 1); is(globe.match(/[^ ]/g).length, 2); is(globe.match(/[^ ]*/g).join('-'), `${globe}-`);
+    is(/[^ ]+(?!.)/.exec(globe)[0], globe); is(/[^ ]+(?=.)/.exec(globe)[0], high); is(/(.+)(.+)/.exec(globe)[2], low); is(/(.+)\\1/.exec(globe + high), null);
+    is(/.{3}/.exec(globe + globe)[0], globe + high); is(/(?:.+){3}/.test(globe), false); is(/^(?:.+,)+$/.test(`${globe},${low},`), true);
+    const long = `${globe}, \"${globe}\" ${low} `.repeat(300);
+    is(long.match(/[^ ]+/g).length, 900); is(long.match(/\"[^\"]+\"/g)[299].length, 4); is(long.replace(/[^ ]+/g, '').length, 900); is(long.split(/[^ ]+/).length, 901);
+    is(from(/[^ ]+/g, 1, long), `1,3,${low},`); is(from(/[^ ]+/g, 6, long), `6,8,${low}\"`); is([...long.matchAll(/[^ ]+/g)][899].index, long.length - 2); is(long.match(/./g).length, long.length);",
+    )
+    == "''"
+}

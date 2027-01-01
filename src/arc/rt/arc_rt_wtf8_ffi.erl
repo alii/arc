@@ -5,7 +5,7 @@
 -export([codepoint_start/2, after_unit/2]).
 -export([codepoints/1, units/1, from_units/1, to_utf16/2, from_utf16/2]).
 -export([order/2, sort_key/1]).
--export([can_split/1, stand_ins/2, there/2, back/2]).
+-export([can_split/1, stand_ins/2, there/2, back/2, last_near/3, back_by/3]).
 
 -include("arc_rt_wtf8.hrl").
 
@@ -265,6 +265,22 @@ back(Map, At) ->
         none -> At;
         {Here, There} -> Here + At - There
     end.
+
+%% back/2 in two steps, the first of which gives how many of the map's pairs are at or
+%% before At. It looks from Near down, for an At that is where that was found or before it
+last_near(_, _, 0) -> 0;
+last_near(Map, At, Near) ->
+    Skip = Near * 8 - 4,
+    case Map of
+        <<_:Skip/binary, There:32, _/binary>> when There > At -> last_near(Map, At, Near - 1);
+        _ -> Near
+    end.
+
+back_by(_, 0, At) -> At;
+back_by(Map, Count, At) ->
+    Skip = Count * 8 - 8,
+    <<_:Skip/binary, Here:32, There:32, _/binary>> = Map,
+    Here + At - There.
 
 %% the last of the map's pairs that is at or before At, by what it has Column bytes in
 last(Map, Column, At) -> last(Map, Column, At, 0, byte_size(Map) div 8).

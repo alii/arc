@@ -4,7 +4,7 @@
          exec_answer/4, next_match/3]).
 -export([exec_result/5, captures/2, captures/3, by_name/2]).
 -export([replace_spans/4, fill_spans/4, spliced/5]).
--export([reading/2, for_halves/1, in_original/4, all_in_original/4, escaped_source/1]).
+-export([reading/2, program_from/3, for_halves/1, in_original/4, all_in_original/4, escaped_source/1]).
 -compile({inline, [joined/5, replacer/1, plain_cell/3, first/3, began/3, statics/3,
                    offset/2, text/1, index_at/2, slice/3, past_empty/3]}).
 
@@ -214,6 +214,7 @@ first(?COMPILED_REGEXP(Program, Groups, _, _, Sticky, _), S, Offset) ->
 began(Compiled, {?STR_TAG, Text, _, {_, _}}, Offset) ->
     case Compiled of
         ?COMPILED_REGEXP({_, _, _, units}, _, _, _, _, _) -> Offset;
+        ?COMPILED_REGEXP({_, _, _, {loops, _}}, _, _, _, _, _) -> Offset;
         _ -> arc_rt_wtf8_ffi:codepoint_start(Text, Offset)
     end;
 began(_, _, Offset) -> Offset.
@@ -236,7 +237,18 @@ reading({_, _, _, _}, {?STR_TAG, Text, _, {half, _}}) ->
     end;
 reading(_, _) -> as_it_is.
 
+%% the program for a run from a byte offset, which has to read by half if it begins halfway
+%% a codepoint and can otherwise take both halves at once
+program_from({Matcher, Short, CanSkipCheck, {loops, _}} = Program, S, Offset) ->
+    Text = text(S),
+    case arc_rt_wtf8_ffi:codepoint_start(Text, Offset) of
+        Offset -> Program;
+        _ -> {Matcher, Short, CanSkipCheck, units}
+    end;
+program_from(Program, _, _) -> Program.
+
 %% the program for such a text with only halves that are by themselves replaced
+for_halves({_, Short, CanSkipCheck, {loops, Wide}}) -> {Wide, Short, CanSkipCheck, Wide};
 for_halves({_, Short, CanSkipCheck, Wide}) -> {Wide, Short, CanSkipCheck, Wide}.
 
 %% a match in a text with stand-ins, with the spans that it has in the string's own. The
@@ -246,8 +258,21 @@ in_original({match, Whole, Groups}, Map, Cut, CutThere) ->
      [original(Group, Map, Cut, CutThere) || Group <- Groups]};
 in_original(no_match, _, _, _) -> no_match.
 
+%% the same for matches that come last first. Each is looked for from where the one
+%% before it was, as they can be close together
 all_in_original(Found, Map, Cut, CutThere) ->
-    [in_original(Match, Map, Cut, CutThere) || Match <- Found].
+    all_in_original(Found, Map, Cut, CutThere, byte_size(Map) div 8).
+
+all_in_original([{match, {Start, Size}, Groups} | Found], Map, Cut, CutThere, Near) ->
+    From = CutThere + Start,
+    Last = arc_rt_wtf8_ffi:last_near(Map, From + Size, Near),
+    First = arc_rt_wtf8_ffi:last_near(Map, From, Last),
+    Start1 = arc_rt_wtf8_ffi:back_by(Map, First, From) - Cut,
+    Until = arc_rt_wtf8_ffi:back_by(Map, Last, From + Size) - Cut,
+    [{match, {Start1, Until - Start1},
+      [original(Group, Map, Cut, CutThere) || Group <- Groups]}
+     | all_in_original(Found, Map, Cut, CutThere, First)];
+all_in_original([], _, _, _, _) -> [].
 
 original({-1, _} = None, _, _, _) -> None;
 original({Start, Size}, Map, Cut, CutThere) ->

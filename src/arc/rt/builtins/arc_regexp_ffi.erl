@@ -8,6 +8,22 @@
 -define(PATIENCE, 8).
 -define(NEAR, 48).
 
+%% what some of a pattern does to codepoints past U+FFFF, for wide_reading/1. A loop over
+%% those takes both halves of one, unless what follows can take the second
+-record(reads, {
+    %% always takes something
+    takes = false,
+    %% can begin with such a loop
+    open = false,
+    %% the kind of a loop that it can end in, which is none, greedy or lazy
+    loop = none,
+    %% can take nothing that isn't such a codepoint
+    through = true,
+    %% has such a loop
+    wide = false,
+    %% has something that can hold halfway a codepoint, or that depends on a group
+    inner = false}).
+
 has_flag(<<C, _/binary>>, <<C>>) -> true;
 has_flag(<<_, R/binary>>, F) -> has_flag(R, F);
 has_flag(<<>>, _) -> false.
@@ -33,8 +49,8 @@ newline_mode(<<_, Rest/binary>>, M, S) -> newline_mode(Rest, M, S).
 %% {Program, how many groups, [{Name, Group}]}. A program is never, or
 %% {Matcher, Short, CanSkipCheck, Wide}, where Wide is units if it has to read each
 %% half of a codepoint past U+FFFF by itself, else the matcher for a text that has
-%% halves by themselves, which is the same one if the pattern can't tell. Without u or v
-%% it has to unless it passes such a codepoint by anyway, see passes_wide/1
+%% halves by themselves, which is the same one if the pattern can't tell. That is
+%% {loops, Matcher} if it has to read by half only from halfway a codepoint
 compile(Written, Flags) ->
     Opts = flags_to_opts(Flags),
     Mode = unicode_mode(Flags),
@@ -49,9 +65,10 @@ compile(Written, Flags) ->
     end,
     Program = case matchers(Mode, Translated, Opts) of
         {ok, MP, units} ->
-            Wide = case passes_wide(Pattern) of
-                true -> MP;
-                false -> units
+            Wide = case wide_reading(Pattern) of
+                character -> MP;
+                loops -> {loops, MP};
+                units -> units
             end,
             {MP, arc_regexp_short_ffi:compile(Pattern, Flags), can_skip_check(), Wide};
         {ok, MP, Wide} ->
@@ -78,104 +95,168 @@ matchers(Mode, Translated, Opts) ->
         {error, _} = Error -> Error
     end.
 
-%% Whether a pattern without u or v has no match in or around the halves of a codepoint
-%% past U+FFFF, so that it is the same to read the two as one character. For that it can't
-%% have anything that takes one, and always has to take something. False if in doubt
-passes_wide(Pattern) -> passes_wide(Pattern, false, true, []).
-
-%% Takes is whether what came before in this alternative has to take something, and All
-%% whether the alternatives before it do. Outer has the same of the groups around it
-passes_wide(<<>>, Takes, All, []) -> Takes andalso All;
-passes_wide(<<$|, R/binary>>, Takes, All, Outer) -> passes_wide(R, false, All andalso Takes, Outer);
-passes_wide(<<$(, R/binary>>, Takes, All, Outer) ->
-    case R of
-        <<"?<", C, R1/binary>> when C =:= $=; C =:= $! ->
-            passes_wide(R1, false, true, [{look, Takes, All} | Outer]);
-        <<"?<", R1/binary>> ->
-            {_, R2} = take_group_name(R1),
-            passes_wide(R2, false, true, [{group, Takes, All} | Outer]);
-        <<$?, C, R1/binary>> when C =:= $=; C =:= $! ->
-            passes_wide(R1, false, true, [{look, Takes, All} | Outer]);
-        <<"?:", R1/binary>> -> passes_wide(R1, false, true, [{group, Takes, All} | Outer]);
-        <<$?, _/binary>> -> false;
-        _ -> passes_wide(R, false, true, [{group, Takes, All} | Outer])
-    end;
-passes_wide(<<$), R/binary>>, Takes, All, [{Kind, Takes1, All1} | Outer]) ->
-    after_item(R, Kind =:= group andalso Takes andalso All, Takes1, All1, Outer);
-passes_wide(<<C, R/binary>>, Takes, All, Outer) when C =:= $^; C =:= $$ ->
-    passes_wide(R, Takes, All, Outer);
-passes_wide(<<$., _/binary>>, _, _, _) -> false;
-passes_wide(<<"[^", _/binary>>, _, _, _) -> false;
-passes_wide(<<$[, R/binary>>, Takes, All, Outer) ->
-    case class_passes_wide(R) of
-        false -> false;
-        R1 -> after_item(R1, true, Takes, All, Outer)
-    end;
-passes_wide(<<$\\, C, R/binary>>, Takes, All, Outer) when C =:= $b; C =:= $B ->
-    passes_wide(R, Takes, All, Outer);
-%% what a group took can be nothing
-passes_wide(<<$\\, C, R/binary>>, Takes, All, Outer) when C >= $0, C =< $9 ->
-    after_item(past_digits(R), false, Takes, All, Outer);
-passes_wide(<<$\\, $k, _/binary>>, _, _, _) -> false;
-passes_wide(Pattern, Takes, All, Outer) ->
-    case narrow_character(Pattern) of
-        false -> false;
-        R -> after_item(R, true, Takes, All, Outer)
+%% How a pattern without u or v can read a codepoint past U+FFFF:
+%%   character   as one character, since it passes it by
+%%   loops       the same unless a run begins halfway one, as it takes those only in
+%%               loops that take both halves
+%%   units       as two
+%% For the first two no match can begin or end halfway a codepoint, so each match has to
+%% take something. In doubt it is units
+wide_reading(Pattern) ->
+    try alternatives(Pattern, #reads{}) of
+        {#reads{takes = true, wide = false}, <<>>} -> character;
+        %% what can hold halfway a codepoint could make a loop end there
+        {#reads{takes = true, inner = false, loop = Loop}, <<>>} when Loop =/= lazy -> loops;
+        _ -> units
+    catch
+        throw:units -> units
     end.
 
-%% past a quantifier, if there is one
-after_item(<<C, R/binary>>, _, Takes, All, Outer) when C =:= $*; C =:= $? ->
-    passes_wide(past_lazy(R), Takes, All, Outer);
-after_item(<<$+, R/binary>>, Item, Takes, All, Outer) ->
-    passes_wide(past_lazy(R), Takes orelse Item, All, Outer);
-after_item(<<${, C, _/binary>> = Pattern, Item, Takes, All, Outer) when C >= $0, C =< $9 ->
-    <<_, R/binary>> = Pattern,
+%% what some of a pattern reads, and the pattern after it. Before is the same of what
+%% comes before it in this alternative
+alternatives(Pattern, Before) ->
+    case Pattern of
+        <<$|, R/binary>> ->
+            {More, R1} = alternatives(R, #reads{}),
+            {either(Before, More), R1};
+        <<$), _/binary>> -> {Before, Pattern};
+        <<>> -> {Before, <<>>};
+        <<"(?:", R/binary>> -> group(R, Before);
+        <<"(?", C, R/binary>> when C =:= $=; C =:= $! -> look(R, Before);
+        <<"(?<", C, R/binary>> when C =:= $=; C =:= $! -> look(R, Before);
+        <<"(?<", R/binary>> -> group(element(2, take_group_name(R)), Before);
+        <<"(?", _/binary>> -> throw(units);
+        <<$(, R/binary>> -> group(R, Before);
+        <<C, R/binary>> when C =:= $^; C =:= $$ -> alternatives(R, Before);
+        <<$\\, $b, R/binary>> -> alternatives(R, Before);
+        <<$\\, $B, R/binary>> -> alternatives(R, Before#reads{inner = true});
+        <<$\\, $k, _/binary>> -> throw(units);
+        <<$\\, C, R/binary>> when C >= $0, C =< $9 ->
+            %% a group can have taken nothing
+            {_, R1} = times(past_digits(R)),
+            alternatives(R1, Before#reads{inner = true});
+        <<$., R/binary>> -> character(wide, R, Before);
+        <<"[^", R/binary>> ->
+            case class(R, narrow) of
+                {narrow, R1} -> character(wide, R1, Before);
+                {wide, R1} -> character(narrow, R1, Before)
+            end;
+        <<$[, R/binary>> ->
+            {Kind, R1} = class(R, narrow),
+            character(Kind, R1, Before);
+        _ ->
+            {Kind, R} = character(Pattern),
+            character(Kind, R, Before)
+    end.
+
+group(Pattern, Before) ->
+    {Reads, R} = in_group(Pattern),
+    case times(R) of
+        {{_, Most, _}, _} when Most =/= one, Reads#reads.open, Reads#reads.loop =/= none ->
+            throw(units);
+        {{0, _, _}, R1} ->
+            alternatives(R1, then(Before, Reads#reads{takes = false, through = true}));
+        {_, R1} -> alternatives(R1, then(Before, Reads))
+    end.
+
+look(Pattern, Before) ->
+    {#reads{wide = Wide}, R} = in_group(Pattern),
+    {_, R1} = times(R),
+    alternatives(R1, Before#reads{inner = true, wide = Wide orelse Before#reads.wide}).
+
+in_group(Pattern) ->
+    case alternatives(Pattern, #reads{}) of
+        {Reads, <<$), R/binary>>} -> {Reads, R};
+        _ -> throw(units)
+    end.
+
+character(Kind, Pattern, Before) ->
+    {Times, R} = times(Pattern),
+    alternatives(R, then(Before, case {Kind, Times} of
+        {narrow, {0, _, _}} -> #reads{};
+        {narrow, _} -> #reads{takes = true, through = false};
+        {wide, {Least, many, Loop}} ->
+            #reads{takes = Least =:= 1, open = true, loop = Loop, wide = true};
+        _ -> throw(units)
+    end)).
+
+%% one after the other
+then(#reads{loop = Loop}, #reads{open = true}) when Loop =/= none -> throw(units);
+then(A, B) ->
+    #reads{takes = A#reads.takes orelse B#reads.takes,
+           open = A#reads.open orelse A#reads.through andalso B#reads.open,
+           loop = case B#reads.through of
+               true -> either_loop(A#reads.loop, B#reads.loop);
+               false -> B#reads.loop
+           end,
+           through = A#reads.through andalso B#reads.through,
+           wide = A#reads.wide orelse B#reads.wide,
+           inner = A#reads.inner orelse B#reads.inner}.
+
+either(A, B) ->
+    #reads{takes = A#reads.takes andalso B#reads.takes,
+           open = A#reads.open orelse B#reads.open,
+           loop = either_loop(A#reads.loop, B#reads.loop),
+           through = A#reads.through orelse B#reads.through,
+           wide = A#reads.wide orelse B#reads.wide,
+           inner = A#reads.inner orelse B#reads.inner}.
+
+either_loop(none, Loop) -> Loop;
+either_loop(Loop, none) -> Loop;
+either_loop(greedy, greedy) -> greedy;
+either_loop(_, _) -> lazy.
+
+%% {{at least 0 or 1, one or many or counted, greedy or lazy}, the pattern after that}
+times(<<$*, R/binary>>) -> times(0, many, R);
+times(<<$+, R/binary>>) -> times(1, many, R);
+times(<<$?, R/binary>>) -> times(0, one, R);
+times(<<${, C, R/binary>>) when C >= $0, C =< $9 ->
     R1 = case past_digits(R) of
         <<$,, R2/binary>> -> past_digits(R2);
         R2 -> R2
     end,
     case R1 of
-        <<$}, R3/binary>> ->
-            passes_wide(past_lazy(R3), Takes orelse Item andalso C =/= $0, All, Outer);
-        _ -> false
+        <<$}, R3/binary>> when C =:= $0 -> times(0, counted, R3);
+        <<$}, R3/binary>> -> times(1, counted, R3);
+        _ -> throw(units)
     end;
-after_item(R, Item, Takes, All, Outer) -> passes_wide(R, Takes orelse Item, All, Outer).
+times(Pattern) -> {{1, one, greedy}, Pattern}.
 
-past_lazy(<<$?, R/binary>>) -> R;
-past_lazy(R) -> R.
+times(Least, Most, <<$?, R/binary>>) -> {{Least, Most, lazy}, R};
+times(Least, Most, R) -> {{Least, Most, greedy}, R}.
 
 past_digits(<<C, R/binary>>) when C >= $0, C =< $9 -> past_digits(R);
 past_digits(R) -> R.
 
-%% what follows the class, or false if it has something in it that is past U+D7FF
-class_passes_wide(<<$], R/binary>>) -> R;
-class_passes_wide(<<$\\, C, R/binary>>) when C >= $0, C =< $9; C =:= $k ->
-    class_passes_wide(R);
-class_passes_wide(Pattern) ->
-    case narrow_character(Pattern) of
-        false -> false;
-        R -> class_passes_wide(R)
+%% whether a class has all that is past U+D7FF or nothing of it
+class(<<$], R/binary>>, Kind) -> {Kind, R};
+class(<<$\\, C, R/binary>>, Kind) when C >= $0, C =< $9; C =:= $k -> class(R, Kind);
+class(Pattern, Kind) ->
+    case character(Pattern) of
+        {wide, R} -> class(R, wide);
+        {narrow, R} -> class(R, Kind)
     end.
 
-%% what follows a character or an escape for some, or false if one is past U+D7FF
-narrow_character(<<$\\, C, _/binary>>) when C =:= $D; C =:= $W; C =:= $S; C =:= $c -> false;
-narrow_character(<<$\\, $x, A, B, R/binary>> = Pattern) ->
+%% the same of a character or an escape
+character(<<$\\, C, R/binary>>) when C =:= $D; C =:= $W; C =:= $S -> {wide, R};
+character(<<$\\, $c, _/binary>>) -> throw(units);
+character(<<$\\, $x, A, B, R/binary>> = Pattern) ->
     case is_hex(A) andalso is_hex(B) of
-        true -> R;
-        false -> binary_part(Pattern, 2, byte_size(Pattern) - 2)
+        true -> {narrow, R};
+        false -> {narrow, binary_part(Pattern, 2, byte_size(Pattern) - 2)}
     end;
-narrow_character(<<$\\, $u, A, B, C, D, R/binary>> = Pattern) ->
+character(<<$\\, $u, A, B, C, D, R/binary>> = Pattern) ->
     case is_hex(A) andalso is_hex(B) andalso is_hex(C) andalso is_hex(D) of
         true ->
             case list_to_integer([A, B, C, D], 16) < 16#D800 of
-                true -> R;
-                false -> false
+                true -> {narrow, R};
+                false -> throw(units)
             end;
-        false -> binary_part(Pattern, 2, byte_size(Pattern) - 2)
+        false -> {narrow, binary_part(Pattern, 2, byte_size(Pattern) - 2)}
     end;
-narrow_character(<<$\\, R/binary>>) when R =/= <<>> -> narrow_character(R);
-narrow_character(<<C/utf8, R/binary>>) when C < 16#D800 -> R;
-narrow_character(_) -> false.
+character(<<$\\, R/binary>>) when R =/= <<>> -> character(R);
+character(<<C/utf8, R/binary>>) when C < 16#D800 -> {narrow, R};
+character(_) -> throw(units).
 
 %% a pattern with \u for each half of a surrogate pair, and for both of each codepoint
 %% past U+FFFF when those are two characters
