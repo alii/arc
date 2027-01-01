@@ -110,77 +110,60 @@ box_get(_, _) -> miss.
 instance_of(_, js_tdz, _) -> miss;
 instance_of(St, V, CId) when ?IS_HANDLE(CId) ->
     Cells = element(?AGENT_CELLS, St),
-    FP =
-        element(?BUILTINPAIR_PROTOTYPE,
-                element(?REALM_FUNCTION, element(?AGENT_REALM, St))),
-    case arc_rt_arena_ffi:get(CId, Cells) of
-        Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
-            Kind = kind_tag(element(?SOBJECT_KIND, Cell)),
-            case
-                (Kind =:= ?BYTECODEFN_TAG orelse Kind =:= ?COMPILEDFN_TAG
-                 orelse Kind =:= ?NATIVEFN_TAG)
-                andalso ordinary_has_instance(Cells, Cell, FP, ?MAX_PROTO_HOPS)
-            of
-                false -> miss;
-                true ->
-                    case V of
-                        VId when ?IS_HANDLE(VId) ->
-                            case element(?SOBJECT_PROPS, Cell) of
-                                #{?KEY_ID(?PROTOTYPE_KEY) := [PId | _]} when ?IS_HANDLE(PId) ->
-                                    chain_reaches(Cells, VId, PId, ?MAX_PROTO_HOPS);
-                                _ -> miss
-                            end;
-                        _ -> false
-                    end
+    case arena_get(CId, Cells) of
+        {?SOBJECT_TAG, Kind, Proto, Props, _, _}
+          when element(1, Kind) =:= ?BYTECODEFN_TAG; element(1, Kind) =:= ?COMPILEDFN_TAG;
+               element(1, Kind) =:= ?NATIVEFN_TAG ->
+            FP = element(?BUILTINPAIR_PROTOTYPE,
+                         element(?REALM_FUNCTION, element(?AGENT_REALM, St))),
+            case ordinary_has_instance(Cells, Proto, Props, FP, ?MAX_PROTO_HOPS) of
+                true when ?IS_HANDLE(V) ->
+                    case Props of
+                        #{?KEY_ID(?PROTOTYPE_KEY) := [PId | _]} when ?IS_HANDLE(PId) ->
+                            chain_reaches(Cells, V, PId, ?MAX_PROTO_HOPS);
+                        _ -> miss
+                    end;
+                true -> false;
+                false -> miss
             end;
         _ -> miss
     end;
 instance_of(_, _, _) -> miss.
 
-ordinary_has_instance(_, _, _, 0) -> false;
-ordinary_has_instance(Cells, Cell, FP, Fuel) ->
-    Keys = case element(1, Cell) of
-        ?SOBJECT_TAG -> element(?SOBJECT_PROPS, Cell);
-        {_, Offs} -> Offs;
-        _ -> #{}
-    end,
-    (not is_map_key(?KEY_ID(?SYMBOL_HAS_INSTANCE), Keys))
-        andalso case ?PROTO_OF(Cell) of
-                    ?NONE -> true;
-                    {?SOME, FP} -> true;
-                    {?SOME, P} -> plain_above(Cells, P, FP, Fuel - 1);
-                    _ -> false
-                end.
+%% whether what has Proto and Keys gets @@hasInstance from Function.prototype, FP
+ordinary_has_instance(_, _, _, _, 0) -> false;
+ordinary_has_instance(_, _, Keys, _, _) when is_map_key(?KEY_ID(?SYMBOL_HAS_INSTANCE), Keys) ->
+    false;
+ordinary_has_instance(_, ?NONE, _, _, _) -> true;
+ordinary_has_instance(_, {?SOME, FP}, _, FP, _) -> true;
+ordinary_has_instance(Cells, {?SOME, P}, _, FP, Fuel) ->
+    case arena_get(P, Cells) of
+        {?SOBJECT_TAG, Kind, _, _, _, _} when element(1, Kind) =:= ?PROXYOBJ_TAG -> false;
+        {?SOBJECT_TAG, _, Proto, Props, _, _} ->
+            ordinary_has_instance(Cells, Proto, Props, FP, Fuel - 1);
+        Cell when ?IS_SHAPED(Cell) ->
+            ordinary_has_instance(Cells, ?SHAPED_PROTO(Cell), ?OFFSETS(Cell), FP, Fuel - 1);
+        Cell -> ordinary_has_instance(Cells, ?PROTO_OF(Cell), #{}, FP, Fuel - 1)
+    end.
 
-plain_above(Cells, P, FP, Fuel) ->
-    Cell = arc_rt_arena_ffi:get(P, Cells),
-    (element(1, Cell) =/= ?SOBJECT_TAG
-     orelse kind_tag(element(?SOBJECT_KIND, Cell)) =/= ?PROXYOBJ_TAG)
-        andalso ordinary_has_instance(Cells, Cell, FP, Fuel).
-
+-compile({inline, [above_reaches/4]}).
 %% §7.3.22 step 7
 chain_reaches(_, _, _, 0) -> miss;
 chain_reaches(Cells, VId, PId, Fuel) ->
-    case arc_rt_arena_ffi:get(VId, Cells) of
-        Cell when element(1, Cell) =:= ?SOBJECT_TAG;
-                  ?IS_SHAPED(Cell);
-                  element(1, Cell) =:= ?SARRAY_TAG;
+    case arena_get(VId, Cells) of
+        Cell when ?IS_SHAPED(Cell) -> above_reaches(Cells, ?SHAPED_PROTO(Cell), PId, Fuel);
+        {?SOBJECT_TAG, Kind, _, _, _, _} when element(1, Kind) =:= ?PROXYOBJ_TAG -> miss;
+        {?SOBJECT_TAG, _, Proto, _, _, _} -> above_reaches(Cells, Proto, PId, Fuel);
+        Cell when element(1, Cell) =:= ?SARRAY_TAG;
                   element(1, Cell) =:= ?SCLOSURE_TAG;
                   element(1, Cell) =:= ?SARGUMENTS_TAG;
                   element(1, Cell) =:= ?SGENERATOR_TAG;
                   element(1, Cell) =:= ?SPROMISE_TAG ->
-            case element(1, Cell) =:= ?SOBJECT_TAG
-                 andalso kind_tag(element(?SOBJECT_KIND, Cell)) =:= ?PROXYOBJ_TAG of
-                true -> miss;
-                false ->
-                    case ?PROTO_OF(Cell) of
-                        ?NONE -> false;
-                        {?SOME, PId} -> true;
-                        {?SOME, Next} ->
-                            chain_reaches(Cells, Next, PId, Fuel - 1);
-                        _ -> miss
-                    end
-            end;
+            above_reaches(Cells, ?PROTO_OF(Cell), PId, Fuel);
         _ -> miss
     end.
 
+above_reaches(_, ?NONE, _, _) -> false;
+above_reaches(_, {?SOME, PId}, PId, _) -> true;
+above_reaches(Cells, {?SOME, Next}, PId, Fuel) -> chain_reaches(Cells, Next, PId, Fuel - 1);
+above_reaches(_, _, _, _) -> miss.
