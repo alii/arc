@@ -11,6 +11,7 @@ import arc/rt/builtins/iter_protocol.{
 }
 import arc/rt/builtins/realm_ops
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
+import arc/rt/integrity
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/ops as rt_ops
@@ -262,7 +263,7 @@ fn alloc_proto_with_symbols(
         props: prop_map.new(),
         symbol_props:,
         elements: NoElements,
-        extensible: True,
+        extensible: integrity.True,
       ),
     )
   #(h, rt_store.pin_root(st, h))

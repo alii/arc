@@ -7,6 +7,7 @@ import arc/rt/call.{
 import arc/rt/gather
 import arc/rt/gc as rt_gc
 import arc/rt/inspect as rt_inspect
+import arc/rt/integrity
 import arc/rt/iteration
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -560,7 +561,7 @@ fn alloc_shell(
       props: prop_map.new(),
       symbol_props: [],
       elements: types.NoElements,
-      extensible: True,
+      extensible: integrity.True,
     ),
   )
 }

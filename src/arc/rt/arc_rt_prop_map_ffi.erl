@@ -96,6 +96,7 @@ values(Props) -> [element(2, E) || E <- maps:values(Props)].
 fold(Props, Acc0, F) ->
     maps:fold(fun(Slot, E, Acc) -> F(Acc, key_at(Slot, E), element(2, E)) end, Acc0, Props).
 
+map_values(Props, _) when Props =:= #{} -> #{};
 map_values(Props, F) ->
     maps:map(fun(Slot, E) -> setelement(2, E, F(key_at(Slot, E), element(2, E))) end, Props).
 

@@ -11,6 +11,7 @@ import arc/rt/arena.{type Arena}
 import arc/rt/bytecode.{
   type EnvTuple, type FnFlags, type FuncTemplate, type SuspendedFrame,
 }
+import arc/rt/integrity.{type Integrity}
 import arc/rt/intl_data.{
   type BoundGetterService, type ConstructibleService, type IntlData,
   type IntlService,
@@ -1758,7 +1759,7 @@ pub type Cell {
     props: PropMap(Property),
     symbol_props: List(#(SymbolId, Property)),
     elements: JsElements,
-    extensible: Bool,
+    extensible: Integrity,
   )
   SBox(value: JsVal)
   SGenerator(state: GeneratorState, resume: Resume)
@@ -1797,7 +1798,7 @@ pub fn plain_object(
     props:,
     symbol_props: [],
     elements: NoElements,
-    extensible: True,
+    extensible: integrity.True,
   )
 }
 

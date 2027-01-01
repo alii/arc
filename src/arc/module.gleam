@@ -20,6 +20,7 @@ import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/call as rt_call
 import arc/rt/closure as rt_closure
 import arc/rt/inspect as rt_inspect
+import arc/rt/integrity
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
@@ -1387,7 +1388,7 @@ fn fill_deferred_namespace(
       symbol_props: [],
       elements: NoElements,
       // private field checks read this directly
-      extensible: False,
+      extensible: integrity.False,
     ),
   )
 }

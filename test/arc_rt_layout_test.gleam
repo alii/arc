@@ -16,6 +16,7 @@ import arc/parser
 import arc/rt/arena
 import arc/rt/bytecode.{type EnvTuple, type FnFlags, type FuncTemplate, FnFlags}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
+import arc/rt/integrity
 import arc/rt/lang as rt_lang
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -415,7 +416,7 @@ pub fn sobject_test() {
       props:,
       symbol_props:,
       elements:,
-      extensible: False,
+      extensible: integrity.False,
     )
   assert tag_of(obj) == tag("SOBJECT_TAG")
   assert size_of(obj) == idx("SOBJECT_SIZE")
@@ -510,6 +511,9 @@ pub fn keys_and_elements_test() {
   assert dyn(types.symbol_iterator) == tag("SYMBOL_ITERATOR")
   assert dyn(types.symbol_species) == tag("SYMBOL_SPECIES")
   assert dyn(NoElements) == tag("ELEMS_NONE")
+  assert dyn(integrity.Frozen) == tag("FROZEN")
+  assert dyn(integrity.True) == dyn(True)
+  assert dyn(integrity.False) == dyn(False)
   let arr = tree_array.from_list([types.mk_string("a")])
   assert tag_of(Dense(arr)) == tag("ELEMS_DENSE")
   let deep = tree_array.from_list(list.repeat(types.mk_int(0), 65))
@@ -560,7 +564,7 @@ pub fn kernel_macros_test() {
       props: prop_map.new(),
       symbol_props: [],
       elements: NoElements,
-      extensible: True,
+      extensible: integrity.True,
     )
   assert native_token(native) == dyn(ReturnThis)
   assert native_token(SObject(..native, kind: Ordinary)) == tag("NONE")

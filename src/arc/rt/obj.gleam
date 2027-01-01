@@ -5,6 +5,7 @@ import arc/internal/unsafe
 import arc/rt/buffer
 import arc/rt/bytecode.{FuncTemplate}
 import arc/rt/elements
+import arc/rt/integrity.{type Integrity}
 import arc/rt/limits
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
@@ -25,6 +26,7 @@ import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/pair
 import gleam/result
 import gleam/set
 import gleam/string
@@ -118,9 +120,10 @@ fn own_and_proto_of_cell(
       },
       proto,
     )
-    SObject(kind:, proto:, props:, symbol_props:, elements:, ..) -> #(
+    SObject(kind:, proto:, props:, symbol_props:, elements:, extensible:) -> #(
       case key {
-        StringKey(pk) -> own_property_of(st, kind, props, elements, pk)
+        StringKey(pk) ->
+          own_property_of(st, kind, props, elements, extensible, pk)
         SymbolKey(sym) -> own_symbol_property_of(symbol_props, sym)
       },
       proto,
@@ -164,7 +167,7 @@ pub fn as_sobject(cell: Cell) -> Cell {
         props: props,
         symbol_props: [],
         elements: types.NoElements,
-        extensible: True,
+        extensible: integrity.True,
       )
     }
     _ -> cell
@@ -204,6 +207,7 @@ fn own_property_of(
   kind: ObjKind,
   props: PropMap(Property),
   elements: JsElements,
+  extensible: Integrity,
   key: PropertyKey,
 ) -> Option(Property) {
   case kind, key {
@@ -250,7 +254,7 @@ fn own_property_of(
         Ok(DataProperty(writable:, enumerable:, configurable:, ..)) ->
           Some(DataProperty(
             value: types.mk_int(length),
-            writable:,
+            writable: writable && extensible != integrity.Frozen,
             enumerable:,
             configurable:,
             seq: 0,
@@ -258,7 +262,7 @@ fn own_property_of(
         _ ->
           Some(DataProperty(
             value: types.mk_int(length),
-            writable: True,
+            writable: extensible != integrity.Frozen,
             enumerable: False,
             configurable: False,
             seq: 0,
@@ -276,9 +280,9 @@ fn own_property_of(
           elements.get_option(elements, i)
           |> option.map(types.DataProperty(
             value: _,
-            writable: True,
+            writable: extensible != integrity.Frozen,
             enumerable: True,
-            configurable: True,
+            configurable: elements_configurable(extensible),
             seq: 0,
           ))
       }
@@ -302,6 +306,13 @@ fn own_property_of(
     BoundFn(target_name:, birth: BirthPending(_), ..), Named(_, "name") ->
       Some(birth_prop(types.mk_string("bound " <> target_name), 1))
     _, _ -> prop_map.get(props, key) |> option.from_result
+  }
+}
+
+fn elements_configurable(extensible: Integrity) -> Bool {
+  case extensible {
+    integrity.True | integrity.False -> True
+    integrity.Sealed | integrity.Frozen -> False
   }
 }
 
@@ -447,7 +458,7 @@ fn alloc_plain(st: Agent, entries: List(#(String, JsVal))) -> #(Handle, Agent) {
     props: prop_map.from_list(props),
     symbol_props: [],
     elements: types.NoElements,
-    extensible: True,
+    extensible: integrity.True,
   )
 }
 
@@ -460,7 +471,7 @@ pub fn new_object(st: Agent, proto: Option(Handle)) -> #(Handle, Agent) {
       props: prop_map.new(),
       symbol_props: [],
       elements: types.NoElements,
-      extensible: True,
+      extensible: integrity.True,
     ),
   )
 }
@@ -570,7 +581,7 @@ fn settle_birth(
             props: constructor_props(f),
             symbol_props: [],
             elements: types.NoElements,
-            extensible: True,
+            extensible: integrity.True,
           ),
         )
       let prototype =
@@ -698,7 +709,7 @@ pub fn set_prototype_of(
   use <- bool.guard(new_proto == current, #(Ok(Nil), st))
   // §10.4.7.2 object.prototype has an immutable prototype
   use <- bool.guard(obj == st.realm.object.prototype, #(Error(Immutable), st))
-  use <- bool.guard(!extensible, #(Error(NotExtensible), st))
+  use <- bool.guard(extensible != integrity.True, #(Error(NotExtensible), st))
   use <- bool.guard(would_create_cycle(st, obj, new_proto), #(Error(Cyclic), st))
   let st =
     rt_store.cell_update(st, obj, fn(cell) {
@@ -1207,18 +1218,17 @@ fn set_own_string(
   kind: ObjKind,
   props: PropMap(Property),
   elements: JsElements,
-  extensible extensible: Bool,
+  extensible extensible: Integrity,
   key key: PropertyKey,
   v v: JsVal,
 ) -> #(Bool, Agent) {
   case kind, key {
     ArrayObj(_), Named(_, "length") ->
-      case array_length_writable(props) {
+      case array_length_writable(props, extensible) {
         False -> #(False, st)
         True -> array_put_length(st, h, v)
       }
-    ArrayObj(length:), Index(i) -> {
-      let length_writable = array_length_writable(props)
+    ArrayObj(length:), Index(i) ->
       case prop_map.get(props, key) {
         Ok(DataProperty(writable: True, enumerable:, configurable:, seq:, ..)) ->
           write_props(
@@ -1237,13 +1247,14 @@ fn set_own_string(
             ),
           )
         Ok(_) -> #(False, st)
-        Error(Nil) ->
-          case
-            i >= length
-            && { !extensible || !length_writable }
-            || !extensible
-            && !elements.has(elements, i)
-          {
+        Error(Nil) -> {
+          let refused = case extensible {
+            integrity.True ->
+              i >= length && !array_length_writable(props, extensible)
+            integrity.False | integrity.Sealed -> !elements.has(elements, i)
+            integrity.Frozen -> True
+          }
+          case refused {
             True -> #(False, st)
             False -> {
               let new_len = int.max(length, i + 1)
@@ -1259,8 +1270,8 @@ fn set_own_string(
               #(True, st)
             }
           }
+        }
       }
-    }
     TypedArrayObj(buffer: buf, elem_kind:, byte_offset:, length:), Index(idx) ->
       case
         buffer.typed_array_element_live(
@@ -1306,7 +1317,7 @@ fn set_own_string(
           )
         Ok(_) -> #(False, st)
         Error(Nil) ->
-          case !extensible && !elements.has(elements, i) {
+          case extensible != integrity.True && !elements.has(elements, i) {
             True -> #(False, st)
             False -> {
               let st =
@@ -1332,7 +1343,7 @@ fn set_ordinary_string(
   st: Agent,
   h: Handle,
   props: PropMap(Property),
-  extensible extensible: Bool,
+  extensible extensible: Integrity,
   key key: PropertyKey,
   v v: JsVal,
 ) -> #(Bool, Agent) {
@@ -1355,7 +1366,7 @@ fn set_ordinary_string(
       )
     Ok(_) -> #(False, st)
     Error(Nil) ->
-      case extensible {
+      case extensible == integrity.True {
         False -> #(False, st)
         True -> {
           let #(prop, st) = rt_store.plain_property(st, v)
@@ -1369,7 +1380,7 @@ fn set_own_symbol(
   st: Agent,
   h: Handle,
   symbol_props: List(#(SymbolId, Property)),
-  extensible extensible: Bool,
+  extensible extensible: Integrity,
   sym sym: SymbolId,
   v v: JsVal,
 ) -> #(Bool, Agent) {
@@ -1392,7 +1403,7 @@ fn set_own_symbol(
       )
     Ok(_) -> #(False, st)
     Error(Nil) ->
-      case extensible {
+      case extensible == integrity.True {
         False -> #(False, st)
         True -> {
           let #(prop, st) = rt_store.plain_property(st, v)
@@ -1428,8 +1439,12 @@ fn write_symbol_props(
   #(True, st)
 }
 
-fn array_length_writable(props: PropMap(Property)) -> Bool {
-  case prop_map.get(props, names.length) {
+fn array_length_writable(
+  props: PropMap(Property),
+  extensible: Integrity,
+) -> Bool {
+  extensible != integrity.Frozen
+  && case prop_map.get(props, names.length) {
     Ok(DataProperty(writable:, ..)) -> writable
     Ok(AccessorProperty(..)) | Error(Nil) -> True
   }
@@ -1454,9 +1469,9 @@ fn to_array_length(st: Agent, v: JsVal) -> #(Int, Agent) {
 // coercion runs first and may freeze length, so re-read after
 fn array_put_length(st: Agent, h: Handle, v: JsVal) -> #(Bool, Agent) {
   let #(new_len, st) = to_array_length(st, v)
-  let assert SObject(kind: ArrayObj(length: old_len), props:, ..) =
+  let assert SObject(kind: ArrayObj(length: old_len), props:, extensible:, ..) =
     read_object(st, h)
-  case array_length_writable(props) {
+  case array_length_writable(props, extensible) {
     True -> array_set_length(st, h, new_len, old_len)
     False -> #(new_len == old_len, st)
   }
@@ -1480,9 +1495,23 @@ fn array_set_length(
     }
     False -> {
       // a non-configurable index stops the shrink at index + 1
-      let assert SObject(props:, ..) = read_object(st, h)
+      let assert SObject(props:, elements:, extensible:, ..) =
+        read_object(st, h)
+      let last_sealed = case elements_configurable(extensible) {
+        True -> None
+        False ->
+          elements.indices(elements)
+          |> list.last
+          |> option.from_result
+          |> option.then(fn(i) {
+            case i >= new_len {
+              True -> Some(i)
+              False -> None
+            }
+          })
+      }
       let blocked =
-        prop_map.fold(props, None, fn(acc, k, prop) {
+        prop_map.fold(props, last_sealed, fn(acc, k, prop) {
           case k {
             Index(i) if i >= new_len ->
               case types.prop_configurable(prop) {
@@ -1547,16 +1576,16 @@ pub fn define_own_prop(
   }
   let index_blocked = case kind, key {
     ArrayObj(length:), StringKey(Index(i)) ->
-      i >= length && !array_length_writable(props)
+      i >= length && !array_length_writable(props, extensible)
     _, _ -> False
   }
   use <- bool.guard(index_blocked, #(False, st))
   let existing = case key {
-    StringKey(pk) -> own_property_of(st, kind, props, elements, pk)
+    StringKey(pk) -> own_property_of(st, kind, props, elements, extensible, pk)
     SymbolKey(sym) -> own_symbol_property_of(symbol_props, sym)
   }
   let ok = case existing {
-    None -> extensible
+    None -> extensible == integrity.True
     Some(cur) -> is_compatible_descriptor(desc, cur)
   }
   use <- bool.guard(!ok, #(False, st))
@@ -1576,6 +1605,10 @@ pub fn define_own_prop(
     })
   let new_prop = merge_descriptor(desc, existing, enumerable, configurable, seq)
   case kind, key {
+    // a frozen length only takes what it is already
+    ArrayObj(_), StringKey(Named(_, "length"))
+      if extensible == integrity.Frozen
+    -> #(True, st)
     ArrayObj(length: old_len), StringKey(Named(_, "length") as pk) -> {
       let #(len_ok, st) = case new_len {
         Some(n) -> array_set_length(st, obj, n, old_len)
@@ -1589,6 +1622,8 @@ pub fn define_own_prop(
       #(len_ok, st)
     }
     _, _ -> {
+      let writable_here = extensible != integrity.Frozen
+      let configurable_here = elements_configurable(extensible)
       // exactly one store owns an index: elements or dict
       let st =
         rt_store.cell_update(st, obj, fn(cell) {
@@ -1598,11 +1633,14 @@ pub fn define_own_prop(
               case new_prop {
                 DataProperty(
                   value: v,
-                  writable: True,
+                  writable:,
                   enumerable: True,
-                  configurable: True,
+                  configurable:,
                   ..,
-                ) ->
+                )
+                  if writable == writable_here
+                  && configurable == configurable_here
+                ->
                   SObject(
                     ..cell,
                     props: prop_map.delete(p, pk),
@@ -1932,7 +1970,8 @@ fn has_from(st: Agent, h: Handle, key: ObjectKey) -> #(Bool, Agent) {
 pub fn delete_prop(st: Agent, obj: Handle, key: ObjectKey) -> #(Bool, Agent) {
   let st = devolve(st, obj)
   let #(cell, st) = read_settled(st, obj, key)
-  let assert SObject(kind:, props:, symbol_props:, elements:, ..) = cell
+  let assert SObject(kind:, props:, symbol_props:, elements:, extensible:, ..) =
+    cell
   case key {
     SymbolKey(sym) ->
       case kind {
@@ -1990,6 +2029,10 @@ pub fn delete_prop(st: Agent, obj: Handle, key: ObjectKey) -> #(Bool, Agent) {
               case elements.has(elements, i) {
                 False -> #(True, st)
                 True -> {
+                  use <- bool.guard(!elements_configurable(extensible), #(
+                    False,
+                    st,
+                  ))
                   let st =
                     rt_store.cell_update(st, obj, fn(cell) {
                       let assert SObject(elements: e, ..) = cell
@@ -2338,7 +2381,7 @@ pub fn ordinary_is_extensible(st: Agent, h: Handle) -> Bool {
 
 fn cell_extensible(cell: Cell) -> Bool {
   case cell {
-    SObject(extensible:, ..) -> extensible
+    SObject(extensible:, ..) -> extensible == integrity.True
     SShapedObject(..) -> True
     _ -> False
   }
@@ -2349,13 +2392,103 @@ pub fn prevent_extensions(st: Agent, h: Handle) -> #(Bool, Agent) {
   let st = devolve(st, h)
   let assert SObject(kind:, extensible:, ..) = read_object(st, h)
   use <- proxy_or(kind, proxy_prevent_extensions(st, _))
-  use <- bool.guard(!extensible, #(True, st))
+  use <- bool.guard(extensible != integrity.True, #(True, st))
   let st =
     rt_store.cell_update(st, h, fn(cell) {
       let assert SObject(..) = cell
-      SObject(..cell, extensible: False)
+      SObject(..cell, extensible: integrity.False)
     })
   #(True, st)
+}
+
+// true for an object whose own properties are its cell's and nobody else's: no traps,
+// no bindings or parameters behind them
+fn owns_its_properties(kind: ObjKind) -> Bool {
+  case kind {
+    ProxyObj(..) | ModuleNamespace(..) | TypedArrayObj(..) | ArgumentsObj(..) ->
+      False
+    _ -> True
+  }
+}
+
+// §7.3.15 setintegritylevel in one write, none for an object it must ask key by key
+pub fn lock_at_once(st: Agent, h: Handle, level: Integrity) -> Option(Agent) {
+  let st = devolve(st, h)
+  let #(cell, st) = settle(st, h, read_object(st, h))
+  let assert SObject(kind:, props:, symbol_props:, extensible:, ..) = cell
+  use <- bool.guard(!owns_its_properties(kind), None)
+  use <- bool.guard(is_locked(extensible, level), Some(st))
+  let lock = fn(prop) {
+    case prop {
+      DataProperty(writable:, ..) ->
+        DataProperty(
+          ..prop,
+          configurable: False,
+          writable: writable && level != integrity.Frozen,
+        )
+      AccessorProperty(..) -> AccessorProperty(..prop, configurable: False)
+    }
+  }
+  SObject(
+    ..cell,
+    props: prop_map.map_values(props, fn(key, prop) {
+      case key {
+        Private(..) -> prop
+        Index(_) | Named(..) -> lock(prop)
+      }
+    }),
+    symbol_props: list.map(symbol_props, pair.map_second(_, lock)),
+    extensible: level,
+  )
+  |> rt_store.cell_set(st, h, _)
+  |> Some
+}
+
+fn is_locked(extensible: Integrity, level: Integrity) -> Bool {
+  extensible == level || extensible == integrity.Frozen
+}
+
+// §7.3.16 testintegritylevel, none for an object it must ask key by key
+pub fn locked_at_once(
+  st: Agent,
+  h: Handle,
+  level: Integrity,
+) -> Option(#(Bool, Agent)) {
+  let #(cell, st) = settle(st, h, read_object(st, h))
+  case cell {
+    SObject(kind:, props:, symbol_props:, elements:, extensible:, ..) -> {
+      use <- bool.guard(!owns_its_properties(kind), None)
+      use <- bool.guard(extensible == integrity.True, Some(#(False, st)))
+      use <- bool.guard(is_locked(extensible, level), Some(#(True, st)))
+      let locked = fn(prop) {
+        !types.prop_configurable(prop)
+        && {
+          level == integrity.Sealed
+          || case prop {
+            DataProperty(writable:, ..) -> !writable
+            AccessorProperty(..) -> True
+          }
+        }
+      }
+      let length_locked = case kind {
+        ArrayObj(_) ->
+          level == integrity.Sealed || !array_length_writable(props, extensible)
+        _ -> True
+      }
+      let all_locked =
+        length_locked
+        && elements.indices(elements) == []
+        && list.all(symbol_props, fn(entry) { locked(entry.1) })
+        && prop_map.fold(props, True, fn(acc, key, prop) {
+          case key {
+            Private(..) -> acc
+            Index(_) | Named(..) -> acc && locked(prop)
+          }
+        })
+      Some(#(all_locked, st))
+    }
+    _ -> Some(#(False, st))
+  }
 }
 
 // §10.4.6 exports map to live binding boxes
@@ -2374,7 +2507,7 @@ pub fn module_namespace_cell(
       ),
     ],
     elements: NoElements,
-    extensible: False,
+    extensible: integrity.False,
   )
 }
 
@@ -3563,7 +3696,7 @@ pub fn new_arguments(
       ]),
       symbol_props:,
       elements: Dense(elements),
-      extensible: True,
+      extensible: integrity.True,
     )
   }
   #(types.mk_object(h), st)
@@ -3582,7 +3715,7 @@ pub fn new_array(st: Agent, elems: List(JsVal)) -> #(JsVal, Agent) {
         props: prop_map.new(),
         symbol_props: [],
         elements: Dense(elements),
-        extensible: True,
+        extensible: integrity.True,
       ),
     )
   #(types.mk_object(h), st)

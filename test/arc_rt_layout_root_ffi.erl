@@ -215,6 +215,7 @@ tag(<<"KEY_PRIVATE">>) -> ?KEY_PRIVATE;
 tag(<<"STRINGKEY_TAG">>) -> ?STRINGKEY_TAG;
 tag(<<"SYMBOLKEY_TAG">>) -> ?SYMBOLKEY_TAG;
 tag(<<"ELEMS_NONE">>) -> ?ELEMS_NONE;
+tag(<<"FROZEN">>) -> ?FROZEN;
 tag(<<"ELEMS_DENSE">>) -> ?ELEMS_DENSE;
 tag(<<"ELEMS_SPARSE">>) -> ?ELEMS_SPARSE;
 tag(<<"ELEMS_SHIFTED">>) -> ?ELEMS_SHIFTED;

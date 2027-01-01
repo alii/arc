@@ -131,6 +131,8 @@
 -define(SOBJECT_SYMBOL_PROPS, 5).
 -define(SOBJECT_ELEMENTS, 6).
 -define(SOBJECT_EXTENSIBLE, 7).
+%% what that holds besides a boolean, where it matters here
+-define(FROZEN, frozen).
 -define(SOBJECT_SIZE, 7).
 
 -define(SSHAPEDOBJECT_TAG, s_shaped_object).
