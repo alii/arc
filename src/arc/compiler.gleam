@@ -446,15 +446,17 @@ fn build_template(
   let position = fn(slot) { lexical.trimmed_slot(lexical, slot) + 1 }
   let bytecode =
     list.map(ops, opcode.to_positions(_, position)) |> tuple_array.from_list
+  let local_count = lexical.trimmed_slot(lexical, moved(info.local_count))
   let regs = case use_registers {
-    True -> registers.assign_regs(bytecode, set.map(captured, position))
+    True ->
+      registers.assign_regs(bytecode, set.map(captured, position), local_count)
     False -> bytecode.NoRegs
   }
   FuncTemplate(
     name: None,
     arity: 0,
     length: 0,
-    local_count: lexical.trimmed_slot(lexical, moved(info.local_count)),
+    local_count:,
     bytecode:,
     lines:,
     functions: tuple_array.from_list(functions),
