@@ -12,6 +12,7 @@ import arc/rt/builtins/intl_format.{
   PartElement, PartLiteral, PartMonth, PartTimeZoneName, PartYear,
 }
 import arc/rt/builtins/intl_locale
+import arc/rt/builtins/intl_memo
 import arc/rt/builtins/intl_segment
 import arc/rt/builtins/intl_timezone
 import arc/rt/builtins/options.{
@@ -90,7 +91,8 @@ import arc/rt/types.{
   type IntlNative, type JsNum, type JsVal, type LocaleGetterName,
   type LocaleMethodName, type TemporalProtos, BigIntObj, BigIntToLocaleString,
   DateObj, DateToLocaleDateString, DateToLocaleString, DateToLocaleTimeString,
-  IntlBoundGetter, IntlBoundMethod, IntlConstructor, IntlFormat, IntlFormatRange,
+  ForLocaleDate, ForLocaleDateTime, ForLocaleTime, ForService, IntlBoundGetter,
+  IntlBoundMethod, IntlConstructor, IntlFormat, IntlFormatRange,
   IntlFormatRangeToParts, IntlFormatToParts, IntlGetCanonicalLocales,
   IntlHostOverride, IntlLocaleGetter, IntlLocaleMethod, IntlMethod, IntlN,
   IntlObj, IntlOf, IntlResolvedOptions, IntlSegmentIteratorNext,
@@ -1066,51 +1068,63 @@ fn construct_service(
         })
       let arg0 = first_arg_or_undefined(args)
       let arg1 = helpers.arg_at(args, 1)
-      let #(data, st) = case service {
-        LocaleService -> {
-          let #(s, st) = locale_state(st, arg0, arg1)
-          #(LocaleData(s), st)
-        }
-        CollatorService -> {
-          let #(s, st) = collator_state(st, arg0, arg1)
-          #(CollatorData(s), st)
-        }
-        NumberFormatService -> {
-          let #(s, st) = number_format_state(st, arg0, arg1)
-          #(NumberFormatData(s), st)
-        }
-        DateTimeFormatService -> {
-          let #(s, st) = date_time_format_state(st, arg0, arg1)
-          #(DateTimeFormatData(s), st)
-        }
-        PluralRulesService -> {
-          let #(s, st) = plural_rules_state(st, arg0, arg1)
-          #(PluralRulesData(s), st)
-        }
-        ListFormatService -> {
-          let #(s, st) = list_format_state(st, arg0, arg1)
-          #(ListFormatData(s), st)
-        }
-        RelativeTimeFormatService -> {
-          let #(s, st) = relative_time_format_state(st, arg0, arg1)
-          #(RelativeTimeFormatData(s), st)
-        }
-        SegmenterService -> {
-          let #(s, st) = segmenter_state(st, arg0, arg1)
-          #(SegmenterData(s), st)
-        }
-        DisplayNamesService -> {
-          let #(s, st) = display_names_state(st, arg0, arg1)
-          #(DisplayNamesData(s), st)
-        }
-        DurationFormatService -> {
-          let #(s, st) = duration_format_state(st, arg0, arg1)
-          #(DurationFormatData(s), st)
-        }
-      }
+      let #(data, st) = service_data(st, service, arg0, arg1)
       let #(h, st) =
         realm_ops.alloc_object(st, IntlObj(data:, bound: None), proto)
       #(mk_object(h), st)
+    }
+  }
+}
+
+// what the service makes of the locales and options
+fn service_data(
+  st: Agent,
+  service: ConstructibleService,
+  locales: JsVal,
+  options: JsVal,
+) -> #(IntlData, Agent) {
+  let use_ = ForService(service)
+  use st <- intl_memo.formatter(st, use_, locales, options)
+  case service {
+    LocaleService -> {
+      let #(s, st) = locale_state(st, locales, options)
+      #(LocaleData(s), st)
+    }
+    CollatorService -> {
+      let #(s, st) = collator_state(st, locales, options)
+      #(CollatorData(s), st)
+    }
+    NumberFormatService -> {
+      let #(s, st) = number_format_state(st, locales, options)
+      #(NumberFormatData(s), st)
+    }
+    DateTimeFormatService -> {
+      let #(s, st) = date_time_format_state(st, locales, options)
+      #(DateTimeFormatData(s), st)
+    }
+    PluralRulesService -> {
+      let #(s, st) = plural_rules_state(st, locales, options)
+      #(PluralRulesData(s), st)
+    }
+    ListFormatService -> {
+      let #(s, st) = list_format_state(st, locales, options)
+      #(ListFormatData(s), st)
+    }
+    RelativeTimeFormatService -> {
+      let #(s, st) = relative_time_format_state(st, locales, options)
+      #(RelativeTimeFormatData(s), st)
+    }
+    SegmenterService -> {
+      let #(s, st) = segmenter_state(st, locales, options)
+      #(SegmenterData(s), st)
+    }
+    DisplayNamesService -> {
+      let #(s, st) = display_names_state(st, locales, options)
+      #(DisplayNamesData(s), st)
+    }
+    DurationFormatService -> {
+      let #(s, st) = duration_format_state(st, locales, options)
+      #(DurationFormatData(s), st)
     }
   }
 }
@@ -1545,7 +1559,11 @@ fn number_format_for(
 ) -> #(NumberFormatState, Agent) {
   case rt_val.is_undef(locales) && rt_val.is_undef(options) {
     True -> #(default_number_format(), st)
-    False -> number_format_state(st, locales, options)
+    False -> {
+      let assert #(NumberFormatData(nf), st) =
+        service_data(st, NumberFormatService, locales, options)
+      #(nf, st)
+    }
   }
 }
 
@@ -3383,7 +3401,7 @@ fn number_format_number(
     JPosInf -> intl_format.format_infinity_parts(opts, negative: False)
     JNegInf -> intl_format.format_infinity_parts(opts, negative: True)
     JFloat(f) -> intl_format.format_number_parts(opts, f)
-    JInt(i) -> intl_format.format_number_parts(opts, int.to_float(i))
+    JInt(i) -> intl_format.format_integer_parts(opts, i)
   }
   #(
     intl_format.apply_numbering_system(parts, nu, intl_format.is_number_digit),
@@ -3730,20 +3748,23 @@ fn date_formatter(
   st: Agent,
   pattern: DateTimePattern,
 ) -> #(intl_date_time.Formatter, Agent) {
-  let made = st.store.meta.date_formatters
-  case list.key_find(made, pattern) {
+  let formatters = st.store.meta.formatters
+  case list.key_find(formatters.dates, pattern) {
     Ok(formatter) -> #(formatter, st)
     Error(Nil) -> {
       let formatter = intl_date_time.formatter(pattern)
-      let date_formatters = [
+      let dates = [
         #(pattern, formatter),
-        ..list.take(made, max_date_formatters - 1)
+        ..list.take(formatters.dates, max_date_formatters - 1)
       ]
       #(
         formatter,
         rt_store.with_meta(
           st,
-          types.StoreMeta(..st.store.meta, date_formatters:),
+          types.StoreMeta(
+            ..st.store.meta,
+            formatters: types.Formatters(..formatters, dates:),
+          ),
         ),
       )
     }
@@ -4117,7 +4138,7 @@ fn host_bigint_to_locale_string(
   let #(nf, st) = number_format_for(st, locales, options)
   let parts =
     number_format_options(nf)
-    |> intl_format.format_decimal_string_parts(int.to_string(n))
+    |> intl_format.format_integer_parts(n)
     |> intl_format.apply_numbering_system(
       nf.numbering_system,
       intl_format.is_number_digit,
@@ -4142,7 +4163,11 @@ fn host_locale_compare(
   let #(that, st) = rt_val.to_string(st, that_v)
   let #(c, st) = case classify(locales), classify(options) {
     KUndef, KUndef -> #(default_collator(), st)
-    _, _ -> collator_state(st, locales, options)
+    _, _ -> {
+      let assert #(CollatorData(c), st) =
+        service_data(st, CollatorService, locales, options)
+      #(c, st)
+    }
   }
   #(mk_int(collator_compare(c, s, that)), st)
 }
@@ -4193,20 +4218,29 @@ fn host_date_to_locale(
       }
     _ -> not_date()
   }
-  let defaults = case required {
-    DateOnly -> date_defaults()
-    TimeOnly -> time_defaults()
-    DateAndTime -> merge_components(date_defaults(), time_defaults())
+  let use_ = case required {
+    DateOnly -> ForLocaleDate
+    TimeOnly -> ForLocaleTime
+    DateAndTime -> ForLocaleDateTime
   }
-  let #(d, st) =
-    date_time_format_state_required(
-      st,
-      locales,
-      options,
-      defaults,
-      required,
-      None,
-    )
+  let assert #(DateTimeFormatData(d), st) = {
+    use st <- intl_memo.formatter(st, use_, locales, options)
+    let defaults = case required {
+      DateOnly -> date_defaults()
+      TimeOnly -> time_defaults()
+      DateAndTime -> merge_components(date_defaults(), time_defaults())
+    }
+    let #(d, st) =
+      date_time_format_state_required(
+        st,
+        locales,
+        options,
+        defaults,
+        required,
+        None,
+      )
+    #(DateTimeFormatData(d), st)
+  }
   case tv {
     JInt(_) | JFloat(_) -> {
       let #(text, st) = date_time_format_text(st, d, TimeValue(tv))
@@ -4452,7 +4486,8 @@ fn host_duration_to_locale_string(
 ) -> #(JsVal, Agent) {
   let d =
     require_temporal(st, this, "Duration", "toLocaleString", duration_slot_of)
-  let #(df, st) = duration_format_state(st, locales, options)
+  let assert #(DurationFormatData(df), st) =
+    service_data(st, DurationFormatService, locales, options)
   let parts = build_duration_parts(df, d)
   #(mk_string(intl_format.unit_parts_to_string(parts)), st)
 }
