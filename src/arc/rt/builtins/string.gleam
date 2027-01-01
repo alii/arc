@@ -288,7 +288,7 @@ fn string_index_of(
   let #(search, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
   let #(pos, st) = rt_val.to_integer_or_infinity(st, helpers.arg_at(args, 1))
   let from = int.clamp(pos, 0, js_string.length(s))
-  let result = js_string.index_of(s, mk_string(search), from)
+  let result = js_string.index_of(s, search, from)
   #(mk_int(option.unwrap(result, -1)), st)
 }
 
@@ -297,18 +297,15 @@ fn string_last_index_of(
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  let #(v, st) = with_this_str(st, this)
-  let s = js_string.text(v)
+  let #(s, st) = with_this_str(st, this)
   let #(search, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
   let #(num, st) = rt_val.to_number(st, helpers.arg_at(args, 1))
-  let result = case num {
-    JNan | types.JPosInf -> utf8.last_index_of_all(s, search)
-    _ -> {
-      let len = js_string.length(v)
-      let from = int.clamp(rt_val.jsnum_to_integer_or_infinity(num), 0, len)
-      utf8.last_index_of(s, search, from)
-    }
+  let len = js_string.length(s)
+  let from = case num {
+    JNan -> len
+    _ -> int.clamp(rt_val.jsnum_to_integer_or_infinity(num), 0, len)
   }
+  let result = js_string.last_index_of(s, search, from)
   #(mk_int(option.unwrap(result, -1)), st)
 }
 
@@ -325,7 +322,7 @@ fn string_starts_with(
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  string_search_bool(st, this, args, "startsWith", string.starts_with)
+  string_search_bool(st, this, args, "startsWith", utf8.is_at)
 }
 
 fn string_search_bool(
@@ -333,10 +330,10 @@ fn string_search_bool(
   this: JsVal,
   args: List(JsVal),
   name: String,
-  predicate: fn(String, String) -> Bool,
+  // takes the text, what to look for and the byte offset to look from
+  predicate: fn(String, String, Int) -> Bool,
 ) -> #(JsVal, Agent) {
-  let #(v, st) = with_this_str(st, this)
-  let s = js_string.text(v)
+  let #(s, st) = with_this_str(st, this)
   let search_val = helpers.first_arg_or_undefined(args)
   let #(is_re, st) = b_regexp.is_regexp(st, search_val)
   case is_re {
@@ -351,15 +348,9 @@ fn string_search_bool(
       let #(search, st) = rt_val.to_string(st, search_val)
       let #(pos, st) =
         rt_val.to_integer_or_infinity(st, helpers.arg_at(args, 1))
-      let sub = case pos <= 0 {
-        True -> s
-        False -> {
-          let len = js_string.length(v)
-          let pos = int.min(pos, len)
-          js_string.text(js_string.substring(v, pos, len - pos))
-        }
-      }
-      #(mk_bool(predicate(sub, search)), st)
+      let from =
+        js_string.byte_offset(s, int.clamp(pos, 0, js_string.length(s)))
+      #(mk_bool(predicate(js_string.text(s), search, from)), st)
     }
   }
 }
@@ -369,8 +360,7 @@ fn string_ends_with(
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  let #(v, st) = with_this_str(st, this)
-  let s = js_string.text(v)
+  let #(s, st) = with_this_str(st, this)
   let search_val = helpers.first_arg_or_undefined(args)
   let #(is_re, st) = b_regexp.is_regexp(st, search_val)
   case is_re {
@@ -381,13 +371,10 @@ fn string_ends_with(
       )
     False -> {
       let #(search, st) = rt_val.to_string(st, search_val)
-      let len = js_string.length(v)
+      let len = js_string.length(s)
       let #(end_pos, st) = second_arg_index_or_len(st, args, len, int.clamp)
-      let sub = case end_pos == len {
-        True -> s
-        False -> js_string.text(js_string.substring(v, 0, end_pos))
-      }
-      #(mk_bool(string.ends_with(sub, search)), st)
+      let at = js_string.byte_offset(s, end_pos) - string.byte_size(search)
+      #(mk_bool(utf8.is_at(js_string.text(s), search, at)), st)
     }
   }
 }

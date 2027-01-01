@@ -1,9 +1,10 @@
 import arc/host.{HostMethod}
-import arc/parser
 import arc/rt/types.{mk_bool}
-import gleam/result
+import gleam/option.{None}
 import spark/builtin.{type Builtin, Builtin}
 import spark/js
+import spark/natives.{text, texts}
+import spark/syntax.{type Goal, AsFunctionBody, AsModule, AsScript}
 
 /// node:module, which is node's `require` for files. With it, eval_commonjs
 /// and run_main run a program as node would: it can require other files,
@@ -13,7 +14,11 @@ pub fn builtin() -> Builtin(host) {
     specifier: "node:module",
     source: js.module,
     natives: fn(_io) {
-      [parses("isScript", parser.Script), parses("isModule", parser.Module)]
+      [
+        parses("isScript", fn(_) { AsScript }),
+        parses("isModule", fn(_) { AsModule }),
+        parses("isFunctionBody", AsFunctionBody),
+      ]
     },
     dependencies: [
       "spark:internal",
@@ -71,9 +76,18 @@ pub fn builtin() -> Builtin(host) {
   )
 }
 
-// whether some source text is valid as a script or as an es module
-fn parses(name: String, mode: parser.ParseMode) -> host.HostMethod(host) {
+// whether some source text is valid as the goal, which takes the names of a
+// function's parameters
+fn parses(
+  name: String,
+  goal: fn(List(String)) -> Goal,
+) -> host.HostMethod(host) {
   use ctx, args, _this <- HostMethod(name, 1)
-  use source, ctx <- host.validate_string(ctx, host.arg_at(args, 0), "source")
-  #(Ok(mk_bool(result.is_ok(parser.parse(source, mode)))), ctx)
+  use source, ctx <- text(ctx, args, 0)
+  let parameters = case args {
+    [_, _, ..] -> texts(ctx, args, 1, _)
+    _ -> fn(next) { next([], ctx) }
+  }
+  use parameters, ctx <- parameters
+  #(Ok(mk_bool(syntax.first_error(source, goal(parameters)) == None)), ctx)
 }

@@ -20,8 +20,8 @@ import arc/rt/limits
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type EvalKind, type Handle, type JsVal, type UnitOrigin, Agent,
-  BytecodeFn, DynamicFunction, IndirectEval, KHandle, KStr, OriginEval, SObject,
-  ScriptEval, UnitOrigin, classify, mk_object, mk_undefined,
+  BytecodeFn, DynamicFunction, FunctionBody, IndirectEval, KHandle, KStr,
+  OriginEval, SObject, ScriptEval, UnitOrigin, classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/int
@@ -46,21 +46,22 @@ type Compile =
   fn(List(ast.StmtWithLine), scope_builder.ScopeBuilder) ->
     Result(FuncTemplate, compiler.CompileError)
 
-// a few lines have little that repeats, and are mostly run the once. What a
-// program makes from more text than this is most often a module or a library,
-// and it runs a small part of that
-const few_bytes = 4096
-
 // code that sees only globals
 fn compile_global(
   agent: Agent,
   source: String,
+  kind: EvalKind,
   compile: Compile,
 ) -> Result(FuncTemplate, #(JsVal, Agent)) {
-  let lazy = string.byte_size(source) >= few_bytes
-  let parse = case lazy {
-    True -> parser.parse_script_lazily(_, compile_now: set.new())
-    False -> parser.parse_script
+  let lazy = string.byte_size(source) >= compile_task.few_bytes
+  let parse = case kind, lazy {
+    FunctionBody(parameters:, ..), _ -> parser.parse_function_body_alone(
+      _,
+      parameters:,
+      lazy:,
+    )
+    _, True -> parser.parse_script_lazily(_, compile_now: set.new())
+    _, False -> parser.parse_script
   }
   compile_source(agent, source, parse, compile, lazy:)
 }
@@ -94,7 +95,7 @@ fn compiled(
     )
     compile(body, scopes) |> result.map_error(compiler.error_message)
   }
-  case string.byte_size(source) < few_bytes {
+  case string.byte_size(source) < compile_task.few_bytes {
     True -> compiled
     False -> result.map(compiled, bytecode.shared)
   }
@@ -186,23 +187,24 @@ pub fn hook(
   run: Run,
 ) -> #(JsVal, Agent) {
   let origin = case kind {
-    OriginEval(origin:) -> Some(origin)
+    OriginEval(origin:) | FunctionBody(origin:, ..) -> Some(origin)
     IndirectEval | DynamicFunction | ScriptEval ->
       inherited_origin(agent, frames.innermost_unit(agent))
   }
   let compile = case kind {
-    IndirectEval | DynamicFunction | OriginEval(_) -> compiler.compile_eval
+    IndirectEval | DynamicFunction | OriginEval(_) | FunctionBody(..) ->
+      compiler.compile_eval
     ScriptEval -> compiler.compile_script
   }
   let outcome = {
-    use template <- result.try(compile_global(agent, source, compile))
+    use template <- result.try(compile_global(agent, source, kind, compile))
     // compiled code calls builtins at no depth, and its values are no gc roots
     let depth = agent.call_depth
     let agent = Agent(..agent, call_depth: int.max(depth, 1))
     let #(res, agent) = run(script_activation(agent, template, origin))
     let agent = case kind {
       ScriptEval -> rt_async.drain(agent)
-      IndirectEval | DynamicFunction | OriginEval(_) -> agent
+      IndirectEval | DynamicFunction | OriginEval(_) | FunctionBody(..) -> agent
     }
     let agent = Agent(..agent, call_depth: depth)
     case res {
@@ -268,6 +270,7 @@ pub fn direct(
         use template <- result.map(compile_global(
           caller.agent,
           source,
+          IndirectEval,
           compiler.compile_eval,
         ))
         run_bracketed(

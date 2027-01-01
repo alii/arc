@@ -28,6 +28,9 @@ decode(Bin, Acc, Fatal, Stream) ->
             end
     end.
 
+%% the bytes themselves, when all of them were valid. A list of one would be a
+%% copy
+done([Text], Leftover) -> {ok, {Text, Leftover}};
 done(Acc, Leftover) ->
     {ok, {iolist_to_binary(lists:reverse(Acc)), Leftover}}.
 
