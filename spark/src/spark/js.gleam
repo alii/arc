@@ -62227,6 +62227,12 @@ function argumentsRequired(context, min, found) {
   );
 }
 
+// undici's name for the url that relative ones start from, which a program
+// that acts as a page sets
+const kGlobalOrigin = Symbol.for(\"undici.globalOrigin.1\");
+
+const parse = (url) => new URL(`${url}`, globalThis[kGlobalOrigin]);
+
 // a string whose every character fits in one byte
 function byteString(value) {
   const string = `${value}`;
@@ -62989,7 +62995,7 @@ class Response {
     argumentsRequired(\"Response.redirect\", 1, arguments.length);
     let parsed;
     try {
-      parsed = new URL(`${url}`);
+      parsed = parse(url);
     } catch (cause) {
       throw new TypeError(`Failed to parse URL from ${url}`, { cause });
     }
@@ -63230,7 +63236,7 @@ class Request {
     } else {
       let parsed;
       try {
-        parsed = new URL(`${input}`);
+        parsed = parse(input);
       } catch (cause) {
         throw new TypeError(`Failed to parse URL from ${input}`, { cause });
       }
