@@ -35,6 +35,7 @@
 %% the place in them that arc_rt_iteration_ffi keeps
 -define(CALLEES_ITERATION, 2).
 -define(CALLEES_SPECIES, 3).
+-define(CALLEES_PROMISES, 4).
 -define(STORE_SHAPES, 3).
 -define(STORE_NEXT_SHAPE, 4).
 -define(STORE_ICS, 5).
@@ -277,6 +278,11 @@
 %% a generator of which nothing but how far its body has come has changed since it
 %% was made. Its proto is always an object, and is held bare
 -define(SGENERATOR_TAG, s_generator).
+-define(SGATHER_TAG, s_gather).
+-define(SGATHER_VALUES, 5).
+%% GatherKind
+-define(GATHER_VALUES, gather_values).
+-define(GATHER_OUTCOMES, gather_outcomes).
 -define(SGENERATOR_PROTO, 2).
 -define(SGENERATOR_BODY, 3).
 -define(SGENERATOR_SIZE, 3).
@@ -413,6 +419,7 @@
 -define(CATCHREACTION_TAG, catch_reaction).
 -define(FINALLYREACTION_TAG, finally_reaction).
 -define(PASSREACTION_TAG, pass_reaction).
+-define(GATHERREACTION_TAG, gather_reaction).
 -define(LOOPREACTION_TAG, loop_reaction).
 -define(LOOPVALUEREACTION_TAG, loop_value_reaction).
 -define(LOOPASKS_TAG, loop_asks).
@@ -428,9 +435,12 @@
 -define(FULFILLEDJOB_TAG, fulfilled_job).
 -define(REJECTEDJOB_TAG, rejected_job).
 -define(ADOPTJOB_TAG, adopt_job).
+-define(RELAYJOB_TAG, relay_job).
+-define(GATHERJOB_TAG, gather_job).
 -define(TOKEN_PROMISE_THEN, {promise_n, promise_then}).
 -define(TOKEN_PROMISE_CATCH, {promise_n, promise_catch}).
 -define(TOKEN_PROMISE, {promise_n, promise_constructor}).
+-define(TOKEN_PROMISE_RESOLVE, {promise_n, promise_resolve_static}).
 -define(PROMISERESOLVEFN_TAG, promise_resolve_fn).
 -define(PROMISEREJECTFN_TAG, promise_reject_fn).
 -define(IDENTITY_PASS_THROUGH, identity_pass_through).
@@ -604,6 +614,7 @@
 -define(INPUT_KEY, {?KEY_NAMED, 6209344230866, <<"input">>}).
 -define(GROUPS_KEY, {?KEY_NAMED, 1580864682443214, <<"groups">>}).
 -define(THEN_KEY, {?KEY_NAMED, 24991864250, <<"then">>}).
+-define(RESOLVE_KEY, {?KEY_NAMED, 417029151391865238, <<"resolve">>}).
 -define(SET_KEY, {?KEY_NAMED, 97359314, <<"set">>}).
 -define(ADD_KEY, {?KEY_NAMED, 92639634, <<"add">>}).
 -define(WELL_KNOWN(N, Which), {?KEY_SYMBOL, -(1 bsl 33) + 2 - 4 * (N), {well_known_symbol, Which}}).

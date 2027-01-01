@@ -926,20 +926,37 @@ construct_any(Fn, St, ?ENV, Site, Args, NewTarget, Token) ->
     ?NATIVELY(A1, 'arc@rt@builtins':dispatch_native_construct(A1, Token, Args, NewTarget),
               construct_general(Fn, St, ?ENV, Site, Args, NewTarget)).
 
-%% §27.2.3.1 promise. The functions that settle it come right after it
+-define(WITH_RESOLVE(Id, FnProto, Cells),
+        arc_rt_arena_ffi:set(Id + 1, settles({?PROMISERESOLVEFN_TAG, Id, 0}, FnProto), Cells)).
+
+%% §27.2.3.1 promise. The functions that settle it come right after it, those that the
+%% executor can get hold of
 new_promise(#agent{cells = Cells, next_id = Id, realm = Realm} = A, Executor, Cell) ->
     FnProto = ?REALM_SHARES(?REALMSHARED_FUNCTION_PROTO, Realm),
     Promise = {?SPROMISE_TAG, ?STAGE_PENDING, ?REALM_SHARES(?REALMSHARED_PROMISE_PROTO, Realm), []},
     Cells1 = arc_rt_arena_ffi:set(Id, Promise, Cells),
-    Cells2 = arc_rt_arena_ffi:set(Id + 1, settles({?PROMISERESOLVEFN_TAG, Id, 0}, FnProto), Cells1),
-    Cells3 = arc_rt_arena_ffi:set(Id + 2, settles({?PROMISEREJECTFN_TAG, Id, 0}, FnProto), Cells2),
-    A1 = A#agent{cells = Cells3, next_id = Id + 3},
-    try call_bytecode(A1, Executor, Cell, undefined, [Id + 1, Id + 2]) of
+    {Args, Next, Cells2} = case hears_of(Cell) of
+        0 -> {[], Id + 1, Cells1};
+        1 -> {[Id + 1], Id + 2, ?WITH_RESOLVE(Id, FnProto, Cells1)};
+        _ ->
+            Reject = settles({?PROMISEREJECTFN_TAG, Id, 0}, FnProto),
+            {[Id + 1, Id + 2], Id + 3,
+             arc_rt_arena_ffi:set(Id + 2, Reject, ?WITH_RESOLVE(Id, FnProto, Cells1))}
+    end,
+    try call_bytecode(A#agent{cells = Cells2, next_id = Next}, Executor, Cell, undefined, Args) of
         {_, A2} -> {Id, A2}
     catch
         error:?JS_THROW(A2, Thrown) ->
             {_, A3} = 'arc@rt@async':promise_reject_fn(A2, Id, 0, [Thrown]),
             {Id, A3}
+    end.
+
+%% how many of its arguments at most the function in Cell can tell were given
+hears_of(Cell) ->
+    case (closure_in(Cell))#s_closure.template of
+        #func_template{arity = Arity, code = ?CODE(_, _, _, Table)}
+          when not element(?TABLE_READS_ARGUMENTS, Table) -> Arity;
+        _ -> many
     end.
 
 %% as arc@rt@call:native_new makes it

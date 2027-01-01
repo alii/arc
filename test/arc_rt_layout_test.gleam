@@ -378,6 +378,30 @@ pub fn kind_tags_test() {
       snapshot: mk_int(4),
     ))
     == dyn(#(tag("ADOPTJOB_TAG"), object_at(1), object_at(2), 3, 4))
+  assert dyn(types.RelayJob(
+      fulfills: True,
+      value: mk_int(1),
+      child: object_at(2),
+      then_fn: mk_int(3),
+    ))
+    == dyn(#(tag("RELAYJOB_TAG"), True, 1, object_at(2), 3))
+  let values = tree_array.from_list([mk_int(1)])
+  assert dyn(types.GatherJob(types.GatherValues, object_at(1), values))
+    == dyn(#(tag("GATHERJOB_TAG"), tag("GATHER_VALUES"), object_at(1), values))
+  let gather = types.SGather(types.GatherOutcomes, object_at(1), 2, values)
+  assert dyn(gather)
+    == dyn(#(
+      tag("SGATHER_TAG"),
+      tag("GATHER_OUTCOMES"),
+      object_at(1),
+      2,
+      values,
+    ))
+  assert at(gather, "SGATHER_VALUES") == dyn(values)
+  assert dyn(types.GatherReaction(object_at(1), 2))
+    == dyn(#(tag("GATHERREACTION_TAG"), object_at(1), 2))
+  assert dyn(types.PromiseN(types.PromiseResolveStatic))
+    == tag("TOKEN_PROMISE_RESOLVE")
   assert dyn(types.PromiseN(types.PromiseThen)) == tag("TOKEN_PROMISE_THEN")
   assert dyn(types.PromiseN(types.PromiseCatch)) == tag("TOKEN_PROMISE_CATCH")
   assert dyn(types.PromiseN(types.PromiseConstructor)) == tag("TOKEN_PROMISE")
@@ -659,6 +683,7 @@ pub fn keys_and_elements_test() {
       #("INPUT_KEY", "input"),
       #("GROUPS_KEY", "groups"),
       #("THEN_KEY", "then"),
+      #("RESOLVE_KEY", "resolve"),
     ],
     fn(pair) {
       assert tag(pair.0) == dyn(named(pair.1))

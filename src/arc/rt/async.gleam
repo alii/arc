@@ -1,5 +1,6 @@
 import arc/bytecode/error_kind.{RangeError, TypeError}
 import arc/bytecode/names
+import arc/internal/tree_array.{type TreeArray}
 import arc/internal/unsafe
 import arc/rt/builtins/common
 import arc/rt/bytecode.{ParkedStart}
@@ -10,7 +11,6 @@ import arc/rt/gather
 import arc/rt/gc as rt_gc
 import arc/rt/inspect as rt_inspect
 import arc/rt/integrity
-import arc/rt/iteration
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
@@ -32,12 +32,12 @@ import arc/rt/types.{
   LoopValueReaction, PassReaction, PromiseFinallyThrower,
   PromiseFinallyValueThunk, PromiseFulfilled, PromiseN, PromiseObj,
   PromisePending, PromiseReaction, PromiseRejectFn, PromiseRejected,
-  PromiseResolveFn, RejectedJob, Rejection, ResolveThenableJob, ResumeCompiled,
-  ReturnUnwindKind, SAsyncContext, SAsyncGen, SGenerator, SObject, SPromise,
-  StepAwait, StepHandOn, StepReturn, StepThrow, StepYield, Store, StoreMeta,
-  SuspendedFrame, ThenReaction, ThrowerPassThrough, classify, job_queue_new,
-  job_queue_pop, job_queue_push, job_queue_to_list, mk_bool, mk_object,
-  mk_string, mk_undefined,
+  PromiseResolveFn, RejectedJob, Rejection, RelayJob, ResolveThenableJob,
+  ResumeCompiled, ReturnUnwindKind, SAsyncContext, SAsyncGen, SGenerator,
+  SObject, SPromise, StepAwait, StepHandOn, StepReturn, StepThrow, StepYield,
+  Store, StoreMeta, SuspendedFrame, ThenReaction, ThrowerPassThrough, classify,
+  job_queue_new, job_queue_pop, job_queue_push, job_queue_to_list, mk_bool,
+  mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val.{is_callable} as rt_val
 import gleam/int
@@ -472,7 +472,7 @@ fn run_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
     ResolveThenableJob(snapshot:, ..)
     | AdoptJob(snapshot:, ..)
     | CallJob(snapshot:, ..) -> snapshot
-    GatherJob(..) -> mk_undefined()
+    GatherJob(..) | RelayJob(..) -> mk_undefined()
     CleanupJob(..) | HostJob(..) -> outer
   }
   case snapshot == outer {
@@ -552,8 +552,19 @@ fn execute_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
           execute_job(st, job, thrown)
         }
       }
-    GatherJob(into:, values:) ->
-      settle_gathered(gather.add_all(st, into, values))
+    RelayJob(fulfills:, value:, child: by, then_fn:) -> {
+      use <- option.lazy_unwrap(relay(st, fulfills, value, by))
+      let #(promise, st) = new_promise(st)
+      let side = case fulfills {
+        True -> Fulfil
+        False -> Reject
+      }
+      let st = settle(st, mk_object(promise), side, value)
+      let snapshot = mk_undefined()
+      execute_job(st, AdoptJob(promise:, by:, then_fn:, snapshot:), thrown)
+    }
+    GatherJob(kind:, promise:, values:) ->
+      settle_gathered(gather.all_fulfilled(st, kind, promise, values))
     CleanupJob(callback:, held:) ->
       try_call(st, callback, mk_undefined(), [held]) |> handing(thrown)
     CallJob(callback:, snapshot: _) ->
@@ -603,19 +614,48 @@ fn run_finally(
   value value: JsVal,
   child child: JsVal,
 ) -> Agent {
-  let ended =
-    rt_call.try_run(st, fn(st) {
-      let #(result, st) = rt_call.call(st, fun, mk_undefined(), [])
-      after_finally(st, result, fulfills:, value:)
-    })
+  case try_call(st, fun, mk_undefined(), []) {
+    #(NormalCompletion(result), st) ->
+      after_finally(st, result, fulfills:, value:, child:)
+    #(ThrowCompletion(e), st) -> settle(st, child, Reject, e)
+  }
+}
+
+/// steps 2 and on of both. Called by name from arc_interp_thread_ffi
+pub fn after_finally(
+  st: Agent,
+  result: JsVal,
+  fulfills fulfills: Bool,
+  value value: JsVal,
+  child child: JsVal,
+) -> Agent {
+  use <- option.lazy_unwrap(relays(st, result, fulfills, value, child))
+  let ended = rt_call.try_run(st, waiting_for(_, result, fulfills:, value:))
   case ended {
     #(NormalCompletion(promise), st) -> settle(st, child, Fulfil, promise)
     #(ThrowCompletion(e), st) -> settle(st, child, Reject, e)
   }
 }
 
-// steps 2 and on of both
-fn after_finally(
+@external(erlang, "arc_rt_async_ffi", "relays")
+fn relays(
+  st: Agent,
+  result: JsVal,
+  fulfills: Bool,
+  value: JsVal,
+  child: JsVal,
+) -> Option(Agent)
+
+@external(erlang, "arc_rt_async_ffi", "relay")
+fn relay(
+  st: Agent,
+  fulfills: Bool,
+  value: JsVal,
+  child: Handle,
+) -> Option(Agent)
+
+// a promise of that value or reason once result has settled
+fn waiting_for(
   st: Agent,
   result: JsVal,
   fulfills fulfills: Bool,
@@ -704,8 +744,13 @@ pub fn gather(
   promise: Handle,
   values: List(JsVal),
 ) -> Agent {
+  let is_quick =
+    kind != GatherErrors
+    && async_context(st) == mk_undefined()
+    && makes_promises(st)
   case values {
     [] -> settle_gathered(gather.of_none(st, kind, promise))
+    _ if is_quick -> gather.at_once(st, kind, promise, values)
     _ -> {
       let count = list.length(values)
       let #(into, st) = gather.new(st, kind, promise, count)
@@ -720,67 +765,28 @@ pub fn gather(
       }
       let resolve = mk_object(resolve)
       let reject = mk_object(promise)
-      let wait = fn(st, value, index) {
-        let on_fulfill = case kind {
-          GatherErrors -> IdentityPassThrough
-          GatherValues | GatherOutcomes -> GatherValue(into:, index:)
-        }
-        let on_reject = case kind {
-          GatherValues -> ThrowerPassThrough
-          GatherErrors | GatherOutcomes -> GatherReason(into:, index:)
-        }
-        react(st, value, on_fulfill, on_reject, resolve, reject)
+      use st, value, index <- list.index_fold(values, st)
+      let on_fulfill = case kind {
+        GatherErrors -> IdentityPassThrough
+        GatherValues | GatherOutcomes -> GatherValue(into:, index:)
       }
-      let at_once =
-        kind != GatherErrors
-        && async_context(st) == mk_undefined()
-        && common.constructor_intact(st, st.realm.promise)
-      case at_once {
-        True -> wait_for_each(st, values, 0, into, [], wait)
-        False -> list.index_fold(values, st, wait)
+      let on_reject = case kind {
+        GatherValues -> ThrowerPassThrough
+        GatherErrors | GatherOutcomes -> GatherReason(into:, index:)
       }
+      react(st, value, on_fulfill, on_reject, resolve, reject)
     }
   }
 }
 
-// one job does for all that are fulfilled already, up to one that was rejected
-fn wait_for_each(
+/// the last of them has been fulfilled. Called by name from arc_rt_gather_ffi
+pub fn gather_ends(
   st: Agent,
-  values: List(JsVal),
-  index: Int,
-  into: Handle,
-  fulfilled: List(#(Int, JsVal)),
-  wait: fn(Agent, JsVal, Int) -> Agent,
+  kind: GatherKind,
+  promise: Handle,
+  values: TreeArray(JsVal),
 ) -> Agent {
-  case values {
-    [] -> gathers_at_once(st, into, fulfilled)
-    [value, ..rest] -> {
-      let state = case classify(value) {
-        KHandle(h) -> promise_data(st, h).state
-        _ -> types.PromiseFulfilled(value)
-      }
-      let #(st, fulfilled) = case state {
-        types.PromiseFulfilled(value) -> #(st, [#(index, value), ..fulfilled])
-        types.PromisePending(..) -> #(wait(st, value, index), fulfilled)
-        types.PromiseRejected(..) -> #(
-          wait(gathers_at_once(st, into, fulfilled), value, index),
-          [],
-        )
-      }
-      wait_for_each(st, rest, index + 1, into, fulfilled, wait)
-    }
-  }
-}
-
-fn gathers_at_once(
-  st: Agent,
-  into: Handle,
-  fulfilled: List(#(Int, JsVal)),
-) -> Agent {
-  case fulfilled {
-    [] -> st
-    _ -> enqueue_job(st, GatherJob(into:, values: fulfilled))
-  }
+  settle_gathered(gather.finish(st, kind, promise, values))
 }
 
 /// gives promise what the first of values to settle does, under the same conditions
@@ -1130,11 +1136,11 @@ fn enqueue_reactions(
 }
 
 // §27.2.1.3.2 promise resolve functions steps 7-16
-pub fn promise_resolve(
-  st: Agent,
-  promise_h: Handle,
-  resolution: JsVal,
-) -> Agent {
+@external(erlang, "arc_rt_async_ffi", "resolve")
+pub fn promise_resolve(st: Agent, promise_h: Handle, resolution: JsVal) -> Agent
+
+/// the same for anything. Called by name from arc_rt_async_ffi
+pub fn resolve_any(st: Agent, promise_h: Handle, resolution: JsVal) -> Agent {
   case classify(resolution) {
     KHandle(h) if h == promise_h -> {
       let #(e, st) =
@@ -1220,14 +1226,16 @@ fn or_adopted(
 
 /// the then method, if calling it on a promise that is_plain runs none of the
 /// program's code before a job does
-pub fn intrinsic_then(st: Agent) -> Option(JsVal) {
-  let pair = st.realm.promise
-  let token = types.PromiseN(types.PromiseThen)
-  case common.species_intact(st, pair) {
-    True -> iteration.engine_method(st, pair.prototype, names.then, token)
-    False -> None
-  }
-}
+@external(erlang, "arc_rt_async_ffi", "then_method")
+pub fn intrinsic_then(st: Agent) -> Option(JsVal)
+
+/// whether the class of promises is what one that is_plain has for a constructor
+@external(erlang, "arc_rt_async_ffi", "makes_promises")
+fn makes_promises(st: Agent) -> Bool
+
+/// whether that class has the engine's own resolve
+@external(erlang, "arc_rt_async_ffi", "resolves_promises")
+pub fn resolves_promises(st: Agent) -> Bool
 
 /// a promise that gets then and constructor from the engine's own prototype
 pub fn is_plain(st: Agent, promise_h: Handle) -> Bool {
@@ -1360,8 +1368,7 @@ fn resolved_to(st: Agent, value: JsVal) -> #(Completion(Handle), Agent) {
       let cell = kept_cell(st, h)
       let pair = st.realm.promise
       let ours = mk_object(pair.constructor)
-      let is_ours =
-        is_plain_cell(st, cell) && common.constructor_intact(st, pair)
+      let is_ours = is_plain_cell(st, cell) && makes_promises(st)
       case cell {
         _ if is_ours -> #(NormalCompletion(h), st)
         SPromise(..) | SObject(kind: PromiseObj(..), ..) -> {
@@ -1400,7 +1407,8 @@ fn perform_then_handlers(
   |> add_reaction(st, promise_h, _)
 }
 
-fn add_reaction(
+/// called by name from arc_rt_gather_ffi
+pub fn add_reaction(
   st: Agent,
   promise_h: Handle,
   reaction: PromiseReaction,
@@ -1570,7 +1578,7 @@ pub fn loop_asks(st: Agent, context: Handle, gen_h: Handle) -> Agent {
 /// Called by name from arc_rt_async_ffi
 pub fn loop_asked(st: Agent, context: Handle, gen_h: Handle) -> Agent {
   let given = job_for(st.store.microtasks, context)
-  case given, common.constructor_intact(st, st.realm.promise) {
+  case given, makes_promises(st) {
     Some(#(job, others)), True -> enqueue_job(with_microtasks(st, others), job)
     Some(#(job, others)), False -> {
       let #(promise, st) = new_promise(with_microtasks(st, others))
@@ -1647,7 +1655,7 @@ pub fn loop_value(
 /// has the coroutine context throw reason once it is its turn. Called by name from
 /// arc_rt_async_ffi
 pub fn loop_threw(st: Agent, context: Handle, reason: JsVal) -> Agent {
-  case common.constructor_intact(st, st.realm.promise) {
+  case makes_promises(st) {
     True -> {
       let reaction = pass_reaction(mk_object(context), async_context(st))
       enqueue_job(st, RejectedJob(reaction:, reason:))

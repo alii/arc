@@ -2301,6 +2301,35 @@ resume_turns(#agent{next_id = Id, gc_at = Due, store = Store} = A) when Id < Due
                 {?SOME, A2} -> resume_turns(A2);
                 ?NONE -> A
             end;
+        {?SOME, {{?FULFILLEDJOB_TAG, {?GATHERREACTION_TAG, Into, Index}, V}, Rest}}
+          when Waiters =:= [], Mapping =:= undefined ->
+            case arc_rt_gather_ffi:gathered(A, Rest, Into, Index, V) of
+                none -> A;
+                A1 -> resume_turns(A1)
+            end;
+        {?SOME, {{?RELAYJOB_TAG, Fulfills, V, Child, _}, Rest}}
+          when Waiters =:= [], Mapping =:= undefined ->
+            A1 = A#agent{store = Store#store{microtasks = Rest}},
+            case arc_rt_async_ffi:relay(A1, Fulfills, V, Child) of
+                {?SOME, A2} -> resume_turns(A2);
+                ?NONE -> A
+            end;
+        {?SOME, {{Tag, {?FINALLYREACTION_TAG, Fn, Child}, V}, Rest}}
+          when Waiters =:= [], Mapping =:= undefined ->
+            Cell = arena_get(Fn, ?CELLS(A)),
+            case ?CALLS:closure_in(Cell) of
+                none -> A;
+                _ ->
+                    A1 = A#agent{store = Store#store{microtasks = Rest}},
+                    Fulfills = Tag =:= ?FULFILLEDJOB_TAG,
+                    resume_turns(try ?CALLS:call_bytecode(A1, Fn, Cell, undefined, []) of
+                        {Result, A2} ->
+                            'arc@rt@async':after_finally(A2, Result, Fulfills, V, Child)
+                    catch
+                        error:?JS_THROW(A2, Thrown) ->
+                            'arc@rt@async':promise_reject(A2, Child, Thrown)
+                    end)
+            end;
         _ -> A
     end;
 resume_turns(A) -> A.
@@ -2313,7 +2342,7 @@ react(A, Store, Rest, Fn, V, Child) ->
         true ->
             A1 = A#agent{store = Store#store{microtasks = Rest}},
             resume_turns(try ?CALLS:call_bytecode(A1, Fn, Cell, undefined, [V]) of
-                {Result, A2} -> resolve(A2, Child, Result)
+                {Result, A2} -> arc_rt_async_ffi:resolve(A2, Child, Result)
             catch
                 error:?JS_THROW(A2, Thrown) -> 'arc@rt@async':promise_reject(A2, Child, Thrown)
             end);
@@ -2336,13 +2365,11 @@ resume_turn(A, Store, Rest, Context, V) when ?IS_HANDLE(Context) ->
             end;
         {?SPROMISE_TAG, _, _, _} ->
             A1 = A#agent{store = Store#store{microtasks = Rest}},
-            resume_turns(resolve(A1, Context, V));
+            resume_turns(arc_rt_async_ffi:resolve(A1, Context, V));
         _ -> A
     end;
 resume_turn(A, _, _, _, _) -> A.
 
-resolve(A, Promise, V) when ?IS_HANDLE(V) -> 'arc@rt@async':promise_resolve(A, Promise, V);
-resolve(A, Promise, V) -> arc_rt_async_ffi:fulfill_promise(A, Promise, V).
 
 on_done(More, Done) ->
     fun(false, [V | St], ?ENV) -> ?GO(More, V, St);

@@ -1,15 +1,66 @@
 -module(arc_rt_async_ffi).
 -export([apply_state_machine/5, new_pending/2, new_fulfilled/3, kept_cell/2, promise_data/2,
          set_promise/5, quick_await/3, quick_then/3, quick_catch/3, quick_finally/3, quick_adopt/3,
-         fulfill_promise/3, quick_resolve/3, give_loop/5, loop_step/1, job_for/2]).
+         fulfill_promise/3, quick_resolve/3, resolve/3, then_method/1, makes_promises/1,
+         resolves_promises/1, relays/5, relay/4, give_loop/5, loop_step/1, job_for/2]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
 -compile({inline, [made/2, put_promise/3, resumes/2, async_context/1]}).
 
-%% awaiting a promise of the engine's reads its constructor
--define(PROMISES_INTACT(St),
-        arc_rt_species_ffi:makes(St, element(?REALM_PROMISE, element(?AGENT_REALM, St)))).
+-define(PROMISE_PROTO(St), element(2, element(?REALM_PROMISE, element(?AGENT_REALM, St)))).
+%% what is remembered of the running realm's promises, if it is about them
+-define(FACTS(St), element(?CALLEES_PROMISES, ?STORED(?STORE_CALLEES, St))).
+-define(HAS_FACTS(St), element(1, ?FACTS(St)) =:= ?PROMISE_PROTO(St)).
+
+%% {the prototype of promises,
+%%  its then method, if that and the class and its species are what the engine made,
+%%  whether the prototype's constructor is the class still,
+%%  whether the class has the engine's resolve}
+facts(St) when ?HAS_FACTS(St) -> ?FACTS(St);
+facts(St) ->
+    Pair = {?BUILTINPAIR_TAG, Proto, Class} = element(?REALM_PROMISE, element(?AGENT_REALM, St)),
+    {Proto,
+     case arc_rt_species_ffi:species_intact(St, Pair) of
+         true -> arc_rt_iteration_ffi:engine_method(St, Proto, ?THEN_KEY, ?TOKEN_PROMISE_THEN);
+         false -> ?NONE
+     end,
+     arc_rt_species_ffi:makes(St, Pair),
+     arc_rt_iteration_ffi:engine_method(St, Class, ?RESOLVE_KEY, ?TOKEN_PROMISE_RESOLVE) =/= ?NONE}.
+
+%% the agent that remembers them
+learnt(St, _) when ?HAS_FACTS(St) -> St;
+learnt(St, Facts) ->
+    {_, Proto, Class} = element(?REALM_PROMISE, element(?AGENT_REALM, St)),
+    St1 = arc_rt_store_ffi:watched(Proto, St),
+    Callees = arc_rt_callees_ffi:promising(Facts, Class, ?STORED(?STORE_CALLEES, St1)),
+    ?SET_STORED(?STORE_CALLEES, St1, Callees).
+
+%% {some, the engine's then}, if calling it on a promise of the running realm's class runs
+%% none of the program's code before a job does
+then_method(St) -> element(2, facts(St)).
+
+%% whether that class is what such a promise has for a constructor, which awaiting one
+%% reads
+makes_promises(St) -> element(3, facts(St)).
+
+resolves_promises(St) -> element(4, facts(St)).
+
+%% the agent if there is that then_method, and no otherwise
+usual(St) when ?HAS_FACTS(St), element(2, ?FACTS(St)) =/= ?NONE -> St;
+usual(St) ->
+    case facts(St) of
+        {_, ?NONE, _, _} -> no;
+        Facts -> learnt(St, Facts)
+    end.
+
+%% the agent if makes_promises
+making(St) when ?HAS_FACTS(St), element(3, ?FACTS(St)) -> St;
+making(St) ->
+    case facts(St) of
+        {_, _, true, _} = Facts -> learnt(St, Facts);
+        _ -> no
+    end.
 
 apply_state_machine(St, Machine, ResumePoint, Sent, Locals) ->
     try Machine(St, ResumePoint, Sent, Locals) of
@@ -70,29 +121,25 @@ put_promise(St, Id, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).
 
 %% has the code at Context go on once what it awaits has settled, for a primitive and
-%% for a promise whose constructor is the one it was made by, unless that was rejected
+%% for a promise whose constructor is the one it was made by
 quick_await(St, Context, Awaited) when ?IS_HANDLE(Awaited) ->
-    Pair = {?BUILTINPAIR_TAG, Proto, _} = element(?REALM_PROMISE, element(?AGENT_REALM, St)),
     case arena_get(Awaited, element(?AGENT_CELLS, St)) of
         {?SPROMISE_TAG, Stage, {?SOME, Proto} = Of, Held}
-          when Stage =:= ?STAGE_PENDING; Stage =:= ?STAGE_FULFILLED ->
-            case arc_rt_species_ffi:makes(St, Pair) of
-                true when Stage =:= ?STAGE_FULFILLED -> {?SOME, goes_on(St, Context, Held)};
-                true ->
-                    Cell = {?SPROMISE_TAG, Stage, Of, [resumes(St, Context) | Held]},
-                    {?SOME, put_promise(St, Awaited, Cell)};
-                false -> ?NONE
+          when Proto =:= ?PROMISE_PROTO(St) ->
+            case making(St) of
+                no -> ?NONE;
+                St1 -> {?SOME, follows(St1, Context, Awaited, Stage, Of, Held)}
             end;
         _ -> ?NONE
     end;
 quick_await(St, Context, {?LOOPASKS_TAG, Generator}) ->
     St1 = 'arc@rt@async':loop_asks(St, Context, Generator),
-    case ?PROMISES_INTACT(St1) andalso in_turn(St1, Context, Generator) of
+    case makes_promises(St1) andalso in_turn(St1, Context, Generator) of
         true -> {?SOME, St1};
         false -> {?SOME, 'arc@rt@async':loop_asked(St1, Context, Generator)}
     end;
 quick_await(St, Context, {?LOOPVALUE_TAG, Done, V, Iterator}) ->
-    case ?PROMISES_INTACT(St) of
+    case makes_promises(St) of
         true -> {?SOME, 'arc@rt@async':loop_value(St, Context, Done, V, Iterator)};
         false -> {?SOME, 'arc@rt@async_loop':value_any(St, Context, Done, V, Iterator)}
     end;
@@ -140,6 +187,17 @@ give_loop(St, Context, V, Done, Mapping) ->
 loop_step({?LOOPSTEP_TAG, _, _} = Step) -> {?SOME, Step};
 loop_step(_) -> ?NONE.
 
+%% Who is told how the promise Id, which has that in its cell, is settled
+follows(St, Who, _, ?STAGE_FULFILLED, _, V) -> goes_on(St, Who, V);
+follows(St, Who, Id, ?STAGE_PENDING, Of, Reactions) ->
+    put_promise(St, Id, {?SPROMISE_TAG, ?STAGE_PENDING, Of, [resumes(St, Who) | Reactions]});
+follows(St, Who, _, ?STAGE_CAUGHT, _, Reason) ->
+    enqueued(St, {?REJECTEDJOB_TAG, resumes(St, Who), Reason});
+follows(St, Who, Id, ?STAGE_REJECTED, Of, Reason) ->
+    St1 = put_promise(St, Id, {?SPROMISE_TAG, ?STAGE_CAUGHT, Of, Reason}),
+    enqueued('arc@rt@async':untrack_rejection(St1, Id),
+             {?REJECTEDJOB_TAG, resumes(St, Who), Reason}).
+
 goes_on(St, Context, V) -> enqueued(St, {?FULFILLEDJOB_TAG, resumes(St, Context), V}).
 
 enqueued(St, Job) ->
@@ -159,36 +217,31 @@ quick_then(St, This, Args) when ?IS_HANDLE(This) ->
     reacts(St, This, then_reaction(St, Args, element(?AGENT_NEXT_ID, St)));
 quick_then(_, _, _) -> ?NONE.
 
-%% §27.2.5.1 promise.prototype.catch, while then is the engine's too
+%% §27.2.5.1 promise.prototype.catch, for the same
 quick_catch(St, This, OnRejected) when ?IS_HANDLE(This) ->
-    case then_intact(St) of
-        true -> quick_then(St, This, [undefined, OnRejected]);
-        false -> ?NONE
+    case usual(St) of
+        no -> ?NONE;
+        St1 -> quick_then(St1, This, [undefined, OnRejected])
     end;
 quick_catch(_, _, _) -> ?NONE.
 
 %% §27.2.5.3 promise.prototype.finally, for the same
 quick_finally(St, This, OnFinally) when ?IS_HANDLE(This) ->
-    case then_intact(St) andalso async_context(St) =:= undefined
-         andalso handler(St, OnFinally, none) of
+    case async_context(St) =:= undefined andalso handler(St, OnFinally, none) of
         {?HANDLER_TAG, Fun} ->
             reacts(St, This, {?FINALLYREACTION_TAG, Fun, element(?AGENT_NEXT_ID, St)});
         _ -> ?NONE
     end;
 quick_finally(_, _, _) -> ?NONE.
 
-then_intact(St) ->
-    {?BUILTINPAIR_TAG, Proto, _} = element(?REALM_PROMISE, element(?AGENT_REALM, St)),
-    arc_rt_iteration_ffi:engine_method(St, Proto, ?THEN_KEY, ?TOKEN_PROMISE_THEN) =/= ?NONE.
-
 %% a new promise, which Reaction settles once This has settled
-reacts(St, This, Reaction) ->
-    Pair = {?BUILTINPAIR_TAG, Proto, _} = element(?REALM_PROMISE, element(?AGENT_REALM, St)),
-    Cells = element(?AGENT_CELLS, St),
-    case arena_get(This, Cells) of
-        {?SPROMISE_TAG, Stage, {?SOME, Proto} = Of, Held} ->
-            case arc_rt_species_ffi:species_intact(St, Pair) of
-                true ->
+reacts(St0, This, Reaction) ->
+    case arena_get(This, element(?AGENT_CELLS, St0)) of
+        {?SPROMISE_TAG, Stage, {?SOME, Proto} = Of, Held} when Proto =:= ?PROMISE_PROTO(St0) ->
+            case usual(St0) of
+                no -> ?NONE;
+                St ->
+                    Cells = element(?AGENT_CELLS, St),
                     Child = element(?AGENT_NEXT_ID, St),
                     New = {?SPROMISE_TAG, ?STAGE_PENDING, Of, []},
                     {?SOME, {Child, case Stage of
@@ -207,29 +260,78 @@ reacts(St, This, Reaction) ->
                                               Child, New),
                             enqueued('arc@rt@async':untrack_rejection(St1, This),
                                      {?REJECTEDJOB_TAG, Reaction, Held})
-                    end}};
-                false -> ?NONE
+                    end}}
             end;
         _ -> ?NONE
+    end.
+
+%% §27.2.1.3.2 what the function that resolves the promise Id does, on its first call
+resolve(St, Id, V) when not ?IS_HANDLE(V) -> fulfill_promise(St, Id, V);
+resolve(St, Id, V) ->
+    Cells = element(?AGENT_CELLS, St),
+    case arena_get(V, Cells) of
+        {?SPROMISE_TAG, _, {?SOME, Proto}, _} when Proto =:= ?PROMISE_PROTO(St), V =/= Id ->
+            case usual(St) of
+                no -> 'arc@rt@async':resolve_any(St, Id, V);
+                St1 ->
+                    {?SOME, Then} = element(2, ?FACTS(St1)),
+                    enqueued(St1, {?ADOPTJOB_TAG, V, Id, Then, async_context(St1)})
+            end;
+        Cell ->
+            case arc_rt_obj_ffi:lacks(Cells, Cell, ?THEN_KEY) of
+                true -> fulfill_promise(St, Id, V);
+                false -> 'arc@rt@async':resolve_any(St, Id, V)
+            end
     end.
 
 %% §27.2.2.2 newpromiseresolvethenablejob, where By was resolved with the promise This
 %% and the same holds
 quick_adopt(St, This, By) ->
-    Pair = {?BUILTINPAIR_TAG, Proto, _} = element(?REALM_PROMISE, element(?AGENT_REALM, St)),
     case arena_get(This, element(?AGENT_CELLS, St)) of
         {?SPROMISE_TAG, Stage, {?SOME, Proto} = Of, Held}
-          when Stage =:= ?STAGE_PENDING; Stage =:= ?STAGE_FULFILLED ->
-            case arc_rt_species_ffi:species_intact(St, Pair) andalso
-                 arc_rt_iteration_ffi:engine_method(St, Proto, ?THEN_KEY, ?TOKEN_PROMISE_THEN) of
-                {?SOME, _} when Stage =:= ?STAGE_FULFILLED -> {?SOME, goes_on(St, By, Held)};
-                {?SOME, _} ->
-                    Cell = {?SPROMISE_TAG, Stage, Of, [resumes(St, By) | Held]},
-                    {?SOME, put_promise(St, This, Cell)};
-                _ -> ?NONE
+          when Proto =:= ?PROMISE_PROTO(St) ->
+            case usual(St) of
+                no -> ?NONE;
+                St1 -> {?SOME, follows(St1, By, This, Stage, Of, Held)}
             end;
         _ -> ?NONE
     end.
+
+%% §27.2.5.3.1 and §27.2.5.3.2 from step 2 on, where the function given to finally made
+%% Result: Child gets the outcome V. That takes two promises and a job for each, one right
+%% after the other, where Result isn't waited for. One job does for both
+relays(St, Result, Fulfills, V, Child) ->
+    case async_context(St) =:= undefined andalso is_settled(St, Result) andalso usual(St) of
+        false -> ?NONE;
+        no -> ?NONE;
+        St1 ->
+            {?SOME, Then} = element(2, ?FACTS(St1)),
+            {?SOME, enqueued(St1, {?RELAYJOB_TAG, Fulfills, V, Child, Then})}
+    end.
+
+is_settled(St, Result) when ?IS_HANDLE(Result) ->
+    case arena_get(Result, element(?AGENT_CELLS, St)) of
+        {?SPROMISE_TAG, ?STAGE_FULFILLED, {?SOME, Proto}, _} -> Proto =:= ?PROMISE_PROTO(St);
+        _ -> false
+    end;
+is_settled(_, _) -> true.
+
+%% runs such a job, unless the promise nobody sees could tell
+relay(St, Fulfills, V, Child) ->
+    Plain = not (Fulfills andalso ?IS_HANDLE(V)) orelse lacks_then(St, V),
+    case Plain andalso then_method(St) of
+        {?SOME, _} ->
+            Tag = case Fulfills of
+                true -> ?FULFILLEDJOB_TAG;
+                false -> ?REJECTEDJOB_TAG
+            end,
+            {?SOME, enqueued(St, {Tag, {?PASSREACTION_TAG, Child}, V})};
+        _ -> ?NONE
+    end.
+
+lacks_then(St, V) ->
+    Cells = element(?AGENT_CELLS, St),
+    arc_rt_obj_ffi:lacks(Cells, arena_get(V, Cells), ?THEN_KEY).
 
 %% as arc@rt@async:reaction makes them
 then_reaction(St, Args, Child) ->
