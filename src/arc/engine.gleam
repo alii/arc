@@ -266,6 +266,11 @@ fn settle(
   #(outcome, Engine(..engine, agent: st))
 }
 
+/// A script from this many bytes up is most often a bundle, of which a program
+/// runs a small part. Of a smaller one it tends to run most functions, and then
+/// reading their text twice costs more than it saves
+const lazy_from_bytes = 65_536
+
 /// §16.1.6 run a script then drain microtasks
 ///
 /// The functions of a big script are compiled when they are first called. Use
@@ -283,7 +288,7 @@ pub fn eval_with(
   source: String,
   drain: Drain,
 ) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
-  let compile_now = case compile_task.is_lazy(source) {
+  let compile_now = case string.byte_size(source) >= lazy_from_bytes {
     True -> Some(set.new())
     False -> None
   }

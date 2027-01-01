@@ -44,13 +44,18 @@ type Compile =
   fn(List(ast.StmtWithLine), scope_builder.ScopeBuilder) ->
     Result(FuncTemplate, compiler.CompileError)
 
+// a few lines have little that repeats, and are mostly run the once. What a
+// program makes from more text than this is most often a module or a library,
+// and it runs a small part of that
+const few_bytes = 4096
+
 // code that sees only globals
 fn compile_global(
   agent: Agent,
   source: String,
   compile: Compile,
 ) -> Result(FuncTemplate, #(JsVal, Agent)) {
-  let lazy = compile_task.is_lazy(source)
+  let lazy = string.byte_size(source) >= few_bytes
   let parse = case lazy {
     True -> parser.parse_script_lazily(_, compile_now: set.new())
     False -> parser.parse_script
@@ -72,8 +77,7 @@ fn compile_source(
     )
     compile(body, scopes) |> result.map_error(compiler.error_message)
   }
-  // a few lines have little to share and are mostly run the once
-  case string.byte_size(source) < 4096 {
+  case string.byte_size(source) < few_bytes {
     True -> compiled
     False -> result.map(compiled, bytecode.shared)
   }
