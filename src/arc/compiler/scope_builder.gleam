@@ -611,6 +611,20 @@ fn boundary_param_conflict(sb: ScopeBuilder, name: NameId) -> Bool {
   }
 }
 
+/// Error when `unique` is asked for and a parameter here has the name
+pub fn declare_param(
+  sb: ScopeBuilder,
+  name: String,
+  unique unique: Bool,
+) -> Result(ScopeBuilder, Nil) {
+  let id = name_id.of(name)
+  case unique && raw_binding_kind(sb.here, id) == Some(ParamBinding) {
+    True -> Error(Nil)
+    False ->
+      Ok(ScopeBuilder(..sb, here: bind(sb.here, id, ParamBinding, Written)))
+  }
+}
+
 /// Error when the name is taken by a let, a const, or a module's function
 pub fn declare_var(
   sb: ScopeBuilder,
