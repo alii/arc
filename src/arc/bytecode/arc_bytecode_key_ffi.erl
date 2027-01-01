@@ -1,20 +1,22 @@
 %% works out the 58-bit number a property name is filed under from its bytes
 -module(arc_bytecode_key_ffi).
--export([hash/1, named/1, unless_digit/1, symbol/1, spelled/1]).
+-export([hash/1, named/1, of_text/1, symbol/1, spelled/1]).
 
 %% builds the same key as key.named
 named(Bin) -> {named, hash(Bin) * 2, Bin}.
 
+-define(MAX_INDEX, 16#FFFFFFFE).
 -define(SHORT(Bits), (((1 bsl Bits) bor N) bsl 1) bor 1).
 -define(SHORT_KEY(Bits),
         case N bsr (Bits - 8) of
-            C when C >= $0, C =< $9 -> digit;
+            C when C >= $0, C =< $9 -> of_digits(Bin);
             _ -> {named, (?SHORT(Bits)) * 2, Bin}
         end).
 
-%% and the same for text that came from running code. Where that begins with a
-%% digit it can stand for an index
-unless_digit(Bin) ->
+%% the key that text from running code stands for: an index, if it is what a number
+%% would be written as, which takes ten digits at most. A short one is read once for
+%% both questions
+of_text(Bin) ->
     case byte_size(Bin) of
         0 -> named(Bin);
         1 -> <<N:8>> = Bin, ?SHORT_KEY(8);
@@ -24,13 +26,27 @@ unless_digit(Bin) ->
         5 -> <<N:40>> = Bin, ?SHORT_KEY(40);
         6 -> <<N:48>> = Bin, ?SHORT_KEY(48);
         7 -> <<N:56>> = Bin, ?SHORT_KEY(56);
-        _ ->
-            <<C, _/bits>> = Bin,
-            if
-                C >= $0, C =< $9 -> digit;
-                true -> named(Bin)
-            end
+        Size when Size =< 10 ->
+            case binary:at(Bin, 0) of
+                C when C >= $0, C =< $9 -> of_digits(Bin);
+                _ -> named(Bin)
+            end;
+        _ -> named(Bin)
     end.
+
+%% without an exception for what isn't a number, as raising one takes long
+of_digits(<<$0>>) -> {index, 0};
+of_digits(<<$0, _/bits>> = Bin) -> named(Bin);
+of_digits(Bin) ->
+    case digits(Bin, 0) of
+        N when N =< ?MAX_INDEX -> {index, N};
+        _ -> named(Bin)
+    end.
+
+%% more than any index if there is anything but digits
+digits(<<C, Rest/binary>>, N) when C >= $0, C =< $9 -> digits(Rest, N * 10 + C - $0);
+digits(<<>>, N) -> N;
+digits(_, _) -> none.
 
 %% an index's slot is never below this
 -define(SYMBOLS, -(1 bsl 33)).

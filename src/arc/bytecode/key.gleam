@@ -1,5 +1,4 @@
 import arc/bytecode/symbol.{type SymbolId}
-import gleam/bit_array
 import gleam/float
 import gleam/int
 import gleam/option.{type Option, None, Some}
@@ -62,21 +61,8 @@ pub fn symbol(symbol: SymbolId) -> PropertyKey
 fn hash(text: String) -> Int
 
 // §7.1.21 canonical numeric index string plus range check
-pub fn canonical(s: String) -> PropertyKey {
-  // digit guard: int.parse raises and catches on non-numeric keys
-  case bit_array.from_string(s) {
-    <<c, _:bytes>> if c >= 48 && c <= 57 ->
-      case int.parse(s) {
-        Ok(n) if n >= 0 && n <= max_array_index ->
-          case int.to_string(n) == s {
-            True -> Index(n)
-            False -> named(s)
-          }
-        _ -> named(s)
-      }
-    _ -> named(s)
-  }
-}
+@external(erlang, "arc_bytecode_key_ffi", "of_text")
+pub fn canonical(s: String) -> PropertyKey
 
 pub fn index(n: Int) -> PropertyKey {
   case n >= 0 && n <= max_array_index {

@@ -124,34 +124,16 @@ property_key_of(N)
   when is_integer(N), N >= 0, N =< ?MAX_ARRAY_INDEX ->
     {?KEY_INDEX, N};
 property_key_of(B) when is_binary(B) ->
-    case arc_bytecode_key_ffi:unless_digit(B) of
-        digit -> canonical_key_bin(B);
-        K -> K
-    end;
+    arc_bytecode_key_ffi:of_text(B);
 property_key_of({?STR_TAG, B, _, _}) ->
     arc_bytecode_key_ffi:named(B);
 property_key_of({?KEY_SYMBOL, _, _} = K) ->
     K;
-property_key_of(N) when is_float(N) ->
-    property_key_of(js_format_float(N));
+property_key_of(N) when ?IS_INT(N) ->
+    arc_bytecode_key_ffi:named(integer_to_binary(N));
+property_key_of(F) when is_float(F) ->
+    arc_bytecode_key_ffi:of_text(arc_rt_ops_ffi:str_of(F));
 property_key_of(_) -> miss.
-
-%% of text that starts with a digit
-canonical_key_bin(<<$0>>) -> {?KEY_INDEX, 0};
-canonical_key_bin(B) when byte_size(B) =< 10 ->
-    case B of
-        <<$0, _/bits>> -> arc_bytecode_key_ffi:named(B);
-        _ ->
-            case digits(B, 0) of
-                N when N =< ?MAX_ARRAY_INDEX -> {?KEY_INDEX, N};
-                _ -> arc_bytecode_key_ffi:named(B)
-            end
-    end;
-canonical_key_bin(B) -> arc_bytecode_key_ffi:named(B).
-
-digits(<<C, Rest/binary>>, N) when C >= $0, C =< $9 -> digits(Rest, N * 10 + C - $0);
-digits(<<>>, N) -> N;
-digits(_, _) -> none.
 
 %% not a jsval, classify has no clause for it
 mk_hole() -> ?ELEMS_HOLE.
