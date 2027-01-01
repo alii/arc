@@ -72,7 +72,7 @@ import arc/parser/token.{
   Identifier, If, Illegal, Import, In, LeftBrace, LeftBracket, LeftParen, Legacy,
   LessThanLessThanEqual, Let, LexFailure, Minus, MinusEqual, MinusMinus,
   ModuleSource, New, Null, Number, Of, PercentEqual, PipeEqual, PipePipeEqual,
-  Plus, PlusEqual, PlusPlus, Question, QuestionDot, QuestionQuestionEqual,
+  Plain, Plus, PlusEqual, PlusPlus, Question, QuestionDot, QuestionQuestionEqual,
   Return, RightBrace, RightBracket, RightParen, ScriptSource, Semicolon,
   ShortCircuit, Slash, SlashEqual, Source, Star, StarEqual, StarStar,
   StarStarEqual, Static, StringLiteral, Super, Switch, TemplateHead,
@@ -1761,7 +1761,10 @@ fn string_token_value(
     strict && peek_annex_b_legacy(p),
     Error(OctalEscapeStrictMode(pos_of(p))),
   )
-  Ok(decode_string_escapes(peek_value(p)))
+  case p.tokens {
+    Token(value:, spelling: Plain, ..) -> Ok(value)
+    _ -> Ok(decode_string_escapes(peek_value(p)))
+  }
 }
 
 fn numeric_property_key(p: Parser) -> Result(ast.PropertyName, ParseError) {
