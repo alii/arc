@@ -2,8 +2,8 @@
 %% a frame on top of the one that iterates, and returns to an op built here, which makes
 %% of the result what the op that called it is to leave
 -module(arc_interp_thread_iter_ffi).
--export([takes_iterator/2, takes_step/3, takes_delegated/3, takes_closed/2]).
--export([start/20, step/20, delegate/20, close/20, closure_of/2]).
+-export([takes_iterator/2, takes_step/3, takes_delegated/3, takes_closed/2, takes_awaited/1]).
+-export([start/20, step/20, delegate/20, close/20, closure_of/2, async_next/1, async_take/5]).
 
 -include("arc_interp_thread.hrl").
 
@@ -95,6 +95,67 @@ takes_closed(N, Pc) when ?IS_OP(N) ->
                ?CORE:stepped(Exit, ?KEPT, none, Pc, c)
         end
     end.
+
+%% §14.7.5.6 step 6.a for an iterator of async_loop's
+async_next(Site) ->
+    ?FN ->
+        case T of
+            {?OWNGENERATOR_TAG, _, Generator} ->
+                waits({?LOOPASKS_TAG, Generator}, [T | St], ?ENV, Site);
+            {?FROMSYNC_TAG, {?ARC_ITER, _, _, _, _} = Record} ->
+                case arc_rt_lang_ffi:array_iter_next(A, Record) of
+                    {iter_step, Done, V, Record1} ->
+                        waits({?LOOPVALUE_TAG, Done, V, Record1}, [{?FROMSYNC_TAG, Record1} | St],
+                              ?ENV, Site);
+                    _ -> async_next_any(T, St, ?ENV, Site)
+                end;
+            {?ITERATOR_TAG, {?ITERATORRECORD_TAG, Iterator, Next}} ->
+                case closure_of(A, Next) of
+                    none -> async_next_any(T, St, ?ENV, Site);
+                    Closure ->
+                        ?CALLS:call_bytecode(Next, [T | St], ?ENV, Site, [], Iterator, Closure)
+                end;
+            _ -> async_next_any(T, St, ?ENV, Site)
+        end
+    end.
+
+async_next_any(Iterator, St, ?ENV, Site) ->
+    Pc = ?PC1 - 1,
+    case 'arc@interp@interpreter':async_loop_next_general(?HERE([Iterator | St]), Iterator) of
+        {ok, {{Wait, Iterator1}, #state{agent = A1}}} ->
+            waits(Wait, [Iterator1 | St], F, L, A1, ?FAR, C, ?RS, Site);
+        Exit -> ?CORE:stepped(Exit, ?KEPT, none, Pc, c)
+    end.
+
+waits(Wait, St, ?ENV, Site) -> ?CORE:park([Wait | St], ?ENV, ?PC1 - 1, await).
+
+%% the same for what the iterator's own next returned
+takes_awaited(Pc) -> ?FN -> ?CORE:park([T | St], ?ENV, Pc, await) end.
+
+%% steps 6.c to 6.e for what came of that. N takes the value, with a try around the
+%% iterator under it, and Done takes the iterator
+async_take(N, Done, Catch, Close, Pc) when ?IS_OP(N), ?IS_OP(Done) ->
+    fun(T, [Iterator | Below] = St, ?ENV) ->
+        case case T of
+            {?LOOPSTEP_TAG, Ended, V} -> {V, Ended};
+            _ -> ?RESULT
+        end of
+            {V1, false} ->
+                F1 = in_loop(F, St, Catch, Close),
+                N(V1, St, F1, L, A, ?NEAR, C, ?RS);
+            {_, true} -> ?GO(Done, Iterator, Below);
+            miss ->
+                case 'arc@interp@interpreter':async_loop_take_general(?HERE(St), T) of
+                    {ok, {{false, V2}, #state{agent = A1}}} ->
+                        N(V2, St, in_loop(F, St, Catch, Close), L, A1, ?FAR, C, ?RS);
+                    {ok, {{true, _}, #state{agent = A1}}} -> ?GO(Done, Iterator, Below, A1);
+                    Exit -> ?CORE:stepped(Exit, ?KEPT, none, Pc, c)
+                end
+        end
+    end.
+
+in_loop(#frame{try_stack = Tries} = F, St, Catch, Close) ->
+    F#frame{try_stack = [{try_frame, Catch, length(St), {finally, Close}} | Tries]}.
 
 %% what a call needs of the function Method when it is written in JavaScript, or none
 closure_of(A, Method) when ?IS_HANDLE(Method) ->

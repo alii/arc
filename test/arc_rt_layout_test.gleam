@@ -16,6 +16,7 @@ import arc/internal/unsafe
 import arc/interp/kernel
 import arc/parser
 import arc/rt/arena
+import arc/rt/async_loop
 import arc/rt/bytecode.{
   type EnvTuple, type FnFlags, type FuncTemplate, FnFlags, ParkedOp,
 }
@@ -1103,7 +1104,9 @@ pub fn step_and_resume_test() {
       back: [],
     )
   assert tag_of(async_generator) == tag("SASYNCGEN_TAG")
-  assert element_of(3, dyn(async_generator)) == dyn(parked)
+  assert at(async_generator, "SASYNCGEN_RESUME") == dyn(parked)
+  assert element_of(2, dyn(async_generator)) == tag("ASYNCGEN_SUSPENDED_YIELD")
+  assert size_of(async_generator) == 5
   let waiting = SAsyncContext(resume: parked, promise: types.handle_at(7))
   assert tag_of(waiting) == tag("SASYNCCONTEXT_TAG")
   assert element_of(2, dyn(waiting)) == dyn(parked)
@@ -1116,6 +1119,35 @@ pub fn step_and_resume_test() {
   assert tag_of(StepHandOn(v, compiled)) == tag("STEP_HAND_ON")
   assert tag_of(StepAwait(v, parked)) == tag("STEP_AWAIT")
   assert element_of(3, dyn(StepAwait(v, parked))) == dyn(parked)
+}
+
+pub fn async_loop_test() {
+  let h = types.handle_at(1)
+  let v = types.mk_string("v")
+  let w = types.mk_string("w")
+  assert dyn(types.LoopReaction(context: h, done: True, snapshot: v))
+    == dyn(#(tag("LOOPREACTION_TAG"), h, True, v))
+  assert dyn(types.LoopValueReaction(
+      context: h,
+      done: True,
+      iterator: w,
+      snapshot: v,
+    ))
+    == dyn(#(tag("LOOPVALUEREACTION_TAG"), h, True, w, v))
+  assert dyn(types.LoopAsks(generator: h)) == dyn(#(tag("LOOPASKS_TAG"), h))
+  assert dyn(types.LoopValue(done: True, value: v, iterator: w))
+    == dyn(#(tag("LOOPVALUE_TAG"), True, v, w))
+  assert dyn(types.LoopThrew(reason: v)) == dyn(#(tag("LOOPTHREW_TAG"), v))
+  assert dyn(types.LoopStep(done: True, value: v))
+    == dyn(#(tag("LOOPSTEP_TAG"), True, v))
+  assert dyn(types.LoopRequest(context: h, snapshot: v))
+    == dyn(#(tag("LOOPREQUEST_TAG"), h, v))
+  let record = IteratorRecord(iterator: v, next_method: w)
+  assert dyn(async_loop.Iterator(record:))
+    == dyn(#(tag("ITERATOR_TAG"), record))
+  assert dyn(async_loop.OwnGenerator(iterator: h, cell: h))
+    == dyn(#(tag("OWNGENERATOR_TAG"), h, h))
+  assert dyn(async_loop.FromSync(record: v)) == dyn(#(tag("FROMSYNC_TAG"), v))
 }
 
 pub fn completion_test() {

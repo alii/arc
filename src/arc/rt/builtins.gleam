@@ -365,6 +365,7 @@ pub fn seed_ops(st: Agent) -> Agent {
         },
         resume_frame: fn(_, _, _) { interpreter_not_linked("resume_frame") },
         resume_async: fn(_, _, _, _, _) { None },
+        resume_asyncgen: fn(_, _, _, _) { None },
         resume_turns: fn(st) { st },
       ),
     ),

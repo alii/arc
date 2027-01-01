@@ -15,7 +15,7 @@ import arc/rt/async as rt_async
 import arc/rt/builtins/iter_protocol
 import arc/rt/bytecode.{
   type ParkedAt, ParkedDelegateClose, ParkedDelegateReturn, ParkedOp,
-  ParkedReturnValue, ParkedStart,
+  ParkedReturnValue, ParkedStart, ParkedYield,
 }
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
@@ -75,6 +75,17 @@ pub fn async_turn_ended(
   let #(step, agent) = step_ended(agent, outcome)
   frames.settle(agent, m)
   |> rt_async.drive_async_step(Some(context), promise, step)
+}
+
+// the same for an async generator
+pub fn asyncgen_turn_ended(
+  agent: Agent,
+  generator: Handle,
+  outcome: Result(#(Outcome, State), VmError),
+) -> Agent {
+  let m = frames.mark(agent)
+  let #(step, agent) = step_ended(agent, outcome)
+  frames.settle(agent, m) |> rt_async.drive_asyncgen_step(generator, step)
 }
 
 // called by name from threaded code
@@ -215,6 +226,8 @@ pub fn resume_frame(
       ParkedStart, _ if mode == rt_async.sent_next -> step_of(executed(state))
       ParkedOp, _ if mode == rt_async.sent_next ->
         step_of(executed(State(..state, stack: [value, ..state.stack])))
+      ParkedYield, _ if mode == rt_async.sent_next ->
+        step_of(Parked(state.Yield, value, state))
       ParkedOp, _ if mode == rt_async.sent_throw -> inject_throw(state, value)
       ParkedOp, _ -> inject_return(state, value)
       ParkedDelegateReturn, _ if mode == rt_async.sent_next ->
@@ -243,6 +256,7 @@ pub fn step_of(outcome: Executed) -> #(Step, Agent) {
       state.agent,
     )
     Parked(state.Await, v, state) -> await_at(state, v, ParkedOp)
+    Parked(state.AwaitToYield, v, state) -> await_at(state, v, ParkedYield)
   }
 }
 

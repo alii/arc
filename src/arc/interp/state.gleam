@@ -317,6 +317,8 @@ pub type SuspendKind {
   // the same with the result of another iterator, see StepHandOn
   HandOn
   Await
+  // and yields what that came to
+  AwaitToYield
 }
 
 pub type VmError {
@@ -343,7 +345,7 @@ fn suspend_kind_name(kind: SuspendKind) -> String {
   case kind {
     Yield -> "yield"
     HandOn -> "yield*"
-    Await -> "await"
+    Await | AwaitToYield -> "await"
   }
 }
 

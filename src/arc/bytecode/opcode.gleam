@@ -288,6 +288,15 @@ pub type Op {
   ForInNext
   GetIterator
   GetAsyncIterator
+  // `for await`, whose iterator is one of rt/async_loop's: [iterable] -> [iterator]
+  StartAsyncLoop
+  // has it make a step and waits for that: [iterator] -> [got, iterator]
+  AsyncLoopNext
+  // [got, iterator] -> [value, iterator] with a try around the iterator, whose kind is
+  // Finally(close), or [iterator] and jump to done
+  AsyncLoopTake(done: Pc, catch_target: Pc, close: Pc)
+  // [iterator] -> [the object it stands for]
+  AsyncLoopObject
   // caches next method for async yield*
   IteratorRecord
   IteratorNext
@@ -315,6 +324,8 @@ pub type Op {
 
   InitialYield
   Yield
+  // §27.6.3.8 awaits the value first
+  AsyncYield
   // [arg, iter]; loops on itself until inner is done
   YieldStar
   AsyncYieldStarNext
@@ -393,6 +404,7 @@ pub type IrOp {
   IrUnpackArray(count: Int, miss: LabelId)
   IrSpread(done: LabelId, shares: Bool)
   IrPushTry(catch_label: LabelId, kind: TryKind(LabelId))
+  IrAsyncLoopTake(done: LabelId, catch_label: LabelId, close: LabelId)
   IrGosub(label: LabelId)
   IrAsyncYieldStarResume(next_label: LabelId)
 

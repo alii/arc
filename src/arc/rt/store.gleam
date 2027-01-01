@@ -157,6 +157,7 @@ fn unseeded_ops() -> JsOps {
     construct_bytecode: fn(_, _, _, _) { unseeded() },
     resume_frame: fn(_, _, _) { unseeded() },
     resume_async: fn(_, _, _, _, _) { unseeded() },
+    resume_asyncgen: fn(_, _, _, _) { unseeded() },
     resume_turns: fn(_) { unseeded() },
   )
 }

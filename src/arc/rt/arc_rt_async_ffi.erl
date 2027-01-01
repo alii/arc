@@ -1,11 +1,15 @@
 -module(arc_rt_async_ffi).
 -export([apply_state_machine/5, new_pending/2, new_fulfilled/3, kept_cell/2, promise_data/2,
          set_promise/5, quick_await/3, quick_then/3, quick_catch/3, quick_finally/3, quick_adopt/3,
-         fulfill_promise/3, quick_resolve/3]).
+         fulfill_promise/3, quick_resolve/3, give_loop/5, loop_step/1, job_for/2]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
 -compile({inline, [made/2, put_promise/3, resumes/2, async_context/1]}).
+
+%% awaiting a promise of the engine's reads its constructor
+-define(PROMISES_INTACT(St),
+        arc_rt_species_ffi:makes(St, element(?REALM_PROMISE, element(?AGENT_REALM, St)))).
 
 apply_state_machine(St, Machine, ResumePoint, Sent, Locals) ->
     try Machine(St, ResumePoint, Sent, Locals) of
@@ -81,7 +85,60 @@ quick_await(St, Context, Awaited) when ?IS_HANDLE(Awaited) ->
             end;
         _ -> ?NONE
     end;
+quick_await(St, Context, {?LOOPASKS_TAG, Generator}) ->
+    St1 = 'arc@rt@async':loop_asks(St, Context, Generator),
+    case ?PROMISES_INTACT(St1) andalso in_turn(St1, Context, Generator) of
+        true -> {?SOME, St1};
+        false -> {?SOME, 'arc@rt@async':loop_asked(St1, Context, Generator)}
+    end;
+quick_await(St, Context, {?LOOPVALUE_TAG, Done, V, Iterator}) ->
+    case ?PROMISES_INTACT(St) of
+        true -> {?SOME, 'arc@rt@async':loop_value(St, Context, Done, V, Iterator)};
+        false -> {?SOME, 'arc@rt@async_loop':value_any(St, Context, Done, V, Iterator)}
+    end;
+quick_await(St, Context, {?LOOPTHREW_TAG, Reason}) ->
+    {?SOME, 'arc@rt@async':loop_threw(St, Context, Reason)};
 quick_await(St, Context, V) -> {?SOME, goes_on(St, Context, V)}.
+
+%% whether what the generator has for the `for await` in Context comes after all it did
+%% when it was asked: either that waits for its turn still or it is the newest job
+in_turn(St, Context, Generator) ->
+    case arc_rt_job_queue_ffi:job_queue_newest(?STORED(?STORE_MICROTASKS, St)) of
+        {_, Reaction, _} when element(2, Reaction) =:= Context -> true;
+        _ ->
+            {?SASYNCGEN_TAG, _, _, Front, Back} =
+                arena_get(Generator, element(?AGENT_CELLS, St)),
+            asks(Front, Context) orelse asks(Back, Context)
+    end.
+
+asks([{?LOOPREQUEST_TAG, Context, _} | _], Context) -> true;
+asks(_, _) -> false.
+
+job_for(Jobs, Context) ->
+    Gives = fun({_, {?LOOPREACTION_TAG, To, _, _}, _}) -> To =:= Context;
+               ({_, {?PASSREACTION_TAG, To}, _}) -> To =:= Context;
+               ({_, {?PROMISEREACTION_TAG, _, _, To, _, _}, _}) -> To =:= Context;
+               (_) -> false
+            end,
+    case lists:splitwith(fun(Job) -> not Gives(Job) end,
+                         arc_rt_job_queue_ffi:job_queue_to_list(Jobs)) of
+        {_, []} -> ?NONE;
+        {Before, [Job | After]} ->
+            {?SOME, {Job, arc_rt_job_queue_ffi:job_queue_of(Before ++ After)}}
+    end.
+
+%% gives the `for await` in Context a step, as resolving the promise of one with {value,
+%% done} would. That looks for a then method on the result
+give_loop(St, Context, V, Done, Mapping) ->
+    {?BUILTINPAIR_TAG, Proto, _} = element(?REALM_OBJECT, element(?AGENT_REALM, St)),
+    case arena_get(Proto, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, _, _, Props, _, _} when not is_map_key(?KEY_ID(?THEN_KEY), Props) ->
+            enqueued(St, {?FULFILLEDJOB_TAG, {?LOOPREACTION_TAG, Context, Done, Mapping}, V});
+        _ -> 'arc@rt@async':give_loop_any(St, Context, V, Done, Mapping)
+    end.
+
+loop_step({?LOOPSTEP_TAG, _, _} = Step) -> {?SOME, Step};
+loop_step(_) -> ?NONE.
 
 goes_on(St, Context, V) -> enqueued(St, {?FULFILLEDJOB_TAG, resumes(St, Context), V}).
 

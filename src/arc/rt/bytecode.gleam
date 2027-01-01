@@ -165,6 +165,8 @@ pub type ParkedAt {
   // first sent value is not delivered
   ParkedStart
   ParkedOp
+  // what it awaits is what it yields
+  ParkedYield
   // §27.5.3.8 step 7.c.v
   ParkedDelegateReturn
   // §27.5.3.8 step 7.c.iii.2

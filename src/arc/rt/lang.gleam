@@ -467,12 +467,22 @@ fn array_iter_record(
   view: IterView,
 ) -> JsVal
 
-// §7.4.3 for a holder that drops the record once done; nothing goes on the heap
-pub fn for_of_start(st: Agent, iterable: JsVal) -> #(JsVal, Agent) {
+/// the record for an iterable of the engine's own, when nothing could observe the
+/// iteration
+pub fn quick_start(st: Agent, iterable: JsVal) -> #(Option(JsVal), Agent) {
   let #(rec, st) = array_iter_start(st, iterable)
   case is_started(rec) {
-    True -> #(rec, st)
-    False -> {
+    True -> #(Some(rec), st)
+    False -> #(None, st)
+  }
+}
+
+// §7.4.3 for a holder that drops the record once done; nothing goes on the heap
+pub fn for_of_start(st: Agent, iterable: JsVal) -> #(JsVal, Agent) {
+  let #(started, st) = quick_start(st, iterable)
+  case started {
+    Some(rec) -> #(rec, st)
+    None -> {
       let #(record, st) = iter_protocol.get_iterator_sync(st, iterable)
       #(as_stack_record(record), st)
     }

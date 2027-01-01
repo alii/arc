@@ -4,15 +4,16 @@ import arc/bytecode/key.{type PropertyKey, Index, Symbol, named}
 import arc/bytecode/names
 import arc/bytecode/opcode.{
   type Op, ApplyArguments, ArrayFrom, ArrayFromItems, ArrayFromWithHoles,
-  AsyncYieldStarNext, AsyncYieldStarResume, Await, BinOp, BinOpConst,
-  BinOpConstPut, BinOpLocal, BinOpLocalConst, BinOpLocalField, BinOpLocalLocal,
-  BinOpLocalLocalPut, BinOpLocalPut, BinOpPut, BoxLocal, BoxLocals, Call,
-  CallConstructor, CallConstructorSpread, CallEval, CallMethod, CallMethodSpread,
-  CallNew, CallSpread, CmpConstJump, CmpJump, CmpLocalConstJump,
-  CmpLocalLocalJump, CompileSelf, CreateArguments, CreateRestArray, DecLocal,
-  DeclareEvalVar, DeclareGlobalFn, DeclareGlobalLex, DeclareGlobalVar,
-  DefineAccessor, DefineAccessorComputed, DefineField, DefineFieldComputed,
-  DefineMethod, DefineMethodComputed, DefinePrivateAccessor, DefinePrivateField,
+  AsyncLoopNext, AsyncLoopObject, AsyncLoopTake, AsyncYield, AsyncYieldStarNext,
+  AsyncYieldStarResume, Await, BinOp, BinOpConst, BinOpConstPut, BinOpLocal,
+  BinOpLocalConst, BinOpLocalField, BinOpLocalLocal, BinOpLocalLocalPut,
+  BinOpLocalPut, BinOpPut, BoxLocal, BoxLocals, Call, CallConstructor,
+  CallConstructorSpread, CallEval, CallMethod, CallMethodSpread, CallNew,
+  CallSpread, CmpConstJump, CmpJump, CmpLocalConstJump, CmpLocalLocalJump,
+  CompileSelf, CreateArguments, CreateRestArray, DecLocal, DeclareEvalVar,
+  DeclareGlobalFn, DeclareGlobalLex, DeclareGlobalVar, DefineAccessor,
+  DefineAccessorComputed, DefineField, DefineFieldComputed, DefineMethod,
+  DefineMethodComputed, DefinePrivateAccessor, DefinePrivateField,
   DefinePrivateMethod, DeleteElem, DeleteField, DeleteGlobalVar, Dup,
   DynamicImport, DynamicImportDefer, DynamicImportSource, ForInNext, ForInStart,
   GetAsyncIterator, GetBoxed, GetDisposer, GetElem, GetElemKeep, GetElemLocals,
@@ -33,13 +34,14 @@ import arc/bytecode/opcode.{
   PutEvalVar, PutField, PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit,
   PutLocalConstField, PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue, Ret,
   Return, Rot3, Safepoint, SetProto, SetupDerivedClass, Spread, SpreadArguments,
-  SpreadEnd, SpreadPush, SpreadStart, Swap, Throw, ThrowConstAssign,
-  ThrowReferenceError, ToObject, ToPropertyKey, ToStringVal, TypeOf,
-  TypeofEvalVar, TypeofGlobal, UnaryOp, UnpackArray, WithDeleteVar,
+  SpreadEnd, SpreadPush, SpreadStart, StartAsyncLoop, Swap, Throw,
+  ThrowConstAssign, ThrowReferenceError, ToObject, ToPropertyKey, ToStringVal,
+  TypeOf, TypeofEvalVar, TypeofGlobal, UnaryOp, UnpackArray, WithDeleteVar,
   WithGetRefValue, WithGetVar, WithGetVarThis, WithMakeRef, WithPutRefValue,
   WithPutVar, Yield, YieldStar,
 }
 import arc/internal/tuple_array
+import arc/internal/unsafe
 import arc/interp/call
 import arc/interp/eval
 import arc/interp/frames
@@ -59,6 +61,7 @@ import arc/interp/thread
 import arc/interp/using
 import arc/module/dynamic_import
 import arc/rt/async as rt_async
+import arc/rt/async_loop
 import arc/rt/builtins/error as b_error
 import arc/rt/builtins/global_fns
 import arc/rt/builtins/iter_protocol
@@ -345,7 +348,10 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | MakeLazyClosure(..)
     | InitialYield
     | Yield
+    | AsyncYield
     | Await
+    | AsyncLoopNext
+    | AsyncLoopTake(..)
     | CreateArguments(..)
     | Pop
     | Dup
@@ -1738,6 +1744,33 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
         _ -> underflow(state, "GetAsyncIterator")
       }
 
+    StartAsyncLoop ->
+      case state.stack {
+        [iterable, ..rest] -> {
+          use #(iterator, state) <- result.map(guarded2(
+            state,
+            async_loop.start,
+            iterable,
+          ))
+          let iterator = unsafe.coerce(iterator)
+          State(..state, stack: [iterator, ..rest], pc: state.pc + 1)
+        }
+        _ -> underflow(state, "StartAsyncLoop")
+      }
+
+    AsyncLoopObject ->
+      case state.stack {
+        [iterator, ..rest] -> {
+          use #(object, state) <- result.map(guarded2(
+            state,
+            async_loop.object,
+            unsafe.coerce(iterator),
+          ))
+          State(..state, stack: [object, ..rest], pc: state.pc + 1)
+        }
+        _ -> underflow(state, "AsyncLoopObject")
+      }
+
     // §7.4.4 step 4
     IteratorRecord ->
       case state.stack {
@@ -2606,13 +2639,28 @@ pub fn iterator_next_general(
   }
 }
 
-// these three are called by name from threaded code, for what reading what a method of
-// an iterator returned can run
+// these are called by name from threaded code, for what reading what a method of an
+// iterator returned can run
 pub fn iterator_general(
   state: State,
   iterator: JsVal,
 ) -> Result(#(JsVal, State), StepExit) {
   guarded2(state, rt_lang.iterator_made, iterator)
+}
+
+/// what to await for the next step of a `for await`, and the iterator then
+pub fn async_loop_next_general(
+  state: State,
+  iterator: async_loop.LoopIterator,
+) -> Result(#(#(JsVal, async_loop.LoopIterator), State), StepExit) {
+  guarded2(state, async_loop.step, iterator)
+}
+
+pub fn async_loop_take_general(
+  state: State,
+  got: JsVal,
+) -> Result(#(#(Bool, JsVal), State), StepExit) {
+  guarded2(state, async_loop.take, got)
 }
 
 pub fn step_result_general(

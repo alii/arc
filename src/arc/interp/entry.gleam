@@ -37,6 +37,7 @@ fn linked_ops(ops: JsOps) -> JsOps {
     construct_bytecode:,
     resume_frame: resume.resume_frame,
     resume_async: thread.resume_async,
+    resume_asyncgen: thread.resume_asyncgen,
     resume_turns: thread.resume_turns,
   )
 }

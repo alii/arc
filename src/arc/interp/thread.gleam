@@ -75,6 +75,15 @@ pub fn resume_async(
   value: JsVal,
 ) -> Option(Agent)
 
+/// JsOps.resume_asyncgen
+@external(erlang, "arc_interp_thread_ffi", "resume_asyncgen")
+pub fn resume_asyncgen(
+  agent: Agent,
+  generator: Handle,
+  resume: Resume,
+  value: JsVal,
+) -> Option(Agent)
+
 /// JsOps.resume_turns
 @external(erlang, "arc_interp_thread_ffi", "resume_turns")
 pub fn resume_turns(agent: Agent) -> Agent

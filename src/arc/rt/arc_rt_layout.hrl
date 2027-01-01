@@ -168,6 +168,8 @@
 -define(SBOX_VALUE, 2).
 
 -define(SASYNCGEN_TAG, s_async_gen).
+-define(SASYNCGEN_RESUME, 3).
+-define(ASYNCGEN_SUSPENDED_YIELD, async_gen_suspended_yield).
 -define(SASYNCCONTEXT_TAG, s_async_context).
 
 -define(SOBJECT_TAG, s_object).
@@ -390,6 +392,17 @@
 -define(CATCHREACTION_TAG, catch_reaction).
 -define(FINALLYREACTION_TAG, finally_reaction).
 -define(PASSREACTION_TAG, pass_reaction).
+-define(LOOPREACTION_TAG, loop_reaction).
+-define(LOOPVALUEREACTION_TAG, loop_value_reaction).
+-define(LOOPASKS_TAG, loop_asks).
+-define(LOOPVALUE_TAG, loop_value).
+-define(LOOPTHREW_TAG, loop_threw).
+-define(LOOPSTEP_TAG, loop_step).
+-define(LOOPREQUEST_TAG, loop_request).
+%% async_loop's LoopIterator
+-define(ITERATOR_TAG, iterator).
+-define(OWNGENERATOR_TAG, own_generator).
+-define(FROMSYNC_TAG, from_sync).
 -define(HANDLER_TAG, handler).
 -define(FULFILLEDJOB_TAG, fulfilled_job).
 -define(REJECTEDJOB_TAG, rejected_job).
