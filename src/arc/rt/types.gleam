@@ -2321,6 +2321,10 @@ pub type LazyCode {
   ForAll(template: FuncTemplate)
 }
 
+/// how often a function has run as a draft, and what its writes found lately. Made
+/// and read by arc_interp_thread_ffi
+pub type DraftRun
+
 // written even less often
 pub type StoreMeta {
   StoreMeta(
@@ -2357,7 +2361,7 @@ pub type StoreMeta {
     // the names threaded code shares, and how often each first draft has run;
     // a full gc drops both
     thread_keys: Dict(Int, PropertyKey),
-    draft_runs: Dict(Int, Int),
+    draft_runs: Dict(Int, DraftRun),
     hooks: HostHooks,
     next_template_id: Int,
     // the text of each unit that left functions for their first calls
