@@ -182,6 +182,8 @@ test-async-local-storage-snapshot.js
 test-atomics-wake.js
 test-bad-unicode.js
 test-beforeexit-event-exit.js
+test-blob-createobjecturl.js
+test-blob.js
 test-broadcastchannel-custom-inspect.js
 test-btoa-atob.js
 test-buffer-arraybuffer.js
@@ -698,6 +700,7 @@ test-file-write-stream2.js
 test-file-write-stream3.js
 test-file-write-stream4.js
 test-file-write-stream5.js
+test-file.js
 test-filehandle-autoclose.mjs
 test-filehandle-close.js
 test-filehandle-readablestream.js
@@ -1756,6 +1759,7 @@ test-url-parse-format.js
 test-url-parse-invalid-input.js
 test-url-parse-query.js
 test-url-relative.js
+test-url-revokeobjecturl.js
 test-url-urltooptions.js
 test-urlpattern-invalidthis.js
 test-urlpattern-types.js
@@ -1910,6 +1914,7 @@ test-whatwg-events-add-event-listener-options-signal.js
 test-whatwg-events-customevent.js
 test-whatwg-events-event-constructors.js
 test-whatwg-events-eventtarget-this-of-listener.js
+test-whatwg-headers.js
 test-whatwg-readablebytestream-bad-buffers-and-views.js
 test-whatwg-readablebytestream.js
 test-whatwg-readablebytestreambyob.js
@@ -1941,6 +1946,7 @@ test-whatwg-url-custom-searchparams.js
 test-whatwg-url-custom-tostringtag.js
 test-whatwg-url-override-hostname.js
 test-whatwg-url-parse-fast-path.js
+test-whatwg-url-properties.js
 test-whatwg-url-searchparams-fast-path.js
 test-whatwg-webstreams-adapters-to-readablestream.js
 test-whatwg-webstreams-adapters-to-readablewritablepair.js

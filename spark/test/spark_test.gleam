@@ -358,36 +358,30 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
       }
     }
     // a made-up network with one host and a few pages. Asking for a page puts
-    // its body by as numbered pieces
-    Fetch(url: "http://made.up/" <> page, method:, headers:, body:) -> {
+    // its body by in pieces, under the request's number
+    Fetch(id:, url: "http://made.up/" <> page, method:, headers:, body:) -> {
       note("fetch " <> method <> " /" <> page)
       case page {
         "hello" -> {
-          stash(1, <<"hel":utf8>>)
-          stash(1, <<"lo":utf8>>)
-          Ok(Head(
-            status: 200,
-            reason: "OK",
-            headers: [
+          stash(id, <<"hel":utf8>>)
+          stash(id, <<"lo":utf8>>)
+          Ok(
+            Head(status: 200, reason: "OK", headers: [
               #("Content-Type", "text/plain"),
               #("Set-Cookie", "a=1"),
               #("Set-Cookie", "b=2"),
-            ],
-            body: 1,
-          ))
+            ]),
+          )
         }
         "moved" ->
-          Ok(Head(
-            status: 302,
-            reason: "Found",
-            headers: [#("Location", "/hello")],
-            body: 2,
-          ))
+          Ok(
+            Head(status: 302, reason: "Found", headers: [
+              #("Location", "/hello"),
+            ]),
+          )
         "echo" ->
-          Ok(Head(
-            status: 200,
-            reason: "OK",
-            headers: [
+          Ok(
+            Head(status: 200, reason: "OK", headers: [
               #("x-method", method),
               #("x-body", text(body)),
               #(
@@ -397,42 +391,42 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
                   "; ",
                 ),
               ),
-            ],
-            body: 3,
-          ))
+            ]),
+          )
         "packed" -> {
-          stash(4, <<
+          stash(id, <<
             0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x2b,
             0xcd, 0x2b, 0x48, 0x4c, 0xce, 0x4e, 0x4d, 0x51, 0x28, 0x49, 0xad,
           >>)
-          stash(4, <<
+          stash(id, <<
             0x28, 0xd1, 0x51, 0x28, 0x45, 0xe6, 0x02, 0x00, 0x59, 0xed, 0xdf,
             0xbf, 0x1c, 0x00, 0x00, 0x00,
           >>)
-          Ok(Head(
-            status: 200,
-            reason: "OK",
-            headers: [#("Content-Encoding", "gzip")],
-            body: 4,
-          ))
+          Ok(
+            Head(status: 200, reason: "OK", headers: [
+              #("Content-Encoding", "gzip"),
+            ]),
+          )
         }
         "missing" -> {
-          stash(5, <<"no such page":utf8>>)
-          Ok(Head(status: 404, reason: "Not Found", headers: [], body: 5))
+          stash(id, <<"no such page":utf8>>)
+          Ok(Head(status: 404, reason: "Not Found", headers: []))
         }
-        "endless" -> Ok(Head(status: 200, reason: "OK", headers: [], body: 6))
+        "endless" -> {
+          list.repeat(<<"tick\n":utf8>>, 9) |> list.each(stash(id, _))
+          Ok(Head(status: 200, reason: "OK", headers: []))
+        }
         _ -> Error(Failure("ECONNRESET"))
       }
     }
     Fetch(..) -> Error(Failure("ECONNREFUSED"))
-    ReadBody(body: 6) -> Ok(Bytes(<<"tick\n":utf8>>))
-    ReadBody(body:) ->
-      case unstash(body) {
+    ReadBody(id:) ->
+      case unstash(id) {
         Ok(piece) -> Ok(Bytes(piece))
         Error(Nil) -> Ok(Done)
       }
-    DropBody(body:) -> {
-      note("drop " <> int.to_string(body))
+    DropBody(id:) -> {
+      note("drop " <> int.to_string(id))
       Ok(Done)
     }
     // not random at all, so a test sees the same bytes every time
@@ -5677,7 +5671,7 @@ pub fn a_fetch_is_wants_the_embedder_answers_test() {
       "hel|lo",
       "200 true http://made.up/hello hello",
       "302 /hello",
-      "POST | sent | x-mine=yes; content-type=text/plain;charset=UTF-8; accept=*/*; accept-language=*; sec-fetch-mode=cors; user-agent=node; accept-encoding=gzip, deflate",
+      "POST | sent | X-Mine=yes; content-type=text/plain;charset=UTF-8; accept=*/*; accept-language=*; user-agent=node; accept-encoding=gzip, deflate",
       "unpacked text, unpacked text",
       "404 false no such page",
       "tick",
@@ -5692,7 +5686,95 @@ pub fn a_fetch_is_wants_the_embedder_answers_test() {
     == [
       "fetch GET /hello", "fetch GET /moved", "drop 2", "fetch GET /hello",
       "fetch GET /moved", "fetch POST /echo", "fetch GET /packed",
-      "fetch GET /missing", "fetch GET /endless", "drop 6", "fetch GET /broken",
+      "fetch GET /missing", "fetch GET /endless", "drop 8", "fetch GET /broken",
+    ]
+}
+
+pub fn a_page_s_fetches_say_where_they_come_from_test() {
+  let script =
+    "
+    globalThis[Symbol.for('undici.globalOrigin.1')] = new URL('http://u:p@a.example/b?c#d');
+    (async () => {
+      const sent = async (init) => {
+        const response = await fetch('http://made.up/echo', { headers: { accept: 'x/y', 'accept-language': 'z' }, ...init });
+        out.push(response.type + ' ' + response.headers.get('x-sent').split('; ').slice(2, -1).join('; '));
+      };
+      await sent({});
+      await sent({ referrerPolicy: 'unsafe-url', cache: 'reload' });
+      await sent({ referrer: '', cache: 'no-cache' });
+      await fetch('http://made.up/hello', { mode: 'same-origin' }).catch((error) => out.push(error.cause.message));
+      const hidden = await fetch('http://made.up/hello', { mode: 'no-cors' });
+      out.push([hidden.type, hidden.status, hidden.body].join(' '));
+    })();
+    "
+  assert out_lines(run_answering(run_commonjs(node_runtime(), script)))
+    == [
+      "cors referer=http://a.example/; origin=http://a.example; user-agent=node",
+      "cors referer=http://a.example/b?c; origin=http://a.example; user-agent=node; pragma=no-cache; cache-control=no-cache",
+      "cors origin=http://a.example; user-agent=node; cache-control=max-age=0",
+      "request mode cannot be \"same-origin\"",
+      "opaque 0 ",
+    ]
+}
+
+pub fn an_abort_drops_a_request_nobody_answered_yet_test() {
+  let script =
+    "
+    const stop = new AbortController();
+    const given = { signal: stop.signal };
+    fetch('http://made.up/hello', given).catch((error) => out.push(error));
+    const body = new ReadableStream({ cancel: (reason) => out.push('no upload, ' + reason) });
+    fetch('http://made.up/echo', { method: 'post', body, duplex: 'half', ...given }).catch((error) => out.push(error));
+    stop.abort('enough');
+    fetch('http://made.up/hello', given).catch((error) => out.push('at once, ' + error));
+    "
+  assert out_lines(run_answering(run_commonjs(node_runtime(), script)))
+    == ["no upload, enough", "enough", "enough", "at once, enough"]
+  assert list.filter(notes(), fn(note) {
+      string.starts_with(note, "fetch ") || string.starts_with(note, "drop ")
+    })
+    == ["fetch GET /hello", "drop 1"]
+}
+
+pub fn object_urls_and_data_urls_can_be_fetched_test() {
+  let script =
+    "
+    const { resolveObjectURL } = require('node:buffer');
+    const show = async (url, init) => {
+      try {
+        const response = await fetch(url, init);
+        out.push([response.status, response.statusText, ...response.headers.values(), await response.text()].join('|'));
+      } catch (error) {
+        out.push(error.message + ', ' + error.cause.message);
+      }
+    };
+    (async () => {
+      const url = URL.createObjectURL(new Blob(['hello ', 'world'], { type: 'a/b' }));
+      await show(url);
+      await show(url, { headers: { range: 'bytes=3-7' } });
+      await show(url, { headers: { range: 'bytes=-2' } });
+      await show(url, { headers: { range: 'bytes=99-' } });
+      out.push(String(resolveObjectURL(url).size));
+      URL.revokeObjectURL(url);
+      out.push(String(resolveObjectURL(url)));
+      await show(url);
+      await show('data:text/HTML;charset=\"x y\";base64,aGk');
+      await show('data:;a=1,b%20c%zz%FF#d');
+      await show('data:text/plain', { method: 'post' });
+    })();
+    "
+  assert out_lines(run_to_end(run_commonjs(node_runtime(), script)))
+    == [
+      "200|OK|11|a/b|hello world",
+      "206|Partial Content|5|bytes 3-7/11|a/b|lo wo",
+      "206|Partial Content|2|bytes 9-10/11|a/b|ld",
+      "fetch failed, Range start is greater than the blob's size.",
+      "11",
+      "undefined",
+      "fetch failed, invalid method",
+      "200|OK|text/html;charset=\"x y\"|hi",
+      "200|OK|text/plain;a=1|b c%zz\u{FFFD}",
+      "fetch failed, failed to fetch the data URL",
     ]
 }
 
@@ -5708,7 +5790,7 @@ pub fn a_response_nobody_reads_lets_go_of_its_body_test() {
   let drops = fn() { list.filter(notes(), string.starts_with(_, "drop ")) }
   assert drops() == []
   let rt = run_answering(spark.collect_garbage(rt))
-  assert drops() == ["drop 6"]
+  assert drops() == ["drop 2"]
   assert out(rt) == "'200'"
 }
 
@@ -5812,27 +5894,28 @@ pub fn a_websocket_is_a_socket_with_frames_test() {
 // second time, and is over the third time
 fn events_answer(want: Want) -> Result(Answer, Failure) {
   case want {
-    Fetch(url: "http://made.up/events", headers:, ..) -> {
+    Fetch(id:, url: "http://made.up/events", headers:, ..) -> {
       let last = list.key_find(headers, "last-event-id")
       note("from " <> string.inspect(last))
       case last {
         Error(Nil) -> {
-          stash(7, <<"retry: 5\nid: 7\ndata: a\r":utf8>>)
-          stash(7, <<"\ndata:  b\n\n: nothing\n\nevent: n":utf8>>)
-          stash(7, <<"ews\rid: 8\rdata\r\rdata: cut off":utf8>>)
+          stash(id, <<"retry: 5\nid: 7\ndata: a\r":utf8>>)
+          stash(id, <<"\ndata:  b\n\n: nothing\n\nevent: n":utf8>>)
+          stash(id, <<"ews\rid: 8\rdata\r\rdata: cut off":utf8>>)
         }
-        Ok("8") -> stash(7, <<"id\ndata: c\nid: 9\n\n":utf8>>)
+        Ok("8") -> stash(id, <<"id\ndata: c\nid: 9\n\n":utf8>>)
         Ok(_) -> Nil
       }
-      Ok(Head(
-        status: case last {
-          Ok("9") -> 204
-          _ -> 200
-        },
-        reason: "",
-        headers: [#("content-type", "text/event-stream;charset=utf-8")],
-        body: 7,
-      ))
+      Ok(
+        Head(
+          status: case last {
+            Ok("9") -> 204
+            _ -> 200
+          },
+          reason: "",
+          headers: [#("content-type", "text/event-stream;charset=utf-8")],
+        ),
+      )
     }
     _ -> fake_answer(want)
   }

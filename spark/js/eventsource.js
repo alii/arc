@@ -18,7 +18,7 @@ const { Buffer } = require("node:buffer");
 const { setTimeout } = require("node:timers");
 const { URL } = require("node:url");
 
-const { argumentsRequired, enumerable, illegalInvocation, parse, scalar } = shared;
+const { argumentsRequired, enumerable, illegalInvocation, parsedUrl, scalarString } = shared;
 const { transferable } = internal;
 const process = internal.process();
 
@@ -89,13 +89,13 @@ class EventSource extends EventTarget {
     const context = "EventSource constructor";
     argumentsRequired(context, 1, arguments.length);
     warnOnce();
-    url = scalar(url);
+    url = scalarString(url);
     const { withCredentials, node } = dictionary(init, context);
     const { reconnectionTime = RECONNECTION_TIME } = dictionary(node, context);
     this.#withCredentials = Boolean(withCredentials);
     this.#reconnectionTime = reconnectionTime >>> 0;
     try {
-      this.#url = parse(url);
+      this.#url = parsedUrl(url);
     } catch (error) {
       throw new DOMException(error, "SyntaxError");
     }

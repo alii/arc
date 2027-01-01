@@ -15,7 +15,7 @@ const { Buffer } = require("node:buffer");
 const { setImmediate } = require("node:timers");
 
 const { Blob } = blobs;
-const { argumentsRequired, enumerable, illegalInvocation, parse, scalar } = shared;
+const { argumentsRequired, enumerable, illegalInvocation, parsedUrl, scalarString } = shared;
 const { isArrayBuffer } = internal.load("internal/util/types");
 const { transferable } = internal;
 const process = internal.process();
@@ -53,7 +53,7 @@ function eventInit(init, members) {
 
 const closeMembers = {
   code: [0, (value) => value & 0xffff],
-  reason: ["", scalar],
+  reason: ["", scalarString],
   wasClean: [false, Boolean],
 };
 
@@ -94,7 +94,7 @@ Object.defineProperty(CloseEvent.prototype, Symbol.toStringTag, {
 const errorMembers = {
   colno: [0, (value) => value >>> 0],
   error: [undefined, (value) => value],
-  filename: ["", scalar],
+  filename: ["", scalarString],
   lineno: [0, (value) => value >>> 0],
   message: ["", string],
 };
@@ -200,7 +200,7 @@ function readOptions(given) {
 function readUrl(url) {
   let parsed;
   try {
-    parsed = parse(url);
+    parsed = parsedUrl(url);
   } catch (error) {
     throw new DOMException(error, "SyntaxError");
   }
@@ -278,7 +278,7 @@ class WebSocket extends EventTarget {
     uncloneable(this);
     argumentsRequired("WebSocket constructor", 1, arguments.length);
     const options = readOptions(protocols);
-    this.#url = readUrl(scalar(url));
+    this.#url = readUrl(scalarString(url));
     this.#protocols = options.protocols;
     this.#headers = options.headers;
     const names = this.#protocols.map((protocol) => protocol.toLowerCase());
@@ -294,7 +294,7 @@ class WebSocket extends EventTarget {
   close(code = undefined, reason = undefined) {
     if (!(#url in this)) throw illegalInvocation();
     if (code !== undefined) code = clampedShort(code);
-    reason = reason === undefined ? "" : scalar(reason);
+    reason = reason === undefined ? "" : scalarString(reason);
     if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
       throw new DOMException("invalid code", "InvalidAccessError");
     }
@@ -315,7 +315,7 @@ class WebSocket extends EventTarget {
     const isBlob = data instanceof Blob;
     const isBytes =
       isBlob || isArrayBuffer(data) || (ArrayBuffer.isView(data) && isArrayBuffer(data.buffer));
-    if (!isBytes) data = scalar(data);
+    if (!isBytes) data = scalarString(data);
     if (this.#state === CONNECTING) {
       throw new DOMException("Sent before connected.", "InvalidStateError");
     }

@@ -34,8 +34,8 @@
     'arc@rt@inspect', 'arc@rt@intl_data', 'arc@rt@unicode_case', 'arc@rt@utf8', 'arc@time_zone',
     filepath, 'gleam@dynamic@decode', 'gleam@uri', node_tests, node_tests_ffi, rt_helpers_ffi,
     simplifile, simplifile_erl, 'spark@js', 'spark_cli@@main', 'spark_cli@files',
-    'spark_cli@handles', 'spark_cli@load', spark_cli_http_ffi, spark_cli_load_ffi,
-    spark_cli_network_ffi, spark_encoding_pair_tables, spark_encoding_tables, spark_idna,
+    'spark_cli@handles', 'spark_cli@load', spark_cli_load_ffi, spark_cli_network_ffi,
+    spark_cli_requests_ffi, spark_encoding_pair_tables, spark_encoding_tables, spark_idna,
     spark_idna_tables, spark_test_ffi, spark_url_pattern_ffi, spark_websocket_ffi, spark_zlib_ffi,
     test262_exec_ffi, wpt, wpt_ffi
 ]).

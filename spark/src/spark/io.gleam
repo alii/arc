@@ -31,22 +31,25 @@ pub type Want {
   /// readFile
   ReadFile(path: String)
   /// make this http request and answer once the status and headers are in,
-  /// however long the body is. `url` is an absolute http: or https: url,
-  /// `headers` are sent as given and `body` is the bytes to send (none when
-  /// empty). Don't follow redirects or unpack a compressed body, because fetch
-  /// does both itself. The answer is Head
+  /// however long the body is. `id` is the script's number for it, which the two
+  /// wants below use. `url` is an absolute http: or https: url, `headers` are
+  /// sent as given, each character a byte, and `body` is the bytes to send (none
+  /// when empty). Don't follow redirects or unpack a compressed body, because
+  /// fetch does both itself. The answer is Head
   Fetch(
+    id: Int,
     method: String,
     url: String,
     headers: List(#(String, String)),
     body: BitArray,
   )
-  /// the next piece, of any size, of the body a Head gave this number.
-  /// The answer is Bytes, or Done once the body has ended
-  ReadBody(body: Int)
-  /// the script won't read any more of this body, so the rest can be let go.
-  /// The answer is Done
-  DropBody(body: Int)
+  /// the next piece, of any size, of the body that answers the Fetch with this
+  /// id. The answer is Bytes, or Done once the body has ended
+  ReadBody(id: Int)
+  /// the script wants nothing more of the Fetch with this id, which may not even
+  /// have been answered yet, so its connection can be closed. If it wasn't, it
+  /// still has to be answered, with any failure. The answer is Done
+  DropBody(id: Int)
   /// this many bytes that nobody could guess. The answer is Bytes. node:crypto's
   /// randomBytes, randomUUID and the rest use it, and so does the web's
   /// crypto.getRandomValues
@@ -375,10 +378,9 @@ pub type Answer {
     output: List(#(Int, BitArray)),
     error: String,
   )
-  /// the answer to a Fetch: the status code and reason, the headers in the
-  /// order they came, and a number the embedder picks for the body, which
-  /// ReadBody and DropBody then use
-  Head(status: Int, reason: String, headers: List(#(String, String)), body: Int)
+  /// the answer to a Fetch: the status code, the reason and the headers in the
+  /// order they came, with a character for each of their bytes
+  Head(status: Int, reason: String, headers: List(#(String, String)))
 }
 
 pub type SocketKind {
@@ -570,19 +572,14 @@ fn encode(
       let #(array, ctx) = host.array(ctx, flat)
       #(Ok(array), ctx)
     }
-    Ok(Head(status:, reason:, headers:, body:)) -> {
+    Ok(Head(status:, reason:, headers:)) -> {
       let flat =
         list.flat_map(headers, fn(header) {
           [mk_string(header.0), mk_string(header.1)]
         })
       let #(headers, ctx) = host.array(ctx, flat)
       let #(head, ctx) =
-        host.array(ctx, [
-          mk_int(status),
-          mk_string(reason),
-          headers,
-          mk_int(body),
-        ])
+        host.array(ctx, [mk_int(status), mk_string(reason), headers])
       #(Ok(head), ctx)
     }
     Error(Failure(code:)) -> #(Error(mk_string(code)), ctx)

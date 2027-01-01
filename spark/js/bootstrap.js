@@ -210,6 +210,14 @@
   // and these are the whole of their module's exports
   const wholeModules = ["process", "console"];
 
+  // and this function loads its module at the first call
+  const lateFunctions = {
+    fetch: (specifier) =>
+      function fetch(input, init = undefined) {
+        return load(specifier).fetch(input, init);
+      },
+  };
+
   const isClass = (name) => name[0] !== name[0].toLowerCase();
 
   const find = (specifier, name) =>
@@ -277,11 +285,9 @@
       else if (isClass(name) || wholeModules.includes(name)) installLazily(specifier, name);
       else rest.push(name);
     }
-    if (rest.length === 0) return;
-    const exports = load(specifier);
     for (const name of rest) {
       Object.defineProperty(globalThis, name, {
-        value: exports[name],
+        value: lateFunctions[name]?.(specifier) ?? load(specifier)[name],
         writable: true,
         // like node, list functions and objects but not classes
         enumerable: true,
