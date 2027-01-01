@@ -17,7 +17,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 28
+pub const abi_version = 29
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)

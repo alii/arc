@@ -134,10 +134,9 @@ pub fn storage_max_byte_length(storage: BufferStorage) -> Option(Int) {
 pub fn storage_byte_size(storage: BufferStorage) -> Int {
   case storage {
     Detached(..) -> 0
-    Bytes(bytes:, ..)
-    | Immutable(bytes:)
-    | Shared(block: LocalBlock(bytes:), ..) -> bit_array.byte_size(bytes)
+    Bytes(bytes:, ..) | Immutable(bytes:) -> bit_array.byte_size(bytes)
     Chunked(byte_length:, ..) -> byte_length
+    Shared(block: LocalBlock(held:), ..) -> storage_byte_size(held)
     Shared(block: OwnerBlock(byte_length:, ..), max_byte_length: None) ->
       byte_length
     Shared(block: OwnerBlock(owner:, ..), max_byte_length: Some(_)) ->
@@ -148,10 +147,9 @@ pub fn storage_byte_size(storage: BufferStorage) -> Int {
 pub fn storage_bits(storage: BufferStorage) -> Option(BitArray) {
   case storage {
     Detached(..) -> None
-    Bytes(bytes:, ..)
-    | Immutable(bytes:)
-    | Shared(block: LocalBlock(bytes:), ..) -> Some(bytes)
+    Bytes(bytes:, ..) | Immutable(bytes:) -> Some(bytes)
     Chunked(pieces:, ..) -> Some(join(pieces))
+    Shared(block: LocalBlock(held:), ..) -> storage_bits(held)
     Shared(block: OwnerBlock(owner:, ..), ..) -> Some(read(owner))
   }
 }
@@ -170,6 +168,8 @@ pub fn storage_read_region(
         True -> Some(read_pieces(pieces, byte_offset, count))
         False -> None
       }
+    Shared(block: LocalBlock(held:), ..) ->
+      storage_read_region(held, byte_offset, count)
     _ -> {
       use data <- option.then(storage_bits(storage))
       option.from_result(bit_array.slice(data, byte_offset, count))
@@ -236,6 +236,10 @@ fn region_written(
           read_pieces(pieces, after, byte_length - after),
         ])
       Some(Bytes(bytes:, max_byte_length:))
+    }
+    Shared(block: LocalBlock(held:), max_byte_length:) -> {
+      use held <- option.map(region_written(held, off, region))
+      Shared(block: LocalBlock(held:), max_byte_length:)
     }
     Bytes(..) | Immutable(..) | Shared(..) | Detached(..) ->
       element_written(storage, off, size, fn(data, off) {
@@ -310,8 +314,10 @@ pub fn storage_store_region(
         && byte_offset + count <= bit_array.byte_size(new_bits)
         as "storage_store_region: write range outside the new buffer image"
       case block {
-        LocalBlock(_) ->
-          Shared(block: LocalBlock(bytes: new_bits), max_byte_length:)
+        LocalBlock(held:) -> {
+          let held = storage_store_region(held, new_bits, byte_offset, count)
+          Shared(block: LocalBlock(held:), max_byte_length:)
+        }
         OwnerBlock(owner:, ..) -> {
           let assert Ok(chunk) = bit_array.slice(new_bits, byte_offset, count)
             as "storage_store_region: region checked above"
@@ -543,14 +549,14 @@ fn element_of_view(
     True -> {
       let off = view_element_offset(view, idx)
       case storage {
-        Bytes(bytes:, ..)
-        | Immutable(bytes:)
-        | Shared(block: LocalBlock(bytes:), ..) ->
+        Bytes(bytes:, ..) | Immutable(bytes:) ->
           Some(decode_typed_element(bytes, off, elem_kind))
         Chunked(pieces:, ..) -> {
           let #(data, off) = locate(pieces, off, view.elem_size)
           Some(decode_typed_element(data, off, elem_kind))
         }
+        Shared(block: LocalBlock(held:), ..) ->
+          element_of_view(held, view, elem_kind, idx)
         Shared(block: OwnerBlock(owner:, ..), ..) ->
           Some(decode_typed_element(read(owner), off, elem_kind))
         Detached(..) -> None
@@ -748,6 +754,10 @@ fn element_written(
           pieces: update(pieces, byte_length, off, size, write),
         ),
       )
+    Shared(block: LocalBlock(held:), max_byte_length:) -> {
+      use held <- option.map(element_written(held, off, size, write))
+      Shared(block: LocalBlock(held:), max_byte_length:)
+    }
     _ -> {
       use data <- option.map(storage_bits(storage))
       storage_store_region(storage, write(data, off), off, size)

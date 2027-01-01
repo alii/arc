@@ -9,19 +9,11 @@ import gleam/option.{type Option, None, Some}
 pub fn share(st: Agent, buffer_h: Handle) -> #(Option(SabOwner), Agent) {
   case buffer.storage(st, buffer_h) {
     Some(Shared(block: OwnerBlock(owner:, ..), ..)) -> #(Some(owner), st)
-    Some(Shared(block: LocalBlock(bytes:), max_byte_length:)) -> {
-      let owner = spawn_owner(bytes)
+    Some(Shared(block: LocalBlock(held:), max_byte_length:)) -> {
+      let owner = spawn_owner(buffer.storage_bits(held) |> option.unwrap(<<>>))
+      let byte_length = buffer.storage_byte_size(held)
       let storage =
-        Shared(
-          block: OwnerBlock(
-            owner:,
-            byte_length: buffer.storage_byte_size(Shared(
-              block: LocalBlock(bytes:),
-              max_byte_length:,
-            )),
-          ),
-          max_byte_length:,
-        )
+        Shared(block: OwnerBlock(owner:, byte_length:), max_byte_length:)
       #(Some(owner), buffer.set_storage(st, buffer_h, storage))
     }
     Some(_) | None -> #(None, st)

@@ -220,11 +220,10 @@ fn allocate(
         True -> {
           let storage = case shared {
             False -> buffer.zeroed_storage(byte_length, max)
-            True ->
-              Shared(
-                block: LocalBlock(bytes: zero_block(byte_length)),
-                max_byte_length: max,
-              )
+            True -> {
+              let held = buffer.zeroed_storage(byte_length, None)
+              Shared(block: LocalBlock(held:), max_byte_length: max)
+            }
           }
           realm_ops.alloc_object(st, ArrayBufferObj(storage:), proto)
         }
@@ -561,17 +560,14 @@ fn shared_grow(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
       }
       use <- bool.lazy_guard(new_len > max, invalid)
       case block {
-        LocalBlock(bytes: bits) -> {
-          let current = bit_array.byte_size(bits)
+        LocalBlock(held:) -> {
+          let current = buffer.storage_byte_size(held)
           use <- bool.lazy_guard(new_len < current, invalid)
+          let bytes = buffer.storage_bits(held) |> option.unwrap(<<>>)
+          let bytes = bit_array.append(bytes, zero_block(new_len - current))
+          let held = Bytes(bytes:, max_byte_length: None)
           let storage =
-            Shared(
-              block: LocalBlock(bytes: bit_array.append(
-                bits,
-                zero_block(new_len - current),
-              )),
-              max_byte_length: Some(max),
-            )
+            Shared(block: LocalBlock(held:), max_byte_length: Some(max))
           #(mk_undefined(), buffer.set_storage(st, buf.h, storage))
         }
         OwnerBlock(owner:, ..) ->

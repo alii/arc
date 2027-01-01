@@ -263,7 +263,8 @@ pub type BufferStorage {
 pub type BufferBlock
 
 pub type SharedBlock {
-  LocalBlock(bytes: BitArray)
+  // seen by one agent so far, and held as Bytes or Chunked
+  LocalBlock(held: BufferStorage)
   // byte_length is only a lower bound when growable
   OwnerBlock(owner: SabOwner, byte_length: Int)
 }
