@@ -2448,7 +2448,8 @@ fn is_locked(extensible: Integrity, level: Integrity) -> Bool {
   extensible == level || extensible == integrity.Frozen
 }
 
-// §7.3.16 testintegritylevel, none for an object it must ask key by key
+// §7.3.16 testintegritylevel for an object that takes no new property, none for one
+// it must ask key by key
 pub fn locked_at_once(
   st: Agent,
   h: Handle,
@@ -2458,7 +2459,6 @@ pub fn locked_at_once(
   case cell {
     SObject(kind:, props:, symbol_props:, elements:, extensible:, ..) -> {
       use <- bool.guard(!owns_its_properties(kind), None)
-      use <- bool.guard(extensible == integrity.True, Some(#(False, st)))
       use <- bool.guard(is_locked(extensible, level), Some(#(True, st)))
       let locked = fn(prop) {
         !types.prop_configurable(prop)

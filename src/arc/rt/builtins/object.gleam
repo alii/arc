@@ -889,12 +889,12 @@ fn test_integrity_level(
 ) -> #(JsVal, Agent) {
   case classify(first_arg_or_undefined(args)) {
     KHandle(h) -> {
+      let #(extensible, st) = rt_obj.is_extensible(st, h)
+      use <- bool.guard(extensible, #(mk_bool(False), st))
       let at_once =
         rt_obj.locked_at_once(st, h, level)
         |> option.map(pair.map_first(_, mk_bool))
       use <- option.lazy_unwrap(at_once)
-      let #(extensible, st) = rt_obj.is_extensible(st, h)
-      use <- bool.guard(extensible, #(mk_bool(False), st))
       let #(keys, st) = rt_obj.own_keys(st, h)
       let #(ok, st) =
         list.fold(keys, #(True, st), fn(acc, k) {
