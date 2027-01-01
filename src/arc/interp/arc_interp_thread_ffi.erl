@@ -3,7 +3,8 @@
 -export([enter/1, build/2]).
 -export([put_local/21, store_top/2, fill/1, via/21, via_op/21, via_flushed/21,
          via_local/22, stepped/21, tdz/19, threw/19, iterator_next/21,
-         resume_generator/6, redrafted/2, ran/2, completed/3, collected/18]).
+         resume_generator/6, redrafted/2, ran/2, completed/3, recoded/2,
+         collected/18]).
 
 -include("arc_interp_thread.hrl").
 
@@ -287,6 +288,14 @@ completed(#agent{callees = Callees} = A, Fn, Kind) ->
         none -> A;
         Facts -> A#agent{callees = arc_rt_callees_ffi:fill(Fn, Facts, Callees)}
     end.
+
+%% Fn was a stub, which the sites that knew it would go on running
+recoded(#agent{callees = Callees} = A, Fn) ->
+    Facts = case callee(A, Fn) of
+        none -> {};
+        Known -> Known
+    end,
+    A#agent{callees = arc_rt_callees_ffi:refill(Fn, Facts, Callees)}.
 
 round_again(Pc, S) ->
     ?PUSHING(S,

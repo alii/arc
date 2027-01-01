@@ -337,3 +337,39 @@ pub fn a_waiting_method_keeps_its_class_test() {
       "4,base+counter,true,false,6,2,4,proto+own,proto+ownproto+own,42,bump,made,0",
     ))
 }
+
+// what a call site remembers of the function it calls
+type Place
+
+@external(erlang, "erlang", "tuple_to_list")
+fn places(callees: types.Callees) -> List(Place)
+
+@external(erlang, "erlang", "tuple_size")
+fn facts(place: Place) -> Int
+
+@external(erlang, "erlang", "element")
+fn template_at(index: Int, place: Place) -> FuncTemplate
+
+pub fn a_call_site_that_knew_a_function_by_its_stub_runs_its_real_code_test() {
+  // by the time `may` calls it, its code has been built for the callee it saw
+  let script =
+    compile(
+      "function called(n) { /* long enough to be worth leaving for later */ return n + 1; }
+       function On() {}
+       On.prototype.method = function (n) { /* long enough to be worth leaving for later */ return n + 1; };
+       var on = new On();
+       function may(n) { return n < 50 ? n : called(n) + on.method(n); }
+       for (var i = 0, sum = 0; i < 100; i++) sum += may(i);
+       String(sum)",
+    )
+  let agent = rt_builtins.new_agent(host_hooks.default()) |> entry.link
+  let #(completion, agent) = entry.run_script(agent, script)
+  let assert NormalCompletion(sum) = completion
+  assert rt_helpers.classify(sum) == KStr("8775")
+  let known =
+    places(agent.callees)
+    |> list.drop(2)
+    |> list.filter(fn(place) { facts(place) > 2 })
+  assert list.length(known) >= 2
+  assert !list.any(known, fn(place) { is_stub(template_at(4, place)) })
+}

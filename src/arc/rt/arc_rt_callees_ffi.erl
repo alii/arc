@@ -13,7 +13,7 @@
 %%   the free places
 %% The one after it is arc_rt_iteration_ffi's, and rests on watched prototypes too
 -module(arc_rt_callees_ffi).
--export([new/0, add/5, fill/3, watch/3, iterating/2, forget/2, keep/2]).
+-export([new/0, add/5, fill/3, refill/3, watch/3, iterating/2, forget/2, keep/2]).
 
 -include("arc_rt_layout.hrl").
 
@@ -77,6 +77,17 @@ fill_place(Place, Facts, Callees) ->
         {_, _} = Callee ->
             setelement(Place, Callees,
                        list_to_tuple(tuple_to_list(Callee) ++ tuple_to_list(Facts)));
+        _ -> Callees
+    end.
+
+%% the function runs other code than when its places were filled
+refill({?HANDLE_TAG, H}, Facts, Callees) ->
+    case element(3, element(1, Callees)) of
+        #{H := Places} ->
+            lists:foldl(fun(Place, C) ->
+                            Number = element(1, element(Place, C)),
+                            setelement(Place, C, list_to_tuple([Number, H | tuple_to_list(Facts)]))
+                        end, Callees, Places);
         _ -> Callees
     end.
 

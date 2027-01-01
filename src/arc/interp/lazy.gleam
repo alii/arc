@@ -195,14 +195,19 @@ fn adopt(
   env: EnvTuple,
 ) -> Agent {
   case classify(callee) {
-    KHandle(handle) -> {
-      use cell <- rt_store.cell_update(agent, handle)
-      case cell {
-        SObject(kind: BytecodeFn(..) as kind, ..) ->
-          SObject(..cell, kind: BytecodeFn(..kind, template:, env:))
-        _ -> cell
-      }
-    }
+    KHandle(handle) ->
+      rt_store.cell_update(agent, handle, fn(cell) {
+        case cell {
+          SObject(kind: BytecodeFn(..) as kind, ..) ->
+            SObject(..cell, kind: BytecodeFn(..kind, template:, env:))
+          _ -> cell
+        }
+      })
+      |> recoded(handle)
     _ -> agent
   }
 }
+
+// has the sites that know the function run its code from now on
+@external(erlang, "arc_interp_thread_ffi", "recoded")
+fn recoded(agent: Agent, function: Handle) -> Agent
