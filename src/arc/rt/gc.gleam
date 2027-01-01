@@ -642,6 +642,7 @@ fn collect_above(
   // where ids are handed out from next, given one past the highest survivor
   restart: fn(Int) -> Option(Int),
 ) -> Above {
+  let Nil = rt_store.room_for_binaries()
   let cells = st.cells
   let roots =
     list.fold(extra_roots, roots_with(st, jobs), fn(a, h) { [h.id, ..a] })
