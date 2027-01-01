@@ -240,6 +240,8 @@
 -define(GENERATOROBJ_DATA, 2).
 -define(GENERATOROBJ_SIZE, 2).
 
+-define(WEAKMAPOBJ_TAG, weak_map_obj).
+-define(WEAKOBJKEY_TAG, weak_obj_key).
 -define(MAPOBJ_TAG, map_obj).
 -define(SETOBJ_TAG, set_obj).
 %% the two forms of an OrderedEntries, and where it has its entries by key

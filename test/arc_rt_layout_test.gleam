@@ -463,6 +463,8 @@ pub fn sobject_test() {
   assert tag_of(view) == tag("TYPEDARRAYOBJ_TAG")
   assert tag_of(ModuleNamespace(dict.new())) == tag("MODULENS_TAG")
   assert tag_of(MapObj(ordered_entries.new())) == tag("MAPOBJ_TAG")
+  assert tag_of(types.WeakMapObj(dict.new())) == tag("WEAKMAPOBJ_TAG")
+  assert tag_of(types.WeakObjKey(1)) == tag("WEAKOBJKEY_TAG")
   assert tag_of(SetObj(ordered_entries.new())) == tag("SETOBJ_TAG")
   let box = SBox(types.mk_string("b"))
   assert tag_of(box) == tag("SBOX_TAG")

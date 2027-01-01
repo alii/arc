@@ -455,7 +455,7 @@ fn collect_above_kept(
       below,
       before,
       weak_ids,
-      fn(_) { True },
+      True,
       Some,
     )
   let live_count = count + survivors
@@ -569,7 +569,7 @@ fn collect_minor(st: Agent, extra_roots: List(Handle)) -> Agent {
       meta.old_gen,
       // what an old one points at is old, or was just found by its change
       [],
-      holds_weak_targets,
+      False,
       fn(_) { None },
     )
   // the next one will likely walk as much, so as much has to be made first
@@ -620,7 +620,8 @@ type Above {
 }
 
 // a gc of the ids from w up; cells below w reach them only where they differ
-// from `before`. Weak containers that `prunes` picks lose their dead entries
+// from `before`. In a full one a weak map's value lives only if its key does,
+// and every weak container loses its dead entries
 fn collect_above(
   st: Agent,
   extra_roots: List(Handle),
@@ -628,7 +629,7 @@ fn collect_above(
   w: Int,
   before: Arena(Cell),
   weak: List(Int),
-  prunes: fn(Cell) -> Bool,
+  full: Bool,
   // where ids are handed out from next, given one past the highest survivor
   restart: fn(Int) -> Option(Int),
 ) -> Above {
@@ -642,13 +643,18 @@ fn collect_above(
   let roots = {
     use acc, id <- list.fold(arena.diff_below(w, before, cells), roots)
     case arena.get_option(id, cells), arena.get_option(id, before) {
+      Some(cell), Some(before) if full ->
+        diff_refs(without_weak_values(before), without_weak_values(cell), acc)
       Some(cell), Some(before) -> diff_refs(before, cell, acc)
       Some(cell), None -> push_cell_refs(cell, acc)
       None, _ -> acc
     }
   }
   let walked = held + diffed(roots)
-  let #(live, survivors, weak, past) = mark(cells, roots, w, weak)
+  let #(live, survivors, weak, past) = case full {
+    True -> mark_by_key(cells, roots, w, weak)
+    False -> mark(cells, roots, w, weak)
+  }
   let is_live = fn(id) { id < w || is_marked(id, live) }
   let next_id = restart(past) |> option.unwrap(st.next_id)
   let kept = arena.keep_marked(w, live, next_id, cells)
@@ -657,7 +663,7 @@ fn collect_above(
     use kept, id <- list.fold(weak, kept)
     case arena.get_option(id, kept) {
       Some(cell) ->
-        case prunes(cell) {
+        case full || holds_weak_targets(cell) {
           True -> arena.set(id, prune_weak_cell(cell, is_live), kept)
           False -> kept
         }
@@ -690,6 +696,15 @@ pub fn is_weak_cell(cell: Cell) -> Bool {
   }
 }
 
+// called by name from arc_rt_gc_ffi
+pub fn without_weak_values(cell: Cell) -> Cell {
+  case cell {
+    SObject(kind: WeakMapObj(..), ..) ->
+      SObject(..cell, kind: WeakMapObj(entries: dict.new()))
+    _ -> cell
+  }
+}
+
 // call ics name cell ids that sweep hands out again
 fn is_read_ic(entry: IcEntry) -> Bool {
   case entry {
@@ -704,6 +719,16 @@ fn is_read_ic(entry: IcEntry) -> Bool {
 // added to weak, and one past the highest
 @external(erlang, "arc_rt_gc_ffi", "mark")
 fn mark(
+  cells: Arena(Cell),
+  roots: List(Int),
+  w: Int,
+  weak: List(Int),
+) -> #(arena.Marks, Int, List(Int), Int)
+
+// the same, with the values of weak maps only where the key is live. Weak names
+// the weak containers below w
+@external(erlang, "arc_rt_gc_ffi", "mark_by_key")
+fn mark_by_key(
   cells: Arena(Cell),
   roots: List(Int),
   w: Int,

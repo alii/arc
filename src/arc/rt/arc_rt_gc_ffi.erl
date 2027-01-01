@@ -1,9 +1,11 @@
 -module(arc_rt_gc_ffi).
 -export([push_refs/2, push_props_refs/2, push_symbol_props_refs/2,
-         diff_refs/3, diffed/1, mark/4, is_marked/2]).
+         diff_refs/3, diffed/1, mark/4, mark_by_key/4, is_marked/2]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
+
+-define(EPHEMERON, ephemeron).
 
 %% walks fun env too so closures keep captured handles alive
 push_refs({?HANDLE_TAG, N}, Acc) when is_integer(N) -> [N | Acc];
@@ -100,7 +102,49 @@ diff_tuple(O, N, I, Acc) ->
 %% containers among them onto Weak, one past the highest}. Marks holds a word of
 %% bits for each run of ids that has any; cells made together point at each
 %% other, so the word last written rides along outside the map
-mark(Cells, Roots, W, Weak) -> mark(Roots, Cells, W, -1, 0, #{}, 0, Weak).
+mark(Cells, Roots, W, Weak) -> summed(W, reach(Roots, Cells, W, #{}, 0, Weak)).
+
+%% the same, save that a weak map's value is reached only once its key is. Weak
+%% names the weak containers below W, whose values are not among the roots
+mark_by_key(Cells, Roots, W, Weak) ->
+    summed(W, by_key(Weak, [], Cells, W, reach(Roots, Cells, W, #{}, 0, {by_key, []}))).
+
+summed(W, {Marks, N, Weak}) -> {Marks, N, Weak, max(W, past_highest(Marks))}.
+
+by_key([], Seen, _, _, {Marks, N, {by_key, []}}) -> {Marks, N, Seen};
+by_key(Before, Seen, Cells, W, {Marks, N, {by_key, Found}}) ->
+    Weak = Found ++ Before,
+    {Ids, Cells1} = lists:foldl(
+        fun(Id, Acc) -> weak_values(arc_rt_arena_ffi:probe(Id, Cells), W, Marks, Acc) end,
+        {[], Cells}, Weak),
+    by_key([], Weak ++ Seen, Cells1, W, reach(Ids, Cells1, W, Marks, N, {by_key, []})).
+
+%% a key that isn't marked yet gets what its values point at put next to its cell
+weak_values({?EPHEMERON, _, Cell}, W, Marks, Acc) -> weak_values(Cell, W, Marks, Acc);
+weak_values({?SOBJECT_TAG, {?WEAKMAPOBJ_TAG, Entries}, _, _, _, _, _}, W, Marks, Acc) ->
+    maps:fold(
+        fun(Key, V, {Ids, Cells}) ->
+            case val(V, W, []) of
+                [] -> {Ids, Cells};
+                Refs -> weak_value(Key, Refs, W, Marks, Ids, Cells)
+            end
+        end, Acc, Entries);
+weak_values(_, _, _, Acc) -> Acc.
+
+weak_value({?WEAKOBJKEY_TAG, Id}, Refs, W, Marks, Ids, Cells) when Id >= W ->
+    case is_marked(Id, Marks) of
+        true -> {Refs ++ Ids, Cells};
+        false ->
+            case arc_rt_arena_ffi:probe(Id, Cells) of
+                ?STORE_FREE_CELL -> {Ids, Cells};
+                {?EPHEMERON, Refs1, Cell} ->
+                    {Ids, arc_rt_arena_ffi:set(Id, {?EPHEMERON, Refs ++ Refs1, Cell}, Cells)};
+                Cell -> {Ids, arc_rt_arena_ffi:set(Id, {?EPHEMERON, Refs, Cell}, Cells)}
+            end
+    end;
+weak_value(_, Refs, _, _, Ids, Cells) -> {Refs ++ Ids, Cells}.
+
+reach(Ids, Cells, W, Marks, N, Weak) -> mark(Ids, Cells, W, -1, 0, Marks, N, Weak).
 
 mark([Id | Rest], Cells, W, Ix, Bits, Marks, N, Weak) when ?IS_CELL_ID(Id), Id >= W ->
     Bit = 1 bsl (Id band ?MARK_MASK),
@@ -118,9 +162,7 @@ mark([Id | Rest], Cells, W, Ix, Bits, Marks, N, Weak) when ?IS_CELL_ID(Id), Id >
     end;
 mark([_ | Rest], Cells, W, Ix, Bits, Marks, N, Weak) ->
     mark(Rest, Cells, W, Ix, Bits, Marks, N, Weak);
-mark([], _, W, Ix, Bits, Marks, N, Weak) ->
-    Marks1 = maps:remove(-1, Marks#{Ix => Bits}),
-    {Marks1, N, Weak, max(W, past_highest(Marks1))}.
+mark([], _, _, Ix, Bits, Marks, N, Weak) -> {maps:remove(-1, Marks#{Ix => Bits}), N, Weak}.
 
 visit(Id, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
     case arc_rt_arena_ffi:probe(Id, Cells) of
@@ -144,14 +186,22 @@ visit(Id, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
           when Props =:= #{} ->
             mark(val(V, W, proto(Proto, W, Rest)), Cells, W, Ix, Bits, Marks, N + 1, Weak);
         ?STORE_FREE_CELL -> mark(Rest, Cells, W, Ix, Bits, Marks, N + 1, Weak);
-        Cell ->
-            Weak1 = case 'arc@rt@gc':is_weak_cell(Cell) of
-                true -> [Id | Weak];
-                false -> Weak
-            end,
-            Rest1 = 'arc@rt@gc':push_cell_refs(Cell, Rest),
-            mark(Rest1, Cells, W, Ix, Bits, Marks, N + weight(Cell), Weak1)
+        {?EPHEMERON, Refs, Cell} ->
+            visit_other(Id, Cell, Refs ++ Rest, Cells, W, Ix, Bits, Marks, N, Weak);
+        Cell -> visit_other(Id, Cell, Rest, Cells, W, Ix, Bits, Marks, N, Weak)
     end.
+
+visit_other(Id, Cell, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
+    {Strong, Weak1} = case 'arc@rt@gc':is_weak_cell(Cell) of
+        false -> {Cell, Weak};
+        true ->
+            case Weak of
+                {by_key, Ids} -> {'arc@rt@gc':without_weak_values(Cell), {by_key, [Id | Ids]}};
+                Ids -> {Cell, [Id | Ids]}
+            end
+    end,
+    Rest1 = 'arc@rt@gc':push_cell_refs(Strong, Rest),
+    mark(Rest1, Cells, W, Ix, Bits, Marks, N + weight(Cell), Weak1).
 
 %% in cells, as arc_rt_store_ffi counts them when they are made
 weight({?SOBJECT_TAG, {Tag, Table}, _, _, _, _, _}) when Tag =:= ?MAPOBJ_TAG; Tag =:= ?SETOBJ_TAG ->
