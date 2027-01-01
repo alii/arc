@@ -2292,6 +2292,9 @@ pub fn plain_values(st: Agent, obj: JsVal) -> MadeOfPlain
 @external(erlang, "arc_rt_copying_ffi", "entries")
 pub fn plain_entries(st: Agent, obj: JsVal) -> MadeOfPlain
 
+@external(erlang, "arc_rt_copying_ffi", "from_entries")
+pub fn plain_from_entries(st: Agent, iterable: JsVal) -> MadeOfPlain
+
 @external(erlang, "arc_rt_obj_ffi", "set_named")
 pub fn set_named(
   st: Agent,

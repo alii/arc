@@ -955,6 +955,7 @@ fn prevent_extensions(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
 
 fn from_entries(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   let iterable = first_arg_or_undefined(args)
+  use <- unless_made(rt_obj.plain_from_entries(st, iterable))
   case classify(iterable) {
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
     _ -> {
