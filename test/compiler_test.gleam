@@ -14,7 +14,7 @@ import arc/rt/obj as rt_obj
 import arc/rt/types.{
   type Agent, type JsVal, type JsValKind, JFloat, JNan, JNegInf, JPosInf, KBool,
   KHandle, KNull, KNum, KStr, KUndef, PromiseFulfilled, PromisePending,
-  PromiseRejected, StringKey, mk_int, mk_object, mk_undefined,
+  PromiseRejected, mk_int, mk_object, mk_undefined,
 }
 import gleam/dict
 import gleam/option.{None, Some}
@@ -7202,7 +7202,7 @@ pub fn module_repl_harness_globals_test() -> Nil {
 
   let global_object = mk_object(st.realm.global_object)
   let assert #(True, st) =
-    rt_obj.has_prop(st, global_object, StringKey(named("greetFromHarness")))
+    rt_obj.has_prop(st, global_object, named("greetFromHarness"))
 
   let module_source = "greetFromHarness()"
   let specifier = "<test-module>"

@@ -4,7 +4,7 @@
 -module(arc_tree_array_ffi).
 -compile({no_auto_import, [size/1]}).
 -compile({inline, [in_map/2]}).
--export([new/0, from_list/1, from_map/2, from_lists/2, trie_from_list/1, repeated/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
+-export([new/0, from_list/1, from_map/2, from_lists/2, trie_from_list/1, filled/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
          reset/2, holds/2, sparse_fold/3, to_list/1, dense_list/2, append_list/2,
          range_list/3, drop_first/3, moved/2, prepend/3, splice/5]).
 
@@ -65,16 +65,31 @@ trie_from_list(L) ->
         N -> build(L, N)
     end.
 
-%% N times X, for more than one leaf, in the memory of a leaf a level. X is past
-%% the end too, so this must not grow
-repeated(N, X) ->
-    Leaf = erlang:make_tuple(?FANOUT, X),
-    {S, Root} = repeated(N - 1, Leaf, 0),
-    {?VEC_TAG, N, S, Root, (N - 1) bsr ?LEVEL_BITS, Leaf}.
+%% Size times V, sharing all nodes that are alike
+filled(Size, V) when Size =< ?FLAT_MAX -> erlang:make_tuple(Size, V);
+filled(Size, V) ->
+    Full = erlang:make_tuple(?FANOUT, V),
+    Last = Size - 1,
+    {S, Root} = filled_root(Size, 0, Full, V),
+    {?VEC_TAG, Size, S, Root, Last bsr ?LEVEL_BITS, leaf(Last, S, Root)}.
 
-repeated(Last, Node, S) when Last bsr S < ?FANOUT -> {S, Node};
-repeated(Last, Node, S) ->
-    repeated(Last, erlang:make_tuple(?FANOUT, Node), S + ?LEVEL_BITS).
+filled_root(Size, S, Full, V) when Size > 1 bsl (S + ?LEVEL_BITS) ->
+    filled_root(Size, S + ?LEVEL_BITS, erlang:make_tuple(?FANOUT, Full), V);
+filled_root(Size, S, Full, V) -> {S, filled_node(Size, S, Full, V)}.
+
+%% the first Size slots under a node of which Full is a full one
+filled_node(Size, S, Full, _) when Size =:= 1 bsl (S + ?LEVEL_BITS) -> Full;
+filled_node(Size, 0, _, V) ->
+    erlang:make_tuple(?FANOUT, ?HOLE, [{I, V} || I <- lists:seq(1, Size)]);
+filled_node(Size, S, Full, V) ->
+    Child = element(1, Full),
+    Whole = [{I, Child} || I <- lists:seq(1, Size bsr S)],
+    case Size band ((1 bsl S) - 1) of
+        0 -> erlang:make_tuple(?FANOUT, ?HOLE, Whole);
+        Rest ->
+            Part = filled_node(Rest, S - ?LEVEL_BITS, Child, V),
+            erlang:make_tuple(?FANOUT, ?HOLE, [{(Size bsr S) + 1, Part} | Whole])
+    end.
 
 size({?VEC_TAG, Size, _, _, _, _}) -> Size;
 size(T) -> tuple_size(T).

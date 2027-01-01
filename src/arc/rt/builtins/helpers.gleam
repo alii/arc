@@ -1,5 +1,6 @@
 // receiver and argument coercion with builtin error messages
 
+import arc/bytecode/symbol
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type ObjKind, KHandle, KSym, SObject,
@@ -124,7 +125,7 @@ pub fn require_callable(
 pub fn can_be_held_weakly(v: JsVal) -> Bool {
   case classify(v) {
     KHandle(_) -> True
-    KSym(id) -> !types.is_registered_symbol(id)
+    KSym(id) -> !symbol.is_registered(id)
     _ -> False
   }
 }

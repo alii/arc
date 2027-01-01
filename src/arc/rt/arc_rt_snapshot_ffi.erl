@@ -25,7 +25,7 @@ encode(Version, Start, {Cells, NextId, Shapes, Rest}) when is_integer(Version) -
             fun({Id, Cell}, Code) when Id < StartNext ->
                    {{Id, changes(Cell, arc_rt_arena_ffi:probe(Id, StartCells))}, Code};
                ({Id, Cell}, Code) ->
-                   {Cell1, Code1} = pack_cell(Cell, Shapes, Code),
+                   {Cell1, Code1} = pack_cell(Cell, Code),
                    {{Id, Cell1}, Code1}
             end, {#{}, #{}, #{}, []}, Cells),
     {Ops, Keys} = lists:mapfoldl(fun pack_op/2, #{}, in_order(Places)),
@@ -104,17 +104,12 @@ with_changes(Old, {entries, Gone, Put}) ->
     maps:fold(fun(K, Change, M) -> M#{K => with_changes(maps:get(K, M, none), Change)} end,
               maps:without(Gone, Old), Put).
 
-pack_cell({?SSHAPEDOBJECT_TAG, Shape, Proto, Slots, Offsets} = Cell, Shapes, Code) ->
-    case Shapes of
-        #{Shape := Desc} when element(?SHAPE_OFFSETS, Desc) =:= Offsets ->
-            {[Shape, Proto | Slots], Code};
-        _ -> {Cell, Code}
-    end;
-pack_cell({?SOBJECT_TAG, Kind, _, _, _, _, _} = Cell, _, Code)
+pack_cell(Cell, Code) when ?IS_SHAPED(Cell) -> {setelement(1, Cell, ?SHAPE_ID(Cell)), Code};
+pack_cell({?SOBJECT_TAG, Kind, _, _, _, _} = Cell, Code)
   when element(1, Kind) =:= ?BYTECODEFN_TAG ->
     {Ref, Code1} = pack_template(element(?BYTECODEFN_TEMPLATE, Kind), Code),
     {setelement(?SOBJECT_KIND, Cell, setelement(?BYTECODEFN_TEMPLATE, Kind, Ref)), Code1};
-pack_cell(Cell, _, Code) ->
+pack_cell(Cell, Code) ->
     case resume_at(Cell) of
         none -> {Cell, Code};
         At ->
@@ -133,14 +128,17 @@ with_frame_template(At, Cell, Template) ->
     {?RESUMEFRAME_TAG, Frame} = element(At, Cell),
     setelement(At, Cell, {?RESUMEFRAME_TAG, setelement(?SUSPENDEDFRAME_TEMPLATE, Frame, Template)}).
 
-unpack_cell([Shape, Proto | Slots], Shapes, _, Seen) ->
+unpack_cell(Cell, Shapes, _, Seen) when is_integer(element(1, Cell)) ->
+    {Proto, Seen1} = once(?SHAPED_PROTO(Cell), Seen),
+    Held = element(?SHAPE_HELD, map_get(element(1, Cell), Shapes)),
+    {list_to_tuple([Held, Proto | ?SLOT_VALUES(Cell)]), Seen1};
+unpack_cell({?SARRAY_TAG, Items, Proto}, _, _, Seen) ->
     {Proto1, Seen1} = once(Proto, Seen),
-    Offsets = element(?SHAPE_OFFSETS, map_get(Shape, Shapes)),
-    {{?SSHAPEDOBJECT_TAG, Shape, Proto1, Slots, Offsets}, Seen1};
-unpack_cell({?SOBJECT_TAG, Kind, Proto, Props, Symbols, Els, Extensible}, _, Code, Seen) ->
+    {{?SARRAY_TAG, Items, Proto1}, Seen1};
+unpack_cell({?SOBJECT_TAG, Kind, Proto, Props, Els, Extensible}, _, Code, Seen) ->
     {Proto1, Seen1} = once(Proto, Seen),
     {Kind1, Seen2} = unpack_kind(Kind, Code, Seen1),
-    {{?SOBJECT_TAG, Kind1, Proto1, Props, Symbols, Els, Extensible}, Seen2};
+    {{?SOBJECT_TAG, Kind1, Proto1, Props, Els, Extensible}, Seen2};
 unpack_cell(Cell, _, Code, Seen) ->
     case resume_at(Cell) of
         none -> {Cell, Seen};

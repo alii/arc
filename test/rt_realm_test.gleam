@@ -8,8 +8,8 @@ import arc/rt/prop_map
 import arc/rt/realm as rt_realm
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type Realm, AccessorProperty, Agent,
-  JsOps, KHandle, ModuleSite, ScriptEval, Store, StringKey, classify, mk_int,
-  mk_object, mk_string, mk_undefined,
+  JsOps, KHandle, ModuleSite, ScriptEval, Store, classify, mk_int, mk_object,
+  mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict
@@ -101,8 +101,7 @@ pub fn install_262_and_create_realm_test() {
   assert g == dollar
   assert get(st, dollar, "global") == mk_object(st.realm.global_object)
   let #(agent_obj, st) = rt_obj.new_object_literal(st)
-  let #(_, st) =
-    rt_obj.set_prop(st, dollar, StringKey(named("agent")), agent_obj)
+  let #(_, st) = rt_obj.set_prop(st, dollar, named("agent"), agent_obj)
   let #(child, st) = rt_helpers.call_method(st, dollar, "createRealm", [])
   assert st.realm.id == 0
   assert dict.size(st.store.meta.realms) == 2
@@ -182,11 +181,7 @@ pub fn stack_setter_uses_its_own_realm_test() {
   let #(other, st) = two_realms()
   let setter = fn(r: Realm) {
     let assert Some(AccessorProperty(set: Some(s), ..)) =
-      rt_obj.ordinary_own_property(
-        st,
-        r.error.prototype,
-        StringKey(names.stack),
-      )
+      rt_obj.ordinary_own_property(st, r.error.prototype, names.stack)
     s
   }
   let set_a = setter(st.realm)
@@ -235,8 +230,7 @@ pub fn species_create_ignores_a_foreign_array_constructor_test() {
   let #(other, st) = two_realms()
   let #(arr, st) = rt_obj.new_array(st, [mk_int(1)])
   let other_array = mk_object(other.array.constructor)
-  let #(_, st) =
-    rt_obj.set_prop(st, arr, StringKey(names.constructor), other_array)
+  let #(_, st) = rt_obj.set_prop(st, arr, names.constructor, other_array)
   let #(identity, st) =
     rt_helpers.func(st, fn(st, args) {
       let assert [v, ..] = args

@@ -9,7 +9,6 @@ import arc/rt/lang as rt_lang
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
   type Agent, type CompiledCode, type JsVal, type JsValKind, JFloat, JInt, KNum,
-  StringKey,
 }
 import gleam/int
 
@@ -42,7 +41,7 @@ pub fn global(st: Agent, name: String) -> #(JsVal, Agent) {
 }
 
 pub fn get(st: Agent, recv: JsVal, name: String) -> #(JsVal, Agent) {
-  rt_obj.get_prop(st, recv, StringKey(named(name)))
+  rt_obj.get_prop(st, recv, named(name))
 }
 
 pub fn call_method(

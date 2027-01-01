@@ -1,5 +1,5 @@
 import arc/bytecode/error_kind.{RangeError, TypeError}
-import arc/bytecode/key
+import arc/bytecode/key.{type PropertyKey}
 import arc/bytecode/names
 import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/async as rt_async
@@ -21,20 +21,18 @@ import arc/rt/types.{
   type Agent, type ArrayIterKind, type BuiltinPair, type ConcatItem,
   type GeneratorState, type Handle, type HelperBody, type IteratorHelperKind,
   type IteratorNative, type IteratorRecord, type JsVal, type NativeToken,
-  type ObjKind, type ObjectKey, type Undersized, type ZipMember, type ZipMode,
-  AllowPartial, ArrayIterEntries, ArrayIterKeys, ArrayIterValues, ArrayIterator,
-  ArrayObj, AsyncFromSyncClose, AsyncFromSyncNext, AsyncFromSyncReturn,
-  AsyncFromSyncThrow, AsyncFromSyncUnwrap, ClassicHelper, ConcatHelper,
-  ConcatItem, GenCompleted, GenExecuting, GenSuspendedStart, GenSuspendedYield,
-  HelperChunks, HelperDrop, HelperFilter, HelperFlatMap, HelperMap, HelperTake,
-  HelperWindows, IteratorConstructor, IteratorHelperObj, IteratorN, JFloat, JInt,
-  JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr, KUndef, MapIterator,
-  NoElements, OnlyFull, Ordinary, PromiseFinallyValueThunk, PromiseN, ReturnThis,
-  SObject, SetIterator, StringIterator, StringKey, SymbolKey, TypedArrayObj,
-  WrapForValidIteratorObj, ZipExhausted, ZipHelper, ZipLongest, ZipOpen,
-  ZipShortest, ZipStrict, classify, mk_bool, mk_int, mk_object, mk_string,
-  mk_undefined, symbol_async_dispose, symbol_async_iterator, symbol_dispose,
-  symbol_iterator, symbol_to_string_tag,
+  type ObjKind, type Undersized, type ZipMember, type ZipMode, AllowPartial,
+  ArrayIterEntries, ArrayIterKeys, ArrayIterValues, ArrayIterator, ArrayObj,
+  AsyncFromSyncClose, AsyncFromSyncNext, AsyncFromSyncReturn, AsyncFromSyncThrow,
+  AsyncFromSyncUnwrap, ClassicHelper, ConcatHelper, ConcatItem, GenCompleted,
+  GenExecuting, GenSuspendedStart, GenSuspendedYield, HelperChunks, HelperDrop,
+  HelperFilter, HelperFlatMap, HelperMap, HelperTake, HelperWindows,
+  IteratorConstructor, IteratorHelperObj, IteratorN, JFloat, JInt, JNan, JNegInf,
+  JPosInf, KHandle, KNull, KNum, KStr, KUndef, MapIterator, NoElements, OnlyFull,
+  Ordinary, PromiseFinallyValueThunk, PromiseN, ReturnThis, SObject, SetIterator,
+  StringIterator, TypedArrayObj, WrapForValidIteratorObj, ZipExhausted,
+  ZipHelper, ZipLongest, ZipOpen, ZipShortest, ZipStrict, classify, mk_bool,
+  mk_int, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -80,8 +78,8 @@ pub fn init(
     )
   let #(iterator_proto, st) =
     alloc_proto_with_symbols(st, object_proto, [
-      #(symbol_iterator, iter_sym_fn),
-      #(symbol_dispose, dispose_fn),
+      #(names.symbol_iterator, iter_sym_fn),
+      #(names.symbol_dispose, dispose_fn),
     ])
   let #(array_iter_proto, st) =
     alloc_iter_proto(
@@ -133,8 +131,8 @@ pub fn init(
     )
   let #(async_iterator_proto, st) =
     alloc_proto_with_symbols(st, object_proto, [
-      #(symbol_async_iterator, async_sym_fn),
-      #(symbol_async_dispose, async_dispose_fn),
+      #(names.symbol_async_iterator, async_sym_fn),
+      #(names.symbol_async_dispose, async_dispose_fn),
     ])
   let #(async_from_sync_methods, st) =
     common.alloc_methods(st, fn_proto, [
@@ -207,7 +205,7 @@ pub fn init(
     common.add_symbol_property(
       st,
       iterator_proto,
-      symbol_to_string_tag,
+      names.symbol_to_string_tag,
       tag_acc,
     )
   let #(helper_methods, st) =
@@ -257,9 +255,9 @@ pub fn init(
 fn alloc_proto_with_symbols(
   st: Agent,
   parent: Handle,
-  methods: List(#(types.SymbolId, Handle)),
+  methods: List(#(PropertyKey, Handle)),
 ) -> #(Handle, Agent) {
-  let #(st, symbol_props) = {
+  let #(st, props) = {
     use st, #(sym, fn_h) <- list.map_fold(methods, st)
     let #(prop, st) = rt_store.builtin_property(st, mk_object(fn_h))
     #(st, #(sym, prop))
@@ -270,8 +268,7 @@ fn alloc_proto_with_symbols(
       SObject(
         kind: Ordinary,
         proto: Some(parent),
-        props: prop_map.new(),
-        symbol_props:,
+        props: prop_map.from_list(props),
         elements: NoElements,
         extensible: integrity.True,
       ),
@@ -383,11 +380,7 @@ fn array_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
             ArrayIterKeys -> #(mk_int(index), st)
             _ -> {
               let #(elem, st) =
-                rt_obj.get_prop(
-                  st,
-                  mk_object(target),
-                  StringKey(key.index(index)),
-                )
+                rt_obj.get_prop(st, mk_object(target), key.index(index))
               case kind {
                 ArrayIterValues -> #(elem, st)
                 ArrayIterEntries -> alloc_pair(st, mk_int(index), elem)
@@ -1422,8 +1415,8 @@ fn ignore_proto_setter(
         False -> {
           let val = first_arg_or_undefined(args)
           let key = case which {
-            IgnoreSetCtor -> StringKey(names.constructor)
-            IgnoreSetTag -> SymbolKey(symbol_to_string_tag)
+            IgnoreSetCtor -> names.constructor
+            IgnoreSetTag -> names.symbol_to_string_tag
           }
           let #(ok, st) =
             rt_obj.define_own_data(
@@ -1670,14 +1663,13 @@ fn zip_options(
   case classify(options) {
     KUndef -> #(ShortestOption, st)
     KHandle(_) -> {
-      let #(mode_v, st) = rt_obj.get_prop(st, options, StringKey(names.mode))
+      let #(mode_v, st) = rt_obj.get_prop(st, options, names.mode)
       case classify(mode_v) {
         KUndef -> #(ShortestOption, st)
         KStr("shortest") -> #(ShortestOption, st)
         KStr("strict") -> #(StrictOption, st)
         KStr("longest") -> {
-          let #(pad, st) =
-            rt_obj.get_prop(st, options, StringKey(names.padding))
+          let #(pad, st) = rt_obj.get_prop(st, options, names.padding)
           case classify(pad) {
             KUndef | KHandle(_) -> #(LongestOption(padding: pad), st)
             _ ->
@@ -1796,10 +1788,10 @@ fn zip_keyed_collect(
   st: Agent,
   iterables: JsVal,
   iterables_h: Handle,
-  keys_left: List(ObjectKey),
-  keys_acc: List(ObjectKey),
+  keys_left: List(PropertyKey),
+  keys_acc: List(PropertyKey),
   iters_acc: List(IteratorRecord),
-) -> #(#(List(ObjectKey), List(IteratorRecord)), Agent) {
+) -> #(#(List(PropertyKey), List(IteratorRecord)), Agent) {
   case keys_left {
     [] -> #(#(list.reverse(keys_acc), list.reverse(iters_acc)), st)
     [key, ..rest] -> {
@@ -1863,7 +1855,7 @@ fn zip_keyed_collect(
 fn zip_keyed_padding(
   st: Agent,
   padding_option: JsVal,
-  keys: List(ObjectKey),
+  keys: List(PropertyKey),
   iters: List(IteratorRecord),
 ) -> #(List(JsVal), Agent) {
   case classify(padding_option) {
@@ -1879,7 +1871,7 @@ fn zip_keyed_padding_loop(
   st: Agent,
   padding_option: JsVal,
   opened: List(JsVal),
-  keys_left: List(ObjectKey),
+  keys_left: List(PropertyKey),
   acc: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   case keys_left {
@@ -1898,7 +1890,7 @@ fn alloc_zip(
   iters: List(IteratorRecord),
   mode: ZipMode,
   padding: List(JsVal),
-  keys: Option(List(ObjectKey)),
+  keys: Option(List(PropertyKey)),
 ) -> #(JsVal, Agent) {
   let assert Ok(paired) = list.strict_zip(iters, padding)
     as "Iterator.zip padding must have one entry per iterator"
@@ -1915,7 +1907,7 @@ fn zip_next(
   helper_h: Handle,
   members: List(ZipMember),
   mode: ZipMode,
-  keys: Option(List(ObjectKey)),
+  keys: Option(List(PropertyKey)),
 ) -> #(JsVal, Agent) {
   case members {
     [] -> finish(st, helper_h)
@@ -1927,7 +1919,7 @@ fn zip_round(
   st: Agent,
   helper_h: Handle,
   mode: ZipMode,
-  keys: Option(List(ObjectKey)),
+  keys: Option(List(PropertyKey)),
   prev: List(ZipMember),
   rest: List(ZipMember),
   results: List(JsVal),
@@ -2034,7 +2026,7 @@ fn zip_strict_throw(
 fn zip_emit(
   st: Agent,
   helper_h: Handle,
-  keys: Option(List(ObjectKey)),
+  keys: Option(List(PropertyKey)),
   members: List(ZipMember),
   results: List(JsVal),
 ) -> #(JsVal, Agent) {
@@ -2053,7 +2045,7 @@ fn zip_emit(
 
 fn alloc_zip_keyed_result(
   st: Agent,
-  keys: List(ObjectKey),
+  keys: List(PropertyKey),
   results: List(JsVal),
 ) -> #(Handle, Agent) {
   let #(h, st) = rt_obj.new_object(st, None)
@@ -2179,8 +2171,7 @@ fn concat_validate(
     [item, ..rest] ->
       case classify(item) {
         KHandle(_) -> {
-          let #(method, st) =
-            rt_obj.get_prop(st, item, SymbolKey(symbol_iterator))
+          let #(method, st) = rt_obj.get_prop(st, item, names.symbol_iterator)
           case classify(method) {
             KUndef | KNull ->
               rt_val.throw_type_error(

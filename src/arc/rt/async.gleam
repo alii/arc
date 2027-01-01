@@ -29,7 +29,7 @@ import arc/rt/types.{
   PromisePending, PromiseReaction, PromiseRejectFn, PromiseRejected,
   PromiseResolveFn, ReactionJob, Rejection, ResolveThenableJob, ResumeCompiled,
   ResumeFrame, ReturnUnwindKind, SAsyncContext, SAsyncGen, SGenerator, SObject,
-  StepAwait, StepReturn, StepThrow, StepYield, Store, StoreMeta, StringKey,
+  StepAwait, StepReturn, StepThrow, StepYield, Store, StoreMeta,
   ThrowerPassThrough, classify, job_queue_new, job_queue_pop, job_queue_push,
   job_queue_to_list, mk_bool, mk_object, mk_string, mk_undefined,
 }
@@ -173,7 +173,7 @@ pub fn without_cleanup(st: Agent) -> Agent {
 
 fn drain_jobs(st: Agent, thrown: Thrown) -> Agent {
   let st = case st.store.meta.waiters {
-    [] -> st
+    [] -> st.store.ops.resume_turns(st)
     [_, ..] -> service_waiters(st)
   }
   let store = st.store
@@ -374,11 +374,13 @@ fn settle(st: Agent, target: JsVal, side: Side, value: JsVal) -> Agent {
           promise_resolve(st, h, value)
         SObject(kind: PromiseObj(..), ..), Reject ->
           promise_reject(st, h, value)
-        SAsyncContext(resume:, promise:), _ -> {
-          use st <- resume_from_job(st)
-          let #(step, st) = apply_resume(st, resume, sent_of(side, value))
-          drive_async_step(st, Some(h), promise, step)
-        }
+        SAsyncContext(resume:, promise:), Fulfil ->
+          case st.store.ops.resume_async(st, h, resume, promise, value) {
+            Some(st) -> st
+            None -> async_turn(st, h, resume, promise, side, value)
+          }
+        SAsyncContext(resume:, promise:), Reject ->
+          async_turn(st, h, resume, promise, side, value)
         SAsyncGen(..), _ -> {
           use st <- resume_from_job(st)
           resume_asyncgen(st, h, sent_of(side, value))
@@ -387,6 +389,19 @@ fn settle(st: Agent, target: JsVal, side: Side, value: JsVal) -> Agent {
       }
     _ -> call_settle(st, target, [value])
   }
+}
+
+fn async_turn(
+  st: Agent,
+  context: Handle,
+  resume: Resume,
+  promise: Handle,
+  side: Side,
+  value: JsVal,
+) -> Agent {
+  use st <- resume_from_job(st)
+  let #(step, st) = apply_resume(st, resume, sent_of(side, value))
+  drive_async_step(st, Some(context), promise, step)
 }
 
 fn sent_of(side: Side, value: JsVal) -> #(Int, JsVal) {
@@ -591,7 +606,6 @@ fn alloc_shell(
       kind: kind,
       proto: proto,
       props: prop_map.new(),
-      symbol_props: [],
       elements: types.NoElements,
       extensible: integrity.True,
     ),
@@ -665,7 +679,7 @@ fn generator_prototype(
 ) -> Handle {
   case classify(callee) {
     KHandle(fn_h) ->
-      case rt_obj.ordinary_own_property(st, fn_h, StringKey(names.prototype)) {
+      case rt_obj.ordinary_own_property(st, fn_h, names.prototype) {
         Some(DataProperty(value:, ..)) ->
           case classify(value) {
             KHandle(p) -> p
@@ -927,7 +941,7 @@ fn resolve_with_handle(
     SObject(..) | types.SShapedObject(..) -> {
       let #(outcome, st) =
         rt_call.try_run(st, fn(st) {
-          rt_obj.get_prop(st, resolution, StringKey(names.then))
+          rt_obj.get_prop(st, resolution, names.then)
         })
       case outcome {
         ThrowCompletion(e) -> promise_reject(st, promise_h, e)
@@ -1065,9 +1079,13 @@ pub fn perform_then(
 
 // §27.7.5.3 await; always enqueues
 pub fn await(st: Agent, data_h: Handle, awaited: JsVal) -> Agent {
+  use <- option.lazy_unwrap(quick_await(st, data_h, awaited))
   let target = mk_object(data_h)
   react(st, awaited, IdentityPassThrough, ThrowerPassThrough, target, target)
 }
+
+@external(erlang, "arc_rt_async_ffi", "quick_await")
+fn quick_await(st: Agent, data_h: Handle, awaited: JsVal) -> Option(Agent)
 
 // reacts to the promise that value is or would be wrapped in
 fn react(
@@ -1116,7 +1134,7 @@ fn resolved_to(st: Agent, value: JsVal) -> #(Completion(Handle), Agent) {
         SObject(kind: PromiseObj(..), ..) -> {
           let #(constructor, st) =
             rt_call.try_run(st, fn(st) {
-              rt_obj.get_prop(st, value, StringKey(names.constructor))
+              rt_obj.get_prop(st, value, names.constructor)
             })
           case constructor {
             NormalCompletion(c) if c == ours -> #(NormalCompletion(h), st)
@@ -1615,7 +1633,7 @@ pub fn started(st: Agent, step: Step) -> #(Handle, Agent) {
   }
 }
 
-fn drive_async_step(
+pub fn drive_async_step(
   st: Agent,
   ctx: Option(Handle),
   promise_h: Handle,

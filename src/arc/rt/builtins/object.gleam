@@ -1,4 +1,4 @@
-import arc/bytecode/key.{Index}
+import arc/bytecode/key.{type PropertyKey, Index, Symbol}
 import arc/bytecode/names
 import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/builtins/common
@@ -13,25 +13,25 @@ import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type BuiltinPair, type Handle, type JsVal, type ObjectKey,
-  type ObjectNative, type ParsedDesc, type Property, AccessorProperty,
-  ArgumentsObj, ArrayObj, BooleanObj, BytecodeFn, CompiledFn, DataProperty,
-  DateObj, ErrorObj, KBig, KBool, KHandle, KNull, KNum, KStr, KSym, KUndef,
-  NativeFn, NumberObj, ObjectAssign, ObjectConstructor, ObjectCreate,
-  ObjectDefineProperties, ObjectDefineProperty, ObjectEntries, ObjectFreeze,
-  ObjectFromEntries, ObjectGetOwnPropertyDescriptor,
-  ObjectGetOwnPropertyDescriptors, ObjectGetOwnPropertyNames,
-  ObjectGetOwnPropertySymbols, ObjectGetPrototypeOf, ObjectGroupBy, ObjectHasOwn,
-  ObjectIs, ObjectIsExtensible, ObjectIsFrozen, ObjectIsSealed, ObjectKeys,
-  ObjectN, ObjectPreventExtensions, ObjectPrototypeDefineGetter,
-  ObjectPrototypeDefineSetter, ObjectPrototypeHasOwnProperty,
-  ObjectPrototypeIsPrototypeOf, ObjectPrototypeLookupGetter,
-  ObjectPrototypeLookupSetter, ObjectPrototypePropertyIsEnumerable,
-  ObjectPrototypeProtoGetter, ObjectPrototypeProtoSetter,
-  ObjectPrototypeToLocaleString, ObjectPrototypeToString, ObjectPrototypeValueOf,
-  ObjectSeal, ObjectSetPrototypeOf, ObjectValues, ParsedDesc, ProxyObj,
-  RegExpObj, SObject, StringKey, StringObj, SymbolKey, classify, mk_bool, mk_int,
-  mk_null, mk_object, mk_string, mk_symbol, mk_undefined,
+  type Agent, type BuiltinPair, type Handle, type JsVal, type ObjectNative,
+  type ParsedDesc, type Property, AccessorProperty, ArgumentsObj, ArrayObj,
+  BooleanObj, BytecodeFn, CompiledFn, DataProperty, DateObj, ErrorObj, KBig,
+  KBool, KHandle, KNull, KNum, KStr, KSym, KUndef, NativeFn, NumberObj,
+  ObjectAssign, ObjectConstructor, ObjectCreate, ObjectDefineProperties,
+  ObjectDefineProperty, ObjectEntries, ObjectFreeze, ObjectFromEntries,
+  ObjectGetOwnPropertyDescriptor, ObjectGetOwnPropertyDescriptors,
+  ObjectGetOwnPropertyNames, ObjectGetOwnPropertySymbols, ObjectGetPrototypeOf,
+  ObjectGroupBy, ObjectHasOwn, ObjectIs, ObjectIsExtensible, ObjectIsFrozen,
+  ObjectIsSealed, ObjectKeys, ObjectN, ObjectPreventExtensions,
+  ObjectPrototypeDefineGetter, ObjectPrototypeDefineSetter,
+  ObjectPrototypeHasOwnProperty, ObjectPrototypeIsPrototypeOf,
+  ObjectPrototypeLookupGetter, ObjectPrototypeLookupSetter,
+  ObjectPrototypePropertyIsEnumerable, ObjectPrototypeProtoGetter,
+  ObjectPrototypeProtoSetter, ObjectPrototypeToLocaleString,
+  ObjectPrototypeToString, ObjectPrototypeValueOf, ObjectSeal,
+  ObjectSetPrototypeOf, ObjectValues, ParsedDesc, ProxyObj, RegExpObj, SObject,
+  StringObj, classify, mk_bool, mk_int, mk_null, mk_object, mk_string, mk_symbol,
+  mk_undefined,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -125,9 +125,8 @@ pub fn dispatch(
     ObjectGetOwnPropertyDescriptor -> get_own_prop_desc(st, args)
     ObjectDefineProperty -> define_property(st, args)
     ObjectDefineProperties -> define_properties(st, args)
-    ObjectGetOwnPropertyNames ->
-      own_string_keys(st, args, enumerable_only: False)
-    ObjectKeys -> own_string_keys(st, args, enumerable_only: True)
+    ObjectGetOwnPropertyNames -> own_string_keys(st, args)
+    ObjectKeys -> keys(st, args)
     ObjectValues -> values(st, args)
     ObjectEntries -> entries(st, args)
     ObjectCreate -> create(st, args)
@@ -233,7 +232,7 @@ fn require_object_coercible(st: Agent, v: JsVal) -> Nil {
 fn own_property_of(
   st: Agent,
   target: JsVal,
-  key: ObjectKey,
+  key: PropertyKey,
 ) -> #(Option(Property), Agent) {
   case classify(target) {
     KHandle(h) -> rt_obj.get_own_property(st, h, key)
@@ -311,9 +310,9 @@ fn collect_descriptors(
   st: Agent,
   props_h: Handle,
   props_v: JsVal,
-  keys: List(ObjectKey),
-  acc: List(#(ObjectKey, ParsedDesc)),
-) -> #(List(#(ObjectKey, ParsedDesc)), Agent) {
+  keys: List(PropertyKey),
+  acc: List(#(PropertyKey, ParsedDesc)),
+) -> #(List(#(PropertyKey, ParsedDesc)), Agent) {
   case keys {
     [] -> #(list.reverse(acc), st)
     [k, ..rest] -> {
@@ -335,7 +334,7 @@ fn collect_descriptors(
 fn apply_descriptors(
   st: Agent,
   target_h: Handle,
-  descs: List(#(ObjectKey, ParsedDesc)),
+  descs: List(#(PropertyKey, ParsedDesc)),
 ) -> #(JsVal, Agent) {
   case descs {
     [] -> #(mk_object(target_h), st)
@@ -349,80 +348,56 @@ fn apply_descriptors(
   }
 }
 
-fn own_string_keys(
-  st: Agent,
-  args: List(JsVal),
-  enumerable_only enumerable_only: Bool,
-) -> #(JsVal, Agent) {
+fn own_string_keys(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   case classify(first_arg_or_undefined(args)) {
     KHandle(h) -> {
-      let plain = case enumerable_only {
-        True -> plain_own_enum_pairs(st, mk_object(h))
-        False -> Miss
-      }
-      use <- lazy_guard_pairs(plain, fn(pairs) {
-        realm_ops.new_array(
-          st,
-          list.map(pairs, fn(entry) { mk_string(pair.first(entry)) }),
-        )
-      })
-      let #(names, st) = case enumerable_only {
-        True -> rt_obj.enumerable_own_keys(st, h)
-        False -> {
-          let #(keys, st) = rt_obj.own_keys(st, h)
-          let names =
-            list.filter_map(keys, fn(k) {
-              case k {
-                StringKey(pk) -> Ok(pk)
-                SymbolKey(_) -> Error(Nil)
-              }
-            })
-          #(names, st)
-        }
-      }
-      realm_ops.new_array(
-        st,
-        list.map(names, fn(pk) { mk_string(key.to_text(pk)) }),
-      )
+      let #(keys, st) = rt_obj.own_keys(st, h)
+      key_array(st, list.filter(keys, fn(k) { !key.is_symbol(k) }))
     }
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
-    KStr(s) -> {
-      let index_keys = string_index_keys(0, utf8.length(s))
-      let ks = case enumerable_only {
-        True -> index_keys
-        False -> list.append(index_keys, [mk_string("length")])
-      }
-      realm_ops.new_array(st, ks)
-    }
+    KStr(s) ->
+      string_index_keys(0, utf8.length(s))
+      |> list.append([mk_string("length")])
+      |> realm_ops.new_array(st, _)
     _ -> realm_ops.new_array(st, [])
   }
 }
 
-// holds plain named data only, see arc_rt_obj_ffi
-type PlainPairs {
-  PlainPairs(List(#(String, JsVal)))
-  Miss
+fn keys(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
+  let of = first_arg_or_undefined(args)
+  use <- unless_made(rt_obj.plain_keys(st, of))
+  case classify(of) {
+    KHandle(h) -> {
+      let #(keys, st) = rt_obj.enumerable_own_keys(st, h)
+      key_array(st, keys)
+    }
+    KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
+    KStr(s) -> realm_ops.new_array(st, string_index_keys(0, utf8.length(s)))
+    _ -> realm_ops.new_array(st, [])
+  }
 }
 
-@external(erlang, "arc_rt_obj_ffi", "plain_own_enum_pairs")
-fn plain_own_enum_pairs(st: Agent, obj: JsVal) -> PlainPairs
+fn key_array(st: Agent, keys: List(PropertyKey)) -> #(JsVal, Agent) {
+  realm_ops.new_array(st, list.map(keys, fn(k) { mk_string(key.to_text(k)) }))
+}
 
-fn lazy_guard_pairs(
-  plain: PlainPairs,
-  then: fn(List(#(String, JsVal))) -> a,
-  otherwise: fn() -> a,
-) -> a {
+fn unless_made(
+  plain: rt_obj.MadeOfPlain,
+  otherwise: fn() -> #(JsVal, Agent),
+) -> #(JsVal, Agent) {
   case plain {
-    PlainPairs(pairs) -> then(pairs)
-    Miss -> otherwise()
+    rt_obj.Made(h, st) -> #(mk_object(h), st)
+    rt_obj.NotPlain -> otherwise()
   }
 }
 
 fn values(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
-  let #(values, st) = case classify(first_arg_or_undefined(args)) {
+  let of = first_arg_or_undefined(args)
+  use <- unless_made(rt_obj.plain_values(st, of))
+  let #(values, st) = case classify(of) {
     KHandle(h) -> own_enumerable_values(st, h)
     _ -> {
-      let #(pairs, st) = own_enumerable_pairs(st, args)
+      let #(pairs, st) = own_enumerable_pairs(st, of)
       #(list.map(pairs, pair.second), st)
     }
   }
@@ -430,9 +405,6 @@ fn values(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
 }
 
 fn own_enumerable_values(st: Agent, h: Handle) -> #(List(JsVal), Agent) {
-  use <- lazy_guard_pairs(plain_own_enum_pairs(st, mk_object(h)), fn(pairs) {
-    #(list.map(pairs, pair.second), st)
-  })
   use <- option.lazy_unwrap(
     plain_array_values(st, h) |> option.map(fn(values) { #(values, st) }),
   )
@@ -453,8 +425,10 @@ fn plain_array_values(st: Agent, h: Handle) -> Option(List(JsVal)) {
 }
 
 fn entries(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
+  let of = first_arg_or_undefined(args)
+  use <- unless_made(rt_obj.plain_entries(st, of))
   let array_proto = st.realm.array.prototype
-  let #(pairs, st) = own_enumerable_pairs(st, args)
+  let #(pairs, st) = own_enumerable_pairs(st, of)
   let #(rows, st) =
     list.fold(pairs, #([], st), fn(acc, kv) {
       let #(rows, st) = acc
@@ -467,14 +441,10 @@ fn entries(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
 
 fn own_enumerable_pairs(
   st: Agent,
-  args: List(JsVal),
+  of: JsVal,
 ) -> #(List(#(String, JsVal)), Agent) {
-  case classify(first_arg_or_undefined(args)) {
-    KHandle(h) ->
-      case plain_own_enum_pairs(st, mk_object(h)) {
-        PlainPairs(pairs) -> #(pairs, st)
-        Miss -> rt_obj.enumerable_own_entries(st, h)
-      }
+  case classify(of) {
+    KHandle(h) -> rt_obj.enumerable_own_entries(st, h)
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
     KStr(s) -> #(
       list.index_map(utf8.explode(s), fn(ch, idx) {
@@ -494,8 +464,8 @@ fn get_own_prop_symbols(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
       let syms =
         list.filter_map(keys, fn(k) {
           case k {
-            SymbolKey(sym) -> Ok(mk_symbol(sym))
-            StringKey(_) -> Error(Nil)
+            Symbol(symbol:, ..) -> Ok(mk_symbol(symbol))
+            _ -> Error(Nil)
           }
         })
       realm_ops.new_array(st, syms)
@@ -516,7 +486,7 @@ fn get_own_prop_descriptors(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
     KStr(s) -> {
       let keys =
         list.append(string_index_object_keys(0, utf8.length(s)), [
-          StringKey(names.length),
+          names.length,
         ])
       let #(result_h, st) = rt_obj.new_object(st, Some(object_proto))
       let st =
@@ -552,7 +522,7 @@ fn descriptors_from_keys(
   st: Agent,
   src_h: Handle,
   result_h: Handle,
-  keys: List(ObjectKey),
+  keys: List(PropertyKey),
 ) -> #(JsVal, Agent) {
   case keys {
     [] -> #(mk_object(result_h), st)
@@ -607,9 +577,15 @@ fn assign(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
     [] -> rt_val.throw_type_error(st, cannot_convert)
     [target, ..sources] -> {
       let #(target_h, st) = rt_val.to_object(st, target)
+      let target = mk_object(target_h)
       let st =
-        list.fold(sources, st, fn(st, src) { assign_one(st, target_h, src) })
-      #(mk_object(target_h), st)
+        list.fold(sources, st, fn(st, src) {
+          case rt_obj.plain_assign(st, target, src) {
+            rt_obj.Copied(st) -> st
+            rt_obj.CopyMiss -> assign_one(st, target_h, src)
+          }
+        })
+      #(target, st)
     }
   }
 }
@@ -635,7 +611,7 @@ fn assign_one(st: Agent, target_h: Handle, src: JsVal) -> Agent {
                 rt_val.throw_type_error(
                   st,
                   "Cannot assign to read only property '"
-                    <> key_text(k)
+                    <> key.to_text(k)
                     <> "' of object",
                 )
             }
@@ -688,8 +664,7 @@ fn object_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
     _ -> {
       // isarray in builtin_tag must run before the get
       let fallback = builtin_tag(st, this)
-      let #(tag_val, st) =
-        rt_obj.get_prop(st, this, SymbolKey(types.symbol_to_string_tag))
+      let #(tag_val, st) = rt_obj.get_prop(st, this, names.symbol_to_string_tag)
       let t = case classify(tag_val) {
         KStr(s) -> s
         _ -> fallback
@@ -743,7 +718,7 @@ fn object_value_of(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 fn object_to_locale_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   case classify(this) {
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
-    _ -> rt_call.call_method(st, this, StringKey(names.to_string), [])
+    _ -> rt_call.call_method(st, this, names.to_string, [])
   }
 }
 
@@ -867,7 +842,12 @@ pub fn freeze(st: Agent, h: Handle) -> Agent {
   set_integrity_level_of(st, h, Frozen)
 }
 
-fn seal_one_key(st: Agent, h: Handle, k: ObjectKey, level: Integrity) -> Agent {
+fn seal_one_key(
+  st: Agent,
+  h: Handle,
+  k: PropertyKey,
+  level: Integrity,
+) -> Agent {
   let non_configurable =
     ParsedDesc(
       value: None,
@@ -902,7 +882,7 @@ fn seal_one_key(st: Agent, h: Handle, k: ObjectKey, level: Integrity) -> Agent {
         False ->
           rt_val.throw_type_error(
             st,
-            "Cannot redefine property: " <> key_text(k),
+            "Cannot redefine property: " <> key.to_text(k),
           )
       }
     }
@@ -1030,8 +1010,8 @@ fn group_by_loop(
   rec: types.IteratorRecord,
   callback: JsVal,
   index: Int,
-  groups: dict.Dict(ObjectKey, List(JsVal)),
-  order: List(ObjectKey),
+  groups: dict.Dict(PropertyKey, List(JsVal)),
+  order: List(PropertyKey),
 ) -> #(JsVal, Agent) {
   case iter_protocol.iterator_step_value(st, rec) {
     #(None, st) -> group_by_finish(st, groups, list.reverse(order))
@@ -1057,8 +1037,8 @@ fn group_by_loop(
 
 fn group_by_finish(
   st: Agent,
-  groups: dict.Dict(ObjectKey, List(JsVal)),
-  order: List(ObjectKey),
+  groups: dict.Dict(PropertyKey, List(JsVal)),
+  order: List(PropertyKey),
 ) -> #(JsVal, Agent) {
   let array_proto = st.realm.array.prototype
   let #(obj_h, st) = rt_obj.new_object(st, None)
@@ -1144,7 +1124,7 @@ fn lookup_getter_setter(
 fn lookup_accessor_chain(
   st: Agent,
   h: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
   kind: AccessorKind,
 ) -> #(JsVal, Agent) {
   let #(desc, st) = rt_obj.get_own_property(st, h, key)
@@ -1174,16 +1154,16 @@ fn string_index_keys(i: Int, len: Int) -> List(JsVal) {
   }
 }
 
-fn string_index_object_keys(i: Int, len: Int) -> List(ObjectKey) {
+fn string_index_object_keys(i: Int, len: Int) -> List(PropertyKey) {
   case i >= len {
     True -> []
-    False -> [StringKey(Index(i)), ..string_index_object_keys(i + 1, len)]
+    False -> [Index(i), ..string_index_object_keys(i + 1, len)]
   }
 }
 
 // the same words as v8, which programs test for
-fn refuse_definition(st: Agent, h: Handle, key: ObjectKey) -> a {
-  let name = key_text(key)
+fn refuse_definition(st: Agent, h: Handle, key: PropertyKey) -> a {
+  let name = key.to_text(key)
   let message = case rt_store.cell_get(st, h) {
     SObject(kind: ProxyObj(..), ..) ->
       "'defineProperty' on proxy: trap returned falsish for property '"
@@ -1197,11 +1177,4 @@ fn refuse_definition(st: Agent, h: Handle, key: ObjectKey) -> a {
       }
   }
   rt_val.throw_type_error(st, message)
-}
-
-fn key_text(key: ObjectKey) -> String {
-  case key {
-    StringKey(pk) -> key.to_text(pk)
-    SymbolKey(sym) -> types.symbol_descriptive_string(sym)
-  }
 }

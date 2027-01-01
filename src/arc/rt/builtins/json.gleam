@@ -371,7 +371,6 @@ fn json_raw_json(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
             kind: RawJsonObj(raw: json_text),
             proto: None,
             props: prop_map.from_list([#(names.raw_json, prop)]),
-            symbol_props: [],
             elements: types.NoElements,
             extensible: integrity.False,
           ),

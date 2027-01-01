@@ -100,3 +100,51 @@ pub fn async_generator_return_awaits_test() {
     )
     == "'1 2, caught 3, finally, 4'"
 }
+
+pub fn await_of_a_pending_promise_test() {
+  assert logged(
+      "let yes, no;
+  const late = new Promise(r => { yes = r; }), bad = new Promise((_, r) => { no = r; });
+  const wait = async (p, name) => { try { log(name, await p); } catch (e) { log(name, 'threw', e); } finally { log(name, 'done'); } };
+  wait(late, 'a'); wait(bad, 'b'); late.then(v => log('then', v)); wait(late, 'c');
+  Promise.resolve().then(() => { no('x'); yes('y'); wait(late, 'd'); wait(bad, 'e'); });",
+    )
+    == "'b threw x, b done, a y, a done, then y, c y, c done, d y, d done, e threw x, e done'"
+}
+
+pub fn await_when_promises_have_another_constructor_test() {
+  assert logged(
+      "const ticks = (p) => { for (let i = 1; i < 6; i++) p = p.then(() => log(i)); };
+  const own = Promise.resolve('own');
+  Object.defineProperty(Promise.prototype, 'constructor', { get() { log('asked'); return Promise; }, configurable: true });
+  (async () => log(await own))();
+  Object.defineProperty(Promise.prototype, 'constructor', { value: class extends Promise {}, configurable: true });
+  (async () => log(await own, 'wrapped'))();
+  Object.defineProperty(Promise.prototype, 'constructor', { value: Promise, configurable: true });
+  ticks(Promise.resolve());",
+    )
+    == "'asked, own, 1, 2, own wrapped, 3, 4, 5'"
+}
+
+pub fn a_call_of_an_async_function_test() {
+  assert logged(
+      "const o = {
+    async loose() { return typeof this; },
+    async strict() { 'use strict'; await 0; return typeof this; },
+    async fails(a) { if (a) throw a; await 0; throw a + 1; },
+    async args(a, b = a + 1, ...c) { await 0; return [a, b, c.length, arguments.length, this === o]; },
+  };
+  const { loose, strict } = o;
+  (async () => {
+    log(await loose(), await loose.call(1), await strict(), await strict.call(1));
+    for (const a of [0, 5]) try { await o.fails(a); } catch (e) { log('threw', e); }
+    log(await o.args(1), await o.args(1, 2, 3, 4));
+    let depth = 0;
+    const deep = async () => { depth++; await deep(); };
+    await deep().catch(e => log(e.name, depth > 100));
+    const sum = async n => n ? n + await sum(n - 1) : 0;
+    log(await sum(200));
+  })();",
+    )
+    == "'object object undefined number, threw 1, threw 5, 1,2,0,1,true 1,2,2,4,true, RangeError true, 20100'"
+}

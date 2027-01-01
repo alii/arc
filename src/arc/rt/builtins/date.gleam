@@ -32,15 +32,14 @@ import arc/rt/types.{
   DatePrototypeToLocaleString, DatePrototypeToLocaleTimeString,
   DatePrototypeToString, DatePrototypeToTimeString, DatePrototypeToUTCString,
   DatePrototypeValueOf, DateUTC, HintDefault, HintNumber, HintString, JFloat,
-  JInt, JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr, KUndef, StringKey,
-  classify, mk_int, mk_null, mk_number, mk_object, mk_string,
+  JInt, JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr, KUndef, classify,
+  mk_int, mk_null, mk_number, mk_object, mk_string,
 }
 import arc/rt/val as rt_val
 import arc/time_zone.{
   type TimeZone, utc_time_zone, zone_offset_at_local_ms, zone_offset_at_utc_ms,
 }
 import gleam/int
-import gleam/list
 import gleam/option.{type Option, None, Some}
 
 pub fn init(
@@ -130,7 +129,7 @@ pub fn init(
     common.add_symbol_property(
       st,
       bt.prototype,
-      types.symbol_to_primitive,
+      names.symbol_to_primitive,
       common.make_configurable(prop),
     )
 
@@ -765,7 +764,7 @@ fn locale_text(days: Int, time: Int, _offset: Int) -> String {
 // from arc_rt_json_ffi
 pub fn json_is_iso_text(st: Agent) -> Bool {
   case rt_store.cell_get(st, st.realm.date.prototype) {
-    types.SObject(props:, symbol_props:, ..) ->
+    types.SObject(props:, ..) ->
       is_date_native(
         st,
         prop_map.get(props, names.to_iso_string),
@@ -783,7 +782,7 @@ pub fn json_is_iso_text(st: Agent) -> Bool {
       )
       && is_date_native(
         st,
-        list.key_find(symbol_props, types.symbol_to_primitive),
+        prop_map.get(props, names.symbol_to_primitive),
         DatePrototypeSymbolToPrimitive,
       )
     _ -> False
@@ -858,13 +857,7 @@ fn date_to_json(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 fn plain_time_value(st: Agent, h: Handle) -> Option(JsNum) {
   let date = st.realm.date.prototype
   case rt_store.cell_get(st, h) {
-    types.SObject(
-      kind: DateObj(ms:),
-      proto: Some(proto),
-      props:,
-      symbol_props: [],
-      ..,
-    )
+    types.SObject(kind: DateObj(ms:), proto: Some(proto), props:, ..)
       if proto == date
     ->
       case prop_map.is_empty(props) && json_is_iso_text(st) {
@@ -884,7 +877,7 @@ fn object_to_json(st: Agent, obj: JsVal) -> #(JsVal, Agent) {
 }
 
 fn invoke_to_iso_string(st: Agent, obj: JsVal) -> #(JsVal, Agent) {
-  let #(method, st) = rt_obj.get_prop(st, obj, StringKey(names.to_iso_string))
+  let #(method, st) = rt_obj.get_prop(st, obj, names.to_iso_string)
   case rt_val.is_callable(st, method) {
     True -> rt_call.call(st, method, obj, [])
     False -> rt_val.throw_type_error(st, "toISOString is not a function")

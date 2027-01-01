@@ -1,4 +1,5 @@
 import arc/bytecode/key.{named}
+import arc/bytecode/symbol
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers.{
   arg_at, first_arg_or_undefined, two_args_or_undefined,
@@ -11,10 +12,10 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type JsVal, type ObjKind,
   type Realm, type WeakKey, type WeakNative, KHandle, KNull, KSym, KUndef,
-  SObject, StringKey, WeakMapConstructor, WeakMapDelete, WeakMapGet,
-  WeakMapGetOrInsert, WeakMapGetOrInsertComputed, WeakMapHas, WeakMapObj,
-  WeakMapSet, WeakN, WeakObjKey, WeakSetAdd, WeakSetConstructor, WeakSetDelete,
-  WeakSetHas, WeakSetObj, WeakSymKey, classify, mk_bool, mk_object, mk_undefined,
+  SObject, WeakMapConstructor, WeakMapDelete, WeakMapGet, WeakMapGetOrInsert,
+  WeakMapGetOrInsertComputed, WeakMapHas, WeakMapObj, WeakMapSet, WeakN,
+  WeakObjKey, WeakSetAdd, WeakSetConstructor, WeakSetDelete, WeakSetHas,
+  WeakSetObj, WeakSymKey, classify, mk_bool, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict.{type Dict}
@@ -144,7 +145,7 @@ fn weak_construct(
     KUndef | KNull -> #(coll_h, st)
     _ -> {
       let iterable = first_arg_or_undefined(args)
-      let #(adder, st) = rt_obj.get_prop(st, coll, StringKey(named(adder_name)))
+      let #(adder, st) = rt_obj.get_prop(st, coll, named(adder_name))
       case rt_val.is_callable(st, adder) {
         False ->
           rt_val.throw_type_error(
@@ -379,7 +380,7 @@ fn to_weak_key(v: JsVal) -> Option(WeakKey) {
   case classify(v) {
     KHandle(h) -> Some(WeakObjKey(h.id))
     KSym(id) ->
-      case types.is_registered_symbol(id) {
+      case symbol.is_registered(id) {
         True -> None
         False -> Some(WeakSymKey(id))
       }

@@ -18,7 +18,7 @@ pub type Sentinel {
 @external(erlang, "erlang", "=:=")
 pub fn is(v: a, s: Sentinel) -> Bool
 
-@external(erlang, "arc_interp_ffi", "cell_of")
+@external(erlang, "arc_interp_ffi", "opened_cell_of")
 pub fn cell_of(st: Agent, v: JsVal) -> Cell
 
 // builds what a closure captures out of `locals`. `nested` is its own

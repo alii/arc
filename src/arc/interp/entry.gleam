@@ -35,6 +35,8 @@ fn linked_ops(ops: JsOps) -> JsOps {
     settle: lazy.settle,
     construct_bytecode:,
     resume_frame: resume.resume_frame,
+    resume_async: thread.resume_async,
+    resume_turns: thread.resume_turns,
   )
 }
 

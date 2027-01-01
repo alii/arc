@@ -1,7 +1,6 @@
 %% object model kernels; exports may answer miss for the general path
 -module(arc_rt_obj_ffi).
 -export([set_prop_own_data/4, set_named/5,
-         plain_copy_data_props/3, plain_for_in_keys/2, plain_own_enum_pairs/2,
          create_data_prop/4,
          get_named/4,
          get_named_site/4,
@@ -13,9 +12,9 @@
          global_peek/2, global_get/2,
          named_write_walk/5, chain_takes_named_write/4, named_plain/2,
          chain_takes_index_write/4, index_chain_plain/3, remembering/2,
-         shape_slots_new/0, shape_slots_get/2, shape_slots_set/3,
-         shape_slots_append/2, shape_step/1, shaped_own_keys/1, get_symbol_data/3,
-         get_named_data/3]).
+         shape_slots_new/0, shape_slots_from/1, shape_slots_get/2, shape_slots_set/3,
+         shape_slots_append/2, shape_step/1, shaped_own_keys/1, shaped_next/3, same_key/2,
+         get_symbol_data/3, get_named_data/3]).
 
 -include("arc_rt_layout.hrl").
 
@@ -51,26 +50,25 @@ get_named_site(St, Recv = {?HANDLE_TAG, Id}, K, Site) ->
     Cells = element(?AGENT_CELLS, St),
     Cell = arc_rt_arena_ffi:get(Id, Cells),
     case Cell of
-        {?SSHAPEDOBJECT_TAG, Sid, _, Slots, _} ->
+        _ when ?IS_SHAPED(Cell) ->
             case ?STORED(?STORE_ICS, St) of
-                #{Site := {?IC_READ, K, #{Sid := Off}}} ->
-                    {?SLOT_AT(Slots, Off), St};
+                #{Site := {?IC_READ, K, #{?SHAPE_ID(Cell) := Off}}} ->
+                    {?SLOT_AT(Cell, Off), St};
                 _ -> read_named(St, Cells, Recv, Cell, K, Site)
             end;
-        {?SOBJECT_TAG, Kind, _, #{?KEY_ID(K) := {T, Prop}}, _, _, _}
+        {?SOBJECT_TAG, Kind, _, #{?KEY_ID(K) := {T, Prop}}, _, _}
           when ?IS_PLAIN_KIND(Kind), ?IS_TEXT_OF(T, K), element(1, Prop) =:= ?DATAPROPERTY_TAG ->
             {element(?DATAPROPERTY_VALUE, Prop), St};
         _ -> read_named(St, Cells, Recv, Cell, K, Site)
     end;
 get_named_site(St, Recv, K, _) -> read_prim(St, Recv, K).
 
-read_named(St, Cells, Recv, {?SSHAPEDOBJECT_TAG, Sid, Proto, Slots, Offs},
-           K, Site) ->
-    case Offs of
-        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) ->
-            {?SLOT_AT(Slots, Off), ic_fill(St, Site, Sid, Off, K)};
+read_named(St, Cells, Recv, Cell, K, Site) when ?IS_SHAPED(Cell) ->
+    case ?HELD_SHAPE(Cell) of
+        {Sid, #{?KEY_ID(K) := {SK, Off}}} when ?SAME_TEXT(SK, K) ->
+            {?SLOT_AT(Cell, Off), ic_fill(St, Site, Sid, Off, K)};
         _ ->
-            read_proto(St, Cells, ?STORED(?STORE_SHAPES, St), Proto, Recv,
+            read_proto(St, Cells, ?STORED(?STORE_SHAPES, St), ?SHAPED_PROTO(Cell), Recv,
                        K)
     end;
 read_named(St, Cells, Recv, Cell, K, _)
@@ -91,6 +89,9 @@ read_named(St, Cells, Recv, Cell, K, _)
             {element(?ARRAYOBJ_LENGTH, Kind), St};
         false -> general_get(St, Recv, K)
     end;
+read_named(St, _, _, {?SARRAY_TAG, Items, _}, ?LENGTH_KEY_BY_ID, _) -> {?ITEM_COUNT(Items), St};
+read_named(St, Cells, Recv, {?SARRAY_TAG, _, Proto}, K, _) ->
+    read_proto(St, Cells, ?STORED(?STORE_SHAPES, St), Proto, Recv, K);
 read_named(St, _, Recv, _, K, _) -> general_get(St, Recv, K).
 
 read_proto(St, Cells, Shapes, Proto, Recv, K) ->
@@ -113,7 +114,7 @@ read_wrapper(St, Which, Recv, K) ->
                {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, Recv, K).
 
 general_get(St, Recv, K) ->
-    'arc@rt@obj':get_prop_untyped_key(St, Recv, {?STRINGKEY_TAG, K}).
+    'arc@rt@obj':get_prop(St, Recv, K).
 
 %% a property that is plain data wherever it is found, or miss
 get_named_data(St, {?HANDLE_TAG, _} = Recv, K) ->
@@ -125,10 +126,10 @@ proto_read(_, _, ?NONE, _, _) -> undefined;
 proto_read(_, _, _, _, 0) -> miss;
 proto_read(Cells, Shapes, {?SOME, {?HANDLE_TAG, Id}}, K, Fuel) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SSHAPEDOBJECT_TAG, _, Proto, Slots, Offs} ->
-            case Offs of
-                #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Slots, Off);
-                _ -> proto_read(Cells, Shapes, Proto, K, Fuel - 1)
+        Cell when ?IS_SHAPED(Cell) ->
+            case ?OFFSETS(Cell) of
+                #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Cell, Off);
+                _ -> proto_read(Cells, Shapes, ?SHAPED_PROTO(Cell), K, Fuel - 1)
             end;
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             case named_plain(element(?SOBJECT_KIND, Cell), K) of
@@ -181,9 +182,9 @@ global_get(St, K) ->
         V -> {V, St}
     end.
 
-peek_named(_, {?SSHAPEDOBJECT_TAG, _, _, Slots, Offs}, K) ->
-    case Offs of
-        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Slots, Off);
+peek_named(_, Cell, K) when ?IS_SHAPED(Cell) ->
+    case ?OFFSETS(Cell) of
+        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Cell, Off);
         _ -> miss
     end;
 peek_named(_, Cell, K) when element(1, Cell) =:= ?SOBJECT_TAG ->
@@ -203,7 +204,7 @@ peek_named(_, _, _) -> miss.
 set_prop_own_data(St, {?HANDLE_TAG, Id}, K, V) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SSHAPEDOBJECT_TAG, _, _, _, _} = Shaped ->
+        Shaped when ?IS_SHAPED(Shaped) ->
             Shapes = ?STORED(?STORE_SHAPES, St),
             case shaped_write(Cells, Shapes, Shaped, K, V) of
                 miss -> miss;
@@ -291,10 +292,11 @@ index_chain_plain(St, Cells, {?SOME, {?HANDLE_TAG, PId}} = Proto) ->
 index_chain_ids(_, ?NONE, _, Ids) -> Ids;
 index_chain_ids(Cells, {?SOME, {?HANDLE_TAG, PId}}, Fuel, Ids) when Fuel > 0 ->
     case arc_rt_arena_ffi:get(PId, Cells) of
-        {?SSHAPEDOBJECT_TAG, _, P2, _, _} ->
-            index_chain_ids(Cells, P2, Fuel - 1, [PId | Ids]);
-        {?SOBJECT_TAG, _, _, _, _, Els, ?FROZEN} when Els =/= ?ELEMS_NONE -> false;
-        {?SOBJECT_TAG, Kind, P2, Props, _, _, _} ->
+        Cell when ?IS_SHAPED(Cell) ->
+            index_chain_ids(Cells, ?SHAPED_PROTO(Cell), Fuel - 1, [PId | Ids]);
+        {?SARRAY_TAG, _, P2} -> index_chain_ids(Cells, P2, Fuel - 1, [PId | Ids]);
+        {?SOBJECT_TAG, _, _, _, Els, ?FROZEN} when Els =/= ?ELEMS_NONE -> false;
+        {?SOBJECT_TAG, Kind, P2, Props, _, _} ->
             index_writes_pass(Kind)
                 andalso index_props_writable(maps:next(maps:iterator(Props)))
                 andalso index_chain_ids(Cells, P2, Fuel - 1, [PId | Ids]);
@@ -303,7 +305,7 @@ index_chain_ids(Cells, {?SOME, {?HANDLE_TAG, PId}}, Fuel, Ids) when Fuel > 0 ->
 index_chain_ids(_, _, _, _) -> false.
 
 index_props_writable(none) -> true;
-index_props_writable({Slot, {_, Prop}, I}) when Slot < 0 ->
+index_props_writable({Slot, {_, Prop}, I}) when ?IS_INDEX_SLOT(Slot) ->
     case Prop of
         {?DATAPROPERTY_TAG, _, true, _, _, _} ->
             index_props_writable(maps:next(I));
@@ -337,27 +339,23 @@ set_named(St, Obj, K, V, Strict) ->
     case set_prop_own_data(St, Obj, K, V) of
         miss ->
             {_, St1} = case Strict of
-                true -> 'arc@rt@obj':set_prop_strict_untyped_key(St, Obj, K, V);
-                false -> 'arc@rt@obj':set_prop_untyped_key(St, Obj, K, V)
+                true -> 'arc@rt@obj':set_prop_strict(St, Obj, K, V);
+                false -> 'arc@rt@obj':set_prop(St, Obj, K, V)
             end,
             St1;
         St1 -> St1
     end.
 
 %% §7.3.5 create data property, new plain key only
-create_data_prop(St, Recv = {?HANDLE_TAG, Id}, Key, V) ->
-    PK = case Key of
-        {?STRINGKEY_TAG, K} -> K;
-        K -> K
-    end,
+create_data_prop(St, Recv = {?HANDLE_TAG, Id}, K, V) ->
     Cells = element(?AGENT_CELLS, St),
     Cell = arc_rt_arena_ffi:get(Id, Cells),
-    R = case PK of
-        {?KEY_NAMED, _, _} when element(1, Cell) =:= ?SSHAPEDOBJECT_TAG ->
-            shaped_define(?STORED(?STORE_SHAPES, St), Cell, PK, V);
-        {?KEY_NAMED, _, _} when element(1, Cell) =:= ?SOBJECT_TAG ->
-            case named_plain(element(?SOBJECT_KIND, Cell), PK) of
-                true -> plain_define(Cell, ?KEY_ID(PK), ?KEY_TEXT(PK), V, St);
+    R = case K of
+        {_, _, _} when ?IS_SHAPED(Cell) ->
+            shaped_define(?STORED(?STORE_SHAPES, St), Cell, K, V);
+        {_, _, _} when element(1, Cell) =:= ?SOBJECT_TAG ->
+            case named_plain(element(?SOBJECT_KIND, Cell), K) of
+                true -> plain_define(Cell, ?KEY_ID(K), ?KEY_TEXT(K), V, St);
                 false -> miss
             end;
         {?KEY_INDEX, Idx} when element(1, Cell) =:= ?SOBJECT_TAG ->
@@ -368,7 +366,7 @@ create_data_prop(St, Recv = {?HANDLE_TAG, Id}, Key, V) ->
         _ -> miss
     end,
     case R of
-        miss -> 'arc@rt@obj':create_data_prop_general(St, Recv, Key, V);
+        miss -> 'arc@rt@obj':create_data_prop_general(St, Recv, K, V);
         {seq, NewCell, Seq} ->
             St1 = store_put_seq(St, arc_rt_arena_ffi:set(Id, NewCell, Cells), Seq),
             {true, noticed(St1, Id, NewCell)};
@@ -376,8 +374,8 @@ create_data_prop(St, Recv = {?HANDLE_TAG, Id}, Key, V) ->
             St1 = with_cells(St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
             {true, noticed(St1, Id, NewCell)}
     end;
-create_data_prop(St, Recv, Key, V) ->
-    'arc@rt@obj':create_data_prop_general(St, Recv, Key, V).
+create_data_prop(St, Recv, K, V) ->
+    'arc@rt@obj':create_data_prop_general(St, Recv, K, V).
 
 plain_define(Cell, Slot, Text, V, St) ->
     Seq = element(?AGENT_PROP_SEQ, St),
@@ -391,21 +389,24 @@ plain_define(Cell, Slot, Text, V, St) ->
              Seq + 1}
     end.
 
-shaped_define(Shapes, {?SSHAPEDOBJECT_TAG, Sid, P, Slots, Offs} = Shaped, K, V) ->
-    case Offs of
-        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) ->
-            setelement(?SSHAPEDOBJECT_SLOTS, Shaped, ?SLOT_SET(Slots, Off, V));
-        _ ->
+shaped_define(Shapes, Cell, K, V) ->
+    case ?HELD_SHAPE(Cell) of
+        {_, #{?KEY_ID(K) := {SK, Off}}} when ?SAME_TEXT(SK, K) -> ?SLOT_SET(Cell, Off, V);
+        {Sid, _} ->
             case shaped_next(Shapes, Sid, K) of
                 miss -> miss;
-                {To, ToOffs} ->
-                    {?SSHAPEDOBJECT_TAG, To, P, erlang:append_element(Slots, V), ToOffs}
+                To -> ?SLOT_ADDED(Cell, To, V)
             end
     end.
 
-%% in the order they were added
+%% in the order they were added, symbols last
 shaped_own_keys(Offs) ->
-    [{?STRINGKEY_TAG, K} || {K, _} <- lists:keysort(2, maps:values(Offs))].
+    Keys = [K || {K, _} <- lists:keysort(2, maps:values(Offs)),
+                 element(1, K) =/= ?KEY_PRIVATE, element(1, K) =/= ?KEY_PRIVATE_METHOD],
+    case [K || {?KEY_SYMBOL, _, _} = K <- Keys] of
+        [] -> Keys;
+        Symbols -> [K || K <- Keys, element(1, K) =/= ?KEY_SYMBOL] ++ Symbols
+    end.
 
 shaped_next(Shapes, Sid, K) ->
     Step = ?SHAPE_STEP(K),
@@ -413,11 +414,14 @@ shaped_next(Shapes, Sid, K) ->
 
 shape_step(K) -> ?SHAPE_STEP(K).
 
+%% for two keys with the same id
+same_key(A, B) -> ?SAME_TEXT(A, B).
+
 %% §7.3.22 ordinary has instance
 instanceof_i32(St, V, {?HANDLE_TAG, CId}) ->
     case live_cell(St, CId) of
         Cell when element(1, Cell) =:= ?SOBJECT_TAG,
-                  element(?SOBJECT_SYMBOL_PROPS, Cell) =:= [] ->
+                  not is_map_key(?KEY_ID(?SYMBOL_HAS_INSTANCE), element(?SOBJECT_PROPS, Cell)) ->
             case element(?SOBJECT_KIND, Cell) of
                 Kind when element(1, Kind) =:= ?COMPILEDFN_TAG ->
                     case element(?SOBJECT_PROPS, Cell) of
@@ -448,8 +452,9 @@ proto_has(St, {?HANDLE_TAG, VId}, PId, Fuel) when Fuel > 0 ->
                   element(1, element(?SOBJECT_KIND, Cell)) =:= ?PROXYOBJ_TAG ->
             miss;
         Cell when element(1, Cell) =:= ?SOBJECT_TAG;
-                  element(1, Cell) =:= ?SSHAPEDOBJECT_TAG ->
-            case element(?CELL_PROTO, Cell) of
+                  ?IS_SHAPED(Cell);
+                  element(1, Cell) =:= ?SARRAY_TAG ->
+            case ?PROTO_OF(Cell) of
                 ?NONE -> 0;
                 {?SOME, {?HANDLE_TAG, PId}} -> 1;
                 {?SOME, {?HANDLE_TAG, Next}} ->
@@ -467,16 +472,16 @@ get_elem(St, {?HANDLE_TAG, Id}, Idx)
 get_elem(St, Recv, Idx)
   when is_float(Idx), Idx >= 0.0, Idx == trunc(Idx) ->
     get_elem(St, Recv, trunc(Idx));
-get_elem(St, {?HANDLE_TAG, Id}, Key) when ?IS_STR(Key) ->
+get_elem(St, {?HANDLE_TAG, Id}, Key) ->
     case arc_rt_val_ffi:property_key_of(Key) of
-        {?STRINGKEY_TAG, {?KEY_NAMED, _, _} = K} ->
+        {_, _, _} = K ->
             Cells = element(?AGENT_CELLS, St),
             case named_read(Cells, ?STORED(?STORE_SHAPES, St),
                             arc_rt_arena_ffi:get(Id, Cells), K) of
                 undefined -> miss;
                 V -> V
             end;
-        {?STRINGKEY_TAG, {?KEY_INDEX, Idx}} ->
+        {?KEY_INDEX, Idx} ->
             index_read(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)), Idx);
         _ -> miss
     end;
@@ -490,9 +495,9 @@ get_elem_general(St, Obj, Idx) ->
     case arc_rt_val_ffi:property_key_of(Idx) of
         Miss when is_atom(Miss) ->
             {Key, St1} = 'arc@rt@val':to_property_key_of(St, Obj, Idx),
-            'arc@rt@obj':get_prop_untyped_key(St1, Obj, Key);
+            'arc@rt@obj':get_prop(St1, Obj, Key);
         Key ->
-            'arc@rt@obj':get_prop_untyped_key(St, Obj, Key)
+            'arc@rt@obj':get_prop(St, Obj, Key)
     end.
 
 %% the general half of obj[idx] = v, called when set_elem answers miss
@@ -500,9 +505,9 @@ set_elem_general(St, Obj, Idx, V) ->
     case arc_rt_val_ffi:property_key_of(Idx) of
         Miss when is_atom(Miss) ->
             {Key, St1} = 'arc@rt@val':to_property_key_of(St, Obj, Idx),
-            'arc@rt@obj':set_prop_untyped_key(St1, Obj, Key, V);
+            'arc@rt@obj':set_prop(St1, Obj, Key, V);
         Key ->
-            'arc@rt@obj':set_prop_untyped_key(St, Obj, Key, V)
+            'arc@rt@obj':set_prop(St, Obj, Key, V)
     end.
 
 %% the same in strict code, where a failed set throws
@@ -510,11 +515,16 @@ set_elem_general_strict(St, Obj, Idx, V) ->
     case arc_rt_val_ffi:property_key_of(Idx) of
         Miss when is_atom(Miss) ->
             {Key, St1} = 'arc@rt@val':to_property_key_of(St, Obj, Idx),
-            'arc@rt@obj':set_prop_strict_untyped_key(St1, Obj, Key, V);
+            'arc@rt@obj':set_prop_strict(St1, Obj, Key, V);
         Key ->
-            'arc@rt@obj':set_prop_strict_untyped_key(St, Obj, Key, V)
+            'arc@rt@obj':set_prop_strict(St, Obj, Key, V)
     end.
 
+index_read({?SARRAY_TAG, Items, _}, Idx) ->
+    case arc_tree_array_ffi:get_or_hole(Idx, Items) of
+        ?ELEMS_HOLE -> miss;
+        V -> V
+    end;
 index_read(Cell, Idx) when element(1, Cell) =:= ?SOBJECT_TAG ->
     case element(?SOBJECT_KIND, Cell) of
         {?ARRAYOBJ_TAG, Length} when Idx < Length ->
@@ -550,10 +560,10 @@ index_read(Cell, Idx) when element(1, Cell) =:= ?SOBJECT_TAG ->
     end;
 index_read(_, _) -> miss.
 
-named_read(Cells, Shapes, {?SSHAPEDOBJECT_TAG, _, Proto, Slots, Offs}, K) ->
-    case Offs of
-        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Slots, Off);
-        _ -> proto_read(Cells, Shapes, Proto, K, ?MAX_PROTO_HOPS)
+named_read(Cells, Shapes, Cell, K) when ?IS_SHAPED(Cell) ->
+    case ?OFFSETS(Cell) of
+        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Cell, Off);
+        _ -> proto_read(Cells, Shapes, ?SHAPED_PROTO(Cell), K, ?MAX_PROTO_HOPS)
     end;
 named_read(Cells, Shapes, Cell, K) when element(1, Cell) =:= ?SOBJECT_TAG ->
     Kind = element(?SOBJECT_KIND, Cell),
@@ -572,6 +582,9 @@ named_read(Cells, Shapes, Cell, K) when element(1, Cell) =:= ?SOBJECT_TAG ->
             element(?ARRAYOBJ_LENGTH, Kind);
         false -> miss
     end;
+named_read(_, _, {?SARRAY_TAG, Items, _}, ?LENGTH_KEY_BY_ID) -> ?ITEM_COUNT(Items);
+named_read(Cells, Shapes, {?SARRAY_TAG, _, Proto}, K) ->
+    proto_read(Cells, Shapes, Proto, K, ?MAX_PROTO_HOPS);
 named_read(_, _, _, _) -> miss.
 
 index_keys_in_props(Kind) when is_atom(Kind) -> true;
@@ -592,11 +605,11 @@ set_elem(St, {?HANDLE_TAG, Id}, Idx, V)
 set_elem(St, Recv, Idx, V)
   when is_float(Idx), Idx >= 0.0, Idx == trunc(Idx) ->
     set_elem(St, Recv, trunc(Idx), V);
-set_elem(St, Recv = {?HANDLE_TAG, Id}, Key, V) when ?IS_STR(Key) ->
+set_elem(St, Recv = {?HANDLE_TAG, Id}, Key, V) ->
     case arc_rt_val_ffi:property_key_of(Key) of
-        {?STRINGKEY_TAG, {?KEY_NAMED, _, _} = K} ->
+        {_, _, _} = K ->
             set_prop_own_data(St, Recv, K, V);
-        {?STRINGKEY_TAG, {?KEY_INDEX, Idx}} -> index_write(St, Id, Idx, V);
+        {?KEY_INDEX, Idx} -> index_write(St, Id, Idx, V);
         _ -> miss
     end;
 set_elem(_, _, _, _) -> miss.
@@ -604,6 +617,18 @@ set_elem(_, _, _, _) -> miss.
 index_write(St, Id, Idx, V) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
+        {?SARRAY_TAG, Items, Proto} ->
+            case ?ITEM_COUNT(Items) of
+                Length when Idx < Length ->
+                    case arc_tree_array_ffi:overwrite(Idx, V, Items) of
+                        hole -> miss;
+                        Items1 ->
+                            with_cells(St, arc_rt_arena_ffi:set(
+                                             Id, {?SARRAY_TAG, Items1, Proto}, Cells))
+                    end;
+                Idx -> item_append(St, Cells, Id, Items, Proto, Idx, V);
+                _ -> miss
+            end;
         Cell when tuple_size(Cell) =:= ?SOBJECT_SIZE,
                   element(1, Cell) =:= ?SOBJECT_TAG,
                   element(?SOBJECT_EXTENSIBLE, Cell) =:= true ->
@@ -660,6 +685,17 @@ index_write(St, Id, Idx, V) ->
         _ -> miss
     end.
 
+%% §10.4.2.1 for the index that is the length of a plain array
+item_append(St, Cells, Id, Items, Proto, Idx, V) when Idx =< ?MAX_DENSE_INDEX ->
+    case chain_takes_index_write(St, Cells, Proto, Idx) of
+        false -> miss;
+        Free ->
+            Cell = {?SARRAY_TAG, arc_tree_array_ffi:set(Idx, V, Items), Proto},
+            St1 = with_cells(remembering(Free, St), arc_rt_arena_ffi:set(Id, Cell, Cells)),
+            ?GROWN(St1, Idx, Idx + 1)
+    end;
+item_append(_, _, _, _, _, _, _) -> miss.
+
 %% true when no own property is in the way and length may grow
 may_append(Props, Idx) ->
     (not is_map_key(?INDEX_SLOT(Idx), Props))
@@ -705,8 +741,9 @@ index_write_walk(_, ?NONE, _, _) -> true;
 index_write_walk(_, _, _, 0) -> false;
 index_write_walk(Cells, {?SOME, {?HANDLE_TAG, PId}}, Idx, Fuel) ->
     case arc_rt_arena_ffi:get(PId, Cells) of
-        {?SSHAPEDOBJECT_TAG, _, P2, _, _} ->
-            index_write_walk(Cells, P2, Idx, Fuel - 1);
+        Cell when ?IS_SHAPED(Cell) ->
+            index_write_walk(Cells, ?SHAPED_PROTO(Cell), Idx, Fuel - 1);
+        {?SARRAY_TAG, _, P2} -> index_write_walk(Cells, P2, Idx, Fuel - 1);
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             case index_writes_pass(element(?SOBJECT_KIND, Cell)) of
                 false -> false;
@@ -763,26 +800,25 @@ elem_append(_, _, _) -> miss.
 
 shape_slots_get(Slots, Off) -> ?SLOT_AT(Slots, Off).
 
-shape_slots_new() -> {}.
+%% the heap gives it the shape and the prototype that it gets
+shape_slots_new() -> {{}, {}}.
+
+shape_slots_from(Values) -> list_to_tuple([{}, {} | Values]).
 
 shape_slots_set(Slots, Off, V) -> ?SLOT_SET(Slots, Off, V).
 
 shape_slots_append(Slots, V) -> erlang:append_element(Slots, V).
 
-shaped_write(Cells, Shapes, {?SSHAPEDOBJECT_TAG, Sid, P, Slots, Offs} = Shaped, K,
-             V) ->
-    case Offs of
-        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) ->
-            setelement(?SSHAPEDOBJECT_SLOTS, Shaped, ?SLOT_SET(Slots, Off, V));
-        _ ->
+shaped_write(Cells, Shapes, Cell, K, V) ->
+    case ?HELD_SHAPE(Cell) of
+        {_, #{?KEY_ID(K) := {SK, Off}}} when ?SAME_TEXT(SK, K) -> ?SLOT_SET(Cell, Off, V);
+        {Sid, _} ->
             case shaped_next(Shapes, Sid, K) of
                 miss -> miss;
-                {To, ToOffs} ->
-                    case named_write_walk(Cells, Shapes, P, K,
+                To ->
+                    case named_write_walk(Cells, Shapes, ?SHAPED_PROTO(Cell), K,
                                           ?MAX_PROTO_HOPS) of
-                        true ->
-                            {?SSHAPEDOBJECT_TAG, To, P, erlang:append_element(Slots, V),
-                             ToOffs};
+                        true -> ?SLOT_ADDED(Cell, To, V);
                         false -> miss
                     end
             end
@@ -802,8 +838,9 @@ remember_plain_chain(St, Cells, {?SOME, {?HANDLE_TAG, PId}} = Proto, K) ->
 chain_memos(_, ?NONE, _, Memos) -> Memos;
 chain_memos(Cells, {?SOME, {?HANDLE_TAG, PId}}, Fuel, Memos) when Fuel > 0 ->
     case arc_rt_arena_ffi:get(PId, Cells) of
-        {?SSHAPEDOBJECT_TAG, _, Above, _, _} -> with_memo(Cells, PId, Above, [], Fuel, Memos);
-        {?SOBJECT_TAG, Kind, Above, Props, _, _, _} when ?IS_PLAIN_KIND(Kind) ->
+        Cell when ?IS_SHAPED(Cell) ->
+            with_memo(Cells, PId, ?SHAPED_PROTO(Cell), [], Fuel, Memos);
+        {?SOBJECT_TAG, Kind, Above, Props, _, _} when ?IS_PLAIN_KIND(Kind) ->
             with_memo(Cells, PId, Above, intercepting(maps:to_list(Props)), Fuel, Memos);
         _ -> false
     end;
@@ -824,7 +861,7 @@ with_ids([], Memo) -> Memo;
 with_ids(Ids, nil) -> with_ids(Ids, #{?KEY_ID(?PROTO_KEY) => nil});
 with_ids([Id | Ids], Memo) -> with_ids(Ids, Memo#{Id => nil}).
 
-intercepting([{Slot, Entry} | Rest]) when Slot >= 0, Slot band 1 =:= 0 ->
+intercepting([{Slot, Entry} | Rest]) when ?IS_NAMED_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
     case Entry of
         {_, {?DATAPROPERTY_TAG, _, true, _, _, _}} -> intercepting(Rest);
         _ when Slot =:= ?KEY_ID(?PROTO_KEY) -> intercepting(Rest);
@@ -840,10 +877,10 @@ named_write_walk(_, _, ?NONE, _, _) -> true;
 named_write_walk(_, _, _, _, 0) -> false;
 named_write_walk(Cells, Shapes, {?SOME, {?HANDLE_TAG, PId}}, K, Fuel) ->
     case arc_rt_arena_ffi:get(PId, Cells) of
-        {?SSHAPEDOBJECT_TAG, _, P2, _, Offs} ->
-            case Offs of
+        Cell when ?IS_SHAPED(Cell) ->
+            case ?OFFSETS(Cell) of
                 #{?KEY_ID(K) := {SK, _}} when ?SAME_TEXT(SK, K) -> true;
-                _ -> named_write_walk_next(Cells, Shapes, P2, K, Fuel)
+                _ -> named_write_walk_next(Cells, Shapes, ?SHAPED_PROTO(Cell), K, Fuel)
             end;
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             case named_plain(element(?SOBJECT_KIND, Cell), K) of
@@ -874,212 +911,45 @@ live_cell(St, Id) ->
         Cell -> Cell
     end.
 
-%% object spread onto a fresh literal when the source holds only plain data
-plain_copy_data_props(St, {?HANDLE_TAG, TId}, {?HANDLE_TAG, SId})
-  when tuple_size(St) =:= ?AGENT_SIZE ->
-    Cells = element(?AGENT_CELLS, St),
-    Target = arc_rt_arena_ffi:get(TId, Cells),
-    Source = arc_rt_arena_ffi:get(SId, Cells),
-    case shared_copy(Target, Source) of
-        miss -> copy_each(St, Cells, TId, Target, Source);
-        NewCell -> {copied, with_cells(St, arc_rt_arena_ffi:set(TId, NewCell, Cells))}
-    end;
-plain_copy_data_props(_, _, _) -> copy_miss.
-
-%% a copy that is all there is to its object can have the same map, when that has
-%% more properties than a shape holds
-shared_copy(Target, {?SOBJECT_TAG, ?ORDINARY, _, Props, [], ?ELEMS_NONE, _})
-  when map_size(Props) > ?MAX_SHAPE_SLOTS ->
-    Proto = case Target of
-        {?SSHAPEDOBJECT_TAG, _, P, _, Offs} when Offs =:= #{} -> P;
-        {?SOBJECT_TAG, ?ORDINARY, P, TProps, [], ?ELEMS_NONE, true} when TProps =:= #{} -> P;
-        _ -> miss
-    end,
-    case Proto =/= miss andalso all_as_assigned(maps:next(maps:iterator(Props))) of
-        true -> {?SOBJECT_TAG, ?ORDINARY, Proto, Props, [], ?ELEMS_NONE, true};
-        false -> miss
-    end;
-shared_copy(_, _) -> miss.
-
-%% every entry is a string-keyed property as an assignment makes them
-all_as_assigned({Slot, {_, ?PLAIN_PROPERTY(_, _)}, Rest}) when Slot < 0; Slot band 1 =:= 0 ->
-    all_as_assigned(maps:next(Rest));
-all_as_assigned(End) -> End =:= none.
-
-copy_each(St, Cells, TId, Target, Source) ->
-    case Target of
-        {?SOBJECT_TAG, ?ORDINARY, _, TProps, _, _, true} = TCell ->
-            case source_pairs(Source) of
-                miss -> copy_miss;
-                Pairs ->
-                    case merge_pairs(Pairs, TProps, element(?AGENT_PROP_SEQ, St)) of
-                        miss -> copy_miss;
-                        {TProps2, Seq} ->
-                            NewCell = setelement(?SOBJECT_PROPS, TCell, TProps2),
-                            {copied, store_put_seq(St,
-                                arc_rt_arena_ffi:set(TId, NewCell, Cells), Seq)}
-                    end
-            end;
-        {?SSHAPEDOBJECT_TAG, TSid, TProto, TSlots, TOffs} ->
-            case source_pairs(Source) of
-                miss -> copy_miss;
-                Pairs ->
-                    case shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St), TSid,
-                                      TOffs, TSlots) of
-                        miss -> copy_miss;
-                        {Sid, Offs, Slots} ->
-                            NewCell = {?SSHAPEDOBJECT_TAG, Sid, TProto, Slots, Offs},
-                            {copied, with_cells(St,
-                                arc_rt_arena_ffi:set(TId, NewCell, Cells))}
-                    end
-            end;
-        _ -> copy_miss
-    end.
-
-%% follows shape transitions that exist already; the long way makes new ones
-shaped_merge([], _, Sid, Offs, Slots) -> {Sid, Offs, Slots};
-shaped_merge([{?PROTO_KEY, _} | _], _, _, _, _) -> miss;
-shaped_merge([{K, V} | Rest], Shapes, Sid, Offs, Slots) ->
-    case Offs of
-        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) ->
-            shaped_merge(Rest, Shapes, Sid, Offs, ?SLOT_SET(Slots, Off, V));
-        _ ->
-            case shaped_next(Shapes, Sid, K) of
-                miss -> miss;
-                {To, ToOffs} ->
-                    shaped_merge(Rest, Shapes, To, ToOffs,
-                                 erlang:append_element(Slots, V))
-            end
-    end.
-
-source_pairs({?SOBJECT_TAG, Kind, _, Props, [], ?ELEMS_NONE, _}) when ?IS_PLAIN_KIND(Kind) ->
-    L = maps:to_list(Props),
-    case lists:all(fun plain_named/1, L) of
-        false -> miss;
-        true ->
-            Pairs = [{element(?DATAPROPERTY_SEQ, P), {?KEY_NAMED, Slot, Text},
-                      element(?DATAPROPERTY_VALUE, P)}
-                     || {Slot, {Text, P}} <- L, element(?DATAPROPERTY_ENUMERABLE, P) =:= true],
-            [{K, V} || {_, K, V} <- lists:keysort(1, Pairs)]
-    end;
-source_pairs({?SSHAPEDOBJECT_TAG, _, _, Slots, Offs}) ->
-    [{K, ?SLOT_AT(Slots, Off)} || {K, Off} <- lists:keysort(2, maps:values(Offs))];
-source_pairs(_) -> miss.
-
-%% a name in its own slot, so the slot is its id
-plain_named({Slot, {_, P}}) when Slot >= 0, Slot band 1 =:= 0 ->
-    element(1, P) =:= ?DATAPROPERTY_TAG;
-plain_named(_) -> false.
-
-merge_pairs([], Props, Seq) -> {Props, Seq};
-merge_pairs([{K, V} | Rest], Props, Seq) ->
-    case Props of
-        #{?KEY_ID(K) := {T, Old}}
-          when ?IS_TEXT_OF(T, K), element(1, Old) =:= ?DATAPROPERTY_TAG ->
-            merge_pairs(Rest,
-                        Props#{?KEY_ID(K) :=
-                                   {T, ?PLAIN_PROPERTY(V, element(?DATAPROPERTY_SEQ, Old))}},
-                        Seq);
-        #{?KEY_ID(K) := _} -> miss;
-        _ ->
-            merge_pairs(Rest,
-                        Props#{?KEY_ID(K) => ?NAMED_ENTRY(K, ?PLAIN_PROPERTY(V, Seq))},
-                        Seq + 1)
-    end.
-
-%% §14.7.5.9 key list when the whole chain is plain named data
-plain_for_in_keys(St, {?HANDLE_TAG, Id}) when tuple_size(St) =:= ?AGENT_SIZE ->
-    Cells = element(?AGENT_CELLS, St),
-    for_in_chain(Cells, arc_rt_arena_ffi:get(Id, Cells), #{}, [], ?MAX_PROTO_HOPS);
-plain_for_in_keys(_, _) -> miss.
-
-for_in_chain(_, _, _, _, 0) -> miss;
-for_in_chain(Cells, {?SSHAPEDOBJECT_TAG, _, Proto, _, Offs}, Seen, Acc, Fuel) ->
-    Keys = [?KEY_TEXT(K) || {K, _} <- lists:keysort(2, maps:values(Offs))],
-    for_in_add(Cells, Proto, Keys, [], Seen, Acc, Fuel);
-for_in_chain(Cells, {?SOBJECT_TAG, Kind, Proto, Props, _, ?ELEMS_NONE, _},
-             Seen, Acc, Fuel) when ?IS_PLAIN_KIND(Kind); Kind =:= ?GLOBALOBJ ->
-    case for_in_named(maps:to_list(Props), [], []) of
-        miss -> miss;
-        {Enum, Hidden} -> for_in_add(Cells, Proto, Enum, Hidden, Seen, Acc, Fuel)
-    end;
-for_in_chain(_, _, _, _, _) -> miss.
-
-for_in_add(Cells, Proto, Enum, Hidden, Seen, Acc, Fuel) ->
-    Acc1 = lists:foldl(fun(K, A) ->
-               case is_map_key(K, Seen) of true -> A; false -> [K | A] end
-           end, Acc, Enum),
-    case Proto of
-        ?NONE -> {plain_keys, [arc_rt_js_string_ffi:from_text(K) || K <- lists:reverse(Acc1)]};
-        {?SOME, {?HANDLE_TAG, P}} ->
-            Seen1 = lists:foldl(fun(K, S) -> S#{K => []} end, Seen, Enum ++ Hidden),
-            for_in_chain(Cells, arc_rt_arena_ffi:get(P, Cells), Seen1, Acc1, Fuel - 1)
-    end.
-
-%% enumerable named keys by seq plus hidden; both records share those positions
-for_in_named([], Enum, Hidden) ->
-    {[K || {_, K} <- lists:keysort(1, Enum)], Hidden};
-for_in_named([{Slot, {K, P}} | Rest], Enum, Hidden) when Slot >= 0, Slot band 1 =:= 0 ->
-    case element(?DATAPROPERTY_ENUMERABLE, P) of
-        true ->
-            for_in_named(Rest, [{element(?DATAPROPERTY_SEQ, P), K} | Enum], Hidden);
-        false -> for_in_named(Rest, Enum, [K | Hidden])
-    end;
-for_in_named(_, _, _) -> miss.
-
-%% §7.3.24 own enumerable named data pairs in order
-plain_own_enum_pairs(St, {?HANDLE_TAG, Id}) when tuple_size(St) =:= ?AGENT_SIZE ->
-    Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SSHAPEDOBJECT_TAG, _, _, Slots, Offs} ->
-            {plain_pairs, [{?KEY_TEXT(K), ?SLOT_AT(Slots, Off)}
-                           || {K, Off} <- lists:keysort(2, maps:values(Offs))]};
-        {?SOBJECT_TAG, Kind, _, Props, _, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
-            case lists:all(fun plain_named/1, maps:to_list(Props)) of
-                false -> miss;
-                true ->
-                    L = [{element(?DATAPROPERTY_SEQ, P), KB, element(?DATAPROPERTY_VALUE, P)}
-                         || {KB, P} <- maps:values(Props),
-                            element(?DATAPROPERTY_ENUMERABLE, P) =:= true],
-                    {plain_pairs, [{KB, V} || {_, KB, V} <- lists:keysort(1, L)]}
-            end;
-        _ -> miss
-    end;
-plain_own_enum_pairs(_, _) -> miss.
-
 %% §10.1.8.1 over data props; a getter that returns this is the receiver
-get_symbol_data(St, {?HANDLE_TAG, Id} = Recv, Sym) ->
+get_symbol_data(St, {?HANDLE_TAG, Id} = Recv, K) ->
     Cells = element(?AGENT_CELLS, St),
-    symbol_walk(Cells, Id, Sym, Recv, ?MAX_PROTO_HOPS);
+    symbol_walk(Cells, Id, K, Recv, ?MAX_PROTO_HOPS);
 get_symbol_data(_, _, _) -> miss.
 
 symbol_walk(_, _, _, _, 0) -> miss;
-symbol_walk(Cells, Id, Sym, Recv, Fuel) ->
+symbol_walk(Cells, Id, K, Recv, Fuel) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SSHAPEDOBJECT_TAG, _, Proto, _, _} -> symbol_next(Cells, Proto, Sym, Recv, Fuel);
-        {?SOBJECT_TAG, Kind, Proto, _, SymProps, _, _} ->
-            case is_tuple(Kind) andalso element(1, Kind) =:= ?PROXYOBJ_TAG of
-                true -> miss;
-                false ->
-                    case lists:keyfind(Sym, 1, SymProps) of
-                        {_, Prop} when element(1, Prop) =:= ?DATAPROPERTY_TAG ->
+        Cell when ?IS_SHAPED(Cell) ->
+            case ?OFFSETS(Cell) of
+                #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) -> ?SLOT_AT(Cell, Off);
+                _ -> symbol_next(Cells, ?SHAPED_PROTO(Cell), K, Recv, Fuel)
+            end;
+        {?SARRAY_TAG, _, Proto} -> symbol_next(Cells, Proto, K, Recv, Fuel);
+        {?SOBJECT_TAG, Kind, Proto, Props, _, _} ->
+            case named_plain(Kind, K) andalso Props of
+                false -> miss;
+                #{?KEY_ID(K) := {T, Prop}} when ?IS_TEXT_OF(T, K) ->
+                    case Prop of
+                        _ when element(1, Prop) =:= ?DATAPROPERTY_TAG ->
                             element(?DATAPROPERTY_VALUE, Prop);
-                        {_, {?ACCESSORPROPERTY_TAG, {?SOME, Getter}, _, _, _, _}} ->
+                        {?ACCESSORPROPERTY_TAG, {?SOME, Getter}, _, _, _, _} ->
                             getter_returns_this(Cells, Getter, Recv);
-                        {_, _} -> miss;
-                        false -> symbol_next(Cells, Proto, Sym, Recv, Fuel)
-                    end
+                        _ -> miss
+                    end;
+                #{?KEY_ID(K) := _} -> miss;
+                _ -> symbol_next(Cells, Proto, K, Recv, Fuel)
             end;
         _ -> miss
     end.
 
 symbol_next(_, ?NONE, _, _, _) -> undefined;
-symbol_next(Cells, {?SOME, {?HANDLE_TAG, Id}}, Sym, Recv, Fuel) ->
-    symbol_walk(Cells, Id, Sym, Recv, Fuel - 1).
+symbol_next(Cells, {?SOME, {?HANDLE_TAG, Id}}, K, Recv, Fuel) ->
+    symbol_walk(Cells, Id, K, Recv, Fuel - 1).
 
 getter_returns_this(Cells, {?HANDLE_TAG, G}, Recv) ->
     case arc_rt_arena_ffi:get(G, Cells) of
-        {?SOBJECT_TAG, {?NATIVEFN_TAG, ?TOKEN_RETURN_THIS, _, _, _}, _, _, _, _, _} -> Recv;
+        {?SOBJECT_TAG, {?NATIVEFN_TAG, ?TOKEN_RETURN_THIS, _, _, _}, _, _, _, _} -> Recv;
         _ -> miss
     end;
 getter_returns_this(_, _, _) -> miss.
