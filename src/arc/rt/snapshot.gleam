@@ -365,6 +365,7 @@ fn check_jobs(jobs: List(Job)) -> Result(Nil, SnapshotError) {
         | ResolveThenableJob(..)
         | types.AdoptJob(..)
         | types.CleanupJob(..)
+        | types.GatherJob(..)
         | types.CallJob(..) -> False
       }
     })

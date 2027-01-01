@@ -59,6 +59,33 @@ pub fn add(
   }
 }
 
+/// add for several that were fulfilled, in any order
+pub fn add_all(
+  st: Agent,
+  gather: Handle,
+  added: List(#(Int, JsVal)),
+) -> #(Gathered, Agent) {
+  let assert SGather(kind:, promise:, remaining:, values:) =
+    rt_store.cell_get(st, gather)
+  let #(values, st) =
+    list.fold(added, #(values, st), fn(acc, one) {
+      let #(values, st) = acc
+      let #(index, value) = one
+      let #(value, st) = case kind {
+        GatherOutcomes -> settled_record(st, fulfilled: True, value:)
+        GatherValues | GatherErrors -> #(value, st)
+      }
+      #(tree_array.set(index, value, values), st)
+    })
+  let remaining = remaining - list.length(added)
+  let st =
+    rt_store.cell_set(st, gather, SGather(kind:, promise:, remaining:, values:))
+  case remaining {
+    0 -> finish(st, kind, promise, values)
+    _ -> #(Waiting, st)
+  }
+}
+
 pub fn of_none(
   st: Agent,
   kind: GatherKind,
