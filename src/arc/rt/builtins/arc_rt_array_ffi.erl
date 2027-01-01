@@ -1,7 +1,7 @@
 %% array kernels. an export may return miss
 -module(arc_rt_array_ffi).
--export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, pop/2, join/3, join_long/4,
-         scan_whole_array/4]).
+-export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, pop/2, join/3, joined/3, to_text/2,
+         join_long/4, scan_whole_array/4]).
 
 -include("../arc_rt_layout.hrl").
 -compile({inline, [elem_at/2]}).
@@ -210,6 +210,90 @@ pop(St, {?HANDLE_TAG, Id}) ->
     end;
 pop(_, _) -> pop_miss.
 
+%% what join answers, or miss unless nothing can tell how it got there
+joined(St, {?HANDLE_TAG, Id}, Args) ->
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Els, _} when Props =:= #{} ->
+            case separator(Args) of
+                miss -> miss;
+                Sep -> joined_slots(Els, Len, Sep)
+            end;
+        _ -> miss
+    end;
+joined(_, _, _) -> miss.
+
+%% array.gleam's long_join
+-define(LONG_JOIN, 1024).
+
+%% a long array takes less memory by join_long
+joined_slots(_, Len, _) when Len > ?LONG_JOIN -> miss;
+joined_slots(Els, Len, Sep) ->
+    case all_slots(Els, Len) of
+        miss -> miss;
+        Values ->
+            case join(Values, Sep, ?MAX_STRING_BYTES) of
+                {joined, S} -> S;
+                _ -> miss
+            end
+    end.
+
+%% §7.1.1 the string that an array becomes, whatever the hint, or miss unless the
+%% engine's own toString and join would make it of plain values
+to_text(St, {?HANDLE_TAG, Id}) ->
+    Cells = element(?AGENT_CELLS, St),
+    case arc_rt_arena_ffi:get(Id, Cells) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, {?SOME, Proto}, Props, [], Els, _}
+          when Props =:= #{} ->
+            case becomes_its_values(Cells, element(?AGENT_REALM, St), Proto) of
+                true -> joined_slots(Els, Len, <<",">>);
+                false -> miss
+            end;
+        _ -> miss
+    end;
+to_text(_, _) -> miss.
+
+becomes_its_values(Cells, Realm, {?HANDLE_TAG, P} = Proto) ->
+    {?HANDLE_TAG, O} = Base = element(?BUILTINPAIR_PROTOTYPE, element(?REALM_OBJECT, Realm)),
+    case Proto =:= element(?BUILTINPAIR_PROTOTYPE, element(?REALM_ARRAY, Realm))
+         andalso arc_rt_arena_ffi:get(P, Cells) of
+        {?SOBJECT_TAG, _, {?SOME, Base},
+         #{?KEY_ID(?TO_STRING_KEY) := {_, ToString}, ?KEY_ID(?JOIN_KEY) := {_, Join}} = Props,
+         Syms, _, _}
+          when not is_map_key(?KEY_ID(?VALUE_OF_KEY), Props) ->
+            case arc_rt_arena_ffi:get(O, Cells) of
+                {?SOBJECT_TAG, _, _, #{?KEY_ID(?VALUE_OF_KEY) := {_, ValueOf}}, [], _, _} ->
+                    is_native(Cells, ToString, ?TOKEN_ARRAY_TO_STRING)
+                        andalso is_native(Cells, Join, ?TOKEN_ARRAY_JOIN)
+                        andalso is_native(Cells, ValueOf, ?TOKEN_OBJECT_VALUE_OF)
+                        andalso not lists:keymember(?SYMBOL_TO_PRIMITIVE, 1, Syms);
+                _ -> false
+            end;
+        _ -> false
+    end.
+
+is_native(Cells, {?DATAPROPERTY_TAG, {?HANDLE_TAG, Id}, _, _, _, _}, Token) ->
+    Cell = arc_rt_arena_ffi:get(Id, Cells),
+    ?NATIVE_TOKEN(Cell) =:= Token;
+is_native(_, _, _) -> false.
+
+separator([Sep | _]) when ?IS_STR(Sep) -> Sep;
+separator([Sep | _]) when Sep =/= undefined -> miss;
+separator(_) -> <<",">>.
+
+%% with any hole among them, which join misses on
+all_slots(_, 0) -> [];
+all_slots({?ELEMS_DENSE, A}, Len) ->
+    case arc_tree_array_ffi:size(A) of
+        Len -> arc_tree_array_ffi:to_list(A);
+        _ -> miss
+    end;
+all_slots({?ELEMS_SHIFTED, Off, A}, Len) ->
+    case arc_tree_array_ffi:range_list(A, Off, Len) of
+        {?SOME, Values} -> Values;
+        ?NONE -> miss
+    end;
+all_slots(_, _) -> miss.
+
 %% the string of some values between Sep, missing on any whose own string might
 %% take running code
 join([], _, _) -> {joined, <<>>};
@@ -270,6 +354,7 @@ piece(Els, Idx, Count, Sep) ->
 without_seps([Text], Acc) -> [Text | Acc];
 without_seps([Text, _ | Rest], Acc) -> without_seps(Rest, [Text | Acc]).
 
+texts([V | Rest], Sep) when is_binary(V) -> [Sep, V | texts(Rest, Sep)];
 texts([V | Rest], Sep) -> [Sep, text(V) | texts(Rest, Sep)];
 texts([], _) -> [].
 

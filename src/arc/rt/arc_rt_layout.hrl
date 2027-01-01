@@ -139,6 +139,8 @@
         (case Size of
              1 -> ?ASCII_CHAR(binary:at(B, From));
              0 -> <<>>;
+             %% the vm copies a shorter one by itself, and this may too
+             Long when Long > 64 -> arc_bytes_ffi:part(B, From, Long);
              _ -> binary_part(B, From, Size)
          end)).
 -define(IS_INF(V), (V =:= js_inf orelse V =:= js_neg_inf)).
@@ -336,6 +338,8 @@
 -define(TOKEN_DATE_TO_STRING, {date_n, date_prototype_to_string}).
 -define(TOKEN_DATE_TO_PRIMITIVE, {date_n, date_prototype_symbol_to_primitive}).
 -define(TOKEN_ERROR_TO_STRING, {error_n, error_prototype_to_string}).
+-define(TOKEN_ARRAY_TO_STRING, {array_n, array_prototype_to_string}).
+-define(TOKEN_ARRAY_JOIN, {array_n, array_prototype_join}).
 -define(TOKEN_ARRAY_KEYS, {array_n, array_prototype_keys}).
 -define(TOKEN_ARRAY_VALUES, {array_n, array_prototype_values}).
 -define(TOKEN_ARRAY_ENTRIES, {array_n, array_prototype_entries}).
@@ -400,6 +404,7 @@
 -define(TO_STRING_KEY, {?KEY_NAMED, 3179597896773278, <<"toString">>}).
 -define(VALUE_OF_KEY, {?KEY_NAMED, 421515038974885274, <<"valueOf">>}).
 -define(MESSAGE_KEY, {?KEY_NAMED, 411399652123188630, <<"message">>}).
+-define(JOIN_KEY, {?KEY_NAMED, 24322614714, <<"join">>}).
 -define(DONE_KEY, {?KEY_NAMED, 23919966614, <<"done">>}).
 -define(VALUE_KEY, {?KEY_NAMED, 6431809066390, <<"value">>}).
 -define(ITERATOR_KEY, {?KEY_NAMED, 2987535397367754, <<"iterator">>}).
@@ -457,6 +462,7 @@
 %% constants
 %% bytecode key.max_array_index, 2^32 - 2
 -define(MAX_ARRAY_INDEX, 4294967294).
+%% limits.max_string_bytes
 -define(MAX_STRING_BYTES, 268435456).
 %% limits.max_safe_integer, 2^53 - 1
 -define(MAX_SAFE_INT, 9007199254740991).

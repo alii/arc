@@ -98,12 +98,8 @@ pub fn is_undef(v: JsVal) -> Bool {
 @external(erlang, "arc_rt_val_ffi", "is_nullish")
 pub fn is_nullish(v: JsVal) -> Bool
 
-pub fn is_object(v: JsVal) -> Bool {
-  case classify(v) {
-    KHandle(_) -> True
-    _ -> False
-  }
-}
+@external(erlang, "arc_rt_val_ffi", "is_object")
+pub fn is_object(v: JsVal) -> Bool
 
 pub fn handle_of(v: JsVal) -> Option(Handle) {
   case classify(v) {

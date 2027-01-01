@@ -43,10 +43,12 @@ pub fn joined_and_sliced_strings_test() {
       for (let step = 0; step < 6; step++) {
         const more = piece(), other = more.join('');
         const from = pick(chars.length + 1), to = from + pick(chars.length - from + 1);
-        const made = ['after', 'before', 'slice', 'around'][pick(4)];
+        const made = ['after', 'before', 'slice', 'around', 'number', 'joined'][pick(6)];
         if (made === 'after') { text += other; chars = chars.concat(more); }
         else if (made === 'before') { text = other + text; chars = more.concat(chars); }
         else if (made === 'slice') { text = text.slice(from, to); chars = chars.slice(from, to); }
+        else if (made === 'number') { text += to; chars = chars.concat([...String(to)]); text = text + from; chars.push(...String(from)); }
+        else if (made === 'joined') { const was = text; text = was + other; chars = chars.concat(more); check('kept', was, chars.slice(0, was.length)); }
         else { text = `<${text}>`; chars = ['<', ...chars, '>']; }
         check(made, text, chars);
       }
