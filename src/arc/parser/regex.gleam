@@ -155,8 +155,13 @@ pub fn validate_pattern(
       has_named_groups: False,
     )
     |> scan_groups(byte_range(bytes, start, end), start, 0)
-  use #(stop, _names) <- result.try(parse_disjunction(ctx, start))
-  use <- bool.guard(stop < end, Error(UnmatchedParen(stop)))
+  let pattern = Pattern(names: [], other_names: [])
+  use Nil <- result.try(check_terms(
+    rest_of_pattern(ctx, start),
+    ctx,
+    start,
+    pattern,
+  ))
   case ctx.mode {
     UnicodeSets -> check_v_mode_property_escapes(ctx, start, [])
     Legacy | Unicode -> Ok(Nil)
@@ -180,13 +185,12 @@ fn scan_groups(
   pos: Int,
   class_depth: Int,
 ) -> PatternContext {
-  let classes_nest = ctx.mode == UnicodeSets
   case rest, class_depth {
     <<"\\", _, rest:bytes>>, _ -> scan_groups(ctx, rest, pos + 2, class_depth)
-    <<"[", rest:bytes>>, _ if classes_nest ->
+    <<"[", rest:bytes>>, _ if ctx.mode == UnicodeSets ->
       scan_groups(ctx, rest, pos + 1, class_depth + 1)
     <<"[", rest:bytes>>, _ -> scan_groups(ctx, rest, pos + 1, 1)
-    <<"]", rest:bytes>>, _ if classes_nest ->
+    <<"]", rest:bytes>>, _ if ctx.mode == UnicodeSets ->
       scan_groups(ctx, rest, pos + 1, int.max(class_depth - 1, 0))
     <<"]", rest:bytes>>, _ -> scan_groups(ctx, rest, pos + 1, 0)
     <<"(?<=", rest:bytes>>, 0 | <<"(?<!", rest:bytes>>, 0 ->
@@ -357,46 +361,167 @@ fn hex_run_loop(rest: BitArray, pos: Int, acc: Int) -> #(Int, Option(Int)) {
   }
 }
 
-type TermKind {
-  AtomTerm
-  AssertionTerm
-  LookaheadTerm
+// where the check is among the pattern's groups. a name may come back in
+// another alternative, but not in the same one
+type Level {
+  Pattern(
+    // in this alternative so far
+    names: List(String),
+    // in the alternatives before it
+    other_names: List(String),
+  )
+  Group(
+    names: List(String),
+    other_names: List(String),
+    start: Int,
+    name: Option(String),
+    repeatable: Bool,
+    outer: Level,
+  )
 }
 
-fn parse_disjunction(
-  ctx: PatternContext,
-  pos: Int,
-) -> Result(#(Int, List(String)), PatternError) {
-  use #(pos2, names) <- result.try(parse_alternative(ctx, pos, []))
-  case ascii_at(ctx, pos2) {
-    Some("|") -> {
-      use #(pos3, names2) <- result.map(parse_disjunction(ctx, pos2 + 1))
-      #(pos3, list.append(names, names2))
-    }
-    _ -> Ok(#(pos2, names))
+fn with_names(
+  level: Level,
+  names: List(String),
+  other_names: List(String),
+) -> Level {
+  case level {
+    Pattern(..) -> Pattern(names:, other_names:)
+    Group(..) -> Group(..level, names:, other_names:)
   }
 }
 
-fn parse_alternative(
+// goes over the pattern once, rest being what is left of it from pos on
+fn check_terms(
+  rest: BitArray,
   ctx: PatternContext,
   pos: Int,
-  acc: List(String),
-) -> Result(#(Int, List(String)), PatternError) {
-  use <- bool.guard(pos >= ctx.end, Ok(#(pos, acc)))
-  case ascii_at(ctx, pos) {
-    Some("|") | Some(")") -> Ok(#(pos, acc))
-    _ -> {
-      use ParsedTerm(pos2, term_names, kind) <- result.try(parse_term(ctx, pos))
-      use Nil <- result.try(check_no_duplicate(term_names, acc, pos))
-      use #(pos3, quantified) <- result.try(parse_quantifier(ctx, pos2))
-      use Nil <- result.try(case quantified, kind, ctx.mode {
-        False, _, _ -> Ok(Nil)
-        True, AtomTerm, _ -> Ok(Nil)
-        True, LookaheadTerm, Legacy -> Ok(Nil)
-        True, _, _ -> Error(NothingToRepeat(pos2))
-      })
-      parse_alternative(ctx, pos3, list.append(term_names, acc))
+  level: Level,
+) -> Result(Nil, PatternError) {
+  case rest {
+    <<"^", rest:bytes>> | <<"$", rest:bytes>> ->
+      after_term(rest, ctx, pos + 1, False, level)
+    <<"\\b", rest:bytes>> | <<"\\B", rest:bytes>> ->
+      after_term(rest, ctx, pos + 2, False, level)
+    <<"\\", char, rest:bytes>> ->
+      case is_plain_escape(char) {
+        True -> after_term(rest, ctx, pos + 2, True, level)
+        False -> check_escape(ctx, pos, level)
+      }
+    <<"\\", _:bytes>> -> Error(BackslashAtEnd(pos))
+    <<"[^", rest:bytes>> -> check_class(rest, ctx, pos + 2, level)
+    <<"[", rest:bytes>> -> check_class(rest, ctx, pos + 1, level)
+
+    <<"(?:", rest:bytes>> ->
+      check_group(rest, ctx, pos + 3, pos, None, True, level)
+    // annex b lets these repeat
+    <<"(?=", rest:bytes>> | <<"(?!", rest:bytes>> ->
+      check_group(rest, ctx, pos + 3, pos, None, ctx.mode == Legacy, level)
+    <<"(?<=", rest:bytes>> | <<"(?<!", rest:bytes>> ->
+      check_group(rest, ctx, pos + 4, pos, None, False, level)
+    <<"(?<", _:bytes>> -> {
+      use #(name, after) <- result.try(parse_group_name(ctx, pos + 3))
+      let rest = rest_of_pattern(ctx, after)
+      check_group(rest, ctx, after, pos, Some(name), True, level)
     }
+    <<"(?", _:bytes>> -> {
+      use after <- result.try(parse_modifiers(ctx, pos + 2))
+      let rest = rest_of_pattern(ctx, after)
+      check_group(rest, ctx, after, pos, None, True, level)
+    }
+    <<"(", rest:bytes>> ->
+      check_group(rest, ctx, pos + 1, pos, None, True, level)
+    <<")", rest:bytes>> ->
+      case level {
+        Pattern(..) -> Error(UnmatchedParen(pos))
+        Group(names: [], other_names: [], name: None, repeatable:, outer:, ..) ->
+          after_term(rest, ctx, pos + 1, repeatable, outer)
+        Group(names:, other_names:, start:, name:, repeatable:, outer:) -> {
+          let inner = list.append(names, other_names)
+          use names <- result.try(add_group_name(name, inner, start))
+          use Nil <- result.try(check_no_duplicate(names, outer.names, start))
+          let names = list.append(names, outer.names)
+          let outer = with_names(outer, names, outer.other_names)
+          after_term(rest, ctx, pos + 1, repeatable, outer)
+        }
+      }
+    <<"|", rest:bytes>> -> {
+      let other_names = list.append(level.names, level.other_names)
+      check_terms(rest, ctx, pos + 1, with_names(level, [], other_names))
+    }
+
+    <<"*", _:bytes>> | <<"+", _:bytes>> | <<"?", _:bytes>> ->
+      Error(NothingToRepeat(pos))
+    <<"{", _:bytes>> | <<"}", _:bytes>> if ctx.mode != Legacy ->
+      Error(LoneQuantifierBrackets(pos))
+    <<"{", rest:bytes>> ->
+      case braced_quantifier(ctx, pos) {
+        Some(_) -> Error(NothingToRepeat(pos))
+        None -> after_term(rest, ctx, pos + 1, True, level)
+      }
+    <<"]", _:bytes>> if ctx.mode != Legacy -> Error(LoneClassBracket(pos))
+
+    // other than in ascii a character goes by byte after byte, as none of them
+    // means anything here
+    <<_, rest:bytes>> -> after_term(rest, ctx, pos + 1, True, level)
+    _ ->
+      case level {
+        Pattern(..) -> Ok(Nil)
+        Group(..) -> Error(MissingClosingParen(pos))
+      }
+  }
+}
+
+fn after_term(
+  rest: BitArray,
+  ctx: PatternContext,
+  pos: Int,
+  repeatable: Bool,
+  level: Level,
+) -> Result(Nil, PatternError) {
+  case rest {
+    <<"*?", rest:bytes>>
+      | <<"+?", rest:bytes>>
+      | <<"??", rest:bytes>>
+      if repeatable
+    -> check_terms(rest, ctx, pos + 2, level)
+    <<"*", rest:bytes>>
+      | <<"+", rest:bytes>>
+      | <<"?", rest:bytes>>
+      if repeatable
+    -> check_terms(rest, ctx, pos + 1, level)
+    <<"*", _:bytes>> | <<"+", _:bytes>> | <<"?", _:bytes>> ->
+      Error(NothingToRepeat(pos))
+    <<"{", _:bytes>> -> check_braced_quantifier(ctx, pos, repeatable, level)
+    _ -> check_terms(rest, ctx, pos, level)
+  }
+}
+
+fn check_group(
+  rest: BitArray,
+  ctx: PatternContext,
+  pos: Int,
+  start: Int,
+  name: Option(String),
+  repeatable: Bool,
+  outer: Level,
+) -> Result(Nil, PatternError) {
+  let group =
+    Group(names: [], other_names: [], start:, name:, repeatable:, outer:)
+  check_terms(rest, ctx, pos, group)
+}
+
+fn add_group_name(
+  name: Option(String),
+  inner: List(String),
+  start: Int,
+) -> Result(List(String), PatternError) {
+  case name {
+    Some(name) -> {
+      use Nil <- result.map(check_no_duplicate([name], inner, start))
+      [name, ..inner]
+    }
+    None -> Ok(inner)
   }
 }
 
@@ -408,87 +533,6 @@ fn check_no_duplicate(
   case list.any(new_names, list.contains(seen, _)) {
     True -> Error(DuplicateGroupName(pos))
     False -> Ok(Nil)
-  }
-}
-
-type ParsedTerm {
-  ParsedTerm(after: Int, group_names: List(String), kind: TermKind)
-}
-
-fn parse_term(
-  ctx: PatternContext,
-  pos: Int,
-) -> Result(ParsedTerm, PatternError) {
-  let strict = ctx.mode != Legacy
-  case ascii_at(ctx, pos) {
-    Some("^") | Some("$") -> Ok(ParsedTerm(pos + 1, [], AssertionTerm))
-    Some("\\") ->
-      case ascii_at(ctx, pos + 1) {
-        Some("b") | Some("B") -> Ok(ParsedTerm(pos + 2, [], AssertionTerm))
-        _ -> {
-          use pos2 <- result.map(parse_atom_escape(ctx, pos))
-          ParsedTerm(pos2, [], AtomTerm)
-        }
-      }
-    Some("(") -> parse_group(ctx, pos)
-    Some("[") -> {
-      use pos2 <- result.map(parse_class(ctx, pos + 1))
-      ParsedTerm(pos2, [], AtomTerm)
-    }
-    Some("*") | Some("+") | Some("?") -> Error(NothingToRepeat(pos))
-    Some("{") if strict -> Error(LoneQuantifierBrackets(pos))
-    Some("{") ->
-      case braced_quantifier(ctx, pos) {
-        Some(_) -> Error(NothingToRepeat(pos))
-        None -> Ok(ParsedTerm(pos + 1, [], AtomTerm))
-      }
-    Some("}") if strict -> Error(LoneQuantifierBrackets(pos))
-    Some("]") if strict -> Error(LoneClassBracket(pos))
-    _ -> Ok(ParsedTerm(pos + char_width_at(ctx, pos), [], AtomTerm))
-  }
-}
-
-fn parse_group(
-  ctx: PatternContext,
-  pos: Int,
-) -> Result(ParsedTerm, PatternError) {
-  case ascii_at(ctx, pos + 1), ascii_at(ctx, pos + 2), ascii_at(ctx, pos + 3) {
-    Some("?"), Some("="), _ | Some("?"), Some("!"), _ ->
-      group_rest(ctx, pos + 3, LookaheadTerm)
-    Some("?"), Some(":"), _ -> group_rest(ctx, pos + 3, AtomTerm)
-    Some("?"), Some("<"), Some("=") | Some("?"), Some("<"), Some("!") ->
-      group_rest(ctx, pos + 4, AssertionTerm)
-    Some("?"), Some("<"), _ -> {
-      use #(name, after_name) <- result.try(parse_group_name(ctx, pos + 3))
-      use #(pos2, inner) <- result.try(parse_group_body(ctx, after_name))
-      use Nil <- result.try(check_no_duplicate([name], inner, pos))
-      Ok(ParsedTerm(pos2, [name, ..inner], AtomTerm))
-    }
-    Some("?"), _, _ -> {
-      use after_colon <- result.try(parse_modifiers(ctx, pos + 2))
-      group_rest(ctx, after_colon, AtomTerm)
-    }
-    _, _, _ -> group_rest(ctx, pos + 1, AtomTerm)
-  }
-}
-
-fn group_rest(
-  ctx: PatternContext,
-  pos: Int,
-  kind: TermKind,
-) -> Result(ParsedTerm, PatternError) {
-  use #(pos2, names) <- result.map(parse_group_body(ctx, pos))
-  ParsedTerm(pos2, names, kind)
-}
-
-fn parse_group_body(
-  ctx: PatternContext,
-  pos: Int,
-) -> Result(#(Int, List(String)), PatternError) {
-  use #(pos2, names) <- result.try(parse_disjunction(ctx, pos))
-  case ascii_at(ctx, pos2) {
-    Some(")") -> Ok(#(pos2 + 1, names))
-    _ -> Error(MissingClosingParen(pos2))
   }
 }
 
@@ -531,22 +575,24 @@ fn parse_modifier_flags(
   }
 }
 
-fn parse_quantifier(
+fn check_braced_quantifier(
   ctx: PatternContext,
   pos: Int,
-) -> Result(#(Int, Bool), PatternError) {
-  case ascii_at(ctx, pos) {
-    Some("*") | Some("+") | Some("?") -> Ok(#(skip_lazy(ctx, pos + 1), True))
-    Some("{") ->
-      case braced_quantifier(ctx, pos), ctx.mode {
-        Some(BracedQuantifier(min:, max: Some(max), ..)), _ if max < min ->
-          Error(OutOfOrderQuantifier(pos))
-        Some(BracedQuantifier(after:, ..)), _ ->
-          Ok(#(skip_lazy(ctx, after), True))
-        None, Legacy -> Ok(#(pos, False))
-        None, Unicode | None, UnicodeSets -> Error(LoneQuantifierBrackets(pos))
-      }
-    _ -> Ok(#(pos, False))
+  repeatable: Bool,
+  level: Level,
+) -> Result(Nil, PatternError) {
+  case braced_quantifier(ctx, pos), ctx.mode {
+    Some(BracedQuantifier(min:, max: Some(max), ..)), _ if max < min ->
+      Error(OutOfOrderQuantifier(pos))
+    Some(_), _ if !repeatable -> Error(NothingToRepeat(pos))
+    Some(BracedQuantifier(after:, ..)), _ -> {
+      let after = skip_lazy(ctx, after)
+      check_terms(rest_of_pattern(ctx, after), ctx, after, level)
+    }
+    // the brace stands for itself
+    None, Legacy ->
+      after_term(rest_of_pattern(ctx, pos + 1), ctx, pos + 1, True, level)
+    None, Unicode | None, UnicodeSets -> Error(LoneQuantifierBrackets(pos))
   }
 }
 
@@ -580,6 +626,28 @@ fn braced_quantifier(
         _ -> None
       }
   }
+}
+
+// two characters long and valid in every mode, in a class and out of one
+fn is_plain_escape(char: Int) -> Bool {
+  case char {
+    // d D s S w W f n r t v
+    0x64 | 0x44 | 0x73 | 0x53 | 0x77 | 0x57 -> True
+    0x66 | 0x6E | 0x72 | 0x74 | 0x76 -> True
+    // $ ( ) * + . / ? [ \ ] ^ { | }
+    0x24 | 0x28 | 0x29 | 0x2A | 0x2B | 0x2E | 0x2F | 0x3F -> True
+    0x5B | 0x5C | 0x5D | 0x5E | 0x7B | 0x7C | 0x7D -> True
+    _ -> False
+  }
+}
+
+fn check_escape(
+  ctx: PatternContext,
+  pos: Int,
+  level: Level,
+) -> Result(Nil, PatternError) {
+  use after <- result.try(parse_atom_escape(ctx, pos))
+  after_term(rest_of_pattern(ctx, after), ctx, after, True, level)
 }
 
 fn parse_atom_escape(
@@ -824,36 +892,66 @@ fn join_trailing_surrogate(
   }
 }
 
-fn parse_class(ctx: PatternContext, pos: Int) -> Result(Int, PatternError) {
-  let body_start = case ascii_at(ctx, pos) {
-    Some("^") -> pos + 1
-    _ -> pos
-  }
+fn check_class(
+  rest: BitArray,
+  ctx: PatternContext,
+  pos: Int,
+  level: Level,
+) -> Result(Nil, PatternError) {
   case ctx.mode {
-    UnicodeSets -> skip_class_set(ctx, body_start, prev_atom: False)
-    Legacy | Unicode -> parse_class_ranges(ctx, body_start)
+    Legacy | Unicode -> check_class_ranges(rest, ctx, pos, level)
+    UnicodeSets -> {
+      use after <- result.try(skip_class_set(ctx, pos, prev_atom: False))
+      after_term(rest_of_pattern(ctx, after), ctx, after, True, level)
+    }
   }
 }
 
-fn parse_class_ranges(
+fn check_class_ranges(
+  rest: BitArray,
   ctx: PatternContext,
   pos: Int,
-) -> Result(Int, PatternError) {
-  use <- bool.guard(pos >= ctx.end, Error(UnterminatedClass(pos)))
-  use <- bool.guard(ascii_at(ctx, pos) == Some("]"), Ok(pos + 1))
+  level: Level,
+) -> Result(Nil, PatternError) {
+  case rest {
+    <<"]", rest:bytes>> -> after_term(rest, ctx, pos + 1, True, level)
+    <<"\\", _, "-", _:bytes>> -> check_class_range(ctx, pos, level)
+    <<"\\-", rest:bytes>> -> check_class_ranges(rest, ctx, pos + 2, level)
+    <<"\\", char, rest:bytes>> ->
+      case is_plain_escape(char) {
+        True -> check_class_ranges(rest, ctx, pos + 2, level)
+        False -> check_class_range(ctx, pos, level)
+      }
+    <<low, "-", high, rest:bytes>>
+      if low <= high && high < 0x80 && high != 0x5C && high != 0x5D
+    -> check_class_ranges(rest, ctx, pos + 3, level)
+    <<_, "-", _:bytes>> -> check_class_range(ctx, pos, level)
+    <<char, rest:bytes>> if char < 0x80 && char != 0x5C ->
+      check_class_ranges(rest, ctx, pos + 1, level)
+    _ -> check_class_range(ctx, pos, level)
+  }
+}
+
+// one character, escape or range of a class
+fn check_class_range(
+  ctx: PatternContext,
+  pos: Int,
+  level: Level,
+) -> Result(Nil, PatternError) {
   use low <- result.try(parse_class_atom(ctx, pos))
   let is_range =
     ascii_at(ctx, low.after) == Some("-")
     && low.after + 1 < ctx.end
     && ascii_at(ctx, low.after + 1) != Some("]")
-  case is_range {
+  use after <- result.try(case is_range {
     True -> {
       use high <- result.try(parse_class_atom(ctx, low.after + 1))
-      use Nil <- result.try(check_range(ctx, low, high, pos))
-      parse_class_ranges(ctx, high.after)
+      use Nil <- result.map(check_range(ctx, low, high, pos))
+      high.after
     }
-    False -> parse_class_ranges(ctx, low.after)
-  }
+    False -> Ok(low.after)
+  })
+  check_class_ranges(rest_of_pattern(ctx, after), ctx, after, level)
 }
 
 fn check_range(
