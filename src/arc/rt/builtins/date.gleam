@@ -414,50 +414,74 @@ fn ms(t: Int) -> Int {
   floor_mod(t, 1000)
 }
 
-// year, month from 0, day, hours, minutes, seconds and ms
-fn fields(t: Int) -> List(Int) {
-  let days = floor_div(t, ms_per_day)
-  let CivilDate(year:, month:, day:) = civil_from_days(days)
-  let time = t - days * ms_per_day
-  [
-    year,
-    month - 1,
-    day,
-    time / 3_600_000,
-    time / ms_per_minute % 60,
-    time / 1000 % 60,
-    time % 1000,
-  ]
-}
-
-// §21.4.1.27-29 maketime, makeday and makedate in int math
-fn make_date(fields: List(Int), zone: TimeZone) -> JsNum {
-  let assert [year, month, day, hours, minutes, seconds, ms] = fields
+// §21.4.1.28-29 makeday and makedate in int math, of a month from 0 and the ms in
+// the day
+fn make_date(
+  year: Int,
+  month: Int,
+  day: Int,
+  time: Int,
+  zone: TimeZone,
+) -> JsNum {
   let year = year + floor_div(month, 12)
   // years outside this can never be in range
   case year < -285_426 || year > 285_426 {
     True -> JNan
     False -> {
       let days = days_from_civil(year, floor_mod(month, 12) + 1, 1) + day - 1
-      let time = { { hours * 60 + minutes } * 60 + seconds } * 1000 + ms
       from_local_time(days * ms_per_day + time, zone)
     }
   }
 }
 
-// fields with those from an index on replaced by what was given
-fn replace_from(
-  fields: List(Int),
-  index: Int,
-  with given: List(Int),
-) -> List(Int) {
-  case fields, given {
-    [field, ..rest], _ if index > 0 -> [
-      field,
-      ..replace_from(rest, index - 1, given)
-    ]
-    [_, ..rest], [new, ..given] -> [new, ..replace_from(rest, 0, given)]
-    _, _ -> fields
+// the fields a setter starts from are counted from 0: year, month, day, hours,
+// minutes, seconds and ms
+
+// a local time with its year, month or day and those that follow set
+fn with_date(
+  local: Int,
+  from index: Int,
+  set given: List(Int),
+  zone zone: TimeZone,
+) -> JsNum {
+  let days = floor_div(local, ms_per_day)
+  let time = local - days * ms_per_day
+  let CivilDate(year:, month:, day:) = civil_from_days(days)
+  case index, given {
+    0, [year] -> make_date(year, month - 1, day, time, zone)
+    0, [year, month] -> make_date(year, month, day, time, zone)
+    0, [year, month, day, ..] -> make_date(year, month, day, time, zone)
+    1, [month] -> make_date(year, month, day, time, zone)
+    1, [month, day, ..] -> make_date(year, month, day, time, zone)
+    _, [new, ..] -> from_local_time(local + { new - day } * ms_per_day, zone)
+    _, [] -> from_local_time(local, zone)
+  }
+}
+
+// a local time with its hours, minutes, seconds or ms and those that follow set
+fn with_clock(local: Int, from index: Int, set given: List(Int)) -> Int {
+  let changing = floor_mod(local, unit_ms(index - 1))
+  local - changing + clock(changing, index, given)
+}
+
+// §21.4.1.27 maketime, where `left` is the ms since the field before the index
+fn clock(left: Int, index: Int, given: List(Int)) -> Int {
+  case given {
+    [new, ..given] -> {
+      let unit = unit_ms(index)
+      new * unit + clock(left % unit, index + 1, given)
+    }
+    [] -> left
+  }
+}
+
+fn unit_ms(index: Int) -> Int {
+  case index {
+    2 -> ms_per_day
+    3 -> 3_600_000
+    4 -> ms_per_minute
+    5 -> 1000
+    _ -> 1
   }
 }
 
@@ -495,9 +519,11 @@ fn args_to_time_value(
 ) -> #(JsNum, Agent) {
   let #(given, st) = args_to_ints(st, args, 7)
   case given {
-    Some([year, ..rest]) -> {
-      let rest = replace_from([0, 1, 0, 0, 0, 0], 0, with: rest)
-      #(make_date([full_year(year), ..rest], zone), st)
+    Some([year]) -> #(make_date(full_year(year), 0, 1, 0, zone), st)
+    Some([year, month]) -> #(make_date(full_year(year), month, 1, 0, zone), st)
+    Some([year, month, day, ..given]) -> {
+      let time = clock(0, 3, given)
+      #(make_date(full_year(year), month, day, time, zone), st)
     }
     Some([]) | None -> #(JNan, st)
   }
@@ -634,24 +660,22 @@ fn set_fields(
     False -> 7 - index
   }
   let #(given, st) = args_to_ints(st, args, at_most)
-  case current_fields(tv, zone), given {
-    // §21.4.4.21 step 5: only a year makes an invalid date valid
-    None, _ if index > 0 -> #(mk_number(JNan), st)
-    _, None | _, Some([]) -> set_time_value(st, h, JNan)
-    current, Some(given) -> {
-      let fields =
-        option.unwrap(current, epoch) |> replace_from(index, with: given)
-      set_time_value(st, h, make_date(fields, zone))
+  case tv, given {
+    JInt(t), Some([_, ..] as given) -> {
+      let local = local_time(t, zone)
+      let tv = case index < 3 {
+        True -> with_date(local, from: index, set: given, zone:)
+        False ->
+          from_local_time(with_clock(local, from: index, set: given), zone)
+      }
+      set_time_value(st, h, tv)
     }
-  }
-}
-
-const epoch = [1970, 0, 1, 0, 0, 0, 0]
-
-fn current_fields(tv: JsNum, zone: TimeZone) -> Option(List(Int)) {
-  case tv {
-    JInt(t) -> Some(fields(local_time(t, zone)))
-    _ -> None
+    JInt(_), _ -> set_time_value(st, h, JNan)
+    // §21.4.4.21 step 5: only a year makes an invalid date valid
+    _, Some([_, ..] as given) if index == 0 ->
+      set_time_value(st, h, with_date(0, from: 0, set: given, zone:))
+    _, _ if index == 0 -> set_time_value(st, h, JNan)
+    _, _ -> #(mk_number(JNan), st)
   }
 }
 
@@ -666,9 +690,12 @@ fn date_set_year(
   let #(n, st) = rt_val.to_number(st, helpers.first_arg_or_undefined(args))
   case finite_int(n) {
     Some(year) -> {
-      let current = current_fields(tv, zone) |> option.unwrap(epoch)
-      let fields = replace_from(current, 0, with: [full_year(year)])
-      set_time_value(st, h, make_date(fields, zone))
+      let local = case tv {
+        JInt(t) -> local_time(t, zone)
+        _ -> 0
+      }
+      let tv = with_date(local, from: 0, set: [full_year(year)], zone:)
+      set_time_value(st, h, tv)
     }
     None -> set_time_value(st, h, JNan)
   }

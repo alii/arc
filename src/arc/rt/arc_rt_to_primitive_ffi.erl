@@ -158,8 +158,7 @@ kind(St, Id) when ?IS_HANDLE(Id) ->
 kind(_, _) -> none.
 
 %% which builtin V is, or none
-token(St, V) ->
-    case kind(St, V) of
-        {?NATIVEFN_TAG, Token, _, _, _, _} -> Token;
-        _ -> none
-    end.
+token(St, V) when ?IS_HANDLE(V) ->
+    Cell = arena_get(V, element(?AGENT_CELLS, St)),
+    ?NATIVE_TOKEN(Cell);
+token(_, _) -> none.
