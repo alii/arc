@@ -1,3 +1,4 @@
+import arc/bytecode/names
 import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/builtins/array.{
   alloc_array, generic_set_length, not_a_function, within_budget,
@@ -11,8 +12,8 @@ import arc/rt/elements
 import arc/rt/iteration.{Observable, when_observable}
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, KHandle, KNull, KUndef, SymbolKey,
-  classify, mk_int, mk_object, mk_undefined, symbol_iterator,
+  type Agent, type Handle, type JsVal, KHandle, KNull, KUndef, classify, mk_int,
+  mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -101,8 +102,7 @@ fn array_from_array_like(
         _, _ -> Observable
       }
       use <- when_observable(plain, realm_ops.new_array)
-      let #(iter_method, st) =
-        rt_obj.get_prop(st, items, SymbolKey(symbol_iterator))
+      let #(iter_method, st) = rt_obj.get_prop(st, items, names.symbol_iterator)
       case classify(iter_method) {
         KUndef | KNull -> {
           let #(length, st) = rt_abstract_ops.length_of_array_like(st, items)

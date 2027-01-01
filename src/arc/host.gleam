@@ -19,8 +19,8 @@ import arc/rt/types.{
   type Agent, type EvalKind, type Handle, type HostTerm, type JsVal,
   type Property, type UnitOrigin, ArrayBufferObj, Bytes, DataViewObj,
   FunctionBody, HostFnEntry, HostJob, HostObj, JFloat, JInt, KBool, KNum, KStr,
-  NoElements, OriginEval, PromiseObj, SObject, StringKey, TypedArrayObj,
-  classify, mk_object, mk_undefined,
+  NoElements, OriginEval, PromiseObj, SObject, TypedArrayObj, classify,
+  mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -424,7 +424,6 @@ fn host_cell(
     kind: HostObj(payload:),
     proto:,
     props: prop_map.new(),
-    symbol_props: [],
     elements: NoElements,
     extensible:,
   )
@@ -541,7 +540,7 @@ pub fn define_global(
     rt_obj.define_own_data(
       st,
       st.realm.global_object,
-      StringKey(key.canonical(name)),
+      key.canonical(name),
       val,
       writable: True,
       enumerable: False,

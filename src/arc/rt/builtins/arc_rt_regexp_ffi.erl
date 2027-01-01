@@ -22,7 +22,7 @@ exec_result(St, Values, Index, Subject, GroupsValue) ->
               ?KEY_ID(?INPUT_KEY) => ?NAMED_ENTRY(?INPUT_KEY, ?PLAIN_PROPERTY(Subject, 1)),
               ?KEY_ID(?GROUPS_KEY) => Groups},
     {?SOBJECT_TAG, {?ARRAYOBJ_TAG, length(Values)},
-     ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)), Props, [],
+     ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)), Props,
      {?ELEMS_DENSE, arc_tree_array_ffi:from_list(Values)}, true}.
 
 %% Subject is a js string and the spans are in bytes

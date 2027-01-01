@@ -1,4 +1,5 @@
 import arc/bytecode/opcode.{type Op}
+import arc/bytecode/symbol
 import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/types.{type JsVal}
@@ -145,7 +146,7 @@ fn constant_to_string(constant: JsVal) -> String {
     types.KNull -> "null"
     types.KUndef -> "undefined"
     types.KTdz -> "<uninitialized>"
-    types.KSym(id) -> types.symbol_descriptive_string(id)
+    types.KSym(id) -> symbol.descriptive_string(id)
     types.KHandle(_) -> "<object ref>"
   }
 }

@@ -19,9 +19,9 @@ import arc/rt/types.{
   NativeFn, NoElements, NothingHeld, NumberObj, Ordinary, PromiseFulfilled,
   PromiseObj, PromisePending, PromiseReaction, PromiseRejected, ProxyObj,
   RawJsonObj, RegExpObj, RegExpStringIterator, Registration, ResumeCompiled,
-  ResumeFrame, SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather,
-  SGenerator, SObject, SShapedObject, SetIterator, SetObj, Sparse, Store,
-  StringIterator, StringObj, SymbolObj, TemporalObj, ThrowerPassThrough,
+  ResumeFrame, SArray, SAsyncContext, SAsyncGen, SBox, SDisposeCapability,
+  SGather, SGenerator, SObject, SShapedObject, SetIterator, SetObj, Sparse,
+  Store, StringIterator, StringObj, SymbolObj, TemporalObj, ThrowerPassThrough,
   TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
   WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
   job_queue_push, job_queue_to_list,
@@ -38,18 +38,16 @@ import gleam/set
 @external(erlang, "arc_rt_gc_ffi", "push_refs")
 pub fn push_refs(term: a, acc: List(Int)) -> List(Int)
 
+// push_cell_refs for a cell as the arena has it
+@external(erlang, "arc_rt_gc_ffi", "cell_refs")
+fn cell_refs(cell: Cell, acc: List(Int)) -> List(Int)
+
 // refs only in what changed since the old copy, since unchanged parts were already seen
-@external(erlang, "arc_rt_gc_ffi", "diff_refs")
-fn diff_refs(before: a, now: a, acc: List(Int)) -> List(Int)
+@external(erlang, "arc_rt_gc_ffi", "diff_cells")
+fn diff_cells(before: Cell, now: Cell, acc: List(Int)) -> List(Int)
 
 @external(erlang, "arc_rt_gc_ffi", "push_props_refs")
 fn push_props_refs(props: PropMap(Property), acc: List(Int)) -> List(Int)
-
-@external(erlang, "arc_rt_gc_ffi", "push_symbol_props_refs")
-fn push_symbol_props_refs(
-  props: List(#(k, Property)),
-  acc: List(Int),
-) -> List(Int)
 
 pub fn agent_roots(st: Agent) -> List(Int) {
   roots_with(st, job_queue_to_list, full: True)
@@ -142,13 +140,14 @@ fn roots_with(
 // arc_rt_gc_ffi
 pub fn push_cell_refs(cell: Cell, acc: List(Int)) -> List(Int) {
   case cell {
-    SObject(kind:, proto:, props:, symbol_props:, elements:, extensible: _) ->
+    SObject(kind:, proto:, props:, elements:, extensible: _) ->
       push_objkind_refs(kind, push_optional_handle(proto, acc))
       |> push_props_refs(props, _)
-      |> push_symbol_props_refs(symbol_props, _)
       |> push_elements_refs(elements, _)
-    SShapedObject(shape_id: _, proto:, slots:, offsets: _) ->
+    SShapedObject(shape: _, proto:, slots:) ->
       push_refs(slots, push_optional_handle(proto, acc))
+    SArray(items:, proto:) ->
+      push_elements_refs(Dense(items), push_optional_handle(proto, acc))
     SBox(value:) -> push_refs(value, acc)
     SGenerator(state: _, resume:) -> push_resume_refs(resume, acc)
     SAsyncGen(state: _, resume:, front:, back:) -> {
@@ -922,18 +921,18 @@ fn collect_above(
     use #(acc, weak), id <- list.fold(older, #(roots, weak))
     case arena.get_option(id, cells), arena.get_option(id, before) {
       Some(cell), Some(before) if full -> #(
-        diff_refs(without_weak_values(before), without_weak_values(cell), acc),
+        diff_cells(without_weak_values(before), without_weak_values(cell), acc),
         weak,
       )
-      Some(cell), Some(before) -> #(diff_refs(before, cell, acc), weak)
+      Some(cell), Some(before) -> #(diff_cells(before, cell, acc), weak)
       Some(cell), None if full -> #(
-        push_cell_refs(without_weak_values(cell), acc),
+        cell_refs(without_weak_values(cell), acc),
         case is_weak_cell(cell) {
           True -> [id, ..weak]
           False -> weak
         },
       )
-      Some(cell), None -> #(push_cell_refs(cell, acc), weak)
+      Some(cell), None -> #(cell_refs(cell, acc), weak)
       None, _ -> #(acc, weak)
     }
   }
@@ -970,7 +969,7 @@ fn collect_above(
   )
 }
 
-// how much diff_refs says it went through
+// how much diff_cells says it went through
 @external(erlang, "arc_rt_gc_ffi", "diffed")
 fn diffed(roots: List(Int)) -> Int
 

@@ -14,8 +14,8 @@ import arc/rt/types.{
   MapConstructor, MapDelete, MapEntries, MapForEach, MapGet, MapGetOrInsert,
   MapGetOrInsertComputed, MapGetSize, MapGroupBy, MapHas, MapIterEntries,
   MapIterKeys, MapIterValues, MapIterator, MapKeys, MapN, MapObj, MapSet,
-  MapValues, SObject, StringKey, classify, js_to_map_key, map_key_to_js, mk_bool,
-  mk_int, mk_object, mk_undefined, symbol_iterator,
+  MapValues, SObject, classify, js_to_map_key, map_key_to_js, mk_bool, mk_int,
+  mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict
@@ -65,7 +65,12 @@ pub fn init(
   // @@iterator is the same function object as entries
   let #(iter_prop, st) = common.restamp(st, entries_prop)
   let st =
-    common.add_symbol_property(st, bt.prototype, symbol_iterator, iter_prop)
+    common.add_symbol_property(
+      st,
+      bt.prototype,
+      names.symbol_iterator,
+      iter_prop,
+    )
   #(bt, st)
 }
 
@@ -132,7 +137,7 @@ fn map_constructor(
   case classify(iterable) {
     KUndef | KNull -> #(map_h, st)
     _ -> {
-      let #(adder, st) = rt_obj.get_prop(st, map, StringKey(names.set))
+      let #(adder, st) = rt_obj.get_prop(st, map, names.set)
       case rt_val.is_callable(st, adder) {
         False ->
           rt_val.throw_type_error(st, "'set' property of Map is not a function")

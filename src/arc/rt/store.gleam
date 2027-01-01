@@ -1,11 +1,12 @@
 import arc/bytecode/error_kind.{RangeError}
+import arc/bytecode/names
 import arc/host_hooks.{type HostHooks}
 import arc/rt/arena
 import arc/rt/limits
 import arc/rt/types.{
   type Agent, type Callees, type Cell, type Handle, type JsOps, type JsVal,
-  type ObjectKey, type Property, type Store, type StoreMeta, type UnitOrigin,
-  Agent, DataProperty, Handle, JsOps, SBox, Store, StoreMeta,
+  type Property, type Store, type StoreMeta, type UnitOrigin, Agent,
+  DataProperty, Handle, JsOps, SBox, Store, StoreMeta,
 }
 import gleam/dict
 import gleam/option.{type Option, None}
@@ -31,8 +32,8 @@ pub fn new_agent(hooks: HostHooks) -> Agent {
   )
 }
 
-@external(erlang, "arc_rt_store_ffi", "iter_result_offsets")
-fn iter_result_offsets() -> types.ShapeOffsets
+@external(erlang, "arc_rt_store_ffi", "iter_result_shape")
+fn iter_result_shape() -> types.HeldShape
 
 // §7.4.16 createiteratorresultobject
 @external(erlang, "arc_rt_store_ffi", "new_iter_result")
@@ -53,9 +54,19 @@ pub fn new(hooks: HostHooks) -> Store {
     // 0 is where `new` receivers start, 1 where `{}` starts, and 2 is an
     // iterator result's
     shapes: dict.from_list([
-      #(0, types.ShapeDesc(0, dict.new(), dict.new())),
-      #(1, types.ShapeDesc(0, dict.new(), dict.new())),
-      #(2, types.ShapeDesc(2, iter_result_offsets(), dict.new())),
+      #(0, types.ShapeDesc(0, #(0, dict.new()), dict.new(), [], True, None)),
+      #(1, types.ShapeDesc(0, #(1, dict.new()), dict.new(), [], True, None)),
+      #(
+        2,
+        types.ShapeDesc(
+          slot_count: 2,
+          held: iter_result_shape(),
+          transitions: dict.new(),
+          keys: [names.done, names.value],
+          copies: True,
+          names: None,
+        ),
+      ),
     ]),
     next_shape: 3,
     ics: dict.new(),
@@ -133,6 +144,8 @@ fn unseeded_ops() -> JsOps {
     settle: fn(_, _) { unseeded() },
     construct_bytecode: fn(_, _, _, _) { unseeded() },
     resume_frame: fn(_, _, _) { unseeded() },
+    resume_async: fn(_, _, _, _, _) { unseeded() },
+    resume_turns: fn(_) { unseeded() },
   )
 }
 
@@ -182,6 +195,10 @@ pub fn cell_new_pair(
 
 @external(erlang, "arc_rt_store_ffi", "cell_get")
 pub fn cell_get(st: Agent, h: Handle) -> Cell
+
+/// what cell_get gives for a cell taken from the arena itself
+@external(erlang, "arc_rt_store_ffi", "opened")
+pub fn opened(cell: Cell) -> Cell
 
 @external(erlang, "arc_rt_store_ffi", "cell_set")
 pub fn cell_set(st: Agent, h: Handle, cell: Cell) -> Agent
@@ -320,10 +337,6 @@ pub fn leave_call(st: Agent) -> Agent {
 
 @external(erlang, "arc_rt_store_ffi", "throw")
 pub fn throw(st: Agent, err_val: JsVal) -> a
-
-// wire key tuple as an object key, no copy
-@external(erlang, "arc_rt_store_ffi", "as_object_key")
-pub fn as_object_key(key: k) -> ObjectKey
 
 @external(erlang, "arc_rt_store_ffi", "is_handle")
 pub fn is_handle(v: JsVal) -> Bool

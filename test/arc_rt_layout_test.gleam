@@ -6,6 +6,7 @@ import arc/bytecode/key.{
 }
 import arc/bytecode/names
 import arc/bytecode/opcode
+import arc/bytecode/symbol.{SymIterator, WellKnownSymbol}
 import arc/compiler
 import arc/host_hooks
 import arc/internal/ordered_entries
@@ -28,10 +29,10 @@ import arc/rt/types.{
   ArgumentsObj, ArrayObj, BirthPending, BirthSettled, BoundFn, BytecodeFn,
   CompiledFn, DataProperty, Dense, DirectEntry, GlobalObj, Handle,
   IteratorRecord, KHandle, MapObj, ModuleNamespace, NativeFn, NoElements,
-  Ordinary, ProxyObj, ResumeCompiled, ResumeFrame, ReturnThis, SAsyncContext,
-  SAsyncGen, SBox, SGenerator, SObject, SShapedObject, SetObj, ShapeDesc, Sparse,
-  StepAwait, StepReturn, StepThrow, StepYield, Store, StringKey, StringObj,
-  SymbolKey, TypedArrayObj, mk_int, plain_object,
+  Ordinary, ProxyObj, ResumeCompiled, ResumeFrame, ReturnThis, SArray,
+  SAsyncContext, SAsyncGen, SBox, SGenerator, SObject, SShapedObject, SetObj,
+  ShapeDesc, Sparse, StepAwait, StepReturn, StepThrow, StepYield, Store,
+  StringObj, TypedArrayObj, mk_int, plain_object,
 }
 import arc/rt/val as rt_val
 import erlang_kernels
@@ -62,9 +63,6 @@ fn dyn(x: a) -> Dynamic {
 fn dummy_code(label: String) -> CompiledCode {
   unsafe.coerce(label)
 }
-
-@external(erlang, "arc_rt_layout_root_ffi", "slots")
-fn slots(vals: List(JsVal)) -> ShapeSlots
 
 @external(erlang, "arc_rt_layout_root_ffi", "compiled_fn_parts")
 fn compiled_fn_parts(kind: types.ObjKind) -> Dynamic
@@ -202,8 +200,11 @@ pub fn store_test() {
   let desc =
     ShapeDesc(
       slot_count: 1,
-      offsets: offsets_of(["k"]),
+      held: #(7, offsets_of(["k"])),
       transitions: dict.new(),
+      keys: [named("k")],
+      copies: True,
+      names: None,
     )
   let store =
     Store(
@@ -222,6 +223,7 @@ pub fn store_test() {
     )
   assert tag_of(store) == tag("STORE_TAG")
   assert size_of(store) == idx("STORE_SIZE")
+  assert at(store, "STORE_MICROTASKS") == dyn(store.microtasks)
   assert at(store, "STORE_PINNED_ROOTS") == dyn(store.pinned_roots)
   assert at(store, "STORE_SHAPES") == dyn(store.shapes)
   assert at(store, "STORE_NEXT_SHAPE") == dyn(15)
@@ -234,6 +236,9 @@ pub fn store_test() {
   assert at(store.meta, "STOREMETA_JSON_KEYS") == dyn(store.meta.json_keys)
   assert at(store, "STORE_GLOBAL_EPOCH") == dyn(store.global_epoch)
   assert at(store, "STORE_OPS") == dyn(store.ops)
+  let mapped = types.StoreMeta(..store.meta, async_context_mapping: mk_int(7))
+  assert at(mapped, "STOREMETA_ASYNC_CONTEXT")
+    == dyn(mapped.async_context_mapping)
 }
 
 pub fn thread_records_test() {
@@ -279,10 +284,10 @@ pub fn realm_shared_test() {
 pub fn born_shapes_test() {
   let st = seeded()
   let #(h, st) = rt_store.new_iter_result(st, mk_int(1), types.mk_bool(True))
-  let assert SShapedObject(shape_id:, offsets:, ..) = rt_store.cell_get(st, h)
-  assert shape_id == idx("ITER_RESULT_SHAPE")
-  let assert Ok(desc) = dict.get(st.store.shapes, shape_id)
-  assert desc.offsets == offsets
+  let assert SShapedObject(shape:, ..) = rt_store.cell_get(st, h)
+  assert shape.0 == idx("ITER_RESULT_SHAPE")
+  let assert Ok(desc) = dict.get(st.store.shapes, shape.0)
+  assert desc.held == shape
   assert desc.slot_count == 2
   let assert Ok(empty) = dict.get(st.store.shapes, idx("PLAIN_EMPTY_SHAPE"))
   assert empty.slot_count == 0
@@ -291,6 +296,39 @@ pub fn born_shapes_test() {
 pub fn kind_tags_test() {
   assert tag_of(types.PromiseObj(types.PromisePending([], 0), False))
     == tag("PROMISEOBJ_TAG")
+  let reaction =
+    types.PromiseReaction(
+      types.IdentityPassThrough,
+      types.ThrowerPassThrough,
+      mk_int(1),
+      mk_int(2),
+      mk_int(3),
+    )
+  assert dyn(types.PromisePending([reaction], 4))
+    == dyn(#(
+      tag("PROMISEPENDING_TAG"),
+      [
+        #(
+          tag("PROMISEREACTION_TAG"),
+          tag("IDENTITY_PASS_THROUGH"),
+          tag("THROWER_PASS_THROUGH"),
+          1,
+          2,
+          3,
+        ),
+      ],
+      4,
+    ))
+  assert dyn(types.PromiseFulfilled(mk_int(1)))
+    == dyn(#(tag("PROMISEFULFILLED_TAG"), 1))
+  assert dyn(types.ReactionJob(
+      types.IdentityPassThrough,
+      mk_int(1),
+      mk_int(2),
+      mk_int(3),
+      mk_int(4),
+    ))
+    == dyn(#(tag("REACTIONJOB_TAG"), tag("IDENTITY_PASS_THROUGH"), 1, 2, 3, 4))
   assert tag_of(types.ArrayBufferObj(unsafe.coerce(Nil)))
     == tag("ARRAYBUFFEROBJ_TAG")
   let appended = ordered_entries.insert(ordered_entries.new(), "k", 1)
@@ -323,6 +361,7 @@ pub fn realm_test() {
   assert at(realm, "REALM_MAP") == dyn(realm.map)
   assert at(realm, "REALM_DATE") == dyn(realm.date)
   assert at(realm, "REALM_SET") == dyn(realm.set)
+  assert at(realm, "REALM_PROMISE") == dyn(realm.promise)
   assert at(realm, "REALM_MAP_ITER_PROTO") == dyn(realm.map_iter_proto)
   assert at(realm, "REALM_SET_ITER_PROTO") == dyn(realm.set_iter_proto)
   assert at(realm, "REALM_GLOBAL_OBJECT") == dyn(realm.global_object)
@@ -375,6 +414,7 @@ pub fn constants_test() {
   assert idx("MAX_ARRAY_INDEX") == max_array_index
   assert idx("MAX_SAFE_INT") == limits.max_safe_integer
   assert idx("MAX_DENSE_INDEX") == limits.max_dense_index
+  assert idx("MAX_STRING_BYTES") == limits.max_string_bytes
 }
 
 pub fn handle_test() {
@@ -404,26 +444,23 @@ pub fn sobject_test() {
           seq: 0,
         ),
       ),
-    ])
-  let symbol_props = [
-    #(
-      types.symbol_iterator,
-      DataProperty(
-        value: vx,
-        writable: False,
-        enumerable: False,
-        configurable: False,
-        seq: 1,
+      #(
+        names.symbol_iterator,
+        DataProperty(
+          value: vx,
+          writable: False,
+          enumerable: False,
+          configurable: False,
+          seq: 1,
+        ),
       ),
-    ),
-  ]
+    ])
   let elements = Sparse(dict.from_list([#(0, types.mk_string("e0"))]))
   let obj =
     SObject(
       kind: ArrayObj(9),
       proto: Some(proto),
       props:,
-      symbol_props:,
       elements:,
       extensible: integrity.False,
     )
@@ -433,7 +470,6 @@ pub fn sobject_test() {
   assert at(obj, "SOBJECT_PROTO") == dyn(Some(proto))
   assert element_of(2, at(obj, "SOBJECT_PROTO")) == dyn(proto)
   assert at(obj, "SOBJECT_PROPS") == dyn(props)
-  assert at(obj, "SOBJECT_SYMBOL_PROPS") == dyn(symbol_props)
   assert at(obj, "SOBJECT_ELEMENTS") == dyn(elements)
   assert at(obj, "SOBJECT_EXTENSIBLE") == dyn(False)
   assert dyn(Ordinary) == tag("ORDINARY")
@@ -515,11 +551,15 @@ pub fn keys_and_elements_test() {
   assert tag_of(Index(5)) == tag("KEY_INDEX")
   assert element_of(2, dyn(Index(5))) == dyn(5)
   assert tag_of(private("#p")) == tag("KEY_PRIVATE")
-  assert tag_of(StringKey(named("x"))) == tag("STRINGKEY_TAG")
-  assert element_of(2, dyn(StringKey(named("x")))) == dyn(named("x"))
-  assert tag_of(SymbolKey(types.symbol_iterator)) == tag("SYMBOLKEY_TAG")
-  assert dyn(types.symbol_iterator) == tag("SYMBOL_ITERATOR")
-  assert dyn(types.symbol_species) == tag("SYMBOL_SPECIES")
+  assert tag_of(key.PrivateMethod(3, "#p")) == tag("KEY_PRIVATE_METHOD")
+  assert tag_of(names.symbol_iterator) == tag("KEY_SYMBOL")
+  assert dyn(types.mk_symbol(WellKnownSymbol(SymIterator)))
+    == dyn(names.symbol_iterator)
+  assert dyn(names.symbol_iterator) == tag("SYMBOL_ITERATOR")
+  assert dyn(names.symbol_has_instance) == tag("SYMBOL_HAS_INSTANCE")
+  assert dyn(names.symbol_species) == tag("SYMBOL_SPECIES")
+  assert dyn(names.symbol_is_concat_spreadable)
+    == tag("SYMBOL_IS_CONCAT_SPREADABLE")
   assert dyn(NoElements) == tag("ELEMS_NONE")
   assert dyn(integrity.Frozen) == tag("FROZEN")
   assert dyn(integrity.True) == dyn(True)
@@ -575,7 +615,6 @@ pub fn kernel_macros_test() {
       ),
       proto: None,
       props: prop_map.new(),
-      symbol_props: [],
       elements: NoElements,
       extensible: integrity.True,
     )
@@ -594,17 +633,23 @@ pub fn kernel_macros_test() {
   let to =
     ShapeDesc(
       slot_count: 1,
-      offsets: offsets_of(["k"]),
+      held: #(9, offsets_of(["k"])),
       transitions: dict.new(),
+      keys: [named("k")],
+      copies: True,
+      names: None,
     )
   let from =
     ShapeDesc(
       slot_count: 0,
-      offsets: dict.new(),
-      transitions: dict.from_list([#(k, #(9, to.offsets))]),
+      held: #(7, dict.new()),
+      transitions: dict.from_list([#(k, to.held)]),
+      keys: [],
+      copies: True,
+      names: None,
     )
   let shapes = dict.from_list([#(7, from), #(9, to)])
-  assert shaped_next(shapes, 7, k) == dyn(#(9, to.offsets))
+  assert shaped_next(shapes, 7, k) == dyn(to.held)
   assert shaped_next(shapes, 7, rt_obj.shape_step(named("z"))) == dyn(Miss)
   assert shaped_next(shapes, 3, k) == dyn(Miss)
 }
@@ -620,48 +665,70 @@ fn offsets_of(names: List(String)) -> types.ShapeOffsets {
   )
 }
 
+pub fn sarray_test() {
+  let items = tree_array.from_list([mk_int(1), mk_int(2)])
+  let array = SArray(items:, proto: Some(Handle(2)))
+  assert tag_of(array) == tag("SARRAY_TAG")
+  assert size_of(array) == idx("SARRAY_SIZE")
+  assert at(array, "SARRAY_ITEMS") == dyn(items)
+  assert at(array, "SARRAY_PROTO") == dyn(Some(Handle(2)))
+  // what PROTO_OF reads for either
+  assert idx("SOBJECT_PROTO") == idx("SARRAY_PROTO")
+}
+
 pub fn sshaped_object_test() {
   let s0 = types.mk_string("s0")
   let s1 = types.mk_string("s1")
-  let sl = slots([s0, s1, types.mk_string("s2")])
-  let offs = offsets_of(["k"])
-  let obj =
-    SShapedObject(
-      shape_id: 21,
-      proto: Some(Handle(2)),
-      slots: sl,
-      offsets: offs,
-    )
+  let shape = #(21, offsets_of(["a", "b"]))
+  let proto = Some(Handle(2))
+  let slots =
+    rt_obj.shape_slots_new()
+    |> rt_obj.shape_slots_append(s0)
+    |> rt_obj.shape_slots_append(s1)
+  let obj = SShapedObject(shape:, proto:, slots:)
   assert tag_of(obj) == tag("SSHAPEDOBJECT_TAG")
   assert size_of(obj) == idx("SSHAPEDOBJECT_SIZE")
-  assert at(obj, "SSHAPEDOBJECT_SHAPE_ID") == dyn(21)
-  assert at(obj, "SSHAPEDOBJECT_PROTO") == dyn(Some(Handle(2)))
-  assert at(obj, "SSHAPEDOBJECT_SLOTS") == dyn(sl)
-  assert at(obj, "SSHAPEDOBJECT_OFFSETS") == dyn(offs)
-  assert idx("CELL_PROTO") == idx("SSHAPEDOBJECT_PROTO")
-  assert idx("CELL_PROTO") == idx("SOBJECT_PROTO")
-  assert size_of(sl) == 3
-  assert element_of(1, dyn(sl)) == dyn(s0)
-  assert element_of(2, dyn(sl)) == dyn(s1)
-  assert rt_obj.shape_slots_get(sl, 1) == s1
-  assert slot_at(sl, 1) == s1
-  assert slot_set(sl, 0, s1) == rt_obj.shape_slots_set(sl, 0, s1)
+  assert at(obj, "SSHAPEDOBJECT_SHAPE") == dyn(shape)
+  assert at(obj, "SSHAPEDOBJECT_PROTO") == dyn(proto)
+  assert at(obj, "SSHAPEDOBJECT_SLOTS") == dyn(slots)
+
+  // in the arena, and back
+  let #(h, st) = rt_store.cell_new(seeded(), obj)
+  let held = arena.get(h.id, st.cells)
+  assert size_of(held) == 4
+  assert element_of(1, dyn(held)) == dyn(shape)
+  assert element_of(2, dyn(held)) == dyn(proto)
+  assert element_of(3, dyn(held)) == dyn(s0)
+  assert element_of(4, dyn(held)) == dyn(s1)
+  let assert SShapedObject(shape: again, proto: above, slots:) =
+    rt_store.cell_get(st, h)
+  assert again == shape
+  assert above == proto
+  assert rt_obj.shape_slots_get(slots, 1) == s1
+  assert slot_at(slots, 1) == s1
+  assert slot_set(slots, 0, s1) == rt_obj.shape_slots_set(slots, 0, s1)
 }
 
 pub fn shape_desc_test() {
   let desc =
     ShapeDesc(
       slot_count: 2,
-      offsets: offsets_of(["a", "b"]),
+      held: #(4, offsets_of(["a", "b"])),
       transitions: dict.from_list([
         #(rt_obj.shape_step(named("c")), #(9, offsets_of(["a", "b", "c"]))),
       ]),
+      keys: [named("b"), named("a")],
+      copies: True,
+      names: None,
     )
   assert tag_of(desc) == tag("SHAPE_TAG")
   assert size_of(desc) == idx("SHAPE_SIZE")
   assert at(desc, "SHAPE_SLOT_COUNT") == dyn(2)
-  assert at(desc, "SHAPE_OFFSETS") == dyn(desc.offsets)
+  assert at(desc, "SHAPE_HELD") == dyn(desc.held)
   assert at(desc, "SHAPE_TRANSITIONS") == dyn(desc.transitions)
+  assert at(desc, "SHAPE_KEYS") == dyn(desc.keys)
+  assert at(desc, "SHAPE_COPIES") == dyn(desc.copies)
+  assert at(desc, "SHAPE_NAMES") == dyn(desc.names)
 }
 
 pub fn fn_flags_test() {
@@ -942,8 +1009,7 @@ pub fn typed_array_kernels_miss_test() {
   let n = types.mk_int(4)
   let #(h, st) = rt_call.construct(st, ctor, [n], ctor)
   let ta = types.mk_object(h)
-  let #(_, st) =
-    rt_obj.set_prop(st, ta, StringKey(named("extra")), types.mk_string("x"))
+  let #(_, st) = rt_obj.set_prop(st, ta, named("extra"), types.mk_string("x"))
   assert get_elem(st, ta, 0) == dyn(Miss)
   assert set_elem(st, ta, 0, n) == dyn(Miss)
   assert set_elem(st, ta, 4, n) == dyn(Miss)
@@ -968,7 +1034,7 @@ pub fn proxy_kernels_miss_test() {
   let ctor_flags = FnFlags(..no_flags(), is_constructor: True)
   let #(f, st) =
     rt_call.new_closure(st, dummy_code("F"), ctor_flags, "F", 0, None)
-  let #(_, st) = rt_obj.get_prop(st, f, StringKey(names.prototype))
+  let #(_, st) = rt_obj.get_prop(st, f, names.prototype)
   let #(plain, st) = rt_obj.new_object_literal(st)
   assert instanceof_i32(st, plain, f) == dyn(0)
   assert instanceof_i32(st, p, f) == dyn(Miss)
@@ -983,8 +1049,7 @@ pub fn string_object_kernels_miss_test() {
   let #(sh, st) =
     rt_call.construct(st, string_ctor, [types.mk_string("abc")], string_ctor)
   let s = types.mk_object(sh)
-  let #(_, st) =
-    rt_obj.set_prop(st, s, StringKey(named("extra")), types.mk_string("x"))
+  let #(_, st) = rt_obj.set_prop(st, s, named("extra"), types.mk_string("x"))
   assert get_elem(st, s, 0) == dyn(Miss)
   assert set_elem(st, s, 0, n) == dyn(Miss)
   assert set_elem(st, s, 3, n) == dyn(Miss)
@@ -1021,7 +1086,7 @@ pub fn bytecode_function_kernels_miss_test() {
   let undef = types.mk_undefined()
   assert direct_callee(st, f, undef) == dyn(Miss)
   let #(o, st) = rt_obj.new_object_literal(st)
-  let #(_, st) = rt_obj.set_prop(st, o, StringKey(named("m")), f)
+  let #(_, st) = rt_obj.set_prop(st, o, named("m"), f)
   assert new_direct(st, f, []).0 == dyn(Miss)
   assert instanceof_i32(st, o, f) == dyn(Miss)
 }
@@ -1040,7 +1105,7 @@ pub fn compiled_function_kernels_hit_test() {
   let #(f, st) = rt_call.new_closure(st, code, flags, "F", 0, None)
   assert direct_callee(st, f, undef) != dyn(Miss)
   assert new_direct(st, f, []).0 == dyn(Miss)
-  let #(proto, st) = rt_obj.get_prop(st, f, StringKey(names.prototype))
+  let #(proto, st) = rt_obj.get_prop(st, f, names.prototype)
   let #(this, _) = new_direct(st, f, [])
   assert this != dyn(Miss)
   assert this != dyn(proto)

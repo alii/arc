@@ -8,8 +8,8 @@ import arc/rt/types.{
   type ShapeDesc, type TemplateSite, type UnitOrigin, type UnitText, Agent,
   BytecodeFn, CompiledFn, Handle, HostJob, NativeFn, NotCompiled, ReactionJob,
   RegExpConstructor, RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled,
-  ResumeFrame, SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather,
-  SGenerator, SObject, SShapedObject, Store,
+  ResumeFrame, SArray, SAsyncContext, SAsyncGen, SBox, SDisposeCapability,
+  SGather, SGenerator, SObject, SShapedObject, Store,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -18,7 +18,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 34
+pub const abi_version = 35
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -263,7 +263,7 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
 
 fn check_cells(cells: List(#(Int, Cell))) -> Result(Nil, SnapshotError) {
   use #(id, cell) <- list.try_each(cells)
-  case holds_compiled_code(cell) {
+  case holds_compiled_code(rt_store.opened(cell)) {
     True -> Error(SnapshotContainsCompiledCode(Handle(id)))
     False -> Ok(Nil)
   }
@@ -279,6 +279,7 @@ fn holds_compiled_code(cell: Cell) -> Bool {
     | SAsyncGen(resume: ResumeFrame(..), ..)
     | SAsyncContext(resume: ResumeFrame(..), ..) -> False
     SObject(..)
+    | SArray(..)
     | SBox(..)
     | SShapedObject(..)
     | SDisposeCapability(..)

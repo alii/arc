@@ -1,4 +1,6 @@
-import arc/bytecode/key.{type PropertyKey, Index, Named, Private, named}
+import arc/bytecode/key.{
+  type PropertyKey, Index, Named, Private, PrivateMethod, Symbol, named,
+}
 import arc/bytecode/names
 import arc/internal/tree_array
 import arc/internal/unsafe
@@ -11,13 +13,12 @@ import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type JsElements, type JsVal, type ObjKind,
-  type ObjectKey, type ParsedDesc, type Property, type ShapeSlots, type SymbolId,
-  type TypedArrayKind, AccessorProperty, Agent, ArgumentsObj, ArrayObj,
-  BirthPending, BirthSettled, BoundFn, BytecodeFn, CompiledFn, DataProperty,
-  Dense, KHandle, KNull, KTdz, KUndef, ModuleNamespace, NoElements, Ordinary,
-  ParsedDesc, ProxyObj, SAsyncContext, SAsyncGen, SBox, SDisposeCapability,
-  SGather, SGenerator, SObject, SShapedObject, ShapeDesc, Store, StringKey,
-  StringObj, SymbolKey, TypedArrayObj,
+  type ParsedDesc, type Property, type ShapeSlots, type TypedArrayKind,
+  AccessorProperty, Agent, ArgumentsObj, ArrayObj, BirthPending, BirthSettled,
+  BoundFn, BytecodeFn, CompiledFn, DataProperty, Dense, KHandle, KNull, KTdz,
+  KUndef, ModuleNamespace, NoElements, Ordinary, ParsedDesc, ProxyObj, SArray,
+  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather, SGenerator,
+  SObject, SShapedObject, ShapeDesc, Store, StringObj, TypedArrayObj,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -26,13 +27,15 @@ import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/pair
 import gleam/result
 import gleam/set
 import gleam/string
 
 @external(erlang, "arc_rt_obj_ffi", "shape_slots_new")
 pub fn shape_slots_new() -> ShapeSlots
+
+@external(erlang, "arc_rt_obj_ffi", "shape_slots_from")
+pub fn shape_slots_from(values: List(JsVal)) -> ShapeSlots
 
 @external(erlang, "arc_rt_obj_ffi", "shape_slots_get")
 pub fn shape_slots_get(slots: ShapeSlots, off: Int) -> JsVal
@@ -48,7 +51,8 @@ fn read_object(st: Agent, h: Handle) -> Cell {
   case rt_store.cell_get(st, h) {
     SObject(..) as obj -> obj
     SShapedObject(..) as s -> s
-    SBox(..)
+    SArray(..)
+    | SBox(..)
     | SGenerator(..)
     | SAsyncGen(..)
     | SAsyncContext(..)
@@ -59,50 +63,61 @@ fn read_object(st: Agent, h: Handle) -> Cell {
 }
 
 fn own_property_shaped(
-  offsets: types.ShapeOffsets,
+  shape: types.HeldShape,
   slots: types.ShapeSlots,
   pk: PropertyKey,
 ) -> Option(Property) {
-  use off <- option.map(shape_offset(offsets, pk))
+  case look_up_shape(shape, pk) {
+    SlotAt(held, off) -> Some(shaped_property(held, slots, off))
+    NoSlot | IdTaken -> None
+  }
+}
+
+// a shape only says which slot a key has; the rest is the same for every key
+// of its kind
+fn shaped_property(
+  held: PropertyKey,
+  slots: types.ShapeSlots,
+  off: Int,
+) -> Property {
   DataProperty(
     value: shape_slots_get(slots, off),
-    writable: True,
-    enumerable: True,
+    writable: case held {
+      PrivateMethod(..) -> False
+      _ -> True
+    },
+    enumerable: !key.is_private(held),
     configurable: True,
     seq: off,
   )
 }
 
 type ShapeLookup {
-  SlotAt(offset: Int)
+  SlotAt(held: PropertyKey, offset: Int)
   NoSlot
   // another name with the same id has the place this one would take
   IdTaken
 }
 
-fn look_up_shape(offsets: types.ShapeOffsets, pk: PropertyKey) -> ShapeLookup {
-  case pk {
-    Named(id, name) ->
-      case dict.get(offsets, id) {
-        Ok(#(Named(_, held), off)) if held == name -> SlotAt(off)
-        Ok(_) -> IdTaken
-        Error(Nil) -> NoSlot
+fn look_up_shape(shape: types.HeldShape, pk: PropertyKey) -> ShapeLookup {
+  case dict.get(shape.1, key.id(pk)) {
+    Ok(#(held, off)) ->
+      case same_key(held, pk) {
+        True -> SlotAt(held, off)
+        False -> IdTaken
       }
-    Index(_) | Private(..) -> NoSlot
+    Error(Nil) -> NoSlot
   }
 }
 
-fn shape_offset(offsets: types.ShapeOffsets, pk: PropertyKey) -> Option(Int) {
-  case look_up_shape(offsets, pk) {
-    SlotAt(off) -> Some(off)
-    NoSlot | IdTaken -> None
-  }
-}
+// of two keys with the same id
+@external(erlang, "arc_rt_obj_ffi", "same_key")
+fn same_key(held: PropertyKey, key: PropertyKey) -> Bool
 
 fn read_own_and_proto(
   st: Agent,
   h: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
 ) -> #(Option(Property), Option(Handle)) {
   own_and_proto_of_cell(st, read_object(st, h), key)
 }
@@ -110,22 +125,15 @@ fn read_own_and_proto(
 fn own_and_proto_of_cell(
   st: Agent,
   cell: Cell,
-  key: ObjectKey,
+  key: PropertyKey,
 ) -> #(Option(Property), Option(Handle)) {
   case cell {
-    SShapedObject(offsets:, proto:, slots:, ..) -> #(
-      case key {
-        StringKey(pk) -> own_property_shaped(offsets, slots, pk)
-        SymbolKey(_) -> None
-      },
+    SShapedObject(shape:, proto:, slots:) -> #(
+      own_property_shaped(shape, slots, key),
       proto,
     )
-    SObject(kind:, proto:, props:, symbol_props:, elements:, extensible:) -> #(
-      case key {
-        StringKey(pk) ->
-          own_property_of(st, kind, props, elements, extensible, pk)
-        SymbolKey(sym) -> own_symbol_property_of(symbol_props, sym)
-      },
+    SObject(kind:, proto:, props:, elements:, extensible:) -> #(
+      own_property_of(st, kind, props, elements, extensible, key),
       proto,
     )
     _ -> #(None, None)
@@ -133,10 +141,10 @@ fn own_and_proto_of_cell(
 }
 
 // §10.4.5 numeric index keys never reach the proto chain
-fn typed_array_absorbs(cell: Cell, key: ObjectKey) -> Bool {
+fn typed_array_absorbs(cell: Cell, key: PropertyKey) -> Bool {
   case cell, key {
-    SObject(kind: TypedArrayObj(..), ..), StringKey(Index(_)) -> True
-    SObject(kind: TypedArrayObj(..), ..), StringKey(Named(_, s)) ->
+    SObject(kind: TypedArrayObj(..), ..), Index(_) -> True
+    SObject(kind: TypedArrayObj(..), ..), Named(_, s) ->
       buffer.is_canonical_numeric_string(s)
     _, _ -> False
   }
@@ -144,28 +152,16 @@ fn typed_array_absorbs(cell: Cell, key: ObjectKey) -> Bool {
 
 pub fn as_sobject(cell: Cell) -> Cell {
   case cell {
-    SShapedObject(proto:, slots:, offsets:, ..) -> {
+    SShapedObject(shape:, proto:, slots:) -> {
       let props =
-        dict.fold(offsets, prop_map.new(), fn(acc, _id, slot) {
+        dict.fold(shape.1, prop_map.new(), fn(acc, _id, slot) {
           let #(key, off) = slot
-          let value = shape_slots_get(slots, off)
-          prop_map.insert(
-            acc,
-            key,
-            types.DataProperty(
-              value: value,
-              writable: True,
-              enumerable: True,
-              configurable: True,
-              seq: off,
-            ),
-          )
+          prop_map.insert(acc, key, shaped_property(key, slots, off))
         })
       types.SObject(
         kind: Ordinary,
         proto: proto,
         props: props,
-        symbol_props: [],
         elements: types.NoElements,
         extensible: integrity.True,
       )
@@ -184,16 +180,20 @@ pub fn devolve(st: Agent, h: Handle) -> Agent {
 
 // a plain object given a new name through a computed key is a dictionary:
 // it leaves its shape so each new key does not mint another one
-pub fn devolve_dictionary(st: Agent, receiver: JsVal, key: ObjectKey) -> Agent {
+pub fn devolve_dictionary(
+  st: Agent,
+  receiver: JsVal,
+  key: PropertyKey,
+) -> Agent {
   case types.classify(receiver), key {
-    types.KHandle(h), StringKey(Named(..) as pk) ->
+    types.KHandle(h), Named(..) ->
       case rt_store.cell_get(st, h) {
-        SShapedObject(proto: Some(proto), offsets:, ..) as s
+        SShapedObject(proto: Some(proto), shape:, ..) as s
           if proto == st.realm.object.prototype
         ->
-          case shape_offset(offsets, pk) {
-            Some(_) -> st
-            None -> rt_store.cell_set(st, h, as_sobject(s))
+          case look_up_shape(shape, key) {
+            SlotAt(..) -> st
+            NoSlot | IdTaken -> rt_store.cell_set(st, h, as_sobject(s))
           }
         _ -> st
       }
@@ -246,8 +246,6 @@ fn own_property_of(
         True -> None
         False -> prop_map.get(props, key) |> option.from_result
       }
-    TypedArrayObj(..), Private(..) ->
-      prop_map.get(props, key) |> option.from_result
     // §10.4.2 length value tracks ArrayObj, dict holds attributes only
     ArrayObj(length:), Named(_, "length") ->
       case prop_map.get(props, key) {
@@ -339,18 +337,11 @@ pub fn get_own_index(st: Agent, h: Handle, idx: Int) -> OwnIndex {
           }
       }
     cell ->
-      case own_and_proto_of_cell(st, cell, StringKey(Index(idx))) {
+      case own_and_proto_of_cell(st, cell, Index(idx)) {
         #(Some(prop), _) -> OwnIndexProperty(prop)
         #(None, proto) -> OwnIndexAbsent(proto)
       }
   }
-}
-
-fn own_symbol_property_of(
-  symbol_props: List(#(SymbolId, Property)),
-  sym: SymbolId,
-) -> Option(Property) {
-  list.key_find(symbol_props, sym) |> option.from_result
 }
 
 // §10.4.3.4 step 10
@@ -387,11 +378,11 @@ fn same_value(a: JsVal, b: JsVal) -> Bool {
 // §10.4.3.5 stringgetownproperty
 pub fn string_exotic_own_property(
   s: String,
-  key: ObjectKey,
+  key: PropertyKey,
 ) -> Option(Property) {
   case key {
-    StringKey(Named(_, "length")) -> Some(string_length_property(s))
-    StringKey(Index(i)) -> string_index_property(s, i)
+    Named(_, "length") -> Some(string_length_property(s))
+    Index(i) -> string_index_property(s, i)
     _ -> None
   }
 }
@@ -406,31 +397,24 @@ fn desc_is_data(d: ParsedDesc) -> Bool {
   option.is_some(d.value) || option.is_some(d.writable)
 }
 
-fn key_text(k: ObjectKey) -> String {
-  case k {
-    StringKey(pk) -> key.to_text(pk)
-    SymbolKey(sym) -> types.symbol_descriptive_string(sym)
-  }
-}
-
-fn key_quoted(k: ObjectKey) -> String {
-  case k {
-    StringKey(pk) -> "'" <> key.to_text(pk) <> "'"
-    SymbolKey(_) -> "[symbol]"
-  }
-}
-
-pub fn object_key_value(key: ObjectKey) -> JsVal {
+fn key_quoted(key: PropertyKey) -> String {
   case key {
-    StringKey(pk) -> types.mk_string(key.to_text(pk))
-    SymbolKey(sym) -> types.mk_symbol(sym)
+    Symbol(..) -> "[symbol]"
+    _ -> "'" <> key.to_text(key) <> "'"
   }
 }
 
-fn object_key_of_value(v: JsVal) -> Option(ObjectKey) {
+pub fn object_key_value(key: PropertyKey) -> JsVal {
+  case key {
+    Symbol(symbol:, ..) -> types.mk_symbol(symbol)
+    _ -> types.mk_string(key.to_text(key))
+  }
+}
+
+fn object_key_of_value(v: JsVal) -> Option(PropertyKey) {
   case types.classify(v) {
-    types.KStr(s) -> Some(StringKey(key.canonical(s)))
-    types.KSym(sym) -> Some(SymbolKey(sym))
+    types.KStr(s) -> Some(key.canonical(s))
+    types.KSym(sym) -> Some(key.symbol(sym))
     _ -> None
   }
 }
@@ -456,7 +440,6 @@ fn alloc_plain(st: Agent, entries: List(#(String, JsVal))) -> #(Handle, Agent) {
     kind: Ordinary,
     proto: Some(object_proto),
     props: prop_map.from_list(props),
-    symbol_props: [],
     elements: types.NoElements,
     extensible: integrity.True,
   )
@@ -469,7 +452,6 @@ pub fn new_object(st: Agent, proto: Option(Handle)) -> #(Handle, Agent) {
       kind: Ordinary,
       proto: proto,
       props: prop_map.new(),
-      symbol_props: [],
       elements: types.NoElements,
       extensible: integrity.True,
     ),
@@ -481,10 +463,9 @@ pub fn new_receiver(st: Agent, proto: Handle) -> #(Handle, Agent) {
   rt_store.cell_new(
     st,
     SShapedObject(
-      shape_id: 0,
+      shape: #(0, dict.new()),
       proto: Some(proto),
       slots: shape_slots_new(),
-      offsets: dict.new(),
     ),
   )
 }
@@ -547,11 +528,9 @@ fn pending_birth(cell: Cell) -> Option(PendingBirth) {
   }
 }
 
-fn is_birth_key(key: ObjectKey) -> Bool {
+fn is_birth_key(key: PropertyKey) -> Bool {
   case key {
-    StringKey(Named(_, "length"))
-    | StringKey(Named(_, "name"))
-    | StringKey(Named(_, "prototype")) -> True
+    Named(_, "length") | Named(_, "name") | Named(_, "prototype") -> True
     _ -> False
   }
 }
@@ -579,7 +558,6 @@ fn settle_birth(
             kind: Ordinary,
             proto: Some(parent),
             props: constructor_props(f),
-            symbol_props: [],
             elements: types.NoElements,
             extensible: integrity.True,
           ),
@@ -614,7 +592,7 @@ fn settle(st: Agent, h: Handle, cell: Cell) -> #(Cell, Agent) {
   }
 }
 
-fn read_settled(st: Agent, h: Handle, key: ObjectKey) -> #(Cell, Agent) {
+fn read_settled(st: Agent, h: Handle, key: PropertyKey) -> #(Cell, Agent) {
   let cell = read_object(st, h)
   case is_birth_key(key) {
     True -> settle(st, h, cell)
@@ -752,7 +730,7 @@ fn would_create_cycle(
 }
 
 // §10.1.8.1 ordinaryget; primitives read without wrapping
-pub fn get_prop(st: Agent, recv: JsVal, key: ObjectKey) -> #(JsVal, Agent) {
+pub fn get_prop(st: Agent, recv: JsVal, key: PropertyKey) -> #(JsVal, Agent) {
   case types.classify(recv) {
     KHandle(h) -> get_from(st, h, key, recv)
     KUndef | KNull ->
@@ -764,7 +742,7 @@ pub fn get_prop(st: Agent, recv: JsVal, key: ObjectKey) -> #(JsVal, Agent) {
           _ -> "undefined"
         }
           <> " (reading '"
-          <> key_text(key)
+          <> key.to_text(key)
           <> "')",
       )
     types.KStr(s) -> primitive_string_get(st, s, key, recv)
@@ -779,7 +757,7 @@ pub fn get_prop(st: Agent, recv: JsVal, key: ObjectKey) -> #(JsVal, Agent) {
 fn primitive_string_get(
   st: Agent,
   s: String,
-  key: ObjectKey,
+  key: PropertyKey,
   recv: JsVal,
 ) -> #(JsVal, Agent) {
   case string_exotic_own_property(s, key) {
@@ -792,22 +770,23 @@ fn primitive_string_get(
 fn get_from(
   st: Agent,
   h: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
   receiver: JsVal,
 ) -> #(JsVal, Agent) {
   case read_object(st, h), key {
-    SObject(kind: ProxyObj(..), ..) as cell, StringKey(Private(..)) ->
-      ordinary_get(st, cell, key, receiver)
+    SObject(kind: ProxyObj(..), ..) as cell, Private(..)
+    | SObject(kind: ModuleNamespace(..), ..) as cell, Symbol(..)
+    -> ordinary_get(st, cell, key, receiver)
     SObject(kind: ProxyObj(target:, handler:, revoked:), ..), _ ->
       proxy_get(st, Proxy(target:, handler:, revoked:), key, receiver)
     // §10.4.6.8, tdz export throws referenceerror
-    SObject(kind: ModuleNamespace(exports:), ..), StringKey(pk) ->
-      namespace_get(st, exports, pk)
+    SObject(kind: ModuleNamespace(exports:), ..), _ ->
+      namespace_get(st, exports, key)
     SObject(
       kind: TypedArrayObj(buffer: buf, elem_kind:, byte_offset:, length:),
       ..,
     ),
-      StringKey(Index(idx))
+      Index(idx)
     -> #(
       buffer.typed_array_element_live(
         st,
@@ -820,15 +799,15 @@ fn get_from(
         |> option.unwrap(types.mk_undefined()),
       st,
     )
-    SObject(kind: TypedArrayObj(..), ..) as cell, StringKey(Named(_, s)) ->
+    SObject(kind: TypedArrayObj(..), ..) as cell, Named(_, s) ->
       case buffer.is_canonical_numeric_string(s) {
         True -> #(types.mk_undefined(), st)
         False -> ordinary_get(st, cell, key, receiver)
       }
     SObject(kind: BytecodeFn(birth: BirthPending(Some(_)), ..), ..) as cell,
-      StringKey(Named(_, "prototype"))
+      Named(_, "prototype")
     | SObject(kind: CompiledFn(birth: BirthPending(Some(_)), ..), ..) as cell,
-      StringKey(Named(_, "prototype"))
+      Named(_, "prototype")
     -> {
       let #(_, st) = settle(st, h, cell)
       get_from(st, h, key, receiver)
@@ -840,7 +819,7 @@ fn get_from(
 fn ordinary_get(
   st: Agent,
   cell: Cell,
-  key: ObjectKey,
+  key: PropertyKey,
   receiver: JsVal,
 ) -> #(JsVal, Agent) {
   let #(own, proto) = own_and_proto_of_cell(st, cell, key)
@@ -872,7 +851,7 @@ pub fn property_get_value(
 pub fn set_prop(
   st: Agent,
   recv: JsVal,
-  key: ObjectKey,
+  key: PropertyKey,
   v: JsVal,
 ) -> #(Bool, Agent) {
   case types.classify(recv) {
@@ -886,14 +865,14 @@ pub fn set_prop(
           _ -> "undefined"
         }
           <> " (setting '"
-          <> key_text(key)
+          <> key.to_text(key)
           <> "')",
       )
     // receiver stays the primitive so no setter means false
     types.KStr(s) ->
       case key {
-        StringKey(Named(_, "length")) -> #(False, st)
-        StringKey(Index(i)) ->
+        Named(_, "length") -> #(False, st)
+        Index(i) ->
           case utf8.char_at(s, i) {
             Some(_) -> #(False, st)
             None -> set_from(st, st.realm.string.prototype, key, v, recv)
@@ -912,12 +891,12 @@ pub fn set_prop(
 fn set_from(
   st: Agent,
   h: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
   v: JsVal,
   receiver: JsVal,
 ) -> #(Bool, Agent) {
   case read_object(st, h), key {
-    SObject(kind: ProxyObj(..), ..) as cell, StringKey(Private(..)) ->
+    SObject(kind: ProxyObj(..), ..) as cell, Private(..) ->
       ordinary_set(st, cell, key, v, receiver)
     SObject(kind: ProxyObj(target:, handler:, revoked:), ..), _ ->
       proxy_set(st, Proxy(target:, handler:, revoked:), key, v, receiver)
@@ -927,7 +906,7 @@ fn set_from(
       kind: TypedArrayObj(buffer: buf, elem_kind:, byte_offset:, length:),
       ..,
     ),
-      StringKey(Index(idx))
+      Index(idx)
     -> {
       let view = buffer.View(buffer: buf, elem_kind:, byte_offset:, length:)
       case same_receiver(receiver, h) {
@@ -952,7 +931,7 @@ fn set_from(
       kind: TypedArrayObj(buffer: buf, elem_kind:, byte_offset:, length:),
       ..,
     ) as cell,
-      StringKey(Named(_, s))
+      Named(_, s)
     ->
       case buffer.is_canonical_numeric_string(s) {
         True ->
@@ -969,9 +948,9 @@ fn set_from(
         False -> ordinary_set(st, cell, key, v, receiver)
       }
     SObject(kind: BytecodeFn(birth: BirthPending(Some(_)), ..), ..) as cell,
-      StringKey(Named(_, "prototype"))
+      Named(_, "prototype")
     | SObject(kind: CompiledFn(birth: BirthPending(Some(_)), ..), ..) as cell,
-      StringKey(Named(_, "prototype"))
+      Named(_, "prototype")
     -> {
       let #(_, st) = settle(st, h, cell)
       set_from(st, h, key, v, receiver)
@@ -991,7 +970,7 @@ fn same_receiver(receiver: JsVal, h: Handle) -> Bool {
 fn ordinary_set(
   st: Agent,
   cell: Cell,
-  key: ObjectKey,
+  key: PropertyKey,
   v: JsVal,
   receiver: JsVal,
 ) -> #(Bool, Agent) {
@@ -1017,50 +996,26 @@ fn ordinary_set(
 fn set_on_receiver(
   st: Agent,
   receiver: JsVal,
-  key: ObjectKey,
+  key: PropertyKey,
   v: JsVal,
 ) -> #(Bool, Agent) {
   case types.classify(receiver) {
     KHandle(recv_h) -> {
       case read_object(st, recv_h), key {
-        SShapedObject(shape_id:, proto:, slots:, offsets:),
-          StringKey(Named(..) as pk)
-        -> set_own_shaped(st, recv_h, shape_id, proto, slots, offsets, pk, v)
-        SObject(kind: ProxyObj(..), ..), StringKey(Named(..))
-        | SObject(kind: ProxyObj(..), ..), StringKey(Index(_))
-        | SObject(kind: ProxyObj(..), ..), SymbolKey(_)
-        -> set_on_proxy_receiver(st, recv_h, key, v)
-        SObject(kind: ModuleNamespace(exports:), ..), StringKey(pk) -> {
-          let _existing = namespace_own_property(st, exports, pk)
+        SShapedObject(..), Index(_) ->
+          set_own(devolve(st, recv_h), recv_h, key, v)
+        SShapedObject(shape:, proto:, slots:), _ ->
+          set_own_shaped(st, recv_h, shape, proto, slots, key, v)
+        SObject(kind: ProxyObj(..), ..), Private(..)
+        | SObject(kind: ModuleNamespace(..), ..), Symbol(..)
+        -> set_own(st, recv_h, key, v)
+        SObject(kind: ProxyObj(..), ..), _ ->
+          set_on_proxy_receiver(st, recv_h, key, v)
+        SObject(kind: ModuleNamespace(exports:), ..), _ -> {
+          let _existing = namespace_own_property(st, exports, key)
           #(False, st)
         }
-        _, _ -> {
-          let st = devolve(st, recv_h)
-          let #(cell, st) = read_settled(st, recv_h, key)
-          let assert SObject(
-            kind:,
-            props:,
-            symbol_props:,
-            elements:,
-            extensible:,
-            ..,
-          ) = cell
-          case key {
-            StringKey(pk) ->
-              set_own_string(
-                st,
-                recv_h,
-                kind,
-                props,
-                elements,
-                extensible,
-                pk,
-                v,
-              )
-            SymbolKey(sym) ->
-              set_own_symbol(st, recv_h, symbol_props, extensible, sym, v)
-          }
-        }
+        _, _ -> set_own(st, recv_h, key, v)
       }
     }
     _ -> #(False, st)
@@ -1071,50 +1026,43 @@ fn set_on_receiver(
 fn set_own_shaped(
   st: Agent,
   h: Handle,
-  shape_id: Int,
+  shape: types.HeldShape,
   proto: Option(Handle),
   slots: types.ShapeSlots,
-  offsets: types.ShapeOffsets,
-  pk: PropertyKey,
+  key: PropertyKey,
   v: JsVal,
 ) -> #(Bool, Agent) {
   let as_dictionary = fn() {
-    set_on_receiver(devolve(st, h), types.mk_object(h), StringKey(pk), v)
+    set_on_receiver(devolve(st, h), types.mk_object(h), key, v)
   }
-  case look_up_shape(offsets, pk) {
-    SlotAt(off) -> {
+  case look_up_shape(shape, key) {
+    SlotAt(_, off) -> {
       let slots = shape_slots_set(slots, off, v)
-      #(
-        True,
-        rt_store.cell_set(
-          st,
-          h,
-          SShapedObject(shape_id:, proto:, slots:, offsets:),
-        ),
-      )
+      #(True, rt_store.cell_set(st, h, SShapedObject(shape:, proto:, slots:)))
     }
     IdTaken -> as_dictionary()
-    NoSlot -> {
-      use <- bool.lazy_guard(
-        dict.size(offsets) >= limits.max_shape_slots,
-        as_dictionary,
-      )
-      case shape_after(st, shape_id, pk) {
-        None -> #(False, st)
-        Some(#(to, offsets, st)) -> {
-          let slots = shape_slots_append(slots, v)
-          #(
-            True,
-            rt_store.cell_set(
-              st,
-              h,
-              SShapedObject(shape_id: to, proto:, slots:, offsets:),
-            ),
-          )
-        }
+    NoSlot ->
+      case append_shaped(st, h, shape, proto, slots, key, v) {
+        Some(st) -> #(True, st)
+        None -> as_dictionary()
       }
-    }
   }
+}
+
+// None when the object is better off as a dictionary
+fn append_shaped(
+  st: Agent,
+  h: Handle,
+  shape: types.HeldShape,
+  proto: Option(Handle),
+  slots: types.ShapeSlots,
+  key: PropertyKey,
+  v: JsVal,
+) -> Option(Agent) {
+  use <- bool.guard(dict.size(shape.1) >= limits.max_shape_slots, None)
+  use #(shape, st) <- option.map(shape_after(st, shape.0, key))
+  let slots = shape_slots_append(slots, v)
+  rt_store.cell_set(st, h, SShapedObject(shape:, proto:, slots:))
 }
 
 // a literal's shape is one step from the empty shape however many keys it has,
@@ -1123,42 +1071,38 @@ fn set_own_shaped(
 pub fn literal_shape(
   st: Agent,
   keys: List(PropertyKey),
-) -> #(Int, types.ShapeOffsets, Agent) {
+) -> #(types.HeldShape, Agent) {
   let store = st.store
   let assert Ok(ShapeDesc(transitions:, ..) as empty) =
     dict.get(store.shapes, 0)
     as "rt_obj: the empty shape is missing (engine invariant)"
   let step = literal_step(keys)
-  let known =
-    dict.get(transitions, step) |> result.map(fn(to) { #(to.0, to.1, st) })
+  let known = dict.get(transitions, step) |> result.map(fn(to) { #(to, st) })
   use <- result.lazy_unwrap(known)
   let to = store.next_shape
   let offsets =
     dict.from_list(
       list.index_map(keys, fn(k, slot) { #(key.id(k), #(k, slot)) }),
     )
+  let held = #(to, offsets)
   let shapes =
     store.shapes
     |> dict.insert(
       0,
-      ShapeDesc(
-        ..empty,
-        transitions: dict.insert(transitions, step, #(to, offsets)),
-      ),
+      ShapeDesc(..empty, transitions: dict.insert(transitions, step, held)),
     )
     |> dict.insert(
       to,
       ShapeDesc(
         slot_count: dict.size(offsets),
-        offsets:,
+        held:,
         transitions: dict.new(),
+        keys: list.reverse(keys),
+        copies: list.all(keys, is_copied),
+        names: None,
       ),
     )
-  #(
-    to,
-    offsets,
-    Agent(..st, store: Store(..store, shapes:, next_shape: to + 1)),
-  )
+  #(held, Agent(..st, store: Store(..store, shapes:, next_shape: to + 1)))
 }
 
 /// a shape for an object with these keys, all different, when they come from data.
@@ -1166,7 +1110,7 @@ pub fn literal_shape(
 pub fn shape_for_data(
   st: Agent,
   keys: List(PropertyKey),
-) -> #(Option(#(Int, types.ShapeOffsets)), Agent) {
+) -> #(Option(types.HeldShape), Agent) {
   let ids = set.from_list(list.map([names.proto, ..keys], key.id))
   let count = list.length(keys)
   let fits =
@@ -1174,8 +1118,8 @@ pub fn shape_for_data(
     && set.size(ids) == count + 1
     && st.store.next_shape < limits.shapes_to_spare
   use <- bool.guard(!fits, #(None, st))
-  let #(shape, offsets, st) = literal_shape(st, keys)
-  #(Some(#(shape, offsets)), st)
+  let #(shape, st) = literal_shape(st, keys)
+  #(Some(shape), st)
 }
 
 // called by name from threaded code
@@ -1192,53 +1136,76 @@ fn joined_step(joined_keys: BitArray) -> types.ShapeStep
 @external(erlang, "arc_rt_obj_ffi", "shape_step")
 pub fn shape_step(key: PropertyKey) -> types.ShapeStep
 
-// the shape one appended key away, made on first use; also called by name
-// from arc_rt_obj_ic_ffi
-pub fn shape_after(
+// the shape one appended key away, made on first use
+fn shape_after(
   st: Agent,
   shape_id: Int,
   pk: PropertyKey,
-) -> Option(#(Int, types.ShapeOffsets, Agent)) {
+) -> Option(#(types.HeldShape, Agent)) {
   let step = shape_step(pk)
   let store = st.store
-  use ShapeDesc(slot_count:, offsets:, transitions:) as from <- option.map(
+  use ShapeDesc(slot_count:, held:, transitions:, keys:, copies:, ..) as from <- option.then(
     dict.get(store.shapes, shape_id) |> option.from_result,
   )
-  let known =
-    dict.get(transitions, step) |> result.map(fn(to) { #(to.0, to.1, st) })
-  use <- result.lazy_unwrap(known)
+  let known = dict.get(transitions, step) |> result.map(fn(to) { #(to, st) })
+  use <- option.lazy_or(option.from_result(known))
+  use <- bool.guard(store.next_shape >= most_shapes(pk), None)
   let to = store.next_shape
-  let offsets = dict.insert(offsets, key.id(pk), #(pk, slot_count))
+  let held = #(to, dict.insert(held.1, key.id(pk), #(pk, slot_count)))
   let shapes =
     store.shapes
     |> dict.insert(
       shape_id,
-      ShapeDesc(
-        ..from,
-        transitions: dict.insert(transitions, step, #(to, offsets)),
-      ),
+      ShapeDesc(..from, transitions: dict.insert(transitions, step, held)),
     )
     |> dict.insert(
       to,
-      ShapeDesc(slot_count: slot_count + 1, offsets:, transitions: dict.new()),
+      ShapeDesc(
+        slot_count: slot_count + 1,
+        held:,
+        transitions: dict.new(),
+        keys: [pk, ..keys],
+        copies: copies && is_copied(pk),
+        names: None,
+      ),
     )
-  #(
-    to,
-    offsets,
-    Agent(..st, store: Store(..store, shapes:, next_shape: to + 1)),
-  )
+  Some(#(held, Agent(..st, store: Store(..store, shapes:, next_shape: to + 1))))
 }
 
-fn set_own_string(
+/// the shape of an object born empty that gets these keys one by one, unless it
+/// should be a dictionary. Called by name from arc_rt_copying_ffi
+pub fn shape_through(
   st: Agent,
-  h: Handle,
-  kind: ObjKind,
-  props: PropMap(Property),
-  elements: JsElements,
-  extensible extensible: Integrity,
-  key key: PropertyKey,
-  v v: JsVal,
-) -> #(Bool, Agent) {
+  keys: List(PropertyKey),
+) -> Option(#(types.HeldShape, Agent)) {
+  let too_many =
+    list.length(keys) > limits.max_shape_slots
+    || st.store.next_shape >= limits.shapes_to_spare
+  use <- bool.guard(too_many, None)
+  use found, key <- list.fold(keys, Some(#(#(1, dict.new()), st)))
+  use #(shape, st) <- option.then(found)
+  shape_after(st, shape.0, key)
+}
+
+fn is_copied(key: PropertyKey) -> Bool {
+  case key {
+    Private(..) | PrivateMethod(..) | Named(_, "__proto__") -> False
+    Named(..) | Index(_) | Symbol(..) -> True
+  }
+}
+
+// how many shapes there can be before this key gets no new one. Code can make a
+// symbol or evaluate a class with private names any number of times
+fn most_shapes(key: PropertyKey) -> Int {
+  case key {
+    Private(..) | PrivateMethod(..) | Symbol(..) -> limits.shapes_to_spare
+    Named(..) | Index(_) -> limits.max_shapes
+  }
+}
+
+fn set_own(st: Agent, h: Handle, key: PropertyKey, v: JsVal) -> #(Bool, Agent) {
+  let #(cell, st) = read_settled(st, h, key)
+  let assert SObject(kind:, props:, elements:, extensible:, ..) = cell
   case kind, key {
     ArrayObj(_), Named(_, "length") ->
       case array_length_writable(props, extensible) {
@@ -1312,7 +1279,7 @@ fn set_own_string(
     TypedArrayObj(..), Named(_, s) ->
       case buffer.is_canonical_numeric_string(s) {
         True -> #(False, st)
-        False -> set_ordinary_string(st, h, props, extensible, key, v)
+        False -> set_ordinary(st, h, props, extensible, key, v)
       }
     ArgumentsObj(..), Index(i) ->
       case prop_map.get(props, key) {
@@ -1350,13 +1317,13 @@ fn set_own_string(
     StringObj(value: s), Index(i) ->
       case utf8.char_at(s, i) {
         Some(_) -> #(False, st)
-        None -> set_ordinary_string(st, h, props, extensible, key, v)
+        None -> set_ordinary(st, h, props, extensible, key, v)
       }
-    _, _ -> set_ordinary_string(st, h, props, extensible, key, v)
+    _, _ -> set_ordinary(st, h, props, extensible, key, v)
   }
 }
 
-fn set_ordinary_string(
+fn set_ordinary(
   st: Agent,
   h: Handle,
   props: PropMap(Property),
@@ -1393,43 +1360,6 @@ fn set_ordinary_string(
   }
 }
 
-fn set_own_symbol(
-  st: Agent,
-  h: Handle,
-  symbol_props: List(#(SymbolId, Property)),
-  extensible extensible: Integrity,
-  sym sym: SymbolId,
-  v v: JsVal,
-) -> #(Bool, Agent) {
-  case list.key_find(symbol_props, sym) {
-    Ok(DataProperty(writable: True, enumerable:, configurable:, seq:, ..)) ->
-      write_symbol_props(
-        st,
-        h,
-        list.key_set(
-          symbol_props,
-          sym,
-          DataProperty(
-            value: v,
-            writable: True,
-            enumerable:,
-            configurable:,
-            seq:,
-          ),
-        ),
-      )
-    Ok(_) -> #(False, st)
-    Error(Nil) ->
-      case extensible == integrity.True {
-        False -> #(False, st)
-        True -> {
-          let #(prop, st) = rt_store.plain_property(st, v)
-          write_symbol_props(st, h, list.key_set(symbol_props, sym, prop))
-        }
-      }
-  }
-}
-
 fn write_props(
   st: Agent,
   h: Handle,
@@ -1439,19 +1369,6 @@ fn write_props(
     rt_store.cell_update(st, h, fn(cell) {
       let assert SObject(..) = cell
       SObject(..cell, props:)
-    })
-  #(True, st)
-}
-
-fn write_symbol_props(
-  st: Agent,
-  h: Handle,
-  symbol_props: List(#(SymbolId, Property)),
-) -> #(Bool, Agent) {
-  let st =
-    rt_store.cell_update(st, h, fn(cell) {
-      let assert SObject(..) = cell
-      SObject(..cell, symbol_props:)
     })
   #(True, st)
 }
@@ -1570,13 +1487,13 @@ fn array_set_length(
 pub fn define_own_prop(
   st: Agent,
   obj: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
   desc: ParsedDesc,
 ) -> #(Bool, Agent) {
   let st = devolve(st, obj)
   // §10.4.2.4 steps 3-6 coerce before oldlendesc is read
   let #(desc, new_len, st) = case read_object(st, obj), key, desc.value {
-    SObject(kind: ArrayObj(_), ..), StringKey(Named(_, "length")), Some(v) -> {
+    SObject(kind: ArrayObj(_), ..), Named(_, "length"), Some(v) -> {
       let #(n, st) = to_array_length(st, v)
       let value = Some(types.mk_int(n))
       #(ParsedDesc(..desc, value:), Some(n), st)
@@ -1584,23 +1501,19 @@ pub fn define_own_prop(
     _, _, _ -> #(desc, None, st)
   }
   let #(cell, st) = read_settled(st, obj, key)
-  let assert SObject(kind:, props:, symbol_props:, elements:, extensible:, ..) =
-    cell
+  let assert SObject(kind:, props:, elements:, extensible:, ..) = cell
   use <- exotic_define(st, kind, key, desc)
   let indexed_kind = case kind {
     ArrayObj(_) | ArgumentsObj(..) -> True
     _ -> False
   }
   let index_blocked = case kind, key {
-    ArrayObj(length:), StringKey(Index(i)) ->
+    ArrayObj(length:), Index(i) ->
       i >= length && !array_length_writable(props, extensible)
     _, _ -> False
   }
   use <- bool.guard(index_blocked, #(False, st))
-  let existing = case key {
-    StringKey(pk) -> own_property_of(st, kind, props, elements, extensible, pk)
-    SymbolKey(sym) -> own_symbol_property_of(symbol_props, sym)
-  }
+  let existing = own_property_of(st, kind, props, elements, extensible, key)
   let ok = case existing {
     None -> extensible == integrity.True
     Some(cur) -> is_compatible_descriptor(desc, cur)
@@ -1623,10 +1536,11 @@ pub fn define_own_prop(
   let new_prop = merge_descriptor(desc, existing, enumerable, configurable, seq)
   case kind, key {
     // a frozen length only takes what it is already
-    ArrayObj(_), StringKey(Named(_, "length"))
-      if extensible == integrity.Frozen
-    -> #(True, st)
-    ArrayObj(length: old_len), StringKey(Named(_, "length") as pk) -> {
+    ArrayObj(_), Named(_, "length") if extensible == integrity.Frozen -> #(
+      True,
+      st,
+    )
+    ArrayObj(length: old_len), Named(_, "length") as pk -> {
       let #(len_ok, st) = case new_len {
         Some(n) -> array_set_length(st, obj, n, old_len)
         None -> #(True, st)
@@ -1644,9 +1558,9 @@ pub fn define_own_prop(
       // exactly one store owns an index: elements or dict
       let st =
         rt_store.cell_update(st, obj, fn(cell) {
-          let assert SObject(props: p, symbol_props: sp, elements: e, ..) = cell
+          let assert SObject(props: p, elements: e, ..) = cell
           case key {
-            StringKey(Index(i) as pk) if indexed_kind ->
+            Index(i) as pk if indexed_kind ->
               case new_prop {
                 DataProperty(
                   value: v,
@@ -1670,14 +1584,11 @@ pub fn define_own_prop(
                     elements: elements.delete(e, i),
                   )
               }
-            StringKey(pk) ->
-              SObject(..cell, props: prop_map.insert(p, pk, new_prop))
-            SymbolKey(sym) ->
-              SObject(..cell, symbol_props: list.key_set(sp, sym, new_prop))
+            _ -> SObject(..cell, props: prop_map.insert(p, key, new_prop))
           }
         })
       let st = case kind, key {
-        ArrayObj(length:), StringKey(Index(i)) if i >= length ->
+        ArrayObj(length:), Index(i) if i >= length ->
           rt_store.cell_update(st, obj, fn(cell) {
             let assert SObject(..) = cell
             SObject(..cell, kind: ArrayObj(i + 1))
@@ -1693,12 +1604,12 @@ pub fn define_own_prop(
 fn exotic_define(
   st: Agent,
   kind: ObjKind,
-  key: ObjectKey,
+  key: PropertyKey,
   desc: ParsedDesc,
   ordinary: fn() -> #(Bool, Agent),
 ) -> #(Bool, Agent) {
   case kind, key {
-    ProxyObj(..), StringKey(Private(..)) -> ordinary()
+    ProxyObj(..), Private(..) -> ordinary()
     ProxyObj(target:, handler:, revoked:), _ ->
       proxy_define_own_property(
         st,
@@ -1706,21 +1617,18 @@ fn exotic_define(
         key,
         desc,
       )
-    ModuleNamespace(..), SymbolKey(_) -> ordinary()
-    ModuleNamespace(exports:), StringKey(pk) ->
-      namespace_define(st, exports, pk, desc)
-    StringObj(value: s), StringKey(Named(_, "length")) -> #(
+    ModuleNamespace(..), Symbol(..) -> ordinary()
+    ModuleNamespace(exports:), _ -> namespace_define(st, exports, key, desc)
+    StringObj(value: s), Named(_, "length") -> #(
       is_compatible_descriptor(desc, string_length_property(s)),
       st,
     )
-    StringObj(value: s), StringKey(Index(i)) ->
+    StringObj(value: s), Index(i) ->
       case string_index_property(s, i) {
         Some(cur) -> #(is_compatible_descriptor(desc, cur), st)
         None -> ordinary()
       }
-    TypedArrayObj(buffer: buf, elem_kind:, byte_offset:, length:),
-      StringKey(Index(idx))
-    ->
+    TypedArrayObj(buffer: buf, elem_kind:, byte_offset:, length:), Index(idx) ->
       typed_array_define_index(
         st,
         buf,
@@ -1730,7 +1638,7 @@ fn exotic_define(
         idx,
         desc,
       )
-    TypedArrayObj(..), StringKey(Named(_, s)) ->
+    TypedArrayObj(..), Named(_, s) ->
       case buffer.is_canonical_numeric_string(s) {
         True -> #(False, st)
         False -> ordinary()
@@ -1925,14 +1833,14 @@ fn accessor_field(
 }
 
 // §10.1.7.1; private keys are invisible here
-pub fn has_prop(st: Agent, recv: JsVal, key: ObjectKey) -> #(Bool, Agent) {
+pub fn has_prop(st: Agent, recv: JsVal, key: PropertyKey) -> #(Bool, Agent) {
   case types.classify(recv) {
     KHandle(h) -> has_from(st, h, key)
     KUndef | KNull ->
       rt_val.throw_type_error(
         st,
         "Cannot use 'in' operator to search for '"
-          <> key_text(key)
+          <> key.to_text(key)
           <> "' in "
           <> case types.classify(recv) {
           KNull -> "null"
@@ -1946,22 +1854,22 @@ pub fn has_prop(st: Agent, recv: JsVal, key: ObjectKey) -> #(Bool, Agent) {
   }
 }
 
-fn has_from(st: Agent, h: Handle, key: ObjectKey) -> #(Bool, Agent) {
+fn has_from(st: Agent, h: Handle, key: PropertyKey) -> #(Bool, Agent) {
   case read_object(st, h), key {
-    _, StringKey(Private(..)) -> #(False, st)
+    _, Private(..) -> #(False, st)
     SObject(kind: ProxyObj(target:, handler:, revoked:), ..), _ ->
       proxy_has(st, Proxy(target:, handler:, revoked:), key)
     SObject(kind: BytecodeFn(birth: BirthPending(Some(_)), ..), ..),
-      StringKey(Named(_, "prototype"))
+      Named(_, "prototype")
     | SObject(kind: CompiledFn(birth: BirthPending(Some(_)), ..), ..),
-      StringKey(Named(_, "prototype"))
+      Named(_, "prototype")
     -> #(True, st)
-    SObject(kind: ModuleNamespace(exports:), symbol_props:, ..), _ -> #(
-      case key {
-        StringKey(pk) -> dict.has_key(exports, key.to_text(pk))
-        SymbolKey(sym) ->
-          option.is_some(own_symbol_property_of(symbol_props, sym))
-      },
+    SObject(kind: ModuleNamespace(..), props:, ..), Symbol(..) -> #(
+      prop_map.has_key(props, key),
+      st,
+    )
+    SObject(kind: ModuleNamespace(exports:), ..), _ -> #(
+      dict.has_key(exports, key.to_text(key)),
       st,
     )
     cell, _ -> {
@@ -1984,118 +1892,95 @@ fn has_from(st: Agent, h: Handle, key: ObjectKey) -> #(Bool, Agent) {
 }
 
 // §10.1.10.1, false when non-configurable
-pub fn delete_prop(st: Agent, obj: Handle, key: ObjectKey) -> #(Bool, Agent) {
+pub fn delete_prop(st: Agent, obj: Handle, key: PropertyKey) -> #(Bool, Agent) {
   let st = devolve(st, obj)
   let #(cell, st) = read_settled(st, obj, key)
-  let assert SObject(kind:, props:, symbol_props:, elements:, extensible:, ..) =
-    cell
-  case key {
-    SymbolKey(sym) ->
-      case kind {
-        ProxyObj(target:, handler:, revoked:) ->
-          proxy_delete(st, Proxy(target:, handler:, revoked:), key)
-        _ ->
-          case list.key_pop(symbol_props, sym) {
-            Ok(#(prop, rest)) ->
-              case types.prop_configurable(prop) {
-                False -> #(False, st)
-                True -> write_symbol_props(st, obj, rest)
-              }
-            Error(Nil) -> #(True, st)
-          }
-      }
-    StringKey(pk) -> {
-      let ordinary_delete = fn() {
-        case prop_map.get(props, pk) {
-          Ok(prop) ->
-            case types.prop_configurable(prop) {
-              False -> #(False, st)
-              True -> write_props(st, obj, prop_map.delete(props, pk))
-            }
-          Error(Nil) -> #(True, st)
+  let assert SObject(kind:, props:, elements:, extensible:, ..) = cell
+  let ordinary_delete = fn() {
+    case prop_map.get(props, key) {
+      Ok(prop) ->
+        case types.prop_configurable(prop) {
+          False -> #(False, st)
+          True -> write_props(st, obj, prop_map.delete(props, key))
         }
-      }
-      case kind, pk {
-        ProxyObj(..), Private(..) -> ordinary_delete()
-        ProxyObj(target:, handler:, revoked:), _ ->
-          proxy_delete(st, Proxy(target:, handler:, revoked:), key)
-        ModuleNamespace(exports:), _ -> #(
-          !dict.has_key(exports, key.to_text(pk)),
-          st,
-        )
-        ArrayObj(_), Named(_, "length") -> #(False, st)
-        ArrayObj(_), Index(i) | ArgumentsObj(..), Index(i) ->
-          case prop_map.get(props, pk) {
-            Ok(prop) ->
-              case types.prop_configurable(prop) {
-                False -> #(False, st)
-                True -> {
-                  let st =
-                    rt_store.cell_update(st, obj, fn(cell) {
-                      let assert SObject(props: p, elements: e, ..) = cell
-                      SObject(
-                        ..cell,
-                        props: prop_map.delete(p, pk),
-                        elements: elements.delete(e, i),
-                      )
-                    })
-                  #(True, st)
-                }
-              }
-            Error(Nil) ->
-              case elements.has(elements, i) {
-                False -> #(True, st)
-                True -> {
-                  use <- bool.guard(!elements_configurable(extensible), #(
-                    False,
-                    st,
-                  ))
-                  let st =
-                    rt_store.cell_update(st, obj, fn(cell) {
-                      let assert SObject(elements: e, ..) = cell
-                      SObject(..cell, elements: elements.delete(e, i))
-                    })
-                  #(True, st)
-                }
-              }
-          }
-        TypedArrayObj(buffer: buf, elem_kind:, byte_offset:, length:),
-          Index(idx)
-        ->
-          case
-            buffer.typed_array_element_live(
-              st,
-              buf,
-              elem_kind,
-              byte_offset,
-              length,
-              idx,
-            )
-          {
-            Some(_) -> #(False, st)
-            None -> #(True, st)
-          }
-        TypedArrayObj(..), Named(_, s) ->
-          case buffer.is_canonical_numeric_string(s) {
-            True -> #(True, st)
-            False -> ordinary_delete()
-          }
-        StringObj(_), Named(_, "length") -> #(False, st)
-        StringObj(value: s), Index(i) ->
-          case utf8.char_at(s, i) {
-            Some(_) -> #(False, st)
-            None -> ordinary_delete()
-          }
-        _, _ -> ordinary_delete()
-      }
+      Error(Nil) -> #(True, st)
     }
+  }
+  case kind, key {
+    ProxyObj(..), Private(..) | ModuleNamespace(..), Symbol(..) ->
+      ordinary_delete()
+    ProxyObj(target:, handler:, revoked:), _ ->
+      proxy_delete(st, Proxy(target:, handler:, revoked:), key)
+    ModuleNamespace(exports:), _ -> #(
+      !dict.has_key(exports, key.to_text(key)),
+      st,
+    )
+    ArrayObj(_), Named(_, "length") -> #(False, st)
+    ArrayObj(_), Index(i) | ArgumentsObj(..), Index(i) ->
+      case prop_map.get(props, key) {
+        Ok(prop) ->
+          case types.prop_configurable(prop) {
+            False -> #(False, st)
+            True -> {
+              let st =
+                rt_store.cell_update(st, obj, fn(cell) {
+                  let assert SObject(props: p, elements: e, ..) = cell
+                  SObject(
+                    ..cell,
+                    props: prop_map.delete(p, key),
+                    elements: elements.delete(e, i),
+                  )
+                })
+              #(True, st)
+            }
+          }
+        Error(Nil) ->
+          case elements.has(elements, i) {
+            False -> #(True, st)
+            True -> {
+              use <- bool.guard(!elements_configurable(extensible), #(False, st))
+              let st =
+                rt_store.cell_update(st, obj, fn(cell) {
+                  let assert SObject(elements: e, ..) = cell
+                  SObject(..cell, elements: elements.delete(e, i))
+                })
+              #(True, st)
+            }
+          }
+      }
+    TypedArrayObj(buffer: buf, elem_kind:, byte_offset:, length:), Index(idx) ->
+      case
+        buffer.typed_array_element_live(
+          st,
+          buf,
+          elem_kind,
+          byte_offset,
+          length,
+          idx,
+        )
+      {
+        Some(_) -> #(False, st)
+        None -> #(True, st)
+      }
+    TypedArrayObj(..), Named(_, s) ->
+      case buffer.is_canonical_numeric_string(s) {
+        True -> #(True, st)
+        False -> ordinary_delete()
+      }
+    StringObj(_), Named(_, "length") -> #(False, st)
+    StringObj(value: s), Index(i) ->
+      case utf8.char_at(s, i) {
+        Some(_) -> #(False, st)
+        None -> ordinary_delete()
+      }
+    _, _ -> ordinary_delete()
   }
 }
 
 // §10.1.11 / §10.5.11; settles pending fn birth props first
-pub fn own_keys(st: Agent, obj: Handle) -> #(List(ObjectKey), Agent) {
+pub fn own_keys(st: Agent, obj: Handle) -> #(List(PropertyKey), Agent) {
   case read_object(st, obj) {
-    SShapedObject(offsets:, ..) -> #(shaped_own_keys(offsets), st)
+    SShapedObject(shape:, ..) -> #(shaped_own_keys(shape.1), st)
     cell -> {
       let #(cell, st) = settle(st, obj, cell)
       sobject_own_keys(st, cell)
@@ -2104,10 +1989,10 @@ pub fn own_keys(st: Agent, obj: Handle) -> #(List(ObjectKey), Agent) {
 }
 
 @external(erlang, "arc_rt_obj_ffi", "shaped_own_keys")
-fn shaped_own_keys(offsets: types.ShapeOffsets) -> List(ObjectKey)
+fn shaped_own_keys(offsets: types.ShapeOffsets) -> List(PropertyKey)
 
-fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(ObjectKey), Agent) {
-  let assert SObject(kind:, props:, symbol_props:, elements:, ..) = cell
+fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(PropertyKey), Agent) {
+  let assert SObject(kind:, props:, elements:, ..) = cell
   use <- proxy_or(kind, proxy_own_keys(st, _))
   let has_virtual_length = case kind {
     ArrayObj(_) | StringObj(_) -> True
@@ -2131,14 +2016,15 @@ fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(ObjectKey), Agent) {
       ))
     _ -> []
   }
-  let #(dict_idx, named) =
-    prop_map.fold(props, #([], []), fn(acc, k, prop) {
-      let #(idx, named) = acc
+  let #(dict_idx, named, symbols) =
+    prop_map.fold(props, #([], [], []), fn(acc, k, prop) {
+      let #(idx, named, symbols) = acc
       case k {
-        Index(i) -> #([i, ..idx], named)
+        Index(i) -> #([i, ..idx], named, symbols)
         Named(_, "length") if has_virtual_length -> acc
-        Private(..) -> acc
-        Named(..) -> #(idx, [#(types.prop_seq(prop), k), ..named])
+        Private(..) | PrivateMethod(..) -> acc
+        Named(..) -> #(idx, [#(types.prop_seq(prop), k), ..named], symbols)
+        Symbol(..) -> #(idx, named, [#(types.prop_seq(prop), k), ..symbols])
       }
     })
   let named = case kind {
@@ -2150,16 +2036,19 @@ fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(ObjectKey), Agent) {
   let index_keys =
     list.append(elem_idx, dict_idx)
     |> list.sort(int.compare)
-    |> list.map(fn(i) { StringKey(Index(i)) })
+    |> list.map(fn(i) { Index(i) })
   let length_key = case has_virtual_length {
-    True -> [StringKey(names.length)]
+    True -> [names.length]
     False -> []
   }
-  let named_keys =
-    list.sort(named, fn(a, b) { int.compare(a.0, b.0) })
-    |> list.map(fn(pair) { StringKey(pair.1) })
-  let symbol_keys = list.map(symbol_props, fn(pair) { SymbolKey(pair.0) })
-  #(list.flatten([index_keys, length_key, named_keys, symbol_keys]), st)
+  let in_order = fn(found: List(#(Int, PropertyKey))) {
+    list.sort(found, fn(a, b) { int.compare(a.0, b.0) })
+    |> list.map(fn(pair) { pair.1 })
+  }
+  #(
+    list.flatten([index_keys, length_key, in_order(named), in_order(symbols)]),
+    st,
+  )
 }
 
 // §7.3.23, per-key descriptor read is observable
@@ -2172,13 +2061,13 @@ pub fn enumerable_own_keys(
     list.fold(keys, #([], st), fn(acc, key) {
       let #(found, st) = acc
       case key {
-        SymbolKey(_) -> acc
-        StringKey(pk) -> {
+        Symbol(..) -> acc
+        _ -> {
           let #(prop, st) = get_own_property(st, obj, key)
           case prop {
             Some(p) ->
               case types.prop_enumerable(p) {
-                True -> #([pk, ..found], st)
+                True -> #([key, ..found], st)
                 False -> #(found, st)
               }
             None -> #(found, st)
@@ -2199,8 +2088,8 @@ pub fn enumerable_own_entries(
     list.fold(keys, #([], st), fn(acc, k) {
       let #(found, st) = acc
       case k {
-        SymbolKey(_) -> acc
-        StringKey(pk) -> {
+        Symbol(..) -> acc
+        _ -> {
           let #(prop, st) = get_own_property(st, obj, k)
           let enumerable =
             option.map(prop, types.prop_enumerable) |> option.unwrap(False)
@@ -2208,7 +2097,7 @@ pub fn enumerable_own_entries(
             False -> #(found, st)
             True -> {
               let #(v, st) = get_prop(st, types.mk_object(obj), k)
-              #([#(key.to_text(pk), v), ..found], st)
+              #([#(key.to_text(k), v), ..found], st)
             }
           }
         }
@@ -2223,7 +2112,7 @@ pub fn for_in_keys(st: Agent, obj: JsVal) -> #(List(JsVal), Agent) {
     KUndef | KNull -> #([], st)
     KHandle(h) ->
       case plain_for_in_keys(st, obj) {
-        PlainKeys(keys) -> #(keys, st)
+        PlainKeys(keys, st) -> #(keys, st)
         Miss ->
           for_in_keys_loop(
             st,
@@ -2246,12 +2135,40 @@ pub type PlainCopy {
   CopyMiss
 }
 
-@external(erlang, "arc_rt_obj_ffi", "plain_copy_data_props")
+@external(erlang, "arc_rt_copying_ffi", "copy")
 pub fn plain_copy_data_props(
   st: Agent,
   target: JsVal,
   source: JsVal,
 ) -> PlainCopy
+
+// Object.assign of plain data, unless a setter or a read-only property is in
+// the way
+@external(erlang, "arc_rt_copying_ffi", "assign")
+pub fn plain_assign(st: Agent, target: JsVal, source: JsVal) -> PlainCopy
+
+/// a new object or array made from an object's plain data
+pub type MadeOfPlain {
+  Made(Handle, Agent)
+  NotPlain
+}
+
+// the rest of plain data in a new object
+@external(erlang, "arc_rt_copying_ffi", "rest")
+pub fn plain_rest(
+  st: Agent,
+  source: JsVal,
+  excluded: List(PropertyKey),
+) -> MadeOfPlain
+
+@external(erlang, "arc_rt_copying_ffi", "keys")
+pub fn plain_keys(st: Agent, obj: JsVal) -> MadeOfPlain
+
+@external(erlang, "arc_rt_copying_ffi", "values")
+pub fn plain_values(st: Agent, obj: JsVal) -> MadeOfPlain
+
+@external(erlang, "arc_rt_copying_ffi", "entries")
+pub fn plain_entries(st: Agent, obj: JsVal) -> MadeOfPlain
 
 @external(erlang, "arc_rt_obj_ffi", "set_named")
 pub fn set_named(
@@ -2262,13 +2179,13 @@ pub fn set_named(
   strict strict: Bool,
 ) -> Agent
 
-// plain chains only, see arc_rt_obj_ffi
+// plain chains only, see arc_rt_copying_ffi
 type PlainKeys {
-  PlainKeys(List(JsVal))
+  PlainKeys(List(JsVal), Agent)
   Miss
 }
 
-@external(erlang, "arc_rt_obj_ffi", "plain_for_in_keys")
+@external(erlang, "arc_rt_copying_ffi", "for_in")
 fn plain_for_in_keys(st: Agent, obj: JsVal) -> PlainKeys
 
 // non-enumerable own key still shadows proto keys; fuel bounds trap loops
@@ -2286,9 +2203,9 @@ fn for_in_keys_loop(
         list.fold(keys, #(acc, seen, st), fn(state, key) {
           let #(a, s, st) = state
           case key {
-            SymbolKey(_) -> state
-            StringKey(pk) -> {
-              let name = key.to_text(pk)
+            Symbol(..) -> state
+            _ -> {
+              let name = key.to_text(key)
               case set.contains(s, name) {
                 True -> state
                 False -> {
@@ -2316,7 +2233,7 @@ fn for_in_keys_loop(
 pub fn get_prop_with_receiver(
   st: Agent,
   h: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
   receiver: JsVal,
 ) -> #(JsVal, Agent) {
   get_from(st, h, key, receiver)
@@ -2325,7 +2242,7 @@ pub fn get_prop_with_receiver(
 pub fn set_prop_with_receiver(
   st: Agent,
   h: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
   v: JsVal,
   receiver: JsVal,
 ) -> #(Bool, Agent) {
@@ -2336,23 +2253,24 @@ pub fn set_prop_with_receiver(
 pub fn get_own_property(
   st: Agent,
   h: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
 ) -> #(Option(Property), Agent) {
   case read_object(st, h), key {
-    cell, StringKey(Private(..)) -> #(
+    cell, Private(..) -> #(own_and_proto_of_cell(st, cell, key).0, st)
+    SObject(kind: ProxyObj(target:, handler:, revoked:), ..), _ ->
+      proxy_get_own_property(st, Proxy(target:, handler:, revoked:), key)
+    SObject(kind: ModuleNamespace(..), ..) as cell, Symbol(..) -> #(
       own_and_proto_of_cell(st, cell, key).0,
       st,
     )
-    SObject(kind: ProxyObj(target:, handler:, revoked:), ..), _ ->
-      proxy_get_own_property(st, Proxy(target:, handler:, revoked:), key)
-    SObject(kind: ModuleNamespace(exports:), ..), StringKey(pk) -> #(
-      namespace_own_property(st, exports, pk),
+    SObject(kind: ModuleNamespace(exports:), ..), _ -> #(
+      namespace_own_property(st, exports, key),
       st,
     )
     SObject(kind: BytecodeFn(birth: BirthPending(Some(_)), ..), ..) as cell,
-      StringKey(Named(_, "prototype"))
+      Named(_, "prototype")
     | SObject(kind: CompiledFn(birth: BirthPending(Some(_)), ..), ..) as cell,
-      StringKey(Named(_, "prototype"))
+      Named(_, "prototype")
     -> {
       let #(cell, st) = settle(st, h, cell)
       #(own_and_proto_of_cell(st, cell, key).0, st)
@@ -2365,7 +2283,7 @@ pub fn get_own_property(
 pub fn ordinary_own_property(
   st: Agent,
   h: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
 ) -> Option(Property) {
   let #(own, _proto) = read_own_and_proto(st, h, key)
   own
@@ -2374,7 +2292,7 @@ pub fn ordinary_own_property(
 pub fn own_property(
   st: Agent,
   h: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
 ) -> #(Option(Property), Agent) {
   let #(cell, st) = read_settled(st, h, key)
   #(own_and_proto_of_cell(st, cell, key).0, st)
@@ -2429,7 +2347,7 @@ fn owns_its_properties(kind: ObjKind) -> Bool {
 pub fn lock_at_once(st: Agent, h: Handle, level: Integrity) -> Option(Agent) {
   let st = devolve(st, h)
   let #(cell, st) = settle(st, h, read_object(st, h))
-  let assert SObject(kind:, props:, symbol_props:, extensible:, ..) = cell
+  let assert SObject(kind:, props:, extensible:, ..) = cell
   use <- bool.guard(!owns_its_properties(kind), None)
   use <- bool.guard(is_locked(extensible, level), Some(st))
   let lock = fn(prop) {
@@ -2447,11 +2365,10 @@ pub fn lock_at_once(st: Agent, h: Handle, level: Integrity) -> Option(Agent) {
     ..cell,
     props: prop_map.map_values(props, fn(key, prop) {
       case key {
-        Private(..) -> prop
-        Index(_) | Named(..) -> lock(prop)
+        Private(..) | PrivateMethod(..) -> prop
+        Index(_) | Named(..) | Symbol(..) -> lock(prop)
       }
     }),
-    symbol_props: list.map(symbol_props, pair.map_second(_, lock)),
     extensible: level,
   )
   |> rt_store.cell_set(st, h, _)
@@ -2471,7 +2388,7 @@ pub fn locked_at_once(
 ) -> Option(#(Bool, Agent)) {
   let #(cell, st) = settle(st, h, read_object(st, h))
   case cell {
-    SObject(kind:, props:, symbol_props:, elements:, extensible:, ..) -> {
+    SObject(kind:, props:, elements:, extensible:, ..) -> {
       use <- bool.guard(!owns_its_properties(kind), None)
       use <- bool.guard(is_locked(extensible, level), Some(#(True, st)))
       let locked = fn(prop) {
@@ -2492,11 +2409,10 @@ pub fn locked_at_once(
       let all_locked =
         length_locked
         && elements.indices(elements) == []
-        && list.all(symbol_props, fn(entry) { locked(entry.1) })
         && prop_map.fold(props, True, fn(acc, key, prop) {
           case key {
-            Private(..) -> acc
-            Index(_) | Named(..) -> acc && locked(prop)
+            Private(..) | PrivateMethod(..) -> acc
+            Index(_) | Named(..) | Symbol(..) -> acc && locked(prop)
           }
         })
       Some(#(all_locked, st))
@@ -2513,13 +2429,12 @@ pub fn module_namespace_cell(
   SObject(
     kind: ModuleNamespace(exports:),
     proto: None,
-    props: prop_map.new(),
-    symbol_props: [
+    props: prop_map.from_list([
       #(
-        types.symbol_to_string_tag,
+        names.symbol_to_string_tag,
         types.frozen_property(types.mk_string(tag), 0),
       ),
-    ],
+    ]),
     elements: NoElements,
     extensible: integrity.False,
   )
@@ -2623,8 +2538,7 @@ fn proxy_trap(st: Agent, p: Proxy, name: String) -> #(Option(JsVal), Agent) {
       "Cannot perform '" <> name <> "' on a proxy that has been revoked",
     )
   })
-  let #(trap, st) =
-    get_prop(st, types.mk_object(p.handler), StringKey(named(name)))
+  let #(trap, st) = get_prop(st, types.mk_object(p.handler), named(name))
   case types.classify(trap) {
     KUndef | KNull -> #(None, st)
     _ -> {
@@ -2766,7 +2680,7 @@ fn proxy_prevent_extensions(st: Agent, p: Proxy) -> #(Bool, Agent) {
 fn proxy_get_own_property(
   st: Agent,
   p: Proxy,
-  key: ObjectKey,
+  key: PropertyKey,
 ) -> #(Option(Property), Agent) {
   let #(trap, st) = proxy_trap(st, p, "getOwnPropertyDescriptor")
   case trap {
@@ -2877,7 +2791,7 @@ fn proxy_get_own_property(
 fn proxy_define_own_property(
   st: Agent,
   p: Proxy,
-  key: ObjectKey,
+  key: PropertyKey,
   desc: ParsedDesc,
 ) -> #(Bool, Agent) {
   let #(trap, st) = proxy_trap(st, p, "defineProperty")
@@ -2957,7 +2871,7 @@ fn proxy_define_own_property(
 }
 
 // §10.5.7
-fn proxy_has(st: Agent, p: Proxy, key: ObjectKey) -> #(Bool, Agent) {
+fn proxy_has(st: Agent, p: Proxy, key: PropertyKey) -> #(Bool, Agent) {
   let #(trap, st) = proxy_trap(st, p, "has")
   case trap {
     None -> has_from(st, p.target, key)
@@ -3003,7 +2917,7 @@ fn proxy_has(st: Agent, p: Proxy, key: ObjectKey) -> #(Bool, Agent) {
 fn proxy_get(
   st: Agent,
   p: Proxy,
-  key: ObjectKey,
+  key: PropertyKey,
   receiver: JsVal,
 ) -> #(JsVal, Agent) {
   let #(trap, st) = proxy_trap(st, p, "get")
@@ -3050,7 +2964,7 @@ fn proxy_get(
 fn proxy_set(
   st: Agent,
   p: Proxy,
-  key: ObjectKey,
+  key: PropertyKey,
   v: JsVal,
   receiver: JsVal,
 ) -> #(Bool, Agent) {
@@ -3096,7 +3010,7 @@ fn proxy_set(
 fn set_on_proxy_receiver(
   st: Agent,
   recv_h: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
   v: JsVal,
 ) -> #(Bool, Agent) {
   let #(existing, st) = get_own_property(st, recv_h, key)
@@ -3131,7 +3045,7 @@ fn set_on_proxy_receiver(
 }
 
 // §10.5.10
-fn proxy_delete(st: Agent, p: Proxy, key: ObjectKey) -> #(Bool, Agent) {
+fn proxy_delete(st: Agent, p: Proxy, key: PropertyKey) -> #(Bool, Agent) {
   let #(trap, st) = proxy_trap(st, p, "deleteProperty")
   case trap {
     None -> delete_prop(st, p.target, key)
@@ -3172,7 +3086,7 @@ fn proxy_delete(st: Agent, p: Proxy, key: ObjectKey) -> #(Bool, Agent) {
 }
 
 // §10.5.11
-fn proxy_own_keys(st: Agent, p: Proxy) -> #(List(ObjectKey), Agent) {
+fn proxy_own_keys(st: Agent, p: Proxy) -> #(List(PropertyKey), Agent) {
   let #(trap, st) = proxy_trap(st, p, "ownKeys")
   case trap {
     None -> own_keys(st, p.target)
@@ -3237,10 +3151,10 @@ fn lazy_guard_found(
 fn partition_configurable(
   st: Agent,
   target: Handle,
-  keys: List(ObjectKey),
-  nonconf: List(ObjectKey),
-  conf: List(ObjectKey),
-) -> #(#(List(ObjectKey), List(ObjectKey)), Agent) {
+  keys: List(PropertyKey),
+  nonconf: List(PropertyKey),
+  conf: List(PropertyKey),
+) -> #(#(List(PropertyKey), List(PropertyKey)), Agent) {
   case keys {
     [] -> #(#(list.reverse(nonconf), list.reverse(conf)), st)
     [k, ..rest] -> {
@@ -3256,7 +3170,10 @@ fn partition_configurable(
   }
 }
 
-fn has_duplicate_keys(keys: List(ObjectKey), seen: List(ObjectKey)) -> Bool {
+fn has_duplicate_keys(
+  keys: List(PropertyKey),
+  seen: List(PropertyKey),
+) -> Bool {
   case keys {
     [] -> False
     [k, ..rest] ->
@@ -3268,10 +3185,10 @@ fn has_duplicate_keys(keys: List(ObjectKey), seen: List(ObjectKey)) -> Bool {
 }
 
 // §7.3.20 createlistfromarraylike, property-key
-fn keys_from_array_like(st: Agent, v: JsVal) -> #(List(ObjectKey), Agent) {
+fn keys_from_array_like(st: Agent, v: JsVal) -> #(List(PropertyKey), Agent) {
   case types.classify(v) {
     KHandle(_) -> {
-      let #(len_v, st) = get_prop(st, v, StringKey(names.length))
+      let #(len_v, st) = get_prop(st, v, names.length)
       let #(len, st) = rt_val.to_length(st, len_v)
       use <- bool.lazy_guard(len > limits.max_iteration, fn() {
         rt_val.throw_range_error(
@@ -3294,10 +3211,10 @@ fn gather_keys_via_get(
   obj: JsVal,
   idx: Int,
   len: Int,
-  acc: List(ObjectKey),
-) -> #(List(ObjectKey), Agent) {
+  acc: List(PropertyKey),
+) -> #(List(PropertyKey), Agent) {
   use <- bool.guard(idx >= len, #(list.reverse(acc), st))
-  let #(item, st) = get_prop(st, obj, StringKey(key.index(idx)))
+  let #(item, st) = get_prop(st, obj, key.index(idx))
   case object_key_of_value(item) {
     Some(k) -> gather_keys_via_get(st, obj, idx + 1, len, [k, ..acc])
     None ->
@@ -3340,7 +3257,7 @@ fn read_desc_field(
   obj: JsVal,
   name: String,
 ) -> #(Option(JsVal), Agent) {
-  let key = StringKey(named(name))
+  let key = named(name)
   let #(present, st) = has_prop(st, obj, key)
   case present {
     False -> #(None, st)
@@ -3465,17 +3382,20 @@ fn compatible_descriptor(
 pub fn define_own_data(
   st: Agent,
   h: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
   value: JsVal,
   writable writable: Bool,
   enumerable enumerable: Bool,
   configurable configurable: Bool,
 ) -> #(Bool, Agent) {
-  case key, writable && enumerable && configurable {
-    StringKey(Named(..) as pk), True ->
+  let plain = writable && enumerable && configurable
+  case key, plain {
+    Index(_), _ | _, False ->
+      write_own_data(st, h, key, value, writable:, enumerable:, configurable:)
+    _, True ->
       case rt_store.cell_get(st, h) {
-        SShapedObject(shape_id:, proto:, slots:, offsets:) ->
-          set_own_shaped(st, h, shape_id, proto, slots, offsets, pk, value)
+        SShapedObject(shape:, proto:, slots:) ->
+          set_own_shaped(st, h, shape, proto, slots, key, value)
         _ ->
           write_own_data(
             st,
@@ -3487,15 +3407,56 @@ pub fn define_own_data(
             configurable: True,
           )
       }
-    _, _ ->
-      write_own_data(st, h, key, value, writable, enumerable, configurable)
   }
+}
+
+/// adds a field (`Private`) or a method (`PrivateMethod`) to an object that
+/// was seen not to have the name
+pub fn add_private(st: Agent, h: Handle, key: PropertyKey, v: JsVal) -> Agent {
+  let in_shape = case rt_store.cell_get(st, h) {
+    SShapedObject(shape:, proto:, slots:) ->
+      append_shaped(st, h, shape, proto, slots, key, v)
+    _ -> None
+  }
+  use <- option.lazy_unwrap(in_shape)
+  let writable = case key {
+    PrivateMethod(..) -> False
+    _ -> True
+  }
+  let #(seq, st) = rt_store.next_prop_seq(st)
+  let prop =
+    DataProperty(
+      value: v,
+      writable:,
+      enumerable: False,
+      configurable: True,
+      seq:,
+    )
+  use cell <- rt_store.cell_update(st, h)
+  let assert SObject(props:, ..) as cell = as_sobject(cell)
+    as "rt_obj: a private name is added to an object (engine invariant)"
+  SObject(..cell, props: prop_map.insert(props, key, prop))
+}
+
+/// gives a private field the object was seen to have a new value
+pub fn write_private(
+  st: Agent,
+  h: Handle,
+  key: PropertyKey,
+  v: JsVal,
+) -> Agent {
+  let #(_, st) = case rt_store.cell_get(st, h) {
+    SShapedObject(shape:, proto:, slots:) ->
+      set_own_shaped(st, h, shape, proto, slots, key, v)
+    _ -> set_own(st, h, key, v)
+  }
+  st
 }
 
 fn write_own_data(
   st: Agent,
   h: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
   value: JsVal,
   writable writable: Bool,
   enumerable enumerable: Bool,
@@ -3519,7 +3480,7 @@ fn write_own_data(
 pub fn define_own_accessor(
   st: Agent,
   h: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
   get: Option(JsVal),
   set: Option(JsVal),
   enumerable enumerable: Bool,
@@ -3542,36 +3503,20 @@ pub fn define_own_accessor(
 @external(erlang, "erlang", "is_list")
 fn is_list(a: a) -> Bool
 
-// called by name from arc_rt_obj_ffi
-pub fn get_prop_untyped_key(st: Agent, recv: JsVal, key: k) -> #(JsVal, Agent) {
-  get_prop(st, recv, rt_store.as_object_key(key))
-}
-
-// called by name from arc_rt_obj_ffi
-pub fn set_prop_untyped_key(
-  st: Agent,
-  recv: JsVal,
-  key: k,
-  v: JsVal,
-) -> #(Bool, Agent) {
-  set_prop(st, recv, rt_store.as_object_key(key), v)
-}
-
 // §13.15.2 strict putvalue throws; called by name from arc_rt_obj_ffi
-pub fn set_prop_strict_untyped_key(
+pub fn set_prop_strict(
   st: Agent,
   recv: JsVal,
-  key: k,
+  key: PropertyKey,
   v: JsVal,
 ) -> #(Bool, Agent) {
-  let object_key = rt_store.as_object_key(key)
-  let #(ok, st) = set_prop(st, recv, object_key, v)
+  let #(ok, st) = set_prop(st, recv, key, v)
   case ok {
     True -> #(True, st)
     False ->
       rt_val.throw_type_error(
         st,
-        "Cannot assign to read only property '" <> key_text(object_key) <> "'",
+        "Cannot assign to read only property '" <> key.to_text(key) <> "'",
       )
   }
 }
@@ -3580,7 +3525,7 @@ pub fn set_prop_strict_untyped_key(
 pub fn delete_prop_strict(
   st: Agent,
   obj: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
 ) -> #(Bool, Agent) {
   let #(deleted, st) = delete_prop(st, obj, key)
   case deleted {
@@ -3588,7 +3533,7 @@ pub fn delete_prop_strict(
     False ->
       rt_val.throw_type_error(
         st,
-        "Cannot delete property '" <> key_text(key) <> "'",
+        "Cannot delete property '" <> key.to_text(key) <> "'",
       )
   }
 }
@@ -3598,7 +3543,7 @@ pub fn delete_prop_strict(
 pub fn create_data_prop(
   st: Agent,
   recv: JsVal,
-  key: k,
+  key: PropertyKey,
   v: JsVal,
 ) -> #(Bool, Agent)
 
@@ -3606,17 +3551,16 @@ pub fn create_data_prop(
 pub fn create_data_prop_general(
   st: Agent,
   recv: JsVal,
-  key: k,
+  key: PropertyKey,
   v: JsVal,
 ) -> #(Bool, Agent) {
   case types.classify(recv) {
     KHandle(h) -> {
-      let object_key = rt_store.as_object_key(key)
       let #(ok, st) =
         define_own_data(
           st,
           h,
-          object_key,
+          key,
           v,
           writable: True,
           enumerable: True,
@@ -3627,7 +3571,7 @@ pub fn create_data_prop_general(
         False ->
           rt_val.throw_type_error(
             st,
-            "Cannot define property '" <> key_text(object_key) <> "'",
+            "Cannot define property '" <> key.to_text(key) <> "'",
           )
       }
     }
@@ -3635,7 +3579,7 @@ pub fn create_data_prop_general(
       rt_val.throw_type_error(
         st,
         "Cannot define property '"
-          <> key_text(rt_store.as_object_key(key))
+          <> key.to_text(key)
           <> "' on "
           <> case types.classify(recv) {
           KNull -> "null"
@@ -3661,16 +3605,8 @@ pub fn new_arguments(
   }
   let elements = tree_array.from_list(args)
   let realm = st.realm
-  let symbol_props = case
-    ordinary_own_property(
-      st,
-      realm.array.prototype,
-      SymbolKey(types.symbol_iterator),
-    )
-  {
-    Some(values_prop) -> [#(types.symbol_iterator, values_prop)]
-    None -> []
-  }
+  let iterator_prop =
+    ordinary_own_property(st, realm.array.prototype, names.symbol_iterator)
   let #(h, st) = {
     use seq <- rt_store.cell_new_with(st, 2)
     let length_prop =
@@ -3701,14 +3637,14 @@ pub fn new_arguments(
         )
       }
     }
+    let named = [#(names.length, length_prop), #(names.callee, callee_prop)]
     SObject(
       kind: ArgumentsObj(length: len, mapped: mapped_boxes),
       proto: realm.shared.object_proto,
-      props: prop_map.from_list([
-        #(names.length, length_prop),
-        #(names.callee, callee_prop),
-      ]),
-      symbol_props:,
+      props: prop_map.from_list(case iterator_prop {
+        Some(values) -> [#(names.symbol_iterator, values), ..named]
+        None -> named
+      }),
       elements: Dense(elements),
       extensible: integrity.True,
     )
@@ -3727,7 +3663,6 @@ pub fn new_array(st: Agent, elems: List(JsVal)) -> #(JsVal, Agent) {
         kind: ArrayObj(length: len),
         proto: st.realm.shared.array_proto,
         props: prop_map.new(),
-        symbol_props: [],
         elements: Dense(elements),
         extensible: integrity.True,
       ),

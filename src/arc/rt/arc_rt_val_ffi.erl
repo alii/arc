@@ -24,7 +24,7 @@ private_name_key({?KEY_PRIVATE, _, _} = K) -> K.
 classify({?HANDLE_TAG, _} = H) -> {k_handle, H};
 classify({?STR_TAG, B, _, _}) -> {k_str, B};
 classify({js_bigint, N}) -> {k_big, N};
-classify({js_sym, S}) -> {k_sym, S};
+classify({?KEY_SYMBOL, _, S}) -> {k_sym, S};
 classify(N) when is_integer(N) -> {k_num, {j_int, N}};
 classify(B) when is_binary(B) -> {k_str, B};
 classify(undefined) -> k_undef;
@@ -44,9 +44,10 @@ type_of(_, N) when is_number(N) -> <<"number">>;
 type_of(_, B) when is_binary(B) -> <<"string">>;
 type_of(St, {?HANDLE_TAG, Id} = V) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
-        {?SSHAPEDOBJECT_TAG, _, _, _, _} -> <<"object">>;
-        {?SOBJECT_TAG, Kind, _, _, _, _, _} when is_atom(Kind) -> <<"object">>;
-        {?SOBJECT_TAG, Kind, _, _, _, _, _} ->
+        Cell when ?IS_SHAPED(Cell) -> <<"object">>;
+        {?SARRAY_TAG, _, _} -> <<"object">>;
+        {?SOBJECT_TAG, Kind, _, _, _, _} when is_atom(Kind) -> <<"object">>;
+        {?SOBJECT_TAG, Kind, _, _, _, _} ->
             case element(1, Kind) of
                 ?COMPILEDFN_TAG -> <<"function">>;
                 ?BYTECODEFN_TAG -> <<"function">>;
@@ -75,7 +76,7 @@ to_boolean_i32(B) when is_binary(B) -> 1;
 to_boolean_i32({?STR_TAG, _, _, _}) -> 1;
 to_boolean_i32({js_bigint, 0}) -> 0;
 to_boolean_i32({js_bigint, _}) -> 1;
-to_boolean_i32({js_sym, _}) -> 1;
+to_boolean_i32({?KEY_SYMBOL, _, _}) -> 1;
 to_boolean_i32({?HANDLE_TAG, _}) -> 1;
 to_boolean_i32(js_tdz) -> 0.
 
@@ -95,7 +96,7 @@ to_boolean(B) when is_binary(B) -> true;
 to_boolean({?STR_TAG, _, _, _}) -> true;
 to_boolean({js_bigint, 0}) -> false;
 to_boolean({js_bigint, _}) -> true;
-to_boolean({js_sym, _}) -> true;
+to_boolean({?KEY_SYMBOL, _, _}) -> true;
 to_boolean({?HANDLE_TAG, _}) -> true;
 to_boolean(js_tdz) -> false.
 
@@ -117,13 +118,13 @@ same_value_zero(A, B) -> strict_eq(A, B).
 
 property_key_of(N)
   when is_integer(N), N >= 0, N =< ?MAX_ARRAY_INDEX ->
-    {?STRINGKEY_TAG, {?KEY_INDEX, N}};
+    {?KEY_INDEX, N};
 property_key_of(B) when is_binary(B) ->
-    {?STRINGKEY_TAG, canonical_key_bin(B)};
+    canonical_key_bin(B);
 property_key_of({?STR_TAG, B, _, _}) ->
-    {?STRINGKEY_TAG, arc_bytecode_key_ffi:named(B)};
-property_key_of({js_sym, S}) ->
-    {?SYMBOLKEY_TAG, S};
+    arc_bytecode_key_ffi:named(B);
+property_key_of({?KEY_SYMBOL, _, _} = K) ->
+    K;
 property_key_of(_) -> miss.
 
 canonical_key_bin(<<C, _/binary>> = B) when C >= $0, C =< $9 ->
@@ -178,7 +179,8 @@ mk_built_string(S) -> arc_rt_js_string_ffi:from_text(?SETTLED(S)).
 
 mk_bigint(N) -> {js_bigint, N}.
 
-mk_symbol(S) -> {js_sym, S}.
+%% so that a symbol is the key of the properties it names
+mk_symbol(S) -> arc_bytecode_key_ffi:symbol(S).
 
 mk_object(H) -> H.
 
