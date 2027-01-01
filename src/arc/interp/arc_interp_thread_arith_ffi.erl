@@ -623,6 +623,24 @@ unary(pos, N, Pc) when ?IS_OP(N) ->
            true -> unary_general(T, St, ?ENV, N, Pc, pos)
         end
     end;
+unary(to_numeric, N, Pc) when ?IS_OP(N) ->
+    ?FN ->
+        if is_number(T) -> ?GO(N, T, St);
+           true -> unary_general(T, St, ?ENV, N, Pc, to_numeric)
+        end
+    end;
+unary(increment, N, Pc) when ?IS_OP(N) ->
+    ?FN ->
+        if ?WITHIN(T, 52) -> ?GO(N, T + 1, St);
+           true -> unary_general(T, St, ?ENV, N, Pc, increment)
+        end
+    end;
+unary(decrement, N, Pc) when ?IS_OP(N) ->
+    ?FN ->
+        if ?WITHIN(T, 52) -> ?GO(N, T - 1, St);
+           true -> unary_general(T, St, ?ENV, N, Pc, decrement)
+        end
+    end;
 unary(bit_not, N, Pc) when ?IS_OP(N) ->
     ?FN ->
         if is_integer(T) -> ?GO(N, bnot ?INT32(T), St);
@@ -634,6 +652,9 @@ unary_general(T, St, ?ENV, N, Pc, Kind) ->
     V = case Kind of
         neg -> arc_rt_ops_ffi:neg(T);
         pos -> arc_rt_ops_ffi:plus(T);
+        to_numeric -> arc_rt_ops_ffi:numeric(T);
+        increment -> arc_rt_ops_ffi:step(T, 1);
+        decrement -> arc_rt_ops_ffi:step(T, -1);
         bit_not -> arc_rt_ops_ffi:bitnot(T)
     end,
     case V of

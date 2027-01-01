@@ -425,6 +425,15 @@ pub fn plus(st: Agent, a: JsVal) -> #(JsVal, Agent) {
   #(mk_number(n), st)
 }
 
+// §13.4 the update operators: by is 1 or -1, in the operand's own type
+pub fn step(st: Agent, a: JsVal, by: Int) -> #(JsVal, Agent) {
+  let #(n, st) = rt_val.to_numeric(st, a)
+  case classify(n) {
+    KBig(x) -> #(mk_bigint(x + by), st)
+    _ -> add(st, n, mk_int(by))
+  }
+}
+
 pub fn in(st: Agent, key: JsVal, obj: JsVal) -> #(Bool, Agent) {
   case classify(obj) {
     KHandle(_) -> {

@@ -2980,9 +2980,9 @@ fn emit_update(
       use lhs <- anf.then(settle_assign_target(lhs))
       use old <- anf.then(target_get(lhs))
       use one <- anf.then(number_literal(ast.FiniteNumber(1.0)))
-      let #(kernel_op, bop) = case op {
-        ast.Increment -> #("add", ast.Add)
-        ast.Decrement -> #("sub", ast.Subtract)
+      let #(kernel_op, by) = case op {
+        ast.Increment -> #("add", 1.0)
+        ast.Decrement -> #("sub", -1.0)
       }
       use e <- anf.then(ask)
       case anf.is_known_number(e, old) {
@@ -2996,13 +2996,20 @@ fn emit_update(
         }
         False -> {
           use is_num <- anf.then(anf.let_(ir.TermTest(ir.IsNumber, old)))
-          use #(old_n, new) <- anf.then(anf.let_if_pair(
-            is_num,
-            anf.map(anf.num_binop(kernel_op, old, one), fn(new) { #(old, new) }),
-            anf.then(anf.host("to_numeric", [old]), fn(old_n) {
-              anf.map(binop(bop, old_n, one), fn(new) { #(old_n, new) })
-            }),
-          ))
+          use #(old_n, new) <- anf.then(
+            anf.let_if_pair(
+              is_num,
+              anf.map(anf.num_binop(kernel_op, old, one), fn(new) {
+                #(old, new)
+              }),
+              {
+                use old_n <- anf.then(anf.host("to_numeric", [old]))
+                use by <- anf.then(number_literal(ast.FiniteNumber(by)))
+                use new <- anf.map(anf.host("step", [old_n, by]))
+                #(old_n, new)
+              },
+            ),
+          )
           use _ <- anf.then(target_put(lhs, new))
           case prefix {
             True -> anf.pure(new)

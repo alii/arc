@@ -139,6 +139,7 @@ pub fn table() -> DirectHost {
       #("pow", HostOp(ops, "pow", Mut)),
       #("neg_general", HostOp(ops_ffi, "neg_general", Mut)),
       #("plus", HostOp(ops, "plus", Mut)),
+      #("step", HostOp(ops, "step", Mut)),
       #("bitnot_general", HostOp(ops, "bitnot_general", Mut)),
       #("bitand_general", HostOp(ops, "bitand_general", Mut)),
       #("bitor_general", HostOp(ops, "bitor_general", Mut)),

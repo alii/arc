@@ -20,8 +20,7 @@ import arc/module/summary
 import arc/parser/ast
 import arc/rt/limits
 import arc/rt/types.{
-  type JsVal, mk_bigint, mk_bool, mk_int, mk_null, mk_string, mk_tdz,
-  mk_undefined,
+  type JsVal, mk_bigint, mk_bool, mk_null, mk_string, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -3670,8 +3669,7 @@ fn emit_update(
   prefix prefix: Bool,
   argument argument: ast.Expression,
 ) -> Result(Emitter, EmitError) {
-  let one = mk_int(1)
-  let bin_kind = const_fold.update_binop(op)
+  let step = opcode.UnaryOp(const_fold.update_unaryop(op))
   case argument {
     ast.CallExpression(..) ->
       emit_call_then_reference_error(
@@ -3681,40 +3679,31 @@ fn emit_update(
       )
     ast.Identifier(name:, ..) if prefix -> {
       use e <- with_identifier_read_write(e, name)
-      let e = emit_op(e, opcode.UnaryOp(opcode.Pos))
-      let e = push_const(e, one)
-      Ok(emit_ir(e, IrBinOp(bin_kind)))
+      Ok(emit_op(e, step))
     }
     ast.Identifier(name:, ..) -> {
       let #(ref, e) = emit_var_ref_make(e, name)
       let e = emit_var_ref_get(e, ref)
-      let e = emit_op(e, opcode.UnaryOp(opcode.Pos))
+      let e = emit_op(e, opcode.UnaryOp(opcode.ToNumeric))
       let e = emit_op(e, opcode.Dup)
-      let e = push_const(e, one)
-      let e = emit_ir(e, IrBinOp(bin_kind))
+      let e = emit_op(e, step)
       Ok(emit_var_ref_put(e, VarRef(..ref, read: True)))
     }
-    // ToNumeric applies to the old value; postfix stashes it in a scratch slot
     ast.MemberExpression(..) -> {
       use #(put, e) <- result.map(emit_member_get_keep(
         e,
         classify_assign_target(argument),
       ))
-      let e = emit_op(e, opcode.UnaryOp(opcode.Pos))
       case prefix {
-        True ->
-          e
-          |> push_const(one)
-          |> emit_ir(IrBinOp(bin_kind))
-          |> put
+        True -> e |> emit_op(step) |> put
         False -> {
           // save old aside, write new, recover old as the value
           let #(old, e) = fresh_slot(e)
           e
+          |> emit_op(opcode.UnaryOp(opcode.ToNumeric))
           |> emit_op(opcode.Dup)
           |> emit_scratch_put(old)
-          |> push_const(one)
-          |> emit_ir(IrBinOp(bin_kind))
+          |> emit_op(step)
           |> put
           |> emit_op(opcode.Pop)
           |> emit_scratch_get(old)

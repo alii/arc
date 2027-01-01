@@ -345,6 +345,10 @@ pub type AccessorKind {
 pub type UnaryOpKind {
   Neg
   Pos
+  ToNumeric
+  // ++ and --, by the unit of whichever numeric type the operand is
+  Increment
+  Decrement
   BitNot
   LogicalNot
   Void

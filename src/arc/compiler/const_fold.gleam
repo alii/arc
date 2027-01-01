@@ -100,10 +100,10 @@ pub fn translate_binop(op: ast.BinaryOp) -> binop.BinOp {
   }
 }
 
-pub fn update_binop(op: ast.UpdateOp) -> binop.BinOp {
+pub fn update_unaryop(op: ast.UpdateOp) -> opcode.UnaryOpKind {
   case op {
-    ast.Increment -> binop.Add
-    ast.Decrement -> binop.Sub
+    ast.Increment -> opcode.Increment
+    ast.Decrement -> opcode.Decrement
   }
 }
 
