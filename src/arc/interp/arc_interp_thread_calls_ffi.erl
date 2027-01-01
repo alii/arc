@@ -287,33 +287,44 @@ closure_in(#s_closure{} = Closure) -> Closure;
 closure_in({?SOBJECT_TAG, #bytecode_fn{} = Kind, _, _, _, _}) -> ?CLOSURE_OF(Kind);
 closure_in(_) -> none.
 
-%% §20.2.3.3 function.prototype.call
-call_native(_, St, ?ENV, Site, Args, This, {function_n, function_call}) ->
-    case Args of
-        [This1 | Args1] -> call(This, St, ?ENV, Site, Args1, This1);
-        [] -> call(This, St, ?ENV, Site, [], undefined)
-    end;
-%% §20.2.3.1 function.prototype.apply
-call_native(Fn, St, ?ENV, Site, Args, This, {function_n, function_apply}) ->
-    case Args of
-        [This1, List | _] ->
-            case arc_interp_ffi:list_from_array_like(A, List) of
-                miss -> call_general(Fn, St, ?ENV, Site, Args, This);
-                Args1 -> call(This, St, ?ENV, Site, Args1, This1)
+%% a call of the builtin that Token names. Those that are asked for most answer here,
+%% the others where all of them are. Looking at the group first keeps the cost of a
+%% call from growing with each one added
+call_native(Fn, St, ?ENV, Site, Args, This, {Group, Which} = Token) ->
+    case Group of
+        string_n -> of_string(Fn, St, ?ENV, Site, Args, This, Token, Which);
+        array_n -> of_array(Fn, St, ?ENV, Site, Args, This, Token, Which);
+        math_n ->
+            case arc_rt_math_ffi:math_kernel(Which, Args) of
+                miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+                V -> ?GO(?NEXT, V, St)
             end;
-        _ -> call_general(Fn, St, ?ENV, Site, Args, This)
-    end;
-call_native(Fn, St, ?ENV, Site, Args, This, {reflect_n, reflect_apply}) ->
-    call_general(Fn, St, ?ENV, Site, Args, This);
-call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_PROMISE_THEN = Token) ->
-    case arc_rt_async_ffi:quick_then(A, This, Args) of
-        {?SOME, {Child, A1}} -> ?MADE(Child, A1);
-        ?NONE -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
-    end;
-call_native(Fn, St, ?ENV, Site, [OnRejected | _] = Args, This, ?TOKEN_PROMISE_CATCH = Token) ->
-    case arc_rt_async_ffi:quick_catch(A, This, OnRejected) of
-        {?SOME, {Child, A1}} -> ?MADE(Child, A1);
-        ?NONE -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+        map_n -> of_keyed(Fn, St, ?ENV, Site, Args, This, Token, Which);
+        set_n -> of_keyed(Fn, St, ?ENV, Site, Args, This, Token, Which);
+        weak_n -> call_plain(Fn, St, ?ENV, Site, Args, This, Token);
+        number_n -> of_number(Fn, St, ?ENV, Site, Args, This, Token, Which);
+        global_n
+          when Which =:= global_parse_int; Which =:= global_parse_float;
+               Which =:= global_is_na_n; Which =:= global_is_finite ->
+            number_kernel(Fn, St, ?ENV, Site, Args, This, Token, Which);
+        object_n -> of_object(Fn, St, ?ENV, Site, Args, This, Token, Which);
+        function_n -> of_function(Fn, St, ?ENV, Site, Args, This, Token, Which);
+        promise_n -> of_promise(Fn, St, ?ENV, Site, Args, This, Token);
+        date_n -> of_date(Fn, St, ?ENV, Site, Args, This, Token);
+        json_n -> of_json(Fn, St, ?ENV, Site, Args, This, Token, Which);
+        error_n when Token =:= ?TOKEN_ERROR_TO_STRING ->
+            to_primitive(Fn, St, ?ENV, Site, Args, This, Token);
+        %% §27.5.1.2 generator.prototype.next
+        generator_n when Token =:= ?TOKEN_GENERATOR_NEXT ->
+            call_next(Fn, St, ?ENV, Site, Args, This, Token);
+        typed_array_n when Which =:= typed_array_get_length ->
+            call_plain(Fn, St, ?ENV, Site, Args, This, Token);
+        intl_n when Which =:= {intl_host_override, string_locale_compare} ->
+            locale_compare(Fn, St, ?ENV, Site, Args, This, Token);
+        %% it finds what it calls before a frame for it is there
+        reflect_n when Which =:= reflect_apply ->
+            call_general(Fn, St, ?ENV, Site, Args, This);
+        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
 call_native(Fn, St, ?ENV, Site, Args, This, {?PROMISERESOLVEFN_TAG, Promise, 0} = Token) ->
     V = case Args of
@@ -324,58 +335,65 @@ call_native(Fn, St, ?ENV, Site, Args, This, {?PROMISERESOLVEFN_TAG, Promise, 0} 
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
         A1 -> ?GO(?NEXT, undefined, St, A1)
     end;
-%% §27.5.1.2 generator.prototype.next
-call_native(Fn, St, ?ENV, Site, Args, This, ?TOKEN_GENERATOR_NEXT = Token) ->
-    call_next(Fn, St, ?ENV, Site, Args, This, Token);
-%% the builtins that mostly answer without running or observing anything
-call_native(Fn, St, ?ENV, Site, Args, This, {string_n, string_prototype_char_code_at} = Token) ->
-    case Args of
-        [I] when is_binary(This), is_integer(I), I >= 0, I < byte_size(This) ->
-            <<_:I/binary, Code, _/binary>> = This,
-            ?GO(?NEXT, Code, St);
-        _ -> call_plain(Fn, St, ?ENV, Site, Args, This, Token)
+call_native(Fn, St, ?ENV, Site, Args, This, Token) ->
+    dispatch(Fn, St, ?ENV, Site, Args, This, Token).
+
+of_string(Fn, St, ?ENV, Site, Args, This, Token, Which) when is_binary(This) ->
+    case Which of
+        string_prototype_char_code_at ->
+            case Args of
+                [I] when is_integer(I), I >= 0, I < byte_size(This) ->
+                    <<_:I/binary, Code, _/binary>> = This,
+                    ?GO(?NEXT, Code, St);
+                _ -> call_plain(Fn, St, ?ENV, Site, Args, This, Token)
+            end;
+        _ ->
+            case arc_rt_string_ffi:ascii_method(Which, This, Args) of
+                miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+                V -> ?GO(?NEXT, V, St)
+            end
     end;
-call_native(_, St, ?ENV, Site, [That], This,
-            {intl_n, {intl_host_override, string_locale_compare}})
-  when ?IS_STR(This), ?IS_STR(That) ->
-    Order = 'arc@rt@builtins@intl_collate':default_compare(arc_rt_js_string_ffi:text(This),
-                                                           arc_rt_js_string_ffi:text(That)),
-    ?GO(?NEXT, Order, St);
-call_native(Fn, St, ?ENV, Site, Args, This, {string_n, Which} = Token) when is_binary(This) ->
-    case arc_rt_string_ffi:ascii_method(Which, This, Args) of
-        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
-        V -> ?GO(?NEXT, V, St)
-    end;
-call_native(Fn, St, ?ENV, Site, Args, This, {math_n, Which} = Token) ->
-    case arc_rt_math_ffi:math_kernel(Which, Args) of
-        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
-        V -> ?GO(?NEXT, V, St)
-    end;
-call_native(Fn, St, ?ENV, Site, Args, This, {array_n, array_prototype_push} = Token) ->
-    case arc_rt_array_ffi:push(A, This, Args) of
-        {pushed, Length, A1} -> ?GO(?NEXT, Length, St, A1);
-        push_miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
-    end;
-call_native(Fn, St, ?ENV, Site, Args, This, {array_n, array_prototype_pop} = Token) ->
-    case arc_rt_array_ffi:pop(A, This) of
-        {popped, V, A1} -> ?GO(?NEXT, V, St, A1);
-        pop_miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
-    end;
-call_native(Fn, St, ?ENV, Site, Args, This, {array_n, Which} = Token)
-  when Which =:= array_is_array; Which =:= array_prototype_slice;
-       Which =:= array_prototype_concat; Which =:= array_prototype_reverse;
-       Which =:= array_prototype_join; Which =:= array_prototype_at;
-       Which =:= array_prototype_fill; Which =:= array_prototype_shift;
-       Which =:= array_prototype_unshift; Which =:= array_prototype_splice ->
-    case arc_rt_plain_array_ffi:call(Which, A, This, Args) of
-        {done, V, A1} -> ?MADE(V, A1);
-        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
-    end;
-call_native(Fn, St, ?ENV, Site, [Key | More] = Args, This,
-            {Group, Which} = Token)
-  when ?IS_HANDLE(This), (Group =:= map_n orelse Group =:= set_n) ->
+of_string(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
+    case Which of
+        string_prototype_char_code_at -> call_plain(Fn, St, ?ENV, Site, Args, This, Token);
+        string_constructor ->
+            case Args of
+                [V | _] when ?IS_NUM(V); is_binary(V) ->
+                    ?GO(?NEXT, arc_rt_ops_ffi:str_of(V), St);
+                _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+            end;
+        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+    end.
+
+of_array(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
+    case Which of
+        array_prototype_push ->
+            case arc_rt_array_ffi:push(A, This, Args) of
+                {pushed, Length, A1} -> ?GO(?NEXT, Length, St, A1);
+                push_miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+            end;
+        array_prototype_pop ->
+            case arc_rt_array_ffi:pop(A, This) of
+                {popped, V, A1} -> ?GO(?NEXT, V, St, A1);
+                pop_miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+            end;
+        _ when Which =:= array_is_array; Which =:= array_prototype_slice;
+               Which =:= array_prototype_concat; Which =:= array_prototype_reverse;
+               Which =:= array_prototype_join; Which =:= array_prototype_at;
+               Which =:= array_prototype_fill; Which =:= array_prototype_shift;
+               Which =:= array_prototype_unshift; Which =:= array_prototype_splice ->
+            case arc_rt_plain_array_ffi:call(Which, A, This, Args) of
+                {done, V, A1} -> ?MADE(V, A1);
+                miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+            end;
+        _ when Which =:= array_prototype_includes; Which =:= array_prototype_index_of ->
+            call_plain(Fn, St, ?ENV, Site, Args, This, Token);
+        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+    end.
+
+of_keyed(Fn, St, ?ENV, Site, [Key | More] = Args, This, Token, Which) when ?IS_HANDLE(This) ->
     case arena_get(This, ?CELLS(A)) of
-        {?SOBJECT_TAG, {?MAPOBJ_TAG, Table}, _, _, _, _} = Cell when Group =:= map_n ->
+        {?SOBJECT_TAG, {?MAPOBJ_TAG, Table}, _, _, _, _} = Cell ->
             K = arc_rt_val_ffi:map_key(Key),
             case Which of
                 map_get ->
@@ -391,7 +409,7 @@ call_native(Fn, St, ?ENV, Site, [Key | More] = Args, This,
                 map_delete -> ?DELETED(This, Cell, arc_ordered_entries_ffi:delete(Table, K));
                 _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
             end;
-        {?SOBJECT_TAG, {?SETOBJ_TAG, Table}, _, _, _, _} = Cell when Group =:= set_n ->
+        {?SOBJECT_TAG, {?SETOBJ_TAG, Table}, _, _, _, _} = Cell ->
             K = arc_rt_val_ffi:map_key(Key),
             case Which of
                 set_has -> ?GO(?NEXT, is_map_key(K, element(?ORDERED_ENTRIES, Table)), St);
@@ -405,57 +423,87 @@ call_native(Fn, St, ?ENV, Site, [Key | More] = Args, This,
             end;
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
-call_native(_, St, ?ENV, Site, [], This, {number_n, number_prototype_to_string})
-  when ?IS_NUM(This) ->
-    ?GO(?NEXT, arc_rt_ops_ffi:str_of(This), St);
-call_native(_, St, ?ENV, Site, [V | _], _, {string_n, string_constructor})
-  when ?IS_NUM(V); is_binary(V) ->
-    ?GO(?NEXT, arc_rt_ops_ffi:str_of(V), St);
-call_native(_, St, ?ENV, Site, [Object | _], _,
-            {object_n, object_constructor}) when ?IS_HANDLE(Object) ->
-    ?GO(?NEXT, Object, St);
-call_native(Fn, St, ?ENV, Site, Args, This, {number_n, number_constructor} = Token) ->
-    case Args of
-        [V | _] when ?IS_NUM(V) -> ?GO(?NEXT, V, St);
-        [V | _] when ?IS_COERCIBLE(V) -> ?GO(?NEXT, arc_rt_ops_ffi:plus(V), St);
-        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
-    end;
-call_native(Fn, St, ?ENV, Site, [_ | _] = Args, This, {Group, Which} = Token)
-  when Group =:= number_n;
-       Which =:= global_parse_int; Which =:= global_parse_float;
-       Which =:= global_is_na_n; Which =:= global_is_finite ->
+of_keyed(Fn, St, ?ENV, Site, Args, This, Token, _) ->
+    call_plain(Fn, St, ?ENV, Site, Args, This, Token).
+
+of_number(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
+    case Which of
+        number_prototype_to_string when Args =:= [], ?IS_NUM(This) ->
+            ?GO(?NEXT, arc_rt_ops_ffi:str_of(This), St);
+        number_constructor ->
+            case Args of
+                [V | _] when ?IS_NUM(V) -> ?GO(?NEXT, V, St);
+                [V | _] when ?IS_COERCIBLE(V) -> ?GO(?NEXT, arc_rt_ops_ffi:plus(V), St);
+                _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+            end;
+        _ -> number_kernel(Fn, St, ?ENV, Site, Args, This, Token, Which)
+    end.
+
+number_kernel(Fn, St, ?ENV, Site, [_ | _] = Args, This, Token, Which) ->
     case arc_rt_number_ffi:kernel(Which, This, Args) of
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
         V -> ?GO(?NEXT, V, St)
     end;
-call_native(Fn, St, ?ENV, Site, [Key] = Args, This,
-            {object_n, object_prototype_has_own_property} = Token) ->
-    case arc_interp_prop_ffi:has_own(A, This, Key) of
-        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
-        Has -> ?GO(?NEXT, Has, St)
-    end;
-call_native(Fn, St, ?ENV, Site, [S], This, {json_n, {json_parse, Realm}})
-  when ?IS_STR(S), Realm =:= element(?REALM_ID, A#agent.realm) ->
-    parse_json(Fn, St, ?ENV, Site, S, This);
-call_native(Fn, St, ?ENV, Site, Args, This, Token)
-  when Token =:= ?TOKEN_DATE_VALUE_OF; Token =:= ?TOKEN_DATE_GET_TIME;
-       Token =:= ?TOKEN_OBJECT_TO_STRING; Token =:= ?TOKEN_ERROR_TO_STRING ->
-    case arc_rt_to_primitive_ffi:method(A, This, Token) of
-        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
-        V -> ?GO(?NEXT, V, St)
-    end;
-call_native(Fn, St, ?ENV, Site, [Of, Key | _] = Args, This, {object_n, object_has_own} = Token) ->
+number_kernel(Fn, St, ?ENV, Site, Args, This, Token, _) ->
+    dispatch(Fn, St, ?ENV, Site, Args, This, Token).
+
+of_object(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
+    case Args of
+        [Key] when Which =:= object_prototype_has_own_property ->
+            has_own(Fn, St, ?ENV, Site, Args, This, Token, This, Key);
+        [Of, Key | _] when Which =:= object_has_own ->
+            has_own(Fn, St, ?ENV, Site, Args, This, Token, Of, Key);
+        [Object | _] when Which =:= object_constructor, ?IS_HANDLE(Object) ->
+            ?GO(?NEXT, Object, St);
+        _ when Which =:= object_prototype_to_string ->
+            to_primitive(Fn, St, ?ENV, Site, Args, This, Token);
+        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+    end.
+
+has_own(Fn, St, ?ENV, Site, Args, This, Token, Of, Key) ->
     case arc_interp_prop_ffi:has_own(A, Of, Key) of
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
         Has -> ?GO(?NEXT, Has, St)
-    end;
-call_native(Fn, St, ?ENV, Site, Args, This, {Group, Which} = Token)
-  when Group =:= map_n; Group =:= set_n; Group =:= weak_n;
-       Group =:= date_n, Which =/= date_now, Args =:= [];
-       Which =:= array_prototype_includes; Which =:= array_prototype_index_of;
-       Which =:= typed_array_get_length ->
-    call_plain(Fn, St, ?ENV, Site, Args, This, Token);
-call_native(Fn, St, ?ENV, Site, Args, This, Token) ->
+    end.
+
+of_function(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
+    case Which of
+        %% §20.2.3.3 function.prototype.call
+        function_call ->
+            case Args of
+                [This1 | Args1] -> call(This, St, ?ENV, Site, Args1, This1);
+                [] -> call(This, St, ?ENV, Site, [], undefined)
+            end;
+        %% §20.2.3.1 function.prototype.apply
+        function_apply ->
+            case Args of
+                [This1, List | _] ->
+                    case arc_interp_ffi:list_from_array_like(A, List) of
+                        miss -> call_general(Fn, St, ?ENV, Site, Args, This);
+                        Args1 -> call(This, St, ?ENV, Site, Args1, This1)
+                    end;
+                _ -> call_general(Fn, St, ?ENV, Site, Args, This)
+            end;
+        _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+    end.
+
+of_promise(Fn, St, ?ENV, Site, Args, This, Token) ->
+    Made = case Args of
+        _ when Token =:= ?TOKEN_PROMISE_THEN -> arc_rt_async_ffi:quick_then(A, This, Args);
+        [OnRejected | _] when Token =:= ?TOKEN_PROMISE_CATCH ->
+            arc_rt_async_ffi:quick_catch(A, This, OnRejected);
+        _ -> ?NONE
+    end,
+    case Made of
+        {?SOME, {Child, A1}} -> ?MADE(Child, A1);
+        ?NONE -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+    end.
+
+locale_compare(_, St, ?ENV, Site, [That], This, _) when ?IS_STR(This), ?IS_STR(That) ->
+    Order = 'arc@rt@builtins@intl_collate':default_compare(arc_rt_js_string_ffi:text(This),
+                                                           arc_rt_js_string_ffi:text(That)),
+    ?GO(?NEXT, Order, St);
+locale_compare(Fn, St, ?ENV, Site, Args, This, Token) ->
     dispatch(Fn, St, ?ENV, Site, Args, This, Token).
 
 call_next(Fn, St, ?ENV, Site, Args, This, Token) when ?IS_HANDLE(This) ->
@@ -519,14 +567,32 @@ dispatch(Fn, St, ?ENV, Site, Args, This, Token) ->
     ?NATIVELY(A1, 'arc@rt@builtins':dispatch_native(A1, Token, This, Args),
               call_general(Fn, St, ?ENV, Site, Args, This)).
 
+of_date(Fn, St, ?ENV, Site, Args, This, Token)
+  when Token =:= ?TOKEN_DATE_VALUE_OF; Token =:= ?TOKEN_DATE_GET_TIME ->
+    to_primitive(Fn, St, ?ENV, Site, Args, This, Token);
+of_date(Fn, St, ?ENV, Site, [], This, {_, Which} = Token) when Which =/= date_now ->
+    call_plain(Fn, St, ?ENV, Site, [], This, Token);
+of_date(Fn, St, ?ENV, Site, Args, This, Token) ->
+    dispatch(Fn, St, ?ENV, Site, Args, This, Token).
+
+%% a method that tells what an object is as a primitive
+to_primitive(Fn, St, ?ENV, Site, Args, This, Token) ->
+    case arc_rt_to_primitive_ffi:method(A, This, Token) of
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        V -> ?GO(?NEXT, V, St)
+    end.
+
+of_json(Fn, St, ?ENV, Site, [S], This, _, {json_parse, Realm})
+  when ?IS_STR(S), Realm =:= element(?REALM_ID, A#agent.realm) ->
+    parse_json(Fn, St, ?ENV, Site, S, This);
+of_json(Fn, St, ?ENV, Site, Args, This, Token, _) ->
+    dispatch(Fn, St, ?ENV, Site, Args, This, Token).
+
 %% §25.5.1 with no reviver. only text with an error in it needs the preparation
 parse_json(Fn, St, ?ENV, Site, S, This) ->
     Text = arc_rt_js_string_ffi:text(S),
     case arc_rt_json_ffi:plain_parse(A, Text) of
-        {parsed, V, #agent{next_id = Id, gc_at = Due} = A1}
-          when Id >= Due, Id - F#frame.began >= ?NESTED_ROOM ->
-            ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1));
-        {parsed, V, A1} -> ?GO(?NEXT, V, St, A1);
+        {parsed, V, A1} -> ?MADE(V, A1);
         parse_miss ->
             ?NATIVELY(A1, 'arc@rt@builtins@json':parse_unusual(A1, Text),
                       call_general(Fn, St, ?ENV, Site, [S], This))
