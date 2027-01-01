@@ -38,6 +38,7 @@ import spark/domain
 import spark/domexception
 import spark/encoding
 import spark/events
+import spark/eventsource
 import spark/facts.{
   type Facts, type Interface, BigEndian, Certificates, Cpu, Interface,
   Interfaces, Load, Os, Process, User,
@@ -164,6 +165,7 @@ fn builtins() -> List(Builtin(Nil)) {
     blob.builtin(),
     fetch.builtin(),
     websocket.builtin(),
+    eventsource.builtin(),
     crypto.builtin(),
     assertion.builtin(),
     assertion.strict_builtin(),
@@ -5694,6 +5696,66 @@ pub fn a_websocket_is_a_socket_with_frames_test() {
   // a pong for the ping, and the close code sent back
   assert notes()
     == ["1 \"café\"", "2 <<0, 254, 255>>", "10 \"ping\"", "8 <<11, 184>>"]
+}
+
+// a stream of events that ends the first time, goes on from the last id the
+// second time, and is over the third time
+fn events_answer(want: Want) -> Result(Answer, Failure) {
+  case want {
+    Fetch(url: "http://made.up/events", headers:, ..) -> {
+      let last = list.key_find(headers, "last-event-id")
+      note("from " <> string.inspect(last))
+      case last {
+        Error(Nil) -> {
+          stash(7, <<"retry: 5\nid: 7\ndata: a\r":utf8>>)
+          stash(7, <<"\ndata:  b\n\n: nothing\n\nevent: n":utf8>>)
+          stash(7, <<"ews\rid: 8\rdata\r\rdata: cut off":utf8>>)
+        }
+        Ok("8") -> stash(7, <<"id\ndata: c\nid: 9\n\n":utf8>>)
+        Ok(_) -> Nil
+      }
+      Ok(Head(
+        status: case last {
+          Ok("9") -> 204
+          _ -> 200
+        },
+        reason: "",
+        headers: [#("content-type", "text/event-stream;charset=utf-8")],
+        body: 7,
+      ))
+    }
+    _ -> fake_answer(want)
+  }
+}
+
+pub fn an_event_source_reads_events_and_comes_back_for_more_test() {
+  let rt =
+    runtime_answering(builtins(), events_answer)
+    |> run_commonjs(
+      "
+      const source = new EventSource('http://made.up/events');
+      // it alone doesn't keep a program waiting for the next try
+      const wait = setInterval(() => {}, 5);
+      const show = ({ type, data, lastEventId, origin }) =>
+        out.push([type, JSON.stringify(data), lastEventId, origin].join(' '));
+      source.onmessage = show;
+      source.addEventListener('news', show);
+      source.onopen = () => out.push('open');
+      source.onerror = () => {
+        out.push('error ' + source.readyState);
+        if (source.readyState === EventSource.CLOSED) clearInterval(wait);
+      };
+      ",
+    )
+    |> run_answering_with(events_answer)
+  assert out_lines(rt)
+    == [
+      "open", "message \"a\\n b\" 7 http://made.up",
+      "news \"\" 8 http://made.up", "error 0", "open",
+      "message \"c\" 9 http://made.up", "error 0", "error 2",
+    ]
+  assert list.filter(notes(), string.starts_with(_, "from "))
+    == ["from Error(Nil)", "from Ok(\"8\")", "from Ok(\"9\")"]
 }
 
 const crypto_matches_node_script =

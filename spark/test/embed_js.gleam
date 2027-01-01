@@ -44,6 +44,7 @@ const names = [
   "blob",
   "fetch",
   "websocket",
+  "eventsource",
   "crypto",
   "assertion",
   "assertion_strict",

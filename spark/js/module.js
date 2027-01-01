@@ -7561,6 +7561,7 @@ function settleGlobals() {
   if (!getOptionValue("--experimental-websocket")) {
     for (const name of ["WebSocket", "CloseEvent"]) delete globalThis[name];
   }
+  if (!getOptionValue("--experimental-eventsource")) delete globalThis.EventSource;
 }
 
 // runs what the command line asks for

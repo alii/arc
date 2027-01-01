@@ -666,6 +666,7 @@ test-events-once.js
 test-events-static-geteventlisteners.js
 test-events-uncaught-exception-stack.js
 test-eventsource-disabled.js
+test-eventsource.js
 test-eventtarget-brandcheck.js
 test-eventtarget-custom-inspect-does-not-throw.js
 test-eventtarget-once-twice.js

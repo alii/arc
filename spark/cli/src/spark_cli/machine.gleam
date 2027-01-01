@@ -25,6 +25,7 @@ import spark/domain
 import spark/domexception
 import spark/encoding
 import spark/events
+import spark/eventsource
 import spark/facts.{
   type Facts, type Interface, type User, BigEndian, Certificates, Interfaces,
   LittleEndian, Os, Process,
@@ -103,6 +104,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     blob.builtin(),
     fetch.builtin(),
     websocket.builtin(),
+    eventsource.builtin(),
     crypto.builtin(),
     assertion.builtin(),
     assertion.strict_builtin(),

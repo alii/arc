@@ -1657,7 +1657,7 @@ module.exports = {
   Request,
   Response,
   FormData,
-  // for WebSocket
+  // for WebSocket and EventSource
   shared: {
     BAD_PORTS,
     argumentsRequired,

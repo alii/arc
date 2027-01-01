@@ -148,6 +148,7 @@ const shipped_sources = [
   #("spark:blob", js.blob),
   #("spark:fetch", js.fetch),
   #("spark:websocket", js.websocket),
+  #("spark:eventsource", js.eventsource),
   #("node:crypto", js.crypto),
   #("node:assert", js.assertion),
   #("node:assert/strict", js.assertion_strict),
