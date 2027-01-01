@@ -73,13 +73,15 @@ fn merge(
     [], _ -> #(reverse_onto(right, acc), st)
     _, [] -> #(reverse_onto(left, acc), st)
     [l, ..ls], [r, ..rs] -> {
-      let #(res, st) = compare(st, [l, r])
+      // the later item goes first, as in other engines. A comparator that never
+      // gives 0, such as (a, b) => a < b ? -1 : 1, then keeps equal items in order
+      let #(res, st) = compare(st, [r, l])
       let #(num, st) = rt_val.to_number(st, res)
       let in_order = case num {
-        JInt(n) -> n <= 0
-        JFloat(f) -> f <=. 0.0
-        JNegInf | JNan -> True
-        JPosInf -> False
+        JInt(n) -> n >= 0
+        JFloat(f) -> f >=. 0.0
+        JPosInf | JNan -> True
+        JNegInf -> False
       }
       case in_order == ascending {
         True -> merge(st, ls, right, ascending, compare, [l, ..acc])
