@@ -38,17 +38,26 @@ same_but_proto(St, Proto, Source) when ?IS_SHAPED(Source) ->
     end;
 same_but_proto(_, Proto, {?SOBJECT_TAG, ?ORDINARY, _, Props, ?ELEMS_NONE, _})
   when map_size(Props) > ?MAX_SHAPE_SLOTS ->
-    case all_as_assigned(maps:next(maps:iterator(Props))) of
+    case all_as_assigned(maps:next(maps:iterator(Props)), true) of
         true -> {?SOBJECT_TAG, ?ORDINARY, Proto, Props, ?ELEMS_NONE, true};
+        locked -> {?SOBJECT_TAG, ?ORDINARY, Proto, unlocked(Props), ?ELEMS_NONE, true};
         false -> miss
     end;
 same_but_proto(_, _, _) -> miss.
 
-%% every entry is a property as an assignment makes them
-all_as_assigned({Slot, {_, _, Meta}, Rest})
+%% whether every entry is a property as an assignment makes them, or locked when some
+%% are that but for what may be done to them
+all_as_assigned({Slot, {_, _, Meta}, Rest}, So)
   when ?IS_PLAIN_META(Meta), not ?IS_PRIVATE_SLOT(Slot) ->
-    all_as_assigned(maps:next(Rest));
-all_as_assigned(End) -> End =:= none.
+    all_as_assigned(maps:next(Rest), So);
+all_as_assigned({Slot, {_, _, Meta}, Rest}, _)
+  when ?IS_ENUMERABLE(Meta), not ?IS_PRIVATE_SLOT(Slot) ->
+    all_as_assigned(maps:next(Rest), locked);
+all_as_assigned(none, So) -> So;
+all_as_assigned(_, _) -> false.
+
+unlocked(Props) ->
+    maps:map(fun(_, {Text, V, Meta}) -> {Text, V, Meta bor ?PLAIN_FLAGS} end, Props).
 
 copy_each(_, _, _, _, miss) -> copy_miss;
 copy_each(St, Cells, Id, {?SOBJECT_TAG, ?ORDINARY, _, Props, _, true} = Target, Pairs) ->
