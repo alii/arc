@@ -427,20 +427,13 @@ fn require_array_iter(
 fn array_source_length(st: Agent, target: Handle) -> #(Int, Agent) {
   case rt_store.cell_get(st, target) {
     SObject(kind: ArrayObj(length:), ..) -> #(length, st)
-    SObject(kind: TypedArrayObj(buffer:, elem_kind:, byte_offset:, length:), ..) ->
-      case
-        buffer.typed_array_iter_length(
-          st,
-          buffer,
-          elem_kind,
-          byte_offset,
-          length,
-        )
-      {
-        Ok(len) -> #(len, st)
-        Error(err) ->
-          rt_val.throw_type_error(st, buffer.view_witness_error_message(err))
-      }
+    SObject(
+      kind: TypedArrayObj(buffer: b, elem_kind:, byte_offset:, length:),
+      ..,
+    ) -> #(
+      buffer.typed_array_length_or_throw(st, b, elem_kind, byte_offset, length),
+      st,
+    )
     _ -> {
       let #(len, st) =
         rt_abstract_ops.length_of_array_like(st, mk_object(target))

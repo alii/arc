@@ -1,6 +1,7 @@
 %% threaded code for calls and returns
 -module(arc_interp_thread_calls_ffi).
 -export([call/3, call_method/3, call_new/2, call_constructor/2, apply_arguments/2,
+         call_spread/2, call_method_spread/2, call_constructor_spread/2,
          return/2, entry/1, draft_entry/1]).
 -export([end_step/9, returned/2, call/21, call_at/22, call_bytecode/22, callee/1, prepare/4]).
 
@@ -95,6 +96,25 @@ method_popping(T, [Fn, This | St], ?ENV, Site, Args, 0) ->
     call(Fn, St, ?ENV, Site, Args, This);
 method_popping(T, [X | St], ?ENV, Site, Args, Left) ->
     method_popping(T, St, ?ENV, Site, [X | Args], Left - 1).
+
+%% the same where an argument may be all that a spread gave
+call_spread(Count, Site) ->
+    ?FN ->
+        {Args, [Fn | St1]} = ?CORE:values_of(Count, [T | St], []),
+        call(Fn, St1, ?ENV, Site, Args, undefined)
+    end.
+
+call_method_spread(Count, Site) ->
+    ?FN ->
+        {Args, [Fn, This | St1]} = ?CORE:values_of(Count, [T | St], []),
+        call(Fn, St1, ?ENV, Site, Args, This)
+    end.
+
+call_constructor_spread(Count, Site) ->
+    ?FN ->
+        {Args, [NewTarget, Fn | St1]} = ?CORE:values_of(Count, [T | St], []),
+        construct(Fn, St1, ?ENV, Site, Args, NewTarget)
+    end.
 
 %% f.apply(this, arguments) while nothing has needed the arguments object
 apply_arguments(Slot, {N, Pc1, _, _} = Site) ->

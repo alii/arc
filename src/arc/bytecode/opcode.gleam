@@ -114,14 +114,22 @@ pub type Op {
   // [src, key_n .. key_1] -> [rest_obj]
   ObjectRestCopy(excluded_count: Int)
   ArrayFrom(count: Int)
-  // holes sorted ascending
+
+  // ...iterable leaves all its values as one item of the stack, which the ops
+  // with a count of items below take apart. [iterable] -> [values], then on to
+  // done, when no code could notice. It also takes an iterator that is under way
+  Spread(done: Pc)
+  // [iterator] -> [iterator, values], with none so far
+  SpreadStart
+  // [value, iterator, values] -> [iterator, values]
+  SpreadPush
+  // [undefined, iterator, values] -> [values]
+  SpreadEnd
+  // [] -> [values], all that the running call was given
+  SpreadArguments
+  ArrayFromItems(items: Int)
+  // holes sorted ascending, and not on the stack. Each other one is an item
   ArrayFromWithHoles(count: Int, holes: List(Int))
-  // [val, arr] -> [arr]
-  ArrayPush
-  // [arr] -> [arr], length++ leaving a hole
-  ArrayPushHole
-  // [iterable, arr] -> [arr]
-  ArraySpread
 
   Call(arity: Int)
   // direct eval if callee is intrinsic eval, else call
@@ -137,14 +145,14 @@ pub type Op {
   CallConstructor(arity: Int)
   // [arg_n .. arg_1, ctor] -> [instance]
   CallNew(arity: Int)
-  // [args_array, callee] -> [result]
-  CallApply
-  // [args_array, callee, receiver] -> [result]
-  CallMethodApply
+  // [item_n .. item_1, callee] -> [result]
+  CallSpread(items: Int)
+  // [item_n .. item_1, callee, receiver] -> [result]
+  CallMethodSpread(items: Int)
   // lazy f.apply(t, arguments): [t, apply_fn, f] -> [result]
   ApplyArguments(slot: Int, simple_params: Bool)
-  // [args_array, new_target, ctor] -> [instance]
-  CallConstructorApply
+  // [item_n .. item_1, new_target, ctor] -> [instance]
+  CallConstructorSpread(items: Int)
   Return
 
   // gc check at the head of loops that can allocate
@@ -290,8 +298,6 @@ pub type Op {
   IteratorCloseThrow
   // typeerror if top is not an object, stack unchanged
   IteratorCheckObject
-  // [iter] -> [arr], drains without re-getting iterator
-  IteratorRest
 
   // [parent, ctor] -> [ctor]
   SetupDerivedClass
@@ -381,6 +387,7 @@ pub type IrOp {
   IrJumpUndefinedIfNullish(label: LabelId)
   IrIterateView(view: IterView, hit: LabelId)
   IrUnpackArray(count: Int, miss: LabelId)
+  IrSpread(done: LabelId)
   IrPushTry(catch_label: LabelId, kind: TryKind(LabelId))
   IrGosub(label: LabelId)
   IrAsyncYieldStarResume(next_label: LabelId)
@@ -485,10 +492,10 @@ pub fn is_call(op: Op) -> Bool {
     | CallMethod(..)
     | CallConstructor(..)
     | CallNew(..)
-    | CallApply
-    | CallMethodApply
+    | CallSpread(..)
+    | CallMethodSpread(..)
     | ApplyArguments(..)
-    | CallConstructorApply
+    | CallConstructorSpread(..)
     | GetFieldCall(..)
     | GetFieldCall1(..)
     | GetLocalFieldCall(..) -> True

@@ -17,17 +17,15 @@ import arc/rt/async as rt_async
 import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode.{type EnvTuple, type FnFlags, type FuncTemplate}
 import arc/rt/call as rt_call
-import arc/rt/elements
 import arc/rt/inspect as rt_inspect
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type JsVal, type NativeToken, Agent,
-  ArgumentsObj, ArrayObj, BoundFn, BytecodeFn, CompiledFn, FunctionApply,
-  FunctionCall, FunctionN, KHandle, KNull, KTdz, KUndef, NativeFn, ProxyObj,
-  ReflectApply, ReflectN, SBox, SObject, classify, mk_object, mk_tdz,
-  mk_undefined,
+  BoundFn, BytecodeFn, CompiledFn, FunctionApply, FunctionCall, FunctionN,
+  KHandle, KNull, KTdz, KUndef, NativeFn, ProxyObj, ReflectApply, ReflectN, SBox,
+  SObject, classify, mk_object, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -273,8 +271,6 @@ fn at_tail_call(state: State) -> Bool {
     tuple_array.element(state.pc + 1, func.bytecode)
   {
     opcode.CallEval(..), opcode.Return
-    | opcode.CallApply, opcode.Return
-    | opcode.CallMethodApply, opcode.Return
     | opcode.ApplyArguments(..), opcode.Return
     -> True
     _, _ -> False
@@ -541,32 +537,6 @@ fn call_nested(
       Ok(State(..state, agent:, stack: [v, ..rest_stack], pc: state.pc + 1))
     #(rt_call.ThrowCompletion(thrown), agent) ->
       Error(Threw(thrown, State(..state, agent:, stack: rest_stack)))
-  }
-}
-
-// reads holes as undefined
-pub fn array_values(agent: Agent, v: JsVal) -> List(JsVal) {
-  case classify(v) {
-    KHandle(h) ->
-      case rt_obj.as_sobject(rt_store.cell_get(agent, h)) {
-        SObject(kind: ArrayObj(length:), elements: els, ..)
-        | SObject(kind: ArgumentsObj(length:, ..), elements: els, ..) ->
-          elements.dense_list(els, length)
-          |> option.lazy_unwrap(fn() { padded_elements(els, length - 1, []) })
-        _ -> []
-      }
-    _ -> []
-  }
-}
-
-fn padded_elements(
-  els: types.JsElements,
-  i: Int,
-  acc: List(JsVal),
-) -> List(JsVal) {
-  case i < 0 {
-    True -> acc
-    False -> padded_elements(els, i - 1, [elements.get(els, i), ..acc])
   }
 }
 

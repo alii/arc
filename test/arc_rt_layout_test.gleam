@@ -323,6 +323,7 @@ pub fn realm_test() {
   assert at(realm, "REALM_GLOBAL_OBJECT") == dyn(realm.global_object)
   assert at(realm, "REALM_ID") == dyn(realm.id)
   assert at(realm, "REALM_GENERATOR") == dyn(realm.generator)
+  assert at(realm, "REALM_TYPED_ARRAYS") == dyn(realm.typed_arrays)
   assert realm.id == 0
   assert realm.object != realm.function
   assert realm.function != realm.array
@@ -1143,6 +1144,8 @@ pub fn iterator_kinds_test() {
     == tag("ITERATORN_TAG")
   assert dyn(types.ArrayN(types.ArrayPrototypeValues))
     == tag("TOKEN_ARRAY_VALUES")
+  assert dyn(types.TypedArrayN(types.TypedArrayPrototypeValues))
+    == tag("TOKEN_TYPED_ARRAY_VALUES")
   assert dyn(types.StringN(types.StringPrototypeSymbolIterator))
     == tag("TOKEN_STRING_ITER")
   assert dyn(types.IteratorN(types.StringIteratorNext))

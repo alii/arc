@@ -117,6 +117,14 @@ iter_step_with(?TOKEN_ARRAY_ITER_NEXT,
             ?ADVANCE(-1, true, undefined);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _, _} when Kind =:= ?ARRAYITER_KEYS ->
             ?ADVANCE(Index + 1, false, Index);
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = Array, _, _, _, _, _} ->
+            case arc_rt_buffer_ffi:next_element(Cells, Array, Index) of
+                {ok, _} when Kind =:= ?ARRAYITER_KEYS -> ?ADVANCE(Index + 1, false, Index);
+                {ok, V} when Kind =:= ?ARRAYITER_VALUES -> ?ADVANCE(Index + 1, false, V);
+                {ok, V} -> ?ADVANCE_PAIR(Index + 1, Index, V);
+                done -> ?ADVANCE(-1, true, undefined);
+                miss -> iter_miss
+            end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, _, Els, _} ->
             case map_size(Props) =/= 0
                  andalso is_map_key(?INDEX_SLOT(Index), Props) of
@@ -225,6 +233,13 @@ array_iter_next(St, {?ARC_ITER, {?HANDLE_TAG, T}, I, _, View} = R) ->
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _, _} when View =:= ?VIEW_KEYS ->
             {iter_step, false, I, setelement(3, R, I + 1)};
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = Array, _, _, _, _, _}
+          when View =:= ?VIEW_VALUES ->
+            case arc_rt_buffer_ffi:next_element(element(?AGENT_CELLS, St), Array, I) of
+                {ok, V} -> {iter_step, false, V, setelement(3, R, I + 1)};
+                done -> {iter_step, true, undefined, undefined};
+                miss -> iter_miss
+            end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, _, Els, _} ->
             case map_size(Props) =/= 0
                  andalso is_map_key(?INDEX_SLOT(I), Props) of

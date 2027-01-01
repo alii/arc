@@ -5,7 +5,7 @@
 -compile({no_auto_import, [size/1]}).
 -compile({inline, [in_map/2]}).
 -export([new/0, from_list/1, from_map/2, trie_from_list/1, repeated/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
-         reset/2, holds/2, sparse_fold/3, to_list/1, dense_list/2, append_list/2,
+         reset/2, holds/2, sparse_fold/3, to_list/1, is_whole/1, dense_list/2, append_list/2, joined/2,
          range_list/3, drop_first/3, moved/2, prepend/3, splice/5]).
 
 %% how many empty slots to leave in front of N values, for the next to go in
@@ -371,6 +371,41 @@ append_list({?VEC_TAG, Size, _, _, _, _} = V, L) ->
     V1;
 append_list(T, L) ->
     from_list(tuple_to_list(T) ++ L).
+
+%% A with the values of L after its own
+joined(A, []) -> A;
+joined({?VEC_TAG, Size, _, _, _, _} = A, L) when length(L) * 8 < Size -> append_list(A, L);
+joined(T, [V]) when tuple_size(T) < ?FLAT_MAX -> erlang:append_element(T, V);
+joined(A, L) -> from_list(to_list(A) ++ L).
+
+%% whether no slot is a hole
+is_whole({?VEC_TAG, Size, S, N, HotIx, Hot}) ->
+    {S1, N1} = put_leaf(HotIx bsl ?LEVEL_BITS, Hot, S, N),
+    is_whole(N1, S1, Size);
+is_whole(T) -> is_set(T, tuple_size(T)).
+
+%% the first Size slots under a node
+is_whole(_, _, Size) when Size =< 0 -> true;
+is_whole(N, _, _) when not is_tuple(N) -> false;
+is_whole(N, 0, Size) -> is_set(N, min(Size, ?FANOUT));
+is_whole(N, S, Size) ->
+    is_whole(element(1, N), S - ?LEVEL_BITS, Size)
+        andalso are_whole(N, 2, S, Size - (1 bsl S)).
+
+are_whole(N, Ix, S, Size) when Ix =< ?FANOUT, Size > 0 ->
+    is_whole(element(Ix, N), S - ?LEVEL_BITS, min(Size, 1 bsl S))
+        andalso are_whole(N, Ix + 1, S, Size - (1 bsl S));
+are_whole(_, _, _, _) -> true.
+
+is_set({V1, V2, V3, V4, V5, V6, V7, V8,
+        V9, V10, V11, V12, V13, V14, V15, V16}, ?FANOUT) ->
+    V1 =/= ?HOLE andalso V2 =/= ?HOLE andalso V3 =/= ?HOLE andalso V4 =/= ?HOLE andalso
+        V5 =/= ?HOLE andalso V6 =/= ?HOLE andalso V7 =/= ?HOLE andalso V8 =/= ?HOLE andalso
+        V9 =/= ?HOLE andalso V10 =/= ?HOLE andalso V11 =/= ?HOLE andalso V12 =/= ?HOLE andalso
+        V13 =/= ?HOLE andalso V14 =/= ?HOLE andalso V15 =/= ?HOLE andalso V16 =/= ?HOLE;
+is_set(T, I) when I > 8, I =:= tuple_size(T) -> not lists:member(?HOLE, tuple_to_list(T));
+is_set(_, 0) -> true;
+is_set(T, I) -> element(I, T) =/= ?HOLE andalso is_set(T, I - 1).
 
 %% the rest is for values that begin at slot Off, with only holes before it, and
 %% gives {Off, A} again

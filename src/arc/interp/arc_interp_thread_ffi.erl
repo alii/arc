@@ -1,7 +1,7 @@
 %% builds a function's threaded code and runs it; see arc_interp_thread.hrl
 -module(arc_interp_thread_ffi).
 -export([enter/1, build/2]).
--export([put_local/21, store_top/2, fill/1, via/21, via_op/21, via_flushed/21,
+-export([put_local/21, store_top/2, fill/1, values_of/3, via/21, via_op/21, via_flushed/21,
          via_local/22, stepped/21, tdz/19, threw/19, iterator_next/20,
          waiting/2, run_body/8, yielded/2, handed_on/2, redrafted/2, ran/2, completed/3, collected/18]).
 
@@ -632,6 +632,10 @@ makes(Op) ->
         new_object_shaped -> true;
         array_from -> true;
         array_from_with_holes -> true;
+        array_from_items -> true;
+        call_spread -> true;
+        call_method_spread -> true;
+        call_constructor_spread -> true;
         object_rest_copy -> true;
         make_closure -> true;
         make_lazy_closure -> true;
@@ -728,6 +732,7 @@ edges(Op, Pc) ->
         {jump_undefined_if_nullish, To} -> {1, [To], []};
         {iterate_view, _, To} -> {1, [To], []};
         {unpack_array, _, To} -> {1, [To], []};
+        {spread, To} -> {1, [To], []};
         {inc_local_jump, _, To} -> {0, [To], []};
         {jump_if_local, _, Yes, No} -> {0, [Yes, No], []};
         {inc_local_cmp_const_jump, _, _, _, _, Yes, No} -> {0, [Yes, No], []};
@@ -811,6 +816,11 @@ wants(Op) ->
         jump_undefined_if_nullish -> c;
         iterate_view -> c;
         unpack_array -> c;
+        spread -> c;
+        array_from_items -> c;
+        call_spread -> c;
+        call_method_spread -> c;
+        call_constructor_spread -> c;
         put_boxed -> c;
         put_env_boxed -> c;
         bin_op -> c;
@@ -1004,11 +1014,17 @@ compared(V) -> V.
         ?PROPS:new_cell(T, Stack, ?ENV, N,
                         {?SSHAPEDOBJECT_TAG, Shape,
                          ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, A#agent.realm), Slots, Offs})).
--define(ARRAY(Elements, Stack),
+-define(ARRAY(Elements, Stack), ?ARRAY(Kind, Elements, Stack)).
+-define(ARRAY(Kind, Elements, Stack),
         ?PROPS:new_cell(T, Stack, ?ENV, N,
                         {?SOBJECT_TAG, Kind,
                          ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, A#agent.realm), #{}, [],
                          {?ELEMS_DENSE, Elements}, true})).
+-define(ARRAY_OF(Items, Stack),
+        begin
+            AllItems = Items,
+            ?ARRAY({?ARRAYOBJ_TAG, arc_tree_array_ffi:size(AllItems)}, AllItems, Stack)
+        end).
 %% the code another closure over this template has already been given
 -define(THREADED(Id, Name, Child),
         (case ?META(A)#store_meta.threaded of
@@ -1166,6 +1182,16 @@ op({array_from, Count}, Pc, S, X) ->
                 ?ARRAY(arc_tree_array_ffi:from_list(Items), St1)
             end)
     end;
+op(spread_arguments, Pc, S, X) ->
+    N = ?ON(c),
+    ?PUSHING(S, ?GO(N, F#frame.call_args, St));
+op({array_from_with_holes, Count, Holes}, Pc, S, X) ->
+    N = ?ON(c),
+    Last = lists:reverse(Holes),
+    ?PUSHING(S, begin
+        {Values, St1} = with_holes(Count - 1, Last, St, []),
+        ?ARRAY_OF(arc_tree_array_ffi:from_list(Values), St1)
+    end);
 op({create_rest_array, From}, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, begin
@@ -1320,6 +1346,11 @@ taking({call_constructor, Arity}, Pc, X) ->
     ?CALLS:call_constructor(Arity, site(?ON(c), Pc, X));
 taking({apply_arguments, Slot, _}, Pc, X) ->
     ?CALLS:apply_arguments(Slot, site(?ON(c), Pc, X));
+taking({call_spread, Count}, Pc, X) -> ?CALLS:call_spread(Count, site(?ON(c), Pc, X));
+taking({call_method_spread, Count}, Pc, X) ->
+    ?CALLS:call_method_spread(Count, site(?ON(c), Pc, X));
+taking({call_constructor_spread, Count}, Pc, X) ->
+    ?CALLS:call_constructor_spread(Count, site(?ON(c), Pc, X));
 taking({bin_op, Op}, Pc, X) -> ?ARITH:binop(Op, stack, none, c, ?ON(c), Pc);
 taking({bin_op_const, Op, V}, Pc, X) ->
     ?ARITH:binop(Op, const, compared(V), c, ?ON(c), Pc);
@@ -1358,6 +1389,41 @@ taking({iterate_view, View, To}, Pc, X) ->
                 ?GO(Hit, Record, St, arc_rt_iteration_ffi:learn(A, Lesson));
             Record -> ?GO(Hit, Record, St)
         end
+    end;
+taking({spread, To}, Pc, X) ->
+    Done = from(To, c, X),
+    N = ?ON(c),
+    ?FN ->
+        case arc_rt_iteration_ffi:spread(A, T) of
+            observable -> ?GO(N, T, St);
+            {changed, Values, A1} -> ?GO(Done, Values, St, A1);
+            Values -> ?GO(Done, Values, St)
+        end
+    end;
+taking(spread_start, Pc, X) ->
+    N = ?ON(c),
+    ?FN -> ?GO(N, T, [[] | St]) end;
+%% the last one first, until spread_end
+taking(spread_push, Pc, X) ->
+    N = ?ON(c),
+    ?FN ->
+        [Iterator, Values | St1] = St,
+        ?GO(N, Iterator, [[T | Values] | St1])
+    end;
+taking(spread_end, Pc, X) ->
+    N = ?ON(c),
+    ?FN ->
+        [_, Values | St1] = St,
+        ?GO(N, lists:reverse(Values), St1)
+    end;
+taking({array_from_items, 1}, Pc, X) ->
+    N = ?ON(c),
+    ?FN -> ?ARRAY_OF(followed(T, []), St) end;
+taking({array_from_items, Count}, Pc, X) ->
+    N = ?ON(c),
+    ?FN ->
+        {Values, [First | St1]} = values_of(Count - 1, [T | St], []),
+        ?ARRAY_OF(followed(First, Values), St1)
     end;
 taking({unpack_array, Count, To}, Pc, X) ->
     Missed = from(To, c, X),
@@ -1760,6 +1826,25 @@ closes_quietly(_, _) -> false.
 
 popped(0, St, Items) -> {Items, St};
 popped(Count, [V | St], Items) -> popped(Count - 1, St, [V | Items]).
+
+%% the values of that many items of the stack, each of which may be all that a spread
+%% gave, before Values, and the stack below them
+values_of(0, St, Values) -> {Values, St};
+values_of(Left, [T | St], Values) -> values_of(Left - 1, St, values_and(T, Values)).
+
+values_and(T, Values) when is_list(T) -> T ++ Values;
+values_and({spread, Items}, Values) -> arc_tree_array_ffi:to_list(Items) ++ Values;
+values_and(T, Values) -> [T | Values].
+
+%% the items of an array that has those of one item of the stack and then Values
+followed({spread, Items}, Values) -> arc_tree_array_ffi:joined(Items, Values);
+followed(T, Values) -> arc_tree_array_ffi:from_list(values_and(T, Values)).
+
+%% the same for elements up to I, of which those in Holes, the last one first, aren't
+%% on the stack
+with_holes(-1, _, St, Values) -> {Values, St};
+with_holes(I, [I | Holes], St, Values) -> with_holes(I - 1, Holes, St, [?ELEMS_HOLE | Values]);
+with_holes(I, Holes, [T | St], Values) -> with_holes(I - 1, Holes, St, values_and(T, Values)).
 
 dropped(0, List) -> List;
 dropped(_, []) -> [];

@@ -2,6 +2,7 @@ import arc/bytecode/key.{type PropertyKey}
 import arc/bytecode/names
 import arc/bytecode/opcode.{type IterView, EntriesView, KeysView, ValuesView}
 import arc/internal/unsafe
+import arc/rt/buffer
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/object as b_object
 import arc/rt/call.{NormalCompletion, ThrowCompletion, call} as rt_call
@@ -504,6 +505,22 @@ pub fn array_iter_next_general(
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
         SObject(kind: types.ArrayObj(length:), ..) -> length
+        SObject(
+          kind: types.TypedArrayObj(
+            buffer: b,
+            elem_kind:,
+            byte_offset:,
+            length:,
+          ),
+          ..,
+        ) ->
+          buffer.typed_array_length_or_throw(
+            st,
+            b,
+            elem_kind,
+            byte_offset,
+            length,
+          )
         _ -> 0
       }
     _ -> 0

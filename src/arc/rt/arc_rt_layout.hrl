@@ -57,6 +57,7 @@
 -define(REALM_SET, 19).
 -define(REALM_DATE, 24).
 -define(REALM_ITERATOR_PROTO, 36).
+-define(REALM_TYPED_ARRAYS, 30).
 -define(REALM_ARRAY_ITER_PROTO, 37).
 -define(REALM_STRING_ITER_PROTO, 38).
 -define(REALM_MAP_ITER_PROTO, 39).
@@ -304,6 +305,7 @@
 -define(TOKEN_ARRAY_KEYS, {array_n, array_prototype_keys}).
 -define(TOKEN_ARRAY_VALUES, {array_n, array_prototype_values}).
 -define(TOKEN_ARRAY_ENTRIES, {array_n, array_prototype_entries}).
+-define(TOKEN_TYPED_ARRAY_VALUES, {typed_array_n, typed_array_prototype_values}).
 -define(TOKEN_STRING_ITER, {string_n, string_prototype_symbol_iterator}).
 -define(TOKEN_STRING_ITER_NEXT, {?ITERATORN_TAG, string_iterator_next}).
 -define(TOKEN_MAP_KEYS, {map_n, map_keys}).

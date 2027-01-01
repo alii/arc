@@ -3,12 +3,12 @@ import arc/bytecode/error_kind.{TypeError}
 import arc/bytecode/key.{Index, named}
 import arc/bytecode/names
 import arc/bytecode/opcode.{
-  type Op, ApplyArguments, ArrayFrom, ArrayFromWithHoles, ArrayPush,
-  ArrayPushHole, ArraySpread, AsyncYieldStarNext, AsyncYieldStarResume, Await,
-  BinOp, BinOpConst, BinOpConstPut, BinOpLocal, BinOpLocalConst, BinOpLocalField,
-  BinOpLocalLocal, BinOpLocalLocalPut, BinOpLocalPut, BinOpPut, BoxLocal,
-  BoxLocals, Call, CallApply, CallConstructor, CallConstructorApply, CallEval,
-  CallMethod, CallMethodApply, CallNew, CmpConstJump, CmpJump, CmpLocalConstJump,
+  type Op, ApplyArguments, ArrayFrom, ArrayFromItems, ArrayFromWithHoles,
+  AsyncYieldStarNext, AsyncYieldStarResume, Await, BinOp, BinOpConst,
+  BinOpConstPut, BinOpLocal, BinOpLocalConst, BinOpLocalField, BinOpLocalLocal,
+  BinOpLocalLocalPut, BinOpLocalPut, BinOpPut, BoxLocal, BoxLocals, Call,
+  CallConstructor, CallConstructorSpread, CallEval, CallMethod, CallMethodSpread,
+  CallNew, CallSpread, CmpConstJump, CmpJump, CmpLocalConstJump,
   CmpLocalLocalJump, CompileSelf, CreateArguments, CreateRestArray, DecLocal,
   DeclareEvalVar, DeclareGlobalFn, DeclareGlobalLex, DeclareGlobalVar,
   DefineAccessor, DefineAccessorComputed, DefineField, DefineFieldComputed,
@@ -22,8 +22,8 @@ import arc/bytecode/opcode.{
   GetPrivateFieldDynKeep, GetPrototypeOf, GetSuperValue, GetSuperValueKeep,
   GetTemplateObject, Gosub, IncLocal, IncLocalCmpConstJump, IncLocalCmpLocalJump,
   IncLocalJump, InitGlobalLex, InitialYield, IterateView, IteratorCheckObject,
-  IteratorClose, IteratorCloseThrow, IteratorNext, IteratorRecord, IteratorRest,
-  Jump, JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal, JumpIfNotNullish,
+  IteratorClose, IteratorCloseThrow, IteratorNext, IteratorRecord, Jump,
+  JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal, JumpIfNotNullish,
   JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue, JumpIfTrueOrPop,
   JumpUndefinedIfNullish, KeepUnitText, MakeClosure, MakeLazyClosure, MakeMethod,
   MakeSuppressed, NewObject, NewObjectShaped, NewObjectWith, NewPrivateName,
@@ -32,11 +32,11 @@ import arc/bytecode/opcode.{
   PutElem, PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit, PutEvalVar, PutField,
   PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit, PutLocalConstField,
   PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue, Ret, Return, Rot3,
-  Safepoint, SetProto, SetupDerivedClass, Swap, Throw, ThrowConstAssign,
-  ThrowReferenceError, ToObject, ToPropertyKey, ToStringVal, TypeOf,
-  TypeofEvalVar, TypeofGlobal, UnaryOp, UnpackArray, Unrot4, WithDeleteVar,
-  WithGetRefValue, WithGetVar, WithGetVarThis, WithMakeRef, WithPutRefValue,
-  WithPutVar, Yield, YieldStar,
+  Safepoint, SetProto, SetupDerivedClass, Spread, SpreadArguments, SpreadEnd,
+  SpreadPush, SpreadStart, Swap, Throw, ThrowConstAssign, ThrowReferenceError,
+  ToObject, ToPropertyKey, ToStringVal, TypeOf, TypeofEvalVar, TypeofGlobal,
+  UnaryOp, UnpackArray, Unrot4, WithDeleteVar, WithGetRefValue, WithGetVar,
+  WithGetVarThis, WithMakeRef, WithPutRefValue, WithPutVar, Yield, YieldStar,
 }
 import arc/internal/tuple_array
 import arc/interp/call
@@ -65,7 +65,6 @@ import arc/rt/builtins/regexp as b_regexp
 import arc/rt/bytecode.{TryFrame}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/class as rt_class
-import arc/rt/elements
 import arc/rt/env as rt_env
 import arc/rt/inspect as rt_inspect
 import arc/rt/lang as rt_lang
@@ -337,6 +336,16 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | JumpIfLocal(..)
     | IterateView(..)
     | UnpackArray(..)
+    | Spread(..)
+    | SpreadStart
+    | SpreadPush
+    | SpreadEnd
+    | SpreadArguments
+    | ArrayFromItems(..)
+    | ArrayFromWithHoles(..)
+    | CallSpread(..)
+    | CallMethodSpread(..)
+    | CallConstructorSpread(..)
     | JumpIfNullish(..)
     | JumpIfNotNullish(..)
     | JumpIfFalseOrPop(..)
@@ -1509,17 +1518,6 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
           )
       }
 
-    // emitter guarantees holes non-empty, ascending, within count
-    ArrayFromWithHoles(count, holes) ->
-      case pop_n(state.stack, count - list.length(holes)) {
-        Some(#(values, rest)) -> {
-          let items = fill_holes(values, holes, 0, count, [])
-          let #(arr, agent) = rt_obj.new_array(state.agent, items)
-          Ok(State(..state, agent:, stack: [arr, ..rest], pc: state.pc + 1))
-        }
-        None -> underflow(state, "ArrayFromWithHoles")
-      }
-
     GetElem ->
       case state.stack {
         [k, receiver, ..rest] -> get_elem_step(state, receiver, k, rest)
@@ -1582,61 +1580,6 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
         _ -> underflow(state, "PutElemPop")
       }
 
-    ArrayPush ->
-      case state.stack {
-        [val, arr, ..rest] ->
-          case handle_of(arr) {
-            Some(h) ->
-              Ok(
-                State(
-                  ..state,
-                  agent: array_push(state.agent, h, Some(val)),
-                  stack: [arr, ..rest],
-                  pc: state.pc + 1,
-                ),
-              )
-            None -> underflow(state, "ArrayPush")
-          }
-        _ -> underflow(state, "ArrayPush")
-      }
-
-    ArrayPushHole ->
-      case state.stack {
-        [arr, ..rest] ->
-          case handle_of(arr) {
-            Some(h) ->
-              Ok(
-                State(
-                  ..state,
-                  agent: array_push(state.agent, h, None),
-                  stack: [arr, ..rest],
-                  pc: state.pc + 1,
-                ),
-              )
-            None -> underflow(state, "ArrayPushHole")
-          }
-        _ -> underflow(state, "ArrayPushHole")
-      }
-
-    ArraySpread ->
-      case state.stack {
-        [iterable, arr, ..rest] ->
-          case handle_of(arr) {
-            Some(h) -> {
-              use #(items, state) <- result.map(guarded3(
-                state,
-                rt_lang.spread_into_list,
-                [],
-                iterable,
-              ))
-              let agent = array_append(state.agent, h, items)
-              State(..state, agent:, stack: [arr, ..rest], pc: state.pc + 1)
-            }
-            None -> underflow(state, "ArraySpread")
-          }
-        _ -> underflow(state, "ArraySpread")
-      }
-
     // direct eval only if the callee is the intrinsic %eval%
     CallEval(arity, param_scope_names, with_names, private_names) ->
       case pop_n(state.stack, arity) {
@@ -1695,45 +1638,6 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
           }
         }
         _ -> underflow(state, "ApplyArguments")
-      }
-
-    CallApply ->
-      case state.stack {
-        [args_arr, callee, ..rest] ->
-          call.call(
-            state,
-            callee,
-            mk_undefined(),
-            call.array_values(state.agent, args_arr),
-            rest,
-          )
-        _ -> underflow(state, "CallApply")
-      }
-
-    CallMethodApply ->
-      case state.stack {
-        [args_arr, method, receiver, ..rest] ->
-          call.call(
-            state,
-            method,
-            receiver,
-            call.array_values(state.agent, args_arr),
-            rest,
-          )
-        _ -> underflow(state, "CallMethodApply")
-      }
-
-    CallConstructorApply ->
-      case state.stack {
-        [args_arr, new_target, ctor, ..rest] ->
-          call.construct(
-            state,
-            ctor,
-            call.array_values(state.agent, args_arr),
-            rest,
-            new_target,
-          )
-        _ -> underflow(state, "CallConstructorApply")
       }
 
     // bases here are never proxies, so no trap dispatch
@@ -1964,30 +1868,6 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
           }
         }
         _ -> underflow(state, "IteratorCloseThrow")
-      }
-
-    // §13.15.5.3 rest element, drains without close
-    IteratorRest ->
-      case state.stack {
-        [rec, ..rest] -> {
-          let state = State(..state, stack: rest, pc: state.pc + 1)
-          case is_undef(rec) {
-            True -> {
-              let #(arr, agent) = rt_obj.new_array(state.agent, [])
-              Ok(State(..state, agent:, stack: [arr, ..rest]))
-            }
-            False -> {
-              use #(rec, state) <- result.try(materialize_record(state, rec))
-              use #(arr, state) <- result.map(guarded2(
-                state,
-                rt_lang.iter_rest,
-                rec,
-              ))
-              State(..state, stack: [arr, ..rest])
-            }
-          }
-        }
-        [] -> underflow(state, "IteratorRest")
       }
 
     // §7.4.12 step 6
@@ -2717,65 +2597,6 @@ fn set_cell_prototype(agent: Agent, h: Handle, proto: Option(Handle)) -> Agent {
       _ -> cell
     }
   })
-}
-
-// fresh literal: extensible, writable length
-fn array_push(agent: Agent, h: Handle, value: Option(JsVal)) -> Agent {
-  rt_store.cell_update(agent, h, fn(cell) {
-    case cell {
-      SObject(kind: types.ArrayObj(length:), elements:, ..) ->
-        SObject(
-          ..cell,
-          kind: types.ArrayObj(length: length + 1),
-          elements: case value {
-            Some(v) -> elements.set(elements, length, v)
-            None -> elements
-          },
-        )
-      _ -> cell
-    }
-  })
-}
-
-fn array_append(agent: Agent, h: Handle, items: List(JsVal)) -> Agent {
-  rt_store.cell_update(agent, h, fn(cell) {
-    case cell {
-      SObject(kind: types.ArrayObj(length:), elements:, ..) ->
-        SObject(
-          ..cell,
-          kind: types.ArrayObj(length: length + list.length(items)),
-          elements: elements.write_list(elements, length, items),
-        )
-      _ -> cell
-    }
-  })
-}
-
-fn fill_holes(
-  values: List(JsVal),
-  holes: List(Int),
-  index: Int,
-  count: Int,
-  acc: List(JsVal),
-) -> List(JsVal) {
-  case index >= count {
-    True -> list.reverse(acc)
-    False ->
-      case holes {
-        [hole, ..rest_holes] if hole == index ->
-          fill_holes(values, rest_holes, index + 1, count, [
-            types.mk_hole(),
-            ..acc
-          ])
-        _ ->
-          case values {
-            [v, ..rest_values] ->
-              fill_holes(rest_values, holes, index + 1, count, [v, ..acc])
-            [] ->
-              fill_holes([], holes, index + 1, count, [types.mk_hole(), ..acc])
-          }
-      }
-  }
 }
 
 // called by name from threaded code
