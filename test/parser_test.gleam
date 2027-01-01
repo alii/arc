@@ -743,3 +743,86 @@ pub fn an_accessor_is_neither_async_nor_a_generator_test() {
       parser.Script,
     )
 }
+
+// what `=`, `++`, `--` and for-of can put a value in
+pub fn assignment_targets_test() {
+  let strict = fn(src) { "'use strict'; " <> src }
+  let parses = [
+    "a = b = c",
+    "(a) = 1",
+    "((a.b)) = 1",
+    "a[b, c] = 1",
+    "f().x = 1",
+    "function f() { new.target.x = 1 }",
+    "a ? b : c = 1",
+    "(a, b).c = 1",
+    "x => x = 1",
+    "[a.b, c[d]] = e",
+    "[(a), (b.c)] = d",
+    "[a = b = c] = d",
+    "({ a: (b), c: d.e } = f)",
+    "({ a = 1 } = b)",
+    "for ((a) of b) ;",
+    "for (a.b of c) ;",
+    "for ([a, b = 1] of c) ;",
+    strict("arguments.length++"),
+    strict("arguments[0] = 1"),
+    strict("eval.x--"),
+    strict("a[arguments]++"),
+  ]
+  // sloppy web code may assign to a call, which throws when it runs
+  let parses_in_sloppy_code = ["f() = 1", "[1]() = 1", "f()++"]
+  let refused = [
+    "1 = 1",
+    "a + b = 1",
+    "-a = 1",
+    "a++ = 1",
+    "++a++",
+    "(a = b) = 1",
+    "(a, b) = 1",
+    "a?.b = 1",
+    "a?.b++",
+    "this = 1",
+    "function f() { new.target = 1 }",
+    "new f = 1",
+    "/re/ = 1",
+    "`a` = 1",
+    "`${a.b}` = 1",
+    "[a] + 1 = 2",
+    "[a]++",
+    "([a]) = 1",
+    "({ a }) = 1",
+    "{ ({ a }) => 1 } = 1",
+    "(x => x) = 1",
+    "(function () { a }) = 1",
+    "(class { b = a }) = 1",
+    "!function () { a }++",
+    "function* g() { (yield a) = 1 }",
+    "async () => { (await a) = 1 }",
+    "[a += b = 1] = t",
+    "[...[a] = []] = b",
+    "f = {}?.a = 1",
+    "[[a]?.b] = c",
+    "[a + 1] = b",
+    "[([a])] = b",
+    "({ a: 1 } = b)",
+    "({ a: (b = 1) } = c)",
+    "for ([a] + 1 of x) ;",
+    "for (a + b of c) ;",
+    "for ((a = b) of c) ;",
+    strict("eval = 1"),
+    strict("(arguments)++"),
+    strict("[eval] = a"),
+    strict("({ arguments } = a)"),
+    strict("f() = 1"),
+  ]
+  list.flatten([
+    list.map(parses, expect_parses(_, parser.Script)),
+    list.map(parses_in_sloppy_code, expect_parses(_, parser.Script)),
+    list.map(parses_in_sloppy_code, fn(src) {
+      expect_parse_error(strict(src), parser.Script)
+    }),
+    list.map(refused, expect_parse_error(_, parser.Script)),
+  ])
+  |> report("assignment target cases failed")
+}
