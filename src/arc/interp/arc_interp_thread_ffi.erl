@@ -1545,6 +1545,12 @@ next(More, Done, Pc) ->
         case T of
             {?ARC_ITER, {?HANDLE_TAG, _}, _, _, ?VIEW_VALUES} ->
                 ?PROPS:next_value(T, St, ?ENV, More, Done, Pc);
+            {?ARC_ITER, S, Off, _, _} when is_binary(S) ->
+                case S of
+                    <<_:Off/binary, Code, _/binary>> ->
+                        ?GO(More, ?ASCII_CHAR(Code), [setelement(3, T, Off + 1) | St]);
+                    _ -> ?GO(Done, undefined, [undefined | St])
+                end;
             _ -> iterator_next(T, St, ?ENV, More, Done, Pc)
         end
     end.
