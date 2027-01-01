@@ -2160,18 +2160,23 @@ fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(ObjectKey), Agent) {
   }
   let index_keys =
     list.append(elem_idx, dict_idx)
-    |> list.sort(int.compare)
+    |> ascending_numbers
     |> list.map(fn(i) { StringKey(Index(i)) })
   let length_key = case has_virtual_length {
     True -> [StringKey(names.length)]
     False -> []
   }
   let named_keys =
-    list.sort(named, fn(a, b) { int.compare(a.0, b.0) })
-    |> list.map(fn(pair) { StringKey(pair.1) })
+    by_number(1, named) |> list.map(fn(pair) { StringKey(pair.1) })
   let symbol_keys = list.map(symbol_props, fn(pair) { SymbolKey(pair.0) })
   #(list.flatten([index_keys, length_key, named_keys, symbol_keys]), st)
 }
+
+@external(erlang, "lists", "sort")
+fn ascending_numbers(numbers: List(Int)) -> List(Int)
+
+@external(erlang, "lists", "keysort")
+fn by_number(position: Int, pairs: List(#(Int, a))) -> List(#(Int, a))
 
 // §7.3.23, per-key descriptor read is observable
 pub fn enumerable_own_keys(
