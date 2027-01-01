@@ -3,6 +3,7 @@ import arc/internal/digits
 import arc/internal/gregorian.{days_in_month}
 import arc/internal/temporal_calendar
 import arc/rt/builtins/helpers
+import arc/rt/builtins/intl
 import arc/rt/builtins/options.{get_options_object}
 import arc/rt/builtins/temporal_common.{
   make_date_cal, make_month_day_cal, month_day_slot_of, read_int_field,
@@ -361,10 +362,12 @@ pub fn method(
       month_day_slot_of,
     )
   case meth {
-    PlainMonthDayToJson | PlainMonthDayToLocaleString -> #(
+    PlainMonthDayToJson -> #(
       mk_string(format_md_cal(m, d, ry, cal, CalendarNameAuto)),
       st,
     )
+    PlainMonthDayToLocaleString ->
+      intl.temporal_to_locale_string(st, this, args)
     PlainMonthDayToString -> {
       let opts = get_options_object(st, helpers.arg_at(args, 0))
       let #(cal_name, st) = get_calendar_name_option(st, opts)

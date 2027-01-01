@@ -1,10 +1,7 @@
 import arc/internal/digits
 import arc/rt/builtins/temporal_time_zone
-import arc/rt/intl_data.{
-  type FormatTimeZone, type TimeZoneNameWidth, FixedZone, HostZone, NamedZone,
-  ZoneLong, ZoneLongGeneric, ZoneLongOffset, ZoneShort, ZoneShortGeneric,
-  ZoneShortOffset,
-}
+import arc/rt/intl_data.{type FormatTimeZone, FixedZone, HostZone, NamedZone}
+import arc/rt/temporal_data.{type TemporalZone, IanaZone, OffsetZone, UtcZone}
 import arc/rt/types.{type Agent}
 import arc/time_zone
 import gleam/int
@@ -19,13 +16,6 @@ pub fn lookup(st: Agent, s: String) -> #(Option(FormatTimeZone), Agent) {
         Some(zone) -> #(Some(zone), st)
         None -> named_zone(st, s)
       }
-  }
-}
-
-fn is_utc(name: String) -> Bool {
-  case time_zone.known_identifier(name) {
-    Some(identifier) -> time_zone.primary_identifier(identifier) == "UTC"
-    None -> False
   }
 }
 
@@ -45,12 +35,24 @@ fn named_zone(st: Agent, s: String) -> #(Option(FormatTimeZone), Agent) {
   }
 }
 
+pub fn of_temporal(zone: TemporalZone) -> FormatTimeZone {
+  case zone {
+    UtcZone -> FixedZone("UTC", 0)
+    OffsetZone(ns:) -> {
+      let minutes = ns / 60_000_000_000
+      FixedZone(offset_zone_name(minutes), minutes)
+    }
+    IanaZone(zone:) -> NamedZone(zone:)
+  }
+}
+
+// in seconds, as zones from before standard time need
 pub fn offset_at(tz: FormatTimeZone, instant_ms: Int) -> Int {
   case tz {
-    HostZone(zone:) -> time_zone.zone_offset_at_utc_ms(zone, instant_ms)
-    FixedZone(offset_minutes:, ..) -> offset_minutes
+    HostZone(zone:) -> time_zone.zone_offset_at_utc_ms(zone, instant_ms) * 60
+    FixedZone(offset_minutes:, ..) -> offset_minutes * 60
     NamedZone(zone:) ->
-      time_zone.offset_ns_at(zone, instant_ms * 1_000_000) / 60_000_000_000
+      time_zone.offset_ns_at(zone, instant_ms * 1_000_000) / 1_000_000_000
   }
 }
 
@@ -119,34 +121,4 @@ fn offset_sign(minutes: Int) -> String {
 fn offset_zone_name(minutes: Int) -> String {
   let m = int.absolute_value(minutes)
   offset_sign(minutes) <> digits.pad2(m / 60) <> ":" <> digits.pad2(m % 60)
-}
-
-pub fn display_name(
-  name: String,
-  width: TimeZoneNameWidth,
-  offset_minutes: Int,
-) -> String {
-  case is_utc(name), width {
-    True, ZoneShort | True, ZoneShortGeneric -> "UTC"
-    True, ZoneLong | True, ZoneLongGeneric -> "Coordinated Universal Time"
-    _, ZoneLong | _, ZoneLongOffset | _, ZoneLongGeneric ->
-      gmt_offset_label(offset_minutes, long: True)
-    _, ZoneShort | _, ZoneShortOffset | _, ZoneShortGeneric ->
-      gmt_offset_label(offset_minutes, long: False)
-  }
-}
-
-fn gmt_offset_label(offset_minutes: Int, long long: Bool) -> String {
-  let m = int.absolute_value(offset_minutes)
-  let sign = offset_sign(offset_minutes)
-  let hours = m / 60
-  let minutes = m % 60
-  case offset_minutes, long, minutes {
-    0, _, _ -> "GMT"
-    _, True, _ ->
-      "GMT" <> sign <> digits.pad2(hours) <> ":" <> digits.pad2(minutes)
-    _, False, 0 -> "GMT" <> sign <> int.to_string(hours)
-    _, False, _ ->
-      "GMT" <> sign <> int.to_string(hours) <> ":" <> digits.pad2(minutes)
-  }
 }

@@ -210,6 +210,13 @@ for fn in $(grep -rhoE '"arc_regexp_ffi", "[a-z_]+"' "$REPO_ROOT/src" | cut -d'"
   }
 done
 
+for fn in $(grep -oE '^pub fn [a-z_]+' "$REPO_ROOT/src/arc/rt/builtins/intl_date_time.gleam" | cut -d' ' -f3); do
+  grep -q "^$fn(" "$WEBSITE/atomvm_shims/arc@rt@builtins@intl_date_time.erl" || {
+    echo "atomvm_shims/arc@rt@builtins@intl_date_time.erl has no $fn" >&2
+    exit 1
+  }
+done
+
 echo "==> pack arc.avm"
 # First occurrence of a module wins: shims first so they shadow the real
 # arc_unicode_ffi/arc_regexp_ffi beams (and AtomVM's own string module).

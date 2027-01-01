@@ -1,6 +1,5 @@
 import arc/bytecode/key.{Index}
 import arc/bytecode/names
-import arc/internal/digits
 import arc/internal/gregorian.{days_from_civil}
 import arc/internal/int_math.{floor_div, pow10}
 import arc/internal/temporal_calendar
@@ -8,10 +7,9 @@ import arc/rt/builtins/common
 import arc/rt/builtins/helpers.{first_arg_or_undefined}
 import arc/rt/builtins/intl_casing
 import arc/rt/builtins/intl_collate.{collator_compare}
+import arc/rt/builtins/intl_date_time
 import arc/rt/builtins/intl_format.{
-  PartDay, PartDayPeriod, PartElement, PartEra, PartFractionalSecond, PartHour,
-  PartLiteral, PartMinute, PartMonth, PartSecond, PartTimeZoneName, PartWeekday,
-  PartYear,
+  PartElement, PartLiteral, PartMonth, PartTimeZoneName, PartYear,
 }
 import arc/rt/builtins/intl_locale
 import arc/rt/builtins/intl_segment
@@ -29,9 +27,10 @@ import arc/rt/call as rt_call
 import arc/rt/intl_data.{
   type BoundGetterService, type CollatorState, type ConstructibleService,
   type DateStyle, type DateTimeComponent, type DateTimeComponents,
-  type DateTimeFormatState, type DigitRange, type DisplayNamesState,
-  type DurationBaseStyle, type DurationFormatState, type DurationUnitOptions,
-  type DurationUnitStyle, type Granularity, type HourCycle, type IntlData,
+  type DateTimeFormatState, type DateTimePattern, type DateTimeShown,
+  type DigitRange, type DisplayNamesState, type DurationBaseStyle,
+  type DurationFormatState, type DurationUnitOptions, type DurationUnitStyle,
+  type FormatTimeZone, type Granularity, type HourCycle, type IntlData,
   type IntlDigitOptions, type IntlService, type IntlUseGrouping,
   type ListFormatState, type ListFormatStyle, type LocaleState, type MonthWidth,
   type NameWidth, type Notation, type NumberFormatState, type NumberStyle,
@@ -45,9 +44,9 @@ import arc/rt/intl_data.{
   CurrencyCode, CurrencyName, CurrencyNames, CurrencyNarrowSymbol,
   CurrencySymbol, DateFull, DateLong, DateMedium, DateShort, DateTimeComponents,
   DateTimeFieldNames, DateTimeFormatData, DateTimeFormatService,
-  DateTimeFormatState, DayComponent, DayPeriodComponent, DialectNames,
-  DigitRange, Disjunction, DisplayAlways, DisplayAuto, DisplayNamesData,
-  DisplayNamesService, DisplayNamesState, DurationFormatData,
+  DateTimeFormatState, DateTimePattern, DayComponent, DayPeriodComponent,
+  DialectNames, DigitRange, Disjunction, DisplayAlways, DisplayAuto,
+  DisplayNamesData, DisplayNamesService, DisplayNamesState, DurationFormatData,
   DurationFormatService, DurationFormatState, DurationUnitOptions, EraComponent,
   FractionalSecondDigitsComponent, GraphemeGranularity, GroupingAlways,
   GroupingAuto, GroupingMin2, GroupingNever, H11, H12, H23, H24, HostZone,
@@ -67,15 +66,16 @@ import arc/rt/intl_data.{
   RoundHalfTrunc, RoundTrunc, ScriptNames, SecondComponent, SegmentIteratorData,
   SegmentIteratorState, SegmenterData, SegmenterService, SegmenterState,
   SegmentsData, SegmentsState, SensAccent, SensBase, SensCase, SensVariant,
-  SentenceGranularity, SignAlways, SignAuto, SignExceptZero, SignNegative,
-  SignNever, StandardNames, StandardSign, StyleCurrency, StyleDecimal,
-  StylePercent, StyleUnit, TimeFull, TimeLong, TimeMedium, TimeShort,
-  TimeZoneNameComponent, TrailingZeroAuto, TrailingZeroStripIfInteger, TwoDigit,
-  UnitList, UnitLong, UnitNarrow, UnitShort, UnitStyleFractional, UnitStyleLong,
-  UnitStyleNarrow, UnitStyleNumeric, UnitStyleShort, UnitStyleTwoDigit,
-  UsageSearch, UsageSort, WeekdayComponent, WidthLong, WidthNarrow, WidthShort,
-  WordGranularity, YearComponent, ZoneLong, ZoneLongGeneric, ZoneLongOffset,
-  ZoneShort, ZoneShortGeneric, ZoneShortOffset,
+  SentenceGranularity, ShownComponents, ShownStyles, SignAlways, SignAuto,
+  SignExceptZero, SignNegative, SignNever, StandardNames, StandardSign,
+  StyleCurrency, StyleDecimal, StylePercent, StyleUnit, TimeFull, TimeLong,
+  TimeMedium, TimeShort, TimeZoneNameComponent, TrailingZeroAuto,
+  TrailingZeroStripIfInteger, TwoDigit, UnitList, UnitLong, UnitNarrow,
+  UnitShort, UnitStyleFractional, UnitStyleLong, UnitStyleNarrow,
+  UnitStyleNumeric, UnitStyleShort, UnitStyleTwoDigit, UsageSearch, UsageSort,
+  WeekdayComponent, WidthLong, WidthNarrow, WidthShort, WordGranularity,
+  YearComponent, ZoneLong, ZoneLongGeneric, ZoneLongOffset, ZoneShort,
+  ZoneShortGeneric, ZoneShortOffset,
 }
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
@@ -1979,6 +1979,7 @@ fn date_time_format_state(
     options_v,
     date_defaults(),
     DateAndTime,
+    None,
   )
 }
 
@@ -2006,19 +2007,6 @@ fn time_defaults() -> DateTimeComponents {
   )
 }
 
-fn public_component(
-  user: Option(a),
-  default: Option(a),
-  styled styled: Bool,
-  required_group_present required_group_present: Bool,
-) -> Option(a) {
-  case user, styled || required_group_present {
-    Some(_), _ -> user
-    None, False -> default
-    None, True -> None
-  }
-}
-
 fn name_width_variants() -> List(#(String, NameWidth)) {
   [#("narrow", WidthNarrow), #("short", WidthShort), #("long", WidthLong)]
 }
@@ -2033,6 +2021,8 @@ fn date_time_format_state_required(
   options_v: JsVal,
   defaults: DateTimeComponents,
   required: RequiredComponents,
+  // the zone of a ZonedDateTime, which leaves the caller no choice
+  own_zone: Option(FormatTimeZone),
 ) -> #(DateTimeFormatState, Agent) {
   let #(requested, opts, st) =
     constructor_prologue(st, locales_v, options_v, strict: False)
@@ -2048,6 +2038,7 @@ fn date_time_format_state_required(
     None -> hour_cycle_opt
   }
   let #(data_locale, ext_kws) = resolve_locale(requested)
+  let locale_defaults = intl_date_time.locale_defaults(data_locale)
   let #(calendar, ca_from_ext) =
     resolve_keyword(
       ext_kws,
@@ -2056,7 +2047,7 @@ fn date_time_format_state_required(
         intl_locale.canonical_keyword_value("ca", string.lowercase(v))
       }),
       valid_date_time_calendar,
-      "gregory",
+      locale_defaults.calendar,
     )
   let #(nu, nu_from_ext) =
     resolve_keyword(
@@ -2064,23 +2055,18 @@ fn date_time_format_state_required(
       "nu",
       nu_opt,
       intl_format.is_numbering_system,
-      "latn",
+      locale_defaults.numbering_system,
     )
-  let lang = intl_locale.language_of(data_locale)
-  let hc_locale_default = case lang {
-    "ja" -> H11
-    _ -> H12
-  }
   let #(hc, hc_from_ext) =
     resolve_typed_keyword(
       ext_kws,
       "hc",
       hour_cycle_opt,
       parse_hour_cycle,
-      hc_locale_default,
+      locale_defaults.hour_cycle,
     )
   let hc = case hour12 {
-    Some(True) -> hc_locale_default
+    Some(True) -> twelve_hour_cycle(data_locale, locale_defaults.hour_cycle)
     Some(False) -> H23
     None -> hc
   }
@@ -2091,9 +2077,15 @@ fn date_time_format_state_required(
       #("hc", hc_from_ext && hour12 == None, intl_data.hour_cycle_text(hc)),
     ])
   let #(tz_v, st) = get_option(st, opts, "timeZone")
-  let #(time_zone, st) = case classify(tz_v) {
-    KUndef -> #(HostZone(st.store.meta.hooks.time_zone), st)
-    _ -> {
+  let #(time_zone, st) = case classify(tz_v), own_zone {
+    KUndef, Some(zone) -> #(zone, st)
+    KUndef, None -> #(HostZone(st.store.meta.hooks.time_zone), st)
+    _, Some(_) ->
+      rt_val.throw_type_error(
+        st,
+        "timeZone cannot be used with Temporal.ZonedDateTime",
+      )
+    _, None -> {
       let #(s, st) = rt_val.to_string(st, tz_v)
       case intl_timezone.lookup(st, s) {
         #(Some(tz), st) -> #(tz, st)
@@ -2232,24 +2224,16 @@ fn date_time_format_state_required(
       fractional_second_digits: fractional,
       time_zone_name: tz_name_opt,
     )
-  let explicit =
-    list.any(date_time_component_order, fn(c) { has_component(user, c) })
-  // era and timeZoneName do not clear need_defaults
-  let date_group = [
-    WeekdayComponent,
-    YearComponent,
-    MonthComponent,
-    DayComponent,
-  ]
-  let time_group = [
-    DayPeriodComponent, HourComponent, MinuteComponent, SecondComponent,
-    FractionalSecondDigitsComponent,
-  ]
+  let has_components = user != intl_data.empty_date_time_components
+  // era and timeZoneName alone still get the defaults
+  let explicit = case has_components {
+    True -> list.filter(defaulting_components, has_component(user, _))
+    False -> []
+  }
   let required_group_present = case required {
-    DateOnly -> list.any(date_group, has_component(user, _))
-    TimeOnly -> list.any(time_group, has_component(user, _))
-    DateAndTime ->
-      list.any(list.append(date_group, time_group), has_component(user, _))
+    DateOnly -> list.any(explicit, list.contains(date_components, _))
+    TimeOnly -> list.any(explicit, list.contains(time_components, _))
+    DateAndTime -> explicit != []
   }
   let st = case required {
     DateOnly ->
@@ -2273,7 +2257,7 @@ fn date_time_format_state_required(
     DateAndTime -> st
   }
   let styled = option.is_some(date_style) || option.is_some(time_style)
-  let st = case styled && explicit {
+  let st = case styled && has_components {
     True ->
       rt_val.throw_type_error(
         st,
@@ -2281,93 +2265,46 @@ fn date_time_format_state_required(
       )
     False -> st
   }
-  let components = case styled, required_group_present {
-    True, _ ->
-      merge_components(
-        date_style_components(date_style),
-        time_style_components(time_style),
-      )
-    False, True -> user
-    False, False -> merge_components(user, defaults)
+  let shown = case styled, required_group_present {
+    True, _ -> ShownStyles(date: date_style, time: time_style)
+    False, True -> ShownComponents(user)
+    False, False -> ShownComponents(merge_components(user, defaults))
   }
-  let has_hour = option.is_some(components.hour)
-  let explicit_names =
-    list.filter(
-      [
-        WeekdayComponent, YearComponent, MonthComponent, DayComponent,
-        DayPeriodComponent, HourComponent, MinuteComponent, SecondComponent,
-        FractionalSecondDigitsComponent,
-      ],
-      has_component(user, _),
-    )
+  let shows_hour = case shown {
+    ShownStyles(time:, ..) -> option.is_some(time)
+    ShownComponents(components) -> option.is_some(components.hour)
+  }
   #(
     DateTimeFormatState(
       locale:,
-      calendar:,
-      numbering_system: nu,
+      pattern: DateTimePattern(
+        locale: data_locale,
+        calendar:,
+        numbering_system: nu,
+        hour_cycle: case hc == locale_defaults.hour_cycle {
+          True -> None
+          False -> Some(hc)
+        },
+        shown:,
+      ),
       time_zone:,
-      hour_cycle: case has_hour {
+      hour_cycle: case shows_hour {
         True -> Some(hc)
         False -> None
       },
-      weekday: public_component(
-        weekday,
-        defaults.weekday,
-        styled,
-        required_group_present,
-      ),
-      era: public_component(era, defaults.era, styled, required_group_present),
-      year: public_component(
-        year,
-        defaults.year,
-        styled,
-        required_group_present,
-      ),
-      month: public_component(
-        month,
-        defaults.month,
-        styled,
-        required_group_present,
-      ),
-      day: public_component(day, defaults.day, styled, required_group_present),
-      day_period: public_component(
-        day_period,
-        defaults.day_period,
-        styled,
-        required_group_present,
-      ),
-      hour: public_component(
-        hour,
-        defaults.hour,
-        styled,
-        required_group_present,
-      ),
-      minute: public_component(
-        minute,
-        defaults.minute,
-        styled,
-        required_group_present,
-      ),
-      second: public_component(
-        second,
-        defaults.second,
-        styled,
-        required_group_present,
-      ),
-      fractional_second_digits: fractional,
-      time_zone_name: public_component(
-        tz_name_opt,
-        defaults.time_zone_name,
-        styled,
-        required_group_present,
-      ),
-      date_style:,
-      time_style:,
-      explicit: explicit_names,
-      components:,
+      explicit:,
     ),
     st,
   )
+}
+
+// Japan counts from 0 to 11, everywhere else from 1 to 12
+fn twelve_hour_cycle(locale: String, default: HourCycle) -> HourCycle {
+  case default, locale {
+    H11, _ | H12, _ -> default
+    H23, "ja" | H24, "ja" -> H11
+    H23, _ | H24, _ -> H12
+  }
 }
 
 fn hour_cycle_variants() -> List(#(String, Option(HourCycle))) {
@@ -2401,9 +2338,23 @@ fn tz_name_width_variants() -> List(#(String, TimeZoneNameWidth)) {
   ]
 }
 
-const date_time_component_order = [
+const date_components = [
   WeekdayComponent,
-  EraComponent,
+  YearComponent,
+  MonthComponent,
+  DayComponent,
+]
+
+const time_components = [
+  DayPeriodComponent,
+  HourComponent,
+  MinuteComponent,
+  SecondComponent,
+  FractionalSecondDigitsComponent,
+]
+
+const defaulting_components = [
+  WeekdayComponent,
   YearComponent,
   MonthComponent,
   DayComponent,
@@ -2412,13 +2363,12 @@ const date_time_component_order = [
   MinuteComponent,
   SecondComponent,
   FractionalSecondDigitsComponent,
-  TimeZoneNameComponent,
 ]
 
-fn date_style_components(style: Option(DateStyle)) -> DateTimeComponents {
+fn date_style_components(style: DateStyle) -> DateTimeComponents {
   let base = intl_data.empty_date_time_components
   case style {
-    Some(DateFull) ->
+    DateFull ->
       DateTimeComponents(
         ..base,
         weekday: Some(WidthLong),
@@ -2426,60 +2376,27 @@ fn date_style_components(style: Option(DateStyle)) -> DateTimeComponents {
         month: Some(MonthName(WidthLong)),
         day: Some(Numeric),
       )
-    Some(DateLong) ->
+    DateLong ->
       DateTimeComponents(
         ..base,
         year: Some(Numeric),
         month: Some(MonthName(WidthLong)),
         day: Some(Numeric),
       )
-    Some(DateMedium) ->
+    DateMedium ->
       DateTimeComponents(
         ..base,
         year: Some(Numeric),
         month: Some(MonthName(WidthShort)),
         day: Some(Numeric),
       )
-    Some(DateShort) ->
+    DateShort ->
       DateTimeComponents(
         ..base,
         year: Some(TwoDigit),
         month: Some(MonthNum(Numeric)),
         day: Some(Numeric),
       )
-    None -> base
-  }
-}
-
-fn time_style_components(style: Option(TimeStyle)) -> DateTimeComponents {
-  let base = intl_data.empty_date_time_components
-  case style {
-    Some(TimeFull) ->
-      DateTimeComponents(
-        ..base,
-        hour: Some(Numeric),
-        minute: Some(TwoDigit),
-        second: Some(TwoDigit),
-        time_zone_name: Some(ZoneLong),
-      )
-    Some(TimeLong) ->
-      DateTimeComponents(
-        ..base,
-        hour: Some(Numeric),
-        minute: Some(TwoDigit),
-        second: Some(TwoDigit),
-        time_zone_name: Some(ZoneShort),
-      )
-    Some(TimeMedium) ->
-      DateTimeComponents(
-        ..base,
-        hour: Some(Numeric),
-        minute: Some(TwoDigit),
-        second: Some(TwoDigit),
-      )
-    Some(TimeShort) ->
-      DateTimeComponents(..base, hour: Some(Numeric), minute: Some(TwoDigit))
-    None -> base
   }
 }
 
@@ -3043,59 +2960,69 @@ fn resolved_options(
         st,
       )
     }
-    DateTimeFormatData(d) -> #(
-      present_pairs([
-        #("locale", Some(mk_string(d.locale))),
-        #("calendar", Some(mk_string(d.calendar))),
-        #("numberingSystem", Some(mk_string(d.numbering_system))),
-        #(
-          "timeZone",
-          Some(mk_string(intl_data.format_time_zone_id(d.time_zone))),
-        ),
-        #(
-          "hourCycle",
-          option.map(d.hour_cycle, fn(hc) {
-            mk_string(intl_data.hour_cycle_text(hc))
-          }),
-        ),
-        #(
-          "hour12",
-          option.map(d.hour_cycle, fn(hc) {
-            mk_bool(case hc {
-              H11 | H12 -> True
-              H23 | H24 -> False
-            })
-          }),
-        ),
-        #("weekday", option.map(d.weekday, name_width_js)),
-        #("era", option.map(d.era, name_width_js)),
-        #("year", option.map(d.year, numeric_width_js)),
-        #("month", option.map(d.month, month_width_js)),
-        #("day", option.map(d.day, numeric_width_js)),
-        #("dayPeriod", option.map(d.day_period, name_width_js)),
-        #("hour", option.map(d.hour, numeric_width_js)),
-        #("minute", option.map(d.minute, numeric_width_js)),
-        #("second", option.map(d.second, numeric_width_js)),
-        #(
-          "fractionalSecondDigits",
-          option.map(d.fractional_second_digits, fn(n) { mk_int(n) }),
-        ),
-        #("timeZoneName", option.map(d.time_zone_name, tz_name_width_js)),
-        #(
-          "dateStyle",
-          option.map(d.date_style, fn(s) {
-            mk_string(intl_data.date_style_text(s))
-          }),
-        ),
-        #(
-          "timeStyle",
-          option.map(d.time_style, fn(s) {
-            mk_string(intl_data.time_style_text(s))
-          }),
-        ),
-      ]),
-      st,
-    )
+    DateTimeFormatData(d) -> {
+      let #(shown, date_style, time_style) = case d.pattern.shown {
+        ShownStyles(date:, time:) -> #(
+          intl_data.empty_date_time_components,
+          date,
+          time,
+        )
+        ShownComponents(components) -> #(components, None, None)
+      }
+      #(
+        present_pairs([
+          #("locale", Some(mk_string(d.locale))),
+          #("calendar", Some(mk_string(d.pattern.calendar))),
+          #("numberingSystem", Some(mk_string(d.pattern.numbering_system))),
+          #(
+            "timeZone",
+            Some(mk_string(intl_data.format_time_zone_id(d.time_zone))),
+          ),
+          #(
+            "hourCycle",
+            option.map(d.hour_cycle, fn(hc) {
+              mk_string(intl_data.hour_cycle_text(hc))
+            }),
+          ),
+          #(
+            "hour12",
+            option.map(d.hour_cycle, fn(hc) {
+              mk_bool(case hc {
+                H11 | H12 -> True
+                H23 | H24 -> False
+              })
+            }),
+          ),
+          #("weekday", option.map(shown.weekday, name_width_js)),
+          #("era", option.map(shown.era, name_width_js)),
+          #("year", option.map(shown.year, numeric_width_js)),
+          #("month", option.map(shown.month, month_width_js)),
+          #("day", option.map(shown.day, numeric_width_js)),
+          #("dayPeriod", option.map(shown.day_period, name_width_js)),
+          #("hour", option.map(shown.hour, numeric_width_js)),
+          #("minute", option.map(shown.minute, numeric_width_js)),
+          #("second", option.map(shown.second, numeric_width_js)),
+          #(
+            "fractionalSecondDigits",
+            option.map(shown.fractional_second_digits, fn(n) { mk_int(n) }),
+          ),
+          #("timeZoneName", option.map(shown.time_zone_name, tz_name_width_js)),
+          #(
+            "dateStyle",
+            option.map(date_style, fn(s) {
+              mk_string(intl_data.date_style_text(s))
+            }),
+          ),
+          #(
+            "timeStyle",
+            option.map(time_style, fn(s) {
+              mk_string(intl_data.time_style_text(s))
+            }),
+          ),
+        ]),
+        st,
+      )
+    }
     PluralRulesData(p) -> {
       let dg = p.digits
       let #(cats, st) =
@@ -3342,9 +3269,10 @@ fn bound_method(
     }
     BoundDateTimeFormat -> {
       let #(_h, d, _bound) = branded_date_time_format(st, this, method)
-      let #(parts, st) =
-        date_time_format_parts(st, d, first_arg_or_undefined(args))
-      #(mk_string(intl_format.parts_to_string(parts)), st)
+      let #(value, st) =
+        date_time_format_value(st, first_arg_or_undefined(args))
+      let #(text, st) = date_time_format_text(st, d, value)
+      #(mk_string(text), st)
     }
     BoundCollator -> {
       let #(_h, c, _bound) = branded_collator(st, this, method)
@@ -3501,32 +3429,130 @@ fn number_format_range_parts(
   )
 }
 
-type TemporalFormattable {
-  FormattablePlain(PlainTemporal)
-  FormattableInstant(epoch_ns: Int)
-  FormattableZoned
+// what a date formatter takes, a time value or any Temporal object but a
+// duration
+type DateTimeValue {
+  TimeValue(JsNum)
+  TemporalValue(TemporalData)
 }
 
-type PlainTemporal {
-  PlainDateFields(year: Int, month: Int, day: Int, calendar: String)
-  PlainYearMonthFields(year: Int, month: Int, day: Int, calendar: String)
-  PlainMonthDayFields(month: Int, day: Int, ref_year: Int, calendar: String)
-  PlainTimeFields(hour: Int, minute: Int, second: Int, millisecond: Int)
-  PlainDateTimeFields(
-    year: Int,
-    month: Int,
-    day: Int,
-    hour: Int,
-    minute: Int,
-    second: Int,
-    millisecond: Int,
-    calendar: String,
+// what a clock on the wall shows at an instant, as if it were in utc. The two
+// are the same for a Temporal object without a zone
+type Moment {
+  Moment(clock_ms: Int, instant_ms: Int, offset_seconds: Int)
+}
+
+fn date_time_format_value(st: Agent, v: JsVal) -> #(DateTimeValue, Agent) {
+  case rt_val.is_undef(v), temporal_value(st, v) {
+    _, Some(data) -> #(TemporalValue(data), st)
+    True, None -> #(TimeValue(JInt(st.store.meta.hooks.wall_clock_ms())), st)
+    False, None -> {
+      let #(n, st) = rt_val.to_number(st, v)
+      #(TimeValue(n), st)
+    }
+  }
+}
+
+fn temporal_value(st: Agent, v: JsVal) -> Option(TemporalData) {
+  case classify(v) {
+    KHandle(h) ->
+      case rt_store.cell_get(st, h) {
+        SObject(kind: TemporalObj(data: TemporalDuration(..)), ..) -> None
+        SObject(kind: TemporalObj(data:), ..) -> Some(data)
+        _ -> None
+      }
+    _ -> None
+  }
+}
+
+fn same_value_kind(a: DateTimeValue, b: DateTimeValue) -> Bool {
+  case a, b {
+    TimeValue(_), TimeValue(_) -> True
+    TemporalValue(a), TemporalValue(b) ->
+      case a, b {
+        TemporalInstant(..), TemporalInstant(..)
+        | TemporalDate(..), TemporalDate(..)
+        | TemporalTime(..), TemporalTime(..)
+        | TemporalDateTime(..), TemporalDateTime(..)
+        | TemporalYearMonth(..), TemporalYearMonth(..)
+        | TemporalMonthDay(..), TemporalMonthDay(..)
+        | TemporalZonedDateTime(..), TemporalZonedDateTime(..)
+        -> True
+        _, _ -> False
+      }
+    _, _ -> False
+  }
+}
+
+fn date_time_moment(
+  st: Agent,
+  zone: FormatTimeZone,
+  value: DateTimeValue,
+) -> Moment {
+  case value {
+    TimeValue(JInt(ms)) -> moment_at(zone, time_clip(st, ms))
+    TimeValue(JFloat(ms)) -> moment_at(zone, time_clip(st, float.truncate(ms)))
+    TimeValue(JNan) | TimeValue(JPosInf) | TimeValue(JNegInf) ->
+      throw_invalid_time(st)
+    TemporalValue(TemporalInstant(epoch_ns:)) ->
+      moment_at(zone, floor_div(epoch_ns, 1_000_000))
+    TemporalValue(TemporalDate(year:, month:, day:, ..))
+    | TemporalValue(TemporalYearMonth(year:, month:, day:, ..))
+    | TemporalValue(TemporalMonthDay(ref_year: year, month:, day:, ..)) ->
+      clock_moment(year, month, day, 12, 0, 0, 0)
+    TemporalValue(TemporalTime(hour:, minute:, second:, millisecond:, ..)) ->
+      clock_moment(1970, 1, 1, hour, minute, second, millisecond)
+    TemporalValue(TemporalDateTime(
+      year:,
+      month:,
+      day:,
+      hour:,
+      minute:,
+      second:,
+      millisecond:,
+      ..,
+    )) -> clock_moment(year, month, day, hour, minute, second, millisecond)
+    TemporalValue(TemporalZonedDateTime(..)) -> throw_zoned(st)
+    // temporal_value leaves durations out
+    TemporalValue(TemporalDuration(..)) -> throw_invalid_time(st)
+  }
+}
+
+fn moment_at(zone: FormatTimeZone, instant_ms: Int) -> Moment {
+  let offset_seconds = intl_timezone.offset_at(zone, instant_ms)
+  Moment(
+    clock_ms: instant_ms + offset_seconds * 1000,
+    instant_ms:,
+    offset_seconds:,
   )
 }
 
-type AcceptedTemporal {
-  AcceptedInstant(epoch_ns: Int)
-  AcceptedPlain(PlainTemporal)
+fn clock_moment(
+  year: Int,
+  month: Int,
+  day: Int,
+  hour: Int,
+  minute: Int,
+  second: Int,
+  millisecond: Int,
+) -> Moment {
+  let seconds =
+    { { days_from_civil(year, month, day) * 24 + hour } * 60 + minute }
+    * 60
+    + second
+  let clock_ms = seconds * 1000 + millisecond
+  Moment(clock_ms:, instant_ms: clock_ms, offset_seconds: 0)
+}
+
+fn time_clip(st: Agent, ms: Int) -> Int {
+  case int.absolute_value(ms) <= 8_640_000_000_000_000 {
+    True -> ms
+    False -> throw_invalid_time(st)
+  }
+}
+
+fn throw_invalid_time(st: Agent) -> a {
+  rt_val.throw_range_error(st, "Invalid time value")
 }
 
 fn throw_zoned(st: Agent) -> a {
@@ -3536,700 +3562,251 @@ fn throw_zoned(st: Agent) -> a {
   )
 }
 
-fn accept_temporal(st: Agent, t: TemporalFormattable) -> AcceptedTemporal {
-  case t {
-    FormattableInstant(epoch_ns:) -> AcceptedInstant(epoch_ns:)
-    FormattablePlain(p) -> AcceptedPlain(p)
-    FormattableZoned -> throw_zoned(st)
-  }
+type TemporalComponents {
+  TemporalComponents(
+    // what the object has
+    required: List(DateTimeComponent),
+    defaults: DateTimeComponents,
+    has_era: Bool,
+  )
 }
 
-fn date_time_format_temporal_value(
-  st: Agent,
-  v: JsVal,
-) -> Option(TemporalFormattable) {
-  case classify(v) {
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: TemporalObj(data:), ..) -> temporal_formattable(data)
-        _ -> None
-      }
-    _ -> None
-  }
-}
-
-fn temporal_formattable(data: TemporalData) -> Option(TemporalFormattable) {
+fn temporal_components(data: TemporalData) -> TemporalComponents {
   case data {
-    TemporalInstant(epoch_ns:) -> Some(FormattableInstant(epoch_ns:))
-    TemporalDate(year:, month:, day:, calendar:) ->
-      Some(
-        FormattablePlain(PlainDateFields(
-          year:,
-          month:,
-          day:,
-          calendar: temporal_calendar.identifier(calendar),
-        )),
+    TemporalDate(..) ->
+      TemporalComponents(
+        required: date_components,
+        defaults: date_defaults(),
+        has_era: True,
       )
-    TemporalYearMonth(year:, month:, day:, calendar:) ->
-      Some(
-        FormattablePlain(PlainYearMonthFields(
-          year:,
-          month:,
-          day:,
-          calendar: temporal_calendar.identifier(calendar),
-        )),
+    TemporalYearMonth(..) ->
+      TemporalComponents(
+        required: [YearComponent, MonthComponent],
+        defaults: DateTimeComponents(..date_defaults(), day: None),
+        has_era: True,
       )
-    TemporalMonthDay(month:, day:, ref_year:, calendar:) ->
-      Some(
-        FormattablePlain(PlainMonthDayFields(
-          month:,
-          day:,
-          ref_year:,
-          calendar: temporal_calendar.identifier(calendar),
-        )),
+    TemporalMonthDay(..) ->
+      TemporalComponents(
+        required: [MonthComponent, DayComponent],
+        defaults: DateTimeComponents(..date_defaults(), year: None),
+        has_era: False,
       )
-    TemporalTime(hour:, minute:, second:, millisecond:, ..) ->
-      Some(
-        FormattablePlain(PlainTimeFields(hour:, minute:, second:, millisecond:)),
+    TemporalTime(..) ->
+      TemporalComponents(
+        required: time_components,
+        defaults: time_defaults(),
+        has_era: False,
       )
-    TemporalDateTime(
-      year:,
-      month:,
-      day:,
-      hour:,
-      minute:,
-      second:,
-      millisecond:,
-      calendar:,
-      ..,
-    ) ->
-      Some(
-        FormattablePlain(PlainDateTimeFields(
-          year:,
-          month:,
-          day:,
-          hour:,
-          minute:,
-          second:,
-          millisecond:,
-          calendar: temporal_calendar.identifier(calendar),
-        )),
+    TemporalDateTime(..)
+    | TemporalInstant(..)
+    | TemporalZonedDateTime(..)
+    | TemporalDuration(..) ->
+      TemporalComponents(
+        required: defaulting_components,
+        defaults: merge_components(date_defaults(), time_defaults()),
+        has_era: True,
       )
-    TemporalZonedDateTime(..) -> Some(FormattableZoned)
-    TemporalDuration(..) -> None
   }
 }
 
-fn same_temporal_kind(a: TemporalFormattable, b: TemporalFormattable) -> Bool {
-  case a, b {
-    FormattablePlain(a), FormattablePlain(b) -> same_plain_kind(a, b)
-    FormattableInstant(..), FormattableInstant(..) -> True
-    FormattableZoned, FormattableZoned -> True
-    _, _ -> False
-  }
-}
-
-fn same_plain_kind(a: PlainTemporal, b: PlainTemporal) -> Bool {
-  case a, b {
-    PlainDateFields(..), PlainDateFields(..) -> True
-    PlainYearMonthFields(..), PlainYearMonthFields(..) -> True
-    PlainMonthDayFields(..), PlainMonthDayFields(..) -> True
-    PlainTimeFields(..), PlainTimeFields(..) -> True
-    PlainDateTimeFields(..), PlainDateTimeFields(..) -> True
-    _, _ -> False
-  }
-}
-
-fn plain_component_rules(
-  t: PlainTemporal,
-) -> #(
-  List(DateTimeComponent),
-  List(DateTimeComponent),
-  DateTimeComponents,
-  Bool,
-) {
-  case t {
-    PlainDateFields(..) -> #(
-      [
-        WeekdayComponent,
-        EraComponent,
-        YearComponent,
-        MonthComponent,
-        DayComponent,
-      ],
-      [WeekdayComponent, YearComponent, MonthComponent, DayComponent],
-      date_defaults(),
-      True,
-    )
-    PlainYearMonthFields(..) -> #(
-      [EraComponent, YearComponent, MonthComponent],
-      [YearComponent, MonthComponent],
-      DateTimeComponents(
-        ..intl_data.empty_date_time_components,
-        year: Some(Numeric),
-        month: Some(MonthNum(Numeric)),
-      ),
-      True,
-    )
-    PlainMonthDayFields(..) -> #(
-      [MonthComponent, DayComponent],
-      [MonthComponent, DayComponent],
-      DateTimeComponents(
-        ..intl_data.empty_date_time_components,
-        month: Some(MonthNum(Numeric)),
-        day: Some(Numeric),
-      ),
-      False,
-    )
-    PlainTimeFields(..) -> #(
-      [
-        DayPeriodComponent,
-        HourComponent,
-        MinuteComponent,
-        SecondComponent,
-        FractionalSecondDigitsComponent,
-      ],
-      [
-        DayPeriodComponent,
-        HourComponent,
-        MinuteComponent,
-        SecondComponent,
-        FractionalSecondDigitsComponent,
-      ],
-      time_defaults(),
-      False,
-    )
-    PlainDateTimeFields(..) -> #(
-      [
-        WeekdayComponent, EraComponent, YearComponent, MonthComponent,
-        DayComponent, DayPeriodComponent, HourComponent, MinuteComponent,
-        SecondComponent, FractionalSecondDigitsComponent,
-      ],
-      [
-        WeekdayComponent, YearComponent, MonthComponent, DayComponent,
-        DayPeriodComponent, HourComponent, MinuteComponent, SecondComponent,
-        FractionalSecondDigitsComponent,
-      ],
-      merge_components(date_defaults(), time_defaults()),
-      True,
-    )
-  }
-}
-
-fn date_time_format_temporal_state(
+// a Temporal object shows only what it has, and no zone
+fn date_time_pattern(
   st: Agent,
   d: DateTimeFormatState,
-  t: TemporalFormattable,
-) -> DateTimeFormatState {
-  case t {
-    FormattableZoned -> throw_zoned(st)
+  value: DateTimeValue,
+) -> DateTimePattern {
+  case value, d.pattern.shown {
+    TimeValue(_), _ -> d.pattern
+    TemporalValue(TemporalZonedDateTime(..)), _ -> throw_zoned(st)
     // an instant defaults to date and time, the ctor to date only
-    FormattableInstant(..) ->
-      case
-        d.explicit != []
-        || option.is_some(d.date_style)
-        || option.is_some(d.time_style)
-      {
-        True -> d
-        False ->
-          with_components(d, merge_components(d.components, time_defaults()))
+    TemporalValue(TemporalInstant(..)), ShownComponents(components)
+      if d.explicit == []
+    -> {
+      let shown = ShownComponents(merge_components(components, time_defaults()))
+      DateTimePattern(..d.pattern, shown:)
+    }
+    TemporalValue(TemporalInstant(..)), _ -> d.pattern
+    TemporalValue(data), shown -> {
+      let Nil = check_calendar(st, d.pattern.calendar, data)
+      let shown = case shown {
+        ShownStyles(date:, time:) -> temporal_styles(st, data, date, time)
+        ShownComponents(components) ->
+          ShownComponents(temporal_shown(st, data, components, d.explicit))
       }
-    FormattablePlain(p) -> {
-      let cal_ok = case p {
-        PlainDateFields(calendar:, ..) | PlainDateTimeFields(calendar:, ..) ->
-          calendar == "iso8601" || calendar == d.calendar
-        PlainYearMonthFields(calendar:, ..)
-        | PlainMonthDayFields(calendar:, ..) -> calendar == d.calendar
-        PlainTimeFields(..) -> True
-      }
-      use Nil <- helpers.guard(cal_ok, fn() {
-        rt_val.throw_range_error(
-          st,
-          "Temporal object calendar does not match DateTimeFormat calendar",
-        )
-      })
-      let #(allowed, required, defaults, copy_era) = plain_component_rules(p)
-      let has_styles =
-        option.is_some(d.date_style) || option.is_some(d.time_style)
-      case has_styles {
-        True -> {
-          let style_ok = case p {
-            PlainDateFields(..)
-            | PlainYearMonthFields(..)
-            | PlainMonthDayFields(..) -> option.is_some(d.date_style)
-            PlainTimeFields(..) -> option.is_some(d.time_style)
-            PlainDateTimeFields(..) -> True
-          }
-          case style_ok {
-            True -> with_components(d, keep_components(d.components, allowed))
-            False ->
-              rt_val.throw_type_error(
-                st,
-                "DateTimeFormat has no suitable format for this Temporal type",
-              )
-          }
-        }
-        False -> {
-          let in_required =
-            list.filter(d.explicit, fn(name) { list.contains(required, name) })
-          let era = case copy_era {
-            True -> d.components.era
-            False -> None
-          }
-          case in_required {
-            [] ->
-              case d.explicit {
-                [] -> with_components(d, DateTimeComponents(..defaults, era:))
-                _ ->
-                  rt_val.throw_type_error(
-                    st,
-                    "DateTimeFormat options have no overlap with this Temporal type",
-                  )
-              }
-            _ -> {
-              let kept =
-                keep_components(
-                  d.components,
-                  list.filter(required, fn(name) {
-                    list.contains(d.explicit, name)
-                  }),
-                )
-              with_components(d, DateTimeComponents(..kept, era:))
-            }
-          }
-        }
-      }
+      DateTimePattern(..d.pattern, shown:)
     }
   }
 }
 
-fn with_components(
-  d: DateTimeFormatState,
+fn check_calendar(st: Agent, calendar: String, data: TemporalData) -> Nil {
+  let fits = fn(own) { temporal_calendar.identifier(own) == calendar }
+  let ok = case data {
+    TemporalDate(calendar:, ..)
+    | TemporalDateTime(calendar:, ..)
+    | TemporalZonedDateTime(calendar:, ..) ->
+      calendar == temporal_calendar.Iso8601 || fits(calendar)
+    TemporalYearMonth(calendar:, ..) | TemporalMonthDay(calendar:, ..) ->
+      fits(calendar)
+    TemporalTime(..) | TemporalInstant(..) | TemporalDuration(..) -> True
+  }
+  case ok {
+    True -> Nil
+    False ->
+      rt_val.throw_range_error(
+        st,
+        "Temporal object calendar does not match DateTimeFormat calendar",
+      )
+  }
+}
+
+fn temporal_styles(
+  st: Agent,
+  data: TemporalData,
+  date: Option(DateStyle),
+  time: Option(TimeStyle),
+) -> DateTimeShown {
+  let time =
+    option.map(time, fn(style) {
+      case style {
+        TimeFull | TimeLong | TimeMedium -> TimeMedium
+        TimeShort -> TimeShort
+      }
+    })
+  case data, date, time {
+    TemporalDate(..), Some(_), _ -> ShownStyles(date:, time: None)
+    TemporalYearMonth(..), Some(style), _
+    | TemporalMonthDay(..), Some(style), _
+    -> {
+      let TemporalComponents(required:, ..) = temporal_components(data)
+      ShownComponents(keep_components(date_style_components(style), required))
+    }
+    TemporalTime(..), _, Some(_) -> ShownStyles(date: None, time:)
+    TemporalDateTime(..), _, _ -> ShownStyles(date:, time:)
+    _, _, _ ->
+      rt_val.throw_type_error(
+        st,
+        "DateTimeFormat has no suitable format for this Temporal type",
+      )
+  }
+}
+
+fn temporal_shown(
+  st: Agent,
+  data: TemporalData,
   components: DateTimeComponents,
-) -> DateTimeFormatState {
-  DateTimeFormatState(..d, components:)
-}
-
-fn civil_week_day(year: Int, month: Int, day: Int) -> Int {
-  gregorian.weekday_from_days(days_from_civil(year, month, day))
-}
-
-fn date_time_format_temporal_fields(
-  d: DateTimeFormatState,
-  t: AcceptedTemporal,
-  now_ms: fn() -> Int,
-) -> #(intl_format.DateFields, Int) {
-  case t {
-    AcceptedInstant(epoch_ns:) -> {
-      let ms = floor_div(epoch_ns, 1_000_000)
-      let offset = intl_timezone.offset_at(d.time_zone, ms)
-      #(intl_format.fields_from_epoch_ms(int.to_float(ms), offset), offset)
-    }
-    AcceptedPlain(p) -> #(
-      plain_temporal_fields(p),
-      intl_timezone.offset_at(d.time_zone, now_ms()),
-    )
+  explicit: List(DateTimeComponent),
+) -> DateTimeComponents {
+  let TemporalComponents(required:, defaults:, has_era:) =
+    temporal_components(data)
+  let era = case has_era {
+    True -> components.era
+    False -> None
+  }
+  case explicit, list.filter(explicit, list.contains(required, _)) {
+    [], _ -> DateTimeComponents(..defaults, era:)
+    _, [] ->
+      rt_val.throw_type_error(
+        st,
+        "DateTimeFormat options have no overlap with this Temporal type",
+      )
+    _, kept -> DateTimeComponents(..keep_components(components, kept), era:)
   }
 }
 
-fn plain_temporal_fields(t: PlainTemporal) -> intl_format.DateFields {
-  case t {
-    PlainDateFields(year:, month:, day:, ..)
-    | PlainYearMonthFields(year:, month:, day:, ..) ->
-      intl_format.DateFields(
-        year:,
-        month:,
-        day:,
-        hour: 12,
-        minute: 0,
-        second: 0,
-        millisecond: 0,
-        week_day: civil_week_day(year, month, day),
+fn shows_zone(shown: DateTimeShown) -> Bool {
+  case shown {
+    ShownStyles(time: Some(TimeFull), ..)
+    | ShownStyles(time: Some(TimeLong), ..) -> True
+    ShownStyles(..) -> False
+    ShownComponents(components) -> option.is_some(components.time_zone_name)
+  }
+}
+
+const max_date_formatters = 8
+
+// making a formatter takes more work than using it, so the agent keeps the last
+// few
+fn date_formatter(
+  st: Agent,
+  pattern: DateTimePattern,
+) -> #(intl_date_time.Formatter, Agent) {
+  let made = st.store.meta.date_formatters
+  case list.key_find(made, pattern) {
+    Ok(formatter) -> #(formatter, st)
+    Error(Nil) -> {
+      let formatter = intl_date_time.formatter(pattern)
+      let date_formatters = [
+        #(pattern, formatter),
+        ..list.take(made, max_date_formatters - 1)
+      ]
+      #(
+        formatter,
+        rt_store.with_meta(
+          st,
+          types.StoreMeta(..st.store.meta, date_formatters:),
+        ),
       )
-    PlainMonthDayFields(month:, day:, ref_year:, ..) ->
-      intl_format.DateFields(
-        year: ref_year,
-        month:,
-        day:,
-        hour: 12,
-        minute: 0,
-        second: 0,
-        millisecond: 0,
-        week_day: civil_week_day(ref_year, month, day),
-      )
-    PlainTimeFields(hour:, minute:, second:, millisecond:) ->
-      intl_format.DateFields(
-        year: 1970,
-        month: 1,
-        day: 1,
-        hour:,
-        minute:,
-        second:,
-        millisecond:,
-        week_day: 4,
-      )
-    PlainDateTimeFields(
-      year:,
-      month:,
-      day:,
-      hour:,
-      minute:,
-      second:,
-      millisecond:,
-      ..,
-    ) ->
-      intl_format.DateFields(
-        year:,
-        month:,
-        day:,
-        hour:,
-        minute:,
-        second:,
-        millisecond:,
-        week_day: civil_week_day(year, month, day),
-      )
+    }
+  }
+}
+
+fn date_time_format_text(
+  st: Agent,
+  d: DateTimeFormatState,
+  value: DateTimeValue,
+) -> #(String, Agent) {
+  let pattern = date_time_pattern(st, d, value)
+  let moment = date_time_moment(st, d.time_zone, value)
+  let #(formatter, st) = date_formatter(st, pattern)
+  case shows_zone(pattern.shown) {
+    False -> #(intl_date_time.to_text(formatter, moment.clock_ms), st)
+    True -> #(
+      moment_parts(formatter, d.time_zone, pattern.shown, moment)
+        |> intl_format.parts_to_string,
+      st,
+    )
   }
 }
 
 fn date_time_format_parts(
   st: Agent,
   d: DateTimeFormatState,
-  date_v: JsVal,
+  value: DateTimeValue,
 ) -> #(List(intl_format.Part), Agent) {
-  case date_time_format_temporal_value(st, date_v) {
-    Some(t) -> {
-      let d = date_time_format_temporal_state(st, d, t)
-      let accepted = accept_temporal(st, t)
-      let #(fields, offset) =
-        date_time_format_temporal_fields(
-          d,
-          accepted,
-          st.store.meta.hooks.wall_clock_ms,
-        )
-      let parts = build_date_time_parts(d, fields, offset)
-      #(
-        intl_format.apply_numbering_system(
-          parts,
-          d.numbering_system,
-          intl_format.is_date_numeric,
-        ),
-        st,
-      )
-    }
-    None -> date_time_format_parts_number(st, d, date_v)
-  }
+  let pattern = date_time_pattern(st, d, value)
+  let moment = date_time_moment(st, d.time_zone, value)
+  let #(formatter, st) = date_formatter(st, pattern)
+  #(moment_parts(formatter, d.time_zone, pattern.shown, moment), st)
 }
 
-fn date_time_format_parts_number(
-  st: Agent,
-  d: DateTimeFormatState,
-  date_v: JsVal,
-) -> #(List(intl_format.Part), Agent) {
-  let #(fields, offset, st) = date_time_format_fields_number(st, d, date_v)
-  let parts = build_date_time_parts(d, fields, offset)
-  #(
-    intl_format.apply_numbering_system(
-      parts,
-      d.numbering_system,
-      intl_format.is_date_numeric,
-    ),
-    st,
-  )
-}
-
-fn build_date_time_parts(
-  d: DateTimeFormatState,
-  fields: intl_format.DateFields,
-  offset: Int,
+fn moment_parts(
+  formatter: intl_date_time.Formatter,
+  zone: FormatTimeZone,
+  shown: DateTimeShown,
+  moment: Moment,
 ) -> List(intl_format.Part) {
-  let DateTimeComponents(
-    weekday:,
-    era:,
-    year:,
-    month:,
-    day:,
-    day_period:,
-    hour:,
-    minute:,
-    second:,
-    fractional_second_digits: fractional,
-    time_zone_name: tz_name,
-  ) = d.components
-  let hc = option.unwrap(d.hour_cycle, H12)
-
-  let display_year = case fields.year <= 0 {
-    True -> 1 - fields.year
-    False -> fields.year
+  let Moment(clock_ms:, instant_ms:, offset_seconds:) = moment
+  let parts = intl_date_time.to_parts(formatter, clock_ms)
+  use <- bool.guard(!shows_zone(shown), parts)
+  let id = case shown {
+    // the host's own offset
+    ShownComponents(DateTimeComponents(
+      time_zone_name: Some(ZoneShortOffset),
+      ..,
+    ))
+      | ShownComponents(DateTimeComponents(
+        time_zone_name: Some(ZoneLongOffset),
+        ..,
+      ))
+      if offset_seconds % 60 == 0
+    -> None
+    _ -> Some(intl_data.format_time_zone_id(zone))
   }
-  let year_text = fn(width) { format_numeric_width(width, display_year) }
-  let weekday_parts = case weekday {
-    Some(w) -> [
-      intl_format.Part(
-        PartWeekday,
-        intl_format.weekday_name(fields.week_day, w),
-      ),
-    ]
-    None -> []
-  }
-  let date_parts = case month {
-    Some(MonthName(mw)) -> {
-      let m_part = [
-        intl_format.Part(PartMonth, intl_format.month_name(fields.month, mw)),
-      ]
-      let d_part = case day {
-        Some(dw) -> [
-          intl_format.Part(PartLiteral, " "),
-          intl_format.Part(PartDay, format_numeric_width(dw, fields.day)),
-        ]
-        None -> []
-      }
-      let y_part = case year {
-        Some(yw) ->
-          case day {
-            Some(_) -> [
-              intl_format.Part(PartLiteral, ", "),
-              intl_format.Part(PartYear, year_text(yw)),
-            ]
-            None -> [
-              intl_format.Part(PartLiteral, " "),
-              intl_format.Part(PartYear, year_text(yw)),
-            ]
-          }
-        None -> []
-      }
-      list.flatten([m_part, d_part, y_part])
-    }
-    Some(MonthNum(_)) | None -> {
-      let month_num = case month {
-        Some(MonthNum(mw)) -> Some(format_numeric_width(mw, fields.month))
-        Some(MonthName(_)) | None -> None
-      }
-      let lang = intl_locale.language_of(d.locale)
-      let dotted =
-        list.contains(
-          ["de", "fi", "ru", "cs", "tr", "nb", "pl", "uk", "bg", "sr", "lv"],
-          lang,
-        )
-      let m_pair = #(PartMonth, month_num)
-      let d_pair = #(
-        PartDay,
-        option.map(day, fn(dw) { format_numeric_width(dw, fields.day) }),
-      )
-      let y_pair = #(PartYear, option.map(year, year_text))
-      let raw = case dotted {
-        True -> [d_pair, m_pair, y_pair]
-        False -> [m_pair, d_pair, y_pair]
-      }
-      let pieces =
-        present_pairs(raw)
-        |> list.map(fn(p) {
-          let #(t, v) = p
-          intl_format.Part(t, v)
-        })
-      case dotted {
-        True -> join_parts(pieces, ".")
-        False -> join_parts(pieces, "/")
-      }
-    }
-  }
-  let date_parts = case era, date_parts {
-    Some(e), [_, ..] ->
-      list.append(date_parts, [
-        intl_format.Part(PartLiteral, " "),
-        intl_format.Part(PartEra, intl_format.era_name(fields.year, e)),
-      ])
-    _, _ -> date_parts
-  }
-  let #(display_hour, dp) = case hc {
-    H11 -> #(fields.hour % 12, am_pm(fields.hour))
-    H12 -> {
-      let h = fields.hour % 12
-      #(
-        case h {
-          0 -> 12
-          _ -> h
-        },
-        am_pm(fields.hour),
-      )
-    }
-    H24 -> #(
-      case fields.hour {
-        0 -> 24
-        h -> h
-      },
-      "",
-    )
-    H23 -> #(fields.hour, "")
-  }
-  let hour_parts = case hour {
-    Some(TwoDigit) -> [intl_format.Part(PartHour, digits.pad2(display_hour))]
-    Some(Numeric) -> [intl_format.Part(PartHour, int.to_string(display_hour))]
-    None -> []
-  }
-  let minute_parts = case minute {
-    Some(width) -> {
-      let v = case hour, second {
-        Some(_), _ -> digits.pad2(fields.minute)
-        None, Some(_) -> digits.pad2(fields.minute)
-        None, None ->
-          case width {
-            TwoDigit -> digits.pad2(fields.minute)
-            Numeric -> int.to_string(fields.minute)
-          }
-      }
-      case hour_parts {
-        [] -> [intl_format.Part(PartMinute, v)]
-        _ -> [
-          intl_format.Part(PartLiteral, ":"),
-          intl_format.Part(PartMinute, v),
-        ]
-      }
-    }
-    None -> []
-  }
-  let second_parts = case second {
-    Some(width) -> {
-      let v = case minute {
-        Some(_) -> digits.pad2(fields.second)
-        None ->
-          case width {
-            TwoDigit -> digits.pad2(fields.second)
-            Numeric -> int.to_string(fields.second)
-          }
-      }
-      case minute_parts {
-        [] -> [intl_format.Part(PartSecond, v)]
-        _ -> [
-          intl_format.Part(PartLiteral, ":"),
-          intl_format.Part(PartSecond, v),
-        ]
-      }
-    }
-    None -> []
-  }
-  let fractional_parts = case fractional {
-    Some(digits) -> {
-      let ms3 = string.pad_start(int.to_string(fields.millisecond), 3, "0")
-      let v = string.slice(ms3, 0, digits)
-      case second_parts {
-        [] -> [intl_format.Part(PartFractionalSecond, v)]
-        _ -> [
-          intl_format.Part(PartLiteral, "."),
-          intl_format.Part(PartFractionalSecond, v),
-        ]
-      }
-    }
-    None -> []
-  }
-  let day_period_parts = case day_period, hour {
-    Some(dpw), _ -> [
-      intl_format.Part(PartLiteral, " "),
-      intl_format.Part(
-        PartDayPeriod,
-        intl_format.day_period_name(fields.hour, fields.minute, dpw),
-      ),
-    ]
-    None, Some(_) ->
-      case dp {
-        "" -> []
-        _ -> [
-          intl_format.Part(PartLiteral, " "),
-          intl_format.Part(PartDayPeriod, dp),
-        ]
-      }
-    None, None -> []
-  }
-  let day_period_parts = case hour, day_period {
-    None, Some(dpw) -> [
-      intl_format.Part(
-        PartDayPeriod,
-        intl_format.day_period_name(fields.hour, fields.minute, dpw),
-      ),
-    ]
-    _, _ -> day_period_parts
-  }
-  let tz_parts = case tz_name {
-    Some(width) -> {
-      let name =
-        intl_timezone.display_name(
-          intl_data.format_time_zone_id(d.time_zone),
-          width,
-          offset,
-        )
-      [
-        intl_format.Part(PartLiteral, " "),
-        intl_format.Part(PartTimeZoneName, name),
-      ]
-    }
-    None -> []
-  }
-  let time_parts =
-    list.flatten([
-      hour_parts,
-      minute_parts,
-      second_parts,
-      fractional_parts,
-      day_period_parts,
-    ])
-  let time_parts = case time_parts, tz_parts {
-    [], [intl_format.Part(PartLiteral, _), ..rest] -> rest
-    _, _ -> list.append(time_parts, tz_parts)
-  }
-  // english puts "at" before the time once the month is spelled out
-  let #(before_time, after_weekday) = case
-    intl_locale.language_of(d.locale),
-    month
-  {
-    "en", Some(MonthName(WidthLong)) -> #(" at ", ", ")
-    "en", _ -> #(", ", ", ")
-    _, _ -> #(", ", " ")
-  }
-  case weekday_parts, date_parts, time_parts {
-    [], [], t -> t
-    w, [], [] -> w
-    [], d, [] -> d
-    w, d, [] -> list.flatten([w, [intl_format.Part(PartLiteral, ", ")], d])
-    [], d, t ->
-      list.flatten([d, [intl_format.Part(PartLiteral, before_time)], t])
-    w, [], t ->
-      list.flatten([w, [intl_format.Part(PartLiteral, after_weekday)], t])
-    w, d, t ->
-      list.flatten([
-        w,
-        [intl_format.Part(PartLiteral, ", ")],
-        d,
-        [intl_format.Part(PartLiteral, before_time)],
-        t,
-      ])
-  }
-}
-
-fn am_pm(hour: Int) -> String {
-  case hour < 12 {
-    True -> "AM"
-    False -> "PM"
-  }
-}
-
-// 2-digit keeps the low two digits
-fn format_numeric_width(width: NumericWidth, n: Int) -> String {
-  case width {
-    TwoDigit -> digits.pad2(n % 100)
-    Numeric -> int.to_string(n)
-  }
-}
-
-fn join_parts(
-  pieces: List(intl_format.Part),
-  sep: String,
-) -> List(intl_format.Part) {
-  case pieces {
-    [] -> []
-    [first, ..rest] ->
-      list.fold(rest, [first], fn(acc, p) {
-        [p, intl_format.Part(PartLiteral, sep), ..acc]
-      })
-      |> list.reverse
+  let name = intl_date_time.zone_name(formatter, instant_ms, id, offset_seconds)
+  use part <- list.map(parts)
+  case part.type_ {
+    PartTimeZoneName -> intl_format.Part(..part, value: name)
+    _ -> part
   }
 }
 
@@ -4243,237 +3820,118 @@ fn date_time_format_range_parts(
   use Nil <- helpers.guard(defined, fn() {
     rt_val.throw_type_error(st, "Invalid range arguments")
   })
-  let tx = date_time_format_temporal_value(st, x_v)
-  let ty = date_time_format_temporal_value(st, y_v)
-  let #(x_v, st) = case tx {
-    Some(_) -> #(x_v, st)
-    None -> {
-      let #(n, st) = rt_val.to_number(st, x_v)
-      #(mk_number(n), st)
-    }
-  }
-  let #(y_v, st) = case ty {
-    Some(_) -> #(y_v, st)
-    None -> {
-      let #(n, st) = rt_val.to_number(st, y_v)
-      #(mk_number(n), st)
-    }
-  }
-  let same_type_error = fn() {
+  let #(x, st) = date_time_format_value(st, x_v)
+  let #(y, st) = date_time_format_value(st, y_v)
+  use Nil <- helpers.guard(same_value_kind(x, y), fn() {
     rt_val.throw_type_error(
       st,
       "Intl.DateTimeFormat range arguments must be of the same type",
     )
+  })
+  let #(x_parts, st) = date_time_format_parts(st, d, x)
+  let #(y_parts, st) = date_time_format_parts(st, d, y)
+  #(date_range_parts(d.pattern.locale, x_parts, y_parts), st)
+}
+
+// glintl has no range patterns, so only the usual American ones are shortened
+fn date_range_parts(
+  locale: String,
+  x: List(intl_format.Part),
+  y: List(intl_format.Part),
+) -> List(intl_format.RangePart) {
+  let sourced = fn(source) {
+    fn(p: intl_format.Part) { intl_format.RangePart(p.type_, p.value, source) }
   }
-  let d = case tx, ty {
-    None, None -> d
-    Some(a), Some(b) ->
-      case same_temporal_kind(a, b) {
-        False -> same_type_error()
-        True -> {
-          let adjusted = date_time_format_temporal_state(st, d, a)
-          let _d_y = date_time_format_temporal_state(st, d, b)
-          adjusted
-        }
+  let from = sourced(intl_format.SourceStart)
+  let to = sourced(intl_format.SourceEnd)
+  let shared = sourced(intl_format.SourceShared)
+  let dash = shared(intl_format.Part(PartLiteral, " – "))
+  case intl_locale.language_of(locale), x, y {
+    _, _, _ if x == y -> list.map(x, shared)
+    "en",
+      [
+        intl_format.Part(PartMonth, x_month) as month,
+        intl_format.Part(PartLiteral, " ") as space,
+        x_day,
+        comma,
+        intl_format.Part(PartYear, x_year) as year,
+      ],
+      [intl_format.Part(PartMonth, y_month) as to_month, _, y_day, _, y_year]
+      if x_year == y_year.value
+    ->
+      case x_month == y_month {
+        True -> [
+          shared(month),
+          shared(space),
+          from(x_day),
+          dash,
+          to(y_day),
+          shared(comma),
+          shared(year),
+        ]
+        False -> [
+          from(month),
+          from(space),
+          from(x_day),
+          dash,
+          to(to_month),
+          to(space),
+          to(y_day),
+          shared(comma),
+          shared(year),
+        ]
       }
-    _, _ -> same_type_error()
-  }
-  let #(collapsed, st) = date_time_format_collapsed_range(st, d, x_v, y_v)
-  case collapsed {
-    Some(parts) -> #(parts, st)
-    None -> {
-      let #(x_parts, st) = date_time_format_parts(st, d, x_v)
-      let #(y_parts, st) = date_time_format_parts(st, d, y_v)
-      let sourced = fn(p: intl_format.Part, source) {
-        intl_format.RangePart(p.type_, p.value, source)
-      }
-      case
-        intl_format.parts_to_string(x_parts)
-        == intl_format.parts_to_string(y_parts)
-      {
-        True -> #(list.map(x_parts, sourced(_, intl_format.SourceShared)), st)
-        False -> #(
-          list.flatten([
-            list.map(x_parts, sourced(_, intl_format.SourceStart)),
-            [
-              sourced(
-                intl_format.Part(PartLiteral, " – "),
-                intl_format.SourceShared,
-              ),
-            ],
-            list.map(y_parts, sourced(_, intl_format.SourceEnd)),
-          ]),
-          st,
-        )
-      }
-    }
+    _, _, _ -> list.flatten([list.map(x, from), [dash], list.map(y, to)])
   }
 }
 
-fn date_time_format_collapsed_range(
+// `this` is a Temporal object that isn't a duration
+pub fn temporal_to_locale_string(
   st: Agent,
-  d: DateTimeFormatState,
-  x_v: JsVal,
-  y_v: JsVal,
-) -> #(Option(List(intl_format.RangePart)), Agent) {
-  let c = d.components
-  let date_only =
-    c.hour == None && c.minute == None && c.second == None && c.weekday == None
-  case c.month, c.year, c.day, date_only {
-    Some(MonthName(month_width)), Some(year_width), Some(day_width), True -> {
-      let #(xf, st) = date_time_format_fields(st, d, x_v)
-      let #(yf, st) = date_time_format_fields(st, d, y_v)
-      let day_style = day_width
-      let display_year = case xf.year <= 0 {
-        True -> 1 - xf.year
-        False -> xf.year
-      }
-      let year_text = case year_width {
-        TwoDigit -> digits.pad2(display_year % 100)
-        Numeric -> int.to_string(display_year)
-      }
-      let mname = fn(m) { intl_format.month_name(m, month_width) }
-      case xf.year == yf.year {
-        False -> #(None, st)
-        True ->
-          case xf.month == yf.month, xf.day != yf.day {
-            True, True -> {
-              let parts = [
-                intl_format.RangePart(
-                  PartMonth,
-                  mname(xf.month),
-                  intl_format.SourceShared,
-                ),
-                intl_format.RangePart(
-                  PartLiteral,
-                  " ",
-                  intl_format.SourceShared,
-                ),
-                intl_format.RangePart(
-                  PartDay,
-                  format_numeric_width(day_style, xf.day),
-                  intl_format.SourceStart,
-                ),
-                intl_format.RangePart(
-                  PartLiteral,
-                  " – ",
-                  intl_format.SourceShared,
-                ),
-                intl_format.RangePart(
-                  PartDay,
-                  format_numeric_width(day_style, yf.day),
-                  intl_format.SourceEnd,
-                ),
-                intl_format.RangePart(
-                  PartLiteral,
-                  ", ",
-                  intl_format.SourceShared,
-                ),
-                intl_format.RangePart(
-                  PartYear,
-                  year_text,
-                  intl_format.SourceShared,
-                ),
-              ]
-              #(Some(parts), st)
-            }
-            False, _ -> {
-              let parts = [
-                intl_format.RangePart(
-                  PartMonth,
-                  mname(xf.month),
-                  intl_format.SourceStart,
-                ),
-                intl_format.RangePart(PartLiteral, " ", intl_format.SourceStart),
-                intl_format.RangePart(
-                  PartDay,
-                  format_numeric_width(day_style, xf.day),
-                  intl_format.SourceStart,
-                ),
-                intl_format.RangePart(
-                  PartLiteral,
-                  " – ",
-                  intl_format.SourceShared,
-                ),
-                intl_format.RangePart(
-                  PartMonth,
-                  mname(yf.month),
-                  intl_format.SourceEnd,
-                ),
-                intl_format.RangePart(PartLiteral, " ", intl_format.SourceEnd),
-                intl_format.RangePart(
-                  PartDay,
-                  format_numeric_width(day_style, yf.day),
-                  intl_format.SourceEnd,
-                ),
-                intl_format.RangePart(
-                  PartLiteral,
-                  ", ",
-                  intl_format.SourceShared,
-                ),
-                intl_format.RangePart(
-                  PartYear,
-                  year_text,
-                  intl_format.SourceShared,
-                ),
-              ]
-              #(Some(parts), st)
-            }
-            True, False -> #(None, st)
-          }
-      }
+  this: JsVal,
+  args: List(JsVal),
+) -> #(JsVal, Agent) {
+  let data = case temporal_value(st, this) {
+    Some(data) -> data
+    None -> rt_val.throw_type_error(st, "this is not a Temporal object")
+  }
+  let TemporalComponents(defaults:, ..) = temporal_components(data)
+  let #(required, defaults, own_zone) = case data {
+    TemporalDate(..) | TemporalYearMonth(..) | TemporalMonthDay(..) -> #(
+      DateOnly,
+      date_defaults(),
+      None,
+    )
+    TemporalTime(..) -> #(TimeOnly, defaults, None)
+    TemporalZonedDateTime(time_zone:, ..) -> #(
+      DateAndTime,
+      DateTimeComponents(..defaults, time_zone_name: Some(ZoneShort)),
+      Some(intl_timezone.of_temporal(time_zone)),
+    )
+    TemporalDateTime(..) | TemporalInstant(..) | TemporalDuration(..) -> #(
+      DateAndTime,
+      defaults,
+      None,
+    )
+  }
+  let #(d, st) =
+    date_time_format_state_required(
+      st,
+      first_arg_or_undefined(args),
+      helpers.arg_at(args, 1),
+      defaults,
+      required,
+      own_zone,
+    )
+  let value = case data {
+    TemporalZonedDateTime(epoch_ns:, ..) -> {
+      let Nil = check_calendar(st, d.pattern.calendar, data)
+      TimeValue(JInt(floor_div(epoch_ns, 1_000_000)))
     }
-    _, _, _, _ -> #(None, st)
+    _ -> TemporalValue(data)
   }
-}
-
-fn date_time_format_fields(
-  st: Agent,
-  d: DateTimeFormatState,
-  date_v: JsVal,
-) -> #(intl_format.DateFields, Agent) {
-  case date_time_format_temporal_value(st, date_v) {
-    Some(t) -> {
-      let accepted = accept_temporal(st, t)
-      let #(fields, _offset) =
-        date_time_format_temporal_fields(
-          d,
-          accepted,
-          st.store.meta.hooks.wall_clock_ms,
-        )
-      #(fields, st)
-    }
-    None -> {
-      let #(fields, _offset, st) = date_time_format_fields_number(st, d, date_v)
-      #(fields, st)
-    }
-  }
-}
-
-fn date_time_format_fields_number(
-  st: Agent,
-  d: DateTimeFormatState,
-  date_v: JsVal,
-) -> #(intl_format.DateFields, Int, Agent) {
-  let #(tv, st) = case classify(date_v) {
-    KUndef -> #(JInt(st.store.meta.hooks.wall_clock_ms()), st)
-    _ -> rt_val.to_number(st, date_v)
-  }
-  let tv_f = case tv {
-    JInt(i) -> time_clip(st, int.to_float(i))
-    JFloat(f) -> time_clip(st, int.to_float(float.truncate(f)))
-    JNan | JPosInf | JNegInf ->
-      rt_val.throw_range_error(st, "Invalid time value")
-  }
-  let offset = intl_timezone.offset_at(d.time_zone, float.truncate(tv_f))
-  #(intl_format.fields_from_epoch_ms(tv_f, offset), offset, st)
-}
-
-fn time_clip(st: Agent, f: Float) -> Float {
-  case float.absolute_value(f) <=. 8.64e15 {
-    True -> f
-    False -> rt_val.throw_range_error(st, "Invalid time value")
-  }
+  let #(text, st) = date_time_format_text(st, d, value)
+  #(mk_string(text), st)
 }
 
 fn run_method(
@@ -4505,7 +3963,8 @@ fn run_method(
       parts_to_js_sourced(st, parts)
     }
     IntlFormatToParts, DateTimeFormatData(d) -> {
-      let #(parts, st) = date_time_format_parts(st, d, arg0)
+      let #(value, st) = date_time_format_value(st, arg0)
+      let #(parts, st) = date_time_format_parts(st, d, value)
       parts_to_js(st, parts)
     }
     IntlFormatRange, DateTimeFormatData(d) -> {
@@ -4740,11 +4199,18 @@ fn host_date_to_locale(
     DateAndTime -> merge_components(date_defaults(), time_defaults())
   }
   let #(d, st) =
-    date_time_format_state_required(st, locales, options, defaults, required)
+    date_time_format_state_required(
+      st,
+      locales,
+      options,
+      defaults,
+      required,
+      None,
+    )
   case tv {
     JInt(_) | JFloat(_) -> {
-      let #(parts, st) = date_time_format_parts(st, d, mk_number(tv))
-      #(mk_string(intl_format.parts_to_string(parts)), st)
+      let #(text, st) = date_time_format_text(st, d, TimeValue(tv))
+      #(mk_string(text), st)
     }
     JNan | JPosInf | JNegInf -> #(mk_string("Invalid Date"), st)
   }

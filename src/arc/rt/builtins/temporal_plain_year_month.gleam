@@ -6,6 +6,7 @@ import arc/internal/gregorian.{
 import arc/internal/int_math.{trunc_div, trunc_mod}
 import arc/internal/temporal_calendar
 import arc/rt/builtins/helpers
+import arc/rt/builtins/intl
 import arc/rt/builtins/options.{get_options_object}
 import arc/rt/builtins/temporal_common.{
   make_date_cal, make_duration, make_year_month, make_year_month_cal,
@@ -355,10 +356,12 @@ pub fn method(
       year_month_slot_of,
     )
   case meth {
-    PlainYearMonthToJson | PlainYearMonthToLocaleString -> #(
+    PlainYearMonthToJson -> #(
       mk_string(format_ym_cal(y, m, rd, cal, CalendarNameAuto)),
       st,
     )
+    PlainYearMonthToLocaleString ->
+      intl.temporal_to_locale_string(st, this, args)
     PlainYearMonthToString -> {
       let opts = get_options_object(st, helpers.arg_at(args, 0))
       let #(cal_name, st) = get_calendar_name_option(st, opts)
