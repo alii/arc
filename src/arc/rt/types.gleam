@@ -2179,6 +2179,8 @@ pub type EvalKind {
   ScriptEval
   /// like IndirectEval, for text that came from somewhere
   OriginEval(origin: UnitOrigin)
+  /// gives a function with these parameters, whose body is the text
+  FunctionBody(origin: UnitOrigin, parameters: List(String))
 }
 
 /// where a unit of code came from: what stack traces call it and its first line,

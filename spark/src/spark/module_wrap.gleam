@@ -22,7 +22,8 @@ import gleam/result
 import gleam/string
 import spark/builtin.{type Builtin, Builtin}
 import spark/js
-import spark/natives.{in_realm, text, whole}
+import spark/natives.{in_realm, text, texts, whole}
+import spark/syntax.{AsFunctionBody, AsModule, AsScript}
 
 /// what node's loader of es modules stands on: single modules that arc
 /// compiles, links and runs when node says so
@@ -127,16 +128,20 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
       #(Ok(mk_int(ctx.agent.realm.id)), ctx)
     }),
     // where the first thing is that makes a source invalid: its line and how
-    // far into that it is, both from 0. Nothing if it's valid
-    HostMethod("mistake", 2, fn(ctx, args, _this) {
+    // far into that it is, both from 0. Nothing if it's valid. After the source
+    // come what it was to be and the names of a function's parameters
+    HostMethod("mistake", 3, fn(ctx, args, _this) {
       use source, ctx <- text(ctx, args, 0)
-      let mode = case host.arg_at(args, 1) == mk_bool(True) {
-        True -> parser.Module
-        False -> parser.Script
+      use goal, ctx <- text(ctx, args, 1)
+      use parameters, ctx <- texts(ctx, args, 2)
+      let goal = case goal {
+        "module" -> AsModule
+        "function" -> AsFunctionBody(parameters)
+        _ -> AsScript
       }
-      case parser.parse(source, mode) {
-        Ok(_) -> #(Ok(mk_undefined()), ctx)
-        Error(error) -> {
+      case syntax.first_error(source, goal) {
+        None -> #(Ok(mk_undefined()), ctx)
+        Some(error) -> {
           let before =
             bit_array.from_string(source)
             |> bit_array.slice(0, error.pos)
@@ -192,6 +197,15 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
       use source, ctx <- text(ctx, args, 0)
       use name, ctx <- text(ctx, args, 1)
       host.eval(ctx, source, UnitOrigin(name:, first_line: 1, referrer: name))
+    }),
+    // makes a function out of the text of its body, a name as for evaluate, and
+    // the names of its parameters
+    HostMethod("compileFunction", 3, fn(ctx, args, _this) {
+      use source, ctx <- text(ctx, args, 0)
+      use name, ctx <- text(ctx, args, 1)
+      use parameters, ctx <- texts(ctx, args, 2)
+      let origin = UnitOrigin(name:, first_line: 1, referrer: name)
+      host.compile_function(ctx, source, parameters, origin)
     }),
   ]
 }
