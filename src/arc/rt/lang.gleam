@@ -15,15 +15,15 @@ import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type IteratorNative, type IteratorRecord, type JsVal,
-  type ObjectKey, Agent, DataProperty, GeneratorN, GeneratorNext, GeneratorObj,
-  IteratorN, IteratorRecord, KHandle, KNull, KUndef, NativeFn, Ordinary, SObject,
-  StringKey, classify, mk_bool, mk_object, mk_string, mk_undefined,
+  type ObjectKey, type TemplateSite, Agent, DataProperty, GeneratorN,
+  GeneratorNext, GeneratorObj, IteratorN, IteratorRecord, KHandle, KNull, KUndef,
+  NativeFn, Ordinary, SObject, StringKey, classify, mk_bool, mk_object,
+  mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
 import gleam/bool
 import gleam/dict
-import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -386,14 +386,14 @@ fn copy_data_properties(
   }
 }
 
-// §13.2.8.4 gettemplateobject, cached per realm and site
+/// §13.2.8.4 GetTemplateObject, cached per realm and site
 pub fn get_template_object(
   st: Agent,
-  site: String,
+  site: TemplateSite,
   cooked: List(JsVal),
   raw: List(String),
 ) -> #(JsVal, Agent) {
-  let site = int.to_string(st.realm.id) <> ":" <> site
+  let site = #(st.realm.id, site)
   case dict.get(st.store.meta.template_objects, site) {
     Ok(h) -> #(mk_object(h), st)
     Error(Nil) -> {

@@ -65,7 +65,14 @@ pub fn is_known_number(e: Emitter, v: ir.Value) -> Bool {
 
 type StringParts {
   Ascii
-  Tagged(BitArray, Int, List(Int))
+  Tagged(BitArray, Int, StringIndex)
+}
+
+// the forms that arc_rt_js_string_ffi describes
+type StringIndex {
+  IntIndex(ascii: Int)
+  Marks(marks: BitArray)
+  WideIndex(ascii: Int, first: Int, base: Int, marks: BitArray)
 }
 
 @external(erlang, "arc_aot_anf_ffi", "str_parts")
@@ -75,18 +82,32 @@ fn str_parts(s: String) -> StringParts
 pub fn str_lit(s: String) -> Build(ir.Value) {
   case str_parts(s) {
     Ascii -> pure(ir.ConstBinary(bit_array.from_string(s)))
-    Tagged(bin, len, crumbs) -> {
-      use crumbs <- then(make_tuple(list.map(crumbs, ir.ConstI64)))
+    Tagged(bin, len, index) -> {
+      use index <- then(string_index(index))
       use v <- then(
         make_tuple([
           ir.ConstAtom("js_str"),
           ir.ConstBinary(bin),
           ir.ConstI64(len),
-          crumbs,
+          index,
         ]),
       )
       mark_string(v)
     }
+  }
+}
+
+fn string_index(index: StringIndex) -> Build(ir.Value) {
+  case index {
+    IntIndex(ascii:) -> pure(ir.ConstI64(ascii))
+    Marks(marks:) -> pure(ir.ConstBinary(marks))
+    WideIndex(ascii:, first:, base:, marks:) ->
+      make_tuple([
+        ir.ConstI64(ascii),
+        ir.ConstI64(first),
+        ir.ConstI64(base),
+        ir.ConstBinary(marks),
+      ])
   }
 }
 

@@ -78,6 +78,8 @@
 -define(BUILTINPAIR_TAG, builtin_pair).
 -define(BUILTINPAIR_PROTOTYPE, 2).
 -define(BUILTINPAIR_CONSTRUCTOR, 3).
+%% UnitSite, a TemplateSite
+-define(UNIT_SITE(Unit, Site), {unit_site, Unit, Site}).
 
 %% LexicalGlobal, Let and Const alike
 -define(LEXICAL_GLOBAL_VALUE, 2).
@@ -89,10 +91,10 @@
 -define(IS_STR(V), (is_binary(V) orelse
                     (is_tuple(V) andalso tuple_size(V) =:= 4
                      andalso element(1, V) =:= ?STR_TAG))).
-%% text longer than this may or may not hold crumbs, so the same text can be two
-%% different terms
--define(MAX_CRUMBED_LEN, 8192).
--define(IS_ONE_TERM(S), (is_binary(S) orelse element(3, S) =< ?MAX_CRUMBED_LEN)).
+%% text longer than this has an index that depends on how it was made, so the same text
+%% can be different terms
+-define(UNINDEXED_LEN, 32).
+-define(IS_ONE_TERM(S), (is_binary(S) orelse element(3, S) =< ?UNINDEXED_LEN)).
 %% appending moves A off the heap, into room to grow. that only pays for what
 %% looks like a long string being built up; a sized segment is a plain copy
 -define(JOINED(A, B),

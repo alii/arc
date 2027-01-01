@@ -4,8 +4,8 @@ import arc/rt/builtins as rt_builtins
 import arc/rt/lang as rt_lang
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
-  type Agent, JInt, KHandle, KNum, KStr, KUndef, StringKey, classify, mk_int,
-  mk_string, mk_undefined,
+  type Agent, JInt, KHandle, KNum, KStr, KUndef, ModuleSite, StringKey, classify,
+  mk_int, mk_string, mk_undefined,
 }
 import gleam/list
 import gleam/option.{Some}
@@ -64,9 +64,12 @@ pub fn object_rest_excludes_keys_test() {
 pub fn template_object_is_cached_per_site_test() {
   let st = agent()
   let cooked = [mk_string("a"), mk_undefined()]
-  let #(t1, st) = rt_lang.get_template_object(st, "m#11", cooked, ["a", "\\u"])
-  let #(t2, st) = rt_lang.get_template_object(st, "m#11", cooked, ["a", "\\u"])
-  let #(t3, st) = rt_lang.get_template_object(st, "m#12", cooked, ["a", "\\u"])
+  let #(t1, st) =
+    rt_lang.get_template_object(st, ModuleSite("m", 11), cooked, ["a", "\\u"])
+  let #(t2, st) =
+    rt_lang.get_template_object(st, ModuleSite("m", 11), cooked, ["a", "\\u"])
+  let #(t3, st) =
+    rt_lang.get_template_object(st, ModuleSite("m", 12), cooked, ["a", "\\u"])
   assert t1 == t2
   assert t1 != t3
   let #(raw, st) = rt_obj.get_prop(st, t1, StringKey(names.raw))
