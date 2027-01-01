@@ -25,6 +25,7 @@ import spark/cjs_lexer
 import spark/cluster
 import spark/console
 import spark/constants
+import spark/contextify
 import spark/crypto
 import spark/dgram
 import spark/diagnostics_channel
@@ -72,15 +73,20 @@ import spark/punycode
 import spark/querystring
 import spark/readline
 import spark/readline_promises
+import spark/serdes
 import spark/stream
 import spark/string_decoder
 import spark/structured_clone
 import spark/sys
+import spark/test_reporters
+import spark/test_runner
 import spark/timers
 import spark/tls
 import spark/tty
 import spark/url
 import spark/util
+import spark/v8
+import spark/vm
 import spark/web_streams
 import spark/worker_threads
 import spark/zlib
@@ -159,6 +165,12 @@ fn builtins() -> List(Builtin(Nil)) {
     console.builtin(),
     diagnostics_channel.builtin(),
     module.builtin(),
+    vm.builtin(),
+    contextify.builtin(),
+    test_reporters.builtin(),
+    test_runner.builtin(),
+    v8.builtin(),
+    serdes.builtin(),
     dns_promises.builtin(),
     dns.builtin(),
     dns_packets.builtin(),
@@ -1064,21 +1076,20 @@ pub fn the_engine_writes_through_io_test() {
 }
 
 pub fn declared_exports_match_the_module_test() {
-  let rt = node_runtime()
   let public =
     list.filter(builtins(), fn(builtin) {
       string.starts_with(builtin.specifier, "node:")
     })
-  list.each(public, fn(builtin) {
-    let rt =
-      run_commonjs(
-        rt,
-        "out = Object.keys(require('" <> builtin.specifier <> "')).sort();",
-      )
-    let declared =
-      list.sort(builtin.exports, string.compare) |> string.join(",")
-    assert out(rt) == "'" <> declared <> "'"
-  })
+  // one program, so each module only loads once
+  use rt, builtin <- list.fold(public, node_runtime())
+  let rt =
+    run_commonjs(
+      rt,
+      "out = Object.keys(require('" <> builtin.specifier <> "')).sort();",
+    )
+  let declared = list.sort(builtin.exports, string.compare) |> string.join(",")
+  assert out(rt) == "'" <> declared <> "'"
+  rt
 }
 
 pub fn a_throwing_timer_is_reported_and_the_loop_goes_on_test() {
@@ -5411,6 +5422,23 @@ import(\"./later.js\").then((later) => console.log(later.ready, __filename));
 ",
   ),
   #(
+    "/es/tests.cjs",
+    "const { test, describe, it, mock } = require(\"node:test\");
+const assert = require(\"node:assert\");
+test(\"adds\", () => { assert.strictEqual(1 + 1, 2); });
+test(\"waits\", async (t) => { await t.test(\"inside\", () => {}); });
+test(\"fails\", () => { throw new Error(\"on purpose\"); });
+test(\"skipped\", { skip: \"not today\" }, () => {});
+describe(\"group\", () => {
+  it(\"calls a mock\", () => {
+    const more = mock.fn((x) => x + 1);
+    assert.strictEqual(more(1), 2);
+    assert.deepStrictEqual(more.mock.calls[0].arguments, [1]);
+  });
+});
+",
+  ),
+  #(
     "/es/node_modules/pkg/package.json",
     "{ \"name\": \"pkg\", \"exports\": { \"import\": \"./new.mjs\", \"require\": \"./old.js\" } }
 ",
@@ -5535,10 +5563,7 @@ fn run_program(
       answer(want)
     })
   let assert Ok(rt) = spark.start_compiled(compiled, builtins(), io)
-  let rt = case spark.run_main(rt) {
-    #(Returned(_), rt) -> rt
-    #(Threw(thrown), rt) -> spark.uncaught(rt, thrown)
-  }
+  let rt = spark.run_main(rt)
   let finish = run_answering_with(_, answer)
   let #(code, _rt) = spark.exit(finish(spark.before_exit(finish(rt)).1))
   let #(written, ended) =
@@ -5563,4 +5588,110 @@ pub fn es_modules_match_node_test() {
   }
   assert #(entry, ended, written_to("stdout"), written_to("stderr"))
     == #(entry, code, stdout, stderr)
+}
+
+pub fn node_test_reports_what_ran_test() {
+  let assert Ok(compiled) = spark.compile(blank_engine())
+  let #(written, code) = run_program(compiled, ["/es/tests.cjs"])
+  let lines =
+    list.map(written, string.replace(_, "stdout ", ""))
+    |> string.concat
+    |> string.split("\n")
+    |> list.filter(fn(line) {
+      line != ""
+      && !string.contains(line, "duration_ms")
+      && !string.starts_with(string.trim_start(line), "at ")
+    })
+    // leaves out how long it took
+    |> list.map(fn(line) {
+      case string.split_once(line, " ("), string.split_once(line, "ms)") {
+        Ok(#(name, _time)), Ok(#(_, more)) -> name <> more
+        _, _ -> line
+      }
+    })
+  assert code == 1
+  assert lines
+    == [
+      "✔ adds",
+      "▶ waits",
+      "  ✔ inside",
+      "✔ waits",
+      "✖ fails",
+      "﹣ skipped # not today",
+      "▶ group",
+      "  ✔ calls a mock",
+      "✔ group",
+      "ℹ tests 6",
+      "ℹ suites 1",
+      "ℹ pass 4",
+      "ℹ fail 1",
+      "ℹ cancelled 0",
+      "ℹ skipped 1",
+      "ℹ todo 0",
+      "✖ failing tests:",
+      "test at ../es/tests.cjs:5:1",
+      "✖ fails",
+      "  Error: on purpose",
+    ]
+}
+
+pub fn contexts_and_scripts_match_node_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const vm = require('vm');
+      const box = vm.createContext({ shared: 1 });
+      out.push(vm.runInContext('shared += 1; var made = [1]; typeof out', box), box.shared, box.made instanceof Array);
+      out.push(vm.isContext(box), vm.runInNewContext('a + b', { a: 2, b: 3 }));
+      out.push(new vm.Script('this === globalThis').runInThisContext());
+      out.push(vm.compileFunction('return a * b + extra', ['a', 'b'], { contextExtensions: [{ extra: 1 }] })(6, 7));
+      try { new vm.Script('let = = 1', { filename: 'odd.js', lineOffset: 4 }); } catch (error) { out.push(error.name + ' ' + error.stack.split('\\n')[0]); }
+      try { vm.runInContext('missing()', box, 'box.js'); } catch (error) { out.push(error instanceof ReferenceError, error.name, error.message); }
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "undefined",
+      "2",
+      "false",
+      "true",
+      "5",
+      "true",
+      "43",
+      "SyntaxError odd.js:5",
+      "false",
+      "ReferenceError",
+      "missing is not defined",
+    ]
+}
+
+pub fn the_serializer_writes_what_node_does_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const v8 = require('v8');
+      const value = { a: [0.5, , -2.5, 2n ** 70n], when: new Date(5), map: new Map([['k', new Set(['é', 'x'])]]), re: /a+/gi, bytes: new Uint8Array([1, 2, 3]), none: undefined, text: '√' };
+      value.self = value;
+      const bytes = v8.serialize(value);
+      out.push(bytes.toString('hex'));
+      const copy = v8.deserialize(bytes);
+      out.push(copy.self === copy, 1 in copy.a, copy.a[3] === 2n ** 70n, +copy.when, copy.map.get('k').has('é'), String(copy.re), Buffer.from(copy.bytes).toString('hex'), copy.text);
+      try { v8.serialize(Symbol('x')); } catch (error) { out.push(error.name + ' ' + error.message); }
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "ff0f6f220161610449004e000000000000e03f49044e00000000000004c049065a200000000000000000400000000000000040030422047768656e44000000000000144022036d61703b22016b272201e92201782c023a0222027265522202612b03220562797465735c010301020322046e6f6e655f22047465787463021a22220473656c665e007b08",
+      "true",
+      "false",
+      "true",
+      "5",
+      "true",
+      "/a+/gi",
+      "010203",
+      "√",
+      "Error Symbol(x) could not be cloned.",
+    ]
 }

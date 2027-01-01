@@ -3480,6 +3480,246 @@ const load = internal.port(require, {
     };
   },
 
+  "internal/js_stream_socket": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      Symbol,
+    } = primordials;
+
+    const { setImmediate } = require('timers');
+    const assert = require('internal/assert');
+    const { Socket } = require('net');
+    const { JSStream } = internalBinding('js_stream');
+    const uv = internalBinding('uv');
+    let debug = require('internal/util/debuglog').debuglog(
+      'stream_socket',
+      (fn) => {
+        debug = fn;
+      },
+    );
+    const { owner_symbol } = require('internal/async_hooks').symbols;
+    const { ERR_STREAM_WRAP } = require('internal/errors').codes;
+    const { kBoundSession } = require('internal/stream_base_commons');
+
+    const kCurrentWriteRequest = Symbol('kCurrentWriteRequest');
+    const kCurrentShutdownRequest = Symbol('kCurrentShutdownRequest');
+    const kPendingShutdownRequest = Symbol('kPendingShutdownRequest');
+    const kPendingClose = Symbol('kPendingClose');
+
+    function isClosing() { return this[owner_symbol].isClosing(); }
+
+    function onreadstart() { return this[owner_symbol].readStart(); }
+
+    function onreadstop() { return this[owner_symbol].readStop(); }
+
+    function onshutdown(req) { return this[owner_symbol].doShutdown(req); }
+
+    function onwrite(req, bufs) { return this[owner_symbol].doWrite(req, bufs); }
+
+    class JSStreamSocket extends Socket {
+      constructor(stream) {
+        const handle = new JSStream();
+        handle.close = (cb) => {
+          debug('close');
+          this.doClose(cb);
+        };
+
+        handle.isClosing = isClosing;
+        handle.onreadstart = onreadstart;
+        handle.onreadstop = onreadstop;
+        handle.onshutdown = onshutdown;
+        handle.onwrite = onwrite;
+
+        stream.pause();
+        stream.on('error', (err) => this.emit('error', err));
+        const ondata = (chunk) => {
+          if (typeof chunk === 'string' ||
+              stream.readableObjectMode === true) {
+
+            stream.pause();
+            stream.removeListener('data', ondata);
+
+            this.emit('error', new ERR_STREAM_WRAP());
+            return;
+          }
+
+          debug('data', chunk.length);
+          if (this._handle)
+            this._handle.readBuffer(chunk);
+        };
+        stream.on('data', ondata);
+        stream.once('end', () => {
+          debug('end');
+          if (this._handle)
+            this._handle.emitEOF();
+        });
+
+        stream.once('close', () => {
+
+          this.destroy();
+        });
+
+        super({ handle, manualStart: true });
+        this.stream = stream;
+        this[kCurrentWriteRequest] = null;
+        this[kCurrentShutdownRequest] = null;
+        this[kPendingShutdownRequest] = null;
+        this[kPendingClose] = false;
+        this.readable = stream.readable;
+        this.writable = stream.writable;
+
+        this.read(0);
+      }
+
+      static get StreamWrap() {
+        return JSStreamSocket;
+      }
+
+      isClosing() {
+        return !this.readable || !this.writable;
+      }
+
+      readStart() {
+        this.stream.resume();
+        return 0;
+      }
+
+      readStop() {
+        this.stream.pause();
+        return 0;
+      }
+
+      doShutdown(req) {
+
+        if (this[kCurrentWriteRequest] !== null) {
+          this[kPendingShutdownRequest] = req;
+          return 0;
+        }
+
+        assert(this[kCurrentWriteRequest] === null);
+        assert(this[kCurrentShutdownRequest] === null);
+        this[kCurrentShutdownRequest] = req;
+
+        if (this[kPendingClose]) {
+
+          return 0;
+        }
+
+        const handle = this._handle;
+        assert(handle !== null);
+
+        process.nextTick(() => {
+
+          this.stream.end(() => {
+            this.finishShutdown(handle, 0);
+          });
+        });
+        return 0;
+      }
+
+      finishShutdown(handle, errCode) {
+
+        if (this[kCurrentShutdownRequest] === null)
+          return;
+        const req = this[kCurrentShutdownRequest];
+        this[kCurrentShutdownRequest] = null;
+        handle.finishShutdown(req, errCode);
+      }
+
+      doWrite(req, bufs) {
+        assert(this[kCurrentWriteRequest] === null);
+        assert(this[kCurrentShutdownRequest] === null);
+
+        if (this[kPendingClose]) {
+
+          this[kCurrentWriteRequest] = req;
+          return 0;
+        } else if (this._handle === null) {
+
+          return 0;
+        }
+
+        const handle = this._handle;
+
+        const self = this;
+
+        let pending = bufs.length;
+
+        this.stream.cork();
+
+        for (var i = 0; i < bufs.length; ++i)
+          this.stream.write(bufs[i], done);
+        this.stream.uncork();
+
+        this[kCurrentWriteRequest] = req;
+
+        function done(err) {
+          if (!err && --pending !== 0)
+            return;
+
+          pending = 0;
+
+          let errCode = 0;
+          if (err) {
+            errCode = uv[`UV_${err.code}`] || uv.UV_EPIPE;
+          }
+
+          setImmediate(() => {
+            self.finishWrite(handle, errCode);
+          });
+        }
+
+        return 0;
+      }
+
+      finishWrite(handle, errCode) {
+
+        if (this[kCurrentWriteRequest] === null)
+          return;
+        const req = this[kCurrentWriteRequest];
+        this[kCurrentWriteRequest] = null;
+
+        handle.finishWrite(req, errCode);
+        if (this[kPendingShutdownRequest]) {
+          const req = this[kPendingShutdownRequest];
+          this[kPendingShutdownRequest] = null;
+          this.doShutdown(req);
+        }
+      }
+
+      doClose(cb) {
+        this[kPendingClose] = true;
+
+        const handle = this._handle;
+
+        this.stream.destroy();
+
+        setImmediate(() => {
+
+          assert(this._handle === null);
+
+          this.finishWrite(handle, uv.UV_ECANCELED);
+          this.finishShutdown(handle, uv.UV_ECANCELED);
+
+          this[kPendingClose] = false;
+
+          cb();
+        });
+      }
+
+      get [kBoundSession]() {
+        return this.stream[kBoundSession];
+      }
+
+      set [kBoundSession](session) {
+        this.stream[kBoundSession] = session;
+      }
+    }
+
+    module.exports = JSStreamSocket;
+  },
+
   "internal/net": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 

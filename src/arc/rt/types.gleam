@@ -2179,10 +2179,10 @@ pub type EvalKind {
   OriginEval(origin: UnitOrigin)
 }
 
-/// where a unit of code came from: what stack traces call it, and what a host's
-/// import hook is told is asking for a module
+/// where a unit of code came from: what stack traces call it and its first line,
+/// and what a host's import hook is told is asking for a module
 pub type UnitOrigin {
-  UnitOrigin(name: String, referrer: String)
+  UnitOrigin(name: String, first_line: Int, referrer: String)
 }
 
 /// what stack traces call code that an eval or Function made from text
@@ -2228,6 +2228,11 @@ pub type Store {
   )
 }
 
+/// a promise by its id, and the async context it was rejected in
+pub type Rejection {
+  Rejection(promise: Int, context: JsVal)
+}
+
 // written even less often
 pub type StoreMeta {
   StoreMeta(
@@ -2239,7 +2244,7 @@ pub type StoreMeta {
     next_symbol_id: Int,
     next_unit_id: Int,
     // may also hold some that were handled since
-    unhandled_rejections: List(Int),
+    unhandled_rejections: List(Rejection),
     // cells as of the last gc, ids below young_start are the old generation
     old_gen: Arena(Cell),
     young_start: Int,

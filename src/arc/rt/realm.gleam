@@ -6,7 +6,7 @@ import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type Realm, type Test262Native, Agent,
-  ArrayBufferDetach262, ArrayBufferN, DataProperty, Ordinary, ScriptEval,
+  ArrayBufferDetach262, ArrayBufferN, DataProperty, Ordinary, Realm, ScriptEval,
   StringKey, Test262CreateRealm, Test262EvalScript, Test262Gc, Test262N,
   mk_object, mk_undefined, plain_object,
 }
@@ -30,6 +30,15 @@ pub fn with_realm(
     NormalCompletion(v) -> #(v, restored)
     ThrowCompletion(e) -> rt_store.throw(restored, e)
   }
+}
+
+/// what the realm's own `globalThis` property holds stays as it was
+pub fn set_global(st: Agent, id: Int, global_object: Handle) -> Agent {
+  let #(Nil, st) = {
+    use st <- with_realm(st, id)
+    #(Nil, Agent(..st, realm: Realm(..st.realm, global_object:)))
+  }
+  rt_store.pin_root(st, global_object)
 }
 
 fn enter(st: Agent, id: Int) -> Agent {

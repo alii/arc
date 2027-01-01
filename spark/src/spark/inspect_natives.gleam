@@ -4,6 +4,7 @@
 import arc/host.{type Context, type HostMethod, HostMethod}
 import arc/internal/ordered_entries
 import arc/rt/bytecode.{type FnFlags}
+import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type JsVal, type WeakKey, ArgumentsObj, ArrayBufferObj, ArrayIterator,
@@ -73,7 +74,22 @@ pub fn natives() -> List(HostMethod(host)) {
       }
       #(Ok(mk_bool(tracks)), ctx)
     }),
+    // whether an array or typed array has no keys but its indices and length
+    HostMethod("onlyIndices", 1, fn(ctx, args, _this) {
+      #(Ok(mk_bool(only_indices(ctx, host.first_arg(args)))), ctx)
+    }),
   ]
+}
+
+fn only_indices(ctx: Context(host), value: JsVal) -> Bool {
+  let cell =
+    rt_val.handle_of(value) |> option.map(rt_store.cell_get(ctx.agent, _))
+  case cell {
+    Some(SObject(kind: TypedArrayObj(..), props:, symbol_props: [], ..))
+    | Some(SObject(kind: ArrayObj(..), props:, symbol_props: [], ..)) ->
+      prop_map.is_empty(props)
+    _ -> False
+  }
 }
 
 fn pair(ctx: Context(host), a: JsVal, b: JsVal) -> Reply(host) {
