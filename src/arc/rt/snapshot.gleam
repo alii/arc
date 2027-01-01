@@ -5,11 +5,11 @@ import arc/rt/bytecode
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
-  type ShapeDesc, type UnitOrigin, type UnitText, Agent, BytecodeFn, CompiledFn,
-  Handle, HostJob, NativeFn, NotCompiled, ReactionJob, RegExpConstructor,
-  RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled, ResumeFrame,
-  SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather, SGenerator,
-  SObject, SShapedObject, Store,
+  type ShapeDesc, type TemplateSite, type UnitOrigin, type UnitText, Agent,
+  BytecodeFn, CompiledFn, Handle, HostJob, NativeFn, NotCompiled, ReactionJob,
+  RegExpConstructor, RegExpN, RegExpObj, ResolveThenableJob, ResumeCompiled,
+  ResumeFrame, SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather,
+  SGenerator, SObject, SShapedObject, Store,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -49,7 +49,7 @@ type Image {
     realm: Realm,
     unit_origins: Dict(Int, UnitOrigin),
     realms: Dict(Int, Realm),
-    template_objects: Dict(String, Handle),
+    template_objects: Dict(#(Int, TemplateSite), Handle),
   )
 }
 

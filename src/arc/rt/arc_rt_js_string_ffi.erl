@@ -1,77 +1,102 @@
-%% ascii strings are bare binaries, others are {js_str, Utf8, CpLen, Crumbs}
-%% crumbs are the byte offsets of codepoints 0, stride, 2 stride .., or none for long strings
+%% ascii strings are bare binaries, others are {js_str, Utf8, CpLen, Index}. an index
+%% tells where a codepoint is without walking the text up to it. it is one of
+%%   Ascii                        how many codepoints at the start are ascii, with at
+%%                                most a stride after them
+%%   {Ascii, First, Base, Marks}  with codepoint First + K * stride at byte Base + the
+%%                                Kth of Marks, for each one up to CpLen
+%%   Marks                        for {0, 0, 0, Marks}
+%% where First is at most a stride from Ascii. joining and slicing move an index along
+%% with its text, so the index depends on how a text was made, see IS_ONE_TERM
 %% TODO(Deviation): indexes by codepoint, js wants utf-16 code units
 -module(arc_rt_js_string_ffi).
 -export([from_text/1, from_text_of/3, text/1, length/1, is_str/1,
          codepoint_at/2, char_at/2, substring/3, concat/2, concat_loose/2,
-         index_of/3, byte_offset/2, index_at/2, byte_slice/3,
+         index_of/3, last_index_of/3, byte_offset/2, index_at/2, byte_slice/3,
          chars/1, from_ascii_codes/1, split/3, normalize/2, compare/2]).
 -compile({no_auto_import, [length/1]}).
 
 -include("arc_rt_layout.hrl").
 
--define(CRUMB_STRIDE, 32).
+-compile({inline, [place/2, mark/2, whole/1, indexed/4]}).
+
+-define(STRIDE, ?UNINDEXED_LEN).
+-define(STRIDE_BITS, 5).
+-define(MARK_BYTES, 4).
+%% bytes of ascii at the start that are worth a wider index
+-define(LONG_ASCII, 64).
+%% a slice up to this long gets an index of its own, a longer one shares
+-define(OWN_INDEX, 256).
 -define(ASCII_HI_MASK, 16#80808080808080).
 
 from_text(Bin) when is_binary(Bin) ->
-    case ascii(Bin) of
-        true -> Bin;
-        false -> tag(Bin)
+    case ascii(Bin, 0) of
+        Ascii when Ascii =:= byte_size(Bin) -> Bin;
+        Ascii -> tag(Bin, Ascii)
     end.
 
 %% every character of Bin is one of A's or of B's
 from_text_of(Bin, A, B) when is_binary(A), is_binary(B) -> Bin;
 from_text_of(Bin, _, _) -> from_text(Bin).
 
-tag(Bin) ->
-    {Len, Crumbs} = build_crumbs(Bin, 0, 0, []),
-    {?STR_TAG, Bin, Len, Crumbs}.
+%% text that isn't all ascii, where the first Ascii bytes are
+tag(Bin, _) when byte_size(Bin) =< ?STRIDE -> {?STR_TAG, Bin, count(Bin, byte_size(Bin), 0), 0};
+tag(Bin, Ascii) when Ascii < ?LONG_ASCII ->
+    {Left, Marks} = marks(Bin, 0, 0, []),
+    tagged(Bin, erlang:length(Marks) * ?STRIDE - Left, 0, Marks);
+tag(Bin, Ascii) ->
+    <<_:Ascii/binary, Rest/binary>> = Bin,
+    {Left, Marks} = marks(Rest, 0, Ascii, []),
+    tagged(Bin, Ascii + erlang:length(Marks) * ?STRIDE - Left, Ascii, Marks).
 
-ascii(<<W1:56, W2:56, W3:56, W4:56, R/binary>>)
+tagged(Bin, Len, Ascii, _) when Len - Ascii =< ?STRIDE -> {?STR_TAG, Bin, Len, Ascii};
+tagged(Bin, Len, 0, Marks) -> {?STR_TAG, Bin, Len, pack(Marks)};
+tagged(Bin, Len, Ascii, Marks) -> {?STR_TAG, Bin, Len, {Ascii, Ascii, 0, pack(Marks)}}.
+
+%% how many bytes at the start are ascii, give or take a few when not all are
+ascii(<<W1:56, W2:56, W3:56, W4:56, R/binary>>, N)
     when (W1 bor W2 bor W3 bor W4) band ?ASCII_HI_MASK =:= 0 ->
-    ascii(R);
-ascii(<<W:56, R/binary>>) when W band ?ASCII_HI_MASK =:= 0 -> ascii(R);
-ascii(<<W:24, R/binary>>) when W band 16#808080 =:= 0 -> ascii(R);
-ascii(<<C, R/binary>>) when C < 16#80 -> ascii(R);
-ascii(<<>>) -> true;
-ascii(_) -> false.
-
-%% records a crumb every stride codepoints, j * stride =< len
-build_crumbs(<<W1:56, W2:56, W3:56, W4:56, W5:32, Rest/binary>>, Off, N, Acc)
-    when (W1 bor W2 bor W3 bor W4 bor W5) band ?ASCII_HI_MASK =:= 0 ->
-    build_crumbs(Rest, Off + ?CRUMB_STRIDE, N + ?CRUMB_STRIDE, [Off | Acc]);
-build_crumbs(Bin, Off, N, Acc) ->
-    Acc1 = [Off | Acc],
-    case advance(Bin, ?CRUMB_STRIDE, Off) of
-        {?CRUMB_STRIDE, Off1, Rest} ->
-            build_crumbs(Rest, Off1, N + ?CRUMB_STRIDE, Acc1);
-        {Got, _, _} when N =:= 0 -> {Got, {0}};
-        {Got, _, _} -> {N + Got, list_to_tuple(lists:reverse(Acc1))}
-    end.
+    ascii(R, N + 28);
+ascii(<<W:56, R/binary>>, N) when W band ?ASCII_HI_MASK =:= 0 -> ascii(R, N + 7);
+ascii(<<W:24, R/binary>>, N) when W band 16#808080 =:= 0 -> ascii(R, N + 3);
+ascii(<<C, R/binary>>, N) when C < 16#80 -> ascii(R, N + 1);
+ascii(_, N) -> N.
 
 %% a bit for each byte of a word that begins a codepoint, as every byte but
 %% 2#10xxxxxx does. The remainder by 255 of such words is how many bits they have
 -define(STARTS(W), (((bnot (W)) bor ((W) bsl 1)) band ?ASCII_HI_MASK) bsr 7).
+-define(STARTS(W1, W2, W3, W4),
+        (((?STARTS(W1)) + (?STARTS(W2)) + (?STARTS(W3)) + (?STARTS(W4))) rem 255)).
 
-%% consumes up to N codepoints, giving {consumed, byte offset after, rest}
-advance(Bin, N, Off) -> advance(Bin, N, Off, 0).
-advance(<<W1:56, W2:56, W3:56, W4:56, R/binary>>, N, Off, Got) when N - Got >= 28 ->
-    Starts = (?STARTS(W1)) + (?STARTS(W2)) + (?STARTS(W3)) + (?STARTS(W4)),
-    advance(R, N, Off + 28, Got + Starts rem 255);
-advance(<<W:56, R/binary>>, N, Off, Got) when N - Got >= 7 ->
-    advance(R, N, Off + 7, Got + (?STARTS(W)) rem 255);
-advance(<<C, R/binary>>, N, Off, Got) when C band 16#C0 =:= 16#80 ->
-    advance(R, N, Off + 1, Got);
-advance(Bin, N, Off, N) -> {N, Off, Bin};
-advance(<<C, R/binary>>, N, Off, Got) when C < 16#80 ->
-    advance(R, N, Off + 1, Got + 1);
-advance(<<C, _, R/binary>>, N, Off, Got) when C < 16#E0 ->
-    advance(R, N, Off + 2, Got + 1);
-advance(<<C, _, _, R/binary>>, N, Off, Got) when C < 16#F0 ->
-    advance(R, N, Off + 3, Got + 1);
-advance(<<_, _, _, _, R/binary>>, N, Off, Got) ->
-    advance(R, N, Off + 4, Got + 1);
-advance(<<>>, _, Off, Got) -> {Got, Off, <<>>}.
+%% the offsets of the codepoint after N others and of every stride from there, last
+%% first, with how many codepoints were left to the next. Off is where the text begins
+marks(<<W1:56, W2:56, W3:56, W4:56, W5:32, R/binary>>, 0, Off, Acc)
+    when (W1 bor W2 bor W3 bor W4 bor W5) band ?ASCII_HI_MASK =:= 0 ->
+    marks(R, 0, Off + ?STRIDE, [Off | Acc]);
+marks(<<W1:56, W2:56, W3:56, W4:56, R/binary>>, N, Off, Acc) when N >= 28 ->
+    marks(R, N - ?STARTS(W1, W2, W3, W4), Off + 28, Acc);
+marks(<<W:56, R/binary>>, N, Off, Acc) when N >= 7 ->
+    marks(R, N - (?STARTS(W)) rem 255, Off + 7, Acc);
+marks(<<C, R/binary>>, N, Off, Acc) when C band 16#C0 =:= 16#80 ->
+    marks(R, N, Off + 1, Acc);
+marks(<<_, R/binary>>, 0, Off, Acc) -> marks(R, ?STRIDE - 1, Off + 1, [Off | Acc]);
+marks(<<_, R/binary>>, N, Off, Acc) -> marks(R, N - 1, Off + 1, Acc);
+marks(<<>>, 0, Off, Acc) -> {?STRIDE, [Off | Acc]};
+marks(<<>>, N, _, Acc) -> {N, Acc}.
+
+%% offsets given last first as the marks of an index
+pack([]) -> <<>>;
+pack([A]) -> <<A:32>>;
+pack([B, A]) -> <<A:32, B:32>>;
+pack([C, B, A]) -> <<A:32, B:32, C:32>>;
+pack([D, C, B, A]) -> <<A:32, B:32, C:32, D:32>>;
+pack([H, G, F, E, D, C, B, A | More]) ->
+    Before = pack(More),
+    Last = <<A:32, B:32, C:32, D:32, E:32, F:32, G:32, H:32>>,
+    ?JOINED(Before, Last);
+pack([D, C, B, A | More]) ->
+    Before = pack(More),
+    Last = <<A:32, B:32, C:32, D:32>>,
+    ?JOINED(Before, Last).
 
 text(B) when is_binary(B) -> B;
 text({?STR_TAG, B, _, _}) -> B.
@@ -83,17 +108,46 @@ is_str(B) when is_binary(B) -> true;
 is_str({?STR_TAG, _, _, _}) -> true;
 is_str(_) -> false.
 
+%% a codepoint N after the one at byte Base, in one integer
+-define(PLACE(Base, N), ((Base) bsl 8 bor (N))).
+-define(PLACE_BASE(Place), ((Place) bsr 8)).
+-define(PLACE_AFTER(Place), ((Place) band 16#FF)).
+
+place(Marks, I) when is_binary(Marks) ->
+    ?PLACE(mark(Marks, I bsr ?STRIDE_BITS), I band (?STRIDE - 1));
+place(Ascii, I) when is_integer(Ascii) ->
+    case I =< Ascii of
+        true -> ?PLACE(I, 0);
+        false -> ?PLACE(Ascii, I - Ascii)
+    end;
+place({Ascii, _, _, _}, I) when I =< Ascii -> ?PLACE(I, 0);
+place({Ascii, First, _, _}, I) when I < First -> ?PLACE(Ascii, I - Ascii);
+place({_, First, Base, Marks}, I) ->
+    Past = I - First,
+    ?PLACE(Base + mark(Marks, Past bsr ?STRIDE_BITS), Past band (?STRIDE - 1)).
+
+mark(Marks, K) ->
+    Skip = K * ?MARK_BYTES,
+    <<_:Skip/binary, Off:32/signed, _/binary>> = Marks,
+    Off.
+
 %% byte offset of codepoint I, 0 =< I =< len
 byte_offset(B, I) when is_binary(B) -> I;
-byte_offset({?STR_TAG, B, _, none}, I) ->
-    {_, Off, _} = advance(B, I, 0),
-    Off;
-byte_offset({?STR_TAG, B, _, Cr}, I) ->
-    J = I div ?CRUMB_STRIDE,
-    Base = element(J + 1, Cr),
-    <<_:Base/binary, Rest/binary>> = B,
-    {_, Off, _} = advance(Rest, I - J * ?CRUMB_STRIDE, Base),
-    Off.
+byte_offset({?STR_TAG, B, I, _}, I) -> byte_size(B);
+byte_offset({?STR_TAG, B, _, Index}, I) ->
+    Place = place(Index, I),
+    Base = ?PLACE_BASE(Place),
+    <<_:Base/binary, R/binary>> = B,
+    skip(R, ?PLACE_AFTER(Place), Base).
+
+%% the offset after N codepoints, Off being where the text begins
+skip(<<W1:56, W2:56, W3:56, W4:56, R/binary>>, N, Off) when N >= 28 ->
+    skip(R, N - ?STARTS(W1, W2, W3, W4), Off + 28);
+skip(<<W:56, R/binary>>, N, Off) when N >= 7 -> skip(R, N - (?STARTS(W)) rem 255, Off + 7);
+skip(<<W:56, _/binary>>, N, Off) when W band ?ASCII_HI_MASK =:= 0 -> Off + N;
+skip(<<C, R/binary>>, N, Off) when C band 16#C0 =:= 16#80 -> skip(R, N, Off + 1);
+skip(_, 0, Off) -> Off;
+skip(<<_, R/binary>>, N, Off) -> skip(R, N - 1, Off + 1).
 
 %% the text from a byte offset, both ends on a boundary
 byte_slice(B, Off, Size) when is_binary(B) -> ?PIECE(B, Off, Size);
@@ -101,35 +155,75 @@ byte_slice({?STR_TAG, B, _, _}, Off, Size) -> from_text(binary:part(B, Off, Size
 
 %% codepoint index of byte offset Off, Off on a boundary
 index_at(B, Off) when is_binary(B) -> Off;
-index_at({?STR_TAG, B, L, none}, Off) ->
-    L - count(binary:part(B, Off, byte_size(B) - Off));
-index_at({?STR_TAG, B, _, Cr}, Off) ->
-    J = seek(Cr, Off, 1, tuple_size(Cr)),
-    Base = element(J, Cr),
-    (J - 1) * ?CRUMB_STRIDE + count(binary:part(B, Base, Off - Base)).
-
-%% last crumb at or before Off
-seek(_, _, Lo, Hi) when Lo >= Hi -> Lo;
-seek(Cr, Off, Lo, Hi) ->
-    Mid = (Lo + Hi + 1) div 2,
-    case element(Mid, Cr) =< Off of
-        true -> seek(Cr, Off, Mid, Hi);
-        false -> seek(Cr, Off, Lo, Mid - 1)
+index_at({?STR_TAG, B, L, _}, Off) when Off =:= byte_size(B) -> L;
+index_at({?STR_TAG, B, _, Index}, Off) ->
+    case Index of
+        Marks when is_binary(Marks) ->
+            seek(Marks, Off, 0, 0, byte_size(Marks) div ?MARK_BYTES, byte_size(B), 4, B, 0, 0);
+        Ascii when is_integer(Ascii) -> index_after(B, Off, Ascii, Ascii);
+        {Ascii, _, _, _} when Off =< Ascii -> Off;
+        {Ascii, First, Base, Marks} ->
+            case mark(Marks, 0) of
+                Start when Off < Base + Start -> index_after(B, Off, Ascii, Ascii);
+                Start ->
+                    seek(Marks, Off - Base, 0, Start, byte_size(Marks) div ?MARK_BYTES,
+                         byte_size(B) - Base, 4, B, First, Base)
+            end
     end.
 
-count(Bin) ->
-    {N, _, _} = advance(Bin, byte_size(Bin), 0),
-    N.
+%% looks for the last mark at or before Off, which is from the one at Lo and before that
+%% at Hi. guesses by how far between them Off is, and halves if that doesn't get there
+seek(_, Off, Lo, LoOff, Hi, _, _, B, First, Base) when Hi - Lo =:= 1; Off - LoOff < ?STRIDE ->
+    index_after(B, Base + Off, First + Lo * ?STRIDE, Base + LoOff);
+seek(Marks, Off, Lo, LoOff, Hi, HiOff, Guesses, B, First, Base) ->
+    Mid = case Guesses of
+        0 -> (Lo + Hi) div 2;
+        _ -> min(Hi - 1, max(Lo + 1, Lo + (Off - LoOff) * (Hi - Lo) div (HiOff - LoOff)))
+    end,
+    Left = max(Guesses - 1, 0),
+    case mark(Marks, Mid) of
+        MidOff when MidOff =< Off ->
+            seek(Marks, Off, Mid, MidOff, Hi, HiOff, Left, B, First, Base);
+        MidOff -> seek(Marks, Off, Lo, LoOff, Mid, MidOff, Left, B, First, Base)
+    end.
 
-codepoint_at(S, I) when I >= 0 ->
-    case I < length(S) of
-        true ->
-            Off = byte_offset(S, I),
-            <<_:Off/binary, C/utf8, _/binary>> = text(S),
-            {?SOME, C};
-        false -> ?NONE
+%% the index of byte Off, where codepoint I is at byte From before it
+index_after(_, Off, I, From) when Off =< From -> I - From + Off;
+index_after(B, Off, I, From) ->
+    <<_:From/binary, R/binary>> = B,
+    count(R, Off - From, I).
+
+%% N and how many codepoints begin in the next Size bytes
+count(<<W1:56, W2:56, W3:56, W4:56, R/binary>>, Size, N) when Size >= 28 ->
+    count(R, Size - 28, N + ?STARTS(W1, W2, W3, W4));
+count(<<W:56, R/binary>>, Size, N) when Size >= 7 ->
+    count(R, Size - 7, N + (?STARTS(W)) rem 255);
+count(<<W:56, _/binary>>, Size, N) when W band ?ASCII_HI_MASK =:= 0 -> N + Size;
+count(_, 0, N) -> N;
+count(<<C, R/binary>>, Size, N) when C band 16#C0 =:= 16#80 -> count(R, Size - 1, N);
+count(<<_, R/binary>>, Size, N) -> count(R, Size - 1, N + 1).
+
+codepoint_at(B, I) when is_binary(B) ->
+    case B of
+        <<_:I/binary, C, _/binary>> -> {?SOME, C};
+        _ -> ?NONE
     end;
+codepoint_at({?STR_TAG, B, Len, Index}, I) when I >= 0, I < Len ->
+    Place = place(Index, I),
+    Base = ?PLACE_BASE(Place),
+    <<_:Base/binary, R/binary>> = B,
+    {?SOME, codepoint_after(R, ?PLACE_AFTER(Place))};
 codepoint_at(_, _) -> ?NONE.
+
+codepoint_after(<<W1:56, W2:56, W3:56, W4:56, R/binary>>, N) when N >= 28 ->
+    codepoint_after(R, N - ?STARTS(W1, W2, W3, W4));
+codepoint_after(<<W:56, R/binary>>, N) when N >= 7 ->
+    codepoint_after(R, N - (?STARTS(W)) rem 255);
+codepoint_after(<<W:56, _/binary>>, N) when W band ?ASCII_HI_MASK =:= 0 ->
+    (W bsr (8 * (6 - N))) band 16#7F;
+codepoint_after(<<C, R/binary>>, N) when C band 16#C0 =:= 16#80 -> codepoint_after(R, N);
+codepoint_after(<<C/utf8, _/binary>>, 0) -> C;
+codepoint_after(<<_, R/binary>>, N) -> codepoint_after(R, N - 1).
 
 char_at(S, I) ->
     case codepoint_at(S, I) of
@@ -138,7 +232,7 @@ char_at(S, I) ->
     end.
 
 char(C) when C < 16#80 -> ?ASCII_CHAR(C);
-char(C) -> {?STR_TAG, <<C/utf8>>, 1, {0}}.
+char(C) -> {?STR_TAG, <<C/utf8>>, 1, 0}.
 
 %% every character as a string of its own
 chars({?STR_TAG, B, _, _}) -> chars(B);
@@ -194,54 +288,107 @@ order(_, _) -> 0.
 %% caller clamps: 0 =< Start, 0 =< N, Start + N =< len
 substring(_, _, N) when N =< 0 -> <<>>;
 substring(B, Start, N) when is_binary(B) -> ?PIECE(B, Start, N);
-substring(S, Start, N) ->
-    B = text(S),
-    O1 = byte_offset(S, Start),
-    O2 = byte_offset(S, Start + N),
-    Part = binary:part(B, O1, O2 - O1),
-    case O2 - O1 =:= N of
-        true -> Part;
-        false -> tag(Part)
+substring({?STR_TAG, B, _, Index} = S, Start, N) ->
+    From = byte_offset(S, Start),
+    Size = byte_offset(S, Start + N) - From,
+    Part = binary:part(B, From, Size),
+    if
+        Size =:= N -> Part;
+        N =< ?OWN_INDEX -> tag(Part, 0);
+        true -> {?STR_TAG, Part, N, sliced(Index, Start, From, N)}
     end.
 
+%% the index of the N codepoints from Start, which is at byte From
+sliced(Ascii, Start, _, _) when is_integer(Ascii) -> Ascii - Start;
+sliced(Index, Start, From, N) ->
+    {Ascii, First, Base, Marks} = whole(Index),
+    Ascii1 = max(0, Ascii - Start),
+    Before = max(0, (Ascii1 - First + Start + ?STRIDE - 1) bsr ?STRIDE_BITS),
+    First1 = First - Start + Before * ?STRIDE,
+    Count = (N - First1) bsr ?STRIDE_BITS + 1,
+    {Ascii1, First1, Base - From,
+     binary:part(Marks, Before * ?MARK_BYTES, Count * ?MARK_BYTES)}.
+
+whole(Marks) when is_binary(Marks) -> {0, 0, 0, Marks};
+whole(Ascii) when is_integer(Ascii) -> {Ascii, Ascii, 0, <<Ascii:32>>};
+whole(Index) -> Index.
+
 concat(A, B) when is_binary(A), is_binary(B) -> ?JOINED(A, B);
-concat(A, B) ->
-    BA = text(A),
-    LA = length(A),
-    Len = LA + length(B),
-    BB = text(B),
-    New = ?JOINED(BA, BB),
-    Crumbs = case Len > ?MAX_CRUMBED_LEN of
-        true -> none;
-        false -> extend(A, LA, New)
-    end,
-    {?STR_TAG, New, Len, Crumbs}.
+concat(A, {?STR_TAG, TB, LB, Index}) when is_binary(A) ->
+    LA = byte_size(A),
+    {?STR_TAG, ?JOINED(A, TB), LA + LB, case LA + LB =< ?STRIDE of
+        true -> 0;
+        false -> after_ascii(LA, Index)
+    end};
+concat({?STR_TAG, TA, LA, Index}, B) ->
+    TB = text(B),
+    LB = length(B),
+    Text = ?JOINED(TA, TB),
+    {?STR_TAG, Text, LA + LB, case LA + LB =< ?STRIDE of
+        true -> 0;
+        false when LA < LB, not is_binary(B), not is_integer(element(4, B)) ->
+            before(Index, TA, LA, element(4, B), Text);
+        false -> extended(Index, TA, LA, TB, LB)
+    end}.
 
-%% keep A's crumbs, rescan from its last one through the appended tail
-extend(A, LA, New) ->
-    J = LA div ?CRUMB_STRIDE,
-    {Kept, Base} = case A of
-        _ when is_binary(A) ->
-            {[I * ?CRUMB_STRIDE || I <- lists:seq(0, J - 1)], J * ?CRUMB_STRIDE};
-        {?STR_TAG, _, _, Cr} ->
-            {lists:sublist(tuple_to_list(Cr), J), element(J + 1, Cr)}
-    end,
-    <<_:Base/binary, Rest/binary>> = New,
-    {_, More} = build_crumbs(Rest, Base, J * ?CRUMB_STRIDE, []),
-    list_to_tuple(Kept ++ tuple_to_list(More)).
+after_ascii(N, Ascii) when is_integer(Ascii) -> N + Ascii;
+after_ascii(N, Index) ->
+    {Ascii, First, Base, Marks} = whole(Index),
+    {N + Ascii, N + First, N + Base, Marks}.
 
-%% codepoint index of Needle at or after cp From, both js strings
+%% A's index with marks for B added
+extended(Index, TA, LA, TB, LB) ->
+    case next_mark(Index) of
+        Next when Next > LA + LB -> Index;
+        Next ->
+            {Ascii, First, Base, Marks} = whole(Index),
+            {_, More} = marks(TB, Next - LA, byte_size(TA) - Base, []),
+            Packed = pack(More),
+            indexed(Ascii, First, Base, ?JOINED(Marks, Packed))
+    end.
+
+%% the first codepoint that has no mark yet
+next_mark(Ascii) when is_integer(Ascii) -> Ascii + ?STRIDE;
+next_mark(Marks) when is_binary(Marks) -> byte_size(Marks) div ?MARK_BYTES * ?STRIDE;
+next_mark({_, First, _, Marks}) -> First + byte_size(Marks) div ?MARK_BYTES * ?STRIDE.
+
+indexed(0, 0, 0, Marks) -> Marks;
+indexed(Ascii, First, Base, Marks) -> {Ascii, First, Base, Marks}.
+
+%% B's index with marks for A put in front, for a B that is the longer
+before(IndexA, TA, LA, IndexB, Text) ->
+    Ascii = case IndexA of
+        {AsciiA, _, _, _} -> AsciiA;
+        _ when is_integer(IndexA) -> IndexA;
+        _ -> 0
+    end,
+    {_, FirstB, BaseB, Marks} = whole(IndexB),
+    Base = byte_size(TA) + BaseB,
+    case (LA + FirstB - Ascii) bsr ?STRIDE_BITS of
+        0 -> {Ascii, LA + FirstB, Base, Marks};
+        More ->
+            First = LA + FirstB - More * ?STRIDE,
+            Between = binary:part(Text, Ascii, Base + mark(Marks, 0) - Ascii),
+            %% ends at B's first mark, which is there already
+            {_, [_ | Front]} = marks(Between, First - Ascii, Ascii - Base, []),
+            Packed = pack(Front),
+            {Ascii, First, Base, ?JOINED(Packed, Marks)}
+    end.
+
+%% codepoint index of the text Needle at or after cp From
+index_of(_, <<>>, From) -> {?SOME, From};
 index_of(Hay, Needle, From) ->
-    HB = text(Hay),
-    NB = text(Needle),
-    Start = byte_offset(Hay, From),
-    case NB of
-        <<>> -> {?SOME, From};
-        _ ->
-            case arc_rt_utf8_ffi:find(HB, NB, Start) of
-                nomatch -> ?NONE;
-                Pos -> {?SOME, index_at(Hay, Pos)}
-            end
+    case arc_rt_utf8_ffi:find(text(Hay), Needle, byte_offset(Hay, From)) of
+        nomatch -> ?NONE;
+        At -> {?SOME, index_at(Hay, At)}
+    end.
+
+%% the same for the last one at cp From or before
+last_index_of(_, <<>>, From) -> {?SOME, From};
+last_index_of(Hay, Needle, From) ->
+    case arc_rt_utf8_ffi:find_last(text(Hay), Needle, byte_offset(Hay, From)) of
+        nomatch -> ?NONE;
+        At -> {?SOME, index_at(Hay, At)}
     end.
 
 %% either side may be a plain utf8 binary that was never checked

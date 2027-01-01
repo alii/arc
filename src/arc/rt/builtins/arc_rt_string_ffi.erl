@@ -46,10 +46,10 @@ ascii_method(string_prototype_index_of, S, [Search, From])
   when is_binary(Search), is_integer(From) ->
     index_of(S, Search, clamped(From, byte_size(S)));
 ascii_method(string_prototype_last_index_of, S, [Search]) when is_binary(Search) ->
-    case arc_rt_utf8_ffi:last_index_of_all(S, Search) of
-        {?SOME, At} -> At;
-        ?NONE -> -1
-    end;
+    last_index_of(S, Search, byte_size(S));
+ascii_method(string_prototype_last_index_of, S, [Search, From])
+  when is_binary(Search), is_integer(From) ->
+    last_index_of(S, Search, clamped(From, byte_size(S)));
 ascii_method(string_prototype_concat, S, [B])
   when is_binary(B), byte_size(S) + byte_size(B) =< ?MAX_ANSWER ->
     ?JOINED(S, B);
@@ -69,12 +69,12 @@ ascii_method(string_prototype_pad_end, S, [To, With])
 ascii_method(string_prototype_includes, S, [Search]) when is_binary(Search) ->
     index_of(S, Search, 0) >= 0;
 ascii_method(string_prototype_starts_with, S, [Search]) when is_binary(Search) ->
-    is_at(S, Search, 0);
+    arc_rt_utf8_ffi:is_at(S, Search, 0);
 ascii_method(string_prototype_starts_with, S, [Search, From])
   when is_binary(Search), is_integer(From) ->
-    is_at(S, Search, clamped(From, byte_size(S)));
+    arc_rt_utf8_ffi:is_at(S, Search, clamped(From, byte_size(S)));
 ascii_method(string_prototype_ends_with, S, [Search]) when is_binary(Search) ->
-    is_at(S, Search, byte_size(S) - byte_size(Search));
+    arc_rt_utf8_ffi:is_at(S, Search, byte_size(S) - byte_size(Search));
 ascii_method(string_prototype_trim, S, []) -> arc_rt_utf8_ffi:trim_js_ws(S);
 ascii_method(string_prototype_to_lower_case, S, []) -> element(2, arc_rt_utf8_ffi:ascii_lower(S));
 ascii_method(string_prototype_to_upper_case, S, []) -> element(2, arc_rt_utf8_ffi:ascii_upper(S));
@@ -99,17 +99,16 @@ clamped(I, Size) -> min(I, Size).
 between(S, From, To) when From < To -> ?PIECE(S, From, (To - From));
 between(_, _, _) -> <<>>.
 
+last_index_of(_, <<>>, From) -> From;
+last_index_of(S, Search, From) ->
+    case arc_rt_utf8_ffi:find_last(S, Search, From) of
+        nomatch -> -1;
+        At -> At
+    end.
+
 index_of(_, <<>>, From) -> From;
 index_of(S, Search, From) ->
     case arc_rt_utf8_ffi:find(S, Search, From) of
         nomatch -> -1;
         At -> At
-    end.
-
-is_at(_, _, At) when At < 0 -> false;
-is_at(S, Search, At) ->
-    Size = byte_size(Search),
-    case S of
-        <<_:At/binary, Search:Size/binary, _/binary>> -> true;
-        _ -> false
     end.

@@ -4,11 +4,13 @@
          slot_at/2, slot_set/3, frame/4, is_js_number/1, is_inf/1, is_str/1,
          is_nullish/1, elem_at/2, elem_write_grow/3, native_token/1,
          named_plain/2, birth_plain/2, shaped_next/3, thread_records/0,
-         gleam_record/1]).
+         gleam_record/1, unit_site/2]).
 
 -compile({inline, [birth_plain/2]}).
 
 -include("arc/interp/arc_interp_thread.hrl").
+
+unit_site(Unit, Site) -> ?UNIT_SITE(Unit, Site).
 
 idx(<<"AGENT_SIZE">>) -> ?AGENT_SIZE;
 idx(<<"AGENT_STORE">>) -> ?AGENT_STORE;

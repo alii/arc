@@ -17,6 +17,9 @@ pub fn text(s: JsVal) -> String
 @external(erlang, "arc_rt_js_string_ffi", "is_str")
 pub fn is_str(v: JsVal) -> Bool
 
+@external(erlang, "erlang", "is_binary")
+pub fn is_ascii(s: JsVal) -> Bool
+
 @external(erlang, "arc_rt_js_string_ffi", "codepoint_at")
 pub fn codepoint_at(s: JsVal, idx: Int) -> Option(Int)
 
@@ -27,7 +30,11 @@ pub fn char_at(s: JsVal, idx: Int) -> Option(JsVal)
 pub fn substring(s: JsVal, start: Int, len: Int) -> JsVal
 
 @external(erlang, "arc_rt_js_string_ffi", "index_of")
-pub fn index_of(hay: JsVal, needle: JsVal, from: Int) -> Option(Int)
+pub fn index_of(hay: JsVal, needle: String, from: Int) -> Option(Int)
+
+/// the last one at an index or before it
+@external(erlang, "arc_rt_js_string_ffi", "last_index_of")
+pub fn last_index_of(hay: JsVal, needle: String, from: Int) -> Option(Int)
 
 /// every character as a string of its own
 @external(erlang, "arc_rt_js_string_ffi", "chars")
