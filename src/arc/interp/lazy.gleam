@@ -132,7 +132,7 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
       lexical_at(lexical.NewTargetRef),
       state.frame.call_args,
       template.arity,
-      template.local_count,
+      threaded.local_count,
     )
   State(
     ..state,
