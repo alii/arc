@@ -37811,41 +37811,7 @@ class URLSearchParams {
     if (typeof this !== \"object\" || this === null || !(#searchParams in this))
       throw new ERR_INVALID_THIS(\"URLSearchParams\");
 
-    const a = this.#searchParams;
-    const len = a.length;
-
-    if (len <= 2) {
-    } else if (len < 100) {
-      for (let i = 2; i < len; i += 2) {
-        const curKey = a[i];
-        const curVal = a[i + 1];
-        let j;
-        for (j = i - 2; j >= 0; j -= 2) {
-          if (a[j] > curKey) {
-            a[j + 2] = a[j];
-            a[j + 3] = a[j + 1];
-          } else {
-            break;
-          }
-        }
-        a[j + 2] = curKey;
-        a[j + 3] = curVal;
-      }
-    } else {
-      const lBuffer = new Array(len);
-      const rBuffer = new Array(len);
-      for (let step = 2; step < len; step *= 2) {
-        for (let start = 0; start < len - 2; start += 2 * step) {
-          const mid = start + step;
-          let end = mid + step;
-          end = end < len ? end : len;
-          if (mid > end)
-            continue;
-          merge(a, start, mid, end, lBuffer, rBuffer);
-        }
-      }
-    }
-
+    this.#searchParams = native.sortPairs(...this.#searchParams);
     this.#markUpdated();
   }
 
@@ -38400,34 +38366,6 @@ function serializeParams(array) {
                encodeStr(array[i + 1], noEscape, paramHexTable);
   }
   return pairs.join(\"&\");
-}
-
-function merge(out, start, mid, end, lBuffer, rBuffer) {
-  const sizeLeft = mid - start;
-  const sizeRight = end - mid;
-  let l, r, o;
-
-  for (l = 0; l < sizeLeft; l++)
-    lBuffer[l] = out[start + l];
-  for (r = 0; r < sizeRight; r++)
-    rBuffer[r] = out[mid + r];
-
-  l = 0;
-  r = 0;
-  o = start;
-  while (l < sizeLeft && r < sizeRight) {
-    if (lBuffer[l] <= rBuffer[r]) {
-      out[o++] = lBuffer[l++];
-      out[o++] = lBuffer[l++];
-    } else {
-      out[o++] = rBuffer[r++];
-      out[o++] = rBuffer[r++];
-    }
-  }
-  while (l < sizeLeft)
-    out[o++] = lBuffer[l++];
-  while (r < sizeRight)
-    out[o++] = rBuffer[r++];
 }
 
 function domainToASCII(domain) {
@@ -62708,11 +62646,8 @@ function parsedForm(bytes, contentType) {
   const failed = () => new TypeError(\"Failed to parse body as FormData.\");
   const type = (contentType ?? \"\").trim();
   if (/^application\\/x-www-form-urlencoded\\s*(;|$)/i.test(type)) {
-    const entries = [];
-    for (const [name, value] of new URLSearchParams(new TextDecoder().decode(bytes))) {
-      entries.push([name, value]);
-    }
-    return FormData.from(entries);
+    const text = new TextDecoder(\"utf-8\", { ignoreBOM: true }).decode(bytes);
+    return FormData.from([...new URLSearchParams(text)]);
   }
   if (!/^multipart\\/form-data\\s*(;|$)/i.test(type)) {
     throw new TypeError(

@@ -543,11 +543,8 @@ function parsedForm(bytes, contentType) {
   const failed = () => new TypeError("Failed to parse body as FormData.");
   const type = (contentType ?? "").trim();
   if (/^application\/x-www-form-urlencoded\s*(;|$)/i.test(type)) {
-    const entries = [];
-    for (const [name, value] of new URLSearchParams(new TextDecoder().decode(bytes))) {
-      entries.push([name, value]);
-    }
-    return FormData.from(entries);
+    const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+    return FormData.from([...new URLSearchParams(text)]);
   }
   if (!/^multipart\/form-data\s*(;|$)/i.test(type)) {
     throw new TypeError(

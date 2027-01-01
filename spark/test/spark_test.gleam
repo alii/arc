@@ -3507,6 +3507,20 @@ pub fn url_module_and_querystring_match_node_test() {
     ]
 }
 
+pub fn params_sort_by_utf16_code_units_and_forms_keep_a_bom_test() {
+  assert out_after(
+      "
+const params = new URLSearchParams(\"ﬃ=1&🌈=2&b=3&é=4&🌈=5&a=6&b=7\");
+params.sort();
+globalThis.out.push([...params].join(\" \"));
+const headers = { \"content-type\": \"application/x-www-form-urlencoded\" };
+new Response(\"\\uFEFFname=\\uFEFFvalue\", { headers }).formData()
+  .then((form) => globalThis.out.push(...[...form].flat().map(escape)));
+",
+    )
+    == "'a,6 b,3 b,7 é,4 🌈,2 🌈,5 ﬃ,1,%uFEFFname,%uFEFFvalue'"
+}
+
 pub fn url_globals_exist_only_when_asked_for_test() {
   assert run(
       start_on(blank_engine(), []),
