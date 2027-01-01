@@ -1800,8 +1800,8 @@ pub fn a_runtime_from_compiled_js_behaves_like_a_started_one_test() {
 
 pub fn saved_js_behaves_like_compiled_js_test() {
   let assert Ok(compiled) = spark.compile(blank_engine())
-  let assert Ok(saved) = spark.save(compiled)
-  let assert Ok(loaded) = spark.load(saved)
+  let assert Ok(saved) = spark.save(compiled, build: <<>>)
+  let assert Ok(loaded) = spark.load(saved, build: <<>>)
   let run_tour = fn(compiled) {
     let assert Ok(rt) = spark.start_compiled(compiled, builtins(), fake_io())
     out_lines(run_to_end(run_commonjs(rt, tour)))

@@ -515,19 +515,23 @@ pub fn deserialize_with_hooks(
 }
 
 /// `serialize`, with the builtins saved as well. It takes half a megabyte more,
-/// and loading it is faster as it makes no builtins
+/// and loading it is faster as it makes no builtins. Only the same build of arc
+/// can load it, and `build` is what the host tells builds apart by. Without one,
+/// `snapshot.this_build` reads arc's files for it, as `serialize` does
 pub fn serialize_with_builtins(
   engine: Engine(host),
+  build build: BitArray,
 ) -> Result(BitArray, snapshot.SnapshotError) {
-  snapshot.serialize_with_builtins(engine.agent)
+  snapshot.serialize_with_builtins(engine.agent, build)
 }
 
-/// loads what `serialize_with_builtins` saved
+/// loads what `serialize_with_builtins` saved for the same `build`
 pub fn deserialize_with_builtins(
   data: BitArray,
   hooks: host_hooks.HostHooks,
+  build build: BitArray,
 ) -> Result(Engine(host), snapshot.DeserializeError) {
-  snapshot.deserialize_with_builtins(data, hooks)
+  snapshot.deserialize_with_builtins(data, hooks, build)
   |> result.map(from_agent)
 }
 

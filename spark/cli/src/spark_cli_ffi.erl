@@ -281,7 +281,7 @@ kept(Name) -> filename:join(filename:dirname(filename:dirname(code:which(?MODULE
 %% against someone who can write to the folder, who could change its modules too
 compiled_js(Compile, Save, Load) ->
     Path = kept("compiled_js"),
-    Build = spark_cli_modules_ffi:build(),
+    Build = erlang:md5(spark_cli_modules_ffi:build()),
     %% read any other way, the whole file would stay in memory with the process that
     %% reads files for the others
     Kept = case file:read_file(Path, [raw]) of
@@ -289,10 +289,10 @@ compiled_js(Compile, Save, Load) ->
         _ -> none
     end,
     case Kept of
-        {true, Bytes} -> Load(Bytes);
+        {true, Bytes} -> Load(Bytes, Build);
         _ ->
             Compiled = Compile(),
-            New = Save(Compiled),
+            New = Save(Compiled, Build),
             keep(Path, [seal(Build, New), New]),
             Compiled
     end.

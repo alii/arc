@@ -56,32 +56,46 @@ type Image {
 type Parts(cells) =
   #(cells, Int, Dict(Int, ShapeDesc), Image)
 
+/// tells this build of arc from others by the code of all its modules. It reads
+/// the files of those that aren't loaded
+@external(erlang, "arc_rt_snapshot_ffi", "build")
+pub fn this_build() -> BitArray
+
 @external(erlang, "arc_rt_snapshot_ffi", "encode")
 fn encode(
+  build: BitArray,
   start: Parts(Arena(Cell)),
   saved: Parts(List(#(Int, Cell))),
 ) -> BitArray
 
 @external(erlang, "arc_rt_snapshot_ffi", "decode")
 fn decode(
+  build: BitArray,
   start: Parts(Arena(Cell)),
   data: BitArray,
 ) -> Result(Parts(Arena(Cell)), DeserializeError)
 
 pub fn serialize(st: Agent) -> Result(BitArray, SnapshotError) {
-  apart_from(rt_builtins.new_agent(st.store.meta.hooks), st)
+  apart_from(rt_builtins.new_agent(st.store.meta.hooks), st, this_build())
 }
 
 /// with the builtins in it too, so that loading it makes none
-pub fn serialize_with_builtins(st: Agent) -> Result(BitArray, SnapshotError) {
-  apart_from(without_builtins(st.store.meta.hooks), st)
+pub fn serialize_with_builtins(
+  st: Agent,
+  build: BitArray,
+) -> Result(BitArray, SnapshotError) {
+  apart_from(without_builtins(st.store.meta.hooks), st, build)
 }
 
 fn without_builtins(hooks: HostHooks) -> Agent {
   rt_store.new_agent(hooks) |> rt_builtins.seed_ops
 }
 
-fn apart_from(start: Agent, st: Agent) -> Result(BitArray, SnapshotError) {
+fn apart_from(
+  start: Agent,
+  st: Agent,
+  build: BitArray,
+) -> Result(BitArray, SnapshotError) {
   let cells =
     list.map(arena.changes(start.next_id, start.cells, st.cells), fn(changed) {
       let #(id, cell) = changed
@@ -94,7 +108,7 @@ fn apart_from(start: Agent, st: Agent) -> Result(BitArray, SnapshotError) {
   })
   use Nil <- result.try(check_cells(cells))
   use Nil <- result.map(check_jobs(image.microtasks))
-  encode(parts(start), #(cells, st.next_id, st.store.shapes, image))
+  encode(build, parts(start), #(cells, st.next_id, st.store.shapes, image))
 }
 
 fn parts(st: Agent) -> Parts(Arena(Cell)) {
@@ -190,18 +204,23 @@ pub fn deserialize(
   data: BitArray,
   hooks: HostHooks,
 ) -> Result(Agent, DeserializeError) {
-  onto(rt_builtins.new_agent(hooks), data)
+  onto(rt_builtins.new_agent(hooks), data, this_build())
 }
 
 pub fn deserialize_with_builtins(
   data: BitArray,
   hooks: HostHooks,
+  build: BitArray,
 ) -> Result(Agent, DeserializeError) {
-  onto(without_builtins(hooks), data)
+  onto(without_builtins(hooks), data, build)
 }
 
-fn onto(start: Agent, data: BitArray) -> Result(Agent, DeserializeError) {
-  use restored <- result.map(decode(parts(start), data))
+fn onto(
+  start: Agent,
+  data: BitArray,
+  build: BitArray,
+) -> Result(Agent, DeserializeError) {
+  use restored <- result.map(decode(build, parts(start), data))
   restore(start, restored)
 }
 
