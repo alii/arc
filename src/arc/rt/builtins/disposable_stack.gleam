@@ -1,4 +1,6 @@
 import arc/bytecode/error_kind.{TypeError}
+import arc/bytecode/key.{type PropertyKey}
+import arc/bytecode/names
 import arc/rt/async as rt_async
 import arc/rt/builtins/common
 import arc/rt/builtins/error as b_error
@@ -10,18 +12,17 @@ import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type DisposableStackNative, type DisposableState,
-  type DisposeResource, type Handle, type JsVal, type SymbolId,
-  AsyncDisposableStackConstructor, AsyncDisposableStackDisposedGetter,
-  AsyncDisposableStackPrototypeAdopt, AsyncDisposableStackPrototypeDefer,
-  AsyncDisposableStackPrototypeDisposeAsync, AsyncDisposableStackPrototypeMove,
-  AsyncDisposableStackPrototypeUse, AsyncDisposeContinue, AsyncFallbackDispose,
-  DisposableStackConstructor, DisposableStackDisposedGetter, DisposableStackN,
-  DisposableStackObj, DisposableStackPrototypeAdopt,
-  DisposableStackPrototypeDefer, DisposableStackPrototypeDispose,
-  DisposableStackPrototypeMove, DisposableStackPrototypeUse, DisposeCallback,
-  Disposed, KHandle, KNull, KUndef, MethodDispose, NullDispose, Pending,
-  SDisposeCapability, SObject, SymbolKey, classify, mk_bool, mk_object,
-  mk_undefined,
+  type DisposeResource, type Handle, type JsVal, AsyncDisposableStackConstructor,
+  AsyncDisposableStackDisposedGetter, AsyncDisposableStackPrototypeAdopt,
+  AsyncDisposableStackPrototypeDefer, AsyncDisposableStackPrototypeDisposeAsync,
+  AsyncDisposableStackPrototypeMove, AsyncDisposableStackPrototypeUse,
+  AsyncDisposeContinue, AsyncFallbackDispose, DisposableStackConstructor,
+  DisposableStackDisposedGetter, DisposableStackN, DisposableStackObj,
+  DisposableStackPrototypeAdopt, DisposableStackPrototypeDefer,
+  DisposableStackPrototypeDispose, DisposableStackPrototypeMove,
+  DisposableStackPrototypeUse, DisposeCallback, Disposed, KHandle, KNull, KUndef,
+  MethodDispose, NullDispose, Pending, SDisposeCapability, SObject, classify,
+  mk_bool, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -44,7 +45,7 @@ pub fn init(
     move_fn: fn(proto) { DisposableStackPrototypeMove(proto:) },
     dispose_name: "dispose",
     dispose_fn: DisposableStackPrototypeDispose,
-    dispose_symbol: types.symbol_dispose,
+    dispose_symbol: names.symbol_dispose,
     disposed_fn: DisposableStackDisposedGetter,
   )
 }
@@ -66,7 +67,7 @@ pub fn init_async(
     move_fn: fn(proto) { AsyncDisposableStackPrototypeMove(proto:) },
     dispose_name: "disposeAsync",
     dispose_fn: AsyncDisposableStackPrototypeDisposeAsync,
-    dispose_symbol: types.symbol_async_dispose,
+    dispose_symbol: names.symbol_async_dispose,
     disposed_fn: AsyncDisposableStackDisposedGetter,
   )
 }
@@ -83,7 +84,7 @@ fn init_stack_type(
   move_fn move_fn: fn(Handle) -> DisposableStackNative,
   dispose_name dispose_name: String,
   dispose_fn dispose_fn: DisposableStackNative,
-  dispose_symbol dispose_symbol: SymbolId,
+  dispose_symbol dispose_symbol: PropertyKey,
   disposed_fn disposed_fn: DisposableStackNative,
 ) -> #(BuiltinPair, Agent) {
   let #(proto_h, st) =
@@ -414,9 +415,9 @@ fn use_resource_async(
 fn get_method(
   st: Agent,
   val: JsVal,
-  symbol: SymbolId,
+  symbol: PropertyKey,
 ) -> #(Option(Handle), Agent) {
-  let #(method, st) = rt_obj.get_prop(st, val, SymbolKey(symbol))
+  let #(method, st) = rt_obj.get_prop(st, val, symbol)
   case classify(method) {
     KUndef | KNull -> #(None, st)
     KHandle(h) ->
@@ -443,17 +444,17 @@ pub fn get_dispose_method(
 ) -> #(DisposeMethod, Agent) {
   case is_async {
     False -> {
-      let #(method, st) = get_method(st, val, types.symbol_dispose)
+      let #(method, st) = get_method(st, val, names.symbol_dispose)
       case method {
         None -> no_dispose_method(st, is_async)
         Some(m) -> #(DirectDispose(m), st)
       }
     }
     True -> {
-      let #(method, st) = get_method(st, val, types.symbol_async_dispose)
+      let #(method, st) = get_method(st, val, names.symbol_async_dispose)
       case method {
         None -> {
-          let #(sync_method, st) = get_method(st, val, types.symbol_dispose)
+          let #(sync_method, st) = get_method(st, val, names.symbol_dispose)
           case sync_method {
             None -> no_dispose_method(st, is_async)
             Some(m) -> #(SyncFallbackDispose(m), st)

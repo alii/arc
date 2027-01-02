@@ -23,6 +23,8 @@ pub fn table() -> DirectHost {
   let call_ffi = "arc_rt_call_ffi"
   let call_ic_ffi = "arc_rt_call_ic_ffi"
   let class = "arc@rt@class"
+  let copying_ffi = "arc_rt_copying_ffi"
+  let private_ffi = "arc_rt_private_ffi"
   let async = "arc@rt@async"
   let regexp = "arc@rt@builtins@regexp"
   let math_ffi = "arc_rt_math_ffi"
@@ -52,7 +54,7 @@ pub fn table() -> DirectHost {
       #("list_append_one", HostOp(val, "list_append_one", Pure)),
       #("concat_loose", HostOp(js_string_ffi, "concat_loose", Pure)),
       #("to_numeric", HostOp(val, "to_numeric", Mut)),
-      #("tdz_check", HostOp(val, "tdz_check", MutUnit)),
+      #("tdz_check", HostOp(val, "tdz_check", Read)),
       #("check_this", HostOp(val, "check_this", MutUnit)),
       #("new_object_literal", HostOp(obj, "new_object_literal", Mut)),
       #("new_object_shaped", HostOp(obj_ic_ffi, "new_object_shaped", Mut)),
@@ -63,7 +65,7 @@ pub fn table() -> DirectHost {
       #("new_error", HostOp(val, "new_error", Mut)),
       #("new_closure", HostOp(call, "new_closure", Mut)),
       #("new_arguments", HostOp(obj, "new_arguments", Mut)),
-      #("get_prop_untyped_key", HostOp(obj, "get_prop_untyped_key", Mut)),
+      #("get_prop", HostOp(obj, "get_prop", Mut)),
       #(
         "get_named_ic_shaped",
         HostOp(obj_ic_ffi, "get_named_ic_shaped", ReadMiss),
@@ -75,11 +77,8 @@ pub fn table() -> DirectHost {
       #("bsr", HostOp(erl, "bsr", Pure)),
       #("bsl", HostOp(erl, "bsl", Pure)),
       #("rem", HostOp(erl, "rem", Pure)),
-      #("set_prop_untyped_key", HostOp(obj, "set_prop_untyped_key", Mut)),
-      #(
-        "set_prop_strict_untyped_key",
-        HostOp(obj, "set_prop_strict_untyped_key", Mut),
-      ),
+      #("set_prop", HostOp(obj, "set_prop", Mut)),
+      #("set_prop_strict", HostOp(obj, "set_prop_strict", Mut)),
       #("set_named_ic", HostOp(obj_ic_ffi, "set_named_ic", MutUnit)),
       #("set_named_init_ic", HostOp(obj_ic_ffi, "set_named_init_ic", MutUnit)),
       #("get_elem", HostOp(obj_ffi, "get_elem", Read)),
@@ -91,7 +90,7 @@ pub fn table() -> DirectHost {
       ),
       #("set_elem", HostOp(obj_ffi, "set_elem", MutMiss)),
       #("create_data_prop", HostOp(obj, "create_data_prop", Mut)),
-      #("delete_prop", HostOp(obj, "delete_prop", Mut)),
+      #("delete_prop", HostOp(obj_ffi, "delete_named", Mut)),
       #("delete_prop_strict", HostOp(obj, "delete_prop_strict", Mut)),
       #("copy_data_props", HostOp(lang, "copy_data_props", Mut)),
       #("object_rest", HostOp(lang, "object_rest", Mut)),
@@ -107,7 +106,8 @@ pub fn table() -> DirectHost {
       #("async_iter_next", HostOp(lang, "async_iter_next", Mut)),
       #("regexp_new", HostOp(regexp, "create_literal", Mut)),
       #("get_template_object", HostOp(lang, "get_template_object", Mut)),
-      #("for_in_keys", HostOp(obj, "for_in_keys", Mut)),
+      #("for_in_start", HostOp(copying_ffi, "loop_start", Mut)),
+      #("for_in_next", HostOp(copying_ffi, "loop_next", Read)),
       #("global_get", HostOp(obj_ffi, "global_get", Mut)),
       #("global_get_ic", HostOp(obj_ic_ffi, "global_get_ic", ReadMiss)),
       #("global_get_ic_fill", HostOp(obj_ic_ffi, "global_get_ic_fill", Mut)),
@@ -147,10 +147,10 @@ pub fn table() -> DirectHost {
       #("shl_general", HostOp(ops, "shl_general", Mut)),
       #("shr_general", HostOp(ops, "shr_general", Mut)),
       #("ushr_general", HostOp(ops, "ushr_general", Mut)),
-      #("lt_i32", HostOp(ops, "lt_i32", Mut)),
-      #("le_i32", HostOp(ops, "le_i32", Mut)),
-      #("gt_i32", HostOp(ops, "gt_i32", Mut)),
-      #("ge_i32", HostOp(ops, "ge_i32", Mut)),
+      #("lt_i32", HostOp(ops_ffi, "lt_i32", Mut)),
+      #("le_i32", HostOp(ops_ffi, "le_i32", Mut)),
+      #("gt_i32", HostOp(ops_ffi, "gt_i32", Mut)),
+      #("ge_i32", HostOp(ops_ffi, "ge_i32", Mut)),
       #("eq_i32_general", HostOp(ops, "eq_i32_general", Mut)),
       #("eq_i32", HostOp(ops_ffi, "eq_i32", Pure)),
       #("bitand", HostOp(ops_ffi, "bitand", Pure)),
@@ -162,7 +162,7 @@ pub fn table() -> DirectHost {
       #("bitnot", HostOp(ops_ffi, "bitnot", Pure)),
       #("strict_eq", HostOp(val_ffi, "strict_eq", Pure)),
       #("strict_eq_i32", HostOp(ops_ffi, "strict_eq_i32", Pure)),
-      #("in", HostOp(ops, "in", Mut)),
+      #("in", HostOp("arc_rt_has_ffi", "in", Mut)),
       #(
         "instanceof_i32_general",
         HostOp(obj_ffi, "instanceof_i32_general", Mut),
@@ -187,13 +187,13 @@ pub fn table() -> DirectHost {
       #("define_method", HostOp(class, "define_method", MutUnit)),
       #("private_method_add", HostOp(class, "private_method_add", MutUnit)),
       #("set_fields_init", HostOp(class, "set_fields_init", MutUnit)),
-      #("private_get", HostOp(class, "private_get", Mut)),
-      #("private_set", HostOp(class, "private_set", Mut)),
-      #("private_field_add", HostOp(class, "private_field_add", MutUnit)),
+      #("private_get", HostOp(private_ffi, "get", Mut)),
+      #("private_set", HostOp(private_ffi, "set", Mut)),
+      #("private_field_add", HostOp(private_ffi, "add", MutUnit)),
       #("private_in", HostOp(class, "private_in", Read)),
       #("super_get", HostOp(class, "super_get", Mut)),
       #("super_set", HostOp(class, "super_set", Mut)),
-      #("super_call", HostOp(class, "super_call", Mut)),
+      #("super_call", HostOp("arc_rt_construct_ffi", "super_call", Mut)),
       #("make_method", HostOp(class, "make_method", MutUnit)),
       #("start", HostOp(async, "start", Mut)),
       #("reject", HostOp(async, "reject", Mut)),

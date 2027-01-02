@@ -29,7 +29,7 @@ import spark/encoding
 import spark/events
 import spark/facts.{
   type Facts, type Interface, type User, BigEndian, Certificates, Interfaces,
-  LittleEndian, Os, Process,
+  LittleEndian, Machine, Os, Process,
 }
 import spark/fetch
 import spark/fs
@@ -187,20 +187,34 @@ pub fn certificates() -> Facts {
 @external(erlang, "spark_cli_ffi", "parallelism")
 pub fn parallelism() -> Int
 
-pub fn this_os(platform: Platform) -> Facts {
-  Os(
+pub fn this_machine(platform: Platform) -> Facts {
+  Machine(
     platform:,
     arch: arch(),
+    endianness: case little_endian() {
+      True -> LittleEndian
+      False -> BigEndian
+    },
+    version: "v26.11.1",
+    versions: [
+      #("node", "26.11.1"),
+      #("spark", "0.1.0"),
+      #("modules", "147"),
+      // not in here, but programs read them to tell what works
+      #("uv", "1.52.1"),
+      #("v8", "14.6.202.34-node.37"),
+    ],
+  )
+}
+
+pub fn this_os() -> Facts {
+  Os(
     release: os_release(),
     version: os_version(),
     machine: machine(),
     hostname: hostname(),
     homedir: homedir(),
     tmpdir: tmpdir(),
-    endianness: case little_endian() {
-      True -> LittleEndian
-      False -> BigEndian
-    },
     parallelism: parallelism(),
     user: user(),
   )
@@ -255,7 +269,6 @@ pub fn parent_channel(env: List(#(String, String))) -> String {
 
 /// `argv` is the whole of process.argv
 pub fn this_process(
-  platform platform: Platform,
   options options: List(String),
   argv argv: List(String),
   env env: List(#(String, String)),
@@ -269,8 +282,6 @@ pub fn this_process(
     argv:,
     argv0: list.key_find(env, name_variable) |> result.unwrap(exec_path()),
     cwd:,
-    platform:,
-    arch: arch(),
     pid: pid(),
     ppid: ppid(),
     exec_path: exec_path(),
@@ -278,14 +289,5 @@ pub fn this_process(
     uid: user.uid,
     gid: user.gid,
     umask: umask(),
-    version: "v26.11.1",
-    versions: [
-      #("node", "26.11.1"),
-      #("spark", "0.1.0"),
-      #("modules", "147"),
-      // not in here, but programs read them to tell what works
-      #("uv", "1.52.1"),
-      #("v8", "14.6.202.34-node.37"),
-    ],
   )
 }

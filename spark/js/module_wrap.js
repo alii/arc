@@ -35,7 +35,7 @@ const setId = (object, id) => ids.set(object, id);
 // the objects that node:vm made contexts of, with each one's realm
 const contexts = new WeakMap();
 // and who is asked when code in a realm imports something and has no origin
-const contextIds = new Map();
+const contextIds = new WeakMap();
 const main = { realm: native.realm(), ownJobs: false };
 let importDynamically;
 let fillMeta;

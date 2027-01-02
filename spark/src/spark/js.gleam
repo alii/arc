@@ -11,11 +11,20 @@ pub fn bootstrap() -> String {
   const ticks = [];
   let unfinished;
 
+  let started = false;
+  const starts = [];
+
   const loop = {
     addSource(source) {
       // the timers count what the others do, so that they get their turn too
       if (source.isTimers) sources.unshift(source);
       else sources.push(source);
+    },
+    // for what depends on the program. Modules can be loaded before there is one,
+    // and nothing may be asked of the host until then, but what its machine is
+    atStart(run) {
+      if (started) run();
+      else starts.push(run);
     },
     // runs before promise jobs, once the current js has returned. A tick is a
     // function, or an object for the `runTick` of node:process
@@ -275,8 +284,16 @@ pub fn bootstrap() -> String {
     };
   }
 
+  function start() {
+    started = true;
+    for (const run of starts.splice(0)) run();
+  }
+
   return {
     register,
+    start,
+    // for a builtin that most programs will want
+    load,
     require,
     runCommonJs,
     runMain,
@@ -1837,7 +1854,7 @@ const shims = {
   // node runs this once at startup
   afterLoad: {
     \"internal/util/debuglog\": (debuglog) =>
-      debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG),
+      loop.atStart(() => debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG)),
   },
   process: processForFiles,
   primordials,
@@ -2095,6 +2112,9 @@ function getOptionsAsFlagsFromBinding() {
 function getOptionValue(name) {
   if (givenOptions === undefined) {
     const real = optional(\"node:process\");
+    if (real !== undefined && real.execArgv === undefined) {
+      throw new Error(`${name} was read before the program started`);
+    }
     const fromEnv = real?.env?.NODE_OPTIONS?.match(/\\S+/g) ?? [];
     givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
   }
@@ -9983,7 +10003,10 @@ pub fn timers() -> String {
 const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 
-const startedAt = native.now();
+let startedAt;
+loop.atStart(() => {
+  startedAt = native.now();
+});
 const now = () => native.now() - startedAt;
 
 // node counts these in arrays its native side can read
@@ -24012,8 +24035,11 @@ pub fn process() -> String {
 // lib/internal/process files, over the natives here
 
 const loop = require(\"spark:loop\");
-const given = native.facts();
-const startedAt = native.now();
+const machine = native.machine();
+// what the host says about the program, and when that began. Neither is known
+// until the program starts
+let given;
+let startedAt;
 
 // node's process is an EventEmitter two steps up. Its prototype is an object
 // named process, whose own prototype is EventEmitter's
@@ -24050,13 +24076,13 @@ loop.runTick = ({ callback, args, context }) => {
   native.setContext(prior);
 };
 
-fixed(\"version\", given.version);
-fixed(\"arch\", given.arch);
-fixed(\"platform\", given.platform);
+fixed(\"version\", machine.version);
+fixed(\"arch\", machine.arch);
+fixed(\"platform\", machine.platform);
 fixed(\"release\", {
   name: \"node\",
-  sourceUrl: `https://nodejs.org/download/release/${given.version}/node-${given.version}.tar.gz`,
-  headersUrl: `https://nodejs.org/download/release/${given.version}/node-${given.version}-headers.tar.gz`,
+  sourceUrl: `https://nodejs.org/download/release/${machine.version}/node-${machine.version}.tar.gz`,
+  headersUrl: `https://nodejs.org/download/release/${machine.version}/node-${machine.version}-headers.tar.gz`,
 });
 fixed(\"moduleLoadList\", []);
 Object.defineProperty(process, Symbol.toStringTag, {
@@ -24067,7 +24093,7 @@ Object.defineProperty(process, Symbol.toStringTag, {
 });
 
 // like node's, setting a variable turns its value into a string
-process.env = new Proxy(given.env, {
+const variables = {
   set(target, name, value) {
     if (typeof name === \"symbol\" || typeof value === \"symbol\") {
       throw new TypeError(\"Cannot convert a Symbol value to a string\");
@@ -24095,18 +24121,16 @@ process.env = new Proxy(given.env, {
       \"'process.env' only accepts a configurable, writable, and enumerable data descriptor\",
     );
   },
-});
-process.title = given.argv0;
-process.argv = given.argv;
-process.execArgv = given.execArgv;
-fixed(\"pid\", given.pid);
-process.ppid = given.ppid;
-process.execPath = given.execPath;
+};
+process.env = undefined;
+process.title = undefined;
+process.argv = undefined;
+process.execArgv = undefined;
+fixed(\"pid\", undefined);
+process.ppid = undefined;
+process.execPath = undefined;
 process.debugPort = 9229;
-Object.defineProperty(process, \"argv0\", {
-  value: given.argv0,
-  enumerable: true,
-});
+fixed(\"argv0\", undefined);
 process.nextTick = nextTick;
 process._tickCallback = () => {};
 process.emitWarning = function emitWarning(...args) {
@@ -24119,7 +24143,7 @@ EventEmitter.call(process);
 process.domain = null;
 
 const internal = require(\"spark:internal\");
-fixed(\"versions\", Object.freeze({ openssl: internal.opensslVersion, ...given.versions }));
+fixed(\"versions\", Object.freeze({ openssl: internal.opensslVersion, ...machine.versions }));
 const { codes, ErrnoException } = internal.load(\"internal/errors\");
 const errors = () => internal.load(\"internal/errors\");
 const validators = () => internal.load(\"internal/validators\");
@@ -24135,8 +24159,23 @@ function optional(specifier) {
 
 // the directory and umask the program sees. Only scripts can change them, so
 // they live here and node:fs takes them into account
-let directory = given.cwd;
-let umask = given.umask;
+let directory;
+let umask;
+
+loop.atStart(() => {
+  given = native.facts();
+  startedAt = native.now();
+  process.env = new Proxy(given.env, variables);
+  process.title = given.argv0;
+  process.argv = given.argv;
+  process.execArgv = given.execArgv;
+  fixed(\"pid\", given.pid);
+  process.ppid = given.ppid;
+  process.execPath = given.execPath;
+  Object.defineProperty(process, \"argv0\", { value: given.argv0, configurable: false });
+  directory = given.cwd;
+  umask = given.umask;
+});
 
 function lost(syscall, code) {
   return typeof code === \"string\"
@@ -25041,7 +25080,7 @@ Object.defineProperty(process, \"config\", {
         coverage: false,
         debug_nghttp2: false,
         debug_node: false,
-        host_arch: given.arch,
+        host_arch: machine.arch,
         is_debug: 0,
         napi_build_version: \"10\",
         node_builtin_shareable_builtins: [],
@@ -25062,7 +25101,7 @@ Object.defineProperty(process, \"config\", {
         openssl_is_fips: false,
         shlib_suffix: \"so.147\",
         single_executable_application: false,
-        target_arch: given.arch,
+        target_arch: machine.arch,
         ubsan: 0,
         v8_enable_i18n_support: 0,
         v8_enable_inspector: 0,
@@ -25073,7 +25112,7 @@ Object.defineProperty(process, \"config\", {
 process.dlopen = function dlopen() {
   throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"process.dlopen\");
 };
-// seconds since this module was first loaded
+// seconds since the program started
 process.uptime = function uptime() {
   return (native.now() - startedAt) / 1000;
 };
@@ -25695,12 +25734,14 @@ process.binding = function binding(name) {
 };
 process._linkedBinding = process.binding;
 
-if (
-  process.env.NODE_NO_WARNINGS !== \"1\" &&
-  internal.find(\"internal/options\").getOptionValue(\"--warnings\")
-) {
-  process.on(\"warning\", (warning) => load(\"internal/process/warning\").onWarning(warning));
-}
+loop.atStart(() => {
+  if (
+    process.env.NODE_NO_WARNINGS !== \"1\" &&
+    internal.find(\"internal/options\").getOptionValue(\"--warnings\")
+  ) {
+    process.on(\"warning\", (warning) => load(\"internal/process/warning\").onWarning(warning));
+  }
+});
 "
 }
 
@@ -25708,7 +25749,10 @@ pub fn os() -> String {
   "\"use strict\";
 
 const internal = require(\"spark:internal\");
-const given = native.facts();
+const machine = native.machine();
+let facts;
+// what the host says about the system, once something wants to know
+const given = () => (facts ??= native.facts());
 
 // what node reports for os.constants on each platform. The numbers are that
 // platform's conventions, so we don't read any of them from the machine
@@ -25990,7 +26034,7 @@ const constantsFor = {
   },
 };
 
-const constants = constantsFor[given.platform];
+const constants = constantsFor[machine.platform];
 // node's can't be changed, other than the objects they're in
 Object.freeze(constants.signals);
 for (const object of [constants, ...Object.values(constants)]) {
@@ -26006,7 +26050,7 @@ function reader(read) {
   read[Symbol.toPrimitive] = () => read();
   return read;
 }
-const fact = (value) => reader(() => value);
+const fact = (name) => reader(() => given()[name]);
 
 // a program can say with its environment where some folders are
 const setTo = (...names) => {
@@ -26016,7 +26060,7 @@ const setTo = (...names) => {
 };
 
 function tmpdir() {
-  const path = setTo(\"TMPDIR\", \"TMP\", \"TEMP\") ?? given.tmpdir;
+  const path = setTo(\"TMPDIR\", \"TMP\", \"TEMP\") ?? given().tmpdir;
   return path.length > 1 && path.endsWith(\"/\") ? path.slice(0, -1) : path;
 }
 
@@ -26051,11 +26095,11 @@ function setPriority(pid, priority) {
 function userInfo(options) {
   if (typeof options !== \"object\") options = null;
   const user = {
-    uid: given.uid,
-    gid: given.gid,
-    username: given.username,
-    homedir: given.homedir,
-    shell: given.shell,
+    uid: given().uid,
+    gid: given().gid,
+    username: given().username,
+    homedir: given().homedir,
+    shell: given().shell,
   };
   if (options?.encoding === \"buffer\") {
     const { Buffer } = require(\"node:buffer\");
@@ -26105,26 +26149,26 @@ function networkInterfaces() {
 }
 
 module.exports = {
-  arch: fact(given.arch),
-  availableParallelism: fact(given.parallelism),
+  arch: reader(() => machine.arch),
+  availableParallelism: fact(\"parallelism\"),
   cpus: () => native.load().cpus,
-  endianness: fact(given.endianness),
+  endianness: reader(() => machine.endianness),
   freemem: reader(() => native.load().free),
   getPriority,
-  homedir: reader(() => setTo(\"HOME\") ?? given.homedir),
-  hostname: fact(given.hostname),
+  homedir: reader(() => setTo(\"HOME\") ?? given().homedir),
+  hostname: fact(\"hostname\"),
   loadavg: () => native.load().averages,
   networkInterfaces,
-  platform: fact(given.platform),
-  release: fact(given.release),
+  platform: reader(() => machine.platform),
+  release: fact(\"release\"),
   setPriority,
   tmpdir: reader(tmpdir),
   totalmem: reader(() => native.load().total),
-  type: fact(given.platform === \"darwin\" ? \"Darwin\" : \"Linux\"),
+  type: reader(() => (machine.platform === \"darwin\" ? \"Darwin\" : \"Linux\")),
   userInfo,
   uptime: reader(() => native.load().uptime),
-  version: fact(given.version),
-  machine: fact(given.machine),
+  version: fact(\"version\"),
+  machine: fact(\"machine\"),
 };
 
 Object.defineProperties(module.exports, {
@@ -26395,10 +26439,15 @@ const {
   validateString,
 } = require(\"spark:errors\");
 const { DOMException } = require(\"spark:domexception\");
+const loop = require(\"spark:loop\");
 const { now, wallClock } = native;
 
-const startedAt = now();
-const timeOrigin = wallClock();
+let startedAt;
+let timeOrigin;
+loop.atStart(() => {
+  startedAt = now();
+  timeOrigin = wallClock();
+});
 const sinceStart = () => now() - startedAt;
 
 const kSkipThrow = Symbol(\"skipThrow\");
@@ -27021,11 +27070,15 @@ pub fn dom_events() -> String {
 // lib/internal/abort_controller.js, and a MessageEvent, which node gets from
 // undici
 
+const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 const { validateObject } = internal.load(\"internal/validators\");
 const { codes } = internal.load(\"internal/errors\");
 
-const startedAt = native.now();
+let startedAt;
+loop.atStart(() => {
+  startedAt = native.now();
+});
 
 const load = internal.port(require, {
   \"internal/event_target\": function (module, exports, require, process, primordials, internalBinding) {
@@ -51603,7 +51656,7 @@ pub fn structured_clone() -> String {
 // structuredClone does. It makes a deep copy that keeps shared and circular
 // references, and throws a DataCloneError for anything it can't copy
 
-const { kind, tracksLength } = native;
+const { kind, tracksLength, cloneData } = native;
 const { typeError } = require(\"spark:errors\");
 const { DOMException, QuotaExceededError } = require(\"spark:domexception\");
 
@@ -51651,10 +51704,11 @@ const objectToString = Object.prototype.toString;
 // node's own classes say how they are cloned and transferred through methods
 // that spark:internal names, so it's only needed once one of those shows up
 let transferable;
-function modeOf(value) {
+function modes() {
   transferable ??= require(\"spark:internal\").transferable;
-  return transferable.modes.get(value);
+  return transferable.modes;
 }
+const modeOf = (value) => modes().get(value);
 
 // the native-like things that can move to a clone, such as a MessagePort. Each
 // has `is` and `move`, which gives the object that takes the old one's place
@@ -51964,7 +52018,11 @@ function transferring(items, memory) {
 // the value as its receiver sees it, and the ports that moved along with it
 function clone(value, items) {
   const memory = new Map();
-  if (items.length === 0) return { value: cloned(value, memory), ports: [] };
+  if (items.length === 0) {
+    const copy =
+      typeof value === \"object\" && value !== null ? cloneData(value, modes()) : undefined;
+    return { value: copy ?? cloned(value, memory), ports: [] };
+  }
   const { before, after, ports } = transferring(items, memory);
   before();
   const copy = cloned(value, memory);
@@ -91404,7 +91462,6 @@ const gated = {
   \"stream/iter\": \"--experimental-stream-iter\",
   \"zlib/iter\": \"--experimental-stream-iter\",
 };
-const isOpen = (id) => gated[id] === undefined || getOptionValue(gated[id]);
 
 const bare = (name) => (name.startsWith(\"node:\") ? name.slice(5) : name);
 
@@ -91427,7 +91484,6 @@ class BuiltinModule {
     loop.modules
       .names()
       .filter((name) => name.startsWith(\"node:\"))
-      .filter((name) => isOpen(bare(name)))
       .map((name) => [bare(name), new BuiltinModule(bare(name))]),
   );
   constructor(id) {
@@ -98815,8 +98871,14 @@ import.meta.done();
 const loader = load(\"internal/modules/cjs/loader\");
 const { Module } = loader;
 const { privateSymbols } = internal.internalBinding(\"util\");
-loader.initializeCJS();
-load(\"internal/modules/esm/utils\").initializeESM(false);
+const { initializeESM } = load(\"internal/modules/esm/utils\");
+loop.atStart(() => {
+  for (const id in gated) {
+    if (!getOptionValue(gated[id])) BuiltinModule.map.delete(id);
+  }
+  loader.initializeCJS();
+  initializeESM(false);
+});
 const { runEntryPointWithESMLoader } = load(\"internal/modules/run_main\");
 
 // runs a program whose source the embedder has already read
@@ -115997,6 +116059,7 @@ const load = internal.port(require, {
     const {
       Serializer,
       Deserializer,
+      setUsualViews,
     } = internalBinding('serdes');
     const {
       namespace: startupSnapshot,
@@ -116343,6 +116406,9 @@ const load = internal.port(require, {
                         byteLength / BYTES_PER_ELEMENT);
       }
     }
+
+    setUsualViews(DefaultSerializer.prototype._writeHostObject,
+                  DefaultDeserializer.prototype._readHostObject);
 
     function serialize(value) {
       const ser = new DefaultSerializer();
@@ -116888,7 +116954,7 @@ const internal = require(\"spark:internal\");
 const { Buffer } = require(\"node:buffer\");
 const { described } = require(\"spark:structured_clone\");
 
-const { kind, tracksLength } = native;
+const { kind, tracksLength, plainBytes, plainValue } = native;
 
 const VERSION = 15;
 const code = (letter) => letter.charCodeAt(0);
@@ -116960,6 +117026,13 @@ const double = new Float64Array(1);
 const doubleBytes = new Uint8Array(double.buffer);
 const asBytes = (view) => new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
 
+// what the engine is to do with typed arrays in plain data: leave them to the
+// serializer, or write them as node's own does, or as messages between processes have them
+const engineViews = { none: -1, usual: 0, message: 1 };
+// how node's own serializer and deserializer do it
+const usual = { write: undefined, read: undefined };
+const bufferPrototype = Buffer.prototype;
+
 class Writer {
   parts = [];
   bytes = [];
@@ -116967,9 +117040,36 @@ class Writer {
   ids = new Map();
   transfers = new Map();
   hostViews = false;
+  views = engineViews.none;
+  written = undefined;
 
   constructor(owner) {
     this.owner = owner;
+  }
+
+  // the same bytes as value() gives. The engine writes the first value if all of it is
+  // plain data, and its objects count as known only when there is a second one
+  all(value) {
+    if (this.written !== undefined) {
+      for (const [id, object] of this.written.entries()) this.ids.set(object, id);
+      this.written = undefined;
+    }
+    if (this.ids.size === 0 && this.transfers.size === 0) {
+      let { views } = this;
+      if (this.hostViews && this.owner._writeHostObject === usual.write) views = engineViews.usual;
+      // what says which views are a Buffer
+      if (bufferPrototype.constructor !== Buffer) views = engineViews.none;
+      const written = plainBytes(
+        value, this.size, views, bufferPrototype,
+        ...internal.hostKinds.map((Kind) => Kind.prototype),
+      );
+      if (written !== undefined) {
+        this.raw(Buffer.from(written[0]));
+        this.written = written[1];
+        return;
+      }
+    }
+    this.value(value);
   }
 
   byte(value) {
@@ -117156,7 +117256,7 @@ class Writer {
       if (!Object.hasOwn(object, key)) continue;
       const value = object[key];
       const index = Number(key);
-      if (index >= 0 && index < 2 ** 32 - 1 && String(index) === key) this.number(index);
+      if (index >>> 0 === index && index < 2 ** 32 - 1 && String(index) === key) this.number(index);
       else this.string(key);
       this.value(value);
       written++;
@@ -117253,10 +117353,28 @@ class Reader {
   version = 0;
   objects = [];
   transfers = new Map();
+  views = engineViews.none;
+  started = false;
 
   constructor(owner, view) {
     this.owner = owner;
     this.bytes = Buffer.from(view.buffer, view.byteOffset, view.byteLength);
+  }
+
+  // the same as value(), by the engine where it is the first and plain data
+  all() {
+    if (!this.started && this.transfers.size === 0 && this.version >= 13) {
+      const views = this.owner._readHostObject === usual.read ? engineViews.usual : this.views;
+      const read = plainValue(this.bytes, this.at, views, bufferPrototype);
+      if (read !== undefined) {
+        this.started = true;
+        this.at = this.bytes.length - read[1];
+        this.objects = read[2];
+        return read[0];
+      }
+    }
+    this.started = true;
+    return this.value();
   }
 
   header() {
@@ -117318,7 +117436,7 @@ class Reader {
   bigint() {
     const bits = this.varint();
     let value = 0n;
-    const start = this.skip(Math.floor(bits / 2) & ~7);
+    const start = this.skip(Math.floor(bits / 2));
     for (let i = this.at - 1; i >= start; i--) value = (value << 8n) | BigInt(this.bytes[i]);
     return bits % 2 === 1 ? -value : value;
   }
@@ -117474,6 +117592,7 @@ class Reader {
     for (; !this.nextIs(end); read++) {
       const key = this.value();
       if (typeof key !== \"string\" && typeof key !== \"number\") throw broken();
+      if (Object.hasOwn(object, key)) throw broken();
       const value = this.value();
       Object.defineProperty(object, key, {
         value, writable: true, enumerable: true, configurable: true,
@@ -117592,7 +117711,7 @@ methods(Serializer, {
     writer.varint(VERSION);
   },
   writeValue(value) {
-    of(writers, this).value(value);
+    of(writers, this).all(value);
     return true;
   },
   releaseBuffer() {
@@ -117642,7 +117761,7 @@ methods(Deserializer, {
     return true;
   },
   readValue() {
-    return of(readers, this).value();
+    return of(readers, this).all();
   },
   getWireFormatVersion() {
     return of(readers, this).version;
@@ -117668,7 +117787,11 @@ methods(Deserializer, {
   },
 });
 
-internal.addBinding(\"serdes\", () => ({ Serializer, Deserializer }));
+internal.addBinding(\"serdes\", () => ({
+  Serializer,
+  Deserializer,
+  setUsualViews: (write, read) => Object.assign(usual, { write, read }),
+}));
 
 // a message between child processes is its length in four bytes, then its value.
 // A view is a 0, its kind's place in this list, its length and its bytes, and
@@ -117699,10 +117822,11 @@ function serialize(message) {
     },
   });
   writer.hostViews = true;
+  writer.views = engineViews.message;
   writer.raw(Buffer.alloc(4));
   writer.byte(tags.version);
   writer.varint(VERSION);
-  writer.value(message);
+  writer.all(message);
   const bytes = writer.release();
   bytes.writeUInt32BE(bytes.length - 4);
   return bytes;
@@ -117721,7 +117845,7 @@ function deserialize(bytes) {
     },
   }, bytes);
   reader.header();
-  return reader.value();
+  return reader.all();
 }
 
 module.exports = { Serializer, Deserializer, serialize, deserialize };
@@ -128959,7 +129083,7 @@ const setId = (object, id) => ids.set(object, id);
 // the objects that node:vm made contexts of, with each one's realm
 const contexts = new WeakMap();
 // and who is asked when code in a realm imports something and has no origin
-const contextIds = new Map();
+const contextIds = new WeakMap();
 const main = { realm: native.realm(), ownJobs: false };
 let importDynamically;
 let fillMeta;

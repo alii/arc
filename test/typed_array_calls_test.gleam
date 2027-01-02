@@ -7,7 +7,7 @@ fn run(source: String) -> String {
 }
 
 // a direct call may be answered without the full call; the same method reached
-// through Reflect.apply never is, so the two must agree
+// with arguments that are no array never is, so the two must agree
 const both_ways =
   "
   var KINDS = [Int8Array, Uint8Array, Int32Array, Float32Array, Float64Array, BigUint64Array];
@@ -21,10 +21,11 @@ const both_ways =
     try { return show(run()) + show(t.buffer); } catch (e) { return e.name; }
   }
   var wrong = [], tried = 0;
+  function fully(f, self, args) { return Reflect.apply(f, self, { length: args.length, ...args }); }
   function same(make, name, ...args) {
     var a = make(), b = make();
     var direct = outcome(() => a[name](...args), a);
-    var full = outcome(() => Reflect.apply(b[name], b, args), b);
+    var full = outcome(() => fully(b[name], b, args), b);
     tried++;
     if (direct !== full) wrong.push(name + ' ' + args.map(x => typeof x) + ': ' + direct + ' not ' + full);
   }
@@ -125,4 +126,32 @@ pub fn a_buffer_that_shrinks_during_a_search_test() {
     search('lastIndexOf', 3)].join()",
     )
     == "'2,true,false,-1,2'"
+}
+
+pub fn getters_and_constructors_agree_with_the_full_call_test() {
+  assert run(both_ways <> "
+  var proto = Object.getPrototypeOf(Uint8Array.prototype);
+  var grow = new ArrayBuffer(16, { maxByteLength: 32 }), gone = new ArrayBuffer(8), onGone = new Uint8Array(gone);
+  gone.transfer();
+  var bytes = new Uint8Array([1, 2, 3, 4, 5, 250, 7, 8]), odd = new ArrayBuffer(7);
+  var sources = [bytes, bytes.buffer, odd, grow, new Uint16Array(grow), new Uint8Array(grow, 4, 4), gone, onGone,
+    new Float64Array([1.5, NaN, -3]), new BigInt64Array([1n, -1n]), new SharedArrayBuffer(8), [1, 2], 0, 3, 128, 129, -1, 1.5, '4'];
+  var wrong = [], tried = 0;
+  function agree(name, direct, full) {
+    const text = (f) => { try { var v = f(); return v instanceof ArrayBuffer || typeof v !== 'object' ? v : show(v) + v.byteLength + v.length + v.buffer.byteLength; } catch (e) { return e.name + e.message; } };
+    tried++;
+    if (!Object.is(text(direct), text(full))) wrong.push(name + ' ' + text(direct) + ' not ' + text(full));
+  }
+  for (const source of sources) {
+    for (const name of ['buffer', 'byteLength', 'byteOffset', 'length']) {
+      const get = Object.getOwnPropertyDescriptor(proto, name).get;
+      if (ArrayBuffer.isView(source)) agree(name, () => source[name], () => fully(get, source, []));
+      agree(name, () => get.call(source), () => fully(get, source, []));
+    }
+    const size = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
+    agree('size', () => size.call(source), () => fully(size, source, []));
+    for (const Kind of KINDS) for (const rest of [[], [0], [undefined], [4], [8], [3], [-1], [99], [0, 1], [8, 0], [2, 2], [0, undefined], [undefined, 1], ['4', 1], [0, 1.5]])
+      agree(Kind.name + rest, () => new Kind(source, ...rest), () => Reflect.construct(Kind, [source, ...rest], new Proxy(Kind, {})));
+  }
+  wrong.slice(0, 5).concat(tried > 1500).join('; ')") == "'true'"
 }

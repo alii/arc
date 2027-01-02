@@ -320,6 +320,24 @@ pub fn object_builds_plain_object_test() {
   assert eval_string(ctx, "let p = point(3, 4); p.x + ',' + p.y") == "3,4"
 }
 
+pub fn object_takes_any_name_test() {
+  let ctx =
+    new_state()
+    |> host.define_fn("made", 0, fn(ctx, _args, _) {
+      let #(obj, ctx) =
+        host.object(ctx, [
+          #("b", mk_int(1)),
+          #("10", mk_int(2)),
+          #("", mk_int(3)),
+          #("2", mk_int(4)),
+          #("b", mk_int(5)),
+        ])
+      #(Ok(obj), ctx)
+    })
+  assert eval_string(ctx, "JSON.stringify(made()) + made()[10] + made()['2']")
+    == "{\"2\":4,\"10\":2,\"b\":5,\"\":3}24"
+}
+
 fn to_string(
   ctx: host.Context(host),
   v: JsVal,

@@ -1,6 +1,11 @@
 import arc/engine.{type Engine, Returned}
 import arc/host.{Context}
 import arc/rt/gc as rt_gc
+import arc/rt/store as rt_store
+import arc/rt/types.{SObject}
+import gleam/dict
+import gleam/int
+import gleam/list
 import rt_helpers
 
 fn run(eng: Engine(Nil), source: String) -> #(String, Engine(Nil)) {
@@ -134,4 +139,54 @@ pub fn a_finalization_registry_is_called_while_a_program_runs_test() {
     )
   let #(all, _) = run(eng, "calls > 50000")
   assert all == "true"
+}
+
+fn table_sizes(eng: Engine(Nil)) -> #(Int, Int) {
+  let size_of = fn(name) {
+    let assert Ok(#(Returned(value), eng)) = engine.eval(eng, name)
+    let assert types.KHandle(h) = types.classify(value)
+    case rt_store.cell_get(engine.agent(eng), h) {
+      SObject(kind: types.WeakMapObj(entries:), ..) -> dict.size(entries)
+      SObject(kind: types.WeakSetObj(entries:), ..) -> dict.size(entries)
+      _ -> panic as "not a weak collection"
+    }
+  }
+  #(size_of("map"), size_of("seen"))
+}
+
+pub fn entries_leave_with_their_keys_and_the_others_stay_test() {
+  use kept_of_ten <- list.each([0, 1, 5, 9, 10])
+  let source = "
+    var held = [], seen = new WeakSet();
+    (function () {
+      for (let i = 0; i < 1000; i++) {
+        const key = { i };
+        if (i % 10 < " <> int.to_string(kept_of_ten) <> ") held.push(key);
+        map.set(key, { v: i }); seen.add(key);
+      }
+    })();
+    map.set(Symbol('kept'), 1); 0"
+  let #(_, eng) = run(with_map(), source)
+  let eng = full_gc(full_gc(eng))
+  assert table_sizes(eng) == #(kept_of_ten * 100 + 1, kept_of_ten * 100)
+  let #(all_there, _) =
+    run(eng, "held.every(key => map.get(key).v === key.i && seen.has(key))")
+  assert all_there == "true"
+}
+
+@external(erlang, "erts_debug", "size_shared")
+fn words(term: a) -> Int
+
+pub fn an_entry_takes_no_more_room_than_one_of_a_map_test() {
+  let kept = fn(made) {
+    let #(_, eng) =
+      run(
+        engine.new(),
+        "var all = [], table = new "
+          <> made
+          <> "; for (let i = 0; i < 5000; i++) { const key = {}; all.push(key); table.set(key, i) } 0",
+      )
+    words(engine.agent(full_gc(eng)).cells)
+  }
+  assert kept("WeakMap()") <= kept("Map()")
 }

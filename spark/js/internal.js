@@ -1114,7 +1114,7 @@ const shims = {
   // node runs this once at startup
   afterLoad: {
     "internal/util/debuglog": (debuglog) =>
-      debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG),
+      loop.atStart(() => debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG)),
   },
   process: processForFiles,
   primordials,
@@ -1372,6 +1372,9 @@ function getOptionsAsFlagsFromBinding() {
 function getOptionValue(name) {
   if (givenOptions === undefined) {
     const real = optional("node:process");
+    if (real !== undefined && real.execArgv === undefined) {
+      throw new Error(`${name} was read before the program started`);
+    }
     const fromEnv = real?.env?.NODE_OPTIONS?.match(/\S+/g) ?? [];
     givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
   }

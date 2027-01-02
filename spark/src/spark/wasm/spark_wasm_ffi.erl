@@ -57,12 +57,13 @@ unpacked(none) -> [];
 unpacked(Values) when is_list(Values) -> Values;
 unpacked(Value) -> [Value].
 
-%% all that the frames hold that isn't a number
+%% the js objects that the frames hold. A number can look like one, which then only
+%% stays for longer
 held(none, Found) -> Found;
 held({'catch', _, K, _}, Found) -> held(K, Found);
 held({_, none, K, _}, Found) -> held(K, Found);
 held({_, L, K, _}, Found) ->
-    held(K, [Value || Value <- tl(tuple_to_list(L)), is_tuple(Value)] ++ Found).
+    held(K, arc_rt_gc_ffi:push_refs(L, Found)).
 
 %% --- what an instance starts with
 
@@ -147,7 +148,7 @@ grown_table(Entries, By, Value, Most) ->
     if
         Size + By > Most; Size + By > ?MOST_ENTRIES -> {error, nil};
         By =:= 0 -> {ok, Entries};
-        Size =:= 0, By > 32 -> {ok, ?TREE:repeated(By, Value)};
+        Size =:= 0, By > 32 -> {ok, ?TREE:filled_in_parts(By, Value)};
         true -> {ok, ?TREE:append_list(Entries, lists:duplicate(By, Value))}
     end.
 
@@ -156,7 +157,7 @@ fill_table(Table, At, Value, Size, #state{tables = Tables} = S) ->
     Whole = ?TREE:size(Entries),
     if
         At + Size > Whole -> ?MEMORY:trap(table_out_of_bounds, S);
-        Size =:= Whole, Size > 32 -> with_table(Table, ?TREE:repeated(Size, Value), S);
+        Size =:= Whole, Size > 32 -> with_table(Table, ?TREE:filled_in_parts(Size, Value), S);
         true -> placed(Table, At, lists:duplicate(Size, Value), S)
     end.
 

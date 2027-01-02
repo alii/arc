@@ -1,7 +1,9 @@
 import arc/bytecode/key
+import arc/compiler
 import arc/internal/unsafe
+import arc/parser
 import arc/rt/builtins as rt_builtins
-import arc/rt/bytecode.{type EnvTuple, type FuncTemplate, FnFlags}
+import arc/rt/bytecode.{type EnvTuple, type FuncTemplate, FnFlags, FuncTemplate}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
 import arc/rt/lang as rt_lang
@@ -11,17 +13,18 @@ import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type JsVal, Agent, BirthSettled, BytecodeFn, FrameInfo, JFloat,
-  JInt, JNegInf, JPosInf, JsOps, KBool, KHandle, KNum, KStr, Store, StringKey,
-  classify, mk_int, mk_null, mk_number, mk_object, mk_string, mk_undefined,
-  plain_object,
+  JInt, JNegInf, JPosInf, JsOps, KBool, KHandle, KNum, KStr, Store, classify,
+  mk_int, mk_null, mk_number, mk_object, mk_string, mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import erlang_kernels
 import gleam/option.{None}
 import rt_helpers.{as_code, frame_at}
 
-fn template(label: String) -> FuncTemplate {
-  unsafe.coerce(label)
+fn template() -> FuncTemplate {
+  let assert Ok(#(body, scopes)) = parser.parse_script("")
+  let assert Ok(template) = compiler.compile_script(body, scopes)
+  template
 }
 
 fn env(vals: List(JsVal)) -> EnvTuple {
@@ -89,16 +92,16 @@ pub fn call_depth_range_error_test() {
     as_code(fn(st, frame, _args) {
       let self = frame_at(2, frame)
       let #(arr, st) = rt_obj.new_array(st, [mk_int(1)])
-      rt_call.call_method(st, arr, StringKey(key.canonical("map")), [self])
+      rt_call.call_method(st, arr, key.canonical("map"), [self])
     })
   let #(h, st) =
     rt_call.alloc_compiled_fn(st, code, flags(strict: True), "f", 0)
   let assert #(ThrowCompletion(e), st) =
     rt_call.try_call(st, mk_object(h), mk_undefined(), [])
   let assert KHandle(_) = classify(e)
-  let #(name, st) = rt_obj.get_prop(st, e, StringKey(key.canonical("name")))
+  let #(name, st) = rt_obj.get_prop(st, e, key.canonical("name"))
   assert classify(name) == KStr("RangeError")
-  let #(msg, st) = rt_obj.get_prop(st, e, StringKey(key.canonical("message")))
+  let #(msg, st) = rt_obj.get_prop(st, e, key.canonical("message"))
   assert classify(msg) == KStr("Maximum call stack size exceeded")
   assert st.call_depth == 0
   let #(f, st) = this_fn(st, strict: True)
@@ -212,7 +215,7 @@ fn global(st: Agent, name: String) -> JsVal {
 }
 
 fn get(st: Agent, obj: JsVal, name: String) -> JsVal {
-  rt_obj.get_prop(st, obj, StringKey(key.canonical(name))).0
+  rt_obj.get_prop(st, obj, key.canonical(name)).0
 }
 
 fn error_stack(st: Agent, msg: String) -> String {
@@ -240,7 +243,7 @@ pub fn error_stack_renders_frames_test() {
     rt_obj.set_prop(
       st,
       global(st, "Error"),
-      StringKey(key.canonical("stackTraceLimit")),
+      key.canonical("stackTraceLimit"),
       mk_int(1),
     )
   assert error_stack(st, "y") == "Error: y\n    at inner (script:3)"
@@ -253,8 +256,7 @@ pub fn bytecode_call_and_construct_use_js_ops_test() {
       ..st.store.ops,
       call_bytecode: fn(st, _callee, _kind, this, args) {
         let assert [a] = args
-        let #(sum, st) = rt_ops.add(st, this, a)
-        #(Ok(sum), st)
+        rt_ops.add(st, this, a)
       },
       prepare_call: fn(_st, _callee, _kind, _this) {
         panic as "prepare_call not under test"
@@ -266,13 +268,11 @@ pub fn bytecode_call_and_construct_use_js_ops_test() {
   let st = Agent(..st, store: Store(..st.store, ops:))
   let kind =
     BytecodeFn(
-      template: template("tpl"),
+      template: FuncTemplate(..template(), is_constructor: True),
       env: env([]),
       home_object: None,
-      flags: FnFlags(..flags(strict: True), is_constructor: True),
       fields_init: None,
-      realm: 0,
-      unit_id: 0,
+      unit: rt_helpers.unit(st),
       birth: BirthSettled,
     )
   let #(fh, st) =
@@ -304,24 +304,21 @@ pub fn weak_map_value_traced_until_key_dies_test() {
   let wm = mk_object(wm_h)
   let #(k, st) = rt_obj.new_object_literal(st)
   let #(v, st) = rt_obj.new_object_literal(st)
-  let #(_, st) =
-    rt_call.call_method(st, wm, StringKey(key.canonical("set")), [k, v])
+  let #(_, st) = rt_call.call_method(st, wm, key.canonical("set"), [k, v])
   let st = rt_gc.collect(st, [wm_h, handle(k)])
   assert rt_gc.is_live(st, handle(v))
-  let #(got, st) =
-    rt_call.call_method(st, wm, StringKey(key.canonical("get")), [k])
+  let #(got, st) = rt_call.call_method(st, wm, key.canonical("get"), [k])
   assert got == v
   let st = rt_gc.collect(st, [wm_h])
   assert !rt_gc.is_live(st, handle(k))
-  let #(has, st) =
-    rt_call.call_method(st, wm, StringKey(key.canonical("has")), [k])
+  let #(has, st) = rt_call.call_method(st, wm, key.canonical("has"), [k])
   assert classify(has) == KBool(False)
   let st = rt_gc.collect(st, [wm_h])
   assert !rt_gc.is_live(st, handle(v))
 }
 
 fn call_method(st: Agent, recv: JsVal, name: String, args: List(JsVal)) {
-  rt_call.call_method(st, recv, StringKey(key.canonical(name)), args)
+  rt_call.call_method(st, recv, key.canonical(name), args)
 }
 
 pub fn map_get_or_insert_test() {
@@ -337,7 +334,7 @@ pub fn map_get_or_insert_test() {
   let #(_, st) = call_method(st, m, "getOrInsert", [mz, mk_string("z")])
   let #(r, st) = call_method(st, m, "get", [mk_int(0)])
   assert classify(r) == KStr("z")
-  let #(size, st) = rt_obj.get_prop(st, m, StringKey(key.canonical("size")))
+  let #(size, st) = rt_obj.get_prop(st, m, key.canonical("size"))
   assert classify(size) == KNum(JInt(2))
   let assert #(ThrowCompletion(_), _) =
     rt_call.try_call(st, get(st, m, "getOrInsert"), mk_string("not a map"), [])
@@ -380,7 +377,7 @@ pub fn map_get_or_insert_computed_test() {
   assert classify(r) == KStr("outer")
   let #(r, st) = call_method(st, m, "get", [mk_string("k")])
   assert classify(r) == KStr("outer")
-  let #(size, st) = rt_obj.get_prop(st, m, StringKey(key.canonical("size")))
+  let #(size, st) = rt_obj.get_prop(st, m, key.canonical("size"))
   assert classify(size) == KNum(JInt(2))
   let assert #(ThrowCompletion(_), _) =
     rt_call.try_call(st, get(st, m, "getOrInsertComputed"), m, [
@@ -414,7 +411,7 @@ pub fn map_group_by_test() {
     rt_call.alloc_compiled_fn(st, parity, flags(strict: True), "p", 1)
   let #(g, st) = call_method(st, map_ctor, "groupBy", [items, mk_object(ph)])
   assert type_of(st, g) == "object"
-  let #(size, st) = rt_obj.get_prop(st, g, StringKey(key.canonical("size")))
+  let #(size, st) = rt_obj.get_prop(st, g, key.canonical("size"))
   assert classify(size) == KNum(JInt(3))
   let #(odd, st) = call_method(st, g, "get", [mk_string("odd")])
   let #(joined, st) = call_method(st, odd, "join", [])
