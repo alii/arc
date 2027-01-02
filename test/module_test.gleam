@@ -9,8 +9,8 @@ import arc/parser/ast
 import arc/rt/async as rt_async
 import arc/rt/builtins as rt_builtins
 import arc/rt/inspect as rt_inspect
-import arc/rt/store as rt_store
 import arc/rt/obj as rt_obj
+import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type JsVal, JInt, KNum, KStr, KUndef, PromiseFulfilled,
   PromiseRejected, StringKey, SymbolKey, classify, mk_int, mk_object, mk_string,

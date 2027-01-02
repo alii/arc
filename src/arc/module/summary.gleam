@@ -101,8 +101,7 @@ fn analyze_item(acc: ModuleSummary, item: ast.ModuleItem) -> ModuleSummary {
       let specifier = specifier.raw(source)
       let request = case phase {
         ast.PhaseSource -> SourceRequest(specifier:, attributes:)
-        ast.PhaseDefer | ast.PhaseEvaluation ->
-          Request(specifier:, attributes:)
+        ast.PhaseDefer | ast.PhaseEvaluation -> Request(specifier:, attributes:)
       }
       ModuleSummary(
         imports: [

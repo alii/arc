@@ -5881,6 +5881,18 @@ await import(\"./broken.wasm\").catch((error) => console.log(error.name, error.m
 ",
   ),
   #(
+    "/es/wasm_source.js",
+    "import source adds from \"./adds.wasm\";
+import source same from \"./adds.wasm\";
+console.log(adds instanceof WebAssembly.Module, adds === same);
+console.log(adds === (await import.source(\"./adds.wasm\")));
+const { exports } = new WebAssembly.Instance(adds, { \"./twice.js\": { twice: (n) => n * 3 } });
+console.log(exports.add(2, 3));
+await import.source(\"./twice.js\").catch((error) => console.log(error.name, error.code));
+import(\"./adds.wasm\").then((all) => console.log(all.add(2, 3)));
+",
+  ),
+  #(
     "/es/node_modules/pkg/package.json",
     "{ \"name\": \"pkg\", \"exports\": { \"import\": \"./new.mjs\", \"require\": \"./old.js\" } }
 ",
@@ -5905,6 +5917,19 @@ const module_runs = [
     0,
     "10 42 [ 'add', 'answer' ] true
 CompileError /es/broken.wasm: WebAssembly.Module(): reached end while decoding section length @+9
+",
+    "(node:4242) ExperimentalWarning: Importing WebAssembly module instances is an experimental feature and might change at any time
+(Use `spark --trace-warnings ...` to show where the warning was created)
+",
+  ),
+  #(
+    "wasm_source.js",
+    0,
+    "true true
+true
+15
+SyntaxError ERR_SOURCE_PHASE_NOT_DEFINED
+10
 ",
     "(node:4242) ExperimentalWarning: Importing WebAssembly module instances is an experimental feature and might change at any time
 (Use `spark --trace-warnings ...` to show where the warning was created)
