@@ -18,6 +18,10 @@ get_field(St, S, K) when ?IS_STR(S) ->
     proto_field(St, ?REALM_STRING, K);
 get_field(St, N, K) when ?IS_NUM(N) ->
     proto_field(St, ?REALM_NUMBER, K);
+get_field(St, B, K) when is_boolean(B) ->
+    proto_field(St, ?REALM_BOOLEAN, K);
+get_field(St, {?KEY_SYMBOL, _, _}, K) ->
+    proto_field(St, ?REALM_SYMBOL, K);
 get_field(_, _, _) -> miss.
 
 %% §13.10.1 `in` over a plain chain, miss when anything exotic is on it
@@ -268,6 +272,8 @@ named_plain(Kind, K) -> ?NAMED_KEY_IS_PLAIN(Kind, K).
 birth_plain(Birth, K) ->
     ?LAZY_KEY_IS_PLAIN(Birth, K).
 
+%% what property_key_of may have to make text of, besides a negative integer
+-define(IS_OTHER_KEY(K), (?IS_STR(K) orelse is_float(K) orelse is_atom(K))).
 -define(NEGATIVE_KEY(N), (arc_bytecode_key_ffi:named(integer_to_binary(N)))).
 
 %% much code reads on until an element is undefined, so what isn't there is looked for
@@ -329,7 +335,7 @@ get_elem(St, S, Idx) when ?IS_INT(Idx), Idx >= 0, ?IS_STR(S) ->
         {?SOME, Ch} -> Ch;
         ?NONE -> elem_lacking(element(?AGENT_CELLS, St), {?SOME, string_proto(St)}, Idx)
     end;
-get_elem(St, Obj, Key) when ?IS_HANDLE(Obj), (?IS_STR(Key) orelse is_float(Key)) ->
+get_elem(St, Obj, Key) when ?IS_HANDLE(Obj), ?IS_OTHER_KEY(Key) ->
     case arc_rt_val_ffi:property_key_of(Key) of
         {?KEY_NAMED, _, _} = K ->
             object_get(St, Obj, K, undefined);
@@ -343,10 +349,23 @@ get_elem(St, Id, Idx) when ?IS_HANDLE(Id), ?IS_INT(Idx) ->
     object_get(St, Id, ?NEGATIVE_KEY(Idx), undefined);
 get_elem(St, S, Idx) when ?IS_STR(S), ?IS_INT(Idx) ->
     object_get(St, string_proto(St), ?NEGATIVE_KEY(Idx), undefined);
-get_elem(_, _, _) -> miss.
+%% of any other primitive
+get_elem(St, V, Key) ->
+    case arc_rt_val_ffi:property_key_of(Key) of
+        {_, _, _} = K -> get_field(St, V, K);
+        {?KEY_INDEX, Idx} when ?IS_STR(V) -> get_elem(St, V, Idx);
+        {?KEY_INDEX, Idx} when ?IS_NUM(V) -> elem_of_proto(St, ?REALM_NUMBER, Idx);
+        {?KEY_INDEX, Idx} when is_boolean(V) -> elem_of_proto(St, ?REALM_BOOLEAN, Idx);
+        _ -> miss
+    end.
 
-string_proto(St) ->
-    element(?BUILTINPAIR_PROTOTYPE, element(?REALM_STRING, element(?AGENT_REALM, St))).
+elem_of_proto(St, Which, Idx) ->
+    elem_lacking(element(?AGENT_CELLS, St), {?SOME, builtin_proto(St, Which)}, Idx).
+
+string_proto(St) -> builtin_proto(St, ?REALM_STRING).
+
+builtin_proto(St, Which) ->
+    element(?BUILTINPAIR_PROTOTYPE, element(Which, element(?AGENT_REALM, St))).
 
 own_elem(Cells, Proto, Props, Elems, Idx) ->
     case Props of
@@ -366,7 +385,8 @@ elem_lacking(Cells, Proto, Idx) when Idx =< ?MAX_ARRAY_INDEX ->
     end;
 elem_lacking(_, _, _) -> miss.
 
--compile({inline, [elem_read/2, elem_overwrite/3, string_proto/1, with_elements/5]}).
+-compile({inline, [elem_read/2, elem_overwrite/3, string_proto/1, builtin_proto/2,
+                   with_elements/5]}).
 elem_read({?ELEMS_DENSE, {?VEC_TAG, _, _, _, _, _} = A}, Idx) ->
     case arc_tree_array_ffi:get_or_hole(Idx, A) of
         ?ELEMS_HOLE -> miss;
@@ -433,6 +453,9 @@ put_field(St, Id, K, V, Create)
                     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells));
                 _ -> miss
             end;
+        {?SARRAY_TAG, _, _} = Cell when ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) ->
+            put_prop(St, Cells, Id, arc_rt_store_ffi:opened(Cell), K, ?KEY_ID(K), ?KEY_TEXT(K), V,
+                     Create);
         _ -> miss
     end;
 put_field(_, _, _, _, _) -> miss.
@@ -610,14 +633,15 @@ put_elem(St, Id, Idx, V)
                          Idx, V);
         _ -> miss
     end;
-put_elem(St, Obj, Key, V) when ?IS_HANDLE(Obj), (?IS_STR(Key) orelse is_float(Key)) ->
+put_elem(St, Obj, Key, V) when ?IS_HANDLE(Obj), ?IS_OTHER_KEY(Key) ->
     case arc_rt_val_ffi:property_key_of(Key) of
         {?KEY_NAMED, _, _} = K ->
             case put_field(St, Obj, K, V, true) of
-                miss -> put_first_key(St, Obj, K, V);
+                miss -> put_dictionary(St, Obj, K, V);
                 St1 -> St1
             end;
-        {?KEY_INDEX, Idx} -> put_elem(St, Obj, Idx, V)
+        {?KEY_INDEX, Idx} -> put_elem(St, Obj, Idx, V);
+        miss -> miss
     end;
 put_elem(St, Obj, {?KEY_SYMBOL, _, _} = K, V) when ?IS_HANDLE(Obj) ->
     put_field(St, Obj, K, V, true);
@@ -676,9 +700,8 @@ put_item_past(St, Cells, Id, Items, Proto, Idx, V) when Idx =< ?MAX_DENSE_INDEX 
     end;
 put_item_past(_, _, _, _, _, _, _) -> miss.
 
-%% an empty `{}` given its first name through a computed key is a dictionary, as
-%% long as no other got that name
-put_first_key(St, Id, K, V) when tuple_size(St) =:= ?AGENT_SIZE ->
+%% see rt/obj.devolve_dictionary
+put_dictionary(St, Id, K, V) when tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
         {{?PLAIN_EMPTY_SHAPE, _}, Proto} ->
@@ -690,6 +713,18 @@ put_first_key(St, Id, K, V) when tuple_size(St) =:= ?AGENT_SIZE ->
                         true -> put_first_prop(St1, Cells, Id, Proto, K, V);
                         {true, St2} -> put_first_prop(St2, Cells, Id, Proto, K, V)
                     end
+            end;
+        Cell when ?IS_SHAPED(Cell) ->
+            case ?SHAPED_PROTO(Cell) =:= ?NONE
+                 orelse ?SHAPED_PROTO(Cell) =:= {?SOME, builtin_proto(St, ?REALM_OBJECT)} of
+                true ->
+                    case arc_rt_obj_ffi:met_before(St, ?SHAPE_ID(Cell), K) of
+                        {true, _} -> miss;
+                        {false, St1} ->
+                            Names = 'arc@rt@obj':as_sobject(arc_rt_store_ffi:opened(Cell)),
+                            put_prop(St1, Cells, Id, Names, K, ?KEY_ID(K), ?KEY_TEXT(K), V, true)
+                    end;
+                false -> miss
             end;
         _ -> miss
     end.

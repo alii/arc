@@ -135,6 +135,10 @@ property_key_of(N) when ?IS_INT(N) ->
     arc_bytecode_key_ffi:named(integer_to_binary(N));
 property_key_of(F) when is_float(F) ->
     arc_bytecode_key_ffi:of_text(arc_rt_ops_ffi:str_of(F));
+property_key_of(undefined) -> ?UNDEFINED_KEY;
+property_key_of(null) -> ?NULL_KEY;
+property_key_of(true) -> ?TRUE_KEY;
+property_key_of(false) -> ?FALSE_KEY;
 property_key_of(_) -> miss.
 
 %% not a jsval, classify has no clause for it

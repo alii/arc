@@ -68,6 +68,8 @@
 -define(REALM_ARRAY, 4).
 -define(REALM_STRING, 5).
 -define(REALM_NUMBER, 6).
+-define(REALM_BOOLEAN, 7).
+-define(REALM_SYMBOL, 8).
 -define(REALM_MAP, 18).
 -define(REALM_SET, 19).
 -define(REALM_DATE, 24).
@@ -644,6 +646,11 @@
 % matches length by id alone, since the id tells it apart
 -define(LENGTH_KEY_BY_ID, {_, 1602631505924514, _}).
 -define(NAME_KEY, {?KEY_NAMED, 24587384214, <<"name">>}).
+%% what those values are as keys
+-define(UNDEFINED_KEY, {?KEY_NAMED, 132549586770961810, <<"undefined">>}).
+-define(NULL_KEY, {?KEY_NAMED, 24592626098, <<"null">>}).
+-define(TRUE_KEY, {?KEY_NAMED, 24994502038, <<"true">>}).
+-define(FALSE_KEY, {?KEY_NAMED, 6156931157398, <<"false">>}).
 -define(PROTOTYPE_KEY, {?KEY_NAMED, 126993544678109334, <<"prototype">>}).
 -define(CALLEE_KEY, {?KEY_NAMED, 1562980234925462, <<"callee">>}).
 -define(PROTO_KEY, {?KEY_NAMED, 107519261014744958, <<"__proto__">>}).
