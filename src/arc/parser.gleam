@@ -6008,18 +6008,18 @@ fn parse_regex_literal(
   let body_start = start_pos + 1
   use end_pos <- result.try(
     regex.skip_body(p.bytes, body_start)
-    |> result.map_error(regexp_syntax_error(_, "", "")),
+    |> result.map_error(regexp_syntax_error(start_pos, _, "", "")),
   )
   let pattern =
     bytes.unsafe_slice(p.bytes, body_start, end_pos - 1 - body_start)
   use #(flags_end, flags) <- result.try(
     regex.skip_flags(p.bytes, end_pos)
-    |> result.map_error(regexp_syntax_error(_, pattern, "")),
+    |> result.map_error(regexp_syntax_error(start_pos, _, pattern, "")),
   )
   // pattern early errors, using the annex b grammar unless u or v is set
   use Nil <- result.try(
     regex.validate_pattern(p.bytes, body_start, end_pos - 1, flags)
-    |> result.map_error(regexp_syntax_error(_, pattern, flags.text)),
+    |> result.map_error(regexp_syntax_error(start_pos, _, pattern, flags.text)),
   )
   // window past / is garbage; relex after the flags
   let p2 = rescan_from(p, flags_end)
@@ -7118,7 +7118,9 @@ fn eat_semicolon(p: Parser) -> Result(Parser, ParseError) {
 
 fn has_line_break_before(p: Parser) -> Bool {
   case p.tokens {
-    [token.Token(line: current_line, ..), ..] -> current_line > p.prev_line
+    // the token before may be a template or a string of several lines
+    [token.Token(line:, pos:, ..), ..] ->
+      line > p.prev_line && lexer.has_line_break(p.bytes, p.prev_end, pos)
     [] -> True
   }
 }

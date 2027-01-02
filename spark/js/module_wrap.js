@@ -52,9 +52,10 @@ function makeRequest([specifier, phase, ...pairs]) {
 }
 
 // the lines that go above an error to show where it is
-function pointAt(name, source, line, column, first = 1) {
-  const text = source.split("\n")[line];
-  const long = /^[\w$]+/.exec(text.slice(column))?.[0].length ?? 1;
+function pointAt(message, name, source, line, column, first = 1) {
+  const text = source.split(/\r\n|[\n\r\u2028\u2029]/)[line];
+  const marked = /^Invalid regular expression: (\/.*): /.exec(message) ?? /^[\w$]+/.exec(text.slice(column));
+  const long = marked?.at(-1).length ?? 1;
   return `${name}:${line + first}\n${text}\n${" ".repeat(column)}${"^".repeat(long)}\n`;
 }
 
@@ -67,7 +68,7 @@ function setPlace(error, value) {
 // to be, and `first` the number of its first line
 function placed(error, name, source, goal, first = 1, parameters = "") {
   const place = native.mistake(source, goal, parameters);
-  if (place !== undefined) setPlace(error, pointAt(name, source, ...place, first));
+  if (place !== undefined) setPlace(error, pointAt(error.message, name, source, ...place, first));
   return error;
 }
 
@@ -259,7 +260,7 @@ class ModuleWrap {
     while (line > 0 && !lines[line].includes(name) && !lines[line].includes("import")) line--;
     if (!lines[line]?.includes(name)) line = Math.max(from, 0);
     const column = Math.max(lines[line].indexOf(name), 0);
-    setPlace(error, pointAt(this.url, this.#source, line, column));
+    setPlace(error, pointAt(error.message, this.url, this.#source, line, column));
     return true;
   }
 

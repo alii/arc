@@ -413,6 +413,25 @@ pub fn syntax_errors_are_worded_as_in_v8_test() {
   assert parser.error_to_string(error) == message
 }
 
+pub fn syntax_errors_are_where_v8_has_them_test() {
+  use #(source, message, pos) <- list.each([
+    #("x = /ab", "Invalid regular expression: missing /", 4),
+    #(
+      "x = /a[b-a]/",
+      "Invalid regular expression: /a[b-a]/: Range out of order in character class",
+      4,
+    ),
+    #("x = /a/gg", "Invalid regular expression flags", 4),
+    #("x = /a/gz", "Invalid regular expression flags", 4),
+    // a line break inside the token before isn't one before this
+    #("`a\nb` c", "Unexpected identifier 'c'", 6),
+    #("'a\\\r\nb' c'", "Unexpected identifier 'c'", 8),
+    #("`a\nb`\nc d", "Unexpected identifier 'd'", 8),
+  ])
+  let assert Error(error) = parser.parse(source, parser.Script)
+  assert #(parser.error_to_string(error), error.pos) == #(message, pos)
+}
+
 pub fn await_in_a_plain_function_of_a_module_test() {
   use #(source, parses) <- list.each([
     #("await a", True),

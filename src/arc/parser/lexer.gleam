@@ -129,6 +129,10 @@ fn hard_error_token(
   )
 }
 
+pub fn has_line_break(bytes: BitArray, from: Int, to: Int) -> Bool {
+  count_newlines_in(bytes, from, to - from) > 0
+}
+
 fn count_newlines_in(bytes: BitArray, from: Int, len: Int) -> Int {
   count_newlines(bit_array.from_string(unsafe_slice(bytes, from, len)), 0)
 }

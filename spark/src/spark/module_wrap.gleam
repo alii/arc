@@ -147,6 +147,10 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
             |> bit_array.slice(0, error.pos)
             |> result.try(bit_array.to_string)
             |> result.unwrap("")
+            |> string.replace("\r\n", "\n")
+            |> string.replace("\r", "\n")
+            |> string.replace("\u{2028}", "\n")
+            |> string.replace("\u{2029}", "\n")
           let lines = string.split(before, "\n")
           let column = list.last(lines) |> result.unwrap("")
           let #(place, ctx) =

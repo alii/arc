@@ -387,10 +387,12 @@ pub fn lex_error(err: token.LexError) -> ParseError {
   LexError(err.pos, err)
 }
 
+/// `pos` is where the literal starts
 pub fn regexp_syntax_error(
+  pos: Int,
   error: regex_error.PatternError,
   pattern: String,
   flags: String,
 ) -> ParseError {
-  RegExpSyntaxError(pos: error.pos, error:, pattern:, flags:)
+  RegExpSyntaxError(pos:, error:, pattern:, flags:)
 }
