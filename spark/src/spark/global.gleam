@@ -8,7 +8,7 @@ pub fn builtin() -> Builtin(host) {
     specifier: "spark:global",
     source: js.global,
     natives: fn(_io) { [] },
-    dependencies: ["spark:loop", "spark:errors"],
+    dependencies: ["spark:internal"],
     optional: [],
     exports: ["global", "queueMicrotask"],
     globals: ["global", "queueMicrotask"],

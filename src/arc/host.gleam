@@ -17,10 +17,10 @@ import arc/rt/store as rt_store
 import arc/rt/typed_array_bytes
 import arc/rt/types.{
   type Agent, type EvalKind, type Handle, type HostTerm, type JsVal,
-  type Property, type UnitOrigin, ArrayBufferObj, Bytes, DataViewObj,
-  FunctionBody, HostFnEntry, HostJob, HostObj, JFloat, JInt, KBool, KNum, KStr,
-  NoElements, OriginEval, PromiseObj, SObject, StringKey, TypedArrayObj,
-  classify, mk_object, mk_undefined,
+  type PromiseEvent, type Property, type UnitOrigin, ArrayBufferObj, Bytes,
+  DataViewObj, FunctionBody, HostFnEntry, HostJob, HostObj, JFloat, JInt, KBool,
+  KNum, KStr, NoElements, OriginEval, PromiseObj, SObject, StringKey,
+  TypedArrayObj, classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -278,9 +278,10 @@ type TicketRoot {
   TicketRoot(promise: Handle)
 }
 
-/// makes a pending promise and the ticket to resume it with later
+/// makes a pending promise and the ticket to resume it with later. It's the
+/// host's own, so a listener for promises doesn't hear of it
 pub fn suspend(ctx: Context(host)) -> #(JsVal, Ticket, Context(host)) {
-  let #(promise, st) = rt_async.new_promise(ctx.agent)
+  let #(promise, st) = rt_async.untold(ctx.agent, rt_async.new_promise)
   let root_cell =
     host_cell(
       tag(ticket_brand(), TicketRoot(promise:)),
@@ -306,10 +307,17 @@ pub fn resume(
       let st = rt_gc.release_roots(ctx.agent, [root.id])
       let st = rt_store.cell_free(st, root)
       let settle = fn(st) {
-        case outcome {
-          Ok(value) -> rt_async.promise_resolve(st, promise, value)
-          Error(reason) -> rt_async.promise_reject(st, promise, reason)
+        let settled = {
+          use st <- rt_async.untold(st)
+          case outcome {
+            Ok(value) -> #(Nil, rt_async.promise_resolve(st, promise, value))
+            Error(reason) -> #(
+              Nil,
+              rt_async.promise_reject(st, promise, reason),
+            )
+          }
         }
+        settled.1
       }
       let st = rt_async.enqueue_job(st, HostJob(run: settle))
       #(Resumed, Context(..ctx, agent: st))
@@ -365,6 +373,64 @@ fn is_promise(st: Agent, h: Handle) -> Bool {
 /// a then or await made now runs its continuation with this value current
 pub fn async_context(ctx: Context(host)) -> JsVal {
   rt_async.async_context(ctx.agent)
+}
+
+/// has the embedder hear of each promise as v8's hooks do: when it's made, just
+/// before and after a job that settles it, and when it settles. The listener gets
+/// the promise, and of a new one also the promise it was made from or undefined.
+/// What it throws goes to the `report_uncaught` hook
+pub fn watch_promises(
+  ctx: Context(host),
+  listener: Option(
+    fn(Context(host), PromiseEvent, JsVal, JsVal) ->
+      #(Result(JsVal, JsVal), Context(host)),
+  ),
+) -> Context(host) {
+  // the hook mustn't hold `ctx`, and the heap of now with it
+  let brand = ctx.brand
+  let promise_hook = {
+    use listener <- option.map(listener)
+    fn(agent, event, promise, parent) {
+      let parent =
+        option.map(parent, mk_object) |> option.unwrap(mk_undefined())
+      let ctx = from_agent(agent, brand)
+      case listener(ctx, event, mk_object(promise), parent) {
+        #(Ok(_), ctx) -> ctx.agent
+        #(Error(thrown), ctx) -> rt_async.report_thrown(ctx.agent, thrown)
+      }
+    }
+  }
+  let agent = ctx.agent
+  let meta = types.StoreMeta(..agent.store.meta, promise_hook:)
+  Context(..ctx, agent: rt_store.with_meta(agent, meta))
+}
+
+/// calls one of two functions once a promise has settled, as its `then` would but
+/// whatever a program did to promises, and with no promise for what they return.
+/// `thrown` gets what they throw
+pub fn when_settled(
+  ctx: Context(host),
+  promise: JsVal,
+  fulfilled: JsVal,
+  rejected: JsVal,
+  thrown: JsVal,
+) -> Context(host) {
+  let st = ctx.agent
+  case rt_async.as_promise(st, promise) {
+    Some(h) -> {
+      let st =
+        rt_async.perform_then(
+          st,
+          h,
+          fulfilled,
+          rejected,
+          mk_undefined(),
+          thrown,
+        )
+      Context(..ctx, agent: st)
+    }
+    None -> ctx
+  }
 }
 
 /// returns the value it replaced, to put back when the scope ends

@@ -134,6 +134,10 @@ pub fn start_coroutine(
   let caller = State(..caller, stack: rest_stack)
   let m = frames.mark(caller.agent)
   use agent <- with_call_depth(caller)
+  let #(ahead, agent) = case template.is_generator {
+    True -> #(None, agent)
+    False -> rt_async.promise_ahead(agent)
+  }
   let body =
     State(
       agent: frames.push_frame_info(agent, template, unit_id),
@@ -164,7 +168,7 @@ pub fn start_coroutine(
     False -> {
       let run = fn(_) { step_of(executed(body)) }
       let #(step, agent) = backstopped(body.agent, m, run, StepThrow)
-      case guard.guard2(rt_async.started, agent, step) {
+      case guard.guard3(rt_async.started, agent, ahead, step) {
         guard.Value(value: promise, agent:) -> resume(agent, mk_object(promise))
         guard.Thrown(agent:, thrown:) -> threw(agent, thrown)
       }

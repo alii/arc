@@ -1907,6 +1907,9 @@ pub type ReactionHandler {
   ThrowerPassThrough
   GatherValue(into: Handle, index: Int)
   GatherReason(into: Handle, index: Int)
+  // what an await does next, with the promise that stands for it in a promise
+  // hook. There is one only when a hook was set as it began to wait
+  Watched(promise: Handle, handler: ReactionHandler)
 }
 
 pub type GatherKind {
@@ -2359,6 +2362,8 @@ pub type StoreMeta {
     // stale for the current realm, read the agent's `realm` instead
     realms: Dict(Int, Realm),
     import_hook: Option(HostFnEntry),
+    // hears of what happens to each promise
+    promise_hook: Option(PromiseHook),
     waiters: List(AsyncWaiter),
     // zones loaded through hooks.load_time_zone, by proper id
     tz_zones: Dict(String, time_zone.Zone),
@@ -2456,6 +2461,18 @@ pub type ErrorStack {
 pub type RunningFrame
 
 pub type HostTerm
+
+pub type PromiseEvent {
+  PromiseMade
+  /// a job that settles it is about to run
+  PromiseBefore
+  PromiseAfter
+  PromiseSettled
+}
+
+/// gets a promise, and with PromiseMade the one it was made from, if any
+pub type PromiseHook =
+  fn(Agent, PromiseEvent, Handle, Option(Handle)) -> Agent
 
 pub type HostFnEntry {
   HostFnEntry(

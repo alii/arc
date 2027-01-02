@@ -11,7 +11,7 @@ pub fn builtin() -> Builtin(host) {
     specifier: "node:events",
     source: js.events,
     natives: fn(_io: Io) { [] },
-    dependencies: ["spark:errors", "spark:loop"],
+    dependencies: ["spark:errors", "spark:internal", "spark:loop"],
     optional: ["spark:dom_events", "node:async_hooks", "node:process"],
     exports: [
       "EventEmitter", "EventEmitterAsyncResource", "addAbortListener",

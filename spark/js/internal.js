@@ -655,6 +655,10 @@ const bindings = {
   string_decoder: () => ({
     encodings: ["ascii", "utf8", "base64", "utf16le", "latin1", "hex", "buffer", "base64url"],
   }),
+  async_wrap: asyncWrapBinding,
+  task_queue: () => ({
+    enqueueMicrotask: native.enqueueMicrotask,
+  }),
   symbols: () => ({
     messaging_clone_symbol: transferable.kClone,
     messaging_deserialize_symbol: transferable.kDeserialize,
@@ -874,6 +878,12 @@ const holders = new Map(
       "events", "internal/events/abort_listener", "internal/events/symbols",
       "internal/fixed_queue",
     ],
+    "node:async_hooks": [
+      "internal/promise_hooks",
+      ...["async_context_frame", "async_hooks", "run_scope"].map(
+        (name) => `internal/async_local_storage/${name}`,
+      ),
+    ],
     "node:fs": [
       "fs", "internal/fs/cp/cp", "internal/fs/dir", "internal/fs/glob",
       "internal/fs/promises", "internal/fs/read/context",
@@ -1008,6 +1018,415 @@ const transferable = {
     loop.modules.load("spark:structured_clone").structuredClone(...args),
 };
 
+// ---- async_hooks ----
+
+const {
+  async_id_symbol: kAsyncId,
+  resource_symbol: kResource,
+  trigger_async_id_symbol: kTriggerId,
+} = internalBinding("symbols");
+
+// Every resource gets an id, but node's own file, which follows those from one
+// callback to the next and runs hooks, is only used once something asks for an id
+// or sets a hook. Up to then there is no more than the resource whose callback
+// runs now, and those outside it
+let tracked;
+let lastId = 1;
+let running = loop.inMain ? { [kAsyncId]: 1, [kTriggerId]: 0 } : undefined;
+const outer = [];
+let depth = 0;
+loop.mainEnded = () => {
+  if (tracked === undefined) asyncHooks.clearAsyncIdStack();
+  else tracked.popAsyncContext(1);
+};
+
+function track() {
+  if (tracked !== undefined) return tracked;
+  loop.modules.load("node:async_hooks");
+  const node = fromFiles("internal/async_hooks/tracked");
+  asyncWrapBinding().async_id_fields[kAsyncIdCounter] = lastId;
+  const contexts = running === undefined ? [] : [...outer.slice(0, depth), running];
+  asyncHooks.clearAsyncIdStack();
+  tracked = node;
+  asyncHooks.on = true;
+  for (const resource of contexts) {
+    const asyncId = idOf(resource);
+    const triggerId = resource[kTriggerId] ?? resource[timers.trigger_async_id_symbol];
+    tracked.pushAsyncContext(asyncId, triggerId, asyncId === 1 ? {} : resource);
+  }
+  return tracked;
+}
+
+// node:timers puts its internals here, as timers have their ids under symbols of
+// their own
+let timers;
+const idOf = (resource) => resource[kAsyncId] ?? resource[timers.async_id_symbol];
+
+const hookConstants = {
+  kInit: 0,
+  kBefore: 1,
+  kAfter: 2,
+  kDestroy: 3,
+  kPromiseResolve: 4,
+  kTotals: 5,
+  kCheck: 6,
+  kStackLength: 7,
+  kUsesExecutionAsyncResource: 8,
+  kExecutionAsyncId: 0,
+  kTriggerAsyncId: 1,
+  kAsyncIdCounter: 2,
+  kDefaultTriggerAsyncId: 3,
+};
+const { kAsyncIdCounter, kDestroy, kStackLength } = hookConstants;
+
+const asyncProviders = () => [
+  "NONE", "DIRHANDLE", "DNSCHANNEL", "ELDHISTOGRAM", "FILEHANDLE", "FILEHANDLECLOSEREQ",
+  "BLOBREADER", "FSEVENTWRAP", "FSREQCALLBACK", "FSREQPROMISE", "GETADDRINFOREQWRAP",
+  "GETNAMEINFOREQWRAP", "HEAPSNAPSHOT", "HTTP2SESSION", "HTTP2STREAM", "HTTP2PING",
+  "HTTP2SETTINGS", "HTTPINCOMINGMESSAGE", "HTTPCLIENTREQUEST", "LOCKS", "DTLS_ENDPOINT",
+  "DTLS_SESSION", "JSSTREAM", "MESSAGEPORT", "PIPECONNECTWRAP", "PIPESERVERWRAP", "PIPEWRAP",
+  "PROCESSWRAP", "PROMISE", "QUERYWRAP", "QUIC_ENDPOINT", "QUIC_LOGSTREAM", "QUIC_SESSION",
+  "QUIC_STREAM", "QUIC_UDP", "SHUTDOWNWRAP", "SIGNALWRAP", "STATWATCHER", "STREAMPIPE",
+  "TCPCONNECTWRAP", "TCPSERVERWRAP", "TCPWRAP", "TTYWRAP", "UDPSENDWRAP", "UDPWRAP",
+  "SIGINTWATCHDOG", "WORKER", "WORKERCPUPROFILE", "WORKERCPUUSAGE", "WORKERHEAPPROFILE",
+  "WORKERHEAPSNAPSHOT", "WORKERHEAPSTATISTICS", "WRITEWRAP", "ZLIB", "CHECKPRIMEREQUEST",
+  "PBKDF2REQUEST", "KEYPAIRGENREQUEST", "KEYGENREQUEST", "KEYEXPORTREQUEST", "ARGON2REQUEST",
+  "CIPHERREQUEST", "DERIVEBITSREQUEST", "HASHREQUEST", "RANDOMBYTESREQUEST",
+  "RANDOMPRIMEREQUEST", "SCRYPTREQUEST", "SIGNREQUEST", "TLSWRAP", "VERIFYREQUEST",
+];
+
+const hookSymbols = {
+  init_symbol: Symbol("init"),
+  before_symbol: Symbol("before"),
+  after_symbol: Symbol("after"),
+  destroy_symbol: Symbol("destroy"),
+  promise_resolve_symbol: Symbol("promiseResolve"),
+  async_local_storage_context_symbol: Symbol("kAsyncLocalStorageContext"),
+};
+const kNoPromiseHook = Symbol("kNoPromiseHook");
+
+// node's internal/async_hooks as its other files see it
+const asyncHooks = {
+  __proto__: null,
+  on: false,
+  setTimers(internals) {
+    timers = internals;
+  },
+  symbols: { ...internalBinding("symbols"), ...hookSymbols },
+  constants: hookConstants,
+  kNoPromiseHook,
+  asyncWrap: {
+    get Providers() {
+      return Object.fromEntries(asyncProviders().map((name, number) => [name, number]));
+    },
+  },
+  get nativeHooks() {
+    return track().nativeHooks;
+  },
+  newAsyncId() {
+    return tracked === undefined ? ++lastId : tracked.newAsyncId();
+  },
+  getOrSetAsyncId(object) {
+    if (Object.hasOwn(object, kAsyncId)) return object[kAsyncId];
+    return (object[kAsyncId] = asyncHooks.newAsyncId());
+  },
+  getDefaultTriggerAsyncId() {
+    if (tracked !== undefined) return tracked.getDefaultTriggerAsyncId();
+    return running === undefined ? 0 : idOf(running);
+  },
+  defaultTriggerAsyncIdScope(asyncId, block, ...args) {
+    if (tracked === undefined) return block(...args);
+    return tracked.defaultTriggerAsyncIdScope(asyncId, block, ...args);
+  },
+  clearDefaultTriggerAsyncId() {
+    tracked?.clearDefaultTriggerAsyncId();
+  },
+  emitInit(...args) {
+    tracked?.emitInit(...args);
+  },
+  emitBefore(asyncId, triggerAsyncId, resource) {
+    if (tracked !== undefined) tracked.emitBefore(asyncId, triggerAsyncId, resource);
+    else {
+      if (running !== undefined) outer[depth++] = running;
+      running = resource;
+    }
+  },
+  emitAfter(asyncId) {
+    if (tracked !== undefined) tracked.emitAfter(asyncId);
+    else leaveResource();
+  },
+  emitDestroy(asyncId) {
+    tracked?.emitDestroy(asyncId);
+  },
+  tellDestroyed,
+  // after a callback that threw, where the error goes on to the caller
+  leave(asyncId) {
+    if (tracked !== undefined) tracked.popAsyncContext(asyncId);
+    else leaveResource();
+  },
+  hasAsyncIdStack: () =>
+    tracked === undefined ? running !== undefined : tracked.hasAsyncIdStack(),
+  clearAsyncIdStack() {
+    if (tracked !== undefined) tracked.clearAsyncIdStack();
+    running = undefined;
+    outer.length = depth = 0;
+  },
+  enabledHooksExist: () => tracked !== undefined && tracked.enabledHooksExist(),
+  initHooksExist: () => tracked !== undefined && tracked.initHooksExist(),
+  afterHooksExist: () => tracked !== undefined && tracked.afterHooksExist(),
+  destroyHooksExist: () => tracked !== undefined && tracked.destroyHooksExist(),
+};
+// these only make sense with node's own
+for (const name of [
+  "disableHooks", "enableHooks", "executionAsyncId", "executionAsyncResource",
+  "getHookArrays", "popAsyncContext", "pushAsyncContext", "registerDestroyHook",
+  "triggerAsyncId", "updatePromiseHookMode", "useDomainTrampoline",
+]) {
+  asyncHooks[name] = { [name]: (...args) => track()[name](...args) }[name];
+}
+
+function leaveResource() {
+  if (depth === 0) running = undefined;
+  else {
+    running = outer[--depth];
+    outer[depth] = undefined;
+  }
+}
+
+// ids whose `destroy` is still to be told, which waits for the loop
+let destroyed = [];
+function tellDestroyed() {
+  while (destroyed.length > 0) {
+    const ids = destroyed;
+    destroyed = [];
+    for (const id of ids) tracked.nativeHooks.destroy(id);
+  }
+}
+function queueDestroyAsyncId(id) {
+  if (asyncWrapBinding().async_hook_fields[kDestroy] === 0) return;
+  if (destroyed.length === 0) {
+    loop.modules.load("node:timers");
+    module.exports.soon(tellDestroyed, false);
+  }
+  destroyed.push(id);
+  // like node, for programs that make many without going back to the loop
+  if (destroyed.length === 16384) native.enqueueMicrotask(tellDestroyed);
+}
+
+let promiseHooks = [];
+function tellOfPromise(event, promise, parent) {
+  const hook = promiseHooks[event];
+  if (hook === undefined) return;
+  try {
+    if (event === 0) hook(promise, parent);
+    else hook(promise);
+  } catch (error) {
+    // the program runs into the same a few calls further on, where it can catch it
+    if (isStackOverflow(error)) return;
+    internalBinding("errors").triggerUncaughtException(error, false);
+  }
+}
+const isStackOverflow = (error) =>
+  error instanceof RangeError && error.message === "Maximum call stack size exceeded";
+
+let asyncWrap;
+function asyncWrapBinding() {
+  if (asyncWrap !== undefined) return asyncWrap;
+  // node has these in memory that its native side can read
+  const fields = new Array(9).fill(0);
+  const ids = [0, 0, 1, -1];
+  const stack = new Array(32).fill(0);
+  let registry;
+  return (asyncWrap = {
+    async_hook_fields: fields,
+    async_id_fields: ids,
+    async_ids_stack: stack,
+    execution_async_resources: [],
+    constants: hookConstants,
+    Providers: asyncHooks.asyncWrap.Providers,
+    names: { ...hookSymbols, kNoPromiseHook },
+    setupHooks() {},
+    // callbacks go through `makeCallback` whether there are hooks or not
+    setCallbackTrampoline() {},
+    // what node's own does once its stack is full
+    pushAsyncContext(asyncId, triggerAsyncId) {
+      const offset = fields[kStackLength]++;
+      stack[offset * 2] = ids[0];
+      stack[offset * 2 + 1] = ids[1];
+      ids[0] = asyncId;
+      ids[1] = triggerAsyncId;
+    },
+    popAsyncContext(asyncId) {
+      if (fields[kStackLength] === 0) return false;
+      if (fields[hookConstants.kCheck] > 0 && ids[0] !== asyncId) {
+        const process = processForFiles();
+        process._rawDebug(
+          `Error: async hook stack has become corrupted (actual: ${ids[0]}, expected: ${asyncId})`,
+        );
+        process.reallyExit(1);
+      }
+      const offset = --fields[kStackLength];
+      ids[0] = stack[offset * 2];
+      ids[1] = stack[offset * 2 + 1];
+      asyncWrap.execution_async_resources.length = offset;
+      return offset > 0;
+    },
+    executionAsyncResource: (index) => asyncWrap.execution_async_resources[index],
+    clearAsyncIdStack() {
+      fields[kStackLength] = 0;
+      ids[0] = 0;
+      ids[1] = 0;
+      asyncWrap.execution_async_resources.length = 0;
+    },
+    queueDestroyAsyncId,
+    registerDestroyHook(object, asyncId, state) {
+      registry ??= new FinalizationRegistry(({ asyncId, state }) => {
+        if (!state?.destroyed) queueDestroyAsyncId(asyncId);
+      });
+      registry.register(object, { asyncId, state });
+    },
+    setPromiseHooks(...hooks) {
+      promiseHooks = hooks;
+      const isSet = hooks.some((hook) => hook !== undefined);
+      native.watchPromises(isSet ? tellOfPromise : undefined);
+    },
+    getPromiseHooks: () => [0, 1, 2, 3].map((event) => promiseHooks[event]),
+  });
+}
+
+// calls a function of an object with a native side, as node's loop would. Both
+// the async context and what runs now are left as they are if it throws, for the
+// listeners of uncaughtException
+let makeCallback;
+// tells a request what came of it, after which it's over
+let completeRequest;
+
+// what every object of node's that has a native side is
+class AsyncWrap {
+  #asyncId = -1;
+  #triggerId = -1;
+  #provider;
+  // the async context that its callbacks run in
+  #frame;
+  // whether its end was told of, for when it's collected
+  #end;
+
+  static {
+    makeCallback = (wrap, callback, args) => {
+      const prior = native.setContext(wrap.#frame);
+      const asyncId = wrap.#asyncId;
+      if (tracked !== undefined) tracked.emitBefore(asyncId, wrap.#triggerId, wrap);
+      else {
+        if (running !== undefined) outer[depth++] = running;
+        running = wrap;
+      }
+      const result = Reflect.apply(callback, wrap, args);
+      if (tracked !== undefined) tracked.emitAfter(asyncId);
+      else leaveResource();
+      native.setContext(prior);
+      return result;
+    };
+    completeRequest = (request, args) => {
+      if (tracked === undefined) {
+        makeCallback(request, request.oncomplete, args);
+        if (tracked !== undefined) request.endAsync();
+        return;
+      }
+      try {
+        makeCallback(request, request.oncomplete, args);
+      } finally {
+        request.endAsync();
+      }
+    };
+  }
+
+  constructor(provider) {
+    if (provider !== undefined) this.beginAsync(provider, this);
+  }
+  get [kAsyncId]() {
+    return this.#asyncId;
+  }
+  get [kTriggerId]() {
+    return this.#triggerId;
+  }
+  get frame() {
+    return this.#frame;
+  }
+  getAsyncId() {
+    return this.#asyncId;
+  }
+  getProviderType() {
+    return Math.max(asyncProviders().indexOf(this.#provider), 0);
+  }
+  asyncReset(resource) {
+    this.endAsync();
+    this.beginAsync(this.#provider, resource);
+  }
+  beginAsync(provider, resource) {
+    this.#provider = provider;
+    this.#frame = native.getContext();
+    if (resource !== this) this[kResource] = resource;
+    if (tracked === undefined) {
+      this.#asyncId = ++lastId;
+      this.#triggerId = running === undefined ? 0 : idOf(running);
+      return;
+    }
+    const asyncId = tracked.newAsyncId();
+    const triggerId = tracked.getDefaultTriggerAsyncId();
+    this.#asyncId = asyncId;
+    this.#triggerId = triggerId;
+    tracked.emitInit(asyncId, provider, triggerId, resource);
+    if (!tracked.destroyHooksExist()) return;
+    this.#end = { destroyed: false };
+    asyncWrapBinding().registerDestroyHook(this, asyncId, this.#end);
+  }
+  endAsync() {
+    if (tracked !== undefined) {
+      if (this.#end !== undefined) this.#end.destroyed = true;
+      tracked.emitDestroy(this.#asyncId);
+    }
+    this.#asyncId = -1;
+    // this may be kept to be used again, and then it mustn't keep those
+    this.#frame = undefined;
+    if (kResource in this) this[kResource] = this;
+  }
+}
+
+// the same for a callback that javascript waits for, and gets the error of
+function callInside(wrap, callback, args) {
+  const prior = native.getContext();
+  try {
+    return makeCallback(wrap, callback, args);
+  } catch (error) {
+    native.setContext(prior);
+    asyncHooks.leave(wrap.getAsyncId());
+    throw error;
+  }
+}
+
+function queueMicrotask(callback) {
+  if (typeof callback !== "function") {
+    load("internal/validators").validateFunction(callback, "callback");
+  }
+  if (tracked === undefined || !tracked.enabledHooksExist()) {
+    native.enqueueMicrotask(callback);
+    return;
+  }
+  const { AsyncResource } = loop.modules.load("node:async_hooks");
+  const resource = new AsyncResource("Microtask", { requireManualDestroy: true });
+  resource.callback = callback;
+  native.enqueueMicrotask(() => {
+    resource.runInAsyncScope(() => {
+      try {
+        const { callback } = resource;
+        callback();
+      } finally {
+        resource.emitDestroy();
+      }
+    });
+  });
+}
+
 const shims = {
   // node runs this once at startup
   afterLoad: {
@@ -1050,9 +1469,7 @@ const shims = {
     getAllowUnauthorized: () =>
       processForFiles().env.NODE_TLS_REJECT_UNAUTHORIZED === "0",
   }),
-  "internal/process/task_queues": () => ({
-    queueMicrotask: loop.enqueueMicrotask,
-  }),
+  "internal/process/task_queues": () => ({ queueMicrotask }),
   "internal/process/warning": () => ({
     emitWarning: (...args) => processForFiles().emitWarning(...args),
     emitWarningSync: (...args) => processForFiles().emitWarning(...args),
@@ -1078,42 +1495,28 @@ const shims = {
     kTraceInstant: 110,
     trace() {},
   }),
-  // async hooks never fire here, so ids are only given out, not followed
-  "internal/async_hooks": () => {
-    const none = () => {};
-    let last = 1;
-    const { async_id_symbol: id } = internalBinding("symbols");
-    const never = () => false;
-    return {
-      executionAsyncId: () => 0,
-      triggerAsyncId: () => 0,
-      executionAsyncResource: () => ({}),
-      symbols: internalBinding("symbols"),
-      newAsyncId: () => ++last,
-      getOrSetAsyncId: (object) => (object[id] ??= ++last),
-      getDefaultTriggerAsyncId: () => 0,
-      defaultTriggerAsyncIdScope: (asyncId, block, ...args) => block(...args),
-      clearDefaultTriggerAsyncId: none,
-      clearAsyncIdStack: none,
-      hasAsyncIdStack: never,
-      enabledHooksExist: never,
-      initHooksExist: never,
-      afterHooksExist: never,
-      destroyHooksExist: never,
-      emitInit: none,
-      emitBefore: none,
-      emitAfter: none,
-      emitDestroy: none,
-      registerDestroyHook: none,
-      useDomainTrampoline: none,
-    };
+  "internal/async_hooks": () => asyncHooks,
+  "internal/async_context_frame": () => {
+    const enabled = getOptionValue("--async-context-frame");
+    const none = () => undefined;
+    class AsyncContextFrame extends Map {
+      static enabled = enabled;
+      static current = enabled ? native.getContext : none;
+      static set = enabled ? native.setContext : none;
+      static exchange = enabled ? native.setContext : none;
+      static disable(storage) {
+        AsyncContextFrame.current()?.disable(storage);
+      }
+      constructor(storage, data) {
+        super(AsyncContextFrame.current());
+        this.set(storage, data);
+      }
+      disable(storage) {
+        this.delete(storage);
+      }
+    }
+    return AsyncContextFrame;
   },
-  "internal/async_context_frame": () => ({
-    enabled: true,
-    current: native.getContext,
-    exchange: native.setContext,
-    set: native.setContext,
-  }),
   "internal/worker/js_transferable": () => transferable,
   "internal/bootstrap/realm": () => ({
     BuiltinModule: { exists: () => false, canBeRequiredByUsers: () => false },
@@ -8897,6 +9300,15 @@ function within(require, specifier) {
   };
 }
 
+// goes on once a native's promise is settled, whatever the script did to
+// promises
+function whenDone(promise, next, failed) {
+  native.whenSettled(promise, next, failed, throwFromJob);
+}
+function throwFromJob(error) {
+  internalBinding("errors").triggerUncaughtException(error, false);
+}
+
 function addBinding(name, make) {
   madeBindings.delete(name);
   bindings[name] = make;
@@ -8905,7 +9317,14 @@ function addBinding(name, make) {
 module.exports = {
   transferable,
   // the classes whose objects c++ would make in node
-  hostKinds: [],
+  hostKinds: [AsyncWrap],
+  AsyncWrap,
+  asyncHooks,
+  makeCallback,
+  callInside,
+  completeRequest,
+  queueMicrotask,
+  whenDone,
   load,
   find: loadAnywhere,
   addLoader,

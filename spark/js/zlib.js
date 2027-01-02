@@ -11,18 +11,21 @@ internal.addLoader(shared, own);
 
 const constants = internal.internalBinding("constants").zlib;
 
-const owner_symbol = Symbol("owner_symbol");
 const EMPTY = new Uint8Array(0);
 
 // one compression or decompression in progress. Node's javascript gives it
 // input and a buffer for output, and what doesn't fit waits for the next call
-class Handle {
+class Handle extends internal.AsyncWrap {
   #pending = EMPTY;
   // set when the last call filled its output buffer, so the next one only
   // collects
   #draining = false;
   writeState;
   processCallback;
+
+  constructor() {
+    super("ZLIB");
+  }
 
   // returns every byte of new output from this write, or undefined after
   // reporting an error through onerror
@@ -59,7 +62,7 @@ class Handle {
 
   write(flush, input, inOff, inLen, out, outOff, outLen) {
     if (this.#step(flush, input, inOff, inLen, out, outOff, outLen)) {
-      loop.nextTick(() => this.processCallback());
+      loop.nextTick(() => internal.makeCallback(this, this.processCallback, []));
     }
   }
 
@@ -415,7 +418,6 @@ const shims = {
         : Buffer.from(buffer, byteOffset, length);
     },
   }),
-  "internal/async_hooks": () => ({ symbols: { owner_symbol } }),
   "internal/zip": () => ({
     ZipEntry: class ZipEntry extends Zip {},
     ZipFile: class ZipFile extends Zip {},

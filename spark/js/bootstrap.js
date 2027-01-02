@@ -32,6 +32,9 @@
     die() {},
     beforeExit() {},
     exit: () => 0,
+    // whether the main script is still running, and what to tell once it isn't
+    inMain: true,
+    mainEnded() {},
     // what keeps the loop going, under node's names for it
     resources: () => sources.flatMap((source) => source.resources?.() ?? []),
     // the modules scripts can require, for node:module and process
@@ -130,10 +133,18 @@
     }
   }
 
+  // jobs and ticks that it leaves are no longer part of it
+  function asMain(run) {
+    const result = run();
+    loop.inMain = false;
+    loop.mainEnded();
+    return result;
+  }
+
   function runCommonJs(filename, dirname, source) {
     if (registry.has("node:module")) {
       load("node:module");
-      return loop.runSource(filename, source);
+      return asMain(() => loop.runSource(filename, source));
     }
     const module = { id: ".", filename, exports: {}, loaded: false };
     const factory = compile(
@@ -151,7 +162,7 @@
 
   function runMain() {
     load("node:module");
-    return loop.runMain();
+    return asMain(loop.runMain);
   }
 
   // like libuv, the loop doesn't start, or start again after 'beforeExit', when

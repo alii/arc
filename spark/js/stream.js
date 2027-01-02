@@ -69,9 +69,6 @@ const shims = {
     require("node:stream/web");
     return internal.find("internal/webstreams/adapters");
   },
-  // there are no hooks, and no context to carry into a stream's callbacks
-  "internal/async_hooks": () => ({ enabledHooksExist: () => false }),
-  "internal/async_context_frame": () => ({ current: () => undefined }),
 };
 
 const files = {

@@ -16,28 +16,20 @@ function optional(specifier) {
 
 internal.addLoader(shared, own);
 
-function missing(what) {
-  return () => {
-    throw new internal.load("internal/errors").codes.ERR_METHOD_NOT_IMPLEMENTED(what);
-  };
-}
-
 const shims = {
   process: internal.process,
   primordials: internal.primordials,
   internalBinding: internal.internalBinding,
   fallback: internal.find,
-  // nothing is a stream until the stream module is here
-  "internal/streams/utils": () => ({
-    isReadableStream: () => false,
-    isWritableStream: () => false,
-    isNodeStream: () => false,
-  }),
-  "internal/abort_controller": () => ({
-    transferableAbortSignal: missing("transferableAbortSignal"),
-    transferableAbortController: missing("transferableAbortController"),
-    aborted: missing("aborted"),
-  }),
+  // the streams come after this module
+  "internal/streams/utils": () => {
+    const streams = () => internal.find("internal/streams/utils");
+    return {
+      isReadableStream: (value) => streams().isReadableStream(value),
+      isWritableStream: (value) => streams().isWritableStream(value),
+      isNodeStream: (value) => streams().isNodeStream(value),
+    };
+  },
 };
 
 const files = {

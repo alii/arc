@@ -724,6 +724,15 @@ fn node_runtime() -> Runtime(Nil) {
   start_on(blank_engine(), builtins())
 }
 
+fn runtime_given(options: List(String)) -> Runtime(Nil) {
+  let assert Process(..) as about = made_up_process()
+  use want <- runtime_answering(builtins())
+  case want {
+    AboutProcess -> Ok(Facts(Process(..about, exec_argv: options)))
+    _ -> fake_answer(want)
+  }
+}
+
 // a clock that never moves, so no timer ever comes due
 fn frozen_runtime() -> Runtime(Nil) {
   use want <- runtime_answering(builtins())
@@ -1149,6 +1158,222 @@ pub fn a_program_lives_and_ends_like_node_test() {
       "uncaughtException from a timer", "caught late", "beforeExit 0",
       "more to do", "beforeExit 3", "exit 3",
     ]
+}
+
+// the same script in node 26.11.1 gives these lines
+pub fn async_hooks_follow_what_a_program_starts_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const hooks = require('async_hooks');
+      const { stat } = require('fs');
+      const names = new Map([[hooks.executionAsyncId(), 'main']]);
+      const count = {};
+      const gone = new Set();
+      const name = (id) => names.get(id) ?? id;
+      const note = (event) => (id) => { out.push(`${event} ${name(id)}`); };
+      const hook = hooks.createHook({
+        init(id, type, trigger) {
+          count[type] = (count[type] ?? 0) + 1;
+          names.set(id, type + count[type]);
+          out.push(`init ${name(id)} by ${name(trigger)}`);
+        },
+        before: note('before'),
+        after: note('after'),
+        destroy(id) { gone.add(name(id)); },
+        promiseResolve: note('resolve'),
+      }).enable();
+      const here = (what) => {
+        const resource = hooks.executionAsyncResource().constructor.name;
+        out.push(`${what} in ${name(hooks.executionAsyncId())} by ${name(hooks.triggerAsyncId())} ${resource}`);
+      };
+      const mine = new hooks.AsyncResource('Mine');
+      mine.runInAsyncScope(here, null, 'scope');
+      mine.emitDestroy();
+      process.nextTick(here, 'tick');
+      Promise.resolve().then(() => here('job'));
+      setTimeout(() => {
+        here('timer');
+        stat('/nowhere', (error) => {
+          here(error.code);
+          setImmediate(() => {
+            here('immediate');
+            hook.disable();
+            process.nextTick(here, 'later');
+            out.push('gone ' + ['Mine1', 'TickObject1', 'FSREQCALLBACK1', 'PROMISE2'].filter((each) => gone.has(each)));
+          });
+        });
+      }, 1);
+      ",
+    )
+    |> run_answering
+  assert out_lines(rt)
+    == [
+      "init Mine1 by main",
+      "before Mine1",
+      "scope in Mine1 by main AsyncResource",
+      "after Mine1",
+      "init TickObject1 by main",
+      "init PROMISE1 by main",
+      "resolve PROMISE1",
+      "init PROMISE2 by PROMISE1",
+      "init Timeout1 by main",
+      "before TickObject1",
+      "tick in TickObject1 by main TickObject",
+      "after TickObject1",
+      "before PROMISE2",
+      "job in PROMISE2 by PROMISE1 Promise",
+      "resolve PROMISE2",
+      "after PROMISE2",
+      "before Timeout1",
+      "timer in Timeout1 by main Timeout",
+      "init FSREQCALLBACK1 by Timeout1",
+      "after Timeout1",
+      "before FSREQCALLBACK1",
+      "ENOENT in FSREQCALLBACK1 by Timeout1 FSReqCallback",
+      "init Immediate1 by FSREQCALLBACK1",
+      "after FSREQCALLBACK1",
+      "before Immediate1",
+      "immediate in Immediate1 by FSREQCALLBACK1 Immediate",
+      "gone Mine1,TickObject1,FSREQCALLBACK1",
+      "later in 9 by Immediate1 TickObject",
+    ]
+}
+
+pub fn async_hooks_hear_of_a_resource_that_is_collected_test() {
+  let program =
+    "
+    globalThis.out = [];
+    const { createHook, AsyncResource } = require('async_hooks');
+    let mine;
+    createHook({
+      init(id, type) { if (type === 'Mine') mine = id; },
+      destroy(id) { if (id === mine) out.push('collected'); },
+    }).enable();
+    (() => { new AsyncResource('Mine'); })();
+    let left = 20;
+    const timer = setInterval(() => { gc(); if (--left === 0) clearInterval(timer); }, 1);
+    "
+  let rt =
+    runtime_given(["--expose-gc", "--eval", program])
+    |> spark.run_main
+    |> run_answering
+  assert out_lines(rt) == ["collected"]
+}
+
+// the same script in node 26.11.1 gives these lines
+pub fn domains_get_what_is_thrown_later_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const domain = require('domain');
+      const { stat } = require('fs');
+      const { EventEmitter } = require('events');
+      const fail = (message) => () => { throw new Error(message); };
+      const steps = [
+        () => setTimeout(fail('timer'), 1),
+        () => setImmediate(fail('immediate')),
+        () => process.nextTick(fail('tick')),
+        () => Promise.resolve().then(() => { setTimeout(fail('job'), 1); }),
+        () => stat('/nowhere', fail('file')),
+        (made) => { const emitter = new EventEmitter(); made.add(emitter); emitter.emit('error', new Error('emitter')); },
+        () => { const emitter = new EventEmitter(); setImmediate(() => emitter.emit('error', new Error('made inside'))); },
+        (made) => setTimeout(made.intercept(fail('not called')), 1, new Error('intercepted')),
+        (made) => { made.exit(); setImmediate(made.bind(fail('bound'))); },
+      ];
+      function next() {
+        const step = steps.shift();
+        if (step === undefined) return;
+        const made = domain.create();
+        made.on('error', (error) => {
+          out.push(`${error.message} ${error.domain === made} ${error.domainThrown}`);
+          setImmediate(next);
+        });
+        made.run(() => step(made));
+      }
+      next();
+      ",
+    )
+    |> run_answering
+  assert out_lines(rt)
+    == [
+      "timer true true",
+      "immediate true true",
+      "tick true true",
+      "job true true",
+      "file true true",
+      "emitter true false",
+      "made inside true false",
+      "intercepted true false",
+      "bound true true",
+    ]
+}
+
+// the same script in node 26.11.1 gives these lines
+pub fn v8_promise_hooks_hear_of_each_promise_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const { promiseHooks } = require('v8');
+      const known = [];
+      const number = (promise) => {
+        if (!known.includes(promise)) known.push(promise);
+        return known.indexOf(promise) + 1;
+      };
+      const note = (event) => (promise, parent) => {
+        out.push(`${event} ${number(promise)}${parent ? ` of ${number(parent)}` : ''}`);
+      };
+      const stop = promiseHooks.createHook({
+        init: note('init'), before: note('before'), after: note('after'), settled: note('settled'),
+      });
+      (async () => {
+        out.push('start');
+        await Promise.resolve(1);
+        out.push('on');
+        stop();
+        await null;
+        out.push('end');
+      })();
+      try { promiseHooks.onInit(async () => {}); } catch (error) { out.push(error.code); }
+      ",
+    )
+    |> run_answering
+  assert out_lines(rt)
+    == [
+      "init 1",
+      "start",
+      "init 2",
+      "settled 2",
+      "init 3 of 2",
+      "ERR_INVALID_ARG_TYPE",
+      "before 3",
+      "on",
+      "end",
+    ]
+}
+
+// the same script in node 26.11.1 gives these lines
+pub fn an_error_from_an_exit_listener_goes_to_the_program_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      process.on('uncaughtException', (error) => out.push(`uncaught ${error.message}`));
+      process.on('exit', (code) => {
+        out.push(`exit ${code}`);
+        throw new Error('from a listener');
+      });
+      process.exitCode = 5;
+      ",
+    )
+    |> run_answering
+  let #(_, rt) = spark.before_exit(rt)
+  let #(code, rt) = spark.exit(rt)
+  assert code == 5
+  assert out_lines(rt) == ["exit 5", "uncaught from a listener"]
 }
 
 pub fn an_error_nobody_caught_ends_the_program_test() {

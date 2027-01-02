@@ -22,8 +22,8 @@ import arc/rt/types.{
   ResumeFrame, SAsyncContext, SAsyncGen, SBox, SDisposeCapability, SGather,
   SGenerator, SObject, SShapedObject, SetIterator, SetObj, Sparse, Store,
   StringIterator, StringObj, SymbolObj, TemporalObj, ThrowerPassThrough,
-  TypedArrayObj, WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
-  WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
+  TypedArrayObj, Watched, WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj,
+  WeakSymKey, WrapForValidIteratorObj, classify, job_queue_aged, job_queue_fresh,
   job_queue_push, job_queue_to_list,
 }
 import gleam/bit_array
@@ -103,6 +103,7 @@ fn roots_with(
       host_fns:,
       realms:,
       import_hook:,
+      promise_hook:,
       waiters:,
       tz_zones: _,
       formatters: _,
@@ -128,6 +129,7 @@ fn roots_with(
   let acc = push_refs(jobs(microtasks), acc)
   let acc = push_refs(dict.values(host_fns), acc)
   let acc = push_refs(import_hook, acc)
+  let acc = push_refs(promise_hook, acc)
   let acc = push_refs(waiters, acc)
   // registry copy of the current realm may be stale
   let realms = dict.insert(realms, st.realm.id, st.realm)
@@ -349,6 +351,8 @@ fn push_reaction_handler_refs(h: ReactionHandler, acc: List(Int)) -> List(Int) {
       into.id,
       ..acc
     ]
+    Watched(promise:, handler:) ->
+      push_reaction_handler_refs(handler, [promise.id, ..acc])
     IdentityPassThrough | ThrowerPassThrough -> acc
   }
 }

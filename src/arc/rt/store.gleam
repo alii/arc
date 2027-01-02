@@ -100,6 +100,7 @@ pub fn new(hooks: HostHooks) -> Store {
       host_fns: dict.new(),
       realms: dict.new(),
       import_hook: None,
+      promise_hook: None,
       waiters: [],
       tz_zones: dict.new(),
       formatters: types.Formatters(dates: [], made: []),

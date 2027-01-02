@@ -18,7 +18,9 @@ pub fn builtin() -> Builtin(host) {
         }),
       ]
     },
-    dependencies: ["spark:internal", "spark:serdes", "node:process"],
+    dependencies: [
+      "spark:internal", "spark:serdes", "node:async_hooks", "node:process",
+    ],
     optional: ["node:buffer", "node:stream", "node:fs", "node:util"],
     exports: [
       "DefaultDeserializer",

@@ -27,11 +27,9 @@ function fixed(name, value) {
 function nextTick(callback, ...args) {
   validators().validateFunction(callback, "callback");
   if (process._exiting) return;
-  loop.nextTick({
-    callback,
-    args: args.length > 0 ? args : undefined,
-    context: native.getContext(),
-  });
+  const context = native.getContext();
+  if (asyncHooks.on) hookedTick(callback, args, context);
+  else loop.nextTick({ callback, args: args.length > 0 ? args : undefined, context });
 }
 
 loop.runTick = ({ callback, args, context }) => {
@@ -41,6 +39,35 @@ loop.runTick = ({ callback, args, context }) => {
   else Reflect.apply(callback, undefined, args);
   native.setContext(prior);
 };
+
+class TickObject {
+  constructor(callback, args) {
+    this.callback = callback;
+    this.args = args.length === 0 ? undefined : args;
+  }
+}
+
+function hookedTick(callback, args, frame) {
+  const { async_id_symbol, trigger_async_id_symbol } = asyncHooks.symbols;
+  const tick = new TickObject(callback, args);
+  const asyncId = asyncHooks.newAsyncId();
+  const triggerAsyncId = asyncHooks.getDefaultTriggerAsyncId();
+  tick[async_id_symbol] = asyncId;
+  tick[trigger_async_id_symbol] = triggerAsyncId;
+  asyncHooks.emitInit(asyncId, "TickObject", triggerAsyncId, tick);
+  loop.nextTick(() => {
+    const prior = native.setContext(frame);
+    asyncHooks.emitBefore(asyncId, triggerAsyncId, tick);
+    try {
+      const { callback } = tick;
+      Reflect.apply(callback, undefined, args);
+    } finally {
+      asyncHooks.emitDestroy(asyncId);
+    }
+    asyncHooks.emitAfter(asyncId);
+    native.setContext(prior);
+  });
+}
 
 fixed("version", given.version);
 fixed("versions", Object.freeze(given.versions));
@@ -112,6 +139,7 @@ EventEmitter.call(process);
 process.domain = null;
 
 const internal = require("spark:internal");
+const { asyncHooks } = internal;
 const { codes, ErrnoException } = internal.load("internal/errors");
 const errors = () => internal.load("internal/errors");
 const validators = () => internal.load("internal/validators");
@@ -1198,7 +1226,8 @@ Object.defineProperty(process, "features", {
 
 // what to do with an error nobody caught
 
-const handlers = { capture: null, auxiliary: [] };
+const handlers = { capture: null, auxiliary: [], mayAbort: true };
+
 const report = {
   compact: false,
   directory: "",
@@ -1223,6 +1252,7 @@ process.setUncaughtExceptionCaptureCallback =
   function setUncaughtExceptionCaptureCallback(fn) {
     if (fn === null) {
       handlers.capture = null;
+      handlers.mayAbort ||= handlers.auxiliary.length === 0;
       return;
     }
     if (typeof fn !== "function") {
@@ -1232,11 +1262,13 @@ process.setUncaughtExceptionCaptureCallback =
       throw new codes.ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET();
     }
     handlers.capture = fn;
+    handlers.mayAbort = false;
   };
 process.addUncaughtExceptionCaptureCallback =
   function addUncaughtExceptionCaptureCallback(fn) {
     validators().validateFunction(fn, "fn");
     handlers.auxiliary.push(fn);
+    handlers.mayAbort = false;
   };
 process.hasUncaughtExceptionCaptureCallback =
   function hasUncaughtExceptionCaptureCallback() {
@@ -1246,6 +1278,26 @@ process.hasUncaughtExceptionCaptureCallback =
 // true if the program took the error. If not, the program is ending: `exit`
 // was emitted, and once the embedder has reported the error it calls `die`
 function fatalException(error, fromPromise) {
+  const isTaken = tellOfError(error, fromPromise);
+  if (!isTaken) return false;
+  // the loop goes round once more, for what waits for that
+  if (asyncHooks.on && loop.modules.has("node:timers")) {
+    loop.modules.load("node:timers").setImmediate(() => {});
+  }
+  if (asyncHooks.afterHooksExist()) {
+    do {
+      const asyncId = asyncHooks.executionAsyncId();
+      if (asyncId === 0) asyncHooks.popAsyncContext(0);
+      else asyncHooks.emitAfter(asyncId);
+    } while (asyncHooks.hasAsyncIdStack());
+  }
+  asyncHooks.clearAsyncIdStack();
+  return true;
+}
+
+function tellOfError(error, fromPromise) {
+  // what threw may have been in the middle of making something
+  asyncHooks.clearDefaultTriggerAsyncId();
   const origin = fromPromise ? "unhandledRejection" : "uncaughtException";
   process.emit("uncaughtExceptionMonitor", error, origin);
   if (handlers.capture !== null) {
@@ -1305,11 +1357,23 @@ function reportFatal(error) {
   }
 }
 
+// v8 does this where the error is thrown, if nothing there catches it
+function abortIfAsked(error) {
+  const isAsked = process.execArgv.some(
+    (option) => option.replaceAll("_", "-") === "--abort-on-uncaught-exception",
+  );
+  if (!isAsked) return;
+  reportFatal(error);
+  process.abort();
+}
+
 loop.uncaught = (error, fromPromise) => {
+  if (fromPromise || handlers.mayAbort) abortIfAsked(error);
   let code;
   try {
     if (process._fatalException(error, fromPromise)) return { taken: true };
   } catch (thrown) {
+    if (handlers.mayAbort) abortIfAsked(thrown);
     // a listener for the error threw one of its own
     error = thrown;
     code = 7;
@@ -1378,6 +1442,17 @@ loop.rejected = (promise, reason) => {
     .getOptionValue("--unhandled-rejections");
   const uid = ++rejections;
   warned.set(promise, uid);
+  const { async_id_symbol, trigger_async_id_symbol } = asyncHooks.symbols;
+  const asyncId = promise[async_id_symbol];
+  if (asyncId === undefined) return decide(promise, reason, mode, uid);
+  asyncHooks.pushAsyncContext(asyncId, promise[trigger_async_id_symbol], promise);
+  const result = decide(promise, reason, mode, uid);
+  // listeners for uncaught errors have left all contexts already
+  asyncHooks.popAsyncContext(asyncId);
+  return result;
+};
+
+function decide(promise, reason, mode, uid) {
   const emit = () =>
     promise.domain
       ? promise.domain.emit("error", reason)
@@ -1408,7 +1483,7 @@ loop.rejected = (promise, reason) => {
       return result.taken ? undefined : result;
     }
   }
-};
+}
 // a promise that was reported got a handler after all
 loop.handled = (promise) => {
   const uid = warned.get(promise);
@@ -1423,21 +1498,29 @@ loop.handled = (promise) => {
   process.emitWarning(warning);
 };
 loop.beforeExit = () => {
+  asyncHooks.tellDestroyed();
   if (!process._exiting) process.emit("beforeExit", process.exitCode || 0);
 };
 loop.exit = () => {
-  if (!process._exiting) {
-    process._exiting = true;
-    if (!process.exitCode) {
-      const unsettled = loop.unsettled?.();
-      if (unsettled !== undefined) {
-        process.exitCode = 13;
-        for (const place of unsettled) {
-          native.write(2, `Warning: Detected unsettled top-level await at ${place}\n\n\n`);
-        }
+  // also after a `process.exit()` that a listener stopped by throwing
+  const isFirst = !process._exiting;
+  process._exiting = true;
+  if (isFirst && !process.exitCode) {
+    const unsettled = loop.unsettled?.();
+    if (unsettled !== undefined) {
+      process.exitCode = 13;
+      for (const place of unsettled) {
+        native.write(2, `Warning: Detected unsettled top-level await at ${place}\n\n\n`);
       }
     }
+  }
+  try {
     process.emit("exit", process.exitCode || 0);
+  } catch (error) {
+    // for a listener for those if there is one, and then the code stays
+    loop.nextTick(() => {
+      throw error;
+    });
   }
   return process.exitCode || 0;
 };

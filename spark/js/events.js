@@ -77,9 +77,7 @@ const shims = {
     }
     return { Event: found.Event, ...found.internals };
   },
-  "internal/process/task_queues": () => ({
-    queueMicrotask: loop.enqueueMicrotask,
-  }),
+  "internal/process/task_queues": () => require("spark:internal"),
   async_hooks: () => require("node:async_hooks"),
 };
 

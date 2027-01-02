@@ -35,6 +35,9 @@ pub fn bootstrap() -> String {
     die() {},
     beforeExit() {},
     exit: () => 0,
+    // whether the main script is still running, and what to tell once it isn't
+    inMain: true,
+    mainEnded() {},
     // what keeps the loop going, under node's names for it
     resources: () => sources.flatMap((source) => source.resources?.() ?? []),
     // the modules scripts can require, for node:module and process
@@ -133,10 +136,18 @@ pub fn bootstrap() -> String {
     }
   }
 
+  // jobs and ticks that it leaves are no longer part of it
+  function asMain(run) {
+    const result = run();
+    loop.inMain = false;
+    loop.mainEnded();
+    return result;
+  }
+
   function runCommonJs(filename, dirname, source) {
     if (registry.has(\"node:module\")) {
       load(\"node:module\");
-      return loop.runSource(filename, source);
+      return asMain(() => loop.runSource(filename, source));
     }
     const module = { id: \".\", filename, exports: {}, loaded: false };
     const factory = compile(
@@ -154,7 +165,7 @@ pub fn bootstrap() -> String {
 
   function runMain() {
     load(\"node:module\");
-    return loop.runMain();
+    return asMain(loop.runMain);
   }
 
   // like libuv, the loop doesn't start, or start again after 'beforeExit', when
@@ -1362,6 +1373,10 @@ const bindings = {
   string_decoder: () => ({
     encodings: [\"ascii\", \"utf8\", \"base64\", \"utf16le\", \"latin1\", \"hex\", \"buffer\", \"base64url\"],
   }),
+  async_wrap: asyncWrapBinding,
+  task_queue: () => ({
+    enqueueMicrotask: native.enqueueMicrotask,
+  }),
   symbols: () => ({
     messaging_clone_symbol: transferable.kClone,
     messaging_deserialize_symbol: transferable.kDeserialize,
@@ -1581,6 +1596,12 @@ const holders = new Map(
       \"events\", \"internal/events/abort_listener\", \"internal/events/symbols\",
       \"internal/fixed_queue\",
     ],
+    \"node:async_hooks\": [
+      \"internal/promise_hooks\",
+      ...[\"async_context_frame\", \"async_hooks\", \"run_scope\"].map(
+        (name) => `internal/async_local_storage/${name}`,
+      ),
+    ],
     \"node:fs\": [
       \"fs\", \"internal/fs/cp/cp\", \"internal/fs/dir\", \"internal/fs/glob\",
       \"internal/fs/promises\", \"internal/fs/read/context\",
@@ -1715,6 +1736,415 @@ const transferable = {
     loop.modules.load(\"spark:structured_clone\").structuredClone(...args),
 };
 
+// ---- async_hooks ----
+
+const {
+  async_id_symbol: kAsyncId,
+  resource_symbol: kResource,
+  trigger_async_id_symbol: kTriggerId,
+} = internalBinding(\"symbols\");
+
+// Every resource gets an id, but node's own file, which follows those from one
+// callback to the next and runs hooks, is only used once something asks for an id
+// or sets a hook. Up to then there is no more than the resource whose callback
+// runs now, and those outside it
+let tracked;
+let lastId = 1;
+let running = loop.inMain ? { [kAsyncId]: 1, [kTriggerId]: 0 } : undefined;
+const outer = [];
+let depth = 0;
+loop.mainEnded = () => {
+  if (tracked === undefined) asyncHooks.clearAsyncIdStack();
+  else tracked.popAsyncContext(1);
+};
+
+function track() {
+  if (tracked !== undefined) return tracked;
+  loop.modules.load(\"node:async_hooks\");
+  const node = fromFiles(\"internal/async_hooks/tracked\");
+  asyncWrapBinding().async_id_fields[kAsyncIdCounter] = lastId;
+  const contexts = running === undefined ? [] : [...outer.slice(0, depth), running];
+  asyncHooks.clearAsyncIdStack();
+  tracked = node;
+  asyncHooks.on = true;
+  for (const resource of contexts) {
+    const asyncId = idOf(resource);
+    const triggerId = resource[kTriggerId] ?? resource[timers.trigger_async_id_symbol];
+    tracked.pushAsyncContext(asyncId, triggerId, asyncId === 1 ? {} : resource);
+  }
+  return tracked;
+}
+
+// node:timers puts its internals here, as timers have their ids under symbols of
+// their own
+let timers;
+const idOf = (resource) => resource[kAsyncId] ?? resource[timers.async_id_symbol];
+
+const hookConstants = {
+  kInit: 0,
+  kBefore: 1,
+  kAfter: 2,
+  kDestroy: 3,
+  kPromiseResolve: 4,
+  kTotals: 5,
+  kCheck: 6,
+  kStackLength: 7,
+  kUsesExecutionAsyncResource: 8,
+  kExecutionAsyncId: 0,
+  kTriggerAsyncId: 1,
+  kAsyncIdCounter: 2,
+  kDefaultTriggerAsyncId: 3,
+};
+const { kAsyncIdCounter, kDestroy, kStackLength } = hookConstants;
+
+const asyncProviders = () => [
+  \"NONE\", \"DIRHANDLE\", \"DNSCHANNEL\", \"ELDHISTOGRAM\", \"FILEHANDLE\", \"FILEHANDLECLOSEREQ\",
+  \"BLOBREADER\", \"FSEVENTWRAP\", \"FSREQCALLBACK\", \"FSREQPROMISE\", \"GETADDRINFOREQWRAP\",
+  \"GETNAMEINFOREQWRAP\", \"HEAPSNAPSHOT\", \"HTTP2SESSION\", \"HTTP2STREAM\", \"HTTP2PING\",
+  \"HTTP2SETTINGS\", \"HTTPINCOMINGMESSAGE\", \"HTTPCLIENTREQUEST\", \"LOCKS\", \"DTLS_ENDPOINT\",
+  \"DTLS_SESSION\", \"JSSTREAM\", \"MESSAGEPORT\", \"PIPECONNECTWRAP\", \"PIPESERVERWRAP\", \"PIPEWRAP\",
+  \"PROCESSWRAP\", \"PROMISE\", \"QUERYWRAP\", \"QUIC_ENDPOINT\", \"QUIC_LOGSTREAM\", \"QUIC_SESSION\",
+  \"QUIC_STREAM\", \"QUIC_UDP\", \"SHUTDOWNWRAP\", \"SIGNALWRAP\", \"STATWATCHER\", \"STREAMPIPE\",
+  \"TCPCONNECTWRAP\", \"TCPSERVERWRAP\", \"TCPWRAP\", \"TTYWRAP\", \"UDPSENDWRAP\", \"UDPWRAP\",
+  \"SIGINTWATCHDOG\", \"WORKER\", \"WORKERCPUPROFILE\", \"WORKERCPUUSAGE\", \"WORKERHEAPPROFILE\",
+  \"WORKERHEAPSNAPSHOT\", \"WORKERHEAPSTATISTICS\", \"WRITEWRAP\", \"ZLIB\", \"CHECKPRIMEREQUEST\",
+  \"PBKDF2REQUEST\", \"KEYPAIRGENREQUEST\", \"KEYGENREQUEST\", \"KEYEXPORTREQUEST\", \"ARGON2REQUEST\",
+  \"CIPHERREQUEST\", \"DERIVEBITSREQUEST\", \"HASHREQUEST\", \"RANDOMBYTESREQUEST\",
+  \"RANDOMPRIMEREQUEST\", \"SCRYPTREQUEST\", \"SIGNREQUEST\", \"TLSWRAP\", \"VERIFYREQUEST\",
+];
+
+const hookSymbols = {
+  init_symbol: Symbol(\"init\"),
+  before_symbol: Symbol(\"before\"),
+  after_symbol: Symbol(\"after\"),
+  destroy_symbol: Symbol(\"destroy\"),
+  promise_resolve_symbol: Symbol(\"promiseResolve\"),
+  async_local_storage_context_symbol: Symbol(\"kAsyncLocalStorageContext\"),
+};
+const kNoPromiseHook = Symbol(\"kNoPromiseHook\");
+
+// node's internal/async_hooks as its other files see it
+const asyncHooks = {
+  __proto__: null,
+  on: false,
+  setTimers(internals) {
+    timers = internals;
+  },
+  symbols: { ...internalBinding(\"symbols\"), ...hookSymbols },
+  constants: hookConstants,
+  kNoPromiseHook,
+  asyncWrap: {
+    get Providers() {
+      return Object.fromEntries(asyncProviders().map((name, number) => [name, number]));
+    },
+  },
+  get nativeHooks() {
+    return track().nativeHooks;
+  },
+  newAsyncId() {
+    return tracked === undefined ? ++lastId : tracked.newAsyncId();
+  },
+  getOrSetAsyncId(object) {
+    if (Object.hasOwn(object, kAsyncId)) return object[kAsyncId];
+    return (object[kAsyncId] = asyncHooks.newAsyncId());
+  },
+  getDefaultTriggerAsyncId() {
+    if (tracked !== undefined) return tracked.getDefaultTriggerAsyncId();
+    return running === undefined ? 0 : idOf(running);
+  },
+  defaultTriggerAsyncIdScope(asyncId, block, ...args) {
+    if (tracked === undefined) return block(...args);
+    return tracked.defaultTriggerAsyncIdScope(asyncId, block, ...args);
+  },
+  clearDefaultTriggerAsyncId() {
+    tracked?.clearDefaultTriggerAsyncId();
+  },
+  emitInit(...args) {
+    tracked?.emitInit(...args);
+  },
+  emitBefore(asyncId, triggerAsyncId, resource) {
+    if (tracked !== undefined) tracked.emitBefore(asyncId, triggerAsyncId, resource);
+    else {
+      if (running !== undefined) outer[depth++] = running;
+      running = resource;
+    }
+  },
+  emitAfter(asyncId) {
+    if (tracked !== undefined) tracked.emitAfter(asyncId);
+    else leaveResource();
+  },
+  emitDestroy(asyncId) {
+    tracked?.emitDestroy(asyncId);
+  },
+  tellDestroyed,
+  // after a callback that threw, where the error goes on to the caller
+  leave(asyncId) {
+    if (tracked !== undefined) tracked.popAsyncContext(asyncId);
+    else leaveResource();
+  },
+  hasAsyncIdStack: () =>
+    tracked === undefined ? running !== undefined : tracked.hasAsyncIdStack(),
+  clearAsyncIdStack() {
+    if (tracked !== undefined) tracked.clearAsyncIdStack();
+    running = undefined;
+    outer.length = depth = 0;
+  },
+  enabledHooksExist: () => tracked !== undefined && tracked.enabledHooksExist(),
+  initHooksExist: () => tracked !== undefined && tracked.initHooksExist(),
+  afterHooksExist: () => tracked !== undefined && tracked.afterHooksExist(),
+  destroyHooksExist: () => tracked !== undefined && tracked.destroyHooksExist(),
+};
+// these only make sense with node's own
+for (const name of [
+  \"disableHooks\", \"enableHooks\", \"executionAsyncId\", \"executionAsyncResource\",
+  \"getHookArrays\", \"popAsyncContext\", \"pushAsyncContext\", \"registerDestroyHook\",
+  \"triggerAsyncId\", \"updatePromiseHookMode\", \"useDomainTrampoline\",
+]) {
+  asyncHooks[name] = { [name]: (...args) => track()[name](...args) }[name];
+}
+
+function leaveResource() {
+  if (depth === 0) running = undefined;
+  else {
+    running = outer[--depth];
+    outer[depth] = undefined;
+  }
+}
+
+// ids whose `destroy` is still to be told, which waits for the loop
+let destroyed = [];
+function tellDestroyed() {
+  while (destroyed.length > 0) {
+    const ids = destroyed;
+    destroyed = [];
+    for (const id of ids) tracked.nativeHooks.destroy(id);
+  }
+}
+function queueDestroyAsyncId(id) {
+  if (asyncWrapBinding().async_hook_fields[kDestroy] === 0) return;
+  if (destroyed.length === 0) {
+    loop.modules.load(\"node:timers\");
+    module.exports.soon(tellDestroyed, false);
+  }
+  destroyed.push(id);
+  // like node, for programs that make many without going back to the loop
+  if (destroyed.length === 16384) native.enqueueMicrotask(tellDestroyed);
+}
+
+let promiseHooks = [];
+function tellOfPromise(event, promise, parent) {
+  const hook = promiseHooks[event];
+  if (hook === undefined) return;
+  try {
+    if (event === 0) hook(promise, parent);
+    else hook(promise);
+  } catch (error) {
+    // the program runs into the same a few calls further on, where it can catch it
+    if (isStackOverflow(error)) return;
+    internalBinding(\"errors\").triggerUncaughtException(error, false);
+  }
+}
+const isStackOverflow = (error) =>
+  error instanceof RangeError && error.message === \"Maximum call stack size exceeded\";
+
+let asyncWrap;
+function asyncWrapBinding() {
+  if (asyncWrap !== undefined) return asyncWrap;
+  // node has these in memory that its native side can read
+  const fields = new Array(9).fill(0);
+  const ids = [0, 0, 1, -1];
+  const stack = new Array(32).fill(0);
+  let registry;
+  return (asyncWrap = {
+    async_hook_fields: fields,
+    async_id_fields: ids,
+    async_ids_stack: stack,
+    execution_async_resources: [],
+    constants: hookConstants,
+    Providers: asyncHooks.asyncWrap.Providers,
+    names: { ...hookSymbols, kNoPromiseHook },
+    setupHooks() {},
+    // callbacks go through `makeCallback` whether there are hooks or not
+    setCallbackTrampoline() {},
+    // what node's own does once its stack is full
+    pushAsyncContext(asyncId, triggerAsyncId) {
+      const offset = fields[kStackLength]++;
+      stack[offset * 2] = ids[0];
+      stack[offset * 2 + 1] = ids[1];
+      ids[0] = asyncId;
+      ids[1] = triggerAsyncId;
+    },
+    popAsyncContext(asyncId) {
+      if (fields[kStackLength] === 0) return false;
+      if (fields[hookConstants.kCheck] > 0 && ids[0] !== asyncId) {
+        const process = processForFiles();
+        process._rawDebug(
+          `Error: async hook stack has become corrupted (actual: ${ids[0]}, expected: ${asyncId})`,
+        );
+        process.reallyExit(1);
+      }
+      const offset = --fields[kStackLength];
+      ids[0] = stack[offset * 2];
+      ids[1] = stack[offset * 2 + 1];
+      asyncWrap.execution_async_resources.length = offset;
+      return offset > 0;
+    },
+    executionAsyncResource: (index) => asyncWrap.execution_async_resources[index],
+    clearAsyncIdStack() {
+      fields[kStackLength] = 0;
+      ids[0] = 0;
+      ids[1] = 0;
+      asyncWrap.execution_async_resources.length = 0;
+    },
+    queueDestroyAsyncId,
+    registerDestroyHook(object, asyncId, state) {
+      registry ??= new FinalizationRegistry(({ asyncId, state }) => {
+        if (!state?.destroyed) queueDestroyAsyncId(asyncId);
+      });
+      registry.register(object, { asyncId, state });
+    },
+    setPromiseHooks(...hooks) {
+      promiseHooks = hooks;
+      const isSet = hooks.some((hook) => hook !== undefined);
+      native.watchPromises(isSet ? tellOfPromise : undefined);
+    },
+    getPromiseHooks: () => [0, 1, 2, 3].map((event) => promiseHooks[event]),
+  });
+}
+
+// calls a function of an object with a native side, as node's loop would. Both
+// the async context and what runs now are left as they are if it throws, for the
+// listeners of uncaughtException
+let makeCallback;
+// tells a request what came of it, after which it's over
+let completeRequest;
+
+// what every object of node's that has a native side is
+class AsyncWrap {
+  #asyncId = -1;
+  #triggerId = -1;
+  #provider;
+  // the async context that its callbacks run in
+  #frame;
+  // whether its end was told of, for when it's collected
+  #end;
+
+  static {
+    makeCallback = (wrap, callback, args) => {
+      const prior = native.setContext(wrap.#frame);
+      const asyncId = wrap.#asyncId;
+      if (tracked !== undefined) tracked.emitBefore(asyncId, wrap.#triggerId, wrap);
+      else {
+        if (running !== undefined) outer[depth++] = running;
+        running = wrap;
+      }
+      const result = Reflect.apply(callback, wrap, args);
+      if (tracked !== undefined) tracked.emitAfter(asyncId);
+      else leaveResource();
+      native.setContext(prior);
+      return result;
+    };
+    completeRequest = (request, args) => {
+      if (tracked === undefined) {
+        makeCallback(request, request.oncomplete, args);
+        if (tracked !== undefined) request.endAsync();
+        return;
+      }
+      try {
+        makeCallback(request, request.oncomplete, args);
+      } finally {
+        request.endAsync();
+      }
+    };
+  }
+
+  constructor(provider) {
+    if (provider !== undefined) this.beginAsync(provider, this);
+  }
+  get [kAsyncId]() {
+    return this.#asyncId;
+  }
+  get [kTriggerId]() {
+    return this.#triggerId;
+  }
+  get frame() {
+    return this.#frame;
+  }
+  getAsyncId() {
+    return this.#asyncId;
+  }
+  getProviderType() {
+    return Math.max(asyncProviders().indexOf(this.#provider), 0);
+  }
+  asyncReset(resource) {
+    this.endAsync();
+    this.beginAsync(this.#provider, resource);
+  }
+  beginAsync(provider, resource) {
+    this.#provider = provider;
+    this.#frame = native.getContext();
+    if (resource !== this) this[kResource] = resource;
+    if (tracked === undefined) {
+      this.#asyncId = ++lastId;
+      this.#triggerId = running === undefined ? 0 : idOf(running);
+      return;
+    }
+    const asyncId = tracked.newAsyncId();
+    const triggerId = tracked.getDefaultTriggerAsyncId();
+    this.#asyncId = asyncId;
+    this.#triggerId = triggerId;
+    tracked.emitInit(asyncId, provider, triggerId, resource);
+    if (!tracked.destroyHooksExist()) return;
+    this.#end = { destroyed: false };
+    asyncWrapBinding().registerDestroyHook(this, asyncId, this.#end);
+  }
+  endAsync() {
+    if (tracked !== undefined) {
+      if (this.#end !== undefined) this.#end.destroyed = true;
+      tracked.emitDestroy(this.#asyncId);
+    }
+    this.#asyncId = -1;
+    // this may be kept to be used again, and then it mustn't keep those
+    this.#frame = undefined;
+    if (kResource in this) this[kResource] = this;
+  }
+}
+
+// the same for a callback that javascript waits for, and gets the error of
+function callInside(wrap, callback, args) {
+  const prior = native.getContext();
+  try {
+    return makeCallback(wrap, callback, args);
+  } catch (error) {
+    native.setContext(prior);
+    asyncHooks.leave(wrap.getAsyncId());
+    throw error;
+  }
+}
+
+function queueMicrotask(callback) {
+  if (typeof callback !== \"function\") {
+    load(\"internal/validators\").validateFunction(callback, \"callback\");
+  }
+  if (tracked === undefined || !tracked.enabledHooksExist()) {
+    native.enqueueMicrotask(callback);
+    return;
+  }
+  const { AsyncResource } = loop.modules.load(\"node:async_hooks\");
+  const resource = new AsyncResource(\"Microtask\", { requireManualDestroy: true });
+  resource.callback = callback;
+  native.enqueueMicrotask(() => {
+    resource.runInAsyncScope(() => {
+      try {
+        const { callback } = resource;
+        callback();
+      } finally {
+        resource.emitDestroy();
+      }
+    });
+  });
+}
+
 const shims = {
   // node runs this once at startup
   afterLoad: {
@@ -1757,9 +2187,7 @@ const shims = {
     getAllowUnauthorized: () =>
       processForFiles().env.NODE_TLS_REJECT_UNAUTHORIZED === \"0\",
   }),
-  \"internal/process/task_queues\": () => ({
-    queueMicrotask: loop.enqueueMicrotask,
-  }),
+  \"internal/process/task_queues\": () => ({ queueMicrotask }),
   \"internal/process/warning\": () => ({
     emitWarning: (...args) => processForFiles().emitWarning(...args),
     emitWarningSync: (...args) => processForFiles().emitWarning(...args),
@@ -1785,42 +2213,28 @@ const shims = {
     kTraceInstant: 110,
     trace() {},
   }),
-  // async hooks never fire here, so ids are only given out, not followed
-  \"internal/async_hooks\": () => {
-    const none = () => {};
-    let last = 1;
-    const { async_id_symbol: id } = internalBinding(\"symbols\");
-    const never = () => false;
-    return {
-      executionAsyncId: () => 0,
-      triggerAsyncId: () => 0,
-      executionAsyncResource: () => ({}),
-      symbols: internalBinding(\"symbols\"),
-      newAsyncId: () => ++last,
-      getOrSetAsyncId: (object) => (object[id] ??= ++last),
-      getDefaultTriggerAsyncId: () => 0,
-      defaultTriggerAsyncIdScope: (asyncId, block, ...args) => block(...args),
-      clearDefaultTriggerAsyncId: none,
-      clearAsyncIdStack: none,
-      hasAsyncIdStack: never,
-      enabledHooksExist: never,
-      initHooksExist: never,
-      afterHooksExist: never,
-      destroyHooksExist: never,
-      emitInit: none,
-      emitBefore: none,
-      emitAfter: none,
-      emitDestroy: none,
-      registerDestroyHook: none,
-      useDomainTrampoline: none,
-    };
+  \"internal/async_hooks\": () => asyncHooks,
+  \"internal/async_context_frame\": () => {
+    const enabled = getOptionValue(\"--async-context-frame\");
+    const none = () => undefined;
+    class AsyncContextFrame extends Map {
+      static enabled = enabled;
+      static current = enabled ? native.getContext : none;
+      static set = enabled ? native.setContext : none;
+      static exchange = enabled ? native.setContext : none;
+      static disable(storage) {
+        AsyncContextFrame.current()?.disable(storage);
+      }
+      constructor(storage, data) {
+        super(AsyncContextFrame.current());
+        this.set(storage, data);
+      }
+      disable(storage) {
+        this.delete(storage);
+      }
+    }
+    return AsyncContextFrame;
   },
-  \"internal/async_context_frame\": () => ({
-    enabled: true,
-    current: native.getContext,
-    exchange: native.setContext,
-    set: native.setContext,
-  }),
   \"internal/worker/js_transferable\": () => transferable,
   \"internal/bootstrap/realm\": () => ({
     BuiltinModule: { exists: () => false, canBeRequiredByUsers: () => false },
@@ -9604,6 +10018,15 @@ function within(require, specifier) {
   };
 }
 
+// goes on once a native's promise is settled, whatever the script did to
+// promises
+function whenDone(promise, next, failed) {
+  native.whenSettled(promise, next, failed, throwFromJob);
+}
+function throwFromJob(error) {
+  internalBinding(\"errors\").triggerUncaughtException(error, false);
+}
+
 function addBinding(name, make) {
   madeBindings.delete(name);
   bindings[name] = make;
@@ -9612,7 +10035,14 @@ function addBinding(name, make) {
 module.exports = {
   transferable,
   // the classes whose objects c++ would make in node
-  hostKinds: [],
+  hostKinds: [AsyncWrap],
+  AsyncWrap,
+  asyncHooks,
+  makeCallback,
+  callInside,
+  completeRequest,
+  queueMicrotask,
+  whenDone,
   load,
   find: loadAnywhere,
   addLoader,
@@ -9630,214 +10060,1221 @@ module.exports = {
 pub fn async_hooks() -> String {
   "\"use strict\";
 
-const { getContext, setContext } = native;
+// node's lib/async_hooks.js and what it stands on. Its internal/async_hooks goes
+// by another name here, as the one that other files get only hands over to it
+// once a program uses it: see \"async_hooks\" in spark:internal
 
-const {
-  rangeError,
-  validateFunction,
-  validateObject,
-  validateString,
-} = require(\"spark:errors\");
+const internal = require(\"spark:internal\");
 
-class AsyncContextFrame extends Map {
-  constructor(store, data) {
-    super(getContext());
-    this.set(store, data);
-  }
-}
+const files = {
+  \"async_hooks\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
 
-let lastAsyncId = 1;
+    const {
+      ArrayPrototypeIncludes,
+      ArrayPrototypeIndexOf,
+      ArrayPrototypePush,
+      ArrayPrototypeSplice,
+      ArrayPrototypeUnshift,
+      FunctionPrototypeBind,
+      NumberIsSafeInteger,
+      ObjectDefineProperties,
+      ObjectFreeze,
+      ReflectApply,
+      Symbol,
+    } = primordials;
 
-class AsyncResource {
-  #frame;
-  #asyncId;
-  #triggerAsyncId;
+    const {
+      ERR_ASYNC_CALLBACK,
+      ERR_ASYNC_TYPE,
+      ERR_INVALID_ASYNC_ID,
+      ERR_INVALID_ARG_VALUE,
+    } = require('internal/errors').codes;
+    const {
+      kEmptyObject,
+    } = require('internal/util');
+    const {
+      validateBoolean,
+      validateFunction,
+      validateString,
+    } = require('internal/validators');
+    const internal_async_hooks = require('internal/async_hooks');
 
-  constructor(type, options = {}) {
-    validateString(type, \"type\");
-    let triggerAsyncId = options;
-    if (typeof options !== \"number\") {
-      triggerAsyncId =
-        options.triggerAsyncId === undefined ? 0 : options.triggerAsyncId;
+    const AsyncContextFrame = require('internal/async_context_frame');
+
+    const { registerDestroyHook, kNoPromiseHook } = internal_async_hooks;
+    const {
+      asyncWrap,
+      executionAsyncId,
+      triggerAsyncId,
+
+      hasAsyncIdStack,
+      getHookArrays,
+      enableHooks,
+      disableHooks,
+      updatePromiseHookMode,
+      executionAsyncResource,
+
+      newAsyncId,
+      getDefaultTriggerAsyncId,
+      emitInit,
+      emitBefore,
+      emitAfter,
+      emitDestroy,
+      initHooksExist,
+      destroyHooksExist,
+    } = internal_async_hooks;
+
+    const {
+      async_id_symbol, trigger_async_id_symbol,
+      init_symbol, before_symbol, after_symbol, destroy_symbol,
+      promise_resolve_symbol,
+    } = internal_async_hooks.symbols;
+
+    const {
+      kInit, kBefore, kAfter, kDestroy, kTotals, kPromiseResolve,
+    } = internal_async_hooks.constants;
+
+    class AsyncHook {
+      constructor({ init, before, after, destroy, promiseResolve, trackPromises }) {
+        if (init !== undefined && typeof init !== 'function')
+          throw new ERR_ASYNC_CALLBACK('hook.init');
+        if (before !== undefined && typeof before !== 'function')
+          throw new ERR_ASYNC_CALLBACK('hook.before');
+        if (after !== undefined && typeof after !== 'function')
+          throw new ERR_ASYNC_CALLBACK('hook.after');
+        if (destroy !== undefined && typeof destroy !== 'function')
+          throw new ERR_ASYNC_CALLBACK('hook.destroy');
+        if (promiseResolve !== undefined && typeof promiseResolve !== 'function')
+          throw new ERR_ASYNC_CALLBACK('hook.promiseResolve');
+        if (trackPromises !== undefined) {
+          validateBoolean(trackPromises, 'trackPromises');
+        }
+
+        this[init_symbol] = init;
+        this[before_symbol] = before;
+        this[after_symbol] = after;
+        this[destroy_symbol] = destroy;
+        this[promise_resolve_symbol] = promiseResolve;
+        if (trackPromises === false) {
+          if (promiseResolve) {
+            throw new ERR_INVALID_ARG_VALUE('trackPromises',
+                                            trackPromises, 'must not be false when promiseResolve is enabled');
+          }
+          this[kNoPromiseHook] = true;
+        } else {
+
+          this[kNoPromiseHook] = false;
+        }
+      }
+
+      enable() {
+
+        const { 0: hooks_array, 1: hook_fields } = getHookArrays();
+
+        if (ArrayPrototypeIncludes(hooks_array, this))
+          return this;
+
+        const prev_kTotals = hook_fields[kTotals];
+
+        hook_fields[kTotals] = hook_fields[kInit] += +!!this[init_symbol];
+        hook_fields[kTotals] += hook_fields[kBefore] += +!!this[before_symbol];
+        hook_fields[kTotals] += hook_fields[kAfter] += +!!this[after_symbol];
+        hook_fields[kTotals] += hook_fields[kDestroy] += +!!this[destroy_symbol];
+        hook_fields[kTotals] +=
+            hook_fields[kPromiseResolve] += +!!this[promise_resolve_symbol];
+        ArrayPrototypePush(hooks_array, this);
+
+        if (prev_kTotals === 0 && hook_fields[kTotals] > 0) {
+          enableHooks();
+        }
+
+        if (!this[kNoPromiseHook]) {
+          updatePromiseHookMode();
+        }
+
+        return this;
+      }
+
+      disable() {
+        const { 0: hooks_array, 1: hook_fields } = getHookArrays();
+
+        const index = ArrayPrototypeIndexOf(hooks_array, this);
+        if (index === -1)
+          return this;
+
+        const prev_kTotals = hook_fields[kTotals];
+
+        hook_fields[kTotals] = hook_fields[kInit] -= +!!this[init_symbol];
+        hook_fields[kTotals] += hook_fields[kBefore] -= +!!this[before_symbol];
+        hook_fields[kTotals] += hook_fields[kAfter] -= +!!this[after_symbol];
+        hook_fields[kTotals] += hook_fields[kDestroy] -= +!!this[destroy_symbol];
+        hook_fields[kTotals] +=
+            hook_fields[kPromiseResolve] -= +!!this[promise_resolve_symbol];
+        ArrayPrototypeSplice(hooks_array, index, 1);
+
+        if (prev_kTotals > 0 && hook_fields[kTotals] === 0) {
+          disableHooks();
+        }
+
+        return this;
+      }
     }
-    if (!Number.isSafeInteger(triggerAsyncId) || triggerAsyncId < -1) {
-      throw rangeError(
-        \"ERR_INVALID_ASYNC_ID\",
-        `Invalid triggerAsyncId value: ${triggerAsyncId}`,
-      );
+
+    function createHook(fns) {
+      return new AsyncHook(fns);
     }
-    this.#frame = getContext();
-    this.#asyncId = ++lastAsyncId;
-    this.#triggerAsyncId = triggerAsyncId;
-  }
 
-  runInAsyncScope(fn, thisArg, ...args) {
-    const prior = setContext(this.#frame);
-    try {
-      return Reflect.apply(fn, thisArg, args);
-    } finally {
-      setContext(prior);
+    const destroyedSymbol = Symbol('destroyed');
+    const contextFrameSymbol = Symbol('context_frame');
+
+    class AsyncResource {
+      constructor(type, opts = kEmptyObject) {
+        validateString(type, 'type');
+
+        let triggerAsyncId = opts;
+        let requireManualDestroy = false;
+        if (typeof opts !== 'number') {
+          triggerAsyncId = opts.triggerAsyncId === undefined ?
+            getDefaultTriggerAsyncId() : opts.triggerAsyncId;
+          requireManualDestroy = !!opts.requireManualDestroy;
+        }
+
+        if (!NumberIsSafeInteger(triggerAsyncId) || triggerAsyncId < -1) {
+          throw new ERR_INVALID_ASYNC_ID('triggerAsyncId', triggerAsyncId);
+        }
+
+        this[contextFrameSymbol] = AsyncContextFrame.current();
+
+        const asyncId = newAsyncId();
+        this[async_id_symbol] = asyncId;
+        this[trigger_async_id_symbol] = triggerAsyncId;
+
+        if (initHooksExist()) {
+          if (type.length === 0) {
+            throw new ERR_ASYNC_TYPE(type);
+          }
+
+          emitInit(asyncId, type, triggerAsyncId, this);
+        }
+
+        if (!requireManualDestroy && destroyHooksExist()) {
+
+          const destroyed = { destroyed: false };
+          this[destroyedSymbol] = destroyed;
+          registerDestroyHook(this, asyncId, destroyed);
+        }
+      }
+
+      runInAsyncScope(fn, thisArg, ...args) {
+        const asyncId = this[async_id_symbol];
+        emitBefore(asyncId, this[trigger_async_id_symbol], this);
+
+        const contextFrame = this[contextFrameSymbol];
+        const prior = AsyncContextFrame.exchange(contextFrame);
+        try {
+          return ReflectApply(fn, thisArg, args);
+        } finally {
+          AsyncContextFrame.set(prior);
+          if (hasAsyncIdStack())
+            emitAfter(asyncId);
+        }
+      }
+
+      emitDestroy() {
+        if (this[destroyedSymbol] !== undefined) {
+          this[destroyedSymbol].destroyed = true;
+        }
+        emitDestroy(this[async_id_symbol]);
+        return this;
+      }
+
+      asyncId() {
+        return this[async_id_symbol];
+      }
+
+      triggerAsyncId() {
+        return this[trigger_async_id_symbol];
+      }
+
+      bind(fn, thisArg) {
+        validateFunction(fn, 'fn');
+        let bound;
+        if (thisArg === undefined) {
+          const resource = this;
+          bound = function(...args) {
+            ArrayPrototypeUnshift(args, fn, this);
+            return ReflectApply(resource.runInAsyncScope, resource, args);
+          };
+        } else {
+          bound = FunctionPrototypeBind(this.runInAsyncScope, this, fn, thisArg);
+        }
+        ObjectDefineProperties(bound, {
+          'length': {
+            __proto__: null,
+            configurable: true,
+            enumerable: false,
+            value: fn.length,
+            writable: false,
+          },
+        });
+        return bound;
+      }
+
+      static bind(fn, type, thisArg) {
+        type ||= fn.name;
+        return (new AsyncResource(type || 'bound-anonymous-fn')).bind(fn, thisArg);
+      }
     }
-  }
 
-  emitDestroy() {
-    return this;
-  }
+    module.exports = {
 
-  asyncId() {
-    return this.#asyncId;
-  }
+      get AsyncLocalStorage() {
+        return AsyncContextFrame.enabled ?
+          require('internal/async_local_storage/async_context_frame') :
+          require('internal/async_local_storage/async_hooks');
+      },
+      createHook,
+      executionAsyncId,
+      triggerAsyncId,
+      executionAsyncResource,
+      asyncWrapProviders: ObjectFreeze({ __proto__: null, ...asyncWrap.Providers }),
 
-  triggerAsyncId() {
-    return this.#triggerAsyncId;
-  }
+      AsyncResource,
+    };
+  },
 
-  bind(fn, thisArg) {
-    validateFunction(fn, \"fn\");
-    let bound;
-    if (thisArg === undefined) {
-      const resource = this;
-      bound = function (...args) {
-        args.unshift(fn, this);
-        return Reflect.apply(resource.runInAsyncScope, resource, args);
+  \"internal/async_hooks\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypeSlice,
+      ErrorCaptureStackTrace,
+      ObjectDefineProperty,
+      ObjectPrototypeHasOwnProperty,
+      ReflectApply,
+      Symbol,
+    } = primordials;
+
+    const { exitCodes: { kGenericUserError } } = internalBinding('errors');
+
+    const async_wrap = internalBinding('async_wrap');
+    const { setCallbackTrampoline } = async_wrap;
+
+    const {
+      async_hook_fields,
+      async_id_fields,
+      execution_async_resources,
+    } = async_wrap;
+
+    const {
+      pushAsyncContext: pushAsyncContext_,
+      popAsyncContext: popAsyncContext_,
+      executionAsyncResource: executionAsyncResource_,
+      clearAsyncIdStack,
+    } = async_wrap;
+
+    const active_hooks = {
+
+      array: [],
+
+      call_depth: 0,
+
+      tmp_array: null,
+
+      tmp_fields: null,
+    };
+
+    const { registerDestroyHook } = async_wrap;
+    const { enqueueMicrotask } = internalBinding('task_queue');
+    const { resource_symbol, owner_symbol } = internalBinding('symbols');
+
+    const {
+      kInit, kBefore, kAfter, kDestroy, kTotals, kPromiseResolve,
+      kCheck, kExecutionAsyncId, kAsyncIdCounter, kTriggerAsyncId,
+      kDefaultTriggerAsyncId, kStackLength, kUsesExecutionAsyncResource,
+    } = async_wrap.constants;
+
+    const { async_id_symbol,
+            trigger_async_id_symbol } = internalBinding('symbols');
+
+    let inspect;
+
+    const {
+      init_symbol, before_symbol, after_symbol, destroy_symbol,
+      promise_resolve_symbol, async_local_storage_context_symbol,
+      kNoPromiseHook,
+    } = async_wrap.names;
+    const emitBeforeNative = emitHookFactory(before_symbol, 'emitBeforeNative');
+    const emitAfterNative = emitHookFactory(after_symbol, 'emitAfterNative');
+    const emitDestroyNative = emitHookFactory(destroy_symbol, 'emitDestroyNative');
+    const emitPromiseResolveNative =
+        emitHookFactory(promise_resolve_symbol, 'emitPromiseResolveNative');
+
+    let domain_cb;
+    function useDomainTrampoline(fn) {
+      domain_cb = fn;
+    }
+
+    function callbackTrampoline(asyncId, resource, cb, ...args) {
+      const index = async_hook_fields[kStackLength] - 1;
+      execution_async_resources[index] = resource;
+
+      if (asyncId !== 0 && hasHooks(kBefore))
+        emitBeforeNative(asyncId);
+
+      let result;
+      if (asyncId === 0 && typeof domain_cb === 'function') {
+        args.unshift(cb);
+        result = ReflectApply(domain_cb, this, args);
+      } else {
+        result = ReflectApply(cb, this, args);
+      }
+
+      if (asyncId !== 0 && hasHooks(kAfter))
+        emitAfterNative(asyncId);
+
+      execution_async_resources.pop();
+      return result;
+    }
+
+    const topLevelResource = {};
+
+    function executionAsyncResource() {
+
+      async_hook_fields[kUsesExecutionAsyncResource] = 1;
+
+      const index = async_hook_fields[kStackLength] - 1;
+      if (index === -1) return topLevelResource;
+      const resource = execution_async_resources[index] ||
+        executionAsyncResource_(index);
+      return lookupPublicResource(resource);
+    }
+
+    function inspectExceptionValue(e) {
+      inspect ??= require('internal/util/inspect').inspect;
+      return { message: inspect(e) };
+    }
+
+    function fatalError(e) {
+      if (typeof e?.stack === 'string') {
+        process._rawDebug(e.stack);
+      } else {
+        const o = inspectExceptionValue(e);
+        ErrorCaptureStackTrace(o, fatalError);
+        process._rawDebug(o.stack);
+      }
+
+      const { getOptionValue } = require('internal/options');
+      if (getOptionValue('--abort-on-uncaught-exception')) {
+        process.abort();
+      }
+      process.exit(kGenericUserError);
+    }
+
+    function lookupPublicResource(resource) {
+      if (typeof resource !== 'object' || resource === null) return resource;
+
+      const publicResource = resource[resource_symbol];
+      if (publicResource !== undefined)
+        return publicResource;
+      return resource;
+    }
+
+    function emitInitNative(asyncId, type, triggerAsyncId, resource, isPromiseHook) {
+      active_hooks.call_depth += 1;
+      resource = lookupPublicResource(resource);
+
+      try {
+
+        for (var i = 0; i < active_hooks.array.length; i++) {
+          if (typeof active_hooks.array[i][init_symbol] === 'function') {
+            if (isPromiseHook &&
+                active_hooks.array[i][kNoPromiseHook]) {
+              continue;
+            }
+            active_hooks.array[i][init_symbol](
+              asyncId, type, triggerAsyncId,
+              resource,
+            );
+          }
+        }
+      } catch (e) {
+        fatalError(e);
+      } finally {
+        active_hooks.call_depth -= 1;
+      }
+
+      if (active_hooks.call_depth === 0 && active_hooks.tmp_array !== null) {
+        restoreActiveHooks();
+      }
+    }
+
+    function emitHook(symbol, asyncId, isPromiseHook) {
+      active_hooks.call_depth += 1;
+
+      try {
+
+        for (var i = 0; i < active_hooks.array.length; i++) {
+          if (typeof active_hooks.array[i][symbol] === 'function') {
+            if (isPromiseHook &&
+                active_hooks.array[i][kNoPromiseHook]) {
+              continue;
+            }
+            active_hooks.array[i][symbol](asyncId);
+          }
+        }
+      } catch (e) {
+        fatalError(e);
+      } finally {
+        active_hooks.call_depth -= 1;
+      }
+
+      if (active_hooks.call_depth === 0 && active_hooks.tmp_array !== null) {
+        restoreActiveHooks();
+      }
+    }
+
+    function emitHookFactory(symbol, name) {
+      const fn = emitHook.bind(undefined, symbol);
+
+      ObjectDefineProperty(fn, 'name', {
+        __proto__: null,
+        value: name,
+      });
+      return fn;
+    }
+
+    function getHookArrays() {
+      if (active_hooks.call_depth === 0)
+        return [active_hooks.array, async_hook_fields];
+
+      if (active_hooks.tmp_array === null)
+        storeActiveHooks();
+      return [active_hooks.tmp_array, active_hooks.tmp_fields];
+    }
+
+    function storeActiveHooks() {
+      active_hooks.tmp_array = ArrayPrototypeSlice(active_hooks.array);
+
+      active_hooks.tmp_fields = [];
+      copyHooks(active_hooks.tmp_fields, async_hook_fields);
+    }
+
+    function copyHooks(destination, source) {
+      destination[kInit] = source[kInit];
+      destination[kBefore] = source[kBefore];
+      destination[kAfter] = source[kAfter];
+      destination[kDestroy] = source[kDestroy];
+      destination[kPromiseResolve] = source[kPromiseResolve];
+    }
+
+    function restoreActiveHooks() {
+      active_hooks.array = active_hooks.tmp_array;
+      copyHooks(async_hook_fields, active_hooks.tmp_fields);
+
+      active_hooks.tmp_array = null;
+      active_hooks.tmp_fields = null;
+    }
+
+    function trackPromise(promise, parent) {
+      if (promise[async_id_symbol]) {
+        return;
+      }
+
+      const triggerAsyncId = parent ? getOrSetAsyncId(parent) :
+        getDefaultTriggerAsyncId();
+
+      promise[async_id_symbol] = newAsyncId();
+      promise[trigger_async_id_symbol] = triggerAsyncId;
+    }
+
+    function promiseInitHook(promise, parent) {
+      trackPromise(promise, parent);
+      const asyncId = promise[async_id_symbol];
+      const triggerAsyncId = promise[trigger_async_id_symbol];
+      emitInitScript(asyncId, 'PROMISE', triggerAsyncId, promise, true);
+    }
+
+    function promiseInitHookWithDestroyTracking(promise, parent) {
+      promiseInitHook(promise, parent);
+      destroyTracking(promise, parent);
+    }
+
+    function destroyTracking(promise, parent) {
+      trackPromise(promise, parent);
+      const asyncId = promise[async_id_symbol];
+      registerDestroyHook(promise, asyncId);
+    }
+
+    function promiseBeforeHook(promise) {
+      trackPromise(promise);
+      const asyncId = promise[async_id_symbol];
+      const triggerId = promise[trigger_async_id_symbol];
+      emitBeforeScript(asyncId, triggerId, promise, true);
+    }
+
+    function promiseAfterHook(promise) {
+      trackPromise(promise);
+      const asyncId = promise[async_id_symbol];
+      if (hasHooks(kAfter)) {
+        emitAfterNative(asyncId, true);
+      }
+      if (asyncId === executionAsyncId()) {
+
+        popAsyncContext(asyncId);
+      }
+    }
+
+    function promiseResolveHook(promise) {
+      trackPromise(promise);
+      const asyncId = promise[async_id_symbol];
+      emitPromiseResolveNative(asyncId, true);
+    }
+
+    let wantPromiseHook = false;
+    function enableHooks() {
+      async_hook_fields[kCheck] += 1;
+
+      setCallbackTrampoline(callbackTrampoline);
+    }
+
+    let stopPromiseHook;
+    function updatePromiseHookMode() {
+      wantPromiseHook = true;
+      let initHook;
+      if (initHooksExist()) {
+        initHook = destroyHooksExist() ? promiseInitHookWithDestroyTracking :
+          promiseInitHook;
+      } else if (destroyHooksExist()) {
+        initHook = destroyTracking;
+      }
+      if (stopPromiseHook) stopPromiseHook();
+      const promiseHooks = require('internal/promise_hooks');
+      stopPromiseHook = promiseHooks.createHook({
+        init: initHook,
+        before: promiseBeforeHook,
+        after: promiseAfterHook,
+        settled: promiseResolveHooksExist() ? promiseResolveHook : undefined,
+      });
+    }
+
+    function disableHooks() {
+      async_hook_fields[kCheck] -= 1;
+
+      wantPromiseHook = false;
+
+      setCallbackTrampoline();
+
+      enqueueMicrotask(disablePromiseHookIfNecessary);
+    }
+
+    function disablePromiseHookIfNecessary() {
+      if (!wantPromiseHook && stopPromiseHook) {
+        stopPromiseHook();
+      }
+    }
+
+    function newAsyncId() {
+      return ++async_id_fields[kAsyncIdCounter];
+    }
+
+    function getOrSetAsyncId(object) {
+      if (ObjectPrototypeHasOwnProperty(object, async_id_symbol)) {
+        return object[async_id_symbol];
+      }
+
+      return object[async_id_symbol] = newAsyncId();
+    }
+
+    function getDefaultTriggerAsyncId() {
+      const defaultTriggerAsyncId = async_id_fields[kDefaultTriggerAsyncId];
+
+      if (defaultTriggerAsyncId < 0)
+        return async_id_fields[kExecutionAsyncId];
+      return defaultTriggerAsyncId;
+    }
+
+    function clearDefaultTriggerAsyncId() {
+      async_id_fields[kDefaultTriggerAsyncId] = -1;
+    }
+
+    function defaultTriggerAsyncIdScope(triggerAsyncId, block, ...args) {
+      if (triggerAsyncId === undefined)
+        return ReflectApply(block, null, args);
+
+      const oldDefaultTriggerAsyncId = async_id_fields[kDefaultTriggerAsyncId];
+      async_id_fields[kDefaultTriggerAsyncId] = triggerAsyncId;
+
+      try {
+        return ReflectApply(block, null, args);
+      } finally {
+        async_id_fields[kDefaultTriggerAsyncId] = oldDefaultTriggerAsyncId;
+      }
+    }
+
+    function hasHooks(key) {
+      return async_hook_fields[key] > 0;
+    }
+
+    function enabledHooksExist() {
+      return active_hooks.array.length > 0;
+    }
+
+    function initHooksExist() {
+      return hasHooks(kInit);
+    }
+
+    function afterHooksExist() {
+      return hasHooks(kAfter);
+    }
+
+    function destroyHooksExist() {
+      return hasHooks(kDestroy);
+    }
+
+    function promiseResolveHooksExist() {
+      return hasHooks(kPromiseResolve);
+    }
+
+    function emitInitScript(asyncId, type, triggerAsyncId, resource, isPromiseHook = false) {
+
+      if (!hasHooks(kInit))
+        return;
+
+      if (triggerAsyncId === null) {
+        triggerAsyncId = getDefaultTriggerAsyncId();
+      }
+
+      emitInitNative(asyncId, type, triggerAsyncId, resource, isPromiseHook);
+    }
+
+    function emitBeforeScript(asyncId, triggerAsyncId, resource, isPromiseHook = false) {
+      pushAsyncContext(asyncId, triggerAsyncId, resource);
+
+      if (hasHooks(kBefore))
+        emitBeforeNative(asyncId, isPromiseHook);
+    }
+
+    function emitAfterScript(asyncId) {
+      if (hasHooks(kAfter))
+        emitAfterNative(asyncId);
+
+      popAsyncContext(asyncId);
+    }
+
+    function emitDestroyScript(asyncId) {
+
+      if (!hasHooks(kDestroy) || !(asyncId > 0))
+        return;
+      async_wrap.queueDestroyAsyncId(asyncId);
+    }
+
+    function hasAsyncIdStack() {
+      return hasHooks(kStackLength);
+    }
+
+    function pushAsyncContext(asyncId, triggerAsyncId, resource) {
+      const offset = async_hook_fields[kStackLength];
+      execution_async_resources[offset] = resource;
+      if (offset * 2 >= async_wrap.async_ids_stack.length)
+        return pushAsyncContext_(asyncId, triggerAsyncId);
+      async_wrap.async_ids_stack[offset * 2] = async_id_fields[kExecutionAsyncId];
+      async_wrap.async_ids_stack[offset * 2 + 1] = async_id_fields[kTriggerAsyncId];
+      async_hook_fields[kStackLength]++;
+      async_id_fields[kExecutionAsyncId] = asyncId;
+      async_id_fields[kTriggerAsyncId] = triggerAsyncId;
+    }
+
+    function popAsyncContext(asyncId) {
+      const stackLength = async_hook_fields[kStackLength];
+      if (stackLength === 0) return false;
+
+      if (async_hook_fields[kCheck] > 0 && async_id_fields[kExecutionAsyncId] !== asyncId) {
+
+        return popAsyncContext_(asyncId);
+      }
+
+      const offset = stackLength - 1;
+      async_id_fields[kExecutionAsyncId] = async_wrap.async_ids_stack[2 * offset];
+      async_id_fields[kTriggerAsyncId] = async_wrap.async_ids_stack[2 * offset + 1];
+      execution_async_resources.pop();
+      async_hook_fields[kStackLength] = offset;
+      return offset > 0;
+    }
+
+    function executionAsyncId() {
+      return async_id_fields[kExecutionAsyncId];
+    }
+
+    function triggerAsyncId() {
+      return async_id_fields[kTriggerAsyncId];
+    }
+
+    
+    module.exports = {
+      executionAsyncId,
+      triggerAsyncId,
+
+      getHookArrays,
+      symbols: {
+        async_id_symbol, trigger_async_id_symbol,
+        init_symbol, before_symbol, after_symbol, destroy_symbol,
+        promise_resolve_symbol, async_local_storage_context_symbol,
+        owner_symbol,
+      },
+      constants: {
+        kInit, kBefore, kAfter, kDestroy, kTotals, kPromiseResolve,
+      },
+      enableHooks,
+      disableHooks,
+      updatePromiseHookMode,
+      clearDefaultTriggerAsyncId,
+      clearAsyncIdStack,
+      hasAsyncIdStack,
+      executionAsyncResource,
+
+      newAsyncId,
+      getOrSetAsyncId,
+      getDefaultTriggerAsyncId,
+      defaultTriggerAsyncIdScope,
+      enabledHooksExist,
+      initHooksExist,
+      afterHooksExist,
+      destroyHooksExist,
+      emitInit: emitInitScript,
+      emitBefore: emitBeforeScript,
+      emitAfter: emitAfterScript,
+      emitDestroy: emitDestroyScript,
+      pushAsyncContext,
+      popAsyncContext,
+      registerDestroyHook,
+      useDomainTrampoline,
+      nativeHooks: {
+        init: emitInitNative,
+        before: emitBeforeNative,
+        after: emitAfterNative,
+        destroy: emitDestroyNative,
+        promise_resolve: emitPromiseResolveNative,
+      },
+      asyncWrap: {
+        Providers: async_wrap.Providers,
+      },
+      kNoPromiseHook,
+    };
+  },
+
+  \"internal/promise_hooks\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypeIndexOf,
+      ArrayPrototypePush,
+      ArrayPrototypeSlice,
+      ArrayPrototypeSplice,
+      FunctionPrototypeBind,
+    } = primordials;
+
+    const { setPromiseHooks } = internalBinding('async_wrap');
+    const { triggerUncaughtException } = internalBinding('errors');
+
+    const { kEmptyObject } = require('internal/util');
+    const { validatePlainFunction } = require('internal/validators');
+
+    const hooks = {
+      init: [],
+      before: [],
+      after: [],
+      settled: [],
+    };
+
+    function initAll(promise, parent) {
+      const hookSet = ArrayPrototypeSlice(hooks.init);
+      const exceptions = [];
+
+      for (let i = 0; i < hookSet.length; i++) {
+        const init = hookSet[i];
+        try {
+          init(promise, parent);
+        } catch (err) {
+          ArrayPrototypePush(exceptions, err);
+        }
+      }
+
+      for (let i = 0; i < exceptions.length; i++) {
+        const err = exceptions[i];
+        triggerUncaughtException(err, false);
+      }
+    }
+
+    function makeRunHook(list) {
+      return (promise) => {
+        const hookSet = ArrayPrototypeSlice(list);
+        const exceptions = [];
+
+        for (let i = 0; i < hookSet.length; i++) {
+          const hook = hookSet[i];
+          try {
+            hook(promise);
+          } catch (err) {
+            ArrayPrototypePush(exceptions, err);
+          }
+        }
+
+        for (let i = 0; i < exceptions.length; i++) {
+          const err = exceptions[i];
+          triggerUncaughtException(err, false);
+        }
       };
-    } else {
-      bound = this.runInAsyncScope.bind(this, fn, thisArg);
     }
-    Object.defineProperty(bound, \"length\", {
-      configurable: true,
-      enumerable: false,
-      value: fn.length,
-      writable: false,
+
+    const beforeAll = makeRunHook(hooks.before);
+    const afterAll = makeRunHook(hooks.after);
+    const settledAll = makeRunHook(hooks.settled);
+
+    function maybeFastPath(list, runAll) {
+      return list.length > 1 ? runAll : list[0];
+    }
+
+    function update() {
+      const init = maybeFastPath(hooks.init, initAll);
+      const before = maybeFastPath(hooks.before, beforeAll);
+      const after = maybeFastPath(hooks.after, afterAll);
+      const settled = maybeFastPath(hooks.settled, settledAll);
+      setPromiseHooks(init, before, after, settled);
+    }
+
+    function stop(list, hook) {
+      const index = ArrayPrototypeIndexOf(list, hook);
+      if (index >= 0) {
+        ArrayPrototypeSplice(list, index, 1);
+        update();
+      }
+    }
+
+    function makeUseHook(name) {
+      const list = hooks[name];
+      return (hook) => {
+        validatePlainFunction(hook, `${name}Hook`);
+        ArrayPrototypePush(list, hook);
+        update();
+        return FunctionPrototypeBind(stop, null, list, hook);
+      };
+    }
+
+    const onInit = makeUseHook('init');
+    const onBefore = makeUseHook('before');
+    const onAfter = makeUseHook('after');
+    const onSettled = makeUseHook('settled');
+
+    function createHook({ init, before, after, settled } = kEmptyObject) {
+      const hooks = [];
+
+      if (init) ArrayPrototypePush(hooks, onInit(init));
+      if (before) ArrayPrototypePush(hooks, onBefore(before));
+      if (after) ArrayPrototypePush(hooks, onAfter(after));
+      if (settled) ArrayPrototypePush(hooks, onSettled(settled));
+
+      return () => {
+        for (const stop of hooks) {
+          stop();
+        }
+      };
+    }
+
+    module.exports = {
+      createHook,
+      onInit,
+      onBefore,
+      onAfter,
+      onSettled,
+    };
+  },
+
+  \"internal/async_local_storage/async_context_frame\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ObjectIs,
+      ReflectApply,
+    } = primordials;
+
+    const {
+      validateObject,
+    } = require('internal/validators');
+
+    const AsyncContextFrame = require('internal/async_context_frame');
+    const { AsyncResource } = require('async_hooks');
+
+    const RunScope = require('internal/async_local_storage/run_scope');
+    const { kEmptyObject } = require('internal/util');
+
+    class AsyncLocalStorage {
+      #defaultValue = undefined;
+      #name = undefined;
+
+      constructor(options = kEmptyObject) {
+        validateObject(options, 'options');
+        this.#defaultValue = options.defaultValue;
+
+        if (options.name !== undefined) {
+          this.#name = `${options.name}`;
+        }
+      }
+
+      get name() { return this.#name || ''; }
+
+      static bind(fn) {
+        return AsyncResource.bind(fn);
+      }
+
+      static snapshot() {
+        return AsyncLocalStorage.bind((cb, ...args) => cb(...args));
+      }
+
+      disable() {
+        AsyncContextFrame.disable(this);
+      }
+
+      enterWith(data) {
+        const frame = new AsyncContextFrame(this, data);
+        AsyncContextFrame.set(frame);
+      }
+
+      run(data, fn, ...args) {
+        const prior = this.getStore();
+        if (ObjectIs(prior, data)) {
+          return ReflectApply(fn, null, args);
+        }
+        this.enterWith(data);
+        try {
+          return ReflectApply(fn, null, args);
+        } finally {
+          this.enterWith(prior);
+        }
+      }
+
+      exit(fn, ...args) {
+        return this.run(undefined, fn, ...args);
+      }
+
+      getStore() {
+        const frame = AsyncContextFrame.current();
+        if (!frame?.has(this)) {
+          return this.#defaultValue;
+        }
+        return frame?.get(this);
+      }
+
+      withScope(store) {
+        return new RunScope(this, store);
+      }
+    }
+
+    module.exports = AsyncLocalStorage;
+  },
+
+  \"internal/async_local_storage/async_hooks\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypeIndexOf,
+      ArrayPrototypePush,
+      ArrayPrototypeSplice,
+      ObjectIs,
+      ReflectApply,
+      Symbol,
+    } = primordials;
+
+    const {
+      validateObject,
+    } = require('internal/validators');
+    const {
+      symbols: {
+        async_local_storage_context_symbol,
+      },
+    } = require('internal/async_hooks');
+
+    const {
+      AsyncResource,
+      createHook,
+      executionAsyncResource,
+    } = require('async_hooks');
+
+    const RunScope = require('internal/async_local_storage/run_scope');
+    const { kEmptyObject } = require('internal/util');
+
+    const storageList = [];
+
+    function getOrCreateResourceStore(resource) {
+      return resource[async_local_storage_context_symbol] ??= { __proto__: null };
+    }
+
+    const storageHook = createHook({
+      init(asyncId, type, triggerAsyncId, resource) {
+        const currentResource = executionAsyncResource();
+
+        for (let i = 0; i < storageList.length; ++i) {
+          storageList[i]._propagate(resource, currentResource, type);
+        }
+      },
     });
-    return bound;
-  }
 
-  static bind(fn, type, thisArg) {
-    type ||= fn.name;
-    return new AsyncResource(type || \"bound-anonymous-fn\").bind(fn, thisArg);
-  }
-}
+    class AsyncLocalStorage {
+      #defaultValue = undefined;
+      #name = undefined;
 
-class RunScope {
-  #storage;
-  #previousStore;
-  #disposed = false;
+      constructor(options = kEmptyObject) {
+        this.kResourceStore = Symbol('kResourceStore');
+        this.enabled = false;
+        validateObject(options, 'options');
+        this.#defaultValue = options.defaultValue;
 
-  constructor(storage, store) {
-    this.#storage = storage;
-    this.#previousStore = storage.getStore();
-    storage.enterWith(store);
-  }
+        if (options.name !== undefined) {
+          this.#name = `${options.name}`;
+        }
 
-  dispose() {
-    if (this.#disposed) return;
-    this.#disposed = true;
-    this.#storage.enterWith(this.#previousStore);
-  }
+        this._enable();
+      }
 
-  [Symbol.dispose]() {
-    this.dispose();
-  }
-}
+      get name() { return this.#name || ''; }
 
-class AsyncLocalStorage {
-  #defaultValue = undefined;
-  #name = undefined;
+      static bind(fn) {
+        return AsyncResource.bind(fn);
+      }
 
-  constructor(options = {}) {
-    validateObject(options, \"options\");
-    this.#defaultValue = options.defaultValue;
-    if (options.name !== undefined) {
-      this.#name = `${options.name}`;
+      static snapshot() {
+        return AsyncLocalStorage.bind((cb, ...args) => cb(...args));
+      }
+
+      disable() {
+        if (this.enabled) {
+          this.enabled = false;
+
+          const index = ArrayPrototypeIndexOf(storageList, this);
+          ArrayPrototypeSplice(storageList, index, 1);
+          if (storageList.length === 0) {
+            storageHook.disable();
+          }
+        }
+      }
+
+      _enable() {
+        if (!this.enabled) {
+          this.enabled = true;
+          ArrayPrototypePush(storageList, this);
+          storageHook.enable();
+        }
+      }
+
+      _propagate(resource, triggerResource, type) {
+        const store = triggerResource[async_local_storage_context_symbol]?.[this.kResourceStore];
+        if (this.enabled) {
+          const resourceStore = getOrCreateResourceStore(resource);
+          resourceStore[this.kResourceStore] = store;
+        }
+      }
+
+      enterWith(store) {
+        this._enable();
+        const resource = executionAsyncResource();
+        const resourceStore = getOrCreateResourceStore(resource);
+        resourceStore[this.kResourceStore] = store;
+      }
+
+      run(store, callback, ...args) {
+
+        if (ObjectIs(store, this.getStore())) {
+          return ReflectApply(callback, null, args);
+        }
+
+        this._enable();
+
+        const resource = executionAsyncResource();
+        const resourceStore = getOrCreateResourceStore(resource);
+        const oldStore = resourceStore[this.kResourceStore];
+
+        resourceStore[this.kResourceStore] = store;
+
+        try {
+          return ReflectApply(callback, null, args);
+        } finally {
+          resourceStore[this.kResourceStore] = oldStore;
+        }
+      }
+
+      exit(callback, ...args) {
+        if (!this.enabled) {
+          return ReflectApply(callback, null, args);
+        }
+        this.disable();
+        try {
+          return ReflectApply(callback, null, args);
+        } finally {
+          this._enable();
+        }
+      }
+
+      getStore() {
+        if (this.enabled) {
+          const resource = executionAsyncResource();
+          const resourceStore = resource[async_local_storage_context_symbol];
+          if (resourceStore === undefined || !(this.kResourceStore in resourceStore)) {
+            return this.#defaultValue;
+          }
+          return resourceStore[this.kResourceStore];
+        }
+        return this.#defaultValue;
+      }
+
+      withScope(store) {
+        return new RunScope(this, store);
+      }
     }
-  }
 
-  get name() {
-    return this.#name || \"\";
-  }
+    module.exports = AsyncLocalStorage;
+  },
 
-  static bind(fn) {
-    return AsyncResource.bind(fn);
-  }
+  \"internal/async_local_storage/run_scope\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
 
-  static snapshot() {
-    return AsyncLocalStorage.bind((cb, ...args) => cb(...args));
-  }
+    const {
+      SymbolDispose,
+    } = primordials;
 
-  disable() {
-    const frame = getContext();
-    if (frame !== undefined) frame.delete(this);
-  }
+    class RunScope {
+      #storage;
+      #previousStore;
+      #disposed = false;
 
-  enterWith(data) {
-    setContext(new AsyncContextFrame(this, data));
-  }
+      constructor(storage, store) {
+        this.#storage = storage;
+        this.#previousStore = storage.getStore();
+        storage.enterWith(store);
+      }
 
-  run(data, fn, ...args) {
-    const prior = this.getStore();
-    if (Object.is(prior, data)) {
-      return Reflect.apply(fn, null, args);
+      dispose() {
+        if (this.#disposed) {
+          return;
+        }
+        this.#disposed = true;
+        this.#storage.enterWith(this.#previousStore);
+      }
+
+      [SymbolDispose]() {
+        this.dispose();
+      }
     }
-    this.enterWith(data);
-    try {
-      return Reflect.apply(fn, null, args);
-    } finally {
-      this.enterWith(prior);
-    }
-  }
 
-  exit(fn, ...args) {
-    return this.run(undefined, fn, ...args);
-  }
-
-  getStore() {
-    const frame = getContext();
-    if (frame === undefined || !frame.has(this)) {
-      return this.#defaultValue;
-    }
-    return frame.get(this);
-  }
-
-  withScope(store) {
-    return new RunScope(this, store);
-  }
-}
-
-// like bun, we don't track async hooks, so hooks never fire and ids stay 0
-function createHook(hooks) {
-  validateObject(hooks, \"hookCallbacks\");
-  return {
-    enable() {
-      return this;
-    },
-    disable() {
-      return this;
-    },
-  };
-}
-
-function executionAsyncId() {
-  return 0;
-}
-
-function triggerAsyncId() {
-  return 0;
-}
-
-function executionAsyncResource() {
-  return {};
-}
-
-module.exports = {
-  AsyncLocalStorage,
-  AsyncResource,
-  createHook,
-  executionAsyncId,
-  triggerAsyncId,
-  executionAsyncResource,
-  asyncWrapProviders: Object.freeze({ __proto__: null }),
+    module.exports = RunScope;
+  },
 };
+files[\"internal/async_hooks/tracked\"] = files[\"internal/async_hooks\"];
+delete files[\"internal/async_hooks\"];
+
+const load = internal.port(require, files);
+
+module.exports = load(\"async_hooks\");
 "
 }
 
@@ -9869,9 +11306,6 @@ internal.addBinding(\"timers\", () => ({
   scheduleTimer() {},
   toggleTimerRef() {},
   toggleImmediateRef() {},
-}));
-internal.addBinding(\"task_queue\", () => ({
-  enqueueMicrotask: loop.enqueueMicrotask,
 }));
 
 const load = internal.port(require, {
@@ -10710,6 +12144,7 @@ const load = internal.port(require, {
 
       const outstandingQueue = new ImmediateList();
 
+      let prevImmediate;
       function processImmediate() {
         const queue = outstandingQueue.head !== null ?
           outstandingQueue : immediateQueue;
@@ -10720,7 +12155,6 @@ const load = internal.port(require, {
           immediateInfo[kHasOutstanding] = 1;
         }
 
-        let prevImmediate;
         let ranAtLeastOneImmediate = false;
         while (immediate !== null) {
           if (ranAtLeastOneImmediate)
@@ -11162,6 +12596,8 @@ const load = internal.port(require, {
 });
 
 const timers = load(\"internal/timers\");
+internal.asyncHooks.setTimers(timers);
+const AsyncContextFrame = internal.find(\"internal/async_context_frame\");
 
 // node runs ticks and promise jobs between callbacks. That's for the embedder
 // to do here, so we leave node's loop there and carry on in the next step
@@ -11170,25 +12606,54 @@ const { processTimers, processImmediate } = timers.getTimerCallbacks(() => {
   throw paused;
 });
 
-function run(callbacks, ...args) {
-  try {
-    callbacks(...args);
-  } catch (thrown) {
-    if (thrown !== paused) throw thrown;
-  }
+const { apply } = Reflect;
+// node goes on at once after an error that the program took, and leaves ticks and
+// promise jobs for after the next callback
+function run(callbacks, hasMore, ...args) {
+  do {
+    try {
+      apply(callbacks, undefined, args);
+      return;
+    } catch (thrown) {
+      if (thrown === paused) return;
+      if (!loop.modules.has(\"node:process\") || !hasMore()) throw thrown;
+      loop.modules.load(\"node:process\");
+      internal.internalBinding(\"errors\").triggerUncaughtException(thrown, false);
+      AsyncContextFrame.set(undefined);
+    }
+  } while (hasMore());
 }
 
 // like libuv, each turn of the loop runs the timers that were due when it
-// began, looks for answers from outside, then runs the immediates
+// began, looks for answers from outside, runs the immediates and then tells of
+// the handles that were closed
 const dueTimers = 0;
 const answers = 1;
 const setImmediates = 2;
+const closes = 3;
 let phase = dueTimers;
 let turnedAt;
 let steps = 0;
 let outstanding = false;
+// what node's native side leaves for later, which goes before the immediates.
+// What isn't refed doesn't keep the loop going, and waits for something that does
+const natively = [];
+let nativelyRefed = 0;
+internal.soon = (callback, refed = true) => {
+  if (refed) nativelyRefed++;
+  natively.push(refed ? () => (nativelyRefed--, callback()) : callback);
+};
+
+const closed = [];
+// how many of them are for this turn
+let closing = 0;
+internal.closed = (callback) => {
+  closed.push(callback);
+};
 
 const nextExpiry = () => timers.timerListQueue.peek()?.expiry;
+const isBusy = () =>
+  nativelyRefed > 0 || closed.length > 0 || immediateInfo[kRefCount] > 0;
 const hasImmediates = () =>
   immediateInfo[kHasOutstanding] !== 0 || immediateInfo[kCount] > 0;
 
@@ -11197,11 +12662,23 @@ loop.addSource({
     // other sources may never run out of things to do
     if (phase === answers && ++steps > 1000) phase = setImmediates;
     if (phase === setImmediates) {
+      if (!outstanding && natively.length > 0) {
+        natively.shift()();
+        return true;
+      }
       if (outstanding || hasImmediates()) {
         outstanding = true;
-        run(processImmediate);
+        run(processImmediate, () => immediateInfo[kHasOutstanding] !== 0);
         outstanding = immediateInfo[kHasOutstanding] !== 0;
-        if (!outstanding) startTurn();
+        if (!outstanding) startCloses();
+        return true;
+      }
+      startCloses();
+    }
+    if (phase === closes) {
+      if (closing > 0) {
+        closing--;
+        closed.shift()();
         return true;
       }
       startTurn();
@@ -11209,7 +12686,7 @@ loop.addSource({
     if (phase === dueTimers) {
       turnedAt ??= now();
       if (nextExpiry() <= turnedAt) {
-        run(processTimers, turnedAt);
+        run(processTimers, () => nextExpiry() <= turnedAt, turnedAt);
         return true;
       }
       phase = answers;
@@ -11221,16 +12698,21 @@ loop.addSource({
   // answers
   wait() {
     phase = setImmediates;
-    if (immediateInfo[kRefCount] > 0 || immediateInfo[kHasOutstanding] !== 0) return 0;
+    if (isBusy() || natively.length > 0 || immediateInfo[kHasOutstanding] !== 0) return 0;
     const expiry = nextExpiry();
     return expiry === undefined ? -1 : Math.max(expiry - now(), 0);
   },
-  alive: () => timeoutInfo[0] > 0 || immediateInfo[kRefCount] > 0,
+  alive: () => timeoutInfo[0] > 0 || isBusy() || (natively.length > 0 && turnedAt !== undefined),
   resources: () => [
     ...new Array(timeoutInfo[0]).fill(\"Timeout\"),
     ...new Array(immediateInfo[kRefCount]).fill(\"Immediate\"),
   ],
 });
+
+function startCloses() {
+  phase = closes;
+  closing = closed.length;
+}
 
 function startTurn() {
   phase = dueTimers;
@@ -11256,7 +12738,7 @@ const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 const { Buffer } = require(\"node:buffer\");
 const { UVException } = internal.load(\"internal/errors\");
-const { errnoOf } = internal;
+const { AsyncWrap, asyncHooks, callInside, errnoOf, makeCallback } = internal;
 const { fs: constants } = internal.internalBinding(\"constants\");
 
 const {
@@ -11323,7 +12805,8 @@ function later(steps, done) {
       return;
     }
     const [name, ...args] = step.value;
-    native[`${name}Later`](...args).then(
+    internal.whenDone(
+      native[`${name}Later`](...args),
       (answer) => go(\"next\", answer),
       (code) => go(\"throw\", code),
     );
@@ -11340,10 +12823,7 @@ loop.addSource({
     const next = finished.shift();
     if (next === undefined) return false;
     waiting--;
-    // left as it is if this throws, for the listeners of uncaughtException
-    const prior = native.setContext(next.frame);
-    next.run();
-    native.setContext(prior);
+    next();
     return true;
   },
   wait: () => (finished.length > 0 ? 0 : -1),
@@ -11352,15 +12832,15 @@ loop.addSource({
 });
 
 function finish(steps, callback) {
-  const frame = native.getContext();
   waiting++;
   later(steps, (error, value) => {
-    finished.push({ frame, run: () => callback(error, value) });
+    finished.push(() => callback(error, value));
   });
 }
 
-class FSReqCallback {
+class FSReqCallback extends AsyncWrap {
   constructor(bigint) {
+    super(\"FSREQCALLBACK\");
     this.bigint = bigint;
   }
 }
@@ -11371,6 +12851,35 @@ function failure(thrown, syscall, path, dest) {
   if (path !== undefined) context.path = path;
   if (dest !== undefined) context.dest = dest;
   return new UVException(context);
+}
+
+class FSReqPromise extends AsyncWrap {
+  constructor() {
+    super(\"FSREQPROMISE\");
+  }
+}
+class FileHandleCloseReq extends AsyncWrap {
+  constructor() {
+    super(\"FILEHANDLECLOSEREQ\");
+  }
+}
+
+function promised(steps, Request, syscall, path, dest) {
+  const request = asyncHooks.on ? new Request() : undefined;
+  return new Promise((resolve, reject) => {
+    later(steps, (error, value) => {
+      const settle = () => {
+        if (error) reject(failure(error, syscall, path, dest));
+        else resolve(value);
+      };
+      if (request === undefined) {
+        settle();
+        return;
+      }
+      callInside(request, settle, []);
+      request.endAsync();
+    });
+  });
 }
 
 // runs an operation the way the caller asked for: at once, with a request's
@@ -11390,17 +12899,11 @@ function perform(steps, request, syscall, path, dest, context) {
     }
   }
   if (request === kUsePromises) {
-    return new Promise((resolve, reject) => {
-      later(steps, (error, value) => {
-        if (error) reject(failure(error, syscall, path, dest));
-        else resolve(value);
-      });
-    });
+    return promised(steps, FSReqPromise, syscall, path, dest);
   }
   finish(steps, (error, value) => {
-    if (error) request.oncomplete(failure(error, syscall, path, dest));
-    else if (value === undefined) request.oncomplete(null);
-    else request.oncomplete(null, value);
+    const answer = value === undefined ? [null] : [null, value];
+    internal.completeRequest(request, error ? [failure(error, syscall, path, dest)] : answer);
   });
   return undefined;
 }
@@ -11774,13 +13277,23 @@ function copyTree(source, destination, force, dereference, errorOnExist, verbati
 }
 
 // a job runs an operation and hands its `ondone` the answers
-class Job {
+class Job extends AsyncWrap {
+  constructor() {
+    super(\"FSREQCALLBACK\");
+  }
   run() {
     finish(this.steps(), (error, answers) => {
-      if (error) this.ondone(failure(error, this.syscall, this.path));
-      else this.ondone(null, ...(answers ?? []));
+      if (error) this.end(failure(error, this.syscall, this.path));
+      else this.end(null, ...(answers ?? []));
     });
     return undefined;
+  }
+  end(...args) {
+    try {
+      makeCallback(this, this.ondone, args);
+    } finally {
+      this.endAsync();
+    }
   }
 }
 
@@ -11825,8 +13338,9 @@ class WriteFileJob extends Job {
   }
 }
 
-class CpDirJob {
+class CpDirJob extends Job {
   constructor(...args) {
+    super();
     this.args = args;
   }
   run() {
@@ -11836,21 +13350,19 @@ class CpDirJob {
     } catch (thrown) {
       error = thrown;
     }
-    finish((function* () {})(), () => this.ondone(error));
+    finish((function* () {})(), () => this.end(error));
   }
 }
 
-class OpenFile {
+class FileHandle extends AsyncWrap {
   constructor(fd) {
+    super(\"FILEHANDLE\");
     this.fd = fd;
-  }
-  getAsyncId() {
-    return 0;
   }
   close() {
     const { fd } = this;
     this.fd = -1;
-    return perform(quiet(\"close\", fd), kUsePromises, \"close\");
+    return promised(quiet(\"close\", fd), FileHandleCloseReq, \"close\");
   }
   closeSync() {
     const { fd } = this;
@@ -11865,12 +13377,13 @@ class OpenFile {
 }
 
 function* handle(path, flags, mode) {
-  return new OpenFile(yield* openings(path, flags, mode));
+  return new FileHandle(yield* openings(path, flags, mode));
 }
 
 // watches a path by asking for its stats over and over
-class StatWatcher {
+class StatWatcher extends AsyncWrap {
   constructor(bigint) {
+    super(\"STATWATCHER\");
     this.bigint = bigint;
     this.timer = undefined;
   }
@@ -11886,10 +13399,10 @@ class StatWatcher {
     const values = (stats) => (Array.isArray(stats) ? stats : new Array(18).fill(0));
     let old = look();
     const tell = (next) => {
-      this.onchange(
+      makeCallback(this, this.onchange, [
         Array.isArray(next) ? 0 : errnoOf(next.code),
         numbers([...values(next), ...values(old)], this.bigint),
-      );
+      ]);
     };
     if (!Array.isArray(old)) {
       finish((function* () {})(), () => {
@@ -11914,9 +13427,7 @@ class StatWatcher {
   close() {
     if (this.timer !== undefined) require(\"node:timers\").clearInterval(this.timer);
     this.timer = undefined;
-  }
-  getAsyncId() {
-    return 0;
+    this.endAsync();
   }
 }
 
@@ -11948,7 +13459,7 @@ const binding = {
   ReadFileJob,
   WriteFileJob,
   CpDirJob,
-  FileHandle: OpenFile,
+  FileHandle,
   StatWatcher,
   kUsePromises,
   kFsStatsFieldsNumber: 18,
@@ -12185,8 +13696,9 @@ const binding = {
 };
 internal.addBinding(\"fs\", () => binding);
 
-class DirectoryHandle {
+class DirHandle extends AsyncWrap {
   constructor(path) {
+    super(\"DIRHANDLE\");
     this.path = path;
     this.entries = undefined;
   }
@@ -12209,7 +13721,7 @@ class DirectoryHandle {
 function* openDirectory(path) {
   // libuv opens the directory here, so a bad path fails now
   yield [\"readdir\", located(path)];
-  return new DirectoryHandle(path);
+  return new DirHandle(path);
 }
 
 internal.addBinding(\"fs_dir\", () => ({
@@ -23831,11 +25343,9 @@ function fixed(name, value) {
 function nextTick(callback, ...args) {
   validators().validateFunction(callback, \"callback\");
   if (process._exiting) return;
-  loop.nextTick({
-    callback,
-    args: args.length > 0 ? args : undefined,
-    context: native.getContext(),
-  });
+  const context = native.getContext();
+  if (asyncHooks.on) hookedTick(callback, args, context);
+  else loop.nextTick({ callback, args: args.length > 0 ? args : undefined, context });
 }
 
 loop.runTick = ({ callback, args, context }) => {
@@ -23845,6 +25355,35 @@ loop.runTick = ({ callback, args, context }) => {
   else Reflect.apply(callback, undefined, args);
   native.setContext(prior);
 };
+
+class TickObject {
+  constructor(callback, args) {
+    this.callback = callback;
+    this.args = args.length === 0 ? undefined : args;
+  }
+}
+
+function hookedTick(callback, args, frame) {
+  const { async_id_symbol, trigger_async_id_symbol } = asyncHooks.symbols;
+  const tick = new TickObject(callback, args);
+  const asyncId = asyncHooks.newAsyncId();
+  const triggerAsyncId = asyncHooks.getDefaultTriggerAsyncId();
+  tick[async_id_symbol] = asyncId;
+  tick[trigger_async_id_symbol] = triggerAsyncId;
+  asyncHooks.emitInit(asyncId, \"TickObject\", triggerAsyncId, tick);
+  loop.nextTick(() => {
+    const prior = native.setContext(frame);
+    asyncHooks.emitBefore(asyncId, triggerAsyncId, tick);
+    try {
+      const { callback } = tick;
+      Reflect.apply(callback, undefined, args);
+    } finally {
+      asyncHooks.emitDestroy(asyncId);
+    }
+    asyncHooks.emitAfter(asyncId);
+    native.setContext(prior);
+  });
+}
 
 fixed(\"version\", given.version);
 fixed(\"versions\", Object.freeze(given.versions));
@@ -23916,6 +25455,7 @@ EventEmitter.call(process);
 process.domain = null;
 
 const internal = require(\"spark:internal\");
+const { asyncHooks } = internal;
 const { codes, ErrnoException } = internal.load(\"internal/errors\");
 const errors = () => internal.load(\"internal/errors\");
 const validators = () => internal.load(\"internal/validators\");
@@ -25002,7 +26542,8 @@ Object.defineProperty(process, \"features\", {
 
 // what to do with an error nobody caught
 
-const handlers = { capture: null, auxiliary: [] };
+const handlers = { capture: null, auxiliary: [], mayAbort: true };
+
 const report = {
   compact: false,
   directory: \"\",
@@ -25027,6 +26568,7 @@ process.setUncaughtExceptionCaptureCallback =
   function setUncaughtExceptionCaptureCallback(fn) {
     if (fn === null) {
       handlers.capture = null;
+      handlers.mayAbort ||= handlers.auxiliary.length === 0;
       return;
     }
     if (typeof fn !== \"function\") {
@@ -25036,11 +26578,13 @@ process.setUncaughtExceptionCaptureCallback =
       throw new codes.ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET();
     }
     handlers.capture = fn;
+    handlers.mayAbort = false;
   };
 process.addUncaughtExceptionCaptureCallback =
   function addUncaughtExceptionCaptureCallback(fn) {
     validators().validateFunction(fn, \"fn\");
     handlers.auxiliary.push(fn);
+    handlers.mayAbort = false;
   };
 process.hasUncaughtExceptionCaptureCallback =
   function hasUncaughtExceptionCaptureCallback() {
@@ -25050,6 +26594,26 @@ process.hasUncaughtExceptionCaptureCallback =
 // true if the program took the error. If not, the program is ending: `exit`
 // was emitted, and once the embedder has reported the error it calls `die`
 function fatalException(error, fromPromise) {
+  const isTaken = tellOfError(error, fromPromise);
+  if (!isTaken) return false;
+  // the loop goes round once more, for what waits for that
+  if (asyncHooks.on && loop.modules.has(\"node:timers\")) {
+    loop.modules.load(\"node:timers\").setImmediate(() => {});
+  }
+  if (asyncHooks.afterHooksExist()) {
+    do {
+      const asyncId = asyncHooks.executionAsyncId();
+      if (asyncId === 0) asyncHooks.popAsyncContext(0);
+      else asyncHooks.emitAfter(asyncId);
+    } while (asyncHooks.hasAsyncIdStack());
+  }
+  asyncHooks.clearAsyncIdStack();
+  return true;
+}
+
+function tellOfError(error, fromPromise) {
+  // what threw may have been in the middle of making something
+  asyncHooks.clearDefaultTriggerAsyncId();
   const origin = fromPromise ? \"unhandledRejection\" : \"uncaughtException\";
   process.emit(\"uncaughtExceptionMonitor\", error, origin);
   if (handlers.capture !== null) {
@@ -25109,11 +26673,23 @@ function reportFatal(error) {
   }
 }
 
+// v8 does this where the error is thrown, if nothing there catches it
+function abortIfAsked(error) {
+  const isAsked = process.execArgv.some(
+    (option) => option.replaceAll(\"_\", \"-\") === \"--abort-on-uncaught-exception\",
+  );
+  if (!isAsked) return;
+  reportFatal(error);
+  process.abort();
+}
+
 loop.uncaught = (error, fromPromise) => {
+  if (fromPromise || handlers.mayAbort) abortIfAsked(error);
   let code;
   try {
     if (process._fatalException(error, fromPromise)) return { taken: true };
   } catch (thrown) {
+    if (handlers.mayAbort) abortIfAsked(thrown);
     // a listener for the error threw one of its own
     error = thrown;
     code = 7;
@@ -25182,6 +26758,17 @@ loop.rejected = (promise, reason) => {
     .getOptionValue(\"--unhandled-rejections\");
   const uid = ++rejections;
   warned.set(promise, uid);
+  const { async_id_symbol, trigger_async_id_symbol } = asyncHooks.symbols;
+  const asyncId = promise[async_id_symbol];
+  if (asyncId === undefined) return decide(promise, reason, mode, uid);
+  asyncHooks.pushAsyncContext(asyncId, promise[trigger_async_id_symbol], promise);
+  const result = decide(promise, reason, mode, uid);
+  // listeners for uncaught errors have left all contexts already
+  asyncHooks.popAsyncContext(asyncId);
+  return result;
+};
+
+function decide(promise, reason, mode, uid) {
   const emit = () =>
     promise.domain
       ? promise.domain.emit(\"error\", reason)
@@ -25212,7 +26799,7 @@ loop.rejected = (promise, reason) => {
       return result.taken ? undefined : result;
     }
   }
-};
+}
 // a promise that was reported got a handler after all
 loop.handled = (promise) => {
   const uid = warned.get(promise);
@@ -25227,21 +26814,29 @@ loop.handled = (promise) => {
   process.emitWarning(warning);
 };
 loop.beforeExit = () => {
+  asyncHooks.tellDestroyed();
   if (!process._exiting) process.emit(\"beforeExit\", process.exitCode || 0);
 };
 loop.exit = () => {
-  if (!process._exiting) {
-    process._exiting = true;
-    if (!process.exitCode) {
-      const unsettled = loop.unsettled?.();
-      if (unsettled !== undefined) {
-        process.exitCode = 13;
-        for (const place of unsettled) {
-          native.write(2, `Warning: Detected unsettled top-level await at ${place}\\n\\n\\n`);
-        }
+  // also after a `process.exit()` that a listener stopped by throwing
+  const isFirst = !process._exiting;
+  process._exiting = true;
+  if (isFirst && !process.exitCode) {
+    const unsettled = loop.unsettled?.();
+    if (unsettled !== undefined) {
+      process.exitCode = 13;
+      for (const place of unsettled) {
+        native.write(2, `Warning: Detected unsettled top-level await at ${place}\\n\\n\\n`);
       }
     }
+  }
+  try {
     process.emit(\"exit\", process.exitCode || 0);
+  } catch (error) {
+    // for a listener for those if there is one, and then the code stays
+    loop.nextTick(() => {
+      throw error;
+    });
   }
   return process.exitCode || 0;
 };
@@ -26596,12 +28191,8 @@ module.exports = require(\"node:fs\").promises;
 pub fn global() -> String {
   "\"use strict\";
 
-const loop = require(\"spark:loop\");
-const { validateFunction } = require(\"spark:errors\");
-
 function queueMicrotask(callback) {
-  validateFunction(callback, \"callback\");
-  loop.enqueueMicrotask(callback);
+  require(\"spark:internal\").queueMicrotask(callback);
 }
 
 module.exports = { global: globalThis, queueMicrotask };
@@ -39541,9 +41132,7 @@ const shims = {
     }
     return { Event: found.Event, ...found.internals };
   },
-  \"internal/process/task_queues\": () => ({
-    queueMicrotask: loop.enqueueMicrotask,
-  }),
+  \"internal/process/task_queues\": () => require(\"spark:internal\"),
   async_hooks: () => require(\"node:async_hooks\"),
 };
 
@@ -41093,28 +42682,20 @@ function optional(specifier) {
 
 internal.addLoader(shared, own);
 
-function missing(what) {
-  return () => {
-    throw new internal.load(\"internal/errors\").codes.ERR_METHOD_NOT_IMPLEMENTED(what);
-  };
-}
-
 const shims = {
   process: internal.process,
   primordials: internal.primordials,
   internalBinding: internal.internalBinding,
   fallback: internal.find,
-  // nothing is a stream until the stream module is here
-  \"internal/streams/utils\": () => ({
-    isReadableStream: () => false,
-    isWritableStream: () => false,
-    isNodeStream: () => false,
-  }),
-  \"internal/abort_controller\": () => ({
-    transferableAbortSignal: missing(\"transferableAbortSignal\"),
-    transferableAbortController: missing(\"transferableAbortController\"),
-    aborted: missing(\"aborted\"),
-  }),
+  // the streams come after this module
+  \"internal/streams/utils\": () => {
+    const streams = () => internal.find(\"internal/streams/utils\");
+    return {
+      isReadableStream: (value) => streams().isReadableStream(value),
+      isWritableStream: (value) => streams().isWritableStream(value),
+      isNodeStream: (value) => streams().isNodeStream(value),
+    };
+  },
 };
 
 const files = {
@@ -44502,9 +46083,6 @@ const shims = {
     require(\"node:stream/web\");
     return internal.find(\"internal/webstreams/adapters\");
   },
-  // there are no hooks, and no context to carry into a stream's callbacks
-  \"internal/async_hooks\": () => ({ enabledHooksExist: () => false }),
-  \"internal/async_context_frame\": () => ({ current: () => undefined }),
 };
 
 const files = {
@@ -51716,18 +53294,21 @@ internal.addLoader(shared, own);
 
 const constants = internal.internalBinding(\"constants\").zlib;
 
-const owner_symbol = Symbol(\"owner_symbol\");
 const EMPTY = new Uint8Array(0);
 
 // one compression or decompression in progress. Node's javascript gives it
 // input and a buffer for output, and what doesn't fit waits for the next call
-class Handle {
+class Handle extends internal.AsyncWrap {
   #pending = EMPTY;
   // set when the last call filled its output buffer, so the next one only
   // collects
   #draining = false;
   writeState;
   processCallback;
+
+  constructor() {
+    super(\"ZLIB\");
+  }
 
   // returns every byte of new output from this write, or undefined after
   // reporting an error through onerror
@@ -51764,7 +53345,7 @@ class Handle {
 
   write(flush, input, inOff, inLen, out, outOff, outLen) {
     if (this.#step(flush, input, inOff, inLen, out, outOff, outLen)) {
-      loop.nextTick(() => this.processCallback());
+      loop.nextTick(() => internal.makeCallback(this, this.processCallback, []));
     }
   }
 
@@ -52120,7 +53701,6 @@ const shims = {
         : Buffer.from(buffer, byteOffset, length);
     },
   }),
-  \"internal/async_hooks\": () => ({ symbols: { owner_symbol } }),
   \"internal/zip\": () => ({
     ZipEntry: class ZipEntry extends Zip {},
     ZipFile: class ZipFile extends Zip {},
@@ -87113,6 +88693,7 @@ pub fn v8() -> String {
 
 const internal = require(\"spark:internal\");
 const { memoryUsage } = require(\"node:process\");
+require(\"node:async_hooks\");
 require(\"spark:serdes\");
 
 const { codes } = internal.find(\"internal/errors\");
@@ -87195,9 +88776,6 @@ internal.addBinding(\"v8\", () => ({
   GCProfiler: function GCProfiler() {
     unavailable(\"v8.GCProfiler\")();
   },
-}));
-internal.addBinding(\"async_wrap\", () => ({
-  setPromiseHooks: unavailable(\"v8.promiseHooks\"),
 }));
 internal.addBinding(\"heap_utils\", () => ({
   createHeapSnapshotStream: unavailable(\"v8.getHeapSnapshot()\"),
@@ -87993,133 +89571,6 @@ const load = internal.port(require, {
       getHeapSnapshotOptions,
       HeapSnapshotStream,
       queryObjects,
-    };
-  },
-
-  \"internal/promise_hooks\": function (module, exports, require, process, primordials, internalBinding) {
-    'use strict';
-
-    const {
-      ArrayPrototypeIndexOf,
-      ArrayPrototypePush,
-      ArrayPrototypeSlice,
-      ArrayPrototypeSplice,
-      FunctionPrototypeBind,
-    } = primordials;
-
-    const { setPromiseHooks } = internalBinding('async_wrap');
-    const { triggerUncaughtException } = internalBinding('errors');
-
-    const { kEmptyObject } = require('internal/util');
-    const { validatePlainFunction } = require('internal/validators');
-
-    const hooks = {
-      init: [],
-      before: [],
-      after: [],
-      settled: [],
-    };
-
-    function initAll(promise, parent) {
-      const hookSet = ArrayPrototypeSlice(hooks.init);
-      const exceptions = [];
-
-      for (let i = 0; i < hookSet.length; i++) {
-        const init = hookSet[i];
-        try {
-          init(promise, parent);
-        } catch (err) {
-          ArrayPrototypePush(exceptions, err);
-        }
-      }
-
-      for (let i = 0; i < exceptions.length; i++) {
-        const err = exceptions[i];
-        triggerUncaughtException(err, false);
-      }
-    }
-
-    function makeRunHook(list) {
-      return (promise) => {
-        const hookSet = ArrayPrototypeSlice(list);
-        const exceptions = [];
-
-        for (let i = 0; i < hookSet.length; i++) {
-          const hook = hookSet[i];
-          try {
-            hook(promise);
-          } catch (err) {
-            ArrayPrototypePush(exceptions, err);
-          }
-        }
-
-        for (let i = 0; i < exceptions.length; i++) {
-          const err = exceptions[i];
-          triggerUncaughtException(err, false);
-        }
-      };
-    }
-
-    const beforeAll = makeRunHook(hooks.before);
-    const afterAll = makeRunHook(hooks.after);
-    const settledAll = makeRunHook(hooks.settled);
-
-    function maybeFastPath(list, runAll) {
-      return list.length > 1 ? runAll : list[0];
-    }
-
-    function update() {
-      const init = maybeFastPath(hooks.init, initAll);
-      const before = maybeFastPath(hooks.before, beforeAll);
-      const after = maybeFastPath(hooks.after, afterAll);
-      const settled = maybeFastPath(hooks.settled, settledAll);
-      setPromiseHooks(init, before, after, settled);
-    }
-
-    function stop(list, hook) {
-      const index = ArrayPrototypeIndexOf(list, hook);
-      if (index >= 0) {
-        ArrayPrototypeSplice(list, index, 1);
-        update();
-      }
-    }
-
-    function makeUseHook(name) {
-      const list = hooks[name];
-      return (hook) => {
-        validatePlainFunction(hook, `${name}Hook`);
-        ArrayPrototypePush(list, hook);
-        update();
-        return FunctionPrototypeBind(stop, null, list, hook);
-      };
-    }
-
-    const onInit = makeUseHook('init');
-    const onBefore = makeUseHook('before');
-    const onAfter = makeUseHook('after');
-    const onSettled = makeUseHook('settled');
-
-    function createHook({ init, before, after, settled } = kEmptyObject) {
-      const hooks = [];
-
-      if (init) ArrayPrototypePush(hooks, onInit(init));
-      if (before) ArrayPrototypePush(hooks, onBefore(before));
-      if (after) ArrayPrototypePush(hooks, onAfter(after));
-      if (settled) ArrayPrototypePush(hooks, onSettled(settled));
-
-      return () => {
-        for (const stop of hooks) {
-          stop();
-        }
-      };
-    }
-
-    module.exports = {
-      createHook,
-      onInit,
-      onBefore,
-      onAfter,
-      onSettled,
     };
   },
 }, {});
@@ -98728,7 +100179,11 @@ const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 const { Buffer } = require(\"node:buffer\");
 
-const { errnoOf } = internal;
+const { AsyncWrap, asyncHooks, callInside, errnoOf, makeCallback } = internal;
+const kState = Symbol(\"state\");
+// these run with whatever a program left of the builtins, so no spreading: it
+// reads Array.prototype[Symbol.iterator]
+const { apply } = Reflect;
 const { signals } = internal.internalBinding(\"constants\").os;
 const UV_EOF = -4095;
 const UV_EBADF = errnoOf(\"EBADF\");
@@ -98775,7 +100230,12 @@ function attempt(name, ...args) {
 
 // `done` gets libuv's number for the error, or 0 and the answer
 function later(frame, done, name, ...args) {
-  native[`${name}Later`](...args).then(
+  ask(frame, done, name, args);
+}
+
+function ask(frame, done, name, args) {
+  internal.whenDone(
+    apply(native[`${name}Later`], native, args),
     (answer) => arrive(frame, () => done(0, answer)),
     (code) => {
       if (typeof code !== \"string\") throw code;
@@ -98797,43 +100257,10 @@ function request(frame, done, name, ...args) {
   );
 }
 
-let lastId = 1_000_000;
-
-class AsyncWrap {
-  constructor() {
-    this.asyncId = ++lastId;
-    this.frame = native.getContext();
-  }
-  getAsyncId() {
-    return this.asyncId;
-  }
-  getProviderType() {
-    return 0;
-  }
-  asyncReset() {
-    this.frame = native.getContext();
-  }
-}
-for (const field of [\"asyncId\", \"frame\"]) {
-  // node keeps these out of sight
-  const key = Symbol(field);
-  Object.defineProperty(AsyncWrap.prototype, field, {
-    get() {
-      return this[key];
-    },
-    set(value) {
-      Object.defineProperty(this, key, { value, writable: true, configurable: true });
-    },
-  });
-}
-
-const kState = Symbol(\"state\");
-
-internal.hostKinds.push(AsyncWrap);
-
 class HandleWrap extends AsyncWrap {
-  constructor() {
-    super();
+  constructor(provider) {
+    super(provider);
+    // node keeps this out of sight
     Object.defineProperty(this, kState, {
       value: { refed: true, closed: false, busy: false },
     });
@@ -98864,20 +100291,47 @@ class HandleWrap extends AsyncWrap {
     state.closed = true;
     this.settle();
     this.release();
-    arrive(this.frame, () => {
-      if (typeof callback === \"function\") callback.call(this);
+    internal.closed(() => {
+      try {
+        if (typeof callback === \"function\") makeCallback(this, callback, []);
+      } finally {
+        this.endAsync();
+      }
     });
   }
   release() {}
 }
 
-class Request extends AsyncWrap {}
+// these only start to be anything once a handle has them wait
+class Request extends AsyncWrap {
+  begin(handle) {
+    if (this.getAsyncId() !== -1) return;
+    const { provider } = this.constructor;
+    if (handle === undefined || !asyncHooks.on) {
+      this.beginAsync(provider, this);
+      return;
+    }
+    asyncHooks.defaultTriggerAsyncIdScope(handle.getAsyncId(), () => {
+      this.beginAsync(provider, this);
+    });
+  }
+  finish(...args) {
+    internal.completeRequest(this, args);
+  }
+}
 class WriteWrap extends Request {
+  static provider = \"WRITEWRAP\";
   writeStatus = null;
 }
-class ShutdownWrap extends Request {}
-class TCPConnectWrap extends Request {}
-class PipeConnectWrap extends Request {}
+class ShutdownWrap extends Request {
+  static provider = \"SHUTDOWNWRAP\";
+}
+class TCPConnectWrap extends Request {
+  static provider = \"TCPCONNECTWRAP\";
+}
+class PipeConnectWrap extends Request {
+  static provider = \"PIPECONNECTWRAP\";
+}
 
 const kReadBytesOrError = 0;
 const kArrayBufferOffset = 1;
@@ -98889,8 +100343,8 @@ const streamBaseState = new Int32Array(5);
 const hidden = (value) => ({ value, writable: true, configurable: true });
 
 class LibuvStreamWrap extends HandleWrap {
-  constructor() {
-    super();
+  constructor(provider) {
+    super(provider);
     Object.defineProperties(this, {
       fd: { ...hidden(-1), enumerable: true },
       bytesRead: hidden(0),
@@ -98966,7 +100420,7 @@ class LibuvStreamWrap extends HandleWrap {
     if (size === 0) {
       this.occupy(false);
       streamBaseState[kReadBytesOrError] = status === 0 ? UV_EOF : status;
-      this.onread(undefined);
+      makeCallback(this, this.onread, [undefined]);
       return;
     }
     try {
@@ -98976,7 +100430,7 @@ class LibuvStreamWrap extends HandleWrap {
         this.bytesRead += size;
         streamBaseState[kReadBytesOrError] = size;
         streamBaseState[kArrayBufferOffset] = 0;
-        this.onread(bytes);
+        makeCallback(this, this.onread, [bytes]);
       }
     } finally {
       // a listener that throws doesn't stop the reading
@@ -98992,7 +100446,7 @@ class LibuvStreamWrap extends HandleWrap {
     ).set(part);
     this.bytesRead += part.byteLength;
     streamBaseState[kReadBytesOrError] = part.byteLength;
-    const next = this.onread(undefined);
+    const next = makeCallback(this, this.onread, [undefined]);
     if (next !== undefined) this.userBuffer = next;
     if (part.byteLength === bytes.byteLength || this[kState].closed) return;
     const rest = bytes.slice(part.byteLength);
@@ -99021,6 +100475,7 @@ class LibuvStreamWrap extends HandleWrap {
       if (taken === size) return 0;
     }
     const wrap = given ?? new WriteWrap();
+    wrap.begin(this);
     streamBaseState[kLastWriteWasAsync] = 1;
     const left = bytes.subarray(taken);
     this.writeQueueSize += left.byteLength;
@@ -99030,7 +100485,7 @@ class LibuvStreamWrap extends HandleWrap {
         (status) => {
           this.writeQueueSize -= left.byteLength;
           done();
-          wrap.oncomplete(status, this, undefined);
+          wrap.finish(status, this, undefined);
         },
         \"send\",
         this.fd,
@@ -99073,10 +100528,11 @@ class LibuvStreamWrap extends HandleWrap {
       if (status !== errnoOf(\"ETIMEDOUT\")) return status;
     }
     streamBaseState[kLastWriteWasAsync] = 1;
+    req.begin(this);
     this.queue((done) => {
       const finish = (status) => {
         done();
-        req.oncomplete(status, this, undefined);
+        req.finish(status, this, undefined);
       };
       request(req.frame, finish, \"pass\", this.fd, bytes, handle.fd, -1);
     });
@@ -99106,10 +100562,11 @@ class LibuvStreamWrap extends HandleWrap {
   }
   shutdown(req) {
     if (this.fd < 0) return errnoOf(\"ENOTCONN\");
+    req.begin(this);
     this.queue((done) => {
       const finish = (status) => {
         done();
-        req.oncomplete(status);
+        req.finish(status, this, undefined);
       };
       if (this.fd < 0) arrive(req.frame, () => finish(errnoOf(\"ECANCELED\")));
       else if (this.fd <= 2) arrive(req.frame, () => finish(0));
@@ -99138,13 +100595,16 @@ class LibuvStreamWrap extends HandleWrap {
           return;
         }
         if (status !== 0) {
-          this.onconnection(status, undefined);
+          makeCallback(this, this.onconnection, [status, undefined]);
           return;
         }
         this.acceptNext();
-        const client = new this.constructor(0);
+        const client = asyncHooks.defaultTriggerAsyncIdScope(
+          this.getAsyncId(),
+          () => new this.constructor(0),
+        );
         client.adopt(fd);
-        this.onconnection(0, client);
+        makeCallback(this, this.onconnection, [0, client]);
       },
       \"accept\",
       this.fd,
@@ -99155,20 +100615,21 @@ class LibuvStreamWrap extends HandleWrap {
     this.bound = from;
     this.fd = -1;
     this.occupy(true);
+    req.begin(this);
     request(
       req.frame,
       (status, fd) => {
         this.occupy(this.wantsBytes);
         if (this[kState].closed) {
           if (status === 0) attempt(\"hangup\", fd);
-          req.oncomplete(errnoOf(\"ECANCELED\"), this, req, false, false);
+          req.finish(errnoOf(\"ECANCELED\"), this, req, false, false);
           return;
         }
         if (status === 0) {
           this.adopt(fd);
           if (this.wantsBytes) this.askForBytes();
         }
-        req.oncomplete(status, this, req, true, true);
+        req.finish(status, this, req, true, true);
       },
       \"connect\",
       ...address,
@@ -99209,10 +100670,19 @@ function canUseIPv6() {
 const tcpConstants = { SOCKET: 0, SERVER: 1, UV_TCP_IPV6ONLY: 1, UV_TCP_REUSEPORT: 2 };
 const udpConstants = { UV_UDP_IPV6ONLY: 1, UV_UDP_REUSEADDR: 4, UV_UDP_REUSEPORT: 8 };
 
+function providerOf(type, ...names) {
+  if (names[type] === undefined) throw new TypeError(\"type is not a number\");
+  return names[type];
+}
+
 class TCP extends LibuvStreamWrap {
   constructor(type) {
-    super();
-    if (type !== 0 && type !== 1) throw new TypeError(\"type is not a number\");
+    super(providerOf(type, \"TCPWRAP\", \"TCPSERVERWRAP\"));
+    this[kState].isServer = type === 1;
+  }
+  // what node calls it in process.getActiveResourcesInfo
+  get kind() {
+    return this[kState].isServer ? \"TCPServerWrap\" : \"TCPSocketWrap\";
   }
   bind(address, port, flags = 0) {
     if (this.fd >= 0) return UV_EINVAL;
@@ -99276,10 +100746,7 @@ function fromHere(path) {
 
 class Pipe extends LibuvStreamWrap {
   constructor(type) {
-    super();
-    if (type !== 0 && type !== 1 && type !== 2) {
-      throw new TypeError(\"type is not a number\");
-    }
+    super(providerOf(type, \"PIPEWRAP\", \"PIPESERVERWRAP\", \"PIPEWRAP\"));
     this.pendingHandle = undefined;
     Object.defineProperty(this, \"path\", hidden(undefined));
     Object.defineProperty(this, \"isChannel\", hidden(type === 2));
@@ -99386,6 +100853,12 @@ const signalName = (number) =>
   number === 0 ? null : (signalNames.get(number) ?? `SIG${number}`);
 
 class Process extends HandleWrap {
+  constructor() {
+    super(\"PROCESSWRAP\");
+  }
+  get kind() {
+    return \"ProcessWrap\";
+  }
   spawn(file, args, cwd, envPairs, stdio) {
     const { answer, status } = attempt(
       \"spawn\",
@@ -99408,7 +100881,7 @@ class Process extends HandleWrap {
         this.occupy(false);
         this[kState].ended = true;
         const [code, signal] = ended ?? [0, 0];
-        this.onexit(code, signalName(signal) ?? \"\");
+        makeCallback(this, this.onexit, [code, signalName(signal) ?? \"\"]);
       },
       \"waitFor\",
       pid,
@@ -99424,6 +100897,12 @@ class Process extends HandleWrap {
 }
 
 class Signal extends HandleWrap {
+  constructor() {
+    super(\"SIGNALWRAP\");
+  }
+  get kind() {
+    return \"SignalWrap\";
+  }
   start(signal) {
     const { answer, status } = attempt(\"watchSignal\", signal);
     if (status !== 0) return status;
@@ -99439,7 +100918,7 @@ class Signal extends HandleWrap {
       (status) => {
         if (status !== 0 || this[kState].fd !== fd) return;
         this.next(signal);
-        this.onsignal(signal);
+        makeCallback(this, this.onsignal, [signal]);
       },
       \"nextSignal\",
       fd,
@@ -99486,9 +100965,20 @@ function spawnSync(options) {
   return result;
 }
 
+function finishInside(req, args) {
+  try {
+    callInside(req, req.oncomplete, args);
+  } finally {
+    req.endAsync();
+  }
+}
+
 // a stream that's written in js. js_stream_socket.js puts its own functions on
 // each one: onreadstart, onwrite and so on
 class JSStream extends LibuvStreamWrap {
+  constructor() {
+    super(\"JSSTREAM\");
+  }
   settle() {}
   askForBytes() {}
   release() {}
@@ -99505,6 +100995,7 @@ class JSStream extends LibuvStreamWrap {
   }
   write(given, bytes) {
     const wrap = given ?? new WriteWrap();
+    wrap.begin(this);
     streamBaseState[kBytesWritten] = bytes.byteLength;
     streamBaseState[kLastWriteWasAsync] = 1;
     this.bytesWritten += bytes.byteLength;
@@ -99514,6 +101005,7 @@ class JSStream extends LibuvStreamWrap {
     return given ? 0 : wrap;
   }
   shutdown(req) {
+    req.begin(this);
     return this.onshutdown(req);
   }
   readBuffer(bytes) {
@@ -99523,10 +101015,10 @@ class JSStream extends LibuvStreamWrap {
     this.deliver(0, new ArrayBuffer(0));
   }
   finishWrite(req, status) {
-    req.oncomplete(status, this, undefined);
+    finishInside(req, [status, this, undefined]);
   }
   finishShutdown(req, status) {
-    req.oncomplete(status);
+    finishInside(req, [status, this, undefined]);
   }
 }
 
@@ -99565,19 +101057,20 @@ internal.addBinding(\"signal_wrap\", () => ({ Signal }));
 internal.addBinding(\"spawn_sync\", () => ({ spawn: spawnSync }));
 
 exports.HandleWrap = HandleWrap;
-exports.AsyncWrap = AsyncWrap;
 exports.attempt = attempt;
 exports.request = request;
 exports.later = later;
 
-class SendWrap extends Request {}
+class SendWrap extends Request {
+  static provider = \"UDPSENDWRAP\";
+}
 
 // whether a datagram may go out at once, which a flag of node's tests forbids
 let offers;
 
 class UDP extends HandleWrap {
   constructor() {
-    super();
+    super(\"UDPWRAP\");
     Object.defineProperties(this, {
       fd: { ...hidden(-1), enumerable: true },
       receiving: hidden(false),
@@ -99626,12 +101119,14 @@ class UDP extends HandleWrap {
     }
     this.queued[0] += data.byteLength;
     this.queued[1]++;
+    req.begin(this);
     request(
       req.frame,
       (status) => {
         this.queued[0] -= data.byteLength;
         this.queued[1]--;
-        req.oncomplete?.(status, data.byteLength);
+        if (req.oncomplete === undefined) req.endAsync();
+        else req.finish(status, data.byteLength);
       },
       \"sendTo\",
       address,
@@ -99663,7 +101158,7 @@ class UDP extends HandleWrap {
         this.asked = false;
         if (this[kState].closed || !this.receiving) return;
         if (status !== 0) {
-          this.onerror(status, this, undefined);
+          makeCallback(this, this.onerror, [status, this, undefined]);
           return;
         }
         this.receiveNext();
@@ -99675,12 +101170,13 @@ class UDP extends HandleWrap {
         ) {
           return;
         }
-        this.onmessage(buffer.byteLength, this, buffer, {
+        const from = {
           address,
           family: address.includes(\":\") ? \"IPv6\" : \"IPv4\",
           port,
           size: buffer.byteLength,
-        });
+        };
+        makeCallback(this, this.onmessage, [buffer.byteLength, this, buffer, from]);
       },
       \"receiveFrom\",
       this.fd,
@@ -99769,16 +101265,23 @@ const DNS_ORDER_VERBATIM = 0;
 const DNS_ORDER_IPV4_FIRST = 1;
 const DNS_ORDER_IPV6_FIRST = 2;
 
-class GetAddrInfoReqWrap extends Request {}
-class GetNameInfoReqWrap extends Request {}
-class QueryReqWrap extends Request {}
+class GetAddrInfoReqWrap extends Request {
+  static provider = \"GETADDRINFOREQWRAP\";
+}
+class GetNameInfoReqWrap extends Request {
+  static provider = \"GETNAMEINFOREQWRAP\";
+}
+class QueryReqWrap extends Request {
+  static provider = \"QUERYWRAP\";
+}
 
 function getaddrinfo(req, hostname, family, _hints, order) {
+  req.begin();
   request(
     req.frame,
     (status, found) => {
       if (status !== 0) {
-        req.oncomplete(status);
+        req.finish(status);
         return;
       }
       const isV6 = (address) => address.includes(\":\");
@@ -99786,7 +101289,7 @@ function getaddrinfo(req, hostname, family, _hints, order) {
       const v6 = found.filter(isV6);
       if (order === DNS_ORDER_IPV4_FIRST) found = [...v4, ...v6];
       if (order === DNS_ORDER_IPV6_FIRST) found = [...v6, ...v4];
-      req.oncomplete(null, found);
+      req.finish(null, found);
     },
     \"lookup\",
     hostname,
@@ -99804,18 +101307,22 @@ function getnameinfo(req, address, port) {
   const service = services.get(port) ?? `${port}`;
   if (address === \"127.0.0.1\" || address === \"::1\") {
     requests++;
+    req.begin();
     arrive(req.frame, () => {
       requests--;
-      req.oncomplete(null, \"localhost\", service);
+      req.finish(null, \"localhost\", service);
     });
     return 0;
   }
   const found = {
-    frame: req.frame,
-    oncomplete: (error, names) => {
+    begin: () => req.begin(),
+    get frame() {
+      return req.frame;
+    },
+    finish(error, names) {
       const known = error === null ? names[0] : undefined;
-      if (known === undefined) req.oncomplete(errnoOf(\"EAI_NONAME\"));
-      else req.oncomplete(null, known, service);
+      if (known === undefined) req.finish(errnoOf(\"EAI_NONAME\"));
+      else req.finish(null, known, service);
     },
   };
   return new ChannelWrap(-1, 2, 0).getHostByAddr(found, address);
@@ -99836,6 +101343,7 @@ class Query {
     this.fd = -1;
     this.timer = undefined;
     channel.queries.add(this);
+    req.begin();
   }
   finish(error, records) {
     this.stop();
@@ -99888,7 +101396,7 @@ class Query {
       }
     }
     this.error = \"ECONNREFUSED\";
-    arrive(this.frame, () => this.channel.queries.has(this) && this.next());
+    arrive(this.req.frame, () => this.channel.queries.has(this) && this.next());
   }
   hear(fd, id, atLength) {
     later(
@@ -99955,7 +101463,7 @@ const timers = () => require(\"node:timers\");
 
 class ChannelWrap extends AsyncWrap {
   constructor(timeout, tries, maxTimeout) {
-    super();
+    super(\"DNSCHANNEL\");
     Object.defineProperties(this, {
       servers: hidden(undefined),
       queries: hidden(new Set()),
@@ -100030,8 +101538,8 @@ class ChannelWrap extends AsyncWrap {
       const found = kinds.flatMap((kind) =>
         (records ?? []).filter(({ type }) => type === kind).map(shown),
       );
-      if (error !== undefined || found.length === 0) req.oncomplete(error ?? \"ENODATA\");
-      else req.oncomplete(null, found);
+      if (error !== undefined || found.length === 0) req.finish(error ?? \"ENODATA\");
+      else req.finish(null, found);
     });
   }
 }
@@ -100056,12 +101564,12 @@ for (const [kind, show] of Object.entries(shownAs)) {
     return this.look(req, name, wanted, (error, records) => {
       const found = (records ?? []).filter(({ type }) => type === wanted);
       if (error !== undefined || found.length === 0) {
-        req.oncomplete(error ?? \"ENODATA\");
+        req.finish(error ?? \"ENODATA\");
         return;
       }
       const shown = found.map(({ data }) => show(data));
       const ttls = found.map(({ ttl }) => ttl);
-      req.oncomplete(null, kind === \"Soa\" ? shown[0] : shown, ttls);
+      req.finish(null, kind === \"Soa\" ? shown[0] : shown, ttls);
     });
   };
 }
@@ -100116,7 +101624,7 @@ const dnsErrors = new Map([
 const isTTY = (fd) => native.kindOf(fd) === \"TTY\";
 class TTY extends LibuvStreamWrap {
   constructor(fd, context) {
-    super();
+    super(\"TTYWRAP\");
     if (isTTY(fd)) {
       this.adopt(fd);
       return;
@@ -104632,7 +106140,7 @@ pub fn worker_threads() -> String {
 
 const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
-const { transferable } = internal;
+const { AsyncWrap, makeCallback, transferable } = internal;
 const { clone, movers } = require(\"spark:structured_clone\");
 const { DOMException } = require(\"spark:domexception\");
 const { codes } = internal.load(\"internal/errors\");
@@ -104669,14 +106177,19 @@ class Queue {
 
 class MessagePort {
   #queue;
-  #refed = true;
+  // false for one being made and one being closed, undefined once that's over
+  #refed = false;
   #started = false;
+  // node gives ports other prototypes than its native side does
+  #wrap = new AsyncWrap();
 
   constructor(key, queue) {
     if (key !== making) throw notConstructed();
     this.#queue = queue;
     queue.port = this;
     open.add(this);
+    this.#wrap.beginAsync(\"MESSAGEPORT\", this);
+    this.#refed = true;
     this[oninit]?.();
   }
 
@@ -104742,13 +106255,21 @@ class MessagePort {
   }
 
   hasRef() {
-    return this.#queue === undefined ? undefined : this.#refed;
+    return this.#refed;
   }
 
   static #leave(port, queue) {
     port.#queue = undefined;
     open.delete(port);
-    closing.push(port);
+    closing.push(() => {
+      port.#refed = false;
+      try {
+        if (port[onclose]) makeCallback(port.#wrap, () => port[onclose](), []);
+      } finally {
+        port.#refed = undefined;
+        port.#wrap.endAsync();
+      }
+    });
     if (queue.name !== undefined) broadcasts.get(queue.name)?.delete(queue);
   }
 
@@ -104794,7 +106315,7 @@ class MessagePort {
       if (queue.ended) port.close();
       return false;
     }
-    deliver(port, message.value, message.ports, \"message\");
+    makeCallback(port.#wrap, deliver, [port, message.value, message.ports, \"message\"]);
     return true;
   }
 }
@@ -104907,7 +106428,7 @@ internal.addBinding(\"messaging\", () => ({
 loop.addSource({
   step() {
     if (closing.length > 0) {
-      closing.shift()[onclose]?.();
+      closing.shift()();
       return true;
     }
     for (const port of open) {

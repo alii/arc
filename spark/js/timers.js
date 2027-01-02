@@ -26,9 +26,6 @@ internal.addBinding("timers", () => ({
   toggleTimerRef() {},
   toggleImmediateRef() {},
 }));
-internal.addBinding("task_queue", () => ({
-  enqueueMicrotask: loop.enqueueMicrotask,
-}));
 
 const load = internal.port(require, {
   "timers": function (module, exports, require, process, primordials, internalBinding) {
@@ -866,6 +863,7 @@ const load = internal.port(require, {
 
       const outstandingQueue = new ImmediateList();
 
+      let prevImmediate;
       function processImmediate() {
         const queue = outstandingQueue.head !== null ?
           outstandingQueue : immediateQueue;
@@ -876,7 +874,6 @@ const load = internal.port(require, {
           immediateInfo[kHasOutstanding] = 1;
         }
 
-        let prevImmediate;
         let ranAtLeastOneImmediate = false;
         while (immediate !== null) {
           if (ranAtLeastOneImmediate)
@@ -1318,6 +1315,8 @@ const load = internal.port(require, {
 });
 
 const timers = load("internal/timers");
+internal.asyncHooks.setTimers(timers);
+const AsyncContextFrame = internal.find("internal/async_context_frame");
 
 // node runs ticks and promise jobs between callbacks. That's for the embedder
 // to do here, so we leave node's loop there and carry on in the next step
@@ -1326,25 +1325,54 @@ const { processTimers, processImmediate } = timers.getTimerCallbacks(() => {
   throw paused;
 });
 
-function run(callbacks, ...args) {
-  try {
-    callbacks(...args);
-  } catch (thrown) {
-    if (thrown !== paused) throw thrown;
-  }
+const { apply } = Reflect;
+// node goes on at once after an error that the program took, and leaves ticks and
+// promise jobs for after the next callback
+function run(callbacks, hasMore, ...args) {
+  do {
+    try {
+      apply(callbacks, undefined, args);
+      return;
+    } catch (thrown) {
+      if (thrown === paused) return;
+      if (!loop.modules.has("node:process") || !hasMore()) throw thrown;
+      loop.modules.load("node:process");
+      internal.internalBinding("errors").triggerUncaughtException(thrown, false);
+      AsyncContextFrame.set(undefined);
+    }
+  } while (hasMore());
 }
 
 // like libuv, each turn of the loop runs the timers that were due when it
-// began, looks for answers from outside, then runs the immediates
+// began, looks for answers from outside, runs the immediates and then tells of
+// the handles that were closed
 const dueTimers = 0;
 const answers = 1;
 const setImmediates = 2;
+const closes = 3;
 let phase = dueTimers;
 let turnedAt;
 let steps = 0;
 let outstanding = false;
+// what node's native side leaves for later, which goes before the immediates.
+// What isn't refed doesn't keep the loop going, and waits for something that does
+const natively = [];
+let nativelyRefed = 0;
+internal.soon = (callback, refed = true) => {
+  if (refed) nativelyRefed++;
+  natively.push(refed ? () => (nativelyRefed--, callback()) : callback);
+};
+
+const closed = [];
+// how many of them are for this turn
+let closing = 0;
+internal.closed = (callback) => {
+  closed.push(callback);
+};
 
 const nextExpiry = () => timers.timerListQueue.peek()?.expiry;
+const isBusy = () =>
+  nativelyRefed > 0 || closed.length > 0 || immediateInfo[kRefCount] > 0;
 const hasImmediates = () =>
   immediateInfo[kHasOutstanding] !== 0 || immediateInfo[kCount] > 0;
 
@@ -1353,11 +1381,23 @@ loop.addSource({
     // other sources may never run out of things to do
     if (phase === answers && ++steps > 1000) phase = setImmediates;
     if (phase === setImmediates) {
+      if (!outstanding && natively.length > 0) {
+        natively.shift()();
+        return true;
+      }
       if (outstanding || hasImmediates()) {
         outstanding = true;
-        run(processImmediate);
+        run(processImmediate, () => immediateInfo[kHasOutstanding] !== 0);
         outstanding = immediateInfo[kHasOutstanding] !== 0;
-        if (!outstanding) startTurn();
+        if (!outstanding) startCloses();
+        return true;
+      }
+      startCloses();
+    }
+    if (phase === closes) {
+      if (closing > 0) {
+        closing--;
+        closed.shift()();
         return true;
       }
       startTurn();
@@ -1365,7 +1405,7 @@ loop.addSource({
     if (phase === dueTimers) {
       turnedAt ??= now();
       if (nextExpiry() <= turnedAt) {
-        run(processTimers, turnedAt);
+        run(processTimers, () => nextExpiry() <= turnedAt, turnedAt);
         return true;
       }
       phase = answers;
@@ -1377,16 +1417,21 @@ loop.addSource({
   // answers
   wait() {
     phase = setImmediates;
-    if (immediateInfo[kRefCount] > 0 || immediateInfo[kHasOutstanding] !== 0) return 0;
+    if (isBusy() || natively.length > 0 || immediateInfo[kHasOutstanding] !== 0) return 0;
     const expiry = nextExpiry();
     return expiry === undefined ? -1 : Math.max(expiry - now(), 0);
   },
-  alive: () => timeoutInfo[0] > 0 || immediateInfo[kRefCount] > 0,
+  alive: () => timeoutInfo[0] > 0 || isBusy() || (natively.length > 0 && turnedAt !== undefined),
   resources: () => [
     ...new Array(timeoutInfo[0]).fill("Timeout"),
     ...new Array(immediateInfo[kRefCount]).fill("Immediate"),
   ],
 });
+
+function startCloses() {
+  phase = closes;
+  closing = closed.length;
+}
 
 function startTurn() {
   phase = dueTimers;
