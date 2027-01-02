@@ -3,7 +3,7 @@
 %% rest: where its names go is let go of, which is most of what it takes up. It
 %% keeps its id and its keys, so it is the same shape once it is met again
 -module(arc_rt_shapes_ffi).
--export([rest/5, held/1, next/3, taken/3]).
+-export([rest/5, held/1, next/3, taken/3, opaque_head/1]).
 
 -include("arc_rt_layout.hrl").
 
@@ -52,6 +52,8 @@ held(Shape) ->
         Id when is_integer(Id) -> {Id, offsets(element(?SHAPE_KEYS, Shape), #{})};
         Held -> Held
     end.
+
+opaque_head(What) -> ?OPAQUE_HELD(What).
 
 %% the last key has the last slot
 offsets([K | Keys], Offsets) -> offsets(Keys, Offsets#{?KEY_ID(K) => {K, length(Keys)}});

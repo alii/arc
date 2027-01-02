@@ -128,6 +128,12 @@ pub type Op {
   I64TruncSatU
   RefIsNull
   RefAsNonNull
+  /// a small integer that is a reference, as js numbers are
+  RefI31
+  I31GetS
+  I31GetU
+  /// what js has, of which only some numbers are others to code than to js
+  AnyConvertExtern
   /// the address in a memory of 64 bits, which has no sign
   Address64
   Load32
@@ -157,7 +163,8 @@ pub fn can_fail(op: Op) -> Bool {
   case op {
     I32DivS | I32DivU | I32RemS | I32RemU -> True
     I64DivS | I64DivU | I64RemS | I64RemU -> True
-    I32TruncS | I32TruncU | I64TruncS | I64TruncU | RefAsNonNull -> True
+    I32TruncS | I32TruncU | I64TruncS | I64TruncU -> True
+    RefAsNonNull | I31GetS | I31GetU -> True
     _ -> False
   }
 }
@@ -384,11 +391,21 @@ const more_names =
   <> "memory.copy memory.fill table.init elem.drop table.copy table.grow "
   <> "table.size table.fill"
 
-/// for messages. What has two bytes is 0xfc00 and up
+// and of those after 0xfb
+const gc_names =
+  "struct.new struct.new_default struct.get struct.get_s struct.get_u "
+  <> "struct.set array.new array.new_default array.new_fixed array.new_data "
+  <> "array.new_elem array.get array.get_s array.get_u array.set array.len "
+  <> "array.fill array.copy array.init_data array.init_elem ref.test ref.test "
+  <> "ref.cast ref.cast br_on_cast br_on_cast_fail any.convert_extern "
+  <> "extern.convert_any ref.i31 i31.get_s i31.get_u"
+
+/// for messages. What has two bytes is 0xfb00 and up
 pub fn name(code: Int) -> String {
-  let #(names, at) = case code >= 0xfc00 {
-    True -> #(more_names, code - 0xfc00)
-    False -> #(names, code)
+  let #(names, at) = case code {
+    _ if code >= 0xfc00 -> #(more_names, code - 0xfc00)
+    _ if code >= 0xfb00 -> #(gc_names, code - 0xfb00)
+    _ -> #(names, code)
   }
   string.split(names, " ")
   |> list.drop(at)

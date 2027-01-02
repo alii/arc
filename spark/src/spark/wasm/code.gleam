@@ -4,7 +4,7 @@
 //// the locals
 
 import gleam/option.{type Option}
-import spark/wasm/module.{type FuncType}
+import spark/wasm/module.{type Defined, type HeapType, type Storage}
 import spark/wasm/ops.{type Op}
 
 /// a number or a reference, as the running code has it
@@ -23,11 +23,32 @@ pub type Expression {
   TableSize(table: Int)
   TableGet(table: Int, index: Expression)
   RefFunc(index: Int)
+  StructGet(field: Int, object: Expression)
+  ArrayGet(kind: Elements, array: Expression, index: Expression)
+  ArrayLength(array: Expression)
+  /// as a number
+  IsA(wanted: Test, value: Expression)
+  /// the same value, unless it isn't one of those
+  Cast(wanted: Test, value: Expression)
+}
+
+/// how an array keeps its elements
+pub type Elements {
+  /// what can be a reference to something in the heap
+  References
+  Numbers
+  /// several to a word
+  Bytes
+  Shorts
+}
+
+pub type Test {
+  Test(heap: HeapType, nullable: Bool)
 }
 
 pub type Callee {
   Direct(index: Int)
-  InTable(table: Int, index: Expression, type_: FuncType)
+  InTable(table: Int, index: Expression, type_: Defined)
   Reference(function: Expression)
 }
 
@@ -87,6 +108,73 @@ pub type Step {
     size: Expression,
   )
   ElementsDrop(elements: Int)
+  StructNew(type_: Defined, values: List(Expression), to: Int)
+  StructSet(field: Int, object: Expression, value: Expression)
+  ArrayNew(
+    type_: Defined,
+    kind: Elements,
+    value: Expression,
+    size: Expression,
+    to: Int,
+  )
+  ArrayNewFixed(
+    type_: Defined,
+    kind: Elements,
+    values: List(Expression),
+    to: Int,
+  )
+  /// of what the data has as little-endian numbers
+  ArrayNewData(
+    type_: Defined,
+    storage: Storage,
+    data: Int,
+    from: Expression,
+    size: Expression,
+    to: Int,
+  )
+  ArrayNewElements(
+    type_: Defined,
+    elements: Int,
+    from: Expression,
+    size: Expression,
+    to: Int,
+  )
+  ArraySet(
+    kind: Elements,
+    array: Expression,
+    index: Expression,
+    value: Expression,
+  )
+  ArrayFill(
+    kind: Elements,
+    array: Expression,
+    at: Expression,
+    value: Expression,
+    size: Expression,
+  )
+  ArrayCopy(
+    kind: Elements,
+    array: Expression,
+    at: Expression,
+    from_array: Expression,
+    from: Expression,
+    size: Expression,
+  )
+  ArrayInitData(
+    storage: Storage,
+    data: Int,
+    array: Expression,
+    at: Expression,
+    from: Expression,
+    size: Expression,
+  )
+  ArrayInitElements(
+    elements: Int,
+    array: Expression,
+    at: Expression,
+    from: Expression,
+    size: Expression,
+  )
 }
 
 pub type Function {

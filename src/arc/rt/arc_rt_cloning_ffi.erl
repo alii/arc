@@ -50,6 +50,7 @@ copies(_, _, _, _, _, _) -> throw(not_plain).
 
 %% whether a clone keeps every property, for each shape that was looked at
 copied_shapes(_, Sid, Shapes) when is_map_key(Sid, Shapes) -> Shapes;
+copied_shapes(_, ?OPAQUE_SHAPE, _) -> throw(not_plain);
 copied_shapes(St, Sid, Shapes) ->
     Shape = map_get(Sid, ?STORED(?STORE_SHAPES, St)),
     Keys = element(?SHAPE_KEYS, Shape),

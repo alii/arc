@@ -4,6 +4,7 @@
 import arc/host.{type Context, type HostMethod, HostMethod}
 import arc/internal/ordered_entries
 import arc/rt/async as rt_async
+import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -137,9 +138,13 @@ fn promise_state(
 fn kind(ctx: Context(host), value: JsVal) -> String {
   case rt_val.handle_of(value) {
     None -> ""
-    Some(_) ->
+    Some(h) ->
       case object_kind(ctx, value) {
-        None -> "object"
+        None ->
+          case rt_obj.is_opaque_object(ctx.agent, h) {
+            True -> "opaque"
+            False -> "object"
+          }
         Some(kind) -> kind_name(kind)
       }
   }

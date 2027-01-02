@@ -401,6 +401,11 @@
 -define(ITER_RESULT_SHAPE, 2).
 %% no object has this one: what literals make is filed after it
 -define(BEFORE_LITERALS_SHAPE, 3).
+%% arc@rt@store:opaque_shape, for objects that js can only hand around. They are
+%% frozen without ever having been anything else, and have what they are to the
+%% embedder in place of a shape from before. See arc@host:opaque_head/1
+-define(OPAQUE_SHAPE, 4).
+-define(OPAQUE_HELD(What), {?OPAQUE_SHAPE, #{}, ?FROZEN, What}).
 %% ShapeDesc
 -define(SHAPE_TAG, shape_desc).
 -define(SHAPE_SLOT_COUNT, 2).

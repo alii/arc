@@ -609,6 +609,18 @@ pub fn alloc_host_object(
   #(mk_object(h), Context(..ctx, agent: st))
 }
 
+/// The first part of the cell of an opaque object, which js can only hand around:
+/// it has no properties and no prototype, and whatever would change it throws. The
+/// embedder makes and reads these cells itself, in the heap of the agent, as a tuple
+/// of this, `None`, and then any values. The gc follows those but for what is in
+/// `Untraced`. A tree array may be there only as the last value
+pub type Opaque(a)
+
+/// `what` is for the embedder to know such an object by, and the gc leaves it alone.
+/// The objects share it, so have only one for all that are alike
+@external(erlang, "arc_rt_shapes_ffi", "opaque_head")
+pub fn opaque_head(what: a) -> Opaque(a)
+
 /// A part of a host object's value that the gc leaves alone. It must hold no js
 /// values. It's for what would take long to go through, above all functions that
 /// hold other functions

@@ -74,6 +74,10 @@ pub fn free_after() -> Nil
 /// by key, of which there may only be so many
 pub const before_literals = 3
 
+/// what the embedder's own objects have that js sees nothing of, see
+/// `arc/host.opaque_head`
+pub const opaque_shape = 4
+
 fn empty_shape(id: Int) -> types.ShapeDesc {
   types.ShapeDesc(
     slot_count: 0,
@@ -105,8 +109,12 @@ pub fn new(hooks: HostHooks) -> Store {
         ),
       ),
       #(before_literals, empty_shape(before_literals)),
+      #(
+        opaque_shape,
+        types.ShapeDesc(..empty_shape(opaque_shape), copies: False),
+      ),
     ]),
-    next_shape: 4,
+    next_shape: 5,
     ics: dict.new(),
     plain_write_protos: dict.new(),
     global_epoch: 0,

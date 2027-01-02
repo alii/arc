@@ -11,16 +11,19 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import spark/wasm/module.{
-  type Code, type Data, type Elements, type Export, type Extern, type FuncType,
-  type GlobalType, type HeapType, type Import, type Kind, type Limits,
-  type Module, type Problem, type TableType, type ValueType, Active, AnyExn,
-  AnyExtern, AnyFunc, Code, Data, Declared, Elements, Export, Expressions, F32,
-  F64, FuncExtern, FuncKind, FuncOf, FuncType, Functions, GlobalExtern,
-  GlobalKind, GlobalType, I32, I64, Import, Limits, MemoryExtern, MemoryKind,
-  Module, NoExn, NoExtern, NoFunc, Passive, Problem, Ref, TableExtern, TableKind,
-  TableType, TagExtern, TagKind,
+  type Code, type Content, type Data, type Elements, type Export, type Extern,
+  type Field, type GlobalType, type HeapType, type Import, type Kind,
+  type Limits, type Module, type Problem, type Signature, type TableType,
+  type TypeDef, type ValueType, Active, Any, AnyArray, AnyExn, AnyExtern,
+  AnyFunc, AnyStruct, ArrayContent, Code, Data, Declared, Elements, Eq, Export,
+  Expressions, F32, F64, Field, FuncContent, FuncExtern, FuncKind, FuncType,
+  Functions, GlobalExtern, GlobalKind, GlobalType, I31, I32, I64, Import,
+  InGroup, Limits, MemoryExtern, MemoryKind, Module, NoAny, NoExn, NoExtern,
+  NoFunc, Of, Packed16, Packed8, Passive, Problem, Ref, StructContent,
+  TableExtern, TableKind, TableType, TagExtern, TagKind, V128, Whole,
 }
 import spark/wasm/ops
+import spark/wasm/types.{type Draft, type Known, Draft}
 
 /// what is left to read, and where that ends in the file
 pub type Reader {
@@ -189,10 +192,18 @@ fn times(
   times(reader, count - 1, item, [one, ..done])
 }
 
-pub fn value_type(
-  reader: Reader,
-  types: TupleArray(FuncType),
-) -> Read(ValueType) {
+/// the types that can be named where something is read
+pub type Names =
+  fn(Int) -> Option(HeapType)
+
+pub fn names_of(types: TupleArray(TypeDef)) -> Names {
+  fn(index) {
+    use type_ <- option.map(tuple_array.get(index, types))
+    Of(type_.defined)
+  }
+}
+
+pub fn value_type(reader: Reader, names: Names) -> Read(ValueType) {
   use #(code, rest) <- result.try(case reader.bytes {
     <<>> -> fail(reader, "value type opcode")
     _ -> byte(reader)
@@ -202,104 +213,237 @@ pub fn value_type(
     0x7e -> Ok(#(I64, rest))
     0x7d -> Ok(#(F32, rest))
     0x7c -> Ok(#(F64, rest))
-    0x7b -> fail(reader, "Wasm SIMD unsupported")
-    0x6a | 0x6b | 0x6c | 0x6d | 0x6e | 0x71 ->
-      fail(reader, "garbage-collected types aren't supported")
+    0x7b -> Ok(#(V128, rest))
     0x64 | 0x63 -> {
-      use #(heap, rest) <- result.map(heap_type(rest, types))
+      use #(heap, rest) <- result.map(heap_type(rest, names))
       #(Ref(nullable: code == 0x63, heap:), rest)
     }
     _ ->
-      case heap_type(reader, types) {
-        Ok(#(FuncOf(_type), _)) | Error(_problem) ->
+      case abstract_type(code - 0x80) {
+        Some(heap) -> Ok(#(Ref(nullable: True, heap:), rest))
+        None ->
           fail(
             reader,
             "invalid value type 0x" <> string.lowercase(int.to_base16(code)),
           )
-        Ok(#(heap, rest)) -> Ok(#(Ref(nullable: True, heap:), rest))
       }
   }
 }
 
-pub fn heap_type(
-  reader: Reader,
-  types: TupleArray(FuncType),
-) -> Read(HeapType) {
-  use #(code, rest) <- result.try(signed(reader, 33, "heap type"))
+fn abstract_type(code: Int) -> Option(HeapType) {
   case code {
-    -16 -> Ok(#(AnyFunc, rest))
-    -17 -> Ok(#(AnyExtern, rest))
-    -23 -> Ok(#(AnyExn, rest))
-    -13 -> Ok(#(NoFunc, rest))
-    -14 -> Ok(#(NoExtern, rest))
-    -12 -> Ok(#(NoExn, rest))
-    _ ->
-      case tuple_array.get(code, types) {
-        Some(type_) if code >= 0 -> Ok(#(FuncOf(type_), rest))
-        _ if code >= 0 ->
-          fail(
-            reader,
-            "Type index " <> int.to_string(code) <> " is out of bounds",
-          )
-        _ -> fail(reader, "Unknown heap type " <> int.to_string(code))
-      }
+    -12 -> Some(NoExn)
+    -13 -> Some(NoFunc)
+    -14 -> Some(NoExtern)
+    -15 -> Some(NoAny)
+    -16 -> Some(AnyFunc)
+    -17 -> Some(AnyExtern)
+    -18 -> Some(Any)
+    -19 -> Some(Eq)
+    -20 -> Some(I31)
+    -21 -> Some(AnyStruct)
+    -22 -> Some(AnyArray)
+    -23 -> Some(AnyExn)
+    _ -> None
+  }
+}
+
+pub fn heap_type(reader: Reader, names: Names) -> Read(HeapType) {
+  use #(code, rest) <- result.try(signed(reader, 33, "heap type"))
+  let #(heap, problem) = case code < 0 {
+    True -> #(abstract_type(code), "Unknown heap type " <> int.to_string(code))
+    False -> #(
+      names(code),
+      "Type index " <> int.to_string(code) <> " is out of bounds",
+    )
+  }
+  case heap {
+    Some(heap) -> Ok(#(heap, rest))
+    None -> fail(reader, problem)
   }
 }
 
 fn reference_type(
   reader: Reader,
-  types: TupleArray(FuncType),
+  names: Names,
   message: fn(ValueType) -> String,
 ) -> Read(ValueType) {
-  use #(type_, rest) <- result.try(value_type(reader, types))
+  use #(type_, rest) <- result.try(value_type(reader, names))
   case type_ {
     Ref(..) -> Ok(#(type_, rest))
-    I32 | I64 | F32 | F64 -> fail(reader, message(type_))
+    I32 | I64 | F32 | F64 | V128 -> fail(reader, message(type_))
   }
 }
 
-// each type can use the ones before it
-fn type_section(reader: Reader) -> Read(TupleArray(FuncType)) {
-  use #(count, reader) <- result.try(count(reader, "types count", most_items))
-  function_types(reader, count, tuple_array.from_list([]), [])
+/// the types that there are so far
+type Types {
+  Types(
+    known: Known,
+    size: Int,
+    by_index: Dict(Int, TypeDef),
+    /// those that name the type above them, with its number
+    parents: List(#(Int, Int)),
+  )
 }
 
-fn function_types(
+fn type_section(
   reader: Reader,
+  known: Known,
+) -> Read(#(TupleArray(TypeDef), Known)) {
+  use #(count, reader) <- result.try(count(reader, "types count", most_items))
+  let types = Types(known:, size: 0, by_index: dict.new(), parents: [])
+  use #(types, reader) <- result.try(type_groups(reader, count, types))
+  let find = fn(index) {
+    let assert Ok(type_) = dict.get(types.by_index, index)
+    type_
+  }
+  use Nil <- result.map(
+    list.try_each(list.reverse(types.parents), fn(pair) {
+      let #(index, parent) = pair
+      case types.problem(find(index), index, find(parent), parent) {
+        Some(message) -> fail(reader, message)
+        None -> Ok(Nil)
+      }
+    }),
+  )
+  let all =
+    int.range(0, types.size, [], fn(all, index) { [find(index), ..all] })
+  #(#(tuple_array.from_list(list.reverse(all)), types.known), reader)
+}
+
+fn type_groups(reader: Reader, count: Int, types: Types) -> Read(Types) {
+  use <- bool.guard(count == 0, Ok(#(types, reader)))
+  use #(size, reader) <- result.try(group_size(reader))
+  let names = fn(index) {
+    case index - types.size {
+      at if at >= size -> None
+      at if at >= 0 -> Some(InGroup(at))
+      _ ->
+        dict.get(types.by_index, index)
+        |> option.from_result
+        |> option.map(fn(type_) { Of(type_.defined) })
+    }
+  }
+  use #(drafts, reader) <- result.try(
+    drafts(reader, names, types.size, size, []),
+  )
+  type_groups(reader, count - 1, with_group(types, drafts))
+}
+
+fn group_size(reader: Reader) -> Read(Int) {
+  case reader.bytes {
+    <<0x4e, bytes:bytes>> ->
+      count(Reader(..reader, bytes:), "recursive group size", most_items)
+    _ -> Ok(#(1, reader))
+  }
+}
+
+// with the number of the type above each
+fn with_group(types: Types, drafts: List(#(Draft, Option(Int)))) -> Types {
+  let Types(known:, size:, by_index:, parents:) = types
+  let #(group, known) =
+    types.define(known, list.map(drafts, fn(draft) { draft.0 }))
+  let by_index =
+    list.index_fold(group, by_index, fn(by_index, type_, at) {
+      dict.insert(by_index, size + at, type_)
+    })
+  let parents =
+    list.index_fold(drafts, parents, fn(parents, draft, at) {
+      case draft.1 {
+        Some(parent) -> [#(size + at, parent), ..parents]
+        None -> parents
+      }
+    })
+  Types(known:, size: size + list.length(group), by_index:, parents:)
+}
+
+fn drafts(
+  reader: Reader,
+  names: Names,
+  index: Int,
   count: Int,
-  known: TupleArray(FuncType),
-  types: List(FuncType),
-) -> Read(TupleArray(FuncType)) {
-  use <- bool.lazy_guard(count == 0, fn() {
-    Ok(#(tuple_array.from_list(list.reverse(types)), reader))
+  done: List(#(Draft, Option(Int))),
+) -> Read(List(#(Draft, Option(Int)))) {
+  use <- bool.guard(count == 0, Ok(#(list.reverse(done), reader)))
+  use #(form, rest) <- result.try(type_form(reader))
+  use #(draft, rest) <- result.try(case form {
+    0x4f | 0x50 -> {
+      use #(parent, rest) <- result.try(parent(rest, index))
+      use #(content, rest) <- result.map(type_content(rest, names))
+      let above = option.then(parent, names)
+      let draft = Draft(content:, is_final: form == 0x4f, parent: above)
+      #(#(draft, parent), rest)
+    }
+    _ -> {
+      use #(content, rest) <- result.map(type_content(reader, names))
+      #(#(Draft(content:, is_final: True, parent: None), None), rest)
+    }
   })
-  use #(form, rest) <- result.try(case reader.bytes {
+  drafts(rest, names, index + 1, count - 1, [draft, ..done])
+}
+
+fn type_form(reader: Reader) -> Read(Int) {
+  case reader.bytes {
     <<>> -> fail(reader, "type kind")
     _ -> byte(reader)
-  })
+  }
+}
+
+fn parent(reader: Reader, index: Int) -> Read(Option(Int)) {
+  use #(count, rest) <- result.try(count(reader, "supertype count", 1))
+  use <- bool.guard(count == 0, Ok(#(None, rest)))
+  use #(parent, rest) <- result.try(u32(rest, "supertype"))
+  use Nil <- result.map(
+    wrong(rest, parent >= index, fn() {
+      "type "
+      <> int.to_string(index)
+      <> ": invalid supertype "
+      <> int.to_string(parent)
+    }),
+  )
+  #(Some(parent), rest)
+}
+
+fn type_content(reader: Reader, names: Names) -> Read(Content) {
+  use #(form, rest) <- result.try(type_form(reader))
   case form {
     0x60 -> {
-      let one = value_type(_, known)
+      let one = value_type(_, names)
       use #(params, rest) <- result.try(vector(rest, "param count", 1000, one))
-      use #(results, rest) <- result.try(vector(rest, "return count", 1000, one))
-      let types = [FuncType(params:, results:), ..types]
-      let known = tuple_array.from_list(list.reverse(types))
-      function_types(rest, count - 1, known, types)
+      use #(results, rest) <- result.map(vector(rest, "return count", 1000, one))
+      #(FuncContent(FuncType(params:, results:)), rest)
     }
-    0x4e | 0x4f | 0x50 | 0x5e | 0x5f ->
-      fail(reader, "garbage-collected types aren't supported")
+    0x5f -> {
+      // V8 has that comma
+      use #(fields, rest) <- result.map(
+        vector(rest, ", field count", 10_000, field(_, names)),
+      )
+      #(StructContent(fields: tuple_array.from_list(fields)), rest)
+    }
+    0x5e -> as_(field(rest, names), ArrayContent)
     _ -> fail(reader, "unknown type form: " <> int.to_string(form))
   }
+}
+
+fn field(reader: Reader, names: Names) -> Read(Field) {
+  use #(storage, rest) <- result.try(case reader.bytes {
+    <<0x78, bytes:bytes>> -> Ok(#(Packed8, Reader(..reader, bytes:)))
+    <<0x77, bytes:bytes>> -> Ok(#(Packed16, Reader(..reader, bytes:)))
+    _ -> as_(value_type(reader, names), Whole)
+  })
+  use #(flag, after) <- result.try(byte(rest))
+  use Nil <- result.map(wrong(rest, flag > 1, fn() { "invalid mutability" }))
+  #(Field(storage:, is_mutable: flag == 1), after)
 }
 
 const most_items = 1_000_000
 
 fn signature(
   reader: Reader,
-  types: TupleArray(FuncType),
-) -> Read(#(Int, FuncType)) {
+  types: TupleArray(TypeDef),
+) -> Read(#(Int, Signature)) {
   use #(index, rest) <- result.try(u32(reader, "signature index"))
-  case tuple_array.get(index, types) {
+  case types.function(types, index) {
     Some(type_) -> Ok(#(#(index, type_), rest))
     None ->
       fail(
@@ -422,19 +566,16 @@ fn memory_type(reader: Reader) -> Read(Limits) {
 
 fn table_type(
   reader: Reader,
-  types: TupleArray(FuncType),
+  names: Names,
   message: fn(ValueType) -> String,
 ) -> Read(TableType) {
-  use #(element, reader) <- result.try(reference_type(reader, types, message))
+  use #(element, reader) <- result.try(reference_type(reader, names, message))
   use #(limits, reader) <- result.map(limits(reader, most_elements, False))
   #(TableType(element:, limits:), reader)
 }
 
-fn global_type(
-  reader: Reader,
-  types: TupleArray(FuncType),
-) -> Read(GlobalType) {
-  use #(value, reader) <- result.try(value_type(reader, types))
+fn global_type(reader: Reader, names: Names) -> Read(GlobalType) {
+  use #(value, reader) <- result.try(value_type(reader, names))
   use #(flag, rest) <- result.try(byte(reader))
   case flag {
     0 | 1 -> Ok(#(GlobalType(value:, is_mutable: flag == 1), rest))
@@ -446,7 +587,7 @@ fn global_type(
   }
 }
 
-fn tag_type(reader: Reader, types: TupleArray(FuncType)) -> Read(FuncType) {
+fn tag_type(reader: Reader, types: TupleArray(TypeDef)) -> Read(Signature) {
   use #(attribute, rest) <- result.try(u32(reader, "exception attribute"))
   use Nil <- result.try(
     wrong(reader, attribute != 0, fn() {
@@ -455,14 +596,15 @@ fn tag_type(reader: Reader, types: TupleArray(FuncType)) -> Read(FuncType) {
   )
   use #(#(index, type_), after) <- result.try(signature(rest, types))
   use Nil <- result.map(
-    wrong(rest, type_.results != [], fn() {
+    wrong(rest, type_.type_.results != [], fn() {
       "tag signature " <> int.to_string(index) <> " has non-void return"
     }),
   )
   #(type_, after)
 }
 
-fn import_entry(reader: Reader, types: TupleArray(FuncType)) -> Read(Import) {
+fn import_entry(reader: Reader, types: TupleArray(TypeDef)) -> Read(Import) {
+  let names = names_of(types)
   let offset = position(reader)
   use #(module, reader) <- result.try(name(reader, "module name"))
   use #(name, reader) <- result.try(name(reader, "field name"))
@@ -474,12 +616,12 @@ fn import_entry(reader: Reader, types: TupleArray(FuncType)) -> Read(Import) {
     }
     1 -> {
       let message = fn(type_) {
-        "Invalid table type " <> module.type_name(Some(type_))
+        "Invalid table type " <> module.type_name(types, Some(type_))
       }
-      as_(table_type(rest, types, message), TableExtern)
+      as_(table_type(rest, names, message), TableExtern)
     }
     2 -> as_(memory_type(rest), MemoryExtern)
-    3 -> as_(global_type(rest, types), GlobalExtern)
+    3 -> as_(global_type(rest, names), GlobalExtern)
     4 -> as_(tag_type(rest, types), TagExtern)
     _ -> Error(Problem(message: "unknown import kind " <> hex(kind), offset:))
   })
@@ -542,7 +684,7 @@ fn global_entries(
   done: List(#(GlobalType, Code)),
 ) -> Read(List(#(GlobalType, Code))) {
   use <- bool.lazy_guard(count == 0, fn() { Ok(#(list.reverse(done), reader)) })
-  use #(type_, rest) <- result.try(global_type(reader, module.types))
+  use #(type_, rest) <- result.try(global_type(reader, names_of(module.types)))
   // it can use those before it
   let checked = fn(module: Module, code: Code, type_) {
     let before = list.map(done, fn(global) { global.0 })
@@ -571,9 +713,9 @@ fn constant(
   type_: ValueType,
   check: Check,
 ) -> Read(Code) {
-  let skipped = skip_constant(reader)
+  let skipped = skip_constant(reader, [])
   let left = case skipped {
-    Ok(rest) -> bit_array.byte_size(rest.bytes)
+    Ok(#(_, rest)) -> bit_array.byte_size(rest.bytes)
     Error(_problem) -> 0
   }
   let size = bit_array.byte_size(reader.bytes) - left
@@ -581,30 +723,59 @@ fn constant(
   let code = Code(bytes:, offset: position(reader))
   // what stands first is what's reported, and the check goes through it again
   use Nil <- result.try(check(module, code, type_))
-  use rest <- result.map(skipped)
+  use #(_, rest) <- result.map(skipped)
   #(code, rest)
 }
 
-fn skip_constant(reader: Reader) -> Result(Reader, Problem) {
+/// the functions that a constant expression makes references to
+pub fn functions_in(code: Code) -> List(Int) {
+  skip_constant(Reader(bytes: code.bytes, end: 0), [])
+  |> result.map(fn(read) { read.0 })
+  |> result.unwrap([])
+}
+
+// with the functions that it names
+fn skip_constant(reader: Reader, functions: List(Int)) -> Read(List(Int)) {
   use <- bool.lazy_guard(reader.bytes == <<>>, fn() {
     fail(reader, "constant expression is missing 'end'")
   })
   use #(code, rest) <- result.try(byte(reader))
+  let number = fn(read: Read(a)) {
+    use #(_, rest) <- result.try(read)
+    skip_constant(rest, functions)
+  }
+  let not_allowed = fn(code) {
+    fail(
+      reader,
+      "opcode " <> ops.name(code) <> " is not allowed in constant expressions",
+    )
+  }
   case code {
-    0x0b -> Ok(rest)
-    0x41 -> skip_number(signed(rest, 32, "i32.const"))
-    0x42 -> skip_number(signed(rest, 64, "i64.const"))
-    0x23 -> skip_number(u32(rest, "global index"))
-    0xd2 -> skip_number(u32(rest, "function index"))
-    0xd0 -> skip_number(signed(rest, 33, "heap type"))
-    0x43 -> skip_number(take(rest, 4))
-    0x44 -> skip_number(take(rest, 8))
-    0x6a | 0x6b | 0x6c | 0x7c | 0x7d | 0x7e -> skip_constant(rest)
-    _ ->
-      fail(
-        reader,
-        "opcode " <> ops.name(code) <> " is not allowed in constant expressions",
-      )
+    0x0b -> Ok(#(functions, rest))
+    0x41 -> number(signed(rest, 32, "i32.const"))
+    0x42 -> number(signed(rest, 64, "i64.const"))
+    0x23 -> number(u32(rest, "global index"))
+    0xd2 -> {
+      use #(function, rest) <- result.try(u32(rest, "function index"))
+      skip_constant(rest, [function, ..functions])
+    }
+    0xd0 -> number(signed(rest, 33, "heap type"))
+    0x43 -> number(take(rest, 4))
+    0x44 -> number(take(rest, 8))
+    0x6a | 0x6b | 0x6c | 0x7c | 0x7d | 0x7e -> skip_constant(rest, functions)
+    0xfb -> {
+      use #(code, rest) <- result.try(u32(rest, "prefixed opcode index"))
+      case code {
+        0 | 1 | 6 | 7 -> number(u32(rest, "type index"))
+        8 -> {
+          use #(_, rest) <- result.try(u32(rest, "array index"))
+          number(u32(rest, "length for array.new_fixed"))
+        }
+        26 | 27 | 28 -> skip_constant(rest, functions)
+        _ -> not_allowed(0xfb00 + code)
+      }
+    }
+    _ -> not_allowed(code)
   }
 }
 
@@ -631,11 +802,6 @@ pub fn is_constant(code: Int) -> Bool {
     ],
     code,
   )
-}
-
-fn skip_number(read: Read(a)) -> Result(Reader, Problem) {
-  use #(_, rest) <- result.try(read)
-  skip_constant(rest)
 }
 
 const most_code = 7_654_321
@@ -680,9 +846,10 @@ fn element_segment(
   })
   let has_kind = has(1) || has(2)
   use #(type_, rest) <- result.try(case has_kind, has(4) {
-    False, _ -> Ok(#(module.func_ref, rest))
+    False, True -> Ok(#(module.func_ref, rest))
+    False, False -> Ok(#(Ref(nullable: False, heap: AnyFunc), rest))
     True, True ->
-      reference_type(rest, module.types, fn(_type) {
+      reference_type(rest, names_of(module.types), fn(_type) {
         "expected a reference type"
       })
     True, False -> {
@@ -704,11 +871,11 @@ fn element_segment(
       let table = tuple_array.get_unchecked(index, module.tables).element
       wrong(reader, !module.is_subtype(type_, of: table), fn() {
         "Element segment of type "
-        <> module.type_name(Some(type_))
+        <> module.type_name(module.types, Some(type_))
         <> " is not a subtype of referenced table "
         <> int.to_string(index)
         <> " (of type "
-        <> module.type_name(Some(table))
+        <> module.type_name(module.types, Some(table))
         <> ")"
       })
     }
@@ -791,7 +958,7 @@ fn function_body(reader: Reader) -> Read(Code) {
 /// what a function's code starts with
 pub fn locals(
   reader: Reader,
-  types: TupleArray(FuncType),
+  types: TupleArray(TypeDef),
 ) -> Read(List(ValueType)) {
   use #(count, rest) <- result.try(u32(reader, "local decls count"))
   use Nil <- result.try(
@@ -799,12 +966,12 @@ pub fn locals(
       "local decls count bigger than remaining function size"
     }),
   )
-  local_groups(rest, types, count, most_locals, [])
+  local_groups(rest, names_of(types), count, most_locals, [])
 }
 
 fn local_groups(
   reader: Reader,
-  types: TupleArray(FuncType),
+  names: Names,
   count: Int,
   room: Int,
   groups: List(List(ValueType)),
@@ -816,13 +983,19 @@ fn local_groups(
   use Nil <- result.try(
     wrong(reader, size > room, fn() { "local count too large" }),
   )
-  use #(type_, rest) <- result.try(value_type(rest, types))
+  use #(type_, rest) <- result.try(value_type(rest, names))
   let groups = [list.repeat(type_, size), ..groups]
-  local_groups(rest, types, count - 1, room - size, groups)
+  local_groups(rest, names, count - 1, room - size, groups)
 }
 
 type Section {
-  Section(module: Module, seen: Int, func_types: List(FuncType), check: Check)
+  Section(
+    module: Module,
+    seen: Int,
+    func_types: List(Signature),
+    check: Check,
+    known: Known,
+  )
 }
 
 // where each section has its place, by its number
@@ -861,7 +1034,11 @@ pub type Check =
 
 /// what starts a module starts with its constant expressions checked, and the
 /// functions are left
-pub fn decode(bytes: BitArray, check: Check) -> Result(Module, Problem) {
+pub fn decode(
+  bytes: BitArray,
+  known: Known,
+  check: Check,
+) -> Result(#(Module, Known), Problem) {
   let reader = Reader(bytes:, end: bit_array.byte_size(bytes))
   use reader <- result.try(word(
     reader,
@@ -891,7 +1068,7 @@ pub fn decode(bytes: BitArray, check: Check) -> Result(Module, Problem) {
     )
   use done <- result.try(sections(
     reader,
-    Section(module:, seen: 0, func_types: [], check:),
+    Section(module:, seen: 0, func_types: [], check:, known:),
   ))
   let module = done.module
   let missing = list.length(done.func_types) - tuple_array.size(module.bodies)
@@ -907,7 +1084,7 @@ pub fn decode(bytes: BitArray, check: Check) -> Result(Module, Problem) {
     0 -> data_count(end, module, 0)
     _ -> Ok(Nil)
   })
-  Module(..module, customs: list.reverse(module.customs))
+  #(Module(..module, customs: list.reverse(module.customs)), done.known)
 }
 
 // how much data there is can be said before
@@ -1032,8 +1209,13 @@ fn section(id: Int, reader: Reader, state: Section) -> Read(Section) {
   let module = state.module
   let types = module.types
   case id {
-    1 ->
-      with(state, type_section(reader), fn(types) { Module(..module, types:) })
+    1 -> {
+      use #(#(types, known), rest) <- result.map(type_section(
+        reader,
+        state.known,
+      ))
+      #(Section(..state, module: Module(..module, types:), known:), rest)
+    }
     2 -> {
       let read =
         vector(reader, "imports count", most_items, import_entry(_, types))
@@ -1134,7 +1316,7 @@ fn section(id: Int, reader: Reader, state: Section) -> Read(Section) {
         "function",
       ))
       use Nil <- result.map(
-        wrong(reader, type_ != FuncType(params: [], results: []), fn() {
+        wrong(reader, type_.type_ != FuncType(params: [], results: []), fn() {
           "invalid start function: non-zero parameter or return count"
         }),
       )
@@ -1225,6 +1407,7 @@ fn table_entry(
   check: Check,
 ) -> Read(#(TableType, Option(Code))) {
   let types = module.types
+  let names = names_of(types)
   let message = fn(_type) { "Only reference types can be used as table types" }
   case reader.bytes {
     <<>> -> fail(reader, "table-with-initializer byte")
@@ -1234,7 +1417,7 @@ fn table_entry(
       use Nil <- result.try(
         wrong(rest, reserved != 0, fn() { "Reserved byte must be 0x00" }),
       )
-      use #(type_, rest) <- result.try(table_type(after, types, message))
+      use #(type_, rest) <- result.try(table_type(after, names, message))
       use #(init, rest) <- result.map(constant(
         rest,
         module,
@@ -1244,11 +1427,11 @@ fn table_entry(
       #(#(type_, Some(init)), rest)
     }
     _ -> {
-      use #(type_, rest) <- result.try(table_type(reader, types, message))
+      use #(type_, rest) <- result.try(table_type(reader, names, message))
       use Nil <- result.map(
         wrong(reader, !module.has_default(type_.element), fn() {
           "Table of non-defaultable table "
-          <> module.type_name(Some(type_.element))
+          <> module.type_name(types, Some(type_.element))
           <> " needs initial value"
         }),
       )

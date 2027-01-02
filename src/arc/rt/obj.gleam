@@ -71,6 +71,30 @@ fn can_grow(shape: types.HeldShape) -> Bool {
 @external(erlang, "arc_rt_obj_ffi", "shape_integrity")
 fn shape_integrity(shape: types.HeldShape) -> Integrity
 
+/// Changing an object that the embedder only lets js hand around throws, whether or
+/// not strict code does it. See `arc/host.opaque_head`
+fn refuse_opaque(st: Agent, shape: types.HeldShape) -> Nil {
+  case is_opaque(shape) {
+    True -> rt_val.throw_type_error(st, opaque_message)
+    False -> Nil
+  }
+}
+
+/// whether an object is one that js can only hand around. See `arc/host.opaque_head`
+pub fn is_opaque_object(st: Agent, h: Handle) -> Bool {
+  case rt_store.cell_get(st, h) {
+    SShapedObject(shape:, ..) -> is_opaque(shape)
+    _ -> False
+  }
+}
+
+fn is_opaque(shape: types.HeldShape) -> Bool {
+  shape_id(shape) == rt_store.opaque_shape
+}
+
+// V8's words, as WebAssembly's structs and arrays are such objects
+const opaque_message = "WebAssembly objects are opaque"
+
 // returns SObject or SShapedObject only
 fn read_object(st: Agent, h: Handle) -> Cell {
   case rt_store.cell_get(st, h) {
@@ -230,7 +254,10 @@ pub fn as_sobject(cell: Cell) -> Cell {
 // write paths call this so the update sees a plain SObject
 pub fn devolve(st: Agent, h: Handle) -> Agent {
   case rt_store.cell_get(st, h) {
-    SShapedObject(..) as s -> rt_store.cell_set(st, h, as_sobject(s))
+    SShapedObject(shape:, ..) as s -> {
+      let Nil = refuse_opaque(st, shape)
+      rt_store.cell_set(st, h, as_sobject(s))
+    }
     _ -> st
   }
 }
@@ -716,6 +743,7 @@ pub fn get_prototype_of(st: Agent, obj: Handle) -> #(Option(Handle), Agent) {
 
 pub type SetProtoFail {
   NotExtensible
+  Opaque
   Cyclic
   Immutable
   TrapRefused
@@ -724,6 +752,7 @@ pub type SetProtoFail {
 pub fn set_proto_fail_message(fail: SetProtoFail) -> String {
   case fail {
     NotExtensible -> "Cannot set prototype of a non-extensible object"
+    Opaque -> opaque_message
     Cyclic -> "Cyclic __proto__ value"
     Immutable -> "Immutable prototype object cannot have its prototype set"
     TrapRefused -> "'setPrototypeOf' on proxy: trap returned falsish"
@@ -739,6 +768,7 @@ pub fn set_prototype_of(
   case read_object(st, obj) {
     // the shape says nothing of the prototype
     SShapedObject(shape:, proto: current, ..) as cell -> {
+      use <- bool.guard(is_opaque(shape), #(Error(Opaque), st))
       use <- bool.guard(new_proto == current, #(Ok(Nil), st))
       use <- bool.guard(shape_integrity(shape) != integrity.True, #(
         Error(NotExtensible),
@@ -1092,7 +1122,10 @@ fn set_on_receiver(
     KHandle(recv_h) -> {
       case read_object(st, recv_h), key {
         SShapedObject(shape:, ..), Index(_) -> {
-          use <- bool.guard(!can_grow(shape), #(False, st))
+          use <- bool.lazy_guard(!can_grow(shape), fn() {
+            let Nil = refuse_opaque(st, shape)
+            #(False, st)
+          })
           set_own(devolve(st, recv_h), recv_h, key, v)
         }
         SShapedObject(shape:, proto:, slots:), _ ->
@@ -1137,7 +1170,10 @@ fn set_own_shaped(
       let slots = shape_slots_set(slots, off, v)
       #(True, rt_store.cell_set(st, h, SShapedObject(shape:, proto:, slots:)))
     }
-    NoSlot | IdTaken if !growing -> #(False, st)
+    NoSlot | IdTaken if !growing -> {
+      let Nil = refuse_opaque(st, shape)
+      #(False, st)
+    }
     IdTaken -> as_dictionary()
     NoSlot ->
       case append_shaped(st, h, shape, proto, slots, key, v) {
@@ -2123,7 +2159,10 @@ pub fn delete_prop(st: Agent, obj: Handle, key: PropertyKey) -> #(Bool, Agent) {
         look_up_shape(shape, key),
         stays_configurable(shape_integrity(shape))
       {
-        NoSlot, _ | IdTaken, _ -> #(True, st)
+        NoSlot, _ | IdTaken, _ -> {
+          let Nil = refuse_opaque(st, shape)
+          #(True, st)
+        }
         SlotAt(..), False -> #(False, st)
         SlotAt(..), True -> {
           use <- option.lazy_unwrap(
@@ -2784,6 +2823,7 @@ fn owns_its_properties(kind: ObjKind) -> Bool {
 fn lock_shaped(st: Agent, h: Handle, level: Integrity) -> Option(Agent) {
   case rt_store.cell_get(st, h) {
     SShapedObject(shape:, proto:, slots:) -> {
+      let Nil = refuse_opaque(st, shape)
       use <- bool.guard(is_locked(shape_integrity(shape), level), Some(st))
       use #(shape, st) <- option.map(locked_shape(st, shape, level))
       rt_store.cell_set(st, h, SShapedObject(shape:, proto:, slots:))
@@ -4226,6 +4266,17 @@ fn write_plain_data(
     enumerable: True,
     configurable: True,
   )
+}
+
+/// whether an object takes private names, which throws if it never takes any
+pub fn takes_private(st: Agent, h: Handle) -> Bool {
+  case read_object(st, h) {
+    SShapedObject(shape:, ..) -> {
+      let Nil = refuse_opaque(st, shape)
+      can_grow(shape)
+    }
+    cell -> cell_extensible(cell)
+  }
 }
 
 /// adds a field (`Private`) or a method (`PrivateMethod`) to an object that

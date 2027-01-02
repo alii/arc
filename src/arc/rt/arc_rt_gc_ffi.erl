@@ -1,7 +1,7 @@
 -module(arc_rt_gc_ffi).
 -export([push_refs/2, push_props_refs/2,
          cell_refs/2, diff_cells/3, diff_refs/3, diffed/1, mark/4, mark_by_key/4,
-         is_marked/2, with_mark/2, push_marked/2, live_entries/3, between_calls/4]).
+         is_marked/2, with_mark/2, push_marked/2, live_entries/3, between_calls/4, lend/2]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -18,6 +18,16 @@ between_calls(St, {?WATCH_TAG, _, NextAt, GcAt, _, _} = Watch, Held, Count)
         element(?AGENT_NEXT_ID, St) < NextAt, element(?AGENT_GC_AT, St) =:= GcAt -> {Watch, St};
         true -> 'arc@rt@gc':between_calls_when_near(St, Watch, Held, Count)
     end.
+
+%% as arc@rt@gc:is_due_in_run has it
+lend(St, Began) ->
+    GcAt = element(?AGENT_GC_AT, St),
+    Due = if
+        GcAt > Began + ?NESTED_ROOM; Began - GcAt >= ?NESTED_ROOM -> GcAt;
+        true -> Began + ?NESTED_ROOM
+    end,
+    {lent, ?SET_AGENT(?AGENT_CELLS, St, none), element(?AGENT_CELLS, St),
+     element(?AGENT_NEXT_ID, St), Due}.
 
 %% walks fun env too so closures keep captured handles alive
 push_refs(Id, Acc) when ?IS_HANDLE(Id) -> [Id | Acc];
@@ -72,6 +82,9 @@ diff_cells(Old, New, Acc) when ?IS_SHAPED(New) ->
 diff_cells(Old, New, Acc) -> diff_refs(Old, New, Acc).
 
 diff_values([V | Old], [V | New], Acc) -> diff_values(Old, New, Acc);
+%% an opaque object can have a long array there
+diff_values([O | Old], [V | New], Acc) when is_tuple(V) ->
+    diff_values(Old, New, diff_changed(O, V, Acc));
 diff_values([_ | Old], [V | New], Acc) -> diff_values(Old, New, push_refs(V, Acc));
 diff_values(_, New, Acc) -> push_refs(New, Acc).
 
@@ -249,9 +262,12 @@ visit(Id, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
             mark(val(Buf, W, val(Proto, W, Rest)), Cells, W, Ix, Bits, Marks, N + 1, Weak);
         {?SBUFFER_TAG, _, Proto} ->
             mark(val(Proto, W, Rest), Cells, W, Ix, Bits, Marks, N + 1, Weak);
+        {{?OPAQUE_SHAPE, _, _, _}, _, {?VEC_TAG, Size, _, _, _, _} = Vec} ->
+            mark(dense(Vec, W, Rest), Cells, W, Ix, Bits, Marks, N + 1 + (Size bsr ?ELEMENTS_PER_CELL_BITS),
+                 Weak);
         Cell when ?IS_SHAPED(Cell) ->
             Rest1 = proto(?SHAPED_PROTO(Cell), W, Rest),
-            mark(shaped(Cell, W, Rest1), Cells, W, Ix, Bits, Marks, N + 1, Weak);
+            mark(shaped(Cell, W, Rest1), Cells, W, Ix, Bits, Marks, N + shaped_weight(Cell), Weak);
         ?STORE_FREE_CELL -> mark(Rest, Cells, W, Ix, Bits, Marks, N + 1, Weak);
         {?EPHEMERON, Refs, Cell} ->
             visit_other(Id, Cell, Refs ++ Rest, Cells, W, Ix, Bits, Marks, N, Weak);
@@ -293,10 +309,19 @@ weight({?SOBJECT_TAG, _, _, Props, Elems, _}) when ?MAY_BE_LARGE(Props, Elems) -
     1 + (arc_rt_store_ffi:much_in(Props, Elems) bsr ?ELEMENTS_PER_CELL_BITS);
 weight(_) -> 1.
 
+%% only an opaque object can have much
+shaped_weight(Cell) when tuple_size(element(1, Cell)) =:= 2 -> 1;
+shaped_weight({_, _, {untraced, Vec}}) -> untraced_weight(Vec);
+shaped_weight({_, _, _, {untraced, Vec}}) -> untraced_weight(Vec);
+shaped_weight(_) -> 1.
+
+untraced_weight({?VEC_TAG, Size, _, _, _, _}) -> 1 + (Size bsr ?ELEMENTS_PER_CELL_BITS);
+untraced_weight(_) -> 1.
+
 proto({?SOME, Id}, W, Acc) when Id >= W -> [Id | Acc];
 proto(_, _, Acc) -> Acc.
 
--compile({inline, [proto/3, val/3, weight/1]}).
+-compile({inline, [proto/3, val/3, weight/1, shaped_weight/1]}).
 val(Id, W, Acc) when ?IS_HANDLE(Id), Id >= W -> [Id | Acc];
 val({?STR_TAG, _, _, _}, _, Acc) -> Acc;
 val(V, _, Acc) when is_integer(V); is_atom(V); is_binary(V); is_float(V) -> Acc;

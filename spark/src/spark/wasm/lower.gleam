@@ -14,10 +14,13 @@ import spark/wasm/code.{
 }
 import spark/wasm/decode.{type Reader, Reader, byte, fail, signed, u32}
 import spark/wasm/module.{
-  type Code, type FuncType, type Limits, type Module, type Problem,
-  type ValueType, F32, F64, FuncOf, FuncType, I32, I64, Problem, Ref, type_name,
+  type Code, type Defined, type Field, type FuncType, type Limits, type Module,
+  type Problem, type Signature, type Storage, type TypeDef, type ValueType,
+  AnyArray, ArrayContent, F32, F64, Field, FuncType, I32, I64, Of, Packed16,
+  Packed8, Problem, Ref, StructContent, TypeDef, V128, Whole, type_name,
 }
 import spark/wasm/ops.{type Op}
+import spark/wasm/types
 
 /// something on the stack. Its type isn't known where the code can't be reached
 type Entry {
@@ -56,6 +59,9 @@ const on_tables = 4
 
 // something can be wrong with it, so it has to come before what shows
 const can_fail = 8
+
+// what can change in structs and arrays
+const on_objects = 16
 
 type Kind {
   Plain
@@ -126,6 +132,8 @@ type State {
     /// the instruction that it's at
     now: Place,
     handling: Handling,
+    /// the module's, for messages
+    types: TupleArray(TypeDef),
   )
 }
 
@@ -146,7 +154,7 @@ fn null() -> Value
 
 /// the functions that code may make a reference to, since something other than code
 /// names them
-pub fn declared(module: Module) -> Done(Set(Int)) {
+pub fn declared(module: Module) -> Set(Int) {
   let from_exports =
     list.filter_map(module.exports, fn(export) {
       case export.kind {
@@ -158,27 +166,14 @@ pub fn declared(module: Module) -> Done(Set(Int)) {
     list.flat_map(tuple_array.to_list(module.elements), fn(segment) {
       case segment.items {
         module.Functions(indices) -> indices
-        module.Expressions(codes) -> list.filter_map(codes, referenced)
+        module.Expressions(codes) -> list.flat_map(codes, decode.functions_in)
       }
     })
-  let in_globals = list.filter_map(module.global_inits, referenced)
+  let in_globals = list.flat_map(module.global_inits, decode.functions_in)
   let in_tables =
-    list.filter_map(module.table_inits, fn(init) {
-      option.to_result(init, Nil) |> result.try(referenced)
-    })
+    option.values(module.table_inits) |> list.flat_map(decode.functions_in)
   list.flatten([from_exports, in_items, in_globals, in_tables])
   |> set.from_list
-  |> Ok
-}
-
-fn referenced(code: Code) -> Result(Int, Nil) {
-  case code.bytes {
-    <<0xd2, rest:bytes>> ->
-      u32(Reader(bytes: rest, end: 0), "function index")
-      |> result.map(fn(read) { read.0 })
-      |> result.replace_error(Nil)
-    _ -> Error(Nil)
-  }
 }
 
 /// the code of one of the module's own functions, by its place among those
@@ -190,7 +185,8 @@ pub fn function(
 ) -> Done(#(Function, Handling)) {
   let imported =
     tuple_array.size(module.functions) - tuple_array.size(module.bodies)
-  let assert Some(type_) = tuple_array.get(imported + index, module.functions)
+  let assert Some(module.Signature(type_:, ..)) =
+    tuple_array.get(imported + index, module.functions)
   let assert Some(code) = tuple_array.get(index, module.bodies)
   let reader =
     Reader(
@@ -243,6 +239,7 @@ pub fn function(
       unset:,
       now: Place(0, 0),
       handling:,
+      types: module.types,
     )
   use state <- result.try(instructions(state, scope))
   case state.reader.bytes {
@@ -266,24 +263,24 @@ pub fn function(
   }
 }
 
-/// a constant expression of this type
+/// a constant expression of this type, as a function that gives its value
 pub fn constant(
   module: Module,
   code: Code,
   type_: ValueType,
-) -> Done(Expression) {
+) -> Done(Function) {
   let reader =
     Reader(
       bytes: code.bytes,
       end: code.offset + bit_array.byte_size(code.bytes),
     )
-  let all = list.repeat(Nil, tuple_array.size(module.functions))
   let scope =
     Scope(
       module:,
       locals: tuple_array.from_list([]),
       first: 2,
-      declared: set.from_list(list.index_map(all, fn(_nil, index) { index })),
+      // what it names is declared by that
+      declared: set.new(),
       is_constant: True,
     )
   let frame =
@@ -314,17 +311,21 @@ pub fn constant(
       unset: set.new(),
       now: Place(0, 0),
       handling: NoHandling,
+      types: module.types,
     )
-  use state <- result.try(instructions(state, scope))
-  case state.steps {
-    [code.Return([value])] -> Ok(value)
-    _ -> fail(reader, "expected one value in a constant expression")
-  }
+  use state <- result.map(instructions(state, scope))
+  code.Function(
+    params: 0,
+    results: 1,
+    rest: list.repeat(integer(0), state.highest),
+    loops: 0,
+    steps: list.reverse(state.steps),
+  )
 }
 
 fn default(type_: ValueType) -> Value {
   case type_ {
-    I32 | I64 -> integer(0)
+    I32 | I64 | V128 -> integer(0)
     F32 | F64 -> f64_from_bits(0)
     Ref(..) -> null()
   }
@@ -416,11 +417,11 @@ fn is_right(
         <> "["
         <> int.to_string(index)
         <> "] expected type "
-        <> type_name(Some(wanted))
+        <> type_name(state.types, Some(wanted))
         <> ", found "
         <> ops.name(code)
         <> " of type "
-        <> type_name(entry.type_)
+        <> type_name(state.types, entry.type_)
       Error(Problem(message:, offset:))
     }
   }
@@ -527,9 +528,9 @@ fn merged(
             <> "["
             <> int.to_string(index)
             <> "] (expected "
-            <> type_name(Some(type_))
+            <> type_name(state.types, Some(type_))
             <> ", got "
-            <> type_name(entry.type_)
+            <> type_name(state.types, entry.type_)
             <> ")"
           // V8 has a short way for these, which says another place
           case what, entry.from {
@@ -673,9 +674,9 @@ fn block_type(state: State, scope: Scope) -> Done(#(FuncType, State)) {
         33,
         "block type index",
       ))
-      case index < 0, tuple_array.get(index, types) {
-        False, Some(type_) -> Ok(#(type_, State(..state, reader:)))
-        _, _ ->
+      case types.function(types, index) {
+        Some(signature) -> Ok(#(signature.type_, State(..state, reader:)))
+        None ->
           fail(
             state.reader,
             "block type index "
@@ -685,7 +686,10 @@ fn block_type(state: State, scope: Scope) -> Done(#(FuncType, State)) {
       }
     }
     _ -> {
-      use #(type_, reader) <- result.map(decode.value_type(state.reader, types))
+      use #(type_, reader) <- result.map(decode.value_type(
+        state.reader,
+        decode.names_of(types),
+      ))
       #(FuncType(params: [], results: [type_]), State(..state, reader:))
     }
   }
@@ -801,7 +805,7 @@ fn next_arm(state: State, frame: Frame, kind: Kind) -> State {
 fn end_block(state: State, scope: Scope) -> Done(State) {
   let assert [frame, ..outer] = state.frames
   use Nil <- result.try(case frame.kind {
-    IfYes(..) -> without_else(frame)
+    IfYes(..) -> without_else(state, frame)
     _ -> Ok(Nil)
   })
   let before = state.stack
@@ -847,7 +851,7 @@ fn made_by(stack: List(Entry), before: List(Entry), count: Int) -> List(Entry) {
 }
 
 // what goes into an `if` also has to do as what comes out
-fn without_else(frame: Frame) -> Done(Nil) {
+fn without_else(state: State, frame: Frame) -> Done(Nil) {
   let offset = frame.start.offset
   use <- bool.lazy_guard(
     list.length(frame.params) != list.length(frame.results),
@@ -868,9 +872,9 @@ fn without_else(frame: Frame) -> Done(Nil) {
       "type error in merge["
       <> int.to_string(index)
       <> "] (expected "
-      <> type_name(Some(wanted))
+      <> type_name(state.types, Some(wanted))
       <> ", got "
-      <> type_name(Some(has))
+      <> type_name(state.types, Some(has))
       <> ")"
     Error(Problem(message:, offset:))
   })
@@ -885,7 +889,7 @@ fn handler(
 ) -> Catch {
   let count =
     option.then(tag, tuple_array.get(_, scope.module.tags))
-    |> option.map(fn(type_) { list.length(type_.params) })
+    |> option.map(fn(tag) { list.length(tag.type_.params) })
     |> option.unwrap(0)
   code.Catch(
     tag:,
@@ -1062,8 +1066,9 @@ fn call(
   state: State,
   scope: Scope,
   callee: Callee,
-  type_: FuncType,
+  signature: Signature,
 ) -> Done(State) {
+  let type_ = signature.type_
   use #(arguments, state) <- result.map(pop_all(state, type_.params))
   let to = places(scope, state.height, list.length(type_.results))
   let state =
@@ -1081,8 +1086,9 @@ fn tail_call(
   state: State,
   scope: Scope,
   callee: Callee,
-  type_: FuncType,
+  signature: Signature,
 ) -> Done(State) {
+  let type_ = signature.type_
   let assert Ok(outermost) = list.last(state.frames)
   let fits =
     list.length(type_.results) == list.length(outermost.results)
@@ -1123,6 +1129,18 @@ fn with_index(
         _ -> "invalid " <> what <> " index: " <> index
       })
     }
+  }
+}
+
+fn with_signature(
+  state: State,
+  then: fn(State, Signature) -> Done(State),
+) -> Done(State) {
+  use #(index, reader) <- result.try(u32(state.reader, "signature index"))
+  case types.function(state.types, index) {
+    Some(signature) -> then(State(..state, reader:), signature)
+    None ->
+      fail(state.reader, "invalid signature index: " <> int.to_string(index))
   }
 }
 
@@ -1289,13 +1307,30 @@ fn set_local(state: State, scope: Scope, at: Int, entry: Entry) -> State {
       case step {
         code.Set(at: to, value:) if to == own ->
           State(..settled, steps: [code.Set(at:, value:), ..before])
-        code.Call(callee:, arguments:, to: [to]) if to == own -> {
-          let step = code.Call(callee:, arguments:, to: [at])
-          State(..settled, steps: [step, ..before])
-        }
-        _ -> plain()
+        _ ->
+          case redirected(step, own, at) {
+            Some(step) -> State(..settled, steps: [step, ..before])
+            None -> plain()
+          }
       }
     _, _ -> plain()
+  }
+}
+
+// the same with what it makes in another place
+fn redirected(step: Step, own: Int, at: Int) -> Option(Step) {
+  case step {
+    code.Call(callee:, arguments:, to: [to]) if to == own ->
+      Some(code.Call(callee:, arguments:, to: [at]))
+    code.StructNew(to:, ..) if to == own -> Some(code.StructNew(..step, to: at))
+    code.ArrayNew(to:, ..) if to == own -> Some(code.ArrayNew(..step, to: at))
+    code.ArrayNewFixed(to:, ..) if to == own ->
+      Some(code.ArrayNewFixed(..step, to: at))
+    code.ArrayNewData(to:, ..) if to == own ->
+      Some(code.ArrayNewData(..step, to: at))
+    code.ArrayNewElements(to:, ..) if to == own ->
+      Some(code.ArrayNewElements(..step, to: at))
+    _ -> None
   }
 }
 
@@ -1437,7 +1472,7 @@ fn other_instruction(state: State, scope: Scope, code: Int) -> Done(State) {
     0x18 -> hand_on(state, scope)
     0x08 -> {
       use state, tag, type_ <- with_index(state, module.tags, "tag")
-      use #(values, state) <- result.map(pop_all(state, type_.params))
+      use #(values, state) <- result.map(pop_all(state, type_.type_.params))
       settle_dependents(state, scope, can_fail)
       |> emit(code.Throw(tag:, values: expressions(values)))
       |> dead
@@ -1485,7 +1520,7 @@ fn other_instruction(state: State, scope: Scope, code: Int) -> Done(State) {
       }
     }
     0x11 | 0x13 -> {
-      use state, _, type_ <- with_index(state, module.types, "signature")
+      use state, type_ <- with_signature(state)
       use state, table, table_type <- with_index(state, module.tables, "table")
       use <- bool.lazy_guard(
         !module.is_subtype(table_type.element, of: module.func_ref),
@@ -1499,15 +1534,15 @@ fn other_instruction(state: State, scope: Scope, code: Int) -> Done(State) {
       let wanted = module.address_type(table_type.limits)
       use #(index, state) <- result.try(pop(state, wanted))
       let index = address(table_type.limits, index.expression)
-      let callee = code.InTable(table:, index:, type_:)
+      let callee = code.InTable(table:, index:, type_: type_.defined)
       case code {
         0x11 -> call(state, scope, callee, type_)
         _ -> tail_call(state, scope, callee, type_)
       }
     }
     0x14 | 0x15 -> {
-      use state, _, type_ <- with_index(state, module.types, "signature")
-      let wanted = Ref(nullable: True, heap: FuncOf(type_))
+      use state, type_ <- with_signature(state)
+      let wanted = Ref(nullable: True, heap: Of(type_.defined))
       use #(function, state) <- result.try(pop(state, wanted))
       let callee = code.Reference(function: function.expression)
       case code {
@@ -1536,7 +1571,10 @@ fn other_instruction(state: State, scope: Scope, code: Int) -> Done(State) {
           "Invalid number of types. Select accepts exactly one type",
         )
       })
-      use #(type_, reader) <- result.try(decode.value_type(reader, module.types))
+      use #(type_, reader) <- result.try(decode.value_type(
+        reader,
+        decode.names_of(module.types),
+      ))
       select(State(..state, reader:), scope, Some(type_))
     }
     0x1f -> {
@@ -1615,7 +1653,7 @@ fn other_instruction(state: State, scope: Scope, code: Int) -> Done(State) {
     0xd0 -> {
       use #(heap, reader) <- result.map(decode.heap_type(
         state.reader,
-        module.types,
+        decode.names_of(module.types),
       ))
       let type_ = Ref(nullable: True, heap:)
       State(..state, reader:)
@@ -1624,7 +1662,7 @@ fn other_instruction(state: State, scope: Scope, code: Int) -> Done(State) {
     0xd1 -> {
       use #(entry, state) <- result.try(pop_any(state))
       case entry.type_ {
-        Some(I32) | Some(I64) | Some(F32) | Some(F64) ->
+        Some(I32) | Some(I64) | Some(F32) | Some(F64) | Some(V128) ->
           fail(state.reader, "ref.is_null[0] expected reference type")
         _ -> {
           let value = code.Unary(op: ops.RefIsNull, value: entry.expression)
@@ -1634,14 +1672,33 @@ fn other_instruction(state: State, scope: Scope, code: Int) -> Done(State) {
     }
     0xd2 -> {
       use state, index, type_ <- with_index(state, module.functions, "function")
-      use <- bool.lazy_guard(!set.contains(scope.declared, index), fn() {
+      let is_declared = scope.is_constant || set.contains(scope.declared, index)
+      use <- bool.lazy_guard(!is_declared, fn() {
         fail_after(
           state,
           "undeclared reference to function #" <> int.to_string(index),
         )
       })
-      let type_ = Ref(nullable: False, heap: FuncOf(type_))
+      let type_ = Ref(nullable: False, heap: Of(type_.defined))
       Ok(push_value(state, type_, code.RefFunc(index:), [], nothing))
+    }
+    0xd3 -> {
+      use #(other, state) <- result.try(pop_any(state))
+      use #(one, state) <- result.try(pop_any(state))
+      use Nil <- result.try(check_equal(state, one, 0))
+      use Nil <- result.map(check_equal(state, other, 1))
+      // they are integers or null
+      push_value(
+        state,
+        I32,
+        code.Binary(
+          op: ops.I64Eq,
+          left: one.expression,
+          right: other.expression,
+        ),
+        both(one.reads, other.reads),
+        int.bitwise_or(one.depends, other.depends),
+      )
     }
     0xd4 -> {
       use #(entry, state) <- result.try(pop_any(state))
@@ -1671,7 +1728,24 @@ fn other_instruction(state: State, scope: Scope, code: Int) -> Done(State) {
     }
     0xfd -> fail(state.reader, "Wasm SIMD unsupported")
     0xfe -> fail(state.reader, "atomic operations aren't supported")
-    0xfb -> fail(state.reader, "garbage-collected types aren't supported")
+    0xfb -> {
+      use #(code, reader) <- result.try(u32(
+        state.reader,
+        "prefixed opcode index",
+      ))
+      let now = Place(code: 0xfb00 + code, offset: state.now.offset)
+      let state = State(..state, reader:, now:)
+      let is_allowed = !scope.is_constant || is_constant_gc(code)
+      use <- bool.lazy_guard(!is_allowed, fn() {
+        fail_here(
+          state,
+          "opcode "
+            <> ops.name(now.code)
+            <> " is not allowed in constant expressions",
+        )
+      })
+      gc_instruction(state, scope, code)
+    }
     _ -> unknown(state, code)
   }
 }
@@ -1739,6 +1813,801 @@ fn branch_on_null(state: State, scope: Scope, is_null: Bool) -> Done(State) {
       state
     }
   }
+}
+
+// --- structs and arrays
+
+fn is_constant_gc(code: Int) -> Bool {
+  case code {
+    0 | 1 | 6 | 7 | 8 | 26 | 27 | 28 -> True
+    _ -> False
+  }
+}
+
+fn gc_instruction(state: State, scope: Scope, code: Int) -> Done(State) {
+  case code {
+    0 | 1 -> {
+      use state, index, type_, fields <- with_struct(state)
+      let fields = tuple_array.to_list(fields)
+      use #(values, state) <- result.map(case code {
+        0 -> {
+          let types =
+            list.map(fields, fn(field) { module.unpacked(field.storage) })
+          pop_all(state, types)
+        }
+        _ -> {
+          use Nil <- result.map(all_default(state, index, fields, 0))
+          #(list.map(fields, default_entry(state, _)), state)
+        }
+      })
+      let packed =
+        list.map2(fields, values, fn(field, value) {
+          packed(field.storage, value.expression)
+        })
+      let can_trap = list.any(values, can_go_wrong)
+      use to <- make(state, scope, type_, can_trap)
+      code.StructNew(type_:, values: packed, to:)
+    }
+    2 | 3 | 4 -> {
+      use state, index, type_, fields <- with_struct(state)
+      use state, at, field <- with_field(state, fields)
+      let Field(storage:, is_mutable:) = field
+      let what = fn() {
+        "Field " <> int.to_string(at) <> " of type " <> int.to_string(index)
+      }
+      use Nil <- result.try(is_read_right(state, storage, code - 2, what))
+      let type_ = Ref(nullable: True, heap: Of(type_))
+      use #(object, state) <- result.map(pop(state, type_))
+      let read = code.StructGet(field: at, object: object.expression)
+      let depends = case is_mutable {
+        True -> on_objects
+        False -> nothing
+      }
+      let depends =
+        depends
+        |> int.bitwise_or(object.depends)
+        |> int.bitwise_or(of_null(object))
+      push_value(
+        state,
+        module.unpacked(storage),
+        extended(storage, code == 3, read),
+        object.reads,
+        depends,
+      )
+    }
+    5 -> {
+      use state, index, type_, fields <- with_struct(state)
+      use state, at, field <- with_field(state, fields)
+      use <- bool.lazy_guard(!field.is_mutable, fn() {
+        fail_here(
+          state,
+          "struct.set: Field "
+            <> int.to_string(at)
+            <> " of type "
+            <> int.to_string(index)
+            <> " is immutable.",
+        )
+      })
+      let types = [
+        Ref(nullable: True, heap: Of(type_)),
+        module.unpacked(field.storage),
+      ]
+      use #(entries, state) <- result.map(pop_all(state, types))
+      let assert [object, value] = entries
+      change(
+        state,
+        scope,
+        code.StructSet(
+          field: at,
+          object: object.expression,
+          value: packed(field.storage, value.expression),
+        ),
+      )
+    }
+    6 | 7 -> {
+      use state, index, type_, field <- with_array(state)
+      let storage = field.storage
+      use #(value, size, state) <- result.map(case code {
+        6 -> {
+          let types = [module.unpacked(storage), I32]
+          use #(entries, state) <- result.map(pop_all(state, types))
+          let assert [value, size] = entries
+          #(value, size, state)
+        }
+        _ -> {
+          use <- bool.lazy_guard(!has_default(field), fn() {
+            fail_here(
+              state,
+              "array.new_default: array type "
+                <> int.to_string(index)
+                <> " has non-defaultable element type "
+                <> storage_name(state, storage),
+            )
+          })
+          use #(size, state) <- result.map(pop(state, I32))
+          #(default_entry(state, field), size, state)
+        }
+      })
+      use to <- make(state, scope, type_, True)
+      code.ArrayNew(
+        type_:,
+        kind: kind_of(storage),
+        value: packed(storage, value.expression),
+        size: size.expression,
+        to:,
+      )
+    }
+    8 -> {
+      use state, _, type_, field <- with_array(state)
+      use #(count, reader) <- result.try(u32(
+        state.reader,
+        "length for array.new_fixed",
+      ))
+      let state = State(..state, reader:)
+      use <- bool.lazy_guard(count > most_fixed, fn() {
+        fail_here(
+          state,
+          "Requested length "
+            <> int.to_string(count)
+            <> " for array.new_fixed too large, maximum is "
+            <> int.to_string(most_fixed),
+        )
+      })
+      let storage = field.storage
+      let types = list.repeat(module.unpacked(storage), count)
+      use #(values, state) <- result.map(pop_all(state, types))
+      let packed =
+        list.map(values, fn(value) { packed(storage, value.expression) })
+      use to <- make(state, scope, type_, list.any(values, can_go_wrong))
+      code.ArrayNewFixed(type_:, kind: kind_of(storage), values: packed, to:)
+    }
+    9 -> {
+      use state, index, type_, field <- with_array(state)
+      use #(data, state) <- result.try(data_index(state, scope.module))
+      use Nil <- result.try(is_numeric(state, index, field))
+      use #(entries, state) <- result.map(pop_all(state, [I32, I32]))
+      let assert [from, size] = entries
+      use to <- make(state, scope, type_, True)
+      code.ArrayNewData(
+        type_:,
+        storage: field.storage,
+        data:,
+        from: from.expression,
+        size: size.expression,
+        to:,
+      )
+    }
+    10 -> {
+      use state, index, type_, field <- with_array(state)
+      use state, elements <- with_elements(state, scope, index, field)
+      use #(entries, state) <- result.map(pop_all(state, [I32, I32]))
+      let assert [from, size] = entries
+      use to <- make(state, scope, type_, True)
+      code.ArrayNewElements(
+        type_:,
+        elements:,
+        from: from.expression,
+        size: size.expression,
+        to:,
+      )
+    }
+    11 | 12 | 13 -> {
+      use state, index, type_, field <- with_array(state)
+      let Field(storage:, is_mutable:) = field
+      let what = fn() { "Array type " <> int.to_string(index) }
+      use Nil <- result.try(is_read_right(state, storage, code - 11, what))
+      let types = [Ref(nullable: True, heap: Of(type_)), I32]
+      use #(entries, state) <- result.map(pop_all(state, types))
+      let assert [array, at] = entries
+      let read =
+        code.ArrayGet(
+          kind: kind_of(storage),
+          array: array.expression,
+          index: at.expression,
+        )
+      let depends = case is_mutable {
+        True -> on_objects + can_fail
+        False -> can_fail
+      }
+      push_value(
+        state,
+        module.unpacked(storage),
+        extended(storage, code == 12, read),
+        both(array.reads, at.reads),
+        depends
+          |> int.bitwise_or(array.depends)
+          |> int.bitwise_or(at.depends),
+      )
+    }
+    14 -> {
+      use state, index, type_, field <- with_array(state)
+      use Nil <- result.try(
+        is_mutable(state, field, fn() {
+          "array.set: Array type " <> int.to_string(index) <> " is immutable"
+        }),
+      )
+      let storage = field.storage
+      let array = Ref(nullable: True, heap: Of(type_))
+      let types = [array, I32, module.unpacked(storage)]
+      use #(entries, state) <- result.map(pop_all(state, types))
+      let assert [array, at, value] = entries
+      change(
+        state,
+        scope,
+        code.ArraySet(
+          kind: kind_of(storage),
+          array: array.expression,
+          index: at.expression,
+          value: packed(storage, value.expression),
+        ),
+      )
+    }
+    15 -> {
+      let wanted = Ref(nullable: True, heap: AnyArray)
+      use #(array, state) <- result.map(pop(state, wanted))
+      let length = code.ArrayLength(array: array.expression)
+      let depends = int.bitwise_or(array.depends, of_null(array))
+      push_value(state, I32, length, array.reads, depends)
+    }
+    16 -> {
+      use state, index, type_, field <- with_array(state)
+      use Nil <- result.try(
+        is_mutable(state, field, fn() {
+          "array.init: Array type #" <> int.to_string(index) <> " is immutable"
+        }),
+      )
+      let storage = field.storage
+      let array = Ref(nullable: True, heap: Of(type_))
+      let types = [array, I32, module.unpacked(storage), I32]
+      use #(entries, state) <- result.map(pop_all(state, types))
+      let assert [array, at, value, size] = entries
+      change(
+        state,
+        scope,
+        code.ArrayFill(
+          kind: kind_of(storage),
+          array: array.expression,
+          at: at.expression,
+          value: packed(storage, value.expression),
+          size: size.expression,
+        ),
+      )
+    }
+    17 -> array_copy(state, scope)
+    18 -> {
+      use state, index, type_, field <- with_array(state)
+      use #(data, state) <- result.try(data_index(state, scope.module))
+      use Nil <- result.try(
+        is_mutable(state, field, fn() {
+          "array.init_data can only be used with mutable arrays, found array type #"
+          <> int.to_string(index)
+          <> " instead"
+        }),
+      )
+      use Nil <- result.try(is_numeric(state, index, field))
+      use array, at, from, size <- initialised(state, scope, type_)
+      let storage = field.storage
+      code.ArrayInitData(storage:, data:, array:, at:, from:, size:)
+    }
+    19 -> {
+      use state, index, type_, field <- with_array(state)
+      use state, elements <- with_elements(state, scope, index, field)
+      use Nil <- result.try(
+        is_mutable(state, field, fn() {
+          "array.init_elem can only be used with mutable arrays, found array type #"
+          <> int.to_string(index)
+          <> " instead"
+        }),
+      )
+      use array, at, from, size <- initialised(state, scope, type_)
+      code.ArrayInitElements(elements:, array:, at:, from:, size:)
+    }
+    20 | 21 | 22 | 23 -> cast(state, code)
+    24 | 25 -> branch_on_cast(state, scope, code == 24)
+    26 | 27 -> {
+      let #(from, to) = case code {
+        26 -> #(module.AnyExtern, module.Any)
+        _ -> #(module.Any, module.AnyExtern)
+      }
+      use #(entry, state) <- result.map(pop(
+        state,
+        Ref(nullable: True, heap: from),
+      ))
+      let type_ = Ref(nullable: is_nullable(entry), heap: to)
+      let value = case code {
+        26 -> code.Unary(op: ops.AnyConvertExtern, value: entry.expression)
+        _ -> entry.expression
+      }
+      push_value(state, type_, value, entry.reads, entry.depends)
+    }
+    28 -> {
+      use #(entry, state) <- result.map(pop(state, I32))
+      let value = code.Unary(op: ops.RefI31, value: entry.expression)
+      let type_ = Ref(nullable: False, heap: module.I31)
+      push_value(state, type_, value, entry.reads, entry.depends)
+    }
+    29 | 30 -> {
+      let wanted = Ref(nullable: True, heap: module.I31)
+      use #(entry, state) <- result.map(pop(state, wanted))
+      let op = case code {
+        29 -> ops.I31GetS
+        _ -> ops.I31GetU
+      }
+      let value = code.Unary(op:, value: entry.expression)
+      let depends = int.bitwise_or(entry.depends, of_null(entry))
+      push_value(state, I32, value, entry.reads, depends)
+    }
+    _ -> unknown(state, state.now.code)
+  }
+}
+
+const most_fixed = 10_000
+
+fn with_struct(
+  state: State,
+  then: fn(State, Int, Defined, TupleArray(Field)) -> Done(State),
+) -> Done(State) {
+  use #(index, reader) <- result.try(u32(state.reader, "struct index"))
+  case tuple_array.get(index, state.types) {
+    Some(TypeDef(defined:, content: StructContent(fields:), ..)) ->
+      then(State(..state, reader:), index, defined, fields)
+    _ -> fail(state.reader, "invalid struct index: " <> int.to_string(index))
+  }
+}
+
+fn with_field(
+  state: State,
+  fields: TupleArray(Field),
+  then: fn(State, Int, Field) -> Done(State),
+) -> Done(State) {
+  use #(index, reader) <- result.try(u32(state.reader, "field index"))
+  case tuple_array.get(index, fields) {
+    Some(field) -> then(State(..state, reader:), index, field)
+    None -> fail(state.reader, "invalid field index: " <> int.to_string(index))
+  }
+}
+
+fn with_array(
+  state: State,
+  then: fn(State, Int, Defined, Field) -> Done(State),
+) -> Done(State) {
+  use #(index, reader) <- result.try(u32(state.reader, "array index"))
+  case tuple_array.get(index, state.types) {
+    Some(TypeDef(defined:, content: ArrayContent(field), ..)) ->
+      then(State(..state, reader:), index, defined, field)
+    _ -> fail(state.reader, "invalid array index: " <> int.to_string(index))
+  }
+}
+
+// elements that can go into such an array
+fn with_elements(
+  state: State,
+  scope: Scope,
+  index: Int,
+  field: Field,
+  then: fn(State, Int) -> Done(State),
+) -> Done(State) {
+  use state, elements, segment <- with_index(
+    state,
+    scope.module.elements,
+    "element segment",
+  )
+  let name = ops.name(state.now.code)
+  case field.storage {
+    Whole(Ref(..) as wanted) -> {
+      let fits = module.is_subtype(segment.type_, of: wanted)
+      use <- bool.lazy_guard(!fits, fn() {
+        fail_here(
+          state,
+          name
+            <> ": segment type "
+            <> type_name(state.types, Some(segment.type_))
+            <> " is not a subtype of array element type "
+            <> type_name(state.types, Some(wanted)),
+        )
+      })
+      then(state, elements)
+    }
+    _ ->
+      fail_here(
+        state,
+        name
+          <> " can only be used with reference-type arrays, found array type #"
+          <> int.to_string(index)
+          <> " instead",
+      )
+  }
+}
+
+fn is_numeric(state: State, index: Int, field: Field) -> Done(Nil) {
+  case field.storage {
+    Whole(Ref(..)) ->
+      fail_here(
+        state,
+        ops.name(state.now.code)
+          <> " can only be used with numeric-type arrays, found array type #"
+          <> int.to_string(index)
+          <> " instead",
+      )
+    _ -> Ok(Nil)
+  }
+}
+
+fn is_mutable(
+  state: State,
+  field: Field,
+  message: fn() -> String,
+) -> Done(Nil) {
+  case field.is_mutable {
+    True -> Ok(Nil)
+    False -> fail_here(state, message())
+  }
+}
+
+// `way` is 0 for the instruction that reads something whole
+fn is_read_right(
+  state: State,
+  storage: Storage,
+  way: Int,
+  what: fn() -> String,
+) -> Done(Nil) {
+  let plain = case state.now.code {
+    code if code < 0xfb05 -> "struct.get"
+    _ -> "array.get"
+  }
+  let problem = case storage, way {
+    Whole(_), 0 -> None
+    Whole(_), _ -> Some(#("non-packed", "Use " <> plain <> " instead."))
+    Packed8, 0 | Packed16, 0 -> {
+      let instead = "Use " <> plain <> "_s or " <> plain <> "_u instead."
+      Some(#("packed", instead))
+    }
+    Packed8, _ | Packed16, _ -> None
+  }
+  case problem {
+    None -> Ok(Nil)
+    Some(#(kind, instead)) ->
+      fail_here(
+        state,
+        ops.name(state.now.code)
+          <> ": "
+          <> what()
+          <> " has "
+          <> kind
+          <> " type "
+          <> storage_name(state, storage)
+          <> ". "
+          <> instead,
+      )
+  }
+}
+
+fn storage_name(state: State, storage: Storage) -> String {
+  case storage {
+    Packed8 -> "i8"
+    Packed16 -> "i16"
+    Whole(type_) -> type_name(state.types, Some(type_))
+  }
+}
+
+fn kind_of(storage: Storage) -> code.Elements {
+  case storage {
+    Packed8 -> code.Bytes
+    Packed16 -> code.Shorts
+    Whole(Ref(..)) -> code.References
+    Whole(_) -> code.Numbers
+  }
+}
+
+// what a field keeps of a value
+fn packed(storage: Storage, value: Expression) -> Expression {
+  let masked = fn(mask) {
+    case value {
+      code.Const(number) ->
+        code.Const(integer(int.bitwise_and(as_integer(number), mask)))
+      _ ->
+        code.Binary(
+          op: ops.I32And,
+          left: value,
+          right: code.Const(integer(mask)),
+        )
+    }
+  }
+  case storage {
+    Whole(_) -> value
+    Packed8 -> masked(0xff)
+    Packed16 -> masked(0xffff)
+  }
+}
+
+@external(erlang, "spark_wasm_numbers_ffi", "integer")
+fn as_integer(value: Value) -> Int
+
+fn extended(
+  storage: Storage,
+  is_signed: Bool,
+  value: Expression,
+) -> Expression {
+  case storage, is_signed {
+    Packed8, True -> code.Unary(op: ops.I32Extend8S, value:)
+    Packed16, True -> code.Unary(op: ops.I32Extend16S, value:)
+    _, _ -> value
+  }
+}
+
+fn has_default(field: Field) -> Bool {
+  module.has_default(module.unpacked(field.storage))
+}
+
+fn all_default(
+  state: State,
+  index: Int,
+  fields: List(Field),
+  at: Int,
+) -> Done(Nil) {
+  case fields {
+    [] -> Ok(Nil)
+    [field, ..fields] ->
+      case has_default(field) {
+        True -> all_default(state, index, fields, at + 1)
+        False ->
+          fail_here(
+            state,
+            "struct.new_default: struct type "
+              <> int.to_string(index)
+              <> " has field "
+              <> int.to_string(at)
+              <> " of non-defaultable type "
+              <> storage_name(state, field.storage),
+          )
+      }
+  }
+}
+
+fn default_entry(state: State, field: Field) -> Entry {
+  let type_ = module.unpacked(field.storage)
+  let expression = code.Const(default(type_))
+  Entry(Some(type_), expression, [], nothing, state.now)
+}
+
+fn can_go_wrong(entry: Entry) -> Bool {
+  int.bitwise_and(entry.depends, can_fail) != 0
+}
+
+fn is_nullable(entry: Entry) -> Bool {
+  case entry.type_ {
+    Some(Ref(nullable:, ..)) -> nullable
+    _ -> False
+  }
+}
+
+// reading from null is what can be wrong
+fn of_null(entry: Entry) -> Int {
+  case is_nullable(entry) {
+    True -> can_fail
+    False -> nothing
+  }
+}
+
+// a new object goes to a place at once, where what collects garbage finds it
+fn make(
+  state: State,
+  scope: Scope,
+  type_: Defined,
+  can_trap: Bool,
+  step: fn(Int) -> Step,
+) -> State {
+  let at = place(scope, state.height)
+  settle(state, scope, fn(entry, _) {
+    { can_trap && can_go_wrong(entry) } || reads_any(entry, [at])
+  })
+  |> emit(step(at))
+  |> push_placed(scope, Ref(nullable: False, heap: Of(type_)))
+}
+
+fn change(state: State, scope: Scope, step: Step) -> State {
+  settle_dependents(state, scope, on_objects + can_fail) |> emit(step)
+}
+
+fn initialised(
+  state: State,
+  scope: Scope,
+  type_: Defined,
+  step: fn(Expression, Expression, Expression, Expression) -> Step,
+) -> Done(State) {
+  let types = [Ref(nullable: True, heap: Of(type_)), I32, I32, I32]
+  use #(entries, state) <- result.map(pop_all(state, types))
+  let assert [array, at, from, size] = expressions(entries)
+  change(state, scope, step(array, at, from, size))
+}
+
+fn array_copy(state: State, scope: Scope) -> Done(State) {
+  use state, index, type_, field <- with_array(state)
+  use state, from_index, from_type, from_field <- with_array(state)
+  let name = int.to_string
+  use Nil <- result.try(
+    is_mutable(state, field, fn() {
+      "array.copy: immediate destination array type #"
+      <> name(index)
+      <> " is immutable"
+    }),
+  )
+  let fits = case from_field.storage, field.storage {
+    Whole(from), Whole(to) -> module.is_subtype(from, of: to)
+    from, to -> from == to
+  }
+  use <- bool.lazy_guard(!fits, fn() {
+    fail_here(
+      state,
+      "array.copy: source array's #"
+        <> name(from_index)
+        <> " element type is not a subtype of destination array's #"
+        <> name(index)
+        <> " element type",
+    )
+  })
+  let array = Ref(nullable: True, heap: Of(type_))
+  let from = Ref(nullable: True, heap: Of(from_type))
+  use #(entries, state) <- result.map(
+    pop_all(state, [array, I32, from, I32, I32]),
+  )
+  let assert [array, at, from_array, from, size] = expressions(entries)
+  let kind = kind_of(field.storage)
+  change(
+    state,
+    scope,
+    code.ArrayCopy(kind:, array:, at:, from_array:, from:, size:),
+  )
+}
+
+// whether it is something that ref.eq takes
+fn check_equal(state: State, entry: Entry, index: Int) -> Done(Nil) {
+  use <- bool.guard(fits(entry, Ref(nullable: True, heap: module.Eq)), Ok(Nil))
+  fail_here(
+    state,
+    "ref.eq["
+      <> int.to_string(index)
+      <> "] expected either eqref or (ref null shared eq), found "
+      <> ops.name(entry.from.code)
+      <> " of type "
+      <> type_name(state.types, entry.type_),
+  )
+}
+
+// --- casts
+
+fn cast(state: State, code: Int) -> Done(State) {
+  let names = decode.names_of(state.types)
+  use #(heap, reader) <- result.try(decode.heap_type(state.reader, names))
+  let state = State(..state, reader:)
+  let to = Ref(nullable: code == 21 || code == 23, heap:)
+  use #(entry, state) <- result.try(pop_any(state))
+  let is_related = case entry.type_ {
+    Some(Ref(heap: from, ..)) -> module.top(from) == module.top(heap)
+    Some(_) -> False
+    None -> True
+  }
+  use <- bool.lazy_guard(!is_related, fn() {
+    let message =
+      "Invalid types for "
+      <> ops.name(state.now.code)
+      <> ": "
+      <> ops.name(entry.from.code)
+      <> " of type "
+      <> type_name(state.types, entry.type_)
+      <> " has to be in the same reference type hierarchy as "
+      <> type_name(state.types, Some(to))
+    Error(Problem(message:, offset: entry.from.offset))
+  })
+  let wanted = test_for(entry, to)
+  let value = entry.expression
+  Ok(case code >= 22, fits(entry, to) {
+    // nothing to find out
+    True, True -> push_value(state, to, value, entry.reads, entry.depends)
+    True, False -> {
+      let depends = int.bitwise_or(entry.depends, can_fail)
+      push_value(state, to, code.Cast(wanted:, value:), entry.reads, depends)
+    }
+    False, _ ->
+      push_value(
+        state,
+        I32,
+        code.IsA(wanted:, value:),
+        entry.reads,
+        entry.depends,
+      )
+  })
+}
+
+// what there is to find out about a value of a type that is known
+fn test_for(entry: Entry, to: ValueType) -> code.Test {
+  let assert Ref(nullable:, heap:) = to
+  let is_known =
+    fits(Entry(..entry, type_: option.map(entry.type_, non_null)), to)
+  let heap = case is_known {
+    True -> module.top(heap)
+    False -> heap
+  }
+  code.Test(heap:, nullable:)
+}
+
+fn non_null(type_: ValueType) -> ValueType {
+  case type_ {
+    Ref(heap:, ..) -> Ref(nullable: False, heap:)
+    _ -> type_
+  }
+}
+
+fn branch_on_cast(state: State, scope: Scope, on_success: Bool) -> Done(State) {
+  use #(flags, reader) <- result.try(byte(state.reader))
+  use <- bool.lazy_guard(flags > 3, fn() {
+    fail(state.reader, "invalid br_on_cast flags " <> int.to_string(flags))
+  })
+  use #(depth, reader) <- result.try(u32(reader, "branch depth"))
+  let depth_at =
+    State(
+      ..state,
+      reader: Reader(..state.reader, bytes: {
+        let assert <<_, bytes:bytes>> = state.reader.bytes
+        bytes
+      }),
+    )
+  use #(_frame, types) <- result.try(label_at(depth_at, depth))
+  let names = decode.names_of(state.types)
+  use #(from, reader) <- result.try(decode.heap_type(reader, names))
+  use #(to, reader) <- result.try(decode.heap_type(reader, names))
+  let state = State(..state, reader:)
+  let from = Ref(nullable: int.bitwise_and(flags, 1) != 0, heap: from)
+  let to = Ref(nullable: int.bitwise_and(flags, 2) != 0, heap: to)
+  let name = ops.name(state.now.code)
+  use <- bool.lazy_guard(!module.is_subtype(to, of: from), fn() {
+    fail_here(
+      state,
+      "invalid types for "
+        <> name
+        <> ": "
+        <> type_name(state.types, Some(to))
+        <> " is not a subtype of "
+        <> type_name(state.types, Some(from)),
+    )
+  })
+  use <- bool.lazy_guard(types == [], fn() {
+    fail_here(state, name <> " must target a branch of arity at least 1")
+  })
+  use #(entry, state) <- result.try(pop(state, from))
+  // null goes where the type it's cast to has it
+  let other = case to, from {
+    Ref(nullable: True, ..), Ref(heap:, ..) -> Ref(nullable: False, heap:)
+    _, _ -> from
+  }
+  let #(there, here) = case on_success {
+    True -> #(to, other)
+    False -> #(other, to)
+  }
+  // it's read more than once
+  let state =
+    push(state, Entry(..entry, type_: Some(there)))
+    |> settle(scope, fn(below, height) {
+      height == state.height || can_go_wrong(below)
+    })
+  use #(placed, _) <- result.try(pop_any(state))
+  let wanted = test_for(entry, to)
+  let condition = code.IsA(wanted:, value: placed.expression)
+  let condition = case on_success {
+    True -> condition
+    False -> code.Unary(op: ops.I32Eqz, value: condition)
+  }
+  use state <- result.try(branch_if(state, scope, depth, condition))
+  use #(_, state) <- result.map(pop_any(state))
+  push(state, Entry(..placed, type_: Some(here)))
+}
+
+// with where the reader is, if there's no such label
+fn label_at(state: State, depth: Int) -> Done(#(Frame, List(ValueType))) {
+  label(state, depth)
+  |> result.map_error(fn(problem) {
+    Problem(..problem, offset: decode.position(state.reader))
+  })
 }
 
 fn bulk(state: State, scope: Scope, code: Int) -> Done(State) {
@@ -1934,7 +2803,8 @@ fn catch_arm(state: State, scope: Scope, code: Int) -> Done(State) {
     0x07 -> {
       use #(tag, reader) <- result.try(u32(state.reader, "tag index"))
       case tuple_array.get(tag, scope.module.tags) {
-        Some(type_) -> Ok(#(Some(tag), type_.params, State(..state, reader:)))
+        Some(signature) ->
+          Ok(#(Some(tag), signature.type_.params, State(..state, reader:)))
         None -> fail(state.reader, "Invalid tag index: " <> int.to_string(tag))
       }
     }
@@ -2015,7 +2885,7 @@ fn clauses(
     True -> {
       use #(tag, after) <- result.try(u32(reader, "tag index"))
       case tuple_array.get(tag, scope.module.tags) {
-        Some(type_) -> Ok(#(Some(tag), type_.params, after))
+        Some(signature) -> Ok(#(Some(tag), signature.type_.params, after))
         None -> fail(reader, "Invalid tag index: " <> int.to_string(tag))
       }
     }

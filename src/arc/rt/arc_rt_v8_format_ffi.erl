@@ -198,6 +198,7 @@ not_apart({?SOME, Id} = Proto, #w{apart = Apart, st = St} = W) ->
 
 %% W with the names of a shape, or by_pair where its objects have to be looked through
 with_names(Sid, #w{shapes = Shapes} = W) when is_map_key(Sid, Shapes) -> W;
+with_names(?OPAQUE_SHAPE, _) -> throw(not_plain);
 with_names(Sid, #w{shapes = Shapes, st = St} = W) ->
     Shape = map_get(Sid, ?STORED(?STORE_SHAPES, St)),
     Keys = element(?SHAPE_KEYS, Shape),

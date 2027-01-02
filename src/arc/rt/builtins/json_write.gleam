@@ -363,7 +363,9 @@ fn write_value(
         )
         Some(BigIntObj(_)) -> throw_bigint(st)
         _ -> {
-          use <- bool.guard(rt_val.is_callable(st, val), #(text, state))
+          let left_out =
+            rt_val.is_callable(st, val) || rt_obj.is_opaque_object(st, h)
+          use <- bool.guard(left_out, #(text, state))
           let stack = enter(state, stack, h, name)
           let text = opened(text, mark, name, line)
           case writer.replacer {

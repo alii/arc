@@ -126,7 +126,13 @@ unary(i32_trunc_sat_u, A) -> clamped(A, 0, ?MASK32);
 unary(i64_trunc_sat_s, A) -> clamped(A, -16#8000000000000000, 16#7FFFFFFFFFFFFFFF);
 unary(i64_trunc_sat_u, A) -> ?SIGNED64(clamped(A, 0, ?MASK64));
 unary(ref_as_non_null, ?NULL) -> throw({trap, null_reference});
-unary(ref_as_non_null, A) -> A.
+unary(ref_as_non_null, A) -> A;
+unary(ref_i31, A) -> ((A band 16#7FFFFFFF) bxor 16#40000000) - 16#40000000;
+unary(i31_get_s, ?NULL) -> throw({trap, null_reference});
+unary(i31_get_s, A) -> A band ?MASK32;
+unary(i31_get_u, ?NULL) -> throw({trap, null_reference});
+unary(i31_get_u, A) -> A band 16#7FFFFFFF;
+unary(any_convert_extern, A) -> spark_wasm_objects_ffi:of_any(A).
 
 leading(0, Bits) -> Bits;
 leading(A, Bits) -> leading_from(A, Bits, 32).

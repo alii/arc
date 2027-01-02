@@ -223,7 +223,8 @@ object(Cell, Id, Cx, Line, Seen, Acc, #state{plans = Plans, round = Round} = Sta
             members(Names, Values, Cx, deeper(Line, Cx), ended(Line, $}), Seen1,
                     ?OPENED(Acc, Before, Name, Line), State, ${);
         _ ->
-            Plan = case is_map_key(?KEY_ID(?TO_JSON_KEY), Offs) orelse leads_to_json(Proto, State) of
+            Plan = case Shape =:= ?OPAQUE_SHAPE orelse is_map_key(?KEY_ID(?TO_JSON_KEY), Offs)
+                        orelse leads_to_json(Proto, State) of
                 true -> special;
                 % the whole value, which is hardly ever of the same shape as a part
                 false when Seen =:= [] -> keys(Offs, Proto, Cx, State);

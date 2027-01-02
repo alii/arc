@@ -10,12 +10,13 @@
 %% A frame is {Return, L, K, Depth}, with what to do with the results, or {catch,
 %% Handler, K, Depth}
 -module(spark_wasm_code_ffi).
--export([function/1, expression/1, unwind/4, call/4, return/3]).
+-export([function/1, constant/1, unwind/4, call/4, return/3]).
 
 -include("spark_wasm.hrl").
 
 -define(MEMORY, spark_wasm_memory_ffi).
 -define(NUMBERS, spark_wasm_numbers_ffi).
+-define(OBJECTS, spark_wasm_objects_ffi).
 %% how deep calls go
 -define(MOST_FRAMES, 20000).
 
@@ -31,6 +32,14 @@ function({function, _, _, Rest, Count, Steps}) ->
     Loops = lists:foldl(fun({Number, Start}, Table) -> setelement(Number, Table, Start) end,
                         erlang:make_tuple(Count, none), Found),
     {Body, Loops, Rest}.
+
+%% one without params, as a function that gives its value and the state after it
+constant({function, _, _, _, _, [{return, [Value]}]}) ->
+    V = expression(Value),
+    fun(S) -> {V({}, S), S} end;
+constant(Function) ->
+    {Body, Loops, Rest} = function(Function),
+    fun(S) -> Body(locals(Loops, Rest), S, {fun(V, _, S1, _) -> {V, S1} end, none, none, 0}) end.
 
 return(Value, S, {Return, L, K, _}) -> Return(Value, L, S, K).
 
@@ -123,12 +132,10 @@ step({memory_init, Data, To, From, Size}, Next, _, Loops) ->
         spark_wasm_ffi:init_memory(Data, A, B, C, S)
     end), Loops};
 step({data_drop, Data}, Next, _, Loops) ->
-    {fun(L, #state{dropped = Dropped} = S, K) ->
-        Next(L, S#state{dropped = [{dropped_data, Data} | Dropped]}, K)
-    end, Loops};
+    {fun(L, S, K) -> Next(L, spark_wasm_ffi:drop({dropped_data, Data}, S), K) end, Loops};
 step({elements_drop, Elements}, Next, _, Loops) ->
-    {fun(L, #state{dropped = Dropped} = S, K) ->
-        Next(L, S#state{dropped = [{dropped_elements, Elements} | Dropped]}, K)
+    {fun(L, S, K) ->
+        Next(L, spark_wasm_ffi:drop({dropped_elements, Elements}, S), K)
     end, Loops};
 step({table_set, Table, Index, Value}, Next, _, Loops) ->
     I = expression(Index),
@@ -152,7 +159,135 @@ step({table_copy, Table, FromTable, To, From, Size}, Next, _, Loops) ->
 step({table_init, Table, Elements, To, From, Size}, Next, _, Loops) ->
     {three(To, From, Size, Next, fun(A, B, C, S) ->
         spark_wasm_ffi:init_table(Table, Elements, A, B, C, S)
+    end), Loops};
+step({struct_new, Type, Values, To}, Next, _, Loops) ->
+    {new_struct(?OBJECTS:head(Type), Values, To, Next), Loops};
+step({struct_set, Field, Object, Value}, Next, _, Loops) ->
+    At = Field + 3,
+    O = expression(Object),
+    V = expression(Value),
+    {fun(L, S, K) -> Next(L, ?OBJECTS:set_field(At, O(L, S), V(L, S), S), K) end, Loops};
+step({array_new, Type, Kind, Value, Size, To}, Next, _, Loops) ->
+    Head = ?OBJECTS:head(Type),
+    V = expression(Value),
+    N = expression(Size),
+    {made(To, Next, fun(L, S) ->
+        First = V(L, S),
+        Count = N(L, S),
+        ?OBJECTS:size_limit(Kind, Count, S),
+        {?OBJECTS:new_array(Head, Kind, First, Count), ?OBJECTS:weight(Kind, Count), S}
+    end), Loops};
+step({array_new_fixed, Type, Kind, Values, To}, Next, _, Loops) ->
+    Head = ?OBJECTS:head(Type),
+    Vs = [expression(Value) || Value <- Values],
+    Count = length(Vs),
+    {made(To, Next, fun(L, S) ->
+        {?OBJECTS:new_fixed(Head, Kind, arguments(Vs, L, S, [])),
+         ?OBJECTS:weight(Kind, Count), S}
+    end), Loops};
+step({array_new_data, Type, Storage, Data, From, Size, To}, Next, _, Loops) ->
+    Head = ?OBJECTS:head(Type),
+    Kind = case Storage of packed8 -> bytes; packed16 -> shorts; _ -> numbers end,
+    F = expression(From),
+    N = expression(Size),
+    {made(To, Next, fun(L, S) ->
+        At = F(L, S),
+        Count = N(L, S),
+        ?OBJECTS:size_limit(Kind, Count, S),
+        {spark_wasm_ffi:array_of_data(Head, Storage, Data, At, Count, S),
+         ?OBJECTS:weight(Kind, Count), S}
+    end), Loops};
+step({array_new_elements, Type, Elements, From, Size, To}, Next, _, Loops) ->
+    Head = ?OBJECTS:head(Type),
+    F = expression(From),
+    N = expression(Size),
+    {made(To, Next, fun(L, S) ->
+        At = F(L, S),
+        Count = N(L, S),
+        ?OBJECTS:size_limit(references, Count, S),
+        {Cell, S1} = spark_wasm_ffi:array_of_elements(Head, Elements, At, Count, S),
+        {Cell, Count, S1}
+    end), Loops};
+step({array_set, Kind, Array, Index, Value}, Next, _, Loops) ->
+    {three(Array, Index, Value, Next, fun(A, B, C, S) ->
+        ?OBJECTS:set_element(Kind, B, C, A, S)
+    end), Loops};
+step({array_fill, Kind, Array, At, Value, Size}, Next, _, Loops) ->
+    N = expression(Size),
+    V = expression(Value),
+    {fourth(Array, At, V, N, Next, fun(A, B, C, D, S) ->
+        ?OBJECTS:fill(Kind, A, B, C, D, S)
+    end), Loops};
+step({array_copy, Kind, Array, At, FromArray, From, Size}, Next, _, Loops) ->
+    Fa = expression(FromArray),
+    F = expression(From),
+    N = expression(Size),
+    A = expression(Array),
+    I = expression(At),
+    {fun(L, S, K) ->
+        Next(L, ?OBJECTS:copy(Kind, A(L, S), I(L, S), Fa(L, S), F(L, S), N(L, S), S), K)
+    end, Loops};
+step({array_init_data, Storage, Data, Array, At, From, Size}, Next, _, Loops) ->
+    F = expression(From),
+    N = expression(Size),
+    {fourth(Array, At, F, N, Next, fun(A, B, C, D, S) ->
+        spark_wasm_ffi:init_array_data(Storage, Data, A, B, C, D, S)
+    end), Loops};
+step({array_init_elements, Elements, Array, At, From, Size}, Next, _, Loops) ->
+    F = expression(From),
+    N = expression(Size),
+    {fourth(Array, At, F, N, Next, fun(A, B, C, D, S) ->
+        spark_wasm_ffi:init_array_elements(Elements, A, B, C, D, S)
     end), Loops}.
+
+%% puts a new object in the heap and its number in a place, and then is where garbage
+%% may be collected: nothing is anywhere but in L, S and K
+-define(MADE(Cell),
+    Id = S#state.next_id,
+    With = S#state{cells = arc_rt_arena_ffi:set(Id, Cell, S#state.cells), next_id = Id + 1},
+    L1 = setelement(To, L, Id),
+    case Id < (S#state.rest)#rest.due of
+        true -> Next(L1, With, K);
+        false -> Next(L1, spark_wasm_ffi:collected(L1, With, K), K)
+    end).
+
+new_struct(Head, [], To, Next) ->
+    Cell = {Head, none},
+    fun(L, S, K) -> ?MADE(Cell) end;
+new_struct(Head, [A], To, Next) ->
+    Fa = expression(A),
+    fun(L, S, K) -> ?MADE({Head, none, Fa(L, S)}) end;
+new_struct(Head, [A, B], To, Next) ->
+    Fa = expression(A),
+    Fb = expression(B),
+    fun(L, S, K) -> ?MADE({Head, none, Fa(L, S), Fb(L, S)}) end;
+new_struct(Head, [A, B, C], To, Next) ->
+    Fa = expression(A),
+    Fb = expression(B),
+    Fc = expression(C),
+    fun(L, S, K) -> ?MADE({Head, none, Fa(L, S), Fb(L, S), Fc(L, S)}) end;
+new_struct(Head, [A, B, C, D], To, Next) ->
+    Fa = expression(A),
+    Fb = expression(B),
+    Fc = expression(C),
+    Fd = expression(D),
+    fun(L, S, K) -> ?MADE({Head, none, Fa(L, S), Fb(L, S), Fc(L, S), Fd(L, S)}) end;
+new_struct(Head, Values, To, Next) ->
+    Vs = [expression(Value) || Value <- Values],
+    fun(L, S, K) -> ?MADE(list_to_tuple([Head, none | arguments(Vs, L, S, [])])) end.
+
+%% for what Make gives, with how many words that has
+made(To, Next, Make) ->
+    fun(L, S0, K) ->
+        {Cell, Weight, S1} = Make(L, S0),
+        S = if Weight > 256 -> spark_wasm_ffi:weighed(Weight, S1); true -> S1 end,
+        ?MADE(Cell)
+    end.
+
+fourth(A, B, Fc, Fd, Next, Do) ->
+    Fa = expression(A),
+    Fb = expression(B),
+    fun(L, S, K) -> Next(L, Do(Fa(L, S), Fb(L, S), Fc(L, S), Fd(L, S), S), K) end.
 
 three(A, B, C, Next, Do) ->
     Fa = expression(A),
@@ -265,12 +400,16 @@ calling({in_table, Table, Index, Type}, Arguments, Return) ->
     I = expression(Index),
     As = [expression(A) || A <- Arguments],
     T = Table + 1,
+    {defined, _, Wanted, Line} = Type,
     fun(L, #state{tables = Tables} = S, K) ->
         Given = arguments(As, L, S, []),
         case ?TREE:get_or_hole(I(L, S), element(T, Tables)) of
-            {reference, Found, _, _} = Reference when Found =:= Type ->
+            {reference, {untraced, {signature, {defined, _, Wanted, _}, _}}, _, _} = Reference ->
                 spark_wasm_ffi:call_reference(Reference, Given, S, framed(Return, L, S, K));
-            {reference, _, _, _} -> ?MEMORY:trap(signature_mismatch, S);
+            {reference, {untraced, {signature, Found, _}}, _, _} = Reference ->
+                ?OBJECTS:descends(Found, Wanted, tuple_size(Line))
+                    orelse ?MEMORY:trap(signature_mismatch, S),
+                spark_wasm_ffi:call_reference(Reference, Given, S, framed(Return, L, S, K));
             ?NULL -> ?MEMORY:trap(signature_mismatch, S);
             _ -> ?MEMORY:trap(table_out_of_bounds, S)
         end
@@ -401,6 +540,12 @@ test({unary, ref_is_null, A}, Yes, No) ->
     fun(L, S, K) ->
         case F(L, S) of ?NULL -> Yes(L, S, K); _ -> No(L, S, K) end
     end;
+test({is_a, Test, Value}, Yes, No) ->
+    Is = ?OBJECTS:test(Test),
+    V = expression(Value),
+    fun(L, S, K) ->
+        case Is(V(L, S), S) of true -> Yes(L, S, K); false -> No(L, S, K) end
+    end;
 test({binary, i32_eq, A, B}, Yes, No) -> ?TEST(X =:= Y);
 test({binary, i32_ne, A, B}, Yes, No) -> ?TEST(X =/= Y);
 test({binary, i32_lt_u, A, B}, Yes, No) -> ?TEST(X < Y);
@@ -490,6 +635,31 @@ expression({table_get, Table, Index}) ->
     I = expression(Index),
     fun(L, S) -> spark_wasm_ffi:get_table(Table, I(L, S), S) end;
 expression({ref_func, Index}) -> fun(_, S) -> spark_wasm_ffi:reference(Index, S) end;
+expression({struct_get, Field, {local, I}}) ->
+    At = Field + 3,
+    fun(L, S) -> ?OBJECTS:field(At, element(I, L), S) end;
+expression({struct_get, Field, Object}) ->
+    At = Field + 3,
+    O = expression(Object),
+    fun(L, S) -> ?OBJECTS:field(At, O(L, S), S) end;
+expression({array_get, Kind, Array, Index}) ->
+    A = expression(Array),
+    I = expression(Index),
+    fun(L, S) ->
+        Id = A(L, S),
+        ?OBJECTS:element(Kind, I(L, S), Id, S)
+    end;
+expression({array_length, Array}) ->
+    A = expression(Array),
+    fun(L, S) -> ?OBJECTS:length(A(L, S), S) end;
+expression({is_a, Test, Value}) ->
+    Is = ?OBJECTS:test(Test),
+    V = expression(Value),
+    fun(L, S) -> ?BOOL(Is(V(L, S), S)) end;
+expression({cast, Test, Value}) ->
+    Is = ?OBJECTS:test(Test),
+    V = expression(Value),
+    fun(L, S) -> ?OBJECTS:cast(Is, V(L, S), S) end;
 
 expression({unary, Op, {const, Value}}) when Op =/= ref_as_non_null ->
     try ?NUMBERS:unary(Op, Value) of

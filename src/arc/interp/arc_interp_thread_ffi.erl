@@ -2380,7 +2380,7 @@ installing({define_accessor, _, Kind, Enumerable}, K, Fn, Seq) ->
     {?KEY_TEXT(K), {?ACCESSORPROPERTY_TAG, Get, Set, Enumerable, true, Seq}}.
 
 is_plain({?SOBJECT_TAG, Kind, _, _, _, _}) -> ?IS_PLAIN_KIND(Kind);
-is_plain(Cell) -> ?IS_SHAPED(Cell).
+is_plain(Cell) -> ?IS_SHAPED(Cell) andalso ?SHAPE_ID(Cell) =/= ?OPAQUE_SHAPE.
 
 %% the site of a call that the op at Pc makes, whose result goes to Taker. Whatever the
 %% next op is, that is not a tail call

@@ -573,6 +573,16 @@ pub fn is_due_in_run(st: Agent, began: Int) -> Bool {
   && { st.next_id - began >= nested_room || began - st.gc_at >= nested_room }
 }
 
+/// for code that has the heap to itself for a while
+pub type Lent {
+  /// `agent` is without the cells, so that it doesn't keep old ones. `due` is the
+  /// first next_id with which a gc is due in the run, as long as nothing big is made
+  Lent(agent: Agent, cells: Arena(Cell), next_id: Int, due: Int)
+}
+
+@external(erlang, "arc_rt_gc_ffi", "lend")
+pub fn lend(st: Agent, began: Int) -> Lent
+
 // how many cells there have to be for a minor gc in a run that waited for another
 const least_fresh = 256
 

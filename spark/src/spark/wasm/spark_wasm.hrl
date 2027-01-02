@@ -28,10 +28,24 @@
     tables,
     %% by function: {Body, Loops, Rest}, not_made or imported
     codes,
-    %% which segments of elements and data are gone
-    dropped = [],
+    %% arc's heap, and the next number in it
+    cells,
+    next_id,
+    rest
+}).
+
+%% what changes less often, so that the state stays small
+-record(rest, {
+    %% which number in the heap is the first that brings a collection
+    due,
+    %% which segments of elements and data are gone, and the elements that were made
+    %% before they were asked for
+    segments = [],
     %% which instance runs, and what it had when that began
     entered,
-    %% arc's, for when something else has to run
+    %% arc's, for when something else has to run. It's without the heap
     context
 }).
+%% in segments
+-record(made_elements, {index, values}).
+-define(ENTERED(S), (S#state.rest)#rest.entered).
