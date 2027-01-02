@@ -4096,7 +4096,7 @@ pub fn buffers_and_string_decoders_match_node_test() {
       "decoder true",
       "decoder true",
       "decoder true",
-      "own length 78783074 xx",
+      "own length '78783074 xx'",
     ]
 }
 
