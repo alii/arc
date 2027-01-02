@@ -351,6 +351,8 @@
 -define(PLAIN_EMPTY_HELD, {?PLAIN_EMPTY_SHAPE, #{}}).
 -define(RECEIVER_HELD, {0, #{}}).
 -define(ITER_RESULT_SHAPE, 2).
+%% no object has this one: what literals make is filed after it
+-define(BEFORE_LITERALS_SHAPE, 3).
 %% ShapeDesc
 -define(SHAPE_TAG, shape_desc).
 -define(SHAPE_SLOT_COUNT, 2).
