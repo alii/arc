@@ -34,6 +34,8 @@
     die() {},
     beforeExit() {},
     exit: () => 0,
+    // spark:handles puts in what gives the program a signal
+    signal: () => false,
     // what keeps the loop going, under node's names for it
     resources: () => sources.flatMap((source) => source.resources?.() ?? []),
     // the modules scripts can require, for node:module and process
@@ -294,5 +296,6 @@
     die: (code) => loop.die(code),
     beforeExit: () => loop.beforeExit(),
     exit: () => loop.exit(),
+    signal: (signal) => loop.signal(signal),
   };
 })

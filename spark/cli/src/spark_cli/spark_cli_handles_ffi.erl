@@ -9,7 +9,7 @@
 -export([lookup/2]).
 -export([start_zlib/2, feed_zlib/4]).
 -export([pass/5, receive_passed/2]).
--export([watch_signal/3, next_signal/2, take_signal/2, hold_signal/3,
+-export([watch_signal/4, unwatch_signal/2, take_signal/2, hold_signal/3,
          plain_signals/0]).
 %% for erl_signal_server
 -behaviour(gen_event).
@@ -473,7 +473,6 @@ shutdown(Handles, Fd) ->
 close({handles, Keeper, Table} = Handles, Fd) ->
     Thing = find(Handles, Fd),
     ets:delete(Table, Fd),
-    ets:match_delete(Table, {{signal, '_', Fd}, '_'}),
     case Thing of
         {socket, Socket} -> ask(Keeper, {let_go, Socket}), {ok, done};
         none -> {error, {failure, <<"EBADF">>}};
@@ -1025,59 +1024,38 @@ gather(Watch, Open, Ending, Kept, Limit, Kill, Error) ->
         {Watch, ended, _} -> {[0, 0], Kept, Error}
     end.
 
-%% signals. A program watches one through a process that counts how often it came
+%% signals. The table has what to call when one comes that the program watches
 
-watch_signal({handles, _, Table} = Handles, Signal, Real) ->
+watch_signal({handles, _, Table}, Signal, Real, Tell) ->
     case Signal =:= 9 orelse signal_name(Signal) =:= sigstop of
         true -> {error, {failure, <<"EINVAL">>}};
         false ->
-            Watcher = start_kept(Handles, fun() -> count_signals(0) end),
-            Fd = add(Handles, {signal, Watcher}),
-            ets:insert(Table, {{signal, Signal, Fd}, Watcher}),
+            ets:insert(Table, {{signal, Signal}, Tell}),
             case Real andalso signal_name(Signal) of
                 false -> ok;
                 Name ->
-                    Handler = {?MODULE, Fd},
-                    ok = gen_event:add_handler(erl_signal_server, Handler, {Handles, Name, Signal}),
-                    ok = os:set_signal(Name, handle),
-                    start_kept(Handles, fun() -> unwatch(Watcher, Handles, Handler, Name, Signal) end)
+                    ok = gen_event:add_handler(erl_signal_server, {?MODULE, Name}, {Name, Tell}),
+                    ok = os:set_signal(Name, handle)
             end,
-            {ok, {number, Fd}}
+            {ok, done}
     end.
 
-unwatch(Watcher, Handles, Handler, Name, Signal) ->
-    Ref = monitor(process, Watcher),
-    receive {'DOWN', Ref, _, _, _} -> ok end,
-    _ = gen_event:delete_handler(erl_signal_server, Handler, done),
-    case watchers(Handles, Signal) of
-        [] -> os:set_signal(Name, default);
-        _ -> ok
+unwatch_signal({handles, _, Table}, Signal) ->
+    ets:delete(Table, {signal, Signal}),
+    Name = signal_name(Signal),
+    case gen_event:delete_handler(erl_signal_server, {?MODULE, Name}, done) of
+        {error, module_not_found} -> ok;
+        %% see plain_signals
+        _ when Name =:= sigusr1 -> os:set_signal(Name, ignore);
+        _ -> os:set_signal(Name, default)
+    end,
+    {ok, done}.
+
+take_signal({handles, _, Table}, Signal) ->
+    case ets:lookup(Table, {signal, Signal}) of
+        [{_, Tell}] -> Tell(), true;
+        [] -> false
     end.
-
-count_signals(N) ->
-    receive
-        {finish, _, _} -> ok;
-        arrived -> count_signals(N + 1);
-        {next, From, Ref} when N > 0 -> From ! {Ref, ok}, count_signals(N - 1)
-    end.
-
-next_signal(Handles, Fd) ->
-    case find(Handles, Fd) of
-        {signal, Watcher} ->
-            case ask(Watcher, {next}) of
-                ok -> {ok, done};
-                gone -> {error, {failure, <<"ECANCELED">>}}
-            end;
-        _ -> {error, {failure, <<"EBADF">>}}
-    end.
-
-watchers({handles, _, Table}, Signal) ->
-    [Watcher || [Watcher] <- ets:match(Table, {{signal, Signal, '_'}, '$1'})].
-
-take_signal(Handles, Signal) ->
-    Watchers = watchers(Handles, Signal),
-    [Watcher ! arrived || Watcher <- Watchers],
-    Watchers =/= [].
 
 %% erlang loses or misreads a signal that comes while it starts, so one for a
 %% child that is another spark waits until that is over. False if it needn't wait
@@ -1146,10 +1124,10 @@ plain_signals() ->
     end,
     nil.
 
-init({Handles, Name, Signal}) -> {ok, {Handles, Name, Signal}}.
+init(Watched) -> {ok, Watched}.
 
-handle_event(Name, {Handles, Name, Signal} = State) ->
-    _ = take_signal(Handles, Signal),
+handle_event(Name, {Name, Tell} = State) ->
+    Tell(),
     {ok, State};
 handle_event(_, State) -> {ok, State}.
 

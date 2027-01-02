@@ -11,17 +11,18 @@ pub type Handles
 @external(erlang, "spark_cli_handles_ffi", "start")
 pub fn start() -> Handles
 
-/// `real` is whether the signals that others send the erlang vm are the
-/// program's
+/// calls `tell` each time this signal comes. `real` is whether the signals that
+/// others send the erlang vm are the program's
 @external(erlang, "spark_cli_handles_ffi", "watch_signal")
 pub fn watch_signal(
   handles: Handles,
   signal: Int,
   real: Bool,
+  tell: fn() -> Nil,
 ) -> Result(Answer, Failure)
 
-@external(erlang, "spark_cli_handles_ffi", "next_signal")
-pub fn next_signal(handles: Handles, fd: Int) -> Result(Answer, Failure)
+@external(erlang, "spark_cli_handles_ffi", "unwatch_signal")
+pub fn unwatch_signal(handles: Handles, signal: Int) -> Result(Answer, Failure)
 
 /// hands the program a signal, and says whether it was watching for it
 @external(erlang, "spark_cli_handles_ffi", "take_signal")
