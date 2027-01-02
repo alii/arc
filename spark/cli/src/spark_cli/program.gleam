@@ -17,15 +17,15 @@ import spark/io.{
   AboutLoad, AboutMachine, AboutNetwork, AboutOs, AboutProcess, Accept, Access,
   AnyFraction, Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure,
   Connect, CpuTime, DropBody, Exit, Facts, FeedZlib, Fetch, Fraction, Hangup, Io,
-  Kill, KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir,
-  NameOf, NameServers, Names, NextChanges, Number, Offer, OfferTo, Open,
-  ParentChannel, Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir,
-  Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir,
-  Run, Send, SendTo, SetMode, SetOwner, SetPriority, SetRawMode, SetTimes,
-  Shutdown, Spawn, StartZlib, Stat, StatFs, StatOpen, Stderr, Stdout, Sync, Text,
-  TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink,
-  UnwatchSignal, WaitFor, Watch, WatchSignal, WindowSize, Write, WriteAt, Zone,
-  ZoneRules,
+  Kill, KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory,
+  MemoryLimits, Mkdir, NameOf, NameServers, Names, NextChanges, Number, Offer,
+  OfferTo, Open, ParentChannel, Pass, Priority, Random, Read, ReadBody, ReadFile,
+  Readdir, Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed, Rename,
+  Reset, Rmdir, Run, Send, SendTo, SetMode, SetOwner, SetPriority, SetRawMode,
+  SetTimes, Shutdown, Spawn, StartZlib, Stat, StatFs, StatOpen, Stderr, Stdout,
+  Sync, Text, TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots,
+  Unlink, UnwatchSignal, WaitFor, Watch, WatchSignal, WindowSize, Write, WriteAt,
+  Zone, ZoneRules,
 }
 import spark/platform.{type Platform}
 import spark_cli/files.{type Files}
@@ -279,6 +279,7 @@ fn perform(
     NextChanges(fd:) -> watch.next(handles, fd)
     CpuTime -> cpu_time()
     Memory -> memory()
+    MemoryLimits -> load.memory_limits()
     Clock -> clock()
     TimeOfDay -> Ok(Number(now_ms()))
     LocalTimeZone -> Ok(Zone(zoneinfo.system_time_zone()))

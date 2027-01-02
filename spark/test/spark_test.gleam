@@ -57,8 +57,8 @@ import spark/io.{
   AnyFraction, Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure,
   Connect, CpuTime, Directory, Done, DropBody, Entries, Entry, Exit, Facts,
   Failure, Fetch, File, FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf,
-  Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf,
-  NameServers, Names, Number, Numbers, Offer, Open, ParentChannel, Pass,
+  Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, MemoryLimits, Mkdir,
+  NameOf, NameServers, Names, Number, Numbers, Offer, Open, ParentChannel, Pass,
   Priority, Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath,
   Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo,
   SetMode, SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat,
@@ -507,6 +507,7 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     | Kill(..)
     | CpuTime
     | Memory
+    | MemoryLimits
     | Spawn(..)
     | WaitFor(..)
     | Run(..)
@@ -1007,6 +1008,8 @@ const ask_everything =
   out.push(Math.random(), crypto.randomUUID(), crypto.getRandomValues(new Uint8Array(3)).join());
   out.push(process.pid, process.cwd(), process.argv.join(), process.env.HOME, process.platform);
   out.push(process.memoryUsage().rss, process.cpuUsage().user);
+  out.push(process.constrainedMemory(), process.availableMemory());
+  out.push(require('v8').getHeapStatistics().heap_size_limit);
   out.push(os.hostname(), os.availableParallelism(), os.userInfo().username);
   out.push(require('tls').rootCertificates.length, require('tty').isatty(1), require('tty').isatty(2));
   out.push(require('fs').existsSync('/there'), require('fs').existsSync('/etc/passwd'));
@@ -1023,6 +1026,7 @@ pub fn a_program_sees_only_what_its_host_says_test() {
       case want {
         Clock -> Ok(Number(5_000_000_000))
         Memory -> Ok(Numbers([3, 2, 1]))
+        MemoryLimits -> Ok(Numbers([1_000_000, 400_000, 4_000_000]))
         CpuTime -> Ok(Numbers([7, 0]))
         Random(bytes:) -> Ok(Bytes(<<0:size({ bytes * 8 })>>))
         LocalTimeZone -> Ok(Zone(zone))
@@ -1057,6 +1061,9 @@ pub fn a_program_sees_only_what_its_host_says_test() {
       "linux",
       "3",
       "7",
+      "1000000",
+      "400000",
+      "500000",
       "spark-host",
       "3",
       "glenda",

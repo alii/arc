@@ -6,7 +6,8 @@ import gleam/option.{None, Some}
 import spark/async_hooks
 import spark/builtin.{type Builtin, Builtin}
 import spark/io.{
-  AboutMachine, AboutProcess, Clock, CpuTime, Exit, Kill, Memory, Stderr, Stdout, Write,
+  AboutMachine, AboutProcess, Clock, CpuTime, Exit, Kill, Memory, MemoryLimits,
+  Stderr, Stdout, Write,
 }
 import spark/js
 import spark/natives
@@ -84,6 +85,9 @@ pub fn builtin() -> Builtin(host) {
         }),
         HostMethod("memory", 0, fn(ctx, _args, _this) {
           io.ask(io, ctx, Memory)
+        }),
+        HostMethod("memoryLimits", 0, fn(ctx, _args, _this) {
+          io.ask(io, ctx, MemoryLimits)
         }),
         ..list.append(async_hooks.context_natives(), natives.kind_of(io))
       ]
