@@ -49,5 +49,8 @@ pub fn objects_copied_onto_others_test() {
   assert_collected("s = { first: 1, ...big };")
   assert_collected("s = Object.assign({ first: 1 }, big);")
   assert_collected("s = { ...ids, ...big, last: 1 };")
+}
+
+pub fn copies_written_over_test() {
   assert_collected("s = { ...big }; for (const k of names) s[k] = round;")
 }
