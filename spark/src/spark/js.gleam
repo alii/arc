@@ -764,10 +764,8 @@ function optional(specifier) {
 // later. Methods take `this` as their first argument
 function makePrimordials() {
   const primordials = { __proto__: null };
-  const uncurryThis = (fn) =>
-    function (thisArg, ...args) {
-      return Reflect.apply(fn, thisArg, args);
-    };
+  const { apply, bind, call } = Function.prototype;
+  const uncurryThis = bind.bind(call);
   const capital = (key) =>
     typeof key === \"symbol\"
       ? `Symbol${key.description[7].toUpperCase()}${key.description.slice(8)}`
@@ -860,7 +858,7 @@ function makePrimordials() {
     Reflect.apply(TypedArray.of, constructor, items);
 
   primordials.uncurryThis = uncurryThis;
-  primordials.applyBind = (fn) => (thisArg, args) => Reflect.apply(fn, thisArg, args);
+  primordials.applyBind = bind.bind(apply);
   // nothing here can patch the builtins, so the plain ones are safe
   primordials.SafeMap = Map;
   primordials.SafeSet = Set;
