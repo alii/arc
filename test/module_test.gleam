@@ -9,6 +9,7 @@ import arc/parser/ast
 import arc/rt/async as rt_async
 import arc/rt/builtins as rt_builtins
 import arc/rt/inspect as rt_inspect
+import arc/rt/store as rt_store
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
   type Agent, type JsVal, JInt, KNum, KStr, KUndef, PromiseFulfilled,
@@ -153,10 +154,36 @@ pub fn import_with_bad_options_rejects_synchronously_test() {
 }
 
 pub fn import_source_rejects_with_syntax_error_test() {
-  let #(p, st) = dynamic_import.source_import_call(agent(), mk_string("./x.js"))
+  let load = fn(_resolved, _attributes) { Error(loader.LoadNotFound) }
+  let resolve = fn(raw: String, _referrer: String) { Ok(raw) }
+  let #(p, st) =
+    import_hook.install(agent(), "/main.js", resolve, load)
+    |> dynamic_import.source_import_call(None, mk_string("./x.js"))
   let st = rt_helpers.end_turn(st, [p])
   let assert Error(e) = settled(st, p)
   assert string.starts_with(rt_inspect.format_error(st, e), "SyntaxError")
+}
+
+pub fn a_hook_can_give_the_source_of_a_module_test() {
+  let hook =
+    types.HostFnEntry(call: fn(st, args, _this, _new_target) {
+      let assert Ok(dynamic_import.HookCall(
+        specifier:,
+        referrer: Some("/main.js"),
+        attributes: [],
+        phase: dynamic_import.SourcePhase,
+      )) = dynamic_import.parse_hook_args(args)
+      #(Ok(mk_string("source of " <> specifier)), st)
+    })
+  let st = agent()
+  let st =
+    types.StoreMeta(..st.store.meta, import_hook: Some(hook))
+    |> rt_store.with_meta(st, _)
+  let #(p, st) =
+    dynamic_import.source_import_call(st, Some("/main.js"), mk_string("./x.js"))
+  let st = rt_helpers.end_turn(st, [p])
+  let assert Ok(source) = settled(st, p)
+  assert classify(source) == types.KStr("source of ./x.js")
 }
 
 pub fn import_through_the_hook_yields_the_registered_namespace_test() {

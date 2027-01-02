@@ -189,7 +189,8 @@ fn visit_source(
   use #(edges, walk) <- result.try(
     list.try_fold(node.summary.requested, #([], walk), fn(acc, request) {
       let #(edges, walk) = acc
-      let specifier.Request(specifier: raw, attributes:) = request.request
+      let raw = request.request.specifier
+      let attributes = request.request.attributes
       use Nil <- result.try(case loader.unsupported_attribute(attributes) {
         Some(key) -> Error(UnsupportedImportAttribute(raw, referrer, key))
         None -> Ok(Nil)
@@ -234,7 +235,7 @@ fn visit_source(
   )
   // §16.2.1.7.2: check after resolving so resolve errors win
   use <- bool.guard(
-    node.summary.has_source_phase,
+    list.any(node.summary.requested, fn(r) { specifier.is_source(r.request) }),
     Error(SourcePhaseUnsupported(referrer)),
   )
   let module = SourceModule(parsed: node, edges: list.reverse(edges))

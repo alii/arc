@@ -1970,7 +1970,9 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
         [specifier, ..rest] -> {
           use #(promise, state) <- result.map(guarded2(
             state,
-            dynamic_import.source_import_call,
+            fn(st, specifier) {
+              dynamic_import.source_import_call(st, referrer(state), specifier)
+            },
             specifier,
           ))
           State(..state, stack: [promise, ..rest], pc: state.pc + 1)

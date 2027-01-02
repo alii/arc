@@ -231,16 +231,17 @@ fn is_meta(request: summary.ModuleRequest) -> Bool {
 
 // what it asks for, how, and its attributes' names and values
 fn request_values(request: summary.ModuleRequest) -> List(JsVal) {
-  let specifier.Request(specifier:, attributes:) = request.request
-  let phase = case request.phase {
-    summary.Evaluation -> "evaluation"
-    summary.Deferred -> "defer"
+  let phase = case request.phase, specifier.is_source(request.request) {
+    _, True -> "source"
+    summary.Evaluation, False -> "evaluation"
+    summary.Deferred, False -> "defer"
   }
   let attributes =
-    list.flat_map(attributes, fn(attribute) {
+    list.flat_map(request.request.attributes, fn(attribute) {
       [mk_string(attribute.key), mk_string(attribute.value)]
     })
-  [mk_string(specifier.raw_text(specifier)), mk_string(phase), ..attributes]
+  let specifier = specifier.raw_text(request.request.specifier)
+  [mk_string(specifier), mk_string(phase), ..attributes]
 }
 
 fn arrays(

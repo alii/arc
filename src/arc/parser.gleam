@@ -6203,15 +6203,18 @@ fn parse_default_import(
   }
 }
 
-// source phase import; the ast doesn't model the binding yet
+// import source x from, which binds x as a default import does
 fn parse_source_phase_import(
   p: Parser,
   span_start: Int,
 ) -> Result(#(Parser, ast.ModuleItem), ParseError) {
   let p2 = advance(p)
+  let local = peek_value(p2)
   use Nil <- result.try(check_import_binding_name(p2))
-  use p3 <- result.try(declare_import_binding(p2, peek_value(p2)))
-  finish_import_from(advance(p3), span_start, ast.PhaseSource, [])
+  use p3 <- result.try(declare_import_binding(p2, local))
+  finish_import_from(advance(p3), span_start, ast.PhaseSource, [
+    ast.ImportDefaultSpecifier(local:, local_span: span_of(p2)),
+  ])
 }
 
 fn parse_comma_list(
