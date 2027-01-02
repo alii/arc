@@ -162,7 +162,11 @@ reduce(From, Len, Init, A, Obj, Cell, Fn) ->
 
 found(Wanted, A, Obj, Len, Cell, Fn, More, Holes) ->
     This = this(More),
-    case each(until, 0, Len, Wanted, A, Obj, Cell, Fn, This) of
+    How = case Holes of
+        visit_holes -> find;
+        skip_holes -> until
+    end,
+    case each(How, 0, Len, Wanted, A, Obj, Cell, Fn, This) of
         {Len, _, A1} -> {not_found, A1};
         {Idx, _, A1} ->
             Call = prepared(A1, Fn, This),
@@ -183,8 +187,8 @@ from_the_end({Rest, _, Leaves}) ->
 from_the_end(Made) -> Made.
 
 %% calls Fn on each element from Idx on, and answers with how far it got, what was made
-%% of the results and the agent. What the calls make is How, and for until, Acc is the
-%% truth of a result that ends it
+%% of the results and the agent. What the calls make is How, and for until and find, Acc
+%% is the truth of a result that ends it. Only find calls Fn for a hole too
 each(_, End, End, Acc, A, _, _, _, _) -> {End, Acc, A};
 each(How, Idx, End, Acc, A, Obj, Cell, Fn, This) ->
     case calls(A, Obj, Fn, This) of
@@ -237,6 +241,11 @@ first_call(until, A, Obj, Idx, Next, Call, Wanted) ->
     case ?ELEMENTS:until(A, Obj, Idx, Next, 1, Call, Wanted) of
         {_, {found, V, At}, A1} -> {found, V, At, A1};
         {Idx1, not_found, A1} -> {Idx1, Wanted, A1}
+    end;
+first_call(find, A, Obj, Idx, Next, Call, true) ->
+    case ?ELEMENTS:find(A, Obj, Idx, Next, 1, Call, true) of
+        {_, {found, V, At}, A1} -> {found, V, At, A1};
+        {Idx1, not_found, A1} -> {Idx1, true, A1}
     end.
 
 settled(A, H) ->
@@ -332,7 +341,8 @@ runs(How, Idx, End, Acc, A, #calls{frame = F} = Calls, Cells, Cell) ->
                         map -> map(Vs, Idx, Run, F, Acc, A, Calls);
                         filter -> filter(Vs, Idx, Run, F, Acc, A, Calls);
                         reduce -> reduced(Vs, Idx, Run, F, Acc, A, Calls);
-                        until -> until(Vs, Idx, Run, F, Acc, A, Calls)
+                        _ when How =:= until; How =:= find ->
+                            until(Vs, Idx, Run, F, Acc, A, Calls)
                     end,
                     case Went of
                         {Idx1, Acc1, A1} when Idx1 =/= End, Idx1 =/= Idx ->
