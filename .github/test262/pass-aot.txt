@@ -49179,6 +49179,7 @@ staging/sm/Math/asinh-approx.js
 staging/sm/Math/asinh-exact.js
 staging/sm/Math/atanh-approx.js
 staging/sm/Math/atanh-exact.js
+staging/sm/Math/cbrt-approx.js
 staging/sm/Math/cbrt-exact.js
 staging/sm/Math/clz32.js
 staging/sm/Math/cosh-approx.js
