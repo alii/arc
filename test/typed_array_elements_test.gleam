@@ -189,3 +189,13 @@ pub fn where_the_bytes_of_a_view_are_test() {
     )
     == "'3,12,8,true,2,16,16,true; 3,12,8,true,6,48,16,true; 0,0,0,true,0,0,0,true; 0,0,0,true; TypeError'"
 }
+
+pub fn fill_of_any_length_test() {
+  assert eval(every_kind <> "const wrong = [];
+      for (const K of kinds) for (const n of [0, 1, 1023, 1024, 1025, 5000]) {
+        const v = K.name.startsWith('Big') ? 9n : 9, a = new K(n + 4).fill(v, 1, -3), want = new K(n + 4);
+        for (let i = 1; i < n + 1; i++) want[i] = v;
+        if (!same(a, want)) wrong.push(K.name + n);
+      }
+      wrong.join()") == "''"
+}

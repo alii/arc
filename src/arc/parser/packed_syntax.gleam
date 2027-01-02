@@ -132,7 +132,7 @@ pub fn add(
         + flag(source.strict, strict_around)
         + scope_number(scopes)
         * first_number,
-      free: name_id.sorted(facts.free),
+      free: facts.free,
     )
   let #(packed, names) =
     PackedFunction(outline:, function:, top: scope_node(scopes, uses: []))

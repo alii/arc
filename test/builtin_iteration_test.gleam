@@ -117,3 +117,20 @@ pub fn a_restored_engine_iterates_test() {
     )
   assert engine.inspect(eng, value) == "'5 5 90'"
 }
+
+pub fn spread_of_short_and_long_texts_test() {
+  let assert Ok(#(Returned(value), eng)) =
+    engine.eval(
+      engine.new(),
+      "const out = [];
+  for (const s of ['', 'a', 'héé', '😀b', 'x'.repeat(40), 'ab'.repeat(32768), 'ab'.repeat(32769), 'é😀'.repeat(20000) + 'z']) {
+    const a = [...s], b = [...s, 1, ...s], c = ['q', ...s], same = a.join('') === s;
+    a.push('end'); a[0] = 'first';
+    out.push(same, a.length, b.length, c.length, [...s].length);
+  }
+  String.prototype[Symbol.iterator] = function* () { yield 1; yield 2; };
+  out.push([...'ab'.repeat(40000)].join('-')); out.join()",
+    )
+  assert engine.inspect(eng, value)
+    == "'true,1,1,1,0,true,2,3,2,1,true,4,7,4,3,true,3,5,3,2,true,41,81,41,40,true,65537,131073,65537,65536,true,65539,131077,65539,65538,true,40002,80003,40002,40001,1-2'"
+}

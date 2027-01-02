@@ -78,7 +78,7 @@ fill(St, This, [Value | More]) when ?IS_NUM(Value) ->
                 none -> ?NONE;
                 {From, Count} ->
                     One = arc_rt_typed_elements_ffi:append(Kind, <<>>, Value),
-                    put(St, View, From, Count, binary:copy(One, Count))
+                    put(St, View, From, Count, arc_rt_utf8_ffi:repeat(One, Count))
             end
     end;
 fill(_, _, _) -> ?NONE.
