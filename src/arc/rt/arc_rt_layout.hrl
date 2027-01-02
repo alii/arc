@@ -530,6 +530,7 @@
 -define(BODYENDED, body_ended).
 
 -define(WEAKMAPOBJ_TAG, weak_map_obj).
+-define(WEAKREFOBJ_TAG, weak_ref_obj).
 -define(WEAKSETOBJ_TAG, weak_set_obj).
 -define(DATAVIEWOBJ_TAG, data_view_obj).
 -define(MAPOBJ_TAG, map_obj).
