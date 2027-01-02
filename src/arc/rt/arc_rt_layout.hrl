@@ -157,6 +157,16 @@
         (is_integer(V) andalso V >= -?MAX_SAFE_INT andalso V =< ?MAX_SAFE_INT)).
 -endif.
 -define(IS_NUM(V), (?IS_INT(V) orelse is_float(V))).
+%% the whole part of a float, if it is one to work with further. Atomvm has no integers
+%% past 256 bits
+-ifdef(ATOMVM).
+-define(WHOLE_PART(F), (case F < 1.0e15 andalso F > -1.0e15 of true -> trunc(F); _ -> none end)).
+-else.
+-define(WHOLE_PART(F), trunc(F)).
+-endif.
+%% whether I, which is the whole part of the float F, is an index that F names
+-define(IS_INDEX_OF(I, F),
+        (is_integer(I) andalso I >= 0 andalso I =< ?MAX_ARRAY_INDEX andalso float(I) == F)).
 %% a float away from zero, where rounding could give -0, and from where floats are whole
 -define(ROUNDS(X),
         is_float(X), X < 1.0e15, X > -1.0e15, (X >= 1.0 orelse X =< -1.0)).

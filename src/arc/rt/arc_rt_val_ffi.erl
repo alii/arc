@@ -136,7 +136,10 @@ property_key_of({?KEY_SYMBOL, _, _} = K) ->
 property_key_of(N) when ?IS_INT(N) ->
     arc_bytecode_key_ffi:named(integer_to_binary(N));
 property_key_of(F) when is_float(F) ->
-    arc_bytecode_key_ffi:of_text(arc_rt_ops_ffi:str_of(F));
+    case ?WHOLE_PART(F) of
+        I when ?IS_INDEX_OF(I, F) -> {?KEY_INDEX, I};
+        _ -> arc_bytecode_key_ffi:named(arc_rt_ops_ffi:str_of(F))
+    end;
 property_key_of(undefined) -> ?UNDEFINED_KEY;
 property_key_of(null) -> ?NULL_KEY;
 property_key_of(true) -> ?TRUE_KEY;

@@ -1477,9 +1477,16 @@ elem_general(Key, St, ?ENV, N, _, Recv)
   when is_binary(Recv), is_integer(Key), Key >= 0, Key < byte_size(Recv) ->
     <<_:Key/binary, Code, _/binary>> = Recv,
     ?GO(N, <<Code>>, St);
+elem_general(Key, St, ?ENV, N, Pc, Recv) when is_float(Key) ->
+    case ?WHOLE_PART(Key) of
+        I when ?IS_INDEX_OF(I, Key) -> elem_general(I, St, ?ENV, N, Pc, Recv);
+        _ -> elem_of_any(Key, St, ?ENV, N, Pc, Recv)
+    end;
 elem_general({?KEY_SYMBOL, Id, _} = K, St, ?ENV, N, Pc, Recv) when ?ID_IS_EXACT(Id) ->
     get_exact(Recv, St, ?ENV, N, Pc, Id, K);
-elem_general(Key, St, ?ENV, N, Pc, Recv) ->
+elem_general(Key, St, ?ENV, N, Pc, Recv) -> elem_of_any(Key, St, ?ENV, N, Pc, Recv).
+
+elem_of_any(Key, St, ?ENV, N, Pc, Recv) ->
     case arc_interp_prop_ffi:get_elem(A, Recv, Key) of
         miss when Recv =:= js_tdz; Key =:= js_tdz -> ?CORE:tdz(Key, St, ?ENV, Pc);
         miss ->
@@ -1619,7 +1626,15 @@ put_typed_elem(V, St, ?ENV, N, Pc, Out, Key, Recv, _) ->
 put_elem_general(V, St, ?ENV, N, Pc, Out, {?KEY_SYMBOL, Id, _} = K, Recv)
   when ?ID_IS_EXACT(Id) ->
     put_exact(V, St, ?ENV, N, Pc, Out, Id, K, Recv);
+put_elem_general(V, St, ?ENV, N, Pc, Out, Key, Recv) when is_float(Key) ->
+    case ?WHOLE_PART(Key) of
+        I when ?IS_INDEX_OF(I, Key) -> put_elem(V, St, ?ENV, N, Pc, Out, I, Recv);
+        _ -> put_elem_of_any(V, St, ?ENV, N, Pc, Out, Key, Recv)
+    end;
 put_elem_general(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
+    put_elem_of_any(V, St, ?ENV, N, Pc, Out, Key, Recv).
+
+put_elem_of_any(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
     case arc_interp_prop_ffi:put_elem(A, Recv, Key, V) of
         miss ->
             Operands = [V, Key, Recv | St],
