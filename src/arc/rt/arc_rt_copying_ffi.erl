@@ -108,7 +108,7 @@ copy_each(St, Cells, Id, {?SOBJECT_TAG, ?ORDINARY, _, Props, _, true} = Target, 
         miss -> copy_miss;
         {Props1, Seq} ->
             NewCell = setelement(?SOBJECT_PROPS, Target, Props1),
-            with_cells_copied(with_entries(setelement(?AGENT_PROP_SEQ, St, Seq), Pairs), Cells,
+            with_cells_copied(with_entries(?SET_AGENT(?AGENT_PROP_SEQ, St, Seq), Pairs), Cells,
                               Id, NewCell)
     end;
 copy_each(St, Cells, Id, Target, Source, Pairs)
@@ -389,7 +389,7 @@ takes_write(_, St, Cells, Cell, K) ->
     arc_rt_obj_ffi:chain_takes_named_write(St, Cells, element(?SOBJECT_PROTO, Cell), K) =/= false.
 
 assign_entries([], Props, Seq, _, St, Cells, Id, Cell) ->
-    with_cells_copied(setelement(?AGENT_PROP_SEQ, St, Seq), Cells, Id,
+    with_cells_copied(?SET_AGENT(?AGENT_PROP_SEQ, St, Seq), Cells, Id,
                       setelement(?SOBJECT_PROPS, Cell, Props));
 assign_entries([{K, V} | Names], Props, Seq, Memo, St, Cells, Id, Cell) ->
     case Props of
@@ -730,7 +730,7 @@ filled_from(St, Empty, Pairs) ->
         miss -> not_plain;
         {Props, Seq} ->
             {setelement(?SOBJECT_PROPS, setelement(?SOBJECT_ELEMENTS, Empty, Elems), Props),
-             setelement(?AGENT_PROP_SEQ, St, Seq)}
+             ?SET_AGENT(?AGENT_PROP_SEQ, St, Seq)}
     end.
 
 add_rows([KV | Left], Proto, Cells, Id, Rows) ->
@@ -1102,4 +1102,4 @@ for_in_named(K, Meta, Rest, Most, Enum, Hidden) when ?IS_ENUMERABLE(Meta) ->
     for_in_named(Rest, Most, [{?META_SEQ(Meta), K} | Enum], Hidden);
 for_in_named(K, _, Rest, Most, Enum, Hidden) -> for_in_named(Rest, Most, Enum, [K | Hidden]).
 
-with_cells(St, Cells) when tuple_size(St) =:= ?AGENT_SIZE -> setelement(?AGENT_CELLS, St, Cells).
+with_cells(St, Cells) when tuple_size(St) =:= ?AGENT_SIZE -> ?SET_AGENT(?AGENT_CELLS, St, Cells).

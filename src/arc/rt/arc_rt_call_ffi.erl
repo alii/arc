@@ -5,7 +5,7 @@
 
 -include("arc_rt_layout.hrl").
 
--define(AT_DEPTH(St, Depth), setelement(?AGENT_CALL_DEPTH, St, Depth)).
+-define(AT_DEPTH(St, Depth), ?SET_AGENT(?AGENT_CALL_DEPTH, St, Depth)).
 
 -define(BIRTH_PROPS(LengthV, Name),
         #{?KEY_ID(?LENGTH_KEY) => [LengthV | ?META(0, ?CONFIGURABLE)],

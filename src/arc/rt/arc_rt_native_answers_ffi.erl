@@ -245,7 +245,7 @@ with_table(St, Id, {_, {Tag, Was}, _, _, _, _} = Cell, Table) ->
 with_kind(St, Id, {Tag, _, Proto, Props, Els, Extensible}, Kind)
   when tuple_size(St) =:= ?AGENT_SIZE ->
     Cell = {Tag, Kind, Proto, Props, Els, Extensible},
-    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).
+    ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).
 
 of_weak(St, Which, This, [Key | More]) when ?IS_HANDLE(This), ?IS_HANDLE(Key) ->
     case ?CELL_AT(St, This) of
@@ -341,7 +341,7 @@ of_data_view(St, Which, This, [Idx | More]) when ?IS_HANDLE(This) ->
                         Held1 ->
                             Cells = element(?AGENT_CELLS, St),
                             {undefined,
-                             setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Buf, Held1, Cells))}
+                             ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Buf, Held1, Cells))}
                     end;
                 _ -> miss
             end;

@@ -52,4 +52,4 @@ with_items(array_prototype_sort, St, Obj, Cell, Items) when tuple_size(St) =:= ?
             {?SOBJECT_TAG, Kind, Proto, Props, {?ELEMS_DENSE, Items}, Ext}
     end,
     Cells = arc_rt_arena_ffi:set(Obj, Cell1, element(?AGENT_CELLS, St)),
-    {Obj, setelement(?AGENT_CELLS, St, Cells)}.
+    {Obj, ?SET_AGENT(?AGENT_CELLS, St, Cells)}.
