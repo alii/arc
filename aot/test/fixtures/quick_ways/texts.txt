@@ -1,0 +1,14 @@
+plain=a1b2.5c0nullundefinedtrueNaN10
+accents=éé→é1ü
+object=öé1,2,31
+length=321,321,233,1
+symbol=TypeError
+symbol add=TypeError
+primitive=string
+tag=a\n|é|1,23
+walk=97,a,233,é,98,b,99,c
+outside=,,é,,,4,4
+methods=é,c,2,éb,éb,AÉBC,aébc--,a,é,b,c,true,233
+numbers=12,1000,NaN,12,8,11,33,-5
+compared=true,true,true,true,true,true,false
+grown=éxxxxxxéxxxxxxéxxxxxxéxxxxxxéxxxxxxéxxxxxxéxxxxxxé50

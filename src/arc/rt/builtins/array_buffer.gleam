@@ -21,8 +21,8 @@ import arc/rt/types.{
   OwnerBlock, SObject, Shared, SharedArrayBufferConstructor,
   SharedArrayBufferGetByteLength, SharedArrayBufferGetGrowable,
   SharedArrayBufferGetMaxByteLength, SharedArrayBufferGrow,
-  SharedArrayBufferSlice, StringKey, TypedArrayObj, classify, mk_bool, mk_int,
-  mk_object, mk_undefined,
+  SharedArrayBufferSlice, TypedArrayObj, classify, mk_bool, mk_int, mk_object,
+  mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -137,7 +137,15 @@ pub fn dispatch(
     ArrayBufferGetMaxByteLength -> get_max_byte_length(st, this)
     ArrayBufferGetResizable -> get_resizable(st, this)
     ArrayBufferResize -> resize(st, this, args)
-    ArrayBufferSlice -> buffer_slice(st, this, args, shared: False)
+    ArrayBufferSlice ->
+      case plain_slice(st, st.realm.array_buffer, this, args) {
+        Some(bytes) -> {
+          let storage = Bytes(bytes: buffer.kept(bytes), max_byte_length: None)
+          let #(h, st) = realm_ops.alloc_array_buffer(st, storage)
+          #(mk_object(h), st)
+        }
+        None -> buffer_slice(st, this, args, shared: False)
+      }
     ArrayBufferSliceToImmutable -> slice_to_immutable(st, this, args)
     ArrayBufferTransfer -> transfer(st, this, args, PreserveResizability)
     ArrayBufferTransferToFixedLength -> transfer(st, this, args, ToFixedLength)
@@ -205,10 +213,10 @@ fn allocate(
       )
     _ -> {
       let #(proto, st) =
-        rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
+        rt_call.instance_proto(st, new_target, fn(r) {
           case shared {
-            True -> r.shared_array_buffer.prototype
-            False -> r.array_buffer.prototype
+            True -> r.shared_array_buffer
+            False -> r.array_buffer
           }
         })
       let max_ok = case max {
@@ -225,7 +233,7 @@ fn allocate(
               Shared(block: LocalBlock(held:), max_byte_length: max)
             }
           }
-          realm_ops.alloc_object(st, ArrayBufferObj(storage:), proto)
+          realm_ops.alloc_instance(st, ArrayBufferObj(storage:), proto)
         }
       }
     }
@@ -236,8 +244,7 @@ fn allocate(
 fn max_byte_length_option(st: Agent, options: JsVal) -> #(Option(Int), Agent) {
   case classify(options) {
     KHandle(_) -> {
-      let #(max_val, st) =
-        rt_obj.get_prop(st, options, StringKey(names.max_byte_length))
+      let #(max_val, st) = rt_obj.get_prop(st, options, names.max_byte_length)
       case classify(max_val) {
         KUndef -> #(None, st)
         _ -> {
@@ -339,6 +346,15 @@ fn resize(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   }
 }
 
+// its bytes when nobody can tell how slice gets them, else None
+@external(erlang, "arc_rt_typed_regions_ffi", "slice_buffer")
+fn plain_slice(
+  st: Agent,
+  class: BuiltinPair,
+  this: JsVal,
+  args: List(JsVal),
+) -> Option(BitArray)
+
 // §25.1.6.7 slice, for both shared and unshared buffers
 fn buffer_slice(
   st: Agent,
@@ -433,15 +449,11 @@ fn slice_to_immutable(
         0 -> <<>>
         _ -> {
           let assert Ok(part) = bit_array.slice(bytes, first, new_len)
-          part
+          buffer.kept(part)
         }
       }
       let #(new_h, st) =
-        realm_ops.alloc_object(
-          st,
-          ArrayBufferObj(storage: Immutable(bytes: data)),
-          st.realm.array_buffer.prototype,
-        )
+        realm_ops.alloc_array_buffer(st, Immutable(bytes: data))
       #(mk_object(new_h), st)
     }
   }
@@ -488,9 +500,8 @@ fn transfer(
         // the bytes move without a copy, unless there are to be more or fewer
         Bytes(bytes:, ..) if mode != ToImmutable && new_len == old_len ->
           Bytes(bytes:, max_byte_length: new_max)
-        Chunked(pieces:, byte_length:, ..)
-          if mode != ToImmutable && new_len == old_len
-        -> Chunked(pieces:, byte_length:, max_byte_length: new_max)
+        Chunked(..) as chunked if mode != ToImmutable && new_len == old_len ->
+          Chunked(..chunked, max_byte_length: new_max)
         _ -> {
           let data =
             require_unshared_bytes(st, buf, "transfer") |> resize_data(new_len)
@@ -501,12 +512,7 @@ fn transfer(
           }
         }
       }
-      let #(new_h, st) =
-        realm_ops.alloc_object(
-          st,
-          ArrayBufferObj(storage:),
-          st.realm.array_buffer.prototype,
-        )
+      let #(new_h, st) = realm_ops.alloc_array_buffer(st, storage)
       let st = detach(st, buf)
       #(mk_object(new_h), st)
     }
@@ -661,7 +667,7 @@ fn require_unshared_bytes(
 ) -> BitArray {
   case buf.storage {
     Bytes(bytes:, ..) | Immutable(bytes:) -> bytes
-    Chunked(pieces:, ..) -> buffer.join(pieces)
+    Chunked(..) as chunked -> buffer.join(chunked)
     Shared(..) -> incompatible(st, method)
     Detached(..) -> detached_error(st, method)
   }
@@ -674,8 +680,8 @@ fn require_resizable_bytes(
 ) -> #(BitArray, Int) {
   case buf.storage {
     Bytes(bytes:, max_byte_length: Some(max)) -> #(bytes, max)
-    Chunked(pieces:, max_byte_length: Some(max), ..) -> #(
-      buffer.join(pieces),
+    Chunked(max_byte_length: Some(max), ..) as chunked -> #(
+      buffer.join(chunked),
       max,
     )
     Bytes(max_byte_length: None, ..)
@@ -745,12 +751,11 @@ fn species_constructor(
   o: JsVal,
   default_ctor: Handle,
 ) -> #(JsVal, Agent) {
-  let #(c, st) = rt_obj.get_prop(st, o, StringKey(names.constructor))
+  let #(c, st) = rt_obj.get_prop(st, o, names.constructor)
   case classify(c) {
     KUndef -> #(mk_object(default_ctor), st)
     KHandle(_) -> {
-      let #(s, st) =
-        rt_obj.get_prop(st, c, types.SymbolKey(types.symbol_species))
+      let #(s, st) = rt_obj.get_prop(st, c, names.symbol_species)
       case classify(s) {
         KUndef | types.KNull -> #(mk_object(default_ctor), st)
         _ ->

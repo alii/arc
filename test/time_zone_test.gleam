@@ -1,6 +1,6 @@
 import arc/engine.{Returned}
 import arc/rt/types.{type JsValKind, KBool, KStr}
-import arc/time_zone
+import arc/time_zone.{type TimeZone}
 import arc/zoneinfo
 import gleam/dict.{type Dict}
 import gleam/list
@@ -13,6 +13,12 @@ fn links() -> Dict(String, String)
 
 @external(erlang, "arc_tz_links_ffi", "version")
 fn version() -> String
+
+@external(erlang, "time_zone_test_ffi", "zones_with_tz")
+fn zones_with_tz(names: List(String)) -> List(TimeZone)
+
+@external(erlang, "time_zone_test_ffi", "is_kept_once")
+fn is_kept_once(name: String) -> Bool
 
 fn primary(id: String) -> String {
   let assert Some(identifier) = time_zone.known_identifier(id)
@@ -124,4 +130,19 @@ pub fn zoned_date_time_accepts_links_test() {
       <> ".resolvedOptions().timeZone",
     )
     == KStr("Europe/Kiev")
+}
+
+pub fn a_change_of_the_tz_variable_is_seen_at_once_test() {
+  let names = ["Asia/Tokyo", "Europe/London", "Asia/Tokyo", "no such zone"]
+  assert list.map(zones_with_tz(names), time_zone.time_zone_id)
+    == [
+      Some("Asia/Tokyo"),
+      Some("Europe/London"),
+      Some("Asia/Tokyo"),
+      time_zone.time_zone_id(time_zone.utc_time_zone()),
+    ]
+}
+
+pub fn engines_share_the_rules_of_their_zone_test() {
+  assert is_kept_once("Europe/London")
 }

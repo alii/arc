@@ -1,0 +1,17 @@
+let=ReferenceError true
+write=ReferenceError true
+const=ReferenceError true
+typeof=ReferenceError true
+class=ReferenceError true
+self=ReferenceError true
+default=ReferenceError true
+fine=5
+odd=NaN,null,undefined,false
+assign=TypeError false
+switch=ReferenceError true
+loop=0,1,2
+global=ReferenceError true
+global then=3
+undeclared=ReferenceError false
+of=ReferenceError true
+heritage=ReferenceError true

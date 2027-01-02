@@ -4,7 +4,7 @@
 // structuredClone does. It makes a deep copy that keeps shared and circular
 // references, and throws a DataCloneError for anything it can't copy
 
-const { kind, tracksLength } = native;
+const { kind, tracksLength, cloneData } = native;
 const { typeError } = require("spark:errors");
 const { DOMException } = require("spark:domexception");
 
@@ -54,10 +54,11 @@ const objectToString = Object.prototype.toString;
 // node's own classes say how they are cloned and transferred through methods
 // that spark:internal names, so it's only needed once one of those shows up
 let transferable;
-function modeOf(value) {
+function modes() {
   transferable ??= require("spark:internal").transferable;
-  return transferable.modes.get(value);
+  return transferable.modes;
 }
+const modeOf = (value) => modes().get(value);
 
 // the native-like things that can move to a clone, such as a MessagePort. Each
 // has `is` and `move`, which gives the object that takes the old one's place
@@ -379,7 +380,11 @@ function transferring(items, memory) {
 // the value as its receiver sees it, and the ports that moved along with it
 function clone(value, items) {
   const memory = new Map();
-  if (items.length === 0) return { value: cloned(value, memory), ports: [] };
+  if (items.length === 0) {
+    const copy =
+      typeof value === "object" && value !== null ? cloneData(value, modes()) : undefined;
+    return { value: copy ?? cloned(value, memory), ports: [] };
+  }
   const { before, after, ports } = transferring(items, memory);
   before();
   const copy = cloned(value, memory);

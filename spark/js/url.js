@@ -2396,7 +2396,7 @@ internal.addLoader(
   (id) => {
     if (id === "internal/url") return internalUrl;
     if (id === "internal/data_url") return { dataURLProcessor };
-    throw new Error("no module " + id + " here");
+    return undefined;
   },
   (id) => {
     throw new Error("no module " + id + " here");

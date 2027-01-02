@@ -9,8 +9,8 @@ import arc/rt/obj as rt_obj
 import arc/rt/ops as rt_ops
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type JsVal, HostJob, JInt, KBool, KHandle, KNum, KStr, StringKey,
-  classify, mk_int, mk_object, mk_string, mk_undefined,
+  type Agent, type JsVal, HostJob, JInt, KBool, KHandle, KNum, KStr, classify,
+  mk_int, mk_object, mk_string, mk_undefined,
 }
 import gleam/option.{Some}
 import rt_helpers
@@ -68,6 +68,17 @@ pub fn rejection_handled_later_in_same_drain_not_reported_test() {
   let assert [] = reports()
 }
 
+pub fn rejection_of_a_promise_marked_while_pending_not_reported_test() {
+  let st = recording_agent()
+  let #(marked, st) = rt_async.new_promise(st)
+  let #(other, st) = rt_async.new_promise(st)
+  let st = rt_async.promise_mark_handled(st, marked)
+  let st = rt_async.promise_reject(st, marked, mk_string("marked"))
+  let st = rt_async.promise_reject(st, other, mk_string("other"))
+  let _ = rt_async.drain(st)
+  assert reports() == ["Uncaught (in promise) other"]
+}
+
 pub fn unhandled_string_rejection_text_test() {
   let st = recording_agent()
   let #(_, st) = promise_static(st, "reject", mk_string("plain"))
@@ -112,13 +123,13 @@ fn is_extensible(st: Agent, v: JsVal) -> Bool {
 pub fn promise_takes_own_properties_test() {
   let st = rt_helpers.agent()
   let #(p, st) = promise_static(st, "resolve", mk_int(1))
-  let #(_, st) = rt_obj.set_prop(st, p, StringKey(named("tag")), mk_string("t"))
+  let #(_, st) = rt_obj.set_prop(st, p, named("tag"), mk_string("t"))
   let #(tag, st) = rt_helpers.get(st, p, "tag")
   assert classify(tag) == KStr("t")
   assert is_extensible(st, p)
   let assert KHandle(ph) = classify(p)
   let #(keys, _) = rt_obj.own_keys(st, ph)
-  assert keys == [StringKey(named("tag"))]
+  assert keys == [named("tag")]
 }
 
 pub fn promise_subclass_test() {
@@ -186,7 +197,7 @@ pub fn generator_object_is_extensible_with_own_props_test() {
   assert rt_obj.get_prototype_of(st, gen_h).0
     == Some(st.realm.generator.prototype)
   assert is_extensible(st, gen)
-  let #(_, st) = rt_obj.set_prop(st, gen, StringKey(named("x")), mk_int(5))
+  let #(_, st) = rt_obj.set_prop(st, gen, named("x"), mk_int(5))
   let #(x, st) = rt_helpers.get(st, gen, "x")
   assert classify(x) == KNum(JInt(5))
   let next_value = fn(st) {

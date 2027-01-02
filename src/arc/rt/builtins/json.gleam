@@ -32,7 +32,7 @@ pub fn init(
   st: Agent,
   object_proto: Handle,
   function_proto: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(Handle, Agent) {
   let #(methods, st) =
     common.alloc_methods(st, function_proto, [
@@ -66,7 +66,7 @@ pub fn dispatch(
 fn json_parse(
   st: Agent,
   args: List(JsVal),
-  caller_realm: Int,
+  caller_realm: Handle,
 ) -> #(JsVal, Agent) {
   let #(json_text, st) =
     rt_val.to_string(st, helpers.first_arg_or_undefined(args))
@@ -78,7 +78,7 @@ fn json_parse(
     False ->
       case plain_parse(st, bytes) {
         Parsed(value:, st:) -> #(value, st)
-        ParseMiss -> materialize_plain(st, parsed(st, bytes, False))
+        ParseMiss -> parse_unusual(st, bytes)
       }
     True -> {
       let #(reviver, st) = json_callback.new(st, reviver, caller_realm)
@@ -100,8 +100,13 @@ fn json_parse(
 fn parse_plainly(st: Agent, bytes: BitArray) -> #(JsVal, Agent) {
   case plain_parse(st, bytes) {
     Parsed(value:, st:) -> #(value, st)
-    ParseMiss -> materialize_plain(st, parsed(st, bytes, False))
+    ParseMiss -> parse_unusual(st, bytes)
   }
+}
+
+/// text in which plain_parse found something wrong
+pub fn parse_unusual(st: Agent, bytes: BitArray) -> #(JsVal, Agent) {
+  materialize_plain(st, parsed(st, bytes, False))
 }
 
 fn parsed(
@@ -366,7 +371,6 @@ fn json_raw_json(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
             kind: RawJsonObj(raw: json_text),
             proto: None,
             props: prop_map.from_list([#(names.raw_json, prop)]),
-            symbol_props: [],
             elements: types.NoElements,
             extensible: integrity.False,
           ),

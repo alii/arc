@@ -1,4 +1,5 @@
 import arc/bytecode/key.{named}
+import arc/bytecode/names
 import arc/interp/entry
 import arc/module
 import arc/module/dynamic_import
@@ -12,8 +13,7 @@ import arc/rt/inspect as rt_inspect
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
   type Agent, type JsVal, JInt, KNum, KStr, KUndef, PromiseFulfilled,
-  PromiseRejected, StringKey, SymbolKey, classify, mk_int, mk_object, mk_string,
-  mk_undefined,
+  PromiseRejected, classify, mk_int, mk_object, mk_string, mk_undefined,
 }
 import gleam/dict
 import gleam/option.{None, Some}
@@ -51,7 +51,7 @@ fn bundle(entry_source: String) -> module.ModuleBundle {
 }
 
 fn get(st: Agent, recv: JsVal, name: String) -> #(JsVal, Agent) {
-  rt_obj.get_prop(st, recv, StringKey(named(name)))
+  rt_obj.get_prop(st, recv, named(name))
 }
 
 pub fn link_builds_namespaces_over_live_cells_test() {
@@ -66,11 +66,7 @@ pub fn link_builds_namespaces_over_live_cells_test() {
   let #(v, st) = get(st, mk_object(dance_ns), "greet")
   assert classify(v) == KNum(JInt(7))
   let #(tag, _) =
-    rt_obj.get_prop(
-      st,
-      mk_object(dance_ns),
-      SymbolKey(types.symbol_to_string_tag),
-    )
+    rt_obj.get_prop(st, mk_object(dance_ns), names.symbol_to_string_tag)
   assert classify(tag) == KStr("Module")
 }
 
@@ -111,8 +107,7 @@ pub fn deferred_namespace_over_host_module_test() {
   let ns = mk_object(proxy)
   let #(then_v, st) = get(st, ns, "then")
   assert classify(then_v) == KUndef
-  let #(tag, st) =
-    rt_obj.get_prop(st, ns, SymbolKey(types.symbol_to_string_tag))
+  let #(tag, st) = rt_obj.get_prop(st, ns, names.symbol_to_string_tag)
   assert classify(tag) == KStr("Deferred Module")
   let #(greet, _) = get(st, ns, "greet")
   assert classify(greet) == KNum(JInt(7))

@@ -6,19 +6,23 @@ import arc/rt/lang as rt_lang
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/realm as rt_realm
+import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type Realm, AccessorProperty, Agent,
-  JsOps, KHandle, ModuleSite, ScriptEval, Store, StringKey, classify, mk_int,
-  mk_object, mk_string, mk_undefined,
+  JsOps, KHandle, ModuleSite, ScriptEval, Store, classify, mk_int, mk_object,
+  mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
-import gleam/dict
-import gleam/int
 import gleam/option.{Some}
 import rt_helpers
 
 fn two_realms() -> #(Realm, Agent) {
   rt_builtins.create_realm(rt_helpers.agent())
+}
+
+// the same in every new agent
+fn first_realm() -> Handle {
+  rt_helpers.agent().realm.id
 }
 
 fn handle(v: JsVal) -> Handle {
@@ -38,11 +42,11 @@ fn get(st: Agent, recv: JsVal, name: String) -> JsVal {
 pub fn create_realm_registers_a_distinct_realm_test() {
   let st0 = rt_helpers.agent()
   let #(other, st) = rt_builtins.create_realm(st0)
-  assert st.realm.id == 0
-  assert other.id == 1
-  assert dict.size(st.store.meta.realms) == 2
-  assert rt_call.realm_by_id(st, 1) == other
-  assert rt_call.realm_by_id(st, 0) == st.realm
+  assert st.realm == st0.realm
+  assert other.id != st.realm.id
+  assert st.store.meta.realms == [other.id, st.realm.id]
+  assert rt_call.realm_by_id(st, other.id) == other
+  assert rt_call.realm_by_id(st, st.realm.id) == st.realm
   assert other.object.prototype != st.realm.object.prototype
   assert other.global_object != st.realm.global_object
   let other_global = mk_object(other.global_object)
@@ -58,7 +62,7 @@ pub fn with_realm_swaps_and_restores_test() {
   let #(seen, st) =
     rt_realm.with_realm(st, other.id, fn(st) { #(st.realm, st) })
   assert seen == other
-  assert st.realm.id == 0
+  assert st.realm.id == first_realm()
   let #(thrower, st) =
     rt_helpers.func(st, fn(st, _args) {
       use st <- rt_realm.with_realm(st, other.id)
@@ -66,7 +70,7 @@ pub fn with_realm_swaps_and_restores_test() {
     })
   let #(outcome, st) = rt_call.try_call(st, thrower, mk_undefined(), [])
   let assert ThrowCompletion(e) = outcome
-  assert st.realm.id == 0
+  assert st.realm.id == first_realm()
   assert proto_of(st, e) == other.type_error.prototype
 }
 
@@ -101,17 +105,16 @@ pub fn install_262_and_create_realm_test() {
   assert g == dollar
   assert get(st, dollar, "global") == mk_object(st.realm.global_object)
   let #(agent_obj, st) = rt_obj.new_object_literal(st)
-  let #(_, st) =
-    rt_obj.set_prop(st, dollar, StringKey(named("agent")), agent_obj)
+  let #(_, st) = rt_obj.set_prop(st, dollar, named("agent"), agent_obj)
   let #(child, st) = rt_helpers.call_method(st, dollar, "createRealm", [])
-  assert st.realm.id == 0
-  assert dict.size(st.store.meta.realms) == 2
+  assert st.realm.id == first_realm()
+  let assert [other, _] = rt_store.realms(st)
   let child_global = get(st, child, "global")
-  assert child_global == mk_object(rt_call.realm_by_id(st, 1).global_object)
+  assert child_global == mk_object(other.global_object)
   assert child_global != mk_object(st.realm.global_object)
   assert get(st, child_global, "$262") == child
   assert get(st, child, "agent") == agent_obj
-  assert proto_of(st, child) == rt_call.realm_by_id(st, 1).object.prototype
+  assert proto_of(st, child) == other.object.prototype
   let #(r, st) = rt_helpers.call_method(st, child, "gc", [])
   assert r == mk_undefined()
   let #(array_buffer_ctor, st) = rt_helpers.global(st, "ArrayBuffer")
@@ -126,7 +129,11 @@ pub fn eval_script_runs_in_its_realm_test() {
   let st = rt_helpers.agent()
   let hook = fn(st: Agent, source: String, kind) {
     assert kind == ScriptEval
-    #(mk_string(source <> "@" <> int.to_string(st.realm.id)), st)
+    let place = case st.realm.id == first_realm() {
+      True -> " in the first"
+      False -> " in another"
+    }
+    #(mk_string(source <> place), st)
   }
   let st =
     Agent(
@@ -138,14 +145,14 @@ pub fn eval_script_runs_in_its_realm_test() {
     rt_helpers.call_method(st, mk_object(dollar_h), "createRealm", [])
   let #(r, st) =
     rt_helpers.call_method(st, child, "evalScript", [mk_string("1+1")])
-  assert r == mk_string("1+1@1")
-  assert st.realm.id == 0
+  assert r == mk_string("1+1 in another")
+  assert st.realm.id == first_realm()
   let #(r, st) =
     rt_helpers.call_method(st, mk_object(dollar_h), "evalScript", [
       mk_string("2"),
     ])
-  assert r == mk_string("2@0")
-  assert st.realm.id == 0
+  assert r == mk_string("2 in the first")
+  assert st.realm.id == first_realm()
 }
 
 pub fn json_is_attributed_to_its_own_realm_test() {
@@ -155,7 +162,7 @@ pub fn json_is_attributed_to_its_own_realm_test() {
   let #(outcome, st) = rt_call.try_call(st, parse, other_json, [mk_string("{")])
   let assert ThrowCompletion(e) = outcome
   assert proto_of(st, e) == other.syntax_error.prototype
-  assert st.realm.id == 0
+  assert st.realm.id == first_realm()
   let #(outcome, st) =
     rt_call.try_call(st, parse, mk_undefined(), [mk_string("{\"a\":[1]}")])
   let assert NormalCompletion(obj) = outcome
@@ -164,13 +171,13 @@ pub fn json_is_attributed_to_its_own_realm_test() {
   let #(reviver, st) =
     rt_helpers.func(st, fn(st, args) {
       let assert [_, v, ..] = args
-      rt_helpers.record(st.realm.id)
+      rt_helpers.record(st.realm.id == first_realm())
       #(v, st)
     })
   let #(outcome, st) =
     rt_call.try_call(st, parse, mk_undefined(), [mk_string("[7]"), reviver])
   let assert NormalCompletion(_) = outcome
-  assert rt_helpers.recorded() == [0, 0]
+  assert rt_helpers.recorded() == [True, True]
   let #(json, st) = rt_helpers.global(st, "JSON")
   let #(outcome, st) =
     rt_call.try_call(st, get(st, json, "parse"), json, [mk_string("{")])
@@ -182,11 +189,7 @@ pub fn stack_setter_uses_its_own_realm_test() {
   let #(other, st) = two_realms()
   let setter = fn(r: Realm) {
     let assert Some(AccessorProperty(set: Some(s), ..)) =
-      rt_obj.ordinary_own_property(
-        st,
-        r.error.prototype,
-        StringKey(names.stack),
-      )
+      rt_obj.ordinary_own_property(st, r.error.prototype, names.stack)
     s
   }
   let set_a = setter(st.realm)
@@ -205,7 +208,7 @@ pub fn stack_setter_uses_its_own_realm_test() {
     ])
   let assert ThrowCompletion(e) = outcome
   assert proto_of(st, e) == other.type_error.prototype
-  assert st.realm.id == 0
+  assert st.realm.id == first_realm()
   let #(outcome, st) =
     rt_call.try_call(st, set_a, mk_object(st.realm.error.prototype), [
       mk_string("x"),
@@ -235,8 +238,7 @@ pub fn species_create_ignores_a_foreign_array_constructor_test() {
   let #(other, st) = two_realms()
   let #(arr, st) = rt_obj.new_array(st, [mk_int(1)])
   let other_array = mk_object(other.array.constructor)
-  let #(_, st) =
-    rt_obj.set_prop(st, arr, StringKey(names.constructor), other_array)
+  let #(_, st) = rt_obj.set_prop(st, arr, names.constructor, other_array)
   let #(identity, st) =
     rt_helpers.func(st, fn(st, args) {
       let assert [v, ..] = args

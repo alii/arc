@@ -1,6 +1,7 @@
 -module(spark_buffer_ffi).
 -export([encode/3, decode/2, compare/2, index_of/5, swap/2, atob/1,
-         is_ascii/1, is_latin1/1, utf16_units/1, utf8_prefix/2]).
+         is_ascii/1, is_latin1/1, utf16_units/1, low_bytes/1, filling/2,
+         ends_whole/2, utf8_prefix/2]).
 
 %% a string as bytes in one of node's encodings, at most Max of them and
 %% never a split character (utf8) or a split unit (utf16le)
@@ -98,6 +99,31 @@ utf16(<<Unit:16/little, Rest/binary>>, Acc) when Unit >= 16#D800, Unit =< 16#DFF
 utf16(<<Unit:16/little, Rest/binary>>, Acc) ->
     utf16(Rest, [<<Unit/utf8>> | Acc]);
 utf16(_, Acc) -> iolist_to_binary(lists:reverse(Acc)).
+
+%% whether these bytes surely don't end in the middle of a character, or of a
+%% group of base64
+ends_whole(<<>>, _) -> true;
+ends_whole(Bin, utf8) -> binary:last(Bin) < 16#80;
+ends_whole(Bin, utf16le) ->
+    byte_size(Bin) rem 2 =:= 0 andalso binary:last(Bin) band 16#FC =/= 16#D8;
+ends_whole(Bin, Encoding) when Encoding =:= base64; Encoding =:= base64url ->
+    byte_size(Bin) rem 3 =:= 0;
+ends_whole(_, _) -> true.
+
+%% the low byte of each, as a Uint8Array keeps them. Only for integers
+low_bytes(Numbers) ->
+    case lists:all(fun is_integer/1, Numbers) of
+        true -> {some, << <<N>> || N <- Numbers >>};
+        false -> none
+    end.
+
+%% as much of the pattern as it takes, over and over
+filling(_, 0) -> {some, <<>>};
+filling(<<>>, _) -> none;
+filling(Pattern, Size) ->
+    Times = (Size + byte_size(Pattern) - 1) div byte_size(Pattern),
+    Whole = arc_rt_utf8_ffi:repeat(Pattern, Times),
+    {some, binary:part(Whole, 0, Size)}.
 
 compare(A, B) when A < B -> -1;
 compare(A, B) when A > B -> 1;

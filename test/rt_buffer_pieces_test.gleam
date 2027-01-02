@@ -184,3 +184,68 @@ pub fn a_big_buffer_takes_no_memory_until_it_is_written_test() {
   assert memory(Binary) - before < 300_000_000
   assert engine.inspect(eng, value) == "'400000001,0,1,0,'"
 }
+
+// a piece that is written twice in a row is kept apart from the others
+pub fn views_see_what_another_view_just_wrote_test() {
+  assert eval_string(
+      "var out = [];
+      for (var size of [128, 1032, 300000]) {
+        var bytes = new Uint8Array(size), at = size - 64;
+        var words = new Uint32Array(bytes.buffer), view = new DataView(bytes.buffer);
+        for (var i = at; i < at + 8; i++) bytes[i] = i - at + 1;
+        out.push(words[at / 4].toString(16), view.getUint16(at - 1), view.getFloat64(at) > 0);
+        words[at / 4 + 1] = 0x01020304;
+        out.push(bytes.subarray(at - 2, at + 10).join(' '), bytes[at + 4]);
+        bytes.copyWithin(at - 3, at, at + 2);
+        bytes.set([9, 9, 9], at + 1);
+        bytes[3] = 7;
+        bytes[at + 63] = 5;
+        out.push(bytes.slice(at - 4, at + 6).join(' '), bytes[3], bytes.at(-1), bytes.indexOf(5));
+      }
+      out.join()",
+    )
+    == "'"
+    <> "4030201,1,true,0 0 1 2 3 4 4 3 2 1 0 0,4,0 1 2 0 1 9 9 9 4 3,7,5,127,"
+    <> "4030201,1,true,0 0 1 2 3 4 4 3 2 1 0 0,4,0 1 2 0 1 9 9 9 4 3,7,5,1031,"
+    <> "4030201,1,true,0 0 1 2 3 4 4 3 2 1 0 0,4,0 1 2 0 1 9 9 9 4 3,7,5,299999'"
+}
+
+pub fn rows_of_writes_in_turns_stay_apart_test() {
+  assert eval_string(
+      "var out = [];
+      for (var size of [600, 20000, 400000]) {
+        var a = new Int16Array(size), want = [], wrong = 0;
+        for (var i = 0; i < 300; i++) {
+          a[i] = i; a[size - 1 - i] = -i; a[i] += 1; a[299 - i] ^= 0;
+        }
+        for (var i = 0; i < 300; i++) if (a[i] !== i + 1 || a[size - 1 - i] !== -i) wrong++;
+        out.push(wrong, new Int16Array(a.buffer.slice(0)).reduce((x, y) => x + y));
+      }
+      out.join()",
+    )
+    == "'0,300,0,300,0,300'"
+}
+
+// the piece that is being written is words or floats, and every other kind of view reads it
+pub fn views_of_all_kinds_share_the_piece_being_written_test() {
+  assert eval_string(
+      "function show(x) { return Object.is(x, -0) ? '-0' : String(x); }
+      function put(a, i, v) { a[i] = v; }
+      function row(a, i, n) { var r = []; for (; n--; i++) r.push(show(a[i])); return r; }
+      var out = [], buf = new ArrayBuffer(200);
+      var u8 = new Uint8Array(buf), i8 = new Int8Array(buf), c8 = new Uint8ClampedArray(buf), u16 = new Uint16Array(buf), i16 = new Int16Array(buf);
+      var i32 = new Int32Array(buf), u32 = new Uint32Array(buf), f32 = new Float32Array(buf), f64 = new Float64Array(buf), big = new BigInt64Array(buf);
+      for (var i = 0; i < 12; i++) put(u8, i, 250 + i);
+      put(i8, 3, -3); put(c8, 4, 999); put(c8, 5, -9); put(c8, 6, 2.5); put(u16, 4, 70000); put(i16, 5, -2); put(i32, 3, 4294967295); put(u32, 4, -1); put(u32, 5, 3.99); put(u8, 24, NaN); put(u8, 25, 1e300);
+      out.push(row(u8, 0, 26), row(i8, 0, 9), row(u16, 0, 8), row(i16, 0, 8), row(i32, 0, 7), row(u32, 0, 7), row(f32, 3, 2));
+      for (i = 0; i < 6; i++) put(f64, i, i / 2);
+      put(f64, 2, NaN); put(f64, 3, -Infinity); put(f64, 4, -0); put(f64, 5, 9007199254740993); put(f64, 6, 7);
+      out.push(row(f64, 0, 8), row(u8, 16, 32), big[5] + 'n');
+      put(u8, 23, 255); put(u8, 22, 255); put(u8, 21, 1); put(f64, 0, 1); put(f64, 1, 2); put(f64, 0, 3);
+      out.push(row(f64, 0, 5), row(u8, 16, 8));
+      for (i = 190; i < 200; i++) put(u8, i, i);
+      out.push(row(u16, 94, 7), new DataView(buf).getUint32(192), u8.slice(188).join('-'));
+      out.join(' | ')",
+    )
+    == "'250,251,252,253,255,0,2,1,112,17,254,255,255,255,255,255,255,255,255,255,3,0,0,0,0,0 | -6,-5,-4,-3,-1,0,2,1,112 | 64506,65020,255,258,4464,65534,65535,65535 | -1030,-516,255,258,4464,-2,-1,-1 | -33752070,16908543,-126608,-1,-1,3,0 | 4261215226,16908543,4294840688,4294967295,4294967295,3,0 | NaN,NaN | 0,0.5,NaN,-Infinity,-0,9007199254740992,7,0 | 0,0,0,0,0,0,248,127,0,0,0,0,0,0,240,255,0,0,0,0,0,0,0,128,0,0,0,0,0,0,64,67 | 4845873199050653696n | 3,2,NaN,-Infinity,-0 | 0,0,0,0,0,1,255,255 | 0,49086,49600,50114,50628,51142,undefined | 3233923779 | 0-0-190-191-192-193-194-195-196-197-198-199'"
+}

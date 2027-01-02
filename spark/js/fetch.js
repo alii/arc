@@ -1603,8 +1603,7 @@ function sentHeaders(request, url, body) {
     headers.add("cache-control", "no-cache");
   }
   if (headers.has("range")) headers.append("accept-encoding", "identity");
-  // node asks for brotli too, which we can't unpack
-  const packings = url.protocol === "https:" ? "gzip, deflate, zstd" : "gzip, deflate";
+  const packings = url.protocol === "https:" ? "br, gzip, deflate, zstd" : "gzip, deflate";
   headers.add("accept-encoding", packings);
   return connectionHeaders(headers, body);
 }
