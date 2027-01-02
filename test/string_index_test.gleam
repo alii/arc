@@ -54,6 +54,31 @@ pub fn joined_and_sliced_strings_test() {
     wrong.join('; ')") == "''"
 }
 
+pub fn trimmed_and_padded_strings_test() {
+  assert run(compare <> "
+    const spaces = [' ', '\\t', '\\u00a0', '\\u3000', '\\ufeff'];
+    for (let round = 0; round < 200; round++) {
+      const inside = ['x', ...piece(), 'é'], before = [], after = [], width = pick(400);
+      for (let i = pick(4); i > 0; i--) before.push(spaces[pick(5)]);
+      for (let i = pick(4); i > 0; i--) after.push(spaces[pick(5)]);
+      const text = [...before, ...inside, ...after].join('');
+      check('trim', text.trim(), inside);
+      check('trimStart', text.trimStart(), [...inside, ...after]);
+      check('trimEnd', text.trimEnd(), [...before, ...inside]);
+      const filler = piece(), fill = [], short = inside.join('');
+      while (filler.length && inside.length + fill.length < width) fill.push(filler[fill.length % filler.length]);
+      check('padStart', short.padStart(width, filler.join('')), [...fill, ...inside]);
+      check('padEnd', short.padEnd(width, filler.join('')), [...inside, ...fill]);
+      check('concat', short.concat(text, 1, filler.join('')), [...inside, ...text, '1', ...filler]);
+      const part = text.match(/[^é]*$/u)[0], from = text.length - part.length;
+      check('match', part, [...text].slice(from));
+      const object = new String(text), at = pick(text.length);
+      if (object.length !== text.length || object[at] !== text[at] || Object.keys(object).length !== text.length
+          || object.slice(at) !== text.slice(at) || object[text.length] !== undefined) wrong.push('object');
+    }
+    wrong.join('; ')") == "''"
+}
+
 pub fn matches_in_what_is_left_of_a_text_test() {
   assert run(
       "let text = ('naïve café 한국어, ' + 'plain words only '.repeat(3)).repeat(9), whole = text, out = '', n = 0;

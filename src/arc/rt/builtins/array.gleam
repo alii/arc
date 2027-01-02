@@ -41,7 +41,6 @@ import arc/rt/types.{
   mk_undefined, plain_object, symbol_is_concat_spreadable, symbol_iterator,
   symbol_species, symbol_unscopables,
 }
-import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bool
 import gleam/dict
@@ -344,7 +343,7 @@ pub fn require_array(
 fn object_length(st: Agent, h: Handle) -> #(Int, Agent) {
   case rt_store.cell_get(st, h) {
     SObject(kind: ArrayObj(length:), ..) -> #(length, st)
-    SObject(kind: StringObj(value: s), ..) -> #(utf8.length(s), st)
+    SObject(kind: StringObj(value: s), ..) -> #(js_string.length(s), st)
     SObject(props:, ..) -> length_of_properties(st, h, props)
     types.SShapedObject(..) as s ->
       case rt_obj.as_sobject(s) {

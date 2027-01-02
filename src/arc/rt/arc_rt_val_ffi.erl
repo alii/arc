@@ -196,6 +196,9 @@ to_string(St, V) -> 'arc@rt@val':to_string_general(St, V).
 
 %% to_string/2, but the js string itself, so what is known of one is kept
 to_js_string(St, V) when ?IS_STR(V) -> {V, St};
+to_js_string(St, {?HANDLE_TAG, _} = V) ->
+    {Prim, St1} = 'arc@rt@val':to_primitive(St, V, hint_string),
+    to_js_string(St1, Prim);
 to_js_string(St, V) ->
     {S, St1} = to_string(St, V),
     {mk_string(S), St1}.

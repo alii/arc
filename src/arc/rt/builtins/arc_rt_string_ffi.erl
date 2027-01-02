@@ -76,6 +76,8 @@ ascii_method(string_prototype_starts_with, S, [Search, From])
 ascii_method(string_prototype_ends_with, S, [Search]) when is_binary(Search) ->
     arc_rt_utf8_ffi:is_at(S, Search, byte_size(S) - byte_size(Search));
 ascii_method(string_prototype_trim, S, []) -> arc_rt_utf8_ffi:trim_js_ws(S);
+ascii_method(string_prototype_trim_start, S, []) -> arc_rt_utf8_ffi:trim_leading_js_ws(S);
+ascii_method(string_prototype_trim_end, S, []) -> arc_rt_utf8_ffi:trim_trailing_js_ws(S);
 ascii_method(string_prototype_to_lower_case, S, []) -> element(2, arc_rt_utf8_ffi:ascii_lower(S));
 ascii_method(string_prototype_to_upper_case, S, []) -> element(2, arc_rt_utf8_ffi:ascii_upper(S));
 ascii_method(string_prototype_to_string, S, _) -> S;

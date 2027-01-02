@@ -6,6 +6,7 @@ import arc/rt/buffer
 import arc/rt/bytecode.{FuncTemplate}
 import arc/rt/elements
 import arc/rt/integrity.{type Integrity}
+import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
@@ -19,7 +20,6 @@ import arc/rt/types.{
   SGather, SGenerator, SObject, SShapedObject, ShapeDesc, Store, StringKey,
   StringObj, SymbolKey, TypedArrayObj,
 }
-import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -354,9 +354,9 @@ fn own_symbol_property_of(
 }
 
 // §10.4.3.4 step 10
-fn string_length_property(s: String) -> Property {
+fn string_length_property(s: JsVal) -> Property {
   types.DataProperty(
-    value: types.mk_int(utf8.length(s)),
+    value: types.mk_int(js_string.length(s)),
     writable: False,
     enumerable: False,
     configurable: False,
@@ -365,10 +365,10 @@ fn string_length_property(s: String) -> Property {
 }
 
 // §10.4.3.5 steps 5-10
-fn string_index_property(s: String, i: Int) -> Option(Property) {
-  use ch <- option.map(utf8.char_at(s, i))
+fn string_index_property(s: JsVal, i: Int) -> Option(Property) {
+  use value <- option.map(js_string.char_at(s, i))
   DataProperty(
-    value: types.mk_string(ch),
+    value:,
     writable: False,
     enumerable: True,
     configurable: False,
@@ -386,7 +386,7 @@ fn same_value(a: JsVal, b: JsVal) -> Bool {
 
 // §10.4.3.5 stringgetownproperty
 pub fn string_exotic_own_property(
-  s: String,
+  s: JsVal,
   key: ObjectKey,
 ) -> Option(Property) {
   case key {
@@ -767,7 +767,7 @@ pub fn get_prop(st: Agent, recv: JsVal, key: ObjectKey) -> #(JsVal, Agent) {
           <> key_text(key)
           <> "')",
       )
-    types.KStr(s) -> primitive_string_get(st, s, key, recv)
+    types.KStr(_) -> primitive_string_get(st, recv, key, recv)
     types.KNum(_) -> get_from(st, st.realm.number.prototype, key, recv)
     types.KBool(_) -> get_from(st, st.realm.boolean.prototype, key, recv)
     types.KSym(_) -> get_from(st, st.realm.symbol.prototype, key, recv)
@@ -778,7 +778,7 @@ pub fn get_prop(st: Agent, recv: JsVal, key: ObjectKey) -> #(JsVal, Agent) {
 
 fn primitive_string_get(
   st: Agent,
-  s: String,
+  s: JsVal,
   key: ObjectKey,
   recv: JsVal,
 ) -> #(JsVal, Agent) {
@@ -890,11 +890,11 @@ pub fn set_prop(
           <> "')",
       )
     // receiver stays the primitive so no setter means false
-    types.KStr(s) ->
+    types.KStr(_) ->
       case key {
         StringKey(Named(_, "length")) -> #(False, st)
         StringKey(Index(i)) ->
-          case utf8.char_at(s, i) {
+          case js_string.char_at(recv, i) {
             Some(_) -> #(False, st)
             None -> set_from(st, st.realm.string.prototype, key, v, recv)
           }
@@ -1348,7 +1348,7 @@ fn set_own_string(
       }
     StringObj(_), Named(_, "length") -> #(False, st)
     StringObj(value: s), Index(i) ->
-      case utf8.char_at(s, i) {
+      case js_string.char_at(s, i) {
         Some(_) -> #(False, st)
         None -> set_ordinary_string(st, h, props, extensible, key, v)
       }
@@ -2082,7 +2082,7 @@ pub fn delete_prop(st: Agent, obj: Handle, key: ObjectKey) -> #(Bool, Agent) {
           }
         StringObj(_), Named(_, "length") -> #(False, st)
         StringObj(value: s), Index(i) ->
-          case utf8.char_at(s, i) {
+          case js_string.char_at(s, i) {
             Some(_) -> #(False, st)
             None -> ordinary_delete()
           }
@@ -2120,7 +2120,7 @@ fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(ObjectKey), Agent) {
     ArrayObj(length:) ->
       elements.indices(elements) |> list.filter(fn(i) { i < length })
     ArgumentsObj(..) -> elements.indices(elements)
-    StringObj(value: s) -> ascending(utf8.length(s))
+    StringObj(value: s) -> ascending(js_string.length(s))
     TypedArrayObj(buffer: buf, elem_kind:, byte_offset:, length:) ->
       ascending(buffer.typed_array_live_count(
         st,
