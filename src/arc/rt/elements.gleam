@@ -1,7 +1,8 @@
 import arc/internal/tree_array
 import arc/rt/limits
 import arc/rt/types.{
-  type Agent, type JsElements, type JsVal, Dense, NoElements, Shifted, Sparse,
+  type Agent, type Handle, type JsElements, type JsVal, Dense, NoElements,
+  Shifted, Sparse,
 }
 import gleam/dict
 import gleam/int
@@ -135,6 +136,34 @@ pub fn until(
   with call: Callback,
   is wanted: Bool,
 ) -> #(Int, FoundAt, Agent)
+
+/// The first for which the callback, called with undefined where there is no element,
+/// answers with something truthy. Unless `visit_gaps` it only goes to the first of those
+@external(erlang, "arc_rt_elements_ffi", "find")
+pub fn find(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  by step: Int,
+  with call: Callback,
+  visit_gaps visit_gaps: Bool,
+) -> #(Int, FoundAt, Agent)
+
+/// Where the gap ends that `idx` is in, or `idx` when it is in none or when someone
+/// could tell that the elements there aren't asked for
+@external(erlang, "arc_rt_elements_ffi", "after_gap")
+pub fn after_gap(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  by step: Int,
+) -> Int
+
+/// whether nothing from `proto` up has the index, for all anyone could tell
+@external(erlang, "arc_rt_elements_ffi", "lacks_index")
+pub fn lacks_index(st: Agent, proto: Option(Handle), idx: Int) -> Bool
 
 /// Goes on with an iterator, whose record is `walk`, for as long as it gives what an array
 /// holds. Answers with the record, and the index, that it got to

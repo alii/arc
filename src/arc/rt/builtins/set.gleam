@@ -13,12 +13,11 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type IteratorRecord, type JsVal,
   type MapKey, type ObjKind, type SetIterKind, type SetNative, JFloat, JNan,
-  KNum, SObject, SetAdd, SetClear, SetConstructor, SetDelete,
-  SetDifference, SetEntries, SetForEach, SetGetSize, SetHas, SetIntersection,
-  SetIsDisjointFrom, SetIsSubsetOf, SetIsSupersetOf, SetIterEntries,
-  SetIterValues, SetIterator, SetN, SetObj, SetSymmetricDifference, SetUnion,
-  SetValues, classify, js_to_map_key, mk_bool, mk_int, mk_number, mk_object,
-  mk_undefined,
+  KNum, SObject, SetAdd, SetClear, SetConstructor, SetDelete, SetDifference,
+  SetEntries, SetForEach, SetGetSize, SetHas, SetIntersection, SetIsDisjointFrom,
+  SetIsSubsetOf, SetIsSupersetOf, SetIterEntries, SetIterValues, SetIterator,
+  SetN, SetObj, SetSymmetricDifference, SetUnion, SetValues, classify,
+  js_to_map_key, mk_bool, mk_int, mk_number, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool

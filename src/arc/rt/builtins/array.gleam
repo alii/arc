@@ -669,6 +669,7 @@ pub fn hole_is_inherited(
   proto: Option(Handle),
   idx: Int,
 ) -> #(Bool, Agent) {
+  use <- bool.guard(elements.lacks_index(st, proto, idx), #(False, st))
   case proto {
     None -> #(False, st)
     Some(proto_h) ->
@@ -1190,7 +1191,13 @@ fn copy_range_snapshot(
             fuel - 1,
           )
         None -> {
-          let #(inherited, st) = hole_is_inherited(st, proto, src_idx)
+          let end = src_idx + remaining
+          let gap = elements.after_gap(st, src, src_idx, end, 1) - src_idx
+          let #(inherited, st) = case gap {
+            0 -> hole_is_inherited(st, proto, src_idx)
+            _ -> #(False, st)
+          }
+          let gap = int.max(gap, 1)
           case inherited {
             False ->
               copy_range_snapshot(
@@ -1198,9 +1205,9 @@ fn copy_range_snapshot(
                 src,
                 els,
                 proto,
-                src_idx + 1,
-                dst_idx + 1,
-                remaining - 1,
+                src_idx + gap,
+                dst_idx + gap,
+                remaining - gap,
                 dst,
                 fuel - 1,
               )
@@ -1916,7 +1923,14 @@ fn search_forward_snapshot(
     HoleAt(i) -> {
       let fuel = fuel - { i - idx }
       check_budget(st, fuel <= 0)
-      let #(inherited, st) = hole_is_inherited(st, proto, i)
+      let next = case hole_mode {
+        SkipHoles -> elements.after_gap(st, this, i, length, 1)
+        VisitHoles -> i
+      }
+      let #(inherited, st) = case next == i {
+        True -> hole_is_inherited(st, proto, i)
+        False -> #(False, st)
+      }
       let matched = case inherited, hole_mode {
         False, VisitHoles -> eq_apply(eq, mk_undefined(), search)
         _, _ -> False
@@ -1940,7 +1954,7 @@ fn search_forward_snapshot(
             this,
             els,
             proto,
-            i + 1,
+            int.max(next, i + 1),
             length,
             search,
             eq,
@@ -2024,7 +2038,11 @@ fn search_backward_snapshot(
     HoleAt(i) -> {
       let fuel = fuel - { idx - i }
       check_budget(st, fuel <= 0)
-      let #(inherited, st) = hole_is_inherited(st, proto, i)
+      let next = elements.after_gap(st, this, i, -1, -1)
+      let #(inherited, st) = case next == i {
+        True -> hole_is_inherited(st, proto, i)
+        False -> #(False, st)
+      }
       case inherited {
         True -> search_backward_generic(st, this, i, search, fuel)
         False ->
@@ -2033,7 +2051,7 @@ fn search_backward_snapshot(
             this,
             els,
             proto,
-            i - 1,
+            int.min(next, i - 1),
             search,
             fuel - 1,
           )
@@ -2125,8 +2143,31 @@ pub fn iterate_array_loop(
   hole_mode: HoleMode,
   wanted: Bool,
 ) -> #(FoundAt, Agent) {
-  let #(idx, found, st) =
-    elements.until(st, arr, from: idx, to: end, by: step, with: cb, is: wanted)
+  let #(idx, found, st) = case hole_mode {
+    // the budget is for elements that are missing
+    VisitHoles -> {
+      let visit_gaps = fuel >= { end - idx } * step
+      elements.find(
+        st,
+        arr,
+        from: idx,
+        to: end,
+        by: step,
+        with: cb,
+        visit_gaps:,
+      )
+    }
+    SkipHoles ->
+      elements.until(
+        st,
+        arr,
+        from: idx,
+        to: end,
+        by: step,
+        with: cb,
+        is: wanted,
+      )
+  }
   use <- bool.guard(found != NotFound || idx == end, #(found, st))
   check_budget(st, fuel <= 0)
   let #(maybe_elem, st) = probe_index_if_present(st, arr, idx)
@@ -2196,7 +2237,10 @@ fn map_sparse(
             elements.set(acc, idx, result),
           )
         }
-        None -> map_sparse(st, arr, idx + 1, length, cb, acc)
+        None -> {
+          let idx = elements.after_gap(st, arr, idx + 1, length, 1)
+          map_sparse(st, arr, idx, length, cb, acc)
+        }
       }
     }
   }
@@ -2692,11 +2736,16 @@ fn flatten_into_loop(
     True -> #(acc, st)
     False -> {
       let #(maybe_elem, st) = get_index_if_present(st, src, idx)
-      let #(acc, st) = case maybe_elem {
-        None -> #(acc, st)
-        Some(elem) -> flatten_element(st, elem, depth, nested, acc)
+      case maybe_elem {
+        None -> {
+          let idx = elements.after_gap(st, src, idx + 1, length, 1)
+          flatten_into_loop(st, src, idx, length, depth, nested, acc)
+        }
+        Some(elem) -> {
+          let #(acc, st) = flatten_element(st, elem, depth, nested, acc)
+          flatten_into_loop(st, src, idx + 1, length, depth, nested, acc)
+        }
       }
-      flatten_into_loop(st, src, idx + 1, length, depth, nested, acc)
     }
   }
 }
