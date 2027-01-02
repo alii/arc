@@ -49,6 +49,7 @@ import spark/punycode
 import spark/querystring
 import spark/readline
 import spark/readline_promises
+import spark/sea
 import spark/serdes
 import spark/stream
 import spark/stream_iter
@@ -135,6 +136,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     readline_promises.builtin(),
     readline.builtin(),
     punycode.builtin(),
+    sea.builtin(),
     domain.builtin(),
     cluster.builtin(),
     child_process.builtin(),
@@ -226,6 +228,9 @@ fn interfaces() -> List(Interface)
 /// the ones in /etc/resolv.conf
 @external(erlang, "spark_cli_network_ffi", "name_servers")
 pub fn name_servers() -> List(String)
+
+@external(erlang, "spark_cli_network_ffi", "names_of")
+pub fn names_of(address: String) -> List(String)
 
 @external(erlang, "spark_cli_ffi", "env")
 pub fn env() -> List(#(String, String))

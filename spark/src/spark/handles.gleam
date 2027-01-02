@@ -9,10 +9,10 @@ import spark/builtin.{type Builtin, Builtin}
 import spark/io.{
   type Address, type BindOption, type ChildStream, type Io, type Setting, Accept,
   Bind, BindDatagram, BufferSize, Command, Configure, Connect, Hangup, Internet,
-  Kill, Listen, Local, Lookup, NameOf, NameServers, NextSignal, Offer, OfferTo,
+  Kill, Listen, Local, Lookup, NameOf, NameServers, NamesOf, Offer, OfferTo,
   OnlyV6, ParentChannel, Pass, Random, Receive, ReceiveFrom, ReceivePassed,
   Reset, ReusePort, Run, Same, Send, SendTo, SetRawMode, ShareAddress, Shutdown,
-  Spawn, Stderr, Stdout, WaitFor, WatchSignal, WindowSize, Write,
+  Spawn, Stderr, Stdout, UnwatchSignal, WaitFor, WatchSignal, WindowSize, Write,
 }
 import spark/js
 import spark/natives.{both, bytes, text, texts, whole}
@@ -55,13 +55,17 @@ fn natives(io: Io) -> List(HostMethod(host)) {
       HostMethod("nameServers", 0, fn(ctx, _args, _this) {
         io.ask(io, ctx, NameServers)
       }),
+      HostMethod("namesOf", 1, fn(ctx, args, _this) {
+        use address, ctx <- text(ctx, args, 0)
+        io.ask(io, ctx, NamesOf(address:))
+      }),
       HostMethod("random", 1, fn(ctx, args, _this) {
         use bytes, ctx <- whole(ctx, args, 0)
         io.ask(io, ctx, Random(bytes:))
       }),
     ],
     both(io, "watchSignal", on_number(WatchSignal)),
-    both(io, "nextSignal", on_number(NextSignal)),
+    both(io, "unwatchSignal", on_number(UnwatchSignal)),
     both(io, "spawn", fn(ctx, args, next) {
       use command, ctx <- command(ctx, args)
       next(Spawn(command:), ctx)

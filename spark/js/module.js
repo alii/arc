@@ -80,12 +80,7 @@ class BuiltinModule {
     return undefined;
   }
   static isBuiltin(id) {
-    return (
-      BuiltinModule.canBeRequiredWithoutScheme(id) ||
-      (typeof id === "string" &&
-        id.startsWith("node:") &&
-        BuiltinModule.canBeRequiredByUsers(id.slice(5)))
-    );
+    return typeof id === "string" && BuiltinModule.normalizeRequirableId(id) !== undefined;
   }
   static getSchemeOnlyModuleNames() {
     return [...schemeOnly];
@@ -221,15 +216,19 @@ function readPackage(file, specifier, base) {
       error.message || undefined,
     );
   }
-  const text_ = (value) => (typeof value === "string" ? value : undefined);
+  // a program may have put any of these on Object.prototype
+  const own = (key) => (Object.hasOwn(parsed, key) ? parsed[key] : undefined);
+  const textOf = (value) => (typeof value === "string" ? value : undefined);
   const either = (value) =>
     typeof value === "object" && value !== null ? JSON.stringify(value) : null;
+  const type = own("type");
+  const exported = own("exports");
   return [
-    text_(parsed.name),
-    text_(parsed.main),
-    parsed.type === "module" || parsed.type === "commonjs" ? parsed.type : "none",
-    either(parsed.imports),
-    typeof parsed.exports === "string" ? parsed.exports : either(parsed.exports),
+    textOf(own("name")),
+    textOf(own("main")),
+    type === "module" || type === "commonjs" ? type : "none",
+    either(own("imports")),
+    typeof exported === "string" ? exported : either(exported),
     file,
   ];
 }

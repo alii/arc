@@ -167,9 +167,9 @@ es-module/test-vm-compile-function-leak.js
 es-module/test-vm-compile-function-lineoffset.js
 es-module/test-vm-main-context-default-loader-eval.js
 es-module/test-vm-main-context-default-loader.js
+es-module/test-vm-synthetic-module-leak.js
 es-module/test-wasm-memory-out-of-bound.js
 es-module/test-wasm-simple.js
-es-module/test-vm-synthetic-module-leak.js
 sequential/test-child-process-emfile.js
 sequential/test-child-process-execsync.js
 sequential/test-child-process-exit.js
@@ -283,6 +283,7 @@ test-buffer-writeuint.js
 test-buffer-zero-fill-cli.js
 test-buffer-zero-fill-reset.js
 test-buffer-zero-fill.js
+test-c-ares.js
 test-child-process-advanced-serialization-largebuffer.js
 test-child-process-advanced-serialization-splitted-length-field.js
 test-child-process-advanced-serialization.js
@@ -317,6 +318,7 @@ test-child-process-execsync-maxbuf.js
 test-child-process-exit-code.js
 test-child-process-flush-stdio.js
 test-child-process-fork-abort-signal.js
+test-child-process-fork-advanced-header-serialization.js
 test-child-process-fork-and-spawn.js
 test-child-process-fork-args.js
 test-child-process-fork-close.js
@@ -332,6 +334,7 @@ test-child-process-fork-no-shell.js
 test-child-process-fork-ref.js
 test-child-process-fork-ref2.js
 test-child-process-fork-stdio-string-variant.js
+test-child-process-fork-stdio.js
 test-child-process-fork-timeout-kill-signal.js
 test-child-process-fork-url.mjs
 test-child-process-fork.js
@@ -418,6 +421,7 @@ test-cluster-disconnect.js
 test-cluster-eaccess.js
 test-cluster-eaddrinuse.js
 test-cluster-fork-env.js
+test-cluster-fork-stdio.js
 test-cluster-fork-windowsHide.js
 test-cluster-http-pipe.js
 test-cluster-invalid-message.js
@@ -1559,6 +1563,7 @@ test-module-nearest-parent-package-json-cache.js
 test-module-nodemodulepaths.js
 test-module-parent-deprecation.js
 test-module-parent-setter-deprecation.js
+test-module-prototype-mutation.js
 test-module-relative-lookup.js
 test-module-relative-resolve-cache.js
 test-module-run-main-monkey-patch.js
@@ -1688,6 +1693,7 @@ test-net-socket-connect-invalid-autoselectfamily.js
 test-net-socket-connect-invalid-autoselectfamilyattempttimeout.js
 test-net-socket-connect-without-cb.js
 test-net-socket-connecting.js
+test-net-socket-constructor.js
 test-net-socket-destroy-send.js
 test-net-socket-destroy-twice.js
 test-net-socket-end-before-connect.js
@@ -1948,6 +1954,8 @@ test-runner-v8-deserializer.mjs
 test-runner-wait-for.js
 test-runner-xfail.js
 test-safe-get-env.js
+test-sea-assets-not-in-sea.js
+test-sea-get-asset-keys.js
 test-set-http-max-http-headers.js
 test-set-incoming-message-header.js
 test-shadow-realm-globals.js
@@ -2334,6 +2342,7 @@ test-util-inspect-proxy.js
 test-util-inspect-regexp.js
 test-util-isDeepStrictEqual.js
 test-util-isPartialDeepStrictEqual.js
+test-util-primordial-monkeypatching.js
 test-util-promisify.js
 test-util-sleep.js
 test-util-stripvtcontrolcharacters.js

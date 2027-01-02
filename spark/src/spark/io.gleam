@@ -146,6 +146,9 @@ pub type Want {
   /// where to ask for a host's name. The answer is Names, each an address or an
   /// address and a port, such as "1.1.1.1" or "[::1]:53"
   NameServers
+  /// what the machine itself calls a network address, without asking a name
+  /// server. The answer is Names, with its main name first
+  NamesOf(address: String)
   /// what `tls` trusts. The answer is Facts with Certificates
   TrustedRoots
   /// what a file descriptor is open on. The answer is Text: "TTY", "FILE",
@@ -233,11 +236,12 @@ pub type Want {
   /// the numeric addresses of a host's name, only ipv4 ones if `family` is 4,
   /// only ipv6 ones if it's 6, and both if it's 0. The answer is Names
   Lookup(host: String, family: Int)
-  /// keep this signal from ending the program. The answer is Number, for
-  /// NextSignal and Hangup
+  /// the program listens for this signal from now on, so it isn't to end because
+  /// of it. Where signals come from is up to you: `spark.signal` gives the
+  /// program one. The answer is Done
   WatchSignal(signal: Int)
-  /// the next time that signal comes. The answer is Done
-  NextSignal(fd: Int)
+  /// it has stopped listening for that one. The answer is Done
+  UnwatchSignal(signal: Int)
   /// go on with a compressed stream that has grown too long for spark to keep.
   /// These only ever come through `now`. An embedder that can't answers with a
   /// Failure, and then spark keeps all of the stream. The answer is Number, for
@@ -466,7 +470,6 @@ pub fn holds_program(want: Want) -> Bool {
     | ReceiveFrom(..)
     | ReceivePassed(..)
     | WaitFor(..)
-    | NextSignal(..)
     | NextChanges(..) -> False
     _ -> True
   }
