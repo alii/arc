@@ -3,7 +3,7 @@
 %% not_plain for what the general path in obj.gleam has to do
 -module(arc_rt_copying_ffi).
 -export([copy/3, assign/3, rest/3, keys/2, values/2, entries/2, rows/2, array_of_rows/2,
-         from_entries/2, for_in/2, listed/3, next_listed/2]).
+         from_entries/2, for_in/2, loop/2, listed/3, next_listed/2]).
 
 -include("arc_rt_layout.hrl").
 
@@ -536,47 +536,74 @@ for_in(St, Obj) when ?IS_HANDLE(Obj) ->
 for_in(St, Nothing) when ?IS_NULLISH(Nothing) -> {plain_keys, [], St};
 for_in(_, _) -> miss.
 
-%% the keys that a loop over Obj has yet to go to. An object that still has the shape
-%% it had at the start has them all
+%% what a loop over Obj has yet to go to, with Obj and what tells that it still has all of
+%% it: [Who | Keys], or [Who | I] when the rest is the elements from I on, whose keys
+%% are made on the way
+loop(St, Obj) ->
+    Cells = element(?AGENT_CELLS, St),
+    case ?IS_HANDLE(Obj) andalso arc_rt_arena_ffi:get(Obj, Cells) of
+        {?SARRAY_TAG, Items, Proto} ->
+            case lists_nothing(Cells, Proto, ?MAX_PROTO_HOPS)
+                 andalso arc_tree_array_ffi:is_whole(Items) of
+                true -> {[{for_in, Obj, ?ITEM_COUNT(Items)} | 0], St};
+                false -> loop_over(Obj, for_in(St, Obj))
+            end;
+        _ -> loop_over(Obj, for_in(St, Obj))
+    end.
+
+loop_over(Obj, {plain_keys, Keys, St}) -> {listed(St, Obj, Keys), St};
+loop_over(_, miss) -> miss.
+
+%% an object that still has the shape it had at the start has all the keys
 listed(St, Obj, Keys) ->
     Shape = case ?IS_HANDLE(Obj)
                  andalso arc_rt_arena_ffi:get(Obj, element(?AGENT_CELLS, St)) of
         Cell when ?IS_SHAPED(Cell) -> ?SHAPE_ID(Cell);
         _ -> none
     end,
-    {for_in, Keys, Obj, Shape}.
+    [{for_in, Obj, Shape} | Keys].
 
-%% the next of them, without those whose property is gone
-next_listed(St, {for_in, [Key | Keys], Obj, Shape}) when ?IS_HANDLE(Obj) ->
-    Cells = element(?AGENT_CELLS, St),
-    Left = {for_in, Keys, Obj, Shape},
+%% the next key and the rest of the loop, without the keys whose property is gone
+next_listed(Cells, [{_, Obj, Shape} = Who | [Key | Keys]]) when ?IS_HANDLE(Obj) ->
     case arc_rt_arena_ffi:get(Obj, Cells) of
-        Cell when ?SHAPE_ID(Cell) =:= Shape -> {Key, Left};
-        _ ->
-            case may_have(Cells, {?SOME, Obj}, arc_rt_val_ffi:property_key_of(Key),
-                          ?MAX_PROTO_HOPS) of
-                true -> {Key, Left};
-                false -> next_listed(St, Left)
+        Cell when ?IS_SHAPED(Cell), ?SHAPE_ID(Cell) =:= Shape -> [Key, Who | Keys];
+        Cell ->
+            case may_have(Cells, Cell, arc_rt_val_ffi:property_key_of(Key), ?MAX_PROTO_HOPS) of
+                true -> [Key, Who | Keys];
+                false -> next_listed(Cells, [Who | Keys])
             end
     end;
-next_listed(_, {for_in, [Key | Keys], Obj, Shape}) -> {Key, {for_in, Keys, Obj, Shape}};
+next_listed(Cells, [{_, Obj, Size} = Who | I]) when is_integer(I), I < Size ->
+    Cell = arc_rt_arena_ffi:get(Obj, Cells),
+    Has = case Cell of
+        {?SARRAY_TAG, Items, _} -> arc_tree_array_ffi:get_or_hole(I, Items) =/= ?ELEMS_HOLE;
+        _ -> false
+    end orelse may_have(Cells, Cell, {?KEY_INDEX, I}, ?MAX_PROTO_HOPS),
+    case Has of
+        true -> [integer_to_binary(I), Who | I + 1];
+        false -> next_listed(Cells, [Who | I + 1])
+    end;
+next_listed(_, [Who | [Key | Keys]]) -> [Key, Who | Keys];
 next_listed(_, _) -> done.
 
 %% false only when nothing on the chain has K, and no code of the program could tell
-may_have(_, ?NONE, _, _) -> false;
 may_have(_, _, _, 0) -> true;
-may_have(Cells, {?SOME, Id}, K, Fuel) ->
-    case arc_rt_arena_ffi:get(Id, Cells) of
-        Cell when ?IS_SHAPED(Cell) ->
-            has_slot(Cell, K) orelse may_have(Cells, ?SHAPED_PROTO(Cell), K, Fuel - 1);
+may_have(Cells, Cell, K, Fuel) ->
+    case Cell of
+        _ when ?IS_SHAPED(Cell) ->
+            has_slot(Cell, K) orelse may_inherit(Cells, ?SHAPED_PROTO(Cell), K, Fuel - 1);
         {?SARRAY_TAG, Items, Proto} ->
-            has_element({?ELEMS_DENSE, Items}, K) orelse may_have(Cells, Proto, K, Fuel - 1);
+            has_element({?ELEMS_DENSE, Items}, K) orelse may_inherit(Cells, Proto, K, Fuel - 1);
         {?SOBJECT_TAG, Kind, Proto, Props, Els, _} ->
             arc_rt_prop_map_ffi:has_key(Props, K) orelse has_element(Els, K)
                 orelse not arc_rt_obj_ffi:index_writes_pass(Kind)
-                orelse may_have(Cells, Proto, K, Fuel - 1);
+                orelse may_inherit(Cells, Proto, K, Fuel - 1);
         _ -> true
     end.
+
+may_inherit(_, ?NONE, _, _) -> false;
+may_inherit(Cells, {?SOME, Id}, K, Fuel) ->
+    may_have(Cells, arc_rt_arena_ffi:get(Id, Cells), K, Fuel).
 
 has_slot(_, {?KEY_INDEX, _}) -> false;
 has_slot(Cell, K) ->
@@ -593,7 +620,8 @@ lists_nothing(_, ?NONE, _) -> true;
 lists_nothing(Cells, {?SOME, Id}, Fuel) when Fuel > 0 ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         {Held, Proto} when is_tuple(Held) -> lists_nothing(Cells, Proto, Fuel - 1);
-        {?SOBJECT_TAG, Kind, Proto, Props, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
+        {?SOBJECT_TAG, Kind, Proto, Props, ?ELEMS_NONE, _}
+          when ?IS_PLAIN_KIND(Kind); element(1, Kind) =:= ?ARRAYOBJ_TAG ->
             all_hidden(maps:values(Props)) andalso lists_nothing(Cells, Proto, Fuel - 1);
         _ -> false
     end;

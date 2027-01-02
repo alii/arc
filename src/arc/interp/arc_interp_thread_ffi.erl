@@ -1902,8 +1902,8 @@ taking(iterator_close, Pc, X) ->
 taking(for_in_next, Pc, X) ->
     {More, Done} = after_next(Pc, X),
     ?FN ->
-        case arc_rt_copying_ffi:next_listed(A, T) of
-            {Key, Left} -> ?GO(More, Key, [Left | St]);
+        case arc_rt_copying_ffi:next_listed(?CELLS(A), T) of
+            [Key | Left] -> ?GO(More, Key, [Left | St]);
             done -> ?GO(Done, undefined, [T | St])
         end
     end;
@@ -2001,8 +2001,8 @@ taking(private_in_dyn = Op, Pc, X) ->
 taking(for_in_start = Op, Pc, X) ->
     N = ?ON(c),
     ?FN ->
-        case arc_rt_copying_ffi:for_in(A, T) of
-            {plain_keys, Keys, A1} -> ?GO(N, arc_rt_copying_ffi:listed(A1, T, Keys), St, A1);
+        case arc_rt_copying_ffi:loop(A, T) of
+            {Loop, A1} -> ?GO(N, Loop, St, A1);
             _ -> via(Op, [T | St], ?ENV, N, Pc, c)
         end
     end;

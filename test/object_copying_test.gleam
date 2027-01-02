@@ -132,6 +132,18 @@ pub fn for_in_leaves_out_what_was_deleted_on_the_way_test() {
     == "'a,c, a,b, 0,1,3, 0,1, b,y,x, b,y, 1, a,b, a, 0,1,2'"
 }
 
+pub fn for_in_makes_the_keys_of_an_array_on_the_way_test() {
+  assert logged(
+      "const t = (o, f = () => {}) => { const seen = []; for (const k in o) { seen.push(typeof k === 'string' ? k : typeof k); f(o, k); } log(seen); };
+  t([]); t([1, , 3]); t([1, 2, 3], (a) => a.push(4)); t([1, 2, 3], (a) => { a.length = 1; }); t([1, 2, 3], (a) => { a.length = 0; a.push(5, 6, 7); });
+  t([1, 2, 3], (a) => { a[4000000000] = 1; }); t([1, 2, 3], (a) => { Object.defineProperty(a, 1, { enumerable: true, configurable: true, get: () => 5 }); });
+  t([1, 2, 3], (a) => { a.length = 1; Object.setPrototypeOf(a, [7, 8, 9]); }); t(Object.setPrototypeOf([1, 2], [7, 8, 9])); t(Object.assign([1, 2], { b: 1 }));
+  Array.prototype.extra = 1; t([1, 2]); delete Array.prototype.extra; Array.prototype[3] = 9; t([1]); delete Array.prototype[3]; t([1]);
+  function* g(a) { for (const k in a) yield k; } log([...g(Array(20).fill(0))].join());",
+    )
+    == "', 0,2, 0,1,2, 0, 0,1,2, 0,1,2, 0,1,2, 0,1,2, 0,1,2, 0,1,b, 0,1,extra, 0,3, 0, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19'"
+}
+
 pub fn deleted_names_leave_small_objects_as_they_are_test() {
   assert logged(
       "const o = { a: 1, b: 2, c: 3 }; log(delete o.b, delete o.zz, show(o)); o.b = 5; log(show(o)); delete o.a; delete o.b; delete o.c; log(show(o)); o.c = 1; log(show(o));
