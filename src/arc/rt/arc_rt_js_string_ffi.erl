@@ -13,7 +13,7 @@
          codepoint_at/2, codepoint_at/3, char_at/2, char_at/3, substring/3,
          concat/2, concat_loose/2,
          index_of/3, last_index_of/3, byte_offset/2, index_at/2, byte_slice/3,
-         char/1, chars/1, from_char_codes/1, split/3, normalize/2, compare/2,
+         char/1, chars/1, char_array/1, from_char_codes/1, split/3, normalize/2, compare/2,
          trim/1, trim_start/1, trim_end/1]).
 -compile({no_auto_import, [length/1]}).
 
@@ -315,10 +315,7 @@ split(S, <<>>, Lim) ->
         true -> arc_rt_utf8_ffi:slice(B, 0, Lim);
         false -> B
     end,
-    case byte_size(Chars) > ?AT_ONCE of
-        true -> arc_tree_array_ffi:from_parts(fun some_chars/1, Chars);
-        false -> arc_tree_array_ffi:from_list(chars(Chars))
-    end;
+    char_array(Chars);
 split(S, Sep, Lim) when is_binary(S), (byte_size(S) =< ?AT_ONCE orelse Lim =< ?FEW_PIECES) ->
     arc_tree_array_ffi:from_list(arc_rt_utf8_ffi:split(S, Sep, Lim));
 split(S, Sep, Lim) when is_binary(S) -> split_long(S, fun(Parts) -> Parts end, Sep, Lim);
@@ -352,6 +349,12 @@ split_long(B, Strings, Sep, Lim) ->
 
 own(S) when is_binary(S) -> arc_bytes_ffi:own(S);
 own({?STR_TAG, B, Len, Index}) -> {?STR_TAG, arc_bytes_ffi:own(B), Len, Index}.
+
+%% the characters as a TreeArray
+char_array({?STR_TAG, B, _, _}) -> char_array(B);
+char_array(B) when byte_size(B) > ?AT_ONCE ->
+    arc_tree_array_ffi:from_parts(fun some_chars/1, B);
+char_array(B) -> arc_tree_array_ffi:from_list(chars(B)).
 
 some_chars(<<>>) -> done;
 some_chars(B) when byte_size(B) =< ?AT_ONCE -> {chars(B), <<>>};

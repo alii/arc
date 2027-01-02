@@ -250,6 +250,12 @@ spread(_, {?ARC_ITER, S, From, _, _}) when ?IS_STR(S) ->
     arc_rt_js_string_ffi:chars(Left);
 spread(St, {?ARC_ITER, Rows, _, _, _}) when is_list(Rows) -> changed(pairs(Rows, St));
 spread(_, {?ARC_ITER, _, _, _, _}) -> observable;
+%% so that a long text's characters are never all in a list
+spread(St, S) when ?IS_STR(S) ->
+    case string_known(St) of
+        miss -> observable;
+        St1 -> {changed, {spread, arc_rt_js_string_ffi:char_array(S)}, St1}
+    end;
 spread(St, V) -> changed(values(St, V)).
 
 changed({plain, Values, St}) -> {changed, Values, St};
@@ -335,12 +341,15 @@ values(St, {?ARC_ITER, _, _, _, _} = Record) ->
         Values -> {plain, listed(Values), St}
     end;
 values(St, S) when ?IS_STR(S) ->
-    Pair = element(?REALM_STRING, element(?AGENT_REALM, St)),
-    case known(St, ?STRING, element(?BUILTINPAIR_AS_PROTO, Pair)) of
+    case string_known(St) of
         miss -> observable;
         St1 -> {plain, arc_rt_js_string_ffi:chars(S), St1}
     end;
 values(_, _) -> observable.
+
+string_known(St) ->
+    Pair = element(?REALM_STRING, element(?AGENT_REALM, St)),
+    known(St, ?STRING, element(?BUILTINPAIR_AS_PROTO, Pair)).
 
 arguments_values(St, #{?KEY_ID(?LENGTH_KEY) := [Len | _], ?KEY_ID(?CALLEE_KEY) := _,
                        ?KEY_ID(?SYMBOL_ITERATOR) := {_, Method, _}}, Els, Proto)
