@@ -384,13 +384,20 @@ fn duplicate(specifiers: List(String)) -> Option(String) {
 
 fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
   let eng = ask_host(compiled.engine, io)
-  let #(clock, eng) =
+  let #(args, eng) =
     engine.with_context(eng, fn(ctx) {
-      use ctx, _args, _this <- host.function(ctx, "clock", 0)
-      #(Ok(mk_int(number(io, io.Clock))), ctx)
+      let #(enqueue_microtask, ctx) = {
+        use ctx, args, _this <- host.function(ctx, "enqueueMicrotask", 1)
+        #(Ok(mk_undefined()), host.queue_microtask(ctx, host.first_arg(args)))
+      }
+      let #(clock, ctx) = {
+        use ctx, _args, _this <- host.function(ctx, "clock", 0)
+        #(Ok(mk_int(number(io, io.Clock))), ctx)
+      }
+      #([enqueue_microtask, clock], ctx)
     })
   use #(core, eng) <- result.try(
-    case engine.call(eng, compiled.bootstrap, mk_undefined(), [clock]) {
+    case engine.call(eng, compiled.bootstrap, mk_undefined(), args) {
       #(Returned(core), eng) -> Ok(#(core, eng))
       #(Threw(thrown), eng) ->
         Error(BootstrapFailed(engine.format_error(eng, thrown)))

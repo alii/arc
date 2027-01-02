@@ -1,7 +1,7 @@
 //// generated from js/*.js by `gleam run -m embed_js`; edit those instead
 
 pub fn bootstrap() -> String {
-  "(function (clock) {
+  "(function (enqueueMicrotask, clock) {
   \"use strict\";
 
   const compile = Function;
@@ -43,6 +43,8 @@ pub fn bootstrap() -> String {
     nextTick(tick) {
       ticks.push(tick);
     },
+    // runs among the promise jobs. What it throws is an uncaught error
+    enqueueMicrotask,
     // for a source that isn't done, but has to let ticks and promise jobs run
     // first. Nothing else in the loop runs before it
     goOn(run) {
@@ -1844,9 +1846,7 @@ const shims = {
       processForFiles().env.NODE_TLS_REJECT_UNAUTHORIZED === \"0\",
   }),
   \"internal/process/task_queues\": () => ({
-    queueMicrotask: (callback) => {
-      Promise.resolve().then(callback);
-    },
+    queueMicrotask: loop.enqueueMicrotask,
   }),
   \"internal/process/warning\": () => ({
     emitWarning: (...args) => processForFiles().emitWarning(...args),
@@ -9973,9 +9973,7 @@ internal.addBinding(\"timers\", () => ({
   toggleImmediateRef() {},
 }));
 internal.addBinding(\"task_queue\", () => ({
-  enqueueMicrotask(callback) {
-    Promise.resolve().then(callback);
-  },
+  enqueueMicrotask: loop.enqueueMicrotask,
 }));
 
 const load = internal.port(require, {
@@ -29585,11 +29583,12 @@ module.exports = require(\"node:fs\").promises;
 pub fn global() -> String {
   "\"use strict\";
 
+const loop = require(\"spark:loop\");
 const { validateFunction } = require(\"spark:errors\");
 
 function queueMicrotask(callback) {
   validateFunction(callback, \"callback\");
-  Promise.resolve().then(callback);
+  loop.enqueueMicrotask(callback);
 }
 
 module.exports = { global: globalThis, queueMicrotask };
@@ -42527,9 +42526,7 @@ const shims = {
     return { Event: found.Event, ...found.internals };
   },
   \"internal/process/task_queues\": () => ({
-    queueMicrotask: (callback) => {
-      Promise.resolve().then(callback);
-    },
+    queueMicrotask: loop.enqueueMicrotask,
   }),
   async_hooks: () => require(\"node:async_hooks\"),
 };
@@ -102610,6 +102607,9 @@ exports.later = later;
 
 class SendWrap extends Request {}
 
+// whether a datagram may go out at once, which a flag of node's tests forbids
+let offers;
+
 class UDP extends HandleWrap {
   constructor() {
     super();
@@ -102653,7 +102653,8 @@ class UDP extends HandleWrap {
       const status = this.bind(address.includes(\":\") ? \"::\" : \"0.0.0.0\", 0);
       if (status !== 0) return status;
     }
-    if (this.queued[1] === 0) {
+    offers ??= !internal.load(\"internal/options\").getOptionValue(\"--test-udp-no-try-send\");
+    if (offers && this.queued[1] === 0) {
       const { status } = attempt(\"offerTo\", address, port, this.fd, data);
       if (status === 0) return data.byteLength + 1;
       if (status !== UV_EAGAIN && status !== UV_ENOSYS) return status;

@@ -5,6 +5,8 @@
 
 -include("arc_interp_thread.hrl").
 
+-compile({inline, [calculated/4]}).
+
 -define(INTS, (is_integer(X) andalso is_integer(Y))).
 -define(NUMBERS, (is_number(X) andalso is_number(Y))).
 %% an integer in these bounds is a small, so arithmetic on it needs no more tests
@@ -190,12 +192,19 @@ general(X, St, ?ENV, N, Pc, Y, Op) ->
         instance_of ->
             arc_interp_ffi:instance_of(A, X, Y, {well_known_symbol, sym_has_instance});
         in -> arc_interp_prop_ffi:has_property(A, X, Y);
-        _ -> arc_rt_ops_ffi:binop(Op, X, Y)
+        _ -> calculated(A, Op, X, Y)
     end,
     case V of
         miss when X =:= js_tdz; Y =:= js_tdz -> ?CORE:tdz(X, St, ?ENV, Pc);
         miss -> ?CORE:via({bin_op, Op}, [Y, X | St], ?ENV, N, Pc, c);
         _ -> ?GO(N, V, St)
+    end.
+
+%% what Op gives without running code, or miss
+calculated(A, Op, X, Y) ->
+    case arc_rt_ops_ffi:binop(Op, X, Y) of
+        miss -> arc_rt_to_primitive_ffi:on_dates(A, Op, X, Y);
+        V -> V
     end.
 
 %% the ops worth a closure that also stores the result
@@ -291,7 +300,7 @@ general_put(X, St, ?ENV, N, _, Y, mul, D) when ?INTS, ?SAFE(X * Y), X * Y =/= 0 
     V = X * Y,
     ?WR(D, V, N, X, St);
 general_put(X, St, ?ENV, N, Pc, Y, Op, D) ->
-    case arc_rt_ops_ffi:binop(Op, X, Y) of
+    case calculated(A, Op, X, Y) of
         miss when X =:= js_tdz; Y =:= js_tdz -> ?CORE:tdz(X, St, ?ENV, Pc);
         miss -> ?CORE:via({bin_op, Op}, [Y, X | St], ?ENV, ?CORE:store_top(D, N), Pc, c);
         V -> ?WR(D, V, N, X, St)
@@ -436,7 +445,7 @@ compare_general(T, St, ?ENV, Yes, No, P, X, Y, Op) when Op =:= strict_eq; Op =:=
 compare_general(T, St, ?ENV, Yes, No, P, X, Y, Op) -> decide(T, St, ?ENV, Yes, No, P, X, Y, Op).
 
 decide(T, St, ?ENV, Yes, No, P, X, Y, Op) ->
-    case arc_rt_ops_ffi:binop(Op, X, Y) of
+    case calculated(A, Op, X, Y) of
         true -> ?GO(Yes, T, St);
         false -> ?GO(No, T, St);
         miss when X =:= js_tdz; Y =:= js_tdz -> ?CORE:tdz(T, St, ?ENV, P);
@@ -650,7 +659,11 @@ unary(bit_not, N, Pc) when ?IS_OP(N) ->
 unary_general(T, St, ?ENV, N, Pc, Kind) ->
     V = case Kind of
         neg -> arc_rt_ops_ffi:neg(T);
-        pos -> arc_rt_ops_ffi:plus(T);
+        pos ->
+            case arc_rt_ops_ffi:plus(T) of
+                miss -> arc_rt_to_primitive_ffi:date_number(A, T);
+                Number -> Number
+            end;
         to_numeric -> arc_rt_ops_ffi:numeric(T);
         increment -> arc_rt_ops_ffi:step(T, 1);
         decrement -> arc_rt_ops_ffi:step(T, -1);

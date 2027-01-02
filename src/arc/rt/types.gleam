@@ -216,6 +216,7 @@ pub type NumberKind {
   Uint16Kind
   Int32Kind
   Uint32Kind
+  Float16Kind
   Float32Kind
   Float64Kind
 }
@@ -814,12 +815,27 @@ pub fn empty_legacy_statics() -> LegacyStatics {
   LegacyStatics(input: "", subject: "", whole: #(0, 0), groups: [])
 }
 
-pub type RegExpNative {
-  // per-realm regexp caches: pristine prototype props and compiled patterns
-  RegExpConstructor(
-    proto_props: Option(PropMap(Property)),
-    compiled: Dict(String, CompiledRegExp),
+/// what a realm remembers about its regexps
+pub type RegExpMemo {
+  RegExpMemo(
+    untouched: Option(UntouchedProto),
+    // what a literal makes, by its pattern and flags, for those that have run
+    made: Dict(#(String, String), Cell),
   )
+}
+
+pub fn new_regexp_memo() -> RegExpMemo {
+  RegExpMemo(untouched: option.None, made: dict.new())
+}
+
+/// RegExp.prototype as it was when exec and the getters of flags were still its
+/// own, and whether what it has under symbols was too
+pub type UntouchedProto {
+  UntouchedProto(cell: Cell, symbols: Bool)
+}
+
+pub type RegExpNative {
+  RegExpConstructor(memo: RegExpMemo)
   RegExpLegacyGetter(ctor: Handle, which: LegacyStatic)
   RegExpLegacyInputSetter(ctor: Handle)
   RegExpEscape
@@ -958,6 +974,7 @@ pub type MathNative {
   MathExpm1
   MathFloor
   MathFround
+  MathF16round
   MathHypot
   MathImul
   MathLog
@@ -1029,6 +1046,7 @@ pub fn typed_array_name(kind: TypedArrayKind) -> String {
     NumKind(Uint16Kind) -> "Uint16Array"
     NumKind(Int32Kind) -> "Int32Array"
     NumKind(Uint32Kind) -> "Uint32Array"
+    NumKind(Float16Kind) -> "Float16Array"
     NumKind(Float32Kind) -> "Float32Array"
     NumKind(Float64Kind) -> "Float64Array"
     BigKind(BigInt64Kind) -> "BigInt64Array"
@@ -1044,6 +1062,7 @@ pub const all_typed_array_kinds = [
   NumKind(Uint16Kind),
   NumKind(Int32Kind),
   NumKind(Uint32Kind),
+  NumKind(Float16Kind),
   NumKind(Float32Kind),
   NumKind(Float64Kind),
   BigKind(BigInt64Kind),
@@ -1933,6 +1952,8 @@ pub type Job {
   AdoptJob(promise: Handle, by: Handle, then_fn: JsVal, snapshot: JsVal)
   // for a registration in a FinalizationRegistry whose target is gone
   CleanupJob(callback: JsVal, held: JsVal)
+  // a call of its own, for queueMicrotask
+  CallJob(callback: JsVal, snapshot: JsVal)
   HostJob(run: fn(Agent) -> Agent)
 }
 
