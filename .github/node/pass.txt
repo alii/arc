@@ -2507,6 +2507,8 @@ test-zlib-flush-drain.js
 test-zlib-flush-flags.js
 test-zlib-flush-write-sync-interleaved.js
 test-zlib-flush.js
+test-zlib-from-concatenated-gzip.js
+test-zlib-from-gzip-with-trailing-garbage.js
 test-zlib-from-gzip.js
 test-zlib-from-string.js
 test-zlib-invalid-arg-value-brotli-compress.js
@@ -2538,5 +2540,6 @@ test-zlib-zstd-from-string.js
 test-zlib-zstd-from-zstd.js
 test-zlib-zstd-kmaxlength-rangeerror.js
 test-zlib-zstd-pledged-src-size.js
+test-zlib-zstd-reset.js
 test-zlib-zstd.js
 test-zlib.js
