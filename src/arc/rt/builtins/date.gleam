@@ -143,41 +143,71 @@ pub fn dispatch(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let zone = st.store.meta.hooks.time_zone
-  let utc = utc_time_zone()
   case native {
     DateConstructor -> #(mk_string(text_in(zone, now_ms(st), local_text)), st)
     DateNow -> #(mk_int(now_ms(st)), st)
     DateParse -> date_parse(st, args, zone)
     DateUTC -> date_utc(st, args)
     DatePrototypeSetTime -> date_set_time(st, this, native, args)
-    DatePrototypeSetMilliseconds ->
-      set_fields(st, this, native, args, zone, from: 6)
-    DatePrototypeSetUTCMilliseconds ->
-      set_fields(st, this, native, args, utc, from: 6)
-    DatePrototypeSetSeconds -> set_fields(st, this, native, args, zone, from: 5)
-    DatePrototypeSetUTCSeconds ->
-      set_fields(st, this, native, args, utc, from: 5)
-    DatePrototypeSetMinutes -> set_fields(st, this, native, args, zone, from: 4)
-    DatePrototypeSetUTCMinutes ->
-      set_fields(st, this, native, args, utc, from: 4)
-    DatePrototypeSetHours -> set_fields(st, this, native, args, zone, from: 3)
-    DatePrototypeSetUTCHours -> set_fields(st, this, native, args, utc, from: 3)
-    DatePrototypeSetDate -> set_fields(st, this, native, args, zone, from: 2)
-    DatePrototypeSetUTCDate -> set_fields(st, this, native, args, utc, from: 2)
-    DatePrototypeSetMonth -> set_fields(st, this, native, args, zone, from: 1)
-    DatePrototypeSetUTCMonth -> set_fields(st, this, native, args, utc, from: 1)
-    DatePrototypeSetFullYear ->
-      set_fields(st, this, native, args, zone, from: 0)
-    DatePrototypeSetUTCFullYear ->
-      set_fields(st, this, native, args, utc, from: 0)
     DatePrototypeSetYear -> date_set_year(st, this, native, args, zone)
     DatePrototypeToJSON -> date_to_json(st, this)
     DatePrototypeSymbolToPrimitive -> date_to_primitive(st, this, args)
     _ ->
-      case plain_answer(st, native, this) {
-        Some(answer) -> #(answer, st)
-        None -> #(answer_of_invalid(st, native, this), st)
+      case setter(native), plain_answer(st, native, this) {
+        Some(setter), _ -> set_fields(st, this, native, args, setter)
+        None, Some(answer) -> #(answer, st)
+        None, None -> #(answer_of_invalid(st, native, this), st)
       }
+  }
+}
+
+// a setter's first field, counting from the year, and whether it goes by utc
+type Setter {
+  Setter(from: Int, utc: Bool)
+}
+
+fn setter(native: DateNative) -> Option(Setter) {
+  case native {
+    DatePrototypeSetFullYear -> Some(Setter(from: 0, utc: False))
+    DatePrototypeSetUTCFullYear -> Some(Setter(from: 0, utc: True))
+    DatePrototypeSetMonth -> Some(Setter(from: 1, utc: False))
+    DatePrototypeSetUTCMonth -> Some(Setter(from: 1, utc: True))
+    DatePrototypeSetDate -> Some(Setter(from: 2, utc: False))
+    DatePrototypeSetUTCDate -> Some(Setter(from: 2, utc: True))
+    DatePrototypeSetHours -> Some(Setter(from: 3, utc: False))
+    DatePrototypeSetUTCHours -> Some(Setter(from: 3, utc: True))
+    DatePrototypeSetMinutes -> Some(Setter(from: 4, utc: False))
+    DatePrototypeSetUTCMinutes -> Some(Setter(from: 4, utc: True))
+    DatePrototypeSetSeconds -> Some(Setter(from: 5, utc: False))
+    DatePrototypeSetUTCSeconds -> Some(Setter(from: 5, utc: True))
+    DatePrototypeSetMilliseconds -> Some(Setter(from: 6, utc: False))
+    DatePrototypeSetUTCMilliseconds -> Some(Setter(from: 6, utc: True))
+    _ -> None
+  }
+}
+
+fn zone_of(st: Agent, setter: Setter) -> TimeZone {
+  case setter.utc {
+    True -> utc_time_zone()
+    False -> st.store.meta.hooks.time_zone
+  }
+}
+
+/// the time a setter changes this one to, when its arguments are all whole numbers.
+/// called by name from arc_rt_date_set_ffi
+pub fn with_ints(
+  st: Agent,
+  native: DateNative,
+  t: Int,
+  args: List(Int),
+) -> Option(JsNum) {
+  case native, args {
+    DatePrototypeSetTime, [t, ..] -> Some(clip(t))
+    _, [_, ..] -> {
+      use setter <- option.map(setter(native))
+      with_fields(t, setter.from, args, zone_of(st, setter))
+    }
+    _, [] -> None
   }
 }
 
@@ -467,11 +497,13 @@ fn with_clock(local: Int, from index: Int, set given: List(Int)) -> Int {
 // §21.4.1.27 maketime, where `left` is the ms since the field before the index
 fn clock(left: Int, index: Int, given: List(Int)) -> Int {
   case given {
-    [new, ..given] -> {
+    [hours, minutes, seconds, ms, ..] if index == 3 ->
+      { { hours * 60 + minutes } * 60 + seconds } * 1000 + ms
+    [new, ..given] if index < 7 -> {
       let unit = unit_ms(index)
       new * unit + clock(left % unit, index + 1, given)
     }
-    [] -> left
+    _ -> left
   }
 }
 
@@ -645,36 +677,38 @@ fn date_set_time(
   set_time_value(st, h, time_clip(n))
 }
 
+fn with_fields(t: Int, from: Int, given: List(Int), zone: TimeZone) -> JsNum {
+  let local = local_time(t, zone)
+  case from < 3 {
+    True -> with_date(local, from:, set: given, zone:)
+    False -> from_local_time(with_clock(local, from:, set: given), zone)
+  }
+}
+
 // sets the fields from an index on, as far as the day or the ms
 fn set_fields(
   st: Agent,
   this: JsVal,
   method: DateNative,
   args: List(JsVal),
-  zone: TimeZone,
-  from index: Int,
+  setter: Setter,
 ) -> #(JsVal, Agent) {
   let #(h, tv) = time_value(st, this, method)
-  let at_most = case index < 3 {
-    True -> 3 - index
-    False -> 7 - index
+  let zone = zone_of(st, setter)
+  let Setter(from:, ..) = setter
+  let at_most = case from < 3 {
+    True -> 3 - from
+    False -> 7 - from
   }
   let #(given, st) = args_to_ints(st, args, at_most)
   case tv, given {
-    JInt(t), Some([_, ..] as given) -> {
-      let local = local_time(t, zone)
-      let tv = case index < 3 {
-        True -> with_date(local, from: index, set: given, zone:)
-        False ->
-          from_local_time(with_clock(local, from: index, set: given), zone)
-      }
-      set_time_value(st, h, tv)
-    }
+    JInt(t), Some([_, ..] as given) ->
+      set_time_value(st, h, with_fields(t, from, given, zone))
     JInt(_), _ -> set_time_value(st, h, JNan)
     // §21.4.4.21 step 5: only a year makes an invalid date valid
-    _, Some([_, ..] as given) if index == 0 ->
+    _, Some([_, ..] as given) if from == 0 ->
       set_time_value(st, h, with_date(0, from: 0, set: given, zone:))
-    _, _ if index == 0 -> set_time_value(st, h, JNan)
+    _, _ if from == 0 -> set_time_value(st, h, JNan)
     _, _ -> #(mk_number(JNan), st)
   }
 }
