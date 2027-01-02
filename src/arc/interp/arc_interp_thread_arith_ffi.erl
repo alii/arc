@@ -115,10 +115,10 @@ binop(Op, local_const, {I, <<Code>> = Y}, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I)
 ?BINOP_INT(sub, ?WITHIN(Y, 31), ?USUAL(X), X - Y, sub);
 ?BINOP_INT(mul, ?WITHIN(Y, 20) andalso Y > 0, ?WITHIN(X, ?INT32_BITS), X * Y, mul);
 ?BINOP_INT(mod, ?WITHIN(Y, 31) andalso Y > 0, ?USUAL(X) andalso X >= 0, X rem Y, general);
-?BINOP_INT(bit_and, ?WITHIN(Y, 31) andalso Y >= 0, ?USUAL(X), X band Y, general);
+?BINOP_INT(bit_and, ?WITHIN(Y, 31) andalso Y >= 0, ?USUAL(X), X band Y, bits);
 ?BINOP_INT(shift_right, ?WITHIN(Y, 5) andalso Y >= 0, ?WITHIN(X, ?INT32_BITS), X bsr Y, bits);
 ?BINOP_INT(shift_left, ?WITHIN(Y, 4) andalso Y >= 0, ?WITHIN(X, ?INT32_BITS), ?INT32(X bsl Y),
-           general);
+           bits);
 ?BINOP_BYTE(less, Byte < Code, general);
 ?BINOP_BYTE(less_eq, Byte =< Code, general);
 ?BINOP_BYTE(greater, Byte > Code, general);
@@ -135,9 +135,9 @@ binop(Op, local_const, {I, <<Code>> = Y}, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I)
 ?BINOP(bit_xor, ?INT32S, X bxor Y, bits);
 %% drops the bits that would leave, so this is never a bignum
 ?BINOP(shift_left, ?INTS,
-       ?INT32((X band (16#FFFFFFFF bsr (Y band 31))) bsl (Y band 31)), general);
+       ?INT32((X band (16#FFFFFFFF bsr (Y band 31))) bsl (Y band 31)), bits);
 ?BINOP(shift_right, ?INT32S, X bsr (Y band 31), bits);
-?BINOP(shift_right_unsigned, ?INTS, (X band 16#FFFFFFFF) bsr (Y band 31), general);
+?BINOP(shift_right_unsigned, ?INTS, (X band 16#FFFFFFFF) bsr (Y band 31), bits);
 ?BINOP(less, (?USUAL_NUMBER(X) andalso ?USUAL_NUMBER(Y)), X < Y, general);
 ?BINOP(less_eq, (?USUAL_NUMBER(X) andalso ?USUAL_NUMBER(Y)), X =< Y, general);
 ?BINOP(greater, (?USUAL_NUMBER(X) andalso ?USUAL_NUMBER(Y)), X > Y, general);
@@ -219,6 +219,10 @@ divide(X, St, ?ENV, N, Pc, Y, Op) -> general(X, St, ?ENV, N, Pc, Y, Op).
                 if X =:= Y -> Same;
                    true -> Different
                 end;
+            _ when is_float(X), (is_float(Y) orelse ?IS_INT(Y)); ?IS_INT(X), is_float(Y) ->
+                if X == Y -> Same;
+                   true -> Different
+                end;
             _ when ?IS_NULLISH(Y), (is_binary(X) orelse ?IS_NUM(X)) -> Different;
             _ -> Otherwise
         end).
@@ -234,7 +238,21 @@ bits(X, St, ?ENV, N, _, Y, Op) when ?HALVES ->
         bit_and -> ?GO(N, ?INT32(X band Y), St);
         bit_or -> ?GO(N, ?INT32(X bor Y), St);
         bit_xor -> ?GO(N, ?INT32(X bxor Y), St);
-        shift_right -> ?GO(N, ?INT32(X) bsr (Y band 31), St)
+        shift_left ->
+            ?GO(N, ?INT32((X band (16#FFFFFFFF bsr (Y band 31))) bsl (Y band 31)), St);
+        shift_right -> ?GO(N, ?INT32(X) bsr (Y band 31), St);
+        shift_right_unsigned -> ?GO(N, (X band 16#FFFFFFFF) bsr (Y band 31), St)
+    end;
+%% a fraction has the bits of its whole part
+bits(X, St, ?ENV, N, Pc, Y, Op) when is_float(X) ->
+    case ?WHOLE_PART(X) of
+        Whole when ?WITHIN(Whole, 52) -> bits(Whole, St, ?ENV, N, Pc, Y, Op);
+        _ -> general(X, St, ?ENV, N, Pc, Y, Op)
+    end;
+bits(X, St, ?ENV, N, Pc, Y, Op) when is_float(Y) ->
+    case ?WHOLE_PART(Y) of
+        Whole when ?WITHIN(Whole, 52) -> bits(X, St, ?ENV, N, Pc, Whole, Op);
+        _ -> general(X, St, ?ENV, N, Pc, Y, Op)
     end;
 bits(X, St, ?ENV, N, Pc, Y, Op) -> general(X, St, ?ENV, N, Pc, Y, Op).
 
@@ -379,6 +397,16 @@ bits_put(X, St, ?ENV, N, _, Y, Op, D) when ?HALVES ->
         bit_xor -> ?INT32(X bxor Y)
     end,
     ?WR(D, V, N, X, St);
+bits_put(X, St, ?ENV, N, Pc, Y, Op, D) when is_float(X) ->
+    case ?WHOLE_PART(X) of
+        Whole when ?WITHIN(Whole, 52) -> bits_put(Whole, St, ?ENV, N, Pc, Y, Op, D);
+        _ -> general_put(X, St, ?ENV, N, Pc, Y, Op, D)
+    end;
+bits_put(X, St, ?ENV, N, Pc, Y, Op, D) when is_float(Y) ->
+    case ?WHOLE_PART(Y) of
+        Whole when ?WITHIN(Whole, 52) -> bits_put(X, St, ?ENV, N, Pc, Whole, Op, D);
+        _ -> general_put(X, St, ?ENV, N, Pc, Y, Op, D)
+    end;
 bits_put(X, St, ?ENV, N, Pc, Y, Op, D) -> general_put(X, St, ?ENV, N, Pc, Y, Op, D).
 
 general_put(X, St, ?ENV, N, _, Y, mul, D) when ?IS_INT(X), ?IS_INT(Y), ?SAFE(X * Y), X * Y =/= 0 ->
@@ -719,7 +747,7 @@ step_compare_general(T, St, ?ENV, Yes, No, P, I, By, Old, Op, Form, Right) ->
             undefined -> ?GO(No, T, St);
             null -> ?GO(No, T, St);
             0 -> ?GO(No, T, St);
-            _ when is_integer(X) -> ?GO(Yes, T, St);
+            _ when is_integer(X); is_float(X), X /= 0.0 -> ?GO(Yes, T, St);
             _ -> Other
         end).
 
@@ -798,7 +826,7 @@ unary(logical_not, N, _) when ?IS_OP(N) ->
 unary(void, N, _) when ?IS_OP(N) -> ?FN -> ?GO(N, undefined, St) end;
 unary(neg, N, Pc) when ?IS_OP(N) ->
     ?FN ->
-        if ?USUAL(T), T =/= 0 -> ?GO(N, -T, St);
+        if ?USUAL(T), T =/= 0; is_float(T), T /= 0.0 -> ?GO(N, -T, St);
            true -> unary_general(T, St, ?ENV, N, Pc, neg)
         end
     end;
@@ -829,6 +857,7 @@ unary(decrement, N, Pc) when ?IS_OP(N) ->
 unary(bit_not, N, Pc) when ?IS_OP(N) ->
     ?FN ->
         if ?USUAL(T) -> ?GO(N, bnot ?INT32(T), St);
+           is_float(T) -> bits(T, St, ?ENV, N, Pc, -1, bit_xor);
            true -> unary_general(T, St, ?ENV, N, Pc, bit_not)
         end
     end.
