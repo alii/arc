@@ -4,8 +4,8 @@
 -module(arc_rt_copying_ffi).
 -export([copy/3, assign/3, rest/3, keys/2, values/2, entries/2, rows/2, array_of_rows/2,
          from_entries/2, for_in/2, loop/2, loop_start/2, loop_next/2, listed/3, next_listed/2, items/2, names/2,
-         array_of/2, in_order/2, same_but_proto/3, all_pairs/2, of_pairs/2,
-         of_names/2]).
+         array_of/2, in_order/2, same_but_proto/3, all_pairs/2, of_pairs/2, of_names/2,
+         shape_of/2, as_assigned/1, object_of/2, filled_from/3]).
 
 -include("arc_rt_layout.hrl").
 
@@ -48,12 +48,20 @@ same_but_proto(_, Proto, {?SOBJECT_TAG, Kind, _, Props, Elems, _})
        Kind =:= ?ORDINARY, Elems =/= ?ELEMS_NONE;
        element(1, Kind) =:= ?ARRAYOBJ_TAG, element(1, Elems) =:= ?ELEMS_DENSE;
        element(1, Kind) =:= ?ARRAYOBJ_TAG, element(1, Elems) =:= ?ELEMS_SPARSE ->
-    case all_as_assigned(maps:next(maps:iterator(Props)), true) of
-        true -> {?SOBJECT_TAG, ?ORDINARY, Proto, Props, Elems, true};
-        locked -> {?SOBJECT_TAG, ?ORDINARY, Proto, unlocked(Props), Elems, true};
-        false -> miss
+    case as_assigned(Props) of
+        miss -> miss;
+        Props1 -> {?SOBJECT_TAG, ?ORDINARY, Proto, Props1, Elems, true}
     end;
 same_but_proto(_, _, _) -> miss.
+
+%% the properties of a dictionary as assignments would have made them, or miss when some
+%% are of a kind that they don't make
+as_assigned(Props) ->
+    case all_as_assigned(maps:next(maps:iterator(Props)), true) of
+        true -> Props;
+        locked -> unlocked(Props);
+        false -> miss
+    end.
 
 %% whether every entry is a property as an assignment makes them, or locked when some
 %% are that but for what may be done to them
@@ -353,9 +361,9 @@ rest_of(St, Pairs, Bound) ->
         miss ->
             case 'arc@rt@obj':shape_through(St, [K || {K, _} <- Left]) of
                 {?SOME, {Shape, St1}} -> new_rest(St1, Shape, Left);
-                ?NONE -> dictionary_of(St, Left)
+                ?NONE -> made(dictionary_of(St, Left))
             end;
-        none -> dictionary_of(St, Left);
+        none -> made(dictionary_of(St, Left));
         Shape -> new_rest(St, Shape, Left)
     end.
 
@@ -539,17 +547,20 @@ any_index([_ | Pairs]) -> any_index(Pairs);
 any_index([]) -> false.
 
 %% a new plain object with these properties, of which the last with a key counts
-of_pairs(St, Pairs) ->
+of_pairs(St, Pairs) -> made(object_of(St, Pairs)).
+
+%% its cell
+object_of(St, Pairs) ->
     case length(Pairs) =< ?MAX_SHAPE_SLOTS andalso not any_index(Pairs)
          andalso shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St), new_object(St)) of
         miss ->
             case 'arc@rt@obj':shape_through(St, keys_of(Pairs, #{})) of
                 {?SOME, {_, St1}} ->
-                    made(St1, shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St1), new_object(St)));
+                    {shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St1), new_object(St)), St1};
                 ?NONE -> dictionary_of(St, Pairs)
             end;
         false -> dictionary_of(St, Pairs);
-        Cell -> made(St, Cell)
+        Cell -> {Cell, St}
     end.
 
 %% the same of names as text. Most often an object with these names was made before
@@ -590,13 +601,17 @@ keys_of([{K, _} | Pairs], Seen) -> [K | keys_of(Pairs, Seen#{K => true})];
 keys_of([], _) -> [].
 
 dictionary_of(St, Pairs) ->
+    filled_from(St, {?SOBJECT_TAG, ?ORDINARY, object_proto(St), #{}, ?ELEMS_NONE, true}, Pairs).
+
+%% an SObject with nothing in it once it has these
+filled_from(St, Empty, Pairs) ->
     {Numbers, Names} = lists:partition(fun({K, _}) -> element(1, K) =:= ?KEY_INDEX end, Pairs),
     {[], Elems} = merge_numbers(Numbers, #{}, ?ELEMS_NONE),
     case merge_pairs(Names, #{}, element(?AGENT_PROP_SEQ, St)) of
         miss -> not_plain;
         {Props, Seq} ->
-            made(setelement(?AGENT_PROP_SEQ, St, Seq),
-                 {?SOBJECT_TAG, ?ORDINARY, object_proto(St), Props, Elems, true})
+            {setelement(?SOBJECT_PROPS, setelement(?SOBJECT_ELEMENTS, Empty, Elems), Props),
+             setelement(?AGENT_PROP_SEQ, St, Seq)}
     end.
 
 add_rows([KV | Left], Proto, Cells, Id, Rows) ->
@@ -607,6 +622,9 @@ add_rows([], _, Cells, Id, Rows) -> {lists:reverse(Rows), Cells, Id}.
 array_of(St, Items) -> made(St, {?SARRAY_TAG, Items, array_proto(St)}).
 
 array_proto(St) -> ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)).
+
+made({Cell, St}) -> made(St, Cell);
+made(not_plain) -> not_plain.
 
 made(St, Cell) ->
     {Handle, St1} = arc_rt_store_ffi:cell_new(St, Cell),

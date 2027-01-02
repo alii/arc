@@ -4,7 +4,8 @@
          kept_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0, listed_written/2,
          shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0, collected/0,
-         weighed/2, weighed_text/2, with_joined/2, with_joined/3, with_made/2, small_promise/3, new_array/2]).
+         weighed/2, weighed_text/2, with_joined/2, with_joined/3, with_made/2, small_promise/3, new_array/2,
+         compact_array/1]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").

@@ -6,7 +6,7 @@
 -compile({inline, [in_map/2, in_node/2]}).
 -export([new/0, from_list/1, from_parts/2, nothing_yet/0, with_more/2, whole/1, from_map/2, trie_from_list/1, filled/2, filled_in_parts/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
          reset/2, holds/2, sparse_fold/3, to_list/1, settled/1, is_whole/1, is_whole_from/2, dense_list/2, append_list/2, joined/2,
-         range_list/3, drop_first/3, moved/2, inserted/3, prepend/3, splice/5]).
+         range_list/3, map_leaves/3, drop_first/3, moved/2, inserted/3, prepend/3, splice/5]).
 
 %% how many empty slots to leave in front of N values, for the next to go in
 -define(ROOM_BEFORE(N), (((N) bsr 7) + 1) bsl ?LEVEL_BITS).
@@ -340,6 +340,34 @@ sparse_fold(F, Acc, {?VEC_TAG, _, _, _, _, _} = V) ->
     {?VEC_TAG, Size, S, N, _, _} = settle(V),
     fold_subtree(F, Acc, N, S, 0, Size);
 sparse_fold(F, Acc, T) -> fold_flat(F, Acc, T, 1, tuple_size(T)).
+
+%% the same array with what F makes of each leaf, a tuple of values and holes. F takes
+%% and gives an accumulator as well, and gives unchanged for a leaf that stays
+map_leaves(F, Acc, {?VEC_TAG, _, _, _, _, _} = V) ->
+    {?VEC_TAG, Size, S, N, _, _} = settle(V),
+    case map_subtree(F, Acc, N, S, 0, Size) of
+        {unchanged, Acc1} -> {V, Acc1};
+        {N1, Acc1} -> {trie({S, N1}, Size), Acc1}
+    end;
+map_leaves(F, Acc, T) ->
+    case F(T, Acc) of
+        {unchanged, Acc1} -> {T, Acc1};
+        Changed -> Changed
+    end.
+
+map_subtree(_, Acc, N, _, Base, Size) when Base >= Size; not is_tuple(N) -> {unchanged, Acc};
+map_subtree(F, Acc, N, 0, _, _) -> F(N, Acc);
+map_subtree(F, Acc, N, S, Base, Size) ->
+    Each = fun(Child, {At, Changed, Acc1}) ->
+        case map_subtree(F, Acc1, Child, S - ?LEVEL_BITS, At, Size) of
+            {unchanged, Acc2} -> {Child, {At + (1 bsl S), Changed, Acc2}};
+            {Child1, Acc2} -> {Child1, {At + (1 bsl S), true, Acc2}}
+        end
+    end,
+    case lists:mapfoldl(Each, {Base, false, Acc}, tuple_to_list(N)) of
+        {_, {_, false, Last}} -> {unchanged, Last};
+        {Children, {_, true, Last}} -> {list_to_tuple(Children), Last}
+    end.
 
 fold_flat(F, Acc, T, I, N) when I =< N ->
     case element(I, T) of

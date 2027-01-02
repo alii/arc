@@ -19,12 +19,12 @@ import arc/rt/types.{
   type Agent, type EvalKind, type Handle, type HostTerm, type JsVal,
   type Property, type UnitOrigin, ArrayBufferObj, Bytes, DataViewObj,
   FunctionBody, HostFnEntry, HostJob, HostObj, JFloat, JInt, KBool, KNum, KStr,
-  NoElements, OriginEval, PromiseObj, SObject, TypedArrayObj, classify,
-  mk_object, mk_undefined,
+  NoElements, OriginEval, PromiseObj, SObject, TypedArrayObj, WeakMapObj,
+  classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
-import gleam/dict
+import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -475,6 +475,33 @@ pub fn bytes(ctx: Context(host), val: JsVal) -> Option(BitArray) {
     _ -> None
   }
 }
+
+/// a deep copy of an object as structuredClone makes it, if that is plain data
+/// all the way down: objects, arrays, maps, sets, dates, buffers and typed arrays.
+/// None if anything else is in it, or one of the keys of `apart`, a WeakMap
+pub fn clone_data(
+  ctx: Context(host),
+  val: JsVal,
+  apart apart: JsVal,
+) -> Option(#(JsVal, Context(host))) {
+  use h <- option.then(rt_val.handle_of(apart))
+  case rt_store.cell_get(ctx.agent, h) {
+    SObject(kind: WeakMapObj(entries:), ..) ->
+      case clone_plain(ctx.agent, val, entries) {
+        Cloned(copy, agent) -> Some(#(copy, Context(..ctx, agent:)))
+        NotPlain -> None
+      }
+    _ -> None
+  }
+}
+
+type Cloned {
+  Cloned(copy: JsVal, agent: Agent)
+  NotPlain
+}
+
+@external(erlang, "arc_rt_cloning_ffi", "clone")
+fn clone_plain(st: Agent, val: JsVal, apart: Dict(JsVal, JsVal)) -> Cloned
 
 /// an opaque embedder object; the gc traces handles inside value
 pub fn alloc_host_object(
