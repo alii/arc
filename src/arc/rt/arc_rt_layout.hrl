@@ -441,12 +441,16 @@
 -define(ARRAYITERATOR_SIZE, 4).
 -define(ARRAYITER_KEYS, array_iter_keys).
 -define(ARRAYITER_VALUES, array_iter_values).
+-define(ARRAYITER_ENTRIES, array_iter_entries).
 
 -define(MAPITERATOR_TAG, map_iterator).
 -define(MAPITER_KEYS, map_iter_keys).
 -define(MAPITER_VALUES, map_iter_values).
+-define(MAPITER_ENTRIES, map_iter_entries).
 -define(SETITERATOR_TAG, set_iterator).
+-define(STRINGITERATOR_TAG, string_iterator).
 -define(SETITER_VALUES, set_iter_values).
+-define(SETITER_ENTRIES, set_iter_entries).
 
 -define(PROMISEOBJ_TAG, promise_obj).
 -define(PROMISEPENDING_TAG, promise_pending).

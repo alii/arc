@@ -1617,7 +1617,7 @@ op({array_from, Count}, Pc, S, X) ->
         _ when Count > 64 ->
             ?PUSHING(S, begin
                 {Items, St1} = popped(Count, St, []),
-                {Array, A1} = 'arc@rt@obj':new_array(A, Items),
+                {Array, A1} = arc_rt_store_ffi:new_array(A, Items),
                 ?GO(N, Array, St1, A1)
             end);
         _ ->
@@ -1919,7 +1919,7 @@ taking({unpack_array, Count, To}, Pc, X) ->
     fun({iter_pair, Key, V}, St, ?ENV) ->
         case arc_rt_lang_ffi:unpack_pair(A, Key, V, Count, St) of
             miss ->
-                {Pair, A1} = 'arc@rt@obj':new_array(A, [Key, V]),
+                {Pair, A1} = arc_rt_store_ffi:new_array(A, [Key, V]),
                 ?GO(Missed, Pair, St, A1);
             {St1, true} -> ?GO(N, undefined, St1);
             {St1, Lesson} -> ?GO(N, undefined, St1, arc_rt_iteration_ffi:learn(A, Lesson))
@@ -2286,7 +2286,7 @@ iterator_next({?ARC_ITER, _, _, _, _} = Record, St, ?ENV, Site, Done) ->
         {iter_step, false, V, Record1} -> ?GO(?NEXT, V, [Record1 | St]);
         {iter_step, true, V, Record1} -> ?GO(Done, V, [Record1 | St]);
         {iter_pair, Key, V, Record1} ->
-            {Pair, A1} = 'arc@rt@obj':new_array(A, [Key, V]),
+            {Pair, A1} = arc_rt_store_ffi:new_array(A, [Key, V]),
             ?GO(?NEXT, Pair, [Record1 | St], A1);
         iter_miss ->
             via(iterator_next, [Record | St], ?ENV, on_done(?NEXT, Done), ?PC1 - 1, c)
@@ -2329,7 +2329,7 @@ step_any(Record, St, ?ENV, Site, Done) ->
         {advanced, false, V, A1} -> ?GO(?NEXT, V, [Record | St], A1);
         {advanced, true, V, A1} -> ?GO(Done, V, [undefined | St], A1);
         {pair_advanced, Key, V, A1} ->
-            {Pair, A2} = 'arc@rt@obj':new_array(A1, [Key, V]),
+            {Pair, A2} = arc_rt_store_ffi:new_array(A1, [Key, V]),
             ?GO(?NEXT, Pair, [Record | St], A2);
         Plan -> next_by(Plan, Record, St, ?ENV, Site, Done)
     end.

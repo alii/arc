@@ -22,6 +22,17 @@
                 ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1));
             _ -> ?GO(?NEXT, V, St, A1)
         end).
+%% Call is a way to answer without preparing for code of the program's to run
+-define(IF_DONE(Call),
+        case Call of
+            {done, V, A1} -> ?MADE(V, A1);
+            miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+        end).
+-define(UNLESS_MISS(Call),
+        case Call of
+            miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+            V -> ?GO(?NEXT, V, St)
+        end).
 
 %% Call runs a builtin on A1, which tells it what is running, and General is for
 %% when the calls are nested too deep
@@ -557,6 +568,7 @@ call_native(Fn, St, ?ENV, Site, Args, This, {Group, Which} = Token) ->
         data_view_n when is_tuple(Which) ->
             of_data_view(Fn, St, ?ENV, Site, Args, This, Token, Which);
         reflect_n -> of_reflect(Fn, St, ?ENV, Site, Args, This, Token, Which);
+        iterator_n -> ?IF_DONE(arc_rt_iterators_ffi:next(A, This, Token));
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
 call_native(Fn, St, ?ENV, Site, Args, This, {?PROMISERESOLVEFN_TAG, Promise, 0} = Token) ->
@@ -580,6 +592,8 @@ of_string(Fn, St, ?ENV, Site, Args, This, Token, Which) when is_binary(This) ->
                     ?GO(?NEXT, Code, St);
                 _ -> call_plain(Fn, St, ?ENV, Site, Args, This, Token)
             end;
+        string_prototype_symbol_iterator ->
+            ?IF_DONE(arc_rt_iterators_ffi:made(A, Which, This));
         _ ->
             case arc_rt_string_ffi:ascii_method(Which, This, Args) of
                 miss -> of_regexp(Fn, St, ?ENV, Site, Args, This, Token, Which);
@@ -598,6 +612,8 @@ of_string(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
                     ?GO(?NEXT, arc_rt_ops_ffi:str_of(V), St);
                 _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
             end;
+        string_prototype_symbol_iterator ->
+            ?IF_DONE(arc_rt_iterators_ffi:made(A, Which, This));
         _ -> of_regexp(Fn, St, ?ENV, Site, Args, This, Token, Which)
     end.
 
@@ -663,6 +679,9 @@ of_array(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
                Which =:= array_prototype_sort; Which =:= array_prototype_to_sorted ->
             ?NATIVELY(A1, arc_interp_each_ffi:call(Which, A1, Token, This, Args),
                       call_general(Fn, St, ?ENV, Site, Args, This));
+        _ when Which =:= array_prototype_values; Which =:= array_prototype_keys;
+               Which =:= array_prototype_entries ->
+            ?IF_DONE(arc_rt_iterators_ffi:made(A, Which, This));
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end.
 
@@ -703,6 +722,10 @@ of_keyed(Fn, St, ?ENV, Site, [Key | More] = Args, This, Token, Which) when ?IS_H
             end;
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
+of_keyed(Fn, St, ?ENV, Site, [] = Args, This, Token, Which)
+  when Which =:= map_entries; Which =:= map_keys; Which =:= map_values;
+       Which =:= set_values; Which =:= set_entries ->
+    ?IF_DONE(arc_rt_iterators_ffi:made(A, Which, This));
 of_keyed(Fn, St, ?ENV, Site, Args, This, Token, _) ->
     call_plain(Fn, St, ?ENV, Site, Args, This, Token).
 
@@ -788,18 +811,6 @@ number_kernel(Fn, St, ?ENV, Site, [_ | _] = Args, This, Token, Which) ->
     end;
 number_kernel(Fn, St, ?ENV, Site, Args, This, Token, _) ->
     dispatch(Fn, St, ?ENV, Site, Args, This, Token).
-
-%% Call is a way to answer without preparing for code of the program's to run
--define(IF_DONE(Call),
-        case Call of
-            {done, V, A1} -> ?MADE(V, A1);
-            miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
-        end).
--define(UNLESS_MISS(Call),
-        case Call of
-            miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
-            V -> ?GO(?NEXT, V, St)
-        end).
 
 of_object(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
     case Args of
