@@ -1,5 +1,5 @@
 import arc/bytecode/key
-import arc/bytecode/line_table.{type LineTable}
+import arc/bytecode/line_table.{type LineTable, type Mark}
 import arc/bytecode/opcode.{
   type IrOp, type LabelId, type Op, type Pc, IrAsyncYieldStarResume, IrBinOp,
   IrCmpConstJump, IrCmpJump, IrCmpLocalConstJump, IrCmpLocalLocalJump,
@@ -14,12 +14,13 @@ import arc/bytecode/opcode.{
 }
 import arc/compiler/peephole
 import arc/internal/tuple_array
+import arc/parser/places.{type Places}
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/result
 import gleam/set.{type Set}
 
-pub fn assemble(code: List(IrOp)) -> Assembled {
+pub fn assemble(code: List(IrOp), places: Places) -> Assembled {
   let suffixes = label_suffixes(code, dict.new())
   let code = case dict.is_empty(suffixes) {
     True -> peephole.run(code)
@@ -31,10 +32,10 @@ pub fn assemble(code: List(IrOp)) -> Assembled {
     }
   }
   let label_map = build_label_map(code, 1, dict.new())
-  let #(ops, lines) = assemble_ops(code, label_map, 1, 0, [], [])
+  let #(ops, runs) = assemble_ops(code, label_map, 1, [], 0, [])
   Assembled(
     bytecode: tuple_array.from_list(ops),
-    lines: line_table.from_list(lines),
+    lines: line_table.from_runs(runs, places),
   )
 }
 
@@ -440,28 +441,31 @@ fn assemble_try_kind(
   }
 }
 
-// appends a sentinel return so fetch stays unchecked
+// appends a sentinel return so fetch stays unchecked. `waiting` is how many ops
+// have no mark after them yet
 fn assemble_ops(
   code: List(IrOp),
   labels: Dict(LabelId, Pc),
   pc: Pc,
-  line: Int,
   acc: List(Op),
-  lines: List(Int),
-) -> #(List(Op), List(Int)) {
+  waiting: Int,
+  runs: List(#(Int, Mark)),
+) -> #(List(Op), List(#(Int, Mark))) {
   case code {
-    [] -> #(list.reverse([opcode.Return, ..acc]), list.reverse([line, ..lines]))
-    [IrLabel(_), ..rest] -> assemble_ops(rest, labels, pc, line, acc, lines)
-    [IrLine(l), ..rest] -> assemble_ops(rest, labels, pc, l, acc, lines)
-    [op, ..rest] ->
-      assemble_ops(
-        rest,
-        labels,
-        pc + 1,
-        line,
-        [assemble_op(op, labels, pc), ..acc],
-        [line, ..lines],
-      )
+    [] -> {
+      let runs = case runs {
+        [] -> []
+        [#(count, mark), ..runs] -> [#(count + waiting + 1, mark), ..runs]
+      }
+      #(list.reverse([opcode.Return, ..acc]), list.reverse(runs))
+    }
+    [IrLabel(_), ..rest] -> assemble_ops(rest, labels, pc, acc, waiting, runs)
+    [IrLine(mark), ..rest] ->
+      assemble_ops(rest, labels, pc, acc, 0, [#(waiting, mark), ..runs])
+    [op, ..rest] -> {
+      let acc = [assemble_op(op, labels, pc), ..acc]
+      assemble_ops(rest, labels, pc + 1, acc, waiting + 1, runs)
+    }
   }
 }
 

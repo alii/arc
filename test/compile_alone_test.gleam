@@ -4,6 +4,7 @@ import arc/compiler
 import arc/compiler/scope
 import arc/internal/tuple_array
 import arc/parser
+import arc/parser/places.{type Place}
 import arc/rt/bytecode.{type FuncTemplate}
 import gleam/bit_array
 import gleam/list
@@ -22,10 +23,11 @@ fn child(template: FuncTemplate, index: Int) -> FuncTemplate {
   found
 }
 
-// the byte offset and line the first `marker` in `source` starts at
-fn position(source: String, marker: String) -> #(Int, Int) {
+// the byte offset and place the first `marker` in `source` starts at
+fn position(source: String, marker: String) -> #(Int, Place) {
   let assert Ok(#(before, _)) = string.split_once(source, marker)
-  #(string.byte_size(before), list.length(string.split(before, "\n")))
+  let start = string.byte_size(before)
+  #(start, places.at(places.whole(bit_array.from_string(source)), start))
 }
 
 // `free` says how the code around the function hands over each outer name it
@@ -40,7 +42,7 @@ fn alone(
   free: List(Option(scope.CaptureSeed)),
   parent_slots: List(Int),
 ) -> FuncTemplate {
-  let #(start, line) = position(source, marker)
+  let #(start, place) = position(source, marker)
   let assert Ok(template) =
     compiler.compile_function_alone(
       bit_array.from_string(source),
@@ -48,8 +50,9 @@ fn alone(
       function: LazyFunction(
         source: scope.FnSource(
           start:,
-          end: 0,
-          line:,
+          end: string.byte_size(source),
+          line: places.line(place),
+          column: places.column(place),
           form:,
           strict:,
           in_class: False,

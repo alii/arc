@@ -117,7 +117,7 @@ call_constructor_apply(Site) ->
     end.
 
 %% f.apply(this, arguments) while nothing has needed the arguments object
-apply_arguments(Slot, {N, Pc1, _, _} = Site) ->
+apply_arguments(Slot, {N, Pc1, _} = Site) ->
     ?FN ->
         [Apply, Fn | St1] = St,
         case element(Slot, L) of
@@ -134,13 +134,13 @@ apply_arguments(Slot, {N, Pc1, _, _} = Site) ->
 
 %% a call some other op makes, such as to a getter
 call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
-    #func_template{lines = Lines, regs = Regs} = F#frame.func,
+    #func_template{regs = Regs} = F#frame.func,
     Mode = case Regs of
         no_regs -> ?KEEP_PLAIN;
         _ when ?FEW(Regs) -> ?KEEP_REGS;
         _ -> ?KEEP_ALL_REGS
     end,
-    call(Fn, St, ?ENV, {N, Pc + 1, arc_line_table_ffi:at(Pc, Lines), Mode}, Args, This).
+    call(Fn, St, ?ENV, {N, Pc + 1, Mode}, Args, This).
 
 %% §10.2.1.2 what the callee gets as this, or miss
 -define(BOUND_THIS(Takes, This),
@@ -414,10 +414,10 @@ call_plain(Fn, St, ?ENV, Site, Args, This, Token) ->
         case F#frame.depth of
             Depth when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
                 #agent{call_depth = Synced, frames = Frames} = A,
-                Line = ?AT_LINE,
+                Pc = ?PC1 - 1,
                 Frames1 = case Frames of
-                    [#frame_info{line = Line} | _] when Synced =:= Depth -> Frames;
-                    _ -> [{unlisted, F, ?PC1 - 1, Depth - Synced} | Frames]
+                    [#frame_info{pc = Pc} | _] when Synced =:= Depth -> Frames;
+                    _ -> [{unlisted, F, Pc, Depth - Synced} | Frames]
                 end,
                 A1 = A#agent{call_depth = Depth + 1, frames = Frames1},
                 try Call of

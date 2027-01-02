@@ -15,6 +15,7 @@ import arc/module/registry
 import arc/module/specifier
 import arc/module/summary
 import arc/parser
+import arc/parser/places
 import arc/rt/async.{type Drain} as rt_async
 import arc/rt/builtins/json
 import arc/rt/builtins/reflect as b_reflect
@@ -845,7 +846,7 @@ pub fn waiting_line(st: Agent, waiting: Handle) -> Option(Int) {
   case rt_store.cell_get(st, waiting) {
     SAsyncContext(resume: types.ResumeFrame(frame:), promise:) ->
       case rt_async.promise_data(st, promise).state {
-        PromisePending(..) -> Some(frames.suspended_line(frame))
+        PromisePending(..) -> Some(places.line(frames.suspended_place(frame)))
         PromiseFulfilled(_) | PromiseRejected(_) -> None
       }
     _ -> None

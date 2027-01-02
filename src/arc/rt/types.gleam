@@ -4,6 +4,7 @@
 
 import arc/bytecode/error_kind.{type ErrorKind}
 import arc/bytecode/key.{type PropertyKey}
+import arc/bytecode/line_table.{type LineTable}
 import arc/host_hooks.{type ConsoleLevel, type HostHooks}
 import arc/internal/ordered_entries.{type OrderedEntries}
 import arc/internal/tree_array.{type TreeArray}
@@ -2440,7 +2441,8 @@ pub type AsyncWaiter {
 }
 
 pub type FrameInfo {
-  FrameInfo(name: String, unit_id: Int, line: Int)
+  // `lines` says where `pc` is, 0 for a call that hasn't done anything yet
+  FrameInfo(name: String, unit_id: Int, pc: Int, lines: LineTable)
   // the interpreter's `behind` innermost frames, which nothing has looked at
   // yet. The innermost is at `pc`
   Unlisted(innermost: RunningFrame, pc: Int, behind: Int)

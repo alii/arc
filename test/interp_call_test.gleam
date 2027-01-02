@@ -509,14 +509,14 @@ pub fn error_stack_names_bytecode_frames_test() {
       <> "try { outer() } catch (e) { e.stack }",
     )
   assert string.starts_with(s, "Error: boom")
-  assert string.contains(s, "at inner (script:1)")
-  assert string.contains(s, "at outer (script:2)")
+  assert string.contains(s, "at inner (script:1:26)")
+  assert string.contains(s, "at outer (script:2:20)")
   let t =
     eval_string(
       "function bad() {\n return null.x }\ntry { bad() } catch (e) { e.stack }",
     )
   assert string.starts_with(t, "TypeError")
-  assert string.contains(t, "at bad (script:2)")
+  assert string.contains(t, "at bad (script:2:14)")
   let u =
     eval_string(
       "function ok() { return 1 }\nok();\ntry { null.x } catch (e) { e.stack }",

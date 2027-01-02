@@ -1,7 +1,9 @@
 //// The `stack` of an error. Making an error only notes which functions were
 //// running, and the text is written when something reads it.
 
+import arc/bytecode/line_table
 import arc/bytecode/names
+import arc/parser/places
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
@@ -81,14 +83,21 @@ pub fn text(st: Agent, stack: ErrorStack) -> option.Option(String) {
 
 fn frame_line(st: Agent, frame: FrameInfo) -> String {
   case frame {
-    FrameInfo(name:, unit_id:, line:) -> {
+    FrameInfo(name:, unit_id:, pc:, lines:) -> {
+      let place = line_table.at(pc, lines)
       let origin = rt_store.unit_origin(st, unit_id)
       let #(unit, first_line) =
         option.map(origin, fn(origin) { #(origin.name, origin.first_line) })
         |> option.unwrap(#("script", 1))
-      let location = case line {
-        0 -> unit
-        _ -> unit <> ":" <> int.to_string(first_line + line - 1)
+      let location = case places.line(place), places.column(place) {
+        0, _ -> unit
+        line, 0 -> unit <> ":" <> int.to_string(first_line + line - 1)
+        line, column ->
+          unit
+          <> ":"
+          <> int.to_string(first_line + line - 1)
+          <> ":"
+          <> int.to_string(column)
       }
       case name {
         "" -> "    at " <> location

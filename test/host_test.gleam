@@ -431,10 +431,10 @@ fail()`)('no')"
   }
   assert string.starts_with(
     stack(""),
-    "Error: no\n    at fail (/f.js:1)\n    at /f.js:2",
+    "Error: no\n    at fail (/f.js:1:73)\n    at /f.js:2:1",
   )
   assert string.starts_with(
     stack(long),
-    "Error: no\n    at fail (/f.js:201)\n    at /f.js:202",
+    "Error: no\n    at fail (/f.js:201:73)\n    at /f.js:202:1",
   )
 }

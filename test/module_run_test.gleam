@@ -644,7 +644,7 @@ pub fn a_module_that_threw_is_named_in_the_stack_test() {
     module.run_body(st, body, rt_async.no_drain)
   assert string.starts_with(
     rt_inspect.format_error(st, thrown),
-    "Error: no\n    at fail (/bad.js:2)\n    at /bad.js:4",
+    "Error: no\n    at fail (/bad.js:2:9)\n    at /bad.js:4:1",
   )
 }
 
@@ -738,7 +738,7 @@ pub fn a_long_module_s_lines_and_syntax_errors_stay_the_same_test() {
     evaluate([#("/bad.js", long(source))], rt_async.drain)
   assert string.starts_with(
     rt_inspect.format_error(st, thrown),
-    "Error: no\n    at bad (/bad.js:3)\n    at /bad.js:5",
+    "Error: no\n    at bad (/bad.js:3:9)\n    at /bad.js:5:1",
   )
   let #(resolve, load) = loader.no_imports()
   let broken =

@@ -2703,11 +2703,7 @@ fn resume_inline(
       ),
       call_depth: depth + 1,
       frames: [
-        frames.frame_info_at(
-          frame.template,
-          frame.unit_id,
-          bytecode.line_at(frame.template, frame.pc),
-        ),
+        frames.frame_info_at(frame.template, frame.unit_id, frame.pc),
         ..frames
       ],
     )

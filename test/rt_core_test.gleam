@@ -1,5 +1,7 @@
 import arc/bytecode/key
+import arc/bytecode/line_table.{type LineTable}
 import arc/internal/unsafe
+import arc/parser/places
 import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode.{type EnvTuple, type FuncTemplate, FnFlags}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
@@ -222,13 +224,17 @@ fn error_stack(st: Agent, msg: String) -> String {
   stack
 }
 
+fn on_line(line: Int) -> LineTable {
+  line_table.from_runs([#(1, line_table.Line(line))], places.whole(<<>>))
+}
+
 pub fn error_stack_renders_frames_test() {
   let st = agent()
   assert error_stack(st, "x") == "Error: x"
   let st =
     Agent(..st, frames: [
-      FrameInfo(name: "inner", unit_id: 0, line: 3),
-      FrameInfo(name: "", unit_id: 0, line: 10),
+      FrameInfo(name: "inner", unit_id: 0, pc: 1, lines: on_line(3)),
+      FrameInfo(name: "", unit_id: 0, pc: 1, lines: on_line(10)),
     ])
   assert error_stack(st, "x")
     == "Error: x\n    at inner (script:3)\n    at script:10"
