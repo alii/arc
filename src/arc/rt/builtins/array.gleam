@@ -2781,7 +2781,8 @@ fn array_flat_map(
   finish_species_list(st, kept_rev, species)
 }
 
-fn array_flat_map_loop(
+/// the rest from `idx` on, in front of what `acc` has, the last one first
+pub fn array_flat_map_loop(
   st: Agent,
   arr: JsVal,
   idx: Int,
@@ -2825,7 +2826,8 @@ fn array_flat_map_loop(
   }
 }
 
-fn flat_map_value(
+/// `acc` with `mapped`, or with all its elements when that is an array
+pub fn flat_map_value(
   st: Agent,
   mapped: JsVal,
   acc: List(JsVal),

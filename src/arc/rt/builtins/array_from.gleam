@@ -192,6 +192,41 @@ fn from_walk(
   }
 }
 
+/// goes on for what calls the function itself up to `idx`, whose results are `held`
+pub fn from_walk_on(
+  st: Agent,
+  walk: iter_protocol.Walk,
+  idx: Int,
+  call: elements.Callback,
+  held: List(JsVal),
+) -> #(JsVal, Agent) {
+  let #(held, len, st) =
+    elements.from_walk(st, walk, at: idx, with: call, onto: held)
+  from_finish(st, FreshArray, held, len)
+}
+
+/// the same for an object that has a length and no iterator
+pub fn from_like_on(
+  st: Agent,
+  items: JsVal,
+  idx: Int,
+  length: Int,
+  call: elements.Callback,
+  held: List(JsVal),
+) -> #(JsVal, Agent) {
+  let watch = rt_gc.watch(st)
+  from_array_like(
+    st,
+    items,
+    idx,
+    length,
+    Through(call),
+    FreshArray,
+    held,
+    watch,
+  )
+}
+
 fn from_steps(
   st: Agent,
   walk: iter_protocol.Walk,

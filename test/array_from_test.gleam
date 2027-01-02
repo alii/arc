@@ -103,3 +103,33 @@ pub fn arguments_and_functions_on_the_way_are_looked_at_test() {
     )
     == "'4,z,y,x|x,y|2|,up'"
 }
+
+/// throws, iterators, prototypes and lengths that change on the way
+pub fn from_with_a_function_when_things_change_test() {
+  assert value_of(
+      "
+const seen = [], proto = Object.getPrototypeOf([][Symbol.iterator]()), add = x => seen.push(x);
+const run = (a, f) => { try { add('[' + Array.from(a, f) + ']'); } catch (e) { add(e instanceof Error ? e.name : e); } };
+const long = Array.from({ length: 200 }, (_, i) => i);
+proto.return = function () { const { value, done } = this.next(); add('closed ' + value + done); return {}; };
+for (const at of [0, 1, 150, 199]) run(long, (x, i) => { if (i === at) throw 'at ' + i; return x; });
+run({ length: 3 }, (x, i) => { if (i === 1) throw 'like'; return x; });
+delete proto.return;
+run([1, 2, 3], x => { if (x === 2) { proto.return = () => { add('late'); return 5; }; throw 'two'; } }); delete proto.return;
+const next = proto.next; run([1, 2, 3], (x, i) => { proto.next = () => ({ value: 'mine', done: i > 1 }); return x; }); proto.next = next;
+const grows = [1, 2]; run(grows, x => { if (grows.length < 5) grows.push(x * 10); return x; });
+const shrinks = [1, 2, 3, 4]; run(shrinks, x => { shrinks.pop(); return x; });
+run({ length: 3 }, (x, i) => { Object.prototype[1] = 'up'; return x + i; }); delete Object.prototype[1];
+const late = { length: 4 }; run(late, (x, i) => { late[i + 1] = 'late' + i; late.length = 2; return x; });
+run({ length: 3, [Symbol.iterator]: undefined }, (x, i) => i); run({ length: 3, [Symbol.iterator]: 5 }, (x, i) => i);
+Object.prototype[Symbol.iterator] = function* () { yield 'from above'; }; run({ length: 3 }, x => x); delete Object.prototype[Symbol.iterator];
+run({ length: 2 }, function () { return typeof this + arguments.length; }); run({ length: -5 }, x => x); run({ length: 2 ** 32 }, () => { throw 'long'; });
+class Own extends Array { constructor(n) { super(); add('new ' + n); } } add(Own.from({ length: 2 }, (_, i) => i) instanceof Own); add(Own.from([4, 5], x => x).length);
+let junk; run({ length: 300 }, (_, i) => { junk = []; for (let j = 0; j < 300; j++) junk.push({ i, j }); return i % 100 ? '' : junk[0].i; });
+seen.join('|').replace(/,{9,}/g, ',..,')
+",
+    )
+    == "'"
+    <> "closed 1false|at 0|closed 2false|at 1|closed 151false|at 150|closed undefinedtrue|at 199|like|late|two|[1,2,3]|[1,2,10,20,100]|[1,2]|[NaN,up1,NaN]|[,late0,late1,late2]|[0,1,2]|TypeError|[from above]|[object2,object2]|[]|RangeError|new 2|true|new undefined|2|[0,..,100,..,200,..,]"
+    <> "'"
+}
