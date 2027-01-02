@@ -412,3 +412,44 @@ pub fn a_function_first_called_late_costs_the_same_after_that_test() {
   let waiting = each([])
   assert waiting < compiled + compiled / 10
 }
+
+// what a function of many statements reads back as, with the line of each
+pub fn a_function_of_hundreds_of_statements_waits_too_test() {
+  let statements =
+    string.join(
+      {
+        use n <- list.map(
+          list.repeat(Nil, 300) |> list.index_map(fn(_, n) { n }),
+        )
+        let n = int.to_string(n)
+        "if (at === "
+        <> n
+        <> ") throw new Error(["
+        <> n
+        <> ", total, list.length]);
+total += list["
+        <> n
+        <> "];"
+      },
+      "\n",
+    )
+  let list = string.repeat("1, 2, 3,", 100)
+  let source =
+    "(function () { function big(at) { let total = 0; const list = ["
+    <> list
+    <> "];
+"
+    <> statements
+    <> "
+         }
+         return [0, 31, 32, 64, 255, 299].map((at) => {
+           try { big(at) } catch (e) {
+             return e.message + ':' + e.stack.match(/big \\(script:(\\d+)/)[1];
+           }
+         }).join(' ');
+       })()"
+  assert run(source)
+    == Ok(KStr(
+      "0,0,300:2 31,61,300:64 32,63,300:66 64,127,300:130 255,510,300:512 299,597,300:600",
+    ))
+}
