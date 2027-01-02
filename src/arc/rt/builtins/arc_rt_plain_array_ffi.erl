@@ -50,7 +50,7 @@ call(Which, St, This, Args) when ?IS_HANDLE(This) ->
 call(_, _, _, _) -> miss.
 
 %% a new array with what iterating something gives
-copied(St, {spread, Items}) -> shares(St, Items, ?OWN_PROTO(St));
+copied(St, {spread, Items}) -> made(St, Items, ?OWN_PROTO(St));
 copied(_, {changed, Values, St}) -> copied(St, Values);
 copied(_, observable) -> miss;
 copied(St, Values) -> made(St, ?TREE:from_list(Values), ?OWN_PROTO(St)).
@@ -103,8 +103,6 @@ method(array_prototype_slice, St, _, Items, Proto, Args) ->
                 no -> miss;
                 St1 ->
                     case part(St1, Proto, Items, Len, From, To) of
-                        Part when From =:= 0, To =:= Len, is_tuple(Part) ->
-                            shares(St1, Part, Proto);
                         Part when is_tuple(Part) -> made(St1, Part, Proto);
                         _ -> miss
                     end
@@ -117,7 +115,7 @@ method(array_prototype_concat, St, _, Items, Proto, Args) ->
         St1 ->
             Cells = element(?AGENT_CELLS, St1),
             case not_spread(Cells, Proto) andalso joins(Items, Args, Proto, Cells) of
-                {one, Same} -> shares(St1, Same, Proto);
+                {one, Same} -> made(St1, Same, Proto);
                 More when is_list(More) ->
                     case with_after(St1, Proto, Items, ?ITEM_COUNT(Items), More, length(More)) of
                         Whole when is_tuple(Whole) -> made(St1, Whole, Proto);
@@ -428,11 +426,6 @@ values(Items) ->
 made(St, Items, Proto) ->
     {Array, St1} = arc_rt_store_ffi:cell_new(St, {?SARRAY_TAG, Items, Proto}),
     {done, Array, St1}.
-
-%% with the items of another array, which weigh nothing more
-shares(St, Items, Proto) ->
-    Id = element(?AGENT_NEXT_ID, St),
-    {done, Id, ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, {?SARRAY_TAG, Items, Proto})}.
 
 kept(St, Id, Items, Proto) when ?IS_HANDLE(Id) -> with(St, Id, {?SARRAY_TAG, Items, Proto}).
 
