@@ -456,7 +456,8 @@
 -define(FUNCTEMPLATE_REGS, 20).
 -define(FUNCTEMPLATE_CODE, 22).
 -define(FUNCTEMPLATE_ID, 23).
--define(FUNCTEMPLATE_SIZE, 23).
+-define(FUNCTEMPLATE_TEXT, 24).
+-define(FUNCTEMPLATE_SIZE, 24).
 %% what a function of a saved engine has for its ops until it first runs, see
 %% arc_rt_packed_code_ffi
 -define(PACKED_CODE(Library, Start), {packed_code, Library, Start}).

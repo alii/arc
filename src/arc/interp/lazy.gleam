@@ -1,5 +1,6 @@
 import arc/bytecode/lazy
 import arc/bytecode/lexical
+import arc/bytecode/source_text.{type UnitSource}
 import arc/compiler
 import arc/compiler/compile_task
 import arc/internal/tuple_array.{type TupleArray}
@@ -156,7 +157,8 @@ fn compiled(
   callee: JsVal,
 ) -> Result(#(FuncTemplate, Agent), String) {
   use packed <- result.try(
-    dict.get(agent.store.meta.unit_syntax, unit_id)
+    dict.get(agent.store.meta.unit_sources, unit_id)
+    |> result.try(fn(source) { option.to_result(source.packed, Nil) })
     |> result.replace_error("a function's unit kept no syntax"),
   )
   use at <- result.try(read_back(lazy.position(record)))
@@ -232,13 +234,14 @@ pub fn settle(agent: Agent, fn_h: Handle) -> #(bytecode.CallView, Agent) {
   }
 }
 
-/// stores what a unit's functions compile from when first called
-pub fn keep_syntax(agent: Agent, unit_id: Int, packed: BitArray) -> Agent {
+/// stores what a unit's functions compile from when first called, and their
+/// text
+pub fn keep_source(agent: Agent, unit_id: Int, source: UnitSource) -> Agent {
   let store = agent.store
-  let unit_syntax = dict.insert(store.meta.unit_syntax, unit_id, packed)
+  let unit_sources = dict.insert(store.meta.unit_sources, unit_id, source)
   Agent(
     ..agent,
-    store: Store(..store, meta: StoreMeta(..store.meta, unit_syntax:)),
+    store: Store(..store, meta: StoreMeta(..store.meta, unit_sources:)),
   )
 }
 

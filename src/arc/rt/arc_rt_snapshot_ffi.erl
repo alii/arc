@@ -316,7 +316,17 @@ add_template(T, Id, Name, Code) ->
         0 -> Known;
         _ -> Known#{Id => {Ix, Name}}
     end,
-    {Ix, {Library1, Values4, Known1, [{Ix, setelement(?FUNCTEMPLATE_CODE, T2, {})} | Templates]}}.
+    T3 = without_no_text(setelement(?FUNCTEMPLATE_CODE, T2, {})),
+    {Ix, {Library1, Values4, Known1, [{Ix, T3} | Templates]}}.
+
+%% few functions of a saved engine can show their text, so the others go in
+%% without the 0 that says so, which comes last
+without_no_text(T) when element(?FUNCTEMPLATE_TEXT, T) =:= 0 ->
+    erlang:delete_element(?FUNCTEMPLATE_TEXT, T);
+without_no_text(T) -> T.
+
+with_no_text(T) when tuple_size(T) =:= ?FUNCTEMPLATE_SIZE -> T;
+with_no_text(T) -> erlang:append_element(T, 0).
 
 %% knowing its size, erlang makes one new tuple here and not four
 with_parts(T, Name, Captures, Lexical, Regs)
@@ -350,7 +360,8 @@ unpack_blocks(N, Bytes, Library, Values, Code) ->
     Block = list_to_tuple([unpack_template(T, Library, Values) || T <- Templates]),
     unpack_blocks(N - 1, More, Library, Values, Code#{map_size(Code) => Block}).
 
-unpack_template(T, Library, Values) ->
+unpack_template(Packed, Library, Values) ->
+    T = with_no_text(Packed),
     arc_rt_packed_code_ffi:packed(
         with_parts(T, element(element(?FUNCTEMPLATE_NAME, T), Values),
                    element(element(?FUNCTEMPLATE_ENV_DESCRIPTORS, T), Values),

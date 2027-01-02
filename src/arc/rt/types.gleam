@@ -4,6 +4,7 @@
 
 import arc/bytecode/error_kind.{type ErrorKind}
 import arc/bytecode/key.{type PropertyKey}
+import arc/bytecode/source_text.{type UnitSource}
 import arc/bytecode/symbol.{type SymbolId}
 import arc/host_hooks.{type ConsoleLevel, type HostHooks}
 import arc/internal/ordered_entries.{type OrderedEntries}
@@ -2311,7 +2312,9 @@ pub fn unset_realm() -> Realm {
 
 pub type EvalKind {
   IndirectEval
-  DynamicFunction
+  /// `shown` is the same text as `String(f)` is to show it, with every
+  /// position where it was
+  DynamicFunction(shown: String)
   ScriptEval
   /// like IndirectEval, for text that came from somewhere
   OriginEval(origin: UnitOrigin)
@@ -2527,10 +2530,9 @@ pub type StoreMeta {
     names_met: Dict(#(Int, ShapeStep), Nil),
     hooks: HostHooks,
     next_template_id: Int,
-    // the packed syntax of the functions that each unit left for their first
-    // calls
-    unit_syntax: Dict(Int, BitArray),
-    // how many bytes the syntax and origins of units took after the last look
+    // what the functions of each unit need of it later
+    unit_sources: Dict(Int, UnitSource),
+    // how many bytes the sources and origins of units took after the last look
     // for dead ones
     units_kept: Int,
     // for the units that came from a file or another place with a name

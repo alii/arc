@@ -3,6 +3,7 @@ import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/call as rt_call
+import arc/rt/function_text
 import arc/rt/integrity
 import arc/rt/obj as rt_obj
 import arc/rt/ops as rt_ops
@@ -19,7 +20,7 @@ import arc/rt/types.{
 }
 import arc/rt/val as rt_val
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{None, Some}
 import gleam/string
 
 pub fn init(
@@ -232,15 +233,20 @@ pub fn create_dynamic_function(
     DynamicAsync -> "async function"
     DynamicAsyncGenerator -> "async function*"
   }
-  let source =
+  let written = fn(name) {
     "("
     <> keyword
+    <> name
     <> "("
     <> string.join(params, ",")
     <> "\n) {\n"
     <> body
     <> "\n})"
-  let #(f, st) = st.store.ops.eval_hook(st, source, DynamicFunction)
+  }
+  // the code in it can't name the function, but its text has the name
+  let shown = written(" anonymous")
+  let source = written("          ")
+  let #(f, st) = st.store.ops.eval_hook(st, source, DynamicFunction(shown:))
   case classify(f) {
     KHandle(h) -> {
       let #(_, st) =
@@ -288,19 +294,15 @@ fn function_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   case classify(this) {
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
-        SObject(kind: CompiledFn(..), ..)
-        | SObject(kind: BytecodeFn(..), ..)
-        | SObject(kind: NativeFn(..), ..) -> {
-          let name = case rt_obj.ordinary_own_property(st, h, names.name) {
-            Some(DataProperty(value: v, ..)) ->
-              case classify(v) {
-                KStr(n) -> n
-                _ -> ""
-              }
-            _ -> ""
+        SObject(kind: BytecodeFn(template:, env:, unit:, ..), ..) ->
+          case function_text.find(st, template, env, unit.id) {
+            Some(text) -> #(mk_string(text), st)
+            None -> #(mk_string(native_text(st, h)), st)
           }
-          #(mk_string("function " <> name <> "() { [native code] }"), st)
-        }
+        SObject(kind: CompiledFn(..), ..) | SObject(kind: NativeFn(..), ..) -> #(
+          mk_string(native_text(st, h)),
+          st,
+        )
         SObject(kind: BoundFn(..), ..) -> #(
           mk_string("function () { [native code] }"),
           st,
@@ -314,6 +316,18 @@ fn function_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
       }
     _ -> to_string_type_error(st)
   }
+}
+
+fn native_text(st: Agent, h: Handle) -> String {
+  let name = case rt_obj.ordinary_own_property(st, h, names.name) {
+    Some(DataProperty(value: v, ..)) ->
+      case classify(v) {
+        KStr(n) -> n
+        _ -> ""
+      }
+    _ -> ""
+  }
+  "function " <> name <> "() { [native code] }"
 }
 
 fn to_string_type_error(st: Agent) -> a {

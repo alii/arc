@@ -1,5 +1,6 @@
 import arc/bytecode/binop
 import arc/bytecode/key.{type PropertyKey}
+import arc/bytecode/source_text.{type UnitSource}
 import arc/compiler/scope.{type Holder, type VisibleName, VisibleName}
 import arc/internal/tree_array.{type TreeArray}
 import arc/internal/tuple_array.{type TupleArray}
@@ -207,9 +208,8 @@ pub type Op {
   // is the whole body of a stub. It compiles the function its closure's record
   // names from its unit's packed syntax, then runs it
   CompileSelf
-  // comes first in a script that leaves functions for later, and keeps what they
-  // compile from
-  KeepSyntax(packed: BitArray)
+  // comes first in a script with functions, and keeps what they need of it
+  KeepSource(UnitSource)
   BoxLocal(index: Int)
   // slots ascending; an uninit box holds tdz, else the slot's value
   BoxLocals(slots: List(Int), uninit: Bool)

@@ -4,6 +4,7 @@ import arc/rt/bytecode
 import arc/rt/store as rt_store
 import arc/rt/types.{BytecodeFn, KHandle, SObject}
 import gleam/dict
+import gleam/int
 import gleam/string
 import rt_helpers
 
@@ -27,7 +28,7 @@ fn is_compiled(eng: Engine(Nil), name: String) -> Bool {
 }
 
 fn texts(eng: Engine(Nil)) -> Int {
-  dict.size(engine.agent(eng).store.meta.unit_syntax)
+  dict.size(engine.agent(eng).store.meta.unit_sources)
 }
 
 pub fn functions_of_a_big_script_wait_for_their_first_call_test() {
@@ -74,9 +75,18 @@ pub fn an_error_in_a_function_shows_before_anything_runs_test() {
   let assert Error(engine.ParseError(_)) = engine.eval(engine.new(), source)
 }
 
+// a comment whose text doesn't get much smaller
+fn varied() -> String {
+  let numbers = {
+    use numbers, i <- int.range(from: 1, to: 12_000, with: "")
+    numbers <> int.to_string(i * 2_654_435_761 % 4_294_967_296)
+  }
+  "/*" <> numbers <> "*/"
+}
+
 pub fn the_text_of_dead_scripts_goes_test() {
   let once =
-    filler()
+    varied()
     <> "(function () { return function inner(a) { return a + 1; }(1); })()"
   let eng =
     run_times(engine.new(), once, 20)
@@ -109,7 +119,8 @@ pub fn dead_text_goes_while_a_script_still_runs_test() {
         <> "var gen = (function* () { const a = yield 1; const late = (b) => { return a + b + 'generator'; }; yield late(2); })();
             gen.next();
             (function () {
-              const text = '/*' + 'much more of a library '.repeat(3000) + '*/(function () { const made = (n) => { return [n, n]; }; return made(1).length; })()';
+              const numbers = Array.from({ length: 12000 }, (_, i) => i * 2654435761 % 4294967296);
+              const text = '/*' + numbers.join('') + '*/(function () { const made = (n) => { return [n, n]; }; return made(1).length; })()';
               let sum = 0;
               for (let i = 0; i < 60; i++) {
                 sum += (0, eval)(text);
@@ -134,6 +145,7 @@ pub fn names_of_dead_evals_go_test() {
        [kept(), error.stack, sum].join().replaceAll('\\n', ' ')",
       called: "/app.js",
       compile_functions: AtLoad,
+      function_text: engine.TextShown,
       drain: rt_async.drain,
     )
   assert engine.inspect(eng, value)

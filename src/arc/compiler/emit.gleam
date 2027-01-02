@@ -210,8 +210,8 @@ pub fn program(
   stmts: List(ast.StmtWithLine),
   tree: scope.ScopeTree,
   deletable_global_vars deletable_global_vars: Bool,
-  // hands over the syntax of the functions it leaves for later
-  keeps_syntax keeps_syntax: Option(opcode.Op),
+  // hands over what its functions need of it later
+  keeps_source keeps_source: Option(opcode.Op),
 ) -> Result(FunctionCode, EmitError) {
   let script_strict = ast_util.has_use_strict_directive(stmts)
   let function = top_function(tree)
@@ -227,8 +227,8 @@ pub fn program(
         deletable_global_vars:,
       ),
     )
-  // those are compiled from it, so it is handed over before anything else
-  let e = option.map(keeps_syntax, emit_op(e, _)) |> option.unwrap(e)
+  // some are compiled from it, so it is handed over before anything else
+  let e = option.map(keeps_source, emit_op(e, _)) |> option.unwrap(e)
   emit_top_level_body(e, stmts, script_strict:, vars_to_global: True)
 }
 
@@ -239,6 +239,7 @@ pub fn eval_direct(
   caller_is_strict caller_is_strict: Bool,
   place place: opcode.EvalPlace,
   code_kind code_kind: lexical.CodeKind,
+  keeps_source keeps_source: Option(opcode.Op),
 ) -> Result(FunctionCode, EmitError) {
   let script_strict =
     caller_is_strict || ast_util.has_use_strict_directive(stmts)
@@ -263,6 +264,7 @@ pub fn eval_direct(
         field_init: field_init_around(code_kind),
       ),
     )
+  let e = option.map(keeps_source, emit_op(e, _)) |> option.unwrap(e)
   // no this prologue: direct eval uses the caller's boxed slots
   use top <- result.map(emit_top_level_body(
     e,

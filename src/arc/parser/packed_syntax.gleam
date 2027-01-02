@@ -86,6 +86,8 @@ type Note {
   Hoisted(name: NameId)
   // one of the hoisted that nothing else declares
   Twin(name: NameId)
+  // where its text is, counted from the start of the packed function's
+  TextAt(from: Int, size: Int)
 }
 
 // the flags of a scope
@@ -121,6 +123,7 @@ pub fn new() -> Packer {
 pub fn add(
   packer: Packer,
   source: FnSource,
+  text: ast.Span,
   function: ast.FunctionLiteral,
   scopes: Settled,
 ) -> #(Packer, Int) {
@@ -134,9 +137,12 @@ pub fn add(
         * first_number,
       free: facts.free,
     )
+  let start = ast.span_start(text)
   let #(packed, names) =
-    PackedFunction(outline:, function:, top: scope_node(scopes, uses: []))
-    |> pack(source.start, packer.names)
+    PackedFunction(outline:, function:, top: {
+      scope_node(scopes, uses: [], text_start: start)
+    })
+    |> pack(start, ast.span_end(text) - start, packer.names)
   let at = packer.size
   #(
     Packer(
@@ -161,8 +167,16 @@ pub fn unpack(packed: BitArray, at: Int) -> Unpacked {
   let PackedFunction(outline:, function:, top:) = unpack_function(packed, at)
   let Outline(info:, free:) = outline
   let root = scope.root_scope_id
+  let text = text(packed, at)
   let #(_, top) =
-    read_scope(packed, root + 1, top, free: list.map(free, name_id.of))
+    read_scope(
+      packed,
+      root + 1,
+      top,
+      free: list.map(free, name_id.of),
+      text:,
+      text_start: ast.span_start(text),
+    )
   let scopes =
     Settled(
       id: root,
@@ -183,9 +197,9 @@ pub fn unpack(packed: BitArray, at: Int) -> Unpacked {
   )
 }
 
-/// where in the text the function at `at` starts
-@external(erlang, "arc_packed_syntax_ffi", "text_start")
-pub fn text_start(packed: BitArray, at: Int) -> Int
+/// where the text of the function at `at` is
+@external(erlang, "arc_packed_syntax_ffi", "text")
+pub fn text(packed: BitArray, at: Int) -> ast.Span
 
 /// how many bytes the function at `at` takes
 @external(erlang, "arc_packed_syntax_ffi", "size")
@@ -197,7 +211,8 @@ fn no_names() -> Names
 @external(erlang, "arc_packed_syntax_ffi", "pack")
 fn pack(
   function: PackedFunction(NameId),
-  start: Int,
+  text_start: Int,
+  text_size: Int,
   names: Names,
 ) -> #(BitArray, Names)
 
@@ -210,7 +225,12 @@ fn outline_at(packed: BitArray, at: Int) -> Outline(NameId)
 @external(erlang, "arc_packed_syntax_ffi", "unpack")
 fn unpack_function(packed: BitArray, at: Int) -> PackedFunction(String)
 
-fn scope_node(scope: Settled, uses uses: List(Note)) -> ScopeNode {
+fn scope_node(
+  scope: Settled,
+  uses uses: List(Note),
+  // where the text of the function that is packed starts
+  text_start text_start: Int,
+) -> ScopeNode {
   case scope {
     SettledLeft(packed_at:, ..) -> WaitingScope(at: packed_at)
     Settled(kind:, declares:, annexb_blocked:, function:, inside:, ..) -> {
@@ -230,9 +250,19 @@ fn scope_node(scope: Settled, uses uses: List(Note)) -> ScopeNode {
       ScopeNode(number: scope_number(scope), kind:, notes:, inside: {
         use inner <- list.map(inside)
         case inner {
-          Settled(function: Some(facts), ..) ->
-            scope_node(inner, uses: noted([], facts.free, Uses))
-          _ -> scope_node(inner, uses: [])
+          Settled(function: Some(facts), ..) -> {
+            let uses = noted([], facts.free, Uses)
+            let notes = case facts.text == ast.no_span {
+              True -> uses
+              False -> {
+                let start = ast.span_start(facts.text)
+                let size = ast.span_end(facts.text) - start
+                [TextAt(from: start - text_start, size:), ..uses]
+              }
+            }
+            scope_node(inner, uses: notes, text_start:)
+          }
+          _ -> scope_node(inner, uses: [], text_start:)
         }
       })
     }
@@ -347,6 +377,10 @@ fn read_scope(
   id: ScopeId,
   node: ScopeNode,
   free free: List(NameId),
+  // where its text is, for a function that has no note of it
+  text text: ast.Span,
+  // where the text of the function that was packed starts
+  text_start text_start: Int,
 ) -> #(ScopeId, Settled) {
   case node {
     WaitingScope(at:) -> {
@@ -368,11 +402,25 @@ fn read_scope(
         read_notes(
           list.reverse(notes),
           NotBoxed,
-          Read(declares: [], blocked: [], free:, hoisted: [], twins: []),
+          Read(
+            declares: [],
+            blocked: [],
+            free:,
+            hoisted: [],
+            twins: [],
+            text: ast.no_span,
+          ),
         )
       let #(next_id, inside) =
         list.map_fold(inside, id + 1, fn(next_id, inner) {
-          read_scope(packed, next_id, inner, free: [])
+          read_scope(
+            packed,
+            next_id,
+            inner,
+            free: [],
+            text: ast.no_span,
+            text_start:,
+          )
         })
       let function = case has(number, function_flag) {
         False -> None
@@ -388,6 +436,10 @@ fn read_scope(
               lends_this: has(number, lends_this_flag),
               hoisted: read.hoisted,
               twins: read.twins,
+              text: case read.text == ast.no_span {
+                True -> text
+                False -> ast.move_span(read.text, by: text_start)
+              },
             ),
           )
       }
@@ -414,6 +466,7 @@ type Read {
     free: List(NameId),
     hoisted: List(NameId),
     twins: List(Held),
+    text: ast.Span,
   )
 }
 
@@ -455,6 +508,8 @@ fn read_notes(notes: List(Note), boxed: InBox, read: Read) -> Read {
             )
           Read(..read, twins: [twin, ..read.twins])
         }
+        TextAt(from:, size:) ->
+          Read(..read, text: ast.new_span(from, from + size))
         Boxed | BoxedOnce -> read
       })
   }

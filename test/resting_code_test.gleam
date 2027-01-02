@@ -13,6 +13,7 @@ fn load(source: String) -> Engine(Nil) {
       source,
       called: "script",
       compile_functions: OnFirstCall(hints.none()),
+      function_text: engine.TextShown,
       drain: rt_async.drain,
     )
   eng

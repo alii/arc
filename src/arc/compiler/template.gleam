@@ -7,6 +7,7 @@ import arc/compiler/grouped_locals
 import arc/compiler/registers
 import arc/compiler/scope.{type ScopeId}
 import arc/internal/tuple_array
+import arc/parser/ast
 import arc/rt/bytecode.{type FuncTemplate, FuncTemplate}
 import gleam/bool
 import gleam/int
@@ -168,6 +169,7 @@ fn template_of(
     nested_captures:,
     code: tuple_array.from_list([]),
     id: 0,
+    text: info.text,
   )
 }
 
@@ -283,5 +285,7 @@ pub fn of_stub(stub: Stub) -> FuncTemplate {
     nested_captures: 0,
     code: tuple_array.from_list([]),
     id: 0,
+    // it is with the syntax that its closure's record names
+    text: ast.no_span,
   )
 }

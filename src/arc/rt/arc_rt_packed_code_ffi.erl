@@ -53,7 +53,8 @@ add_code(Template, Id, Packed) ->
 
 %% a function inside another, as numbers: one for where its code starts, and the
 %% small ones and the places of the rest. One that is yet to be compiled is a
-%% thing of its own, which an odd number says
+%% thing of its own, which an odd number says. Few can show their text, and for
+%% those the one with Nested in it is odd and where the text is comes last
 inner(Template, Packed) ->
     case element(?FUNCTEMPLATE_BYTECODE, Template) of
         ?COMPILE_SELF_TAG ->
@@ -63,12 +64,16 @@ inner(Template, Packed) ->
         _ ->
             {Start, {Code, Literals, Values, Starts}} = code(Template, Packed),
             {_, Name, Arity, Length, Locals, _, _, _, Captures, Strict, Arrow, Derived,
-             Generator, Async, Constructor, Class, Names, Lexical, Kind, Regs, Nested, _, Id} =
+             Generator, Async, Constructor, Class, Names, Lexical, Kind, Regs, Nested, _, Id, Text} =
                 Template,
             {Places, Values1} = lists:mapfoldl(fun place/2, Values, [
                 Name, Captures, Lexical, Regs,
                 {Strict, Arrow, Derived, Generator, Async, Constructor, Class, Names, Kind}]),
-            {[2 * Start, Arity, Length, Locals, Nested, Id | Places],
+            {HasText, TextAt} = case Text of
+                0 -> {0, []};
+                _ -> {1, [Text bsr 32, Text band 16#FFFFFFFF]}
+            end,
+            {[2 * Start, Arity, Length, Locals, 2 * Nested + HasText, Id | Places ++ TextAt],
              {Code, Literals, Values1, Starts}}
     end.
 
@@ -108,13 +113,19 @@ inside(N, Code, Library, Seen) ->
             [Template | inside(N - 1, Code1, Library, Seen1)];
         0 ->
             {[Arity, Length, Locals, Nested, Id | Places], Code2} = take(10, Code1, []),
+            {Text, Code3} = case Nested band 1 of
+                0 -> {0, Code2};
+                1 ->
+                    {[From, To], After} = take(2, Code2, []),
+                    {From bsl 32 + To, After}
+            end,
             {[Name, Captures, Lexical, Regs, Rest], Seen1} =
                 lists:mapfoldl(fun(Place, S) -> value(Place, Library, S) end, Seen, Places),
             {Strict, Arrow, Derived, Generator, Async, Constructor, Class, Names, Kind} = Rest,
             [{?FUNCTEMPLATE_TAG, Name, Arity, Length, Locals, ?PACKED_CODE(Library, What bsr 1),
               none, {}, Captures, Strict, Arrow, Derived, Generator, Async, Constructor, Class,
-              Names, Lexical, Kind, Regs, Nested, {}, Id}
-             | inside(N - 1, Code2, Library, Seen1)]
+              Names, Lexical, Kind, Regs, Nested bsr 1, {}, Id, Text}
+             | inside(N - 1, Code3, Library, Seen1)]
     end.
 
 value(Place, Library, Seen) ->

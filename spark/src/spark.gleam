@@ -308,6 +308,8 @@ fn compile_function(
       source,
       called: name,
       compile_functions: engine.AtLoad,
+      // nobody asks for the text of a builtin, and all of them are a lot
+      function_text: engine.TextHidden,
       drain: rt_async.drain,
     )
   case evaluated {
@@ -990,6 +992,7 @@ pub fn eval_script(
     source,
     called: name,
     compile_functions: functions,
+    function_text: engine.TextShown,
     drain: drain(rt),
   ))
   #(outcome, script, Runtime(..rt, engine: eng))

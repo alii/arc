@@ -157,7 +157,13 @@ type AccessorPrefix {
 }
 
 type MethodPrefix {
-  MethodPrefix(is_async: Bool, accessor: AccessorPrefix, is_generator: Bool)
+  MethodPrefix(
+    // where the method starts
+    start: Int,
+    is_async: Bool,
+    accessor: AccessorPrefix,
+    is_generator: Bool,
+  )
 }
 
 type PrivateNameRef {
@@ -407,27 +413,41 @@ fn parser_at(bytes: BitArray, mode: ParseMode, pos: Int, line: Int) -> Parser {
 }
 
 // Runs once a function is parsed to its last token and the scopes are back in
-// the one around it, with `outer` at its first token. Decides whether it waits
-// for its first call. If it does, this packs it, forgets what is inside it and
-// returns true, and the caller drops its body
+// the one around it, with `outer` at its first token, or at a method's
+// parameters. Notes where its text is and decides whether it waits for its first
+// call. If it does, this packs it, forgets what is inside it and returns true,
+// and the caller drops its body
 fn close_fn(
   p: Parser,
   outer: Parser,
-  function: fn() -> ast.FunctionLiteral,
+  starts start: Int,
+  literal function: fn() -> ast.FunctionLiteral,
 ) -> #(Parser, Bool) {
+  let text = span_from(start, p)
+  let whole = fn() {
+    let scopes = scope_builder.set_closed_text(p.scopes, text)
+    #(Parser(..p, scopes:), False)
+  }
   case p.unit.waiting, scope_builder.closed_source(p.scopes) {
     Wait(compile_now:), Some(source) -> {
+      let opens = pos_of(outer)
       let waits =
-        p.prev_end - source.start >= wait_min_bytes
-        && !set.contains(compile_now, source.start)
-        && source.start != outer.unit.called_now_at
+        p.prev_end - opens >= wait_min_bytes
+        && !set.contains(compile_now, start)
+        && opens != outer.unit.called_now_at
         // a direct eval inside it sees its names as they are laid out
         && p.scopes.unit.eval_marks == outer.scopes.unit.eval_marks
-      use <- bool.guard(!waits, #(p, False))
+      use <- bool.lazy_guard(!waits, whole)
       compile_task.after_full_collection()
       let closed = scope_analysis.settle_closed(p.scopes)
       let #(packer, packed_at) =
-        packed_syntax.add(p.unit.packer, source, function(), closed.settled)
+        packed_syntax.add(
+          p.unit.packer,
+          source,
+          text,
+          function(),
+          closed.settled,
+        )
       let scopes =
         scope_analysis.forget_inside(
           p.scopes,
@@ -437,7 +457,7 @@ fn close_fn(
         )
       #(Parser(..p, scopes:, unit: Unit(..p.unit, packer:)), True)
     }
-    NoneWait, _ | _, None -> #(p, False)
+    NoneWait, _ | _, None -> whole()
   }
 }
 
@@ -450,8 +470,7 @@ fn note_fn_source(inner: Parser, outer: Parser, form: scope.FnForm) -> Parser {
     has(outer, in_class_field_init + in_static_block + allow_super_call)
     || scope_builder.with_depth(outer.scopes) > 0
   use <- bool.guard(needs_more, inner)
-  let source =
-    scope.FnSource(start: pos_of(outer), form:, strict: has(outer, strict))
+  let source = scope.FnSource(form:, strict: has(outer, strict))
   Parser(..inner, scopes: scope_builder.set_fn_source(inner.scopes, source))
 }
 
@@ -611,6 +630,7 @@ fn finished_scopes(p: Parser) -> scope_builder.ScopeBuilder {
     scope_builder.Unit(
       ..scopes.unit,
       packed: packed_syntax.finish(p.unit.packer),
+      text: Some(p.unit.source.bytes),
     )
   scope_builder.ScopeBuilder(..scopes, unit:)
 }
@@ -2483,7 +2503,8 @@ fn parse_function_declaration(
       is_generator:,
       is_async:,
     )
-  let #(p5, waits) = close_fn(p5, p, fn() { function })
+  let #(p5, waits) =
+    close_fn(p5, p, starts: pos_of(p), literal: fn() { function })
   let p6 = case name {
     None -> p5
     Some(name) ->
@@ -2747,10 +2768,10 @@ fn parse_method_params_body(
   }
   let #(p_done, params, body) =
     method_params_and_body(ctx, prefix.accessor) |> restore_context_fn(outer)
-  let #(p_done, waits) =
-    close_fn(p_done, p, fn() {
-      ast.FunctionLiteral(name: None, params:, body:, is_generator:, is_async:)
-    })
+  let #(p_done, waits) = {
+    use <- close_fn(p_done, p, starts: prefix.start)
+    ast.FunctionLiteral(name: None, params:, body:, is_generator:, is_async:)
+  }
   #(p_done, params, case waits {
     True -> []
     False -> body
@@ -2903,6 +2924,7 @@ fn parse_class_head_and_tail(
   name_required name_required: Bool,
   register_name register_name: Bool,
 ) -> #(Parser, ClassSyntax) {
+  let start = pos_of(p)
   let p2 = advance(p)
   case simple_binding_name(p2) {
     Some(name) -> {
@@ -2917,7 +2939,8 @@ fn parse_class_head_and_tail(
         True -> register_lexical_name(p2, name, scope.LetBinding, pos_of(p2))
         False -> p2
       }
-      let #(p4, super_class, body) = parse_class_tail(advance(p3), Some(name))
+      let #(p4, super_class, body) =
+        parse_class_tail(advance(p3), Some(name), starts: start)
       let p4 = case register_name {
         True -> Parser(..p4, scopes: scope_builder.assign_ref(p4.scopes, name))
         False -> p4
@@ -2930,7 +2953,7 @@ fn parse_class_head_and_tail(
         True -> fail(ExpectedIdentifier(pos_of(p2)))
         False -> Nil
       }
-      let #(p3, super_class, body) = parse_class_tail(p2, None)
+      let #(p3, super_class, body) = parse_class_tail(p2, None, starts: start)
       #(p3, ClassSyntax(name: None, super_class:, body:))
     }
   }
@@ -2959,6 +2982,7 @@ type PrivateNameKind {
 fn parse_class_tail(
   p: Parser,
   name: Option(String),
+  starts start: Int,
 ) -> #(Parser, Option(ast.Expression), List(ast.ClassElement)) {
   let outer = p
   // §15.7.14: class scope is pushed before the heritage
@@ -3007,6 +3031,7 @@ fn parse_class_tail(
       p4.scopes,
       ids,
       name,
+      text: span_from(start, p4),
       has_super_class: has_extends,
       heritage_scopes:,
       parsed:,
@@ -4122,22 +4147,24 @@ fn finish_arrow(
 ) -> #(Parser, ast.Expression) {
   let #(p_body, body) = body_result
   let body_end = p_body.prev_end
-  let #(p_done, waits) =
-    close_fn(restore_outer_context(p_body, outer), outer, fn() {
-      ast.FunctionLiteral(
-        name: None,
-        params:,
-        // a concise body as the statement that emit makes of it
-        body: case body {
-          ast.ArrowBodyBlock(statements) -> statements
-          ast.ArrowBodyExpression(value) -> [
-            ast.StmtWithLine(0, ast.ReturnStatement(Some(value))),
-          ]
-        },
-        is_generator: False,
-        is_async:,
-      )
-    })
+  let start = pos_of(outer)
+  let #(p_done, waits) = {
+    let p_done = restore_outer_context(p_body, outer)
+    use <- close_fn(p_done, outer, starts: start)
+    ast.FunctionLiteral(
+      name: None,
+      params:,
+      // a concise body as the statement that emit makes of it
+      body: case body {
+        ast.ArrowBodyBlock(statements) -> statements
+        ast.ArrowBodyExpression(value) -> [
+          ast.StmtWithLine(0, ast.ReturnStatement(Some(value))),
+        ]
+      },
+      is_generator: False,
+      is_async:,
+    )
+  }
   let body = case waits {
     True -> ast.ArrowBodyBlock([])
     False -> body
@@ -4148,7 +4175,7 @@ fn finish_arrow(
       params:,
       body:,
       is_async:,
-      span: new_span(start: pos_of(outer), end: body_end),
+      span: new_span(start:, end: body_end),
     ),
   )
 }
@@ -5366,6 +5393,7 @@ fn parse_method_prefix(
   ends_name: fn(TokenKind) -> Bool,
   star_ends_accessor star_ends_accessor: Bool,
 ) -> #(Parser, MethodPrefix) {
+  let start = pos_of(p)
   let is_async =
     peek(p) == Async
     && !ends_name(peek_at(p, 1))
@@ -5399,7 +5427,7 @@ fn parse_method_prefix(
     True -> advance(p)
     False -> p
   }
-  #(p, MethodPrefix(is_async:, accessor:, is_generator:))
+  #(p, MethodPrefix(start:, is_async:, accessor:, is_generator:))
 }
 
 // in an object literal a keyword is a name when followed by ( , } :
@@ -5529,10 +5557,10 @@ fn parse_function_expression(
       )
   }
   let name = function_head_binding(head)
-  let #(p5, waits) =
-    close_fn(restore_outer_context(p5, p), p, fn() {
-      ast.FunctionLiteral(name:, params:, body:, is_generator:, is_async:)
-    })
+  let #(p5, waits) = {
+    use <- close_fn(restore_outer_context(p5, p), p, starts: start)
+    ast.FunctionLiteral(name:, params:, body:, is_generator:, is_async:)
+  }
   let function =
     ast.FunctionExpression(
       name:,

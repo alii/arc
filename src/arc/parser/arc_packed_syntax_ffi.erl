@@ -8,7 +8,7 @@
 %% table that the functions of a script or module share. Spans are not kept: they
 %% read back as 0.
 -module(arc_packed_syntax_ffi).
--export([no_names/0, pack/3, joined/3, text_start/2, size/2, outline/2, unpack/2]).
+-export([no_names/0, pack/4, joined/3, text/2, size/2, outline/2, unpack/2]).
 -compile({inline, [op/3, numbered_op/2, numbered/9, parts/9, function/12, float/2, int/2, key/1, own/2, word/2]}).
 
 %% a list that is packed in pieces, and how many nodes go in one
@@ -163,25 +163,27 @@
 -define(LINE32, 112).
 %% and a name's number in 32 bits, for the one below that comes next
 -define(WIDE, 113).
+%% where in the text around it a function's is, as two numbers
+-define(TEXT, 114).
 %% each with the number of a name in 8 bits, or in 16 for the byte after it
--define(NAME, 114).
--define(IDENTIFIER, 116).
--define(DOT, 118).
--define(STRING, 120).
--define(KEY, 122).
--define(PATTERN, 124).
--define(BINDING, 126).
--define(VAR, 128).
--define(PARAM, 130).
--define(LET, 132).
--define(CONST, 134).
--define(FN_NAME, 136).
--define(EARLY_LET, 138).
--define(EARLY_CONST, 140).
--define(USES, 142).
+-define(NAME, 115).
+-define(IDENTIFIER, 117).
+-define(DOT, 119).
+-define(STRING, 121).
+-define(KEY, 123).
+-define(PATTERN, 125).
+-define(BINDING, 127).
+-define(VAR, 129).
+-define(PARAM, 131).
+-define(LET, 133).
+-define(CONST, 135).
+-define(FN_NAME, 137).
+-define(EARLY_LET, 139).
+-define(EARLY_CONST, 141).
+-define(USES, 143).
 %% an identifier with one of the first names
--define(FIRST_IDENTIFIER, 144).
--define(SHORT_NAMES, 112).
+-define(FIRST_IDENTIFIER, 145).
+-define(SHORT_NAMES, 111).
 
 %% What a name is filed under in the function's own list. To look for a text in a small map
 %% is slow, so a long name goes by its number in the table
@@ -194,9 +196,10 @@ own(_, Id) -> -1 - Id.
 %% is used, so these are handed on from here
 no_names() -> {#{}, [], {?OPS, ?NODES}}.
 
-%% Where its text starts and its size, what the code around it needs to know, the
-%% names it has, of which that knows the first, and then its syntax
-pack({packed_function, {outline, Info, Free}, Function, Top}, Start, {Ids, Names, T}) ->
+%% Where its text starts and how long that is, the size of the rest, what the code
+%% around it needs to know, the names it has, of which that knows the first, and then
+%% its syntax
+pack({packed_function, {outline, Info, Free}, Function, Top}, Start, TextSize, {Ids, Names, T}) ->
     {Own, Newest, Table} = listed(Free, #{}, [], {Ids, Names}),
     {Line, Out, Own1, Newest1, {Ids1, Names1}} =
         pack([Top, Function], 0, [], Own, Newest, Table, T),
@@ -205,7 +208,7 @@ pack({packed_function, {outline, Info, Free}, Function, Top}, Start, {Ids, Names
     {First, Out1} = numbers(Others, Newest1, number(Line, Out)),
     {[], Out2} = numbers(Count, First, number(Others, Out1)),
     Bytes = bytes([Info bsr 8, Info band 255 | number(Count, Out2)], <<>>),
-    Packed = number(Start, number(iolist_size(Bytes), Bytes)),
+    Packed = number(Start, number(TextSize, number(iolist_size(Bytes), Bytes))),
     {iolist_to_binary(Packed), {Ids1, Names1, T}}.
 
 %% the list of a function's names as it starts out. Own has where each is in it, and
@@ -336,6 +339,8 @@ pack([{early_const, Name} | Left], Line, Out, Own, Newest, Table, T) ->
     name(?EARLY_CONST, Name, Left, Line, Out, Own, Newest, Table, T);
 pack([{uses, Name} | Left], Line, Out, Own, Newest, Table, T) ->
     name(?USES, Name, Left, Line, Out, Own, Newest, Table, T);
+pack([{text_at, From, Size} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack(Left, Line, [?TEXT | number(From, number(Size, Out))], Own, Newest, Table, T);
 pack([{optional_member_expression, _, A, {dot, Name, _}} | Left], Line, Out, Own, Newest, Table, T) ->
     pack([Name, A | Left], Line, [?OPTIONAL_DOT | Out], Own, Newest, Table, T);
 pack([{tagged_template_expression, Span, A, B} | Left], Line, Out, Own, Newest, Table, T) ->
@@ -488,10 +493,12 @@ starts([Name | Names], At, Starts) when is_binary(Name) ->
 starts([], End, Starts) ->
     <<Starts/binary, End:32>>.
 
-text_start(Packed, At) ->
+%% as an ast span
+text(Packed, At) ->
     <<_:At/binary, Rest/binary>> = Packed,
-    {Start, _} = read_number(Rest),
-    Start.
+    {Start, Rest1} = read_number(Rest),
+    {Size, _} = read_number(Rest1),
+    Start bsl 32 + Start + Size.
 
 size(Packed, At) ->
     {Size, _} = function_at(Packed, At),
@@ -515,7 +522,8 @@ unpack(Packed, At) ->
 function_at(Packed, At) ->
     <<_:At/binary, Rest/binary>> = Packed,
     {_, Rest1} = read_number(Rest),
-    read_number(Rest1).
+    {_, Rest2} = read_number(Rest1),
+    read_number(Rest2).
 
 read_outline(<<Info:16, Rest/binary>>, Packed) ->
     {Free, Rest1} = read_names(Rest, Packed),
@@ -554,6 +562,10 @@ unpack(<<Op, Id:16, Rest/binary>>, Names, Nodes, Line, Stack) when Op >= ?NAME -
     unpack(Rest, Names, Nodes, Line, named(Op - 1, element(Id + 1, Names), Stack));
 unpack(<<?WIDE, Id:32, Op, Rest/binary>>, Names, Nodes, Line, Stack) ->
     unpack(Rest, Names, Nodes, Line, named(Op, element(Id + 1, Names), Stack));
+unpack(<<?TEXT, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    {From, Rest1} = read_number(Rest),
+    {Size, Rest2} = read_number(Rest1),
+    unpack(Rest2, Names, Nodes, Line, [{text_at, From, Size} | Stack]);
 unpack(<<?SAME_LINE, Rest/binary>>, Names, Nodes, Line, [A | Stack]) ->
     unpack(Rest, Names, Nodes, Line, [{stmt_with_line, Line, A} | Stack]);
 unpack(<<?NEXT_LINE, Rest/binary>>, Names, Nodes, Line, [A | Stack]) ->

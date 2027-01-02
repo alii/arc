@@ -6,6 +6,7 @@ import arc/interp/safepoint
 import arc/interp/state.{
   type State, AnyValue, Frame, Outermost, SavedFrame, State,
 }
+import arc/parser/ast
 import arc/rt/async as rt_async
 import arc/rt/bytecode.{type FuncTemplate, FuncTemplate, ParkedOp}
 import arc/rt/gc as rt_gc
@@ -69,6 +70,7 @@ fn empty_template() -> FuncTemplate {
     nested_captures: 0,
     code: tuple_array.from_list([]),
     id: 0,
+    text: ast.no_span,
   )
 }
 

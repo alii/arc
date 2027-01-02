@@ -14,6 +14,7 @@ import arc/compiler/scope.{
   With, is_function_kind, param_shim, root_scope_id, with_object_name,
 }
 import arc/internal/quick_dict
+import arc/parser/ast.{type Span, no_span}
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -104,6 +105,8 @@ pub type RawFunctionInfo {
     lexical_refs: LexicalRefs,
     source: Option(FnSource),
     block_vars: Option(BlockVars),
+    // see scope.FunctionInfo
+    text: Span,
   )
 }
 
@@ -126,6 +129,7 @@ const blank_raw_fn_info =
     lexical_refs: lexical.no_lexical_refs,
     source: None,
     block_vars: None,
+    text: no_span,
   )
 
 fn new_raw_scope(
@@ -245,6 +249,8 @@ pub type Unit {
     // the syntax of the functions left for their first calls, once the parse
     // is over
     packed: Option(BitArray),
+    // and all that was parsed, for `String(f)`
+    text: Option(BitArray),
     // the initializer functions of the classes we are in
     shells: List(Node),
   )
@@ -274,6 +280,7 @@ pub fn init(root_kind: ScopeKind) -> ScopeBuilder {
       try_scopes: [],
       eval_marks: 0,
       packed: None,
+      text: None,
       shells: [],
     ),
   )
@@ -1194,6 +1201,53 @@ pub fn closed_source(sb: ScopeBuilder) -> Option(FnSource) {
   case sb.children {
     [Node(function: Some(RawFunctionInfo(source:, ..)), ..), ..] -> source
     _ -> None
+  }
+}
+
+/// notes where the text of the function that has just closed is
+pub fn set_closed_text(sb: ScopeBuilder, text: Span) -> ScopeBuilder {
+  case sb.children {
+    [Node(function: Some(function), ..) as closed, ..rest] -> {
+      let function = Some(RawFunctionInfo(..function, text:))
+      ScopeBuilder(..sb, children: [Node(..closed, function:), ..rest])
+    }
+    _ -> panic as "scope_builder.set_closed_text: no function has just closed"
+  }
+}
+
+/// has `String(f)` show none of the functions' text, which then isn't kept.
+/// This is for once the parse is over
+pub fn without_text(sb: ScopeBuilder) -> ScopeBuilder {
+  ScopeBuilder(
+    ..sb,
+    children: list.map(sb.children, node_without_text),
+    unit: Unit(..sb.unit, text: None),
+  )
+}
+
+fn node_without_text(node: Node) -> Node {
+  case node {
+    Node(function:, children:, ..) ->
+      Node(
+        ..node,
+        function: option.map(function, fn(function) {
+          RawFunctionInfo(..function, text: no_span)
+        }),
+        children: list.map(children, node_without_text),
+      )
+    Left(..) -> node
+  }
+}
+
+/// whether there is a function in what was parsed, once the parse is over
+pub fn has_functions(sb: ScopeBuilder) -> Bool {
+  list.any(sb.children, node_has_function)
+}
+
+fn node_has_function(node: Node) -> Bool {
+  case node {
+    Node(function: None, children:, ..) -> list.any(children, node_has_function)
+    Node(function: Some(_), ..) | Left(..) -> True
   }
 }
 

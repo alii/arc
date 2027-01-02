@@ -3,6 +3,7 @@ import arc/bytecode/line_table
 import arc/bytecode/opcode.{CallMethod, GetLocal, Pop, PushConst, Return}
 import arc/bytecode/packed_ops
 import arc/internal/tuple_array
+import arc/parser/ast
 import arc/rt/builtins/disposable_stack as b_disposable_stack
 import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/closure as rt_closure
@@ -105,5 +106,6 @@ fn sync_fallback_template() -> FuncTemplate {
     code: tuple_array.from_list([]),
     // no id handed out is below 1
     id: -1,
+    text: ast.no_span,
   )
 }

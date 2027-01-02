@@ -1,3 +1,4 @@
+import arc/bytecode/source_text.{type UnitSource}
 import arc/host_hooks.{type HostHooks}
 import arc/rt/arena.{type Arena}
 import arc/rt/builtins as rt_builtins
@@ -43,7 +44,7 @@ type Image {
     next_shape: Int,
     next_unit_id: Int,
     next_template_id: Int,
-    unit_syntax: Dict(Int, BitArray),
+    unit_sources: Dict(Int, UnitSource),
     regexp_statics: LegacyStatics,
     realm: Realm,
     unit_origins: Dict(Int, UnitOrigin),
@@ -167,7 +168,7 @@ fn image(st: Agent) -> Image {
       names_met: _,
       hooks: _,
       next_template_id:,
-      unit_syntax:,
+      unit_sources:,
       units_kept: _,
       unit_origins:,
       kept: _,
@@ -200,7 +201,7 @@ fn image(st: Agent) -> Image {
     next_shape:,
     next_unit_id:,
     next_template_id:,
-    unit_syntax:,
+    unit_sources:,
     unit_origins:,
     regexp_statics:,
     realm:,
@@ -246,7 +247,7 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
     next_shape:,
     next_unit_id:,
     next_template_id:,
-    unit_syntax:,
+    unit_sources:,
     regexp_statics:,
     realm:,
     unit_origins:,
@@ -275,7 +276,7 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
         next_unit_id:,
         next_template_id:,
         unhandled_rejections:,
-        unit_syntax:,
+        unit_sources:,
         unit_origins:,
         realms: dict.keys(realms),
       ),

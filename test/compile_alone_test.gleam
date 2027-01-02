@@ -4,7 +4,8 @@ import arc/bytecode/packed_ops
 import arc/compiler
 import arc/internal/tuple_array
 import arc/parser
-import arc/rt/bytecode.{type FuncTemplate}
+import arc/parser/ast
+import arc/rt/bytecode.{type FuncTemplate, FuncTemplate}
 import gleam/int
 import gleam/list
 import gleam/option.{Some}
@@ -165,5 +166,6 @@ pub fn counts_and_names_of_any_size_read_back_test() {
     before <> "function f() { " <> reads(i * 5000) <> "}"
   }
   let assert [made, ..] = list.reverse(on_first_calls(before <> last))
-  assert made == child(whole(last), 0)
+  let text = ast.move_span(made.text, by: -string.byte_size(before))
+  assert FuncTemplate(..made, text:) == child(whole(last), 0)
 }

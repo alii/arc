@@ -21,6 +21,7 @@ import arc/compiler/scope_builder.{
   type Write, FnDeclSource, Left, Node, Ready, Write,
 }
 import arc/internal/quick_dict
+import arc/parser/ast.{type Span, no_span}
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -96,6 +97,8 @@ pub type Facts {
     // first, and the vars among those that nothing else declares
     hoisted: List(NameId),
     twins: List(Held),
+    // see scope.FunctionInfo
+    text: Span,
   )
 }
 
@@ -112,6 +115,7 @@ pub const no_facts =
     lends_this: False,
     hoisted: [],
     twins: [],
+    text: no_span,
   )
 
 /// a function that has just been parsed to its end
@@ -312,6 +316,7 @@ fn settle_function(node: Node, around: Around) -> Closed {
       twins: list.map(annexb.declared, fn(twin) {
         held(uses, twin.0, twin.1, scope)
       }),
+      text: function.text,
     )
   let #(settled, _) =
     settle_scope(
@@ -1055,6 +1060,7 @@ pub fn lay_out(root: Settled, opts: AnalyzeOpts) -> ScopeTree {
       is_strict: frame.is_strict,
       functions: list.reverse(laid.inside),
       waiting: None,
+      text: no_span,
     )
   ScopeTree(
     scopes: dict.from_list(laid.scopes),
@@ -1202,6 +1208,8 @@ fn lay_out_function(
             free: list.map(seeds, option.map(_, seed_of)),
             holders: list.length(view.holders),
           )),
+          // the packed syntax says where
+          text: no_span,
         )
       Laid(..laid, inside: [id, ..laid.inside], functions: [
         #(id, info),
@@ -1314,6 +1322,7 @@ fn lay_out_whole(
       is_strict:,
       functions: list.reverse(inner.inside),
       waiting: None,
+      text: facts.text,
     )
   Laid(
     ..inner,

@@ -27,7 +27,7 @@ import arc/bytecode/opcode.{
   IteratorCheckObject, IteratorClose, IteratorCloseThrow, IteratorNext,
   IteratorRecord, Jump, JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal,
   JumpIfNotNullish, JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue,
-  JumpIfTrueOrPop, JumpUndefinedIfNullish, KeepSyntax, LiftIterator,
+  JumpIfTrueOrPop, JumpUndefinedIfNullish, KeepSource, LiftIterator,
   LowerIterator, MakeClosure, MakeLazyClosure, MakeMethod, MakeSuppressed,
   NewObject, NewObjectShaped, NewObjectWith, NewPrivateName, NewRegExp,
   ObjectRestCopy, ObjectSpread, Pop, PopTry, PostDecLocal, PostIncLocal,
@@ -326,11 +326,11 @@ fn delete_key(
 pub fn step(state: State, op: Op) -> Result(State, StepExit) {
   case op {
     CompileSelf -> lazy.first_call(state)
-    KeepSyntax(packed) ->
+    KeepSource(source) ->
       Ok(
         State(
           ..state,
-          agent: lazy.keep_syntax(state.agent, state.frame.unit.id, packed),
+          agent: lazy.keep_source(state.agent, state.frame.unit.id, source),
           pc: state.pc + 1,
         ),
       )

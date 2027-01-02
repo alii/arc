@@ -29,7 +29,7 @@
                      major_live, minors_since_major, plain_index_protos,
                      async_context_mapping, lazy_code, threaded, threaded_before,
                      ran_once, ran_before, thread_keys, draft_runs, names_met, hooks,
-                     next_template_id, unit_syntax, units_kept, unit_origins, kept,
+                     next_template_id, unit_sources, units_kept, unit_origins, kept,
                      host_fns, realms, import_hook, waiters, tz_zones,
                      formatters, checked_subject, json_keys, run_major_live,
                      run_major_minors, run_major_began, times_put_off, boxes_known,
@@ -54,7 +54,7 @@
                         env_descriptors, is_strict, is_arrow, is_derived_constructor,
                         is_generator, is_async, is_constructor, is_class_constructor,
                         has_direct_eval, lexical, code_kind, regs, nested_captures, code,
-                        id}).
+                        id, text}).
 -record(bytecode_fn, {template, env, home_object, fields_init, unit, birth}).
 %% also what a call is given of any function of the interpreter's
 -record(s_closure, {template, env, home_object, unit}).

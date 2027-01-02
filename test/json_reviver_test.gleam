@@ -341,6 +341,7 @@ pub fn a_reviver_compiled_at_its_first_call_test() {
          JSON.parse(text, make('y')), twice('', 4), seen])",
       called: "script",
       compile_functions: OnFirstCall(except: hints.none()),
+      function_text: engine.TextShown,
       drain: rt_async.drain,
     )
   assert rt_helpers.classify(value)

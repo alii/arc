@@ -3,6 +3,7 @@ import arc/bytecode/lexical.{
 }
 import arc/compiler/name_id.{type NameId}
 import arc/internal/quick_dict
+import arc/parser/ast.{type Span}
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -134,8 +135,6 @@ pub type FnForm {
 /// a function that can be left for its first call
 pub type FnSource {
   FnSource(
-    // where its text starts
-    start: Int,
     form: FnForm,
     // whether the code around it is strict
     strict: Bool,
@@ -171,6 +170,8 @@ pub type FunctionInfo {
     // Some when the parser left it for its first call to compile. It has no
     // Scope then
     waiting: Option(Waiting),
+    // where its text is, or no_span if `String(f)` can't show it
+    text: Span,
   )
 }
 

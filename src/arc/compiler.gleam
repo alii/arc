@@ -1,13 +1,14 @@
 import arc/bytecode/lazy.{type LazyFunction, LazyFunction}
 import arc/bytecode/lexical.{type CodeKind, type LexicalSlots}
 import arc/bytecode/opcode
+import arc/bytecode/source_text.{type UnitSource, UnitSource}
 import arc/compiler/ast_util
 import arc/compiler/compile_task
 import arc/compiler/emit
 import arc/compiler/name_id.{type NameId}
 import arc/compiler/scope.{CaptureBinding, CaptureSeed}
 import arc/compiler/scope_analysis
-import arc/compiler/scope_builder
+import arc/compiler/scope_builder.{type ScopeBuilder}
 import arc/compiler/template
 import arc/module/summary
 import arc/parser
@@ -18,7 +19,7 @@ import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
-import gleam/option.{type Option, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set
 
@@ -165,7 +166,7 @@ pub type DirectEvalCaller {
 
 pub fn compile_script(
   body: List(ast.StmtWithLine),
-  scopes: scope_builder.ScopeBuilder,
+  scopes: ScopeBuilder,
 ) -> Result(FuncTemplate, CompileError) {
   compile_top_level(
     body,
@@ -178,8 +179,8 @@ pub fn compile_script(
 pub type CompiledModuleBody {
   CompiledModuleBody(
     template: FuncTemplate,
-    // what the functions left for their first calls compile from, if any is
-    packed: Option(BitArray),
+    // what its functions need of it later, if it has any
+    source: Option(UnitSource),
     export_names: Dict(String, Int),
     // each with the op that makes its closure
     hoisted_funcs: List(#(String, opcode.Op)),
@@ -197,7 +198,7 @@ pub type ExportSeed {
 // bindings stay live
 pub fn compile_module(
   items: List(ast.ModuleItem),
-  scopes: scope_builder.ScopeBuilder,
+  scopes: ScopeBuilder,
   summary: summary.ModuleSummary,
 ) -> Result(CompiledModuleBody, CompileError) {
   let opts =
@@ -208,8 +209,7 @@ pub fn compile_module(
       parent_names: indexed_names(summary.binding_local_names(summary.imports)),
       linker_seeded_exports: set.from_list(local_export_names(summary.exports)),
     )
-  // taken out here, so that the scopes can go once the tree is made
-  let packed = scopes.unit.packed
+  let #(source, scopes) = take_source(scopes)
   compile_task.between_steps()
   let tree = scope_analysis.finalize(scopes, opts)
   use out <- result.map(emit.module(items, tree))
@@ -228,7 +228,7 @@ pub fn compile_module(
       evals_see_it: False,
       use_registers: !has_tla,
     ),
-    packed:,
+    source:,
     export_names: {
       let root = scope.get(tree, scope.root_scope_id)
       use names, scope.VisibleName(name:, slot:, ..) <- list.fold(
@@ -274,7 +274,7 @@ fn module_export_seeds(
 // top-level lexicals go in the global record so they persist
 pub fn compile_repl(
   body: List(ast.StmtWithLine),
-  scopes: scope_builder.ScopeBuilder,
+  scopes: ScopeBuilder,
 ) -> Result(FuncTemplate, CompileError) {
   compile_top_level(
     body,
@@ -287,7 +287,7 @@ pub fn compile_repl(
 // indirect eval, where the globals it introduces can be deleted (§19.2.1.3)
 pub fn compile_eval(
   body: List(ast.StmtWithLine),
-  scopes: scope_builder.ScopeBuilder,
+  scopes: ScopeBuilder,
 ) -> Result(FuncTemplate, CompileError) {
   compile_top_level(
     body,
@@ -299,9 +299,10 @@ pub fn compile_eval(
 
 pub fn compile_eval_direct(
   body: List(ast.StmtWithLine),
-  scopes: scope_builder.ScopeBuilder,
+  scopes: ScopeBuilder,
   caller: DirectEvalCaller,
 ) -> Result(FuncTemplate, CompileError) {
+  let #(source, scopes) = take_source(scopes)
   let tree = scope_analysis.finalize(scopes, direct_eval_opts(caller, body))
   // §14.11.1 with is illegal when the caller makes the eval strict
   use <- bool.guard(
@@ -314,6 +315,7 @@ pub fn compile_eval_direct(
     caller.is_strict,
     caller.place,
     caller.code_kind,
+    keeps_source: option.map(source, opcode.KeepSource),
   ))
   // §19.2.1.1 evaldeclarationinstantiation step 3.d
   use Nil <- result.try(case out.is_strict {
@@ -388,22 +390,36 @@ fn contains_with(tree: scope.ScopeTree) -> Bool {
 
 fn compile_top_level(
   stmts: List(ast.StmtWithLine),
-  scopes: scope_builder.ScopeBuilder,
+  scopes: ScopeBuilder,
   top_lex: scope.TopLevelLex,
   deletable_global_vars deletable_global_vars: Bool,
 ) -> Result(FuncTemplate, CompileError) {
   let opts = scope.AnalyzeOpts(..scope.default_analyze_opts(), top_lex:)
-  // taken out here, so that the scopes can go once the tree is made
-  let packed = scopes.unit.packed
+  let #(source, scopes) = take_source(scopes)
   compile_task.between_steps()
   let tree = scope_analysis.finalize(scopes, opts)
   use top <- result.map(emit.program(
     stmts,
     tree,
     deletable_global_vars:,
-    keeps_syntax: option.map(packed, opcode.KeepSyntax),
+    keeps_source: option.map(source, opcode.KeepSource),
   ))
   template.of_unit(top, tree, evals_see_it: True, use_registers: True)
+}
+
+// What the functions need of the unit later, and the scopes without it. This
+// comes ahead of compiling, which would hold on to the whole text otherwise
+fn take_source(scopes: ScopeBuilder) -> #(Option(UnitSource), ScopeBuilder) {
+  let scope_builder.Unit(packed:, text:, ..) as unit = scopes.unit
+  let source = case packed, text {
+    None, None -> None
+    _, _ -> {
+      use <- bool.guard(!scope_builder.has_functions(scopes), None)
+      Some(UnitSource(packed:, text: option.map(text, source_text.keep)))
+    }
+  }
+  let unit = scope_builder.Unit(..unit, packed: None, text: None)
+  #(source, scope_builder.ScopeBuilder(..scopes, unit:))
 }
 
 fn indexed_names(names: List(String)) -> Dict(String, Int) {

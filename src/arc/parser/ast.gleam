@@ -1,4 +1,4 @@
-import arc/rt/types.{type JsVal}
+import arc/rt/wire.{type JsVal}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -18,6 +18,15 @@ pub type Span =
 pub const span_shift = 32
 
 pub const no_span: Span = 0
+
+pub fn new_span(start: Int, end: Int) -> Span {
+  int.bitwise_shift_left(start, span_shift) + end
+}
+
+/// the span as many bytes further on
+pub fn move_span(span: Span, by by: Int) -> Span {
+  span + new_span(by, by)
+}
 
 pub fn span_start(span: Span) -> Int {
   int.bitwise_shift_right(span, span_shift)
