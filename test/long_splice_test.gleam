@@ -34,8 +34,8 @@ pub fn splices_of_long_arrays_test() {
     if (shifted) { a.shift(); a.shift(); a.shift(); }
     for (var step = 0; step < (size > 999 ? 12 : 40); step++) {
       var at = [rnd(a.length + 1), a.length - rnd(9), rnd(5), rnd(a.length) >> 4 << 4][rnd(4)];
-      var n = Math.min(a.length - at, [0, 1, 1, 16, rnd(30)][rnd(5)]), items = [];
-      for (var i = [0, 1, 1, 2, 16, 40][rnd(6)]; i; i--) items.push('v' + step + i);
+      var n = Math.min(a.length - at, [0, 1, 1, 3, 16, rnd(30)][rnd(6)]), items = [];
+      for (var i = [0, 1, 1, 2, 4, 16, 40][rnd(7)]; i; i--) items.push('v' + step + i);
       var gone = a.splice(at, n, ...items), c = b.slice(at, at + n);
       b = rebuilt(b, at, n, items);
       if (!same(gone, c) || !same(a, b)) { wrong.push([size, step, at, n, items.length]); break; }

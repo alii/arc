@@ -14,6 +14,8 @@
 -include("../rt/arc_rt_layout.hrl").
 
 -define(HOLE, ?ELEMS_HOLE).
+%% more than so many values are not moved one place at a time
+-define(FEW_MOVES, 4).
 -define(FLAT_MAX, 64).
 -define(LEVEL_BITS, 4).
 -define(FANOUT, 16).
@@ -425,7 +427,12 @@ set_all([V | Vs], I, A) -> set_all(Vs, I + 1, set(I, V, A));
 set_all([], _, A) -> A.
 
 %% with Items in place of the Count values from Start on. A long array keeps all the
-%% nodes that are wholly before Start
+%% nodes that are wholly before Start. Where about as many come as go, the values after
+%% them move a leaf at a time
+splice(Off, {?VEC_TAG, Size, _, _, _, _} = A, Start, Count, Items)
+  when Off + Start + Count < Size, Count =< ?FEW_MOVES, length(Items) =< ?FEW_MOVES,
+       Size - Count > ?FLAT_MAX ->
+    {Off, in_place(A, Off + Start, Count, Items)};
 splice(Off, {?VEC_TAG, Size, _, _, _, _} = A, Start, Count, Items)
   when Size - Off - Count > ?FLAT_MAX, Off =< Size - Off - Count, Off + Start + Count =< Size ->
     {?VEC_TAG, _, S, N, _, _} = settle(A),
@@ -435,6 +442,74 @@ splice(Off, {?VEC_TAG, Size, _, _, _, _} = A, Start, Count, Items)
 splice(Off, A, Start, Count, Items) ->
     {Before, Rest} = split(Start, drop(Off, to_list(A)), []),
     {0, from_list(Before ++ Items ++ drop(Count, Rest))}.
+
+in_place(A, _, 0, []) -> A;
+in_place(A, At, 0, [V | Items]) -> in_place(one_more(A, At, V), At + 1, 0, Items);
+in_place(A, At, Count, []) -> in_place(one_less(A, At), At, Count - 1, []);
+in_place(A, At, Count, [V | Items]) -> in_place(set(At, V, A), At + 1, Count - 1, Items).
+
+one_more({?VEC_TAG, Size, _, _, _, _} = A, At, V) ->
+    {?VEC_TAG, _, S, N, _, _} = settle(A),
+    case later(N, S, At, V) of
+        {N1, Last} when Size =:= ?FANOUT bsl S ->
+            trie(put_leaf(Size, setelement(1, ?EMPTY, Last), S, N1), Size + 1);
+        {N1, _} -> trie({S, N1}, Size + 1)
+    end.
+
+one_less({?VEC_TAG, Size, _, _, _, _} = A, At) ->
+    {?VEC_TAG, _, S, N, _, _} = settle(A),
+    {N1, _} = earlier(N, S, At, ?HOLE),
+    resize(trie({S, N1}, Size), Size - 1).
+
+%% a node with V in its slot From, and what was there and after it one slot later. And
+%% what was in its last slot
+later(N, _, _, ?HOLE) when not is_tuple(N) -> {N, ?HOLE};
+later(N, S, From, V) when not is_tuple(N) -> later(?EMPTY, S, From, V);
+later(N, 0, From, V) ->
+    More = erlang:insert_element(From + 1, N, V),
+    {erlang:delete_element(?FANOUT + 1, More), element(?FANOUT + 1, More)};
+later(N, S, 0, V) -> all_later(tuple_to_list(N), S, V, []);
+later(N, S, From, V) ->
+    {Before, [Node | After]} = passed(From bsr S, tuple_to_list(N), []),
+    {Node1, V1} = later(Node, S - ?LEVEL_BITS, From band ((1 bsl S) - 1), V),
+    all_later(After, S, V1, [Node1 | Before]).
+
+all_later([{V1, V2, V3, V4, V5, V6, V7, V8,
+            V9, V10, V11, V12, V13, V14, V15, V16} | Leaves], ?LEVEL_BITS = S, V, Acc) ->
+    all_later(Leaves, S, V16, [{V, V1, V2, V3, V4, V5, V6, V7,
+                                V8, V9, V10, V11, V12, V13, V14, V15} | Acc]);
+all_later([Node | Nodes], S, V, Acc) ->
+    {Node1, V1} = later(Node, S - ?LEVEL_BITS, 0, V),
+    all_later(Nodes, S, V1, [Node1 | Acc]);
+all_later([], _, V, Acc) -> {list_to_tuple(lists:reverse(Acc)), V}.
+
+%% a node without its slot From, what was after that one slot earlier and V in the last.
+%% And what was in slot From
+earlier(N, _, _, ?HOLE) when not is_tuple(N) -> {N, ?HOLE};
+earlier(N, S, From, V) when not is_tuple(N) -> earlier(?EMPTY, S, From, V);
+earlier(N, 0, From, V) ->
+    {erlang:append_element(erlang:delete_element(From + 1, N), V), element(From + 1, N)};
+earlier(N, S, 0, V) ->
+    {Nodes, V1} = all_earlier(lists:reverse(tuple_to_list(N)), S, V, []),
+    {list_to_tuple(Nodes), V1};
+earlier(N, S, From, V) ->
+    {Before, [Node | After]} = passed(From bsr S, tuple_to_list(N), []),
+    {After1, V1} = all_earlier(lists:reverse(After), S, V, []),
+    {Node1, V2} = earlier(Node, S - ?LEVEL_BITS, From band ((1 bsl S) - 1), V1),
+    {list_to_tuple(lists:reverse(Before, [Node1 | After1])), V2}.
+
+%% the last node comes first
+all_earlier([{V1, V2, V3, V4, V5, V6, V7, V8,
+              V9, V10, V11, V12, V13, V14, V15, V16} | Leaves], ?LEVEL_BITS = S, V, Acc) ->
+    all_earlier(Leaves, S, V1, [{V2, V3, V4, V5, V6, V7, V8, V9,
+                                 V10, V11, V12, V13, V14, V15, V16, V} | Acc]);
+all_earlier([Node | Nodes], S, V, Acc) ->
+    {Node1, V1} = earlier(Node, S - ?LEVEL_BITS, 0, V),
+    all_earlier(Nodes, S, V1, [Node1 | Acc]);
+all_earlier([], _, V, Acc) -> {Acc, V}.
+
+passed(0, Nodes, Acc) -> {Acc, Nodes};
+passed(K, [N | Nodes], Acc) -> passed(K - 1, Nodes, [N | Acc]).
 
 %% the trie N with Nodes in place of all nodes from place At on, at the level whose
 %% nodes hold 1 bsl Level slots each
