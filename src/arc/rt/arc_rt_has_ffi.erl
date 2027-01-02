@@ -15,7 +15,11 @@ in(St, Key, Obj) ->
 %% §13.10.1 `in` over a plain chain, miss when anything exotic is on it
 has_property(St, Key, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_val_ffi:property_key_of(Key) of
-        {_, _, _} = K -> arc_rt_obj_ffi:has_named(St, Id, K);
+        {_, _, _} = K ->
+            case arc_rt_obj_ffi:has_named(St, Id, K) of
+                miss -> target_has(St, Key, arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)));
+                Has -> Has
+            end;
         {?KEY_INDEX, Idx} ->
             Cells = element(?AGENT_CELLS, St),
             Cell = arc_rt_arena_ffi:get(Id, Cells),
@@ -26,11 +30,20 @@ has_property(St, Key, Id) when ?IS_HANDLE(Id) ->
                         true -> false;
                         false -> miss
                     end;
-                Known -> Known
+                miss -> target_has(St, Key, Cell);
+                true -> true
             end;
         _ -> miss
     end;
 has_property(_, _, _) -> miss.
+
+%% §10.5.7 of a proxy whose handler leaves the question to the target
+target_has(St, Key, {?SOBJECT_TAG, {?PROXYOBJ_TAG, Target, Handler, false}, _, _, _, _}) ->
+    case arc_rt_proxy_ffi:trap(St, Handler, ?HAS_KEY) of
+        none -> has_property(St, Key, Target);
+        _ -> miss
+    end;
+target_has(_, _, _) -> miss.
 
 %% true, false or miss
 owns_index(Cell, _) when ?IS_SHAPED(Cell) -> false;

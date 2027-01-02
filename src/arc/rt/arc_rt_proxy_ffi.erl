@@ -127,15 +127,24 @@ put_in(St, Target, {?KEY_INDEX, I}, V) ->
             arc_rt_obj_ffi:set_elem(St, Target, I, V);
         _ -> miss
     end;
-%% push and the like end with a length that the array already has
+%% push and the like end with a length that the array already has, pop and the like
+%% with a smaller one
 put_in(St, Target, ?LENGTH_KEY = K, V) ->
     case arena_get(Target, element(?AGENT_CELLS, St)) of
-        {?SARRAY_TAG, Items, _} ->
+        {?SARRAY_TAG, Items, Proto} ->
             case ?ITEM_COUNT(Items) of
                 V -> St;
+                Len when is_integer(V), V >= 0, V < Len ->
+                    Cell = {?SARRAY_TAG, arc_tree_array_ffi:resize(Items, V), Proto},
+                    arc_rt_store_ffi:cell_set(St, Target, Cell);
                 _ -> miss
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, V}, _, Props, _, _} when map_size(Props) =:= 0 -> St;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, true}
+          when map_size(Props) =:= 0, is_integer(V), V >= 0, V < Len ->
+            Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, V}, Proto, Props,
+                    'arc@rt@elements':truncate(Els, V), true},
+            arc_rt_store_ffi:cell_set(St, Target, Cell);
         _ -> arc_rt_obj_ffi:set_prop_own_data(St, Target, K, V)
     end;
 put_in(St, Target, K, V) -> arc_rt_obj_ffi:set_prop_own_data(St, Target, K, V).
