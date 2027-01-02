@@ -2,7 +2,7 @@
 %% structuredClone makes it. What holds no object is in the copy as it is, since
 %% values never change in place
 -module(arc_rt_cloning_ffi).
--export([clone/3]).
+-export([clone/3, weight/1]).
 
 -include("arc_rt_layout.hrl").
 
@@ -43,7 +43,7 @@ copies([Id | Ids], Found, Made, Shapes, Apart, St) when not is_map_key(Id, Apart
             {Cell1, Found1, St1} = other(Cell, Found, St),
             copies(Ids, Found1, [Cell1 | Made], Shapes, Apart, St1)
     end;
-copies([], {_, _, []}, Made, _, _, St) -> {lists:reverse(Made), weight(Made, 0), St};
+copies([], {_, _, []}, Made, _, _, St) -> {lists:reverse(Made), weight(Made), St};
 copies([], {Seen, Next, Later}, Made, Shapes, Apart, St) ->
     copies(lists:reverse(Later), {Seen, Next, []}, Made, Shapes, Apart, St);
 copies(_, _, _, _, _, _) -> throw(not_plain).
@@ -203,6 +203,8 @@ copy_of(Id, {Seen, Next, Later} = Found) ->
     end.
 
 %% what the collector hears of large ones
+weight(Cells) -> weight(Cells, 0).
+
 weight([{?SARRAY_TAG, {?VEC_TAG, Len, _, _, _, _}, _} | Cells], Sum) -> weight(Cells, Sum + Len);
 weight([{?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, {_, {?VEC_TAG, Len, _, _, _, _}}, _} | Cells], Sum) ->
     weight(Cells, Sum + Len);

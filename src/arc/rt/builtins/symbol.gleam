@@ -84,7 +84,6 @@ pub fn init(
         ctor_props,
       ),
     )
-  let st = rt_store.pin_root(st, constructor)
   let #(to_string_h, st) =
     common.alloc_rooted_native_fn(
       st,

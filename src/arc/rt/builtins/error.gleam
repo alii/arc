@@ -20,7 +20,6 @@ import arc/rt/types.{
   mk_undefined,
 }
 import arc/rt/val as rt_val
-import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -43,7 +42,7 @@ pub fn init(
   st: Agent,
   object_proto: Handle,
   fn_proto: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(ErrorFamily, Agent) {
   let #(to_string_methods, st) =
     common.alloc_methods(st, fn_proto, [
@@ -268,7 +267,7 @@ fn proto_from_new_target(
 // finds the error prototype in realm of the same kind as home
 fn same_error_proto(st: Agent, home: Handle, realm: Realm) -> Handle {
   let wanted = error_protos(realm)
-  [st.realm, ..dict.values(st.store.meta.realms)]
+  rt_store.realms(st)
   |> list.find_map(fn(r) {
     list.key_find(list.zip(error_protos(r), wanted), home)
   })
@@ -433,7 +432,7 @@ fn stack_getter(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 // throws in the setter's realm, property ops in the caller's
 fn stack_setter(
   st: Agent,
-  realm: Int,
+  realm: Handle,
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
@@ -463,14 +462,18 @@ fn stack_setter(
   }
 }
 
-fn throw_type_error_in(st: Agent, realm: Int, message: String) -> #(a, Agent) {
+fn throw_type_error_in(
+  st: Agent,
+  realm: Handle,
+  message: String,
+) -> #(a, Agent) {
   use st <- rt_realm.with_realm(st, realm)
   rt_val.throw_type_error(st, message)
 }
 
 fn set_stack_ignoring_prototype(
   st: Agent,
-  realm: Int,
+  realm: Handle,
   proto: Handle,
   h: Handle,
   value: JsVal,

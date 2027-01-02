@@ -415,6 +415,7 @@ pop(_, _) -> pop_miss.
 %% the string of some values between Sep, missing on any whose own string might
 %% take running code
 join([], _, _) -> {joined, <<>>};
+join([S], _, _) when ?IS_STR(S) -> {joined, S};
 join([First | Rest], Sep, MaxBytes) ->
     try [text(First) | texts(Rest, arc_rt_js_string_ffi:wtf8(Sep))] of
         Texts ->

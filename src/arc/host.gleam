@@ -519,6 +519,98 @@ type Cloned {
 @external(erlang, "arc_rt_cloning_ffi", "clone")
 fn clone_plain(st: Agent, val: JsVal, apart: Dict(JsVal, JsVal)) -> Cloned
 
+/// how typed arrays go into v8's format, which leaves them to the embedder
+pub type HostViews {
+  /// nothing in there may be one
+  NoViews
+  /// node's numbers for their kinds, with `before` ahead of each. `buffer` is the
+  /// prototype of node's Buffer, which has a number of its own
+  NumberedViews(before: BitArray, buffer: JsVal)
+}
+
+pub type V8Bytes {
+  /// `objects` are those that later bytes can name by number
+  V8Bytes(bytes: BitArray, objects: List(JsVal))
+}
+
+/// v8's format for a value that is plain data all the way down, as v8.serialize has it.
+/// `offset` bytes come before these. None if anything else is in it, such as an object
+/// that inherits from one of `apart`
+pub fn to_v8_bytes(
+  ctx: Context(host),
+  val: JsVal,
+  offset offset: Int,
+  views views: HostViews,
+  apart apart: List(JsVal),
+) -> Option(V8Bytes) {
+  let apart =
+    list.filter_map(apart, fn(v) { option.to_result(rt_val.handle_of(v), Nil) })
+  case write_v8(ctx.agent, val, offset, numbered(views), apart) {
+    Written(bytes, objects) -> Some(V8Bytes(bytes, objects))
+    NotWritten -> None
+  }
+}
+
+pub type FromV8 {
+  /// `left` bytes come after the value, and `objects` are those that they can name
+  FromV8(value: JsVal, left: Int, objects: List(JsVal))
+}
+
+/// the value at `offset` of the bytes that a typed array covers. None if it is more than
+/// plain data, or the bytes aren't well formed
+pub fn from_v8_bytes(
+  ctx: Context(host),
+  source: JsVal,
+  offset offset: Int,
+  views views: HostViews,
+) -> Option(#(FromV8, Context(host))) {
+  use handle <- option.then(rt_val.handle_of(source))
+  use bytes <- option.then(bytes(ctx, source))
+  case read_v8(ctx.agent, bytes, offset, handle, numbered(views)) {
+    Read(value, left, objects, agent) ->
+      Some(#(FromV8(value, left, objects), Context(..ctx, agent:)))
+    NotRead -> None
+  }
+}
+
+fn numbered(views: HostViews) -> Option(#(BitArray, Handle)) {
+  case views {
+    NoViews -> None
+    NumberedViews(before:, buffer:) -> {
+      use buffer <- option.map(rt_val.handle_of(buffer))
+      #(before, buffer)
+    }
+  }
+}
+
+type Written {
+  Written(bytes: BitArray, objects: List(JsVal))
+  NotWritten
+}
+
+@external(erlang, "arc_rt_v8_format_ffi", "write")
+fn write_v8(
+  st: Agent,
+  val: JsVal,
+  offset: Int,
+  views: Option(#(BitArray, Handle)),
+  apart: List(Handle),
+) -> Written
+
+type Read {
+  Read(value: JsVal, left: Int, objects: List(JsVal), agent: Agent)
+  NotRead
+}
+
+@external(erlang, "arc_rt_v8_format_ffi", "read")
+fn read_v8(
+  st: Agent,
+  bytes: BitArray,
+  offset: Int,
+  source: Handle,
+  views: Option(#(BitArray, Handle)),
+) -> Read
+
 /// an opaque embedder object; the gc traces handles inside value
 pub fn alloc_host_object(
   ctx: Context(host),

@@ -409,7 +409,7 @@ fn own_enumerable_values(st: Agent, h: Handle) -> #(List(JsVal), Agent) {
   use <- option.lazy_unwrap(
     plain_array_values(st, h) |> option.map(fn(values) { #(values, st) }),
   )
-  let #(pairs, st) = rt_obj.enumerable_own_entries(st, h)
+  let #(pairs, st) = rt_obj.enumerable_own_pairs(st, h, rt_obj.NoSymbols, [])
   #(list.map(pairs, pair.second), st)
 }
 
@@ -429,7 +429,7 @@ fn entries(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   let of = first_arg_or_undefined(args)
   use <- unless_made(rt_obj.plain_entries(st, of))
   let #(pairs, st) = own_enumerable_pairs(st, of)
-  let #(rows, st) = pair_arrays(st, pairs, mk_string)
+  let #(rows, st) = pair_arrays(st, pairs, types.mk_key)
   realm_ops.new_array(st, rows)
 }
 
@@ -443,14 +443,12 @@ fn pair_arrays(
 fn own_enumerable_pairs(
   st: Agent,
   of: JsVal,
-) -> #(List(#(String, JsVal)), Agent) {
+) -> #(List(#(key.PropertyKey, JsVal)), Agent) {
   case classify(of) {
-    KHandle(h) -> rt_obj.enumerable_own_entries(st, h)
+    KHandle(h) -> rt_obj.enumerable_own_pairs(st, h, rt_obj.NoSymbols, [])
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
     KStr(_) -> #(
-      list.index_map(js_string.units(of), fn(ch, idx) {
-        #(int.to_string(idx), ch)
-      }),
+      list.index_map(js_string.units(of), fn(ch, idx) { #(key.Index(idx), ch) }),
       st,
     )
     _ -> #([], st)
@@ -598,29 +596,7 @@ fn assign_one(st: Agent, target_h: Handle, src: JsVal) -> Agent {
     KNull | KUndef -> st
     _ -> {
       let #(src_h, st) = rt_val.to_object(st, src)
-      let #(keys, st) = rt_obj.own_keys(st, src_h)
-      list.fold(keys, st, fn(st, k) {
-        let #(prop, st) = rt_obj.get_own_property(st, src_h, k)
-        let enumerable =
-          option.map(prop, types.prop_enumerable) |> option.unwrap(False)
-        case enumerable {
-          False -> st
-          True -> {
-            let #(v, st) = rt_obj.get_prop(st, mk_object(src_h), k)
-            let #(ok, st) = rt_obj.set_prop(st, mk_object(target_h), k, v)
-            case ok {
-              True -> st
-              False ->
-                rt_val.throw_type_error(
-                  st,
-                  "Cannot assign to read only property '"
-                    <> key.to_text(k)
-                    <> "' of object",
-                )
-            }
-          }
-        }
-      })
+      rt_obj.assign_all(st, mk_object(target_h), src_h)
     }
   }
 }

@@ -261,18 +261,16 @@ fn alloc_proto_with_symbols(
     let #(prop, st) = rt_store.builtin_property(st, mk_object(fn_h))
     #(st, #(sym, prop))
   }
-  let #(h, st) =
-    rt_store.cell_new(
-      st,
-      SObject(
-        kind: Ordinary,
-        proto: Some(parent),
-        props: prop_map.from_list(props),
-        elements: NoElements,
-        extensible: integrity.True,
-      ),
-    )
-  #(h, rt_store.pin_root(st, h))
+  rt_store.cell_new(
+    st,
+    SObject(
+      kind: Ordinary,
+      proto: Some(parent),
+      props: prop_map.from_list(props),
+      elements: NoElements,
+      extensible: integrity.True,
+    ),
+  )
 }
 
 fn alloc_iter_proto(

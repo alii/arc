@@ -1384,6 +1384,14 @@ next_value(Record, St, ?ENV, Site, Done) ->
         _ -> next_held(Record, St, ?ENV1, Site, Done)
     end).
 
+%% the next number of a typed array that an array's own iterator walks
+next_number(Record, St, ?ENV, Site, Done, {_, Buf, Kind, Offset, Len, _}) ->
+    ?LOOK(Buf),
+    case arc_rt_buffer_ffi:element_at(?STORAGE_IN(Near1), Kind, Offset, Len, element(3, Record)) of
+        miss -> ?CORE:iterator_next(Record, St, ?ENV1, Site, Done);
+        V -> ?GO1(?NEXT, V, [setelement(3, Record, element(3, Record) + 1) | St])
+    end.
+
 %% in a function of its own, so that a loop over an array has one tag to check
 next_held(Record, St, ?ENV, Site, Done) ->
     case Near of
@@ -1409,6 +1417,8 @@ next_held(Record, St, ?ENV, Site, Done) ->
             I = element(3, Record),
             ?READ_SLOT(I, Els, ?GO(?NEXT, V, [setelement(3, Record, I + 1) | St]),
                        ?CORE:iterator_next(Record, St, ?ENV, Site, Done));
+        {?STYPEDARRAY_TAG, Buf, _, _, _, _} = View when ?IS_HANDLE(Buf) ->
+            next_number(Record, St, ?ENV, Site, Done, View);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, {?ELEMS_SHIFTED, Off, Els}, _}
           when is_integer(element(3, Record)), 0 =< element(3, Record),
                element(3, Record) =< ?MAX_ARRAY_INDEX ->

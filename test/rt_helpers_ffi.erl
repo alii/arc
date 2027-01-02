@@ -1,6 +1,7 @@
 -module(rt_helpers_ffi).
 -export([record/1, recorded/0, counter_state_machine/0, reductions/1,
-         improper_list/1, in_another_process/1, least_binary_room/0, old_garbage/0, collect/0,
+         improper_list/1, in_another_process/1, least_binary_room/0, held_in_binaries/0,
+         old_garbage/0, collect/0,
          heap_words/0, with_a_message_waiting/1]).
 
 record(Term) ->
@@ -34,6 +35,11 @@ in_another_process(Work) ->
         {'DOWN', Monitor, process, Pid, {done, Result}} -> Result;
         {'DOWN', Monitor, process, Pid, Reason} -> exit(Reason)
     end.
+
+%% in bytes
+held_in_binaries() ->
+    {binary, Held} = process_info(self(), binary),
+    lists:sum([Size || {_, Size, _} <- Held]).
 
 %% in words
 least_binary_room() ->
