@@ -18,13 +18,14 @@ import spark/io.{
   AnyFraction, Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure,
   Connect, CpuTime, DropBody, Exit, Facts, FeedZlib, Fetch, Fraction, Hangup, Io,
   Kill, KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir,
-  NameOf, NameServers, Names, NextChanges, NextSignal, Number, Offer, OfferTo,
-  Open, ParentChannel, Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir,
+  NameOf, NameServers, Names, NextChanges, Number, Offer, OfferTo, Open,
+  ParentChannel, Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir,
   Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir,
   Run, Send, SendTo, SetMode, SetOwner, SetPriority, SetRawMode, SetTimes,
   Shutdown, Spawn, StartZlib, Stat, StatFs, StatOpen, Stderr, Stdout, Sync, Text,
   TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink,
-  WaitFor, Watch, WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
+  UnwatchSignal, WaitFor, Watch, WatchSignal, WindowSize, Write, WriteAt, Zone,
+  ZoneRules,
 }
 import spark/platform.{type Platform}
 import spark_cli/files.{type Files}
@@ -63,6 +64,7 @@ type Message {
   // these don't keep the program going
   Overheard(slip: ReplySlip, result: Result(Answer, Failure))
   Answered(slip: ReplySlip, result: Result(Answer, Failure))
+  Signalled(signal: Int)
 }
 
 type Running {
@@ -196,6 +198,10 @@ fn handle(
       let #(_outcome, rt) = spark.answer(rt, slip, result)
       run_loop(rt, running, pending)
     }
+    Signalled(signal:) -> {
+      let #(_heard, rt) = spark.signal(rt, signal)
+      run_loop(rt, running, pending)
+    }
   }
 }
 
@@ -205,7 +211,7 @@ fn real_io(
   handles: Handles,
   requests: Requests,
 ) -> Io {
-  let perform = perform(_, running.program, files, handles, requests)
+  let perform = perform(_, running, files, handles, requests)
   Io(now: perform, later: fn(want, slip) {
     let reply = case io.holds_program(want) {
       True -> {
@@ -224,11 +230,12 @@ fn real_io(
 // this is the only place the cli touches the machine
 fn perform(
   want: Want,
-  program: Program,
+  running: Running,
   files: Files,
   handles: Handles,
   requests: Requests,
 ) -> Result(Answer, Failure) {
+  let program = running.program
   case want {
     Access(path:, mode:) -> files.access(path, mode)
     Realpath(path:) -> files.realpath(path)
@@ -271,9 +278,11 @@ fn perform(
         False -> program.kill(pid, signal)
       }
     }
-    WatchSignal(signal:) ->
-      handles.watch_signal(handles, signal, program.owns_vm)
-    NextSignal(fd:) -> handles.next_signal(handles, fd)
+    WatchSignal(signal:) -> {
+      use <- handles.watch_signal(handles, signal, program.owns_vm)
+      process.send(running.inbox, Signalled(signal))
+    }
+    UnwatchSignal(signal:) -> handles.unwatch_signal(handles, signal)
     Watch(path:) -> watch.start(handles, path)
     NextChanges(fd:) -> watch.next(handles, fd)
     CpuTime -> cpu_time()

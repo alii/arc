@@ -114,11 +114,12 @@ fn subclass(
   native: fn(Handle) -> ErrorNative,
 ) -> #(BuiltinPair, Agent) {
   let #(name_prop, st) = rt_store.builtin_property(st, mk_string(name))
+  let #(msg_prop, st) = rt_store.builtin_property(st, mk_string(""))
   common.init_type(
     st,
     base.prototype,
     base.constructor,
-    [#("name", name_prop)],
+    [#("name", name_prop), #("message", msg_prop)],
     fn(proto) { ErrorN(native(proto)) },
     name,
     arity,

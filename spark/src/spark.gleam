@@ -76,6 +76,7 @@ type Core {
     die: JsVal,
     before_exit: JsVal,
     exit: JsVal,
+    signal: JsVal,
   )
 }
 
@@ -502,9 +503,7 @@ fn boot(
         Some(handle) -> rt_store.pin_root(ctx.agent, handle)
         None -> ctx.agent
       }
-      let get = fn(st, name) {
-        rt_obj.get_prop(st, core, key.canonical(name))
-      }
+      let get = fn(st, name) { rt_obj.get_prop(st, core, key.canonical(name)) }
       let #(register, st) = get(st, "register")
       let #(load, st) = get(st, "load")
       let #(start, st) = get(st, "start")
@@ -521,6 +520,7 @@ fn boot(
       let #(die, st) = get(st, "die")
       let #(before_exit, st) = get(st, "beforeExit")
       let #(exit, st) = get(st, "exit")
+      let #(signal, st) = get(st, "signal")
       let core =
         Core(
           register:,
@@ -539,6 +539,7 @@ fn boot(
           die:,
           before_exit:,
           exit:,
+          signal:,
         )
       #(core, host.Context(..ctx, agent: st))
     })
@@ -901,6 +902,18 @@ pub fn uncaught(rt: Runtime(host), thrown: JsVal) -> Runtime(host) {
   Runtime(..rt, engine: eng)
 }
 
+/// Sends the program a signal, by its number: 2 is SIGINT, which Ctrl-C stands
+/// for. Listeners such as `process.on("SIGINT")` run in the turns that follow.
+///
+/// False if the program has none for this signal, and then nothing happens. An
+/// operating system would end most programs here, but that's for you to decide.
+/// Spark never looks at the signals that the erlang vm itself gets, so pass on
+/// those that your programs are meant to have, to as many of them as you like
+pub fn signal(rt: Runtime(host), signal: Int) -> #(Bool, Runtime(host)) {
+  let #(heard, rt) = ask_with(rt, rt.core.signal, [mk_int(signal)], drain(rt))
+  #(classify(heard) == KBool(True), rt)
+}
+
 /// call this once when `turn` answers Finished and no want is waiting for an
 /// answer. True if its listeners started more work: then turn again, but if not
 /// the program is over, even with a timer due that holds nothing up
@@ -914,7 +927,9 @@ pub fn before_exit(rt: Runtime(host)) -> #(Bool, Runtime(host)) {
 pub fn exit(rt: Runtime(host)) -> #(Int, Runtime(host)) {
   let drain = drain(rt)
   let #(code, rt) =
-    ask_with(rt, rt.core.exit, fn(st) { drain(rt_async.without_cleanup(st)) })
+    ask_with(rt, rt.core.exit, [], fn(st) {
+      drain(rt_async.without_cleanup(st))
+    })
   case classify(code) {
     KNum(JInt(code)) -> #(code, rt)
     _ -> #(1, rt)
@@ -931,12 +946,13 @@ fn wait_ms(wait: JsVal) -> Option(Int) {
 
 // like node, tells process about an error before any tick or promise job runs
 fn ask(rt: Runtime(host), source: JsVal) -> #(JsVal, Runtime(host)) {
-  ask_with(rt, source, drain(rt))
+  ask_with(rt, source, [], drain(rt))
 }
 
 fn ask_with(
   rt: Runtime(host),
   source: JsVal,
+  args: List(JsVal),
   drain: rt_async.Drain,
 ) -> #(JsVal, Runtime(host)) {
   let #(answer, eng) =
@@ -944,7 +960,7 @@ fn ask_with(
       rt.engine,
       fn(ctx) {
         let #(answer, agent) = case
-          rt_call.try_call(ctx.agent, source, mk_undefined(), [])
+          rt_call.try_call(ctx.agent, source, mk_undefined(), args)
         {
           #(NormalCompletion(value), st) -> #(value, st)
           #(ThrowCompletion(thrown), st) -> #(
