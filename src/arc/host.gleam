@@ -605,13 +605,11 @@ pub fn replace_functions(
   from from: Int,
   with impls: List(HostFn(host)),
 ) -> Context(host) {
-  let meta = ctx.agent.store.meta
-  let host_fns = {
-    use host_fns, impl, index <- list.index_fold(impls, meta.host_fns)
-    dict.insert(host_fns, from + index, entry(ctx.brand, impl))
+  let st = {
+    use st, impl, index <- list.index_fold(impls, ctx.agent)
+    with_function(st, from + index, entry(ctx.brand, impl))
   }
-  let meta = types.StoreMeta(..meta, host_fns:)
-  Context(..ctx, agent: rt_store.with_meta(ctx.agent, meta))
+  Context(..ctx, agent: st)
 }
 
 /// how many functions `function` has made
@@ -626,25 +624,29 @@ fn entry(brand: Brand(host), impl: HostFn(host)) -> types.HostFnEntry {
   #(result, st)
 }
 
-// with replace_functions the only writer of host_fns, so ids are dense in
-// registration order
+// the only writer of host_fns
+fn with_function(st: Agent, id: Int, entry: types.HostFnEntry) -> Agent {
+  let store = st.store
+  let host_fns = dict.insert(store.meta.host_fns, id, entry)
+  // none of them goes, so a gc needn't look into each again
+  let host = rt_gc.push_refs(entry, store.roots.host)
+  let store =
+    types.Store(
+      ..store,
+      roots: types.Roots(..store.roots, host:),
+      meta: types.StoreMeta(..store.meta, host_fns:),
+    )
+  types.Agent(..st, store:)
+}
+
+// ids are dense in registration order
 fn register(
   st: Agent,
   brand: Brand(host),
   impl: HostFn(host),
 ) -> #(Int, Agent) {
   let id = dict.size(st.store.meta.host_fns)
-  let entry = entry(brand, impl)
-  #(
-    id,
-    rt_store.with_meta(
-      st,
-      types.StoreMeta(
-        ..st.store.meta,
-        host_fns: dict.insert(st.store.meta.host_fns, id, entry),
-      ),
-    ),
-  )
+  #(id, with_function(st, id, entry(brand, impl)))
 }
 
 fn alloc_host_methods(

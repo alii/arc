@@ -14,6 +14,7 @@ import arc/rt/types.{
 }
 import gleam/dict.{type Dict}
 import gleam/list
+import gleam/option.{None}
 import gleam/result
 import gleam/set.{type Set}
 
@@ -138,7 +139,7 @@ fn image(st: Agent) -> Image {
     global_epoch: _,
     ops: _,
     microtasks:,
-    pinned_roots:,
+    roots: types.Roots(pinned: pinned_roots, ..),
     meta: types.StoreMeta(
       gc_threshold:,
       live_count: _,
@@ -259,7 +260,12 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
         types.job_queue_new(),
         types.job_queue_push,
       ),
-      pinned_roots:,
+      roots: types.Roots(
+        pinned: pinned_roots,
+        fresh: pinned_roots,
+        host: start.store.roots.host,
+        seen: None,
+      ),
       meta: types.StoreMeta(
         ..start.store.meta,
         gc_threshold:,
