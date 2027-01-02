@@ -3,7 +3,7 @@
 //// node's, goes the long way and throws what has to be thrown
 
 import arc/host.{type Context, type HostMethod, HostMethod}
-import arc/host_bytes
+import arc/host_bytes.{type Window}
 import arc/rt/types.{
   type JsVal, JInt, KNum, KStr, KUndef, classify, mk_bool, mk_int, mk_string,
   mk_undefined,
@@ -162,7 +162,7 @@ pub fn natives() -> List(HostMethod(host)) {
       case args {
         [source, encoding, start, end] ->
           {
-            use window <- option.then(host_bytes.uint8_window(ctx, source))
+            use window <- option.then(with_real_length(ctx, source))
             let size = host_bytes.size(window)
             use encoding <- option.then(encoding_or_utf8(encoding))
             use start <- option.then(number_or(start, 0))
@@ -225,7 +225,8 @@ pub fn natives() -> List(HostMethod(host)) {
       case args {
         [source, wanted, offset, forward] ->
           {
-            use hay <- option.then(uint8_bytes(ctx, source))
+            use window <- option.then(with_real_length(ctx, source))
+            use hay <- option.then(host_bytes.read_all(window))
             use needle <- option.then(needle(ctx, wanted))
             let forward = classify(forward) == types.KBool(True)
             use offset <- option.map(
@@ -309,6 +310,16 @@ fn write_text(
   }
 }
 
+// none for a buffer that may have a `length` of its own, which node goes by in some
+// places
+fn with_real_length(ctx: Context(host), val: JsVal) -> Option(Window) {
+  use window <- option.then(host_bytes.uint8_window(ctx, val))
+  case host_bytes.has_own_names(window) {
+    True -> None
+    False -> Some(window)
+  }
+}
+
 fn fill_part(
   ctx: Context(host),
   target: JsVal,
@@ -317,7 +328,7 @@ fn fill_part(
   end: JsVal,
   encoding: JsVal,
 ) -> Option(Reply(host)) {
-  use window <- option.then(host_bytes.uint8_window(ctx, target))
+  use window <- option.then(with_real_length(ctx, target))
   let size = host_bytes.size(window)
   // without an offset node looks at neither of the others
   let #(offset, end, encoding) = case classify(value), classify(offset) {

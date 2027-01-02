@@ -138,7 +138,16 @@ read(Beam) ->
 load_apart() ->
     {module, ?MODULE} = code:ensure_loaded(?MODULE),
     _ = process_flag(error_handler, ?MODULE),
+    hold_back(),
     nil.
+
+%% a file that is open only so that a module can still be read once a program can't open
+%% any more files
+hold_back() ->
+    case file:open("/dev/null", [read, raw]) of
+        {ok, File} -> put(held_back, File);
+        {error, _} = Error -> Error
+    end.
 
 undefined_function(Module, Name, Arguments) ->
     fetch(Module),
@@ -157,6 +166,17 @@ raise_undef_exception(Module, Name, Arguments) ->
 %% what is wrong with a module that can't be loaded comes out when the vm's own
 %% handler tries it again
 fetch(Module) ->
+    fetch_in_another(Module),
+    erlang:module_loaded(Module) orelse
+        case erase(held_back) of
+            undefined -> ok;
+            File ->
+                ok = file:close(File),
+                fetch_in_another(Module),
+                hold_back()
+        end.
+
+fetch_in_another(Module) ->
     {Pid, Monitor} = spawn_monitor(fun() -> fetch_code(Module) end),
     receive {'DOWN', Monitor, process, Pid, _} -> ok end.
 
@@ -166,10 +186,13 @@ fetch_code(Module) ->
     case code:where_is_file(atom_to_list(Module) ++ ".beam") of
         non_existing -> nil;
         Beam ->
-            {ok, File} = file:open(Beam, [read, raw, binary]),
-            Code = read_code(File),
-            ok = file:close(File),
-            load_code(Module, Beam, Code)
+            case file:open(Beam, [read, raw, binary]) of
+                {ok, File} ->
+                    Code = read_code(File),
+                    ok = file:close(File),
+                    load_code(Module, Beam, Code);
+                {error, _} = Error -> Error
+            end
     end.
 
 load_code(Module, _Beam, compressed) -> code:ensure_loaded(Module);

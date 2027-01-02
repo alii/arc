@@ -1,5 +1,5 @@
 -module(spark_cli_network_ffi).
--export([interfaces/0, name_servers/0]).
+-export([interfaces/0, name_servers/0, names_of/1]).
 
 %% each address of the interfaces that are up. The hardware's own addresses come
 %% as entries of their own
@@ -31,6 +31,17 @@ name_servers() ->
         {ok, Text} ->
             [Address || Line <- binary:split(Text, <<"\n">>, [global]),
                         [<<"nameserver">>, Address | _] <- [words(Line)]];
+        {error, _} -> []
+    end.
+
+names_of(Address) ->
+    maybe
+        {ok, Ip} ?= inet:parse_strict_address(binary_to_list(Address)),
+        {ok, Text} ?= file:read_file("/etc/hosts"),
+        lists:append([Names || Line <- binary:split(Text, <<"\n">>, [global]),
+                               [First | Names] <- [words(hd(binary:split(Line, <<"#">>)))],
+                               inet:parse_address(binary_to_list(First)) =:= {ok, Ip}])
+    else
         {error, _} -> []
     end.
 

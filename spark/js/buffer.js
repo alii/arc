@@ -17,6 +17,7 @@ const {
   validateString,
 } = require("spark:errors");
 const { DOMException } = require("spark:domexception");
+const loop = require("spark:loop");
 const {
   encode,
   decode,
@@ -340,11 +341,17 @@ function bytesOf(view) {
 
 function _copy(source, target, targetStart, sourceStart, nb) {
   const from = bytesOf(source);
-  typedArraySet.call(
-    bytesOf(target),
-    typedArraySubarray.call(from, sourceStart, sourceStart + nb),
-    targetStart,
-  );
+  const to = bytesOf(target);
+  try {
+    typedArraySet.call(
+      to,
+      typedArraySubarray.call(from, sourceStart, sourceStart + nb),
+      targetStart,
+    );
+  } catch (error) {
+    if (to.buffer.immutable) return 0;
+    throw error;
+  }
   return nb;
 }
 
@@ -391,6 +398,12 @@ function searchOffset(byteOffset) {
   return Math.trunc(byteOffset) || 0;
 }
 
+// the first place from this one on where a character of two bytes can start
+function evenOffset(buf, offset) {
+  const start = offset < 0 ? Math.max(0, offset + typedArrayByteLength.call(buf)) : offset;
+  return start + (start % 2);
+}
+
 function indexOfBuffer(buf, val, byteOffset, step, dir, end) {
   return indexOfBytes(
     haystack(buf, end),
@@ -418,7 +431,9 @@ function indexOfString(buf, val, byteOffset, encoding, dir, end) {
   return indexOfBytes(
     haystack(buf, end),
     encode(val, encoding),
-    searchOffset(byteOffset),
+    encoding === "utf16le" && dir
+      ? evenOffset(buf, searchOffset(byteOffset))
+      : searchOffset(byteOffset),
     dir,
     encoding === "utf16le" ? 2 : 1,
   );
@@ -1028,6 +1043,7 @@ Buffer.prototype.copy = function copy(
 Buffer.prototype.toString = function toString(encoding, start, end) {
   const text = textOf(this, encoding, start, end);
   if (text !== undefined) return text;
+  if (arguments.length === 0) return utf8Slice(this, 0, this.length);
 
   const bufferLength = typedArrayLength.call(this);
 
@@ -1069,7 +1085,6 @@ Buffer.prototype.equals = function equals(otherBuffer) {
 
 let INSPECT_MAX_BYTES = 50;
 
-// doesn't list own properties beyond the bytes, because that needs util.inspect
 Buffer.prototype[customInspectSymbol] = function inspect(recurseTimes, ctx) {
   const max = INSPECT_MAX_BYTES;
   const actualMax = Math.min(max, this.length);
@@ -1079,6 +1094,19 @@ Buffer.prototype[customInspectSymbol] = function inspect(recurseTimes, ctx) {
     .trim();
   if (remaining > 0) {
     str += ` ... ${remaining} more byte${remaining > 1 ? "s" : ""}`;
+  }
+  if (ctx) {
+    const internal = loop.modules.load("spark:internal");
+    const { constants, getOwnNonIndexProperties } = internal.internalBinding("util");
+    const filter = ctx.showHidden ? constants.ALL_PROPERTIES : constants.ONLY_ENUMERABLE;
+    const others = { __proto__: null };
+    for (const key of getOwnNonIndexProperties(this, filter)) others[key] = this[key];
+    if (Reflect.ownKeys(others).length > 0) {
+      if (this.length !== 0) str += ", ";
+      const { inspect: show } = internal.load("internal/util/inspect");
+      const shown = show(others, { ...ctx, breakLength: Infinity, compact: true });
+      str += shown.slice("[Object: null prototype] { ".length, -2);
+    }
   }
   let constructorName = "Buffer";
   try {

@@ -84,6 +84,11 @@ pub fn size(window: Window) -> Int {
   window.size
 }
 
+/// whether it has names of its own, of which one can be `length`
+pub fn has_own_names(window: Window) -> Bool {
+  window.has_own
+}
+
 /// whether the typed array has this very prototype and no names of its own, so that
 /// its methods are those that it inherits
 pub fn is_plain(window: Window, prototype: JsVal) -> Bool {

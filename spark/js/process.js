@@ -1557,6 +1557,7 @@ function outputStream(fd) {
     out._type = "pipe";
   } else {
     out = fileOutput(fd);
+    out.readable = false;
     out._type = "fs";
   }
   out.fd = fd;

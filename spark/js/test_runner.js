@@ -1894,7 +1894,7 @@ const load = internal.port(require, {
           const source = readFileSync(this.snapshotFile, 'utf8');
           const context = { __proto__: null, exports: { __proto__: null } };
 
-          new Function('exports', source)(context.exports);
+          context.exports = new Function('exports', source + '\nreturn exports')(context.exports);
 
           if (context.exports === null || typeof context.exports !== 'object') {
             throw new ERR_INVALID_STATE(

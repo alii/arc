@@ -954,5 +954,5 @@ const load = internal.port(require, {
   "internal/util/inspector": () => ({ isUsingInspector: () => false }),
 });
 
-const isChild = "NODE_UNIQUE_ID" in require("node:process").env;
+const isChild = Object.hasOwn(require("node:process").env, "NODE_UNIQUE_ID");
 module.exports = load(`internal/cluster/${isChild ? "child" : "primary"}`);

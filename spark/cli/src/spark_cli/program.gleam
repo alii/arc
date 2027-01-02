@@ -18,7 +18,7 @@ import spark/io.{
   AnyFraction, Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure,
   Connect, CpuTime, DropBody, Exit, Facts, FeedZlib, Fetch, Fraction, Hangup, Io,
   Kill, KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir,
-  NameOf, NameServers, Names, NextChanges, Number, Offer, OfferTo, Open,
+  NameOf, NameServers, Names, NamesOf, NextChanges, Number, Offer, OfferTo, Open,
   ParentChannel, Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir,
   Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir,
   Run, Send, SendTo, SetMode, SetOwner, SetPriority, SetRawMode, SetTimes,
@@ -75,7 +75,12 @@ pub fn run(
   program: Program,
 ) -> Result(Nil, StartError) {
   let running = Running(program:, inbox: process.new_subject())
-  let io = real_io(running, files.start(), handles.start())
+  let files = files.start()
+  let handles = case program.owns_vm {
+    True -> handles.take_inherited(handles.start(), files)
+    False -> handles.start()
+  }
+  let io = real_io(running, files, handles)
   use rt <- result.map(spark.start_prepared(prepared, io))
   finish(spark.run_main(rt), running)
 }
@@ -237,12 +242,24 @@ fn perform(
     Readdir(path:) -> files.readdir(path)
     ReadFile(path:) -> files.read_file(path)
     Open(path:, flags:, mode:) -> files.open(files, path, flags, mode)
-    Close(fd:) -> files.close(files, fd)
-    Read(fd:, length:, position:) -> files.read(files, fd, length, position)
+    Close(fd:) -> {
+      use <- unless_file(files.close(files, fd))
+      handles.close(handles, fd)
+    }
+    Read(fd:, length:, position:) -> {
+      use <- unless_file(files.read(files, fd, length, position))
+      handles.read(handles, fd, length)
+    }
     WriteAt(fd: 1, data:, ..) -> written(program, Stdout, data)
     WriteAt(fd: 2, data:, ..) -> written(program, Stderr, data)
-    WriteAt(fd:, data:, position:) -> files.write(files, fd, data, position)
-    StatOpen(fd:) -> files.stat_open(files, fd)
+    WriteAt(fd:, data:, position:) -> {
+      use <- unless_file(files.write(files, fd, data, position))
+      handles.write(handles, fd, data)
+    }
+    StatOpen(fd:) -> {
+      use <- unless_file(files.stat_open(files, fd))
+      handles.info(handles, fd)
+    }
     Truncate(fd:, length:) -> files.truncate(files, fd, length)
     Sync(fd:) -> files.sync(files, fd)
     Mkdir(path:, mode:) -> files.mkdir(path, mode)
@@ -301,6 +318,7 @@ fn perform(
     Priority(pid:) -> load.priority(pid)
     SetPriority(pid:, priority:) -> load.set_priority(pid, priority)
     NameServers -> Ok(Names(machine.name_servers()))
+    NamesOf(address:) -> Ok(Names(machine.names_of(address)))
     TrustedRoots -> Ok(Facts(machine.certificates()))
     KindOf(fd:) -> Ok(Text(kind_of(program, files, handles, fd)))
     WindowSize(fd:) -> terminal.size(fd)
@@ -357,6 +375,17 @@ fn written(
 ) -> Result(Answer, Failure) {
   use _done <- result.map(program.write(stream, data))
   Number(bit_array.byte_size(data))
+}
+
+/// node's file system functions also take the numbers of sockets and pipes
+fn unless_file(
+  answered: Result(Answer, Failure),
+  otherwise: fn() -> Result(Answer, Failure),
+) -> Result(Answer, Failure) {
+  case answered {
+    Error(io.Failure("EBADF")) -> otherwise()
+    _ -> answered
+  }
 }
 
 fn kind_of(

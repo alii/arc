@@ -90,6 +90,33 @@ function hold(state, data, from, count) {
   for (let i = 0; i < count; i++) state[at + i] = data[from + i];
 }
 
+// a string here can't hold half of a surrogate pair, so the first half waits for
+// the second, also when that is cut off in its middle
+function decodeUtf16(state, data) {
+  const before = state[kBufferedBytes];
+  const size = before + data.length;
+  const at = (i) => (i < before ? state[i] : data[i - before]);
+  let held = size % 2;
+  if (size - held >= 2 && (at(size - held - 1) & 0xfc) === 0xd8) held += 2;
+  let text = "";
+  if (size > held) {
+    const whole = new Uint8Array(size);
+    whole.set(state.subarray(0, before));
+    whole.set(data, before);
+    text = makeString(whole.subarray(0, size - held), "utf16le");
+    hold(whole.subarray(size - held));
+  } else {
+    hold(data);
+  }
+  return text;
+
+  function hold(rest) {
+    state.set(rest, size > held ? 0 : before);
+    state[kBufferedBytes] = held;
+    state[kMissingBytes] = held === 0 ? 0 : 2 - (held % 2);
+  }
+}
+
 function decode(state, view) {
   const encoding = encodings[state[kEncodingField]];
   // most chunks neither begin nor end inside a character
@@ -102,6 +129,7 @@ function decode(state, view) {
   if (encoding === "ascii" || encoding === "hex" || encoding === "latin1") {
     return makeString(data, encoding);
   }
+  if (encoding === "utf16le") return decodeUtf16(state, data);
 
   let start = 0;
   let nread = data.length;
@@ -165,14 +193,6 @@ function decode(state, view) {
         state[kMissingBytes] -= state[kBufferedBytes];
         break;
       }
-    }
-  } else if (encoding === "utf16le") {
-    if (nread % 2 === 1) {
-      state[kBufferedBytes] = 1;
-      state[kMissingBytes] = 1;
-    } else if ((data[start + nread - 1] & 0xfc) === 0xd8) {
-      state[kBufferedBytes] = 2;
-      state[kMissingBytes] = 2;
     }
   } else if (encoding === "base64" || encoding === "base64url") {
     state[kBufferedBytes] = nread % 3;

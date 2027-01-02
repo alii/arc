@@ -5,11 +5,32 @@ import spark/io.{
   type Address, type Answer, type BindOption, type Command, type Failure,
   type Setting, type Stream, type ZlibStream,
 }
+import spark_cli/files.{type Files}
 
 pub type Handles
 
 @external(erlang, "spark_cli_handles_ffi", "start")
 pub fn start() -> Handles
+
+/// with what whoever started this program left open for it past the first three
+/// streams. Those keep the numbers they have
+@external(erlang, "spark_cli_handles_ffi", "take_inherited")
+pub fn take_inherited(handles: Handles, files: Files) -> Handles
+
+/// what is there now, and no more than `length`
+@external(erlang, "spark_cli_handles_ffi", "read")
+pub fn read(handles: Handles, fd: Int, length: Int) -> Result(Answer, Failure)
+
+@external(erlang, "spark_cli_handles_ffi", "write")
+pub fn write(
+  handles: Handles,
+  fd: Int,
+  data: BitArray,
+) -> Result(Answer, Failure)
+
+/// what fstat says of it
+@external(erlang, "spark_cli_handles_ffi", "info")
+pub fn info(handles: Handles, fd: Int) -> Result(Answer, Failure)
 
 /// calls `tell` each time this signal comes. `real` is whether the signals that
 /// others send the erlang vm are the program's

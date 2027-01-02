@@ -1,4 +1,4 @@
-import arc/host.{type Context}
+import arc/host.{type Context, HostMethod}
 import arc/rt/types.{type JsVal, JFloat, JInt, KNum, classify}
 import gleam/float
 import gleam/list
@@ -62,6 +62,15 @@ pub fn builtin() -> Builtin(host) {
           next(Truncate(fd:, length:), ctx)
         }),
         both(io, "sync", on_file(Sync)),
+        [
+          // the bytes a buffer or view holds, which later changes to it don't
+          // reach
+          HostMethod("bytesNow", 1, fn(ctx, args, _this) {
+            use data, ctx <- bytes(ctx, args, 0)
+            let #(buffer, ctx) = host.array_buffer(ctx, data)
+            #(Ok(buffer), ctx)
+          }),
+        ],
         both(io, "mkdir", fn(ctx, args, next) {
           use path, ctx <- path(ctx, args, 0)
           use mode, ctx <- whole(ctx, args, 1)
@@ -288,7 +297,12 @@ fn nanoseconds(ctx, args, at: Int, next) {
 }
 
 fn place(args: List(JsVal), at: Int) -> Option(Int) {
-  case number(host.arg_at(args, at)) {
+  let value = host.arg_at(args, at)
+  let found = case classify(value) {
+    types.KBig(n) -> Some(n)
+    _ -> number(value)
+  }
+  case found {
     Some(n) if n >= 0 -> Some(n)
     _ -> None
   }

@@ -476,7 +476,8 @@ const files = {
 
       validateInteger(frameCount, 'frameCount', 1, 200);
       if (options.sourceMap === true || (getOptionValue('--enable-source-maps') && options.sourceMap !== false)) {
-        return mapCallSite(binding.getCallSites(frameCount));
+        // this function comes first, as it isn't done yet
+        return mapCallSite(binding.getCallSites(frameCount + 1).slice(1));
       }
       return binding.getCallSites(frameCount);
     };
