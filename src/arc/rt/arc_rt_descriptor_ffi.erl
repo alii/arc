@@ -1,7 +1,8 @@
 %% What a property descriptor says, and properties defined by one and described in one,
 %% while none of the program's code could run on the way and nothing could be thrown
 -module(arc_rt_descriptor_ffi).
--export([read/2, define/4, describe/2, define_named/2, describe_named/2]).
+-export([read/2, define/4, describe/2, define_named/2, describe_named/2, define_all/3,
+         describe_all/2]).
 
 -include("arc_rt_layout.hrl").
 
@@ -62,6 +63,82 @@ describe_named(St, [Id, Name | _]) ->
         _ -> miss
     end;
 describe_named(_, _) -> miss.
+
+%% §20.1.2.3, when what Given describes is all there to read. The names of an object with a
+%% shape have shapes already, so the object that gets them keeps one too
+define_all(St, Id, Given) when ?IS_HANDLE(Given) ->
+    Cell = arc_rt_arena_ffi:get(Given, element(?AGENT_CELLS, St)),
+    case all_said(arc_rt_copying_ffi:all_pairs(St, Cell), St) of
+        miss -> miss;
+        Said -> define_each(Said, St, Id, ?IS_SHAPED(Cell))
+    end;
+define_all(_, _, _) -> miss.
+
+all_said([{K, Given} | Pairs], St) when element(1, K) =/= ?KEY_INDEX ->
+    case said(St, Given) of
+        miss -> miss;
+        Desc ->
+            case all_said(Pairs, St) of
+                miss -> miss;
+                Said -> [{K, Desc} | Said]
+            end
+    end;
+all_said([], _) -> [];
+all_said(_, _) -> miss.
+
+define_each([], St, Id, _) -> {done, Id, St};
+define_each([{K, Desc} | Said], St, Id, AreShaped) ->
+    Cell = arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)),
+    Defined = case Desc of
+        {_, Value, ?NONE, ?NONE, ?TRUE, ?TRUE, ?TRUE}
+          when AreShaped, ?IS_SHAPED(Cell), ?CAN_GROW(Cell) ->
+            {true, St1} = arc_rt_obj_ffi:create_data_prop(St, Id, K, value(Value, undefined)),
+            St1;
+        _ -> defined(St, Id, K, Desc)
+    end,
+    case Defined of
+        miss -> miss;
+        St2 -> define_each(Said, St2, Id, AreShaped)
+    end.
+
+%% §20.1.2.9 of an object without traps. What has a shape has nothing but properties as an
+%% assignment makes them, so the objects that describe them go in one of the same shape
+describe_all(St, Id) ->
+    Cell = arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)),
+    Proto = object_proto(St),
+    case ?IS_SHAPED(Cell) andalso ?CAN_GROW(Cell)
+        andalso arc_rt_copying_ffi:same_but_proto(St, Proto, Cell) of
+        Copy when is_tuple(Copy) ->
+            case ?SHAPED_NEXT(?STORED(?STORE_SHAPES, St), 0, ?OF_DATA) of
+                miss -> describe_each(St, Id);
+                Shape ->
+                    [Held, _ | Values] = tuple_to_list(Copy),
+                    Cells = element(?AGENT_CELLS, St),
+                    Next = element(?AGENT_NEXT_ID, St),
+                    describe_slots(Values, St, Cells, Next, Shape, Proto, [Proto, Held])
+            end;
+        _ -> describe_each(St, Id)
+    end.
+
+describe_slots([V | Values], St, Cells, Id, Shape, Proto, Made) ->
+    Cells1 = arc_rt_arena_ffi:set(Id, {Shape, Proto, V, true, true, true}, Cells),
+    describe_slots(Values, St, Cells1, Id + 1, Shape, Proto, [Id | Made]);
+describe_slots([], St, Cells, Id, _, _, Made) ->
+    {done, Id, ?ALLOC_CELL(St, Cells, Id, list_to_tuple(lists:reverse(Made)))}.
+
+describe_each(St, Id) ->
+    {Keys, St1} = 'arc@rt@obj':own_keys(St, Id),
+    {Pairs, St2} = lists:mapfoldl(fun(K, Before) ->
+        {{?SOME, Property}, Read} = 'arc@rt@obj':get_own_property(Before, Id, K),
+        {Described, After} = describe(Read, Property),
+        {{K, Described}, After}
+    end, St1, Keys),
+    case arc_rt_copying_ffi:of_pairs(St2, Pairs) of
+        {made, Made, St3} -> {done, Made, St3};
+        not_plain -> miss
+    end.
+
+object_proto(St) -> ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)).
 
 said(St, Given) when ?IS_HANDLE(Given) ->
     Cells = element(?AGENT_CELLS, St),
@@ -256,7 +333,7 @@ described_as(St, Step, A, B, C, D) ->
     case ?SHAPED_NEXT(Shapes, 0, Step) of
         miss -> miss;
         Shape ->
-            Proto = ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)),
+            Proto = object_proto(St),
             Id = element(?AGENT_NEXT_ID, St),
             {done, Id, ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, {Shape, Proto, A, B, C, D})}
     end.
