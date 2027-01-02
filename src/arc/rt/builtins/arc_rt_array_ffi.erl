@@ -330,6 +330,17 @@ push_one(St, Id, {?SARRAY_TAG, Items, Proto}, V) ->
             end;
         _ -> push_miss
     end;
+push_one(St, Id, {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_SHIFTED, Off, A}, true}, V)
+  when Props =:= #{}, Len < ?MAX_DENSE_INDEX ->
+    Cells = element(?AGENT_CELLS, St),
+    case arc_tree_array_ffi:size(A) =:= Off + Len andalso ?WITH_FREE_INDEX(St, Cells, Proto, Len) of
+        St1 when is_tuple(St1) ->
+            Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len + 1}, Proto, Props,
+                    {?ELEMS_SHIFTED, Off, arc_tree_array_ffi:set(Off + Len, V, A)}, true},
+            St2 = setelement(?AGENT_CELLS, St1, arc_rt_arena_ffi:set(Id, Cell, Cells)),
+            {pushed, Len + 1, ?GROWN(St2, Len, Len + 1)};
+        _ -> push(St, Id, [V])
+    end;
 push_one(St, Id, _, V) -> push(St, Id, [V]).
 
 %% true | false | {true, St1}
@@ -383,6 +394,16 @@ pop(St, Id) when ?IS_HANDLE(Id) ->
                 None when None =:= false; None =:= ?ELEMS_HOLE -> pop_miss;
                 V ->
                     Els = {?ELEMS_DENSE, arc_tree_array_ffi:resize(Items, Len - 1)},
+                    Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len - 1}, Proto, Props, Els, true},
+                    {popped, V,
+                     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells))}
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_SHIFTED, Off, Slots}, true}
+          when Len > 0, Props =:= #{} ->
+            case arc_tree_array_ffi:get_or_hole(Off + Len - 1, Slots) of
+                ?ELEMS_HOLE -> pop_miss;
+                V ->
+                    Els = {?ELEMS_SHIFTED, Off, arc_tree_array_ffi:resize(Slots, Off + Len - 1)},
                     Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len - 1}, Proto, Props, Els, true},
                     {popped, V,
                      setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells))}

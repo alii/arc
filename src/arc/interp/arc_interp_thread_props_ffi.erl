@@ -1409,6 +1409,19 @@ next_held(Record, St, ?ENV, Site, Done) ->
             I = element(3, Record),
             ?READ_SLOT(I, Els, ?GO(?NEXT, V, [setelement(3, Record, I + 1) | St]),
                        ?CORE:iterator_next(Record, St, ?ENV, Site, Done));
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, {?ELEMS_SHIFTED, Off, Els}, _}
+          when is_integer(element(3, Record)), 0 =< element(3, Record),
+               element(3, Record) =< ?MAX_ARRAY_INDEX ->
+            I = Off + element(3, Record),
+            ?READ_SLOT(I, Els,
+                       ?GO(?NEXT, V, [setelement(3, Record, element(3, Record) + 1) | St]),
+                       ?CORE:iterator_next(Record, St, ?ENV, Site, Done));
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, {?ELEMS_DENSE, Els}, _}
+          when is_integer(element(3, Record)), 0 =< element(3, Record),
+               element(3, Record) =< ?MAX_ARRAY_INDEX ->
+            I = element(3, Record),
+            ?READ_SLOT(I, Els, ?GO(?NEXT, V, [setelement(3, Record, I + 1) | St]),
+                       ?CORE:iterator_next(Record, St, ?ENV, Site, Done));
         _ -> ?CORE:iterator_next(Record, St, ?ENV, Site, Done)
     end.
 

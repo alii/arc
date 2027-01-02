@@ -4,7 +4,7 @@
          until/7, numbers/5, flat/4, from_array/4, from_walk/5, keyed_array/3, from_like/6, has_none/3,
          arg_list/2, run/3, set/3, set_numbered/3, delete_numbered/2, numbered/1,
          chain_lacks_index/4, index_kind_is_plain/1, elem_has/2, after_gap/5, lacks_index/3, find/7,
-         flattened/3]).
+         flattened/3, run_at/2, settled/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -117,7 +117,7 @@ delete_numbered(?ELEMS_NONE, _) -> ?ELEMS_NONE.
 numbered(?ELEMS_NONE) -> [];
 numbered({?ELEMS_SPARSE, M}) -> lists:sort(maps:to_list(M));
 numbered({?ELEMS_DENSE, A}) -> numbered(arc_tree_array_ffi:to_list(A), 0);
-numbered({?ELEMS_SHIFTED, Off, A}) -> lists:sort(maps:to_list(sparse(A, Off))).
+numbered({?ELEMS_SHIFTED, Off, A}) -> numbered(arc_tree_array_ffi:list_from(Off, A), 0).
 
 numbered([?ELEMS_HOLE | Vs], I) -> numbered(Vs, I + 1);
 numbered([V | Vs], I) -> [{I, V} | numbered(Vs, I + 1)];
@@ -573,6 +573,20 @@ run_at(Idx, {?ELEMS_SHIFTED, Offset, Slots}) when is_integer(Offset) ->
 run_at(Idx, {?ELEMS_SPARSE, M}) when is_map_key(Idx, M) -> {Idx, {map_get(Idx, M)}};
 run_at(_, _) -> none.
 
+%% An array of the Cell, without holes, that begins after some empty slots, put back to begin
+%% with the first for whoever goes through all of it: {its items, agent}, or none
+settled(St, Id, {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_SHIFTED, Off, A}, true})
+  when Props =:= #{}, ?IS_HANDLE(Id) ->
+    case arc_tree_array_ffi:range_list(A, Off, Len) of
+        {?SOME, Values} ->
+            Items = arc_tree_array_ffi:from_list(Values),
+            Cells = arc_rt_arena_ffi:set(Id, {?SARRAY_TAG, Items, Proto},
+                                         element(?AGENT_CELLS, St)),
+            {Items, setelement(?AGENT_CELLS, St, Cells)};
+        ?NONE -> none
+    end;
+settled(_, _, _) -> none.
+
 %% the elements of an array of length Len without holes, for an array of its own to start
 %% with. Nobody could tell them from a copy
 whole(St, Id, Len) when ?IS_HANDLE(Id) ->
@@ -627,6 +641,7 @@ dense_prefix({?ELEMS_DENSE, A}, Len) when Len > 0 ->
             hole_free(lists:sublist(arc_tree_array_ffi:to_list(A), Len));
         _ -> ?NONE
     end;
+dense_prefix({?ELEMS_SHIFTED, Off, A}, Len) -> arc_tree_array_ffi:range_list(A, Off, Len);
 dense_prefix(_, _) -> ?NONE.
 
 hole_free(L) ->
