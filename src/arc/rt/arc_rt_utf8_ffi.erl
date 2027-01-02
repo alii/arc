@@ -233,9 +233,7 @@ replace_literal(Hay, Search, Repl, false) ->
 
 repeat(Bin, N) when N > 1024, byte_size(Bin) < 1024 ->
     Block = binary:copy(Bin, 1024),
-    Whole = binary:copy(Block, N div 1024),
-    Tail = binary:copy(Bin, N rem 1024),
-    <<Whole/binary, Tail/binary>>;
+    iolist_to_binary([binary:copy(Bin, N rem 1024) | lists:duplicate(N div 1024, Block)]);
 repeat(Bin, N) when N > 0 -> binary:copy(Bin, N);
 repeat(_, _) -> <<>>.
 

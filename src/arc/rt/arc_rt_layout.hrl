@@ -141,10 +141,13 @@
 -define(UNINDEXED_LEN, 32).
 -define(IS_ONE_TERM(S), (is_binary(S) orelse element(3, S) =< ?UNINDEXED_LEN)).
 %% appending moves A off the heap, into room to grow. that only pays for what
-%% looks like a long string being built up; a sized segment is a plain copy
+%% looks like a long string being built up; a sized segment is a plain copy. A huge B
+%% gets that room too: more often comes after it, and room not used is never touched
+-define(HUGE_TEXT, 1048576).
 -define(JOINED(A, B),
         (case byte_size(A) of
-             JoinedSize when JoinedSize + byte_size(B) =< 64; JoinedSize < byte_size(B) ->
+             JoinedSize when JoinedSize + byte_size(B) =< 64;
+                             JoinedSize < byte_size(B), byte_size(B) < ?HUGE_TEXT ->
                  <<A:JoinedSize/binary, B/binary>>;
              _ -> <<A/binary, B/binary>>
          end)).
