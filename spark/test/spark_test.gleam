@@ -5752,6 +5752,34 @@ export default \"later\";
 ",
   ),
   #(
+    "/es/deferred.js",
+    "import defer * as lazy from \"./lazy.js\";
+import defer * as waits from \"./waits.js\";
+import defer * as again from \"./lazy.js\";
+import defer * as throws from \"./throws.js\";
+console.log(\"main\", lazy === again, lazy.then, lazy[Symbol.toStringTag]);
+console.log(lazy.text, Object.keys(lazy), waits.ready);
+for (const _ of [1, 2]) try { throws.nothing; } catch (error) { console.log(error.message); }
+const all = await import(\"./lazy.js\");
+console.log(all === lazy, all.text, all[Symbol.toStringTag]);
+",
+  ),
+  #(
+    "/es/lazy.js",
+    "console.log(\"lazy runs\"); export const text = \"here\";
+",
+  ),
+  #(
+    "/es/waits.js",
+    "console.log(\"waits runs\"); export const ready = await \"ready\";
+",
+  ),
+  #(
+    "/es/throws.js",
+    "console.log(\"throws runs\"); throw new Error(\"on purpose\");
+",
+  ),
+  #(
     "/es/missing.js",
     "import fs from \"node:fs\";
 import { count, subtract } from \"./counter.js\";
@@ -5841,6 +5869,20 @@ ERR_MODULE_NOT_FOUND Cannot find module '/es/gone.js' imported from /es/main.js
 ERR_IMPORT_ATTRIBUTE_MISSING
 42
 undefined undefined
+",
+    "",
+  ),
+  #(
+    "deferred.js",
+    0,
+    "waits runs
+main true undefined Deferred Module
+lazy runs
+here [ 'text' ] ready
+throws runs
+on purpose
+on purpose
+false here Module
 ",
     "",
   ),

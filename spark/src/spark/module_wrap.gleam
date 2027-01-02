@@ -81,12 +81,14 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
     // `run` takes
     HostMethod("link", 1, fn(ctx, args, _this) {
       use realm, ctx <- whole(ctx, args, 0)
-      let modules = list.drop(args, 1)
+      let evaluate = host.arg_at(args, 1)
+      let modules = list.drop(args, 2)
       case parts(ctx, brand, modules, []) {
         None -> host.type_error(ctx, "not a module")
         Some(parts) -> {
           use agent <- in_realm(ctx, realm)
-          let #(result, ctx) = link(host.Context(..ctx, agent:), brand, parts)
+          let #(result, ctx) =
+            link(host.Context(..ctx, agent:), brand, parts, evaluate)
           #(result, ctx.agent)
         }
       }
@@ -291,7 +293,12 @@ type Part {
     meta: List(#(String, module.BundleModule)),
   )
   Synthetic(key: String, names: List(String))
-  Linked(key: String, namespace: Handle, names: List(String))
+  Linked(
+    key: String,
+    namespace: Handle,
+    deferred: Option(Handle),
+    names: List(String),
+  )
 }
 
 fn parts(
@@ -302,8 +309,8 @@ fn parts(
 ) -> Option(List(Part)) {
   case args {
     [] -> Some(list.reverse(found))
-    [key, what, asked, meta, ..rest] -> {
-      use part <- option.then(part(ctx, brand, key, what, asked, meta))
+    [key, what, asked, meta, deferred, ..rest] -> {
+      use part <- option.then(part(ctx, brand, key, what, asked, meta, deferred))
       parts(ctx, brand, rest, [part, ..found])
     }
     _ -> None
@@ -317,6 +324,7 @@ fn part(
   what: JsVal,
   asked: JsVal,
   meta: JsVal,
+  deferred: JsVal,
 ) -> Option(Part) {
   use key <- option.then(string(key))
   use asked <- option.then(string(asked))
@@ -327,7 +335,8 @@ fn part(
   use <- option.lazy_or(
     namespace(ctx, what)
     |> option.map(fn(found) {
-      Linked(key:, namespace: found.0, names: dict.keys(found.1))
+      let deferred = rt_val.handle_of(deferred)
+      Linked(key:, namespace: found.0, deferred:, names: dict.keys(found.1))
     }),
   )
   case held(ctx, brand, what) {
@@ -363,6 +372,7 @@ fn link(
   ctx: Context(host),
   brand: host.Brand(Held),
   parts: List(Part),
+  evaluate: JsVal,
 ) -> #(Result(JsVal, JsVal), Context(host)) {
   let undefined = list.map(_, fn(name) { #(name, mk_undefined()) })
   let modules =
@@ -384,33 +394,55 @@ fn link(
         _ -> Error(Nil)
       }
     })
+  let deferred =
+    list.filter_map(parts, fn(part) {
+      case part {
+        Linked(key:, deferred: Some(deferred), ..) -> Ok(#(key, deferred))
+        _ -> Error(Nil)
+      }
+    })
+  let evaluate = fn(agent, key) {
+    let #(result, ctx) =
+      host.from_agent(agent, brand)
+      |> host.call(evaluate, mk_undefined(), [mk_string(key)])
+    case result {
+      Ok(_) -> ctx.agent
+      Error(thrown) -> rt_store.throw(ctx.agent, thrown)
+    }
+  }
   let bundle = module.ModuleBundle(entry: "", modules: dict.from_list(modules))
   let #(result, agent) =
     module.link_for_evaluation_reusing(
       ctx.agent,
       bundle,
       dict.from_list(linked),
-      dict.new(),
+      dict.from_list(deferred),
+      Some(evaluate),
     )
   let ctx = host.Context(..ctx, agent:)
   case result {
     Error(thrown) -> #(Error(thrown), ctx)
     Ok(bundle) -> {
+      let object = fn(found, key) {
+        dict.get(found, key)
+        |> result.map(mk_object)
+        |> result.unwrap(mk_undefined())
+      }
       let namespaces =
         dict.from_list(module.linked_namespaces(ctx.agent, bundle))
+      let deferred =
+        dict.from_list(module.linked_deferred_namespaces(ctx.agent, bundle))
       let bodies = module.bodies(bundle)
       let #(ctx, values) =
         list.map_fold(parts, ctx, fn(ctx, part) {
-          let namespace =
-            dict.get(namespaces, part.key)
-            |> result.map(mk_object)
-            |> result.unwrap(mk_undefined())
+          let namespace = object(namespaces, part.key)
+          let deferred = object(deferred, part.key)
           case part, dict.get(bodies, part.key) {
             Source(..), Ok(body) -> {
               let #(body, ctx) = hold(ctx, brand, Ready(body:))
-              #(ctx, [namespace, body])
+              #(ctx, [namespace, body, deferred])
             }
-            _, _ -> #(ctx, [namespace, mk_undefined()])
+            _, _ -> #(ctx, [namespace, mk_undefined(), deferred])
           }
         })
       let #(array, ctx) = host.array(ctx, list.flatten(values))

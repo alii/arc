@@ -100176,6 +100176,8 @@ const kSourcePhase = 1;
 const kDeferPhase = 2;
 const kEvaluationPhase = 3;
 const phases = { evaluation: kEvaluationPhase, defer: kDeferPhase };
+// the modules that an import with `defer` has reached, by their keys
+const deferred = new Map();
 
 const known = new Map();
 // what node keeps under a private symbol: who has to be asked when a module, a
@@ -100277,6 +100279,8 @@ class ModuleWrap {
   #linked;
   #meta;
   #namespace;
+  // what an import with `defer` gets, which evaluates the module when it's used
+  #deferred;
   #source;
   #waiting;
   #context;
@@ -100361,10 +100365,10 @@ class ModuleWrap {
     }
     const graph = new Set();
     this.#gather(graph);
-    const args = [this.#context.realm];
+    const args = [this.#context.realm, evaluateDeferred];
     for (const wrap of graph) {
       const asked = wrap.#namespace === undefined ? (wrap.#linked ?? []).map((other) => other.#key) : [];
-      args.push(wrap.#key, wrap.#namespace ?? wrap.#code, list(asked), wrap.#meta);
+      args.push(wrap.#key, wrap.#namespace ?? wrap.#code, list(asked), wrap.#meta, wrap.#deferred);
     }
     let linked;
     try {
@@ -100379,7 +100383,11 @@ class ModuleWrap {
         wrap.#code = linked[at + 1];
         wrap.#status = INSTANTIATED;
       }
-      at += 2;
+      if (wrap.#deferred === undefined && linked[at + 2] !== undefined) {
+        wrap.#deferred = linked[at + 2];
+        deferred.set(wrap.#key, wrap);
+      }
+      at += 3;
     }
   }
 
@@ -100484,9 +100492,13 @@ class ModuleWrap {
     this.#status = EVALUATING;
     this.#index = this.#ancestor = index++;
     stack.push(this);
-    for (const [at, linked] of this.#linked.entries()) {
-      if (this.#requests[at].phase !== kEvaluationPhase) continue;
-      let other = linked;
+    const needed = [];
+    this.#linked.forEach((other, at) => {
+      const { phase } = this.#requests[at];
+      if (phase === kDeferPhase) other.#waitingIn(new Set(), needed);
+      else if (phase === kEvaluationPhase && !needed.includes(other)) needed.push(other);
+    });
+    for (let other of needed) {
       index = other.#visit(stack, index);
       if (other.#status === EVALUATING) {
         this.#ancestor = Math.min(this.#ancestor, other.#ancestor);
@@ -100514,6 +100526,36 @@ class ModuleWrap {
       } while (wrap !== this);
     }
     return index;
+  }
+
+  // GatherAsynchronousTransitiveDependencies. What waits at a top-level await can't
+  // be put off
+  #waitingIn(seen, found) {
+    if (seen.has(this) || this.#status === EVALUATING || this.#status === EVALUATED) return;
+    seen.add(this);
+    if (this.hasTopLevelAwait) {
+      if (!found.includes(this)) found.push(this);
+      return;
+    }
+    this.#linked.forEach((other) => other.#waitingIn(seen, found));
+  }
+
+  // ReadyForSyncExecution
+  #isReady(seen) {
+    if (seen.has(this) || this.#status === EVALUATED || this.#status === ERRORED) return true;
+    seen.add(this);
+    if (this.#status !== INSTANTIATED || this.hasTopLevelAwait) return false;
+    return this.#linked.every((other) => other.#isReady(seen));
+  }
+
+  // EnsureDeferredNamespaceEvaluation
+  static evaluateDeferred(key) {
+    const wrap = deferred.get(key);
+    if (!wrap.#isReady(new Set())) {
+      throw new TypeError(`Cannot evaluate '${wrap.url}' now, as it or a module that it needs isn't done`);
+    }
+    wrap.evaluate().catch(() => {});
+    if (wrap.#status === ERRORED) throw wrap.#error;
   }
 
   #run() {
@@ -100638,7 +100680,8 @@ class ModuleWrap {
   }
 }
 
-const { markMissing, waiting } = ModuleWrap;
+const { evaluateDeferred, markMissing, waiting } = ModuleWrap;
+delete ModuleWrap.evaluateDeferred;
 delete ModuleWrap.markMissing;
 delete ModuleWrap.waiting;
 Object.setPrototypeOf(ModuleWrap.prototype, null);
