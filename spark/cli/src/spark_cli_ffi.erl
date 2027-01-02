@@ -7,6 +7,7 @@
 -export([worth_tidying/0, tidied/1]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
          homedir/0, tmpdir/0, little_endian/0, parallelism/0]).
+-export([code_name/1]).
 
 -include_lib("kernel/include/file.hrl").
 
@@ -128,9 +129,17 @@ platform() ->
         {_, Name} -> {error, atom_to_binary(Name, utf8)}
     end.
 
+%% ENOENT for enoent. string:uppercase loads a megabyte of unicode tables
+code_name(Reason) ->
+    list_to_binary([upper(C) || C <- atom_to_list(Reason)]).
+
+upper(C) when $a =< C, C =< $z -> C - 32;
+upper(C) -> C.
+
 arch() ->
     Triple = erlang:system_info(system_architecture),
-    case hd(string:split(Triple, "-")) of
+    %% string:split loads a megabyte of unicode tables
+    case lists:takewhile(fun(C) -> C =/= $- end, Triple) of
         "aarch64" -> <<"arm64">>;
         "arm64" -> <<"arm64">>;
         "x86_64" -> <<"x64">>;
