@@ -294,3 +294,16 @@ pub fn a_loop_with_no_expression_that_makes_anything_frees_its_garbage_test() {
       " <> body <> "; return 1; }"
   assert #(body, grown(source) < bound) == #(body, True)
 }
+
+// the second time it ends within the last merge
+pub fn a_long_merge_of_a_sort_frees_what_the_calls_make_test() {
+  use compare <- list.each(["compare", "compare.bind(null)"])
+  assert grown("let calls = 0, last = 0;
+       const compare = (a, b) => { if (++calls === last) throw 1; return [a][0] - [b][0]; };
+       function run(n) {
+         const numbers = Array.from({ length: n / 4 }, (_, i) => (i * 7919) % n);
+         numbers.toSorted(" <> compare <> ");
+         last = calls - 9; calls = 0;
+         try { numbers.toSorted(" <> compare <> "); } catch (e) { return e; }
+       }") < bound
+}

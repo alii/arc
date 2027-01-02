@@ -1,6 +1,6 @@
 %% sorts by the vm's own order of terms
 -module(arc_rt_sorting_ffi).
--export([plain/1, by_text/1, merge/6]).
+-export([plain/1, by_text/1, merge/7]).
 
 -include("../arc_rt_layout.hrl").
 -compile({inline, [digits_key/1, number/1]}).
@@ -61,17 +61,28 @@ number(Key) -> (Key bsr 5) div element(Key band 31, ?SCALES).
 
 by_text(Pairs) -> [Value || {_, Value} <- lists:keysort(1, Pairs)].
 
+%% calls of the comparator between two looks at whether to collect
+-define(STRETCH, 256).
+
 %% The later item goes first to the comparator, as in other engines. One that never gives
 %% 0, such as (a, b) => a < b ? -1 : 1, then keeps equal items in order
-merge(St, [L | Ls] = Left, [R | Rs] = Right, Ascending, Compare, Acc) ->
+merge(St, Left, Right, Ascending, Compare, Acc, Watch) ->
+    merge(St, Left, Right, Ascending, Compare, Acc, Watch, ?STRETCH).
+
+merge(St, [L | Ls] = Left, [R | Rs] = Right, Ascending, Compare, Acc, Watch, Rounds)
+  when Rounds > 0 ->
     {Res, St1} = Compare(St, [R, L]),
     {InOrder, St2} = if
         ?IS_NUM(Res) -> {Res >= 0, St1};
         true -> 'arc@rt@builtins@sorting':is_in_order(St1, Res)
     end,
     case InOrder of
-        Ascending -> merge(St2, Ls, Right, Ascending, Compare, [L | Acc]);
-        _ -> merge(St2, Left, Rs, Ascending, Compare, [R | Acc])
+        Ascending -> merge(St2, Ls, Right, Ascending, Compare, [L | Acc], Watch, Rounds - 1);
+        _ -> merge(St2, Left, Rs, Ascending, Compare, [R | Acc], Watch, Rounds - 1)
     end;
-merge(St, [], Right, _, _, Acc) -> {lists:reverse(Right, Acc), St};
-merge(St, Left, [], _, _, Acc) -> {lists:reverse(Left, Acc), St}.
+merge(St, [], Right, _, _, Acc, Watch, _) -> {lists:reverse(Right, Acc), Watch, St};
+merge(St, Left, [], _, _, Acc, Watch, _) -> {lists:reverse(Left, Acc), Watch, St};
+merge(St, Left, Right, Ascending, Compare, Acc, Watch, 0) ->
+    %% all that is being sorted was there before the watch began
+    {Watch1, St1} = arc_rt_gc_ffi:between_calls(St, Watch, [], 0),
+    merge(St1, Left, Right, Ascending, Compare, Acc, Watch1, ?STRETCH).

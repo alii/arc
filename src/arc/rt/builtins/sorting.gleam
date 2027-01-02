@@ -66,7 +66,8 @@ fn take_sorted(
         take_sorted(st, items, half, !ascending, compare, watch)
       let #(right, rest, watch, st) =
         take_sorted(st, rest, count - half, !ascending, compare, watch)
-      let #(merged, st) = merge(st, left, right, !ascending, compare, [])
+      let #(merged, watch, st) =
+        merge(st, left, right, !ascending, compare, [], watch)
       // all that is being sorted was there before the watch began
       let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
       #(merged, rest, watch, st)
@@ -83,7 +84,8 @@ fn merge(
   ascending: Bool,
   compare: elements.Callback,
   acc: List(JsVal),
-) -> #(List(JsVal), Agent)
+  watch: rt_gc.Watch,
+) -> #(List(JsVal), rt_gc.Watch, Agent)
 
 /// what a comparator gave for the later of two items and the earlier one. Called by
 /// name from arc_rt_sorting_ffi too

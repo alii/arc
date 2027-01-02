@@ -574,14 +574,16 @@ halves(Values, Len, Up, A, Calls, Watch) ->
     Calls1 = looked_up(A1, Calls),
     {Right, Rest1, Watch2, A2} = halves(Rest, Len - Half, not Up, A1, Calls1, Watch1),
     Calls2 = looked_up(A2, Calls1),
-    {Merged, A3} = merged(Left, Right, Calls2#calls.frame, not Up, [], A2, Calls2),
-    %% all that is being sorted was there before the watch began
-    {Watch3, A4} = arc_rt_gc_ffi:between_calls(A3, Watch2, [], 0),
-    {Merged, Rest1, Watch3, A4}.
+    {Merged, Watch3, A3} =
+        merged(Left, Right, Calls2#calls.frame, not Up, [], A2, Calls2, Watch2, ?STRETCH),
+    {Watch4, A4} = arc_rt_gc_ffi:between_calls(A3, Watch3, [], 0),
+    {Merged, Rest1, Watch4, A4}.
 
 %% the later value goes first, as in other engines. A function that never gives 0, such as
-%% (a, b) => a < b ? -1 : 1, then keeps equal values in order
-merged([L | Ls] = Left, [V | Vs] = Right, F, Up, Acc, A, Calls) ->
+%% (a, b) => a < b ? -1 : 1, then keeps equal values in order. Rounds are left until it
+%% is time to collect again, for which nothing is held: all that is being sorted was there
+%% before the watch began
+merged([L | Ls] = Left, [V | Vs] = Right, F, Up, Acc, A, Calls, Watch, Rounds) when Rounds > 0 ->
     ?R_OF([V, L]),
     {InOrder, A2} = if
         ?IS_NUM(R) -> {R >= 0, A1};
@@ -589,11 +591,15 @@ merged([L | Ls] = Left, [V | Vs] = Right, F, Up, Acc, A, Calls) ->
         true -> 'arc@rt@builtins@sorting':is_in_order(A1, R)
     end,
     case InOrder of
-        Up -> merged(Ls, Right, F1, Up, [L | Acc], A2, Calls);
-        _ -> merged(Left, Vs, F1, Up, [V | Acc], A2, Calls)
+        Up -> merged(Ls, Right, F1, Up, [L | Acc], A2, Calls, Watch, Rounds - 1);
+        _ -> merged(Left, Vs, F1, Up, [V | Acc], A2, Calls, Watch, Rounds - 1)
     end;
-merged([], Right, _, _, Acc, A, _) -> {lists:reverse(Right, Acc), A};
-merged(Left, [], _, _, Acc, A, _) -> {lists:reverse(Left, Acc), A}.
+merged([], Right, _, _, Acc, A, _, Watch, _) -> {lists:reverse(Right, Acc), Watch, A};
+merged(Left, [], _, _, Acc, A, _, Watch, _) -> {lists:reverse(Left, Acc), Watch, A};
+merged(Left, Right, _, Up, Acc, A, Calls, Watch, 0) ->
+    {Watch1, A1} = arc_rt_gc_ffi:between_calls(A, Watch, [], 0),
+    Calls1 = looked_up(A1, Calls),
+    merged(Left, Right, Calls1#calls.frame, Up, Acc, A1, Calls1, Watch1, ?STRETCH).
 
 %% forEach of a map and a set. What is added on the way gets its turn
 entries(A, Token, Obj, [Fn | More] = Args) when ?IS_HANDLE(Fn) ->
