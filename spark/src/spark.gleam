@@ -200,7 +200,8 @@ pub fn prepare(
   case made == list.length(host_functions(builtins, io)) {
     True ->
       Ok(Prepared(
-        engine: engine.collect_garbage(rt.engine),
+        // what is saved of it then comes back without a walk through all of it
+        engine: engine.collect_garbage(rt.engine) |> engine.keep_forever,
         core: rt.core,
         builtins:,
         first_function:,

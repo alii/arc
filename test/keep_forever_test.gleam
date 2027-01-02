@@ -131,3 +131,41 @@ pub fn keeping_twice_moves_the_line_test() {
   let #(seen, _) = run(eng, "later.name + shared.name")
   assert seen == "'latershared'"
 }
+
+pub fn a_snapshot_of_a_kept_engine_is_kept_test() {
+  let #(_, eng) = run(small_engine(), shared)
+  let eng = engine.keep_forever(eng)
+  let loaded = saved_and_loaded(eng)
+  assert is_kept(loaded)
+  assert live(loaded) == live(eng)
+  let #(_, loaded) =
+    run(
+      loaded,
+      "var stays = { id: 'stays' }; cache.set(stays, 'kept value'); (function () { for (var i = 0; i < 500; i++) cache.set({ i: i }, { big: [i] }); })(); churn(20000)",
+    )
+  let loaded = full_gc(loaded)
+  assert live(loaded) < live(eng) + 2 * threshold
+  let #(seen, _) =
+    run(loaded, "cache.get(stays) + shared.name + shared.list.join('')")
+  assert seen == "'kept valueshared123'"
+}
+
+pub fn a_snapshot_of_more_than_what_was_kept_is_not_kept_test() {
+  let #(_, eng) = run(small_engine(), shared)
+  let eng = engine.keep_forever(eng)
+  let #(_, written) = run(eng, "shared.list = null; 0")
+  assert !is_kept(saved_and_loaded(written))
+  let #(_, added) = run(eng, "shared.made.push({}); 0")
+  assert !is_kept(saved_and_loaded(added))
+}
+
+fn saved_and_loaded(eng: Engine(Nil)) -> Engine(Nil) {
+  let assert Ok(data) = engine.serialize(eng)
+  let assert Ok(loaded) =
+    engine.deserialize_with_hooks(data, rt_helpers.quiet_hooks())
+  loaded
+}
+
+fn is_kept(eng: Engine(Nil)) -> Bool {
+  rt_gc.is_kept_whole(engine.agent(eng))
+}
