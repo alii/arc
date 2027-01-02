@@ -409,7 +409,9 @@ pub fn maybe_collect(st: Agent) -> Agent {
     NothingHeld -> st
     HeldForJob(..) -> end_job(st)
   }
-  case is_due(st) {
+  // one in a run leaves what was made before the run
+  let was_asked = st.store.meta.minors_since_major >= always_major
+  case is_due(st) || was_asked {
     True -> {
       let st =
         collect_some(st, []) |> resting_code.let_go |> forget_dead_units([])
@@ -455,7 +457,7 @@ pub fn is_due(st: Agent) -> Bool {
   st.next_id >= st.gc_at
 }
 
-/// a full gc at the next point where one can run
+/// a gc at the next point where one can run, and a full one before the next turn
 pub fn collect_soon(st: Agent) -> Agent {
   let store = st.store
   let meta = types.StoreMeta(..store.meta, minors_since_major: always_major)
@@ -1051,12 +1053,12 @@ fn collect_above(
     use #(acc, weak), id <- list.fold(older, #(roots, weak))
     case arena.get_option(id, cells), arena.get_option(id, before) {
       Some(cell), Some(before) if full -> #(
-        diff_cells(without_weak_values(before), without_weak_values(cell), acc),
+        diff_cells(without_weak(before), without_weak(cell), acc),
         weak,
       )
       Some(cell), Some(before) -> #(diff_cells(before, cell, acc), weak)
       Some(cell), None if full -> #(
-        cell_refs(without_weak_values(cell), acc),
+        cell_refs(without_weak(cell), acc),
         case is_weak_cell(cell) {
           True -> [id, ..weak]
           False -> weak
@@ -1085,7 +1087,7 @@ fn collect_above(
       Some(cell) ->
         case full || holds_weak_targets(cell) {
           True -> #(
-            arena.set(id, prune_weak_cell(cell, is_live), kept),
+            arena.set(id, prune_weak_cell(cell, w, live), kept),
             push_cleanups(cell, is_live, cleanups),
           )
           False -> unchanged
@@ -1144,11 +1146,22 @@ pub fn is_weak_cell(cell: Cell) -> Bool {
   }
 }
 
-// called by name from arc_rt_gc_ffi
-pub fn without_weak_values(cell: Cell) -> Cell {
+/// what a cell keeps alive by itself. Called by name from arc_rt_gc_ffi
+pub fn without_weak(cell: Cell) -> Cell {
   case cell {
     SObject(kind: WeakMapObj(..), ..) ->
       SObject(..cell, kind: WeakMapObj(entries: dict.new()))
+    SObject(kind: WeakSetObj(..), ..) ->
+      SObject(..cell, kind: WeakSetObj(entries: dict.new()))
+    SObject(kind: WeakRefObj(..), ..) ->
+      SObject(..cell, kind: WeakRefObj(target: None))
+    SObject(kind: FinalizationRegistryObj(callback:, registrations:), ..) -> {
+      let registrations = {
+        use r <- list.map(registrations)
+        Registration(..r, target: types.mk_undefined(), unregister_token: None)
+      }
+      SObject(..cell, kind: FinalizationRegistryObj(callback:, registrations:))
+    }
     _ -> cell
   }
 }
@@ -1187,22 +1200,13 @@ fn mark_by_key(
 fn is_marked(id: Int, marks: arena.Marks) -> Bool
 
 // drop weak entries and registrations whose target died
-fn prune_weak_cell(cell: Cell, is_live: fn(Int) -> Bool) -> Cell {
+fn prune_weak_cell(cell: Cell, w: Int, marks: arena.Marks) -> Cell {
+  let is_live = fn(id) { id < w || is_marked(id, marks) }
   case cell {
     SObject(kind: WeakMapObj(entries:), ..) ->
-      SObject(
-        ..cell,
-        kind: WeakMapObj(
-          entries: live_entries(entries, weak_key_live(_, is_live)),
-        ),
-      )
+      SObject(..cell, kind: WeakMapObj(live_entries(entries, w, marks)))
     SObject(kind: WeakSetObj(entries:), ..) ->
-      SObject(
-        ..cell,
-        kind: WeakSetObj(
-          entries: live_entries(entries, weak_key_live(_, is_live)),
-        ),
-      )
+      SObject(..cell, kind: WeakSetObj(live_entries(entries, w, marks)))
     SObject(kind: FinalizationRegistryObj(callback:, registrations:), ..) -> {
       let registrations =
         list.filter(registrations, fn(r) {
@@ -1228,17 +1232,12 @@ fn prune_weak_cell(cell: Cell, is_live: fn(Int) -> Bool) -> Cell {
   }
 }
 
-fn weak_key_live(k: JsVal, is_live: fn(Int) -> Bool) -> Bool {
-  case classify(k) {
-    KHandle(h) -> is_live(handle_id(h))
-    _ -> True
-  }
-}
-
+// an entry goes with its key
 @external(erlang, "arc_rt_gc_ffi", "live_entries")
 fn live_entries(
   entries: Dict(JsVal, v),
-  is_live: fn(JsVal) -> Bool,
+  w: Int,
+  marks: arena.Marks,
 ) -> Dict(JsVal, v)
 
 fn weak_live(v: JsVal, is_live: fn(Int) -> Bool) -> Option(JsVal) {

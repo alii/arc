@@ -732,12 +732,21 @@
 -define(ELEMENTS_PER_CELL_BITS, 4).
 
 %% and so does this much text. It's made faster than what fills an array
--define(TEXT_PER_CELL_BITS, 12).
-%% less than that is taken for what an object may have
--define(LONG_TEXT, (1 bsl ?TEXT_PER_CELL_BITS)).
+-define(TEXT_PER_CELL_BITS, 11).
+%% a shorter one is taken for what an object may have
+-define(LONG_TEXT, 4096).
+%% whether V is such a text, in either form
+-define(IS_LONG_STR(V), byte_size(V) >= ?LONG_TEXT; byte_size(element(2, V)) >= ?LONG_TEXT).
 
-%% whether ?JOINED(X, Y) is a copy of a long Y, where a long X may only grow
--define(COPIES_LONG(X, Y), byte_size(Y) >= ?LONG_TEXT, byte_size(X) < byte_size(Y)).
+%% whether an operator that gave the long text V took new room for it, where Room is
+%% how much there is of the binary V is in. An append that finds no room behind its
+%% first part copies that and takes twice what it needs, and the next ones fill the rest
+-define(NEW_ROOM(Room, V), Room =:= 2 * byte_size(V); Room =:= byte_size(V)).
+-ifdef(ATOMVM).
+-define(ROOM_OF(V), byte_size(V)).
+-else.
+-define(ROOM_OF(V), binary:referenced_byte_size(V)).
+-endif.
 
 %% the agent after an array grew, which brings the next collection nearer
 -define(GROWN(St, Was, Len),

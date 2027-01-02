@@ -168,6 +168,21 @@ fn peephole(code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
       ..rest
     ] -> peephole(rest, [IrFinal(opcode.PutBoxed(i)), ..acc])
 
+    // the same after super(), and where the function ends there
+    [
+      IrFinal(opcode.Dup),
+      IrFinal(opcode.PutLocalCheckInit(_) as bind),
+      IrFinal(opcode.Pop),
+      ..rest
+    ] -> peephole(rest, [IrFinal(bind), ..acc])
+    [
+      IrFinal(opcode.Dup),
+      IrFinal(opcode.PutLocalCheckInit(_) as bind),
+      IrFinal(opcode.PushConst(_)) as value,
+      IrFinal(opcode.Return) as return,
+      ..rest
+    ] -> peephole(rest, [return, value, IrFinal(bind), ..acc])
+
     // seed immediately overwritten
     [
       IrFinal(opcode.PushConst(_)),

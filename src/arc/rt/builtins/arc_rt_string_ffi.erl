@@ -5,7 +5,7 @@
 
 -include("../arc_rt_layout.hrl").
 
--compile({inline, [joined/2]}).
+-compile({inline, [padded/2]}).
 
 %% nothing longer is made here, so no limit on strings can be passed
 -define(MAX_ANSWER, 1048576).
@@ -57,15 +57,15 @@ ascii_method(string_prototype_repeat, S, [N])
   when ?IS_INT(N), N >= 0, byte_size(S) * N =< ?MAX_ANSWER ->
     arc_rt_utf8_ffi:repeat(S, N);
 ascii_method(string_prototype_pad_start, S, [To]) when ?IS_INT(To), To =< ?MAX_ANSWER ->
-    joined(filler(To - byte_size(S), <<" ">>), S);
+    padded(filler(To - byte_size(S), <<" ">>), S);
 ascii_method(string_prototype_pad_start, S, [To, With])
   when ?IS_INT(To), To =< ?MAX_ANSWER, is_binary(With) ->
-    joined(filler(To - byte_size(S), With), S);
+    padded(filler(To - byte_size(S), With), S);
 ascii_method(string_prototype_pad_end, S, [To]) when ?IS_INT(To), To =< ?MAX_ANSWER ->
-    joined(S, filler(To - byte_size(S), <<" ">>));
+    padded(S, filler(To - byte_size(S), <<" ">>));
 ascii_method(string_prototype_pad_end, S, [To, With])
   when ?IS_INT(To), To =< ?MAX_ANSWER, is_binary(With) ->
-    joined(S, filler(To - byte_size(S), With));
+    padded(S, filler(To - byte_size(S), With));
 ascii_method(string_prototype_includes, S, [Search]) when is_binary(Search) ->
     index_of(S, Search, 0) >= 0;
 ascii_method(string_prototype_starts_with, S, [Search]) when is_binary(Search) ->
@@ -84,18 +84,23 @@ ascii_method(string_prototype_to_string, S, _) -> S;
 ascii_method(string_prototype_value_of, S, _) -> S;
 ascii_method(_, _, _) -> miss.
 
-joined(A, B) -> ?JOINED(A, B).
+%% in one piece, as ?JOINED would leave room for as much again
+padded(A, B) ->
+    Size = byte_size(A),
+    <<A:Size/binary, B/binary>>.
 
 %% what the builtin Which made in St, which brings the next collection nearer when it
 %% is a long text. A piece of a text, or one that was there, takes nothing new
-made({V, St} = Made, Which) when is_binary(V) ->
-    case byte_size(V) >= ?LONG_TEXT andalso makes_text(Which) of
-        true -> {V, arc_rt_store_ffi:weighed_text(St, byte_size(V))};
+made({V, St} = Made, Which) when byte_size(V) >= ?LONG_TEXT ->
+    case makes_text(Which) of
+        true -> {V, arc_rt_store_ffi:with_made(St, V)};
+        by_append -> {V, arc_rt_store_ffi:with_joined(St, V)};
         false -> Made
     end;
-made({{?STR_TAG, Text, _, _} = V, St} = Made, Which) ->
-    case byte_size(Text) >= ?LONG_TEXT andalso makes_text(Which) of
-        true -> {V, arc_rt_store_ffi:weighed_text(St, byte_size(Text))};
+made({{?STR_TAG, Text, _, _} = V, St} = Made, Which) when byte_size(Text) >= ?LONG_TEXT ->
+    case makes_text(Which) of
+        true -> {V, arc_rt_store_ffi:with_made(St, Text)};
+        by_append -> {V, arc_rt_store_ffi:with_joined(St, Text)};
         false -> Made
     end;
 made(Made, _) -> Made.
@@ -107,8 +112,21 @@ makes_text(string_prototype_to_lower_case) -> true;
 makes_text(string_prototype_to_upper_case) -> true;
 makes_text(string_prototype_normalize) -> true;
 makes_text(string_raw) -> true;
+makes_text(string_from_char_code) -> true;
+makes_text(string_from_code_point) -> true;
 makes_text({json_stringify, _}) -> true;
 makes_text(array_prototype_join) -> true;
+makes_text(string_prototype_concat) -> by_append;
+makes_text(string_prototype_pad_start) -> by_append;
+makes_text(string_prototype_pad_end) -> by_append;
+makes_text(global_encode_uri) -> true;
+makes_text(global_encode_uri_component) -> true;
+makes_text(global_decode_uri) -> true;
+makes_text(global_decode_uri_component) -> true;
+makes_text(global_escape) -> true;
+makes_text(global_unescape) -> true;
+%% it may be one that the host has kept, and then this takes it for more than it is
+makes_text(by_host) -> true;
 makes_text(_) -> false.
 
 filler(Needed, With) when Needed =< 0; With =:= <<>> -> <<>>;

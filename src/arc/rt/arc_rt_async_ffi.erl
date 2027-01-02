@@ -106,8 +106,10 @@ promise_data(St, Id) ->
 
 set_promise(St, Promise, Cell, State, Handled) ->
     case Cell of
-        {?SPROMISE_TAG, _, Proto, _} when element(1, State) =/= ?PROMISEPENDING_TAG;
-                                          element(3, State) =:= 0 ->
+        {?SPROMISE_TAG, _, Proto, _}
+          when element(1, State) =/= ?PROMISEPENDING_TAG;
+               %% has no place for one that is handled before it is settled or listened to
+               element(3, State) =:= 0, not Handled orelse element(2, State) =/= [] ->
             put_promise(St, Promise, arc_rt_store_ffi:small_promise(State, Handled, Proto));
         _ ->
             Cell1 = setelement(?SOBJECT_KIND, arc_rt_store_ffi:opened(Cell),

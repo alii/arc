@@ -15,12 +15,20 @@ const few = 1000
 
 const many = 8000
 
-fn cost(start: Engine(Nil), body: String, n: Int) -> Int {
-  // collecting often brings out at these sizes what would take far larger ones
+// collecting often brings out at these sizes what would take far larger ones
+fn collecting_often(start: Engine(Nil)) -> Engine(Nil) {
   let #(Nil, eng) = {
     use ctx <- engine.with_context(start)
     #(Nil, host.Context(..ctx, agent: rt_gc.set_threshold(ctx.agent, 64)))
   }
+  eng
+}
+
+fn cost(start: Engine(Nil), body: String, n: Int) -> Int {
+  cost_as_it_is(collecting_often(start), body, n)
+}
+
+fn cost_as_it_is(eng: Engine(Nil), body: String, n: Int) -> Int {
   let source =
     "function noop() {} (function (n) {"
     <> body
@@ -37,10 +45,14 @@ fn assert_linear(body: String) -> Nil {
 }
 
 fn assert_linear_from(start: Engine(Nil), body: String) -> Nil {
-  let _loads_what_it_needs = cost(start, body, 1)
-  let fixed = cost(start, body, 0)
-  let small = { cost(start, body, few) - fixed } / few
-  let large = { cost(start, body, many) - fixed } / many
+  assert_linear_as_it_is(collecting_often(start), body)
+}
+
+fn assert_linear_as_it_is(eng: Engine(Nil), body: String) -> Nil {
+  let _loads_what_it_needs = cost_as_it_is(eng, body, 1)
+  let fixed = cost_as_it_is(eng, body, 0)
+  let small = { cost_as_it_is(eng, body, few) - fixed } / few
+  let large = { cost_as_it_is(eng, body, many) - fixed } / many
   assert large < small * 2
 }
 
@@ -268,7 +280,9 @@ pub fn trimming_what_is_left_test() {
 }
 
 pub fn padding_and_joining_text_test() {
-  assert_linear(
+  // each round makes a new text, and that brings the next collection nearer
+  assert_linear_as_it_is(
+    engine.new(),
     "let text = 'é'; for (let i = 0; i < n; i++) text = text.padStart(i + 1, 'é')",
   )
   assert_linear(
@@ -286,5 +300,15 @@ pub fn listing_what_a_proxy_has_test() {
     "const o = {}; for (let i = 0; i < n; i++) o['k' + i] = i;
      const ownKeys = t => Reflect.ownKeys(t);
      Object.keys(new Proxy(o, { ownKeys })); Object.keys(new Proxy(Object.freeze(o), { ownKeys }))",
+  )
+}
+
+pub fn writes_under_an_array_with_many_methods_test() {
+  assert_linear(
+    "const methods = Object.create(Array.prototype);
+    for (let i = 0; i < n; i++) methods['m' + i] = noop;
+    function List() { this.length = 0; this.name = 'list'; this['k' + this.length] = 1 }
+    List.prototype = methods;
+    for (let i = 0; i < n; i++) new List()",
   )
 }

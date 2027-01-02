@@ -173,16 +173,32 @@ Name(X, St, ?ENV, N, Pc, Y, Op) when is_float(X) ->
 Name(X, St, ?ENV, N, Pc, Y, Op) when ?IS_INT(X), is_float(Y) ->
     Name(float(X), St, ?ENV, N, Pc, Y, Op)).
 
+%% both go on with V, which an op has made and which may be long. No cell changes
+-define(JOINED_GO(N, V, St),
+        N(V, St, F, L, arc_rt_store_ffi:with_joined(A, V), ?NEAR, C, ?RS)).
+-define(WEIGHED_GO(N, V, St, Bytes),
+        N(V, St, F, L, arc_rt_store_ffi:weighed_text(A, Bytes), ?NEAR, C, ?RS)).
+
 ?FLOATS(add, X + Y);
 add(X, St, ?ENV, N, _, Y, _) when is_binary(X), is_binary(Y) ->
     V = ?JOINED(X, Y),
-    if ?COPIES_LONG(X, Y) ->
-            ?GO(N, V, St, arc_rt_store_ffi:weighed_text(A, byte_size(Y)));
-        true -> ?GO(N, V, St)
+    if byte_size(V) < ?LONG_TEXT -> ?GO(N, V, St);
+        true ->
+            case ?ROOM_OF(V) of
+                Room when ?NEW_ROOM(Room, V) -> ?WEIGHED_GO(N, V, St, Room);
+                _ -> ?GO(N, V, St)
+            end
     end;
 add(X, St, ?ENV, N, _, Y, _) when is_binary(X), ?IS_INT(Y) ->
     Digits = integer_to_binary(Y),
-    ?GO(N, ?JOINED(X, Digits), St);
+    V = ?JOINED(X, Digits),
+    if byte_size(V) < ?LONG_TEXT -> ?GO(N, V, St);
+        true ->
+            case ?ROOM_OF(V) of
+                Room when ?NEW_ROOM(Room, V) -> ?WEIGHED_GO(N, V, St, Room);
+                _ -> ?GO(N, V, St)
+            end
+    end;
 add(X, St, ?ENV, N, Pc, Y, Op) -> general(X, St, ?ENV, N, Pc, Y, Op).
 
 ?FLOATS(sub, X - Y);
@@ -238,6 +254,8 @@ general(X, St, ?ENV, N, Pc, Y, Op) ->
     case V of
         miss when X =:= js_tdz; Y =:= js_tdz -> ?CORE:tdz(X, St, ?ENV, Pc);
         miss -> ?CORE:via({bin_op, Op}, [Y, X | St], ?ENV, N, Pc, c);
+        _ when ?IS_LONG_STR(V) ->
+            ?JOINED_GO(N, V, St);
         _ -> ?GO(N, V, St)
     end.
 
@@ -319,10 +337,14 @@ Name(X, St, ?ENV, N, Pc, Y, Op, D) when ?IS_INT(X), is_float(Y) ->
 ?FLOATS_PUT(add_put, X + Y);
 add_put(X, St, ?ENV, N, _, Y, _, D) when is_binary(X), is_binary(Y) ->
     V = ?JOINED(X, Y),
-    if ?COPIES_LONG(X, Y) ->
-            written(X, St, F, L, arc_rt_store_ffi:weighed_text(A, byte_size(Y)), ?FAR, C, ?RS,
-                    N, V, D);
-        true -> ?WR(D, V, N, X, St)
+    if byte_size(V) < ?LONG_TEXT -> ?WR(D, V, N, X, St);
+        true ->
+            case ?ROOM_OF(V) of
+                Room when ?NEW_ROOM(Room, V) ->
+                    written(X, St, F, L, arc_rt_store_ffi:weighed_text(A, Room), ?NEAR, C, ?RS,
+                            N, V, D);
+                _ -> ?WR(D, V, N, X, St)
+            end
     end;
 add_put(X, St, ?ENV, N, Pc, Y, Op, D) -> general_put(X, St, ?ENV, N, Pc, Y, Op, D).
 
@@ -350,6 +372,8 @@ general_put(X, St, ?ENV, N, Pc, Y, Op, D) ->
     case calculated(A, Op, X, Y) of
         miss when X =:= js_tdz; Y =:= js_tdz -> ?CORE:tdz(X, St, ?ENV, Pc);
         miss -> ?CORE:via({bin_op, Op}, [Y, X | St], ?ENV, ?CORE:store_top(D, N), Pc, c);
+        V when ?IS_LONG_STR(V) ->
+            written(X, St, F, L, arc_rt_store_ffi:with_joined(A, V), ?NEAR, C, ?RS, N, V, D);
         V -> ?WR(D, V, N, X, St)
     end.
 

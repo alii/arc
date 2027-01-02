@@ -321,10 +321,17 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
             _ -> Walk(Recv, St, ?ENV1, More, Id, K, ?CELLS(A), Above, ?MAX_PROTO_HOPS)
         end).
 -define(CALL_ON_KNOWN,
-        ?ON_KNOWN(?CALL_METHOD(P =:= At, Place, Id1,
+        ?ON_KNOWN(?CALL_METHOD(_, P =:= At, Place, Id1,
                                ?CALLS:call(Method, St, ?ENV1, Site, Args, Recv),
                                ?ON_ABOVE(call_walk_hashed, ?CALL_MORE, ?CALL_FOUND, ?CALL_MISSED,
                                          ?CALL_MISSED)),
+                  call(Recv, St, ?ENV1, ?CALL_MORE, Id, K))).
+%% the object has the method itself
+-define(CALL_OWN_KNOWN,
+        ?OWN_SLOT(begin
+                      Method = V,
+                      ?CALL_METHOD(Method, true, Place, Id1, ?CALL_FOUND, ?CALL_FOUND)
+                  end,
                   call(Recv, St, ?ENV1, ?CALL_MORE, Id, K))).
 -define(GET_ON_KNOWN,
         ?ON_KNOWN(case element(Place, ?CALLEES(A)) of
@@ -403,6 +410,10 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
             _ -> Slow
         end).
 -define(CALL_SLOW, call(Recv, St, ?ENV1, ?CALL_MORE, Id, K)).
+%% the same where the method is likely one of the program's own
+-define(THIS_KNOWN,
+        ?CALL_METHOD(_, true, Place, Id1, ?CALLS:call(Method, St, ?ENV1, Site, Args, Recv),
+                     ?CALL_SLOW)).
 
 get_field({_, Id, _} = K, {Seen, At}, N, Pc) when ?IS_OP(N), ?HAS_SLOT(Seen, At) ->
     fun(Recv, St, ?ENV) -> ?OWN_SLOT(?PUSH_FOUND, get(Recv, St, ?ENV1, N, Pc, Id, K)) end;
@@ -521,16 +532,20 @@ call(Recv, St, ?ENV, Site, Args, Id, K) ->
 field_call({_, Id, _} = K, {Seen, At}, Site) when ?HAS_SLOT(Seen, At), ?IS_SITE(Site) ->
     Args = [],
     fun(Recv, St, ?ENV) -> ?OWN_SLOT(?CALL_FOUND, call(Recv, St, ?ENV1, ?CALL_MORE, Id, K)) end;
+field_call({_, Id, _} = K, {own, Seen, At, Place, Id1}, {Next, Pc1, _, Mode} = Site)
+  when ?HAS_SLOT(Seen, At), ?IS_SITE(Site) ->
+    Args = [],
+    fun(Recv, St, ?ENV) -> ?CALL_OWN_KNOWN end;
 field_call({_, Id, _} = K, {Seen, -1}, Site) when is_integer(Seen), ?IS_SITE(Site) ->
     Args = [],
     fun(Recv, St, ?ENV) -> ?CALL_ON_PROTO end;
-field_call({_, Id, _} = K, {Is, At, {Method, Place, Id1}}, Site)
+field_call({_, Id, _} = K, {Is, At, {Method, Place, Id1}}, {Next, Pc1, _, Mode} = Site)
   when ?IS_SITE(Site), is_atom(Is) ->
     Args = [],
     case Is of
         string -> fun(Recv, St, ?ENV) -> ?ON_STRING(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW) end;
         closure -> fun(Recv, St, ?ENV) -> ?ON_CLOSURE(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW) end;
-        this -> fun(Recv, St, ?ENV) -> ?ON_THIS(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW) end;
+        this -> fun(Recv, St, ?ENV) -> ?ON_THIS(?THIS_KNOWN, ?CALL_SLOW) end;
         _ -> fun(Recv, St, ?ENV) -> ?ON_UNSHAPED(Is, ?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW) end
     end;
 field_call({_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, {Next, Pc1, _, Mode} = Site)
@@ -555,10 +570,13 @@ field_call1({_, Id, _} = K, {Seen, At}, J, Site)
     fun(Recv, St, ?ENV) ->
         ?WITH_ARG(?OWN_SLOT(?CALL_FOUND, call(Recv, St, ?ENV1, ?CALL_MORE, Id, K)))
     end;
+field_call1({_, Id, _} = K, {own, Seen, At, Place, Id1}, J, {Next, Pc1, _, Mode} = Site)
+  when ?HAS_SLOT(Seen, At), ?IS_PLACE(J), ?IS_SITE(Site) ->
+    fun(Recv, St, ?ENV) -> ?WITH_ARG(?CALL_OWN_KNOWN) end;
 field_call1({_, Id, _} = K, {Seen, -1}, J, Site)
   when is_integer(Seen), ?IS_PLACE(J), ?IS_SITE(Site) ->
     fun(Recv, St, ?ENV) -> ?WITH_ARG(?CALL_ON_PROTO) end;
-field_call1({_, Id, _} = K, {Is, At, {Method, Place, Id1}}, J, Site)
+field_call1({_, Id, _} = K, {Is, At, {Method, Place, Id1}}, J, {Next, Pc1, _, Mode} = Site)
   when ?IS_PLACE(J), ?IS_SITE(Site), is_atom(Is) ->
     case Is of
         string ->
@@ -571,7 +589,7 @@ field_call1({_, Id, _} = K, {Is, At, {Method, Place, Id1}}, J, Site)
             end;
         this ->
             fun(Recv, St, ?ENV) ->
-                ?WITH_ARG(?ON_THIS(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW))
+                ?WITH_ARG(?ON_THIS(?THIS_KNOWN, ?CALL_SLOW))
             end;
         _ ->
             fun(Recv, St, ?ENV) ->
@@ -597,11 +615,16 @@ local_field_call(I, {_, Id, _} = K, {Seen, At}, S, Site)
         Recv = ?RD(I),
         ?OWN_SLOT(?CALL_FOUND, call(Recv, St, ?ENV1, ?CALL_MORE, Id, K))
     end);
+local_field_call(I, {_, Id, _} = K, {own, Seen, At, Place, Id1}, S, {Next, Pc1, _, Mode} = Site)
+  when ?HAS_SLOT(Seen, At), ?IS_PLACE(I), ?IS_SITE(Site) ->
+    Args = [],
+    ?PUSHING(S, begin Recv = ?RD(I), ?CALL_OWN_KNOWN end);
 local_field_call(I, {_, Id, _} = K, {Seen, -1}, S, Site)
   when is_integer(Seen), ?IS_PLACE(I), ?IS_SITE(Site) ->
     Args = [],
     ?PUSHING(S, begin Recv = ?RD(I), ?CALL_ON_PROTO end);
-local_field_call(I, {_, Id, _} = K, {Is, At, {Method, Place, Id1}}, S, Site)
+local_field_call(I, {_, Id, _} = K, {Is, At, {Method, Place, Id1}}, S,
+                 {Next, Pc1, _, Mode} = Site)
   when ?IS_PLACE(I), ?IS_SITE(Site), is_atom(Is) ->
     Args = [],
     case Is of
@@ -618,7 +641,7 @@ local_field_call(I, {_, Id, _} = K, {Is, At, {Method, Place, Id1}}, S, Site)
         this ->
             ?PUSHING(S, begin
                 Recv = ?RD(I),
-                ?ON_THIS(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW)
+                ?ON_THIS(?THIS_KNOWN, ?CALL_SLOW)
             end);
         _ ->
             ?PUSHING(S, begin

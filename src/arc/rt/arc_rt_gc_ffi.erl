@@ -1,7 +1,7 @@
 -module(arc_rt_gc_ffi).
--export([live_entries/2, push_refs/2, push_props_refs/2,
+-export([push_refs/2, push_props_refs/2,
          cell_refs/2, diff_cells/3, diff_refs/3, diffed/1, mark/4, mark_by_key/4,
-         is_marked/2, between_calls/4]).
+         is_marked/2, live_entries/3, between_calls/4]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -173,16 +173,6 @@ weak_value(Id, Refs, W, Marks, Ids, Cells) when ?IS_HANDLE(Id), Id >= W ->
     end;
 weak_value(_, Refs, _, _, Ids, Cells) -> {Refs ++ Ids, Cells}.
 
-%% the same map if no key has died
-live_entries(Entries, IsLive) ->
-    case all_live(maps:next(maps:iterator(Entries)), IsLive) of
-        true -> Entries;
-        false -> maps:filter(fun(Key, _) -> IsLive(Key) end, Entries)
-    end.
-
-all_live({Key, _, Rest}, IsLive) -> IsLive(Key) andalso all_live(maps:next(Rest), IsLive);
-all_live(none, _) -> true.
-
 reach(Ids, Cells, W, Marks, N, Weak) -> mark(Ids, Cells, W, -1, 0, Marks, N, Weak).
 
 mark([Id | Rest], Cells, W, Ix, Bits, Marks, N, Weak) when ?IS_CELL_ID(Id), Id >= W ->
@@ -250,7 +240,7 @@ visit_other(Id, Cell, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
         false -> {Cell, Weak};
         true ->
             case Weak of
-                {by_key, Ids} -> {'arc@rt@gc':without_weak_values(Cell), {by_key, [Id | Ids]}};
+                {by_key, Ids} -> {'arc@rt@gc':without_weak(Cell), {by_key, [Id | Ids]}};
                 Ids -> {Cell, [Id | Ids]}
             end
     end,
@@ -321,6 +311,23 @@ past_highest(Marks) ->
 
 width(0, N) -> N;
 width(Bits, N) -> width(Bits bsr 1, N + 1).
+
+%% most of the time none are dead. The table stays as it is then, since a new one would take
+%% as much memory again
+live_entries(Entries, W, Marks) ->
+    Dead = maps:fold(
+        fun(Id, _, Ids) ->
+            case is_dead(Id, W, Marks) of
+                true -> [Id | Ids];
+                false -> Ids
+            end
+        end, [], Entries),
+    case length(Dead) > map_size(Entries) div 2 of
+        true -> maps:filter(fun(Id, _) -> not is_dead(Id, W, Marks) end, Entries);
+        false -> lists:foldl(fun maps:remove/2, Entries, Dead)
+    end.
+
+is_dead(Key, W, Marks) -> ?IS_HANDLE(Key) andalso Key >= W andalso not is_marked(Key, Marks).
 
 is_marked(Id, Marks) ->
     Ix = ?MARK_NO(Id),

@@ -8,7 +8,8 @@
 %% a builtin that is {builtin, token}
 %% The first place is no site's. It holds
 %%   the next number
-%%   places by what was looked up: a function, or {prototype, key}
+%%   places by what was looked up: a function, {prototype, key}, {function, new}, or
+%%     {class made for, {super, function}}
 %%   places by function
 %%   by prototype, what was looked up through it, and the shape it had before
 %%   the free places
@@ -173,7 +174,11 @@ keep(Callees0, Cells) ->
     end,
     {Next, Places, ByFn, Watched, Free} = element(1, Callees),
     Dead = [Sought || Sought <- maps:keys(Places),
-                      not Lives(case Sought of {P, _} -> P; _ -> Sought end)],
+                      not case Sought of
+                              {Target, {super, Fn}} -> Lives(Target) andalso Lives(Fn);
+                              {P, _} -> Lives(P);
+                              _ -> Lives(Sought)
+                          end],
     case {Dead, maps:filter(fun(P, _) -> Lives(P) end, Watched)} of
         {[], Watched} -> Callees;
         {_, Watched1} ->

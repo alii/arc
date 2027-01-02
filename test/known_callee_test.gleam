@@ -228,6 +228,80 @@ pub fn new_gives_what_the_constructor_says_test() {
   ") == "'even,odd,x,RangeError,TypeError,TypeError,odd,TypeError,'"
 }
 
+pub fn a_class_that_is_called_as_a_method_throws_test() {
+  assert result(sites <> "
+    class B { constructor() { ran++ } }
+    var ran = 0;
+    each(() => new B());
+    class A {}
+    A.prototype.K = B;
+    const inherits = new A(), owns = { K: B }, keeps = class { static K = B };
+    const name = (call) => { try { return call() } catch (e) { return e.name } };
+    const x = 1;
+    [inherits, owns, keeps].map((o) => each(() => name(() => o.K())) + each(() => name(() => o.K(x)))).join() + ran
+  ") == "'TypeErrorTypeError,TypeErrorTypeError,TypeErrorTypeError40'"
+}
+
+pub fn super_goes_to_the_parent_there_is_now_test() {
+  assert result(sites <> "
+    const show = (o) => o && typeof o === 'object' ? JSON.stringify(o) : o;
+    const classes = () => {
+      class B { constructor(a) { this.a = a } m(x) { return 'B' + x } }
+      class C extends B { constructor(a) { super(a); this.c = 1 } m(x) { return 'C' + super.m(x) } }
+      class D extends C {}
+      return { B, C, D };
+    };
+    const changes = [
+      ({ C }) => Object.setPrototypeOf(C, class { constructor(a) { this.x = a } }),
+      ({ C }) => Object.setPrototypeOf(C, function (a) { this.f = a }),
+      ({ C }) => Object.setPrototypeOf(C, () => 1),
+      ({ C }) => Object.setPrototypeOf(C.prototype, { m: (x) => 'X' + x }),
+      ({ B }) => { B.prototype.m = (x) => 'Y' + x },
+      ({ B }) => { delete B.prototype.m },
+      ({ B, C }) => { B.count = C.count = 1 },
+    ];
+    changes.map((change) => {
+      const all = classes(), { C, D } = all;
+      const use = () => { try { const o = new C(1), d = new D(2); return show(o) + show(d) + o.m(3) + d.m(4) } catch (e) { return e.name } };
+      const before = each(use);
+      change(all);
+      return [before === '{\"a\":1,\"c\":1}{\"a\":2,\"c\":1}CB3CB4', each(use)];
+    }).join(' ')
+  ") == "'true,{\"x\":1,\"c\":1}{\"x\":2,\"c\":1}CB3CB4 true,{\"f\":1,\"c\":1}{\"f\":2,\"c\":1}CB3CB4 true,TypeError true,{\"a\":1,\"c\":1}{\"a\":2,\"c\":1}CX3CX4 true,{\"a\":1,\"c\":1}{\"a\":2,\"c\":1}CY3CY4 true,TypeError true,{\"a\":1,\"c\":1}{\"a\":2,\"c\":1}CB3CB4'"
+}
+
+pub fn super_makes_an_object_for_the_class_that_was_asked_for_test() {
+  assert result(sites <> "
+    class A { constructor(x) { if (x === 1) return { odd: 1 }; this.t = new.target.name } }
+    class S extends A { constructor(x) { const r = super(x); this.same = r === this } }
+    class T extends S { constructor(x) { super(x); if (x === 2) return 5; if (x === 3) return { t: 3 } } }
+    class U extends S { constructor(x) { if (x) super(x) } }
+    class V extends S { constructor(x) { super(x); if (x > 2) super(x) } }
+    class W extends S { constructor(x) { const f = () => super(x); f() } }
+    const made = (K, x) => { try { return JSON.stringify(new K(x)) } catch (e) { return e.name } };
+    const kinds = [0, 1, 2].map((i) => class extends A { constructor() { super(); this.i = i } });
+    let i = 0;
+    [T, U, V, W].map((K) => [0, 1, 2, 3].map((x) => each(() => made(K, x))).join()).join(' ').replaceAll('\"', '').replaceAll(',same:true', '')
+      + each(() => { const K = kinds[i++ % 3], o = new K(); return o.i + String(Object.getPrototypeOf(o) === K.prototype) })
+  ") == "'{t:T},{odd:1},TypeError,{t:3} ReferenceError,{odd:1},{t:U},{t:U} {t:V},{odd:1},{t:V},ReferenceError {t:W},{odd:1},{t:W},{t:W}0true,1true,2true'"
+}
+
+pub fn a_call_that_ends_a_strict_function_goes_back_to_its_caller_test() {
+  assert result(sites <> "(function () { 'use strict';
+    const g = (a, b) => [a, b].join(), ends = (a) => g(a, 1), boom = () => { throw new TypeError('x') };
+    const tries = (f) => { try { return f() } catch (e) { return e.name } finally { ran++ } };
+    let ran = 0;
+    const even = (n) => n === 0 ? true : odd(n - 1), odd = (n) => n === 0 ? false : even(n - 1);
+    class G { constructor() { return this.make() } make() { return { made: 1 } } }
+    const o = { f() { return this === o }, h() { return this.f() }, i() { const f = this.f; return f() } };
+    const lib = { f: (x) => 'one' + x, call(x) { return this.f(x) } };
+    const seen = [each(() => ends(7)), each(() => tries(boom)), ran, each(() => even(51)) + even(9001), each(() => new G().made),
+      each(() => o.h()), each(() => o.i()), each(() => lib.call(1))];
+    lib.f = (x) => 'two' + x;
+    return [...seen, each(() => lib.call(1))].join(' ');
+  })()") == "'7,1 TypeError 40 falsefalse 1 true false one1 two1'"
+}
+
 // what such a variable holds is kept with the code that reads it
 pub fn a_variable_written_once_is_read_as_it_is_test() {
   assert result(sites <> "
