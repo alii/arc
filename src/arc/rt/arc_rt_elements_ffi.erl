@@ -150,7 +150,7 @@ packed(M, N) ->
 
 %% the highest index, unless there is one from Most up
 highest({I, _, _}, Most, _) when I >= Most -> none;
-highest({I, _, Next}, Most, High) -> highest(maps:next(Next), Most, max(I, High));
+highest({I, _, Next}, Most, High) -> highest(?NEXT_ENTRY(Next), Most, max(I, High));
 highest(none, _, High) -> High.
 
 %% Call on each element from Idx on, for as long as they are there to be read without
