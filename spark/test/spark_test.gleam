@@ -4002,7 +4002,10 @@ for (const size of [1, 3, 5]) {
   let text = '';
   for (let at = 0; at < bytes.length; at += size) text += decoder.write(bytes.subarray(at, at + size));
   show('decoder', () => text + decoder.end() === 'a\\u{1f44d}b');
-}"
+}
+const shorter = Buffer.from('w00t');
+Object.defineProperty(shorter, 'length', { value: 2 });
+show('own length', () => shorter.fill('x').toString('hex') + ' ' + shorter.toString());"
 
 // small things that node's own tests look at, with what node 26 says
 pub fn buffers_and_string_decoders_match_node_test() {
@@ -4024,6 +4027,7 @@ pub fn buffers_and_string_decoders_match_node_test() {
       "decoder true",
       "decoder true",
       "decoder true",
+      "own length 78783074 xx",
     ]
 }
 

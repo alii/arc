@@ -1043,6 +1043,7 @@ Buffer.prototype.copy = function copy(
 Buffer.prototype.toString = function toString(encoding, start, end) {
   const text = textOf(this, encoding, start, end);
   if (text !== undefined) return text;
+  if (arguments.length === 0) return utf8Slice(this, 0, this.length);
 
   const bufferLength = typedArrayLength.call(this);
 
