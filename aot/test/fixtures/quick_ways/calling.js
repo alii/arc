@@ -1,0 +1,20 @@
+const out = [], note = (name, x) => out.push(name + '=' + String(x));
+const fails = (name, f) => { try { note(name, f()); } catch (e) { note(name, e.name); } };
+function loose(...a) { return typeof this + ':' + a.length + ':' + a; }
+const strict = (() => { 'use strict'; return function (...a) { return typeof this + ':' + a.length + ':' + a; }; })();
+note('call', [loose.call(1, 2), strict.call(1, 2), strict.call(), loose.call(null), strict.call(null, 1, 2, 3, 4)]);
+note('apply', [loose.apply(1, [2, 3]), strict.apply('x', { length: 2, 0: 'a', 1: 'b' }), strict.apply(5), strict.apply(5, null), strict.apply(5, undefined)]);
+fails('apply text', () => strict.apply(1, 'ab')); fails('apply number', () => strict.apply(1, 2));
+(function () { note('arguments', strict.apply(this, arguments)); })(1, 2, 3);
+note('holes', strict.apply(1, [1, , 3])); note('bytes', Math.max.apply(null, new Uint8Array([3, 9, 2])));
+const two = strict.bind(7, 1), more = two.bind('other', 2); note('bind', [two(), two(5), more(6), more.call('x', 1), more.length, more.name]);
+note('native', [Math.max.call(null, 1, 5, 2), Array.prototype.slice.call('abc', 1), [].push.apply([1], [2, 3]), ''.concat.apply('a', ['b', 1])]);
+fails('not', () => ({}).x()); fails('nothing', () => undefined.x()); fails('call not', () => Function.prototype.call.call(1)); fails('text', () => 'x'());
+class K {} fails('class', () => K.call({}));
+const own = { call: () => 'mine' }; note('own', own.call()); const f = () => 1; f.call = () => 'changed'; note('changed', f.call());
+note('chain', Function.prototype.call.call(strict, 'a', 'b', 'c')); note('applied', Function.prototype.apply.call(strict, 'a', ['b', 'c']));
+note('proxy', new Proxy(strict, {}).call(1, 2) + new Proxy(strict, { apply: (t, th, a) => 'trap' + a }).apply(1, [2, 3]));
+let order = ''; const say = (x) => { order += x; return x; }; strict.call(say('a'), say('b'), say('c')); note('order', order);
+note('spread', [strict(...[1, 2], 3, ...'ab'), strict.call(...[1, 2]), Math.min(...new Set([4, 2]))]);
+note('recursive', (function fib(n) { return n < 2 ? n : fib.call(null, n - 1) + fib.apply(null, [n - 2]); })(12));
+console.log(out.join('\n'));

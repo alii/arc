@@ -2,8 +2,8 @@ import arc/bytecode/key
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
-  type Agent, type JsVal, JInt, KNum, KStr, StringKey, classify, mk_bool, mk_int,
-  mk_object, mk_string,
+  type Agent, type JsVal, JInt, KNum, KStr, classify, mk_bool, mk_int, mk_object,
+  mk_string,
 }
 import gleam/list
 import gleam/option.{Some}
@@ -30,12 +30,12 @@ fn u8_of(st: Agent, bytes: List(Int)) -> #(JsVal, Agent) {
 }
 
 fn get_(st: Agent, obj: JsVal, name: String) -> JsVal {
-  let #(v, _) = rt_obj.get_prop(st, obj, StringKey(key.canonical(name)))
+  let #(v, _) = rt_obj.get_prop(st, obj, key.canonical(name))
   v
 }
 
 fn set(st: Agent, obj: JsVal, name: String, v: JsVal) -> Agent {
-  let #(_, st) = rt_obj.set_prop(st, obj, StringKey(key.canonical(name)), v)
+  let #(_, st) = rt_obj.set_prop(st, obj, key.canonical(name), v)
   st
 }
 

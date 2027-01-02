@@ -1,7 +1,7 @@
 %% tzif files (rfc 8536) and transition search
 -module(arc_tzif).
 
--export([parse/1, offset_at/2, next_transition/2, previous_transition/2]).
+-export([parse/1, offset_at/2, steady_offset/3, next_transition/2, previous_transition/2]).
 
 -export_type([tz/0]).
 
@@ -90,23 +90,38 @@ parse_footer(<<"\n", Rest/binary>>) ->
 parse_footer(_) -> none.
 
 -spec offset_at(tz(), integer()) -> integer().
-offset_at(#tz{footer = Footer, last_transition = LastT} = Tz, Sec) ->
-    UseFooter = Footer =/= none andalso
-        (LastT =:= none orelse Sec >= LastT),
-    case UseFooter of
+offset_at(#tz{footer = Footer, last_transition = LastT, transitions = Trans} = Tz, Sec) ->
+    case Footer =/= none andalso (LastT =:= none orelse Sec >= LastT) of
         true -> arc_posix_tz:offset_at(Footer, Sec);
         false ->
-            Trans = Tz#tz.transitions,
-            offset_at_or_before(Tz#tz.initial_offset, Trans, Sec,
-                                1, tuple_size(Trans))
+            case last_until(Trans, Sec, 1, tuple_size(Trans)) of
+                0 -> Tz#tz.initial_offset;
+                I -> element(2, element(I, Trans))
+            end
     end.
 
-offset_at_or_before(Best, _Trans, _Sec, Lo, Hi) when Lo > Hi -> Best;
-offset_at_or_before(Best, Trans, Sec, Lo, Hi) ->
+%% the one offset from From to To, or none if it changes in between or may do so
+-spec steady_offset(tz(), integer(), integer()) -> integer() | none.
+steady_offset(#tz{footer = Footer, last_transition = LastT, transitions = Trans} = Tz, From, To) ->
+    case Footer of
+        {fixed, Offset} when LastT =:= none; From >= LastT -> Offset;
+        _ when Footer =/= none, LastT =:= none; Footer =/= none, To >= LastT -> none;
+        _ ->
+            I = last_until(Trans, From, 1, tuple_size(Trans)),
+            case I < tuple_size(Trans) andalso element(1, element(I + 1, Trans)) =< To of
+                true -> none;
+                false when I =:= 0 -> Tz#tz.initial_offset;
+                false -> element(2, element(I, Trans))
+            end
+    end.
+
+%% the place of the last transition that isn't after Sec, or 0
+last_until(_, _, Lo, Hi) when Lo > Hi -> Hi;
+last_until(Trans, Sec, Lo, Hi) ->
     Mid = (Lo + Hi) div 2,
-    case element(Mid, Trans) of
-        {T, Off} when T =< Sec -> offset_at_or_before(Off, Trans, Sec, Mid + 1, Hi);
-        _ -> offset_at_or_before(Best, Trans, Sec, Lo, Mid - 1)
+    case element(1, element(Mid, Trans)) of
+        T when T =< Sec -> last_until(Trans, Sec, Mid + 1, Hi);
+        _ -> last_until(Trans, Sec, Lo, Mid - 1)
     end.
 
 -spec next_transition(tz(), integer()) -> {some, integer()} | none.

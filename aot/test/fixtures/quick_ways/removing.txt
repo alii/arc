@@ -1,0 +1,31 @@
+delete=true,true,true,b,false,true,false
+undefined=TypeError
+null=TypeError
+primitive=true,true,true,true
+text=true,false,false
+strict text=TypeError
+strict frozen=TypeError
+frozen=false
+strict missing=true
+list=true,true,false,3,false,true,false,true,true
+strict length=TypeError
+bytes=true,false,true,false,false,false,false,true
+strict bytes=TypeError
+function=true,true,,false,true
+class=true,,false,true,undefined
+inherited=true,false,true
+in 1=TypeError
+in x=TypeError
+in null=TypeError
+in undefined=TypeError
+in true=TypeError
+in 1=TypeError
+symbol=true,true
+proxy=true,false,true,false
+strict proxy=TypeError
+big=25,1,,false,true
+asked
+asked
+asked
+key=true,true,false
+super=ReferenceError

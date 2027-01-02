@@ -280,7 +280,7 @@ done(gone) -> failure(ebadf);
 done({error, Reason}) -> failure(Reason).
 
 failure(Reason) when is_atom(Reason) ->
-    {error, {failure, string:uppercase(atom_to_binary(Reason, utf8))}};
+    {error, {failure, spark_cli_ffi:code_name(Reason)}};
 failure(_) ->
     {error, {failure, <<"EIO">>}}.
 

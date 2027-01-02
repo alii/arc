@@ -30,7 +30,6 @@ const gated = {
   "stream/iter": "--experimental-stream-iter",
   "zlib/iter": "--experimental-stream-iter",
 };
-const isOpen = (id) => gated[id] === undefined || getOptionValue(gated[id]);
 
 const bare = (name) => (name.startsWith("node:") ? name.slice(5) : name);
 
@@ -53,7 +52,6 @@ class BuiltinModule {
     loop.modules
       .names()
       .filter((name) => name.startsWith("node:"))
-      .filter((name) => isOpen(bare(name)))
       .map((name) => [bare(name), new BuiltinModule(bare(name))]),
   );
   constructor(id) {
@@ -7442,8 +7440,14 @@ import.meta.done();
 const loader = load("internal/modules/cjs/loader");
 const { Module } = loader;
 const { privateSymbols } = internal.internalBinding("util");
-loader.initializeCJS();
-load("internal/modules/esm/utils").initializeESM(false);
+const { initializeESM } = load("internal/modules/esm/utils");
+loop.atStart(() => {
+  for (const id in gated) {
+    if (!getOptionValue(gated[id])) BuiltinModule.map.delete(id);
+  }
+  loader.initializeCJS();
+  initializeESM(false);
+});
 const { runEntryPointWithESMLoader } = load("internal/modules/run_main");
 
 // runs a program whose source the embedder has already read

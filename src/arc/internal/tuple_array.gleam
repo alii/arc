@@ -32,3 +32,8 @@ pub fn size(arr: TupleArray(a)) -> Int
 
 @external(erlang, "arc_tuple_array_ffi", "repeat")
 pub fn repeat(value: a, count: Int) -> TupleArray(a)
+
+/// `count` items, of which those in `set`, each with its 1-based position, are not
+/// `otherwise`
+@external(erlang, "erlang", "make_tuple")
+pub fn filled(count: Int, otherwise: a, set: List(#(Int, a))) -> TupleArray(a)
