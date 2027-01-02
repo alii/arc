@@ -592,7 +592,7 @@ for_in(_, _) -> miss.
 
 %% what a loop over Obj has yet to go to, with Obj and what tells that it still has all of
 %% it: [Who | Keys], or [Who | I] when the rest is the elements from I on, whose keys
-%% are made on the way
+%% are made on the way. So are the keys that stand in Keys as an integer, a PLACE
 loop(St, Obj) ->
     Cells = element(?AGENT_CELLS, St),
     case ?IS_HANDLE(Obj) andalso arc_rt_arena_ffi:get(Obj, Cells) of
@@ -602,8 +602,44 @@ loop(St, Obj) ->
                 true -> {[{for_in, Obj, ?ITEM_COUNT(Items)} | 0], St};
                 false -> loop_over(Obj, for_in(St, Obj))
             end;
+        {?SOBJECT_TAG, Kind, Proto, Props, Elems, _} when ?IS_PLAIN_KIND(Kind) ->
+            case lists_nothing(Cells, Proto, ?MAX_PROTO_HOPS) andalso places(Props, Elems) of
+                false -> loop_over(Obj, for_in(St, Obj));
+                Places -> {[{for_in, Obj, none} | Places], St}
+            end;
         _ -> loop_over(Obj, for_in(St, Obj))
     end.
+
+%% a short name's slot says what the name is, and an index has its own. A slot can be as
+%% large as an object's reference, which the collector would follow
+-define(NAME_PLACE(Slot), ((Slot) bsr 2)).
+-define(PLACE_SLOT(Place), (((Place) bsl 2) bor 2)).
+
+places(Props, Elems) when Props =:= #{} ->
+    [?INDEX_SLOT(I) || {I, _} <- arc_rt_elements_ffi:numbered(Elems)];
+places(Props, Elems) ->
+    Found = [{?BEFORE_NAMES(I), ?INDEX_SLOT(I)}
+             || {I, _} <- arc_rt_elements_ffi:numbered(Elems)],
+    places(maps:to_list(Props), map_size(Props) + length(Found), Found).
+
+places([{Slot, [_ | Meta]} | Rest], Most, Found) when ?IS_ENUMERABLE(Meta) ->
+    places(Rest, Most, [{?META_SEQ(Meta), ?NAME_PLACE(Slot)} | Found]);
+places([{Slot, {Text, _, Meta}} | Rest], Most, Found)
+  when ?IS_ENUMERABLE(Meta), ?IS_NAMED_SLOT(Slot) ->
+    places(Rest, Most, [{?META_SEQ(Meta), arc_rt_js_string_ffi:from_text(Text)} | Found]);
+places([{Slot, {_, _, Meta}} | Rest], Most, Found)
+  when ?IS_ENUMERABLE(Meta), ?IS_INDEX_SLOT(Slot) ->
+    places(Rest, Most, [{?BEFORE_NAMES(?INDEX_SLOT(Slot)), Slot} | Found]);
+places([{Slot, {Text, Accessor}} | Rest], Most, Found)
+  when element(?ACCESSORPROPERTY_ENUMERABLE, Accessor), ?IS_NAMED_SLOT(Slot) ->
+    Seq = element(?ACCESSORPROPERTY_SEQ, Accessor),
+    places(Rest, Most, [{Seq, arc_rt_js_string_ffi:from_text(Text)} | Found]);
+places([{Slot, {_, Accessor}} | Rest], Most, Found)
+  when element(?ACCESSORPROPERTY_ENUMERABLE, Accessor), ?IS_INDEX_SLOT(Slot) ->
+    places(Rest, Most, [{?BEFORE_NAMES(?INDEX_SLOT(Slot)), Slot} | Found]);
+places([{_, {?MOVED, _, _, _}} | _], _, _) -> false;
+places([_ | Rest], Most, Found) -> places(Rest, Most, Found);
+places([], Most, Found) -> in_order(Found, Most).
 
 loop_over(Obj, {plain_keys, Keys, St}) -> {listed(St, Obj, Keys), St};
 loop_over(_, miss) -> miss.
@@ -618,6 +654,25 @@ listed(St, Obj, Keys) ->
     [{for_in, Obj, Shape} | Keys].
 
 %% the next key and the rest of the loop, without the keys whose property is gone
+next_listed(Cells, [{_, Obj, _} = Who | [Place | Keys]]) when is_integer(Place), Place > 0 ->
+    Slot = ?PLACE_SLOT(Place),
+    Cell = arc_rt_arena_ffi:get(Obj, Cells),
+    case Cell of
+        {?SOBJECT_TAG, _, _, #{Slot := _}, _, _} ->
+            [arc_rt_js_string_ffi:from_text(arc_bytecode_key_ffi:spelled(Slot)), Who | Keys];
+        _ ->
+            Text = arc_bytecode_key_ffi:spelled(Slot),
+            case may_have(Cells, Cell, {?KEY_NAMED, Slot, Text}, ?MAX_PROTO_HOPS) of
+                true -> [arc_rt_js_string_ffi:from_text(Text), Who | Keys];
+                false -> next_listed(Cells, [Who | Keys])
+            end
+    end;
+next_listed(Cells, [{_, Obj, _} = Who | [Place | Keys]]) when is_integer(Place) ->
+    Idx = ?INDEX_SLOT(Place),
+    case may_have(Cells, arc_rt_arena_ffi:get(Obj, Cells), {?KEY_INDEX, Idx}, ?MAX_PROTO_HOPS) of
+        true -> [integer_to_binary(Idx), Who | Keys];
+        false -> next_listed(Cells, [Who | Keys])
+    end;
 next_listed(Cells, [{_, Obj, Shape} = Who | [Key | Keys]]) when ?IS_HANDLE(Obj) ->
     case arc_rt_arena_ffi:get(Obj, Cells) of
         Cell when ?IS_SHAPED(Cell), ?SHAPE_ID(Cell) =:= Shape -> [Key, Who | Keys];
@@ -650,10 +705,15 @@ may_have(Cells, Cell, K, Fuel) ->
             has_element({?ELEMS_DENSE, Items}, K) orelse may_inherit(Cells, Proto, K, Fuel - 1);
         {?SOBJECT_TAG, Kind, Proto, Props, Els, _} ->
             arc_rt_prop_map_ffi:has_key(Props, K) orelse has_element(Els, K)
-                orelse not arc_rt_obj_ffi:index_writes_pass(Kind)
+                orelse (is_tuple(Kind) andalso may_hold_more(Kind, K))
                 orelse may_inherit(Cells, Proto, K, Fuel - 1);
         _ -> true
     end.
+
+%% whether an object of a kind can have K where neither its props nor its elements tell
+may_hold_more(Kind, {?KEY_INDEX, _}) -> not arc_rt_obj_ffi:index_writes_pass(Kind);
+may_hold_more(Kind, _) ->
+    element(1, Kind) =:= ?PROXYOBJ_TAG orelse element(1, Kind) =:= ?MODULENS_TAG.
 
 may_inherit(_, ?NONE, _, _) -> false;
 may_inherit(Cells, {?SOME, Id}, K, Fuel) ->
