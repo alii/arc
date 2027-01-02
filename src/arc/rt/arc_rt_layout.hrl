@@ -157,9 +157,6 @@
         (is_integer(V) andalso V >= -?MAX_SAFE_INT andalso V =< ?MAX_SAFE_INT)).
 -endif.
 -define(IS_NUM(V), (?IS_INT(V) orelse is_float(V))).
-%% a float away from zero, where rounding could give -0, and from where floats are whole
--define(ROUNDS(X),
-        is_float(X), X < 1.0e15, X > -1.0e15, (X >= 1.0 orelse X =< -1.0)).
 %% The VM looks a key up in place only where the compiler knows that it is in a map, and
 %% calls a function in C otherwise. So do byte_size and tuple_size
 -define(IN_MAP(Key, Map), (is_map(Map) andalso is_map_key(Key, Map))).
