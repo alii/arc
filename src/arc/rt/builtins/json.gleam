@@ -69,7 +69,7 @@ fn json_parse(
   caller_realm: Handle,
 ) -> #(JsVal, Agent) {
   let #(json_text, st) =
-    rt_val.to_string(st, helpers.first_arg_or_undefined(args))
+    rt_val.to_wtf8(st, helpers.first_arg_or_undefined(args))
   let bytes = bit_array.from_string(json_text)
   let reviver = helpers.arg_at(args, 1)
   // iscallable has no side effects, so it can run before the parse
@@ -350,7 +350,7 @@ fn materialize_object_entries(
 
 fn json_raw_json(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   let #(json_text, st) =
-    rt_val.to_string(st, helpers.first_arg_or_undefined(args))
+    rt_val.to_wtf8(st, helpers.first_arg_or_undefined(args))
   let bytes = bit_array.from_string(json_text)
   case validate_raw_json_text(bytes) {
     Error(e) -> rt_val.throw_syntax_error(st, json_error.message(e, bytes))

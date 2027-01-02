@@ -31,7 +31,7 @@
                      ran_once, ran_before, thread_keys, draft_runs, names_met, hooks,
                      next_template_id, unit_syntax, units_kept, unit_origins, kept,
                      host_fns, realms, import_hook, waiters, tz_zones,
-                     formatters, checked_subject, json_keys, run_major_live,
+                     formatters, seen_subject, json_keys, run_major_live,
                      run_major_minors, run_major_began, times_put_off, boxes_known,
                      held_for_job, shapes_rested}).
 -record(state, {agent, pc, stack, locals, frame}).

@@ -109,7 +109,7 @@ fn roots_with(
       waiters:,
       tz_zones: _,
       formatters: _,
-      checked_subject: _,
+      seen_subject: _,
       json_keys: _,
       run_major_live: _,
       run_major_minors: _,
@@ -301,7 +301,7 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Handle)) -> List(Handle) {
     StringIterator(source: _, index: _) -> acc
     RegExpStringIterator(subject: _, step:) ->
       case step {
-        types.MatchByExec(matcher:, global: _) -> [matcher, ..acc]
+        types.MatchByExec(matcher:, global: _, unicode: _) -> [matcher, ..acc]
         types.MatchFrom(matcher: SObject(proto:, ..), ..) ->
           push_optional_handle(proto, acc)
         types.MatchFrom(..) | types.MatchesDone -> acc
@@ -845,7 +845,7 @@ fn collect_above_kept(
         thread_keys: dict.new(),
         draft_runs: dict.new(),
         names_met: dict.new(),
-        checked_subject: types.mk_string(""),
+        seen_subject: types.no_subject(),
         held_for_job: held_aged(meta.held_for_job),
         shapes_rested:,
       ),
@@ -1032,7 +1032,7 @@ fn collect_minor(st: Agent, extra_roots: List(Handle), w: Int) -> Agent {
         times_put_off: 0,
         ran_once: dict.new(),
         ran_before: ran(meta),
-        checked_subject: types.mk_string(""),
+        seen_subject: types.no_subject(),
         held_for_job: held_aged(meta.held_for_job),
       ),
     ),
@@ -1137,7 +1137,7 @@ fn collect_run(st: Agent, extra_roots: List(Handle), began: Int) -> Agent {
         threaded_before: meta.threaded,
         ran_once: dict.new(),
         ran_before: ran(meta),
-        checked_subject: types.mk_string(""),
+        seen_subject: types.no_subject(),
         held_for_job: held_aged(meta.held_for_job),
       ),
     ),

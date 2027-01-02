@@ -1,11 +1,6 @@
-%% indexes by codepoint; invalid utf-8 crashes on purpose, so there are no fallback clauses
-%% TODO(Deviation): js indexes by utf-16 code unit
+%% searches text by byte offset and changes its case
 -module(arc_rt_utf8_ffi).
--compile({no_auto_import, [length/1]}).
--export([char_at/2, length/1,
-         char_at_offset/2, replacement_codepoint/0]).
--export([find/3, find_last/3, is_at/3, index_of/3, contains/3, has_byte/2]).
--export([slice/3, explode/1]).
+-export([find/3, find_last/3, is_at/3, contains/3, has_byte/2]).
 -export([matches/3, split/3, next_parts/1, repeat/2, replace_literal/4]).
 -export([ascii_upper/1, ascii_lower/1, uppercase/1, lowercase/1]).
 -export([trim_js_ws/1, trim_leading_js_ws/1, trim_trailing_js_ws/1]).
@@ -20,53 +15,6 @@
 %% a few parts of a text longer than this don't keep all of it
 -define(WORTH_LETTING_GO, 1024).
 -define(WINDOW, 65536).
-
-char_at(Bin, Idx) ->
-    case string_codepoint_at(Bin, Idx) of
-        {some, C} -> {some, <<C/utf8>>};
-        none -> none
-    end.
-
-string_codepoint_at(Bin, Idx) when Idx >= 0 ->
-    Off = cp_off(Bin, Idx),
-    case Bin of
-        <<_:Off/binary, C/utf8, _/binary>> -> {some, C};
-        _ -> none
-    end;
-string_codepoint_at(_, _) -> none.
-
-char_at_offset(Bin, Off) when Off >= 0, Off < byte_size(Bin) ->
-    <<_:Off/binary, C/utf8, _/binary>> = Bin,
-    Ch = <<C/utf8>>,
-    {some, {Ch, Off + byte_size(Ch)}};
-char_at_offset(_, _) -> none.
-
-replacement_codepoint() -> 16#FFFD.
-
-length(Bin) -> cp_length(Bin, 0).
-%% 56 bits = 7 ascii bytes, still a small int
-cp_length(<<W1:56, W2:56, W3:56, W4:56, W5:56, W6:56, W7:56, W8:56,
-            Rest/binary>>, N)
-    when (W1 bor W2 bor W3 bor W4 bor W5 bor W6 bor W7 bor W8)
-         band 16#80808080808080 =:= 0 ->
-    cp_length(Rest, N + 56);
-cp_length(<<W1:56, W2:56, Rest/binary>>, N)
-    when (W1 bor W2) band 16#80808080808080 =:= 0 ->
-    cp_length(Rest, N + 14);
-cp_length(<<C, Rest/binary>>, N) when C < 16#80 -> cp_length(Rest, N + 1);
-cp_length(<<>>, N) -> N;
-cp_length(Bin, N) -> cp_length_mb(Bin, N).
-
-%% runs of non-ascii, by lead byte
-cp_length_mb(<<C, _, _, Rest/binary>>, N) when C >= 16#E0, C < 16#F0 ->
-    cp_length_mb(Rest, N + 1);
-cp_length_mb(<<C, _, Rest/binary>>, N) when C >= 16#C0, C < 16#E0 ->
-    cp_length_mb(Rest, N + 1);
-cp_length_mb(<<C, _, _, _, Rest/binary>>, N) when C >= 16#F0 ->
-    cp_length_mb(Rest, N + 1);
-cp_length_mb(<<C, _/binary>> = Bin, N) when C < 16#80 -> cp_length(Bin, N);
-cp_length_mb(<<>>, N) -> N;
-cp_length_mb(Bin, _) -> erlang:error({invalid_utf8, Bin}).
 
 %% a byte as often as a word has room for, and whether none of seven is that one
 -define(SEVEN(C), ((C) * 16#01010101010101)).
@@ -122,15 +70,6 @@ scan_each(<<_, Tail/binary>>, First, Rest, Size, At, Seven) ->
     scan_each(Tail, First, Rest, Size, At + 1, Seven);
 scan_each(<<>>, _, _, _, _, _) -> nomatch.
 
-index_of(Hay, <<>>, From) ->
-    {some, clamp_cp(Hay, From)};
-index_of(Hay, Needle, From) ->
-    Start = cp_off(Hay, max(From, 0)),
-    case find(Hay, Needle, Start) of
-        nomatch -> none;
-        BytePos -> {some, cp_length(binary:part(Hay, 0, BytePos), 0)}
-    end.
-
 %% byte offset of the last non-empty Needle that begins at byte From or before
 find_last(Hay, Needle, From) ->
     case min(From, byte_size(Hay) - byte_size(Needle)) of
@@ -166,18 +105,6 @@ latest_overlap(Hay, Needle, L, Pos) ->
         Needle -> Pos;
         _Other -> latest_overlap(Hay, Needle, L, Pos - 1)
     end.
-
-clamp_cp(Hay, From) -> min(max(From, 0), length(Hay)).
-
-slice(Bin, Start, Len) when Start >= 0, Len > 0 ->
-    Off = cp_off(Bin, Start),
-    <<_:Off/binary, Rest/binary>> = Bin,
-    binary:part(Bin, Off, cp_off(Rest, Len));
-slice(_, _, _) -> <<>>.
-
-explode(Bin) -> cp_explode(Bin, []).
-cp_explode(<<>>, Acc) -> lists:reverse(Acc);
-cp_explode(<<C/utf8, Rest/binary>>, Acc) -> cp_explode(Rest, [<<C/utf8>> | Acc]).
 
 %% byte offsets of every occurrence, or of the first alone. The empty text is
 %% before every character and at the end
@@ -263,25 +190,6 @@ repeat(Bin, N) when N > 1024, byte_size(Bin) < 1024 ->
 repeat(Bin, 1) -> Bin;
 repeat(Bin, N) when N > 0 -> binary:copy(Bin, N);
 repeat(_, _) -> <<>>.
-
-cp_off(Bin, N) -> cp_off(Bin, N, 0).
-
-cp_off(<<W1:56, W2:56, W3:56, W4:56, R/binary>>, N, Off)
-    when N >= 28, (W1 bor W2 bor W3 bor W4) band 16#80808080808080 =:= 0 ->
-    cp_off(R, N - 28, Off + 28);
-cp_off(<<W:56, R/binary>>, N, Off)
-    when N >= 7, W band 16#80808080808080 =:= 0 ->
-    cp_off(R, N - 7, Off + 7);
-cp_off(<<C, R/binary>>, N, Off) when N >= 1, C < 16#80 ->
-    cp_off(R, N - 1, Off + 1);
-cp_off(<<C, _, R/binary>>, N, Off) when N >= 1, C >= 16#C0, C < 16#E0 ->
-    cp_off(R, N - 1, Off + 2);
-cp_off(<<C, _, _, R/binary>>, N, Off) when N >= 1, C >= 16#E0, C < 16#F0 ->
-    cp_off(R, N - 1, Off + 3);
-cp_off(<<C, _, _, _, R/binary>>, N, Off) when N >= 1, C >= 16#F0 ->
-    cp_off(R, N - 1, Off + 4);
-cp_off(<<>>, _N, Off) -> Off;
-cp_off(_Bin, 0, Off) -> Off.
 
 -define(UPPER_LO, 16#1F1F1F1F1F1F1F).
 -define(UPPER_HI, 16#05050505050505).

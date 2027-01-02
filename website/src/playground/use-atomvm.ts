@@ -62,11 +62,19 @@ const WARM_UP_CHUNKS = [
  * On top of it, RegExp for the browser build: AtomVM has no PCRE, but the
  * browser has the one regex engine with exactly JavaScript's semantics. The
  * Erlang shim (atomvm_shims/arc_regexp_ffi.erl) speaks UTF-8 byte offsets, so
- * the helpers convert to and from UTF-16 indices here.
+ * the helpers convert to and from UTF-16 indices here. The second half of a
+ * surrogate pair is 2 bytes into its character, and half of one by itself has
+ * 3 bytes.
  */
 function installJsBridge(mod: EmscriptenModule) {
 	const RS = '\x1e';
 	const utf8Len = (s: string) => new TextEncoder().encode(s).length;
+
+	const isHalfway = (s: string, index: number) =>
+		index > 0 && index < s.length && s.codePointAt(index - 1)! > 0xffff;
+
+	/** UTF-16 index → UTF-8 byte offset. Cutting a pair leaves a half, which is 3 bytes and not 2. */
+	const byteOffsetOf = (s: string, index: number) => utf8Len(s.slice(0, index)) - (isHalfway(s, index) ? 1 : 0);
 
 	/** Capturing-group count and (name → 1-based index) pairs of a pattern source. */
 	const groupInfo = (source: string) => {
@@ -93,19 +101,25 @@ function installJsBridge(mod: EmscriptenModule) {
 			} else if (source[i + 2] === '<' && source[i + 3] !== '=' && source[i + 3] !== '!') {
 				count++;
 				const end = source.indexOf('>', i + 3);
-				names.push([source.slice(i + 3, end), count]);
+				const name = source
+					.slice(i + 3, end)
+					.replace(/\\u(?:\{([0-9a-f]+)\}|([0-9a-f]{4}))/gi, (_, braced, four) =>
+						String.fromCodePoint(Number.parseInt(braced ?? four, 16)),
+					);
+				names.push([name, count]);
 			}
 		}
 		return { count, names };
 	};
 
-	/** UTF-8 byte offset → UTF-16 index, or -1 if it does not fall on a code point boundary. */
+	/** UTF-8 byte offset → UTF-16 index, or -1 if no unit begins there. */
 	const utf16Index = (s: string, byteOffset: number) => {
 		let bytes = 0;
 		let idx = 0;
 		for (const ch of s) {
 			if (bytes >= byteOffset) break;
 			const cp = ch.codePointAt(0)!;
+			if (cp > 0xffff && bytes + 2 === byteOffset) return idx + 1;
 			bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
 			idx += ch.length;
 		}
@@ -136,7 +150,10 @@ function installJsBridge(mod: EmscriptenModule) {
 			re.lastIndex = start;
 			const m = re.exec(s) as (RegExpExecArray & { indices?: [number, number][] }) | null;
 			if (!m || !m.indices) return 'nomatch';
-			const span = ([a, b]: [number, number]) => `${utf8Len(s.slice(0, a))},${utf8Len(s.slice(a, b))}`;
+			const span = ([a, b]: [number, number]) => {
+				const from = byteOffsetOf(s, a);
+				return `${from},${byteOffsetOf(s, b) - from}`;
+			};
 			const groups = m.indices.slice(1).map((g) => (g ? span(g) : '-1,0'));
 			return `${span(m.indices[0])}${RS}${groups.join(';')}`;
 		},

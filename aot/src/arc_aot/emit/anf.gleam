@@ -73,7 +73,9 @@ type StringParts {
 type StringIndex {
   IntIndex(ascii: Int)
   Marks(marks: BitArray)
-  WideIndex(ascii: Int, first: Int, base: Int, marks: BitArray)
+  MovedMarks(ascii: Int, first: Int, base: Int, marks: BitArray)
+  // of text that may have codepoints past U+FFFF, or halves of them
+  OfKind(kind: String, index: StringIndex)
 }
 
 @external(erlang, "arc_aot_anf_ffi", "str_parts")
@@ -102,13 +104,17 @@ fn string_index(index: StringIndex) -> Build(ir.Value) {
   case index {
     IntIndex(ascii:) -> pure(ir.ConstI64(ascii))
     Marks(marks:) -> pure(ir.ConstBinary(marks))
-    WideIndex(ascii:, first:, base:, marks:) ->
+    MovedMarks(ascii:, first:, base:, marks:) ->
       make_tuple([
         ir.ConstI64(ascii),
         ir.ConstI64(first),
         ir.ConstI64(base),
         ir.ConstBinary(marks),
       ])
+    OfKind(kind:, index:) -> {
+      use index <- then(string_index(index))
+      make_tuple([ir.ConstAtom(kind), index])
+    }
   }
 }
 
@@ -157,10 +163,12 @@ pub fn make_tuple(vs: List(ir.Value)) -> Build(ir.Value) {
 
 /// the key of a property whose name is known at compile time, in the form the object kernels take
 pub fn named_key(name: BitArray) -> Build(ir.Value) {
-  let assert Ok(name) = bit_array.to_string(name)
-    as "anf.named_key: a static property name is not text"
-  let_(wire_named(name))
+  let_(wire_named(wtf8(name)))
 }
+
+// a name can have half a surrogate pair in it, so it isn't checked, see js_string.wtf8
+@external(erlang, "gleam_stdlib", "identity")
+fn wtf8(name: BitArray) -> String
 
 pub fn tuple_get(v: ir.Value, i: Int) -> ir.Expr {
   ir.TermOp(ir.TupleGet(i), [v])

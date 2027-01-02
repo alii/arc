@@ -8,14 +8,15 @@ fn run(source: String) -> String {
   engine.inspect(eng, value)
 }
 
-// makes strings next to lists of their characters, and says where the two differ
+// makes strings next to lists of their utf-16 units, and says where the two differ.
+// splitting an emoji gives its two halves, so there are halves without their other one too
 const compare =
   "
   let seed = 7;
   const pick = n => (seed = seed * 48271 % 2147483647) % n;
   const kinds = ['abcdefgh', 'abcdefgé', 'é€한😀', 'aé€😀'];
   const piece = () => {
-    const from = [...kinds[pick(4)]], size = [0, 1, 5, 40, 300][pick(5)];
+    const from = kinds[pick(4)].split(''), size = [0, 1, 5, 40, 300][pick(5)];
     return Array.from({ length: pick(size + 1) }, () => from[pick(from.length)]);
   };
   const wrong = [];
@@ -24,7 +25,7 @@ const compare =
     const step = chars.length > 100 ? 7 : 1;
     for (let i = 0; i < chars.length; i += step) {
       const char = chars[i], at = chars.indexOf(char);
-      if (text[i] !== char || text.charAt(i) !== char || text.codePointAt(i) !== char.codePointAt(0)
+      if (text[i] !== char || text.charAt(i) !== char || text.charCodeAt(i) !== char.charCodeAt(0)
           || text.indexOf(char) !== at || text.lastIndexOf(char, at) !== at
           || text.indexOf(char, i) !== i || text.lastIndexOf(char, i) !== i
           || !text.startsWith(char, i) || !text.endsWith(char, i + 1)
@@ -71,9 +72,9 @@ pub fn trimmed_and_padded_strings_test() {
       while (filler.length && inside.length + fill.length < width) fill.push(filler[fill.length % filler.length]);
       check('padStart', short.padStart(width, filler.join('')), [...fill, ...inside]);
       check('padEnd', short.padEnd(width, filler.join('')), [...inside, ...fill]);
-      check('concat', short.concat(text, 1, filler.join('')), [...inside, ...text, '1', ...filler]);
+      check('concat', short.concat(text, 1, filler.join('')), [...inside, ...text.split(''), '1', ...filler]);
       const part = text.match(/[^é]*$/u)[0], from = text.length - part.length;
-      check('match', part, [...text].slice(from));
+      check('match', part, text.split('').slice(from));
       const object = new String(text), at = pick(text.length);
       if (object.length !== text.length || object[at] !== text[at] || Object.keys(object).length !== text.length
           || object.slice(at) !== text.slice(at) || object[text.length] !== undefined) wrong.push('object');

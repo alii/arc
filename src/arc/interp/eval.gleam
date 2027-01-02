@@ -15,6 +15,7 @@ import arc/parser/ast
 import arc/rt/async as rt_async
 import arc/rt/bytecode.{type FuncTemplate, FuncTemplate}
 import arc/rt/gc as rt_gc
+import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -254,12 +255,12 @@ pub fn direct(
     [] -> mk_undefined()
   }
   case classify(source), caller.frame.func.has_direct_eval {
-    KStr(source), True -> run_direct_eval(caller, source, place, run)
-    KStr(source), False -> {
+    KStr(_), True -> run_direct_eval(caller, js_string.wtf8(source), place, run)
+    KStr(_), False -> {
       let outcome = {
         use template <- result.map(compile_global(
           caller.agent,
-          source,
+          js_string.wtf8(source),
           IndirectEval,
           compiler.compile_eval,
         ))

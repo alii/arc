@@ -418,7 +418,7 @@ pop(_, _) -> pop_miss.
 join([], _, _) -> {joined, <<>>};
 join([S], _, _) when ?IS_STR(S) -> {joined, S};
 join([First | Rest], Sep, MaxBytes) ->
-    try [text(First) | texts(Rest, arc_rt_js_string_ffi:text(Sep))] of
+    try [text(First) | texts(Rest, arc_rt_js_string_ffi:wtf8(Sep))] of
         Texts ->
             case iolist_size(Texts) > MaxBytes of
                 true -> too_long;
@@ -432,7 +432,7 @@ join([First | Rest], Sep, MaxBytes) ->
 %% all the texts takes up several times what they do. Where a piece has a hole or needs
 %% running code, {joined_until, its index, the texts before it, last one first}
 join_long(Els, Len, Sep, MaxBytes) ->
-    pieces(Els, 0, Len, arc_rt_js_string_ffi:text(Sep), MaxBytes, []).
+    pieces(Els, 0, Len, arc_rt_js_string_ffi:wtf8(Sep), MaxBytes, []).
 
 -define(PIECE, 512).
 

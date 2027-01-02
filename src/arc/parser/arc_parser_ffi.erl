@@ -1,5 +1,7 @@
 -module(arc_parser_ffi).
--export([decode_string_escapes/1, cook_template_string/1, attempt/1]).
+-export([decode_string_escapes/1, cook_template_string/1, unix_lines/1, attempt/1]).
+
+-include("../rt/arc_rt_wtf8.hrl").
 
 %% a syntax error leaves every parse function still running at once, like a js
 %% throw leaves the interpreter's; parser.gleam throws it
@@ -36,10 +38,18 @@ decode_escapes(S, Mode) ->
         nomatch -> {ok, S};
         _ ->
             try
-                {ok, iolist_to_binary(text(S, S, 0, 0, Mode))}
+                {ok, paired(iolist_to_binary(text(S, S, 0, 0, Mode)))}
             catch
                 throw:invalid_escape -> {error, invalid_escape}
             end
+    end.
+
+%% an escape and a half that is in the text itself can make a codepoint. A half begins
+%% with the byte 16#ED
+paired(Text) ->
+    case binary:match(Text, <<16#ED>>) of
+        nomatch -> Text;
+        _ -> arc_rt_wtf8_ffi:paired(Text)
     end.
 
 %% S from From on as an iolist. Text between escapes is one piece of S: the
@@ -146,7 +156,14 @@ hex(C) -> C - $A + 10.
 
 %% a byte or the bytes of a character, for an iolist
 char(Code) when Code =< 16#7F -> Code;
-%% a lone surrogate has no utf-8 encoding, so it becomes u+fffd
-char(Code) when Code >= 16#D800, Code =< 16#DFFF -> <<16#FFFD/utf8>>;
-char(Code) when Code =< 16#10FFFF -> <<Code/utf8>>;
-char(_) -> <<16#FFFD/utf8>>.
+char(Code) when ?IS_HALF(Code) -> <<?HALF(Code)>>;
+char(Code) -> <<Code/utf8>>.
+
+%% text with a \n for every other end of a line there can be before it is parsed
+unix_lines(S) ->
+    case binary:match(S, <<"\r">>) of
+        nomatch -> S;
+        _ ->
+            Single = binary:replace(S, <<"\r\n">>, <<"\n">>, [global]),
+            binary:replace(Single, <<"\r">>, <<"\n">>, [global])
+    end.

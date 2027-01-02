@@ -177,7 +177,7 @@ fn image(st: Agent) -> Image {
       waiters: _,
       tz_zones: _,
       formatters: _,
-      checked_subject: _,
+      seen_subject: _,
       json_keys: _,
       run_major_live: _,
       run_major_minors: _,

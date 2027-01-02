@@ -243,6 +243,19 @@ pub fn text_literal_diff_test() {
   diff(source, "4 102 0 true\n150 233 145 true\n330 233 325 true\n")
 }
 
+// half of a surrogate pair in a literal, a key and a template, with and without an index
+pub fn half_literal_diff_test() {
+  let long = string.repeat("plain ", 30)
+  diff(
+    "const high='\\ud83c',low='\\udf10',late='"
+      <> long
+      <> "🌐\\ud83c end';const hex=s=>s.split('').map(c=>c.charCodeAt(0).toString(16)).join();"
+      <> "console.log(high.length,late.length,late.indexOf('end'),hex(late.slice(179,184)),high+low==='🌐',`${high}\\udf10`.length);"
+      <> "console.log({'\\ud83c':5}[high],hex(Object.keys({'\\udf10':1,'\\ud83c':2}).join()),hex(({'\\udf10'(){}})[low].name),'\\ud83c\\udf10'===`🌐`)",
+    "1 187 184 20,d83c,df10,d83c,20 true 2\n5 df10,2c,d83c df10 true\n",
+  )
+}
+
 pub fn throw_after_try_diff_test() {
   diff(
     "function f(){try{}catch(e){return 'wrong'}throw 1}try{console.log(f())}catch(e){console.log('ok',e)}function g(){for(;;){try{break}catch(e){return 'wrong'}}throw 2}try{console.log(g())}catch(e){console.log('ok',e)}",

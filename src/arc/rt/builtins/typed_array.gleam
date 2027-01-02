@@ -2547,7 +2547,7 @@ fn proto_to_locale_string_loop(
     False -> {
       let #(m, st) = rt_obj.get_prop(st, el, names.to_locale_string)
       let #(res, st) = rt_call.call(st, m, el, [locales_v, options_v])
-      let #(s, st) = rt_val.to_string(st, res)
+      let #(s, st) = rt_val.to_wtf8(st, res)
       proto_to_locale_string_loop(st, view, k + 1, locales_v, options_v, [
         s,
         ..acc

@@ -100,6 +100,7 @@
 -define(REALM_MAP, 18).
 -define(REALM_SET, 19).
 -define(REALM_DATE, 24).
+-define(REALM_REGEXP, 25).
 -define(REALM_PROMISE, 26).
 -define(REALM_ARRAY_BUFFER, 28).
 -define(REALM_TYPED_ARRAYS, 30).
@@ -113,7 +114,6 @@
 -define(REALM_ID, 53).
 -define(REALM_LEXICAL_GLOBALS, 54).
 -define(REALM_SHARED, 56).
--define(REALM_REGEXP, 25).
 %% the prototype of what matchAll gives
 -define(REALM_MATCHES_PROTO, 57).
 -define(REALM_TEMPLATE_OBJECTS, 58).

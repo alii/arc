@@ -977,8 +977,9 @@ of_promise(Fn, St, ?ENV, Site, Args, This, Token) ->
     end.
 
 locale_compare(_, St, ?ENV, Site, [That], This, _) when ?IS_STR(This), ?IS_STR(That) ->
-    Order = 'arc@rt@builtins@intl_collate':default_compare(arc_rt_js_string_ffi:text(This),
-                                                           arc_rt_js_string_ffi:text(That)),
+    Order = 'arc@rt@builtins@intl_collate':default_compare(
+              arc_rt_js_string_ffi:distinct_text(This),
+              arc_rt_js_string_ffi:distinct_text(That)),
     ?GO(?NEXT, Order, St);
 locale_compare(Fn, St, ?ENV, Site, Args, This, Token) ->
     dispatch(Fn, St, ?ENV, Site, Args, This, Token).
@@ -1045,7 +1046,7 @@ stringified(A, Args, Realm) -> ?JSON_WRITE:stringify(A, Args, Realm).
 
 %% §25.5.1 with no reviver. only text with an error in it needs the preparation
 parse_json(Fn, St, ?ENV, Site, S, This) ->
-    Text = arc_rt_js_string_ffi:text(S),
+    Text = arc_rt_js_string_ffi:wtf8(S),
     case arc_rt_json_ffi:plain_parse(A, Text) of
         {parsed, V, A1} -> ?MADE(V, A1);
         parse_miss ->

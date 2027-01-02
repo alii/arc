@@ -7,14 +7,13 @@ import arc/rt/types.{
   type Agent, type Handle, type JsNum, type JsVal, BoundFn, HintDefault,
   HintNumber, JFloat, JInt, JNan, JNegInf, JPosInf, KBig, KBool, KHandle, KNull,
   KNum, KStr, KSym, KUndef, SObject, classify, mk_bigint, mk_int, mk_number,
-  mk_object, mk_string,
+  mk_object,
 }
 import arc/rt/val as rt_val
 import gleam/float
 import gleam/int
 import gleam/option.{None, Some}
 import gleam/order
-import gleam/string
 
 // §13.10.2 instanceof; called by name from arc_rt_obj_ffi
 pub fn instance_of(st: Agent, v: JsVal, target: JsVal) -> #(Bool, Agent) {
@@ -186,12 +185,15 @@ fn compare_bigint_num(b: Int, n: JsNum) -> Cmp {
   }
 }
 
-// §7.2.13 islessthan, strings compare by utf-8 bytes
+// §7.2.13 islessthan
 fn relational_cmp(st: Agent, a: JsVal, b: JsVal) -> #(Cmp, Agent) {
   let #(pa, st) = rt_val.to_primitive(st, a, HintNumber)
   let #(pb, st) = rt_val.to_primitive(st, b, HintNumber)
   case classify(pa), classify(pb) {
-    KStr(sa), KStr(sb) -> #(order_to_cmp(string.compare(sa, sb)), st)
+    KStr(_), KStr(_) -> #(
+      order_to_cmp(int.compare(js_string.order(pa, pb), 0)),
+      st,
+    )
     KBig(x), KStr(sb) -> #(cmp_bigint_text(x, sb), st)
     KStr(sa), KBig(y) -> #(cmp_negate(cmp_bigint_text(y, sa)), st)
     _, _ -> {
@@ -753,10 +755,7 @@ fn bigint_pow_loop(base: Int, exp: Int, acc: Int) -> Int {
 fn string_val(st: Agent, v: JsVal) -> #(JsVal, Agent) {
   case classify(v) {
     KStr(_) -> #(v, st)
-    _ -> {
-      let #(s, st) = rt_val.to_string(st, v)
-      #(mk_string(s), st)
-    }
+    _ -> rt_val.to_js_string(st, v)
   }
 }
 

@@ -54,11 +54,11 @@ import arc/parser/error.{
   UndeclaredExportBinding, UndeclaredPrivateName, UndefinedLabel,
   UnexpectedAfterExport, UnexpectedCloseBrace, UnexpectedCloseParen,
   UnexpectedExport, UnexpectedSuper, UnexpectedToken,
-  UnicodeEscapeInMetaProperty, UnterminatedTemplateSubstitution,
-  UsingAtScriptTopLevel, UsingInCaseClause, UsingInForIn,
-  UsingMissingInitializer, UsingPatternBinding, WithNotAllowedStrictMode,
-  YieldInFormalParameter, YieldInGenerator, YieldReservedStrictMode, lex_error,
-  regexp_syntax_error,
+  UnicodeEscapeInMetaProperty, UnpairedSurrogateInModuleName,
+  UnterminatedTemplateSubstitution, UsingAtScriptTopLevel, UsingInCaseClause,
+  UsingInForIn, UsingMissingInitializer, UsingPatternBinding,
+  WithNotAllowedStrictMode, YieldInFormalParameter, YieldInGenerator,
+  YieldReservedStrictMode, lex_error, regexp_syntax_error,
 }
 import arc/parser/lexer
 import arc/parser/number
@@ -116,6 +116,13 @@ fn fail(error: ParseError) -> a {
 
 @external(erlang, "arc_parser_ffi", "attempt")
 fn attempt(parse: fn() -> a) -> Result(a, ParseError)
+
+// U+FFFD for each half of a surrogate pair by itself
+@external(erlang, "arc_rt_wtf8_ffi", "valid")
+fn with_halves_replaced(text: String) -> String
+
+@external(erlang, "arc_parser_ffi", "unix_lines")
+fn unix_lines(text: String) -> String
 
 pub type ParseMode {
   Script
@@ -1541,6 +1548,15 @@ fn specifier_name_value(p: Parser) -> String {
   case peek(p) {
     StringLiteral -> module_specifier_value(p)
     _ -> peek_value(p)
+  }
+}
+
+// ModuleExportName : StringLiteral, which IsStringWellFormedUnicode is asked of
+fn module_export_name(p: Parser) -> String {
+  let name = specifier_name_value(p)
+  case with_halves_replaced(name) == name {
+    True -> name
+    False -> fail(UnpairedSurrogateInModuleName(pos_of(p)))
   }
 }
 
@@ -5013,8 +5029,7 @@ fn template_span_raw(p: Parser, trailing: Int) -> String {
     pos_of(p) + 1,
     end_of(p) - pos_of(p) - 1 - trailing,
   )
-  |> string.replace("\r\n", "\n")
-  |> string.replace("\r", "\n")
+  |> unix_lines
 }
 
 fn parse_member_templates(
@@ -5651,7 +5666,10 @@ fn parse_with_entries(
     _ -> {
       let #(p2, attribute) = parse_with_entry(p)
       case list.any(acc, fn(a) { a.key == attribute.key }) {
-        True -> fail(DuplicateImportAttribute(pos_of(p), attribute.key))
+        True -> {
+          let key = with_halves_replaced(attribute.key)
+          fail(DuplicateImportAttribute(pos_of(p), key))
+        }
         False -> Nil
       }
       after_list_item(p2, RightBrace, ExpectedCommaOrBraceInWithClause)
@@ -5833,7 +5851,7 @@ fn parse_import_specifier(p: Parser) -> #(Parser, ast.ImportSpecifier) {
     True -> Nil
     False -> fail(ExpectedImportSpecifierName(pos_of(p)))
   }
-  let imported_name = specifier_name_value(p)
+  let imported_name = module_export_name(p)
   let p2 = advance(p)
   case peek(p2) {
     As -> {
@@ -6036,7 +6054,7 @@ fn parse_export_star(p: Parser, span_start: Int) -> #(Parser, ast.ModuleItem) {
   case peek(p) {
     As -> {
       let p2 = advance(p)
-      let exported = specifier_name_value(p2)
+      let exported = module_export_name(p2)
       let p3 = case is_specifier_name(peek(p2)) {
         True -> advance(p2)
         False -> p2
@@ -6107,7 +6125,7 @@ fn parse_export_specifier(p: Parser) -> #(Parser, ast.ExportSpecifier) {
     True -> Nil
     False -> fail(ExpectedExportSpecifierName(pos_of(p)))
   }
-  let local = specifier_name_value(p)
+  let local = module_export_name(p)
   let local_span = span_of(p)
   let p2 = advance(p)
   // p3 stays on the last token of the specifier
@@ -6118,7 +6136,7 @@ fn parse_export_specifier(p: Parser) -> #(Parser, ast.ExportSpecifier) {
         True -> Nil
         False -> fail(error_at_current(p3, ExpectedExportAlias(pos_of(p3))))
       }
-      let exported = specifier_name_value(p3)
+      let exported = module_export_name(p3)
       #(p3, exported)
     }
     _ -> #(p, local)

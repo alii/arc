@@ -1,6 +1,6 @@
 %% \p{...} property policy; prefers exact unicode 17 tables over pcre2's older data
 -module(arc_regex_props_ffi).
--export([classify_lone/1, classify_pair/2, translate_lone/4, translate_pair/4,
+-export([classify_lone/1, classify_pair/2, translate_lone/5, translate_pair/5,
          char_set/1, string_list/1]).
 
 resolve_lone(Name) ->
@@ -54,14 +54,15 @@ classify_pair(Name, Value) ->
         _ -> valid_property
     end.
 
-translate_lone(Name, Negated, InClass, VFlag) ->
+%% Halves is as arc_regex_charset:readable/2 has it
+translate_lone(Name, Negated, InClass, VFlag, Halves) ->
     case resolve_lone(Name) of
         {gc, Short} ->
-            expand(<<"gc:", Short/binary>>, Negated, InClass, true,
+            expand(<<"gc:", Short/binary>>, Negated, InClass, Halves, true,
                    [esc(Negated), ${, Short, $}]);
         {binary, Key, Pcre, Complement, Supported} ->
             Neg = Negated xor Complement,
-            expand(Key, Neg, InClass, Supported, [esc(Neg), ${, Pcre, $}]);
+            expand(Key, Neg, InClass, Halves, Supported, [esc(Neg), ${, Pcre, $}]);
         strings when VFlag, not Negated, not InClass ->
             case arc_regex_uni17_ffi:strings(Name) of
                 none -> error;
@@ -71,16 +72,16 @@ translate_lone(Name, Negated, InClass, VFlag) ->
         invalid -> error
     end.
 
-translate_pair(Name, Value, Negated, InClass) ->
+translate_pair(Name, Value, Negated, InClass, Halves) ->
     case resolve_pair(Name, Value) of
         {gc, Short} ->
-            expand(<<"gc:", Short/binary>>, Negated, InClass, true,
+            expand(<<"gc:", Short/binary>>, Negated, InClass, Halves, true,
                    [esc(Negated), ${, Short, $}]);
         {sc, Canon, ScOk} ->
-            expand(<<"sc:", Canon/binary>>, Negated, InClass, ScOk,
+            expand(<<"sc:", Canon/binary>>, Negated, InClass, Halves, ScOk,
                    [esc(Negated), "{sc:", Canon, $}]);
         {scx, Canon, ScxOk} ->
-            expand(<<"scx:", Canon/binary>>, Negated, InClass, ScxOk,
+            expand(<<"scx:", Canon/binary>>, Negated, InClass, Halves, ScxOk,
                    [esc(Negated), "{scx:", Canon, $}]);
         invalid ->
             error
@@ -100,7 +101,7 @@ lone_char_set(Name) ->
         {gc, Short} ->
             ranges_for(<<"gc:", Short/binary>>);
         {binary, Key, _Pcre, true, _Supported} ->
-            %% complement alias (Assigned = \P{Cn}); surrogates stripped at emit time
+            %% complement alias (Assigned = \P{Cn})
             case ranges_for(Key) of
                 {ok, Ranges} ->
                     {ok, arc_regex_charset:character_complement(Ranges, false)};
@@ -136,10 +137,17 @@ pair_char_set(Name, Value) ->
     end.
 
 ranges_for(Key) ->
-    case arc_regex_uni17_ffi:ranges(Key) of
+    case ranges(Key) of
         none -> {error, no_exact_data};
         Ranges -> {ok, Ranges}
     end.
+
+%% the tables leave halves of surrogate pairs out. Private use codepoints are here for
+%% not being like them, as some stand for halves
+ranges(<<"gc:Cs">>) -> [{16#D800, 16#DFFF}];
+ranges(<<"gc:C">>) -> [{16#D800, 16#DFFF} | arc_regex_uni17_ffi:ranges(<<"gc:C">>)];
+ranges(<<"gc:Co">>) -> [{16#E000, 16#F8FF}, {16#F0000, 16#FFFFD}, {16#100000, 16#10FFFD}];
+ranges(Key) -> arc_regex_uni17_ffi:ranges(Key).
 
 string_list(Name) ->
     case string_prop(Name) of
@@ -151,20 +159,19 @@ string_list(Name) ->
             end
     end.
 
-%% the complement leaves out surrogates because pcre2 rejects them in utf mode
-expand(Key, Negated, InClass, PcreSupported, Fallback) ->
-    case arc_regex_uni17_ffi:ranges(Key) of
+expand(Key, Negated, InClass, Halves, PcreSupported, Fallback) ->
+    case ranges(Key) of
         none when PcreSupported -> {ok, Fallback};
         none -> error;
         Ranges ->
-            Body = fun arc_regex_charset:vrender_ranges/1,
+            Body = arc_regex_charset:class_body(Ranges, Halves),
             case {Negated, InClass} of
-                {false, false} -> {ok, [$[, Body(Ranges), $]]};
-                {true, false} -> {ok, ["[^", Body(Ranges), $]]};
-                {false, true} -> {ok, Body(Ranges)};
+                {false, false} -> {ok, [$[, Body, $]]};
+                {true, false} -> {ok, ["[^", Body, $]]};
+                {false, true} -> {ok, Body};
                 {true, true} ->
                     Comp = arc_regex_charset:character_complement(Ranges, false),
-                    {ok, Body(arc_regex_charset:vstrip_surrogates(Comp))}
+                    {ok, arc_regex_charset:class_body(Comp, Halves)}
             end
     end.
 

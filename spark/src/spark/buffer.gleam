@@ -62,6 +62,18 @@ fn encoding_arg(
   }
 }
 
+fn text_arg(
+  ctx: Context(host),
+  val: JsVal,
+  encoding: Encoding,
+  cont: fn(BitArray, Context(host)) -> Reply(host),
+) -> Reply(host) {
+  use text, ctx <- host.validate_string(ctx, val, "string")
+  plain_buffers.text_bytes(val, encoding)
+  |> option.unwrap(bit_array.from_string(text))
+  |> cont(ctx)
+}
+
 fn bytes_arg(
   ctx: Context(host),
   val: JsVal,
@@ -91,12 +103,8 @@ pub fn builtin() -> Builtin(host) {
       [
         // (prototype of the buffer, text, encoding) -> Buffer
         HostMethod("newEncoded", 3, fn(ctx, args, _this) {
-          use text, ctx <- host.validate_string(
-            ctx,
-            host.arg_at(args, 1),
-            "string",
-          )
           use encoding, ctx <- encoding_arg(ctx, host.arg_at(args, 2))
+          use text, ctx <- text_arg(ctx, host.arg_at(args, 1), encoding)
           let #(buffer, ctx) =
             encode(text, encoding, no_limit)
             |> host_bytes.uint8_array(ctx, _, host.first_arg(args))
@@ -104,12 +112,8 @@ pub fn builtin() -> Builtin(host) {
         }),
         // (text, encoding, most bytes or undefined) -> ArrayBuffer
         HostMethod("encode", 3, fn(ctx, args, _this) {
-          use text, ctx <- host.validate_string(
-            ctx,
-            host.first_arg(args),
-            "string",
-          )
           use encoding, ctx <- encoding_arg(ctx, host.arg_at(args, 1))
+          use text, ctx <- text_arg(ctx, host.first_arg(args), encoding)
           let max = case classify(host.arg_at(args, 2)) {
             KNum(JInt(n)) -> n
             _ -> no_limit

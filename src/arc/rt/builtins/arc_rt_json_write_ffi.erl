@@ -6,6 +6,7 @@
          all_entries/2]).
 
 -include("../arc_rt_layout.hrl").
+-include("../arc_rt_wtf8.hrl").
 
 -compile({inline, [key_text/1, items_of/3, elems/2, listed/1]}).
 
@@ -75,9 +76,9 @@ write_scalar(_, <<>>, _, _, V) -> lone_scalar(V).
 %% up to the colon
 named(Acc, Before, Key, Line) ->
     Text = key_text(Key),
-    case clean(Text, 0) of
+    case clean_key(Text, 0) of
         true -> <<Acc/binary, Before, Line/binary, $", Text/binary, $">>;
-        P -> escaped_from(Text, P, <<Acc/binary, Before, Line/binary, $">>)
+        P -> <<Acc/binary, Before, Line/binary, (escaped_key(Text, P))/binary>>
     end.
 
 key_of(I) when is_integer(I) -> {?KEY_INDEX, I};
@@ -103,6 +104,8 @@ scalar(true, Acc, Before, Written) -> <<Acc/binary, Before, Written/binary, "tru
 scalar(false, Acc, Before, Written) -> <<Acc/binary, Before, Written/binary, "false">>;
 scalar(F, Acc, Before, Written) when is_float(F) ->
     <<Acc/binary, Before, Written/binary, (arc_rt_val_ffi:js_format_float(F))/binary>>;
+scalar({?STR_TAG, _, _, {half, _}} = S, Acc, Before, Written) ->
+    <<Acc/binary, Before, Written/binary, (lone_scalar(S))/binary>>;
 scalar({?STR_TAG, S, _, _}, Acc, Before, Written) -> quoted(S, Acc, Before, Written);
 scalar(V, Acc, Before, Written) when V =:= null; V =:= js_nan; ?IS_INF(V) ->
     <<Acc/binary, Before, Written/binary, "null">>.
@@ -113,6 +116,7 @@ quoted(S, Acc, Before, Written) ->
         P -> escaped_from(S, P, <<Acc/binary, Before, Written/binary, $">>)
     end.
 
+lone_scalar({?STR_TAG, S, _, {half, _}}) -> with_escaped_halves(lone_scalar(S));
 lone_scalar({?STR_TAG, S, _, _}) -> lone_scalar(S);
 lone_scalar(S) when is_binary(S) ->
     case clean(S, 0) of
@@ -132,6 +136,32 @@ clean(<<A, B, C, D, Rest/binary>>, P) when ?SAFE(A), ?SAFE(B), ?SAFE(C), ?SAFE(D
 clean(<<A, Rest/binary>>, P) when ?SAFE(A) -> clean(Rest, P + 1);
 clean(<<>>, _) -> true;
 clean(_, P) -> P.
+
+%% the same for a key, which has no index to tell whether there can be half a surrogate
+%% pair in it
+clean_key(<<A, B, C, D, Rest/binary>>, P)
+  when ?SAFE(A), ?SAFE(B), ?SAFE(C), ?SAFE(D),
+       A =/= 16#ED, B =/= 16#ED, C =/= 16#ED, D =/= 16#ED ->
+    clean_key(Rest, P + 4);
+clean_key(<<16#ED, C, _, Rest/binary>>, P) when C < 16#A0 -> clean_key(Rest, P + 3);
+clean_key(<<C, Rest/binary>>, P) when ?SAFE(C), C =/= 16#ED -> clean_key(Rest, P + 1);
+clean_key(<<>>, _) -> true;
+clean_key(_, P) -> P.
+
+escaped_key(Text, P) -> with_escaped_halves(escaped_from(Text, P, <<$">>)).
+
+with_escaped_halves(Text) ->
+    with_escaped_halves(Text, 0, arc_rt_wtf8_ffi:half_at(Text, 0), <<>>).
+
+with_escaped_halves(Text, 0, none, _) -> Text;
+with_escaped_halves(Text, From, none, Acc) ->
+    <<Acc/binary, (binary_part(Text, From, byte_size(Text) - From))/binary>>;
+with_escaped_halves(Text, From, At, Acc) ->
+    <<_:From/binary, Before:(At - From)/binary, ?HALF(Hi, Lo), _/binary>> = Text,
+    Past = At + 3,
+    with_escaped_halves(Text, Past, arc_rt_wtf8_ffi:half_at(Text, Past),
+                        <<Acc/binary, Before/binary, "\\ud", (hexc(Hi bsr 2)),
+                          (hexc((Hi band 3) bsl 2 bor (Lo bsr 4))), (hexc(Lo band 15))>>).
 
 escaped_from(Bin, P, Acc) ->
     <<_:P/binary, Rest/binary>> = Bin,
@@ -427,9 +457,9 @@ all_named(_) -> special.
 
 name(K, Line) ->
     Text = key_text(K),
-    Quoted = case clean(Text, 0) of
+    Quoted = case clean_key(Text, 0) of
         true -> <<$", Text/binary, $">>;
-        P -> escaped_from(Text, P, <<$">>)
+        P -> escaped_key(Text, P)
     end,
     case Line of
         <<>> -> {<<Quoted:(byte_size(Quoted))/binary, $:>>, K};

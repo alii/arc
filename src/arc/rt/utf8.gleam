@@ -1,20 +1,7 @@
-// codepoint ops on gleam text, never gleam/string graphemes
-
-// TODO(Deviation): indexes by codepoint, js wants utf-16 code units
+// what gleam/string does by grapheme, by byte offset or codepoint instead. Strings as
+// javascript has them, with their lengths and indexes, are in js_string
 
 import gleam/option.{type Option}
-
-@external(erlang, "arc_rt_utf8_ffi", "char_at")
-pub fn char_at(s: String, idx: Int) -> Option(String)
-
-@external(erlang, "arc_rt_utf8_ffi", "length")
-pub fn length(s: String) -> Int
-
-@external(erlang, "arc_rt_utf8_ffi", "slice")
-pub fn slice(s: String, start: Int, len: Int) -> String
-
-@external(erlang, "arc_rt_utf8_ffi", "explode")
-pub fn explode(s: String) -> List(String)
 
 @external(erlang, "arc_rt_utf8_ffi", "replace_literal")
 pub fn replace_literal(
@@ -39,12 +26,6 @@ pub fn byte_slice(s: String, start: Int, size: Int) -> String
 @external(erlang, "arc_rt_utf8_ffi", "repeat")
 pub fn repeat(s: String, n: Int) -> String
 
-@external(erlang, "arc_rt_utf8_ffi", "char_at_offset")
-pub fn char_at_offset(s: String, off: Int) -> Option(#(String, Int))
-
-@external(erlang, "arc_rt_utf8_ffi", "index_of")
-pub fn index_of(haystack: String, needle: String, from: Int) -> Option(Int)
-
 @external(erlang, "arc_rt_utf8_ffi", "has_byte")
 pub fn has_byte(s: String, byte: Int) -> Bool
 
@@ -55,9 +36,6 @@ pub fn contains(haystack: String, needle: String, from: Int) -> Bool
 // whether the needle begins at a byte offset, which may be negative
 @external(erlang, "arc_rt_utf8_ffi", "is_at")
 pub fn is_at(haystack: String, needle: String, at: Int) -> Bool
-
-@external(erlang, "arc_rt_utf8_ffi", "replacement_codepoint")
-pub fn replacement_codepoint() -> UtfCodepoint
 
 @external(erlang, "arc_rt_utf8_ffi", "ascii_upper")
 pub fn ascii_upper(s: String) -> Option(String)
