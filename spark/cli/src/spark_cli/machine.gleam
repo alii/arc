@@ -25,6 +25,7 @@ import spark/domain
 import spark/domexception
 import spark/encoding
 import spark/events
+import spark/eventsource
 import spark/facts.{
   type Facts, type Interface, type User, BigEndian, Certificates, Interfaces,
   LittleEndian, Machine, Os, Process,
@@ -61,11 +62,13 @@ import spark/timers
 import spark/tls
 import spark/tty
 import spark/url
+import spark/url_pattern
 import spark/util
 import spark/v8
 import spark/vm
 import spark/web_streams
 import spark/webassembly
+import spark/websocket
 import spark/worker_threads
 import spark/zlib
 import spark/zlib_iter
@@ -93,6 +96,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     querystring.internal_builtin(),
     querystring.builtin(),
     url.builtin(),
+    url_pattern.builtin(),
     events.builtin(),
     string_decoder.builtin(),
     util.builtin(),
@@ -108,6 +112,8 @@ pub fn builtins() -> List(Builtin(Nil)) {
     webassembly.builtin(),
     blob.builtin(),
     fetch.builtin(),
+    websocket.builtin(),
+    eventsource.builtin(),
     crypto.builtin(),
     assertion.builtin(),
     assertion.strict_builtin(),

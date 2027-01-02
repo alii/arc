@@ -1790,10 +1790,13 @@ const shims = {
   }),
   \"internal/encoding\": () => {
     const has = loop.modules.has(\"spark:encoding\");
-    const { TextEncoder, TextDecoder } = has ? loop.modules.load(\"spark:encoding\") : {};
+    const { TextEncoder, TextDecoder, getEncodingFromLabel } = has
+      ? loop.modules.load(\"spark:encoding\")
+      : {};
     return {
       TextEncoder,
       TextDecoder,
+      getEncodingFromLabel,
       getUtf8Decoder: () => new TextDecoder(),
     };
   },
@@ -26100,39 +26103,13 @@ const {
   inspect,
 } = require(\"spark:errors\");
 
-const utf8Labels = new Set([
-  \"unicode-1-1-utf-8\",
-  \"unicode11utf8\",
-  \"unicode20utf8\",
-  \"utf8\",
-  \"utf-8\",
-  \"x-unicode20utf8\",
-]);
+// the name of the encoding, or undefined if the label isn't one's
+const getEncodingFromLabel = native.encodingOf;
 
-function trimAsciiWhitespace(label) {
-  let s = 0;
-  let e = label.length;
-  while (
-    s < e &&
-    (label[s] === \"\\u0009\" ||
-      label[s] === \"\\u000a\" ||
-      label[s] === \"\\u000c\" ||
-      label[s] === \"\\u000d\" ||
-      label[s] === \" \")
-  ) {
-    s++;
+function validateOptions(options) {
+  if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
+    throw invalidArgType(\"options\", \"Object\", options);
   }
-  while (
-    e > s &&
-    (label[e - 1] === \"\\u0009\" ||
-      label[e - 1] === \"\\u000a\" ||
-      label[e - 1] === \"\\u000c\" ||
-      label[e - 1] === \"\\u000d\" ||
-      label[e - 1] === \" \")
-  ) {
-    e--;
-  }
-  return label.slice(s, e);
 }
 
 function invalidThis(type) {
@@ -26177,21 +26154,11 @@ class TextEncoder {
 
   // `read` counts string positions the way this engine indexes strings
   #encodeInto(src, dest) {
-    const whole = new Uint8Array(native.encode(src));
-    if (whole.length <= dest.length) {
-      dest.set(whole);
-      return { read: src.length, written: whole.length };
-    }
-    let read = 0;
-    let written = 0;
-    for (const character of src) {
-      const size = native.encode(character).byteLength;
-      if (written + size > dest.length) break;
-      written += size;
-      read += character.length;
-    }
-    dest.set(whole.subarray(0, written));
-    return { read, written };
+    const [buffer, read] = native.encodeUpTo(src, dest.length);
+    const bytes = new Uint8Array(buffer);
+    // a detached one takes nothing
+    if (bytes.length > 0) dest.set(bytes);
+    return { read, written: bytes.length };
   }
 
   get encoding() {
@@ -26214,40 +26181,77 @@ class TextEncoder {
 const empty = new Uint8Array(0);
 
 const kDecoder = Symbol(\"decoder\");
+const kFlags = Symbol(\"flags\");
+const kHandle = Symbol(\"handle\");
 
 class TextDecoder {
   // node marks its decoders this way, and inspect shows it
   [kDecoder] = true;
+  #encoding;
   #fatal;
   #ignoreBOM;
   #bomSeen = false;
-  #pending = empty;
+  // what the last decode call left for the next one, which only the native reads
+  #pending;
 
   constructor(encoding = \"utf-8\", options = {}) {
     encoding = `${encoding}`;
-    if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
-      throw invalidArgType(\"options\", \"Object\", options);
-    }
-    if (
-      !utf8Labels.has(encoding) &&
-      !utf8Labels.has(trimAsciiWhitespace(encoding.toLowerCase()))
-    ) {
+    validateOptions(options);
+    const name = getEncodingFromLabel(encoding);
+    // replacement is an encoding, but not one to decode with
+    if (name === undefined || name === \"replacement\") {
       throw rangeError(
         \"ERR_ENCODING_NOT_SUPPORTED\",
-        `The \"${encoding}\" encoding is not supported`,
+        `The \"${name ?? encoding}\" encoding is not supported`,
       );
     }
+    this.#encoding = name;
     this.#fatal = Boolean(options?.fatal);
     this.#ignoreBOM = Boolean(options?.ignoreBOM);
   }
 
   static #check(decoder) {
-    if (decoder == null || !(#fatal in decoder)) throw invalidThis(\"TextDecoder\");
+    if (decoder?.[kDecoder] !== true) throw invalidThis(\"TextDecoder\");
+  }
+
+  decode(input = empty, options = {}) {
+    TextDecoder.#check(this);
+    validateOptions(options);
+    const stream = Boolean(options?.stream);
+    if (
+      !ArrayBuffer.isView(input) &&
+      !(input instanceof ArrayBuffer) &&
+      !(input instanceof SharedArrayBuffer)
+    ) {
+      throw invalidArgType(\"input\", [\"ArrayBuffer\", \"ArrayBufferView\"], input);
+    }
+
+    const decoded = native.decode(this.#encoding, this.#pending, input, this.#fatal, stream);
+    if (decoded === undefined) {
+      this.#pending = undefined;
+      this.#bomSeen = false;
+      throw typeError(
+        \"ERR_ENCODING_INVALID_ENCODED_DATA\",
+        `The encoded data was not valid for encoding ${this.#encoding}`,
+      );
+    }
+
+    let text = decoded[0];
+    this.#pending = decoded[1];
+    if (!this.#bomSeen && text !== \"\") {
+      // the others have no byte order to mark
+      if (!this.#ignoreBOM && text[0] === \"\\uFEFF\" && this.#encoding.startsWith(\"utf-\")) {
+        text = text.slice(1);
+      }
+      this.#bomSeen = true;
+    }
+    if (!stream) this.#bomSeen = false;
+    return text;
   }
 
   get encoding() {
     TextDecoder.#check(this);
-    return \"utf-8\";
+    return this.#encoding;
   }
 
   get fatal() {
@@ -26255,7 +26259,12 @@ class TextDecoder {
     return this.#fatal;
   }
 
-  [kInspect](depth) {
+  get ignoreBOM() {
+    TextDecoder.#check(this);
+    return this.#ignoreBOM;
+  }
+
+  [kInspect](depth, opts) {
     TextDecoder.#check(this);
     if (typeof depth === \"number\" && depth < 0) return this;
     const constructor = getConstructorOf(this) || TextDecoder;
@@ -26263,63 +26272,29 @@ class TextDecoder {
     obj.encoding = this.encoding;
     obj.fatal = this.fatal;
     obj.ignoreBOM = this.ignoreBOM;
+    if (opts.showHidden) {
+      // how node holds the options for icu, whose converter is the handle
+      obj[kFlags] = (this.fatal ? 2 : 0) | (this.ignoreBOM ? 4 : 0);
+      obj[kHandle] = undefined;
+    }
     return `${constructor.name} ${inspect(obj)}`;
-  }
-
-  get ignoreBOM() {
-    TextDecoder.#check(this);
-    return this.#ignoreBOM;
-  }
-
-  decode(input = empty, options = {}) {
-    TextDecoder.#check(this);
-    let bytes;
-    if (input instanceof ArrayBuffer || input instanceof SharedArrayBuffer) {
-      bytes = new Uint8Array(input);
-    } else if (ArrayBuffer.isView(input)) {
-      bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-    } else {
-      throw invalidArgType(\"input\", [\"ArrayBuffer\", \"ArrayBufferView\"], input);
-    }
-    if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
-      throw invalidArgType(\"options\", \"Object\", options);
-    }
-    const stream = Boolean(options?.stream);
-
-    if (this.#pending.length > 0) {
-      const joined = new Uint8Array(this.#pending.length + bytes.length);
-      joined.set(this.#pending);
-      joined.set(bytes, this.#pending.length);
-      bytes = joined;
-      this.#pending = empty;
-    }
-
-    const decoded = native.decode(bytes, this.#fatal, stream);
-    if (decoded === undefined) {
-      this.#bomSeen = false;
-      const error = typeError(
-        \"ERR_ENCODING_INVALID_ENCODED_DATA\",
-        \"The encoded data was not valid for encoding utf-8\",
-      );
-      throw error;
-    }
-
-    let text = decoded[0];
-    const leftover = decoded[1];
-    if (leftover > 0) {
-      this.#pending = bytes.slice(bytes.length - leftover);
-    }
-
-    if (!this.#bomSeen && text.length > 0) {
-      if (!this.#ignoreBOM && text[0] === \"﻿\") text = text.slice(1);
-      this.#bomSeen = true;
-    }
-    if (!stream) this.#bomSeen = false;
-    return text;
   }
 }
 
-module.exports = { TextEncoder, TextDecoder };
+// node has the methods and getters of both enumerable, as a browser does
+function describe(constructor, names) {
+  for (const name of names) {
+    Object.defineProperty(constructor.prototype, name, { enumerable: true });
+  }
+  Object.defineProperty(constructor.prototype, Symbol.toStringTag, {
+    configurable: true,
+    value: constructor.name,
+  });
+}
+describe(TextEncoder, [\"encode\", \"encodeInto\", \"encoding\"]);
+describe(TextDecoder, [\"decode\", \"encoding\", \"fatal\", \"ignoreBOM\"]);
+
+module.exports = { TextEncoder, TextDecoder, getEncodingFromLabel };
 "
 }
 
@@ -28635,12 +28610,12 @@ class MessageEvent extends Event {
     };
   }
 
-  static fast(type, { data = null, ports = [] }) {
+  static fast(type, { data = null, origin = \"\", lastEventId = \"\", ports = [] }) {
     return new MessageEvent(kFast, {
       type,
       data,
-      origin: \"\",
-      lastEventId: \"\",
+      origin,
+      lastEventId,
       source: null,
       ports,
     });
@@ -28686,6 +28661,7 @@ module.exports = {
   AbortController,
   AbortSignal,
   MessageEvent,
+  createFastMessageEvent,
   internals: load(\"internal/event_target\"),
 };
 "
@@ -37233,8 +37209,8 @@ pub fn url() -> String {
   "\"use strict\";
 
 // node's lib/internal/url.js and lib/url.js over a native parser. We don't
-// have URLPattern, URL.createObjectURL or URL.revokeObjectURL, and url.parse
-// gives no warning
+// have URL.createObjectURL or URL.revokeObjectURL, and url.parse gives no
+// warning
 
 const {
   typeError,
@@ -37400,6 +37376,8 @@ function ERR_INVALID_TUPLE(name, kind) {
 
 function ERR_INVALID_URL(input, base = null) {
   const error = typeError(\"ERR_INVALID_URL\", \"Invalid URL\");
+  // node makes this one in c++, so as a string it goes without its code
+  delete error.toString;
   error.input = input;
   if (base != null) error.base = base;
   return error;
@@ -38075,41 +38053,7 @@ class URLSearchParams {
     if (typeof this !== \"object\" || this === null || !(#searchParams in this))
       throw new ERR_INVALID_THIS(\"URLSearchParams\");
 
-    const a = this.#searchParams;
-    const len = a.length;
-
-    if (len <= 2) {
-    } else if (len < 100) {
-      for (let i = 2; i < len; i += 2) {
-        const curKey = a[i];
-        const curVal = a[i + 1];
-        let j;
-        for (j = i - 2; j >= 0; j -= 2) {
-          if (a[j] > curKey) {
-            a[j + 2] = a[j];
-            a[j + 3] = a[j + 1];
-          } else {
-            break;
-          }
-        }
-        a[j + 2] = curKey;
-        a[j + 3] = curVal;
-      }
-    } else {
-      const lBuffer = new Array(len);
-      const rBuffer = new Array(len);
-      for (let step = 2; step < len; step *= 2) {
-        for (let start = 0; start < len - 2; start += 2 * step) {
-          const mid = start + step;
-          let end = mid + step;
-          end = end < len ? end : len;
-          if (mid > end)
-            continue;
-          merge(a, start, mid, end, lBuffer, rBuffer);
-        }
-      }
-    }
-
+    this.#searchParams = native.sortPairs(...this.#searchParams);
     this.#markUpdated();
   }
 
@@ -38664,34 +38608,6 @@ function serializeParams(array) {
                encodeStr(array[i + 1], noEscape, paramHexTable);
   }
   return pairs.join(\"&\");
-}
-
-function merge(out, start, mid, end, lBuffer, rBuffer) {
-  const sizeLeft = mid - start;
-  const sizeRight = end - mid;
-  let l, r, o;
-
-  for (l = 0; l < sizeLeft; l++)
-    lBuffer[l] = out[start + l];
-  for (r = 0; r < sizeRight; r++)
-    rBuffer[r] = out[mid + r];
-
-  l = 0;
-  r = 0;
-  o = start;
-  while (l < sizeLeft && r < sizeRight) {
-    if (lBuffer[l] <= rBuffer[r]) {
-      out[o++] = lBuffer[l++];
-      out[o++] = lBuffer[l++];
-    } else {
-      out[o++] = rBuffer[r++];
-      out[o++] = rBuffer[r++];
-    }
-  }
-  while (l < sizeLeft)
-    out[o++] = lBuffer[l++];
-  while (r < sizeRight)
-    out[o++] = rBuffer[r++];
 }
 
 function domainToASCII(domain) {
@@ -39686,6 +39602,12 @@ module.exports = {
   format: urlFormat,
 
   URL,
+  get URLPattern() {
+    return (this.URLPattern = require(\"spark:url_pattern\").URLPattern);
+  },
+  set URLPattern(value) {
+    Object.defineProperty(this, \"URLPattern\", { value, writable: true });
+  },
   URLSearchParams,
   domainToASCII,
   domainToUnicode,
@@ -39695,6 +39617,198 @@ module.exports = {
   fileURLToPathBuffer,
   urlToHttpOptions,
 };
+"
+}
+
+pub fn url_pattern() -> String {
+  "\"use strict\";
+
+// URLPattern, which node has from ada. The natives follow the url pattern
+// standard: they read patterns and urls, and say what each pattern matches
+
+const { markTransferMode } = require(\"spark:internal\").transferable;
+
+// in the order that node reads them from an object and lists them in a result
+const parts = [
+  \"hash\",
+  \"hostname\",
+  \"password\",
+  \"pathname\",
+  \"port\",
+  \"protocol\",
+  \"search\",
+  \"username\",
+];
+const fields = [\"baseURL\", ...parts];
+// what ignoreCase is for
+const withCase = [\"hash\", \"pathname\", \"search\"];
+const specialSchemes = [\"http\", \"https\", \"ws\", \"wss\", \"ftp\", \"file\"];
+
+// what each pattern was compiled to, one component for each of `parts`
+const patterns = new WeakMap();
+
+const coded = (code, message) => Object.assign(new TypeError(message), { code });
+const wrongType = (message) => coded(\"ERR_INVALID_ARG_TYPE\", message);
+const invalid = () => coded(\"ERR_INVALID_URL_PATTERN\", \"Failed to construct URLPattern\");
+
+const isObject = (value) =>
+  (typeof value === \"object\" && value !== null) || typeof value === \"function\";
+
+// gives a string, or an array of what the object has for each of `fields`.
+// Like node, it takes anything but a string there for nothing
+function readInput(input, message) {
+  if (typeof input === \"string\") return input;
+  if (input === undefined || input === null) return [];
+  if (!isObject(input)) throw wrongType(message);
+  return fields.map((name) => {
+    const value = input[name];
+    return typeof value === \"string\" ? value : undefined;
+  });
+}
+
+function compile(name, pattern, special, ignoreCase) {
+  const component = native.compile(name, pattern, special, ignoreCase);
+  if (component === undefined) throw invalid();
+  if (component.regexp !== undefined) {
+    try {
+      component.regexp = new RegExp(component.regexp, ignoreCase ? \"vi\" : \"v\");
+    } catch {
+      throw invalid();
+    }
+  }
+  return component;
+}
+
+// what its regular expression's exec gives, and the same where it has none:
+// then it matches one text, or as the only group anything
+function match({ regexp, text }, input) {
+  if (regexp !== undefined) return regexp.exec(input);
+  return text === undefined || text === input ? [input, input] : null;
+}
+
+const isSpecial = (protocol) =>
+  specialSchemes.some((scheme) => match(protocol, scheme) !== null);
+
+function readPattern(input, baseURL) {
+  if (typeof input !== \"string\") {
+    if (baseURL !== undefined) throw invalid();
+    return input;
+  }
+  const protocol = native.protocol(input);
+  if (protocol === undefined && baseURL === undefined) throw invalid();
+  const special = protocol !== undefined && isSpecial(compile(\"protocol\", protocol));
+  return [baseURL, ...native.split(input, special)];
+}
+
+function URLPattern(...args) {
+  if (new.target === undefined) {
+    throw coded(\"ERR_CONSTRUCT_CALL_REQUIRED\", \"Cannot call constructor without `new`\");
+  }
+  const input = readInput(args[0], \"Input must be an object or a string\");
+  let [, baseURL, options] = args;
+  let message = \"options must be an object\";
+  if (args.length < 3 && typeof baseURL !== \"string\") {
+    options = baseURL;
+    baseURL = undefined;
+    message = \"second argument must be a string or object\";
+  } else if (baseURL === undefined || baseURL === null) {
+    baseURL = `${baseURL}`;
+  } else if (typeof baseURL !== \"string\") {
+    throw wrongType(\"second argument must be a string\");
+  }
+  if (options !== undefined && options !== null && !isObject(options)) {
+    throw wrongType(message);
+  }
+  const ignoreCase = Boolean(options?.ignoreCase);
+
+  const texts = native.fill(...readPattern(input, baseURL));
+  if (texts === undefined) throw invalid();
+  const special = isSpecial(compile(\"protocol\", texts[parts.indexOf(\"protocol\")]));
+  markTransferMode(this, false, false);
+  patterns.set(
+    this,
+    parts.map((name, i) => compile(name, texts[i], special, ignoreCase && withCase.includes(name))),
+  );
+}
+
+function componentsOf(pattern) {
+  const components = patterns.get(pattern);
+  if (components === undefined) throw new TypeError(\"Illegal invocation\");
+  return components;
+}
+
+// the input of `test` or `exec`, and the text it has for each of `parts` if
+// it's a url
+function readUrl([input, baseURL], action) {
+  input = readInput(input, \"URLPattern input needs to be a string or an object\");
+  if (baseURL === null) baseURL = \"null\";
+  if (baseURL !== undefined && typeof baseURL !== \"string\") {
+    throw wrongType(\"baseURL must be a string\");
+  }
+  if (typeof input === \"string\") {
+    const inputs = baseURL === undefined ? [input] : [input, baseURL];
+    return { inputs, texts: native.readUrl(input, baseURL) };
+  }
+  if (baseURL !== undefined) {
+    throw coded(\"ERR_OPERATION_FAILED\", `Failed to ${action} URLPattern`);
+  }
+  const given = fields.map((name, i) => [name, input[i]]).filter(([, text]) => text !== undefined);
+  return { inputs: [Object.fromEntries(given)], texts: native.readParts(...input) };
+}
+
+const methods = {
+  exec(...args) {
+    const components = componentsOf(this);
+    const { inputs, texts } = readUrl(args, \"exec\");
+    const results = [];
+    for (let i = 0; i < parts.length; i++) {
+      const found = texts && match(components[i], texts[i]);
+      if (!found) return null;
+      // node has them in a hash map, which mostly lists the last one first
+      const groups = components[i].names.map((name, n) => [name, found[n + 1]]).reverse();
+      results.push({ groups: Object.fromEntries(groups), input: texts[i] });
+    }
+    const [hash, hostname, password, pathname, port, protocol, search, username] = results;
+    return {
+      __proto__: null,
+      hash,
+      hostname,
+      inputs,
+      password,
+      pathname,
+      port,
+      protocol,
+      search,
+      username,
+    };
+  },
+  test(...args) {
+    const components = componentsOf(this);
+    const { texts } = readUrl(args, \"test\");
+    return texts !== undefined && components.every((component, i) => match(component, texts[i]) !== null);
+  },
+};
+
+// node makes this class in c++, so its getters have no names and come first
+URLPattern.prototype = {};
+const getter = (read) => ({
+  get: (() => function () { return read(componentsOf(this)); })(),
+  enumerable: true,
+});
+const listed = [\"protocol\", \"username\", \"password\", \"hostname\", \"port\", \"pathname\", \"search\", \"hash\"];
+for (const name of listed) {
+  const i = parts.indexOf(name);
+  Object.defineProperty(URLPattern.prototype, name, getter((components) => components[i].pattern));
+}
+Object.defineProperties(URLPattern.prototype, {
+  hasRegExpGroups: getter((components) => components.some((component) => component.hasRegExpGroups)),
+  exec: { value: methods.exec, writable: true, enumerable: true, configurable: true },
+  test: { value: methods.test, writable: true, enumerable: true, configurable: true },
+  constructor: { value: URLPattern, writable: true, configurable: true },
+  [Symbol.toStringTag]: { value: \"URLPattern\", configurable: true },
+});
+
+module.exports = { URLPattern };
 "
 }
 
@@ -71936,11 +72050,8 @@ function parsedForm(bytes, contentType) {
   const failed = () => new TypeError(\"Failed to parse body as FormData.\");
   const type = (contentType ?? \"\").trim();
   if (/^application\\/x-www-form-urlencoded\\s*(;|$)/i.test(type)) {
-    const entries = [];
-    for (const [name, value] of new URLSearchParams(new TextDecoder().decode(bytes))) {
-      entries.push([name, value]);
-    }
-    return FormData.from(entries);
+    const text = new TextDecoder(\"utf-8\", { ignoreBOM: true }).decode(bytes);
+    return FormData.from([...new URLSearchParams(text)]);
   }
   if (!/^multipart\\/form-data\\s*(;|$)/i.test(type)) {
     throw new TypeError(
@@ -73047,7 +73158,911 @@ function fetch(input, init = undefined) {
   });
 }
 
-module.exports = { fetch, Headers, Request, Response, FormData };
+module.exports = {
+  fetch,
+  Headers,
+  Request,
+  Response,
+  FormData,
+  // for WebSocket and EventSource
+  shared: {
+    BAD_PORTS,
+    argumentsRequired,
+    enumerable,
+    illegalInvocation,
+    parse,
+    scalar,
+  },
+};
+"
+}
+
+pub fn websocket() -> String {
+  "\"use strict\";
+
+// WebSocket, and the CloseEvent and ErrorEvent that come with it, to the
+// websockets standard and with errors worded the way node words them. A
+// connection is a socket of node:net. The natives take frames apart and put them
+// together, so no byte of a message passes through here by itself
+
+const internal = require(\"spark:internal\");
+const { Event, EventTarget, createFastMessageEvent, internals } = require(\"spark:dom_events\");
+const { DOMException } = require(\"spark:domexception\");
+const { TextDecoder } = require(\"spark:encoding\");
+const blobs = require(\"spark:blob\");
+const { Headers, shared } = require(\"spark:fetch\");
+const { Buffer } = require(\"node:buffer\");
+const { setImmediate } = require(\"node:timers\");
+
+const { Blob } = blobs;
+const { argumentsRequired, enumerable, illegalInvocation, parse, scalar } = shared;
+const { isArrayBuffer } = internal.load(\"internal/util/types\");
+const { transferable } = internal;
+const process = internal.process();
+
+const isObject = (value) =>
+  value !== null && (typeof value === \"object\" || typeof value === \"function\");
+
+const uncloneable = (object) => transferable.modes.set(object, 0);
+
+function string(value, context, name) {
+  if (typeof value === \"symbol\") {
+    throw new TypeError(
+      `${context}: ${name} is a symbol, which cannot be converted to a DOMString.`,
+    );
+  }
+  return String(value);
+}
+
+// ---- events
+
+// what an event is given: the members that all have, then those in `members`,
+// each with its default and what turns a value into the right type
+function eventInit(init, members) {
+  if (init !== undefined && init !== null && !isObject(init)) {
+    throw new TypeError(`undefined: Expected ${init} to be one of: Null, Undefined, Object.`);
+  }
+  const made = {};
+  for (const name of [\"bubbles\", \"cancelable\", \"composed\"]) made[name] = Boolean(init?.[name]);
+  for (const [name, [initial, convert]] of Object.entries(members)) {
+    const value = init?.[name];
+    made[name] = value === undefined ? initial : convert(value, \"undefined\", `undefined.${name}`);
+  }
+  return made;
+}
+
+const closeMembers = {
+  code: [0, (value) => value & 0xffff],
+  reason: [\"\", scalar],
+  wasClean: [false, Boolean],
+};
+
+class CloseEvent extends Event {
+  #given;
+
+  constructor(type, init = {}) {
+    argumentsRequired(\"CloseEvent constructor\", 1, arguments.length);
+    type = string(type, \"CloseEvent constructor\", \"type\");
+    const given = eventInit(init, closeMembers);
+    super(type, given);
+    this.#given = given;
+    uncloneable(this);
+  }
+
+  get wasClean() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.wasClean;
+  }
+
+  get code() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.code;
+  }
+
+  get reason() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.reason;
+  }
+}
+
+enumerable(CloseEvent.prototype, [\"wasClean\", \"code\", \"reason\"]);
+Object.defineProperty(CloseEvent.prototype, Symbol.toStringTag, {
+  value: \"CloseEvent\",
+  configurable: true,
+});
+
+const errorMembers = {
+  colno: [0, (value) => value >>> 0],
+  error: [undefined, (value) => value],
+  filename: [\"\", scalar],
+  lineno: [0, (value) => value >>> 0],
+  message: [\"\", string],
+};
+
+class ErrorEvent extends Event {
+  #given;
+
+  constructor(type, init) {
+    argumentsRequired(\"ErrorEvent constructor\", 1, arguments.length);
+    super(type, init);
+    uncloneable(this);
+    this.#given = eventInit(init, errorMembers);
+  }
+
+  get message() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.message;
+  }
+
+  get filename() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.filename;
+  }
+
+  get lineno() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.lineno;
+  }
+
+  get colno() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.colno;
+  }
+
+  get error() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.error;
+  }
+}
+
+enumerable(ErrorEvent.prototype, [\"message\", \"filename\", \"lineno\", \"colno\", \"error\"]);
+Object.defineProperty(ErrorEvent.prototype, Symbol.toStringTag, {
+  value: \"ErrorEvent\",
+  configurable: true,
+});
+
+// ---- WebSocket
+
+const CONNECTING = 0;
+const OPEN = 1;
+const CLOSING = 2;
+const CLOSED = 3;
+
+const CONTINUATION = 0;
+const TEXT = 1;
+const BINARY = 2;
+const CLOSE = 8;
+const PING = 9;
+const PONG = 10;
+
+// in the first two bytes of a frame
+const FIN = 0x8000;
+const PACKED = 0x4000;
+const RESERVED = 0x3000;
+const MASKED = 0x80;
+
+// the limits that undici has
+const MAX_MESSAGE = 128 * 1024 * 1024;
+const MAX_PIECES = 131_072;
+const MAX_HEAD = 16 * 1024;
+const CONNECT_TIMEOUT = 10_000;
+
+const DEFAULT_HEADERS = [
+  [\"accept\", \"*/*\"],
+  [\"accept-language\", \"*\"],
+  [\"sec-fetch-mode\", \"websocket\"],
+  [\"user-agent\", \"node\"],
+  [\"pragma\", \"no-cache\"],
+  [\"cache-control\", \"no-cache\"],
+  [\"accept-encoding\", \"gzip, deflate\"],
+];
+
+const EMPTY = new Uint8Array(0);
+const utf8 = new TextDecoder(\"utf-8\", { fatal: true });
+
+const PROTOCOL = /^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/;
+
+// the second argument is a protocol, several, or an object that has headers for
+// the handshake too
+function readOptions(given) {
+  let protocols = given;
+  let headers;
+  if (isObject(given) && !(Symbol.iterator in given)) {
+    ({ protocols = [], headers } = given);
+  }
+  protocols =
+    isObject(protocols) && Symbol.iterator in protocols
+      ? Array.from(protocols, (protocol, i) => string(protocol, \"undefined\", `undefined[${i}]`))
+      : [string(protocols, \"undefined\", \"undefined\")];
+  return { protocols, headers: headers == null ? [] : [...new Headers(headers)] };
+}
+
+function readUrl(url) {
+  let parsed;
+  try {
+    parsed = parse(url);
+  } catch (error) {
+    throw new DOMException(error, \"SyntaxError\");
+  }
+  if (parsed.protocol === \"http:\") parsed.protocol = \"ws:\";
+  if (parsed.protocol === \"https:\") parsed.protocol = \"wss:\";
+  if (parsed.protocol !== \"ws:\" && parsed.protocol !== \"wss:\") {
+    throw new DOMException(\"expected a ws: or wss: url\", \"SyntaxError\");
+  }
+  if (parsed.href.includes(\"#\")) throw new DOMException(\"hash\", \"SyntaxError\");
+  return parsed;
+}
+
+// to the nearest whole number from 0 to 65535, and to the even one of two
+function clampedShort(value) {
+  const number = Math.min(Math.max(Number(value), 0), 65535);
+  const floor = Math.floor(number);
+  const over = number - floor;
+  return (over > 0.5 || (over === 0.5 && floor % 2 === 1) ? floor + 1 : floor) || 0;
+}
+
+const isCloseCode = (code) =>
+  (code >= 1000 && code < 1015 && ![1004, 1005, 1006].includes(code)) ||
+  (code >= 3000 && code <= 4999);
+
+// the status and headers at the start of a server's answer, or undefined if it
+// isn't http
+function readHead(text) {
+  const [first, ...lines] = text.split(\"\\r\\n\");
+  const status = /^HTTP\\/1\\.[01] (\\d{3})(?: |$)/.exec(first)?.[1];
+  const pairs = lines.map((line) => /^([^:]+):(.*)$/.exec(line)?.slice(1));
+  if (status === undefined || pairs.includes(undefined)) return undefined;
+  try {
+    return { status: Number(status), headers: new Headers(pairs) };
+  } catch {
+    return undefined;
+  }
+}
+
+// whether the server takes up what we offer for packed messages, as an object
+// that says if each can point back into the ones before. It's undefined if the
+// server answers with anything else
+function readExtension(header) {
+  const [name, ...parameters] = header.split(\";\").map((part) => part.trim());
+  if (name !== \"permessage-deflate\") return undefined;
+  const bits = parameters.find((parameter) => /^server_max_window_bits\\b/.test(parameter));
+  if (bits !== undefined && !/=\\s*\"?(?:[89]|1[0-5])\"?$/.test(bits)) return undefined;
+  return { looksBack: !parameters.includes(\"server_no_context_takeover\") };
+}
+
+class WebSocket extends EventTarget {
+  #url;
+  #protocols;
+  #headers;
+  #state = CONNECTING;
+  #socket;
+  #refed = true;
+  #binaryType = \"blob\";
+  #bufferedAmount = 0;
+  #protocol = \"\";
+  #extensions = \"\";
+  // what arrived and isn't a whole frame yet, and how much it takes to go on
+  #arrived = [];
+  #size = 0;
+  #needed = 0;
+  // the message whose first frames are here
+  #message;
+  #packing;
+  // the end of the last messages, for packed ones that point back into them
+  #window = EMPTY;
+  // what the server's close frame said
+  #farewell;
+
+  constructor(url, protocols = []) {
+    super();
+    uncloneable(this);
+    argumentsRequired(\"WebSocket constructor\", 1, arguments.length);
+    const options = readOptions(protocols);
+    this.#url = readUrl(scalar(url));
+    this.#protocols = options.protocols;
+    this.#headers = options.headers;
+    const names = this.#protocols.map((protocol) => protocol.toLowerCase());
+    if (
+      new Set(names).size !== names.length ||
+      !names.every((name) => PROTOCOL.test(name))
+    ) {
+      throw new DOMException(\"Invalid Sec-WebSocket-Protocol value\", \"SyntaxError\");
+    }
+    this.#connect();
+  }
+
+  close(code = undefined, reason = undefined) {
+    if (!(#url in this)) throw illegalInvocation();
+    if (code !== undefined) code = clampedShort(code);
+    reason = reason === undefined ? \"\" : scalar(reason);
+    if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+      throw new DOMException(\"invalid code\", \"InvalidAccessError\");
+    }
+    const size = Buffer.byteLength(reason);
+    if (size > 123) {
+      throw new DOMException(
+        `Reason must be less than 123 bytes; received ${size}`,
+        \"SyntaxError\",
+      );
+    }
+    if (this.#state === CONNECTING) this.#fail();
+    if (this.#state === OPEN) this.#sayClose(code ?? (size > 0 ? 1000 : undefined), reason);
+  }
+
+  send(data) {
+    if (!(#url in this)) throw illegalInvocation();
+    argumentsRequired(\"WebSocket.send\", 1, arguments.length);
+    const isBlob = data instanceof Blob;
+    const isBytes =
+      isBlob || isArrayBuffer(data) || (ArrayBuffer.isView(data) && isArrayBuffer(data.buffer));
+    if (!isBytes) data = scalar(data);
+    if (this.#state === CONNECTING) {
+      throw new DOMException(\"Sent before connected.\", \"InvalidStateError\");
+    }
+    if (this.#state !== OPEN) return;
+    if (isBlob) data = blobs.bytesOf(data);
+    if (!isBytes) data = Buffer.from(data);
+    const size = data.byteLength;
+    this.#bufferedAmount += size;
+    this.#write(isBytes ? BINARY : TEXT, data, () => {
+      this.#bufferedAmount -= size;
+    });
+  }
+
+  get readyState() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#state;
+  }
+
+  get bufferedAmount() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#bufferedAmount;
+  }
+
+  get url() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#url.href;
+  }
+
+  get extensions() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#extensions;
+  }
+
+  get protocol() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#protocol;
+  }
+
+  get binaryType() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#binaryType;
+  }
+
+  set binaryType(type) {
+    if (!(#url in this)) throw illegalInvocation();
+    this.#binaryType = type === \"arraybuffer\" ? type : \"blob\";
+  }
+
+  [Symbol.for(\"nodejs.ref\")]() {
+    this.#refed = true;
+    this.#socket?.ref();
+  }
+
+  [Symbol.for(\"nodejs.unref\")]() {
+    this.#refed = false;
+    this.#socket?.unref();
+  }
+
+  // ---- the handshake
+
+  #connect(authorization) {
+    const { protocol, hostname, port, host, pathname, search } = this.#url;
+    const isSecure = protocol === \"wss:\";
+    const to = {
+      host: hostname.replace(/^\\[|\\]$/g, \"\"),
+      port: port === \"\" ? (isSecure ? 443 : 80) : Number(port),
+    };
+    let socket;
+    if (!shared.BAD_PORTS.has(to.port)) {
+      try {
+        socket = isSecure
+          ? require(\"node:tls\").connect({ ...to, servername: to.host, ALPNProtocols: [\"http/1.1\"] })
+          : require(\"node:net\").connect(to);
+      } catch (error) {
+        // node:tls can't connect yet
+        if (error.code !== \"ERR_METHOD_NOT_IMPLEMENTED\") throw error;
+      }
+    }
+    this.#socket = socket;
+    if (socket === undefined) {
+      process.nextTick(() => this.#closed());
+      return;
+    }
+
+    const [key, accept] = native.key();
+    // of two with the same name the last one counts
+    const headers = new Map([
+      [\"host\", host],
+      ...this.#headers,
+      [\"connection\", \"upgrade\"],
+      [\"upgrade\", \"websocket\"],
+      [\"sec-websocket-key\", key],
+      [\"sec-websocket-version\", \"13\"],
+    ]);
+    if (this.#protocols.length > 0) {
+      headers.set(\"sec-websocket-protocol\", this.#protocols.join(\", \"));
+    }
+    headers.set(\"sec-websocket-extensions\", \"permessage-deflate; client_max_window_bits\");
+    for (const [name, value] of DEFAULT_HEADERS) {
+      if (!headers.has(name)) headers.set(name, value);
+    }
+    if (authorization !== undefined) headers.set(\"authorization\", authorization);
+    const lines = Array.from(headers, ([name, value]) => `${name}: ${value}\\r\\n`);
+
+    if (!this.#refed) socket.unref();
+    socket.setNoDelay(true);
+    socket.setTimeout(CONNECT_TIMEOUT, () => socket.destroy());
+    socket.once(isSecure ? \"secureConnect\" : \"connect\", () => socket.setTimeout(0));
+    socket.on(\"error\", () => {
+      if (this.#socket === socket) this.#state = CLOSING;
+    });
+    socket.on(\"close\", () => {
+      if (this.#socket === socket) this.#closed();
+    });
+    let head = Buffer.alloc(0);
+    const onAnswer = (bytes) => {
+      head = Buffer.concat([head, bytes]);
+      const end = head.indexOf(\"\\r\\n\\r\\n\");
+      if (end === -1) {
+        if (head.length > MAX_HEAD) socket.destroy();
+        return;
+      }
+      socket.off(\"data\", onAnswer);
+      const answer = readHead(head.toString(\"latin1\", 0, end));
+      if (answer !== undefined && this.#accepts(answer, accept)) {
+        socket.pause();
+        socket.unshift(head.subarray(end + 4));
+        this.#open(answer.headers);
+        // what waits for the connection to open gets to listen before anything
+        // that came along with the answer is heard
+        setImmediate(() => {
+          socket.on(\"data\", (more) => this.#receive(more));
+          socket.resume();
+        });
+        return;
+      }
+      const { username, password } = this.#url;
+      if (answer?.status === 401 && authorization === undefined && (username || password)) {
+        const credentials = Buffer.from(`${username}:${password}`).toString(\"base64\");
+        this.#connect(`Basic ${credentials}`);
+      }
+      socket.destroy();
+    };
+    socket.on(\"data\", onAnswer);
+    socket.write(`GET ${pathname}${search} HTTP/1.1\\r\\n${lines.join(\"\")}\\r\\n`, \"latin1\");
+  }
+
+  #accepts({ status, headers }, accept) {
+    const protocol = headers.get(\"sec-websocket-protocol\");
+    const extensions = headers.get(\"sec-websocket-extensions\");
+    if (extensions !== null) this.#packing = readExtension(extensions);
+    return (
+      status === 101 &&
+      headers.get(\"upgrade\")?.toLowerCase() === \"websocket\" &&
+      /(?:^|,)\\s*upgrade\\s*(?:,|$)/i.test(headers.get(\"connection\")) &&
+      headers.get(\"sec-websocket-accept\") === accept &&
+      (protocol === null
+        ? this.#protocols.length === 0
+        : this.#protocols.includes(protocol)) &&
+      (extensions === null || this.#packing !== undefined)
+    );
+  }
+
+  #open(headers) {
+    this.#state = OPEN;
+    this.#extensions = headers.get(\"sec-websocket-extensions\") ?? \"\";
+    this.#protocol = headers.get(\"sec-websocket-protocol\") ?? \"\";
+    this.dispatchEvent(new Event(\"open\"));
+  }
+
+  // ---- what the server sends
+
+  #receive(bytes) {
+    if (this.#farewell !== undefined) return;
+    this.#arrived.push(bytes);
+    this.#size += bytes.byteLength;
+    if (this.#size < this.#needed) return;
+    const all = this.#arrived.length === 1 ? bytes : native.join(...this.#arrived);
+    const [rest, needed, head, length, ...frames] = native.frames(all);
+    this.#arrived = [rest];
+    this.#size = rest.byteLength;
+    this.#needed = needed;
+    for (let i = 0; i < frames.length; i += 2) {
+      if (!this.#allows(frames[i], frames[i + 1].byteLength)) return;
+      this.#take(frames[i], frames[i + 1]);
+      if (this.#socket.destroyed || this.#farewell !== undefined) return;
+    }
+    // what's wrong with a frame shows before it's all here
+    if (head !== -1) this.#allows(head, length);
+  }
+
+  // whether a frame that starts like this can come now. Fails if it can't
+  #allows(head, length) {
+    const opcode = (head >> 8) & 15;
+    const isControl = opcode >= CLOSE;
+    if (opcode > PONG || (opcode > BINARY && !isControl)) {
+      return this.#refuse(1002, \"Invalid opcode received\");
+    }
+    if (head & MASKED) return this.#refuse(1002, \"Frame cannot be masked\");
+    if (head & PACKED && (this.#packing === undefined || isControl || opcode === CONTINUATION)) {
+      return this.#refuse(1002, \"Expected RSV1 to be clear.\");
+    }
+    if (head & RESERVED) return this.#refuse(1002, \"RSV1, RSV2, RSV3 must be clear\");
+    if (isControl) {
+      if (!(head & FIN)) return this.#refuse(1002, \"Invalid frame type was fragmented.\");
+      return (
+        length <= 125 || this.#refuse(1002, \"Control frame either too large or fragmented\")
+      );
+    }
+    const message = this.#message;
+    if (opcode === CONTINUATION && message === undefined) {
+      return this.#refuse(1002, \"Unexpected continuation frame\");
+    }
+    if (opcode !== CONTINUATION && message !== undefined) {
+      return this.#refuse(1002, \"Expected continuation frame\");
+    }
+    if (length + (message?.size ?? 0) > MAX_MESSAGE) {
+      return this.#refuse(1009, \"Payload size exceeds maximum allowed size\");
+    }
+    return (
+      message?.pieces.length !== MAX_PIECES ||
+      this.#refuse(1008, \"Too many message fragments\")
+    );
+  }
+
+  #refuse(code, reason) {
+    this.#fail(code, reason);
+    return false;
+  }
+
+  #take(head, bytes) {
+    const opcode = (head >> 8) & 15;
+    if (opcode === CLOSE) return this.#hearClose(Buffer.from(bytes));
+    if (opcode === PING) return this.#write(PONG, bytes);
+    if (opcode === PONG) return;
+    this.#message ??= { isText: opcode === TEXT, isPacked: head & PACKED, pieces: [], size: 0 };
+    const message = this.#message;
+    message.pieces.push(bytes);
+    message.size += bytes.byteLength;
+    if (!(head & FIN)) return;
+    this.#message = undefined;
+    bytes = message.pieces.length === 1 ? bytes : native.join(...message.pieces);
+    if (message.isPacked) {
+      const unpacked = native.inflate(bytes, this.#window, MAX_MESSAGE);
+      if (unpacked === 1007) return this.#fail(1007, \"Invalid compressed data\");
+      if (unpacked === 1009) return this.#fail(1009, \"Max decompressed message size exceeded\");
+      bytes = unpacked[0];
+      if (this.#packing.looksBack) this.#window = unpacked[1];
+    }
+    if (this.#state === OPEN) this.#deliver(message.isText, bytes);
+  }
+
+  #deliver(isText, bytes) {
+    let data = bytes;
+    if (isText) {
+      try {
+        data = utf8.decode(bytes);
+      } catch {
+        return this.#fail(1007, \"Received invalid UTF-8 in text frame.\");
+      }
+    } else if (this.#binaryType === \"blob\") {
+      data = new Blob([bytes]);
+    }
+    this.dispatchEvent(
+      createFastMessageEvent(\"message\", { data, origin: this.#url.origin }),
+    );
+  }
+
+  #hearClose(bytes) {
+    if (bytes.length === 1) {
+      return this.#fail(1002, \"Received close frame with a 1-byte body.\");
+    }
+    const code = bytes.length > 0 ? bytes.readUInt16BE(0) : undefined;
+    if (code !== undefined && !isCloseCode(code)) {
+      return this.#fail(1002, \"Invalid status code\");
+    }
+    let reason;
+    try {
+      reason = utf8.decode(bytes.subarray(2));
+    } catch {
+      return this.#fail(1007, \"Invalid UTF-8\");
+    }
+    if (this.#state === OPEN) this.#sayClose(code);
+    this.#farewell = { code, reason };
+  }
+
+  // ---- what we send
+
+  #write(opcode, bytes, done) {
+    this.#socket.write(Buffer.from(native.frame(opcode, bytes)), done);
+  }
+
+  #sayClose(code, reason = \"\") {
+    const bytes = Buffer.from(code === undefined ? \"\" : `\\0\\0${reason}`);
+    if (code !== undefined) bytes.writeUInt16BE(code, 0);
+    this.#write(CLOSE, bytes);
+    this.#state = CLOSING;
+  }
+
+  // gives up on the connection, and tells the server why if it's open
+  #fail(code, reason) {
+    if (this.#state === OPEN) this.#sayClose(code, reason);
+    this.#state = CLOSING;
+    this.#socket?.destroy();
+  }
+
+  #closed() {
+    this.#state = CLOSED;
+    const wasClean = this.#farewell !== undefined;
+    const { code = 1005, reason = \"\" } = this.#farewell ?? { code: 1006 };
+    if (!wasClean) {
+      this.dispatchEvent(new ErrorEvent(\"error\", { error: new TypeError(reason) }));
+    }
+    this.dispatchEvent(new CloseEvent(\"close\", { wasClean, code, reason }));
+  }
+}
+
+for (const name of [\"open\", \"error\", \"close\", \"message\"]) {
+  internals.defineEventHandler(WebSocket.prototype, name);
+}
+enumerable(WebSocket.prototype, [
+  \"close\",
+  \"send\",
+  \"readyState\",
+  \"bufferedAmount\",
+  \"url\",
+  \"extensions\",
+  \"protocol\",
+  \"onopen\",
+  \"onerror\",
+  \"onclose\",
+  \"onmessage\",
+  \"binaryType\",
+]);
+for (const [name, value] of Object.entries({ CONNECTING, OPEN, CLOSING, CLOSED })) {
+  Object.defineProperty(WebSocket, name, { value, enumerable: true });
+  Object.defineProperty(WebSocket.prototype, name, { value, enumerable: true });
+}
+Object.defineProperty(WebSocket.prototype, Symbol.toStringTag, {
+  value: \"WebSocket\",
+  configurable: true,
+});
+
+module.exports = { WebSocket, CloseEvent, ErrorEvent };
+"
+}
+
+pub fn eventsource() -> String {
+  "\"use strict\";
+
+// EventSource, to the html standard and with errors worded the way node words
+// them. A stream of events is the body of a fetch that doesn't end
+
+const internal = require(\"spark:internal\");
+const {
+  AbortController,
+  Event,
+  EventTarget,
+  createFastMessageEvent,
+  internals,
+} = require(\"spark:dom_events\");
+const { DOMException } = require(\"spark:domexception\");
+const { TextDecoder } = require(\"spark:encoding\");
+const { fetch, shared } = require(\"spark:fetch\");
+const { Buffer } = require(\"node:buffer\");
+const { setTimeout } = require(\"node:timers\");
+const { URL } = require(\"node:url\");
+
+const { argumentsRequired, enumerable, illegalInvocation, parse, scalar } = shared;
+const { transferable } = internal;
+const process = internal.process();
+
+const CONNECTING = 0;
+const OPEN = 1;
+const CLOSED = 2;
+
+const RECONNECTION_TIME = 3000;
+const LONGEST_TIMER = 2 ** 31 - 1;
+
+let isWarned = false;
+
+function warnOnce() {
+  if (isWarned) return;
+  isWarned = true;
+  process.emitWarning(\"EventSource is experimental, expect them to change at any time.\", {
+    code: \"UNDICI-ES\",
+  });
+}
+
+function dictionary(value, context) {
+  if (value === undefined || value === null) return {};
+  if (typeof value === \"object\" || typeof value === \"function\") return value;
+  throw new TypeError(
+    `${context}: Expected ${String(value)} to be one of: Null, Undefined, Object.`,
+  );
+}
+
+// calls `take` with each line of a body, without what ends it: \\r\\n, \\n or \\r
+async function readLines(body, take) {
+  const decoder = new TextDecoder();
+  // the start of a line that isn't all here yet
+  let pieces = [];
+  let isAfterReturn = false;
+  for await (const bytes of body) {
+    let text = decoder.decode(bytes, { stream: true });
+    if (text === \"\") continue;
+    if (isAfterReturn && text[0] === \"\\n\") text = text.slice(1);
+    isAfterReturn = text.endsWith(\"\\r\");
+    const lines = text.split(/\\r\\n|\\n|\\r/);
+    const rest = lines.pop();
+    for (const line of lines) {
+      pieces.push(line);
+      take(pieces.join(\"\"));
+      pieces = [];
+    }
+    pieces.push(rest);
+  }
+}
+
+class EventSource extends EventTarget {
+  #url;
+  #withCredentials;
+  #state = CONNECTING;
+  #controller = new AbortController();
+  #reconnectionTime;
+  // where the stream comes from, after any redirects
+  #origin;
+  #lastEventId = \"\";
+  // the event whose first lines are here
+  #data = [];
+  #type = \"\";
+  #id = \"\";
+
+  constructor(url, init = {}) {
+    super();
+    transferable.modes.set(this, 0);
+    const context = \"EventSource constructor\";
+    argumentsRequired(context, 1, arguments.length);
+    warnOnce();
+    url = scalar(url);
+    const { withCredentials, node } = dictionary(init, context);
+    const { reconnectionTime = RECONNECTION_TIME } = dictionary(node, context);
+    this.#withCredentials = Boolean(withCredentials);
+    this.#reconnectionTime = reconnectionTime >>> 0;
+    try {
+      this.#url = parse(url);
+    } catch (error) {
+      throw new DOMException(error, \"SyntaxError\");
+    }
+    this.#connect();
+  }
+
+  get readyState() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#state;
+  }
+
+  get url() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#url.href;
+  }
+
+  get withCredentials() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#withCredentials;
+  }
+
+  close() {
+    if (!(#url in this)) throw illegalInvocation();
+    this.#state = CLOSED;
+    this.#controller.abort();
+  }
+
+  async #connect() {
+    let isStream = false;
+    try {
+      const response = await this.#ask();
+      if (this.#state === CLOSED) return;
+      const type = response.headers.get(\"content-type\") ?? \"\";
+      isStream = response.status === 200 && /^\\s*text\\/event-stream\\s*(?:;|$)/i.test(type);
+      if (isStream) {
+        this.#state = OPEN;
+        this.#origin = new URL(response.url).origin;
+        this.#data = [];
+        this.#type = \"\";
+        this.#id = this.#lastEventId;
+        this.dispatchEvent(new Event(\"open\"));
+        await readLines(response.body, (line) => this.#take(line));
+      }
+    } catch {
+      // the server isn't there, or went away
+      isStream = true;
+    }
+    if (this.#state === CLOSED) return;
+    if (isStream) {
+      this.#state = CONNECTING;
+      const time = Math.min(this.#reconnectionTime, LONGEST_TIMER);
+      setTimeout(() => {
+        if (this.#state !== CLOSED) this.#connect();
+      }, time).unref();
+    } else {
+      this.close();
+    }
+    this.dispatchEvent(new Event(\"error\"));
+  }
+
+  // fetches the url. A name and password in it go along once the server asks
+  async #ask() {
+    const url = new URL(this.#url);
+    const { username, password } = url;
+    url.username = \"\";
+    url.password = \"\";
+    const headers = {
+      accept: \"text/event-stream\",
+      pragma: \"no-cache\",
+      \"cache-control\": \"no-cache\",
+    };
+    if (this.#lastEventId !== \"\") {
+      headers[\"last-event-id\"] = Buffer.from(this.#lastEventId).toString(\"latin1\");
+    }
+    const init = { headers, cache: \"no-store\", signal: this.#controller.signal };
+    const response = await fetch(url, init);
+    if (response.status !== 401 || (username === \"\" && password === \"\")) return response;
+    await response.body.cancel();
+    const credentials = Buffer.from(`${username}:${password}`).toString(\"base64\");
+    headers.authorization = `Basic ${credentials}`;
+    return fetch(url, init);
+  }
+
+  #take(line) {
+    if (line === \"\") return this.#dispatch();
+    const colon = line.indexOf(\":\");
+    const name = colon === -1 ? line : line.slice(0, colon);
+    const value = colon === -1 ? \"\" : line.slice(colon + (line[colon + 1] === \" \" ? 2 : 1));
+    if (name === \"data\") this.#data.push(value);
+    if (name === \"event\") this.#type = value;
+    if (name === \"id\" && !value.includes(\"\\0\")) this.#id = value;
+    if (name === \"retry\" && /^[0-9]+$/.test(value)) this.#reconnectionTime = Number(value);
+  }
+
+  #dispatch() {
+    const data = this.#data;
+    const type = this.#type || \"message\";
+    this.#lastEventId = this.#id;
+    this.#data = [];
+    this.#type = \"\";
+    if (data.length === 0 || this.#state === CLOSED) return;
+    this.dispatchEvent(
+      createFastMessageEvent(type, {
+        data: data.join(\"\\n\"),
+        origin: this.#origin,
+        lastEventId: this.#lastEventId,
+      }),
+    );
+  }
+}
+
+enumerable(EventSource.prototype, [\"readyState\", \"url\", \"withCredentials\", \"close\"]);
+for (const name of [\"open\", \"message\", \"error\"]) {
+  internals.defineEventHandler(EventSource.prototype, name);
+}
+for (const [name, value] of Object.entries({ CONNECTING, OPEN, CLOSED })) {
+  Object.defineProperty(EventSource, name, { value, enumerable: true });
+  Object.defineProperty(EventSource.prototype, name, { value, enumerable: true });
+}
+
+module.exports = { EventSource };
 "
 }
 
@@ -86250,6 +87265,14 @@ function addGc() {
   Object.defineProperty(globalThis, \"gc\", { value: gc, writable: true, configurable: true });
 }
 
+// the command line has a say in some of the globals
+function settleGlobals() {
+  if (!getOptionValue(\"--experimental-websocket\")) {
+    for (const name of [\"WebSocket\", \"CloseEvent\"]) delete globalThis[name];
+  }
+  if (!getOptionValue(\"--experimental-eventsource\")) delete globalThis.EventSource;
+}
+
 // runs what the command line asks for
 loop.runMain = () => {
   openChannel();
@@ -86260,6 +87283,7 @@ loop.runMain = () => {
   }
   if (getOptionValue(\"--version\")) return log(process.version);
   if (getOptionValue(\"--expose-gc\")) addGc();
+  settleGlobals();
   const { argv } = process;
   const code = getOptionValue(\"--eval\");
   if (getOptionValue(\"--test\")) {
