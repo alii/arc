@@ -287,13 +287,17 @@ pub fn lookup(from: Scope, name: String) -> Resolution {
     )
     Error(Nil) -> #(Global(name), 0)
   }
-  case list.take(from.holders, list.length(from.holders) - within) {
+  case from.holders {
     [] -> Plain(target)
-    crossed ->
-      WithChain(
-        crossed: list.map(crossed, crossed_in(from, _)),
-        fallback: target,
-      )
+    holders ->
+      case list.take(holders, list.length(holders) - within) {
+        [] -> Plain(target)
+        crossed ->
+          WithChain(
+            crossed: list.map(crossed, crossed_in(from, _)),
+            fallback: target,
+          )
+      }
   }
 }
 

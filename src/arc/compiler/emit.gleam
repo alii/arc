@@ -1505,13 +1505,14 @@ fn emit_op(e: Emitter, op: opcode.Op) -> Emitter {
 }
 
 fn track_arguments_ref(e: Emitter, name: String) -> Emitter {
-  case name {
-    "arguments" ->
+  // every name that is read comes by here, so most are told apart by their length
+  case string.byte_size(name) == 9 && name == "arguments" {
+    True ->
       Emitter(
         ..e,
         made: Made(..e.made, references_arguments: True, arguments_escape: True),
       )
-    _ -> e
+    False -> e
   }
 }
 

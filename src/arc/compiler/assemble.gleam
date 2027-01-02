@@ -117,9 +117,13 @@ fn thread_jumps(
       }
     }
     [op, ..rest] -> {
-      let live = {
-        use live, label <- list.fold(label_refs(op), live)
-        [#(label.id + 1, True), ..live]
+      let live = case label_refs(op) {
+        [] -> live
+        [label] -> [#(label.id + 1, True), ..live]
+        labels -> {
+          use live, label <- list.fold(labels, live)
+          [#(label.id + 1, True), ..live]
+        }
       }
       thread_jumps(rest, suffixes, live, [op, ..acc])
     }

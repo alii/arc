@@ -189,7 +189,29 @@ known({?KEY_NAMED, Id, _} = K, Literals) -> numbered(Id, K, Literals);
 known(X, Literals) when is_binary(X), byte_size(X) =< 64 ->
     numbered(arc_bytecode_key_ffi:hash(X) * 2 + 1, X, Literals);
 known(N, Literals) when is_integer(N) -> known([N], N, Literals);
+known(X, Literals) when is_atom(X) -> known(common(X), X, Literals);
 known(X, Literals) -> known(X, X, Literals).
+
+%% a number for the atoms that come up most, since a map whose keys are all numbers is
+%% also the quickest to add to. The others stand for themselves
+common(undefined) -> -1;
+common(true) -> -2;
+common(false) -> -3;
+common(null) -> -4;
+common(js_tdz) -> -5;
+common(strict_eq) -> -6;
+common(strict_not_eq) -> -7;
+common(loose_eq) -> -8;
+common(loose_not_eq) -> -9;
+common(less) -> -10;
+common(greater) -> -11;
+common(add) -> -12;
+common(sub) -> -13;
+common(mul) -> -14;
+common(bit_and) -> -15;
+common(bit_or) -> -16;
+common(logical_not) -> -17;
+common(Atom) -> Atom.
 
 numbered(Id, X, Literals) when ?ID_IS_EXACT(Id) -> known(Id, X, Literals);
 %% others may have the same number
