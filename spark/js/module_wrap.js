@@ -555,8 +555,12 @@ class ModuleWrap {
   }
 
   getModuleSourceObject() {
-    if (this.#sourceObject === undefined) throw new codes.ERR_SOURCE_PHASE_NOT_DEFINED(this.url);
-    return this.#sourceObject;
+    if (this.#sourceObject !== undefined) return this.#sourceObject;
+    const error = new SyntaxError(
+      `Source phase import object is not defined for module '${this.url}'`,
+    );
+    error.code = "ERR_SOURCE_PHASE_NOT_DEFINED";
+    throw error;
   }
 }
 
