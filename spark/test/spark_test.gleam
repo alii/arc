@@ -1664,6 +1664,39 @@ pub fn os_constants_are_macos_numbers_on_darwin_test() {
     ]
 }
 
+// graceful-fs asks node:constants for hasOwnProperty as it loads
+pub fn constants_are_an_ordinary_object_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+        const constants = require('constants'), fs = require('fs');
+        out.push([constants.hasOwnProperty('O_SYMLINK'), constants.hasOwnProperty('O_RDONLY'), Object.isFrozen(constants)].join());
+        out.push([String(Object.getPrototypeOf(fs.constants)), constants.EEXIST, constants.SIGINT].join());
+      ",
+    )
+  assert out_lines(rt) == ["false,true,true", "null,17,2"]
+}
+
+// node never takes an empty path for the current folder
+pub fn an_empty_path_is_never_there_test() {
+  let rt = run_commonjs(node_runtime(), describe <> "
+        const fs = require('fs');
+        for (const name of ['statSync', 'readFileSync', 'rmSync']) out.push(describe(() => fs[name]('')));
+        out.push(describe(() => fs.mkdirSync('', { recursive: true })), fs.existsSync(''));
+      ")
+  let missing = "Error: ENOENT: no such file or directory, "
+  let keys = " '' errno,code,syscall,path"
+  assert out_lines(rt)
+    == [
+      missing <> "stat" <> keys,
+      missing <> "open" <> keys,
+      missing <> "lstat" <> keys,
+      missing <> "mkdir" <> keys,
+      "false",
+    ]
+}
+
 pub fn realpath_asks_the_embedder_test() {
   let rt = run_commonjs(node_runtime(), describe <> "
         const fs = require('fs');

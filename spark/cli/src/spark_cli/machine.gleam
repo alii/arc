@@ -194,6 +194,9 @@ pub fn this_machine(platform: Platform) -> Facts {
       #("spark", "0.1.0"),
       #("modules", "147"),
       #("openssl", openssl_version()),
+      // not in here, but programs read them to tell what works
+      #("uv", "1.52.1"),
+      #("v8", "14.6.202.34-node.37"),
     ],
   )
 }

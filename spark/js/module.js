@@ -190,9 +190,7 @@ const homes = {
 };
 
 internal.addLoader(
-  (id) => {
-    throw new Error("no module " + id + " here");
-  },
+  () => undefined,
   (id) => {
     if (id !== "internal/bootstrap/realm") throw new Error("no module " + id + " here");
     return { BuiltinModule, internalBinding: internal.internalBinding };

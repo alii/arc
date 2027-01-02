@@ -1507,7 +1507,8 @@ const errnoOf = (code) => uvNumbers.get(code) ?? -4094;
 
 // every other port's files, and its stand-ins for modules it has no file for,
 // so we can find a name in whichever port holds it. We try other ports' files,
-// then this port, then other ports' stand-ins
+// then this port, then other ports' stand-ins. A port gives undefined for a
+// file it doesn't have
 const fileLoaders = (loop.fileLoaders ??= []);
 const standInLoaders = [];
 
@@ -1527,7 +1528,8 @@ const asking = new Set();
 function fromFiles(id) {
   for (let i = fileLoaders.length - 1; i >= 0; i--) {
     try {
-      return fileLoaders[i](id);
+      const found = fileLoaders[i](id);
+      if (found !== undefined) return found;
     } catch (error) {
       if (!missing(error)) throw error;
     }
@@ -9556,10 +9558,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -9614,10 +9613,7 @@ function port(require, files, standIns = {}) {
   }
 
   function shared(name) {
-    if (!Object.hasOwn(files, name)) {
-      throw new Error(\"no module \" + name + \" in this port\");
-    }
-    return own(name);
+    return Object.hasOwn(files, name) ? own(name) : undefined;
   }
 
   function load(name) {
@@ -11310,7 +11306,8 @@ const pieceLength = 512 * 1024;
 // full path once they have
 function located(path) {
   const text = typeof path === \"string\" ? path : Buffer.from(path).toString();
-  if (text[0] === \"/\") return text;
+  // an empty one is never there, and isn't the current folder
+  if (text === \"\" || text[0] === \"/\") return text;
   const process = internal.process();
   return `${process.cwd()}/${text}`;
 }
@@ -11413,10 +11410,16 @@ class FSReqCallback {
 function failure(thrown, syscall, path, dest) {
   if (typeof thrown !== \"string\") return thrown;
   const context = { errno: errnoOf(thrown), code: thrown, syscall };
-  if (path !== undefined) context.path = path;
-  if (dest !== undefined) context.dest = dest;
-  return new UVException(context);
+  if (path !== undefined) context.path = path || empty;
+  if (dest !== undefined) context.dest = dest || empty;
+  const error = new UVException(context);
+  if (path === \"\") error.path = path;
+  if (dest === \"\") error.dest = dest;
+  return error;
 }
+
+// the message names an empty path too, as the ones node's native side writes do
+const empty = { toString: () => \"\" };
 
 // runs an operation the way the caller asked for: at once, with a request's
 // callback or as a promise. A `context` gets the error instead of a throw
@@ -11528,6 +11531,7 @@ const parentOf = (path) => {
 // makes the directories that are missing on the way to `path`. Returns the
 // first one it made
 function* directories(path, mode) {
+  if (located(path) === \"\") throw \"ENOENT\";
   const missing = [];
   let at = require(\"node:path\").resolve(located(path));
   for (;;) {
@@ -11676,8 +11680,15 @@ const { codes } = internal.load(\"internal/errors\");
 // what `cp` refuses to do, before it copies anything
 function checkCopy(source, destination, dereference, recursive) {
   const lookup = dereference ? \"stat\" : \"lstat\";
-  const from = now(statistics([lookup, located(source)], false, false));
-  const to = now(statistics([lookup, located(destination)], false, true));
+  const look = (path, mayMiss) => {
+    try {
+      return now(statistics([lookup, located(path)], false, mayMiss));
+    } catch (thrown) {
+      throw failure(thrown, lookup, path);
+    }
+  };
+  const from = look(source, false);
+  const to = look(destination, true);
   const refuse = (name, code, message) => {
     throw new codes[name]({
       message,
@@ -39638,10 +39649,7 @@ const internalUrl = {
   slashedProtocol,
 };
 require(\"spark:internal\").addLoader(
-  (id) => {
-    if (id !== \"internal/url\") throw new Error(\"no module \" + id + \" here\");
-    return internalUrl;
-  },
+  (id) => (id === \"internal/url\" ? internalUrl : undefined),
   (id) => {
     throw new Error(\"no module \" + id + \" here\");
   },
@@ -40886,10 +40894,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -41263,10 +41268,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -44619,10 +44621,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -51465,10 +51464,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -53741,10 +53737,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -61765,10 +61758,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -70352,10 +70342,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -74809,10 +74796,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -77865,9 +77849,7 @@ const homes = {
 };
 
 internal.addLoader(
-  (id) => {
-    throw new Error(\"no module \" + id + \" here\");
-  },
+  () => undefined,
   (id) => {
     if (id !== \"internal/bootstrap/realm\") throw new Error(\"no module \" + id + \" here\");
     return { BuiltinModule, internalBinding: internal.internalBinding };
@@ -106720,7 +106702,6 @@ pub fn constants() -> String {
 const { os, fs, crypto } = require(\"spark:internal\").internalBinding(\"constants\");
 
 module.exports = Object.freeze({
-  __proto__: null,
   ...os.dlopen,
   ...os.errno,
   ...os.priority,
