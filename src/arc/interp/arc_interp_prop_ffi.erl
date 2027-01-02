@@ -32,7 +32,8 @@ private_define(St, Id, K, V) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE
             Seq = element(?AGENT_PROP_SEQ, St),
             Cell = {?SOBJECT_TAG, Kind, Proto, Props#{?KEY_ID(K) => ?HIDDEN_ENTRY(K, V, Seq)},
                     Elems, true},
-            setelement(?AGENT_PROP_SEQ, set_plain(St, Id, Cell, Cells, Kind), Seq + 1);
+            St1 = set_plain(St, Id, Cell, Cells, Kind),
+            ?SET_AGENT(?AGENT_PROP_SEQ, St1, Seq + 1);
         _ -> miss
     end.
 
@@ -334,7 +335,7 @@ put_field(St, Id, K, V, Create)
         Cell when ?IS_SHAPED(Cell) ->
             case ?HELD_SHAPE(Cell) of
                 {_, #{?KEY_ID(K) := {SK, Off}}} when ?SAME_TEXT(SK, K) ->
-                    setelement(?AGENT_CELLS, St,
+                    ?SET_AGENT(?AGENT_CELLS, St,
                                arc_rt_arena_ffi:set(Id, ?SLOT_SET(Cell, Off, V), Cells));
                 {Sid, _} when Create ->
                     case shaped_next(St, Sid, K) of
@@ -348,7 +349,7 @@ put_field(St, Id, K, V, Create)
                     end;
                 {_, #{?KEY_ID(K) := {SK, Off}}, Integrity, _}
                   when Integrity =/= ?FROZEN, ?SAME_TEXT(SK, K) ->
-                    setelement(?AGENT_CELLS, St,
+                    ?SET_AGENT(?AGENT_CELLS, St,
                                arc_rt_arena_ffi:set(Id, ?SLOT_SET(Cell, Off, V), Cells));
                 _ -> miss
             end;
@@ -367,7 +368,7 @@ put_field(St, Id, K, V, Create)
                 V -> St;
                 Length when V < Length ->
                     Cell = {?SARRAY_TAG, arc_tree_array_ffi:resize(Items, V), Proto},
-                    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells));
+                    ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells));
                 _ -> miss
             end;
         {?SARRAY_TAG, _, _} = Cell when ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) ->
@@ -403,7 +404,7 @@ shaped_next(St, Sid, K) ->
     ?SHAPED_NEXT(?STORED(?STORE_SHAPES, St), Sid, Step).
 
 shaped_grow(St, Cells, Id, Cell, Next, V) when tuple_size(St) =:= ?AGENT_SIZE ->
-    setelement(?AGENT_CELLS, St,
+    ?SET_AGENT(?AGENT_CELLS, St,
                arc_rt_arena_ffi:set(Id, ?SLOT_ADDED(Cell, Next, V), Cells)).
 
 put_new(St, Cells, Id, Cell, Slot, Text, V) when tuple_size(St) =:= ?AGENT_SIZE ->
@@ -411,19 +412,19 @@ put_new(St, Cells, Id, Cell, Slot, Text, V) when tuple_size(St) =:= ?AGENT_SIZE 
     Seq = element(?AGENT_PROP_SEQ, St),
     NewCell = {?SOBJECT_TAG, Kind, Proto,
                Props#{Slot => ?PLAIN_ENTRY(Slot, Text, V, Seq)}, Elems, Ext},
-    St1 = setelement(?AGENT_PROP_SEQ, set_plain(St, Id, NewCell, Cells, Kind), Seq + 1),
-    ?DICTIONARY_GROWN(St1, map_size(Props)).
+    St1 = set_plain(St, Id, NewCell, Cells, Kind),
+    ?DICTIONARY_GROWN(?SET_AGENT(?AGENT_PROP_SEQ, St1, Seq + 1), map_size(Props)).
 
 %% some objects are read past, which a write puts an end to
 set_plain(St, Id, Cell, Cells, ?GLOBALOBJ) when tuple_size(St) =:= ?AGENT_SIZE ->
-    ?GLOBAL_WRITTEN(setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)));
+    ?GLOBAL_WRITTEN(?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)));
 set_plain(St, Id, Cell, Cells, ?WATCHEDOBJ) when tuple_size(St) =:= ?AGENT_SIZE ->
-    ?WATCHED_WRITTEN(setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)), Id);
+    ?WATCHED_WRITTEN(?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)), Id);
 set_plain(St, Id, Cell, Cells, Kind)
   when ?IS_LISTED_KIND(Kind), tuple_size(St) =:= ?AGENT_SIZE ->
-    ?LISTED_WRITTEN(setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)), Id);
+    ?LISTED_WRITTEN(?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)), Id);
 set_plain(St, Id, Cell, Cells, _) when tuple_size(St) =:= ?AGENT_SIZE ->
-    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)).
+    ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)).
 
 %% §7.3.5 createdataproperty on ordinary extensible object
 define_field(St, Id, K, V)
@@ -433,7 +434,7 @@ define_field(St, Id, K, V)
         Cell when ?IS_SHAPED(Cell), element(1, K) =/= ?KEY_INDEX ->
             case ?HELD_SHAPE(Cell) of
                 {_, #{?KEY_ID(K) := {SK, Off}}} when ?SAME_TEXT(SK, K) ->
-                    setelement(?AGENT_CELLS, St,
+                    ?SET_AGENT(?AGENT_CELLS, St,
                                arc_rt_arena_ffi:set(Id, ?SLOT_SET(Cell, Off, V), Cells));
                 {Sid, _} ->
                     case shaped_next(St, Sid, K) of
@@ -449,18 +450,18 @@ define_field(St, Id, K, V)
                 #{?KEY_ID(K) := [_ | Meta]} when ?IS_CONFIGURABLE(Meta) ->
                     NewCell = {?SOBJECT_TAG, ?ORDINARY, Proto,
                                Props#{?KEY_ID(K) := [V | Meta bor ?PLAIN_FLAGS]}, Elems, true},
-                    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells));
+                    ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells));
                 #{?KEY_ID(K) := {T, _, Meta}} when ?IS_TEXT_OF(T, K), ?IS_CONFIGURABLE(Meta) ->
                     NewCell = {?SOBJECT_TAG, ?ORDINARY, Proto,
                                Props#{?KEY_ID(K) := {T, V, Meta bor ?PLAIN_FLAGS}}, Elems, true},
-                    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells));
+                    ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells));
                 #{?KEY_ID(K) := _} -> miss;
                 _ ->
                     Seq = element(?AGENT_PROP_SEQ, St),
                     NewCell = {?SOBJECT_TAG, ?ORDINARY, Proto,
                                Props#{?KEY_ID(K) => ?NAMED_ENTRY(K, V, Seq)}, Elems, true},
-                    St1 = setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
-                    ?DICTIONARY_GROWN(setelement(?AGENT_PROP_SEQ, St1, Seq + 1), map_size(Props))
+                    St1 = ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
+                    ?DICTIONARY_GROWN(?SET_AGENT(?AGENT_PROP_SEQ, St1, Seq + 1), map_size(Props))
             end;
         _ -> miss
     end;
@@ -472,7 +473,7 @@ define_numbered(St, Cells, Id, {?SOBJECT_TAG, ?ORDINARY, _, Props, Elems, true} 
   when not ?IN_MAP(?INDEX_SLOT(Idx), Props), tuple_size(St) =:= ?AGENT_SIZE ->
     Elems1 = arc_rt_elements_ffi:set_numbered(Elems, Idx, V),
     NewCell = setelement(?SOBJECT_ELEMENTS, Cell, Elems1),
-    St1 = setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
+    St1 = ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
     ?NUMBERS_GROWN(St1, Elems, Elems1);
 define_numbered(_, _, _, _, _, _) -> miss.
 
@@ -484,7 +485,7 @@ new_object(St, Keys, N, Stack) when tuple_size(St) =:= ?AGENT_SIZE ->
     Cell = {?SOBJECT_TAG, ?ORDINARY, Proto, Props, ?ELEMS_NONE, true},
     Id = element(?AGENT_NEXT_ID, St),
     St2 = ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell),
-    {Id, Stack2, setelement(?AGENT_PROP_SEQ, St2, Seq + N)}.
+    {Id, Stack2, ?SET_AGENT(?AGENT_PROP_SEQ, St2, Seq + N)}.
 
 %% the compiler only groups names whose ids differ
 literal_props([K1], [V1 | Stack], Seq) ->
@@ -521,7 +522,7 @@ put_elem(St, Id, Idx, V)
                             fill_hole(St, Cells, Id, Cell, Idx, V);
                         NewE ->
                             NewCell = {?SOBJECT_TAG, Kind, Proto, Props, NewE, true},
-                            setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells))
+                            ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells))
                     end;
                 Idx =:= Length, Idx =< ?MAX_ARRAY_INDEX ->
                     case length_writable(Props)
@@ -531,8 +532,8 @@ put_elem(St, Id, Idx, V)
                         Free ->
                             NewCell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Idx + 1}, Proto, Props,
                                        elem_write_grow(Elems, Idx, V), true},
-                            St1 = setelement(?AGENT_CELLS,
-                                             arc_rt_obj_ffi:remembering(Free, St),
+                            St0 = arc_rt_obj_ffi:remembering(Free, St),
+                            St1 = ?SET_AGENT(?AGENT_CELLS, St0,
                                              arc_rt_arena_ffi:set(Id, NewCell, Cells)),
                             ?GROWN(St1, Idx, Idx + 1)
                     end;
@@ -596,12 +597,12 @@ put_item(St, Cells, Id, Items, Proto, Idx, V) ->
                 miss -> miss;
                 St1 ->
                     Cell = {?SARRAY_TAG, arc_tree_array_ffi:set(Idx, V, Items), Proto},
-                    ?GROWN(setelement(?AGENT_CELLS, St1, arc_rt_arena_ffi:set(Id, Cell, Cells)),
+                    ?GROWN(?SET_AGENT(?AGENT_CELLS, St1, arc_rt_arena_ffi:set(Id, Cell, Cells)),
                            Length, max(Length, Idx + 1))
             end;
         false -> put_item_past(St, Cells, Id, Items, Proto, Idx, V);
         Items1 ->
-            setelement(?AGENT_CELLS, St,
+            ?SET_AGENT(?AGENT_CELLS, St,
                        arc_rt_arena_ffi:set(Id, {?SARRAY_TAG, Items1, Proto}, Cells))
     end.
 
@@ -613,8 +614,10 @@ put_item_past(St, Cells, Id, Items, Proto, Idx, V) when Idx =< ?MAX_DENSE_INDEX 
             Length = ?ITEM_COUNT(Items),
             case arc_rt_elements_ffi:set({?ELEMS_DENSE, Items}, Idx, V) of
                 {?ELEMS_DENSE, Items1} ->
-                    St1 = setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
-                                     arc_rt_arena_ffi:set(Id, {?SARRAY_TAG, Items1, Proto}, Cells)),
+                    St0 = arc_rt_obj_ffi:remembering(Free, St),
+                    St1 = ?SET_AGENT(?AGENT_CELLS, St0,
+                                     arc_rt_arena_ffi:set(Id, {?SARRAY_TAG, Items1, Proto},
+                                                          Cells)),
                     ?GROWN(St1, Length, Idx + 1);
                 _ -> miss
             end
@@ -655,7 +658,7 @@ put_first_prop(St, Cells, Id, Proto, K, V) when tuple_size(St) =:= ?AGENT_SIZE -
     Cell = {?SOBJECT_TAG, ?ORDINARY, Proto,
             #{?KEY_ID(K) => ?NAMED_ENTRY(K, V, Seq)}, ?ELEMS_NONE, true},
     setelement(?AGENT_PROP_SEQ,
-               setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)),
+               ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)),
                Seq + 1).
 
 %% a hole is a missing property, so the protos get a say. An array that has got as many
@@ -669,7 +672,7 @@ fill_hole(St, Cells, Id, {_, {_, Length}, Proto, Props, Elems, _} = Cell, Idx, V
                     case ?ITEM_COUNT(Items) of
                         Length ->
                             Cells1 = arc_rt_arena_ffi:set(Id, {?SARRAY_TAG, Items, Proto}, Cells),
-                            ?GROWN(setelement(?AGENT_CELLS, St1, Cells1), 0, Length);
+                            ?GROWN(?SET_AGENT(?AGENT_CELLS, St1, Cells1), 0, Length);
                         _ -> with_elements(St1, Cells, Id, Cell, {?ELEMS_DENSE, Items})
                     end;
                 Elems1 -> with_elements(St1, Cells, Id, Cell, Elems1)
@@ -677,7 +680,7 @@ fill_hole(St, Cells, Id, {_, {_, Length}, Proto, Props, Elems, _} = Cell, Idx, V
     end.
 
 with_elements(St, Cells, Id, Cell, Elems) ->
-    setelement(?AGENT_CELLS, St,
+    ?SET_AGENT(?AGENT_CELLS, St,
                arc_rt_arena_ffi:set(Id, setelement(?SOBJECT_ELEMENTS, Cell, Elems), Cells)).
 
 length_writable(#{?KEY_ID(?LENGTH_KEY) := [_ | Meta]}) -> ?IS_WRITABLE(Meta);

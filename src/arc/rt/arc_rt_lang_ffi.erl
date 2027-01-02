@@ -46,7 +46,7 @@ native(_, _, _) -> native_miss.
 
 %% the store with the iterator in scope moved to Index
 -define(AT_INDEX(Index),
-        setelement(?AGENT_CELLS, St,
+        ?SET_AGENT(?AGENT_CELLS, St,
                    arc_rt_arena_ffi:set(
                      IterId,
                      setelement(?SOBJECT_KIND, IterCell, {Tag, Target, Index, Kind}),
@@ -199,7 +199,7 @@ iter_step_with(?TOKEN_STRING_ITER_NEXT, {?STRINGITERATOR_TAG, Text, Offset},
     end,
     Moved = setelement(?SOBJECT_KIND, IterCell, {?STRINGITERATOR_TAG, Text, Next}),
     {advanced, Done, V,
-     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(IterId, Moved, Cells))};
+     ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(IterId, Moved, Cells))};
 iter_step_with({?ITERATORN_TAG, iterator_helper_next}, {?ITERATORHELPEROBJ_TAG, _, _},
                _, _, IterId, _) ->
     {step_helper, IterId};
@@ -250,13 +250,14 @@ is_array_iter({?ARC_ITER, _, _, _, _}) -> true;
 is_array_iter(_) -> false.
 
 %% holes and index props go the long way
-array_iter_next(St, {?ARC_ITER, T, I, _, View} = R) when ?IS_HANDLE(T) ->
+-define(AT(Place), {?ARC_ITER, T, Place, Method, View}).
+array_iter_next(St, {?ARC_ITER, T, I, Method, View}) when ?IS_HANDLE(T) ->
     case arena_get(T, element(?AGENT_CELLS, St)) of
         {?SARGUMENTS_TAG, Items, _, _} when View =:= ?VIEW_VALUES ->
             case I < ?ITEM_COUNT(Items) of
                 true ->
                     V = arc_tree_array_ffi:get_or_hole(I, Items),
-                    {iter_step, false, V, setelement(3, R, I + 1)};
+                    {iter_step, false, V, ?AT(I + 1)};
                 false -> {iter_step, true, undefined, undefined}
             end;
         {?SARRAY_TAG, Items, _} ->
@@ -265,12 +266,12 @@ array_iter_next(St, {?ARC_ITER, T, I, _, View} = R) when ?IS_HANDLE(T) ->
                     case I >= ?ITEM_COUNT(Items) of
                         true -> {iter_step, true, undefined, undefined};
                         false when View =:= ?VIEW_KEYS ->
-                            {iter_step, false, I, setelement(3, R, I + 1)};
+                            {iter_step, false, I, ?AT(I + 1)};
                         false -> iter_miss
                     end;
-                _ when View =:= ?VIEW_KEYS -> {iter_step, false, I, setelement(3, R, I + 1)};
-                V when View =:= ?VIEW_VALUES -> {iter_step, false, V, setelement(3, R, I + 1)};
-                V -> {iter_pair, I, V, setelement(3, R, I + 1)}
+                _ when View =:= ?VIEW_KEYS -> {iter_step, false, I, ?AT(I + 1)};
+                V when View =:= ?VIEW_VALUES -> {iter_step, false, V, ?AT(I + 1)};
+                V -> {iter_pair, I, V, ?AT(I + 1)}
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _} when I >= Len ->
             {iter_step, true, undefined, undefined};
@@ -279,24 +280,23 @@ array_iter_next(St, {?ARC_ITER, T, I, _, View} = R) when ?IS_HANDLE(T) ->
             case arc_ordered_entries_ffi:next_key(Entries, I) of
                 none -> {iter_step, true, undefined, undefined};
                 {Next, K} when View =:= ?VIEW_KEYS ->
-                    {iter_step, false, arc_rt_val_ffi:map_key_value(K), setelement(3, R, Next)};
+                    {iter_step, false, arc_rt_val_ffi:map_key_value(K), ?AT(Next)};
                 {Next, K} ->
                     V = arc_ordered_entries_ffi:value(K, Entries),
                     case View of
-                        ?VIEW_VALUES -> {iter_step, false, V, setelement(3, R, Next)};
-                        _ when Tag =:= ?SETOBJ_TAG -> {iter_pair, V, V, setelement(3, R, Next)};
+                        ?VIEW_VALUES -> {iter_step, false, V, ?AT(Next)};
+                        _ when Tag =:= ?SETOBJ_TAG -> {iter_pair, V, V, ?AT(Next)};
                         _ ->
-                            {iter_pair, arc_rt_val_ffi:map_key_value(K), V,
-                             setelement(3, R, Next)}
+                            {iter_pair, arc_rt_val_ffi:map_key_value(K), V, ?AT(Next)}
                     end
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} when View =:= ?VIEW_KEYS ->
-            {iter_step, false, I, setelement(3, R, I + 1)};
+            {iter_step, false, I, ?AT(I + 1)};
         {?STYPEDARRAY_TAG, _, _, _, _, _} = Array when View =:= ?VIEW_VALUES ->
-            typed_step(St, Array, R, I);
+            typed_step(St, Array, T, I, Method, View);
         {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = Array, _, _, _, _}
           when View =:= ?VIEW_VALUES ->
-            typed_step(St, Array, R, I);
+            typed_step(St, Array, T, I, Method, View);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, Els, _} ->
             case map_size(Props) =/= 0
                  andalso is_map_key(?INDEX_SLOT(I), Props) of
@@ -305,30 +305,30 @@ array_iter_next(St, {?ARC_ITER, T, I, _, View} = R) when ?IS_HANDLE(T) ->
                     case elem_at(Els, I) of
                         ?ELEMS_HOLE -> iter_miss;
                         V when View =:= ?VIEW_VALUES ->
-                            {iter_step, false, V, setelement(3, R, I + 1)};
-                        V -> {iter_pair, I, V, setelement(3, R, I + 1)}
+                            {iter_step, false, V, ?AT(I + 1)};
+                        V -> {iter_pair, I, V, ?AT(I + 1)}
                     end
             end;
         _ -> iter_miss
     end;
-array_iter_next(_, {?ARC_ITER, S, Off, _, _} = R) when ?IS_STR(S) ->
-    case arc_rt_js_string_ffi:wtf8(S) of
+array_iter_next(_, {?ARC_ITER, T, Off, Method, View}) when ?IS_STR(T) ->
+    case arc_rt_js_string_ffi:wtf8(T) of
         <<_:Off/binary, C, _/binary>> when C < 16#80 ->
-            {iter_step, false, ?ASCII_CHAR(C), setelement(3, R, Off + 1)};
+            {iter_step, false, ?ASCII_CHAR(C), ?AT(Off + 1)};
         Text ->
             case arc_rt_js_string_ffi:char_at_offset(Text, Off) of
-                {?SOME, {Char, Next}} -> {iter_step, false, Char, setelement(3, R, Next)};
+                {?SOME, {Char, Next}} -> {iter_step, false, Char, ?AT(Next)};
                 ?NONE -> {iter_step, true, undefined, undefined}
             end
     end;
-array_iter_next(_, {?ARC_ITER, [{K, V} | Rows], _, _, _} = R) ->
-    {iter_pair, K, V, setelement(2, R, Rows)};
+array_iter_next(_, {?ARC_ITER, [{K, V} | Rows], I, Method, View}) ->
+    {iter_pair, K, V, {?ARC_ITER, Rows, I, Method, View}};
 array_iter_next(_, {?ARC_ITER, [], _, _, _}) -> {iter_step, true, undefined, undefined};
 array_iter_next(_, _) -> iter_miss.
 
-typed_step(St, Array, R, I) ->
+typed_step(St, Array, T, I, Method, View) ->
     case arc_rt_buffer_ffi:next_element(element(?AGENT_CELLS, St), Array, I) of
-        {ok, V} -> {iter_step, false, V, setelement(3, R, I + 1)};
+        {ok, V} -> {iter_step, false, V, ?AT(I + 1)};
         done -> {iter_step, true, undefined, undefined};
         miss -> iter_miss
     end.

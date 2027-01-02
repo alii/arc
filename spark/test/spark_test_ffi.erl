@@ -145,7 +145,14 @@ start_zlib(Stream) ->
     put({zlib, Fd}, spark_inflate_ffi:open(Stream)),
     Fd.
 
-feed_zlib(Fd, Data, IsLast) -> spark_inflate_ffi:feed(get({zlib, Fd}), Data, IsLast).
+feed_zlib(Fd, Data, IsLast) ->
+    {Answer, Stream} = spark_inflate_ffi:feed(get({zlib, Fd}), Data, IsLast),
+    put({zlib, Fd}, Stream),
+    case Answer of
+        {ok, Out} when is_binary(Out) -> {ok, {bytes, Out}};
+        {ok, Left} -> {ok, {number, Left}};
+        Error -> Error
+    end.
 
 close_zlib(Fd) ->
     ok = spark_inflate_ffi:close(get({zlib, Fd})),

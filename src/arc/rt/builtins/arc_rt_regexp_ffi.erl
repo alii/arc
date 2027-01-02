@@ -216,7 +216,7 @@ step(St, Id, Cell, S, Offset, Matcher, [], Compiled) ->
 
 ended(St, Id, Cell, S) ->
     Cells = stepped(St, Id, Cell, S, ?MATCHES_DONE),
-    {advanced, true, undefined, setelement(?AGENT_CELLS, St, Cells)}.
+    {advanced, true, undefined, ?SET_AGENT(?AGENT_CELLS, St, Cells)}.
 
 advanced(St, Id, Cell, S, Matcher, {match, {Start, Size}, _} = Match, Ahead, Compiled) ->
     Next = case Size of
@@ -247,14 +247,14 @@ ahead(St, Compiled, S, From) -> find(St, Compiled, S, From).
 rest(St, Id, Cell, S, Offset, Compiled) ->
     {Found, St1} = ?REGEXP:find_rest(St, Compiled, S, began(Compiled, S, Offset)),
     Cells = stepped(St1, Id, Cell, S, ?MATCHES_DONE),
-    St2 = setelement(?AGENT_CELLS, St1, Cells),
+    St2 = ?SET_AGENT(?AGENT_CELLS, St1, Cells),
     case {Found, Compiled} of
         {[], _} -> {matches, [], St2};
         {[Last | _], ?COMPILED_REGEXP(_, _, ?NO_GROUP_NAMES, _, _, false)} ->
             First = element(?AGENT_NEXT_ID, St2),
             St3 = arc_rt_store_ffi:cells_new(St2, results(St2, S, Found, [])),
             {matches, lists:seq(First, element(?AGENT_NEXT_ID, St3) - 1),
-             setelement(?AGENT_REGEXP_STATICS, St3, statics(St3, S, Last))};
+             ?SET_AGENT(?AGENT_REGEXP_STATICS, St3, statics(St3, S, Last))};
         _ ->
             Answer = fun(Match, A) -> exec_answer(A, Compiled, S, Match) end,
             {Arrays, St3} = lists:mapfoldl(Answer, St2, lists:reverse(Found)),
@@ -367,7 +367,7 @@ ran(Want, St, Regexp, _, Moves, LastIndex, _, no_match) ->
     case Moves andalso LastIndex =/= 0 of
         true ->
             Cells = moved(element(?AGENT_CELLS, St), Regexp, 0),
-            {Answer, setelement(?AGENT_CELLS, St, Cells)};
+            {Answer, ?SET_AGENT(?AGENT_CELLS, St, Cells)};
         false -> {Answer, St}
     end;
 ran(Want, St, Regexp, Compiled, Moves, LastIndex, S, {match, {Start, Size}, _} = Match) ->
@@ -396,7 +396,7 @@ with_last_index(
 
 %% always, like v8, because leaving one out would leave stale statics
 matched(St, Cells, S, Match) when tuple_size(St) =:= ?AGENT_SIZE ->
-    setelement(?AGENT_REGEXP_STATICS, setelement(?AGENT_CELLS, St, Cells), statics(St, S, Match)).
+    setelement(?AGENT_REGEXP_STATICS, ?SET_AGENT(?AGENT_CELLS, St, Cells), statics(St, S, Match)).
 
 statics(St, S, Match) ->
     Regexp = element(?REALM_REGEXP, element(?AGENT_REALM, St)),
@@ -420,7 +420,7 @@ exec_answer(St, Cells, ?COMPILED_REGEXP(_, _, ?NO_GROUP_NAMES, _, _, false), S,
     Cells1 = arc_rt_arena_ffi:set(Id, Cell, Cells),
     {Id,
      setelement(?AGENT_REGEXP_STATICS,
-                setelement(?AGENT_NEXT_ID, setelement(?AGENT_CELLS, St, Cells1), Id + 1),
+                setelement(?AGENT_NEXT_ID, ?SET_AGENT(?AGENT_CELLS, St, Cells1), Id + 1),
                 statics(St, S, Match))};
 exec_answer(St, Cells, Compiled, S, {match, Whole, Groups} = Match) ->
     ?REGEXP:exec_with_names(matched(St, Cells, S, Match), Compiled, S, Whole, Groups).

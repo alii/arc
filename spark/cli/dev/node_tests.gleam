@@ -1,4 +1,4 @@
-//// runs node's own test/parallel suite against spark and counts what passes
+//// runs node's own tests against spark and counts what passes
 ////
 ////     gleam run -m node_tests -- [--update] [name...]
 ////
@@ -15,7 +15,6 @@ import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/io as console
 import gleam/list
-import gleam/option.{Some}
 import gleam/result
 import gleam/set
 import gleam/string
@@ -29,10 +28,11 @@ const default_tests = "../../vendor/node/test"
 
 /// a test in the first of these goes by its file's name, and one in any other
 /// by that folder's name too
-const folders = ["parallel", "es-module"]
+const folders = ["parallel", "es-module", "sequential"]
 
-// one changes the priority of the VM that the others also run in, and the other
-// only gives a program two seconds to start and end
+// what runs alone, beside all of `sequential`. One changes the priority of the VM
+// that the others also run in, and the other only gives a program two seconds to
+// start and end
 const loners = [
   "test-child-process-spawn-timeout-clear-on-error.js",
   "test-os-process-priority.js",
@@ -62,7 +62,7 @@ type Event {
 type Suite {
   Suite(
     folder: String,
-    compiled: fn() -> spark.Compiled(Nil),
+    prepared: fn() -> spark.Prepared(Nil),
     program: fn(String) -> Program,
   )
 }
@@ -104,7 +104,10 @@ pub fn main() -> Nil {
     })
     |> list.sort(string.compare)
   let suite = suite(folder)
-  let #(alone, together) = list.partition(tests, list.contains(loners, _))
+  let #(alone, together) =
+    list.partition(tests, fn(name) {
+      string.starts_with(name, "sequential/") || list.contains(loners, name)
+    })
   // twice as many at once as there are cores, since some tests mostly wait
   let ran =
     run_all(suite, together, 2 * machine.parallelism())
@@ -137,9 +140,9 @@ fn is_test(file: String) -> Bool {
 fn suite(folder: String) -> Suite {
   let assert Ok(platform) = machine.platform()
   let assert Ok(folder) = absolute(folder)
-  let assert Ok(compiled) = spark.compile(program.blank_engine())
+  let prepared = program.prepare(machine.this_machine(platform))
   let root = string.drop_end(folder, string.length("/test"))
-  Suite(folder:, compiled: share(compiled), program: fn(script) {
+  Suite(folder:, prepared: share(prepared), program: fn(script) {
     Program(
       platform:,
       options: [],
@@ -264,7 +267,7 @@ fn run_test(suite: Suite, worker: Int, name: String) -> Ran {
   let pid =
     process.spawn_unlinked(fn() {
       limit_heap(2000)
-      case program.run(Some(suite.compiled()), program) {
+      case program.run(suite.prepared(), program) {
         Ok(Nil) -> Nil
         Error(error) -> {
           let message = spark.start_error_message(error)

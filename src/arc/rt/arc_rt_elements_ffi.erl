@@ -580,7 +580,7 @@ settled(St, Id, {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_SHIFT
             Items = arc_tree_array_ffi:from_list(Values),
             Cells = arc_rt_arena_ffi:set(Id, {?SARRAY_TAG, Items, Proto},
                                          element(?AGENT_CELLS, St)),
-            {Items, setelement(?AGENT_CELLS, St, Cells)};
+            {Items, ?SET_AGENT(?AGENT_CELLS, St, Cells)};
         ?NONE -> none
     end;
 settled(_, _, _) -> none.

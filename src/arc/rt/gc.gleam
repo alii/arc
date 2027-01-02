@@ -131,7 +131,7 @@ fn roots_with(
     })
   let acc = case held_for_job {
     NothingHeld -> acc
-    HeldForJob(ids:, ..) if full -> list.append(dict.keys(ids), acc)
+    HeldForJob(ids:, ..) if full -> push_marked(ids, acc)
     // the others are old, and no minor gc frees those
     HeldForJob(fresh:, ..) -> list.append(fresh, acc)
   }
@@ -459,15 +459,24 @@ pub fn hold_for_job(st: Agent, target: JsVal) -> Agent {
     rt_store.with_meta(st, types.StoreMeta(..meta, held_for_job:))
   }
   case classify(target), meta.held_for_job {
-    KHandle(id), NothingHeld -> hold(dict.from_list([#(id, Nil)]), [id])
+    KHandle(id), NothingHeld -> hold(with_mark(id, no_marks()), [id])
     KHandle(id), HeldForJob(ids:, fresh:) ->
-      case dict.has_key(ids, id) {
+      case is_marked(handle_id(id), ids) {
         True -> st
-        False -> hold(dict.insert(ids, id, Nil), [id, ..fresh])
+        False -> hold(with_mark(id, ids), [id, ..fresh])
       }
     _, _ -> st
   }
 }
+
+@external(erlang, "maps", "new")
+fn no_marks() -> arena.Marks
+
+@external(erlang, "arc_rt_gc_ffi", "with_mark")
+fn with_mark(id: Handle, marks: arena.Marks) -> arena.Marks
+
+@external(erlang, "arc_rt_gc_ffi", "push_marked")
+fn push_marked(marks: arena.Marks, acc: List(Handle)) -> List(Handle)
 
 /// §9.11 ClearKeptObjects
 pub fn end_job(st: Agent) -> Agent {
@@ -1210,10 +1219,15 @@ fn collect_above(
     case arena.get_option(id, kept) {
       Some(cell) ->
         case full || holds_weak_targets(cell) {
-          True -> #(
-            arena.set(id, prune_weak_cell(cell, w, live), kept),
-            push_cleanups(cell, is_live, cleanups),
-          )
+          // most often nothing died
+          True ->
+            case prune_weak_cell(cell, w, live) {
+              pruned if pruned == cell -> unchanged
+              pruned -> #(
+                arena.set(id, pruned, kept),
+                push_cleanups(cell, is_live, cleanups),
+              )
+            }
           False -> unchanged
         }
       None -> unchanged

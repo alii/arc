@@ -1,5 +1,5 @@
 -module(arc_rt_async_ffi).
--export([apply_state_machine/5, new_pending/2, new_fulfilled/3, kept_cell/2, promise_data/2,
+-export([apply_state_machine/5, new_pending/2, resolved/2, kept_cell/2, promise_data/2,
          set_promise/5, quick_await/3, quick_then/3, quick_catch/3, quick_finally/3, quick_adopt/3,
          fulfill_promise/3, quick_resolve/3, resolve/3, then_method/1, makes_promises/1,
          resolves_promises/1, relays/5, relay/4, give_loop/5, loop_step/1, job_for/2]).
@@ -71,7 +71,15 @@ apply_state_machine(St, Machine, ResumePoint, Sent, Locals) ->
 
 new_pending(St, Proto) -> made(St, {?SPROMISE_TAG, ?STAGE_PENDING, Proto, []}).
 
-new_fulfilled(St, Proto, V) -> made(St, {?SPROMISE_TAG, ?STAGE_FULFILLED, Proto, V}).
+%% a new promise that was resolved with V
+resolved(St, V) ->
+    Proto = ?REALM_SHARES(?REALMSHARED_PROMISE_PROTO, element(?AGENT_REALM, St)),
+    case not ?IS_HANDLE(V) orelse lacks_then(St, V) of
+        true -> made(St, {?SPROMISE_TAG, ?STAGE_FULFILLED, Proto, V});
+        false ->
+            {Id, St1} = new_pending(St, Proto),
+            {Id, resolve(St1, Id, V)}
+    end.
 
 made(St, Cell) ->
     Id = element(?AGENT_NEXT_ID, St),
@@ -120,7 +128,7 @@ set_promise(St, Promise, Cell, State, Handled) ->
 %% nothing that remembers prototypes could be told by this write: what a promise has
 %% is the same after it
 put_promise(St, Id, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
-    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).
+    ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).
 
 %% has the code at Context go on once what it awaits has settled, for a primitive and
 %% for a promise whose constructor is the one it was made by

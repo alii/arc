@@ -111,5 +111,5 @@ waits(St, Id, Kind, Rec, Count) ->
               {?ITERATORHELPEROBJ_TAG, gen_suspended_yield, {classic_helper, Kind, Rec, Count}}).
 
 with_kind(St, Cells, Id, Cell, Kind) ->
-    setelement(?AGENT_CELLS, St,
+    ?SET_AGENT(?AGENT_CELLS, St,
                arc_rt_arena_ffi:set(Id, setelement(?SOBJECT_KIND, Cell, Kind), Cells)).
