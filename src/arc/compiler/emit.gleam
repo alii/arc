@@ -3113,6 +3113,7 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
             Some(n),
             super_class,
             body,
+            named_by_key: False,
           ))
           init_lex(e, n)
         }
@@ -3537,7 +3538,7 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
 
     ast.ClassExpression(_, name, super_class, body) -> {
       let name = ast.binding_name(name)
-      compile_class(e, name, name, super_class, body)
+      compile_class(e, name, name, super_class, body, named_by_key: False)
     }
 
     ast.YieldExpression(_, argument, is_delegate) -> {
@@ -4125,7 +4126,24 @@ fn emit_named_expr(
     ast.ArrowFunctionExpression(_, params, body, is_async) ->
       emit_arrow_closure(e, Some(name), params, body, is_async)
     ast.ClassExpression(_, None, super_class, body) ->
-      compile_class(e, None, Some(name), super_class, body)
+      compile_class(e, None, Some(name), super_class, body, named_by_key: False)
+    _ -> emit_expr(e, expr)
+  }
+}
+
+// [key] -> [key, value], where an unnamed function or class is called after key
+fn emit_value_named_by_key(
+  e: Emitter,
+  expr: ast.Expression,
+) -> Result(Emitter, EmitError) {
+  case expr {
+    ast.ParenthesizedExpression(_, inner) -> emit_value_named_by_key(e, inner)
+    ast.FunctionExpression(name: None, ..) | ast.ArrowFunctionExpression(..) -> {
+      use e <- result.map(emit_expr(e, expr))
+      emit_op(e, opcode.NameFunction)
+    }
+    ast.ClassExpression(_, None, super_class, body) ->
+      compile_class(e, None, None, super_class, body, named_by_key: True)
     _ -> emit_expr(e, expr)
   }
 }
@@ -4288,8 +4306,16 @@ fn emit_object_property(
     }
 
     // numeric keys need runtime ToPropertyKey ("1" not "1.0")
-    ast.InitProperty(key:, value:, ..) ->
-      emit_computed_init_property(e, emit_property_key(_, key), value)
+    ast.InitProperty(key:, value:, ..) -> {
+      use e <- result.try(emit_property_key(e, key))
+      // an object turns into a key before the value runs
+      let e = case key, is_literal(value) {
+        ast.ComputedName(..), False -> emit_op(e, opcode.ToPropertyKey)
+        _, _ -> e
+      }
+      use e <- result.map(emit_value_named_by_key(e, value))
+      emit_op(e, opcode.DefineFieldComputed)
+    }
 
     ast.MethodProperty(key: ast.IdentifierName(name:, ..), value:)
     | ast.MethodProperty(key: ast.StringName(value: name, ..), value:) -> {
@@ -4298,8 +4324,11 @@ fn emit_object_property(
       emit_ir(e, IrDefineField(name))
     }
 
-    ast.MethodProperty(key:, value:) ->
-      emit_computed_method_property(e, emit_property_key(_, key), value)
+    ast.MethodProperty(key:, value:) -> {
+      use e <- result.try(emit_property_key(e, key))
+      use e <- result.map(emit_method_value(e, value, None))
+      emit_op(e, opcode.DefineMethodComputed(enumerable: True))
+    }
 
     ast.AccessorProperty(key: ast.IdentifierName(name:, ..), value:, kind:)
     | ast.AccessorProperty(key: ast.StringName(value: name, ..), value:, kind:) -> {
@@ -4319,6 +4348,17 @@ fn emit_object_property(
       use e <- result.map(emit_expr(e, argument))
       emit_op(e, opcode.ObjectSpread)
     }
+  }
+}
+
+fn is_literal(expr: ast.Expression) -> Bool {
+  case expr {
+    ast.NumberLiteral(..)
+    | ast.BigIntLiteral(..)
+    | ast.StringLiteral(..)
+    | ast.BooleanLiteral(..)
+    | ast.NullLiteral(..) -> True
+    _ -> False
   }
 }
 
@@ -4343,37 +4383,6 @@ fn property_accessor(kind: ast.AccessorKind) -> #(String, opcode.AccessorKind) {
     ast.GetAccessor -> #("get ", opcode.Getter)
     ast.SetAccessor -> #("set ", opcode.Setter)
   }
-}
-
-fn emit_computed_init_property(
-  e: Emitter,
-  emit_key: fn(Emitter) -> Result(Emitter, EmitError),
-  value: ast.Expression,
-) -> Result(Emitter, EmitError) {
-  use e <- result.try(emit_key(e))
-  use e <- result.map(emit_expr(e, value))
-  emit_op(e, opcode.DefineFieldComputed)
-}
-
-// the closure runs first so MakeMethod sees [obj, fn], then the key, then swap.
-// We emit the key first because its scopes come first, then move its code after
-fn emit_computed_method_property(
-  e: Emitter,
-  emit_key: fn(Emitter) -> Result(Emitter, EmitError),
-  value: ast.FunctionLiteral,
-) -> Result(Emitter, EmitError) {
-  let before_key = e.code
-  use e <- result.try(emit_key(Emitter(..e, code: [])))
-  let key_code = e.code
-  use e <- result.map(emit_method_value(
-    Emitter(..e, code: before_key),
-    value,
-    None,
-  ))
-  let e = emit_op(e, opcode.MakeMethod)
-  Emitter(..e, code: list.append(key_code, e.code))
-  |> emit_op(opcode.Swap)
-  |> emit_op(opcode.DefineFieldComputed)
 }
 
 fn emit_array_no_spread(
@@ -5659,6 +5668,8 @@ fn compile_class(
   display_name: Option(String),
   super_class: Option(ast.Expression),
   body: List(ast.ClassElement),
+  // the key on top of the stack names the class
+  named_by_key named_by_key: Bool,
 ) -> Result(Emitter, EmitError) {
   // class bodies are always strict; restore on exit
   let saved_strict = e.strict
@@ -5684,6 +5695,7 @@ fn compile_class(
     super_class,
     body,
     element_keys,
+    named_by_key:,
   ))
   // bind inner name after element keys, before static elements
   let e = case binding_name {
@@ -5702,6 +5714,7 @@ fn compile_class_body(
   super_class: Option(ast.Expression),
   body: List(ast.ClassElement),
   computed_keys: List(#(Int, ast.Expression)),
+  named_by_key named_by_key: Bool,
 ) -> Result(#(Option(Int), Emitter), EmitError) {
   let ast_util.ClassBodyParts(
     constructor: ctor_method,
@@ -5770,6 +5783,10 @@ fn compile_class_body(
         |> emit_op(opcode.Pop),
       )
   })
+  let e = case named_by_key {
+    True -> emit_op(e, opcode.NameFunction)
+    False -> e
+  }
 
   // computed element keys evaluated once here, in source order, into stash consts
   use e <- result.try(
@@ -5933,7 +5950,7 @@ fn emit_class_methods(
           emit_ir(e, IrDefineMethod(name))
       }
     }
-    // function name left None: SetFunctionName from runtime keys not implemented
+    // the op names the function, since only it knows the key
     ast.NumberName(..) | ast.BigIntName(..) | ast.ComputedName(..) -> {
       use e <- result.try(emit_class_element_key(e, key, body_index))
       use e <- result.map(emit_method_value(e, fun, None))
@@ -5949,7 +5966,7 @@ fn emit_class_methods(
             opcode.DefineAccessorComputed(opcode.Setter, enumerable: False),
           )
         ast.PlainMethod | ast.ConstructorMethod ->
-          emit_op(e, opcode.DefineMethodComputed)
+          emit_op(e, opcode.DefineMethodComputed(enumerable: False))
       }
     }
   }
@@ -6083,7 +6100,7 @@ fn emit_computed_field_define(
   init: ast.Expression,
 ) -> Result(Emitter, EmitError) {
   use e <- with_this_pushed(e)
-  use e <- result.map(emit_expr(emit_key(e), init))
+  use e <- result.map(emit_value_named_by_key(emit_key(e), init))
   emit_op(e, opcode.DefineFieldComputed)
 }
 

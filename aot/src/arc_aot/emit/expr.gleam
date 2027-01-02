@@ -254,7 +254,7 @@ pub fn emit(ex: ast.Expression, named: Option(String)) -> Build(ir.Value) {
         None -> named
       }
       bridge(fn(e) {
-        e.dispatch.emit_class(e, self, inferred, super_class, body)
+        e.dispatch.emit_class(e, self, inferred, None, super_class, body)
       })
     }
 
@@ -297,6 +297,31 @@ pub fn emit_named(
   named: Option(String),
 ) -> EmitResult {
   Ok(anf.run(emit(ex, named), e))
+}
+
+pub fn emit_named_by_key(
+  e: Emitter,
+  ex: ast.Expression,
+  key: ir.Value,
+) -> EmitResult {
+  Ok(anf.run(named_by_key(ex, key), e))
+}
+
+// an unnamed function or class is called after the key it is put under
+fn named_by_key(ex: ast.Expression, key: ir.Value) -> Build(ir.Value) {
+  case ex {
+    ast.ParenthesizedExpression(_, inner) -> named_by_key(inner, key)
+    ast.FunctionExpression(name: None, ..) | ast.ArrowFunctionExpression(..) -> {
+      use f <- anf.then(expr(ex))
+      use Nil <- anf.then(anf.host_unit("name_by_key", [f, key]))
+      anf.pure(f)
+    }
+    ast.ClassExpression(_, None, super_class, body) -> {
+      use e <- bridge
+      e.dispatch.emit_class(e, None, None, Some(key), super_class, body)
+    }
+    _ -> expr(ex)
+  }
 }
 
 fn emit_identifier(name: String) -> Build(ir.Value) {
@@ -2646,7 +2671,10 @@ fn emit_object_property(obj: ir.Value, p: ast.Property) -> Build(ir.Value) {
 
     ast.InitProperty(key:, value:, shorthand: _) -> {
       use k <- anf.then(emit_key(key))
-      use v <- anf.then(emit(value, ast.static_name(key)))
+      use v <- anf.then(case ast.static_name(key) {
+        Some(name) -> emit(value, Some(name))
+        None -> named_by_key(value, k)
+      })
       use _ <- anf.then(anf.host("create_data_prop", [obj, k, v]))
       anf.pure(obj)
     }

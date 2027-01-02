@@ -761,7 +761,7 @@ pub fn class_basics_diff_test() {
 pub fn named_evaluation_diff_test() {
   diff(
     "let C = class {};\nvar D = class Inner { static n(){ return Inner.name } };\nconst E = class { static m(){} };\nvar o = { F: class {} };\nconsole.log(C.name, D.name, D.n(), E.name, o.F.name, (class {}).name, (class Z {}).name);\nvar f = function(){}; let g = () => 1; const h = function named(){};\nvar o2 = { i: function(){}, j: () => 0, k(){}, ['l' + 1]: function(){} };\nconsole.log(f.name, g.name, h.name, o2.i.name, o2.j.name, o2.k.name, o2.l1.name);\nvar m; m = function(){}; var n2; n2 = () => {}; var p; p = class {};\nconsole.log(m.name, n2.name, p.name);\nconsole.log(Object.keys(o2).join(), JSON.stringify(Object.getOwnPropertyDescriptor(o2,'k'), ['writable','enumerable','configurable']));",
-    "C Inner Inner E F  Z\nf g named i j k \nm n2 p\ni,j,k,l1 {\"writable\":true,\"enumerable\":true,\"configurable\":true}\n",
+    "C Inner Inner E F  Z\nf g named i j k l1\nm n2 p\ni,j,k,l1 {\"writable\":true,\"enumerable\":true,\"configurable\":true}\n",
   )
 }
 
@@ -842,10 +842,25 @@ pub fn derived_default_constructor_and_super_property_diff_test() {
   )
 }
 
+pub fn names_from_computed_keys_diff_test() {
+  diff(
+    "var k = 'key', s = Symbol('sym'), log = [];
+var key = name => ({ toString() { log.push(name); return name } });
+var o = { [k]: () => 1, [s]: (async function () {}), [k + 1]: class {}, [k + 2]: function own() {}, [k + 3]: (0, function () {}) };
+console.log(Reflect.ownKeys(o).map(p => o[p].name).join());
+console.log({ [k]: class { static seen = this.name } }.key.seen, { [k]: class extends Array { static name() { return 'own' } } }.key.name());
+var p = { [key('a')]: log.push('value'), [key('b')]: () => 1, [key('c')]: class { static [key('d')] = class {} } };
+console.log(log.join(), p.b.name, p.c.name, p.c.d.name);
+function* g() { var o = { [yield 1]: () => 1, [yield 2]: class {} }; return Object.keys(o).map(k => o[k].name).join() }
+var i = g(); i.next(); i.next('x'); console.log(i.next('y').value);",
+    "key,key1,own,,[sym]\nkey own\na,value,b,c,d b c d\nx,y\n",
+  )
+}
+
 pub fn named_evaluation_positions_diff_test() {
   diff(
     "function d(a = function(){}, [b = () => 1] = [], {c = class {}} = {}){ return [a.name, b.name, c.name].join('|') }\nconsole.log(d());\nvar {x = function(){}} = {}; var [y = () => 0] = []; console.log(x.name, y.name);\nvar z; ({z = function(){}} = {}); console.log(z.name);\nclass K { #p = function(){}; 42 = function(){}; 'str' = () => 1; ['comp'] = function(){}; static #sp = class {}; names(){ return [this.#p.name, this[42].name, this.str.name, this.comp.name, K.#sp.name].join('|') } }\nconsole.log(new K().names());\nvar o = { 5: function(){}, 'a b': () => 1, get g(){ return 1 }, [Symbol.iterator]: function(){}, [Symbol('d')]() {} };\nconsole.log(o[5].name, o['a b'].name, Object.getOwnPropertyDescriptor(o, 'g').get.name, o[Symbol.iterator].name);\nvar w = (1, function(){}); var v = (function(){}); console.log('seq:', w.name, 'paren:', v.name);\nvar l1 = function(){} || 1; console.log('log:', typeof l1, l1.name);\nx ||= function(){}; var u; u ??= () => 1; console.log(u.name);",
-    "a|b|c\nx y\nz\n#p||str||#sp\n a b get g \nseq:  paren: v\nlog: function \nu\n",
+    "a|b|c\nx y\nz\n#p|42|str|comp|#sp\n5 a b get g [Symbol.iterator]\nseq:  paren: v\nlog: function \nu\n",
   )
 }
 

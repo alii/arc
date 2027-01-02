@@ -103,11 +103,13 @@ pub type Op {
   DefineFieldComputed
   ToPropertyKey
   DefineMethod(key: PropertyKey)
-  DefineMethodComputed
+  DefineMethodComputed(enumerable: Bool)
   DefineAccessor(key: PropertyKey, kind: AccessorKind, enumerable: Bool)
   DefineAccessorComputed(kind: AccessorKind, enumerable: Bool)
   // peek [fn, obj], sets fn home object; stack-neutral
   MakeMethod
+  // peek [fn, key], calls an unnamed fn after the key; stack-neutral
+  NameFunction
   // annex b __proto__ literal: [val, obj] -> [obj]
   SetProto
   ObjectSpread

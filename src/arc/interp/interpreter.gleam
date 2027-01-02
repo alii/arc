@@ -27,10 +27,10 @@ import arc/bytecode/opcode.{
   JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue, JumpIfTrueOrPop,
   JumpUndefinedIfNullish, KeepUnitText, ListAdd, ListFrom, ListOfArguments,
   ListSpread, MakeClosure, MakeLazyClosure, MakeMethod, MakeSuppressed,
-  NewObject, NewObjectShaped, NewObjectWith, NewPrivateName, NewRegExp,
-  ObjectRestCopy, ObjectSpread, Pop, PopTry, PostDecLocal, PostIncLocal,
-  PrivateInDyn, PushConst, PushTry, PutBoxed, PutBoxedCheckInit, PutElem,
-  PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit, PutEvalVar, PutField,
+  NameFunction, NewObject, NewObjectShaped, NewObjectWith, NewPrivateName,
+  NewRegExp, ObjectRestCopy, ObjectSpread, Pop, PopTry, PostDecLocal,
+  PostIncLocal, PrivateInDyn, PushConst, PushTry, PutBoxed, PutBoxedCheckInit,
+  PutElem, PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit, PutEvalVar, PutField,
   PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit, PutLocalConstField,
   PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue, Ret, Return, Rot3,
   Safepoint, SetProto, SetupDerivedClass, Swap, Throw, ThrowConstAssign,
@@ -79,9 +79,9 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type LexicalGlobal, type ObjectKey,
   AccessorProperty, Agent, BytecodeFn, DataProperty, FunctionApply, FunctionN,
-  HintString, KHandle, KNull, KNum, KStr, KSym, KUndef, NativeFn, Realm, SBox,
-  SObject, SShapedObject, StringKey, SymbolKey, UnitSite, classify, mk_bool,
-  mk_int, mk_object, mk_string, mk_tdz, mk_undefined,
+  HintString, KHandle, KNull, KNum, KStr, KUndef, NativeFn, Realm, SBox, SObject,
+  SShapedObject, StringKey, SymbolKey, UnitSite, classify, mk_bool, mk_int,
+  mk_object, mk_string, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -581,36 +581,21 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       Ok(State(..state, agent:, stack: [tpl, ..state.stack], pc: state.pc + 1))
     }
 
-    // §7.1.19 topropertykey
+    // §7.1.19 topropertykey, which only an object can notice
     ToPropertyKey ->
       case state.stack {
         [val, ..rest] ->
           case classify(val) {
-            KStr(_) | KSym(_) -> Ok(State(..state, pc: state.pc + 1))
-            _ -> {
-              use #(prim, state) <- result.try(guarded3(
+            KHandle(_) -> {
+              use #(key, state) <- result.map(guarded3(
                 state,
                 rt_val.to_primitive,
                 val,
                 HintString,
               ))
-              case classify(prim) {
-                KSym(_) ->
-                  Ok(State(..state, stack: [prim, ..rest], pc: state.pc + 1))
-                _ -> {
-                  use #(s, state) <- result.map(guarded2(
-                    state,
-                    rt_val.to_string,
-                    prim,
-                  ))
-                  State(
-                    ..state,
-                    stack: [mk_string(s), ..rest],
-                    pc: state.pc + 1,
-                  )
-                }
-              }
+              State(..state, stack: [key, ..rest], pc: state.pc + 1)
             }
+            _ -> Ok(State(..state, pc: state.pc + 1))
           }
         [] -> underflow(state, "ToPropertyKey")
       }
@@ -1165,7 +1150,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
         _ -> underflow(state, "DefineMethod")
       }
 
-    DefineMethodComputed ->
+    DefineMethodComputed(enumerable) ->
       case state.stack {
         [func, k, obj, ..rest] ->
           case handle_of(obj), handle_of(func) {
@@ -1182,7 +1167,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
                 pk,
                 fn_h,
                 types.InstallMethod,
-                False,
+                enumerable,
               ))
               State(..state, stack: [obj, ..rest], pc: state.pc + 1)
             }
@@ -1253,6 +1238,24 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
             _, _ -> Ok(State(..state, pc: state.pc + 1))
           }
         _ -> underflow(state, "MakeMethod")
+      }
+
+    NameFunction ->
+      case state.stack {
+        [func, k, ..] ->
+          case handle_of(func) {
+            Some(fn_h) -> {
+              use #(pk, state) <- result.map(guarded2(
+                state,
+                rt_val.to_property_key,
+                k,
+              ))
+              let agent = rt_class.name_by_key(state.agent, fn_h, pk)
+              State(..state, agent:, pc: state.pc + 1)
+            }
+            None -> Ok(State(..state, pc: state.pc + 1))
+          }
+        _ -> underflow(state, "NameFunction")
       }
 
     DefineFieldComputed ->
