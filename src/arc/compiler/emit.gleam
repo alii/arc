@@ -79,7 +79,8 @@ type Frame {
     break_target: LabelId,
     continue_target: LabelId,
     label: Option(String),
-    // crossing a for-of loop pops its try and closes the iterator
+    // crossing a for-of loop pops its try and closes the iterator, and crossing
+    // a for-in drops its keys
     iterator: LoopIter,
   )
   SwitchFrame(break_target: LabelId, label: Option(String))
@@ -90,6 +91,8 @@ type Frame {
 
 type LoopIter {
   NoIter
+  // a for-in's keys are on the stack, and nothing has to hear that it's over
+  Keys
   SyncIter
   AsyncIter
 }
@@ -1857,6 +1860,10 @@ fn emit_cross_frame(
   case frame {
     LoopFrame(iterator: NoIter, ..) | SwitchFrame(..) | LabeledBlockFrame(..) ->
       e
+    LoopFrame(iterator: Keys, ..) ->
+      e
+      |> keep_value_on_top
+      |> emit_op(opcode.Pop)
     LoopFrame(iterator: SyncIter, ..) ->
       e
       |> emit_op(opcode.PopTry)
@@ -4520,7 +4527,7 @@ fn emit_for_in(
   use e <- result.try(emit_expr(e, right))
   let e = emit_op(e, opcode.ForInStart)
 
-  let e = push_loop(e, loop_end, loop_continue, NoIter)
+  let e = push_loop(e, loop_end, loop_continue, Keys)
   let e = emit_ir(e, IrLabel(loop_start))
 
   let e = emit_op(e, opcode.ForInNext)
@@ -4595,7 +4602,7 @@ fn emit_for_of_common(
       use e <- result.map(emit_expr(e, right))
       #(emit_op(e, opcode.GetAsyncIterator), CatchOnly)
     }
-    SyncIter | NoIter -> {
+    SyncIter | NoIter | Keys -> {
       use e <- result.map(emit_sync_iterator(e, right))
       #(e, IterCloseGuard)
     }
