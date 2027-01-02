@@ -132,9 +132,8 @@ method(array_prototype_shift, St, This, Items, Proto, _) ->
     shift(St, This, ?ITEM_COUNT(Items), 0, Items, Proto);
 method(array_prototype_unshift, St, This, Items, Proto, [_ | _] = Args) ->
     unshift(St, This, ?ITEM_COUNT(Items), 0, Items, Proto, Args);
-method(array_prototype_splice, St, This, Items, Proto, [_ | _] = Args)
-  when Items =:= {}; element(1, Items) =/= ?VEC_TAG ->
-    Len = tuple_size(Items),
+method(array_prototype_splice, St, This, Items, Proto, [_ | _] = Args) ->
+    Len = ?ITEM_COUNT(Items),
     {At, Count, New} = case Args of
         [A] -> {place(A, Len, 0), Len, []};
         [A, C | More] -> {place(A, Len, 0), C, More}
@@ -148,13 +147,16 @@ method(array_prototype_splice, St, This, Items, Proto, [_ | _] = Args)
 method(_, _, _, _, _, _) -> miss.
 
 splice(St, This, Items, Proto, Len, At, Count, New) ->
-    Adds = length(New),
-    case Adds =< Count
-         orelse arc_rt_array_ffi:chain_free(St, element(?AGENT_CELLS, St), Proto, Len, Adds) of
+    Len1 = Len + length(New) - Count,
+    case Len1 =< Len
+         orelse Len1 < ?MAX_DENSE_INDEX
+             andalso arc_rt_array_ffi:chain_free(St, element(?AGENT_CELLS, St), Proto, Len,
+                                                 Len1 - Len) of
         false -> miss;
         Free ->
-            {Items1, Gone} = spliced(Items, At, Count, New),
-            made(kept(arc_rt_obj_ffi:remembering(Free, St), This, Items1, Proto), Gone, Proto)
+            {Off, Slots, Gone} = spliced(Items, At, Count, New),
+            St1 = arc_rt_obj_ffi:remembering(Free, St),
+            made(with(St1, This, cell_at(Off, Slots, Len1, Proto)), Gone, Proto)
     end.
 
 %% of an array that has more length than items, or begins after some empty slots
@@ -262,15 +264,27 @@ part(_, _, Items, _, From, To) ->
     end.
 
 %% with New in place of the Count items from At on, and those
+spliced({?VEC_TAG, _, _, _, _, _} = Items, At, Count, New) ->
+    {?SOME, Gone} = ?TREE:range_list(Items, At, Count),
+    {Off, Slots} = case New of
+        [] when At =:= 0 -> ?TREE:drop_first(0, Items, Count);
+        _ when At =:= 0, Count =:= 0 -> ?TREE:prepend(0, Items, New);
+        _ when length(New) =:= Count -> {0, put_from(New, At, Items)};
+        _ -> ?TREE:splice(0, Items, At, Count, New)
+    end,
+    {Off, Slots, ?TREE:from_list(Gone)};
 spliced(Items, At, 1, []) ->
-    {erlang:delete_element(At + 1, Items), {element(At + 1, Items)}};
+    {0, erlang:delete_element(At + 1, Items), {element(At + 1, Items)}};
 spliced(Items, At, 1, [V]) ->
-    {setelement(At + 1, Items, V), {element(At + 1, Items)}};
-spliced(Items, At, 0, [V]) -> {?TREE:inserted(At, V, Items), {}};
+    {0, setelement(At + 1, Items, V), {element(At + 1, Items)}};
+spliced(Items, At, 0, [V]) -> {0, ?TREE:inserted(At, V, Items), {}};
 spliced(Items, At, Count, New) ->
     {Before, Rest} = lists:split(At, tuple_to_list(Items)),
     {Gone, After} = lists:split(Count, Rest),
-    {?TREE:from_list(Before ++ New ++ After), list_to_tuple(Gone)}.
+    {0, ?TREE:from_list(Before ++ New ++ After), list_to_tuple(Gone)}.
+
+put_from([V | Vs], I, Items) -> put_from(Vs, I + 1, ?TREE:set(I, V, Items));
+put_from([], _, Items) -> Items.
 
 %% of items that have no holes
 few(_, _, From, To) when From >= To -> {};

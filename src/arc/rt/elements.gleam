@@ -298,12 +298,10 @@ pub fn splice(
   items: List(JsVal),
 ) -> JsElements {
   let added = list.length(items)
-  let after = start + removed
-  let moved = len - after
   let in_place = fn() {
     case added == removed {
       True -> elements
-      False -> move_range(elements, after, len, added - removed)
+      False -> move_range(elements, start + removed, len, added - removed)
     }
     |> write_list(start, items)
   }
@@ -315,8 +313,6 @@ pub fn splice(
         0, [] -> tree_array.drop_first(offset, data, removed) |> from_offset
         0, _ if removed == 0 ->
           tree_array.prepend(offset, data, items) |> from_offset
-        // moving one element costs what several do when all of them move
-        _, _ if moved * 8 < len -> in_place()
         _, _ ->
           tree_array.splice(offset, data, start, removed, items)
           |> from_offset

@@ -434,26 +434,58 @@ slots(_, Lo, I, Acc) when I < Lo -> Acc;
 slots(T, Lo, I, Acc) -> slots(T, Lo, I - 1, [element(I + 1, T) | Acc]).
 
 %% values written at size, size + 1, ..
-append_list({?VEC_TAG, Size, _, _, _, _} = V, L) ->
-    {V1, _} = lists:foldl(fun(X, {A, I}) -> {set(I, X, A), I + 1} end,
-                          {V, Size}, L),
-    V1;
-append_list(T, L) ->
-    from_list(tuple_to_list(T) ++ L).
+append_list({?VEC_TAG, Size, _, _, _, _} = V, L) -> written(V, Size, L);
+append_list(T, L) -> from_list(tuple_to_list(T) ++ L).
+
+%% the values of L from slot At on, where the array then ends. Where they are many, all
+%% nodes are made again and only the leaves before them are kept
+written(V, At, L) ->
+    case length(L) of
+        N when At + N =< ?FLAT_MAX -> list_to_tuple(between(V, 0, At - 1) ++ L);
+        N when N > ?FANOUT, N * 4 > At ->
+            {S, Root} = settled(V),
+            Begun = case At band ?MASK of
+                0 -> L;
+                K -> slots(leaf(At - 1, S, Root), 0, K - 1, L)
+            end,
+            Leaves = leaves(At bsr ?LEVEL_BITS, S, Root, chunks(Begun, [])),
+            build_leaves(Leaves, At + N);
+        _ -> append_few(resize(V, At), L)
+    end.
+
+%% the first Count leaves under a node, before those in Acc
+leaves(0, _, _, Acc) -> Acc;
+leaves(Count, _, N, Acc) when not is_tuple(N) -> lists:duplicate(Count, ?EMPTY) ++ Acc;
+leaves(1, 0, Leaf, Acc) -> [Leaf | Acc];
+leaves(Count, S, N, Acc) ->
+    Bits = S - ?LEVEL_BITS,
+    Ix = (Count - 1) bsr Bits,
+    leaves(Ix bsl Bits, S, N, leaves(Count - (Ix bsl Bits), Bits, element(Ix + 1, N), Acc)).
+
+append_few({?VEC_TAG, Size, _, _, _, _} = V, [X | L]) when Size band ?MASK =/= 0 ->
+    append_few(set(Size, X, V), L);
+append_few(V, L) -> append_leaves(V, L).
+
+append_leaves(V, []) -> V;
+append_leaves({?VEC_TAG, Size, S, N, HotIx, Hot}, L) ->
+    {S1, N1} = put_leaf(HotIx bsl ?LEVEL_BITS, Hot, S, N),
+    Ix = Size bsr ?LEVEL_BITS,
+    case L of
+        [V1, V2, V3, V4, V5, V6, V7, V8,
+         V9, V10, V11, V12, V13, V14, V15, V16 | Rest] ->
+            Leaf = {V1, V2, V3, V4, V5, V6, V7, V8,
+                    V9, V10, V11, V12, V13, V14, V15, V16},
+            append_leaves({?VEC_TAG, Size + ?FANOUT, S1, N1, Ix, Leaf}, Rest);
+        _ ->
+            {Leaf, []} = take(L, ?FANOUT, []),
+            {?VEC_TAG, Size + length(L), S1, N1, Ix, Leaf}
+    end.
 
 %% A with the values of L after its own
 joined(A, []) -> A;
-joined({?VEC_TAG, Size, _, _, _, _} = A, L) ->
-    case is_shorter(L, Size bsr 3) of
-        true -> append_list(A, L);
-        false -> from_list(to_list(A) ++ L)
-    end;
+joined({?VEC_TAG, _, _, _, _, _} = A, L) -> append_list(A, L);
 joined(T, [V]) when tuple_size(T) < ?FLAT_MAX -> erlang:append_element(T, V);
 joined(A, L) -> from_list(tuple_to_list(A) ++ L).
-
-is_shorter(_, 0) -> false;
-is_shorter([_ | L], Most) -> is_shorter(L, Most - 1);
-is_shorter([], _) -> true.
 
 %% whether no slot is a hole
 is_whole({?VEC_TAG, Size, S, N, HotIx, Hot}) ->
@@ -560,7 +592,15 @@ prepend(Off, A, L) ->
 set_all([V | Vs], I, A) -> set_all(Vs, I + 1, set(I, V, A));
 set_all([], _, A) -> A.
 
-%% with Items in place of the Count values from Start on
+%% with Items in place of the Count values from Start on. What comes before them stays
+%% where it is
+splice(Off, {?VEC_TAG, Size, _, _, _, _} = A, Start, Count, Items) when Off + Start < Size ->
+    From = Off + Start + Count,
+    After = if
+        From < Size -> between(A, From, Size - 1);
+        true -> []
+    end,
+    {Off, written(A, Off + Start, Items ++ After)};
 splice(Off, A, Start, Count, Items) ->
     {Before, Rest} = split(Start, drop(Off, to_list(A)), []),
     {0, from_list(Before ++ Items ++ drop(Count, Rest))}.
