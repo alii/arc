@@ -560,10 +560,25 @@ prepend(Off, A, L) ->
 set_all([V | Vs], I, A) -> set_all(Vs, I + 1, set(I, V, A));
 set_all([], _, A) -> A.
 
-%% with Items in place of the Count values from Start on
+%% with Items in place of the Count values from Start on. A long array keeps all the
+%% nodes that are wholly before Start
+splice(Off, {?VEC_TAG, Size, _, _, _, _} = A, Start, Count, Items)
+  when Size - Off - Count > ?FLAT_MAX, Off =< Size - Off - Count, Off + Start + Count =< Size ->
+    {?VEC_TAG, _, S, N, _, _} = settle(A),
+    At = Off + Start,
+    After = between(N, S, At + Count, Size - 1, []),
+    {Off, trie(rebuilt(Items ++ After, At, 0, S, N), Size - Count + length(Items))};
 splice(Off, A, Start, Count, Items) ->
     {Before, Rest} = split(Start, drop(Off, to_list(A)), []),
     {0, from_list(Before ++ Items ++ drop(Count, Rest))}.
+
+%% the trie N with Nodes in place of all nodes from place At on, at the level whose
+%% nodes hold 1 bsl Level slots each
+rebuilt(Nodes, At, Level, S, N) when Level =< S ->
+    Parents = chunks(between(N, S - Level, At band bnot ?MASK, At - 1, Nodes), []),
+    rebuilt(Parents, At bsr ?LEVEL_BITS, Level + ?LEVEL_BITS, S, N);
+rebuilt(Nodes, 0, _, S, _) -> levels(Nodes, S);
+rebuilt(Nodes, 1, _, S, N) -> levels([N | Nodes], S).
 
 %% a list that ends early is filled up with holes
 split(0, L, Acc) -> {lists:reverse(Acc), L};
@@ -581,8 +596,9 @@ to_list(T) -> tuple_to_list(T).
 build([], _) -> {?VEC_TAG, 0, 0, ?EMPTY, 0, ?EMPTY};
 build(L, N) -> build_leaves(chunks(L, []), N).
 
-build_leaves(Leaves, N) ->
-    {S, Root} = levels(Leaves, 0),
+build_leaves(Leaves, N) -> trie(levels(Leaves, 0), N).
+
+trie({S, Root}, N) ->
     Last = N - 1,
     {?VEC_TAG, N, S, Root, Last bsr ?LEVEL_BITS, leaf(Last, S, Root)}.
 

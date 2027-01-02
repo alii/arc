@@ -315,11 +315,14 @@ pub fn splice(
         0, [] -> tree_array.drop_first(offset, data, removed) |> from_offset
         0, _ if removed == 0 ->
           tree_array.prepend(offset, data, items) |> from_offset
-        // moving one element costs what several do when all of them move
-        _, _ if moved * 8 < len -> in_place()
         _, _ ->
-          tree_array.splice(offset, data, start, removed, items)
-          |> from_offset
+          case offset + after > tree_array.size(data) && moved * 8 < len {
+            // few elements to move, and all of them holes past what is stored
+            True -> in_place()
+            False ->
+              tree_array.splice(offset, data, start, removed, items)
+              |> from_offset
+          }
       }
     }
     _ -> in_place()

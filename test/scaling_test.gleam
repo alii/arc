@@ -312,3 +312,9 @@ pub fn writes_under_an_array_with_many_methods_test() {
     for (let i = 0; i < n; i++) new List()",
   )
 }
+
+pub fn splicing_near_the_end_of_a_long_array_test() {
+  assert_linear(
+    "const a = []; for (let i = 0; i < n; i++) a.push(i); for (let i = 0; i < n; i++) { a.splice(a.length - 9, 1); a.splice(a.length - 3, 0, i) }",
+  )
+}
