@@ -69,6 +69,21 @@ pub fn both_names_live_side_by_side_test() {
   ") == "'{\"ksjeg0Fdv\":1,\"blgsn3988\":2} {\"blgsn3988\":2,\"ksjeg0Fdv\":1,\"z\":3} [{\"ksjeg0Fdv\":10,\"blgsn3988\":2},10,2] [[\"a\",\"ksjeg0Fdv\",\"b\",\"blgsn3988\"],[0,1,5,2]] [{\"blgsn3988\":2},null,2,true] [{\"ksjeg0Fdv\":1},1,null] {\"blgsn3988\":2,\"ksjeg0Fdv\":3} {\"ksjeg0Fdv\":1,\"blgsn3988\":2,\"adnpu4BaA\":3,\"cheao1x9S\":4} [{\"ksjeg0Fdv\":1,\"blgsn3988\":2},{\"blgsn3988\":2,\"ksjeg0Fdv\":1}] {\"ksjeg0Fdv\":3,\"blgsn3988\":2} [\"ksjeg0Fdv\",\"blgsn3988\"] [1,2,{\"q\":3}] {\"blgsn3988\":2} [{\"ksjeg0Fdv\":1,\"blgsn3988\":2},3,4] \"ab\" [\"ga\",\"vb\"] [{\"blgsn3988\":2},1,[\"ksjeg0Fdv\",\"blgsn3988\"]] [true,2] [\"g1\",\"g2\",\"undefined\"] [1,2,3,4]'"
 }
 
+// objects that are made at once from a list of names
+pub fn both_names_get_into_copies_test() {
+  assert run(prelude <> "
+  var both = { ksjeg0Fdv: 1, blgsn3988: 2, q: 3 };
+  attempt(() => ({ ...both }));
+  attempt(() => ({ a: 0, ...both }));
+  attempt(() => { var { q, ...rest } = both; return [rest, rest.ksjeg0Fdv, rest.blgsn3988]; });
+  attempt(() => { var o = Object.fromEntries(Object.entries(both)); return [o, o.ksjeg0Fdv, o.blgsn3988]; });
+  attempt(() => { var o = Object.groupBy(['ksjeg0Fdv', 'blgsn3988'], (x) => x); return [o, o.ksjeg0Fdv, o.blgsn3988]; });
+  attempt(() => Object.assign({}, both, { get blgsn3988() { return 4; } }));
+  attempt(() => ({ ...{ get ksjeg0Fdv() { return 5; }, blgsn3988: 6 } }));
+  out.join(' ')
+  ") == "'{\"ksjeg0Fdv\":1,\"blgsn3988\":2,\"q\":3} {\"a\":0,\"ksjeg0Fdv\":1,\"blgsn3988\":2,\"q\":3} [{\"ksjeg0Fdv\":1,\"blgsn3988\":2},1,2] [{\"ksjeg0Fdv\":1,\"blgsn3988\":2,\"q\":3},1,2] [{\"ksjeg0Fdv\":[\"ksjeg0Fdv\"],\"blgsn3988\":[\"blgsn3988\"]},[\"ksjeg0Fdv\"],[\"blgsn3988\"]] {\"ksjeg0Fdv\":1,\"blgsn3988\":4,\"q\":3} {\"ksjeg0Fdv\":5,\"blgsn3988\":6}'"
+}
+
 // up to seven bytes, or nine letters, the id is the text itself, so these must
 // all differ
 pub fn short_names_never_share_a_number_test() {

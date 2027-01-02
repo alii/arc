@@ -55,6 +55,71 @@ pub fn match_all_with_a_changed_exec_test() {
     == "'11,23,true,true|1,true,true,true|0,true,true,true|21,true,true,true|2g,4g,2g,1g,0g,2g|a!,a!|2|0,2'"
 }
 
+// whichever way the matches are gone through, it shows what the iterator's own
+// methods do, called one by one. Node gives the same number too
+pub fn match_all_gone_through_test() {
+  assert eval_string(
+      "var out = [], proto = Object.getPrototypeOf(''.matchAll(/a/g)), base = Object.getPrototypeOf(proto);
+// by hand, which asks for the iterator and every step as the spec does
+function byHand(it, step) {
+  var i = it[Symbol.iterator](), next = i.next, got = [];
+  for (;;) { var r = next.call(i); if (r.done) return got; got.push(r.value.join() + r.value.index); if (step && step(got.length)) { if (i.return) i.return(); return got; } }
+}
+function byLoop(it, step) {
+  var got = [];
+  for (var m of it) { got.push(m.join() + m.index); if (step && step(got.length)) break; }
+  return got;
+}
+function bySpread(it) { return [...it].map((m) => m.join() + m.index); }
+function byFrom(it) { return Array.from(it, (m) => m.join() + m.index); }
+var calls = 0, native = { exec: RegExp.prototype.exec, next: proto.next }, usual = native.exec;
+var exec = function (s) { calls++; return native.exec.call(this, s); };
+var makers = [() => 'a1é2b'.matchAll(/(\\d)|é/g), () => 'ab'.matchAll(/$|/g), () => 'x'.matchAll(/y/g), () => 'aab'.matchAll(/a/gy),
+  () => { var it = 'aaa'.matchAll(/a/g); it.next(); return it; }, () => { var it = 'a'.matchAll(/a/g); it.next(); it.next(); return it; },
+  () => { var it = 'aaa'.matchAll(/a/g); it.next = () => ({ done: true }); return it; },
+  () => { var it = 'aa'.matchAll(/a/g); it.return = () => { calls += 10; return {}; }; return it; },
+  () => { var it = 'aa'.matchAll(/a/g); it[Symbol.iterator] = () => [['own']].values(); return it; },
+  () => /a/[Symbol.matchAll]('aaa'), () => 'aa'.matchAll(Object.assign(/a/g, { exec })),
+  () => Object.setPrototypeOf('aa'.matchAll(/a/g), { __proto__: proto, get next() { calls++; return native.next; } })];
+var steps = [undefined, (n) => n == 1, (n) => { RegExp.prototype.exec = n == 1 ? exec : native.exec; },
+  (n) => { proto.next = function () { calls += 100; return native.next.call(this); }; }, (n) => { base.return = () => { calls += 1000; return {}; }; return true; },
+  (n) => { out.push(RegExp.lastMatch + RegExp.$1 + RegExp.leftContext); /q/.test('q'); }];
+function outcome(f) { calls = 0; out = []; try { var v = f(); } catch (e) { v = e.name; } RegExp.prototype.exec = usual; proto.next = native.next; delete base.return; return [v, calls, out, RegExp.lastMatch].join(); }
+var wrong = [], seen = 0;
+function check(name) {
+  makers.forEach((make, i) => {
+    steps.forEach((step, j) => { /z/.test('z'); var a = outcome(() => byLoop(make(), step)); /z/.test('z'); var b = outcome(() => byHand(make(), step)); seen++; if (a != b) wrong.push(name + i + ':' + j + ' ' + a + ' not ' + b); });
+    /z/.test('z'); var full = outcome(() => byHand(make()));
+    for (let f of [bySpread, byFrom]) { /z/.test('z'); var a = outcome(() => f(make())); seen++; if (a != full) wrong.push(name + i + f.name + ' ' + a + ' not ' + full); }
+  });
+}
+check('plain '); check('again ');
+RegExp.prototype.exec = usual = exec; check('exec '); RegExp.prototype.exec = usual = native.exec;
+var own = base[Symbol.iterator];
+Object.defineProperty(base, Symbol.iterator, { configurable: true, writable: true, value() { calls++; return this; } });
+check('iterator ');
+Object.defineProperty(base, Symbol.iterator, { configurable: true, writable: true, value: own });
+Object.defineProperty(proto, Symbol.iterator, { configurable: true, value() { calls++; return [['mine']].values(); } });
+check('own iterator '); delete proto[Symbol.iterator];
+check('back ');
+wrong.concat(seen).join('|')",
+    )
+    == "'576'"
+}
+
+pub fn match_all_of_a_restored_engine_test() {
+  let assert Ok(#(_, eng)) =
+    engine.eval(
+      engine.new(),
+      "var it = 'a1é2b3'.matchAll(/\\d/g), first = it.next().value[0]",
+    )
+  let assert Ok(image) = engine.serialize(eng)
+  let assert Ok(eng) = engine.deserialize(image)
+  let assert Ok(#(Returned(value), eng)) =
+    engine.eval(eng, "first + [...it].map((m) => m[0] + m.index)")
+  assert engine.inspect(eng, value) == "'123,35'"
+}
+
 pub fn named_groups_test() {
   assert eval_string(
       "var r = /(?<y>\\d{4})-(?<m>\\d\\d)(?<z>x)?/, m = r.exec('on 2024-01'), g = m.groups;

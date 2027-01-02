@@ -43,13 +43,40 @@ pub fn joined_and_sliced_strings_test() {
       for (let step = 0; step < 6; step++) {
         const more = piece(), other = more.join('');
         const from = pick(chars.length + 1), to = from + pick(chars.length - from + 1);
-        const made = ['after', 'before', 'slice', 'around'][pick(4)];
+        const made = ['after', 'before', 'slice', 'around', 'number', 'joined'][pick(6)];
         if (made === 'after') { text += other; chars = chars.concat(more); }
         else if (made === 'before') { text = other + text; chars = more.concat(chars); }
         else if (made === 'slice') { text = text.slice(from, to); chars = chars.slice(from, to); }
+        else if (made === 'number') { text += to; chars = chars.concat([...String(to)]); text = text + from; chars.push(...String(from)); }
+        else if (made === 'joined') { const was = text; text = was + other; chars = chars.concat(more); check('kept', was, chars.slice(0, was.length)); }
         else { text = `<${text}>`; chars = ['<', ...chars, '>']; }
         check(made, text, chars);
       }
+    }
+    wrong.join('; ')") == "''"
+}
+
+pub fn trimmed_and_padded_strings_test() {
+  assert run(compare <> "
+    const spaces = [' ', '\\t', '\\u00a0', '\\u3000', '\\ufeff'];
+    for (let round = 0; round < 200; round++) {
+      const inside = ['x', ...piece(), 'é'], before = [], after = [], width = pick(400);
+      for (let i = pick(4); i > 0; i--) before.push(spaces[pick(5)]);
+      for (let i = pick(4); i > 0; i--) after.push(spaces[pick(5)]);
+      const text = [...before, ...inside, ...after].join('');
+      check('trim', text.trim(), inside);
+      check('trimStart', text.trimStart(), [...inside, ...after]);
+      check('trimEnd', text.trimEnd(), [...before, ...inside]);
+      const filler = piece(), fill = [], short = inside.join('');
+      while (filler.length && inside.length + fill.length < width) fill.push(filler[fill.length % filler.length]);
+      check('padStart', short.padStart(width, filler.join('')), [...fill, ...inside]);
+      check('padEnd', short.padEnd(width, filler.join('')), [...inside, ...fill]);
+      check('concat', short.concat(text, 1, filler.join('')), [...inside, ...text, '1', ...filler]);
+      const part = text.match(/[^é]*$/u)[0], from = text.length - part.length;
+      check('match', part, [...text].slice(from));
+      const object = new String(text), at = pick(text.length);
+      if (object.length !== text.length || object[at] !== text[at] || Object.keys(object).length !== text.length
+          || object.slice(at) !== text.slice(at) || object[text.length] !== undefined) wrong.push('object');
     }
     wrong.join('; ')") == "''"
 }

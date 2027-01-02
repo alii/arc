@@ -64,3 +64,28 @@ pub fn keys_list_elements_past_the_arguments_test() {
     for (const k in a) all.push(k);
     [all, Object.keys(a), JSON.stringify(a), Reflect.ownKeys(a).length, a.length].join(' ')") == "'0,1,2,300 0,1,2,300 {\"0\":\"a\",\"1\":\"b\",\"2\":\"c\",\"300\":\"d\"} 7 2'"
 }
+
+pub fn a_changed_length_is_how_many_are_applied_test() {
+  assert result(made <> "function count() { return arguments.length; }
+    const changes = [
+      a => { a.length = -1; },
+      a => { delete a[Symbol.iterator]; a.length = -1; },
+      a => { a.length = 1; },
+      a => { a.length = 3; },
+      a => { a.length = '1'; },
+    ];
+    changes.map(change => {
+      const a = args(1, 2);
+      change(a);
+      return [count.apply(null, a), Math.max.apply(null, a), Reflect.construct(Array, a).length];
+    }).join(' ')") == "'0,-Infinity,0 0,-Infinity,0 1,1,1 3,NaN,3 1,1,1'"
+}
+
+pub fn a_length_that_is_an_object_is_asked_for_a_number_test() {
+  assert result(made <> "const a = args(1, 2, 3);
+    a.length = { valueOf: () => 2 };
+    const seen = [];
+    for (const x of a) seen.push(x);
+    const [x, ...rest] = a;
+    [seen, [...a], rest, Math.max(...a), Array.from(a)].join(' ')") == "'1,2 1,2 2 2 1,2'"
+}

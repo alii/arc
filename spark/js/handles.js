@@ -184,6 +184,8 @@ class LibuvStreamWrap extends HandleWrap {
       bound: hidden(-1),
       sending: hidden(undefined),
       userBuffer: hidden(undefined),
+      // an http parser that takes what comes in
+      reader: hidden(undefined),
     });
   }
 
@@ -250,7 +252,10 @@ class LibuvStreamWrap extends HandleWrap {
       return;
     }
     try {
-      if (this.userBuffer !== undefined) {
+      if (this.reader !== undefined) {
+        this.bytesRead += size;
+        this.reader.receive(bytes);
+      } else if (this.userBuffer !== undefined) {
         this.fill(new Uint8Array(bytes));
       } else {
         this.bytesRead += size;
@@ -344,13 +349,17 @@ class LibuvStreamWrap extends HandleWrap {
   }
   // sends an open socket along with some bytes
   pass(req, bytes, handle) {
-    streamBaseState[kBytesWritten] = bytes.byteLength;
+    const size = bytes.byteLength;
+    streamBaseState[kBytesWritten] = size;
     streamBaseState[kLastWriteWasAsync] = 0;
     streamBaseState[kLastWriteErr] = 0;
     if (this.fd < 0) return UV_EBADF;
+    let taken = 0;
     if (this.sending === undefined) {
-      const { status } = attempt("pass", this.fd, bytes, handle.fd, 0);
-      if (status !== errnoOf("ETIMEDOUT")) return status;
+      const { answer, status } = attempt("pass", this.fd, bytes, handle.fd, 0);
+      if (status !== 0) return status;
+      taken = answer;
+      if (taken === size) return 0;
     }
     streamBaseState[kLastWriteWasAsync] = 1;
     this.queue((done) => {
@@ -358,7 +367,9 @@ class LibuvStreamWrap extends HandleWrap {
         done();
         req.oncomplete(status, this, undefined);
       };
-      request(req.frame, finish, "pass", this.fd, bytes, handle.fd, -1);
+      // the socket went with the first of the bytes
+      if (taken > 0) request(req.frame, finish, "send", this.fd, bytes.subarray(taken));
+      else request(req.frame, finish, "pass", this.fd, bytes, handle.fd, -1);
     });
     return 0;
   }
@@ -852,6 +863,9 @@ exports.later = later;
 
 class SendWrap extends Request {}
 
+// whether a datagram may go out at once, which a flag of node's tests forbids
+let offers;
+
 class UDP extends HandleWrap {
   constructor() {
     super();
@@ -895,7 +909,8 @@ class UDP extends HandleWrap {
       const status = this.bind(address.includes(":") ? "::" : "0.0.0.0", 0);
       if (status !== 0) return status;
     }
-    if (this.queued[1] === 0) {
+    offers ??= !internal.load("internal/options").getOptionValue("--test-udp-no-try-send");
+    if (offers && this.queued[1] === 0) {
       const { status } = attempt("offerTo", address, port, this.fd, data);
       if (status === 0) return data.byteLength + 1;
       if (status !== UV_EAGAIN && status !== UV_ENOSYS) return status;

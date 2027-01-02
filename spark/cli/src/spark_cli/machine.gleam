@@ -28,12 +28,15 @@ import spark/events
 import spark/eventsource
 import spark/facts.{
   type Facts, type Interface, type User, BigEndian, Certificates, Interfaces,
-  LittleEndian, Os, Process,
+  LittleEndian, Machine, Os, Process,
 }
 import spark/fetch
 import spark/fs
 import spark/global
 import spark/handles
+import spark/http
+import spark/http_binding
+import spark/https
 import spark/minimatch
 import spark/module
 import spark/module_wrap
@@ -49,6 +52,7 @@ import spark/readline
 import spark/readline_promises
 import spark/serdes
 import spark/stream
+import spark/stream_iter
 import spark/string_decoder
 import spark/structured_clone
 import spark/sys
@@ -63,9 +67,11 @@ import spark/util
 import spark/v8
 import spark/vm
 import spark/web_streams
+import spark/webassembly
 import spark/websocket
 import spark/worker_threads
 import spark/zlib
+import spark/zlib_iter
 
 /// every builtin spark ships
 pub fn builtins() -> List(Builtin(Nil)) {
@@ -97,10 +103,13 @@ pub fn builtins() -> List(Builtin(Nil)) {
     stream.builtin(),
     stream.promises_builtin(),
     stream.consumers_builtin(),
+    stream_iter.builtin(),
+    zlib_iter.builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
+    webassembly.builtin(),
     blob.builtin(),
     fetch.builtin(),
     websocket.builtin(),
@@ -111,6 +120,9 @@ pub fn builtins() -> List(Builtin(Nil)) {
     console.builtin(),
     diagnostics_channel.builtin(),
     module.builtin(),
+    https.builtin(),
+    http.builtin(),
+    http_binding.builtin(),
     vm.builtin(),
     contextify.builtin(),
     test_reporters.builtin(),
@@ -136,6 +148,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     worker_threads.builtin(),
     tty.builtin(),
     tls.builtin(),
+    ..http.parts()
   ]
 }
 
@@ -175,20 +188,35 @@ pub fn certificates() -> Facts {
 @external(erlang, "spark_cli_ffi", "parallelism")
 pub fn parallelism() -> Int
 
-pub fn this_os(platform: Platform) -> Facts {
-  Os(
+pub fn this_machine(platform: Platform) -> Facts {
+  Machine(
     platform:,
     arch: arch(),
+    endianness: case little_endian() {
+      True -> LittleEndian
+      False -> BigEndian
+    },
+    version: "v26.11.1",
+    versions: [
+      #("node", "26.11.1"),
+      #("spark", "0.1.0"),
+      #("modules", "147"),
+      #("openssl", openssl_version()),
+      // not in here, but programs read them to tell what works
+      #("uv", "1.52.1"),
+      #("v8", "14.6.202.34-node.37"),
+    ],
+  )
+}
+
+pub fn this_os() -> Facts {
+  Os(
     release: os_release(),
     version: os_version(),
     machine: machine(),
     hostname: hostname(),
     homedir: homedir(),
     tmpdir: tmpdir(),
-    endianness: case little_endian() {
-      True -> LittleEndian
-      False -> BigEndian
-    },
     parallelism: parallelism(),
     user: user(),
   )
@@ -246,7 +274,6 @@ pub fn parent_channel(env: List(#(String, String))) -> String {
 
 /// `argv` is the whole of process.argv
 pub fn this_process(
-  platform platform: Platform,
   options options: List(String),
   argv argv: List(String),
   env env: List(#(String, String)),
@@ -260,8 +287,6 @@ pub fn this_process(
     argv:,
     argv0: list.key_find(env, name_variable) |> result.unwrap(exec_path()),
     cwd:,
-    platform:,
-    arch: arch(),
     pid: pid(),
     ppid: ppid(),
     exec_path: exec_path(),
@@ -269,12 +294,5 @@ pub fn this_process(
     uid: user.uid,
     gid: user.gid,
     umask: umask(),
-    version: "v26.11.1",
-    versions: [
-      #("node", "26.11.1"),
-      #("spark", "0.1.0"),
-      #("modules", "147"),
-      #("openssl", openssl_version()),
-    ],
   )
 }

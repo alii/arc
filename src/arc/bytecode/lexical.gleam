@@ -82,6 +82,17 @@ pub fn map_slots(slots: LexicalSlots, f: fn(Int) -> Int) -> LexicalSlots {
   }
 }
 
+/// how many slots of a frame are the function's own
+pub fn owned_slot_count(slots: LexicalSlots) -> Int {
+  case slots {
+    OwnedLexicalSlots(..) -> owned_lexical_slot_count
+    TrimmedLexicalSlots(keeps_this: True, ..) -> 1
+    TrimmedLexicalSlots(keeps_this: False, ..)
+    | CapturedLexicalSlots(..)
+    | NoLexicalSlots -> 0
+  }
+}
+
 /// where a slot went once the frame was trimmed
 pub fn trimmed_slot(slots: LexicalSlots, slot: Int) -> Int {
   case slots {
@@ -160,6 +171,15 @@ pub fn refs_get(refs: LexicalRefs, ref: LexicalRef) -> Bool {
     ActiveFuncRef -> refs.active_func
     HomeObjectRef -> refs.home_object
     NewTargetRef -> refs.new_target
+  }
+}
+
+pub fn refs_with(refs: LexicalRefs, ref: LexicalRef) -> LexicalRefs {
+  case ref {
+    ThisRef -> LexicalRefs(..refs, this: True)
+    ActiveFuncRef -> LexicalRefs(..refs, active_func: True)
+    HomeObjectRef -> LexicalRefs(..refs, home_object: True)
+    NewTargetRef -> LexicalRefs(..refs, new_target: True)
   }
 }
 
