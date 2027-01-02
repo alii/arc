@@ -1,7 +1,7 @@
 -module(spark_test_ffi).
 -export([main/0, note/1, notes/0, keep/1, kept/0, stash/2, unstash/1, outside_calls/0,
          asked_of_machine/1, sleep/1]).
--export([start_zlib/1, feed_zlib/3, tune_zlib/3, close_zlib/1]).
+-export([start_zlib/1, feed_zlib/3, close_zlib/1]).
 
 main() ->
     Modules = [list_to_atom(filename:rootname(F))
@@ -141,18 +141,20 @@ unstash(Key) ->
 
 %% compressed streams, numbered from 200
 start_zlib(Stream) ->
-    {ok, Opened} = spark_zlib_ffi:open(Stream),
     Fd = 200 + length([open || {{zlib, _}, _} <- get()]),
-    put({zlib, Fd}, Opened),
+    put({zlib, Fd}, spark_inflate_ffi:open(Stream)),
     Fd.
 
-feed_zlib(Fd, Data, Flush) -> spark_zlib_ffi:feed(get({zlib, Fd}), Data, Flush).
-
-tune_zlib(Fd, Level, Strategy) ->
-    ok = spark_zlib_ffi:tune(get({zlib, Fd}), Level, Strategy),
-    nil.
+feed_zlib(Fd, Data, IsLast) ->
+    {Answer, Stream} = spark_inflate_ffi:feed(get({zlib, Fd}), Data, IsLast),
+    put({zlib, Fd}, Stream),
+    case Answer of
+        {ok, Out} when is_binary(Out) -> {ok, {bytes, Out}};
+        {ok, Left} -> {ok, {number, Left}};
+        Error -> Error
+    end.
 
 close_zlib(Fd) ->
-    ok = spark_zlib_ffi:close(get({zlib, Fd})),
+    ok = spark_inflate_ffi:close(get({zlib, Fd})),
     put({zlib, Fd}, closed),
     nil.

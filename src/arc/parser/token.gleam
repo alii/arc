@@ -1,17 +1,41 @@
 import arc/parser/ast
 import gleam/option.{type Option, None, Some}
 
-pub type Token {
-  // had_escape: identifiers only; annex_b_legacy: Number/StringLiteral only
+pub type SourceKind {
+  ScriptSource
+  ModuleSource
+}
+
+pub type Source {
+  Source(bytes: BitArray, kind: SourceKind)
+}
+
+/// the text as tokens, each one holding those after it
+pub type Tokens {
   Token(
-    kind: TokenKind,
-    value: String,
     pos: Int,
+    // the line it starts on
     line: Int,
-    raw_len: Int,
-    had_escape: Bool,
-    annex_b_legacy: Bool,
+    kind: TokenKind,
+    // the name of an identifier without its escapes, a keyword, a mark or a
+    // number as it is written, or what is between the quotes of a string. ""
+    // for a template
+    value: String,
+    end: Int,
+    spelling: Spelling,
+    rest: Tokens,
   )
+  // the text from `pos` on is not read yet, see lexer.read
+  Unread(pos: Int, line: Int, source: Source)
+}
+
+pub type Spelling {
+  Plain
+  // an identifier or a string with an escape in it
+  Escaped
+  // an annex b form that strict code forbids: a number with a leading zero or
+  // a string with an octal escape
+  Legacy
 }
 
 pub type TokenKind {
@@ -134,7 +158,6 @@ pub type TokenKind {
 
 pub type LexError {
   UnterminatedBlockComment(pos: Int)
-  InvalidEscapeSequence(pos: Int)
   InvalidHexEscapeSequence(pos: Int)
   InvalidUnicodeEscapeSequence(pos: Int)
   ExpectedExponentDigits(pos: Int)
@@ -151,7 +174,6 @@ pub type LexError {
 pub fn lex_error_to_string(error: LexError) -> String {
   case error {
     UnterminatedBlockComment(_) -> "Unterminated block comment"
-    InvalidEscapeSequence(_) -> "Invalid escape sequence"
     InvalidHexEscapeSequence(_) -> "Invalid hexadecimal escape sequence"
     InvalidUnicodeEscapeSequence(_) -> "Invalid Unicode escape sequence"
     ExpectedExponentDigits(_) -> "Expected digits after exponent indicator"

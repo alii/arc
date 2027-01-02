@@ -184,6 +184,8 @@ class LibuvStreamWrap extends HandleWrap {
       bound: hidden(-1),
       sending: hidden(undefined),
       userBuffer: hidden(undefined),
+      // an http parser that takes what comes in
+      reader: hidden(undefined),
     });
   }
 
@@ -250,7 +252,10 @@ class LibuvStreamWrap extends HandleWrap {
       return;
     }
     try {
-      if (this.userBuffer !== undefined) {
+      if (this.reader !== undefined) {
+        this.bytesRead += size;
+        this.reader.receive(bytes);
+      } else if (this.userBuffer !== undefined) {
         this.fill(new Uint8Array(bytes));
       } else {
         this.bytesRead += size;
