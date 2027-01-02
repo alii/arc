@@ -89,6 +89,7 @@ import spark/util
 import spark/v8
 import spark/vm
 import spark/web_streams
+import spark/webassembly
 import spark/worker_threads
 import spark/zlib
 
@@ -158,6 +159,7 @@ fn builtins() -> List(Builtin(Nil)) {
     zlib.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
+    webassembly.builtin(),
     blob.builtin(),
     fetch.builtin(),
     crypto.builtin(),

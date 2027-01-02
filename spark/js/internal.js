@@ -643,6 +643,7 @@ const bindings = {
     crypto: {},
     zlib: zlibConstants,
     trace: {},
+    internal: { EXTENSIONLESS_FORMAT_JAVASCRIPT: 0, EXTENSIONLESS_FORMAT_WASM: 1 },
   }),
   config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
   icu: () => ({}),

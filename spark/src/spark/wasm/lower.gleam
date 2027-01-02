@@ -1,0 +1,1771 @@
+//// checks the code of a function and turns it into `spark/wasm/code`
+
+import arc/internal/tuple_array.{type TupleArray}
+import gleam/bit_array
+import gleam/bool
+import gleam/int
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/result
+import gleam/set.{type Set}
+import gleam/string
+import spark/wasm/code.{
+  type Callee, type Catch, type Expression, type Function, type Step, type Value,
+}
+import spark/wasm/decode.{type Reader, Reader, byte, fail, signed, u32}
+import spark/wasm/module.{
+  type Code, type FuncType, type Limits, type Module, type Problem,
+  type ValueType, AnyFunc, F32, F64, FuncOf, FuncType, I32, I64, Ref,
+}
+import spark/wasm/ops.{type Op}
+
+/// something on the stack. Its type isn't known where the code can't be reached
+type Entry {
+  Entry(
+    type_: Option(ValueType),
+    expression: Expression,
+    /// the places it reads, and what else it depends on
+    reads: List(Int),
+    depends: Int,
+  )
+}
+
+// what an expression depends on
+const nothing = 0
+
+const on_memory = 1
+
+const on_globals = 2
+
+const on_tables = 4
+
+// something can be wrong with it, so it has to come before what shows
+const can_fail = 8
+
+type Kind {
+  Plain
+  Looping(number: Int)
+  IfYes(condition: Expression)
+  IfNo(condition: Expression, yes: List(Step))
+  Trying
+  /// a handler of `try`, with the steps of that and the handlers before this one
+  Handling(
+    tried: List(Step),
+    catches: List(Catch),
+    tag: Option(Int),
+    whole: Int,
+  )
+  /// `try_table`, whose handlers only branch
+  Table(catches: List(Catch))
+}
+
+type Frame {
+  Frame(
+    kind: Kind,
+    params: List(ValueType),
+    results: List(ValueType),
+    /// how high the stack is below its own part, where its results go
+    base: Int,
+    /// how high it is when its code starts, which a handler has something below
+    floor: Int,
+    /// the steps before it, and the stack there without its params
+    before: List(Step),
+    below: List(Entry),
+    was_dead: Bool,
+    was_open: Bool,
+    unset: Set(Int),
+  )
+}
+
+/// what stays the same in a function
+type Scope {
+  Scope(
+    module: Module,
+    locals: TupleArray(ValueType),
+    /// the place of the lowest entry of the stack
+    first: Int,
+    declared: Set(Int),
+  )
+}
+
+type State {
+  State(
+    reader: Reader,
+    stack: List(Entry),
+    height: Int,
+    frames: List(Frame),
+    /// backwards
+    steps: List(Step),
+    /// whether nothing gets here
+    is_dead: Bool,
+    /// whether that's since the block started, and its stack has anything one asks for
+    is_open: Bool,
+    loops: Int,
+    /// how high the stack got
+    highest: Int,
+    /// locals of a type without a default that have no value yet
+    unset: Set(Int),
+  )
+}
+
+type Done(a) =
+  Result(a, Problem)
+
+@external(erlang, "spark_wasm_numbers_ffi", "integer")
+fn integer(value: Int) -> Value
+
+@external(erlang, "spark_wasm_numbers_ffi", "f32_from_bits")
+fn f32_from_bits(bits: Int) -> Value
+
+@external(erlang, "spark_wasm_numbers_ffi", "f64_from_bits")
+fn f64_from_bits(bits: Int) -> Value
+
+@external(erlang, "spark_wasm_numbers_ffi", "null")
+fn null() -> Value
+
+/// the functions that code may make a reference to, since something other than code
+/// names them
+pub fn declared(module: Module) -> Done(Set(Int)) {
+  let from_exports =
+    list.filter_map(module.exports, fn(export) {
+      case export.kind {
+        module.FuncKind -> Ok(export.index)
+        _ -> Error(Nil)
+      }
+    })
+  let in_items =
+    list.flat_map(tuple_array.to_list(module.elements), fn(segment) {
+      case segment.items {
+        module.Functions(indices) -> indices
+        module.Expressions(codes) -> list.filter_map(codes, referenced)
+      }
+    })
+  let in_globals = list.filter_map(module.global_inits, referenced)
+  let in_tables =
+    list.filter_map(module.table_inits, fn(init) {
+      option.to_result(init, Nil) |> result.try(referenced)
+    })
+  list.flatten([from_exports, in_items, in_globals, in_tables])
+  |> set.from_list
+  |> Ok
+}
+
+fn referenced(code: Code) -> Result(Int, Nil) {
+  case code.bytes {
+    <<0xd2, rest:bytes>> ->
+      u32(Reader(bytes: rest, end: 0))
+      |> result.map(fn(read) { read.0 })
+      |> result.replace_error(Nil)
+    _ -> Error(Nil)
+  }
+}
+
+/// the code of one of the module's own functions, by its place among those
+pub fn function(
+  module: Module,
+  declared: Set(Int),
+  index: Int,
+) -> Done(Function) {
+  let imported =
+    tuple_array.size(module.functions) - tuple_array.size(module.bodies)
+  let assert Some(type_) = tuple_array.get(imported + index, module.functions)
+  let assert Some(body) = tuple_array.get(index, module.bodies)
+  let code = body.code
+  let reader =
+    Reader(
+      bytes: code.bytes,
+      end: code.offset + bit_array.byte_size(code.bytes),
+    )
+  let params = list.length(type_.params)
+  let locals = tuple_array.from_list(list.append(type_.params, body.locals))
+  let unset =
+    list.index_fold(body.locals, set.new(), fn(unset, type_, at) {
+      case module.has_default(type_) {
+        True -> unset
+        False -> set.insert(unset, params + at)
+      }
+    })
+  let scope =
+    Scope(module:, locals:, first: tuple_array.size(locals) + 2, declared:)
+  let outermost =
+    Frame(
+      kind: Plain,
+      params: [],
+      results: type_.results,
+      base: 0,
+      floor: 0,
+      before: [],
+      below: [],
+      was_dead: False,
+      was_open: False,
+      unset:,
+    )
+  let state =
+    State(
+      reader:,
+      stack: [],
+      height: 0,
+      frames: [outermost],
+      steps: [],
+      is_dead: False,
+      is_open: False,
+      loops: 0,
+      highest: 0,
+      unset:,
+    )
+  use state <- result.try(instructions(state, scope))
+  case state.reader.bytes {
+    <<>> -> {
+      let rest =
+        list.append(
+          list.map(body.locals, default),
+          list.repeat(integer(0), state.highest),
+        )
+      Ok(code.Function(
+        params:,
+        results: list.length(type_.results),
+        rest:,
+        loops: state.loops,
+        steps: list.reverse(state.steps),
+      ))
+    }
+    _ -> fail(state.reader, "operators remaining after end of function")
+  }
+}
+
+/// a constant expression of this type
+pub fn constant(
+  module: Module,
+  code: Code,
+  type_: ValueType,
+  visible_globals: Int,
+) -> Done(Expression) {
+  let reader =
+    Reader(
+      bytes: code.bytes,
+      end: code.offset + bit_array.byte_size(code.bytes),
+    )
+  let globals = list.take(tuple_array.to_list(module.globals), visible_globals)
+  let all = list.repeat(Nil, tuple_array.size(module.functions))
+  let scope =
+    Scope(
+      module: module.Module(..module, globals: tuple_array.from_list(globals)),
+      locals: tuple_array.from_list([]),
+      first: 2,
+      declared: set.from_list(list.index_map(all, fn(_nil, index) { index })),
+    )
+  let frame =
+    Frame(
+      kind: Plain,
+      params: [],
+      results: [type_],
+      base: 0,
+      floor: 0,
+      before: [],
+      below: [],
+      was_dead: False,
+      was_open: False,
+      unset: set.new(),
+    )
+  let state =
+    State(
+      reader:,
+      stack: [],
+      height: 0,
+      frames: [frame],
+      steps: [],
+      is_dead: False,
+      is_open: False,
+      loops: 0,
+      highest: 0,
+      unset: set.new(),
+    )
+  use Nil <- result.try(only_immutable(reader, scope.module))
+  use state <- result.try(instructions(state, scope))
+  case state.steps {
+    [code.Return([value])] -> Ok(value)
+    _ -> fail(reader, "expected one value in a constant expression")
+  }
+}
+
+fn only_immutable(reader: Reader, module: Module) -> Done(Nil) {
+  case reader.bytes {
+    <<0x23, rest:bytes>> -> {
+      use #(index, _) <- result.try(u32(Reader(..reader, bytes: rest)))
+      case tuple_array.get(index, module.globals) {
+        Some(module.GlobalType(is_mutable: True, ..)) ->
+          fail(reader, "mutable globals cannot be used in constant expressions")
+        _ -> Ok(Nil)
+      }
+    }
+    _ -> Ok(Nil)
+  }
+}
+
+fn default(type_: ValueType) -> Value {
+  case type_ {
+    I32 | I64 -> integer(0)
+    F32 | F64 -> f64_from_bits(0)
+    Ref(..) -> null()
+  }
+}
+
+// --- the stack
+
+fn place(scope: Scope, height: Int) -> Int {
+  scope.first + height
+}
+
+fn push(state: State, entry: Entry) -> State {
+  let height = state.height + 1
+  State(..state, stack: [entry, ..state.stack], height:)
+}
+
+fn push_value(
+  state: State,
+  type_: ValueType,
+  expression: Expression,
+  reads: List(Int),
+  depends: Int,
+) -> State {
+  push(state, Entry(type_: Some(type_), expression:, reads:, depends:))
+}
+
+// puts a value there that has gone to its own place already
+fn push_placed(state: State, scope: Scope, type_: ValueType) -> State {
+  let at = place(scope, state.height)
+  let state = push_value(state, type_, code.Local(at:), [at], nothing)
+  State(..state, highest: int.max(state.highest, state.height))
+}
+
+pub fn type_name(type_: Option(ValueType)) -> String {
+  case type_ {
+    None -> "<bot>"
+    Some(I32) -> "i32"
+    Some(I64) -> "i64"
+    Some(F32) -> "f32"
+    Some(F64) -> "f64"
+    Some(Ref(nullable: True, heap: AnyFunc)) -> "funcref"
+    Some(Ref(nullable: True, heap: module.AnyExtern)) -> "externref"
+    Some(Ref(nullable: True, heap: module.AnyExn)) -> "exnref"
+    Some(Ref(nullable: True, ..)) -> "(ref null)"
+    Some(Ref(nullable: False, ..)) -> "(ref)"
+  }
+}
+
+fn pop_any(state: State) -> Done(#(Entry, State)) {
+  let assert [frame, ..] = state.frames
+  case state.stack {
+    [entry, ..stack] if state.height > frame.floor ->
+      Ok(#(entry, State(..state, stack:, height: state.height - 1)))
+    _ if state.is_open ->
+      Ok(#(Entry(None, code.Const(integer(0)), [], nothing), state))
+    _ -> fail(state.reader, "not enough arguments on the stack, need 1 more")
+  }
+}
+
+fn pop(state: State, wanted: ValueType) -> Done(#(Entry, State)) {
+  use #(entry, rest) <- result.try(pop_any(state))
+  case entry.type_ {
+    None -> Ok(#(entry, rest))
+    Some(type_) ->
+      case type_ == wanted || module.is_subtype(type_, of: wanted) {
+        True -> Ok(#(entry, rest))
+        False ->
+          fail(
+            state.reader,
+            "expected type "
+              <> type_name(Some(wanted))
+              <> ", found type "
+              <> type_name(Some(type_)),
+          )
+      }
+  }
+}
+
+// in the order they were put there
+fn pop_all(
+  state: State,
+  types: List(ValueType),
+) -> Done(#(List(Entry), State)) {
+  pop_each(state, list.reverse(types), [])
+}
+
+fn pop_each(
+  state: State,
+  types: List(ValueType),
+  entries: List(Entry),
+) -> Done(#(List(Entry), State)) {
+  case types {
+    [] -> Ok(#(entries, state))
+    [type_, ..types] -> {
+      use #(entry, state) <- result.try(pop(state, type_))
+      pop_each(state, types, [entry, ..entries])
+    }
+  }
+}
+
+fn emit(state: State, step: Step) -> State {
+  case state.is_dead {
+    True -> state
+    False -> State(..state, steps: [step, ..state.steps])
+  }
+}
+
+// works out the entries for which that holds, and puts them in their own places.
+// An entry only ever reads the place it would have or higher ones, so going up from
+// the bottom never writes over what another still needs, as long as those below that
+// read a place go first
+fn settle(state: State, scope: Scope, which: fn(Entry, Int) -> Bool) -> State {
+  let #(stack, sets, _) =
+    settled(state.stack, state.height - 1, scope.first, which, [])
+  case sets {
+    [] -> state
+    _ -> {
+      let state = State(..state, stack:)
+      let state = list.fold(sets, state, emit)
+      State(..state, highest: int.max(state.highest, state.height))
+    }
+  }
+}
+
+fn settled(
+  stack: List(Entry),
+  height: Int,
+  first: Int,
+  which: fn(Entry, Int) -> Bool,
+  written: List(Int),
+) -> #(List(Entry), List(Step), List(Int)) {
+  case stack {
+    [] -> #([], [], written)
+    [entry, ..below] -> {
+      let at = first + height
+      let is_placed = entry.expression == code.Local(at)
+      let goes =
+        !is_placed && { which(entry, height) || reads_any(entry, written) }
+      case goes {
+        False -> {
+          let #(below, sets, written) =
+            settled(below, height - 1, first, which, written)
+          #([entry, ..below], sets, written)
+        }
+        True -> {
+          let #(below, sets, written) =
+            settled(below, height - 1, first, which, [at, ..written])
+          let set = code.Set(at:, value: entry.expression)
+          let entry =
+            Entry(
+              ..entry,
+              expression: code.Local(at),
+              reads: [at],
+              depends: nothing,
+            )
+          #([entry, ..below], list.append(sets, [set]), written)
+        }
+      }
+    }
+  }
+}
+
+fn reads_any(entry: Entry, places: List(Int)) -> Bool {
+  case places {
+    [] -> False
+    [at] -> list.contains(entry.reads, at)
+    _ -> list.any(entry.reads, list.contains(places, _))
+  }
+}
+
+// before a step that changes what those depend on
+fn settle_dependents(state: State, scope: Scope, on: Int) -> State {
+  settle(state, scope, fn(entry, _) { int.bitwise_and(entry.depends, on) != 0 })
+}
+
+fn is_simple(expression: Expression) -> Bool {
+  case expression {
+    code.Const(_) | code.Local(_) -> True
+    _ -> False
+  }
+}
+
+fn is_constant(expression: Expression) -> Bool {
+  case expression {
+    code.Const(_) -> True
+    _ -> False
+  }
+}
+
+// before a block: nothing on the stack may depend on what happens in it, and its
+// params have to be in their places
+fn settle_for_block(state: State, scope: Scope, params: Int) -> State {
+  let own = state.height - params
+  use entry, height <- settle(state, scope)
+  height >= own || !is_constant(entry.expression)
+}
+
+fn expressions(entries: List(Entry)) -> List(Expression) {
+  list.map(entries, fn(entry) { entry.expression })
+}
+
+// --- blocks
+
+fn block_type(state: State, scope: Scope) -> Done(#(FuncType, State)) {
+  let types = scope.module.types
+  case state.reader.bytes {
+    <<0x40, bytes:bytes>> ->
+      Ok(#(
+        FuncType(params: [], results: []),
+        State(..state, reader: Reader(..state.reader, bytes:)),
+      ))
+    <<1:1, _:7, _:bits>> | <<0:2, _:6, _:bits>> -> {
+      use #(index, reader) <- result.try(signed(state.reader, 33))
+      case index < 0, tuple_array.get(index, types) {
+        False, Some(type_) -> Ok(#(type_, State(..state, reader:)))
+        _, _ ->
+          fail(
+            state.reader,
+            "block type index "
+              <> int.to_string(index)
+              <> " is not a signature definition",
+          )
+      }
+    }
+    _ -> {
+      use #(type_, reader) <- result.map(decode.value_type(state.reader, types))
+      #(FuncType(params: [], results: [type_]), State(..state, reader:))
+    }
+  }
+}
+
+fn start_block(
+  state: State,
+  scope: Scope,
+  kind: Kind,
+  type_: FuncType,
+) -> Done(State) {
+  let count = list.length(type_.params)
+  let state = settle_for_block(state, scope, count)
+  use #(_, state) <- result.map(pop_all(state, type_.params))
+  let frame =
+    Frame(
+      kind:,
+      params: type_.params,
+      results: type_.results,
+      base: state.height,
+      floor: state.height,
+      before: state.steps,
+      below: state.stack,
+      was_dead: state.is_dead,
+      was_open: state.is_open,
+      unset: state.unset,
+    )
+  let state =
+    State(..state, steps: [], is_open: False, frames: [frame, ..state.frames])
+  list.fold(type_.params, state, fn(state, type_) {
+    push_placed(state, scope, type_)
+  })
+}
+
+// moves values to where a label wants them. Each goes to a place at or below the one
+// it has, so the lowest goes first
+fn moves(scope: Scope, entries: List(Entry), base: Int) -> List(Step) {
+  entries
+  |> list.index_map(fn(entry, at) {
+    #(place(scope, base + at), entry.expression)
+  })
+  |> list.filter(fn(move) { move.1 != code.Local(move.0) })
+  |> list.map(fn(move) { code.Set(at: move.0, value: move.1) })
+}
+
+// the values at the end of a block, and its steps with them in place
+fn finish_arm(state: State, scope: Scope, frame: Frame) -> Done(State) {
+  use #(entries, state) <- result.try(pop_all(state, frame.results))
+  use Nil <- result.map(case state.height == frame.floor {
+    True -> Ok(Nil)
+    False ->
+      fail(
+        state.reader,
+        "expected "
+          <> int.to_string(list.length(frame.results))
+          <> " elements on the stack for fallthru, found "
+          <> int.to_string(
+          state.height - frame.floor + list.length(frame.results),
+        ),
+      )
+  })
+  // what one of them reads can be where a lower one goes, but not the other way
+  let highest = frame.base + list.length(frame.results)
+  let state = State(..state, highest: int.max(state.highest, highest))
+  case state.frames {
+    // the function itself
+    [_] -> emit(state, code.Return(expressions(entries)))
+    _ -> list.fold(moves(scope, entries, frame.base), state, emit)
+  }
+}
+
+fn leave(
+  state: State,
+  scope: Scope,
+  frame: Frame,
+  step: Option(Step),
+) -> State {
+  let assert [_, ..frames] = state.frames
+  let state =
+    State(
+      ..state,
+      frames:,
+      stack: frame.below,
+      height: frame.base,
+      steps: frame.before,
+      is_dead: frame.was_dead,
+      is_open: frame.was_open,
+      unset: frame.unset,
+    )
+  let state = case step {
+    Some(step) -> emit(state, step)
+    None -> state
+  }
+  list.fold(frame.results, state, fn(state, type_) {
+    push_placed(state, scope, type_)
+  })
+}
+
+// starts the next arm of an if or a try
+fn next_arm(state: State, frame: Frame, kind: Kind) -> State {
+  let assert [_, ..frames] = state.frames
+  State(
+    ..state,
+    frames: [Frame(..frame, kind:), ..frames],
+    stack: frame.below,
+    height: frame.base,
+    steps: [],
+    is_dead: frame.was_dead,
+    is_open: False,
+    unset: frame.unset,
+  )
+}
+
+fn end_block(state: State, scope: Scope) -> Done(State) {
+  let assert [frame, ..outer] = state.frames
+  use state <- result.try(finish_arm(state, scope, frame))
+  let steps = list.reverse(state.steps)
+  let done = fn(step) { Ok(leave(state, scope, frame, Some(step))) }
+  case frame.kind {
+    Plain if outer == [] -> Ok(State(..state, frames: []))
+    Plain -> done(code.Block(steps:))
+    Looping(number:) -> done(code.Loop(number:, steps:))
+    IfYes(condition:) if frame.params == frame.results ->
+      done(code.If(condition:, yes: steps, no: []))
+    IfYes(..) ->
+      fail(state.reader, "type error in fallthru of an if without an else")
+    IfNo(condition:, yes:) -> done(code.If(condition:, yes:, no: steps))
+    Trying -> done(code.Block(steps:))
+    Handling(tried:, catches:, tag:, whole:) ->
+      done(
+        code.Block([
+          code.Try(
+            steps: tried,
+            catches: list.reverse([
+              handler(scope, frame, tag, whole, steps),
+              ..catches
+            ]),
+          ),
+        ]),
+      )
+    Table(catches:) -> done(code.Try(steps: [code.Block(steps:)], catches:))
+  }
+}
+
+fn handler(
+  scope: Scope,
+  frame: Frame,
+  tag: Option(Int),
+  whole: Int,
+  steps: List(Step),
+) -> Catch {
+  let count =
+    option.then(tag, tuple_array.get(_, scope.module.tags))
+    |> option.map(fn(type_) { list.length(type_.params) })
+    |> option.unwrap(0)
+  code.Catch(
+    tag:,
+    to: places(scope, frame.floor, count),
+    whole: Some(whole),
+    steps:,
+  )
+}
+
+fn places(scope: Scope, from: Int, count: Int) -> List(Int) {
+  list.index_map(list.repeat(Nil, count), fn(_nil, at) {
+    place(scope, from + at)
+  })
+}
+
+fn dead(state: State) -> State {
+  let assert [frame, ..] = state.frames
+  let drop = state.height - frame.floor
+  State(
+    ..state,
+    stack: list.drop(state.stack, drop),
+    height: frame.floor,
+    is_dead: True,
+    is_open: True,
+  )
+}
+
+fn label(state: State, depth: Int) -> Done(#(Frame, List(ValueType))) {
+  case list.drop(state.frames, depth) {
+    [frame, ..] -> {
+      let types = case frame.kind {
+        Looping(..) -> frame.params
+        _ -> frame.results
+      }
+      Ok(#(frame, types))
+    }
+    [] -> fail(state.reader, "invalid branch depth: " <> int.to_string(depth))
+  }
+}
+
+// the steps that take these values to a label
+fn to_label(
+  state: State,
+  scope: Scope,
+  entries: List(Entry),
+  depth: Int,
+  frame: Frame,
+) -> List(Step) {
+  case depth == list.length(state.frames) - 1 {
+    True -> [code.Return(expressions(entries))]
+    False ->
+      list.append(moves(scope, entries, frame.base), [code.Branch(depth:)])
+  }
+}
+
+// a label's values have to be in places that it knows of
+fn with_room(state: State, frame: Frame, types: List(ValueType)) -> State {
+  let highest = frame.base + list.length(types)
+  State(..state, highest: int.max(state.highest, highest))
+}
+
+fn branch(state: State, scope: Scope, depth: Int) -> Done(State) {
+  use #(frame, types) <- result.try(label(state, depth))
+  use #(entries, state) <- result.map(pop_all(state, types))
+  let state = settle_dependents(state, scope, can_fail)
+  to_label(state, scope, entries, depth, frame)
+  |> list.fold(with_room(state, frame, types), emit)
+  |> dead
+}
+
+fn branch_if(
+  state: State,
+  scope: Scope,
+  depth: Int,
+  condition: Expression,
+) -> Done(State) {
+  use #(frame, types) <- result.try(label(state, depth))
+  let count = list.length(types)
+  let values = state.height - count
+  // these are read again if it goes on
+  let state =
+    settle(state, scope, fn(entry, height) {
+      int.bitwise_and(entry.depends, can_fail) != 0
+      || { height >= values && !is_simple(entry.expression) }
+    })
+  use #(entries, state) <- result.map(pop_all(state, types))
+  let steps = to_label(state, scope, entries, depth, frame)
+  let state = with_room(state, frame, types)
+  let state = case steps {
+    [code.Branch(depth:)] -> emit(state, code.BranchIf(condition:, depth:))
+    _ -> {
+      // the `if` is a block too
+      let yes =
+        list.map(steps, fn(step) {
+          case step {
+            code.Branch(depth:) -> code.Branch(depth: depth + 1)
+            _ -> step
+          }
+        })
+      emit(state, code.If(condition:, yes:, no: []))
+    }
+  }
+  list.fold(list.zip(entries, types), state, fn(state, pair) {
+    push(state, Entry(..pair.0, type_: Some(pair.1)))
+  })
+}
+
+fn branch_table(state: State, scope: Scope, index: Expression) -> Done(State) {
+  use #(count, reader) <- result.try(u32(state.reader))
+  use <- bool.lazy_guard(count > bit_array.byte_size(reader.bytes), fn() {
+    fail(state.reader, "br_table entry count too large")
+  })
+  use #(depths, reader) <- result.try(depths(reader, count + 1, []))
+  let state = State(..state, reader:)
+  let assert [last, ..] = list.reverse(depths)
+  use #(_, types) <- result.try(label(state, last))
+  let count = list.length(types)
+  let values = state.height - count
+  let state =
+    settle(state, scope, fn(entry, height) {
+      int.bitwise_and(entry.depends, can_fail) != 0
+      || { height >= values && !is_simple(entry.expression) }
+    })
+  use #(targets, highest) <- result.map(
+    list.try_fold(depths, #([], state.highest), fn(done, depth) {
+      let #(targets, highest) = done
+      use #(frame, types) <- result.try(label(state, depth))
+      use <- bool.lazy_guard(list.length(types) != count, fn() {
+        fail(state.reader, "br_table: label arity inconsistent with previous")
+      })
+      use #(entries, _) <- result.map(pop_all(state, types))
+      let steps = to_label(state, scope, entries, depth, frame)
+      #([steps, ..targets], int.max(highest, frame.base + count))
+    }),
+  )
+  State(..state, highest:)
+  |> emit(code.BranchTable(index:, targets: list.reverse(targets)))
+  |> dead
+}
+
+fn depths(
+  reader: Reader,
+  count: Int,
+  done: List(Int),
+) -> Done(#(List(Int), Reader)) {
+  use <- bool.guard(count == 0, Ok(#(list.reverse(done), reader)))
+  use #(depth, reader) <- result.try(u32(reader))
+  depths(reader, count - 1, [depth, ..done])
+}
+
+// --- calls
+
+fn call(
+  state: State,
+  scope: Scope,
+  callee: Callee,
+  type_: FuncType,
+) -> Done(State) {
+  use #(arguments, state) <- result.map(pop_all(state, type_.params))
+  let to = places(scope, state.height, list.length(type_.results))
+  let state =
+    settle(state, scope, fn(entry, _) {
+      entry.depends != 0 || reads_any(entry, to)
+    })
+  let state =
+    emit(state, code.Call(callee:, arguments: expressions(arguments), to:))
+  list.fold(type_.results, state, fn(state, type_) {
+    push_placed(state, scope, type_)
+  })
+}
+
+fn tail_call(
+  state: State,
+  scope: Scope,
+  callee: Callee,
+  type_: FuncType,
+) -> Done(State) {
+  let assert Ok(outermost) = list.last(state.frames)
+  let fits =
+    list.length(type_.results) == list.length(outermost.results)
+    && list.all(list.zip(type_.results, outermost.results), fn(pair) {
+      module.is_subtype(pair.0, of: pair.1)
+    })
+  use <- bool.lazy_guard(!fits, fn() {
+    fail(state.reader, "return_call: tail call type error")
+  })
+  use #(arguments, state) <- result.map(pop_all(state, type_.params))
+  settle_dependents(state, scope, can_fail)
+  |> emit(code.TailCall(callee:, arguments: expressions(arguments)))
+  |> dead
+}
+
+fn with_index(
+  state: State,
+  items: TupleArray(a),
+  what: String,
+  then: fn(State, Int, a) -> Done(State),
+) -> Done(State) {
+  use #(index, reader) <- result.try(u32(state.reader))
+  case tuple_array.get(index, items) {
+    Some(item) -> then(State(..state, reader:), index, item)
+    None ->
+      fail(
+        state.reader,
+        what <> " index #" <> int.to_string(index) <> " is out of bounds",
+      )
+  }
+}
+
+// --- instructions
+
+fn instructions(state: State, scope: Scope) -> Done(State) {
+  use #(code, reader) <- result.try(case state.reader.bytes {
+    <<>> -> fail(state.reader, "function body must end with \"end\" opcode")
+    _ -> byte(state.reader)
+  })
+  use state <- result.try(instruction(State(..state, reader:), scope, code))
+  case state.frames {
+    [] -> Ok(state)
+    _ -> instructions(state, scope)
+  }
+}
+
+fn instruction(state: State, scope: Scope, code: Int) -> Done(State) {
+  case code {
+    0x20 -> {
+      use state, index, type_ <- with_index(state, scope.locals, "local")
+      case set.contains(state.unset, index) {
+        True ->
+          fail(
+            state.reader,
+            "uninitialized non-defaultable local: " <> int.to_string(index),
+          )
+        False -> {
+          let at = index + 2
+          Ok(push_value(state, type_, code.Local(at:), [at], nothing))
+        }
+      }
+    }
+    0x21 | 0x22 -> {
+      use state, index, type_ <- with_index(state, scope.locals, "local")
+      use #(entry, state) <- result.map(pop(state, type_))
+      let at = index + 2
+      let state = set_local(state, scope, at, entry)
+      let state = case set.contains(state.unset, index) {
+        True -> State(..state, unset: set.delete(state.unset, index))
+        False -> state
+      }
+      case code {
+        0x21 -> state
+        _ -> push_value(state, type_, code.Local(at:), [at], nothing)
+      }
+    }
+    0x41 -> {
+      use #(value, reader) <- result.map(signed(state.reader, 32))
+      let value = integer(int.bitwise_and(value, 0xffffffff))
+      push_value(State(..state, reader:), I32, code.Const(value:), [], nothing)
+    }
+    0x42 -> {
+      use #(value, reader) <- result.map(signed(state.reader, 64))
+      State(..state, reader:)
+      |> push_value(I64, code.Const(integer(value)), [], nothing)
+    }
+    0x43 ->
+      case state.reader.bytes {
+        <<bits:32-little, bytes:bytes>> ->
+          State(..state, reader: Reader(..state.reader, bytes:))
+          |> push_value(F32, code.Const(f32_from_bits(bits)), [], nothing)
+          |> Ok
+        _ -> fail(state.reader, "expected 4 bytes, fell off end")
+      }
+    0x44 ->
+      case state.reader.bytes {
+        <<bits:64-little, bytes:bytes>> ->
+          State(..state, reader: Reader(..state.reader, bytes:))
+          |> push_value(F64, code.Const(f64_from_bits(bits)), [], nothing)
+          |> Ok
+        _ -> fail(state.reader, "expected 8 bytes, fell off end")
+      }
+    _ if code >= 0x28 && code <= 0x3e -> memory_access(state, scope, code)
+    _ if code >= 0x45 && code <= 0xc4 ->
+      case ops.numeric(code) {
+        Some(shape) -> numeric(state, shape)
+        None -> unknown(state, code)
+      }
+    _ -> other_instruction(state, scope, code)
+  }
+}
+
+fn unknown(state: State, code: Int) -> Done(a) {
+  fail(
+    state.reader,
+    "invalid opcode 0x" <> string.lowercase(int.to_base16(code)),
+  )
+}
+
+fn numeric(state: State, shape: ops.Shape) -> Done(State) {
+  case shape {
+    ops.Unary(op:, from:, to:) -> {
+      use #(value, state) <- result.map(pop(state, from))
+      let depends = int.bitwise_or(value.depends, failing(op))
+      push_value(
+        state,
+        to,
+        code.Unary(op:, value: value.expression),
+        value.reads,
+        depends,
+      )
+    }
+    ops.Binary(op:, from:, to:) -> {
+      use #(right, state) <- result.try(pop(state, from))
+      use #(left, state) <- result.map(pop(state, from))
+      let depends =
+        int.bitwise_or(left.depends, right.depends)
+        |> int.bitwise_or(failing(op))
+      push_value(
+        state,
+        to,
+        code.Binary(op:, left: left.expression, right: right.expression),
+        both(left.reads, right.reads),
+        depends,
+      )
+    }
+  }
+}
+
+fn failing(op: Op) -> Int {
+  case ops.can_fail(op) {
+    True -> can_fail
+    False -> nothing
+  }
+}
+
+fn both(reads: List(Int), others: List(Int)) -> List(Int) {
+  case reads, others {
+    [], _ -> others
+    _, [] -> reads
+    [one], [other] if one == other -> reads
+    _, _ -> list.append(reads, others)
+  }
+}
+
+// a step that only just put a value in its place on the stack can put it in the local
+// at once
+fn set_local(state: State, scope: Scope, at: Int, entry: Entry) -> State {
+  let can_fail = int.bitwise_and(entry.depends, can_fail)
+  let settled =
+    settle(state, scope, fn(below, _) {
+      reads_any(below, [at]) || int.bitwise_and(below.depends, can_fail) != 0
+    })
+  let own = place(scope, state.height)
+  let is_untouched = settled.steps == state.steps
+  let plain = fn() { emit(settled, code.Set(at:, value: entry.expression)) }
+  case entry.expression, state.steps {
+    code.Local(from), [step, ..before]
+      if from == own && is_untouched && !state.is_dead
+    ->
+      case step {
+        code.Set(at: to, value:) if to == own ->
+          State(..settled, steps: [code.Set(at:, value:), ..before])
+        code.Call(callee:, arguments:, to: [to]) if to == own -> {
+          let step = code.Call(callee:, arguments:, to: [at])
+          State(..settled, steps: [step, ..before])
+        }
+        _ -> plain()
+      }
+    _, _ -> plain()
+  }
+}
+
+fn address_type(limits: Limits) -> ValueType {
+  case limits.is_64 {
+    True -> I64
+    False -> I32
+  }
+}
+
+fn address(limits: Limits, expression: Expression) -> Expression {
+  case limits.is_64, expression {
+    True, _ -> code.Unary(op: ops.Address64, value: expression)
+    False, _ -> expression
+  }
+}
+
+fn memory(state: State, scope: Scope, index: Int) -> Done(Limits) {
+  case tuple_array.get(index, scope.module.memories) {
+    Some(limits) if index == 0 -> Ok(limits)
+    Some(_) -> fail(state.reader, "more than one memory isn't supported")
+    None ->
+      fail(
+        state.reader,
+        "memory index "
+          <> int.to_string(index)
+          <> " exceeds number of declared memories ("
+          <> int.to_string(tuple_array.size(scope.module.memories))
+          <> ")",
+      )
+  }
+}
+
+fn memory_access(state: State, scope: Scope, code: Int) -> Done(State) {
+  let assert Some(#(op, type_, size)) = ops.memory(code)
+  use #(flags, reader) <- result.try(u32(state.reader))
+  let align = int.bitwise_and(flags, 63)
+  use #(index, reader) <- result.try(case flags >= 64 {
+    True -> u32(reader)
+    False -> Ok(#(0, reader))
+  })
+  use limits <- result.try(memory(state, scope, index))
+  use <- bool.lazy_guard(align > size || flags >= 128, fn() {
+    fail(
+      state.reader,
+      "invalid alignment; expected maximum alignment is "
+        <> int.to_string(size)
+        <> ", actual alignment is "
+        <> int.to_string(align),
+    )
+  })
+  use #(offset, reader) <- result.try(case limits.is_64 {
+    True -> decode.u64(reader)
+    False -> u32(reader)
+  })
+  let state = State(..state, reader:)
+  let at = address_type(limits)
+  case code < 0x36 {
+    True -> {
+      use #(from, state) <- result.map(pop(state, at))
+      let loaded =
+        code.Load(op:, offset:, address: address(limits, from.expression))
+      push_value(
+        state,
+        type_,
+        case op, type_ {
+          // those give a number that may be negative
+          ops.Load8S, I32 | ops.Load16S, I32 ->
+            code.Unary(op: ops.I32WrapI64, value: loaded)
+          _, _ -> loaded
+        },
+        from.reads,
+        int.bitwise_or(from.depends, on_memory + can_fail),
+      )
+    }
+    False -> {
+      use #(value, state) <- result.try(pop(state, type_))
+      use #(to, state) <- result.map(pop(state, at))
+      settle_dependents(state, scope, on_memory + can_fail)
+      |> emit(code.Store(
+        op:,
+        offset:,
+        address: address(limits, to.expression),
+        value: value.expression,
+      ))
+    }
+  }
+}
+
+fn other_instruction(state: State, scope: Scope, code: Int) -> Done(State) {
+  let module = scope.module
+  case code {
+    0x00 ->
+      settle_dependents(state, scope, can_fail)
+      |> emit(code.Unreachable)
+      |> dead
+      |> Ok
+    0x01 -> Ok(state)
+    0x02 -> {
+      use #(type_, state) <- result.try(block_type(state, scope))
+      start_block(state, scope, Plain, type_)
+    }
+    0x03 -> {
+      use #(type_, state) <- result.try(block_type(state, scope))
+      let number = state.loops + 1
+      State(..state, loops: number)
+      |> start_block(scope, Looping(number:), type_)
+    }
+    0x04 -> {
+      use #(type_, state) <- result.try(block_type(state, scope))
+      use #(condition, state) <- result.try(pop(state, I32))
+      start_block(state, scope, IfYes(condition.expression), type_)
+    }
+    0x05 -> {
+      let assert [frame, ..] = state.frames
+      case frame.kind {
+        IfYes(condition:) -> {
+          use state <- result.map(finish_arm(state, scope, frame))
+          let yes = list.reverse(state.steps)
+          let state = next_arm(state, frame, IfNo(condition:, yes:))
+          list.fold(frame.params, state, fn(state, type_) {
+            push_placed(state, scope, type_)
+          })
+        }
+        _ -> fail(state.reader, "else does not match an if")
+      }
+    }
+    0x06 -> {
+      use #(type_, state) <- result.try(block_type(state, scope))
+      start_block(state, scope, Trying, type_)
+    }
+    0x07 | 0x19 -> catch_arm(state, scope, code)
+    0x18 -> hand_on(state, scope)
+    0x08 -> {
+      use state, tag, type_ <- with_index(state, module.tags, "tag")
+      use #(values, state) <- result.map(pop_all(state, type_.params))
+      settle_dependents(state, scope, can_fail)
+      |> emit(code.Throw(tag:, values: expressions(values)))
+      |> dead
+    }
+    0x09 -> {
+      use #(depth, reader) <- result.try(u32(state.reader))
+      let state = State(..state, reader:)
+      use #(frame, _) <- result.try(label(state, depth))
+      case frame.kind {
+        Handling(whole:, ..) ->
+          settle_dependents(state, scope, can_fail)
+          |> emit(code.ThrowRef(code.Local(at: whole)))
+          |> dead
+          |> Ok
+        _ -> fail(state.reader, "rethrow not targeting catch or catch-all")
+      }
+    }
+    0x0a -> {
+      use #(exception, state) <- result.map(pop(state, module.exn_ref))
+      settle_dependents(state, scope, can_fail)
+      |> emit(code.ThrowRef(exception.expression))
+      |> dead
+    }
+    0x0b -> end_block(state, scope)
+    0x0c -> {
+      use #(depth, reader) <- result.try(u32(state.reader))
+      branch(State(..state, reader:), scope, depth)
+    }
+    0x0d -> {
+      use #(depth, reader) <- result.try(u32(state.reader))
+      use #(condition, state) <- result.try(pop(State(..state, reader:), I32))
+      branch_if(state, scope, depth, condition.expression)
+    }
+    0x0e -> {
+      use #(index, state) <- result.try(pop(state, I32))
+      branch_table(state, scope, index.expression)
+    }
+    0x0f -> branch(state, scope, list.length(state.frames) - 1)
+    0x10 | 0x12 -> {
+      use state, index, type_ <- with_index(state, module.functions, "function")
+      case code {
+        0x10 -> call(state, scope, code.Direct(index:), type_)
+        _ -> tail_call(state, scope, code.Direct(index:), type_)
+      }
+    }
+    0x11 | 0x13 -> {
+      use state, _, type_ <- with_index(state, module.types, "type")
+      use state, table, table_type <- with_index(state, module.tables, "table")
+      use <- bool.lazy_guard(
+        !module.is_subtype(table_type.element, of: module.func_ref),
+        fn() {
+          fail(
+            state.reader,
+            "call_indirect: immediate table is not of function type",
+          )
+        },
+      )
+      let wanted = address_type(table_type.limits)
+      use #(index, state) <- result.try(pop(state, wanted))
+      let index = address(table_type.limits, index.expression)
+      let callee = code.InTable(table:, index:, type_:)
+      case code {
+        0x11 -> call(state, scope, callee, type_)
+        _ -> tail_call(state, scope, callee, type_)
+      }
+    }
+    0x14 | 0x15 -> {
+      use state, _, type_ <- with_index(state, module.types, "type")
+      let wanted = Ref(nullable: True, heap: FuncOf(type_))
+      use #(function, state) <- result.try(pop(state, wanted))
+      let callee = code.Reference(function: function.expression)
+      case code {
+        0x14 -> call(state, scope, callee, type_)
+        _ -> tail_call(state, scope, callee, type_)
+      }
+    }
+    0x1a -> {
+      use #(entry, state) <- result.map(pop_any(state))
+      case int.bitwise_and(entry.depends, can_fail) {
+        0 -> state
+        _ ->
+          settle_dependents(state, scope, can_fail)
+          |> emit(code.Evaluate(entry.expression))
+      }
+    }
+    0x1b -> select(state, scope, None)
+    0x1c -> {
+      use #(count, reader) <- result.try(u32(state.reader))
+      use <- bool.lazy_guard(count != 1, fn() {
+        fail(state.reader, "invalid number of types for select")
+      })
+      use #(type_, reader) <- result.try(decode.value_type(reader, module.types))
+      select(State(..state, reader:), scope, Some(type_))
+    }
+    0x1f -> try_table(state, scope)
+    0x23 -> {
+      use state, index, type_ <- with_index(state, module.globals, "global")
+      let depends = case type_.is_mutable {
+        True -> on_globals
+        False -> nothing
+      }
+      Ok(push_value(state, type_.value, code.GlobalGet(index:), [], depends))
+    }
+    0x24 -> {
+      use state, index, type_ <- with_index(state, module.globals, "global")
+      use <- bool.lazy_guard(!type_.is_mutable, fn() {
+        fail(
+          state.reader,
+          "immutable global #" <> int.to_string(index) <> " cannot be assigned",
+        )
+      })
+      use #(value, state) <- result.map(pop(state, type_.value))
+      settle_dependents(state, scope, on_globals + can_fail)
+      |> emit(code.GlobalSet(index:, value: value.expression))
+    }
+    0x25 -> {
+      use state, table, type_ <- with_index(state, module.tables, "table")
+      use #(index, state) <- result.map(pop(state, address_type(type_.limits)))
+      push_value(
+        state,
+        type_.element,
+        code.TableGet(table:, index: address(type_.limits, index.expression)),
+        index.reads,
+        int.bitwise_or(index.depends, on_tables + can_fail),
+      )
+    }
+    0x26 -> {
+      use state, table, type_ <- with_index(state, module.tables, "table")
+      use #(value, state) <- result.try(pop(state, type_.element))
+      use #(index, state) <- result.map(pop(state, address_type(type_.limits)))
+      settle_dependents(state, scope, on_tables + can_fail)
+      |> emit(code.TableSet(
+        table:,
+        index: address(type_.limits, index.expression),
+        value: value.expression,
+      ))
+    }
+    0x3f | 0x40 -> {
+      use #(index, reader) <- result.try(u32(state.reader))
+      use limits <- result.try(memory(state, scope, index))
+      let type_ = address_type(limits)
+      let state = State(..state, reader:)
+      use <- bool.lazy_guard(code == 0x3f, fn() {
+        Ok(push_value(state, type_, code.MemorySize, [], on_memory))
+      })
+      use #(by, state) <- result.map(pop(state, type_))
+      let at = place(scope, state.height)
+      settle(state, scope, fn(entry, _) {
+        int.bitwise_and(entry.depends, on_memory + can_fail) != 0
+        || reads_any(entry, [at])
+      })
+      |> emit(code.MemoryGrow(by: address(limits, by.expression), to: at))
+      |> push_placed(scope, type_)
+    }
+    0xd0 -> {
+      use #(heap, reader) <- result.map(decode.heap_type(
+        state.reader,
+        module.types,
+      ))
+      let type_ = Ref(nullable: True, heap:)
+      State(..state, reader:)
+      |> push_value(type_, code.Const(null()), [], nothing)
+    }
+    0xd1 -> {
+      use #(entry, state) <- result.try(pop_any(state))
+      case entry.type_ {
+        Some(I32) | Some(I64) | Some(F32) | Some(F64) ->
+          fail(state.reader, "ref.is_null[0] expected reference type")
+        _ -> {
+          let value = code.Unary(op: ops.RefIsNull, value: entry.expression)
+          Ok(push_value(state, I32, value, entry.reads, entry.depends))
+        }
+      }
+    }
+    0xd2 -> {
+      use state, index, type_ <- with_index(state, module.functions, "function")
+      use <- bool.lazy_guard(!set.contains(scope.declared, index), fn() {
+        fail(
+          state.reader,
+          "undeclared reference to function #" <> int.to_string(index),
+        )
+      })
+      let type_ = Ref(nullable: False, heap: FuncOf(type_))
+      Ok(push_value(state, type_, code.RefFunc(index:), [], nothing))
+    }
+    0xd4 -> {
+      use #(entry, state) <- result.try(pop_any(state))
+      case entry.type_ {
+        Some(Ref(heap:, ..)) -> {
+          let value = code.Unary(op: ops.RefAsNonNull, value: entry.expression)
+          let type_ = Ref(nullable: False, heap:)
+          let depends = int.bitwise_or(entry.depends, can_fail)
+          Ok(push_value(state, type_, value, entry.reads, depends))
+        }
+        None -> Ok(push(state, entry))
+        _ -> fail(state.reader, "ref.as_non_null[0] expected reference type")
+      }
+    }
+    0xd5 | 0xd6 -> branch_on_null(state, scope, code == 0xd5)
+    0xfc -> {
+      use #(code, reader) <- result.try(u32(state.reader))
+      let state = State(..state, reader:)
+      case ops.saturating(code) {
+        Some(shape) -> numeric(state, shape)
+        None -> bulk(state, scope, code)
+      }
+    }
+    0xfd -> fail(state.reader, "Wasm SIMD unsupported")
+    0xfe -> fail(state.reader, "atomic operations aren't supported")
+    0xfb -> fail(state.reader, "garbage-collected types aren't supported")
+    _ -> unknown(state, code)
+  }
+}
+
+fn select(state: State, scope: Scope, type_: Option(ValueType)) -> Done(State) {
+  use #(condition, state) <- result.try(pop(state, I32))
+  // both are worked out, whichever it is
+  let state = settle_dependents(state, scope, can_fail)
+  use #(no, state) <- result.try(case type_ {
+    Some(type_) -> pop(state, type_)
+    None -> pop_any(state)
+  })
+  use #(yes, state) <- result.try(case type_, no.type_ {
+    Some(type_), _ | None, Some(type_) -> pop(state, type_)
+    None, None -> pop_any(state)
+  })
+  let found = type_ |> option.or(yes.type_) |> option.or(no.type_)
+  case type_, found {
+    None, Some(Ref(..)) ->
+      fail(
+        state.reader,
+        "select without type is restricted to number and simd types",
+      )
+    _, _ ->
+      push(
+        state,
+        Entry(
+          type_: found,
+          expression: code.Select(
+            condition: condition.expression,
+            yes: yes.expression,
+            no: no.expression,
+          ),
+          reads: list.flatten([condition.reads, yes.reads, no.reads]),
+          depends: int.bitwise_or(condition.depends, yes.depends)
+            |> int.bitwise_or(no.depends),
+        ),
+      )
+      |> Ok
+  }
+}
+
+fn branch_on_null(state: State, scope: Scope, is_null: Bool) -> Done(State) {
+  use #(depth, reader) <- result.try(u32(state.reader))
+  use #(entry, state) <- result.try(pop_any(State(..state, reader:)))
+  use heap <- result.try(case entry.type_ {
+    Some(Ref(heap:, ..)) -> Ok(Some(heap))
+    None -> Ok(None)
+    _ -> fail(state.reader, "expected a reference type")
+  })
+  let type_ = option.map(heap, fn(heap) { Ref(nullable: False, heap:) })
+  // it's read more than once
+  let state =
+    push(state, Entry(..entry, type_:))
+    |> settle(scope, fn(_, height) { height == state.height })
+  use #(entry, below) <- result.try(pop_any(state))
+  let condition = code.Unary(op: ops.RefIsNull, value: entry.expression)
+  case is_null {
+    True -> {
+      use state <- result.map(branch_if(below, scope, depth, condition))
+      push(state, entry)
+    }
+    False -> {
+      let condition = code.Unary(op: ops.I32Eqz, value: condition)
+      use state <- result.try(branch_if(state, scope, depth, condition))
+      use #(_, state) <- result.map(pop_any(state))
+      state
+    }
+  }
+}
+
+fn bulk(state: State, scope: Scope, code: Int) -> Done(State) {
+  let module = scope.module
+  let of_three = fn(state, first, second, third, on, step) {
+    use #(size, state) <- result.try(pop(state, third))
+    use #(from, state) <- result.try(pop(state, second))
+    use #(to, state) <- result.map(pop(state, first))
+    settle_dependents(state, scope, on + can_fail)
+    |> emit(step(to.expression, from.expression, size.expression))
+  }
+  case code {
+    8 -> {
+      use <- bool.lazy_guard(module.data_count == None, fn() {
+        fail(state.reader, "data count section required")
+      })
+      use #(data, state) <- result.try(data_index(state, module))
+      use #(index, reader) <- result.try(u32(state.reader))
+      use limits <- result.try(memory(state, scope, index))
+      let state = State(..state, reader:)
+      use to, from, size <- of_three(
+        state,
+        address_type(limits),
+        I32,
+        I32,
+        on_memory,
+      )
+      code.MemoryInit(data:, to: address(limits, to), from:, size:)
+    }
+    9 -> {
+      use #(data, state) <- result.map(data_index(state, module))
+      emit(state, code.DataDrop(data:))
+    }
+    10 -> {
+      use #(index, reader) <- result.try(u32(state.reader))
+      use limits <- result.try(memory(state, scope, index))
+      use #(index, reader) <- result.try(u32(reader))
+      use _limits <- result.try(memory(state, scope, index))
+      let state = State(..state, reader:)
+      let type_ = address_type(limits)
+      use to, from, size <- of_three(state, type_, type_, type_, on_memory)
+      code.MemoryCopy(
+        to: address(limits, to),
+        from: address(limits, from),
+        size: address(limits, size),
+      )
+    }
+    11 -> {
+      use #(index, reader) <- result.try(u32(state.reader))
+      use limits <- result.try(memory(state, scope, index))
+      let state = State(..state, reader:)
+      let type_ = address_type(limits)
+      use to, byte, size <- of_three(state, type_, I32, type_, on_memory)
+      code.MemoryFill(
+        at: address(limits, to),
+        byte:,
+        size: address(limits, size),
+      )
+    }
+    12 -> {
+      use state, elements, segment <- with_index(
+        state,
+        module.elements,
+        "element segment",
+      )
+      use state, table, type_ <- with_index(state, module.tables, "table")
+      use <- bool.lazy_guard(
+        !module.is_subtype(segment.type_, of: type_.element),
+        fn() { fail(state.reader, "table.init: type mismatch") },
+      )
+      use to, from, size <- of_three(
+        state,
+        address_type(type_.limits),
+        I32,
+        I32,
+        on_tables,
+      )
+      let to = address(type_.limits, to)
+      code.TableInit(table:, elements:, to:, from:, size:)
+    }
+    13 -> {
+      use state, elements, _ <- with_index(
+        state,
+        module.elements,
+        "element segment",
+      )
+      Ok(emit(state, code.ElementsDrop(elements:)))
+    }
+    14 -> {
+      use state, table, type_ <- with_index(state, module.tables, "table")
+      use state, from_table, from_type <- with_index(
+        state,
+        module.tables,
+        "table",
+      )
+      use <- bool.lazy_guard(
+        !module.is_subtype(from_type.element, of: type_.element),
+        fn() { fail(state.reader, "table.copy: type mismatch") },
+      )
+      let to_size = address_type(type_.limits)
+      let from_size = address_type(from_type.limits)
+      let both = case to_size == I64 && from_size == I64 {
+        True -> I64
+        False -> I32
+      }
+      use to, from, size <- of_three(state, to_size, from_size, both, on_tables)
+      code.TableCopy(
+        table:,
+        from_table:,
+        to: address(type_.limits, to),
+        from: address(from_type.limits, from),
+        size:,
+      )
+    }
+    15 -> {
+      use state, table, type_ <- with_index(state, module.tables, "table")
+      let count = address_type(type_.limits)
+      use #(by, state) <- result.try(pop(state, count))
+      use #(value, state) <- result.map(pop(state, type_.element))
+      let at = place(scope, state.height)
+      settle(state, scope, fn(entry, _) {
+        int.bitwise_and(entry.depends, on_tables + can_fail) != 0
+        || reads_any(entry, [at])
+      })
+      |> emit(code.TableGrow(
+        table:,
+        by: address(type_.limits, by.expression),
+        value: value.expression,
+        to: at,
+      ))
+      |> push_placed(scope, count)
+    }
+    16 -> {
+      use state, table, type_ <- with_index(state, module.tables, "table")
+      let count = address_type(type_.limits)
+      Ok(push_value(state, count, code.TableSize(table:), [], on_tables))
+    }
+    17 -> {
+      use state, table, type_ <- with_index(state, module.tables, "table")
+      let count = address_type(type_.limits)
+      use at, value, size <- of_three(
+        state,
+        count,
+        type_.element,
+        count,
+        on_tables,
+      )
+      code.TableFill(
+        table:,
+        at: address(type_.limits, at),
+        value:,
+        size: address(type_.limits, size),
+      )
+    }
+    _ -> unknown(state, 0xfc00 + code)
+  }
+}
+
+// the data comes after the code, so how much there is was said before
+fn data_index(state: State, module: Module) -> Done(#(Int, State)) {
+  use #(index, reader) <- result.try(u32(state.reader))
+  let count = option.unwrap(module.data_count, 0)
+  case index < count {
+    True -> Ok(#(index, State(..state, reader:)))
+    False ->
+      fail(state.reader, "invalid data segment index: " <> int.to_string(index))
+  }
+}
+
+// --- exceptions
+
+fn catch_arm(state: State, scope: Scope, code: Int) -> Done(State) {
+  let assert [frame, ..] = state.frames
+  use #(tag, types, state) <- result.try(case code {
+    0x07 -> {
+      use #(tag, reader) <- result.try(u32(state.reader))
+      case tuple_array.get(tag, scope.module.tags) {
+        Some(type_) -> Ok(#(Some(tag), type_.params, State(..state, reader:)))
+        None -> fail(state.reader, "invalid tag index: " <> int.to_string(tag))
+      }
+    }
+    _ -> Ok(#(None, [], state))
+  })
+  use #(tried, catches) <- result.try(case frame.kind {
+    Trying -> Ok(#(None, []))
+    Handling(tried:, catches:, tag: Some(tag), whole:) -> {
+      use state <- result.map(finish_arm(state, scope, frame))
+      let steps = list.reverse(state.steps)
+      let catches = [handler(scope, frame, Some(tag), whole, steps), ..catches]
+      #(Some(tried), catches)
+    }
+    _ -> fail(state.reader, "catch does not match a try")
+  })
+  use state <- result.map(finish_arm(state, scope, frame))
+  let tried = option.lazy_unwrap(tried, fn() { list.reverse(state.steps) })
+  // the exception itself is between the results and the stack of the handler
+  let count = list.length(frame.results)
+  let floor = frame.base + count + 1
+  let whole = place(scope, frame.base + count)
+  let frame = Frame(..frame, floor:)
+  let state = next_arm(state, frame, Handling(tried:, catches:, tag:, whole:))
+  let state = State(..state, highest: int.max(state.highest, floor))
+  let fillers =
+    list.map(places(scope, frame.base, count + 1), fn(at) {
+      Entry(None, code.Local(at:), [at], nothing)
+    })
+  let state = list.fold(fillers, state, push)
+  list.fold(types, state, fn(state, type_) { push_placed(state, scope, type_) })
+}
+
+// a try whose handlers are those of a block around it
+fn hand_on(state: State, scope: Scope) -> Done(State) {
+  let assert [frame, ..] = state.frames
+  use <- bool.lazy_guard(frame.kind != Trying, fn() {
+    fail(state.reader, "delegate does not match a try")
+  })
+  use #(depth, reader) <- result.try(u32(state.reader))
+  use <- bool.lazy_guard(depth >= list.length(state.frames) - 1, fn() {
+    fail(state.reader, "invalid branch depth: " <> int.to_string(depth))
+  })
+  use state <- result.map(finish_arm(State(..state, reader:), scope, frame))
+  let steps = list.reverse(state.steps)
+  let step =
+    code.Block([
+      code.Try(steps:, catches: [code.Delegate(depth: depth + 1)]),
+    ])
+  leave(state, scope, frame, Some(step))
+}
+
+fn try_table(state: State, scope: Scope) -> Done(State) {
+  use #(type_, state) <- result.try(block_type(state, scope))
+  use #(count, reader) <- result.try(u32(state.reader))
+  let state = State(..state, reader:)
+  // these are read outside of the block, with its params gone
+  use #(_, outside) <- result.try(pop_all(state, type_.params))
+  use #(catches, outside) <- result.try(clauses(outside, scope, count, []))
+  State(..state, reader: outside.reader, highest: outside.highest)
+  |> start_block(scope, Table(catches:), type_)
+}
+
+fn clauses(
+  state: State,
+  scope: Scope,
+  count: Int,
+  done: List(Catch),
+) -> Done(#(List(Catch), State)) {
+  use <- bool.guard(count == 0, Ok(#(list.reverse(done), state)))
+  use #(kind, reader) <- result.try(byte(state.reader))
+  use <- bool.lazy_guard(kind > 3, fn() {
+    fail(state.reader, "invalid catch kind in try table")
+  })
+  use #(tag, params, reader) <- result.try(case kind < 2 {
+    False -> Ok(#(None, [], reader))
+    True -> {
+      use #(tag, after) <- result.try(u32(reader))
+      case tuple_array.get(tag, scope.module.tags) {
+        Some(type_) -> Ok(#(Some(tag), type_.params, after))
+        None -> fail(reader, "invalid tag index: " <> int.to_string(tag))
+      }
+    }
+  })
+  use #(depth, reader) <- result.try(u32(reader))
+  let state = State(..state, reader:)
+  use #(frame, types) <- result.try(label(state, depth))
+  let has_whole = kind == 1 || kind == 3
+  let found = case has_whole {
+    True -> list.append(params, [Ref(nullable: False, heap: module.AnyExn)])
+    False -> params
+  }
+  let fits =
+    list.length(found) == list.length(types)
+    && list.all(list.zip(found, types), fn(pair) {
+      module.is_subtype(pair.0, of: pair.1)
+    })
+  use <- bool.lazy_guard(!fits, fn() {
+    fail(state.reader, "catch: type mismatch with its label")
+  })
+  // one that leaves the function takes its values along, and any other finds them
+  // in its label's places. This is inside the try, which has no label of its own yet
+  let is_return = depth == list.length(state.frames) - 1
+  let base = case is_return {
+    True -> state.height
+    False -> frame.base
+  }
+  let state = with_room(state, Frame(..frame, base:), types)
+  let to = places(scope, base, list.length(params))
+  let whole = case has_whole {
+    True -> Some(place(scope, base + list.length(params)))
+    False -> None
+  }
+  let steps = case is_return {
+    True -> {
+      let values = list.map(places(scope, base, list.length(types)), code.Local)
+      [code.Return(values)]
+    }
+    False -> [code.Branch(depth:)]
+  }
+  clauses(state, scope, count - 1, [
+    code.Catch(tag:, to:, whole:, steps:),
+    ..done
+  ])
+}
