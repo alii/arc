@@ -27,9 +27,7 @@ internal.addBinding("timers", () => ({
   toggleImmediateRef() {},
 }));
 internal.addBinding("task_queue", () => ({
-  enqueueMicrotask(callback) {
-    Promise.resolve().then(callback);
-  },
+  enqueueMicrotask: loop.enqueueMicrotask,
 }));
 
 const load = internal.port(require, {

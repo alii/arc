@@ -13,7 +13,6 @@ import arc/rt/types.{
 }
 import gleam/dict.{type Dict}
 import gleam/list
-import gleam/option.{None}
 import gleam/result
 import gleam/set.{type Set}
 
@@ -161,7 +160,7 @@ fn image(st: Agent) -> Image {
       import_hook: _,
       waiters: _,
       tz_zones: _,
-      date_formatters: _,
+      formatters: _,
       checked_subject: _,
       json_keys: _,
       run_major_live: _,
@@ -299,10 +298,7 @@ fn drop_regexp_matcher(cell: Cell) -> Cell {
         ..cell,
         kind: NativeFn(
           ..kind,
-          token: RegExpN(RegExpConstructor(
-            proto_props: None,
-            compiled: dict.new(),
-          )),
+          token: RegExpN(RegExpConstructor(types.new_regexp_memo())),
         ),
       )
     _ -> cell
@@ -348,7 +344,8 @@ fn check_jobs(jobs: List(Job)) -> Result(Nil, SnapshotError) {
         ReactionJob(..)
         | ResolveThenableJob(..)
         | types.AdoptJob(..)
-        | types.CleanupJob(..) -> False
+        | types.CleanupJob(..)
+        | types.CallJob(..) -> False
       }
     })
   case has_host_job {

@@ -19,6 +19,7 @@ import arc/compiler/scope.{
 }
 import arc/module/summary
 import arc/parser/ast
+import arc/parser/regex
 import arc/rt/limits
 import arc/rt/types.{
   type JsVal, mk_bigint, mk_bool, mk_null, mk_string, mk_tdz, mk_undefined,
@@ -3693,9 +3694,9 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     ast.ParenthesizedExpression(_, inner) -> emit_expr(e, inner)
 
     ast.RegExpLiteral(_, pattern, flags) -> {
-      let e = push_text(e, pattern)
-      let e = push_const(e, mk_string(flags))
-      Ok(emit_op(e, opcode.NewRegExp))
+      let pattern = unshared(pattern)
+      let flags = regex.ordered_flags(flags)
+      Ok(emit_op(e, opcode.NewRegExp(pattern:, flags:)))
     }
 
     ast.ImportExpression(_, source, options, phase) -> {

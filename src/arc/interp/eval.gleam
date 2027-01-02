@@ -52,7 +52,12 @@ fn compile_global(
   kind: EvalKind,
   compile: Compile,
 ) -> Result(FuncTemplate, #(JsVal, Agent)) {
-  let lazy = string.byte_size(source) >= compile_task.few_bytes
+  let few_bytes = case kind {
+    FunctionBody(..) -> compile_task.few_bytes_of_file
+    IndirectEval | DynamicFunction | ScriptEval | OriginEval(_) ->
+      compile_task.few_bytes
+  }
+  let lazy = string.byte_size(source) >= few_bytes
   let parse = case kind, lazy {
     FunctionBody(parameters:, ..), _ -> parser.parse_function_body_alone(
       _,
