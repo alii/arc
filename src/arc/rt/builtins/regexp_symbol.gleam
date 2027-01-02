@@ -7,9 +7,9 @@ import arc/rt/async as rt_async
 import arc/rt/builtins/helpers
 import arc/rt/builtins/realm_ops
 import arc/rt/builtins/regexp.{
-  type Match, type Subject, Match, NoMatch, exec_ready, has_flag, is_handle,
-  plain_matcher, read_flags, ready_to_run, require_object, reset_last_index,
-  set_last_index, species_constructor, update_legacy_statics,
+  type Match, type Plain, type Subject, Match, NoMatch, NotPlain, Plain,
+  exec_ready, has_flag, is_handle, read_flags, require_object, set_last_index,
+  species_constructor, update_legacy_statics,
 }
 import arc/rt/builtins/replace.{type Replacer, Found}
 import arc/rt/call as rt_call
@@ -39,20 +39,18 @@ pub fn symbol_match(
 ) -> #(JsVal, Agent) {
   let h = require_object(st, this, "[Symbol.match]")
   let #(s, st) = rt_val.to_js_string(st, helpers.first_arg_or_undefined(args))
-  let #(plain, st) = plain_matcher(st, h)
+  let #(plain, st) = regexp.plain(st, h)
   case plain {
-    Some(CompiledRegExp(global: True, ..) as compiled) -> {
-      let #(hits, subject, st) = all_matches(st, h, compiled, s)
+    Plain(CompiledRegExp(global: True, ..) as compiled, last_index) -> {
+      let st = reset_last_index(st, h, last_index)
+      let #(hits, subject, st) = all_matches(st, compiled, s)
       case hits {
         [] -> #(mk_null(), st)
         _ -> realm_ops.new_array(st, matched_texts(hits, subject.value, []))
       }
     }
-    Some(_) -> {
-      let #(compiled, last_index, st) = ready_to_run(st, h)
-      exec_ready(st, h, compiled, last_index, s)
-    }
-    None -> {
+    Plain(compiled:, last_index:) -> exec_ready(st, h, compiled, last_index, s)
+    NotPlain -> {
       let #(flags, st) = read_flags(st, this)
       case has_flag(flags, "g") {
         False -> regexp.exec_abstract(st, this, s)
@@ -69,11 +67,9 @@ pub fn symbol_match(
 // run on the way, so lastIndex and the statics are only written for the end
 fn all_matches(
   st: Agent,
-  h: Handle,
   compiled: CompiledRegExp,
   s: JsVal,
 ) -> #(List(Match), Subject, Agent) {
-  let st = reset_last_index(st, h)
   let #(subject, st) = regexp.subject(st, s)
   let hits =
     regexp.find_all(
@@ -87,6 +83,13 @@ fn all_matches(
     [] -> st
   }
   #(hits, subject, st)
+}
+
+fn reset_last_index(st: Agent, h: Handle, last_index: Int) -> Agent {
+  case last_index {
+    0 -> st
+    _ -> set_last_index(st, h, mk_int(0))
+  }
 }
 
 fn is_global(compiled: CompiledRegExp) -> Bool {
@@ -155,10 +158,10 @@ pub fn symbol_search(
 ) -> #(JsVal, Agent) {
   let h = require_object(st, this, "[Symbol.search]")
   let #(s, st) = rt_val.to_js_string(st, helpers.first_arg_or_undefined(args))
-  let #(plain, st) = plain_matcher(st, h)
+  let #(plain, st) = regexp.plain(st, h)
   case plain {
     // lastIndex would be put back to what it was
-    Some(CompiledRegExp(sticky: False, ..) as compiled) -> {
+    Plain(compiled: CompiledRegExp(sticky: False, ..) as compiled, ..) -> {
       let #(found, s, st) = regexp.run_once(st, compiled, s, 0, False)
       let st = update_legacy_statics(st, js_string.text(s), found)
       case found {
@@ -208,14 +211,14 @@ pub fn symbol_replace(
   let h = require_object(st, this, "[Symbol.replace]")
   let #(s, st) = rt_val.to_js_string(st, helpers.first_arg_or_undefined(args))
   let #(replacer, st) = replace.replacer(st, helpers.arg_at(args, 1))
-  let #(plain, st) = plain_matcher(st, h)
+  let #(plain, st) = regexp.plain(st, h)
   case plain {
-    Some(CompiledRegExp(global: True, ..) as compiled) -> {
-      let #(hits, subject, st) = all_matches(st, h, compiled, s)
+    Plain(CompiledRegExp(global: True, ..) as compiled, last_index) -> {
+      let st = reset_last_index(st, h, last_index)
+      let #(hits, subject, st) = all_matches(st, compiled, s)
       replace.matches(st, compiled, list.reverse(hits), subject.value, replacer)
     }
-    Some(_) -> {
-      let #(compiled, last_index, st) = ready_to_run(st, h)
+    Plain(compiled:, last_index:) -> {
       let #(found, s, st) = regexp.run_ready(st, h, compiled, last_index, s)
       case found {
         NoMatch -> #(s, st)
@@ -225,7 +228,7 @@ pub fn symbol_replace(
         }
       }
     }
-    None -> {
+    NotPlain -> {
       let #(flags, st) = read_flags(st, this)
       let #(results, st) = case has_flag(flags, "g") {
         True -> {
@@ -348,12 +351,12 @@ pub fn symbol_split(
   let #(c, st) =
     species_constructor(st, mk_object(h), st.realm.regexp.constructor)
   let #(plain, st) = case rt_val.is_object(limit_arg) {
-    True -> #(None, st)
+    True -> #(NotPlain, st)
     False -> plain_to_copy(st, h, c)
   }
   case plain {
     // nobody could tell the splitter the spec makes from this regexp
-    Some(compiled) -> {
+    Plain(compiled:, ..) -> {
       let #(lim, st) = split_limit(st, limit_arg)
       use <- bool.lazy_guard(lim == 0, fn() { realm_ops.new_array(st, []) })
       let #(subject, st) = regexp.subject(st, s)
@@ -361,7 +364,7 @@ pub fn symbol_split(
       let st = update_legacy_statics(st, subject.text, last)
       realm_ops.new_array(st, list.reverse(pieces))
     }
-    None -> {
+    NotPlain -> {
       let #(flags, st) = read_flags(st, this)
       let new_flags = case has_flag(flags, "y") {
         True -> flags
@@ -547,26 +550,22 @@ pub fn symbol_match_all(
   let #(c, st) =
     species_constructor(st, mk_object(h), st.realm.regexp.constructor)
   let #(plain, st) = plain_to_copy(st, h, c)
-  let #(matcher, global, st) = case plain {
-    Some(compiled) -> {
+  let #(matcher, step, st) = case plain {
+    Plain(compiled:, last_index:) -> {
       let #(matcher, st) = regexp.copy(st, h)
-      #(matcher, is_global(compiled), st)
-    }
-    None -> {
-      let #(flags, st) = read_flags(st, this)
-      let #(matcher, st) = rt_call.construct(st, c, [this, mk_string(flags)], c)
-      #(matcher, has_flag(flags, "g"), st)
-    }
-  }
-  let #(li_v, st) = rt_val.get_named(st, this, names.last_index, None)
-  let #(last_index, st) = rt_val.to_length(st, li_v)
-  let #(step, st) = case plain {
-    Some(_) if global ->
-      case last_index <= js_string.length(s) {
-        True -> #(MatchFrom(js_string.byte_offset(s, last_index)), st)
+      let global = is_global(compiled)
+      case global && last_index <= js_string.length(s) {
+        True -> #(matcher, MatchFrom(js_string.byte_offset(s, last_index)), st)
         False -> by_exec(st, matcher, last_index, global)
       }
-    _ -> by_exec(st, matcher, last_index, global)
+    }
+    NotPlain -> {
+      let #(flags, st) = read_flags(st, this)
+      let #(matcher, st) = rt_call.construct(st, c, [this, mk_string(flags)], c)
+      let #(li_v, st) = rt_val.get_named(st, this, names.last_index, None)
+      let #(last_index, st) = rt_val.to_length(st, li_v)
+      by_exec(st, matcher, last_index, has_flag(flags, "g"))
+    }
   }
   let #(iter_h, st) =
     rt_store.cell_new(
@@ -580,18 +579,14 @@ pub fn symbol_match_all(
   #(mk_object(iter_h), st)
 }
 
-/// `plain_matcher`, for a method that the spec has work on a copy made by the
-/// constructor `c`. None if anybody could tell that there is no copy
-fn plain_to_copy(
-  st: Agent,
-  h: Handle,
-  c: JsVal,
-) -> #(Option(CompiledRegExp), Agent) {
-  let unwatched =
-    is_handle(c, st.realm.regexp.constructor) && regexp.inherits_plain_match(st)
-  case unwatched {
-    True -> plain_matcher(st, h)
-    False -> #(None, st)
+/// `plain`, for a method that the spec has work on a copy made by the
+/// constructor `c`. NotPlain if anybody could tell that there is no copy
+fn plain_to_copy(st: Agent, h: Handle, c: JsVal) -> #(Plain, Agent) {
+  // asking whether a regexp is one, as the constructor does, reads Symbol.match
+  let #(usual, st) = regexp.usual_symbols(st)
+  case usual && is_handle(c, st.realm.regexp.constructor) {
+    True -> regexp.plain(st, h)
+    False -> #(NotPlain, st)
   }
 }
 
@@ -600,8 +595,9 @@ fn by_exec(
   matcher: Handle,
   last_index: Int,
   global: Bool,
-) -> #(MatchAllStep, Agent) {
-  #(MatchByExec(global:), set_last_index(st, matcher, mk_int(last_index)))
+) -> #(Handle, MatchAllStep, Agent) {
+  let st = set_last_index(st, matcher, mk_int(last_index))
+  #(matcher, MatchByExec(global:), st)
 }
 
 pub fn string_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
@@ -627,7 +623,7 @@ pub fn string_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
             True -> js_string.length(subject) + 1
             False -> js_string.index_at(subject, offset)
           }
-          let #(step, st) = by_exec(st, matcher, last_index, True)
+          let #(_, step, st) = by_exec(st, matcher, last_index, True)
           #(True, set_step(st, h, step))
         }
         MatchByExec(global:) -> #(global, st)
