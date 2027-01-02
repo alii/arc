@@ -597,19 +597,44 @@ pub fn class(
   #(mk_object(pair.constructor), Context(..ctx, agent: st))
 }
 
-// the only writer of host_fns, so ids are dense in registration order
+/// puts functions in the place of those that `function` made, in the order that
+/// it made them in, from the one at `from`. An engine from a snapshot has none
+/// until then, since a snapshot can't hold an embedder's code
+pub fn replace_functions(
+  ctx: Context(host),
+  from from: Int,
+  with impls: List(HostFn(host)),
+) -> Context(host) {
+  let meta = ctx.agent.store.meta
+  let host_fns = {
+    use host_fns, impl, index <- list.index_fold(impls, meta.host_fns)
+    dict.insert(host_fns, from + index, entry(ctx.brand, impl))
+  }
+  let meta = types.StoreMeta(..meta, host_fns:)
+  Context(..ctx, agent: rt_store.with_meta(ctx.agent, meta))
+}
+
+/// how many functions `function` has made
+pub fn function_count(ctx: Context(host)) -> Int {
+  dict.size(ctx.agent.store.meta.host_fns)
+}
+
+fn entry(brand: Brand(host), impl: HostFn(host)) -> types.HostFnEntry {
+  use st, args, this, new_target <- HostFnEntry
+  let #(result, Context(agent: st, ..)) =
+    impl(Context(agent: st, new_target:, brand:), args, this)
+  #(result, st)
+}
+
+// with replace_functions the only writer of host_fns, so ids are dense in
+// registration order
 fn register(
   st: Agent,
   brand: Brand(host),
   impl: HostFn(host),
 ) -> #(Int, Agent) {
   let id = dict.size(st.store.meta.host_fns)
-  let entry =
-    HostFnEntry(call: fn(st, args, this, new_target) {
-      let #(result, Context(agent: st, ..)) =
-        impl(Context(agent: st, new_target:, brand:), args, this)
-      #(result, st)
-    })
+  let entry = entry(brand, impl)
   #(
     id,
     rt_store.with_meta(

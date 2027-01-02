@@ -41,6 +41,25 @@ fn roundtrip(eng: engine.Engine(host)) -> engine.Engine(host) {
   eng
 }
 
+pub fn host_functions_can_be_put_back_after_a_snapshot_test() {
+  let gives = fn(n) { fn(ctx, _args, _this) { #(Ok(mk_int(n)), ctx) } }
+  let #(from, eng) =
+    engine.with_context(engine.new(), fn(ctx) {
+      let ctx = host.define_fn(ctx, "zero", 0, gives(0))
+      let from = host.function_count(ctx)
+      let ctx = host.define_fn(ctx, "one", 0, gives(1))
+      #(from, host.define_fn(ctx, "two", 0, gives(2)))
+    })
+  let #(Nil, restored) =
+    engine.with_context(roundtrip(eng), fn(ctx) {
+      #(Nil, host.replace_functions(ctx, from:, with: [gives(10), gives(20)]))
+    })
+  assert assert_eval(restored, "one() === 10 && two() === 20") == KBool(True)
+  // the engine it was saved from keeps its own
+  assert assert_eval(eng, "[zero(), one(), two()].join() === '0,1,2'")
+    == KBool(True)
+}
+
 pub fn deserialize_rejects_garbage_bytes_test() {
   let result: Result(engine.Engine(Nil), _) =
     engine.deserialize(<<"definitely not a snapshot":utf8>>)

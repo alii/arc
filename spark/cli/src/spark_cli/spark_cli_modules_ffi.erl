@@ -1,6 +1,6 @@
 %% which modules are in memory, and when they get there
 -module(spark_cli_modules_ffi).
--export([preload/0, load_apart/0, build/0]).
+-export([preload_first/0, preload/0, load_apart/0, build/0]).
 -export([undefined_function/3, undefined_lambda/3, breakpoint/3, raise_undef_exception/3]).
 
 -include_lib("kernel/include/file.hrl").
@@ -42,13 +42,30 @@
     wpt, wpt_ffi
 ]).
 
+%% what it takes to read spark's builtins with everything set up, besides spark
+-define(USED_FIRST, [
+    'arc@engine', 'arc@host', 'arc@host_hooks', 'arc@internal@ordered_entries',
+    'arc@interp@entry', 'arc@rt@builtins', 'arc@rt@gc', 'arc@rt@snapshot', 'arc@rt@store',
+    'arc@rt@types', arc_rt_arena_ffi, arc_rt_callees_ffi, arc_rt_gc_ffi, arc_rt_job_queue_ffi,
+    arc_rt_js_string_ffi, arc_rt_prop_map_ffi, arc_rt_snapshot_ffi, arc_rt_store_ffi,
+    arc_rt_val_ffi, arc_time_zone_ffi, arc_tree_array_ffi, 'gleam@dict', 'gleam@int',
+    'gleam@list', 'gleam@option', 'gleam@result', 'gleam@set'
+]).
+
+preload_first() ->
+    load_apart(),
+    load(?USED_FIRST ++ [Name || Name <- often_used(), lists:prefix("spark", atom_to_list(Name))]),
+    erlang:garbage_collect(),
+    nil.
+
+preload() -> load(often_used()).
+
+often_used() ->
+    Names = [filename:basename(Beam, ".beam") || Beam <- beams()],
+    [list_to_atom(Name) || Name <- Names, not lists:prefix("glintl", Name)] -- ?RARELY_USED.
+
 %% What the vm allocates to load a module is freed once all those loaded with it
 %% are in place, but seldom goes back to the system. So only a few go together
-preload() ->
-    load_apart(),
-    Names = [filename:basename(Beam, ".beam") || Beam <- beams()],
-    load([list_to_atom(Name) || Name <- Names, not lists:prefix("glintl", Name)] -- ?RARELY_USED).
-
 load([]) -> nil;
 load(Modules) ->
     {Now, Later} = lists:split(min(32, length(Modules)), Modules),

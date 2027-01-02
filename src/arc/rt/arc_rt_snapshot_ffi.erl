@@ -16,6 +16,8 @@
 -define(IS_KEY(Term), (tuple_size(Term) =:= 3 andalso element(1, Term) =:= ?KEY_NAMED)).
 %% how many templates a part has
 -define(BLOCK, 64).
+%% and how many cells
+-define(CELL_BLOCK, 512).
 
 %% Start and Image are {Cells, NextId, Shapes, Realms, Rest}, Start's cells an arena and
 %% the image's the ones that differ, as {Id, Cell}
@@ -31,15 +33,22 @@ encode(Build, Start, {Cells, NextId, Shapes, Realms, Rest}) ->
             end, {#{}, #{}, #{}, []}, Cells),
     {Literals, Keys} = lists:mapfoldl(fun pack_literal/2, #{}, in_order(Places)),
     Blocks = blocks(lists:reverse(Templates)),
-    Parts = [{?TERM_TAG, in_order(Keys), Literals, in_order(Values), length(Blocks)}
-             | Blocks] ++ [{Packed, NextId, changes(Shapes, StartShapes), changes(Realms, StartRealms),
-                         changes(Rest, StartRest)}],
+    CellBlocks = cell_blocks(Packed),
+    Parts = [{?TERM_TAG, in_order(Keys), Literals, in_order(Values), length(Blocks)} | Blocks]
+        ++ [{NextId, changes(Shapes, StartShapes), changes(Realms, StartRealms),
+             changes(Rest, StartRest), length(CellBlocks)}
+            | CellBlocks],
     iolist_to_binary([?TAG, fingerprint(Build, Start) | [part(Part) || Part <- Parts]]).
 
 blocks([]) -> [];
 blocks(Templates) ->
     {Block, More} = lists:split(min(?BLOCK, length(Templates)), Templates),
     [[T || {_, T} <- Block] | blocks(More)].
+
+cell_blocks([]) -> [];
+cell_blocks(Cells) ->
+    {Block, More} = lists:split(min(?CELL_BLOCK, length(Cells)), Cells),
+    [Block | cell_blocks(More)].
 
 part(Term) ->
     Bytes = term_to_binary(Term),
@@ -61,18 +70,34 @@ decode(_, _, _) -> {error, malformed_binary}.
 
 unpack({StartCells, StartNext, StartShapes, StartRealms, StartRest}, Bytes) ->
     {Code, Last} = unpack_code(read_part(Bytes)),
-    {{Packed, NextId, Shapes, Realms, Rest}, _} = read_part(Last),
+    {{NextId, Shapes, Realms, Rest, Blocks}, More} = read_part(Last),
     Shapes1 = with_changes(StartShapes, Shapes),
     Realms1 = with_changes(StartRealms, Realms),
-    {Cells, _} = lists:foldl(
-        fun({Id, Changes}, {Arena, Seen}) when Id < StartNext ->
-               Cell = with_changes(arc_rt_arena_ffi:probe(Id, StartCells), Changes),
-               {arc_rt_arena_ffi:set(Id, Cell, Arena), Seen};
-           ({Id, Packed1}, {Arena, Seen}) ->
-               {Cell, Seen1} = unpack_cell(Packed1, Shapes1, Realms1, Code, Seen),
-               {arc_rt_arena_ffi:set(Id, Cell, Arena), Seen1}
-        end, {StartCells, #{}}, Packed),
+    Unpack = fun
+        ({Id, Changes}, {Arena, Seen}) when Id < StartNext ->
+            Cell = with_changes(arc_rt_arena_ffi:probe(Id, StartCells), Changes),
+            {arc_rt_arena_ffi:set(Id, Cell, Arena), Seen};
+        ({Id, Packed}, {Arena, Seen}) ->
+            {Cell, Seen1} = unpack_cell(Packed, Shapes1, Realms1, Code, Seen),
+            {arc_rt_arena_ffi:set(Id, Cell, Arena), Seen1}
+    end,
+    %% so that the code, which is most of it, goes before there are two copies of
+    %% the engine
+    Left = binary:copy(More),
+    erlang:garbage_collect(),
+    Cells = unpack_cells(Blocks, Left, Unpack, {StartCells, #{}}),
     {Cells, NextId, Shapes1, Realms1, with_changes(StartRest, Rest)}.
+
+unpack_cells(0, _, _, {Arena, _}) -> Arena;
+unpack_cells(N, Bytes, Unpack, Acc) ->
+    leave_behind(N),
+    {Block, More} = read_part(Bytes),
+    unpack_cells(N - 1, More, Unpack, lists:foldl(Unpack, Acc, Block)).
+
+%% often enough that what is left behind never adds up to much, and the heap only
+%% grows to what the engine takes
+leave_behind(N) ->
+    N rem 4 =:= 0 andalso erlang:garbage_collect(self(), [{type, minor}]).
 
 %% of arc's build, and of everything in an engine that has run nothing. One
 %% without builtins has nothing of its own that could differ
@@ -374,9 +399,7 @@ unpack_code(_) -> error(badarg).
 
 unpack_blocks(0, Bytes, _, _, Code) -> {Code, Bytes};
 unpack_blocks(N, Bytes, Literals, Values, Code) ->
-    %% often enough that what is left behind never adds up to much, and the heap
-    %% only grows to what the engine takes
-    _ = N rem 4 =:= 0 andalso erlang:garbage_collect(self(), [{type, minor}]),
+    leave_behind(N),
     {Templates, More} = read_part(Bytes),
     Block = lists:foldl(
         fun(T, Block) -> [unpack_template(T, Literals, Values, Code, Block) | Block] end,

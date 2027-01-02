@@ -33,8 +33,12 @@ import gleam/result
 import gleam/string
 import spark/async_hooks
 import spark/builtin.{type Builtin, Builtin}
+import spark/facts.{type Facts}
 import spark/inspect_natives
-import spark/io.{type Answer, type Failure, type Io, type ReplySlip, Failure}
+import spark/io.{
+  type Answer, type Failure, type Io, type ReplySlip, type Want, AboutMachine,
+  Failure, Io,
+}
 import spark/js
 import spark/natives
 
@@ -56,6 +60,8 @@ pub opaque type Runtime(host) {
 type Core {
   Core(
     register: JsVal,
+    load: JsVal,
+    start: JsVal,
     require: JsVal,
     install_globals: JsVal,
     run_commonjs: JsVal,
@@ -95,170 +101,196 @@ const runtime_specifier = "spark:runtime"
 
 const core_specifiers = ["spark:loop", "spark:errors", "spark:internal"]
 
-/// an engine with spark's own js compiled into it and none of it run
+/// builtins that are set up and wait for a program
 ///
-/// it knows nothing about a machine, so one of these can be made once and
-/// every runtime started from it skips the parsing and compiling
-pub opaque type Compiled(host) {
-  Compiled(
+/// of its host it knows only what the Machine facts say, so one of these can be
+/// made once, and every runtime started from it skips the compiling and the
+/// setting up
+pub opaque type Prepared(host) {
+  Prepared(
     engine: Engine(host),
-    bootstrap: JsVal,
-    // keyed by what gives the source. A builtin with any other source compiles
-    // on first use
-    factories: Dict(fn() -> String, JsVal),
+    core: Core,
+    builtins: List(Builtin(host)),
+    // where the engine's table of host functions has the first of spark's
+    first_function: Int,
   )
 }
 
-const shipped_sources = [
-  #("spark:errors", js.errors),
-  #("spark:internal", js.internal),
-  #("node:async_hooks", js.async_hooks),
-  #("node:timers", js.timers),
-  #("node:timers/promises", js.timers_promises),
-  #("node:fs", js.fs),
-  #("node:fs/promises", js.fs_promises),
-  #("node:process", js.process),
-  #("node:os", js.os),
-  #("spark:encoding", js.encoding),
-  #("node:perf_hooks", js.perf_hooks),
-  #("spark:global", js.global),
-  #("spark:domexception", js.domexception),
-  #("spark:dom_events", js.dom_events),
-  #("node:buffer", js.buffer),
-  #("node:path", js.path),
-  #("node:path/posix", js.path_posix),
-  #("node:path/win32", js.path_win32),
-  #("node:net", js.net),
-  #("spark:querystring", js.querystring_internal),
-  #("node:querystring", js.querystring),
-  #("node:url", js.url),
-  #("node:events", js.events),
-  #("node:string_decoder", js.string_decoder),
-  #("node:util", js.util),
-  #("node:stream", js.stream),
-  #("node:stream/promises", js.stream_promises),
-  #("node:stream/iter", js.stream_iter),
-  #("node:zlib/iter", js.zlib_iter),
-  #("node:stream/consumers", js.stream_consumers),
-  #("spark:structured_clone", js.structured_clone),
-  #("node:zlib", js.zlib),
-  #("node:util/types", js.util_types),
-  #("node:tty", js.tty),
-  #("node:tls", js.tls),
-  #("node:stream/web", js.web_streams),
-  #("spark:blob", js.blob),
-  #("spark:fetch", js.fetch),
-  #("node:crypto", js.crypto),
-  #("node:assert", js.assertion),
-  #("node:assert/strict", js.assertion_strict),
-  #("node:console", js.console),
-  #("node:diagnostics_channel", js.diagnostics_channel),
-  #("node:module", js.module),
-  #("node:dns/promises", js.dns_promises),
-  #("node:dns", js.dns),
-  #("node:dgram", js.dgram),
-  #("node:constants", js.constants),
-  #("node:sys", js.sys),
-  #("node:readline/promises", js.readline_promises),
-  #("node:readline", js.readline),
-  #("node:punycode", js.punycode),
-  #("node:domain", js.domain),
-  #("node:cluster", js.cluster),
-  #("node:child_process", js.child_process),
-  #("spark:handles", js.handles),
-  #("node:worker_threads", js.worker_threads),
-  #("spark:dns_packets", js.dns_packets),
-  #("spark:module_wrap", js.module_wrap),
-  #("spark:cjs_lexer", js.cjs_lexer),
-  #("spark:minimatch", js.minimatch),
-  #("node:https", js.https),
-  #("node:http", js.http),
-  #("spark:http_parser", js.http_parser),
-  #("node:vm", js.vm),
-  #("spark:contextify", js.contextify),
-  #("node:test/reporters", js.test_reporters),
-  #("node:test", js.test_runner),
-  #("node:v8", js.v8),
-  #("spark:serdes", js.serdes),
-]
+// what nearly every program uses, if the embedder has it. These may ask for
+// nothing but AboutMachine before the program starts
+const loaded_ahead = ["node:module", "node:process", "node:console", "node:fs"]
+
+type Saved {
+  Saved(core: Core, specifiers: List(String), first_function: Int)
+}
 
 @external(erlang, "erlang", "term_to_binary")
-fn pack(functions: List(JsVal)) -> BitArray
+fn pack(saved: Saved) -> BitArray
 
 @external(erlang, "erlang", "binary_to_term")
-fn unpack(data: BitArray) -> List(JsVal)
+fn unpack(data: BitArray) -> Saved
 
-/// a Compiled as bytes, which `load` reads back much faster than `compile`
+/// a Prepared as bytes, which `load` reads back much faster than `prepare`
 /// makes a new one. `build` is what the host tells builds of spark and arc apart
 /// by
 pub fn save(
-  compiled: Compiled(host),
+  prepared: Prepared(host),
   build build: BitArray,
 ) -> Result(BitArray, snapshot.SnapshotError) {
-  use image <- result.map(engine.serialize_with_builtins(
-    compiled.engine,
-    build:,
-  ))
-  let factories =
-    list.filter_map(shipped_sources, fn(shipped) {
-      dict.get(compiled.factories, shipped.1)
-    })
-  let functions = pack([compiled.bootstrap, ..factories])
-  <<bit_array.byte_size(functions):32, functions:bits, image:bits>>
+  let Prepared(engine:, core:, builtins:, first_function:) = prepared
+  use image <- result.map(engine.serialize_with_builtins(engine, build:))
+  let saved =
+    pack(Saved(core:, specifiers: specifiers(builtins), first_function:))
+  <<bit_array.byte_size(saved):32, saved:bits, image:bits>>
 }
 
 /// `data` has to come from `save` in the very same build of spark and arc, which
-/// only `build` shows. As with any erlang term, never load what someone else
-/// could have written
+/// only `build` shows, and the builtins have to be the same as well. As with any
+/// erlang term, never load what someone else could have written
 pub fn load(
   data: BitArray,
+  builtins: List(Builtin(host)),
   build build: BitArray,
-) -> Result(Compiled(host), snapshot.DeserializeError) {
-  let assert <<size:32, functions:bytes-size(size), image:bits>> = data
-  let assert [bootstrap, ..factories] = unpack(functions)
+) -> Result(Prepared(host), snapshot.DeserializeError) {
+  let assert <<size:32, saved:bytes-size(size), image:bits>> = data
+  let Saved(core:, specifiers: prepared, first_function:) = unpack(saved)
+  let assert True = prepared == specifiers(builtins)
+    as "spark.load takes the builtins that were prepared"
   use engine <- result.map(engine.deserialize_with_builtins(
     image,
     host_hooks.none(),
     build:,
   ))
-  let factories =
-    list.map2(shipped_sources, factories, fn(shipped, factory) {
-      #(shipped.1, factory)
-    })
-    |> dict.from_list
-  Compiled(engine:, bootstrap:, factories:)
+  Prepared(engine:, core:, builtins:, first_function:)
 }
 
 /// the same with its engine shared, see `engine.share`. Runtimes started from it
-/// then all use the one copy of spark's js
-pub fn share(compiled: Compiled(host), name: String) -> Compiled(host) {
-  Compiled(..compiled, engine: engine.share(compiled.engine, name))
+/// then all use the one copy of what they have in common
+pub fn share(prepared: Prepared(host), name: String) -> Prepared(host) {
+  Prepared(..prepared, engine: engine.share(prepared.engine, name))
 }
 
-/// compiles the js of every builtin spark ships, without installing or
-/// running any of it
-pub fn compile(eng: Engine(host)) -> Result(Compiled(host), StartError) {
-  use compiled <- result.try(compile_bootstrap(eng))
-  use compiled, #(name, source) <- list.try_fold(shipped_sources, compiled)
-  use #(factory, eng) <- result.map(compile_function(
-    compiled.engine,
-    name,
-    "(function (exports, require, module, native) {\n" <> source() <> "\n})",
+/// compiles the js of these builtins and sets them up, as far as that goes
+/// without a program. `machine` is the Machine facts, and the host is asked for
+/// nothing: a builtin that asks for anything else while it loads can't be
+/// prepared, and ends this with a panic
+pub fn prepare(
+  eng: Engine(host),
+  builtins: List(Builtin(host)),
+  machine: Facts,
+) -> Result(Prepared(host), StartError) {
+  use Nil <- result.try(check(builtins))
+  let first_function = function_count(eng)
+  use #(bootstrap, eng) <- result.try(compile_bootstrap(eng))
+  use #(factories, eng) <- result.try(compile_sources(eng, with_own(builtins)))
+  let io = only_the_machine(machine)
+  use rt <- result.try(boot(without_host(eng), bootstrap, io))
+  use rt <- result.try(set_up(rt, builtins, factories))
+  use rt <- result.try(
+    list.filter(builtins, fn(builtin) {
+      list.contains(loaded_ahead, builtin.specifier)
+    })
+    |> list.try_fold(rt, fn(rt, builtin) {
+      setup_call(rt, builtin, rt.core.load, [mk_string(builtin.specifier)])
+    }),
+  )
+  let made = function_count(rt.engine) - first_function
+  case made == list.length(host_functions(builtins, io)) {
+    True ->
+      Ok(Prepared(
+        engine: engine.collect_garbage(rt.engine),
+        core: rt.core,
+        builtins:,
+        first_function:,
+      ))
+    False ->
+      Error(BootstrapFailed(
+        "a builtin made host functions as it loaded, which a start can't replace",
+      ))
+  }
+}
+
+/// `start`, from builtins that are already set up
+pub fn start_prepared(
+  prepared: Prepared(host),
+  io: Io,
+) -> Result(Runtime(host), StartError) {
+  let Prepared(engine:, core:, builtins:, first_function:) = prepared
+  let #(Nil, engine) =
+    engine.with_context(ask_host(engine, io), fn(ctx) {
+      let functions = host_functions(builtins, io)
+      #(Nil, host.replace_functions(ctx, from: first_function, with: functions))
+    })
+  begin(Runtime(
+    engine: with_require(engine, core),
+    core:,
+    builtins: exports(builtins),
+    io:,
   ))
-  Compiled(
-    ..compiled,
-    engine: eng,
-    factories: dict.insert(compiled.factories, source, factory),
+}
+
+fn function_count(eng: Engine(host)) -> Int {
+  let #(count, _eng) =
+    engine.with_context(eng, fn(ctx) { #(host.function_count(ctx), ctx) })
+  count
+}
+
+// every host function that boot and set_up make, in the order they make them in
+fn host_functions(
+  builtins: List(Builtin(host)),
+  io: Io,
+) -> List(host.HostFn(host)) {
+  let natives = {
+    use builtin <- list.flat_map(with_own(builtins))
+    use native <- list.map(builtin.natives(io))
+    native.call
+  }
+  [enqueue_microtask, ..natives]
+}
+
+// there is no program yet that an answer could be for, and one that was given
+// now would be every later program's
+fn only_the_machine(machine: Facts) -> Io {
+  Io(
+    now: fn(want) {
+      case want {
+        AboutMachine -> Ok(io.Facts(machine))
+        _ -> too_early(want)
+      }
+    },
+    later: fn(want, _slip) { too_early(want) },
   )
 }
 
-fn compile_bootstrap(eng: Engine(host)) -> Result(Compiled(host), StartError) {
-  use #(bootstrap, eng) <- result.map(compile_function(
+fn too_early(want: Want) -> a {
+  panic as {
+    "spark.prepare can't answer "
+    <> string.inspect(want)
+    <> ", which a builtin asked for as it loaded"
+  }
+}
+
+// each builtin's factory by its specifier
+fn compile_sources(
+  eng: Engine(host),
+  builtins: List(Builtin(host)),
+) -> Result(#(Dict(String, JsVal), Engine(host)), StartError) {
+  use #(factories, eng), Builtin(specifier:, source:, ..) <- list.try_fold(
+    builtins,
+    #(dict.new(), eng),
+  )
+  use #(factory, eng) <- result.map(compile_function(
     eng,
-    "spark:bootstrap",
-    js.bootstrap(),
+    specifier,
+    "(function (exports, require, module, native) {\n" <> source() <> "\n})",
   ))
-  Compiled(engine: eng, bootstrap:, factories: dict.new())
+  #(dict.insert(factories, specifier, factory), eng)
+}
+
+fn compile_bootstrap(
+  eng: Engine(host),
+) -> Result(#(JsVal, Engine(host)), StartError) {
+  compile_function(eng, "spark:bootstrap", js.bootstrap())
 }
 
 // source is one function expression, and the engine keeps the function alive
@@ -307,27 +339,54 @@ pub fn start(
   builtins: List(Builtin(host)),
   io: Io,
 ) -> Result(Runtime(host), StartError) {
-  use compiled <- result.try(compile_bootstrap(eng))
-  start_compiled(compiled, builtins, io)
+  use Nil <- result.try(check(builtins))
+  use #(bootstrap, eng) <- result.try(compile_bootstrap(eng))
+  use rt <- result.try(boot(ask_host(eng, io), bootstrap, io))
+  use rt <- result.try(begin(rt))
+  // each source compiles when something first requires it
+  set_up(rt, builtins, dict.new())
 }
 
-/// `start`, from an engine whose spark js is already compiled
-pub fn start_compiled(
-  compiled: Compiled(host),
+// from here on js may ask the host about the program
+fn begin(rt: Runtime(host)) -> Result(Runtime(host), StartError) {
+  case
+    engine.call_with(rt.engine, rt.core.start, mk_undefined(), [], drain(rt))
+  {
+    #(Returned(_), eng) -> Ok(Runtime(..rt, engine: eng))
+    #(Threw(thrown), eng) ->
+      Error(BootstrapFailed(engine.format_error(eng, thrown)))
+  }
+}
+
+fn set_up(
+  rt: Runtime(host),
   builtins: List(Builtin(host)),
-  io: Io,
+  factories: Dict(String, JsVal),
 ) -> Result(Runtime(host), StartError) {
-  use Nil <- result.try(check(builtins))
-  use rt <- result.try(boot(compiled, io))
   let register = fn(rt, builtin, hidden) {
-    register(rt, builtin, io, compiled.factories, hidden:)
+    register(rt, builtin, factories, hidden:)
   }
   use rt <- result.try(register(rt, errors_builtin(), True))
   use rt <- result.try(register(rt, internal_builtin(), True))
   use rt <- result.try(
     list.try_fold(builtins, rt, fn(rt, builtin) { register(rt, builtin, False) }),
   )
-  list.try_fold(builtins, rt, install_globals)
+  use rt <- result.map(list.try_fold(builtins, rt, install_globals))
+  Runtime(..rt, builtins: exports(builtins))
+}
+
+fn exports(builtins: List(Builtin(host))) -> Dict(String, List(String)) {
+  list.map(builtins, fn(builtin) { #(builtin.specifier, builtin.exports) })
+  |> dict.from_list
+}
+
+fn specifiers(builtins: List(Builtin(host))) -> List(String) {
+  list.map(builtins, fn(builtin) { builtin.specifier })
+}
+
+// in the order that they are registered in
+fn with_own(builtins: List(Builtin(host))) -> List(Builtin(host)) {
+  [errors_builtin(), internal_builtin(), ..builtins]
 }
 
 // node-style errors for the bundled js. Only builtins can require it
@@ -367,7 +426,7 @@ fn internal_builtin() -> Builtin(host) {
 }
 
 fn check(builtins: List(Builtin(host))) -> Result(Nil, StartError) {
-  let specifiers = list.map(builtins, fn(builtin) { builtin.specifier })
+  let specifiers = specifiers(builtins)
   use Nil <- result.try(case duplicate(specifiers) {
     Some(specifier) -> Error(DuplicateBuiltin(specifier:))
     None -> Ok(Nil)
@@ -395,17 +454,25 @@ fn duplicate(specifiers: List(String)) -> Option(String) {
   }
 }
 
-fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
-  let eng = ask_host(compiled.engine, io)
-  let #(enqueue_microtask, eng) =
+fn enqueue_microtask(
+  ctx: host.Context(host),
+  args: List(JsVal),
+  _this: JsVal,
+) -> #(Result(JsVal, JsVal), host.Context(host)) {
+  #(Ok(mk_undefined()), host.queue_microtask(ctx, host.first_arg(args)))
+}
+
+fn boot(
+  eng: Engine(host),
+  bootstrap: JsVal,
+  io: Io,
+) -> Result(Runtime(host), StartError) {
+  let #(enqueue, eng) =
     engine.with_context(eng, fn(ctx) {
-      use ctx, args, _this <- host.function(ctx, "enqueueMicrotask", 1)
-      #(Ok(mk_undefined()), host.queue_microtask(ctx, host.first_arg(args)))
+      host.function(ctx, "enqueueMicrotask", 1, enqueue_microtask)
     })
-  use #(core, eng) <- result.try(
-    case
-      engine.call(eng, compiled.bootstrap, mk_undefined(), [enqueue_microtask])
-    {
+  use #(core, eng) <- result.map(
+    case engine.call(eng, bootstrap, mk_undefined(), [enqueue]) {
       #(Returned(core), eng) -> Ok(#(core, eng))
       #(Threw(thrown), eng) ->
         Error(BootstrapFailed(engine.format_error(eng, thrown)))
@@ -421,6 +488,8 @@ fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
         rt_obj.get_prop(st, core, key.canonical(name))
       }
       let #(register, st) = get(st, "register")
+      let #(load, st) = get(st, "load")
+      let #(start, st) = get(st, "start")
       let #(require, st) = get(st, "require")
       let #(install_globals, st) = get(st, "installGlobals")
       let #(run_commonjs, st) = get(st, "runCommonJs")
@@ -437,6 +506,8 @@ fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
       let core =
         Core(
           register:,
+          load:,
+          start:,
           require:,
           install_globals:,
           run_commonjs:,
@@ -453,11 +524,29 @@ fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
         )
       #(core, host.Context(..ctx, agent: st))
     })
-  let eng =
-    engine.register_host_module(eng, runtime_specifier, [
-      #("require", core.require),
-    ])
-  Ok(Runtime(engine: eng, core:, builtins: dict.new(), io:))
+  Runtime(engine: with_require(eng, core), core:, builtins: dict.new(), io:)
+}
+
+// how the shims of the builtins that es modules import get at them
+fn with_require(eng: Engine(host), core: Core) -> Engine(host) {
+  engine.register_host_module(eng, runtime_specifier, [
+    #("require", core.require),
+  ])
+}
+
+// until a program starts there are no clocks or random numbers either, and a
+// module that reads one as it loads would give every program the same
+fn without_host(eng: Engine(host)) -> Engine(host) {
+  engine.with_host_hooks(
+    eng,
+    HostHooks(
+      ..host_hooks.none(),
+      can_block: engine.host_hooks(eng).can_block,
+      monotonic_now: fn() { too_early(io.Clock) },
+      wall_clock_ms: fn() { too_early(io.TimeOfDay) },
+      random: fn() { too_early(io.AnyFraction) },
+    ),
+  )
 }
 
 // the engine reads and writes through `Io` too, whatever hooks it came with.
@@ -519,18 +608,17 @@ fn ask_host(eng: Engine(host), io: Io) -> Engine(host) {
 fn register(
   rt: Runtime(host),
   builtin: Builtin(host),
-  io: Io,
-  factories: Dict(fn() -> String, JsVal),
+  factories: Dict(String, JsVal),
   hidden hidden: Bool,
 ) -> Result(Runtime(host), StartError) {
-  let #(source, factory) = case dict.get(factories, builtin.source) {
+  let #(source, factory) = case dict.get(factories, builtin.specifier) {
     Ok(factory) -> #(mk_undefined(), factory)
     Error(Nil) -> #(mk_string(builtin.source()), mk_undefined())
   }
   let #(args, eng) =
     engine.with_context(rt.engine, fn(ctx) {
       let #(natives, ctx) =
-        list.fold(builtin.natives(io), #([], ctx), fn(acc, native) {
+        list.fold(builtin.natives(rt.io), #([], ctx), fn(acc, native) {
           let #(natives, ctx) = acc
           let host.HostMethod(name:, arity:, call:) = native
           let #(function, ctx) = host.function(ctx, name, arity, call)
@@ -558,15 +646,7 @@ fn register(
       )
     })
   let rt = Runtime(..rt, engine: eng)
-  use rt <- result.map(setup_call(rt, builtin, rt.core.register, args))
-  case hidden {
-    True -> rt
-    False ->
-      Runtime(
-        ..rt,
-        builtins: dict.insert(rt.builtins, builtin.specifier, builtin.exports),
-      )
-  }
+  setup_call(rt, builtin, rt.core.register, args)
 }
 
 fn install_globals(

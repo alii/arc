@@ -11,9 +11,18 @@ pub fn bootstrap() -> String {
   const ticks = [];
   let unfinished;
 
+  let started = false;
+  const starts = [];
+
   const loop = {
     addSource(source) {
       sources.push(source);
+    },
+    // for what depends on the program. Modules can be loaded before there is one,
+    // and nothing may be asked of the host until then, but what its machine is
+    atStart(run) {
+      if (started) run();
+      else starts.push(run);
     },
     // runs before promise jobs, once the current js has returned. A tick is a
     // function, or an object for the `runTick` of node:process
@@ -261,8 +270,16 @@ pub fn bootstrap() -> String {
     };
   }
 
+  function start() {
+    started = true;
+    for (const run of starts.splice(0)) run();
+  }
+
   return {
     register,
+    start,
+    // for a builtin that most programs will want
+    load,
     require,
     runCommonJs,
     runMain,
@@ -1735,7 +1752,7 @@ const shims = {
   // node runs this once at startup
   afterLoad: {
     \"internal/util/debuglog\": (debuglog) =>
-      debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG),
+      loop.atStart(() => debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG)),
   },
   process: processForFiles,
   primordials,
@@ -1983,6 +2000,9 @@ function getOptionsAsFlagsFromBinding() {
 function getOptionValue(name) {
   if (givenOptions === undefined) {
     const real = optional(\"node:process\");
+    if (real !== undefined && real.execArgv === undefined) {
+      throw new Error(`${name} was read before the program started`);
+    }
     const fromEnv = real?.env?.NODE_OPTIONS?.match(/\\S+/g) ?? [];
     givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
   }
@@ -9866,7 +9886,10 @@ pub fn timers() -> String {
 const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 
-const startedAt = native.now();
+let startedAt;
+loop.atStart(() => {
+  startedAt = native.now();
+});
 const now = () => native.now() - startedAt;
 
 // node counts these in arrays its native side can read
@@ -23879,8 +23902,11 @@ pub fn process() -> String {
 // lib/internal/process files, over the natives here
 
 const loop = require(\"spark:loop\");
-const given = native.facts();
-const startedAt = native.now();
+const machine = native.machine();
+// what the host says about the program, and when that began. Neither is known
+// until the program starts
+let given;
+let startedAt;
 
 // node's process is an EventEmitter two steps up. Its prototype is an object
 // named process, whose own prototype is EventEmitter's
@@ -23917,14 +23943,14 @@ loop.runTick = ({ callback, args, context }) => {
   native.setContext(prior);
 };
 
-fixed(\"version\", given.version);
-fixed(\"versions\", Object.freeze(given.versions));
-fixed(\"arch\", given.arch);
-fixed(\"platform\", given.platform);
+fixed(\"version\", machine.version);
+fixed(\"versions\", Object.freeze(machine.versions));
+fixed(\"arch\", machine.arch);
+fixed(\"platform\", machine.platform);
 fixed(\"release\", {
   name: \"node\",
-  sourceUrl: `https://nodejs.org/download/release/${given.version}/node-${given.version}.tar.gz`,
-  headersUrl: `https://nodejs.org/download/release/${given.version}/node-${given.version}-headers.tar.gz`,
+  sourceUrl: `https://nodejs.org/download/release/${machine.version}/node-${machine.version}.tar.gz`,
+  headersUrl: `https://nodejs.org/download/release/${machine.version}/node-${machine.version}-headers.tar.gz`,
 });
 fixed(\"moduleLoadList\", []);
 Object.defineProperty(process, Symbol.toStringTag, {
@@ -23935,7 +23961,7 @@ Object.defineProperty(process, Symbol.toStringTag, {
 });
 
 // like node's, setting a variable turns its value into a string
-process.env = new Proxy(given.env, {
+const variables = {
   set(target, name, value) {
     if (typeof name === \"symbol\" || typeof value === \"symbol\") {
       throw new TypeError(\"Cannot convert a Symbol value to a string\");
@@ -23963,18 +23989,16 @@ process.env = new Proxy(given.env, {
       \"'process.env' only accepts a configurable, writable, and enumerable data descriptor\",
     );
   },
-});
+};
+process.env = undefined;
 process.title = \"node\";
-process.argv = given.argv;
-process.execArgv = given.execArgv;
-fixed(\"pid\", given.pid);
-process.ppid = given.ppid;
-process.execPath = given.execPath;
+process.argv = undefined;
+process.execArgv = undefined;
+fixed(\"pid\", undefined);
+process.ppid = undefined;
+process.execPath = undefined;
 process.debugPort = 9229;
-Object.defineProperty(process, \"argv0\", {
-  value: given.argv0,
-  enumerable: true,
-});
+fixed(\"argv0\", undefined);
 process.nextTick = nextTick;
 process._tickCallback = () => {};
 process.emitWarning = function emitWarning(...args) {
@@ -24002,8 +24026,22 @@ function optional(specifier) {
 
 // the directory and umask the program sees. Only scripts can change them, so
 // they live here and node:fs takes them into account
-let directory = given.cwd;
-let umask = given.umask;
+let directory;
+let umask;
+
+loop.atStart(() => {
+  given = native.facts();
+  startedAt = native.now();
+  process.env = new Proxy(given.env, variables);
+  process.argv = given.argv;
+  process.execArgv = given.execArgv;
+  fixed(\"pid\", given.pid);
+  process.ppid = given.ppid;
+  process.execPath = given.execPath;
+  Object.defineProperty(process, \"argv0\", { value: given.argv0, configurable: false });
+  directory = given.cwd;
+  umask = given.umask;
+});
 
 function lost(syscall, code) {
   return typeof code === \"string\"
@@ -24908,7 +24946,7 @@ Object.defineProperty(process, \"config\", {
         coverage: false,
         debug_nghttp2: false,
         debug_node: false,
-        host_arch: given.arch,
+        host_arch: machine.arch,
         is_debug: 0,
         napi_build_version: \"10\",
         node_builtin_shareable_builtins: [],
@@ -24929,7 +24967,7 @@ Object.defineProperty(process, \"config\", {
         openssl_is_fips: false,
         shlib_suffix: \"so.147\",
         single_executable_application: false,
-        target_arch: given.arch,
+        target_arch: machine.arch,
         ubsan: 0,
         v8_enable_i18n_support: 0,
         v8_enable_inspector: 0,
@@ -24940,7 +24978,7 @@ Object.defineProperty(process, \"config\", {
 process.dlopen = function dlopen() {
   throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"process.dlopen\");
 };
-// seconds since this module was first loaded
+// seconds since the program started
 process.uptime = function uptime() {
   return (native.now() - startedAt) / 1000;
 };
@@ -25040,7 +25078,7 @@ Object.defineProperty(process, \"allowedNodeEnvironmentFlags\", {
   configurable: true,
 });
 
-const hasCrypto = Boolean(given.versions.openssl);
+const hasCrypto = Boolean(machine.versions.openssl);
 Object.defineProperty(process, \"features\", {
   enumerable: true,
   value: {
@@ -25558,12 +25596,14 @@ process.binding = function binding(name) {
 };
 process._linkedBinding = process.binding;
 
-if (
-  process.env.NODE_NO_WARNINGS !== \"1\" &&
-  internal.find(\"internal/options\").getOptionValue(\"--warnings\")
-) {
-  process.on(\"warning\", (warning) => load(\"internal/process/warning\").onWarning(warning));
-}
+loop.atStart(() => {
+  if (
+    process.env.NODE_NO_WARNINGS !== \"1\" &&
+    internal.find(\"internal/options\").getOptionValue(\"--warnings\")
+  ) {
+    process.on(\"warning\", (warning) => load(\"internal/process/warning\").onWarning(warning));
+  }
+});
 "
 }
 
@@ -25571,7 +25611,10 @@ pub fn os() -> String {
   "\"use strict\";
 
 const internal = require(\"spark:internal\");
-const given = native.facts();
+const machine = native.machine();
+let facts;
+// what the host says about the system, once something wants to know
+const given = () => (facts ??= native.facts());
 
 // what node reports for os.constants on each platform. The numbers are that
 // platform's conventions, so we don't read any of them from the machine
@@ -25853,7 +25896,7 @@ const constantsFor = {
   },
 };
 
-const constants = constantsFor[given.platform];
+const constants = constantsFor[machine.platform];
 // node's can't be changed, other than the objects they're in
 Object.freeze(constants.signals);
 for (const object of [constants, ...Object.values(constants)]) {
@@ -25869,7 +25912,7 @@ function reader(read) {
   read[Symbol.toPrimitive] = () => read();
   return read;
 }
-const fact = (value) => reader(() => value);
+const fact = (name) => reader(() => given()[name]);
 
 // a program can say with its environment where some folders are
 const setTo = (...names) => {
@@ -25879,7 +25922,7 @@ const setTo = (...names) => {
 };
 
 function tmpdir() {
-  const path = setTo(\"TMPDIR\", \"TMP\", \"TEMP\") ?? given.tmpdir;
+  const path = setTo(\"TMPDIR\", \"TMP\", \"TEMP\") ?? given().tmpdir;
   return path.length > 1 && path.endsWith(\"/\") ? path.slice(0, -1) : path;
 }
 
@@ -25914,11 +25957,11 @@ function setPriority(pid, priority) {
 function userInfo(options) {
   if (typeof options !== \"object\") options = null;
   const user = {
-    uid: given.uid,
-    gid: given.gid,
-    username: given.username,
-    homedir: given.homedir,
-    shell: given.shell,
+    uid: given().uid,
+    gid: given().gid,
+    username: given().username,
+    homedir: given().homedir,
+    shell: given().shell,
   };
   if (options?.encoding === \"buffer\") {
     const { Buffer } = require(\"node:buffer\");
@@ -25968,26 +26011,26 @@ function networkInterfaces() {
 }
 
 module.exports = {
-  arch: fact(given.arch),
-  availableParallelism: fact(given.parallelism),
+  arch: reader(() => machine.arch),
+  availableParallelism: fact(\"parallelism\"),
   cpus: () => native.load().cpus,
-  endianness: fact(given.endianness),
+  endianness: reader(() => machine.endianness),
   freemem: reader(() => native.load().free),
   getPriority,
-  homedir: reader(() => setTo(\"HOME\") ?? given.homedir),
-  hostname: fact(given.hostname),
+  homedir: reader(() => setTo(\"HOME\") ?? given().homedir),
+  hostname: fact(\"hostname\"),
   loadavg: () => native.load().averages,
   networkInterfaces,
-  platform: fact(given.platform),
-  release: fact(given.release),
+  platform: reader(() => machine.platform),
+  release: fact(\"release\"),
   setPriority,
   tmpdir: reader(tmpdir),
   totalmem: reader(() => native.load().total),
-  type: fact(given.platform === \"darwin\" ? \"Darwin\" : \"Linux\"),
+  type: reader(() => (machine.platform === \"darwin\" ? \"Darwin\" : \"Linux\")),
   userInfo,
   uptime: reader(() => native.load().uptime),
-  version: fact(given.version),
-  machine: fact(given.machine),
+  version: fact(\"version\"),
+  machine: fact(\"machine\"),
 };
 
 Object.defineProperties(module.exports, {
@@ -26258,10 +26301,15 @@ const {
   validateString,
 } = require(\"spark:errors\");
 const { DOMException } = require(\"spark:domexception\");
+const loop = require(\"spark:loop\");
 const { now, wallClock } = native;
 
-const startedAt = now();
-const timeOrigin = wallClock();
+let startedAt;
+let timeOrigin;
+loop.atStart(() => {
+  startedAt = now();
+  timeOrigin = wallClock();
+});
 const sinceStart = () => now() - startedAt;
 
 const kSkipThrow = Symbol(\"skipThrow\");
@@ -26879,11 +26927,15 @@ pub fn dom_events() -> String {
 // lib/internal/abort_controller.js, and a MessageEvent, which node gets from
 // undici
 
+const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 const { validateObject } = internal.load(\"internal/validators\");
 const { codes } = internal.load(\"internal/errors\");
 
-const startedAt = native.now();
+let startedAt;
+loop.atStart(() => {
+  startedAt = native.now();
+});
 
 const load = internal.port(require, {
   \"internal/event_target\": function (module, exports, require, process, primordials, internalBinding) {
@@ -77581,7 +77633,6 @@ const gated = {
   \"stream/iter\": \"--experimental-stream-iter\",
   \"zlib/iter\": \"--experimental-stream-iter\",
 };
-const isOpen = (id) => gated[id] === undefined || getOptionValue(gated[id]);
 
 const bare = (name) => (name.startsWith(\"node:\") ? name.slice(5) : name);
 
@@ -77604,7 +77655,6 @@ class BuiltinModule {
     loop.modules
       .names()
       .filter((name) => name.startsWith(\"node:\"))
-      .filter((name) => isOpen(bare(name)))
       .map((name) => [bare(name), new BuiltinModule(bare(name))]),
   );
   constructor(id) {
@@ -84994,8 +85044,14 @@ import.meta.done();
 const loader = load(\"internal/modules/cjs/loader\");
 const { Module } = loader;
 const { privateSymbols } = internal.internalBinding(\"util\");
-loader.initializeCJS();
-load(\"internal/modules/esm/utils\").initializeESM(false);
+const { initializeESM } = load(\"internal/modules/esm/utils\");
+loop.atStart(() => {
+  for (const id in gated) {
+    if (!getOptionValue(gated[id])) BuiltinModule.map.delete(id);
+  }
+  loader.initializeCJS();
+  initializeESM(false);
+});
 const { runEntryPointWithESMLoader } = load(\"internal/modules/run_main\");
 
 // runs a program whose source the embedder has already read
