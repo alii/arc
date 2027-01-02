@@ -5,10 +5,8 @@
 
 const loop = require("spark:loop");
 const machine = native.machine();
-// what the host says about the program, and when that began. Neither is known
-// until the program starts
+// what the host says about the program, which isn't known until it starts
 let given;
-let startedAt;
 
 // node's process is an EventEmitter two steps up. Its prototype is an object
 // named process, whose own prototype is EventEmitter's
@@ -133,7 +131,6 @@ let umask;
 
 loop.atStart(() => {
   given = native.facts();
-  startedAt = native.now();
   process.env = new Proxy(given.env, variables);
   process.title = given.argv0;
   process.argv = given.argv;
@@ -688,7 +685,8 @@ const load = internal.port(require, {
       }
     }
 
-    const { arch, platform, version } = process;
+    // node runs this file before any script could change these
+    const { arch, platform, version } = machine;
 
     let refSymbol;
     function ref(maybeRefable) {
@@ -1083,7 +1081,7 @@ process.dlopen = function dlopen() {
 };
 // seconds since the program started
 process.uptime = function uptime() {
-  return (native.now() - startedAt) / 1000;
+  return (native.now() - loop.startedAt.clock) / 1000;
 };
 process._getActiveRequests = () => [];
 process._getActiveHandles = () => [];

@@ -1,7 +1,7 @@
 //// generated from js/*.js by `gleam run -m embed_js`; edit those instead
 
 pub fn bootstrap() -> String {
-  "(function (enqueueMicrotask) {
+  "(function (enqueueMicrotask, lazyGetter) {
   \"use strict\";
 
   const compile = Function;
@@ -15,6 +15,9 @@ pub fn bootstrap() -> String {
   const starts = [];
 
   const loop = {
+    // the program's start by the clock of `native.now`, and by the time of day.
+    // Like all that `atStart` is for, it isn't known before then
+    startedAt: undefined,
     addSource(source) {
       // the timers count what the others do, so that they get their turn too
       if (source.isTimers) sources.unshift(source);
@@ -217,53 +220,95 @@ pub fn bootstrap() -> String {
     return false;
   }
 
-  // node has getters for these for good. Classes are getters too, up to when
-  // something first reads them
-  const accessors = [\"process\", \"Buffer\"];
+  // these are getters for good, and those of the web are named after themselves
+  const web = { named: true, enumerable: true };
+  const accessors = {
+    __proto__: null,
+    process: {},
+    Buffer: {},
+    localStorage: {},
+    // node lists this one. Its tests take that for a leak in a build that, like
+    // spark, has no sqlite
+    sessionStorage: { named: true },
+    navigator: { ...web, readOnly: true },
+    performance: web,
+    crypto: { ...web, readOnly: true, checksThis: true },
+  };
   // and these are the whole of their module's exports
   const wholeModules = [\"process\", \"console\"];
 
   const isClass = (name) => name[0] !== name[0].toLowerCase();
 
-  function installLazily(specifier, name) {
+  const find = (specifier, name) =>
+    wholeModules.includes(name) ? load(specifier) : load(specifier)[name];
+
+  function installAccessor(specifier, name) {
+    const { named, enumerable = false, readOnly, checksThis } = accessors[name];
     let value;
     let known = false;
-    const settle = () =>
-      Object.defineProperty(globalThis, name, {
-        value,
-        writable: true,
-        enumerable: false,
-        configurable: true,
-      });
-    Object.defineProperty(globalThis, name, {
+    const accessor = {
       get() {
+        if (checksThis && this !== globalThis && this != null) {
+          const { ERR_INVALID_THIS } = load(\"spark:internal\").load(\"internal/errors\").codes;
+          throw new ERR_INVALID_THIS(\"nullish or must be the global object\");
+        }
         if (!known) {
-          value = load(specifier);
-          if (!wholeModules.includes(name)) value = value[name];
+          value = find(specifier, name);
           known = true;
-          if (!accessors.includes(name)) settle();
         }
         return value;
       },
       set(replacement) {
         value = replacement;
         known = true;
-        if (!accessors.includes(name)) settle();
       },
+      enumerable,
+      configurable: true,
+    };
+    if (named) {
+      Object.defineProperty(accessor.get, \"name\", { value: `get ${name}` });
+      Object.defineProperty(accessor.set, \"name\", { value: `set ${name}` });
+    }
+    if (readOnly) accessor.set = undefined;
+    Object.defineProperty(globalThis, name, accessor);
+  }
+
+  // scripts can't tell this from a plain property with the value
+  function installLazily(specifier, name) {
+    const settle = (value) => {
+      Object.defineProperty(globalThis, name, {
+        value,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
+      return value;
+    };
+    Object.defineProperty(globalThis, name, {
+      get: lazyGetter(() => settle(find(specifier, name))),
+      set: settle,
       enumerable: false,
       configurable: true,
     });
   }
 
+  Object.defineProperty(globalThis, Symbol.toStringTag, {
+    value: \"global\",
+    configurable: true,
+  });
+
   function installGlobals(specifier, names) {
-    const isLazy = (name) => isClass(name) || wholeModules.includes(name);
-    for (const name of names) if (isLazy(name)) installLazily(specifier, name);
-    names = names.filter((name) => !isLazy(name));
-    if (names.length === 0) return;
+    const rest = [];
+    for (const name of names) {
+      if (name in accessors) installAccessor(specifier, name);
+      else if (isClass(name) || wholeModules.includes(name)) installLazily(specifier, name);
+      else rest.push(name);
+    }
+    if (rest.length === 0) return;
     const exports = load(specifier);
-    for (let i = 0; i < names.length; i++) {
-      Object.defineProperty(globalThis, names[i], {
-        value: exports[names[i]],
+    for (const name of rest) {
+      Object.defineProperty(globalThis, name, {
+        value: exports[name],
         writable: true,
         // like node, list functions and objects but not classes
         enumerable: true,
@@ -284,8 +329,9 @@ pub fn bootstrap() -> String {
     };
   }
 
-  function start() {
+  function start(clock, time) {
     started = true;
+    loop.startedAt = { clock, time };
     for (const run of starts.splice(0)) run();
   }
 
@@ -1188,6 +1234,10 @@ const fsConstants = fixed({
 const ALL_PROPERTIES = 0;
 const ONLY_ENUMERABLE = 2;
 
+// proxies that stand for objects node makes in c++, so they aren't to look like
+// proxies
+const exotics = new WeakSet();
+
 const bindings = {
   __proto__: null,
   types: () => ({
@@ -1224,7 +1274,7 @@ const bindings = {
     isArrayBuffer: kinds(\"array_buffer\"),
     isSharedArrayBuffer: kinds(\"shared_array_buffer\"),
     isAnyArrayBuffer: kinds(\"array_buffer\", \"shared_array_buffer\"),
-    isProxy: kinds(\"proxy\"),
+    isProxy: (value) => kind(value) === \"proxy\" && !exotics.has(value),
     isModuleNamespaceObject: kinds(\"module_namespace\"),
   }),
   util: () => ({
@@ -1255,7 +1305,7 @@ const bindings = {
     markPromiseAsHandled: (promise) => native.markPromiseAsHandled(promise),
     getProxyDetails(proxy, both = true) {
       const details = proxyDetails(proxy);
-      if (details === undefined) return undefined;
+      if (details === undefined || exotics.has(proxy)) return undefined;
       return both ? details : details[0];
     },
     previewEntries(object, isIterator) {
@@ -1345,8 +1395,6 @@ const bindings = {
           \"arrow_message\",
           \"contextify_context\",
           \"decorated\",
-          \"entry_point_module\",
-          \"entry_point_promise\",
           \"exit_info\",
           \"module_circular_visited\",
           \"module_export\",
@@ -1386,7 +1434,9 @@ const bindings = {
       return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
     },
   }),
-  os: () => ({}),
+  os: () => ({
+    getAvailableParallelism: () => optional(\"node:os\").availableParallelism(),
+  }),
   constants: () => ({
     os: optional(\"node:os\")?.constants ?? { signals: {}, errno: {}, priority: {} },
     fs: fsConstants,
@@ -1395,7 +1445,12 @@ const bindings = {
     trace: {},
     internal: { EXTENSIONLESS_FORMAT_JAVASCRIPT: 0, EXTENSIONLESS_FORMAT_WASM: 1 },
   }),
-  config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
+  config: () => ({
+    hasIntl: false,
+    hasInspector: false,
+    noBrowserGlobals: false,
+    getDefaultLocale: () => new Intl.NumberFormat().resolvedOptions().locale,
+  }),
   icu: () => ({}),
   messaging: () => ({
     get DOMException() {
@@ -1676,6 +1731,7 @@ const holders = new Map(
     \"node:zlib\": [\"zlib\"],
     \"spark:blob\": [\"blob\", \"internal/blob\", \"internal/file\"],
     \"spark:dom_events\": [\"internal/abort_controller\", \"internal/event_target\"],
+    \"spark:navigator\": [\"internal/locks\", \"internal/navigator\"],
     \"node:stream/iter\": [
       \"internal/streams/iter/classic\", \"internal/streams/iter/pull\",
       \"internal/streams/iter/types\", \"internal/streams/iter/utils\",
@@ -1777,6 +1833,7 @@ const shims = {
   primordials,
   internalBinding,
   buffer: () => optional(\"node:buffer\") ?? {},
+  \"internal/buffer\": () => ({ FastBuffer: optional(\"node:buffer\")?.Buffer[Symbol.species] }),
   path: () => optional(\"node:path\") ?? {},
   vm: () => optional(\"node:vm\"),
   util: () => ({
@@ -1790,10 +1847,13 @@ const shims = {
   }),
   \"internal/encoding\": () => {
     const has = loop.modules.has(\"spark:encoding\");
-    const { TextEncoder, TextDecoder } = has ? loop.modules.load(\"spark:encoding\") : {};
+    const { TextEncoder, TextDecoder, getEncodingFromLabel } = has
+      ? loop.modules.load(\"spark:encoding\")
+      : {};
     return {
       TextEncoder,
       TextDecoder,
+      getEncodingFromLabel,
       getUtf8Decoder: () => new TextDecoder(),
     };
   },
@@ -1928,7 +1988,7 @@ for (const name of [
   \"experimental-global-navigator\", \"experimental-repl-await\",
   \"experimental-websocket\",
   \"global-search-paths\", \"network-family-autoselection\", \"require-module\",
-  \"warnings\",
+  \"warnings\", \"webstorage\",
 ]) {
   optionDefaults[`--${name}`] = true;
 }
@@ -1964,6 +2024,7 @@ const optionAliases = {
   \"--es-module-specifier-resolution\": \"--experimental-specifier-resolution\",
   \"--experimental-require-module\": \"--require-module\",
   \"--experimental-test-isolation\": \"--test-isolation\",
+  \"--experimental-webstorage\": \"--webstorage\",
   \"--loader\": \"--experimental-loader\",
 };
 
@@ -9660,6 +9721,7 @@ function addBinding(name, make) {
 
 module.exports = {
   transferable,
+  exotics,
   // the classes whose objects c++ would make in node
   hostKinds: [],
   load,
@@ -9899,11 +9961,7 @@ pub fn timers() -> String {
 const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 
-let startedAt;
-loop.atStart(() => {
-  startedAt = native.now();
-});
-const now = () => native.now() - startedAt;
+const now = () => native.now() - loop.startedAt.clock;
 
 // node counts these in arrays its native side can read
 const timeoutInfo = [0];
@@ -23932,10 +23990,8 @@ pub fn process() -> String {
 
 const loop = require(\"spark:loop\");
 const machine = native.machine();
-// what the host says about the program, and when that began. Neither is known
-// until the program starts
+// what the host says about the program, which isn't known until it starts
 let given;
-let startedAt;
 
 // node's process is an EventEmitter two steps up. Its prototype is an object
 // named process, whose own prototype is EventEmitter's
@@ -24060,7 +24116,6 @@ let umask;
 
 loop.atStart(() => {
   given = native.facts();
-  startedAt = native.now();
   process.env = new Proxy(given.env, variables);
   process.title = given.argv0;
   process.argv = given.argv;
@@ -24615,7 +24670,8 @@ const load = internal.port(require, {
       }
     }
 
-    const { arch, platform, version } = process;
+    // node runs this file before any script could change these
+    const { arch, platform, version } = machine;
 
     let refSymbol;
     function ref(maybeRefable) {
@@ -25010,7 +25066,7 @@ process.dlopen = function dlopen() {
 };
 // seconds since the program started
 process.uptime = function uptime() {
-  return (native.now() - startedAt) / 1000;
+  return (native.now() - loop.startedAt.clock) / 1000;
 };
 process._getActiveRequests = () => [];
 process._getActiveHandles = () => [];
@@ -26100,39 +26156,13 @@ const {
   inspect,
 } = require(\"spark:errors\");
 
-const utf8Labels = new Set([
-  \"unicode-1-1-utf-8\",
-  \"unicode11utf8\",
-  \"unicode20utf8\",
-  \"utf8\",
-  \"utf-8\",
-  \"x-unicode20utf8\",
-]);
+// the name of the encoding, or undefined if the label isn't one's
+const getEncodingFromLabel = native.encodingOf;
 
-function trimAsciiWhitespace(label) {
-  let s = 0;
-  let e = label.length;
-  while (
-    s < e &&
-    (label[s] === \"\\u0009\" ||
-      label[s] === \"\\u000a\" ||
-      label[s] === \"\\u000c\" ||
-      label[s] === \"\\u000d\" ||
-      label[s] === \" \")
-  ) {
-    s++;
+function validateOptions(options) {
+  if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
+    throw invalidArgType(\"options\", \"Object\", options);
   }
-  while (
-    e > s &&
-    (label[e - 1] === \"\\u0009\" ||
-      label[e - 1] === \"\\u000a\" ||
-      label[e - 1] === \"\\u000c\" ||
-      label[e - 1] === \"\\u000d\" ||
-      label[e - 1] === \" \")
-  ) {
-    e--;
-  }
-  return label.slice(s, e);
 }
 
 function invalidThis(type) {
@@ -26177,21 +26207,11 @@ class TextEncoder {
 
   // `read` counts string positions the way this engine indexes strings
   #encodeInto(src, dest) {
-    const whole = new Uint8Array(native.encode(src));
-    if (whole.length <= dest.length) {
-      dest.set(whole);
-      return { read: src.length, written: whole.length };
-    }
-    let read = 0;
-    let written = 0;
-    for (const character of src) {
-      const size = native.encode(character).byteLength;
-      if (written + size > dest.length) break;
-      written += size;
-      read += character.length;
-    }
-    dest.set(whole.subarray(0, written));
-    return { read, written };
+    const [buffer, read] = native.encodeUpTo(src, dest.length);
+    const bytes = new Uint8Array(buffer);
+    // a detached one takes nothing
+    if (bytes.length > 0) dest.set(bytes);
+    return { read, written: bytes.length };
   }
 
   get encoding() {
@@ -26214,40 +26234,77 @@ class TextEncoder {
 const empty = new Uint8Array(0);
 
 const kDecoder = Symbol(\"decoder\");
+const kFlags = Symbol(\"flags\");
+const kHandle = Symbol(\"handle\");
 
 class TextDecoder {
   // node marks its decoders this way, and inspect shows it
   [kDecoder] = true;
+  #encoding;
   #fatal;
   #ignoreBOM;
   #bomSeen = false;
-  #pending = empty;
+  // what the last decode call left for the next one, which only the native reads
+  #pending;
 
   constructor(encoding = \"utf-8\", options = {}) {
     encoding = `${encoding}`;
-    if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
-      throw invalidArgType(\"options\", \"Object\", options);
-    }
-    if (
-      !utf8Labels.has(encoding) &&
-      !utf8Labels.has(trimAsciiWhitespace(encoding.toLowerCase()))
-    ) {
+    validateOptions(options);
+    const name = getEncodingFromLabel(encoding);
+    // replacement is an encoding, but not one to decode with
+    if (name === undefined || name === \"replacement\") {
       throw rangeError(
         \"ERR_ENCODING_NOT_SUPPORTED\",
-        `The \"${encoding}\" encoding is not supported`,
+        `The \"${name ?? encoding}\" encoding is not supported`,
       );
     }
+    this.#encoding = name;
     this.#fatal = Boolean(options?.fatal);
     this.#ignoreBOM = Boolean(options?.ignoreBOM);
   }
 
   static #check(decoder) {
-    if (decoder == null || !(#fatal in decoder)) throw invalidThis(\"TextDecoder\");
+    if (decoder?.[kDecoder] !== true) throw invalidThis(\"TextDecoder\");
+  }
+
+  decode(input = empty, options = {}) {
+    TextDecoder.#check(this);
+    validateOptions(options);
+    const stream = Boolean(options?.stream);
+    if (
+      !ArrayBuffer.isView(input) &&
+      !(input instanceof ArrayBuffer) &&
+      !(input instanceof SharedArrayBuffer)
+    ) {
+      throw invalidArgType(\"input\", [\"ArrayBuffer\", \"ArrayBufferView\"], input);
+    }
+
+    const decoded = native.decode(this.#encoding, this.#pending, input, this.#fatal, stream);
+    if (decoded === undefined) {
+      this.#pending = undefined;
+      this.#bomSeen = false;
+      throw typeError(
+        \"ERR_ENCODING_INVALID_ENCODED_DATA\",
+        `The encoded data was not valid for encoding ${this.#encoding}`,
+      );
+    }
+
+    let text = decoded[0];
+    this.#pending = decoded[1];
+    if (!this.#bomSeen && text !== \"\") {
+      // the others have no byte order to mark
+      if (!this.#ignoreBOM && text[0] === \"\\uFEFF\" && this.#encoding.startsWith(\"utf-\")) {
+        text = text.slice(1);
+      }
+      this.#bomSeen = true;
+    }
+    if (!stream) this.#bomSeen = false;
+    return text;
   }
 
   get encoding() {
     TextDecoder.#check(this);
-    return \"utf-8\";
+    return this.#encoding;
   }
 
   get fatal() {
@@ -26255,7 +26312,12 @@ class TextDecoder {
     return this.#fatal;
   }
 
-  [kInspect](depth) {
+  get ignoreBOM() {
+    TextDecoder.#check(this);
+    return this.#ignoreBOM;
+  }
+
+  [kInspect](depth, opts) {
     TextDecoder.#check(this);
     if (typeof depth === \"number\" && depth < 0) return this;
     const constructor = getConstructorOf(this) || TextDecoder;
@@ -26263,63 +26325,29 @@ class TextDecoder {
     obj.encoding = this.encoding;
     obj.fatal = this.fatal;
     obj.ignoreBOM = this.ignoreBOM;
+    if (opts.showHidden) {
+      // how node holds the options for icu, whose converter is the handle
+      obj[kFlags] = (this.fatal ? 2 : 0) | (this.ignoreBOM ? 4 : 0);
+      obj[kHandle] = undefined;
+    }
     return `${constructor.name} ${inspect(obj)}`;
-  }
-
-  get ignoreBOM() {
-    TextDecoder.#check(this);
-    return this.#ignoreBOM;
-  }
-
-  decode(input = empty, options = {}) {
-    TextDecoder.#check(this);
-    let bytes;
-    if (input instanceof ArrayBuffer || input instanceof SharedArrayBuffer) {
-      bytes = new Uint8Array(input);
-    } else if (ArrayBuffer.isView(input)) {
-      bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-    } else {
-      throw invalidArgType(\"input\", [\"ArrayBuffer\", \"ArrayBufferView\"], input);
-    }
-    if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
-      throw invalidArgType(\"options\", \"Object\", options);
-    }
-    const stream = Boolean(options?.stream);
-
-    if (this.#pending.length > 0) {
-      const joined = new Uint8Array(this.#pending.length + bytes.length);
-      joined.set(this.#pending);
-      joined.set(bytes, this.#pending.length);
-      bytes = joined;
-      this.#pending = empty;
-    }
-
-    const decoded = native.decode(bytes, this.#fatal, stream);
-    if (decoded === undefined) {
-      this.#bomSeen = false;
-      const error = typeError(
-        \"ERR_ENCODING_INVALID_ENCODED_DATA\",
-        \"The encoded data was not valid for encoding utf-8\",
-      );
-      throw error;
-    }
-
-    let text = decoded[0];
-    const leftover = decoded[1];
-    if (leftover > 0) {
-      this.#pending = bytes.slice(bytes.length - leftover);
-    }
-
-    if (!this.#bomSeen && text.length > 0) {
-      if (!this.#ignoreBOM && text[0] === \"﻿\") text = text.slice(1);
-      this.#bomSeen = true;
-    }
-    if (!stream) this.#bomSeen = false;
-    return text;
   }
 }
 
-module.exports = { TextEncoder, TextDecoder };
+// node has the methods and getters of both enumerable, as a browser does
+function describe(constructor, names) {
+  for (const name of names) {
+    Object.defineProperty(constructor.prototype, name, { enumerable: true });
+  }
+  Object.defineProperty(constructor.prototype, Symbol.toStringTag, {
+    configurable: true,
+    value: constructor.name,
+  });
+}
+describe(TextEncoder, [\"encode\", \"encodeInto\", \"encoding\"]);
+describe(TextDecoder, [\"decode\", \"encoding\", \"fatal\", \"ignoreBOM\"]);
+
+module.exports = { TextEncoder, TextDecoder, getEncodingFromLabel };
 "
 }
 
@@ -26336,15 +26364,8 @@ const {
 } = require(\"spark:errors\");
 const { DOMException } = require(\"spark:domexception\");
 const loop = require(\"spark:loop\");
-const { now, wallClock } = native;
 
-let startedAt;
-let timeOrigin;
-loop.atStart(() => {
-  startedAt = now();
-  timeOrigin = wallClock();
-});
-const sinceStart = () => now() - startedAt;
+const sinceStart = () => native.now() - loop.startedAt.clock;
 
 const kSkipThrow = Symbol(\"skipThrow\");
 const kName = Symbol(\"name\");
@@ -26714,7 +26735,6 @@ class Performance {
     return entry;
   }
 
-  // milliseconds since this module was first loaded
   now() {
     checkField(this, kBrand, \"Performance\");
     return sinceStart();
@@ -26722,12 +26742,12 @@ class Performance {
 
   get timeOrigin() {
     checkField(this, kBrand, \"Performance\");
-    return timeOrigin;
+    return loop.startedAt.time;
   }
 
   toJSON() {
     checkField(this, kBrand, \"Performance\");
-    return { timeOrigin };
+    return { timeOrigin: loop.startedAt.time };
   }
 
   get [Symbol.toStringTag]() {
@@ -26740,10 +26760,11 @@ const performance = new Performance();
 constructing = false;
 
 module.exports = {
-  performance,
+  Performance,
   PerformanceEntry,
   PerformanceMark,
   PerformanceMeasure,
+  performance,
 };
 "
 }
@@ -26963,13 +26984,9 @@ pub fn dom_events() -> String {
 
 const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
+const { transferable } = internal;
 const { validateObject } = internal.load(\"internal/validators\");
 const { codes } = internal.load(\"internal/errors\");
-
-let startedAt;
-loop.atStart(() => {
-  startedAt = native.now();
-});
 
 const load = internal.port(require, {
   \"internal/event_target\": function (module, exports, require, process, primordials, internalBinding) {
@@ -28596,7 +28613,7 @@ const load = internal.port(require, {
   },
 }, {
   util: () => internal.load(\"internal/util/inspect\"),
-  \"internal/perf/utils\": () => ({ now: () => native.now() - startedAt }),
+  \"internal/perf/utils\": () => ({ now: () => native.now() - loop.startedAt.clock }),
   \"internal/deps/undici/undici\": () => ({ MessageEvent, createFastMessageEvent }),
 });
 
@@ -28611,6 +28628,7 @@ class MessageEvent extends Event {
   constructor(type, init = {}) {
     if (type === kFast) {
       super(init.type, init);
+      transferable.markTransferMode(this);
       this.#given = init;
       return;
     }
@@ -28619,6 +28637,7 @@ class MessageEvent extends Event {
     }
     validateObject(init, \"eventInitDict\");
     super(type, init);
+    transferable.markTransferMode(this);
     const {
       data = null,
       origin = \"\",
@@ -28635,12 +28654,12 @@ class MessageEvent extends Event {
     };
   }
 
-  static fast(type, { data = null, ports = [] }) {
+  static fast(type, { data = null, origin = \"\", lastEventId = \"\", ports = [] }) {
     return new MessageEvent(kFast, {
       type,
       data,
-      origin: \"\",
-      lastEventId: \"\",
+      origin,
+      lastEventId,
       source: null,
       ports,
     });
@@ -28686,6 +28705,7 @@ module.exports = {
   AbortController,
   AbortSignal,
   MessageEvent,
+  createFastMessageEvent,
   internals: load(\"internal/event_target\"),
 };
 "
@@ -37233,8 +37253,8 @@ pub fn url() -> String {
   "\"use strict\";
 
 // node's lib/internal/url.js and lib/url.js over a native parser. We don't
-// have URLPattern, URL.createObjectURL or URL.revokeObjectURL, and url.parse
-// gives no warning
+// have URL.createObjectURL or URL.revokeObjectURL, and url.parse gives no
+// warning
 
 const {
   typeError,
@@ -37400,6 +37420,8 @@ function ERR_INVALID_TUPLE(name, kind) {
 
 function ERR_INVALID_URL(input, base = null) {
   const error = typeError(\"ERR_INVALID_URL\", \"Invalid URL\");
+  // node makes this one in c++, so as a string it goes without its code
+  delete error.toString;
   error.input = input;
   if (base != null) error.base = base;
   return error;
@@ -38075,41 +38097,7 @@ class URLSearchParams {
     if (typeof this !== \"object\" || this === null || !(#searchParams in this))
       throw new ERR_INVALID_THIS(\"URLSearchParams\");
 
-    const a = this.#searchParams;
-    const len = a.length;
-
-    if (len <= 2) {
-    } else if (len < 100) {
-      for (let i = 2; i < len; i += 2) {
-        const curKey = a[i];
-        const curVal = a[i + 1];
-        let j;
-        for (j = i - 2; j >= 0; j -= 2) {
-          if (a[j] > curKey) {
-            a[j + 2] = a[j];
-            a[j + 3] = a[j + 1];
-          } else {
-            break;
-          }
-        }
-        a[j + 2] = curKey;
-        a[j + 3] = curVal;
-      }
-    } else {
-      const lBuffer = new Array(len);
-      const rBuffer = new Array(len);
-      for (let step = 2; step < len; step *= 2) {
-        for (let start = 0; start < len - 2; start += 2 * step) {
-          const mid = start + step;
-          let end = mid + step;
-          end = end < len ? end : len;
-          if (mid > end)
-            continue;
-          merge(a, start, mid, end, lBuffer, rBuffer);
-        }
-      }
-    }
-
+    this.#searchParams = native.sortPairs(...this.#searchParams);
     this.#markUpdated();
   }
 
@@ -38664,34 +38652,6 @@ function serializeParams(array) {
                encodeStr(array[i + 1], noEscape, paramHexTable);
   }
   return pairs.join(\"&\");
-}
-
-function merge(out, start, mid, end, lBuffer, rBuffer) {
-  const sizeLeft = mid - start;
-  const sizeRight = end - mid;
-  let l, r, o;
-
-  for (l = 0; l < sizeLeft; l++)
-    lBuffer[l] = out[start + l];
-  for (r = 0; r < sizeRight; r++)
-    rBuffer[r] = out[mid + r];
-
-  l = 0;
-  r = 0;
-  o = start;
-  while (l < sizeLeft && r < sizeRight) {
-    if (lBuffer[l] <= rBuffer[r]) {
-      out[o++] = lBuffer[l++];
-      out[o++] = lBuffer[l++];
-    } else {
-      out[o++] = rBuffer[r++];
-      out[o++] = rBuffer[r++];
-    }
-  }
-  while (l < sizeLeft)
-    out[o++] = lBuffer[l++];
-  while (r < sizeRight)
-    out[o++] = rBuffer[r++];
 }
 
 function domainToASCII(domain) {
@@ -39686,6 +39646,12 @@ module.exports = {
   format: urlFormat,
 
   URL,
+  get URLPattern() {
+    return (this.URLPattern = require(\"spark:url_pattern\").URLPattern);
+  },
+  set URLPattern(value) {
+    Object.defineProperty(this, \"URLPattern\", { value, writable: true });
+  },
   URLSearchParams,
   domainToASCII,
   domainToUnicode,
@@ -39695,6 +39661,198 @@ module.exports = {
   fileURLToPathBuffer,
   urlToHttpOptions,
 };
+"
+}
+
+pub fn url_pattern() -> String {
+  "\"use strict\";
+
+// URLPattern, which node has from ada. The natives follow the url pattern
+// standard: they read patterns and urls, and say what each pattern matches
+
+const { markTransferMode } = require(\"spark:internal\").transferable;
+
+// in the order that node reads them from an object and lists them in a result
+const parts = [
+  \"hash\",
+  \"hostname\",
+  \"password\",
+  \"pathname\",
+  \"port\",
+  \"protocol\",
+  \"search\",
+  \"username\",
+];
+const fields = [\"baseURL\", ...parts];
+// what ignoreCase is for
+const withCase = [\"hash\", \"pathname\", \"search\"];
+const specialSchemes = [\"http\", \"https\", \"ws\", \"wss\", \"ftp\", \"file\"];
+
+// what each pattern was compiled to, one component for each of `parts`
+const patterns = new WeakMap();
+
+const coded = (code, message) => Object.assign(new TypeError(message), { code });
+const wrongType = (message) => coded(\"ERR_INVALID_ARG_TYPE\", message);
+const invalid = () => coded(\"ERR_INVALID_URL_PATTERN\", \"Failed to construct URLPattern\");
+
+const isObject = (value) =>
+  (typeof value === \"object\" && value !== null) || typeof value === \"function\";
+
+// gives a string, or an array of what the object has for each of `fields`.
+// Like node, it takes anything but a string there for nothing
+function readInput(input, message) {
+  if (typeof input === \"string\") return input;
+  if (input === undefined || input === null) return [];
+  if (!isObject(input)) throw wrongType(message);
+  return fields.map((name) => {
+    const value = input[name];
+    return typeof value === \"string\" ? value : undefined;
+  });
+}
+
+function compile(name, pattern, special, ignoreCase) {
+  const component = native.compile(name, pattern, special, ignoreCase);
+  if (component === undefined) throw invalid();
+  if (component.regexp !== undefined) {
+    try {
+      component.regexp = new RegExp(component.regexp, ignoreCase ? \"vi\" : \"v\");
+    } catch {
+      throw invalid();
+    }
+  }
+  return component;
+}
+
+// what its regular expression's exec gives, and the same where it has none:
+// then it matches one text, or as the only group anything
+function match({ regexp, text }, input) {
+  if (regexp !== undefined) return regexp.exec(input);
+  return text === undefined || text === input ? [input, input] : null;
+}
+
+const isSpecial = (protocol) =>
+  specialSchemes.some((scheme) => match(protocol, scheme) !== null);
+
+function readPattern(input, baseURL) {
+  if (typeof input !== \"string\") {
+    if (baseURL !== undefined) throw invalid();
+    return input;
+  }
+  const protocol = native.protocol(input);
+  if (protocol === undefined && baseURL === undefined) throw invalid();
+  const special = protocol !== undefined && isSpecial(compile(\"protocol\", protocol));
+  return [baseURL, ...native.split(input, special)];
+}
+
+function URLPattern(...args) {
+  if (new.target === undefined) {
+    throw coded(\"ERR_CONSTRUCT_CALL_REQUIRED\", \"Cannot call constructor without `new`\");
+  }
+  const input = readInput(args[0], \"Input must be an object or a string\");
+  let [, baseURL, options] = args;
+  let message = \"options must be an object\";
+  if (args.length < 3 && typeof baseURL !== \"string\") {
+    options = baseURL;
+    baseURL = undefined;
+    message = \"second argument must be a string or object\";
+  } else if (baseURL === undefined || baseURL === null) {
+    baseURL = `${baseURL}`;
+  } else if (typeof baseURL !== \"string\") {
+    throw wrongType(\"second argument must be a string\");
+  }
+  if (options !== undefined && options !== null && !isObject(options)) {
+    throw wrongType(message);
+  }
+  const ignoreCase = Boolean(options?.ignoreCase);
+
+  const texts = native.fill(...readPattern(input, baseURL));
+  if (texts === undefined) throw invalid();
+  const special = isSpecial(compile(\"protocol\", texts[parts.indexOf(\"protocol\")]));
+  markTransferMode(this, false, false);
+  patterns.set(
+    this,
+    parts.map((name, i) => compile(name, texts[i], special, ignoreCase && withCase.includes(name))),
+  );
+}
+
+function componentsOf(pattern) {
+  const components = patterns.get(pattern);
+  if (components === undefined) throw new TypeError(\"Illegal invocation\");
+  return components;
+}
+
+// the input of `test` or `exec`, and the text it has for each of `parts` if
+// it's a url
+function readUrl([input, baseURL], action) {
+  input = readInput(input, \"URLPattern input needs to be a string or an object\");
+  if (baseURL === null) baseURL = \"null\";
+  if (baseURL !== undefined && typeof baseURL !== \"string\") {
+    throw wrongType(\"baseURL must be a string\");
+  }
+  if (typeof input === \"string\") {
+    const inputs = baseURL === undefined ? [input] : [input, baseURL];
+    return { inputs, texts: native.readUrl(input, baseURL) };
+  }
+  if (baseURL !== undefined) {
+    throw coded(\"ERR_OPERATION_FAILED\", `Failed to ${action} URLPattern`);
+  }
+  const given = fields.map((name, i) => [name, input[i]]).filter(([, text]) => text !== undefined);
+  return { inputs: [Object.fromEntries(given)], texts: native.readParts(...input) };
+}
+
+const methods = {
+  exec(...args) {
+    const components = componentsOf(this);
+    const { inputs, texts } = readUrl(args, \"exec\");
+    const results = [];
+    for (let i = 0; i < parts.length; i++) {
+      const found = texts && match(components[i], texts[i]);
+      if (!found) return null;
+      // node has them in a hash map, which mostly lists the last one first
+      const groups = components[i].names.map((name, n) => [name, found[n + 1]]).reverse();
+      results.push({ groups: Object.fromEntries(groups), input: texts[i] });
+    }
+    const [hash, hostname, password, pathname, port, protocol, search, username] = results;
+    return {
+      __proto__: null,
+      hash,
+      hostname,
+      inputs,
+      password,
+      pathname,
+      port,
+      protocol,
+      search,
+      username,
+    };
+  },
+  test(...args) {
+    const components = componentsOf(this);
+    const { texts } = readUrl(args, \"test\");
+    return texts !== undefined && components.every((component, i) => match(component, texts[i]) !== null);
+  },
+};
+
+// node makes this class in c++, so its getters have no names and come first
+URLPattern.prototype = {};
+const getter = (read) => ({
+  get: (() => function () { return read(componentsOf(this)); })(),
+  enumerable: true,
+});
+const listed = [\"protocol\", \"username\", \"password\", \"hostname\", \"port\", \"pathname\", \"search\", \"hash\"];
+for (const name of listed) {
+  const i = parts.indexOf(name);
+  Object.defineProperty(URLPattern.prototype, name, getter((components) => components[i].pattern));
+}
+Object.defineProperties(URLPattern.prototype, {
+  hasRegExpGroups: getter((components) => components.some((component) => component.hasRegExpGroups)),
+  exec: { value: methods.exec, writable: true, enumerable: true, configurable: true },
+  test: { value: methods.test, writable: true, enumerable: true, configurable: true },
+  constructor: { value: URLPattern, writable: true, configurable: true },
+  [Symbol.toStringTag]: { value: \"URLPattern\", configurable: true },
+});
+
+module.exports = { URLPattern };
 "
 }
 
@@ -51583,6 +51741,8 @@ const lengthOf = getter(TypedArray.prototype, \"length\");
 const viewBufferOf = getter(DataView.prototype, \"buffer\");
 const viewOffsetOf = getter(DataView.prototype, \"byteOffset\");
 const viewLengthOf = getter(DataView.prototype, \"byteLength\");
+const keysOf = TypedArray.prototype.keys;
+const byteOf = DataView.prototype.getInt8;
 const objectToString = Object.prototype.toString;
 
 // node's own classes say how they are cloned and transferred through methods
@@ -51599,33 +51759,52 @@ const modeOf = (value) => modes().get(value);
 const movers = [];
 const moverOf = (value) => movers.find((mover) => mover.is(value));
 
+const unsupported = \"Cannot clone object of unsupported type.\";
+const needsTransfer =
+  \"Object that needs transfer was found in message but not listed in transferList\";
+
 function refused(message) {
   return new DOMException(message, \"DataCloneError\");
 }
 
+// a property's value, if it can be had without running a getter
+function dataOf(value, key) {
+  for (let at = value; at !== null; at = Object.getPrototypeOf(at)) {
+    const own = Object.getOwnPropertyDescriptor(at, key);
+    if (own !== undefined) return own.value;
+  }
+  return undefined;
+}
+
 // describes a value we won't clone, in the words v8 uses
-function described(value, itsKind) {
+function described(value) {
   if (typeof value === \"symbol\") return String(value);
   if (typeof value === \"function\") {
     return Function.prototype.toString.call(value);
   }
-  switch (itsKind) {
-    case \"symbol_object\":
-    case \"generator_object\":
-    case \"array_iterator\":
-    case \"string_iterator\":
-    case \"map_iterator\":
-    case \"set_iterator\":
-    case \"iterator_helper\":
-      return objectToString.call(value);
-  }
-  let name;
   try {
-    name = value.constructor.name;
+    if (dataOf(value, \"toString\") === objectToString) {
+      const made = dataOf(value, \"constructor\");
+      const name = typeof made === \"function\" ? dataOf(made, \"name\") : undefined;
+      if (typeof name === \"string\" && name !== \"\") return `#<${name}>`;
+    }
+    const tag = dataOf(value, Symbol.toStringTag);
+    return `[object ${typeof tag === \"string\" ? tag : \"Object\"}]`;
   } catch {
-    name = undefined;
+    // a proxy that throws
+    return \"#<Object>\";
   }
-  return `#<${typeof name === \"string\" && name !== \"\" ? name : \"Object\"}>`;
+}
+
+// whether a typed array or data view still fits in its buffer, which may have
+// shrunk. Only reading it tells, and one with no bytes has a range error
+function inBounds(view) {
+  try {
+    (kind(view) === \"data_view\" ? byteOf : keysOf).call(view);
+    return true;
+  } catch (error) {
+    return error instanceof RangeError;
+  }
 }
 
 function clonedBuffer(buffer) {
@@ -51741,6 +51920,7 @@ function cloned(value, memory) {
       break;
     case \"typed_array\": {
       const buffer = cloned(bufferOf.call(value), memory);
+      if (!inBounds(value)) throw refused(`${described(value)} could not be cloned.`);
       const Kind = typedArrays[typedArrayName.call(value)];
       copy = tracksLength(value)
         ? new Kind(buffer, offsetOf.call(value))
@@ -51750,6 +51930,7 @@ function cloned(value, memory) {
     case \"data_view\": {
       const original = viewBufferOf.call(value);
       const buffer = cloned(original, memory);
+      if (!inBounds(value)) throw refused(`${described(value)} could not be cloned.`);
       copy = tracksLength(value)
         ? new DataView(buffer, viewOffsetOf.call(value))
         : new DataView(buffer, viewOffsetOf.call(value), viewLengthOf.call(value));
@@ -51778,16 +51959,15 @@ function cloned(value, memory) {
       memory.set(value, copy);
       copyProperties(value, copy, memory);
       return copy;
-    case \"object\":
-      if (moverOf(value) !== undefined) {
-        throw refused(\"Object that needs transfer was found in message but not listed in transferList\");
+    case \"object\": {
+      const mover = moverOf(value);
+      if (mover !== undefined) {
+        throw refused(mover.check?.(value) === undefined ? needsTransfer : unsupported);
       }
-      copy = {};
-      memory.set(value, copy);
-      copyProperties(value, copy, memory);
-      return copy;
+      return clonedPlain(value, memory);
+    }
     default:
-      throw refused(`${described(value, itsKind)} could not be cloned.`);
+      throw refused(`${described(value)} could not be cloned.`);
   }
   memory.set(value, copy);
   return copy;
@@ -51809,9 +51989,9 @@ function clonedHost(value, mode, memory) {
     if (parts === undefined) return clonedPlain(value, memory);
     copy = rebuilt(parts, memory);
   } else if (mode & kTransferable) {
-    throw refused(\"Object that needs transfer was found in message but not listed in transferList\");
+    throw refused(needsTransfer);
   } else {
-    throw refused(\"Cannot clone object of unsupported type.\");
+    throw refused(unsupported);
   }
   memory.set(value, copy);
   return copy;
@@ -51850,8 +52030,8 @@ function transferring(items, memory) {
       }
       others.push(item);
     } else if (mode !== undefined && mode & transferable.kTransferable) {
-      for (const inner of item[transferable.kTransferList]?.() ?? []) add(inner);
       others.push(item);
+      for (const inner of item[transferable.kTransferList]?.() ?? []) add(inner);
     } else {
       throw refused(\"Found invalid value in transferList.\");
     }
@@ -51868,16 +52048,20 @@ function transferring(items, memory) {
   return {
     ports,
     before() {
+      // what is inside another comes after it. It can't be given away before the
+      // outer one is, and has to be there when that one is made again
+      const given = [];
+      for (const item of others) {
+        if (moverOf(item) === undefined) given.unshift([item, item[transferable.kTransfer]()]);
+      }
       for (const item of others) {
         const mover = moverOf(item);
-        if (mover !== undefined) {
-          const moved = mover.move(item);
-          ports.push(moved);
-          memory.set(item, moved);
-        } else {
-          memory.set(item, rebuilt(item[transferable.kTransfer](), memory));
-        }
+        if (mover === undefined) continue;
+        const moved = mover.move(item);
+        ports.push(moved);
+        memory.set(item, moved);
       }
+      for (const [item, parts] of given) memory.set(item, rebuilt(parts, memory));
     },
     // the clone holds copies of the buffers' bytes. The originals only give
     // them up now that the whole of it is made
@@ -51935,7 +52119,7 @@ function structuredClone(value, options) {
   return clone(value, transferList(options)).value;
 }
 
-module.exports = { structuredClone, clone, described, movers };
+module.exports = { structuredClone, clone, described, inBounds, movers };
 "
 }
 
@@ -71399,6 +71583,7 @@ pub fn fetch() -> String {
 // piece of the body, so a body that never ends (a stream of events) costs
 // nothing extra. Redirects, aborting and decompressing happen here
 
+const { transferable } = require(\"spark:internal\");
 const { AbortController } = require(\"spark:dom_events\");
 const { TextEncoder, TextDecoder } = require(\"spark:encoding\");
 const blobs = require(\"spark:blob\");
@@ -71477,6 +71662,7 @@ class Headers {
   #guard = \"none\";
 
   constructor(init = undefined) {
+    transferable.markTransferMode(this);
     if (init === kMake) return;
     if (init !== undefined) Headers.#fill(this, init);
   }
@@ -71721,6 +71907,7 @@ class FormData {
   #entries = [];
 
   constructor(form = undefined) {
+    transferable.markTransferMode(this);
     if (form !== undefined) {
       throw new TypeError(
         \"FormData constructor: Argument 1 could not be converted to: undefined.\",
@@ -71936,11 +72123,8 @@ function parsedForm(bytes, contentType) {
   const failed = () => new TypeError(\"Failed to parse body as FormData.\");
   const type = (contentType ?? \"\").trim();
   if (/^application\\/x-www-form-urlencoded\\s*(;|$)/i.test(type)) {
-    const entries = [];
-    for (const [name, value] of new URLSearchParams(new TextDecoder().decode(bytes))) {
-      entries.push([name, value]);
-    }
-    return FormData.from(entries);
+    const text = new TextDecoder(\"utf-8\", { ignoreBOM: true }).decode(bytes);
+    return FormData.from([...new URLSearchParams(text)]);
   }
   if (!/^multipart\\/form-data\\s*(;|$)/i.test(type)) {
     throw new TypeError(
@@ -72142,6 +72326,7 @@ class Response {
   #body = null;
 
   constructor(body = null, init = undefined) {
+    transferable.markTransferMode(this);
     if (body === kMake) return;
     if (init !== undefined && init !== null && typeof init !== \"object\" && typeof init !== \"function\") {
       throw new TypeError(
@@ -72410,6 +72595,7 @@ class Request {
   #keepalive = false;
 
   constructor(input, init = undefined) {
+    transferable.markTransferMode(this);
     if (input === kMake) return;
     argumentsRequired(\"Request constructor\", 1, arguments.length);
     if (init !== undefined && init !== null && typeof init !== \"object\" && typeof init !== \"function\") {
@@ -73047,7 +73233,911 @@ function fetch(input, init = undefined) {
   });
 }
 
-module.exports = { fetch, Headers, Request, Response, FormData };
+module.exports = {
+  fetch,
+  Headers,
+  Request,
+  Response,
+  FormData,
+  // for WebSocket and EventSource
+  shared: {
+    BAD_PORTS,
+    argumentsRequired,
+    enumerable,
+    illegalInvocation,
+    parse,
+    scalar,
+  },
+};
+"
+}
+
+pub fn websocket() -> String {
+  "\"use strict\";
+
+// WebSocket, and the CloseEvent and ErrorEvent that come with it, to the
+// websockets standard and with errors worded the way node words them. A
+// connection is a socket of node:net. The natives take frames apart and put them
+// together, so no byte of a message passes through here by itself
+
+const internal = require(\"spark:internal\");
+const { Event, EventTarget, createFastMessageEvent, internals } = require(\"spark:dom_events\");
+const { DOMException } = require(\"spark:domexception\");
+const { TextDecoder } = require(\"spark:encoding\");
+const blobs = require(\"spark:blob\");
+const { Headers, shared } = require(\"spark:fetch\");
+const { Buffer } = require(\"node:buffer\");
+const { setImmediate } = require(\"node:timers\");
+
+const { Blob } = blobs;
+const { argumentsRequired, enumerable, illegalInvocation, parse, scalar } = shared;
+const { isArrayBuffer } = internal.load(\"internal/util/types\");
+const { transferable } = internal;
+const process = internal.process();
+
+const isObject = (value) =>
+  value !== null && (typeof value === \"object\" || typeof value === \"function\");
+
+const uncloneable = (object) => transferable.modes.set(object, 0);
+
+function string(value, context, name) {
+  if (typeof value === \"symbol\") {
+    throw new TypeError(
+      `${context}: ${name} is a symbol, which cannot be converted to a DOMString.`,
+    );
+  }
+  return String(value);
+}
+
+// ---- events
+
+// what an event is given: the members that all have, then those in `members`,
+// each with its default and what turns a value into the right type
+function eventInit(init, members) {
+  if (init !== undefined && init !== null && !isObject(init)) {
+    throw new TypeError(`undefined: Expected ${init} to be one of: Null, Undefined, Object.`);
+  }
+  const made = {};
+  for (const name of [\"bubbles\", \"cancelable\", \"composed\"]) made[name] = Boolean(init?.[name]);
+  for (const [name, [initial, convert]] of Object.entries(members)) {
+    const value = init?.[name];
+    made[name] = value === undefined ? initial : convert(value, \"undefined\", `undefined.${name}`);
+  }
+  return made;
+}
+
+const closeMembers = {
+  code: [0, (value) => value & 0xffff],
+  reason: [\"\", scalar],
+  wasClean: [false, Boolean],
+};
+
+class CloseEvent extends Event {
+  #given;
+
+  constructor(type, init = {}) {
+    argumentsRequired(\"CloseEvent constructor\", 1, arguments.length);
+    type = string(type, \"CloseEvent constructor\", \"type\");
+    const given = eventInit(init, closeMembers);
+    super(type, given);
+    this.#given = given;
+    uncloneable(this);
+  }
+
+  get wasClean() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.wasClean;
+  }
+
+  get code() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.code;
+  }
+
+  get reason() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.reason;
+  }
+}
+
+enumerable(CloseEvent.prototype, [\"wasClean\", \"code\", \"reason\"]);
+Object.defineProperty(CloseEvent.prototype, Symbol.toStringTag, {
+  value: \"CloseEvent\",
+  configurable: true,
+});
+
+const errorMembers = {
+  colno: [0, (value) => value >>> 0],
+  error: [undefined, (value) => value],
+  filename: [\"\", scalar],
+  lineno: [0, (value) => value >>> 0],
+  message: [\"\", string],
+};
+
+class ErrorEvent extends Event {
+  #given;
+
+  constructor(type, init) {
+    argumentsRequired(\"ErrorEvent constructor\", 1, arguments.length);
+    super(type, init);
+    uncloneable(this);
+    this.#given = eventInit(init, errorMembers);
+  }
+
+  get message() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.message;
+  }
+
+  get filename() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.filename;
+  }
+
+  get lineno() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.lineno;
+  }
+
+  get colno() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.colno;
+  }
+
+  get error() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.error;
+  }
+}
+
+enumerable(ErrorEvent.prototype, [\"message\", \"filename\", \"lineno\", \"colno\", \"error\"]);
+Object.defineProperty(ErrorEvent.prototype, Symbol.toStringTag, {
+  value: \"ErrorEvent\",
+  configurable: true,
+});
+
+// ---- WebSocket
+
+const CONNECTING = 0;
+const OPEN = 1;
+const CLOSING = 2;
+const CLOSED = 3;
+
+const CONTINUATION = 0;
+const TEXT = 1;
+const BINARY = 2;
+const CLOSE = 8;
+const PING = 9;
+const PONG = 10;
+
+// in the first two bytes of a frame
+const FIN = 0x8000;
+const PACKED = 0x4000;
+const RESERVED = 0x3000;
+const MASKED = 0x80;
+
+// the limits that undici has
+const MAX_MESSAGE = 128 * 1024 * 1024;
+const MAX_PIECES = 131_072;
+const MAX_HEAD = 16 * 1024;
+const CONNECT_TIMEOUT = 10_000;
+
+const DEFAULT_HEADERS = [
+  [\"accept\", \"*/*\"],
+  [\"accept-language\", \"*\"],
+  [\"sec-fetch-mode\", \"websocket\"],
+  [\"user-agent\", \"node\"],
+  [\"pragma\", \"no-cache\"],
+  [\"cache-control\", \"no-cache\"],
+  [\"accept-encoding\", \"gzip, deflate\"],
+];
+
+const EMPTY = new Uint8Array(0);
+const utf8 = new TextDecoder(\"utf-8\", { fatal: true });
+
+const PROTOCOL = /^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/;
+
+// the second argument is a protocol, several, or an object that has headers for
+// the handshake too
+function readOptions(given) {
+  let protocols = given;
+  let headers;
+  if (isObject(given) && !(Symbol.iterator in given)) {
+    ({ protocols = [], headers } = given);
+  }
+  protocols =
+    isObject(protocols) && Symbol.iterator in protocols
+      ? Array.from(protocols, (protocol, i) => string(protocol, \"undefined\", `undefined[${i}]`))
+      : [string(protocols, \"undefined\", \"undefined\")];
+  return { protocols, headers: headers == null ? [] : [...new Headers(headers)] };
+}
+
+function readUrl(url) {
+  let parsed;
+  try {
+    parsed = parse(url);
+  } catch (error) {
+    throw new DOMException(error, \"SyntaxError\");
+  }
+  if (parsed.protocol === \"http:\") parsed.protocol = \"ws:\";
+  if (parsed.protocol === \"https:\") parsed.protocol = \"wss:\";
+  if (parsed.protocol !== \"ws:\" && parsed.protocol !== \"wss:\") {
+    throw new DOMException(\"expected a ws: or wss: url\", \"SyntaxError\");
+  }
+  if (parsed.href.includes(\"#\")) throw new DOMException(\"hash\", \"SyntaxError\");
+  return parsed;
+}
+
+// to the nearest whole number from 0 to 65535, and to the even one of two
+function clampedShort(value) {
+  const number = Math.min(Math.max(Number(value), 0), 65535);
+  const floor = Math.floor(number);
+  const over = number - floor;
+  return (over > 0.5 || (over === 0.5 && floor % 2 === 1) ? floor + 1 : floor) || 0;
+}
+
+const isCloseCode = (code) =>
+  (code >= 1000 && code < 1015 && ![1004, 1005, 1006].includes(code)) ||
+  (code >= 3000 && code <= 4999);
+
+// the status and headers at the start of a server's answer, or undefined if it
+// isn't http
+function readHead(text) {
+  const [first, ...lines] = text.split(\"\\r\\n\");
+  const status = /^HTTP\\/1\\.[01] (\\d{3})(?: |$)/.exec(first)?.[1];
+  const pairs = lines.map((line) => /^([^:]+):(.*)$/.exec(line)?.slice(1));
+  if (status === undefined || pairs.includes(undefined)) return undefined;
+  try {
+    return { status: Number(status), headers: new Headers(pairs) };
+  } catch {
+    return undefined;
+  }
+}
+
+// whether the server takes up what we offer for packed messages, as an object
+// that says if each can point back into the ones before. It's undefined if the
+// server answers with anything else
+function readExtension(header) {
+  const [name, ...parameters] = header.split(\";\").map((part) => part.trim());
+  if (name !== \"permessage-deflate\") return undefined;
+  const bits = parameters.find((parameter) => /^server_max_window_bits\\b/.test(parameter));
+  if (bits !== undefined && !/=\\s*\"?(?:[89]|1[0-5])\"?$/.test(bits)) return undefined;
+  return { looksBack: !parameters.includes(\"server_no_context_takeover\") };
+}
+
+class WebSocket extends EventTarget {
+  #url;
+  #protocols;
+  #headers;
+  #state = CONNECTING;
+  #socket;
+  #refed = true;
+  #binaryType = \"blob\";
+  #bufferedAmount = 0;
+  #protocol = \"\";
+  #extensions = \"\";
+  // what arrived and isn't a whole frame yet, and how much it takes to go on
+  #arrived = [];
+  #size = 0;
+  #needed = 0;
+  // the message whose first frames are here
+  #message;
+  #packing;
+  // the end of the last messages, for packed ones that point back into them
+  #window = EMPTY;
+  // what the server's close frame said
+  #farewell;
+
+  constructor(url, protocols = []) {
+    super();
+    uncloneable(this);
+    argumentsRequired(\"WebSocket constructor\", 1, arguments.length);
+    const options = readOptions(protocols);
+    this.#url = readUrl(scalar(url));
+    this.#protocols = options.protocols;
+    this.#headers = options.headers;
+    const names = this.#protocols.map((protocol) => protocol.toLowerCase());
+    if (
+      new Set(names).size !== names.length ||
+      !names.every((name) => PROTOCOL.test(name))
+    ) {
+      throw new DOMException(\"Invalid Sec-WebSocket-Protocol value\", \"SyntaxError\");
+    }
+    this.#connect();
+  }
+
+  close(code = undefined, reason = undefined) {
+    if (!(#url in this)) throw illegalInvocation();
+    if (code !== undefined) code = clampedShort(code);
+    reason = reason === undefined ? \"\" : scalar(reason);
+    if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+      throw new DOMException(\"invalid code\", \"InvalidAccessError\");
+    }
+    const size = Buffer.byteLength(reason);
+    if (size > 123) {
+      throw new DOMException(
+        `Reason must be less than 123 bytes; received ${size}`,
+        \"SyntaxError\",
+      );
+    }
+    if (this.#state === CONNECTING) this.#fail();
+    if (this.#state === OPEN) this.#sayClose(code ?? (size > 0 ? 1000 : undefined), reason);
+  }
+
+  send(data) {
+    if (!(#url in this)) throw illegalInvocation();
+    argumentsRequired(\"WebSocket.send\", 1, arguments.length);
+    const isBlob = data instanceof Blob;
+    const isBytes =
+      isBlob || isArrayBuffer(data) || (ArrayBuffer.isView(data) && isArrayBuffer(data.buffer));
+    if (!isBytes) data = scalar(data);
+    if (this.#state === CONNECTING) {
+      throw new DOMException(\"Sent before connected.\", \"InvalidStateError\");
+    }
+    if (this.#state !== OPEN) return;
+    if (isBlob) data = blobs.bytesOf(data);
+    if (!isBytes) data = Buffer.from(data);
+    const size = data.byteLength;
+    this.#bufferedAmount += size;
+    this.#write(isBytes ? BINARY : TEXT, data, () => {
+      this.#bufferedAmount -= size;
+    });
+  }
+
+  get readyState() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#state;
+  }
+
+  get bufferedAmount() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#bufferedAmount;
+  }
+
+  get url() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#url.href;
+  }
+
+  get extensions() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#extensions;
+  }
+
+  get protocol() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#protocol;
+  }
+
+  get binaryType() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#binaryType;
+  }
+
+  set binaryType(type) {
+    if (!(#url in this)) throw illegalInvocation();
+    this.#binaryType = type === \"arraybuffer\" ? type : \"blob\";
+  }
+
+  [Symbol.for(\"nodejs.ref\")]() {
+    this.#refed = true;
+    this.#socket?.ref();
+  }
+
+  [Symbol.for(\"nodejs.unref\")]() {
+    this.#refed = false;
+    this.#socket?.unref();
+  }
+
+  // ---- the handshake
+
+  #connect(authorization) {
+    const { protocol, hostname, port, host, pathname, search } = this.#url;
+    const isSecure = protocol === \"wss:\";
+    const to = {
+      host: hostname.replace(/^\\[|\\]$/g, \"\"),
+      port: port === \"\" ? (isSecure ? 443 : 80) : Number(port),
+    };
+    let socket;
+    if (!shared.BAD_PORTS.has(to.port)) {
+      try {
+        socket = isSecure
+          ? require(\"node:tls\").connect({ ...to, servername: to.host, ALPNProtocols: [\"http/1.1\"] })
+          : require(\"node:net\").connect(to);
+      } catch (error) {
+        // node:tls can't connect yet
+        if (error.code !== \"ERR_METHOD_NOT_IMPLEMENTED\") throw error;
+      }
+    }
+    this.#socket = socket;
+    if (socket === undefined) {
+      process.nextTick(() => this.#closed());
+      return;
+    }
+
+    const [key, accept] = native.key();
+    // of two with the same name the last one counts
+    const headers = new Map([
+      [\"host\", host],
+      ...this.#headers,
+      [\"connection\", \"upgrade\"],
+      [\"upgrade\", \"websocket\"],
+      [\"sec-websocket-key\", key],
+      [\"sec-websocket-version\", \"13\"],
+    ]);
+    if (this.#protocols.length > 0) {
+      headers.set(\"sec-websocket-protocol\", this.#protocols.join(\", \"));
+    }
+    headers.set(\"sec-websocket-extensions\", \"permessage-deflate; client_max_window_bits\");
+    for (const [name, value] of DEFAULT_HEADERS) {
+      if (!headers.has(name)) headers.set(name, value);
+    }
+    if (authorization !== undefined) headers.set(\"authorization\", authorization);
+    const lines = Array.from(headers, ([name, value]) => `${name}: ${value}\\r\\n`);
+
+    if (!this.#refed) socket.unref();
+    socket.setNoDelay(true);
+    socket.setTimeout(CONNECT_TIMEOUT, () => socket.destroy());
+    socket.once(isSecure ? \"secureConnect\" : \"connect\", () => socket.setTimeout(0));
+    socket.on(\"error\", () => {
+      if (this.#socket === socket) this.#state = CLOSING;
+    });
+    socket.on(\"close\", () => {
+      if (this.#socket === socket) this.#closed();
+    });
+    let head = Buffer.alloc(0);
+    const onAnswer = (bytes) => {
+      head = Buffer.concat([head, bytes]);
+      const end = head.indexOf(\"\\r\\n\\r\\n\");
+      if (end === -1) {
+        if (head.length > MAX_HEAD) socket.destroy();
+        return;
+      }
+      socket.off(\"data\", onAnswer);
+      const answer = readHead(head.toString(\"latin1\", 0, end));
+      if (answer !== undefined && this.#accepts(answer, accept)) {
+        socket.pause();
+        socket.unshift(head.subarray(end + 4));
+        this.#open(answer.headers);
+        // what waits for the connection to open gets to listen before anything
+        // that came along with the answer is heard
+        setImmediate(() => {
+          socket.on(\"data\", (more) => this.#receive(more));
+          socket.resume();
+        });
+        return;
+      }
+      const { username, password } = this.#url;
+      if (answer?.status === 401 && authorization === undefined && (username || password)) {
+        const credentials = Buffer.from(`${username}:${password}`).toString(\"base64\");
+        this.#connect(`Basic ${credentials}`);
+      }
+      socket.destroy();
+    };
+    socket.on(\"data\", onAnswer);
+    socket.write(`GET ${pathname}${search} HTTP/1.1\\r\\n${lines.join(\"\")}\\r\\n`, \"latin1\");
+  }
+
+  #accepts({ status, headers }, accept) {
+    const protocol = headers.get(\"sec-websocket-protocol\");
+    const extensions = headers.get(\"sec-websocket-extensions\");
+    if (extensions !== null) this.#packing = readExtension(extensions);
+    return (
+      status === 101 &&
+      headers.get(\"upgrade\")?.toLowerCase() === \"websocket\" &&
+      /(?:^|,)\\s*upgrade\\s*(?:,|$)/i.test(headers.get(\"connection\")) &&
+      headers.get(\"sec-websocket-accept\") === accept &&
+      (protocol === null
+        ? this.#protocols.length === 0
+        : this.#protocols.includes(protocol)) &&
+      (extensions === null || this.#packing !== undefined)
+    );
+  }
+
+  #open(headers) {
+    this.#state = OPEN;
+    this.#extensions = headers.get(\"sec-websocket-extensions\") ?? \"\";
+    this.#protocol = headers.get(\"sec-websocket-protocol\") ?? \"\";
+    this.dispatchEvent(new Event(\"open\"));
+  }
+
+  // ---- what the server sends
+
+  #receive(bytes) {
+    if (this.#farewell !== undefined) return;
+    this.#arrived.push(bytes);
+    this.#size += bytes.byteLength;
+    if (this.#size < this.#needed) return;
+    const all = this.#arrived.length === 1 ? bytes : native.join(...this.#arrived);
+    const [rest, needed, head, length, ...frames] = native.frames(all);
+    this.#arrived = [rest];
+    this.#size = rest.byteLength;
+    this.#needed = needed;
+    for (let i = 0; i < frames.length; i += 2) {
+      if (!this.#allows(frames[i], frames[i + 1].byteLength)) return;
+      this.#take(frames[i], frames[i + 1]);
+      if (this.#socket.destroyed || this.#farewell !== undefined) return;
+    }
+    // what's wrong with a frame shows before it's all here
+    if (head !== -1) this.#allows(head, length);
+  }
+
+  // whether a frame that starts like this can come now. Fails if it can't
+  #allows(head, length) {
+    const opcode = (head >> 8) & 15;
+    const isControl = opcode >= CLOSE;
+    if (opcode > PONG || (opcode > BINARY && !isControl)) {
+      return this.#refuse(1002, \"Invalid opcode received\");
+    }
+    if (head & MASKED) return this.#refuse(1002, \"Frame cannot be masked\");
+    if (head & PACKED && (this.#packing === undefined || isControl || opcode === CONTINUATION)) {
+      return this.#refuse(1002, \"Expected RSV1 to be clear.\");
+    }
+    if (head & RESERVED) return this.#refuse(1002, \"RSV1, RSV2, RSV3 must be clear\");
+    if (isControl) {
+      if (!(head & FIN)) return this.#refuse(1002, \"Invalid frame type was fragmented.\");
+      return (
+        length <= 125 || this.#refuse(1002, \"Control frame either too large or fragmented\")
+      );
+    }
+    const message = this.#message;
+    if (opcode === CONTINUATION && message === undefined) {
+      return this.#refuse(1002, \"Unexpected continuation frame\");
+    }
+    if (opcode !== CONTINUATION && message !== undefined) {
+      return this.#refuse(1002, \"Expected continuation frame\");
+    }
+    if (length + (message?.size ?? 0) > MAX_MESSAGE) {
+      return this.#refuse(1009, \"Payload size exceeds maximum allowed size\");
+    }
+    return (
+      message?.pieces.length !== MAX_PIECES ||
+      this.#refuse(1008, \"Too many message fragments\")
+    );
+  }
+
+  #refuse(code, reason) {
+    this.#fail(code, reason);
+    return false;
+  }
+
+  #take(head, bytes) {
+    const opcode = (head >> 8) & 15;
+    if (opcode === CLOSE) return this.#hearClose(Buffer.from(bytes));
+    if (opcode === PING) return this.#write(PONG, bytes);
+    if (opcode === PONG) return;
+    this.#message ??= { isText: opcode === TEXT, isPacked: head & PACKED, pieces: [], size: 0 };
+    const message = this.#message;
+    message.pieces.push(bytes);
+    message.size += bytes.byteLength;
+    if (!(head & FIN)) return;
+    this.#message = undefined;
+    bytes = message.pieces.length === 1 ? bytes : native.join(...message.pieces);
+    if (message.isPacked) {
+      const unpacked = native.inflate(bytes, this.#window, MAX_MESSAGE);
+      if (unpacked === 1007) return this.#fail(1007, \"Invalid compressed data\");
+      if (unpacked === 1009) return this.#fail(1009, \"Max decompressed message size exceeded\");
+      bytes = unpacked[0];
+      if (this.#packing.looksBack) this.#window = unpacked[1];
+    }
+    if (this.#state === OPEN) this.#deliver(message.isText, bytes);
+  }
+
+  #deliver(isText, bytes) {
+    let data = bytes;
+    if (isText) {
+      try {
+        data = utf8.decode(bytes);
+      } catch {
+        return this.#fail(1007, \"Received invalid UTF-8 in text frame.\");
+      }
+    } else if (this.#binaryType === \"blob\") {
+      data = new Blob([bytes]);
+    }
+    this.dispatchEvent(
+      createFastMessageEvent(\"message\", { data, origin: this.#url.origin }),
+    );
+  }
+
+  #hearClose(bytes) {
+    if (bytes.length === 1) {
+      return this.#fail(1002, \"Received close frame with a 1-byte body.\");
+    }
+    const code = bytes.length > 0 ? bytes.readUInt16BE(0) : undefined;
+    if (code !== undefined && !isCloseCode(code)) {
+      return this.#fail(1002, \"Invalid status code\");
+    }
+    let reason;
+    try {
+      reason = utf8.decode(bytes.subarray(2));
+    } catch {
+      return this.#fail(1007, \"Invalid UTF-8\");
+    }
+    if (this.#state === OPEN) this.#sayClose(code);
+    this.#farewell = { code, reason };
+  }
+
+  // ---- what we send
+
+  #write(opcode, bytes, done) {
+    this.#socket.write(Buffer.from(native.frame(opcode, bytes)), done);
+  }
+
+  #sayClose(code, reason = \"\") {
+    const bytes = Buffer.from(code === undefined ? \"\" : `\\0\\0${reason}`);
+    if (code !== undefined) bytes.writeUInt16BE(code, 0);
+    this.#write(CLOSE, bytes);
+    this.#state = CLOSING;
+  }
+
+  // gives up on the connection, and tells the server why if it's open
+  #fail(code, reason) {
+    if (this.#state === OPEN) this.#sayClose(code, reason);
+    this.#state = CLOSING;
+    this.#socket?.destroy();
+  }
+
+  #closed() {
+    this.#state = CLOSED;
+    const wasClean = this.#farewell !== undefined;
+    const { code = 1005, reason = \"\" } = this.#farewell ?? { code: 1006 };
+    if (!wasClean) {
+      this.dispatchEvent(new ErrorEvent(\"error\", { error: new TypeError(reason) }));
+    }
+    this.dispatchEvent(new CloseEvent(\"close\", { wasClean, code, reason }));
+  }
+}
+
+for (const name of [\"open\", \"error\", \"close\", \"message\"]) {
+  internals.defineEventHandler(WebSocket.prototype, name);
+}
+enumerable(WebSocket.prototype, [
+  \"close\",
+  \"send\",
+  \"readyState\",
+  \"bufferedAmount\",
+  \"url\",
+  \"extensions\",
+  \"protocol\",
+  \"onopen\",
+  \"onerror\",
+  \"onclose\",
+  \"onmessage\",
+  \"binaryType\",
+]);
+for (const [name, value] of Object.entries({ CONNECTING, OPEN, CLOSING, CLOSED })) {
+  Object.defineProperty(WebSocket, name, { value, enumerable: true });
+  Object.defineProperty(WebSocket.prototype, name, { value, enumerable: true });
+}
+Object.defineProperty(WebSocket.prototype, Symbol.toStringTag, {
+  value: \"WebSocket\",
+  configurable: true,
+});
+
+module.exports = { WebSocket, CloseEvent, ErrorEvent };
+"
+}
+
+pub fn eventsource() -> String {
+  "\"use strict\";
+
+// EventSource, to the html standard and with errors worded the way node words
+// them. A stream of events is the body of a fetch that doesn't end
+
+const internal = require(\"spark:internal\");
+const {
+  AbortController,
+  Event,
+  EventTarget,
+  createFastMessageEvent,
+  internals,
+} = require(\"spark:dom_events\");
+const { DOMException } = require(\"spark:domexception\");
+const { TextDecoder } = require(\"spark:encoding\");
+const { fetch, shared } = require(\"spark:fetch\");
+const { Buffer } = require(\"node:buffer\");
+const { setTimeout } = require(\"node:timers\");
+const { URL } = require(\"node:url\");
+
+const { argumentsRequired, enumerable, illegalInvocation, parse, scalar } = shared;
+const { transferable } = internal;
+const process = internal.process();
+
+const CONNECTING = 0;
+const OPEN = 1;
+const CLOSED = 2;
+
+const RECONNECTION_TIME = 3000;
+const LONGEST_TIMER = 2 ** 31 - 1;
+
+let isWarned = false;
+
+function warnOnce() {
+  if (isWarned) return;
+  isWarned = true;
+  process.emitWarning(\"EventSource is experimental, expect them to change at any time.\", {
+    code: \"UNDICI-ES\",
+  });
+}
+
+function dictionary(value, context) {
+  if (value === undefined || value === null) return {};
+  if (typeof value === \"object\" || typeof value === \"function\") return value;
+  throw new TypeError(
+    `${context}: Expected ${String(value)} to be one of: Null, Undefined, Object.`,
+  );
+}
+
+// calls `take` with each line of a body, without what ends it: \\r\\n, \\n or \\r
+async function readLines(body, take) {
+  const decoder = new TextDecoder();
+  // the start of a line that isn't all here yet
+  let pieces = [];
+  let isAfterReturn = false;
+  for await (const bytes of body) {
+    let text = decoder.decode(bytes, { stream: true });
+    if (text === \"\") continue;
+    if (isAfterReturn && text[0] === \"\\n\") text = text.slice(1);
+    isAfterReturn = text.endsWith(\"\\r\");
+    const lines = text.split(/\\r\\n|\\n|\\r/);
+    const rest = lines.pop();
+    for (const line of lines) {
+      pieces.push(line);
+      take(pieces.join(\"\"));
+      pieces = [];
+    }
+    pieces.push(rest);
+  }
+}
+
+class EventSource extends EventTarget {
+  #url;
+  #withCredentials;
+  #state = CONNECTING;
+  #controller = new AbortController();
+  #reconnectionTime;
+  // where the stream comes from, after any redirects
+  #origin;
+  #lastEventId = \"\";
+  // the event whose first lines are here
+  #data = [];
+  #type = \"\";
+  #id = \"\";
+
+  constructor(url, init = {}) {
+    super();
+    transferable.modes.set(this, 0);
+    const context = \"EventSource constructor\";
+    argumentsRequired(context, 1, arguments.length);
+    warnOnce();
+    url = scalar(url);
+    const { withCredentials, node } = dictionary(init, context);
+    const { reconnectionTime = RECONNECTION_TIME } = dictionary(node, context);
+    this.#withCredentials = Boolean(withCredentials);
+    this.#reconnectionTime = reconnectionTime >>> 0;
+    try {
+      this.#url = parse(url);
+    } catch (error) {
+      throw new DOMException(error, \"SyntaxError\");
+    }
+    this.#connect();
+  }
+
+  get readyState() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#state;
+  }
+
+  get url() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#url.href;
+  }
+
+  get withCredentials() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#withCredentials;
+  }
+
+  close() {
+    if (!(#url in this)) throw illegalInvocation();
+    this.#state = CLOSED;
+    this.#controller.abort();
+  }
+
+  async #connect() {
+    let isStream = false;
+    try {
+      const response = await this.#ask();
+      if (this.#state === CLOSED) return;
+      const type = response.headers.get(\"content-type\") ?? \"\";
+      isStream = response.status === 200 && /^\\s*text\\/event-stream\\s*(?:;|$)/i.test(type);
+      if (isStream) {
+        this.#state = OPEN;
+        this.#origin = new URL(response.url).origin;
+        this.#data = [];
+        this.#type = \"\";
+        this.#id = this.#lastEventId;
+        this.dispatchEvent(new Event(\"open\"));
+        await readLines(response.body, (line) => this.#take(line));
+      }
+    } catch {
+      // the server isn't there, or went away
+      isStream = true;
+    }
+    if (this.#state === CLOSED) return;
+    if (isStream) {
+      this.#state = CONNECTING;
+      const time = Math.min(this.#reconnectionTime, LONGEST_TIMER);
+      setTimeout(() => {
+        if (this.#state !== CLOSED) this.#connect();
+      }, time).unref();
+    } else {
+      this.close();
+    }
+    this.dispatchEvent(new Event(\"error\"));
+  }
+
+  // fetches the url. A name and password in it go along once the server asks
+  async #ask() {
+    const url = new URL(this.#url);
+    const { username, password } = url;
+    url.username = \"\";
+    url.password = \"\";
+    const headers = {
+      accept: \"text/event-stream\",
+      pragma: \"no-cache\",
+      \"cache-control\": \"no-cache\",
+    };
+    if (this.#lastEventId !== \"\") {
+      headers[\"last-event-id\"] = Buffer.from(this.#lastEventId).toString(\"latin1\");
+    }
+    const init = { headers, cache: \"no-store\", signal: this.#controller.signal };
+    const response = await fetch(url, init);
+    if (response.status !== 401 || (username === \"\" && password === \"\")) return response;
+    await response.body.cancel();
+    const credentials = Buffer.from(`${username}:${password}`).toString(\"base64\");
+    headers.authorization = `Basic ${credentials}`;
+    return fetch(url, init);
+  }
+
+  #take(line) {
+    if (line === \"\") return this.#dispatch();
+    const colon = line.indexOf(\":\");
+    const name = colon === -1 ? line : line.slice(0, colon);
+    const value = colon === -1 ? \"\" : line.slice(colon + (line[colon + 1] === \" \" ? 2 : 1));
+    if (name === \"data\") this.#data.push(value);
+    if (name === \"event\") this.#type = value;
+    if (name === \"id\" && !value.includes(\"\\0\")) this.#id = value;
+    if (name === \"retry\" && /^[0-9]+$/.test(value)) this.#reconnectionTime = Number(value);
+  }
+
+  #dispatch() {
+    const data = this.#data;
+    const type = this.#type || \"message\";
+    this.#lastEventId = this.#id;
+    this.#data = [];
+    this.#type = \"\";
+    if (data.length === 0 || this.#state === CLOSED) return;
+    this.dispatchEvent(
+      createFastMessageEvent(type, {
+        data: data.join(\"\\n\"),
+        origin: this.#origin,
+        lastEventId: this.#lastEventId,
+      }),
+    );
+  }
+}
+
+enumerable(EventSource.prototype, [\"readyState\", \"url\", \"withCredentials\", \"close\"]);
+for (const name of [\"open\", \"message\", \"error\"]) {
+  internals.defineEventHandler(EventSource.prototype, name);
+}
+for (const [name, value] of Object.entries({ CONNECTING, OPEN, CLOSED })) {
+  Object.defineProperty(EventSource, name, { value, enumerable: true });
+  Object.defineProperty(EventSource.prototype, name, { value, enumerable: true });
+}
+
+module.exports = { EventSource };
 "
 }
 
@@ -75780,12 +76870,16 @@ const files = {
       setFips,
       webcrypto,
       subtle,
-      // the web's crypto global is the same object as webcrypto
+      // these are for the web's globals. The crypto one is the same as webcrypto
       crypto: webcrypto,
+      Crypto,
+      SubtleCrypto,
     };
 
     Object.defineProperties(module.exports, {
       crypto: { enumerable: false },
+      Crypto: { enumerable: false },
+      SubtleCrypto: { enumerable: false },
       prng: { value: randomBytes, enumerable: false, configurable: true, writable: true },
       pseudoRandomBytes: { value: randomBytes, enumerable: false, configurable: true, writable: true },
       rng: { value: randomBytes, enumerable: false, configurable: true, writable: true },
@@ -77135,6 +78229,43 @@ pub fn console() -> String {
 
 const internal = require(\"spark:internal\");
 
+// v8 has a console too, which a debugger shows. Node makes one of the two: what
+// both have gets v8's name and length, and these are only in v8's. They do
+// nothing here, where there's no debugger
+const consoleOfV8 = {
+  profile() {},
+  profileEnd() {},
+  timeStamp() {},
+  context(_name) {
+    const methods = [
+      \"dir\", \"dirXml\", \"table\", \"groupEnd\", \"clear\", \"count\", \"countReset\",
+      \"profile\", \"profileEnd\", \"debug\", \"error\", \"info\", \"log\", \"warn\", \"trace\",
+      \"group\", \"groupCollapsed\", \"assert\", \"time\", \"timeLog\", \"timeEnd\",
+      \"timeStamp\",
+    ];
+    const made = { __proto__: {} };
+    for (const name of methods) {
+      made[name] = Object.defineProperty(() => {}, \"name\", { value: name });
+    }
+    return made;
+  },
+  createTask(...[name]) {
+    if (typeof name !== \"string\" || name === \"\") {
+      throw new Error(\"First argument must be a non-empty string.\");
+    }
+    const task = {
+      run(...[work]) {
+        if (this !== task) throw new Error(\"'run' called with illegal receiver.\");
+        if (typeof work !== \"function\") {
+          throw new Error(\"First argument must be a function.\");
+        }
+        return work();
+      },
+    };
+    return task;
+  },
+};
+
 const load = internal.port(require, {
   \"console\": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
@@ -77832,6 +78963,7 @@ const load = internal.port(require, {
 
     const {
       FunctionPrototypeBind,
+      ObjectAssign,
       ReflectDefineProperty,
       ReflectGetOwnPropertyDescriptor,
       ReflectOwnKeys,
@@ -77848,9 +78980,11 @@ const load = internal.port(require, {
       if (prop === 'constructor') { continue; }
       const desc = ReflectGetOwnPropertyDescriptor(Console.prototype, prop);
       if (typeof desc.value === 'function') {
-        const name = desc.value.name;
+        const ofV8 = typeof prop === 'string';
+        const name = ofV8 ? prop : desc.value.name;
         desc.value = FunctionPrototypeBind(desc.value, globalConsole);
         ReflectDefineProperty(desc.value, 'name', { __proto__: null, value: name });
+        if (ofV8) ReflectDefineProperty(desc.value, 'length', { __proto__: null, value: 0 });
       }
       ReflectDefineProperty(globalConsole, prop, desc);
     }
@@ -77858,6 +78992,7 @@ const load = internal.port(require, {
     globalConsole[kBindProperties](true, 'auto');
 
     globalConsole.Console = Console;
+    ObjectAssign(globalConsole, consoleOfV8);
 
     module.exports = globalConsole;
   },
@@ -84265,7 +85400,6 @@ import.meta.done();
     const {
       getPromiseDetails,
       privateSymbols: {
-        entry_point_module_private_symbol,
         module_source_private_symbol: kModuleSource,
       },
     } = internalBinding('util');
@@ -84679,7 +85813,7 @@ import.meta.done();
         assert(this.shouldRunModule(this.phase));
         await this.#instantiate();
         if (isEntryPoint) {
-          globalThis[entry_point_module_private_symbol] = this.module;
+          entryPoint.module = this.module;
         }
         const timeout = -1;
         const breakOnSigint = false;
@@ -85732,11 +86866,6 @@ import.meta.done();
     const {
       triggerUncaughtException,
     } = internalBinding('errors');
-    const {
-      privateSymbols: {
-        entry_point_promise_private_symbol,
-      },
-    } = internalBinding('util');
 
     function resolveMainPath(main) {
 
@@ -85810,7 +86939,7 @@ import.meta.done();
     function runEntryPointWithESMLoader(callback) {
       const promise = asyncRunEntryPointWithESMLoader(callback);
 
-      globalThis[entry_point_promise_private_symbol] = promise;
+      entryPoint.promise = promise;
       return promise;
     }
 
@@ -86157,17 +87286,12 @@ function runSource(filename, source) {
 
 loop.runSource = runSource;
 
-const {
-  entry_point_module_private_symbol: entryModule,
-  entry_point_promise_private_symbol: entryPromise,
-} = privateSymbols;
-for (const symbol of [entryModule, entryPromise]) {
-  Object.defineProperty(globalThis, symbol, { configurable: true, writable: true });
-}
+// node has these on the global object, where no script can see them
+const entryPoint = { module: undefined, promise: undefined };
 
 // where the program's own module still waits, if that's why it is ending
 loop.unsettled = () => {
-  const { [entryModule]: wrap, [entryPromise]: promise } = globalThis;
+  const { module: wrap, promise } = entryPoint;
   if (wrap === undefined || promise === undefined) return undefined;
   const [state] = internal.internalBinding(\"util\").getPromiseDetails(promise);
   return state === 0 ? wraps.waiting(wrap) : undefined;
@@ -86250,6 +87374,23 @@ function addGc() {
   Object.defineProperty(globalThis, \"gc\", { value: gc, writable: true, configurable: true });
 }
 
+// the command line has a say in some of the globals
+function settleGlobals() {
+  if (!getOptionValue(\"--experimental-websocket\")) {
+    for (const name of [\"WebSocket\", \"CloseEvent\"]) delete globalThis[name];
+  }
+  if (!getOptionValue(\"--experimental-eventsource\")) delete globalThis.EventSource;
+  if (!getOptionValue(\"--experimental-shadow-realm\")) delete globalThis.ShadowRealm;
+  if (!getOptionValue(\"--webstorage\")) {
+    for (const name of [\"Storage\", \"localStorage\", \"sessionStorage\"]) delete globalThis[name];
+  } else if (getOptionValue(\"--localstorage-file\") !== \"\") {
+    Object.defineProperty(globalThis, \"localStorage\", { enumerable: true });
+  }
+  if (!getOptionValue(\"--experimental-global-navigator\")) {
+    for (const name of [\"Navigator\", \"navigator\"]) delete globalThis[name];
+  }
+}
+
 // runs what the command line asks for
 loop.runMain = () => {
   openChannel();
@@ -86260,6 +87401,7 @@ loop.runMain = () => {
   }
   if (getOptionValue(\"--version\")) return log(process.version);
   if (getOptionValue(\"--expose-gc\")) addGc();
+  settleGlobals();
   const { argv } = process;
   const code = getOptionValue(\"--eval\");
   if (getOptionValue(\"--test\")) {
@@ -104191,7 +105333,7 @@ pub fn serdes() -> String {
 
 const internal = require(\"spark:internal\");
 const { Buffer } = require(\"node:buffer\");
-const { described } = require(\"spark:structured_clone\");
+const { described, inBounds } = require(\"spark:structured_clone\");
 
 const { kind, tracksLength, plainBytes, plainValue } = native;
 
@@ -104359,8 +105501,7 @@ class Writer {
   }
 
   refuseValue(value) {
-    const itsKind = typeof value === \"object\" ? kind(value) : undefined;
-    this.refuse(`${described(value, itsKind)} could not be cloned.`);
+    this.refuse(`${described(value)} could not be cloned.`);
   }
 
   string(value) {
@@ -104553,6 +105694,7 @@ class Writer {
 
   view(view) {
     if (this.hostViews) return this.host(view);
+    if (!inBounds(view)) return this.refuseValue(view);
     const name = viewName(view);
     this.byte(tags.view);
     this.varint(views.find(([, Kind]) => Kind.name === name)[0]);
@@ -121621,5 +122763,951 @@ module.exports = {
   setEnvironmentData,
   getEnvironmentData,
 };
+"
+}
+
+pub fn webstorage() -> String {
+  "\"use strict\";
+
+// node's Storage, sessionStorage and localStorage, as lib/internal/webstorage.js
+// and src/node_webstorage.cc have them
+
+const { Buffer } = require(\"node:buffer\");
+const internal = require(\"spark:internal\");
+const { QuotaExceededError } = require(\"spark:domexception\");
+
+const location = internal.load(\"internal/options\").getOptionValue(\"--localstorage-file\");
+const inMemory = \":memory:\";
+const kConstructorKey = Symbol(\"kConstructorKey\");
+// what one storage may hold, in bytes of utf-16
+const quota = 10 * 1024 * 1024;
+
+const bytesOf = (key, value) => 2 * (key.length + value.length);
+
+function coded(Base, code, message) {
+  return Object.assign(new Base(message), { code });
+}
+
+// a line may be cut short if the program that wrote it had to stop
+function changeOn(line) {
+  try {
+    return [JSON.parse(line)];
+  } catch {
+    return [];
+  }
+}
+
+// keeps localStorage in a file. Node's is an sqlite database, which we have no way
+// to read, so node and spark can't share one. Ours has a line that says what it is
+// and then one of json for each change: [key, value], or [key] for an item that's
+// gone. A change is added at once, and every use looks for those that others made,
+// so that programs may share a file as in node
+class File {
+  static #opening = \"spark localStorage 1\";
+  #fs = require(\"node:fs\");
+  #path;
+  // which file it was when we last used it, and how long
+  #inode;
+  #size;
+
+  constructor(path) {
+    this.#path = require(\"node:path\").resolve(path);
+  }
+
+  // the changes that make up the file, unless it's just as we left it
+  read() {
+    const stats = this.#try((fs, path) => fs.statSync(path, { throwIfNoEntry: false }));
+    if (stats !== undefined && stats.ino === this.#inode && stats.size === this.#size) {
+      return undefined;
+    }
+    if (!stats?.size) {
+      this.#inode = this.#try((fs, path) => {
+        fs.appendFileSync(path, File.#opening);
+        return fs.statSync(path).ino;
+      });
+      this.#size = File.#opening.length;
+      return [];
+    }
+    const text = this.#try((fs, path) => fs.readFileSync(path, \"utf8\"));
+    const [opening, ...lines] = text.split(\"\\n\");
+    if (opening !== File.#opening) {
+      const message = opening.startsWith(\"SQLite\")
+        ? \"the --localstorage-file is a database that node made, and spark can't read those\"
+        : \"file is not a database\";
+      throw coded(Error, \"ERR_INVALID_STATE\", message);
+    }
+    this.#inode = stats.ino;
+    this.#size = Buffer.byteLength(text);
+    return lines.flatMap(changeOn);
+  }
+
+  add(change) {
+    const line = `\\n${JSON.stringify(change)}`;
+    this.#try((fs, path) => fs.appendFileSync(path, line));
+    this.#size += Buffer.byteLength(line);
+  }
+
+  // whether most of it can only be changes that no longer count, when `size` bytes
+  // of items are left
+  isStale(size) {
+    return this.#size > 4 * size + 65536;
+  }
+
+  // a new file takes the old one's place in a single step, so there's always a
+  // whole one. The next use reads it again
+  replace(items) {
+    const lines = Array.from(items, (item) => JSON.stringify(item));
+    this.#try((fs, path) => {
+      const real = fs.realpathSync(path);
+      const next = `${real}.${internal.process().pid}`;
+      const { mode } = fs.statSync(real);
+      fs.writeFileSync(next, [File.#opening, ...lines].join(\"\\n\"), { mode });
+      fs.renameSync(next, real);
+    });
+    this.#inode = undefined;
+  }
+
+  #try(step) {
+    try {
+      return step(this.#fs, this.#path);
+    } catch {
+      this.#inode = undefined;
+      // node says no more than this either
+      throw coded(Error, \"ERR_INVALID_STATE\", \"unable to open database file\");
+    }
+  }
+}
+
+// sqlite puts the keys in the order of their bytes, which are utf-16's with the
+// low one first
+function inOrder(keys) {
+  return Array.from(keys, (key) => [Buffer.from(key, \"utf16le\"), key])
+    .sort(([a], [b]) => Buffer.compare(a, b))
+    .map(([, key]) => key);
+}
+
+// what one storage holds
+class Items {
+  #items = new Map();
+  #size = 0;
+  #keys;
+  #file;
+
+  constructor(location) {
+    if (location !== inMemory) this.#file = new File(location);
+  }
+
+  get count() {
+    return this.#now().size;
+  }
+
+  get keys() {
+    const items = this.#now();
+    return (this.#keys ??= inOrder(items.keys()));
+  }
+
+  get(key) {
+    return this.#now().get(key) ?? null;
+  }
+
+  set(key, value) {
+    const old = this.get(key);
+    if (old === value) return;
+    const freed = old === null ? 0 : bytesOf(key, old);
+    if (this.#size - freed + bytesOf(key, value) > quota) {
+      throw new QuotaExceededError(\"Setting the value exceeded the quota\");
+    }
+    this.#save([key, value]);
+  }
+
+  delete(key) {
+    if (this.get(key) !== null) this.#save([key]);
+  }
+
+  clear() {
+    if (this.count === 0) return;
+    this.#file?.replace([]);
+    this.#empty();
+  }
+
+  #save(change) {
+    this.#file?.add(change);
+    this.#change(change);
+    if (this.#file?.isStale(this.#size)) this.#file.replace(this.#items);
+  }
+
+  #change([key, value]) {
+    const old = this.#items.get(key);
+    if (old !== undefined) this.#size -= bytesOf(key, old);
+    if (value === undefined) {
+      this.#items.delete(key);
+    } else {
+      this.#items.set(key, value);
+      this.#size += bytesOf(key, value);
+    }
+    if (old === undefined || value === undefined) this.#keys = undefined;
+  }
+
+  #empty() {
+    this.#items.clear();
+    this.#size = 0;
+    this.#keys = undefined;
+  }
+
+  #now() {
+    const changes = this.#file?.read();
+    if (changes !== undefined) {
+      this.#empty();
+      for (const change of changes) this.#change(change);
+    }
+    return this.#items;
+  }
+}
+
+// each storage's items, and what was set on it under a symbol, which doesn't
+// count as an item. Both are found by the proxy and by its target
+const insides = new WeakMap();
+
+function load(storage, name) {
+  const { items, symbols } = insides.get(storage);
+  return typeof name === \"symbol\" ? symbols.get(name) : (items.get(name) ?? undefined);
+}
+
+function store(storage, name, value) {
+  const { items, symbols } = insides.get(storage);
+  if (typeof name === \"symbol\") symbols.set(name, value);
+  else items.set(name, `${value}`);
+  return true;
+}
+
+// an item shows up as a property, unless the prototype has one of that name. The
+// target has no properties of its own
+const traps = {
+  get: (target, name, receiver) =>
+    name in target ? Reflect.get(target, name, receiver) : load(target, name),
+  has: (target, name) => name in target || load(target, name) !== undefined,
+  set(target, name, value, receiver) {
+    if (insides.get(receiver) !== insides.get(target)) {
+      return Reflect.set(target, name, value, receiver);
+    }
+    return store(target, name, value);
+  },
+  defineProperty: (target, name, change) =>
+    \"value\" in change ? store(target, name, change.value) : true,
+  deleteProperty(target, name) {
+    const { items, symbols } = insides.get(target);
+    (typeof name === \"symbol\" ? symbols : items).delete(name);
+    return true;
+  },
+  getOwnPropertyDescriptor(target, name) {
+    const value = name in target ? undefined : load(target, name);
+    if (value === undefined) return undefined;
+    return { value, writable: true, enumerable: true, configurable: true };
+  },
+  ownKeys: (target) => insides.get(target).items.keys,
+  preventExtensions() {
+    throw new TypeError(\"Cannot prevent extensions\");
+  },
+};
+
+function Storage() {
+  if (arguments[0] !== kConstructorKey) {
+    throw coded(Error, \"ERR_ILLEGAL_CONSTRUCTOR\", \"Illegal constructor\");
+  }
+  const storage = new Proxy(this, traps);
+  const inside = { items: new Items(arguments[1]), symbols: new Map() };
+  insides.set(this, inside);
+  insides.set(storage, inside);
+  internal.exotics.add(storage);
+  internal.transferable.markTransferMode(storage);
+  return storage;
+}
+
+function itemsOf(storage) {
+  const inside = insides.get(storage);
+  if (inside === undefined) throw new TypeError(\"Illegal invocation\");
+  return inside.items;
+}
+
+function need(given, count, method) {
+  if (given.length >= count) return;
+  const what = count === 1 ? \"1 argument\" : `${count} arguments`;
+  const message = `Failed to execute '${method}' on 'Storage': ${what} required`;
+  throw coded(TypeError, \"ERR_MISSING_ARGS\", message);
+}
+
+// node's functions say that they take no arguments, so these do too
+const methods = Object.getOwnPropertyDescriptors({
+  get length() {
+    return itemsOf(this).count;
+  },
+  clear() {
+    itemsOf(this).clear();
+  },
+  getItem() {
+    const items = itemsOf(this);
+    need(arguments, 1, \"getItem\");
+    return items.get(`${arguments[0]}`);
+  },
+  key() {
+    const items = itemsOf(this);
+    need(arguments, 1, \"key\");
+    return items.keys[arguments[0] | 0] ?? null;
+  },
+  removeItem() {
+    const items = itemsOf(this);
+    need(arguments, 1, \"removeItem\");
+    items.delete(`${arguments[0]}`);
+  },
+  setItem() {
+    const items = itemsOf(this);
+    need(arguments, 2, \"setItem\");
+    items.set(`${arguments[0]}`, `${arguments[1]}`);
+  },
+});
+methods.length.configurable = false;
+Object.defineProperties(Storage.prototype, methods);
+
+let session;
+let local;
+
+module.exports = {
+  Storage,
+  get sessionStorage() {
+    return (session ??= new Storage(kConstructorKey, inMemory));
+  },
+  get localStorage() {
+    if (location === \"\") {
+      internal.process().emitWarning(
+        \"localStorage is not available because --localstorage-file was not provided.\",
+        \"ExperimentalWarning\",
+      );
+      return undefined;
+    }
+    return (local ??= new Storage(kConstructorKey, location));
+  },
+};
+"
+}
+
+pub fn navigator() -> String {
+  "\"use strict\";
+
+// node's navigator and the web locks in it, from lib/internal/navigator.js and
+// lib/internal/locks.js, over what src/node_locks.cc does
+
+const internal = require(\"spark:internal\");
+
+// those that hold a lock together are all sharing it
+const admits = (held, { mode }) =>
+  held.size === 0 || (mode === \"shared\" && held.values().next().value.mode === \"shared\");
+
+// who holds which locks and who waits for one. It knows nothing of the callbacks
+// and promises behind a request, only how to tell whoever made it what came of it,
+// so that one table can come to serve many programs. Node's worker threads all
+// share theirs
+class LockTable {
+  #locks = new Map();
+
+  request(request) {
+    const { name, steal, ifAvailable } = request;
+    if (!this.#locks.has(name)) this.#locks.set(name, { held: new Set(), waiting: new Set() });
+    const { held, waiting } = this.#locks.get(name);
+    if (steal) {
+      const robbed = [...held];
+      held.clear();
+      held.add(request);
+      for (const old of robbed) old.tell(\"stolen\");
+      request.tell(\"granted\");
+    } else if (ifAvailable && (waiting.size > 0 || !admits(held, request))) {
+      request.tell(\"missed\");
+    } else {
+      waiting.add(request);
+      this.#grant(name);
+    }
+  }
+
+  // changes nothing for one that was stolen, or never granted
+  release(request) {
+    const { name } = request;
+    const held = this.#locks.get(name)?.held;
+    if (!held?.delete(request)) return;
+    this.#grant(name);
+    if (held.size === 0) this.#locks.delete(name);
+  }
+
+  // in the order they came. Whoever gets a lock may ask for more at once
+  #grant(name) {
+    const { held, waiting } = this.#locks.get(name);
+    for (const request of waiting) {
+      if (!admits(held, request)) return;
+      waiting.delete(request);
+      held.add(request);
+      request.tell(\"granted\");
+    }
+  }
+
+  query() {
+    const locks = [...this.#locks.values()];
+    const shown = (requests) =>
+      Array.from(requests, ({ name, mode, clientId }) => ({ name, mode, clientId }));
+    return {
+      held: locks.flatMap(({ held }) => shown(held)),
+      pending: locks.flatMap(({ waiting }) => shown(waiting)),
+    };
+  }
+}
+
+const table = new LockTable();
+const LOCK_STOLEN_ERROR = \"LOCK_STOLEN\";
+
+// the promise settles as what the callback gives does, and the lock is held until
+// then. Node never lets go of one whose callback throws before it returns, which
+// would leave everyone after it waiting
+function request(name, clientId, mode, steal, ifAvailable, callback) {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const asked = { name, clientId, mode, steal, ifAvailable, tell };
+  const finish = (settle) => (result) => {
+    settle(result);
+    table.release(asked);
+  };
+  function tell(news) {
+    if (news === \"stolen\") return reject(new Error(LOCK_STOLEN_ERROR));
+    let result;
+    try {
+      result = Promise.resolve(callback(news === \"granted\" ? { name, mode, clientId } : null));
+    } catch (error) {
+      result = Promise.reject(error);
+    }
+    result.then(finish(resolve), finish(reject));
+  }
+  table.request(asked);
+  return promise;
+}
+
+internal.addBinding(\"locks\", () => ({
+  LOCK_MODE_SHARED: \"shared\",
+  LOCK_MODE_EXCLUSIVE: \"exclusive\",
+  LOCK_STOLEN_ERROR,
+  request,
+  query: async () => table.query(),
+}));
+
+const load = internal.port(require, {
+  \"internal/navigator\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ObjectDefineProperties,
+      ObjectFreeze,
+      StringPrototypeIndexOf,
+      StringPrototypeSlice,
+      StringPrototypeToUpperCase,
+      Symbol,
+    } = primordials;
+
+    const {
+      ERR_ILLEGAL_CONSTRUCTOR,
+    } = require('internal/errors').codes;
+
+    const {
+      kEnumerableProperty,
+    } = require('internal/util');
+
+    const {
+      getAvailableParallelism,
+    } = internalBinding('os');
+
+    const kInitialize = Symbol('kInitialize');
+
+    const {
+      platform,
+      arch,
+      version: nodeVersion,
+    } = require('internal/process/per_thread');
+
+    const {
+      getDefaultLocale,
+    } = internalBinding('config');
+
+    /**
+     * @param {string} arch
+     * @param {string} platform
+     * @returns {string}
+     */
+    function getNavigatorPlatform(arch, platform) {
+      if (platform === 'darwin') {
+        // On macOS, modern browsers return 'MacIntel' even if running on Apple Silicon.
+        return 'MacIntel';
+      } else if (platform === 'win32') {
+        // On Windows, modern browsers return 'Win32' even if running on a 64-bit version of Windows.
+        // https://developer.mozilla.org/en-US/docs/Web/API/Navigator/platform#usage_notes
+        return 'Win32';
+      } else if (platform === 'linux') {
+        if (arch === 'ia32') {
+          return 'Linux i686';
+        } else if (arch === 'x64') {
+          return 'Linux x86_64';
+        }
+        return `Linux ${arch}`;
+      } else if (platform === 'freebsd') {
+        if (arch === 'ia32') {
+          return 'FreeBSD i386';
+        } else if (arch === 'x64') {
+          return 'FreeBSD amd64';
+        }
+        return `FreeBSD ${arch}`;
+      } else if (platform === 'openbsd') {
+        if (arch === 'ia32') {
+          return 'OpenBSD i386';
+        } else if (arch === 'x64') {
+          return 'OpenBSD amd64';
+        }
+        return `OpenBSD ${arch}`;
+      } else if (platform === 'sunos') {
+        if (arch === 'ia32') {
+          return 'SunOS i86pc';
+        }
+        return `SunOS ${arch}`;
+      } else if (platform === 'aix') {
+        return 'AIX';
+      }
+      return `${StringPrototypeToUpperCase(platform[0])}${StringPrototypeSlice(platform, 1)} ${arch}`;
+    }
+
+    class Navigator {
+      // Private properties are used to avoid brand validations: reading a private
+      // field from a non-Navigator receiver throws a TypeError on its own.
+      #availableParallelism;
+      #locks;
+      #userAgent;
+      #platform;
+      #languages;
+
+      constructor() {
+        if (arguments[0] === kInitialize) {
+          return;
+        }
+        throw new ERR_ILLEGAL_CONSTRUCTOR();
+      }
+
+      /**
+       * @returns {number}
+       */
+      get hardwareConcurrency() {
+        this.#availableParallelism ??= getAvailableParallelism();
+        return this.#availableParallelism;
+      }
+
+      /**
+       * @returns {LockManager}
+       */
+      get locks() {
+        this.#locks ??= require('internal/locks').locks;
+        return this.#locks;
+      }
+
+      /**
+       * @returns {string}
+       */
+      get language() {
+        // `language` does not read a private field, so brand-check explicitly
+        // to keep parity with the other getters when called on a non-Navigator
+        // receiver (e.g. `Navigator.prototype.language`).
+        this.#languages; // eslint-disable-line no-unused-expressions
+        // The default locale might be changed dynamically, so always invoke the
+        // binding.
+        return getDefaultLocale() || 'en-US';
+      }
+
+      /**
+       * @returns {Array<string>}
+       */
+      get languages() {
+        this.#languages ??= ObjectFreeze([this.language]);
+        return this.#languages;
+      }
+
+      /**
+       * @returns {string}
+       */
+      get userAgent() {
+        this.#userAgent ??= `Node.js/${StringPrototypeSlice(nodeVersion, 1, StringPrototypeIndexOf(nodeVersion, '.'))}`;
+        return this.#userAgent;
+      }
+
+      /**
+       * @returns {string}
+       */
+      get platform() {
+        this.#platform ??= getNavigatorPlatform(arch, platform);
+        return this.#platform;
+      }
+    }
+
+    ObjectDefineProperties(Navigator.prototype, {
+      hardwareConcurrency: kEnumerableProperty,
+      language: kEnumerableProperty,
+      languages: kEnumerableProperty,
+      userAgent: kEnumerableProperty,
+      platform: kEnumerableProperty,
+      locks: kEnumerableProperty,
+    });
+
+    module.exports = {
+      getNavigatorPlatform,
+      kInitialize,
+      navigator: new Navigator(kInitialize),
+      Navigator,
+    };
+  },
+
+  \"internal/locks\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ObjectDefineProperties,
+      Promise,
+      PromisePrototypeThen,
+      PromiseResolve,
+      SafePromisePrototypeFinally,
+      Symbol,
+      SymbolToStringTag,
+    } = primordials;
+
+    const {
+      ERR_ILLEGAL_CONSTRUCTOR,
+      ERR_INVALID_THIS,
+    } = require('internal/errors').codes;
+    const {
+      kEmptyObject,
+      lazyDOMException,
+      kEnumerableProperty,
+    } = require('internal/util');
+    const {
+      validateAbortSignal,
+      validateFunction,
+    } = require('internal/validators');
+    const { threadId } = require('internal/worker');
+    const {
+      converters,
+      createEnumConverter,
+      createDictionaryConverter,
+    } = require('internal/webidl');
+    const dc = require('diagnostics_channel');
+
+    const locks = internalBinding('locks');
+    const lockRequestStartChannel = dc.channel('locks.request.start');
+    const lockRequestGrantChannel = dc.channel('locks.request.grant');
+    const lockRequestMissChannel = dc.channel('locks.request.miss');
+    const lockRequestEndChannel = dc.channel('locks.request.end');
+
+    const kName = Symbol('kName');
+    const kMode = Symbol('kMode');
+    const kConstructLock = Symbol('kConstructLock');
+    const kConstructLockManager = Symbol('kConstructLockManager');
+
+    // WebIDL dictionary LockOptions
+    const convertLockOptions = createDictionaryConverter('LockOptions', [
+      {
+        key: 'mode',
+        converter: createEnumConverter('LockMode', [
+          'shared',
+          'exclusive',
+        ]),
+        defaultValue: () => 'exclusive',
+      },
+      {
+        key: 'ifAvailable',
+        converter: (value) => !!value,
+        defaultValue: () => false,
+      },
+      {
+        key: 'steal',
+        converter: (value) => !!value,
+        defaultValue: () => false,
+      },
+      {
+        key: 'signal',
+        converter: converters.object,
+      },
+    ]);
+
+    // https://w3c.github.io/web-locks/#api-lock
+    class Lock {
+      constructor(symbol = undefined, name, mode) {
+        if (symbol !== kConstructLock) {
+          throw new ERR_ILLEGAL_CONSTRUCTOR();
+        }
+        this[kName] = name;
+        this[kMode] = mode;
+      }
+
+      get name() {
+        if (this instanceof Lock) {
+          return this[kName];
+        }
+        throw new ERR_INVALID_THIS('Lock');
+      }
+
+      get mode() {
+        if (this instanceof Lock) {
+          return this[kMode];
+        }
+        throw new ERR_INVALID_THIS('Lock');
+      }
+    }
+
+    ObjectDefineProperties(Lock.prototype, {
+      name: kEnumerableProperty,
+      mode: kEnumerableProperty,
+      [SymbolToStringTag]: {
+        __proto__: null,
+        value: 'Lock',
+        writable: false,
+        enumerable: false,
+        configurable: true,
+      },
+    });
+
+    // Helper to create Lock objects from internal C++ lock data
+    function createLock(internalLock) {
+      return internalLock === null ? null : new Lock(kConstructLock, internalLock.name, internalLock.mode);
+    }
+
+    // Convert LOCK_STOLEN_ERROR to AbortError DOMException
+    function convertLockError(error) {
+      if (error?.message === locks.LOCK_STOLEN_ERROR) {
+        return lazyDOMException('The operation was aborted', 'AbortError');
+      }
+      return error;
+    }
+
+    function publishLockRequestStart(name, mode) {
+      if (lockRequestStartChannel.hasSubscribers) {
+        lockRequestStartChannel.publish({ name, mode });
+      }
+    }
+
+    function publishLockRequestGrant(name, mode) {
+      if (lockRequestGrantChannel.hasSubscribers) {
+        lockRequestGrantChannel.publish({ name, mode });
+      }
+    }
+
+    function publishLockRequestMiss(name, mode, ifAvailable) {
+      if (ifAvailable && lockRequestMissChannel.hasSubscribers) {
+        lockRequestMissChannel.publish({ name, mode });
+      }
+    }
+
+    function publishLockRequestEnd(name, mode, ifAvailable, steal, error) {
+      if (lockRequestEndChannel.hasSubscribers) {
+        lockRequestEndChannel.publish({ name, mode, ifAvailable, steal, error });
+      }
+    }
+
+    // https://w3c.github.io/web-locks/#api-lock-manager
+    class LockManager {
+      constructor(symbol = undefined) {
+        if (symbol !== kConstructLockManager) {
+          throw new ERR_ILLEGAL_CONSTRUCTOR();
+        }
+      }
+
+      /**
+       * Request a Web Lock for a named resource.
+       * @param {string} name - The name of the lock resource
+       * @param {object} [options] - Lock options (optional)
+       * @param {string} [options.mode] - Lock mode: 'exclusive' or 'shared' default is exclusive
+       * @param {boolean} [options.ifAvailable] - Only grant if immediately available
+       * @param {boolean} [options.steal] - Steal existing locks with same name
+       * @param {AbortSignal} [options.signal] - Signal to abort pending lock request
+       * @param {Function} [callback] - Function called when lock is granted
+       * @returns {Promise} Promise that resolves when the lock is released
+       * @throws {TypeError} When name is not a string or callback is not a function
+       * @throws {DOMException} When validation fails or operation is not supported
+       */
+      // https://w3c.github.io/web-locks/#api-lock-manager-request
+      async request(name, options, callback = undefined) {
+        if (callback === undefined) {
+          callback = options;
+          options = undefined;
+        }
+
+        name = converters.DOMString(name);
+        validateFunction(callback, 'callback');
+
+        if (options === undefined || typeof options === 'function') {
+          options = kEmptyObject;
+        }
+
+        // Convert LockOptions dictionary
+        options = convertLockOptions(options);
+
+        const { mode, ifAvailable, steal, signal } = options;
+
+        validateAbortSignal(signal, 'options.signal');
+
+        if (signal) {
+          signal.throwIfAborted();
+        }
+
+        if (name[0] === '-') {
+          // If name starts with U+002D HYPHEN-MINUS (-), then reject promise with a
+          // \"NotSupportedError\" DOMException.
+          throw lazyDOMException('Lock name may not start with hyphen',
+                                 'NotSupportedError');
+        }
+
+        if (ifAvailable === true && steal === true) {
+          // If both options' steal dictionary member and option's
+          // ifAvailable dictionary member are true, then reject promise with a
+          // \"NotSupportedError\" DOMException.
+          throw lazyDOMException('ifAvailable and steal are mutually exclusive',
+                                 'NotSupportedError');
+        }
+
+        if (mode !== locks.LOCK_MODE_EXCLUSIVE && steal === true) {
+          // If options' steal dictionary member is true and options' mode
+          // dictionary member is not \"exclusive\", then return a promise rejected
+          // with a \"NotSupportedError\" DOMException.
+          throw lazyDOMException(`mode: \"${locks.LOCK_MODE_SHARED}\" and steal are mutually exclusive`,
+                                 'NotSupportedError');
+        }
+
+        if (signal && (steal === true || ifAvailable === true)) {
+          // If options' signal dictionary member is present, and either of
+          // options' steal dictionary member or options' ifAvailable dictionary
+          // member is true, then return a promise rejected with a
+          // \"NotSupportedError\" DOMException.
+          throw lazyDOMException('signal cannot be used with steal or ifAvailable',
+                                 'NotSupportedError');
+        }
+
+        const clientId = `node-${process.pid}-${threadId}`;
+        publishLockRequestStart(name, mode);
+
+        // Handle requests with AbortSignal
+        if (signal) {
+          return new Promise((resolve, reject) => {
+            let lockGranted = false;
+
+            const abortListener = () => {
+              if (!lockGranted) {
+                reject(signal.reason || lazyDOMException('The operation was aborted', 'AbortError'));
+              }
+            };
+
+            signal.addEventListener('abort', abortListener, { once: true });
+
+            const wrappedCallback = (lock) => {
+              return PromisePrototypeThen(PromiseResolve(), () => {
+                if (signal.aborted) {
+                  return undefined;
+                }
+                lockGranted = true;
+                publishLockRequestGrant(name, mode);
+
+                return callback(createLock(lock));
+              });
+            };
+
+            try {
+              const released = locks.request(
+                name,
+                clientId,
+                mode,
+                steal,
+                ifAvailable,
+                wrappedCallback,
+              );
+
+              // When released promise settles, clean up listener and resolve main promise
+              SafePromisePrototypeFinally(
+                PromisePrototypeThen(
+                  released,
+                  (result) => {
+                    publishLockRequestEnd(name, mode, ifAvailable, steal, undefined);
+                    resolve(result);
+                  },
+                  (error) => {
+                    const convertedError = convertLockError(error);
+                    publishLockRequestEnd(name, mode, ifAvailable, steal, convertedError);
+                    reject(convertedError);
+                  },
+                ),
+                () => signal.removeEventListener('abort', abortListener),
+              );
+            } catch (error) {
+              signal.removeEventListener('abort', abortListener);
+              const convertedError = convertLockError(error);
+              publishLockRequestEnd(name, mode, ifAvailable, steal, convertedError);
+              reject(convertedError);
+            }
+          });
+        }
+
+        // When ifAvailable: true and lock is not available, C++ passes null to indicate no lock granted
+        const wrapCallback = (internalLock) => {
+          if (internalLock === null) {
+            publishLockRequestMiss(name, mode, ifAvailable);
+          } else {
+            publishLockRequestGrant(name, mode);
+          }
+          const lock = createLock(internalLock);
+          return callback(lock);
+        };
+
+        // Standard request without signal
+        try {
+          const result = await locks.request(name, clientId, mode, steal, ifAvailable, wrapCallback);
+          publishLockRequestEnd(name, mode, ifAvailable, steal, undefined);
+
+          return result;
+        } catch (error) {
+          const convertedError = convertLockError(error);
+          publishLockRequestEnd(name, mode, ifAvailable, steal, convertedError);
+          throw convertedError;
+        }
+      }
+
+      /**
+       * Query the current state of locks for this environment.
+       * @returns {Promise<{held: Array<object>, pending: Array<object>}>} Promise resolving to lock manager snapshot
+       */
+      // https://w3c.github.io/web-locks/#api-lock-manager-query
+      async query() {
+        if (this instanceof LockManager) {
+          return locks.query();
+        }
+        throw new ERR_INVALID_THIS('LockManager');
+      }
+    }
+
+    ObjectDefineProperties(LockManager.prototype, {
+      request: kEnumerableProperty,
+      query: kEnumerableProperty,
+      [SymbolToStringTag]: {
+        __proto__: null,
+        value: 'LockManager',
+        writable: false,
+        enumerable: false,
+        configurable: true,
+      },
+    });
+
+    module.exports = {
+      Lock,
+      LockManager,
+      locks: new LockManager(kConstructLockManager),
+    };
+  },
+}, {
+  // the program's only thread, for now
+  \"internal/worker\": () => ({ threadId: 0 }),
+});
+
+module.exports = load(\"internal/navigator\");
 "
 }

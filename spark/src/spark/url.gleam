@@ -47,6 +47,13 @@ fn domain_to_unicode(domain: String) -> String
 @external(erlang, "spark_url_ffi", "idna_to_ascii")
 fn idna_to_ascii(domain: String) -> String
 
+/// stable, and compares the keys by their bytes
+@external(erlang, "lists", "keysort")
+fn sort_by_element(
+  position: Int,
+  pairs: List(#(BitArray, List(JsVal))),
+) -> List(#(BitArray, List(JsVal)))
+
 type Reply(host) =
   #(Result(JsVal, JsVal), Context(host))
 
@@ -108,6 +115,20 @@ fn text_native(
   })
 }
 
+// puts names and values, one after the other, in the order of the names. That
+// is by their utf-16 code units, and arc compares strings by whole characters
+fn sort_pairs(names_and_values: List(JsVal)) -> List(JsVal) {
+  list.sized_chunk(names_and_values, 2)
+  |> list.map(fn(pair) {
+    case list.map(pair, classify) {
+      [KStr(name), ..] -> #(<<name:utf16>>, pair)
+      _ -> #(<<>>, pair)
+    }
+  })
+  |> sort_by_element(1, _)
+  |> list.flat_map(fn(keyed) { keyed.1 })
+}
+
 /// URL and URLSearchParams as globals, and the url module. Parsing is native
 /// and follows the whatwg url standard. The classes are node's javascript
 pub fn builtin() -> Builtin(host) {
@@ -148,6 +169,10 @@ pub fn builtin() -> Builtin(host) {
           )
           url_reply(ctx, update(href, part, value))
         }),
+        HostMethod("sortPairs", 0, fn(ctx, args, _this) {
+          let #(sorted, ctx) = host.array(ctx, sort_pairs(args))
+          #(Ok(sorted), ctx)
+        }),
         text_native("domainToASCII", domain_to_ascii),
         text_native("domainToUnicode", domain_to_unicode),
         text_native("toASCII", idna_to_ascii),
@@ -156,12 +181,13 @@ pub fn builtin() -> Builtin(host) {
     dependencies: [
       "spark:errors", "spark:internal", "node:path", "node:buffer",
       "node:querystring", "spark:querystring", "node:process",
+      "spark:url_pattern",
     ],
     optional: [],
     exports: [
-      "URL", "URLSearchParams", "Url", "domainToASCII", "domainToUnicode",
-      "fileURLToPath", "fileURLToPathBuffer", "format", "parse", "pathToFileURL",
-      "resolve", "resolveObject", "urlToHttpOptions",
+      "URL", "URLPattern", "URLSearchParams", "Url", "domainToASCII",
+      "domainToUnicode", "fileURLToPath", "fileURLToPathBuffer", "format",
+      "parse", "pathToFileURL", "resolve", "resolveObject", "urlToHttpOptions",
     ],
     globals: ["URL", "URLSearchParams"],
   )

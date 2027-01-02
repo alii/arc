@@ -39,6 +39,7 @@ import spark/domain
 import spark/domexception
 import spark/encoding
 import spark/events
+import spark/eventsource
 import spark/facts.{
   type Facts, type Interface, BigEndian, Certificates, Cpu, Interface,
   Interfaces, Load, Machine, Os, Process, User,
@@ -69,6 +70,7 @@ import spark/io.{
 import spark/minimatch
 import spark/module
 import spark/module_wrap
+import spark/navigator
 import spark/net
 import spark/os
 import spark/path
@@ -91,11 +93,14 @@ import spark/timers
 import spark/tls
 import spark/tty
 import spark/url
+import spark/url_pattern
 import spark/util
 import spark/v8
 import spark/vm
 import spark/web_streams
 import spark/webassembly
+import spark/websocket
+import spark/webstorage
 import spark/worker_threads
 import spark/zlib
 import spark/zlib_iter
@@ -156,6 +161,7 @@ fn builtins() -> List(Builtin(Nil)) {
     querystring.internal_builtin(),
     querystring.builtin(),
     url.builtin(),
+    url_pattern.builtin(),
     events.builtin(),
     string_decoder.builtin(),
     util.builtin(),
@@ -171,6 +177,8 @@ fn builtins() -> List(Builtin(Nil)) {
     webassembly.builtin(),
     blob.builtin(),
     fetch.builtin(),
+    websocket.builtin(),
+    eventsource.builtin(),
     crypto.builtin(),
     assertion.builtin(),
     assertion.strict_builtin(),
@@ -186,6 +194,8 @@ fn builtins() -> List(Builtin(Nil)) {
     test_runner.builtin(),
     v8.builtin(),
     serdes.builtin(),
+    webstorage.builtin(),
+    navigator.builtin(),
     dns_promises.builtin(),
     dns.builtin(),
     dns_packets.builtin(),
@@ -1849,6 +1859,78 @@ pub fn text_decoder_streams_across_chunks_test() {
     == ["\"\"", "\"\u{20ac}\"", "\"\"", "\"\u{fffd}\"", "\"hi\""]
 }
 
+pub fn text_decoder_knows_every_encoding_test() {
+  // at once and a byte at a time. Where node differs it strays from the standard
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const samples = [
+        ['latin1', 0x80, 0xe9, 0x41], [' KOI8-R\\n', 0xf0, 0xd2], ['x-user-defined', 0x41, 0x80],
+        ['visual', 0xe0, 0xa1], ['utf-16', 0x2d, 0x4e, 0x00, 0xd8, 0x61, 0x00, 0x62],
+        ['unicodefffe', 0xd8, 0x3d, 0xde, 0x00, 0x00, 0x61], ['GBK', 0x80, 0xd6, 0xd0, 0x81, 0x30, 0x81, 0x30],
+        ['gb18030', 0x90, 0x30, 0x81, 0x30, 0x81, 0x30, 0x41], ['big5', 0xa4, 0xa4, 0x88, 0x62, 0x81, 0x40],
+        ['x-sjis', 0x93, 0xfa, 0xb1, 0xf0, 0x40, 0x81], ['euc-jp', 0xc6, 0xfc, 0x8e, 0xb1, 0x8f, 0xb0, 0xa1],
+        ['iso-2022-jp', 0x1b, 0x24, 0x42, 0x46, 0x7c, 0x1b, 0x28, 0x4a, 0x5c, 0x1b, 0x28, 0x42, 0x5c, 0x1b, 0x28],
+        ['korean', 0xc7, 0xd1, 0x20, 0xc7, 0x41],
+      ];
+      for (const [label, ...bytes] of samples) {
+        const decoder = new TextDecoder(label);
+        const text = decoder.decode(new Uint8Array(bytes));
+        let parts = '';
+        for (const byte of bytes) parts += decoder.decode(new Uint8Array([byte]), { stream: true });
+        parts += decoder.decode();
+        out.push(`${decoder.encoding} ${text} ${parts === text}`);
+      }
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "windows-1252 €éA true", "koi8-r Пр true", "x-user-defined A\u{f780} true",
+      "iso-8859-8 א\u{fffd} true", "utf-16le 中\u{fffd}a\u{fffd} true",
+      "utf-16be 😀a true", "gbk €中\u{80} true",
+      "gb18030 \u{10000}\u{fffd}0A true", "big5 中\u{ca}\u{304}\u{fffd}@ true",
+      "shift_jis 日ｱ\u{e000}\u{fffd} true", "euc-jp 日ｱ丂 true",
+      "iso-2022-jp 日¥\\\u{fffd}( true", "euc-kr 한 \u{fffd}A true",
+    ]
+}
+
+pub fn text_decoder_options_work_for_every_encoding_test() {
+  let rt = run_commonjs(node_runtime(), describe <> "
+        const bytes = (...list) => new Uint8Array(list);
+        const fatal = new TextDecoder('shift_jis', { fatal: true });
+        out.push(describe(() => fatal.decode(bytes(0x93), { stream: true }).length));
+        out.push(describe(() => fatal.decode(bytes(0xfa))));
+        out.push(describe(() => fatal.decode(bytes(0x93))));
+        out.push(describe(() => fatal.decode(bytes(0x41))));
+        out.push(describe(() => new TextDecoder('greek', { fatal: true }).decode(bytes(0xff))));
+        for (const ignoreBOM of [false, true]) {
+          const wide = new TextDecoder('utf-16le', { ignoreBOM });
+          const chunks = [bytes(0xff), bytes(0xfe, 0xff), bytes(0xfe, 0x61, 0)];
+          out.push(chunks.map((chunk, i) => wide.decode(chunk, { stream: i < 2 })).join('|'));
+        }
+        out.push(describe(() => new TextDecoder('hz-gb-2312')));
+        out.push(describe(() => new TextDecoder('\\u212aoi8-r')));
+        out.push(Object.keys(TextDecoder.prototype).join(), Object.keys(TextEncoder.prototype).join());
+        out.push(String(new TextDecoder()), String(new TextEncoder()));
+        const hidden = require('util').inspect(new TextDecoder('ascii', { fatal: true }), { showHidden: true });
+        out.push(hidden.replace(/\\s+/g, ' '));
+        ")
+  assert out_lines(rt)
+    == [
+      "ok 0", "ok 日",
+      "TypeError [ERR_ENCODING_INVALID_ENCODED_DATA]: The encoded data was not valid for encoding shift_jis code",
+      "ok A",
+      "TypeError [ERR_ENCODING_INVALID_ENCODED_DATA]: The encoded data was not valid for encoding iso-8859-7 code",
+      "||\u{feff}a", "|\u{feff}|\u{feff}a",
+      "RangeError [ERR_ENCODING_NOT_SUPPORTED]: The \"replacement\" encoding is not supported code",
+      "RangeError [ERR_ENCODING_NOT_SUPPORTED]: The \"\u{212a}oi8-r\" encoding is not supported code",
+      "decode,encoding,fatal,ignoreBOM", "encoding,encode,encodeInto",
+      "[object TextDecoder]", "[object TextEncoder]",
+      "TextDecoder { encoding: 'windows-1252', fatal: true, ignoreBOM: false, Symbol(flags): 2, Symbol(handle): undefined }",
+    ]
+}
+
 pub fn encoding_globals_exist_only_when_asked_for_test() {
   let without = start_on(blank_engine(), [])
   assert run(without, "typeof TextEncoder + typeof TextDecoder").0
@@ -2325,6 +2407,87 @@ pub fn web_globals_exist_only_when_asked_for_test() {
       "[typeof DOMException, typeof QuotaExceededError, typeof Event, typeof EventTarget, typeof AbortController, typeof AbortSignal].join()",
     ).0
     == "'undefined,undefined,undefined,undefined,undefined,undefined'"
+}
+
+pub fn a_global_looks_like_its_value_before_anything_reads_it_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const look = (name) => {
+        const own = Object.getOwnPropertyDescriptor(globalThis, name);
+        const { writable, enumerable, get } = own;
+        return [name, typeof own.value, writable, enumerable, get?.name].join();
+      };
+      out.push(look('Blob'), look('console'), look('performance'), look('crypto'));
+      Event = 1;
+      out.push(Event, look('Event'));
+      out.push(String(globalThis));
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "Blob,function,true,false,",
+      "console,object,true,false,",
+      "performance,undefined,,true,get performance",
+      "crypto,undefined,,true,get crypto",
+      "1",
+      "Event,number,true,false,",
+      "[object global]",
+    ]
+}
+
+pub fn the_console_is_nodes_and_v8s_in_one_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      out.push(console.table.length, console.dirxml.name, typeof console.profile);
+      out.push(console.createTask('a').run(() => 'ran'), console === require('console'));
+      ",
+    )
+  assert out_lines(rt) == ["0", "dirxml", "function", "ran", "true"]
+}
+
+pub fn performance_counts_from_the_start_of_the_program_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "setTimeout(() => out.push(new Event('x').timeStamp >= 20, performance.now() >= 20), 25);",
+    )
+  assert out(run_to_end(rt)) == "'true,true'"
+}
+
+pub fn a_clone_refuses_what_node_refuses_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const refusal = (make) => {
+        try { return typeof structuredClone(make()); } catch (error) { return error.message; }
+      };
+      const shrunk = (View) => () => {
+        const buffer = new ArrayBuffer(16, { maxByteLength: 32 });
+        const view = new View(buffer, 8);
+        buffer.resize(4);
+        return view;
+      };
+      out.push(refusal(shrunk(Uint8Array)), refusal(shrunk(DataView)));
+      out.push(refusal(() => new DataView(new ArrayBuffer(0))));
+      out.push(refusal(() => new Response()), refusal(() => new MessageEvent('x')));
+      const stream = new TransformStream();
+      out.push(structuredClone(stream, { transfer: [stream] }) instanceof TransformStream);
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "[object Object] could not be cloned.",
+      "#<DataView> could not be cloned.",
+      "object",
+      "Cannot clone object of unsupported type.",
+      "Cannot clone object of unsupported type.",
+      "true",
+    ]
 }
 
 pub fn a_throwing_listener_does_not_break_the_dispatch_test() {
@@ -3582,7 +3745,7 @@ t(\"url canParse no args\", () => URL.canParse());
 t(\"url parse static\", () => [URL.parse(\"https://a/b\").href, URL.parse(\"nope\"), URL.parse(\"c\", \"https://a/b\").href]);
 t(\"origins\", () => [\"https://a.test:8443/x\", \"http://u:p@h/\", \"ws://h:80\", \"wss://h:1\", \"ftp://h/\", \"file:///x\", \"blob:https://a.test/uuid\", \"blob:nope\", \"data:text/plain,x\", \"sc://h/\", \"mailto:a@b\", \"blob:file:///x\"].map((s) => new URL(s).origin));
 // ---- the url module
-t(\"module keys\", () => Object.keys(url).filter((k) => k !== \"URLPattern\").join(\" \"));
+t(\"module keys\", () => Object.keys(url).join(\" \"));
 t(\"same classes\", () => url.URL === URL && url.URLSearchParams === URLSearchParams && require(\"node:url\") === url);
 const paths = [\"/a b/c\", \"/tmp/x.txt\", \"/a%b\", \"/a#b?c\", \"/\\u00e9/\\u4e2d\", \"/a\\\\b\", \"/trail/\", \"rel/x\", \".\", \"/a\\tb\\nc\", \"/[x]^|~\\\"\", \"/\", \"//double\", \"\"];
 for (const p of paths) {
@@ -3674,7 +3837,7 @@ pub fn url_module_and_querystring_match_node_test() {
       "url canParse 2 4005990670",
       "url parse 1 3910882209",
       "origins 1 3990590039",
-      "module 1 2046585460",
+      "module 1 2749926597",
       "same 1 1033274121",
       "pathToFileURL 38 38046963",
       "fileURLToPath 44 1266820923",
@@ -3721,6 +3884,113 @@ pub fn url_module_and_querystring_match_node_test() {
       "qs stringify 151 2070330065",
       "qs keys 1 2575257046",
     ]
+}
+
+const url_pattern_script =
+  "
+const show = (v) => require(\"util\").inspect(v, { breakLength: Infinity, depth: 5 });
+const t = (run) => {
+  let line;
+  try { line = show(run()); } catch (e) { line = `${e.name} ${e.code} ${e.message}`; }
+  globalThis.out.push(line);
+};
+const parts = [\"protocol\", \"username\", \"password\", \"hostname\", \"port\", \"pathname\", \"search\", \"hash\"];
+const written = (p) => parts.map((part) => p[part]).join(\" \");
+const groups = (p, ...input) => {
+  const found = p.exec(...input);
+  return found && Object.assign({}, ...parts.map((part) => found[part].groups));
+};
+// patterns from one string, from parts, and with a base url
+t(() => written(new URLPattern(\"https://:sub.example.com/books/:id(\\\\d+)?q=*#top\")));
+t(() => written(new URLPattern(\"/a/../b/:c?\", \"https://u:p@h.test:8080/x/y?z#w\")));
+t(() => written(new URLPattern({ pathname: \"d/*\", baseURL: \"https://h.test:443/a/b?c\" })));
+t(() => written(new URLPattern({ protocol: \"http{s}?\", hostname: \"{*.}?Bücher.example\", port: \"80\" })));
+t(() => written(new URLPattern(\"data\\\\:text/plain,:rest\")));
+t(() => written(new URLPattern()));
+// what they match, and the groups it gives
+const books = new URLPattern({ pathname: \"/:kind/:id(\\\\d+){.:format}?\" });
+t(() => [books.hasRegExpGroups, new URLPattern(\"https://h/*\").hasRegExpGroups]);
+t(() => groups(books, \"https://h.test/books/12.json\").format);
+t(() => groups(books, { pathname: \"/books/12\" }));
+t(() => groups(books, \"https://h.test/books/x\"));
+t(() => groups(new URLPattern({ pathname: \"/files/:path+/end\" }), { pathname: \"/files/a/b/c/end\" }).path);
+t(() => groups(new URLPattern({ pathname: \"/é/:größe\" }), { pathname: \"/é/☃\" }).größe);
+t(() => new URLPattern({ search: \"q=*\" }).exec(\"?q=1\", \"https://h.test/\"));
+t(() => new URLPattern({ pathname: \"/ABC\" }, { ignoreCase: true }).test(\"https://h.test/abc\"));
+t(() => new URLPattern({ pathname: \"/ABC\" }).test(\"https://h.test/abc\"));
+t(() => new URLPattern({ protocol: \"https\", port: \"\" }).test(\"https://h.test:443/\"));
+t(() => new URLPattern({ hostname: \"[\\\\:\\\\:1]\" }).test(\"http://[::1]/\"));
+t(() => new URLPattern().test(\"not a url\", \"nor this\"));
+// refusals
+t(() => URLPattern());
+t(() => new URLPattern(5));
+t(() => new URLPattern(\"/no/base\"));
+t(() => new URLPattern({ pathname: \"/:a/:a\" }));
+t(() => new URLPattern({ pathname: \"/(unclosed\" }));
+t(() => new URLPattern({ pathname: \"/([)\" }));
+t(() => new URLPattern({}, \"https://h.test\"));
+t(() => new URLPattern(\"https://h\", \"https://h\", 5));
+t(() => new URLPattern().exec({}, \"https://h.test\"));
+t(() => URLPattern.prototype.test.call({}));
+// the class, and where it is
+t(() => new URLPattern());
+t(() => Object.keys(URLPattern.prototype));
+t(() => [require(\"url\").URLPattern === URLPattern, Object.keys(globalThis).includes(\"URLPattern\")]);
+t(() => structuredClone(new URLPattern()));
+"
+
+// what node gives for patterns written each way, and for what they match
+pub fn url_patterns_match_node_test() {
+  let rt = run_commonjs(node_runtime(), url_pattern_script)
+  assert out_lines(rt)
+    == [
+      "'https * * :sub.example.com  /books/:id(\\\\d+)?q=*  top'",
+      "'https * * h.test 8080 /b/:c? * *'",
+      "'https * * h.test  /a/d/* * *'",
+      "'http{s}? * * {*.}?xn--bcher-kva.example 80 * * *'",
+      "'data * *   text/plain,:rest * *'",
+      "'* * * * * * * *'",
+      "[ true, false ]",
+      "'json'",
+      "{ '0': '', format: undefined, id: '12', kind: 'books' }",
+      "null",
+      "'a/b/c'",
+      "'%E2%98%83'",
+      "[Object: null prototype] { hash: { groups: { '0': '' }, input: '' }, hostname: { groups: { '0': 'h.test' }, input: 'h.test' }, inputs: [ '?q=1', 'https://h.test/' ], password: { groups: { '0': '' }, input: '' }, pathname: { groups: { '0': '/' }, input: '/' }, port: { groups: { '0': '' }, input: '' }, protocol: { groups: { '0': 'https' }, input: 'https' }, search: { groups: { '0': '1' }, input: 'q=1' }, username: { groups: { '0': '' }, input: '' } }",
+      "true",
+      "false",
+      "true",
+      "true",
+      "false",
+      "TypeError ERR_CONSTRUCT_CALL_REQUIRED Cannot call constructor without `new`",
+      "TypeError ERR_INVALID_ARG_TYPE Input must be an object or a string",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_ARG_TYPE options must be an object",
+      "TypeError ERR_OPERATION_FAILED Failed to exec URLPattern",
+      "TypeError undefined Illegal invocation",
+      "URLPattern {}",
+      "[ 'protocol', 'username', 'password', 'hostname', 'port', 'pathname', 'search', 'hash', 'hasRegExpGroups', 'exec', 'test' ]",
+      "[ true, false ]",
+      "DataCloneError 25 Cannot clone object of unsupported type.",
+    ]
+}
+
+pub fn params_sort_by_utf16_code_units_and_forms_keep_a_bom_test() {
+  assert out_after(
+      "
+const params = new URLSearchParams(\"ﬃ=1&🌈=2&b=3&é=4&🌈=5&a=6&b=7\");
+params.sort();
+globalThis.out.push([...params].join(\" \"));
+const headers = { \"content-type\": \"application/x-www-form-urlencoded\" };
+new Response(\"\\uFEFFname=\\uFEFFvalue\", { headers }).formData()
+  .then((form) => globalThis.out.push(...[...form].flat().map(escape)));
+",
+    )
+    == "'a,6 b,3 b,7 é,4 🌈,2 🌈,5 ﬃ,1,%uFEFFname,%uFEFFvalue'"
 }
 
 pub fn url_globals_exist_only_when_asked_for_test() {
@@ -5967,6 +6237,162 @@ pub fn a_response_nobody_reads_lets_go_of_its_body_test() {
   assert out(rt) == "'200'"
 }
 
+// a server for websockets on the made-up network. It says hello the ways that
+// rfc 6455 and rfc 7692 write out, then goodbye, and notes what it hears
+fn websocket_answer(want: Want) -> Result(Answer, Failure) {
+  case want {
+    Connect(to: io.Internet(host: "10.0.0.7", port: 80), ..) -> Ok(Number(42))
+    Offer(fd: 42, data: <<"GET ":utf8, _:bits>> as data) -> {
+      let assert Ok(#(_, rest)) =
+        string.split_once(text(data), "sec-websocket-key: ")
+      let assert Ok(#(key, _)) = string.split_once(rest, "\r\n")
+      let head =
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+        <> "Connection: Upgrade\r\nSec-WebSocket-Accept: "
+        <> websocket_accept(key)
+        <> "\r\nSec-WebSocket-Protocol: two\r\n"
+        <> "Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n"
+      // in one frame, in two with a ping between them, then packed, and packed
+      // by pointing at the one before
+      stash(42, <<
+        head:utf8, 0x81, 0x05, "Hello":utf8, 0x01, 0x03, "Hel":utf8, 0x89, 0x04,
+        "ping":utf8, 0x80,
+      >>)
+      stash(42, <<
+        0x02, "lo":utf8, 0xc1, 0x07, 0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00,
+        0xc1, 0x05, 0xf2, 0x00, 0x11, 0x00, 0x00, 0x82, 0x02, 0x00, 0xff, 0x88,
+        0x05, 3000:16, "bye":utf8,
+      >>)
+      Ok(Number(bit_array.byte_size(data)))
+    }
+    Offer(fd: 42, data:) -> {
+      note_frames(data)
+      Ok(Number(bit_array.byte_size(data)))
+    }
+    _ -> network_answer(want)
+  }
+}
+
+fn note_frames(data: BitArray) -> Nil {
+  case data {
+    <<1:1, 0:3, opcode:4, 1:1, size:7, mask:bytes-4, rest:bits>> -> {
+      let assert <<masked:bytes-size(size), rest:bits>> = rest
+      let assert Ok(masks) =
+        list.repeat(mask, size / 4 + 1)
+        |> bit_array.concat
+        |> bit_array.slice(0, size)
+      note(int.to_string(opcode) <> " " <> string.inspect(xor(masked, masks)))
+      note_frames(rest)
+    }
+    _ -> Nil
+  }
+}
+
+@external(erlang, "crypto", "exor")
+fn xor(a: BitArray, b: BitArray) -> BitArray
+
+@external(erlang, "spark_websocket_ffi", "accept")
+fn websocket_accept(key: String) -> String
+
+pub fn a_websocket_is_a_socket_with_frames_test() {
+  // the one that rfc 6455 works out
+  assert websocket_accept("dGhlIHNhbXBsZSBub25jZQ==")
+    == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+  let rt =
+    runtime_answering(builtins(), websocket_answer)
+    |> run_commonjs(
+      "
+      const ws = new WebSocket('ws://10.0.0.7/chat', ['one', 'two']);
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => {
+        out.push('open ' + ws.protocol + ' ' + ws.extensions);
+        ws.send('café');
+        ws.send(new Uint8Array([0, 254, 255]));
+        out.push(ws.bufferedAmount);
+      };
+      ws.onmessage = ({ data, origin }) => {
+        out.push(typeof data === 'string' ? data + ' ' + origin : new Uint8Array(data).join());
+      };
+      ws.onclose = ({ code, reason, wasClean }) => {
+        out.push(['closed', code, reason, wasClean, ws.bufferedAmount].join(' '));
+      };
+      const refused = new WebSocket('ws://10.0.0.9/');
+      refused.onerror = () => out.push('error ' + refused.readyState);
+      refused.onclose = ({ code, wasClean }) => out.push(code + ' ' + wasClean);
+      ",
+    )
+    |> run_answering_with(websocket_answer)
+  assert out_lines(rt)
+    == [
+      "error 3", "1006 false", "open two permessage-deflate", "8",
+      "Hello ws://10.0.0.7", "Hello ws://10.0.0.7", "Hello ws://10.0.0.7",
+      "Hello ws://10.0.0.7", "0,255", "closed 3000 bye true 0",
+    ]
+  // a pong for the ping, and the close code sent back
+  assert notes()
+    == ["1 \"café\"", "2 <<0, 254, 255>>", "10 \"ping\"", "8 <<11, 184>>"]
+}
+
+// a stream of events that ends the first time, goes on from the last id the
+// second time, and is over the third time
+fn events_answer(want: Want) -> Result(Answer, Failure) {
+  case want {
+    Fetch(url: "http://made.up/events", headers:, ..) -> {
+      let last = list.key_find(headers, "last-event-id")
+      note("from " <> string.inspect(last))
+      case last {
+        Error(Nil) -> {
+          stash(7, <<"retry: 5\nid: 7\ndata: a\r":utf8>>)
+          stash(7, <<"\ndata:  b\n\n: nothing\n\nevent: n":utf8>>)
+          stash(7, <<"ews\rid: 8\rdata\r\rdata: cut off":utf8>>)
+        }
+        Ok("8") -> stash(7, <<"id\ndata: c\nid: 9\n\n":utf8>>)
+        Ok(_) -> Nil
+      }
+      Ok(Head(
+        status: case last {
+          Ok("9") -> 204
+          _ -> 200
+        },
+        reason: "",
+        headers: [#("content-type", "text/event-stream;charset=utf-8")],
+        body: 7,
+      ))
+    }
+    _ -> fake_answer(want)
+  }
+}
+
+pub fn an_event_source_reads_events_and_comes_back_for_more_test() {
+  let rt =
+    runtime_answering(builtins(), events_answer)
+    |> run_commonjs(
+      "
+      const source = new EventSource('http://made.up/events');
+      // it alone doesn't keep a program waiting for the next try
+      const wait = setInterval(() => {}, 5);
+      const show = ({ type, data, lastEventId, origin }) =>
+        out.push([type, JSON.stringify(data), lastEventId, origin].join(' '));
+      source.onmessage = show;
+      source.addEventListener('news', show);
+      source.onopen = () => out.push('open');
+      source.onerror = () => {
+        out.push('error ' + source.readyState);
+        if (source.readyState === EventSource.CLOSED) clearInterval(wait);
+      };
+      ",
+    )
+    |> run_answering_with(events_answer)
+  assert out_lines(rt)
+    == [
+      "open", "message \"a\\n b\" 7 http://made.up",
+      "news \"\" 8 http://made.up", "error 0", "open",
+      "message \"c\" 9 http://made.up", "error 0", "error 2",
+    ]
+  assert list.filter(notes(), string.starts_with(_, "from "))
+    == ["from Error(Nil)", "from Ok(\"8\")", "from Ok(\"9\")"]
+}
+
 const crypto_matches_node_script =
   "
 const crypto = require(\"crypto\");
@@ -6841,6 +7267,195 @@ pub fn the_serializer_writes_what_node_does_test() {
       "010203",
       "√",
       "Error Symbol(x) could not be cloned.",
+    ]
+}
+
+pub fn a_storage_s_items_are_its_properties_test() {
+  let rt = run_commonjs(node_runtime(), describe <> "
+        const s = sessionStorage;
+        s.b = null;
+        s[10] = 1;
+        s[9] = 2;
+        s.setItem('getItem', 'hidden');
+        const shown = (value) => out.push(require('util').inspect(value, { breakLength: Infinity }));
+        shown(s);
+        shown([s.length, s.key(0), s.key(4), s.getItem('getItem'), typeof s.getItem, s.nope, s.getItem('nope')]);
+        shown([Object.keys(s), Reflect.ownKeys(s), 'b' in s, 'nope' in s, Object.hasOwn(s, 'getItem')]);
+        shown(Object.getOwnPropertyDescriptor(s, 'b'));
+        shown([delete s.b, s.b, s.length, require('util').types.isProxy(s)]);
+        out.push(describe(() => new Storage()), describe(() => s.setItem('a')), describe(() => structuredClone(s)));
+        out.push(describe(() => Storage.prototype.getItem.call({}, 'a')));
+        s.clear();
+        s['k'.repeat(5 * 1024 * 1024)] = '';
+        try { s.more = ''; } catch (error) { shown([error.name, error.message, error.code, error.quota]); }
+        shown([s.length, Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage').get.name]);
+        ")
+  assert out_lines(rt)
+    == [
+      "Storage { '10': '1', '9': '2', b: 'null' }",
+      "[ 4, '10', null, 'hidden', 'function', undefined, null ]",
+      "[ [ '10', '9', 'b' ], [ '10', '9', 'b', 'getItem' ], true, false, false ]",
+      "{ value: 'null', writable: true, enumerable: true, configurable: true }",
+      "[ true, undefined, 3, false ]",
+      "Error: Illegal constructor code",
+      "TypeError: Failed to execute 'setItem' on 'Storage': 2 arguments required code",
+      "DataCloneError: Cannot clone object of unsupported type. ",
+      "TypeError: Illegal invocation ",
+      "[ 'QuotaExceededError', 'Setting the value exceeded the quota', 22, null ]",
+      "[ 1, 'get sessionStorage' ]",
+    ]
+}
+
+// a disk with nothing on it but one file, which can only be read and added to
+fn one_file(want: Want) -> Result(Answer, Failure) {
+  let stored = 900
+  let bytes = unstash(stored) |> option.from_result
+  let bytes = case want, bytes {
+    WriteAt(data:, ..), _ ->
+      option.Some(bit_array.append(option.unwrap(bytes, <<>>), data))
+    _, _ -> bytes
+  }
+  option.map(bytes, stash(stored, _))
+  case want, bytes {
+    AboutProcess, _ ->
+      case made_up_process() {
+        Process(..) as facts ->
+          Ok(Facts(
+            Process(..facts, exec_argv: ["--localstorage-file", "/items"]),
+          ))
+        facts -> Ok(Facts(facts))
+      }
+    Stat(path: "/items", ..), option.Some(bytes) ->
+      Ok(Info(made_info("/items", MadeFile(bytes))))
+    ReadFile(path: "/items"), option.Some(bytes) -> Ok(Bytes(bytes))
+    Open(path: "/items", ..), _ -> Ok(Number(7))
+    WriteAt(fd: 7, data:, ..), _ -> Ok(Number(bit_array.byte_size(data)))
+    Close(fd: 7), _ -> Ok(Done)
+    _, _ -> fake_answer(want)
+  }
+}
+
+pub fn programs_share_what_is_in_their_local_storage_s_file_test() {
+  let start = fn() { runtime_answering(builtins(), one_file) }
+  let first =
+    run_commonjs(
+      start(),
+      "localStorage.a = 1; localStorage.b = 'x\\n'; delete localStorage.a;",
+    )
+  let second =
+    run_commonjs(
+      start(),
+      "out.push(JSON.stringify(localStorage)); localStorage.c = 3;",
+    )
+  assert out_lines(second) == ["{\"b\":\"x\\n\"}"]
+  assert run(first, "JSON.stringify(localStorage)").0
+    == "'{\"b\":\"x\\\\n\",\"c\":\"3\"}'"
+  assert unstash(900)
+    == Ok(<<
+      "spark localStorage 1\n[\"a\",\"1\"]\n[\"b\",\"x\\n\"]\n[\"a\"]\n[\"c\",\"3\"]":utf8,
+    >>)
+}
+
+pub fn there_is_no_local_storage_without_a_file_for_it_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "out.push(typeof localStorage, typeof localStorage, Object.keys(globalThis).includes('localStorage'));",
+    )
+  assert out_lines(rt) == ["undefined", "undefined", "false"]
+  assert list.filter(notes(), string.contains(_, "ExperimentalWarning"))
+    == [
+      "stderr (node:4242) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.\n(Use `spark --trace-warnings ...` to show where the warning was created)\n",
+    ]
+}
+
+pub fn navigator_tells_what_the_host_says_test() {
+  let rt = run_commonjs(node_runtime(), describe <> "
+        out.push(navigator.hardwareConcurrency, navigator.platform, navigator.userAgent, navigator.languages.join());
+        out.push(describe(() => new Navigator()), describe(() => new navigator.locks.constructor()));
+        ")
+  assert out_lines(rt)
+    == [
+      "3",
+      "Linux pdp11",
+      "Node.js/99",
+      "en-US",
+      "TypeError [ERR_ILLEGAL_CONSTRUCTOR]: Illegal constructor code",
+      "TypeError [ERR_ILLEGAL_CONSTRUCTOR]: Illegal constructor code",
+    ]
+}
+
+pub fn a_lock_goes_to_one_or_to_those_that_share_it_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const { locks } = navigator;
+      const held = {};
+      const names = {};
+      const take = (who, name, options = {}) => {
+        names[who] = name;
+        locks.request(name, options, (lock) => {
+          out.push(who + (lock ? ' has ' + lock.name + ' ' + lock.mode : ' has nothing'));
+          return new Promise((free) => { held[who] = free; });
+        }).then((value) => out.push(who + ' gave ' + value), (error) => out.push(who + ' lost ' + error.name));
+      };
+      const shown = async () => {
+        const { held, pending } = await locks.query();
+        out.push([held, pending].map((all) => all.map(({ name, mode }) => name + ' ' + mode).join()).join(' / '));
+      };
+      (async () => {
+        take('a', 'x');
+        take('b', 'x', { mode: 'shared' });
+        take('c', 'x', { mode: 'shared' });
+        take('d', 'x');
+        take('e', 'y', { ifAvailable: true });
+        take('f', 'x', { ifAvailable: true });
+        held.f(0);
+        await shown();
+        held.a(1);
+        await shown();
+        take('g', 'x', { steal: true });
+        await shown();
+        held.b(2);
+        held.g(3);
+        await shown();
+        const stop = new AbortController();
+        take('h', 'x', { signal: stop.signal });
+        stop.abort();
+        held.d(4);
+        await shown();
+        // one that throws at once doesn't keep it
+        await locks.request('z', () => { throw new RangeError('no'); }).catch((error) => out.push(error.name));
+        await shown();
+      })();
+      ",
+    )
+    |> run_to_end
+  // node's order too
+  assert out_lines(rt)
+    == [
+      "a has x exclusive",
+      "e has y exclusive",
+      "f has nothing",
+      "f gave 0",
+      "x exclusive,y exclusive / x shared,x shared,x exclusive",
+      "b has x shared",
+      "c has x shared",
+      "a gave 1",
+      "x exclusive,y exclusive / x shared,x shared,x exclusive",
+      "g has x exclusive",
+      "b lost AbortError",
+      "c lost AbortError",
+      "x exclusive,y exclusive / x exclusive",
+      "d has x exclusive",
+      "g gave 3",
+      "x exclusive,y exclusive / x exclusive",
+      "h lost AbortError",
+      "d gave 4",
+      "x exclusive,y exclusive / x exclusive",
+      "RangeError",
+      "y exclusive / ",
     ]
 }
 

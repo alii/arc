@@ -172,7 +172,7 @@ fn reflect_get_own_property_descriptor(
   use h, rest, st <- require_object_target(st, args, "getOwnPropertyDescriptor")
   let key_val = helpers.first_arg_or_undefined(rest)
   let #(pk, st) = rt_val.to_property_key(st, key_val)
-  let #(desc, st) = rt_obj.get_own_property(st, h, pk)
+  let #(desc, st) = rt_obj.describe_own_property(st, h, pk)
   case desc {
     Some(prop) -> {
       let #(dh, st) = rt_obj.describe_property(st, prop)

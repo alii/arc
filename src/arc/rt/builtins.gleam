@@ -53,9 +53,9 @@ import arc/rt/types.{
   BooleanConstructor, BooleanN, BooleanObj, ConsoleN, DataProperty, DataViewN,
   DateN, DisposableStackN, ErrorN, FinalizationRegistryN, FunctionN, GeneratorN,
   GlobalN, HostFn, HostFnEntry, IntlN, IteratorN, JInt, JNan, JPosInf, JsOps,
-  JsonN, KHandle, MapN, MathN, NumberConstructor, NumberN, NumberObj, ObjectN,
-  PromiseN, PromiseRejectFn, PromiseResolveFn, ProxyN, Realm, ReflectN, RegExpN,
-  ReturnThis, SetN, Store, StringConstructor, StringN, StringObj,
+  JsonN, KHandle, LazyGetter, MapN, MathN, NumberConstructor, NumberN, NumberObj,
+  ObjectN, PromiseN, PromiseRejectFn, PromiseResolveFn, ProxyN, Realm, ReflectN,
+  RegExpN, ReturnThis, SetN, Store, StringConstructor, StringN, StringObj,
   SymbolConstructor, SymbolN, TemporalN, Test262N, TypedArrayN, WeakN, WeakRefN,
   classify, mk_number, mk_object, mk_undefined, plain_object,
 }
@@ -529,6 +529,7 @@ pub fn dispatch_native(
     )
     ReturnThis -> #(this, st)
     HostFn(id:) -> call_host_fn(st, id, this, args, mk_undefined())
+    LazyGetter(get:) -> rt_call.call(st, get, this, args)
     ObjectN(n) -> b_object.dispatch(st, n, this, args)
     FunctionN(n) -> b_function.dispatch(st, n, this, args)
     ErrorN(n) -> b_error.dispatch(st, n, this, args, mk_undefined())
@@ -689,6 +690,7 @@ pub fn dispatch_native_construct(
     | PromiseRejectFn(..)
     | AsyncGenResume(..)
     | ReturnThis
+    | LazyGetter(..)
     | MathN(_)
     | JsonN(_)
     | ReflectN(_)

@@ -51,7 +51,7 @@ outside('gleam@list', F) -> lists:member(F, [shuffle, sample]);
 outside(M, random) when M =:= 'gleam@float'; M =:= 'gleam@int' -> true;
 outside(erlang, F) -> lists:member(F, [open_port, halt | erlang_reads()]);
 outside(crypto, F) ->
-    not lists:member(F, [hash, hash_xof, mac, hash_info, hash_init, hash_update,
+    not lists:member(F, [exor, hash, hash_xof, mac, hash_info, hash_init, hash_update,
                          hash_final, hash_final_xof]);
 outside(M, _) ->
     lists:member(M, [application, code, init, io, ssl, httpc, simplifile, 'gleam@io',

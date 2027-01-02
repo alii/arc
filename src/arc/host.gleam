@@ -665,6 +665,16 @@ pub fn function(
   #(mk_object(h), Context(..ctx, agent: st))
 }
 
+/// a getter for a property whose value isn't there until something wants it.
+/// `get` makes the value, and replaces the property with one that has it.
+/// Object.getOwnPropertyDescriptor calls it too, so scripts only ever see the
+/// value, as with the lazy data properties that v8 has for its hosts
+pub fn lazy_getter(ctx: Context(host), get: JsVal) -> #(JsVal, Context(host)) {
+  let #(getter, st) =
+    common.alloc_native_closure(ctx.agent, types.LazyGetter(get:), 0)
+  #(getter, Context(..ctx, agent: st))
+}
+
 pub fn define_fn(
   ctx: Context(host),
   name: String,

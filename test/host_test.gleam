@@ -476,3 +476,40 @@ fail()`)('no')"
     "Error: no\n    at fail (/f.js:201)\n    at /f.js:202",
   )
 }
+
+pub fn a_lazy_getter_only_shows_the_value_it_makes_test() {
+  let ctx =
+    new_state()
+    |> host.define_fn("lazily", 1, fn(ctx, args, _) {
+      case args {
+        [get, ..] -> {
+          let #(getter, ctx) = host.lazy_getter(ctx, get)
+          #(Ok(getter), ctx)
+        }
+        [] -> #(Ok(mk_undefined()), ctx)
+      }
+    })
+  let source =
+    "const log = [];
+     const o = {};
+     for (const name of ['a', 'b', 'c', 'd']) {
+       const get = lazily(() => {
+         log.push(name);
+         Object.defineProperty(o, name, { value: name, writable: true });
+         return name;
+       });
+       Object.defineProperty(o, name, { get, configurable: true });
+     }
+     const own = [Object.keys(o).length, 'a' in o, Object.hasOwn(o, 'a')];
+     const before = log.join();
+     const look = ({ value, writable, get }) => [value, writable, get];
+     JSON.stringify([
+       own, before, o.a,
+       look(Object.getOwnPropertyDescriptor(o, 'b')),
+       look(Reflect.getOwnPropertyDescriptor(new Proxy(o, {}), 'c')),
+       look(Object.getOwnPropertyDescriptors(o).d),
+       log,
+     ])"
+  assert eval_string(ctx, source)
+    == "[[0,true,true],\"\",\"a\",[\"b\",true,null],[\"c\",true,null],[\"d\",true,null],[\"a\",\"b\",\"c\",\"d\"]]"
+}

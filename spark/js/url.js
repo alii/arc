@@ -1,8 +1,8 @@
 "use strict";
 
 // node's lib/internal/url.js and lib/url.js over a native parser. We don't
-// have URLPattern, URL.createObjectURL or URL.revokeObjectURL, and url.parse
-// gives no warning
+// have URL.createObjectURL or URL.revokeObjectURL, and url.parse gives no
+// warning
 
 const {
   typeError,
@@ -168,6 +168,8 @@ function ERR_INVALID_TUPLE(name, kind) {
 
 function ERR_INVALID_URL(input, base = null) {
   const error = typeError("ERR_INVALID_URL", "Invalid URL");
+  // node makes this one in c++, so as a string it goes without its code
+  delete error.toString;
   error.input = input;
   if (base != null) error.base = base;
   return error;
@@ -843,41 +845,7 @@ class URLSearchParams {
     if (typeof this !== "object" || this === null || !(#searchParams in this))
       throw new ERR_INVALID_THIS("URLSearchParams");
 
-    const a = this.#searchParams;
-    const len = a.length;
-
-    if (len <= 2) {
-    } else if (len < 100) {
-      for (let i = 2; i < len; i += 2) {
-        const curKey = a[i];
-        const curVal = a[i + 1];
-        let j;
-        for (j = i - 2; j >= 0; j -= 2) {
-          if (a[j] > curKey) {
-            a[j + 2] = a[j];
-            a[j + 3] = a[j + 1];
-          } else {
-            break;
-          }
-        }
-        a[j + 2] = curKey;
-        a[j + 3] = curVal;
-      }
-    } else {
-      const lBuffer = new Array(len);
-      const rBuffer = new Array(len);
-      for (let step = 2; step < len; step *= 2) {
-        for (let start = 0; start < len - 2; start += 2 * step) {
-          const mid = start + step;
-          let end = mid + step;
-          end = end < len ? end : len;
-          if (mid > end)
-            continue;
-          merge(a, start, mid, end, lBuffer, rBuffer);
-        }
-      }
-    }
-
+    this.#searchParams = native.sortPairs(...this.#searchParams);
     this.#markUpdated();
   }
 
@@ -1432,34 +1400,6 @@ function serializeParams(array) {
                encodeStr(array[i + 1], noEscape, paramHexTable);
   }
   return pairs.join("&");
-}
-
-function merge(out, start, mid, end, lBuffer, rBuffer) {
-  const sizeLeft = mid - start;
-  const sizeRight = end - mid;
-  let l, r, o;
-
-  for (l = 0; l < sizeLeft; l++)
-    lBuffer[l] = out[start + l];
-  for (r = 0; r < sizeRight; r++)
-    rBuffer[r] = out[mid + r];
-
-  l = 0;
-  r = 0;
-  o = start;
-  while (l < sizeLeft && r < sizeRight) {
-    if (lBuffer[l] <= rBuffer[r]) {
-      out[o++] = lBuffer[l++];
-      out[o++] = lBuffer[l++];
-    } else {
-      out[o++] = rBuffer[r++];
-      out[o++] = rBuffer[r++];
-    }
-  }
-  while (l < sizeLeft)
-    out[o++] = lBuffer[l++];
-  while (r < sizeRight)
-    out[o++] = rBuffer[r++];
 }
 
 function domainToASCII(domain) {
@@ -2454,6 +2394,12 @@ module.exports = {
   format: urlFormat,
 
   URL,
+  get URLPattern() {
+    return (this.URLPattern = require("spark:url_pattern").URLPattern);
+  },
+  set URLPattern(value) {
+    Object.defineProperty(this, "URLPattern", { value, writable: true });
+  },
   URLSearchParams,
   domainToASCII,
   domainToUnicode,

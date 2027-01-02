@@ -6,6 +6,7 @@
 // piece of the body, so a body that never ends (a stream of events) costs
 // nothing extra. Redirects, aborting and decompressing happen here
 
+const { transferable } = require("spark:internal");
 const { AbortController } = require("spark:dom_events");
 const { TextEncoder, TextDecoder } = require("spark:encoding");
 const blobs = require("spark:blob");
@@ -84,6 +85,7 @@ class Headers {
   #guard = "none";
 
   constructor(init = undefined) {
+    transferable.markTransferMode(this);
     if (init === kMake) return;
     if (init !== undefined) Headers.#fill(this, init);
   }
@@ -328,6 +330,7 @@ class FormData {
   #entries = [];
 
   constructor(form = undefined) {
+    transferable.markTransferMode(this);
     if (form !== undefined) {
       throw new TypeError(
         "FormData constructor: Argument 1 could not be converted to: undefined.",
@@ -543,11 +546,8 @@ function parsedForm(bytes, contentType) {
   const failed = () => new TypeError("Failed to parse body as FormData.");
   const type = (contentType ?? "").trim();
   if (/^application\/x-www-form-urlencoded\s*(;|$)/i.test(type)) {
-    const entries = [];
-    for (const [name, value] of new URLSearchParams(new TextDecoder().decode(bytes))) {
-      entries.push([name, value]);
-    }
-    return FormData.from(entries);
+    const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+    return FormData.from([...new URLSearchParams(text)]);
   }
   if (!/^multipart\/form-data\s*(;|$)/i.test(type)) {
     throw new TypeError(
@@ -749,6 +749,7 @@ class Response {
   #body = null;
 
   constructor(body = null, init = undefined) {
+    transferable.markTransferMode(this);
     if (body === kMake) return;
     if (init !== undefined && init !== null && typeof init !== "object" && typeof init !== "function") {
       throw new TypeError(
@@ -1017,6 +1018,7 @@ class Request {
   #keepalive = false;
 
   constructor(input, init = undefined) {
+    transferable.markTransferMode(this);
     if (input === kMake) return;
     argumentsRequired("Request constructor", 1, arguments.length);
     if (init !== undefined && init !== null && typeof init !== "object" && typeof init !== "function") {
@@ -1654,4 +1656,19 @@ function fetch(input, init = undefined) {
   });
 }
 
-module.exports = { fetch, Headers, Request, Response, FormData };
+module.exports = {
+  fetch,
+  Headers,
+  Request,
+  Response,
+  FormData,
+  // for WebSocket and EventSource
+  shared: {
+    BAD_PORTS,
+    argumentsRequired,
+    enumerable,
+    illegalInvocation,
+    parse,
+    scalar,
+  },
+};

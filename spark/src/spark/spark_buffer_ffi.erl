@@ -1,7 +1,7 @@
 -module(spark_buffer_ffi).
 -export([encode/3, decode/2, compare/2, index_of/5, swap/2, atob/1,
          is_ascii/1, is_latin1/1, utf16_units/1, low_bytes/1, filling/2,
-         ends_whole/2]).
+         ends_whole/2, utf8_prefix/2]).
 
 %% a string as bytes in one of node's encodings, at most Max of them and
 %% never a split character (utf8) or a split unit (utf16le)
@@ -9,9 +9,13 @@ encode(Text, Encoding, Max) ->
     fit(Encoding, bytes(Encoding, Text), Max).
 
 fit(_, Bin, Max) when byte_size(Bin) =< Max -> Bin;
-fit(utf8, Bin, Max) -> binary:part(Bin, 0, utf8_boundary(Bin, Max));
+fit(utf8, Bin, Max) -> utf8_prefix(Bin, Max);
 fit(utf16le, Bin, Max) -> binary:part(Bin, 0, Max band (bnot 1));
 fit(_, Bin, Max) -> binary:part(Bin, 0, Max).
+
+%% the whole characters in the first Max bytes
+utf8_prefix(Text, Max) when byte_size(Text) =< Max -> Text;
+utf8_prefix(Text, Max) -> binary:part(Text, 0, utf8_boundary(Text, Max)).
 
 %% the last character start at or before At
 utf8_boundary(_, 0) -> 0;
@@ -72,9 +76,7 @@ sextet($_) -> 63;
 sextet(_) -> -1.
 
 %% bytes as a string in one of node's encodings
-decode(Bin, utf8) ->
-    {ok, {Text, 0}} = spark_encoding_ffi:decode_utf8(Bin, false, false),
-    Text;
+decode(Bin, utf8) -> spark_encoding_ffi:decode_utf8(Bin);
 decode(Bin, latin1) -> unicode:characters_to_binary(Bin, latin1, utf8);
 decode(Bin, ascii) ->
     case is_ascii(Bin) of

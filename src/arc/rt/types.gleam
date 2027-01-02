@@ -395,6 +395,8 @@ pub type NativeToken {
   ConsoleN(ConsoleNative)
   GlobalN(GlobalNative)
   HostFn(id: Int)
+  // see host.lazy_getter
+  LazyGetter(get: JsVal)
   Test262N(Test262Native)
   IntlN(IntlNative)
   TemporalN(TemporalNative)

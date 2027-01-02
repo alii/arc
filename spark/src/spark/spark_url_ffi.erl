@@ -3,6 +3,9 @@
 -module(spark_url_ffi).
 -export([parse/2, can_parse/2, update/3, domain_to_ascii/1, domain_to_unicode/1,
          idna_to_ascii/1]).
+%% for spark_url_pattern_ffi. These throw `failure`
+-export([parts/2, hostname/1, pathname/1, encode_all/2, strip_tab_newline/1,
+         special/1, default_port/1]).
 
 %% host: null | empty | {domain, Bin} | {ipv4, Int} | {ipv6, [Piece]} | {opaque, Bin}
 %% path: {opaque, Bin} | segments, last one first
@@ -20,15 +23,15 @@
 %% {ok, {Href, Positions}} with the positions node's url class reads, or
 %% {error, nil}. Base is `none` or `{some, String}`
 parse(Input, Base) ->
-    try
-        BaseUrl = case Base of
-            none -> null;
-            {some, Text} -> basic_parse(Text, null)
-        end,
-        {ok, serialize(basic_parse(Input, BaseUrl))}
+    try {ok, serialize(parse_with_base(Input, Base))}
     catch
         throw:failure -> {error, nil}
     end.
+
+%% an empty url for a base lets anything relative be a url without a scheme
+parse_with_base(Input, none) -> basic_parse(Input, null);
+parse_with_base(Input, empty) -> basic_parse(Input, #url{});
+parse_with_base(Input, {some, Base}) -> basic_parse(Input, basic_parse(Base, null)).
 
 can_parse(Input, Base) ->
     case parse(Input, Base) of
@@ -44,6 +47,26 @@ update(Href, Action, Value) ->
     catch
         throw:failure -> {error, nil}
     end.
+
+%% ---- what URLPattern needs, which has its own names for a url's parts
+
+%% a url's parts with nothing around them, and empty if it has none
+parts(Input, Base) ->
+    Url = parse_with_base(Input, Base),
+    Or = fun(null) -> <<>>; (Text) -> Text end,
+    #{protocol => Url#url.scheme, username => Url#url.username,
+      password => Url#url.password,
+      hostname => case Url#url.host of null -> <<>>; Host -> host_text(Host) end,
+      port => case Url#url.port of null -> <<>>; Port -> integer_to_binary(Port) end,
+      pathname => path_text(Url#url.path), search => Or(Url#url.query),
+      hash => Or(Url#url.fragment)}.
+
+%% what a host in a special url becomes, and a path in any other
+hostname(Value) ->
+    host_text((override(hostname, Value, #url{scheme = <<"https">>}))#url.host).
+
+pathname(Value) ->
+    path_text((override(path_start, Value, #url{}))#url.path).
 
 %% ---- setters
 
@@ -791,10 +814,7 @@ serialize(#url{scheme = Scheme, host = Host} = Url) ->
             end;
         _ -> <<>>
     end,
-    PathText = case Url#url.path of
-        {opaque, Opaque} -> Opaque;
-        Segments1 -> << <<$/, Segment/binary>> || Segment <- lists:reverse(Segments1) >>
-    end,
+    PathText = path_text(Url#url.path),
     PathStart = ProtocolEnd + byte_size(Authority) + byte_size(Guard),
     {QueryText, SearchStart} = case Url#url.query of
         null -> {<<>>, ?OMITTED};
@@ -814,6 +834,9 @@ serialize(#url{scheme = Scheme, host = Host} = Url) ->
     end,
     {Href, [ProtocolEnd, UsernameEnd, HostStart, HostEnd, PortNumber, PathStart,
             SearchStart, HashStart, scheme_type(Scheme)]}.
+
+path_text({opaque, Opaque}) -> Opaque;
+path_text(Segments) -> << <<$/, Segment/binary>> || Segment <- lists:reverse(Segments) >>.
 
 scheme_type(<<"http">>) -> 0;
 scheme_type(<<"https">>) -> 2;
