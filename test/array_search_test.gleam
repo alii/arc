@@ -89,3 +89,33 @@ pub fn the_largest_and_smallest_of_a_list_test() {
     )
     == "'6'"
 }
+
+/// over holes, NaN, both zeros, long texts and elements kept with the names
+pub fn last_index_of_agrees_with_a_plain_loop_test() {
+  assert run(
+      "
+const values = [0, -0, 1, 1.5, NaN, Infinity, '', 'a', 'é', '1', true, false, null, undefined, {}, Symbol('s'), 10n, 10, 1e21, 2 ** 40, 'x'.repeat(100), 'é'.repeat(80)];
+values.push('x'.repeat(50) + 'x'.repeat(50), 2n ** 70n, 2n ** 70n);
+const long = (n, hole) => { const a = []; for (let i = 0; i < n; i++) { if (i % 9 || !hole) a[i] = values[(i * 7) % values.length]; else a.length = i + 1; } return a; };
+const named = long(20); named.extra = 1;
+const getter = long(20); Object.defineProperty(getter, 11, { get() { return 'got'; } });
+const inherited = [1, , 3]; Object.setPrototypeOf(inherited, Object.assign(Object.create(Array.prototype), { 1: 'up' }));
+const shifted = long(300); for (let i = 0; i < 40; i++) shifted.shift();
+const sparse = [1]; sparse[5000] = 'far';
+const arrays = [values, [], [NaN], [0], [-0], long(64), long(65), long(300), long(300, true), long(5000), named, getter, inherited, shifted, sparse, { length: 3, 1: 1 }];
+const wrong = [];
+arrays.forEach((a, n) => {
+  for (const v of [...values, 'got', 'up', 'far', 99])
+    for (const from of [[], [-1], [-a.length], [-a.length - 1], [0], [1], [17], [63], [64], [a.length], [a.length - 70], [undefined], ['3'], [Infinity], [-Infinity], [2.9]]) {
+      let at = from.length ? Math.trunc(Number(from[0])) || 0 : a.length - 1, want = -1;
+      at = at < 0 ? a.length + at : Math.min(at, a.length - 1);
+      for (let i = at; i >= 0; i--) if (i in a && a[i] === v) { want = i; break; }
+      const got = Array.prototype.lastIndexOf.call(a, v, ...from);
+      if (got !== want) wrong.push([n, String(v).slice(0, 9), String(from), got, want].join(' '));
+    }
+});
+wrong.join()
+",
+    )
+    == "''"
+}
