@@ -12,7 +12,9 @@ const steps = [
   "x.slice(0, x.length)", "x.slice(-x.length)", "x.substring(0)",
   "x.substring(0, x.length)", "x.substr(0)", "x.replace('q', 'p')",
   "x.replaceAll('q', 'p')", "x.replaceAll('q', '\u{e9}')", "x.split('q')[0]",
-  "x.split('q').join('p')", "[x].join()",
+  "x.split('q').join('p')", "[x].join()", "x.replace(/q/, 'p')",
+  "x.replace(/q/g, 'p')", "x.replace(/q/g, () => 'p')",
+  "x.replaceAll(/q/g, '$1')", "x.split(/q/)[0]",
 ]
 
 const steps_for_ascii = [

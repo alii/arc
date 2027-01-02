@@ -2,19 +2,19 @@
 
 import arc/bytecode/key.{Index}
 import arc/bytecode/names
+import arc/internal/tree_array.{type Growing, type TreeArray}
 import arc/rt/async as rt_async
 import arc/rt/builtins/helpers
 import arc/rt/builtins/realm_ops
 import arc/rt/builtins/regexp.{
-  type Plain, Exec, ItselfAndPrototype, NotPlain, Plain, Search, has_flag,
-  is_global, is_handle, is_sticky, read_flags, require_object, set_last_index,
-  species_constructor, update_legacy_statics,
+  type Hits, type Plain, Done, Exec, ItselfAndPrototype, NotPlain, Part, Plain,
+  Search, batch, has_flag, is_global, is_handle, is_sticky, read_flags,
+  require_object, set_last_index, species_constructor, update_legacy_statics,
 }
 import arc/rt/builtins/replace.{type Replacer, Found}
 import arc/rt/call as rt_call
 import arc/rt/gc as rt_gc
 import arc/rt/js_string
-import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
@@ -67,32 +67,47 @@ pub fn match_plain(
     False -> regexp.run(Exec, st, h, compiled, last_index, s)
     True -> {
       let st = reset_last_index(st, h, last_index)
-      let #(hits, st) = all_matches(st, compiled, s)
-      use <- bool.guard(hits == [], #(mk_null(), st))
-      realm_ops.new_array(st, matched_texts(hits, s, []))
+      let #(found, st) = all_matches(st, compiled, s)
+      case found {
+        Done([]) -> #(mk_null(), st)
+        Done([last, ..] as hits) ->
+          st
+          |> update_legacy_statics(js_string.wtf8(s), last)
+          |> realm_ops.new_array(matched_texts(hits, s, []))
+        Part(..) -> {
+          let #(texts, last) =
+            texts_in_parts(found, s, NoMatch, tree_array.nothing_yet())
+          st
+          |> update_legacy_statics(js_string.wtf8(s), last)
+          |> realm_ops.new_array_of(texts)
+        }
+      }
     }
   }
 }
 
-// every match of a plain regexp with the g flag, last first. No user code can
-// run on the way, so lastIndex and the statics are only written for the end
+// every match of a plain regexp with the g flag. No user code can run on the way, so
+// lastIndex and the statics need only be written for the end
 fn all_matches(
   st: Agent,
   compiled: CompiledRegExp,
   s: JsVal,
-) -> #(List(Match), Agent) {
-  let #(hits, st) =
-    regexp.find_all(
-      st,
-      compiled,
-      s,
-      from: 0,
-      sticky: is_sticky(compiled),
-      at_most: limits.max_string_bytes,
-    )
-  case hits {
-    [last, ..] -> #(hits, update_legacy_statics(st, js_string.wtf8(s), last))
-    [] -> #(hits, st)
+) -> #(Hits, Agent) {
+  let sticky = is_sticky(compiled)
+  regexp.find_all(st, compiled, s, from: 0, sticky:, batch:)
+}
+
+fn texts_in_parts(
+  found: Hits,
+  s: JsVal,
+  last: Match,
+  texts: Growing(JsVal),
+) -> #(TreeArray(JsVal), Match) {
+  let texts = tree_array.with_more(matched_texts(found.hits, s, []), texts)
+  let last = replace.last_of(found, or: last)
+  case found {
+    Done(..) -> #(tree_array.whole(texts), last)
+    Part(next:, ..) -> texts_in_parts(next(), s, last, texts)
   }
 }
 
@@ -256,8 +271,15 @@ pub fn replace_plain(
   case is_global(compiled) {
     True -> {
       let st = reset_last_index(st, h, last_index)
-      let #(hits, st) = all_matches(st, compiled, s)
-      replace.matches(st, compiled, list.reverse(hits), s, replacer)
+      let #(found, st) = all_matches(st, compiled, s)
+      case found {
+        Done([]) -> #(s, st)
+        Done([last, ..] as hits) ->
+          st
+          |> update_legacy_statics(js_string.wtf8(s), last)
+          |> replace.matches(compiled, list.reverse(hits), s, replacer)
+        Part(..) -> replace.parts(st, compiled, found, s, replacer)
+      }
     }
     False -> {
       let #(found, st) = regexp.find_plain(st, h, compiled, last_index, s)
@@ -424,11 +446,7 @@ pub fn split_known(
   lim: Int,
 ) -> #(JsVal, Agent) {
   use <- bool.lazy_guard(lim == 0, fn() { realm_ops.new_array(st, []) })
-  let text = js_string.wtf8(s)
-  let #(pieces, last, st) =
-    split_plain(st, compiled, s, string.byte_size(text), lim)
-  let st = update_legacy_statics(st, text, last)
-  realm_ops.new_array(st, list.reverse(pieces))
+  split_plain(st, compiled, s, lim)
 }
 
 fn split_limit(st: Agent, limit: JsVal) -> #(Int, Agent) {
@@ -438,35 +456,83 @@ fn split_limit(st: Agent, limit: JsVal) -> #(Int, Agent) {
   }
 }
 
-// the pieces, last first, and the last match there was. An unanchored search
-// replaces the spec's sticky one at every index and finds the same matches
+// An unanchored search replaces the spec's sticky one at every index and finds the
+// same matches
 fn split_plain(
   st: Agent,
   compiled: CompiledRegExp,
   s: JsVal,
-  size: Int,
   lim: Int,
-) -> #(List(JsVal), Match, Agent) {
+) -> #(JsVal, Agent) {
+  let text = js_string.wtf8(s)
+  let size = string.byte_size(text)
   // a limit counts pieces, and each match makes one except for an empty one right
   // after the last
-  let at_most = case size {
+  let batch = case size {
     0 -> 1
-    _ -> 2 * lim + 1
+    _ if 2 * lim < batch -> 2 * lim + 1
+    _ -> batch
   }
-  let #(hits, st) =
-    regexp.find_all(st, compiled, s, from: 0, sticky: False, at_most:)
-  case size, hits {
-    0, [] -> #([s], NoMatch, st)
-    0, [found, ..] -> #([], found, st)
+  let #(found, st) =
+    regexp.find_all(st, compiled, s, from: 0, sticky: False, batch:)
+  case size, found.hits {
+    0, [] -> realm_ops.new_array(update_legacy_statics(st, text, NoMatch), [s])
+    0, [found, ..] ->
+      realm_ops.new_array(update_legacy_statics(st, text, found), [])
     _, _ -> {
-      let hits = list.reverse(hits)
-      let #(pieces, last) = split_at(s, size, lim, hits, 0, [], 0, NoMatch)
-      #(pieces, last, st)
+      let cut =
+        split_at(s, size, lim, list.reverse(found.hits), 0, [], 0, NoMatch)
+      case found {
+        Part(next:, ..) if cut.count < lim -> {
+          let #(pieces, last) =
+            split_parts(next(), s, size, lim, cut, tree_array.nothing_yet())
+          st
+          |> update_legacy_statics(text, last)
+          |> realm_ops.new_array_of(pieces)
+        }
+        _ ->
+          st
+          |> update_legacy_statics(text, cut.last)
+          |> realm_ops.new_array(list.reverse(all_pieces(cut, s, size, lim)))
+      }
     }
   }
 }
 
-// `start` is the byte offset of the piece being read
+// how far a split has come. `start` is the byte offset where the next piece begins,
+// and `pieces` has the last first
+type Cut {
+  Cut(start: Int, pieces: List(JsVal), count: Int, last: Match)
+}
+
+fn split_parts(
+  found: Hits,
+  s: JsVal,
+  size: Int,
+  lim: Int,
+  cut: Cut,
+  made: Growing(JsVal),
+) -> #(TreeArray(JsVal), Match) {
+  let made = tree_array.with_more(list.reverse(cut.pieces), made)
+  let hits = list.reverse(found.hits)
+  let cut = split_at(s, size, lim, hits, cut.start, [], cut.count, cut.last)
+  case found {
+    Part(next:, ..) if cut.count < lim ->
+      split_parts(next(), s, size, lim, cut, made)
+    _ -> {
+      let pieces = list.reverse(all_pieces(cut, s, size, lim))
+      #(tree_array.whole(tree_array.with_more(pieces, made)), cut.last)
+    }
+  }
+}
+
+fn all_pieces(cut: Cut, s: JsVal, size: Int, lim: Int) -> List(JsVal) {
+  case cut.count < lim {
+    True -> [rest_of(s, cut.start, size), ..cut.pieces]
+    False -> cut.pieces
+  }
+}
+
 fn split_at(
   s: JsVal,
   size: Int,
@@ -476,14 +542,13 @@ fn split_at(
   acc: List(JsVal),
   count: Int,
   last: Match,
-) -> #(List(JsVal), Match) {
+) -> Cut {
   case hits {
+    [] -> Cut(start, acc, count, last)
     // the spec never tries the very end, so a match there is none
-    [Match(whole: #(at, _), ..), ..] if at >= size -> #(
-      [rest_of(s, start, size), ..acc],
-      last,
-    )
-    [] | [NoMatch, ..] -> #([rest_of(s, start, size), ..acc], last)
+    [Match(whole: #(at, _), ..), ..] if at >= size ->
+      Cut(start, acc, count, last)
+    [NoMatch, ..hits] -> split_at(s, size, lim, hits, start, acc, count, last)
     [Match(whole: #(at, 0), ..) as hit, ..hits] if at == start ->
       split_at(s, size, lim, hits, start, acc, count, hit)
     [Match(whole: #(at, taken), groups:) as hit, ..hits] -> {
@@ -491,7 +556,7 @@ fn split_at(
       let #(acc, count) =
         add_captures(regexp.captures(s, groups), [piece, ..acc], count + 1, lim)
       case count == lim {
-        True -> #(acc, hit)
+        True -> Cut(at + taken, acc, count, hit)
         False -> split_at(s, size, lim, hits, at + taken, acc, count, hit)
       }
     }

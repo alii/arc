@@ -9,6 +9,18 @@ pub fn new() -> TreeArray(a)
 @external(erlang, "arc_tree_array_ffi", "from_list")
 pub fn from_list(items: List(a)) -> TreeArray(a)
 
+/// An array that is being made from values that come some at a time
+pub type Growing(a)
+
+@external(erlang, "arc_tree_array_ffi", "nothing_yet")
+pub fn nothing_yet() -> Growing(a)
+
+@external(erlang, "arc_tree_array_ffi", "with_more")
+pub fn with_more(values: List(a), array: Growing(a)) -> Growing(a)
+
+@external(erlang, "arc_tree_array_ffi", "whole")
+pub fn whole(array: Growing(a)) -> TreeArray(a)
+
 @external(erlang, "arc_tree_array_ffi", "to_list")
 pub fn to_list(array: TreeArray(a)) -> List(a)
 

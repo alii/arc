@@ -2,7 +2,7 @@
 
 import arc/bytecode/key
 import arc/rt/builtins/helpers
-import arc/rt/builtins/regexp.{groups_object}
+import arc/rt/builtins/regexp.{type Hits, Done, Part, groups_object}
 import arc/rt/builtins/substitution.{
   type Segment, After, Before, Capture, Literal, Matched, NamedCapture,
 }
@@ -56,7 +56,7 @@ pub fn matches(
     [], _ -> #(s, st)
     _, Function(call) -> {
       let watch = rt_gc.watch(st)
-      by_function(st, compiled, hits, s, call, 0, "", watch)
+      by_function(st, compiled, hits, Done([]), s, call, 0, "", watch)
     }
     _, Text(replacement) ->
       built(st, replace_spans(s, hits, replacement, limits.max_string_bytes))
@@ -66,6 +66,124 @@ pub fn matches(
     }
   }
 }
+
+/// The same for so many matches that they come some at a time. Those of a regexp also
+/// set what `RegExp.$1` and the like are read from, which takes the last of them
+pub fn parts(
+  st: Agent,
+  compiled: CompiledRegExp,
+  found: Hits,
+  s: JsVal,
+  replacer: Replacer,
+) -> #(JsVal, Agent) {
+  case replacer, compiled {
+    // it may read them, so all matches are found before the first call
+    Function(call), CompiledRegExp(group_count:, ..) -> {
+      let #(packed, last) = packed(found, group_count, [], NoMatch)
+      let st = set_statics(st, compiled, s, last)
+      let found = unpacked(packed, group_count)
+      let hits = list.reverse(found.hits)
+      let watch = rt_gc.watch(st)
+      by_function(st, compiled, hits, found, s, call, 0, "", watch)
+    }
+    Function(call), NotCompiled -> {
+      let hits = list.reverse(found.hits)
+      let watch = rt_gc.watch(st)
+      by_function(st, compiled, hits, found, s, call, 0, "", watch)
+    }
+    Text(replacement), _ -> {
+      let #(answer, last) = {
+        use hits, from, acc <- onto(found, s, 0, "", NoMatch)
+        replace_part(s, hits, replacement, limits.max_string_bytes, from, acc)
+      }
+      built(set_statics(st, compiled, s, last), answer)
+    }
+    Template(template), _ -> {
+      let segments = segments(template, compiled)
+      let #(answer, last) = {
+        use hits, from, acc <- onto(found, s, 0, "", NoMatch)
+        fill_part(s, hits, segments, limits.max_string_bytes, from, acc)
+      }
+      built(set_statics(st, compiled, s, last), answer)
+    }
+  }
+}
+
+fn set_statics(
+  st: Agent,
+  compiled: CompiledRegExp,
+  s: JsVal,
+  last: Match,
+) -> Agent {
+  case compiled {
+    NotCompiled -> st
+    CompiledRegExp(..) ->
+      regexp.update_legacy_statics(st, js_string.wtf8(s), last)
+  }
+}
+
+// `s` up to byte offset `from` has become `acc`, and `add` does the same for the
+// text up to the end of some more matches
+fn onto(
+  found: Hits,
+  s: JsVal,
+  from: Int,
+  acc: String,
+  last: Match,
+  add: fn(List(Match), Int, String) -> Result(#(Int, String), Nil),
+) -> #(Result(String, Nil), Match) {
+  let last = last_of(found, or: last)
+  case add(list.reverse(found.hits), from, acc), found {
+    Ok(#(from, acc)), Part(next:, ..) -> onto(next(), s, from, acc, last, add)
+    Ok(#(from, acc)), Done(..) -> #(
+      with_rest(s, limits.max_string_bytes, from, acc),
+      last,
+    )
+    Error(Nil), _ -> #(Error(Nil), very_last(found, last))
+  }
+}
+
+/// the last match, or the one from before if there are no more
+pub fn last_of(found: Hits, or last: Match) -> Match {
+  list.first(found.hits) |> result.unwrap(last)
+}
+
+fn very_last(found: Hits, last: Match) -> Match {
+  let last = last_of(found, or: last)
+  case found {
+    Done(..) -> last
+    Part(next:, ..) -> very_last(next(), last)
+  }
+}
+
+// all of the matches with 8 bytes for each place, and the last of them
+fn packed(
+  found: Hits,
+  group_count: Int,
+  acc: List(BitArray),
+  last: Match,
+) -> #(List(BitArray), Match) {
+  let acc = [pack(found.hits, group_count), ..acc]
+  let last = last_of(found, or: last)
+  case found {
+    Done(..) -> #(list.reverse(acc), last)
+    Part(next:, ..) -> packed(next(), group_count, acc, last)
+  }
+}
+
+fn unpacked(packed: List(BitArray), group_count: Int) -> Hits {
+  case packed {
+    [] -> Done([])
+    [hits, ..rest] ->
+      Part(unpack(hits, group_count), fn() { unpacked(rest, group_count) })
+  }
+}
+
+@external(erlang, "arc_rt_regexp_ffi", "pack")
+fn pack(hits: List(Match), group_count: Int) -> BitArray
+
+@external(erlang, "arc_rt_regexp_ffi", "unpack")
+fn unpack(packed: BitArray, group_count: Int) -> List(Match)
 
 fn built(st: Agent, text: Result(String, Nil)) -> #(JsVal, Agent) {
   case text {
@@ -86,19 +204,25 @@ pub fn added(st: Agent, text: String, more: String) -> String {
   }
 }
 
-// `from` is a byte offset
+// `from` is a byte offset, and `hits` what is left of those in `found`
 fn by_function(
   st: Agent,
   compiled: CompiledRegExp,
   hits: List(Match),
+  found: Hits,
   s: JsVal,
   call: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
   from: Int,
   acc: String,
   watch: rt_gc.Watch,
 ) -> #(JsVal, Agent) {
-  case hits {
-    [] | [NoMatch, ..] -> {
+  case hits, found {
+    [], Part(next:, ..) -> {
+      let found = next()
+      let hits = list.reverse(found.hits)
+      by_function(st, compiled, hits, found, s, call, from, acc, watch)
+    }
+    [], Done(..) | [NoMatch, ..], _ -> {
       let size = js_string.byte_size(s)
       let text = case string.byte_size(acc) + size - from {
         total if total > limits.max_string_bytes -> too_long(st)
@@ -106,7 +230,7 @@ fn by_function(
       }
       #(mk_built_string(text), st)
     }
-    [Match(whole: #(start, size), groups:), ..rest] -> {
+    [Match(whole: #(start, size), groups:), ..rest], _ -> {
       let position = mk_int(js_string.index_at(s, start))
       let #(args, st) = case compiled {
         CompiledRegExp(names: GroupNames(..), ..) -> {
@@ -126,7 +250,7 @@ fn by_function(
         _ -> spliced(acc, s, from, start, replacement)
       }
       let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
-      by_function(st, compiled, rest, s, call, start + size, acc, watch)
+      by_function(st, compiled, rest, found, s, call, start + size, acc, watch)
     }
   }
 }
@@ -156,6 +280,31 @@ fn fill_spans(
   segments: List(Segment),
   most: Int,
 ) -> Result(String, Nil)
+
+// the two below add the text from `from` to the end of the last match to `acc`, and
+// give where that is
+@external(erlang, "arc_rt_regexp_ffi", "replace_part")
+fn replace_part(
+  s: JsVal,
+  hits: List(Match),
+  replacement: String,
+  most: Int,
+  from: Int,
+  acc: String,
+) -> Result(#(Int, String), Nil)
+
+@external(erlang, "arc_rt_regexp_ffi", "fill_part")
+fn fill_part(
+  s: JsVal,
+  hits: List(Match),
+  segments: List(Segment),
+  most: Int,
+  from: Int,
+  acc: String,
+) -> Result(#(Int, String), Nil)
+
+@external(erlang, "arc_rt_regexp_ffi", "with_rest")
+fn with_rest(s: JsVal, most: Int, from: Int, acc: String) -> Result(String, Nil)
 
 // no segment is a name, and at most one of the groups with a name takes part
 fn segments(template: String, compiled: CompiledRegExp) -> List(Segment) {

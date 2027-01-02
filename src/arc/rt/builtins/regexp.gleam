@@ -10,7 +10,6 @@ import arc/rt/call as rt_call
 import arc/rt/elements
 import arc/rt/integrity
 import arc/rt/js_string
-import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
@@ -839,8 +838,8 @@ fn run_all_on_text(
   from: Int,
   sticky: Bool,
   well_formed: Bool,
-  at_most: Int,
-) -> List(Match)
+  batch: Int,
+) -> Hits
 
 @external(erlang, "arc_regexp_ffi", "is_well_formed")
 fn is_well_formed(s: String) -> Bool
@@ -1009,22 +1008,33 @@ pub fn find_long(
   }
 }
 
-/// the first `at_most` matches from a byte offset on, or those that follow on from
-/// each other right there if sticky. The last comes first
+/// Matches, the last first
+pub type Hits {
+  Done(hits: List(Match))
+  /// A text can have millions, so they come some at a time. `next` finds those after
+  /// these
+  Part(hits: List(Match), next: fn() -> Hits)
+}
+
+/// how many matches there are at a time
+pub const batch = 4000
+
+/// Every match from a byte offset on, or those that follow on from each other right
+/// there if sticky. They come `batch` at a time
 pub fn find_all(
   st: Agent,
   compiled: CompiledRegExp,
   s: JsVal,
   from from: Int,
   sticky sticky: Bool,
-  at_most at_most: Int,
-) -> #(List(Match), Agent) {
+  batch batch: Int,
+) -> #(Hits, Agent) {
   case compiled, js_string.is_ascii(s) {
-    NotCompiled, _ -> #([], st)
+    NotCompiled, _ -> #(Done([]), st)
     CompiledRegExp(program:, group_count:, ..), True -> {
       let text = js_string.wtf8(s)
       let found =
-        run_all_on_text(program, group_count, text, from, sticky, True, at_most)
+        run_all_on_text(program, group_count, text, from, sticky, True, batch)
       #(found, st)
     }
     CompiledRegExp(program:, group_count:, ..), False -> {
@@ -1039,17 +1049,31 @@ pub fn find_all(
             from,
             sticky,
             well_formed,
-            at_most,
+            batch,
           )
         Moved(reading:, map:, cut:, cut_there:) -> {
           let from = there(map, cut + from) - cut_there
           program_for(program, reading)
-          |> run_all_on_text(group_count, text, from, sticky, True, at_most)
-          |> all_in_original(map, cut, cut_there)
+          |> run_all_on_text(group_count, text, from, sticky, True, batch)
+          |> hits_in_original(map, cut, cut_there)
         }
       }
       #(found, st)
     }
+  }
+}
+
+fn hits_in_original(
+  found: Hits,
+  map: BitArray,
+  cut: Int,
+  cut_there: Int,
+) -> Hits {
+  let hits = all_in_original(found.hits, map, cut, cut_there)
+  case found {
+    Done(..) -> Done(hits)
+    Part(next:, ..) ->
+      Part(hits, fn() { hits_in_original(next(), map, cut, cut_there) })
   }
 }
 
@@ -1070,9 +1094,8 @@ pub fn find_rest(
   compiled: CompiledRegExp,
   s: JsVal,
   from: Int,
-) -> #(List(Match), Agent) {
-  let sticky = is_sticky(compiled)
-  find_all(st, compiled, s, from:, sticky:, at_most: limits.max_string_bytes)
+) -> #(Hits, Agent) {
+  find_all(st, compiled, s, from:, sticky: is_sticky(compiled), batch:)
 }
 
 @external(erlang, "arc_rt_regexp_ffi", "program_from")

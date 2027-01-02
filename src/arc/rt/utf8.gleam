@@ -15,6 +15,15 @@ pub fn replace_literal(
 @external(erlang, "arc_rt_utf8_ffi", "matches")
 pub fn matches(s: String, search: String, all all: Bool) -> List(Int)
 
+// The ones that start in the next part of a text that has any, with their sizes and the
+// last first, and where the part after it begins. A long text can have millions
+@external(erlang, "arc_rt_utf8_ffi", "some_matches")
+pub fn some_matches(
+  s: String,
+  search: String,
+  from: Int,
+) -> #(List(#(Int, Int)), Option(Int))
+
 // the first `limit` pieces. The separator is not empty
 @external(erlang, "arc_rt_utf8_ffi", "split")
 pub fn split(s: String, separator: String, limit: Int) -> List(String)

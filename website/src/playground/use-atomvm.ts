@@ -68,13 +68,21 @@ const WARM_UP_CHUNKS = [
  */
 function installJsBridge(mod: EmscriptenModule) {
 	const RS = '\x1e';
-	const utf8Len = (s: string) => new TextEncoder().encode(s).length;
+	const GS = '\x1d';
 
-	const isHalfway = (s: string, index: number) =>
-		index > 0 && index < s.length && s.codePointAt(index - 1)! > 0xffff;
-
-	/** UTF-16 index → UTF-8 byte offset. Cutting a pair leaves a half, which is 3 bytes and not 2. */
-	const byteOffsetOf = (s: string, index: number) => utf8Len(s.slice(0, index)) - (isHalfway(s, index) ? 1 : 0);
+	/** The UTF-8 byte offset of every UTF-16 index, the end as well. */
+	const byteOffsets = (s: string) => {
+		const offsets = new Uint32Array(s.length + 1);
+		let bytes = 0;
+		for (let i = 0; i < s.length; i++) {
+			const cp = s.codePointAt(i)!;
+			offsets[i] = bytes;
+			if (cp > 0xffff) offsets[++i] = bytes + 2;
+			bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+		}
+		offsets[s.length] = bytes;
+		return offsets;
+	};
 
 	/** Capturing-group count and (name → 1-based index) pairs of a pattern source. */
 	const groupInfo = (source: string) => {
@@ -112,20 +120,6 @@ function installJsBridge(mod: EmscriptenModule) {
 		return { count, names };
 	};
 
-	/** UTF-8 byte offset → UTF-16 index, or -1 if no unit begins there. */
-	const utf16Index = (s: string, byteOffset: number) => {
-		let bytes = 0;
-		let idx = 0;
-		for (const ch of s) {
-			if (bytes >= byteOffset) break;
-			const cp = ch.codePointAt(0)!;
-			if (cp > 0xffff && bytes + 2 === byteOffset) return idx + 1;
-			bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
-			idx += ch.length;
-		}
-		return bytes === byteOffset ? idx : -1;
-	};
-
 	const bridge = {
 		run(id: number, thunk: () => unknown) {
 			let status = 'ok';
@@ -143,19 +137,29 @@ function installJsBridge(mod: EmscriptenModule) {
 			const { count, names } = groupInfo(pattern);
 			return `${count}${RS}${names.map(([n, i]) => `${n}=${i}`).join(',')}`;
 		},
-		regexpExec(pattern: string, flags: string, s: string, byteOffset: number, sticky: boolean) {
+		/**
+		 * Up to `most` matches, each found from the end of the one before it, and the first from a byte offset.
+		 * GS at the end says that there may be more. A reply goes over the runtime's stack, which has 64 KB.
+		 */
+		regexpExec(pattern: string, flags: string, s: string, byteOffset: number, sticky: boolean, most: number) {
 			const re = new RegExp(pattern, flags.replace(/[gyd]/g, '') + 'd' + (sticky ? 'y' : 'g'));
-			const start = utf16Index(s, byteOffset);
-			if (start < 0) return 'nomatch';
+			const offsets = byteOffsets(s);
+			const start = offsets.indexOf(byteOffset);
+			if (start < 0) return '';
+			const span = ([a, b]: [number, number]) => `${offsets[a]},${offsets[b] - offsets[a]}`;
+			let found = '';
 			re.lastIndex = start;
-			const m = re.exec(s) as (RegExpExecArray & { indices?: [number, number][] }) | null;
-			if (!m || !m.indices) return 'nomatch';
-			const span = ([a, b]: [number, number]) => {
-				const from = byteOffsetOf(s, a);
-				return `${from},${byteOffsetOf(s, b) - from}`;
-			};
-			const groups = m.indices.slice(1).map((g) => (g ? span(g) : '-1,0'));
-			return `${span(m.indices[0])}${RS}${groups.join(';')}`;
+			for (let count = 0; count < most && found.length < 16_000; count++) {
+				const m = re.exec(s) as (RegExpExecArray & { indices: [number, number][] }) | null;
+				if (!m) return found.slice(0, -1);
+				const [whole, ...groups] = m.indices;
+				found += `${span(whole)}${RS}${groups.map((g) => (g ? span(g) : '-1,0')).join(';')}${GS}`;
+				if (whole[0] === whole[1]) {
+					const isPair = /[uv]/.test(flags) && (s.codePointAt(whole[1]) ?? 0) > 0xffff;
+					re.lastIndex += isPair ? 2 : 1;
+				}
+			}
+			return found;
 		},
 	};
 	(globalThis as unknown as { __arcJsBridge: typeof bridge }).__arcJsBridge = bridge;
