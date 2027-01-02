@@ -113,6 +113,7 @@ fn roots_with(
       run_major_live: _,
       run_major_minors: _,
       run_major_began: _,
+      times_put_off: _,
       held_for_job:,
       shapes_rested: _,
     ),
@@ -513,6 +514,36 @@ pub fn is_due_in_run(st: Agent, began: Int) -> Bool {
   && { st.next_id - began >= nested_room || began - st.gc_at >= nested_room }
 }
 
+// how many cells there have to be for a minor gc in a run that waited for another
+const least_fresh = 256
+
+// how many cells later such a run is to ask again
+const put_off_by = 16
+
+// that many cells stand for 64 KB of text, so this many times lose sight of 8 MB
+const most_put_off = 128
+
+/// A run is due again each time one that it waited for ends after a gc, as what
+/// it made before that one may be dead by now. Only a major gc frees that, though,
+/// and with thousands of calls of async functions in each other that is a minor
+/// gc for nothing in each. So where little is new this gives the agent with its
+/// next gc put off. What is big and lowered gc_at is forgotten then, so that it
+/// can't go on and on
+pub fn put_off(st: Agent, began: Int) -> Option(Agent) {
+  let meta = st.store.meta
+  let from = int.max(began, meta.young_start)
+  let fresh = st.next_id - from
+  let is_little =
+    began >= 0
+    && fresh < least_fresh
+    && meta.times_put_off < most_put_off
+    && st.next_id - st.gc_at <= fresh
+  use <- bool.guard(!is_little || is_run_major_due(meta, began), None)
+  let times_put_off = meta.times_put_off + 1
+  let st = rt_store.with_meta(st, types.StoreMeta(..meta, times_put_off:))
+  Some(Agent(..st, gc_at: st.next_id + put_off_by))
+}
+
 /// for the run that extra_roots are of
 pub fn collect_in_run(
   st: Agent,
@@ -731,6 +762,7 @@ fn collect_above_kept(
         run_major_live: 0,
         run_major_minors: 0,
         run_major_began: 0,
+        times_put_off: 0,
         plain_index_protos: dict.new(),
         threaded: dict.new(),
         threaded_before: meta.threaded,
@@ -900,6 +932,7 @@ fn collect_minor(st: Agent, extra_roots: List(Handle), w: Int) -> Agent {
         old_gen: cells,
         young_start: st.next_id,
         minors_since_major: meta.minors_since_major + thresholds,
+        times_put_off: 0,
         ran_once: dict.new(),
         ran_before: ran(meta),
         checked_subject: types.mk_string(""),
@@ -965,6 +998,7 @@ fn collect_run(st: Agent, extra_roots: List(Handle), began: Int) -> Agent {
         run_major_live: live_count,
         run_major_minors: meta.minors_since_major + 1,
         run_major_began: began,
+        times_put_off: 0,
         threaded: dict.new(),
         threaded_before: meta.threaded,
         ran_once: dict.new(),

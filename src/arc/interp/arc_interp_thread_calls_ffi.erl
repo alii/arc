@@ -1349,12 +1349,16 @@ return_to(V, Saved, A, Began) ->
 
 %% the agent after a collection as the frame that Saved keeps goes on with V
 collected(V, Saved, A) ->
-    Synced = 'arc@interp@frames':sync(element(#saved_frame.caller, Saved), A,
-                                      element(#saved_frame.pc, Saved)),
-    {?SOME, State} = 'arc@interp@call':restore_frame(Synced, Saved, [V]),
-    A1 = ('arc@interp@safepoint':maybe_collect_at_return(State))#state.agent,
-    arc_rt_store_ffi:collected(),
-    A1.
+    #frame{began = Began} = Caller = element(#saved_frame.caller, Saved),
+    case 'arc@rt@gc':put_off(A, Began) of
+        {?SOME, A1} -> A1;
+        ?NONE ->
+            Synced = 'arc@interp@frames':sync(Caller, A, element(#saved_frame.pc, Saved)),
+            {?SOME, State} = 'arc@interp@call':restore_frame(Synced, Saved, [V]),
+            A1 = ('arc@interp@safepoint':maybe_collect_at_return(State))#state.agent,
+            arc_rt_store_ffi:collected(),
+            A1
+    end.
 
 %% a function still holding a draft that has been built again takes that
 draft_entry(Draft, Reads, Moved) ->

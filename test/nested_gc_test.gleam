@@ -6,8 +6,12 @@ import arc/rt/gc as rt_gc
 import arc/rt/types.{
   type Agent, type JsVal, KHandle, classify, mk_int, mk_undefined,
 }
+import gleam/int
 import gleam/list
 import rt_helpers
+
+@external(erlang, "rt_helpers_ffi", "reductions")
+fn reductions(run: fn() -> a) -> Int
 
 const threshold = 256
 
@@ -244,4 +248,20 @@ pub fn an_older_object_keeps_what_a_callback_gives_it_test() {
        })()",
     )
   assert engine.inspect(eng, value) == "7"
+}
+
+// the run around one that had a collection is asked whether it wants one too, and
+// that has to cost nothing where there is next to nothing to free
+pub fn async_functions_that_call_each_other_dont_each_collect_test() {
+  let assert Ok(#(_, eng)) =
+    engine.eval(engine.new(), "var f = async k => k ? 1 + await f(k - 1) : 0;")
+  let cost = fn(depth) {
+    use <- reductions
+    let assert Ok(#(engine.Returned(_), _)) =
+      engine.eval(eng, "f(" <> int.to_string(depth) <> ")")
+  }
+  let _gets_its_code = cost(10)
+  let few = cost(1000)
+  let many = cost(4000)
+  assert many < 30 * few
 }

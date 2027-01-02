@@ -169,6 +169,7 @@ fn image(st: Agent) -> Image {
       run_major_live: _,
       run_major_minors: _,
       run_major_began: _,
+      times_put_off: _,
       held_for_job: _,
       shapes_rested: _,
     ),
