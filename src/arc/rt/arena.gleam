@@ -30,10 +30,12 @@ pub fn count(arena: Arena(a)) -> Int
 /// which ids a collection found alive
 pub type Marks
 
-/// frees the unmarked ids from `watermark` up; `next` is where writes go next
+/// frees the unmarked ids from `watermark` up, below `past`, which no id has
+/// reached. `next` is where writes go next
 @external(erlang, "arc_rt_arena_ffi", "keep_marked")
 pub fn keep_marked(
   watermark: Int,
+  past: Int,
   marks: Marks,
   next: Int,
   arena: Arena(a),

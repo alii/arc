@@ -1136,7 +1136,7 @@ fn collect_above(
     restart(int.min(past, st.next_id))
     |> option.unwrap(st.next_id)
     |> int.max(st.store.meta.boxes_known)
-  let kept = arena.keep_marked(w, live, next_id, cells)
+  let kept = arena.keep_marked(w, st.next_id, live, next_id, cells)
   // ids are never reused, so stale weak keys only cost memory until a major
   let #(kept, cleanups) = {
     use #(kept, cleanups) as unchanged, id <- list.fold(weak, #(kept, []))
