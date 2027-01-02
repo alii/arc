@@ -2,7 +2,7 @@
 %% conversion and buffers that nobody else writes to. Each gives {value, agent}, or
 %% not_plain where the general method has to run
 -module(arc_rt_typed_calls_ffi).
--export([method/4]).
+-export([method/4, new/4]).
 
 -include("../arc_rt_layout.hrl").
 
@@ -11,6 +11,9 @@
 -define(BUFFER, 'arc@rt@buffer').
 -define(ELEMENTS, arc_rt_typed_elements_ffi).
 -define(SEARCH, arc_rt_typed_search_ffi).
+%% the most that a new array copies here
+-define(QUICK_BYTES, 65536).
+-define(QUICK_ZEROS, 128).
 %% a typed array whose length is right, and the storage of its buffer
 -record(view, {id, buffer, storage, kind, size, offset, len, tracks}).
 
@@ -29,6 +32,26 @@ method(St, {typed_array_n, Which}, Id = This, Args)
         Which =:= typed_array_prototype_reverse) ->
     case view(St, Id) of
         #view{} = View -> typed(Which, St, View, This, Args);
+        _ -> not_plain
+    end;
+method(St, {typed_array_n, Which}, Id, _)
+  when ?IS_HANDLE(Id),
+       (Which =:= typed_array_get_buffer orelse
+        Which =:= typed_array_get_byte_length orelse
+        Which =:= typed_array_get_byte_offset) ->
+    case view(St, Id) of
+        #view{buffer = Buffer} when Which =:= typed_array_get_buffer -> {Buffer, St};
+        #view{offset = Offset} when Which =:= typed_array_get_byte_offset -> {Offset, St};
+        #view{len = Len, size = Size} -> {Len * Size, St};
+        not_plain -> not_plain
+    end;
+method(St, {array_buffer_n, array_buffer_get_byte_length}, Id, _) when ?IS_HANDLE(Id) ->
+    case kind(element(?AGENT_CELLS, St), Id) of
+        {?ARRAYBUFFEROBJ_TAG, Storage} when element(1, Storage) =/= shared ->
+            case total(Storage) of
+                miss -> not_plain;
+                Len -> {Len, St}
+            end;
         _ -> not_plain
     end;
 method(St, {array_buffer_n, array_buffer_slice}, Id, Args) when ?IS_HANDLE(Id) ->
@@ -52,6 +75,62 @@ method(St, {array_buffer_n, array_buffer_slice}, Id, Args) when ?IS_HANDLE(Id) -
         _ -> not_plain
     end;
 method(_, _, _, _) -> not_plain.
+
+%% §23.2.5.1 for the constructor Fn of Kind by itself: with a few zeros, over a
+%% buffer, or with the elements of another typed array
+new(St, Kind, Fn, [Of | More]) when Of =< ?QUICK_ZEROS, ?IS_INT(Of), Of >= 0; ?IS_HANDLE(Of) ->
+    Realm = element(?AGENT_REALM, St),
+    {_, ByKind} = element(?REALM_TYPED_ARRAYS, Realm),
+    case ByKind of
+        #{Kind := {?BUILTINPAIR_TAG, _, Fn} = Pair} when ?IS_HANDLE(Of) ->
+            case kind(element(?AGENT_CELLS, St), Of) of
+                {?ARRAYBUFFEROBJ_TAG, Storage} -> over(St, Kind, Pair, Of, Storage, More);
+                {?TYPEDARRAYOBJ_TAG, _, _, _, _} ->
+                    case source(St, Of, Kind) of
+                        {?SOME, Bytes} when byte_size(Bytes) =< ?QUICK_BYTES ->
+                            holding(St, Realm, Kind, Pair, Bytes);
+                        _ -> not_plain
+                    end;
+                _ -> not_plain
+            end;
+        #{Kind := {?BUILTINPAIR_TAG, _, Fn} = Pair} ->
+            holding(St, Realm, Kind, Pair, <<0:(Of * ?ELEMENTS:size_of(Kind))/unit:8>>);
+        _ -> not_plain
+    end;
+new(_, _, _, _) -> not_plain.
+
+holding(St, Realm, Kind, Pair, Bytes) ->
+    {Buffer, St1} = new_buffer(St, element(?REALM_ARRAY_BUFFER, Realm), Bytes),
+    Count = byte_size(Bytes) div ?ELEMENTS:size_of(Kind),
+    new_object(St1, {?TYPEDARRAYOBJ_TAG, Buffer, Kind, 0, {?SOME, Count}}, Pair).
+
+over(St, Kind, Pair, Buffer, Storage, More) ->
+    {From, Count} = case More of
+        [] -> {0, undefined};
+        [undefined] -> {0, undefined};
+        [At] -> {At, undefined};
+        [undefined, N | _] -> {0, N};
+        [At, N | _] -> {At, N}
+    end,
+    Size = ?ELEMENTS:size_of(Kind),
+    case not resizable(Storage) andalso total(Storage) of
+        Total when is_integer(Total), ?IS_INT(From), From >= 0, From rem Size =:= 0 ->
+            Len = case Count of
+                undefined when Total rem Size =:= 0 -> (Total - From) div Size;
+                _ when ?IS_INT(Count) -> Count;
+                _ -> -1
+            end,
+            case Len >= 0 andalso From + Len * Size =< Total of
+                true ->
+                    new_object(St, {?TYPEDARRAYOBJ_TAG, Buffer, Kind, From, {?SOME, Len}}, Pair);
+                false -> not_plain
+            end;
+        _ -> not_plain
+    end.
+
+resizable({bytes, _, Max}) -> Max =/= ?NONE;
+resizable(Storage) when element(1, Storage) =:= chunked -> element(4, Storage) =/= ?NONE;
+resizable(_) -> true.
 
 %% the views
 
