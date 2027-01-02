@@ -89813,6 +89813,10 @@ for (const name of methods) constants[`HTTP2_METHOD_${upper(name)}`] = name;
 for (const [name, code] of Object.entries(statuses)) constants[`HTTP_STATUS_${name}`] = code;
 
 const names = Object.keys(constants);
+// node's can't be changed
+for (const name of names) {
+  Object.defineProperty(constants, name, { writable: false, configurable: false });
+}
 const nameForErrorCode = names.slice(
   names.indexOf(\"NGHTTP2_NO_ERROR\"),
   names.indexOf(\"NGHTTP2_HTTP_1_1_REQUIRED\") + 1,
