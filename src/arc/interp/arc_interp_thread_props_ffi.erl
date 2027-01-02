@@ -919,10 +919,17 @@ read_global(_, St, ?ENV, N, Pc, {_, Id, Text} = K) ->
                     ?GO(N, V, St, A#agent{globals = Globals#{Id => {Text, V}}});
                 _ ->
                     case arc_interp_prop_ffi:get_global(A, Lex, K) of
-                        miss -> ?CORE:via({get_global, K}, St, ?ENV, N, Pc, c);
+                        miss -> global_getter(St, ?ENV, N, Pc, K, {?HANDLE_TAG, G});
                         V -> ?GO(N, V, St)
                     end
             end
+    end.
+
+%% `process` and `Buffer` are getters in node
+global_getter(St, ?ENV, N, Pc, K, Global) ->
+    case arc_interp_prop_ffi:find_accessor(A, Global, K) of
+        {accessor, {?SOME, Getter}, _} -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Global);
+        _ -> ?CORE:via({get_global, K}, St, ?ENV, N, Pc, c)
     end.
 
 typeof_global(K, S, N, Pc) when ?IS_OP(N) ->
