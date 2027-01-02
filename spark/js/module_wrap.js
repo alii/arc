@@ -127,6 +127,8 @@ class ModuleWrap {
   #meta;
   #namespace;
   #source;
+  // what an import of its source gets
+  #sourceObject;
   #waiting;
   #context;
   // as in the spec
@@ -482,8 +484,13 @@ class ModuleWrap {
     native.setExport(namespace, name, value);
   }
 
+  setModuleSourceObject(object) {
+    this.#sourceObject = object;
+  }
+
   getModuleSourceObject() {
-    throw new codes.ERR_SOURCE_PHASE_NOT_DEFINED(this.url);
+    if (this.#sourceObject === undefined) throw new codes.ERR_SOURCE_PHASE_NOT_DEFINED(this.url);
+    return this.#sourceObject;
   }
 }
 

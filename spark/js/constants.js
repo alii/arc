@@ -5,7 +5,6 @@
 const { os, fs, crypto } = require("spark:internal").internalBinding("constants");
 
 module.exports = Object.freeze({
-  __proto__: null,
   ...os.dlopen,
   ...os.errno,
   ...os.priority,
