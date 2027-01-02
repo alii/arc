@@ -164,7 +164,7 @@ Walk(Recv, St, ?ENV, More, Id, K, Cells, From, Fuel) ->
 
 -define(PUSH_FOUND, ?GO1(N, V, St)).
 -define(PUSH_MISSED, get_missed(Recv, St, ?ENV1, N, Pc, K)).
--define(PUSH_GOT, got(Getter, Recv, St, ?ENV1, N, Pc)).
+-define(PUSH_GOT, got(Recv, St, ?ENV1, N, Pc, Getter)).
 -define(CALL_FOUND, ?CALLS:call(V, St, ?ENV1, Site, Args, Recv)).
 -define(CALL_MISSED, call_missed(Recv, St, ?ENV1, ?CALL_MORE, K)).
 -define(SAME_KEY, ?KEY_TEXT(SK) =:= ?KEY_TEXT(K)).
@@ -181,8 +181,9 @@ Walk(Recv, St, ?ENV, More, Id, K, Cells, From, Fuel) ->
 ?WALK(call_walk_hashed, ?CALL_MORE, ?SAME_KEY, ?SAME_NAME, ?CALL_FOUND, ?CALL_MISSED,
       ?CALL_MISSED).
 
-%% goes on with what Getter gives for Recv
-got(Getter, Recv, St, ?ENV, N, Pc) when ?IS_HANDLE(Getter), Recv =:= NearId ->
+%% goes on with what Getter gives for Recv. Getter comes last, as putting it first moved
+%% all the others on by one place and back, and that took longer than the rest of this
+got(Recv, St, ?ENV, N, Pc, Getter) when ?IS_HANDLE(Getter), Recv =:= NearId ->
     case arena_get(Getter, ?CELLS(A)) of
         {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _, _}, _, _, _, _} ->
             case counted(Token, Near, ?CELLS(A)) of
@@ -191,7 +192,7 @@ got(Getter, Recv, St, ?ENV, N, Pc) when ?IS_HANDLE(Getter), Recv =:= NearId ->
             end;
         _ -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv)
     end;
-got(Getter, Recv, St, ?ENV, N, Pc) -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv).
+got(Recv, St, ?ENV, N, Pc, Getter) -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv).
 
 %% size and length of the engine's own collections, when there is nothing to throw
 counted({map_n, map_get_size}, {?SOBJECT_TAG, {?MAPOBJ_TAG, Table}, _, _, _, _}, _) ->
