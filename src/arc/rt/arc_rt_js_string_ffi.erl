@@ -240,12 +240,11 @@ codepoint_at(S, I) ->
         C -> {?SOME, C}
     end.
 
-%% Otherwise is for an index past either end
-codepoint_at(B, I, Otherwise) when is_binary(B) ->
-    case B of
-        <<_:I/binary, C, _/binary>> -> C;
-        _ -> Otherwise
-    end;
+%% Otherwise is for an index past either end. That isn't left to a match, as the
+%% playground's VM can't make one with a huge I
+codepoint_at(B, I, _) when is_binary(B), I >= 0, I < byte_size(B) ->
+    <<_:I/binary, C, _/binary>> = B,
+    C;
 codepoint_at({?STR_TAG, B, Len, Index}, I, _) when I >= 0, I < Len ->
     Place = place(Index, I),
     Base = ?PLACE_BASE(Place),
