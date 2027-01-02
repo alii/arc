@@ -643,6 +643,7 @@ const bindings = {
     crypto: {},
     zlib: zlibConstants,
     trace: {},
+    internal: { EXTENSIONLESS_FORMAT_JAVASCRIPT: 0, EXTENSIONLESS_FORMAT_WASM: 1 },
   }),
   config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
   icu: () => ({}),
@@ -1051,9 +1052,7 @@ const shims = {
       processForFiles().env.NODE_TLS_REJECT_UNAUTHORIZED === "0",
   }),
   "internal/process/task_queues": () => ({
-    queueMicrotask: (callback) => {
-      Promise.resolve().then(callback);
-    },
+    queueMicrotask: loop.enqueueMicrotask,
   }),
   "internal/process/warning": () => ({
     emitWarning: (...args) => processForFiles().emitWarning(...args),

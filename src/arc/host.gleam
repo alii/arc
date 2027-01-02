@@ -18,9 +18,9 @@ import arc/rt/typed_array_bytes
 import arc/rt/types.{
   type Agent, type EvalKind, type Handle, type HostTerm, type JsVal,
   type Property, type UnitOrigin, ArrayBufferObj, Bytes, DataViewObj,
-  FunctionBody, HostFnEntry, HostJob, HostObj, JFloat, JInt, KBool, KNum, KStr,
-  NoElements, OriginEval, PromiseObj, SObject, StringKey, TypedArrayObj,
-  classify, mk_object, mk_undefined,
+  FunctionBody, HostFnEntry, HostJob, HostObj, JFloat, JInt, KBool, KHandle,
+  KNum, KStr, NoElements, OriginEval, PromiseObj, SObject, StringKey,
+  TypedArrayObj, classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -317,6 +317,12 @@ pub fn resume(
   }
 }
 
+/// what queueMicrotask does: calls `callback` with nothing after the jobs that
+/// are already waiting, in the async context of now
+pub fn queue_microtask(ctx: Context(host), callback: JsVal) -> Context(host) {
+  Context(..ctx, agent: rt_async.queue_call(ctx.agent, callback))
+}
+
 type TicketState {
   // root cell still names the promise
   Live
@@ -489,6 +495,13 @@ pub fn alloc_host_object(
   #(mk_object(h), Context(..ctx, agent: st))
 }
 
+/// A part of a host object's value that the gc leaves alone. It must hold no js
+/// values. It's for what would take long to go through, above all functions that
+/// hold other functions
+pub type Untraced(a) {
+  Untraced(value: a)
+}
+
 /// none if not a host object or written under another brand
 pub fn read_host(ctx: Context(host), val: JsVal) -> Option(host) {
   use h <- option.then(rt_val.handle_of(val))
@@ -496,6 +509,24 @@ pub fn read_host(ctx: Context(host), val: JsVal) -> Option(host) {
     SObject(kind: HostObj(payload:), ..) -> untag(ctx.brand, payload)
     _ -> None
   }
+}
+
+/// gives a host object of this brand another value
+pub fn write_host(
+  ctx: Context(host),
+  val: JsVal,
+  value: host,
+) -> Context(host) {
+  let assert KHandle(h) = classify(val) as "write_host: not a host object"
+  let agent = {
+    use cell <- rt_store.cell_update(ctx.agent, h)
+    let assert SObject(kind: HostObj(payload:), ..) = cell
+      as "write_host: not a host object"
+    let assert Some(_) = untag(ctx.brand, payload)
+      as "write_host: another brand's object"
+    SObject(..cell, kind: HostObj(payload: tag(ctx.brand, value)))
+  }
+  Context(..ctx, agent:)
 }
 
 /// mint a rooted native function without installing it
