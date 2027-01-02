@@ -1,4 +1,4 @@
-//// runs node's own test/parallel suite against spark and counts what passes
+//// runs node's own tests against spark and counts what passes
 ////
 ////     gleam run -m node_tests -- [--update] [name...]
 ////
@@ -29,10 +29,11 @@ const default_tests = "../../vendor/node/test"
 
 /// a test in the first of these goes by its file's name, and one in any other
 /// by that folder's name too
-const folders = ["parallel", "es-module"]
+const folders = ["parallel", "es-module", "sequential"]
 
-// one changes the priority of the VM that the others also run in, and the other
-// only gives a program two seconds to start and end
+// what runs alone, beside all of `sequential`. One changes the priority of the VM
+// that the others also run in, and the other only gives a program two seconds to
+// start and end
 const loners = [
   "test-child-process-spawn-timeout-clear-on-error.js",
   "test-os-process-priority.js",
@@ -104,7 +105,10 @@ pub fn main() -> Nil {
     })
     |> list.sort(string.compare)
   let suite = suite(folder)
-  let #(alone, together) = list.partition(tests, list.contains(loners, _))
+  let #(alone, together) =
+    list.partition(tests, fn(name) {
+      string.starts_with(name, "sequential/") || list.contains(loners, name)
+    })
   // twice as many at once as there are cores, since some tests mostly wait
   let ran =
     run_all(suite, together, 2 * machine.parallelism())

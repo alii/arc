@@ -7579,13 +7579,13 @@ loop.runMain = () => {
 
 // only says whether a file is valid
 function check(file) {
-  const found = Module._findPath(file, null, true) || file;
+  const found = Module._resolveFilename(file);
   const source = fs.readFileSync(found, "utf8");
   const isModule = found.endsWith(".mjs")
     || (found.endsWith(".js") && nearestPackage(found)?.[2] === "module")
     || compiler.containsModuleSyntax(source);
   if (isModule) new ModuleWrap(pathToFileURL(found).href, undefined, source, 0, 0);
-  else wraps.compileFunction(source, found, parameters);
+  else loader.wrapSafe(found, source, undefined, "commonjs");
 }
 
 const packages = load("internal/modules/package_json_reader");

@@ -1169,6 +1169,33 @@ pub fn an_error_nobody_caught_ends_the_program_test() {
   assert string.contains(report, "TypeError: nobody\n    at ")
 }
 
+pub fn ticks_wait_after_an_error_that_was_handled_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      process.on('uncaughtException', (error) => out.push(error.message));
+      process.nextTick(() => { throw new Error('in a tick') });
+      process.nextTick(() => out.push('left over'));
+      Promise.resolve().then(() => out.push('job'));
+      setImmediate(() => {
+        out.push('immediate');
+        setTimeout(() => {
+          process.nextTick(() => out.push('tick of a timer'));
+          setImmediate(() => out.push('last'));
+          throw new Error('in a timer');
+        });
+      });
+      ",
+    )
+  // as node has it
+  assert out_lines(run_to_end(rt))
+    == [
+      "in a tick", "immediate", "left over", "job", "in a timer",
+      "tick of a timer", "last",
+    ]
+}
+
 pub fn an_error_in_a_finalization_callback_goes_the_same_way_test() {
   let rt =
     run_commonjs(
