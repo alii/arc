@@ -30,7 +30,7 @@ bare_proto({?SOBJECT_TAG, ?ORDINARY, Proto, Props, ?ELEMS_NONE, true}) when Prop
 bare_proto(_) -> miss.
 
 %% a copy that is all there is to its object is its source but for the prototype,
-%% when that has a shape, or more properties than a shape holds
+%% when that has a shape, or elements, or more properties than a shape holds
 same_but_proto(_, miss, _) -> miss;
 same_but_proto(St, Proto, Source) when ?IS_SHAPED(Source) ->
     case element(?SHAPE_COPIES, shape_of(St, Source)) of
@@ -40,8 +40,13 @@ same_but_proto(St, Proto, Source) when ?IS_SHAPED(Source) ->
         true -> setelement(2, Source, Proto);
         false -> miss
     end;
-same_but_proto(_, Proto, {?SOBJECT_TAG, ?ORDINARY, _, Props, Elems, _})
-  when map_size(Props) > ?MAX_SHAPE_SLOTS; Elems =/= ?ELEMS_NONE ->
+same_but_proto(_, Proto, {?SARRAY_TAG, Items, _}) when Items =/= {} ->
+    {?SOBJECT_TAG, ?ORDINARY, Proto, #{}, {?ELEMS_DENSE, Items}, true};
+same_but_proto(_, Proto, {?SOBJECT_TAG, Kind, _, Props, Elems, _})
+  when Kind =:= ?ORDINARY, map_size(Props) > ?MAX_SHAPE_SLOTS;
+       Kind =:= ?ORDINARY, Elems =/= ?ELEMS_NONE;
+       element(1, Kind) =:= ?ARRAYOBJ_TAG, element(1, Elems) =:= ?ELEMS_DENSE;
+       element(1, Kind) =:= ?ARRAYOBJ_TAG, element(1, Elems) =:= ?ELEMS_SPARSE ->
     case all_as_assigned(maps:next(maps:iterator(Props)), true) of
         true -> {?SOBJECT_TAG, ?ORDINARY, Proto, Props, Elems, true};
         locked -> {?SOBJECT_TAG, ?ORDINARY, Proto, unlocked(Props), Elems, true};
@@ -140,18 +145,22 @@ shaped_merge([{K, V} | Pairs], Shapes, Cell) ->
 %% unless there are getters to run
 all_pairs(St, Cell) when ?IS_SHAPED(Cell) ->
     with_slots(element(?SHAPE_KEYS, shape_of(St, Cell)), tuple_size(Cell), Cell, []);
-all_pairs(_, {?SOBJECT_TAG, Kind, _, Props, Elems, _}) when ?IS_PLAIN_KIND(Kind) ->
+all_pairs(_, {?SARRAY_TAG, Items, _}) -> numbers(arc_rt_elements_ffi:numbered({?ELEMS_DENSE, Items}));
+all_pairs(_, {?SOBJECT_TAG, Kind, _, Props, Elems, _})
+  when ?IS_PLAIN_KIND(Kind); element(1, Kind) =:= ?ARRAYOBJ_TAG ->
     Numbers = arc_rt_elements_ffi:numbered(Elems),
     case map_size(Props) of
-        0 -> [{{?KEY_INDEX, I}, V} || {I, V} <- Numbers];
+        0 -> numbers(Numbers);
         Size when Size >= ?LARGE_DICTIONARY ->
             case in_turn(Props, fun pair/4) of
                 miss -> sorted_pairs(Props, Numbers);
-                Pairs -> [{{?KEY_INDEX, I}, V} || {I, V} <- Numbers] ++ Pairs
+                Pairs -> numbers(Numbers) ++ Pairs
             end;
         _ -> sorted_pairs(Props, Numbers)
     end;
 all_pairs(_, _) -> miss.
+
+numbers(Numbers) -> [{{?KEY_INDEX, I}, V} || {I, V} <- Numbers].
 
 sorted_pairs(Props, Numbers) ->
     Found = [{?BEFORE_NAMES(I), {{?KEY_INDEX, I}, V}} || {I, V} <- Numbers],
@@ -232,7 +241,16 @@ assign(St, To, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(To) ->
     Cells = element(?AGENT_CELLS, St),
     Target = arc_rt_arena_ffi:get(To, Cells),
     Source = arc_rt_arena_ffi:get(SId, Cells),
-    case same_but_proto(St, bare_proto(Target), Source) of
+    Whole = case {Target, Source} of
+        %% with a gap at its end the source is longer than what it makes of an empty array
+        {{?SARRAY_TAG, {}, Proto}, {?SARRAY_TAG, Items, _}} ->
+            case Items =/= {} andalso arc_tree_array_ffi:is_whole(Items) of
+                true -> {?SARRAY_TAG, Items, Proto};
+                false -> miss
+            end;
+        _ -> same_but_proto(St, bare_proto(Target), Source)
+    end,
+    case Whole of
         miss -> assign_each(St, Cells, To, Target, all_pairs(St, Source));
         NewCell ->
             case takes_all(St, Cells, ?PROTO_OF(NewCell), NewCell) of
@@ -245,6 +263,8 @@ assign(_, _, _) -> copy_miss.
 
 %% true | false | {true, St1}: whether a chain leaves alone each write that makes Cell.
 %% Writing __proto__ sets the prototype of an object instead
+takes_all(St, Cells, Proto, {?SARRAY_TAG, _, _}) ->
+    arc_rt_obj_ffi:index_chain_plain(St, Cells, Proto);
 takes_all(St, Cells, Proto, {?SOBJECT_TAG, _, _, Props, _, _}) ->
     case takes_any_name(St, Proto) andalso not is_map_key(?KEY_ID(?PROTO_KEY), Props) of
         true -> arc_rt_obj_ffi:index_chain_plain(St, Cells, Proto);
