@@ -3,7 +3,7 @@ import arc/bytecode/opcode
 import arc/parser/ast
 import arc/rt/limits
 import arc/rt/types.{
-  type JsNum, type JsVal, JFloat, JInt, JNegInf, JPosInf, KNum, classify,
+  type JsNum, type JsVal, JFloat, JInt, JNegInf, JPosInf, KBig, KNum, classify,
   mk_bigint, mk_bool, mk_int, mk_number, mk_undefined,
 }
 import arc/rt/val as rt_val
@@ -97,6 +97,27 @@ fn sum(op: ast.BinaryOp, a: Int, b: Int) -> Option(Int) {
     ast.Multiply -> Some(a * b)
     ast.Exponentiation if b >= 0 && b <= 53 -> Some(power(a, b, 1))
     _ -> None
+  }
+}
+
+/// what a switch looks a constant up by. Two that are === have the same, so 1.0 and
+/// -0 become whole numbers
+pub fn case_key(value: JsVal) -> Option(JsVal) {
+  case classify(value) {
+    KNum(JFloat(f)) ->
+      // range-check first, as in literal_num
+      case float.absolute_value(f) <=. 9_007_199_254_740_991.0 {
+        True -> {
+          let n = float.truncate(f)
+          case int.to_float(n) == f || rt_val.is_neg_zero(f) {
+            True -> Some(mk_int(n))
+            False -> Some(value)
+          }
+        }
+        False -> Some(value)
+      }
+    KBig(_) -> None
+    _ -> Some(value)
   }
 }
 

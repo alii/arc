@@ -3,6 +3,7 @@
 import arc/compiler/compile_task
 import arc/rt/store
 import gleam/string
+import rt_helpers
 
 @external(erlang, "rt_helpers_ffi", "least_binary_room")
 fn least_binary_room() -> Int
@@ -21,7 +22,7 @@ pub fn a_run_that_keeps_a_long_text_has_room_for_it_test() {
   let text = string.repeat("0123456789abcdef", 65_536)
   let words = string.byte_size(text) / 8
   let inside = {
-    use <- store.with_room
+    use <- store.with_room(rt_helpers.agent())
     collect()
     store.room_for_binaries()
     #(least_binary_room(), string.byte_size(text))
@@ -31,7 +32,7 @@ pub fn a_run_that_keeps_a_long_text_has_room_for_it_test() {
 }
 
 pub fn a_run_that_keeps_little_has_the_usual_room_test() {
-  use <- store.with_room
+  use <- store.with_room(rt_helpers.agent())
   collect()
   let before = least_binary_room()
   store.room_for_binaries()
@@ -43,17 +44,17 @@ pub fn later_runs_have_the_room_the_last_collection_found_test() {
   let before = least_binary_room()
   let text = string.repeat("0123456789abcdef", 65_536)
   {
-    use <- store.with_room
+    use <- store.with_room(rt_helpers.agent())
     collect()
     store.room_for_binaries()
   }
   let later = {
-    use <- store.with_room
+    use <- store.with_room(rt_helpers.agent())
     least_binary_room()
   }
   assert later > 2 * string.byte_size(text) / 8
   {
-    use <- store.with_room
+    use <- store.with_room(rt_helpers.agent())
     store.room_for_binaries()
   }
   assert least_binary_room() == before
@@ -72,7 +73,7 @@ pub fn a_compile_has_room_for_more_than_its_own_source_test() {
 pub fn a_run_gets_no_room_for_what_it_has_let_go_of_test() {
   let #(before, after) = {
     use <- in_another_process
-    use <- store.with_room
+    use <- store.with_room(rt_helpers.agent())
     let before = least_binary_room()
     old_garbage()
     store.room_for_binaries()
