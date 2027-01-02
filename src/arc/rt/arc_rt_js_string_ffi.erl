@@ -36,6 +36,7 @@ from_text(Bin) when is_binary(Bin) ->
 
 %% every character of Bin is one of A's or of B's
 from_text_of(Bin, A, B) when is_binary(A), is_binary(B) -> Bin;
+from_text_of(Bin, {?STR_TAG, Bin, _, _} = A, _) -> A;
 from_text_of(Bin, _, _) -> from_text(Bin).
 
 %% text that isn't all ascii, where the first Ascii bytes are
@@ -151,6 +152,7 @@ skip(<<_, R/binary>>, N, Off) -> skip(R, N - 1, Off + 1).
 
 %% the text from a byte offset, both ends on a boundary
 byte_slice(B, Off, Size) when is_binary(B) -> ?PIECE(B, Off, Size);
+byte_slice({?STR_TAG, B, _, _} = S, 0, Size) when Size =:= byte_size(B) -> S;
 byte_slice({?STR_TAG, B, _, _}, Off, Size) -> from_text(binary:part(B, Off, Size)).
 
 %% codepoint index of byte offset Off, Off on a boundary
@@ -256,8 +258,11 @@ split(S, <<>>, Lim) ->
         false -> B
     end);
 split(S, Sep, Lim) when is_binary(S) -> arc_rt_utf8_ffi:split(S, Sep, Lim);
-split({?STR_TAG, B, _, _}, Sep, Lim) ->
-    [from_text(Part) || Part <- arc_rt_utf8_ffi:split(B, Sep, Lim)].
+split({?STR_TAG, B, _, _} = S, Sep, Lim) ->
+    case arc_rt_utf8_ffi:split(B, Sep, Lim) of
+        [B] -> [S];
+        Parts -> [from_text(Part) || Part <- Parts]
+    end.
 
 %% no form changes ascii
 normalize(S, _) when is_binary(S) -> S;
@@ -288,6 +293,7 @@ order(_, _) -> 0.
 %% caller clamps: 0 =< Start, 0 =< N, Start + N =< len
 substring(_, _, N) when N =< 0 -> <<>>;
 substring(B, Start, N) when is_binary(B) -> ?PIECE(B, Start, N);
+substring({?STR_TAG, _, N, _} = S, 0, N) -> S;
 substring({?STR_TAG, B, _, Index} = S, Start, N) ->
     From = byte_offset(S, Start),
     Size = byte_offset(S, Start + N) - From,
@@ -314,6 +320,8 @@ whole(Ascii) when is_integer(Ascii) -> {Ascii, Ascii, 0, <<Ascii:32>>};
 whole(Index) -> Index.
 
 concat(A, B) when is_binary(A), is_binary(B) -> ?JOINED(A, B);
+concat(<<>>, B) -> B;
+concat(A, <<>>) -> A;
 concat(A, {?STR_TAG, TB, LB, Index}) when is_binary(A) ->
     LA = byte_size(A),
     {?STR_TAG, ?JOINED(A, TB), LA + LB, case LA + LB =< ?STRIDE of

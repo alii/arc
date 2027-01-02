@@ -96,11 +96,15 @@
 -define(UNINDEXED_LEN, 32).
 -define(IS_ONE_TERM(S), (is_binary(S) orelse element(3, S) =< ?UNINDEXED_LEN)).
 %% appending moves A off the heap, into room to grow. that only pays for what
-%% looks like a long string being built up; a sized segment is a plain copy
+%% looks like a long string being built up; a sized segment is a plain copy. Where one
+%% is empty the other is given back itself, as the next append to a copy would have to
+%% copy it all again
 -define(JOINED(A, B),
         (case byte_size(A) of
+             0 -> B;
              JoinedSize when JoinedSize + byte_size(B) =< 64; JoinedSize < byte_size(B) ->
                  <<A:JoinedSize/binary, B/binary>>;
+             _ when byte_size(B) =:= 0 -> A;
              _ -> <<A/binary, B/binary>>
          end)).
 %% a binary built by appending is off the heap, with room for more. a short one
@@ -134,6 +138,7 @@
         (case Size of
              1 -> ?ASCII_CHAR(binary:at(B, From));
              0 -> <<>>;
+             Whole when Whole =:= byte_size(B) -> B;
              _ -> binary_part(B, From, Size)
          end)).
 -define(IS_INF(V), (V =:= js_inf orelse V =:= js_neg_inf)).
