@@ -542,8 +542,9 @@ fn base_return_override(
   }
 }
 
-// emit rewrites undefined returns to this_local
-fn derived_return_override(st: Agent, result: JsVal) -> #(Handle, Agent) {
+/// emit rewrites undefined returns to this_local. Called by name from
+/// arc_rt_construct_ffi too
+pub fn derived_return_override(st: Agent, result: JsVal) -> #(Handle, Agent) {
   case classify(result) {
     KHandle(h) -> #(h, st)
     KTdz ->

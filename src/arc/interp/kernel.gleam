@@ -97,7 +97,7 @@ pub type Accessor {
 }
 
 // accessor found by a plain chain lookup of key, if any
-@external(erlang, "arc_interp_prop_ffi", "find_accessor")
+@external(erlang, "arc_rt_accessors_ffi", "find")
 pub fn find_accessor(st: Agent, obj: JsVal, key: PropertyKey) -> Accessor
 
 // for-in keeps its pending keys on the operand stack, never in the heap

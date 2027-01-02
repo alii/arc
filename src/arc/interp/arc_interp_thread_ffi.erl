@@ -1278,7 +1278,7 @@ super_value(Text, K, N, Pc, _) ->
     ?FN ->
         case arc_interp_prop_ffi:get_field(A, T, K) of
             miss ->
-                case arc_interp_prop_ffi:find_accessor(A, T, K) of
+                case arc_rt_accessors_ffi:find(A, T, K) of
                     {accessor, {?SOME, Getter}, _} ->
                         ?CALLS:call_at(Getter, tl(St), ?ENV, N, Pc, [], hd(St));
                     _ -> via(get_super_value, [Text, T | St], ?ENV, N, Pc, c)

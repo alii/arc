@@ -448,7 +448,11 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell)
                             walked(St1, Obj, Idx, End, Step, How, Call, Acc1, K, Run, Cells, Cell)
                     end;
                 _ ->
-                    case arc_rt_val_ffi:to_boolean(R) of
+                    Truth = if
+                        is_boolean(R) -> R;
+                        true -> arc_rt_val_ffi:to_boolean(R)
+                    end,
+                    case Truth of
                         true when How =:= filter ->
                             walked(St1, Obj, Idx, End, Step, How, Call, [V | Acc], K, Run, Cells,
                                    Cell);

@@ -38,7 +38,11 @@ pub fn by_calls(
   items: List(JsVal),
   comparefn: JsVal,
 ) -> #(List(JsVal), Agent) {
-  let compare = rt_call.prepare_call(st, comparefn, mk_undefined())
+  let compare =
+    rt_call.try_prepare_element_call(st, comparefn, mk_undefined())
+    |> option.lazy_unwrap(fn() {
+      rt_call.prepare_call(st, comparefn, mk_undefined())
+    })
   let #(sorted, _rest, _watch, st) =
     take_sorted(st, items, list.length(items), True, compare, rt_gc.watch(st))
   #(sorted, st)
@@ -70,6 +74,8 @@ fn take_sorted(
   }
 }
 
+// ends in both, the last one first
+@external(erlang, "arc_rt_sorting_ffi", "merge")
 fn merge(
   st: Agent,
   left: List(JsVal),
@@ -77,24 +83,10 @@ fn merge(
   ascending: Bool,
   compare: elements.Callback,
   acc: List(JsVal),
-) -> #(List(JsVal), Agent) {
-  case left, right {
-    [], _ -> #(reverse_onto(right, acc), st)
-    _, [] -> #(reverse_onto(left, acc), st)
-    [l, ..ls], [r, ..rs] -> {
-      // the later item goes first, as in other engines. A comparator that never
-      // gives 0, such as (a, b) => a < b ? -1 : 1, then keeps equal items in order
-      let #(res, st) = compare(st, [r, l])
-      let #(in_order, st) = is_in_order(st, res)
-      case in_order == ascending {
-        True -> merge(st, ls, right, ascending, compare, [l, ..acc])
-        False -> merge(st, left, rs, ascending, compare, [r, ..acc])
-      }
-    }
-  }
-}
+) -> #(List(JsVal), Agent)
 
-/// what a comparator gave for the later of two items and the earlier one
+/// what a comparator gave for the later of two items and the earlier one. Called by
+/// name from arc_rt_sorting_ffi too
 pub fn is_in_order(st: Agent, res: JsVal) -> #(Bool, Agent) {
   let #(num, st) = rt_val.to_number(st, res)
   let in_order = case num {
@@ -105,9 +97,6 @@ pub fn is_in_order(st: Agent, res: JsVal) -> #(Bool, Agent) {
   }
   #(in_order, st)
 }
-
-@external(erlang, "lists", "reverse")
-fn reverse_onto(items: List(a), tail: List(a)) -> List(a)
 
 pub type Plain {
   Sorted(List(JsVal))

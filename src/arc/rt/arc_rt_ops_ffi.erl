@@ -354,20 +354,35 @@ binop(Op, A, B) ->
 add_general(St, A, B) when ?IS_NUM(A), ?IS_NUM(B) -> {add(A, B), St};
 add_general(St, A, B) -> 'arc@rt@ops':add(St, A, B).
 
-sub_general(St, A, B) when ?IS_NUM(A), ?IS_NUM(B) -> {sub(A, B), St};
-sub_general(St, A, B) -> 'arc@rt@ops':sub(St, A, B).
+sub_general(St, A, B) ->
+    case sub(A, B) of
+        miss -> 'arc@rt@ops':sub(St, A, B);
+        V -> {V, St}
+    end.
 
-mul_general(St, A, B) when ?IS_NUM(A), ?IS_NUM(B) -> {mul(A, B), St};
-mul_general(St, A, B) -> 'arc@rt@ops':mul(St, A, B).
+mul_general(St, A, B) ->
+    case mul(A, B) of
+        miss -> 'arc@rt@ops':mul(St, A, B);
+        V -> {V, St}
+    end.
 
-div_general(St, A, B) when ?IS_NUM(A), ?IS_NUM(B) -> {'div'(A, B), St};
-div_general(St, A, B) -> 'arc@rt@ops':'div'(St, A, B).
+div_general(St, A, B) ->
+    case 'div'(A, B) of
+        miss -> 'arc@rt@ops':'div'(St, A, B);
+        V -> {V, St}
+    end.
 
-mod_general(St, A, B) when ?IS_NUM(A), ?IS_NUM(B) -> {mod(A, B), St};
-mod_general(St, A, B) -> 'arc@rt@ops':mod(St, A, B).
+mod_general(St, A, B) ->
+    case mod(A, B) of
+        miss -> 'arc@rt@ops':mod(St, A, B);
+        V -> {V, St}
+    end.
 
-neg_general(St, A) when ?IS_NUM(A) -> {neg(A), St};
-neg_general(St, A) -> 'arc@rt@ops':neg(St, A).
+neg_general(St, A) ->
+    case neg(A) of
+        miss -> 'arc@rt@ops':neg(St, A);
+        V -> {V, St}
+    end.
 
 %% a float sum only overflows when both terms share the sign of x
 fadd(X, Y) ->

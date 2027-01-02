@@ -3,7 +3,7 @@
 %% not_plain for what the general path in obj.gleam has to do
 -module(arc_rt_copying_ffi).
 -export([copy/3, assign/3, rest/3, keys/2, values/2, entries/2, rows/2, array_of_rows/2,
-         from_entries/2, for_in/2, loop/2, listed/3, next_listed/2, items/2, names/2,
+         from_entries/2, for_in/2, loop/2, loop_start/2, loop_next/2, listed/3, next_listed/2, items/2, names/2,
          array_of/2, in_order/2, same_but_proto/3, all_pairs/2, of_pairs/2]).
 
 -include("arc_rt_layout.hrl").
@@ -630,6 +630,21 @@ loop(St, Obj) ->
                 Places -> {[{for_in, Obj, none} | Places], St}
             end;
         _ -> loop_over(Obj, for_in(St, Obj))
+    end.
+
+%% the same for any value, and its next key with the rest or []
+loop_start(St, Obj) ->
+    case loop(St, Obj) of
+        miss ->
+            {Keys, St1} = 'arc@rt@obj':for_in_keys(St, Obj),
+            {listed(St1, Obj, Keys), St1};
+        Found -> Found
+    end.
+
+loop_next(St, Loop) ->
+    case next_listed(element(?AGENT_CELLS, St), Loop) of
+        done -> [];
+        Next -> Next
     end.
 
 %% a short name's slot says what the name is, and an index has its own. A slot can be as

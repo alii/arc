@@ -1,6 +1,6 @@
 %% sorts by the vm's own order of terms
 -module(arc_rt_sorting_ffi).
--export([plain/1, by_text/1]).
+-export([plain/1, by_text/1, merge/6]).
 
 -include("../arc_rt_layout.hrl").
 -compile({inline, [digits_key/1, number/1]}).
@@ -60,3 +60,18 @@ number(Key) when Key < 0 -> -(((Key + ?BELOW_0) bsr 5) div element((Key + ?BELOW
 number(Key) -> (Key bsr 5) div element(Key band 31, ?SCALES).
 
 by_text(Pairs) -> [Value || {_, Value} <- lists:keysort(1, Pairs)].
+
+%% The later item goes first to the comparator, as in other engines. One that never gives
+%% 0, such as (a, b) => a < b ? -1 : 1, then keeps equal items in order
+merge(St, [L | Ls] = Left, [R | Rs] = Right, Ascending, Compare, Acc) ->
+    {Res, St1} = Compare(St, [R, L]),
+    {InOrder, St2} = if
+        ?IS_NUM(Res) -> {Res >= 0, St1};
+        true -> 'arc@rt@builtins@sorting':is_in_order(St1, Res)
+    end,
+    case InOrder of
+        Ascending -> merge(St2, Ls, Right, Ascending, Compare, [L | Acc]);
+        _ -> merge(St2, Left, Rs, Ascending, Compare, [R | Acc])
+    end;
+merge(St, [], Right, _, _, Acc) -> {lists:reverse(Right, Acc), St};
+merge(St, Left, [], _, _, Acc) -> {lists:reverse(Left, Acc), St}.

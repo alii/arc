@@ -211,6 +211,9 @@ pub fn iter_next(st: Agent, rec: JsVal) -> #(#(Bool, JsVal), Agent) {
   }
   use <- bool.guard(done, #(#(True, mk_undefined()), st))
   let stepped = case native {
+    // these run what a program wrote, which can throw
+    NativeNext(types.IteratorHelperNext, _)
+    | NativeNext(types.WrapForValidIteratorNext, _) -> None
     NativeNext(next, iter_h) -> iter_protocol.native_step(st, next, iter_h)
     NativeGenerator(generator) -> Some(generator_step(st, rec, generator))
     NativeMiss -> None
