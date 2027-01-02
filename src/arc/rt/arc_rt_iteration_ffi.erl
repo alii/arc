@@ -74,6 +74,8 @@ start(St, V) when ?IS_HANDLE(V) ->
         {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = Array, Proto, Props, _, _}
           when ?ITERATES_AS_CLASS(Props) ->
             record(typed(St, Array, Proto), V, ?VIEW_VALUES);
+        {?STYPEDARRAY_TAG, _, _, _, _, Proto} = Array ->
+            record(typed(St, Array, {?SOME, Proto}), V, ?VIEW_VALUES);
         {?SGENERATOR_TAG, Proto, _} -> start_generator(St, V, {?SOME, Proto});
         _ -> miss
     end;
@@ -283,6 +285,8 @@ values(St, Id) when ?IS_HANDLE(Id) ->
                 miss -> observable;
                 St1 -> {plain, arc_tree_array_ffi:to_list(Items), St1}
             end;
+        {?STYPEDARRAY_TAG, _, ElemKind, _, _, Proto} ->
+            typed_values(St, Id, ElemKind, {?SOME, Proto});
         {?SOBJECT_TAG, Kind, Proto, Props, Els, _} = Cell ->
             case Kind of
                 {?ARRAYOBJ_TAG, Len} when Props =:= #{} ->
@@ -310,12 +314,8 @@ values(St, Id) when ?IS_HANDLE(Id) ->
                                     Props =:= #{}, Tag =:= ?SETITERATOR_TAG ->
                     rest(St, Id, Cell);
                 {?ARRAYITERATOR_TAG, _, _, _} when Props =:= #{} -> rest_of_array(St, Id, Cell);
-                {?TYPEDARRAYOBJ_TAG, _, _, _, _} when ?ITERATES_AS_CLASS(Props) ->
-                    case typed_array_bytes(St, Id, Cell) of
-                        {?SOME, {ElemKind, Bytes}} ->
-                            {plain, arc_rt_typed_elements_ffi:values(ElemKind, Bytes), St};
-                        ?NONE -> observable
-                    end;
+                {?TYPEDARRAYOBJ_TAG, _, ElemKind, _, _} when ?ITERATES_AS_CLASS(Props) ->
+                    typed_values(St, Id, ElemKind, Proto);
                 {?REGEXPSTRINGITERATOR_TAG, _, _} when Props =:= #{} ->
                     case of_matches(St, Proto) of
                         Next when ?IS_HANDLE(Next) -> matches(St, Id, Cell);
@@ -356,6 +356,12 @@ arguments_values(St, #{?KEY_ID(?LENGTH_KEY) := [Len | _], ?KEY_ID(?CALLEE_KEY) :
     end;
 arguments_values(_, _, _, _) -> observable.
 
+typed_values(St, Id, ElemKind, Proto) ->
+    case typed_array_bytes(St, Id, ElemKind, Proto) of
+        {?SOME, {_, Bytes}} -> {plain, arc_rt_typed_elements_ffi:values(ElemKind, Bytes), St};
+        ?NONE -> observable
+    end.
+
 %% {some, {what holds every value that iterating V gives, agent}} for an array, which
 %% may still have holes in it, and a typed array, else none
 held(St, Id) when ?IS_HANDLE(Id) ->
@@ -372,10 +378,10 @@ held(St, Id) when ?IS_HANDLE(Id) ->
                 No when No =:= false; No =:= miss -> ?NONE;
                 St1 -> {?SOME, {{held_elements, Els, Len}, St1}}
             end;
-        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _}, _, Props, _, _} = Cell
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, Kind, _, _}, Proto, Props, _, _}
           when ?ITERATES_AS_CLASS(Props) ->
-            case typed_array_bytes(St, Id, Cell) of
-                {?SOME, {Kind, Bytes}} -> {?SOME, {{held_bytes, Kind, Bytes}, St}};
+            case typed_array_bytes(St, Id, Kind, Proto) of
+                {?SOME, {_, Bytes}} -> {?SOME, {{held_bytes, Kind, Bytes}, St}};
                 ?NONE -> ?NONE
             end;
         _ -> ?NONE
@@ -384,15 +390,14 @@ held(_, _) -> ?NONE.
 
 %% those that iterating a typed array goes through, none when that can be observed
 %% or throws
-typed_array_bytes(St, Id, Cell) ->
-    {?TYPEDARRAYOBJ_TAG, _, Kind, _, _} = element(?SOBJECT_KIND, Cell),
+typed_array_bytes(St, Id, Kind, Proto) ->
     Cells = element(?AGENT_CELLS, St),
     Realm = element(?AGENT_REALM, St),
     {_, #{Kind := Pair}} = element(?REALM_TYPED_ARRAYS, Realm),
     P = element(?BUILTINPAIR_PROTOTYPE, Pair),
     I = element(?REALM_ARRAY_ITER_PROTO, Realm),
     %% the iterator method is one prototype further up
-    case {element(?SOBJECT_PROTO, Cell), arc_rt_arena_ffi:get(P, Cells),
+    case {Proto, arc_rt_arena_ffi:get(P, Cells),
           arc_rt_arena_ffi:get(I, Cells)} of
         {{?SOME, P}, {?SOBJECT_TAG, _, {?SOME, Up}, Own, _, _},
          {?SOBJECT_TAG, _, _, #{?KEY_ID(?NEXT_KEY) := [Next | _]}, _, _}}

@@ -109,6 +109,13 @@ read_named(St, Cells, Recv, {?SGENERATOR_TAG, Proto, _}, K, _) ->
     read_proto(St, Cells, ?STORED(?STORE_SHAPES, St), {?SOME, Proto}, Recv, K);
 read_named(St, Cells, Recv, {?SPROMISE_TAG, _, Proto, _}, K, _) ->
     read_proto(St, Cells, ?STORED(?STORE_SHAPES, St), Proto, Recv, K);
+read_named(St, Cells, Recv, {?STYPEDARRAY_TAG, _, _, _, _, Proto}, K, _) ->
+    case ?TYPED_ARRAY_KEY_IS_PLAIN(K) of
+        true -> read_proto(St, Cells, ?STORED(?STORE_SHAPES, St), {?SOME, Proto}, Recv, K);
+        false -> general_get(St, Recv, K)
+    end;
+read_named(St, Cells, Recv, {?SBUFFER_TAG, _, Proto}, K, _) ->
+    read_proto(St, Cells, ?STORED(?STORE_SHAPES, St), {?SOME, Proto}, Recv, K);
 read_named(St, _, Recv, _, K, _) -> general_get(St, Recv, K).
 
 read_proto(St, Cells, Shapes, Proto, Recv, K) ->
@@ -202,6 +209,13 @@ has_walk(Cells, Cell, K, Fuel) when ?IS_SHAPED(Cell) ->
 has_walk(_, {?SARRAY_TAG, _, _}, ?LENGTH_KEY_BY_ID, _) -> true;
 has_walk(Cells, {?SARRAY_TAG, _, Proto}, K, Fuel) -> has_next(Cells, Proto, K, Fuel);
 has_walk(Cells, {?SPROMISE_TAG, _, Proto, _}, K, Fuel) -> has_next(Cells, Proto, K, Fuel);
+has_walk(Cells, {?SBUFFER_TAG, _, Proto}, K, Fuel) ->
+    has_next(Cells, {?SOME, Proto}, K, Fuel);
+has_walk(Cells, {?STYPEDARRAY_TAG, _, _, _, _, Proto}, K, Fuel) ->
+    case ?TYPED_ARRAY_KEY_IS_PLAIN(K) of
+        true -> has_next(Cells, {?SOME, Proto}, K, Fuel);
+        false -> miss
+    end;
 has_walk(Cells, Cell, K, Fuel) when element(1, Cell) =:= ?SOBJECT_TAG ->
     case named_plain(element(?SOBJECT_KIND, Cell), K) of
         false -> miss;
@@ -615,7 +629,9 @@ proto_has(St, VId, PId, Fuel) when ?IS_HANDLE(VId), Fuel > 0 ->
                   element(1, Cell) =:= ?SCLOSURE_TAG;
                   element(1, Cell) =:= ?SARGUMENTS_TAG;
                   element(1, Cell) =:= ?SGENERATOR_TAG;
-                  element(1, Cell) =:= ?SPROMISE_TAG ->
+                  element(1, Cell) =:= ?SPROMISE_TAG;
+                  element(1, Cell) =:= ?STYPEDARRAY_TAG;
+                  element(1, Cell) =:= ?SBUFFER_TAG ->
             case ?PROTO_OF(Cell) of
                 ?NONE -> 0;
                 {?SOME, PId} -> 1;
@@ -753,6 +769,13 @@ named_read(Cells, Shapes, {?SGENERATOR_TAG, Proto, _}, K) ->
     proto_read(Cells, Shapes, {?SOME, Proto}, K, ?MAX_PROTO_HOPS);
 named_read(Cells, Shapes, {?SPROMISE_TAG, _, Proto, _}, K) ->
     proto_read(Cells, Shapes, Proto, K, ?MAX_PROTO_HOPS);
+named_read(Cells, Shapes, {?STYPEDARRAY_TAG, _, _, _, _, Proto}, K) ->
+    case ?TYPED_ARRAY_KEY_IS_PLAIN(K) of
+        true -> proto_read(Cells, Shapes, {?SOME, Proto}, K, ?MAX_PROTO_HOPS);
+        false -> miss
+    end;
+named_read(Cells, Shapes, {?SBUFFER_TAG, _, Proto}, K) ->
+    proto_read(Cells, Shapes, {?SOME, Proto}, K, ?MAX_PROTO_HOPS);
 named_read(_, _, _, _) -> miss.
 
 %% where a kind has its properties with a number for a name. Those of a plain object are
@@ -932,6 +955,7 @@ index_write_walk(Cells, {?SOME, PId}, Idx, Fuel) ->
             index_write_walk(Cells, ?SHAPED_PROTO(Cell), Idx, Fuel - 1);
         {?SARRAY_TAG, _, P2} -> index_write_walk(Cells, P2, Idx, Fuel - 1);
         {?SPROMISE_TAG, _, P2, _} -> index_write_walk(Cells, P2, Idx, Fuel - 1);
+        {?SBUFFER_TAG, _, P2} -> index_write_walk(Cells, {?SOME, P2}, Idx, Fuel - 1);
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             case index_writes_pass(element(?SOBJECT_KIND, Cell)) of
                 false -> false;
@@ -1151,6 +1175,9 @@ symbol_walk(Cells, Id, K, Recv, Fuel) ->
             end;
         {?SARRAY_TAG, _, Proto} -> symbol_next(Cells, Proto, K, Recv, Fuel);
         {?SPROMISE_TAG, _, Proto, _} -> symbol_next(Cells, Proto, K, Recv, Fuel);
+        {?STYPEDARRAY_TAG, _, _, _, _, Proto} ->
+            symbol_next(Cells, {?SOME, Proto}, K, Recv, Fuel);
+        {?SBUFFER_TAG, _, Proto} -> symbol_next(Cells, {?SOME, Proto}, K, Recv, Fuel);
         {?SOBJECT_TAG, Kind, Proto, Props, _, _} ->
             case named_plain(Kind, K) andalso Props of
                 false -> miss;

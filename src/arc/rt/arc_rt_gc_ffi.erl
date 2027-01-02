@@ -226,6 +226,10 @@ visit(Id, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
                  Weak);
         {?SPROMISE_TAG, _, Proto, V} ->
             mark(val(V, W, proto(Proto, W, Rest)), Cells, W, Ix, Bits, Marks, N + 1, Weak);
+        {?STYPEDARRAY_TAG, Buf, _, _, _, Proto} ->
+            mark(val(Buf, W, val(Proto, W, Rest)), Cells, W, Ix, Bits, Marks, N + 1, Weak);
+        {?SBUFFER_TAG, _, Proto} ->
+            mark(val(Proto, W, Rest), Cells, W, Ix, Bits, Marks, N + 1, Weak);
         Cell when ?IS_SHAPED(Cell) ->
             Rest1 = proto(?SHAPED_PROTO(Cell), W, Rest),
             mark(shaped(Cell, W, Rest1), Cells, W, Ix, Bits, Marks, N + 1, Weak);

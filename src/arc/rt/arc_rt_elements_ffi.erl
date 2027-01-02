@@ -259,11 +259,10 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc)
                     walk(St, Obj, Idx, End, Step, How, Call, Acc, Idx - Base + 1, Run, Cells, Cell);
                 none -> absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell)
             end;
+        {?STYPEDARRAY_TAG, _, _, _, _, _} = Cell ->
+            typed(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell, Cell);
         {?SOBJECT_TAG, Kind, _, _, _, _} = Cell when element(1, Kind) =:= ?TYPEDARRAYOBJ_TAG ->
-            case arc_rt_buffer_ffi:number_at(Cells, Kind, Idx) of
-                miss -> {Idx, Acc, St};
-                V -> walk(St, Obj, Idx, End, Step, How, Call, Acc, 1, {V}, Cells, Cell)
-            end;
+            typed(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell, Kind);
         %% they have a length of their own, for which an iterator looks
         {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, _, _, _, _} when How =:= from; How =:= keyed ->
             {Idx, Acc, St};
@@ -275,6 +274,12 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc)
             end
     end;
 walk(St, _, Idx, _, _, _, _, Acc) -> {Idx, Acc, St}.
+
+typed(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell, View) ->
+    case arc_rt_buffer_ffi:number_at(Cells, View, Idx) of
+        miss -> {Idx, Acc, St};
+        V -> walk(St, Obj, Idx, End, Step, How, Call, Acc, 1, {V}, Cells, Cell)
+    end.
 
 %% the object has no such element
 absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell)

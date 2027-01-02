@@ -62,6 +62,12 @@ has_own(St, Id, Key) when ?IS_HANDLE(Id) ->
                     end;
                 {?SARRAY_TAG, _, _} -> ?KEY_ID(K) =:= ?KEY_ID(?LENGTH_KEY);
                 {?SPROMISE_TAG, _, _, _} -> false;
+                {?SBUFFER_TAG, _, _} -> false;
+                {?STYPEDARRAY_TAG, _, _, _, _, _} ->
+                    case ?TYPED_ARRAY_KEY_IS_PLAIN(K) of
+                        true -> false;
+                        false -> miss
+                    end;
                 {?SOBJECT_TAG, Kind, _, Props, _, _} ->
                     case named_plain(Kind, K) andalso Props of
                         false -> miss;
@@ -120,6 +126,13 @@ accessor_walk(Cells, {?SARRAY_TAG, _, Proto}, K, Fuel)
     accessor_next(Cells, Proto, K, Fuel);
 accessor_walk(Cells, {?SPROMISE_TAG, _, Proto, _}, K, Fuel) ->
     accessor_next(Cells, Proto, K, Fuel);
+accessor_walk(Cells, {?SBUFFER_TAG, _, Proto}, K, Fuel) ->
+    accessor_next(Cells, {?SOME, Proto}, K, Fuel);
+accessor_walk(Cells, {?STYPEDARRAY_TAG, _, _, _, _, Proto}, K, Fuel) ->
+    case ?TYPED_ARRAY_KEY_IS_PLAIN(K) of
+        true -> accessor_next(Cells, {?SOME, Proto}, K, Fuel);
+        false -> no_accessor
+    end;
 accessor_walk(_, _, _, _) -> no_accessor.
 
 accessor_next(Cells, {?SOME, P}, K, Fuel) ->
@@ -186,6 +199,12 @@ chain_get(Cells, Cell, K, Fuel, Absent) ->
             proto_get(Cells, ?PROTO_OF(Cell), K, Fuel, Absent);
         {?SGENERATOR_TAG, Proto, _} -> proto_get(Cells, {?SOME, Proto}, K, Fuel, Absent);
         {?SPROMISE_TAG, _, Proto, _} -> proto_get(Cells, Proto, K, Fuel, Absent);
+        {?SBUFFER_TAG, _, Proto} -> proto_get(Cells, {?SOME, Proto}, K, Fuel, Absent);
+        {?STYPEDARRAY_TAG, _, _, _, _, Proto} ->
+            case ?TYPED_ARRAY_KEY_IS_PLAIN(K) of
+                true -> proto_get(Cells, {?SOME, Proto}, K, Fuel, Absent);
+                false -> miss
+            end;
         _ when element(1, Cell) =:= ?SOBJECT_TAG ->
             Kind = element(?SOBJECT_KIND, Cell),
             case named_plain(Kind, K) of
@@ -241,7 +260,7 @@ of_template(Template, Env, ?LENGTH_KEY) ->
 of_template(_, _, _) -> miss.
 
 -compile({inline, [named_plain/2, named_virtual/2, birth_plain/2, object_get/4,
-                   chain_get/5, proto_field/3, put_prop/9, put_new/7, set_plain/5,
+                   chain_get/5, typed_elem/6, proto_field/3, put_prop/9, put_new/7, set_plain/5,
                    shaped_grow/6, shaped_next/3, chain_takes_write/4,
                    literal_props/3]}).
 named_plain(Kind, K) -> ?NAMED_KEY_IS_PLAIN(Kind, K).
@@ -280,17 +299,12 @@ get_elem(St, Id, Idx) when ?IS_HANDLE(Id), ?IS_INT(Idx), Idx >= 0 ->
         {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, Proto, Props, Elems, _} ->
             own_elem(Cells, Proto, Props, Elems, Idx);
         %% §10.4.5.4 an index out of the view reads undefined, no proto walk
+        {?STYPEDARRAY_TAG, Buf, ElemKind, Offset, Len, _}
+          when ?IS_HANDLE(Buf), Idx =< ?MAX_ARRAY_INDEX ->
+            typed_elem(St, Buf, ElemKind, Offset, {?SOME, Len}, Idx);
         {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, Buf, ElemKind, Offset, Len},
          _, _, _, _} when ?IS_HANDLE(Buf), Idx =< ?MAX_ARRAY_INDEX ->
-            case arena_get(Buf, Cells) of
-                {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, _, _, _, _} ->
-                    case 'arc@rt@buffer':element_of_storage(Storage, ElemKind, Offset,
-                                                            Len, Idx) of
-                        {?SOME, V} -> V;
-                        ?NONE -> undefined
-                    end;
-                _ -> miss
-            end;
+            typed_elem(St, Buf, ElemKind, Offset, Len, Idx);
         {?SOBJECT_TAG, Kind, Proto, Props, Elems, _} when ?IS_PLAIN_KIND(Kind) ->
             own_elem(Cells, Proto, Props, Elems, Idx);
         {?SOBJECT_TAG, Kind, Proto, Props, _, _} when Idx =< ?MAX_ARRAY_INDEX ->
@@ -713,6 +727,16 @@ with_elements(St, Cells, Id, Cell, Elems) ->
 
 length_writable(#{?KEY_ID(?LENGTH_KEY) := [_ | Meta]}) -> ?IS_WRITABLE(Meta);
 length_writable(_) -> true.
+
+typed_elem(St, Buf, ElemKind, Offset, Len, Idx) ->
+    case arc_rt_buffer_ffi:storage(St, Buf) of
+        {?SOME, Storage} ->
+            case 'arc@rt@buffer':element_of_storage(Storage, ElemKind, Offset, Len, Idx) of
+                {?SOME, V} -> V;
+                ?NONE -> undefined
+            end;
+        ?NONE -> miss
+    end.
 
 elem_overwrite({?ELEMS_DENSE, A}, Idx, V) ->
     case arc_tree_array_ffi:overwrite(Idx, V, A) of

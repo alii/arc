@@ -9,7 +9,8 @@
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
 
--compile({inline, [opened/1, compact_shaped/1, made/2, put_cell/3]}).
+-compile({inline, [opened/1, compact_shaped/1, compact_view/1, compact_buffer/1, made/2,
+                   put_cell/3]}).
 
 %% in words
 -define(ROOM, 46422).
@@ -62,6 +63,12 @@ opened({?SPROMISE_TAG, Stage, Proto, Held}) ->
         ?STAGE_CAUGHT -> {{?PROMISEREJECTED_TAG, Held}, true}
     end,
     {?SOBJECT_TAG, {?PROMISEOBJ_TAG, State, Handled}, Proto, #{}, ?ELEMS_NONE, true};
+opened({?STYPEDARRAY_TAG, Buf, Kind, Offset, Len, Proto}) ->
+    {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}, {?SOME, Proto}, #{},
+     ?ELEMS_NONE, true};
+opened({?SBUFFER_TAG, Bytes, Proto}) ->
+    {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {bytes, Bytes, ?NONE}}, {?SOME, Proto}, #{},
+     ?ELEMS_NONE, true};
 opened(Cell) -> Cell.
 
 %% §10.4.4.6 and §10.4.4.7. Its properties are its first, so they have the lowest
@@ -128,6 +135,16 @@ compact_promise({?SOBJECT_TAG, {_, State, Handled}, Proto, Props, ?ELEMS_NONE, t
     end;
 compact_promise(Cell) -> Cell.
 
+compact_view({?SOBJECT_TAG, {_, Buf, Kind, Offset, {?SOME, Len}}, {?SOME, Proto}, Props,
+              ?ELEMS_NONE, true}) when Props =:= #{} ->
+    {?STYPEDARRAY_TAG, Buf, Kind, Offset, Len, Proto};
+compact_view(Cell) -> Cell.
+
+compact_buffer({?SOBJECT_TAG, {_, {bytes, Bytes, ?NONE}}, {?SOME, Proto}, Props, ?ELEMS_NONE,
+                true}) when Props =:= #{} ->
+    {?SBUFFER_TAG, Bytes, Proto};
+compact_buffer(Cell) -> Cell.
+
 small_promise({?PROMISEPENDING_TAG, Reactions, 0}, _, Proto) ->
     {?SPROMISE_TAG, ?STAGE_PENDING, Proto, Reactions};
 small_promise({?PROMISEFULFILLED_TAG, V}, _, Proto) ->
@@ -144,8 +161,13 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
                 true when ?IS_DENSE(Els) -> {Made, weighed(St1, Len)};
                 _ -> {Made, St1}
             end;
-        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {bytes, Bytes, _}}, _, _, _, _} ->
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _}, _, _, _, _} ->
+            made(St, compact_view(Cell));
+        {?SBUFFER_TAG, Bytes, _} ->
             {Made, St1} = made(St, Cell),
+            {Made, weighed(St1, byte_size(Bytes) bsr 3)};
+        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {bytes, Bytes, _}}, _, _, _, _} ->
+            {Made, St1} = made(St, compact_buffer(Cell)),
             {Made, weighed(St1, byte_size(Bytes) bsr 3)};
         {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {chunked, _, Size, _, _, _, _}}, _, _, _, _} ->
             {Made, St1} = made(St, Cell),
@@ -387,6 +409,10 @@ cell_set(St, Id, Cell) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
             forget(put_cell(St, Id, compact_generator(Cell)), Store, Id);
         {?SOBJECT_TAG, {?PROMISEOBJ_TAG, _, _}, _, _, _, _} ->
             forget(put_cell(St, Id, compact_promise(Cell)), Store, Id);
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _}, _, _, _, _} ->
+            forget(put_cell(St, Id, compact_view(Cell)), Store, Id);
+        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, _}, _, _, _, _} ->
+            forget(put_cell(St, Id, compact_buffer(Cell)), Store, Id);
         _ -> forget(put_cell(St, Id, Cell), Store, Id)
     end.
 

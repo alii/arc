@@ -18,16 +18,18 @@
 
 %% §25.3.1.1 for a view of fixed length on what Buffer holds, the element at Idx, else miss.
 %% More is the arguments that are left
-get({?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, _, _, _, _},
-    {_, _, Offset, {?SOME, Len}}, Element, Idx, More) ->
+get(Buffer, {_, _, Offset, {?SOME, Len}}, Element, Idx, More) ->
     Size = size_of(Element),
     case is_little(More) of
         miss -> miss;
         Little ->
-            case Storage of
+            case ?STORAGE_IN(Buffer) of
+                Bin when is_binary(Bin), ?IS_IN(Idx, Size, Offset, Len, byte_size(Bin)) ->
+                    decode(Element, Little, Bin, Offset + Idx);
                 {bytes, Bin, _} when ?IS_IN(Idx, Size, Offset, Len, byte_size(Bin)) ->
                     decode(Element, Little, Bin, Offset + Idx);
-                {chunked, _, Total, _, _, _, _} when ?IS_IN(Idx, Size, Offset, Len, Total) ->
+                {chunked, _, Total, _, _, _, _} = Storage
+                  when ?IS_IN(Idx, Size, Offset, Len, Total) ->
                     {Bin, At} = arc_rt_buffer_ffi:locate(Storage, Offset + Idx, Size),
                     decode(Element, Little, Bin, At);
                 _ -> miss
@@ -36,25 +38,31 @@ get({?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, _, _, _, _},
 get(_, _, _, _, _) -> miss.
 
 %% §25.3.1.2 likewise, when it takes no code to convert Value; the buffer after
-set({?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, Proto, Props, Els, Extensible},
-    {_, _, Offset, {?SOME, Len}}, {Type, _} = Element, Idx, Value, More)
+set(Buffer, {_, _, Offset, {?SOME, Len}}, {Type, _} = Element, Idx, Value, More)
   when Type =:= view_num, ?IS_JS_NUMBER(Value);
        Type =:= view_big, element(1, Value) =:= js_bigint ->
     Size = size_of(Element),
     case is_little(More) of
         miss -> miss;
         Little ->
-            case Storage of
-                {chunked, _, Total, _, _, _, _} when ?IS_IN(Idx, Size, Offset, Len, Total) ->
+            case ?STORAGE_IN(Buffer) of
+                {chunked, _, Total, _, _, _, _} = Storage
+                  when ?IS_IN(Idx, Size, Offset, Len, Total) ->
                     Region = encode(Element, Little, Value),
                     Storage1 = arc_rt_buffer_ffi:write_region(Storage, Offset + Idx, Region),
-                    {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage1}, Proto, Props, Els, Extensible};
+                    setelement(?SOBJECT_KIND, Buffer, {?ARRAYBUFFEROBJ_TAG, Storage1});
+                Bin
+                  when is_binary(Bin), byte_size(Bin) =< 64,
+                       ?IS_IN(Idx, Size, Offset, Len, byte_size(Bin)) ->
+                    Region = encode(Element, Little, Value),
+                    {_, _, Proto} = Buffer,
+                    {?SBUFFER_TAG,
+                     arc_rt_typed_array_bytes_ffi:splice(Bin, Offset + Idx, Region), Proto};
                 {bytes, Bin, Max}
                   when byte_size(Bin) =< 64, ?IS_IN(Idx, Size, Offset, Len, byte_size(Bin)) ->
                     Region = encode(Element, Little, Value),
                     Bin1 = arc_rt_typed_array_bytes_ffi:splice(Bin, Offset + Idx, Region),
-                    {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {bytes, Bin1, Max}}, Proto, Props, Els,
-                     Extensible};
+                    setelement(?SOBJECT_KIND, Buffer, {?ARRAYBUFFEROBJ_TAG, {bytes, Bin1, Max}});
                 _ -> miss
             end
     end;

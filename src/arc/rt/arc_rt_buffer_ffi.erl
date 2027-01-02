@@ -4,11 +4,13 @@
 %% the tree until another one is written
 -module(arc_rt_buffer_ffi).
 -export([chunked/2, zeros/1, kept/1, join/1, locate/3, read_region/3, write_region/3, update/4,
-         element_at/5, next_element/3, number_at/3, elements_from/3, is_in_bounds/2, size_of/1, with_element/6]).
+         storage/2, stored/3, element_at/5, next_element/3, number_at/3, elements_from/3,
+         is_in_bounds/2, size_of/1, with_element/6]).
 
 -include("arc_rt_layout.hrl").
+-include("arc_rt_arena.hrl").
 
--compile({inline, [uint8/2, size_bits/1, pieces/1, piece/2, settled/5, made_whole/2]}).
+-compile({inline, [uint8/2, size_bits/1, in_bounds/4, pieces/1, piece/2, settled/5, made_whole/2]}).
 
 -define(BLOCK_BITS, 10).
 -define(IN_BLOCK(Off), ((Off) band 1023)).
@@ -49,6 +51,8 @@
 chunked(Bin, Max) ->
     Tree = arc_tree_array_ffi:trie_from_list(cut(Bin, 1 bsl ?BLOCK_BITS)),
     ?CHUNKED(Tree, byte_size(Bin), Max, 0, ?IN_TREE(0), <<>>).
+
+-define(STORAGE_AT(Cells, Buf), ?STORAGE_IN(arena_get(Buf, Cells))).
 
 %% the last part may be short, and an empty buffer is one empty part
 cut(Bin, Size) ->
@@ -192,6 +196,29 @@ update(?CHUNKED(Tree, Total, Max, Written, At, Last), Off, Len, Write)
 update(Chunked, Off, Len, Write) ->
     write_region(Chunked, Off, Write(read_region(Chunked, Off, Len), 0)).
 
+%% {some, what the ArrayBuffer Buf has its bytes in}, or none
+storage(St, Buf) when ?IS_HANDLE(Buf) ->
+    case ?STORAGE_AT(element(?AGENT_CELLS, St), Buf) of
+        none -> ?NONE;
+        Bin when is_binary(Bin) -> {?SOME, {bytes, Bin, ?NONE}};
+        Storage -> {?SOME, Storage}
+    end.
+
+%% the agent after that was replaced
+stored(St, Buf, Storage) when ?IS_HANDLE(Buf) ->
+    Cell = case arena_get(Buf, element(?AGENT_CELLS, St)) of
+        {?SBUFFER_TAG, _, Proto} ->
+            case Storage of
+                {bytes, Bin, ?NONE} -> {?SBUFFER_TAG, Bin, Proto};
+                _ ->
+                    {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, {?SOME, Proto}, #{},
+                     ?ELEMS_NONE, true}
+            end;
+        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, _}, _, _, _, _} = Was ->
+            setelement(?SOBJECT_KIND, Was, {?ARRAYBUFFEROBJ_TAG, Storage})
+    end,
+    arc_rt_store_ffi:cell_set(St, Buf, Cell).
+
 size_bits(int8_kind) -> 0;
 size_bits(uint8_kind) -> 0;
 size_bits(uint8_clamped_kind) -> 0;
@@ -223,14 +250,16 @@ size_of(Kind) -> 1 bsl size_bits(Kind).
                                 Block -> At(Block, ?IN_BLOCK(Off))
                             end
                     end;
+                _ when is_binary(Storage), End =< byte_size(Storage) -> At(Storage, Off);
                 {bytes, Bytes, _} when End =< byte_size(Bytes) -> At(Bytes, Off);
                 _ -> miss
             end
         end).
 
-%% §10.4.5.17 for a number element inside a view of fixed length, else miss. a
-%% view's offset is a multiple of its element size, so no element spans pieces
-element_at(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx)
+%% §10.4.5.17 for a number element inside a view of Len elements, else miss. a
+%% view's offset is a multiple of its element size, so no element spans pieces.
+%% Storage is as ?STORAGE_IN gives it
+element_at(Storage, {num_kind, Kind}, Offset, Len, Idx)
   when ?IS_SIZE(Offset), ?IS_SIZE(Len), is_integer(Idx), 0 =< Idx, Idx < Len ->
     case Kind of
         uint8_kind -> ?READ(0, uint8);
@@ -249,54 +278,64 @@ element_at(_, _, _, _, _) -> miss.
 
 %% for a typed array of this kind, {ok, its element at Idx}, done when it has fewer,
 %% or miss
-next_element(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len} = Length} = Array, Idx) ->
-    case element_at(storage_at(Cells, Buf), Kind, Offset, Length, Idx) of
+next_element(Cells, {?STYPEDARRAY_TAG, Buf, Kind, Offset, Len, _}, Idx) ->
+    Storage = ?STORAGE_AT(Cells, Buf),
+    case element_at(Storage, Kind, Offset, Len, Idx) of
         miss when Idx >= Len ->
-            case is_in_bounds(Cells, Array) of
+            case in_bounds(Storage, Kind, Offset, Len) of
                 true -> done;
                 false -> miss
             end;
         miss -> miss;
         V -> {ok, V}
     end;
+next_element(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}, Idx) ->
+    next_element(Cells, ?WITHOUT_PROPERTIES(Buf, Kind, Offset, Len), Idx);
 next_element(_, _, _) -> miss.
 
 %% its element at Idx when it has that one and holds numbers, else miss
-number_at(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, Length}, Idx) ->
-    element_at(storage_at(Cells, Buf), Kind, Offset, Length, Idx).
+number_at(Cells, {?STYPEDARRAY_TAG, Buf, Kind, Offset, Len, _}, Idx) ->
+    element_at(?STORAGE_AT(Cells, Buf), Kind, Offset, Len, Idx);
+number_at(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}, Idx) ->
+    element_at(?STORAGE_AT(Cells, Buf), Kind, Offset, Len, Idx);
+number_at(_, _, _) -> miss.
 
 %% all its elements from Idx on, or miss
-elements_from(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len} = Length} = Array, Idx) ->
-    case is_in_bounds(Cells, Array) andalso storage_at(Cells, Buf) of
+elements_from(Cells, {?STYPEDARRAY_TAG, Buf, Kind, Offset, Len, _}, Idx) ->
+    Storage = ?STORAGE_AT(Cells, Buf),
+    case in_bounds(Storage, Kind, Offset, Len) of
         false -> miss;
-        {bytes, Bin, _} when Kind =:= {num_kind, uint8_kind}, Idx =< Len ->
-            binary_to_list(binary:part(Bin, Offset + Idx, Len - Idx));
-        Storage -> elements(Storage, Kind, Offset, Length, Idx, Len - 1, [])
+        true when is_binary(Storage), Kind =:= {num_kind, uint8_kind}, Idx =< Len ->
+            binary_to_list(binary:part(Storage, Offset + Idx, Len - Idx));
+        true -> elements(Storage, Kind, Offset, Len, Idx, Len - 1, [])
     end;
+elements_from(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}, Idx) ->
+    elements_from(Cells, ?WITHOUT_PROPERTIES(Buf, Kind, Offset, Len), Idx);
 elements_from(_, _, _) -> miss.
 
 elements(_, _, _, _, From, Idx, Acc) when Idx < From -> Acc;
-elements(Storage, Kind, Offset, Length, From, Idx, Acc) ->
-    case element_at(Storage, Kind, Offset, Length, Idx) of
+elements(Storage, Kind, Offset, Len, From, Idx, Acc) ->
+    case element_at(Storage, Kind, Offset, Len, Idx) of
         miss -> miss;
-        V -> elements(Storage, Kind, Offset, Length, From, Idx - 1, [V | Acc])
+        V -> elements(Storage, Kind, Offset, Len, From, Idx - 1, [V | Acc])
     end.
 
 %% whether it has a fixed length, all of it within its buffer, and numbers in it
-is_in_bounds(Cells, {?TYPEDARRAYOBJ_TAG, Buf, {num_kind, Kind}, Offset, {?SOME, Len}}) ->
+is_in_bounds(Cells, {?STYPEDARRAY_TAG, Buf, Kind, Offset, Len, _}) ->
+    in_bounds(?STORAGE_AT(Cells, Buf), Kind, Offset, Len);
+is_in_bounds(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}) ->
+    in_bounds(?STORAGE_AT(Cells, Buf), Kind, Offset, Len);
+is_in_bounds(_, _) -> false.
+
+in_bounds(Storage, {num_kind, Kind}, Offset, Len) ->
     End = Offset + (Len bsl size_bits(Kind)),
-    case storage_at(Cells, Buf) of
+    case Storage of
+        _ when is_binary(Storage) -> End =< byte_size(Storage);
         {bytes, Bin, _} -> End =< byte_size(Bin);
         ?CHUNKED(_, Total, _, _, _, _) -> End =< Total;
         _ -> false
     end;
-is_in_bounds(_, _) -> false.
-
-storage_at(Cells, Buf) ->
-    case arc_rt_arena_ffi:get(Buf, Cells) of
-        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, _, _, _, _} -> Storage;
-        _ -> none
-    end.
+in_bounds(_, _, _, _) -> false.
 
 %% which takes no memory, unlike matching. Atomvm gives the upper half as negative
 -define(BYTE_AT(Bin, Off), (binary:at(Bin, Off) band 16#FF)).
@@ -327,7 +366,7 @@ float16(Bin, Off) ->
     arc_rt_typed_array_bytes_ffi:half(Bits).
 
 %% §10.4.5.18 likewise, for a finite number; the storage after, else miss
-with_element(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx, V)
+with_element(Storage, {num_kind, Kind}, Offset, Len, Idx, V)
   when ?IS_SIZE(Offset), ?IS_SIZE(Len), is_integer(Idx), 0 =< Idx, Idx < Len,
        ?IS_NUM(V) ->
     Size = size_bits(Kind),
@@ -349,6 +388,9 @@ with_element(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, Idx, V)
                         encode(Kind, Old, From, 1 bsl Size, V)),
                     ?CHUNKED(Tree2, Total, Max, Written2, ?IN_TREE(Other), <<>>)
             end;
+        _ when is_binary(Storage), byte_size(Storage) =< 64,
+               Offset + (Len bsl Size) =< byte_size(Storage) ->
+            encode(Kind, Storage, Off, 1 bsl Size, V);
         {bytes, Bin, Max} when byte_size(Bin) =< 64, Offset + (Len bsl Size) =< byte_size(Bin) ->
             {bytes, encode(Kind, Bin, Off, 1 bsl Size, V), Max};
         _ -> miss

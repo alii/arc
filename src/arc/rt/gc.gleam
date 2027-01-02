@@ -163,6 +163,8 @@ pub fn push_cell_refs(cell: Cell, acc: List(Handle)) -> List(Handle) {
     SGenerator(proto:, body:) -> push_body_refs(body, [proto, ..acc])
     SPromise(stage: _, proto:, held:) ->
       push_refs(held, push_optional_handle(proto, acc))
+    types.STypedArray(buffer:, proto:, ..) -> [buffer, proto, ..acc]
+    types.SBuffer(bytes: _, proto:) -> [proto, ..acc]
     SBox(value:) -> push_refs(value, acc)
     SAsyncGen(state: _, resume:, front:, back:) -> {
       let acc = push_resume_refs(resume, acc)

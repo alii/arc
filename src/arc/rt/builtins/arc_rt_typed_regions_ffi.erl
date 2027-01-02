@@ -62,6 +62,10 @@ set_at(St, Cells, ?VIEW(_, Kind, _, _) = View,
             put(St, View, At, Len, arc_rt_typed_elements_ffi:converted(Kind1, Kind, Bytes));
         false -> ?NONE
     end;
+set_at(St, Cells, View, {?STYPEDARRAY_TAG, Buf, Kind, Offset, Len, Proto}, At) ->
+    set_at(St, Cells, View,
+           {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}, {?SOME, Proto},
+            #{}, ?ELEMS_NONE, true}, At);
 set_at(_, _, _, _, _) -> ?NONE.
 
 %% §23.2.3.9, {some, Agent}
@@ -97,18 +101,18 @@ copy_within(_, _, _) -> ?NONE.
 %% §25.1.6.7 for a buffer that isn't shared, {some, Bytes} of the one to make
 slice_buffer(St, {?BUILTINPAIR_TAG, Proto, _} = Class, This, Args) when ?IS_HANDLE(This) ->
     case arc_rt_arena_ffi:get(This, element(?AGENT_CELLS, St)) of
-        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, {?SOME, Proto}, Props, _, _}
-          when map_size(Props) =:= 0 ->
-            case arc_rt_species_ffi:species_intact(St, Class) andalso range(Args, total(Storage)) of
-                {From, Count} -> {?SOME, read(St, This, From, Count)};
-                _ -> ?NONE
-            end;
+        {?SBUFFER_TAG, Bytes, Proto} -> part(St, Class, Args, Bytes);
+        {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, {bytes, Bytes, _}}, {?SOME, Proto}, Props, _, _}
+          when map_size(Props) =:= 0 -> part(St, Class, Args, Bytes);
         _ -> ?NONE
     end;
 slice_buffer(_, _, _, _) -> ?NONE.
 
-total({bytes, Bin, _}) -> byte_size(Bin);
-total(_) -> none.
+part(St, Class, Args, Bytes) ->
+    case arc_rt_species_ffi:species_intact(St, Class) andalso range(Args, byte_size(Bytes)) of
+        {From, Count} -> {?SOME, binary_part(Bytes, From, Count)};
+        _ -> ?NONE
+    end.
 
 put(St, ?VIEW(_, _, _, Len), At, 0, _) when At =< Len -> {?SOME, St};
 put(St, ?VIEW(Buf, Kind, Offset, Len), At, Count, Bytes) when At + Count =< Len ->
@@ -131,8 +135,9 @@ from(_, _, _) -> none.
 
 view(Cells, This) when ?IS_HANDLE(This) ->
     case arc_rt_arena_ffi:get(This, Cells) of
-        {?SOBJECT_TAG, ?VIEW(_, _, _, _) = View, _, _, _, _} ->
-            in_bounds(Cells, View);
+        {?STYPEDARRAY_TAG, Buf, Kind, Offset, Len, _} ->
+            in_bounds(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}});
+        {?SOBJECT_TAG, ?VIEW(_, _, _, _) = View, _, _, _, _} -> in_bounds(Cells, View);
         _ -> none
     end;
 view(_, _) -> none.
@@ -147,8 +152,8 @@ in_bounds(Cells, View) ->
 copyable(St, This) when ?IS_HANDLE(This) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(This, Cells) of
-        {?SOBJECT_TAG, ?VIEW(_, Kind, _, _) = View, {?SOME, Proto}, Props, _, _}
-          when map_size(Props) =:= 0 ->
+        {?STYPEDARRAY_TAG, Buf, {num_kind, _} = Kind, Offset, Len, Proto} ->
+            View = ?VIEW(Buf, Kind, Offset, Len),
             {_, #{Kind := Class}} = element(?REALM_TYPED_ARRAYS, element(?AGENT_REALM, St)),
             case element(?BUILTINPAIR_PROTOTYPE, Class) =:= Proto
                      andalso arc_rt_species_ffi:species_inherited(St, Class)
@@ -161,11 +166,10 @@ copyable(St, This) when ?IS_HANDLE(This) ->
 copyable(_, _) -> none.
 
 read(St, Buf, Offset, Count) ->
-    {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, _, _, _, _} =
-        arc_rt_arena_ffi:get(Buf, element(?AGENT_CELLS, St)),
-    case Storage of
+    case ?STORAGE_IN(arc_rt_arena_ffi:get(Buf, element(?AGENT_CELLS, St))) of
+        Bin when is_binary(Bin) -> binary_part(Bin, Offset, Count);
         {bytes, Bin, _} -> binary_part(Bin, Offset, Count);
-        _ -> arc_rt_buffer_ffi:read_region(Storage, Offset, Count)
+        Storage -> arc_rt_buffer_ffi:read_region(Storage, Offset, Count)
     end.
 
 width({num_kind, Kind}) -> arc_rt_buffer_ffi:size_of(Kind).

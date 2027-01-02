@@ -47,6 +47,8 @@ type_of(St, Id) when ?IS_HANDLE(Id) ->
         {?SARGUMENTS_TAG, _, _, _} -> <<"object">>;
         {?SGENERATOR_TAG, _, _} -> <<"object">>;
         {?SPROMISE_TAG, _, _, _} -> <<"object">>;
+        {?STYPEDARRAY_TAG, _, _, _, _, _} -> <<"object">>;
+        {?SBUFFER_TAG, _, _} -> <<"object">>;
         Cell when ?IS_SHAPED(Cell) -> <<"object">>;
         _ -> miss
     end;
@@ -154,7 +156,9 @@ chain_reaches(Cells, VId, PId, Fuel) ->
                   element(1, Cell) =:= ?SCLOSURE_TAG;
                   element(1, Cell) =:= ?SARGUMENTS_TAG;
                   element(1, Cell) =:= ?SGENERATOR_TAG;
-                  element(1, Cell) =:= ?SPROMISE_TAG ->
+                  element(1, Cell) =:= ?SPROMISE_TAG;
+                  element(1, Cell) =:= ?STYPEDARRAY_TAG;
+                  element(1, Cell) =:= ?SBUFFER_TAG ->
             above_reaches(Cells, ?PROTO_OF(Cell), PId, Fuel);
         _ -> miss
     end.

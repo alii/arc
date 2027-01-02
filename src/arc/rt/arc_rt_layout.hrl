@@ -306,6 +306,32 @@
 -define(STAGE_REJECTED, stage_rejected).
 -define(STAGE_CAUGHT, stage_caught).
 
+%% {s_typed_array, Buffer, Kind, Offset, Length, Proto}: a typed array of a fixed
+%% length that can grow and has no properties, and {s_buffer, Bytes, Proto}: an
+%% ArrayBuffer like that, with its bytes in one piece and no maximum length. Each has a
+%% prototype, which is held bare. cell_get gives them as an SObject too
+-define(STYPEDARRAY_TAG, s_typed_array).
+-define(STYPEDARRAY_PROTO, 6).
+-define(SBUFFER_TAG, s_buffer).
+-define(SBUFFER_PROTO, 3).
+%% what an ArrayBuffer has its bytes in, which may be just a binary, and none when Cell
+%% isn't one
+-define(STORAGE_IN(Cell),
+        (case Cell of
+             {?SBUFFER_TAG, InOnePiece, _} -> InOnePiece;
+             {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, AsItIs}, _, _, _, _} -> AsItIs;
+             _ -> none
+         end)).
+%% one with properties, as the kernels want it
+-define(WITHOUT_PROPERTIES(Buffer, Kind, Offset, Length),
+        {?STYPEDARRAY_TAG, Buffer, Kind, Offset, Length, none}).
+%% §10.4.5 only a numeric string is special, and none starts with a small letter
+-define(TYPED_ARRAY_KEY_IS_PLAIN(K),
+        (case K of
+             {?KEY_NAMED, _, <<KeyC, _/binary>>} when KeyC >= $a, KeyC =< $z -> true;
+             _ -> element(1, K) =/= ?KEY_NAMED
+         end)).
+
 %% the prototype of any kind of object
 -define(PROTO_OF(Cell),
         (case element(1, Cell) of
@@ -315,6 +341,8 @@
              ?SARGUMENTS_TAG ->
                  element(?REALMSHARED_OBJECT_PROTO, element(?SARGUMENTS_SHARED, Cell));
              ?SGENERATOR_TAG -> {?SOME, element(?SGENERATOR_PROTO, Cell)};
+             ?STYPEDARRAY_TAG -> {?SOME, element(?STYPEDARRAY_PROTO, Cell)};
+             ?SBUFFER_TAG -> {?SOME, element(?SBUFFER_PROTO, Cell)};
              _ -> element(?SOBJECT_PROTO, Cell)
          end)).
 
@@ -841,14 +869,7 @@
                  case element(1, Kind) of
                      ?PROXYOBJ_TAG -> false;
                      ?MODULENS_TAG -> false;
-                     %% §10.4.5 only a numeric string is special, and none
-                     %% starts with a small letter
-                     ?TYPEDARRAYOBJ_TAG ->
-                         case K of
-                             {?KEY_NAMED, _, <<KeyC, _/binary>>}
-                               when KeyC >= $a, KeyC =< $z -> true;
-                             _ -> element(1, K) =/= ?KEY_NAMED
-                         end;
+                     ?TYPEDARRAYOBJ_TAG -> ?TYPED_ARRAY_KEY_IS_PLAIN(K);
                      ?ARRAYOBJ_TAG -> ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY);
                      ?STRINGOBJ_TAG -> ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY);
                      ?BYTECODEFN_TAG ->

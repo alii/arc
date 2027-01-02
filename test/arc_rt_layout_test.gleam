@@ -853,6 +853,17 @@ pub fn sarray_test() {
   assert idx("SOBJECT_PROTO") == idx("SARRAY_PROTO")
 }
 
+pub fn typed_array_cells_test() {
+  let kind = types.NumKind(types.Uint8Kind)
+  let view = types.STypedArray(object_at(2), kind, 8, 4, object_at(3))
+  assert dyn(view)
+    == dyn(#(tag("STYPEDARRAY_TAG"), object_at(2), kind, 8, 4, object_at(3)))
+  assert at(view, "STYPEDARRAY_PROTO") == dyn(object_at(3))
+  let buffer = types.SBuffer(<<1, 2>>, object_at(3))
+  assert dyn(buffer) == dyn(#(tag("SBUFFER_TAG"), <<1, 2>>, object_at(3)))
+  assert at(buffer, "SBUFFER_PROTO") == dyn(object_at(3))
+}
+
 pub fn generator_kind_test() {
   let resume =
     ResumeCompiled(

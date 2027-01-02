@@ -84,6 +84,15 @@ Name(Recv, St, ?ENV, More, Id, K) ->
                     Walk(Recv, St, ?ENV1, More, Id, K, Cells, {?SOME, Proto}, ?MAX_PROTO_HOPS);
                 {?SPROMISE_TAG, _, Proto, _} ->
                     Walk(Recv, St, ?ENV1, More, Id, K, Cells, Proto, ?MAX_PROTO_HOPS);
+                {?SBUFFER_TAG, _, Proto} ->
+                    Walk(Recv, St, ?ENV1, More, Id, K, Cells, {?SOME, Proto}, ?MAX_PROTO_HOPS);
+                {?STYPEDARRAY_TAG, _, _, _, _, Proto} ->
+                    case ?TYPED_ARRAY_KEY_IS_PLAIN(K) of
+                        true ->
+                            Walk(Recv, St, ?ENV1, More, Id, K, Cells, {?SOME, Proto},
+                                 ?MAX_PROTO_HOPS);
+                        false -> Missed
+                    end;
                 _ -> Missed
             end;
         _ when is_binary(Recv), Id =:= ?KEY_ID(?LENGTH_KEY) ->
@@ -173,7 +182,7 @@ Walk(Recv, St, ?ENV, More, Id, K, Cells, From, Fuel) ->
 got(Getter, Recv, St, ?ENV, N, Pc) when ?IS_HANDLE(Getter), Recv =:= NearId ->
     case arena_get(Getter, ?CELLS(A)) of
         {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _, _}, _, _, _, _} ->
-            case counted(Token, element(?SOBJECT_KIND, Near), ?CELLS(A)) of
+            case counted(Token, Near, ?CELLS(A)) of
                 miss -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv);
                 Count -> ?GO(N, Count, St)
             end;
@@ -182,14 +191,20 @@ got(Getter, Recv, St, ?ENV, N, Pc) when ?IS_HANDLE(Getter), Recv =:= NearId ->
 got(Getter, Recv, St, ?ENV, N, Pc) -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv).
 
 %% size and length of the engine's own collections, when there is nothing to throw
-counted({map_n, map_get_size}, {?MAPOBJ_TAG, Table}, _) -> 'arc@internal@ordered_entries':size(Table);
-counted({set_n, set_get_size}, {?SETOBJ_TAG, Table}, _) -> 'arc@internal@ordered_entries':size(Table);
-counted({typed_array_n, typed_array_get_length},
-        {?TYPEDARRAYOBJ_TAG, _, _, _, {?SOME, Len}} = Array, Cells) ->
-    case arc_rt_buffer_ffi:is_in_bounds(Cells, Array) of
+counted({map_n, map_get_size}, {?SOBJECT_TAG, {?MAPOBJ_TAG, Table}, _, _, _, _}, _) ->
+    'arc@internal@ordered_entries':size(Table);
+counted({set_n, set_get_size}, {?SOBJECT_TAG, {?SETOBJ_TAG, Table}, _, _, _, _}, _) ->
+    'arc@internal@ordered_entries':size(Table);
+counted({typed_array_n, typed_array_get_length}, {?STYPEDARRAY_TAG, _, _, _, Len, _} = View,
+        Cells) ->
+    case arc_rt_buffer_ffi:is_in_bounds(Cells, View) of
         true -> Len;
         false -> miss
     end;
+counted({typed_array_n, _} = Token,
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}, _, _, _, _},
+        Cells) ->
+    counted(Token, ?WITHOUT_PROPERTIES(Buf, Kind, Offset, Len), Cells);
 counted(_, _, _) -> miss.
 
 get_missed(js_tdz, St, ?ENV, _, Pc, _) -> ?CORE:tdz(js_tdz, St, ?ENV, Pc);
@@ -351,6 +366,9 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
                                   when P =:= At, element(1, Kind) =:= Is,
                                        not is_map_key(Id, Props) -> Hit;
                                 {?SPROMISE_TAG, _, {_, P}, _} when P =:= At -> Hit;
+                                {?STYPEDARRAY_TAG, _, _, _, _, P}
+                                  when P =:= At, Is =:= ?TYPEDARRAYOBJ_TAG -> Hit;
+                                {?SBUFFER_TAG, _, P} when P =:= At -> Hit;
                                 _ -> Slow
                             end);
             _ ->
@@ -1210,8 +1228,12 @@ elem(Key, St, ?ENV, N, Pc, Recv) ->
                 {?SARGUMENTS_TAG, Els, _, _} ->
                     ?READ_SLOT(Key, Els, ?GO1(N, V, St),
                                elem_general(Key, St, ?ENV1, N, Pc, Recv));
-                {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = View, _, _, _, _} ->
+                {?STYPEDARRAY_TAG, _, _, _, _, _} = View ->
                     typed_elem(Key, St, ?ENV1, N, Pc, Recv, View);
+                {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}, _, _, _,
+                 _} ->
+                    typed_elem(Key, St, ?ENV1, N, Pc, Recv,
+                               ?WITHOUT_PROPERTIES(Buf, Kind, Offset, Len));
                 _ -> elem_general(Key, St, ?ENV1, N, Pc, Recv)
             end);
         _ -> elem_general(Key, St, ?ENV, N, Pc, Recv)
@@ -1268,10 +1290,10 @@ next_entry(Record, St, ?ENV, Site, Done) ->
         _ -> ?CORE:next_pair(Record, St, ?ENV1, Site, Done)
     end).
 
-typed_elem(Key, St, ?ENV, N, Pc, Recv, {_, Buf, Kind, Offset, Length}) when ?IS_HANDLE(Buf) ->
+typed_elem(Key, St, ?ENV, N, Pc, Recv, {_, Buf, Kind, Offset, Len, _}) when ?IS_HANDLE(Buf) ->
     ?LOOK(Buf),
-    {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, _, _, _, _} = Near1,
-    case arc_rt_buffer_ffi:element_at(Storage, Kind, Offset, Length, Key) of
+    Storage = ?STORAGE_IN(Near1),
+    case arc_rt_buffer_ffi:element_at(Storage, Kind, Offset, Len, Key) of
         miss -> elem_general(Key, St, ?ENV1, N, Pc, Recv);
         V -> ?GO1(N, V, St)
     end.
@@ -1351,20 +1373,28 @@ put_elem(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
                             set_cell(V, St, ?ENV1, N, H,
                                      {?SARGUMENTS_TAG, Items1, Callee, Shared})
                     end;
-                {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = View, _, _, _, _} ->
+                {?STYPEDARRAY_TAG, _, _, _, _, _} = View ->
                     put_typed_elem(V, St, ?ENV1, N, Pc, Out, Key, Recv, View);
+                {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}, _, _, _,
+                 _} ->
+                    put_typed_elem(V, St, ?ENV1, N, Pc, Out, Key, Recv,
+                                   ?WITHOUT_PROPERTIES(Buf, Kind, Offset, Len));
                 _ -> put_elem_general(V, St, ?ENV1, N, Pc, Out, Key, Recv)
             end;
         _ -> put_elem_general(V, St, ?ENV, N, Pc, Out, Key, Recv)
     end.
 
 put_typed_elem(V, St, ?ENV, N, Pc, Out, Key, Recv,
-               {_, Buf, Kind, Offset, Length}) when ?IS_HANDLE(Buf) ->
+               {_, Buf, Kind, Offset, Len, _}) when ?IS_HANDLE(Buf) ->
     ?LOOK(Buf),
-    {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, Proto, Props, Els, Extensible} = Near1,
-    case arc_rt_buffer_ffi:with_element(Storage, Kind, Offset, Length, Key, V) of
+    Storage = ?STORAGE_IN(Near1),
+    case arc_rt_buffer_ffi:with_element(Storage, Kind, Offset, Len, Key, V) of
         miss -> put_elem_general(V, St, ?ENV1, N, Pc, Out, Key, Recv);
+        Bytes when is_binary(Bytes) ->
+            {_, _, Proto} = Near1,
+            set_cell(V, St, ?ENV1, N, Buf, {?SBUFFER_TAG, Bytes, Proto});
         Storage1 ->
+            {_, _, Proto, Props, Els, Extensible} = Near1,
             set_cell(V, St, ?ENV1, N, Buf,
                      {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage1}, Proto, Props, Els,
                       Extensible})

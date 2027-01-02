@@ -781,6 +781,12 @@ unshaped(A, V, K) ->
         #s_closure{template = Template, unit = Unit} when ?CLOSURE_KEY_IS_PLAIN(Template, K) ->
             {closure, ?CLOSURE_PROTO(Template, Unit)};
         {?SPROMISE_TAG, _, Proto, _} -> {?PROMISEOBJ_TAG, Proto};
+        {?STYPEDARRAY_TAG, _, _, _, _, Proto} ->
+            case ?TYPED_ARRAY_KEY_IS_PLAIN(K) of
+                true -> {?TYPEDARRAYOBJ_TAG, {?SOME, Proto}};
+                false -> none
+            end;
+        {?SBUFFER_TAG, _, Proto} -> {?ARRAYBUFFEROBJ_TAG, {?SOME, Proto}};
         {?SOBJECT_TAG, Kind, _, #{?KEY_ID(K) := _}, _, _}
           when ?IS_PLAIN_KIND(Kind); ?IS_LISTED_KIND(Kind) -> own;
         {?SOBJECT_TAG, Kind, Proto, Props, _, _}
@@ -1983,6 +1989,8 @@ taking(get_prototype_of, Pc, X) ->
             {?SARRAY_TAG, _, {?SOME, Proto}} -> ?GO(N, Proto, St);
             #s_closure{} = Cell -> ?GO(N, element(2, ?PROTO_OF(Cell)), St);
             {?SPROMISE_TAG, _, {?SOME, Proto}, _} -> ?GO(N, Proto, St);
+            {?STYPEDARRAY_TAG, _, _, _, _, Proto} -> ?GO(N, Proto, St);
+            {?SBUFFER_TAG, _, Proto} -> ?GO(N, Proto, St);
             _ -> via(get_prototype_of, [T | St], ?ENV, N, Pc, c)
         end
     end;
@@ -2142,6 +2150,7 @@ taking(private_in_dyn = Op, Pc, X) ->
         case ?IS_HANDLE(Obj) andalso arena_get(Obj, ?CELLS(A)) of
             Cell when ?IS_SHAPED(Cell) -> ?GO(N, is_map_key(Id, ?OFFSETS(Cell)), St1);
             {?SOBJECT_TAG, _, _, Props, _, _} -> ?GO(N, is_map_key(Id, Props), St1);
+            {?STYPEDARRAY_TAG, _, _, _, _, _} -> ?GO(N, false, St1);
             _ -> via(Op, [T, Obj | St1], ?ENV, N, Pc, c)
         end
     end;

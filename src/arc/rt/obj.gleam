@@ -80,6 +80,8 @@ fn read_object(st: Agent, h: Handle) -> Cell {
     | SClosure(..)
     | SArguments(..)
     | types.SPromise(..)
+    | types.STypedArray(..)
+    | types.SBuffer(..)
     | SBox(..)
     | SGenerator(..)
     | SAsyncGen(..)
