@@ -102166,6 +102166,7 @@ const load = internal.port(require, {
     const {
       Serializer,
       Deserializer,
+      setUsualViews,
     } = internalBinding('serdes');
     const {
       namespace: startupSnapshot,
@@ -102512,6 +102513,9 @@ const load = internal.port(require, {
                         byteLength / BYTES_PER_ELEMENT);
       }
     }
+
+    setUsualViews(DefaultSerializer.prototype._writeHostObject,
+                  DefaultDeserializer.prototype._readHostObject);
 
     function serialize(value) {
       const ser = new DefaultSerializer();
@@ -103057,7 +103061,7 @@ const internal = require(\"spark:internal\");
 const { Buffer } = require(\"node:buffer\");
 const { described } = require(\"spark:structured_clone\");
 
-const { kind, tracksLength } = native;
+const { kind, tracksLength, plainBytes, plainValue } = native;
 
 const VERSION = 15;
 const code = (letter) => letter.charCodeAt(0);
@@ -103129,6 +103133,13 @@ const double = new Float64Array(1);
 const doubleBytes = new Uint8Array(double.buffer);
 const asBytes = (view) => new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
 
+// what the engine is to do with typed arrays in plain data: leave them to the
+// serializer, or write them as node's own does, or as messages between processes have them
+const engineViews = { none: -1, usual: 0, message: 1 };
+// how node's own serializer and deserializer do it
+const usual = { write: undefined, read: undefined };
+const bufferPrototype = Buffer.prototype;
+
 class Writer {
   parts = [];
   bytes = [];
@@ -103136,9 +103147,36 @@ class Writer {
   ids = new Map();
   transfers = new Map();
   hostViews = false;
+  views = engineViews.none;
+  written = undefined;
 
   constructor(owner) {
     this.owner = owner;
+  }
+
+  // the same bytes as value() gives. The engine writes the first value if all of it is
+  // plain data, and its objects count as known only when there is a second one
+  all(value) {
+    if (this.written !== undefined) {
+      for (const [id, object] of this.written.entries()) this.ids.set(object, id);
+      this.written = undefined;
+    }
+    if (this.ids.size === 0 && this.transfers.size === 0) {
+      let { views } = this;
+      if (this.hostViews && this.owner._writeHostObject === usual.write) views = engineViews.usual;
+      // what says which views are a Buffer
+      if (bufferPrototype.constructor !== Buffer) views = engineViews.none;
+      const written = plainBytes(
+        value, this.size, views, bufferPrototype,
+        ...internal.hostKinds.map((Kind) => Kind.prototype),
+      );
+      if (written !== undefined) {
+        this.raw(Buffer.from(written[0]));
+        this.written = written[1];
+        return;
+      }
+    }
+    this.value(value);
   }
 
   byte(value) {
@@ -103325,7 +103363,7 @@ class Writer {
       if (!Object.hasOwn(object, key)) continue;
       const value = object[key];
       const index = Number(key);
-      if (index >= 0 && index < 2 ** 32 - 1 && String(index) === key) this.number(index);
+      if (index >>> 0 === index && index < 2 ** 32 - 1 && String(index) === key) this.number(index);
       else this.string(key);
       this.value(value);
       written++;
@@ -103422,10 +103460,28 @@ class Reader {
   version = 0;
   objects = [];
   transfers = new Map();
+  views = engineViews.none;
+  started = false;
 
   constructor(owner, view) {
     this.owner = owner;
     this.bytes = Buffer.from(view.buffer, view.byteOffset, view.byteLength);
+  }
+
+  // the same as value(), by the engine where it is the first and plain data
+  all() {
+    if (!this.started && this.transfers.size === 0 && this.version >= 13) {
+      const views = this.owner._readHostObject === usual.read ? engineViews.usual : this.views;
+      const read = plainValue(this.bytes, this.at, views, bufferPrototype);
+      if (read !== undefined) {
+        this.started = true;
+        this.at = this.bytes.length - read[1];
+        this.objects = read[2];
+        return read[0];
+      }
+    }
+    this.started = true;
+    return this.value();
   }
 
   header() {
@@ -103487,7 +103543,7 @@ class Reader {
   bigint() {
     const bits = this.varint();
     let value = 0n;
-    const start = this.skip(Math.floor(bits / 2) & ~7);
+    const start = this.skip(Math.floor(bits / 2));
     for (let i = this.at - 1; i >= start; i--) value = (value << 8n) | BigInt(this.bytes[i]);
     return bits % 2 === 1 ? -value : value;
   }
@@ -103643,6 +103699,7 @@ class Reader {
     for (; !this.nextIs(end); read++) {
       const key = this.value();
       if (typeof key !== \"string\" && typeof key !== \"number\") throw broken();
+      if (Object.hasOwn(object, key)) throw broken();
       const value = this.value();
       Object.defineProperty(object, key, {
         value, writable: true, enumerable: true, configurable: true,
@@ -103761,7 +103818,7 @@ methods(Serializer, {
     writer.varint(VERSION);
   },
   writeValue(value) {
-    of(writers, this).value(value);
+    of(writers, this).all(value);
     return true;
   },
   releaseBuffer() {
@@ -103811,7 +103868,7 @@ methods(Deserializer, {
     return true;
   },
   readValue() {
-    return of(readers, this).value();
+    return of(readers, this).all();
   },
   getWireFormatVersion() {
     return of(readers, this).version;
@@ -103837,7 +103894,11 @@ methods(Deserializer, {
   },
 });
 
-internal.addBinding(\"serdes\", () => ({ Serializer, Deserializer }));
+internal.addBinding(\"serdes\", () => ({
+  Serializer,
+  Deserializer,
+  setUsualViews: (write, read) => Object.assign(usual, { write, read }),
+}));
 
 // a message between child processes is its length in four bytes, then its value.
 // A view is a 0, its kind's place in this list, its length and its bytes, and
@@ -103868,10 +103929,11 @@ function serialize(message) {
     },
   });
   writer.hostViews = true;
+  writer.views = engineViews.message;
   writer.raw(Buffer.alloc(4));
   writer.byte(tags.version);
   writer.varint(VERSION);
-  writer.value(message);
+  writer.all(message);
   const bytes = writer.release();
   bytes.writeUInt32BE(bytes.length - 4);
   return bytes;
@@ -103890,7 +103952,7 @@ function deserialize(bytes) {
     },
   }, bytes);
   reader.header();
-  return reader.value();
+  return reader.all();
 }
 
 module.exports = { Serializer, Deserializer, serialize, deserialize };
