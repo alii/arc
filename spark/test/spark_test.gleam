@@ -63,8 +63,8 @@ import spark/io.{
   Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo,
   SetMode, SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat,
   StatFs, StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay,
-  TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor,
-  WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
+  TimeZoneNames, TimeZoneOf, TimeZoneRules, Truncate, TrustedRoots, Unlink,
+  WaitFor, WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
 }
 import spark/minimatch
 import spark/module
@@ -541,6 +541,7 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     Clock -> Ok(Number(host_hooks.default().monotonic_now() * 1_000_000))
     TimeOfDay -> Ok(Number(1_700_000_000_000))
     LocalTimeZone -> Ok(Zone(time_zone.utc_time_zone()))
+    TimeZoneOf(..) -> Ok(Zone(time_zone.utc_time_zone()))
     TimeZoneRules(..) -> Ok(ZoneRules(Error(time_zone.NoZoneinfo)))
     TimeZoneNames -> Ok(Names([]))
     AnyFraction -> Ok(Fraction(0.25))
@@ -1072,6 +1073,35 @@ pub fn a_program_sees_only_what_its_host_says_test() {
   // the engine's own hooks do ask, and that is heard
   let #(_, asked) = asked_of_machine(host_hooks.default)
   assert asked != []
+}
+
+const other_zones_script =
+  "
+  const date = new Date(0);
+  out.push(date.getTimezoneOffset());
+  process.env.TZ = 'MADE-5:45';
+  out.push(date.getTimezoneOffset());
+  process.env.OTHER = 'UTC';
+  out.push(date.getTimezoneOffset());
+  delete process.env.TZ;
+  out.push(date.getTimezoneOffset());
+"
+
+// node too tells its dates of a change to TZ
+pub fn a_program_can_change_its_time_zone_test() {
+  let host =
+    io_answering(fn(want) {
+      case want {
+        TimeZoneOf(setting:) ->
+          Ok(
+            Zone(option.unwrap(posix_zone(setting), time_zone.utc_time_zone())),
+          )
+        _ -> fake_answer(want)
+      }
+    })
+  let assert Ok(rt) = spark.start(blank_engine(), builtins(), host)
+  let rt = run_to_end(run_commonjs(rt, other_zones_script))
+  assert out_lines(rt) == ["0", "-345", "-345", "0"]
 }
 
 pub fn a_module_reads_the_files_it_imports_through_io_test() {
@@ -4539,6 +4569,54 @@ pub fn process_is_an_event_emitter_test() {
       "error event with no listener throws threw Error undefined boom",
       "once resolved [\"a\",1]",
       "emitted from a tick 7",
+    ]
+}
+
+const process_refuses_like_node_script =
+  "const show = (name, f) => { try { out.push(name + ' ' + f()); } catch (e) { out.push(name + ' ' + (e.code || e.name) + ' ' + e.message); } };
+const { getSystemErrorName } = require('util');
+show('linked', () => process._linkedBinding('nothing'));
+show('binding', () => process.binding('nothing'));
+show('binding blocked', () => process.binding('crypto_nothing'));
+show('uv', () => { const uv = process.binding('uv'); uv.UV_EOF = 5; return uv.UV_EOF + ' ' + uv.errname(-2); });
+show('name', () => getSystemErrorName('x'));
+show('name 1', () => getSystemErrorName(1));
+show('name -2', () => getSystemErrorName(-2));
+show('builtin', () => process.getBuiltinModule('fs') === require('fs'));
+show('builtin missing', () => process.getBuiltinModule('no:fs'));
+show('builtin type', () => process.getBuiltinModule(5));
+show('abort', () => 'prototype' in process.abort);
+const t = setTimeout(() => {}, 1e6);
+show('resources', () => process.getActiveResourcesInfo().filter((n) => n === 'Timeout').length);
+t.unref();
+show('resources', () => process.getActiveResourcesInfo().filter((n) => n === 'Timeout').length);
+clearTimeout(t);
+show('define', () => Object.defineProperty(process.env, 'X', { value: 1 }));
+show('symbol', () => { process.env.X = Symbol('a'); });
+show('delete', () => { process.env.X = 'a'; const a = delete process.env.X; return a + ' ' + ('X' in process.env) + ' ' + delete process.env.NEVER; });"
+
+// what process says to odd requests, as node 26 says it
+pub fn process_refuses_like_node_test() {
+  let rt =
+    run_answering(run_commonjs(node_runtime(), process_refuses_like_node_script))
+  assert out_lines(rt)
+    == [
+      "linked ERR_INVALID_MODULE No such binding was linked: nothing",
+      "binding Error No such module: nothing",
+      "binding blocked Error No such module: crypto_nothing",
+      "uv -4095 ENOENT",
+      "name ERR_INVALID_ARG_TYPE The \"err\" argument must be of type number. Received type string ('x')",
+      "name 1 ERR_OUT_OF_RANGE The value of \"err\" is out of range. It must be a negative integer. Received 1",
+      "name -2 ENOENT",
+      "builtin true",
+      "builtin missing undefined",
+      "builtin type ERR_INVALID_ARG_TYPE The \"id\" argument must be of type string. Received type number (5)",
+      "abort false",
+      "resources 1",
+      "resources 0",
+      "define ERR_INVALID_OBJECT_DEFINE_PROPERTY 'process.env' only accepts a configurable, writable, and enumerable data descriptor",
+      "symbol TypeError Cannot convert a Symbol value to a string",
+      "delete true false true",
     ]
 }
 

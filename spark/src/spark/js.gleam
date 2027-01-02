@@ -48,6 +48,8 @@ pub fn bootstrap() -> String {
     exit: () => 0,
     // what keeps the loop going, under node's names for it
     resources: () => sources.flatMap((source) => source.resources?.() ?? []),
+    handles: () => sources.flatMap((source) => source.handles?.() ?? []),
+    requests: () => sources.flatMap((source) => source.requests?.() ?? []),
     // the modules scripts can require, for node:module and process
     modules: {
       names: () => [...registry.keys()].filter((name) => !registry.get(name).hidden),
@@ -1361,12 +1363,30 @@ const bindings = {
       ),
     },
   }),
-  uv: () => ({
-    errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
-    getErrorMap: () => uvErrors,
-    getErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
-    ...Object.fromEntries(Array.from(uvErrors, ([code, [name]]) => [`UV_${name}`, code])),
-  }),
+  uv: () => {
+    const nameOf = (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`;
+    let isWarned = false;
+    const uv = {
+      errname(code) {
+        if (getOptionValue(\"--pending-deprecation\") && !isWarned) {
+          isWarned = true;
+          processForFiles().emitWarning(
+            \"Directly calling process.binding('uv').errname(<val>) is being deprecated. \" +
+              \"Please make sure to use util.getSystemErrorName() instead.\",
+            \"DeprecationWarning\",
+            \"DEP0119\",
+          );
+        }
+        return nameOf(code);
+      },
+      getErrorMap: () => uvErrors,
+      getErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
+    };
+    for (const [value, [name]] of uvErrors) {
+      Object.defineProperty(uv, `UV_${name}`, { value, enumerable: true });
+    }
+    return uv;
+  },
   buffer: () => ({
     copyArrayBuffer(destination, destinationOffset, source, sourceOffset, count) {
       new Uint8Array(destination, destinationOffset, count).set(
@@ -1397,6 +1417,8 @@ const bindings = {
   }),
   config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
   icu: () => ({}),
+  inspector: () => ({}),
+  builtins: () => ({ natives: {}, configs: JSON.stringify(processForFiles().config) }),
   messaging: () => ({
     get DOMException() {
       return optional(\"spark:domexception\")?.DOMException;
@@ -1689,8 +1711,12 @@ const madeBindings = new Map();
 // the builtins that add the bindings a test can ask for first
 const bindingHomes = {
   __proto__: null,
+  blob: \"spark:blob\",
   cares_wrap: \"spark:handles\",
+  contextify: \"node:module\",
   fs: \"node:fs\",
+  fs_dir: \"node:fs\",
+  fs_event_wrap: \"node:fs\",
   js_stream: \"spark:handles\",
   http_parser: \"spark:http_parser\",
   messaging: \"node:worker_threads\",
@@ -1781,7 +1807,13 @@ const shims = {
   vm: () => optional(\"node:vm\"),
   util: () => ({
     ...load(\"internal/util/inspect\"),
-    getSystemErrorName: (error) => load(\"internal/util\").getSystemErrorName(error),
+    getSystemErrorName(error) {
+      load(\"internal/validators\").validateNumber(error, \"err\");
+      if (error >= 0 || !Number.isSafeInteger(error)) {
+        throw new (load(\"internal/errors\").codes.ERR_OUT_OF_RANGE)(\"err\", \"a negative integer\", error);
+      }
+      return load(\"internal/util\").getSystemErrorName(error);
+    },
   }),
   \"internal/perf/observe\": () => ({
     hasObserver: () => false,
@@ -11326,8 +11358,7 @@ function located(path) {
   const text = typeof path === \"string\" ? path : Buffer.from(path).toString();
   // an empty one is never there, and isn't the current folder
   if (text === \"\" || text[0] === \"/\") return text;
-  const process = internal.process();
-  return `${process.cwd()}/${text}`;
+  return `${internal.internalBinding(\"process_methods\").directory()}/${text}`;
 }
 
 const unmasked = (mode) => mode & ~internal.process().umask?.();
@@ -11405,6 +11436,7 @@ loop.addSource({
   },
   wait: () => (finished.length > 0 ? 0 : -1),
   alive: () => finished.length > 0 || watching.size > 0,
+  requests: () => Array.from({ length: waiting }, () => new FSReqCallback(false)),
   resources: () => [
     ...new Array(waiting).fill(\"FSReqCallback\"),
     ...new Array(watching.size).fill(\"FSEventWrap\"),
@@ -23989,32 +24021,64 @@ Object.defineProperty(process, Symbol.toStringTag, {
   value: \"process\",
 });
 
+function refusedProperty(message) {
+  const error = new TypeError(message);
+  error.code = \"ERR_INVALID_OBJECT_DEFINE_PROPERTY\";
+  return error;
+}
+
+function textOfVariable(value) {
+  if (![\"string\", \"number\", \"boolean\"].includes(typeof value)) {
+    warnOfPending(
+      \"DEP0104\",
+      \"Assigning any value other than a string, number, or boolean to a process.env property \" +
+        \"is deprecated. Please make sure to convert the value to a string before setting \" +
+        \"process.env with it.\",
+    );
+  }
+  return `${value}`;
+}
+
+// its time zone is the program's from then on
+function zoneChanged(name) {
+  if (name === \"TZ\") native.setTimeZone(given.env.TZ);
+}
+
 // like node's, setting a variable turns its value into a string
 const variables = {
   set(target, name, value) {
     if (typeof name === \"symbol\" || typeof value === \"symbol\") {
       throw new TypeError(\"Cannot convert a Symbol value to a string\");
     }
-    target[name] = `${value}`;
+    const text = textOfVariable(value);
+    // the system has no variables with names like these, and node says nothing
+    if (name === \"\" || name.includes(\"=\")) return true;
+    target[name] = text;
+    zoneChanged(name);
+    return true;
+  },
+  deleteProperty(target, name) {
+    delete target[name];
+    zoneChanged(name);
     return true;
   },
   defineProperty(target, name, descriptor) {
-    const { ERR_INVALID_OBJECT_DEFINE_PROPERTY } = errors().codes;
     if (\"value\" in descriptor) {
       if (!descriptor.configurable || !descriptor.writable || !descriptor.enumerable) {
-        throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+        throw refusedProperty(
           \"'process.env' only accepts a configurable, writable, and enumerable data descriptor\",
         );
       }
-      target[name] = `${descriptor.value}`;
+      target[name] = textOfVariable(descriptor.value);
+      zoneChanged(name);
       return true;
     }
     if (\"get\" in descriptor || \"set\" in descriptor) {
-      throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+      throw refusedProperty(
         \"'process.env' does not accept an accessor(getter/setter) descriptor\",
       );
     }
-    throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+    throw refusedProperty(
       \"'process.env' only accepts a configurable, writable, and enumerable data descriptor\",
     );
   },
@@ -24056,6 +24120,8 @@ function optional(specifier) {
 // the directory and umask the program sees. Only scripts can change them, so
 // they live here and node:fs takes them into account
 let directory;
+// once it was there, node doesn't look again until it changes
+let isDirectoryKnown = true;
 let umask;
 
 loop.atStart(() => {
@@ -24097,7 +24163,18 @@ const cpu = (values) => {
   values[1] = system;
 };
 
+const pending = new Set();
+// what node only warns of with --pending-deprecation, and once
+function warnOfPending(code, message) {
+  if (pending.has(code)) return;
+  if (!internal.find(\"internal/options\").getOptionValue(\"--pending-deprecation\")) return;
+  pending.add(code);
+  process.emitWarning(message, \"DeprecationWarning\", code);
+}
+
 const processMethods = {
+  // where the program is, whether or not that's still there
+  directory: () => directory,
   hrtimeBuffer: new Uint32Array(3),
   hrtime() {
     const time = nanoseconds();
@@ -24139,6 +24216,51 @@ const processMethods = {
 internal.addBinding(\"process_methods\", () => processMethods);
 
 const load = internal.port(require, {
+  \"internal/legacy/processbinding\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+    const {
+      ArrayPrototypeFilter,
+      ArrayPrototypeIncludes,
+      ObjectEntries,
+      ObjectFromEntries,
+      SafeArrayIterator,
+    } = primordials;
+    const { types } = require('util');
+
+    module.exports = {
+      util() {
+        return ObjectFromEntries(new SafeArrayIterator(ArrayPrototypeFilter(
+          ObjectEntries(types),
+          ({ 0: key }) => {
+            return ArrayPrototypeIncludes([
+              'isArrayBuffer',
+              'isArrayBufferView',
+              'isAsyncFunction',
+              'isDataView',
+              'isDate',
+              'isExternal',
+              'isMap',
+              'isMapIterator',
+              'isNativeError',
+              'isPromise',
+              'isRegExp',
+              'isSet',
+              'isSetIterator',
+              'isTypedArray',
+              'isUint8Array',
+              'isAnyArrayBuffer',
+            ], key);
+          })));
+      },
+      natives() {
+        const { natives: result, configs } = internalBinding('builtins');
+
+        result.configs = configs;
+        return result;
+      },
+    };
+  },
+
   \"internal/process/per_thread\": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 
@@ -25012,8 +25134,8 @@ process.dlopen = function dlopen() {
 process.uptime = function uptime() {
   return (native.now() - startedAt) / 1000;
 };
-process._getActiveRequests = () => [];
-process._getActiveHandles = () => [];
+process._getActiveRequests = () => loop.requests();
+process._getActiveHandles = () => loop.handles();
 process.getActiveResourcesInfo = function getActiveResourcesInfo() {
   return loop.resources();
 };
@@ -25396,8 +25518,8 @@ process.setSourceMapsEnabled = function setSourceMapsEnabled(value) {
 };
 process.getBuiltinModule = function getBuiltinModule(id) {
   validators().validateString(id, \"id\");
-  const name = loop.modules.find(id);
-  return name === undefined ? undefined : loop.modules.load(name);
+  if (!loop.modules.load(\"node:module\").isBuiltin(id)) return undefined;
+  return loop.modules.load(loop.modules.find(id));
 };
 process._debugProcess = () => {};
 process._debugEnd = () => {};
@@ -25543,9 +25665,11 @@ for (const name of Object.keys(streams)) {
   });
 }
 
-process.abort = function abort() {
-  native.exit(134);
-};
+process.abort = {
+  abort() {
+    native.exit(134);
+  },
+}.abort;
 process.umask = function (mask) {
   const old = umask;
   if (mask !== undefined) umask = validators().parseFileMode(mask, \"mask\") & 0o777;
@@ -25558,19 +25682,22 @@ process.chdir = function (path) {
   try {
     if (!require(\"node:fs\").statSync(resolved).isDirectory()) throw { code: \"ENOTDIR\" };
     directory = require(\"node:fs\").realpathSync(resolved);
+    isDirectoryKnown = false;
   } catch (error) {
-    const failed = new ErrnoException(
-      internal.errnoOf(error.code),
-      \"chdir\",
-      undefined,
-    );
-    failed.message += ` ${before} -> '${path}'`;
-    failed.path = before;
-    failed.dest = path;
-    throw failed;
+    const { UVException } = errors();
+    const errno = internal.errnoOf(error.code);
+    throw new UVException({ errno, syscall: \"chdir\", path: before, dest: path });
   }
 };
 process.cwd = function () {
+  if (!isDirectoryKnown && !require(\"node:fs\").existsSync(directory)) {
+    const { UVException } = errors();
+    const message =
+      \"process.cwd failed with error no such file or directory, the current working \" +
+      \"directory was likely removed without changing the working directory\";
+    throw new UVException({ errno: internal.errnoOf(\"ENOENT\"), syscall: \"uv_cwd\", message });
+  }
+  isDirectoryKnown = true;
   return directory;
 };
 
@@ -25625,10 +25752,23 @@ for (const [event, name] of [
   });
 }
 
-process.binding = function binding(name) {
-  return internal.internalBinding(String(name));
+const publicBindings = new Set([
+  \"buffer\", \"cares_wrap\", \"config\", \"constants\", \"contextify\", \"fs\", \"fs_event_wrap\", \"icu\",
+  \"inspector\", \"js_stream\", \"os\", \"pipe_wrap\", \"process_wrap\", \"spawn_sync\", \"stream_wrap\",
+  \"tcp_wrap\", \"tls_wrap\", \"tty_wrap\", \"udp_wrap\", \"uv\", \"zlib\",
+]);
+process.binding = function binding(module) {
+  warnOfPending(\"DEP0111\", \"process.binding() is deprecated. Please use public APIs instead.\");
+  module = String(module);
+  if (module === \"util\" || module === \"natives\") {
+    return load(\"internal/legacy/processbinding\")[module]();
+  }
+  if (publicBindings.has(module)) return internal.internalBinding(module);
+  throw new Error(`No such module: ${module}`);
 };
-process._linkedBinding = process.binding;
+process._linkedBinding = function _linkedBinding(module) {
+  throw Object.assign(new Error(`No such binding was linked: ${module}`), { code: \"ERR_INVALID_MODULE\" });
+};
 
 loop.atStart(() => {
   if (
@@ -114842,6 +114982,7 @@ const { Buffer } = require(\"node:buffer\");
 
 const { errnoOf } = internal;
 const { signals } = internal.internalBinding(\"constants\").os;
+const { owner_symbol } = internal.internalBinding(\"symbols\");
 const UV_EOF = -4095;
 const UV_EBADF = errnoOf(\"EBADF\");
 const UV_EINVAL = errnoOf(\"EINVAL\");
@@ -114853,6 +114994,8 @@ const UV_ENOSYS = errnoOf(\"ENOSYS\");
 const arrived = [];
 // handles that are open, doing something and not unrefed
 const active = new Set();
+// every handle that isn't closed
+const opened = new Set();
 // answers that the program waits for whatever its handles say
 let requests = 0;
 
@@ -114869,10 +115012,13 @@ loop.addSource({
   wait: () => (arrived.length > 0 ? 0 : -1),
   alive: () => arrived.length > 0 || requests > 0 || active.size > 0,
   resources: () => [
-    ...Array.from(active, (handle) => handle.constructor.name),
+    ...refedHandles().map((handle) => handle.kind),
     ...new Array(requests).fill(\"Request\"),
   ],
+  handles: () => refedHandles().map((handle) => handle[owner_symbol] ?? handle),
 });
+
+const refedHandles = () => [...opened].filter((handle) => handle.hasRef());
 
 const arrive = (frame, run) => arrived.push({ frame, run });
 
@@ -114949,6 +115095,7 @@ class HandleWrap extends AsyncWrap {
     Object.defineProperty(this, kState, {
       value: { refed: true, closed: false, busy: false },
     });
+    if (this.kind !== undefined) opened.add(this);
   }
   ref() {
     this[kState].refed = true;
@@ -114974,6 +115121,7 @@ class HandleWrap extends AsyncWrap {
     const state = this[kState];
     if (state.closed) return;
     state.closed = true;
+    opened.delete(this);
     this.settle();
     this.release();
     arrive(this.frame, () => {
@@ -115336,6 +115484,11 @@ class TCP extends LibuvStreamWrap {
   constructor(type) {
     super();
     if (type !== 0 && type !== 1) throw new TypeError(\"type is not a number\");
+    this[kState].isServer = type === 1;
+  }
+  // what node calls it in process.getActiveResourcesInfo
+  get kind() {
+    return this[kState].isServer ? \"TCPServerWrap\" : \"TCPSocketWrap\";
   }
   bind(address, port, flags = 0) {
     if (this.fd >= 0) return UV_EINVAL;
@@ -115406,6 +115559,10 @@ class Pipe extends LibuvStreamWrap {
     this.pendingHandle = undefined;
     Object.defineProperty(this, \"path\", hidden(undefined));
     Object.defineProperty(this, \"isChannel\", hidden(type === 2));
+    this[kState].isServer = type === 1;
+  }
+  get kind() {
+    return this[kState].isServer ? \"PipeServerWrap\" : \"PipeWrap\";
   }
   // for a channel, `fd` stands for the program's end of the one to the program
   // that forked it
@@ -115509,6 +115666,9 @@ const signalName = (number) =>
   number === 0 ? null : (signalNames.get(number) ?? `SIG${number}`);
 
 class Process extends HandleWrap {
+  get kind() {
+    return \"ProcessWrap\";
+  }
   spawn(file, args, cwd, envPairs, stdio) {
     const { answer, status } = attempt(
       \"spawn\",
@@ -115547,6 +115707,9 @@ class Process extends HandleWrap {
 }
 
 class Signal extends HandleWrap {
+  get kind() {
+    return \"SignalWrap\";
+  }
   start(signal) {
     const { answer, status } = attempt(\"watchSignal\", signal);
     if (status !== 0) return status;
@@ -115699,6 +115862,9 @@ class SendWrap extends Request {}
 let offers;
 
 class UDP extends HandleWrap {
+  get kind() {
+    return \"UDPWrap\";
+  }
   constructor() {
     super();
     Object.defineProperties(this, {
@@ -116238,6 +116404,9 @@ const dnsErrors = new Map([
 
 const isTTY = (fd) => native.kindOf(fd) === \"TTY\";
 class TTY extends LibuvStreamWrap {
+  get kind() {
+    return \"TTYWrap\";
+  }
   constructor(fd, context) {
     super();
     if (isTTY(fd)) {

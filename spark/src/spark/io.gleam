@@ -121,6 +121,9 @@ pub type Want {
   /// the time zone that the program is in, which a runtime asks for once as it
   /// starts. The answer is Zone
   LocalTimeZone
+  /// the time zone that the environment variable TZ stands for when it's set to
+  /// this. The answer is Zone
+  TimeZoneOf(setting: String)
   /// what the tz database says about the zone with this name, such as
   /// "Europe/Paris". The answer is ZoneRules
   TimeZoneRules(name: String)

@@ -24,8 +24,7 @@ function located(path) {
   const text = typeof path === "string" ? path : Buffer.from(path).toString();
   // an empty one is never there, and isn't the current folder
   if (text === "" || text[0] === "/") return text;
-  const process = internal.process();
-  return `${process.cwd()}/${text}`;
+  return `${internal.internalBinding("process_methods").directory()}/${text}`;
 }
 
 const unmasked = (mode) => mode & ~internal.process().umask?.();
@@ -103,6 +102,7 @@ loop.addSource({
   },
   wait: () => (finished.length > 0 ? 0 : -1),
   alive: () => finished.length > 0 || watching.size > 0,
+  requests: () => Array.from({ length: waiting }, () => new FSReqCallback(false)),
   resources: () => [
     ...new Array(waiting).fill("FSReqCallback"),
     ...new Array(watching.size).fill("FSEventWrap"),

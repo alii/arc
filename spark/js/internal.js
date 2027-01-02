@@ -621,12 +621,30 @@ const bindings = {
       ),
     },
   }),
-  uv: () => ({
-    errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
-    getErrorMap: () => uvErrors,
-    getErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
-    ...Object.fromEntries(Array.from(uvErrors, ([code, [name]]) => [`UV_${name}`, code])),
-  }),
+  uv: () => {
+    const nameOf = (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`;
+    let isWarned = false;
+    const uv = {
+      errname(code) {
+        if (getOptionValue("--pending-deprecation") && !isWarned) {
+          isWarned = true;
+          processForFiles().emitWarning(
+            "Directly calling process.binding('uv').errname(<val>) is being deprecated. " +
+              "Please make sure to use util.getSystemErrorName() instead.",
+            "DeprecationWarning",
+            "DEP0119",
+          );
+        }
+        return nameOf(code);
+      },
+      getErrorMap: () => uvErrors,
+      getErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
+    };
+    for (const [value, [name]] of uvErrors) {
+      Object.defineProperty(uv, `UV_${name}`, { value, enumerable: true });
+    }
+    return uv;
+  },
   buffer: () => ({
     copyArrayBuffer(destination, destinationOffset, source, sourceOffset, count) {
       new Uint8Array(destination, destinationOffset, count).set(
@@ -657,6 +675,8 @@ const bindings = {
   }),
   config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
   icu: () => ({}),
+  inspector: () => ({}),
+  builtins: () => ({ natives: {}, configs: JSON.stringify(processForFiles().config) }),
   messaging: () => ({
     get DOMException() {
       return optional("spark:domexception")?.DOMException;
@@ -949,8 +969,12 @@ const madeBindings = new Map();
 // the builtins that add the bindings a test can ask for first
 const bindingHomes = {
   __proto__: null,
+  blob: "spark:blob",
   cares_wrap: "spark:handles",
+  contextify: "node:module",
   fs: "node:fs",
+  fs_dir: "node:fs",
+  fs_event_wrap: "node:fs",
   js_stream: "spark:handles",
   http_parser: "spark:http_parser",
   messaging: "node:worker_threads",
@@ -1041,7 +1065,13 @@ const shims = {
   vm: () => optional("node:vm"),
   util: () => ({
     ...load("internal/util/inspect"),
-    getSystemErrorName: (error) => load("internal/util").getSystemErrorName(error),
+    getSystemErrorName(error) {
+      load("internal/validators").validateNumber(error, "err");
+      if (error >= 0 || !Number.isSafeInteger(error)) {
+        throw new (load("internal/errors").codes.ERR_OUT_OF_RANGE)("err", "a negative integer", error);
+      }
+      return load("internal/util").getSystemErrorName(error);
+    },
   }),
   "internal/perf/observe": () => ({
     hasObserver: () => false,

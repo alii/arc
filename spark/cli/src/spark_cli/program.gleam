@@ -2,11 +2,12 @@
 
 import arc/engine
 import arc/host_hooks
+import arc/time_zone.{type TimeZone}
 import arc/zoneinfo
 import gleam/bit_array
 import gleam/erlang/process.{type Subject}
 import gleam/float
-import gleam/option.{None}
+import gleam/option.{type Option, None}
 import gleam/result
 import spark.{
   type Prepared, type Runtime, type StartError, Finished, Waiting, WakeIn,
@@ -23,8 +24,9 @@ import spark/io.{
   Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir,
   Run, Send, SendTo, SetMode, SetOwner, SetPriority, SetRawMode, SetTimes,
   Shutdown, Spawn, StartZlib, Stat, StatFs, StatOpen, Stderr, Stdout, Sync, Text,
-  TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink,
-  WaitFor, Watch, WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
+  TimeOfDay, TimeZoneNames, TimeZoneOf, TimeZoneRules, Truncate, TrustedRoots,
+  Unlink, WaitFor, Watch, WatchSignal, WindowSize, Write, WriteAt, Zone,
+  ZoneRules,
 }
 import spark/platform.{type Platform}
 import spark_cli/files.{type Files}
@@ -273,6 +275,12 @@ fn perform(
     Clock -> clock()
     TimeOfDay -> Ok(Number(now_ms()))
     LocalTimeZone -> Ok(Zone(zoneinfo.system_time_zone()))
+    TimeZoneOf(setting:) ->
+      zoneinfo.time_zone_named(setting)
+      |> option.lazy_or(fn() { posix_zone(setting) })
+      |> option.lazy_unwrap(time_zone.utc_time_zone)
+      |> Zone
+      |> Ok
     TimeZoneRules(name:) -> Ok(ZoneRules(zoneinfo.load(name)))
     TimeZoneNames -> Ok(Names(zoneinfo.available_ids()))
     AnyFraction -> Ok(Fraction(float.random()))
@@ -373,6 +381,9 @@ fn vm(program: Program, files: Files) -> Vm {
     _,
   ))
 }
+
+@external(erlang, "arc_time_zone_ffi", "posix_zone")
+fn posix_zone(rule: String) -> Option(TimeZone)
 
 @external(erlang, "spark_cli_ffi", "cpu_time")
 fn cpu_time() -> Result(Answer, Failure)

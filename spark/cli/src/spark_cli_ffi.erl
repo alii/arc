@@ -85,13 +85,23 @@ umask() ->
         {error, _} -> 8#022
     end.
 
+%% a program that an erlang vm started has a helper of that vm's for its parent,
+%% so then it's the helper's
 ppid() ->
-    case file:read_file("/proc/self/stat") of
+    {_, Parent} = name_and_parent("self"),
+    case name_and_parent(integer_to_list(Parent)) of
+        {<<"erl_child_setup">>, Vm} -> Vm;
+        _ -> Parent
+    end.
+
+name_and_parent(Process) ->
+    case file:read_file("/proc/" ++ Process ++ "/stat") of
         {ok, Stat} ->
-            [_, After] = binary:split(Stat, <<") ">>),
+            [Start, After] = binary:split(Stat, <<") ">>),
+            [_, Name] = binary:split(Start, <<"(">>),
             [_, Parent | _] = binary:split(After, <<" ">>, [global]),
-            binary_to_integer(Parent);
-        {error, _} -> 1
+            {Name, binary_to_integer(Parent)};
+        {error, _} -> {<<>>, 1}
     end.
 
 %% the launcher that started this program, or erlang itself without one
