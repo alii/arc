@@ -3,7 +3,7 @@
 %% followed here once for each way that two such parts can compare, and then each item is
 %% asked for its parts once.
 -module(arc_interp_sort_ffi).
--export([sorted/3, by/3]).
+-export([sorted/3, by/3, numbers_by/3]).
 
 -include("../rt/arc_rt_layout.hrl").
 -include("../rt/arc_rt_arena.hrl").
@@ -29,16 +29,37 @@ sorted(St, Cell, Items) ->
         _ -> ?NONE
     end.
 
-by(St, #s_closure{template = #func_template{arity = 2, length = 2, bytecode = Ops,
+by(St, #s_closure{env = Env} = Closure, Items) ->
+    case ops_of(Closure) of
+        {Ops, First} -> by_ops(St, Ops, Env, First, Items);
+        none -> ?NONE
+    end.
+
+%% the tree array in order, or false unless it has only numbers and the comparator puts
+%% them in their own order, either way around
+numbers_by(St, #s_closure{env = Env} = Closure, Items) ->
+    case ops_of(Closure) of
+        {{{bin_op_local_local, sub, I, J}, return}, First} when I + J =:= First + First + 1 ->
+            arc_rt_number_sort_ffi:in_order(Items, J - I);
+        {Ops, First} ->
+            case followed(St, Ops, Env, First) of
+                {[{[], Sign}], _, _} -> arc_rt_number_sort_ffi:in_order(Items, Sign);
+                _ -> false
+            end;
+        none -> false
+    end.
+
+%% what it runs and the slot of its first argument
+ops_of(#s_closure{template = #func_template{arity = 2, length = 2, bytecode = Ops,
                                             is_class_constructor = false, is_async = false,
-                                            is_generator = false} = Template, env = Env}, Items) ->
+                                            is_generator = false} = Template}) ->
     case arc_bytecode_ops_ffi:count(Ops) < ?MAX_OPS
          andalso arc_interp_thread_calls_ffi:laid_out(Template) of
-        {nothing, N} -> by_ops(St, arc_bytecode_ops_ffi:to_tuple(Ops), Env, N + 1, Items);
-        {this, N} -> by_ops(St, arc_bytecode_ops_ffi:to_tuple(Ops), Env, N + 2, Items);
-        _ -> ?NONE
+        {nothing, N} -> {arc_bytecode_ops_ffi:to_tuple(Ops), N + 1};
+        {this, N} -> {arc_bytecode_ops_ffi:to_tuple(Ops), N + 2};
+        _ -> none
     end;
-by(_, _, _) -> ?NONE.
+ops_of(_) -> none.
 
 %% most are (a, b) => a - b or (a, b) => a.name - b.name. Following any other costs about
 %% as much as the calls for five items
@@ -52,16 +73,22 @@ by_ops(St, {{get_local_field, I, K}, {bin_op_local_field, sub, J, K}, return}, _
   when I + J =:= First + First + 1 ->
     by_keys(St, Items, [{number, [{field, K}], J - I}], 1, false);
 by_ops(St, Ops, Env, First, [_, _, _, _, _, _ | _] = Items) ->
-    Slots = [{First, {part, 1, []}}, {First + 1, {part, 2, []}}],
-    case parts(follow(1, [], #run{st = St, ops = Ops, env = Env, slots = Slots}), []) of
+    case followed(St, Ops, Env, First) of
         none -> ?NONE;
-        {Parts, Later, Reads, Compared} ->
-            case all_are_in(Parts, Reads, Compared) of
-                true -> by_parts(St, Items, Parts, Later, Compared);
-                false -> ?NONE
-            end
+        {Parts, Later, Compared} -> by_parts(St, Items, Parts, Later, Compared)
     end;
 by_ops(_, _, _, _, _) -> ?NONE.
+
+followed(St, Ops, Env, First) ->
+    Slots = [{First, {part, 1, []}}, {First + 1, {part, 2, []}}],
+    case parts(follow(1, [], #run{st = St, ops = Ops, env = Env, slots = Slots}), []) of
+        none -> none;
+        {Parts, Later, Reads, Compared} ->
+            case all_are_in(Parts, Reads, Compared) of
+                true -> {Parts, Later, Compared};
+                false -> none
+            end
+    end.
 
 %% {ends, whether the first argument comes first, reads, compared} or {split, Part, what
 %% it is for less, equal and greater}

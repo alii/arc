@@ -16,6 +16,8 @@
 -define(STRETCH, 256).
 %% in a plain array and in any other
 -define(ARRAY_PROTO, 3).
+%% more numbers than this are sorted outside the heap
+-define(LONG_SORT, 32768).
 
 %% what all the calls have in common
 -record(calls, {obj, fn, this, env, home, entry, start, code, frame, depth, frames,
@@ -125,6 +127,16 @@ over(array_prototype_find_index, A, Obj, Len, Cell, Fn, More) ->
     end;
 over(Which, A, Obj, Len, Cell, {_, Closure} = Fn, _)
   when Which =:= array_prototype_sort; Which =:= array_prototype_to_sorted ->
+    case Len > ?LONG_SORT andalso long_numbers(A, Closure, Cell) of
+        false -> sorted(Which, A, Obj, Len, Cell, Fn);
+        InOrder -> with_items(Which, A, Obj, Cell, InOrder)
+    end.
+
+long_numbers(A, Closure, {?SARRAY_TAG, Items, _}) ->
+    arc_interp_sort_ffi:numbers_by(A, Closure, Items);
+long_numbers(_, _, _) -> false.
+
+sorted(Which, A, Obj, Len, Cell, {_, Closure} = Fn) ->
     case sortable(Cell) of
         false -> miss;
         [_, _ | _] = Values ->
@@ -149,21 +161,24 @@ there(Values) -> all_there(Values) andalso Values.
 all_there([V | Vs]) when V =/= ?ELEMS_HOLE, V =/= undefined -> all_there(Vs);
 all_there(Rest) -> Rest =:= [].
 
-arranged(array_prototype_to_sorted, A, _, _, _, Values) ->
-    Proto = ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, A#agent.realm),
-    arc_rt_store_ffi:cell_new(A, {?SARRAY_TAG, arc_tree_array_ffi:from_list(Values), Proto});
 arranged(array_prototype_sort, #agent{cells = Cells} = A, Obj, Len, Cell, Values) ->
     case arena_get(Obj, Cells) of
-        Cell ->
-            Items = arc_tree_array_ffi:from_list(Values),
-            Cell1 = case Cell of
-                {?SARRAY_TAG, _, Proto} -> {?SARRAY_TAG, Items, Proto};
-                {?SOBJECT_TAG, Kind, Proto, Props, _, Ext} ->
-                    {?SOBJECT_TAG, Kind, Proto, Props, {?ELEMS_DENSE, Items}, Ext}
-            end,
-            {Obj, A#agent{cells = arc_rt_arena_ffi:set(Obj, Cell1, Cells)}};
+        Cell -> with_items(array_prototype_sort, A, Obj, Cell, arc_tree_array_ffi:from_list(Values));
         _ -> {Obj, 'arc@rt@builtins@array_sort':write_sort_result(A, Obj, Values, Len, 0)}
-    end.
+    end;
+arranged(Which, A, Obj, _, Cell, Values) ->
+    with_items(Which, A, Obj, Cell, arc_tree_array_ffi:from_list(Values)).
+
+with_items(array_prototype_to_sorted, A, _, _, Items) ->
+    Proto = ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, A#agent.realm),
+    arc_rt_store_ffi:cell_new(A, {?SARRAY_TAG, Items, Proto});
+with_items(array_prototype_sort, #agent{cells = Cells} = A, Obj, Cell, Items) ->
+    Cell1 = case Cell of
+        {?SARRAY_TAG, _, Proto} -> {?SARRAY_TAG, Items, Proto};
+        {?SOBJECT_TAG, Kind, Proto, Props, _, Ext} ->
+            {?SOBJECT_TAG, Kind, Proto, Props, {?ELEMS_DENSE, Items}, Ext}
+    end,
+    {Obj, A#agent{cells = arc_rt_arena_ffi:set(Obj, Cell1, Cells)}}.
 
 this([V | _]) -> V;
 this([]) -> undefined.
