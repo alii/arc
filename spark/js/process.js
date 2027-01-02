@@ -154,7 +154,14 @@ const cpu = (values) => {
   values[1] = system;
 };
 
+// zero as well if nothing limits the program
+const memoryLimits = () => {
+  const [limit, left, machine] = measured("memoryLimits", 3);
+  return { limit, left, machine };
+};
+
 const processMethods = {
+  memoryLimits,
   hrtimeBuffer: new Uint32Array(3),
   hrtime() {
     const time = nanoseconds();
@@ -1101,8 +1108,8 @@ process.threadCpuUsage = later("threadCpuUsage", lazyWrapped);
 process.resourceUsage = later("resourceUsage", lazyWrapped);
 process.memoryUsage = later("memoryUsage", lazyWrapped);
 process.memoryUsage.rss = processMethods.rss;
-process.constrainedMemory = () => 0;
-process.availableMemory = () => 0;
+process.constrainedMemory = () => memoryLimits().limit;
+process.availableMemory = () => memoryLimits().left;
 process.kill = function kill(pid, sig) {
   return lazyWrapped().kill(pid, sig);
 };

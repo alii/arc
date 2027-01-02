@@ -1,6 +1,6 @@
 %% what libuv reads from /proc on linux and asks sysctl for on macos
 -module(spark_cli_load_ffi).
--export([now/0, priority/1, set_priority/2]).
+-export([now/0, memory_limits/0, priority/1, set_priority/2]).
 
 now() ->
     case file:read_file("/proc/meminfo") of
@@ -25,6 +25,60 @@ kilobytes(Memory, Name) ->
     case re:run(Memory, "^" ++ Name ++ ":\\s*(\\d+)", [multiline, {capture, [1], binary}]) of
         {match, [Size]} -> binary_to_integer(Size) * 1024;
         nomatch -> 0
+    end.
+
+memory_limits() ->
+    {ok, {numbers, case file:read_file("/proc/meminfo") of
+        {ok, Memory} ->
+            Total = kilobytes(Memory, "MemTotal"),
+            case limit_of_group(Total) of
+                {Limit, Taken} -> [Limit, max(0, Limit - Taken), Total];
+                none -> [0, kilobytes(Memory, "MemAvailable"), Total]
+            end;
+        {error, enoent} -> [0, free_pages(), whole(sysctl("hw.memsize"))]
+    end}}.
+
+%% what the control group of a container or service sets. One that is higher than
+%% what the machine has is how a group says that it has no limit
+limit_of_group(Total) ->
+    Files = case file:read_file("/proc/self/cgroup") of
+                {ok, Groups} -> files_of_group(Groups);
+                {error, _} -> none
+            end,
+    case Files of
+        none -> none;
+        {Folders, Limits, Taken} ->
+            Set = [L || File <- Limits, L <- [in_group(Folders, File)], is_integer(L), L < Total],
+            case {Set, in_group(Folders, Taken)} of
+                {[], _} -> none;
+                {_, unknown} -> {lists:min(Set), 0};
+                {_, Used} -> {lists:min(Set), Used}
+            end
+    end.
+
+%% a program inside a container may be told the path that its group has outside,
+%% and then finds its own at the top
+files_of_group(Groups) ->
+    case {re:run(Groups, "^\\d+:(?:[^:]*,)?memory(?:,[^:]*)?:(.*)$", [multiline, {capture, [1], binary}]),
+          re:run(Groups, "^0::(.*)$", [multiline, {capture, [1], binary}])} of
+        {{match, [Path]}, _} ->
+            {[<<"/sys/fs/cgroup/memory", Path/binary, "/">>, <<"/sys/fs/cgroup/memory/">>],
+             [<<"memory.limit_in_bytes">>, <<"memory.soft_limit_in_bytes">>],
+             <<"memory.usage_in_bytes">>};
+        {nomatch, {match, [Path]}} ->
+            {[<<"/sys/fs/cgroup", Path/binary, "/">>, <<"/sys/fs/cgroup/">>],
+             [<<"memory.max">>, <<"memory.high">>], <<"memory.current">>};
+        {nomatch, nomatch} -> none
+    end.
+
+in_group([], _) -> unknown;
+in_group([Folder | Others], File) ->
+    case file:read_file(<<Folder/binary, File/binary>>) of
+        {ok, <<Digit, _/binary>> = Text} when Digit >= $0, Digit =< $9 ->
+            binary_to_integer(string:trim(Text));
+        {ok, _} -> unknown;
+        {error, enoent} -> in_group(Others, File);
+        {error, _} -> unknown
     end.
 
 %% the kernel counts these in hundredths of a second
@@ -64,7 +118,9 @@ from_sysctl() ->
     %% there's no command that says how much time each has spent on what
     Cpus = lists:duplicate(whole(sysctl("hw.ncpu")), {cpu, Model, 0, 0, 0, 0, 0, 0}),
     {load, float(os:system_time(second) - Started), whole(sysctl("hw.memsize")),
-     whole(sysctl("vm.page_free_count")) * whole(sysctl("hw.pagesize")), Averages, Cpus}.
+     free_pages(), Averages, Cpus}.
+
+free_pages() -> whole(sysctl("vm.page_free_count")) * whole(sysctl("hw.pagesize")).
 
 sysctl(Name) ->
     case run("sysctl", ["-n", Name]) of

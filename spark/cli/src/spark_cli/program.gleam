@@ -16,8 +16,8 @@ import spark/io.{
   AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
   Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
   CpuTime, DropBody, Exit, Facts, FeedZlib, Fetch, Fraction, Hangup, Io, Kill,
-  KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir,
-  NameOf, NameServers, Names, NextSignal, Number, Offer, OfferTo, Open,
+  KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, MemoryLimits,
+  Mkdir, NameOf, NameServers, Names, NextSignal, Number, Offer, OfferTo, Open,
   ParentChannel, Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir,
   Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir,
   Run, Send, SendTo, SetMode, SetOwner, SetPriority, SetRawMode, SetTimes,
@@ -267,6 +267,7 @@ fn perform(
     NextSignal(fd:) -> handles.next_signal(handles, fd)
     CpuTime -> cpu_time()
     Memory -> memory()
+    MemoryLimits -> load.memory_limits()
     Clock -> clock()
     TimeOfDay -> Ok(Number(now_ms()))
     LocalTimeZone -> Ok(Zone(zoneinfo.system_time_zone()))

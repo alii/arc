@@ -22,6 +22,16 @@ const heapSpaces = [
 ];
 const heap = new Float64Array(15);
 
+// this engine has no limit of its own, but programs size their caches by it. So
+// it's what v8 would set: half of the memory that there is, and at most 2 GB, or
+// 4 GB from 15 GB on
+function heapLimit() {
+  const { limit, machine } = internal.internalBinding("process_methods").memoryLimits();
+  const gigabyte = 2 ** 30;
+  const memory = limit || machine;
+  return Math.floor(Math.min(memory / 2, (memory > 14.5 * gigabyte ? 4 : 2) * gigabyte));
+}
+
 internal.addBinding("v8", () => ({
   collect: native.collect,
   // changes with the flags, and is otherwise always the same
@@ -52,6 +62,8 @@ internal.addBinding("v8", () => ({
     heap[0] = heapTotal;
     heap[2] = heapTotal;
     heap[4] = heapUsed;
+    heap[5] = heap[5] || heapLimit();
+    heap[3] = Math.max(0, heap[5] - heapUsed);
     heap[13] = external;
   },
   updateHeapSpaceStatisticsBuffer() {},

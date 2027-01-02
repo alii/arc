@@ -107,6 +107,10 @@ pub type Want {
   /// The answer is Numbers, all in bytes: what the whole program takes, then its heap,
   /// then the binary data outside it
   Memory
+  /// The answer is Numbers, all in bytes: how much the system lets the program
+  /// and what runs next to it take, or 0 if it sets no limit, then how much of
+  /// that or of the machine's memory is left, then what the machine has in all
+  MemoryLimits
   /// a clock that never goes back. The answer is Number, its nanoseconds
   Clock
   /// the time of day. The answer is Number, its milliseconds since the start of
