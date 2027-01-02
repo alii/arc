@@ -2483,13 +2483,15 @@ pub type StoreMeta {
     // functions compiled on first call, by unit and where their text starts
     lazy_code: Dict(#(Int, Int), LazyCode),
     // threaded forms by template id. A full gc moves them to `threaded_before`
-    // and the next drops those that nothing asked for in between
+    // and the next drops those that nothing asked for in between, unless
+    // `ran_before` gives them longer
     threaded: Dict(Int, FuncTemplate),
     threaded_before: Dict(Int, FuncTemplate),
-    // those of functions called just once so far, which any gc drops, and the
-    // ids of the ones that it dropped
+    // those of functions called just once so far, which any gc drops
     ran_once: Dict(Int, FuncTemplate),
-    ran_before: Dict(Int, Nil),
+    // the ids of what was dropped. Code that has to be built again after that only
+    // goes at the last of so many full gcs in a row that nothing asks for it in
+    ran_before: Dict(Int, Int),
     // the names threaded code shares, and how often each first draft has run;
     // a full gc drops both
     thread_keys: Dict(Int, PropertyKey),
