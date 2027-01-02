@@ -251,3 +251,9 @@ pub fn searching_backwards_test() {
   assert_linear(text_of_n <> search)
   assert_linear("let text = 'word and '.repeat(n / 9);" <> search)
 }
+
+pub fn splicing_near_the_end_of_a_long_array_test() {
+  assert_linear(
+    "const a = []; for (let i = 0; i < n; i++) a.push(i); for (let i = 0; i < n; i++) { a.splice(a.length - 9, 1); a.splice(a.length - 3, 0, i) }",
+  )
+}
