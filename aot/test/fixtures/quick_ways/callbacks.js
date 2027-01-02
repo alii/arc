@@ -31,4 +31,11 @@ note('native', ['1', '2', '3'].map(Number).concat(['a', ''].filter(Boolean), [4,
 note('bound', a.map(function (v) { return this + v; }.bind(10)));
 class Kept { constructor(v) { this.v = v; } get twice() { return this.v * 2; } }
 note('objects', a.map((v) => new Kept(v)).map((k) => k.twice));
+const word = /(\w)(x)?-/g;
+note('replace', ['a-b-', '', 'é'].map((t) => t.replace(word, (m, c, x, at, s) => [c, x, at, s.length])));
+note('global', ['a-b-'.replaceAll(/-/g, (m, at) => at), 'a-b-'.replace(/-/, () => '$&'), '\n\na'.replace(/^\n/g, () => '')]);
+try { 'a-b-'.replace(word, (m) => { throw 'stop' + m; }); } catch (e) { note('thrown', [e, word.lastIndex]); }
+try { 'a'.replaceAll(/a/, () => 1); } catch (e) { note('not', e.name); }
+function down() { return 'a'.replace(/a/, down); }
+try { down(); } catch (e) { note('deep', e.name); }
 console.log(out.join('\n'));

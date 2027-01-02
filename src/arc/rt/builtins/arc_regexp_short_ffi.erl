@@ -547,6 +547,12 @@ groups(N, Groups, Caps) ->
 %% last first, or {stopped, Why, At, Left, Found} where pcre is to go on from. Why
 %% is far when nothing started within reach
 
+all(#short{anchored = true} = Short, Bin, Offset, Groups, Left) ->
+    case run(Short, Bin, Offset, false, Groups) of
+        no_match -> {done, []};
+        give_up -> {stopped, give_up, Offset, Left, []};
+        Match -> {done, [Match]}
+    end;
 all(Short, Bin, Offset, Groups, Left) -> from(Short, Bin, Offset, Groups, Left, ?REACH, []).
 
 %% Found is what there is already, or only_one for what run/5 gives

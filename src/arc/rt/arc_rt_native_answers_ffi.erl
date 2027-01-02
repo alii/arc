@@ -107,6 +107,10 @@ of_regexp(St, Which, This, [S | _]) when ?IS_HANDLE(This), ?IS_STR(S) ->
         _ -> miss
     end;
 %% a method of a string that is given a regexp first
+of_regexp(St, Which, This, [Regexp, With | _])
+  when ?IS_HANDLE(With), ?IS_HANDLE(Regexp), ?IS_STR(This),
+       Which =:= string_prototype_replace orelse Which =:= string_prototype_replace_all ->
+    ?PLAINLY(arc_rt_regexp_ffi:replaced_by(Which, St, This, Regexp, With));
 of_regexp(St, Which, This, [Regexp | More])
   when ?IS_HANDLE(Regexp), ?IS_STR(This),
        Which =:= string_prototype_match orelse Which =:= string_prototype_replace

@@ -585,6 +585,15 @@ of_regexp(Fn, St, ?ENV, Site, [S | _] = Args, This, Token, Which)
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end;
 %% a method of a string that is given a regexp first
+of_regexp(Fn, St, ?ENV, Site, [Regexp, With | _] = Args, This, Token, Which)
+  when ?IS_HANDLE(With), ?IS_HANDLE(Regexp), ?IS_STR(This),
+       Which =:= string_prototype_replace orelse Which =:= string_prototype_replace_all ->
+    ?NATIVELY(A1,
+              case arc_rt_regexp_ffi:replaced_by(Which, A1, This, Regexp, With) of
+                  not_plain -> 'arc@rt@builtins':dispatch_native(A1, Token, This, Args);
+                  Replaced -> Replaced
+              end,
+              call_general(Fn, St, ?ENV, Site, Args, This));
 of_regexp(Fn, St, ?ENV, Site, [Regexp | More] = Args, This, Token, Which)
   when ?IS_HANDLE(Regexp), ?IS_STR(This),
        Which =:= string_prototype_match orelse Which =:= string_prototype_replace
