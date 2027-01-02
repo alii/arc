@@ -3,6 +3,7 @@
 -module(arc_rt_ops_ffi).
 -export([add/2, sub/2, mul/2, 'div'/2, mod/2, neg/1, plus/1, numeric/1, step/2,
          lt/2, eq/2, neq/2, binop/3, str_of/1,
+         lt_i32/3, le_i32/3, gt_i32/3, ge_i32/3,
          add_general/3, sub_general/3, mul_general/3, div_general/3,
          mod_general/3, neg_general/2,
          pow_total/2, fmod_total/2, fadd/2, fsub/2, fmul/2, fdiv/2,
@@ -273,6 +274,27 @@ ge(A, B) when is_binary(A), is_binary(B) -> A >= B;
 ge(A, B) when ?IS_STR(A), ?IS_STR(B) -> arc_rt_js_string_ffi:text(A) >= arc_rt_js_string_ffi:text(B);
 ge({js_bigint, A}, {js_bigint, B}) -> A >= B;
 ge(A, B) -> compared(greater_eq, A, B).
+
+%% the same of any two values, as 1 or 0
+lt_i32(St, A, B) -> decided(St, lt(A, B), less, A, B).
+
+le_i32(St, A, B) -> decided(St, le(A, B), less_eq, A, B).
+
+gt_i32(St, A, B) -> decided(St, gt(A, B), greater, A, B).
+
+ge_i32(St, A, B) -> decided(St, ge(A, B), greater_eq, A, B).
+
+decided(St, true, _, _, _) -> {1, St};
+decided(St, false, _, _, _) -> {0, St};
+decided(St, miss, Op, A, B) ->
+    case arc_rt_to_primitive_ffi:on_dates(St, Op, A, B) of
+        true -> {1, St};
+        false -> {0, St};
+        miss when Op =:= less -> 'arc@rt@ops':lt_i32(St, A, B);
+        miss when Op =:= less_eq -> 'arc@rt@ops':le_i32(St, A, B);
+        miss when Op =:= greater -> 'arc@rt@ops':gt_i32(St, A, B);
+        miss -> 'arc@rt@ops':ge_i32(St, A, B)
+    end.
 
 compared(_, A, B) when A =:= js_nan, ?IS_JS_NUMBER(B); B =:= js_nan, ?IS_JS_NUMBER(A) -> false;
 compared(Op, A, B) when ?IS_JS_NUMBER(A), ?IS_JS_NUMBER(B) -> binop(Op, rank(A), rank(B));

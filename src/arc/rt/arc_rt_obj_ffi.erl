@@ -710,6 +710,12 @@ get_elem_general(St, Obj, Idx) ->
 
 %% the general half of obj[idx] = v, called when set_elem answers miss
 set_elem_general(St, Obj, Idx, V) ->
+    case put_index(St, Obj, Idx, V) of
+        miss -> set_any(St, Obj, Idx, V);
+        St1 -> {true, St1}
+    end.
+
+set_any(St, Obj, Idx, V) ->
     case arc_rt_val_ffi:property_key_of(Idx) of
         Miss when is_atom(Miss) ->
             {Key, St1} = 'arc@rt@val':to_property_key_of(St, Obj, Idx),
@@ -720,6 +726,17 @@ set_elem_general(St, Obj, Idx, V) ->
 
 %% the same in strict code, where a failed set throws
 set_elem_general_strict(St, Obj, Idx, V) ->
+    case put_index(St, Obj, Idx, V) of
+        miss -> set_any_strict(St, Obj, Idx, V);
+        St1 -> {true, St1}
+    end.
+
+%% as the interpreter does, which fills holes too
+put_index(St, Obj, Idx, V) when ?IS_HANDLE(Obj), ?IS_INT(Idx), Idx >= 0 ->
+    arc_interp_prop_ffi:put_elem(St, Obj, Idx, V);
+put_index(_, _, _, _) -> miss.
+
+set_any_strict(St, Obj, Idx, V) ->
     case arc_rt_val_ffi:property_key_of(Idx) of
         Miss when is_atom(Miss) ->
             {Key, St1} = 'arc@rt@val':to_property_key_of(St, Obj, Idx),

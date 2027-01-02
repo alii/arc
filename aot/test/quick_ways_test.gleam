@@ -31,6 +31,10 @@ pub fn closing_test() {
   same_as_node("closing")
 }
 
+pub fn comparing_test() {
+  same_as_node("comparing")
+}
+
 pub fn constructing_test() {
   same_as_node("constructing")
 }
@@ -41,6 +45,11 @@ pub fn copying_test() {
 
 pub fn endless_test() {
   same_as_node("endless")
+}
+
+// on its own, as each of these takes much memory
+pub fn endless_callbacks_test() {
+  same_as_node("endless_callbacks")
 }
 
 pub fn generators_test() {
@@ -85,4 +94,8 @@ pub fn unready_test() {
 
 pub fn values_test() {
   same_as_node("values")
+}
+
+pub fn writing_test() {
+  same_as_node("writing")
 }

@@ -3,9 +3,6 @@ tries('getter', function () { var o = { get x() { return this.x + 1; } }; return
 tries('setter', function () { var o = { set x(v) { this.x = v + 1; } }; o.x = 1; });
 tries('private getter', function () { class A { get #x() { return this.#x + 1; } t() { return this.#x; } } return new A().t(); });
 tries('private setter', function () { class A { set #x(v) { this.#x = v + 1; } t() { this.#x = 1; } } new A().t(); });
-tries('forEach', function () { function f() { [1].forEach(f); return 1; } return f(); });
-tries('map', function () { function f() { return [1].map(f); } return f(); });
-tries('sort', function () { function f() { return [1, 2].sort(f); } return f(); });
 tries('call', function () { function f() { return f.call(1) + 1; } return f(); });
 tries('apply', function () { function f() { return f.apply(1, [2]) + 1; } return f(); });
 tries('bound', function () { var g; function f() { return g() + 1; } g = f.bind(1); return g(); });

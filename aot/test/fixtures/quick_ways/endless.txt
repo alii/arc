@@ -2,9 +2,6 @@ getter RangeError
 setter RangeError
 private getter RangeError
 private setter RangeError
-forEach RangeError
-map RangeError
-sort RangeError
 call RangeError
 apply RangeError
 bound RangeError
