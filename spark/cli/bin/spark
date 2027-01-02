@@ -5,6 +5,8 @@ export SPARK_EXEC_PATH="$(readlink -f "$0")"
 # size, which can come to more than a program uses. It also sets aside 16 bytes
 # for each process and each port there may ever be: a million and, where files
 # may be many, as many as those. +L leaves out the line numbers of erlang code,
-# which only the trace of a crash in spark itself would show
+# which only the trace of a crash in spark itself would show. Spark adds the folders
+# of its other packages once it runs, as erlang looks for each module of its own in
+# every folder given here
 build="${SPARK_EXEC_PATH%/bin/spark}/build/dev/erlang"
-exec erl +fnu +Bd +MMmcs 1 +P 262144 +Q 16384 +L -noinput -pa "$build"/*/ebin -s spark_cli main -extra "$@"
+exec erl +fnu +Bd +MMmcs 1 +P 262144 +Q 16384 +L -noinput -pa "$build"/spark_cli/ebin -s spark_cli main -extra "$@"
