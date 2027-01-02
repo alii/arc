@@ -41,6 +41,8 @@ from_text(Bin) when is_binary(Bin) ->
 
 %% every character of Bin is one of A's or of B's
 from_text_of(Bin, A, B) when is_binary(A), is_binary(B) -> Bin;
+from_text_of(Bin, Bin, _) -> Bin;
+from_text_of(Bin, {?STR_TAG, Bin, _, _} = A, _) -> A;
 from_text_of(Bin, _, _) -> from_text(Bin).
 
 %% text that isn't all ascii, where the first Ascii bytes are
@@ -319,8 +321,10 @@ split(S, <<>>, Lim) ->
 split(S, Sep, Lim) when is_binary(S), (byte_size(S) =< ?AT_ONCE orelse Lim =< ?FEW_PIECES) ->
     arc_tree_array_ffi:from_list(arc_rt_utf8_ffi:split(S, Sep, Lim));
 split(S, Sep, Lim) when is_binary(S) -> split_long(S, fun(Parts) -> Parts end, Sep, Lim);
-split({?STR_TAG, B, _, _}, Sep, Lim) ->
-    Strings = fun(Parts) -> [from_text(Part) || Part <- Parts] end,
+split({?STR_TAG, B, _, _} = S, Sep, Lim) ->
+    Strings = fun([Whole]) when Whole =:= B -> [S];
+                 (Parts) -> [from_text(Part) || Part <- Parts]
+              end,
     case byte_size(B) =< ?AT_ONCE orelse Lim =< ?FEW_PIECES of
         true -> arc_tree_array_ffi:from_list(Strings(arc_rt_utf8_ffi:split(B, Sep, Lim)));
         false -> split_long(B, Strings, Sep, Lim)
@@ -336,12 +340,13 @@ split_long(B, Strings, Sep, Lim) ->
                               {Parts, State1} = arc_rt_utf8_ffi:next_parts(State),
                               {Strings(Parts), State1}
                        end, {B, Sep, 0, 0, Lim}),
-            case arc_tree_array_ffi:size(Pieces) =< ?FEW_PIECES of
+            case arc_tree_array_ffi:size(Pieces) of
+                1 -> arc_tree_array_ffi:from_list(Strings([B]));
                 %% so that they don't keep the whole text
-                true ->
+                Few when Few =< ?FEW_PIECES ->
                     Own = [own(Piece) || Piece <- arc_tree_array_ffi:to_list(Pieces)],
                     arc_tree_array_ffi:from_list(Own);
-                false -> Pieces
+                _ -> Pieces
             end;
         %% atomvm has no binary:matches
         _ -> arc_tree_array_ffi:from_list(Strings(arc_rt_utf8_ffi:split(B, Sep, Lim)))
@@ -422,6 +427,7 @@ order(_, _) -> 0.
 %% caller clamps: 0 =< Start, 0 =< N, Start + N =< len
 substring(_, _, N) when N =< 0 -> <<>>;
 substring(B, Start, N) when is_binary(B) -> ?PIECE(B, Start, N);
+substring({?STR_TAG, _, N, _} = S, 0, N) -> S;
 substring({?STR_TAG, B, _, _} = S, Start, N) when N =< ?STRIDE ->
     From = byte_offset(S, Start),
     <<_:From/binary, R/binary>> = B,
@@ -455,6 +461,8 @@ whole(Ascii) when is_integer(Ascii) -> {Ascii, Ascii, 0, <<Ascii:32>>};
 whole(Index) -> Index.
 
 concat(A, B) when is_binary(A), is_binary(B) -> ?JOINED(A, B);
+concat(<<>>, B) -> B;
+concat(A, <<>>) -> A;
 concat(A, {?STR_TAG, TB, LB, Index}) when is_binary(A) ->
     LA = byte_size(A),
     {?STR_TAG, ?JOINED(A, TB), LA + LB, case LA + LB =< ?STRIDE of

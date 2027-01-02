@@ -184,7 +184,7 @@ add(X, St, ?ENV, N, _, Y, _) when is_binary(X), is_binary(Y) ->
         true -> weighing(V, St, ?ENV, N)
     end;
 add(X, St, ?ENV, N, _, Y, _) when is_binary(X), ?IS_INT(Y) ->
-    Digits = integer_to_binary(Y),
+    Digits = ?DIGITS(Y),
     V = ?JOINED(X, Digits),
     if byte_size(V) < ?LONG_TEXT; ?UNWEIGHED(A, V) -> ?GO(N, V, St);
         true -> weighing(V, St, ?ENV, N)
