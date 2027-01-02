@@ -2034,6 +2034,7 @@ test-stream-iter-broadcast-basic.js
 test-stream-iter-broadcast-coverage.js
 test-stream-iter-consumers-bytes.js
 test-stream-iter-consumers-tap.js
+test-stream-iter-consumers-text.js
 test-stream-iter-cross-realm.js
 test-stream-iter-disabled.js
 test-stream-iter-duplex.js
