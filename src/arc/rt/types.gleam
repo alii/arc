@@ -814,12 +814,27 @@ pub fn empty_legacy_statics() -> LegacyStatics {
   LegacyStatics(input: "", subject: "", whole: #(0, 0), groups: [])
 }
 
-pub type RegExpNative {
-  // per-realm regexp caches: pristine prototype props and compiled patterns
-  RegExpConstructor(
-    proto_props: Option(PropMap(Property)),
-    compiled: Dict(String, CompiledRegExp),
+/// what a realm remembers about its regexps
+pub type RegExpMemo {
+  RegExpMemo(
+    untouched: Option(UntouchedProto),
+    // what a literal makes, by its pattern and flags, for those that have run
+    made: Dict(#(String, String), Cell),
   )
+}
+
+pub fn new_regexp_memo() -> RegExpMemo {
+  RegExpMemo(untouched: option.None, made: dict.new())
+}
+
+/// RegExp.prototype as it was when exec and the getters of flags were still its
+/// own, and whether what it has under symbols was too
+pub type UntouchedProto {
+  UntouchedProto(cell: Cell, symbols: Bool)
+}
+
+pub type RegExpNative {
+  RegExpConstructor(memo: RegExpMemo)
   RegExpLegacyGetter(ctor: Handle, which: LegacyStatic)
   RegExpLegacyInputSetter(ctor: Handle)
   RegExpEscape
@@ -2179,6 +2194,8 @@ pub type EvalKind {
   ScriptEval
   /// like IndirectEval, for text that came from somewhere
   OriginEval(origin: UnitOrigin)
+  /// gives a function with these parameters, whose body is the text
+  FunctionBody(origin: UnitOrigin, parameters: List(String))
 }
 
 /// a tagged template in the source, which has one object of strings

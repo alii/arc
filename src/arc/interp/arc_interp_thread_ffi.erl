@@ -1184,6 +1184,12 @@ op({array_from_list, Count}, Pc, S, X) ->
 op(list_of_arguments, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, ?GO(N, F#frame.call_args, St));
+op({new_reg_exp, Pattern, Flags}, Pc, S, X) ->
+    N = ?ON(c),
+    ?PUSHING(S, begin
+        {RegExp, A1} = 'arc@rt@builtins@regexp':create_literal(A, Pattern, Flags),
+        ?GO(N, RegExp, St, A1)
+    end);
 op({create_rest_array, From}, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, begin
@@ -1545,6 +1551,12 @@ next(More, Done, Pc) ->
         case T of
             {?ARC_ITER, {?HANDLE_TAG, _}, _, _, ?VIEW_VALUES} ->
                 ?PROPS:next_value(T, St, ?ENV, More, Done, Pc);
+            {?ARC_ITER, S, Off, _, _} when is_binary(S) ->
+                case S of
+                    <<_:Off/binary, Code, _/binary>> ->
+                        ?GO(More, ?ASCII_CHAR(Code), [setelement(3, T, Off + 1) | St]);
+                    _ -> ?GO(Done, undefined, [undefined | St])
+                end;
             _ -> iterator_next(T, St, ?ENV, More, Done, Pc)
         end
     end.

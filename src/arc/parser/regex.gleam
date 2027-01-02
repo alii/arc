@@ -86,6 +86,17 @@ pub fn validate_flags(flags: String) -> Result(RegexFlags, PatternError) {
   RegexFlags(mode:, text: flags)
 }
 
+/// valid flags in the order that `flags` gives them
+pub fn ordered_flags(flags: String) -> String {
+  case string.byte_size(flags) {
+    0 | 1 -> flags
+    _ ->
+      string.to_graphemes(flags)
+      |> list.sort(string.compare)
+      |> string.concat
+  }
+}
+
 fn scan_regex_flags(
   src: BitArray,
   pos: Int,
