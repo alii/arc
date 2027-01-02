@@ -125,7 +125,7 @@ with_apart(Kind, {Lowest, Zeros, Highest, Nans}, Sorted) ->
         0 -> {<<>>, Sorted};
         _ -> split_binary(Sorted, Size * first(Kind, Size, Sorted, 0.0, false))
     end,
-    Times = fun(N, V) -> binary:copy(encoded(Kind, [V], <<>>), N) end,
+    Times = fun(N, V) -> arc_rt_utf8_ffi:repeat(encoded(Kind, [V], <<>>), N) end,
     iolist_to_binary([Times(Lowest, js_neg_inf), Below, Times(Zeros, -0.0), Above,
                       Times(Highest, js_inf), Times(Nans, js_nan)]).
 
