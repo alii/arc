@@ -3,11 +3,13 @@
 %%
 %% A node is written after its parts, as one byte that says what it is, so
 %% reading is a loop that takes the parts off a stack and puts the node on it.
-%% Names and strings are numbers in a table that the functions of a script or
-%% module share. Spans are not kept: they read back as 0.
+%% Names and strings are numbers in a list that each function starts with, so that
+%% its first call reads each only once. What the list has are again numbers, in a
+%% table that the functions of a script or module share. Spans are not kept: they
+%% read back as 0.
 -module(arc_packed_syntax_ffi).
 -export([no_names/0, pack/3, joined/3, text_start/2, size/2, outline/2, unpack/2]).
--compile({inline, [op/3, parts/8, function/11, float/2, int/2, key/1]}).
+-compile({inline, [op/3, parts/9, function/12, float/2, int/2, key/1, own/2]}).
 
 %% a list that is packed in pieces, and how many nodes go in one
 -define(LONG_LIST, 64).
@@ -179,30 +181,45 @@
 -define(FIRST_IDENTIFIER, 144).
 -define(SHORT_NAMES, 112).
 
+%% What a name is filed under in the function's own list. To look for a text in a small map
+%% is slow, so a long name goes by its number in the table
+own(Name, _) when is_integer(Name) -> Name;
+own(_, Id) -> -1 - Id.
+
 %% The names met so far, each with its number, the same newest first, and the
 %% tables above. A name is filed as arc_compiler_name_ffi has it, which for a short
 %% one is a number, and a number is quicker to look up than a text. The browser's vm makes a literal anew each time it is used, so
 %% these are handed on from here
 no_names() -> {#{}, [], {?OPS, ?NODES}}.
 
-%% Where its text starts and its size, what the code around it needs to know,
-%% and then its syntax
+%% Where its text starts and its size, what the code around it needs to know, the
+%% names it has, of which that knows the first, and then its syntax
 pack({packed_function, {outline, Info, Free}, Function, Top}, Start, {Ids, Names, T}) ->
-    {Numbers, Ids1, Names1} = numbers(Free, [], Ids, Names),
-    {Line, Out, Ids2, Names2} = pack([Top, Function], 0, [], Ids1, Names1, T),
-    Bytes = iolist_to_binary([<<Info:16>>, number(length(Free)), Numbers, number(Line) | Out]),
-    {iolist_to_binary([number(Start), number(byte_size(Bytes)), Bytes]), {Ids2, Names2, T}}.
+    {Own, Newest, Table} = listed(Free, #{}, [], {Ids, Names}),
+    {Line, Out, _, Newest1, {Ids1, Names1}} = pack([Top, Function], 0, [], Own, Newest, Table, T),
+    Count = length(Free),
+    {Outer, Others} = lists:split(Count, lists:reverse(Newest1)),
+    Bytes = iolist_to_binary([
+        <<Info:16>>, number(Count), Outer, number(length(Others)), Others, number(Line) | Out
+    ]),
+    {iolist_to_binary([number(Start), number(byte_size(Bytes)), Bytes]), {Ids1, Names1, T}}.
 
-numbers([Name | Left], Numbers, Ids, Names) ->
+%% the list of a function's names as it starts out. Own has where each is in it, and
+%% Newest the same list the other way round, with the numbers packed
+listed([Name | Left], Own, Newest, Table) ->
+    {Id, Table1} = in_table(Name, Table),
+    listed(Left, Own#{own(Name, Id) => map_size(Own)}, [number(Id) | Newest], Table1);
+listed([], Own, Newest, Table) ->
+    {Own, Newest, Table}.
+
+in_table(Name, {Ids, Names} = Table) ->
     case Ids of
         #{Name := Id} ->
-            numbers(Left, [number(Id) | Numbers], Ids, Names);
+            {Id, Table};
         _ ->
             Id = map_size(Ids),
-            numbers(Left, [number(Id) | Numbers], Ids#{Name => Id}, [arc_compiler_name_ffi:to_text(Name) | Names])
-    end;
-numbers([], Numbers, Ids, Names) ->
-    {lists:reverse(Numbers), Ids, Names}.
+            {Id, {Ids#{Name => Id}, [arc_compiler_name_ffi:to_text(Name) | Names]}}
+    end.
 
 number(N) when N < 16#8000 -> <<N:16>>;
 number(N) when N < 16#400000 -> <<2#10:2, N:22>>;
@@ -211,24 +228,16 @@ number(N) when N < 16#40000000 -> <<2#11:2, N:30>>.
 %% Goes from the last byte to the first, so a node comes up before its parts and
 %% its last part comes up first. Left is the nodes still to do, and Out the bytes
 %% after them. Line is where the statement after them is
-pack([{identifier, _, Name} | Left], Line, Out, Ids, Names, T) ->
-    Key = key(Name),
-    case Ids of
-        #{Key := Id} when Id < ?SHORT_NAMES ->
-            pack(Left, Line, [?FIRST_IDENTIFIER + Id | Out], Ids, Names, T);
-        #{Key := Id} ->
-            numbered(?IDENTIFIER, Id, Left, Line, Out, Ids, Names, T);
-        _ ->
-            new_name(?IDENTIFIER, Key, Left, Line, Out, Ids, Names, T)
-    end;
-pack([{member_expression, _, A, {dot, Name, _}} | Left], Line, Out, Ids, Names, T) ->
-    name(?DOT, key(Name), [A | Left], Line, Out, Ids, Names, T);
-pack([{call_expression, _, A, List} | Left], Line, Out, Ids, Names, T) when length(List) =< 3 ->
+pack([{identifier, _, Name} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?IDENTIFIER, key(Name), Left, Line, Out, Own, Newest, Table, T);
+pack([{member_expression, _, A, {dot, Name, _}} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?DOT, key(Name), [A | Left], Line, Out, Own, Newest, Table, T);
+pack([{call_expression, _, A, List} | Left], Line, Out, Own, Newest, Table, T) when length(List) =< 3 ->
     Left1 = lists:reverse(List, [A | Left]),
-    pack(Left1, Line, [?CALL + length(List) | Out], Ids, Names, T);
-pack([{string_literal, _, Text} | Left], Line, Out, Ids, Names, T) ->
-    name(?STRING, key(Text), Left, Line, Out, Ids, Names, T);
-pack([{stmt_with_line, At, A} | Left], Line, Out, Ids, Names, T) ->
+    pack(Left1, Line, [?CALL + length(List) | Out], Own, Newest, Table, T);
+pack([{string_literal, _, Text} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?STRING, key(Text), Left, Line, Out, Own, Newest, Table, T);
+pack([{stmt_with_line, At, A} | Left], Line, Out, Own, Newest, Table, T) ->
     Out1 =
         case Line - At of
             0 -> [?SAME_LINE | Out];
@@ -236,89 +245,89 @@ pack([{stmt_with_line, At, A} | Left], Line, Out, Ids, Names, T) ->
             By when By >= -128, By < 128 -> [?LINE8, By band 255 | Out];
             By -> [?LINE32, <<By:32>> | Out]
         end,
-    pack([A | Left], At, Out1, Ids, Names, T);
-pack([{expression_statement, A, none} | Left], Line, Out, Ids, Names, T) ->
-    pack([A | Left], Line, [?EXPRESSION | Out], Ids, Names, T);
-pack([{return_statement, {some, A}} | Left], Line, Out, Ids, Names, T) ->
-    pack([A | Left], Line, [?RETURN | Out], Ids, Names, T);
-pack([{variable_declarator, A, {some, B}} | Left], Line, Out, Ids, Names, T) ->
-    pack([B, A | Left], Line, [?DECLARATOR | Out], Ids, Names, T);
-pack([{Kind, _, Operator, A, B} | Left], Line, Out, Ids, Names, T) when
+    pack([A | Left], At, Out1, Own, Newest, Table, T);
+pack([{expression_statement, A, none} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([A | Left], Line, [?EXPRESSION | Out], Own, Newest, Table, T);
+pack([{return_statement, {some, A}} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([A | Left], Line, [?RETURN | Out], Own, Newest, Table, T);
+pack([{variable_declarator, A, {some, B}} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([B, A | Left], Line, [?DECLARATOR | Out], Own, Newest, Table, T);
+pack([{Kind, _, Operator, A, B} | Left], Line, Out, Own, Newest, Table, T) when
     Kind =:= binary_expression; Kind =:= logical_expression; Kind =:= assignment_expression
 ->
-    pack([B, A | Left], Line, op(Operator, Out, T), Ids, Names, T);
-pack([{unary_expression, _, Operator, A} | Left], Line, Out, Ids, Names, T) ->
-    pack([A | Left], Line, op(Operator, Out, T), Ids, Names, T);
+    pack([B, A | Left], Line, op(Operator, Out, T), Own, Newest, Table, T);
+pack([{unary_expression, _, Operator, A} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([A | Left], Line, op(Operator, Out, T), Own, Newest, Table, T);
 %% the browser's vm reads 1e400 as a float that no bytes stand for
-pack([{number_literal, Span, {finite_number, Value}} | Left], Line, Out, Ids, Names, T) when
+pack([{number_literal, Span, {finite_number, Value}} | Left], Line, Out, Own, Newest, Table, T) when
     Value > 1.7976931348623157e308
 ->
-    pack([{number_literal, Span, infinite_number} | Left], Line, Out, Ids, Names, T);
-pack([{number_literal, _, {finite_number, Value}} | Left], Line, Out, Ids, Names, T) ->
-    pack(Left, Line, float(Value, Out), Ids, Names, T);
-pack([{identifier_name, Name, _} | Left], Line, Out, Ids, Names, T) ->
-    name(?KEY, key(Name), Left, Line, Out, Ids, Names, T);
-pack([{identifier_pattern, Name, _} | Left], Line, Out, Ids, Names, T) ->
-    name(?PATTERN, key(Name), Left, Line, Out, Ids, Names, T);
-pack([{some, {named_binding, Name, _}} | Left], Line, Out, Ids, Names, T) ->
-    name(?BINDING, key(Name), Left, Line, Out, Ids, Names, T);
-pack([{declared_var, Name} | Left], Line, Out, Ids, Names, T) ->
-    name(?VAR, Name, Left, Line, Out, Ids, Names, T);
-pack([{declared_param, Name} | Left], Line, Out, Ids, Names, T) ->
-    name(?PARAM, Name, Left, Line, Out, Ids, Names, T);
-pack([{declared_let, Name} | Left], Line, Out, Ids, Names, T) ->
-    name(?LET, Name, Left, Line, Out, Ids, Names, T);
-pack([{declared_const, Name} | Left], Line, Out, Ids, Names, T) ->
-    name(?CONST, Name, Left, Line, Out, Ids, Names, T);
-pack([{declared_fn_name, Name} | Left], Line, Out, Ids, Names, T) ->
-    name(?FN_NAME, Name, Left, Line, Out, Ids, Names, T);
-pack([{early_let, Name} | Left], Line, Out, Ids, Names, T) ->
-    name(?EARLY_LET, Name, Left, Line, Out, Ids, Names, T);
-pack([{early_const, Name} | Left], Line, Out, Ids, Names, T) ->
-    name(?EARLY_CONST, Name, Left, Line, Out, Ids, Names, T);
-pack([{uses, Name} | Left], Line, Out, Ids, Names, T) ->
-    name(?USES, Name, Left, Line, Out, Ids, Names, T);
-pack([{optional_member_expression, _, A, {dot, Name, _}} | Left], Line, Out, Ids, Names, T) ->
-    pack([Name, A | Left], Line, [?OPTIONAL_DOT | Out], Ids, Names, T);
-pack([{tagged_template_expression, Span, A, B} | Left], Line, Out, Ids, Names, T) ->
-    pack([B, A | Left], Line, [?TAGGED, <<Span:32>> | Out], Ids, Names, T);
-pack([Name | Left], Line, Out, Ids, Names, T) when is_binary(Name) ->
-    name(?NAME, key(Name), Left, Line, Out, Ids, Names, T);
-pack([Atom | Left], Line, Out, Ids, Names, T) when is_atom(Atom) ->
-    pack(Left, Line, op(Atom, Out, T), Ids, Names, T);
-pack([Value | Left], Line, Out, Ids, Names, T) when is_integer(Value) ->
-    pack(Left, Line, int(Value, Out), Ids, Names, T);
-pack([Node | Left], Line, Out, Ids, Names, T) when is_tuple(Node) ->
+    pack([{number_literal, Span, infinite_number} | Left], Line, Out, Own, Newest, Table, T);
+pack([{number_literal, _, {finite_number, Value}} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack(Left, Line, float(Value, Out), Own, Newest, Table, T);
+pack([{identifier_name, Name, _} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?KEY, key(Name), Left, Line, Out, Own, Newest, Table, T);
+pack([{identifier_pattern, Name, _} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?PATTERN, key(Name), Left, Line, Out, Own, Newest, Table, T);
+pack([{some, {named_binding, Name, _}} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?BINDING, key(Name), Left, Line, Out, Own, Newest, Table, T);
+pack([{declared_var, Name} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?VAR, Name, Left, Line, Out, Own, Newest, Table, T);
+pack([{declared_param, Name} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?PARAM, Name, Left, Line, Out, Own, Newest, Table, T);
+pack([{declared_let, Name} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?LET, Name, Left, Line, Out, Own, Newest, Table, T);
+pack([{declared_const, Name} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?CONST, Name, Left, Line, Out, Own, Newest, Table, T);
+pack([{declared_fn_name, Name} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?FN_NAME, Name, Left, Line, Out, Own, Newest, Table, T);
+pack([{early_let, Name} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?EARLY_LET, Name, Left, Line, Out, Own, Newest, Table, T);
+pack([{early_const, Name} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?EARLY_CONST, Name, Left, Line, Out, Own, Newest, Table, T);
+pack([{uses, Name} | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?USES, Name, Left, Line, Out, Own, Newest, Table, T);
+pack([{optional_member_expression, _, A, {dot, Name, _}} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([Name, A | Left], Line, [?OPTIONAL_DOT | Out], Own, Newest, Table, T);
+pack([{tagged_template_expression, Span, A, B} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([B, A | Left], Line, [?TAGGED, <<Span:32>> | Out], Own, Newest, Table, T);
+pack([Name | Left], Line, Out, Own, Newest, Table, T) when is_binary(Name) ->
+    name(?NAME, key(Name), Left, Line, Out, Own, Newest, Table, T);
+pack([Atom | Left], Line, Out, Own, Newest, Table, T) when is_atom(Atom) ->
+    pack(Left, Line, op(Atom, Out, T), Own, Newest, Table, T);
+pack([Value | Left], Line, Out, Own, Newest, Table, T) when is_integer(Value) ->
+    pack(Left, Line, int(Value, Out), Own, Newest, Table, T);
+pack([Node | Left], Line, Out, Own, Newest, Table, T) when is_tuple(Node) ->
     Kind = element(1, Node),
     {Ops, Nodes} = T,
     {_, Shape} = element(map_get(Kind, Ops) + 1, Nodes),
-    parts(Shape, Node, Left, Line, op(Kind, Out, T), Ids, Names, T);
-pack([List | Left], Line, Out, Ids, Names, T) ->
+    parts(Shape, Node, Left, Line, op(Kind, Out, T), Own, Newest, Table, T);
+pack([List | Left], Line, Out, Own, Newest, Table, T) ->
     case length(List) of
         Length when Length =< 3 ->
-            pack(lists:reverse(List, Left), Line, [?SHORT_LIST + Length | Out], Ids, Names, T);
+            pack(lists:reverse(List, Left), Line, [?SHORT_LIST + Length | Out], Own, Newest, Table, T);
         Length when Length < ?LONG_LIST ->
-            pack(lists:reverse(List, Left), Line, [?LIST, Length | Out], Ids, Names, T);
+            pack(lists:reverse(List, Left), Line, [?LIST, Length | Out], Own, Newest, Table, T);
         Length ->
             Out1 = case Length < 255 of
                 true -> [?LIST, Length | Out];
                 false -> [?LIST, 255, <<Length:32>> | Out]
             end,
-            {Line1, Out2, Ids1, Names1} =
-                in_pieces(lists:reverse(List), Length, Line, Out1, Ids, Names, T),
-            pack(Left, Line1, Out2, Ids1, Names1, T)
+            {Line1, Out2, Own1, Newest1, Table1} =
+                in_pieces(lists:reverse(List), Length, Line, Out1, Own, Newest, Table, T),
+            pack(Left, Line1, Out2, Own1, Newest1, Table1, T)
     end;
-pack([], Line, Out, Ids, Names, _) ->
-    {Line, Out, Ids, Names}.
+pack([], Line, Out, Own, Newest, Table, _) ->
+    {Line, Out, Own, Newest, Table}.
 
 %% A byte takes two words in Out, more than the syntax itself does. So what the many
 %% statements of a big function come to is put in binaries on the way
-in_pieces([], _, Line, Out, Ids, Names, _) ->
-    {Line, Out, Ids, Names};
-in_pieces(Nodes, Left, Line, Out, Ids, Names, T) ->
+in_pieces([], _, Line, Out, Own, Newest, Table, _) ->
+    {Line, Out, Own, Newest, Table};
+in_pieces(Nodes, Left, Line, Out, Own, Newest, Table, T) ->
     {Piece, Nodes1} = lists:split(min(?PIECE, Left), Nodes),
-    {Line1, Bytes, Ids1, Names1} = pack(Piece, Line, [], Ids, Names, T),
-    in_pieces(Nodes1, Left - ?PIECE, Line1, [iolist_to_binary(Bytes) | Out], Ids1, Names1, T).
+    {Line1, Bytes, Own1, Newest1, Table1} = pack(Piece, Line, [], Own, Newest, Table, T),
+    in_pieces(Nodes1, Left - ?PIECE, Line1, [iolist_to_binary(Bytes) | Out], Own1, Newest1, Table1, T).
 
 op(Kind, Out, {Ops, _}) ->
     case map_get(Kind, Ops) of
@@ -328,55 +337,64 @@ op(Kind, Out, {Ops, _}) ->
 
 key(Name) -> arc_compiler_name_ffi:of_text(Name).
 
-name(Op, Key, Left, Line, Out, Ids, Names, T) ->
-    case Ids of
-        #{Key := Id} -> numbered(Op, Id, Left, Line, Out, Ids, Names, T);
-        _ -> new_name(Op, Key, Left, Line, Out, Ids, Names, T)
+name(Op, Key, Left, Line, Out, Own, Newest, Table, T) when is_integer(Key) ->
+    case Own of
+        #{Key := Id} -> numbered(Op, Id, Left, Line, Out, Own, Newest, Table, T);
+        _ -> new_name(Op, Key, in_table(Key, Table), Left, Line, Out, Own, Newest, T)
+    end;
+name(Op, Key, Left, Line, Out, Own, Newest, Table, T) ->
+    {TableId, Table1} = Found = in_table(Key, Table),
+    OwnKey = own(Key, TableId),
+    case Own of
+        #{OwnKey := Id} -> numbered(Op, Id, Left, Line, Out, Own, Newest, Table1, T);
+        _ -> new_name(Op, Key, Found, Left, Line, Out, Own, Newest, T)
     end.
 
-new_name(Op, Key, Left, Line, Out, Ids, Names, T) ->
-    Id = map_size(Ids),
-    Names1 = [arc_compiler_name_ffi:to_text(Key) | Names],
-    numbered(Op, Id, Left, Line, Out, Ids#{Key => Id}, Names1, T).
+new_name(Op, Key, {TableId, Table}, Left, Line, Out, Own, Newest, T) ->
+    Id = map_size(Own),
+    Own1 = Own#{own(Key, TableId) => Id},
+    numbered(Op, Id, Left, Line, Out, Own1, [number(TableId) | Newest], Table, T).
 
-numbered(Op, Id, Left, Line, Out, Ids, Names, T) when Id < 16#100 ->
-    pack(Left, Line, [Op, Id | Out], Ids, Names, T);
-numbered(Op, Id, Left, Line, Out, Ids, Names, T) when Id < 16#10000 ->
-    pack(Left, Line, [Op + 1, Id bsr 8, Id band 255 | Out], Ids, Names, T);
-numbered(Op, Id, Left, Line, Out, Ids, Names, T) ->
-    pack(Left, Line, [?WIDE, <<Id:32>>, Op | Out], Ids, Names, T).
+numbered(?IDENTIFIER, Id, Left, Line, Out, Own, Newest, Table, T) when Id < ?SHORT_NAMES ->
+    pack(Left, Line, [?FIRST_IDENTIFIER + Id | Out], Own, Newest, Table, T);
+numbered(Op, Id, Left, Line, Out, Own, Newest, Table, T) when Id < 16#100 ->
+    pack(Left, Line, [Op, Id | Out], Own, Newest, Table, T);
+numbered(Op, Id, Left, Line, Out, Own, Newest, Table, T) when Id < 16#10000 ->
+    pack(Left, Line, [Op + 1, Id bsr 8, Id band 255 | Out], Own, Newest, Table, T);
+numbered(Op, Id, Left, Line, Out, Own, Newest, Table, T) ->
+    pack(Left, Line, [?WIDE, <<Id:32>>, Op | Out], Own, Newest, Table, T).
 
-parts(s, _, Left, Line, Out, Ids, Names, T) ->
-    pack(Left, Line, Out, Ids, Names, T);
-parts(a, {_, A}, Left, Line, Out, Ids, Names, T) ->
-    pack([A | Left], Line, Out, Ids, Names, T);
-parts(k, {_, Key}, Left, Line, Out, Ids, Names, T) ->
-    name(?NAME, Key, Left, Line, Out, Ids, Names, T);
-parts(sa, {_, _, A}, Left, Line, Out, Ids, Names, T) ->
-    pack([A | Left], Line, Out, Ids, Names, T);
-parts(as, {_, A, _}, Left, Line, Out, Ids, Names, T) ->
-    pack([A | Left], Line, Out, Ids, Names, T);
-parts(n, {_, A, _}, Left, Line, Out, Ids, Names, T) ->
-    pack([{number_literal, 0, A} | Left], Line, Out, Ids, Names, T);
-parts(ab, {_, A, B}, Left, Line, Out, Ids, Names, T) ->
-    pack([B, A | Left], Line, Out, Ids, Names, T);
-parts(sab, {_, _, A, B}, Left, Line, Out, Ids, Names, T) ->
-    pack([B, A | Left], Line, Out, Ids, Names, T);
-parts(abc, {_, A, B, C}, Left, Line, Out, Ids, Names, T) ->
-    pack([C, B, A | Left], Line, Out, Ids, Names, T);
-parts(sabc, {_, _, A, B, C}, Left, Line, Out, Ids, Names, T) ->
-    pack([C, B, A | Left], Line, Out, Ids, Names, T);
-parts(abcd, {_, A, B, C, D}, Left, Line, Out, Ids, Names, T) ->
-    pack([D, C, B, A | Left], Line, Out, Ids, Names, T);
-parts(abcde, {_, A, B, C, D, E}, Left, Line, Out, Ids, Names, T) ->
-    function(A, B, C, D, E, Left, Line, Out, Ids, Names, T);
-parts(sabcde, {_, _, A, B, C, D, E}, Left, Line, Out, Ids, Names, T) ->
-    function(A, B, C, D, E, Left, Line, Out, Ids, Names, T).
+parts(s, _, Left, Line, Out, Own, Newest, Table, T) ->
+    pack(Left, Line, Out, Own, Newest, Table, T);
+parts(a, {_, A}, Left, Line, Out, Own, Newest, Table, T) ->
+    pack([A | Left], Line, Out, Own, Newest, Table, T);
+parts(k, {_, Key}, Left, Line, Out, Own, Newest, Table, T) ->
+    name(?NAME, Key, Left, Line, Out, Own, Newest, Table, T);
+parts(sa, {_, _, A}, Left, Line, Out, Own, Newest, Table, T) ->
+    pack([A | Left], Line, Out, Own, Newest, Table, T);
+parts(as, {_, A, _}, Left, Line, Out, Own, Newest, Table, T) ->
+    pack([A | Left], Line, Out, Own, Newest, Table, T);
+parts(n, {_, A, _}, Left, Line, Out, Own, Newest, Table, T) ->
+    pack([{number_literal, 0, A} | Left], Line, Out, Own, Newest, Table, T);
+parts(ab, {_, A, B}, Left, Line, Out, Own, Newest, Table, T) ->
+    pack([B, A | Left], Line, Out, Own, Newest, Table, T);
+parts(sab, {_, _, A, B}, Left, Line, Out, Own, Newest, Table, T) ->
+    pack([B, A | Left], Line, Out, Own, Newest, Table, T);
+parts(abc, {_, A, B, C}, Left, Line, Out, Own, Newest, Table, T) ->
+    pack([C, B, A | Left], Line, Out, Own, Newest, Table, T);
+parts(sabc, {_, _, A, B, C}, Left, Line, Out, Own, Newest, Table, T) ->
+    pack([C, B, A | Left], Line, Out, Own, Newest, Table, T);
+parts(abcd, {_, A, B, C, D}, Left, Line, Out, Own, Newest, Table, T) ->
+    pack([D, C, B, A | Left], Line, Out, Own, Newest, Table, T);
+parts(abcde, {_, A, B, C, D, E}, Left, Line, Out, Own, Newest, Table, T) ->
+    function(A, B, C, D, E, Left, Line, Out, Own, Newest, Table, T);
+parts(sabcde, {_, _, A, B, C, D, E}, Left, Line, Out, Own, Newest, Table, T) ->
+    function(A, B, C, D, E, Left, Line, Out, Own, Newest, Table, T).
 
-function(A, B, C, false, false, Left, Line, Out, Ids, Names, T) ->
-    pack([C, B, A | Left], Line, [?NO_FLAGS | Out], Ids, Names, T);
-function(A, B, C, D, E, Left, Line, Out, Ids, Names, T) ->
-    pack([E, D, C, B, A | Left], Line, Out, Ids, Names, T).
+function(A, B, C, false, false, Left, Line, Out, Own, Newest, Table, T) ->
+    pack([C, B, A | Left], Line, [?NO_FLAGS | Out], Own, Newest, Table, T);
+function(A, B, C, D, E, Left, Line, Out, Own, Newest, Table, T) ->
+    pack([E, D, C, B, A | Left], Line, Out, Own, Newest, Table, T).
 
 %% not every vm can make a whole number of a big float
 float(Value, Out) when Value >= 0.0, Value < 4294967296.0 ->
@@ -426,9 +444,10 @@ outline(Packed, At) ->
 unpack(Packed, At) ->
     {Size, Rest} = function_at(Packed, At),
     <<Bytes:Size/binary, _/binary>> = Rest,
-    {Outline, Rest1} = read_outline(Bytes, Packed),
-    {Line, Syntax} = read_number(Rest1),
-    [Top, Function] = unpack(Syntax, names(Packed, Size), ?NODES, Line, []),
+    {{outline, _, Free} = Outline, Rest1} = read_outline(Bytes, Packed),
+    {Others, Rest2} = read_names(Rest1, Packed),
+    {Line, Syntax} = read_number(Rest2),
+    [Top, Function] = unpack(Syntax, list_to_tuple(Free ++ Others), ?NODES, Line, []),
     {packed_function, Outline, Function, Top}.
 
 function_at(Packed, At) ->
@@ -437,77 +456,90 @@ function_at(Packed, At) ->
     read_number(Rest1).
 
 read_outline(<<Info:16, Rest/binary>>, Packed) ->
-    {Length, Rest1} = read_number(Rest),
-    {Free, Rest2} = read_names(Length, Rest1, Packed, []),
-    {{outline, Info, Free}, Rest2}.
+    {Free, Rest1} = read_names(Rest, Packed),
+    {{outline, Info, Free}, Rest1}.
 
-read_names(0, Rest, _, Names) ->
+read_names(Bytes, <<Table:32, _/binary>> = Packed) ->
+    {Length, Rest} = read_number(Bytes),
+    read_names(Length, Rest, Table, Packed, []).
+
+read_names(0, Rest, _, _, Names) ->
     {lists:reverse(Names), Rest};
-read_names(Length, Rest, Packed, Names) ->
+read_names(Length, <<0:1, Id:15, Rest/binary>>, Table, Packed, Names) ->
+    read_names(Length - 1, Rest, Table, Packed, [name(Table + 4 * Id, Packed) | Names]);
+read_names(Length, Rest, Table, Packed, Names) ->
     {Id, Rest1} = read_number(Rest),
-    read_names(Length - 1, Rest1, Packed, [name(Id, Packed) | Names]).
+    read_names(Length - 1, Rest1, Table, Packed, [name(Table + 4 * Id, Packed) | Names]).
+
+%% a short one is copied, since a piece of a binary takes more room than it
+name(At, Packed) ->
+    <<_:At/binary, Start:32, End:32, _/binary>> = Packed,
+    case binary:part(Packed, Start, End - Start) of
+        Name when End - Start =< 64 -> binary:copy(Name);
+        Text -> Text
+    end.
 
 read_number(<<0:1, N:15, Rest/binary>>) -> {N, Rest};
 read_number(<<2#10:2, N:22, Rest/binary>>) -> {N, Rest};
 read_number(<<2#11:2, N:30, Rest/binary>>) -> {N, Rest}.
 
-unpack(<<Op, Rest/binary>>, Packed, Nodes, Line, Stack) when Op >= ?FIRST_IDENTIFIER ->
-    Name = name(Op - ?FIRST_IDENTIFIER, Packed),
-    unpack(Rest, Packed, Nodes, Line, [{identifier, 0, Name} | Stack]);
-unpack(<<Op, Id, Rest/binary>>, Packed, Nodes, Line, Stack) when Op >= ?NAME, (Op - ?NAME) band 1 =:= 0 ->
-    unpack(Rest, Packed, Nodes, Line, named(Op, name(Id, Packed), Stack));
-unpack(<<Op, Id:16, Rest/binary>>, Packed, Nodes, Line, Stack) when Op >= ?NAME ->
-    unpack(Rest, Packed, Nodes, Line, named(Op - 1, name(Id, Packed), Stack));
-unpack(<<?WIDE, Id:32, Op, Rest/binary>>, Packed, Nodes, Line, Stack) ->
-    unpack(Rest, Packed, Nodes, Line, named(Op, name(Id, Packed), Stack));
-unpack(<<?SAME_LINE, Rest/binary>>, Packed, Nodes, Line, [A | Stack]) ->
-    unpack(Rest, Packed, Nodes, Line, [{stmt_with_line, Line, A} | Stack]);
-unpack(<<?NEXT_LINE, Rest/binary>>, Packed, Nodes, Line, [A | Stack]) ->
-    unpack(Rest, Packed, Nodes, Line + 1, [{stmt_with_line, Line, A} | Stack]);
-unpack(<<?LINE8, By/signed, Rest/binary>>, Packed, Nodes, Line, [A | Stack]) ->
-    unpack(Rest, Packed, Nodes, Line + By, [{stmt_with_line, Line, A} | Stack]);
-unpack(<<?LINE32, By:32/signed, Rest/binary>>, Packed, Nodes, Line, [A | Stack]) ->
-    unpack(Rest, Packed, Nodes, Line + By, [{stmt_with_line, Line, A} | Stack]);
-unpack(<<Op, Rest/binary>>, Packed, Nodes, Line, Stack) when Op >= ?CALL ->
+unpack(<<Op, Rest/binary>>, Names, Nodes, Line, Stack) when Op >= ?FIRST_IDENTIFIER ->
+    Name = element(Op - ?FIRST_IDENTIFIER + 1, Names),
+    unpack(Rest, Names, Nodes, Line, [{identifier, 0, Name} | Stack]);
+unpack(<<Op, Id, Rest/binary>>, Names, Nodes, Line, Stack) when Op >= ?NAME, (Op - ?NAME) band 1 =:= 0 ->
+    unpack(Rest, Names, Nodes, Line, named(Op, element(Id + 1, Names), Stack));
+unpack(<<Op, Id:16, Rest/binary>>, Names, Nodes, Line, Stack) when Op >= ?NAME ->
+    unpack(Rest, Names, Nodes, Line, named(Op - 1, element(Id + 1, Names), Stack));
+unpack(<<?WIDE, Id:32, Op, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    unpack(Rest, Names, Nodes, Line, named(Op, element(Id + 1, Names), Stack));
+unpack(<<?SAME_LINE, Rest/binary>>, Names, Nodes, Line, [A | Stack]) ->
+    unpack(Rest, Names, Nodes, Line, [{stmt_with_line, Line, A} | Stack]);
+unpack(<<?NEXT_LINE, Rest/binary>>, Names, Nodes, Line, [A | Stack]) ->
+    unpack(Rest, Names, Nodes, Line + 1, [{stmt_with_line, Line, A} | Stack]);
+unpack(<<?LINE8, By/signed, Rest/binary>>, Names, Nodes, Line, [A | Stack]) ->
+    unpack(Rest, Names, Nodes, Line + By, [{stmt_with_line, Line, A} | Stack]);
+unpack(<<?LINE32, By:32/signed, Rest/binary>>, Names, Nodes, Line, [A | Stack]) ->
+    unpack(Rest, Names, Nodes, Line + By, [{stmt_with_line, Line, A} | Stack]);
+unpack(<<Op, Rest/binary>>, Names, Nodes, Line, Stack) when Op >= ?CALL ->
     {List, [A | Stack1]} = take(Op - ?CALL, Stack, []),
-    unpack(Rest, Packed, Nodes, Line, [{call_expression, 0, A, List} | Stack1]);
-unpack(<<Op, Rest/binary>>, Packed, Nodes, Line, Stack) when Op >= ?SHORT_LIST ->
-    unpack(Rest, Packed, Nodes, Line, list(Op - ?SHORT_LIST, Stack));
-unpack(<<?LIST, 255, Length:32, Rest/binary>>, Packed, Nodes, Line, Stack) ->
-    unpack(Rest, Packed, Nodes, Line, list(Length, Stack));
-unpack(<<?LIST, Length, Rest/binary>>, Packed, Nodes, Line, Stack) ->
-    unpack(Rest, Packed, Nodes, Line, list(Length, Stack));
-unpack(<<?WHOLE8, Value, Rest/binary>>, Packed, Nodes, Line, Stack) ->
-    unpack(Rest, Packed, Nodes, Line, [{number_literal, 0, {finite_number, float(Value)}} | Stack]);
-unpack(<<?WHOLE32, Value:32, Rest/binary>>, Packed, Nodes, Line, Stack) ->
-    unpack(Rest, Packed, Nodes, Line, [{number_literal, 0, {finite_number, float(Value)}} | Stack]);
-unpack(<<?FLOAT, Value/float, Rest/binary>>, Packed, Nodes, Line, Stack) ->
-    unpack(Rest, Packed, Nodes, Line, [{number_literal, 0, {finite_number, Value}} | Stack]);
-unpack(<<?INT8, Value, Rest/binary>>, Packed, Nodes, Line, Stack) ->
-    unpack(Rest, Packed, Nodes, Line, [Value | Stack]);
-unpack(<<?INT16, Value:16, Rest/binary>>, Packed, Nodes, Line, Stack) ->
-    unpack(Rest, Packed, Nodes, Line, [Value | Stack]);
-unpack(<<?INT32, Value:32, Rest/binary>>, Packed, Nodes, Line, Stack) ->
-    unpack(Rest, Packed, Nodes, Line, [Value | Stack]);
-unpack(<<?BIG, Size:32, Digits:Size/binary, Rest/binary>>, Packed, Nodes, Line, Stack) ->
-    unpack(Rest, Packed, Nodes, Line, [binary_to_integer(Digits) | Stack]);
-unpack(<<?TAGGED, End:32, Rest/binary>>, Packed, Nodes, Line, [B, A | Stack]) ->
-    unpack(Rest, Packed, Nodes, Line, [{tagged_template_expression, End, A, B} | Stack]);
-unpack(<<?EXPRESSION, Rest/binary>>, Packed, Nodes, Line, [A | Stack]) ->
-    unpack(Rest, Packed, Nodes, Line, [{expression_statement, A, none} | Stack]);
-unpack(<<?RETURN, Rest/binary>>, Packed, Nodes, Line, [A | Stack]) ->
-    unpack(Rest, Packed, Nodes, Line, [{return_statement, {some, A}} | Stack]);
-unpack(<<?DECLARATOR, Rest/binary>>, Packed, Nodes, Line, [B, A | Stack]) ->
-    unpack(Rest, Packed, Nodes, Line, [{variable_declarator, A, {some, B}} | Stack]);
-unpack(<<?OPTIONAL_DOT, Rest/binary>>, Packed, Nodes, Line, [Name, A | Stack]) ->
+    unpack(Rest, Names, Nodes, Line, [{call_expression, 0, A, List} | Stack1]);
+unpack(<<Op, Rest/binary>>, Names, Nodes, Line, Stack) when Op >= ?SHORT_LIST ->
+    unpack(Rest, Names, Nodes, Line, list(Op - ?SHORT_LIST, Stack));
+unpack(<<?LIST, 255, Length:32, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    unpack(Rest, Names, Nodes, Line, list(Length, Stack));
+unpack(<<?LIST, Length, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    unpack(Rest, Names, Nodes, Line, list(Length, Stack));
+unpack(<<?WHOLE8, Value, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    unpack(Rest, Names, Nodes, Line, [{number_literal, 0, {finite_number, float(Value)}} | Stack]);
+unpack(<<?WHOLE32, Value:32, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    unpack(Rest, Names, Nodes, Line, [{number_literal, 0, {finite_number, float(Value)}} | Stack]);
+unpack(<<?FLOAT, Value/float, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    unpack(Rest, Names, Nodes, Line, [{number_literal, 0, {finite_number, Value}} | Stack]);
+unpack(<<?INT8, Value, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    unpack(Rest, Names, Nodes, Line, [Value | Stack]);
+unpack(<<?INT16, Value:16, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    unpack(Rest, Names, Nodes, Line, [Value | Stack]);
+unpack(<<?INT32, Value:32, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    unpack(Rest, Names, Nodes, Line, [Value | Stack]);
+unpack(<<?BIG, Size:32, Digits:Size/binary, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    unpack(Rest, Names, Nodes, Line, [binary_to_integer(Digits) | Stack]);
+unpack(<<?TAGGED, End:32, Rest/binary>>, Names, Nodes, Line, [B, A | Stack]) ->
+    unpack(Rest, Names, Nodes, Line, [{tagged_template_expression, End, A, B} | Stack]);
+unpack(<<?EXPRESSION, Rest/binary>>, Names, Nodes, Line, [A | Stack]) ->
+    unpack(Rest, Names, Nodes, Line, [{expression_statement, A, none} | Stack]);
+unpack(<<?RETURN, Rest/binary>>, Names, Nodes, Line, [A | Stack]) ->
+    unpack(Rest, Names, Nodes, Line, [{return_statement, {some, A}} | Stack]);
+unpack(<<?DECLARATOR, Rest/binary>>, Names, Nodes, Line, [B, A | Stack]) ->
+    unpack(Rest, Names, Nodes, Line, [{variable_declarator, A, {some, B}} | Stack]);
+unpack(<<?OPTIONAL_DOT, Rest/binary>>, Names, Nodes, Line, [Name, A | Stack]) ->
     Node = {optional_member_expression, 0, A, {dot, Name, 0}},
-    unpack(Rest, Packed, Nodes, Line, [Node | Stack]);
-unpack(<<?NO_FLAGS, Rest/binary>>, Packed, Nodes, Line, Stack) ->
-    unpack(Rest, Packed, Nodes, Line, [false, false | Stack]);
-unpack(<<?RARE, Op, Rest/binary>>, Packed, Nodes, Line, Stack) ->
-    unpack(Rest, Packed, Nodes, Line, node(element(?COMMON + Op + 1, Nodes), Stack));
-unpack(<<Op, Rest/binary>>, Packed, Nodes, Line, Stack) ->
-    unpack(Rest, Packed, Nodes, Line, node(element(Op + 1, Nodes), Stack));
+    unpack(Rest, Names, Nodes, Line, [Node | Stack]);
+unpack(<<?NO_FLAGS, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    unpack(Rest, Names, Nodes, Line, [false, false | Stack]);
+unpack(<<?RARE, Op, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    unpack(Rest, Names, Nodes, Line, node(element(?COMMON + Op + 1, Nodes), Stack));
+unpack(<<Op, Rest/binary>>, Names, Nodes, Line, Stack) ->
+    unpack(Rest, Names, Nodes, Line, node(element(Op + 1, Nodes), Stack));
 unpack(<<>>, _, _, _, Stack) ->
     Stack.
 
@@ -526,27 +558,6 @@ named(?EARLY_LET, Name, Stack) -> [{early_let, key(Name)} | Stack];
 named(?EARLY_CONST, Name, Stack) -> [{early_const, key(Name)} | Stack];
 named(?USES, Name, Stack) -> [{uses, key(Name)} | Stack];
 named(?NAME, Name, Stack) -> [Name | Stack].
-
-%% A function as big as where all the names start uses many of them, and most more than
-%% once. So these are then all made ahead, and each is in memory once
-names(<<Table:32, _/binary>> = Packed, Size) ->
-    <<_:Table/binary, First:32, _/binary>> = Packed,
-    case First - Table of
-        Starts when Size > Starts ->
-            list_to_tuple([name(Id, Packed) || Id <- lists:seq(0, Starts div 4 - 2)]);
-        _ -> Packed
-    end.
-
-%% a short one is copied, since a piece of a binary takes more room than it
-name(Id, Names) when is_tuple(Names) -> element(Id + 1, Names);
-name(Id, Packed) ->
-    <<Table:32, _/binary>> = Packed,
-    Skip = Table + 4 * Id,
-    <<_:Skip/binary, Start:32, End:32, _/binary>> = Packed,
-    case binary:part(Packed, Start, End - Start) of
-        Name when End - Start =< 64 -> binary:copy(Name);
-        Text -> Text
-    end.
 
 list(Length, Stack) ->
     {List, Stack1} = take(Length, Stack, []),
