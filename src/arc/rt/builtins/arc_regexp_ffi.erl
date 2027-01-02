@@ -112,8 +112,15 @@ wide_reading(Pattern) ->
         throw:units -> units
     end.
 
+%% a character that stands for itself
+-define(IS_PLAIN(C), (C >= $a andalso C =< $z orelse C >= $A andalso C =< $Z
+                      orelse C >= $0 andalso C =< $9 orelse C =:= $_ orelse C =:= $-
+                      orelse C =:= $\s orelse C =:= $:)).
+
 %% what some of a pattern reads, and the pattern after it. Before is the same of what
 %% comes before it in this alternative
+alternatives(<<C, R/binary>>, Before) when ?IS_PLAIN(C) ->
+    after_plain(R, Before, Before#reads{takes = true, loop = none, through = false});
 alternatives(Pattern, Before) ->
     case Pattern of
         <<$|, R/binary>> ->
@@ -148,6 +155,12 @@ alternatives(Pattern, Before) ->
             {Kind, R} = character(Pattern),
             character(Kind, R, Before)
     end.
+
+%% the same after a plain character, with what there is without it and with it once
+after_plain(<<C, R/binary>>, _, With) when ?IS_PLAIN(C) -> after_plain(R, With, With);
+after_plain(<<C, _/binary>> = R, Before, _) when C =:= $*; C =:= $+; C =:= $?; C =:= ${ ->
+    character(narrow, R, Before);
+after_plain(R, _, With) -> alternatives(R, With).
 
 group(Pattern, Before) ->
     {Reads, R} = in_group(Pattern),
@@ -230,6 +243,7 @@ past_digits(R) -> R.
 
 %% whether a class has all that is past U+D7FF or nothing of it
 class(<<$], R/binary>>, Kind) -> {Kind, R};
+class(<<C, R/binary>>, Kind) when C < 16#80, C =/= $\\ -> class(R, Kind);
 class(<<$\\, C, R/binary>>, Kind) when C >= $0, C =< $9; C =:= $k -> class(R, Kind);
 class(Pattern, Kind) ->
     case character(Pattern) of
@@ -533,7 +547,7 @@ js_escape_cp(C) -> C.
 %% the first character of the range is the last of what there is
 translate_range_hi(L, MS, {Mode, _, _, Halves} = Env, [Last | _] = Acc) ->
     case range_end(L, Mode) of
-        {Hi, R} -> tr(R, true, MS, Env, [rest_of_range(last_codepoint(Last), Hi, Halves) | Acc]);
+        {Hi, R} -> tr(R, true, MS, Env, [rest_of_range(Last, Hi, Halves) | Acc]);
         none -> range_hi_verbatim(L, MS, Env, Acc)
     end.
 
@@ -550,7 +564,9 @@ range_end(<<$\\, C/utf8, R/binary>>, _) when C >= 16#E000 -> {C, R};
 range_end(<<C/utf8, R/binary>>, _) when C >= 16#E000 -> {C, R};
 range_end(_, _) -> none.
 
-rest_of_range(Lo, Hi, Halves) ->
+rest_of_range(_, Hi, _) when Hi < 16#D800 -> [$- | hex_escape(Hi)];
+rest_of_range(Last, Hi, Halves) ->
+    Lo = last_codepoint(Last),
     case arc_regex_charset:readable([{Lo, Hi}], Halves) of
         [{Lo, To} | Ranges] ->
             [$-, hex_escape(To) | arc_regex_charset:vrender_ranges(Ranges)];

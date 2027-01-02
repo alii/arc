@@ -10,8 +10,10 @@
 
 -include("../rt/arc_rt_wtf8.hrl").
 
--define(ALL_HALVES, {16#D800, 16#DFFF}).
--define(ALL_STAND_INS, {?STAND_IN(16#D800), ?STAND_IN(16#DFFF)}).
+-define(FIRST_HALF, 16#D800).
+-define(LAST_HALF, 16#DFFF).
+-define(ALL_HALVES, {?FIRST_HALF, ?LAST_HALF}).
+-define(ALL_STAND_INS, {?STAND_IN(?FIRST_HALF), ?STAND_IN(?LAST_HALF)}).
 
 vdigit() -> [{16#30, 16#39}].
 vword() -> [{16#30, 16#39}, {16#41, 16#5A}, {16#5F, 16#5F}, {16#61, 16#7A}].
@@ -121,10 +123,20 @@ scf_domain() -> arc_regex_uni17_ffi:scf_domain().
 %% Halves is what the text has for one, which is one of
 %%   absent     nothing, as there is none in it
 %%   stand_ins  the codepoint that arc_rt_wtf8_ffi:stand_ins/2 puts in its place
-readable(Ranges, absent) -> vsubtract(Ranges, [?ALL_HALVES]);
+readable(Ranges, absent) -> without(?ALL_HALVES, vnorm(Ranges));
 readable(Ranges, stand_ins) ->
-    StandIns = [{?STAND_IN(Lo), ?STAND_IN(Hi)} || {Lo, Hi} <- vinter(Ranges, [?ALL_HALVES])],
-    vnorm(StandIns ++ vsubtract(Ranges, [?ALL_HALVES, ?ALL_STAND_INS])).
+    Apart = vnorm(Ranges),
+    case [{?STAND_IN(max(Lo, ?FIRST_HALF)), ?STAND_IN(min(Hi, ?LAST_HALF))}
+          || {Lo, Hi} <- Apart, Lo =< ?LAST_HALF, Hi >= ?FIRST_HALF] of
+        [] -> without(?ALL_STAND_INS, Apart);
+        StandIns -> vnorm(StandIns ++ without(?ALL_STAND_INS, without(?ALL_HALVES, Apart)))
+    end.
+
+without({From, To} = Cut, [{Lo, Hi} | Ranges]) ->
+    Left = without(Cut, Ranges),
+    Left1 = if Hi > To -> [{max(Lo, To + 1), Hi} | Left]; true -> Left end,
+    if Lo < From -> [{Lo, min(Hi, From - 1)} | Left1]; true -> Left1 end;
+without(_, []) -> [].
 
 %% ranges for between the brackets of a class
 class_body(Ranges, Halves) ->
