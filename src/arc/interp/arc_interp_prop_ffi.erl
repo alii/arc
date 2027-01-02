@@ -549,14 +549,16 @@ put_numbered(St, Cells, Id, {_, Kind, Proto, Props, Elems, true} = Cell, Idx, V)
         true ->
             put_prop(St, Cells, Id, Cell, {?KEY_INDEX, Idx}, ?INDEX_SLOT(Idx), <<>>, V, true);
         false ->
-            case arc_rt_elements_ffi:elem_has(Elems, Idx)
-                 orelse arc_rt_obj_ffi:chain_takes_index_write(St, Cells, Proto, Idx) of
-                false -> miss;
-                Free ->
+            Writing = case arc_rt_elements_ffi:elem_has(Elems, Idx) of
+                true -> St;
+                false -> ?WITH_FREE_INDEX(St, Cells, Proto, Idx)
+            end,
+            case Writing of
+                miss -> miss;
+                _ ->
                     Elems1 = arc_rt_elements_ffi:set_numbered(Elems, Idx, V),
                     NewCell = setelement(?SOBJECT_ELEMENTS, Cell, Elems1),
-                    St1 = set_plain(arc_rt_obj_ffi:remembering(Free, St), Id, NewCell, Cells,
-                                    Kind),
+                    St1 = set_plain(Writing, Id, NewCell, Cells, Kind),
                     ?NUMBERS_GROWN(St1, Elems, Elems1)
             end
     end;
@@ -566,13 +568,12 @@ put_item(St, Cells, Id, Items, Proto, Idx, V) ->
     Length = ?ITEM_COUNT(Items),
     case Idx < Length andalso arc_tree_array_ffi:overwrite(Idx, V, Items) of
         Hole when Hole =:= hole; Idx =:= Length, Idx =< ?MAX_DENSE_INDEX ->
-            case arc_rt_obj_ffi:chain_takes_index_write(St, Cells, Proto, Idx) of
-                false -> miss;
-                Free ->
+            case ?WITH_FREE_INDEX(St, Cells, Proto, Idx) of
+                miss -> miss;
+                St1 ->
                     Cell = {?SARRAY_TAG, arc_tree_array_ffi:set(Idx, V, Items), Proto},
-                    St1 = setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
-                                     arc_rt_arena_ffi:set(Id, Cell, Cells)),
-                    ?GROWN(St1, Length, max(Length, Idx + 1))
+                    ?GROWN(setelement(?AGENT_CELLS, St1, arc_rt_arena_ffi:set(Id, Cell, Cells)),
+                           Length, max(Length, Idx + 1))
             end;
         false -> put_item_past(St, Cells, Id, Items, Proto, Idx, V);
         Items1 ->
@@ -636,10 +637,9 @@ put_first_prop(St, Cells, Id, Proto, K, V) when tuple_size(St) =:= ?AGENT_SIZE -
 %% a hole is a missing property, so the protos get a say. An array that has got as many
 %% elements as its length says, like one from new Array(n), is a plain one from there on
 fill_hole(St, Cells, Id, {_, {_, Length}, Proto, Props, Elems, _} = Cell, Idx, V) ->
-    case arc_rt_obj_ffi:chain_takes_index_write(St, Cells, Proto, Idx) of
-        false -> miss;
-        Free ->
-            St1 = arc_rt_obj_ffi:remembering(Free, St),
+    case ?WITH_FREE_INDEX(St, Cells, Proto, Idx) of
+        miss -> miss;
+        St1 ->
             case elem_write_grow(Elems, Idx, V) of
                 {?ELEMS_DENSE, Items} when Props =:= #{} ->
                     case ?ITEM_COUNT(Items) of

@@ -58,6 +58,16 @@
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
 -define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).
+%% the agent, for a write at an index that an object hasn't got itself, or miss when a
+%% prototype may have a say in it. Most chains are known to have none
+-define(WITH_FREE_INDEX(St, Cells, Proto, Idx),
+        (case Proto of
+             {?SOME, Nearest}
+               when is_map_key(Nearest, element(?STOREMETA_PLAIN_INDEX_PROTOS,
+                                                ?STORED(?STORE_META, St))) ->
+                 St;
+             _ -> arc_rt_obj_ffi:with_free_index(St, Cells, Proto, Idx)
+         end)).
 %% arena marker for a freed cell id
 -define(STORE_FREE_CELL, js_free).
 

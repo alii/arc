@@ -11,7 +11,7 @@
          array_lit_packed/2, pair_arrays/3,
          global_peek/2, global_get/2,
          named_write_walk/5, chain_takes_named_write/4, named_plain/2, lacks/3,
-         chain_takes_index_write/4, write_memo/3, index_chain_plain/3,
+         chain_takes_index_write/4, with_free_index/4, write_memo/3, index_chain_plain/3,
          known_without_index/3, remembering/2,
          shape_slots_new/0, shape_slots_from/1, shape_slots_get/2, shape_slots_set/3,
          shape_slots_append/2, held_shape/2, receiver_shape/0, locked_shape/3, unlocked_shape/1,
@@ -940,12 +940,11 @@ index_write(St, Id, Idx, V) ->
 
 %% §10.4.2.1 for the index that is the length of a plain array
 item_append(St, Cells, Id, Items, Proto, Idx, V) when Idx =< ?MAX_DENSE_INDEX ->
-    case chain_takes_index_write(St, Cells, Proto, Idx) of
-        false -> miss;
-        Free ->
+    case ?WITH_FREE_INDEX(St, Cells, Proto, Idx) of
+        miss -> miss;
+        St1 ->
             Cell = {?SARRAY_TAG, arc_tree_array_ffi:set(Idx, V, Items), Proto},
-            St1 = with_cells(remembering(Free, St), arc_rt_arena_ffi:set(Id, Cell, Cells)),
-            ?GROWN(St1, Idx, Idx + 1)
+            ?GROWN(with_cells(St1, arc_rt_arena_ffi:set(Id, Cell, Cells)), Idx, Idx + 1)
     end;
 item_append(_, _, _, _, _, _, _) -> miss.
 
@@ -975,14 +974,16 @@ index_element_write(St, Cells, Id, Cell, Idx, V) ->
     case element(?SOBJECT_PROPS, Cell) of
         #{?INDEX_SLOT(Idx) := _} -> index_prop_write(St, Cells, Id, Cell, Idx, V);
         _ ->
-            case ?ELEM_AT(Elems, Idx) =/= ?ELEMS_HOLE
-                 orelse chain_takes_index_write(St, Cells, element(?SOBJECT_PROTO, Cell), Idx) of
-                false -> miss;
-                Free ->
+            Writing = case ?ELEM_AT(Elems, Idx) of
+                ?ELEMS_HOLE -> ?WITH_FREE_INDEX(St, Cells, element(?SOBJECT_PROTO, Cell), Idx);
+                _ -> St
+            end,
+            case Writing of
+                miss -> miss;
+                _ ->
                     Elems1 = arc_rt_elements_ffi:set_numbered(Elems, Idx, V),
                     NewCell = setelement(?SOBJECT_ELEMENTS, Cell, Elems1),
-                    St1 = with_cells(remembering(Free, St),
-                                     arc_rt_arena_ffi:set(Id, NewCell, Cells)),
+                    St1 = with_cells(Writing, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
                     noticed(?NUMBERS_GROWN(St1, Elems, Elems1), Id, Cell)
             end
     end.
@@ -1066,6 +1067,12 @@ elem_write(_, _, _) -> miss.
 
 remembering(true, St) -> St;
 remembering({true, St}, _) -> St.
+
+with_free_index(St, Cells, Proto, Idx) ->
+    case chain_takes_index_write(St, Cells, Proto, Idx) of
+        false -> miss;
+        Free -> remembering(Free, St)
+    end.
 
 elem_append({?ELEMS_DENSE, A}, Idx, V) ->
     {?ELEMS_DENSE, arc_tree_array_ffi:set(Idx, V, A)};
