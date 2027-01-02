@@ -6,7 +6,7 @@
          lt_i32/3, le_i32/3, gt_i32/3, ge_i32/3,
          add_general/3, sub_general/3, mul_general/3, div_general/3,
          mod_general/3, neg_general/2,
-         pow_total/2, fmod_total/2, fadd/2, fsub/2, fmul/2, fdiv/2,
+         fmod_total/2, fadd/2, fsub/2, fmul/2, fdiv/2,
          eq_i32/2, strict_eq/2, strict_neq/2, strict_eq_i32/2,
          bitand/2, bitor/2, bitxor/2,
          shl/2, shr/2, ushr/2, bitnot/1]).
@@ -130,8 +130,8 @@ mul(A, B) when ?IS_INF(B) -> inf_times(B, A);
 mul(A, B) -> ?COERCED(mul, A, B).
 
 power(A, B) when ?IS_INT(A), ?IS_INT(B), B > 0, B < 54, A < 1 bsl 18, A > -1 bsl 18 ->
-    ?OR_FLOAT(whole_power(A, B, 1), 'arc@rt@ops':power(A, B));
-power(A, B) -> 'arc@rt@ops':power(A, B).
+    ?OR_FLOAT(whole_power(A, B, 1), arc_rt_math_ffi:math_pow(A, B));
+power(A, B) -> arc_rt_math_ffi:math_pow(A, B).
 
 whole_power(A, 1, Times) -> A * Times;
 whole_power(A, N, Times) when N band 1 =:= 1 -> whole_power(A * A, N bsr 1, A * Times);
@@ -431,21 +431,6 @@ is_negative(X) -> X < 0.
 
 inf_jsnum(false) -> j_pos_inf;
 inf_jsnum(true) -> j_neg_inf.
-
-pow_total(Base, Exp) ->
-    try {j_float, math:pow(Base, Exp)}
-    catch error:badarith ->
-        case Base < 0.0 of
-            false -> j_pos_inf;
-            true ->
-                T = trunc(Exp),
-                if
-                    T /= Exp -> j_nan;
-                    T rem 2 =:= 0 -> j_pos_inf;
-                    true -> j_neg_inf
-                end
-        end
-    end.
 
 fmod_total(A, B) ->
     try {j_float, math:fmod(A, B)}
