@@ -2321,6 +2321,9 @@ test-url-parse-invalid-input.js
 test-url-parse-query.js
 test-url-relative.js
 test-url-urltooptions.js
+test-urlpattern-invalidthis.js
+test-urlpattern-types.js
+test-urlpattern.js
 test-utf8-scripts.js
 test-util-convert-signal-to-exit-code.mjs
 test-util-deprecate-invalid-code.js
@@ -2464,8 +2467,14 @@ test-webstreams-pipeline.js
 test-webstreams-pipeto-write-request.js
 test-webstreams-queue-wraparound.js
 test-webstreams-writer-closed-abort-pending.js
+test-whatwg-encoding-custom-api-basics.js
+test-whatwg-encoding-custom-internals.js
 test-whatwg-encoding-custom-textdecoder-api-invalid-label.js
+test-whatwg-encoding-custom-textdecoder-ignorebom.js
 test-whatwg-encoding-custom-textdecoder-invalid-arg.js
+test-whatwg-encoding-custom-textdecoder-streaming.js
+test-whatwg-encoding-custom-textdecoder.js
+test-whatwg-encoding-singlebyte.mjs
 test-whatwg-events-add-event-listener-options-passive.js
 test-whatwg-events-add-event-listener-options-signal.js
 test-whatwg-events-customevent.js

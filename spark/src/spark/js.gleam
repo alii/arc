@@ -1790,10 +1790,13 @@ const shims = {
   }),
   \"internal/encoding\": () => {
     const has = loop.modules.has(\"spark:encoding\");
-    const { TextEncoder, TextDecoder } = has ? loop.modules.load(\"spark:encoding\") : {};
+    const { TextEncoder, TextDecoder, getEncodingFromLabel } = has
+      ? loop.modules.load(\"spark:encoding\")
+      : {};
     return {
       TextEncoder,
       TextDecoder,
+      getEncodingFromLabel,
       getUtf8Decoder: () => new TextDecoder(),
     };
   },
@@ -26100,39 +26103,13 @@ const {
   inspect,
 } = require(\"spark:errors\");
 
-const utf8Labels = new Set([
-  \"unicode-1-1-utf-8\",
-  \"unicode11utf8\",
-  \"unicode20utf8\",
-  \"utf8\",
-  \"utf-8\",
-  \"x-unicode20utf8\",
-]);
+// the name of the encoding, or undefined if the label isn't one's
+const getEncodingFromLabel = native.encodingOf;
 
-function trimAsciiWhitespace(label) {
-  let s = 0;
-  let e = label.length;
-  while (
-    s < e &&
-    (label[s] === \"\\u0009\" ||
-      label[s] === \"\\u000a\" ||
-      label[s] === \"\\u000c\" ||
-      label[s] === \"\\u000d\" ||
-      label[s] === \" \")
-  ) {
-    s++;
+function validateOptions(options) {
+  if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
+    throw invalidArgType(\"options\", \"Object\", options);
   }
-  while (
-    e > s &&
-    (label[e - 1] === \"\\u0009\" ||
-      label[e - 1] === \"\\u000a\" ||
-      label[e - 1] === \"\\u000c\" ||
-      label[e - 1] === \"\\u000d\" ||
-      label[e - 1] === \" \")
-  ) {
-    e--;
-  }
-  return label.slice(s, e);
 }
 
 function invalidThis(type) {
@@ -26177,21 +26154,11 @@ class TextEncoder {
 
   // `read` counts string positions the way this engine indexes strings
   #encodeInto(src, dest) {
-    const whole = new Uint8Array(native.encode(src));
-    if (whole.length <= dest.length) {
-      dest.set(whole);
-      return { read: src.length, written: whole.length };
-    }
-    let read = 0;
-    let written = 0;
-    for (const character of src) {
-      const size = native.encode(character).byteLength;
-      if (written + size > dest.length) break;
-      written += size;
-      read += character.length;
-    }
-    dest.set(whole.subarray(0, written));
-    return { read, written };
+    const [buffer, read] = native.encodeUpTo(src, dest.length);
+    const bytes = new Uint8Array(buffer);
+    // a detached one takes nothing
+    if (bytes.length > 0) dest.set(bytes);
+    return { read, written: bytes.length };
   }
 
   get encoding() {
@@ -26214,40 +26181,77 @@ class TextEncoder {
 const empty = new Uint8Array(0);
 
 const kDecoder = Symbol(\"decoder\");
+const kFlags = Symbol(\"flags\");
+const kHandle = Symbol(\"handle\");
 
 class TextDecoder {
   // node marks its decoders this way, and inspect shows it
   [kDecoder] = true;
+  #encoding;
   #fatal;
   #ignoreBOM;
   #bomSeen = false;
-  #pending = empty;
+  // what the last decode call left for the next one, which only the native reads
+  #pending;
 
   constructor(encoding = \"utf-8\", options = {}) {
     encoding = `${encoding}`;
-    if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
-      throw invalidArgType(\"options\", \"Object\", options);
-    }
-    if (
-      !utf8Labels.has(encoding) &&
-      !utf8Labels.has(trimAsciiWhitespace(encoding.toLowerCase()))
-    ) {
+    validateOptions(options);
+    const name = getEncodingFromLabel(encoding);
+    // replacement is an encoding, but not one to decode with
+    if (name === undefined || name === \"replacement\") {
       throw rangeError(
         \"ERR_ENCODING_NOT_SUPPORTED\",
-        `The \"${encoding}\" encoding is not supported`,
+        `The \"${name ?? encoding}\" encoding is not supported`,
       );
     }
+    this.#encoding = name;
     this.#fatal = Boolean(options?.fatal);
     this.#ignoreBOM = Boolean(options?.ignoreBOM);
   }
 
   static #check(decoder) {
-    if (decoder == null || !(#fatal in decoder)) throw invalidThis(\"TextDecoder\");
+    if (decoder?.[kDecoder] !== true) throw invalidThis(\"TextDecoder\");
+  }
+
+  decode(input = empty, options = {}) {
+    TextDecoder.#check(this);
+    validateOptions(options);
+    const stream = Boolean(options?.stream);
+    if (
+      !ArrayBuffer.isView(input) &&
+      !(input instanceof ArrayBuffer) &&
+      !(input instanceof SharedArrayBuffer)
+    ) {
+      throw invalidArgType(\"input\", [\"ArrayBuffer\", \"ArrayBufferView\"], input);
+    }
+
+    const decoded = native.decode(this.#encoding, this.#pending, input, this.#fatal, stream);
+    if (decoded === undefined) {
+      this.#pending = undefined;
+      this.#bomSeen = false;
+      throw typeError(
+        \"ERR_ENCODING_INVALID_ENCODED_DATA\",
+        `The encoded data was not valid for encoding ${this.#encoding}`,
+      );
+    }
+
+    let text = decoded[0];
+    this.#pending = decoded[1];
+    if (!this.#bomSeen && text !== \"\") {
+      // the others have no byte order to mark
+      if (!this.#ignoreBOM && text[0] === \"\\uFEFF\" && this.#encoding.startsWith(\"utf-\")) {
+        text = text.slice(1);
+      }
+      this.#bomSeen = true;
+    }
+    if (!stream) this.#bomSeen = false;
+    return text;
   }
 
   get encoding() {
     TextDecoder.#check(this);
-    return \"utf-8\";
+    return this.#encoding;
   }
 
   get fatal() {
@@ -26255,7 +26259,12 @@ class TextDecoder {
     return this.#fatal;
   }
 
-  [kInspect](depth) {
+  get ignoreBOM() {
+    TextDecoder.#check(this);
+    return this.#ignoreBOM;
+  }
+
+  [kInspect](depth, opts) {
     TextDecoder.#check(this);
     if (typeof depth === \"number\" && depth < 0) return this;
     const constructor = getConstructorOf(this) || TextDecoder;
@@ -26263,63 +26272,29 @@ class TextDecoder {
     obj.encoding = this.encoding;
     obj.fatal = this.fatal;
     obj.ignoreBOM = this.ignoreBOM;
+    if (opts.showHidden) {
+      // how node holds the options for icu, whose converter is the handle
+      obj[kFlags] = (this.fatal ? 2 : 0) | (this.ignoreBOM ? 4 : 0);
+      obj[kHandle] = undefined;
+    }
     return `${constructor.name} ${inspect(obj)}`;
-  }
-
-  get ignoreBOM() {
-    TextDecoder.#check(this);
-    return this.#ignoreBOM;
-  }
-
-  decode(input = empty, options = {}) {
-    TextDecoder.#check(this);
-    let bytes;
-    if (input instanceof ArrayBuffer || input instanceof SharedArrayBuffer) {
-      bytes = new Uint8Array(input);
-    } else if (ArrayBuffer.isView(input)) {
-      bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-    } else {
-      throw invalidArgType(\"input\", [\"ArrayBuffer\", \"ArrayBufferView\"], input);
-    }
-    if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
-      throw invalidArgType(\"options\", \"Object\", options);
-    }
-    const stream = Boolean(options?.stream);
-
-    if (this.#pending.length > 0) {
-      const joined = new Uint8Array(this.#pending.length + bytes.length);
-      joined.set(this.#pending);
-      joined.set(bytes, this.#pending.length);
-      bytes = joined;
-      this.#pending = empty;
-    }
-
-    const decoded = native.decode(bytes, this.#fatal, stream);
-    if (decoded === undefined) {
-      this.#bomSeen = false;
-      const error = typeError(
-        \"ERR_ENCODING_INVALID_ENCODED_DATA\",
-        \"The encoded data was not valid for encoding utf-8\",
-      );
-      throw error;
-    }
-
-    let text = decoded[0];
-    const leftover = decoded[1];
-    if (leftover > 0) {
-      this.#pending = bytes.slice(bytes.length - leftover);
-    }
-
-    if (!this.#bomSeen && text.length > 0) {
-      if (!this.#ignoreBOM && text[0] === \"﻿\") text = text.slice(1);
-      this.#bomSeen = true;
-    }
-    if (!stream) this.#bomSeen = false;
-    return text;
   }
 }
 
-module.exports = { TextEncoder, TextDecoder };
+// node has the methods and getters of both enumerable, as a browser does
+function describe(constructor, names) {
+  for (const name of names) {
+    Object.defineProperty(constructor.prototype, name, { enumerable: true });
+  }
+  Object.defineProperty(constructor.prototype, Symbol.toStringTag, {
+    configurable: true,
+    value: constructor.name,
+  });
+}
+describe(TextEncoder, [\"encode\", \"encodeInto\", \"encoding\"]);
+describe(TextDecoder, [\"decode\", \"encoding\", \"fatal\", \"ignoreBOM\"]);
+
+module.exports = { TextEncoder, TextDecoder, getEncodingFromLabel };
 "
 }
 
@@ -37233,8 +37208,8 @@ pub fn url() -> String {
   "\"use strict\";
 
 // node's lib/internal/url.js and lib/url.js over a native parser. We don't
-// have URLPattern, URL.createObjectURL or URL.revokeObjectURL, and url.parse
-// gives no warning
+// have URL.createObjectURL or URL.revokeObjectURL, and url.parse gives no
+// warning
 
 const {
   typeError,
@@ -37400,6 +37375,8 @@ function ERR_INVALID_TUPLE(name, kind) {
 
 function ERR_INVALID_URL(input, base = null) {
   const error = typeError(\"ERR_INVALID_URL\", \"Invalid URL\");
+  // node makes this one in c++, so as a string it goes without its code
+  delete error.toString;
   error.input = input;
   if (base != null) error.base = base;
   return error;
@@ -38075,41 +38052,7 @@ class URLSearchParams {
     if (typeof this !== \"object\" || this === null || !(#searchParams in this))
       throw new ERR_INVALID_THIS(\"URLSearchParams\");
 
-    const a = this.#searchParams;
-    const len = a.length;
-
-    if (len <= 2) {
-    } else if (len < 100) {
-      for (let i = 2; i < len; i += 2) {
-        const curKey = a[i];
-        const curVal = a[i + 1];
-        let j;
-        for (j = i - 2; j >= 0; j -= 2) {
-          if (a[j] > curKey) {
-            a[j + 2] = a[j];
-            a[j + 3] = a[j + 1];
-          } else {
-            break;
-          }
-        }
-        a[j + 2] = curKey;
-        a[j + 3] = curVal;
-      }
-    } else {
-      const lBuffer = new Array(len);
-      const rBuffer = new Array(len);
-      for (let step = 2; step < len; step *= 2) {
-        for (let start = 0; start < len - 2; start += 2 * step) {
-          const mid = start + step;
-          let end = mid + step;
-          end = end < len ? end : len;
-          if (mid > end)
-            continue;
-          merge(a, start, mid, end, lBuffer, rBuffer);
-        }
-      }
-    }
-
+    this.#searchParams = native.sortPairs(...this.#searchParams);
     this.#markUpdated();
   }
 
@@ -38664,34 +38607,6 @@ function serializeParams(array) {
                encodeStr(array[i + 1], noEscape, paramHexTable);
   }
   return pairs.join(\"&\");
-}
-
-function merge(out, start, mid, end, lBuffer, rBuffer) {
-  const sizeLeft = mid - start;
-  const sizeRight = end - mid;
-  let l, r, o;
-
-  for (l = 0; l < sizeLeft; l++)
-    lBuffer[l] = out[start + l];
-  for (r = 0; r < sizeRight; r++)
-    rBuffer[r] = out[mid + r];
-
-  l = 0;
-  r = 0;
-  o = start;
-  while (l < sizeLeft && r < sizeRight) {
-    if (lBuffer[l] <= rBuffer[r]) {
-      out[o++] = lBuffer[l++];
-      out[o++] = lBuffer[l++];
-    } else {
-      out[o++] = rBuffer[r++];
-      out[o++] = rBuffer[r++];
-    }
-  }
-  while (l < sizeLeft)
-    out[o++] = lBuffer[l++];
-  while (r < sizeRight)
-    out[o++] = rBuffer[r++];
 }
 
 function domainToASCII(domain) {
@@ -39686,6 +39601,12 @@ module.exports = {
   format: urlFormat,
 
   URL,
+  get URLPattern() {
+    return (this.URLPattern = require(\"spark:url_pattern\").URLPattern);
+  },
+  set URLPattern(value) {
+    Object.defineProperty(this, \"URLPattern\", { value, writable: true });
+  },
   URLSearchParams,
   domainToASCII,
   domainToUnicode,
@@ -39695,6 +39616,198 @@ module.exports = {
   fileURLToPathBuffer,
   urlToHttpOptions,
 };
+"
+}
+
+pub fn url_pattern() -> String {
+  "\"use strict\";
+
+// URLPattern, which node has from ada. The natives follow the url pattern
+// standard: they read patterns and urls, and say what each pattern matches
+
+const { markTransferMode } = require(\"spark:internal\").transferable;
+
+// in the order that node reads them from an object and lists them in a result
+const parts = [
+  \"hash\",
+  \"hostname\",
+  \"password\",
+  \"pathname\",
+  \"port\",
+  \"protocol\",
+  \"search\",
+  \"username\",
+];
+const fields = [\"baseURL\", ...parts];
+// what ignoreCase is for
+const withCase = [\"hash\", \"pathname\", \"search\"];
+const specialSchemes = [\"http\", \"https\", \"ws\", \"wss\", \"ftp\", \"file\"];
+
+// what each pattern was compiled to, one component for each of `parts`
+const patterns = new WeakMap();
+
+const coded = (code, message) => Object.assign(new TypeError(message), { code });
+const wrongType = (message) => coded(\"ERR_INVALID_ARG_TYPE\", message);
+const invalid = () => coded(\"ERR_INVALID_URL_PATTERN\", \"Failed to construct URLPattern\");
+
+const isObject = (value) =>
+  (typeof value === \"object\" && value !== null) || typeof value === \"function\";
+
+// gives a string, or an array of what the object has for each of `fields`.
+// Like node, it takes anything but a string there for nothing
+function readInput(input, message) {
+  if (typeof input === \"string\") return input;
+  if (input === undefined || input === null) return [];
+  if (!isObject(input)) throw wrongType(message);
+  return fields.map((name) => {
+    const value = input[name];
+    return typeof value === \"string\" ? value : undefined;
+  });
+}
+
+function compile(name, pattern, special, ignoreCase) {
+  const component = native.compile(name, pattern, special, ignoreCase);
+  if (component === undefined) throw invalid();
+  if (component.regexp !== undefined) {
+    try {
+      component.regexp = new RegExp(component.regexp, ignoreCase ? \"vi\" : \"v\");
+    } catch {
+      throw invalid();
+    }
+  }
+  return component;
+}
+
+// what its regular expression's exec gives, and the same where it has none:
+// then it matches one text, or as the only group anything
+function match({ regexp, text }, input) {
+  if (regexp !== undefined) return regexp.exec(input);
+  return text === undefined || text === input ? [input, input] : null;
+}
+
+const isSpecial = (protocol) =>
+  specialSchemes.some((scheme) => match(protocol, scheme) !== null);
+
+function readPattern(input, baseURL) {
+  if (typeof input !== \"string\") {
+    if (baseURL !== undefined) throw invalid();
+    return input;
+  }
+  const protocol = native.protocol(input);
+  if (protocol === undefined && baseURL === undefined) throw invalid();
+  const special = protocol !== undefined && isSpecial(compile(\"protocol\", protocol));
+  return [baseURL, ...native.split(input, special)];
+}
+
+function URLPattern(...args) {
+  if (new.target === undefined) {
+    throw coded(\"ERR_CONSTRUCT_CALL_REQUIRED\", \"Cannot call constructor without `new`\");
+  }
+  const input = readInput(args[0], \"Input must be an object or a string\");
+  let [, baseURL, options] = args;
+  let message = \"options must be an object\";
+  if (args.length < 3 && typeof baseURL !== \"string\") {
+    options = baseURL;
+    baseURL = undefined;
+    message = \"second argument must be a string or object\";
+  } else if (baseURL === undefined || baseURL === null) {
+    baseURL = `${baseURL}`;
+  } else if (typeof baseURL !== \"string\") {
+    throw wrongType(\"second argument must be a string\");
+  }
+  if (options !== undefined && options !== null && !isObject(options)) {
+    throw wrongType(message);
+  }
+  const ignoreCase = Boolean(options?.ignoreCase);
+
+  const texts = native.fill(...readPattern(input, baseURL));
+  if (texts === undefined) throw invalid();
+  const special = isSpecial(compile(\"protocol\", texts[parts.indexOf(\"protocol\")]));
+  markTransferMode(this, false, false);
+  patterns.set(
+    this,
+    parts.map((name, i) => compile(name, texts[i], special, ignoreCase && withCase.includes(name))),
+  );
+}
+
+function componentsOf(pattern) {
+  const components = patterns.get(pattern);
+  if (components === undefined) throw new TypeError(\"Illegal invocation\");
+  return components;
+}
+
+// the input of `test` or `exec`, and the text it has for each of `parts` if
+// it's a url
+function readUrl([input, baseURL], action) {
+  input = readInput(input, \"URLPattern input needs to be a string or an object\");
+  if (baseURL === null) baseURL = \"null\";
+  if (baseURL !== undefined && typeof baseURL !== \"string\") {
+    throw wrongType(\"baseURL must be a string\");
+  }
+  if (typeof input === \"string\") {
+    const inputs = baseURL === undefined ? [input] : [input, baseURL];
+    return { inputs, texts: native.readUrl(input, baseURL) };
+  }
+  if (baseURL !== undefined) {
+    throw coded(\"ERR_OPERATION_FAILED\", `Failed to ${action} URLPattern`);
+  }
+  const given = fields.map((name, i) => [name, input[i]]).filter(([, text]) => text !== undefined);
+  return { inputs: [Object.fromEntries(given)], texts: native.readParts(...input) };
+}
+
+const methods = {
+  exec(...args) {
+    const components = componentsOf(this);
+    const { inputs, texts } = readUrl(args, \"exec\");
+    const results = [];
+    for (let i = 0; i < parts.length; i++) {
+      const found = texts && match(components[i], texts[i]);
+      if (!found) return null;
+      // node has them in a hash map, which mostly lists the last one first
+      const groups = components[i].names.map((name, n) => [name, found[n + 1]]).reverse();
+      results.push({ groups: Object.fromEntries(groups), input: texts[i] });
+    }
+    const [hash, hostname, password, pathname, port, protocol, search, username] = results;
+    return {
+      __proto__: null,
+      hash,
+      hostname,
+      inputs,
+      password,
+      pathname,
+      port,
+      protocol,
+      search,
+      username,
+    };
+  },
+  test(...args) {
+    const components = componentsOf(this);
+    const { texts } = readUrl(args, \"test\");
+    return texts !== undefined && components.every((component, i) => match(component, texts[i]) !== null);
+  },
+};
+
+// node makes this class in c++, so its getters have no names and come first
+URLPattern.prototype = {};
+const getter = (read) => ({
+  get: (() => function () { return read(componentsOf(this)); })(),
+  enumerable: true,
+});
+const listed = [\"protocol\", \"username\", \"password\", \"hostname\", \"port\", \"pathname\", \"search\", \"hash\"];
+for (const name of listed) {
+  const i = parts.indexOf(name);
+  Object.defineProperty(URLPattern.prototype, name, getter((components) => components[i].pattern));
+}
+Object.defineProperties(URLPattern.prototype, {
+  hasRegExpGroups: getter((components) => components.some((component) => component.hasRegExpGroups)),
+  exec: { value: methods.exec, writable: true, enumerable: true, configurable: true },
+  test: { value: methods.test, writable: true, enumerable: true, configurable: true },
+  constructor: { value: URLPattern, writable: true, configurable: true },
+  [Symbol.toStringTag]: { value: \"URLPattern\", configurable: true },
+});
+
+module.exports = { URLPattern };
 "
 }
 
@@ -71936,11 +72049,8 @@ function parsedForm(bytes, contentType) {
   const failed = () => new TypeError(\"Failed to parse body as FormData.\");
   const type = (contentType ?? \"\").trim();
   if (/^application\\/x-www-form-urlencoded\\s*(;|$)/i.test(type)) {
-    const entries = [];
-    for (const [name, value] of new URLSearchParams(new TextDecoder().decode(bytes))) {
-      entries.push([name, value]);
-    }
-    return FormData.from(entries);
+    const text = new TextDecoder(\"utf-8\", { ignoreBOM: true }).decode(bytes);
+    return FormData.from([...new URLSearchParams(text)]);
   }
   if (!/^multipart\\/form-data\\s*(;|$)/i.test(type)) {
     throw new TypeError(

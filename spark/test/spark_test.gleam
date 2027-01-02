@@ -91,6 +91,7 @@ import spark/timers
 import spark/tls
 import spark/tty
 import spark/url
+import spark/url_pattern
 import spark/util
 import spark/v8
 import spark/vm
@@ -156,6 +157,7 @@ fn builtins() -> List(Builtin(Nil)) {
     querystring.internal_builtin(),
     querystring.builtin(),
     url.builtin(),
+    url_pattern.builtin(),
     events.builtin(),
     string_decoder.builtin(),
     util.builtin(),
@@ -1847,6 +1849,78 @@ pub fn text_decoder_streams_across_chunks_test() {
     )
   assert out_lines(rt)
     == ["\"\"", "\"\u{20ac}\"", "\"\"", "\"\u{fffd}\"", "\"hi\""]
+}
+
+pub fn text_decoder_knows_every_encoding_test() {
+  // at once and a byte at a time. Where node differs it strays from the standard
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const samples = [
+        ['latin1', 0x80, 0xe9, 0x41], [' KOI8-R\\n', 0xf0, 0xd2], ['x-user-defined', 0x41, 0x80],
+        ['visual', 0xe0, 0xa1], ['utf-16', 0x2d, 0x4e, 0x00, 0xd8, 0x61, 0x00, 0x62],
+        ['unicodefffe', 0xd8, 0x3d, 0xde, 0x00, 0x00, 0x61], ['GBK', 0x80, 0xd6, 0xd0, 0x81, 0x30, 0x81, 0x30],
+        ['gb18030', 0x90, 0x30, 0x81, 0x30, 0x81, 0x30, 0x41], ['big5', 0xa4, 0xa4, 0x88, 0x62, 0x81, 0x40],
+        ['x-sjis', 0x93, 0xfa, 0xb1, 0xf0, 0x40, 0x81], ['euc-jp', 0xc6, 0xfc, 0x8e, 0xb1, 0x8f, 0xb0, 0xa1],
+        ['iso-2022-jp', 0x1b, 0x24, 0x42, 0x46, 0x7c, 0x1b, 0x28, 0x4a, 0x5c, 0x1b, 0x28, 0x42, 0x5c, 0x1b, 0x28],
+        ['korean', 0xc7, 0xd1, 0x20, 0xc7, 0x41],
+      ];
+      for (const [label, ...bytes] of samples) {
+        const decoder = new TextDecoder(label);
+        const text = decoder.decode(new Uint8Array(bytes));
+        let parts = '';
+        for (const byte of bytes) parts += decoder.decode(new Uint8Array([byte]), { stream: true });
+        parts += decoder.decode();
+        out.push(`${decoder.encoding} ${text} ${parts === text}`);
+      }
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "windows-1252 €éA true", "koi8-r Пр true", "x-user-defined A\u{f780} true",
+      "iso-8859-8 א\u{fffd} true", "utf-16le 中\u{fffd}a\u{fffd} true",
+      "utf-16be 😀a true", "gbk €中\u{80} true",
+      "gb18030 \u{10000}\u{fffd}0A true", "big5 中\u{ca}\u{304}\u{fffd}@ true",
+      "shift_jis 日ｱ\u{e000}\u{fffd} true", "euc-jp 日ｱ丂 true",
+      "iso-2022-jp 日¥\\\u{fffd}( true", "euc-kr 한 \u{fffd}A true",
+    ]
+}
+
+pub fn text_decoder_options_work_for_every_encoding_test() {
+  let rt = run_commonjs(node_runtime(), describe <> "
+        const bytes = (...list) => new Uint8Array(list);
+        const fatal = new TextDecoder('shift_jis', { fatal: true });
+        out.push(describe(() => fatal.decode(bytes(0x93), { stream: true }).length));
+        out.push(describe(() => fatal.decode(bytes(0xfa))));
+        out.push(describe(() => fatal.decode(bytes(0x93))));
+        out.push(describe(() => fatal.decode(bytes(0x41))));
+        out.push(describe(() => new TextDecoder('greek', { fatal: true }).decode(bytes(0xff))));
+        for (const ignoreBOM of [false, true]) {
+          const wide = new TextDecoder('utf-16le', { ignoreBOM });
+          const chunks = [bytes(0xff), bytes(0xfe, 0xff), bytes(0xfe, 0x61, 0)];
+          out.push(chunks.map((chunk, i) => wide.decode(chunk, { stream: i < 2 })).join('|'));
+        }
+        out.push(describe(() => new TextDecoder('hz-gb-2312')));
+        out.push(describe(() => new TextDecoder('\\u212aoi8-r')));
+        out.push(Object.keys(TextDecoder.prototype).join(), Object.keys(TextEncoder.prototype).join());
+        out.push(String(new TextDecoder()), String(new TextEncoder()));
+        const hidden = require('util').inspect(new TextDecoder('ascii', { fatal: true }), { showHidden: true });
+        out.push(hidden.replace(/\\s+/g, ' '));
+        ")
+  assert out_lines(rt)
+    == [
+      "ok 0", "ok 日",
+      "TypeError [ERR_ENCODING_INVALID_ENCODED_DATA]: The encoded data was not valid for encoding shift_jis code",
+      "ok A",
+      "TypeError [ERR_ENCODING_INVALID_ENCODED_DATA]: The encoded data was not valid for encoding iso-8859-7 code",
+      "||\u{feff}a", "|\u{feff}|\u{feff}a",
+      "RangeError [ERR_ENCODING_NOT_SUPPORTED]: The \"replacement\" encoding is not supported code",
+      "RangeError [ERR_ENCODING_NOT_SUPPORTED]: The \"\u{212a}oi8-r\" encoding is not supported code",
+      "decode,encoding,fatal,ignoreBOM", "encoding,encode,encodeInto",
+      "[object TextDecoder]", "[object TextEncoder]",
+      "TextDecoder { encoding: 'windows-1252', fatal: true, ignoreBOM: false, Symbol(flags): 2, Symbol(handle): undefined }",
+    ]
 }
 
 pub fn encoding_globals_exist_only_when_asked_for_test() {
@@ -3582,7 +3656,7 @@ t(\"url canParse no args\", () => URL.canParse());
 t(\"url parse static\", () => [URL.parse(\"https://a/b\").href, URL.parse(\"nope\"), URL.parse(\"c\", \"https://a/b\").href]);
 t(\"origins\", () => [\"https://a.test:8443/x\", \"http://u:p@h/\", \"ws://h:80\", \"wss://h:1\", \"ftp://h/\", \"file:///x\", \"blob:https://a.test/uuid\", \"blob:nope\", \"data:text/plain,x\", \"sc://h/\", \"mailto:a@b\", \"blob:file:///x\"].map((s) => new URL(s).origin));
 // ---- the url module
-t(\"module keys\", () => Object.keys(url).filter((k) => k !== \"URLPattern\").join(\" \"));
+t(\"module keys\", () => Object.keys(url).join(\" \"));
 t(\"same classes\", () => url.URL === URL && url.URLSearchParams === URLSearchParams && require(\"node:url\") === url);
 const paths = [\"/a b/c\", \"/tmp/x.txt\", \"/a%b\", \"/a#b?c\", \"/\\u00e9/\\u4e2d\", \"/a\\\\b\", \"/trail/\", \"rel/x\", \".\", \"/a\\tb\\nc\", \"/[x]^|~\\\"\", \"/\", \"//double\", \"\"];
 for (const p of paths) {
@@ -3674,7 +3748,7 @@ pub fn url_module_and_querystring_match_node_test() {
       "url canParse 2 4005990670",
       "url parse 1 3910882209",
       "origins 1 3990590039",
-      "module 1 2046585460",
+      "module 1 2749926597",
       "same 1 1033274121",
       "pathToFileURL 38 38046963",
       "fileURLToPath 44 1266820923",
@@ -3721,6 +3795,113 @@ pub fn url_module_and_querystring_match_node_test() {
       "qs stringify 151 2070330065",
       "qs keys 1 2575257046",
     ]
+}
+
+const url_pattern_script =
+  "
+const show = (v) => require(\"util\").inspect(v, { breakLength: Infinity, depth: 5 });
+const t = (run) => {
+  let line;
+  try { line = show(run()); } catch (e) { line = `${e.name} ${e.code} ${e.message}`; }
+  globalThis.out.push(line);
+};
+const parts = [\"protocol\", \"username\", \"password\", \"hostname\", \"port\", \"pathname\", \"search\", \"hash\"];
+const written = (p) => parts.map((part) => p[part]).join(\" \");
+const groups = (p, ...input) => {
+  const found = p.exec(...input);
+  return found && Object.assign({}, ...parts.map((part) => found[part].groups));
+};
+// patterns from one string, from parts, and with a base url
+t(() => written(new URLPattern(\"https://:sub.example.com/books/:id(\\\\d+)?q=*#top\")));
+t(() => written(new URLPattern(\"/a/../b/:c?\", \"https://u:p@h.test:8080/x/y?z#w\")));
+t(() => written(new URLPattern({ pathname: \"d/*\", baseURL: \"https://h.test:443/a/b?c\" })));
+t(() => written(new URLPattern({ protocol: \"http{s}?\", hostname: \"{*.}?Bücher.example\", port: \"80\" })));
+t(() => written(new URLPattern(\"data\\\\:text/plain,:rest\")));
+t(() => written(new URLPattern()));
+// what they match, and the groups it gives
+const books = new URLPattern({ pathname: \"/:kind/:id(\\\\d+){.:format}?\" });
+t(() => [books.hasRegExpGroups, new URLPattern(\"https://h/*\").hasRegExpGroups]);
+t(() => groups(books, \"https://h.test/books/12.json\").format);
+t(() => groups(books, { pathname: \"/books/12\" }));
+t(() => groups(books, \"https://h.test/books/x\"));
+t(() => groups(new URLPattern({ pathname: \"/files/:path+/end\" }), { pathname: \"/files/a/b/c/end\" }).path);
+t(() => groups(new URLPattern({ pathname: \"/é/:größe\" }), { pathname: \"/é/☃\" }).größe);
+t(() => new URLPattern({ search: \"q=*\" }).exec(\"?q=1\", \"https://h.test/\"));
+t(() => new URLPattern({ pathname: \"/ABC\" }, { ignoreCase: true }).test(\"https://h.test/abc\"));
+t(() => new URLPattern({ pathname: \"/ABC\" }).test(\"https://h.test/abc\"));
+t(() => new URLPattern({ protocol: \"https\", port: \"\" }).test(\"https://h.test:443/\"));
+t(() => new URLPattern({ hostname: \"[\\\\:\\\\:1]\" }).test(\"http://[::1]/\"));
+t(() => new URLPattern().test(\"not a url\", \"nor this\"));
+// refusals
+t(() => URLPattern());
+t(() => new URLPattern(5));
+t(() => new URLPattern(\"/no/base\"));
+t(() => new URLPattern({ pathname: \"/:a/:a\" }));
+t(() => new URLPattern({ pathname: \"/(unclosed\" }));
+t(() => new URLPattern({ pathname: \"/([)\" }));
+t(() => new URLPattern({}, \"https://h.test\"));
+t(() => new URLPattern(\"https://h\", \"https://h\", 5));
+t(() => new URLPattern().exec({}, \"https://h.test\"));
+t(() => URLPattern.prototype.test.call({}));
+// the class, and where it is
+t(() => new URLPattern());
+t(() => Object.keys(URLPattern.prototype));
+t(() => [require(\"url\").URLPattern === URLPattern, Object.keys(globalThis).includes(\"URLPattern\")]);
+t(() => structuredClone(new URLPattern()));
+"
+
+// what node gives for patterns written each way, and for what they match
+pub fn url_patterns_match_node_test() {
+  let rt = run_commonjs(node_runtime(), url_pattern_script)
+  assert out_lines(rt)
+    == [
+      "'https * * :sub.example.com  /books/:id(\\\\d+)?q=*  top'",
+      "'https * * h.test 8080 /b/:c? * *'",
+      "'https * * h.test  /a/d/* * *'",
+      "'http{s}? * * {*.}?xn--bcher-kva.example 80 * * *'",
+      "'data * *   text/plain,:rest * *'",
+      "'* * * * * * * *'",
+      "[ true, false ]",
+      "'json'",
+      "{ '0': '', format: undefined, id: '12', kind: 'books' }",
+      "null",
+      "'a/b/c'",
+      "'%E2%98%83'",
+      "[Object: null prototype] { hash: { groups: { '0': '' }, input: '' }, hostname: { groups: { '0': 'h.test' }, input: 'h.test' }, inputs: [ '?q=1', 'https://h.test/' ], password: { groups: { '0': '' }, input: '' }, pathname: { groups: { '0': '/' }, input: '/' }, port: { groups: { '0': '' }, input: '' }, protocol: { groups: { '0': 'https' }, input: 'https' }, search: { groups: { '0': '1' }, input: 'q=1' }, username: { groups: { '0': '' }, input: '' } }",
+      "true",
+      "false",
+      "true",
+      "true",
+      "false",
+      "TypeError ERR_CONSTRUCT_CALL_REQUIRED Cannot call constructor without `new`",
+      "TypeError ERR_INVALID_ARG_TYPE Input must be an object or a string",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern",
+      "TypeError ERR_INVALID_ARG_TYPE options must be an object",
+      "TypeError ERR_OPERATION_FAILED Failed to exec URLPattern",
+      "TypeError undefined Illegal invocation",
+      "URLPattern {}",
+      "[ 'protocol', 'username', 'password', 'hostname', 'port', 'pathname', 'search', 'hash', 'hasRegExpGroups', 'exec', 'test' ]",
+      "[ true, false ]",
+      "DataCloneError 25 Cannot clone object of unsupported type.",
+    ]
+}
+
+pub fn params_sort_by_utf16_code_units_and_forms_keep_a_bom_test() {
+  assert out_after(
+      "
+const params = new URLSearchParams(\"ﬃ=1&🌈=2&b=3&é=4&🌈=5&a=6&b=7\");
+params.sort();
+globalThis.out.push([...params].join(\" \"));
+const headers = { \"content-type\": \"application/x-www-form-urlencoded\" };
+new Response(\"\\uFEFFname=\\uFEFFvalue\", { headers }).formData()
+  .then((form) => globalThis.out.push(...[...form].flat().map(escape)));
+",
+    )
+    == "'a,6 b,3 b,7 é,4 🌈,2 🌈,5 ﬃ,1,%uFEFFname,%uFEFFvalue'"
 }
 
 pub fn url_globals_exist_only_when_asked_for_test() {

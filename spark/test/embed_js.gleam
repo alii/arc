@@ -28,6 +28,7 @@ const names = [
   "querystring_internal",
   "querystring",
   "url",
+  "url_pattern",
   "events",
   "string_decoder",
   "util",
