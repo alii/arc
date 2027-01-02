@@ -10,7 +10,7 @@
 -module(arc_rt_iteration_ffi).
 -export([start/2, start_rows/2, over_array/2, returns_as_made/2, start_view/3, of_array/2,
          learn/2, spread/2, values/2, held/2, entries/2, entries_or_table/2, values_or_table/3,
-         set_record/2, engine_method/4]).
+         set_record/2, engine_method/4, known_from_the_start/1]).
 
 -include("arc_rt_layout.hrl").
 
@@ -754,7 +754,9 @@ class_proto(?TYPED_ARRAY, Cells, Realm) ->
         {?SOME, P} -> P;
         ?NONE -> none
     end;
-class_proto(Way, _, Realm) -> element(?BUILTINPAIR_PROTOTYPE, element(element(1, made_as(Way)), Realm)).
+class_proto(?GENERATOR, _, Realm) -> iterator_proto(?GENERATOR, Realm);
+class_proto(Way, _, Realm) ->
+    element(?BUILTINPAIR_PROTOTYPE, element(element(1, made_as(Way)), Realm)).
 
 %% a view is an iterator, whose own @@iterator for-of calls
 iterates_itself(Cells, Realm, Above, Props) ->
@@ -819,6 +821,9 @@ learn(St, {lesson, Way, Entry}) ->
     Known = case element(?CALLEES_ITERATION, ?STORED(?STORE_CALLEES, St)) of
         Times when is_integer(Times), Times < ?MAX_TIMES -> ?NOTHING_KNOWN(Times, RealmId);
         K when is_tuple(K), element(2, K) =:= RealmId -> K;
+        %% another realm's, for a program that runs in this one now
+        K when is_tuple(K), element(1, K) < ?MAX_TIMES ->
+            ?NOTHING_KNOWN(element(1, K) + 1, RealmId);
         _ -> full
     end,
     case Known of
@@ -830,6 +835,16 @@ learn(St, {lesson, Way, Entry}) ->
                                  setelement(Way, Known, Entry)),
             ?SET_STORED(?STORE_CALLEES, St1, arc_rt_callees_ffi:iterating(Protos, Callees))
     end.
+
+%% the agent of a realm just made, where all of it holds
+known_from_the_start(St) ->
+    Cells = element(?AGENT_CELLS, St),
+    Realm = element(?AGENT_REALM, St),
+    lists:foldl(
+        fun(Way, St1) ->
+            {lesson, _, _} = Lesson = prove(Cells, Realm, Way, class_proto(Way, Cells, Realm)),
+            learn(St1, Lesson)
+        end, St, lists:seq(?ARRAY, ?MATCHES)).
 
 iterator_proto(?GENERATOR, Realm) ->
     element(?BUILTINPAIR_PROTOTYPE, element(?REALM_GENERATOR, Realm));

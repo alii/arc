@@ -72,10 +72,13 @@ pub fn new_agent(hooks: HostHooks) -> Agent {
     let #(realm, st) = init_realm(seed_ops(rt_store.new_agent(hooks)))
     let regexp_statics =
       types.no_legacy_statics(types.handle_id(realm.regexp.constructor))
-    rt_gc.keep_all(Agent(..st, regexp_statics:))
+    rt_gc.keep_all(known_from_the_start(Agent(..st, regexp_statics:)))
   }
   seed_ops(rt_store.with_hooks(st, hooks))
 }
+
+@external(erlang, "arc_rt_iteration_ffi", "known_from_the_start")
+fn known_from_the_start(st: Agent) -> Agent
 
 // every agent starts out the same, so where the vm can share a term between
 // processes this makes it once. the hooks and ops are for the caller to fill in
