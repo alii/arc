@@ -2,7 +2,8 @@
 %% it only loads next to the very same start and the very same build of arc, which
 %% the fingerprint sees to.
 %% erlang's own format writes a term out again wherever it is pointed at, so what
-%% many cells share goes in once here: a function's code, and the offsets of a shape.
+%% many cells share goes in once here: a function's code, and the offsets of a shape
+%% (see arc_rt_saved_shapes_ffi).
 %% It is in several parts, as reading one leaves much behind that can go before the next
 %% we don't pass [safe], so only decode bytes this library produced
 -module(arc_rt_snapshot_ffi).
@@ -32,8 +33,8 @@ encode(Build, Start, {Cells, NextId, Shapes, Realms, Rest}) ->
     Blocks = blocks(lists:reverse(Templates)),
     CellBlocks = cell_blocks(Packed),
     Parts = Blocks
-        ++ [{NextId, changes(Shapes, StartShapes), changes(Realms, StartRealms),
-             changes(Rest, StartRest), length(CellBlocks)}
+        ++ [{NextId, arc_rt_saved_shapes_ffi:packed(Shapes, StartShapes, Cells),
+             changes(Realms, StartRealms), changes(Rest, StartRest), length(CellBlocks)}
             | CellBlocks],
     iolist_to_binary([?TAG, fingerprint(Build, Start),
                       part({?TERM_TAG, in_order(Values), length(Blocks)}),
@@ -74,7 +75,7 @@ decode(_, _, _) -> {error, malformed_binary}.
 unpack({StartCells, StartNext, StartShapes, StartRealms, StartRest}, Bytes) ->
     {Code, Last} = unpack_code(read_part(Bytes)),
     {{NextId, Shapes, Realms, Rest, Blocks}, More} = read_part(Last),
-    Shapes1 = with_changes(StartShapes, Shapes),
+    Shapes1 = arc_rt_saved_shapes_ffi:unpacked(Shapes, StartShapes),
     Realms1 = with_changes(StartRealms, Realms),
     Unpack = fun
         ({Id, Changes}, {Arena, Seen}) when Id < StartNext ->
