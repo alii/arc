@@ -91887,9 +91887,9 @@ class HTTPParser extends AsyncWrap {
   }
 
   // `ours` is whether the buffer came from a handle, so nobody else can change
-  // it. Then what a callback leaves to process.nextTick runs before the next
-  // callback, except for the one that gets the headers, as in node. It gives
-  // undefined when it has to go on after that
+  // it. Then what a callback for more headers or a piece of the body leaves to
+  // process.nextTick runs before the next callback, as in node. It gives undefined
+  // when it has to go on after that
   read(buffer, at, ours) {
     const state = this[kState];
     if (state.paused) return parseError(at, \"HPE_PAUSED\", \"Paused\");
@@ -91914,7 +91914,7 @@ class HTTPParser extends AsyncWrap {
         if (wrong !== undefined) return wrong;
         // closed or started again by a callback
         if (state.parser !== state.told) return at;
-        if (ours && kind !== kHeadersEnded) {
+        if (ours && (kind === kBody || kind === kMoreHeaders)) {
           state.at = at;
           return undefined;
         }
