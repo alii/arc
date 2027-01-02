@@ -70,6 +70,10 @@
                  St;
              _ -> arc_rt_obj_ffi:with_free_index(St, Cells, Proto, Idx)
          end)).
+-define(IS_TYPED_ARRAY(Cell),
+        (element(1, Cell) =:= ?STYPEDARRAY_TAG
+         orelse element(1, Cell) =:= ?SOBJECT_TAG
+         andalso element(1, element(?SOBJECT_KIND, Cell)) =:= ?TYPEDARRAYOBJ_TAG)).
 %% arena marker for a freed cell id
 -define(STORE_FREE_CELL, js_free).
 

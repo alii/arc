@@ -10,16 +10,18 @@
 -include("arc_rt_layout.hrl").
 
 -compile({inline, [with_cells/2, shape_of/2, item/3, plain_entry/4, with_cells_copied/4,
-                   takes_write/5]}).
+                   takes_write/5, as_items/3]}).
 
 %% an index takes its place by this among names, which go by their seqs
 -define(BEFORE_NAMES(Idx), ((Idx) - (1 bsl 33))).
+%% up to this many next to an array's elements are looked at first
+-define(FEW_NAMES, 9).
 
 %% object spread onto a fresh literal
 copy(St, TId, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(TId) ->
     Cells = element(?AGENT_CELLS, St),
     Target = arc_rt_arena_ffi:get(TId, Cells),
-    Source = arc_rt_arena_ffi:get(SId, Cells),
+    Source = as_items(St, SId, arc_rt_arena_ffi:get(SId, Cells)),
     case same_but_proto(St, bare_proto(Target), Source) of
         miss ->
             case numbers_onto(Target, Source) of
@@ -300,7 +302,7 @@ in_order(Pairs, _) -> [X || {_, X} <- lists:keysort(1, Pairs)].
 assign(St, To, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(To) ->
     Cells = element(?AGENT_CELLS, St),
     Target = arc_rt_arena_ffi:get(To, Cells),
-    Source = arc_rt_arena_ffi:get(SId, Cells),
+    Source = as_items(St, SId, arc_rt_arena_ffi:get(SId, Cells)),
     Whole = case {Target, Source} of
         %% with a gap at its end the source is longer than what it makes of an empty array
         {{?SARRAY_TAG, {}, Proto}, {?SARRAY_TAG, Items, _}} ->
@@ -506,7 +508,7 @@ keys(St, Id) when ?IS_HANDLE(Id) ->
         Cell when ?IS_SHAPED(Cell) ->
             {Names, St1} = names(St, Cell),
             array_of(St1, Names);
-        Cell -> array_from(St, items(keys, Cell))
+        Cell -> array_from(St, items(keys, as_items(St, Id, Cell)))
     end;
 keys(_, _) -> not_plain.
 
@@ -526,7 +528,7 @@ values(St, Id) when ?IS_HANDLE(Id) ->
                 true -> array_of(St, Items);
                 false -> array_from(St, items(values, Cell))
             end;
-        Cell -> array_from(St, items(values, Cell))
+        Cell -> array_from(St, items(values, as_items(St, Id, Cell)))
     end;
 values(_, _) -> not_plain.
 
@@ -545,7 +547,7 @@ rows(St, Id) when ?IS_HANDLE(Id) ->
         Cell when ?IS_SHAPED(Cell) ->
             [{arc_rt_js_string_ffi:from_text(Text), V}
              || {{?KEY_NAMED, _, Text}, V} <- all_pairs(St, Cell)];
-        Cell -> items(entries, Cell)
+        Cell -> items(entries, as_items(St, Id, Cell))
     end;
 rows(_, _) -> miss.
 
@@ -554,6 +556,11 @@ array_of_rows(St, Pairs) ->
                                    element(?AGENT_NEXT_ID, St), []),
     array_of(setelement(?AGENT_NEXT_ID, with_cells(St, Cells), Next),
              arc_tree_array_ffi:from_list(Rows)).
+
+%% what there is to go through, which for a typed array is made here
+as_items(St, Id, Cell) when ?IS_TYPED_ARRAY(Cell) ->
+    arc_rt_typed_elements_ffi:as_items(St, Id, Cell);
+as_items(_, _, Cell) -> Cell.
 
 %% the keys, values or both of what Object.keys lists, where no getter has to run
 items(What, {?SARRAY_TAG, Items, _}) -> in_slots(arc_tree_array_ffi:to_list(Items), 0, What);
@@ -580,7 +587,18 @@ items(_, Cell) when element(1, Cell) =:= ?SCLOSURE_TAG; element(1, Cell) =:= ?SP
                     element(1, Cell) =:= ?SGENERATOR_TAG; element(1, Cell) =:= ?SBUFFER_TAG -> [];
 items(_, _) -> miss.
 
-sorted_items(What, Props, Elems) ->
+%% the numbers come first, and those among the elements are in order already
+sorted_items(What, Props, Elems) when ?IS_DENSE(Elems), map_size(Props) < ?FEW_NAMES ->
+    Slots = maps:to_list(Props),
+    case lists:any(fun({Slot, _}) -> ?IS_INDEX_SLOT(Slot) end, Slots)
+         orelse in_entries(Slots, What, map_size(Props), []) of
+        true -> all_sorted(What, Props, Elems);
+        miss -> miss;
+        Named -> items(What, {?SOBJECT_TAG, ?ORDINARY, ?NONE, #{}, Elems, true}) ++ Named
+    end;
+sorted_items(What, Props, Elems) -> all_sorted(What, Props, Elems).
+
+all_sorted(What, Props, Elems) ->
     Found = [{?BEFORE_NAMES(I), item(What, I, V)} || {I, V} <- arc_rt_elements_ffi:numbered(Elems)],
     in_entries(maps:to_list(Props), What, map_size(Props) + length(Found), Found).
 
@@ -794,10 +812,15 @@ loop(St0, Obj) ->
                 true -> {[{for_in, Obj, ?ITEM_COUNT(Items)} | 0], St};
                 false -> loop_over(Obj, for_in(St, Obj))
             end;
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_SHIFTED, Off, Items}, _}
-          when Props =:= #{} ->
-            case lists_nothing(St, Cells, Proto)
-                 andalso arc_tree_array_ffi:range_list(Items, Off, Len) =/= ?NONE of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, _} when ?IS_DENSE(Els) ->
+            case all_hidden(maps:values(Props)) andalso lists_nothing(St, Cells, Proto)
+                 andalso are_set(Els, Len) of
+                true -> {[{for_in, Obj, Len} | 0], St};
+                false -> loop_over(Obj, for_in(St, Obj))
+            end;
+        {?STYPEDARRAY_TAG, _, _, _, Len, Proto} = View ->
+            case lists_nothing(St, Cells, {?SOME, Proto})
+                 andalso arc_rt_buffer_ffi:has_index(Cells, View, 0) of
                 true -> {[{for_in, Obj, Len} | 0], St};
                 false -> loop_over(Obj, for_in(St, Obj))
             end;
@@ -855,6 +878,12 @@ places([{_, {?MOVED, _, _, _}} | _], _, _) -> false;
 places([_ | Rest], Most, Found) -> places(Rest, Most, Found);
 places([], Most, Found) -> in_order(Found, Most).
 
+%% whether all of the first Len indices have an element
+are_set({?ELEMS_DENSE, Items}, Len) ->
+    ?ITEM_COUNT(Items) =:= Len andalso arc_tree_array_ffi:is_whole(Items);
+are_set({?ELEMS_SHIFTED, Off, Items}, Len) ->
+    arc_tree_array_ffi:range_list(Items, Off, Len) =/= ?NONE.
+
 loop_over(Obj, {plain_keys, Keys, St}) -> {listed(St, Obj, Keys), St};
 loop_over(_, miss) -> miss.
 
@@ -905,8 +934,7 @@ next_listed(Cells, [{_, Obj, Size} = Who | I]) when is_integer(I), I < Size ->
     Cell = arc_rt_arena_ffi:get(Obj, Cells),
     Has = case Cell of
         {?SARRAY_TAG, Items, _} -> arc_tree_array_ffi:get_or_hole(I, Items) =/= ?ELEMS_HOLE;
-        {?SOBJECT_TAG, _, _, _, {?ELEMS_SHIFTED, Off, Items}, _} ->
-            arc_tree_array_ffi:get_or_hole(Off + I, Items) =/= ?ELEMS_HOLE;
+        {?SOBJECT_TAG, _, _, _, Els, _} -> ?ELEM_AT(Els, I) =/= ?ELEMS_HOLE;
         _ -> false
     end orelse may_have(Cells, Cell, {?KEY_INDEX, I}, ?MAX_PROTO_HOPS),
     case Has of
@@ -924,14 +952,22 @@ may_have(Cells, Cell, K, Fuel) ->
             has_slot(Cell, K) orelse may_inherit(Cells, ?SHAPED_PROTO(Cell), K, Fuel - 1);
         {?SARRAY_TAG, Items, Proto} ->
             has_element({?ELEMS_DENSE, Items}, K) orelse may_inherit(Cells, Proto, K, Fuel - 1);
+        {?SOBJECT_TAG, Kind, _, _, _, _}
+          when element(1, Kind) =:= ?TYPEDARRAYOBJ_TAG, element(1, K) =:= ?KEY_INDEX ->
+            arc_rt_buffer_ffi:has_index(Cells, Kind, element(2, K));
         {?SOBJECT_TAG, Kind, Proto, Props, Els, _} ->
             arc_rt_prop_map_ffi:has_key(Props, K) orelse has_element(Els, K)
                 orelse (is_tuple(Kind) andalso may_hold_more(Kind, K))
                 orelse may_inherit(Cells, Proto, K, Fuel - 1);
+        {?STYPEDARRAY_TAG, _, _, _, _, _} when element(1, K) =:= ?KEY_INDEX ->
+            arc_rt_buffer_ffi:has_index(Cells, Cell, element(2, K));
+        {?STYPEDARRAY_TAG, _, _, _, _, Proto} -> may_inherit(Cells, {?SOME, Proto}, K, Fuel - 1);
         _ -> true
     end.
 
 %% whether an object of a kind can have K where neither its props nor its elements tell
+may_hold_more({?ARGUMENTSOBJ_TAG, _, _}, _) -> false;
+may_hold_more({?STRINGOBJ_TAG, Text}, {?KEY_INDEX, I}) -> I < arc_rt_js_string_ffi:length(Text);
 may_hold_more(Kind, {?KEY_INDEX, _}) -> not arc_rt_obj_ffi:index_writes_pass(Kind);
 may_hold_more(Kind, _) ->
     element(1, Kind) =:= ?PROXYOBJ_TAG orelse element(1, Kind) =:= ?MODULENS_TAG.
