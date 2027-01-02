@@ -103,7 +103,7 @@ pub fn new(hooks: HostHooks) -> Store {
       promise_hook: None,
       waiters: [],
       tz_zones: dict.new(),
-      date_formatters: [],
+      formatters: types.Formatters(dates: [], made: []),
       checked_subject: types.mk_string(""),
       json_keys: dict.new(),
       run_major_live: 0,

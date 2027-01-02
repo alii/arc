@@ -2269,6 +2269,35 @@ pub type Rejection {
   Rejection(promise: Int, context: JsVal)
 }
 
+/// formatters worth keeping, newest first and only a few of each
+pub type Formatters {
+  Formatters(
+    // making one costs as much as some fifty uses of it
+    dates: List(#(DateTimePattern, date_time.Formatter)),
+    made: List(#(FormatterRequest, IntlData)),
+  )
+}
+
+/// all that a formatter was made from. Two equal ones give equal formatters
+pub type FormatterRequest {
+  FormatterRequest(
+    use_: FormatterUse,
+    locales: List(String),
+    options: Option(Cell),
+    // the cell that the options inherit from
+    inherited: Option(Cell),
+    time_zone: time_zone.TimeZone,
+  )
+}
+
+/// what reads the options, which decides what it makes of those left out
+pub type FormatterUse {
+  ForService(ConstructibleService)
+  ForLocaleDate
+  ForLocaleTime
+  ForLocaleDateTime
+}
+
 /// what was compiled for the closures of a function that waited
 pub type LazyCode {
   /// Just one of them, the function object at this id, has run it. Much of what
@@ -2338,9 +2367,7 @@ pub type StoreMeta {
     waiters: List(AsyncWaiter),
     // zones loaded through hooks.load_time_zone, by proper id
     tz_zones: Dict(String, time_zone.Zone),
-    // the last few date formatters, newest first. Making one costs as much as
-    // some fifty uses of it
-    date_formatters: List(#(DateTimePattern, date_time.Formatter)),
+    formatters: Formatters,
     // the long string a regexp last ran on, known to be well formed. It takes
     // a look at all of a string's text to make its value
     checked_subject: JsVal,

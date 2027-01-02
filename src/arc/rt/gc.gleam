@@ -106,7 +106,7 @@ fn roots_with(
       promise_hook:,
       waiters:,
       tz_zones: _,
-      date_formatters: _,
+      formatters: _,
       checked_subject: _,
       json_keys: _,
       run_major_live: _,
