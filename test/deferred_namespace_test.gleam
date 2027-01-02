@@ -6,7 +6,7 @@ import arc/module/loader
 import arc/rt/builtins as rt_builtins
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
-import arc/rt/types.{type Handle, StringKey, mk_object, mk_string, mk_undefined}
+import arc/rt/types.{type Handle, mk_object, mk_string, mk_undefined}
 import gleam/dict
 import gleam/option.{Some}
 import rt_helpers
@@ -93,7 +93,7 @@ pub fn a_host_evaluates_deferred_modules_itself_test() {
       let #(read, ctx) =
         host.function(ctx, "read", 0, fn(ctx, _args, _this) {
           let #(value, agent) =
-            rt_obj.get_prop(ctx.agent, mk_object(lazy), StringKey(named("x")))
+            rt_obj.get_prop(ctx.agent, mk_object(lazy), named("x"))
           #(Ok(value), host.Context(..ctx, agent:))
         })
       host.call(ctx, read, mk_undefined(), [])

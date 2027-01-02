@@ -350,6 +350,6 @@ copy(_, _, _, S) -> trap(memory_out_of_bounds, S).
 
 %% that many more bytes at the end, for a whole number of blocks
 with_zeros(Blocks, 0) -> Blocks;
-with_zeros({}, Size) -> arc_rt_buffer_ffi:zeros(Size);
+with_zeros({}, Size) -> arc_rt_buffer_ffi:zero_blocks(Size);
 with_zeros(Blocks, Size) ->
     ?TREE:append_list(Blocks, lists:duplicate(Size bsr 10, <<0:8192>>)).

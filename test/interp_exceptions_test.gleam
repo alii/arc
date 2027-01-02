@@ -273,7 +273,7 @@ pub fn bytecode_throw_through_native_frame_test() {
   assert st.frames == []
   assert st.call_depth == 0
   assert eval_string(
-      "var r = []; try { [3, 1, 2].sort(function (a, b) { [0].forEach(function () { if (a === 1) throw 'deep' }); return a - b }) } catch (e) { r.push(e) } r.join()",
+      "var r = []; try { [3, 1, 2].sort(function (a, b) { [0].forEach(function () { if (a === 1 || b === 1) throw 'deep' }); return a - b }) } catch (e) { r.push(e) } r.join()",
     )
     == "deep"
 }

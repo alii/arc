@@ -55,7 +55,7 @@ import arc/rt/types.{
   GlobalN, HostFn, HostFnEntry, IntlN, IteratorN, JInt, JNan, JPosInf, JsOps,
   JsonN, KHandle, MapN, MathN, NumberConstructor, NumberN, NumberObj, ObjectN,
   PromiseN, PromiseRejectFn, PromiseResolveFn, ProxyN, Realm, ReflectN, RegExpN,
-  ReturnThis, SetN, Store, StringConstructor, StringKey, StringN, StringObj,
+  ReturnThis, SetN, Store, StringConstructor, StringN, StringObj,
   SymbolConstructor, SymbolN, TemporalN, Test262N, TypedArrayN, WeakN, WeakRefN,
   classify, mk_number, mk_object, mk_undefined, plain_object,
 }
@@ -67,32 +67,41 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 
 pub fn new_agent(hooks: HostHooks) -> Agent {
-  let st = {
-    use <- shared_start
-    let #(_realm, st) = init_realm(seed_ops(rt_store.new_agent(hooks)))
-    rt_gc.keep_all(st)
-  }
-  seed_ops(rt_store.with_hooks(st, hooks))
+  seed_ops(rt_store.with_hooks(start(hooks), hooks))
 }
+
+fn start(hooks: HostHooks) -> Agent {
+  {
+    use <- shared_start
+    let #(realm, st) = init_realm(seed_ops(rt_store.new_agent(hooks)))
+    let regexp_statics =
+      types.no_legacy_statics(types.handle_id(realm.regexp.constructor))
+    Agent(..st, regexp_statics:)
+    |> rt_store.pin_root(realm.id)
+    |> known_from_the_start
+    |> rt_gc.keep_all
+  }
+}
+
+@external(erlang, "arc_rt_iteration_ffi", "known_from_the_start")
+fn known_from_the_start(st: Agent) -> Agent
 
 // every agent starts out the same, so where the vm can share a term between
 // processes this makes it once. the hooks and ops are for the caller to fill in
 @external(erlang, "arc_rt_store_ffi", "shared_start")
 fn shared_start(make: fn() -> Agent) -> Agent
 
-// allocation order matters for prototype wiring
+// allocation order matters for prototype wiring. Functions name the realm by its
+// cell, which comes first and gets what was made at the end
 fn init_realm(st: Agent) -> #(Realm, Agent) {
-  let id =
-    dict.fold(st.store.meta.realms, st.realm.id + 1, fn(next, known, _realm) {
-      int.max(next, known + 1)
-    })
+  let #(id, st) = rt_store.cell_new(st, rt_store.realm_cell(st.realm))
   let #(object_proto, st) = common.alloc_proto(st, None, prop_map.new())
   let #(#(function, throw_type_error), st) =
     b_function.init(st, object_proto, id)
   let fn_proto = function.prototype
   let fn_ctor = function.constructor
   let #(object, st) = b_object.init(st, object_proto, fn_proto)
-  let #(array, st) = b_array.init(st, object_proto, fn_proto)
+  let #(#(array, array_values), st) = b_array.init(st, object_proto, fn_proto)
   let #(errors, st) = b_error.init(st, object_proto, fn_proto, id)
   let #(math, st) = b_math.init(st, object_proto, fn_proto)
   let #(json, st) = b_json.init(st, object_proto, fn_proto, id)
@@ -106,6 +115,7 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
   let #(symbol, st) = b_symbol.init(st, object_proto, fn_proto)
   let #(bigint, st) = b_bigint.init(st, object_proto, fn_proto)
   let #(regexp, st) = b_regexp.init(st, object_proto, fn_proto)
+  let #(regexp_props, st) = b_regexp.instance_properties(st)
   let #(date, st) = b_date.init(st, object_proto, fn_proto)
   let #(promise, st) = b_promise.init(st, object_proto, fn_proto)
   let #(iters, st) = b_iterator.init(st, object_proto, fn_proto)
@@ -258,85 +268,33 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
         function_proto: Some(function.prototype),
         async_proto: Some(async_fn.prototype),
         constructor_birth: types.BirthPending(Some(object.prototype)),
+        array_values:,
+        throw_type_error: types.mk_object(throw_type_error),
+        promise_proto: Some(promise.prototype),
+        map_proto: Some(map.prototype),
+        set_proto: Some(set.prototype),
+        regexp_props:,
       ),
       regexp_string_iter_proto: iters.regexp_string_iter_proto,
+      template_objects: dict.new(),
     )
-  let st = list.fold(realm_handles(realm), st, rt_store.pin_root)
-  let realms = dict.insert(st.store.meta.realms, id, realm)
-  let st = rt_store.with_meta(st, types.StoreMeta(..st.store.meta, realms:))
-  let st = Agent(..st, realm:, globals: dict.new())
-  #(realm, st)
+  let st = rt_store.cell_set(st, id, rt_store.realm_cell(realm))
+  let meta = st.store.meta
+  let st =
+    rt_store.with_meta(st, types.StoreMeta(..meta, realms: [id, ..meta.realms]))
+  #(realm, Agent(..st, realm:, globals: dict.new()))
 }
 
-// must stay exhaustive over the realm record fields
-fn realm_handles(r: Realm) -> List(Handle) {
-  let pair = fn(bt: BuiltinPair) { [bt.prototype, bt.constructor] }
-  let typed_arrays =
-    dict.fold(r.typed_arrays.by_kind, [], fn(acc, _kind, bt) {
-      [bt.prototype, bt.constructor, ..acc]
-    })
-  list.flatten([
-    pair(r.object),
-    pair(r.function),
-    pair(r.array),
-    pair(r.string),
-    pair(r.number),
-    pair(r.boolean),
-    pair(r.symbol),
-    pair(r.bigint),
-    pair(r.error),
-    pair(r.type_error),
-    pair(r.reference_error),
-    pair(r.range_error),
-    pair(r.syntax_error),
-    pair(r.eval_error),
-    pair(r.uri_error),
-    pair(r.aggregate_error),
-    pair(r.suppressed_error),
-    pair(r.map),
-    pair(r.set),
-    pair(r.weak_map),
-    pair(r.weak_set),
-    pair(r.date),
-    pair(r.regexp),
-    pair(r.promise),
-    pair(r.proxy),
-    pair(r.array_buffer),
-    pair(r.shared_array_buffer),
-    pair(r.data_view),
-    pair(r.iterator),
-    pair(r.generator),
-    pair(r.generator_fn),
-    pair(r.async_fn),
-    pair(r.async_gen),
-    typed_arrays,
-    [
-      r.math,
-      r.json,
-      r.reflect,
-      r.console,
-      r.atomics,
-      r.iterator_proto,
-      r.array_iter_proto,
-      r.string_iter_proto,
-      r.map_iter_proto,
-      r.set_iter_proto,
-      r.async_iterator_proto,
-      r.async_from_sync_proto,
-      r.iterator_helper_proto,
-      r.wrap_for_valid_proto,
-      r.regexp_string_iter_proto,
-      r.throw_type_error,
-      r.global_object,
-    ],
-  ])
-}
-
+/// a realm besides the running one. It goes once nothing names it any more
 pub fn create_realm(st: Agent) -> #(Realm, Agent) {
-  let origin = st.realm
-  let #(realm, st) = init_realm(Agent(..st, realm: types.unset_realm()))
-  #(realm, Agent(..st, realm: origin, globals: dict.new()))
+  let #(realm, st) = copied(start(st.store.meta.hooks), st)
+  let meta = st.store.meta
+  let realms = [realm.id, ..meta.realms]
+  #(realm, rt_store.with_meta(st, types.StoreMeta(..meta, realms:)))
 }
+
+@external(erlang, "arc_rt_copied_realm_ffi", "copied")
+fn copied(start: Agent, st: Agent) -> #(Realm, Agent)
 
 pub fn seed_ops(st: Agent) -> Agent {
   let store = st.store
@@ -354,11 +312,16 @@ pub fn seed_ops(st: Agent) -> Agent {
           interpreter_not_linked("call_bytecode")
         },
         prepare_call: fn(_, _, _, _) { interpreter_not_linked("prepare_call") },
+        sorted: fn(_, _, _) { interpreter_not_linked("sorted") },
         settle: fn(_, _) { interpreter_not_linked("settle") },
         construct_bytecode: fn(_, _, _, _) {
           interpreter_not_linked("construct_bytecode")
         },
         resume_frame: fn(_, _, _) { interpreter_not_linked("resume_frame") },
+        resume_async: fn(_, _, _, _, _) { None },
+        resume_asyncgen: fn(_, _, _, _) { None },
+        take_from_generator: fn(_, _, _, _, _, _, _, _) { None },
+        resume_turns: fn(st) { st },
       ),
     ),
   )
@@ -509,7 +472,6 @@ fn alloc_global_object(
         common.named_props(props),
       ),
     )
-  let st = rt_store.pin_root(st, global_h)
   let #(self_prop, st) = rt_store.builtin_property(st, mk_object(global_h))
   let st = common.add_named_property(st, global_h, "globalThis", self_prop)
   #(global_h, st)
@@ -526,19 +488,19 @@ pub fn plain_answer(
   args: List(JsVal),
 ) -> Option(JsVal) {
   case token, args {
-    StringN(types.StringPrototypeCharCodeAt), [idx] ->
-      b_string.plain_char_code_at(this, idx)
     WeakN(types.WeakMapGet), [key] -> weak.plain_map_get(st, this, key)
     WeakN(types.WeakMapHas), [key] -> weak.plain_map_has(st, this, key)
     MapN(types.MapGetSize), [] -> b_map.plain_size(st, this)
     SetN(types.SetGetSize), [] -> b_set.plain_size(st, this)
-    ArrayN(types.ArrayPrototypeIncludes), [search] ->
-      b_array.plain_includes(st, this, search)
-    ArrayN(types.ArrayPrototypeIndexOf), [search] ->
-      b_array.plain_index_of(st, this, search)
-    ArrayN(types.ArrayIsArray), [v] -> b_array.plain_is_array(st, v)
-    TypedArrayN(types.TypedArrayGetLength), [] ->
-      typed_array.plain_length(st, this)
+    ArrayN(types.ArrayPrototypeIncludes), _ ->
+      b_array.plain_includes(st, this, args)
+    ArrayN(types.ArrayPrototypeIndexOf), _ ->
+      b_array.plain_index_of(st, this, args)
+    TypedArrayN(types.TypedArrayGetLength as getter), []
+    | TypedArrayN(types.TypedArrayGetByteLength as getter), []
+    | TypedArrayN(types.TypedArrayGetByteOffset as getter), []
+    | TypedArrayN(types.TypedArrayGetBuffer as getter), []
+    -> typed_array.plain_getter(st, getter, this)
     DateN(n), _ -> b_date.plain_answer(st, n, this)
     _, _ -> None
   }
@@ -576,18 +538,20 @@ pub fn dispatch_native(
         types.ArrayPrototypeToSorted -> array_sort.to_sorted(st, this, args)
         types.ArrayFrom -> array_from.from(st, this, args)
         types.ArrayOf -> array_from.of(st, this, args)
+        types.ArrayPrototypeJoin ->
+          b_array.dispatch(st, n, this, args) |> list_made(n)
         _ -> b_array.dispatch(st, n, this, args)
       }
-    StringN(n) -> b_string.dispatch(st, n, this, args)
+    StringN(n) -> b_string.dispatch(st, n, this, args) |> string_made(n)
     NumberN(n) -> b_number.dispatch(st, n, this, args)
     BooleanN(n) -> b_boolean.dispatch(st, n, this, args)
     SymbolN(n) -> b_symbol.dispatch(st, n, this, args)
     BigIntN(n) -> b_bigint.dispatch(st, n, this, args)
     MathN(n) -> b_math.dispatch(st, n, this, args)
-    JsonN(n) -> b_json.dispatch(st, n, this, args)
+    JsonN(n) -> b_json.dispatch(st, n, this, args) |> text_made(n)
     ReflectN(n) -> b_reflect.dispatch(st, n, this, args)
     ConsoleN(n) -> b_console.dispatch(st, n, this, args)
-    GlobalN(n) -> global_fns.dispatch(st, n, this, args)
+    GlobalN(n) -> global_fns.dispatch(st, n, this, args) |> global_made(n)
     DateN(n) -> b_date.dispatch(st, n, this, args)
     RegExpN(n) ->
       case n {
@@ -680,14 +644,12 @@ pub fn dispatch_native_construct(
     }
     StringN(StringConstructor) -> {
       let #(s, st) = case args {
-        [] -> #("", st)
-        [v, ..] -> rt_val.to_string(st, v)
+        [] -> #(types.mk_string(""), st)
+        [v, ..] -> rt_val.to_js_string(st, v)
       }
       let #(proto, st) =
-        rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-          r.string.prototype
-        })
-      realm_ops.alloc_object(st, StringObj(s), proto)
+        rt_call.instance_proto(st, new_target, fn(r) { r.string })
+      realm_ops.alloc_instance(st, StringObj(s), proto)
     }
     NumberN(NumberConstructor) -> {
       let #(v, st) =
@@ -697,10 +659,8 @@ pub fn dispatch_native_construct(
         _ -> JInt(0)
       }
       let #(proto, st) =
-        rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-          r.number.prototype
-        })
-      realm_ops.alloc_object(st, NumberObj(n), proto)
+        rt_call.instance_proto(st, new_target, fn(r) { r.number })
+      realm_ops.alloc_instance(st, NumberObj(n), proto)
     }
     BooleanN(BooleanConstructor) -> {
       let b = case args {
@@ -708,10 +668,8 @@ pub fn dispatch_native_construct(
         [v, ..] -> rt_val.to_boolean(v)
       }
       let #(proto, st) =
-        rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-          r.boolean.prototype
-        })
-      realm_ops.alloc_object(st, BooleanObj(b), proto)
+        rt_call.instance_proto(st, new_target, fn(r) { r.boolean })
+      realm_ops.alloc_instance(st, BooleanObj(b), proto)
     }
     SymbolN(SymbolConstructor) ->
       rt_val.throw_type_error(st, "Symbol is not a constructor")
@@ -750,6 +708,26 @@ fn require_handle(v: JsVal) -> Handle {
   }
 }
 
+// counts a long text that a builtin made towards the next collection
+@external(erlang, "arc_rt_string_ffi", "made")
+fn string_made(made: #(JsVal, Agent), by: types.StringNative) -> #(JsVal, Agent)
+
+@external(erlang, "arc_rt_string_ffi", "made")
+fn text_made(made: #(JsVal, Agent), by: types.JsonNative) -> #(JsVal, Agent)
+
+@external(erlang, "arc_rt_string_ffi", "made")
+fn list_made(made: #(JsVal, Agent), by: types.ArrayNative) -> #(JsVal, Agent)
+
+@external(erlang, "arc_rt_string_ffi", "made")
+fn global_made(made: #(JsVal, Agent), by: types.GlobalNative) -> #(JsVal, Agent)
+
+type Host {
+  ByHost
+}
+
+@external(erlang, "arc_rt_string_ffi", "made")
+fn host_made(made: #(JsVal, Agent), by: Host) -> #(JsVal, Agent)
+
 fn call_host_fn(
   st: Agent,
   id: Int,
@@ -760,7 +738,7 @@ fn call_host_fn(
   case dict.get(st.store.meta.host_fns, id) {
     Ok(HostFnEntry(call:)) ->
       case call(st, args, this, new_target) {
-        #(Ok(v), st) -> #(v, st)
+        #(Ok(v), st) -> host_made(#(v, st), ByHost)
         #(Error(thrown), st) -> rt_store.throw(st, thrown)
       }
     Error(Nil) ->
@@ -794,7 +772,7 @@ fn own_data_prototype(st: Agent, ctor: JsVal) -> #(Option(Handle), Agent) {
   case rt_val.handle_of(ctor) {
     None -> #(None, st)
     Some(h) -> {
-      let #(prop, st) = rt_obj.own_property(st, h, StringKey(names.prototype))
+      let #(prop, st) = rt_obj.own_property(st, h, names.prototype)
       case prop {
         Some(DataProperty(value:, ..)) -> #(rt_val.handle_of(value), st)
         _ -> #(None, st)

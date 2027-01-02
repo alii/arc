@@ -105,7 +105,7 @@ pub fn parse(
   source: String,
 ) -> Result(ParsedModule, GraphError) {
   let size = string.byte_size(source)
-  let lazy = size >= compile_task.few_bytes
+  let lazy = size >= compile_task.few_bytes_of_file
   let parse = case lazy {
     True -> parser.parse_module_lazily
     False -> parser.parse_module

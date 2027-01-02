@@ -104,6 +104,23 @@ pub fn a_kept_weak_map_forgets_keys_that_died_later_test() {
   assert seen == "'kept value'"
 }
 
+pub fn kept_weak_sets_and_registries_let_go_of_what_they_get_later_test() {
+  let weak =
+    "var met = new WeakSet(), gone = 0, watched = new FinalizationRegistry((n) => { gone += n });"
+  let #(_, eng) = run(small_engine(), shared <> weak)
+  let eng = engine.keep_forever(eng)
+  let held = live(eng)
+  let #(_, eng) =
+    run(
+      eng,
+      "var stays = {}; met.add(stays); (function () { for (var i = 0; i < 500; i++) { var it = { i: i }; met.add(it); watched.register(it, 1, it); } })(); 0",
+    )
+  let eng = full_gc(eng)
+  assert live(eng) < held + 100
+  let #(seen, _) = run(eng, "met.has(stays) + ' ' + gone")
+  assert seen == "'true 500'"
+}
+
 pub fn keeping_twice_moves_the_line_test() {
   let #(_, eng) = run(small_engine(), shared)
   let eng = engine.keep_forever(eng)

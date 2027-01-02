@@ -342,13 +342,13 @@ pub fn dead_weak_keys_do_not_pile_up_test() {
   assert dict.size(entries) < 2000
 }
 
-pub fn a_builtin_call_counts_towards_generator_depth_test() {
+pub fn a_step_of_a_generator_is_one_call_deep_test() {
   let out =
     eval_string(
       "let n = 0; function* r() { n++; yield r().next() }
        try { r().next() } catch (e) { n = e.name + n } n",
     )
-  assert out == "RangeError5000"
+  assert out == "RangeError10000"
 }
 
 pub fn a_value_a_caller_has_dropped_is_collected_test() {

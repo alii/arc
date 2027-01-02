@@ -37,7 +37,7 @@ const setId = (object, id) => ids.set(object, id);
 // the objects that node:vm made contexts of, with each one's realm
 const contexts = new WeakMap();
 // and who is asked when code in a realm imports something and has no origin
-const contextIds = new Map();
+const contextIds = new WeakMap();
 const main = { realm: native.realm(), ownJobs: false };
 let importDynamically;
 let fillMeta;
@@ -555,12 +555,8 @@ class ModuleWrap {
   }
 
   getModuleSourceObject() {
-    if (this.#sourceObject !== undefined) return this.#sourceObject;
-    const error = new SyntaxError(
-      `Source phase import object is not defined for module '${this.url}'`,
-    );
-    error.code = "ERR_SOURCE_PHASE_NOT_DEFINED";
-    throw error;
+    if (this.#sourceObject === undefined) throw new codes.ERR_SOURCE_PHASE_NOT_DEFINED(this.url);
+    return this.#sourceObject;
   }
 }
 

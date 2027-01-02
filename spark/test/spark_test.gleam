@@ -14,7 +14,8 @@ import gleam/pair
 import gleam/result
 import gleam/string
 import spark.{
-  type Runtime, DuplicateBuiltin, Finished, MissingDependency, Waiting, WakeIn,
+  type Prepared, type Runtime, DuplicateBuiltin, Finished, MissingDependency,
+  Waiting, WakeIn,
 }
 import spark/assertion
 import spark/async_hooks
@@ -40,26 +41,30 @@ import spark/encoding
 import spark/events
 import spark/facts.{
   type Facts, type Interface, BigEndian, Certificates, Cpu, Interface,
-  Interfaces, Load, Os, Process, User,
+  Interfaces, Load, Machine, Os, Process, User,
 }
 import spark/fetch
 import spark/fs
 import spark/global
 import spark/handles
+import spark/http
+import spark/http_binding
+import spark/http_parser
+import spark/https
 import spark/io.{
   type Answer, type Failure, type FileInfo, type Io, type ReplySlip, type Want,
-  AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
-  Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
-  CpuTime, Directory, Done, DropBody, Entries, Entry, Exit, Facts, Failure,
-  Fetch, File, FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf, Link,
-  Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf, NameServers,
-  Names, NextSignal, Number, Numbers, Offer, Open, ParentChannel, Pass, Priority,
-  Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath, Receive,
-  ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo, SetMode,
-  SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat, StatFs,
-  StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay, TimeZoneNames,
-  TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor, WatchSignal,
-  WindowSize, Write, WriteAt, Zone, ZoneRules,
+  AboutLoad, AboutMachine, AboutNetwork, AboutOs, AboutProcess, Accept, Access,
+  AnyFraction, Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure,
+  Connect, CpuTime, Directory, Done, DropBody, Entries, Entry, Exit, Facts,
+  Failure, Fetch, File, FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf,
+  Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf,
+  NameServers, Names, NextSignal, Number, Numbers, Offer, Open, ParentChannel,
+  Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath,
+  Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo,
+  SetMode, SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat,
+  StatFs, StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay,
+  TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor,
+  WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
 }
 import spark/minimatch
 import spark/module
@@ -76,6 +81,7 @@ import spark/readline
 import spark/readline_promises
 import spark/serdes
 import spark/stream
+import spark/stream_iter
 import spark/string_decoder
 import spark/structured_clone
 import spark/sys
@@ -92,6 +98,7 @@ import spark/web_streams
 import spark/webassembly
 import spark/worker_threads
 import spark/zlib
+import spark/zlib_iter
 
 @external(erlang, "spark_test_ffi", "main")
 pub fn main() -> Nil
@@ -155,6 +162,8 @@ fn builtins() -> List(Builtin(Nil)) {
     stream.builtin(),
     stream.promises_builtin(),
     stream.consumers_builtin(),
+    stream_iter.builtin(),
+    zlib_iter.builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
     util.types_builtin(),
@@ -168,6 +177,9 @@ fn builtins() -> List(Builtin(Nil)) {
     console.builtin(),
     diagnostics_channel.builtin(),
     module.builtin(),
+    https.builtin(),
+    http.builtin(),
+    http_binding.builtin(),
     vm.builtin(),
     contextify.builtin(),
     test_reporters.builtin(),
@@ -193,6 +205,7 @@ fn builtins() -> List(Builtin(Nil)) {
     worker_threads.builtin(),
     tty.builtin(),
     tls.builtin(),
+    ..http.parts()
   ]
 }
 
@@ -210,17 +223,24 @@ fn made_up_roots() -> Facts {
   )
 }
 
-fn made_up_os(platform: Platform) -> Facts {
-  Os(
+fn made_up_machine(platform: Platform) -> Facts {
+  Machine(
     platform:,
     arch: "pdp11",
+    endianness: BigEndian,
+    version: "v99.1.2",
+    versions: [#("node", "99.1.2"), #("spark", "0.1.0")],
+  )
+}
+
+fn made_up_os() -> Facts {
+  Os(
     release: "4th edition",
     version: "#1 a made up kernel",
     machine: "pdp11/70",
     hostname: "spark-host",
     homedir: "/usr/glenda",
     tmpdir: "/tmp/made-up",
-    endianness: BigEndian,
     parallelism: 3,
     user: User(
       uid: 1001,
@@ -259,8 +279,6 @@ fn made_up_process() -> Facts {
     argv: ["spark", "/app/main.cjs", "--flag"],
     argv0: "spark",
     cwd: "/work",
-    platform: Linux,
-    arch: "pdp11",
     pid: 4242,
     ppid: 4241,
     exec_path: "/bin/spark",
@@ -268,8 +286,6 @@ fn made_up_process() -> Facts {
     uid: 1001,
     gid: 100,
     umask: 0o022,
-    version: "v99.1.2",
-    versions: [#("node", "99.1.2"), #("spark", "0.1.0")],
   )
 }
 
@@ -514,6 +530,8 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     | Pass(..)
     | ReceivePassed(..)
     | NextSignal(..)
+    | io.Watch(..)
+    | io.NextChanges(..)
     | SetRawMode(..)
     | Configure(..)
     | BufferSize(..)
@@ -527,7 +545,8 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     TimeZoneNames -> Ok(Names([]))
     AnyFraction -> Ok(Fraction(0.25))
     AboutProcess -> Ok(Facts(made_up_process()))
-    AboutOs -> Ok(Facts(made_up_os(Linux)))
+    AboutMachine -> Ok(Facts(made_up_machine(Linux)))
+    AboutOs -> Ok(Facts(made_up_os()))
     TrustedRoots -> Ok(Facts(made_up_roots()))
     KindOf(fd: 1) -> Ok(Text("TTY"))
     KindOf(..) -> Ok(Text("FILE"))
@@ -720,6 +739,15 @@ fn runtime_answering(
   let assert Ok(rt) =
     spark.start(blank_engine(), builtins, io_answering(answer))
   rt
+}
+
+fn runtime_given(options: List(String)) -> Runtime(Nil) {
+  let assert Process(..) as about = made_up_process()
+  use want <- runtime_answering(builtins())
+  case want {
+    AboutProcess -> Ok(Facts(Process(..about, exec_argv: options)))
+    _ -> fake_answer(want)
+  }
 }
 
 fn node_runtime() -> Runtime(Nil) {
@@ -990,7 +1018,7 @@ const ask_everything =
 // the engine is traced along with spark, so this is about the two together
 pub fn a_program_sees_only_what_its_host_says_test() {
   let assert option.Some(zone) = posix_zone("MADE-5:45")
-  let assert Ok(compiled) = spark.compile(blank_engine())
+  let prepared = prepared(builtins())
   let host =
     io_answering(fn(want) {
       case want {
@@ -1005,7 +1033,7 @@ pub fn a_program_sees_only_what_its_host_says_test() {
     })
   let #(rt, asked) =
     asked_of_machine(fn() {
-      let assert Ok(rt) = spark.start_compiled(compiled, builtins(), host)
+      let assert Ok(rt) = spark.start_prepared(prepared, host)
       run_to_end(run_commonjs(rt, ask_everything))
     })
   assert asked == []
@@ -1084,10 +1112,13 @@ pub fn the_engine_writes_through_io_test() {
 pub fn declared_exports_match_the_module_test() {
   let public =
     list.filter(builtins(), fn(builtin) {
+      // as in a node that was built without openssl, this one only throws
       string.starts_with(builtin.specifier, "node:")
+      && builtin.specifier != "node:https"
     })
   // one program, so each module only loads once
-  use rt, builtin <- list.fold(public, node_runtime())
+  let rt = runtime_given(["--experimental-stream-iter"])
+  use rt, builtin <- list.fold(public, rt)
   let rt =
     run_commonjs(
       rt,
@@ -1193,6 +1224,33 @@ pub fn an_error_in_a_microtask_goes_the_same_way_test() {
     == [
       "promise", "uncaughtException thrown", "kept 0", "undefined",
       "rejection async",
+    ]
+}
+
+pub fn ticks_wait_after_an_error_that_was_handled_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      process.on('uncaughtException', (error) => out.push(error.message));
+      process.nextTick(() => { throw new Error('in a tick') });
+      process.nextTick(() => out.push('left over'));
+      Promise.resolve().then(() => out.push('job'));
+      setImmediate(() => {
+        out.push('immediate');
+        setTimeout(() => {
+          process.nextTick(() => out.push('tick of a timer'));
+          setImmediate(() => out.push('last'));
+          throw new Error('in a timer');
+        });
+      });
+      ",
+    )
+  // as node has it
+  assert out_lines(run_to_end(rt))
+    == [
+      "in a tick", "immediate", "left over", "job", "in a timer",
+      "tick of a timer", "last",
     ]
 }
 
@@ -1622,7 +1680,7 @@ pub fn os_constants_are_macos_numbers_on_darwin_test() {
     run_commonjs(
       runtime_answering([os.builtin()], fn(want) {
         case want {
-          AboutOs -> Ok(Facts(made_up_os(Darwin)))
+          AboutMachine -> Ok(Facts(made_up_machine(Darwin)))
           _ -> fake_answer(want)
         }
       }),
@@ -1632,6 +1690,39 @@ pub fn os_constants_are_macos_numbers_on_darwin_test() {
     == [
       "Darwin", "UV_UDP_REUSEADDR,dlopen,errno,signals,priority", "2,9,15,30,20",
       "29,,31", "2,13,35,62,66,79", "19,-20,8,4",
+    ]
+}
+
+// graceful-fs asks node:constants for hasOwnProperty as it loads
+pub fn constants_are_an_ordinary_object_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+        const constants = require('constants'), fs = require('fs');
+        out.push([constants.hasOwnProperty('O_SYMLINK'), constants.hasOwnProperty('O_RDONLY'), Object.isFrozen(constants)].join());
+        out.push([String(Object.getPrototypeOf(fs.constants)), constants.EEXIST, constants.SIGINT].join());
+      ",
+    )
+  assert out_lines(rt) == ["false,true,true", "null,17,2"]
+}
+
+// node never takes an empty path for the current folder
+pub fn an_empty_path_is_never_there_test() {
+  let rt = run_commonjs(node_runtime(), describe <> "
+        const fs = require('fs');
+        for (const name of ['statSync', 'readFileSync', 'rmSync']) out.push(describe(() => fs[name]('')));
+        out.push(describe(() => fs.mkdirSync('', { recursive: true })), fs.existsSync(''));
+      ")
+  let missing = "Error: ENOENT: no such file or directory, "
+  let keys = " '' errno,code,syscall,path"
+  assert out_lines(rt)
+    == [
+      missing <> "stat" <> keys,
+      missing <> "open" <> keys,
+      missing <> "lstat" <> keys,
+      missing <> "mkdir" <> keys,
+      "false",
     ]
 }
 
@@ -1800,9 +1891,14 @@ pub fn performance_now_moves_with_real_time_test() {
   assert out(run_to_end(rt)) == "'true'"
 }
 
-fn compiled_runtime(builtins: List(Builtin(Nil))) -> Runtime(Nil) {
-  let assert Ok(compiled) = spark.compile(blank_engine())
-  let assert Ok(rt) = spark.start_compiled(compiled, builtins, fake_io())
+fn prepared(builtins: List(Builtin(Nil))) -> Prepared(Nil) {
+  let assert Ok(prepared) =
+    spark.prepare(blank_engine(), builtins, made_up_machine(Linux))
+  prepared
+}
+
+fn prepared_runtime(builtins: List(Builtin(Nil))) -> Runtime(Nil) {
+  let assert Ok(rt) = spark.start_prepared(prepared(builtins), fake_io())
   rt
 }
 
@@ -1817,27 +1913,27 @@ const tour =
   require('process').nextTick(() => out.push('tick'));
 "
 
-pub fn a_runtime_from_compiled_js_behaves_like_a_started_one_test() {
+pub fn a_prepared_runtime_behaves_like_a_started_one_test() {
   let started = out_lines(run_to_end(run_commonjs(node_runtime(), tour)))
-  let from_compiled =
-    out_lines(run_to_end(run_commonjs(compiled_runtime(builtins()), tour)))
-  assert from_compiled == started
+  let from_prepared =
+    out_lines(run_to_end(run_commonjs(prepared_runtime(builtins()), tour)))
+  assert from_prepared == started
   assert list.length(started) == 10
 }
 
-pub fn saved_js_behaves_like_compiled_js_test() {
-  let assert Ok(compiled) = spark.compile(blank_engine())
-  let assert Ok(saved) = spark.save(compiled)
-  let assert Ok(loaded) = spark.load(saved)
-  let run_tour = fn(compiled) {
-    let assert Ok(rt) = spark.start_compiled(compiled, builtins(), fake_io())
+pub fn a_saved_runtime_behaves_like_the_prepared_one_test() {
+  let prepared = prepared(builtins())
+  let assert Ok(saved) = spark.save(prepared, build: <<>>)
+  let assert Ok(loaded) = spark.load(saved, builtins(), build: <<>>)
+  let run_tour = fn(prepared) {
+    let assert Ok(rt) = spark.start_prepared(prepared, fake_io())
     out_lines(run_to_end(run_commonjs(rt, tour)))
   }
-  assert run_tour(loaded) == run_tour(compiled)
+  assert run_tour(loaded) == run_tour(prepared)
 }
 
-pub fn compiling_installs_nothing_test() {
-  let rt = compiled_runtime([])
+pub fn preparing_installs_only_its_builtins_test() {
+  let rt = prepared_runtime([])
   assert run(rt, "typeof setTimeout + typeof TextEncoder + typeof performance").0
     == "'undefinedundefinedundefined'"
   let #(found, _) =
@@ -1845,10 +1941,10 @@ pub fn compiling_installs_nothing_test() {
   assert found == "'ReferenceError'"
 }
 
-pub fn runtimes_from_one_compiled_engine_share_no_state_test() {
-  let assert Ok(compiled) = spark.compile(blank_engine())
-  let assert Ok(first) = spark.start_compiled(compiled, builtins(), fake_io())
-  let assert Ok(second) = spark.start_compiled(compiled, builtins(), fake_io())
+pub fn runtimes_from_one_prepared_share_no_state_test() {
+  let prepared = prepared(builtins())
+  let assert Ok(first) = spark.start_prepared(prepared, fake_io())
+  let assert Ok(second) = spark.start_prepared(prepared, fake_io())
   let first =
     run_commonjs(
       first,
@@ -1863,9 +1959,68 @@ pub fn runtimes_from_one_compiled_engine_share_no_state_test() {
   assert run(first, "mark").0 == "1"
 }
 
-pub fn a_builtin_with_its_own_source_works_from_compiled_js_test() {
+const who_am_i =
+  "
+  out.push(process.pid, process.argv[1], process.cwd(), process.env.NAME, process.execArgv.join());
+  out.push(Date.now(), process.hrtime()[0], performance.timeOrigin);
+  out.push(process.listenerCount('warning'));
+"
+
+pub fn a_prepared_runtime_asks_about_its_own_program_test() {
+  let about = made_up_process()
+  let assert Process(..) = about
+  let #(prepared, asked) =
+    asked_of_machine(fn() {
+      let prepared = prepared(builtins())
+      let assert Ok(saved) = spark.save(prepared, build: <<>>)
+      let assert Ok(loaded) = spark.load(saved, builtins(), build: <<>>)
+      [prepared, loaded]
+    })
+  assert asked == []
+  use prepared <- list.each(prepared)
+  use #(name, options, warns) <- list.each([
+    #("one", ["--no-warnings"], "0"),
+    #("two", [], "1"),
+  ])
+  let program =
+    Process(
+      ..about,
+      pid: string.length(name) * 100 + list.length(options),
+      argv: ["spark", "/" <> name],
+      cwd: "/home/" <> name,
+      env: [#("NAME", name)],
+      exec_argv: options,
+    )
+  let io =
+    io_answering(fn(want) {
+      case want {
+        AboutProcess -> Ok(Facts(program))
+        Clock -> Ok(Number(7_000_000_000))
+        TimeOfDay -> Ok(Number(1234))
+        _ -> fake_answer(want)
+      }
+    })
+  let assert Ok(rt) = spark.start_prepared(prepared, io)
+  let told = out_lines(run_commonjs(rt, who_am_i))
+  let assert Ok(started) = spark.start(blank_engine(), builtins(), io)
+  assert told == out_lines(run_commonjs(started, who_am_i))
+  assert told
+    == [
+      int.to_string(program.pid),
+      "/" <> name,
+      "/home/" <> name,
+      name,
+      string.join(options, ","),
+      "1234",
+      "7",
+      "1234",
+      warns,
+    ]
+}
+
+pub fn a_builtin_with_its_own_source_can_be_prepared_test() {
   let rt =
-    compiled_runtime([
+    prepared_runtime([
       timers.builtin(),
       script_builtin(
         "test:greeting",
@@ -2618,6 +2773,80 @@ pub fn buffer_generated_cases_match_node_test() {
     ]
 }
 
+const buffer_memory_script =
+  "
+const t = (name, f) => {
+  let r;
+  try { r = f(); } catch (e) { r = e.name + \" \" + e.code; }
+  out.push(name + \" \" + (r instanceof Uint8Array ? Array.from(r).join(\" \") : String(r)));
+};
+const b = Buffer.from(\"abcdefgh\");
+t(\"copy onto itself\", () => { b.copy(b, 2, 0, 6); return b; });
+t(\"copy onto itself, back\", () => { b.copy(b, 0, 3); return b; });
+t(\"parts share memory\", () => { const p = b.subarray(2, 5), q = p.slice(1); q.fill(\"xy\"); p.write(\"-\"); return b; });
+t(\"parts of parts\", () => b.subarray(-6, -1).subarray(-3).byteOffset - b.byteOffset);
+t(\"a copy has its own memory\", () => { const c = Buffer.from(b); c[0] = 1; return b[0] + \" \" + c[0]; });
+t(\"valueOf on a typed array\", () => Buffer.from(Object.assign(new Uint8Array([1]), { valueOf: () => \"text\" })).toString());
+t(\"valueOf on an array\", () => Buffer.from(Object.assign([1], { valueOf: () => \"text\" })).toString());
+t(\"valueOf of a class\", () => Buffer.from(new (class extends Uint8Array { valueOf() { return \"text\"; } })(2)).toString());
+t(\"array with holes\", () => Buffer.from([1, , 3]));
+t(\"array of other things\", () => Buffer.from([1.9, \"7\", -1, null, true, 256]));
+t(\"iterator left alone\", () => { const a = [1, 2]; a[Symbol.iterator] = () => { throw new Error(\"no\"); }; return Buffer.from(a); });
+t(\"no memory left\", () => { const g = Buffer.from(new ArrayBuffer(4)); structuredClone(g.buffer, { transfer: [g.buffer] }); return [g.length, JSON.stringify(g.toString()), JSON.stringify(g.toString(\"hex\", 0, 2)), g.equals(Buffer.alloc(0)), g.indexOf(\"a\"), g.subarray(1).length].join(); });
+t(\"16 bit target\", () => { const g = new Uint16Array(4); const n = Buffer.from([1, 2, 3, 4]).copy(g, 1); return n + \" \" + new Uint8Array(g.buffer).join(); });
+t(\"fill with a cut pattern\", () => Buffer.alloc(7, \"é€\"));
+t(\"fill with hex\", () => Buffer.alloc(5).fill(\"abcd\", 1, 4, \"hex\"));
+t(\"fill with nothing\", () => Buffer.alloc(3, 1).fill(\"zz\", \"hex\"));
+t(\"fill with no end\", () => Buffer.alloc(6).fill(\"ab\", 3, \"latin1\"));
+t(\"fill with a buffer\", () => Buffer.alloc(5).fill(Buffer.from([1, 2])));
+t(\"fill past the end\", () => Buffer.alloc(5).fill(1, 2, 9));
+t(\"write, encoding second\", () => { const g = Buffer.alloc(4); return g.write(\"abcdef\", \"hex\") + \" \" + g.join(); });
+t(\"write, encoding third\", () => { const g = Buffer.alloc(4); return g.write(\"abcdef\", 2, \"hex\") + \" \" + g.join(); });
+t(\"write no offset\", () => { const g = Buffer.alloc(4); return g.write(\"ab\", undefined, 1, \"hex\") + \" \" + g.join(); });
+t(\"write a cut character\", () => { const g = Buffer.alloc(4); return g.write(\"aé€\") + \" \" + g.join(); });
+t(\"write past the end\", () => Buffer.alloc(4).write(\"a\", 5));
+t(\"toString out of order\", () => JSON.stringify([b.toString(\"utf8\", 5, 2), b.toString(\"utf8\", -3, 2), b.toString(\"utf8\", 6, 99), b.toString(undefined, 1, 2)]));
+t(\"concat cut\", () => Buffer.concat([Buffer.from(\"abc\"), new Uint8Array([1, 2])], 4));
+t(\"concat own memory\", () => { const g = Buffer.from(\"ab\"), h = Buffer.concat([g]); h[0] = 0; return g; });
+t(\"big and zero\", () => { const g = Buffer.alloc(70000); g[69999] = 1; return [g.length, g[0], g.indexOf(1)].join(); });
+"
+
+// every expected line is what node prints for the same script
+pub fn buffer_memory_and_odd_arguments_match_node_test() {
+  let rt = run_commonjs(node_runtime(), buffer_memory_script)
+  assert out_lines(rt)
+    == [
+      "copy onto itself 97 98 97 98 99 100 101 102",
+      "copy onto itself, back 98 99 100 101 102 100 101 102",
+      "parts share memory 98 99 45 120 121 100 101 102",
+      "parts of parts 4",
+      "a copy has its own memory 98 1",
+      "valueOf on a typed array text",
+      "valueOf on an array text",
+      "valueOf of a class text",
+      "array with holes 1 0 3",
+      "array of other things 1 7 255 0 1 0",
+      "iterator left alone 1 2",
+      "no memory left TypeError undefined",
+      "16 bit target 4 0,1,2,3,4,0,0,0",
+      "fill with a cut pattern 195 169 226 130 172 195 169",
+      "fill with hex 0 171 205 171 0",
+      "fill with nothing TypeError ERR_INVALID_ARG_VALUE",
+      "fill with no end 0 0 0 97 98 97",
+      "fill with a buffer 1 2 1 2 1",
+      "fill past the end RangeError ERR_OUT_OF_RANGE",
+      "write, encoding second 3 171,205,239,0",
+      "write, encoding third 2 0,0,171,205",
+      "write no offset 2 97,98,0,0",
+      "write a cut character 3 97,195,169,0",
+      "write past the end RangeError ERR_OUT_OF_RANGE",
+      "toString out of order [\"\",\"bc\",\"ef\",\"c\"]",
+      "concat cut 97 98 99 1",
+      "concat own memory 97 98",
+      "big and zero 70000,0,69999",
+    ]
+}
+
 const buffer_numbers_script =
   "
 let seed = 777;
@@ -3027,9 +3256,18 @@ fn network_answer(want: Want) -> Result(Answer, Failure) {
   case want {
     Connect(from: option.None, to: io.Internet(host: "10.0.0.7", port: 7), ..) ->
       Ok(Number(40))
+    Connect(from: option.None, to: io.Internet(host: "10.0.0.8", port: 80), ..) ->
+      Ok(Number(41))
     Connect(from: option.None, ..) -> Error(Failure("ECONNREFUSED"))
     Connect(from: option.Some(fd), ..) -> Ok(Number(fd))
     BindDatagram(..) -> Ok(Number(50))
+    Offer(fd: 41, data:) -> {
+      note(text(data))
+      stash(41, <<
+        "HTTP/1.1 200 Fine\r\nX-Two: 2\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nmade \r\n2\r\nup\r\n0\r\nX-Sum: 1\r\n\r\n":utf8,
+      >>)
+      Ok(Number(bit_array.byte_size(data)))
+    }
     Offer(fd:, data:) -> {
       stash(fd, data)
       Ok(Number(bit_array.byte_size(data)))
@@ -3139,6 +3377,29 @@ pub fn name_servers_are_asked_through_the_wants_test() {
       ",
     )
     == ["EBADNAME", "192.0.2.1 300", "192.0.2.2 60", "queryMx ENODATA made.up"]
+}
+
+pub fn http_goes_through_the_wants_test() {
+  assert on_the_network(
+      "
+      const http = require('http');
+      const request = http.request({ host: '10.0.0.8', port: 80, path: '/there', method: 'POST', headers: { 'X-One': '1' } }, (response) => {
+        out.push(response.statusCode + ' ' + response.statusMessage, JSON.stringify(response.headers));
+        response.setEncoding('utf8');
+        response.on('data', (part) => out.push(part));
+        response.on('end', () => out.push(JSON.stringify(response.trailers)));
+      });
+      request.end('hello');
+      ",
+    )
+    == [
+      "200 Fine", "{\"x-two\":\"2\",\"transfer-encoding\":\"chunked\"}", "made ",
+      "up", "{\"x-sum\":\"1\"}",
+    ]
+  assert notes()
+    == [
+      "POST /there HTTP/1.1\r\nX-One: 1\r\nHost: 10.0.0.8\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\nhello",
+    ]
 }
 
 pub fn a_child_goes_through_the_wants_test() {
@@ -4602,6 +4863,37 @@ pub fn fs_reads_match_node_test() {
     ]
 }
 
+pub fn fs_watch_tells_what_the_embedder_saw_test() {
+  let answer = fn(want) {
+    case want {
+      io.Watch(path: "/dir") -> Ok(Number(80))
+      io.Watch(..) -> Error(Failure("ENOENT"))
+      io.NextChanges(fd: 80) ->
+        Ok(io.Changes([io.Changed(name: "a"), io.Renamed(name: "b")]))
+      Hangup(fd: 80) -> {
+        note("hangup")
+        Ok(Done)
+      }
+      _ -> fake_answer(want)
+    }
+  }
+  let rt =
+    runtime_answering(builtins(), answer)
+    |> run_commonjs(
+      "
+      const fs = require(\"fs\");
+      const watcher = fs.watch(\"/dir\", (type, name) => {
+        out.push(type + \" \" + name);
+        if (name === \"b\") watcher.close();
+      });
+      try { fs.watch(\"/nowhere\"); } catch (error) { out.push(error.code + \" \" + error.syscall); }
+      ",
+    )
+    |> run_answering_with(answer)
+  assert out_lines(rt) == ["ENOENT watch", "change a", "rename b"]
+  assert notes() == ["hangup"]
+}
+
 pub fn a_file_read_is_a_want_the_embedder_answers_test() {
   let rt =
     run_commonjs(
@@ -4621,6 +4913,105 @@ pub fn a_file_read_is_a_want_the_embedder_answers_test() {
     })
   assert out_lines(run_answering(rt))
     == ["now: hello", "later: deep,inner.bin", "later: hello"]
+}
+
+const zlib_streams_script =
+  "
+const log = (...words) => out.push(words.join(\" \"));
+const zlib = require(\"zlib\");
+const { once } = require(\"events\");
+const pairs = {
+  Deflate: \"inflateSync\",
+  Gzip: \"gunzipSync\",
+  DeflateRaw: \"inflateRawSync\",
+  BrotliCompress: \"brotliDecompressSync\",
+  ZstdCompress: \"zstdDecompressSync\",
+};
+const words = [\"one \", \"two \", \"three \".repeat(4000), \"\", \"four\"];
+async function main() {
+  for (const [name, back] of Object.entries(pairs)) {
+    const stream = zlib[\"create\" + name]();
+    const made = [];
+    stream.on(\"data\", (piece) => made.push(piece));
+    const seen = [];
+    for (const word of words) {
+      stream.write(word);
+      await new Promise((done) => stream.flush(done));
+      const flush = name.startsWith(\"Brotli\")
+        ? zlib.constants.BROTLI_OPERATION_FLUSH
+        : name.startsWith(\"Zstd\")
+          ? zlib.constants.ZSTD_e_flush
+          : zlib.constants.Z_SYNC_FLUSH;
+      seen.push(zlib[back](Buffer.concat(made), { finishFlush: flush }).length);
+    }
+    stream.end(\"five\");
+    await once(stream, \"end\");
+    const all = Buffer.concat(made);
+    const text = zlib[back](all).toString();
+    log(name, seen.join(), text === words.join(\"\") + \"five\");
+
+    // one byte at a time, with little room
+    const reader = new zlib[name.replace(\"Compress\", \"\").replace(\"Zstd\", \"ZstdDecompress\").replace(\"Brotli\", \"BrotliDecompress\").replace(\"Deflate\", \"Inflate\").replace(\"Gzip\", \"Gunzip\")]({ chunkSize: 64 });
+    let length = 0;
+    reader.on(\"data\", (piece) => (length += piece.length));
+    for (const byte of all) reader.write(Buffer.from([byte]));
+    reader.end();
+    await once(reader, \"end\");
+    log(length);
+    for (const bad of [all.subarray(0, all.length - 1), Buffer.from(\"not compressed\")]) {
+      try {
+        log(zlib[back](bad).length);
+      } catch (error) {
+        log(error.code, error.errno, error.message);
+      }
+    }
+  }
+  const dictionary = Buffer.from(\"a word that both ends know\");
+  const packed = zlib.deflateSync(dictionary, { dictionary });
+  log(packed.length < 20, zlib.inflateSync(packed, { dictionary }).toString());
+  for (const other of [undefined, Buffer.from(\"another\")]) {
+    try {
+      zlib.inflateSync(packed, { dictionary: other });
+    } catch (error) {
+      log(error.code, error.message);
+    }
+  }
+  log(zlib.brotliDecompressSync(Buffer.from(\"G1MA4J0JNk6odze8JjNjo9MgZ3h68g0trEHK5vKCQw4cLpAXSUsp2AF7LwzDkA8TdpCV4BrZUx/sTJ0HNgo=\", \"base64\")).toString());
+}
+main();
+"
+
+// each line is what node prints for the same script. A stream that's flushed can be
+// read up to there, and one can be read a byte at a time
+pub fn zlib_streams_match_node_test() {
+  let rt = run_to_end(run_commonjs(node_runtime(), zlib_streams_script))
+  assert out_lines(rt)
+    == [
+      "Deflate 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "Z_DATA_ERROR -3 incorrect header check",
+      "Gzip 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "Z_DATA_ERROR -3 incorrect header check",
+      "DeflateRaw 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "Z_DATA_ERROR -3 invalid block type",
+      "BrotliCompress 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "ERR__ERROR_FORMAT_PADDING_2 -15 Decompression failed",
+      "ZstdCompress 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "ZSTD_error_prefix_unknown 10 Unknown frame descriptor",
+      "true a word that both ends know",
+      "Z_NEED_DICT Missing dictionary",
+      "Z_NEED_DICT Bad dictionary",
+      "the quick brown fox jumps over the lazy dog, and the government of the United States",
+    ]
 }
 
 const zlib_script =
@@ -4846,19 +5237,12 @@ fn zlib_answer(want: Want) -> Result(Answer, Failure) {
       note("start")
       Ok(Number(start_zlib(stream)))
     }
-    io.FeedZlib(fd:, data:, flush:) -> {
-      case bit_array.byte_size(data) > 50_000 {
+    io.FeedZlib(fd:, data:, is_last:) -> {
+      case bit_array.byte_size(data) > 400_000 {
         True -> note("much")
         False -> Nil
       }
-      feed_zlib(fd, data, flush)
-      |> result.map(Bytes)
-      |> result.map_error(Failure)
-    }
-    Configure(fd:, setting: io.ZlibParams(level:, strategy:)) -> {
-      note("params")
-      tune_zlib(fd, level, strategy)
-      Ok(Done)
+      feed_zlib(fd, data, is_last) |> result.map_error(Failure)
     }
     Hangup(fd:) -> {
       note("hangup")
@@ -4873,16 +5257,13 @@ fn zlib_answer(want: Want) -> Result(Answer, Failure) {
 fn start_zlib(stream: io.ZlibStream) -> Int
 
 @external(erlang, "spark_test_ffi", "feed_zlib")
-fn feed_zlib(fd: Int, data: BitArray, flush: Int) -> Result(BitArray, String)
-
-@external(erlang, "spark_test_ffi", "tune_zlib")
-fn tune_zlib(fd: Int, level: Int, strategy: Int) -> Nil
+fn feed_zlib(fd: Int, data: BitArray, is_last: Bool) -> Result(Answer, String)
 
 @external(erlang, "spark_test_ffi", "close_zlib")
 fn close_zlib(fd: Int) -> Nil
 
-// what comes out is node's. Each of these streams is handed over once, and let go
-// of at its end
+// what comes out is node's. Each stream that inflates is handed over once, and let
+// go of at its end
 pub fn a_long_compressed_stream_goes_through_the_wants_test() {
   let rt =
     runtime_answering(builtins(), zlib_answer)
@@ -4950,23 +5331,119 @@ pub fn a_long_compressed_stream_goes_through_the_wants_test() {
       "true",
     ]
   assert list.sort(notes(), string.compare)
-    == list.flatten([
-      list.repeat("hangup", 10),
-      ["params"],
-      list.repeat("start", 10),
-    ])
+    == list.append(list.repeat("hangup", 6), list.repeat("start", 6))
 }
 
-pub fn brotli_says_it_is_not_here_test() {
+fn piece_answer(want: Want) -> Result(Answer, Failure) {
+  let answer = zlib_answer(want)
+  case want, answer {
+    io.FeedZlib(..), Ok(Bytes(bytes)) ->
+      case bit_array.byte_size(bytes) {
+        0 -> Nil
+        size if size < 300_000 -> note("piece")
+        _ -> note("much")
+      }
+    _, _ -> Nil
+  }
+  answer
+}
+
+// 50 MB in 50 KB. A program that stops early or sets a limit never has more than a
+// little of it
+pub fn a_small_file_that_holds_much_comes_in_pieces_test() {
   let rt =
-    run_commonjs(
-      node_runtime(),
-      "const zlib = require('zlib');
-      try { zlib.brotliCompressSync('x'); } catch (error) { out.push(error.code); }
-      try { zlib.createBrotliDecompress(); } catch (error) { out.push(error.code); }",
+    runtime_answering(builtins(), piece_answer)
+    |> run_commonjs(
+      "
+      const zlib = require(\"zlib\");
+      const packed = zlib.gzipSync(Buffer.alloc(50_000_000));
+      try {
+        zlib.gunzipSync(packed, { maxOutputLength: 1_000_000 });
+      } catch (error) {
+        out.push(error.code);
+      }
+      let size = 0;
+      const stream = zlib.createGunzip();
+      stream.on(\"data\", (piece) => {
+        size += piece.length;
+        if (size > 1_000_000) stream.destroy();
+      });
+      stream.on(\"close\", () => out.push(size < 1_100_000));
+      stream.end(packed);
+      ",
     )
+    |> run_answering_with(piece_answer)
+  assert out_lines(rt) == ["ERR_BUFFER_TOO_LARGE", "true"]
+  let notes = notes()
+  assert !list.contains(notes, "much")
+  assert list.count(notes, fn(note) { note == "piece" }) <= 10
+}
+
+// every answer is node's
+pub fn what_comes_after_a_long_compressed_stream_test() {
+  let rt =
+    runtime_answering(builtins(), zlib_answer)
+    |> run_commonjs(
+      "
+      const zlib = require(\"zlib\");
+      const long = Buffer.alloc(400_000, \"so it goes \");
+      const gzip = zlib.gzipSync(long);
+      const deflate = zlib.deflateSync(long);
+      const none = zlib.gzipSync(\"\");
+      const tail = zlib.gzipSync(\"tail\");
+      const zeros = Buffer.alloc(9);
+      const junk = Buffer.from(\"junk\");
+      const broken = Buffer.from(gzip);
+      broken[broken.length - 6] ^= 1;
+
+      function show(name, unpack, parts) {
+        const input = Buffer.concat(parts);
+        return new Promise((done) => {
+          try {
+            const { buffer, engine } = zlib[unpack + \"Sync\"](input, { info: true });
+            out.push(name + \" \" + buffer.length + \" \" + (input.length - engine.bytesWritten));
+          } catch (error) {
+            out.push(name + \" \" + error.code + \" \" + error.message);
+          }
+          const stream = zlib[\"create\" + unpack[0].toUpperCase() + unpack.slice(1)]();
+          let size = 0;
+          stream.on(\"data\", (piece) => (size += piece.length));
+          stream.on(\"end\", () => done(out.push(size)));
+          stream.on(\"error\", (error) => done(out.push(error.message)));
+          for (const part of parts) stream.write(part);
+          stream.end();
+        });
+      }
+
+      (async () => {
+        await show(\"padding\", \"gunzip\", [gzip, zeros]);
+        await show(\"a zero\", \"gunzip\", [tail, zeros.subarray(8)]);
+        await show(\"empty ones\", \"gunzip\", [none, none, gzip, none, tail, none, zeros]);
+        await show(\"junk\", \"gunzip\", [gzip, junk]);
+        await show(\"broken\", \"gunzip\", [broken]);
+        await show(\"cut\", \"gunzip\", [gzip.subarray(0, gzip.length - 3)]);
+        await show(\"deflate\", \"unzip\", [deflate, junk]);
+      })();
+      ",
+    )
+    |> run_answering_with(zlib_answer)
   assert out_lines(rt)
-    == ["ERR_METHOD_NOT_IMPLEMENTED", "ERR_METHOD_NOT_IMPLEMENTED"]
+    == [
+      "padding 400000 9",
+      "400000",
+      "a zero 4 1",
+      "4",
+      "empty ones 400004 9",
+      "400004",
+      "junk Z_DATA_ERROR incorrect header check",
+      "incorrect header check",
+      "broken Z_DATA_ERROR incorrect data check",
+      "incorrect data check",
+      "cut Z_BUF_ERROR unexpected end of file",
+      "unexpected end of file",
+      "deflate 400000 4",
+      "400000",
+    ]
 }
 
 pub fn the_user_comes_from_the_embedder_test() {
@@ -5169,6 +5646,52 @@ globalThis.out.push(\"finished\"); })();
 // cover byte streams, pipeTo and its options, transforms, tee, the text and
 // compression streams and the node stream adapters. Each line gives a kind of
 // case, how many there were and a hash of what node 26.11.1 printed
+pub fn streams_of_iterables_match_node_test() {
+  let program =
+    "
+globalThis.out = [];
+const { from, fromSync, pull, push, text, textSync, bytes, share, broadcast, pipeTo, merge, Stream } = require('stream/iter');
+const { compressGzip, decompressGzip } = require('zlib/iter');
+const upper = (chunks) => chunks === null ? null : chunks.map((c) => Buffer.from(Buffer.from(c).toString().toUpperCase()));
+(async () => {
+  out.push(await text(from(['a', new Uint8Array([98]), ['c', 'd']])));
+  out.push(textSync(fromSync('sync')));
+  out.push(await text(pull(from('shout'), upper)));
+  out.push(await text(pull(from('there and back'), compressGzip(), decompressGzip())));
+  const { writer, readable } = push({ highWaterMark: 2 });
+  (async () => { await writer.write('one,'); await writer.write('two,'); await writer.write('three'); out.push('end ' + await writer.end()); })();
+  out.push(await text(readable));
+  const shared = share(from('shared'), { highWaterMark: 4 });
+  out.push((await Promise.all([text(shared.pull()), text(shared.pull(upper))])).join());
+  async function* endless() { for (;;) yield [Buffer.from('x')]; }
+  for await (const batch of pull(endless())) { out.push(batch.length + ' ' + batch[0]); break; }
+  const controller = new AbortController();
+  async function* slow() { for (;;) { await new Promise((r) => setTimeout(r, 1)); yield [Buffer.from('y')]; } }
+  const wait = text(pull(slow(), { signal: controller.signal })).catch((e) => out.push(e.name));
+  setTimeout(() => controller.abort(), 5);
+  await wait;
+  await bytes(from('12345'), { limit: 3 }).catch((e) => out.push(e.code));
+})().catch((e) => out.push('failed ' + e.stack));
+    "
+  let rt =
+    runtime_given(["--experimental-stream-iter", "--eval", program])
+    |> spark.run_main
+    |> run_to_end
+  assert out_lines(rt)
+    == [
+      "abcd",
+      "sync",
+      "SHOUT",
+      "there and back",
+      "end 13",
+      "one,two,three",
+      "shared,SHARED",
+      "1 x",
+      "AbortError",
+      "ERR_OUT_OF_RANGE",
+    ]
+}
+
 pub fn web_streams_match_node_test() {
   let rt =
     run_to_end(run_commonjs(node_runtime(), web_streams_match_node_script))
@@ -6047,7 +6570,7 @@ await new Promise(() => {});
 
 /// what a program wrote, up to its exit, and the code it ended with
 fn run_program(
-  compiled: spark.Compiled(Nil),
+  prepared: Prepared(Nil),
   arguments: List(String),
 ) -> #(List(String), Int) {
   let about = made_up_process()
@@ -6066,7 +6589,7 @@ fn run_program(
       }
       answer(want)
     })
-  let assert Ok(rt) = spark.start_compiled(compiled, builtins(), io)
+  let assert Ok(rt) = spark.start_prepared(prepared, io)
   let rt = spark.run_main(rt)
   let finish = run_answering_with(_, answer)
   let #(code, _rt) = spark.exit(finish(spark.before_exit(finish(rt)).1))
@@ -6079,9 +6602,9 @@ fn run_program(
 }
 
 pub fn es_modules_match_node_test() {
-  let assert Ok(compiled) = spark.compile(blank_engine())
+  let prepared = prepared(builtins())
   use #(entry, code, stdout, stderr) <- list.each(module_runs)
-  let #(written, ended) = run_program(compiled, ["/es/" <> entry])
+  let #(written, ended) = run_program(prepared, ["/es/" <> entry])
   let written_to = fn(stream) {
     list.filter(written, string.starts_with(_, stream <> " "))
     |> list.map(string.drop_start(_, string.length(stream) + 1))
@@ -6095,8 +6618,8 @@ pub fn es_modules_match_node_test() {
 }
 
 pub fn node_test_reports_what_ran_test() {
-  let assert Ok(compiled) = spark.compile(blank_engine())
-  let #(written, code) = run_program(compiled, ["/es/tests.cjs"])
+  let prepared = prepared(builtins())
+  let #(written, code) = run_program(prepared, ["/es/tests.cjs"])
   let lines =
     list.map(written, string.replace(_, "stdout ", ""))
     |> string.concat
@@ -6341,6 +6864,23 @@ pub fn web_assembly_matches_node_test() {
     ]
 }
 
+// the object is only in a local of the code that waits
+pub fn a_waiting_wasm_call_keeps_its_objects_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const bytes = Buffer.from('0061736d01000000010902' + '60016f016f' + '600000' + '02070101610162' + '0001' +
+        '03020100' + '07050101660001' + '0a080106001000' + '20000b', 'hex');
+      const wait = new WebAssembly.Suspending(() => new Promise((resolve) => setTimeout(resolve, 5)));
+      const { f } = new WebAssembly.Instance(new WebAssembly.Module(bytes), { a: { b: wait } }).exports;
+      WebAssembly.promising(f)({ inside: ['kept'] }).then((given) => out.push(JSON.stringify(given)));
+      ",
+    )
+  let rt = run_to_end(spark.collect_garbage(rt))
+  assert out_lines(rt) == ["{\"inside\":[\"kept\"]}"]
+}
+
 pub fn the_serializer_writes_what_node_does_test() {
   let rt =
     run_commonjs(
@@ -6369,4 +6909,244 @@ pub fn the_serializer_writes_what_node_does_test() {
       "√",
       "Error Symbol(x) could not be cloned.",
     ]
+}
+
+pub fn plain_data_is_serialized_as_in_node_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const v8 = require('v8');
+      const shared = { é: 1 };
+      const rows = [];
+      for (let i = 0; i < 20; i++) rows.push({ id: i * 50, name: 'n' + i, at: i + 0.5, tags: ['a', -i], shared });
+      const plain = {
+        rows, 7: 'seven', long: '√'.repeat(70), latin: 'ÿ'.repeat(130), big: -(2n ** 65n),
+        map: new Map([[shared, new Set([-0, 'x', shared])]]), dates: [new Date(5), new Date(NaN)],
+        odd: Buffer.from('abc'), floats: new Float64Array([1.5, -0]), numbers: [1, NaN, -0, 2 ** 31],
+      };
+      plain.self = plain;
+      const bytes = v8.serialize(plain);
+      out.push(require('crypto').createHash('sha1').update(bytes).digest('hex'), bytes.length);
+      const copy = v8.deserialize(bytes);
+      out.push(copy.self === copy, copy.rows[3].shared === copy.rows[9].shared, copy.map.get(copy.rows[0].shared).size);
+      out.push(Object.keys(copy.rows[19]), copy.rows[19].tags[1], copy[7], copy.long === plain.long, copy.latin === plain.latin, copy.big);
+      out.push(copy.odd, Buffer.isBuffer(copy.odd), copy.odd.buffer === bytes.buffer, copy.floats, Object.is(copy.numbers[2], -0), copy.dates[1].getTime());
+      // objects that an earlier value had are known by number
+      const serializer = new v8.DefaultSerializer();
+      serializer.writeHeader();
+      serializer.writeValue([shared, 'x']);
+      serializer.writeValue({ again: shared });
+      const two = serializer.releaseBuffer();
+      out.push(two.toString('hex'));
+      const deserializer = new v8.DefaultDeserializer(two);
+      deserializer.readHeader();
+      const [first] = deserializer.readValue();
+      out.push(deserializer.readValue().again === first);
+      try { v8.deserialize(bytes.subarray(0, 300)); } catch (error) { out.push(error.message); }
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "4721caa20e7692c3abfdffd1f6b1a8d66ec2b8af",
+      "1685",
+      "true",
+      "true",
+      "3",
+      "id,name,at,tags,shared",
+      "-19",
+      "seven",
+      "true",
+      "true",
+      "-36893488147419103232",
+      "abc",
+      "true",
+      "true",
+      "1.5,0",
+      "true",
+      "NaN",
+      "ff0f41026f2201e949027b012201782400026f2205616761696e5e017b01",
+      "true",
+      "Unable to deserialize cloned data.",
+    ]
+}
+
+// what node's own parser says of each
+const http_messages = [
+  #(
+    http_parser.Request,
+    "POST /a?b HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5;q=\"a\\\"b\"\r\nhello\r\n3\r\n, t\r\n0\r\nX-Sum: 1\r\n\r\n",
+    [
+      "begin",
+      "1.1 POST /a?b Host|x|Transfer-Encoding|chunked http stays",
+      "body hello, t",
+      "complete X-Sum|1",
+    ],
+  ),
+  #(
+    http_parser.Request,
+    "\r\nGET / HTTP/1.1\r\nX-Empty:\r\n\r\nPUT /two HTTP/1.0\r\nContent-Length: 2\r\n\r\nokGET /three HTTP/1.1\r\nConnection: close\r\n\r\nleft",
+    [
+      "begin",
+      "1.1 GET / X-Empty| http stays",
+      "complete",
+      "begin",
+      "1.0 PUT /two Content-Length|2 http closes",
+      "body ok",
+      "complete",
+      "HPE_CLOSED_CONNECTION Data after `Connection: close`",
+    ],
+  ),
+  #(
+    http_parser.Request,
+    "GET /chat HTTP/1.1\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\nraw",
+    [
+      "begin",
+      "1.1 GET /chat Connection|upgrade|Upgrade|websocket upgrade stays",
+      "complete",
+      "left raw",
+    ],
+  ),
+  #(
+    http_parser.Request,
+    "POST / HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n",
+    [
+      "begin",
+      "HPE_INVALID_TRANSFER_ENCODING Transfer-Encoding can't be present with Content-Length",
+    ],
+  ),
+  #(http_parser.Request, "GET / HTTP/1.1\r\nX: a\u{0001}\r\n\r\n", [
+    "begin",
+    "HPE_INVALID_HEADER_TOKEN Invalid header value char",
+  ]),
+  #(http_parser.Request, "GET / HTTP/1.1\r\nX Y: 1\r\n\r\n", [
+    "begin",
+    "HPE_INVALID_HEADER_TOKEN Invalid header token",
+  ]),
+  #(http_parser.Request, "FROB / HTTP/1.1\r\n\r\n", [
+    "begin",
+    "HPE_INVALID_METHOD Invalid method encountered",
+  ]),
+  #(http_parser.Response, "HTTP/1.1 200 Very Fine\r\nX: 1\r\n\r\nall of it", [
+    "begin",
+    "1.1 200 Very Fine X|1 http closes",
+    "body all of it",
+    "complete",
+  ]),
+  #(
+    http_parser.Response,
+    "HTTP/1.1 204\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nsho",
+    [
+      "begin",
+      "1.1 204   http stays",
+      "complete",
+      "begin",
+      "1.1 200 OK Content-Length|5 http stays",
+      "body sho",
+      "HPE_INVALID_EOF_STATE Invalid EOF state",
+    ],
+  ),
+  #(
+    http_parser.Response,
+    "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1, 1\r\n\r\n",
+    [
+      "begin",
+      "1.1 100 Continue  http stays",
+      "complete",
+      "begin",
+      "HPE_INVALID_CONTENT_LENGTH Invalid character in Content-Length",
+    ],
+  ),
+]
+
+// every event as a line, from bytes cut up in these chunks
+fn http_events(
+  parser: http_parser.Parser,
+  chunks: List(BitArray),
+  lines: List(String),
+) -> List(String) {
+  case chunks {
+    [] -> {
+      let #(event, parser) = http_parser.finish(parser)
+      case event {
+        http_parser.Hungry -> list.reverse(lines)
+        http_parser.Failed(..) -> list.reverse(http_event(event, lines))
+        _ -> http_events(parser, [], http_event(event, lines))
+      }
+    }
+    [chunk, ..rest] -> {
+      let #(event, parser, left) = http_parser.next(parser, chunk, 0)
+      case event {
+        http_parser.Hungry -> http_events(parser, rest, lines)
+        http_parser.Failed(..) -> list.reverse(http_event(event, lines))
+        http_parser.Upgraded ->
+          list.reverse([
+            "left " <> text(bit_array.concat([left, ..rest])),
+            ..lines
+          ])
+        _ -> http_events(parser, [left, ..rest], http_event(event, lines))
+      }
+    }
+  }
+}
+
+fn http_event(event: http_parser.Event, lines: List(String)) -> List(String) {
+  let joined = fn(headers) { list.map(headers, text) |> string.join("|") }
+  case event, lines {
+    http_parser.MessageBegan, _ -> ["begin", ..lines]
+    http_parser.HeadersEnded(head:), _ -> {
+      let #(first, second) = case head.status {
+        0 -> #(
+          list.key_find(list.map(http_parser.methods, pair.swap), head.method)
+            |> result.unwrap("?"),
+          text(option.unwrap(head.url, <<>>)),
+        )
+        status -> #(int.to_string(status), text(head.message))
+      }
+      let line = [
+        int.to_string(head.major) <> "." <> int.to_string(head.minor),
+        first,
+        second,
+        joined(option.unwrap(head.headers, [])),
+        either(head.upgrade, "upgrade", "http"),
+        either(head.keep_alive, "stays", "closes"),
+      ]
+      [string.join(line, " "), ..lines]
+    }
+    http_parser.Body(data:), ["body " <> start, ..before] -> [
+      "body " <> start <> text(data),
+      ..before
+    ]
+    http_parser.Body(data:), _ -> ["body " <> text(data), ..lines]
+    http_parser.MoreHeaders(headers:, ..), _ -> [
+      "complete " <> joined(headers),
+      ..lines
+    ]
+    http_parser.MessageEnded, ["complete " <> _, ..] -> lines
+    http_parser.MessageEnded, _ -> ["complete", ..lines]
+    http_parser.Failed(code:, reason:), _ -> [code <> " " <> reason, ..lines]
+    http_parser.Hungry, _
+    | http_parser.LimitWanted, _
+    | http_parser.Upgraded, _
+    -> lines
+  }
+}
+
+pub fn http_messages_are_read_as_node_does_test() {
+  use #(kind, message, expected) <- list.each(http_messages)
+  let whole = <<message:utf8>>
+  let cut =
+    list.map(string.to_utf_codepoints(message), fn(byte) {
+      <<string.utf_codepoint_to_int(byte)>>
+    })
+  let read = http_events(http_parser.new(kind, 0, 16_384), _, [])
+  assert read([whole]) == expected
+  assert read(cut) == expected
+}
+
+fn either(first: Bool, one: a, other: a) -> a {
+  case first {
+    True -> one
+    False -> other
+  }
 }

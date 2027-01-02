@@ -29,13 +29,13 @@ import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type ReflectNative, type UnitOrigin,
-  Immutable, KHandle, KStr, KTdz, ModuleNamespace, NoElements, PromiseFulfilled,
-  PromisePending, PromiseRejected, ProxyObj, ReflectDefineProperty,
-  ReflectDeleteProperty, ReflectGet, ReflectGetOwnPropertyDescriptor, ReflectHas,
-  ReflectOwnKeys, SAsyncContext, SBox, SObject, StepAwait, StepReturn, StepThrow,
-  StepYield, StringKey, UnitOrigin, classify, mk_object, mk_string, mk_tdz,
-  mk_undefined,
+  type Agent, type Handle, type JsVal, type ReflectNative, type Unit,
+  type UnitOrigin, Immutable, KHandle, KStr, KTdz, ModuleNamespace, NoElements,
+  PromiseFulfilled, PromisePending, PromiseRejected, ProxyObj,
+  ReflectDefineProperty, ReflectDeleteProperty, ReflectGet,
+  ReflectGetOwnPropertyDescriptor, ReflectHas, ReflectOwnKeys, SAsyncContext,
+  SBox, SObject, StepAwait, StepHandOn, StepReturn, StepThrow, StepYield,
+  UnitOrigin, classify, mk_object, mk_string, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -52,7 +52,7 @@ pub type CompiledModule {
     origin: UnitOrigin,
     template: FuncTemplate,
     // what the functions left for their first calls compile from
-    text: Option(types.UnitText),
+    packed: Option(BitArray),
     import_bindings: List(#(specifier.Request, List(summary.ImportBinding))),
     export_entries: List(summary.ExportEntry),
     export_names: Dict(String, Int),
@@ -344,7 +344,7 @@ fn compile_source_module(
     specifier: resolved,
     origin: UnitOrigin(name: path, first_line: 1, referrer: path),
     template: bytecode.shared(body.template),
-    text: option.map(body.text, types.UnitText(bytes: _, is_module: True)),
+    packed: body.packed,
     import_bindings: module_summary.imports,
     export_entries: module_summary.exports,
     export_names: body.export_names,
@@ -403,7 +403,7 @@ pub type LinkedModule {
     local_boxes: Dict(String, Handle),
     exports: Dict(String, Handle),
     namespace_box: Handle,
-    unit_id: Int,
+    unit: Unit,
   )
 }
 
@@ -673,7 +673,7 @@ pub fn evaluate_bundle(
   bundle: ModuleBundle,
   drain: Drain,
 ) -> #(Result(EvaluatedBundle, ModuleError), Agent) {
-  use <- rt_store.with_room
+  use <- rt_store.with_room(st)
   case link_for_evaluation(st, bundle) {
     #(Error(err), st) -> #(Error(EvaluationError(err)), st)
     #(Ok(linked_bundle), st) -> evaluate_linked(st, linked_bundle, drain)
@@ -839,7 +839,7 @@ fn evaluate_with_deps(
 
 /// a linked module's own code, ready to run
 pub opaque type Body {
-  Body(compiled: CompiledModule, unit_id: Int, seeds: List(#(Int, JsVal)))
+  Body(compiled: CompiledModule, unit: Unit, seeds: List(#(Int, JsVal)))
 }
 
 pub type BodyOutcome {
@@ -854,9 +854,9 @@ pub type BodyOutcome {
 /// has ended
 pub fn waiting_line(st: Agent, waiting: Handle) -> Option(Int) {
   case rt_store.cell_get(st, waiting) {
-    SAsyncContext(resume: types.ResumeFrame(frame:), promise:) ->
+    SAsyncContext(resume: types.SuspendedFrame(template:, pc:, ..), promise:) ->
       case rt_async.promise_data(st, promise).state {
-        PromisePending(..) -> Some(frames.suspended_line(frame))
+        PromisePending(..) -> Some(frames.suspended_line(template, pc))
         PromiseFulfilled(_) | PromiseRejected(_) -> None
       }
     _ -> None
@@ -880,7 +880,7 @@ fn body_of(linked: Linked, compiled: CompiledModule) -> Body {
     import_seeds(linked, compiled.specifier_map, compiled.import_bindings)
     |> assert_link_invariant
     |> list.append(own_export_seeds(lm, compiled))
-  Body(compiled:, unit_id: lm.unit_id, seeds:)
+  Body(compiled:, unit: lm.unit, seeds:)
 }
 
 fn module_locals(
@@ -897,7 +897,7 @@ fn module_locals(
 fn module_activation(
   st: Agent,
   template: FuncTemplate,
-  unit_id: Int,
+  unit: Unit,
   seeds: List(#(Int, JsVal)),
 ) -> State {
   State(
@@ -907,23 +907,21 @@ fn module_activation(
     locals: module_locals(template, seeds),
     frame: Frame(
       func: template,
-      unit_id:,
+      unit: rt_store.unit_here(st, unit),
       return_to: Outermost,
       began: rt_gc.began(st),
       depth: st.call_depth,
       try_stack: [],
       call_args: [],
-      eval_env: None,
-      realm: st.realm.id,
     ),
   )
 }
 
 pub fn run_body(st: Agent, body: Body, drain: Drain) -> #(BodyOutcome, Agent) {
-  let Body(compiled:, unit_id:, seeds:) = body
-  let st = keep_text(st, compiled, unit_id)
+  let Body(compiled:, unit:, seeds:) = body
+  let st = keep_syntax(st, compiled, unit.id)
   let #(step, st) =
-    entry.run_turn(module_activation(st, compiled.template, unit_id, seeds))
+    entry.run_turn(module_activation(st, compiled.template, unit, seeds))
   case step {
     StepReturn(v) -> #(BodyReturned(v), safepoint.finish_turn(st, [v], drain))
     StepThrow(e) -> #(BodyThrew(e), safepoint.finish_turn(st, [e], drain))
@@ -931,7 +929,7 @@ pub fn run_body(st: Agent, body: Body, drain: Drain) -> #(BodyOutcome, Agent) {
       let spec = specifier.registry_key(compiled.specifier)
       drive_top_level_await(st, spec, awaited, resume, drain)
     }
-    StepYield(..) -> {
+    StepYield(..) | StepHandOn(..) -> {
       let #(err, st) =
         rt_val.new_error(st, TypeError, "InternalError: module body yielded")
       #(BodyThrew(err), safepoint.finish_turn(st, [err], drain))
@@ -1126,10 +1124,10 @@ fn build_linked(
       let assert Ok(lb) = dict.get(local_boxes, spec)
       let assert Ok(exp) = dict.get(exports, spec)
       let assert Ok(ns_box) = dict.get(namespace_boxes, spec)
-      let #(unit_id, st) = rt_store.next_unit_id(st)
+      let #(unit, st) = rt_store.next_unit(st)
       let st = case dict.get(bundle.modules, spec) {
         Ok(SourceModule(compiled)) ->
-          rt_store.set_unit_origin(st, unit_id, compiled.origin)
+          rt_store.set_unit_origin(st, unit.id, compiled.origin)
         _ -> st
       }
       let lm =
@@ -1137,7 +1135,7 @@ fn build_linked(
           local_boxes: lb,
           exports: exp,
           namespace_box: ns_box,
-          unit_id:,
+          unit:,
         )
       #(dict.insert(modules, spec, lm), st)
     })
@@ -1244,7 +1242,7 @@ fn instantiate_hoisted_functions(
     let locals = module_locals(compiled.template, seeds)
     let st = case compiled.hoisted_funcs {
       [] -> st
-      _ -> keep_text(st, compiled, lm.unit_id)
+      _ -> keep_syntax(st, compiled, lm.unit.id)
     }
     list.fold(compiled.hoisted_funcs, st, fn(st, hf) {
       let #(name, make) = hf
@@ -1252,7 +1250,7 @@ fn instantiate_hoisted_functions(
         Error(Nil) -> st
         Ok(box) -> {
           let #(closure, st) =
-            hoisted_closure(st, compiled.template, lm.unit_id, locals, make)
+            hoisted_closure(st, compiled.template, lm.unit, locals, make)
           rt_store.box_set(st, box, mk_object(closure))
         }
       }
@@ -1263,13 +1261,13 @@ fn instantiate_hoisted_functions(
 fn hoisted_closure(
   st: Agent,
   template: FuncTemplate,
-  unit_id: Int,
+  unit: Unit,
   locals: TupleArray(JsVal),
   make: opcode.Op,
 ) -> #(Handle, Agent) {
   case make {
     opcode.MakeLazyClosure(index, record) ->
-      lazy.make_closure(st, template, unit_id, locals, index, record)
+      lazy.make_closure(st, template, unit, locals, index, record)
     opcode.MakeClosure(index) -> {
       let child = tuple_array.get_unchecked(index, template.functions)
       let captured =
@@ -1278,17 +1276,17 @@ fn hoisted_closure(
         st,
         child,
         bytecode.env_for(child, captured),
-        unit_id,
+        unit,
       )
     }
     _ -> panic as "arc/module: a hoisted function is not made by a closure op"
   }
 }
 
-// the text has to be there before a function of the module is called, which
+// the syntax has to be there before a function of the module is called, which
 // another module can do before the module itself runs
-fn keep_text(st: Agent, compiled: CompiledModule, unit_id: Int) -> Agent {
-  option.map(compiled.text, lazy.keep_unit_text(st, unit_id, _))
+fn keep_syntax(st: Agent, compiled: CompiledModule, unit_id: Int) -> Agent {
+  option.map(compiled.packed, lazy.keep_syntax(st, unit_id, _))
   |> option.unwrap(st)
 }
 
@@ -1466,7 +1464,7 @@ fn fill_deferred_namespace(
         rt_obj.define_own_data(
           st,
           handler,
-          StringKey(named(t.name)),
+          named(t.name),
           mk_object(fn_h),
           writable: True,
           enumerable: True,
@@ -1481,7 +1479,6 @@ fn fill_deferred_namespace(
       kind: ProxyObj(target:, handler:, revoked: False),
       proto: None,
       props: prop_map.new(),
-      symbol_props: [],
       elements: NoElements,
       // private field checks read this directly
       extensible: integrity.False,
