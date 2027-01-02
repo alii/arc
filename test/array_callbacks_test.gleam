@@ -190,3 +190,18 @@ pub fn a_walk_costs_the_same_with_a_new_function_test() {
   // collections fall differently each time, and count too
   assert new < known + known / 4
 }
+
+// only the find methods ask about what isn't there
+pub fn a_hole_at_the_start_test() {
+  assert result(
+      "const out = [];
+       for (const a of [[, 1], Object.assign([], { 1: 3, 300: 4 })])
+         for (const m of ['find', 'findIndex', 'some', 'map']) {
+           const seen = [];
+           a[m](function (v, i) { if (seen.length < 3) seen.push(v + '@' + i); });
+           out.push(seen.join());
+         }
+       out.join(' ')",
+    )
+    == "'undefined@0,1@1 undefined@0,1@1 1@1 1@1 undefined@0,3@1,undefined@2 undefined@0,3@1,undefined@2 3@1,4@300 3@1,4@300'"
+}
