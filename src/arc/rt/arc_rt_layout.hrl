@@ -78,6 +78,8 @@
 -define(BUILTINPAIR_TAG, builtin_pair).
 -define(BUILTINPAIR_PROTOTYPE, 2).
 -define(BUILTINPAIR_CONSTRUCTOR, 3).
+%% UnitSite, a TemplateSite
+-define(UNIT_SITE(Unit, Site), {unit_site, Unit, Site}).
 
 %% LexicalGlobal, Let and Const alike
 -define(LEXICAL_GLOBAL_VALUE, 2).
@@ -89,10 +91,10 @@
 -define(IS_STR(V), (is_binary(V) orelse
                     (is_tuple(V) andalso tuple_size(V) =:= 4
                      andalso element(1, V) =:= ?STR_TAG))).
-%% text longer than this may or may not hold crumbs, so the same text can be two
-%% different terms
--define(MAX_CRUMBED_LEN, 8192).
--define(IS_ONE_TERM(S), (is_binary(S) orelse element(3, S) =< ?MAX_CRUMBED_LEN)).
+%% text longer than this has an index that depends on how it was made, so the same text
+%% can be different terms
+-define(UNINDEXED_LEN, 32).
+-define(IS_ONE_TERM(S), (is_binary(S) orelse element(3, S) =< ?UNINDEXED_LEN)).
 %% appending moves A off the heap, into room to grow. that only pays for what
 %% looks like a long string being built up; a sized segment is a plain copy
 -define(JOINED(A, B),
@@ -127,6 +129,13 @@
          <<104>>,<<105>>,<<106>>,<<107>>,<<108>>,<<109>>,<<110>>,<<111>>,
          <<112>>,<<113>>,<<114>>,<<115>>,<<116>>,<<117>>,<<118>>,<<119>>,
          <<120>>,<<121>>,<<122>>,<<123>>,<<124>>,<<125>>,<<126>>,<<127>>}).
+%% part of a text, which for one character or none is there already
+-define(PIECE(B, From, Size),
+        (case Size of
+             1 -> ?ASCII_CHAR(binary:at(B, From));
+             0 -> <<>>;
+             _ -> binary_part(B, From, Size)
+         end)).
 -define(IS_INF(V), (V =:= js_inf orelse V =:= js_neg_inf)).
 -define(IS_NULLISH(V), (V =:= undefined orelse V =:= null)).
 -define(IS_JS_NUMBER(V),
@@ -298,6 +307,13 @@
 -define(TOKEN_RETURN_THIS, return_this).
 -define(TOKEN_ARRAY_ITER_NEXT, {?ITERATORN_TAG, array_iterator_next}).
 -define(TOKEN_GENERATOR_NEXT, {generator_n, generator_next}).
+-define(TOKEN_OBJECT_VALUE_OF, {object_n, object_prototype_value_of}).
+-define(TOKEN_OBJECT_TO_STRING, {object_n, object_prototype_to_string}).
+-define(TOKEN_DATE_VALUE_OF, {date_n, date_prototype_value_of}).
+-define(TOKEN_DATE_GET_TIME, {date_n, date_prototype_get_time}).
+-define(TOKEN_DATE_TO_STRING, {date_n, date_prototype_to_string}).
+-define(TOKEN_DATE_TO_PRIMITIVE, {date_n, date_prototype_symbol_to_primitive}).
+-define(TOKEN_ERROR_TO_STRING, {error_n, error_prototype_to_string}).
 -define(TOKEN_ARRAY_KEYS, {array_n, array_prototype_keys}).
 -define(TOKEN_ARRAY_VALUES, {array_n, array_prototype_values}).
 -define(TOKEN_ARRAY_ENTRIES, {array_n, array_prototype_entries}).
@@ -358,6 +374,9 @@
 -define(CALLEE_KEY, {?KEY_NAMED, 1562980234925462, <<"callee">>}).
 -define(PROTO_KEY, {?KEY_NAMED, 107519261014744958, <<"__proto__">>}).
 -define(TO_JSON_KEY, {?KEY_NAMED, 1637985255505210, <<"toJSON">>}).
+-define(TO_STRING_KEY, {?KEY_NAMED, 3179597896773278, <<"toString">>}).
+-define(VALUE_OF_KEY, {?KEY_NAMED, 421515038974885274, <<"valueOf">>}).
+-define(MESSAGE_KEY, {?KEY_NAMED, 411399652123188630, <<"message">>}).
 -define(DONE_KEY, {?KEY_NAMED, 23919966614, <<"done">>}).
 -define(VALUE_KEY, {?KEY_NAMED, 6431809066390, <<"value">>}).
 -define(ITERATOR_KEY, {?KEY_NAMED, 2987535397367754, <<"iterator">>}).
@@ -374,6 +393,8 @@
 %% SymbolId
 -define(SYMBOL_ITERATOR, {well_known_symbol, sym_iterator}).
 -define(SYMBOL_SPECIES, {well_known_symbol, sym_species}).
+-define(SYMBOL_TO_PRIMITIVE, {well_known_symbol, sym_to_primitive}).
+-define(SYMBOL_TO_STRING_TAG, {well_known_symbol, sym_to_string_tag}).
 
 %% Elements
 -define(ELEMS_NONE, no_elements).

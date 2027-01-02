@@ -16,10 +16,11 @@ import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/typed_array_bytes
 import arc/rt/types.{
-  type Agent, type Handle, type HostTerm, type JsVal, type Property,
-  type UnitOrigin, ArrayBufferObj, Bytes, DataViewObj, HostFnEntry, HostJob,
-  HostObj, JFloat, JInt, KBool, KNum, KStr, NoElements, OriginEval, PromiseObj,
-  SObject, StringKey, TypedArrayObj, classify, mk_object, mk_undefined,
+  type Agent, type EvalKind, type Handle, type HostTerm, type JsVal,
+  type Property, type UnitOrigin, ArrayBufferObj, Bytes, DataViewObj,
+  FunctionBody, HostFnEntry, HostJob, HostObj, JFloat, JInt, KBool, KNum, KStr,
+  NoElements, OriginEval, PromiseObj, SObject, StringKey, TypedArrayObj,
+  classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -152,9 +153,29 @@ pub fn eval(
   source: String,
   origin: UnitOrigin,
 ) -> #(Result(JsVal, JsVal), Context(host)) {
+  run_text(ctx, source, OriginEval(origin:))
+}
+
+/// make a function with these parameters whose body is `source`, without a copy
+/// of it that has the function's own text around it. Lines count from the
+/// start of `source`
+pub fn compile_function(
+  ctx: Context(host),
+  source: String,
+  parameters: List(String),
+  origin: UnitOrigin,
+) -> #(Result(JsVal, JsVal), Context(host)) {
+  run_text(ctx, source, FunctionBody(origin:, parameters:))
+}
+
+fn run_text(
+  ctx: Context(host),
+  source: String,
+  kind: EvalKind,
+) -> #(Result(JsVal, JsVal), Context(host)) {
   let #(completion, st) = {
     use st <- rt_call.try_run(ctx.agent)
-    st.store.ops.eval_hook(st, source, OriginEval(origin:))
+    st.store.ops.eval_hook(st, source, kind)
   }
   let ctx = Context(..ctx, agent: st)
   case completion {
@@ -294,6 +315,12 @@ pub fn resume(
       #(Resumed, Context(..ctx, agent: st))
     }
   }
+}
+
+/// what queueMicrotask does: calls `callback` with nothing after the jobs that
+/// are already waiting, in the async context of now
+pub fn queue_microtask(ctx: Context(host), callback: JsVal) -> Context(host) {
+  Context(..ctx, agent: rt_async.queue_call(ctx.agent, callback))
 }
 
 type TicketState {

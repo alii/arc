@@ -3,12 +3,12 @@ import arc/bytecode/error_kind.{TypeError}
 import arc/bytecode/key.{Index, named}
 import arc/bytecode/names
 import arc/bytecode/opcode.{
-  type Op, ApplyArguments, ArrayFrom, ArrayFromWithHoles, ArrayPush,
-  ArrayPushHole, ArraySpread, AsyncYieldStarNext, AsyncYieldStarResume, Await,
-  BinOp, BinOpConst, BinOpConstPut, BinOpLocal, BinOpLocalConst, BinOpLocalField,
-  BinOpLocalLocal, BinOpLocalLocalPut, BinOpLocalPut, BinOpPut, BoxLocal,
-  BoxLocals, Call, CallApply, CallConstructor, CallConstructorApply, CallEval,
-  CallMethod, CallMethodApply, CallNew, CmpConstJump, CmpJump, CmpLocalConstJump,
+  type Op, ApplyArguments, ArrayFrom, ArrayFromList, ArrayFromWithHoles,
+  AsyncYieldStarNext, AsyncYieldStarResume, Await, BinOp, BinOpConst,
+  BinOpConstPut, BinOpLocal, BinOpLocalConst, BinOpLocalField, BinOpLocalLocal,
+  BinOpLocalLocalPut, BinOpLocalPut, BinOpPut, BoxLocal, BoxLocals, Call,
+  CallApply, CallConstructor, CallConstructorApply, CallEval, CallMethod,
+  CallMethodApply, CallNew, CmpConstJump, CmpJump, CmpLocalConstJump,
   CmpLocalLocalJump, CompileSelf, CreateArguments, CreateRestArray, DecLocal,
   DeclareEvalVar, DeclareGlobalFn, DeclareGlobalLex, DeclareGlobalVar,
   DefineAccessor, DefineAccessorComputed, DefineField, DefineFieldComputed,
@@ -25,11 +25,12 @@ import arc/bytecode/opcode.{
   IteratorClose, IteratorCloseThrow, IteratorNext, IteratorRecord, IteratorRest,
   Jump, JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal, JumpIfNotNullish,
   JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue, JumpIfTrueOrPop,
-  JumpUndefinedIfNullish, KeepUnitText, MakeClosure, MakeLazyClosure, MakeMethod,
-  MakeSuppressed, NewObject, NewObjectShaped, NewObjectWith, NewPrivateName,
-  NewRegExp, ObjectRestCopy, ObjectSpread, Pop, PopTry, PostDecLocal,
-  PostIncLocal, PrivateInDyn, PushConst, PushTry, PutBoxed, PutBoxedCheckInit,
-  PutElem, PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit, PutEvalVar, PutField,
+  JumpUndefinedIfNullish, KeepUnitText, ListAdd, ListFrom, ListOfArguments,
+  ListSpread, MakeClosure, MakeLazyClosure, MakeMethod, MakeSuppressed,
+  NewObject, NewObjectShaped, NewObjectWith, NewPrivateName, NewRegExp,
+  ObjectRestCopy, ObjectSpread, Pop, PopTry, PostDecLocal, PostIncLocal,
+  PrivateInDyn, PushConst, PushTry, PutBoxed, PutBoxedCheckInit, PutElem,
+  PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit, PutEvalVar, PutField,
   PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit, PutLocalConstField,
   PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue, Ret, Return, Rot3,
   Safepoint, SetProto, SetupDerivedClass, Swap, Throw, ThrowConstAssign,
@@ -39,6 +40,7 @@ import arc/bytecode/opcode.{
   WithPutVar, Yield, YieldStar,
 }
 import arc/internal/tuple_array
+import arc/internal/unsafe
 import arc/interp/call
 import arc/interp/eval
 import arc/interp/frames
@@ -66,7 +68,6 @@ import arc/rt/builtins/regexp as b_regexp
 import arc/rt/bytecode.{type SuspendedFrame, ParkedOp, ParkedStart, TryFrame}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/class as rt_class
-import arc/rt/elements
 import arc/rt/env as rt_env
 import arc/rt/inspect as rt_inspect
 import arc/rt/lang as rt_lang
@@ -79,14 +80,13 @@ import arc/rt/types.{
   type Agent, type Handle, type JsVal, type LexicalGlobal, type ObjectKey,
   AccessorProperty, Agent, BytecodeFn, DataProperty, FunctionApply, FunctionN,
   HintString, KHandle, KNull, KNum, KStr, KSym, KUndef, NativeFn, Realm, SBox,
-  SObject, SShapedObject, StringKey, SymbolKey, classify, mk_bool, mk_int,
-  mk_object, mk_string, mk_tdz, mk_undefined,
+  SObject, SShapedObject, StringKey, SymbolKey, UnitSite, classify, mk_bool,
+  mk_int, mk_object, mk_string, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
 import gleam/bool
 import gleam/dict
-import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -300,6 +300,13 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | Gosub(..)
     | PopTry
     | ArrayFrom(..)
+    | ListFrom(..)
+    | ListAdd(..)
+    | ListOfArguments
+    | ArrayFromList(..)
+    | CallApply
+    | CallMethodApply
+    | CallConstructorApply
     | GetElemLocals(..)
     | Call(..)
     | CallMethod(..)
@@ -567,7 +574,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       let #(tpl, agent) =
         rt_lang.get_template_object(
           state.agent,
-          int.to_string(state.frame.unit_id) <> "#" <> int.to_string(site),
+          UnitSite(unit_id: state.frame.unit_id, site:),
           cooked,
           raw,
         )
@@ -1536,59 +1543,18 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
         _ -> underflow(state, "PutElemPop")
       }
 
-    ArrayPush ->
+    ListSpread ->
       case state.stack {
-        [val, arr, ..rest] ->
-          case handle_of(arr) {
-            Some(h) ->
-              Ok(
-                State(
-                  ..state,
-                  agent: array_push(state.agent, h, Some(val)),
-                  stack: [arr, ..rest],
-                  pc: state.pc + 1,
-                ),
-              )
-            None -> underflow(state, "ArrayPush")
-          }
-        _ -> underflow(state, "ArrayPush")
-      }
-
-    ArrayPushHole ->
-      case state.stack {
-        [arr, ..rest] ->
-          case handle_of(arr) {
-            Some(h) ->
-              Ok(
-                State(
-                  ..state,
-                  agent: array_push(state.agent, h, None),
-                  stack: [arr, ..rest],
-                  pc: state.pc + 1,
-                ),
-              )
-            None -> underflow(state, "ArrayPushHole")
-          }
-        _ -> underflow(state, "ArrayPushHole")
-      }
-
-    ArraySpread ->
-      case state.stack {
-        [iterable, arr, ..rest] ->
-          case handle_of(arr) {
-            Some(h) -> {
-              use #(items, state) <- result.map(guarded3(
-                state,
-                rt_lang.spread_into_list,
-                [],
-                iterable,
-              ))
-              let agent = array_append(state.agent, h, items)
-              State(..state, agent:, stack: [arr, ..rest], pc: state.pc + 1)
-            }
-            None -> underflow(state, "ArraySpread")
-          }
-        _ -> underflow(state, "ArraySpread")
+        [iterable, list, ..rest] -> {
+          use #(list, state) <- result.map(guarded3(
+            state,
+            rt_lang.spread_into_list,
+            unsafe.coerce(list),
+            iterable,
+          ))
+          State(..state, stack: [unsafe.coerce(list), ..rest], pc: state.pc + 1)
+        }
+        _ -> underflow(state, "ListSpread")
       }
 
     // direct eval only if the callee is the intrinsic %eval%
@@ -1649,45 +1615,6 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
           }
         }
         _ -> underflow(state, "ApplyArguments")
-      }
-
-    CallApply ->
-      case state.stack {
-        [args_arr, callee, ..rest] ->
-          call.call(
-            state,
-            callee,
-            mk_undefined(),
-            call.array_values(state.agent, args_arr),
-            rest,
-          )
-        _ -> underflow(state, "CallApply")
-      }
-
-    CallMethodApply ->
-      case state.stack {
-        [args_arr, method, receiver, ..rest] ->
-          call.call(
-            state,
-            method,
-            receiver,
-            call.array_values(state.agent, args_arr),
-            rest,
-          )
-        _ -> underflow(state, "CallMethodApply")
-      }
-
-    CallConstructorApply ->
-      case state.stack {
-        [args_arr, new_target, ctor, ..rest] ->
-          call.construct(
-            state,
-            ctor,
-            call.array_values(state.agent, args_arr),
-            rest,
-            new_target,
-          )
-        _ -> underflow(state, "CallConstructorApply")
       }
 
     // bases here are never proxies, so no trap dispatch
@@ -2010,23 +1937,11 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       }
 
     // §13.2.7.3 fresh regexp per evaluation
-    NewRegExp ->
-      case state.stack {
-        [flags, pattern, ..rest] ->
-          case classify(flags), classify(pattern) {
-            KStr(f), KStr(p) -> {
-              use #(re, state) <- result.map(guarded3(
-                state,
-                b_regexp.create_literal,
-                p,
-                f,
-              ))
-              State(..state, stack: [re, ..rest], pc: state.pc + 1)
-            }
-            _, _ -> underflow(state, "NewRegExp")
-          }
-        _ -> underflow(state, "NewRegExp")
-      }
+    NewRegExp(pattern:, flags:) -> {
+      let #(re, agent) = b_regexp.create_literal(state.agent, pattern, flags)
+      let state = state.with_agent(state, agent)
+      Ok(State(..state, stack: [re, ..state.stack], pc: state.pc + 1))
+    }
 
     // §13.3.10 failures after arg evaluation reject the promise
     DynamicImport ->
@@ -2665,38 +2580,6 @@ fn set_cell_prototype(agent: Agent, h: Handle, proto: Option(Handle)) -> Agent {
     case cell {
       SObject(..) -> SObject(..cell, proto:)
       SShapedObject(..) -> SShapedObject(..cell, proto:)
-      _ -> cell
-    }
-  })
-}
-
-// fresh literal: extensible, writable length
-fn array_push(agent: Agent, h: Handle, value: Option(JsVal)) -> Agent {
-  rt_store.cell_update(agent, h, fn(cell) {
-    case cell {
-      SObject(kind: types.ArrayObj(length:), elements:, ..) ->
-        SObject(
-          ..cell,
-          kind: types.ArrayObj(length: length + 1),
-          elements: case value {
-            Some(v) -> elements.set(elements, length, v)
-            None -> elements
-          },
-        )
-      _ -> cell
-    }
-  })
-}
-
-fn array_append(agent: Agent, h: Handle, items: List(JsVal)) -> Agent {
-  rt_store.cell_update(agent, h, fn(cell) {
-    case cell {
-      SObject(kind: types.ArrayObj(length:), elements:, ..) ->
-        SObject(
-          ..cell,
-          kind: types.ArrayObj(length: length + list.length(items)),
-          elements: elements.write_list(elements, length, items),
-        )
       _ -> cell
     }
   })

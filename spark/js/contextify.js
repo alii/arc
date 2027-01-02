@@ -134,7 +134,7 @@ class ContextifyScript {
         realmOf(context).realm, source, this.#name, this.#firstLine, referrer,
       );
     } catch (error) {
-      wraps.decorate(wraps.placed(error, name, source, false, 0, this.#firstLine));
+      wraps.decorate(wraps.placed(error, name, source, "script", this.#firstLine));
       throw error;
     }
     noteCache(this, source, cachedData, produce);
@@ -179,14 +179,14 @@ function compileFunction(
   let make;
   try {
     // code that ends the function early to start another is no function's body
-    if (wraps.placeOf(`[${opening}${code}\n}]`, false) && !wraps.placeOf(source, false)) {
+    if (wraps.mistake(`[${opening}${code}\n}]`, "script", "") && !wraps.mistake(source, "script", "")) {
       native.compile(realm, "}", file, lineOffset, "");
     }
     make = native.run(
       realm, native.compile(realm, source, file, lineOffset, wraps.referrerFor(id, name)), false,
     );
   } catch (error) {
-    wraps.decorate(wraps.placed(error, name, source, false, 0, lineOffset));
+    wraps.decorate(wraps.placed(error, name, source, "script", lineOffset));
     throw error;
   }
   const compiled = make(...extensions);

@@ -1099,7 +1099,9 @@ pub fn the_engine_writes_through_io_test() {
 pub fn declared_exports_match_the_module_test() {
   let public =
     list.filter(builtins(), fn(builtin) {
+      // as in a node that was built without openssl, this one only throws
       string.starts_with(builtin.specifier, "node:")
+      && builtin.specifier != "node:https"
     })
   // one program, so each module only loads once
   use rt, builtin <- list.fold(public, node_runtime())
@@ -1184,6 +1186,31 @@ pub fn an_error_nobody_caught_ends_the_program_test() {
   let _rt = run_commonjs(rt, "Promise.reject(new TypeError('nobody'));")
   let assert [report, "exit 1"] = notes()
   assert string.contains(report, "TypeError: nobody\n    at ")
+}
+
+pub fn an_error_in_a_microtask_goes_the_same_way_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const { AsyncLocalStorage } = require('node:async_hooks');
+      const storage = new AsyncLocalStorage();
+      process.on('uncaughtException', (error, origin) => out.push(`${origin} ${error.message}`));
+      process.on('unhandledRejection', (error) => out.push(`rejection ${error.message}`));
+      Promise.resolve().then(() => out.push('promise'));
+      queueMicrotask(() => { throw new Error('thrown') });
+      queueMicrotask(async () => { throw new Error('async') });
+      storage.run('kept', () => {
+        queueMicrotask((...args) => out.push(`${storage.getStore()} ${args.length}`));
+      });
+      queueMicrotask(() => out.push(`${storage.getStore()}`));
+      ",
+    )
+  assert out_lines(run_to_end(rt))
+    == [
+      "promise", "uncaughtException thrown", "kept 0", "undefined",
+      "rejection async",
+    ]
 }
 
 pub fn an_error_in_a_finalization_callback_goes_the_same_way_test() {
@@ -5812,6 +5839,13 @@ import { count, subtract } from \"./counter.js\";
 ",
   ),
   #(
+    "/es/cut_off.cjs",
+    "#!/usr/bin/env node
+if (module) {
+  exports.a = 1;
+",
+  ),
+  #(
     "/es/broken.js",
     "import \"./counter.js\";
 const a = 1;
@@ -5933,6 +5967,19 @@ const a = 2;
       ^
 
 SyntaxError: Identifier 'a' has already been declared
+
+Node.js v99.1.2
+",
+  ),
+  #(
+    "cut_off.cjs",
+    1,
+    "",
+    "/es/cut_off.cjs:4
+
+^
+
+SyntaxError: Unexpected end of input
 
 Node.js v99.1.2
 ",

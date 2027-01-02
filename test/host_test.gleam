@@ -7,8 +7,8 @@ import arc/rt/builtins as rt_builtins
 import arc/rt/call.{type Completion, NormalCompletion, ThrowCompletion}
 import arc/rt/inspect as rt_inspect
 import arc/rt/types.{
-  type Agent, type JsVal, JFloat, JInt, KBool, KNum, KStr, classify, mk_int,
-  mk_string, mk_undefined,
+  type Agent, type JsVal, JFloat, JInt, KBool, KNum, KStr, UnitOrigin, classify,
+  mk_int, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/int
@@ -247,6 +247,27 @@ pub fn try_call_propagates_callback_throw_test() {
     == "from cb"
 }
 
+pub fn a_queued_microtask_waits_its_turn_test() {
+  let ctx =
+    new_state()
+    |> host.define_fn("queueMicrotask", 1, fn(ctx, args, _this) {
+      let ctx = host.queue_microtask(ctx, host.first_arg(args))
+      #(Ok(mk_undefined()), ctx)
+    })
+  let source =
+    "globalThis.log = [];
+     Promise.resolve().then(() => log.push('a'));
+     queueMicrotask((...args) => {
+       log.push('b' + args.length);
+       queueMicrotask(() => log.push('d'));
+     });
+     Promise.resolve().then(() => log.push('c'));
+     log.push('now')"
+  let assert #(NormalCompletion(_), agent) = run(ctx, source)
+  let ctx = host.Context(..ctx, agent:)
+  assert eval_string(ctx, "log.join()") == "now,a,b0,c,d"
+}
+
 pub fn validate_boolean_accepts_true_test() {
   let ctx =
     state_with_validator("f", fn(v, ctx) {
@@ -358,4 +379,62 @@ pub fn host_object_typed_roundtrip_test() {
   assert eval_number(ctx, "readHost(makePid())") == 42.0
   assert eval_string(ctx, "readHost({})") == "not-a-host-object"
   assert eval_bool(ctx, "var p = makePid(); p === p") == True
+}
+
+fn with_compile(ctx: host.Context(host)) -> host.Context(host) {
+  use ctx, args, _this <- host.define_fn(ctx, "compile", 1)
+  use source, ctx <- host.validate_string(ctx, host.arg_at(args, 0), "source")
+  host.compile_function(
+    ctx,
+    source,
+    ["a", "b"],
+    UnitOrigin(name: "/f.js", first_line: 1, referrer: "/f.js"),
+  )
+}
+
+pub fn compile_function_takes_a_body_test() {
+  let ctx = with_compile(new_state())
+  let shown = fn(body) {
+    eval_string(
+      ctx,
+      "try { const f = compile(" <> body <> "); String(f.call(7, 1, 2)) }
+       catch (e) { e.name + ': ' + e.message }",
+    )
+  }
+  assert shown("'return [typeof this, a, b, arguments.length, new.target]'")
+    == "object,1,2,2,"
+  assert shown("'\"use strict\"; return [typeof this, a + b]'") == "number,3"
+  // a declaration may come after what uses it, and shadow a parameter
+  assert shown("'return [f(), a]; function f() { return b } var b, a = 3'")
+    == "2,1"
+  assert shown("'#!/bin/sh\\nreturn a // the end'") == "1"
+  assert shown("''") == "undefined"
+  assert shown("'let a'")
+    == "SyntaxError: Identifier 'a' has already been declared"
+  // nothing in the text can end the function it is in
+  assert shown("'}); (function () {'") == "SyntaxError: Unexpected token '}'"
+  assert shown("'if (a) {'") == "SyntaxError: Unexpected end of input"
+}
+
+pub fn compile_function_keeps_the_lines_of_its_source_test() {
+  let ctx = with_compile(new_state())
+  let long = string.repeat("// more text than a few lines\\n", 200)
+  let throws = fn(before) {
+    "compile(`"
+    <> before
+    <> "const fail = () => { /* long enough to wait for its first call */ throw new Error(a) };
+fail()`)('no')"
+  }
+  let stack = fn(before) {
+    let assert #(ThrowCompletion(thrown), st) = run(ctx, throws(before))
+    rt_inspect.format_error(st, thrown)
+  }
+  assert string.starts_with(
+    stack(""),
+    "Error: no\n    at fail (/f.js:1)\n    at /f.js:2",
+  )
+  assert string.starts_with(
+    stack(long),
+    "Error: no\n    at fail (/f.js:201)\n    at /f.js:202",
+  )
 }

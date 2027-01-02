@@ -116,12 +116,19 @@ pub type Op {
   ArrayFrom(count: Int)
   // holes sorted ascending
   ArrayFromWithHoles(count: Int, holes: List(Int))
-  // [val, arr] -> [arr]
-  ArrayPush
-  // [arr] -> [arr], length++ leaving a hole
-  ArrayPushHole
-  // [iterable, arr] -> [arr]
-  ArraySpread
+
+  // an array literal or a call that spreads gathers its values in a list, which
+  // no program can see, and the array is made or the call done with all of them
+  // [v_n .. v_1] -> [list]
+  ListFrom(count: Int)
+  // [v_n .. v_1, list] -> [list]
+  ListAdd(count: Int)
+  // [iterable, list] -> [list]
+  ListSpread
+  // what the running function was called with
+  ListOfArguments
+  // [v_n .. v_1, list] -> [arr], holes stay holes
+  ArrayFromList(count: Int)
 
   Call(arity: Int)
   // direct eval if callee is intrinsic eval, else call
@@ -137,13 +144,13 @@ pub type Op {
   CallConstructor(arity: Int)
   // [arg_n .. arg_1, ctor] -> [instance]
   CallNew(arity: Int)
-  // [args_array, callee] -> [result]
+  // [args_list, callee] -> [result]
   CallApply
-  // [args_array, callee, receiver] -> [result]
+  // [args_list, callee, receiver] -> [result]
   CallMethodApply
   // lazy f.apply(t, arguments): [t, apply_fn, f] -> [result]
   ApplyArguments(slot: Int, simple_params: Bool)
-  // [args_array, new_target, ctor] -> [instance]
+  // [args_list, new_target, ctor] -> [instance]
   CallConstructorApply
   Return
 
@@ -318,7 +325,7 @@ pub type Op {
 
   CreateRestArray(from_index: Int)
 
-  NewRegExp
+  NewRegExp(pattern: String, flags: String)
 
   DynamicImport
   DynamicImportSource

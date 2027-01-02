@@ -1,7 +1,8 @@
 %% threaded code for calls and returns
 -module(arc_interp_thread_calls_ffi).
--export([call/3, call_method/3, call_new/2, call_constructor/2, apply_arguments/2,
-         return/2, entry/1, draft_entry/1]).
+-export([call/3, call_method/3, call_new/2, call_constructor/2, call_apply/1,
+         call_method_apply/1, call_constructor_apply/1, apply_arguments/2, return/2, entry/1,
+         draft_entry/1]).
 -export([call/21, call_at/22, callee/1, prepare/4]).
 
 -include("arc_interp_thread.hrl").
@@ -95,6 +96,25 @@ method_popping(T, [Fn, This | St], ?ENV, Site, Args, 0) ->
     call(Fn, St, ?ENV, Site, Args, This);
 method_popping(T, [X | St], ?ENV, Site, Args, Left) ->
     method_popping(T, St, ?ENV, Site, [X | Args], Left - 1).
+
+%% the same with the arguments in a list
+call_apply(Site) ->
+    ?FN ->
+        [Fn | St1] = St,
+        call(Fn, St1, ?ENV, Site, T, undefined)
+    end.
+
+call_method_apply(Site) ->
+    ?FN ->
+        [Fn, This | St1] = St,
+        call(Fn, St1, ?ENV, Site, T, This)
+    end.
+
+call_constructor_apply(Site) ->
+    ?FN ->
+        [NewTarget, Fn | St1] = St,
+        construct(Fn, St1, ?ENV, Site, T, NewTarget)
+    end.
 
 %% f.apply(this, arguments) while nothing has needed the arguments object
 apply_arguments(Slot, {N, Pc1, _, _} = Site) ->
@@ -214,8 +234,9 @@ call_same(Fn, St, ?ENV, Site, Args, This, Place, Id) ->
         _ -> call_general(Fn, St, ?ENV, Site, Args, This)
     end.
 
-%% what ?KNOWN_CALLEE needs of a function past its number, or none when calls of
-%% it aren't plain
+%% what ?KNOWN_CALLEE needs of a function past its number, {} before its first call
+%% has compiled it, or none when calls of it aren't plain
+callee(#bytecode_fn{template = #func_template{bytecode = {compile_self, _}}}) -> {};
 callee(#bytecode_fn{template = #func_template{code = ?CODE(Takes, Entry, Start, Table)}
                                    = Template,
                     env = Env, home_object = Home, realm = Realm, unit_id = Unit})
@@ -268,6 +289,12 @@ call_native(Fn, St, ?ENV, Site, Args, This, {string_n, string_prototype_char_cod
             ?GO(?NEXT, Code, St);
         _ -> call_plain(Fn, St, ?ENV, Site, Args, This, Token)
     end;
+call_native(_, St, ?ENV, Site, [That], This,
+            {intl_n, {intl_host_override, string_locale_compare}})
+  when ?IS_STR(This), ?IS_STR(That) ->
+    Order = 'arc@rt@builtins@intl_collate':default_compare(arc_rt_js_string_ffi:text(This),
+                                                           arc_rt_js_string_ffi:text(That)),
+    ?GO(?NEXT, Order, St);
 call_native(Fn, St, ?ENV, Site, Args, This, {string_n, Which} = Token) when is_binary(This) ->
     case arc_rt_string_ffi:ascii_method(Which, This, Args) of
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
@@ -349,8 +376,19 @@ call_native(Fn, St, ?ENV, Site, [Key] = Args, This,
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
         Has -> ?GO(?NEXT, Has, St)
     end;
+call_native(Fn, St, ?ENV, Site, [S], This, {json_n, {json_parse, Realm}})
+  when ?IS_STR(S), Realm =:= element(?REALM_ID, A#agent.realm) ->
+    parse_json(Fn, St, ?ENV, Site, S, This);
+call_native(Fn, St, ?ENV, Site, Args, This, Token)
+  when Token =:= ?TOKEN_DATE_VALUE_OF; Token =:= ?TOKEN_DATE_GET_TIME;
+       Token =:= ?TOKEN_OBJECT_TO_STRING; Token =:= ?TOKEN_ERROR_TO_STRING ->
+    case arc_rt_to_primitive_ffi:method(A, This, Token) of
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        V -> ?GO(?NEXT, V, St)
+    end;
 call_native(Fn, St, ?ENV, Site, Args, This, {Group, Which} = Token)
   when Group =:= map_n; Group =:= set_n; Group =:= weak_n;
+       Group =:= date_n, Which =/= date_now, Args =:= [];
        Which =:= array_prototype_includes; Which =:= array_prototype_index_of;
        Which =:= array_is_array; Which =:= typed_array_get_length ->
     call_plain(Fn, St, ?ENV, Site, Args, This, Token);
@@ -402,6 +440,19 @@ call_plain(Fn, St, ?ENV, Site, Args, This, Token) ->
 dispatch(Fn, St, ?ENV, Site, Args, This, Token) ->
     ?NATIVELY(A1, 'arc@rt@builtins':dispatch_native(A1, Token, This, Args),
               call_general(Fn, St, ?ENV, Site, Args, This)).
+
+%% §25.5.1 with no reviver. only text with an error in it needs the preparation
+parse_json(Fn, St, ?ENV, Site, S, This) ->
+    Text = arc_rt_js_string_ffi:text(S),
+    case arc_rt_json_ffi:plain_parse(A, Text) of
+        {parsed, V, #agent{next_id = Id, gc_at = Due} = A1}
+          when Id >= Due, Id - F#frame.began >= ?NESTED_ROOM ->
+            ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1));
+        {parsed, V, A1} -> ?GO(?NEXT, V, St, A1);
+        parse_miss ->
+            ?NATIVELY(A1, 'arc@rt@builtins@json':parse_unusual(A1, Text),
+                      call_general(Fn, St, ?ENV, Site, [S], This))
+    end.
 
 %% a loop that only calls has no safepoint, and neither has every callee
 call_general(Fn, St, ?ENV, Site, Args, This)

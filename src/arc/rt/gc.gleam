@@ -105,7 +105,7 @@ fn roots_with(
       import_hook:,
       waiters:,
       tz_zones: _,
-      date_formatters: _,
+      formatters: _,
       checked_subject: _,
       json_keys: _,
       run_major_live: _,
@@ -377,7 +377,7 @@ pub fn maybe_collect(st: Agent) -> Agent {
     HeldForJob(..) -> end_job(st)
   }
   case is_due(st) {
-    True -> collect_some(st, []) |> forget_dead_units([])
+    True -> collect_some(st, []) |> forget_gone_code |> forget_dead_units([])
     False -> st
   }
 }
@@ -660,6 +660,31 @@ fn collect_above_kept(
       ),
     ),
   )
+}
+
+/// Lets go of the code of each function that only one function object ran, when
+/// that object is gone. This goes through all of them, so it's for between two
+/// runs. Does nothing unless a full gc just ended
+pub fn forget_gone_code(st: Agent) -> Agent {
+  let meta = st.store.meta
+  use <- bool.guard(
+    meta.minors_since_major > 0 || dict.is_empty(meta.lazy_code),
+    st,
+  )
+  let lazy_code = {
+    use codes, key, code <- dict.fold(meta.lazy_code, meta.lazy_code)
+    case code {
+      types.RanBy(function:, template:) ->
+        case arena.get_option(function, st.cells) {
+          Some(SObject(kind: BytecodeFn(template: now, ..), ..))
+            if now.id == template.id
+          -> codes
+          _ -> dict.insert(codes, key, types.LetGo)
+        }
+      types.LetGo | types.ForAll(..) -> codes
+    }
+  }
+  rt_store.with_meta(st, types.StoreMeta(..meta, lazy_code:))
 }
 
 // looking for dead units goes through every cell, so there has to be about as

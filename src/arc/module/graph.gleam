@@ -1,11 +1,11 @@
-// runtime-free resolve/parse/analyze walk over a module graph
+// runtime-free resolve/parse/compile walk over a module graph
 
-import arc/compiler/scope_builder
+import arc/compiler
+import arc/compiler/compile_task
 import arc/module/loader.{type LoadError, type ModuleSource, type ResolveError}
 import arc/module/specifier.{type Raw, type Resolved}
 import arc/module/summary
 import arc/parser
-import arc/parser/ast
 import arc/rt/builtins/json
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -13,6 +13,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/set.{type Set}
+import gleam/string
 
 // host resolve gives a path; identity adds the request's attributes
 type Resolve =
@@ -24,10 +25,10 @@ type Load =
 pub type ParsedModule {
   ParsedModule(
     specifier: Resolved,
-    source: String,
-    items: List(ast.ModuleItem),
-    scopes: scope_builder.ScopeBuilder,
     summary: summary.ModuleSummary,
+    // compiled at once, since its syntax tree takes many times the memory. An
+    // error in here waits until the whole graph has loaded
+    body: Result(compiler.CompiledModuleBody, compiler.CompileError),
   )
 }
 
@@ -103,17 +104,19 @@ pub fn parse(
   specifier: Resolved,
   source: String,
 ) -> Result(ParsedModule, GraphError) {
+  let size = string.byte_size(source)
+  let lazy = size >= compile_task.few_bytes
+  let parse = case lazy {
+    True -> parser.parse_module_lazily
+    False -> parser.parse_module
+  }
+  use <- compile_task.run(size, lazy:)
   use #(items, scopes) <- result.map(
-    parser.parse_module(source)
-    |> result.map_error(ParseFailed(specifier, _)),
+    parse(source) |> result.map_error(ParseFailed(specifier, _)),
   )
-  ParsedModule(
-    specifier:,
-    source:,
-    items:,
-    scopes:,
-    summary: summary.of_module(items, scopes),
-  )
+  let summary = summary.of_module(items, scopes)
+  let body = compiler.compile_module(items, scopes, summary)
+  ParsedModule(specifier:, summary:, body:)
 }
 
 type Walk {

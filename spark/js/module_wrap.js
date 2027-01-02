@@ -63,14 +63,11 @@ function setPlace(error, value) {
   Object.defineProperties(error, { [arrow]: { ...hidden, value }, [decorated]: hidden });
 }
 
-// marks where a source is invalid on the error that says so. `added` is how
-// much we put before its first line, and `first` that line's number
-function placed(error, name, source, isModule, added = 0, first = 1) {
-  const place = native.mistake(source, isModule);
-  if (place === undefined) return error;
-  const [line, column] = place;
-  const skipped = line === 0 ? added : 0;
-  setPlace(error, pointAt(name, source.slice(added), line, Math.max(column - skipped, 0), first));
+// marks where a source is invalid on the error that says so. `goal` is what it was
+// to be, and `first` the number of its first line
+function placed(error, name, source, goal, first = 1, parameters = "") {
+  const place = native.mistake(source, goal, parameters);
+  if (place !== undefined) setPlace(error, pointAt(name, source, ...place, first));
   return error;
 }
 
@@ -84,11 +81,23 @@ function decorate(error, place) {
   error[decorated] = true;
 }
 
-function evaluate(source, name, added) {
+function evaluate(source, name) {
   try {
     return native.evaluate(source, name);
   } catch (error) {
-    throw error instanceof SyntaxError ? placed(error, name, source, false, added) : error;
+    throw error instanceof SyntaxError ? placed(error, name, source, "script") : error;
+  }
+}
+
+// makes a function out of the text of its body. The names of its parameters are
+// joined, with a zero byte after each
+function compileFunction(source, name, parameters) {
+  try {
+    return native.compileFunction(source, name, parameters);
+  } catch (error) {
+    throw error instanceof SyntaxError
+      ? placed(error, name, source, "function", 1, parameters)
+      : error;
   }
 }
 
@@ -155,7 +164,7 @@ class ModuleWrap {
       try {
         compiled = native.compile(this.#key, url, first, source, this.#context.realm);
       } catch (error) {
-        throw placed(error, url, source, true, 0, first);
+        throw placed(error, url, source, "module", first);
       }
       const [code, awaits, meta, requests] = compiled;
       this.#code = code;
@@ -524,8 +533,9 @@ let defaultId;
 module.exports = {
   decorate,
   evaluate,
+  compileFunction,
   placed,
-  placeOf: native.mistake,
+  mistake: native.mistake,
   setPlace,
   sourceMapOf,
   referrerFor,

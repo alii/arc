@@ -4,8 +4,7 @@
 -compile({no_auto_import, [length/1]}).
 -export([char_at/2, length/1,
          char_at_offset/2, replacement_codepoint/0]).
--export([find/3, index_of/3, last_index_of/3, contains/2,
-         has_byte/2, last_index_of_all/2]).
+-export([find/3, find_last/3, is_at/3, index_of/3, contains/3, has_byte/2]).
 -export([slice/3, explode/1]).
 -export([matches/3, split/3, repeat/2, replace_literal/4]).
 -export([ascii_upper/1, ascii_lower/1, uppercase/1, lowercase/1]).
@@ -13,8 +12,9 @@
 
 -include("arc_rt_layout.hrl").
 
-%% match window bytes per backward step
--define(LAST_INDEX_CHUNK, 65536).
+%% how many bytes a search from the end looks through first, and at most at a time
+-define(FIRST_CHUNK, 256).
+-define(LAST_CHUNK, 65536).
 -define(SHORT_SEARCH, 64).
 -define(FEW_PARTS, 16).
 
@@ -69,8 +69,18 @@ has_byte(<<C, _/binary>>, C) -> true;
 has_byte(<<_, R/binary>>, C) -> has_byte(R, C);
 has_byte(<<>>, _) -> false.
 
-contains(_Hay, <<>>) -> true;
-contains(Hay, Needle) -> find(Hay, Needle, 0) =/= nomatch.
+%% whether Needle begins at byte From or after
+contains(_Hay, <<>>, _) -> true;
+contains(Hay, Needle, From) -> find(Hay, Needle, From) =/= nomatch.
+
+%% whether Needle begins at byte At
+is_at(_, _, At) when At < 0 -> false;
+is_at(Hay, Needle, At) ->
+    Size = byte_size(Needle),
+    case Hay of
+        <<_:At/binary, Needle:Size/binary, _/binary>> -> true;
+        _ -> false
+    end.
 
 %% byte offset of a non-empty Needle at or after byte From. binary:match/3
 %% compiles its pattern every time, which a short search does not make up for
@@ -101,30 +111,15 @@ index_of(Hay, Needle, From) ->
         BytePos -> {some, cp_length(binary:part(Hay, 0, BytePos), 0)}
     end.
 
-last_index_of_all(Hay, <<>>) ->
-    {some, length(Hay)};
-last_index_of_all(Hay, Needle) ->
-    last_index_before(Hay, Needle, byte_size(Hay)).
-
-last_index_of(Hay, <<>>, From) ->
-    {some, clamp_cp(Hay, From)};
-last_index_of(Hay, Needle, From) ->
-    Limit = cp_off(Hay, max(From, 0)),
-    last_index_before(Hay, Needle, min(Limit + byte_size(Needle), byte_size(Hay))).
-
-%% end is a byte offset
-last_index_before(_Hay, Needle, End) when End < byte_size(Needle) -> none;
-last_index_before(Hay, Needle, End) when End =< ?SHORT_SEARCH ->
-    case last_find(binary:part(Hay, 0, End), Needle, 0, none) of
-        none -> none;
-        BytePos -> {some, cp_length(binary:part(Hay, 0, BytePos), 0)}
-    end;
-last_index_before(Hay, Needle, End) ->
-    HighestStart = End - byte_size(Needle),
-    Chunk = max(?LAST_INDEX_CHUNK, 2 * byte_size(Needle)),
-    case scan_back(Hay, Needle, max(0, HighestStart - Chunk + 1), HighestStart, Chunk) of
-        none -> none;
-        {some, BytePos} -> {some, cp_length(binary:part(Hay, 0, BytePos), 0)}
+%% byte offset of the last non-empty Needle that begins at byte From or before
+find_last(Hay, Needle, From) ->
+    case min(From, byte_size(Hay) - byte_size(Needle)) of
+        Hi when Hi < 0 -> nomatch;
+        Hi when Hi + byte_size(Needle) =< ?SHORT_SEARCH ->
+            last_find(binary:part(Hay, 0, Hi + byte_size(Needle)), Needle, 0, nomatch);
+        Hi ->
+            Chunk = max(?FIRST_CHUNK, 2 * byte_size(Needle)),
+            scan_back(Hay, Needle, max(0, Hi - Chunk + 1), Hi, Chunk)
     end.
 
 last_find(Hay, Needle, From, Last) ->
@@ -136,11 +131,13 @@ last_find(Hay, Needle, From, Last) ->
 scan_back(Hay, Needle, Lo, Hi, Chunk) ->
     M = byte_size(Needle),
     case binary:split(binary:part(Hay, Lo, Hi + M - Lo), Needle, [global]) of
-        [_] when Lo =:= 0 -> none;
-        [_] -> scan_back(Hay, Needle, max(0, Lo - Chunk), Lo - 1, Chunk);
+        [_] when Lo =:= 0 -> nomatch;
+        [_] ->
+            Chunk1 = max(Chunk, min(8 * Chunk, ?LAST_CHUNK)),
+            scan_back(Hay, Needle, max(0, Lo - Chunk1), Lo - 1, Chunk1);
         Parts ->
             L = Hi - byte_size(lists:last(Parts)),
-            {some, latest_overlap(Hay, Needle, L, min(L + M - 1, Hi))}
+            latest_overlap(Hay, Needle, L, min(L + M - 1, Hi))
     end.
 
 latest_overlap(_Hay, _Needle, L, Pos) when Pos =< L -> L;
@@ -202,8 +199,8 @@ split(Hay, Sep, Lim) ->
 parts(_, _, _, 0) -> [];
 parts(Hay, Sep, From, Lim) ->
     case find(Hay, Sep, From) of
-        nomatch -> [binary:part(Hay, From, byte_size(Hay) - From)];
-        At -> [binary:part(Hay, From, At - From) | parts(Hay, Sep, At + byte_size(Sep), Lim - 1)]
+        nomatch -> [?PIECE(Hay, From, (byte_size(Hay) - From))];
+        At -> [?PIECE(Hay, From, (At - From)) | parts(Hay, Sep, At + byte_size(Sep), Lim - 1)]
     end.
 
 %% search is non-empty

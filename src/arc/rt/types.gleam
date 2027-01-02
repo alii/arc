@@ -216,6 +216,7 @@ pub type NumberKind {
   Uint16Kind
   Int32Kind
   Uint32Kind
+  Float16Kind
   Float32Kind
   Float64Kind
 }
@@ -814,12 +815,27 @@ pub fn empty_legacy_statics() -> LegacyStatics {
   LegacyStatics(input: "", subject: "", whole: #(0, 0), groups: [])
 }
 
-pub type RegExpNative {
-  // per-realm regexp caches: pristine prototype props and compiled patterns
-  RegExpConstructor(
-    proto_props: Option(PropMap(Property)),
-    compiled: Dict(String, CompiledRegExp),
+/// what a realm remembers about its regexps
+pub type RegExpMemo {
+  RegExpMemo(
+    untouched: Option(UntouchedProto),
+    // what a literal makes, by its pattern and flags, for those that have run
+    made: Dict(#(String, String), Cell),
   )
+}
+
+pub fn new_regexp_memo() -> RegExpMemo {
+  RegExpMemo(untouched: option.None, made: dict.new())
+}
+
+/// RegExp.prototype as it was when exec and the getters of flags were still its
+/// own, and whether what it has under symbols was too
+pub type UntouchedProto {
+  UntouchedProto(cell: Cell, symbols: Bool)
+}
+
+pub type RegExpNative {
+  RegExpConstructor(memo: RegExpMemo)
   RegExpLegacyGetter(ctor: Handle, which: LegacyStatic)
   RegExpLegacyInputSetter(ctor: Handle)
   RegExpEscape
@@ -958,6 +974,7 @@ pub type MathNative {
   MathExpm1
   MathFloor
   MathFround
+  MathF16round
   MathHypot
   MathImul
   MathLog
@@ -1029,6 +1046,7 @@ pub fn typed_array_name(kind: TypedArrayKind) -> String {
     NumKind(Uint16Kind) -> "Uint16Array"
     NumKind(Int32Kind) -> "Int32Array"
     NumKind(Uint32Kind) -> "Uint32Array"
+    NumKind(Float16Kind) -> "Float16Array"
     NumKind(Float32Kind) -> "Float32Array"
     NumKind(Float64Kind) -> "Float64Array"
     BigKind(BigInt64Kind) -> "BigInt64Array"
@@ -1044,6 +1062,7 @@ pub const all_typed_array_kinds = [
   NumKind(Uint16Kind),
   NumKind(Int32Kind),
   NumKind(Uint32Kind),
+  NumKind(Float16Kind),
   NumKind(Float32Kind),
   NumKind(Float64Kind),
   BigKind(BigInt64Kind),
@@ -1933,6 +1952,8 @@ pub type Job {
   AdoptJob(promise: Handle, by: Handle, then_fn: JsVal, snapshot: JsVal)
   // for a registration in a FinalizationRegistry whose target is gone
   CleanupJob(callback: JsVal, held: JsVal)
+  // a call of its own, for queueMicrotask
+  CallJob(callback: JsVal, snapshot: JsVal)
   HostJob(run: fn(Agent) -> Agent)
 }
 
@@ -2179,6 +2200,15 @@ pub type EvalKind {
   ScriptEval
   /// like IndirectEval, for text that came from somewhere
   OriginEval(origin: UnitOrigin)
+  /// gives a function with these parameters, whose body is the text
+  FunctionBody(origin: UnitOrigin, parameters: List(String))
+}
+
+/// a tagged template in the source, which has one object of strings
+pub type TemplateSite {
+  UnitSite(unit_id: Int, site: Int)
+  /// in a module that was compiled ahead
+  ModuleSite(module: String, site: Int)
 }
 
 /// where a unit of code came from: what stack traces call it and its first line,
@@ -2236,6 +2266,46 @@ pub type Rejection {
   Rejection(promise: Int, context: JsVal)
 }
 
+/// formatters worth keeping, newest first and only a few of each
+pub type Formatters {
+  Formatters(
+    // making one costs as much as some fifty uses of it
+    dates: List(#(DateTimePattern, date_time.Formatter)),
+    made: List(#(FormatterRequest, IntlData)),
+  )
+}
+
+/// all that a formatter was made from. Two equal ones give equal formatters
+pub type FormatterRequest {
+  FormatterRequest(
+    use_: FormatterUse,
+    locales: List(String),
+    options: Option(Cell),
+    // the cell that the options inherit from
+    inherited: Option(Cell),
+    time_zone: time_zone.TimeZone,
+  )
+}
+
+/// what reads the options, which decides what it makes of those left out
+pub type FormatterUse {
+  ForService(ConstructibleService)
+  ForLocaleDate
+  ForLocaleTime
+  ForLocaleDateTime
+}
+
+/// what was compiled for the closures of a function that waited
+pub type LazyCode {
+  /// Just one of them, the function object at this id, has run it. Much of what
+  /// a bundle runs at load is made and called once, so the code goes with it
+  RanBy(function: Int, template: FuncTemplate)
+  /// it went
+  LetGo
+  /// several use it, or it was let go too early, so it stays
+  ForAll(template: FuncTemplate)
+}
+
 // written even less often
 pub type StoreMeta {
   StoreMeta(
@@ -2260,7 +2330,7 @@ pub type StoreMeta {
     // embedder value carried across promise jobs, undefined until a host sets it
     async_context_mapping: JsVal,
     // functions compiled on first call, by unit and where their text starts
-    lazy_code: Dict(#(Int, Int), FuncTemplate),
+    lazy_code: Dict(#(Int, Int), LazyCode),
     // threaded forms by template id. A full gc moves them to `threaded_before`
     // and the next drops those that nothing asked for in between
     threaded: Dict(Int, FuncTemplate),
@@ -2283,7 +2353,8 @@ pub type StoreMeta {
     // for the units that came from a file or another place with a name
     unit_origins: Dict(Int, UnitOrigin),
     kept: Kept,
-    template_objects: Dict(String, Handle),
+    // by the id of their realm too
+    template_objects: Dict(#(Int, TemplateSite), Handle),
     host_fns: Dict(Int, HostFnEntry),
     // stale for the current realm, read the agent's `realm` instead
     realms: Dict(Int, Realm),
@@ -2291,9 +2362,7 @@ pub type StoreMeta {
     waiters: List(AsyncWaiter),
     // zones loaded through hooks.load_time_zone, by proper id
     tz_zones: Dict(String, time_zone.Zone),
-    // the last few date formatters, newest first. Making one costs as much as
-    // some fifty uses of it
-    date_formatters: List(#(DateTimePattern, date_time.Formatter)),
+    formatters: Formatters,
     // the long string a regexp last ran on, known to be well formed. It takes
     // a look at all of a string's text to make its value
     checked_subject: JsVal,

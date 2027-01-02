@@ -18,6 +18,7 @@ import arc/compiler/scope.{
 }
 import arc/module/summary
 import arc/parser/ast
+import arc/parser/regex
 import arc/rt/limits
 import arc/rt/types.{
   type JsVal, mk_bigint, mk_bool, mk_null, mk_string, mk_tdz, mk_undefined,
@@ -68,7 +69,8 @@ pub type EmitOutput {
     is_strict: Bool,
     // must replace the caller's tree: scratch slots bumped local_count
     tree: scope.ScopeTree,
-    module_hoisted_funcs: List(#(String, Int)),
+    // each with the op that makes its closure
+    module_hoisted_funcs: List(#(String, opcode.Op)),
   )
 }
 
@@ -275,13 +277,6 @@ pub fn module(
 
   use #(hoisted_funcs, e) <- result.try(collect_hoisted_funcs(e, stmts))
   let e = emit_hoisted_funcs(e, hoisted_funcs)
-  let hoisted_funcs =
-    list.filter_map(hoisted_funcs, fn(hf) {
-      case hf.1 {
-        opcode.MakeClosure(index) -> Ok(#(hf.0, index))
-        _ -> Error(Nil)
-      }
-    })
 
   use e <- result.try(case has_module_using {
     False -> emit_stmts_tail(e, stmts)
@@ -3498,11 +3493,13 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     ast.OptionalMemberExpression(..) | ast.OptionalCallExpression(..) ->
       emit_chain_root(e, expr)
 
-    // no spread: ArrayFrom / ArrayFromWithHoles; spread: incremental pushes
     ast.ArrayExpression(_, elements) ->
       case ast_util.has_spread_element(elements) {
         False -> emit_array_no_spread(e, elements)
-        True -> emit_array_with_spread(e, elements)
+        True -> {
+          use #(e, count) <- result.map(emit_list_with_spread(e, elements))
+          emit_op(e, opcode.ArrayFromList(count))
+        }
       }
 
     ast.FunctionExpression(_, name, params, body, is_generator, is_async) ->
@@ -3559,9 +3556,9 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     ast.ParenthesizedExpression(_, inner) -> emit_expr(e, inner)
 
     ast.RegExpLiteral(_, pattern, flags) -> {
-      let e = push_text(e, pattern)
-      let e = push_const(e, mk_string(flags))
-      Ok(emit_op(e, opcode.NewRegExp))
+      let pattern = unshared(pattern)
+      let flags = regex.ordered_flags(flags)
+      Ok(emit_op(e, opcode.NewRegExp(pattern:, flags:)))
     }
 
     ast.ImportExpression(_, source, options, phase) -> {
@@ -3585,7 +3582,7 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
       let template =
         ast.IntrinsicTemplateObject(
           // no two tagged templates end at the same offset
-          site: span.end,
+          site: ast.span_end(span),
           quasis: ast.template_quasis(parts),
           span:,
         )
@@ -3832,7 +3829,7 @@ fn emit_call(
         True ->
           Ok(
             e
-            |> emit_op(opcode.CreateRestArray(0))
+            |> emit_op(opcode.ListOfArguments)
             |> emit_op(opcode.CallConstructorApply),
           )
         False -> emit_call_args(e, args, Construct)
@@ -3889,7 +3886,7 @@ fn emit_call(
           )
         }
         True -> {
-          use e <- result.map(emit_args_array_with_spread(e, args))
+          use e <- result.map(emit_args_list(e, args))
           emit_op(e, opcode.CallApply)
         }
       }
@@ -4402,42 +4399,61 @@ fn emit_array_no_spread(
   }
 }
 
-// array stays on top; push/spread consume [x, arr] -> [arr]
-fn emit_array_with_spread(
+/// leaves a list of what the elements give up to the last that spreads, and then
+/// as many more values as it says
+fn emit_list_with_spread(
   e: Emitter,
   elements: List(Option(ast.Expression)),
-) -> Result(Emitter, EmitError) {
-  let #(prefix, tail) =
-    list.split_while(elements, fn(el) {
-      case el {
-        Some(ast.SpreadElement(_, _)) -> False
-        _ -> True
-      }
-    })
-
-  use e <- result.try(emit_array_no_spread(e, prefix))
-
-  list.try_fold(tail, e, fn(e, elem) {
-    case elem {
-      Some(ast.SpreadElement(argument:, ..)) -> {
-        use e <- result.map(emit_expr(e, argument))
-        emit_op(e, opcode.ArraySpread)
-      }
-      Some(expr) -> {
-        use e <- result.map(emit_expr(e, expr))
-        emit_op(e, opcode.ArrayPush)
-      }
-      None -> Ok(emit_op(e, opcode.ArrayPushHole))
-    }
-  })
+) -> Result(#(Emitter, Int), EmitError) {
+  use #(e, count, rest) <- result.try(emit_until_spread(e, elements, 0))
+  emit_spreads(emit_op(e, opcode.ListFrom(count)), rest)
 }
 
-// call args have no holes; leaves the args array on top
-fn emit_args_array_with_spread(
+fn emit_spreads(
+  e: Emitter,
+  elements: List(Option(ast.Expression)),
+) -> Result(#(Emitter, Int), EmitError) {
+  use #(e, count, rest) <- result.try(emit_until_spread(e, elements, 0))
+  case rest {
+    [Some(ast.SpreadElement(argument:, ..)), ..rest] -> {
+      use e <- result.try(emit_expr(emit_list_add(e, count), argument))
+      emit_spreads(emit_op(e, opcode.ListSpread), rest)
+    }
+    _ -> Ok(#(e, count))
+  }
+}
+
+fn emit_list_add(e: Emitter, count: Int) -> Emitter {
+  case count {
+    0 -> e
+    _ -> emit_op(e, opcode.ListAdd(count))
+  }
+}
+
+fn emit_args_list(
   e: Emitter,
   args: List(ast.Expression),
 ) -> Result(Emitter, EmitError) {
-  emit_array_with_spread(e, list.map(args, Some))
+  use #(e, count) <- result.map(emit_list_with_spread(e, list.map(args, Some)))
+  emit_list_add(e, count)
+}
+
+// how many it emitted, and the ones left
+fn emit_until_spread(
+  e: Emitter,
+  elements: List(Option(ast.Expression)),
+  count: Int,
+) -> Result(#(Emitter, Int, List(Option(ast.Expression))), EmitError) {
+  case elements {
+    [] | [Some(ast.SpreadElement(..)), ..] -> Ok(#(e, count, elements))
+    [Some(expr), ..rest] -> {
+      use e <- result.try(emit_expr(e, expr))
+      emit_until_spread(e, rest, count + 1)
+    }
+    [None, ..rest] ->
+      emit_op(e, opcode.PushConst(types.mk_hole()))
+      |> emit_until_spread(rest, count + 1)
+  }
 }
 
 // what sits under the arguments: [f], [f, receiver], or [new_target, ctor]
@@ -4466,7 +4482,7 @@ fn emit_call_args(
       })
     }
     True -> {
-      use e <- result.map(emit_args_array_with_spread(e, args))
+      use e <- result.map(emit_args_list(e, args))
       emit_op(e, case form {
         PlainCall -> opcode.CallApply
         MethodCall -> opcode.CallMethodApply
@@ -6082,9 +6098,9 @@ fn with_this_pushed(
 
 fn static_block_iife(body: List(ast.StmtWithLine)) -> ast.Expression {
   ast.CallExpression(
-    span: ast.Span(0, 0),
+    span: ast.no_span,
     callee: ast.ArrowFunctionExpression(
-      span: ast.Span(0, 0),
+      span: ast.no_span,
       params: [],
       body: ast.ArrowBodyBlock(body),
       is_async: False,

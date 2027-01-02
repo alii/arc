@@ -4,11 +4,13 @@
          slot_at/2, slot_set/3, frame/4, is_js_number/1, is_inf/1, is_str/1,
          is_nullish/1, elem_at/2, elem_write_grow/3, native_token/1,
          named_plain/2, birth_plain/2, shaped_next/3, thread_records/0,
-         gleam_record/1]).
+         gleam_record/1, unit_site/2]).
 
 -compile({inline, [birth_plain/2]}).
 
 -include("arc/interp/arc_interp_thread.hrl").
+
+unit_site(Unit, Site) -> ?UNIT_SITE(Unit, Site).
 
 idx(<<"AGENT_SIZE">>) -> ?AGENT_SIZE;
 idx(<<"AGENT_STORE">>) -> ?AGENT_STORE;
@@ -197,6 +199,13 @@ tag(<<"TOKEN_MAP_KEYS">>) -> ?TOKEN_MAP_KEYS;
 tag(<<"TOKEN_MAP_VALUES">>) -> ?TOKEN_MAP_VALUES;
 tag(<<"TOKEN_SET_ENTRIES">>) -> ?TOKEN_SET_ENTRIES;
 tag(<<"TOKEN_RETURN_THIS">>) -> ?TOKEN_RETURN_THIS;
+tag(<<"TOKEN_OBJECT_VALUE_OF">>) -> ?TOKEN_OBJECT_VALUE_OF;
+tag(<<"TOKEN_OBJECT_TO_STRING">>) -> ?TOKEN_OBJECT_TO_STRING;
+tag(<<"TOKEN_DATE_VALUE_OF">>) -> ?TOKEN_DATE_VALUE_OF;
+tag(<<"TOKEN_DATE_GET_TIME">>) -> ?TOKEN_DATE_GET_TIME;
+tag(<<"TOKEN_DATE_TO_STRING">>) -> ?TOKEN_DATE_TO_STRING;
+tag(<<"TOKEN_DATE_TO_PRIMITIVE">>) -> ?TOKEN_DATE_TO_PRIMITIVE;
+tag(<<"TOKEN_ERROR_TO_STRING">>) -> ?TOKEN_ERROR_TO_STRING;
 tag(<<"VIEW_KEYS">>) -> ?VIEW_KEYS;
 tag(<<"VIEW_VALUES">>) -> ?VIEW_VALUES;
 tag(<<"VIEW_ENTRIES">>) -> ?VIEW_ENTRIES;
@@ -246,6 +255,9 @@ tag(<<"CALLEE_KEY">>) -> ?CALLEE_KEY;
 tag(<<"PROTO_KEY">>) -> ?PROTO_KEY;
 tag(<<"TO_JSON_KEY">>) -> ?TO_JSON_KEY;
 tag(<<"DONE_KEY">>) -> ?DONE_KEY;
+tag(<<"TO_STRING_KEY">>) -> ?TO_STRING_KEY;
+tag(<<"VALUE_OF_KEY">>) -> ?VALUE_OF_KEY;
+tag(<<"MESSAGE_KEY">>) -> ?MESSAGE_KEY;
 tag(<<"VALUE_KEY">>) -> ?VALUE_KEY;
 tag(<<"ITERATOR_KEY">>) -> ?ITERATOR_KEY;
 tag(<<"NEXT_KEY">>) -> ?NEXT_KEY;
@@ -260,6 +272,8 @@ tag(<<"INPUT_KEY">>) -> ?INPUT_KEY;
 tag(<<"GROUPS_KEY">>) -> ?GROUPS_KEY;
 tag(<<"SYMBOL_ITERATOR">>) -> ?SYMBOL_ITERATOR;
 tag(<<"SYMBOL_SPECIES">>) -> ?SYMBOL_SPECIES;
+tag(<<"SYMBOL_TO_PRIMITIVE">>) -> ?SYMBOL_TO_PRIMITIVE;
+tag(<<"SYMBOL_TO_STRING_TAG">>) -> ?SYMBOL_TO_STRING_TAG;
 tag(<<"IC_READ">>) -> ?IC_READ;
 tag(<<"IC_CALL">>) -> ?IC_CALL;
 tag(<<"IC_INIT">>) -> ?IC_INIT;
