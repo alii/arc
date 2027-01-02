@@ -3854,31 +3854,31 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
 
     ast.SequenceExpression(_, exprs) -> emit_sequence(e, exprs)
 
-    // leading static-key data props go into one NewObjectWith
-    ast.ObjectExpression(_, properties) -> {
-      use #(LiteralHead(keys:, names:, rest:, ..), e) <- result.try(
-        emit_literal_head(
-          e,
-          LiteralHead(keys: [], names: [], seen: set.new(), rest: properties),
-        ),
-      )
-      let count = list.length(keys)
-      case keys, rest {
-        [], _ ->
-          emit_op(e, opcode.NewObject)
-          |> list.try_fold(rest, _, emit_object_property)
-        _, _ -> {
-          let e = case
-            count <= limits.max_shape_slots && list.all(rest, keeps_shape)
-          {
-            True ->
-              emit_op(e, opcode.NewObjectShaped(list.reverse(names), count))
-            False -> emit_op(e, opcode.NewObjectWith(keys, count))
-          }
-          list.try_fold(rest, e, emit_object_property)
+    ast.ObjectExpression(_, properties) ->
+      case properties {
+        // the object is made with its prototype
+        [
+          ast.InitProperty(
+            key: ast.IdentifierName(name: "__proto__", ..),
+            value:,
+            shorthand: False,
+          ),
+          ..rest
+        ]
+        | [
+            ast.InitProperty(
+              key: ast.StringName(value: "__proto__", ..),
+              value:,
+              shorthand: False,
+            ),
+            ..rest
+          ] -> {
+          use e <- result.try(emit_expr(e, value))
+          use e <- emit_object_literal(e, rest)
+          e |> emit_op(opcode.Swap) |> emit_op(opcode.SetProto)
         }
+        _ -> emit_object_literal(e, properties, fn(e) { e })
       }
-    }
 
     ast.MemberExpression(_, object, property) ->
       emit_member(e, expr, object, property)
@@ -4618,6 +4618,31 @@ fn emit_arrow_closure(
   emit_closure(e, name, params, body_stmts, shape: Arrow(is_async:))
 }
 
+fn emit_object_literal(
+  e: Emitter,
+  properties: List(ast.Property),
+  // what comes right after the object is made, before all but its head is added
+  once_made: fn(Emitter) -> Emitter,
+) -> Result(Emitter, EmitError) {
+  use #(LiteralHead(keys:, names:, rest:, ..), e) <- result.try(
+    emit_literal_head(
+      e,
+      LiteralHead(keys: [], names: [], seen: set.new(), rest: properties),
+    ),
+  )
+  // leading static-key data props go into one op
+  let count = list.length(keys)
+  let made = case keys {
+    [] -> opcode.NewObject
+    _ ->
+      case count <= limits.max_shape_slots && list.all(rest, keeps_shape) {
+        True -> opcode.NewObjectShaped(list.reverse(names), count)
+        False -> opcode.NewObjectWith(keys, count)
+      }
+  }
+  list.try_fold(rest, once_made(emit_op(e, made)), emit_object_property)
+}
+
 // the leading distinct static-key data members of a literal, the last one first,
 // and what follows them
 type LiteralHead {
@@ -4672,14 +4697,11 @@ fn next_function_reads_home(e: Emitter) -> Bool {
   }
 }
 
-// an object has no shape once it has an accessor, a number for a key or another
-// prototype
+// an object has no shape once it has an accessor or a number for a key
 fn keeps_shape(property: ast.Property) -> Bool {
   case property {
     ast.AccessorProperty(..) -> False
     ast.SpreadProperty(..) -> True
-    ast.InitProperty(key: ast.IdentifierName(name: "__proto__", ..), ..)
-    | ast.InitProperty(key: ast.StringName(value: "__proto__", ..), ..) -> False
     ast.InitProperty(key:, ..) | ast.MethodProperty(key:, ..) ->
       case key {
         ast.NumberName(..) | ast.BigIntName(..) -> False

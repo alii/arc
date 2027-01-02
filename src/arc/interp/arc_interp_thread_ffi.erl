@@ -1572,6 +1572,12 @@ compared(V) -> V.
         ?PROPS:new_cell(T, Stack, ?ENV, N,
                         {?SARRAY_TAG, Items,
                          ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, A#agent.realm)})).
+-define(LITERAL_PROTO(Given),
+        (case Given of
+             _ when ?IS_HANDLE(Given) -> {?SOME, Given};
+             null -> ?NONE;
+             _ -> ?OBJECT_PROTO
+         end)).
 %% whether nobody can tell that an array which nothing else can reach is iterated
 -define(ITER_OF_LITERAL,
         arc_rt_iteration_ffi:of_array(
@@ -1717,8 +1723,16 @@ op({cmp_local_const_jump, I, V, Op, Yes, No}, Pc, S, X) ->
     ?ARITH:compare(Op, local_const, place(I, X), compared(V), from(Yes, S, X), from(No, S, X),
                    ?SIGNED(Pc, S));
 op(new_object, Pc, S, X) ->
-    N = ?ON(c),
-    ?PUSHING(S, ?OBJECT({?PLAIN_EMPTY_HELD, ?OBJECT_PROTO}, St));
+    case after_proto(Pc, X) of
+        none ->
+            N = ?ON(c),
+            ?PUSHING(S, ?OBJECT({?PLAIN_EMPTY_HELD, ?OBJECT_PROTO}, St));
+        N ->
+            ?PUSHING(S, begin
+                [Proto | St1] = St,
+                ?OBJECT({?PLAIN_EMPTY_HELD, ?LITERAL_PROTO(Proto)}, St1)
+            end)
+    end;
 op({new_object_with, [], 0}, Pc, S, X) -> op(new_object, Pc, S, X);
 op({new_object_with, Keys0, Count}, Pc, S, X) ->
     Keys = [key(K, X) || K <- Keys0],
@@ -1730,7 +1744,10 @@ op({new_object_with, Keys0, Count}, Pc, S, X) ->
 op({new_object_shaped, Keys0, Count}, Pc, S, X) ->
     Keys = [key(K, X) || K <- Keys0],
     Step = 'arc@rt@obj':literal_step(Keys),
-    N = ?ON(c),
+    {Proto, N} = case after_proto(Pc, X) of
+        none -> {none, ?ON(c)};
+        After -> {given, After}
+    end,
     case literal_shape(X#cx.shapes, Step) of
         %% a shape is there for good, so a literal that never runs gets none
         miss ->
@@ -1738,11 +1755,11 @@ op({new_object_shaped, Keys0, Count}, Pc, S, X) ->
                 case literal_shape((A#agent.store)#store.shapes, Step) of
                     miss ->
                         {Shape, A1} = 'arc@rt@obj':literal_shape(A, Keys),
-                        ?GO((literal(Shape, Count, S, N)), T, St, A1);
-                    Shape -> ?GO((literal(Shape, Count, S, N)), T, St)
+                        ?GO((literal(Proto, Shape, Count, S, N)), T, St, A1);
+                    Shape -> ?GO((literal(Proto, Shape, Count, S, N)), T, St)
                 end
             end;
-        Shape -> literal(Shape, Count, S, N)
+        Shape -> literal(Proto, Shape, Count, S, N)
     end;
 op({array_from, Count}, Pc, S, #cx{ops = Ops, pcs = Pcs} = X) ->
     case element(Pc + 1, Ops) of
@@ -2937,7 +2954,20 @@ dropped(Count, [_ | List]) -> dropped(Count - 1, List).
 
 literal_shape(Shapes, Step) -> arc_rt_shapes_ffi:next(Shapes, ?BEFORE_LITERALS_SHAPE, Step).
 
-literal(Shape, Count, S, N) when ?IS_OP(N) ->
+%% {__proto__: p, ..}: where to go on after the two ops that give the object its prototype,
+%% which lies below the values of its first properties
+after_proto(Pc, #cx{ops = Ops, pcs = Pcs} = X)
+  when element(Pc + 1, Ops) =:= swap, element(Pc + 2, Ops) =:= set_proto,
+       not ?IN_MAP(Pc + 1, Pcs), not ?IN_MAP(Pc + 2, Pcs) ->
+    from(Pc + 3, c, X);
+after_proto(_, _) -> none.
+
+literal(given, Shape, Count, S, N) when ?IS_OP(N) ->
+    ?PUSHING(S, begin
+        {Values, [Proto | St1]} = popped(Count, St, []),
+        ?OBJECT(list_to_tuple([Shape, ?LITERAL_PROTO(Proto) | Values]), St1)
+    end);
+literal(none, Shape, Count, S, N) when ?IS_OP(N) ->
     case {Count, S} of
         {1, c} -> ?FN -> ?OBJECT({Shape, ?OBJECT_PROTO, T}, St) end;
         {2, c} -> fun(T, [U | St], ?ENV) -> ?OBJECT({Shape, ?OBJECT_PROTO, U, T}, St) end;
