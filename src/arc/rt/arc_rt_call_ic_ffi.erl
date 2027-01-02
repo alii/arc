@@ -169,7 +169,7 @@ prim_wrapper(_, _) -> none.
 call_on_primitive(St, Recv, W, K, Site, RSite, N, A, B, C) ->
     Cells = element(?AGENT_CELLS, St),
     Proto = {?SOME, PId} =
-        {?SOME, element(?BUILTINPAIR_PROTOTYPE, element(W, element(?AGENT_REALM, St)))},
+        element(?BUILTINPAIR_AS_PROTO, element(W, element(?AGENT_REALM, St))),
     Probe = case ?STORED(?STORE_ICS, St) of
         #{Site := {?IC_CALL, K, Ways, _}} ->
             case Ways of

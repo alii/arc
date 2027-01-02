@@ -774,7 +774,7 @@ calls_field(Name) ->
 
 %% {what V is, its prototype} when it has no K of its own, or own
 unshaped(A, V, _) when ?IS_STR(V) ->
-    {string, {?SOME, element(?BUILTINPAIR_PROTOTYPE, element(?REALM_STRING, A#agent.realm))}};
+    {string, element(?BUILTINPAIR_AS_PROTO, element(?REALM_STRING, A#agent.realm))};
 unshaped(A, V, K) ->
     case arc_interp_ffi:cell_of(A, V) of
         {?SARRAY_TAG, _, Proto} -> {?ARRAYOBJ_TAG, Proto};

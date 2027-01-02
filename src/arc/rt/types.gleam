@@ -1709,7 +1709,8 @@ pub type ObjKind {
   // the keys are objects and symbols that aren't registered
   WeakMapObj(entries: Dict(JsVal, JsVal))
   WeakSetObj(entries: Dict(JsVal, Nil))
-  DateObj(ms: JsNum)
+  // a whole number of ms since 1970, or NaN
+  DateObj(time: JsVal)
   RegExpObj(source: String, flags: String, compiled: CompiledRegExp)
   ArrayBufferObj(storage: BufferStorage)
   TypedArrayObj(
@@ -2097,7 +2098,19 @@ pub fn job_queue_fresh(queue: JobQueue) -> List(Job)
 pub fn job_queue_aged(queue: JobQueue) -> JobQueue
 
 pub type BuiltinPair {
-  BuiltinPair(prototype: Handle, constructor: Handle)
+  BuiltinPair(
+    prototype: Handle,
+    constructor: Handle,
+    // Some(prototype), which every instance points at
+    as_proto: Option(Handle),
+  )
+}
+
+pub fn builtin_pair(
+  prototype prototype: Handle,
+  constructor constructor: Handle,
+) -> BuiltinPair {
+  BuiltinPair(prototype:, constructor:, as_proto: option.Some(prototype))
 }
 
 pub type TypedArrays {
@@ -2204,12 +2217,14 @@ pub type RealmShared {
     promise_proto: Option(Handle),
     map_proto: Option(Handle),
     set_proto: Option(Handle),
+    // the lastIndex of a new regexp
+    regexp_props: PropMap(Property),
   )
 }
 
 pub fn unset_realm() -> Realm {
   let h = handle_at(-1)
-  let p = BuiltinPair(prototype: h, constructor: h)
+  let p = builtin_pair(prototype: h, constructor: h)
   Realm(
     object: p,
     function: p,
@@ -2276,6 +2291,7 @@ pub fn unset_realm() -> Realm {
       promise_proto: option.None,
       map_proto: option.None,
       set_proto: option.None,
+      regexp_props: prop_map.new(),
     ),
     regexp_string_iter_proto: h,
   )

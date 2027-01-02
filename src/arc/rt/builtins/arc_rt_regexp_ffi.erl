@@ -121,7 +121,7 @@ plain_cell(Read, St, Cell) ->
 untouched(Read, St, {?SOME, Proto}) ->
     Cells = element(?AGENT_CELLS, St),
     case element(?REALM_REGEXP, element(?AGENT_REALM, St)) of
-        {?BUILTINPAIR_TAG, Proto, Constructor} ->
+        {?BUILTINPAIR_TAG, Proto, Constructor, _} ->
             case arena_get(Constructor, Cells) of
                 {?SOBJECT_TAG, ?REGEXP_CONSTRUCTOR(Seen, Symbols), _, _, _, _} ->
                     case arena_get(Proto, Cells) of
@@ -248,7 +248,7 @@ matched(St, Cells, S, Match) when tuple_size(St) =:= ?AGENT_SIZE ->
 
 statics(St, S, Match) ->
     Regexp = element(?REALM_REGEXP, element(?AGENT_REALM, St)),
-    {?BUILTINPAIR_TAG, _, Constructor} = Regexp,
+    {?BUILTINPAIR_TAG, _, Constructor, _} = Regexp,
     Text = text(S),
     case element(?AGENT_REGEXP_STATICS, St) of
         ?LEGACY_STATICS(Constructor, _, _, _, Others) ->

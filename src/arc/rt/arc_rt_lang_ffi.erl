@@ -410,7 +410,7 @@ unpacked(Values, St, Proto) ->
 %% the same of the array [Key, V], which then needs no making
 unpack_pair(St, Key, V, N, Tail) ->
     Array = element(?REALM_ARRAY, element(?AGENT_REALM, St)),
-    case arc_rt_iteration_ffi:of_array(St, {?SOME, element(?BUILTINPAIR_PROTOTYPE, Array)}) of
+    case arc_rt_iteration_ffi:of_array(St, element(?BUILTINPAIR_AS_PROTO, Array)) of
         false -> miss;
         Lesson ->
             {case N of

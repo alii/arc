@@ -262,16 +262,17 @@ object({?SARRAY_TAG, _, Proto} = Cell, Id, Cx, Line, Seen, Acc,
                     object(Cell, Id, Cx, Line, Seen, Acc, State1, Before, Name)
             end
     end;
-object({?SOBJECT_TAG, {?DATEOBJ_TAG, Ms}, {?SOME, Proto}, Props, ?ELEMS_NONE, _}, _, Cx, Line,
+object({?SOBJECT_TAG, {?DATEOBJ_TAG, Time}, {?SOME, Proto}, Props, ?ELEMS_NONE, _}, _, Cx, Line,
        Seen, Acc, State, Before, Name) when map_size(Props) =:= 0 ->
     case dates(Proto, State) of
         special -> special(Cx, Line, Seen, Acc, State, Before, Name);
         State1 ->
             Acc1 = ?OPENED(Acc, Before, Name, Line),
-            case Ms of
-                {j_int, T} ->
-                    {<<Acc1/binary, $", ('arc@rt@builtins@date':iso_text(T))/binary, $">>, State1};
-                _ -> {<<Acc1/binary, "null">>, State1}
+            case is_integer(Time) of
+                true ->
+                    Text = 'arc@rt@builtins@date':iso_text(Time),
+                    {<<Acc1/binary, $", Text/binary, $">>, State1};
+                false -> {<<Acc1/binary, "null">>, State1}
             end
     end;
 object({?SOBJECT_TAG, Kind, Proto, Props, Els, _} = Cell, Id, Cx, Line, Seen, Acc,

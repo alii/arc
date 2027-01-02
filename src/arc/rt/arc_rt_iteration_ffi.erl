@@ -81,7 +81,7 @@ start(St, V) when ?IS_HANDLE(V) ->
     end;
 start(St, S) when ?IS_STR(S) ->
     Pair = element(?REALM_STRING, element(?AGENT_REALM, St)),
-    Proto = {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)},
+    Proto = element(?BUILTINPAIR_AS_PROTO, Pair),
     record(by_itself(St, ?STRING, Proto), S, ?VIEW_VALUES);
 %% from start_view
 start(_, {?ARC_ITER, _, _, _, _} = Record) -> Record;
@@ -158,7 +158,7 @@ start_rows(St, V) ->
         miss -> miss;
         Rows ->
             Pair = element(?REALM_ARRAY, element(?AGENT_REALM, St)),
-            Proto = {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)},
+            Proto = element(?BUILTINPAIR_AS_PROTO, Pair),
             record(by_itself(St, ?ARRAY, Proto), Rows, ?VIEW_ENTRIES)
     end.
 
@@ -338,7 +338,7 @@ values(St, {?ARC_ITER, _, _, _, _} = Record) ->
     end;
 values(St, S) when ?IS_STR(S) ->
     Pair = element(?REALM_STRING, element(?AGENT_REALM, St)),
-    case known(St, ?STRING, {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}) of
+    case known(St, ?STRING, element(?BUILTINPAIR_AS_PROTO, Pair)) of
         miss -> observable;
         St1 -> {plain, arc_rt_js_string_ffi:chars(S), St1}
     end;
@@ -498,7 +498,7 @@ rest(St, Id, {?SOBJECT_TAG, {Tag, Of, From, Kind}, Proto, _, _, _} = Cell) when 
     end,
     Realm = element(?AGENT_REALM, St),
     case Proto =:= {?SOME, element(IterProto, Realm)}
-         andalso known(St, Way, {?SOME, element(?BUILTINPAIR_PROTOTYPE, element(Class, Realm))}) of
+         andalso known(St, Way, element(?BUILTINPAIR_AS_PROTO, element(Class, Realm))) of
         St1 when is_tuple(St1) ->
             Entries = case arc_rt_arena_ffi:get(Of, element(?AGENT_CELLS, St)) of
                 {?SOBJECT_TAG, {_, Table}, _, _, _, _} when From >= 0 -> live(Table, From);
@@ -544,7 +544,7 @@ matches(St, Id, false, V, Found) ->
 %% the same for an iterator of an array
 rest_of_array(St, Id, {?SOBJECT_TAG, {Tag, Of, From, Kind}, Proto, _, _, _} = Cell) ->
     Realm = element(?AGENT_REALM, St),
-    Arrays = {?SOME, element(?BUILTINPAIR_PROTOTYPE, element(?REALM_ARRAY, Realm))},
+    Arrays = element(?BUILTINPAIR_AS_PROTO, element(?REALM_ARRAY, Realm)),
     Way = ?ARRAY_ENTRIES,
     case Proto =:= {?SOME, element(?REALM_ARRAY_ITER_PROTO, Realm)} andalso known(St, Way, Arrays) of
         St1 when is_tuple(St1), From < 0 -> {plain, [], St1};

@@ -135,7 +135,7 @@ read_prim(St, Recv, K) -> general_get(St, Recv, K).
 read_wrapper(St, Which, Recv, K) ->
     Pair = element(Which, element(?AGENT_REALM, St)),
     read_proto(St, element(?AGENT_CELLS, St), ?STORED(?STORE_SHAPES, St),
-               {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, Recv, K).
+               element(?BUILTINPAIR_AS_PROTO, Pair), Recv, K).
 
 general_get(St, Recv, K) ->
     'arc@rt@obj':get_prop(St, Recv, K).

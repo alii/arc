@@ -21,10 +21,10 @@ import arc/rt/typed_elements.{Joined, TooLong}
 import arc/rt/types.{
   type Agent, type ArrayIterKind, type BufferStorage, type BuiltinPair,
   type Handle, type JsVal, type Realm, type TypedArrayKind,
-  type TypedArrayNative, type TypedArrays, ArrayBufferObj, ArrayIterEntries,
-  ArrayIterKeys, ArrayIterValues, ArrayIterator, ArrayObj, BigKind, Bytes,
-  JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, KNull, KUndef, NativeFn,
-  NumKind, SObject, TypedArrayConstructor, TypedArrayFrom, TypedArrayGetBuffer,
+  type TypedArrayNative, type TypedArrays, ArrayIterEntries, ArrayIterKeys,
+  ArrayIterValues, ArrayIterator, ArrayObj, BigKind, Bytes, JFloat, JInt, JNan,
+  JNegInf, JPosInf, KHandle, KNull, KUndef, NativeFn, NumKind, SObject,
+  TypedArrayConstructor, TypedArrayFrom, TypedArrayGetBuffer,
   TypedArrayGetByteLength, TypedArrayGetByteOffset, TypedArrayGetLength,
   TypedArrayGetToStringTag, TypedArrayIntrinsicConstructor, TypedArrayN,
   TypedArrayObj, TypedArrayOf, TypedArrayPrototypeAt,
@@ -577,7 +577,7 @@ fn as_handle(v: JsVal) -> Option(Handle) {
 fn from_whole(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   source: JsVal,
 ) -> Option(#(FreshTypedArray, Agent)) {
   use #(held, st) <- option.then(iteration.held(st, source))
@@ -756,7 +756,7 @@ fn within_buffer_limit(st: Agent, byte_len: Int, then: fn() -> a) -> a {
 fn alloc_with_length(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   len: Int,
 ) -> #(FreshTypedArray, Agent) {
   let byte_len = len * typed_array_bytes.elem_size(kind)
@@ -774,7 +774,7 @@ fn alloc_with_length(
 fn alloc_holding(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   bytes: BitArray,
 ) -> #(FreshTypedArray, Agent) {
   let byte_len = bit_array.byte_size(bytes)
@@ -787,18 +787,13 @@ fn alloc_holding(
 fn alloc_fresh_typed_array(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   storage: BufferStorage,
   len: Int,
 ) -> #(FreshTypedArray, Agent) {
-  let #(buf, st) =
-    realm_ops.alloc_object(
-      st,
-      ArrayBufferObj(storage:),
-      st.realm.array_buffer.prototype,
-    )
+  let #(buf, st) = realm_ops.alloc_array_buffer(st, storage)
   let #(ta, st) =
-    realm_ops.alloc_object(
+    realm_ops.alloc_instance(
       st,
       TypedArrayObj(
         buffer: buf,
@@ -815,7 +810,7 @@ fn alloc_fresh_typed_array(
 fn from_buffer(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   buf_h: Handle,
   rest: List(JsVal),
 ) -> #(Handle, Agent) {
@@ -894,12 +889,12 @@ fn from_buffer(
 fn alloc_view(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   buf_h: Handle,
   byte_offset: Int,
   len: Option(Int),
 ) -> #(Handle, Agent) {
-  realm_ops.alloc_object(
+  realm_ops.alloc_instance(
     st,
     TypedArrayObj(buffer: buf_h, elem_kind: kind, byte_offset:, length: len),
     proto,
@@ -910,7 +905,7 @@ fn alloc_view(
 fn from_typed_array(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   src_buf: Handle,
   src_kind: TypedArrayKind,
   src_off: Int,
@@ -962,7 +957,7 @@ fn from_typed_array(
 fn from_object(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   obj_val: JsVal,
   obj_h: Handle,
 ) -> #(Handle, Agent) {
@@ -975,7 +970,7 @@ fn from_object(
 fn from_object_each(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   obj_val: JsVal,
   obj_h: Handle,
 ) -> #(Handle, Agent) {
@@ -1280,14 +1275,14 @@ fn plain_subarray(
   st: Agent,
   this: JsVal,
   args: List(JsVal),
-) -> Option(#(types.ObjKind, Handle))
+) -> Option(#(types.ObjKind, Option(Handle)))
 
 @external(erlang, "arc_rt_typed_regions_ffi", "slice")
 fn plain_slice(
   st: Agent,
   this: JsVal,
   args: List(JsVal),
-) -> Option(#(TypedArrayKind, Handle, BitArray))
+) -> Option(#(TypedArrayKind, Option(Handle), BitArray))
 
 // §23.2.3.8 fill
 fn proto_fill(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
@@ -1542,7 +1537,7 @@ fn proto_subarray(
 ) -> #(JsVal, Agent) {
   use <- option.lazy_unwrap({
     use #(view, proto) <- option.map(plain_subarray(st, this, args))
-    let #(h, st) = realm_ops.alloc_object(st, view, proto)
+    let #(h, st) = realm_ops.alloc_instance(st, view, proto)
     #(mk_object(h), st)
   })
   case view_of_value(st, this) {
@@ -2655,8 +2650,8 @@ fn pair_in(realm: Realm, kind: TypedArrayKind) -> BuiltinPair {
   bt
 }
 
-fn default_proto_for(st: Agent, kind: TypedArrayKind) -> Handle {
-  typed_array_pair(st, kind).prototype
+fn default_proto_for(st: Agent, kind: TypedArrayKind) -> Option(Handle) {
+  typed_array_pair(st, kind).as_proto
 }
 
 // §23.2.5.1.1 step 1 getprototypefromconstructor
@@ -2664,8 +2659,6 @@ fn proto_from_new_target(
   st: Agent,
   new_target: JsVal,
   kind: TypedArrayKind,
-) -> #(Handle, Agent) {
-  rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-    pair_in(r, kind).prototype
-  })
+) -> #(Option(Handle), Agent) {
+  rt_call.instance_proto(st, new_target, pair_in(_, kind))
 }

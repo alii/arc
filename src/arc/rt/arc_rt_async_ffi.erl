@@ -19,7 +19,7 @@
 %%  whether the class has the engine's resolve}
 facts(St) when ?HAS_FACTS(St) -> ?FACTS(St);
 facts(St) ->
-    Pair = {?BUILTINPAIR_TAG, Proto, Class} = element(?REALM_PROMISE, element(?AGENT_REALM, St)),
+    Pair = {?BUILTINPAIR_TAG, Proto, Class, _} = element(?REALM_PROMISE, element(?AGENT_REALM, St)),
     {Proto,
      case arc_rt_species_ffi:species_intact(St, Pair) of
          true -> arc_rt_iteration_ffi:engine_method(St, Proto, ?THEN_KEY, ?TOKEN_PROMISE_THEN);
@@ -31,7 +31,7 @@ facts(St) ->
 %% the agent that remembers them
 learnt(St, _) when ?HAS_FACTS(St) -> St;
 learnt(St, Facts) ->
-    {_, Proto, Class} = element(?REALM_PROMISE, element(?AGENT_REALM, St)),
+    {_, Proto, Class, _} = element(?REALM_PROMISE, element(?AGENT_REALM, St)),
     St1 = arc_rt_store_ffi:watched(Proto, St),
     Callees = arc_rt_callees_ffi:promising(Facts, Class, ?STORED(?STORE_CALLEES, St1)),
     ?SET_STORED(?STORE_CALLEES, St1, Callees).
@@ -179,7 +179,7 @@ job_for(Jobs, Context) ->
 %% gives the `for await` in Context a step, as resolving the promise of one with {value,
 %% done} would. That looks for a then method on the result
 give_loop(St, Context, V, Done, Mapping) ->
-    {?BUILTINPAIR_TAG, Proto, _} = element(?REALM_OBJECT, element(?AGENT_REALM, St)),
+    {?BUILTINPAIR_TAG, Proto, _, _} = element(?REALM_OBJECT, element(?AGENT_REALM, St)),
     case arena_get(Proto, element(?AGENT_CELLS, St)) of
         {?SOBJECT_TAG, _, _, Props, _, _} when not is_map_key(?KEY_ID(?THEN_KEY), Props) ->
             enqueued(St, {?FULFILLEDJOB_TAG, {?LOOPREACTION_TAG, Context, Done, Mapping}, V});

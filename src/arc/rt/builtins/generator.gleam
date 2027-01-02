@@ -7,9 +7,9 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type GeneratorNative, type Handle, type JsVal,
   AsyncFunctionCtor, AsyncGeneratorFunctionCtor, AsyncGeneratorNext,
-  AsyncGeneratorReturn, AsyncGeneratorThrow, BuiltinPair, GeneratorFunctionCtor,
-  GeneratorN, GeneratorNext, GeneratorReturn, GeneratorThrow, NativeFn, SObject,
-  mk_object, mk_undefined, plain_object,
+  AsyncGeneratorReturn, AsyncGeneratorThrow, GeneratorFunctionCtor, GeneratorN,
+  GeneratorNext, GeneratorReturn, GeneratorThrow, NativeFn, SObject, mk_object,
+  mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/option.{type Option, None, Some}
@@ -40,7 +40,7 @@ pub fn init(
     )
   #(
     #(
-      BuiltinPair(prototype: gen_proto, constructor: gen_fn.constructor),
+      types.builtin_pair(prototype: gen_proto, constructor: gen_fn.constructor),
       gen_fn,
     ),
     st,
@@ -73,7 +73,10 @@ pub fn init_async(
     )
   #(
     #(
-      BuiltinPair(prototype: agen_proto, constructor: agen_fn.constructor),
+      types.builtin_pair(
+        prototype: agen_proto,
+        constructor: agen_fn.constructor,
+      ),
       agen_fn,
     ),
     st,
@@ -162,7 +165,7 @@ fn init_function_intrinsic(
     }
     None -> st
   }
-  #(BuiltinPair(prototype: gfn_proto, constructor: ctor_h), st)
+  #(types.builtin_pair(prototype: gfn_proto, constructor: ctor_h), st)
 }
 
 pub fn dispatch(

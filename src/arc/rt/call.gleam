@@ -10,11 +10,11 @@ import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type CompiledCode, type DirectEntry, type Handle, type JsVal,
-  type NativeToken, type ObjKind, type Property, type Realm, Agent, ArrayObj,
-  BirthPending, BirthSettled, BoundFn, BytecodeFn, CompiledFn, DataProperty,
-  Dense, JInt, JPosInf, KHandle, KNull, KNum, KStr, KTdz, KUndef, NativeFn,
-  NoElements, ProxyObj, SClosure, SObject, classify, mk_int, mk_number,
+  type Agent, type BuiltinPair, type CompiledCode, type DirectEntry, type Handle,
+  type JsVal, type NativeToken, type ObjKind, type Property, type Realm, Agent,
+  ArrayObj, BirthPending, BirthSettled, BoundFn, BytecodeFn, CompiledFn,
+  DataProperty, Dense, JInt, JPosInf, KHandle, KNull, KNum, KStr, KTdz, KUndef,
+  NativeFn, NoElements, ProxyObj, SClosure, SObject, classify, mk_int, mk_number,
   mk_object, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
@@ -580,6 +580,26 @@ pub fn get_prototype_from_constructor(
         }
       }
     _ -> #(intrinsic(st.realm), st)
+  }
+}
+
+/// the same for a built-in class with a prototype property that nobody can change, as
+/// the cells of its instances have it
+pub fn instance_proto(
+  st: Agent,
+  new_target: JsVal,
+  class: fn(Realm) -> BuiltinPair,
+) -> #(Option(Handle), Agent) {
+  let own = class(st.realm)
+  case new_target == mk_object(own.constructor) {
+    True -> #(own.as_proto, st)
+    False -> {
+      let #(proto, st) =
+        get_prototype_from_constructor(st, new_target, fn(realm) {
+          class(realm).prototype
+        })
+      #(Some(proto), st)
+    }
   }
 }
 

@@ -217,8 +217,8 @@ pub fn plain_answer(
   native: DateNative,
   this: JsVal,
 ) -> Option(JsVal) {
-  case this_time_value(st, this) {
-    Some(#(_, JInt(t))) ->
+  case held_time(st, this) {
+    Some(JInt(t)) ->
       read_by(native, t, st.store.meta.hooks.time_zone, utc_time_zone())
     _ -> None
   }
@@ -273,7 +273,7 @@ fn text(t: Int, zone: TimeZone, format: Format) -> Option(JsVal) {
 
 // what those methods give for an invalid date. throws if `this` is no date
 fn answer_of_invalid(st: Agent, native: DateNative, this: JsVal) -> JsVal {
-  let #(_, _) = time_value(st, this, native)
+  let _not_a_time = time_value(st, this, native)
   case native {
     DatePrototypeToISOString ->
       rt_val.throw_range_error(st, "Invalid time value")
@@ -561,38 +561,30 @@ fn args_to_time_value(
   }
 }
 
-fn this_time_value(st: Agent, this: JsVal) -> Option(#(Handle, JsNum)) {
-  case classify(this) {
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        types.SObject(kind: DateObj(ms:), ..) -> Some(#(h, ms))
-        _ -> None
-      }
-    _ -> None
-  }
+/// the time of `this` if it is a date
+@external(erlang, "arc_rt_date_set_ffi", "held")
+pub fn held_time(st: Agent, this: JsVal) -> Option(JsNum)
+
+fn time_value(st: Agent, this: JsVal, method: DateNative) -> JsNum {
+  use <- option.lazy_unwrap(held_time(st, this))
+  rt_val.throw_type_error(
+    st,
+    "Date.prototype."
+      <> method_name(method)
+      <> " called on incompatible receiver",
+  )
 }
 
-fn time_value(st: Agent, this: JsVal, method: DateNative) -> #(Handle, JsNum) {
-  case this_time_value(st, this) {
-    Some(found) -> found
-    None ->
-      rt_val.throw_type_error(
-        st,
-        "Date.prototype."
-          <> method_name(method)
-          <> " called on incompatible receiver",
-      )
-  }
-}
-
-fn set_time_value(st: Agent, h: Handle, tv: JsNum) -> #(JsVal, Agent) {
+fn set_time_value(st: Agent, date: JsVal, tv: JsNum) -> #(JsVal, Agent) {
+  let time = mk_number(tv)
+  let assert KHandle(h) = classify(date) as "date: not an object"
   let st = {
     use cell <- rt_store.cell_update(st, h)
     let assert types.SObject(kind: DateObj(_), ..) as obj = cell
       as "date: cell is not a Date object"
-    types.SObject(..obj, kind: DateObj(ms: tv))
+    types.SObject(..obj, kind: DateObj(time:))
   }
-  #(mk_number(tv), st)
+  #(time, st)
 }
 
 fn date_constructor(
@@ -606,11 +598,8 @@ fn date_constructor(
     [single] -> single_arg_time_value(st, single, zone)
     many -> args_to_time_value(st, many, zone)
   }
-  let #(proto, st) =
-    rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-      r.date.prototype
-    })
-  realm_ops.alloc_object(st, DateObj(ms: tv), proto)
+  let #(proto, st) = rt_call.instance_proto(st, new_target, fn(r) { r.date })
+  realm_ops.alloc_instance(st, DateObj(time: mk_number(tv)), proto)
 }
 
 fn single_arg_time_value(
@@ -621,10 +610,10 @@ fn single_arg_time_value(
   case classify(arg) {
     KNum(n) -> #(time_clip(n), st)
     KStr(s) -> #(parse_text(s, zone), st)
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        types.SObject(kind: DateObj(ms:), ..) -> #(ms, st)
-        _ -> {
+    KHandle(_) ->
+      case held_time(st, arg) {
+        Some(time) -> #(time, st)
+        None -> {
           // a primitive now, so this won't come back here
           let #(prim, st) = rt_val.to_primitive(st, arg, HintDefault)
           single_arg_time_value(st, prim, zone)
@@ -672,9 +661,9 @@ fn date_set_time(
   method: DateNative,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  let #(h, _) = time_value(st, this, method)
+  let _time = time_value(st, this, method)
   let #(n, st) = rt_val.to_number(st, helpers.first_arg_or_undefined(args))
-  set_time_value(st, h, time_clip(n))
+  set_time_value(st, this, time_clip(n))
 }
 
 fn with_fields(t: Int, from: Int, given: List(Int), zone: TimeZone) -> JsNum {
@@ -693,7 +682,7 @@ fn set_fields(
   args: List(JsVal),
   setter: Setter,
 ) -> #(JsVal, Agent) {
-  let #(h, tv) = time_value(st, this, method)
+  let tv = time_value(st, this, method)
   let zone = zone_of(st, setter)
   let Setter(from:, ..) = setter
   let at_most = case from < 3 {
@@ -703,12 +692,12 @@ fn set_fields(
   let #(given, st) = args_to_ints(st, args, at_most)
   case tv, given {
     JInt(t), Some([_, ..] as given) ->
-      set_time_value(st, h, with_fields(t, from, given, zone))
-    JInt(_), _ -> set_time_value(st, h, JNan)
+      set_time_value(st, this, with_fields(t, from, given, zone))
+    JInt(_), _ -> set_time_value(st, this, JNan)
     // §21.4.4.21 step 5: only a year makes an invalid date valid
     _, Some([_, ..] as given) if from == 0 ->
-      set_time_value(st, h, with_date(0, from: 0, set: given, zone:))
-    _, _ if from == 0 -> set_time_value(st, h, JNan)
+      set_time_value(st, this, with_date(0, from: 0, set: given, zone:))
+    _, _ if from == 0 -> set_time_value(st, this, JNan)
     _, _ -> #(mk_number(JNan), st)
   }
 }
@@ -720,7 +709,7 @@ fn date_set_year(
   args: List(JsVal),
   zone: TimeZone,
 ) -> #(JsVal, Agent) {
-  let #(h, tv) = time_value(st, this, method)
+  let tv = time_value(st, this, method)
   let #(n, st) = rt_val.to_number(st, helpers.first_arg_or_undefined(args))
   case finite_int(n) {
     Some(year) -> {
@@ -729,9 +718,9 @@ fn date_set_year(
         _ -> 0
       }
       let tv = with_date(local, from: 0, set: [full_year(year)], zone:)
-      set_time_value(st, h, tv)
+      set_time_value(st, this, tv)
     }
-    None -> set_time_value(st, h, JNan)
+    None -> set_time_value(st, this, JNan)
   }
 }
 
@@ -918,11 +907,11 @@ fn date_to_json(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 fn plain_time_value(st: Agent, h: Handle) -> Option(JsNum) {
   let date = st.realm.date.prototype
   case rt_store.cell_get(st, h) {
-    types.SObject(kind: DateObj(ms:), proto: Some(proto), props:, ..)
+    types.SObject(kind: DateObj(_), proto: Some(proto), props:, ..)
       if proto == date
     ->
       case prop_map.is_empty(props) && json_is_iso_text(st) {
-        True -> Some(ms)
+        True -> held_time(st, mk_object(h))
         False -> None
       }
     _ -> None

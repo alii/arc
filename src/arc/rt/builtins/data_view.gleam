@@ -141,9 +141,7 @@ fn construct(
     }
   }
   let #(proto, st) =
-    rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-      r.data_view.prototype
-    })
+    rt_call.instance_proto(st, new_target, fn(r) { r.data_view })
   let #(buf_len, _) = live_buffer_info(st, buf_h)
   use Nil <- helpers.guard(
     case view_len {
@@ -152,7 +150,7 @@ fn construct(
     },
     fn() { rt_val.throw_range_error(st, "Invalid DataView length") },
   )
-  realm_ops.alloc_object(
+  realm_ops.alloc_instance(
     st,
     DataViewObj(buffer: buf_h, byte_offset: offset, byte_length: view_len),
     proto,

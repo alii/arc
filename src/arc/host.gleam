@@ -442,11 +442,7 @@ pub fn array_buffer(
 ) -> #(JsVal, Context(host)) {
   let st = ctx.agent
   let #(h, st) =
-    realm_ops.alloc_object(
-      st,
-      ArrayBufferObj(storage: Bytes(bytes:, max_byte_length: None)),
-      st.realm.array_buffer.prototype,
-    )
+    realm_ops.alloc_array_buffer(st, Bytes(bytes:, max_byte_length: None))
   #(mk_object(h), Context(..ctx, agent: st))
 }
 

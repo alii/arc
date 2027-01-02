@@ -106,6 +106,7 @@
 -define(BUILTINPAIR_TAG, builtin_pair).
 -define(BUILTINPAIR_PROTOTYPE, 2).
 -define(BUILTINPAIR_CONSTRUCTOR, 3).
+-define(BUILTINPAIR_AS_PROTO, 4).
 %% UnitSite, a TemplateSite
 -define(UNIT_SITE(Unit, Site), {unit_site, Unit, Site}).
 
