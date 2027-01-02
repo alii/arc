@@ -86,6 +86,9 @@ function later(steps, done) {
 // job, so that an error it throws is an uncaught one
 const finished = [];
 let waiting = 0;
+// the FSEvents that keep the program going
+const watching = new Set();
+
 loop.addSource({
   step() {
     const next = finished.shift();
@@ -98,8 +101,11 @@ loop.addSource({
     return true;
   },
   wait: () => (finished.length > 0 ? 0 : -1),
-  alive: () => finished.length > 0,
-  resources: () => new Array(waiting).fill("FSReqCallback"),
+  alive: () => finished.length > 0 || watching.size > 0,
+  resources: () => [
+    ...new Array(waiting).fill("FSReqCallback"),
+    ...new Array(watching.size).fill("FSEventWrap"),
+  ],
 });
 
 function finish(steps, callback) {
@@ -630,6 +636,7 @@ class StatWatcher {
   constructor(bigint) {
     this.bigint = bigint;
     this.timer = undefined;
+    this.refed = true;
   }
   start(path, interval) {
     const { setInterval } = require("node:timers");
@@ -660,17 +667,78 @@ class StatWatcher {
       }
       old = next;
     }, Math.max(interval, 1));
+    if (!this.refed) this.timer.unref();
     return 0;
   }
   ref() {
+    this.refed = true;
     this.timer?.ref();
   }
   unref() {
+    this.refed = false;
     this.timer?.unref();
   }
   close() {
     if (this.timer !== undefined) require("node:timers").clearInterval(this.timer);
     this.timer = undefined;
+  }
+  getAsyncId() {
+    return 0;
+  }
+}
+
+class FSEvent {
+  #fd;
+  #refed = true;
+  get initialized() {
+    return this.#fd !== undefined;
+  }
+  start(path, persistent, _recursive, encoding) {
+    try {
+      this.#fd = native.watch(located(path));
+    } catch (code) {
+      if (typeof code !== "string") throw code;
+      return errnoOf(code);
+    }
+    this.#refed &&= persistent;
+    this.#settle();
+    this.#listen(this.#fd, encoding, native.getContext());
+    return 0;
+  }
+  #listen(fd, encoding, frame) {
+    native.nextChangesLater(fd).then((changes) => {
+      if (this.#fd !== fd) return;
+      for (let i = 0; i < changes.length; i += 2) {
+        waiting++;
+        const run = () => {
+          if (this.#fd !== fd) return;
+          this.onchange(0, changes[i], inEncoding(changes[i + 1], encoding));
+        };
+        finished.push({ frame, run });
+      }
+      this.#listen(fd, encoding, frame);
+    }, () => {});
+  }
+  #settle() {
+    if (this.hasRef() && this.initialized) watching.add(this);
+    else watching.delete(this);
+  }
+  ref() {
+    this.#refed = true;
+    this.#settle();
+  }
+  unref() {
+    this.#refed = false;
+    this.#settle();
+  }
+  hasRef() {
+    return this.#refed;
+  }
+  close() {
+    if (!this.initialized) return;
+    native.unwatch(this.#fd);
+    this.#fd = undefined;
+    this.#settle();
   }
   getAsyncId() {
     return 0;
@@ -975,20 +1043,7 @@ internal.addBinding("fs_dir", () => ({
   opendirSync: (path) => perform(openDirectory(path), undefined, "opendir", path),
 }));
 
-internal.addBinding("fs_event_wrap", () => ({
-  // nothing here can tell when a file changes, so this says watching isn't
-  // possible, as node does on a system without inotify
-  FSEvent: class FSEvent {
-    initialized = false;
-    start() {
-      return errnoOf("ENOSYS");
-    }
-    close() {}
-    getAsyncId() {
-      return 0;
-    }
-  },
-}));
+internal.addBinding("fs_event_wrap", () => ({ FSEvent }));
 
 const load = internal.port(require, {
   "fs": function (module, exports, require, process, primordials, internalBinding) {

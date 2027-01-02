@@ -512,6 +512,7 @@ const bindings = {
       );
     },
     getPromiseDetails: (promise) => promiseDetails(promise),
+    markPromiseAsHandled: (promise) => native.markPromiseAsHandled(promise),
     getProxyDetails(proxy, both = true) {
       const details = proxyDetails(proxy);
       if (details === undefined) return undefined;
@@ -932,6 +933,10 @@ const holders = new Map(
     "node:zlib": ["zlib"],
     "spark:blob": ["blob", "internal/blob", "internal/file"],
     "spark:dom_events": ["internal/abort_controller", "internal/event_target"],
+    "node:stream/iter": [
+      "internal/streams/iter/classic", "internal/streams/iter/pull",
+      "internal/streams/iter/types", "internal/streams/iter/utils",
+    ],
   }).flatMap(([holder, ids]) => ids.map((id) => [id, holder])),
 );
 
@@ -959,6 +964,7 @@ const bindingHomes = {
   udp_wrap: "spark:handles",
   v8: "node:v8",
   worker: "node:worker_threads",
+  zlib: "node:zlib",
 };
 
 function internalBinding(name) {

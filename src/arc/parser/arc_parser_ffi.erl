@@ -1,6 +1,5 @@
 -module(arc_parser_ffi).
 -export([decode_string_escapes/1, cook_template_string/1]).
--compile({inline, [escape/5, with_run/4, encode_codepoint/1]}).
 
 -define(IS_HEX1(C),
     ((C >= $0 andalso C =< $9) orelse
@@ -28,142 +27,117 @@ decode_escapes(S, Mode) ->
         nomatch -> {ok, S};
         _ ->
             try
-                {ok, iolist_to_binary(unescape(S, S, 0, 0, Mode, []))}
+                {ok, iolist_to_binary(text(S, S, 0, 0, Mode))}
             catch
                 throw:invalid_escape -> {error, invalid_escape}
             end
     end.
 
-%% the Len bytes of S at From hold no backslash and are taken in one piece
-unescape(<<A, B, C, D, E, F, G, H, T/binary>>, S, From, Len, Mode, Acc)
+%% S from From on as an iolist. Text between escapes is one piece of S: the
+%% first Len bytes are such text, and T comes after them
+text(<<A, B, C, D, E, F, G, H, T/binary>>, S, From, Len, Mode)
     when A =/= $\\, B =/= $\\, C =/= $\\, D =/= $\\,
          E =/= $\\, F =/= $\\, G =/= $\\, H =/= $\\ ->
-    unescape(T, S, From, Len + 8, Mode, Acc);
-unescape(<<"\\", T/binary>>, S, From, Len, Mode, Acc) ->
-    escape(T, S, From + Len + 1, Mode, with_run(S, From, Len, Acc));
-unescape(<<_, T/binary>>, S, From, Len, Mode, Acc) ->
-    unescape(T, S, From, Len + 1, Mode, Acc);
-unescape(<<>>, S, From, Len, _Mode, Acc) ->
-    lists:reverse(with_run(S, From, Len, Acc)).
+    text(T, S, From, Len + 8, Mode);
+text(<<"\\", T/binary>>, S, From, 0, Mode) ->
+    escape(T, S, From + 1, Mode);
+text(<<"\\", T/binary>>, S, From, Len, Mode) ->
+    [binary_part(S, From, Len) | escape(T, S, From + Len + 1, Mode)];
+text(<<_, T/binary>>, S, From, Len, Mode) ->
+    text(T, S, From, Len + 1, Mode);
+text(<<>>, _S, _From, 0, _Mode) ->
+    [];
+text(<<>>, S, From, Len, _Mode) ->
+    [binary_part(S, From, Len)].
 
-with_run(_S, _From, 0, Acc) -> Acc;
-with_run(S, From, Len, Acc) -> [binary_part(S, From, Len) | Acc].
-
-%% At is where the character after the backslash is
-escape(Bin, S, At, Mode, Acc) ->
-    case Bin of
-        <<>> -> throw(invalid_escape);
-        <<"b", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [8 | Acc]);
-        <<"t", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [9 | Acc]);
-        <<"n", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [10 | Acc]);
-        <<"v", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [11 | Acc]);
-        <<"f", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [12 | Acc]);
-        <<"r", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [13 | Acc]);
-        <<"\r\n", T/binary>> -> unescape(T, S, At + 2, 0, Mode, Acc);
-        <<"\r", T/binary>> -> unescape(T, S, At + 1, 0, Mode, Acc);
-        <<"\n", T/binary>> -> unescape(T, S, At + 1, 0, Mode, Acc);
-        %% u+2028 / u+2029 line continuations
-        <<16#E2, 16#80, 16#A8, T/binary>> -> unescape(T, S, At + 3, 0, Mode, Acc);
-        <<16#E2, 16#80, 16#A9, T/binary>> -> unescape(T, S, At + 3, 0, Mode, Acc);
-        <<"x", H1, H2, T/binary>> when ?IS_HEX1(H1), ?IS_HEX1(H2) ->
-            CP = list_to_integer([H1, H2], 16),
-            unescape(T, S, At + 3, 0, Mode, [encode_codepoint(CP) | Acc]);
-        <<"x", _/binary>> -> throw(invalid_escape);
-        <<"u{", T/binary>> ->
-            case read_braced_hex(T) of
-                {ok, CU, Rest} -> unicode_escape(CU, Rest, S, Mode, Acc);
-                error -> throw(invalid_escape)
-            end;
-        <<"u", H1, H2, H3, H4, T/binary>> when ?IS_HEX4(H1, H2, H3, H4) ->
-            case list_to_integer([H1, H2, H3, H4], 16) of
-                High when High >= 16#D800, High =< 16#DBFF ->
-                    unicode_escape(High, T, S, Mode, Acc);
-                CU ->
-                    unescape(T, S, At + 5, 0, Mode, [encode_codepoint(CU) | Acc])
-            end;
-        <<"u", _/binary>> -> throw(invalid_escape);
-        <<"0", D, _/binary>> when D >= $0, D =< $9 ->
-            octal_escape(Bin, S, At, Mode, Acc);
-        <<"0", T/binary>> -> unescape(T, S, At + 1, 0, Mode, [0 | Acc]);
-        <<D, _/binary>> when D >= $1, D =< $7 ->
-            octal_escape(Bin, S, At, Mode, Acc);
-        <<D, _/binary>> when D =:= $8; D =:= $9 ->
-            ok = require_legacy_octal(Mode),
-            unescape(Bin, S, At, 0, Mode, Acc);
-        %% any other character, a backslash too, stands for itself
-        <<_, T/binary>> -> unescape(T, S, At, 1, Mode, Acc)
-    end.
-
-%% annex b: legacy octal and \8 \9 only in string literals
-require_legacy_octal(string) -> ok;
-require_legacy_octal(template) -> throw(invalid_escape).
-
-octal_escape(Bin, S, At, Mode, Acc) ->
-    ok = require_legacy_octal(Mode),
-    {Digits, T} = octal_digits(Bin),
-    CP = list_to_integer(Digits, 8),
-    unescape(T, S, At + length(Digits), 0, Mode, [encode_codepoint(CP) | Acc]).
-
-octal_digits(<<D1, D2, D3, T/binary>>)
-    when D1 =< $3, D2 >= $0, D2 =< $7, D3 >= $0, D3 =< $7 ->
-    {[D1, D2, D3], T};
-octal_digits(<<D1, D2, T/binary>>) when D2 >= $0, D2 =< $7 ->
-    {[D1, D2], T};
-octal_digits(<<D1, T/binary>>) ->
-    {[D1], T}.
-
-read_braced_hex(Bin) -> read_braced_hex(Bin, []).
-
-read_braced_hex(<<"}", _/binary>>, []) ->
-    error;
-read_braced_hex(<<"}", Rest/binary>>, Acc) ->
-    CU = list_to_integer(lists:reverse(Acc), 16),
-    case CU =< 16#10FFFF of
-        true -> {ok, CU, Rest};
-        false -> error
+%% T is what comes after a backslash, at At in S
+escape(<<"n", T/binary>>, S, At, Mode) -> [$\n | text(T, S, At + 1, 0, Mode)];
+escape(<<"\\", T/binary>>, S, At, Mode) -> [$\\ | text(T, S, At + 1, 0, Mode)];
+escape(<<"u{", T/binary>>, S, At, Mode) ->
+    case braced_hex(T, 0, 0) of
+        {Unit, Len} -> unicode_escape(Unit, S, At + 2 + Len, Mode);
+        error -> throw(invalid_escape)
     end;
-read_braced_hex(<<C, Rest/binary>>, Acc) when ?IS_HEX1(C) ->
-    read_braced_hex(Rest, [C | Acc]);
-read_braced_hex(_, _Acc) ->
-    error.
-
-unicode_escape(CU, Rest, S, Mode, Acc) when CU >= 16#D800, CU =< 16#DBFF ->
-    case read_low_surrogate_escape(Rest) of
-        {ok, Low, Rest1} ->
-            CP = 16#10000 + (CU - 16#D800) * 16#400 + (Low - 16#DC00),
-            unescape_rest(CP, Rest1, S, Mode, Acc);
-        error ->
-            unescape_rest(CU, Rest, S, Mode, Acc)
-    end;
-unicode_escape(CU, Rest, S, Mode, Acc) ->
-    unescape_rest(CU, Rest, S, Mode, Acc).
-
-unescape_rest(CP, Rest, S, Mode, Acc) ->
-    From = byte_size(S) - byte_size(Rest),
-    unescape(Rest, S, From, 0, Mode, [encode_codepoint(CP) | Acc]).
-
-read_low_surrogate_escape(<<"\\u{", T/binary>>) ->
-    case read_braced_hex(T) of
-        {ok, CU, Rest} -> classify_low_surrogate(CU, Rest);
-        error -> error
-    end;
-read_low_surrogate_escape(<<"\\u", H1, H2, H3, H4, T/binary>>)
+escape(<<"u", H1, H2, H3, H4, _/binary>>, S, At, Mode)
     when ?IS_HEX4(H1, H2, H3, H4) ->
-    classify_low_surrogate(list_to_integer([H1, H2, H3, H4], 16), T);
-read_low_surrogate_escape(_) ->
-    error.
+    unicode_escape(hex4(H1, H2, H3, H4), S, At + 5, Mode);
+escape(<<"u", _/binary>>, _S, _At, _Mode) -> throw(invalid_escape);
+escape(<<"x", H1, H2, T/binary>>, S, At, Mode) when ?IS_HEX1(H1), ?IS_HEX1(H2) ->
+    [char(hex(H1) * 16 + hex(H2)) | text(T, S, At + 3, 0, Mode)];
+escape(<<"x", _/binary>>, _S, _At, _Mode) -> throw(invalid_escape);
+escape(<<"b", T/binary>>, S, At, Mode) -> [$\b | text(T, S, At + 1, 0, Mode)];
+escape(<<"t", T/binary>>, S, At, Mode) -> [$\t | text(T, S, At + 1, 0, Mode)];
+escape(<<"v", T/binary>>, S, At, Mode) -> [$\v | text(T, S, At + 1, 0, Mode)];
+escape(<<"f", T/binary>>, S, At, Mode) -> [$\f | text(T, S, At + 1, 0, Mode)];
+escape(<<"r", T/binary>>, S, At, Mode) -> [$\r | text(T, S, At + 1, 0, Mode)];
+%% line continuations
+escape(<<"\r\n", T/binary>>, S, At, Mode) -> text(T, S, At + 2, 0, Mode);
+escape(<<"\r", T/binary>>, S, At, Mode) -> text(T, S, At + 1, 0, Mode);
+escape(<<"\n", T/binary>>, S, At, Mode) -> text(T, S, At + 1, 0, Mode);
+escape(<<16#2028/utf8, T/binary>>, S, At, Mode) -> text(T, S, At + 3, 0, Mode);
+escape(<<16#2029/utf8, T/binary>>, S, At, Mode) -> text(T, S, At + 3, 0, Mode);
+%% annex b: legacy octal and \8 \9 only in string literals
+escape(<<"0", D, _/binary>>, _S, _At, template) when D >= $0, D =< $9 ->
+    throw(invalid_escape);
+escape(<<D, _/binary>>, _S, _At, template) when D >= $1, D =< $9 ->
+    throw(invalid_escape);
+escape(<<A, B, C, T/binary>>, S, At, Mode)
+    when A >= $0, A =< $3, B >= $0, B =< $7, C >= $0, C =< $7 ->
+    Code = (A - $0) * 64 + (B - $0) * 8 + C - $0,
+    [char(Code) | text(T, S, At + 3, 0, Mode)];
+escape(<<A, B, T/binary>>, S, At, Mode)
+    when A >= $0, A =< $7, B >= $0, B =< $7 ->
+    [(A - $0) * 8 + B - $0 | text(T, S, At + 2, 0, Mode)];
+escape(<<A, T/binary>>, S, At, Mode) when A >= $0, A =< $7 ->
+    [A - $0 | text(T, S, At + 1, 0, Mode)];
+escape(<<>>, _S, _At, _Mode) -> throw(invalid_escape);
+%% any other character stands for itself
+escape(T, S, At, Mode) -> text(T, S, At, 0, Mode).
 
-classify_low_surrogate(Low, Rest) when Low >= 16#DC00, Low =< 16#DFFF ->
-    {ok, Low, Rest};
-classify_low_surrogate(_, _) ->
-    error.
+%% the value of the digits before a }, and how many bytes they are with it
+braced_hex(_, _Len, Value) when Value > 16#10FFFF -> error;
+braced_hex(<<"}", _/binary>>, Len, Value) when Len > 0 -> {Value, Len + 1};
+braced_hex(<<C, T/binary>>, Len, Value) when ?IS_HEX1(C) ->
+    braced_hex(T, Len + 1, Value * 16 + hex(C));
+braced_hex(_, _Len, _Value) -> error.
 
-encode_codepoint(CP) when CP =< 16#7F ->
-    CP;
+%% After is where the escape ends in S. Two that are a surrogate pair are one
+%% character
+unicode_escape(High, S, After, Mode) when High >= 16#D800, High =< 16#DBFF ->
+    <<_:After/binary, T/binary>> = S,
+    case low_surrogate(T) of
+        {Low, Len} ->
+            Code = 16#10000 + (High - 16#D800) * 16#400 + (Low - 16#DC00),
+            <<_:Len/binary, Rest/binary>> = T,
+            [char(Code) | text(Rest, S, After + Len, 0, Mode)];
+        none -> [char(High) | text(T, S, After, 0, Mode)]
+    end;
+unicode_escape(Code, S, After, Mode) ->
+    <<_:After/binary, T/binary>> = S,
+    [char(Code) | text(T, S, After, 0, Mode)].
+
+low_surrogate(<<"\\u{", T/binary>>) ->
+    case braced_hex(T, 0, 0) of
+        {Low, Len} when Low >= 16#DC00, Low =< 16#DFFF -> {Low, Len + 3};
+        _ -> none
+    end;
+low_surrogate(<<"\\u", H1, H2, H3, H4, _/binary>>) when ?IS_HEX4(H1, H2, H3, H4) ->
+    case hex4(H1, H2, H3, H4) of
+        Low when Low >= 16#DC00, Low =< 16#DFFF -> {Low, 6};
+        _ -> none
+    end;
+low_surrogate(_) -> none.
+
+hex4(H1, H2, H3, H4) ->
+    ((hex(H1) * 16 + hex(H2)) * 16 + hex(H3)) * 16 + hex(H4).
+
+hex(C) when C =< $9 -> C - $0;
+hex(C) when C >= $a -> C - $a + 10;
+hex(C) -> C - $A + 10.
+
+%% a byte or the bytes of a character, for an iolist
+char(Code) when Code =< 16#7F -> Code;
 %% a lone surrogate has no utf-8 encoding, so it becomes u+fffd
-encode_codepoint(CP) when CP >= 16#D800, CP =< 16#DFFF ->
-    <<16#EF, 16#BF, 16#BD>>;
-encode_codepoint(CP) when CP =< 16#10FFFF ->
-    <<CP/utf8>>;
-encode_codepoint(_) ->
-    <<16#EF, 16#BF, 16#BD>>.
+char(Code) when Code >= 16#D800, Code =< 16#DFFF -> <<16#FFFD/utf8>>;
+char(Code) when Code =< 16#10FFFF -> <<Code/utf8>>;
+char(_) -> <<16#FFFD/utf8>>.

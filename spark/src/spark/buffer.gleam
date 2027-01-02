@@ -1,4 +1,5 @@
 import arc/host.{type Context, HostMethod}
+import arc/host_bytes
 import arc/rt/types.{
   type JsVal, JInt, KNum, KStr, classify, mk_bool, mk_int, mk_string,
 }
@@ -6,28 +7,13 @@ import gleam/bit_array
 import gleam/option.{None, Some}
 import spark/builtin.{type Builtin, Builtin}
 import spark/js
+import spark/plain_buffers.{type Encoding, decode, encode}
 
 // the names double as the atoms the erlang side matches on
-type Encoding {
-  Utf8
-  Utf16le
-  Latin1
-  Ascii
-  Base64
-  Base64url
-  Hex
-}
-
 type AtobError {
   InvalidCharacter
   BadLength
 }
-
-@external(erlang, "spark_buffer_ffi", "encode")
-fn encode(text: String, encoding: Encoding, max: Int) -> BitArray
-
-@external(erlang, "spark_buffer_ffi", "decode")
-fn decode(bytes: BitArray, encoding: Encoding) -> String
 
 @external(erlang, "spark_buffer_ffi", "compare")
 fn compare(a: BitArray, b: BitArray) -> Int
@@ -66,15 +52,13 @@ fn encoding_arg(
   val: JsVal,
   cont: fn(Encoding, Context(host)) -> Reply(host),
 ) -> Reply(host) {
-  case classify(val) {
-    KStr("utf8") -> cont(Utf8, ctx)
-    KStr("utf16le") -> cont(Utf16le, ctx)
-    KStr("latin1") -> cont(Latin1, ctx)
-    KStr("ascii") -> cont(Ascii, ctx)
-    KStr("base64") -> cont(Base64, ctx)
-    KStr("base64url") -> cont(Base64url, ctx)
-    KStr("hex") -> cont(Hex, ctx)
-    _ -> host.type_error(ctx, "buffer: not an encoding")
+  let encoding = case classify(val) {
+    KStr(name) -> plain_buffers.encoding_named(name)
+    _ -> None
+  }
+  case encoding {
+    Some(encoding) -> cont(encoding, ctx)
+    None -> host.type_error(ctx, "buffer: not an encoding")
   }
 }
 
@@ -105,6 +89,19 @@ pub fn builtin() -> Builtin(host) {
     source: js.buffer,
     natives: fn(_io) {
       [
+        // (prototype of the buffer, text, encoding) -> Buffer
+        HostMethod("newEncoded", 3, fn(ctx, args, _this) {
+          use text, ctx <- host.validate_string(
+            ctx,
+            host.arg_at(args, 1),
+            "string",
+          )
+          use encoding, ctx <- encoding_arg(ctx, host.arg_at(args, 2))
+          let #(buffer, ctx) =
+            encode(text, encoding, no_limit)
+            |> host_bytes.uint8_array(ctx, _, host.first_arg(args))
+          #(Ok(buffer), ctx)
+        }),
         // (text, encoding, most bytes or undefined) -> ArrayBuffer
         HostMethod("encode", 3, fn(ctx, args, _this) {
           use text, ctx <- host.validate_string(
@@ -198,6 +195,7 @@ pub fn builtin() -> Builtin(host) {
           use bytes, ctx <- bytes_arg(ctx, host.first_arg(args))
           #(Ok(mk_int(utf16_units(bytes))), ctx)
         }),
+        ..plain_buffers.natives()
       ]
     },
     dependencies: ["spark:errors", "spark:domexception", "spark:loop"],
