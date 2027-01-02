@@ -39,7 +39,7 @@ fn stats(eng: Engine(host)) -> rt_gc.GcStats {
 fn is_live_and_unpinned(eng: Engine(host), v: JsVal) -> Bool {
   let st: Agent = engine.agent(eng)
   let assert KHandle(h) = classify(v)
-  rt_gc.is_live(st, h) && !set.contains(st.store.pinned_roots, h)
+  rt_gc.is_live(st, h) && !set.contains(st.store.roots.pinned, h)
 }
 
 pub fn eval_is_bounded_drains_and_keeps_its_value_test() {

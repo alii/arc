@@ -54,6 +54,32 @@ pub fn a_bigint_that_looks_like_an_id_is_no_cell_test() {
   assert rt_gc.is_live(collected, h)
 }
 
+pub fn held_values_outlive_minor_and_full_collections_until_released_test() {
+  let st = rt_gc.collect(rt_helpers.agent(), [])
+  let #(held, st) = rt_obj.new_object_literal(st)
+  let #(dropped, st) = rt_obj.new_object_literal(st)
+  let assert KHandle(held_h) = classify(held)
+  let assert KHandle(dropped_h) = classify(dropped)
+  let #(ids, st) = rt_gc.hold_roots(st, [held])
+  let #(early, st) = rt_gc.hold_roots(st, [dropped])
+  let st = rt_gc.release_roots(st, early) |> rt_gc.collect_some([])
+  assert rt_gc.is_live(st, held_h)
+  assert !rt_gc.is_live(st, dropped_h)
+  let st = rt_gc.collect_some(st, []) |> rt_gc.collect([])
+  assert rt_gc.is_live(st, held_h)
+  let st = rt_gc.release_roots(st, ids) |> rt_gc.collect([])
+  assert !rt_gc.is_live(st, held_h)
+}
+
+pub fn an_old_value_that_is_held_outlives_its_last_user_test() {
+  let #(v, st) = rt_obj.new_object_literal(rt_helpers.agent())
+  let assert KHandle(h) = classify(v)
+  let st = rt_gc.collect(st, [h])
+  let #(_, st) = rt_gc.hold_roots(st, [v])
+  let st = rt_gc.collect_some(st, []) |> rt_gc.collect([])
+  assert rt_gc.is_live(st, h)
+}
+
 fn job(n: Int) -> Job {
   let v = mk_int(n)
   ResolveThenableJob(v, v, v, v, v)
