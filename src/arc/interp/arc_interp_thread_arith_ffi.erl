@@ -1,6 +1,6 @@
 %% threaded code for arithmetic, comparisons and the branches on them
 -module(arc_interp_thread_arith_ffi).
--export([binop/6, fuses_put/1, binop_put/6, compare/7, step/6, step_compare/8,
+-export([binop/6, fuses_put/1, binop_put/6, append/5, compare/7, step/6, step_compare/8,
          of_type/4, branch/2, branch_local/4, unary/3]).
 
 -include("arc_interp_thread.hrl").
@@ -173,33 +173,30 @@ Name(X, St, ?ENV, N, Pc, Y, Op) when is_float(X) ->
 Name(X, St, ?ENV, N, Pc, Y, Op) when ?IS_INT(X), is_float(Y) ->
     Name(float(X), St, ?ENV, N, Pc, Y, Op)).
 
-%% both go on with V, which an op has made and which may be long. No cell changes
+%% goes on with V, which an op has made and which may be long. No cell changes
 -define(JOINED_GO(N, V, St),
         N(V, St, F, L, arc_rt_store_ffi:with_joined(A, V), ?NEAR, C, ?RS)).
--define(WEIGHED_GO(N, V, St, Bytes),
-        N(V, St, F, L, arc_rt_store_ffi:weighed_text(A, Bytes), ?NEAR, C, ?RS)).
 
 ?FLOATS(add, X + Y);
 add(X, St, ?ENV, N, _, Y, _) when is_binary(X), is_binary(Y) ->
     V = ?JOINED(X, Y),
-    if byte_size(V) < ?LONG_TEXT -> ?GO(N, V, St);
-        true ->
-            case ?ROOM_OF(V) of
-                Room when ?NEW_ROOM(Room, V) -> ?WEIGHED_GO(N, V, St, Room);
-                _ -> ?GO(N, V, St)
-            end
+    if byte_size(V) < ?LONG_TEXT; ?UNWEIGHED(A, V) -> ?GO(N, V, St);
+        true -> weighing(V, St, ?ENV, N)
     end;
 add(X, St, ?ENV, N, _, Y, _) when is_binary(X), ?IS_INT(Y) ->
     Digits = integer_to_binary(Y),
     V = ?JOINED(X, Digits),
-    if byte_size(V) < ?LONG_TEXT -> ?GO(N, V, St);
-        true ->
-            case ?ROOM_OF(V) of
-                Room when ?NEW_ROOM(Room, V) -> ?WEIGHED_GO(N, V, St, Room);
-                _ -> ?GO(N, V, St)
-            end
+    if byte_size(V) < ?LONG_TEXT; ?UNWEIGHED(A, V) -> ?GO(N, V, St);
+        true -> weighing(V, St, ?ENV, N)
     end;
 add(X, St, ?ENV, N, Pc, Y, Op) -> general(X, St, ?ENV, N, Pc, Y, Op).
+
+%% one text in ?WEIGHED_ONE_IN, which stands for the others too
+weighing(V, St, ?ENV, N) ->
+    N(V, St, F, L, arc_rt_store_ffi:with_joined(A, V, ?WEIGHED_ONE_IN), ?NEAR, C, ?RS).
+weighing_put(X, St, ?ENV, N, V, D) ->
+    written(X, St, F, L, arc_rt_store_ffi:with_joined(A, V, ?WEIGHED_ONE_IN), ?NEAR, C, ?RS, N,
+            V, D).
 
 ?FLOATS(sub, X - Y);
 sub(X, St, ?ENV, N, Pc, Y, Op) -> general(X, St, ?ENV, N, Pc, Y, Op).
@@ -320,6 +317,31 @@ binop_put(add, stack, _, D, N, Pc) when ?IS_OP(N), D < 0 ->
 ?BINOP_PUT(bit_or, ?INT32S, X bor Y, bits_put);
 ?BINOP_PUT(bit_xor, ?INT32S, X bxor Y, bits_put).
 
+%% the local at I with the constant text Y after it into local D. Y is often a single
+%% byte, which takes no call to write
+-define(APPEND(I, Y, D, N, Pc, Joined),
+        ?FN ->
+            X = ?RD(I),
+            if is_binary(X) ->
+                   V = Joined,
+                   if byte_size(V) < ?LONG_TEXT; ?UNWEIGHED(A, V) -> ?WR(D, V, N, T, St);
+                       true -> weighing_put(T, St, ?ENV, N, V, D)
+                   end;
+               true -> add_put(X, St, ?ENV, N, Pc, Y, add, D)
+            end
+        end).
+-define(WITH_BYTE(X, Byte),
+        (case byte_size(X) of
+             Size when Size < 64 -> <<X:Size/binary, Byte>>;
+             _ -> <<X/binary, Byte>>
+         end)).
+append(D, <<Byte>> = Y, D, N, Pc) when ?IS_OP(N) ->
+    ?BY_REGISTER(D, Here, ?APPEND(Here, Y, Here, N, Pc, ?WITH_BYTE(X, Byte)));
+append(D, Y, D, N, Pc) when ?IS_OP(N), is_binary(Y) ->
+    ?BY_REGISTER(D, Here, ?APPEND(Here, Y, Here, N, Pc, ?JOINED(X, Y)));
+append(I, Y, D, N, Pc) when ?IS_OP(N), ?IS_PLACE(I), ?IS_PLACE(D), is_binary(Y) ->
+    ?APPEND(I, Y, D, N, Pc, ?JOINED(X, Y)).
+
 -define(FLOATS_PUT(Name, Expr),
 Name(X, St, ?ENV, N, Pc, Y, Op, D) when is_float(X) ->
     if is_float(Y) ->
@@ -337,14 +359,8 @@ Name(X, St, ?ENV, N, Pc, Y, Op, D) when ?IS_INT(X), is_float(Y) ->
 ?FLOATS_PUT(add_put, X + Y);
 add_put(X, St, ?ENV, N, _, Y, _, D) when is_binary(X), is_binary(Y) ->
     V = ?JOINED(X, Y),
-    if byte_size(V) < ?LONG_TEXT -> ?WR(D, V, N, X, St);
-        true ->
-            case ?ROOM_OF(V) of
-                Room when ?NEW_ROOM(Room, V) ->
-                    written(X, St, F, L, arc_rt_store_ffi:weighed_text(A, Room), ?NEAR, C, ?RS,
-                            N, V, D);
-                _ -> ?WR(D, V, N, X, St)
-            end
+    if byte_size(V) < ?LONG_TEXT; ?UNWEIGHED(A, V) -> ?WR(D, V, N, X, St);
+        true -> weighing_put(X, St, ?ENV, N, V, D)
     end;
 add_put(X, St, ?ENV, N, Pc, Y, Op, D) -> general_put(X, St, ?ENV, N, Pc, Y, Op, D).
 

@@ -491,11 +491,11 @@ callee(#s_closure{template = #func_template{code = ?CODE(Takes, Entry, Start, Ta
                   env = Env, home_object = Home, unit = #unit{realm = Realm} = Unit})
   when is_atom(Takes), Takes =/= special ->
     {Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table};
-%% for `new` and super() alone
+%% for `new` and super() alone. No frame has such a realm, so a call goes the long way
 callee(#s_closure{template = #func_template{code = ?CODE(_, Entry, Start, Table),
                                             is_class_constructor = true} = Template,
                   env = Env, home_object = {?SOME, _} = Home, unit = #unit{realm = Realm} = Unit}) ->
-    {constructor, Template, Env, Home, Realm, Unit, Entry, Start, Table};
+    {constructor, Template, Env, Home, constructor, Unit, Entry, Start, Table};
 callee(_) -> none.
 
 %% the prototype that `new Fn` uses, as a home object, and the objects that can name
@@ -1018,7 +1018,8 @@ step_into(Fn, St, ?ENV, Site, Args, This) ->
 %% is so
 -define(CONSTRUCT_KNOWN(Is, Enter, Fn, Target, St, Args, Else),
         case element(Place, ?CALLEES(A)) of
-            {Id, Fn, _, Template, Env, Home, Realm, Unit, Entry, Start, Table} when Is ->
+            {Id, Fn, _, Template, Env, Home, _, Unit, Entry, Start, Table} when Is ->
+                Realm = Unit#unit.realm,
                 case F of
                     #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
                       when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH -> Enter;
@@ -1685,6 +1686,22 @@ entry(Keeps, N, Arity, 3) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, 
 entry(Keeps, N, Arity, 4) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, ?U, ?U, ?U});
 entry(Keeps, N, Arity, 5) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, ?U, ?U, ?U, ?U})).
 
+%% the same with nothing to take from Env or Args
+-define(ENTRY_OF_ANY(Locals),
+        fun(This, _, F, _, A, ?NEAR, C, Fn, Home, NewTarget, Start) -> ?START(Locals) end).
+-define(ENTRIES_OF_ANY(Keeps, N, Arity, First),
+entry(Keeps, N, Arity, 0) -> ?ENTRY_OF_ANY({First});
+entry(Keeps, N, Arity, 1) -> ?ENTRY_OF_ANY({First, ?U});
+entry(Keeps, N, Arity, 2) -> ?ENTRY_OF_ANY({First, ?U, ?U});
+entry(Keeps, N, Arity, 3) -> ?ENTRY_OF_ANY({First, ?U, ?U, ?U});
+entry(Keeps, N, Arity, 4) -> ?ENTRY_OF_ANY({First, ?U, ?U, ?U, ?U});
+entry(Keeps, N, Arity, 5) -> ?ENTRY_OF_ANY({First, ?U, ?U, ?U, ?U, ?U})).
+-define(OWNED_ENTRIES_OF_ANY(N, Arity, First),
+entry(owned, N, Arity, 0) -> ?ENTRY_OF_ANY({First});
+entry(owned, N, Arity, 1) -> ?ENTRY_OF_ANY({First, ?U});
+entry(owned, N, Arity, 2) -> ?ENTRY_OF_ANY({First, ?U, ?U});
+entry(owned, N, Arity, 3) -> ?ENTRY_OF_ANY({First, ?U, ?U, ?U})).
+
 -define(OWNED_ENTRIES(N, Arity, EnvPattern, ArgsPattern, First),
 entry(owned, N, Arity, 0) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First});
 entry(owned, N, Arity, 1) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U});
@@ -1783,7 +1800,7 @@ holding(V, Start) -> ?FN -> ?GO(Start, T, [V | St]) end.
 entry(nothing, 0, 0, Count) when Count < 8 ->
     Locals = erlang:make_tuple(Count, ?U),
     fun(This, _, F, _, A, ?NEAR, C, _, _, _, Start) -> ?START(Locals) end;
-?ENTRIES(this, 0, 0, _, [], This);
+?ENTRIES_OF_ANY(this, 0, 0, This);
 ?ENTRIES(this, 0, 1, _, [?A1 | _], ?THIS_0_1);
 ?ENTRIES(this, 0, 2, _, [?A2 | _], ?THIS_0_2);
 ?ENTRIES(this, 0, 3, _, [?A3 | _], ?THIS_0_3);
@@ -1812,7 +1829,7 @@ entry(nothing, 0, 0, Count) when Count < 8 ->
 ?ENTRIES(nothing, 2, 2, {?E2}, [?A2 | _], ?NOTHING_2_2);
 ?ENTRIES(nothing, 2, 3, {?E2}, [?A3 | _], ?NOTHING_2_3);
 ?ENTRIES(nothing, 2, 4, {?E2}, [?A4 | _], ?NOTHING_2_4);
-?OWNED_ENTRIES(0, 0, _, [], ?OWNED_0_0);
+?OWNED_ENTRIES_OF_ANY(0, 0, ?OWNED_0_0);
 ?OWNED_ENTRIES(0, 1, _, [?A1 | _], ?OWNED_0_1);
 ?OWNED_ENTRIES(0, 2, _, [?A2 | _], ?OWNED_0_2);
 ?OWNED_ENTRIES(0, 3, _, [?A3 | _], ?OWNED_0_3);
@@ -1835,12 +1852,11 @@ entry_general(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
 home_object({?SOME, Object}) -> Object;
 home_object(?NONE) -> undefined.
 
-%% Entry, which Args has too few for, or anything at all when it wants none
+%% Entry, which Args has too few for
 enter_fitting(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start, Entry, Arity)
-  when length(Args) < Arity; Arity =:= 0, Args =/= [] ->
+  when length(Args) < Arity ->
     Entry(This, padded(Args, Arity), F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start).
 
-padded(_, 0) -> [];
 padded([], Arity) -> lists:duplicate(Arity, ?U);
 padded([V], 2) -> [V, ?U];
 padded([V | Args], Arity) -> [V | padded(Args, Arity - 1)].

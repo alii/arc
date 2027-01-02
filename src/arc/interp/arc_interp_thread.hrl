@@ -410,8 +410,7 @@
 %% Method, or _ where nothing else can be there. Classes can't be called
 -define(CALL_METHOD(Fn, IsAt, Place, Id, Fast, Slow),
         (case element(Place, ?CALLEES(A)) of
-             {Id, Fn, Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table}
-               when IsAt, Takes =/= constructor ->
+             {Id, Fn, _, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsAt ->
                  case F of
                      #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
                        when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,

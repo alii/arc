@@ -833,6 +833,12 @@
 -else.
 -define(ROOM_OF(V), binary:referenced_byte_size(V)).
 -endif.
+%% asking for the room takes more than an append does, so appends ask for one text in
+%% this many, and count it for the others. Which one goes by how many objects there are
+%% and by the length of V: a loop that keeps such texts has made one or the other since
+-define(WEIGHED_ONE_IN, 16).
+-define(UNWEIGHED(A, V),
+        ((A#agent.next_id bsr 3) + byte_size(V)) band (?WEIGHED_ONE_IN - 1) =/= 0).
 
 %% the agent after an array grew, which brings the next collection nearer
 -define(GROWN(St, Was, Len),

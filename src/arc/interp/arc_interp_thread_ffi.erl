@@ -1552,6 +1552,11 @@ op({get_elem_post_inc, I, J}, Pc, S, X) ->
     ?PROPS:get_elem_post_inc(place(I, X), place(J, X), S, ?ON(c), Pc);
 op({bin_op_local_local, Op, I, J}, Pc, S, X) ->
     ?ARITH:binop(Op, local_local, {place(I, X), place(J, X)}, S, ?ON(c), Pc);
+op({bin_op_local_const, add, I, V}, Pc, e, #cx{ops = Ops, runs = Runs} = X)
+  when is_binary(V), Pc < tuple_size(Ops), element(1, element(Pc + 1, Ops)) =:= put_local,
+       not is_map(Runs) orelse not is_map_key(Pc + 1, Runs) ->
+    {put_local, D} = element(Pc + 1, Ops),
+    ?ARITH:append(place(I, X), V, place(D, X), from(Pc + 2, e, X), Pc);
 op({bin_op_local_const, Op, I, V}, Pc, S, X) ->
     ?ARITH:binop(Op, local_const, {place(I, X), compared(V)}, S, ?ON(c), Pc);
 op({post_inc_local, I}, Pc, S, X) -> ?ARITH:step(post, place(I, X), 1, S, ?ON(c), Pc);
