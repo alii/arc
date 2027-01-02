@@ -168,7 +168,9 @@ fn step_sync(st: Agent, record: JsVal) -> #(#(Bool, JsVal, JsVal), Agent) {
           let #(pair, st) = rt_obj.new_array(st, [key, value])
           #(#(False, pair, record), st)
         }
-        iteration.ResumeGenerator(_) | iteration.IterMiss -> {
+        iteration.ResumeGenerator(..)
+        | iteration.StepHelper(..)
+        | iteration.IterMiss -> {
           let #(result, st) = rt_call.call(st, next_method, iterator, [])
           let #(#(done, value), st) = iter_protocol.read_iter_result(st, result)
           #(#(done, value, record), st)

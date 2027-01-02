@@ -2701,20 +2701,25 @@ fn next_by_plan(
   plan: iteration.IterPlan,
 ) -> Result(#(#(Bool, JsVal), State), StepExit) {
   case plan {
-    iteration.ResumeGenerator(generator) -> {
-      use #(value, state) <- result.map(guarded2(
-        state,
-        iter_protocol.generator_step_value,
-        generator,
-      ))
-      case value {
-        // what it returned is for yield* and whoever calls next
-        None -> #(#(True, mk_undefined()), state)
-        Some(value) -> #(#(False, value), state)
-      }
-    }
+    // what it returned is for yield* and whoever calls next
+    iteration.ResumeGenerator(generator) ->
+      next_by_step(state, iter_protocol.generator_step_value, generator)
+    iteration.StepHelper(helper_h) ->
+      next_by_step(state, iter_protocol.helper_step, helper_h)
     iteration.Advanced(..) | iteration.PairAdvanced(..) | iteration.IterMiss ->
       guarded2(state, rt_lang.iter_next, rec)
+  }
+}
+
+fn next_by_step(
+  state: State,
+  step: fn(Agent, Handle) -> #(Option(JsVal), Agent),
+  iter_h: Handle,
+) -> Result(#(#(Bool, JsVal), State), StepExit) {
+  use #(value, state) <- result.map(guarded2(state, step, iter_h))
+  case value {
+    None -> #(#(True, mk_undefined()), state)
+    Some(value) -> #(#(False, value), state)
   }
 }
 

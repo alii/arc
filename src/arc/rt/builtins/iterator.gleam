@@ -639,41 +639,25 @@ const helper_running_err = "Iterator Helper is currently being iterated"
 
 // §27.1.4.1
 fn helper_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
-  use helper_h, gen_state, body <- require_helper(st, this)
+  use helper_h, _, _ <- require_helper(st, this)
   use <- yielding
-  helper_resumed(st, helper_h, gen_state, body)
+  helper_step(st, helper_h)
 }
 
-// the same for who wouldn't show anyone the result; called by name from iter_protocol
-pub fn helper_step(st: Agent, helper_h: Handle) -> #(Option(JsVal), Agent) {
+// the same for who wouldn't show anyone the result. Map, filter, take and drop mostly
+// don't come as far as this
+@external(erlang, "arc_rt_helper_steps_ffi", "step")
+fn helper_step(st: Agent, helper_h: Handle) -> #(Option(JsVal), Agent)
+
+// called by name from there, like finish, mark_done, close_taken and close_throw_done
+pub fn helper_step_general(
+  st: Agent,
+  helper_h: Handle,
+) -> #(Option(JsVal), Agent) {
   let assert SObject(kind: IteratorHelperObj(gen_state:, body:), ..) =
     rt_store.cell_get(st, helper_h)
     as "helper_step: handle is not an iterator helper"
-  helper_resumed(st, helper_h, gen_state, body)
-}
-
-fn helper_resumed(
-  st: Agent,
-  helper_h: Handle,
-  gen_state: GeneratorState,
-  body: HelperBody,
-) -> #(Option(JsVal), Agent) {
-  case gen_state, body {
-    GenSuspendedStart, ClassicHelper(kind:, underlying:, counter:)
-    | GenSuspendedYield, ClassicHelper(kind:, underlying:, counter:)
-    ->
-      case kind {
-        HelperMap(func:) ->
-          step_map(st, helper_h, kind, underlying, func, counter)
-        HelperFilter(func:) ->
-          step_filter(st, helper_h, kind, underlying, func, counter)
-        HelperTake(remaining:) -> step_take(st, helper_h, underlying, remaining)
-        HelperDrop(remaining:) -> step_drop(st, helper_h, underlying, remaining)
-        HelperFlatMap(..) | HelperChunks(..) | HelperWindows(..) ->
-          helper_resumed_whole(st, helper_h, gen_state, body)
-      }
-    _, _ -> helper_resumed_whole(st, helper_h, gen_state, body)
-  }
+  helper_resumed_whole(st, helper_h, gen_state, body)
 }
 
 // executing from before the underlying iterator is asked until all is done
@@ -798,8 +782,9 @@ fn gathering_helper_next(
       let filled = list.length(buffer)
       step_windows(st, helper_h, underlying, size, undersized, buffer, filled)
     }
-    HelperMap(..) | HelperFilter(..) | HelperTake(..) | HelperDrop(..) ->
-      helper_step(st, helper_h)
+    HelperDrop(remaining:) -> step_drop(st, helper_h, underlying, remaining)
+    HelperMap(..) | HelperFilter(..) | HelperTake(..) ->
+      panic as "a step that helper_step takes itself"
   }
 }
 
@@ -842,84 +827,7 @@ fn classic_helper_return(
   }
 }
 
-// The steps of these four show that the helper is executing only to code that could
-// look, which is most of what they cost
-
-fn step_map(
-  st: Agent,
-  helper_h: Handle,
-  kind: IteratorHelperKind,
-  underlying: IteratorRecord,
-  func: JsVal,
-  count: Int,
-) -> #(Option(JsVal), Agent) {
-  case pull(st, helper_h, underlying) {
-    #(None, st) -> finish(st, helper_h)
-    #(Some(v), st) -> {
-      let st = set_gen_state(st, helper_h, GenExecuting)
-      let count_v = mk_int(count)
-      case rt_call.try_call(st, func, mk_undefined(), [v, count_v]) {
-        #(NormalCompletion(mapped), st) -> #(
-          Some(mapped),
-          write_waiting(st, helper_h, kind, underlying, count + 1),
-        )
-        #(ThrowCompletion(thrown), st) ->
-          close_throw_done(st, helper_h, underlying, thrown)
-      }
-    }
-  }
-}
-
-fn step_filter(
-  st: Agent,
-  helper_h: Handle,
-  kind: IteratorHelperKind,
-  underlying: IteratorRecord,
-  func: JsVal,
-  count: Int,
-) -> #(Option(JsVal), Agent) {
-  case pull(st, helper_h, underlying) {
-    #(None, st) -> finish(st, helper_h)
-    #(Some(v), st) -> {
-      let st = set_gen_state(st, helper_h, GenExecuting)
-      let count_v = mk_int(count)
-      case rt_call.try_call(st, func, mk_undefined(), [v, count_v]) {
-        #(ThrowCompletion(thrown), st) ->
-          close_throw_done(st, helper_h, underlying, thrown)
-        #(NormalCompletion(selected), st) ->
-          case rt_val.to_boolean(selected) {
-            True -> #(
-              Some(v),
-              write_waiting(st, helper_h, kind, underlying, count + 1),
-            )
-            False ->
-              step_filter(st, helper_h, kind, underlying, func, count + 1)
-          }
-      }
-    }
-  }
-}
-
-fn step_take(
-  st: Agent,
-  helper_h: Handle,
-  underlying: IteratorRecord,
-  remaining: Int,
-) -> #(Option(JsVal), Agent) {
-  case remaining <= 0 {
-    True -> close_taken(st, helper_h, underlying)
-    False ->
-      case pull(st, helper_h, underlying) {
-        #(None, st) -> finish(st, helper_h)
-        #(Some(v), st) -> {
-          let kind = HelperTake(remaining - 1)
-          #(Some(v), write_waiting(st, helper_h, kind, underlying, 0))
-        }
-      }
-  }
-}
-
-fn close_taken(
+pub fn close_taken(
   st: Agent,
   helper_h: Handle,
   underlying: IteratorRecord,
@@ -939,7 +847,10 @@ fn step_drop(
     pass_over(st, helper_h, underlying, remaining, rt_gc.watch(st))
   let #(step, st) = case done {
     True -> #(None, st)
-    False -> pull(st, helper_h, underlying)
+    False -> {
+      let next = iter_protocol.iterator_step_value(_, underlying)
+      pull(st, helper_h, underlying, next)
+    }
   }
   case step {
     None -> finish(st, helper_h)
@@ -964,8 +875,7 @@ fn pass_over(
       let #(done, st) = case iter_protocol.unseen_step(st, rec) {
         Some(#(value, st)) -> #(option.is_none(value), st)
         None ->
-          set_gen_state(st, helper_h, GenExecuting)
-          |> or_broken(helper_h, iter_protocol.iterator_step_done(_, rec))
+          or_broken(st, helper_h, iter_protocol.iterator_step_done(_, rec))
       }
       case done {
         True -> #(True, st)
@@ -978,16 +888,15 @@ fn pass_over(
   }
 }
 
-// what the underlying iterator gives next
+// what the underlying iterator gives the executing helper next, by `next` where that
+// could be seen
+@external(erlang, "arc_rt_helper_steps_ffi", "pull_for")
 fn pull(
   st: Agent,
   helper_h: Handle,
   rec: IteratorRecord,
-) -> #(Option(JsVal), Agent) {
-  use <- option.lazy_unwrap(iter_protocol.unseen_step(st, rec))
-  set_gen_state(st, helper_h, GenExecuting)
-  |> or_broken(helper_h, iter_protocol.iterator_step_value(_, rec))
-}
+  next: iter_protocol.Stepper,
+) -> #(Option(JsVal), Agent)
 
 // when next() throws, the iterator is already broken and isn't closed
 fn or_broken(
@@ -1085,10 +994,7 @@ fn drain(
   let #(step, st) = case stage {
     Takes(remaining) if remaining <= 0 -> close_taken(st, helper_h, rec)
     _ -> {
-      let #(step, st) = {
-        use <- option.lazy_unwrap(iter_protocol.unseen_step(st, rec))
-        or_broken(st, helper_h, next)
-      }
+      let #(step, st) = pull(st, helper_h, rec, next)
       case step {
         Some(_) -> #(step, st)
         None -> finish(st, helper_h)
@@ -1723,11 +1629,11 @@ fn after_step(
   }
 }
 
-fn finish(st: Agent, helper_h: Handle) -> #(Option(JsVal), Agent) {
+pub fn finish(st: Agent, helper_h: Handle) -> #(Option(JsVal), Agent) {
   #(None, mark_done(st, helper_h))
 }
 
-fn close_throw_done(
+pub fn close_throw_done(
   st: Agent,
   helper_h: Handle,
   underlying: IteratorRecord,
@@ -1749,7 +1655,7 @@ fn close_normal_catch(st: Agent, iter: JsVal) -> #(Result(Nil, JsVal), Agent) {
   }
 }
 
-fn mark_done(st: Agent, helper_h: Handle) -> Agent {
+pub fn mark_done(st: Agent, helper_h: Handle) -> Agent {
   set_gen_state(st, helper_h, GenCompleted)
 }
 

@@ -114,3 +114,29 @@ pub fn values_are_kept_over_many_calls_test() {
   const list = []; big.values().map(i => [i]).forEach((v, i) => { if (i % 100 === 0) list.push(v); });
   [made.length, made.every((o, n) => o.i === 2 * n + 1 && o.more[0] === o.i), last.sum, last.was, found, list.length, list[150]].join()") == "'10000,true,199990000,19998,19990,200,15000'"
 }
+
+pub fn a_helper_below_a_helper_test() {
+  assert result(made <> "
+  const runs = [];
+  for (const at of ['none', 'inner', 'outer', 'source']) {
+    log.length = 0;
+    let inner, outer;
+    const look = who => log.push(who + attempt(() => inner.next()), who + attempt(() => outer.next()));
+    inner = own(5, at === 'source' ? 'next' : '').map((v, i) => { if (v === 1) look('i'); if (v === 3 && at === 'inner') throw 'inner'; return v * 2; });
+    outer = inner.filter((v, i) => { if (i === 0) look('o'); if (v === 6 && at === 'outer') throw 'outer'; return v !== 4; }).take(4);
+    const seen = [];
+    log.push(attempt(() => { for (const v of outer) seen.push(v); return seen; }));
+    runs.push(log.join(' ') + ' ' + show([outer.next(), inner.next(), seen]));
+  }
+  runs.join('; ')") == "'n n iTypeError iTypeError o{2} oTypeError n n n n [0,6,8] [{undefined end},{undefined end},[0,6,8]]; n n iTypeError iTypeError o{2} oTypeError n n r inner [{undefined end},{undefined end},[0]]; n n iTypeError iTypeError o{2} oTypeError n n r outer [{undefined end},{undefined end},[0]]; n n iTypeError iTypeError o{2} oTypeError n broken [{undefined end},{undefined end},[0]]'"
+}
+
+pub fn a_loop_over_a_helper_that_ends_early_test() {
+  assert result(made <> "
+  const out = [];
+  for (const v of own(5).map(v => v + 1).filter(v => v % 2)) { out.push(v); if (v === 3) break; }
+  const [a, , b = 7] = own(3).drop(1).map(v => v * 3);
+  const it = own(9).take(3).map(v => [v, v]), m = new Map(it);
+  out.push(a, b, m.size, it.next(), attempt(() => { for (const v of own(3, 'return').map(x => x)) break; }));
+  show(out) + log.join('')") == "'[1,3,3,7,3,{undefined end},return broken]nnnrnnnnnnnrnr'"
+}

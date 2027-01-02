@@ -196,6 +196,9 @@ iter_step_with(?TOKEN_STRING_ITER_NEXT, {?STRINGITERATOR_TAG, Text, Offset},
     Moved = setelement(?SOBJECT_KIND, IterCell, {?STRINGITERATOR_TAG, Text, Next}),
     {advanced, Done, V,
      setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(IterId, Moved, Cells))};
+iter_step_with({?ITERATORN_TAG, iterator_helper_next}, {?ITERATORHELPEROBJ_TAG, _, _},
+               _, _, IterId, _) ->
+    {step_helper, IterId};
 iter_step_with(_, _, _, _, _, _) -> iter_miss.
 
 plain_result(St, Result) when ?IS_HANDLE(Result) ->
@@ -339,6 +342,11 @@ for_of_next(St, R) ->
             {{false, Pair, R}, St2};
         {resume_generator, Generator} ->
             case 'arc@rt@lang':generator_step(St, R, Generator) of
+                {{?SOME, V}, St2} -> {{false, V, R}, St2};
+                {?NONE, St2} -> {{true, undefined, undefined}, St2}
+            end;
+        {step_helper, Helper} ->
+            case arc_rt_helper_steps_ffi:step(St, Helper) of
                 {{?SOME, V}, St2} -> {{false, V, R}, St2};
                 {?NONE, St2} -> {{true, undefined, undefined}, St2}
             end;

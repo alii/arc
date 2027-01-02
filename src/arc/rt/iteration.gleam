@@ -58,6 +58,8 @@ pub type IterPlan {
   // an entry that still needs its pair array
   PairAdvanced(key: JsVal, value: JsVal, st: Agent)
   ResumeGenerator(gen_h: Handle)
+  // what map, filter and the like return, which iter_protocol.helper_step steps
+  StepHelper(helper_h: Handle)
   IterMiss
 }
 
