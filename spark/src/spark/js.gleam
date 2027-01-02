@@ -833,11 +833,13 @@ function makePrimordials() {
   primordials.SafeWeakRef = WeakRef;
   primordials.SafeFinalizationRegistry = FinalizationRegistry;
   primordials.SafePromise = Promise;
+  const arrayIterator = uncurryThis(Array.prototype[Symbol.iterator]);
+  const stringIterator = uncurryThis(String.prototype[Symbol.iterator]);
   primordials.SafeArrayIterator = function SafeArrayIterator(array) {
-    return array[Symbol.iterator]();
+    return arrayIterator(array);
   };
   primordials.SafeStringIterator = function SafeStringIterator(string) {
-    return string[Symbol.iterator]();
+    return stringIterator(string);
   };
   primordials.SafePromiseAll = (promises, mapFn) =>
     Promise.all(mapFn ? Array.from(promises, mapFn) : promises);
@@ -857,7 +859,8 @@ function makePrimordials() {
           if (returned !== undefined) returned[i] = value;
           done();
         };
-        Promise.resolve(promise).then(keep, settle ? done : reject);
+        primordials.PromisePrototypeThen(
+          primordials.PromiseResolve(promise), keep, settle ? done : reject);
       }
     });
   primordials.SafePromiseAllReturnVoid = (promises, mapFn) =>
@@ -874,8 +877,6 @@ function makePrimordials() {
     Promise.race(mapFn ? Array.from(promises, mapFn) : promises);
   primordials.SafePromisePrototypeFinally = (promise, onFinally) =>
     promise.finally(onFinally);
-  primordials.PromisePrototypeThen = (promise, onFulfilled, onRejected) =>
-    promise.then(onFulfilled, onRejected);
   primordials.makeSafe = (unsafe, safe) => safe;
   primordials.hardenRegExp = (pattern) => pattern;
   primordials.SideEffectFreeRegExpPrototypeSymbolReplace = (pattern, string, replacement) =>
@@ -902,6 +903,71 @@ function isArrayIndex(key) {
     String(number) === key
   );
 }
+
+// node:crypto answers as this one does, which is the one that node has, and
+// programs look at the version to know how
+const opensslVersion = \"3.5.9\";
+
+// what node:crypto has as constants
+const cryptoConstants = {
+  __proto__: null,
+  OPENSSL_VERSION_NUMBER: 810549392,
+  SSL_OP_ALL: 2147485776,
+  SSL_OP_ALLOW_NO_DHE_KEX: 1024,
+  SSL_OP_ALLOW_UNSAFE_LEGACY_RENEGOTIATION: 262144,
+  SSL_OP_CIPHER_SERVER_PREFERENCE: 4194304,
+  SSL_OP_CISCO_ANYCONNECT: 32768,
+  SSL_OP_COOKIE_EXCHANGE: 8192,
+  SSL_OP_CRYPTOPRO_TLSEXT_BUG: 2147483648,
+  SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS: 2048,
+  SSL_OP_LEGACY_SERVER_CONNECT: 4,
+  SSL_OP_NO_COMPRESSION: 131072,
+  SSL_OP_NO_ENCRYPT_THEN_MAC: 524288,
+  SSL_OP_NO_QUERY_MTU: 4096,
+  SSL_OP_NO_RENEGOTIATION: 1073741824,
+  SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION: 65536,
+  SSL_OP_NO_SSLv2: 0,
+  SSL_OP_NO_SSLv3: 33554432,
+  SSL_OP_NO_TICKET: 16384,
+  SSL_OP_NO_TLSv1: 67108864,
+  SSL_OP_NO_TLSv1_1: 268435456,
+  SSL_OP_NO_TLSv1_2: 134217728,
+  SSL_OP_NO_TLSv1_3: 536870912,
+  SSL_OP_PRIORITIZE_CHACHA: 2097152,
+  SSL_OP_TLS_ROLLBACK_BUG: 8388608,
+  ENGINE_METHOD_RSA: 1,
+  ENGINE_METHOD_DSA: 2,
+  ENGINE_METHOD_DH: 4,
+  ENGINE_METHOD_RAND: 8,
+  ENGINE_METHOD_EC: 2048,
+  ENGINE_METHOD_CIPHERS: 64,
+  ENGINE_METHOD_DIGESTS: 128,
+  ENGINE_METHOD_PKEY_METHS: 512,
+  ENGINE_METHOD_PKEY_ASN1_METHS: 1024,
+  ENGINE_METHOD_ALL: 65535,
+  ENGINE_METHOD_NONE: 0,
+  DH_CHECK_P_NOT_SAFE_PRIME: 2,
+  DH_CHECK_P_NOT_PRIME: 1,
+  DH_UNABLE_TO_CHECK_GENERATOR: 4,
+  DH_NOT_SUITABLE_GENERATOR: 8,
+  RSA_PKCS1_PADDING: 1,
+  RSA_SSLV23_PADDING: 2,
+  RSA_NO_PADDING: 3,
+  RSA_PKCS1_OAEP_PADDING: 4,
+  RSA_X931_PADDING: 5,
+  RSA_PKCS1_PSS_PADDING: 6,
+  RSA_PSS_SALTLEN_DIGEST: -1,
+  RSA_PSS_SALTLEN_MAX_SIGN: -2,
+  RSA_PSS_SALTLEN_AUTO: -2,
+  defaultCoreCipherList: \"TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA\",
+  TLS1_VERSION: 769,
+  TLS1_1_VERSION: 770,
+  TLS1_2_VERSION: 771,
+  TLS1_3_VERSION: 772,
+  POINT_CONVERSION_COMPRESSED: 2,
+  POINT_CONVERSION_UNCOMPRESSED: 4,
+  POINT_CONVERSION_HYBRID: 6,
+};
 
 // node's zlib constants, by name
 const zlibConstants = {
@@ -1347,7 +1413,7 @@ const bindings = {
   constants: () => ({
     os: optional(\"node:os\")?.constants ?? { signals: {}, errno: {}, priority: {} },
     fs: fsConstants,
-    crypto: {},
+    crypto: cryptoConstants,
     zlib: zlibConstants,
     trace: {},
   }),
@@ -1356,6 +1422,9 @@ const bindings = {
   messaging: () => ({
     get DOMException() {
       return optional(\"spark:domexception\")?.DOMException;
+    },
+    get QuotaExceededError() {
+      return optional(\"spark:domexception\")?.QuotaExceededError;
     },
   }),
   profiler: () => ({}),
@@ -1624,9 +1693,18 @@ const holders = new Map(
     ],
     \"node:worker_threads\": [\"internal/worker/io\"],
     \"node:crypto\": [
-      \"crypto\", \"internal/crypto/hash\", \"internal/crypto/hashnames\",
-      \"internal/crypto/random\", \"internal/crypto/util\",
+      \"crypto\",
+      ...[
+        \"argon2\", \"certificate\", \"cipher\", \"diffiehellman\", \"hash\",
+        \"hashnames\", \"hkdf\", \"kem\", \"keygen\", \"keys\", \"pbkdf2\",
+        \"provider_mac\", \"random\", \"scrypt\", \"sig\", \"util\",
+      ].map((name) => `internal/crypto/${name}`),
     ],
+    \"spark:webcrypto\": [
+      \"webcrypto\", \"webcrypto_util\", \"webidl\", \"aes\", \"cfrg\",
+      \"chacha20_poly1305\", \"ec\", \"kem_hybrids\", \"mac\", \"ml_dsa\", \"ml_kem\",
+      \"rsa\",
+    ].map((name) => `internal/crypto/${name}`),
     \"node:zlib\": [\"zlib\"],
     \"spark:blob\": [\"blob\", \"internal/blob\", \"internal/file\"],
     \"spark:dom_events\": [\"internal/abort_controller\", \"internal/event_target\"],
@@ -1640,6 +1718,7 @@ const madeBindings = new Map();
 const bindingHomes = {
   __proto__: null,
   cares_wrap: \"spark:handles\",
+  crypto: \"spark:crypto_binding\",
   fs: \"node:fs\",
   js_stream: \"spark:handles\",
   messaging: \"node:worker_threads\",
@@ -1680,7 +1759,7 @@ function processForFiles() {
     __proto__: real ?? null,
     env: real?.env ?? {},
     platform: real?.platform ?? \"linux\",
-    versions: real?.versions ?? {},
+    versions: real?.versions ?? { openssl: opensslVersion },
     execArgv: [],
     nextTick(callback, ...args) {
       loop.nextTick(() => callback(...args));
@@ -1698,6 +1777,10 @@ function processForFiles() {
 const transferable = {
   modes: new WeakMap(),
   pinned: new WeakSet(),
+  // objects that never change, which a clone has too
+  shared: new WeakSet(),
+  // node's objects with a native side, which c++ clones. Each has `is` and `copy`
+  copiers: [],
   kTransferable: 1,
   kCloneable: 2,
   kClone: Symbol(\"messaging_clone_symbol\"),
@@ -1829,9 +1912,19 @@ const shims = {
     getRequireStack: (parent) => loadAnywhere(\"internal/modules/helpers\").getRequireStack(parent),
     urlToFilename: (url) => loadAnywhere(\"internal/modules/helpers\").urlToFilename(url),
   }),
+  // nothing is a key before node:crypto has loaded
   \"internal/crypto/keys\": () => ({
-    isCryptoKey: () => false,
-    isKeyObject: () => false,
+    isCryptoKey: (value) => madeBindings.get(\"crypto\")?.isCryptoKey(value) ?? false,
+    isKeyObject: (value) => madeBindings.get(\"crypto\")?.isKeyObject(value) ?? false,
+  }),
+  // certificates come with node:tls, which isn't here yet
+  \"internal/crypto/x509\": () => ({
+    X509Certificate: class X509Certificate {
+      constructor() {
+        const { codes } = load(\"internal/errors\");
+        throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"X509Certificate\");
+      }
+    },
   }),
   \"internal/v8/startup_snapshot\": () => ({
     namespace: {
@@ -1939,7 +2032,7 @@ function parseOptions(args) {
     }
     const initial = optionDefaults[name];
     if (initial === undefined || typeof initial === \"boolean\") {
-      values[name] = true;
+      values[name] = name === \"--force-fips\" ? value ?? true : true;
       continue;
     }
     value ??= args[++i] ?? \"\";
@@ -8542,7 +8635,7 @@ const files = {
 
     function getViewedArrayBuffer(V) {
       return isTypedArray(V) ?
-        V.buffer : DataViewPrototypeGetBuffer(V);
+        TypedArrayPrototypeGetBuffer(V) : DataViewPrototypeGetBuffer(V);
     }
 
     converters.ArrayBufferView = (V, options = kEmptyObject) => {
@@ -9604,6 +9697,14 @@ function within(require, specifier) {
   };
 }
 
+// goes on once a native's promise is settled, whatever the script did to
+// promises
+const { then } = Promise.prototype;
+function whenDone(promise, next, failed) {
+  Object.defineProperty(promise, \"constructor\", { value: undefined });
+  Reflect.apply(then, promise, [next, failed]);
+}
+
 function addBinding(name, make) {
   madeBindings.delete(name);
   bindings[name] = make;
@@ -9622,6 +9723,9 @@ module.exports = {
   primordials,
   internalBinding,
   errnoOf,
+  opensslVersion,
+  getOptionValue,
+  whenDone,
   process: processForFiles,
 };
 "
@@ -23847,7 +23951,6 @@ loop.runTick = ({ callback, args, context }) => {
 };
 
 fixed(\"version\", given.version);
-fixed(\"versions\", Object.freeze(given.versions));
 fixed(\"arch\", given.arch);
 fixed(\"platform\", given.platform);
 fixed(\"release\", {
@@ -23916,6 +24019,7 @@ EventEmitter.call(process);
 process.domain = null;
 
 const internal = require(\"spark:internal\");
+fixed(\"versions\", Object.freeze({ openssl: internal.opensslVersion, ...given.versions }));
 const { codes, ErrnoException } = internal.load(\"internal/errors\");
 const errors = () => internal.load(\"internal/errors\");
 const validators = () => internal.load(\"internal/validators\");
@@ -24969,7 +25073,7 @@ Object.defineProperty(process, \"allowedNodeEnvironmentFlags\", {
   configurable: true,
 });
 
-const hasCrypto = Boolean(given.versions.openssl);
+const hasCrypto = Boolean(process.versions.openssl);
 Object.defineProperty(process, \"features\", {
   enumerable: true,
   value: {
@@ -26651,20 +26755,25 @@ class DOMException {
   constructor(message = \"\", options = \"Error\") {
     const self = new Error();
     Object.setPrototypeOf(self, new.target.prototype);
-    if (options && typeof options === \"object\") {
-      const { name } = options;
-      internals.set(self, { message: `${message}`, name: `${name}` });
-      if (\"cause\" in options) {
-        Object.defineProperty(self, \"cause\", {
-          value: options.cause,
-          configurable: true,
-          writable: true,
-          enumerable: false,
-        });
-      }
-    } else {
-      internals.set(self, { message: `${message}`, name: `${options}` });
+    const hasOptions = Boolean(options) && typeof options === \"object\";
+    const name = `${hasOptions ? options.name : options}`;
+    message = `${message}`;
+    internals.set(self, { message, name });
+    if (hasOptions && \"cause\" in options) {
+      Object.defineProperty(self, \"cause\", {
+        value: options.cause,
+        configurable: true,
+        writable: true,
+        enumerable: false,
+      });
     }
+    // it was made as a plain error
+    Object.defineProperty(self, \"stack\", {
+      value: [name, message].filter(Boolean).join(\": \") + self.stack.slice(\"Error\".length),
+      configurable: true,
+      writable: true,
+      enumerable: false,
+    });
     return self;
   }
 
@@ -28545,6 +28654,7 @@ const {
   validateString,
 } = require(\"spark:errors\");
 const { DOMException } = require(\"spark:domexception\");
+const loop = require(\"spark:loop\");
 const {
   encode,
   decode,
@@ -30982,6 +31092,12 @@ function stringLength(input, encoding = \"utf8\") {
       return length;
   }
 }
+
+// for node's own files
+(loop.fileLoaders ??= []).push((name) => {
+  if (name !== \"internal/buffer\") throw new Error(\"no module \" + name + \" in this port\");
+  return { FastBuffer, createUnsafeBuffer, readUInt16BE, readUInt32BE };
+});
 
 module.exports = {
   Buffer,
@@ -39425,7 +39541,7 @@ const internalUrl = {
   encodeStr,
   isURL,
   isURLInstance: (value) => isURLInstance(value),
-  getURLHref: (url) => url.href,
+  getURLHref: (url) => getURLHref(url),
   getURLOrigin,
   unsafeProtocol,
   hostlessProtocol,
@@ -51310,7 +51426,7 @@ pub fn structured_clone() -> String {
 
 const { kind, tracksLength } = native;
 const { typeError } = require(\"spark:errors\");
-const { DOMException } = require(\"spark:domexception\");
+const { DOMException, QuotaExceededError } = require(\"spark:domexception\");
 
 const TypedArray = Object.getPrototypeOf(Uint8Array);
 const typedArrayName = Object.getOwnPropertyDescriptor(
@@ -51411,7 +51527,13 @@ function clonedError(value, memory) {
   const stack = value.stack;
   let copy;
   if (value instanceof DOMException) {
-    copy = new DOMException(value.message, value.name);
+    copy =
+      value instanceof QuotaExceededError
+        ? new QuotaExceededError(value.message, {
+            ...(value.quota !== null && { quota: value.quota }),
+            ...(value.requested !== null && { requested: value.requested }),
+          })
+        : new DOMException(value.message, value.name);
     memory.set(value, copy);
   } else {
     const name = value.name;
@@ -51545,14 +51667,20 @@ function cloned(value, memory) {
       memory.set(value, copy);
       copyProperties(value, copy, memory);
       return copy;
-    case \"object\":
+    case \"object\": {
       if (moverOf(value) !== undefined) {
         throw refused(\"Object that needs transfer was found in message but not listed in transferList\");
+      }
+      const copier = transferable.copiers.find((one) => one.is(value));
+      if (copier !== undefined) {
+        copy = copier.copy(value);
+        break;
       }
       copy = {};
       memory.set(value, copy);
       copyProperties(value, copy, memory);
       return copy;
+    }
     default:
       throw refused(`${described(value, itsKind)} could not be cloned.`);
   }
@@ -63848,262 +63976,1362 @@ module.exports = { fetch, Headers, Request, Response, FormData };
 pub fn crypto() -> String {
   "\"use strict\";
 
-// node's digests and random bytes, from lib/internal/crypto/hash.js, random.js
-// and util.js. The handles they drive are c++ in node, so we write them out below
+// node's crypto, over the keys, digests and ciphers of spark:crypto_binding
 
 const internal = require(\"spark:internal\");
-const loop = require(\"spark:loop\");
-const { Buffer } = require(\"node:buffer\");
-const { DOMException } = require(\"spark:domexception\");
+require(\"spark:crypto_binding\");
+require(\"spark:crypto_jobs\");
 
-internal.addLoader(shared, own);
+const load = internal.port(require, {
+  \"crypto\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
 
-function notHere(what) {
-  const { codes } = internal.load(\"internal/errors\");
-  return new codes.ERR_METHOD_NOT_IMPLEMENTED(what);
-}
+    const {
+      ObjectDefineProperties,
+      ObjectDefineProperty,
+    } = primordials;
 
-function missing(name) {
-  return class {
-    constructor() {
-      throw notHere(name);
+    const {
+      assertCrypto,
+      deprecate,
+    } = require('internal/util');
+    assertCrypto();
+
+    const {
+      ERR_CRYPTO_FIPS_FORCED,
+      ERR_WORKER_UNSUPPORTED_OPERATION,
+    } = require('internal/errors').codes;
+    const constants = internalBinding('constants').crypto;
+    const { getOptionValue } = require('internal/options');
+    const {
+      getFipsCrypto,
+      setFipsCrypto,
+      timingSafeEqual,
+    } = internalBinding('crypto');
+    const {
+      checkPrime,
+      checkPrimeSync,
+      generatePrime,
+      generatePrimeSync,
+      randomBytes,
+      randomFill,
+      randomFillSync,
+      randomInt,
+      randomUUID,
+      randomUUIDv7,
+    } = require('internal/crypto/random');
+    const {
+      argon2,
+      argon2Sync,
+    } = require('internal/crypto/argon2');
+    const {
+      pbkdf2,
+      pbkdf2Sync,
+    } = require('internal/crypto/pbkdf2');
+    const {
+      scrypt,
+      scryptSync,
+    } = require('internal/crypto/scrypt');
+    const {
+      hkdf,
+      hkdfSync,
+    } = require('internal/crypto/hkdf');
+    const {
+      generateKeyPair,
+      generateKeyPairSync,
+      generateKey,
+      generateKeySync,
+    } = require('internal/crypto/keygen');
+    const {
+      createSecretKey,
+      createPublicKey,
+      createPrivateKey,
+      parsePKCS12,
+      KeyObject,
+    } = require('internal/crypto/keys');
+    const {
+      DiffieHellman,
+      DiffieHellmanGroup,
+      ECDH,
+      diffieHellman,
+    } = require('internal/crypto/diffiehellman');
+    const {
+      Cipheriv,
+      Decipheriv,
+      privateDecrypt,
+      privateEncrypt,
+      publicDecrypt,
+      publicEncrypt,
+      getCipherInfo,
+    } = require('internal/crypto/cipher');
+    const {
+      Sign,
+      signOneShot,
+      Verify,
+      verifyOneShot,
+    } = require('internal/crypto/sig');
+    const {
+      Hash,
+      Hmac,
+      hash,
+    } = require('internal/crypto/hash');
+    const {
+      Mac,
+    } = require('internal/crypto/provider_mac');
+    const {
+      getCiphers,
+      getCurves,
+      getHashes,
+      getMacs,
+      setEngine,
+      secureHeapUsed,
+    } = require('internal/crypto/util');
+    const Certificate = require('internal/crypto/certificate');
+    const {
+      encapsulate,
+      decapsulate,
+    } = require('internal/crypto/kem');
+
+    let webcrypto;
+    function lazyWebCrypto() {
+      webcrypto ??= require('internal/crypto/webcrypto');
+      return webcrypto;
     }
-  };
-}
 
-// like node, read a string as utf8 if node doesn't know its encoding. Bytes
-// stay where the caller has them
-function bytesOf(data, encoding) {
-  if (typeof data === \"string\") {
-    const known = encoding !== undefined && Buffer.isEncoding(encoding);
-    return Buffer.from(data, known ? encoding : \"utf8\");
-  }
-  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-}
-
-function joined(chunks, size) {
-  if (chunks.length === 1) return chunks[0];
-  const all = new Uint8Array(size);
-  let at = 0;
-  for (const chunk of chunks) {
-    all.set(chunk, at);
-    at += chunk.length;
-  }
-  return all;
-}
-
-// gives the bytes as a Buffer if node doesn't know the digest's encoding
-function encoded(bytes, encoding) {
-  const buffer = Buffer.from(bytes);
-  return Buffer.isEncoding(encoding) ? buffer.toString(encoding) : buffer;
-}
-
-// the names that the natives are known to take
-const hashes = new Set();
-const hmacs = new Set();
-
-// most digests are of little, which goes to the natives in one call
-const KEPT = 65536;
-
-// a digest in progress, or an hmac if it has a key. It keeps what it's given up to
-// KEPT bytes, and past that what the natives have made of it so far
-class Digest {
-  #name;
-  #length;
-  #key;
-  #chunks = [];
-  #size = 0;
-  #state;
-
-  constructor(name, length, key) {
-    this.#name = name;
-    this.#length = length;
-    this.#key = key;
-  }
-
-  // goes on from where another digest is
-  follow(other) {
-    this.#name = other.#name;
-    this.#length ??= other.#length;
-    this.#chunks = [...other.#chunks];
-    this.#size = other.#size;
-    this.#state = other.#state;
-  }
-
-  update(data, encoding) {
-    const bytes = bytesOf(data, encoding);
-    const size = this.#size + bytes.length;
-    if (size < KEPT) {
-      this.#chunks.push(typeof data === \"string\" ? bytes : bytes.slice());
-      this.#size = size;
-      return true;
+    let ownsProcessState;
+    function lazyOwnsProcessState() {
+      ownsProcessState ??= require('internal/worker').ownsProcessState;
+      return ownsProcessState;
     }
-    this.#chunks.push(bytes);
-    const all = joined(this.#chunks, size);
-    this.#state = native.digestMore(this.#state, all, this.#name, this.#key);
-    this.#chunks = [];
-    this.#size = 0;
-    return true;
-  }
 
-  digest(encoding) {
-    const rest = joined(this.#chunks, this.#size);
-    const state = this.#state;
-    if (state !== undefined) return encoded(native.digestEnd(state, rest, this.#length), encoding);
-    const key = this.#key;
-    if (key !== undefined) return encoded(native.hmac(this.#name, key, rest), encoding);
-    return encoded(native.hash(this.#name, rest, this.#length), encoding);
-  }
-}
+    function createHash(algorithm, options) {
+      return new Hash(algorithm, options);
+    }
 
-class Hash extends Digest {
-  constructor(algorithm, length) {
-    super(algorithm, length);
-    if (algorithm instanceof Hash) {
-      this.follow(algorithm);
-    } else if (!hashes.has(algorithm)) {
-      if (native.hash(algorithm, new Uint8Array(0), length) === undefined) {
-        throw new Error(\"Digest method not supported\");
+    function createCipheriv(cipher, key, iv, options) {
+      return new Cipheriv(cipher, key, iv, options);
+    }
+
+    function createDecipheriv(cipher, key, iv, options) {
+      return new Decipheriv(cipher, key, iv, options);
+    }
+
+    function createDiffieHellman(sizeOrKey, keyEncoding, generator, genEncoding) {
+      return new DiffieHellman(sizeOrKey, keyEncoding, generator, genEncoding);
+    }
+
+    function createDiffieHellmanGroup(name) {
+      return new DiffieHellmanGroup(name);
+    }
+
+    function createECDH(curve) {
+      return new ECDH(curve);
+    }
+
+    function createHmac(hmac, key, options) {
+      return new Hmac(hmac, key, options);
+    }
+
+    function createMac(algorithm, key, options) {
+      return new Mac(algorithm, key, options);
+    }
+
+    function createSign(algorithm, options) {
+      return new Sign(algorithm, options);
+    }
+
+    function createVerify(algorithm, options) {
+      return new Verify(algorithm, options);
+    }
+
+    module.exports = {
+
+      argon2,
+      argon2Sync,
+      checkPrime,
+      checkPrimeSync,
+      createCipheriv,
+      createDecipheriv,
+      createDiffieHellman,
+      createDiffieHellmanGroup,
+      createECDH,
+      createHash,
+      createHmac,
+      createMac,
+      createPrivateKey,
+      createPublicKey,
+      createSecretKey,
+      createSign,
+      createVerify,
+      diffieHellman,
+      generatePrime,
+      generatePrimeSync,
+      getCiphers,
+      getCipherInfo,
+      getCurves,
+      getDiffieHellman: createDiffieHellmanGroup,
+      getHashes,
+      getMacs,
+      hkdf,
+      hkdfSync,
+      parsePKCS12,
+      pbkdf2,
+      pbkdf2Sync,
+      generateKeyPair,
+      generateKeyPairSync,
+      generateKey,
+      generateKeySync,
+      privateDecrypt,
+      privateEncrypt,
+      publicDecrypt,
+      publicEncrypt,
+      randomBytes,
+      randomFill,
+      randomFillSync,
+      randomInt,
+      randomUUID,
+      randomUUIDv7,
+      scrypt,
+      scryptSync,
+      sign: signOneShot,
+      setEngine,
+      timingSafeEqual,
+      getFips,
+      setFips,
+      verify: verifyOneShot,
+      hash,
+      encapsulate,
+      decapsulate,
+
+      Certificate,
+      Cipheriv,
+      Decipheriv,
+      DiffieHellman,
+      DiffieHellmanGroup,
+      ECDH,
+      Hash: deprecate(Hash, 'crypto.Hash constructor is deprecated.', 'DEP0179'),
+      Hmac: deprecate(Hmac, 'crypto.Hmac constructor is deprecated.', 'DEP0181'),
+      KeyObject,
+      Sign,
+      Verify,
+      get X509Certificate() { return require('internal/crypto/x509').X509Certificate; },
+      secureHeapUsed,
+    };
+
+    function getFips() {
+      return getOptionValue('--force-fips') ? 1 : getFipsCrypto();
+    }
+
+    function setFips(val) {
+      if (getOptionValue('--force-fips')) {
+        if (val) return;
+        throw new ERR_CRYPTO_FIPS_FORCED();
+      } else {
+        if (!lazyOwnsProcessState()) {
+          throw new ERR_WORKER_UNSUPPORTED_OPERATION('Calling crypto.setFips()');
+        }
+        setFipsCrypto(val);
       }
-      hashes.add(algorithm);
     }
-  }
-}
 
-class Hmac {
-  #digest;
+    function getRandomValues(array) {
+      return lazyWebCrypto().crypto.getRandomValues(array);
+    }
 
-  init(name, key) {
-    key = bytesOf(key).slice();
-    if (!hmacs.has(name)) {
-      if (native.hmac(name, key, new Uint8Array(0)) === undefined) {
-        const { codes } = internal.load(\"internal/errors\");
-        throw new codes.ERR_CRYPTO_INVALID_DIGEST(name);
+    ObjectDefineProperty(constants, 'defaultCipherList', {
+      __proto__: null,
+      get() {
+        const value = getOptionValue('--tls-cipher-list');
+        ObjectDefineProperty(this, 'defaultCipherList', {
+          __proto__: null,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+          value,
+        });
+        return value;
+      },
+      set(val) {
+        ObjectDefineProperty(this, 'defaultCipherList', {
+          __proto__: null,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+          value: val,
+        });
+      },
+      configurable: true,
+      enumerable: true,
+    });
+
+    function getRandomBytesAlias(key) {
+      return {
+        enumerable: false,
+        configurable: true,
+        get() {
+          let value;
+          if (getOptionValue('--pending-deprecation')) {
+            value = deprecate(
+              randomBytes,
+              `crypto.${key} is deprecated.`,
+              'DEP0115');
+          } else {
+            value = randomBytes;
+          }
+          ObjectDefineProperty(
+            this,
+            key,
+            {
+              __proto__: null,
+              enumerable: false,
+              configurable: true,
+              writable: true,
+              value: value,
+            },
+          );
+          return value;
+        },
+        set(value) {
+          ObjectDefineProperty(
+            this,
+            key,
+            {
+              __proto__: null,
+              enumerable: true,
+              configurable: true,
+              writable: true,
+              value,
+            },
+          );
+        },
+      };
+    }
+
+    ObjectDefineProperties(module.exports, {
+      fips: {
+        __proto__: null,
+        get: deprecate(getFips, 'The crypto.fips is deprecated. ' +
+          'Please use crypto.getFips()', 'DEP0093'),
+        set: deprecate(setFips, 'The crypto.fips is deprecated. ' +
+          'Please use crypto.setFips()', 'DEP0093'),
+      },
+      constants: {
+        __proto__: null,
+        configurable: false,
+        enumerable: true,
+        value: constants,
+      },
+
+      webcrypto: {
+        __proto__: null,
+        configurable: false,
+        enumerable: true,
+        get() { return lazyWebCrypto().crypto; },
+        set: undefined,
+      },
+
+      subtle: {
+        __proto__: null,
+        configurable: false,
+        enumerable: true,
+        get() { return lazyWebCrypto().crypto.subtle; },
+        set: undefined,
+      },
+
+      getRandomValues: {
+        __proto__: null,
+        configurable: false,
+        enumerable: true,
+        get: () => getRandomValues,
+        set: undefined,
+      },
+
+      prng: getRandomBytesAlias('prng'),
+      pseudoRandomBytes: getRandomBytesAlias('pseudoRandomBytes'),
+      rng: getRandomBytesAlias('rng'),
+    });
+  },
+
+  \"internal/crypto/argon2\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      FunctionPrototypeCall,
+      MathPow,
+      Uint8Array,
+    } = primordials;
+
+    const { Buffer } = require('buffer');
+
+    const {
+      Argon2Job,
+      kCryptoJobAsync,
+      kCryptoJobSync,
+      kCryptoJobWebCrypto,
+      kTypeArgon2d,
+      kTypeArgon2i,
+      kTypeArgon2id,
+    } = internalBinding('crypto');
+
+    const {
+      lazyDOMException,
+    } = require('internal/util');
+
+    const {
+      getCryptoKeyHandle,
+    } = require('internal/crypto/keys');
+
+    const {
+      getArrayBufferOrView,
+      jobPromise,
+      validateAlgorithm,
+    } = require('internal/crypto/util');
+
+    const {
+      validateString,
+      validateFunction,
+      validateInteger,
+      validateObject,
+      validateOneOf,
+      validateUint32,
+    } = require('internal/validators');
+
+    const {
+      codes: {
+        ERR_CRYPTO_ARGON2_NOT_SUPPORTED,
+      },
+    } = require('internal/errors');
+
+    function argon2(algorithm, parameters, callback) {
+      parameters = check(algorithm, parameters);
+
+      validateFunction(callback, 'callback');
+
+      const job = new Argon2Job(
+        kCryptoJobAsync,
+        parameters.message,
+        parameters.nonce,
+        parameters.parallelism,
+        parameters.tagLength,
+        parameters.memory,
+        parameters.passes,
+        parameters.secret,
+        parameters.associatedData,
+        parameters.type);
+
+      job.ondone = (error, result) => {
+        if (error !== undefined)
+          return FunctionPrototypeCall(callback, job, error);
+        const buf = Buffer.from(result);
+        return FunctionPrototypeCall(callback, job, null, buf);
+      };
+
+      job.run();
+    }
+
+    function argon2Sync(algorithm, parameters) {
+      parameters = check(algorithm, parameters);
+
+      const job = new Argon2Job(
+        kCryptoJobSync,
+        parameters.message,
+        parameters.nonce,
+        parameters.parallelism,
+        parameters.tagLength,
+        parameters.memory,
+        parameters.passes,
+        parameters.secret,
+        parameters.associatedData,
+        parameters.type);
+
+      const { 0: err, 1: result } = job.run();
+
+      if (err !== undefined)
+        throw err;
+
+      return Buffer.from(result);
+    }
+
+    function check(algorithm, parameters) {
+      if (Argon2Job === undefined)
+        throw new ERR_CRYPTO_ARGON2_NOT_SUPPORTED();
+
+      validateString(algorithm, 'algorithm');
+      validateOneOf(algorithm, 'algorithm', ['argon2d', 'argon2i', 'argon2id']);
+
+      const type = {
+        '__proto__': null,
+        'argon2d': kTypeArgon2d,
+        'argon2i': kTypeArgon2i,
+        'argon2id': kTypeArgon2id,
+      }[algorithm];
+
+      validateObject(parameters, 'parameters');
+
+      const { parallelism, tagLength, memory, passes } = parameters;
+      const MAX_POSITIVE_UINT_32 = MathPow(2, 32) - 1;
+
+      const message = getArrayBufferOrView(parameters.message, 'parameters.message');
+      validateInteger(message.byteLength, 'parameters.message.byteLength', 0, MAX_POSITIVE_UINT_32);
+
+      const nonce = getArrayBufferOrView(parameters.nonce, 'parameters.nonce');
+      validateInteger(nonce.byteLength, 'parameters.nonce.byteLength', 8, MAX_POSITIVE_UINT_32);
+
+      validateInteger(parallelism, 'parameters.parallelism', 1, MathPow(2, 24) - 1);
+      validateInteger(tagLength, 'parameters.tagLength', 4, MAX_POSITIVE_UINT_32);
+      validateInteger(memory, 'parameters.memory', 8 * parallelism, MAX_POSITIVE_UINT_32);
+      validateUint32(passes, 'parameters.passes', true);
+
+      let secret;
+      if (parameters.secret === undefined) {
+        secret = new Uint8Array(0);
+      } else {
+        secret = getArrayBufferOrView(parameters.secret, 'parameters.secret');
+        validateInteger(secret.byteLength, 'parameters.secret.byteLength', 0, MAX_POSITIVE_UINT_32);
       }
-      hmacs.add(name);
+
+      let associatedData;
+      if (parameters.associatedData === undefined) {
+        associatedData = new Uint8Array(0);
+      } else {
+        associatedData = getArrayBufferOrView(parameters.associatedData, 'parameters.associatedData');
+        validateInteger(associatedData.byteLength, 'parameters.associatedData.byteLength', 0, MAX_POSITIVE_UINT_32);
+      }
+
+      return { message, nonce, secret, associatedData, tagLength, passes, parallelism, memory, type };
     }
-    this.#digest = new Digest(name, undefined, key);
-  }
 
-  update(data, encoding) {
-    return this.#digest.update(data, encoding);
-  }
+    function validateArgon2DeriveBitsLength(length) {
+      if (length === null)
+        throw lazyDOMException('length cannot be null', 'OperationError');
 
-  digest(encoding) {
-    return this.#digest.digest(encoding);
-  }
-}
+      if (length % 8) {
+        throw lazyDOMException(
+          'length must be a multiple of 8',
+          'OperationError');
+      }
 
-function fill(target, offset, size) {
-  if (size === 0) return;
-  const view = ArrayBuffer.isView(target)
-    ? new Uint8Array(target.buffer, target.byteOffset + offset, size)
-    : new Uint8Array(target, offset, size);
-  view.set(new Uint8Array(native.random(size)));
-}
-
-const kCryptoJobAsync = 0;
-const kCryptoJobSync = 1;
-
-class RandomBytesJob {
-  #mode;
-  #fill;
-
-  constructor(mode, target, offset, size) {
-    this.#mode = mode;
-    this.#fill = () => fill(target, offset, size);
-  }
-
-  run() {
-    this.#fill();
-    if (this.#mode === kCryptoJobSync) return [undefined, undefined];
-    loop.nextTick(() => this.ondone(undefined));
-    return undefined;
-  }
-}
-
-const crypto = {
-  Hash,
-  Hmac,
-  oneShotDigest(algorithm, id, cache, input, outputEncoding, encodingId, outputLength) {
-    const digest = native.hash(algorithm, bytesOf(input, \"utf8\"), outputLength);
-    if (digest === undefined) {
-      throw new Error(`Digest method ${algorithm} is not supported`);
+      if (length < 32) {
+        throw lazyDOMException(
+          'length must be >= 32',
+          'OperationError');
+      }
     }
-    return encoded(digest, outputEncoding);
-  },
-  HashJob: missing(\"subtle digests other than sha\"),
-  TurboShakeJob: missing(\"TurboSHAKE\"),
-  KangarooTwelveJob: missing(\"KangarooTwelve\"),
-  KmacJob: missing(\"KMAC\"),
-  Argon2Job: missing(\"argon2\"),
-  RandomPrimeJob: missing(\"generatePrime\"),
-  CheckPrimeJob: missing(\"checkPrime\"),
-  RandomBytesJob,
-  kCryptoJobAsync,
-  kCryptoJobSync,
-  kCryptoJobWebCrypto: 2,
-  randomFillSync: fill,
-  secureBuffer: (size) => new Uint8Array(size),
-  getHashes: () => native.hashes(),
-  getCachedAliases: () => ({}),
-  getCachedMacAliases: () => ({}),
-  getCiphers: () => [],
-  getCurves: () => [],
-  getMacs: () => [],
-  setEngine() {
-    throw notHere(\"setEngine\");
-  },
-  secureHeapUsed: () => undefined,
-  getOpenSSLSecLevelCrypto: () => 1,
-  getFipsCrypto: () => 0,
-  getFipsCryptoGeneration: () => 0,
-  isKeyAlgorithmAvailable: () => false,
-};
 
-class QuotaExceededError extends DOMException {
-  constructor(message, options) {
-    super(message, \"QuotaExceededError\");
-    this.quota = options?.quota ?? null;
-    this.requested = options?.requested ?? null;
-  }
-}
+    function argon2DeriveBits(algorithm, baseKey, length) {
+      validateArgon2DeriveBitsLength(length);
+      validateAlgorithm(algorithm, 'deriveBits');
 
-const shims = {
-  process: internal.process,
-  primordials: internal.primordials,
-  internalBinding(name) {
-    if (name === \"crypto\") return crypto;
-    if (name === \"messaging\") return { DOMException, QuotaExceededError };
-    return internal.internalBinding(name);
+      const type = {
+        '__proto__': null,
+        'Argon2d': kTypeArgon2d,
+        'Argon2i': kTypeArgon2i,
+        'Argon2id': kTypeArgon2id,
+      }[algorithm.name];
+
+      return jobPromise(() => new Argon2Job(
+        kCryptoJobWebCrypto,
+        getCryptoKeyHandle(baseKey),
+        algorithm.nonce,
+        algorithm.parallelism,
+        length / 8,
+        algorithm.memory,
+        algorithm.passes,
+        algorithm.secretValue === undefined ? new Uint8Array() : algorithm.secretValue,
+        algorithm.associatedData === undefined ? new Uint8Array() : algorithm.associatedData,
+        type));
+    }
+
+    module.exports = {
+      argon2,
+      argon2Sync,
+      argon2DeriveBits,
+      validateArgon2DeriveBitsLength,
+    };
   },
-  fallback: internal.find,
-  stream: () => require(\"node:stream\"),
-  buffer: () => require(\"node:buffer\"),
-  \"internal/buffer\": () => ({
-    FastBuffer: function FastBuffer(buffer, byteOffset, length) {
-      if (buffer === undefined) return Buffer.alloc(0);
-      if (typeof buffer === \"number\") return Buffer.alloc(buffer);
-      return Buffer.from(buffer, byteOffset, length);
-    },
-  }),
-  // a key here is text or bytes, because we don't have node's key objects
-  \"internal/crypto/keys\": () => ({
-    prepareSecretKey(key, encoding) {
-      const { codes } = internal.load(\"internal/errors\");
-      if (typeof key === \"string\") return Buffer.from(key, encoding);
-      if (ArrayBuffer.isView(key)) return key;
-      if (key instanceof ArrayBuffer) return new Uint8Array(key);
-      throw new codes.ERR_INVALID_ARG_TYPE(
-        \"key\",
-        [\"ArrayBuffer\", \"Buffer\", \"TypedArray\", \"DataView\", \"string\", \"KeyObject\", \"CryptoKey\"],
-        key,
-      );
-    },
-  }),
-};
 
-const files = {
+  \"internal/crypto/certificate\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      certExportChallenge,
+      certExportPublicKey,
+      certVerifySpkac,
+    } = internalBinding('crypto');
+
+    const {
+      getArrayBufferOrView,
+    } = require('internal/crypto/util');
+
+    function verifySpkac(spkac, encoding) {
+      return certVerifySpkac(
+        getArrayBufferOrView(spkac, 'spkac', encoding));
+    }
+
+    function exportPublicKey(spkac, encoding) {
+      return certExportPublicKey(
+        getArrayBufferOrView(spkac, 'spkac', encoding));
+    }
+
+    function exportChallenge(spkac, encoding) {
+      return certExportChallenge(
+        getArrayBufferOrView(spkac, 'spkac', encoding));
+    }
+
+    function Certificate() {
+      if (!(this instanceof Certificate))
+        return new Certificate();
+    }
+
+    Certificate.prototype.verifySpkac = verifySpkac;
+    Certificate.prototype.exportPublicKey = exportPublicKey;
+    Certificate.prototype.exportChallenge = exportChallenge;
+
+    Certificate.exportChallenge = exportChallenge;
+    Certificate.exportPublicKey = exportPublicKey;
+    Certificate.verifySpkac = verifySpkac;
+
+    module.exports = Certificate;
+  },
+
+  \"internal/crypto/cipher\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      FunctionPrototypeCall,
+      NumberIsInteger,
+      ObjectSetPrototypeOf,
+    } = primordials;
+
+    const {
+      CipherBase,
+      privateDecrypt: _privateDecrypt,
+      privateEncrypt: _privateEncrypt,
+      publicDecrypt: _publicDecrypt,
+      publicEncrypt: _publicEncrypt,
+      getCipherInfo: _getCipherInfo,
+    } = internalBinding('crypto');
+
+    const {
+      crypto: {
+        RSA_PKCS1_OAEP_PADDING,
+        RSA_PKCS1_PADDING,
+      },
+    } = internalBinding('constants');
+
+    const {
+      codes: {
+        ERR_CRYPTO_INVALID_STATE,
+        ERR_INVALID_ARG_TYPE,
+        ERR_INVALID_ARG_VALUE,
+        ERR_UNKNOWN_ENCODING,
+      },
+    } = require('internal/errors');
+
+    const {
+      validateEncoding,
+      validateOneOf,
+      validateUint32,
+      validateObject,
+      validateString,
+    } = require('internal/validators');
+
+    const {
+      preparePrivateKey,
+      preparePublicOrPrivateKey,
+      prepareSecretKey,
+    } = require('internal/crypto/keys');
+
+    const {
+      getArrayBufferOrView,
+      getStringOption,
+      kHandle,
+    } = require('internal/crypto/util');
+
+    const {
+      isArrayBufferView,
+    } = require('internal/util/types');
+
+    const LazyTransform = require('internal/streams/lazy_transform');
+
+    const { normalizeEncoding, kEmptyObject } = require('internal/util');
+
+    const { StringDecoder } = require('string_decoder');
+
+    const kCtsModes = ['CS1', 'CS2', 'CS3'];
+    const kXtsStandards = ['GB', 'IEEE'];
+
+    function rsaFunctionFor(method, defaultPadding, keyType) {
+      const keyName = keyType === 'private' ? 'privateKey' : undefined;
+      return (key, buffer) => {
+        const { format, type, data, passphrase, namedCurve } =
+          keyType === 'private' ?
+            preparePrivateKey(key, keyName) :
+            preparePublicOrPrivateKey(key, keyName);
+        const padding = key.padding || defaultPadding;
+        const { oaepHash, mgf1Hash, encoding } = key;
+        let { oaepLabel } = key;
+        if (oaepHash !== undefined)
+          validateString(oaepHash, 'key.oaepHash');
+        if (mgf1Hash !== undefined)
+          validateString(mgf1Hash, 'key.mgf1Hash');
+        if (oaepLabel !== undefined)
+          oaepLabel = getArrayBufferOrView(oaepLabel, 'key.oaepLabel', encoding);
+        buffer = getArrayBufferOrView(buffer, 'buffer', encoding);
+        return method(data, format, type, passphrase, namedCurve, buffer,
+                      padding, oaepHash, oaepLabel, mgf1Hash);
+      };
+    }
+
+    const publicEncrypt = rsaFunctionFor(_publicEncrypt, RSA_PKCS1_OAEP_PADDING,
+                                         'public');
+    const publicDecrypt = rsaFunctionFor(_publicDecrypt, RSA_PKCS1_PADDING,
+                                         'public');
+    const privateEncrypt = rsaFunctionFor(_privateEncrypt, RSA_PKCS1_PADDING,
+                                          'private');
+    const privateDecrypt = rsaFunctionFor(_privateDecrypt, RSA_PKCS1_OAEP_PADDING,
+                                          'private');
+
+    function getDecoder(decoder, encoding) {
+      const normalizedEncoding = normalizeEncoding(encoding);
+      decoder ||= new StringDecoder(encoding);
+      if (decoder.encoding !== normalizedEncoding) {
+        if (normalizedEncoding === undefined) {
+          throw new ERR_UNKNOWN_ENCODING(encoding);
+        }
+        throw new ERR_INVALID_ARG_VALUE(
+          'outputEncoding',
+          encoding,
+          `cannot be changed from '${decoder.encoding}'`,
+        );
+      }
+      return decoder;
+    }
+
+    function getUIntOption(options, key) {
+      let value;
+      if (options && (value = options[key]) != null) {
+        if (value >>> 0 !== value)
+          throw new ERR_INVALID_ARG_VALUE(`options.${key}`, value);
+
+        return value + 0;
+      }
+      return -1;
+    }
+
+    function createCipherBase(cipher, credential, options, isEncrypt, iv) {
+      let authTagLength = -1;
+      let ctsMode;
+      let xtsStandard;
+      if (options != null) {
+        authTagLength = getUIntOption(options, 'authTagLength');
+        ctsMode = getStringOption(options, 'ctsMode') ?? undefined;
+        xtsStandard = getStringOption(options, 'xtsStandard') ?? undefined;
+        if (ctsMode !== undefined)
+          validateOneOf(ctsMode, 'options.ctsMode', kCtsModes);
+        if (xtsStandard !== undefined)
+          validateOneOf(xtsStandard, 'options.xtsStandard', kXtsStandards);
+      }
+
+      if (ctsMode === undefined && xtsStandard === undefined) {
+        this[kHandle] = new CipherBase(
+          isEncrypt, cipher, credential, iv, authTagLength);
+      } else {
+        this[kHandle] = new CipherBase(
+          isEncrypt,
+          cipher,
+          credential,
+          iv,
+          authTagLength,
+          ctsMode,
+          xtsStandard);
+      }
+      this._decoder = null;
+
+      FunctionPrototypeCall(LazyTransform, this, options);
+    }
+
+    function createCipherWithIV(cipher, key, options, isEncrypt, iv) {
+      validateString(cipher, 'cipher');
+      const encoding = getStringOption(options, 'encoding');
+      key = prepareSecretKey(key, encoding);
+      iv = iv === null ? null : getArrayBufferOrView(iv, 'iv');
+      FunctionPrototypeCall(createCipherBase, this, cipher, key, options, isEncrypt, iv);
+    }
+
+    function _transform(chunk, encoding, callback) {
+      this.push(this[kHandle].update(chunk, encoding));
+      callback();
+    };
+
+    function _flush(callback) {
+      try {
+        this.push(this[kHandle].final());
+      } catch (e) {
+        callback(e);
+        return;
+      }
+      callback();
+    };
+
+    function update(data, inputEncoding, outputEncoding) {
+      if (typeof data === 'string') {
+        validateEncoding(data, inputEncoding);
+      } else if (!isArrayBufferView(data)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'data', ['string', 'Buffer', 'TypedArray', 'DataView'], data);
+      }
+
+      const ret = this[kHandle].update(data, inputEncoding);
+
+      if (outputEncoding && outputEncoding !== 'buffer') {
+        this._decoder = getDecoder(this._decoder, outputEncoding);
+        return this._decoder.write(ret);
+      }
+
+      return ret;
+    };
+
+    function final(outputEncoding) {
+      const ret = this[kHandle].final();
+
+      if (outputEncoding && outputEncoding !== 'buffer') {
+        this._decoder = getDecoder(this._decoder, outputEncoding);
+        return this._decoder.end(ret);
+      }
+
+      return ret;
+    };
+
+    function setAutoPadding(ap) {
+      if (!this[kHandle].setAutoPadding(!!ap))
+        throw new ERR_CRYPTO_INVALID_STATE('setAutoPadding');
+      return this;
+    };
+
+    function getAuthTag() {
+      const ret = this[kHandle].getAuthTag();
+      if (ret === undefined)
+        throw new ERR_CRYPTO_INVALID_STATE('getAuthTag');
+      return ret;
+    };
+
+    function setAuthTag(tagbuf, encoding) {
+      tagbuf = getArrayBufferOrView(tagbuf, 'buffer', encoding);
+      if (!this[kHandle].setAuthTag(tagbuf))
+        throw new ERR_CRYPTO_INVALID_STATE('setAuthTag');
+      return this;
+    }
+
+    function setAAD(aadbuf, options) {
+      const encoding = getStringOption(options, 'encoding');
+      const plaintextLength = getUIntOption(options, 'plaintextLength');
+      aadbuf = getArrayBufferOrView(aadbuf, 'aadbuf', encoding);
+      if (!this[kHandle].setAAD(aadbuf, plaintextLength))
+        throw new ERR_CRYPTO_INVALID_STATE('setAAD');
+      return this;
+    };
+
+    function Cipheriv(cipher, key, iv, options) {
+      if (!(this instanceof Cipheriv))
+        return new Cipheriv(cipher, key, iv, options);
+
+      FunctionPrototypeCall(createCipherWithIV, this, cipher, key, options, true, iv);
+    }
+
+    function addCipherPrototypeFunctions(constructor) {
+      constructor.prototype._transform = _transform;
+      constructor.prototype._flush = _flush;
+      constructor.prototype.update = update;
+      constructor.prototype.final = final;
+      constructor.prototype.setAutoPadding = setAutoPadding;
+      if (constructor === Cipheriv) {
+        constructor.prototype.getAuthTag = getAuthTag;
+      } else {
+        constructor.prototype.setAuthTag = setAuthTag;
+      }
+      constructor.prototype.setAAD = setAAD;
+    }
+
+    ObjectSetPrototypeOf(Cipheriv.prototype, LazyTransform.prototype);
+    ObjectSetPrototypeOf(Cipheriv, LazyTransform);
+    addCipherPrototypeFunctions(Cipheriv);
+
+    function Decipheriv(cipher, key, iv, options) {
+      if (!(this instanceof Decipheriv))
+        return new Decipheriv(cipher, key, iv, options);
+
+      FunctionPrototypeCall(createCipherWithIV, this, cipher, key, options, false, iv);
+    }
+
+    ObjectSetPrototypeOf(Decipheriv.prototype, LazyTransform.prototype);
+    ObjectSetPrototypeOf(Decipheriv, LazyTransform);
+    addCipherPrototypeFunctions(Decipheriv);
+
+    const kMinNid = 1;
+    const kMaxNid = 2_147_483_647;
+    function getCipherInfo(nameOrNid, options = kEmptyObject) {
+      validateObject(options, 'options');
+      let { keyLength, ivLength } = options;
+      if (keyLength !== undefined) {
+        validateUint32(keyLength, 'options.keyLength');
+
+        keyLength += 0;
+      }
+      if (ivLength !== undefined) {
+        validateUint32(ivLength, 'options.ivLength');
+
+        ivLength += 0;
+      }
+
+      const type = typeof nameOrNid;
+
+      if (type === 'string') {
+        if (nameOrNid.length === 0) return undefined;
+        return _getCipherInfo(nameOrNid, keyLength, ivLength);
+      } else if (type === 'number') {
+        if (!NumberIsInteger(nameOrNid) || nameOrNid < kMinNid || nameOrNid > kMaxNid) {
+          return undefined;
+        }
+        return _getCipherInfo(nameOrNid, keyLength, ivLength);
+      }
+
+      throw new ERR_INVALID_ARG_TYPE(
+        'nameOrNid',
+        ['string', 'number'],
+        nameOrNid);
+    }
+
+    module.exports = {
+      Cipheriv,
+      Decipheriv,
+      privateDecrypt,
+      privateEncrypt,
+      publicDecrypt,
+      publicEncrypt,
+      getCipherInfo,
+    };
+  },
+
+  \"internal/crypto/diffiehellman\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayBufferPrototypeGetByteLength,
+      FunctionPrototypeCall,
+      ObjectDefineProperty,
+      SafeSet,
+      TypedArrayPrototypeGetBuffer,
+    } = primordials;
+
+    const { Buffer } = require('buffer');
+
+    const {
+      DHBitsJob,
+      DiffieHellman: _DiffieHellman,
+      DiffieHellmanGroup: _DiffieHellmanGroup,
+      ECDH: _ECDH,
+      ECDHConvertKey: _ECDHConvertKey,
+      kCryptoJobAsync,
+      kCryptoJobSync,
+      kCryptoJobWebCrypto,
+    } = internalBinding('crypto');
+
+    const {
+      codes: {
+        ERR_CRYPTO_ECDH_INVALID_FORMAT,
+        ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY,
+        ERR_CRYPTO_INCOMPATIBLE_KEY,
+        ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE,
+        ERR_INVALID_ARG_TYPE,
+        ERR_INVALID_ARG_VALUE,
+      },
+    } = require('internal/errors');
+
+    const {
+      validateFunction,
+      validateInt32,
+      validateObject,
+      validateString,
+    } = require('internal/validators');
+
+    const {
+      isArrayBufferView,
+      isAnyArrayBuffer,
+    } = require('internal/util/types');
+
+    const {
+      deprecate,
+      lazyDOMException,
+    } = require('internal/util');
+
+    const {
+      isKeyObject,
+      getCryptoKeyAlgorithm,
+      getCryptoKeyHandle,
+      getCryptoKeyType,
+      getKeyObjectAsymmetricKeyType,
+      getKeyObjectType,
+      preparePrivateKey,
+      preparePublicOrPrivateKey,
+    } = require('internal/crypto/keys');
+
+    const {
+      getArrayBufferOrView,
+      jobPromise,
+      jobPromiseThen,
+      numBitsToBytes,
+      toBuf,
+      truncateToBitLength,
+      validateAlgorithm,
+      kHandle,
+    } = require('internal/crypto/util');
+
+    const {
+      crypto: {
+        POINT_CONVERSION_COMPRESSED,
+        POINT_CONVERSION_HYBRID,
+        POINT_CONVERSION_UNCOMPRESSED,
+      },
+    } = internalBinding('constants');
+
+    const DH_GENERATOR = 2;
+
+    function DiffieHellman(sizeOrKey, keyEncoding, generator, genEncoding) {
+      if (!(this instanceof DiffieHellman))
+        return new DiffieHellman(sizeOrKey, keyEncoding, generator, genEncoding);
+
+      if (typeof sizeOrKey !== 'number' &&
+          typeof sizeOrKey !== 'string' &&
+          !isArrayBufferView(sizeOrKey) &&
+          !isAnyArrayBuffer(sizeOrKey)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'sizeOrKey',
+          ['number', 'string', 'ArrayBuffer', 'Buffer', 'TypedArray', 'DataView'],
+          sizeOrKey,
+        );
+      }
+
+      if (typeof sizeOrKey === 'number') {
+        validateInt32(sizeOrKey, 'sizeOrKey');
+
+        sizeOrKey += 0;
+      }
+
+      if (keyEncoding && !Buffer.isEncoding(keyEncoding) &&
+          keyEncoding !== 'buffer') {
+        genEncoding = generator;
+        generator = keyEncoding;
+        keyEncoding = false;
+      }
+
+      if (typeof sizeOrKey !== 'number')
+        sizeOrKey = toBuf(sizeOrKey, keyEncoding);
+
+      if (!generator) {
+        generator = DH_GENERATOR;
+      } else if (typeof generator === 'number') {
+        validateInt32(generator, 'generator');
+      } else if (typeof generator === 'string') {
+        generator = toBuf(generator, genEncoding);
+      } else if (!isArrayBufferView(generator) && !isAnyArrayBuffer(generator)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'generator',
+          ['number', 'string', 'ArrayBuffer', 'Buffer', 'TypedArray', 'DataView'],
+          generator,
+        );
+      }
+
+      this[kHandle] = new _DiffieHellman(sizeOrKey, generator);
+      ObjectDefineProperty(this, 'verifyError', {
+        __proto__: null,
+        enumerable: true,
+        value: this[kHandle].verifyError,
+        writable: false,
+      });
+    }
+
+    function DiffieHellmanGroup(name) {
+      if (!(this instanceof DiffieHellmanGroup))
+        return new DiffieHellmanGroup(name);
+      this[kHandle] = new _DiffieHellmanGroup(name);
+      ObjectDefineProperty(this, 'verifyError', {
+        __proto__: null,
+        enumerable: true,
+        value: this[kHandle].verifyError,
+        writable: false,
+      });
+    }
+
+    DiffieHellmanGroup.prototype.generateKeys =
+        DiffieHellman.prototype.generateKeys =
+        dhGenerateKeys;
+
+    function dhGenerateKeys(encoding) {
+      const keys = this[kHandle].generateKeys();
+      return encode(keys, encoding);
+    }
+
+    DiffieHellmanGroup.prototype.computeSecret =
+        DiffieHellman.prototype.computeSecret =
+        dhComputeSecret;
+
+    function dhComputeSecret(key, inEnc, outEnc) {
+      key = getArrayBufferOrView(key, 'key', inEnc);
+      const ret = this[kHandle].computeSecret(key);
+      if (typeof ret === 'string')
+        throw new ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY();
+      return encode(ret, outEnc);
+    }
+
+    DiffieHellmanGroup.prototype.getPrime =
+        DiffieHellman.prototype.getPrime =
+        dhGetPrime;
+
+    function dhGetPrime(encoding) {
+      const prime = this[kHandle].getPrime();
+      return encode(prime, encoding);
+    }
+
+    DiffieHellmanGroup.prototype.getGenerator =
+        DiffieHellman.prototype.getGenerator =
+        dhGetGenerator;
+
+    function dhGetGenerator(encoding) {
+      const generator = this[kHandle].getGenerator();
+      return encode(generator, encoding);
+    }
+
+    DiffieHellmanGroup.prototype.getPublicKey =
+        DiffieHellman.prototype.getPublicKey =
+        dhGetPublicKey;
+
+    function dhGetPublicKey(encoding) {
+      const key = this[kHandle].getPublicKey();
+      return encode(key, encoding);
+    }
+
+    DiffieHellmanGroup.prototype.getPrivateKey =
+        DiffieHellman.prototype.getPrivateKey =
+        dhGetPrivateKey;
+
+    function dhGetPrivateKey(encoding) {
+      const key = this[kHandle].getPrivateKey();
+      return encode(key, encoding);
+    }
+
+    DiffieHellman.prototype.setPublicKey = function setPublicKey(key, encoding) {
+      key = getArrayBufferOrView(key, 'key', encoding);
+      this[kHandle].setPublicKey(key);
+      return this;
+    };
+
+    DiffieHellman.prototype.setPrivateKey = function setPrivateKey(key, encoding) {
+      key = getArrayBufferOrView(key, 'key', encoding);
+      this[kHandle].setPrivateKey(key);
+      return this;
+    };
+
+    function ECDH(curve) {
+      if (!(this instanceof ECDH))
+        return new ECDH(curve);
+
+      validateString(curve, 'curve');
+      this[kHandle] = new _ECDH(curve);
+    }
+
+    ECDH.prototype.computeSecret = DiffieHellman.prototype.computeSecret;
+    ECDH.prototype.setPrivateKey = DiffieHellman.prototype.setPrivateKey;
+    ECDH.prototype.setPublicKey = deprecate(DiffieHellman.prototype.setPublicKey,
+                                            'ecdh.setPublicKey() is deprecated.',
+                                            'DEP0031');
+    ECDH.prototype.getPrivateKey = DiffieHellman.prototype.getPrivateKey;
+
+    ECDH.prototype.generateKeys = function generateKeys(encoding, format) {
+      this[kHandle].generateKeys();
+
+      return this.getPublicKey(encoding, format);
+    };
+
+    ECDH.prototype.getPublicKey = function getPublicKey(encoding, format) {
+      const f = getFormat(format);
+      const key = this[kHandle].getPublicKey(f);
+      return encode(key, encoding);
+    };
+
+    ECDH.convertKey = function convertKey(key, curve, inEnc, outEnc, format) {
+      validateString(curve, 'curve');
+      key = getArrayBufferOrView(key, 'key', inEnc);
+      const f = getFormat(format);
+      const convertedKey = _ECDHConvertKey(key, curve, f);
+      return encode(convertedKey, outEnc);
+    };
+
+    function encode(buffer, encoding) {
+      if (encoding && encoding !== 'buffer')
+        buffer = buffer.toString(encoding);
+      return buffer;
+    }
+
+    function getFormat(format) {
+      if (format) {
+        if (format === 'compressed')
+          return POINT_CONVERSION_COMPRESSED;
+        if (format === 'hybrid')
+          return POINT_CONVERSION_HYBRID;
+        if (format !== 'uncompressed')
+          throw new ERR_CRYPTO_ECDH_INVALID_FORMAT(format);
+      }
+      return POINT_CONVERSION_UNCOMPRESSED;
+    }
+
+    const dhEnabledKeyTypes = new SafeSet(['dh', 'ec', 'x448', 'x25519']);
+
+    function diffieHellman(options, callback) {
+      validateObject(options, 'options');
+
+      if (callback !== undefined)
+        validateFunction(callback, 'callback');
+
+      const { privateKey, publicKey } = options;
+
+      if (privateKey == null)
+        throw new ERR_INVALID_ARG_VALUE('options.privateKey', privateKey);
+
+      if (publicKey == null)
+        throw new ERR_INVALID_ARG_VALUE('options.publicKey', publicKey);
+
+      if (isKeyObject(privateKey)) {
+        const type = getKeyObjectType(privateKey);
+        if (type !== 'private')
+          throw new ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE(type, 'private');
+      }
+
+      if (isKeyObject(publicKey)) {
+        const type = getKeyObjectType(publicKey);
+        if (type !== 'public' && type !== 'private') {
+          throw new ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE(type,
+                                                       'private or public');
+        }
+      }
+
+      if (isKeyObject(privateKey) && isKeyObject(publicKey)) {
+        const privateType = getKeyObjectAsymmetricKeyType(privateKey);
+        const publicType = getKeyObjectAsymmetricKeyType(publicKey);
+        if (privateType !== publicType || !dhEnabledKeyTypes.has(privateType)) {
+          throw new ERR_CRYPTO_INCOMPATIBLE_KEY('key types for Diffie-Hellman',
+                                                `${privateType} and ${publicType}`);
+        }
+      }
+
+      const {
+        data: pubData,
+        format: pubFormat,
+        type: pubType,
+        passphrase: pubPassphrase,
+        namedCurve: pubNamedCurve,
+      } = preparePublicOrPrivateKey(publicKey, 'options.publicKey');
+
+      const {
+        data: privData,
+        format: privFormat,
+        type: privType,
+        passphrase: privPassphrase,
+        namedCurve: privNamedCurve,
+      } = preparePrivateKey(privateKey, 'options.privateKey');
+
+      const job = new DHBitsJob(
+        callback ? kCryptoJobAsync : kCryptoJobSync,
+        pubData,
+        pubFormat,
+        pubType,
+        pubPassphrase,
+        pubNamedCurve,
+        privData,
+        privFormat,
+        privType,
+        privPassphrase,
+        privNamedCurve);
+
+      if (!callback) {
+        const { 0: err, 1: secret } = job.run();
+        if (err !== undefined)
+          throw err;
+
+        return Buffer.from(secret);
+      }
+
+      job.ondone = (error, secret) => {
+        if (error) return FunctionPrototypeCall(callback, job, error);
+        FunctionPrototypeCall(callback, job, null, Buffer.from(secret));
+      };
+      job.run();
+    }
+
+    function ecdhDeriveBits(algorithm, baseKey, length) {
+      validateAlgorithm(algorithm, 'deriveBits');
+      const { 'public': key } = algorithm;
+
+      if (getCryptoKeyType(baseKey) !== 'private') {
+        throw lazyDOMException(
+          'baseKey must be a private key', 'InvalidAccessError');
+      }
+
+      const keyAlgorithm = getCryptoKeyAlgorithm(key);
+      const baseKeyAlgorithm = getCryptoKeyAlgorithm(baseKey);
+      if (keyAlgorithm.name !== baseKeyAlgorithm.name) {
+        throw lazyDOMException(
+          'The public and private keys must be of the same type',
+          'InvalidAccessError');
+      }
+
+      if (
+        keyAlgorithm.name === 'ECDH' &&
+        keyAlgorithm.namedCurve !== baseKeyAlgorithm.namedCurve
+      ) {
+        throw lazyDOMException('Named curve mismatch', 'InvalidAccessError');
+      }
+
+      const bits = jobPromise(() => new DHBitsJob(
+        kCryptoJobWebCrypto,
+        getCryptoKeyHandle(key),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        getCryptoKeyHandle(baseKey),
+        undefined,
+        undefined,
+        undefined,
+        undefined));
+
+      if (length === null)
+        return bits;
+
+      return jobPromiseThen(bits, (bits) => {
+        const sliceLength = numBitsToBytes(length);
+
+        const byteLength = ArrayBufferPrototypeGetByteLength(bits);
+
+        if (byteLength < sliceLength)
+          throw lazyDOMException('derived bit length is too small', 'OperationError');
+
+        if (length % 8 === 0 && byteLength === sliceLength)
+          return bits;
+
+        return TypedArrayPrototypeGetBuffer(truncateToBitLength(length, bits));
+      });
+    }
+
+    module.exports = {
+      DiffieHellman,
+      DiffieHellmanGroup,
+      ECDH,
+      diffieHellman,
+      ecdhDeriveBits,
+    };
+  },
+
   \"internal/crypto/hash\": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 
@@ -64180,7 +65408,7 @@ const files = {
     const kFinalized = Symbol('kFinalized');
 
     function normalizeAlgorithm(name) {
-      return name.toLowerCase().replace('-', '');
+      return StringPrototypeReplace(StringPrototypeToLowerCase(name), '-', '');
     }
 
     const maybeEmitDeprecationWarning = getDeprecationWarningEmitter(
@@ -64198,7 +65426,7 @@ const files = {
       if (value === undefined) return undefined;
 
       value = getArrayBufferOrView(value, name);
-      if (getBufferSourceBytes(value).includes(0)) {
+      if (TypedArrayPrototypeIncludes(getBufferSourceBytes(value), 0)) {
         throw new ERR_INVALID_ARG_VALUE(
           name, value, 'must not contain NUL bytes');
       }
@@ -64215,6 +65443,7 @@ const files = {
         options.outputLength : undefined;
       if (xofLen !== undefined) {
         validateUint32(xofLen, 'options.outputLength');
+
         xofLen += 0;
       }
       let functionName;
@@ -64231,6 +65460,7 @@ const files = {
             customizationOption, 'options.customization');
         }
       }
+
       const algorithmId = isCopy ? -1 : getCachedHashId(algorithm);
       if (functionName === undefined && customization === undefined) {
         this[kHandle] = new _Hash(
@@ -64254,8 +65484,8 @@ const files = {
       FunctionPrototypeCall(LazyTransform, this, options);
     }
 
-    Object.setPrototypeOf(Hash.prototype, LazyTransform.prototype);
-    Object.setPrototypeOf(Hash, LazyTransform);
+    ObjectSetPrototypeOf(Hash.prototype, LazyTransform.prototype);
+    ObjectSetPrototypeOf(Hash, LazyTransform);
 
     Hash.prototype.copy = function copy(options) {
       const state = this[kState];
@@ -64317,8 +65547,8 @@ const files = {
       FunctionPrototypeCall(LazyTransform, this, options);
     }
 
-    Object.setPrototypeOf(Hmac.prototype, LazyTransform.prototype);
-    Object.setPrototypeOf(Hmac, LazyTransform);
+    ObjectSetPrototypeOf(Hmac.prototype, LazyTransform.prototype);
+    ObjectSetPrototypeOf(Hmac, LazyTransform);
 
     Hmac.prototype.update = Hash.prototype.update;
 
@@ -64339,7 +65569,8 @@ const files = {
 
     Hmac.prototype._flush = function _flush(callback) {
       this.push(this[kHandle].digest());
-      this[kState][kFinalized] = true; // This diverges from Hash.prototype._flush:
+      this[kState][kFinalized] = true;
+
       callback();
     };
     Hmac.prototype._transform = Hash.prototype._transform;
@@ -64350,24 +65581,31 @@ const files = {
 
       switch (algorithm.name) {
         case 'SHA-1':
+
         case 'SHA-256':
+
         case 'SHA-384':
+
         case 'SHA-512':
+
         case 'SHA3-256':
+
         case 'SHA3-384':
+
         case 'SHA3-512':
           return jobPromise(() => new HashJob(
             kCryptoJobWebCrypto,
             normalizeHashName(algorithm.name),
             data));
         case 'cSHAKE128':
+
         case 'cSHAKE256': {
           const outputLength = algorithm.outputLength;
           if (getOptionalByteLength(algorithm.functionName) ||
               getOptionalByteLength(algorithm.customization)) {
             return jobPromise(() => new HashJob(
               kCryptoJobWebCrypto,
-              algorithm.name.toLowerCase(),
+              StringPrototypeToLowerCase(algorithm.name),
               data,
               outputLength,
               algorithm.functionName,
@@ -64381,6 +65619,7 @@ const files = {
             outputLength));
         }
         case 'TurboSHAKE128':
+
         case 'TurboSHAKE256':
           return jobPromise(() => new TurboShakeJob(
             kCryptoJobWebCrypto,
@@ -64389,6 +65628,7 @@ const files = {
             algorithm.outputLength / 8,
             data));
         case 'KT128':
+
         case 'KT256':
           return jobPromise(() => new KangarooTwelveJob(
             kCryptoJobWebCrypto,
@@ -64396,12 +65636,12 @@ const files = {
             algorithm.customization,
             algorithm.outputLength / 8,
             data));
-        /* c8 ignore start */
+
         default: {
           const assert = require('internal/assert');
           assert.fail('Unreachable code');
         }
-        /* c8 ignore stop */
+
       }
     }
 
@@ -64441,11 +65681,14 @@ const files = {
       outputEncoding ??= 'hex';
 
       let normalized = outputEncoding;
+
       if (normalized !== 'hex') {
         validateString(outputEncoding, 'outputEncoding');
         normalized = normalizeEncoding(outputEncoding);
+
         if (normalized === undefined) {
-          if (outputEncoding.toLowerCase() === 'buffer') {
+
+          if (StringPrototypeToLowerCase(outputEncoding) === 'buffer') {
             normalized = 'buffer';
           } else {
             throw new ERR_INVALID_ARG_VALUE('outputEncoding', outputEncoding);
@@ -64455,6 +65698,7 @@ const files = {
 
       if (outputLength !== undefined) {
         validateUint32(outputLength, 'outputLength');
+
         outputLength += 0;
       }
 
@@ -64478,6 +65722,2600 @@ const files = {
       hash,
     };
   },
+
+  \"internal/crypto/hashnames\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ObjectKeys,
+      ObjectSetPrototypeOf,
+    } = primordials;
+
+    const kHashContextNode = 1;
+    const kHashContextWebCrypto = 2;
+    const kHashContextJwkRsa = 3;
+    const kHashContextJwkRsaPss = 4;
+    const kHashContextJwkRsaOaep = 5;
+    const kHashContextJwkHmac = 6;
+
+    const kHashNames = {
+      'sha1': {
+        [kHashContextNode]: 'sha1',
+        [kHashContextWebCrypto]: 'SHA-1',
+        [kHashContextJwkRsa]: 'RS1',
+        [kHashContextJwkRsaPss]: 'PS1',
+        [kHashContextJwkRsaOaep]: 'RSA-OAEP',
+        [kHashContextJwkHmac]: 'HS1',
+      },
+      'sha256': {
+        [kHashContextNode]: 'sha256',
+        [kHashContextWebCrypto]: 'SHA-256',
+        [kHashContextJwkRsa]: 'RS256',
+        [kHashContextJwkRsaPss]: 'PS256',
+        [kHashContextJwkRsaOaep]: 'RSA-OAEP-256',
+        [kHashContextJwkHmac]: 'HS256',
+      },
+      'sha384': {
+        [kHashContextNode]: 'sha384',
+        [kHashContextWebCrypto]: 'SHA-384',
+        [kHashContextJwkRsa]: 'RS384',
+        [kHashContextJwkRsaPss]: 'PS384',
+        [kHashContextJwkRsaOaep]: 'RSA-OAEP-384',
+        [kHashContextJwkHmac]: 'HS384',
+      },
+      'sha512': {
+        [kHashContextNode]: 'sha512',
+        [kHashContextWebCrypto]: 'SHA-512',
+        [kHashContextJwkRsa]: 'RS512',
+        [kHashContextJwkRsaPss]: 'PS512',
+        [kHashContextJwkRsaOaep]: 'RSA-OAEP-512',
+        [kHashContextJwkHmac]: 'HS512',
+      },
+      'shake128': {
+        [kHashContextNode]: 'shake128',
+        [kHashContextWebCrypto]: 'cSHAKE128',
+      },
+      'shake256': {
+        [kHashContextNode]: 'shake256',
+        [kHashContextWebCrypto]: 'cSHAKE256',
+      },
+      'sha3-256': {
+        [kHashContextNode]: 'sha3-256',
+        [kHashContextWebCrypto]: 'SHA3-256',
+      },
+      'sha3-384': {
+        [kHashContextNode]: 'sha3-384',
+        [kHashContextWebCrypto]: 'SHA3-384',
+      },
+      'sha3-512': {
+        [kHashContextNode]: 'sha3-512',
+        [kHashContextWebCrypto]: 'SHA3-512',
+      },
+    };
+
+    ObjectSetPrototypeOf(kHashNames, null);
+
+    {
+
+      const keys = ObjectKeys(kHashNames);
+      for (let n = 0; n < keys.length; n++) {
+        const entry = kHashNames[keys[n]];
+        ObjectSetPrototypeOf(entry, null);
+        const contexts = ObjectKeys(entry);
+        for (let i = 0; i < contexts.length; i++) {
+          const alias = entry[contexts[i]];
+          if (kHashNames[alias] === undefined)
+            kHashNames[alias] = entry;
+        }
+      }
+    }
+
+    function normalizeHashName(name, context = kHashContextNode) {
+      return kHashNames[name]?.[context];
+    }
+
+    normalizeHashName.kContextNode = kHashContextNode;
+    normalizeHashName.kContextWebCrypto = kHashContextWebCrypto;
+    normalizeHashName.kContextJwkRsa = kHashContextJwkRsa;
+    normalizeHashName.kContextJwkRsaPss = kHashContextJwkRsaPss;
+    normalizeHashName.kContextJwkRsaOaep = kHashContextJwkRsaOaep;
+    normalizeHashName.kContextJwkHmac = kHashContextJwkHmac;
+
+    module.exports = normalizeHashName;
+  },
+
+  \"internal/crypto/hkdf\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayBuffer,
+      FunctionPrototypeCall,
+      PromiseResolve,
+      TypedArrayPrototypeGetByteLength,
+      Uint8Array,
+    } = primordials;
+
+    const {
+      HKDFJob,
+      kCryptoJobAsync,
+      kCryptoJobSync,
+      kCryptoJobWebCrypto,
+    } = internalBinding('crypto');
+
+    const {
+      validateFunction,
+      validateInteger,
+      validateString,
+    } = require('internal/validators');
+
+    const { kMaxLength } = require('buffer');
+
+    const {
+      getBufferSourceByteLength,
+      jobPromise,
+      normalizeHashName,
+      toBuf,
+      validateByteSource,
+      validateAlgorithm,
+    } = require('internal/crypto/util');
+
+    const {
+      getCryptoKeyHandle,
+      isKeyObject,
+      prepareSecretKey,
+    } = require('internal/crypto/keys');
+
+    const {
+      lazyDOMException,
+    } = require('internal/util');
+
+    const {
+      isAnyArrayBuffer,
+      isArrayBufferView,
+      isSharedArrayBuffer,
+    } = require('internal/util/types');
+
+    const {
+      codes: {
+        ERR_INVALID_ARG_TYPE,
+        ERR_OUT_OF_RANGE,
+      },
+      hideStackFrames,
+    } = require('internal/errors');
+
+    function getByteSourceByteLength(source) {
+      if (isSharedArrayBuffer(source)) {
+        return TypedArrayPrototypeGetByteLength(new Uint8Array(source));
+      }
+      return getBufferSourceByteLength(source);
+    }
+
+    const validateParameters = hideStackFrames((hash, key, salt, info, length) => {
+      validateString.withoutStackTrace(hash, 'digest');
+      key = prepareKey(key);
+      salt = validateByteSource.withoutStackTrace(salt, 'salt');
+      info = validateByteSource.withoutStackTrace(info, 'info');
+
+      validateInteger.withoutStackTrace(length, 'length', 0, kMaxLength);
+
+      length += 0;
+
+      const infoByteLength = getByteSourceByteLength(info);
+      if (infoByteLength > 1024) {
+        throw new ERR_OUT_OF_RANGE.HideStackFramesError(
+          'info',
+          'must not contain more than 1024 bytes',
+          infoByteLength);
+      }
+
+      return {
+        hash,
+        key,
+        salt,
+        info,
+        length,
+      };
+    });
+
+    function prepareKey(key) {
+      if (isKeyObject(key))
+        return prepareSecretKey(key);
+
+      if (isAnyArrayBuffer(key))
+        return key;
+
+      key = toBuf(key);
+
+      if (!isArrayBufferView(key)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'ikm',
+          [
+            'string',
+            'SecretKeyObject',
+            'ArrayBuffer',
+            'TypedArray',
+            'DataView',
+            'Buffer',
+          ],
+          key);
+      }
+
+      return key;
+    }
+
+    function createHkdfJob(mode, params) {
+      return new HKDFJob(
+        mode,
+        params.hash,
+        params.key,
+        params.salt,
+        params.info,
+        params.length);
+    }
+
+    function hkdf(hash, key, salt, info, length, callback) {
+      const params = validateParameters(hash, key, salt, info, length);
+      validateFunction(callback, 'callback');
+      const job = createHkdfJob(kCryptoJobAsync, params);
+
+      job.ondone = (error, bits) => {
+        if (error) return FunctionPrototypeCall(callback, job, error);
+        FunctionPrototypeCall(callback, job, null, bits);
+      };
+
+      job.run();
+    }
+
+    function hkdfSync(hash, key, salt, info, length) {
+      const params = validateParameters(hash, key, salt, info, length);
+      const job = createHkdfJob(kCryptoJobSync, params);
+      const { 0: err, 1: bits } = job.run();
+      if (err !== undefined)
+        throw err;
+
+      return bits;
+    }
+
+    function getDigestSizeInBytes(name) {
+      switch (name) {
+        case 'SHA-1':
+          return 20;
+        case 'SHA-256':
+        case 'SHA3-256':
+          return 32;
+        case 'SHA-384':
+        case 'SHA3-384':
+          return 48;
+        case 'SHA-512':
+        case 'SHA3-512':
+          return 64;
+      }
+    }
+
+    function validateHkdfDeriveBitsLength(length, hash) {
+      if (length === null)
+        throw lazyDOMException('length cannot be null', 'OperationError');
+      if (length % 8) {
+        throw lazyDOMException(
+          'length must be a multiple of 8',
+          'OperationError');
+      }
+      if (length > 255 * getDigestSizeInBytes(hash.name) * 8) {
+        throw lazyDOMException(
+          'length exceeds the maximum derived bit length',
+          'OperationError');
+      }
+    }
+
+    function hkdfDeriveBits(algorithm, baseKey, length) {
+      const { hash, salt, info } = algorithm;
+      validateHkdfDeriveBitsLength(length, hash);
+      validateAlgorithm(algorithm, 'deriveBits');
+
+      if (length === 0)
+        return PromiseResolve(new ArrayBuffer(0));
+
+      return jobPromise(() => new HKDFJob(
+        kCryptoJobWebCrypto,
+        normalizeHashName(hash.name),
+        getCryptoKeyHandle(baseKey),
+        salt,
+        info,
+        length / 8));
+    }
+
+    module.exports = {
+      hkdf,
+      hkdfSync,
+      hkdfDeriveBits,
+      validateHkdfDeriveBitsLength,
+    };
+  },
+
+  \"internal/crypto/kem\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      FunctionPrototypeCall,
+    } = primordials;
+
+    const {
+      codes: {
+        ERR_CRYPTO_KEM_NOT_SUPPORTED,
+      },
+    } = require('internal/errors');
+
+    const {
+      validateFunction,
+    } = require('internal/validators');
+
+    const {
+      kCryptoJobAsync,
+      kCryptoJobSync,
+      KEMDecapsulateJob,
+      KEMEncapsulateJob,
+    } = internalBinding('crypto');
+
+    const {
+      preparePrivateKey,
+      preparePublicOrPrivateKey,
+    } = require('internal/crypto/keys');
+
+    const {
+      getArrayBufferOrView,
+    } = require('internal/crypto/util');
+
+    function encapsulate(key, callback) {
+      if (!KEMEncapsulateJob)
+        throw new ERR_CRYPTO_KEM_NOT_SUPPORTED();
+
+      if (callback !== undefined)
+        validateFunction(callback, 'callback');
+
+      const {
+        data: keyData,
+        format: keyFormat,
+        type: keyType,
+        passphrase: keyPassphrase,
+        namedCurve: keyNamedCurve,
+      } = preparePublicOrPrivateKey(key);
+
+      const job = new KEMEncapsulateJob(
+        callback ? kCryptoJobAsync : kCryptoJobSync,
+        keyData,
+        keyFormat,
+        keyType,
+        keyPassphrase,
+        keyNamedCurve);
+
+      if (!callback) {
+        const { 0: err, 1: result } = job.run();
+        if (err !== undefined)
+          throw err;
+        const { 0: sharedKey, 1: ciphertext } = result;
+        return { sharedKey, ciphertext };
+      }
+
+      job.ondone = (error, result) => {
+        if (error) return FunctionPrototypeCall(callback, job, error);
+        const { 0: sharedKey, 1: ciphertext } = result;
+        FunctionPrototypeCall(callback, job, null, { sharedKey, ciphertext });
+      };
+      job.run();
+    }
+
+    function decapsulate(key, ciphertext, callback) {
+      if (!KEMDecapsulateJob)
+        throw new ERR_CRYPTO_KEM_NOT_SUPPORTED();
+
+      if (callback !== undefined)
+        validateFunction(callback, 'callback');
+
+      const {
+        data: keyData,
+        format: keyFormat,
+        type: keyType,
+        passphrase: keyPassphrase,
+        namedCurve: keyNamedCurve,
+      } = preparePrivateKey(key);
+
+      ciphertext = getArrayBufferOrView(ciphertext, 'ciphertext');
+
+      const job = new KEMDecapsulateJob(
+        callback ? kCryptoJobAsync : kCryptoJobSync,
+        keyData,
+        keyFormat,
+        keyType,
+        keyPassphrase,
+        keyNamedCurve,
+        ciphertext);
+
+      if (!callback) {
+        const { 0: err, 1: result } = job.run();
+        if (err !== undefined)
+          throw err;
+
+        return result;
+      }
+
+      job.ondone = (error, result) => {
+        if (error) return FunctionPrototypeCall(callback, job, error);
+        FunctionPrototypeCall(callback, job, null, result);
+      };
+      job.run();
+    }
+
+    module.exports = {
+      encapsulate,
+      decapsulate,
+    };
+  },
+
+  \"internal/crypto/keygen\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      FunctionPrototypeCall,
+      ObjectDefineProperty,
+      SafeArrayIterator,
+    } = primordials;
+
+    const {
+      DhKeyPairGenJob,
+      DsaKeyPairGenJob,
+      EcKeyPairGenJob,
+      NamedKeyPairGenJob,
+      RsaKeyPairGenJob,
+      SecretKeyGenJob,
+      kCryptoJobAsync,
+      kCryptoJobSync,
+      kKeyVariantRSA_PSS,
+      kKeyVariantRSA_SSA_PKCS1_v1_5,
+      OPENSSL_EC_NAMED_CURVE,
+      OPENSSL_EC_EXPLICIT_CURVE,
+    } = internalBinding('crypto');
+
+    const {
+      PublicKeyObject,
+      PrivateKeyObject,
+      SecretKeyObject,
+      parsePublicKeyEncoding,
+      parsePrivateKeyEncoding,
+    } = require('internal/crypto/keys');
+
+    const {
+      customPromisifyArgs,
+      kEmptyObject,
+    } = require('internal/util');
+
+    const {
+      validateFunction,
+      validateBuffer,
+      validateString,
+      validateInteger,
+      validateObject,
+      validateOneOf,
+      validateInt32,
+      validateUint32,
+    } = require('internal/validators');
+
+    const {
+      codes: {
+        ERR_INCOMPATIBLE_OPTION_PAIR,
+        ERR_INVALID_ARG_VALUE,
+        ERR_MISSING_OPTION,
+      },
+    } = require('internal/errors');
+
+    const { isArrayBufferView } = require('internal/util/types');
+
+    function isJwk(obj) {
+      return obj != null && obj.kty !== undefined;
+    }
+
+    function wrapKey(key, ctor) {
+      if (typeof key === 'string' ||
+          isArrayBufferView(key) ||
+          isJwk(key))
+        return key;
+      return new ctor(key);
+    }
+
+    function generateKeyPair(type, options, callback) {
+      if (typeof options === 'function') {
+        callback = options;
+        options = undefined;
+      }
+      validateFunction(callback, 'callback');
+
+      const job = createJob(kCryptoJobAsync, type, options);
+
+      job.ondone = (error, result) => {
+        if (error) return FunctionPrototypeCall(callback, job, error);
+
+        let { 0: pubkey, 1: privkey } = result;
+        pubkey = wrapKey(pubkey, PublicKeyObject);
+        privkey = wrapKey(privkey, PrivateKeyObject);
+        FunctionPrototypeCall(callback, job, null, pubkey, privkey);
+      };
+
+      job.run();
+    }
+
+    ObjectDefineProperty(generateKeyPair, customPromisifyArgs, {
+      __proto__: null,
+      value: ['publicKey', 'privateKey'],
+      enumerable: false,
+    });
+
+    function generateKeyPairSync(type, options) {
+      return handleError(createJob(kCryptoJobSync, type, options).run());
+    }
+
+    function handleError(ret) {
+      if (ret == null)
+        return;
+
+      const { 0: err, 1: keys } = ret;
+      if (err !== undefined)
+        throw err;
+
+      const { 0: publicKey, 1: privateKey } = keys;
+
+      return {
+        publicKey: wrapKey(publicKey, PublicKeyObject),
+        privateKey: wrapKey(privateKey, PrivateKeyObject),
+      };
+    }
+
+    function parseKeyEncoding(keyType, options = kEmptyObject) {
+      const { publicKeyEncoding, privateKeyEncoding } = options;
+
+      let publicFormat, publicType;
+      if (publicKeyEncoding == null) {
+        publicFormat = publicType = undefined;
+      } else if (typeof publicKeyEncoding === 'object') {
+        ({
+          format: publicFormat,
+          type: publicType,
+        } = parsePublicKeyEncoding(publicKeyEncoding, keyType,
+                                   'options.publicKeyEncoding'));
+      } else {
+        throw new ERR_INVALID_ARG_VALUE('options.publicKeyEncoding',
+                                        publicKeyEncoding);
+      }
+
+      let privateFormat, privateType, cipher, passphrase;
+      if (privateKeyEncoding == null) {
+        privateFormat = privateType = undefined;
+      } else if (typeof privateKeyEncoding === 'object') {
+        ({
+          format: privateFormat,
+          type: privateType,
+          cipher,
+          passphrase,
+        } = parsePrivateKeyEncoding(privateKeyEncoding, keyType,
+                                    'options.privateKeyEncoding'));
+      } else {
+        throw new ERR_INVALID_ARG_VALUE('options.privateKeyEncoding',
+                                        privateKeyEncoding);
+      }
+
+      return [
+        publicFormat,
+        publicType,
+        privateFormat,
+        privateType,
+        cipher,
+        passphrase,
+      ];
+    }
+
+    function createJob(mode, type, options) {
+      validateString(type, 'type');
+
+      if (options !== undefined)
+        validateObject(options, 'options');
+
+      const encoding = new SafeArrayIterator(parseKeyEncoding(type, options));
+
+      switch (type) {
+        case 'rsa':
+        case 'rsa-pss':
+        {
+          validateObject(options, 'options');
+          let { modulusLength } = options;
+          validateUint32(modulusLength, 'options.modulusLength');
+
+          modulusLength += 0;
+
+          let { publicExponent } = options;
+          if (publicExponent == null) {
+            publicExponent = 0x10001;
+          } else {
+            validateUint32(publicExponent, 'options.publicExponent');
+
+            publicExponent += 0;
+          }
+
+          if (type === 'rsa') {
+            return new RsaKeyPairGenJob(
+              mode,
+              kKeyVariantRSA_SSA_PKCS1_v1_5,
+              modulusLength,
+              publicExponent,
+              ...encoding);
+          }
+
+          const { hashAlgorithm, mgf1HashAlgorithm } = options;
+          let { saltLength } = options;
+
+          if (saltLength !== undefined) {
+            validateInt32(saltLength, 'options.saltLength', 0);
+
+            saltLength += 0;
+          }
+          if (hashAlgorithm !== undefined)
+            validateString(hashAlgorithm, 'options.hashAlgorithm');
+          if (mgf1HashAlgorithm !== undefined)
+            validateString(mgf1HashAlgorithm, 'options.mgf1HashAlgorithm');
+          if (options.hash !== undefined) {
+
+            throw new ERR_INVALID_ARG_VALUE(
+              'options.hash',
+              options.hash,
+              'is no longer supported',
+            );
+          }
+          if (options.mgf1Hash !== undefined) {
+
+            throw new ERR_INVALID_ARG_VALUE(
+              'options.mgf1Hash',
+              options.mgf1Hash,
+              'is no longer supported',
+            );
+          }
+
+          return new RsaKeyPairGenJob(
+            mode,
+            kKeyVariantRSA_PSS,
+            modulusLength,
+            publicExponent,
+            hashAlgorithm,
+            mgf1HashAlgorithm,
+            saltLength,
+            ...encoding);
+        }
+        case 'dsa':
+        {
+          validateObject(options, 'options');
+          let { modulusLength } = options;
+          validateUint32(modulusLength, 'options.modulusLength');
+
+          modulusLength += 0;
+
+          let { divisorLength } = options;
+          if (divisorLength == null) {
+            divisorLength = -1;
+          } else {
+            validateInt32(divisorLength, 'options.divisorLength', 0);
+
+            divisorLength += 0;
+          }
+
+          return new DsaKeyPairGenJob(
+            mode,
+            modulusLength,
+            divisorLength,
+            ...encoding);
+        }
+        case 'ec':
+        {
+          validateObject(options, 'options');
+          const { namedCurve } = options;
+          validateString(namedCurve, 'options.namedCurve');
+          let { paramEncoding } = options;
+          if (paramEncoding == null || paramEncoding === 'named')
+            paramEncoding = OPENSSL_EC_NAMED_CURVE;
+          else if (paramEncoding === 'explicit')
+            paramEncoding = OPENSSL_EC_EXPLICIT_CURVE;
+          else
+            throw new ERR_INVALID_ARG_VALUE('options.paramEncoding', paramEncoding);
+
+          return new EcKeyPairGenJob(
+            mode,
+            namedCurve,
+            paramEncoding,
+            ...encoding);
+        }
+        case 'dh':
+        {
+          validateObject(options, 'options');
+          const { group, prime } = options;
+          let { primeLength, generator } = options;
+          if (group != null) {
+            if (prime != null)
+              throw new ERR_INCOMPATIBLE_OPTION_PAIR('group', 'prime');
+            if (primeLength != null)
+              throw new ERR_INCOMPATIBLE_OPTION_PAIR('group', 'primeLength');
+            if (generator != null)
+              throw new ERR_INCOMPATIBLE_OPTION_PAIR('group', 'generator');
+
+            validateString(group, 'options.group');
+
+            return new DhKeyPairGenJob(mode, group, ...encoding);
+          }
+
+          if (prime != null) {
+            if (primeLength != null)
+              throw new ERR_INCOMPATIBLE_OPTION_PAIR('prime', 'primeLength');
+
+            validateBuffer(prime, 'options.prime');
+          } else if (primeLength != null) {
+            validateInt32(primeLength, 'options.primeLength', 0);
+
+            primeLength += 0;
+          } else {
+            throw new ERR_MISSING_OPTION(
+              'At least one of the group, prime, or primeLength options');
+          }
+
+          if (generator != null) {
+            validateInt32(generator, 'options.generator', 0);
+
+            generator += 0;
+          }
+          return new DhKeyPairGenJob(
+            mode,
+            prime != null ? prime : primeLength,
+            generator == null ? 2 : generator,
+            ...encoding);
+        }
+        default:
+          return new NamedKeyPairGenJob(mode, type, ...encoding);
+      }
+    }
+
+    function generateKeyJob(mode, keyType, options) {
+      validateString(keyType, 'type');
+      validateObject(options, 'options');
+      const { length } = options;
+      switch (keyType) {
+        case 'hmac':
+          validateInteger(length, 'options.length', 8, 2 ** 31 - 1);
+          break;
+        case 'aes':
+          validateOneOf(length, 'options.length', [128, 192, 256]);
+          break;
+        default:
+          throw new ERR_INVALID_ARG_VALUE(
+            'type',
+            keyType,
+            'must be a supported key type');
+      }
+
+      return new SecretKeyGenJob(mode, length);
+    }
+
+    function handleGenerateKeyError(ret) {
+      if (ret === undefined)
+        return;
+
+      const { 0: err, 1: key } = ret;
+      if (err !== undefined)
+        throw err;
+
+      return wrapKey(key, SecretKeyObject);
+    }
+
+    function generateKey(type, options, callback) {
+      if (typeof options === 'function') {
+        callback = options;
+        options = undefined;
+      }
+
+      validateFunction(callback, 'callback');
+
+      const job = generateKeyJob(kCryptoJobAsync, type, options);
+
+      job.ondone = (error, key) => {
+        if (error) return FunctionPrototypeCall(callback, job, error);
+        FunctionPrototypeCall(callback, job, null, wrapKey(key, SecretKeyObject));
+      };
+
+      handleGenerateKeyError(job.run());
+    }
+
+    function generateKeySync(type, options) {
+      return handleGenerateKeyError(
+        generateKeyJob(kCryptoJobSync, type, options).run());
+    }
+
+    module.exports = {
+      generateKeyPair,
+      generateKeyPairSync,
+      generateKey,
+      generateKeySync,
+    };
+  },
+
+  \"internal/crypto/keys\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypeMap,
+      ObjectDefineProperties,
+      ObjectPrototypeHasOwnProperty,
+      ObjectSetPrototypeOf,
+      StringPrototypeIncludes,
+      StringPrototypeStartsWith,
+      SymbolToStringTag,
+      TypedArrayPrototypeIncludes,
+      Uint8Array,
+    } = primordials;
+
+    const {
+      KeyObjectHandle,
+      createNativeKeyObjectClass,
+
+      getKeyObjectSlots: nativeGetKeyObjectSlots,
+      isKeyObject: isNativeKeyObject,
+      createCryptoKeyClass,
+
+      getCryptoKeySlots: nativeGetCryptoKeySlots,
+      isCryptoKey: isNativeCryptoKey,
+      kKeyTypeSecret,
+      kKeyTypePublic,
+      kKeyTypePrivate,
+      kKeyFormatPEM,
+      kKeyFormatDER,
+      kKeyFormatJWK,
+      kKeyFormatRawPublic,
+      kKeyFormatRawPrivate,
+      kKeyFormatRawSeed,
+      kKeyFormatStore,
+      kKeyEncodingPKCS1,
+      kKeyEncodingPKCS8,
+      kKeyEncodingSPKI,
+      kKeyEncodingSEC1,
+      parsePKCS12: _parsePKCS12,
+    } = internalBinding('crypto');
+
+    const {
+      crypto: {
+        POINT_CONVERSION_COMPRESSED,
+        POINT_CONVERSION_UNCOMPRESSED,
+      },
+    } = internalBinding('constants');
+
+    const {
+      validateObject,
+      validateOneOf,
+      validateString,
+    } = require('internal/validators');
+
+    const {
+      codes: {
+        ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS,
+        ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE,
+        ERR_ILLEGAL_CONSTRUCTOR,
+        ERR_INVALID_ARG_TYPE,
+        ERR_INVALID_ARG_VALUE,
+        ERR_INVALID_THIS,
+      },
+    } = require('internal/errors');
+
+    const {
+      getArrayBufferOrView,
+      getBufferSourceBytes,
+      bigIntArrayToUnsignedBigInt,
+      normalizeAlgorithm,
+      hasAnyNotIn,
+      getUsagesMask,
+      getUsagesFromMask,
+      hasUsage,
+      toUsagesSet,
+    } = require('internal/crypto/util');
+
+    const {
+      isAnyArrayBuffer,
+      isArrayBufferView,
+    } = require('internal/util/types');
+
+    const {
+      fileURLToPath,
+      getURLHref,
+      isURLInstance,
+    } = require('internal/url');
+
+    const {
+      customInspectSymbol: kInspect,
+      getDeprecationWarningEmitter,
+      kEnumerableProperty,
+      kEmptyObject,
+      lazyDOMException,
+    } = require('internal/util');
+
+    const { inspect } = require('internal/util/inspect');
+    const { Buffer } = require('buffer');
+
+    const emitDEP0203 = getDeprecationWarningEmitter(
+      'DEP0203',
+      'Passing a CryptoKey to node:crypto functions is deprecated.',
+    );
+
+    const maybeEmitDEP0204 = getDeprecationWarningEmitter(
+      'DEP0204',
+      'Passing a non-extractable CryptoKey to KeyObject.from() is deprecated.',
+      undefined,
+      false,
+      (key) => !getCryptoKeyExtractable(key),
+    );
+
+    const kConsumePublic = 0;
+    const kConsumePrivate = 1;
+    const kCreatePublic = 2;
+    const kCreatePrivate = 3;
+
+    const encodingNames = [];
+    for (const m of [[kKeyEncodingPKCS1, 'pkcs1'], [kKeyEncodingPKCS8, 'pkcs8'],
+                     [kKeyEncodingSPKI, 'spki'], [kKeyEncodingSEC1, 'sec1']])
+      encodingNames[m[0]] = m[1];
+
+    let getKeyObjectSlots;
+    let isKeyObject;
+    let getKeyObjectTypeValue;
+
+    const kKeyObjectSlotType = 0;
+    const kKeyObjectSlotHandle = 1;
+
+    const kKeyObjectSlotSymmetricKeySize = 2;
+    const kKeyObjectSlotAsymmetricKeyType = 3;
+    const kKeyObjectSlotAsymmetricKeyDetails = 4;
+
+    function normalizeKeyDetails(details = kEmptyObject) {
+      if (details.publicExponent !== undefined) {
+        return {
+          __proto__: null,
+          ...details,
+          publicExponent:
+            bigIntArrayToUnsignedBigInt(new Uint8Array(details.publicExponent)),
+        };
+      }
+      return details;
+    }
+
+    const {
+      0: KeyObject,
+      1: SecretKeyObject,
+      2: PublicKeyObject,
+      3: PrivateKeyObject,
+    } = createNativeKeyObjectClass((NativeKeyObject) => {
+      let webidl;
+
+      class KeyObject extends NativeKeyObject {
+        #slots;
+
+        constructor(type, handle) {
+          let keyType;
+          switch (type) {
+            case 'secret': keyType = kKeyTypeSecret; break;
+            case 'public': keyType = kKeyTypePublic; break;
+            case 'private': keyType = kKeyTypePrivate; break;
+            default: throw new ERR_INVALID_ARG_VALUE('type', type);
+          }
+          if (typeof handle !== 'object' || !(handle instanceof KeyObjectHandle))
+            throw new ERR_INVALID_ARG_TYPE('handle', 'object', handle);
+
+          super(handle);
+          this.#slots = keyType;
+        }
+
+        get type() {
+          return getKeyObjectType(this);
+        }
+
+        toCryptoKey(algorithm, extractable, keyUsages) {
+          webidl ??= require('internal/crypto/webidl');
+          algorithm = normalizeAlgorithm(webidl.converters.AlgorithmIdentifier(algorithm), 'importKey');
+          extractable = webidl.converters.boolean(extractable);
+          keyUsages = webidl.converters['sequence<KeyUsage>'](keyUsages);
+
+          const type = getKeyObjectType(this);
+          const handle = getKeyObjectHandle(this);
+          switch (type) {
+            case 'secret':
+              return toCryptoKeySecret(
+                handle,
+                algorithm,
+                extractable,
+                keyUsages);
+            case 'public':
+
+            case 'private':
+              return toCryptoKey(
+                handle,
+                algorithm,
+                extractable,
+                keyUsages);
+          }
+        }
+
+        static from(key) {
+          if (!isCryptoKey(key))
+            throw new ERR_INVALID_ARG_TYPE('key', 'CryptoKey', key);
+          maybeEmitDEP0204(key);
+          if (getCryptoKeySecondaryHandle(key) !== undefined) {
+            throw new ERR_INVALID_ARG_VALUE(
+              'key',
+              key,
+              'cannot be represented by a single KeyObject');
+          }
+          const handle = getCryptoKeyHandle(key);
+          switch (getCryptoKeyType(key)) {
+
+            case 'secret': return new SecretKeyObject(handle);
+            case 'public': return new PublicKeyObject(handle);
+            case 'private': return new PrivateKeyObject(handle);
+
+          }
+        }
+
+        equals(otherKeyObject) {
+          if (!isKeyObject(otherKeyObject)) {
+            throw new ERR_INVALID_ARG_TYPE(
+              'otherKeyObject', 'KeyObject', otherKeyObject);
+          }
+
+          const slots = getKeyObjectSlots(this);
+          const otherSlots = getKeyObjectSlots(otherKeyObject);
+          return slots[kKeyObjectSlotType] === otherSlots[kKeyObjectSlotType] &&
+            slots[kKeyObjectSlotHandle].equals(
+              otherSlots[kKeyObjectSlotHandle]);
+        }
+
+        static {
+          isKeyObject = (key) => {
+            if (key == null || typeof key !== 'object') return false;
+            return #slots in key || isNativeKeyObject(key);
+          };
+          getKeyObjectTypeValue = (key) => {
+            if (!key || typeof key !== 'object')
+              throw new ERR_INVALID_THIS('KeyObject');
+            if (#slots in key) {
+              const cached = key.#slots;
+              if (typeof cached === 'number') return cached;
+              if (cached !== undefined) return cached[kKeyObjectSlotType];
+            }
+            return getKeyObjectSlots(key)[kKeyObjectSlotType];
+          };
+
+          getKeyObjectSlots = (key) => {
+            if (!key || typeof key !== 'object')
+              throw new ERR_INVALID_THIS('KeyObject');
+            if (#slots in key) {
+              const cached = key.#slots;
+              if (cached !== undefined && typeof cached !== 'number') return cached;
+            }
+            const slots = nativeGetKeyObjectSlots(key);
+            key.#slots = slots;
+            return slots;
+          };
+        }
+      }
+
+      ObjectDefineProperties(KeyObject.prototype, {
+        [SymbolToStringTag]: {
+          __proto__: null,
+          configurable: true,
+          value: 'KeyObject',
+        },
+      });
+
+      class SecretKeyObject extends KeyObject {
+        constructor(handle) {
+          super('secret', handle);
+        }
+
+        get symmetricKeySize() {
+          return getKeyObjectSymmetricKeySize(this);
+        }
+
+        export(options) {
+          const handle = getKeyObjectHandle(this);
+          if (options !== undefined) {
+            validateObject(options, 'options');
+            validateOneOf(
+              options.format, 'options.format', [undefined, 'buffer', 'jwk']);
+            if (options.format === 'jwk') {
+              return handle.exportJwk({}, false);
+            }
+          }
+          return handle.export();
+        }
+      }
+
+      class AsymmetricKeyObject extends KeyObject {
+        get asymmetricKeyType() {
+          return getKeyObjectAsymmetricKeyType(this);
+        }
+
+        get asymmetricKeyDetails() {
+          return { ...getKeyObjectAsymmetricKeyDetails(this) };
+        }
+      }
+
+      class PublicKeyObject extends AsymmetricKeyObject {
+        constructor(handle) {
+          super('public', handle);
+        }
+
+        export(options) {
+          switch (options?.format) {
+            case 'jwk':
+              return getKeyObjectHandle(this).exportJwk({}, false);
+            case 'raw-public': {
+              const handle = getKeyObjectHandle(this);
+              const asymmetricKeyType = getKeyObjectAsymmetricKeyType(this);
+              if (asymmetricKeyType === 'ec') {
+                const { type = 'uncompressed' } = options;
+                validateOneOf(type, 'options.type', ['compressed', 'uncompressed']);
+                const form = type === 'compressed' ?
+                  POINT_CONVERSION_COMPRESSED : POINT_CONVERSION_UNCOMPRESSED;
+                return handle.exportECPublicRaw(form);
+              }
+              return handle.rawPublicKey();
+            }
+            default: {
+              const asymmetricKeyType = getKeyObjectAsymmetricKeyType(this);
+              const handle = getKeyObjectHandle(this);
+              const {
+                format,
+                type,
+              } = parsePublicKeyEncoding(options, asymmetricKeyType);
+              return handle.export(format, type);
+            }
+          }
+        }
+      }
+
+      class PrivateKeyObject extends AsymmetricKeyObject {
+        constructor(handle) {
+          super('private', handle);
+        }
+
+        export(options) {
+          if (options?.passphrase !== undefined &&
+              options.format !== 'pem' && options.format !== 'der') {
+            throw new ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(
+              options.format, 'does not support encryption');
+          }
+          switch (options?.format) {
+            case 'jwk':
+              return getKeyObjectHandle(this).exportJwk({}, false);
+            case 'raw-private': {
+              const handle = getKeyObjectHandle(this);
+              const asymmetricKeyType = getKeyObjectAsymmetricKeyType(this);
+              if (asymmetricKeyType === 'ec') {
+                return handle.exportECPrivateRaw();
+              }
+              return handle.rawPrivateKey();
+            }
+            case 'raw-seed':
+              return getKeyObjectHandle(this).rawSeed();
+            default: {
+              const asymmetricKeyType = getKeyObjectAsymmetricKeyType(this);
+              const handle = getKeyObjectHandle(this);
+              const {
+                format,
+                type,
+                cipher,
+                passphrase,
+              } = parsePrivateKeyEncoding(options, asymmetricKeyType);
+              return handle.export(format, type, cipher, passphrase);
+            }
+          }
+        }
+      }
+
+      return [KeyObject, SecretKeyObject, PublicKeyObject, PrivateKeyObject];
+    });
+
+    function parseKeyFormat(formatStr, defaultFormat, objName) {
+      if (formatStr === undefined && defaultFormat !== undefined)
+        return defaultFormat;
+      else if (formatStr === 'pem')
+        return kKeyFormatPEM;
+      else if (formatStr === 'der')
+        return kKeyFormatDER;
+      else if (formatStr === 'jwk')
+        return kKeyFormatJWK;
+      else if (formatStr === 'raw-public')
+        return kKeyFormatRawPublic;
+      else if (formatStr === 'raw-private')
+        return kKeyFormatRawPrivate;
+      else if (formatStr === 'raw-seed')
+        return kKeyFormatRawSeed;
+      throw new ERR_INVALID_ARG_VALUE(option('format', objName), formatStr);
+    }
+
+    function parseKeyType(typeStr, required, keyType, isPublic, objName) {
+      if (typeStr === undefined && !required) {
+        return undefined;
+      } else if (typeStr === 'pkcs1') {
+        if (keyType !== undefined && keyType !== 'rsa') {
+          throw new ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(
+            typeStr, 'can only be used for RSA keys');
+        }
+        return kKeyEncodingPKCS1;
+      } else if (typeStr === 'spki' && isPublic !== false) {
+        return kKeyEncodingSPKI;
+      } else if (typeStr === 'pkcs8' && isPublic !== true) {
+        return kKeyEncodingPKCS8;
+      } else if (typeStr === 'sec1' && isPublic !== true) {
+        if (keyType !== undefined && keyType !== 'ec') {
+          throw new ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(
+            typeStr, 'can only be used for EC keys');
+        }
+        return kKeyEncodingSEC1;
+      }
+
+      throw new ERR_INVALID_ARG_VALUE(option('type', objName), typeStr);
+    }
+
+    function option(name, prefix) {
+      return prefix === undefined ?
+        `options.${name}` : `${prefix}.${name}`;
+    }
+
+    function parseKeyFormatAndType(enc, keyType, isPublic, objName) {
+      const { format: formatStr, type: typeStr } = enc;
+
+      const isInput = keyType === undefined;
+      const format = parseKeyFormat(formatStr,
+                                    isInput ? kKeyFormatPEM : undefined,
+                                    objName);
+
+      if (format === kKeyFormatRawPublic) {
+        if (isPublic === false) {
+          throw new ERR_INVALID_ARG_VALUE(option('format', objName), 'raw-public');
+        }
+        let type;
+        if (typeStr === undefined || typeStr === 'uncompressed') {
+          type = POINT_CONVERSION_UNCOMPRESSED;
+        } else if (typeStr === 'compressed') {
+          type = POINT_CONVERSION_COMPRESSED;
+        } else {
+          throw new ERR_INVALID_ARG_VALUE(option('type', objName), typeStr);
+        }
+        return { format, type };
+      }
+
+      if (format === kKeyFormatRawPrivate || format === kKeyFormatRawSeed) {
+        if (isPublic === true) {
+          throw new ERR_INVALID_ARG_VALUE(
+            option('format', objName),
+            format === kKeyFormatRawPrivate ? 'raw-private' : 'raw-seed');
+        }
+        if (typeStr !== undefined) {
+          throw new ERR_INVALID_ARG_VALUE(option('type', objName), typeStr);
+        }
+        return { format };
+      }
+
+      const isRequired = (!isInput ||
+                          format === kKeyFormatDER) &&
+                          format !== kKeyFormatJWK;
+      const type = parseKeyType(typeStr,
+                                isRequired,
+                                keyType,
+                                isPublic,
+                                objName);
+      return { format, type };
+    }
+
+    function isStringOrBuffer(val) {
+      return typeof val === 'string' ||
+             isArrayBufferView(val) ||
+             isAnyArrayBuffer(val);
+    }
+
+    function encodeKeyString(value, encoding) {
+      return Buffer.from(value, encoding === 'buffer' ? 'utf8' : encoding);
+    }
+
+    function parseKeyEncoding(enc, keyType, isPublic, objName) {
+      validateObject(enc, 'options');
+
+      const isInput = keyType === undefined;
+
+      const {
+        format,
+        type,
+      } = parseKeyFormatAndType(enc, keyType, isPublic, objName);
+
+      let cipher, passphrase, encoding;
+      if (isPublic !== true) {
+        ({ cipher, passphrase, encoding } = enc);
+
+        if (format === kKeyFormatRawPrivate || format === kKeyFormatRawSeed) {
+          if (cipher != null || passphrase !== undefined) {
+            throw new ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(
+              'raw format', 'does not support encryption');
+          }
+          return { format, type };
+        }
+
+        if (!isInput) {
+          if (cipher != null) {
+            if (typeof cipher !== 'string')
+              throw new ERR_INVALID_ARG_VALUE(option('cipher', objName), cipher);
+            if (format === kKeyFormatDER &&
+                (type === kKeyEncodingPKCS1 ||
+                 type === kKeyEncodingSEC1)) {
+              throw new ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(
+                encodingNames[type], 'does not support encryption');
+            }
+          } else if (passphrase !== undefined) {
+            throw new ERR_INVALID_ARG_VALUE(
+              option('cipher', objName), cipher,
+              'is required when a passphrase is specified');
+          }
+        }
+
+        if ((isInput && passphrase !== undefined &&
+             !isStringOrBuffer(passphrase)) ||
+            (!isInput && cipher != null && !isStringOrBuffer(passphrase))) {
+          throw new ERR_INVALID_ARG_VALUE(option('passphrase', objName),
+                                          passphrase);
+        }
+      }
+
+      if (typeof passphrase === 'string')
+        passphrase = encodeKeyString(passphrase, encoding);
+
+      return { format, type, cipher, passphrase };
+    }
+
+    function parsePublicKeyEncoding(enc, keyType, objName) {
+      return parseKeyEncoding(enc, keyType, keyType ? true : undefined, objName);
+    }
+
+    function parsePrivateKeyEncoding(enc, keyType, objName) {
+      return parseKeyEncoding(enc, keyType, false, objName);
+    }
+
+    function validateAsymmetricKeyType(type, ctx, key) {
+      if (ctx === kCreatePrivate) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'key',
+          getKeyTypes({ allowKeyObject: false, allowURL: true }),
+          key,
+        );
+      }
+
+      if (type !== kKeyTypePrivate) {
+        if (ctx === kConsumePrivate || ctx === kCreatePublic)
+          throw new ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE(keyObjectTypeToString(type), 'private');
+        if (type !== kKeyTypePublic) {
+          throw new ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE(keyObjectTypeToString(type),
+                                                       'private or public');
+        }
+      }
+    }
+
+    const kKeyTypesBufferOnly = [
+      'ArrayBuffer',
+      'Buffer',
+      'TypedArray',
+      'DataView',
+    ];
+
+    function getKeyTypes({ allowKeyObject, allowURL = false }) {
+      return [
+        ...kKeyTypesBufferOnly,
+        'string',
+        ...(allowKeyObject ? ['KeyObject', 'CryptoKey'] : []),
+        ...(allowURL ? ['URL'] : []),
+      ];
+    }
+
+    function prepareStorePrivateKey(url, name, passphrase, encoding, properties) {
+
+      let uri = getURLHref(url);
+      if (StringPrototypeStartsWith(uri, 'file:'))
+        uri = fileURLToPath(uri);
+
+      validateString(uri, name);
+
+      if (StringPrototypeIncludes(uri, '\\u0000')) {
+        throw new ERR_INVALID_ARG_VALUE(
+          name, url, 'must be a URL without null bytes');
+      }
+
+      if (passphrase !== undefined) {
+        if (!isStringOrBuffer(passphrase)) {
+          throw new ERR_INVALID_ARG_VALUE(option('passphrase', name), passphrase);
+        }
+        if (typeof passphrase === 'string') {
+          passphrase = encodeKeyString(passphrase, encoding);
+        }
+      }
+
+      if (properties !== undefined) {
+        validateString(properties, option('properties', name));
+
+        if (StringPrototypeIncludes(properties, '\\u0000')) {
+          throw new ERR_INVALID_ARG_VALUE(
+            option('properties', name),
+            properties,
+            'must be a string without null bytes');
+        }
+      }
+
+      return {
+        data: {
+          uri,
+          properties: properties ?? null,
+        },
+        format: kKeyFormatStore,
+        passphrase: passphrase ?? null,
+      };
+    }
+
+    function prepareAsymmetricKey(key, ctx, name = 'key') {
+      if (typeof key === 'string') {
+        return { format: kKeyFormatPEM, data: encodeKeyString(key) };
+      }
+      if (isArrayBufferView(key)) {
+        return { format: kKeyFormatPEM, data: key };
+      }
+      const isPrivateKeyInput = ctx === kConsumePrivate || ctx === kCreatePrivate;
+
+      if (isKeyObject(key)) {
+
+        const slots = getKeyObjectSlots(key);
+        validateAsymmetricKeyType(slots[kKeyObjectSlotType], ctx, key);
+        return { data: slots[kKeyObjectSlotHandle] };
+      }
+      if (isCryptoKey(key)) {
+        emitDEP0203();
+        const slots = getSlots(key);
+        validateAsymmetricKeyType(slots[kSlotType], ctx, key);
+        return { data: slots[kSlotHandle] };
+      }
+      if (isPrivateKeyInput && isURLInstance(key)) {
+
+        return prepareStorePrivateKey(key, name);
+      }
+      if (isAnyArrayBuffer(key)) {
+        return { format: kKeyFormatPEM, data: key };
+      }
+      if (typeof key === 'object') {
+        return prepareAsymmetricKeyOptions(key, ctx, name, isPrivateKeyInput);
+      }
+
+      throw new ERR_INVALID_ARG_TYPE(
+        name,
+        getKeyTypes({
+          allowKeyObject: ctx !== kCreatePrivate,
+          allowURL: isPrivateKeyInput,
+        }),
+        key);
+    }
+
+    function prepareAsymmetricKeyOptions(key, ctx, name, isPrivateKeyInput) {
+      const { key: data, encoding, format, properties } = key;
+      let isData = typeof data === 'string' || isArrayBufferView(data);
+
+      if (!isData && isKeyObject(data)) {
+        const slots = getKeyObjectSlots(data);
+        validateAsymmetricKeyType(slots[kKeyObjectSlotType], ctx, data);
+        return { data: slots[kKeyObjectSlotHandle] };
+      }
+      if (!isData && isCryptoKey(data)) {
+        emitDEP0203();
+        const slots = getSlots(data);
+        validateAsymmetricKeyType(slots[kSlotType], ctx, data);
+        return { data: slots[kSlotHandle] };
+      }
+      isData ||= isAnyArrayBuffer(data);
+      if (!isData && isPrivateKeyInput && isURLInstance(data)) {
+
+        return prepareStorePrivateKey(
+          data,
+          name,
+          key.passphrase,
+          encoding,
+          properties);
+      }
+      if (format === 'jwk') {
+        validateObject(data, `${name}.key`);
+        return { data, format: kKeyFormatJWK };
+      }
+      if (format === 'raw-public' || format === 'raw-private' ||
+                   format === 'raw-seed') {
+        if (isPrivateKeyInput && format === 'raw-public') {
+          throw new ERR_INVALID_ARG_VALUE(`${name}.format`, format);
+        }
+        if (!isData || typeof data === 'string') {
+          throw new ERR_INVALID_ARG_TYPE(
+            `${name}.key`,
+            ['ArrayBuffer', 'Buffer', 'TypedArray', 'DataView'],
+            data);
+        }
+        validateString(key.asymmetricKeyType, `${name}.asymmetricKeyType`);
+        if (key.asymmetricKeyType === 'ec') {
+          validateString(key.namedCurve, `${name}.namedCurve`);
+        }
+        const rawFormat = format === 'raw-public' ? kKeyFormatRawPublic :
+          format === 'raw-private' ? kKeyFormatRawPrivate : kKeyFormatRawSeed;
+        return {
+          data,
+          format: rawFormat,
+          type: key.asymmetricKeyType,
+          namedCurve: key.namedCurve ?? null,
+        };
+      }
+
+      if (!isData) {
+        throw new ERR_INVALID_ARG_TYPE(
+          `${name}.key`,
+          getKeyTypes({
+            allowKeyObject: ctx !== kCreatePrivate,
+            allowURL: isPrivateKeyInput,
+          }),
+          data);
+      }
+
+      const isPublic = isPrivateKeyInput ? false : undefined;
+      const keyData = typeof data === 'string' ?
+        encodeKeyString(data, encoding) : data;
+      const parsed = parseKeyEncoding(key, undefined, isPublic, name);
+      return {
+        data: keyData,
+        format: parsed.format,
+        type: parsed.type,
+        cipher: parsed.cipher,
+        passphrase: parsed.passphrase,
+      };
+    }
+
+    function preparePrivateKey(key, name) {
+      return prepareAsymmetricKey(key, kConsumePrivate, name);
+    }
+
+    function preparePublicOrPrivateKey(key, name) {
+      return prepareAsymmetricKey(key, kConsumePublic, name);
+    }
+
+    function prepareSecretKey(key, encoding, bufferOnly = false) {
+      if (!bufferOnly) {
+        if (isKeyObject(key)) {
+          const type = getKeyObjectType(key);
+          if (type !== 'secret')
+            throw new ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE(type, 'secret');
+          return getKeyObjectHandle(key);
+        }
+        if (isCryptoKey(key)) {
+          emitDEP0203();
+          const type = getCryptoKeyType(key);
+          if (type !== 'secret')
+            throw new ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE(type, 'secret');
+          return getCryptoKeyHandle(key);
+        }
+      }
+      if (typeof key !== 'string' &&
+          !isArrayBufferView(key) &&
+          !isAnyArrayBuffer(key)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'key',
+          bufferOnly ? kKeyTypesBufferOnly : getKeyTypes({ allowKeyObject: true }),
+          key);
+      }
+      return getArrayBufferOrView(key, 'key', encoding);
+    }
+
+    function createSecretKey(key, encoding) {
+      key = prepareSecretKey(key, encoding, true);
+      const handle = new KeyObjectHandle();
+      handle.init(kKeyTypeSecret, key);
+      return new SecretKeyObject(handle);
+    }
+
+    function createPublicKey(key) {
+      const { format, type, data, passphrase, namedCurve } =
+        prepareAsymmetricKey(key, kCreatePublic);
+      const handle = new KeyObjectHandle();
+      handle.init(kKeyTypePublic, data, format ?? null,
+                  type ?? null, passphrase ?? null, namedCurve ?? null);
+      return new PublicKeyObject(handle);
+    }
+
+    function parsePKCS12(bundle, options = kEmptyObject) {
+      if (!isArrayBufferView(bundle) && !isAnyArrayBuffer(bundle)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'bundle',
+          ['ArrayBuffer', 'TypedArray', 'DataView', 'Buffer'],
+          bundle);
+      }
+
+      validateObject(options, 'options');
+      const { passphrase } = options;
+
+      let passBuf;
+      if (passphrase !== undefined) {
+        passBuf = getArrayBufferOrView(passphrase, 'options.passphrase', 'utf8');
+
+        if (TypedArrayPrototypeIncludes(getBufferSourceBytes(passBuf), 0)) {
+          throw new ERR_INVALID_ARG_VALUE(
+            'options.passphrase', passphrase, 'must not contain null bytes');
+        }
+
+        if (isAnyArrayBuffer(passBuf)) passBuf = Buffer.from(passBuf);
+      }
+
+      const bundleBuf = isAnyArrayBuffer(bundle) ? Buffer.from(bundle) : bundle;
+
+      const {
+        0: keyHandle,
+        1: certHandle,
+        2: otherHandles,
+      } = _parsePKCS12(bundleBuf, passBuf);
+
+      const { InternalX509Certificate } = require('internal/crypto/x509');
+
+      return {
+        privateKey: keyHandle === null ? null : new PrivateKeyObject(keyHandle),
+        certificate:
+          certHandle === null ? null : new InternalX509Certificate(certHandle),
+        additionalCertificates:
+          ArrayPrototypeMap(otherHandles, (h) => new InternalX509Certificate(h)),
+      };
+    }
+
+    function toCryptoKeySecret(
+      keyData,
+      algorithm,
+      extractable,
+      keyUsages,
+    ) {
+      let result;
+      switch (algorithm.name) {
+        case 'HMAC':
+
+        case 'KMAC128':
+
+        case 'KMAC256':
+          result = require('internal/crypto/mac')
+            .macImportKey('KeyObjectHandle', keyData, algorithm, extractable, keyUsages);
+          break;
+        case 'AES-CTR':
+
+        case 'AES-CBC':
+
+        case 'AES-GCM':
+
+        case 'AES-KW':
+
+        case 'AES-OCB':
+          result = require('internal/crypto/aes')
+            .aesImportKey(algorithm, 'KeyObjectHandle', keyData, extractable, keyUsages);
+          break;
+        case 'ChaCha20-Poly1305':
+          result = require('internal/crypto/chacha20_poly1305')
+            .c20pImportKey(algorithm, 'KeyObjectHandle', keyData, extractable, keyUsages);
+          break;
+        case 'HKDF':
+
+        case 'PBKDF2':
+
+        case 'Argon2d':
+
+        case 'Argon2i':
+
+        case 'Argon2id':
+          result = importGenericSecretKey(
+            algorithm,
+            'KeyObjectHandle',
+            keyData,
+            extractable,
+            keyUsages);
+          break;
+        default:
+          throw lazyDOMException('Unrecognized algorithm name', 'NotSupportedError');
+      }
+
+      if (getCryptoKeyUsagesMask(result) === 0) {
+        throw lazyDOMException(
+          `Usages cannot be empty when importing a ${getCryptoKeyType(result)} key.`,
+          'SyntaxError');
+      }
+
+      return result;
+    }
+
+    function toCryptoKey(
+      keyData,
+      algorithm,
+      extractable,
+      keyUsages,
+    ) {
+      let result;
+      switch (algorithm.name) {
+        case 'RSASSA-PKCS1-v1_5':
+
+        case 'RSA-PSS':
+
+        case 'RSA-OAEP':
+          result = require('internal/crypto/rsa')
+            .rsaImportKey('KeyObjectHandle', keyData, algorithm, extractable, keyUsages);
+          break;
+        case 'ECDSA':
+
+        case 'ECDH':
+          result = require('internal/crypto/ec')
+            .ecImportKey('KeyObjectHandle', keyData, algorithm, extractable, keyUsages);
+          break;
+        case 'Ed25519':
+
+        case 'Ed448':
+
+        case 'X25519':
+
+        case 'X448':
+          result = require('internal/crypto/cfrg')
+            .cfrgImportKey('KeyObjectHandle', keyData, algorithm, extractable, keyUsages);
+          break;
+        case 'ML-DSA-44':
+
+        case 'ML-DSA-65':
+
+        case 'ML-DSA-87':
+          result = require('internal/crypto/ml_dsa')
+            .mlDsaImportKey('KeyObjectHandle', keyData, algorithm, extractable, keyUsages);
+          break;
+        case 'ML-KEM-512':
+
+        case 'ML-KEM-768':
+
+        case 'ML-KEM-1024':
+          result = require('internal/crypto/ml_kem')
+            .mlKemImportKey('KeyObjectHandle', keyData, algorithm, extractable, keyUsages);
+          break;
+        default:
+          throw lazyDOMException('Unrecognized algorithm name', 'NotSupportedError');
+      }
+
+      const resultType = getCryptoKeyType(result);
+      if (resultType === 'private' && getCryptoKeyUsagesMask(result) === 0) {
+        throw lazyDOMException(
+          `Usages cannot be empty when importing a ${resultType} key.`,
+          'SyntaxError');
+      }
+
+      return result;
+    }
+
+    function toPublicCryptoKey(key, keyUsages) {
+      const handle = new KeyObjectHandle();
+      handle.init(kKeyTypePublic, getCryptoKeyHandle(key),
+                  null, null, null, null);
+      return toCryptoKey(
+        handle,
+        getCryptoKeyAlgorithm(key),
+        true,
+        keyUsages);
+    }
+
+    function createPrivateKey(key) {
+      const { format, type, data, passphrase, namedCurve } =
+        prepareAsymmetricKey(key, kCreatePrivate);
+      const handle = new KeyObjectHandle();
+      handle.init(kKeyTypePrivate, data, format ?? null,
+                  type ?? null, passphrase ?? null, namedCurve ?? null);
+      return new PrivateKeyObject(handle);
+    }
+
+    function keyObjectTypeToString(type) {
+      switch (type) {
+        case kKeyTypeSecret: return 'secret';
+        case kKeyTypePublic: return 'public';
+        case kKeyTypePrivate: return 'private';
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+      }
+    }
+
+    function getKeyObjectType(key) {
+      return keyObjectTypeToString(getKeyObjectTypeValue(key));
+    }
+
+    function getKeyObjectHandle(key) {
+      return getKeyObjectSlots(key)[kKeyObjectSlotHandle];
+    }
+
+    function getKeyObjectSymmetricKeySize(key) {
+      const slots = getKeyObjectSlots(key);
+      if (slots[kKeyObjectSlotType] !== kKeyTypeSecret)
+        throw new ERR_INVALID_THIS('SecretKeyObject');
+
+      let cached = slots[kKeyObjectSlotSymmetricKeySize];
+      if (cached === undefined) {
+        cached = slots[kKeyObjectSlotHandle].getSymmetricKeySize();
+        slots[kKeyObjectSlotSymmetricKeySize] = cached;
+      }
+      return cached;
+    }
+
+    function getKeyObjectAsymmetricKeyType(key) {
+      const slots = getKeyObjectSlots(key);
+      if (slots[kKeyObjectSlotType] === kKeyTypeSecret)
+        throw new ERR_INVALID_THIS('AsymmetricKeyObject');
+
+      let cached = slots[kKeyObjectSlotAsymmetricKeyType];
+      if (cached === undefined) {
+        cached = slots[kKeyObjectSlotHandle].getAsymmetricKeyType();
+        slots[kKeyObjectSlotAsymmetricKeyType] = cached;
+      }
+      return cached;
+    }
+
+    function getKeyObjectAsymmetricKeyDetails(key) {
+      const slots = getKeyObjectSlots(key);
+      if (slots[kKeyObjectSlotType] === kKeyTypeSecret)
+        throw new ERR_INVALID_THIS('AsymmetricKeyObject');
+
+      let cached = slots[kKeyObjectSlotAsymmetricKeyDetails];
+      if (cached === undefined) {
+        let asymmetricKeyType = slots[kKeyObjectSlotAsymmetricKeyType];
+        if (asymmetricKeyType === undefined) {
+          asymmetricKeyType = slots[kKeyObjectSlotHandle].getAsymmetricKeyType();
+          slots[kKeyObjectSlotAsymmetricKeyType] = asymmetricKeyType;
+        }
+        switch (asymmetricKeyType) {
+          case 'rsa':
+          case 'rsa-pss':
+          case 'dsa':
+          case 'ec':
+            cached = normalizeKeyDetails(
+              slots[kKeyObjectSlotHandle].keyDetail({ __proto__: null }),
+            );
+            break;
+          default:
+            cached = kEmptyObject;
+            break;
+        }
+        slots[kKeyObjectSlotAsymmetricKeyDetails] = cached;
+      }
+      return cached;
+    }
+
+    let getSlots;
+    let isCryptoKey;
+
+    const kSlotType = 0;
+    const kSlotExtractable = 1;
+    const kSlotAlgorithm = 2;
+    const kSlotUsagesMask = 3;
+    const kSlotHandle = 4;
+    const kSlotSecondaryHandle = 5;
+    const kSlotSeedData = 6;
+    const kSlotClonedAlgorithm = 7;
+    const kSlotClonedUsages = 8;
+    const kSlotUsages = 9;
+
+    function cloneAlgorithm(raw) {
+      const cloned = { ...raw };
+      if (ObjectPrototypeHasOwnProperty(cloned, 'hash') &&
+          cloned.hash !== undefined) {
+        cloned.hash = { ...cloned.hash };
+      }
+      if (ObjectPrototypeHasOwnProperty(cloned, 'publicExponent') &&
+          cloned.publicExponent !== undefined) {
+        cloned.publicExponent = new Uint8Array(cloned.publicExponent);
+      }
+      return cloned;
+    }
+
+    function cloneInternalAlgorithm(raw) {
+      const cloned = { __proto__: null, ...raw };
+      if (ObjectPrototypeHasOwnProperty(cloned, 'hash') &&
+          cloned.hash !== undefined) {
+        cloned.hash = { __proto__: null, ...cloned.hash };
+      }
+      if (ObjectPrototypeHasOwnProperty(cloned, 'publicExponent') &&
+          cloned.publicExponent !== undefined) {
+        cloned.publicExponent = new Uint8Array(cloned.publicExponent);
+      }
+      return cloned;
+    }
+
+    const {
+      0: CryptoKey,
+      1: InternalCryptoKey,
+    } = createCryptoKeyClass((NativeCryptoKey) => {
+      class CryptoKey {
+        constructor() {
+          throw new ERR_ILLEGAL_CONSTRUCTOR();
+        }
+
+        [kInspect](depth, options) {
+          if (depth < 0)
+            return this;
+
+          if (!isCryptoKey(this))
+            throw new ERR_INVALID_THIS('CryptoKey');
+
+          const opts = {
+            ...options,
+            depth: options.depth == null ? null : options.depth - 1,
+          };
+
+          return `CryptoKey ${inspect({
+            type: getCryptoKeyType(this),
+            extractable: getCryptoKeyExtractable(this),
+            algorithm: cloneAlgorithm(getCryptoKeyAlgorithm(this)),
+            usages: getUsagesFromMask(getCryptoKeyUsagesMask(this)),
+          }, opts)}`;
+        }
+
+        get type() {
+          if (!isCryptoKey(this))
+            throw new ERR_INVALID_THIS('CryptoKey');
+          return getCryptoKeyType(this);
+        }
+
+        get extractable() {
+          if (!isCryptoKey(this))
+            throw new ERR_INVALID_THIS('CryptoKey');
+          return getCryptoKeyExtractable(this);
+        }
+
+        get algorithm() {
+          if (!isCryptoKey(this))
+            throw new ERR_INVALID_THIS('CryptoKey');
+          const slots = getSlots(this);
+          let cached = slots[kSlotClonedAlgorithm];
+          if (cached === undefined) {
+            cached = cloneAlgorithm(slots[kSlotAlgorithm]);
+            slots[kSlotClonedAlgorithm] = cached;
+          }
+          return cached;
+        }
+
+        get usages() {
+          if (!isCryptoKey(this))
+            throw new ERR_INVALID_THIS('CryptoKey');
+          const slots = getSlots(this);
+          let cached = slots[kSlotClonedUsages];
+          if (cached === undefined) {
+            cached = getUsagesFromMask(slots[kSlotUsagesMask]);
+            slots[kSlotClonedUsages] = cached;
+          }
+          return cached;
+        }
+      }
+
+      class InternalCryptoKey extends NativeCryptoKey {
+        #slots;
+
+        constructor(
+          handle,
+          algorithm,
+          usagesMask,
+          extractable,
+          secondaryHandle,
+          seedData) {
+          if (algorithm !== undefined)
+            algorithm = cloneInternalAlgorithm(algorithm);
+          if (seedData !== undefined)
+            seedData = new Uint8Array(seedData);
+          super(
+            handle,
+            algorithm,
+            usagesMask,
+            extractable,
+            secondaryHandle,
+            seedData);
+          ObjectSetPrototypeOf(this, CryptoKey.prototype);
+          if (algorithm !== undefined) {
+            this.#slots = [
+              handle.getKeyType(),
+              extractable,
+              algorithm,
+              usagesMask,
+              handle,
+              secondaryHandle,
+              seedData,
+            ];
+          }
+        }
+
+        static {
+          isCryptoKey = (key) => {
+            if (key == null || typeof key !== 'object') return false;
+            return #slots in key || isNativeCryptoKey(key);
+          };
+          getSlots = (key) => {
+            const cached = key.#slots;
+            if (cached !== undefined) return cached;
+            const slots = nativeGetCryptoKeySlots(key);
+            slots[kSlotAlgorithm] = cloneInternalAlgorithm(slots[kSlotAlgorithm]);
+            if (slots[kSlotSeedData] !== undefined)
+              slots[kSlotSeedData] = new Uint8Array(slots[kSlotSeedData]);
+            key.#slots = slots;
+            return slots;
+          };
+        }
+      }
+
+      InternalCryptoKey.prototype.constructor = CryptoKey;
+      ObjectSetPrototypeOf(InternalCryptoKey.prototype, CryptoKey.prototype);
+
+      ObjectDefineProperties(CryptoKey.prototype, {
+        type: kEnumerableProperty,
+        extractable: kEnumerableProperty,
+        algorithm: kEnumerableProperty,
+        usages: kEnumerableProperty,
+        [SymbolToStringTag]: {
+          __proto__: null,
+          configurable: true,
+          value: 'CryptoKey',
+        },
+      });
+
+      return [CryptoKey, InternalCryptoKey];
+    });
+
+    function getCryptoKeyType(key) {
+      switch (getSlots(key)[kSlotType]) {
+        case kKeyTypeSecret: return 'secret';
+        case kKeyTypePublic: return 'public';
+        case kKeyTypePrivate: return 'private';
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+      }
+    }
+
+    function getCryptoKeyExtractable(key) {
+      return getSlots(key)[kSlotExtractable];
+    }
+
+    function getCryptoKeyAlgorithm(key) {
+      return getSlots(key)[kSlotAlgorithm];
+    }
+
+    function getCryptoKeyUsagesMask(key) {
+      return getSlots(key)[kSlotUsagesMask];
+    }
+
+    function hasCryptoKeyUsage(key, usage) {
+      return hasUsage(getCryptoKeyUsagesMask(key), usage);
+    }
+
+    function getCryptoKeyUsagesFromSlots(slots) {
+      let usages = slots[kSlotUsages];
+      if (usages === undefined) {
+        usages = getUsagesFromMask(slots[kSlotUsagesMask]);
+        slots[kSlotUsages] = usages;
+      }
+      return usages;
+    }
+
+    function getCryptoKeyUsages(key) {
+      return getCryptoKeyUsagesFromSlots(getSlots(key));
+    }
+
+    function getCryptoKeyHandle(key) {
+      return getSlots(key)[kSlotHandle];
+    }
+
+    function getCryptoKeySecondaryHandle(key) {
+      return getSlots(key)[kSlotSecondaryHandle];
+    }
+
+    function getCryptoKeySeedData(key) {
+      return getSlots(key)[kSlotSeedData];
+    }
+
+    function importGenericSecretKey(
+      algorithm,
+      format,
+      keyData,
+      extractable,
+      keyUsages,
+    ) {
+      const usagesSet = toUsagesSet(keyUsages);
+      const { name } = algorithm;
+      if (extractable)
+        throw lazyDOMException(`${name} keys are not extractable`, 'SyntaxError');
+
+      if (hasAnyNotIn(usagesSet, ['deriveKey', 'deriveBits'])) {
+        throw lazyDOMException(
+          `Unsupported key usage for a ${name} key`,
+          'SyntaxError');
+      }
+
+      let handle;
+      switch (format) {
+        case 'KeyObjectHandle': {
+          handle = keyData;
+          break;
+        }
+        case 'raw-secret':
+        case 'raw': {
+          handle = new KeyObjectHandle();
+          handle.init(kKeyTypeSecret, keyData);
+          break;
+        }
+        default:
+          return undefined;
+      }
+
+      return new InternalCryptoKey(
+        handle,
+        { name },
+        getUsagesMask(usagesSet),
+        false);
+    }
+
+    module.exports = {
+
+      createSecretKey,
+      createPublicKey,
+      createPrivateKey,
+      parsePKCS12,
+      KeyObject,
+      CryptoKey,
+      InternalCryptoKey,
+
+      parsePublicKeyEncoding,
+      parsePrivateKeyEncoding,
+      parseKeyEncoding,
+      toPublicCryptoKey,
+      prepareAsymmetricKey,
+      kConsumePublic,
+      kConsumePrivate,
+      kCreatePublic,
+      kCreatePrivate,
+      preparePrivateKey,
+      preparePublicOrPrivateKey,
+      prepareSecretKey,
+      SecretKeyObject,
+      PublicKeyObject,
+      PrivateKeyObject,
+      isKeyObject,
+      getKeyObjectType,
+      getKeyObjectHandle,
+      getKeyObjectSymmetricKeySize,
+      getKeyObjectAsymmetricKeyType,
+      getKeyObjectAsymmetricKeyDetails,
+      isCryptoKey,
+      getCryptoKeyType,
+      getCryptoKeyExtractable,
+      getCryptoKeyAlgorithm,
+      getCryptoKeyUsages,
+      getCryptoKeyUsagesMask,
+      hasCryptoKeyUsage,
+      getCryptoKeyHandle,
+      getCryptoKeySecondaryHandle,
+      getCryptoKeySeedData,
+      importGenericSecretKey,
+    };
+  },
+
+  \"internal/crypto/pbkdf2\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayBuffer,
+      FunctionPrototypeCall,
+      PromiseResolve,
+    } = primordials;
+
+    const { Buffer } = require('buffer');
+
+    const {
+      PBKDF2Job,
+      kCryptoJobAsync,
+      kCryptoJobSync,
+      kCryptoJobWebCrypto,
+    } = internalBinding('crypto');
+
+    const {
+      isInt32,
+      validateFunction,
+      validateInt32,
+      validateString,
+    } = require('internal/validators');
+
+    const {
+      getArrayBufferOrView,
+      normalizeHashName,
+      jobPromise,
+    } = require('internal/crypto/util');
+
+    const {
+      lazyDOMException,
+    } = require('internal/util');
+
+    const {
+      getCryptoKeyHandle,
+    } = require('internal/crypto/keys');
+
+    function pbkdf2(password, salt, iterations, keylen, digest, callback) {
+      if (typeof digest === 'function') {
+        callback = digest;
+        digest = undefined;
+      }
+
+      ({ password, salt, iterations, keylen, digest } =
+        check(password, salt, iterations, keylen, digest));
+
+      validateFunction(callback, 'callback');
+
+      const job = new PBKDF2Job(
+        kCryptoJobAsync,
+        password,
+        salt,
+        iterations,
+        keylen,
+        digest);
+
+      job.ondone = (err, result) => {
+        if (err !== undefined)
+          return FunctionPrototypeCall(callback, job, err);
+        const buf = Buffer.from(result);
+        return FunctionPrototypeCall(callback, job, null, buf);
+      };
+
+      job.run();
+    }
+
+    function pbkdf2Sync(password, salt, iterations, keylen, digest) {
+      ({ password, salt, iterations, keylen, digest } =
+        check(password, salt, iterations, keylen, digest));
+
+      const job = new PBKDF2Job(
+        kCryptoJobSync,
+        password,
+        salt,
+        iterations,
+        keylen,
+        digest);
+
+      const { 0: err, 1: result } = job.run();
+      if (err !== undefined)
+        throw err;
+
+      return Buffer.from(result);
+    }
+
+    function check(password, salt, iterations, keylen, digest) {
+      validateString(digest, 'digest');
+
+      password = getArrayBufferOrView(password, 'password');
+      salt = getArrayBufferOrView(salt, 'salt');
+
+      validateInt32(iterations, 'iterations', 1);
+      validateInt32(keylen, 'keylen', 0);
+
+      keylen += 0;
+
+      return { password, salt, iterations, keylen, digest };
+    }
+
+    function validatePbkdf2DeriveBits({ iterations }, length) {
+      if (length === null)
+        throw lazyDOMException('length cannot be null', 'OperationError');
+
+      if (length % 8) {
+        throw lazyDOMException(
+          'length must be a multiple of 8',
+          'OperationError');
+      }
+      if (iterations === 0)
+        throw lazyDOMException('iterations cannot be zero', 'OperationError');
+      if (length !== 0 && !isInt32(iterations)) {
+        throw lazyDOMException(
+          'iterations exceeds the implementation limit', 'OperationError');
+      }
+    }
+
+    function pbkdf2DeriveBits(algorithm, baseKey, length) {
+      validatePbkdf2DeriveBits(algorithm, length);
+      const { iterations, hash, salt } = algorithm;
+
+      if (length === 0)
+        return PromiseResolve(new ArrayBuffer(0));
+
+      return jobPromise(() => new PBKDF2Job(
+        kCryptoJobWebCrypto,
+        getCryptoKeyHandle(baseKey),
+        salt,
+        iterations,
+        length / 8,
+        normalizeHashName(hash.name)));
+    }
+
+    module.exports = {
+      pbkdf2,
+      pbkdf2Sync,
+      pbkdf2DeriveBits,
+      validatePbkdf2DeriveBits,
+    };
+  },
+
+  \"internal/crypto/provider_mac\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      FunctionPrototypeCall,
+      ObjectSetPrototypeOf,
+      StringPrototypeIncludes,
+      StringPrototypeToLowerCase,
+      Symbol,
+    } = primordials;
+
+    const {
+      Mac: _Mac,
+    } = internalBinding('crypto');
+
+    const {
+      getCachedMacId,
+      getMacCache,
+      kHandle,
+    } = require('internal/crypto/util');
+
+    const {
+      getKeyObjectHandle,
+      getKeyObjectType,
+      isKeyObject,
+    } = require('internal/crypto/keys');
+
+    const {
+      normalizeEncoding,
+    } = require('internal/util');
+
+    const {
+      codes: {
+        ERR_CRYPTO_MAC_FINALIZED,
+        ERR_CRYPTO_MAC_UPDATE_FAILED,
+        ERR_INVALID_ARG_TYPE,
+        ERR_INVALID_ARG_VALUE,
+      },
+    } = require('internal/errors');
+
+    const {
+      validateEncoding,
+      validateObject,
+      validateString,
+      validateUint32,
+    } = require('internal/validators');
+
+    const {
+      isAnyArrayBuffer,
+      isArrayBufferView,
+    } = require('internal/util/types');
+
+    const LazyTransform = require('internal/streams/lazy_transform');
+
+    const kState = Symbol('kState');
+    const kFinalized = Symbol('kFinalized');
+
+    function validateName(value, name) {
+      validateString(value, name);
+      if (value.length === 0 || StringPrototypeIncludes(value, '\\0')) {
+        throw new ERR_INVALID_ARG_VALUE(
+          name, value, 'must be non-empty and contain no NUL bytes');
+      }
+      return value;
+    }
+
+    function normalizeBytes(value, name) {
+      if (!isArrayBufferView(value) && !isAnyArrayBuffer(value)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          name, ['ArrayBuffer', 'Buffer', 'TypedArray', 'DataView'], value);
+      }
+      return value;
+    }
+
+    function createHandle(algorithm, key, options) {
+      const name = validateName(algorithm, 'algorithm');
+      let digest;
+      let cipher;
+      let iv;
+      let customization;
+      let salt;
+      let outputLength;
+      let hasExtendedOptions = false;
+
+      if (options !== undefined) {
+        validateObject(options, 'options');
+
+        const digestOption = options.digest;
+        if (digestOption !== undefined) {
+          digest = validateName(digestOption, 'options.digest');
+        }
+        const cipherOption = options.cipher;
+        if (cipherOption !== undefined) {
+          cipher = validateName(cipherOption, 'options.cipher');
+          hasExtendedOptions = true;
+        }
+        const ivOption = options.iv;
+        if (ivOption !== undefined) {
+          iv = normalizeBytes(ivOption, 'options.iv');
+          hasExtendedOptions = true;
+        }
+        const customizationOption = options.customization;
+        if (customizationOption !== undefined) {
+          customization = normalizeBytes(
+            customizationOption, 'options.customization');
+          hasExtendedOptions = true;
+        }
+        const saltOption = options.salt;
+        if (saltOption !== undefined) {
+          salt = normalizeBytes(saltOption, 'options.salt');
+          hasExtendedOptions = true;
+        }
+        const outputLengthOption = options.outputLength;
+        if (outputLengthOption !== undefined) {
+          outputLength = outputLengthOption;
+          validateUint32(outputLength, 'options.outputLength');
+          outputLength += 0;
+          hasExtendedOptions = true;
+        }
+      }
+
+      key = normalizeKey(key);
+      const id = getCachedMacId(name);
+      const cache = getMacCache();
+      if (!hasExtendedOptions) {
+        return new _Mac(name, id, cache, key, digest);
+      }
+      return new _Mac(
+        name,
+        id,
+        cache,
+        key,
+        digest,
+        cipher,
+        iv,
+        customization,
+        salt,
+        outputLength,
+      );
+    }
+
+    function normalizeKey(key) {
+      if (isKeyObject(key)) {
+        if (getKeyObjectType(key) !== 'secret') {
+          throw new ERR_INVALID_ARG_TYPE(
+            'key', ['ArrayBuffer', 'Buffer', 'TypedArray', 'DataView', 'KeyObject'], key);
+        }
+        return getKeyObjectHandle(key);
+      }
+      if (!isArrayBufferView(key) && !isAnyArrayBuffer(key)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'key', ['ArrayBuffer', 'Buffer', 'TypedArray', 'DataView', 'KeyObject'], key);
+      }
+      return key;
+    }
+
+    function normalizeOutputEncoding(outputEncoding) {
+      if (outputEncoding === undefined) return 'buffer';
+      validateString(outputEncoding, 'outputEncoding');
+      if (StringPrototypeToLowerCase(outputEncoding) === 'buffer') return 'buffer';
+      const normalized = normalizeEncoding(outputEncoding);
+      if (normalized === undefined) {
+        throw new ERR_INVALID_ARG_VALUE('outputEncoding', outputEncoding);
+      }
+      return normalized;
+    }
+
+    function normalizeInputEncoding(data, inputEncoding) {
+      if (inputEncoding === undefined) return undefined;
+      validateString(inputEncoding, 'inputEncoding');
+      const normalized = normalizeEncoding(inputEncoding);
+      if (normalized === undefined) {
+        throw new ERR_INVALID_ARG_VALUE('inputEncoding', inputEncoding);
+      }
+      validateEncoding(data, normalized);
+      return normalized;
+    }
+
+    function updateHandle(mac, data, encoding) {
+      const state = mac[kState];
+      let updated;
+      try {
+        updated = mac[kHandle].update(data, encoding);
+      } catch (error) {
+        state[kFinalized] = true;
+        throw error;
+      }
+      if (!updated) {
+        state[kFinalized] = true;
+        throw new ERR_CRYPTO_MAC_UPDATE_FAILED();
+      }
+    }
+
+    function finalizeHandle(mac, outputEncoding) {
+      const state = mac[kState];
+      state[kFinalized] = true;
+      return mac[kHandle].final(outputEncoding);
+    }
+
+    function Mac(algorithm, key, options) {
+      if (!new.target) return new Mac(algorithm, key, options);
+      this[kHandle] = createHandle(algorithm, key, options);
+      this[kState] = {
+        [kFinalized]: false,
+      };
+      FunctionPrototypeCall(LazyTransform, this, options);
+    }
+
+    ObjectSetPrototypeOf(Mac.prototype, LazyTransform.prototype);
+    ObjectSetPrototypeOf(Mac, LazyTransform);
+
+    Mac.prototype._transform = function _transform(chunk, encoding, callback) {
+      if (this[kState][kFinalized]) {
+        callback(new ERR_CRYPTO_MAC_FINALIZED());
+        return;
+      }
+      try {
+        updateHandle(this, chunk, encoding);
+      } catch (error) {
+        callback(error);
+        return;
+      }
+      callback();
+    };
+
+    Mac.prototype._flush = function _flush(callback) {
+      if (this[kState][kFinalized]) {
+        callback(new ERR_CRYPTO_MAC_FINALIZED());
+        return;
+      }
+      try {
+        const result = finalizeHandle(this);
+        if (result.length !== 0) this.push(result);
+      } catch (error) {
+        callback(error);
+        return;
+      }
+      callback();
+    };
+
+    Mac.prototype.update = function update(data, encoding) {
+      if (this[kState][kFinalized]) throw new ERR_CRYPTO_MAC_FINALIZED();
+      if (typeof data === 'string') {
+        encoding = normalizeInputEncoding(data, encoding);
+      } else if (!isArrayBufferView(data)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'data', ['string', 'Buffer', 'TypedArray', 'DataView'], data);
+      }
+      updateHandle(this, data, encoding);
+      return this;
+    };
+
+    Mac.prototype.final = function final(outputEncoding) {
+      if (this[kState][kFinalized]) throw new ERR_CRYPTO_MAC_FINALIZED();
+      if (outputEncoding === undefined) return finalizeHandle(this);
+      outputEncoding = normalizeOutputEncoding(outputEncoding);
+      if (outputEncoding === 'buffer') return finalizeHandle(this);
+      return finalizeHandle(this, outputEncoding);
+    };
+
+    module.exports = {
+      Mac,
+    };
+  },
+
   \"internal/crypto/random\": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 
@@ -64556,15 +68394,15 @@ const files = {
     const { FastBuffer } = require('internal/buffer');
 
     const kMaxInt32 = 2 ** 31 - 1;
-    const kMaxPossibleLength = Math.min(kMaxLength, kMaxInt32);
+    const kMaxPossibleLength = MathMin(kMaxLength, kMaxInt32);
 
     function getByteLength(buf) {
       if (isArrayBufferView(buf)) {
         return isDataView(buf) ?
-          DataViewPrototypeGetByteLength(buf) : buf.byteLength;
+          DataViewPrototypeGetByteLength(buf) : TypedArrayPrototypeGetByteLength(buf);
       }
       if (isSharedArrayBuffer(buf))
-        return (new Uint8Array(buf)).byteLength;
+        return TypedArrayPrototypeGetByteLength(new Uint8Array(buf));
       return ArrayBufferPrototypeGetByteLength(buf);
     }
 
@@ -64591,19 +68429,19 @@ const files = {
       validateNumber(offset, 'offset');
       offset *= elementSize;
 
-      const maxLength = Math.min(length, kMaxPossibleLength);
-      if (Number.isNaN(offset) || offset > maxLength || offset < 0) {
+      const maxLength = MathMin(length, kMaxPossibleLength);
+      if (NumberIsNaN(offset) || offset > maxLength || offset < 0) {
         throw new ERR_OUT_OF_RANGE('offset', `>= 0 && <= ${maxLength}`, offset);
       }
 
-      return offset >>> 0;  // Convert to uint32.
+      return offset >>> 0;
     }
 
     function assertSize(size, elementSize, offset, length) {
       validateNumber(size, 'size');
       size *= elementSize;
 
-      if (Number.isNaN(size) || size > kMaxPossibleLength || size < 0) {
+      if (NumberIsNaN(size) || size > kMaxPossibleLength || size < 0) {
         throw new ERR_OUT_OF_RANGE('size',
                                    `>= 0 && <= ${kMaxPossibleLength}`, size);
       }
@@ -64612,7 +68450,7 @@ const files = {
         throw new ERR_OUT_OF_RANGE('size + offset', `<= ${length}`, size + offset);
       }
 
-      return size >>> 0;  // Convert to uint32.
+      return size >>> 0;
     }
 
     function randomBytes(size, callback) {
@@ -64624,11 +68462,11 @@ const files = {
       const buf = new FastBuffer(size);
 
       if (callback === undefined) {
-        randomFillSync(buf.buffer, 0, size);
+        randomFillSync(TypedArrayPrototypeGetBuffer(buf), 0, size);
         return buf;
       }
 
-      randomFill(buf.buffer, 0, size, function(error) {
+      randomFill(TypedArrayPrototypeGetBuffer(buf), 0, size, function(error) {
         if (error) return FunctionPrototypeCall(callback, this, error);
         FunctionPrototypeCall(callback, this, null, buf);
       });
@@ -64673,10 +68511,11 @@ const files = {
       if (typeof offset === 'function') {
         callback = offset;
         offset = 0;
-        size = isTypedArray(buf) ? buf.length : undefined;
+
+        size = isTypedArray(buf) ? TypedArrayPrototypeGetLength(buf) : undefined;
       } else if (typeof size === 'function') {
         callback = size;
-        size = (isTypedArray(buf) ? buf.length : getByteLength(buf)) - offset;
+        size = (isTypedArray(buf) ? TypedArrayPrototypeGetLength(buf) : getByteLength(buf)) - offset;
       } else {
         validateFunction(callback, 'callback');
       }
@@ -64712,6 +68551,7 @@ const files = {
     const asyncCachePendingTasks = [];
 
     function randomInt(min, max, callback) {
+
       const minNotSpecified = typeof max === 'undefined' ||
         typeof max === 'function';
 
@@ -64725,10 +68565,10 @@ const files = {
       if (!isSync) {
         validateFunction(callback, 'callback');
       }
-      if (!Number.isSafeInteger(min)) {
+      if (!NumberIsSafeInteger(min)) {
         throw new ERR_INVALID_ARG_TYPE('min', 'a safe integer', min);
       }
-      if (!Number.isSafeInteger(max)) {
+      if (!NumberIsSafeInteger(max)) {
         throw new ERR_INVALID_ARG_TYPE('max', 'a safe integer', max);
       }
       if (max <= min) {
@@ -64748,6 +68588,7 @@ const files = {
 
       while (isSync || (randomCacheOffset < randomCache.length)) {
         if (randomCacheOffset === randomCache.length) {
+
           randomFillSync(randomCache);
           randomCacheOffset = 0;
         }
@@ -64763,7 +68604,7 @@ const files = {
         }
       }
 
-      asyncCachePendingTasks.push({ min, max, callback });
+      ArrayPrototypePush(asyncCachePendingTasks, { min, max, callback });
       asyncRefillRandomIntCache();
     }
 
@@ -64776,11 +68617,11 @@ const files = {
         asyncCacheFillInProgress = false;
 
         const tasks = asyncCachePendingTasks;
-        const errorReceiver = err && tasks.shift();
+        const errorReceiver = err && ArrayPrototypeShift(tasks);
         if (!err)
           randomCacheOffset = 0;
 
-        tasks.splice(0).forEach((task) => {
+        ArrayPrototypeForEach(ArrayPrototypeSplice(tasks, 0), (task) => {
           randomInt(task.min, task.max, task.callback);
         });
 
@@ -64799,11 +68640,12 @@ const files = {
           isFloat16Array(data) ||
           isFloat32Array(data) ||
           isFloat64Array(data)) {
+
         throw lazyDOMException(
           'The data argument must be an integer-type TypedArray',
           'TypeMismatchError');
       }
-      const byteLength = data.byteLength;
+      const byteLength = TypedArrayPrototypeGetByteLength(data);
       if (byteLength > 65536) {
         const { QuotaExceededError } = internalBinding('messaging');
         throw new QuotaExceededError(
@@ -64823,8 +68665,8 @@ const files = {
       if (hexBytesCache === undefined) {
         hexBytesCache = new Array(256);
         for (let i = 0; i < hexBytesCache.length; i++) {
-          const hex = i.toString(16);
-          hexBytesCache[i] = hex.padStart(2, '0');
+          const hex = NumberPrototypeToString(i, 16);
+          hexBytesCache[i] = StringPrototypePadStart(hex, 2, '0');
         }
       }
       return hexBytesCache;
@@ -64832,6 +68674,7 @@ const files = {
 
     function serializeUUID(buf, version, variant, offset = 0) {
       const kHexBytes = getHexBytes();
+
       return kHexBytes[buf[offset]] +
         kHexBytes[buf[offset + 1]] +
         kHexBytes[buf[offset + 2]] +
@@ -64885,7 +68728,7 @@ const files = {
     }
 
     function writeTimestamp(buf, offset) {
-      const now = Date.now();
+      const now = DateNow();
       const msb = now / (2 ** 32);
       buf[offset] = msb >>> 8;
       buf[offset + 1] = msb;
@@ -65036,7 +68879,7 @@ const files = {
       }
 
       const hex = BigIntPrototypeToString(bigint, 16);
-      const padded = hex.padStart(hex.length + (hex.length % 2), 0);
+      const padded = StringPrototypePadStart(hex, hex.length + (hex.length % 2), 0);
       return Buffer.from(padded, 'hex');
     }
 
@@ -65067,6 +68910,7 @@ const files = {
       } = options;
 
       validateInt32(checks, 'options.checks', 0);
+
       checks += 0;
 
       const job = new CheckPrimeJob(kCryptoJobAsync, candidate, checks);
@@ -65096,6 +68940,7 @@ const files = {
       } = options;
 
       validateInt32(checks, 'options.checks', 0);
+
       checks += 0;
 
       const job = new CheckPrimeJob(kCryptoJobSync, candidate, checks);
@@ -65120,6 +68965,464 @@ const files = {
       generatePrimeSync,
     };
   },
+
+  \"internal/crypto/scrypt\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      FunctionPrototypeCall,
+    } = primordials;
+
+    const { Buffer } = require('buffer');
+
+    const {
+      ScryptJob,
+      kCryptoJobAsync,
+      kCryptoJobSync,
+    } = internalBinding('crypto');
+
+    const {
+      validateFunction,
+      validateInteger,
+      validateInt32,
+      validateUint32,
+    } = require('internal/validators');
+
+    const {
+      codes: {
+        ERR_CRYPTO_SCRYPT_NOT_SUPPORTED,
+        ERR_INCOMPATIBLE_OPTION_PAIR,
+      },
+    } = require('internal/errors');
+
+    const {
+      getArrayBufferOrView,
+    } = require('internal/crypto/util');
+
+    const defaults = {
+      N: 16384,
+      r: 8,
+      p: 1,
+      maxmem: 32 << 20,
+    };
+
+    function scrypt(password, salt, keylen, options, callback = defaults) {
+      if (callback === defaults) {
+        callback = options;
+        options = defaults;
+      }
+
+      options = check(password, salt, keylen, options);
+      const { N, r, p, maxmem } = options;
+      ({ password, salt, keylen } = options);
+
+      validateFunction(callback, 'callback');
+
+      const job = new ScryptJob(
+        kCryptoJobAsync, password, salt, N, r, p, maxmem, keylen);
+
+      job.ondone = (error, result) => {
+        if (error !== undefined)
+          return FunctionPrototypeCall(callback, job, error);
+        const buf = Buffer.from(result);
+        return FunctionPrototypeCall(callback, job, null, buf);
+      };
+
+      job.run();
+    }
+
+    function scryptSync(password, salt, keylen, options = defaults) {
+      options = check(password, salt, keylen, options);
+      const { N, r, p, maxmem } = options;
+      ({ password, salt, keylen } = options);
+      const job = new ScryptJob(
+        kCryptoJobSync, password, salt, N, r, p, maxmem, keylen);
+      const { 0: err, 1: result } = job.run();
+
+      if (err !== undefined)
+        throw err;
+
+      return Buffer.from(result);
+    }
+
+    function check(password, salt, keylen, options) {
+      if (ScryptJob === undefined)
+        throw new ERR_CRYPTO_SCRYPT_NOT_SUPPORTED();
+
+      password = getArrayBufferOrView(password, 'password');
+      salt = getArrayBufferOrView(salt, 'salt');
+      validateInt32(keylen, 'keylen', 0);
+
+      keylen += 0;
+
+      let { N, r, p, maxmem } = defaults;
+      if (options && options !== defaults) {
+        const has_N = options.N !== undefined;
+        if (has_N) {
+          N = options.N;
+          validateUint32(N, 'N');
+        }
+        if (options.cost !== undefined) {
+          if (has_N) throw new ERR_INCOMPATIBLE_OPTION_PAIR('N', 'cost');
+          N = options.cost;
+          validateUint32(N, 'cost');
+        }
+        const has_r = (options.r !== undefined);
+        if (has_r) {
+          r = options.r;
+          validateUint32(r, 'r');
+        }
+        if (options.blockSize !== undefined) {
+          if (has_r) throw new ERR_INCOMPATIBLE_OPTION_PAIR('r', 'blockSize');
+          r = options.blockSize;
+          validateUint32(r, 'blockSize');
+        }
+        const has_p = options.p !== undefined;
+        if (has_p) {
+          p = options.p;
+          validateUint32(p, 'p');
+        }
+        if (options.parallelization !== undefined) {
+          if (has_p) throw new ERR_INCOMPATIBLE_OPTION_PAIR('p', 'parallelization');
+          p = options.parallelization;
+          validateUint32(p, 'parallelization');
+        }
+        if (options.maxmem !== undefined) {
+          maxmem = options.maxmem;
+          validateInteger(maxmem, 'maxmem', 0);
+        }
+        if (N === 0) N = defaults.N;
+        if (r === 0) r = defaults.r;
+        if (p === 0) p = defaults.p;
+        if (maxmem === 0) maxmem = defaults.maxmem;
+      }
+
+      return { password, salt, keylen, N, r, p, maxmem };
+    }
+
+    module.exports = {
+      scrypt,
+      scryptSync,
+    };
+  },
+
+  \"internal/crypto/sig\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      FunctionPrototypeCall,
+      ObjectSetPrototypeOf,
+    } = primordials;
+
+    const {
+      codes: {
+        ERR_CRYPTO_SIGN_KEY_REQUIRED,
+        ERR_INVALID_ARG_TYPE,
+        ERR_INVALID_ARG_VALUE,
+      },
+    } = require('internal/errors');
+
+    const {
+      validateFunction,
+      validateEncoding,
+      validateString,
+    } = require('internal/validators');
+
+    const {
+      Sign: _Sign,
+      SignJob,
+      Verify: _Verify,
+      kCryptoJobAsync,
+      kCryptoJobSync,
+      kSigEncDER,
+      kSigEncP1363,
+      kSignJobModeSign,
+      kSignJobModeVerify,
+    } = internalBinding('crypto');
+
+    const {
+      getArrayBufferOrView,
+      kHandle,
+    } = require('internal/crypto/util');
+
+    const {
+      preparePrivateKey,
+      preparePublicOrPrivateKey,
+    } = require('internal/crypto/keys');
+
+    const { Writable } = require('stream');
+
+    const { Buffer } = require('buffer');
+
+    const {
+      isArrayBufferView,
+    } = require('internal/util/types');
+
+    const constants = internalBinding('constants').crypto;
+
+    function Sign(algorithm, options) {
+      if (!(this instanceof Sign))
+        return new Sign(algorithm, options);
+      validateString(algorithm, 'algorithm');
+      this[kHandle] = new _Sign();
+      this[kHandle].init(algorithm);
+
+      FunctionPrototypeCall(Writable, this, options);
+    }
+
+    ObjectSetPrototypeOf(Sign.prototype, Writable.prototype);
+    ObjectSetPrototypeOf(Sign, Writable);
+
+    Sign.prototype._write = function _write(chunk, encoding, callback) {
+      this.update(chunk, encoding);
+      callback();
+    };
+
+    Sign.prototype.update = function update(data, encoding) {
+      if (typeof data === 'string') {
+        validateEncoding(data, encoding);
+      } else if (!isArrayBufferView(data)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'data', ['string', 'Buffer', 'TypedArray', 'DataView'], data);
+      }
+
+      this[kHandle].update(data, encoding);
+      return this;
+    };
+
+    function getPadding(options) {
+      return getIntOption('padding', options);
+    }
+
+    function getSaltLength(options) {
+      let saltLength = getIntOption('saltLength', options);
+      if (options.padding === constants.RSA_PKCS1_PSS_PADDING && saltLength === undefined) {
+        saltLength = constants.RSA_PSS_SALTLEN_MAX_SIGN;
+      }
+      return saltLength;
+    }
+
+    function getDSASignatureEncoding(options) {
+      if (typeof options === 'object') {
+        const { dsaEncoding = 'der' } = options;
+        if (dsaEncoding === 'der')
+          return kSigEncDER;
+        else if (dsaEncoding === 'ieee-p1363')
+          return kSigEncP1363;
+        throw new ERR_INVALID_ARG_VALUE('options.dsaEncoding', dsaEncoding);
+      }
+
+      return kSigEncDER;
+    }
+
+    function getContext(options) {
+      if (options?.context === undefined) {
+        return undefined;
+      }
+
+      if (!isArrayBufferView(options.context)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'options.context', ['Buffer', 'TypedArray', 'DataView'], options.context);
+      }
+
+      return options.context;
+    }
+
+    function getIntOption(name, options) {
+      const value = options[name];
+      if (value !== undefined) {
+        if (value === value >> 0) {
+          return value;
+        }
+        throw new ERR_INVALID_ARG_VALUE(`options.${name}`, value);
+      }
+      return undefined;
+    }
+
+    Sign.prototype.sign = function sign(privateKey, encoding) {
+      if (!privateKey)
+        throw new ERR_CRYPTO_SIGN_KEY_REQUIRED();
+
+      const { data, format, type, passphrase, namedCurve } =
+        preparePrivateKey(privateKey, 'privateKey');
+
+      const rsaPadding = getPadding(privateKey);
+      const pssSaltLength = getSaltLength(privateKey);
+
+      const dsaSigEnc = getDSASignatureEncoding(privateKey);
+
+      const ret = this[kHandle].sign(data, format, type,
+                                     passphrase, namedCurve,
+                                     rsaPadding,
+                                     pssSaltLength, dsaSigEnc);
+
+      if (encoding && encoding !== 'buffer')
+        return ret.toString(encoding);
+
+      return ret;
+    };
+
+    function signOneShot(algorithm, data, key, callback) {
+      if (algorithm != null)
+        validateString(algorithm, 'algorithm');
+
+      if (callback !== undefined)
+        validateFunction(callback, 'callback');
+
+      data = getArrayBufferOrView(data, 'data');
+
+      if (!key)
+        throw new ERR_CRYPTO_SIGN_KEY_REQUIRED();
+
+      const rsaPadding = getPadding(key);
+      const pssSaltLength = getSaltLength(key);
+
+      const dsaSigEnc = getDSASignatureEncoding(key);
+
+      const context = getContext(key);
+
+      const {
+        data: keyData,
+        format: keyFormat,
+        type: keyType,
+        passphrase: keyPassphrase,
+        namedCurve: keyNamedCurve,
+      } = preparePrivateKey(key);
+
+      const job = new SignJob(
+        callback ? kCryptoJobAsync : kCryptoJobSync,
+        kSignJobModeSign,
+        keyData,
+        keyFormat,
+        keyType,
+        keyPassphrase,
+        keyNamedCurve,
+        data,
+        algorithm,
+        pssSaltLength,
+        rsaPadding,
+        dsaSigEnc,
+        context,
+        undefined);
+
+      if (!callback) {
+        const { 0: err, 1: signature } = job.run();
+        if (err !== undefined)
+          throw err;
+
+        return Buffer.from(signature);
+      }
+
+      job.ondone = (error, signature) => {
+        if (error) return FunctionPrototypeCall(callback, job, error);
+        FunctionPrototypeCall(callback, job, null, Buffer.from(signature));
+      };
+      job.run();
+    }
+
+    function Verify(algorithm, options) {
+      if (!(this instanceof Verify))
+        return new Verify(algorithm, options);
+      validateString(algorithm, 'algorithm');
+      this[kHandle] = new _Verify();
+      this[kHandle].init(algorithm);
+
+      FunctionPrototypeCall(Writable, this, options);
+    }
+
+    ObjectSetPrototypeOf(Verify.prototype, Writable.prototype);
+    ObjectSetPrototypeOf(Verify, Writable);
+
+    Verify.prototype._write = Sign.prototype._write;
+    Verify.prototype.update = Sign.prototype.update;
+
+    Verify.prototype.verify = function verify(key, signature, sigEncoding) {
+      const {
+        data,
+        format,
+        type,
+        passphrase,
+        namedCurve,
+      } = preparePublicOrPrivateKey(key, 'key');
+
+      const rsaPadding = getPadding(key);
+      const pssSaltLength = getSaltLength(key);
+
+      const dsaSigEnc = getDSASignatureEncoding(key);
+
+      signature = getArrayBufferOrView(signature, 'signature', sigEncoding);
+
+      return this[kHandle].verify(data, format, type,
+                                  passphrase, namedCurve,
+                                  signature,
+                                  rsaPadding, pssSaltLength, dsaSigEnc);
+    };
+
+    function verifyOneShot(algorithm, data, key, signature, callback) {
+      if (algorithm != null)
+        validateString(algorithm, 'algorithm');
+
+      if (callback !== undefined)
+        validateFunction(callback, 'callback');
+
+      data = getArrayBufferOrView(data, 'data');
+
+      const rsaPadding = getPadding(key);
+      const pssSaltLength = getSaltLength(key);
+
+      const dsaSigEnc = getDSASignatureEncoding(key);
+
+      const context = getContext(key);
+
+      signature = getArrayBufferOrView(signature, 'signature');
+
+      const {
+        data: keyData,
+        format: keyFormat,
+        type: keyType,
+        passphrase: keyPassphrase,
+        namedCurve: keyNamedCurve,
+      } = preparePublicOrPrivateKey(key);
+
+      const job = new SignJob(
+        callback ? kCryptoJobAsync : kCryptoJobSync,
+        kSignJobModeVerify,
+        keyData,
+        keyFormat,
+        keyType,
+        keyPassphrase,
+        keyNamedCurve,
+        data,
+        algorithm,
+        pssSaltLength,
+        rsaPadding,
+        dsaSigEnc,
+        context,
+        signature);
+
+      if (!callback) {
+        const { 0: err, 1: result } = job.run();
+        if (err !== undefined)
+          throw err;
+
+        return result;
+      }
+
+      job.ondone = (error, result) => {
+        if (error) return FunctionPrototypeCall(callback, job, error);
+        FunctionPrototypeCall(callback, job, null, result);
+      };
+      job.run();
+    }
+
+    module.exports = {
+      Sign,
+      signOneShot,
+      Verify,
+      verifyOneShot,
+    };
+  },
+
   \"internal/crypto/util\": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 
@@ -65299,7 +69602,7 @@ const files = {
             generation = current;
             if (onRefresh !== undefined) onRefresh();
           }
-          return result.slice();
+          return ArrayPrototypeSlice(result);
         }
       };
     }
@@ -65620,7 +69923,7 @@ const files = {
     };
 
     function has(algorithms, name) {
-      return algorithms.includes(name);
+      return ArrayPrototypeIncludes(algorithms, name);
     }
 
     function getConditionalAlgorithms() {
@@ -65714,26 +70017,28 @@ const files = {
 
     function createSupportedAlgorithms(algorithmDefs) {
       const conditionalAlgorithms = getConditionalAlgorithms();
+
       const result = {};
       const nameMap = {};
 
-      const algorithmEntries = Object.entries(algorithmDefs);
+      const algorithmEntries = ObjectEntries(algorithmDefs);
       for (let i = 0; i < algorithmEntries.length; i++) {
         const { 0: algorithmName, 1: operations } = algorithmEntries[i];
+
         if (ObjectPrototypeHasOwnProperty(conditionalAlgorithms, algorithmName) &&
             !conditionalAlgorithms[algorithmName]) {
           continue;
         }
 
-        const operationEntries = Object.entries(operations);
+        const operationEntries = ObjectEntries(operations);
         for (let j = 0; j < operationEntries.length; j++) {
           const { 0: operation, 1: dict } = operationEntries[j];
           result[operation] ||= {};
           nameMap[operation] ||= new SafeMap();
-          nameMap[operation].set(algorithmName.toUpperCase(), algorithmName);
+          nameMap[operation].set(StringPrototypeToUpperCase(algorithmName), algorithmName);
 
-          if (experimentalAlgorithms.includes(algorithmName)) {
-            Object.defineProperty(result[operation], algorithmName, {
+          if (ArrayPrototypeIncludes(experimentalAlgorithms, algorithmName)) {
+            ObjectDefineProperty(result[operation], algorithmName, {
               get() {
                 emitExperimentalWarning(`The ${algorithmName} Web Crypto API algorithm`);
                 return dict;
@@ -65747,12 +70052,12 @@ const files = {
         }
       }
 
-      const operations = Object.keys(result);
+      const operations = ObjectKeys(result);
       for (let i = 0; i < operations.length; i++) {
-        Object.setPrototypeOf(result[operations[i]], null);
+        ObjectSetPrototypeOf(result[operations[i]], null);
       }
-      Object.setPrototypeOf(result, null);
-      Object.setPrototypeOf(nameMap, null);
+      ObjectSetPrototypeOf(result, null);
+      ObjectSetPrototypeOf(nameMap, null);
 
       return { algorithms: result, nameMap };
     }
@@ -65772,6 +70077,7 @@ const files = {
       AesCbcParams: { iv: 'BufferSource' },
       AesCtrParams: { counter: 'BufferSource' },
       AeadParams: { iv: 'BufferSource', additionalData: 'BufferSource' },
+
       RsaHashedKeyGenParams: { hash: 'HashAlgorithmIdentifier', publicExponent: 'BufferSource' },
       EcKeyGenParams: {},
       HmacKeyGenParams: { hash: 'HashAlgorithmIdentifier' },
@@ -65807,12 +70113,13 @@ const files = {
     };
 
     const simpleAlgorithmDictionaryEntries =
-      Object.entries(simpleAlgorithmDictionaries);
+      ObjectEntries(simpleAlgorithmDictionaries);
     for (let i = 0; i < simpleAlgorithmDictionaryEntries.length; i++) {
       const { 0: name, 1: types } = simpleAlgorithmDictionaryEntries[i];
-      simpleAlgorithmDictionaries[name] = { keys: Object.keys(types), types };
+      simpleAlgorithmDictionaries[name] = { keys: ObjectKeys(types), types };
     }
-    Object.setPrototypeOf(simpleAlgorithmDictionaries, null);
+
+    ObjectSetPrototypeOf(simpleAlgorithmDictionaries, null);
 
     function validateMaxBufferLength(data, name, max = kMaxBufferLength) {
       if (getBufferSourceByteLength(data) > max) {
@@ -65828,20 +70135,20 @@ const files = {
     }
 
     function numBitsToBytes(length) {
-      return Math.floor(length / 8) + Math.floor((7 + (length % 8)) / 8);
+      return MathFloor(length / 8) + MathFloor((7 + (length % 8)) / 8);
     }
 
     function truncateToBitLength(length, bytes) {
       const lengthBytes = numBitsToBytes(length);
-      const isView = ArrayBuffer.isView(bytes);
+      const isView = ArrayBufferIsView(bytes);
       const byteView = isView ?
         new Uint8Array(
           getDataViewOrTypedArrayBuffer(bytes),
           getDataViewOrTypedArrayByteOffset(bytes),
-          Math.min(lengthBytes, getDataViewOrTypedArrayByteLength(bytes)),
+          MathMin(lengthBytes, getDataViewOrTypedArrayByteLength(bytes)),
         ) :
         new Uint8Array(bytes, 0,
-                       Math.min(lengthBytes, ArrayBufferPrototypeGetByteLength(bytes)));
+                       MathMin(lengthBytes, ArrayBufferPrototypeGetByteLength(bytes)));
       const result = new Uint8Array(byteView);
 
       const remainder = length % 8;
@@ -65868,16 +70175,17 @@ const files = {
                                                      kNormalizeAlgorithmOpts);
       const { algorithms, nameMap } = getSupportedAlgorithms();
       const registeredAlgorithms = algorithms[op];
+
       let algName = initialAlg.name;
 
       const canonicalName = nameMap[op]?.get(
-        algName.toUpperCase());
+        StringPrototypeToUpperCase(algName));
       if (canonicalName === undefined)
         throw lazyDOMException('Unrecognized algorithm name', 'NotSupportedError');
 
       if (algName !== canonicalName) {
         for (let i = 0; i < algName.length; i++) {
-          if (algName.charCodeAt(i) > 0x7f)
+          if (StringPrototypeCharCodeAt(algName, i) > 0x7f)
             throw lazyDOMException('Unrecognized algorithm name', 'NotSupportedError');
         }
       }
@@ -65892,6 +70200,7 @@ const files = {
         algorithm,
         kNormalizeAlgorithmOpts,
       );
+
       normalizedAlgorithm.name = algName;
 
       const dictMeta = simpleAlgorithmDictionaries[desiredType];
@@ -65901,18 +70210,20 @@ const files = {
           const member = dictKeys[i];
           const idlType = dictTypes[member];
           const idlValue = normalizedAlgorithm[member];
+
           if (idlType === 'BufferSource' && idlValue) {
             normalizedAlgorithm[member] = new Uint8Array(
               getBufferSourceBytes(idlValue),
             );
           } else if (idlType === 'HashAlgorithmIdentifier') {
             const hash = normalizeAlgorithm(idlValue, 'digest');
-            if (!hash.name.startsWith('SHA')) {
+            if (!StringPrototypeStartsWith(hash.name, 'SHA')) {
               throw lazyDOMException(
                 `Only SHA hashes are supported in ${desiredType}`, 'NotSupportedError');
             }
             normalizedAlgorithm[member] = hash;
           } else if (idlType === 'AlgorithmIdentifier') {
+
             throw lazyDOMException('Not implemented.', 'NotSupportedError');
           }
         }
@@ -65922,6 +70233,7 @@ const files = {
     }
 
     function validateAlgorithm(algorithm, op) {
+
       if (op === 'get key length' && algorithm.name === 'HMAC')
         return;
       webidl ??= require('internal/crypto/webidl');
@@ -65931,24 +70243,25 @@ const files = {
 
     function getDataViewOrTypedArrayBuffer(V) {
       return isDataView(V) ?
-        DataViewPrototypeGetBuffer(V) : V.buffer;
+        DataViewPrototypeGetBuffer(V) : TypedArrayPrototypeGetBuffer(V);
     }
 
     function getDataViewOrTypedArrayByteOffset(V) {
       return isDataView(V) ?
-        DataViewPrototypeGetByteOffset(V) : V.byteOffset;
+        DataViewPrototypeGetByteOffset(V) : TypedArrayPrototypeGetByteOffset(V);
     }
 
     function getDataViewOrTypedArrayByteLength(V) {
       return isDataView(V) ?
-        DataViewPrototypeGetByteLength(V) : V.byteLength;
+        DataViewPrototypeGetByteLength(V) : TypedArrayPrototypeGetByteLength(V);
     }
 
     function getBufferSourceByteLength(V) {
-      if (!ArrayBuffer.isView(V))
+
+      if (!ArrayBufferIsView(V))
         return ArrayBufferPrototypeGetByteLength(V);
       if (!isDataView(V))
-        return V.byteLength;
+        return TypedArrayPrototypeGetByteLength(V);
       const buffer = DataViewPrototypeGetBuffer(V);
       if (isArrayBuffer(buffer) && ArrayBufferPrototypeGetDetached(buffer))
         return 0;
@@ -65956,7 +70269,7 @@ const files = {
     }
 
     function getBufferSourceBytes(V) {
-      if (!ArrayBuffer.isView(V)) {
+      if (!ArrayBufferIsView(V)) {
         const length = ArrayBufferPrototypeGetByteLength(V);
         if (length === 0 && ArrayBufferPrototypeGetDetached(V))
           return new Uint8Array(0);
@@ -65973,9 +70286,9 @@ const files = {
         offset = DataViewPrototypeGetByteOffset(V);
         length = DataViewPrototypeGetByteLength(V);
       } else {
-        buffer = V.buffer;
-        offset = V.byteOffset;
-        length = V.byteLength;
+        buffer = TypedArrayPrototypeGetBuffer(V);
+        offset = TypedArrayPrototypeGetByteOffset(V);
+        length = TypedArrayPrototypeGetByteLength(V);
         if (length === 0 && isArrayBuffer(buffer) &&
             ArrayBufferPrototypeGetDetached(buffer))
           return new Uint8Array(0);
@@ -65984,12 +70297,12 @@ const files = {
     }
 
     function getOptionalByteLength(V) {
-      return V === undefined ? 0 : V.byteLength;
+      return V === undefined ? 0 : TypedArrayPrototypeGetByteLength(V);
     }
 
     function hasAnyNotIn(set, checks) {
       for (const s of set)
-        if (!checks.includes(s))
+        if (!ArrayPrototypeIncludes(checks, s))
           return true;
       return false;
     }
@@ -66016,7 +70329,7 @@ const files = {
       try {
         return getJob().run();
       } catch (err) {
-        return Promise.reject(lazyDOMException(
+        return PromiseReject(lazyDOMException(
           'The operation failed for an operation-specific reason',
           { name: 'OperationError', cause: err }));
       }
@@ -66077,7 +70390,7 @@ const files = {
 
     function bigIntArrayToUnsignedInt(input) {
       let result = 0;
-      const length = input.length;
+      const length = TypedArrayPrototypeGetLength(input);
 
       for (let n = 0; n < length; ++n) {
         const n_reversed = length - n - 1;
@@ -66094,7 +70407,7 @@ const files = {
 
     function bigIntArrayToUnsignedBigInt(input) {
       let result = 0n;
-      const length = input.length;
+      const length = TypedArrayPrototypeGetLength(input);
 
       for (let n = 0; n < length; ++n) {
         const n_reversed = length - n - 1;
@@ -66126,6 +70439,7 @@ const files = {
     const kUsageByMask = {
       __proto__: null,
     };
+
     for (let n = 0; n < kCanonicalUsageOrder.length; n++) {
       const usage = kCanonicalUsageOrder[n];
       const mask = 1 << n;
@@ -66142,6 +70456,7 @@ const files = {
     }
 
     function getUsagesMask(usageSet) {
+
       if (usageSet.size === 0) return 0;
       let mask = 0;
       for (const usage of usageSet) {
@@ -66155,14 +70470,17 @@ const files = {
     }
 
     function getUsagesFromMask(mask) {
+
       if (mask === 0) return [];
+
       if ((mask & (mask - 1)) === 0) {
         return [kUsageByMask[mask]];
       }
+
       const result = [];
       for (let n = 0; n < kCanonicalUsageOrder.length; n++) {
         if (mask & (1 << n))
-          result.push(kCanonicalUsageOrder[n]);
+          ArrayPrototypePush(result, kCanonicalUsageOrder[n]);
       }
       return result;
     }
@@ -66170,14 +70488,19 @@ const files = {
     function getBlockSize(name) {
       switch (name) {
         case 'SHA-1':
+
         case 'SHA-256':
           return 512;
         case 'SHA-384':
+
         case 'SHA-512':
           return 1024;
         case 'SHA3-256':
+
         case 'SHA3-384':
+
         case 'SHA3-512':
+
           throw lazyDOMException('Explicit algorithm length member is required', 'NotSupportedError');
       }
     }
@@ -66193,6 +70516,7 @@ const files = {
           throw lazyDOMException('Duplicate key operation', 'DataError');
         seen.add(op);
         const opMask = kUsageMasks[op];
+
         if (opMask === undefined)
           continue;
         keyOpsMask |= opMask;
@@ -66270,251 +70594,4849 @@ const files = {
       getOpenSSLSecLevel,
     };
   },
-  \"internal/crypto/hashnames\": function (module, exports, require, process, primordials, internalBinding) {
+}, {
+  \"internal/worker\": () => ({ ownsProcessState: true }),
+  \"internal/v8/startup_snapshot\": () => ({
+    namespace: { addSerializeCallback() {}, isBuildingSnapshot: () => false },
+  }),
+});
+
+module.exports = load(\"crypto\");
+"
+}
+
+pub fn crypto_binding() -> String {
+  "\"use strict\";
+
+// what node has in c++ for its crypto: the binding that the files in
+// lib/internal/crypto drive
+
+const internal = require(\"spark:internal\");
+const loop = require(\"spark:loop\");
+const { Buffer } = require(\"node:buffer\");
+// the script can change these
+const { from: toBuffer, alloc: emptyBuffer, concat: concatBytes, isEncoding } = Buffer;
+
+// ---- errors ----
+
+// the number, the name in an error's code and the name in its text of each part
+// of openssl
+const libraries = {
+  __proto__: null,
+  BN: [3, \"BN_\", \"bignum routines\"],
+  RSA: [4, \"RSA_\", \"rsa routines\"],
+  DH: [5, \"DH_\", \"Diffie-Hellman routines\"],
+  EVP: [6, \"EVP_\", \"digital envelope routines\"],
+  PEM: [9, \"PEM_\", \"PEM routines\"],
+  DSA: [10, \"DSA_\", \"dsa routines\"],
+  X509: [11, \"X509_\", \"x509 certificate routines\"],
+  ASN1: [13, \"ASN1_\", \"asn1 encoding routines\"],
+  CRYPTO: [15, \"CRYPTO_\", \"common libcrypto routines\"],
+  EC: [16, \"EC_\", \"elliptic curve routines\"],
+  SSL: [20, \"\", \"SSL routines\"],
+  PKCS12: [35, \"PKCS12_\", \"PKCS12 routines\"],
+  STORE: [44, \"OSSL_STORE_\", \"STORE routines\"],
+  PROV: [57, \"\", \"Provider routines\"],
+  DECODER: [60, \"\", \"DECODER routines\"],
+};
+
+function opensslText(library, number, reason) {
+  const [index, , name] = libraries[library];
+  const id = (index * 2 ** 23 + number).toString(16).toUpperCase().padStart(8, \"0\");
+  return `error:${id}:${name}::${reason}`;
+}
+
+// `stack` is what openssl says about the same failure, the last one first
+function opensslError(library, number, reason, stack, text = opensslText(library, number, reason)) {
+  const error = new Error(text);
+  if (stack !== undefined) error.opensslErrorStack = stack;
+  const [, prefix, name] = libraries[library];
+  error.library = name;
+  error.reason = reason;
+  const code = reason.replaceAll(\" \", \"_\").toUpperCase();
+  error.code = library === \"SSL\" ? `ERR_SSL_${code}` : `ERR_OSSL_${prefix}${code}`;
+  return error;
+}
+
+const unsupported = [\"DECODER\", 0x8010c, \"unsupported\"];
+const interrupted = [\"CRYPTO\", 0x80109, \"interrupted or cancelled\"];
+const badDecrypt = [\"PROV\", 0x64, \"bad decrypt\"];
+
+// the reasons that the natives give
+const reasons = {
+  __proto__: null,
+  \"operation not supported for this keytype\": [\"EVP\", 0x96],
+  \"invalid digest\": [\"PROV\", 0x7a],
+  \"digest not allowed\": [\"PROV\", 0xae],
+  \"invalid padding mode\": [\"PROV\", 0xa8],
+  \"illegal or unsupported padding mode\": [\"PROV\", 0xa5],
+  \"invalid salt length\": [\"PROV\", 0x70],
+  \"pss saltlen too small\": [\"PROV\", 0xac],
+  \"digest too big for rsa key\": [\"RSA\", 0x70],
+  \"data too large for key size\": [\"RSA\", 0x6e],
+  \"provider signature failure\": [\"EVP\", 0xea],
+};
+
+function failedCipher(reason, number) {
+  return opensslError(\"PROV\", number, reason, [opensslText(\"PROV\", number, reason)]);
+}
+
+function failedFor(reason) {
+  const [library, number] = reasons[reason];
+  const stack =
+    library === \"RSA\"
+      ? [
+          opensslText(\"EVP\", 0xea, \"provider signature failure\"),
+          opensslText(\"PROV\", 0x80004, \"RSA lib\"),
+        ]
+      : undefined;
+  return opensslError(library, number, reason, stack);
+}
+
+// node's own errors, the ones that it throws from c++
+const nodeErrors = {
+  __proto__: null,
+  ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS: [
+    Error,
+    \"The selected key encoding is incompatible with the key type\",
+  ],
+  ERR_CRYPTO_INITIALIZATION_FAILED: [Error, \"Initialization failed\"],
+  ERR_CRYPTO_INVALID_AUTH_TAG: [TypeError, \"Invalid authentication tag\"],
+  ERR_CRYPTO_INVALID_COUNTER: [TypeError, \"Invalid counter\"],
+  ERR_INVALID_ARG_TYPE: [TypeError, \"Invalid argument type\"],
+  ERR_CRYPTO_INVALID_CURVE: [TypeError, \"Invalid EC curve name\"],
+  ERR_CRYPTO_INVALID_DIGEST: [TypeError, \"Invalid digest\"],
+  ERR_CRYPTO_INVALID_IV: [TypeError, \"Invalid initialization vector\"],
+  ERR_CRYPTO_INVALID_JWK: [TypeError, \"Invalid JWK format\"],
+  ERR_CRYPTO_INVALID_KEYLEN: [RangeError, \"Invalid key length\"],
+  ERR_CRYPTO_INVALID_KEYPAIR: [RangeError, \"Invalid key pair\"],
+  ERR_CRYPTO_INVALID_KEYTYPE: [RangeError, \"Invalid key type\"],
+  ERR_CRYPTO_INVALID_MAC: [TypeError, \"Invalid MAC\"],
+  ERR_CRYPTO_INVALID_MESSAGELEN: [RangeError, \"Invalid message length\"],
+  ERR_CRYPTO_INVALID_SCRYPT_PARAMS: [RangeError, \"Invalid scrypt params\"],
+  ERR_CRYPTO_INVALID_STATE: [Error, \"Invalid state\"],
+  ERR_CRYPTO_JWK_UNSUPPORTED_CURVE: [Error, \"Unsupported JWK EC curve\"],
+  ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE: [Error, \"Unsupported JWK Key Type.\"],
+  ERR_CRYPTO_OPERATION_FAILED: [Error, \"Operation failed\"],
+  ERR_CRYPTO_UNKNOWN_CIPHER: [Error, \"Unknown cipher\"],
+  ERR_CRYPTO_UNKNOWN_DH_GROUP: [Error, \"Unknown DH group\"],
+  ERR_CRYPTO_UNSUPPORTED_OPERATION: [Error, \"Unsupported crypto operation\"],
+  ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH: [
+    RangeError, \"Input buffers must have the same byte length\",
+  ],
+  ERR_INVALID_ARG_VALUE: [TypeError, \"Invalid argument value\"],
+  ERR_INVALID_THIS: [TypeError, \"Value of \\\"this\\\" is the wrong type\"],
+  ERR_MISSING_ARGS: [TypeError, \"Missing arguments\"],
+  ERR_MISSING_PASSPHRASE: [TypeError, \"Passphrase required for encrypted key\"],
+  ERR_OSSL_EVP_INVALID_DIGEST: [Error, \"Invalid digest used\"],
+  ERR_OUT_OF_RANGE: [RangeError, \"value is out of range\"],
+};
+
+function nodeError(code, message) {
+  const [Base, usual] = nodeErrors[code];
+  const error = new Base(message ?? usual);
+  error.code = code;
+  return error;
+}
+
+// ---- bytes ----
+
+function isBytes(value) {
+  return ArrayBuffer.isView(value) || value instanceof ArrayBuffer || value instanceof SharedArrayBuffer;
+}
+
+// like node, read a string as utf8 if node doesn't know its encoding. The bytes
+// are a copy, so what happens to the script's own ones later doesn't matter
+function bytesOf(data, encoding) {
+  if (typeof data === \"string\") {
+    return toBuffer(data, isEncoding(encoding) ? encoding : \"utf8\");
+  }
+  return new Uint8Array(viewOf(data));
+}
+
+// like `subarray`, which would ask the script what kind of array to make
+function part(bytes, from, to = bytes.length) {
+  return new Uint8Array(bytes.buffer, bytes.byteOffset + from, to - from);
+}
+
+// what a view is of. The script can't change these answers
+const { getOwnPropertyDescriptor, getPrototypeOf } = Object;
+const placeIn = (prototype) => {
+  const names = [\"buffer\", \"byteOffset\", \"byteLength\"];
+  const getters = names.map((name) => getOwnPropertyDescriptor(prototype, name).get);
+  return (view) => getters.map((get) => Reflect.apply(get, view, []));
+};
+const typedArray = getPrototypeOf(Uint8Array.prototype);
+const typeName = getOwnPropertyDescriptor(typedArray, Symbol.toStringTag).get;
+const placeOfArray = placeIn(typedArray);
+const placeOfDataView = placeIn(DataView.prototype);
+const detached = getOwnPropertyDescriptor(ArrayBuffer.prototype, \"detached\").get;
+const isGone = (buffer) => buffer instanceof ArrayBuffer && Reflect.apply(detached, buffer, []);
+
+function viewOf(data) {
+  if (!ArrayBuffer.isView(data)) return new Uint8Array(isGone(data) ? 0 : data);
+  const isArray = Reflect.apply(typeName, data, []) !== undefined;
+  const place = (isArray ? placeOfArray : placeOfDataView)(data);
+  return isGone(place[0]) ? new Uint8Array(0) : new Uint8Array(...place);
+}
+
+// takes as long for every two of a size, so the time says nothing about them
+const isSame = (one, other) => one.length === other.length && native.isSame(one, other);
+
+function joined(chunks) {
+  if (chunks.length === 1) return chunks[0];
+  let size = 0;
+  for (const chunk of chunks) size += chunk.length;
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    all.set(chunk, at);
+    at += chunk.length;
+  }
+  return all;
+}
+
+// gives the bytes as a Buffer if node doesn't know the digest's encoding
+function encoded(bytes, encoding) {
+  const buffer = toBuffer(bytes);
+  return isEncoding(encoding) ? buffer.toString(encoding) : buffer;
+}
+
+// ---- fips ----
+
+// asking for it never fails, but there's no provider that has it, and so
+// nothing works until it's off again
+const fips = { isOn: 0, generation: 0n };
+
+const notProvided = (text) => opensslError(\"EVP\", 0x8010c, \"unsupported\", undefined, text);
+
+function checkFips() {
+  if (fips.isOn === 1) throw notProvided();
+}
+
+// ---- jobs ----
+
+const kCryptoJobAsync = 0;
+const kCryptoJobSync = 1;
+const kCryptoJobWebCrypto = 2;
+
+// a finished job's callback gets a turn of the loop to itself
+const finished = [];
+let waiting = 0;
+loop.addSource({
+  step() {
+    const next = finished.shift();
+    if (next === undefined) return false;
+    waiting--;
+    const prior = native.setContext(next.frame);
+    next.run();
+    native.setContext(prior);
+    return true;
+  },
+  wait: () => (finished.length > 0 ? 0 : -1),
+  alive: () => finished.length > 0,
+  resources: () => new Array(waiting).fill(\"CryptoJob\"),
+});
+
+// some work that node does on a thread
+class Job {
+  #mode;
+  #work;
+  #start;
+  #finish;
+
+  // `work` gives a value or throws
+  prepare(mode, work) {
+    this.#mode = mode;
+    this.#work = fips.isOn === 1 ? () => this.refuse() : work;
+  }
+
+  // what there is to say when nothing works
+  refuse() {
+    checkFips();
+  }
+
+  // the same for what the host does. `start` gives what it says or, if it's for
+  // later, a promise for that, and `finish` makes the value out of it
+  prepareSlow(mode, start, finish = (answer) => answer) {
+    this.prepare(mode, () => finish(start(false)));
+    if (fips.isOn === 1) return;
+    this.#start = () => start(true);
+    this.#finish = finish;
+  }
+
+  run() {
+    if (this.#mode === kCryptoJobSync) {
+      try {
+        return [undefined, this.#work()];
+      } catch (error) {
+        return [error, undefined];
+      }
+    }
+    if (this.#mode === kCryptoJobWebCrypto) {
+      return new Promise((resolve, reject) => {
+        this.#runLater((error, value) => {
+          if (error === undefined) settle(resolve, value);
+          else reject(operationError(error));
+        });
+      });
+    }
+    this.#runLater((error, value) => {
+      if (error === undefined) this.ondone(undefined, value);
+      else this.ondone(error);
+    });
+    return undefined;
+  }
+
+  #runLater(done) {
+    const frame = native.getContext();
+    waiting++;
+    const end = (...result) => finished.push({ frame, run: () => done(...result) });
+    const tell = (work) => {
+      let value;
+      try {
+        value = work();
+      } catch (error) {
+        end(error);
+        return;
+      }
+      end(undefined, value);
+    };
+    if (this.#start === undefined) {
+      tell(this.#work);
+      return;
+    }
+    let started;
+    try {
+      started = this.#start();
+    } catch (error) {
+      end(error);
+      return;
+    }
+    internal.whenDone(started, ({ answer }) => tell(() => this.#finish(answer)), end);
+  }
+}
+
+const operationError = (cause) =>
+  new DOMException(\"The operation failed for an operation-specific reason\", {
+    name: \"OperationError\",
+    cause,
+  });
+
+// a promise looks for a `then`, and that shouldn't find one that the script gave
+// every object
+function settle(resolve, value) {
+  const shadows = typeof value === \"object\" && value !== null && !Object.hasOwn(value, \"then\");
+  if (shadows) Object.defineProperty(value, \"then\", { value: undefined, configurable: true });
+  resolve(value);
+  if (shadows) delete value.then;
+}
+
+// ---- digests ----
+
+// openssl knows these, but not without its legacy provider
+const legacy = /^((rsa-)?(md4|mdc2)|md4withrsaencryption|whirlpool)$/i;
+
+// what's wrong with a digest that there isn't
+function noDigest(name, otherwise) {
+  return legacy.test(name) ? opensslError(\"EVP\", 0x8010c, \"unsupported\") : otherwise;
+}
+
+const digestSize = (name) => native.hash(name, new Uint8Array(0)).byteLength;
+
+// most digests are of little, which goes to the natives in one call
+const KEPT = 65536;
+
+// what a digest was given, up to KEPT bytes of it, and past that what the natives
+// have made of it so far
+class Given {
+  #name;
+  #key;
+  #chunks = [];
+  #size = 0;
+  #state;
+
+  constructor(name, key) {
+    this.#name = name;
+    this.#key = key;
+  }
+
+  copy() {
+    const copy = new Given(this.#name, this.#key);
+    copy.#chunks = [...this.#chunks];
+    copy.#size = this.#size;
+    copy.#state = this.#state;
+    return copy;
+  }
+
+  add(bytes) {
+    this.#chunks.push(bytes);
+    this.#size += bytes.length;
+    if (this.#size < KEPT) return;
+    this.#state = native.digestMore(this.#state, joined(this.#chunks), this.#name, this.#key);
+    this.#chunks = [];
+    this.#size = 0;
+  }
+
+  digest(length) {
+    const rest = joined(this.#chunks);
+    if (this.#state !== undefined) return native.digestEnd(this.#state, rest, length);
+    if (this.#key !== undefined) return native.hmac(this.#name, this.#key, rest);
+    return native.hash(this.#name, rest, length);
+  }
+}
+
+class Hash {
+  #name;
+  #length;
+  #given;
+
+  constructor(algorithm, length, id, cache, functionName, customization) {
+    const isCopy = algorithm instanceof Hash;
+    this.#name = isCopy ? algorithm.#name : algorithm;
+    this.#length = length;
+    this.#given = isCopy ? algorithm.#given.copy() : new Given(algorithm);
+    const unknown = () => new Error(\"Digest method not supported\");
+    checkFips();
+    if (!isDigest(this.#name)) throw noDigest(this.#name, unknown());
+    if (functionName !== undefined || customization !== undefined) throw unknown();
+    if (length !== undefined && !native.isXof(this.#name) && length !== digestSize(this.#name)) {
+      throw opensslError(\"EVP\", 0xb2, \"not XOF or invalid length\");
+    }
+  }
+
+  update(data, encoding) {
+    this.#given.add(bytesOf(data, encoding));
+    return true;
+  }
+
+  digest(encoding) {
+    return encoded(this.#given.digest(this.#length), encoding);
+  }
+}
+
+function isDigest(name) {
+  return native.hash(name, new Uint8Array(0)) !== undefined;
+}
+
+class Hmac {
+  #given;
+
+  init(name, key) {
+    key = secretOf(key);
+    checkFips();
+    if (native.hmac(name, key, new Uint8Array(0)) === undefined) {
+      if (native.isXof(name)) throw new Error(\"error:00000000:lib(0)::reason(0)\");
+      throw noDigest(name, nodeError(\"ERR_CRYPTO_INVALID_DIGEST\", `Invalid digest: ${name}`));
+    }
+    this.#given = new Given(name, key);
+  }
+
+  update(data, encoding) {
+    this.#given.add(bytesOf(data, encoding));
+    return true;
+  }
+
+  digest(encoding) {
+    return encoded(this.#given.digest(), encoding);
+  }
+}
+
+function oneShotDigest(
+  algorithm,
+  id,
+  cache,
+  input,
+  outputEncoding,
+  encodingId,
+  outputLength,
+  functionName,
+  customization,
+) {
+  checkFips();
+  if (!isDigest(algorithm)) {
+    throw noDigest(algorithm, new Error(`Digest method ${algorithm} is not supported`));
+  }
+  if (outputLength !== undefined && !native.isXof(algorithm) && outputLength !== digestSize(algorithm)) {
+    throw new Error(
+      `Output length ${outputLength} is invalid for ${algorithm}, which does not support XOF`,
+    );
+  }
+  if (functionName !== undefined || customization !== undefined) {
+    throw new Error(\"Digest options are not supported\");
+  }
+  return encoded(native.hash(algorithm, bytesOf(input, \"utf8\"), outputLength), outputEncoding);
+}
+
+// ---- random bytes ----
+
+const noRandom = () =>
+  opensslError(\"EVP\", 0x8010c, \"unsupported\", [
+    \"error:12000090:random number generator::unable to fetch drbg\",
+  ]);
+
+const random = (size, isLater) => (isLater ? native.randomLater(size) : native.random(size));
+
+function fill(target, offset, size) {
+  if (size === 0) return;
+  if (fips.isOn === 1) throw noRandom();
+  part(viewOf(target), offset, offset + size).set(new Uint8Array(random(size)));
+}
+
+class RandomBytesJob extends Job {
+  refuse() {
+    throw noRandom();
+  }
+
+  constructor(mode, target, offset, size) {
+    super();
+    if (size === 0) {
+      this.prepare(mode, () => fill(target, offset, size));
+      return;
+    }
+    this.prepareSlow(
+      mode,
+      (isLater) => random(size, isLater),
+      (bytes) => part(viewOf(target), offset, offset + size).set(new Uint8Array(bytes)),
+    );
+  }
+}
+
+// ---- keys ----
+
+const kKeyTypeSecret = 0;
+const kKeyTypePublic = 1;
+const kKeyTypePrivate = 2;
+
+const kKeyFormatDER = 0;
+const kKeyFormatPEM = 1;
+const kKeyFormatJWK = 2;
+const kKeyFormatRawPublic = 3;
+const kKeyFormatRawPrivate = 4;
+const kKeyFormatRawSeed = 5;
+const kKeyFormatStore = 6;
+
+const structures = [\"pkcs1\", \"pkcs8\", \"spki\", \"sec1\"];
+
+// a key. `bytes` are the secret, or the DER that the natives take for the rest
+class KeyData {
+  constructor(type, kind, bytes) {
+    this.type = type;
+    this.kind = kind;
+    this.bytes = bytes;
+    internal.transferable.shared.add(this);
+  }
+
+  static from([kind, der, isPrivate]) {
+    return new KeyData(isPrivate ? kKeyTypePrivate : kKeyTypePublic, kind, new Uint8Array(der));
+  }
+
+  get isPrivate() {
+    return this.type === kKeyTypePrivate;
+  }
+
+  // the public half, which a public key is already
+  get shown() {
+    if (!this.isPrivate) return this;
+    return (this.public ??= new KeyData(
+      kKeyTypePublic,
+      this.kind,
+      new Uint8Array(native.publicHalf(this.bytes)),
+    ));
+  }
+}
+
+function isRaw(format) {
+  return format === kKeyFormatRawPublic || format === kKeyFormatRawPrivate || format === kKeyFormatRawSeed;
+}
+
+// the same five arguments stand for a key everywhere: what holds it, and then
+// the format, the type, the password and the curve, if what holds it isn't a
+// key object
+function privateKeyOf(holder, format, type, password) {
+  if (holder instanceof KeyObjectHandle) return holder.data;
+  if (!isBytes(holder) && typeof holder !== \"string\") {
+    if (format === kKeyFormatJWK) return keyOfJwk(holder);
+    return storedKey(holder, password);
+  }
+  if (isRaw(format)) return keyOfRaw(...arguments);
+  return readPrivate(holder, format, type, password);
+}
+
+// openssl has loaders for what an address is of, and we have the one for files
+function storedKey({ uri, properties }, password) {
+  const noFile = systemText(\"ENOENT\");
+  const notStored = [\"STORE\", 0x8010c, \"unsupported\"];
+  const missing = (...rest) => opensslError(...notStored, [opensslText(...notStored), ...rest]);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(uri)) throw uri.includes(\"://\") ? missing() : missing(noFile);
+  if (/provider\\s*=(?!\\s*default\\b)/.test(properties ?? \"\")) throw missing();
+  let bytes;
+  try {
+    bytes = internal.find(\"fs\").readFileSync(uri);
+  } catch (error) {
+    if (error.code === \"EISDIR\") {
+      throw nodeError(
+        \"ERR_CRYPTO_OPERATION_FAILED\",
+        \"No private key found through the OpenSSL STORE loader\",
+      );
+    }
+    const text = systemText(error.code);
+    const failed = new Error(text);
+    failed.library = \"system library\";
+    failed.opensslErrorStack = [text];
+    throw failed;
+  }
+  const label = /-----BEGIN ([^-]*)-----/.exec(bytes.latin1Slice())?.[1];
+  if (label !== undefined && !label.endsWith(\"PRIVATE KEY\")) throw missing();
+  const isOld = label !== undefined && label !== \"ENCRYPTED PRIVATE KEY\";
+  const wrong = isOld ? [\"PEM\", 0x65, \"bad decrypt\"] : [\"PKCS12\", 0x74, \"pkcs12 cipherfinal error\"];
+  const ways =
+    label === undefined
+      ? [[kKeyFormatDER, structures.indexOf(\"pkcs8\")], [kKeyFormatDER, structures.indexOf(\"pkcs1\")]]
+      : [[kKeyFormatPEM]];
+  for (const [format, type] of ways) {
+    const read = native.readKey(
+      bytesOf(bytes),
+      true,
+      format === kKeyFormatPEM ? \"pem\" : structures[type],
+      password == null ? null : bytesOf(password),
+    );
+    if (typeof read !== \"string\") return KeyData.from(read);
+    if (read === \"needs password\") throw nodeError(\"ERR_MISSING_PASSPHRASE\");
+    if (read === \"bad decrypt\") {
+      throw opensslError(...wrong, [opensslText(...wrong), opensslText(...badDecrypt)]);
+    }
+  }
+  throw nodeError(
+    \"ERR_CRYPTO_OPERATION_FAILED\",
+    \"Failed to load private key through an OpenSSL STORE loader\",
+  );
+}
+
+function systemText(code) {
+  const number = -internal.errnoOf(code);
+  const text = internal.internalBinding(\"uv\").getErrorMessage(-number);
+  const id = (2 ** 31 + number).toString(16).toUpperCase();
+  return `error:${id}:system library::${text[0].toUpperCase()}${text.slice(1)}`;
+}
+
+function anyKeyOf(holder, format, type, password) {
+  if (holder instanceof KeyObjectHandle) return holder.data;
+  if (!isBytes(holder) && typeof holder !== \"string\") {
+    if (format === kKeyFormatJWK) return keyOfJwk(holder);
+    throw nodeError(
+      \"ERR_INVALID_ARG_VALUE\",
+      \"URLs for OpenSSL STORE loaders are only accepted for private keys\",
+    );
+  }
+  if (isRaw(format)) return keyOfRaw(...arguments);
+  const bytes = bytesOf(holder);
+  if (format === kKeyFormatPEM) {
+    const read = native.readKey(bytes, false, \"pem\", null);
+    if (typeof read !== \"string\") return KeyData.from(read);
+    if (read === \"unsupported\") return readPrivate(holder, format, type, password);
+    throw opensslError(\"ASN1\", 0xa8, \"wrong tag\", [
+      opensslText(...unsupported),
+      opensslText(\"ASN1\", 0x8010a, \"nested asn1 error\"),
+      opensslText(\"ASN1\", 0xa8, \"wrong tag\"),
+    ]);
+  }
+  const structure = structures[type];
+  if (structure === \"pkcs8\" || structure === \"sec1\" || (structure === \"pkcs1\" && looksPrivate(bytes))) {
+    return readPrivate(holder, format, type, password);
+  }
+  const read = native.readKey(bytes, false, structure, null);
+  if (typeof read !== \"string\") return KeyData.from(read);
+  const error = structure === \"pkcs1\" ? unsupported : [\"ASN1\", 0xa8, \"wrong tag\"];
+  throw opensslError(...error, [opensslText(...error)], \"Failed to read asymmetric key\");
+}
+
+// a private key starts with a version, and a public one with a larger number
+function looksPrivate(bytes) {
+  if (bytes.length < 2 || bytes[0] !== 0x30) return false;
+  const at = bytes[1] & 0x80 ? 2 + (bytes[1] & 0x7f) : 2;
+  return bytes[at] === 2 && bytes[at + 1] === 1 && bytes[at + 2] <= 1;
+}
+
+function readPrivate(holder, format, type, password) {
+  const bytes = bytesOf(holder);
+  const isPem = format === kKeyFormatPEM;
+  // openssl has room for this much of a password
+  const long = password != null && viewOf(password).length > 1024;
+  const given = password == null || long ? null : bytesOf(password);
+  const read = native.readKey(bytes, true, isPem ? \"pem\" : structures[type], given);
+  if (typeof read !== \"string\") return KeyData.from(read);
+  switch (read) {
+    case \"needs password\":
+      if (!isPem && !long) throw nodeError(\"ERR_MISSING_PASSPHRASE\");
+      throw opensslError(...interrupted, [
+        opensslText(\"PEM\", 0x68, \"bad password read\"),
+        opensslText(...interrupted),
+        opensslText(...interrupted),
+      ]);
+    case \"bad decrypt\":
+      throw opensslError(...badDecrypt, [
+        opensslText(\"PKCS12\", 0x74, \"pkcs12 cipherfinal error\"),
+        opensslText(...badDecrypt),
+      ]);
+    case \"unsupported\":
+      if (bytes.length === 0 && !isPem) break;
+      throw opensslError(...unsupported, [opensslText(...unsupported)]);
+    default:
+      if (bytes.length === 0) break;
+      throw opensslError(\"ASN1\", 0xa8, \"wrong tag\", [
+        opensslText(\"ASN1\", 0x8010a, \"nested asn1 error\"),
+        opensslText(\"ASN1\", 0xa8, \"wrong tag\"),
+      ]);
+  }
+  throw new Error(\"Failed to read private key\");
+}
+
+const edwardsKinds = [\"ed25519\", \"ed448\", \"x25519\", \"x448\"];
+const plainKinds = [\"rsa\", \"rsa-pss\", \"dsa\", \"dh\"];
+
+// the kinds that came with openssl 3.5, which the vm doesn't have
+const laterKinds = /^(ml-dsa-(44|65|87)|ml-kem-(512|768|1024)|slh-dsa-(sha2|shake)-(128|192|256)[fs])$/;
+
+function keyOfRaw(holder, format, kind, password, curve) {
+  if (kind !== \"ec\" && !edwardsKinds.includes(kind)) {
+    if (plainKinds.includes(kind)) throw nodeError(\"ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS\");
+    throw nodeError(
+      \"ERR_INVALID_ARG_VALUE\",
+      laterKinds.test(kind) ? \"Unsupported key type\" : `Invalid asymmetricKeyType: ${kind.split(\"\\0\")[0]}`,
+    );
+  }
+  if (format === kKeyFormatRawSeed) throw nodeError(\"ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS\");
+  if (kind === \"ec\" && native.curveName(curve) === null) throw nodeError(\"ERR_CRYPTO_INVALID_CURVE\");
+  const made = native.rawKey(kind, curve ?? \"\", bytesOf(holder), format === kKeyFormatRawPrivate);
+  if (made === null) throw nodeError(\"ERR_INVALID_ARG_VALUE\", \"Invalid key data\");
+  return KeyData.from(made);
+}
+
+const fromBase64url = (text) => toBuffer(text, \"base64url\");
+const toBase64url = (bytes) => toBuffer(bytes).toString(\"base64url\");
+
+const jwkCurves = { __proto__: null, prime256v1: \"P-256\", secp256k1: \"secp256k1\", secp384r1: \"P-384\", secp521r1: \"P-521\" };
+const jwkEdwards = { __proto__: null, ed25519: \"Ed25519\", ed448: \"Ed448\", x25519: \"X25519\", x448: \"X448\" };
+
+function keyOfJwk(jwk) {
+  const { kty } = jwk;
+  if (typeof kty !== \"string\") throw nodeError(\"ERR_CRYPTO_INVALID_JWK\");
+  switch (kty) {
+    case \"RSA\":
+      return rsaKeyOfJwk(jwk);
+    case \"EC\":
+      return ecKeyOfJwk(jwk);
+    case \"OKP\":
+      return edwardsKeyOfJwk(jwk);
+    case \"AKP\":
+      throw nodeError(\"ERR_CRYPTO_INVALID_JWK\", 'Unsupported JWK AKP \"alg\"');
+  }
+  throw nodeError(\"ERR_CRYPTO_INVALID_JWK\", `${kty} is not a supported JWK key type`);
+}
+
+function rsaKeyOfJwk(jwk) {
+  const invalid = () => nodeError(\"ERR_CRYPTO_INVALID_JWK\", \"Invalid JWK RSA key\");
+  const { n, e, d, oth } = jwk;
+  if (typeof n !== \"string\" || typeof e !== \"string\") throw invalid();
+  if (d !== undefined && typeof d !== \"string\") throw invalid();
+  const parts = [n, e];
+  if (d === undefined) {
+    if (oth !== undefined) throw invalid();
+  } else {
+    parts.push(d, jwk.p, jwk.q, jwk.dp, jwk.dq, jwk.qi);
+    if (oth !== undefined) {
+      if (!Array.isArray(oth) || oth.length === 0 || oth.length > 3) throw invalid();
+      for (const prime of oth) {
+        if (prime === null || typeof prime !== \"object\") throw invalid();
+        parts.push(prime.r, prime.d, prime.t);
+      }
+    }
+  }
+  if (!parts.every((part) => typeof part === \"string\")) throw invalid();
+  const made = native.rsaKey(...parts.map(fromBase64url));
+  if (made === null) throw invalid();
+  return KeyData.from(made);
+}
+
+function ecKeyOfJwk(jwk) {
+  const invalid = () => nodeError(\"ERR_CRYPTO_INVALID_JWK\", \"Invalid JWK EC key\");
+  const { crv } = jwk;
+  if (typeof crv !== \"string\") throw invalid();
+  if (native.curveName(crv) === null) throw nodeError(\"ERR_CRYPTO_INVALID_CURVE\");
+  const { x, y, d } = jwk;
+  if (typeof x !== \"string\" || typeof y !== \"string\") throw invalid();
+  if (d !== undefined && typeof d !== \"string\") throw invalid();
+  const made = native.ecKey(
+    crv,
+    fromBase64url(x),
+    fromBase64url(y),
+    d === undefined ? null : fromBase64url(d),
+  );
+  if (made === null) throw invalid();
+  return KeyData.from(made);
+}
+
+function edwardsKeyOfJwk(jwk) {
+  const invalid = () => nodeError(\"ERR_CRYPTO_INVALID_JWK\", \"Invalid JWK OKP key\");
+  const { crv, x, d } = jwk;
+  if (typeof crv !== \"string\" || typeof x !== \"string\") throw invalid();
+  if (d !== undefined && typeof d !== \"string\") throw invalid();
+  const kind = Object.keys(jwkEdwards).find((name) => jwkEdwards[name] === crv);
+  if (kind === undefined) throw invalid();
+  const shown = native.rawKey(kind, \"\", fromBase64url(x), false);
+  if (shown === null) throw invalid();
+  if (d === undefined) return KeyData.from(shown);
+  const made = native.rawKey(kind, \"\", fromBase64url(d), true);
+  if (made === null) throw invalid();
+  const key = KeyData.from(made);
+  if (!native.sameKey(key.bytes, true, shown[1], false)) throw invalid();
+  return key;
+}
+
+function jwkOf(data, target, takesPss) {
+  const define = (name, value) => {
+    Object.defineProperty(target, name, {
+      value: typeof value === \"string\" ? value : toBase64url(value),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  };
+  if (data.type === kKeyTypeSecret) {
+    define(\"kty\", \"oct\");
+    define(\"k\", data.bytes);
+    return target;
+  }
+  const { kind } = data;
+  const [name, ...parts] = native.keyParts(data.bytes, data.isPrivate);
+  if (kind === \"rsa\" || (kind === \"rsa-pss\" && takesPss)) {
+    define(\"kty\", \"RSA\");
+    [\"n\", \"e\", \"d\", \"p\", \"q\", \"dp\", \"dq\", \"qi\"].forEach((part, index) => {
+      if (index < parts.length) define(part, parts[index]);
+    });
+    if (parts.length > 8) {
+      const others = [];
+      for (let at = 8; at < parts.length; at += 3) {
+        const [r, d, t] = parts.slice(at, at + 3).map(toBase64url);
+        others.push({ r, d, t });
+      }
+      Object.defineProperty(target, \"oth\", {
+        value: others,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    return target;
+  }
+  if (kind === \"ec\") {
+    define(\"kty\", \"EC\");
+    define(\"x\", parts[0]);
+    define(\"y\", parts[1]);
+    const crv = jwkCurves[name];
+    if (crv === undefined) {
+      throw nodeError(\"ERR_CRYPTO_JWK_UNSUPPORTED_CURVE\", `Unsupported JWK EC curve: ${name}.`);
+    }
+    define(\"crv\", crv);
+    if (data.isPrivate) define(\"d\", parts[2]);
+    return target;
+  }
+  if (kind in jwkEdwards) {
+    define(\"kty\", \"OKP\");
+    define(\"crv\", jwkEdwards[kind]);
+    define(\"x\", parts[0]);
+    if (data.isPrivate) define(\"d\", parts[1]);
+    return target;
+  }
+  throw nodeError(\"ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE\");
+}
+
+function writeKey(data, format, type, cipher, password) {
+  const wantsPem = format === kKeyFormatPEM;
+  let random = null;
+  if (typeof cipher === \"string\") {
+    if (!native.isKeyCipher(cipher)) throw nodeError(\"ERR_CRYPTO_UNKNOWN_CIPHER\");
+    random = native.random(32);
+  }
+  const written = native.writeKey(
+    data.bytes,
+    data.isPrivate,
+    structures[type],
+    wantsPem,
+    random === null ? null : cipher,
+    random === null ? null : bytesOf(password),
+    random,
+  );
+  if (written === null) {
+    throw new Error(`Failed to encode ${data.isPrivate ? \"private\" : \"public\"} key`);
+  }
+  if (Array.isArray(written)) throw writeRefused(written[0], type);
+  return wantsPem ? written : toBuffer(written);
+}
+
+// each part of openssl has its own number for it
+function writeRefused(reason, type) {
+  if (reason === \"missing OID\") {
+    return structures[type] === \"sec1\"
+      ? opensslError(\"EC\", 0xa7, reason)
+      : opensslError(\"PROV\", 0xd1, reason);
+  }
+  if (reason !== \"unsupported cipher\") return opensslError(\"ASN1\", 0x6c, reason);
+  if (structures[type] === \"pkcs8\") return opensslError(\"EVP\", 0x6b, reason);
+  return opensslError(\"PEM\", 0x71, reason);
+}
+
+const incompatible = () => nodeError(\"ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS\");
+
+// what generateKeyPair gives for one half of a pair: a key object's handle, or
+// the key in the format that was asked for. A `format` of undefined is the first
+function encodeKey(data, format, type, cipher, password) {
+  if (format === undefined) return handleOf(data);
+  if (format === kKeyFormatJWK) return jwkOf(data, {}, false);
+  if (isRaw(format)) {
+    if (format === kKeyFormatRawSeed) throw incompatible();
+    if (data.kind === \"ec\" && !data.isPrivate) return pointOf(data, type);
+    return rawOf(data, data.isPrivate);
+  }
+  return writeKey(data, format, type, cipher, password);
+}
+
+function pointOf(data, form) {
+  const point = native.keyPoint(data.bytes, data.isPrivate, form);
+  if (point === null) {
+    throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Failed to export EC public key\");
+  }
+  return toBuffer(point);
+}
+
+function rawOf(data, isPrivate) {
+  const raw = native.rawHalf(data.bytes, data.isPrivate, isPrivate);
+  if (raw === null) throw incompatible();
+  return toBuffer(raw);
+}
+
+class KeyObjectHandle {
+  #data;
+
+  get data() {
+    return this.#data;
+  }
+
+  // gives the kind of key that it turned out to be if a jwk was read
+  init(type, holder, format, kind, password, curve) {
+    if (type === kKeyTypeSecret) {
+      if (format === kKeyFormatJWK) {
+        if (typeof holder.k !== \"string\") {
+          throw nodeError(\"ERR_CRYPTO_INVALID_JWK\", \"Invalid JWK secret key format\");
+        }
+        this.#data = new KeyData(type, undefined, new Uint8Array(fromBase64url(holder.k)));
+        return undefined;
+      }
+      this.#data = new KeyData(type, undefined, bytesOf(holder));
+      return undefined;
+    }
+    const read = type === kKeyTypePublic ? anyKeyOf : privateKeyOf;
+    const data = read(holder, format, kind, password, curve);
+    if (type === kKeyTypePrivate && !data.isPrivate) {
+      throw nodeError(\"ERR_CRYPTO_INVALID_JWK\", \"JWK does not contain private key material\");
+    }
+    this.#data = type === kKeyTypePublic ? data.shown : data;
+    return format === kKeyFormatJWK ? type : undefined;
+  }
+
+  static of(data) {
+    const handle = new KeyObjectHandle();
+    handle.#data = data;
+    return handle;
+  }
+
+  getKeyType() {
+    return this.#data.type;
+  }
+
+  getSymmetricKeySize() {
+    return this.#data.bytes.length;
+  }
+
+  getAsymmetricKeyType() {
+    // node has no name for these
+    return this.#data.kind === \"sm2\" ? undefined : this.#data.kind;
+  }
+
+  checkEcKeyData() {
+    return native.isSoundKey(this.#data.bytes, this.#data.isPrivate);
+  }
+
+  export(format, type, cipher, password) {
+    if (this.#data.type === kKeyTypeSecret) return toBuffer(this.#data.bytes);
+    return writeKey(this.#data, format, type, cipher, password);
+  }
+
+  exportJwk(target, takesPss) {
+    return jwkOf(this.#data, target, takesPss);
+  }
+
+  rawPublicKey() {
+    return rawOf(this.#data, false);
+  }
+
+  rawPrivateKey() {
+    if (this.#data.kind === \"ec\") throw incompatible();
+    return rawOf(this.#data, true);
+  }
+
+  rawSeed() {
+    throw incompatible();
+  }
+
+  exportECPublicRaw(form) {
+    if (this.#data.kind !== \"ec\") throw incompatible();
+    return pointOf(this.#data, form);
+  }
+
+  exportECPrivateRaw() {
+    if (this.#data.kind !== \"ec\") throw incompatible();
+    return rawOf(this.#data, true);
+  }
+
+  exportECPrivatePkcs8() {
+    return writeKey(this.#data, kKeyFormatDER, structures.indexOf(\"pkcs8\"));
+  }
+
+  keyDetail(target) {
+    const data = this.#data;
+    if (data.type === kKeyTypeSecret) {
+      target.length = data.bytes.length * 8;
+      return target;
+    }
+    if (edwardsKinds.includes(data.kind)) throw nodeError(\"ERR_CRYPTO_INVALID_KEYTYPE\");
+    const detail = native.keyDetail(data.bytes, data.isPrivate);
+    if (data.kind.startsWith(\"rsa\")) {
+      [target.modulusLength, target.publicExponent] = detail;
+      if (detail.length > 2) {
+        [, , target.hashAlgorithm, target.mgf1HashAlgorithm, target.saltLength] = detail;
+      }
+    } else if (data.kind === \"dsa\") {
+      [target.modulusLength, target.divisorLength] = detail;
+    } else if (data.kind === \"ec\" && detail[0] !== \"\") {
+      [target.namedCurve] = detail;
+    }
+    return target;
+  }
+
+  equals(other) {
+    const one = this.#data;
+    const two = other.#data;
+    if (one.type === kKeyTypeSecret) return isSame(one.bytes, two.bytes);
+    return native.sameKey(one.bytes, one.isPrivate, two.bytes, two.isPrivate);
+  }
+}
+
+const handleOf = KeyObjectHandle.of;
+
+// a secret key comes as its handle or as bytes
+function secretOf(key) {
+  return key instanceof KeyObjectHandle ? key.data.bytes : bytesOf(key);
+}
+
+// the c++ side of KeyObject, which only its handle can make
+class NativeKeyObject {
+  #handle;
+
+  constructor(handle) {
+    this.#handle = handle;
+  }
+
+  static is(value) {
+    return typeof value === \"object\" && value !== null && #handle in value;
+  }
+
+  static slots(key) {
+    if (!NativeKeyObject.is(key)) {
+      throw nodeError(\"ERR_INVALID_THIS\", 'Value of \"this\" must be of type KeyObject');
+    }
+    return [key.#handle.data.type, key.#handle];
+  }
+}
+
+class NativeCryptoKey {
+  #slots;
+
+  constructor(handle, algorithm, usages, extractable, second, seed) {
+    this.#slots = [handle.data.type, extractable === true, algorithm, usages, handle, second, seed];
+  }
+
+  static is(value) {
+    return typeof value === \"object\" && value !== null && #slots in value;
+  }
+
+  static slots(key) {
+    if (!NativeCryptoKey.is(key)) {
+      throw nodeError(\"ERR_INVALID_THIS\", 'Value of \"this\" must be of type CryptoKey');
+    }
+    return [...key.#slots];
+  }
+}
+
+// the classes that node makes out of those two. The ones for KeyObject are by
+// the type of key
+let keyObjects;
+let InternalCryptoKey;
+
+internal.transferable.copiers.push(
+  {
+    is: NativeKeyObject.is,
+    copy(key) {
+      const [type, handle] = NativeKeyObject.slots(key);
+      return new keyObjects[type](handle);
+    },
+  },
+  {
+    is: NativeCryptoKey.is,
+    copy(key) {
+      const [, extractable, algorithm, usages, handle, ...rest] = NativeCryptoKey.slots(key);
+      return new InternalCryptoKey(handle, algorithm, usages, extractable, ...rest);
+    },
+  },
+);
+
+function cryptoKeyOf(data, algorithm, usages, extractable) {
+  return new InternalCryptoKey(handleOf(data), algorithm, usages, extractable);
+}
+
+// ---- signatures ----
+
+const kSigEncDER = 0;
+const kSigEncP1363 = 1;
+const kSignJobModeSign = 0;
+const kSignJobModeVerify = 1;
+
+const oneShotKinds = [\"ed25519\", \"ed448\"];
+
+// what comes in the way when a context string goes with a signature
+function checkContext(context) {
+  if (context === undefined) return;
+  if (viewOf(context).length > 255) {
+    throw nodeError(\"ERR_OUT_OF_RANGE\", \"context string must be at most 255 bytes\");
+  }
+}
+
+// only a whole message is signed along with who signs it
+function sm2Scheme(data, digest, message, isOneShot) {
+  const prefix = isOneShot
+    ? new Uint8Array(native.sm2Identity(data.bytes, data.isPrivate))
+    : new Uint8Array(0);
+  const hashed = new Uint8Array(native.hash(digest, concatBytes([prefix, message])));
+  return { size: 0, args: [digest, 100, null, hashed] };
+}
+
+// what the natives need to sign or verify, from a key and node's options
+function schemeOf(data, digest, padding, salt, message, isOneShot = false) {
+  if (data.kind === \"sm2\") return sm2Scheme(data, digest ?? \"sm3\", message, isOneShot);
+  const [usual, size] = native.signingFacts(data.bytes, data.isPrivate);
+  const name = digest ?? usual;
+  const isPlain = oneShotKinds.includes(data.kind);
+  const hashed = isPlain || name === \"\" ? message : new Uint8Array(native.hash(name, message));
+  return { size, args: [name, padding ?? 0, salt ?? null, hashed] };
+}
+
+function signedWith(made, size, encoding) {
+  if (typeof made === \"string\") throw failedFor(made);
+  if (encoding !== kSigEncP1363 || size === 0) return made;
+  return native.convertSignature(size, made, true) ?? made;
+}
+
+function checkEncoding(encoding) {
+  if (encoding !== kSigEncDER && encoding !== kSigEncP1363) {
+    throw nodeError(\"ERR_OUT_OF_RANGE\", \"invalid signature encoding\");
+  }
+}
+
+// a message in pieces has its salt looked at before its digest
+function checkSalt(data, salt) {
+  if (data.kind !== \"rsa-pss\" || !(salt >= 0)) return;
+  const { saltLength } = handleOf(data).keyDetail({});
+  if (salt < saltLength) throw failedFor(\"pss saltlen too small\");
+}
+
+class SignBase {
+  #digest;
+  #chunks;
+
+  init(digest) {
+    checkFips();
+    if (!isDigest(digest)) throw noDigest(digest, nodeError(\"ERR_CRYPTO_INVALID_DIGEST\"));
+    this.#digest = digest;
+    this.#chunks = [];
+  }
+
+  update(data, encoding) {
+    if (this.#chunks === undefined) throw nodeError(\"ERR_CRYPTO_INVALID_STATE\", \"Not initialised\");
+    this.#chunks.push(bytesOf(data, encoding));
+  }
+
+  // the digest and the whole message, which only come once
+  finish() {
+    if (this.#chunks === undefined) throw nodeError(\"ERR_CRYPTO_INVALID_STATE\", \"Not initialised\");
+    const message = joined(this.#chunks);
+    this.#chunks = undefined;
+    return [this.#digest, message];
+  }
+}
+
+class Sign extends SignBase {
+  sign(holder, format, type, password, curve, padding, salt, encoding) {
+    const data = privateKeyOf(holder, format, type, password, curve);
+    if (oneShotKinds.includes(data.kind)) throw nodeError(\"ERR_CRYPTO_UNSUPPORTED_OPERATION\");
+    checkEncoding(encoding);
+    const [digest, message] = this.finish();
+    checkSalt(data, salt);
+    const { size, args } = schemeOf(data, digest, padding, salt, message);
+    return toBuffer(signedWith(native.sign(data.bytes, ...args), size, encoding));
+  }
+}
+
+class Verify extends SignBase {
+  verify(holder, format, type, password, curve, signature, padding, salt, encoding) {
+    const data = anyKeyOf(holder, format, type, password, curve).shown;
+    if (oneShotKinds.includes(data.kind)) throw nodeError(\"ERR_CRYPTO_UNSUPPORTED_OPERATION\");
+    checkEncoding(encoding);
+    const [digest, message] = this.finish();
+    const { size, args } = schemeOf(data, digest, padding, salt, message);
+    signature = bytesOf(signature);
+    if (encoding === kSigEncP1363 && size !== 0) {
+      signature = native.convertSignature(size, signature, false);
+      if (signature === null) throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Malformed signature\");
+    }
+    const verified = native.verify(data.bytes, ...args, signature);
+    if (verified === \"operation not supported for this keytype\") throw failedFor(verified);
+    return verified === true;
+  }
+}
+
+class SignJob extends Job {
+  constructor(
+    mode,
+    purpose,
+    holder,
+    format,
+    type,
+    password,
+    curve,
+    message,
+    digest,
+    salt,
+    padding,
+    encoding,
+    context,
+    signature,
+  ) {
+    super();
+    const signs = purpose === kSignJobModeSign;
+    const keyOf = signs ? privateKeyOf : anyKeyOf;
+    const data = keyOf(holder, format, type, password, curve);
+    message = bytesOf(message);
+    if (typeof digest === \"string\" && !isDigest(digest)) {
+      throw nodeError(\"ERR_CRYPTO_INVALID_DIGEST\", `Invalid digest: ${digest}`);
+    }
+    if (typeof encoding === \"number\") checkEncoding(encoding);
+    checkContext(context);
+    context = context === undefined ? new Uint8Array(0) : bytesOf(context);
+    signature = signs ? undefined : bytesOf(signature);
+    if (context.length > 0) {
+      this.prepare(mode, () => {
+        const made = signs
+          ? native.signInContext(data.bytes, context, message)
+          : native.verifyInContext(data.shown.bytes, context, message, signature);
+        if (made === null) {
+          throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Context parameter is unsupported\");
+        }
+        return made;
+      });
+      return;
+    }
+    const prepared = () => schemeOf(signs ? data : data.shown, digest, padding, salt, message, true);
+    if (signs) {
+      let size;
+      this.prepareSlow(
+        mode,
+        (isLater) => {
+          const scheme = prepared();
+          size = scheme.size;
+          const args = [data.bytes, ...scheme.args];
+          return isLater ? native.signLater(...args) : native.sign(...args);
+        },
+        (made) => signedWith(made, size, encoding),
+      );
+      return;
+    }
+    this.prepare(mode, () => {
+      const { size, args } = prepared();
+      let written = signature;
+      if (encoding === kSigEncP1363 && size !== 0) {
+        written = native.convertSignature(size, signature, false);
+        if (written === null) return false;
+      }
+      const verified = native.verify(data.shown.bytes, ...args, written);
+      if (typeof verified === \"string\") throw failedFor(verified);
+      return verified;
+    });
+  }
+}
+
+// ---- ciphers ----
+
+const noTagLength = -1;
+const unauthenticated = \"Unsupported state or unable to authenticate data\";
+
+function cipherInfo(name) {
+  const found = native.cipherInfo(name);
+  if (found === null) return null;
+  const [mode, label, number, keySize, blockSize, ivSize, whole] = found;
+  const hasTag =
+    label.endsWith(\"poly1305\") || [\"gcm\", \"ccm\", \"ocb\", \"siv\", \"gcm-siv\"].includes(mode);
+  return { mode, label, number, keySize, blockSize, ivSize, whole, hasTag };
+}
+
+function canHaveIv(info, size) {
+  switch (info.mode) {
+    case \"ccm\":
+      return size >= 7 && size <= 13;
+    case \"gcm\":
+      return size <= 128;
+    case \"ocb\":
+      return size > 0 && size < 16;
+    default:
+      return size === info.ivSize;
+  }
+}
+
+function canHaveTag({ mode }, size) {
+  switch (mode) {
+    case \"siv\":
+    case \"gcm-siv\":
+      return size === 16;
+    case \"gcm\":
+      return size === 4 || size === 8 || (size >= 12 && size <= 16);
+    case \"ccm\":
+      return size >= 4 && size <= 16 && size % 2 === 0;
+    case \"ocb\":
+      return size <= 16;
+    default:
+      return size > 0 && size <= 16;
+  }
+}
+
+class CipherBase {
+  #info;
+  #encrypts;
+  #name;
+  #key;
+  #iv;
+  // undefined once the last bytes are out
+  #state;
+  #variant = \"\";
+  #aad = [];
+  #tagSize = noTagLength;
+  #tag;
+  #largest = Infinity;
+  #started = false;
+  #failed = false;
+
+  constructor(encrypts, name, key, iv, tagLength, ctsMode, xtsStandard) {
+    const info = cipherInfo(name);
+    if (info === null) throw nodeError(\"ERR_CRYPTO_UNKNOWN_CIPHER\");
+    checkFips();
+    key = secretOf(key);
+    iv = iv === null ? new Uint8Array(0) : bytesOf(iv);
+    const given = iv.length;
+    if (given === 0 ? info.ivSize !== 0 : !info.hasTag && given !== info.ivSize) {
+      throw nodeError(\"ERR_CRYPTO_INVALID_IV\");
+    }
+    if (ctsMode !== undefined && !info.label.endsWith(\"-cts\")) {
+      throw nodeError(\"ERR_CRYPTO_UNSUPPORTED_OPERATION\", `${name} does not support the ctsMode option`);
+    }
+    if (xtsStandard !== undefined && info.label !== \"sm4-xts\") {
+      throw nodeError(\"ERR_CRYPTO_UNSUPPORTED_OPERATION\", `${name} does not support the xtsStandard option`);
+    }
+    if (info.hasTag) {
+      if (!canHaveIv(info, given)) throw nodeError(\"ERR_CRYPTO_INVALID_IV\");
+      if (info.mode === \"ccm\") {
+        this.#largest = given === 13 ? 65535 : given === 12 ? 16777215 : 2 ** 31 - 1;
+      }
+      if (tagLength === noTagLength) {
+        if (info.mode === \"ccm\" || info.mode === \"ocb\") {
+          throw nodeError(\"ERR_CRYPTO_INVALID_AUTH_TAG\", `authTagLength required for ${name}`);
+        }
+        tagLength = 16;
+      } else if (!canHaveTag(info, tagLength)) {
+        throw nodeError(\"ERR_CRYPTO_INVALID_AUTH_TAG\", `Invalid authentication tag length: ${tagLength}`);
+      }
+      this.#tagSize = tagLength;
+    }
+    if (key.length !== info.keySize) throw nodeError(\"ERR_CRYPTO_INVALID_KEYLEN\");
+    const half = key.length / 2;
+    if (info.mode === \"xts\" && isSame(part(key, 0, half), part(key, half))) {
+      if (encrypts) throw failedCipher(\"xts duplicated keys\", 0x95);
+    }
+    this.#info = info;
+    this.#encrypts = encrypts;
+    this.#name = name;
+    this.#key = key;
+    this.#iv = iv;
+    this.#variant = ctsMode ?? xtsStandard ?? \"\";
+    this.#state = info.whole ? null : native.cipherStart(name, key, iv, encrypts, tagLength);
+  }
+
+  // ccm wants to know the length of the message first
+  setAAD(aad, length) {
+    const { mode, hasTag, whole } = this.#info;
+    if (this.#state === undefined || !hasTag) return false;
+    if (mode === \"ccm\") {
+      if (length < 0) {
+        throw nodeError(\"ERR_MISSING_ARGS\", \"options.plaintextLength required for CCM mode with AAD\");
+      }
+      if (length > this.#largest) throw nodeError(\"ERR_CRYPTO_INVALID_MESSAGELEN\");
+    }
+    if (whole) {
+      if (this.#started || (mode === \"siv\" && this.#aad.length >= 126)) return false;
+      this.#aad.push(bytesOf(aad));
+      return true;
+    }
+    const state = native.cipherAad(this.#state, aad);
+    if (state === null) return false;
+    this.#state = state;
+    return true;
+  }
+
+  setAuthTag(tag) {
+    const { mode, hasTag } = this.#info;
+    if (this.#state === undefined || !hasTag || this.#encrypts || this.#tag !== undefined) return false;
+    if (this.#started && mode.endsWith(\"siv\")) return false;
+    const { length } = viewOf(tag);
+    if (length !== this.#tagSize) {
+      throw nodeError(\"ERR_CRYPTO_INVALID_AUTH_TAG\", `Invalid authentication tag length: ${length}`);
+    }
+    this.#tag = bytesOf(tag);
+    return true;
+  }
+
+  getAuthTag() {
+    if (this.#state !== undefined || !this.#encrypts || this.#tag === undefined) return undefined;
+    return toBuffer(this.#tag);
+  }
+
+  setAutoPadding(pads) {
+    if (this.#state === undefined) return false;
+    if (this.#state !== null) this.#state = native.cipherPadding(this.#state, pads);
+    return true;
+  }
+
+  update(data, encoding) {
+    // openssl counts in 32 bits, and adds up to a block
+    if (isBytes(data) && viewOf(data).length + 16 >= 2 ** 31) throw notNow();
+    data = bytesOf(data, encoding);
+    if (data.length > this.#largest) throw nodeError(\"ERR_CRYPTO_INVALID_MESSAGELEN\");
+    if (this.#state === undefined || this.#tagSize === 0) throw notNow();
+    if (this.#info.whole) return this.#updateWhole(data);
+    const [state, out] = native.cipherUpdate(this.#state, data);
+    this.#state = state;
+    return toBuffer(out);
+  }
+
+  #updateWhole(data) {
+    if (this.#started) throw notNow();
+    const { mode, hasTag, label } = this.#info;
+    if (this.#encrypts ? mode === \"ccm\" && data.length === 0 : mode === \"ccm\" && data.length === 0 && this.#tag === undefined) {
+      return emptyBuffer(0);
+    }
+    const made = this.#whole(data);
+    if (made === null) {
+      if (!hasTag) throw notNow();
+      // it only comes out at the end that the tag was wrong
+      this.#started = true;
+      this.#failed = true;
+      return emptyBuffer(0);
+    }
+    this.#started = true;
+    if (this.#encrypts && hasTag) this.#tag = new Uint8Array(made[1]);
+    return toBuffer(made[0]);
+  }
+
+  #whole(data) {
+    if (this.#info.hasTag && !this.#encrypts && this.#tag === undefined) return null;
+    return native.cipherWhole(
+      this.#name,
+      this.#key,
+      this.#iv,
+      this.#encrypts,
+      data,
+      this.#tag ?? new Uint8Array(0),
+      Math.max(this.#tagSize, 0),
+      this.#variant,
+      this.#info.label.includes(\"3des\") && this.#encrypts ? native.random(8) : new Uint8Array(0),
+      ...this.#aad,
+    );
+  }
+
+  final() {
+    if (this.#state === undefined) throw nodeError(\"ERR_CRYPTO_INVALID_STATE\");
+    const { hasTag, whole, mode } = this.#info;
+    const state = this.#state;
+    this.#state = undefined;
+    const fail = () => new Error(hasTag ? unauthenticated : \"Unsupported state\");
+    if (whole) {
+      if (!this.#started && mode === \"ccm\" && this.#encrypts) {
+        this.#tag = new Uint8Array(this.#whole(new Uint8Array(0))[1]);
+      } else if (!this.#started || this.#failed) {
+        throw fail();
+      }
+      return emptyBuffer(0);
+    }
+    const ended = native.cipherFinish(state);
+    if (ended === \"bad decrypt\") throw failedCipher(ended, 0x64);
+    if (ended === \"wrong final block length\") throw failedCipher(ended, 0x6b);
+    const [rest, tag] = ended;
+    if (!hasTag) return toBuffer(rest);
+    const own = new Uint8Array(tag, 0, this.#tagSize);
+    if (this.#encrypts) this.#tag = own;
+    else if (this.#tag === undefined || !isSame(own, this.#tag)) throw fail();
+    return toBuffer(rest);
+  }
+}
+
+// everything in one go. Gives the message and the tag, or null if the message
+// can't be one
+function runCipher(name, key, iv, encrypts, data, tagSize, tag, aad) {
+  const size = tagSize === 0 ? noTagLength : tagSize;
+  const isWhole = cipherInfo(name).whole;
+  const empty = new Uint8Array(0);
+  if (isWhole) {
+    const more = aad === undefined ? [] : [aad];
+    return native.cipherWhole(name, key, iv, encrypts, data, tag ?? empty, tagSize, \"\", empty, ...more);
+  }
+  let state = native.cipherStart(name, key, iv, encrypts, size);
+  if (state !== null && aad !== undefined) state = native.cipherAad(state, aad);
+  if (state === null) return null;
+  const [next, out] = native.cipherUpdate(state, data);
+  const ended = native.cipherFinish(next);
+  if (typeof ended === \"string\") return null;
+  const [rest, made] = ended;
+  if (tag !== undefined && !isSame(new Uint8Array(made, 0, tagSize), tag)) return null;
+  return [joined([new Uint8Array(out), new Uint8Array(rest)]).buffer, made];
+}
+
+const notNow = () => new Error(\"Trying to add data in unsupported state\");
+
+function getCipherInfo(name, keyLength, ivLength) {
+  const info = cipherInfo(name);
+  if (info === null) return undefined;
+  if (keyLength !== undefined && keyLength !== info.keySize) return undefined;
+  if (ivLength !== undefined) {
+    if (info.mode === \"gcm\") {
+      // any length will do
+    } else if (!canHaveIv(info, ivLength)) return undefined;
+  }
+  const iv = ivLength ?? info.ivSize;
+  const about = { __proto__: null, mode: info.mode, name: info.label };
+  if (info.number !== 0) about.nid = info.number;
+  about.keyLength = info.keySize;
+  if (info.mode !== \"stream\") about.blockSize = info.blockSize;
+  if (iv !== 0) about.ivLength = iv;
+  return about;
+}
+
+// ---- the binding ----
+
+function notHere(what) {
+  const { codes } = internal.load(\"internal/errors\");
+  return new codes.ERR_METHOD_NOT_IMPLEMENTED(what);
+}
+
+const binding = {
+  Hash,
+  Hmac,
+  oneShotDigest,
+  RandomBytesJob,
+  kCryptoJobAsync,
+  kCryptoJobSync,
+  kCryptoJobWebCrypto,
+  randomFillSync: fill,
+  secureBuffer: (size) => new Uint8Array(size),
+  timingSafeEqual(a, b) {
+    [a, b].forEach((data, at) => {
+      if (isBytes(data)) return;
+      const expected = \"an instance of ArrayBuffer, Buffer, TypedArray, or DataView\";
+      throw nodeError(\"ERR_INVALID_ARG_TYPE\", `The \"buf${at + 1}\" argument must be ${expected}.`);
+    });
+    const [one, other] = [viewOf(a), viewOf(b)];
+    if (one.length === other.length) return isSame(one, other);
+    throw nodeError(\"ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH\");
+  },
+
+  KeyObjectHandle,
+  createNativeKeyObjectClass(define) {
+    const classes = define(NativeKeyObject);
+    keyObjects = classes.slice(1, 4);
+    return classes;
+  },
+  getKeyObjectSlots: NativeKeyObject.slots,
+  isKeyObject: NativeKeyObject.is,
+  createCryptoKeyClass(define) {
+    const classes = define(NativeCryptoKey);
+    [, InternalCryptoKey] = classes;
+    return classes;
+  },
+  getCryptoKeySlots: NativeCryptoKey.slots,
+  isCryptoKey: NativeCryptoKey.is,
+  kKeyTypeSecret,
+  kKeyTypePublic,
+  kKeyTypePrivate,
+  kKeyFormatDER,
+  kKeyFormatPEM,
+  kKeyFormatJWK,
+  kKeyFormatRawPublic,
+  kKeyFormatRawPrivate,
+  kKeyFormatRawSeed,
+  kKeyFormatStore,
+  kKeyEncodingPKCS1: 0,
+  kKeyEncodingPKCS8: 1,
+  kKeyEncodingSPKI: 2,
+  kKeyEncodingSEC1: 3,
+
+  Sign,
+  Verify,
+  SignJob,
+  kSigEncDER,
+  kSigEncP1363,
+  kSignJobModeSign,
+  kSignJobModeVerify,
+  RSA_PKCS1_PSS_PADDING: 6,
+
+  parsePKCS12() {
+    const { codes } = internal.load(\"internal/errors\");
+    throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"crypto.parsePKCS12\");
+  },
+  getHashes: () => (fips.isOn === 1 ? [] : native.hashes()),
+  getCachedAliases: () => ({}),
+  getCachedMacAliases: () => ({}),
+  CipherBase,
+  getCipherInfo,
+  getCiphers: () => (fips.isOn === 1 ? [] : native.ciphers()),
+  getCurves: () => (fips.isOn === 1 ? [] : native.curves()),
+  secureHeapUsed: () => undefined,
+  getOpenSSLSecLevelCrypto: () => 2,
+  testFipsCrypto: () => 0,
+  getFipsCrypto: () => fips.isOn,
+  getFipsCryptoGeneration: () => fips.generation,
+  setFipsCrypto(value) {
+    const isOn = value ? 1 : 0;
+    if (isOn !== fips.isOn) fips.generation += 1n;
+    fips.isOn = isOn;
+  },
+  isKeyAlgorithmAvailable: (name) => !laterKinds.test(name.toLowerCase()),
+};
+
+internal.addBinding(\"crypto\", () => binding);
+
+module.exports = {
+  binding,
+  opensslError,
+  opensslText,
+  nodeError,
+  bytesOf,
+  viewOf,
+  part,
+  Job,
+  KeyData,
+  anyKeyOf,
+  privateKeyOf,
+  secretOf,
+  encodeKey,
+  handleOf,
+  cryptoKeyOf,
+  isDigest,
+  isXof: (name) => typeof name === \"string\" && native.isXof(name),
+  digestSize,
+  noDigest,
+  isKeyCipher: (name) => native.isKeyCipher(name),
+  isSame,
+  curveName: (name) => native.curveName(name),
+  pointAs: (curve, point, form) => native.convertPoint(curve, point, form),
+  random,
+  runCipher,
+};
+"
+}
+
+pub fn crypto_jobs() -> String {
+  "\"use strict\";
+
+// the rest of what node has in c++ for its crypto: making keys and primes,
+// agreeing on secrets, encrypting with rsa, and keys out of passwords
+
+const { Buffer } = require(\"node:buffer\");
+// the script can change these
+const { from: toBuffer, alloc: emptyBuffer, compare: compareBytes, concat: concatBytes } = Buffer;
+const {
+  binding,
+  bytesOf,
+  viewOf,
+  part,
+  nodeError,
+  opensslError,
+  opensslText,
+  Job,
+  KeyData,
+  anyKeyOf,
+  privateKeyOf,
+  secretOf,
+  encodeKey,
+  handleOf,
+  cryptoKeyOf,
+  isDigest,
+  isXof,
+  digestSize,
+  noDigest,
+  isKeyCipher,
+  isSame,
+  curveName,
+  pointAs,
+  random,
+  runCipher,
+} = require(\"spark:crypto_binding\");
+
+const { kCryptoJobWebCrypto, kKeyTypePrivate } = binding;
+
+const isText = (value) => typeof value === \"string\";
+const buffer = (bytes) => toBuffer(bytes);
+
+// a whole number that fits in 32 bits, as bytes
+function smallNumber(number) {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, number);
+  return bytes;
+}
+
+// how many bits a number has that comes as bytes
+function bitSize(bytes) {
+  const first = bytes.findIndex((byte) => byte !== 0);
+  if (first < 0) return 0;
+  return (bytes.length - first) * 8 - Math.clz32(bytes[first]) + 24;
+}
+
+// less than 0 if the first number is smaller
+function compareNumbers(one, other) {
+  const size = Math.max(one.length, other.length);
+  const padded = (bytes) => concatBytes([new Uint8Array(size - bytes.length), bytes]);
+  return compareBytes(padded(one), padded(other));
+}
+
+// ---- new keys ----
+
+const reasons = {
+  __proto__: null,
+  \"key size too small\": [\"PROV\", 0xab],
+  \"pub exponent out of range\": [\"RSA\", 0xb2],
+  \"provider keymgmt failure\": [\"EVP\", 0xe9],
+  \"bad ffc parameters\": [\"DSA\", 0x72],
+  \"modulus too small\": [\"DH\", 0x7e],
+  \"bad generator\": [\"DH\", 0x65],
+  \"missing OID\": [\"PROV\", 0xd1],
+  \"failed during derivation\": [\"PROV\", 0xa4],
+  \"operation not supported for this keytype\": [\"EVP\", 0x96],
+  \"mismatching domain parameters\": [\"PROV\", 0xcb],
+  \"bits too small\": [\"BN\", 0x76],
+};
+
+function errorFor(reason, otherwise) {
+  if (!(reason in reasons)) return otherwise();
+  const [library, number] = reasons[reason];
+  const stack =
+    reason === \"bad generator\"
+      ? [\"error:02880003:Diffie-Hellman routines::BN lib\"]
+      : undefined;
+  return opensslError(library, number, reason, stack);
+}
+
+// gives the bytes that a native made, or throws openssl's reason
+function made(answer, otherwise) {
+  if (isText(answer)) throw errorFor(answer, otherwise);
+  return answer;
+}
+
+const notMade = () => new Error(\"Key generation job failed\");
+
+const keyOf = (kind, der) => new KeyData(kKeyTypePrivate, kind, new Uint8Array(made(der, notMade)));
+
+// makes a key out of a recipe, which is what the native takes. What comes after
+// it says how to give both halves back
+class KeyPairJob extends Job {
+  plan(mode, kind, recipe, rest, checked = () => undefined) {
+    let give;
+    if (mode === kCryptoJobWebCrypto) {
+      const [algorithm, publicUsages, privateUsages, extractable] = rest;
+      give = (data) => ({
+        publicKey: cryptoKeyOf(data.shown, algorithm, publicUsages, true),
+        privateKey: cryptoKeyOf(data, algorithm, privateUsages, extractable),
+      });
+    } else {
+      const [publicFormat, publicType, privateFormat, privateType, cipher, password] = rest;
+      if (isText(cipher) && !isKeyCipher(cipher)) throw nodeError(\"ERR_CRYPTO_UNKNOWN_CIPHER\");
+      give = (data) => [
+        encodeKey(data.shown, publicFormat, publicType),
+        encodeKey(data, privateFormat, privateType, cipher, password),
+      ];
+    }
+    this.prepareSlow(
+      mode,
+      (isLater) => {
+        checked();
+        return isLater ? native.makeKeyLater(...recipe) : native.makeKey(...recipe);
+      },
+      (der) => give(keyOf(kind, der)),
+    );
+  }
+}
+
+const kKeyVariantRSA_SSA_PKCS1_v1_5 = 0;
+const kKeyVariantRSA_PSS = 1;
+const kKeyVariantRSA_OAEP = 2;
+
+class RsaKeyPairGenJob extends KeyPairJob {
+  constructor(mode, variant, bits, exponent, ...rest) {
+    super();
+    if (variant !== kKeyVariantRSA_PSS) {
+      this.plan(mode, \"rsa\", [\"rsa\", bits, exponent], rest, () => checkExponent(bits, exponent));
+      return;
+    }
+    let [hash, mgfHash, salt] = rest;
+    if (hash !== undefined && !isDigest(hash)) {
+      throw nodeError(\"ERR_CRYPTO_INVALID_DIGEST\", `Invalid digest: ${hash}`);
+    }
+    if (mgfHash !== undefined && !isDigest(mgfHash)) {
+      throw nodeError(\"ERR_CRYPTO_INVALID_DIGEST\", `Invalid MGF1 digest: ${mgfHash}`);
+    }
+    if (salt < 0) throw nodeError(\"ERR_OUT_OF_RANGE\", \"salt length is out of range\");
+    const limits = [];
+    if (hash !== undefined || mgfHash !== undefined || salt !== undefined) {
+      salt ??= hash === undefined ? 20 : digestSize(hash);
+      limits.push(hash ?? \"sha1\", mgfHash ?? hash ?? \"sha1\", salt);
+    }
+    this.plan(mode, \"rsa-pss\", [\"rsa-pss\", bits, exponent, ...limits], rest.slice(3), () => {
+      // openssl has to have a number for it
+      if ([hash, mgfHash].some((name) => name !== undefined && !native.hasNumber(name))) {
+        throw notMade();
+      }
+      if ([hash, mgfHash].some((name) => isXof(name))) {
+        throw new Error(\"Failed to encode public key\");
+      }
+      checkExponent(bits, exponent);
+    });
+  }
+}
+
+function checkExponent(bits, exponent) {
+  if (bits >= 512 && exponent === 0) throw notMade();
+}
+
+class DsaKeyPairGenJob extends KeyPairJob {
+  constructor(mode, bits, divisor, ...rest) {
+    super();
+    this.plan(mode, \"dsa\", divisor <= 0 ? [\"dsa\", bits] : [\"dsa\", bits, divisor], rest);
+  }
+}
+
+const OPENSSL_EC_EXPLICIT_CURVE = 0;
+const OPENSSL_EC_NAMED_CURVE = 1;
+
+const edwardsCurves = { __proto__: null, Ed25519: \"ed25519\", Ed448: \"ed448\", X25519: \"x25519\", X448: \"x448\" };
+
+class EcKeyPairGenJob extends KeyPairJob {
+  constructor(mode, curve, encoding, ...rest) {
+    super();
+    const edwards = edwardsCurves[curve];
+    if (edwards !== undefined) {
+      this.plan(mode, edwards, [edwards], rest);
+      return;
+    }
+    if (curveName(curve) === null) throw nodeError(\"ERR_CRYPTO_INVALID_CURVE\");
+    encoding ??= OPENSSL_EC_NAMED_CURVE;
+    if (encoding !== OPENSSL_EC_NAMED_CURVE && encoding !== OPENSSL_EC_EXPLICIT_CURVE) {
+      throw nodeError(\"ERR_OUT_OF_RANGE\", \"Invalid param_encoding specified\");
+    }
+    this.plan(mode, \"ec\", [\"ec\", curve, encoding === OPENSSL_EC_EXPLICIT_CURVE], rest);
+  }
+}
+
+class DhKeyPairGenJob extends KeyPairJob {
+  constructor(mode, prime, ...rest) {
+    super();
+    if (isText(prime)) {
+      this.plan(mode, \"dh\", [\"dh\", groupPrime(prime), smallNumber(2)], rest);
+      return;
+    }
+    const generator = smallNumber(rest.shift());
+    if (typeof prime === \"number\") {
+      if (prime < 0) throw nodeError(\"ERR_OUT_OF_RANGE\", \"Invalid prime size\");
+      this.plan(mode, \"dh\", [\"dh\", prime, generator], rest);
+      return;
+    }
+    this.plan(mode, \"dh\", [\"dh\", bytesOf(prime), generator], rest);
+  }
+}
+
+const namedKinds = [\"ed25519\", \"ed448\", \"x25519\", \"x448\"];
+
+class NamedKeyPairGenJob extends KeyPairJob {
+  constructor(mode, name, ...rest) {
+    super();
+    const kind = mode === kCryptoJobWebCrypto ? name.toLowerCase() : name;
+    if (!namedKinds.includes(kind)) {
+      throw nodeError(
+        \"ERR_INVALID_ARG_VALUE\",
+        `The argument 'type' must be a supported key type. Received '${name}'`,
+      );
+    }
+    this.plan(mode, kind, [kind], rest);
+  }
+}
+
+class SecretKeyGenJob extends Job {
+  constructor(mode, bits, algorithm, usages, extractable) {
+    super();
+    const forWeb = mode === kCryptoJobWebCrypto;
+    const size = forWeb ? Math.ceil(bits / 8) : Math.floor(bits / 8);
+    const give = (bytes) => {
+      bytes = new Uint8Array(bytes);
+      if (forWeb && bits % 8 !== 0) bytes[size - 1] &= 0xff << (8 - (bits % 8));
+      const data = new KeyData(binding.kKeyTypeSecret, undefined, bytes);
+      return forWeb ? cryptoKeyOf(data, algorithm, usages, extractable) : handleOf(data);
+    };
+    this.prepareSlow(mode, (isLater) => random(size, isLater), give);
+  }
+}
+
+// ---- primes ----
+
+class RandomPrimeJob extends Job {
+  constructor(mode, bits, safe, add, rem) {
+    super();
+    add = add === undefined ? null : bytesOf(add);
+    rem = rem === undefined ? null : bytesOf(rem);
+    if (add !== null) {
+      if (bitSize(add) > bits) throw nodeError(\"ERR_OUT_OF_RANGE\", \"invalid options.add\");
+      if (rem !== null && compareNumbers(add, rem) <= 0) {
+        throw nodeError(\"ERR_OUT_OF_RANGE\", \"invalid options.rem\");
+      }
+    }
+    const notDerived = () => nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Deriving bits failed\");
+    const args = [bits, safe, add, rem];
+    this.prepareSlow(
+      mode,
+      (isLater) => (isLater ? native.makePrimeLater(...args) : native.makePrime(...args)),
+      (prime) => made(prime, notDerived),
+    );
+  }
+}
+
+class CheckPrimeJob extends Job {
+  constructor(mode, candidate, checks) {
+    super();
+    candidate = bytesOf(candidate);
+    // as much as openssl lets a number have
+    if (candidate.length > 2 ** 26 - 8) throw opensslError(\"BN\", 0x72, \"bignum too long\");
+    const rounds = Math.max(checks, bitSize(candidate) > 2048 ? 128 : 64);
+    this.prepare(mode, () => native.isPrime(candidate, rounds));
+  }
+}
+
+// ---- Diffie-Hellman ----
+
+function groupPrime(name) {
+  const prime = native.dhPrime(name.toLowerCase());
+  if (prime === null) throw nodeError(\"ERR_CRYPTO_UNKNOWN_DH_GROUP\");
+  return new Uint8Array(prime);
+}
+
+// what both classes do once they have a prime and a generator
+class DhExchange {
+  #prime;
+  #generator;
+  #public;
+  #private;
+
+  constructor(prime, generator) {
+    this.#prime = prime;
+    this.#generator = generator;
+    const check = () => native.dhCheck(this.#prime, this.#generator);
+    Object.defineProperty(this, \"verifyError\", { get: check, enumerable: true });
+  }
+
+  getPrime() {
+    return trimmed(this.#prime);
+  }
+
+  getGenerator() {
+    return trimmed(this.#generator);
+  }
+
+  generateKeys() {
+    if (this.#private !== undefined) {
+      const shown = native.dhPublic(this.#prime, this.#generator, this.#private);
+      if (shown === null) throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Key generation failed\");
+      this.#public = new Uint8Array(shown);
+      return buffer(this.#public);
+    }
+    const der = native.makeKey(\"dh\", this.#prime, this.#generator);
+    if (isText(der)) throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Key generation failed\");
+    const [hidden, shown] = native.dhNumbers(new Uint8Array(der));
+    this.#private = new Uint8Array(hidden);
+    this.#public = new Uint8Array(shown);
+    return buffer(this.#public);
+  }
+
+  computeSecret(peer) {
+    peer = bytesOf(peer);
+    const secret = native.dhSecret(
+      this.#prime,
+      this.#generator,
+      this.#private ?? new Uint8Array(0),
+      peer,
+    );
+    switch (secret) {
+      case \"too small\":
+      case \"too large\":
+        throw nodeError(\"ERR_CRYPTO_INVALID_KEYLEN\", `Supplied key is ${secret}`);
+      case \"invalid\":
+        throw nodeError(\"ERR_CRYPTO_INVALID_KEYTYPE\", \"Supplied key is invalid\");
+    }
+    if (isText(secret) || this.#private === undefined) {
+      throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Failed to compute shared secret\");
+    }
+    return buffer(secret);
+  }
+
+  getPublicKey() {
+    if (this.#public === undefined) throw missingKey(\"public\");
+    return trimmed(this.#public);
+  }
+
+  getPrivateKey() {
+    if (this.#private === undefined) throw missingKey(\"private\");
+    return trimmed(this.#private);
+  }
+
+  setPublicKey(key) {
+    this.#public = bytesOf(key);
+  }
+
+  setPrivateKey(key) {
+    this.#private = bytesOf(key);
+  }
+}
+
+const missingKey = (which) =>
+  nodeError(\"ERR_CRYPTO_INVALID_STATE\", `No ${which} key - did you forget to generate one?`);
+
+// a number without the zeros before it
+function trimmed(bytes) {
+  const first = bytes.findIndex((byte) => byte !== 0);
+  return first < 0 ? emptyBuffer(0) : buffer(part(bytes, first));
+}
+
+const badGenerator = () => opensslError(\"DH\", 0x65, \"bad generator\");
+
+class DiffieHellman extends DhExchange {
+  constructor(...args) {
+    if (args.length !== 2) {
+      throw nodeError(\"ERR_MISSING_ARGS\", \"Constructor must have two arguments\");
+    }
+    const [prime, generator] = args;
+    super(...(typeof prime === \"number\" ? newGroup(prime, generator) : ownGroup(prime, generator)));
+  }
+}
+
+function newGroup(bits, generator) {
+  if (bits < 2) throw opensslError(\"DH\", 0x7e, \"modulus too small\");
+  if (typeof generator !== \"number\") {
+    throw nodeError(\"ERR_INVALID_ARG_TYPE\", \"Second argument must be an int32\");
+  }
+  if (generator < 2) throw badGenerator();
+  const [add, rem] = generator === 2 ? [24, 23] : generator === 5 ? [60, 59] : [12, 11];
+  const prime =
+    bits >= 512 && bits <= 10000
+      ? native.makePrime(bits, true, smallNumber(add), smallNumber(rem))
+      : \"modulus too small\";
+  if (isText(prime)) throw nodeError(\"ERR_INVALID_ARG_VALUE\", \"Invalid DH parameters\");
+  return [new Uint8Array(prime), smallNumber(generator)];
+}
+
+function ownGroup(prime, generator) {
+  prime = bytesOf(prime);
+  if (typeof generator === \"number\") {
+    if (generator < 2) throw badGenerator();
+    generator = smallNumber(generator);
+  } else {
+    generator = bytesOf(generator);
+    if (bitSize(generator) < 2) throw badGenerator();
+  }
+  if (bitSize(prime) >= 512 && compareNumbers(generator, prime) >= 0) throw badGenerator();
+  return [prime, generator];
+}
+
+class DiffieHellmanGroup extends DhExchange {
+  constructor(name) {
+    super(groupPrime(name), smallNumber(2));
+  }
+}
+
+// ---- the same over a curve ----
+
+class ECDH {
+  #curve;
+  #private;
+  #public;
+
+  constructor(curve) {
+    if (curveName(curve) === null) throw nodeError(\"ERR_CRYPTO_INVALID_CURVE\");
+    this.#curve = curve;
+  }
+
+  generateKeys() {
+    // with the whole curve in it, because not every one has a number
+    const der = native.makeKey(\"ec\", this.#curve, true);
+    if (isText(der)) throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Failed to generate key\");
+    const data = new KeyData(kKeyTypePrivate, \"ec\", new Uint8Array(der));
+    const handle = handleOf(data);
+    this.#private = trimmed(handle.exportECPrivateRaw());
+    this.#public = handle.exportECPublicRaw(4);
+  }
+
+  computeSecret(peer) {
+    if (!this.#isSound()) throw nodeError(\"ERR_CRYPTO_INVALID_KEYPAIR\");
+    peer = bytesOf(peer);
+    if (native.curvePoint(this.#curve, peer) === null) return \"ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY\";
+    const secret = native.curveSecret(this.#curve, this.#private, peer);
+    if (secret === null) {
+      throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Failed to compute ECDH key\");
+    }
+    return buffer(secret);
+  }
+
+  #isSound() {
+    if (this.#private === undefined || this.#public === undefined) return false;
+    const own = native.curvePublic(this.#curve, this.#private);
+    return own !== null && isSame(new Uint8Array(own), this.#public);
+  }
+
+  getPublicKey(form) {
+    if (this.#public === undefined) {
+      throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Failed to get ECDH public key\");
+    }
+    return buffer(pointAs(this.#curve, this.#public, form));
+  }
+
+  getPrivateKey() {
+    if (this.#private === undefined) {
+      throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Failed to get ECDH private key\");
+    }
+    return buffer(this.#private);
+  }
+
+  setPrivateKey(key) {
+    key = bytesOf(key);
+    const shown = native.curvePublic(this.#curve, key);
+    if (shown === null) {
+      throw nodeError(
+        \"ERR_CRYPTO_INVALID_KEYTYPE\",
+        \"Private key is not valid for specified curve.\",
+      );
+    }
+    this.#private = trimmed(key);
+    this.#public = new Uint8Array(shown);
+  }
+
+  setPublicKey(key) {
+    this.#public = wholePoint(this.#curve, key);
+  }
+}
+
+function wholePoint(curve, key) {
+  const point = native.curvePoint(curve, bytesOf(key));
+  if (point === null) {
+    throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Failed to convert Buffer to EC_POINT\");
+  }
+  return new Uint8Array(point);
+}
+
+function ECDHConvertKey(key, curve, form) {
+  if (viewOf(key).length === 0) return \"\";
+  if (curveName(curve) === null) throw nodeError(\"ERR_CRYPTO_INVALID_CURVE\");
+  return buffer(pointAs(curve, wholePoint(curve, key), form));
+}
+
+const notDerived = () => nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Deriving bits failed\");
+
+// both keys take five arguments, the public one first
+class DHBitsJob extends Job {
+  constructor(mode, ...args) {
+    super();
+    const shown = anyKeyOf(...args.slice(0, 5)).shown;
+    const hidden = privateKeyOf(...args.slice(5, 10));
+    this.prepare(mode, () => made(native.agree(hidden.bytes, shown.bytes), notDerived));
+  }
+}
+
+// ---- a secret that only the owner of a key can find ----
+
+const kemKinds = [\"rsa\", \"ec\", \"x25519\", \"x448\"];
+
+class KEMEncapsulateJob extends Job {
+  constructor(mode, ...args) {
+    super();
+    const data = anyKeyOf(...args.slice(0, 5)).shown;
+    const failed = () => nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Encapsulation failed\");
+    const give = (extra) => {
+      if (isText(extra)) throw failed();
+      const both = native.encapsulate(data.bytes, new Uint8Array(extra));
+      if (both === null) throw failed();
+      const [sharedKey, ciphertext] = both;
+      if (mode === kCryptoJobWebCrypto) return { sharedKey, ciphertext };
+      return both.map(buffer);
+    };
+    this.prepareSlow(
+      mode,
+      (isLater) => {
+        if (!kemKinds.includes(data.kind)) throw failed();
+        if (data.kind === \"rsa\") return random(2 * rsaSize(data), isLater);
+        const recipe = ephemeral(data);
+        return isLater ? native.makeKeyLater(...recipe) : native.makeKey(...recipe);
+      },
+      give,
+    );
+  }
+}
+
+function ephemeral(data) {
+  if (data.kind !== \"ec\") return [data.kind];
+  const { namedCurve } = handleOf(data).keyDetail({});
+  return [\"ec\", namedCurve, true];
+}
+
+class KEMDecapsulateJob extends Job {
+  constructor(mode, ...args) {
+    super();
+    const data = privateKeyOf(...args.slice(0, 5));
+    const ciphertext = bytesOf(args[5]);
+    this.prepare(mode, () => {
+      const secret = kemKinds.includes(data.kind) ? native.decapsulate(data.bytes, ciphertext) : null;
+      if (secret === null) throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Decapsulation failed\");
+      return buffer(secret);
+    });
+  }
+}
+
+// ---- encrypting with rsa ----
+
+const rsaReasons = {
+  __proto__: null,
+  \"bad fixed header decrypt\": 0x66,
+  \"bad pad byte count\": 0x67,
+  \"block type is not 01\": 0x6a,
+  \"data greater than mod len\": 0x6c,
+  \"data too large for key size\": 0x6e,
+  \"data too small\": 0x6f,
+  \"null before block missing\": 0x71,
+  \"unknown padding type\": 0x76,
+  \"key size too small\": 0x78,
+  \"oaep decoding error\": 0x79,
+  \"data too small for key size\": 0x7a,
+  \"data too large for modulus\": 0x84,
+  \"invalid padding\": 0x8a,
+  \"invalid length\": 0xb5,
+};
+
+const wrongPadding = [
+  \"bad fixed header decrypt\",
+  \"bad pad byte count\",
+  \"block type is not 01\",
+  \"null before block missing\",
+  \"invalid padding\",
+];
+
+function rsaError(reason, operation, isOaep) {
+  const number = rsaReasons[reason];
+  if (number === undefined) return new Error(reason);
+  const stack = [];
+  if (operation === \"seal\" || operation === \"unseal\") {
+    stack.push(
+      opensslText(\"EVP\", 0xea, \"provider signature failure\"),
+      opensslText(\"PROV\", 0x80004, \"RSA lib\"),
+    );
+    if (wrongPadding.includes(reason)) {
+      stack.push(opensslText(\"RSA\", 0x72, \"padding check failed\"));
+    }
+  } else if (operation === \"decrypt\" && isOaep && reason !== \"oaep decoding error\") {
+    stack.push(opensslText(\"PROV\", 0xa2, \"failed to decrypt\"));
+  }
+  return opensslError(\"RSA\", number, reason, stack.length > 0 ? stack : undefined);
+}
+
+// openssl fails without saying why
+const noReason = () => new Error(\"error:00000000:lib(0)::reason(0)\");
+
+const unsupportedPadding = () =>
+  opensslError(\"PROV\", 0xa5, \"illegal or unsupported padding mode\");
+
+const rsaSize = (data) => Math.ceil(handleOf(data).keyDetail({}).modulusLength / 8);
+
+// an operation is to encrypt or decrypt, or to seal or unseal, which is the same
+// with the two halves of the key the other way round
+function rsa(operation, data, message, padding, digest, label, mgfDigest) {
+  const isSealing = operation === \"seal\" || operation === \"unseal\";
+  if (!data.kind.startsWith(\"rsa\")) {
+    if (operation === \"seal\") throw noReason();
+    if (operation === \"unseal\") {
+      throw opensslError(\"EVP\", 0xed, \"provider signature not supported\");
+    }
+    throw opensslError(\"EVP\", 0x96, \"operation not supported for this keytype\");
+  }
+  if (operation === \"seal\" && padding === 6) {
+    throw opensslError(\"PROV\", 0xa6, \"invalid digest length\", [
+      opensslText(\"EVP\", 0xea, \"provider signature failure\"),
+    ]);
+  }
+  if (data.kind === \"rsa-pss\") {
+    if (operation === \"seal\") throw unsupportedPadding();
+    throw opensslError(\"PROV\", 0xb2, \"operation not supported for this keytype\");
+  }
+  const names = isSealing ? [\"pkcs1\", \"pkcs1\", , \"\"] : [\"oaep\", \"pkcs1\", , \"\", \"oaep\"];
+  const name = names[padding];
+  const size = rsaSize(data);
+  if (name === undefined) {
+    if (isSealing) {
+      if (padding === 5) throw opensslError(\"PROV\", 0xaa, \"invalid x931 digest\");
+      throw unsupportedPadding();
+    }
+    if (padding === 6) throw noReason();
+    if (operation === \"decrypt\") {
+      // it looks at the message first
+      const looked = native.rsa(
+        data.bytes, true, operation, \"\", message, \"\", \"\", new Uint8Array(0), new Uint8Array(0),
+      );
+      if (isText(looked)) throw rsaError(looked, operation, false);
+    }
+    throw rsaError(\"unknown padding type\", operation, false);
+  }
+  const isOaep = name === \"oaep\";
+  digest ??= \"sha1\";
+  if (isOaep && isXof(digest)) throw rsaError(\"invalid length\", \"encrypt\", false);
+  if (isOaep && isXof(mgfDigest)) {
+    throw opensslError(\"EVP\", 0xe8, \"provider asym cipher failure\");
+  }
+  const needsRandom = operation === \"encrypt\" && name !== \"\";
+  const answer = native.rsa(
+    data.bytes,
+    data.isPrivate,
+    operation,
+    name,
+    message,
+    digest,
+    mgfDigest ?? digest,
+    label ?? new Uint8Array(0),
+    needsRandom ? random(2 * size) : new Uint8Array(0),
+  );
+  if (isText(answer)) throw rsaError(answer, operation, isOaep);
+  return answer;
+}
+
+function checkDigest(name) {
+  if (isText(name) && !isDigest(name)) throw nodeError(\"ERR_OSSL_EVP_INVALID_DIGEST\");
+}
+
+// five arguments for the key, and then the message and how to pad it
+function rsaFunction(operation) {
+  const isPrivate = operation === \"seal\" || operation === \"decrypt\";
+  return (...args) => {
+    const [message, padding, digest, label, mgfDigest] = args.slice(5);
+    checkDigest(digest);
+    checkDigest(mgfDigest);
+    const key = (isPrivate ? privateKeyOf : anyKeyOf)(...args.slice(0, 5));
+    return buffer(
+      rsa(
+        operation,
+        isPrivate ? key : key.shown,
+        bytesOf(message),
+        padding,
+        digest ?? undefined,
+        label === undefined ? undefined : bytesOf(label),
+        mgfDigest ?? undefined,
+      ),
+    );
+  };
+}
+
+// ---- encrypting for web crypto ----
+
+const kWebCryptoCipherEncrypt = 0;
+const kWebCryptoCipherDecrypt = 1;
+
+const cipherFailed = () => nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Cipher job failed\");
+
+class RSACipherJob extends Job {
+  constructor(mode, direction, key, message, variant, digest, label) {
+    super();
+    if (variant !== kKeyVariantRSA_OAEP) throw nodeError(\"ERR_CRYPTO_INVALID_KEYTYPE\");
+    checkedDigest(digest);
+    const operation = direction === kWebCryptoCipherEncrypt ? \"encrypt\" : \"decrypt\";
+    message = bytesOf(message);
+    label = label === undefined ? undefined : bytesOf(label);
+    this.prepare(mode, () => rsa(operation, key.data, message, 4, digest, label));
+  }
+}
+
+const aesVariants = { __proto__: null };
+const aesModes = [];
+for (const mode of [\"CTR\", \"CBC\", \"GCM\", \"KW\", \"OCB\"]) {
+  for (const size of [128, 192, 256]) {
+    aesVariants[`kKeyVariantAES_${mode}_${size}`] = aesModes.length;
+    aesModes.push([mode, size]);
+  }
+}
+
+class AESCipherJob extends Job {
+  constructor(mode, direction, key, message, variant, iv, length, aad) {
+    super();
+    const [kind, size] = aesModes[variant];
+    const encrypts = direction === kWebCryptoCipherEncrypt;
+    message = bytesOf(message);
+    iv = iv === undefined ? undefined : bytesOf(iv);
+    aad = aad == null ? undefined : bytesOf(aad);
+    if (kind === \"CTR\" && (iv.length !== 16 || length === 0 || length > 128)) {
+      throw nodeError(\"ERR_CRYPTO_INVALID_COUNTER\");
+    }
+    if (kind === \"CBC\" ? iv.length < 16 : iv?.length === 0 || (kind === \"OCB\" && iv.length > 15)) {
+      throw nodeError(\"ERR_CRYPTO_INVALID_IV\");
+    }
+    const secret = key.data.bytes;
+    const name = `aes-${size}-${kind.toLowerCase()}`;
+    this.prepare(mode, () => {
+      if (secret.length !== size / 8) throw cipherFailed();
+      switch (kind) {
+        case \"CTR\":
+          return countedCipher(name, secret, iv, message, length);
+        case \"CBC\":
+          return ciphered(name, secret, part(iv, 0, 16), encrypts, message);
+        case \"KW\":
+          if (message.length < (encrypts ? 16 : 24) || message.length % 8 !== 0) throw cipherFailed();
+          return ciphered(`aes${size}-wrap`, secret, emptyBuffer(8, 0xa6), encrypts, message);
+        default:
+          return ciphered(name, secret, iv, encrypts, message, length, aad);
+      }
+    });
+  }
+}
+
+// the tag, if there is one, goes after the message
+function ciphered(name, key, iv, encrypts, message, tagSize = 0, aad) {
+  let tag;
+  if (tagSize > 0 && !encrypts) {
+    if (message.length < tagSize) throw cipherFailed();
+    tag = part(message, message.length - tagSize);
+    message = part(message, 0, message.length - tagSize);
+  }
+  const done = runCipher(name, key, iv, encrypts, message, tagSize, tag, aad);
+  if (done === null) throw cipherFailed();
+  const [out, made] = done;
+  if (tagSize === 0 || !encrypts) return toArrayBuffer(new Uint8Array(out));
+  return toArrayBuffer(concatBytes([new Uint8Array(out), new Uint8Array(made, 0, tagSize)]));
+}
+
+function toArrayBuffer(bytes) {
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length);
+}
+
+// only the last `length` bits of the counter count, and the rest stays as it is
+function countedCipher(name, key, iv, message, length) {
+  const mask = (1n << BigInt(length)) - 1n;
+  const counter = BigInt(`0x${buffer(iv).toString(\"hex\")}`);
+  const blocks = BigInt(Math.ceil(message.length / 16));
+  if (blocks > mask + 1n) throw cipherFailed();
+  const left = mask + 1n - (counter & mask);
+  if (blocks <= left) return ciphered(name, key, iv, true, message);
+  const at = Number(left) * 16;
+  const start = toBuffer((counter & ~mask).toString(16).padStart(32, \"0\"), \"hex\");
+  return toArrayBuffer(
+    concatBytes([
+      new Uint8Array(ciphered(name, key, iv, true, part(message, 0, at))),
+      new Uint8Array(ciphered(name, key, start, true, part(message, at))),
+    ]),
+  );
+}
+
+class ChaCha20Poly1305CipherJob extends Job {
+  constructor(mode, direction, key, message, iv, aad) {
+    super();
+    iv = bytesOf(iv);
+    if (iv.length !== 12) throw nodeError(\"ERR_CRYPTO_INVALID_IV\");
+    message = bytesOf(message);
+    aad = aad == null ? undefined : bytesOf(aad);
+    const encrypts = direction === kWebCryptoCipherEncrypt;
+    this.prepare(mode, () =>
+      ciphered(\"chacha20-poly1305\", key.data.bytes, iv, encrypts, message, 16, aad),
+    );
+  }
+}
+
+// ---- digests for web crypto ----
+
+class HashJob extends Job {
+  constructor(mode, digest, message, bits) {
+    super();
+    const invalid = (text) => nodeError(\"ERR_CRYPTO_INVALID_DIGEST\", text);
+    if (!isDigest(digest)) throw invalid(`Invalid digest: ${digest}`);
+    message = bytesOf(message);
+    const size = bits === undefined ? undefined : Math.floor(bits / 8);
+    if (size !== undefined && !isXof(digest) && size !== digestSize(digest)) {
+      throw invalid(\"Digest method not supported\");
+    }
+    this.prepare(mode, () => {
+      if (size === 0) return new ArrayBuffer(0);
+      return toArrayBuffer(hashed(digest, size, message));
+    });
+  }
+}
+
+function hashed(digest, size, message) {
+  const hash = new binding.Hash(digest, size);
+  hash.update(message);
+  return hash.digest();
+}
+
+class HmacJob extends Job {
+  constructor(mode, purpose, digest, key, message, signature) {
+    super();
+    checkedDigest(digest);
+    const secret = key.data.bytes;
+    message = bytesOf(message);
+    signature = signature === undefined ? undefined : bytesOf(signature);
+    this.prepare(mode, () => {
+      const hmac = new binding.Hmac();
+      hmac.init(digest, secret);
+      hmac.update(message);
+      const own = hmac.digest();
+      if (purpose === binding.kSignJobModeSign) return toArrayBuffer(own);
+      return isSame(own, signature);
+    });
+  }
+}
+
+// ---- keys out of passwords and of other keys ----
+
+function checkedDigest(digest) {
+  if (!isDigest(digest)) {
+    throw nodeError(\"ERR_CRYPTO_INVALID_DIGEST\", `Invalid digest: ${digest}`);
+  }
+}
+
+// what openssl says goes along with what was being done
+function noDerivation(text) {
+  const how = [\"EVP\", 0x8010c, \"unsupported\"];
+  return opensslError(...how, [opensslText(...how)], text);
+}
+
+class HKDFJob extends Job {
+  refuse() {
+    throw noDerivation(\"HKDF derivation failed\");
+  }
+
+  constructor(mode, digest, key, salt, info, size) {
+    super();
+    checkedDigest(digest);
+    const secret = secretOf(key);
+    salt = bytesOf(salt);
+    info = bytesOf(info);
+    const isShake = isXof(digest);
+    const room = isShake ? Number(digest.slice(-3)) / 8 : digestSize(digest);
+    if (size > 255 * room) throw nodeError(\"ERR_CRYPTO_INVALID_KEYLEN\");
+    this.prepare(mode, () => {
+      if (size === 0 || isShake) throw new Error(\"HKDF derivation failed\");
+      return native.hkdf(digest, secret, salt, info, size);
+    });
+  }
+}
+
+class PBKDF2Job extends Job {
+  refuse() {
+    throw noDerivation(\"PBKDF2 derivation failed\");
+  }
+
+  constructor(mode, password, salt, iterations, size, digest) {
+    super();
+    password = secretOf(password);
+    salt = bytesOf(salt);
+    if (iterations < 0) throw nodeError(\"ERR_OUT_OF_RANGE\", \"iterations must be <= 2147483647\");
+    if (size < 0) throw nodeError(\"ERR_OUT_OF_RANGE\", \"length must be <= 2147483647\");
+    const failed = \"PBKDF2 derivation failed\";
+    const unknown = nodeError(\"ERR_CRYPTO_INVALID_DIGEST\", `Invalid digest: ${digest}`);
+    const fault = isDigest(digest) ? undefined : noDigest(digest, unknown);
+    if (fault === unknown) throw fault;
+    const check = () => {
+      if (fault !== undefined) throw Object.assign(fault, { message: failed });
+      if (size === 0 || iterations === 0) throw new Error(failed);
+      if (!isXof(digest)) return;
+      const reason = [\"PROV\", 0xb7, \"xof digests not allowed\"];
+      throw opensslError(...reason, [opensslText(...reason)], failed);
+    };
+    const args = [digest, password, salt, iterations, size];
+    this.prepareSlow(
+      mode,
+      (isLater) => {
+        check();
+        return isLater ? native.pbkdf2Later(...args) : native.pbkdf2(...args);
+      },
+      (bytes) => made(bytes, () => new Error(failed)),
+    );
+  }
+}
+
+const usualScryptMemory = 32 * 1024 * 1024;
+
+class ScryptJob extends Job {
+  constructor(mode, password, salt, N, r, p, maxmem, size) {
+    super();
+    password = bytesOf(password);
+    salt = bytesOf(salt);
+    checkScrypt(N, r, p, maxmem);
+    const args = [password, salt, N, r, p, size];
+    this.prepareSlow(mode, (isLater) =>
+      isLater ? native.scryptLater(...args) : native.scrypt(...args),
+    );
+  }
+}
+
+// openssl's own checks, in its order
+function checkScrypt(N, r, p, maxmem) {
+  const invalid = (message) => nodeError(\"ERR_CRYPTO_INVALID_SCRYPT_PARAMS\", message);
+  if (r === 0 || p === 0 || N < 2 || !Number.isInteger(Math.log2(N))) throw invalid();
+  const tooMuch = () =>
+    invalid(
+      `Invalid scrypt params: ${opensslText(\"EVP\", 0xac, \"memory limit exceeded\")}`,
+    );
+  if (p > (2 ** 30 - 1) / r) throw tooMuch();
+  if (16 * r <= 32 && N >= 2 ** (16 * r)) throw tooMuch();
+  const needed = 128 * r * p + 32 * r * (N + 2) * 4;
+  if (needed > (maxmem === 0 ? usualScryptMemory : maxmem)) throw tooMuch();
+}
+
+const argonReasons = {
+  __proto__: null,
+  \"invalid salt length\": 0x70,
+  \"invalid iteration count\": 0x7b,
+  \"invalid output length\": 0xd9,
+  \"invalid thread pool size\": 0xea,
+  \"invalid memory size\": 0xeb,
+};
+
+// in the order that openssl has
+function argonFault(salt, lanes, size, memory, passes) {
+  if (salt.length < 8) return \"invalid salt length\";
+  if (size < 4) return \"invalid output length\";
+  if (lanes < 1 || lanes >= 2 ** 24) return \"invalid thread pool size\";
+  if (memory < 8 * lanes) return \"invalid memory size\";
+  return passes < 1 ? \"invalid iteration count\" : undefined;
+}
+
+class Argon2Job extends Job {
+  constructor(mode, password, salt, lanes, size, memory, passes, secret, extra, kind) {
+    super();
+    const sized = [salt, secret, extra].map((bytes) => bytesOf(bytes));
+    const args = [kind, secretOf(password), ...sized, lanes, memory, passes, size];
+    if (size === 0) {
+      this.prepare(mode, () => new ArrayBuffer(0));
+      return;
+    }
+    const fault = argonFault(sized[0], lanes, size, memory, passes);
+    if (fault !== undefined) {
+      const how = [\"PROV\", argonReasons[fault], fault];
+      this.prepare(mode, () => {
+        throw opensslError(...how, [opensslText(...how)], \"Argon2 derivation failed\");
+      });
+      return;
+    }
+    this.prepareSlow(mode, (isLater) =>
+      isLater ? native.argon2Later(...args) : native.argon2(...args),
+    );
+  }
+}
+
+// ---- message codes ----
+
+const macReasons = {
+  __proto__: null,
+  \"unsupported\": [\"EVP\", 0x8010c],
+  \"invalid key length of cipher\": [\"EVP\", 0x82],
+  \"invalid key length\": [\"PROV\", 0x69],
+  \"invalid mode\": [\"PROV\", 0x7d],
+  \"invalid iv length\": [\"PROV\", 0x6d],
+  \"invalid custom length\": [\"PROV\", 0x6f],
+  \"invalid salt length\": [\"PROV\", 0x70],
+  \"not xof or invalid length\": [\"PROV\", 0x71],
+  \"invalid output length\": [\"PROV\", 0xd9],
+};
+
+function mac(name, ...args) {
+  const code = native.mac(name, ...args);
+  if (code === null) throw nodeError(\"ERR_CRYPTO_INVALID_MAC\", `Invalid MAC: ${name}`);
+  if (!Array.isArray(code)) return code;
+  const [isNodes, reason] = code;
+  if (isNodes) throw nodeError(\"ERR_INVALID_ARG_VALUE\", reason);
+  if (reason === \"\") throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Failed to initialize MAC\");
+  const [library, number] = macReasons[reason];
+  throw opensslError(library, number, reason.replace(\" of cipher\", \"\"));
+}
+
+class Mac {
+  #name;
+  #key;
+  #options;
+  #chunks = [];
+
+  constructor(name, id, cache, key, digest, cipher, iv, customization, salt, size) {
+    this.#name = name;
+    this.#key = secretOf(key);
+    this.#options = [digest, cipher, iv, customization, salt].map((option) =>
+      option === undefined || isText(option) ? option : bytesOf(option),
+    );
+    this.#options.push(size);
+    this.#run(new Uint8Array(0));
+  }
+
+  #run(message) {
+    return mac(this.#name, this.#key, message, ...this.#options);
+  }
+
+  update(data, encoding) {
+    this.#chunks.push(bytesOf(data, encoding));
+    return true;
+  }
+
+  final(encoding) {
+    const code = buffer(this.#run(concatBytes(this.#chunks)));
+    return encoding === undefined || encoding === \"buffer\" ? code : code.toString(encoding);
+  }
+}
+
+class KmacJob extends Job {
+  constructor(mode, purpose, key, name, customization, bits, message, signature) {
+    super();
+    const secret = secretOf(key);
+    message = bytesOf(message);
+    customization = customization === undefined ? undefined : bytesOf(customization);
+    signature = signature === undefined ? undefined : bytesOf(signature);
+    this.prepare(mode, () => {
+      if (bits % 8 !== 0) throw notDerived();
+      const options = [undefined, undefined, undefined, customization, undefined, bits / 8];
+      const own = mac(name, secret, message, ...options);
+      if (purpose === binding.kSignJobModeSign) return own;
+      return isSame(buffer(own), signature);
+    });
+  }
+}
+
+class TurboShakeJob extends Job {
+  constructor(mode, name, domain, size, message) {
+    super();
+    message = bytesOf(message);
+    this.prepare(mode, () => native.turboshake(name === \"TurboSHAKE256\", domain, message, size));
+  }
+}
+
+class KangarooTwelveJob extends Job {
+  constructor(mode, name, customization, size, message) {
+    super();
+    message = bytesOf(message);
+    customization = customization === undefined ? new Uint8Array(0) : bytesOf(customization);
+    this.prepare(mode, () => native.kangaroo(name === \"KT256\", customization, message, size));
+  }
+}
+
+// ---- spkac ----
+
+// the public key, the challenge and whether the one signed the other. Null if
+// it's something else, and undefined if it's nothing
+function spkac(data) {
+  const text = viewOf(data);
+  if (text.length > 2 ** 31 - 1) throw nodeError(\"ERR_OUT_OF_RANGE\", \"spkac is too large\");
+  return text.length === 0 ? undefined : native.spkac(text);
+}
+
+function certVerifySpkac(data) {
+  const found = spkac(data);
+  return found === undefined ? \"\" : found !== null && found[2];
+}
+
+function certExportPublicKey(data) {
+  const found = spkac(data);
+  if (!found) return \"\";
+  const { kKeyFormatDER, kKeyFormatPEM, kKeyEncodingSPKI } = binding;
+  const key = anyKeyOf(new Uint8Array(found[0]), kKeyFormatDER, kKeyEncodingSPKI);
+  return buffer(encodeKey(key, kKeyFormatPEM, kKeyEncodingSPKI));
+}
+
+function certExportChallenge(data) {
+  const found = spkac(data);
+  return found ? buffer(found[1]) : \"\";
+}
+
+Object.assign(binding, {
+  certVerifySpkac,
+  certExportPublicKey,
+  certExportChallenge,
+  RsaKeyPairGenJob,
+  DsaKeyPairGenJob,
+  EcKeyPairGenJob,
+  DhKeyPairGenJob,
+  NamedKeyPairGenJob,
+  SecretKeyGenJob,
+  kKeyVariantRSA_SSA_PKCS1_v1_5,
+  kKeyVariantRSA_PSS,
+  kKeyVariantRSA_OAEP,
+  OPENSSL_EC_NAMED_CURVE,
+  OPENSSL_EC_EXPLICIT_CURVE,
+  RandomPrimeJob,
+  CheckPrimeJob,
+  DiffieHellman,
+  DiffieHellmanGroup,
+  ECDH,
+  ECDHConvertKey,
+  DHBitsJob,
+  KEMEncapsulateJob,
+  KEMDecapsulateJob,
+  publicEncrypt: rsaFunction(\"encrypt\"),
+  privateDecrypt: rsaFunction(\"decrypt\"),
+  privateEncrypt: rsaFunction(\"seal\"),
+  publicDecrypt: rsaFunction(\"unseal\"),
+  RSACipherJob,
+  AESCipherJob,
+  ChaCha20Poly1305CipherJob,
+  ...aesVariants,
+  kWebCryptoCipherEncrypt,
+  kWebCryptoCipherDecrypt,
+  kWebCryptoKeyFormatRaw: 0,
+  kWebCryptoKeyFormatPKCS8: 1,
+  kWebCryptoKeyFormatSPKI: 2,
+  kWebCryptoKeyFormatJWK: 3,
+  HashJob,
+  HmacJob,
+  HKDFJob,
+  PBKDF2Job,
+  ScryptJob,
+  Argon2Job,
+  kTypeArgon2d: 0,
+  kTypeArgon2i: 1,
+  kTypeArgon2id: 2,
+  Mac,
+  getMacs: () => native.macs(),
+  KmacJob,
+  TurboShakeJob,
+  KangarooTwelveJob,
+});
+"
+}
+
+pub fn webcrypto() -> String {
+  "\"use strict\";
+
+// node's web crypto, which a program only loads once it uses it
+
+const internal = require(\"spark:internal\");
+const { TextDecoder, TextEncoder } = require(\"spark:encoding\");
+require(\"node:crypto\");
+
+// the script can change these
+const { decode } = TextDecoder.prototype;
+const { encode } = TextEncoder.prototype;
+
+internal.addBinding(\"encoding_binding\", () => ({
+  decodeUTF8: (data, ignoreBOM, fatal) =>
+    Reflect.apply(decode, new TextDecoder(\"utf-8\", { ignoreBOM, fatal }), [data]),
+  encodeUtf8String: (text) => Reflect.apply(encode, new TextEncoder(), [text]),
+}));
+
+const load = internal.port(require, {
+  \"internal/crypto/webcrypto\": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
 
     const {
+      ArrayBufferIsView,
+      ArrayIsArray,
+      FunctionPrototypeCall,
+      JSONParse,
+      JSONStringify,
+      ObjectDefineProperties,
       ObjectKeys,
       ObjectSetPrototypeOf,
+      PromiseReject,
+      PromiseResolve,
+      ReflectApply,
+      ReflectConstruct,
+      SafeArrayIterator,
+      StringPrototypeRepeat,
+      StringPrototypeSlice,
+      StringPrototypeStartsWith,
+      SymbolIterator,
+      SymbolToStringTag,
+      TypedArrayPrototypeGetBuffer,
     } = primordials;
 
-    const kHashContextNode = 1;
-    const kHashContextWebCrypto = 2;
-    const kHashContextJwkRsa = 3;
-    const kHashContextJwkRsaPss = 4;
-    const kHashContextJwkRsaOaep = 5;
-    const kHashContextJwkHmac = 6;
+    const {
+      kWebCryptoKeyFormatRaw,
+      kWebCryptoKeyFormatPKCS8,
+      kWebCryptoKeyFormatSPKI,
+      kWebCryptoCipherEncrypt,
+      kWebCryptoCipherDecrypt,
+    } = internalBinding('crypto');
 
-    const kHashNames = {
-      'sha1': {
-        [kHashContextNode]: 'sha1',
-        [kHashContextWebCrypto]: 'SHA-1',
-        [kHashContextJwkRsa]: 'RS1',
-        [kHashContextJwkRsaPss]: 'PS1',
-        [kHashContextJwkRsaOaep]: 'RSA-OAEP',
-        [kHashContextJwkHmac]: 'HS1',
-      },
-      'sha256': {
-        [kHashContextNode]: 'sha256',
-        [kHashContextWebCrypto]: 'SHA-256',
-        [kHashContextJwkRsa]: 'RS256',
-        [kHashContextJwkRsaPss]: 'PS256',
-        [kHashContextJwkRsaOaep]: 'RSA-OAEP-256',
-        [kHashContextJwkHmac]: 'HS256',
-      },
-      'sha384': {
-        [kHashContextNode]: 'sha384',
-        [kHashContextWebCrypto]: 'SHA-384',
-        [kHashContextJwkRsa]: 'RS384',
-        [kHashContextJwkRsaPss]: 'PS384',
-        [kHashContextJwkRsaOaep]: 'RSA-OAEP-384',
-        [kHashContextJwkHmac]: 'HS384',
-      },
-      'sha512': {
-        [kHashContextNode]: 'sha512',
-        [kHashContextWebCrypto]: 'SHA-512',
-        [kHashContextJwkRsa]: 'RS512',
-        [kHashContextJwkRsaPss]: 'PS512',
-        [kHashContextJwkRsaOaep]: 'RSA-OAEP-512',
-        [kHashContextJwkHmac]: 'HS512',
-      },
-      'shake128': {
-        [kHashContextNode]: 'shake128',
-        [kHashContextWebCrypto]: 'cSHAKE128',
-      },
-      'shake256': {
-        [kHashContextNode]: 'shake256',
-        [kHashContextWebCrypto]: 'cSHAKE256',
-      },
-      'sha3-256': {
-        [kHashContextNode]: 'sha3-256',
-        [kHashContextWebCrypto]: 'SHA3-256',
-      },
-      'sha3-384': {
-        [kHashContextNode]: 'sha3-384',
-        [kHashContextWebCrypto]: 'SHA3-384',
-      },
-      'sha3-512': {
-        [kHashContextNode]: 'sha3-512',
-        [kHashContextWebCrypto]: 'SHA3-512',
-      },
-    };
+    const {
+      decodeUTF8,
+      encodeUtf8String,
+    } = internalBinding('encoding_binding');
 
-    Object.setPrototypeOf(kHashNames, null);
+    const {
+      codes: {
+        ERR_ILLEGAL_CONSTRUCTOR,
+        ERR_INVALID_ARG_TYPE,
+        ERR_INVALID_ARG_VALUE,
+        ERR_INVALID_THIS,
+      },
+    } = require('internal/errors');
 
-    {
-      const keys = Object.keys(kHashNames);
-      for (let n = 0; n < keys.length; n++) {
-        const entry = kHashNames[keys[n]];
-        Object.setPrototypeOf(entry, null);
-        const contexts = Object.keys(entry);
-        for (let i = 0; i < contexts.length; i++) {
-          const alias = entry[contexts[i]];
-          if (kHashNames[alias] === undefined)
-            kHashNames[alias] = entry;
+    const {
+      CryptoKey,
+      getCryptoKeyAlgorithm,
+      getCryptoKeyExtractable,
+      getCryptoKeyHandle,
+      getCryptoKeyType,
+      getCryptoKeyUsagesMask,
+      hasCryptoKeyUsage,
+      importGenericSecretKey,
+      toPublicCryptoKey,
+    } = require('internal/crypto/keys');
+
+    const {
+      asyncDigest,
+    } = require('internal/crypto/hash');
+
+    const {
+      cleanupWebCryptoResult,
+      getBlockSize,
+      getUsagesFromMask,
+      jobPromiseThen,
+      normalizeAlgorithm,
+      normalizeHashName,
+      numBitsToBytes,
+      prepareWebCryptoResult,
+      validateAlgorithm,
+      validateMaxBufferLength,
+    } = require('internal/crypto/util');
+
+    const {
+      emitExperimentalWarning,
+      kEnumerableProperty,
+      lazyDOMException,
+      setOwnProperty,
+    } = require('internal/util');
+
+    const {
+      getRandomValues: _getRandomValues,
+      randomUUID: _randomUUID,
+    } = require('internal/crypto/random');
+
+    const {
+      isArrayBuffer,
+      isPromise,
+    } = require('internal/util/types');
+
+    let webidl;
+
+    function callSubtleCryptoMethod(fn, receiver, args) {
+      try {
+        const result = ReflectApply(fn, receiver, args);
+        if (isPromise(result))
+          return result;
+
+        const shouldCleanupResult = prepareWebCryptoResult(result);
+        try {
+          return PromiseResolve(result);
+        } finally {
+          if (shouldCleanupResult)
+            cleanupWebCryptoResult(result);
+        }
+      } catch (err) {
+        return PromiseReject(err);
+      }
+    }
+
+    const kArgumentContexts = [
+      '1st argument',
+      '2nd argument',
+      '3rd argument',
+      '4th argument',
+      '5th argument',
+      '6th argument',
+      '7th argument',
+    ];
+
+    function prepareSubtleMethod(receiver, method, argLength, required) {
+      if (receiver !== subtle) throw new ERR_INVALID_THIS('SubtleCrypto');
+
+      webidl ??= require('internal/crypto/webidl');
+      const prefix = `Failed to execute '${method}' on 'SubtleCrypto'`;
+      webidl.requiredArguments(argLength, required, { prefix });
+      return prefix;
+    }
+
+    function convertSubtleArgument(prefix, converter, value, index) {
+
+      return webidl.converters[converter](value, {
+        prefix,
+        context: kArgumentContexts[index],
+        code: undefined,
+        enforceRange: undefined,
+        clamp: undefined,
+        allowShared: undefined,
+        allowResizable: undefined,
+      });
+    }
+
+    function digest(algorithm, data) {
+      return callSubtleCryptoMethod(digestImpl, this, arguments);
+    }
+
+    function digestImpl(algorithm, data) {
+      const prefix = prepareSubtleMethod(this, 'digest', arguments.length, 2);
+      let i = 0;
+      algorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', algorithm, i++);
+      data = convertSubtleArgument(prefix, 'BufferSource', data, i++);
+
+      const normalizedAlgorithm = normalizeAlgorithm(algorithm, 'digest');
+
+      return FunctionPrototypeCall(asyncDigest, this, normalizedAlgorithm, data);
+    }
+
+    function randomUUID() {
+      if (this !== crypto) throw new ERR_INVALID_THIS('Crypto');
+      return _randomUUID();
+    }
+
+    function generateKey(
+      algorithm,
+      extractable,
+      keyUsages) {
+      return callSubtleCryptoMethod(generateKeyImpl, this, arguments);
+    }
+
+    function generateKeyImpl(
+      algorithm,
+      extractable,
+      keyUsages) {
+      const prefix = prepareSubtleMethod(this, 'generateKey', arguments.length, 3);
+      let i = 0;
+      algorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', algorithm, i++);
+      extractable = convertSubtleArgument(prefix, 'boolean', extractable, i++);
+      const usages = convertSubtleArgument(
+        prefix, 'sequence<KeyUsage>', keyUsages, i++);
+
+      const normalizedAlgorithm = normalizeAlgorithm(algorithm, 'generateKey');
+      switch (normalizedAlgorithm.name) {
+        case 'RSASSA-PKCS1-v1_5':
+
+        case 'RSA-PSS':
+
+        case 'RSA-OAEP':
+          return require('internal/crypto/rsa')
+            .rsaKeyGenerate(normalizedAlgorithm, extractable, usages);
+        case 'Ed25519':
+
+        case 'Ed448':
+
+        case 'X25519':
+
+        case 'X448':
+          return require('internal/crypto/cfrg')
+            .cfrgGenerateKey(normalizedAlgorithm, extractable, usages);
+        case 'ECDSA':
+
+        case 'ECDH':
+          return require('internal/crypto/ec')
+            .ecGenerateKey(normalizedAlgorithm, extractable, usages);
+        case 'HMAC':
+          return require('internal/crypto/mac')
+            .hmacGenerateKey(normalizedAlgorithm, extractable, usages);
+        case 'AES-CTR':
+
+        case 'AES-CBC':
+
+        case 'AES-GCM':
+
+        case 'AES-OCB':
+
+        case 'AES-KW':
+          return require('internal/crypto/aes')
+            .aesGenerateKey(normalizedAlgorithm, extractable, usages);
+        case 'ChaCha20-Poly1305':
+          return require('internal/crypto/chacha20_poly1305')
+            .c20pGenerateKey(normalizedAlgorithm, extractable, usages);
+        case 'ML-DSA-44':
+
+        case 'ML-DSA-65':
+
+        case 'ML-DSA-87':
+          return require('internal/crypto/ml_dsa')
+            .mlDsaGenerateKey(normalizedAlgorithm, extractable, usages);
+        case 'ML-KEM-512':
+
+        case 'ML-KEM-768':
+
+        case 'ML-KEM-1024':
+          return require('internal/crypto/ml_kem')
+            .mlKemGenerateKey(normalizedAlgorithm, extractable, usages);
+        case 'MLKEM768-P256':
+
+        case 'MLKEM768-X25519':
+
+        case 'MLKEM1024-P384':
+          return require('internal/crypto/kem_hybrids')
+            .kemHybridGenerateKey(normalizedAlgorithm, extractable, usages);
+        case 'KMAC128':
+
+        case 'KMAC256':
+          return require('internal/crypto/mac')
+            .kmacGenerateKey(normalizedAlgorithm, extractable, usages);
+
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+
+      }
+    }
+
+    function deriveBits(algorithm, baseKey, length = null) {
+      return callSubtleCryptoMethod(deriveBitsImpl, this, arguments);
+    }
+
+    function deriveBitsImpl(algorithm, baseKey, length = null) {
+      const prefix = prepareSubtleMethod(this, 'deriveBits', arguments.length, 2);
+      let i = 0;
+      algorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', algorithm, i++);
+      baseKey = convertSubtleArgument(prefix, 'CryptoKey', baseKey, i++);
+      if (length !== null) {
+        length = webidl.converters['unsigned long'](length, {
+          prefix,
+          context: kArgumentContexts[i++],
+          enforceRange: true,
+        });
+      }
+
+      const normalizedAlgorithm = normalizeAlgorithm(algorithm, 'deriveBits');
+      if (!hasCryptoKeyUsage(baseKey, 'deriveBits')) {
+        throw lazyDOMException(
+          'baseKey does not have deriveBits usage',
+          'InvalidAccessError');
+      }
+      if (getCryptoKeyAlgorithm(baseKey).name !== normalizedAlgorithm.name)
+        throw lazyDOMException('Key algorithm mismatch', 'InvalidAccessError');
+      switch (normalizedAlgorithm.name) {
+        case 'X25519':
+
+        case 'X448':
+
+        case 'ECDH':
+          return require('internal/crypto/diffiehellman')
+            .ecdhDeriveBits(normalizedAlgorithm, baseKey, length);
+        case 'HKDF':
+          return require('internal/crypto/hkdf')
+            .hkdfDeriveBits(normalizedAlgorithm, baseKey, length);
+        case 'PBKDF2':
+          return require('internal/crypto/pbkdf2')
+            .pbkdf2DeriveBits(normalizedAlgorithm, baseKey, length);
+        case 'Argon2d':
+
+        case 'Argon2i':
+
+        case 'Argon2id':
+          return require('internal/crypto/argon2')
+            .argon2DeriveBits(normalizedAlgorithm, baseKey, length);
+
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+
+      }
+    }
+
+    function getKeyLength(algorithm) {
+      validateAlgorithm(algorithm, 'get key length');
+      const { name, length, hash } = algorithm;
+      switch (name) {
+        case 'AES-CTR':
+        case 'AES-CBC':
+        case 'AES-GCM':
+        case 'AES-OCB':
+        case 'AES-KW':
+          if (length !== 128 && length !== 192 && length !== 256)
+            throw lazyDOMException('Invalid key length', 'OperationError');
+
+          return length;
+        case 'HMAC':
+          if (length === 0)
+            throw new ERR_INVALID_ARG_VALUE('algorithm.length', length, 'must not be zero');
+          if (length === undefined) {
+            return getBlockSize(hash?.name);
+          }
+
+          if (typeof length === 'number' && length !== 0) {
+            return length;
+          }
+
+          throw lazyDOMException('Invalid key length', 'OperationError');
+        case 'KMAC128':
+        case 'KMAC256':
+          if (typeof length === 'number') {
+            return length;
+          }
+
+          return name === 'KMAC128' ? 128 : 256;
+        case 'HKDF':
+        case 'PBKDF2':
+        case 'Argon2d':
+        case 'Argon2i':
+        case 'Argon2id':
+          return null;
+        case 'ChaCha20-Poly1305':
+          return 256;
+      }
+    }
+
+    function getSharedKeyLength({ name }) {
+      switch (name) {
+        case 'ML-KEM-512':
+
+        case 'ML-KEM-768':
+
+        case 'ML-KEM-1024':
+
+        case 'MLKEM768-P256':
+
+        case 'MLKEM768-X25519':
+
+        case 'MLKEM1024-P384':
+          return 256;
+
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+
+      }
+    }
+
+    function canImportRawSecret(algorithm, sharedKeyLength) {
+      switch (algorithm.name) {
+        case 'AES-OCB':
+        case 'AES-KW':
+        case 'AES-GCM':
+        case 'AES-CTR':
+        case 'AES-CBC':
+          return sharedKeyLength === 128 ||
+                 sharedKeyLength === 192 ||
+                 sharedKeyLength === 256;
+        case 'ChaCha20-Poly1305':
+          return sharedKeyLength === 256;
+        case 'HKDF':
+        case 'PBKDF2':
+        case 'Argon2i':
+        case 'Argon2d':
+        case 'Argon2id':
+          return true;
+        case 'HMAC':
+          if (sharedKeyLength === 0)
+            return false;
+
+        case 'KMAC128':
+        case 'KMAC256':
+          return algorithm.length === undefined ||
+                 numBitsToBytes(algorithm.length) * 8 === sharedKeyLength;
+        default:
+          return false;
+      }
+    }
+
+    function deriveKey(
+      algorithm,
+      baseKey,
+      derivedKeyType,
+      extractable,
+      keyUsages) {
+      return callSubtleCryptoMethod(deriveKeyImpl, this, arguments);
+    }
+
+    function deriveKeyImpl(
+      algorithm,
+      baseKey,
+      derivedKeyType,
+      extractable,
+      keyUsages) {
+      const prefix = prepareSubtleMethod(this, 'deriveKey', arguments.length, 5);
+      let i = 0;
+      algorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', algorithm, i++);
+      baseKey = convertSubtleArgument(prefix, 'CryptoKey', baseKey, i++);
+      derivedKeyType = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', derivedKeyType, i++);
+      extractable = convertSubtleArgument(prefix, 'boolean', extractable, i++);
+      const usages = convertSubtleArgument(
+        prefix, 'sequence<KeyUsage>', keyUsages, i++);
+
+      const normalizedAlgorithm = normalizeAlgorithm(algorithm, 'deriveBits');
+      const normalizedDerivedKeyAlgorithmImport =
+        normalizeAlgorithm(derivedKeyType, 'importKey');
+      const normalizedDerivedKeyAlgorithmLength =
+        normalizeAlgorithm(derivedKeyType, 'get key length');
+      if (!hasCryptoKeyUsage(baseKey, 'deriveKey')) {
+        throw lazyDOMException(
+          'baseKey does not have deriveKey usage',
+          'InvalidAccessError');
+      }
+      if (getCryptoKeyAlgorithm(baseKey).name !== normalizedAlgorithm.name)
+        throw lazyDOMException('Key algorithm mismatch', 'InvalidAccessError');
+
+      const length = getKeyLength(normalizedDerivedKeyAlgorithmLength);
+      let secret;
+      switch (normalizedAlgorithm.name) {
+        case 'X25519':
+
+        case 'X448':
+
+        case 'ECDH':
+          secret = require('internal/crypto/diffiehellman')
+            .ecdhDeriveBits(normalizedAlgorithm, baseKey, length);
+          break;
+        case 'HKDF':
+          secret = require('internal/crypto/hkdf')
+            .hkdfDeriveBits(normalizedAlgorithm, baseKey, length);
+          break;
+        case 'PBKDF2':
+          secret = require('internal/crypto/pbkdf2')
+            .pbkdf2DeriveBits(normalizedAlgorithm, baseKey, length);
+          break;
+        case 'Argon2d':
+
+        case 'Argon2i':
+
+        case 'Argon2id':
+          secret = require('internal/crypto/argon2')
+            .argon2DeriveBits(normalizedAlgorithm, baseKey, length);
+          break;
+
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+
+      }
+
+      return jobPromiseThen(secret, (secret) => FunctionPrototypeCall(
+        importKeySync,
+        this,
+        'raw-secret',
+        secret,
+        normalizedDerivedKeyAlgorithmImport,
+        extractable,
+        usages,
+      ));
+    }
+
+    function exportKeySpki(key) {
+      let exporter;
+      switch (getCryptoKeyAlgorithm(key).name) {
+        case 'RSASSA-PKCS1-v1_5':
+
+        case 'RSA-PSS':
+
+        case 'RSA-OAEP':
+          exporter = require('internal/crypto/rsa').rsaExportKey;
+          break;
+        case 'ECDSA':
+
+        case 'ECDH':
+          exporter = require('internal/crypto/ec').ecExportKey;
+          break;
+        case 'Ed25519':
+
+        case 'Ed448':
+
+        case 'X25519':
+
+        case 'X448':
+          exporter = require('internal/crypto/cfrg').cfrgExportKey;
+          break;
+        case 'ML-DSA-44':
+
+        case 'ML-DSA-65':
+
+        case 'ML-DSA-87':
+          exporter = require('internal/crypto/ml_dsa').mlDsaExportKey;
+          break;
+        case 'ML-KEM-512':
+
+        case 'ML-KEM-768':
+
+        case 'ML-KEM-1024':
+          exporter = require('internal/crypto/ml_kem').mlKemExportKey;
+          break;
+        default:
+          return undefined;
+      }
+
+      if (getCryptoKeyType(key) !== 'public')
+        throw lazyDOMException('Key must be a public key', 'InvalidAccessError');
+
+      return exporter(key, kWebCryptoKeyFormatSPKI);
+    }
+
+    function exportKeyPkcs8(key) {
+      let exporter;
+      switch (getCryptoKeyAlgorithm(key).name) {
+        case 'RSASSA-PKCS1-v1_5':
+
+        case 'RSA-PSS':
+
+        case 'RSA-OAEP':
+          exporter = require('internal/crypto/rsa').rsaExportKey;
+          break;
+        case 'ECDSA':
+
+        case 'ECDH':
+          exporter = require('internal/crypto/ec').ecExportKey;
+          break;
+        case 'Ed25519':
+
+        case 'Ed448':
+
+        case 'X25519':
+
+        case 'X448':
+          exporter = require('internal/crypto/cfrg').cfrgExportKey;
+          break;
+        case 'ML-DSA-44':
+
+        case 'ML-DSA-65':
+
+        case 'ML-DSA-87':
+          exporter = require('internal/crypto/ml_dsa').mlDsaExportKey;
+          break;
+        case 'ML-KEM-512':
+
+        case 'ML-KEM-768':
+
+        case 'ML-KEM-1024':
+          exporter = require('internal/crypto/ml_kem').mlKemExportKey;
+          break;
+        default:
+          return undefined;
+      }
+
+      if (getCryptoKeyType(key) !== 'private')
+        throw lazyDOMException('Key must be a private key', 'InvalidAccessError');
+
+      return exporter(key, kWebCryptoKeyFormatPKCS8);
+    }
+
+    function exportKeyRawPublic(key, format) {
+      let exporter;
+      let exportFormat = kWebCryptoKeyFormatRaw;
+      switch (getCryptoKeyAlgorithm(key).name) {
+        case 'ECDSA':
+
+        case 'ECDH':
+          exporter = require('internal/crypto/ec').ecExportKey;
+          break;
+        case 'Ed25519':
+
+        case 'Ed448':
+
+        case 'X25519':
+
+        case 'X448':
+          exporter = require('internal/crypto/cfrg').cfrgExportKey;
+          break;
+        case 'ML-DSA-44':
+
+        case 'ML-DSA-65':
+
+        case 'ML-DSA-87':
+
+          if (format !== 'raw-public') {
+            return undefined;
+          }
+          exporter = require('internal/crypto/ml_dsa').mlDsaExportKey;
+          break;
+        case 'ML-KEM-512':
+
+        case 'ML-KEM-768':
+
+        case 'ML-KEM-1024':
+
+          if (format !== 'raw-public') {
+            return undefined;
+          }
+          exporter = require('internal/crypto/ml_kem').mlKemExportKey;
+          break;
+        case 'MLKEM768-P256':
+
+        case 'MLKEM768-X25519':
+
+        case 'MLKEM1024-P384':
+          if (format !== 'raw-public') {
+            return undefined;
+          }
+          exporter = require('internal/crypto/kem_hybrids').kemHybridExportKey;
+          exportFormat = format;
+          break;
+        default:
+          return undefined;
+      }
+
+      if (getCryptoKeyType(key) !== 'public')
+        throw lazyDOMException('Key must be a public key', 'InvalidAccessError');
+
+      return exporter(key, exportFormat);
+    }
+
+    function exportKeyRawSeed(key) {
+      let exporter;
+      let exportFormat = kWebCryptoKeyFormatRaw;
+      switch (getCryptoKeyAlgorithm(key).name) {
+        case 'ML-DSA-44':
+
+        case 'ML-DSA-65':
+
+        case 'ML-DSA-87':
+          exporter = require('internal/crypto/ml_dsa').mlDsaExportKey;
+          break;
+        case 'ML-KEM-512':
+
+        case 'ML-KEM-768':
+
+        case 'ML-KEM-1024':
+          exporter = require('internal/crypto/ml_kem').mlKemExportKey;
+          break;
+        case 'MLKEM768-P256':
+
+        case 'MLKEM768-X25519':
+
+        case 'MLKEM1024-P384':
+          exporter = require('internal/crypto/kem_hybrids').kemHybridExportKey;
+          exportFormat = 'raw-seed';
+          break;
+        default:
+          return undefined;
+      }
+
+      if (getCryptoKeyType(key) !== 'private')
+        throw lazyDOMException('Key must be a private key', 'InvalidAccessError');
+
+      return exporter(key, exportFormat);
+    }
+
+    function exportKeyRawSecret(key, format) {
+      switch (getCryptoKeyAlgorithm(key).name) {
+        case 'AES-CTR':
+
+        case 'AES-CBC':
+
+        case 'AES-GCM':
+
+        case 'AES-KW':
+
+        case 'HMAC':
+          return TypedArrayPrototypeGetBuffer(getCryptoKeyHandle(key).export());
+        case 'AES-OCB':
+
+        case 'KMAC128':
+
+        case 'KMAC256':
+
+        case 'ChaCha20-Poly1305':
+          if (format === 'raw-secret') {
+            return TypedArrayPrototypeGetBuffer(getCryptoKeyHandle(key).export());
+          }
+          return undefined;
+        default:
+          return undefined;
+      }
+    }
+
+    function exportKeyJWK(key) {
+      const algorithm = getCryptoKeyAlgorithm(key);
+      let alg;
+      switch (algorithm.name) {
+        case 'RSASSA-PKCS1-v1_5': {
+          alg = normalizeHashName(
+            algorithm.hash.name,
+            normalizeHashName.kContextJwkRsa);
+          break;
+        }
+        case 'RSA-PSS': {
+          alg = normalizeHashName(
+            algorithm.hash.name,
+            normalizeHashName.kContextJwkRsaPss);
+          break;
+        }
+        case 'RSA-OAEP': {
+          alg = normalizeHashName(
+            algorithm.hash.name,
+            normalizeHashName.kContextJwkRsaOaep);
+          break;
+        }
+        case 'ECDSA':
+
+        case 'ECDH':
+
+        case 'X25519':
+
+        case 'X448':
+
+        case 'ML-DSA-44':
+
+        case 'ML-DSA-65':
+
+        case 'ML-DSA-87':
+
+        case 'ML-KEM-512':
+
+        case 'ML-KEM-768':
+
+        case 'ML-KEM-1024':
+          break;
+        case 'MLKEM768-P256':
+
+        case 'MLKEM768-X25519':
+
+        case 'MLKEM1024-P384':
+          return require('internal/crypto/kem_hybrids')
+            .kemHybridExportKey(key, 'jwk');
+        case 'Ed25519':
+
+        case 'Ed448':
+          alg = algorithm.name;
+          break;
+        case 'AES-CTR':
+
+        case 'AES-CBC':
+
+        case 'AES-GCM':
+
+        case 'AES-OCB':
+
+        case 'AES-KW':
+          alg = require('internal/crypto/aes')
+            .getAlgorithmName(algorithm.name, algorithm.length);
+          break;
+        case 'ChaCha20-Poly1305':
+          alg = 'C20P';
+          break;
+        case 'HMAC': {
+          alg = normalizeHashName(
+            algorithm.hash.name,
+            normalizeHashName.kContextJwkHmac);
+          break;
+        }
+        case 'KMAC128':
+          alg = 'K128';
+          break;
+        case 'KMAC256': {
+          alg = 'K256';
+          break;
+        }
+        default:
+          return undefined;
+      }
+
+      const parameters = {
+        key_ops: getUsagesFromMask(getCryptoKeyUsagesMask(key)),
+        ext: getCryptoKeyExtractable(key),
+        alg,
+      };
+      if (alg === undefined) delete parameters.alg;
+
+      try {
+        return getCryptoKeyHandle(key).exportJwk(parameters, true);
+      } catch (err) {
+        throw lazyDOMException(
+          'The operation failed for an operation-specific reason',
+          { name: 'OperationError', cause: err });
+      }
+    }
+
+    function exportKeySync(format, key) {
+      const algorithm = getCryptoKeyAlgorithm(key);
+      try {
+        normalizeAlgorithm(algorithm, 'exportKey');
+      } catch {
+        throw lazyDOMException(
+          `${algorithm.name} key export is not supported`, 'NotSupportedError');
+      }
+
+      if (!getCryptoKeyExtractable(key))
+        throw lazyDOMException('key is not extractable', 'InvalidAccessError');
+
+      const type = getCryptoKeyType(key);
+      let result;
+      switch (format) {
+        case 'spki': {
+          result = exportKeySpki(key);
+          break;
+        }
+        case 'pkcs8': {
+          result = exportKeyPkcs8(key);
+          break;
+        }
+        case 'jwk': {
+          result = exportKeyJWK(key);
+          break;
+        }
+        case 'raw-secret': {
+          if (type === 'secret') {
+            result = exportKeyRawSecret(key, format);
+          }
+          break;
+        }
+        case 'raw-public': {
+          result = exportKeyRawPublic(key, format);
+          break;
+        }
+        case 'raw-seed': {
+          result = exportKeyRawSeed(key);
+          break;
+        }
+        case 'raw': {
+          if (type === 'secret') {
+            result = exportKeyRawSecret(key, format);
+          } else {
+            result = exportKeyRawPublic(key, format);
+          }
+          break;
         }
       }
-    }
 
-    function normalizeHashName(name, context = kHashContextNode) {
-      return kHashNames[name]?.[context];
-    }
-
-    normalizeHashName.kContextNode = kHashContextNode;
-    normalizeHashName.kContextWebCrypto = kHashContextWebCrypto;
-    normalizeHashName.kContextJwkRsa = kHashContextJwkRsa;
-    normalizeHashName.kContextJwkRsaPss = kHashContextJwkRsaPss;
-    normalizeHashName.kContextJwkRsaOaep = kHashContextJwkRsaOaep;
-    normalizeHashName.kContextJwkHmac = kHashContextJwkHmac;
-
-    module.exports = normalizeHashName;
-  },
-  \"internal/streams/lazy_transform\": function (module, exports, require, process, primordials, internalBinding) {
-    'use strict';
-
-    const {
-      ObjectDefineProperties,
-      ObjectDefineProperty,
-      ObjectSetPrototypeOf,
-    } = primordials;
-
-    const stream = require('stream');
-
-    module.exports = LazyTransform;
-
-    function LazyTransform(options) {
-      this._options = options;
-    }
-    Object.setPrototypeOf(LazyTransform.prototype, stream.Transform.prototype);
-    Object.setPrototypeOf(LazyTransform, stream.Transform);
-
-    function makeGetter(name) {
-      return function() {
-        stream.Transform.call(this, this._options);
-        this._writableState.decodeStrings = false;
-        return this[name];
-      };
-    }
-
-    function makeSetter(name) {
-      return function(val) {
-        Object.defineProperty(this, name, {
-          __proto__: null,
-          value: val,
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
-      };
-    }
-
-    Object.defineProperties(LazyTransform.prototype, {
-      _readableState: {
-        __proto__: null,
-        get: makeGetter('_readableState'),
-        set: makeSetter('_readableState'),
-        configurable: true,
-        enumerable: true,
-      },
-      _writableState: {
-        __proto__: null,
-        get: makeGetter('_writableState'),
-        set: makeSetter('_writableState'),
-        configurable: true,
-        enumerable: true,
-      },
-    });
-  },
-  \"crypto\": function (module, exports, require, process, primordials, internalBinding) {
-    \"use strict\";
-
-    const { Hash, Hmac, hash } = require(\"internal/crypto/hash\");
-    const {
-      randomBytes,
-      randomFill,
-      randomFillSync,
-      randomInt,
-      randomUUID,
-      getRandomValues: fillRandomValues,
-    } = require(\"internal/crypto/random\");
-    const { getHashes } = require(\"internal/crypto/util\");
-    const {
-      codes: { ERR_ILLEGAL_CONSTRUCTOR, ERR_INVALID_THIS },
-    } = require(\"internal/errors\");
-    const { isAnyArrayBuffer, isArrayBufferView } = require(\"internal/util/types\");
-    const { deprecate, lazyDOMException } = require(\"internal/util\");
-
-    function createHash(algorithm, options) {
-      return new Hash(algorithm, options);
-    }
-
-    function createHmac(hmac, key, options) {
-      return new Hmac(hmac, key, options);
-    }
-
-    function bytesOf(value, name) {
-      if (isAnyArrayBuffer(value)) return new Uint8Array(value);
-      if (isArrayBufferView(value)) {
-        return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      if (!result) {
+        throw lazyDOMException(
+          `Unable to export ${algorithm.name} ${type} key using ${format} format`,
+          'NotSupportedError');
       }
-      // matches the wording of node's c++ error, which doesn't say what it got
-      const error = new TypeError(
-        `The \"${name}\" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView.`,
+
+      return result;
+    }
+
+    function exportKey(format, key) {
+      return callSubtleCryptoMethod(exportKeyImpl, this, arguments);
+    }
+
+    function exportKeyImpl(format, key) {
+      const prefix = prepareSubtleMethod(this, 'exportKey', arguments.length, 2);
+      let i = 0;
+      format = convertSubtleArgument(prefix, 'KeyFormat', format, i++);
+      key = convertSubtleArgument(prefix, 'CryptoKey', key, i++);
+
+      return exportKeySync(format, key);
+    }
+
+    function safeArrayIterator() {
+      return new SafeArrayIterator(this);
+    }
+
+    function detachFromUserPrototypes(value) {
+      if (value === null || typeof value !== 'object')
+        return;
+
+      ObjectSetPrototypeOf(value, null);
+
+      if (ArrayIsArray(value)) {
+        setOwnProperty(value, SymbolIterator, safeArrayIterator);
+        for (let n = 0; n < value.length; n++)
+          detachFromUserPrototypes(value[n]);
+        return;
+      }
+
+      const keys = ObjectKeys(value);
+      for (let n = 0; n < keys.length; n++)
+        detachFromUserPrototypes(value[keys[n]]);
+    }
+
+    function parseJwk(data) {
+      let key;
+      try {
+
+        const json = decodeUTF8(data, false, true);
+        const result = JSONParse(json);
+        detachFromUserPrototypes(result);
+        key = webidl.converters.JsonWebKey(result);
+      } catch (err) {
+        throw lazyDOMException(
+          'Invalid wrapped JWK key',
+          { name: 'DataError', cause: err });
+      }
+
+      if (key.kty === undefined) {
+        throw lazyDOMException(
+          'Invalid wrapped JWK key',
+          'DataError');
+      }
+
+      return key;
+    }
+
+    function aliasKeyFormat(format, alias) {
+      return format === alias ? 'raw' : format;
+    }
+
+    function importKeySync(format, keyData, algorithm, extractable, usages) {
+      let result;
+      switch (algorithm.name) {
+        case 'RSASSA-PKCS1-v1_5':
+
+        case 'RSA-PSS':
+
+        case 'RSA-OAEP':
+          result = require('internal/crypto/rsa')
+            .rsaImportKey(
+              format,
+              keyData,
+              algorithm,
+              extractable,
+              usages);
+          break;
+        case 'ECDSA':
+
+        case 'ECDH':
+          format = aliasKeyFormat(format, 'raw-public');
+          result = require('internal/crypto/ec')
+            .ecImportKey(
+              format,
+              keyData,
+              algorithm,
+              extractable,
+              usages);
+          break;
+        case 'Ed25519':
+
+        case 'Ed448':
+
+        case 'X25519':
+
+        case 'X448':
+          format = aliasKeyFormat(format, 'raw-public');
+          result = require('internal/crypto/cfrg')
+            .cfrgImportKey(
+              format,
+              keyData,
+              algorithm,
+              extractable,
+              usages);
+          break;
+        case 'HMAC':
+
+        case 'KMAC128':
+
+        case 'KMAC256':
+          result = require('internal/crypto/mac')
+            .macImportKey(
+              format,
+              keyData,
+              algorithm,
+              extractable,
+              usages);
+          break;
+        case 'AES-CTR':
+
+        case 'AES-CBC':
+
+        case 'AES-GCM':
+
+        case 'AES-KW':
+
+        case 'AES-OCB':
+          result = require('internal/crypto/aes')
+            .aesImportKey(
+              algorithm,
+              format,
+              keyData,
+              extractable,
+              usages);
+          break;
+        case 'ChaCha20-Poly1305':
+          result = require('internal/crypto/chacha20_poly1305')
+            .c20pImportKey(
+              algorithm,
+              format,
+              keyData,
+              extractable,
+              usages);
+          break;
+        case 'HKDF':
+
+        case 'PBKDF2':
+          format = aliasKeyFormat(format, 'raw-secret');
+          result = importGenericSecretKey(
+            algorithm,
+            format,
+            keyData,
+            extractable,
+            usages);
+          break;
+        case 'Argon2d':
+
+        case 'Argon2i':
+
+        case 'Argon2id':
+          if (format === 'raw-secret') {
+            result = importGenericSecretKey(
+              algorithm,
+              format,
+              keyData,
+              extractable,
+              usages);
+          }
+          break;
+        case 'ML-DSA-44':
+
+        case 'ML-DSA-65':
+
+        case 'ML-DSA-87':
+          result = require('internal/crypto/ml_dsa')
+            .mlDsaImportKey(
+              format,
+              keyData,
+              algorithm,
+              extractable,
+              usages);
+          break;
+        case 'ML-KEM-512':
+
+        case 'ML-KEM-768':
+
+        case 'ML-KEM-1024':
+          result = require('internal/crypto/ml_kem')
+            .mlKemImportKey(
+              format,
+              keyData,
+              algorithm,
+              extractable,
+              usages);
+          break;
+        case 'MLKEM768-P256':
+
+        case 'MLKEM768-X25519':
+
+        case 'MLKEM1024-P384':
+          result = require('internal/crypto/kem_hybrids')
+            .kemHybridImportKey(format, keyData, algorithm, extractable, usages);
+          break;
+      }
+
+      if (!result) {
+        throw lazyDOMException(
+          `Unable to import ${algorithm.name} using ${format} format`,
+          'NotSupportedError');
+      }
+
+      const type = getCryptoKeyType(result);
+      if ((type === 'secret' || type === 'private') && getCryptoKeyUsagesMask(result) === 0) {
+        throw lazyDOMException(
+          `Usages cannot be empty when importing a ${type} key.`,
+          'SyntaxError');
+      }
+
+      return result;
+    }
+
+    function importKey(
+      format,
+      keyData,
+      algorithm,
+      extractable,
+      keyUsages) {
+      return callSubtleCryptoMethod(importKeyImpl, this, arguments);
+    }
+
+    function importKeyImpl(
+      format,
+      keyData,
+      algorithm,
+      extractable,
+      keyUsages) {
+      const prefix = prepareSubtleMethod(this, 'importKey', arguments.length, 5);
+      let i = 0;
+      format = convertSubtleArgument(prefix, 'KeyFormat', format, i++);
+      const type = ArrayBufferIsView(keyData) || isArrayBuffer(keyData) ?
+        'BufferSource' : 'JsonWebKey';
+      keyData = convertSubtleArgument(prefix, type, keyData, i++);
+      algorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', algorithm, i++);
+      extractable = convertSubtleArgument(prefix, 'boolean', extractable, i++);
+      const usages = convertSubtleArgument(
+        prefix, 'sequence<KeyUsage>', keyUsages, i++);
+
+      const normalizedAlgorithm = normalizeAlgorithm(algorithm, 'importKey');
+
+      if ((format === 'jwk') !== (type === 'JsonWebKey')) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'keyData', format === 'jwk' ? 'JsonWebKey' : 'BufferSource', keyData);
+      }
+
+      return FunctionPrototypeCall(
+        importKeySync,
+        this,
+        format,
+        keyData,
+        normalizedAlgorithm,
+        extractable,
+        usages,
       );
-      error.code = \"ERR_INVALID_ARG_TYPE\";
-      throw error;
     }
 
-    // compares every byte, even after a difference, so timing gives nothing away
-    function timingSafeEqual(buf1, buf2) {
-      const left = bytesOf(buf1, \"buf1\");
-      const right = bytesOf(buf2, \"buf2\");
-      if (left.length !== right.length) {
-        const error = new RangeError(\"Input buffers must have the same byte length\");
-        error.code = \"ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH\";
-        throw error;
+    function wrapKey(format, key, wrappingKey, wrapAlgorithm) {
+      return callSubtleCryptoMethod(wrapKeyImpl, this, arguments);
+    }
+
+    function wrapKeyImpl(format, key, wrappingKey, wrapAlgorithm) {
+      const prefix = prepareSubtleMethod(this, 'wrapKey', arguments.length, 4);
+      let i = 0;
+      format = convertSubtleArgument(prefix, 'KeyFormat', format, i++);
+      key = convertSubtleArgument(prefix, 'CryptoKey', key, i++);
+      wrappingKey = convertSubtleArgument(prefix, 'CryptoKey', wrappingKey, i++);
+      const algorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', wrapAlgorithm, i++);
+      let normalizedAlgorithm;
+      try {
+        normalizedAlgorithm = normalizeAlgorithm(algorithm, 'wrapKey');
+      } catch {
+        normalizedAlgorithm = normalizeAlgorithm(algorithm, 'encrypt');
       }
-      let different = 0;
-      for (let i = 0; i < left.length; i++) different |= left[i] ^ right[i];
-      return different === 0;
+
+      if (normalizedAlgorithm.name !== getCryptoKeyAlgorithm(wrappingKey).name)
+        throw lazyDOMException('Key algorithm mismatch', 'InvalidAccessError');
+
+      if (!hasCryptoKeyUsage(wrappingKey, 'wrapKey'))
+        throw lazyDOMException(
+          'Unable to use this key to wrapKey', 'InvalidAccessError');
+
+      const exportedKey = exportKeySync(format, key);
+      let bytes = exportedKey;
+
+      if (format === 'jwk') {
+
+        detachFromUserPrototypes(exportedKey);
+        const json = JSONStringify(exportedKey);
+
+        if (normalizedAlgorithm.name === 'AES-KW' && json.length % 8 !== 0) {
+          bytes = encodeUtf8String(
+            json + StringPrototypeRepeat(' ', 8 - (json.length % 8)));
+        } else {
+          bytes = encodeUtf8String(json);
+        }
+      }
+
+      return cipherOrWrap(
+        kWebCryptoCipherEncrypt,
+        normalizedAlgorithm,
+        wrappingKey,
+        bytes);
     }
 
-    function checkedRandomValues(array) {
-      if (!isArrayBufferView(array)) {
-        const error = new TypeError(
-          \"Failed to execute 'getRandomValues' on 'Crypto': 1st argument is not an ArrayBufferView.\",
+    function unwrapKey(
+      format,
+      wrappedKey,
+      unwrappingKey,
+      unwrapAlgorithm,
+      unwrappedKeyAlgorithm,
+      extractable,
+      keyUsages) {
+      return callSubtleCryptoMethod(unwrapKeyImpl, this, arguments);
+    }
+
+    function unwrapKeyImpl(
+      format,
+      wrappedKey,
+      unwrappingKey,
+      unwrapAlgorithm,
+      unwrappedKeyAlgorithm,
+      extractable,
+      keyUsages) {
+      const prefix = prepareSubtleMethod(this, 'unwrapKey', arguments.length, 7);
+      let i = 0;
+      format = convertSubtleArgument(prefix, 'KeyFormat', format, i++);
+      wrappedKey = convertSubtleArgument(prefix, 'BufferSource', wrappedKey, i++);
+      unwrappingKey = convertSubtleArgument(
+        prefix, 'CryptoKey', unwrappingKey, i++);
+      const algorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', unwrapAlgorithm, i++);
+      unwrappedKeyAlgorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', unwrappedKeyAlgorithm, i++);
+      extractable = convertSubtleArgument(prefix, 'boolean', extractable, i++);
+      const usages = convertSubtleArgument(
+        prefix, 'sequence<KeyUsage>', keyUsages, i++);
+
+      let normalizedAlgorithm;
+      try {
+        normalizedAlgorithm = normalizeAlgorithm(algorithm, 'unwrapKey');
+      } catch {
+        normalizedAlgorithm = normalizeAlgorithm(algorithm, 'decrypt');
+      }
+
+      const normalizedKeyAlgorithm =
+        normalizeAlgorithm(unwrappedKeyAlgorithm, 'importKey');
+
+      if (normalizedAlgorithm.name !== getCryptoKeyAlgorithm(unwrappingKey).name)
+        throw lazyDOMException('Key algorithm mismatch', 'InvalidAccessError');
+
+      if (!hasCryptoKeyUsage(unwrappingKey, 'unwrapKey'))
+        throw lazyDOMException(
+          'Unable to use this key to unwrapKey', 'InvalidAccessError');
+
+      const bytes = cipherOrWrap(
+        kWebCryptoCipherDecrypt,
+        normalizedAlgorithm,
+        unwrappingKey,
+        wrappedKey);
+
+      return jobPromiseThen(bytes, (bytes) => {
+        let keyData = bytes;
+        if (format === 'jwk') {
+          keyData = parseJwk(bytes);
+        }
+
+        return FunctionPrototypeCall(
+          importKeySync,
+          this,
+          format,
+          keyData,
+          normalizedKeyAlgorithm,
+          extractable,
+          usages,
         );
-        error.code = \"ERR_INVALID_ARG_TYPE\";
-        throw error;
-      }
-      return fillRandomValues(array);
+      });
     }
 
-    // maps the web's digest names to node's
-    const webDigests = {
-      __proto__: null,
-      \"SHA-1\": \"sha1\",
-      \"SHA-256\": \"sha256\",
-      \"SHA-384\": \"sha384\",
-      \"SHA-512\": \"sha512\",
-    };
+    function signVerify(algorithm, key, data, signature) {
+      const operation = signature !== undefined ? 'verify' : 'sign';
+      const normalizedAlgorithm = normalizeAlgorithm(algorithm, operation);
+
+      if (normalizedAlgorithm.name !== getCryptoKeyAlgorithm(key).name)
+        throw lazyDOMException('Key algorithm mismatch', 'InvalidAccessError');
+
+      if (!hasCryptoKeyUsage(key, operation))
+        throw lazyDOMException(
+          `Unable to use this key to ${operation}`, 'InvalidAccessError');
+
+      switch (normalizedAlgorithm.name) {
+        case 'RSA-PSS':
+
+        case 'RSASSA-PKCS1-v1_5':
+          return require('internal/crypto/rsa')
+            .rsaSignVerify(key, data, normalizedAlgorithm, signature);
+        case 'ECDSA':
+          return require('internal/crypto/ec')
+            .ecdsaSignVerify(key, data, normalizedAlgorithm, signature);
+        case 'Ed25519':
+
+        case 'Ed448':
+
+          return require('internal/crypto/cfrg')
+            .eddsaSignVerify(key, data, normalizedAlgorithm, signature);
+        case 'HMAC':
+          return require('internal/crypto/mac')
+            .hmacSignVerify(key, data, normalizedAlgorithm, signature);
+        case 'ML-DSA-44':
+
+        case 'ML-DSA-65':
+
+        case 'ML-DSA-87':
+          return require('internal/crypto/ml_dsa')
+            .mlDsaSignVerify(key, data, normalizedAlgorithm, signature);
+        case 'KMAC128':
+
+        case 'KMAC256':
+          return require('internal/crypto/mac')
+            .kmacSignVerify(key, data, normalizedAlgorithm, signature);
+
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+
+      }
+    }
+
+    function sign(algorithm, key, data) {
+      return callSubtleCryptoMethod(signImpl, this, arguments);
+    }
+
+    function signImpl(algorithm, key, data) {
+      const prefix = prepareSubtleMethod(this, 'sign', arguments.length, 3);
+      let i = 0;
+      algorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', algorithm, i++);
+      key = convertSubtleArgument(prefix, 'CryptoKey', key, i++);
+      data = convertSubtleArgument(prefix, 'BufferSource', data, i++);
+
+      return signVerify(algorithm, key, data);
+    }
+
+    function verify(algorithm, key, signature, data) {
+      return callSubtleCryptoMethod(verifyImpl, this, arguments);
+    }
+
+    function verifyImpl(algorithm, key, signature, data) {
+      const prefix = prepareSubtleMethod(this, 'verify', arguments.length, 4);
+      let i = 0;
+      algorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', algorithm, i++);
+      key = convertSubtleArgument(prefix, 'CryptoKey', key, i++);
+      signature = convertSubtleArgument(prefix, 'BufferSource', signature, i++);
+      data = convertSubtleArgument(prefix, 'BufferSource', data, i++);
+
+      return signVerify(algorithm, key, data, signature);
+    }
+
+    function cipherOrWrap(mode, normalizedAlgorithm, key, data) {
+
+      validateMaxBufferLength(data, 'data');
+
+      switch (normalizedAlgorithm.name) {
+        case 'RSA-OAEP':
+          return require('internal/crypto/rsa')
+            .rsaCipher(mode, key, data, normalizedAlgorithm);
+        case 'AES-CTR':
+
+        case 'AES-CBC':
+
+        case 'AES-GCM':
+
+        case 'AES-OCB':
+
+        case 'AES-KW':
+          return require('internal/crypto/aes')
+            .aesCipher(mode, key, data, normalizedAlgorithm);
+        case 'ChaCha20-Poly1305':
+          return require('internal/crypto/chacha20_poly1305')
+            .c20pCipher(mode, key, data, normalizedAlgorithm);
+
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+
+      }
+    }
+
+    function encrypt(algorithm, key, data) {
+      return callSubtleCryptoMethod(encryptImpl, this, arguments);
+    }
+
+    function encryptImpl(algorithm, key, data) {
+      const prefix = prepareSubtleMethod(this, 'encrypt', arguments.length, 3);
+      let i = 0;
+      algorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', algorithm, i++);
+      key = convertSubtleArgument(prefix, 'CryptoKey', key, i++);
+      data = convertSubtleArgument(prefix, 'BufferSource', data, i++);
+
+      const normalizedAlgorithm = normalizeAlgorithm(algorithm, 'encrypt');
+
+      if (normalizedAlgorithm.name !== getCryptoKeyAlgorithm(key).name)
+        throw lazyDOMException('Key algorithm mismatch', 'InvalidAccessError');
+
+      if (!hasCryptoKeyUsage(key, 'encrypt'))
+        throw lazyDOMException(
+          'Unable to use this key to encrypt', 'InvalidAccessError');
+
+      return cipherOrWrap(
+        kWebCryptoCipherEncrypt,
+        normalizedAlgorithm,
+        key,
+        data,
+      );
+    }
+
+    function decrypt(algorithm, key, data) {
+      return callSubtleCryptoMethod(decryptImpl, this, arguments);
+    }
+
+    function decryptImpl(algorithm, key, data) {
+      const prefix = prepareSubtleMethod(this, 'decrypt', arguments.length, 3);
+      let i = 0;
+      algorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', algorithm, i++);
+      key = convertSubtleArgument(prefix, 'CryptoKey', key, i++);
+      data = convertSubtleArgument(prefix, 'BufferSource', data, i++);
+
+      const normalizedAlgorithm = normalizeAlgorithm(algorithm, 'decrypt');
+
+      if (normalizedAlgorithm.name !== getCryptoKeyAlgorithm(key).name)
+        throw lazyDOMException('Key algorithm mismatch', 'InvalidAccessError');
+
+      if (!hasCryptoKeyUsage(key, 'decrypt'))
+        throw lazyDOMException(
+          'Unable to use this key to decrypt', 'InvalidAccessError');
+
+      return cipherOrWrap(
+        kWebCryptoCipherDecrypt,
+        normalizedAlgorithm,
+        key,
+        data,
+      );
+    }
+
+    function getPublicKey(key, keyUsages) {
+      return callSubtleCryptoMethod(getPublicKeyImpl, this, arguments);
+    }
+
+    function getPublicKeyImpl(key, keyUsages) {
+      emitExperimentalWarning('The getPublicKey Web Crypto API method');
+      const prefix = prepareSubtleMethod(this, 'getPublicKey', arguments.length, 2);
+      let i = 0;
+      key = convertSubtleArgument(prefix, 'CryptoKey', key, i++);
+      const usages = convertSubtleArgument(
+        prefix, 'sequence<KeyUsage>', keyUsages, i++);
+
+      const type = getCryptoKeyType(key);
+      if (type !== 'private')
+        throw lazyDOMException('key must be a private key',
+                               type === 'secret' ? 'NotSupportedError' : 'InvalidAccessError');
+
+      switch (getCryptoKeyAlgorithm(key).name) {
+        case 'MLKEM768-P256':
+        case 'MLKEM768-X25519':
+        case 'MLKEM1024-P384':
+          return require('internal/crypto/kem_hybrids')
+            .kemHybridGetPublicKey(key, usages);
+      }
+
+      return toPublicCryptoKey(key, usages);
+    }
+
+    function encapsulateBits(encapsulationAlgorithm, encapsulationKey) {
+      return callSubtleCryptoMethod(encapsulateBitsImpl, this, arguments);
+    }
+
+    function encapsulateBitsImpl(encapsulationAlgorithm, encapsulationKey) {
+      emitExperimentalWarning('The encapsulateBits Web Crypto API method');
+      const prefix = prepareSubtleMethod(
+        this, 'encapsulateBits', arguments.length, 2);
+      let i = 0;
+      encapsulationAlgorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', encapsulationAlgorithm, i++);
+      encapsulationKey = convertSubtleArgument(
+        prefix, 'CryptoKey', encapsulationKey, i++);
+
+      const normalizedEncapsulationAlgorithm =
+        normalizeAlgorithm(encapsulationAlgorithm, 'encapsulate');
+      const keyAlgorithm = getCryptoKeyAlgorithm(encapsulationKey);
+
+      if (normalizedEncapsulationAlgorithm.name !== keyAlgorithm.name) {
+        throw lazyDOMException(
+          'key algorithm mismatch',
+          'InvalidAccessError');
+      }
+
+      if (!hasCryptoKeyUsage(encapsulationKey, 'encapsulateBits')) {
+        throw lazyDOMException(
+          'encapsulationKey does not have encapsulateBits usage',
+          'InvalidAccessError');
+      }
+
+      switch (keyAlgorithm.name) {
+        case 'ML-KEM-512':
+        case 'ML-KEM-768':
+        case 'ML-KEM-1024':
+          return require('internal/crypto/ml_kem')
+            .mlKemEncapsulate(encapsulationKey);
+        case 'MLKEM768-P256':
+
+        case 'MLKEM768-X25519':
+
+        case 'MLKEM1024-P384':
+          return require('internal/crypto/kem_hybrids')
+            .kemHybridEncaps(encapsulationKey);
+
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+
+      }
+    }
+
+    function encapsulateKey(
+      encapsulationAlgorithm,
+      encapsulationKey,
+      sharedKeyAlgorithm,
+      extractable,
+      keyUsages) {
+      return callSubtleCryptoMethod(encapsulateKeyImpl, this, arguments);
+    }
+
+    function encapsulateKeyImpl(
+      encapsulationAlgorithm,
+      encapsulationKey,
+      sharedKeyAlgorithm,
+      extractable,
+      keyUsages) {
+      emitExperimentalWarning('The encapsulateKey Web Crypto API method');
+      const prefix = prepareSubtleMethod(
+        this, 'encapsulateKey', arguments.length, 5);
+      let i = 0;
+      encapsulationAlgorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', encapsulationAlgorithm, i++);
+      encapsulationKey = convertSubtleArgument(
+        prefix, 'CryptoKey', encapsulationKey, i++);
+      sharedKeyAlgorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', sharedKeyAlgorithm, i++);
+      extractable = convertSubtleArgument(prefix, 'boolean', extractable, i++);
+      const usages = convertSubtleArgument(
+        prefix, 'sequence<KeyUsage>', keyUsages, i++);
+
+      const normalizedEncapsulationAlgorithm =
+        normalizeAlgorithm(encapsulationAlgorithm, 'encapsulate');
+      const normalizedSharedKeyAlgorithm =
+        normalizeAlgorithm(sharedKeyAlgorithm, 'importKey');
+      const keyAlgorithm = getCryptoKeyAlgorithm(encapsulationKey);
+
+      if (normalizedEncapsulationAlgorithm.name !== keyAlgorithm.name) {
+        throw lazyDOMException(
+          'key algorithm mismatch',
+          'InvalidAccessError');
+      }
+
+      if (!hasCryptoKeyUsage(encapsulationKey, 'encapsulateKey')) {
+        throw lazyDOMException(
+          'encapsulationKey does not have encapsulateKey usage',
+          'InvalidAccessError');
+      }
+
+      let encapsulatedBits;
+      switch (keyAlgorithm.name) {
+        case 'ML-KEM-512':
+        case 'ML-KEM-768':
+        case 'ML-KEM-1024':
+          encapsulatedBits = require('internal/crypto/ml_kem')
+            .mlKemEncapsulate(encapsulationKey);
+          break;
+        case 'MLKEM768-P256':
+
+        case 'MLKEM768-X25519':
+
+        case 'MLKEM1024-P384':
+          encapsulatedBits = require('internal/crypto/kem_hybrids')
+            .kemHybridEncaps(encapsulationKey);
+          break;
+
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+
+      }
+
+      return jobPromiseThen(encapsulatedBits, (encapsulatedBits) => {
+        const sharedKey = FunctionPrototypeCall(
+          importKeySync,
+          this,
+          'raw-secret',
+          encapsulatedBits.sharedKey,
+          normalizedSharedKeyAlgorithm,
+          extractable,
+          usages,
+        );
+
+        return {
+          ciphertext: encapsulatedBits.ciphertext,
+          sharedKey,
+        };
+      });
+    }
+
+    function decapsulateBits(decapsulationAlgorithm, decapsulationKey, ciphertext) {
+      return callSubtleCryptoMethod(decapsulateBitsImpl, this, arguments);
+    }
+
+    function decapsulateBitsImpl(decapsulationAlgorithm, decapsulationKey, ciphertext) {
+      emitExperimentalWarning('The decapsulateBits Web Crypto API method');
+      const prefix = prepareSubtleMethod(
+        this, 'decapsulateBits', arguments.length, 3);
+      let i = 0;
+      decapsulationAlgorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', decapsulationAlgorithm, i++);
+      decapsulationKey = convertSubtleArgument(
+        prefix, 'CryptoKey', decapsulationKey, i++);
+      ciphertext = convertSubtleArgument(prefix, 'BufferSource', ciphertext, i++);
+
+      const normalizedDecapsulationAlgorithm =
+        normalizeAlgorithm(decapsulationAlgorithm, 'decapsulate');
+      const keyAlgorithm = getCryptoKeyAlgorithm(decapsulationKey);
+
+      if (normalizedDecapsulationAlgorithm.name !== keyAlgorithm.name) {
+        throw lazyDOMException(
+          'key algorithm mismatch',
+          'InvalidAccessError');
+      }
+
+      if (!hasCryptoKeyUsage(decapsulationKey, 'decapsulateBits')) {
+        throw lazyDOMException(
+          'decapsulationKey does not have decapsulateBits usage',
+          'InvalidAccessError');
+      }
+
+      switch (keyAlgorithm.name) {
+        case 'ML-KEM-512':
+        case 'ML-KEM-768':
+        case 'ML-KEM-1024':
+          return require('internal/crypto/ml_kem')
+            .mlKemDecapsulate(decapsulationKey, ciphertext);
+        case 'MLKEM768-P256':
+
+        case 'MLKEM768-X25519':
+
+        case 'MLKEM1024-P384':
+          return require('internal/crypto/kem_hybrids')
+            .kemHybridDecaps(decapsulationKey, ciphertext);
+
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+
+      }
+    }
+
+    function decapsulateKey(
+      decapsulationAlgorithm,
+      decapsulationKey,
+      ciphertext,
+      sharedKeyAlgorithm,
+      extractable,
+      keyUsages) {
+      return callSubtleCryptoMethod(decapsulateKeyImpl, this, arguments);
+    }
+
+    function decapsulateKeyImpl(
+      decapsulationAlgorithm,
+      decapsulationKey,
+      ciphertext,
+      sharedKeyAlgorithm,
+      extractable,
+      keyUsages) {
+      emitExperimentalWarning('The decapsulateKey Web Crypto API method');
+      const prefix = prepareSubtleMethod(
+        this, 'decapsulateKey', arguments.length, 6);
+      let i = 0;
+      decapsulationAlgorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', decapsulationAlgorithm, i++);
+      decapsulationKey = convertSubtleArgument(
+        prefix, 'CryptoKey', decapsulationKey, i++);
+      ciphertext = convertSubtleArgument(prefix, 'BufferSource', ciphertext, i++);
+      sharedKeyAlgorithm = convertSubtleArgument(
+        prefix, 'AlgorithmIdentifier', sharedKeyAlgorithm, i++);
+      extractable = convertSubtleArgument(prefix, 'boolean', extractable, i++);
+      const usages = convertSubtleArgument(
+        prefix, 'sequence<KeyUsage>', keyUsages, i++);
+
+      const normalizedDecapsulationAlgorithm =
+        normalizeAlgorithm(decapsulationAlgorithm, 'decapsulate');
+      const normalizedSharedKeyAlgorithm =
+        normalizeAlgorithm(sharedKeyAlgorithm, 'importKey');
+      const keyAlgorithm = getCryptoKeyAlgorithm(decapsulationKey);
+
+      if (normalizedDecapsulationAlgorithm.name !== keyAlgorithm.name) {
+        throw lazyDOMException(
+          'key algorithm mismatch',
+          'InvalidAccessError');
+      }
+
+      if (!hasCryptoKeyUsage(decapsulationKey, 'decapsulateKey')) {
+        throw lazyDOMException(
+          'decapsulationKey does not have decapsulateKey usage',
+          'InvalidAccessError');
+      }
+
+      let decapsulatedBits;
+      switch (keyAlgorithm.name) {
+        case 'ML-KEM-512':
+        case 'ML-KEM-768':
+        case 'ML-KEM-1024':
+          decapsulatedBits = require('internal/crypto/ml_kem')
+            .mlKemDecapsulate(decapsulationKey, ciphertext);
+          break;
+        case 'MLKEM768-P256':
+
+        case 'MLKEM768-X25519':
+
+        case 'MLKEM1024-P384':
+          decapsulatedBits = require('internal/crypto/kem_hybrids')
+            .kemHybridDecaps(decapsulationKey, ciphertext);
+          break;
+
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+
+      }
+
+      return jobPromiseThen(decapsulatedBits, (decapsulatedBits) => FunctionPrototypeCall(
+        importKeySync,
+        this,
+        'raw-secret',
+        decapsulatedBits,
+        normalizedSharedKeyAlgorithm,
+        extractable,
+        usages,
+      ));
+    }
 
     class SubtleCrypto {
       constructor() {
         throw new ERR_ILLEGAL_CONSTRUCTOR();
       }
 
-      async digest(algorithm, data) {
-        if (!(this instanceof SubtleCrypto)) throw new ERR_INVALID_THIS(\"SubtleCrypto\");
-        const name = typeof algorithm === \"string\" ? algorithm : algorithm?.name;
-        const known = webDigests[String(name).toUpperCase()];
-        if (known === undefined) {
-          throw lazyDOMException(\"Unrecognized algorithm name\", \"NotSupportedError\");
+      static supports(operation, algorithm, lengthOrAdditionalAlgorithm = null) {
+        emitExperimentalWarning('The supports Web Crypto API method');
+        webidl ??= require('internal/crypto/webidl');
+        const prefix = \"Failed to execute 'supports' on 'SubtleCrypto'\";
+        webidl.requiredArguments(arguments.length, 2, { prefix });
+
+        operation = webidl.converters.DOMString(operation, {
+          prefix,
+          context: '1st argument',
+        });
+        algorithm = webidl.converters.AlgorithmIdentifier(algorithm, {
+          prefix,
+          context: '2nd argument',
+        });
+
+        let length = null;
+        let additionalAlgorithm;
+        if (lengthOrAdditionalAlgorithm === null ||
+            typeof lengthOrAdditionalAlgorithm === 'number') {
+          if (lengthOrAdditionalAlgorithm !== null) {
+            length = webidl.converters['unsigned long'](lengthOrAdditionalAlgorithm, {
+              prefix,
+              context: '3rd argument',
+              enforceRange: true,
+            });
+          }
+        } else {
+          additionalAlgorithm = webidl.converters.AlgorithmIdentifier(
+            lengthOrAdditionalAlgorithm, { prefix, context: '3rd argument' });
         }
-        const digest = new Hash(known).update(bytesOf(data, \"data\")).digest();
-        return digest.buffer.slice(digest.byteOffset, digest.byteOffset + digest.byteLength);
+
+        switch (operation) {
+          case 'decapsulateBits':
+          case 'decapsulateKey':
+          case 'decrypt':
+          case 'deriveBits':
+          case 'deriveKey':
+          case 'digest':
+          case 'encapsulateBits':
+          case 'encapsulateKey':
+          case 'encrypt':
+          case 'exportKey':
+          case 'generateKey':
+          case 'getPublicKey':
+          case 'importKey':
+          case 'sign':
+          case 'unwrapKey':
+          case 'verify':
+          case 'wrapKey':
+            break;
+          default:
+            return false;
+        }
+
+        if (additionalAlgorithm !== undefined && operation === 'deriveKey') {
+          if (!check('importKey', additionalAlgorithm)) {
+            return false;
+          }
+
+          try {
+            length = getKeyLength(normalizeAlgorithm(additionalAlgorithm, 'get key length'));
+          } catch {
+            return false;
+          }
+
+          operation = 'deriveBits';
+        } else if (additionalAlgorithm !== undefined && operation === 'wrapKey') {
+          if (!check('exportKey', additionalAlgorithm)) {
+            return false;
+          }
+        } else if (additionalAlgorithm !== undefined && operation === 'unwrapKey') {
+          if (!check('importKey', additionalAlgorithm)) {
+            return false;
+          }
+        } else if (operation === 'getPublicKey') {
+          let normalizedAlgorithm;
+          try {
+            normalizedAlgorithm = normalizeAlgorithm(algorithm, 'exportKey');
+          } catch {
+            return false;
+          }
+
+          switch (StringPrototypeSlice(normalizedAlgorithm.name, 0, 2)) {
+            case 'ML':
+            case 'SL':
+            case 'RS':
+            case 'EC':
+            case 'Ed':
+            case 'X2':
+            case 'X4':
+              return true;
+            default:
+              return false;
+          }
+        } else if (additionalAlgorithm !== undefined &&
+                   (operation === 'encapsulateKey' || operation === 'decapsulateKey')) {
+          let sharedKeyLength;
+          let normalizedAdditionalAlgorithm;
+          try {
+            const normalizedAlgorithm =
+              normalizeAlgorithm(algorithm, 'get shared key length');
+            sharedKeyLength = getSharedKeyLength(normalizedAlgorithm);
+            normalizedAdditionalAlgorithm = normalizeAlgorithm(additionalAlgorithm, 'importKey');
+            validateAlgorithm(normalizedAdditionalAlgorithm, 'importKey');
+          } catch {
+            return false;
+          }
+
+          if (!canImportRawSecret(normalizedAdditionalAlgorithm, sharedKeyLength))
+            return false;
+        }
+
+        try {
+          return check(operation, algorithm, length);
+        } catch {
+          return false;
+        }
       }
     }
+
+    function check(op, alg, length) {
+      if (op === 'encapsulateBits' || op === 'encapsulateKey') {
+        op = 'encapsulate';
+      }
+
+      if (op === 'decapsulateBits' || op === 'decapsulateKey') {
+        op = 'decapsulate';
+      }
+
+      let normalizedAlgorithm;
+      try {
+        normalizedAlgorithm = normalizeAlgorithm(alg, op);
+        validateAlgorithm(normalizedAlgorithm, op);
+      } catch {
+        if (op === 'wrapKey') {
+          return check('encrypt', alg);
+        }
+
+        if (op === 'unwrapKey') {
+          return check('decrypt', alg);
+        }
+
+        return false;
+      }
+
+      switch (op) {
+        case 'digest':
+        case 'decapsulate':
+        case 'decrypt':
+        case 'encapsulate':
+        case 'encrypt':
+        case 'exportKey':
+        case 'importKey':
+        case 'sign':
+        case 'unwrapKey':
+        case 'verify':
+        case 'wrapKey':
+          return true;
+        case 'deriveBits': {
+          if (normalizedAlgorithm.name === 'HKDF') {
+            require('internal/crypto/hkdf')
+              .validateHkdfDeriveBitsLength(length, normalizedAlgorithm.hash);
+          }
+
+          if (normalizedAlgorithm.name === 'PBKDF2') {
+            require('internal/crypto/pbkdf2').validatePbkdf2DeriveBits(normalizedAlgorithm, length);
+          }
+
+          if (StringPrototypeStartsWith(normalizedAlgorithm.name, 'Argon2')) {
+            require('internal/crypto/argon2').validateArgon2DeriveBitsLength(length);
+          }
+
+          if (normalizedAlgorithm.name === 'X25519' && length > 256) {
+            return false;
+          }
+
+          if (normalizedAlgorithm.name === 'X448' && length > 448) {
+            return false;
+          }
+
+          if (normalizedAlgorithm.name === 'ECDH') {
+            const namedCurve = getCryptoKeyAlgorithm(normalizedAlgorithm.public).namedCurve;
+            const maxLength = {
+              '__proto__': null,
+              'P-256': 256,
+              'P-384': 384,
+              'P-521': 528,
+            }[namedCurve];
+
+            if (length > maxLength) {
+              return false;
+            }
+          }
+
+          return true;
+        }
+        case 'generateKey': {
+          if (
+            normalizedAlgorithm.name === 'HMAC' &&
+            normalizedAlgorithm.length === undefined &&
+            StringPrototypeStartsWith(normalizedAlgorithm.hash.name, 'SHA3-')
+          ) {
+            return false;
+          }
+
+          return true;
+        }
+
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+
+      }
+    }
+
+    const subtle = ReflectConstruct(function() {}, [], SubtleCrypto);
 
     class Crypto {
       constructor() {
@@ -66522,122 +75444,3943 @@ const files = {
       }
 
       get subtle() {
-        if (!(this instanceof Crypto)) throw new ERR_INVALID_THIS(\"Crypto\");
+        if (this !== crypto) throw new ERR_INVALID_THIS('Crypto');
         return subtle;
       }
-
-      getRandomValues(array) {
-        if (!(this instanceof Crypto)) throw new ERR_INVALID_THIS(\"Crypto\");
-        return checkedRandomValues(array);
-      }
-
-      randomUUID() {
-        if (!(this instanceof Crypto)) throw new ERR_INVALID_THIS(\"Crypto\");
-        return randomUUID();
-      }
     }
-
-    for (const made of [SubtleCrypto, Crypto]) {
-      Object.defineProperty(made.prototype, Symbol.toStringTag, {
-        value: made.name,
-        configurable: true,
-      });
-    }
-
-    const subtle = Object.create(SubtleCrypto.prototype);
-    const webcrypto = Object.create(Crypto.prototype);
+    const crypto = ReflectConstruct(function() {}, [], Crypto);
 
     function getRandomValues(array) {
-      return checkedRandomValues(array);
+      if (this !== crypto) throw new ERR_INVALID_THIS('Crypto');
+
+      webidl ??= require('internal/crypto/webidl');
+      const prefix = \"Failed to execute 'getRandomValues' on 'Crypto'\";
+      webidl.requiredArguments(arguments.length, 1, { prefix });
+
+      array = convertSubtleArgument(prefix, 'ArrayBufferView', array, 0);
+      return _getRandomValues(array);
     }
 
-    // there are no approved ciphers to keep to here
-    function setFips(on) {
-      if (on) throw new Error(\"FIPS mode isn't supported\");
+    ObjectDefineProperties(
+      Crypto.prototype, {
+        [SymbolToStringTag]: {
+          __proto__: null,
+          enumerable: false,
+          configurable: true,
+          writable: false,
+          value: 'Crypto',
+        },
+        subtle: kEnumerableProperty,
+        getRandomValues: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: getRandomValues,
+        },
+        randomUUID: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: randomUUID,
+        },
+      });
+
+    ObjectDefineProperties(
+      SubtleCrypto.prototype, {
+        [SymbolToStringTag]: {
+          __proto__: null,
+          enumerable: false,
+          configurable: true,
+          writable: false,
+          value: 'SubtleCrypto',
+        },
+        encrypt: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: encrypt,
+        },
+        decrypt: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: decrypt,
+        },
+        sign: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: sign,
+        },
+        verify: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: verify,
+        },
+        digest: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: digest,
+        },
+        generateKey: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: generateKey,
+        },
+        deriveKey: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: deriveKey,
+        },
+        deriveBits: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: deriveBits,
+        },
+        importKey: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: importKey,
+        },
+        exportKey: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: exportKey,
+        },
+        wrapKey: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: wrapKey,
+        },
+        unwrapKey: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: unwrapKey,
+        },
+        getPublicKey: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: getPublicKey,
+        },
+        encapsulateBits: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: encapsulateBits,
+        },
+        encapsulateKey: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: encapsulateKey,
+        },
+        decapsulateBits: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: decapsulateBits,
+        },
+        decapsulateKey: {
+          __proto__: null,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: decapsulateKey,
+        },
+      });
+
+    ObjectDefineProperties(SubtleCrypto, {
+      supports: kEnumerableProperty,
+    });
+
+    module.exports = {
+      Crypto,
+      CryptoKey,
+      SubtleCrypto,
+      crypto,
+    };
+  },
+
+  \"internal/crypto/webcrypto_util\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypePushApply,
+      SafeSet,
+    } = primordials;
+
+    const {
+      KeyObjectHandle,
+      kKeyFormatDER,
+      kKeyFormatJWK,
+      kKeyEncodingPKCS8,
+      kKeyEncodingSPKI,
+      kKeyTypePublic,
+      kKeyTypePrivate,
+      kKeyTypeSecret,
+    } = internalBinding('crypto');
+
+    const {
+      hasAnyNotIn,
+      validateKeyOps,
+      toUsagesSet,
+    } = require('internal/crypto/util');
+
+    const {
+      lazyDOMException,
+    } = require('internal/util');
+
+    function verifyAcceptableKeyUse(subject, usagesSet, allowed) {
+      if (hasAnyNotIn(usagesSet, allowed)) {
+        throw lazyDOMException(
+          `Unsupported key usage for ${subject} key`,
+          'SyntaxError');
+      }
+    }
+
+    function validateKeyUsages(usages, allowed, subject) {
+      const usagesSet = toUsagesSet(usages);
+      verifyAcceptableKeyUse(subject, usagesSet, allowed);
+      return usagesSet;
+    }
+
+    function validateUsagesNotEmpty(usagesSet) {
+      if (usagesSet.size === 0) {
+        throw lazyDOMException(
+          'Usages cannot be empty when creating a key.',
+          'SyntaxError');
+      }
+      return usagesSet;
+    }
+
+    function getUsagesUnion(usagesSet, usages) {
+      const newset = new SafeSet();
+      for (let n = 0; n < usages.length; n++) {
+        if (usagesSet.has(usages[n]))
+          newset.add(usages[n]);
+      }
+      return newset;
+    }
+
+    function getKeyPairUsages(usagesSet, allowed) {
+      return {
+        public: getUsagesUnion(usagesSet, allowed.public),
+        private: getUsagesUnion(usagesSet, allowed.private),
+      };
+    }
+
+    function createKeyUsages(publicUsages, privateUsages) {
+      const keygen = [];
+      ArrayPrototypePushApply(keygen, publicUsages);
+      ArrayPrototypePushApply(keygen, privateUsages);
+      return {
+        __proto__: null,
+        public: publicUsages,
+        private: privateUsages,
+        keygen,
+      };
+    }
+
+    function importDerKey(keyData, isPublic) {
+      const handle = new KeyObjectHandle();
+      const keyType = isPublic ? kKeyTypePublic : kKeyTypePrivate;
+      const encoding = isPublic ? kKeyEncodingSPKI : kKeyEncodingPKCS8;
+      try {
+        handle.init(keyType, keyData, kKeyFormatDER, encoding, null, null);
+      } catch (err) {
+        throw lazyDOMException(
+          'Invalid keyData', { name: 'DataError', cause: err });
+      }
+      return handle;
+    }
+
+    function validateJwk(keyData, kty, extractable, usagesSet, expectedUse) {
+      if (typeof keyData.kty !== 'string')
+        throw lazyDOMException('Invalid keyData', 'DataError');
+      if (keyData.kty !== kty)
+        throw lazyDOMException('Invalid JWK \"kty\" Parameter', 'DataError');
+      switch (kty) {
+        case 'RSA':
+          if (typeof keyData.n !== 'string' ||
+              typeof keyData.e !== 'string' ||
+              (keyData.d !== undefined && typeof keyData.d !== 'string'))
+            throw lazyDOMException('Invalid keyData', 'DataError');
+          if (typeof keyData.d === 'string' &&
+              (typeof keyData.p !== 'string' ||
+               typeof keyData.q !== 'string' ||
+               typeof keyData.dp !== 'string' ||
+               typeof keyData.dq !== 'string' ||
+               typeof keyData.qi !== 'string'))
+            throw lazyDOMException('Invalid keyData', 'DataError');
+          break;
+        case 'EC':
+          if (typeof keyData.crv !== 'string' ||
+              typeof keyData.x !== 'string' ||
+              typeof keyData.y !== 'string' ||
+              (keyData.d !== undefined && typeof keyData.d !== 'string'))
+            throw lazyDOMException('Invalid keyData', 'DataError');
+          break;
+        case 'OKP':
+          if (typeof keyData.crv !== 'string' ||
+              typeof keyData.x !== 'string' ||
+              (keyData.d !== undefined && typeof keyData.d !== 'string'))
+            throw lazyDOMException('Invalid keyData', 'DataError');
+          break;
+        case 'oct':
+          if (typeof keyData.k !== 'string')
+            throw lazyDOMException('Invalid keyData', 'DataError');
+          break;
+        case 'AKP':
+          if (typeof keyData.alg !== 'string' ||
+              typeof keyData.pub !== 'string' ||
+              (keyData.priv !== undefined && typeof keyData.priv !== 'string'))
+            throw lazyDOMException('Invalid keyData', 'DataError');
+          break;
+
+        default: {
+          const assert = require('internal/assert');
+          assert.fail('Unreachable code');
+        }
+
+      }
+      if (usagesSet.size > 0 && keyData.use !== undefined) {
+        if (keyData.use !== expectedUse)
+          throw lazyDOMException('Invalid JWK \"use\" Parameter', 'DataError');
+      }
+      validateKeyOps(keyData.key_ops, usagesSet);
+      if (keyData.ext !== undefined &&
+          keyData.ext === false &&
+          extractable === true) {
+        throw lazyDOMException(
+          'JWK \"ext\" Parameter and extractable mismatch',
+          'DataError');
+      }
+    }
+
+    function importJwkKey(isPublic, keyData) {
+      const handle = new KeyObjectHandle();
+      const keyType = isPublic ? kKeyTypePublic : kKeyTypePrivate;
+      try {
+        handle.init(keyType, keyData, kKeyFormatJWK, null, null, null);
+      } catch (err) {
+        throw lazyDOMException(
+          'Invalid keyData', { name: 'DataError', cause: err });
+      }
+      return handle;
+    }
+
+    function importRawKey(isPublic, keyData, format, name, namedCurve) {
+      const handle = new KeyObjectHandle();
+      const keyType = isPublic ? kKeyTypePublic : kKeyTypePrivate;
+      try {
+        handle.init(keyType, keyData, format, name ?? null, null, namedCurve ?? null);
+      } catch (err) {
+        throw lazyDOMException(
+          'Invalid keyData', { name: 'DataError', cause: err });
+      }
+      return handle;
+    }
+
+    function importSecretKey(keyData) {
+      const handle = new KeyObjectHandle();
+      handle.init(kKeyTypeSecret, keyData);
+      return handle;
+    }
+
+    function importJwkSecretKey(keyData) {
+      const handle = new KeyObjectHandle();
+      try {
+        handle.init(kKeyTypeSecret, keyData, kKeyFormatJWK, null, null);
+      } catch (err) {
+        throw lazyDOMException(
+          'Invalid keyData', { name: 'DataError', cause: err });
+      }
+      return handle;
     }
 
     module.exports = {
-      createHash,
-      createHmac,
+      createKeyUsages,
+      getKeyPairUsages,
+      importDerKey,
+      importJwkKey,
+      importJwkSecretKey,
+      importRawKey,
+      importSecretKey,
+      validateJwk,
+      validateKeyUsages,
+      validateUsagesNotEmpty,
+      verifyAcceptableKeyUse,
+    };
+  },
+
+  \"internal/crypto/webidl\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypeIncludes,
+      ArrayPrototypePush,
+      ArrayPrototypeToSorted,
+      MathPow,
+      NumberParseInt,
+      ObjectPrototypeHasOwnProperty,
+      ObjectSetPrototypeOf,
+      StringPrototypeCharCodeAt,
+      StringPrototypeSplit,
+      StringPrototypeToLowerCase,
+      TypedArrayPrototypeIncludes,
+    } = primordials;
+
+    const {
+      lazyDOMException,
+      kEmptyObject,
+    } = require('internal/util');
+    const {
+      getCryptoKeyAlgorithm,
+      getCryptoKeyType,
+      isCryptoKey,
+    } = require('internal/crypto/keys');
+    const {
+      bigIntArrayToUnsignedInt,
+      validateMaxBufferLength,
+      getBufferSourceByteLength,
+      getBufferSourceBytes,
       getHashes,
-      hash,
-      randomBytes,
-      randomFill,
-      randomFillSync,
-      randomInt,
-      randomUUID,
-      timingSafeEqual,
-      Hash: deprecate(Hash, \"crypto.Hash constructor is deprecated.\", \"DEP0179\"),
-      Hmac: deprecate(Hmac, \"crypto.Hmac constructor is deprecated.\", \"DEP0181\"),
-      getRandomValues,
-      getFips: () => 0,
-      setFips,
-      webcrypto,
-      subtle,
-      // the web's crypto global is the same object as webcrypto
-      crypto: webcrypto,
+      isFips,
+      kNamedCurveAliases,
+      validateKmacKeyLength,
+    } = require('internal/crypto/util');
+    const {
+      converters: webidl,
+      createDictionaryConverter,
+      createEnumConverter,
+      createInterfaceConverter,
+      createSequenceConverter,
+      requiredArguments,
+      type,
+    } = require('internal/webidl');
+
+    function validateByteLength(buf, name, target) {
+      if (getBufferSourceByteLength(buf) !== target) {
+        throw lazyDOMException(
+          `${name} must contain exactly ${target} bytes`,
+          'OperationError');
+      }
+    }
+
+    function AESLengthValidator(V, dict) {
+      if (V !== 128 && V !== 192 && V !== 256)
+        throw lazyDOMException(
+          'AES key length must be 128, 192, or 256 bits',
+          'OperationError');
+    }
+
+    function namedCurveValidator(V, dict) {
+      if (!ObjectPrototypeHasOwnProperty(kNamedCurveAliases, V))
+        throw lazyDOMException(
+          'Unrecognized namedCurve',
+          'NotSupportedError');
+    }
+
+    const converters = { __proto__: null, ...webidl };
+
+    converters.AlgorithmIdentifier = (V, opts) => {
+
+      if (type(V) === 'Object') {
+        return converters.object(V, opts);
+      }
+      return converters.DOMString(V, opts);
     };
 
-    Object.defineProperties(module.exports, {
-      crypto: { enumerable: false },
-      prng: { value: randomBytes, enumerable: false, configurable: true, writable: true },
-      pseudoRandomBytes: { value: randomBytes, enumerable: false, configurable: true, writable: true },
-      rng: { value: randomBytes, enumerable: false, configurable: true, writable: true },
-    });
+    converters.KeyFormat = createEnumConverter('KeyFormat', [
+      'raw',
+      'raw-public',
+      'raw-seed',
+      'raw-secret',
+      'raw-private',
+      'pkcs8',
+      'spki',
+      'jwk',
+    ]);
+
+    converters.KeyUsage = createEnumConverter('KeyUsage', [
+      'encrypt',
+      'decrypt',
+      'sign',
+      'verify',
+      'deriveKey',
+      'deriveBits',
+      'wrapKey',
+      'unwrapKey',
+      'encapsulateBits',
+      'decapsulateBits',
+      'encapsulateKey',
+      'decapsulateKey',
+    ]);
+
+    converters['sequence<KeyUsage>'] = createSequenceConverter(converters.KeyUsage);
+
+    converters.HashAlgorithmIdentifier = converters.AlgorithmIdentifier;
+
+    function enforceRangeOptions(opts) {
+      return {
+        prefix: opts.prefix,
+        context: opts.context,
+        code: opts.code,
+        enforceRange: true,
+        clamp: undefined,
+        allowShared: undefined,
+        allowResizable: undefined,
+      };
+    }
+
+    const dictAlgorithm = [
+      {
+        key: 'name',
+        converter: converters.DOMString,
+        required: true,
+      },
+    ];
+
+    converters.Algorithm = createDictionaryConverter(
+      'Algorithm', dictAlgorithm);
+
+    const validators = { __proto__: null };
+    const algorithmConverters = { __proto__: null };
+
+    function createAlgorithmDictionaryConverter(name, dictionaries) {
+      const members = [];
+      const fullMembers = [dictAlgorithm];
+      const checks = [];
+      for (let i = 1; i < dictionaries.length; i++) {
+        const dictionary = [];
+        const sorted = ArrayPrototypeToSorted(dictionaries[i], (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+        for (let j = 0; j < sorted.length; j++) {
+          const member = sorted[j];
+          if (ObjectPrototypeHasOwnProperty(member, 'validator')) {
+            ArrayPrototypePush(checks, { key: member.key, validator: member.validator });
+          }
+          ArrayPrototypePush(dictionary, { ...member, validator: undefined });
+        }
+        ArrayPrototypePush(members, dictionary);
+        ArrayPrototypePush(fullMembers, dictionary);
+      }
+      validators[name] = (algorithm) => {
+        for (let i = 0; i < checks.length; i++) {
+          const check = checks[i];
+          const value = algorithm[check.key];
+          if (value !== undefined)
+            check.validator(value, algorithm);
+        }
+      };
+      algorithmConverters[name] = createDictionaryConverter(name, members);
+      return createDictionaryConverter(name, fullMembers);
+    }
+
+    converters.BigInteger = (V, opts = kEmptyObject) => {
+      return webidl.Uint8Array(V, {
+        prefix: opts.prefix,
+        context: opts.context,
+        code: opts.code,
+        allowResizable: true,
+        allowShared: false,
+      });
+    };
+
+    converters.BufferSource = (V, opts = kEmptyObject) => {
+      return webidl.BufferSource(V, {
+        prefix: opts.prefix,
+        context: opts.context,
+        code: opts.code,
+        allowResizable: opts.allowResizable === undefined ?
+          true : opts.allowResizable,
+        allowShared: opts.allowShared,
+      });
+    };
+
+    const dictRsaKeyGenParams = [
+      {
+        key: 'modulusLength',
+        converter: (V, opts) =>
+          converters['unsigned long'](V, enforceRangeOptions(opts)),
+        validator: (modulusLength) => {
+          const kRsaKeyGenMinimumModulusLength = isFips() ? 2048 : 512;
+          if (modulusLength < kRsaKeyGenMinimumModulusLength) {
+            throw lazyDOMException(
+              `algorithm.modulusLength must be at least ${kRsaKeyGenMinimumModulusLength}`,
+              'OperationError');
+          }
+        },
+        required: true,
+      },
+      {
+        key: 'publicExponent',
+        converter: converters.BigInteger,
+        validator: (publicExponent) => {
+          const converted = bigIntArrayToUnsignedInt(publicExponent);
+
+          if (converted < 3) {
+            throw lazyDOMException(
+              'algorithm.publicExponent must be at least 3',
+              'OperationError');
+          }
+
+          if (converted % 2 === 0) {
+            throw lazyDOMException(
+              'algorithm.publicExponent must be odd',
+              'OperationError');
+          }
+        },
+        required: true,
+      },
+    ];
+
+    converters.RsaKeyGenParams = createAlgorithmDictionaryConverter(
+      'RsaKeyGenParams', [
+        dictAlgorithm,
+        dictRsaKeyGenParams,
+      ]);
+
+    converters.RsaHashedKeyGenParams = createAlgorithmDictionaryConverter(
+      'RsaHashedKeyGenParams', [
+        dictAlgorithm,
+        dictRsaKeyGenParams,
+        [
+          {
+            key: 'hash',
+            converter: converters.HashAlgorithmIdentifier,
+            required: true,
+          },
+        ],
+      ]);
+
+    converters.RsaHashedImportParams = createAlgorithmDictionaryConverter(
+      'RsaHashedImportParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'hash',
+            converter: converters.HashAlgorithmIdentifier,
+            required: true,
+          },
+        ],
+      ]);
+
+    converters.NamedCurve = converters.DOMString;
+
+    converters.EcKeyImportParams = createAlgorithmDictionaryConverter(
+      'EcKeyImportParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'namedCurve',
+            converter: converters.NamedCurve,
+            validator: namedCurveValidator,
+            required: true,
+          },
+        ],
+      ]);
+
+    converters.EcKeyGenParams = createAlgorithmDictionaryConverter(
+      'EcKeyGenParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'namedCurve',
+            converter: converters.NamedCurve,
+            validator: namedCurveValidator,
+            required: true,
+          },
+        ],
+      ]);
+
+    converters.AesKeyGenParams = createAlgorithmDictionaryConverter(
+      'AesKeyGenParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'length',
+            converter: (V, opts) =>
+              converters['unsigned short'](V, enforceRangeOptions(opts)),
+            validator: AESLengthValidator,
+            required: true,
+          },
+        ],
+      ]);
+
+    function validateZeroLength(parameterName) {
+      return (V, dict) => {
+        if (getBufferSourceByteLength(V)) {
+          throw lazyDOMException(
+            `Non zero-length ${parameterName} is not supported.`, 'NotSupportedError');
+        }
+      };
+    }
+
+    function validateCShakeOutputLength(V) {
+      if (V % 8 !== 0) {
+        throw lazyDOMException(
+          'Invalid CShakeParams outputLength',
+          'NotSupportedError');
+      }
+    }
+
+    const kCShakeFunctionNames = ['KMAC', 'TupleHash', 'ParallelHash'];
+
+    function validateCShakeFunctionName(V, dict) {
+      const length = getBufferSourceByteLength(V);
+      if (length === 0) return;
+
+      if (ArrayPrototypeIncludes(getHashes(), StringPrototypeToLowerCase(dict.name))) {
+        const bytes = getBufferSourceBytes(V);
+        for (let i = 0; i < kCShakeFunctionNames.length; i++) {
+          const functionName = kCShakeFunctionNames[i];
+          if (length !== functionName.length) continue;
+
+          let j = 0;
+          for (; j < length; j++) {
+            if (bytes[j] !== StringPrototypeCharCodeAt(functionName, j)) break;
+          }
+          if (j === length) return;
+        }
+      }
+
+      throw lazyDOMException(
+        'Unsupported CShakeParams functionName',
+        'NotSupportedError');
+    }
+
+    function validateCShakeCustomization(V, dict) {
+      if (getBufferSourceByteLength(V) === 0) return;
+      if (!ArrayPrototypeIncludes(getHashes(), StringPrototypeToLowerCase(dict.name)))
+        throw lazyDOMException(
+          'Unsupported CShakeParams customization',
+          'NotSupportedError');
+      validateMaxBufferLength(V, 'CShakeParams.customization', 512);
+      if (TypedArrayPrototypeIncludes(getBufferSourceBytes(V), 0))
+        throw lazyDOMException(
+          'Unsupported CShakeParams customization',
+          'NotSupportedError');
+    }
+
+    converters.RsaPssParams = createAlgorithmDictionaryConverter(
+      'RsaPssParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'saltLength',
+            converter: (V, opts) =>
+              converters['unsigned long'](V, enforceRangeOptions(opts)),
+            required: true,
+          },
+        ],
+      ]);
+
+    converters.RsaOaepParams = createAlgorithmDictionaryConverter(
+      'RsaOaepParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'label',
+            converter: converters.BufferSource,
+          },
+        ],
+      ]);
+
+    converters.EcdsaParams = createAlgorithmDictionaryConverter(
+      'EcdsaParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'hash',
+            converter: converters.HashAlgorithmIdentifier,
+            required: true,
+          },
+        ],
+      ]);
+
+    function validateHmacKeyLength(parameterName, zeroError) {
+      return (V) => {
+        if (V === 0)
+          throw lazyDOMException(`${parameterName} cannot be 0`, zeroError);
+      };
+    }
+
+    const kHmacDictionaries = [
+      ['HmacKeyGenParams', 'OperationError'],
+      ['HmacImportParams', 'DataError'],
+    ];
+    for (let i = 0; i < kHmacDictionaries.length; i++) {
+      const { 0: name, 1: zeroError } = kHmacDictionaries[i];
+      converters[name] = createAlgorithmDictionaryConverter(
+        name, [
+          dictAlgorithm,
+          [
+            {
+              key: 'hash',
+              converter: converters.HashAlgorithmIdentifier,
+              required: true,
+            },
+            {
+              key: 'length',
+              converter: (V, opts) =>
+                converters['unsigned long'](V, enforceRangeOptions(opts)),
+              validator: validateHmacKeyLength(`${name}.length`, zeroError),
+            },
+          ],
+        ]);
+    }
+
+    const simpleDomStringKey = (key) => ({ key, converter: converters.DOMString });
+
+    converters.RsaOtherPrimesInfo = createDictionaryConverter(
+      'RsaOtherPrimesInfo', [
+        simpleDomStringKey('r'),
+        simpleDomStringKey('d'),
+        simpleDomStringKey('t'),
+      ]);
+    converters['sequence<RsaOtherPrimesInfo>'] = createSequenceConverter(
+      converters.RsaOtherPrimesInfo);
+
+    converters.JsonWebKey = createDictionaryConverter(
+      'JsonWebKey', [
+        simpleDomStringKey('kty'),
+        simpleDomStringKey('use'),
+        {
+          key: 'key_ops',
+          converter: converters['sequence<DOMString>'],
+        },
+        simpleDomStringKey('alg'),
+        {
+          key: 'ext',
+          converter: converters.boolean,
+        },
+        simpleDomStringKey('crv'),
+        simpleDomStringKey('x'),
+        simpleDomStringKey('y'),
+        simpleDomStringKey('d'),
+        simpleDomStringKey('n'),
+        simpleDomStringKey('e'),
+        simpleDomStringKey('p'),
+        simpleDomStringKey('q'),
+        simpleDomStringKey('dp'),
+        simpleDomStringKey('dq'),
+        simpleDomStringKey('qi'),
+        {
+          key: 'oth',
+          converter: converters['sequence<RsaOtherPrimesInfo>'],
+        },
+        simpleDomStringKey('k'),
+        simpleDomStringKey('pub'),
+        simpleDomStringKey('priv'),
+      ]);
+
+    converters.HkdfParams = createAlgorithmDictionaryConverter(
+      'HkdfParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'hash',
+            converter: converters.HashAlgorithmIdentifier,
+            required: true,
+          },
+          {
+            key: 'salt',
+            converter: converters.BufferSource,
+            required: true,
+          },
+          {
+            key: 'info',
+            converter: converters.BufferSource,
+            validator: (V, dict) => validateMaxBufferLength(V, 'algorithm.info', 1024),
+            required: true,
+          },
+        ],
+      ]);
+
+    converters.CShakeParams = createAlgorithmDictionaryConverter(
+      'CShakeParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'outputLength',
+            converter: (V, opts) =>
+              converters['unsigned long'](V, enforceRangeOptions(opts)),
+            validator: validateCShakeOutputLength,
+            required: true,
+          },
+          {
+            key: 'functionName',
+            converter: converters.BufferSource,
+            validator: validateCShakeFunctionName,
+          },
+          {
+            key: 'customization',
+            converter: converters.BufferSource,
+            validator: validateCShakeCustomization,
+          },
+        ],
+      ]);
+
+    converters.Pbkdf2Params = createAlgorithmDictionaryConverter(
+      'Pbkdf2Params', [
+        dictAlgorithm,
+        [
+          {
+            key: 'salt',
+            converter: converters.BufferSource,
+            required: true,
+          },
+          {
+            key: 'iterations',
+            converter: (V, opts) =>
+              converters['unsigned long'](V, enforceRangeOptions(opts)),
+            required: true,
+          },
+          {
+            key: 'hash',
+            converter: converters.HashAlgorithmIdentifier,
+            required: true,
+          },
+        ],
+      ]);
+
+    converters.AesDerivedKeyParams = createAlgorithmDictionaryConverter(
+      'AesDerivedKeyParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'length',
+            converter: (V, opts) =>
+              converters['unsigned short'](V, enforceRangeOptions(opts)),
+            validator: AESLengthValidator,
+            required: true,
+          },
+        ],
+      ]);
+
+    converters.AesCbcParams = createAlgorithmDictionaryConverter(
+      'AesCbcParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'iv',
+            converter: converters.BufferSource,
+            validator: (V, dict) => validateByteLength(V, 'algorithm.iv', 16),
+            required: true,
+          },
+        ],
+      ]);
+
+    converters.AeadParams = createAlgorithmDictionaryConverter(
+      'AeadParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'iv',
+            converter: converters.BufferSource,
+            validator: (V, dict) => {
+              switch (StringPrototypeToLowerCase(dict.name)) {
+                case 'chacha20-poly1305':
+                  validateByteLength(V, 'algorithm.iv', 12);
+                  break;
+                case 'aes-gcm':
+                  validateMaxBufferLength(V, 'algorithm.iv');
+                  break;
+                case 'aes-ocb':
+                  if (getBufferSourceByteLength(V) > 15) {
+                    throw lazyDOMException(
+                      'AES-OCB algorithm.iv must be no more than 15 bytes',
+                      'OperationError');
+                  }
+                  break;
+              }
+            },
+            required: true,
+          },
+          {
+            key: 'additionalData',
+            converter: converters.BufferSource,
+            validator: (V, dict) => validateMaxBufferLength(V, 'algorithm.additionalData'),
+          },
+          {
+            key: 'tagLength',
+            converter: (V, opts) =>
+              converters.octet(V, enforceRangeOptions(opts)),
+            validator: (V, dict) => {
+              switch (StringPrototypeToLowerCase(dict.name)) {
+                case 'chacha20-poly1305':
+                  if (V !== 128) {
+                    throw lazyDOMException(
+                      `${V} is not a valid ChaCha20-Poly1305 tag length`,
+                      'OperationError');
+                  }
+                  break;
+                case 'aes-gcm':
+                  if (!ArrayPrototypeIncludes([32, 64, 96, 104, 112, 120, 128], V)) {
+                    throw lazyDOMException(
+                      `${V} is not a valid AES-GCM tag length`,
+                      'OperationError');
+                  }
+                  break;
+                case 'aes-ocb':
+                  if (!ArrayPrototypeIncludes([64, 96, 128], V)) {
+                    throw lazyDOMException(
+                      `${V} is not a valid AES-OCB tag length`,
+                      'OperationError');
+                  }
+                  break;
+              }
+            },
+          },
+        ],
+      ]);
+
+    converters.AesCtrParams = createAlgorithmDictionaryConverter(
+      'AesCtrParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'counter',
+            converter: converters.BufferSource,
+            validator: (V, dict) => validateByteLength(V, 'algorithm.counter', 16),
+            required: true,
+          },
+          {
+            key: 'length',
+            converter: (V, opts) =>
+              converters.octet(V, enforceRangeOptions(opts)),
+            validator: (V, dict) => {
+              if (V === 0 || V > 128)
+                throw lazyDOMException(
+                  'AES-CTR algorithm.length must be between 1 and 128',
+                  'OperationError');
+            },
+            required: true,
+          },
+        ],
+      ]);
+
+    converters.CryptoKey = createInterfaceConverter(
+      'CryptoKey', isCryptoKey);
+
+    converters.EcdhKeyDeriveParams = createAlgorithmDictionaryConverter(
+      'EcdhKeyDeriveParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'public',
+            converter: converters.CryptoKey,
+            validator: (V, dict) => {
+              if (getCryptoKeyType(V) !== 'public')
+                throw lazyDOMException(
+                  'algorithm.public must be a public key', 'InvalidAccessError');
+
+              if (StringPrototypeToLowerCase(getCryptoKeyAlgorithm(V).name) !== StringPrototypeToLowerCase(dict.name))
+                throw lazyDOMException(
+                  'key algorithm mismatch',
+                  'InvalidAccessError');
+            },
+            required: true,
+          },
+        ],
+      ]);
+
+    converters.ContextParams = createAlgorithmDictionaryConverter(
+      'ContextParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'context',
+            converter: converters.BufferSource,
+            validator(V, dict) {
+              const validateLength = (V) =>
+                validateMaxBufferLength(V, 'ContextParams.context', 255);
+
+              if (process.features.openssl_is_boringssl) {
+                this.validator = validateLength;
+              } else {
+                let { 0: major, 1: minor } =
+                  StringPrototypeSplit(process.versions.openssl, '.');
+                major = NumberParseInt(major, 10);
+                minor = NumberParseInt(minor, 10);
+                if (major > 3 || (major === 3 && minor >= 2)) {
+                  this.validator = validateLength;
+                } else {
+                  const validateEmpty = validateZeroLength('ContextParams.context');
+                  this.validator = (V, dict) => {
+                    validateLength(V);
+                    validateEmpty(V, dict);
+                  };
+                }
+              }
+              this.validator(V, dict);
+            },
+          },
+        ],
+      ]);
+
+    converters.Argon2Params = createAlgorithmDictionaryConverter(
+      'Argon2Params', [
+        dictAlgorithm,
+        [
+          {
+            key: 'nonce',
+            converter: converters.BufferSource,
+            validator: (V) => {
+              if (getBufferSourceByteLength(V) < 8) {
+                throw lazyDOMException('nonce must be at least 8 bytes', 'OperationError');
+              }
+            },
+            required: true,
+          },
+          {
+            key: 'parallelism',
+            converter: (V, opts) =>
+              converters['unsigned long'](V, enforceRangeOptions(opts)),
+            validator: (V, dict) => {
+              if (V === 0 || V > MathPow(2, 24) - 1) {
+                throw lazyDOMException(
+                  'parallelism must be > 0 and <= 16777215',
+                  'OperationError');
+              }
+            },
+            required: true,
+          },
+          {
+            key: 'memory',
+            converter: (V, opts) =>
+              converters['unsigned long'](V, enforceRangeOptions(opts)),
+            validator: (V, dict) => {
+              if (V < 8 * dict.parallelism) {
+                throw lazyDOMException(
+                  'memory must be at least 8 times the degree of parallelism',
+                  'OperationError');
+              }
+            },
+            required: true,
+          },
+          {
+            key: 'passes',
+            converter: (V, opts) =>
+              converters['unsigned long'](V, enforceRangeOptions(opts)),
+            validator: (V) => {
+              if (V === 0) {
+                throw lazyDOMException('passes must be > 0', 'OperationError');
+              }
+            },
+            required: true,
+          },
+          {
+            key: 'version',
+            converter: (V, opts) =>
+              converters.octet(V, enforceRangeOptions(opts)),
+            validator: (V, dict) => {
+              if (V !== 0x13) {
+                throw lazyDOMException(
+                  `${V} is not a valid Argon2 version`,
+                  'OperationError');
+              }
+            },
+          },
+          {
+            key: 'secretValue',
+            converter: converters.BufferSource,
+          },
+          {
+            key: 'associatedData',
+            converter: converters.BufferSource,
+          },
+        ],
+      ]);
+
+    const kKmacDictionaries = ['KmacKeyGenParams', 'KmacImportParams'];
+    for (let i = 0; i < kKmacDictionaries.length; i++) {
+      const name = kKmacDictionaries[i];
+      converters[name] = createAlgorithmDictionaryConverter(
+        name, [
+          dictAlgorithm,
+          [
+            {
+              key: 'length',
+              converter: (V, opts) =>
+                converters['unsigned long'](V, enforceRangeOptions(opts)),
+              validator: validateKmacKeyLength,
+            },
+          ],
+        ]);
+    }
+
+    converters.KmacParams = createAlgorithmDictionaryConverter(
+      'KmacParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'outputLength',
+            converter: (V, opts) =>
+              converters['unsigned long'](V, enforceRangeOptions(opts)),
+            validator: (V) => {
+              if (V % 8 !== 0 || (V === 0 && isFips()))
+                throw lazyDOMException(
+                  'Invalid KmacParams outputLength',
+                  'NotSupportedError');
+            },
+            required: true,
+          },
+          {
+            key: 'customization',
+            converter: converters.BufferSource,
+          },
+        ],
+      ]);
+
+    converters.KangarooTwelveParams = createAlgorithmDictionaryConverter(
+      'KangarooTwelveParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'outputLength',
+            converter: (V, opts) =>
+              converters['unsigned long'](V, enforceRangeOptions(opts)),
+            validator: (V, opts) => {
+              if (V === 0 || V % 8)
+                throw lazyDOMException('Invalid KangarooTwelveParams outputLength', 'OperationError');
+            },
+            required: true,
+          },
+          {
+            key: 'customization',
+            converter: converters.BufferSource,
+            validator: (V, opts) => validateMaxBufferLength(V, 'KangarooTwelveParams.customization', 512),
+          },
+        ],
+      ]);
+
+    converters.TurboShakeParams = createAlgorithmDictionaryConverter(
+      'TurboShakeParams', [
+        dictAlgorithm,
+        [
+          {
+            key: 'outputLength',
+            converter: (V, opts) =>
+              converters['unsigned long'](V, enforceRangeOptions(opts)),
+            validator: (V, opts) => {
+              if (V === 0 || V % 8)
+                throw lazyDOMException('Invalid TurboShakeParams outputLength', 'OperationError');
+            },
+            required: true,
+          },
+          {
+            key: 'domainSeparation',
+            converter: (V, opts) =>
+              converters.octet(V, enforceRangeOptions(opts)),
+            validator: (V) => {
+              if (V < 0x01 || V > 0x7F) {
+                throw lazyDOMException(
+                  'TurboShakeParams.domainSeparation must be in range 0x01-0x7f',
+                  'OperationError');
+              }
+            },
+          },
+        ],
+      ]);
+
+    module.exports = {
+
+      algorithmConverters: ObjectSetPrototypeOf({ ...algorithmConverters }, null),
+      converters,
+      requiredArguments,
+      validators: ObjectSetPrototypeOf({ ...validators }, null),
+    };
   },
-};
 
-const loaded = new Map();
+  \"internal/crypto/aes\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
 
-// returns a module this file holds, looked up by its node name
-function own(name) {
-  if (loaded.has(name)) return loaded.get(name).exports;
-  if (Object.hasOwn(shims, name)) {
-    const made = { exports: shims[name]() };
-    loaded.set(name, made);
-    return made.exports;
-  }
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  const made = { exports: {} };
-  loaded.set(name, made);
-  files[name](
-    made,
-    made.exports,
-    load,
-    shims.process(),
-    shims.primordials,
-    shims.internalBinding,
-  );
-  shims.afterLoad?.[name]?.(made.exports);
-  return made.exports;
-}
+    const {
+      AESCipherJob,
+      kCryptoJobWebCrypto,
+      kKeyVariantAES_CTR_128,
+      kKeyVariantAES_CBC_128,
+      kKeyVariantAES_GCM_128,
+      kKeyVariantAES_KW_128,
+      kKeyVariantAES_OCB_128,
+      kKeyVariantAES_CTR_192,
+      kKeyVariantAES_CBC_192,
+      kKeyVariantAES_GCM_192,
+      kKeyVariantAES_KW_192,
+      kKeyVariantAES_OCB_192,
+      kKeyVariantAES_CTR_256,
+      kKeyVariantAES_CBC_256,
+      kKeyVariantAES_GCM_256,
+      kKeyVariantAES_KW_256,
+      kKeyVariantAES_OCB_256,
+      SecretKeyGenJob,
+    } = internalBinding('crypto');
 
-// lets other ports load the files here, but not the stand-ins, which only
-// answer this port's own requires
-function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
-}
+    const {
+      getUsagesMask,
+      jobPromise,
+      getBufferSourceByteLength,
+      validateAlgorithm,
+    } = require('internal/crypto/util');
 
-// the files here call this as require. It tries this file's modules first,
-// then the fallback
-function load(name) {
-  if (
-    loaded.has(name) ||
-    Object.hasOwn(shims, name) ||
-    Object.hasOwn(files, name) ||
-    shims.fallback === undefined
-  ) {
-    return own(name);
-  }
-  return shims.fallback(name);
-}
+    const {
+      lazyDOMException,
+    } = require('internal/util');
 
-module.exports = load(\"crypto\");
+    const {
+      InternalCryptoKey,
+      getCryptoKeyAlgorithm,
+      getCryptoKeyHandle,
+    } = require('internal/crypto/keys');
+
+    const {
+      importJwkSecretKey,
+      importSecretKey,
+      validateJwk,
+      validateKeyUsages,
+      validateUsagesNotEmpty,
+    } = require('internal/crypto/webcrypto_util');
+
+    const kCipherUsages = ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'];
+    const kWrapUsages = ['wrapKey', 'unwrapKey'];
+
+    const kUsages = {
+      '__proto__': null,
+      'AES-CBC': kCipherUsages,
+      'AES-CTR': kCipherUsages,
+      'AES-GCM': kCipherUsages,
+      'AES-KW': kWrapUsages,
+      'AES-OCB': kCipherUsages,
+    };
+
+    function getAlgorithmName(name, length) {
+      switch (name) {
+        case 'AES-CBC': return `A${length}CBC`;
+        case 'AES-CTR': return `A${length}CTR`;
+        case 'AES-GCM': return `A${length}GCM`;
+        case 'AES-KW': return `A${length}KW`;
+        case 'AES-OCB': return `A${length}OCB`;
+      }
+    }
+
+    function validateKeyLength(length) {
+      if (length !== 128 && length !== 192 && length !== 256)
+        throw lazyDOMException('Invalid key length', 'DataError');
+    }
+
+    function getVariant(name, length) {
+      switch (name) {
+        case 'AES-CBC':
+          switch (length) {
+            case 128: return kKeyVariantAES_CBC_128;
+            case 192: return kKeyVariantAES_CBC_192;
+            case 256: return kKeyVariantAES_CBC_256;
+          }
+          break;
+        case 'AES-CTR':
+          switch (length) {
+            case 128: return kKeyVariantAES_CTR_128;
+            case 192: return kKeyVariantAES_CTR_192;
+            case 256: return kKeyVariantAES_CTR_256;
+          }
+          break;
+        case 'AES-GCM':
+          switch (length) {
+            case 128: return kKeyVariantAES_GCM_128;
+            case 192: return kKeyVariantAES_GCM_192;
+            case 256: return kKeyVariantAES_GCM_256;
+          }
+          break;
+        case 'AES-KW':
+          switch (length) {
+            case 128: return kKeyVariantAES_KW_128;
+            case 192: return kKeyVariantAES_KW_192;
+            case 256: return kKeyVariantAES_KW_256;
+          }
+          break;
+        case 'AES-OCB':
+          switch (length) {
+            case 128: return kKeyVariantAES_OCB_128;
+            case 192: return kKeyVariantAES_OCB_192;
+            case 256: return kKeyVariantAES_OCB_256;
+          }
+          break;
+      }
+    }
+
+    function asyncAesCtrCipher(mode, key, data, algorithm) {
+      return jobPromise(() => new AESCipherJob(
+        kCryptoJobWebCrypto,
+        mode,
+        getCryptoKeyHandle(key),
+        data,
+        getVariant('AES-CTR', getCryptoKeyAlgorithm(key).length),
+        algorithm.counter,
+        algorithm.length));
+    }
+
+    function asyncAesCbcCipher(mode, key, data, algorithm) {
+      return jobPromise(() => new AESCipherJob(
+        kCryptoJobWebCrypto,
+        mode,
+        getCryptoKeyHandle(key),
+        data,
+        getVariant('AES-CBC', getCryptoKeyAlgorithm(key).length),
+        algorithm.iv));
+    }
+
+    function asyncAesKwCipher(mode, key, data) {
+      return jobPromise(() => new AESCipherJob(
+        kCryptoJobWebCrypto,
+        mode,
+        getCryptoKeyHandle(key),
+        data,
+        getVariant('AES-KW', getCryptoKeyAlgorithm(key).length)));
+    }
+
+    function asyncAesGcmCipher(mode, key, data, algorithm) {
+      const { tagLength = 128 } = algorithm;
+      const tagByteLength = tagLength / 8;
+
+      return jobPromise(() => new AESCipherJob(
+        kCryptoJobWebCrypto,
+        mode,
+        getCryptoKeyHandle(key),
+        data,
+        getVariant('AES-GCM', getCryptoKeyAlgorithm(key).length),
+        algorithm.iv,
+        tagByteLength,
+        algorithm.additionalData));
+    }
+
+    function asyncAesOcbCipher(mode, key, data, algorithm) {
+      const { tagLength = 128 } = algorithm;
+      const tagByteLength = tagLength / 8;
+
+      return jobPromise(() => new AESCipherJob(
+        kCryptoJobWebCrypto,
+        mode,
+        getCryptoKeyHandle(key),
+        data,
+        getVariant('AES-OCB', getCryptoKeyAlgorithm(key).length),
+        algorithm.iv,
+        tagByteLength,
+        algorithm.additionalData));
+    }
+
+    function aesCipher(mode, key, data, algorithm) {
+      validateAlgorithm(algorithm, 'encrypt');
+      switch (algorithm.name) {
+        case 'AES-CTR': return asyncAesCtrCipher(mode, key, data, algorithm);
+        case 'AES-CBC': return asyncAesCbcCipher(mode, key, data, algorithm);
+        case 'AES-GCM': return asyncAesGcmCipher(mode, key, data, algorithm);
+        case 'AES-OCB': return asyncAesOcbCipher(mode, key, data, algorithm);
+        case 'AES-KW': return asyncAesKwCipher(mode, key, data);
+      }
+    }
+
+    function aesGenerateKey(algorithm, extractable, usages) {
+      const { name, length } = algorithm;
+
+      const usagesSet = validateKeyUsages(usages, kUsages[name], name);
+      validateAlgorithm(algorithm, 'generateKey');
+      validateUsagesNotEmpty(usagesSet);
+
+      return jobPromise(() => new SecretKeyGenJob(
+        kCryptoJobWebCrypto,
+        length,
+        { name, length },
+        getUsagesMask(usagesSet),
+        extractable));
+    }
+
+    function aesImportKey(
+      algorithm,
+      format,
+      keyData,
+      extractable,
+      usages) {
+      const { name } = algorithm;
+      const usagesSet = validateKeyUsages(usages, kUsages[name], name);
+
+      let handle;
+      let length;
+      switch (format) {
+        case 'KeyObjectHandle': {
+          length = keyData.getSymmetricKeySize() * 8;
+          validateKeyLength(length);
+          handle = keyData;
+          break;
+        }
+        case 'raw-secret':
+        case 'raw': {
+          if (format === 'raw' && name === 'AES-OCB') {
+            return undefined;
+          }
+          length = getBufferSourceByteLength(keyData) * 8;
+          validateKeyLength(length);
+          handle = importSecretKey(keyData);
+          break;
+        }
+        case 'jwk': {
+          validateJwk(keyData, 'oct', extractable, usagesSet, 'enc');
+          handle = importJwkSecretKey(keyData);
+          length = handle.getSymmetricKeySize() * 8;
+          validateKeyLength(length);
+          if (keyData.alg !== undefined) {
+            if (keyData.alg !== getAlgorithmName(algorithm.name, length))
+              throw lazyDOMException(
+                'JWK \"alg\" does not match the requested algorithm',
+                'DataError');
+          }
+          break;
+        }
+        default:
+          return undefined;
+      }
+
+      return new InternalCryptoKey(
+        handle,
+        { name, length },
+        getUsagesMask(usagesSet),
+        extractable);
+    }
+
+    module.exports = {
+      aesCipher,
+      aesGenerateKey,
+      aesImportKey,
+      getAlgorithmName,
+    };
+  },
+
+  \"internal/crypto/cfrg\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      StringPrototypeToLowerCase,
+      TypedArrayPrototypeGetBuffer,
+    } = primordials;
+
+    const {
+      SignJob,
+      kCryptoJobWebCrypto,
+      kKeyFormatDER,
+      kKeyFormatRawPublic,
+      kKeyTypePublic,
+      kSignJobModeSign,
+      kSignJobModeVerify,
+      kWebCryptoKeyFormatPKCS8,
+      kWebCryptoKeyFormatRaw,
+      kWebCryptoKeyFormatSPKI,
+      NamedKeyPairGenJob,
+    } = internalBinding('crypto');
+
+    const {
+      getUsagesMask,
+      jobPromise,
+      toUsagesSet,
+      validateAlgorithm,
+    } = require('internal/crypto/util');
+
+    const {
+      lazyDOMException,
+    } = require('internal/util');
+
+    const {
+      getCryptoKeyHandle,
+      getCryptoKeyType,
+      InternalCryptoKey,
+    } = require('internal/crypto/keys');
+
+    const {
+      createKeyUsages,
+      getKeyPairUsages,
+      importDerKey,
+      importJwkKey,
+      importRawKey,
+      validateJwk,
+      validateKeyUsages,
+      validateUsagesNotEmpty,
+      verifyAcceptableKeyUse,
+    } = require('internal/crypto/webcrypto_util');
+
+    const kDeriveUsages = createKeyUsages([], ['deriveKey', 'deriveBits']);
+
+    const kSignVerifyUsages = createKeyUsages(['verify'], ['sign']);
+
+    const kUsages = {
+      '__proto__': null,
+      'X25519': kDeriveUsages,
+      'X448': kDeriveUsages,
+      'Ed25519': kSignVerifyUsages,
+      'Ed448': kSignVerifyUsages,
+    };
+
+    function cfrgGenerateKey(algorithm, extractable, usages) {
+      const { name } = algorithm;
+      const allowedUsages = kUsages[name];
+      const usagesSet = validateKeyUsages(usages, allowedUsages.keygen, name);
+
+      const keyAlgorithm = { name };
+      const keyUsages = getKeyPairUsages(usagesSet, allowedUsages);
+      validateUsagesNotEmpty(keyUsages.private);
+
+      return jobPromise(() => new NamedKeyPairGenJob(
+        kCryptoJobWebCrypto,
+        name,
+        keyAlgorithm,
+        getUsagesMask(keyUsages.public),
+        getUsagesMask(keyUsages.private),
+        extractable));
+    }
+
+    function cfrgExportKey(key, format) {
+      try {
+        switch (format) {
+          case kWebCryptoKeyFormatRaw: {
+            const handle = getCryptoKeyHandle(key);
+            return TypedArrayPrototypeGetBuffer(
+              getCryptoKeyType(key) === 'private' ? handle.rawPrivateKey() : handle.rawPublicKey());
+          }
+          case kWebCryptoKeyFormatSPKI: {
+            return TypedArrayPrototypeGetBuffer(
+              getCryptoKeyHandle(key).export(kKeyFormatDER, kWebCryptoKeyFormatSPKI));
+          }
+          case kWebCryptoKeyFormatPKCS8: {
+            return TypedArrayPrototypeGetBuffer(
+              getCryptoKeyHandle(key).export(kKeyFormatDER, kWebCryptoKeyFormatPKCS8, null, null));
+          }
+          default:
+            return undefined;
+        }
+      } catch (err) {
+        throw lazyDOMException(
+          'The operation failed for an operation-specific reason',
+          { name: 'OperationError', cause: err });
+      }
+    }
+
+    function cfrgImportKey(
+      format,
+      keyData,
+      algorithm,
+      extractable,
+      usages) {
+
+      const { name } = algorithm;
+      let handle;
+      const allowedUsages = kUsages[name];
+      const usagesSet = toUsagesSet(usages);
+      switch (format) {
+        case 'KeyObjectHandle':
+          verifyAcceptableKeyUse(
+            name,
+            usagesSet,
+            keyData.getKeyType() === kKeyTypePublic ?
+              allowedUsages.public :
+              allowedUsages.private);
+          handle = keyData;
+          break;
+        case 'spki': {
+          verifyAcceptableKeyUse(name, usagesSet, allowedUsages.public);
+          handle = importDerKey(keyData, true);
+          break;
+        }
+        case 'pkcs8': {
+          verifyAcceptableKeyUse(name, usagesSet, allowedUsages.private);
+          handle = importDerKey(keyData, false);
+          break;
+        }
+        case 'jwk': {
+          const isPublic = keyData.d === undefined;
+          verifyAcceptableKeyUse(
+            name,
+            usagesSet,
+            isPublic ? allowedUsages.public : allowedUsages.private);
+
+          const expectedUse = (name === 'X25519' || name === 'X448') ? 'enc' : 'sig';
+          validateJwk(keyData, 'OKP', extractable, usagesSet, expectedUse);
+
+          if (keyData.crv !== name)
+            throw lazyDOMException(
+              'JWK \"crv\" Parameter and algorithm name mismatch', 'DataError');
+
+          if (keyData.alg !== undefined && (name === 'Ed25519' || name === 'Ed448')) {
+            if (keyData.alg !== name && keyData.alg !== 'EdDSA')
+              throw lazyDOMException(
+                'JWK \"alg\" does not match the requested algorithm', 'DataError');
+          }
+
+          handle = importJwkKey(isPublic, keyData);
+          break;
+        }
+        case 'raw': {
+          verifyAcceptableKeyUse(name, usagesSet, allowedUsages.public);
+          handle = importRawKey(true, keyData, kKeyFormatRawPublic, StringPrototypeToLowerCase(name));
+          break;
+        }
+        default:
+          return undefined;
+      }
+
+      if (handle.getAsymmetricKeyType() !== StringPrototypeToLowerCase(name)) {
+        throw lazyDOMException('Invalid key type', 'DataError');
+      }
+
+      return new InternalCryptoKey(
+        handle,
+        { name },
+        getUsagesMask(usagesSet),
+        extractable);
+    }
+
+    function eddsaSignVerify(key, data, algorithm, signature) {
+      const mode = signature === undefined ? kSignJobModeSign : kSignJobModeVerify;
+      const type = mode === kSignJobModeSign ? 'private' : 'public';
+
+      if (getCryptoKeyType(key) !== type)
+        throw lazyDOMException(`Key must be a ${type} key`, 'InvalidAccessError');
+
+      validateAlgorithm(algorithm, mode === kSignJobModeSign ? 'sign' : 'verify');
+
+      return jobPromise(() => new SignJob(
+        kCryptoJobWebCrypto,
+        mode,
+        getCryptoKeyHandle(key),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        data,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        algorithm.name === 'Ed448' ? algorithm.context : undefined,
+        signature));
+    }
+
+    module.exports = {
+      cfrgExportKey,
+      cfrgImportKey,
+      cfrgGenerateKey,
+      eddsaSignVerify,
+    };
+  },
+
+  \"internal/crypto/chacha20_poly1305\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ChaCha20Poly1305CipherJob,
+      SecretKeyGenJob,
+      kCryptoJobWebCrypto,
+    } = internalBinding('crypto');
+
+    const {
+      getUsagesMask,
+      jobPromise,
+      validateAlgorithm,
+    } = require('internal/crypto/util');
+
+    const {
+      lazyDOMException,
+    } = require('internal/util');
+
+    const {
+      InternalCryptoKey,
+      getCryptoKeyHandle,
+    } = require('internal/crypto/keys');
+
+    const {
+      importJwkSecretKey,
+      importSecretKey,
+      validateJwk,
+      validateKeyUsages,
+      validateUsagesNotEmpty,
+    } = require('internal/crypto/webcrypto_util');
+
+    const kUsages = ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'];
+
+    function validateKeyLength(length) {
+      if (length !== 256)
+        throw lazyDOMException('Invalid key length', 'DataError');
+    }
+
+    function c20pCipher(mode, key, data, algorithm) {
+      validateAlgorithm(algorithm, 'encrypt');
+      return jobPromise(() => new ChaCha20Poly1305CipherJob(
+        kCryptoJobWebCrypto,
+        mode,
+        getCryptoKeyHandle(key),
+        data,
+        algorithm.iv,
+        algorithm.additionalData));
+    }
+
+    function c20pGenerateKey(algorithm, extractable, usages) {
+      const { name } = algorithm;
+
+      const usagesSet = validateUsagesNotEmpty(
+        validateKeyUsages(usages, kUsages, name));
+
+      return jobPromise(() => new SecretKeyGenJob(
+        kCryptoJobWebCrypto,
+        256,
+        { name },
+        getUsagesMask(usagesSet),
+        extractable));
+    }
+
+    function c20pImportKey(
+      algorithm,
+      format,
+      keyData,
+      extractable,
+      usages) {
+      const { name } = algorithm;
+
+      const usagesSet = validateKeyUsages(
+        usages, kUsages, name);
+
+      let handle;
+      switch (format) {
+        case 'KeyObjectHandle': {
+          handle = keyData;
+          break;
+        }
+        case 'raw-secret': {
+          handle = importSecretKey(keyData);
+          break;
+        }
+        case 'jwk': {
+          validateJwk(keyData, 'oct', extractable, usagesSet, 'enc');
+
+          handle = importJwkSecretKey(keyData);
+
+          if (keyData.alg !== undefined && keyData.alg !== 'C20P') {
+            throw lazyDOMException(
+              'JWK \"alg\" does not match the requested algorithm',
+              'DataError');
+          }
+
+          break;
+        }
+        default:
+          return undefined;
+      }
+
+      validateKeyLength(handle.getSymmetricKeySize() * 8);
+
+      return new InternalCryptoKey(
+        handle,
+        { name },
+        getUsagesMask(usagesSet),
+        extractable);
+    }
+
+    module.exports = {
+      c20pCipher,
+      c20pGenerateKey,
+      c20pImportKey,
+    };
+  },
+
+  \"internal/crypto/ec\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      TypedArrayPrototypeGetBuffer,
+      TypedArrayPrototypeGetByteLength,
+    } = primordials;
+
+    const {
+      EcKeyPairGenJob,
+      KeyObjectHandle,
+      SignJob,
+      kCryptoJobWebCrypto,
+      kKeyFormatDER,
+      kKeyFormatRawPublic,
+      kKeyTypePublic,
+      kSignJobModeSign,
+      kSignJobModeVerify,
+      kSigEncP1363,
+      kWebCryptoKeyFormatPKCS8,
+      kWebCryptoKeyFormatRaw,
+      kWebCryptoKeyFormatSPKI,
+    } = internalBinding('crypto');
+
+    const {
+      crypto: {
+        POINT_CONVERSION_UNCOMPRESSED,
+      },
+    } = internalBinding('constants');
+
+    const {
+      getUsagesMask,
+      jobPromise,
+      normalizeHashName,
+      validateAlgorithm,
+      kNamedCurveAliases,
+      toUsagesSet,
+    } = require('internal/crypto/util');
+
+    const {
+      lazyDOMException,
+    } = require('internal/util');
+
+    const {
+      InternalCryptoKey,
+      getCryptoKeyAlgorithm,
+      getCryptoKeyHandle,
+      getCryptoKeyType,
+    } = require('internal/crypto/keys');
+
+    const {
+      createKeyUsages,
+      getKeyPairUsages,
+      importDerKey,
+      importJwkKey,
+      importRawKey,
+      validateJwk,
+      validateKeyUsages,
+      validateUsagesNotEmpty,
+      verifyAcceptableKeyUse,
+    } = require('internal/crypto/webcrypto_util');
+
+    const kDeriveUsages = createKeyUsages([], ['deriveKey', 'deriveBits']);
+
+    const kSignVerifyUsages = createKeyUsages(['verify'], ['sign']);
+
+    const kUsages = {
+      '__proto__': null,
+      'ECDH': kDeriveUsages,
+      'ECDSA': kSignVerifyUsages,
+    };
+
+    function ecGenerateKey(algorithm, extractable, usages) {
+      const { name, namedCurve } = algorithm;
+      const allowedUsages = kUsages[name];
+      const usagesSet = validateKeyUsages(usages, allowedUsages.keygen, name);
+      validateAlgorithm(algorithm, 'generateKey');
+
+      const keyAlgorithm = { name, namedCurve };
+      const keyUsages = getKeyPairUsages(usagesSet, allowedUsages);
+      validateUsagesNotEmpty(keyUsages.private);
+
+      return jobPromise(() => new EcKeyPairGenJob(
+        kCryptoJobWebCrypto,
+        namedCurve,
+        undefined,
+        keyAlgorithm,
+        getUsagesMask(keyUsages.public),
+        getUsagesMask(keyUsages.private),
+        extractable));
+    }
+
+    function ecExportKey(key, format) {
+      try {
+        const handle = getCryptoKeyHandle(key);
+        switch (format) {
+          case kWebCryptoKeyFormatRaw: {
+            return TypedArrayPrototypeGetBuffer(
+              handle.exportECPublicRaw(POINT_CONVERSION_UNCOMPRESSED));
+          }
+          case kWebCryptoKeyFormatSPKI: {
+            let spki = handle.export(kKeyFormatDER, kWebCryptoKeyFormatSPKI);
+
+            const { namedCurve } = getCryptoKeyAlgorithm(key);
+            if (TypedArrayPrototypeGetByteLength(spki) !== {
+              '__proto__': null, 'P-256': 91, 'P-384': 120, 'P-521': 158,
+            }[namedCurve]) {
+              const raw = handle.exportECPublicRaw(POINT_CONVERSION_UNCOMPRESSED);
+              const tmp = new KeyObjectHandle();
+              tmp.init(kKeyTypePublic, raw, kKeyFormatRawPublic,
+                       'ec', null, namedCurve);
+              spki = tmp.export(kKeyFormatDER, kWebCryptoKeyFormatSPKI);
+            }
+            return TypedArrayPrototypeGetBuffer(spki);
+          }
+          case kWebCryptoKeyFormatPKCS8: {
+            return TypedArrayPrototypeGetBuffer(
+              handle.exportECPrivatePkcs8());
+          }
+          default:
+            return undefined;
+        }
+      } catch (err) {
+        throw lazyDOMException(
+          'The operation failed for an operation-specific reason',
+          { name: 'OperationError', cause: err });
+      }
+    }
+
+    function ecImportKey(
+      format,
+      keyData,
+      algorithm,
+      extractable,
+      usages,
+    ) {
+      const { name, namedCurve } = algorithm;
+      validateAlgorithm(algorithm, 'importKey');
+
+      let handle;
+      const allowedUsages = kUsages[name];
+      const usagesSet = toUsagesSet(usages);
+      switch (format) {
+        case 'KeyObjectHandle':
+          verifyAcceptableKeyUse(
+            name,
+            usagesSet,
+            keyData.getKeyType() === kKeyTypePublic ?
+              allowedUsages.public :
+              allowedUsages.private);
+          handle = keyData;
+          break;
+        case 'spki': {
+          verifyAcceptableKeyUse(name, usagesSet, allowedUsages.public);
+          handle = importDerKey(keyData, true);
+          break;
+        }
+        case 'pkcs8': {
+          verifyAcceptableKeyUse(name, usagesSet, allowedUsages.private);
+          handle = importDerKey(keyData, false);
+          break;
+        }
+        case 'jwk': {
+          const isPublic = keyData.d === undefined;
+          verifyAcceptableKeyUse(
+            name,
+            usagesSet,
+            isPublic ? allowedUsages.public : allowedUsages.private);
+
+          const expectedUse = name === 'ECDH' ? 'enc' : 'sig';
+          validateJwk(keyData, 'EC', extractable, usagesSet, expectedUse);
+
+          if (keyData.crv !== namedCurve)
+            throw lazyDOMException(
+              'JWK \"crv\" does not match the requested algorithm',
+              'DataError');
+
+          if (algorithm.name === 'ECDSA' && keyData.alg !== undefined) {
+            let algNamedCurve;
+            switch (keyData.alg) {
+              case 'ES256': algNamedCurve = 'P-256'; break;
+              case 'ES384': algNamedCurve = 'P-384'; break;
+              case 'ES512': algNamedCurve = 'P-521'; break;
+            }
+            if (algNamedCurve !== namedCurve)
+              throw lazyDOMException(
+                'JWK \"alg\" does not match the requested algorithm',
+                'DataError');
+          }
+
+          handle = importJwkKey(isPublic, keyData);
+          break;
+        }
+        case 'raw': {
+          verifyAcceptableKeyUse(name, usagesSet, allowedUsages.public);
+          handle = importRawKey(true, keyData, kKeyFormatRawPublic, 'ec', namedCurve);
+          break;
+        }
+        default:
+          return undefined;
+      }
+
+      switch (algorithm.name) {
+        case 'ECDSA':
+
+        case 'ECDH':
+          if (handle.getAsymmetricKeyType() !== 'ec')
+            throw lazyDOMException('Invalid key type', 'DataError');
+          break;
+      }
+
+      if (!handle.checkEcKeyData()) {
+        throw lazyDOMException('Invalid keyData', 'DataError');
+      }
+
+      if (kNamedCurveAliases[namedCurve] !==
+          handle.keyDetail({ __proto__: null }).namedCurve)
+        throw lazyDOMException('Named curve mismatch', 'DataError');
+
+      return new InternalCryptoKey(
+        handle,
+        { name, namedCurve },
+        getUsagesMask(usagesSet),
+        extractable);
+    }
+
+    function ecdsaSignVerify(key, data, { name, hash }, signature) {
+      const mode = signature === undefined ? kSignJobModeSign : kSignJobModeVerify;
+      const type = mode === kSignJobModeSign ? 'private' : 'public';
+
+      if (getCryptoKeyType(key) !== type)
+        throw lazyDOMException(`Key must be a ${type} key`, 'InvalidAccessError');
+
+      return jobPromise(() => new SignJob(
+        kCryptoJobWebCrypto,
+        mode,
+        getCryptoKeyHandle(key),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        data,
+        normalizeHashName(hash.name),
+        undefined,
+        undefined,
+        kSigEncP1363,
+        undefined,
+        signature));
+    }
+
+    module.exports = {
+      ecExportKey,
+      ecImportKey,
+      ecGenerateKey,
+      ecdsaSignVerify,
+    };
+  },
+
+  \"internal/crypto/kem_hybrids\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      BigInt,
+      PromiseWithResolvers,
+      SafeSet,
+      StringPrototypeToLowerCase,
+      TypedArrayOf,
+      TypedArrayPrototypeGetBuffer,
+      TypedArrayPrototypeGetByteLength,
+      TypedArrayPrototypeGetByteOffset,
+      TypedArrayPrototypeGetLength,
+      TypedArrayPrototypeSet,
+      Uint8Array,
+    } = primordials;
+
+    const { Buffer } = require('buffer');
+
+    const {
+      getCryptoKeyExtractable,
+      getCryptoKeyAlgorithm,
+      getCryptoKeyHandle,
+      getCryptoKeySeedData,
+      getCryptoKeySecondaryHandle,
+      getCryptoKeyType,
+      getCryptoKeyUsagesMask,
+      InternalCryptoKey,
+    } = require('internal/crypto/keys');
+
+    const {
+      DHBitsJob,
+      KEMDecapsulateJob,
+      KEMEncapsulateJob,
+      KeyObjectHandle,
+      kCryptoJobWebCrypto,
+      kKeyFormatRawPrivate,
+      kKeyFormatRawPublic,
+      kKeyFormatRawSeed,
+      kKeyTypePrivate,
+      kKeyTypePublic,
+      timingSafeEqual,
+    } = internalBinding('crypto');
+
+    const {
+      crypto: {
+        POINT_CONVERSION_UNCOMPRESSED,
+      },
+    } = internalBinding('constants');
+
+    const {
+      getBufferSourceBytes,
+      getUsagesMask,
+      getUsagesFromMask,
+      jobPromise,
+      jobPromiseThen,
+      resolveWebCryptoResult,
+    } = require('internal/crypto/util');
+
+    const {
+      lazyDOMException,
+      setOwnProperty,
+    } = require('internal/util');
+
+    const {
+      hash,
+    } = require('internal/crypto/hash');
+
+    const {
+      randomBytes,
+    } = require('internal/crypto/random');
+
+    const {
+      createKeyUsages,
+      getKeyPairUsages,
+      validateJwk,
+      validateKeyUsages,
+      validateUsagesNotEmpty,
+      verifyAcceptableKeyUse,
+    } = require('internal/crypto/webcrypto_util');
+
+    const kKemPqSeedLength = 64;
+    const kSeedLength = 32;
+    const kX25519KeyLength = 32;
+    const kP256KeyLength = 32;
+    const kP384KeyLength = 48;
+    const kEcPointPrefixLength = 1;
+    const kEcUncompressedPointPrefix = 0x04;
+    const kKemPq768EncapsulationKeyLength = 1184;
+    const kKemPq768CiphertextLength = 1088;
+    const kKemPq1024EncapsulationKeyLength = 1568;
+    const kKemPq1024CiphertextLength = 1568;
+    const kKemPq768KeyType = 'ml-kem-768';
+    const kKemPq1024KeyType = 'ml-kem-1024';
+    const kX25519Name = 'X25519';
+    const kEcdhName = 'ECDH';
+    const kEcKeyType = 'ec';
+    const kP256Name = 'P-256';
+    const kP384Name = 'P-384';
+
+    const kP256Order = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+    const kP384Order = 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973n;
+
+    const kEncapsulationUsages = ['encapsulateKey', 'encapsulateBits'];
+    const kDecapsulationUsages = ['decapsulateKey', 'decapsulateBits'];
+    const kUsages = createKeyUsages(kEncapsulationUsages, kDecapsulationUsages);
+
+    function getByteView(data, start, end = TypedArrayPrototypeGetByteLength(data)) {
+      return new Uint8Array(TypedArrayPrototypeGetBuffer(data),
+                            TypedArrayPrototypeGetByteOffset(data) + start,
+                            end - start);
+    }
+
+    function withHybridLengths(config) {
+      return {
+        __proto__: null,
+        ...config,
+        encapsulationKeyLength:
+          config.kemPqEncapsulationKeyLength + config.groupElementLength,
+        ciphertextLength:
+          config.kemPqCiphertextLength + config.groupElementLength,
+      };
+    }
+
+    const kAlgorithms = {
+      '__proto__': null,
+      'MLKEM768-P256': withHybridLengths({
+        name: 'MLKEM768-P256',
+        kemPqKeyType: kKemPq768KeyType,
+        kemPqEncapsulationKeyLength: kKemPq768EncapsulationKeyLength,
+        kemPqCiphertextLength: kKemPq768CiphertextLength,
+        groupName: kEcdhName,
+        groupKeyType: kEcKeyType,
+        namedCurve: kP256Name,
+        groupElementLength: kEcPointPrefixLength + 2 * kP256KeyLength,
+        groupScalarLength: kP256KeyLength,
+        groupSeedLength: 4 * kP256KeyLength,
+        groupOrder: kP256Order,
+        label: TypedArrayOf(
+          Uint8Array,
+          0x4d, 0x4c, 0x4b, 0x45, 0x4d, 0x37, 0x36,
+          0x38, 0x2d, 0x50, 0x32, 0x35, 0x36,
+        ),
+      }),
+      'MLKEM768-X25519': withHybridLengths({
+        name: 'MLKEM768-X25519',
+        kemPqKeyType: kKemPq768KeyType,
+        kemPqEncapsulationKeyLength: kKemPq768EncapsulationKeyLength,
+        kemPqCiphertextLength: kKemPq768CiphertextLength,
+        groupName: kX25519Name,
+        groupKeyType: StringPrototypeToLowerCase(kX25519Name),
+
+        groupElementLength: kX25519KeyLength,
+        groupScalarLength: kX25519KeyLength,
+        groupSeedLength: kX25519KeyLength,
+        label: TypedArrayOf(
+          Uint8Array,
+          0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c,
+        ),
+      }),
+      'MLKEM1024-P384': withHybridLengths({
+        name: 'MLKEM1024-P384',
+        kemPqKeyType: kKemPq1024KeyType,
+        kemPqEncapsulationKeyLength: kKemPq1024EncapsulationKeyLength,
+        kemPqCiphertextLength: kKemPq1024CiphertextLength,
+        groupName: kEcdhName,
+        groupKeyType: kEcKeyType,
+        namedCurve: kP384Name,
+        groupElementLength: kEcPointPrefixLength + 2 * kP384KeyLength,
+        groupScalarLength: kP384KeyLength,
+        groupSeedLength: kP384KeyLength,
+        groupOrder: kP384Order,
+        label: TypedArrayOf(
+          Uint8Array,
+          0x4d, 0x4c, 0x4b, 0x45, 0x4d, 0x31, 0x30,
+          0x32, 0x34, 0x2d, 0x50, 0x33, 0x38, 0x34,
+        ),
+      }),
+    };
+
+    function operationFailure(cause) {
+      return lazyDOMException(
+        'The operation failed for an operation-specific reason',
+        { name: 'OperationError', cause });
+    }
+
+    function dataFailure(cause) {
+      return lazyDOMException('Invalid keyData', { name: 'DataError', cause });
+    }
+
+    function copyBytes(data) {
+      return new Uint8Array(getBufferSourceBytes(data));
+    }
+
+    function concatBytes(chunks, length) {
+      const output = new Uint8Array(length);
+      let offset = 0;
+      for (let n = 0; n < chunks.length; n++) {
+        const chunk = chunks[n];
+        TypedArrayPrototypeSet(output, chunk, offset);
+        offset += TypedArrayPrototypeGetByteLength(chunk);
+      }
+      return output;
+    }
+
+    function bytesEqual(a, b) {
+      return TypedArrayPrototypeGetByteLength(a) === TypedArrayPrototypeGetByteLength(b) &&
+        timingSafeEqual(a, b);
+    }
+
+    function decodeJwkBase64Url(input) {
+      return Buffer.from(input, 'base64url');
+    }
+
+    function base64urlEncode(input) {
+      return Buffer.from(input).toString('base64url');
+    }
+
+    function toArrayBuffer(data) {
+      return TypedArrayPrototypeGetBuffer(copyBytes(data));
+    }
+
+    function validateLength(data, length) {
+      if (TypedArrayPrototypeGetByteLength(data) !== length) {
+        throw lazyDOMException('Invalid keyData', 'DataError');
+      }
+    }
+
+    function splitAt(data, offset) {
+      return {
+        __proto__: null,
+        head: getByteView(data, 0, offset),
+        tail: getByteView(data, offset),
+      };
+    }
+
+    function splitEncapsulationKey(rawEncapsulationKey, config) {
+      validateLength(rawEncapsulationKey, config.encapsulationKeyLength);
+      const { head, tail } = splitAt(
+        rawEncapsulationKey,
+        config.kemPqEncapsulationKeyLength);
+      return { __proto__: null, kemPq: head, group: tail };
+    }
+
+    function splitCiphertext(ciphertext, config) {
+      const ciphertextBuffer = copyBytes(ciphertext);
+      if (TypedArrayPrototypeGetByteLength(ciphertextBuffer) !==
+          config.ciphertextLength) {
+        throw operationFailure();
+      }
+      const { head, tail } = splitAt(
+        ciphertextBuffer,
+        config.kemPqCiphertextLength);
+      return { __proto__: null, kemPq: head, group: copyBytes(tail) };
+    }
+
+    function os2ip(data) {
+      let value = 0n;
+      for (let n = 0; n < TypedArrayPrototypeGetLength(data); n++)
+        value = (value << 8n) | BigInt(data[n]);
+      return value;
+    }
+
+    function randomScalar(seed, config) {
+      if (config.groupOrder === undefined)
+        return copyBytes(seed);
+
+      const { groupOrder, groupScalarLength } = config;
+      for (let offset = 0;
+        offset + groupScalarLength <= TypedArrayPrototypeGetLength(seed);
+        offset += groupScalarLength) {
+        const scalar = copyBytes(
+          getByteView(seed, offset, offset + groupScalarLength));
+        const value = os2ip(scalar);
+        if (value !== 0n && value < groupOrder)
+          return scalar;
+      }
+
+      throw operationFailure();
+    }
+
+    function importRawKeyHandle(
+      keyType,
+      keyData,
+      format,
+      asymmetricKeyType,
+      namedCurve) {
+      const handle = new KeyObjectHandle();
+      handle.init(
+        keyType,
+        keyData,
+        format,
+        asymmetricKeyType,
+        null,
+        namedCurve ?? null);
+      if (asymmetricKeyType === kEcKeyType && !handle.checkEcKeyData())
+        throw lazyDOMException('Invalid keyData', 'DataError');
+      return handle;
+    }
+
+    function importKemPqDecapsulationHandle(seed, config) {
+      return importRawKeyHandle(
+        kKeyTypePrivate,
+        seed,
+        kKeyFormatRawSeed,
+        config.kemPqKeyType);
+    }
+
+    function importKemPqEncapsulationHandle(rawEncapsulationKey, config) {
+      return importRawKeyHandle(
+        kKeyTypePublic,
+        rawEncapsulationKey,
+        kKeyFormatRawPublic,
+        config.kemPqKeyType);
+    }
+
+    function importGroupPrivateHandle(seed, config) {
+      return importRawKeyHandle(
+        kKeyTypePrivate,
+        seed,
+        kKeyFormatRawPrivate,
+        config.groupKeyType,
+        config.namedCurve);
+    }
+
+    function importGroupElementHandle(groupElement, config) {
+      if (config.groupKeyType === kEcKeyType &&
+          groupElement[0] !== kEcUncompressedPointPrefix) {
+        throw lazyDOMException('Invalid keyData', 'DataError');
+      }
+      return importRawKeyHandle(
+        kKeyTypePublic,
+        groupElement,
+        kKeyFormatRawPublic,
+        config.groupKeyType,
+        config.namedCurve);
+    }
+
+    function rawKemPqEncapsulationKey(handle) {
+      return copyBytes(handle.rawPublicKey());
+    }
+
+    function rawGroupElement(handle, config) {
+      if (config.groupKeyType === kEcKeyType) {
+        return copyBytes(
+          handle.exportECPublicRaw(POINT_CONVERSION_UNCOMPRESSED));
+      }
+      return copyBytes(handle.rawPublicKey());
+    }
+
+    function rawEncapsulationKeyFromHandles(kemPqHandle, groupHandle, config) {
+      return concatBytes([
+        rawKemPqEncapsulationKey(kemPqHandle),
+        rawGroupElement(groupHandle, config),
+      ], config.encapsulationKeyLength);
+    }
+
+    function importPublicKeyHandles(kemPq, group, config) {
+      try {
+        return {
+          __proto__: null,
+          kemPqHandle: importKemPqEncapsulationHandle(kemPq, config),
+          groupHandle: importGroupElementHandle(group, config),
+        };
+      } catch (err) {
+        throw dataFailure(err);
+      }
+    }
+
+    function importPrivateKeyHandles(seedPq, groupSeed, config) {
+      try {
+        return {
+          __proto__: null,
+          kemPqHandle: importKemPqDecapsulationHandle(seedPq, config),
+          groupHandle: importGroupPrivateHandle(groupSeed, config),
+        };
+      } catch (err) {
+        throw operationFailure(err);
+      }
+    }
+
+    function createPublicKeyFromComponents(
+      kemPqHandle,
+      groupHandle,
+      config,
+      extractable,
+      keyUsages) {
+      const usagesSet = new SafeSet(keyUsages);
+      return new InternalCryptoKey(
+        kemPqHandle,
+        { name: config.name },
+        getUsagesMask(usagesSet),
+        extractable,
+        groupHandle);
+    }
+
+    function createPrivateKeyFromComponents(
+      kemPqHandle,
+      groupHandle,
+      seed,
+      config,
+      extractable,
+      keyUsages) {
+      const usagesSet = new SafeSet(keyUsages);
+      return new InternalCryptoKey(
+        kemPqHandle,
+        { name: config.name },
+        getUsagesMask(usagesSet),
+        extractable,
+        groupHandle,
+        seed);
+    }
+
+    function createPublicKeyFromRaw(
+      rawEncapsulationKey,
+      config,
+      extractable,
+      keyUsages) {
+      const { kemPq, group } = splitEncapsulationKey(rawEncapsulationKey, config);
+      const { kemPqHandle, groupHandle } =
+        importPublicKeyHandles(kemPq, group, config);
+
+      return createPublicKeyFromComponents(
+        kemPqHandle,
+        groupHandle,
+        config,
+        extractable,
+        keyUsages);
+    }
+
+    function expandSeed(seed, config) {
+      validateLength(seed, kSeedLength);
+
+      const expanded = copyBytes(hash('shake256', seed, {
+        outputEncoding: 'buffer',
+        outputLength: kKemPqSeedLength + config.groupSeedLength,
+      }));
+
+      const { head, tail } = splitAt(expanded, kKemPqSeedLength);
+      return {
+        __proto__: null,
+        seedPq: copyBytes(head),
+        groupSeed: randomScalar(tail, config),
+      };
+    }
+
+    function deriveKeyPair(
+      seed,
+      config,
+      extractable,
+      decapsulationKeyUsages,
+      encapsulationKeyUsages) {
+      const { seedPq, groupSeed } = expandSeed(seed, config);
+      const { kemPqHandle, groupHandle } =
+        importPrivateKeyHandles(seedPq, groupSeed, config);
+
+      const privateKey = createPrivateKeyFromComponents(
+        kemPqHandle,
+        groupHandle,
+        seed,
+        config,
+        extractable,
+        decapsulationKeyUsages);
+
+      if (encapsulationKeyUsages === undefined)
+        return { __proto__: null, privateKey };
+
+      const publicKey = createPublicKeyFromRaw(
+        rawEncapsulationKeyFromHandles(
+          kemPqHandle,
+          groupHandle,
+          config),
+        config,
+        true,
+        encapsulationKeyUsages);
+      return { __proto__: null, privateKey, publicKey };
+    }
+
+    function getHybridKeyHandles(key) {
+      const kemPqHandle = getCryptoKeyHandle(key);
+      const groupHandle = getCryptoKeySecondaryHandle(key);
+      if (groupHandle === undefined) {
+        throw operationFailure();
+      }
+      return { __proto__: null, kemPqHandle, groupHandle };
+    }
+
+    function getHybridSeed(key) {
+      const seed = getCryptoKeySeedData(key);
+      if (seed === undefined) {
+        throw operationFailure();
+      }
+      return copyBytes(seed);
+    }
+
+    function getHybridKeyContext(key) {
+      const config = kAlgorithms[getCryptoKeyAlgorithm(key).name];
+      const { kemPqHandle, groupHandle } = getHybridKeyHandles(key);
+      return { __proto__: null, config, kemPqHandle, groupHandle };
+    }
+
+    function requireHybridKeyContext(key, type, message) {
+      if (getCryptoKeyType(key) !== type)
+        throw lazyDOMException(message, 'InvalidAccessError');
+      return getHybridKeyContext(key);
+    }
+
+    function deriveGroupBits(publicHandle, privateHandle) {
+      const bits = jobPromise(() => new DHBitsJob(
+        kCryptoJobWebCrypto,
+        publicHandle,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        privateHandle,
+        undefined,
+        undefined,
+        undefined,
+        undefined));
+      return jobPromiseThen(
+        bits,
+        (bits) => copyBytes(bits),
+        (err) => { throw operationFailure(err); });
+    }
+
+    function combineSharedSecret(
+      sharedSecretPq,
+      sharedSecretT,
+      ciphertextT,
+      encapsulationKey,
+      config) {
+
+      const encapsulationKeyT = getByteView(
+        encapsulationKey,
+        config.kemPqEncapsulationKeyLength);
+      const inputLength =
+        TypedArrayPrototypeGetByteLength(sharedSecretPq) +
+        TypedArrayPrototypeGetByteLength(sharedSecretT) +
+        TypedArrayPrototypeGetByteLength(ciphertextT) +
+        TypedArrayPrototypeGetByteLength(encapsulationKeyT) +
+        TypedArrayPrototypeGetByteLength(config.label);
+
+      const input = concatBytes([
+        sharedSecretPq,
+        sharedSecretT,
+        ciphertextT,
+        encapsulationKeyT,
+        config.label,
+      ], inputLength);
+
+      return copyBytes(hash('sha3-256', input, {
+        outputEncoding: 'buffer',
+      }));
+    }
+
+    function getGenerateKeyUsages(name, keyUsages) {
+      const usageSet = validateKeyUsages(keyUsages, kUsages.keygen, name);
+      const usages = getKeyPairUsages(usageSet, kUsages);
+      validateUsagesNotEmpty(usages.private);
+
+      return {
+        __proto__: null,
+        privateUsages: usages.private,
+        publicUsages: usages.public,
+      };
+    }
+
+    function importJwkKey(input, name, config, extractable, usagesSet) {
+      const isPublic = input.priv === undefined;
+      verifyAcceptableKeyUse(
+        name,
+        usagesSet,
+        isPublic ? kUsages.public : kUsages.private);
+      validateJwk(input, 'AKP', extractable, usagesSet, 'enc');
+      if (input.alg !== name) {
+        throw lazyDOMException(
+          'JWK \"alg\" Parameter and algorithm name mismatch',
+          'DataError');
+      }
+
+      const rawEncapsulationKey = decodeJwkBase64Url(input.pub);
+      validateLength(rawEncapsulationKey, config.encapsulationKeyLength);
+      if (isPublic) {
+        return createPublicKeyFromRaw(
+          rawEncapsulationKey,
+          config,
+          extractable,
+          usagesSet);
+      }
+
+      const { privateKey } = deriveKeyPair(
+        decodeJwkBase64Url(input.priv),
+        config,
+        extractable,
+        usagesSet);
+      const { kemPqHandle, groupHandle } = getHybridKeyHandles(privateKey);
+      const derivedRawEncapsulationKey =
+        rawEncapsulationKeyFromHandles(kemPqHandle, groupHandle, config);
+      if (!bytesEqual(derivedRawEncapsulationKey, rawEncapsulationKey))
+        throw lazyDOMException('Invalid keyData', 'DataError');
+      return privateKey;
+    }
+
+    function exportJwkKey(key, rawEncapsulationKey, config) {
+      const jwk = {
+        kty: 'AKP',
+        alg: config.name,
+        pub: base64urlEncode(rawEncapsulationKey),
+        key_ops: getUsagesFromMask(getCryptoKeyUsagesMask(key)),
+        ext: getCryptoKeyExtractable(key),
+      };
+      if (getCryptoKeyType(key) === 'private')
+        setOwnProperty(jwk, 'priv', base64urlEncode(getHybridSeed(key)));
+      return jwk;
+    }
+
+    function kemHybridGenerateKey(algorithm, extractable, keyUsages) {
+      const { name } = algorithm;
+      const config = kAlgorithms[name];
+      const { privateUsages, publicUsages } =
+        getGenerateKeyUsages(name, keyUsages);
+
+      const keyPair = deriveKeyPair(
+        copyBytes(randomBytes(kSeedLength)),
+        config,
+        extractable,
+        privateUsages,
+        publicUsages);
+      return { publicKey: keyPair.publicKey, privateKey: keyPair.privateKey };
+    }
+
+    function kemHybridImportKey(
+      format,
+      input,
+      algorithm,
+      extractable,
+      keyUsages) {
+
+      const { name } = algorithm;
+      const config = kAlgorithms[name];
+      const usagesSet = new SafeSet(keyUsages);
+
+      switch (format) {
+        case 'raw-public': {
+          verifyAcceptableKeyUse(name, usagesSet, kUsages.public);
+          return createPublicKeyFromRaw(
+            copyBytes(input),
+            config,
+            extractable,
+            usagesSet);
+        }
+        case 'raw-seed': {
+          verifyAcceptableKeyUse(name, usagesSet, kUsages.private);
+          return deriveKeyPair(
+            copyBytes(input),
+            config,
+            extractable,
+            usagesSet).privateKey;
+        }
+        case 'jwk':
+          return importJwkKey(input, name, config, extractable, usagesSet);
+        default:
+          return undefined;
+      }
+    }
+
+    function kemHybridExportKey(key, format) {
+      const { config, kemPqHandle, groupHandle } = getHybridKeyContext(key);
+      const rawEncapsulationKey =
+        rawEncapsulationKeyFromHandles(kemPqHandle, groupHandle, config);
+      switch (format) {
+        case 'raw-public':
+          return toArrayBuffer(rawEncapsulationKey);
+        case 'raw-seed':
+          if (getCryptoKeyType(key) === 'private') {
+            return toArrayBuffer(getHybridSeed(key));
+          }
+          return undefined;
+        case 'jwk':
+          return exportJwkKey(key, rawEncapsulationKey, config);
+        default:
+          return undefined;
+      }
+    }
+
+    function kemHybridGetPublicKey(privateKey, keyUsages) {
+      const { config, kemPqHandle, groupHandle } =
+        getHybridKeyContext(privateKey);
+      const usageSet = new SafeSet(keyUsages);
+      verifyAcceptableKeyUse(config.name, usageSet, kUsages.public);
+      return createPublicKeyFromRaw(
+        rawEncapsulationKeyFromHandles(kemPqHandle, groupHandle, config),
+        config,
+        true,
+        usageSet);
+    }
+
+    function generateEphemeralGroupScalar(config) {
+      const seed = randomScalar(
+        copyBytes(randomBytes(config.groupSeedLength)),
+        config);
+      return importGroupPrivateHandle(seed, config);
+    }
+
+    function continueJob(promise, reject, onFulfilled) {
+      jobPromiseThen(promise, (value) => {
+        try {
+          onFulfilled(value);
+        } catch (err) {
+          reject(err);
+        }
+      }, reject);
+    }
+
+    function resolveJob(promise, resolve, reject, onFulfilled) {
+      continueJob(promise, reject, (value) => {
+        resolveWebCryptoResult(resolve, onFulfilled(value));
+      });
+    }
+
+    function prepareEncapsulationGroup(kemPqHandle, groupHandle, config) {
+      const ephemeralGroupHandle = generateEphemeralGroupScalar(config);
+      const ciphertextT = rawGroupElement(ephemeralGroupHandle, config);
+      const sharedSecretT = deriveGroupBits(
+        groupHandle,
+        ephemeralGroupHandle);
+      return {
+        __proto__: null,
+        ciphertextT,
+        sharedSecretT,
+        rawEncapsulationKey:
+          rawEncapsulationKeyFromHandles(kemPqHandle, groupHandle, config),
+      };
+    }
+
+    function hybridEncapsulationResult(encapsPq, sharedSecretT, group, config) {
+      const sharedKey = combineSharedSecret(
+        copyBytes(encapsPq.sharedKey),
+        sharedSecretT,
+        group.ciphertextT,
+        group.rawEncapsulationKey,
+        config);
+      const ciphertext = concatBytes([
+        copyBytes(encapsPq.ciphertext),
+        group.ciphertextT,
+      ], config.ciphertextLength);
+
+      return {
+        sharedKey: toArrayBuffer(sharedKey),
+        ciphertext: toArrayBuffer(ciphertext),
+      };
+    }
+
+    function importCiphertextGroupHandle(ciphertextT, config) {
+      try {
+        return importGroupElementHandle(ciphertextT, config);
+      } catch (err) {
+        throw operationFailure(err);
+      }
+    }
+
+    function kemHybridEncaps(encapsulationKey) {
+      const { config, kemPqHandle, groupHandle } = requireHybridKeyContext(
+        encapsulationKey,
+        'public',
+        'Key must be a public key');
+      const encapsPq = jobPromise(() => new KEMEncapsulateJob(
+        kCryptoJobWebCrypto,
+        kemPqHandle,
+        undefined,
+        undefined,
+        undefined,
+        undefined));
+      const {
+        promise,
+        resolve,
+        reject,
+      } = PromiseWithResolvers();
+
+      continueJob(encapsPq, reject, (encapsPq) => {
+        const group = prepareEncapsulationGroup(
+          kemPqHandle,
+          groupHandle,
+          config);
+        resolveJob(group.sharedSecretT, resolve, reject, (sharedSecretT) =>
+          hybridEncapsulationResult(encapsPq, sharedSecretT, group, config));
+      });
+
+      return promise;
+    }
+
+    function kemHybridDecaps(decapsulationKey, ciphertext) {
+      const { config, kemPqHandle, groupHandle } = requireHybridKeyContext(
+        decapsulationKey,
+        'private',
+        'Key must be a private key');
+      const { kemPq: ciphertextPq, group: ciphertextT } =
+        splitCiphertext(ciphertext, config);
+      const groupPublicHandle =
+        importCiphertextGroupHandle(ciphertextT, config);
+
+      const sharedSecretPq = jobPromise(() => new KEMDecapsulateJob(
+        kCryptoJobWebCrypto,
+        kemPqHandle,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ciphertextPq));
+      const {
+        promise,
+        resolve,
+        reject,
+      } = PromiseWithResolvers();
+
+      continueJob(sharedSecretPq, reject, (sharedSecretPq) => {
+        const sharedSecretT = deriveGroupBits(
+          groupPublicHandle,
+          groupHandle);
+        resolveJob(sharedSecretT, resolve, reject, (sharedSecretT) =>
+          toArrayBuffer(combineSharedSecret(
+            copyBytes(sharedSecretPq),
+            sharedSecretT,
+            ciphertextT,
+            rawEncapsulationKeyFromHandles(kemPqHandle, groupHandle, config),
+            config)));
+      });
+
+      return promise;
+    }
+
+    module.exports = {
+      kemHybridDecaps,
+      kemHybridEncaps,
+      kemHybridExportKey,
+      kemHybridGenerateKey,
+      kemHybridGetPublicKey,
+      kemHybridImportKey,
+    };
+  },
+
+  \"internal/crypto/mac\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      StringPrototypeSubstring,
+    } = primordials;
+
+    const {
+      HmacJob,
+      KmacJob,
+      kCryptoJobWebCrypto,
+      kSignJobModeSign,
+      kSignJobModeVerify,
+      SecretKeyGenJob,
+    } = internalBinding('crypto');
+
+    const {
+      getBlockSize,
+      getUsagesMask,
+      jobPromise,
+      normalizeHashName,
+      numBitsToBytes,
+      truncateToBitLength,
+      validateKmacKeyLength,
+      validateAlgorithm,
+    } = require('internal/crypto/util');
+
+    const {
+      lazyDOMException,
+    } = require('internal/util');
+
+    const {
+      InternalCryptoKey,
+      getCryptoKeyAlgorithm,
+      getCryptoKeyHandle,
+    } = require('internal/crypto/keys');
+
+    const {
+      importJwkSecretKey,
+      importSecretKey,
+      validateJwk,
+      validateKeyUsages,
+      validateUsagesNotEmpty,
+    } = require('internal/crypto/webcrypto_util');
+
+    const kUsages = ['sign', 'verify'];
+
+    function normalizeKeyLength(handle, algorithm) {
+      let length = handle.getSymmetricKeySize() * 8;
+      if (length === 0 && algorithm.name === 'HMAC')
+        throw lazyDOMException('Zero-length key is not supported', 'DataError');
+
+      if (algorithm.length !== undefined) {
+        const byteLength = numBitsToBytes(algorithm.length);
+        if (byteLength !== handle.getSymmetricKeySize())
+          throw lazyDOMException('Invalid key length', 'DataError');
+
+        if (algorithm.length % 8 !== 0) {
+          handle = importSecretKey(
+            truncateToBitLength(algorithm.length, handle.export()));
+        }
+
+        length = algorithm.length;
+      }
+
+      if (algorithm.name === 'KMAC128' || algorithm.name === 'KMAC256')
+        validateKmacKeyLength(length);
+
+      return { handle, length };
+    }
+
+    function hmacGenerateKey(algorithm, extractable, usages) {
+      const {
+        hash,
+        name,
+      } = algorithm;
+
+      const usageSet = validateKeyUsages(usages, kUsages, name);
+      validateAlgorithm(algorithm, 'generateKey');
+      const { length = getBlockSize(hash.name) } = algorithm;
+      validateUsagesNotEmpty(usageSet);
+
+      return jobPromise(() => new SecretKeyGenJob(
+        kCryptoJobWebCrypto,
+        length,
+        { name, length, hash },
+        getUsagesMask(usageSet),
+        extractable));
+    }
+
+    function kmacGenerateKey(algorithm, extractable, usages) {
+      const {
+        name,
+        length = {
+          __proto__: null,
+          KMAC128: 128,
+          KMAC256: 256,
+        }[name],
+      } = algorithm;
+
+      const usageSet = validateKeyUsages(usages, kUsages, name);
+      validateAlgorithm(algorithm, 'generateKey');
+      validateUsagesNotEmpty(usageSet);
+
+      return jobPromise(() => new SecretKeyGenJob(
+        kCryptoJobWebCrypto,
+        length,
+        { name, length },
+        getUsagesMask(usageSet),
+        extractable));
+    }
+
+    function macImportKey(
+      format,
+      keyData,
+      algorithm,
+      extractable,
+      usages,
+    ) {
+      const isHmac = algorithm.name === 'HMAC';
+      validateAlgorithm(algorithm, 'importKey');
+      const usagesSet = validateKeyUsages(
+        usages, kUsages, algorithm.name);
+      let handle;
+      let length;
+      switch (format) {
+        case 'KeyObjectHandle': {
+          handle = keyData;
+          break;
+        }
+        case 'raw-secret':
+        case 'raw': {
+          if (format === 'raw' && !isHmac) {
+            return undefined;
+          }
+          handle = importSecretKey(keyData);
+          break;
+        }
+        case 'jwk': {
+          validateJwk(keyData, 'oct', extractable, usagesSet, 'sig');
+
+          if (keyData.alg !== undefined) {
+            const expected = isHmac ?
+              normalizeHashName(algorithm.hash.name, normalizeHashName.kContextJwkHmac) :
+              `K${StringPrototypeSubstring(algorithm.name, 4)}`;
+            if (expected && keyData.alg !== expected)
+              throw lazyDOMException(
+                'JWK \"alg\" does not match the requested algorithm',
+                'DataError');
+          }
+
+          handle = importJwkSecretKey(keyData);
+          break;
+        }
+        default:
+          return undefined;
+      }
+
+      ({ handle, length } = normalizeKeyLength(handle, algorithm));
+
+      const algorithmObject = {
+        name: algorithm.name,
+        length,
+      };
+
+      if (isHmac) {
+        algorithmObject.hash = algorithm.hash;
+      }
+
+      return new InternalCryptoKey(
+        handle,
+        algorithmObject,
+        getUsagesMask(usagesSet),
+        extractable);
+    }
+
+    function hmacSignVerify(key, data, algorithm, signature) {
+      const mode = signature === undefined ? kSignJobModeSign : kSignJobModeVerify;
+      return jobPromise(() => new HmacJob(
+        kCryptoJobWebCrypto,
+        mode,
+        normalizeHashName(getCryptoKeyAlgorithm(key).hash.name),
+        getCryptoKeyHandle(key),
+        data,
+        signature));
+    }
+
+    function kmacSignVerify(key, data, algorithm, signature) {
+      validateAlgorithm(algorithm, 'sign');
+      const mode = signature === undefined ? kSignJobModeSign : kSignJobModeVerify;
+      return jobPromise(() => new KmacJob(
+        kCryptoJobWebCrypto,
+        mode,
+        getCryptoKeyHandle(key),
+        algorithm.name,
+        algorithm.customization,
+        algorithm.outputLength,
+        data,
+        signature));
+    }
+
+    module.exports = {
+      macImportKey,
+      hmacGenerateKey,
+      hmacSignVerify,
+      kmacGenerateKey,
+      kmacSignVerify,
+    };
+  },
+
+  \"internal/crypto/ml_dsa\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      StringPrototypeToLowerCase,
+      TypedArrayPrototypeGetBuffer,
+      TypedArrayPrototypeGetByteLength,
+    } = primordials;
+
+    const {
+      SignJob,
+      kCryptoJobWebCrypto,
+      kKeyFormatDER,
+      kKeyFormatRawPublic,
+      kKeyFormatRawSeed,
+      kKeyTypePublic,
+      kSignJobModeSign,
+      kSignJobModeVerify,
+      kWebCryptoKeyFormatRaw,
+      kWebCryptoKeyFormatPKCS8,
+      kWebCryptoKeyFormatSPKI,
+      NamedKeyPairGenJob,
+    } = internalBinding('crypto');
+
+    const {
+      getUsagesMask,
+      jobPromise,
+      toUsagesSet,
+      validateAlgorithm,
+      getBufferSourceByteLength,
+    } = require('internal/crypto/util');
+
+    const {
+      lazyDOMException,
+    } = require('internal/util');
+
+    const {
+      getCryptoKeyHandle,
+      getCryptoKeyType,
+      InternalCryptoKey,
+    } = require('internal/crypto/keys');
+
+    const {
+      createKeyUsages,
+      getKeyPairUsages,
+      importDerKey,
+      importJwkKey,
+      importRawKey,
+      validateJwk,
+      validateKeyUsages,
+      validateUsagesNotEmpty,
+      verifyAcceptableKeyUse,
+    } = require('internal/crypto/webcrypto_util');
+
+    const kUsages = createKeyUsages(['verify'], ['sign']);
+
+    function mlDsaGenerateKey(algorithm, extractable, usages) {
+      const { name } = algorithm;
+      const usagesSet = validateKeyUsages(usages, kUsages.keygen, name);
+
+      const keyAlgorithm = { name };
+      const keyUsages = getKeyPairUsages(usagesSet, kUsages);
+      validateUsagesNotEmpty(keyUsages.private);
+
+      return jobPromise(() => new NamedKeyPairGenJob(
+        kCryptoJobWebCrypto,
+        name,
+        keyAlgorithm,
+        getUsagesMask(keyUsages.public),
+        getUsagesMask(keyUsages.private),
+        extractable));
+    }
+
+    function mlDsaExportKey(key, format) {
+      try {
+        const handle = getCryptoKeyHandle(key);
+        switch (format) {
+          case kWebCryptoKeyFormatRaw: {
+            return TypedArrayPrototypeGetBuffer(
+              getCryptoKeyType(key) === 'private' ? handle.rawSeed() : handle.rawPublicKey());
+          }
+          case kWebCryptoKeyFormatSPKI: {
+            return TypedArrayPrototypeGetBuffer(
+              handle.export(kKeyFormatDER, kWebCryptoKeyFormatSPKI));
+          }
+          case kWebCryptoKeyFormatPKCS8: {
+            const pkcs8 = handle.export(
+              kKeyFormatDER, kWebCryptoKeyFormatPKCS8, null, null);
+
+            if (TypedArrayPrototypeGetByteLength(pkcs8) !== 54) {
+              throw lazyDOMException(
+                'The operation failed for an operation-specific reason',
+                { name: 'OperationError' });
+            }
+            return TypedArrayPrototypeGetBuffer(pkcs8);
+          }
+          default:
+            return undefined;
+        }
+      } catch (err) {
+        throw lazyDOMException(
+          'The operation failed for an operation-specific reason',
+          { name: 'OperationError', cause: err });
+      }
+    }
+
+    function mlDsaImportKey(
+      format,
+      keyData,
+      algorithm,
+      extractable,
+      usages) {
+
+      const { name } = algorithm;
+      let handle;
+      const usagesSet = toUsagesSet(usages);
+      switch (format) {
+        case 'KeyObjectHandle':
+          verifyAcceptableKeyUse(
+            name,
+            usagesSet,
+            keyData.getKeyType() === kKeyTypePublic ?
+              kUsages.public :
+              kUsages.private);
+          handle = keyData;
+          break;
+        case 'spki': {
+          verifyAcceptableKeyUse(name, usagesSet, kUsages.public);
+          handle = importDerKey(keyData, true);
+          break;
+        }
+        case 'pkcs8': {
+          verifyAcceptableKeyUse(name, usagesSet, kUsages.private);
+
+          const privOnlyLengths = {
+            '__proto__': null,
+            'ML-DSA-44': 2588,
+            'ML-DSA-65': 4060,
+            'ML-DSA-87': 4924,
+          };
+          if (getBufferSourceByteLength(keyData) === privOnlyLengths[name]) {
+            throw lazyDOMException(
+              'Importing an ML-DSA PKCS#8 key without a seed is not supported',
+              'NotSupportedError');
+          }
+
+          handle = importDerKey(keyData, false);
+          break;
+        }
+        case 'jwk': {
+          const isPublic = keyData.priv === undefined;
+          verifyAcceptableKeyUse(
+            name,
+            usagesSet,
+            isPublic ? kUsages.public : kUsages.private);
+
+          validateJwk(keyData, 'AKP', extractable, usagesSet, 'sig');
+
+          if (keyData.alg !== name)
+            throw lazyDOMException(
+              'JWK \"alg\" Parameter and algorithm name mismatch', 'DataError');
+
+          handle = importJwkKey(isPublic, keyData);
+          break;
+        }
+        case 'raw-public':
+        case 'raw-seed': {
+          const isPublic = format === 'raw-public';
+          verifyAcceptableKeyUse(
+            name,
+            usagesSet,
+            isPublic ? kUsages.public : kUsages.private);
+          handle = importRawKey(isPublic, keyData,
+                                isPublic ? kKeyFormatRawPublic : kKeyFormatRawSeed,
+                                StringPrototypeToLowerCase(name));
+          break;
+        }
+        default:
+          return undefined;
+      }
+
+      if (handle.getAsymmetricKeyType() !== StringPrototypeToLowerCase(name)) {
+        throw lazyDOMException('Invalid key type', 'DataError');
+      }
+
+      return new InternalCryptoKey(
+        handle,
+        { name },
+        getUsagesMask(usagesSet),
+        extractable);
+    }
+
+    function mlDsaSignVerify(key, data, algorithm, signature) {
+      const mode = signature === undefined ? kSignJobModeSign : kSignJobModeVerify;
+      const type = mode === kSignJobModeSign ? 'private' : 'public';
+
+      if (getCryptoKeyType(key) !== type)
+        throw lazyDOMException(`Key must be a ${type} key`, 'InvalidAccessError');
+
+      validateAlgorithm(algorithm, mode === kSignJobModeSign ? 'sign' : 'verify');
+
+      return jobPromise(() => new SignJob(
+        kCryptoJobWebCrypto,
+        mode,
+        getCryptoKeyHandle(key),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        data,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        algorithm.context,
+        signature));
+    }
+
+    module.exports = {
+      mlDsaExportKey,
+      mlDsaImportKey,
+      mlDsaGenerateKey,
+      mlDsaSignVerify,
+    };
+  },
+
+  \"internal/crypto/ml_kem\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      StringPrototypeToLowerCase,
+      TypedArrayPrototypeGetBuffer,
+      TypedArrayPrototypeGetByteLength,
+    } = primordials;
+
+    const {
+      kCryptoJobWebCrypto,
+      KEMDecapsulateJob,
+      KEMEncapsulateJob,
+      kKeyFormatDER,
+      kKeyFormatRawPublic,
+      kKeyFormatRawSeed,
+      kKeyTypePublic,
+      kWebCryptoKeyFormatPKCS8,
+      kWebCryptoKeyFormatRaw,
+      kWebCryptoKeyFormatSPKI,
+      NamedKeyPairGenJob,
+    } = internalBinding('crypto');
+
+    const {
+      getUsagesMask,
+      jobPromise,
+      toUsagesSet,
+      getBufferSourceByteLength,
+    } = require('internal/crypto/util');
+
+    const {
+      lazyDOMException,
+    } = require('internal/util');
+
+    const {
+      getCryptoKeyHandle,
+      getCryptoKeyType,
+      InternalCryptoKey,
+    } = require('internal/crypto/keys');
+
+    const {
+      createKeyUsages,
+      getKeyPairUsages,
+      importDerKey,
+      importJwkKey,
+      importRawKey,
+      validateJwk,
+      validateKeyUsages,
+      validateUsagesNotEmpty,
+      verifyAcceptableKeyUse,
+    } = require('internal/crypto/webcrypto_util');
+
+    const kUsages = createKeyUsages(
+      ['encapsulateKey', 'encapsulateBits'],
+      ['decapsulateKey', 'decapsulateBits']);
+
+    function mlKemGenerateKey(algorithm, extractable, usages) {
+      const { name } = algorithm;
+      const usagesSet = validateKeyUsages(usages, kUsages.keygen, name);
+
+      const keyAlgorithm = { name };
+      const keyUsages = getKeyPairUsages(usagesSet, kUsages);
+      validateUsagesNotEmpty(keyUsages.private);
+
+      return jobPromise(() => new NamedKeyPairGenJob(
+        kCryptoJobWebCrypto,
+        name,
+        keyAlgorithm,
+        getUsagesMask(keyUsages.public),
+        getUsagesMask(keyUsages.private),
+        extractable));
+    }
+
+    function mlKemExportKey(key, format) {
+      try {
+        const handle = getCryptoKeyHandle(key);
+        switch (format) {
+          case kWebCryptoKeyFormatRaw: {
+            return TypedArrayPrototypeGetBuffer(
+              getCryptoKeyType(key) === 'private' ? handle.rawSeed() : handle.rawPublicKey());
+          }
+          case kWebCryptoKeyFormatSPKI: {
+            return TypedArrayPrototypeGetBuffer(
+              handle.export(kKeyFormatDER, kWebCryptoKeyFormatSPKI));
+          }
+          case kWebCryptoKeyFormatPKCS8: {
+            const pkcs8 = handle.export(
+              kKeyFormatDER, kWebCryptoKeyFormatPKCS8, null, null);
+
+            if (TypedArrayPrototypeGetByteLength(pkcs8) !== 86) {
+              throw lazyDOMException(
+                'The operation failed for an operation-specific reason',
+                { name: 'OperationError' });
+            }
+            return TypedArrayPrototypeGetBuffer(pkcs8);
+          }
+          default:
+            return undefined;
+        }
+      } catch (err) {
+        throw lazyDOMException(
+          'The operation failed for an operation-specific reason',
+          { name: 'OperationError', cause: err });
+      }
+    }
+
+    function mlKemImportKey(
+      format,
+      keyData,
+      algorithm,
+      extractable,
+      usages) {
+
+      const { name } = algorithm;
+      let handle;
+      const usagesSet = toUsagesSet(usages);
+      switch (format) {
+        case 'KeyObjectHandle':
+          verifyAcceptableKeyUse(
+            name,
+            usagesSet,
+            keyData.getKeyType() === kKeyTypePublic ?
+              kUsages.public :
+              kUsages.private);
+          handle = keyData;
+          break;
+        case 'spki': {
+          verifyAcceptableKeyUse(name, usagesSet, kUsages.public);
+          handle = importDerKey(keyData, true);
+          break;
+        }
+        case 'pkcs8': {
+          verifyAcceptableKeyUse(name, usagesSet, kUsages.private);
+
+          const privOnlyLengths = {
+            '__proto__': null,
+            'ML-KEM-512': 1660,
+            'ML-KEM-768': 2428,
+            'ML-KEM-1024': 3196,
+          };
+          if (getBufferSourceByteLength(keyData) === privOnlyLengths[name]) {
+            throw lazyDOMException(
+              'Importing an ML-KEM PKCS#8 key without a seed is not supported',
+              'NotSupportedError');
+          }
+
+          handle = importDerKey(keyData, false);
+          break;
+        }
+        case 'raw-public':
+        case 'raw-seed': {
+          const isPublic = format === 'raw-public';
+          verifyAcceptableKeyUse(
+            name,
+            usagesSet,
+            isPublic ? kUsages.public : kUsages.private);
+          handle = importRawKey(isPublic, keyData,
+                                isPublic ? kKeyFormatRawPublic : kKeyFormatRawSeed,
+                                StringPrototypeToLowerCase(name));
+          break;
+        }
+        case 'jwk': {
+          const isPublic = keyData.priv === undefined;
+          verifyAcceptableKeyUse(
+            name,
+            usagesSet,
+            isPublic ? kUsages.public : kUsages.private);
+
+          validateJwk(keyData, 'AKP', extractable, usagesSet, 'enc');
+
+          if (keyData.alg !== name)
+            throw lazyDOMException(
+              'JWK \"alg\" Parameter and algorithm name mismatch', 'DataError');
+
+          handle = importJwkKey(isPublic, keyData);
+          break;
+        }
+        default:
+          return undefined;
+      }
+
+      if (handle.getAsymmetricKeyType() !== StringPrototypeToLowerCase(name)) {
+        throw lazyDOMException('Invalid key type', 'DataError');
+      }
+
+      return new InternalCryptoKey(
+        handle,
+        { name },
+        getUsagesMask(usagesSet),
+        extractable);
+    }
+
+    function mlKemEncapsulate(encapsulationKey) {
+      if (getCryptoKeyType(encapsulationKey) !== 'public') {
+        throw lazyDOMException(`Key must be a public key`, 'InvalidAccessError');
+      }
+
+      return jobPromise(() => new KEMEncapsulateJob(
+        kCryptoJobWebCrypto,
+        getCryptoKeyHandle(encapsulationKey),
+        undefined,
+        undefined,
+        undefined,
+        undefined));
+    }
+
+    function mlKemDecapsulate(decapsulationKey, ciphertext) {
+      if (getCryptoKeyType(decapsulationKey) !== 'private') {
+        throw lazyDOMException(`Key must be a private key`, 'InvalidAccessError');
+      }
+
+      return jobPromise(() => new KEMDecapsulateJob(
+        kCryptoJobWebCrypto,
+        getCryptoKeyHandle(decapsulationKey),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ciphertext));
+    }
+
+    module.exports = {
+      mlKemExportKey,
+      mlKemImportKey,
+      mlKemEncapsulate,
+      mlKemDecapsulate,
+      mlKemGenerateKey,
+    };
+  },
+
+  \"internal/crypto/rsa\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      TypedArrayPrototypeGetBuffer,
+      TypedArrayPrototypeGetByteOffset,
+      TypedArrayPrototypeGetLength,
+      Uint8Array,
+    } = primordials;
+
+    const {
+      RSACipherJob,
+      SignJob,
+      kCryptoJobWebCrypto,
+      kKeyFormatDER,
+      kKeyTypePublic,
+      kSignJobModeSign,
+      kSignJobModeVerify,
+      kKeyVariantRSA_OAEP,
+      kKeyVariantRSA_SSA_PKCS1_v1_5,
+      kWebCryptoCipherEncrypt,
+      kWebCryptoKeyFormatPKCS8,
+      kWebCryptoKeyFormatSPKI,
+      RsaKeyPairGenJob,
+      RSA_PKCS1_PSS_PADDING,
+    } = internalBinding('crypto');
+
+    const {
+      isInt32,
+    } = require('internal/validators');
+
+    const {
+      bigIntArrayToUnsignedInt,
+      getUsagesMask,
+      jobPromise,
+      jobPromiseThen,
+      normalizeHashName,
+      validateAlgorithm,
+      validateMaxBufferLength,
+      toUsagesSet,
+    } = require('internal/crypto/util');
+
+    const {
+      lazyDOMException,
+    } = require('internal/util');
+
+    const {
+      InternalCryptoKey,
+      getCryptoKeyAlgorithm,
+      getCryptoKeyHandle,
+      getCryptoKeyType,
+    } = require('internal/crypto/keys');
+
+    const {
+      createKeyUsages,
+      getKeyPairUsages,
+      importDerKey,
+      importJwkKey,
+      validateJwk,
+      validateKeyUsages,
+      validateUsagesNotEmpty,
+      verifyAcceptableKeyUse,
+    } = require('internal/crypto/webcrypto_util');
+
+    const kOaepUsages = createKeyUsages(
+      ['encrypt', 'wrapKey'],
+      ['decrypt', 'unwrapKey']);
+
+    const kSignVerifyUsages = createKeyUsages(['verify'], ['sign']);
+
+    const kUsages = {
+      '__proto__': null,
+      'RSA-OAEP': kOaepUsages,
+      'RSA-PSS': kSignVerifyUsages,
+      'RSASSA-PKCS1-v1_5': kSignVerifyUsages,
+    };
+
+    function validateRsaOaepAlgorithm(algorithm) {
+      if (algorithm.label !== undefined) {
+        validateMaxBufferLength(algorithm.label, 'algorithm.label');
+      }
+    }
+
+    function rsaOaepCipher(mode, key, data, algorithm) {
+      validateRsaOaepAlgorithm(algorithm);
+
+      const type = mode === kWebCryptoCipherEncrypt ? 'public' : 'private';
+      if (getCryptoKeyType(key) !== type) {
+        throw lazyDOMException(
+          'The requested operation is not valid for the provided key',
+          'InvalidAccessError');
+      }
+
+      return jobPromise(() => new RSACipherJob(
+        kCryptoJobWebCrypto,
+        mode,
+        getCryptoKeyHandle(key),
+        data,
+        kKeyVariantRSA_OAEP,
+        normalizeHashName(getCryptoKeyAlgorithm(key).hash.name),
+        algorithm.label));
+    }
+
+    function rsaKeyGenerate(
+      algorithm,
+      extractable,
+      usages,
+    ) {
+      const {
+        name,
+        modulusLength,
+        publicExponent,
+        hash,
+      } = algorithm;
+
+      const allowedUsages = kUsages[name];
+      const usagesSet = validateKeyUsages(usages, allowedUsages.keygen, name);
+      validateAlgorithm(algorithm, 'generateKey');
+      const publicExponentConverted = bigIntArrayToUnsignedInt(publicExponent);
+      let firstNonzeroByte = 0;
+      while (publicExponent[firstNonzeroByte] === 0)
+        firstNonzeroByte++;
+
+      const keyAlgorithm = {
+        name,
+        modulusLength,
+        publicExponent: new Uint8Array(
+          TypedArrayPrototypeGetBuffer(publicExponent),
+          TypedArrayPrototypeGetByteOffset(publicExponent) + firstNonzeroByte,
+          TypedArrayPrototypeGetLength(publicExponent) - firstNonzeroByte),
+        hash,
+      };
+
+      const keyUsages = getKeyPairUsages(usagesSet, allowedUsages);
+      validateUsagesNotEmpty(keyUsages.private);
+
+      return jobPromiseThen(jobPromise(() => new RsaKeyPairGenJob(
+        kCryptoJobWebCrypto,
+        kKeyVariantRSA_SSA_PKCS1_v1_5,
+        modulusLength,
+        publicExponentConverted,
+        keyAlgorithm,
+        getUsagesMask(keyUsages.public),
+        getUsagesMask(keyUsages.private),
+        extractable)), (result) => {
+        const { modulusLength: actualModulusLength } =
+          getCryptoKeyHandle(result.publicKey).keyDetail({ __proto__: null });
+        getCryptoKeyAlgorithm(result.publicKey).modulusLength = actualModulusLength;
+        getCryptoKeyAlgorithm(result.privateKey).modulusLength = actualModulusLength;
+        return result;
+      });
+    }
+
+    function rsaExportKey(key, format) {
+      try {
+        switch (format) {
+          case kWebCryptoKeyFormatSPKI: {
+            return TypedArrayPrototypeGetBuffer(
+              getCryptoKeyHandle(key).export(kKeyFormatDER, kWebCryptoKeyFormatSPKI));
+          }
+          case kWebCryptoKeyFormatPKCS8: {
+            return TypedArrayPrototypeGetBuffer(
+              getCryptoKeyHandle(key).export(kKeyFormatDER, kWebCryptoKeyFormatPKCS8, null, null));
+          }
+          default:
+            return undefined;
+        }
+      } catch (err) {
+        throw lazyDOMException(
+          'The operation failed for an operation-specific reason',
+          { name: 'OperationError', cause: err });
+      }
+    }
+
+    function rsaImportKey(
+      format,
+      keyData,
+      algorithm,
+      extractable,
+      usages) {
+      const allowedUsages = kUsages[algorithm.name];
+      const usagesSet = toUsagesSet(usages);
+      let handle;
+      switch (format) {
+        case 'KeyObjectHandle':
+          verifyAcceptableKeyUse(
+            algorithm.name,
+            usagesSet,
+            keyData.getKeyType() === kKeyTypePublic ?
+              allowedUsages.public :
+              allowedUsages.private);
+          handle = keyData;
+          break;
+        case 'spki': {
+          verifyAcceptableKeyUse(
+            algorithm.name, usagesSet, allowedUsages.public);
+          handle = importDerKey(keyData, true);
+          break;
+        }
+        case 'pkcs8': {
+          verifyAcceptableKeyUse(
+            algorithm.name, usagesSet, allowedUsages.private);
+          handle = importDerKey(keyData, false);
+          break;
+        }
+        case 'jwk': {
+          const isPublic = keyData.d === undefined;
+          verifyAcceptableKeyUse(
+            algorithm.name,
+            usagesSet,
+            isPublic ? allowedUsages.public : allowedUsages.private);
+
+          const expectedUse = algorithm.name === 'RSA-OAEP' ? 'enc' : 'sig';
+          validateJwk(keyData, 'RSA', extractable, usagesSet, expectedUse);
+
+          if (keyData.alg !== undefined) {
+            const expected =
+              normalizeHashName(algorithm.hash.name,
+                                algorithm.name === 'RSASSA-PKCS1-v1_5' ? normalizeHashName.kContextJwkRsa :
+                                  algorithm.name === 'RSA-PSS' ? normalizeHashName.kContextJwkRsaPss :
+                                    normalizeHashName.kContextJwkRsaOaep);
+
+            if (keyData.alg !== expected)
+              throw lazyDOMException(
+                'JWK \"alg\" does not match the requested algorithm',
+                'DataError');
+          }
+
+          handle = importJwkKey(isPublic, keyData);
+          break;
+        }
+        default:
+          return undefined;
+      }
+
+      if (handle.getAsymmetricKeyType() !== 'rsa') {
+        throw lazyDOMException('Invalid key type', 'DataError');
+      }
+
+      const {
+        modulusLength,
+        publicExponent,
+      } = handle.keyDetail({ __proto__: null });
+
+      return new InternalCryptoKey(handle, {
+        name: algorithm.name,
+        modulusLength,
+        publicExponent: new Uint8Array(publicExponent),
+        hash: algorithm.hash,
+      }, getUsagesMask(usagesSet), extractable);
+    }
+
+    function rsaSignVerify(key, data, { saltLength }, signature) {
+      const mode = signature === undefined ? kSignJobModeSign : kSignJobModeVerify;
+      const type = mode === kSignJobModeSign ? 'private' : 'public';
+
+      if (getCryptoKeyType(key) !== type)
+        throw lazyDOMException(`Key must be a ${type} key`, 'InvalidAccessError');
+
+      const algorithm = getCryptoKeyAlgorithm(key);
+
+      if (algorithm.name === 'RSA-PSS' && !isInt32(saltLength)) {
+
+        if (mode === kSignJobModeVerify)
+          return false;
+
+        throw lazyDOMException(
+          'The operation failed for an operation-specific reason',
+          'OperationError');
+      }
+
+      return jobPromise(() => new SignJob(
+        kCryptoJobWebCrypto,
+        signature === undefined ? kSignJobModeSign : kSignJobModeVerify,
+        getCryptoKeyHandle(key),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        data,
+        normalizeHashName(algorithm.hash.name),
+        saltLength,
+        algorithm.name === 'RSA-PSS' ? RSA_PKCS1_PSS_PADDING : undefined,
+        undefined,
+        undefined,
+        signature));
+    }
+
+    module.exports = {
+      rsaCipher: rsaOaepCipher,
+      rsaExportKey,
+      rsaImportKey,
+      rsaKeyGenerate,
+      rsaSignVerify,
+    };
+  },
+}, {});
+
+module.exports = load(\"internal/crypto/webcrypto\");
 "
 }
 
@@ -77006,6 +89749,9 @@ function badOption() {
   if (mode !== \"\" && mode !== false && !rejectionModes.includes(mode)) {
     return \"invalid value for --unhandled-rejections\";
   }
+  if (![false, true, \"provider\", \"strict\"].includes(getOptionValue(\"--force-fips\"))) {
+    return \"invalid value for --force-fips; expected 'provider' or 'strict'\";
+  }
   // a program that counts on it must not run without it
   if (getOptionValue(\"--permission\")) return \"--permission isn't supported\";
   if (getOptionValue(\"--experimental-loader\").length > 0) {
@@ -77025,6 +89771,17 @@ function badOption() {
   return undefined;
 }
 
+// there's no such provider here
+function checkFips() {
+  const wanted = [\"--enable-fips\", \"--force-fips\"].find(getOptionValue);
+  if (wanted === undefined) return;
+  process._rawDebug(
+    `${process.execPath}: ${wanted} requires an active OpenSSL provider named \"fips\". ` +
+      \"FIPS mode is configured through OpenSSL; see https://nodejs.org/api/crypto.html#fips-mode\",
+  );
+  process.reallyExit(1);
+}
+
 // a collection runs once the program is between two calls, not at once
 function addGc() {
   const gc = (options) => {
@@ -77042,6 +89799,7 @@ loop.runMain = () => {
     process._rawDebug(`${process.argv0}: ${problem}`);
     process.reallyExit(9);
   }
+  checkFips();
   if (getOptionValue(\"--version\")) return log(process.version);
   if (getOptionValue(\"--expose-gc\")) addGc();
   const { argv } = process;
@@ -91615,15 +104373,27 @@ pub fn constants() -> String {
 
 const { os, fs, crypto } = require(\"spark:internal\").internalBinding(\"constants\");
 
-module.exports = Object.freeze({
+const all = {
   __proto__: null,
   ...os.dlopen,
   ...os.errno,
   ...os.priority,
   ...os.signals,
   ...fs,
-  ...crypto,
-});
+};
+const names = new Set(Object.keys(crypto));
+for (const name of names) {
+  Object.defineProperty(all, name, { get: () => crypto[name], enumerable: true });
+}
+// node:crypto adds this one, and finds out what it is only when it's read
+if (!names.has(\"defaultCipherList\")) {
+  Object.defineProperty(all, \"defaultCipherList\", {
+    get: () => require(\"node:crypto\").constants.defaultCipherList,
+    enumerable: true,
+  });
+}
+
+module.exports = Object.freeze(all);
 "
 }
 
@@ -100549,7 +113319,14 @@ class ModuleWrap {
 
   // ExecuteAsyncModule
   #runWaiting() {
-    new Promise((resolve) => resolve(this.#run())).then(
+    let ran;
+    try {
+      ran = this.#run() ?? Promise.resolve();
+    } catch (error) {
+      ran = Promise.reject(error);
+    }
+    internal.whenDone(
+      ran,
       () => this.#fulfilled(),
       (error) => this.#rejected(error),
     );
@@ -104634,7 +117411,7 @@ const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 const { transferable } = internal;
 const { clone, movers } = require(\"spark:structured_clone\");
-const { DOMException } = require(\"spark:domexception\");
+const { DOMException, QuotaExceededError } = require(\"spark:domexception\");
 const { codes } = internal.load(\"internal/errors\");
 const {
   oninit,
@@ -104879,6 +117656,7 @@ function checked(port) {
 
 internal.addBinding(\"messaging\", () => ({
   DOMException,
+  QuotaExceededError,
   MessagePort,
   MessageChannel,
   broadcastChannel,

@@ -17,6 +17,7 @@ const {
   validateString,
 } = require("spark:errors");
 const { DOMException } = require("spark:domexception");
+const loop = require("spark:loop");
 const {
   encode,
   decode,
@@ -2454,6 +2455,12 @@ function stringLength(input, encoding = "utf8") {
       return length;
   }
 }
+
+// for node's own files
+(loop.fileLoaders ??= []).push((name) => {
+  if (name !== "internal/buffer") throw new Error("no module " + name + " in this port");
+  return { FastBuffer, createUnsafeBuffer, readUInt16BE, readUInt32BE };
+});
 
 module.exports = {
   Buffer,

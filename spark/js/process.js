@@ -43,7 +43,6 @@ loop.runTick = ({ callback, args, context }) => {
 };
 
 fixed("version", given.version);
-fixed("versions", Object.freeze(given.versions));
 fixed("arch", given.arch);
 fixed("platform", given.platform);
 fixed("release", {
@@ -112,6 +111,7 @@ EventEmitter.call(process);
 process.domain = null;
 
 const internal = require("spark:internal");
+fixed("versions", Object.freeze({ openssl: internal.opensslVersion, ...given.versions }));
 const { codes, ErrnoException } = internal.load("internal/errors");
 const errors = () => internal.load("internal/errors");
 const validators = () => internal.load("internal/validators");
@@ -1165,7 +1165,7 @@ Object.defineProperty(process, "allowedNodeEnvironmentFlags", {
   configurable: true,
 });
 
-const hasCrypto = Boolean(given.versions.openssl);
+const hasCrypto = Boolean(process.versions.openssl);
 Object.defineProperty(process, "features", {
   enumerable: true,
   value: {

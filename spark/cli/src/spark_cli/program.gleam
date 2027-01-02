@@ -11,12 +11,13 @@ import gleam/result
 import spark.{
   type Compiled, type Runtime, type StartError, Finished, Waiting, WakeIn,
 }
+import spark/crypto/work
 import spark/io.{
   type Answer, type Failure, type Io, type ReplySlip, type Stream, type Want,
   AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
   Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
-  CpuTime, DropBody, Exit, Facts, FeedZlib, Fetch, Fraction, Hangup, Io, Kill,
-  KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir,
+  CpuTime, Crypto, DropBody, Exit, Facts, FeedZlib, Fetch, Fraction, Hangup, Io,
+  Kill, KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir,
   NameOf, NameServers, Names, NextSignal, Number, Offer, OfferTo, Open,
   ParentChannel, Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir,
   Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir,
@@ -251,6 +252,11 @@ fn perform(
     ReadBody(body:) -> read_body(body)
     DropBody(body:) -> drop_body(body)
     Random(bytes:) -> Ok(Bytes(strong_random(bytes)))
+    Crypto(work:) ->
+      case work.perform(work) {
+        Ok(bytes) -> Ok(Bytes(bytes))
+        Error(reason) -> Ok(Text(reason))
+      }
     Write(stream:, data:) -> program.write(stream, data)
     Kill(pid:, signal:) -> {
       let taken = case pid == machine.pid() {

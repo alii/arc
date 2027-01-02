@@ -40,20 +40,25 @@ class DOMException {
   constructor(message = "", options = "Error") {
     const self = new Error();
     Object.setPrototypeOf(self, new.target.prototype);
-    if (options && typeof options === "object") {
-      const { name } = options;
-      internals.set(self, { message: `${message}`, name: `${name}` });
-      if ("cause" in options) {
-        Object.defineProperty(self, "cause", {
-          value: options.cause,
-          configurable: true,
-          writable: true,
-          enumerable: false,
-        });
-      }
-    } else {
-      internals.set(self, { message: `${message}`, name: `${options}` });
+    const hasOptions = Boolean(options) && typeof options === "object";
+    const name = `${hasOptions ? options.name : options}`;
+    message = `${message}`;
+    internals.set(self, { message, name });
+    if (hasOptions && "cause" in options) {
+      Object.defineProperty(self, "cause", {
+        value: options.cause,
+        configurable: true,
+        writable: true,
+        enumerable: false,
+      });
     }
+    // it was made as a plain error
+    Object.defineProperty(self, "stack", {
+      value: [name, message].filter(Boolean).join(": ") + self.stack.slice("Error".length),
+      configurable: true,
+      writable: true,
+      enumerable: false,
+    });
     return self;
   }
 

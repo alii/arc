@@ -8,7 +8,7 @@ const loop = require("spark:loop");
 const internal = require("spark:internal");
 const { transferable } = internal;
 const { clone, movers } = require("spark:structured_clone");
-const { DOMException } = require("spark:domexception");
+const { DOMException, QuotaExceededError } = require("spark:domexception");
 const { codes } = internal.load("internal/errors");
 const {
   oninit,
@@ -253,6 +253,7 @@ function checked(port) {
 
 internal.addBinding("messaging", () => ({
   DOMException,
+  QuotaExceededError,
   MessagePort,
   MessageChannel,
   broadcastChannel,

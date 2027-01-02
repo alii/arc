@@ -2433,7 +2433,7 @@ const internalUrl = {
   encodeStr,
   isURL,
   isURLInstance: (value) => isURLInstance(value),
-  getURLHref: (url) => url.href,
+  getURLHref: (url) => getURLHref(url),
   getURLOrigin,
   unsafeProtocol,
   hostlessProtocol,

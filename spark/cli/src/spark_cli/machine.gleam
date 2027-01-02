@@ -15,6 +15,8 @@ import spark/console
 import spark/constants
 import spark/contextify
 import spark/crypto
+import spark/crypto_binding
+import spark/crypto_jobs
 import spark/dgram
 import spark/diagnostics_channel
 import spark/dns
@@ -100,6 +102,9 @@ pub fn builtins() -> List(Builtin(Nil)) {
     blob.builtin(),
     fetch.builtin(),
     crypto.builtin(),
+    crypto.web_builtin(),
+    crypto_binding.builtin(),
+    crypto_jobs.builtin(),
     assertion.builtin(),
     assertion.strict_builtin(),
     console.builtin(),
@@ -223,9 +228,6 @@ fn umask() -> Int
 @external(erlang, "spark_cli_ffi", "exec_path")
 pub fn exec_path() -> String
 
-@external(erlang, "spark_cli_ffi", "openssl_version")
-fn openssl_version() -> String
-
 // how a program that fork started is told where to find the other end
 const channel_variable = "SPARK_CHANNEL"
 
@@ -268,7 +270,6 @@ pub fn this_process(
       #("node", "26.11.1"),
       #("spark", "0.1.0"),
       #("modules", "147"),
-      #("openssl", openssl_version()),
     ],
   )
 }

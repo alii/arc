@@ -397,7 +397,14 @@ class ModuleWrap {
 
   // ExecuteAsyncModule
   #runWaiting() {
-    new Promise((resolve) => resolve(this.#run())).then(
+    let ran;
+    try {
+      ran = this.#run() ?? Promise.resolve();
+    } catch (error) {
+      ran = Promise.reject(error);
+    }
+    internal.whenDone(
+      ran,
       () => this.#fulfilled(),
       (error) => this.#rejected(error),
     );

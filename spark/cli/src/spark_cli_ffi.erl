@@ -2,7 +2,7 @@
 -export([roomy_binaries/0, room_to_grow/0]).
 -export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, memory/0, clock/0, now_ms/0]).
 -export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0]).
--export([openssl_version/0, user/0, certificates/0]).
+-export([user/0, certificates/0]).
 -export([compiled_js/3, in_a_process_of_its_own/1, text/1]).
 -export([worth_tidying/0, tidied/1]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
@@ -34,7 +34,17 @@ write(Stream, Data) ->
         error:badarg -> {error, {failure, <<"EPIPE">>}}
     end.
 
-stop(Code) -> erlang:halt(Code, [{flush, true}]).
+%% erlang's own way to flush lets openssl clean up while another thread may still
+%% be in it, which then crashes, so the output goes out here first
+stop(Code) ->
+    lists:foreach(fun drain/1, erlang:ports()),
+    erlang:halt(Code, [{flush, false}]).
+
+drain(Port) ->
+    case erlang:port_info(Port, queue_size) of
+        {queue_size, Size} when Size > 0 -> timer:sleep(1), drain(Port);
+        _ -> ok
+    end.
 
 kill(Pid, Signal) ->
     Args = ["-c", "kill -" ++ integer_to_list(Signal) ++ " \"$0\"", integer_to_list(Pid)],
@@ -225,52 +235,6 @@ parallelism() ->
         N when is_integer(N) -> N;
         _ -> erlang:system_info(schedulers_online)
     end.
-
-%% openssl has to be in memory to say what version it is, which takes 4 MB that
-%% few programs have another use for. So what it said is kept next to spark's
-%% compiled js, with the files it came from
-openssl_version() ->
-    Path = kept("openssl_version"),
-    Crypto = code:lib_dir(crypto),
-    try
-        {ok, Bytes} = file:read_file(Path, [raw]),
-        {Crypto, Files, Version} = binary_to_term(Bytes),
-        Files = stamped([File || {File, _, _} <- Files]),
-        Version
-    catch
-        error:_ ->
-            Asked = ask_openssl(),
-            case stamped(openssl_files()) of
-                [] -> ok;
-                From -> keep(Path, term_to_binary({Crypto, From, Asked}))
-            end,
-            Asked
-    end.
-
-ask_openssl() ->
-    try crypto:info_lib() of
-        [{_, _, <<"OpenSSL ", Rest/binary>>} | _] -> hd(binary:split(Rest, <<" ">>));
-        [{_, _, Text} | _] -> Text
-    catch
-        _:_ -> <<>>
-    end.
-
-%% what of it this vm has loaded, or none where the system doesn't say
-openssl_files() ->
-    case file:read_file("/proc/self/maps") of
-        {ok, Maps} ->
-            case re:run(Maps, "/.*crypto.*", [global, {capture, first, binary}]) of
-                {match, Files} -> lists:usort(lists:append(Files));
-                nomatch -> []
-            end;
-        {error, _} -> []
-    end.
-
-stamped(Files) ->
-    [{File, Size, Changed}
-     || File <- Files,
-        {ok, #file_info{size = Size, mtime = Changed}} <-
-            [file:read_file_info(File, [raw, {time, posix}])]].
 
 %% a file in the folder of this build
 kept(Name) -> filename:join(filename:dirname(filename:dirname(code:which(?MODULE))), Name).

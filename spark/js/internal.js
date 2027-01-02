@@ -126,11 +126,13 @@ function makePrimordials() {
   primordials.SafeWeakRef = WeakRef;
   primordials.SafeFinalizationRegistry = FinalizationRegistry;
   primordials.SafePromise = Promise;
+  const arrayIterator = uncurryThis(Array.prototype[Symbol.iterator]);
+  const stringIterator = uncurryThis(String.prototype[Symbol.iterator]);
   primordials.SafeArrayIterator = function SafeArrayIterator(array) {
-    return array[Symbol.iterator]();
+    return arrayIterator(array);
   };
   primordials.SafeStringIterator = function SafeStringIterator(string) {
-    return string[Symbol.iterator]();
+    return stringIterator(string);
   };
   primordials.SafePromiseAll = (promises, mapFn) =>
     Promise.all(mapFn ? Array.from(promises, mapFn) : promises);
@@ -150,7 +152,8 @@ function makePrimordials() {
           if (returned !== undefined) returned[i] = value;
           done();
         };
-        Promise.resolve(promise).then(keep, settle ? done : reject);
+        primordials.PromisePrototypeThen(
+          primordials.PromiseResolve(promise), keep, settle ? done : reject);
       }
     });
   primordials.SafePromiseAllReturnVoid = (promises, mapFn) =>
@@ -167,8 +170,6 @@ function makePrimordials() {
     Promise.race(mapFn ? Array.from(promises, mapFn) : promises);
   primordials.SafePromisePrototypeFinally = (promise, onFinally) =>
     promise.finally(onFinally);
-  primordials.PromisePrototypeThen = (promise, onFulfilled, onRejected) =>
-    promise.then(onFulfilled, onRejected);
   primordials.makeSafe = (unsafe, safe) => safe;
   primordials.hardenRegExp = (pattern) => pattern;
   primordials.SideEffectFreeRegExpPrototypeSymbolReplace = (pattern, string, replacement) =>
@@ -195,6 +196,71 @@ function isArrayIndex(key) {
     String(number) === key
   );
 }
+
+// node:crypto answers as this one does, which is the one that node has, and
+// programs look at the version to know how
+const opensslVersion = "3.5.9";
+
+// what node:crypto has as constants
+const cryptoConstants = {
+  __proto__: null,
+  OPENSSL_VERSION_NUMBER: 810549392,
+  SSL_OP_ALL: 2147485776,
+  SSL_OP_ALLOW_NO_DHE_KEX: 1024,
+  SSL_OP_ALLOW_UNSAFE_LEGACY_RENEGOTIATION: 262144,
+  SSL_OP_CIPHER_SERVER_PREFERENCE: 4194304,
+  SSL_OP_CISCO_ANYCONNECT: 32768,
+  SSL_OP_COOKIE_EXCHANGE: 8192,
+  SSL_OP_CRYPTOPRO_TLSEXT_BUG: 2147483648,
+  SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS: 2048,
+  SSL_OP_LEGACY_SERVER_CONNECT: 4,
+  SSL_OP_NO_COMPRESSION: 131072,
+  SSL_OP_NO_ENCRYPT_THEN_MAC: 524288,
+  SSL_OP_NO_QUERY_MTU: 4096,
+  SSL_OP_NO_RENEGOTIATION: 1073741824,
+  SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION: 65536,
+  SSL_OP_NO_SSLv2: 0,
+  SSL_OP_NO_SSLv3: 33554432,
+  SSL_OP_NO_TICKET: 16384,
+  SSL_OP_NO_TLSv1: 67108864,
+  SSL_OP_NO_TLSv1_1: 268435456,
+  SSL_OP_NO_TLSv1_2: 134217728,
+  SSL_OP_NO_TLSv1_3: 536870912,
+  SSL_OP_PRIORITIZE_CHACHA: 2097152,
+  SSL_OP_TLS_ROLLBACK_BUG: 8388608,
+  ENGINE_METHOD_RSA: 1,
+  ENGINE_METHOD_DSA: 2,
+  ENGINE_METHOD_DH: 4,
+  ENGINE_METHOD_RAND: 8,
+  ENGINE_METHOD_EC: 2048,
+  ENGINE_METHOD_CIPHERS: 64,
+  ENGINE_METHOD_DIGESTS: 128,
+  ENGINE_METHOD_PKEY_METHS: 512,
+  ENGINE_METHOD_PKEY_ASN1_METHS: 1024,
+  ENGINE_METHOD_ALL: 65535,
+  ENGINE_METHOD_NONE: 0,
+  DH_CHECK_P_NOT_SAFE_PRIME: 2,
+  DH_CHECK_P_NOT_PRIME: 1,
+  DH_UNABLE_TO_CHECK_GENERATOR: 4,
+  DH_NOT_SUITABLE_GENERATOR: 8,
+  RSA_PKCS1_PADDING: 1,
+  RSA_SSLV23_PADDING: 2,
+  RSA_NO_PADDING: 3,
+  RSA_PKCS1_OAEP_PADDING: 4,
+  RSA_X931_PADDING: 5,
+  RSA_PKCS1_PSS_PADDING: 6,
+  RSA_PSS_SALTLEN_DIGEST: -1,
+  RSA_PSS_SALTLEN_MAX_SIGN: -2,
+  RSA_PSS_SALTLEN_AUTO: -2,
+  defaultCoreCipherList: "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA",
+  TLS1_VERSION: 769,
+  TLS1_1_VERSION: 770,
+  TLS1_2_VERSION: 771,
+  TLS1_3_VERSION: 772,
+  POINT_CONVERSION_COMPRESSED: 2,
+  POINT_CONVERSION_UNCOMPRESSED: 4,
+  POINT_CONVERSION_HYBRID: 6,
+};
 
 // node's zlib constants, by name
 const zlibConstants = {
@@ -640,7 +706,7 @@ const bindings = {
   constants: () => ({
     os: optional("node:os")?.constants ?? { signals: {}, errno: {}, priority: {} },
     fs: fsConstants,
-    crypto: {},
+    crypto: cryptoConstants,
     zlib: zlibConstants,
     trace: {},
   }),
@@ -649,6 +715,9 @@ const bindings = {
   messaging: () => ({
     get DOMException() {
       return optional("spark:domexception")?.DOMException;
+    },
+    get QuotaExceededError() {
+      return optional("spark:domexception")?.QuotaExceededError;
     },
   }),
   profiler: () => ({}),
@@ -917,9 +986,18 @@ const holders = new Map(
     ],
     "node:worker_threads": ["internal/worker/io"],
     "node:crypto": [
-      "crypto", "internal/crypto/hash", "internal/crypto/hashnames",
-      "internal/crypto/random", "internal/crypto/util",
+      "crypto",
+      ...[
+        "argon2", "certificate", "cipher", "diffiehellman", "hash",
+        "hashnames", "hkdf", "kem", "keygen", "keys", "pbkdf2",
+        "provider_mac", "random", "scrypt", "sig", "util",
+      ].map((name) => `internal/crypto/${name}`),
     ],
+    "spark:webcrypto": [
+      "webcrypto", "webcrypto_util", "webidl", "aes", "cfrg",
+      "chacha20_poly1305", "ec", "kem_hybrids", "mac", "ml_dsa", "ml_kem",
+      "rsa",
+    ].map((name) => `internal/crypto/${name}`),
     "node:zlib": ["zlib"],
     "spark:blob": ["blob", "internal/blob", "internal/file"],
     "spark:dom_events": ["internal/abort_controller", "internal/event_target"],
@@ -933,6 +1011,7 @@ const madeBindings = new Map();
 const bindingHomes = {
   __proto__: null,
   cares_wrap: "spark:handles",
+  crypto: "spark:crypto_binding",
   fs: "node:fs",
   js_stream: "spark:handles",
   messaging: "node:worker_threads",
@@ -973,7 +1052,7 @@ function processForFiles() {
     __proto__: real ?? null,
     env: real?.env ?? {},
     platform: real?.platform ?? "linux",
-    versions: real?.versions ?? {},
+    versions: real?.versions ?? { openssl: opensslVersion },
     execArgv: [],
     nextTick(callback, ...args) {
       loop.nextTick(() => callback(...args));
@@ -991,6 +1070,10 @@ function processForFiles() {
 const transferable = {
   modes: new WeakMap(),
   pinned: new WeakSet(),
+  // objects that never change, which a clone has too
+  shared: new WeakSet(),
+  // node's objects with a native side, which c++ clones. Each has `is` and `copy`
+  copiers: [],
   kTransferable: 1,
   kCloneable: 2,
   kClone: Symbol("messaging_clone_symbol"),
@@ -1122,9 +1205,19 @@ const shims = {
     getRequireStack: (parent) => loadAnywhere("internal/modules/helpers").getRequireStack(parent),
     urlToFilename: (url) => loadAnywhere("internal/modules/helpers").urlToFilename(url),
   }),
+  // nothing is a key before node:crypto has loaded
   "internal/crypto/keys": () => ({
-    isCryptoKey: () => false,
-    isKeyObject: () => false,
+    isCryptoKey: (value) => madeBindings.get("crypto")?.isCryptoKey(value) ?? false,
+    isKeyObject: (value) => madeBindings.get("crypto")?.isKeyObject(value) ?? false,
+  }),
+  // certificates come with node:tls, which isn't here yet
+  "internal/crypto/x509": () => ({
+    X509Certificate: class X509Certificate {
+      constructor() {
+        const { codes } = load("internal/errors");
+        throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM("X509Certificate");
+      }
+    },
   }),
   "internal/v8/startup_snapshot": () => ({
     namespace: {
@@ -1232,7 +1325,7 @@ function parseOptions(args) {
     }
     const initial = optionDefaults[name];
     if (initial === undefined || typeof initial === "boolean") {
-      values[name] = true;
+      values[name] = name === "--force-fips" ? value ?? true : true;
       continue;
     }
     value ??= args[++i] ?? "";
@@ -7835,7 +7928,7 @@ const files = {
 
     function getViewedArrayBuffer(V) {
       return isTypedArray(V) ?
-        V.buffer : DataViewPrototypeGetBuffer(V);
+        TypedArrayPrototypeGetBuffer(V) : DataViewPrototypeGetBuffer(V);
     }
 
     converters.ArrayBufferView = (V, options = kEmptyObject) => {
@@ -8897,6 +8990,14 @@ function within(require, specifier) {
   };
 }
 
+// goes on once a native's promise is settled, whatever the script did to
+// promises
+const { then } = Promise.prototype;
+function whenDone(promise, next, failed) {
+  Object.defineProperty(promise, "constructor", { value: undefined });
+  Reflect.apply(then, promise, [next, failed]);
+}
+
 function addBinding(name, make) {
   madeBindings.delete(name);
   bindings[name] = make;
@@ -8915,5 +9016,8 @@ module.exports = {
   primordials,
   internalBinding,
   errnoOf,
+  opensslVersion,
+  getOptionValue,
+  whenDone,
   process: processForFiles,
 };
