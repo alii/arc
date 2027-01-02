@@ -179,3 +179,16 @@ pub fn what_is_a_syntax_error_in_a_class_with_v_test() {
     ])
     == "'[] [1,1,1,1,1,1,1,1]'"
 }
+
+// lists this long are grouped by how the words begin
+pub fn the_first_of_many_words_that_fits_is_taken_test() {
+  assert answers([
+      "(\"in|int|integer|interface|new|null|instanceof|throw|throws|true|try|typeof|this|i|if|implements|import|t|n\").replace(/(.*)/s, w => [
+  [`(${w})(\\\\w*)`, 'g'], [`\\\\b(?:${w})\\\\b`, 'g'], [`(?:${w})(?=f)|(x)`, 'gi'],
+  [`(${w.replace(/\\|/g, '(?!s)|')}|)e?`, 'g'], [`\\\\b${w.replace(/\\|/g, '\\\\b|\\\\b')}\\\\b`, 'g'],
+  [`(?:${w.replace('new', '(new)').replace('this', '(t)his|[st]h|')}|o(?:f|n)|${w}).`, 'g'],
+  [`[a-z](?:${w.replace(/n/g, '\\\\x6e').replace(/i/g, '\\\\u{69}')})`, 'gu'],
+].map(r => \"in integers thrown interfaces if instance tnt this off IFf\".replace(new RegExp(...r), (m, a) => '<' + m + (typeof a == 'string' ? ',' + a : '') + '>')).join('|'))",
+    ])
+    == "'\"<in,in> <integers,in> <thrown,throw> <interfaces,in> <if,i> <instance,in> <tnt,t> <this,this> off IFf|<in> integers thrown interfaces <if> instance tnt <this> off IFf|in integers thrown interfaces <i>f instance tnt this off <I>Ff|<in,in><,> <in,in><te,t><,>g<e,><,>r<,>s<,> <throw,throw><n,n><,> <in,in><te,t><,>r<,>f<,>a<,>c<e,><,>s<,> <i,i><,>f<,> <i,i><n,n><,>s<t,t><,>a<n,n><,>c<e,><,> <t,t><n,n><t,t><,> <this,this><,> <,>o<,>f<,>f<,> <,>I<,>F<,>f<,>|<in> integers thrown interfaces <if> instance tnt <this> off IFf|<in ><int><e><g><e><r><s>< ><thrown>< ><int><e><r><f><a><c><e><s>< ><i><f>< ><ins><t><a><n><c><e>< ><t><n><t>< ><this ><o><f><f>< ><I><F><f>|<in> <in>tegers thro<wn> <in>terfaces if <in><st><an>ce <tn>t t<hi>s off IFf\"'"
+}

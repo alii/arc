@@ -63,8 +63,12 @@ compile(Written, Flags) ->
     Prefix = [["(?r)" || Case =:= apart] | leading_star_prefix(Pattern, NL)],
     %% a class of the v flag has others in it, and can take nothing or more than one
     Differs = Mode =:= v orelse can_differ(Pattern),
+    Grouped = case Mode of
+        v -> Pattern;
+        _ -> arc_regexp_words_ffi:grouped(Pattern, CI)
+    end,
     Compiled = fun(Halves) ->
-        Body = iolist_to_binary(tr(Pattern, false, [NL], {Mode, CI, Groups, Halves}, [])),
+        Body = iolist_to_binary(tr(Grouped, false, [NL], {Mode, CI, Groups, Halves}, [])),
         {Body, matcher(Prefix, Body, Opts, Case, Differs, GroupCount)}
     end,
     Program = case matchers(Mode, Compiled) of
