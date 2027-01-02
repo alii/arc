@@ -341,6 +341,20 @@ pub fn functions_inside_ones_that_have_yet_to_run_come_back_test() {
   assert again(loaded(saved(loaded(saved(started(source)))))) == "'5,4'"
 }
 
+pub fn sorting_with_a_function_that_has_yet_to_run_test() {
+  let source =
+    "var by = {
+       up(a, b) { return a - b }, down: (a, b) => b - a, name: (a, b) => a.n - b.n,
+       last: (a, b) => a.s < b.s ? 1 : a.s > b.s ? -1 : 0,
+     };"
+  let after =
+    "var nums = Array.from({ length: 12 }, (_, i) => i * 7 % 12), objs = nums.map((n) => ({ n, s: 'k' + n }));
+     [nums.toSorted(by.up).join(), nums.toSorted(by.down).join(), objs.toSorted(by.name).map((o) => o.n).join(),
+      objs.toSorted(by.last).map((o) => o.s).join()].join(' ')"
+  assert same_after_saving(source, after)
+    == "'0,1,2,3,4,5,6,7,8,9,10,11 11,10,9,8,7,6,5,4,3,2,1,0 0,1,2,3,4,5,6,7,8,9,10,11 k9,k8,k7,k6,k5,k4,k3,k2,k11,k10,k1,k0'"
+}
+
 pub fn what_is_inside_a_function_waits_with_it_test() {
   let inner =
     list.repeat("() => { let a = 1, b = 2; return [a, b, a + b] }", 300)
