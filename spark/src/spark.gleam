@@ -1089,7 +1089,7 @@ pub fn eval_module(
 }
 
 fn read_module(io: Io, path: String) -> Result(BitArray, loader.LoadError) {
-  case io.now(io.ReadFile(path:)) {
+  case io.now(io.ReadFile(path:, at_most: None)) {
     Ok(io.Bytes(bytes)) -> Ok(bytes)
     Ok(answer) -> Error(loader.ReadFailed(string.inspect(answer)))
     Error(Failure(code: "ENOENT")) -> Error(loader.LoadNotFound)
