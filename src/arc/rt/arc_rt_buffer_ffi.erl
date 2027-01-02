@@ -116,6 +116,7 @@ size_bits(uint8_kind) -> 0;
 size_bits(uint8_clamped_kind) -> 0;
 size_bits(int16_kind) -> 1;
 size_bits(uint16_kind) -> 1;
+size_bits(float16_kind) -> 1;
 size_bits(int32_kind) -> 2;
 size_bits(uint32_kind) -> 2;
 size_bits(float32_kind) -> 2;
@@ -156,6 +157,12 @@ decode(float32_kind, Bin, Off) ->
     case Bin of
         <<_:Off/binary, V:32/float-little, _/binary>> -> V;
         _ -> miss
+    end;
+decode(float16_kind, Bin, Off) ->
+    <<_:Off/binary, Bits:16/little, _/binary>> = Bin,
+    case arc_rt_typed_array_bytes_ffi:half(Bits) of
+        V when is_float(V) -> V;
+        _ -> miss
     end.
 
 %% §10.4.5.18 likewise, for a finite number; the storage after, else miss
@@ -190,6 +197,8 @@ encode(Kind, Bin, Off, Size, V) ->
     case Kind of
         float64_kind -> <<Bin:Off/binary, V:64/float-little, Rest/binary>>;
         float32_kind -> <<Bin:Off/binary, (float(V)):32/float-little, Rest/binary>>;
+        float16_kind ->
+            <<Bin:Off/binary, (arc_rt_typed_array_bytes_ffi:half_bits(V)):16/little, Rest/binary>>;
         uint8_clamped_kind ->
             Num = if is_integer(V) -> {j_int, V}; true -> {j_float, V} end,
             <<Bin:Off/binary, (arc_rt_typed_array_bytes_ffi:clamp_uint8(Num)), Rest/binary>>;

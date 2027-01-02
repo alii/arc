@@ -331,7 +331,7 @@ pub type Op {
 
   CreateRestArray(from_index: Int)
 
-  NewRegExp
+  NewRegExp(pattern: String, flags: String)
 
   DynamicImport
   DynamicImportSource

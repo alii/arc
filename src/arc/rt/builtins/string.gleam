@@ -6,6 +6,7 @@ import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/builtins/realm_ops
 import arc/rt/builtins/regexp as b_regexp
+import arc/rt/builtins/regexp_symbol
 import arc/rt/builtins/replace
 import arc/rt/call as rt_call
 import arc/rt/js_string
@@ -40,6 +41,7 @@ import arc/rt/types.{
 import arc/rt/unicode_case
 import arc/rt/utf8
 import arc/rt/val as rt_val
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -599,52 +601,65 @@ fn string_this_value(
 }
 
 // only looks on objects. a primitive isn't wrapped to consult its prototype
-fn get_method(
-  st: Agent,
-  val: JsVal,
-  symbol: SymbolId,
-) -> #(Option(JsVal), Agent) {
-  case classify(val) {
-    KHandle(_) -> {
-      let #(func, st) = rt_val.get_symbol(st, val, symbol)
-      case rt_val.is_nullish(func) {
-        True -> #(None, st)
-        False -> {
-          case rt_val.is_callable(st, func) {
-            True -> #(Some(func), st)
-            False -> rt_val.throw_type_error(st, not_a_function(symbol))
-          }
-        }
-      }
-    }
-    _ -> #(None, st)
-  }
-}
-
 fn not_a_function(symbol: SymbolId) -> String {
   symbol_description(symbol)
   |> option.unwrap("Symbol method")
   |> string.append(" is not a function")
 }
 
-fn delegate_or_regexp(
+/// what a value's method under a symbol gives, if it has one. `usual` is what a
+/// regexp has there, called straight away where nobody could tell
+fn call_method(
   st: Agent,
   val: JsVal,
   symbol: SymbolId,
+  usual: fn(Agent, JsVal, List(JsVal)) -> #(JsVal, Agent),
+  args: List(JsVal),
+) -> #(Option(JsVal), Agent) {
+  case rt_val.is_object(val) {
+    False -> #(None, st)
+    True ->
+      case b_regexp.has_usual_methods(st, val) {
+        #(True, st) -> some_result(usual(st, val, args))
+        #(False, st) -> call_found_method(st, val, symbol, args)
+      }
+  }
+}
+
+fn call_found_method(
+  st: Agent,
+  val: JsVal,
+  symbol: SymbolId,
+  args: List(JsVal),
+) -> #(Option(JsVal), Agent) {
+  let #(method, st) = rt_val.get_symbol(st, val, symbol)
+  use <- bool.guard(rt_val.is_nullish(method), #(None, st))
+  case rt_val.is_callable(st, method) {
+    True -> some_result(rt_call.call(st, method, val, args))
+    False -> rt_val.throw_type_error(st, not_a_function(symbol))
+  }
+}
+
+fn some_result(result: #(JsVal, Agent)) -> #(Option(JsVal), Agent) {
+  #(Some(result.0), result.1)
+}
+
+fn delegate_or_regexp(
+  st: Agent,
+  val: JsVal,
+  flags: JsVal,
+  symbol: SymbolId,
+  usual: fn(Agent, JsVal, List(JsVal)) -> #(JsVal, Agent),
   this: JsVal,
 ) -> #(JsVal, Agent) {
-  let #(method_opt, st) = get_method(st, val, symbol)
-  case method_opt {
-    Some(method) -> rt_call.call(st, method, val, [this])
-    None -> {
-      let #(s, st) = rt_val.to_string(st, this)
-      let #(rx, st) = b_regexp.create(st, val, mk_undefined())
-      let #(method_opt, st) = get_method(st, rx, symbol)
-      case method_opt {
-        Some(method) -> rt_call.call(st, method, rx, [mk_string(s)])
-        None -> rt_val.throw_type_error(st, not_a_function(symbol))
-      }
-    }
+  let #(result, st) = call_method(st, val, symbol, usual, [this])
+  use <- option.lazy_unwrap(option.map(result, fn(v) { #(v, st) }))
+  let #(s, st) = rt_val.to_js_string(st, this)
+  let #(rx, st) = b_regexp.create(st, val, flags)
+  let #(result, st) = call_method(st, rx, symbol, usual, [s])
+  case result {
+    Some(v) -> #(v, st)
+    None -> rt_val.throw_type_error(st, not_a_function(symbol))
   }
 }
 
@@ -653,7 +668,9 @@ fn string_match(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   delegate_or_regexp(
     st,
     helpers.first_arg_or_undefined(args),
+    mk_undefined(),
     types.symbol_match,
+    regexp_symbol.symbol_match,
     this,
   )
 }
@@ -663,7 +680,9 @@ fn string_search(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   delegate_or_regexp(
     st,
     helpers.first_arg_or_undefined(args),
+    mk_undefined(),
     types.symbol_search,
+    regexp_symbol.symbol_search,
     this,
   )
 }
@@ -676,9 +695,16 @@ fn string_replace(
   let st = require_object_coercible(st, this, "replace")
   let search_val = helpers.first_arg_or_undefined(args)
   let replace_val = helpers.arg_at(args, 1)
-  let #(method_opt, st) = get_method(st, search_val, types.symbol_replace)
-  case method_opt {
-    Some(method) -> rt_call.call(st, method, search_val, [this, replace_val])
+  let #(result, st) =
+    call_method(
+      st,
+      search_val,
+      types.symbol_replace,
+      regexp_symbol.symbol_replace,
+      [this, replace_val],
+    )
+  case result {
+    Some(v) -> #(v, st)
     None -> {
       let #(s, st) = rt_val.to_js_string(st, this)
       let #(search, st) = rt_val.to_js_string(st, search_val)
@@ -697,9 +723,16 @@ fn string_replace_all(
   let replace_val = helpers.arg_at(args, 1)
   let #(is_re, st) = b_regexp.is_regexp(st, search_val)
   let st = require_global_when_regexp(st, search_val, is_re, "replaceAll")
-  let #(method_opt, st) = get_method(st, search_val, types.symbol_replace)
-  case method_opt {
-    Some(method) -> rt_call.call(st, method, search_val, [this, replace_val])
+  let #(result, st) =
+    call_method(
+      st,
+      search_val,
+      types.symbol_replace,
+      regexp_symbol.symbol_replace,
+      [this, replace_val],
+    )
+  case result {
+    Some(v) -> #(v, st)
     None -> {
       let #(s, st) = rt_val.to_js_string(st, this)
       let #(search, st) = rt_val.to_js_string(st, search_val)
@@ -717,29 +750,27 @@ fn string_match_all(
   let regexp_arg = helpers.first_arg_or_undefined(args)
   let #(is_re, st) = b_regexp.is_regexp(st, regexp_arg)
   let st = require_global_when_regexp(st, regexp_arg, is_re, "matchAll")
-  let #(method_opt, st) = get_method(st, regexp_arg, types.symbol_match_all)
-  case method_opt {
-    Some(method) -> rt_call.call(st, method, regexp_arg, [this])
-    None -> {
-      let #(s, st) = rt_val.to_string(st, this)
-      let #(rx, st) = b_regexp.create(st, regexp_arg, mk_string("g"))
-      let #(method_opt, st) = get_method(st, rx, types.symbol_match_all)
-      case method_opt {
-        Some(method) -> rt_call.call(st, method, rx, [mk_string(s)])
-        None ->
-          rt_val.throw_type_error(st, not_a_function(types.symbol_match_all))
-      }
-    }
-  }
+  delegate_or_regexp(
+    st,
+    regexp_arg,
+    mk_string("g"),
+    types.symbol_match_all,
+    regexp_symbol.symbol_match_all,
+    this,
+  )
 }
 
 fn string_split(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let st = require_object_coercible(st, this, "split")
   let sep_val = helpers.first_arg_or_undefined(args)
   let limit_val = helpers.arg_at(args, 1)
-  let #(method_opt, st) = get_method(st, sep_val, types.symbol_split)
-  case method_opt {
-    Some(method) -> rt_call.call(st, method, sep_val, [this, limit_val])
+  let #(result, st) =
+    call_method(st, sep_val, types.symbol_split, regexp_symbol.symbol_split, [
+      this,
+      limit_val,
+    ])
+  case result {
+    Some(v) -> #(v, st)
     None -> {
       let #(s, st) = with_this_str(st, this)
       let #(lim, st) = case classify(limit_val) {
