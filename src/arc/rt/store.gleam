@@ -65,6 +65,11 @@ pub fn collected() -> Nil
 @external(erlang, "arc_rt_store_ffi", "binaries_piled_up")
 pub fn binaries_piled_up() -> Bool
 
+/// For before a major gc in such a run: the process's own full one follows it, which is
+/// what gives memory back
+@external(erlang, "arc_rt_store_ffi", "free_after")
+pub fn free_after() -> Nil
+
 /// what literals make is filed after this shape, apart from what follows a shape key
 /// by key, of which there may only be so many
 pub const before_literals = 3

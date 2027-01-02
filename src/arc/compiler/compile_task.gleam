@@ -22,3 +22,12 @@ pub fn run(source_bytes: Int, lazy lazy: Bool, task task: fn() -> a) -> a {
 
 @external(erlang, "arc_compile_task_ffi", "run")
 fn run_with_room(source_bytes: Int, words_per_byte: Float, task: fn() -> a) -> a
+
+/// gives back most of what a full collection of the process left it with. To be
+/// called often, which costs little
+@external(erlang, "arc_compile_task_ffi", "after_full_collection")
+pub fn after_full_collection() -> Nil
+
+/// the same for where a large part of what there is has just become garbage
+@external(erlang, "arc_compile_task_ffi", "between_steps")
+pub fn between_steps() -> Nil

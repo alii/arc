@@ -11,6 +11,7 @@ import arc/bytecode/opcode.{
   IrUnpackArray, IterCloseGuard,
 }
 import arc/compiler/ast_util
+import arc/compiler/compile_task
 import arc/compiler/const_fold
 import arc/compiler/name_id
 import arc/compiler/scope.{
@@ -18,11 +19,13 @@ import arc/compiler/scope.{
   GlobalLexical, LetBinding, LocalLexical, ParamBinding, ToGlobal, ToHolder,
   VarBinding, root_scope_id,
 }
+import arc/compiler/template.{type FunctionCode, type Stub, FunctionCode, Stub}
 import arc/internal/bytes
 import arc/internal/tree_array
 import arc/module/summary
 import arc/parser/ast
 import arc/parser/regex
+import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/limits
 import arc/rt/types.{
   type JsVal, mk_bigint, mk_bool, mk_null, mk_string, mk_tdz, mk_undefined,
@@ -34,56 +37,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set.{type Set}
-
-/// the code of a function or of a whole unit, and what its frame has to hold
-pub type FunctionCode {
-  FunctionCode(
-    scope_id: ScopeId,
-    name: Option(String),
-    arity: Int,
-    length: Int,
-    // newest first
-    code: List(IrOp),
-    children: List(Child),
-    // with the scratch slots
-    local_count: Int,
-    // how many captures sit together in a tuple instead of in slots
-    nested_captures: Int,
-    // which of its own lexical slots the code reads
-    lexical_read: lexical.LexicalRefs,
-    // for each closure of a waiting function, the slots it captures
-    lent: List(List(Int)),
-    is_strict: Bool,
-    is_arrow: Bool,
-    is_derived_constructor: Bool,
-    is_generator: Bool,
-    is_async: Bool,
-    is_constructor: Bool,
-    is_class_constructor: Bool,
-    references_arguments: Bool,
-    code_kind: lexical.CodeKind,
-  )
-}
-
-pub type Child {
-  Compiled(FunctionCode)
-  // left for its first call to compile. All that are alike in this share one
-  // child, and the rest is in the op that makes the closure
-  Waits(Stub)
-}
-
-pub type Stub {
-  Stub(
-    // the captured values and the function's record
-    env_size: Int,
-    is_strict: Bool,
-    is_arrow: Bool,
-    is_generator: Bool,
-    is_async: Bool,
-    is_constructor: Bool,
-    code_kind: lexical.CodeKind,
-  )
-}
 
 pub type ModuleCode {
   ModuleCode(
@@ -147,7 +100,8 @@ type Place {
 // what the code so far has asked for
 type Made {
   Made(
-    children: List(Child),
+    // newest first
+    children: List(FuncTemplate),
     next_child: Int,
     // the child each kind of lazy function shares
     stub_indices: Dict(Stub, Int),
@@ -2217,13 +2171,17 @@ fn add_child(e: Emitter, child: FunctionCode) -> #(Int, Emitter) {
     False -> e
   }
   let index = e.made.next_child
-  let children = [Compiled(child), ..e.made.children]
+  compile_task.after_full_collection()
+  // its code takes many times the room that the template does
+  let child = template.of_function(child, e.function.tree, e.function.info)
+  let children = [child, ..e.made.children]
   #(index, Emitter(..e, made: Made(..e.made, children:, next_child: index + 1)))
 }
 
 // the op that makes a closure of a function that waits. Its stub is shared with
 // those before it that are alike
 fn add_waiting(e: Emitter, stub: Stub, closure: LazyClosure) {
+  compile_task.after_full_collection()
   let LazyClosure(slots:, record:) = closure
   let lent = [slots, ..e.made.lent]
   let #(stub_index, made) = case dict.get(e.made.stub_indices, stub) {
@@ -2234,7 +2192,7 @@ fn add_waiting(e: Emitter, stub: Stub, closure: LazyClosure) {
         Made(
           ..e.made,
           lent:,
-          children: [Waits(stub), ..e.made.children],
+          children: [template.of_stub(stub), ..e.made.children],
           next_child: index + 1,
           stub_indices: dict.insert(e.made.stub_indices, stub, index),
         )
