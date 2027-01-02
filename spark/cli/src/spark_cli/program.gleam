@@ -322,7 +322,8 @@ fn perform(
     ReceiveFrom(fd:) -> handles.receive_from(handles, fd)
     Lookup(host:, family:) -> handles.lookup(host, family)
     StartZlib(stream:) -> handles.start_zlib(handles, stream)
-    FeedZlib(fd:, data:, flush:) -> handles.feed_zlib(handles, fd, data, flush)
+    FeedZlib(fd:, data:, is_last:) ->
+      handles.feed_zlib(handles, fd, data, is_last)
     Exit(code:) -> {
       case program.owns_vm {
         True -> {

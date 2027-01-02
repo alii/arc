@@ -46,6 +46,10 @@ import spark/fetch
 import spark/fs
 import spark/global
 import spark/handles
+import spark/http
+import spark/http_binding
+import spark/http_parser
+import spark/https
 import spark/io.{
   type Answer, type Failure, type FileInfo, type Io, type ReplySlip, type Want,
   AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
@@ -168,6 +172,9 @@ fn builtins() -> List(Builtin(Nil)) {
     console.builtin(),
     diagnostics_channel.builtin(),
     module.builtin(),
+    https.builtin(),
+    http.builtin(),
+    http_binding.builtin(),
     vm.builtin(),
     contextify.builtin(),
     test_reporters.builtin(),
@@ -193,6 +200,7 @@ fn builtins() -> List(Builtin(Nil)) {
     worker_threads.builtin(),
     tty.builtin(),
     tls.builtin(),
+    ..http.parts()
   ]
 }
 
@@ -1084,7 +1092,9 @@ pub fn the_engine_writes_through_io_test() {
 pub fn declared_exports_match_the_module_test() {
   let public =
     list.filter(builtins(), fn(builtin) {
+      // as in a node that was built without openssl, this one only throws
       string.starts_with(builtin.specifier, "node:")
+      && builtin.specifier != "node:https"
     })
   // one program, so each module only loads once
   use rt, builtin <- list.fold(public, node_runtime())
@@ -3027,9 +3037,18 @@ fn network_answer(want: Want) -> Result(Answer, Failure) {
   case want {
     Connect(from: option.None, to: io.Internet(host: "10.0.0.7", port: 7), ..) ->
       Ok(Number(40))
+    Connect(from: option.None, to: io.Internet(host: "10.0.0.8", port: 80), ..) ->
+      Ok(Number(41))
     Connect(from: option.None, ..) -> Error(Failure("ECONNREFUSED"))
     Connect(from: option.Some(fd), ..) -> Ok(Number(fd))
     BindDatagram(..) -> Ok(Number(50))
+    Offer(fd: 41, data:) -> {
+      note(text(data))
+      stash(41, <<
+        "HTTP/1.1 200 Fine\r\nX-Two: 2\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nmade \r\n2\r\nup\r\n0\r\nX-Sum: 1\r\n\r\n":utf8,
+      >>)
+      Ok(Number(bit_array.byte_size(data)))
+    }
     Offer(fd:, data:) -> {
       stash(fd, data)
       Ok(Number(bit_array.byte_size(data)))
@@ -3139,6 +3158,29 @@ pub fn name_servers_are_asked_through_the_wants_test() {
       ",
     )
     == ["EBADNAME", "192.0.2.1 300", "192.0.2.2 60", "queryMx ENODATA made.up"]
+}
+
+pub fn http_goes_through_the_wants_test() {
+  assert on_the_network(
+      "
+      const http = require('http');
+      const request = http.request({ host: '10.0.0.8', port: 80, path: '/there', method: 'POST', headers: { 'X-One': '1' } }, (response) => {
+        out.push(response.statusCode + ' ' + response.statusMessage, JSON.stringify(response.headers));
+        response.setEncoding('utf8');
+        response.on('data', (part) => out.push(part));
+        response.on('end', () => out.push(JSON.stringify(response.trailers)));
+      });
+      request.end('hello');
+      ",
+    )
+    == [
+      "200 Fine", "{\"x-two\":\"2\",\"transfer-encoding\":\"chunked\"}", "made ",
+      "up", "{\"x-sum\":\"1\"}",
+    ]
+  assert notes()
+    == [
+      "POST /there HTTP/1.1\r\nX-One: 1\r\nHost: 10.0.0.8\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\nhello",
+    ]
 }
 
 pub fn a_child_goes_through_the_wants_test() {
@@ -4623,6 +4665,105 @@ pub fn a_file_read_is_a_want_the_embedder_answers_test() {
     == ["now: hello", "later: deep,inner.bin", "later: hello"]
 }
 
+const zlib_streams_script =
+  "
+const log = (...words) => out.push(words.join(\" \"));
+const zlib = require(\"zlib\");
+const { once } = require(\"events\");
+const pairs = {
+  Deflate: \"inflateSync\",
+  Gzip: \"gunzipSync\",
+  DeflateRaw: \"inflateRawSync\",
+  BrotliCompress: \"brotliDecompressSync\",
+  ZstdCompress: \"zstdDecompressSync\",
+};
+const words = [\"one \", \"two \", \"three \".repeat(4000), \"\", \"four\"];
+async function main() {
+  for (const [name, back] of Object.entries(pairs)) {
+    const stream = zlib[\"create\" + name]();
+    const made = [];
+    stream.on(\"data\", (piece) => made.push(piece));
+    const seen = [];
+    for (const word of words) {
+      stream.write(word);
+      await new Promise((done) => stream.flush(done));
+      const flush = name.startsWith(\"Brotli\")
+        ? zlib.constants.BROTLI_OPERATION_FLUSH
+        : name.startsWith(\"Zstd\")
+          ? zlib.constants.ZSTD_e_flush
+          : zlib.constants.Z_SYNC_FLUSH;
+      seen.push(zlib[back](Buffer.concat(made), { finishFlush: flush }).length);
+    }
+    stream.end(\"five\");
+    await once(stream, \"end\");
+    const all = Buffer.concat(made);
+    const text = zlib[back](all).toString();
+    log(name, seen.join(), text === words.join(\"\") + \"five\");
+
+    // one byte at a time, with little room
+    const reader = new zlib[name.replace(\"Compress\", \"\").replace(\"Zstd\", \"ZstdDecompress\").replace(\"Brotli\", \"BrotliDecompress\").replace(\"Deflate\", \"Inflate\").replace(\"Gzip\", \"Gunzip\")]({ chunkSize: 64 });
+    let length = 0;
+    reader.on(\"data\", (piece) => (length += piece.length));
+    for (const byte of all) reader.write(Buffer.from([byte]));
+    reader.end();
+    await once(reader, \"end\");
+    log(length);
+    for (const bad of [all.subarray(0, all.length - 1), Buffer.from(\"not compressed\")]) {
+      try {
+        log(zlib[back](bad).length);
+      } catch (error) {
+        log(error.code, error.errno, error.message);
+      }
+    }
+  }
+  const dictionary = Buffer.from(\"a word that both ends know\");
+  const packed = zlib.deflateSync(dictionary, { dictionary });
+  log(packed.length < 20, zlib.inflateSync(packed, { dictionary }).toString());
+  for (const other of [undefined, Buffer.from(\"another\")]) {
+    try {
+      zlib.inflateSync(packed, { dictionary: other });
+    } catch (error) {
+      log(error.code, error.message);
+    }
+  }
+  log(zlib.brotliDecompressSync(Buffer.from(\"G1MA4J0JNk6odze8JjNjo9MgZ3h68g0trEHK5vKCQw4cLpAXSUsp2AF7LwzDkA8TdpCV4BrZUx/sTJ0HNgo=\", \"base64\")).toString());
+}
+main();
+"
+
+// each line is what node prints for the same script. A stream that's flushed can be
+// read up to there, and one can be read a byte at a time
+pub fn zlib_streams_match_node_test() {
+  let rt = run_to_end(run_commonjs(node_runtime(), zlib_streams_script))
+  assert out_lines(rt)
+    == [
+      "Deflate 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "Z_DATA_ERROR -3 incorrect header check",
+      "Gzip 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "Z_DATA_ERROR -3 incorrect header check",
+      "DeflateRaw 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "Z_DATA_ERROR -3 invalid block type",
+      "BrotliCompress 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "ERR__ERROR_FORMAT_PADDING_2 -15 Decompression failed",
+      "ZstdCompress 4,8,24008,24008,24012 true",
+      "24016",
+      "Z_BUF_ERROR -5 unexpected end of file",
+      "ZSTD_error_prefix_unknown 10 Unknown frame descriptor",
+      "true a word that both ends know",
+      "Z_NEED_DICT Missing dictionary",
+      "Z_NEED_DICT Bad dictionary",
+      "the quick brown fox jumps over the lazy dog, and the government of the United States",
+    ]
+}
+
 const zlib_script =
   "
 globalThis.__zlibSamples = [[\"deflate text\",\"inflateSync\",\"789c2b4ecc2dc849552849ad28d15128c6c1d1c32933aa6c54d9a8b25165a3ca86993200e6db3457\"],[\"deflate bin\",\"inflateSync\",\"789c6390b78bad99bdebe60f71b3d092c99b2e7ee0d7f3cde95e75f205bb9a6b4af3a2830ffecbd9c654cfda79e3bb986948f1a48d17def3e9fa6477ad3cf19c4dd525b969e181fbff646da2ab66eeb8fe4dd424b868e286f3ef7875bcb33a571c7fc6aae29cd4b860ffbdbf32d6519533b65ffb2a621c543861fdb9b73cda5e991dcb8f3d6551764a6c98bfefee1f69abc88ae9dbae7e11360a2ce85f77f60db7966746fbb2a34f98951c13eae7edbdf35bca32a27cdad62b9f850c03f2fbd69e79cda5e991deb6f4c863264587f8bab97b6eff92b4082f9bbae5f2274103ffbcde35a75f716ab8a7b52e39fc8851c13eae76ceee5b3f25ccc34aa76cbef45140df2fb767f5a9971cea6ea92d8b0f3d6418f5ff90f53f0001995ca6\"],[\"deflate empty\",\"inflateSync\",\"789c030000000001\"],[\"deflate9 text\",\"inflateSync\",\"78da2b4ecc2dc849552849ad28d15128c6c1d1c32933aa6c54d9a8b25165a3ca86993200e6db3457\"],[\"deflate9 bin\",\"inflateSync\",\"78da6390b78bad99bdebe60f71b3d092c99b2e7ee0d7f3cde95e75f205bb9a6b4af3a2830ffecbd9c654cfda79e3bb986948f1a48d17def3e9fa6477ad3cf19c4dd525b969e181fbff646da2ab66eeb8fe4dd424b868e286f3ef7875bcb33a571c7fc6aae29cd4b860ffbdbf32d6519533b65ffb2a621c543861fdb9b73cda5e991dcb8f3d6551764a6c98bfefee1f69abc88ae9dbae7e11360a2ce85f77f60db7966746fbb2a34f98951c13eae7edbdf35bca32a27cdad62b9f850c03f2fbd69e79cda5e991deb6f4c863264587f8bab97b6eff92b4082f9bbae5f2274103ffbcde35a75f716ab8a7b52e39fc8851c13eae76ceee5b3f25ccc34aa76cbef45140df2fb767f5a9971cea6ea92d8b0f3d6418f5ff90f53f0001995ca6\"],[\"deflate9 empty\",\"inflateSync\",\"78da030000000001\"],[\"deflate0 text\",\"inflateSync\",\"7801011806e7f973616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e2073616d706c6520746578742c2073616d706c6520746578742c2073616d706c6520746578742e20e6db3457\"],[\"deflate0 bin\",\"inflateSync\",\"780101bc0243fd001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a501995ca6\"],[\"deflate0 empty\",\"inflateSync\",\"7801010000ffff00000001\"],[\"gzip text\",\"gunzipSync\",\"1f8b08000000000000132b4ecc2dc849552849ad28d15128c6c1d1c32933aa6c54d9a8b25165a3ca869932000f26a63918060000\"],[\"gzip bin\",\"gunzipSync\",\"1f8b08000000000000136390b78bad99bdebe60f71b3d092c99b2e7ee0d7f3cde95e75f205bb9a6b4af3a2830ffecbd9c654cfda79e3bb986948f1a48d17def3e9fa6477ad3cf19c4dd525b969e181fbff646da2ab66eeb8fe4dd424b868e286f3ef7875bcb33a571c7fc6aae29cd4b860ffbdbf32d6519533b65ffb2a621c543861fdb9b73cda5e991dcb8f3d6551764a6c98bfefee1f69abc88ae9dbae7e11360a2ce85f77f60db7966746fbb2a34f98951c13eae7edbdf35bca32a27cdad62b9f850c03f2fbd69e79cda5e991deb6f4c863264587f8bab97b6eff92b4082f9bbae5f2274103ffbcde35a75f716ab8a7b52e39fc8851c13eae76ceee5b3f25ccc34aa76cbef45140df2fb767f5a9971cea6ea92d8b0f3d6418f5ff90f53f007f2f6a1cbc020000\"],[\"gzip empty\",\"gunzipSync\",\"1f8b080000000000001303000000000000000000\"],[\"raw text\",\"inflateRawSync\",\"2b4ecc2dc849552849ad28d15128c6c1d1c32933aa6c54d9a8b25165a3ca86993200\"],[\"raw bin\",\"inflateRawSync\",\"6390b78bad99bdebe60f71b3d092c99b2e7ee0d7f3cde95e75f205bb9a6b4af3a2830ffecbd9c654cfda79e3bb986948f1a48d17def3e9fa6477ad3cf19c4dd525b969e181fbff646da2ab66eeb8fe4dd424b868e286f3ef7875bcb33a571c7fc6aae29cd4b860ffbdbf32d6519533b65ffb2a621c543861fdb9b73cda5e991dcb8f3d6551764a6c98bfefee1f69abc88ae9dbae7e11360a2ce85f77f60db7966746fbb2a34f98951c13eae7edbdf35bca32a27cdad62b9f850c03f2fbd69e79cda5e991deb6f4c863264587f8bab97b6eff92b4082f9bbae5f2274103ffbcde35a75f716ab8a7b52e39fc8851c13eae76ceee5b3f25ccc34aa76cbef45140df2fb767f5a9971cea6ea92d8b0f3d6418f5ff90f53f00\"],[\"raw empty\",\"inflateRawSync\",\"0300\"],[\"wbits9 text\",\"inflateSync\",\"18952b4ecc2dc849552849ad28d15128c6c1d1c32933aa6c54d9a8b25165a3ca86993200e6db3457\"],[\"wbits9 bin\",\"inflateSync\",\"189501bc0243fd001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a501995ca6\"],[\"wbits9 empty\",\"inflateSync\",\"1895030000000001\"],[\"huffman text\",\"inflateSync\",\"780105c1b10d00400802c05518c0fc4e14749a9848c1f87f779c6dc18a0bc7d916acb8709c6dc18a1f8eb32d5871e138db8215178eb32d58f1c371b6052b2e1c675bb0e2c271b6052b7e38ceb660c585e36c0b565c38ceb660c50fc7d916acb8709c6dc18a0bc7d916acf8e138db8215178eb32d5871e138db82153f1c675bb0e2c271b6052b2e1c675bb0e287e36c0b565c38ceb660c585e36c0b56fc709c6dc18a0bc7d916acb8709c6dc18a1f8eb32d5871e138db8215178eb32d58f1c371b6052b2e1c675bb0e2c271b6052b7e38ceb660c585e36c0b565c38ceb660c50fc7d916acb8709c6dc18a0bc7d916acf8e138db8215178eb32d5871e138db82153f1c675bb0e2c271b6052b2e1c675bb0e287e36c0b565c38ceb660c585e36c0b56fc709c6dc18a0bc7d916acb8709c6dc18a1f8eb32d5871e138db8215178eb32d58f1c371b6052b2e1c675bb0e2c271b6052b7e38ceb660c585e36c0b565c38ceb660c50fc7d916acb8709c6dc18a0bc7d916acf8e138db8215178eb32d5871e138db82153f1c675bb0e2c271b6052b2e1c675bb0e287e36c0b565c38ceb660c585e36c0b56fc709c6dc18a0bc7d916acb8709c6dc18a1f8eb32d5871e138db8215178eb32d58f1c371b6052b2e1c675bb0e2c271b6052b7e38ceb660c585e36c0b565c38ceb660c50fc7d916acb8709c6dc18a0bc7d916acf8e138db8215178eb32d5871e138db82153f1c675bb0e2c271b6052b2e1c675bb0e287e36c0b565c38ceb660c585e36c0b56fc709c6dc18a0bc7d916acb8709c6dc18a1f8eb32d5871e138db8215178eb32d58f1c371b6052b2e1c675bb0e2c271b6052b7e38ceb660c585e36c0b565c38ceb660c50fc7d916acb8709c6dc18a0bc7d916acf8e138db8215178eb32d5871e138db82153f1c675bb0e2c271b6052b2e1c675bb0e287e36c0b565c38ceb660c585e36c0b56fcf001e6db3457\"],[\"huffman bin\",\"inflateSync\",\"780101bc0243fd001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a501995ca6\"],[\"huffman empty\",\"inflateSync\",\"7801030000000001\"],[\"zstd text\",\"zstdDecompressSync\",\"28b52ffd6018054d0200d2450a10c025c301c02cc0628afe0f4ae1abc301d2b66ddbb66ddbb66ddbb66ddbb66d93a39821130c0240044fa810f0fb1be0e711bc61f8133ffbffd7fffff5ff7ffdffd7870630a5\"],[\"zstd bin\",\"zstdDecompressSync\",\"28b52ffd60bc015508000410001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1010000b903ea9a02\"],[\"zstd empty\",\"zstdDecompressSync\",\"28b52ffd2000010000\"],[\"zstd19 text\",\"zstdDecompressSync\",\"28b52ffd601805cd00007873616d706c6520746578742c202e200200ee29f56300ce2f\"],[\"zstd19 bin\",\"zstdDecompressSync\",\"28b52ffd60bc015508000410001f3e5d7c9bbad9f81736557493b2d1f00f2e4d6c8baac9e80726456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee0d2c4b6a89a8c7e60524436281a0bfdefd1c3b5a7998b7d6f51433527190afceed0c2b4a6988a7c6e504234261809fbeddfc1b3a597897b6d5f4133251708faecdec0b2a496887a6c5e4032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4e30221405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1010000b903ea9a02\"],[\"zstd19 empty\",\"zstdDecompressSync\",\"28b52ffd2000010000\"],[\"unzip gzip text\",\"unzipSync\",\"1f8b08000000000000132b4ecc2dc849552849ad28d15128c6c1d1c32933aa6c54d9a8b25165a3ca869932000f26a63918060000\"],[\"unzip gzip bin\",\"unzipSync\",\"1f8b08000000000000136390b78bad99bdebe60f71b3d092c99b2e7ee0d7f3cde95e75f205bb9a6b4af3a2830ffecbd9c654cfda79e3bb986948f1a48d17def3e9fa6477ad3cf19c4dd525b969e181fbff646da2ab66eeb8fe4dd424b868e286f3ef7875bcb33a571c7fc6aae29cd4b860ffbdbf32d6519533b65ffb2a621c543861fdb9b73cda5e991dcb8f3d6551764a6c98bfefee1f69abc88ae9dbae7e11360a2ce85f77f60db7966746fbb2a34f98951c13eae7edbdf35bca32a27cdad62b9f850c03f2fbd69e79cda5e991deb6f4c863264587f8bab97b6eff92b4082f9bbae5f2274103ffbcde35a75f716ab8a7b52e39fc8851c13eae76ceee5b3f25ccc34aa76cbef45140df2fb767f5a9971cea6ea92d8b0f3d6418f5ff90f53f007f2f6a1cbc020000\"],[\"unzip gzip empty\",\"unzipSync\",\"1f8b080000000000001303000000000000000000\"]];
@@ -4846,19 +4987,12 @@ fn zlib_answer(want: Want) -> Result(Answer, Failure) {
       note("start")
       Ok(Number(start_zlib(stream)))
     }
-    io.FeedZlib(fd:, data:, flush:) -> {
-      case bit_array.byte_size(data) > 50_000 {
+    io.FeedZlib(fd:, data:, is_last:) -> {
+      case bit_array.byte_size(data) > 400_000 {
         True -> note("much")
         False -> Nil
       }
-      feed_zlib(fd, data, flush)
-      |> result.map(Bytes)
-      |> result.map_error(Failure)
-    }
-    Configure(fd:, setting: io.ZlibParams(level:, strategy:)) -> {
-      note("params")
-      tune_zlib(fd, level, strategy)
-      Ok(Done)
+      feed_zlib(fd, data, is_last) |> result.map_error(Failure)
     }
     Hangup(fd:) -> {
       note("hangup")
@@ -4873,16 +5007,13 @@ fn zlib_answer(want: Want) -> Result(Answer, Failure) {
 fn start_zlib(stream: io.ZlibStream) -> Int
 
 @external(erlang, "spark_test_ffi", "feed_zlib")
-fn feed_zlib(fd: Int, data: BitArray, flush: Int) -> Result(BitArray, String)
-
-@external(erlang, "spark_test_ffi", "tune_zlib")
-fn tune_zlib(fd: Int, level: Int, strategy: Int) -> Nil
+fn feed_zlib(fd: Int, data: BitArray, is_last: Bool) -> Result(Answer, String)
 
 @external(erlang, "spark_test_ffi", "close_zlib")
 fn close_zlib(fd: Int) -> Nil
 
-// what comes out is node's. Each of these streams is handed over once, and let go
-// of at its end
+// what comes out is node's. Each stream that inflates is handed over once, and let
+// go of at its end
 pub fn a_long_compressed_stream_goes_through_the_wants_test() {
   let rt =
     runtime_answering(builtins(), zlib_answer)
@@ -4950,23 +5081,119 @@ pub fn a_long_compressed_stream_goes_through_the_wants_test() {
       "true",
     ]
   assert list.sort(notes(), string.compare)
-    == list.flatten([
-      list.repeat("hangup", 10),
-      ["params"],
-      list.repeat("start", 10),
-    ])
+    == list.append(list.repeat("hangup", 6), list.repeat("start", 6))
 }
 
-pub fn brotli_says_it_is_not_here_test() {
+fn piece_answer(want: Want) -> Result(Answer, Failure) {
+  let answer = zlib_answer(want)
+  case want, answer {
+    io.FeedZlib(..), Ok(Bytes(bytes)) ->
+      case bit_array.byte_size(bytes) {
+        0 -> Nil
+        size if size < 300_000 -> note("piece")
+        _ -> note("much")
+      }
+    _, _ -> Nil
+  }
+  answer
+}
+
+// 50 MB in 50 KB. A program that stops early or sets a limit never has more than a
+// little of it
+pub fn a_small_file_that_holds_much_comes_in_pieces_test() {
   let rt =
-    run_commonjs(
-      node_runtime(),
-      "const zlib = require('zlib');
-      try { zlib.brotliCompressSync('x'); } catch (error) { out.push(error.code); }
-      try { zlib.createBrotliDecompress(); } catch (error) { out.push(error.code); }",
+    runtime_answering(builtins(), piece_answer)
+    |> run_commonjs(
+      "
+      const zlib = require(\"zlib\");
+      const packed = zlib.gzipSync(Buffer.alloc(50_000_000));
+      try {
+        zlib.gunzipSync(packed, { maxOutputLength: 1_000_000 });
+      } catch (error) {
+        out.push(error.code);
+      }
+      let size = 0;
+      const stream = zlib.createGunzip();
+      stream.on(\"data\", (piece) => {
+        size += piece.length;
+        if (size > 1_000_000) stream.destroy();
+      });
+      stream.on(\"close\", () => out.push(size < 1_100_000));
+      stream.end(packed);
+      ",
     )
+    |> run_answering_with(piece_answer)
+  assert out_lines(rt) == ["ERR_BUFFER_TOO_LARGE", "true"]
+  let notes = notes()
+  assert !list.contains(notes, "much")
+  assert list.count(notes, fn(note) { note == "piece" }) <= 10
+}
+
+// every answer is node's
+pub fn what_comes_after_a_long_compressed_stream_test() {
+  let rt =
+    runtime_answering(builtins(), zlib_answer)
+    |> run_commonjs(
+      "
+      const zlib = require(\"zlib\");
+      const long = Buffer.alloc(400_000, \"so it goes \");
+      const gzip = zlib.gzipSync(long);
+      const deflate = zlib.deflateSync(long);
+      const none = zlib.gzipSync(\"\");
+      const tail = zlib.gzipSync(\"tail\");
+      const zeros = Buffer.alloc(9);
+      const junk = Buffer.from(\"junk\");
+      const broken = Buffer.from(gzip);
+      broken[broken.length - 6] ^= 1;
+
+      function show(name, unpack, parts) {
+        const input = Buffer.concat(parts);
+        return new Promise((done) => {
+          try {
+            const { buffer, engine } = zlib[unpack + \"Sync\"](input, { info: true });
+            out.push(name + \" \" + buffer.length + \" \" + (input.length - engine.bytesWritten));
+          } catch (error) {
+            out.push(name + \" \" + error.code + \" \" + error.message);
+          }
+          const stream = zlib[\"create\" + unpack[0].toUpperCase() + unpack.slice(1)]();
+          let size = 0;
+          stream.on(\"data\", (piece) => (size += piece.length));
+          stream.on(\"end\", () => done(out.push(size)));
+          stream.on(\"error\", (error) => done(out.push(error.message)));
+          for (const part of parts) stream.write(part);
+          stream.end();
+        });
+      }
+
+      (async () => {
+        await show(\"padding\", \"gunzip\", [gzip, zeros]);
+        await show(\"a zero\", \"gunzip\", [tail, zeros.subarray(8)]);
+        await show(\"empty ones\", \"gunzip\", [none, none, gzip, none, tail, none, zeros]);
+        await show(\"junk\", \"gunzip\", [gzip, junk]);
+        await show(\"broken\", \"gunzip\", [broken]);
+        await show(\"cut\", \"gunzip\", [gzip.subarray(0, gzip.length - 3)]);
+        await show(\"deflate\", \"unzip\", [deflate, junk]);
+      })();
+      ",
+    )
+    |> run_answering_with(zlib_answer)
   assert out_lines(rt)
-    == ["ERR_METHOD_NOT_IMPLEMENTED", "ERR_METHOD_NOT_IMPLEMENTED"]
+    == [
+      "padding 400000 9",
+      "400000",
+      "a zero 4 1",
+      "4",
+      "empty ones 400004 9",
+      "400004",
+      "junk Z_DATA_ERROR incorrect header check",
+      "incorrect header check",
+      "broken Z_DATA_ERROR incorrect data check",
+      "incorrect data check",
+      "cut Z_BUF_ERROR unexpected end of file",
+      "unexpected end of file",
+      "deflate 400000 4",
+      "400000",
+    ]
 }
 
 pub fn the_user_comes_from_the_embedder_test() {
@@ -6302,4 +6529,184 @@ pub fn the_serializer_writes_what_node_does_test() {
       "√",
       "Error Symbol(x) could not be cloned.",
     ]
+}
+
+// what node's own parser says of each
+const http_messages = [
+  #(
+    http_parser.Request,
+    "POST /a?b HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5;q=\"a\\\"b\"\r\nhello\r\n3\r\n, t\r\n0\r\nX-Sum: 1\r\n\r\n",
+    [
+      "begin",
+      "1.1 POST /a?b Host|x|Transfer-Encoding|chunked http stays",
+      "body hello, t",
+      "complete X-Sum|1",
+    ],
+  ),
+  #(
+    http_parser.Request,
+    "\r\nGET / HTTP/1.1\r\nX-Empty:\r\n\r\nPUT /two HTTP/1.0\r\nContent-Length: 2\r\n\r\nokGET /three HTTP/1.1\r\nConnection: close\r\n\r\nleft",
+    [
+      "begin",
+      "1.1 GET / X-Empty| http stays",
+      "complete",
+      "begin",
+      "1.0 PUT /two Content-Length|2 http closes",
+      "body ok",
+      "complete",
+      "HPE_CLOSED_CONNECTION Data after `Connection: close`",
+    ],
+  ),
+  #(
+    http_parser.Request,
+    "GET /chat HTTP/1.1\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\nraw",
+    [
+      "begin",
+      "1.1 GET /chat Connection|upgrade|Upgrade|websocket upgrade stays",
+      "complete",
+      "left raw",
+    ],
+  ),
+  #(
+    http_parser.Request,
+    "POST / HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n",
+    [
+      "begin",
+      "HPE_INVALID_TRANSFER_ENCODING Transfer-Encoding can't be present with Content-Length",
+    ],
+  ),
+  #(http_parser.Request, "GET / HTTP/1.1\r\nX: a\u{0001}\r\n\r\n", [
+    "begin",
+    "HPE_INVALID_HEADER_TOKEN Invalid header value char",
+  ]),
+  #(http_parser.Request, "GET / HTTP/1.1\r\nX Y: 1\r\n\r\n", [
+    "begin",
+    "HPE_INVALID_HEADER_TOKEN Invalid header token",
+  ]),
+  #(http_parser.Request, "FROB / HTTP/1.1\r\n\r\n", [
+    "begin",
+    "HPE_INVALID_METHOD Invalid method encountered",
+  ]),
+  #(http_parser.Response, "HTTP/1.1 200 Very Fine\r\nX: 1\r\n\r\nall of it", [
+    "begin",
+    "1.1 200 Very Fine X|1 http closes",
+    "body all of it",
+    "complete",
+  ]),
+  #(
+    http_parser.Response,
+    "HTTP/1.1 204\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nsho",
+    [
+      "begin",
+      "1.1 204   http stays",
+      "complete",
+      "begin",
+      "1.1 200 OK Content-Length|5 http stays",
+      "body sho",
+      "HPE_INVALID_EOF_STATE Invalid EOF state",
+    ],
+  ),
+  #(
+    http_parser.Response,
+    "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1, 1\r\n\r\n",
+    [
+      "begin",
+      "1.1 100 Continue  http stays",
+      "complete",
+      "begin",
+      "HPE_INVALID_CONTENT_LENGTH Invalid character in Content-Length",
+    ],
+  ),
+]
+
+// every event as a line, from bytes cut up in these chunks
+fn http_events(
+  parser: http_parser.Parser,
+  chunks: List(BitArray),
+  lines: List(String),
+) -> List(String) {
+  case chunks {
+    [] -> {
+      let #(event, parser) = http_parser.finish(parser)
+      case event {
+        http_parser.Hungry -> list.reverse(lines)
+        http_parser.Failed(..) -> list.reverse(http_event(event, lines))
+        _ -> http_events(parser, [], http_event(event, lines))
+      }
+    }
+    [chunk, ..rest] -> {
+      let #(event, parser, left) = http_parser.next(parser, chunk, 0)
+      case event {
+        http_parser.Hungry -> http_events(parser, rest, lines)
+        http_parser.Failed(..) -> list.reverse(http_event(event, lines))
+        http_parser.Upgraded ->
+          list.reverse([
+            "left " <> text(bit_array.concat([left, ..rest])),
+            ..lines
+          ])
+        _ -> http_events(parser, [left, ..rest], http_event(event, lines))
+      }
+    }
+  }
+}
+
+fn http_event(event: http_parser.Event, lines: List(String)) -> List(String) {
+  let joined = fn(headers) { list.map(headers, text) |> string.join("|") }
+  case event, lines {
+    http_parser.MessageBegan, _ -> ["begin", ..lines]
+    http_parser.HeadersEnded(head:), _ -> {
+      let #(first, second) = case head.status {
+        0 -> #(
+          list.key_find(list.map(http_parser.methods, pair.swap), head.method)
+            |> result.unwrap("?"),
+          text(option.unwrap(head.url, <<>>)),
+        )
+        status -> #(int.to_string(status), text(head.message))
+      }
+      let line = [
+        int.to_string(head.major) <> "." <> int.to_string(head.minor),
+        first,
+        second,
+        joined(option.unwrap(head.headers, [])),
+        either(head.upgrade, "upgrade", "http"),
+        either(head.keep_alive, "stays", "closes"),
+      ]
+      [string.join(line, " "), ..lines]
+    }
+    http_parser.Body(data:), ["body " <> start, ..before] -> [
+      "body " <> start <> text(data),
+      ..before
+    ]
+    http_parser.Body(data:), _ -> ["body " <> text(data), ..lines]
+    http_parser.MoreHeaders(headers:, ..), _ -> [
+      "complete " <> joined(headers),
+      ..lines
+    ]
+    http_parser.MessageEnded, ["complete " <> _, ..] -> lines
+    http_parser.MessageEnded, _ -> ["complete", ..lines]
+    http_parser.Failed(code:, reason:), _ -> [code <> " " <> reason, ..lines]
+    http_parser.Hungry, _
+    | http_parser.LimitWanted, _
+    | http_parser.Upgraded, _
+    -> lines
+  }
+}
+
+pub fn http_messages_are_read_as_node_does_test() {
+  use #(kind, message, expected) <- list.each(http_messages)
+  let whole = <<message:utf8>>
+  let cut =
+    list.map(string.to_utf_codepoints(message), fn(byte) {
+      <<string.utf_codepoint_to_int(byte)>>
+    })
+  let read = http_events(http_parser.new(kind, 0, 16_384), _, [])
+  assert read([whole]) == expected
+  assert read(cut) == expected
+}
+
+fn either(first: Bool, one: a, other: a) -> a {
+  case first {
+    True -> one
+    False -> other
+  }
 }
