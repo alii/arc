@@ -22,7 +22,7 @@ const with_value = [
   "--test-rerun-failures", "--test-shard", "--test-skip-pattern",
   "--test-timeout", "--title", "--tls-cipher-list", "--tls-keylog",
   "--trace-event-categories", "--trace-require-module", "--unhandled-rejections",
-  "--watch-path",
+  "--vfs-load", "--watch-path",
 ]
 
 /// node's options, then the script and its arguments

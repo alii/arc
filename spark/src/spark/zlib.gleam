@@ -262,7 +262,7 @@ pub fn builtin() -> Builtin(host) {
       ]
     },
     dependencies: ["spark:internal", "spark:loop", "node:buffer", "node:stream"],
-    optional: [],
+    optional: ["spark:zip"],
     exports: [
       "crc32",
       "Deflate",

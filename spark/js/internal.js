@@ -628,6 +628,7 @@ const bindings = {
     ...Object.fromEntries(Array.from(uvErrors, ([code, [name]]) => [`UV_${name}`, code])),
   }),
   buffer: () => ({
+    isUtf8: (bytes) => require("node:buffer").isUtf8(bytes),
     copyArrayBuffer(destination, destinationOffset, source, sourceOffset, count) {
       new Uint8Array(destination, destinationOffset, count).set(
         new Uint8Array(source, sourceOffset, count),
@@ -655,7 +656,12 @@ const bindings = {
     trace: {},
     internal: { EXTENSIONLESS_FORMAT_JAVASCRIPT: 0, EXTENSIONLESS_FORMAT_WASM: 1 },
   }),
-  config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
+  config: () => ({
+    hasIntl: false,
+    hasInspector: false,
+    noBrowserGlobals: false,
+    getDefaultLocale: () => undefined,
+  }),
   icu: () => ({}),
   messaging: () => ({
     get DOMException() {
@@ -1286,6 +1292,7 @@ function getOptionValue(name) {
     givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
   }
   if (name.startsWith("--no-")) return !getOptionValue("--" + name.slice(5));
+  if (name === "[vfs_load_set]") return getOptionValue("--vfs-load") !== "";
   if (name === "[has_test_random_seed]") return "--test-random-seed" in givenOptions;
   return givenOptions[name] ?? optionDefaults[name] ?? false;
 }

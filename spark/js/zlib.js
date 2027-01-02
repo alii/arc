@@ -657,17 +657,6 @@ class BrotliEncoder extends Handle {
   }
 }
 
-function noZip() {
-  const { codes } = internal.load("internal/errors");
-  throw new codes.ERR_METHOD_NOT_IMPLEMENTED("zip");
-}
-
-class Zip {
-  constructor() {
-    noZip();
-  }
-}
-
 const binding = {
   Zlib,
   ZstdCompress,
@@ -699,16 +688,7 @@ const shims = {
     },
   }),
   "internal/async_hooks": () => ({ symbols: { owner_symbol } }),
-  "internal/zip": () => ({
-    ZipEntry: class ZipEntry extends Zip {},
-    ZipFile: class ZipFile extends Zip {},
-    ZipBuffer: class ZipBuffer extends Zip {},
-    createZipArchive: noZip,
-    createZipArchiveSync: noZip,
-    zipFiles: noZip,
-    getMaxZipContentSize: noZip,
-    setMaxZipContentSize: noZip,
-  }),
+  "internal/zip": () => require("spark:zip"),
 };
 
 const files = {
@@ -770,16 +750,6 @@ const files = {
       validateFiniteNumber,
     } = require('internal/validators');
     const { FastBuffer } = require('internal/buffer');
-    const {
-      ZipEntry,
-      ZipFile,
-      ZipBuffer,
-      createZipArchive,
-      createZipArchiveSync,
-      zipFiles,
-      getMaxZipContentSize,
-      setMaxZipContentSize,
-    } = require('internal/zip');
 
     const kFlushFlag = Symbol('kFlushFlag');
     const kError = Symbol('kError');
@@ -1655,37 +1625,80 @@ const files = {
       };
     }
 
-    function experimentalZipProperty(value) {
-      return { __proto__: null, configurable: true, enumerable: true, value };
-    }
+    let zip;
 
-    class ExperimentalZipEntry extends ZipEntry {
-      static [SymbolHasInstance](instance) { return instance instanceof ZipEntry; }
-    }
+    // node's zip code is long, so it's only read once a program asks for it
+    function zipExports() {
+      if (zip !== undefined) return zip;
+      const {
+        ZipEntry,
+        ZipFile,
+        ZipBuffer,
+        createZipArchive,
+        createZipArchiveSync,
+        zipFiles,
+        getMaxZipContentSize,
+        setMaxZipContentSize,
+      } = require('internal/zip');
 
-    class ExperimentalZipFile extends ZipFile {
-      static [SymbolHasInstance](instance) { return instance instanceof ZipFile; }
-    }
-
-    class ExperimentalZipBuffer extends ZipBuffer {
-      static [SymbolHasInstance](instance) { return instance instanceof ZipBuffer; }
-      constructor(buffer) { emitZipExperimentalWarning(); super(buffer); }
-    }
-
-    for (const { 0: Wrapper, 1: Raw, 2: factories } of [
-      [ExperimentalZipEntry, ZipEntry, ['read', 'create', 'createSync', 'createStream', 'createSymlink']],
-      [ExperimentalZipFile, ZipFile, ['open', 'openSync']],
-      [ExperimentalZipBuffer, ZipBuffer, []],
-    ]) {
-      for (const name of factories) {
-        Object.defineProperty(Wrapper, name, {
-          __proto__: null,
-          configurable: true,
-          writable: true,
-          value: experimentalZipFunction(Raw[name], Raw),
-        });
+      class ExperimentalZipEntry extends ZipEntry {
+        static [SymbolHasInstance](instance) { return instance instanceof ZipEntry; }
       }
-      Object.defineProperty(Wrapper, 'name', { __proto__: null, value: Raw.name });
+
+      class ExperimentalZipFile extends ZipFile {
+        static [SymbolHasInstance](instance) { return instance instanceof ZipFile; }
+      }
+
+      class ExperimentalZipBuffer extends ZipBuffer {
+        static [SymbolHasInstance](instance) { return instance instanceof ZipBuffer; }
+        constructor(buffer) { emitZipExperimentalWarning(); super(buffer); }
+      }
+
+      for (const { 0: Wrapper, 1: Raw, 2: factories } of [
+        [ExperimentalZipEntry, ZipEntry, ['read', 'create', 'createSync', 'createStream', 'createSymlink']],
+        [ExperimentalZipFile, ZipFile, ['open', 'openSync']],
+        [ExperimentalZipBuffer, ZipBuffer, []],
+      ]) {
+        for (const name of factories) {
+          Object.defineProperty(Wrapper, name, {
+            __proto__: null,
+            configurable: true,
+            writable: true,
+            value: experimentalZipFunction(Raw[name], Raw),
+          });
+        }
+        Object.defineProperty(Wrapper, 'name', { __proto__: null, value: Raw.name });
+      }
+
+      zip = {
+        ZipEntry: ExperimentalZipEntry,
+        ZipFile: ExperimentalZipFile,
+        ZipBuffer: ExperimentalZipBuffer,
+        createZipArchive: experimentalZipFunction(createZipArchive),
+        createZipArchiveSync: experimentalZipFunction(createZipArchiveSync),
+        zipFiles: experimentalZipFunction(zipFiles),
+        getMaxZipContentSize: experimentalZipFunction(getMaxZipContentSize),
+        setMaxZipContentSize: experimentalZipFunction(setMaxZipContentSize),
+      };
+      return zip;
+    }
+
+    function experimentalZipProperty(name) {
+      return {
+        __proto__: null,
+        configurable: true,
+        enumerable: true,
+        get() {
+          const value = zipExports()[name];
+          Object.defineProperty(module.exports, name, {
+            __proto__: null,
+            configurable: true,
+            enumerable: true,
+            value,
+          });
+          return value;
+        },
+      };
     }
 
     function crc32(data, value = 0) {
@@ -1766,14 +1779,14 @@ const files = {
         value: Object.freeze(codes),
       },
 
-      ZipEntry: experimentalZipProperty(ExperimentalZipEntry),
-      ZipFile: experimentalZipProperty(ExperimentalZipFile),
-      ZipBuffer: experimentalZipProperty(ExperimentalZipBuffer),
-      createZipArchive: experimentalZipProperty(experimentalZipFunction(createZipArchive)),
-      createZipArchiveSync: experimentalZipProperty(experimentalZipFunction(createZipArchiveSync)),
-      zipFiles: experimentalZipProperty(experimentalZipFunction(zipFiles)),
-      getMaxZipContentSize: experimentalZipProperty(experimentalZipFunction(getMaxZipContentSize)),
-      setMaxZipContentSize: experimentalZipProperty(experimentalZipFunction(setMaxZipContentSize)),
+      ZipEntry: experimentalZipProperty('ZipEntry'),
+      ZipFile: experimentalZipProperty('ZipFile'),
+      ZipBuffer: experimentalZipProperty('ZipBuffer'),
+      createZipArchive: experimentalZipProperty('createZipArchive'),
+      createZipArchiveSync: experimentalZipProperty('createZipArchiveSync'),
+      zipFiles: experimentalZipProperty('zipFiles'),
+      getMaxZipContentSize: experimentalZipProperty('getMaxZipContentSize'),
+      setMaxZipContentSize: experimentalZipProperty('setMaxZipContentSize'),
     });
 
     for (const { 0: key, 1: value } of Object.entries(constants)) {

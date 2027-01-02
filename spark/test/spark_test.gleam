@@ -93,10 +93,12 @@ import spark/tty
 import spark/url
 import spark/util
 import spark/v8
+import spark/vfs
 import spark/vm
 import spark/web_streams
 import spark/webassembly
 import spark/worker_threads
+import spark/zip
 import spark/zlib
 import spark/zlib_iter
 
@@ -166,6 +168,8 @@ fn builtins() -> List(Builtin(Nil)) {
     zlib_iter.builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
+    zip.builtin(),
+    vfs.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
     webassembly.builtin(),
@@ -1117,7 +1121,7 @@ pub fn declared_exports_match_the_module_test() {
       && builtin.specifier != "node:https"
     })
   // one program, so each module only loads once
-  let rt = runtime_given(["--experimental-stream-iter"])
+  let rt = runtime_given(["--experimental-vfs", "--experimental-stream-iter"])
   use rt, builtin <- list.fold(public, rt)
   let rt =
     run_commonjs(
@@ -5168,6 +5172,32 @@ pub fn zlib_matches_node_test() {
       "stream 15 1689510410",
       "finished",
     ]
+}
+
+pub fn files_in_memory_and_in_zip_archives_test() {
+  let rt =
+    run_commonjs(
+      runtime_given(["--experimental-vfs"]),
+      "
+      const vfs = require('node:vfs');
+      const fs = require('node:fs');
+      const zlib = require('node:zlib');
+      globalThis.out = [];
+      const files = vfs.create();
+      files.mkdirSync('/lib');
+      files.writeFileSync('/lib/index.js', 'module.exports = \"from memory\"');
+      const at = files.mount();
+      out.push(fs.readdirSync(at), fs.existsSync(at + '/none'), require(at + '/lib'));
+      files.unmount();
+      out.push(fs.existsSync(at + '/lib'));
+      const entry = zlib.ZipEntry.createSync('a.txt', Buffer.from('zipped'));
+      const zip = new zlib.ZipBuffer(Buffer.concat([...zlib.createZipArchiveSync([entry])]));
+      out.push([...zip.keys()], zip.get('a.txt').contentSync());
+      out.push(vfs.create(new vfs.ZipProvider(zip)).readFileSync('/a.txt', 'utf8'));
+      ",
+    )
+  assert out_lines(rt)
+    == ["lib", "false", "from memory", "false", "a.txt", "zipped", "zipped"]
 }
 
 const a_stream_in_small_pieces_script =

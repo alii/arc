@@ -28,6 +28,7 @@ const schemeOnly = new Set([
 const gated = {
   __proto__: null,
   "stream/iter": "--experimental-stream-iter",
+  "vfs": "--experimental-vfs",
   "zlib/iter": "--experimental-stream-iter",
 };
 
@@ -143,6 +144,12 @@ function makeTestBinding() {
   };
 }
 
+// what --vfs-load does, which node:vfs holds
+function vfsLoad() {
+  loop.modules.load("node:vfs");
+  return internal.find("internal/vfs/load");
+}
+
 // what node's --expose-internals lets a test require
 function internalModule(id) {
   if (id === "internal/test/binding") return (testBinding ??= makeTestBinding());
@@ -185,8 +192,10 @@ const homes = {
     "internal/util", "internal/mime", "internal/encoding", "internal/error",
   ],
   "node:v8": ["internal/heap_utils", "internal/v8"],
+  "node:vfs": ["internal/vfs", "internal/ffi/vfs"],
   "node:vm": ["internal/vm"],
   "node:worker_threads": ["internal/worker"],
+  "spark:zip": ["internal/zip"],
 };
 
 internal.addLoader(
@@ -206,6 +215,10 @@ function readPackage(file, specifier, base) {
   } catch {
     return undefined;
   }
+  return parsePackage(text, file, specifier, base);
+}
+
+function parsePackage(text, file, specifier, base) {
   let parsed;
   try {
     parsed = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
@@ -263,6 +276,8 @@ function packageScope(resolved) {
 
 internal.addBinding("modules", () => ({
   readPackageJSON: (file, isESM, base, specifier) => readPackage(file, specifier, base),
+  parsePackageJSON: (bytes, file, isESM, base, specifier) =>
+    parsePackage(String(bytes), file, specifier, base),
   getNearestParentPackageJSON: nearestPackage,
   getNearestParentPackageJSONType: (file) => nearestPackage(file)?.[2] ?? "none",
   getPackageScopeConfig: packageScope,
@@ -7423,7 +7438,12 @@ import.meta.done();
     runScriptInThisContext: (script) => wraps.evaluate(script.code, script.filename),
   }),
   "internal/process/execution": () => process,
-  "internal/process/pre_execution": () => ({ finishVfsMounts() {} }),
+  "internal/process/pre_execution": () => ({
+    finishVfsMounts() {
+      if (getOptionValue("[vfs_load_set]")) vfsLoad().finishVfsMounts();
+    },
+    getVfsLoadRoot: () => vfsLoad().getVfsLoadRoot(),
+  }),
   "internal/modules/typescript": () => ({
     stripTypeScriptModuleTypes() {
       throw new codes.ERR_NO_TYPESCRIPT();
@@ -7581,11 +7601,12 @@ loop.runMain = () => {
     return loop.runTests();
   }
   const main = argv[1];
-  const named = code === false && main !== undefined && main !== "-";
+  const mounted = getOptionValue("[vfs_load_set]");
+  const named = code === false && !mounted && main !== undefined && main !== "-";
   if (named) argv[1] = path.resolve(main);
   Module._preloadModules(getOptionValue("--require"));
   if (code !== false) return runCode("[eval]", code);
-  if (!named) return runCode("[stdin]", fs.readFileSync(0, "utf8"));
+  if (!named && !mounted) return runCode("[stdin]", fs.readFileSync(0, "utf8"));
   if (getOptionValue("--check")) return check(argv[1]);
   Module.runMain();
 };
