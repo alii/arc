@@ -3,13 +3,15 @@
 -export([run/3, after_full_collection/0, between_steps/0]).
 
 -define(COMPILE_TASK_THRESHOLD, 262144).         %% bytes
+%% in words, as little as the process starts with
+-define(LEAST_ROOM, 121536).
 -define(LARGE_YOUNG_WORDS, 1000000).
 -define(COMPILE_HEAP_MAX_WORDS, 134217728).      %% ~1GB
 
 run(SourceBytes, _, Task) when SourceBytes < ?COMPILE_TASK_THRESHOLD ->
     Task();
 run(SourceBytes, WordsPerByte, Task) ->
-    Heap = min(trunc(SourceBytes * WordsPerByte), ?COMPILE_HEAP_MAX_WORDS),
+    Heap = min(max(?LEAST_ROOM, trunc(SourceBytes * WordsPerByte)), ?COMPILE_HEAP_MAX_WORDS),
     Self = self(),
     Ref = make_ref(),
     {Pid, MRef} = spawn_opt(

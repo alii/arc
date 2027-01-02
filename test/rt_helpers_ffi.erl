@@ -1,7 +1,7 @@
 -module(rt_helpers_ffi).
 -export([record/1, recorded/0, counter_state_machine/0, reductions/1,
-         improper_list/1, in_another_process/1, least_binary_room/0, held_in_binaries/0,
-         old_garbage/0, collect/0,
+         improper_list/1, in_another_process/1, least_binary_room/0, binary_room/0, held_in_binaries/0,
+         old_garbage/0, collect/0, collect_small/0,
          heap_words/0, with_a_message_waiting/1]).
 
 record(Term) ->
@@ -49,6 +49,15 @@ least_binary_room() ->
 collect() ->
     true = erlang:garbage_collect(),
     nil.
+
+collect_small() ->
+    true = erlang:garbage_collect(self(), [{type, minor}]),
+    nil.
+
+%% the old ones may have room already, and then the least isn't raised
+binary_room() ->
+    {_, Info} = process_info(self(), garbage_collection_info),
+    max(least_binary_room(), proplists:get_value(bin_old_vheap_block_size, Info)).
 
 %% leaves binaries that nothing holds any more, but that only a full collection
 %% would find

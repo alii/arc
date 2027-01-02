@@ -10,11 +10,17 @@ import rt_helpers
 @external(erlang, "rt_helpers_ffi", "least_binary_room")
 fn least_binary_room() -> Int
 
+@external(erlang, "rt_helpers_ffi", "binary_room")
+fn binary_room() -> Int
+
 @external(erlang, "rt_helpers_ffi", "held_in_binaries")
 fn held_in_binaries() -> Int
 
 @external(erlang, "rt_helpers_ffi", "collect")
 fn collect() -> Nil
+
+@external(erlang, "rt_helpers_ffi", "collect_small")
+fn collect_small() -> Nil
 
 @external(erlang, "rt_helpers_ffi", "old_garbage")
 fn old_garbage() -> Nil
@@ -30,7 +36,7 @@ pub fn a_run_that_keeps_a_long_text_has_room_for_it_test() {
     use <- store.with_room(rt_helpers.agent())
     collect()
     assert !store.binaries_piled_up()
-    #(least_binary_room(), string.byte_size(text))
+    #(binary_room(), string.byte_size(text))
   }
   assert inside.0 > 2 * words
   assert least_binary_room() == before
@@ -140,5 +146,8 @@ pub fn a_collection_a_program_asked_for_gives_memory_back_test() {
 
 fn drop_a_long_text() -> Nil {
   let text = utf8.repeat("0123456789abcdef", 65_536)
+  // it got old, so a small collection leaves it
+  collect_small()
+  collect_small()
   assert string.byte_size(text) == 1_048_576
 }
