@@ -1558,7 +1558,7 @@ fn emit_for_in(
   use e <- seed_head(e)
   let head_scope = e.cur_scope
   use obj, e <- expr_(e, right)
-  use keys, e <- cps.host(e, "for_in_keys", [obj])
+  use keys, e <- cps.host(e, "for_in_start", [obj])
   let carried = for_in_of_carried(e, left, right, body)
   let result_tys = carried_types(carried)
   let #(brk, e) = state.fresh_label(e)
@@ -1571,12 +1571,13 @@ fn emit_for_in(
   use #(loop_body, e) <- result.try(
     cps.with_done(e, fn(done, e) {
       let e = enter_loop_body(e, carried, user_params)
-      use empty, e <- cps.let_(e, ir.TermOp(ir.IsEmptyList, [ir.Var(tail_p)]))
+      use found, e <- cps.host(e, "for_in_next", [ir.Var(tail_p)])
+      use empty, e <- cps.let_(e, ir.TermOp(ir.IsEmptyList, [found]))
       let brk_payload = carried_values(e, carried)
       use #(not_empty, e) <- result.try(
         cps.with_done(e, fn(done_ne, e) {
-          use key, e <- cps.let_(e, ir.TermOp(ir.ListHead, [ir.Var(tail_p)]))
-          use rest, e <- cps.let_(e, ir.TermOp(ir.ListTail, [ir.Var(tail_p)]))
+          use key, e <- cps.let_(e, ir.TermOp(ir.ListHead, [found]))
+          use rest, e <- cps.let_(e, ir.TermOp(ir.ListTail, [found]))
           use e <- per_iteration_env(e, left, head_scope)
           use e <- for_lhs_bind(e, left, key)
           use #(cont_body, e) <- result.try(

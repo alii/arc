@@ -3481,7 +3481,7 @@ fn emit_for_in_setup(
   let over =
     dict.from_list([#(extra_idx(ctx.layout, iter_key), ir.Var(keys_n))])
   use t <- anf.wrap(jump_state_leaf(e, ctx, head, over))
-  let keys = ir.CallHost("js", "for_in_keys", [ir.Var(rhs_n)])
+  let keys = ir.CallHost("js", "for_in_start", [ir.Var(rhs_n)])
   state.bind_let(rhs_tree, rhs_n, ir.Let([keys_n], keys, t))
 }
 
@@ -3494,6 +3494,7 @@ fn emit_for_in_step(
   after: Int,
 ) -> EmitResult {
   let iter_idx = extra_idx(ctx.layout, iter_key)
+  let #(loop_n, e) = state.fresh_var(e)
   let #(keys_n, e) = state.fresh_var(e)
   let #(empty_n, e) = state.fresh_var(e)
   let #(key_n, e) = state.fresh_var(e)
@@ -3516,12 +3517,16 @@ fn emit_for_in_step(
   }
   #(
     ir.Let(
-      [keys_n],
+      [loop_n],
       ir.TermOp(ir.TupleGet(iter_idx), [ctx.saved_locals]),
       ir.Let(
-        [empty_n],
-        ir.TermOp(ir.IsEmptyList, [ir.Var(keys_n)]),
-        ir.If(ir.Var(empty_n), [ir.TTerm], done_branch, body_branch),
+        [keys_n],
+        ir.CallHost("js", "for_in_next", [ir.Var(loop_n)]),
+        ir.Let(
+          [empty_n],
+          ir.TermOp(ir.IsEmptyList, [ir.Var(keys_n)]),
+          ir.If(ir.Var(empty_n), [ir.TTerm], done_branch, body_branch),
+        ),
       ),
     ),
     e,

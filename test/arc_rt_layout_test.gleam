@@ -1346,16 +1346,16 @@ type Probe {
   Miss
 }
 
-pub fn typed_array_kernels_miss_test() {
+pub fn typed_array_kernels_test() {
   let st = seeded()
   let #(ctor, st) = rt_lang.global_get(st, <<"Uint8Array">>)
   let n = types.mk_int(4)
   let #(h, st) = rt_call.construct(st, ctor, [n], ctor)
   let ta = types.mk_object(h)
   let #(_, st) = rt_obj.set_prop(st, ta, named("extra"), types.mk_string("x"))
-  assert get_elem(st, ta, 0) == dyn(Miss)
-  assert set_elem(st, ta, 0, n) == dyn(Miss)
-  assert set_elem(st, ta, 4, n) == dyn(Miss)
+  assert get_elem(st, ta, 0) == dyn(0)
+  assert get_elem(st, ta, 4) == dyn(Miss)
+  assert get_elem(unsafe.coerce(set_elem(st, ta, 3, n)), ta, 3) == dyn(n)
   // only a name that could spell a number is the typed array's own business
   assert set_prop_own_data(st, ta, named("1.5"), n) == dyn(Miss)
   assert set_prop_own_data(st, ta, names.infinity, n) == dyn(Miss)

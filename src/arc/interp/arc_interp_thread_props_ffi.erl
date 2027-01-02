@@ -201,7 +201,7 @@ counted(_, _, _) -> miss.
 
 get_missed(js_tdz, St, ?ENV, _, Pc, _) -> ?CORE:tdz(js_tdz, St, ?ENV, Pc);
 get_missed(Recv, St, ?ENV, N, Pc, K) ->
-    case arc_interp_prop_ffi:find_accessor(A, Recv, K) of
+    case arc_rt_accessors_ffi:find(A, Recv, K) of
         {accessor, {?SOME, Getter}, _} -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv);
         _ ->
             Op = {get_field, K},
@@ -930,7 +930,7 @@ put_general(V, St, ?ENV, N, Pc, Out, K, Recv) ->
     case arc_interp_prop_ffi:put_field(A, Recv, K, V, true) of
         miss when Recv =:= js_tdz -> ?CORE:tdz(V, St, ?ENV, Pc);
         miss ->
-            case arc_interp_prop_ffi:find_accessor(A, Recv, K) of
+            case arc_rt_accessors_ffi:find(A, Recv, K) of
                 %% what a setter returns lands in T, where nothing looks for it
                 {accessor, _, {?SOME, Setter}} when Out =:= e ->
                     ?CALLS:call_at(Setter, St, ?ENV, N, Pc, [V], Recv);
@@ -1450,7 +1450,7 @@ read_global(_, St, ?ENV, N, Pc, {_, Id, Text} = K) ->
 
 %% `process` and `Buffer` are getters in node
 global_getter(St, ?ENV, N, Pc, K, Global) ->
-    case arc_interp_prop_ffi:find_accessor(A, Global, K) of
+    case arc_rt_accessors_ffi:find(A, Global, K) of
         {accessor, {?SOME, Getter}, _} -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Global);
         _ -> ?CORE:via({get_global, K}, St, ?ENV, N, Pc, c)
     end.

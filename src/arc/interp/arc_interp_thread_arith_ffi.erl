@@ -248,7 +248,7 @@ general(X, St, ?ENV, N, Pc, Y, Op) ->
     V = case Op of
         instance_of ->
             arc_interp_ffi:instance_of(A, X, Y);
-        in -> arc_interp_prop_ffi:has_property(A, X, Y);
+        in -> arc_rt_has_ffi:has_property(A, X, Y);
         _ -> calculated(A, Op, X, Y)
     end,
     case V of

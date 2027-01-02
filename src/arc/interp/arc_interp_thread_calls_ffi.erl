@@ -798,7 +798,7 @@ of_reflect(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
         [Of, Key | _] when Which =:= reflect_get, ?IS_HANDLE(Of) ->
             ?UNLESS_MISS(arc_interp_prop_ffi:get_elem(A, Of, Key));
         [Of, Key | _] when Which =:= reflect_has ->
-            ?UNLESS_MISS(arc_interp_prop_ffi:has_property(A, Key, Of));
+            ?UNLESS_MISS(arc_rt_has_ffi:has_property(A, Key, Of));
         [Of, Key, V | On] when Which =:= reflect_set, On =:= [] orelse hd(On) =:= Of ->
             case arc_interp_prop_ffi:put_elem(A, Of, Key, V) of
                 miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
@@ -810,7 +810,7 @@ of_reflect(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
     end.
 
 has_own(Fn, St, ?ENV, Site, Args, This, Token, Of, Key) ->
-    case arc_interp_prop_ffi:has_own(A, Of, Key) of
+    case arc_rt_has_ffi:has_own(A, Of, Key) of
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
         Has -> ?GO(?NEXT, Has, St)
     end.

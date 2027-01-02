@@ -859,7 +859,12 @@ fn generator_body(st: Agent, gen_h: Handle) -> GeneratorBody {
   body
 }
 
-fn set_generator_body(st: Agent, gen_h: Handle, body: GeneratorBody) -> Agent {
+/// called by name from arc_rt_generators_ffi too
+pub fn set_generator_body(
+  st: Agent,
+  gen_h: Handle,
+  body: GeneratorBody,
+) -> Agent {
   use cell <- rt_store.cell_update(st, gen_h)
   let assert SObject(..) = cell
     as "rt_async: no generator at this handle (engine invariant)"
@@ -939,7 +944,15 @@ fn iter_result_of(st: Agent, step: GenStep) -> #(Handle, Agent) {
   }
 }
 
-pub fn gen_step(st: Agent, gen_h: Handle, sent: JsVal) -> #(GenStep, Agent) {
+@external(erlang, "arc_rt_generators_ffi", "step")
+pub fn gen_step(st: Agent, gen_h: Handle, sent: JsVal) -> #(GenStep, Agent)
+
+/// called by name from arc_rt_generators_ffi
+pub fn gen_step_general(
+  st: Agent,
+  gen_h: Handle,
+  sent: JsVal,
+) -> #(GenStep, Agent) {
   case generator_body(st, gen_h) {
     BodyEnded -> #(Ends(mk_undefined()), st)
     BodyRuns -> rt_val.throw_type_error(st, "Generator is already running")

@@ -4243,13 +4243,17 @@ pub fn set_prop_strict(
   }
 }
 
+/// delete_prop, but quicker where a shape already tells what one without the name is
+@external(erlang, "arc_rt_obj_ffi", "delete_named")
+fn delete_known(st: Agent, obj: Handle, key: PropertyKey) -> #(Bool, Agent)
+
 // §13.5.1.2 strict delete throws on non-configurable
 pub fn delete_prop_strict(
   st: Agent,
   obj: Handle,
   key: PropertyKey,
 ) -> #(Bool, Agent) {
-  let #(deleted, st) = delete_prop(st, obj, key)
+  let #(deleted, st) = delete_known(st, obj, key)
   case deleted {
     True -> #(True, st)
     False ->

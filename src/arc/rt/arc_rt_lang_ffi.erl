@@ -7,6 +7,7 @@
          unpack_array/4, unpack_pair/5]).
 
 -include("arc_rt_layout.hrl").
+-include("arc_rt_arena.hrl").
 
 
 plain_iter_record(St, {?ITERATORRECORD_TAG, Iter, Next} = R) ->
@@ -247,7 +248,7 @@ is_array_iter(_) -> false.
 
 %% holes and index props go the long way
 array_iter_next(St, {?ARC_ITER, T, I, _, View} = R) when ?IS_HANDLE(T) ->
-    case arc_rt_arena_ffi:get(T, element(?AGENT_CELLS, St)) of
+    case arena_get(T, element(?AGENT_CELLS, St)) of
         {?SARGUMENTS_TAG, Items, _, _} when View =:= ?VIEW_VALUES ->
             case I < ?ITEM_COUNT(Items) of
                 true ->
@@ -324,14 +325,16 @@ array_iter_next(_, {?ARC_ITER, [{K, V} | Rows], _, _, _} = R) ->
 array_iter_next(_, {?ARC_ITER, [], _, _, _}) -> {iter_step, true, undefined, undefined};
 array_iter_next(_, _) -> iter_miss.
 
-for_of_next(St, {?ARC_ITER, _, _, _, _} = R) ->
-    case array_iter_next(St, R) of
-        {iter_step, Done, V, R2} -> {{Done, V, R2}, St};
-        {iter_pair, K, V, R2} ->
-            {Pair, St2} = arc_rt_store_ffi:new_array(St, [K, V]),
-            {{false, Pair, R2}, St2};
-        iter_miss -> 'arc@rt@lang':array_iter_next_general(St, R)
+for_of_next(St, {?ARC_ITER, T, I, _, ?VIEW_VALUES} = R) when ?IS_HANDLE(T) ->
+    case arena_get(T, element(?AGENT_CELLS, St)) of
+        {?SARRAY_TAG, Items, _} ->
+            case arc_tree_array_ffi:get_or_hole(I, Items) of
+                ?ELEMS_HOLE -> for_of_further(St, R);
+                V -> {{false, V, setelement(3, R, I + 1)}, St}
+            end;
+        _ -> for_of_further(St, R)
     end;
+for_of_next(St, {?ARC_ITER, _, _, _, _} = R) -> for_of_further(St, R);
 for_of_next(St, undefined) -> {{true, undefined, undefined}, St};
 for_of_next(St, R) ->
     case iter_step(St, R) of
@@ -355,6 +358,15 @@ for_of_next(St, R) ->
                 {{true, V}, St2} -> {{true, V, undefined}, St2};
                 {{false, V}, St2} -> {{false, V, R}, St2}
             end
+    end.
+
+for_of_further(St, R) ->
+    case array_iter_next(St, R) of
+        {iter_step, Done, V, R2} -> {{Done, V, R2}, St};
+        {iter_pair, K, V, R2} ->
+            {Pair, St2} = arc_rt_store_ffi:new_array(St, [K, V]),
+            {{false, Pair, R2}, St2};
+        iter_miss -> 'arc@rt@lang':array_iter_next_general(St, R)
     end.
 
 %% the intrinsic prototype a materialised iterator for this record would get

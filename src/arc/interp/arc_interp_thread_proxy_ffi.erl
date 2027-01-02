@@ -37,7 +37,7 @@ ask_target(Recv, St, ?ENV, N, Pc, K, Op, Operands, Target) ->
     case behind(A, Target) of
         none ->
             case element(1, K) =/= ?KEY_INDEX
-                 andalso arc_interp_prop_ffi:find_accessor(A, Target, K) of
+                 andalso arc_rt_accessors_ffi:find(A, Target, K) of
                 {accessor, {?SOME, Getter}, _} ->
                     ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv);
                 _ -> ?CORE:via(Op, Operands, ?ENV, N, Pc, c)

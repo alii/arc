@@ -53,14 +53,9 @@ call(Which, A, Token, This, [Fn | More] = Args) when ?IS_HANDLE(This), ?IS_HANDL
     end;
 call(Which, A, Token, This, [])
   when ?IS_HANDLE(This), (Which =:= array_prototype_sort orelse Which =:= array_prototype_to_sorted) ->
-    Cell = arena_get(This, ?CELLS(A)),
-    case sortable(Cell) of
-        false -> generally(A, Token, This, []);
-        Values ->
-            case arc_rt_sorting_ffi:plain(Values) of
-                {sorted, Sorted} -> arranged(Which, A, This, length(Values), Cell, Sorted);
-                {unsorted, _} -> generally(A, Token, This, [])
-            end
+    case arc_rt_array_order_ffi:by_default(A, Which, This) of
+        miss -> generally(A, Token, This, []);
+        Done -> Done
     end;
 call(_, A, Token, This, Args) -> generally(A, Token, This, Args).
 
@@ -132,7 +127,7 @@ over(Which, A, Obj, Len, Cell, {_, Closure} = Fn, _)
   when Which =:= array_prototype_sort; Which =:= array_prototype_to_sorted ->
     case Len > ?LONG_SORT andalso long_numbers(A, Closure, Cell) of
         false -> sorted(Which, A, Obj, Len, Cell, Fn);
-        InOrder -> with_items(Which, A, Obj, Cell, InOrder)
+        InOrder -> arc_rt_array_order_ffi:with_items(Which, A, Obj, Cell, InOrder)
     end.
 
 long_numbers(A, Closure, {?SARRAY_TAG, Items, _}) ->
@@ -140,48 +135,16 @@ long_numbers(A, Closure, {?SARRAY_TAG, Items, _}) ->
 long_numbers(_, _, _) -> false.
 
 sorted(Which, A, Obj, Len, Cell, {_, Closure} = Fn) ->
-    case sortable(Cell) of
+    case arc_rt_array_order_ffi:sortable(Cell) of
         false -> miss;
         [_, _ | _] = Values ->
             {Sorted, A1} = case arc_interp_sort_ffi:by(A, Closure, Values) of
                 {?SOME, InOrder} -> {InOrder, A};
                 ?NONE -> compared(A, Values, Len, Fn)
             end,
-            arranged(Which, A1, Obj, Len, Cell, Sorted);
-        Values -> arranged(Which, A, Obj, Len, Cell, Values)
+            arc_rt_array_order_ffi:arranged(Which, A1, Obj, Len, Cell, Sorted);
+        Values -> arc_rt_array_order_ffi:arranged(Which, A, Obj, Len, Cell, Values)
     end.
-
-%% what has to be put in order, or false where some are left out of that
-sortable({?SARRAY_TAG, Items, _}) ->
-    ?ITEM_COUNT(Items) =< ?MOST_ROUNDS andalso there(arc_tree_array_ffi:to_list(Items));
-sortable({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, {?ELEMS_DENSE, Items}, true}) ->
-    ?ITEM_COUNT(Items) =:= Len andalso Len =< ?MOST_ROUNDS
-        andalso there(arc_tree_array_ffi:to_list(Items));
-sortable(_) -> false.
-
-there(Values) -> all_there(Values) andalso Values.
-
-all_there([V | Vs]) when V =/= ?ELEMS_HOLE, V =/= undefined -> all_there(Vs);
-all_there(Rest) -> Rest =:= [].
-
-arranged(array_prototype_sort, #agent{cells = Cells} = A, Obj, Len, Cell, Values) ->
-    case arena_get(Obj, Cells) of
-        Cell -> with_items(array_prototype_sort, A, Obj, Cell, arc_tree_array_ffi:from_list(Values));
-        _ -> {Obj, 'arc@rt@builtins@array_sort':write_sort_result(A, Obj, Values, Len, 0)}
-    end;
-arranged(Which, A, Obj, _, Cell, Values) ->
-    with_items(Which, A, Obj, Cell, arc_tree_array_ffi:from_list(Values)).
-
-with_items(array_prototype_to_sorted, A, _, _, Items) ->
-    Proto = ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, A#agent.realm),
-    arc_rt_store_ffi:cell_new(A, {?SARRAY_TAG, Items, Proto});
-with_items(array_prototype_sort, #agent{cells = Cells} = A, Obj, Cell, Items) ->
-    Cell1 = case Cell of
-        {?SARRAY_TAG, _, Proto} -> {?SARRAY_TAG, Items, Proto};
-        {?SOBJECT_TAG, Kind, Proto, Props, _, Ext} ->
-            {?SOBJECT_TAG, Kind, Proto, Props, {?ELEMS_DENSE, Items}, Ext}
-    end,
-    {Obj, A#agent{cells = arc_rt_arena_ffi:set(Obj, Cell1, Cells)}}.
 
 this([V | _]) -> V;
 this([]) -> undefined.

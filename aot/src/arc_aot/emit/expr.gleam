@@ -1165,7 +1165,7 @@ fn emit_template_literal(parts: ast.TemplateParts(String)) -> Build(ir.Value) {
       "" -> anf.pure(a1)
       _ -> {
         use q <- anf.then(anf.str_lit(quasi))
-        anf.host("concat_loose", [a1, q])
+        anf.host("add", [a1, q])
       }
     }
   })
@@ -1241,12 +1241,7 @@ fn emit_target_get(d: scope.BindingTarget, name: String) -> Build(ir.Value) {
       case checked {
         False -> anf.pure(v)
         True -> {
-          use _ <- anf.then(
-            anf.host("tdz_check", [
-              v,
-              ir.ConstBinary(bit_array.from_string(name)),
-            ]),
-          )
+          use Nil <- anf.then(anf.tdz_check(v, name))
           anf.pure(v)
         }
       }
@@ -1665,9 +1660,7 @@ fn get_elem(
   idx: ir.Value,
   general: Build(ir.Value),
 ) -> Build(ir.Value) {
-  use v <- anf.then(anf.host("get_elem", [obj, idx]))
-  use is_miss <- anf.then(anf.let_(ir.TermTest(ir.IsAtom, v)))
-  anf.let_if(is_miss, general, anf.pure(v))
+  anf.miss_or(anf.host("get_elem", [obj, idx]), general)
 }
 
 fn set_elem(
@@ -2395,12 +2388,7 @@ fn write_slot_checked(
   v v: ir.Value,
 ) -> Build(ir.Value) {
   use cur <- anf.then(read_slot(slot, boxed))
-  use _ <- anf.then(
-    anf.host("tdz_check", [
-      cur,
-      ir.ConstBinary(bit_array.from_string(name)),
-    ]),
-  )
+  use Nil <- anf.then(anf.tdz_check(cur, name))
   write_slot(slot, boxed, v)
 }
 
