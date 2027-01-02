@@ -3,7 +3,7 @@
 -export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, memory/0, clock/0, now_ms/0]).
 -export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0]).
 -export([openssl_version/0, user/0, certificates/0]).
--export([kept_for/4, in_a_process_of_its_own/1, text/1]).
+-export([kept_for/4, in_a_process_of_its_own/1, text/1, code_name/1]).
 -export([worth_tidying/0, tidied/1]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
          homedir/0, tmpdir/0, little_endian/0, parallelism/0]).
@@ -13,6 +13,9 @@
 %% bytes go out through ports of our own, since erlang's own standard output
 %% takes text and may lose the end of it when the program halts
 start_output() ->
+    %% without erlang's terminal, one of its own functions that prints would wait
+    %% for good
+    group_leader(whereis(standard_error), self()),
     Self = self(),
     Ready = make_ref(),
     spawn(fun() ->
@@ -128,9 +131,17 @@ platform() ->
         {_, Name} -> {error, atom_to_binary(Name, utf8)}
     end.
 
+%% ENOENT for enoent. string:uppercase loads a megabyte of unicode tables
+code_name(Reason) ->
+    list_to_binary([upper(C) || C <- atom_to_list(Reason)]).
+
+upper(C) when $a =< C, C =< $z -> C - 32;
+upper(C) -> C.
+
 arch() ->
     Triple = erlang:system_info(system_architecture),
-    case hd(string:split(Triple, "-")) of
+    %% string:split loads a megabyte of unicode tables
+    case lists:takewhile(fun(C) -> C =/= $- end, Triple) of
         "aarch64" -> <<"arm64">>;
         "arm64" -> <<"arm64">>;
         "x86_64" -> <<"x64">>;
@@ -221,9 +232,11 @@ drop_trailing_slash(Dir) ->
 little_endian() -> <<1:16/native>> =:= <<1:16/little>>.
 
 parallelism() ->
-    case erlang:system_info(logical_processors_available) of
-        N when is_integer(N) -> N;
-        _ -> erlang:system_info(schedulers_online)
+    %% macos tells only how many there are
+    case [N || Of <- [logical_processors_available, logical_processors],
+               N <- [erlang:system_info(Of)], is_integer(N)] of
+        [N | _] -> N;
+        [] -> erlang:system_info(schedulers_online)
     end.
 
 %% openssl has to be in memory to say what version it is, which takes 4 MB that

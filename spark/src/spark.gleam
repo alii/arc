@@ -41,6 +41,7 @@ import spark/io.{
 }
 import spark/js
 import spark/natives
+import spark/split
 
 /// an engine plus a registry of builtin modules
 ///
@@ -1082,7 +1083,7 @@ fn import_shim(specifier: String, exports: List(String)) -> String {
 }
 
 fn dirname(path: String) -> String {
-  case string.split(path, "/") |> list.reverse {
+  case split.at_each(path, "/") |> list.reverse {
     [_file, ..rest] if rest != [] -> string.join(list.reverse(rest), "/")
     _ -> "."
   }

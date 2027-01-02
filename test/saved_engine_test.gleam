@@ -182,6 +182,34 @@ fn refused(loaded: Result(Engine(Nil), snapshot.DeserializeError)) -> Bool {
   loaded == Error(IncompatibleSnapshot)
 }
 
+pub fn code_that_has_yet_to_run_survives_being_saved_twice_test() {
+  let source =
+    "function outer(n) {
+       const inner = (a = -0, b = 1.5) => [a + n, b, 'text', 12345678901n, { k: [a, b] }.k.length];
+       class Box { #v = n; static make() { return new Box() } get v() { return this.#v } }
+       return [inner().join(), Box.make().v, 1 / (() => -0)()].join(';');
+     }
+     function fails() {
+
+       null.x;
+     }
+     function* counts() { yield 1; yield* [2, 3] }
+     var parked = counts(); parked.next();
+     0"
+  let seen = fn(eng) {
+    run(
+      eng,
+      "var at; try { fails() } catch (error) { at = error.stack.match(/fails.*?:(\\d+)/)[1] }
+       [outer(2), at, [...parked].join(), [...counts()].join()].join('|')",
+    ).0
+  }
+  let before = seen(started(source))
+  assert before == "'2,1.5,text,12345678901,2;2;-Infinity|8|2,3|1,2,3'"
+  let once = loaded(saved(started(source)))
+  assert seen(loaded(saved(once))) == before
+  assert seen(once) == before
+}
+
 @external(erlang, "rt_helpers_ffi", "in_another_process")
 fn in_another_process(work: fn() -> a) -> a
 
@@ -279,4 +307,49 @@ pub fn a_saved_engine_cut_short_is_refused_test() {
     let result: Result(Engine(Nil), _) = engine.deserialize(cut)
     assert result == Error(IncompatibleSnapshot)
   })
+}
+
+pub fn functions_inside_ones_that_have_yet_to_run_come_back_test() {
+  let source =
+    "function outer(a, b = 2, ...more) {
+       const arrow = async (x, { y } = {}) => x + a + (y ?? b);
+       function* steps(n) { for (let i = 0; i < n; i++) yield () => i + a; }
+       class Shape { #side = a; static made = 0; constructor() { Shape.made++ } get area() { return this.#side ** 2 } }
+       class Square extends Shape { get area() { return super.area + b } }
+       const deep = () => () => function named(p, q, r) { return [a, b, more.length, p, arguments.length, this.k] };
+       function sloppy() { return eval('a + b') }
+       return { arrow, steps, Square, Shape, deep, sloppy };
+     }
+     function twice() { return outer.bind(null, 5) }
+     var early = outer(1); early.deep();"
+  let after =
+    "var late = outer(3, 4, 5, 6), own = twice()(7), heard = [];
+     late.arrow(1, { y: 1 }).then(x => heard.push(x)); early.arrow(1).then(x => heard.push(x));
+     [late, early, own].map(({ arrow, steps, Square, Shape, deep, sloppy }) => [
+       arrow.name, arrow.length, steps.name, steps.length, [...steps(3)].map(f => f()).join(),
+       new Square().area, Shape.made, Square.name, deep()().name, deep()().length,
+       deep()().call({ k: 'k' }, 8, 9).join(), sloppy() ].join(' ')).join('\\n')"
+  let seen = same_after_saving(source, after)
+  assert string.contains(
+    seen,
+    "arrow 1 steps 1 3,4,5 13 1 Square named 3 3,4,2,8,2,k 7",
+  )
+  let again = fn(eng) {
+    let #(_, eng) = run(eng, after)
+    run(eng, "heard.join()").0
+  }
+  assert again(loaded(saved(loaded(saved(started(source)))))) == "'5,4'"
+}
+
+pub fn what_is_inside_a_function_waits_with_it_test() {
+  let inner =
+    list.repeat("() => { let a = 1, b = 2; return [a, b, a + b] }", 300)
+    |> string.join(", ")
+  let eng = started("function holds() { return [" <> inner <> "] }")
+  assert own_words(loaded(saved(eng))) < 2000
+  assert same_after_saving(
+      "function holds() { return [" <> inner <> "] }",
+      "holds().length + holds()[299]()[2]",
+    )
+    == "303"
 }

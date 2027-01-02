@@ -43,6 +43,8 @@ pub type FuncTemplate {
     // §15.1.5 the length property value
     length: Int,
     local_count: Int,
+    // in a saved engine's function that has yet to run, where to read its ops
+    // and lines from: see arc_rt_packed_code_ffi
     bytecode: PackedOps,
     // source line per pc, for error.stack
     lines: LineTable,
