@@ -51,6 +51,7 @@ import spark/readline
 import spark/readline_promises
 import spark/serdes
 import spark/stream
+import spark/stream_iter
 import spark/string_decoder
 import spark/structured_clone
 import spark/sys
@@ -66,6 +67,7 @@ import spark/vm
 import spark/web_streams
 import spark/worker_threads
 import spark/zlib
+import spark/zlib_iter
 
 /// every builtin spark ships
 pub fn builtins() -> List(Builtin(Nil)) {
@@ -96,6 +98,8 @@ pub fn builtins() -> List(Builtin(Nil)) {
     stream.builtin(),
     stream.promises_builtin(),
     stream.consumers_builtin(),
+    stream_iter.builtin(),
+    zlib_iter.builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
     util.types_builtin(),
