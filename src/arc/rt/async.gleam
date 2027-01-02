@@ -150,6 +150,19 @@ pub fn drain(st: Agent) -> Agent {
   finish_drain(drain_jobs(st, report_thrown))
 }
 
+/// whether a drain and a gc would both find nothing to do
+pub fn is_at_rest(st: Agent) -> Bool {
+  case st.store.meta {
+    StoreMeta(
+      waiters: [],
+      unhandled_rejections: [],
+      held_for_job: types.NothingHeld,
+      ..,
+    ) -> job_queue_pop(st.store.microtasks) == None && !rt_gc.is_wanted(st)
+    _ -> False
+  }
+}
+
 // what to do with an error no js can catch: one from a FinalizationRegistry's
 // callback, from a queued call or from a host's own job
 pub type Thrown =

@@ -295,21 +295,38 @@ versions(Modules) -> [erlang:module_loaded(M) andalso M:module_info(md5) || M <-
 %% running code makes short-lived terms without end, and a heap sized for what
 %% little it keeps would be collected every few hundred of them
 with_room(Run) ->
+    case get(?COLLECTIONS) of
+        undefined -> given_room(Run);
+        %% one within another has the room already, and only gives back what more it got
+        Outer ->
+            put(?COLLECTIONS, 0),
+            try Run()
+            after
+                case put(?COLLECTIONS, Outer) of
+                    {minor_gcs, _, Words} -> process_flag(min_heap_size, Words);
+                    _ -> ok
+                end
+            end
+    end.
+
+given_room(Run) ->
     try {process_flag(min_heap_size, ?ROOM), process_flag(min_bin_vheap_size, ?ROOM)} of
         {Words, Binaries} ->
-            process_flag(min_heap_size, max(Words, ?ROOM)),
-            Room = case get(?ROOM_FOR_BINARIES) of
+            Words > ?ROOM andalso process_flag(min_heap_size, Words),
+            case max(Binaries, case get(?ROOM_FOR_BINARIES) of
                 undefined -> ?ROOM;
                 Needed -> Needed
+            end) of
+                ?ROOM -> ok;
+                Room -> process_flag(min_bin_vheap_size, Room)
             end,
-            process_flag(min_bin_vheap_size, max(Binaries, Room)),
             %% finding out goes through every message that waits for the process, so
             %% only the first run does, and the others go by the last collection
             get(?ROOM_FOR_BINARIES) =:= undefined andalso room_for_binaries(),
-            Collections = put(?COLLECTIONS, 0),
+            put(?COLLECTIONS, 0),
             try Run()
             after
-                put(?COLLECTIONS, Collections),
+                erase(?COLLECTIONS),
                 process_flag(min_heap_size, Words),
                 process_flag(min_bin_vheap_size, Binaries)
             end
@@ -327,8 +344,8 @@ collected() ->
         N when is_integer(N) ->
             Words = process_flag(min_heap_size, ?MORE_ROOM),
             Words > ?MORE_ROOM andalso process_flag(min_heap_size, Words),
-            put(?COLLECTIONS, {minor_gcs, minor_gcs()});
-        {minor_gcs, Before} ->
+            put(?COLLECTIONS, {minor_gcs, minor_gcs(), Words});
+        {minor_gcs, Before, Words} ->
             Now = case minor_gcs() of
                 %% all had room, and this is the time to drop them
                 N when N =:= Before; N =:= Before + 1 ->
@@ -336,7 +353,7 @@ collected() ->
                     minor_gcs();
                 N -> N
             end,
-            put(?COLLECTIONS, {minor_gcs, Now})
+            put(?COLLECTIONS, {minor_gcs, Now, Words})
     end,
     nil.
 

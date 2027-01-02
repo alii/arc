@@ -427,9 +427,7 @@ pub fn maybe_collect(st: Agent) -> Agent {
     NothingHeld -> st
     HeldForJob(..) -> end_job(st)
   }
-  // one in a run leaves what was made before the run
-  let was_asked = st.store.meta.minors_since_major >= always_major
-  case is_due(st) || was_asked {
+  case is_wanted(st) {
     True -> {
       let st =
         collect_some(st, []) |> resting_code.let_go |> forget_dead_units([])
@@ -475,6 +473,12 @@ pub fn is_due(st: Agent) -> Bool {
   st.next_id >= st.gc_at
 }
 
+/// whether enough was made for a gc, or one was asked for. One in a run leaves
+/// what was made before the run, so what was asked for is still to come
+pub fn is_wanted(st: Agent) -> Bool {
+  is_due(st) || st.store.meta.minors_since_major >= always_major
+}
+
 /// a gc at the next point where one can run, and a full one before the next turn
 pub fn collect_soon(st: Agent) -> Agent {
   let store = st.store
@@ -494,12 +498,14 @@ pub fn set_threshold(st: Agent, gc_threshold: Int) -> Agent {
   )
 }
 
-pub fn hold_roots(st: Agent, held: List(JsVal)) -> #(List(Handle), Agent) {
-  let store = st.store
+/// keeps every object in `held`, which can be any term. Gives those that nothing
+/// else pins, for `release_roots`
+pub fn hold_roots(st: Agent, held: a) -> #(List(Handle), Agent) {
+  let pinned = st.store.roots.pinned
   let ids =
-    list.fold(held, [], fn(acc, v) { push_refs(v, acc) })
-    |> list.filter(fn(id) { !set.contains(store.roots.pinned, id) })
-    |> list.unique
+    push_refs(held, [])
+    |> list.filter(fn(id) { !set.contains(pinned, id) })
+  // one that is there twice is pinned and let go twice, which is as good as once
   #(ids, rt_store.pin_ids(st, ids))
 }
 
