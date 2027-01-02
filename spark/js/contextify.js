@@ -162,7 +162,7 @@ class ContextifyScript {
   // the line that made an error, if that was here
   #place(error) {
     if (typeof error?.stack !== "string") return undefined;
-    const [, name, line] = /\n {4}at (?:.* \()?(.*):(\d+)\)?/.exec(error.stack) ?? [];
+    const [, name, line] = /\n {4}at (?:.* \()?(.*?):(\d+)(?::\d+)?\)?(?:\n|$)/.exec(error.stack) ?? [];
     if (name !== this.#name) return undefined;
     return `${name}:${line}\n${this.#source.split("\n")[line - this.#firstLine]}\n`;
   }

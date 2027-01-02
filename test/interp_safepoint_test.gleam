@@ -51,7 +51,7 @@ fn empty_template() -> FuncTemplate {
     length: 0,
     local_count: 1,
     bytecode: tuple_array.from_list([]),
-    lines: line_table.from_list([]),
+    lines: line_table.none(),
     functions: tuple_array.from_list([]),
     env_descriptors: [],
     is_strict: True,

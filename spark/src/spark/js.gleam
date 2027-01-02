@@ -1227,21 +1227,20 @@ const bindings = {
       const caller = internalBinding(\"util\").getCallSites(3)[2];
       return caller && [caller.lineNumber, caller.column, caller.scriptName];
     },
-    // this engine doesn't say how far into its line a call is
     getCallSites(count) {
       const lines = new Error().stack.split(\"\\n\").slice(2);
       const sites = [];
       for (const line of lines) {
-        const [, functionName = \"\", scriptName, lineNumber = \"0\"] =
-          /^    at (?:(.*) \\()?(.*?)(?::(\\d+))?\\)?$/.exec(line) ?? [];
+        const [, functionName = \"\", scriptName, lineNumber = \"0\", column = \"1\"] =
+          /^    at (?:(.*) \\()?(.*?)(?::(\\d+))?(?::(\\d+))?\\)?$/.exec(line) ?? [];
         if (scriptName === undefined || sites.length === count) break;
         sites.push({
           functionName,
           scriptId: \"0\",
           scriptName,
           lineNumber: Number(lineNumber),
-          columnNumber: 1,
-          column: 1,
+          columnNumber: Number(column),
+          column: Number(column),
         });
       }
       return sites;
@@ -78376,7 +78375,7 @@ class ContextifyScript {
   // the line that made an error, if that was here
   #place(error) {
     if (typeof error?.stack !== \"string\") return undefined;
-    const [, name, line] = /\\n {4}at (?:.* \\()?(.*):(\\d+)\\)?/.exec(error.stack) ?? [];
+    const [, name, line] = /\\n {4}at (?:.* \\()?(.*?):(\\d+)(?::\\d+)?\\)?(?:\\n|$)/.exec(error.stack) ?? [];
     if (name !== this.#name) return undefined;
     return `${name}:${line}\\n${this.#source.split(\"\\n\")[line - this.#firstLine]}\\n`;
   }

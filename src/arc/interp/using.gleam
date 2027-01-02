@@ -86,7 +86,7 @@ fn sync_fallback_template() -> FuncTemplate {
       PushConst(mk_undefined()),
       Return,
     ]),
-    lines: line_table.from_list([0, 0, 0, 0, 0, 0]),
+    lines: line_table.none(),
     functions: tuple_array.from_list([]),
     env_descriptors: [0, 1],
     is_strict: True,

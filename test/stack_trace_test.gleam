@@ -5,6 +5,8 @@ import arc/rt/builtins as rt_builtins
 import arc/rt/call.{NormalCompletion, ThrowCompletion}
 import arc/rt/inspect as rt_inspect
 import arc/rt/types.{type JsVal, KStr, classify}
+import gleam/int
+import gleam/list
 import gleam/string
 import rt_helpers
 
@@ -58,9 +60,75 @@ pub fn nested_frames_have_lines_test() {
     <> "try { outer(); } catch (e) { e.stack }"
   let s = eval_string(src)
   assert string.starts_with(s, "Error: boom")
-  assert string.contains(s, "at inner (script:1)")
-  assert string.contains(s, "at outer (script:2)")
-  assert string.contains(s, "at script:3")
+  assert string.contains(s, "at inner (script:1:26)")
+  assert string.contains(s, "at outer (script:2:20)")
+  assert string.contains(s, "at script:3:7")
+}
+
+// each piece of code throws, and | is before where V8 says that it did
+pub fn errors_say_where_in_the_line_they_came_from_test() {
+  [
+    "u.|b",
+    "o.u.|b.c",
+    "u|[k]",
+    "o.u |[ k ]",
+    "o.|nope(1)",
+    "o[k]|(1)",
+    "(k)|(1)",
+    "|k(1)",
+    "o\n  .f\n  .|nope(1,\n  2)",
+    "u.x |= 5",
+    "u[k] |= 5",
+    "|notThere",
+    "|notThere()",
+    "typeof u.|x",
+    "const { |a } = u",
+    "const { a: { |b } } = o",
+    "const [a] = |u",
+    "for (const a of |1) ;",
+    "for (const a of o.u.|x) ;",
+    "|new k(1)",
+    "1, |new o.nope(1)",
+    "1n |+ 1",
+    "1n\n  /* a comment */ |+ 1",
+    "2 + 3 |* 1n",
+    "|-Symbol()",
+    "`a${|Symbol()}`",
+    "1 |in k",
+    "k |instanceof u",
+    "[...|u]",
+    "class A extends |k {}",
+    "const c = 1; c |= 2",
+    "k|`a`",
+    "o.nope|`a`",
+    "o.nope?.a.b(1, 2) ?? o.u.|c",
+    "switch (1) { case u.|x: }",
+    "if (1) { while (u.|x) ; }",
+    "throw u.|x",
+    "return [1].map((x) =>\n  |k(x))",
+    "'漢', '🌐', u.|x",
+  ]
+  |> list.each(fn(case_) {
+    let assert Ok(#(before, after)) = string.split_once(case_, "|")
+    let lines = string.split(before, "\n")
+    let assert Ok(last) = list.last(lines)
+    let column = case lines {
+      [_] -> string.length("(() => { ")
+      _ -> 0
+    }
+    // one of the characters before a mark takes two units
+    let wide = list.length(string.split(last, "🌐")) - 1
+    let place =
+      int.to_string(list.length(lines) + 1)
+      <> ":"
+      <> int.to_string(column + string.length(last) + wide + 1)
+    let source =
+      "const u = undefined, k = 'zz', o = { u, f() {} }; try {\n(() => { "
+      <> before
+      <> after
+      <> " })(); } catch (e) { e.stack.split('\\n')[1].trim() }"
+    assert #(case_, eval_string(source)) == #(case_, "at script:" <> place)
+  })
 }
 
 pub fn prologue_frame_does_not_inherit_caller_line_test() {
@@ -77,11 +145,10 @@ pub fn prologue_frame_does_not_inherit_caller_line_test() {
   let sync = run("function f(a = g()) {}", "f")
   let gen = run("function* gen(a = g()) {}", "gen")
   let af = run("async function af(a = g()) {}", "af")
-  assert string.contains(sync, "at f (script)\n")
-  assert string.contains(gen, "at gen (script)\n")
-  assert string.contains(af, "at af (script)\n")
-  assert !string.contains(af, "at af (script:4)")
-  assert string.contains(af, "at script:4")
+  assert string.contains(sync, "at f (script:2:16)\n")
+  assert string.contains(gen, "at gen (script:2:19)\n")
+  assert string.contains(af, "at af (script:2:23)\n")
+  assert string.contains(af, "at script:4:1")
 }
 
 pub fn stack_is_non_enumerable_test() {
@@ -151,7 +218,7 @@ pub fn stack_shows_the_error_as_it_was_made_test() {
        e.name = 'Other'; e.message = 'second'; Error.stackTraceLimit = 0;
        e.stack.split('\\n').slice(0, 2).join('|')",
     )
-    == "Error: first|    at make (script:1)"
+    == "Error: first|    at make (script:1:26)"
   assert eval_string(
       "class MyError extends Error { constructor(m) { super(m); this.name = 'MyError' } }
        MyError.prototype.name = 'Named';

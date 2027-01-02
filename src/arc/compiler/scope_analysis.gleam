@@ -103,6 +103,7 @@ pub fn forget_inside(
       top_lex: opts.top_lex,
       linker_seeded_exports: opts.linker_seeded_exports,
       inherited_with_stack: opts.with_stack,
+      places: builder.places,
     )
   let #(refs, writes, try_writes) =
     scope_builder.recorded_since(builder, before)
@@ -226,6 +227,7 @@ pub fn finalize(builder: ScopeBuilder, opts: AnalyzeOpts) -> ScopeTree {
       top_lex: opts.top_lex,
       linker_seeded_exports: opts.linker_seeded_exports,
       inherited_with_stack: opts.with_stack,
+      places: builder.places,
     )
   analyze_captures(
     tree,

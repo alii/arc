@@ -56,7 +56,7 @@
                       birth}).
 -record(suspended_frame, {template, pc, locals, stack, try_stack, eval_env, parked, call_args,
                           realm, unit_id}).
--record(frame_info, {name, unit_id, line}).
+-record(frame_info, {name, unit_id, pc, lines}).
 
 %% limits.max_call_depth
 -define(MAX_CALL_DEPTH, 10000).
@@ -81,12 +81,11 @@
 %% added to any of those in §15.10 tail position, where the frame may allow it
 -define(KEEP_NOTHING, 4).
 
-%% a call site is {N, Pc1, Line, Mode}: one argument to hand along in place of
-%% four, when most ways a call can go look at no more than N
+%% a call site is {N, Pc1, Mode}: one argument to hand along in place of three,
+%% when most ways a call can go look at no more than N
 -define(NEXT, (element(1, Site))).
 -define(PC1, (element(2, Site))).
--define(AT_LINE, (element(3, Site))).
--define(MODE, (element(4, Site))).
+-define(MODE, (element(3, Site))).
 
 -define(CORE, arc_interp_thread_ffi).
 -define(ARITH, arc_interp_thread_arith_ffi).
@@ -269,8 +268,8 @@
 -define(IS_OP(N), is_function(N, 18)).
 -define(IS_PLACE(I), is_integer(I), I >= ?IN_R0, I =< 16#FFFFFF).
 -define(IS_SITE(Site),
-        tuple_size(Site) =:= 4, is_integer(element(4, Site)), element(4, Site) >= 0,
-        element(4, Site) =< ?KEEP_NOTHING + ?KEEP_ALL_REGS).
+        tuple_size(Site) =:= 3, is_integer(element(3, Site)), element(3, Site) >= 0,
+        element(3, Site) =< ?KEEP_NOTHING + ?KEEP_ALL_REGS).
 
 %% a literal position in a tuple of known size is a copy, not a bif call
 -define(AT1(Tuple, V), 1 -> setelement(1, Tuple, V)).

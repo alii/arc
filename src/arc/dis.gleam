@@ -1,5 +1,6 @@
 import arc/bytecode/opcode.{type Op}
 import arc/internal/tuple_array.{type TupleArray}
+import arc/parser/places.{type Place}
 import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/types.{type JsVal}
 import arc/rt/val as rt_val
@@ -19,13 +20,13 @@ fn render(template: FuncTemplate, label: String, path: String) -> List(String) {
   let width = pc_width(list.length(ops))
 
   let #(_, code) =
-    list.index_fold(ops, #(0, []), fn(acc, op, index) {
+    list.index_fold(ops, #(places.nowhere, []), fn(acc, op, index) {
       let pc = index + 1
-      let #(prev_line, rows) = acc
+      let #(previous, rows) = acc
       let row = format_op(pc, width, op, template)
-      case bytecode.line_at(template, pc) {
-        line if line == prev_line -> #(line, [row, ..rows])
-        line -> #(line, [row, line_marker(width, line), ..rows])
+      case bytecode.place_at(template, pc) {
+        place if place == previous -> #(place, [row, ..rows])
+        place -> #(place, [row, place_marker(width, place), ..rows])
       }
     })
   let code = list.reverse(code)
@@ -95,8 +96,15 @@ fn flags(template: FuncTemplate) -> String {
   }
 }
 
-fn line_marker(width: Int, line: Int) -> String {
-  "  " <> string.repeat(" ", width) <> "  .line " <> int.to_string(line)
+fn place_marker(width: Int, place: Place) -> String {
+  "  "
+  <> string.repeat(" ", width)
+  <> "  .line "
+  <> int.to_string(places.line(place))
+  <> case places.column(place) {
+    0 -> ""
+    column -> ":" <> int.to_string(column)
+  }
 }
 
 fn format_op(pc: Int, width: Int, op: Op, template: FuncTemplate) -> String {

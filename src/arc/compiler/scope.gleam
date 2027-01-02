@@ -1,6 +1,7 @@
 import arc/bytecode/lexical.{
   type LexicalRef, type LexicalRefs, type LexicalSlots,
 }
+import arc/parser/places.{type Places}
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -126,6 +127,7 @@ pub type FnSource {
     // where its text ends; 0 until its parse has got there
     end: Int,
     line: Int,
+    column: Int,
     form: FnForm,
     strict: Bool,
     // written inside a class body, whose #names it may use
@@ -170,6 +172,8 @@ pub type ScopeTree {
     linker_seeded_exports: Set(String),
     // direct eval caller's with holders as root slots, innermost first
     inherited_with_stack: List(Int),
+    // of the text that every span points into
+    places: Places,
   )
 }
 

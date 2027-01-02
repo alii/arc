@@ -269,7 +269,7 @@ pub fn bytecode_throw_through_native_frame_test() {
     <> "var r; try { [1, 2, 3].map(cb) } catch (e) { r = e.message + '|' + e.stack.split('\\n')[1].trim() }\n"
     <> "r"
   let #(v, st) = eval(src)
-  assert as_string(st, v, src) == "cb 2|at cb (script:1)"
+  assert as_string(st, v, src) == "cb 2|at cb (script:1:37)"
   assert st.frames == []
   assert st.call_depth == 0
   assert eval_string(
@@ -400,9 +400,9 @@ pub fn nested_frames_have_lines_test() {
     <> "try { outer(); } catch (e) { e.stack }"
   let s = eval_string(src)
   assert string.starts_with(s, "Error: boom")
-  assert string.contains(s, "at inner (script:1)")
-  assert string.contains(s, "at outer (script:2)")
-  assert string.contains(s, "at script:3")
+  assert string.contains(s, "at inner (script:1:26)")
+  assert string.contains(s, "at outer (script:2:20)")
+  assert string.contains(s, "at script:3:7")
   let assert [_, f1, f2, f3] = string.split(s, "\n")
   assert string.contains(f1, "inner")
   assert string.contains(f2, "outer")
@@ -417,12 +417,12 @@ pub fn interpreter_originated_errors_have_frames_test() {
     <> "try { f() } catch (e) { e.stack }"
   let s = eval_string(src)
   assert string.starts_with(s, "ReferenceError")
-  assert string.contains(s, "at f (script:2)")
+  assert string.contains(s, "at f (script:2:10)")
   assert string.contains(s, "at script:4")
   let src2 = "function g() {\n  (0)();\n}\ntry { g() } catch (e) { e.stack }"
   let s2 = eval_string(src2)
   assert string.starts_with(s2, "TypeError")
-  assert string.contains(s2, "at g (script:2)")
+  assert string.contains(s2, "at g (script:2:6)")
 }
 
 pub fn frames_through_native_reentry_test() {
@@ -433,9 +433,9 @@ pub fn frames_through_native_reentry_test() {
     <> "function run() { return [1].map(cb)[0] }\n"
     <> "run()"
   let s = eval_string(src)
-  assert string.contains(s, "at cb (script:2)")
-  assert string.contains(s, "at run (script:4)")
-  assert string.contains(s, "at script:5")
+  assert string.contains(s, "at cb (script:2:10)")
+  assert string.contains(s, "at run (script:4:29)")
+  assert string.contains(s, "at script:5:1")
 }
 
 pub fn caller_line_restored_after_return_test() {

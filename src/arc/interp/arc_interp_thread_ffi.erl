@@ -10,7 +10,7 @@
 -compile({inline, [reg/2, made_room/18]}).
 
 %% what building needs of the function. pcs is the table's
--record(cx, {ops, lines, pcs, regs, keys, template, returns, shapes, fields, draft, hints,
+-record(cx, {ops, pcs, regs, keys, template, returns, shapes, fields, draft, hints,
              here}).
 
 -define(DRAFT_RUNS, 8).
@@ -539,8 +539,8 @@ put_hint(Pc, X) ->
         Hint -> Hint
     end.
 
-cx(A, #func_template{bytecode = Ops, lines = Lines, regs = Regs} = Template, Pcs, Keys) ->
-    #cx{ops = Ops, lines = Lines, pcs = Pcs, regs = Regs, keys = Keys, template = Template,
+cx(A, #func_template{bytecode = Ops, regs = Regs} = Template, Pcs, Keys) ->
+    #cx{ops = Ops, pcs = Pcs, regs = Regs, keys = Keys, template = Template,
         returns = returns(Template), shapes = (A#agent.store)#store.shapes, fields = none,
         draft = false, hints = #{}, here = 0}.
 
@@ -962,16 +962,15 @@ store_top(?IN_R7, N) when ?IS_OP(N) ->
     ?FN -> N(T, St, F, L, A, ?NEAR, C, R0, R1, R2, R3, R4, R5, R6, T) end;
 store_top(D, N) -> ?FN -> put_local(T, St, ?ENV, N, D, T) end.
 
-%% the line and mode of a call at Pc
-site(N, Pc, #cx{lines = Lines, regs = Regs} = X) ->
+site(N, Pc, #cx{regs = Regs} = X) ->
     Keep = case Regs of
         no_regs -> ?KEEP_PLAIN;
         _ when ?FEW(Regs) -> ?KEEP_REGS;
         _ -> ?KEEP_ALL_REGS
     end,
     case in_tail_position(Pc, X) of
-        true -> {N, Pc + 1, arc_line_table_ffi:at(Pc, Lines), Keep + ?KEEP_NOTHING};
-        false -> {N, Pc + 1, arc_line_table_ffi:at(Pc, Lines), Keep}
+        true -> {N, Pc + 1, Keep + ?KEEP_NOTHING};
+        false -> {N, Pc + 1, Keep}
     end.
 
 in_tail_position(Pc, #cx{ops = Ops, template = Template}) ->

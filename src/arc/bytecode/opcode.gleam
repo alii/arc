@@ -1,5 +1,6 @@
 import arc/bytecode/binop
 import arc/bytecode/key.{type PropertyKey}
+import arc/bytecode/line_table
 import arc/rt/wire.{type JsVal}
 import gleam/int
 import gleam/list
@@ -372,8 +373,9 @@ pub type IterView {
 pub type IrOp {
   IrFinal(op: Op)
 
-  // no pc slot; assemble records it in functemplate.lines
-  IrLine(line: Int)
+  // no pc slot: where in the source the ops since the last one came from. It
+  // comes after them so that it doesn't get between ops that fuse
+  IrLine(mark: line_table.Mark)
 
   // no pc slot
   IrLabel(id: LabelId)

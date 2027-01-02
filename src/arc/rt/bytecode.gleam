@@ -5,6 +5,7 @@ import arc/bytecode/lexical.{
 import arc/bytecode/line_table.{type LineTable}
 import arc/bytecode/opcode.{type Op, type Pc, type TryKind}
 import arc/internal/tuple_array.{type TupleArray}
+import arc/parser/places.{type Place}
 import arc/rt/wire.{type JsVal}
 import gleam/int
 import gleam/list
@@ -255,7 +256,7 @@ pub fn flags(
   }
 }
 
-pub fn line_at(template: FuncTemplate, pc: Int) -> Int {
+pub fn place_at(template: FuncTemplate, pc: Int) -> Place {
   line_table.at(pc, template.lines)
 }
 

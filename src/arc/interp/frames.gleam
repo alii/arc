@@ -3,6 +3,7 @@ import arc/interp/state.{
   type Frame, Direct, Outermost, SavedAllRegs, SavedCont, SavedFrame, SavedRegs,
   SavedThread,
 }
+import arc/parser/places.{type Place}
 import arc/rt/bytecode.{type FuncTemplate, type SuspendedFrame}
 import arc/rt/types.{type Agent, type FrameInfo, Agent, FrameInfo, Unlisted}
 import gleam/int
@@ -16,9 +17,14 @@ const all_frames = 1_000_000
 pub fn frame_info_at(
   template: FuncTemplate,
   unit_id: Int,
-  line: Int,
+  pc: Int,
 ) -> FrameInfo {
-  FrameInfo(name: option.unwrap(template.name, ""), unit_id:, line:)
+  FrameInfo(
+    name: option.unwrap(template.name, ""),
+    unit_id:,
+    pc:,
+    lines: template.lines,
+  )
 }
 
 // doesn't bump the depth because the caller already counted it
@@ -40,50 +46,57 @@ pub fn pop_frame_info(agent: Agent) -> Agent {
 /// the innermost call, listed already, turns out to be of `template`
 pub fn name_top(agent: Agent, template: FuncTemplate) -> Agent {
   case agent.frames {
-    [FrameInfo(unit_id:, line:, ..), ..rest] ->
-      Agent(..agent, frames: [frame_info_at(template, unit_id, line), ..rest])
+    [FrameInfo(unit_id:, ..), ..rest] ->
+      Agent(..agent, frames: [frame_info_at(template, unit_id, 0), ..rest])
     [Unlisted(..), ..] | [] -> agent
   }
 }
 
-/// the line of the await or yield that a frame waits at
-pub fn suspended_line(frame: SuspendedFrame) -> Int {
+/// where the await or yield is that a frame waits at
+pub fn suspended_place(frame: SuspendedFrame) -> Place {
   line_table.at(frame.pc - 1, frame.template.lines)
 }
 
 // catch frames and call_depth up with the calls threaded code made
 pub fn sync(frame: Frame, agent: Agent, pc: Int) -> Agent {
   let depth = frame.depth
-  let line = line_table.at(pc, frame.func.lines)
   case depth - agent.call_depth {
     0 ->
       case agent.frames {
-        [FrameInfo(line: l, ..), ..] if l == line -> agent
-        frames -> Agent(..agent, frames: set_top_line(frames, line))
+        [FrameInfo(pc: at, ..), ..] if at == pc -> agent
+        frames -> Agent(..agent, frames: set_top(frames, frame.func, pc))
       }
     behind if behind < 0 ->
       Agent(
         ..agent,
         call_depth: depth,
-        frames: set_top_line(agent.frames, line),
+        frames: set_top(agent.frames, frame.func, pc),
       )
     behind ->
       Agent(
         ..agent,
         call_depth: depth,
-        frames: pending_frames(agent.frames, frame, line, behind, all_frames),
+        frames: pending_frames(agent.frames, frame, pc, behind, all_frames),
       )
   }
 }
 
-pub fn set_top_line(frames: List(FrameInfo), line: Int) -> List(FrameInfo) {
+/// the innermost call, one of `template`, is at `pc` now
+pub fn set_top(
+  frames: List(FrameInfo),
+  template: FuncTemplate,
+  pc: Int,
+) -> List(FrameInfo) {
   case frames {
-    [FrameInfo(line: l, ..), ..] if l == line -> frames
-    [FrameInfo(..) as top, ..rest] -> [FrameInfo(..top, line:), ..rest]
-    [Unlisted(innermost:, pc:, behind:), ..rest] ->
-      listed(rest, running(innermost), pc, behind, all_frames)
-      |> set_top_line(line)
-    [] -> [FrameInfo(name: "", unit_id: no_unit, line:)]
+    [FrameInfo(pc: at, ..), ..] if at == pc -> frames
+    [FrameInfo(..) as top, ..rest] -> [
+      FrameInfo(..top, pc:, lines: template.lines),
+      ..rest
+    ]
+    [Unlisted(innermost:, pc: at, behind:), ..rest] ->
+      listed(rest, running(innermost), at, behind, all_frames)
+      |> set_top(template, pc)
+    [] -> [FrameInfo(name: "", unit_id: no_unit, pc:, lines: template.lines)]
   }
 }
 
@@ -107,38 +120,31 @@ pub fn listed(
   behind: Int,
   wanted: Int,
 ) -> List(FrameInfo) {
-  let line = line_table.at(pc, innermost.func.lines)
-  pending_frames(below, innermost, line, behind, wanted)
+  pending_frames(below, innermost, pc, behind, wanted)
 }
 
 fn pending_frames(
   frames: List(FrameInfo),
   frame: Frame,
-  line: Int,
+  pc: Int,
   behind: Int,
   wanted: Int,
 ) -> List(FrameInfo) {
   case behind, frame.return_to {
     _, _ if wanted <= 0 -> []
-    _, _ if behind <= 0 -> set_top_line(frames, line)
+    _, _ if behind <= 0 -> set_top(frames, frame.func, pc)
     _, Outermost | _, Direct -> [
-      frame_info_at(frame.func, frame.unit_id, line),
+      frame_info_at(frame.func, frame.unit_id, pc),
       ..frames
     ]
-    _, SavedFrame(caller:, pc:, ..)
-    | _, SavedThread(caller:, pc:, ..)
-    | _, SavedRegs(caller:, pc:, ..)
-    | _, SavedAllRegs(caller:, pc:, ..)
-    | _, SavedCont(caller:, pc:, ..)
+    _, SavedFrame(caller:, pc: after, ..)
+    | _, SavedThread(caller:, pc: after, ..)
+    | _, SavedRegs(caller:, pc: after, ..)
+    | _, SavedAllRegs(caller:, pc: after, ..)
+    | _, SavedCont(caller:, pc: after, ..)
     -> [
-      frame_info_at(frame.func, frame.unit_id, line),
-      ..pending_frames(
-        frames,
-        caller,
-        line_table.at(pc - 1, caller.func.lines),
-        behind - 1,
-        wanted - 1,
-      )
+      frame_info_at(frame.func, frame.unit_id, pc),
+      ..pending_frames(frames, caller, after - 1, behind - 1, wanted - 1)
     ]
   }
 }

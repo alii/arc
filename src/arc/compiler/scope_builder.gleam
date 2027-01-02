@@ -8,6 +8,7 @@ import arc/compiler/scope.{
   FnNameBinding, Function, LetBinding, Module, ParamBinding, Script, VarBinding,
   With, is_function_kind, param_shim, root_scope_id, with_object_name,
 }
+import arc/parser/places.{type Places}
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -159,6 +160,7 @@ pub type ScopeBuilder {
     own_lexical_refs: Dict(ScopeId, LexicalRefs),
     // the text every offset in here points into
     source: BitArray,
+    places: Places,
     // how many direct evals have been seen
     eval_marks: Int,
     // some function was left for its first call
@@ -166,7 +168,11 @@ pub type ScopeBuilder {
   )
 }
 
-pub fn init(root_kind: ScopeKind, source: BitArray) -> ScopeBuilder {
+pub fn init(
+  root_kind: ScopeKind,
+  source: BitArray,
+  places: Places,
+) -> ScopeBuilder {
   let root =
     new_raw_scope(
       root_scope_id,
@@ -193,6 +199,7 @@ pub fn init(root_kind: ScopeKind, source: BitArray) -> ScopeBuilder {
     try_assign_count: 0,
     own_lexical_refs: dict.new(),
     source:,
+    places:,
     eval_marks: 0,
     any_waits: False,
   )

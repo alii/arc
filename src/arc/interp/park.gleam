@@ -1,4 +1,3 @@
-import arc/bytecode/line_table
 import arc/interp/frames
 import arc/interp/kernel
 import arc/interp/state.{type State, Frame, Outermost, State}
@@ -43,11 +42,11 @@ pub fn unpark_with(
     realm: _,
     unit_id:,
   ) = frame
-  let line = line_table.at(pc, template.lines)
   // callers push this frame first
   let agent = case agent.frames {
-    [FrameInfo(line: l, ..), ..] if l == line -> agent
-    [_, ..] -> Agent(..agent, frames: frames.set_top_line(agent.frames, line))
+    [FrameInfo(pc: at, ..), ..] if at == pc -> agent
+    [_, ..] ->
+      Agent(..agent, frames: frames.set_top(agent.frames, template, pc))
     [] -> agent
   }
   State(

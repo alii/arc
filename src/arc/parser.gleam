@@ -60,6 +60,7 @@ import arc/parser/error.{
 }
 import arc/parser/lexer
 import arc/parser/number
+import arc/parser/places.{type Places}
 import arc/parser/regex
 import arc/parser/token.{
   type Token, type TokenKind, AmpersandAmpersandEqual, AmpersandEqual, Arrow, As,
@@ -328,11 +329,18 @@ fn init_parser(
   mode: ParseMode,
   cont: fn(Parser) -> Result(a, ParseError),
 ) -> Result(a, ParseError) {
-  cont(parser_at(bit_array.from_string(source), mode, 0, 1))
+  let bytes = bit_array.from_string(source)
+  cont(parser_at(bytes, mode, 0, 1, places.whole(bytes)))
 }
 
 // a parser whose first token is the one at pos, which is on this line
-fn parser_at(bytes: BitArray, mode: ParseMode, pos: Int, line: Int) -> Parser {
+fn parser_at(
+  bytes: BitArray,
+  mode: ParseMode,
+  pos: Int,
+  line: Int,
+  places: Places,
+) -> Parser {
   let #(source_kind, code_kind) = case mode {
     Module -> #(lexer.ModuleSource, scope.Module)
     Script -> #(lexer.ScriptSource, scope.Script)
@@ -384,7 +392,7 @@ fn parser_at(bytes: BitArray, mode: ParseMode, pos: Int, line: Int) -> Parser {
     export_local_refs: [],
     import_bindings: set.new(),
     last_expr_name: None,
-    scopes: scope_builder.init(code_kind, bytes),
+    scopes: scope_builder.init(code_kind, bytes, places),
     waiting: NoneWait,
     called_now_at: -1,
   ))
@@ -400,7 +408,9 @@ pub fn parse_function_at(
   // leave the plain functions inside it for their first calls
   lazy lazy: Bool,
 ) -> Result(#(ast.FunctionLiteral, scope_builder.ScopeBuilder), ParseError) {
-  let p = parser_at(bytes, mode, source.start, source.line)
+  let scope.FnSource(start:, end:, line:, column:, ..) = source
+  let places = places.part(bytes, from: start, to: end, line:, column:)
+  let p = parser_at(bytes, mode, start, line, places)
   let p =
     Parser(
       ..p,
@@ -579,6 +589,7 @@ fn note_fn_source(inner: Parser, outer: Parser, form: scope.FnForm) -> Parser {
       start: pos_of(outer),
       end: 0,
       line: line_of(outer),
+      column: places.at(outer.scopes.places, pos_of(outer)) |> places.column,
       form:,
       strict: outer.ctx.strict,
       in_class: outer.class_body_depth > 0,

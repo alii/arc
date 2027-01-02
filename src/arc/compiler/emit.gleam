@@ -2,6 +2,7 @@ import arc/bytecode/binop
 import arc/bytecode/key
 import arc/bytecode/lazy.{LazyFunction}
 import arc/bytecode/lexical
+import arc/bytecode/line_table.{type Mark, After, Line, Offset}
 import arc/bytecode/opcode.{
   type IrOp, type LabelId, CatchOnly, Finally, IrAsyncYieldStarResume, IrBinOp,
   IrDefineAccessor, IrDefineField, IrDefineMethod, IrDeleteField, IrFinal,
@@ -134,8 +135,6 @@ type Emitter {
     free_ref_slots: List(Int),
     // let slots already initialized, others get tdz-checked stores
     initialized: Set(Int),
-    // 0 when unknown, reset at every label
-    line: Int,
     // child function scope ids in emission order, popped by compile_function_body
     child_fn_cursor: List(ScopeId),
     // the child each kind of lazy function shares
@@ -427,34 +426,18 @@ fn emit_using_prelude(e: Emitter, slots: UsingSlots) -> Emitter {
   }
 }
 
-// each disposer registers right after its init; one IrLine per statement
+// each disposer registers right after its init
 fn emit_using_body(
   e: Emitter,
   items: List(UsingItem),
 ) -> Result(Emitter, EmitError) {
-  use #(_last_line, e) <- result.map(
-    list.try_fold(items, #(0, e), fn(acc, item) {
-      let #(last_line, e) = acc
-      case item {
-        ResourceItem(resource:) -> {
-          let e = case resource.line == last_line {
-            True -> e
-            False -> set_line(e, resource.line)
-          }
-          use e <- result.map(emit_using_resource(e, resource))
-          #(resource.line, e)
-        }
-        PlainItem(located) -> {
-          use e <- result.map(emit_stmt(
-            set_line(e, located.line),
-            located.statement,
-          ))
-          #(0, e)
-        }
-      }
-    }),
-  )
-  e
+  use e, item <- list.try_fold(items, e)
+  case item {
+    ResourceItem(resource:) ->
+      emit_using_resource(e, resource)
+      |> result.map(mark_line(_, resource.line))
+    PlainItem(located) -> emit_located(e, located, emit_stmt)
+  }
 }
 
 fn emit_using_resource(
@@ -908,7 +891,6 @@ fn new_emitter(tree: scope.ScopeTree, fn_id: ScopeId) -> Emitter {
     completion_var: None,
     free_ref_slots: [],
     initialized: set.new(),
-    line: 0,
   )
 }
 
@@ -1286,10 +1268,7 @@ fn init_lex(e: Emitter, name: String) -> Emitter {
 }
 
 fn emit_ir(e: Emitter, op: IrOp) -> Emitter {
-  case op {
-    IrLabel(_) -> Emitter(..e, code: [op, ..e.code], line: 0)
-    _ -> Emitter(..e, code: [op, ..e.code])
-  }
+  Emitter(..e, code: [op, ..e.code])
 }
 
 fn emit_op(e: Emitter, op: opcode.Op) -> Emitter {
@@ -2161,17 +2140,114 @@ fn emit_stmt_tail_completion(
   emit_scratch_get(e, slot)
 }
 
-// line 0 marks synthetic statements, no IrLine
-fn set_line(e: Emitter, line: Int) -> Emitter {
-  case line == 0 || line == e.line {
-    True -> e
-    False ->
-      case e.code {
-        // replace an immediately preceding marker instead of stacking
-        [opcode.IrLine(_), ..rest] ->
-          Emitter(..e, code: [opcode.IrLine(line), ..rest], line:)
-        _ -> Emitter(..emit_ir(e, opcode.IrLine(line)), line:)
-      }
+// the ops since the last mark came from here
+fn mark(e: Emitter, place: Mark) -> Emitter {
+  Emitter(..e, code: [opcode.IrLine(place), ..e.code])
+}
+
+fn mark_expr(e: Emitter, expr: ast.Expression) -> Emitter {
+  mark(e, Offset(ast.span_start(expr.span)))
+}
+
+// what an expression does itself is marked where V8 has it: a property at its
+// name, an operator and a call of no name at their sign, all else at its start
+fn mark_of(expr: ast.Expression) -> Option(Mark) {
+  case expr {
+    ast.MemberExpression(_, _, ast.Dot(span:, ..))
+    | ast.OptionalMemberExpression(_, _, ast.Dot(span:, ..)) ->
+      Some(Offset(ast.span_start(span)))
+    ast.MemberExpression(_, object, ast.Bracket(_))
+    | ast.OptionalMemberExpression(_, object, ast.Bracket(_)) ->
+      Some(After(ast.span_end(object.span)))
+    ast.CallExpression(_, callee, _)
+    | ast.OptionalCallExpression(_, callee, _) -> Some(mark_of_call(callee))
+    ast.BinaryExpression(left:, ..) -> Some(After(ast.span_end(left.span)))
+    ast.AssignmentExpression(left:, ..) -> Some(After(ast.span_end(left.span)))
+    ast.TaggedTemplateExpression(tag:, ..) ->
+      Some(After(ast.span_end(tag.span)))
+    ast.UnaryExpression(span, ast.Delete, argument) ->
+      mark_of(argument) |> option.or(Some(Offset(ast.span_start(span))))
+    ast.UnaryExpression(span, ..)
+    | ast.UpdateExpression(span, ..)
+    | ast.NewExpression(span, ..)
+    | ast.YieldExpression(span, ..)
+    | ast.AwaitExpression(span, ..)
+    | ast.ImportExpression(span, ..) -> Some(Offset(ast.span_start(span)))
+    _ -> None
+  }
+}
+
+fn mark_of_call(callee: ast.Expression) -> Mark {
+  case callee {
+    ast.MemberExpression(_, _, ast.Dot(span:, ..))
+    | ast.OptionalMemberExpression(_, _, ast.Dot(span:, ..))
+    | ast.Identifier(span:, ..)
+    | ast.SuperExpression(span:) -> Offset(ast.span_start(span))
+    _ -> After(ast.span_end(callee.span))
+  }
+}
+
+// a destructured property is marked where its value goes
+fn mark_of_prop(prop: ast.PatternProperty) -> Option(Mark) {
+  case prop {
+    ast.PatternProperty(key:, value:, ..) ->
+      mark_of_pattern(value)
+      |> option.or(Some(Offset(ast.span_start(ast.property_name_span(key)))))
+    ast.RestProperty(span:, ..) -> Some(Offset(ast.span_start(span)))
+  }
+}
+
+fn mark_of_pattern(pattern: ast.Pattern) -> Option(Mark) {
+  case pattern {
+    ast.IdentifierPattern(span:, ..) -> Some(Offset(ast.span_start(span)))
+    ast.AssignmentPattern(left: target, ..) | ast.RestElement(target) ->
+      mark_of_pattern(target)
+    ast.ObjectPattern([prop, ..]) -> mark_of_prop(prop)
+    ast.ArrayPattern([Some(element), ..]) -> mark_of_pattern(element)
+    ast.ObjectPattern([]) | ast.ArrayPattern(_) -> None
+  }
+}
+
+fn mark_of_assigned_prop(prop: ast.Property) -> Option(Mark) {
+  case prop {
+    ast.InitProperty(value: target, ..) | ast.SpreadProperty(target) ->
+      Some(Offset(ast.span_start(target.span)))
+    ast.AccessorProperty(..) | ast.MethodProperty(..) -> None
+  }
+}
+
+fn place(e: Emitter, expr: ast.Expression) -> Emitter {
+  mark_maybe(e, mark_of(expr))
+}
+
+fn mark_maybe(e: Emitter, place: Option(Mark)) -> Emitter {
+  case place {
+    Some(place) -> mark(e, place)
+    None -> e
+  }
+}
+
+// a statement ends with a mark for what in it has none of its own
+fn emit_located(
+  e: Emitter,
+  located: ast.StmtWithLine,
+  emit: fn(Emitter, ast.Statement) -> Result(Emitter, EmitError),
+) -> Result(Emitter, EmitError) {
+  use e <- result.map(emit(e, located.statement))
+  case located.statement {
+    ast.ExpressionStatement(expression: expr, ..)
+    | ast.ReturnStatement(Some(expr))
+    | ast.VariableDeclaration(_, [ast.VariableDeclarator(_, Some(expr))]) ->
+      mark_expr(e, expr)
+    _ -> mark_line(e, located.line)
+  }
+}
+
+// 0 is the line of what the source doesn't have
+fn mark_line(e: Emitter, line: Int) -> Emitter {
+  case line {
+    0 -> e
+    _ -> mark(e, Line(line))
   }
 }
 
@@ -2327,7 +2403,7 @@ fn emit_stmts_tail(
     _ -> {
       use e <- result.try(emit_stmts_tail_value(e, list.reverse(before_rev)))
       list.try_fold(list.reverse(vacuous_rev), e, fn(e, s) {
-        emit_stmt(set_line(e, s.line), s.statement)
+        emit_located(e, s, emit_stmt)
       })
     }
   }
@@ -2350,9 +2426,9 @@ fn emit_stmts_tail_value(
 ) -> Result(Emitter, EmitError) {
   case stmts {
     [] -> Ok(push_const(e, mk_undefined()))
-    [only] -> emit_stmt_tail(set_line(e, only.line), only.statement)
+    [only] -> emit_located(e, only, emit_stmt_tail)
     [first, ..rest] -> {
-      use e <- result.try(emit_stmt(set_line(e, first.line), first.statement))
+      use e <- result.try(emit_located(e, first, emit_stmt))
       emit_stmts_tail_value(e, rest)
     }
   }
@@ -2913,9 +2989,7 @@ fn emit_stmts(
   e: Emitter,
   stmts: List(ast.StmtWithLine),
 ) -> Result(Emitter, EmitError) {
-  list.try_fold(stmts, e, fn(e, located) {
-    emit_stmt(set_line(e, located.line), located.statement)
-  })
+  list.try_fold(stmts, e, fn(e, located) { emit_located(e, located, emit_stmt) })
 }
 
 fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
@@ -3225,7 +3299,7 @@ fn emit_with(
   tail tail: Bool,
 ) -> Result(Emitter, EmitError) {
   use e <- result.try(emit_expr(e, object))
-  let e = emit_op(e, opcode.ToObject)
+  let e = mark_expr(emit_op(e, opcode.ToObject), object)
   let #(save, e) = enter_scope(e, in_block: e.in_block)
   // non-With kind here means cursor desync, crash
   let with_scope = scope.get(e.scope_tree, e.current_scope)
@@ -3275,6 +3349,15 @@ fn emit_chain(
   use <- bool.lazy_guard(!ast_util.chain_has_optional(expr), fn() {
     emit_expr(e, expr)
   })
+  use e <- result.map(emit_link(e, expr, exits))
+  place(e, expr)
+}
+
+fn emit_link(
+  e: Emitter,
+  expr: ast.Expression,
+  exits: ChainExits,
+) -> Result(Emitter, EmitError) {
   case expr {
     ast.MemberExpression(_, obj, ast.Dot(name:, ..))
     | ast.OptionalMemberExpression(_, obj, ast.Dot(name:, ..)) -> {
@@ -3338,13 +3421,13 @@ fn emit_chain_callee(
     ast.MemberExpression(_, obj, ast.Dot(name:, ..))
     | ast.OptionalMemberExpression(_, obj, ast.Dot(name:, ..)) -> {
       use e <- result.map(emit_chain_object(e, callee, obj, exits))
-      #(MethodCall, emit_get_field_keep(e, name))
+      #(MethodCall, place(emit_get_field_keep(e, name), callee))
     }
     ast.MemberExpression(_, obj, ast.Bracket(key))
     | ast.OptionalMemberExpression(_, obj, ast.Bracket(key)) -> {
       use e <- result.try(emit_chain_object(e, callee, obj, exits))
       use e <- result.map(emit_expr(e, key))
-      #(MethodCall, emit_get_elem_method(e))
+      #(MethodCall, place(emit_get_elem_method(e), callee))
     }
     other -> {
       use e <- result.map(emit_chain(e, other, exits))
@@ -3362,6 +3445,23 @@ fn emit_get_elem_method(e: Emitter) -> Emitter {
 }
 
 fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
+  case mark_of(expr) {
+    None -> emit_unplaced(e, expr)
+    Some(at) -> {
+      use e <- result.map(emit_unplaced(e, expr))
+      case e.code {
+        // it was worked out already
+        [IrFinal(opcode.PushConst(_)), ..] -> e
+        _ -> mark(e, at)
+      }
+    }
+  }
+}
+
+fn emit_unplaced(
+  e: Emitter,
+  expr: ast.Expression,
+) -> Result(Emitter, EmitError) {
   case expr {
     ast.NumberLiteral(_, value) ->
       Ok(push_const(e, const_fold.number_const(value)))
@@ -3375,7 +3475,13 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     // bare #x outside "#x in obj" is an early error (§13.10.1)
     ast.Identifier(name: "#" <> rest, ..) ->
       Error(EarlySyntaxError("Unexpected private name #" <> rest))
-    ast.Identifier(name:, ..) -> Ok(emit_var_get(e, name))
+    ast.Identifier(name:, ..) -> {
+      let e = emit_var_get(e, name)
+      case e.code {
+        [IrFinal(opcode.GetGlobal(_)), ..] -> Ok(mark_expr(e, expr))
+        _ -> Ok(e)
+      }
+    }
 
     // #x in obj: lhs is a name, emit rhs then PrivateInDyn
     ast.BinaryExpression(
@@ -3592,12 +3698,12 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
           ast.ParenthesizedExpression(span: tag_span, expression: tag)
         _ -> tag
       }
-      emit_expr(
+      let args = [template, ..ast.template_expressions(parts)]
+      emit_call(
         e,
-        ast.CallExpression(span:, callee: tag, arguments: [
-          template,
-          ..ast.template_expressions(parts)
-        ]),
+        ast.CallExpression(span:, callee: tag, arguments: args),
+        tag,
+        args,
       )
     }
     ast.IntrinsicTemplateObject(site:, quasis:, span: _) -> {
@@ -3691,6 +3797,7 @@ fn emit_update(
         e,
         classify_assign_target(argument),
       ))
+      let e = place(e, argument)
       case prefix {
         True -> e |> emit_op(step) |> put
         False -> {
@@ -3790,6 +3897,7 @@ fn emit_assignment(
             e,
             classify_assign_target(target),
           ))
+          let e = place(e, target)
           use e <- result.map(emit_expr(e, right))
           emit_ir(e, IrBinOp(bin_kind)) |> put
         }
@@ -3849,7 +3957,7 @@ fn emit_call(
     ast.MemberExpression(_, obj, ast.Dot(name: method_name, ..)) -> {
       let forwarding = apply_arguments_forwarding(e, expr)
       use e <- result.try(emit_expr(e, obj))
-      let e = emit_get_field_keep(e, method_name)
+      let e = place(emit_get_field_keep(e, method_name), callee)
       case forwarding {
         Some(ApplyArgumentsForwarding(this_arg:, arguments_slot:)) -> {
           use e <- result.map(emit_expr(e, this_arg))
@@ -3866,7 +3974,7 @@ fn emit_call(
     ast.MemberExpression(_, obj, ast.Bracket(key)) -> {
       use e <- result.try(emit_expr(e, obj))
       use e <- result.try(emit_expr(e, key))
-      emit_call_args(emit_get_elem_method(e), args, MethodCall)
+      emit_call_args(place(emit_get_elem_method(e), callee), args, MethodCall)
     }
 
     // runtime check for direct eval
@@ -3974,7 +4082,7 @@ fn emit_template_literal(
       let ast.TemplateSpan(expr, quasi) = part
       // ToString with string hint, not the + operator's default hint
       use e <- result.map(emit_expr(e, expr))
-      let e = emit_op(e, opcode.ToStringVal)
+      let e = mark_expr(emit_op(e, opcode.ToStringVal), expr)
       let e = case started {
         True -> emit_ir(e, IrBinOp(binop.Add))
         False -> e
@@ -4417,7 +4525,8 @@ fn emit_spreads(
   case rest {
     [Some(ast.SpreadElement(argument:, ..)), ..rest] -> {
       use e <- result.try(emit_expr(emit_list_add(e, count), argument))
-      emit_spreads(emit_op(e, opcode.ListSpread), rest)
+      let e = mark_expr(emit_op(e, opcode.ListSpread), argument)
+      emit_spreads(e, rest)
     }
     _ -> Ok(#(e, count))
   }
@@ -4518,7 +4627,7 @@ fn emit_for_in(
 
   // known gap: §14.7.5.6 step 5 restore oldEnv not modeled (scope-head-lex-*.js)
   use e <- result.try(emit_expr(e, right))
-  let e = emit_op(e, opcode.ForInStart)
+  let e = mark_expr(emit_op(e, opcode.ForInStart), right)
 
   let e = push_loop(e, loop_end, loop_continue, NoIter)
   let e = emit_ir(e, IrLabel(loop_start))
@@ -4528,6 +4637,7 @@ fn emit_for_in(
 
   let e = emit_for_per_iteration_env(e, left)
   use e <- result.try(emit_for_lhs_bind(e, left))
+  let e = mark_expr(e, right)
 
   use e <- result.try(emit_stmt(e, body))
 
@@ -4549,12 +4659,14 @@ fn emit_for_in(
 fn emit_for_of_iter_body(
   e: Emitter,
   left: ast.ForInit,
+  right: ast.Expression,
   body: ast.Statement,
   loop_continue: LabelId,
   loop_start: LabelId,
 ) -> Result(Emitter, EmitError) {
   let e = emit_for_per_iteration_env(e, left)
   use e <- result.try(emit_for_lhs_bind(e, left))
+  let e = mark_expr(e, right)
   use e <- result.map(case for_of_using_binding(left) {
     Some(binding) -> emit_for_of_using_body(e, binding, body)
     None -> emit_stmt(e, body)
@@ -4602,14 +4714,18 @@ fn emit_for_of_common(
   })
   // loop frame pushed after F_body so crossing jumps pop it and close iter
   let e =
-    e
+    mark_expr(e, right)
     |> emit_ir(IrPushTry(body_threw, body_kind))
     |> push_loop(break_target, loop_continue, iterator)
     |> emit_ir(IrLabel(loop_start))
   let labels =
     ForOfLabels(loop_start:, loop_continue:, break_target:, body_threw:, end:)
   use e <- result.map(emit_loop_body(e, labels))
-  e |> emit_ir(IrLabel(end)) |> pop_frame |> leave_for_scope(save)
+  e
+  |> emit_ir(IrLabel(end))
+  |> mark_expr(right)
+  |> pop_frame
+  |> leave_for_scope(save)
 }
 
 // leaves the iterator record. m.keys(), m.values() and m.entries() skip the
@@ -4652,6 +4768,7 @@ fn emit_for_of(
   use e <- result.map(emit_for_of_iter_body(
     e,
     left,
+    right,
     body,
     loop_continue,
     loop_start,
@@ -4707,6 +4824,7 @@ fn emit_for_await_of(
   use e <- result.map(emit_for_of_iter_body(
     e,
     left,
+    right,
     body,
     loop_continue,
     loop_start,
@@ -4807,6 +4925,7 @@ fn emit_destructuring_bind(
         e,
         properties,
         has_rest:,
+        place_of_first: mark_of_prop,
       )
       emit_single_object_prop(
         e,
@@ -4867,10 +4986,15 @@ fn emit_object_pattern(
   e: Emitter,
   properties: List(prop),
   has_rest has_rest: Bool,
+  place_of_first place_of_first: fn(prop) -> Option(Mark),
   emit_prop emit_prop: fn(Emitter, prop, Int) ->
     Result(#(Int, Emitter), EmitError),
 ) -> Result(Emitter, EmitError) {
   let e = emit_op(e, opcode.ToObject)
+  let e = case properties {
+    [first, ..] -> mark_maybe(e, place_of_first(first))
+    [] -> e
+  }
   use #(_excluded_key_count, e) <- result.map(
     list.try_fold(properties, #(0, e), fn(acc, prop) {
       let #(excluded_key_count, e) = acc
@@ -4913,7 +5037,7 @@ fn emit_single_object_prop(
     | ast.PatternProperty(key: ast.StringName(value: name, ..), value:, ..) -> {
       // [src] -> dup -> GetField -> [val, src] -> bind -> [src]
       let e = emit_op(e, opcode.Dup)
-      let e = emit_ir(e, IrGetField(name))
+      let e = emit_ir(e, IrGetField(name)) |> mark_maybe(mark_of_prop(prop))
       use e <- result.map(emit_destructuring_bind(e, value, binding_kind))
       stash_excluded_key(e, name, has_rest, excluded_key_count)
     }
@@ -5067,8 +5191,15 @@ fn emit_destructuring_assign(
             e,
             properties,
             has_rest:,
+            place_of_first: mark_of_assigned_prop,
           )
-          emit_single_object_assign_prop(e, prop, has_rest, excluded_key_count)
+          use #(count, e) <- result.map(emit_single_object_assign_prop(
+            e,
+            prop,
+            has_rest,
+            excluded_key_count,
+          ))
+          #(count, mark_maybe(e, mark_of_assigned_prop(prop)))
         }
 
         // e.g. for (f() of ..)
@@ -5520,10 +5651,12 @@ fn emit_logical_assign(
       Error(UnsupportedFeature("logical assignment to a super property"))
     StaticMember(..) as target -> {
       use #(put, e) <- result.try(emit_member_get_keep(e, target))
+      let e = place(e, lhs)
       emit_logical_assign_member(e, op, right, put, put_arg_count: 1)
     }
     ComputedMember(..) as target -> {
       use #(put, e) <- result.try(emit_member_get_keep(e, target))
+      let e = place(e, lhs)
       emit_logical_assign_member(e, op, right, put, put_arg_count: 2)
     }
     PlainTarget(ast.Identifier(name:, ..)) -> {
@@ -5613,9 +5746,14 @@ fn emit_value_test(
   target target: LabelId,
 ) -> Result(Emitter, EmitError) {
   use e <- result.map(emit_expr(e, expr))
-  case jump_when {
-    False -> emit_ir(e, IrJumpIfFalse(target))
-    True -> emit_ir(e, IrJumpIfTrue(target))
+  let e =
+    emit_ir(e, case jump_when {
+      False -> IrJumpIfFalse(target)
+      True -> IrJumpIfTrue(target)
+    })
+  case expr {
+    ast.Identifier(..) -> mark_expr(e, expr)
+    _ -> e
   }
 }
 
@@ -5756,6 +5894,7 @@ fn compile_class_body(
       e
       |> emit_op(opcode.MakeClosure(ctor_idx))
       |> emit_op(opcode.SetupDerivedClass)
+      |> mark_expr(parent_expr)
     }
     None ->
       // base ctor home object is ctor.prototype (§15.7.14 step 12)

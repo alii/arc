@@ -4,7 +4,8 @@ import arc/bytecode/opcode.{
   type IrOp, type LabelId, IrBinOp, IrCmpConstJump, IrCmpJump,
   IrCmpLocalConstJump, IrCmpLocalLocalJump, IrFinal, IrGetField, IrGetFieldKeep,
   IrIncLocalCmpConstJump, IrIncLocalCmpLocalJump, IrIncLocalJump, IrJump,
-  IrJumpIfFalse, IrJumpIfLocal, IrJumpIfTrue, IrLabel, IrLine, IrPutField,
+  IrJumpIfFalse, IrJumpIfLocal, IrJumpIfNotNullish, IrJumpIfNullish,
+  IrJumpIfTrue, IrJumpUndefinedIfNullish, IrLabel, IrLine, IrPushTry, IrPutField,
 }
 import arc/rt/types
 import gleam/list
@@ -12,29 +13,96 @@ import gleam/option.{type Option, None, Some}
 
 // runs before labels become pcs so fusion can't break jumps
 pub fn run(code: List(IrOp)) -> List(IrOp) {
-  peephole(drop_dead_tdz_stores(code, []), [])
+  peephole(tidy(code, []), [])
 }
 
 // a let or const slot need not be marked uninitialised when its first value
 // is stored before anything could read it or jump
-fn drop_dead_tdz_stores(code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
+fn tidy(code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
   case code {
     [] -> list.reverse(acc)
+    [IrLine(_) as mark, ..rest] -> settle_mark(mark, rest, acc)
     [
       IrFinal(opcode.PushConst(c)) as push,
       IrFinal(opcode.PutLocal(slot)),
       ..rest
     ] ->
       case c == types.mk_tdz() && stored_before_use(rest, slot) {
-        True -> drop_dead_tdz_stores(rest, acc)
-        False ->
-          drop_dead_tdz_stores(rest, [
-            IrFinal(opcode.PutLocal(slot)),
-            push,
-            ..acc
-          ])
+        True -> tidy(rest, acc)
+        False -> tidy(rest, [IrFinal(opcode.PutLocal(slot)), push, ..acc])
       }
-    [op, ..rest] -> drop_dead_tdz_stores(rest, [op, ..acc])
+    [op, ..rest] -> tidy(rest, [op, ..acc])
+  }
+}
+
+// a mark between two ops keeps them from being fused, so it goes after the ones
+// that what it is for may be fused with. None of those needs a place itself, or
+// it has the same
+fn settle_mark(mark: IrOp, code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
+  case code, acc {
+    // nothing came between the two
+    [IrLine(_), ..rest], _ -> settle_mark(mark, rest, acc)
+    [IrFinal(opcode.Dup) as op, ..rest], _
+    | [IrFinal(opcode.Pop) as op, ..rest], _
+    | [IrFinal(opcode.PutLocal(_)) as op, ..rest], _
+    | [IrFinal(opcode.PutBoxed(_)) as op, ..rest], _
+    | [IrJumpIfFalse(_) as op, ..rest], _
+    | [IrJumpIfTrue(_) as op, ..rest], _
+    | [IrJump(_) as op, ..rest], _
+    | [IrBinOp(_) as op, ..rest],
+      [IrGetField(_), IrFinal(opcode.GetLocal(_)), ..]
+    | [IrFinal(opcode.GetElem) as op, ..rest], [IrFinal(opcode.PutLocal(_)), ..]
+    -> settle_mark(mark, rest, [op, ..acc])
+    [IrFinal(opcode.GetLocal(_)) as op, IrFinal(opcode.Return) as ret, ..rest],
+      [IrFinal(opcode.Pop), ..]
+    | [
+        IrFinal(opcode.PushConst(_)) as op,
+        IrFinal(opcode.Return) as ret,
+        ..rest
+      ],
+      [IrFinal(opcode.Pop), ..]
+    -> settle_mark(mark, rest, [ret, op, ..acc])
+    [IrFinal(opcode.CallMethod(0)), ..], [IrGetFieldKeep(_), ..]
+    | [IrFinal(opcode.GetLocal(_)), IrFinal(opcode.CallMethod(1)), ..],
+      [IrGetFieldKeep(_), ..]
+    -> tidy(code, acc)
+    _, _ ->
+      case needs_place(acc) {
+        True -> tidy(code, [mark, ..acc])
+        False -> tidy(code, acc)
+      }
+  }
+}
+
+// whether any op since the last mark can throw or call
+fn needs_place(acc: List(IrOp)) -> Bool {
+  case acc {
+    [] | [IrLine(_), ..] -> False
+    [IrLabel(_), ..rest]
+    | [IrJump(_), ..rest]
+    | [IrJumpIfFalse(_), ..rest]
+    | [IrJumpIfTrue(_), ..rest]
+    | [IrJumpIfNullish(_), ..rest]
+    | [IrJumpIfNotNullish(_), ..rest]
+    | [IrJumpUndefinedIfNullish(_), ..rest]
+    | [IrPushTry(..), ..rest]
+    | [IrFinal(opcode.PopTry), ..rest]
+    | [IrFinal(opcode.PushConst(_)), ..rest]
+    | [IrFinal(opcode.Pop), ..rest]
+    | [IrFinal(opcode.Dup), ..rest]
+    | [IrFinal(opcode.Swap), ..rest]
+    | [IrFinal(opcode.Rot3), ..rest]
+    | [IrFinal(opcode.PutLocal(_)), ..rest]
+    | [IrFinal(opcode.PutBoxed(_)), ..rest]
+    | [IrFinal(opcode.BoxLocal(_)), ..rest]
+    | [IrFinal(opcode.Return), ..rest]
+    | [IrFinal(opcode.MakeClosure(_)), ..rest]
+    | [IrFinal(opcode.MakeLazyClosure(..)), ..rest]
+    | [IrFinal(opcode.NewObject), ..rest]
+    | [IrFinal(opcode.NewObjectWith(..)), ..rest]
+    | [IrFinal(opcode.NewObjectShaped(..)), ..rest]
+    | [IrFinal(opcode.ArrayFrom(_)), ..rest] -> needs_place(rest)
+    _ -> True
   }
 }
 
@@ -440,6 +508,8 @@ fn prefix_update(
 ) -> List(IrOp) {
   case rest {
     [IrFinal(opcode.Pop), ..rest] -> peephole(rest, [IrFinal(step), ..acc])
+    [IrLine(_) as mark, ..rest] ->
+      peephole([get, ..rest], [mark, IrFinal(step), ..acc])
     _ -> peephole([get, ..rest], [IrFinal(step), ..acc])
   }
 }
@@ -448,6 +518,7 @@ fn stepped_local(acc: List(IrOp), i: Int) -> Option(#(Int, List(IrOp))) {
   case acc {
     [IrFinal(opcode.IncLocal(j)), ..acc] if i == j -> Some(#(1, acc))
     [IrFinal(opcode.DecLocal(j)), ..acc] if i == j -> Some(#(-1, acc))
+    [IrLine(_), ..acc] -> stepped_local(acc, i)
     _ -> None
   }
 }

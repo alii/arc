@@ -13,6 +13,7 @@ import arc/internal/tuple_array
 import arc/module/summary
 import arc/parser
 import arc/parser/ast
+import arc/parser/places.{type Places}
 import arc/rt/bytecode.{
   type EvalNameTable, type FuncTemplate, type VarEnvKind, EvalNameTable,
   FrameVarEnv, FuncTemplate, GlobalVarEnv,
@@ -397,6 +398,7 @@ fn finish_top_level(
     use_registers: option.is_none(local_names)
       && !list.contains(out.code, opcode.IrFinal(opcode.Await)),
     trims: False,
+    places: out.tree.places,
   )
 }
 
@@ -418,13 +420,14 @@ fn build_template(
   use_registers use_registers: Bool,
   // whether calls are all that lay the frame out and look into it
   trims trims: Bool,
+  places places: Places,
 ) -> FuncTemplate {
   let #(assemble.Assembled(bytecode:, lines:), nested_captures) = case
     local_names
   {
     // a direct eval finds its caller's variables by slot
-    Some(_) -> #(assemble.assemble(code), 0)
-    None -> assemble_nesting(code, list.length(info.captures))
+    Some(_) -> #(assemble.assemble(code, places), 0)
+    None -> assemble_nesting(code, list.length(info.captures), places)
   }
   // where a slot of the flat layout went, if it is still a slot
   let moved = fn(slot) {
@@ -524,8 +527,9 @@ const fewest_nested_captures = 2
 fn assemble_nesting(
   code: List(opcode.IrOp),
   captures: Int,
+  places: Places,
 ) -> #(assemble.Assembled, Int) {
-  let flat = fn() { #(assemble.assemble(code), 0) }
+  let flat = fn() { #(assemble.assemble(code, places), 0) }
   use <- bool.lazy_guard(captures < fewest_nested_captures, flat)
   // rewrite capture reads first so none gets fused into an op that wants a slot
   let assembled =
@@ -536,7 +540,7 @@ fn assemble_nesting(
         _ -> ir
       }
     })
-    |> assemble.assemble
+    |> assemble.assemble(places)
   case
     tuple_array.to_list(assembled.bytecode)
     |> list.try_map(opcode.nest_captures(_, captures))
@@ -600,6 +604,7 @@ fn compile_child(
       code_kind: child.code_kind,
       use_registers: option.is_none(local_names),
       trims: option.is_none(local_names) && !child.is_derived_constructor,
+      places: tree.places,
     )
   FuncTemplate(
     ..template,
@@ -637,7 +642,7 @@ fn stub_template(child: emit.CompiledChild, env_size: Int) -> FuncTemplate {
       opcode.CompileSelf,
       opcode.Return,
     ]),
-    lines: line_table.from_list([0, 0]),
+    lines: line_table.none(),
     functions: tuple_array.from_list([]),
     env_descriptors: [],
     is_strict: child.is_strict,

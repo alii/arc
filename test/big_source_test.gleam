@@ -52,8 +52,8 @@ function inner(a) { if (a) { return new Error('from the innermost').stack; } }
 const outer = function () { const stack = inner(true); return stack; };
 [outer(), outer()].map((stack) => stack.replaceAll('\\n', ' ')).join();")
   let stack =
-    "Error: from the innermost     at inner (script:2)     at outer (script:3)     at script:4"
-  assert seen == "'" <> stack <> "," <> stack <> "'"
+    "Error: from the innermost     at inner (script:2:37)     at outer (script:3:43)     at script:4:"
+  assert seen == "'" <> stack <> "2," <> stack <> "11'"
 }
 
 pub fn a_big_function_made_from_strings_works_test() {
@@ -137,6 +137,6 @@ pub fn names_of_dead_evals_go_test() {
       drain: rt_async.drain,
     )
   assert engine.inspect(eng, value)
-    == "'Error: kept     at <anonymous>     at /app.js:5,Error: gone     at <anonymous>:1     at /app.js:2,80000'"
+    == "'Error: kept     at <anonymous>:1:7     at /app.js:5:9,Error: gone     at <anonymous>:1:1     at /app.js:2:31,80000'"
   assert dict.size(engine.agent(eng).store.meta.unit_origins) < 40_000
 }

@@ -40,7 +40,7 @@ pub type LazyFunction {
 /// and the parent's slots go first because making a closure reads only those
 pub fn pack(function: LazyFunction) -> BitArray {
   let LazyFunction(
-    source: FnSource(start:, end:, line:, form:, strict:, in_class:),
+    source: FnSource(start:, end:, line:, column:, form:, strict:, in_class:),
     parent_slots:,
     name:,
     arity:,
@@ -94,6 +94,7 @@ pub fn pack(function: LazyFunction) -> BitArray {
   |> list.append([
     end - start,
     line,
+    column,
     flag(strict, 1) + flag(in_class, 512) + form_bits,
     code_kind_number(code_kind),
     lexical,
@@ -118,8 +119,9 @@ pub fn unpack(record: BitArray) -> Result(LazyFunction, Nil) {
   use #(start, rest) <- result.try(take(record))
   use #(count, rest) <- result.try(take(rest))
   use #(parent_slots, rest) <- result.try(take_many(rest, count, []))
-  use #(numbers, rest) <- result.try(take_many(rest, 7, []))
-  let assert [size, line, flags, code_kind, lexical, arity, length] = numbers
+  use #(numbers, rest) <- result.try(take_many(rest, 8, []))
+  let assert [size, line, column, flags, code_kind, lexical, arity, length] =
+    numbers
   use #(name_size, rest) <- result.try(take(rest))
   use #(name, free) <- result.map(case name_size {
     0 -> Ok(#(None, rest))
@@ -162,6 +164,7 @@ pub fn unpack(record: BitArray) -> Result(LazyFunction, Nil) {
       start:,
       end: start + size,
       line:,
+      column:,
       form:,
       strict: on(1),
       in_class: on(512),
