@@ -1184,6 +1184,12 @@ op({array_from_list, Count}, Pc, S, X) ->
 op(list_of_arguments, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, ?GO(N, F#frame.call_args, St));
+op({new_reg_exp, Pattern, Flags}, Pc, S, X) ->
+    N = ?ON(c),
+    ?PUSHING(S, begin
+        {RegExp, A1} = 'arc@rt@builtins@regexp':create_literal(A, Pattern, Flags),
+        ?GO(N, RegExp, St, A1)
+    end);
 op({create_rest_array, From}, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, begin

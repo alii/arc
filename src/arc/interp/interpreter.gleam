@@ -1893,23 +1893,11 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       }
 
     // §13.2.7.3 fresh regexp per evaluation
-    NewRegExp ->
-      case state.stack {
-        [flags, pattern, ..rest] ->
-          case classify(flags), classify(pattern) {
-            KStr(f), KStr(p) -> {
-              use #(re, state) <- result.map(guarded3(
-                state,
-                b_regexp.create_literal,
-                p,
-                f,
-              ))
-              State(..state, stack: [re, ..rest], pc: state.pc + 1)
-            }
-            _, _ -> underflow(state, "NewRegExp")
-          }
-        _ -> underflow(state, "NewRegExp")
-      }
+    NewRegExp(pattern:, flags:) -> {
+      let #(re, agent) = b_regexp.create_literal(state.agent, pattern, flags)
+      let state = state.with_agent(state, agent)
+      Ok(State(..state, stack: [re, ..state.stack], pc: state.pc + 1))
+    }
 
     // §13.3.10 failures after arg evaluation reject the promise
     DynamicImport ->

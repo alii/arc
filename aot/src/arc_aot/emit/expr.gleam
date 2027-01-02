@@ -4,6 +4,7 @@ import arc/bytecode/opcode
 import arc/compiler/ast_util
 import arc/compiler/scope
 import arc/parser/ast
+import arc/parser/regex
 import arc/rt/limits
 import arc/rt/types
 import arc/rt/val as rt_val
@@ -84,7 +85,7 @@ pub fn emit(ex: ast.Expression, named: Option(String)) -> Build(ir.Value) {
     ast.RegExpLiteral(_, pattern, flags) ->
       anf.host("regexp_new", [
         ir.ConstBinary(bit_array.from_string(pattern)),
-        ir.ConstBinary(bit_array.from_string(flags)),
+        ir.ConstBinary(bit_array.from_string(regex.ordered_flags(flags))),
       ])
     // named evaluation looks through parens
     ast.ParenthesizedExpression(_, inner) -> emit(inner, named)

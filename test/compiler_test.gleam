@@ -2010,6 +2010,53 @@ pub fn for_in_continue_test() -> Nil {
   )
 }
 
+pub fn for_in_left_from_a_loop_in_it_test() -> Nil {
+  let program = fn(rest) { "(function () {
+      const seen = [];
+      const each = { [Symbol.iterator]: () => ({
+        n: 0,
+        next() { return { value: ++this.n, done: this.n > 2 }; },
+        return() { seen.push('closed'); return {}; },
+      }) };
+      const keys = ['a', 'b'];
+      " <> rest <> "
+    })()" }
+  let gives = fn(rest, expected) {
+    assert_normal(program(rest), KStr(expected))
+  }
+  gives(
+    "for (const x of each) { for (const k in keys) { return seen + k + x; } }",
+    "01",
+  )
+  gives(
+    "const go = () => { for (const x of each) for (const k in keys) return x; };
+     return go() + seen.join();",
+    "1closed",
+  )
+  gives(
+    "a: for (const x of each) { for (const k in keys) { seen.push(x + k); continue a; } }
+     return seen.join();",
+    "10,20",
+  )
+  gives(
+    "a: for (const x of each) { for (const k in keys) { seen.push(x + k); break a; } }
+     return seen.join();",
+    "10,closed",
+  )
+  gives(
+    "a: for (const x of each) { for (const k in keys) for (const l in keys) {
+       try { continue a; } finally { seen.push(k + l + x); }
+     } }
+     return seen.join();",
+    "001,002",
+  )
+  gives(
+    "a: for (const k in keys) { for (const x of each) { seen.push(k + x); continue a; } }
+     return seen.join();",
+    "01,closed,11,closed",
+  )
+}
+
 pub fn for_in_existing_var_test() -> Nil {
   assert_normal("var k; for (k in {hello: 1, world: 2}) {} k", KStr("world"))
 }
