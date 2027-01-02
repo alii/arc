@@ -362,6 +362,7 @@ annexB/language/eval-code/direct/func-switch-dflt-eval-func-skip-early-err.js
 annexB/language/eval-code/direct/func-switch-dflt-eval-func-update.js
 annexB/language/eval-code/direct/global-block-decl-eval-global-block-scoping.js
 annexB/language/eval-code/direct/global-block-decl-eval-global-existing-block-fn-no-init.js
+annexB/language/eval-code/direct/global-block-decl-eval-global-existing-block-fn-update.js
 annexB/language/eval-code/direct/global-block-decl-eval-global-existing-fn-no-init.js
 annexB/language/eval-code/direct/global-block-decl-eval-global-existing-fn-update.js
 annexB/language/eval-code/direct/global-block-decl-eval-global-existing-global-init.js
@@ -381,6 +382,7 @@ annexB/language/eval-code/direct/global-block-decl-eval-global-skip-early-err.js
 annexB/language/eval-code/direct/global-block-decl-eval-global-update.js
 annexB/language/eval-code/direct/global-if-decl-else-decl-a-eval-global-block-scoping.js
 annexB/language/eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-block-fn-no-init.js
+annexB/language/eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-block-fn-update.js
 annexB/language/eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-fn-no-init.js
 annexB/language/eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-fn-update.js
 annexB/language/eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-global-init.js
@@ -400,6 +402,7 @@ annexB/language/eval-code/direct/global-if-decl-else-decl-a-eval-global-skip-ear
 annexB/language/eval-code/direct/global-if-decl-else-decl-a-eval-global-update.js
 annexB/language/eval-code/direct/global-if-decl-else-decl-b-eval-global-block-scoping.js
 annexB/language/eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-block-fn-no-init.js
+annexB/language/eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-block-fn-update.js
 annexB/language/eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-fn-no-init.js
 annexB/language/eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-fn-update.js
 annexB/language/eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-global-init.js
@@ -419,6 +422,7 @@ annexB/language/eval-code/direct/global-if-decl-else-decl-b-eval-global-skip-ear
 annexB/language/eval-code/direct/global-if-decl-else-decl-b-eval-global-update.js
 annexB/language/eval-code/direct/global-if-decl-else-stmt-eval-global-block-scoping.js
 annexB/language/eval-code/direct/global-if-decl-else-stmt-eval-global-existing-block-fn-no-init.js
+annexB/language/eval-code/direct/global-if-decl-else-stmt-eval-global-existing-block-fn-update.js
 annexB/language/eval-code/direct/global-if-decl-else-stmt-eval-global-existing-fn-no-init.js
 annexB/language/eval-code/direct/global-if-decl-else-stmt-eval-global-existing-fn-update.js
 annexB/language/eval-code/direct/global-if-decl-else-stmt-eval-global-existing-global-init.js
@@ -438,6 +442,7 @@ annexB/language/eval-code/direct/global-if-decl-else-stmt-eval-global-skip-early
 annexB/language/eval-code/direct/global-if-decl-else-stmt-eval-global-update.js
 annexB/language/eval-code/direct/global-if-decl-no-else-eval-global-block-scoping.js
 annexB/language/eval-code/direct/global-if-decl-no-else-eval-global-existing-block-fn-no-init.js
+annexB/language/eval-code/direct/global-if-decl-no-else-eval-global-existing-block-fn-update.js
 annexB/language/eval-code/direct/global-if-decl-no-else-eval-global-existing-fn-no-init.js
 annexB/language/eval-code/direct/global-if-decl-no-else-eval-global-existing-fn-update.js
 annexB/language/eval-code/direct/global-if-decl-no-else-eval-global-existing-global-init.js
@@ -457,6 +462,7 @@ annexB/language/eval-code/direct/global-if-decl-no-else-eval-global-skip-early-e
 annexB/language/eval-code/direct/global-if-decl-no-else-eval-global-update.js
 annexB/language/eval-code/direct/global-if-stmt-else-decl-eval-global-block-scoping.js
 annexB/language/eval-code/direct/global-if-stmt-else-decl-eval-global-existing-block-fn-no-init.js
+annexB/language/eval-code/direct/global-if-stmt-else-decl-eval-global-existing-block-fn-update.js
 annexB/language/eval-code/direct/global-if-stmt-else-decl-eval-global-existing-fn-no-init.js
 annexB/language/eval-code/direct/global-if-stmt-else-decl-eval-global-existing-fn-update.js
 annexB/language/eval-code/direct/global-if-stmt-else-decl-eval-global-existing-global-init.js
@@ -476,6 +482,7 @@ annexB/language/eval-code/direct/global-if-stmt-else-decl-eval-global-skip-early
 annexB/language/eval-code/direct/global-if-stmt-else-decl-eval-global-update.js
 annexB/language/eval-code/direct/global-switch-case-eval-global-block-scoping.js
 annexB/language/eval-code/direct/global-switch-case-eval-global-existing-block-fn-no-init.js
+annexB/language/eval-code/direct/global-switch-case-eval-global-existing-block-fn-update.js
 annexB/language/eval-code/direct/global-switch-case-eval-global-existing-fn-no-init.js
 annexB/language/eval-code/direct/global-switch-case-eval-global-existing-fn-update.js
 annexB/language/eval-code/direct/global-switch-case-eval-global-existing-global-init.js
@@ -495,6 +502,7 @@ annexB/language/eval-code/direct/global-switch-case-eval-global-skip-early-err.j
 annexB/language/eval-code/direct/global-switch-case-eval-global-update.js
 annexB/language/eval-code/direct/global-switch-dflt-eval-global-block-scoping.js
 annexB/language/eval-code/direct/global-switch-dflt-eval-global-existing-block-fn-no-init.js
+annexB/language/eval-code/direct/global-switch-dflt-eval-global-existing-block-fn-update.js
 annexB/language/eval-code/direct/global-switch-dflt-eval-global-existing-fn-no-init.js
 annexB/language/eval-code/direct/global-switch-dflt-eval-global-existing-fn-update.js
 annexB/language/eval-code/direct/global-switch-dflt-eval-global-existing-global-init.js
@@ -702,6 +710,7 @@ annexB/language/function-code/block-decl-func-existing-var-no-init.js
 annexB/language/function-code/block-decl-func-existing-var-update.js
 annexB/language/function-code/block-decl-func-init.js
 annexB/language/function-code/block-decl-func-no-skip-try.js
+annexB/language/function-code/block-decl-func-skip-arguments.js
 annexB/language/function-code/block-decl-func-skip-dft-param.js
 annexB/language/function-code/block-decl-func-skip-early-err-block.js
 annexB/language/function-code/block-decl-func-skip-early-err-for-in.js
@@ -7257,6 +7266,7 @@ built-ins/Iterator/prototype/drop/argument-effect-order.js
 built-ins/Iterator/prototype/drop/argument-validation-failure-closes-underlying.js
 built-ins/Iterator/prototype/drop/callable.js
 built-ins/Iterator/prototype/drop/completed-after-abrupt-completion.js
+built-ins/Iterator/prototype/drop/does-not-get-value-of-dropped-results.js
 built-ins/Iterator/prototype/drop/exhaustion-does-not-call-return.js
 built-ins/Iterator/prototype/drop/get-next-method-only-once.js
 built-ins/Iterator/prototype/drop/get-next-method-throws.js
@@ -13977,6 +13987,7 @@ built-ins/RegExp/S15.10.5_A2_T2.js
 built-ins/RegExp/S15.10.7_A1_T1.js
 built-ins/RegExp/S15.10.7_A1_T2.js
 built-ins/RegExp/S15.10.7_A2_T1.js
+built-ins/RegExp/S15.10.7_A2_T2.js
 built-ins/RegExp/S15.10.7_A3_T1.js
 built-ins/RegExp/S15.10.7_A3_T2.js
 built-ins/RegExp/Symbol.species/length.js
@@ -16059,6 +16070,7 @@ built-ins/String/S15.5.5.1_A5.js
 built-ins/String/S15.5.5_A1_T1.js
 built-ins/String/S15.5.5_A1_T2.js
 built-ins/String/S15.5.5_A2_T1.js
+built-ins/String/S15.5.5_A2_T2.js
 built-ins/String/S8.12.8_A1.js
 built-ins/String/S8.12.8_A2.js
 built-ins/String/S9.1_A1_T2.js
@@ -23578,6 +23590,7 @@ built-ins/TypedArrayConstructors/ctors-bigint/object-arg/bigint-tobiguint64.js
 built-ins/TypedArrayConstructors/ctors-bigint/object-arg/boolean-tobigint.js
 built-ins/TypedArrayConstructors/ctors-bigint/object-arg/custom-proto-access-throws.js
 built-ins/TypedArrayConstructors/ctors-bigint/object-arg/iterating-throws.js
+built-ins/TypedArrayConstructors/ctors-bigint/object-arg/iterator-not-callable-throws.js
 built-ins/TypedArrayConstructors/ctors-bigint/object-arg/iterator-throws.js
 built-ins/TypedArrayConstructors/ctors-bigint/object-arg/length-excessive-throws.js
 built-ins/TypedArrayConstructors/ctors-bigint/object-arg/length-is-symbol-throws.js
@@ -23695,6 +23708,7 @@ built-ins/TypedArrayConstructors/ctors/object-arg/iterated-array-changed-by-tonu
 built-ins/TypedArrayConstructors/ctors/object-arg/iterated-array-with-modified-array-iterator.js
 built-ins/TypedArrayConstructors/ctors/object-arg/iterating-throws.js
 built-ins/TypedArrayConstructors/ctors/object-arg/iterator-is-null-as-array-like.js
+built-ins/TypedArrayConstructors/ctors/object-arg/iterator-not-callable-throws.js
 built-ins/TypedArrayConstructors/ctors/object-arg/iterator-throws.js
 built-ins/TypedArrayConstructors/ctors/object-arg/length-excessive-throws.js
 built-ins/TypedArrayConstructors/ctors/object-arg/length-is-symbol-throws.js
@@ -28911,6 +28925,12 @@ language/eval-code/direct/arrow-fn-a-following-parameter-is-named-arguments-arro
 language/eval-code/direct/arrow-fn-a-following-parameter-is-named-arguments-arrow-func-declare-arguments-assign.js
 language/eval-code/direct/arrow-fn-a-preceding-parameter-is-named-arguments-arrow-func-declare-arguments-assign-incl-def-param-arrow-arguments.js
 language/eval-code/direct/arrow-fn-a-preceding-parameter-is-named-arguments-arrow-func-declare-arguments-assign.js
+language/eval-code/direct/arrow-fn-body-cntns-arguments-func-decl-arrow-func-declare-arguments-assign-incl-def-param-arrow-arguments.js
+language/eval-code/direct/arrow-fn-body-cntns-arguments-func-decl-arrow-func-declare-arguments-assign.js
+language/eval-code/direct/arrow-fn-body-cntns-arguments-lex-bind-arrow-func-declare-arguments-assign-incl-def-param-arrow-arguments.js
+language/eval-code/direct/arrow-fn-body-cntns-arguments-lex-bind-arrow-func-declare-arguments-assign.js
+language/eval-code/direct/arrow-fn-body-cntns-arguments-var-bind-arrow-func-declare-arguments-assign-incl-def-param-arrow-arguments.js
+language/eval-code/direct/arrow-fn-body-cntns-arguments-var-bind-arrow-func-declare-arguments-assign.js
 language/eval-code/direct/arrow-fn-no-pre-existing-arguments-bindings-are-present-arrow-func-declare-arguments-assign-incl-def-param-arrow-arguments.js
 language/eval-code/direct/arrow-fn-no-pre-existing-arguments-bindings-are-present-arrow-func-declare-arguments-assign.js
 language/eval-code/direct/async-func-decl-a-following-parameter-is-named-arguments-declare-arguments-and-assign.js
@@ -29097,6 +29117,7 @@ language/eval-code/direct/gen-meth-fn-body-cntns-arguments-var-bind-declare-argu
 language/eval-code/direct/gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js
 language/eval-code/direct/gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments.js
 language/eval-code/direct/global-env-rec-catch.js
+language/eval-code/direct/global-env-rec-eval.js
 language/eval-code/direct/global-env-rec-fun.js
 language/eval-code/direct/global-env-rec-with.js
 language/eval-code/direct/global-env-rec.js
@@ -29169,6 +29190,7 @@ language/eval-code/direct/var-env-func-strict-caller.js
 language/eval-code/direct/var-env-func-strict-source.js
 language/eval-code/direct/var-env-gloabl-lex-strict-caller.js
 language/eval-code/direct/var-env-global-lex-strict-source.js
+language/eval-code/direct/var-env-lower-lex-non-strict.js
 language/eval-code/direct/var-env-lower-lex-strict-caller.js
 language/eval-code/direct/var-env-lower-lex-strict-source.js
 language/eval-code/direct/var-env-var-init-global-exstng.js
@@ -29627,6 +29649,11 @@ language/expressions/arrow-function/rest-param-strict-body.js
 language/expressions/arrow-function/rest-params-dstr-duplicates.js
 language/expressions/arrow-function/rest-params-duplicates.js
 language/expressions/arrow-function/rest-params-trailing-comma-early-error.js
+language/expressions/arrow-function/scope-body-lex-distinct.js
+language/expressions/arrow-function/scope-param-elem-var-close.js
+language/expressions/arrow-function/scope-param-elem-var-open.js
+language/expressions/arrow-function/scope-param-rest-elem-var-close.js
+language/expressions/arrow-function/scope-param-rest-elem-var-open.js
 language/expressions/arrow-function/scope-paramsbody-var-close.js
 language/expressions/arrow-function/scope-paramsbody-var-open.js
 language/expressions/arrow-function/statement-body-requires-braces-must-return-explicitly-missing.js
@@ -29707,6 +29734,8 @@ language/expressions/assignment/S11.13.1_A4_T2.js
 language/expressions/assignment/S11.13.1_A5_T1.js
 language/expressions/assignment/S11.13.1_A5_T2.js
 language/expressions/assignment/S11.13.1_A5_T3.js
+language/expressions/assignment/S11.13.1_A6_T1.js
+language/expressions/assignment/S11.13.1_A6_T2.js
 language/expressions/assignment/S11.13.1_A6_T3.js
 language/expressions/assignment/S11.13.1_A7_T4.js
 language/expressions/assignment/S8.12.4_A1.js
@@ -30605,6 +30634,7 @@ language/expressions/async-function/named-params-duplicates-rest.js
 language/expressions/async-function/named-params-trailing-comma-multiple.js
 language/expressions/async-function/named-params-trailing-comma-single.js
 language/expressions/async-function/named-reassign-fn-name-in-body-in-arrow.js
+language/expressions/async-function/named-reassign-fn-name-in-body-in-eval.js
 language/expressions/async-function/named-reassign-fn-name-in-body.js
 language/expressions/async-function/named-rest-param-strict-body.js
 language/expressions/async-function/named-rest-params-dstr-duplicates.js
@@ -30617,6 +30647,7 @@ language/expressions/async-function/named-returns-async-function-returns-argumen
 language/expressions/async-function/named-returns-async-function-returns-newtarget.js
 language/expressions/async-function/named-returns-async-function.js
 language/expressions/async-function/named-strict-error-reassign-fn-name-in-body-in-arrow.js
+language/expressions/async-function/named-strict-error-reassign-fn-name-in-body-in-eval.js
 language/expressions/async-function/named-strict-error-reassign-fn-name-in-body.js
 language/expressions/async-function/named-unscopables-with-in-nested-fn.js
 language/expressions/async-function/named-unscopables-with.js
@@ -31104,6 +31135,7 @@ language/expressions/async-generator/named-dflt-params-rest.js
 language/expressions/async-generator/named-dflt-params-trailing-comma.js
 language/expressions/async-generator/named-eval-var-scope-syntax-err.js
 language/expressions/async-generator/named-no-strict-reassign-fn-name-in-body-in-arrow.js
+language/expressions/async-generator/named-no-strict-reassign-fn-name-in-body-in-eval.js
 language/expressions/async-generator/named-no-strict-reassign-fn-name-in-body.js
 language/expressions/async-generator/named-object-destructuring-param-strict-body.js
 language/expressions/async-generator/named-params-duplicates-rest.js
@@ -31114,6 +31146,7 @@ language/expressions/async-generator/named-rest-params-dstr-duplicates.js
 language/expressions/async-generator/named-rest-params-duplicates.js
 language/expressions/async-generator/named-rest-params-trailing-comma-early-error.js
 language/expressions/async-generator/named-strict-error-reassign-fn-name-in-body-in-arrow.js
+language/expressions/async-generator/named-strict-error-reassign-fn-name-in-body-in-eval.js
 language/expressions/async-generator/named-strict-error-reassign-fn-name-in-body.js
 language/expressions/async-generator/named-unscopables-with-in-nested-fn.js
 language/expressions/async-generator/named-unscopables-with.js
@@ -31492,6 +31525,7 @@ language/expressions/call/spread-sngl-literal.js
 language/expressions/call/spread-sngl-obj-ident.js
 language/expressions/call/tco-call-args.js
 language/expressions/call/tco-member-args.js
+language/expressions/call/tco-non-eval-function-dynamic.js
 language/expressions/call/tco-non-eval-function.js
 language/expressions/call/tco-non-eval-global.js
 language/expressions/call/tco-non-eval-with.js
@@ -35944,6 +35978,17 @@ language/expressions/compound-assignment/S11.13.2_A5.8_T3.js
 language/expressions/compound-assignment/S11.13.2_A5.9_T1.js
 language/expressions/compound-assignment/S11.13.2_A5.9_T2.js
 language/expressions/compound-assignment/S11.13.2_A5.9_T3.js
+language/expressions/compound-assignment/S11.13.2_A6.10_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.11_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.1_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.2_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.3_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.4_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.5_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.6_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.7_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.8_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.9_T1.js
 language/expressions/compound-assignment/S11.13.2_A7.10_T1.js
 language/expressions/compound-assignment/S11.13.2_A7.10_T2.js
 language/expressions/compound-assignment/S11.13.2_A7.10_T3.js
@@ -36185,8 +36230,13 @@ language/expressions/delete/S8.12.7_A1.js
 language/expressions/delete/S8.12.7_A2_T1.js
 language/expressions/delete/S8.12.7_A2_T2.js
 language/expressions/delete/S8.12.7_A3.js
+language/expressions/delete/delete-unresolvable-base-object-reference-throws-typeerror.js
 language/expressions/delete/identifier-strict-recursive.js
 language/expressions/delete/identifier-strict.js
+language/expressions/delete/member-computed-reference-null.js
+language/expressions/delete/member-computed-reference-undefined.js
+language/expressions/delete/member-identifier-reference-null.js
+language/expressions/delete/member-identifier-reference-undefined.js
 language/expressions/delete/non-reference-return-true.js
 language/expressions/delete/super-property-method.js
 language/expressions/delete/super-property-null-base.js
@@ -37596,8 +37646,10 @@ language/expressions/function/name-eval-strict.js
 language/expressions/function/name-eval-stricteval.js
 language/expressions/function/name.js
 language/expressions/function/named-no-strict-reassign-fn-name-in-body-in-arrow.js
+language/expressions/function/named-no-strict-reassign-fn-name-in-body-in-eval.js
 language/expressions/function/named-no-strict-reassign-fn-name-in-body.js
 language/expressions/function/named-strict-error-reassign-fn-name-in-body-in-arrow.js
+language/expressions/function/named-strict-error-reassign-fn-name-in-body-in-eval.js
 language/expressions/function/named-strict-error-reassign-fn-name-in-body.js
 language/expressions/function/object-destructuring-param-strict-body.js
 language/expressions/function/param-arguments-non-strict.js
@@ -37624,9 +37676,14 @@ language/expressions/function/rest-param-strict-body.js
 language/expressions/function/rest-params-dstr-duplicates.js
 language/expressions/function/rest-params-duplicates.js
 language/expressions/function/rest-params-trailing-comma-early-error.js
+language/expressions/function/scope-body-lex-distinct.js
 language/expressions/function/scope-name-var-close.js
 language/expressions/function/scope-name-var-open-non-strict.js
 language/expressions/function/scope-name-var-open-strict.js
+language/expressions/function/scope-param-elem-var-close.js
+language/expressions/function/scope-param-elem-var-open.js
+language/expressions/function/scope-param-rest-elem-var-close.js
+language/expressions/function/scope-param-rest-elem-var-open.js
 language/expressions/function/scope-paramsbody-var-close.js
 language/expressions/function/scope-paramsbody-var-open.js
 language/expressions/function/static-init-await-binding.js
@@ -37849,8 +37906,10 @@ language/expressions/generators/length-dflt.js
 language/expressions/generators/length-property-descriptor.js
 language/expressions/generators/name.js
 language/expressions/generators/named-no-strict-reassign-fn-name-in-body-in-arrow.js
+language/expressions/generators/named-no-strict-reassign-fn-name-in-body-in-eval.js
 language/expressions/generators/named-no-strict-reassign-fn-name-in-body.js
 language/expressions/generators/named-strict-error-reassign-fn-name-in-body-in-arrow.js
+language/expressions/generators/named-strict-error-reassign-fn-name-in-body-in-eval.js
 language/expressions/generators/named-strict-error-reassign-fn-name-in-body.js
 language/expressions/generators/named-yield-as-binding-identifier-escaped.js
 language/expressions/generators/named-yield-as-binding-identifier.js
@@ -37885,9 +37944,14 @@ language/expressions/generators/rest-params-dstr-duplicates.js
 language/expressions/generators/rest-params-duplicates.js
 language/expressions/generators/rest-params-trailing-comma-early-error.js
 language/expressions/generators/return.js
+language/expressions/generators/scope-body-lex-distinct.js
 language/expressions/generators/scope-name-var-close.js
 language/expressions/generators/scope-name-var-open-non-strict.js
 language/expressions/generators/scope-name-var-open-strict.js
+language/expressions/generators/scope-param-elem-var-close.js
+language/expressions/generators/scope-param-elem-var-open.js
+language/expressions/generators/scope-param-rest-elem-var-close.js
+language/expressions/generators/scope-param-rest-elem-var-open.js
 language/expressions/generators/scope-paramsbody-var-close.js
 language/expressions/generators/scope-paramsbody-var-open.js
 language/expressions/generators/static-init-await-binding.js
@@ -38495,6 +38559,9 @@ language/expressions/new/S11.2.2_A3_T2.js
 language/expressions/new/S11.2.2_A3_T3.js
 language/expressions/new/S11.2.2_A3_T4.js
 language/expressions/new/S11.2.2_A3_T5.js
+language/expressions/new/S11.2.2_A4_T1.js
+language/expressions/new/S11.2.2_A4_T2.js
+language/expressions/new/S11.2.2_A4_T3.js
 language/expressions/new/S11.2.2_A4_T4.js
 language/expressions/new/S11.2.2_A4_T5.js
 language/expressions/new/ctorExpr-fn-ref-before-args-eval-fn-wrapup.js
@@ -39690,10 +39757,22 @@ language/expressions/object/prop-dup-set-get-set.js
 language/expressions/object/prop-dup-set-set.js
 language/expressions/object/properties-names-eval-arguments.js
 language/expressions/object/property-name-yield.js
+language/expressions/object/scope-gen-meth-body-lex-distinct.js
+language/expressions/object/scope-gen-meth-param-elem-var-close.js
+language/expressions/object/scope-gen-meth-param-elem-var-open.js
+language/expressions/object/scope-gen-meth-param-rest-elem-var-close.js
+language/expressions/object/scope-gen-meth-param-rest-elem-var-open.js
 language/expressions/object/scope-gen-meth-paramsbody-var-close.js
 language/expressions/object/scope-gen-meth-paramsbody-var-open.js
+language/expressions/object/scope-getter-body-lex-distinc.js
+language/expressions/object/scope-meth-body-lex-distinct.js
+language/expressions/object/scope-meth-param-elem-var-close.js
+language/expressions/object/scope-meth-param-elem-var-open.js
+language/expressions/object/scope-meth-param-rest-elem-var-close.js
+language/expressions/object/scope-meth-param-rest-elem-var-open.js
 language/expressions/object/scope-meth-paramsbody-var-close.js
 language/expressions/object/scope-meth-paramsbody-var-open.js
+language/expressions/object/scope-setter-body-lex-distinc.js
 language/expressions/object/scope-setter-paramsbody-var-close.js
 language/expressions/object/scope-setter-paramsbody-var-open.js
 language/expressions/object/setter-body-strict-inside.js
@@ -39729,6 +39808,7 @@ language/expressions/optional-chaining/member-expression-async-literal.js
 language/expressions/optional-chaining/member-expression-async-this.js
 language/expressions/optional-chaining/member-expression.js
 language/expressions/optional-chaining/new-target-optional-call.js
+language/expressions/optional-chaining/optional-call-preserves-this.js
 language/expressions/optional-chaining/optional-chain-async-optional-chain-square-brackets.js
 language/expressions/optional-chaining/optional-chain-async-square-brackets.js
 language/expressions/optional-chaining/optional-chain-expression-optional-expression.js
@@ -40353,6 +40433,7 @@ language/expressions/yield/rhs-yield.js
 language/expressions/yield/star-array.js
 language/expressions/yield/star-in-iteration-stmt.js
 language/expressions/yield/star-in-rltn-expr.js
+language/expressions/yield/star-iterable.js
 language/expressions/yield/star-return-is-null.js
 language/expressions/yield/star-rhs-iter-get-call-err.js
 language/expressions/yield/star-rhs-iter-get-call-non-obj.js
@@ -40362,10 +40443,12 @@ language/expressions/yield/star-rhs-iter-nrml-next-call-non-obj.js
 language/expressions/yield/star-rhs-iter-nrml-next-get-err.js
 language/expressions/yield/star-rhs-iter-nrml-next-invoke.js
 language/expressions/yield/star-rhs-iter-nrml-res-done-err.js
+language/expressions/yield/star-rhs-iter-nrml-res-done-no-value.js
 language/expressions/yield/star-rhs-iter-nrml-res-value-err.js
 language/expressions/yield/star-rhs-iter-nrml-res-value-final.js
 language/expressions/yield/star-rhs-iter-rtrn-no-rtrn.js
 language/expressions/yield/star-rhs-iter-rtrn-res-done-err.js
+language/expressions/yield/star-rhs-iter-rtrn-res-done-no-value.js
 language/expressions/yield/star-rhs-iter-rtrn-res-value-err.js
 language/expressions/yield/star-rhs-iter-rtrn-res-value-final.js
 language/expressions/yield/star-rhs-iter-rtrn-rtrn-call-err.js
@@ -40373,6 +40456,7 @@ language/expressions/yield/star-rhs-iter-rtrn-rtrn-call-non-obj.js
 language/expressions/yield/star-rhs-iter-rtrn-rtrn-get-err.js
 language/expressions/yield/star-rhs-iter-rtrn-rtrn-invoke.js
 language/expressions/yield/star-rhs-iter-thrw-res-done-err.js
+language/expressions/yield/star-rhs-iter-thrw-res-done-no-value.js
 language/expressions/yield/star-rhs-iter-thrw-res-value-err.js
 language/expressions/yield/star-rhs-iter-thrw-res-value-final.js
 language/expressions/yield/star-rhs-iter-thrw-thrw-call-err.js
@@ -47584,6 +47668,7 @@ language/statements/empty/cptn-value.js
 language/statements/expression/S12.4_A1.js
 language/statements/expression/S12.4_A2_T1.js
 language/statements/expression/S12.4_A2_T2.js
+language/statements/for-await-of/async-from-sync-iterator-continuation-abrupt-completion-get-constructor.js
 language/statements/for-await-of/async-func-decl-dstr-array-elem-init-assignment.js
 language/statements/for-await-of/async-func-decl-dstr-array-elem-init-evaluation.js
 language/statements/for-await-of/async-func-decl-dstr-array-elem-init-fn-name-arrow.js
@@ -48832,6 +48917,7 @@ language/statements/for-in/S12.6.4_A5.js
 language/statements/for-in/S12.6.4_A6.1.js
 language/statements/for-in/S12.6.4_A6.js
 language/statements/for-in/S12.6.4_A7_T1.js
+language/statements/for-in/S12.6.4_A7_T2.js
 language/statements/for-in/cptn-decl-abrupt-empty.js
 language/statements/for-in/cptn-decl-itr.js
 language/statements/for-in/cptn-decl-skip-itr.js
@@ -50222,7 +50308,9 @@ language/statements/function/S13_A13_T1.js
 language/statements/function/S13_A13_T2.js
 language/statements/function/S13_A13_T3.js
 language/statements/function/S13_A14_T1.js
+language/statements/function/S13_A15_T1.js
 language/statements/function/S13_A15_T2.js
+language/statements/function/S13_A15_T3.js
 language/statements/function/S13_A15_T4.js
 language/statements/function/S13_A15_T5.js
 language/statements/function/S13_A17_T1.js
@@ -50514,6 +50602,11 @@ language/statements/function/rest-param-strict-body.js
 language/statements/function/rest-params-dstr-duplicates.js
 language/statements/function/rest-params-duplicates.js
 language/statements/function/rest-params-trailing-comma-early-error.js
+language/statements/function/scope-body-lex-distinct.js
+language/statements/function/scope-param-elem-var-close.js
+language/statements/function/scope-param-elem-var-open.js
+language/statements/function/scope-param-rest-elem-var-close.js
+language/statements/function/scope-param-rest-elem-var-open.js
 language/statements/function/scope-paramsbody-var-close.js
 language/statements/function/scope-paramsbody-var-open.js
 language/statements/function/static-init-await-binding-invalid.js
@@ -50755,6 +50848,11 @@ language/statements/generators/rest-params-duplicates.js
 language/statements/generators/rest-params-trailing-comma-early-error.js
 language/statements/generators/restricted-properties.js
 language/statements/generators/return.js
+language/statements/generators/scope-body-lex-distinct.js
+language/statements/generators/scope-param-elem-var-close.js
+language/statements/generators/scope-param-elem-var-open.js
+language/statements/generators/scope-param-rest-elem-var-close.js
+language/statements/generators/scope-param-rest-elem-var-open.js
 language/statements/generators/scope-paramsbody-var-close.js
 language/statements/generators/scope-paramsbody-var-open.js
 language/statements/generators/unscopables-with-in-nested-fn.js
@@ -51917,6 +52015,8 @@ language/types/reference/S8.7_A6.js
 language/types/reference/S8.7_A7.js
 language/types/reference/get-value-prop-base-primitive-realm.js
 language/types/reference/get-value-prop-base-primitive.js
+language/types/reference/put-value-prop-base-primitive-realm.js
+language/types/reference/put-value-prop-base-primitive.js
 language/types/string/S8.4_A1.js
 language/types/string/S8.4_A10.js
 language/types/string/S8.4_A11.js
@@ -52088,6 +52188,7 @@ staging/set-is-subset-table-transition.js
 staging/set-methods/set-intersect-other-is-set-like.js
 staging/set-methods/set-intersection-other-is-map.js
 staging/set-methods/set-intersection-other-is-set.js
+staging/sm/Array/array-length-set-during-for-in.js
 staging/sm/Array/array-length-set-on-nonarray.js
 staging/sm/Array/at.js
 staging/sm/Array/concat-proxy.js
@@ -52146,6 +52247,7 @@ staging/sm/Array/regress-619970.js
 staging/sm/Array/reverse-order-of-low-high-accesses.js
 staging/sm/Array/set-with-indexed-property-on-prototype-chain.js
 staging/sm/Array/shift-no-has-trap.js
+staging/sm/Array/shift_for_in.js
 staging/sm/Array/sort-01.js
 staging/sm/Array/sort-array-with-holes-and-undefined.js
 staging/sm/Array/sort-delete-ascending-order.js
@@ -52157,6 +52259,7 @@ staging/sm/Array/sort_proxy.js
 staging/sm/Array/sort_small.js
 staging/sm/Array/splice-return-array-elements-defined-not-set.js
 staging/sm/Array/splice-species-changes-length.js
+staging/sm/Array/splice-suppresses-unvisited-indexes.js
 staging/sm/Array/toLocaleString-01.js
 staging/sm/Array/toLocaleString-nointl.js
 staging/sm/Array/toLocaleString.js
@@ -52165,6 +52268,7 @@ staging/sm/Array/toSpliced.js
 staging/sm/Array/toString-01.js
 staging/sm/Array/unscopables.js
 staging/sm/Array/unshift-01.js
+staging/sm/Array/unshift-with-enumeration.js
 staging/sm/Array/values.js
 staging/sm/Array/with-dense.js
 staging/sm/Array/with.js
@@ -52179,6 +52283,7 @@ staging/sm/Atomics/cross-compartment.js
 staging/sm/Atomics/detached-buffers.js
 staging/sm/BigInt/Number-conversion-rounding.js
 staging/sm/BigInt/decimal.js
+staging/sm/BigInt/large-bit-length.js
 staging/sm/BigInt/mod.js
 staging/sm/Boolean/15.6.4.2.js
 staging/sm/Boolean/no-boolean-toJSON.js
@@ -52518,9 +52623,11 @@ staging/sm/Number/toFixed-values.js
 staging/sm/Number/toPrecision-values.js
 staging/sm/Number/toString-radix-handling.js
 staging/sm/Number/tonumber-string-hex.js
+staging/sm/PrivateName/constructor-args.js
 staging/sm/PrivateName/error-outside-class.js
 staging/sm/PrivateName/home-object-when-preceded-by-computed-key.js
 staging/sm/PrivateName/illegal-in-class-context.js
+staging/sm/PrivateName/illegal-in-identifier-context.js
 staging/sm/PrivateName/illegal-in-object-context.js
 staging/sm/PrivateName/lexical-presence.js
 staging/sm/PrivateName/modify-non-extensible.js
@@ -52707,6 +52814,7 @@ staging/sm/String/string-upper-lower-mapping.js
 staging/sm/String/thisv-error.js
 staging/sm/String/two-length-nonlatin-indexOf.js
 staging/sm/String/unicode-braced.js
+staging/sm/Symbol/as-base-value.js
 staging/sm/Symbol/comparisons.js
 staging/sm/Symbol/constructor.js
 staging/sm/Symbol/conversions.js
@@ -52760,6 +52868,7 @@ staging/sm/TypedArray/findLast-and-findLastIndex.js
 staging/sm/TypedArray/forEach.js
 staging/sm/TypedArray/from_basics.js
 staging/sm/TypedArray/from_constructor.js
+staging/sm/TypedArray/from_errors.js
 staging/sm/TypedArray/from_iterable.js
 staging/sm/TypedArray/from_mapping.js
 staging/sm/TypedArray/from_realms.js
@@ -52843,6 +52952,7 @@ staging/sm/async-functions/inner-caller.js
 staging/sm/async-functions/length.js
 staging/sm/async-functions/no-expression-closure.js
 staging/sm/async-functions/property.js
+staging/sm/class/boundFunctionSubclassing.js
 staging/sm/class/bytecodePatternMatching.js
 staging/sm/class/classConstructorNoCall.js
 staging/sm/class/classHeritage.js
@@ -52938,13 +53048,20 @@ staging/sm/destructuring/bug1396261.js
 staging/sm/destructuring/constant-folding.js
 staging/sm/destructuring/iterator-primitive.js
 staging/sm/destructuring/order.js
+staging/sm/eval/exhaustive-fun-normalcaller-direct-normalcode.js
 staging/sm/eval/exhaustive-fun-normalcaller-direct-strictcode.js
+staging/sm/eval/exhaustive-fun-normalcaller-indirect-normalcode.js
 staging/sm/eval/exhaustive-fun-strictcaller-direct-normalcode.js
 staging/sm/eval/exhaustive-fun-strictcaller-direct-strictcode.js
+staging/sm/eval/exhaustive-fun-strictcaller-indirect-normalcode.js
+staging/sm/eval/exhaustive-global-normalcaller-direct-normalcode.js
 staging/sm/eval/exhaustive-global-normalcaller-direct-strictcode.js
+staging/sm/eval/exhaustive-global-normalcaller-indirect-normalcode.js
 staging/sm/eval/exhaustive-global-strictcaller-direct-normalcode.js
 staging/sm/eval/exhaustive-global-strictcaller-direct-strictcode.js
+staging/sm/eval/exhaustive-global-strictcaller-indirect-normalcode.js
 staging/sm/eval/line-terminator-paragraph-terminator.js
+staging/sm/eval/redeclared-arguments-in-param-expression-eval.js
 staging/sm/eval/regress-531682.js
 staging/sm/eval/undeclared-name-in-nested-strict-eval.js
 staging/sm/expressions/11.1.5-01.js
@@ -53045,13 +53162,19 @@ staging/sm/extensions/weakmap.js
 staging/sm/fields/await-identifier-module-1.js
 staging/sm/fields/await-identifier-module-2.js
 staging/sm/fields/bug1587574.js
+staging/sm/fields/init-order.js
 staging/sm/fields/scopes.js
 staging/sm/generators/create-function-parse-before-getprototype.js
+staging/sm/generators/delegating-yield-1.js
 staging/sm/generators/delegating-yield-10.js
 staging/sm/generators/delegating-yield-11.js
 staging/sm/generators/delegating-yield-12.js
 staging/sm/generators/delegating-yield-2.js
+staging/sm/generators/delegating-yield-3.js
 staging/sm/generators/delegating-yield-4.js
+staging/sm/generators/delegating-yield-5.js
+staging/sm/generators/delegating-yield-6.js
+staging/sm/generators/delegating-yield-7.js
 staging/sm/generators/delegating-yield-8.js
 staging/sm/generators/delegating-yield-9.js
 staging/sm/generators/gen-with-call-obj.js
@@ -53071,6 +53194,7 @@ staging/sm/global/decodeURI-decodes-FFFE-FFFF.js
 staging/sm/global/delete-global-NaN-property.js
 staging/sm/global/direct-eval-but-not.js
 staging/sm/global/eval-01.js
+staging/sm/global/eval-02.js
 staging/sm/global/eval-in-strict-eval-in-normal-function.js
 staging/sm/global/eval-inside-with-is-direct.js
 staging/sm/global/eval-native-callback-is-indirect.js
@@ -53102,6 +53226,7 @@ staging/sm/lexical-environment/unscopables-closures.js
 staging/sm/lexical-environment/unscopables-const.js
 staging/sm/lexical-environment/unscopables-delete.js
 staging/sm/lexical-environment/unscopables-getters.js
+staging/sm/lexical-environment/unscopables-global.js
 staging/sm/lexical-environment/unscopables-ignored.js
 staging/sm/lexical-environment/unscopables-miss.js
 staging/sm/lexical-environment/unscopables-mutation-frozen.js
@@ -53200,10 +53325,12 @@ staging/sm/object/values.js
 staging/sm/regress/regress-10278.js
 staging/sm/regress/regress-1383630.js
 staging/sm/regress/regress-1507322-deep-weakmap.js
+staging/sm/regress/regress-162392.js
 staging/sm/regress/regress-306794.js
 staging/sm/regress/regress-325925.js
 staging/sm/regress/regress-373843.js
 staging/sm/regress/regress-383682.js
+staging/sm/regress/regress-383902.js
 staging/sm/regress/regress-410852.js
 staging/sm/regress/regress-428366.js
 staging/sm/regress/regress-441477-01.js
@@ -53229,6 +53356,9 @@ staging/sm/regress/regress-551763-1.js
 staging/sm/regress/regress-551763-2.js
 staging/sm/regress/regress-552432.js
 staging/sm/regress/regress-553778.js
+staging/sm/regress/regress-554955-1.js
+staging/sm/regress/regress-554955-2.js
+staging/sm/regress/regress-554955-3.js
 staging/sm/regress/regress-554955-4.js
 staging/sm/regress/regress-554955-5.js
 staging/sm/regress/regress-554955-6.js
@@ -53332,6 +53462,8 @@ staging/sm/strict/15.4.4.6.js
 staging/sm/strict/15.4.4.8.js
 staging/sm/strict/15.4.4.9.js
 staging/sm/strict/15.4.5.1.js
+staging/sm/strict/15.5.5.1.js
+staging/sm/strict/15.5.5.2.js
 staging/sm/strict/8.12.5.js
 staging/sm/strict/8.12.7-2.js
 staging/sm/strict/8.12.7.js
