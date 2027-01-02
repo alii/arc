@@ -342,7 +342,8 @@ pub fn saturating(code: Int) -> Option(Shape) {
 }
 
 // the names of the instructions that are a byte
-const names = "unreachable nop block loop if else try catch throw rethrow throw_ref end "
+const names =
+  "unreachable nop block loop if else try catch throw rethrow throw_ref end "
   <> "br br_if br_table return call call_indirect return_call "
   <> "return_call_indirect call_ref return_call_ref nop_for_testing unknown "
   <> "delegate catch_all drop select select unknown unknown try_table "
@@ -376,7 +377,8 @@ const names = "unreachable nop block loop if else try catch throw rethrow throw_
   <> "ref.is_null ref.func ref.eq ref.as_non_null br_on_null br_on_non_null"
 
 // and of those after 0xfc
-const more_names = "i32.trunc_sat_f32_s i32.trunc_sat_f32_u i32.trunc_sat_f64_s "
+const more_names =
+  "i32.trunc_sat_f32_s i32.trunc_sat_f32_u i32.trunc_sat_f64_s "
   <> "i32.trunc_sat_f64_u i64.trunc_sat_f32_s i64.trunc_sat_f32_u "
   <> "i64.trunc_sat_f64_s i64.trunc_sat_f64_u memory.init data.drop "
   <> "memory.copy memory.fill table.init elem.drop table.copy table.grow "

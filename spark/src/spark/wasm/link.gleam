@@ -19,10 +19,9 @@ import spark/wasm/instance.{
 }
 import spark/wasm/lower
 import spark/wasm/module.{
-  type Extern, type Limits, type Module, type Problem,
-  type ValueType, Active, Declared, FuncExtern, FuncKind, GlobalExtern,
-  GlobalKind, MemoryExtern, MemoryKind, Passive, Problem, TableExtern, TableKind,
-  TagExtern, TagKind,
+  type Extern, type Limits, type Module, type Problem, type ValueType, Active,
+  Declared, FuncExtern, FuncKind, GlobalExtern, GlobalKind, MemoryExtern,
+  MemoryKind, Passive, Problem, TableExtern, TableKind, TagExtern, TagKind,
 }
 
 /// the module, or what's wrong with it
@@ -122,7 +121,7 @@ fn imports(
             import_one(ctx, hooks, so_far, import_.type_, given, index)
           #(ctx, result)
         }
-        #(_, Error(_)) -> acc
+        #(_, Error(_problem)) -> acc
       }
     })
   let reversed = {
@@ -228,7 +227,7 @@ fn import_one(
           let globals = [Fixed(value), ..so_far.globals]
           #(Ok(Imports(..so_far, globals:)), ctx)
         }
-        Error(_) -> #(
+        Error(_thrown) -> #(
           mismatch("imported global does not match the expected type"),
           ctx,
         )

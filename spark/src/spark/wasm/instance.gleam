@@ -14,8 +14,8 @@ import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/lang
 import arc/rt/types.{
   type BufferBlock, type Handle, type JsNum, type JsVal, ArrayBufferObj, Bytes,
-  Chunked, Detached, JFloat, LocalBlock, Shared, mk_bigint, mk_bool,
-  mk_int, mk_null, mk_number, mk_object, mk_string, mk_undefined,
+  Chunked, Detached, JFloat, LocalBlock, Shared, mk_bigint, mk_bool, mk_int,
+  mk_null, mk_number, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -352,8 +352,7 @@ fn with_blocks(
   let assert Some(storage) = rt_buffer.storage(ctx.agent, buffer)
   let storage = case storage {
     Shared(max_byte_length:, ..) -> shared(blocks, size, max_byte_length)
-    _ ->
-      storage_of(blocks, size, rt_buffer.storage_max_byte_length(storage))
+    _ -> storage_of(blocks, size, rt_buffer.storage_max_byte_length(storage))
   }
   Context(..ctx, agent: rt_buffer.set_storage(ctx.agent, buffer, storage))
 }
@@ -376,10 +375,8 @@ pub fn grow_memory(
   let assert Some(storage) = rt_buffer.storage(ctx.agent, buffer)
   let ctx = case rt_buffer.storage_max_byte_length(storage), storage {
     Some(_), _ -> with_blocks(ctx, memory, blocks, size)
-    None, Shared(..) ->
-      with_new_buffer(ctx, memory, shared(blocks, size, None))
-    None, _ ->
-      with_new_buffer(ctx, memory, storage_of(blocks, size, None))
+    None, Shared(..) -> with_new_buffer(ctx, memory, shared(blocks, size, None))
+    None, _ -> with_new_buffer(ctx, memory, storage_of(blocks, size, None))
   }
   #(Some(before), ctx)
 }
@@ -420,8 +417,7 @@ fn with_new_buffer(
   let old = buffer_of(ctx, memory)
   let agent = case storage {
     Shared(..) -> ctx.agent
-    _ ->
-      rt_buffer.set_storage(ctx.agent, old, Detached(max_byte_length: None))
+    _ -> rt_buffer.set_storage(ctx.agent, old, Detached(max_byte_length: None))
   }
   let #(buffer, ctx) = new_buffer(Context(..ctx, agent:), storage)
   host.write_host(ctx, memory, MemoryItem(buffer:, limits:))
@@ -606,8 +602,7 @@ pub fn call_js(
 ) -> #(Result(List(Value), Exception), State) {
   let entered = parts(state).entered
   let hooks = entered.instance.hooks
-  let #(result, ctx) =
-    called(leave(state), hooks, function, type_, arguments)
+  let #(result, ctx) = called(leave(state), hooks, function, type_, arguments)
   let #(result, ctx) = case result {
     Ok(result) -> results_to_wasm(ctx, hooks, type_, result)
     Error(thrown) -> #(Error(thrown), ctx)
@@ -784,8 +779,8 @@ pub fn default(type_: ValueType) -> Value {
 fn crosses(type_: FuncType) -> Bool {
   let is_exception = fn(type_) {
     case type_ {
-      module.Ref(heap: module.AnyExn, ..) | module.Ref(heap: module.NoExn, ..) ->
-        True
+      module.Ref(heap: module.AnyExn, ..)
+      | module.Ref(heap: module.NoExn, ..) -> True
       _ -> False
     }
   }
@@ -795,9 +790,7 @@ fn crosses(type_: FuncType) -> Bool {
 
 const is_incompatible = "type incompatibility when transforming from/to JS"
 
-fn incompatible(
-  ctx: Context(Item),
-) -> #(Result(a, JsVal), Context(Item)) {
+fn incompatible(ctx: Context(Item)) -> #(Result(a, JsVal), Context(Item)) {
   let #(error, ctx) = host.type_error(ctx, is_incompatible)
   let assert Error(error) = error
   #(Error(error), ctx)
@@ -922,8 +915,7 @@ fn results_to_wasm(
       let #(values, agent) = lang.spread_into_list(ctx.agent, [], result)
       case list.length(values) == list.length(types) {
         True -> all_converted(Context(..ctx, agent:), hooks, types, values)
-        False ->
-          rt_val.throw_type_error(agent, "multi-return length mismatch")
+        False -> rt_val.throw_type_error(agent, "multi-return length mismatch")
       }
     }
   }

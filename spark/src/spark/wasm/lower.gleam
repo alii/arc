@@ -14,9 +14,8 @@ import spark/wasm/code.{
 }
 import spark/wasm/decode.{type Reader, Reader, byte, fail, signed, u32}
 import spark/wasm/module.{
-  type_name,
   type Code, type FuncType, type Limits, type Module, type Problem,
-  type ValueType, F32, F64, FuncOf, FuncType, I32, I64, Problem, Ref,
+  type ValueType, F32, F64, FuncOf, FuncType, I32, I64, Problem, Ref, type_name,
 }
 import spark/wasm/ops.{type Op}
 
@@ -435,7 +434,10 @@ fn fits(entry: Entry, wanted: ValueType) -> Bool {
 }
 
 // in the order they were put there
-fn pop_all(state: State, types: List(ValueType)) -> Done(#(List(Entry), State)) {
+fn pop_all(
+  state: State,
+  types: List(ValueType),
+) -> Done(#(List(Entry), State)) {
   use #(entries, state) <- result.try(arguments(state, list.length(types)))
   use Nil <- result.map(all_right(state, entries, types, 0))
   #(entries, state)
@@ -1050,7 +1052,7 @@ fn depths(
 ) -> Done(#(List(Int), Reader)) {
   use <- bool.guard(count == 0, Ok(#(list.reverse(done), reader)))
   use #(depth, rest) <- result.try(u32(reader, "branch depth"))
-  use _ <- result.try(label(State(..state, reader:), depth))
+  use #(_frame, _types) <- result.try(label(State(..state, reader:), depth))
   depths(state, rest, count - 1, [depth, ..done])
 }
 
@@ -1111,7 +1113,11 @@ fn with_index(
       fail(state.reader, case what {
         "function" -> "function index #" <> index <> " is out of bounds"
         "table" ->
-          "table index " <> index <> " exceeds number of tables (" <> size <> ")"
+          "table index "
+          <> index
+          <> " exceeds number of tables ("
+          <> size
+          <> ")"
         "global" -> "Invalid global index: " <> index
         "tag" -> "Invalid tag index: " <> index
         _ -> "invalid " <> what <> " index: " <> index
@@ -1216,10 +1222,7 @@ fn instruction(state: State, scope: Scope, code: Int) -> Done(State) {
 }
 
 fn unknown(state: State, code: Int) -> Done(a) {
-  fail_here(
-    state,
-    "Invalid opcode 0x" <> string.lowercase(int.to_base16(code)),
-  )
+  fail_here(state, "Invalid opcode 0x" <> string.lowercase(int.to_base16(code)))
 }
 
 fn numeric(state: State, shape: ops.Shape) -> Done(State) {
@@ -1568,7 +1571,10 @@ fn other_instruction(state: State, scope: Scope, code: Int) -> Done(State) {
     }
     0x25 -> {
       use state, table, type_ <- with_index(state, module.tables, "table")
-      use #(index, state) <- result.map(pop(state, module.address_type(type_.limits)))
+      use #(index, state) <- result.map(pop(
+        state,
+        module.address_type(type_.limits),
+      ))
       push_value(
         state,
         type_.element,
@@ -1707,7 +1713,7 @@ fn select(state: State, scope: Scope, type_: Option(ValueType)) -> Done(State) {
 
 fn branch_on_null(state: State, scope: Scope, is_null: Bool) -> Done(State) {
   use #(depth, reader) <- result.try(u32(state.reader, "branch depth"))
-  use _ <- result.try(label(state, depth))
+  use #(_frame, _types) <- result.try(label(state, depth))
   use #(entry, state) <- result.try(pop_any(State(..state, reader:)))
   use heap <- result.try(case entry.type_ {
     Some(Ref(heap:, ..)) -> Ok(Some(heap))
@@ -1849,7 +1855,9 @@ fn bulk(state: State, scope: Scope, code: Int) -> Done(State) {
     15 -> {
       use state, table, type_ <- with_index(state, module.tables, "table")
       let count = module.address_type(type_.limits)
-      use #(entries, state) <- result.map(pop_all(state, [type_.element, count]))
+      use #(entries, state) <- result.map(
+        pop_all(state, [type_.element, count]),
+      )
       let assert [value, by] = entries
       let at = place(scope, state.height)
       settle(state, scope, fn(entry, _) {
@@ -1886,7 +1894,11 @@ fn bulk(state: State, scope: Scope, code: Int) -> Done(State) {
         size: address(type_.limits, size),
       )
     }
-    _ -> unknown(state, 0xfc00 + code)
+    _ ->
+      fail_here(
+        state,
+        "invalid numeric opcode: 0xfc" <> string.lowercase(int.to_base16(code)),
+      )
   }
 }
 

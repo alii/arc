@@ -11,14 +11,14 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import spark/wasm/module.{
-  type Code, type Data, type Elements, type Export, type Extern,
-  type FuncType, type GlobalType, type HeapType, type Import, type Kind,
-  type Limits, type Module, type Problem, type TableType, type ValueType, Active,
-  AnyExn, AnyExtern, AnyFunc, Code, Data, Declared, Elements, Export,
-  Expressions, F32, F64, FuncExtern, FuncKind, FuncOf, FuncType, Functions,
-  GlobalExtern, GlobalKind, GlobalType, I32, I64, Import, Limits, MemoryExtern,
-  MemoryKind, Module, NoExn, NoExtern, NoFunc, Passive, Problem, Ref,
-  TableExtern, TableKind, TableType, TagExtern, TagKind,
+  type Code, type Data, type Elements, type Export, type Extern, type FuncType,
+  type GlobalType, type HeapType, type Import, type Kind, type Limits,
+  type Module, type Problem, type TableType, type ValueType, Active, AnyExn,
+  AnyExtern, AnyFunc, Code, Data, Declared, Elements, Export, Expressions, F32,
+  F64, FuncExtern, FuncKind, FuncOf, FuncType, Functions, GlobalExtern,
+  GlobalKind, GlobalType, I32, I64, Import, Limits, MemoryExtern, MemoryKind,
+  Module, NoExn, NoExtern, NoFunc, Passive, Problem, Ref, TableExtern, TableKind,
+  TableType, TagExtern, TagKind,
 }
 import spark/wasm/ops
 
@@ -140,10 +140,7 @@ pub fn take(reader: Reader, size: Int) -> Read(BitArray) {
     <<part:bytes-size(size), bytes:bytes>> ->
       Ok(#(part, Reader(..reader, bytes:)))
     _ ->
-      fail(
-        reader,
-        "expected " <> int.to_string(size) <> " bytes, fell off end",
-      )
+      fail(reader, "expected " <> int.to_string(size) <> " bytes, fell off end")
   }
 }
 
@@ -214,7 +211,7 @@ pub fn value_type(
     }
     _ ->
       case heap_type(reader, types) {
-        Ok(#(FuncOf(_), _)) | Error(_) ->
+        Ok(#(FuncOf(_type), _)) | Error(_problem) ->
           fail(
             reader,
             "invalid value type 0x" <> string.lowercase(int.to_base16(code)),
@@ -283,18 +280,8 @@ fn function_types(
   case form {
     0x60 -> {
       let one = value_type(_, known)
-      use #(params, rest) <- result.try(vector(
-        rest,
-        "param count",
-        1000,
-        one,
-      ))
-      use #(results, rest) <- result.try(vector(
-        rest,
-        "return count",
-        1000,
-        one,
-      ))
+      use #(params, rest) <- result.try(vector(rest, "param count", 1000, one))
+      use #(results, rest) <- result.try(vector(rest, "return count", 1000, one))
       let types = [FuncType(params:, results:), ..types]
       let known = tuple_array.from_list(list.reverse(types))
       function_types(rest, count - 1, known, types)
@@ -616,9 +603,7 @@ fn skip_constant(reader: Reader) -> Result(Reader, Problem) {
     _ ->
       fail(
         reader,
-        "opcode "
-          <> ops.name(code)
-          <> " is not allowed in constant expressions",
+        "opcode " <> ops.name(code) <> " is not allowed in constant expressions",
       )
   }
 }
@@ -731,12 +716,15 @@ fn element_segment(
   })
   use #(items, rest) <- result.map(case has(4) {
     True ->
-      as_(vector(rest, number_of_elements, most_elements, constant(
+      as_(
+        vector(rest, number_of_elements, most_elements, constant(
           _,
           module,
           type_,
           check,
-        )), Expressions)
+        )),
+        Expressions,
+      )
     False ->
       as_(
         vector(rest, number_of_elements, most_elements, fn(reader) {
@@ -942,9 +930,7 @@ pub fn function_name(module: Module, index: Int) -> Option(String) {
   list.key_find(module.customs, "name")
   |> option.from_result
   |> option.then(fn(bytes) { names(Reader(bytes:, end: 0)) })
-  |> option.then(fn(names) {
-    list.key_find(names, index) |> option.from_result
-  })
+  |> option.then(fn(names) { list.key_find(names, index) |> option.from_result })
 }
 
 fn names(reader: Reader) -> Option(List(#(Int, String))) {
@@ -1049,7 +1035,8 @@ fn section(id: Int, reader: Reader, state: Section) -> Read(Section) {
     1 ->
       with(state, type_section(reader), fn(types) { Module(..module, types:) })
     2 -> {
-      let read = vector(reader, "imports count", most_items, import_entry(_, types))
+      let read =
+        vector(reader, "imports count", most_items, import_entry(_, types))
       use imports <- with(state, read)
       Module(
         ..module,
@@ -1198,10 +1185,7 @@ fn section(id: Int, reader: Reader, state: Section) -> Read(Section) {
       Module(..module, data: tuple_array.from_list(data))
     }
     12 -> {
-      use count <- with(
-        state,
-        count(reader, "data segments count", 100_000),
-      )
+      use count <- with(state, count(reader, "data segments count", 100_000))
       Module(..module, data_count: Some(count))
     }
     _ -> {
@@ -1241,9 +1225,7 @@ fn table_entry(
   check: Check,
 ) -> Read(#(TableType, Option(Code))) {
   let types = module.types
-  let message = fn(_type) {
-    "Only reference types can be used as table types"
-  }
+  let message = fn(_type) { "Only reference types can be used as table types" }
   case reader.bytes {
     <<>> -> fail(reader, "table-with-initializer byte")
     <<0x40, bytes:bytes>> -> {

@@ -1,8 +1,6 @@
 import arc/host.{type Context, type HostMethod, Context, HostMethod, Untraced}
 import arc/internal/tree_array
-import arc/rt/types.{
-  type JsVal, mk_bool, mk_int, mk_string, mk_undefined,
-}
+import arc/rt/types.{type JsVal, mk_bool, mk_int, mk_string, mk_undefined}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -160,7 +158,13 @@ fn natives(brand: host.Brand(Item)) -> List(HostMethod(host)) {
     // does the same
     hooked("callPromising", 2, fn(ctx, hooks, args) {
       let assert FunctionItem(reference) = item(ctx, args, 0)
-      instance.call(ctx, hooks, reference, list.drop(args, 1), can_suspend: True)
+      instance.call(
+        ctx,
+        hooks,
+        reference,
+        list.drop(args, 1),
+        can_suspend: True,
+      )
       |> waiting
     }),
     // a stack, and the promise's value, or true and what it was rejected with
@@ -190,8 +194,7 @@ fn natives(brand: host.Brand(Item)) -> List(HostMethod(host)) {
     // how many pages there were, or nothing if there can't be so many
     native("growMemory", 2, fn(ctx, args) {
       use by, ctx <- natives.whole(ctx, args, 1)
-      let #(before, ctx) =
-        instance.grow_memory(ctx, host.first_arg(args), by)
+      let #(before, ctx) = instance.grow_memory(ctx, host.first_arg(args), by)
       #(Ok(maybe(before)), ctx)
     }),
     // a new buffer for it, that can be resized or not
@@ -287,9 +290,7 @@ fn natives(brand: host.Brand(Item)) -> List(HostMethod(host)) {
     // a tag and its values
     hooked("newException", 3, fn(ctx, hooks, args) {
       let assert TagItem(type_:) = item(ctx, args, 0)
-      case
-        instance.all_to_wasm(ctx, hooks, type_.params, list.drop(args, 1))
-      {
+      case instance.all_to_wasm(ctx, hooks, type_.params, list.drop(args, 1)) {
         #(Ok(values), ctx) -> {
           let tag = host.first_arg(args)
           Exception(tag:, type_:, values:, thrown: None)
@@ -305,7 +306,8 @@ fn natives(brand: host.Brand(Item)) -> List(HostMethod(host)) {
       #(Ok(mk_bool(tag == host.arg_at(args, 1))), ctx)
     }),
     hooked("exceptionValue", 3, fn(ctx, hooks, args) {
-      let assert ExceptionItem(Exception(type_:, values:, ..)) = item(ctx, args, 0)
+      let assert ExceptionItem(Exception(type_:, values:, ..)) =
+        item(ctx, args, 0)
       use at, ctx <- natives.whole(ctx, args, 1)
       let assert [#(type_, value), ..] =
         list.drop(list.zip(type_.params, values), at)
@@ -334,9 +336,7 @@ fn maybe(number: Option(Int)) -> JsVal {
   option.map(number, mk_int) |> option.unwrap(mk_undefined())
 }
 
-fn waiting(
-  called: #(Result(instance.Called, JsVal), Context(Item)),
-) -> Answer {
+fn waiting(called: #(Result(instance.Called, JsVal), Context(Item))) -> Answer {
   case called {
     #(Ok(instance.Returned(value)), ctx) -> array(ctx, [value])
     #(Ok(instance.WaitsFor(promise:, item:)), ctx) ->
