@@ -1259,13 +1259,16 @@ fn shape_after(
   use ShapeDesc(slot_count:, transitions:, keys:, copies:, ..) as from <- option.then(
     dict.get(store.shapes, shape_id) |> option.from_result,
   )
+  let offsets = shape_offsets(held_by(from))
   let enough =
     store.next_shape >= most_shapes(pk)
     || dict.size(transitions) >= limits.max_keys_after_shape
+    // another name has this one's id
+    || dict.has_key(offsets, key.id(pk))
   use <- bool.guard(enough, None)
   let to = store.next_shape
   let held =
-    shape_offsets(held_by(from))
+    offsets
     |> dict.insert(key.id(pk), #(pk, slot_count))
     |> types.held_shape(to, _)
   let shapes =
