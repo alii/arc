@@ -4,7 +4,8 @@
 // either zero, for a count, or an error that says the feature isn't there
 
 const internal = require("spark:internal");
-const { memoryUsage } = require("node:process");
+const loop = require("spark:loop");
+const process = require("node:process");
 require("spark:serdes");
 
 const { codes } = internal.find("internal/errors");
@@ -48,7 +49,7 @@ internal.addBinding("v8", () => ({
   heapCodeStatisticsBuffer: new Float64Array(4),
   heapSpaceStatisticsBuffer: new Float64Array(4),
   updateHeapStatisticsBuffer() {
-    const { heapTotal, heapUsed, external } = memoryUsage();
+    const { heapTotal, heapUsed, external } = process.memoryUsage();
     heap[0] = heapTotal;
     heap[2] = heapTotal;
     heap[4] = heapUsed;
@@ -91,9 +92,48 @@ internal.addBinding("v8", () => ({
 internal.addBinding("async_wrap", () => ({
   setPromiseHooks: unavailable("v8.promiseHooks"),
 }));
+
+// gives its whole text to the stream at once when that first reads, as node does
+class SnapshotHandle {
+  #text;
+  constructor(text) {
+    this.#text = text;
+  }
+  readStart() {
+    const text = this.#text;
+    if (text === undefined) return;
+    this.#text = undefined;
+    const { streamBaseState, kArrayBufferOffset, kReadBytesOrError } = internal.internalBinding("stream_wrap");
+    const bytes = new TextEncoder().encode(text);
+    for (let at = 0; at < bytes.length; at += 65_536) {
+      const { buffer } = bytes.slice(at, at + 65_536);
+      streamBaseState[kReadBytesOrError] = buffer.byteLength;
+      streamBaseState[kArrayBufferOffset] = 0;
+      this.onread(buffer);
+    }
+    streamBaseState[kReadBytesOrError] = internal.internalBinding("uv").UV_EOF;
+    this.onread(undefined);
+  }
+  readStop() {}
+}
+
+let snapshots = 0;
+// such as Heap.20270102.021500.1234.0.001.heapsnapshot, where 0 is the thread
+function snapshotName() {
+  const now = new Date();
+  const padded = (number, length = 2) => String(number).padStart(length, "0");
+  const day = `${now.getFullYear()}${padded(now.getMonth() + 1)}${padded(now.getDate())}`;
+  const time = `${padded(now.getHours())}${padded(now.getMinutes())}${padded(now.getSeconds())}`;
+  return `Heap.${day}.${time}.${process.pid}.0.${padded(++snapshots, 3)}.heapsnapshot`;
+}
+
 internal.addBinding("heap_utils", () => ({
-  createHeapSnapshotStream: unavailable("v8.getHeapSnapshot()"),
-  triggerHeapSnapshot: unavailable("v8.writeHeapSnapshot()"),
+  // the first option is about v8's own parts, which aren't here
+  createHeapSnapshotStream: ([, numbers]) => new SnapshotHandle(native.heapSnapshot(numbers === 1)),
+  triggerHeapSnapshot(path = snapshotName(), [, numbers]) {
+    loop.modules.load("node:fs").writeFileSync(path, native.heapSnapshot(numbers === 1));
+    return path;
+  },
 }));
 internal.addBinding("internal_only_v8", () => ({
   queryObjects: unavailable("v8.queryObjects()"),
