@@ -1,7 +1,7 @@
 //// generated from js/*.js by `gleam run -m embed_js`; edit those instead
 
 pub fn bootstrap() -> String {
-  "(function () {
+  "(function (enqueueMicrotask) {
   \"use strict\";
 
   const compile = Function;
@@ -20,6 +20,8 @@ pub fn bootstrap() -> String {
     nextTick(tick) {
       ticks.push(tick);
     },
+    // runs among the promise jobs. What it throws is an uncaught error
+    enqueueMicrotask,
     // for a source that isn't done, but has to let ticks and promise jobs run
     // first. Nothing else in the loop runs before it
     goOn(run) {
@@ -2102,7 +2104,8 @@ class AsyncWrap {
       tracked.emitDestroy(this.#asyncId);
     }
     this.#asyncId = -1;
-    // this may be kept to be used again, and then it mustn't keep that
+    // this may be kept to be used again, and then it mustn't keep those
+    this.#frame = undefined;
     if (kResource in this) this[kResource] = this;
   }
 }
@@ -28188,10 +28191,8 @@ module.exports = require(\"node:fs\").promises;
 pub fn global() -> String {
   "\"use strict\";
 
-const internal = require(\"spark:internal\");
-
 function queueMicrotask(callback) {
-  internal.queueMicrotask(callback);
+  require(\"spark:internal\").queueMicrotask(callback);
 }
 
 module.exports = { global: globalThis, queueMicrotask };
@@ -101064,6 +101065,9 @@ class SendWrap extends Request {
   static provider = \"UDPSENDWRAP\";
 }
 
+// whether a datagram may go out at once, which a flag of node's tests forbids
+let offers;
+
 class UDP extends HandleWrap {
   constructor() {
     super(\"UDPWRAP\");
@@ -101107,7 +101111,8 @@ class UDP extends HandleWrap {
       const status = this.bind(address.includes(\":\") ? \"::\" : \"0.0.0.0\", 0);
       if (status !== 0) return status;
     }
-    if (this.queued[1] === 0) {
+    offers ??= !internal.load(\"internal/options\").getOptionValue(\"--test-udp-no-try-send\");
+    if (offers && this.queued[1] === 0) {
       const { status } = attempt(\"offerTo\", address, port, this.fd, data);
       if (status === 0) return data.byteLength + 1;
       if (status !== UV_EAGAIN && status !== UV_ENOSYS) return status;

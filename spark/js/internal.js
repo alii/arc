@@ -1386,7 +1386,8 @@ class AsyncWrap {
       tracked.emitDestroy(this.#asyncId);
     }
     this.#asyncId = -1;
-    // this may be kept to be used again, and then it mustn't keep that
+    // this may be kept to be used again, and then it mustn't keep those
+    this.#frame = undefined;
     if (kResource in this) this[kResource] = this;
   }
 }

@@ -894,6 +894,9 @@ class SendWrap extends Request {
   static provider = "UDPSENDWRAP";
 }
 
+// whether a datagram may go out at once, which a flag of node's tests forbids
+let offers;
+
 class UDP extends HandleWrap {
   constructor() {
     super("UDPWRAP");
@@ -937,7 +940,8 @@ class UDP extends HandleWrap {
       const status = this.bind(address.includes(":") ? "::" : "0.0.0.0", 0);
       if (status !== 0) return status;
     }
-    if (this.queued[1] === 0) {
+    offers ??= !internal.load("internal/options").getOptionValue("--test-udp-no-try-send");
+    if (offers && this.queued[1] === 0) {
       const { status } = attempt("offerTo", address, port, this.fd, data);
       if (status === 0) return data.byteLength + 1;
       if (status !== UV_EAGAIN && status !== UV_ENOSYS) return status;
