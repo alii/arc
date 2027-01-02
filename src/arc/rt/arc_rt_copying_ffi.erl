@@ -802,9 +802,14 @@ loop(St0, Obj) ->
                 false -> loop_over(Obj, for_in(St, Obj))
             end;
         {?SOBJECT_TAG, Kind, Proto, Props, Elems, _} when ?IS_PLAIN_KIND(Kind) ->
-            case lists_nothing(St, Cells, Proto) andalso places(Props, Elems) of
+            case places(Props, Elems) of
                 false -> loop_over(Obj, for_in(St, Obj));
-                Places -> {[{for_in, Obj, none} | Places], St}
+                Places ->
+                    case listed_above(St, Cells, Proto, Props, Elems) of
+                        miss -> loop_over(Obj, for_in(St, Obj));
+                        [] -> {[{for_in, Obj, none} | Places], St};
+                        Above -> {[{for_in, Obj, none} | Places ++ Above], St}
+                    end
             end;
         _ -> loop_over(Obj, for_in(St, Obj))
     end.
@@ -829,12 +834,17 @@ loop_next(St, Loop) ->
 -define(NAME_PLACE(Slot), ((Slot) bsr 2)).
 -define(PLACE_SLOT(Place), (((Place) bsl 2) bor 2)).
 
-places(Props, Elems) when Props =:= #{} ->
-    [?INDEX_SLOT(I) || {I, _} <- arc_rt_elements_ffi:numbered(Elems)];
 places(Props, Elems) ->
-    Found = [{?BEFORE_NAMES(I), ?INDEX_SLOT(I)}
-             || {I, _} <- arc_rt_elements_ffi:numbered(Elems)],
-    places(maps:to_list(Props), map_size(Props) + length(Found), Found).
+    Numbers = arc_rt_elements_ffi:numbered(Elems),
+    case Props =:= #{} orelse places(maps:to_list(Props), map_size(Props), []) of
+        true -> [?INDEX_SLOT(I) || {I, _} <- Numbers];
+        false -> false;
+        %% elements that are kept with the names
+        [Place | _] = Named when is_integer(Place), Place < 0 ->
+            {Kept, Names} = lists:splitwith(fun(P) -> is_integer(P) andalso P < 0 end, Named),
+            lists:reverse(lists:sort(Kept ++ [?INDEX_SLOT(I) || {I, _} <- Numbers])) ++ Names;
+        Names -> [?INDEX_SLOT(I) || {I, _} <- Numbers] ++ Names
+    end.
 
 places([{Slot, [_ | Meta]} | Rest], Most, Found) when ?IS_ENUMERABLE(Meta) ->
     places(Rest, Most, [{?META_SEQ(Meta), ?NAME_PLACE(Slot)} | Found]);
@@ -949,6 +959,21 @@ has_slot(Cell, K) ->
 
 has_element(Els, {?KEY_INDEX, I}) -> ?ELEM_AT(Els, I) =/= ?ELEMS_HOLE;
 has_element(_, _) -> false.
+
+%% the names that a loop over an object comes by on its prototypes, without its own
+listed_above(St, Cells, Proto, Props, Elems) ->
+    case lists_nothing(St, Cells, Proto) of
+        true -> [];
+        false ->
+            case for_in_chain(St, Cells, Proto, [], [], ?MAX_PROTO_HOPS - 1) of
+                miss -> miss;
+                Names ->
+                    [Name || Text <- Names, Name <- [arc_rt_js_string_ffi:from_text(Text)],
+                             K <- [arc_rt_val_ffi:property_key_of(Name)],
+                             not arc_rt_prop_map_ffi:has_key(Props, K),
+                             not has_element(Elems, K)]
+            end
+    end.
 
 %% whether a chain has no property that a loop could come by, which is most often so
 lists_nothing(St, Cells, Chain) ->
