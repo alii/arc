@@ -118,3 +118,38 @@ pub fn a_loop_goes_on_where_the_steps_ended_test() {
     )
     == "'é|b|3,4|1,6'"
 }
+
+pub fn the_rest_all_at_once_test() {
+  assert run(
+      prelude
+      <> "const m = new Map([[1, 'a'], [2, 'b'], [3, 'c']]); const it = m.entries(); it.next(); const all = it.toArray(); show(all) + steps(it, 1) + show([[5, , 7].keys().toArray(), [5, , 7].values().toArray(), [5, 6].entries().toArray(), 'aé'[Symbol.iterator]().toArray(), new Set([1, 2]).entries().toArray(), new Set().values().toArray(), new Uint8Array(2).values().toArray(), m.values().toArray()])",
+    )
+    == "'[[2,\"b\"],[3,\"c\"]]{\"value\":\"undefined\",\"done\":true}[[0,1,2],[5,\"undefined\",7],[[0,5],[1,6]],[\"a\",\"é\"],[[1,1],[2,2]],[],[0,0],[\"a\",\"b\",\"c\"]]'"
+  assert run(
+      prelude
+      <> "const it = [1, 2, 3].values(); const proto = Object.getPrototypeOf(it); const next = proto.next; let calls = 0; proto.next = function () { calls++; return next.call(this); }; const a = it.toArray(); proto.next = next; const own = [4, 5].values(); own.next = () => ({ done: true }); show([a, calls, own.toArray(), thrown(() => proto.toArray.call({ next: 1 })), thrown(() => proto.toArray.call(1))])",
+    )
+    == "'[[1,2,3],4,[],\"TypeError\",\"TypeError\"]'"
+}
+
+pub fn array_from_a_collection_with_a_function_test() {
+  assert run(
+      prelude
+      <> "const s = new Set([1, 2, 3]); show([Array.from(s, (x, i) => x * 10 + i), Array.from(new Map([[1, 2]]), ([k, v], i) => k + v + i), Array.from('aé😀', (c, i) => c + i), Array.from(s.entries(), x => x), Array.from(s.values(), function (x) { return x + this.a; }, { a: 1 })])",
+    )
+    == "'[[10,21,32],[3],[\"a0\",\"é1\",\"😀2\"],[[1,1],[2,2],[3,3]],[2,3,4]]'"
+  assert run(
+      prelude
+      <> "const s = new Set([1, 2]); const a = Array.from(s, x => { if (s.size < 5) s.add(x + 10); s.delete(2); return x; }); const m = new Map([[1, 1], [2, 2]]); const b = Array.from(m, ([k]) => { m.clear(); return k; }); show([a, b, [...s]])",
+    )
+    == "'[[1,11,21,31,41],[1],[1,11,21,31,41]]'"
+  assert run(
+      prelude
+      <> "let closed = 0; const s = new Set([1, 2, 3]); const proto = Object.getPrototypeOf(s.values()); const a = thrown(() => Array.from(s, x => { if (x === 2) { proto.return = () => { closed++; return {}; }; throw new RangeError('no'); } return x; })); delete proto.return; show([a, closed])",
+    )
+    == "'[\"RangeError\",1]'"
+  assert run(
+      "const s = new Set(Array.from({ length: 3000 }, (_, i) => i)); const a = Array.from(s, (x, i) => ({ x, i, junk: [x] })); a.length + ' ' + a.every((o, i) => o.x === i && o.i === i && o.junk[0] === i)",
+    )
+    == "'3000 true'"
+}

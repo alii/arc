@@ -1,7 +1,7 @@
 %% element kernels; exports may answer miss
 -module(arc_rt_elements_ffi).
 -export([plain_items/2, whole/3, own_element/3, each/5, map/6, flat_map/7, filter/6, reduce/7,
-         until/7, numbers/5, flat/4, from_array/4, keyed_array/3, from_like/6, has_none/3,
+         until/7, numbers/5, flat/4, from_array/4, from_walk/5, keyed_array/3, from_like/6, has_none/3,
          arg_list/2, run/3, set/3, set_numbered/3, delete_numbered/2, numbered/1,
          chain_lacks_index/4, index_kind_is_plain/1, elem_has/2]).
 
@@ -179,6 +179,9 @@ numbers(St, Obj, Idx, End, Call) ->
         {Idx1, Acc, St1} -> {numbers, Idx1, ?NONE, Acc, St1}
     end.
 
+%% between two stretches of a long walk it may collect what the callbacks left behind
+-define(STRETCH, 256).
+
 %% These two are for Array.from, whose callback isn't given the object. The first goes on
 %% with an iterator's record for as long as it gives what an array has or inherits without
 %% code of anyone's. Answers with the record it got to too
@@ -207,6 +210,29 @@ from_array(St, {?ARC_ITER, Id, From, _, ?VIEW_VALUES} = Record, How, Call, Acc)
     {Idx1, Acc1, St1} = stretches(St, Id, From, max(From, End), 1, How, OrStop, Acc),
     {setelement(3, Record, Idx1), Idx1, Acc1, St1};
 from_array(St, Record, _, _, Acc) -> {Record, 0, Acc, St}.
+
+%% The rest of it, and all there is of maps, sets and strings. Ends in what was made, how
+%% much that is, and the agent
+from_walk(St, {?ARC_ITER, _, _, _, _} = Record, Idx, Call, Acc) ->
+    from_walk(St, Record, Idx, Call, Acc, ?STRETCH, 'arc@rt@gc':watch(St)).
+
+from_walk(St, Record, Idx, Call, Acc, 0, Watch) ->
+    {Watch1, St1} = 'arc@rt@gc':between_calls(St, Watch, Acc, Idx),
+    from_walk(St1, Record, Idx, Call, Acc, ?STRETCH, Watch1);
+from_walk(St, Record, Idx, Call, Acc, Left, Watch) ->
+    case arc_rt_lang_ffi:for_of_next(St, Record) of
+        {{true, _, _}, St1} -> {Acc, Idx, St1};
+        {{false, V, Record1}, St1} ->
+            {Made, St2} =
+                try
+                    Call(St1, [V, Idx])
+                catch
+                    error:?JS_THROW(S, Thrown) ->
+                        arc_rt_store_ffi:throw('arc@rt@lang':iter_close(S, Record1, true), Thrown)
+                end,
+            from_walk(St2, Record1, Idx + 1, Call, [Made | Acc], Left - 1, Watch)
+    end.
+
 %% and the second goes by an object's indices
 from_like(St, Obj, Idx, End, Call, Acc) -> stretches(St, Obj, Idx, End, 1, like, Call, Acc).
 
@@ -215,8 +241,6 @@ has_none(St, Obj, Len) when ?IS_HANDLE(Obj) ->
     arc_rt_array_ffi:chain_index_range_plain(St, {?SOME, Obj}, 0, Len);
 has_none(_, _, _) -> false.
 
-%% between two stretches of a long walk it may collect what the callbacks left behind
--define(STRETCH, 256).
 
 stretches(St, Obj, Idx, End, Step, How, Call, Acc) when (End - Idx) * Step =< ?STRETCH ->
     walk(St, Obj, Idx, End, Step, How, Call, Acc);
