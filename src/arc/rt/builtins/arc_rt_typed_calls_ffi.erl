@@ -82,7 +82,7 @@ new(St, Kind, Fn, [Of | More]) when Of =< ?QUICK_ZEROS, ?IS_INT(Of), Of >= 0; ?I
     Realm = element(?AGENT_REALM, St),
     {_, ByKind} = element(?REALM_TYPED_ARRAYS, Realm),
     case ByKind of
-        #{Kind := {?BUILTINPAIR_TAG, _, Fn} = Pair} when ?IS_HANDLE(Of) ->
+        #{?KIND_NAME(Kind) := {?BUILTINPAIR_TAG, _, Fn, _} = Pair} when ?IS_HANDLE(Of) ->
             case kind(element(?AGENT_CELLS, St), Of) of
                 {?ARRAYBUFFEROBJ_TAG, Storage} -> over(St, Kind, Pair, Of, Storage, More);
                 {?TYPEDARRAYOBJ_TAG, _, _, _, _} ->
@@ -93,7 +93,7 @@ new(St, Kind, Fn, [Of | More]) when Of =< ?QUICK_ZEROS, ?IS_INT(Of), Of >= 0; ?I
                     end;
                 _ -> not_plain
             end;
-        #{Kind := {?BUILTINPAIR_TAG, _, Fn} = Pair} ->
+        #{?KIND_NAME(Kind) := {?BUILTINPAIR_TAG, _, Fn, _} = Pair} ->
             holding(St, Realm, Kind, Pair, <<0:(Of * ?ELEMENTS:size_of(Kind))/unit:8>>);
         _ -> not_plain
     end;
@@ -331,7 +331,7 @@ plain_array(Cells, Id, Kind) ->
 %% has a say in that
 usual_class(St, #view{id = Id, kind = Kind}) ->
     {_, ByKind} = element(?REALM_TYPED_ARRAYS, element(?AGENT_REALM, St)),
-    Pair = map_get(Kind, ByKind),
+    Pair = map_get(?KIND_NAME(Kind), ByKind),
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_species_ffi:own_class(Cells, Id, Pair)
         andalso arc_rt_species_ffi:species_inherited(St, Pair) of

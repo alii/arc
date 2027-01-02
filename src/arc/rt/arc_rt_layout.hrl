@@ -103,6 +103,8 @@
 -define(REALM_PROMISE, 26).
 -define(REALM_ARRAY_BUFFER, 28).
 -define(REALM_TYPED_ARRAYS, 30).
+%% what its map has for a kind, see types.kind_name
+-define(KIND_NAME(Kind), element(2, Kind)).
 -define(REALM_ITERATOR_PROTO, 36).
 -define(REALM_ARRAY_ITER_PROTO, 37).
 -define(REALM_STRING_ITER_PROTO, 38).

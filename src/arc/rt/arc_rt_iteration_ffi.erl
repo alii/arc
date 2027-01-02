@@ -410,7 +410,7 @@ held(_, _) -> ?NONE.
 typed_array_bytes(St, Id, Kind, Proto) ->
     Cells = element(?AGENT_CELLS, St),
     Realm = element(?AGENT_REALM, St),
-    {_, #{Kind := Pair}} = element(?REALM_TYPED_ARRAYS, Realm),
+    {_, #{?KIND_NAME(Kind) := Pair}} = element(?REALM_TYPED_ARRAYS, Realm),
     P = element(?BUILTINPAIR_PROTOTYPE, Pair),
     I = element(?REALM_ARRAY_ITER_PROTO, Realm),
     %% the iterator method is one prototype further up
@@ -768,7 +768,7 @@ prove(Cells, Realm, Way, P) ->
 
 class_proto(?TYPED_ARRAY, Cells, Realm) ->
     {_, ByKind} = element(?REALM_TYPED_ARRAYS, Realm),
-    Of = element(?BUILTINPAIR_PROTOTYPE, map_get({num_kind, uint8_kind}, ByKind)),
+    Of = element(?BUILTINPAIR_PROTOTYPE, map_get(uint8_kind, ByKind)),
     case element(?SOBJECT_PROTO, arc_rt_arena_ffi:get(Of, Cells)) of
         {?SOME, P} -> P;
         ?NONE -> none

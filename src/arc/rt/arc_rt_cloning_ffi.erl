@@ -94,7 +94,7 @@ other({?STYPEDARRAY_TAG, Buffer, Kind, Offset, Len, _}, Found, St) ->
     %% a buffer of this form can't have got shorter than its views
     case arc_rt_arena_ffi:get(Buffer, element(?AGENT_CELLS, St)) of
         {?SBUFFER_TAG, _, _} ->
-            {_, #{Kind := Pair}} = element(?REALM_TYPED_ARRAYS, realm(St)),
+            {_, #{?KIND_NAME(Kind) := Pair}} = element(?REALM_TYPED_ARRAYS, realm(St)),
             {Buffer1, Found1} = copy_of(Buffer, Found),
             {{?STYPEDARRAY_TAG, Buffer1, Kind, Offset, Len, element(?BUILTINPAIR_PROTOTYPE, Pair)},
              Found1, St};
