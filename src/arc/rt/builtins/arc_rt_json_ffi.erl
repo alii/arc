@@ -626,9 +626,12 @@ object_cell(Env, Members) when length(Members) =< 2 * ?MAX_SHAPE_SLOTS ->
     {Keys, Values} = apart(Members, [], []),
     %% as rt/obj.literal_shape files a list of keys
     Step = iolist_to_binary(Keys),
-    case ?SHAPED_NEXT(?STORED(?STORE_SHAPES, St), 0, Step) of
-        {_, _} = Shape -> {shaped_cell(St, Shape, Values), Env};
-        miss -> new_keys(erlang:crc32(Step), Env, Members, Values)
+    case arc_rt_shapes_ffi:taken(?STORED(?STORE_SHAPES, St), 0, Step) of
+        {taken, Shape} -> {shaped_cell(St, Shape, Values), Env};
+        {woken, Shape, Shapes} ->
+            St1 = ?SET_STORED(?STORE_SHAPES, St, Shapes),
+            {shaped_cell(St1, Shape, Values), setelement(1, Env, St1)};
+        not_taken -> new_keys(erlang:crc32(Step), Env, Members, Values)
     end;
 object_cell(Env, Members) -> dict_cell(Env, Members).
 

@@ -28,11 +28,11 @@
                      unhandled_rejections, old_gen, young_start,
                      major_live, minors_since_major, plain_index_protos,
                      async_context_mapping, lazy_code, threaded, threaded_before,
-                     ran_once, ran_before, thread_keys, draft_runs, hooks, next_template_id,
-                     unit_texts, units_kept, unit_origins, kept,
+                     ran_once, ran_before, thread_keys, draft_runs, names_met, hooks,
+                     next_template_id, unit_texts, units_kept, unit_origins, kept,
                      template_objects, host_fns, realms, import_hook, waiters, tz_zones,
                      formatters, checked_subject, json_keys, run_major_live,
-                     run_major_minors, run_major_began, held_for_job}).
+                     run_major_minors, run_major_began, held_for_job, shapes_rested}).
 -record(state, {agent, pc, stack, locals, frame}).
 -record(frame, {func, unit, return_to, began, depth, try_stack, call_args, eval_env}).
 -record(unit, {id, realm, shared}).

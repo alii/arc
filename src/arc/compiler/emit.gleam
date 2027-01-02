@@ -3491,12 +3491,16 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
         [], _ ->
           emit_op(e, opcode.NewObject)
           |> list.try_fold(rest, _, emit_object_property)
-        _, [] if count <= limits.max_shape_slots ->
-          Ok(emit_op(e, opcode.NewObjectShaped(list.reverse(names), count)))
-        // what follows would only take the shape apart again
-        _, _ ->
-          emit_op(e, opcode.NewObjectWith(keys, count))
-          |> list.try_fold(rest, _, emit_object_property)
+        _, _ -> {
+          let e = case
+            count <= limits.max_shape_slots && list.all(rest, keeps_shape)
+          {
+            True ->
+              emit_op(e, opcode.NewObjectShaped(list.reverse(names), count))
+            False -> emit_op(e, opcode.NewObjectWith(keys, count))
+          }
+          list.try_fold(rest, e, emit_object_property)
+        }
       }
     }
 
@@ -4265,6 +4269,22 @@ fn next_function_reads_home(e: Emitter) -> Bool {
   case e.child_fn_cursor {
     [fn_id, ..] -> scope.function_info(e.scope_tree, fn_id).reads_home_object
     [] -> True
+  }
+}
+
+// an object has no shape once it has an accessor, a number for a key or another
+// prototype
+fn keeps_shape(property: ast.Property) -> Bool {
+  case property {
+    ast.AccessorProperty(..) -> False
+    ast.SpreadProperty(..) -> True
+    ast.InitProperty(key: ast.IdentifierName(name: "__proto__", ..), ..)
+    | ast.InitProperty(key: ast.StringName(value: "__proto__", ..), ..) -> False
+    ast.InitProperty(key:, ..) | ast.MethodProperty(key:, ..) ->
+      case key {
+        ast.NumberName(..) | ast.BigIntName(..) -> False
+        _ -> True
+      }
   }
 }
 

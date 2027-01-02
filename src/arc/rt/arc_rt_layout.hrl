@@ -51,9 +51,10 @@
 -define(STORE_SIZE, 11).
 -define(STOREMETA_PLAIN_INDEX_PROTOS, 12).
 -define(STOREMETA_ASYNC_CONTEXT, 13).
--define(STOREMETA_HOOKS, 21).
--define(STOREMETA_JSON_KEYS, 35).
--define(STOREMETA_SIZE, 39).
+-define(STOREMETA_NAMES_MET, 21).
+-define(STOREMETA_HOOKS, 22).
+-define(STOREMETA_JSON_KEYS, 36).
+-define(STOREMETA_SIZE, 41).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
 -define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).
@@ -702,6 +703,8 @@
 -define(MAX_PROTO_HOPS, 64).
 %% limits.shapes_to_spare
 -define(SHAPES_TO_SPARE, 4096).
+%% limits.max_names_met
+-define(MAX_NAMES_MET, 256).
 %% limits.max_shape_slots
 -define(MAX_SHAPE_SLOTS, 64).
 %% an index up to here, or this far past the end, needs no map to hold it
@@ -721,6 +724,14 @@
 
 %% this many elements count as one cell towards the next collection
 -define(ELEMENTS_PER_CELL_BITS, 4).
+
+%% and so does this much text. It's made faster than what fills an array
+-define(TEXT_PER_CELL_BITS, 12).
+%% less than that is taken for what an object may have
+-define(LONG_TEXT, (1 bsl ?TEXT_PER_CELL_BITS)).
+
+%% whether ?JOINED(X, Y) is a copy of a long Y, where a long X may only grow
+-define(COPIES_LONG(X, Y), byte_size(Y) >= ?LONG_TEXT, byte_size(X) < byte_size(Y)).
 
 %% the agent after an array grew, which brings the next collection nearer
 -define(GROWN(St, Was, Len),
@@ -798,7 +809,8 @@
 %% known successor shape for a step, as its objects hold it, else miss
 -define(SHAPED_NEXT(Shapes, Sid, Step),
         (case Shapes of
-             #{Sid := {?SHAPE_TAG, _, _, #{Step := NextShape}, _, _, _}} -> NextShape;
+             #{Sid := {?SHAPE_TAG, _, _, #{Step := NextShape}, _, _, _}}
+               when is_tuple(NextShape) -> NextShape;
              _ -> miss
          end)).
 

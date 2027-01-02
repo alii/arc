@@ -108,7 +108,9 @@ method(array_prototype_join, St, _, Items, _, Args) ->
     case ?ITEM_COUNT(Items) =< ?JOIN_AT_ONCE andalso ?IS_STR(Separator) andalso values(Items) of
         Values when is_list(Values) ->
             case arc_rt_array_ffi:join(Values, Separator, ?MAX_STRING_BYTES) of
-                {joined, Joined} -> {done, Joined, St};
+                {joined, Joined} ->
+                    {_, St1} = arc_rt_string_ffi:made({Joined, St}, array_prototype_join),
+                    {done, Joined, St1};
                 _ -> miss
             end;
         _ -> miss

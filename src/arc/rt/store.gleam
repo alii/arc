@@ -110,6 +110,7 @@ pub fn new(hooks: HostHooks) -> Store {
       ran_before: dict.new(),
       thread_keys: dict.new(),
       draft_runs: dict.new(),
+      names_met: dict.new(),
       hooks:,
       next_template_id: 1,
       unit_texts: dict.new(),
@@ -121,6 +122,7 @@ pub fn new(hooks: HostHooks) -> Store {
         weak_ids: [],
         count: 0,
         pins: 0,
+        shapes: 0,
       ),
       template_objects: dict.new(),
       host_fns: dict.new(),
@@ -135,6 +137,7 @@ pub fn new(hooks: HostHooks) -> Store {
       run_major_minors: 0,
       run_major_began: 0,
       held_for_job: types.NothingHeld,
+      shapes_rested: 0,
     ),
   )
 }

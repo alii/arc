@@ -722,7 +722,7 @@ put_hint(Pc, K, #cx{shapes = Shapes} = X) ->
         {_, -1} -> {none, 0};
         {adds, Shape} ->
             Step = ?SHAPE_STEP(K),
-            case ?SHAPED_NEXT(Shapes, Shape, Step) of
+            case arc_rt_shapes_ffi:next(Shapes, Shape, Step) of
                 {_, _} = Next when ?KEY_ID(K) =/= ?KEY_ID(?PROTO_KEY) -> {adds, Shape, Next};
                 _ -> {none, 0}
             end;
@@ -780,7 +780,7 @@ fields_shape(none, X) -> X.
 
 shape_after([{K, _} | Fields], Shapes, {From, _}) ->
     Step = ?SHAPE_STEP(K),
-    shape_after(Fields, Shapes, ?SHAPED_NEXT(Shapes, From, Step));
+    shape_after(Fields, Shapes, arc_rt_shapes_ffi:next(Shapes, From, Step));
 shape_after(_, _, Reached) -> Reached.
 
 %% a function that makes nothing itself leaves collecting to one that does
@@ -2570,7 +2570,7 @@ dropped(0, List) -> List;
 dropped(_, []) -> [];
 dropped(Count, [_ | List]) -> dropped(Count - 1, List).
 
-literal_shape(Shapes, Step) -> ?SHAPED_NEXT(Shapes, 0, Step).
+literal_shape(Shapes, Step) -> arc_rt_shapes_ffi:next(Shapes, 0, Step).
 
 literal(Shape, Count, S, N) when ?IS_OP(N) ->
     case {Count, S} of

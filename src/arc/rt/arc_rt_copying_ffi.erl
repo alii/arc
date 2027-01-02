@@ -18,7 +18,7 @@ copy(St, TId, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(TId) ->
     Target = arc_rt_arena_ffi:get(TId, Cells),
     Source = arc_rt_arena_ffi:get(SId, Cells),
     case same_but_proto(St, bare_proto(Target), Source) of
-        miss -> copy_each(St, Cells, TId, Target, all_pairs(St, Source));
+        miss -> copy_each(St, Cells, TId, Target, Source, all_pairs(St, Source));
         NewCell -> {copied, with_cells(St, arc_rt_arena_ffi:set(TId, NewCell, Cells))}
     end;
 copy(_, _, _) -> copy_miss.
@@ -68,19 +68,21 @@ unlocked(Props) ->
                 (_, {Text, V, Meta}) -> {Text, V, Meta bor ?PLAIN_FLAGS}
              end, Props).
 
-copy_each(_, _, _, _, miss) -> copy_miss;
-copy_each(St, Cells, Id, Target, [{{?KEY_INDEX, _}, _} | _] = Pairs) ->
+%% names that no shape comes after this one with get one the long way when they had
+%% one in the source, or are all there is. A dictionary's make this one a dictionary
+copy_each(_, _, _, _, _, miss) -> copy_miss;
+copy_each(St, Cells, Id, Target, Source, [{{?KEY_INDEX, _}, _} | _] = Pairs) ->
     case 'arc@rt@obj':as_sobject(arc_rt_store_ffi:opened(Target)) of
         {?SOBJECT_TAG, ?ORDINARY, _, Props, Elems, true} = Dictionary ->
             case merge_numbers(Pairs, Props, Elems) of
                 miss -> copy_miss;
                 {Named, Elems1} ->
                     copy_each(St, Cells, Id, setelement(?SOBJECT_ELEMENTS, Dictionary, Elems1),
-                              Named)
+                              Source, Named)
             end;
         _ -> copy_miss
     end;
-copy_each(St, Cells, Id, {?SOBJECT_TAG, ?ORDINARY, _, Props, _, true} = Target, Pairs) ->
+copy_each(St, Cells, Id, {?SOBJECT_TAG, ?ORDINARY, _, Props, _, true} = Target, _, Pairs) ->
     case merge_pairs(Pairs, Props, element(?AGENT_PROP_SEQ, St)) of
         miss -> copy_miss;
         {Props1, Seq} ->
@@ -88,12 +90,19 @@ copy_each(St, Cells, Id, {?SOBJECT_TAG, ?ORDINARY, _, Props, _, true} = Target, 
             {copied, setelement(?AGENT_PROP_SEQ,
                                 with_cells(St, arc_rt_arena_ffi:set(Id, NewCell, Cells)), Seq)}
     end;
-copy_each(St, Cells, Id, Target, Pairs) when ?IS_SHAPED(Target) ->
-    case shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St), Target) of
-        miss -> copy_miss;
+copy_each(St, Cells, Id, Target, Source, Pairs)
+  when ?IS_SHAPED(Target), ?CAN_GROW(Target) ->
+    Shapes = ?STORED(?STORE_SHAPES, St),
+    case shaped_merge(Pairs, Shapes, Target) of
+        miss when ?IS_SHAPED(Source); ?SHAPE_ID(Target) =:= ?PLAIN_EMPTY_SHAPE -> copy_miss;
+        miss -> copy_each(St, Cells, Id, devolved(Target), Source, Pairs);
         NewCell -> {copied, with_cells(St, arc_rt_arena_ffi:set(Id, NewCell, Cells))}
     end;
-copy_each(_, _, _, _, _) -> copy_miss.
+copy_each(_, _, _, _, _, _) -> copy_miss.
+
+devolved(Cell) ->
+    {?SOBJECT_TAG, ?ORDINARY, ?SHAPED_PROTO(Cell),
+     arc_rt_obj_ffi:shaped_props(?HELD_SHAPE(Cell), Cell), ?ELEMS_NONE, true}.
 
 merge_numbers([{{?KEY_INDEX, I}, _} | _], Props, _) when is_map_key(?INDEX_SLOT(I), Props) -> miss;
 merge_numbers([{{?KEY_INDEX, I}, V} | Pairs], Props, Elems) ->

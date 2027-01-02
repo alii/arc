@@ -199,6 +199,13 @@ fn as_dictionary(
   slots: ShapeSlots,
 ) -> Cell
 
+// shaped_property of each
+@external(erlang, "arc_rt_obj_ffi", "shaped_props")
+fn shaped_props(
+  shape: types.HeldShape,
+  slots: types.ShapeSlots,
+) -> PropMap(Property)
+
 pub fn as_sobject(cell: Cell) -> Cell {
   case cell {
     SShapedObject(shape:, proto:, slots:) -> {
@@ -206,19 +213,10 @@ pub fn as_sobject(cell: Cell) -> Cell {
       use <- bool.lazy_guard(extensible == integrity.True, fn() {
         as_dictionary(shape, proto, slots)
       })
-      let props =
-        dict.fold(shape_offsets(shape), prop_map.new(), fn(acc, _id, slot) {
-          let #(key, off) = slot
-          prop_map.insert(
-            acc,
-            key,
-            shaped_property(key, slots, off, extensible),
-          )
-        })
       types.SObject(
         kind: Ordinary,
-        proto: proto,
-        props: props,
+        proto:,
+        props: shaped_props(shape, slots),
         elements: types.NoElements,
         extensible:,
       )
@@ -235,8 +233,8 @@ pub fn devolve(st: Agent, h: Handle) -> Agent {
   }
 }
 
-// a plain object given a new name through a computed key is a dictionary:
-// it leaves its shape so each new key does not mint another one
+// a plain object given a new name through a computed key leaves its shape, unless
+// that name has come after that shape before
 pub fn devolve_dictionary(
   st: Agent,
   receiver: JsVal,
@@ -249,8 +247,12 @@ pub fn devolve_dictionary(
           if proto == st.realm.object.prototype
         ->
           case look_up_shape(shape, key), can_grow(shape) {
-            NoSlot, True | IdTaken, True ->
-              rt_store.cell_set(st, h, as_sobject(s))
+            NoSlot, True ->
+              case met_before(st, shape_id(shape), key) {
+                #(True, st) -> st
+                #(False, st) -> rt_store.cell_set(st, h, as_sobject(s))
+              }
+            IdTaken, True -> rt_store.cell_set(st, h, as_sobject(s))
             _, _ -> st
           }
         _ -> st
@@ -258,6 +260,13 @@ pub fn devolve_dictionary(
     _, _ -> st
   }
 }
+
+/// whether an object of this shape should go on to a shape with this name too,
+/// when the name comes from data. The first time it shouldn't: the object may be a
+/// dictionary, whose names no other object has, and a shape is there for good. A
+/// name that comes again is more like a column
+@external(erlang, "arc_rt_obj_ffi", "met_before")
+fn met_before(st: Agent, shape_id: Int, key: PropertyKey) -> #(Bool, Agent)
 
 // props dict wins over dense elements, check it first
 fn own_property_of(
@@ -1145,12 +1154,11 @@ fn shape_of_step(
   step: types.ShapeStep,
   keys: List(PropertyKey),
 ) -> #(types.HeldShape, Agent) {
+  use <- option.lazy_unwrap(step_taken(st, 0, step))
   let store = st.store
   let assert Ok(ShapeDesc(transitions:, ..) as empty) =
     dict.get(store.shapes, 0)
     as "rt_obj: the empty shape is missing (engine invariant)"
-  let known = dict.get(transitions, step) |> result.map(fn(to) { #(to, st) })
-  use <- result.lazy_unwrap(known)
   let to = store.next_shape
   let offsets =
     dict.from_list(
@@ -1205,6 +1213,10 @@ pub fn literal_step(keys: List(PropertyKey)) -> types.ShapeStep {
 @external(erlang, "gleam_stdlib", "identity")
 fn joined_step(joined_keys: BitArray) -> types.ShapeStep
 
+// a name cut from a long text may keep all of it, and a shape has its names for good
+@external(erlang, "arc_bytecode_key_ffi", "detached")
+fn detached(key: PropertyKey) -> PropertyKey
+
 @external(erlang, "arc_rt_obj_ffi", "shape_step")
 pub fn shape_step(key: PropertyKey) -> types.ShapeStep
 
@@ -1214,20 +1226,20 @@ fn shape_after(
   shape_id: Int,
   pk: PropertyKey,
 ) -> Option(#(types.HeldShape, Agent)) {
+  let pk = detached(pk)
   let step = shape_step(pk)
+  use <- option.lazy_or(step_taken(st, shape_id, step))
   let store = st.store
-  use ShapeDesc(slot_count:, held:, transitions:, keys:, copies:, ..) as from <- option.then(
+  use ShapeDesc(slot_count:, transitions:, keys:, copies:, ..) as from <- option.then(
     dict.get(store.shapes, shape_id) |> option.from_result,
   )
-  let known = dict.get(transitions, step) |> result.map(fn(to) { #(to, st) })
-  use <- option.lazy_or(option.from_result(known))
   let enough =
     store.next_shape >= most_shapes(pk)
     || dict.size(transitions) >= limits.max_keys_after_shape
   use <- bool.guard(enough, None)
   let to = store.next_shape
   let held =
-    shape_offsets(held)
+    shape_offsets(held_by(from))
     |> dict.insert(key.id(pk), #(pk, slot_count))
     |> types.held_shape(to, _)
   let shapes =
@@ -1256,15 +1268,47 @@ pub fn shape_through(
   st: Agent,
   keys: List(PropertyKey),
 ) -> Option(#(types.HeldShape, Agent)) {
-  let too_many =
-    list.length(keys) > limits.max_shape_slots
-    || st.store.next_shape >= limits.shapes_to_spare
-  use <- bool.guard(too_many, None)
+  let many_keys = list.length(keys) > limits.max_shape_slots
+  use <- bool.guard(many_keys, None)
   let empty = types.held_shape(1, dict.new())
   use found, key <- list.fold(keys, Some(#(empty, st)))
   use #(shape, st) <- option.then(found)
-  shape_after(st, shape_id(shape), key)
+  case st.store.next_shape >= limits.shapes_to_spare {
+    True -> step_taken(st, shape_id(shape), shape_step(key))
+    False -> shape_after(st, shape_id(shape), key)
+  }
 }
+
+// the shape that a step was already found to lead to. Nothing may have had it for
+// so long that it has to be put together again
+fn step_taken(
+  st: Agent,
+  from: Int,
+  step: types.ShapeStep,
+) -> Option(#(types.HeldShape, Agent)) {
+  case taken(st.store.shapes, from, step) {
+    NotTaken -> None
+    Taken(shape) -> Some(#(shape, st))
+    Woken(shape, shapes) ->
+      Some(#(shape, Agent(..st, store: Store(..st.store, shapes:))))
+  }
+}
+
+type StepTaken {
+  NotTaken
+  Taken(types.HeldShape)
+  Woken(types.HeldShape, Dict(Int, types.ShapeDesc))
+}
+
+@external(erlang, "arc_rt_shapes_ffi", "taken")
+fn taken(
+  shapes: Dict(Int, types.ShapeDesc),
+  from: Int,
+  step: types.ShapeStep,
+) -> StepTaken
+
+@external(erlang, "arc_rt_shapes_ffi", "held")
+fn held_by(shape: types.ShapeDesc) -> types.HeldShape
 
 /// the shape that objects of this one go to when they are frozen, sealed or can
 /// get no new property. They then share what a property of their own would say
@@ -1279,9 +1323,7 @@ fn locked_shape(
     dict.get(store.shapes, shape_id(before)) |> option.from_result,
   )
   let step = integrity_step(level)
-  let known =
-    dict.get(from.transitions, step) |> result.map(fn(to) { #(to, st) })
-  use <- option.lazy_or(option.from_result(known))
+  use <- option.lazy_or(step_taken(st, shape_id(before), step))
   use <- bool.guard(store.next_shape >= limits.shapes_to_spare, None)
   let to = store.next_shape
   let held = locked_from(to, before, level)
@@ -2092,10 +2134,11 @@ fn shape_without(
 ) -> Option(Agent) {
   let id = shape_id(shape)
   let step = without_step(key)
+  let known = step_taken(st, id, step) |> option.map(fn(taken) { taken.1 })
+  use <- option.lazy_or(known)
   use ShapeDesc(transitions:, keys:, ..) <- option.then(
     dict.get(st.store.shapes, id) |> option.from_result,
   )
-  use <- bool.guard(dict.has_key(transitions, step), Some(st))
   let in_the_way =
     st.store.next_shape >= limits.shapes_for_deletes
     || dict.size(transitions) >= limits.max_keys_after_shape

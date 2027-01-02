@@ -1,11 +1,16 @@
 %% works out the 58-bit number a property name is filed under from its bytes
 -module(arc_bytecode_key_ffi).
--export([hash/1, named/1, of_text/1, symbol/1, spelled/1]).
+-export([hash/1, named/1, of_text/1, symbol/1, spelled/1, detached/1]).
 
 %% builds the same key as key.named
 named(Bin) -> {named, hash(Bin) * 2, Bin}.
 
 -define(MAX_INDEX, 16#FFFFFFFE).
+%% with a text of its own. One of more than 64 bytes that was cut from another keeps
+%% that whole
+detached({Tag, Id, Text}) when byte_size(Text) > 64 -> {Tag, Id, binary:copy(Text)};
+detached(Key) -> Key.
+
 -define(SHORT(Bits), (((1 bsl Bits) bor N) bsl 1) bor 1).
 -define(SHORT_KEY(Bits),
         case N bsr (Bits - 8) of

@@ -662,15 +662,20 @@ put_item_past(St, Cells, Id, Items, Proto, Idx, V) when Idx =< ?MAX_DENSE_INDEX 
     end;
 put_item_past(_, _, _, _, _, _, _) -> miss.
 
-%% an empty `{}` given its first name through a computed key is a dictionary
+%% an empty `{}` given its first name through a computed key is a dictionary, as
+%% long as no other got that name
 put_first_key(St, Id, K, V) when tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
         {{?PLAIN_EMPTY_SHAPE, _}, Proto} ->
-            case chain_takes_write(St, Cells, Proto, K) of
-                false -> miss;
-                true -> put_first_prop(St, Cells, Id, Proto, K, V);
-                {true, St1} -> put_first_prop(St1, Cells, Id, Proto, K, V)
+            case arc_rt_obj_ffi:met_before(St, ?PLAIN_EMPTY_SHAPE, K) of
+                {true, _} -> miss;
+                {false, St1} ->
+                    case chain_takes_write(St1, Cells, Proto, K) of
+                        false -> miss;
+                        true -> put_first_prop(St1, Cells, Id, Proto, K, V);
+                        {true, St2} -> put_first_prop(St2, Cells, Id, Proto, K, V)
+                    end
             end;
         _ -> miss
     end.

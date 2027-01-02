@@ -35,6 +35,10 @@ pub const max_shapes = 16_384
 // ids, and the objects that get them do without a shape
 pub const max_keys_after_shape = 512
 
+// how many names that data gave to objects are remembered, to see which come again.
+// Of those, no more than this many can come after one shape
+pub const max_names_met = 256
+
 // bounds proto walks against trap loops
 pub const max_prototype_depth = 1000
 

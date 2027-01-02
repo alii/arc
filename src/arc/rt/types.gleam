@@ -1840,6 +1840,8 @@ pub type HeldShape
 @external(erlang, "arc_rt_obj_ffi", "held_shape")
 pub fn held_shape(id: Int, offsets: ShapeOffsets) -> HeldShape
 
+// one that no object has may be at rest, and then `held` and the steps to it have
+// its id alone, see arc_rt_shapes_ffi
 pub type ShapeDesc {
   ShapeDesc(
     slot_count: Int,
@@ -2409,8 +2411,15 @@ pub type FormatterUse {
 /// what was compiled for the closures of a function that waited
 pub type LazyCode {
   /// Just one of them, this function object, has run it. Much of what a bundle
-  /// runs at load is made and called once, so the code goes with it
-  RanBy(function: Handle, template: FuncTemplate)
+  /// runs at load is made and called once, so the code goes with it, or when it
+  /// hasn't run in `rests` full gcs. Then it is the stub with the record again
+  RanBy(
+    function: Handle,
+    template: FuncTemplate,
+    stub: FuncTemplate,
+    record: BitArray,
+    rests: Int,
+  )
   /// it went
   LetGo
   /// several use it, or it was let go too early, so it stays
@@ -2458,6 +2467,9 @@ pub type StoreMeta {
     // a full gc drops both
     thread_keys: Dict(Int, PropertyKey),
     draft_runs: Dict(Int, DraftRun),
+    // names that data gave to an object, and the shape it had, where no shape
+    // comes after that. A full gc drops them
+    names_met: Dict(#(Int, ShapeStep), Nil),
     hooks: HostHooks,
     next_template_id: Int,
     // the text of each unit that left functions for their first calls
@@ -2491,6 +2503,8 @@ pub type StoreMeta {
     // and where that run began
     run_major_began: Int,
     held_for_job: HeldForJob,
+    // next_shape when shapes that nothing has were last put to rest
+    shapes_rested: Int,
   )
 }
 
@@ -2515,6 +2529,8 @@ pub type Kept {
     count: Int,
     // how many roots were pinned then
     pins: Int,
+    // the first shape made after that
+    shapes: Int,
   )
 }
 

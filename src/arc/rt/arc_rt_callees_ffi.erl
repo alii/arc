@@ -15,7 +15,7 @@
 %% The three after it, of arc_rt_iteration_ffi, arc_rt_species_ffi and
 %% arc_rt_async_ffi, rest on what is watched too
 -module(arc_rt_callees_ffi).
--export([new/0, add/5, fill/3, watch/3, is_listed/2, iterating/2, makes_arrays/3,
+-export([new/0, add/5, fill/3, unfilled/2, watch/3, is_listed/2, iterating/2, makes_arrays/3,
          promising/3, forget/2, keep/2]).
 
 -include("arc_rt_layout.hrl").
@@ -95,6 +95,23 @@ fill_place(Place, Facts, Callees) ->
                        list_to_tuple(tuple_to_list(Callee) ++ tuple_to_list(Facts)));
         _ -> Callees
     end.
+
+%% without what calling any of Fns takes, as before their first calls
+unfilled(Fns, Callees) ->
+    ByFn = element(3, element(1, Callees)),
+    Places = maps:from_keys(lists:append([maps:get(Fn, ByFn, []) || Fn <- Fns]), nil),
+    case map_size(Places) of
+        0 -> Callees;
+        _ -> list_to_tuple(unfilled(tuple_to_list(Callees), 1, Places))
+    end.
+
+unfilled([Callee | Rest], Place, Places) ->
+    Bare = case Places of
+        #{Place := _} -> {element(1, Callee), element(2, Callee)};
+        _ -> Callee
+    end,
+    [Bare | unfilled(Rest, Place + 1, Places)];
+unfilled([], _, _) -> [].
 
 is_listed(P, Callees) -> is_map_key(P, element(4, element(1, Callees))).
 

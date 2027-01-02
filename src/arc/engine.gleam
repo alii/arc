@@ -14,6 +14,7 @@ import arc/rt/bytecode
 import arc/rt/call.{type Completion, NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
 import arc/rt/inspect as rt_inspect
+import arc/rt/resting_code
 import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -129,7 +130,7 @@ pub fn collect_garbage(engine: Engine(host)) -> Engine(host) {
         ..engine,
         agent: rt_gc.end_job(engine.agent)
           |> rt_gc.collect([])
-          |> rt_gc.forget_gone_code
+          |> resting_code.let_go
           |> rt_gc.forget_dead_units([]),
       )
   }

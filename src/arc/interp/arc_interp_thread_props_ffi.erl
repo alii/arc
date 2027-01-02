@@ -885,7 +885,7 @@ add_slot(V, St, ?ENV, N, Pc, Out, Id, K, Recv, Shape, Step) ->
     case {?SHAPED_PROTO(Near), A#agent.store} of
         {{?SOME, P},
          #store{shapes = #{Shape := {?SHAPE_TAG, _, _, #{Step := To}, _, _, _}},
-                plain_write_protos = Memos}} ->
+                plain_write_protos = Memos}} when is_tuple(To) ->
             case Memos of
                 #{P := Memo} when ?LETS_WRITE(Memo, Id) ->
                     set_cell(V, St, ?ENV, N, Recv, ?ONE_MORE(Near, To, V));
@@ -925,7 +925,8 @@ popping(N) -> fun(_, [V | St], ?ENV) -> ?GO(N, V, St) end.
 %% in T
 -define(DEFINE_SLOT(Step, Missed),
         case A#agent.store of
-            #store{shapes = #{?SHAPE_ID(Near1) := {?SHAPE_TAG, _, _, #{Step := To}, _, _, _}}} ->
+            #store{shapes = #{?SHAPE_ID(Near1) := {?SHAPE_TAG, _, _, #{Step := To}, _, _, _}}}
+              when is_tuple(To) ->
                 set_cell(Recv, St, ?ENV1, N, Recv, ?ONE_MORE(Near1, To, V));
             _ -> Missed
         end).
