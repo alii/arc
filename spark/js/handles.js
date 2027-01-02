@@ -184,6 +184,8 @@ class LibuvStreamWrap extends HandleWrap {
       bound: hidden(-1),
       sending: hidden(undefined),
       userBuffer: hidden(undefined),
+      // an http parser that takes what comes in
+      reader: hidden(undefined),
     });
   }
 
@@ -250,7 +252,10 @@ class LibuvStreamWrap extends HandleWrap {
       return;
     }
     try {
-      if (this.userBuffer !== undefined) {
+      if (this.reader !== undefined) {
+        this.bytesRead += size;
+        this.reader.receive(bytes);
+      } else if (this.userBuffer !== undefined) {
         this.fill(new Uint8Array(bytes));
       } else {
         this.bytesRead += size;
@@ -852,6 +857,9 @@ exports.later = later;
 
 class SendWrap extends Request {}
 
+// whether a datagram may go out at once, which a flag of node's tests forbids
+let offers;
+
 class UDP extends HandleWrap {
   constructor() {
     super();
@@ -895,7 +903,8 @@ class UDP extends HandleWrap {
       const status = this.bind(address.includes(":") ? "::" : "0.0.0.0", 0);
       if (status !== 0) return status;
     }
-    if (this.queued[1] === 0) {
+    offers ??= !internal.load("internal/options").getOptionValue("--test-udp-no-try-send");
+    if (offers && this.queued[1] === 0) {
       const { status } = attempt("offerTo", address, port, this.fd, data);
       if (status === 0) return data.byteLength + 1;
       if (status !== UV_EAGAIN && status !== UV_ENOSYS) return status;
