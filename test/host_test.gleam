@@ -399,6 +399,26 @@ pub fn host_object_typed_roundtrip_test() {
   assert eval_bool(ctx, "var p = makePid(); p === p") == True
 }
 
+pub fn write_host_gives_another_value_test() {
+  let ctx: host.Context(MyHost) =
+    new_state()
+    |> host.define_fn("counter", 0, fn(ctx, _args, _this) {
+      let #(val, ctx) = host.alloc_host_object(ctx, Pid(1), option.None)
+      #(Ok(val), ctx)
+    })
+    |> host.define_fn("next", 1, fn(ctx, args, _this) {
+      let counter = host.first_arg(args)
+      let assert option.Some(Pid(n)) = host.read_host(ctx, counter)
+      #(Ok(mk_int(n)), host.write_host(ctx, counter, Pid(n + 1)))
+    })
+
+  assert eval_number(
+      ctx,
+      "var a = counter(), b = counter(); next(a); next(a); next(a) * 10 + next(b)",
+    )
+    == 31.0
+}
+
 fn with_compile(ctx: host.Context(host)) -> host.Context(host) {
   use ctx, args, _this <- host.define_fn(ctx, "compile", 1)
   use source, ctx <- host.validate_string(ctx, host.arg_at(args, 0), "source")

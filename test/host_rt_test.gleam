@@ -1,6 +1,6 @@
 import arc/bytecode/key.{named}
 import arc/bytecode/names
-import arc/host.{Context}
+import arc/host.{type Untraced, Context, Untraced}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
 import arc/rt/inspect as rt_inspect
@@ -22,6 +22,7 @@ import rt_helpers.{agent, get, global}
 type Payload {
   Pid(Int)
   Holds(Handle)
+  Skips(Untraced(Handle))
 }
 
 fn brand() -> host.Brand(Payload) {
@@ -310,11 +311,16 @@ pub fn gc_traces_handles_inside_payloads_and_closures_test() {
   let ctx =
     host.define_fn(ctx, "peek", 0, fn(ctx, _, _) { #(Ok(captured), ctx) })
   let #(garbage, ctx) = host.object(ctx, [])
+  let #(untraced, ctx) = host.object(ctx, [])
+  let #(skipper, ctx) =
+    host.alloc_host_object(ctx, Skips(Untraced(handle(untraced))), None)
   let st = rt_store.pin_root(ctx.agent, handle(holder))
+  let st = rt_store.pin_root(st, handle(skipper))
   let st = rt_gc.collect(st, [])
   assert rt_gc.is_live(st, handle(inner))
   assert rt_gc.is_live(st, handle(captured))
   assert !rt_gc.is_live(st, handle(garbage))
+  assert !rt_gc.is_live(st, handle(untraced))
   assert host.read_host(Context(..ctx, agent: st), holder)
     == Some(Holds(handle(inner)))
 }
@@ -390,7 +396,8 @@ pub fn host_functions_see_the_brand_they_were_defined_under_test() {
     host.define_fn(ctx, "unwrap", 1, fn(ctx, args, _) {
       case host.read_host(ctx, host.first_arg(args)) {
         Some(Pid(n)) -> #(Ok(mk_int(n)), ctx)
-        Some(Holds(_)) | None -> host.type_error(ctx, "not a pid")
+        Some(Holds(_)) | Some(Skips(_)) | None ->
+          host.type_error(ctx, "not a pid")
       }
     })
   let st = ctx.agent

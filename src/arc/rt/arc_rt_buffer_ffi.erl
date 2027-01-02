@@ -4,7 +4,7 @@
 %% the tree until another one is written. It is its bytes, a tuple of words when
 %% whole numbers are written there or one of floats, which take less work to copy
 -module(arc_rt_buffer_ffi).
--export([chunked/2, zeros/2, join/1, locate/3, read_region/3, write_region/3, update/4,
+-export([chunked/2, zeros/2, blocks/1, of_blocks/3, zero_blocks/1, join/1, locate/3, read_region/3, write_region/3, update/4,
          storage/2, stored/3, element_at/5, next_element/3, number_at/3, numbers_at/3,
          elements_from/3, is_in_bounds/2, has_index/3, size_of/1, with_element/6, with_number/5]).
 
@@ -40,8 +40,7 @@
 -define(BLOCK(Off, Tree), arc_tree_array_ffi:get_or_hole((Off) bsr ?BLOCK_BITS, Tree)).
 
 chunked(Bin, Max) ->
-    Tree = arc_tree_array_ffi:trie_from_list(cut(Bin, 1 bsl ?BLOCK_BITS)),
-    ?CHUNKED(Tree, byte_size(Bin), Max, 0, ?IN_TREE(0), <<>>).
+    of_blocks(arc_tree_array_ffi:trie_from_list(cut(Bin, 1 bsl ?BLOCK_BITS)), byte_size(Bin), Max).
 
 -define(STORAGE_AT(Cells, Buf), ?STORAGE_IN(arena_get(Buf, Cells))).
 
@@ -52,15 +51,24 @@ cut(Bin, Size) ->
         _ -> [Bin]
     end.
 
-zeros(Size, Max) ->
+zeros(Size, Max) -> of_blocks(zero_blocks(Size), Size, Max).
+
+%% the tree with every piece in it, and a buffer of such a tree. What the blocks are
+%% then is all that another language's memory has to know
+blocks(?CHUNKED(Tree, Total, _, Written, At, Last)) ->
+    {Tree1, _} = settled(Tree, Total, Written, At, Last),
+    Tree1.
+
+of_blocks(Tree, Size, Max) -> ?CHUNKED(Tree, Size, Max, 0, ?IN_TREE(0), <<>>).
+
+zero_blocks(Size) ->
     Blocks = ((Size - 1) bsr ?BLOCK_BITS) + 1,
     Block = <<0:(8 bsl ?BLOCK_BITS)>>,
     Whole = arc_tree_array_ffi:filled_in_parts(Blocks, Block),
-    Tree = case ?IN_BLOCK(Size) of
+    case ?IN_BLOCK(Size) of
         0 -> Whole;
         Rest -> arc_tree_array_ffi:set(Blocks - 1, binary:part(Block, 0, Rest), Whole)
-    end,
-    ?CHUNKED(Tree, Size, Max, 0, ?IN_TREE(0), <<>>).
+    end.
 
 pieces(Block) when is_binary(Block) -> list_to_tuple(cut(Block, 1 bsl ?PIECE_BITS));
 pieces(Block) -> Block.

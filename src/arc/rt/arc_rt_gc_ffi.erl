@@ -24,6 +24,7 @@ push_refs(Id, Acc) when ?IS_HANDLE(Id) -> [Id | Acc];
 push_refs(F, Acc) when is_function(F) ->
     {env, Env} = erlang:fun_info(F, env),
     lists:foldl(fun push_refs/2, Acc, Env);
+push_refs({untraced, _}, Acc) -> Acc;
 %% compiled code holds primitives only
 push_refs(T, Acc) when tuple_size(T) =:= ?FUNCTEMPLATE_SIZE,
                        element(1, T) =:= ?FUNCTEMPLATE_TAG ->
@@ -84,6 +85,7 @@ diff_refs(Old, New, Acc) ->
     end.
 
 diff_changed(_, Id, Acc) when ?IS_HANDLE(Id) -> [Id | Acc];
+diff_changed(_, {untraced, _}, Acc) -> Acc;
 diff_changed(_, New, Acc) when tuple_size(New) =:= ?FUNCTEMPLATE_SIZE,
                                element(1, New) =:= ?FUNCTEMPLATE_TAG ->
     Acc;
