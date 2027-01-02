@@ -26,6 +26,10 @@ pub fn plain_items(st: Agent, v: JsVal) -> Option(List(JsVal))
 @external(erlang, "arc_rt_elements_ffi", "arg_list")
 pub fn arg_list(st: Agent, arr: JsVal) -> Option(List(JsVal))
 
+/// every element of a typed array, when it has that many
+@external(erlang, "arc_rt_typed_elements_ffi", "all")
+pub fn of_typed_array(st: Agent, v: JsVal, length: Int) -> Option(List(JsVal))
+
 /// The elements of an array of that length with nothing but its items and no holes. They
 /// can go in another array as they are
 @external(erlang, "arc_rt_elements_ffi", "whole")

@@ -234,6 +234,8 @@ put_local(T, St, ?ENV, N, D, V) ->
 %% building
 
 %% code that works on objects, calls functions or has many locals is built twice
+build(A, #func_template{bytecode = ?PACKED_CODE(_, _)} = Template) ->
+    build(A, arc_rt_packed_code_ffi:unpacked(Template));
 build(A, #func_template{bytecode = Packed} = Template) ->
     #func_template{bytecode = Ops} = Opened = opened(Template),
     Draft = ?LOCALS:has_runs(Template#func_template.local_count)
@@ -2975,6 +2977,22 @@ literal(none, Shape, Count, S, N) when ?IS_OP(N) ->
         {3, c} -> fun(T, [V, U | St], ?ENV) -> ?OBJECT({Shape, ?OBJECT_PROTO, U, V, T}, St) end;
         {4, c} ->
             fun(T, [W, V, U | St], ?ENV) -> ?OBJECT({Shape, ?OBJECT_PROTO, U, V, W, T}, St) end;
+        {5, c} ->
+            fun(T, [V4, V3, V2, V1 | St], ?ENV) ->
+                ?OBJECT({Shape, ?OBJECT_PROTO, V1, V2, V3, V4, T}, St)
+            end;
+        {6, c} ->
+            fun(T, [V5, V4, V3, V2, V1 | St], ?ENV) ->
+                ?OBJECT({Shape, ?OBJECT_PROTO, V1, V2, V3, V4, V5, T}, St)
+            end;
+        {7, c} ->
+            fun(T, [V6, V5, V4, V3, V2, V1 | St], ?ENV) ->
+                ?OBJECT({Shape, ?OBJECT_PROTO, V1, V2, V3, V4, V5, V6, T}, St)
+            end;
+        {8, c} ->
+            fun(T, [V7, V6, V5, V4, V3, V2, V1 | St], ?ENV) ->
+                ?OBJECT({Shape, ?OBJECT_PROTO, V1, V2, V3, V4, V5, V6, V7, T}, St)
+            end;
         _ ->
             ?PUSHING(S, begin
                 {Values, St1} = popped(Count, St, []),

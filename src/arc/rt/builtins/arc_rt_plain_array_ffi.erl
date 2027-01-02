@@ -4,7 +4,8 @@
 -export([call/4, species/2]).
 
 -include("../arc_rt_layout.hrl").
--compile({inline, [at/5]}).
+-compile({inline, [at/5, joined/2, values/3, knowing/2, moves_as_it_is/4,
+                   moves_freely/5]}).
 
 -define(TREE, arc_tree_array_ffi).
 %% more than this many are shared or added to, where fewer are copied
@@ -44,6 +45,15 @@ call(Which, St, This, Args) when ?IS_HANDLE(This) ->
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_DENSE, Items}, true} ->
             case ?ITEM_COUNT(Items) =:= Len andalso only_names(Props) of
                 true -> with_names(Props, This, method(Which, St, This, Items, Proto, Args));
+                false -> miss
+            end;
+        %% one that nothing can be added to is as good to read
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_DENSE, Items}, _}
+          when Which =:= array_prototype_slice; Which =:= array_prototype_concat;
+               Which =:= array_prototype_at; Which =:= array_prototype_flat ->
+            case ?ITEM_COUNT(Items) =:= Len
+                 andalso only_names(maps:remove(?KEY_ID(?LENGTH_KEY), Props)) of
+                true -> method(Which, St, This, Items, Proto, Args);
                 false -> miss
             end;
         _ -> miss
@@ -118,9 +128,13 @@ method(array_prototype_concat, St, _, Items, Proto, Args) ->
             case not_spread(Cells, Proto) andalso joins(Items, Args, Proto, Cells) of
                 {one, Same} -> made(St1, Same, Proto);
                 More when is_list(More) ->
-                    case with_after(St1, Proto, Items, ?ITEM_COUNT(Items), More, length(More)) of
-                        Whole when is_tuple(Whole) -> made(St1, Whole, Proto);
-                        _ -> miss
+                    Len = ?ITEM_COUNT(Items),
+                    Count = length(More),
+                    Joined = with_after(Items, Len, More, Count),
+                    case is_tuple(Joined)
+                         andalso moves_as_it_is(St1, Proto, Joined, Len + Count) of
+                        true -> made(St1, Joined, Proto);
+                        false -> miss
                     end;
                 _ -> miss
             end
@@ -140,18 +154,19 @@ method(array_prototype_flat, St, This, Items, Proto, Args) ->
         _ -> miss
     end;
 method(array_prototype_reverse, St, This, Items, Proto, _) ->
-    case values(Items) of
+    case values(St, Proto, Items) of
         miss -> miss;
         Values -> {done, This, kept(St, This, ?TREE:from_list(lists:reverse(Values)), Proto)}
     end;
-method(array_prototype_join, St, _, Items, _, Args) ->
+method(array_prototype_join, St, _, Items, Proto, Args) ->
     Separator = case Args of
         [S | _] when S =/= undefined -> S;
         _ -> <<",">>
     end,
-    case ?ITEM_COUNT(Items) =< ?JOIN_AT_ONCE andalso ?IS_STR(Separator) andalso values(Items) of
+    case ?ITEM_COUNT(Items) =< ?JOIN_AT_ONCE andalso ?IS_STR(Separator)
+         andalso values(St, Proto, Items) of
         Values when is_list(Values) ->
-            case arc_rt_array_ffi:join(Values, Separator, ?MAX_STRING_BYTES) of
+            case joined(Values, Separator) of
                 {joined, Joined} ->
                     {_, St1} = arc_rt_string_ffi:made({Joined, St}, array_prototype_join),
                     {done, Joined, St1};
@@ -177,11 +192,14 @@ splice(St, This, Len, Off, Slots, Proto, Args) ->
         [A] -> {place(A, Len, 0), Len, []};
         [A, C | More] -> {place(A, Len, 0), C, More}
     end,
-    case ?IS_INT(At) andalso ?IS_INT(Count) andalso moves_freely(St, Len, Off, Slots, Proto)
-         andalso species(St, Proto) of
-        St1 when is_tuple(St1) ->
-            splice(St1, This, Len, Off, Slots, Proto, At, max(0, min(Count, Len - At)), New);
-        _ -> miss
+    case ?IS_INT(At) andalso ?IS_INT(Count) andalso moves_freely(St, Len, Off, Slots, Proto) of
+        false -> miss;
+        St1 ->
+            case species(St1, Proto) of
+                no -> miss;
+                St2 ->
+                    splice(St2, This, Len, Off, Slots, Proto, At, max(0, min(Count, Len - At)), New)
+            end
     end.
 
 splice(St, This, Len, Off, Slots, Proto, At, Count, New) ->
@@ -195,6 +213,16 @@ splice(St, This, Len, Off, Slots, Proto, At, Count, New) ->
             St1 = arc_rt_obj_ffi:remembering(Free, St),
             made(with(St1, This, cell_at(Off1, Slots1, Len1, Proto)), Gone, Proto);
         _ -> miss
+    end.
+
+joined(Values, Separator) ->
+    case arc_rt_array_ffi:join(Values, Separator, ?MAX_STRING_BYTES) of
+        join_miss ->
+            case arc_rt_elements_ffi:read_out(Values) of
+                Values -> miss;
+                Read -> arc_rt_array_ffi:join(Read, Separator, ?MAX_STRING_BYTES)
+            end;
+        Joined -> Joined
     end.
 
 %% of an array that has more length than items, or begins after some empty slots
@@ -277,13 +305,9 @@ shift(St, Id, Len, Off, Slots, Proto) when ?IS_HANDLE(Id) ->
     case ?TREE:get_or_hole(Off, Slots) of
         ?ELEMS_HOLE -> miss;
         First ->
-            St1 = case arc_rt_obj_ffi:index_chain_plain(St, element(?AGENT_CELLS, St), Proto) of
-                {true, Knowing} -> Knowing;
-                _ -> St
-            end,
-            case moves_freely(St1, Len, Off, Slots, Proto) of
+            case moves_freely(St, Len, Off, Slots, Proto) of
                 false -> miss;
-                true ->
+                St1 ->
                     {Off1, Slots1} = ?TREE:drop_first(Off, Slots, 1),
                     {done, First, with(St1, Id, cell_at(Off1, Slots1, Len - 1, Proto))}
             end
@@ -292,7 +316,7 @@ shift(St, Id, Len, Off, Slots, Proto) when ?IS_HANDLE(Id) ->
 unshift(St, Id, Len, Off, Slots, Proto, Args) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     Len1 = Len + length(Args),
-    case Len1 < ?MAX_DENSE_INDEX andalso moves_freely(St, Len, Off, Slots, Proto)
+    case Len1 < ?MAX_DENSE_INDEX andalso moves_freely(St, Len, Off, Slots, Proto) =/= false
          andalso arc_rt_array_ffi:chain_free(St, Cells, Proto, 0, Len1) of
         false -> miss;
         Free ->
@@ -301,10 +325,21 @@ unshift(St, Id, Len, Off, Slots, Proto, Args) when ?IS_HANDLE(Id) ->
             {done, Len1, ?GROWN(St1, Len, Len1)}
     end.
 
-moves_freely(_, Len, 0, Slots, _) when tuple_size(Slots) =:= Len, element(1, Slots) =/= ?VEC_TAG ->
-    ?TREE:is_whole(Slots);
+%% false, or the agent with what it took to know
+moves_freely(St, Len, 0, Slots, _) when tuple_size(Slots) =:= Len, element(1, Slots) =/= ?VEC_TAG ->
+    ?TREE:is_whole(Slots) andalso St;
 moves_freely(St, Len, Off, Slots, Proto) ->
-    ?TREE:size(Slots) =:= Off + Len andalso no_index_above(St, Proto, Len).
+    St1 = knowing(St, Proto),
+    ?TREE:size(Slots) =:= Off + Len andalso no_index_above(St1, Proto, Len) andalso St1.
+
+%% the agent with what there is to know about the indices of Proto
+knowing(St, {?SOME, P})
+  when ?IN_MAP(P, element(?STOREMETA_PLAIN_INDEX_PROTOS, ?STORED(?STORE_META, St))) -> St;
+knowing(St, Proto) ->
+    case arc_rt_obj_ffi:index_chain_plain(St, element(?AGENT_CELLS, St), Proto) of
+        {true, Knowing} -> Knowing;
+        _ -> St
+    end.
 
 cell_at(0, Items, _, Proto) -> {?SARRAY_TAG, Items, Proto};
 cell_at(Off, Slots, Len, Proto) ->
@@ -331,16 +366,25 @@ place(_, _, _) -> miss.
 part(_, _, _, _, From, To) when From >= To -> {};
 part(St, Proto, {?VEC_TAG, _, _, _, _, _} = Items, Len, 0, To) when To > ?MANY_ITEMS ->
     no_index_above(St, Proto, Len) andalso ?TREE:resize(Items, To);
-part(_, _, Items, Len, 0, Len) -> ?TREE:is_whole(Items) andalso Items;
-part(_, _, Items, Len, From, To)
+part(St, Proto, Items, Len, 0, Len) -> moves_as_it_is(St, Proto, Items, Len) andalso Items;
+part(St, Proto, Items, Len, From, To)
   when To - From =:= Len - 1, element(1, Items) =/= ?VEC_TAG ->
-    ?TREE:is_whole(Items)
+    moves_as_it_is(St, Proto, Items, Len)
         andalso erlang:delete_element(case From of 0 -> Len; 1 -> 1 end, Items);
-part(_, _, Items, _, From, To) ->
+part(St, Proto, Items, Len, From, To) ->
     case ?TREE:range_list(Items, From, To - From) of
         {?SOME, Values} -> ?TREE:from_list(Values);
-        ?NONE -> false
+        ?NONE ->
+            no_index_above(St, Proto, Len)
+                andalso ?TREE:from_list(?TREE:between(Items, From, To - 1))
     end.
+
+%% whether there are no holes, or nothing further up would be seen through one. What is
+%% asked first is what takes less
+moves_as_it_is(St, Proto, Items, Len) when Len > ?MANY_ITEMS ->
+    no_index_above(St, Proto, Len) orelse ?TREE:is_whole(Items);
+moves_as_it_is(St, Proto, Items, Len) ->
+    ?TREE:is_whole(Items) orelse no_index_above(St, Proto, Len).
 
 %% with New in place of the Count items from At on, and those, or miss where one is a hole
 spliced(Off, Items, At, Count, New) when Off > 0; element(1, Items) =:= ?VEC_TAG ->
@@ -376,15 +420,12 @@ few(Items, _, From, To) ->
     {?SOME, Values} = ?TREE:range_list(Items, From, To - From),
     ?TREE:from_list(Values).
 
-with_after(St, Proto, {?VEC_TAG, _, _, _, _, _} = Items, Len, More, Count)
+with_after({?VEC_TAG, _, _, _, _, _} = Items, Len, More, Count)
   when Len > ?MANY_ITEMS, Count * 8 < Len, Len + Count =< ?MAX_DENSE_INDEX ->
-    case no_index_above(St, Proto, Len) of
-        true -> ?TREE:append_list(Items, More);
-        false -> miss
-    end;
-with_after(_, _, Items, Len, More, Count) when Len + Count =< ?MAX_DENSE_INDEX ->
-    ?TREE:is_whole(Items) andalso ?TREE:joined(Items, More);
-with_after(_, _, _, _, _, _) -> miss.
+    ?TREE:append_list(Items, More);
+with_after(Items, Len, More, Count) when Len + Count =< ?MAX_DENSE_INDEX ->
+    ?TREE:joined(Items, More);
+with_after(_, _, _, _) -> miss.
 
 %% {one, items} where the result has those of one array alone
 joins({}, [V], Proto, Cells) when ?IS_HANDLE(V) ->
@@ -392,26 +433,29 @@ joins({}, [V], Proto, Cells) when ?IS_HANDLE(V) ->
         {?SARRAY_TAG, Items, Proto} ->
             case ?TREE:is_whole(Items) of
                 true -> {one, Items};
-                false -> miss
+                false -> ?TREE:to_list(Items)
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_DENSE, Items}, _}
+          when not is_map_key(?KEY_ID(?SYMBOL_IS_CONCAT_SPREADABLE), Props) ->
+            case ?ITEM_COUNT(Items) =:= Len andalso ?TREE:is_whole(Items) of
+                true -> {one, Items};
+                false -> given([V], Proto, Cells)
             end;
         _ -> given([V], Proto, Cells)
     end;
 joins(_, Args, Proto, Cells) -> given(Args, Proto, Cells).
 
-%% every value that concat's arguments stand for
+%% every value that concat's arguments stand for, and the holes among them
 given([V | Args], Proto, Cells) when ?IS_HANDLE(V) ->
     case arc_rt_arena_ffi:get(V, Cells) of
-        {?SARRAY_TAG, Items, Proto} ->
-            case values(Items) of
-                miss -> miss;
-                Values -> and_given(Values, Args, Proto, Cells)
-            end;
+        {?SARRAY_TAG, Items, Proto} -> and_given(?TREE:to_list(Items), Args, Proto, Cells);
         {?SARRAY_TAG, _, _} -> miss;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_DENSE, Items}, _}
           when not is_map_key(?KEY_ID(?SYMBOL_IS_CONCAT_SPREADABLE), Props) ->
-            case ?ITEM_COUNT(Items) =:= Len andalso values(Items) of
-                Values when is_list(Values) -> and_given(Values, Args, Proto, Cells);
-                _ -> miss
+            case ?ITEM_COUNT(Items) =:= Len
+                 andalso (all_named(maps:keys(Props)) orelse ?TREE:is_whole(Items)) of
+                true -> and_given(?TREE:to_list(Items), Args, Proto, Cells);
+                false -> miss
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} -> miss;
         Cell ->
@@ -455,9 +499,11 @@ species(St, {?SOME, Proto}) when tuple_size(St) =:= ?AGENT_SIZE ->
     end;
 species(_, _) -> no.
 
-values(Items) ->
+%% all of Items, and holes only where nothing would be seen through one
+values(St, Proto, Items) ->
     Values = ?TREE:to_list(Items),
-    case lists:member(?ELEMS_HOLE, Values) of
+    case lists:member(?ELEMS_HOLE, Values)
+         andalso not no_index_above(St, Proto, ?ITEM_COUNT(Items)) of
         true -> miss;
         false -> Values
     end.
@@ -469,4 +515,4 @@ made(St, Items, Proto) ->
 kept(St, Id, Items, Proto) when ?IS_HANDLE(Id) -> with(St, Id, {?SARRAY_TAG, Items, Proto}).
 
 with(St, Id, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
-    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).
+    ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).

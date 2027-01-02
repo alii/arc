@@ -272,8 +272,8 @@ push(St, Id, Args) when ?IS_HANDLE(Id) ->
                         _ -> arc_tree_array_ffi:joined(Items, Args)
                     end,
                     Cell = {?SARRAY_TAG, Items1, Proto},
-                    St1 = setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
-                                     arc_rt_arena_ffi:set(Id, Cell, Cells)),
+                    St0 = arc_rt_obj_ffi:remembering(Free, St),
+                    St1 = ?SET_AGENT(?AGENT_CELLS, St0, arc_rt_arena_ffi:set(Id, Cell, Cells)),
                     {pushed, NewLen, ?GROWN(St1, Len, NewLen)}
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, true}
@@ -288,7 +288,8 @@ push(St, Id, Args) when ?IS_HANDLE(Id) ->
                         miss -> push_miss;
                         NewEls ->
                             Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, NewLen}, Proto, Props, NewEls, true},
-                            St1 = setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
+                            St0 = arc_rt_obj_ffi:remembering(Free, St),
+                            St1 = ?SET_AGENT(?AGENT_CELLS, St0,
                                              arc_rt_arena_ffi:set(Id, Cell, Cells)),
                             {pushed, NewLen, ?GROWN(St1, Len, NewLen)}
                     end
@@ -325,7 +326,7 @@ push_one(St, Id, {?SARRAY_TAG, Items, Proto}, V) ->
                 miss -> push_miss;
                 St1 ->
                     Cell = {?SARRAY_TAG, arc_tree_array_ffi:set(Len, V, Items), Proto},
-                    St2 = setelement(?AGENT_CELLS, St1, arc_rt_arena_ffi:set(Id, Cell, Cells)),
+                    St2 = ?SET_AGENT(?AGENT_CELLS, St1, arc_rt_arena_ffi:set(Id, Cell, Cells)),
                     {pushed, Len + 1, ?GROWN(St2, Len, Len + 1)}
             end;
         _ -> push_miss
@@ -337,7 +338,7 @@ push_one(St, Id, {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_SHIF
         St1 when is_tuple(St1) ->
             Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len + 1}, Proto, Props,
                     {?ELEMS_SHIFTED, Off, arc_tree_array_ffi:set(Off + Len, V, A)}, true},
-            St2 = setelement(?AGENT_CELLS, St1, arc_rt_arena_ffi:set(Id, Cell, Cells)),
+            St2 = ?SET_AGENT(?AGENT_CELLS, St1, arc_rt_arena_ffi:set(Id, Cell, Cells)),
             {pushed, Len + 1, ?GROWN(St2, Len, Len + 1)};
         _ -> push(St, Id, [V])
     end;
@@ -385,7 +386,7 @@ pop(St, Id) when ?IS_HANDLE(Id) ->
                 V ->
                     Cell = {?SARRAY_TAG, arc_tree_array_ffi:resize(Items, Last), Proto},
                     {popped, V,
-                     setelement(?AGENT_CELLS, St,
+                     ?SET_AGENT(?AGENT_CELLS, St,
                                            arc_rt_arena_ffi:set(Id, Cell, Cells))}
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_DENSE, Items}, true}
@@ -396,7 +397,7 @@ pop(St, Id) when ?IS_HANDLE(Id) ->
                     Els = {?ELEMS_DENSE, arc_tree_array_ffi:resize(Items, Len - 1)},
                     Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len - 1}, Proto, Props, Els, true},
                     {popped, V,
-                     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells))}
+                     ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells))}
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_SHIFTED, Off, Slots}, true}
           when Len > 0, Props =:= #{} ->
@@ -406,7 +407,7 @@ pop(St, Id) when ?IS_HANDLE(Id) ->
                     Els = {?ELEMS_SHIFTED, Off, arc_tree_array_ffi:resize(Slots, Off + Len - 1)},
                     Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len - 1}, Proto, Props, Els, true},
                     {popped, V,
-                     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells))}
+                     ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells))}
             end;
         _ -> pop_miss
     end;

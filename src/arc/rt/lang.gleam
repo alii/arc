@@ -364,16 +364,12 @@ fn copy_data_properties(
     KNull | KUndef -> st
     _ -> {
       let #(from, st) = rt_val.to_object(st, source)
-      let #(keys, st) = rt_obj.own_keys(st, from)
-      use st, key <- list.fold(keys, st)
-      use <- bool.guard(list.contains(excluded, key), st)
-      let #(prop, st) = rt_obj.get_own_property(st, from, key)
-      let wanted =
-        option.map(prop, types.prop_enumerable) |> option.unwrap(False)
-      case wanted {
-        False -> st
-        True -> {
-          let #(v, st) = rt_obj.get_prop(st, mk_object(from), key)
+      let #(pairs, st) =
+        rt_obj.enumerable_own_pairs(st, from, rt_obj.AllKeys, excluded)
+      case rt_obj.add_to_literal(st, target, pairs) {
+        rt_obj.Copied(st) -> st
+        rt_obj.CopyMiss -> {
+          use st, #(key, v) <- list.fold(pairs, st)
           let #(_, st) =
             rt_obj.define_own_data(
               st,

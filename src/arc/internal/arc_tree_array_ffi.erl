@@ -6,7 +6,8 @@
 -compile({inline, [in_map/2, in_node/2]}).
 -export([new/0, from_list/1, from_parts/2, nothing_yet/0, with_more/2, whole/1, from_map/2, trie_from_list/1, filled/2, filled_in_parts/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
          reset/2, holds/2, sparse_fold/3, to_list/1, settled/1, is_whole/1, dense_list/2, append_list/2, joined/2,
-         range_list/3, list_from/2, map_leaves/3, drop_first/3, moved/2, inserted/3, prepend/3, splice/5]).
+         range_list/3, list_from/2, between/3, map_leaves/3, drop_first/3, moved/2,
+         inserted/3, prepend/3, splice/5]).
 
 %% how many empty slots to leave in front of N values, for the next to go in
 -define(ROOM_BEFORE(N), (((N) bsr 7) + 1) bsl ?LEVEL_BITS).

@@ -1,6 +1,7 @@
 // §13.3.10 import calls, where a failure rejects the promise
 
 import arc/bytecode/error_kind.{SyntaxError, TypeError}
+import arc/bytecode/key
 import arc/bytecode/names
 import arc/parser/ast.{type ImportAttribute, ImportAttribute}
 import arc/rt/async as rt_async
@@ -16,6 +17,7 @@ import arc/rt/types.{
 import arc/rt/val as rt_val
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/pair
 import gleam/result
 import gleam/string
 
@@ -236,7 +238,9 @@ fn import_attributes(
       case classify(attributes_obj) {
         KUndef -> #([], st)
         KHandle(h) -> {
-          let #(entries, st) = rt_obj.enumerable_own_entries(st, h)
+          let #(pairs, st) =
+            rt_obj.enumerable_own_pairs(st, h, rt_obj.NoSymbols, [])
+          let entries = list.map(pairs, pair.map_first(_, key.to_text))
           #(validate_attributes(st, entries), st)
         }
         _ -> rt_val.throw_type_error(st, "The 'with' option must be an object")

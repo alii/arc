@@ -14,7 +14,7 @@ copied(Start, St) ->
     Cells = cells(?FIRST_ID, Past, From, By, #{}),
     Arena = arc_rt_arena_ffi:add(Next, Cells, element(?AGENT_CELLS, St)),
     {moved(element(?AGENT_REALM, Start), By),
-     setelement(?AGENT_CELLS, setelement(?AGENT_NEXT_ID, St, Past + By), Arena)}.
+     setelement(?AGENT_CELLS, ?SET_AGENT(?AGENT_NEXT_ID, St, Past + By), Arena)}.
 
 cells(Past, Past, _, _, _) -> [];
 cells(Id, Past, From, By, Known) ->

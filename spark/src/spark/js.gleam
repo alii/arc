@@ -11,9 +11,18 @@ pub fn bootstrap() -> String {
   const ticks = [];
   let unfinished;
 
+  let started = false;
+  const starts = [];
+
   const loop = {
     addSource(source) {
       sources.push(source);
+    },
+    // for what depends on the program. Modules can be loaded before there is one,
+    // and nothing may be asked of the host until then, but what its machine is
+    atStart(run) {
+      if (started) run();
+      else starts.push(run);
     },
     // runs before promise jobs, once the current js has returned. A tick is a
     // function, or an object for the `runTick` of node:process
@@ -261,8 +270,16 @@ pub fn bootstrap() -> String {
     };
   }
 
+  function start() {
+    started = true;
+    for (const run of starts.splice(0)) run();
+  }
+
   return {
     register,
+    start,
+    // for a builtin that most programs will want
+    load,
     require,
     runCommonJs,
     runMain,
@@ -1490,7 +1507,8 @@ const errnoOf = (code) => uvNumbers.get(code) ?? -4094;
 
 // every other port's files, and its stand-ins for modules it has no file for,
 // so we can find a name in whichever port holds it. We try other ports' files,
-// then this port, then other ports' stand-ins
+// then this port, then other ports' stand-ins. A port gives undefined for a
+// file it doesn't have
 const fileLoaders = (loop.fileLoaders ??= []);
 const standInLoaders = [];
 
@@ -1510,7 +1528,8 @@ const asking = new Set();
 function fromFiles(id) {
   for (let i = fileLoaders.length - 1; i >= 0; i--) {
     try {
-      return fileLoaders[i](id);
+      const found = fileLoaders[i](id);
+      if (found !== undefined) return found;
     } catch (error) {
       if (!missing(error)) throw error;
     }
@@ -1735,7 +1754,7 @@ const shims = {
   // node runs this once at startup
   afterLoad: {
     \"internal/util/debuglog\": (debuglog) =>
-      debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG),
+      loop.atStart(() => debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG)),
   },
   process: processForFiles,
   primordials,
@@ -1983,6 +2002,9 @@ function getOptionsAsFlagsFromBinding() {
 function getOptionValue(name) {
   if (givenOptions === undefined) {
     const real = optional(\"node:process\");
+    if (real !== undefined && real.execArgv === undefined) {
+      throw new Error(`${name} was read before the program started`);
+    }
     const fromEnv = real?.env?.NODE_OPTIONS?.match(/\\S+/g) ?? [];
     givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
   }
@@ -9536,10 +9558,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -9594,10 +9613,7 @@ function port(require, files, standIns = {}) {
   }
 
   function shared(name) {
-    if (!Object.hasOwn(files, name)) {
-      throw new Error(\"no module \" + name + \" in this port\");
-    }
-    return own(name);
+    return Object.hasOwn(files, name) ? own(name) : undefined;
   }
 
   function load(name) {
@@ -9866,7 +9882,10 @@ pub fn timers() -> String {
 const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 
-const startedAt = native.now();
+let startedAt;
+loop.atStart(() => {
+  startedAt = native.now();
+});
 const now = () => native.now() - startedAt;
 
 // node counts these in arrays its native side can read
@@ -11287,7 +11306,8 @@ const pieceLength = 512 * 1024;
 // full path once they have
 function located(path) {
   const text = typeof path === \"string\" ? path : Buffer.from(path).toString();
-  if (text[0] === \"/\") return text;
+  // an empty one is never there, and isn't the current folder
+  if (text === \"\" || text[0] === \"/\") return text;
   const process = internal.process();
   return `${process.cwd()}/${text}`;
 }
@@ -11390,10 +11410,16 @@ class FSReqCallback {
 function failure(thrown, syscall, path, dest) {
   if (typeof thrown !== \"string\") return thrown;
   const context = { errno: errnoOf(thrown), code: thrown, syscall };
-  if (path !== undefined) context.path = path;
-  if (dest !== undefined) context.dest = dest;
-  return new UVException(context);
+  if (path !== undefined) context.path = path || empty;
+  if (dest !== undefined) context.dest = dest || empty;
+  const error = new UVException(context);
+  if (path === \"\") error.path = path;
+  if (dest === \"\") error.dest = dest;
+  return error;
 }
+
+// the message names an empty path too, as the ones node's native side writes do
+const empty = { toString: () => \"\" };
 
 // runs an operation the way the caller asked for: at once, with a request's
 // callback or as a promise. A `context` gets the error instead of a throw
@@ -11505,6 +11531,7 @@ const parentOf = (path) => {
 // makes the directories that are missing on the way to `path`. Returns the
 // first one it made
 function* directories(path, mode) {
+  if (located(path) === \"\") throw \"ENOENT\";
   const missing = [];
   let at = require(\"node:path\").resolve(located(path));
   for (;;) {
@@ -11653,8 +11680,15 @@ const { codes } = internal.load(\"internal/errors\");
 // what `cp` refuses to do, before it copies anything
 function checkCopy(source, destination, dereference, recursive) {
   const lookup = dereference ? \"stat\" : \"lstat\";
-  const from = now(statistics([lookup, located(source)], false, false));
-  const to = now(statistics([lookup, located(destination)], false, true));
+  const look = (path, mayMiss) => {
+    try {
+      return now(statistics([lookup, located(path)], false, mayMiss));
+    } catch (thrown) {
+      throw failure(thrown, lookup, path);
+    }
+  };
+  const from = look(source, false);
+  const to = look(destination, true);
   const refuse = (name, code, message) => {
     throw new codes[name]({
       message,
@@ -23879,8 +23913,11 @@ pub fn process() -> String {
 // lib/internal/process files, over the natives here
 
 const loop = require(\"spark:loop\");
-const given = native.facts();
-const startedAt = native.now();
+const machine = native.machine();
+// what the host says about the program, and when that began. Neither is known
+// until the program starts
+let given;
+let startedAt;
 
 // node's process is an EventEmitter two steps up. Its prototype is an object
 // named process, whose own prototype is EventEmitter's
@@ -23917,14 +23954,14 @@ loop.runTick = ({ callback, args, context }) => {
   native.setContext(prior);
 };
 
-fixed(\"version\", given.version);
-fixed(\"versions\", Object.freeze(given.versions));
-fixed(\"arch\", given.arch);
-fixed(\"platform\", given.platform);
+fixed(\"version\", machine.version);
+fixed(\"versions\", Object.freeze(machine.versions));
+fixed(\"arch\", machine.arch);
+fixed(\"platform\", machine.platform);
 fixed(\"release\", {
   name: \"node\",
-  sourceUrl: `https://nodejs.org/download/release/${given.version}/node-${given.version}.tar.gz`,
-  headersUrl: `https://nodejs.org/download/release/${given.version}/node-${given.version}-headers.tar.gz`,
+  sourceUrl: `https://nodejs.org/download/release/${machine.version}/node-${machine.version}.tar.gz`,
+  headersUrl: `https://nodejs.org/download/release/${machine.version}/node-${machine.version}-headers.tar.gz`,
 });
 fixed(\"moduleLoadList\", []);
 Object.defineProperty(process, Symbol.toStringTag, {
@@ -23935,7 +23972,7 @@ Object.defineProperty(process, Symbol.toStringTag, {
 });
 
 // like node's, setting a variable turns its value into a string
-process.env = new Proxy(given.env, {
+const variables = {
   set(target, name, value) {
     if (typeof name === \"symbol\" || typeof value === \"symbol\") {
       throw new TypeError(\"Cannot convert a Symbol value to a string\");
@@ -23963,18 +24000,16 @@ process.env = new Proxy(given.env, {
       \"'process.env' only accepts a configurable, writable, and enumerable data descriptor\",
     );
   },
-});
+};
+process.env = undefined;
 process.title = \"node\";
-process.argv = given.argv;
-process.execArgv = given.execArgv;
-fixed(\"pid\", given.pid);
-process.ppid = given.ppid;
-process.execPath = given.execPath;
+process.argv = undefined;
+process.execArgv = undefined;
+fixed(\"pid\", undefined);
+process.ppid = undefined;
+process.execPath = undefined;
 process.debugPort = 9229;
-Object.defineProperty(process, \"argv0\", {
-  value: given.argv0,
-  enumerable: true,
-});
+fixed(\"argv0\", undefined);
 process.nextTick = nextTick;
 process._tickCallback = () => {};
 process.emitWarning = function emitWarning(...args) {
@@ -24002,8 +24037,22 @@ function optional(specifier) {
 
 // the directory and umask the program sees. Only scripts can change them, so
 // they live here and node:fs takes them into account
-let directory = given.cwd;
-let umask = given.umask;
+let directory;
+let umask;
+
+loop.atStart(() => {
+  given = native.facts();
+  startedAt = native.now();
+  process.env = new Proxy(given.env, variables);
+  process.argv = given.argv;
+  process.execArgv = given.execArgv;
+  fixed(\"pid\", given.pid);
+  process.ppid = given.ppid;
+  process.execPath = given.execPath;
+  Object.defineProperty(process, \"argv0\", { value: given.argv0, configurable: false });
+  directory = given.cwd;
+  umask = given.umask;
+});
 
 function lost(syscall, code) {
   return typeof code === \"string\"
@@ -24908,7 +24957,7 @@ Object.defineProperty(process, \"config\", {
         coverage: false,
         debug_nghttp2: false,
         debug_node: false,
-        host_arch: given.arch,
+        host_arch: machine.arch,
         is_debug: 0,
         napi_build_version: \"10\",
         node_builtin_shareable_builtins: [],
@@ -24929,7 +24978,7 @@ Object.defineProperty(process, \"config\", {
         openssl_is_fips: false,
         shlib_suffix: \"so.147\",
         single_executable_application: false,
-        target_arch: given.arch,
+        target_arch: machine.arch,
         ubsan: 0,
         v8_enable_i18n_support: 0,
         v8_enable_inspector: 0,
@@ -24940,7 +24989,7 @@ Object.defineProperty(process, \"config\", {
 process.dlopen = function dlopen() {
   throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"process.dlopen\");
 };
-// seconds since this module was first loaded
+// seconds since the program started
 process.uptime = function uptime() {
   return (native.now() - startedAt) / 1000;
 };
@@ -25040,7 +25089,7 @@ Object.defineProperty(process, \"allowedNodeEnvironmentFlags\", {
   configurable: true,
 });
 
-const hasCrypto = Boolean(given.versions.openssl);
+const hasCrypto = Boolean(machine.versions.openssl);
 Object.defineProperty(process, \"features\", {
   enumerable: true,
   value: {
@@ -25558,12 +25607,14 @@ process.binding = function binding(name) {
 };
 process._linkedBinding = process.binding;
 
-if (
-  process.env.NODE_NO_WARNINGS !== \"1\" &&
-  internal.find(\"internal/options\").getOptionValue(\"--warnings\")
-) {
-  process.on(\"warning\", (warning) => load(\"internal/process/warning\").onWarning(warning));
-}
+loop.atStart(() => {
+  if (
+    process.env.NODE_NO_WARNINGS !== \"1\" &&
+    internal.find(\"internal/options\").getOptionValue(\"--warnings\")
+  ) {
+    process.on(\"warning\", (warning) => load(\"internal/process/warning\").onWarning(warning));
+  }
+});
 "
 }
 
@@ -25571,7 +25622,10 @@ pub fn os() -> String {
   "\"use strict\";
 
 const internal = require(\"spark:internal\");
-const given = native.facts();
+const machine = native.machine();
+let facts;
+// what the host says about the system, once something wants to know
+const given = () => (facts ??= native.facts());
 
 // what node reports for os.constants on each platform. The numbers are that
 // platform's conventions, so we don't read any of them from the machine
@@ -25853,7 +25907,7 @@ const constantsFor = {
   },
 };
 
-const constants = constantsFor[given.platform];
+const constants = constantsFor[machine.platform];
 // node's can't be changed, other than the objects they're in
 Object.freeze(constants.signals);
 for (const object of [constants, ...Object.values(constants)]) {
@@ -25869,7 +25923,7 @@ function reader(read) {
   read[Symbol.toPrimitive] = () => read();
   return read;
 }
-const fact = (value) => reader(() => value);
+const fact = (name) => reader(() => given()[name]);
 
 // a program can say with its environment where some folders are
 const setTo = (...names) => {
@@ -25879,7 +25933,7 @@ const setTo = (...names) => {
 };
 
 function tmpdir() {
-  const path = setTo(\"TMPDIR\", \"TMP\", \"TEMP\") ?? given.tmpdir;
+  const path = setTo(\"TMPDIR\", \"TMP\", \"TEMP\") ?? given().tmpdir;
   return path.length > 1 && path.endsWith(\"/\") ? path.slice(0, -1) : path;
 }
 
@@ -25914,11 +25968,11 @@ function setPriority(pid, priority) {
 function userInfo(options) {
   if (typeof options !== \"object\") options = null;
   const user = {
-    uid: given.uid,
-    gid: given.gid,
-    username: given.username,
-    homedir: given.homedir,
-    shell: given.shell,
+    uid: given().uid,
+    gid: given().gid,
+    username: given().username,
+    homedir: given().homedir,
+    shell: given().shell,
   };
   if (options?.encoding === \"buffer\") {
     const { Buffer } = require(\"node:buffer\");
@@ -25968,26 +26022,26 @@ function networkInterfaces() {
 }
 
 module.exports = {
-  arch: fact(given.arch),
-  availableParallelism: fact(given.parallelism),
+  arch: reader(() => machine.arch),
+  availableParallelism: fact(\"parallelism\"),
   cpus: () => native.load().cpus,
-  endianness: fact(given.endianness),
+  endianness: reader(() => machine.endianness),
   freemem: reader(() => native.load().free),
   getPriority,
-  homedir: reader(() => setTo(\"HOME\") ?? given.homedir),
-  hostname: fact(given.hostname),
+  homedir: reader(() => setTo(\"HOME\") ?? given().homedir),
+  hostname: fact(\"hostname\"),
   loadavg: () => native.load().averages,
   networkInterfaces,
-  platform: fact(given.platform),
-  release: fact(given.release),
+  platform: reader(() => machine.platform),
+  release: fact(\"release\"),
   setPriority,
   tmpdir: reader(tmpdir),
   totalmem: reader(() => native.load().total),
-  type: fact(given.platform === \"darwin\" ? \"Darwin\" : \"Linux\"),
+  type: reader(() => (machine.platform === \"darwin\" ? \"Darwin\" : \"Linux\")),
   userInfo,
   uptime: reader(() => native.load().uptime),
-  version: fact(given.version),
-  machine: fact(given.machine),
+  version: fact(\"version\"),
+  machine: fact(\"machine\"),
 };
 
 Object.defineProperties(module.exports, {
@@ -26258,10 +26312,15 @@ const {
   validateString,
 } = require(\"spark:errors\");
 const { DOMException } = require(\"spark:domexception\");
+const loop = require(\"spark:loop\");
 const { now, wallClock } = native;
 
-const startedAt = now();
-const timeOrigin = wallClock();
+let startedAt;
+let timeOrigin;
+loop.atStart(() => {
+  startedAt = now();
+  timeOrigin = wallClock();
+});
 const sinceStart = () => now() - startedAt;
 
 const kSkipThrow = Symbol(\"skipThrow\");
@@ -26879,11 +26938,15 @@ pub fn dom_events() -> String {
 // lib/internal/abort_controller.js, and a MessageEvent, which node gets from
 // undici
 
+const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 const { validateObject } = internal.load(\"internal/validators\");
 const { codes } = internal.load(\"internal/errors\");
 
-const startedAt = native.now();
+let startedAt;
+loop.atStart(() => {
+  startedAt = native.now();
+});
 
 const load = internal.port(require, {
   \"internal/event_target\": function (module, exports, require, process, primordials, internalBinding) {
@@ -39586,10 +39649,7 @@ const internalUrl = {
   slashedProtocol,
 };
 require(\"spark:internal\").addLoader(
-  (id) => {
-    if (id !== \"internal/url\") throw new Error(\"no module \" + id + \" here\");
-    return internalUrl;
-  },
+  (id) => (id === \"internal/url\" ? internalUrl : undefined),
   (id) => {
     throw new Error(\"no module \" + id + \" here\");
   },
@@ -40834,10 +40894,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -41211,10 +41268,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -44567,10 +44621,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -51413,10 +51464,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -51919,8 +51967,8 @@ class Handle {
   // collects
   #draining = false;
   #writing = false;
-  // for one that only gives as much output as there's room for: whether it has
-  // more, and how much of its last input came after the end
+  // for one that doesn't give all its output at once: whether it has more, and how
+  // much of its last input came after the end
   hasMore = false;
   unread = 0;
   // the arguments for onerror once the output before it is gone
@@ -51940,23 +51988,30 @@ class Handle {
   #step(flush, input, inOff, inLen, out, outOff, outLen) {
     if (inLen > 0 && inOff + inLen > lengthOf(input)) throw outOfBounds(\"input\");
     if (outLen < 0 || outOff + outLen > lengthOf(out)) throw outOfBounds(\"output\");
-    if (!this.#draining || this.hasMore) {
-      const chunk =
-        inLen > 0
-          ? new Uint8Array(input.buffer, input.byteOffset + inOff, inLen).slice()
-          : EMPTY;
-      const produced = this.produce(chunk, flush, outLen);
-      if (produced === undefined) return false;
-      this.#pending = produced;
-    }
-    const count = Math.min(outLen, this.#pending.length);
-    if (count > 0) {
-      new Uint8Array(out.buffer, out.byteOffset + outOff, count).set(
-        this.#pending.subarray(0, count),
-      );
-      this.#pending = this.#pending.subarray(count);
-    }
-    this.#draining = outLen - count === 0;
+    let chunk =
+      inLen > 0 && !this.#draining
+        ? new Uint8Array(input.buffer, input.byteOffset + inOff, inLen).slice()
+        : EMPTY;
+    let isNew = !this.#draining;
+    let count = 0;
+    do {
+      if (this.#pending.length === 0 && (isNew || this.hasMore)) {
+        const produced = this.produce(chunk, flush, outLen - count);
+        if (produced === undefined) return false;
+        this.#pending = produced;
+        chunk = EMPTY;
+        isNew = false;
+      }
+      const size = Math.min(outLen - count, this.#pending.length);
+      if (size > 0) {
+        new Uint8Array(out.buffer, out.byteOffset + outOff + count, size).set(
+          this.#pending.subarray(0, size),
+        );
+        this.#pending = this.#pending.subarray(size);
+        count += size;
+      }
+    } while (count < outLen && this.hasMore);
+    this.#draining = count === outLen;
     if (this.failure !== undefined && !this.#draining) {
       this.onerror(...this.failure);
       return false;
@@ -52004,6 +52059,11 @@ function outOfBounds(what) {
 }
 
 const ended = [\"unexpected end of file\", constants.Z_BUF_ERROR, \"Z_BUF_ERROR\"];
+const junk = [
+  \"Trailing junk found after the end of the compressed stream\",
+  1,
+  \"ERR_TRAILING_JUNK_AFTER_STREAM_END\",
+];
 
 const formats = {
   __proto__: null,
@@ -52016,9 +52076,11 @@ const formats = {
   [constants.UNZIP]: \"either\",
 };
 
-// how many bytes an inflating stream keeps before the embedder is asked to go on
-// with it
+// how many bytes an inflating stream keeps, or gives at once, before the embedder is
+// asked to go on with it
 const KEPT = 262144;
+// with more output than this it takes too long to find out what exactly is wrong
+const MANY = 16777216;
 
 // a program may let go of a stream without closing it
 const forgotten = new FinalizationRegistry((stream) => native.hangup(stream));
@@ -52045,8 +52107,14 @@ class Zlib extends Handle {
   #kept = 0;
   #emitted = 0;
   #ended = false;
-  // the embedder's number for the stream, once it has that
+  // the embedder's number for the stream, once it has that, and how much it still
+  // gives of what is out
   #stream;
+  #again = 0;
+  // the input, as long as the embedder got all of it at once, and whether that was
+  // with the last of it
+  #whole;
+  #wasLast = false;
 
   constructor(mode) {
     super();
@@ -52104,6 +52172,7 @@ class Zlib extends Handle {
     this.#kept = 0;
     this.#emitted = 0;
     this.#ended = ended;
+    this.#whole = undefined;
     this.close();
   }
 
@@ -52133,7 +52202,7 @@ class Zlib extends Handle {
 
   #inflate(chunk, flush) {
     const isLast = flush === constants.Z_FINISH;
-    if (this.#stream !== undefined) return this.#feed(chunk, isLast, 0);
+    if (this.#stream !== undefined) return this.#feed(chunk, isLast);
     if (this.#ended) {
       // only gzip data can go on after its end, with another member. Zeros there
       // are padding
@@ -52146,14 +52215,25 @@ class Zlib extends Handle {
     }
     if (chunk.length > 0) this.#chunks.push(chunk);
     this.#kept += chunk.length;
-    if (this.#kept > KEPT && !isLast && this.#handOver()) {
-      return this.#feed(joined(this.#chunks.splice(0)), isLast, this.#emitted);
+    if (this.#kept > KEPT && !isLast && this.#handOver(false)) {
+      return this.#feed(this.#whole, false);
     }
+    return this.#read(isLast, this.#kept < 0 ? 0 : KEPT);
+  }
+
+  // reads it all from the beginning
+  #read(isLast, most) {
     const [buffer, left, code] = native.inflate(
       ...this.#settings,
       this.#emitted,
+      most,
       ...this.#chunks,
     );
+    if (left === -2) {
+      return this.#handOver(isLast)
+        ? this.#feed(this.#whole, isLast)
+        : this.#read(isLast, 0);
+    }
     const output = new Uint8Array(buffer);
     this.#emitted += output.length;
     if (code !== undefined) {
@@ -52168,9 +52248,15 @@ class Zlib extends Handle {
   }
 
   // has the embedder go on with the stream, if it can
-  #handOver() {
+  #handOver(isLast) {
+    const [format, windowBits, dictionary, isSingle] = this.#settings;
+    const [first] = this.#chunks;
+    const isGzip = format === \"gzip\" || (format === \"either\" && first[0] === 0x1f);
+    const kind = isGzip ? \"gzip\" : format === \"raw\" ? \"raw\" : \"deflate\";
+    // how much comes after the end of other formats only shows when that's wrong
+    const isOne = isSingle || (isLast && !isGzip);
     try {
-      this.#stream = native.startUnpacking(...this.#settings.slice(0, 3));
+      this.#stream = native.startUnpacking(kind, windowBits, dictionary, isOne);
     } catch (thrown) {
       if (typeof thrown !== \"string\") throw thrown;
       // there's no use in asking again
@@ -52178,21 +52264,54 @@ class Zlib extends Handle {
       return false;
     }
     forgotten.register(this, this.#stream, this);
+    this.#again = this.#emitted;
+    this.#whole = joined(this.#chunks.splice(0));
+    this.#wasLast = isLast;
     return true;
   }
 
-  #feed(chunk, isLast, skip) {
+  // the next piece of what the embedder has
+  #piece(chunk) {
+    return new Uint8Array(native.feed(this.#stream, chunk, false));
+  }
+
+  #feed(chunk, isLast) {
+    if (chunk.length > 0 && chunk !== this.#whole) this.#whole = undefined;
     try {
-      const output = new Uint8Array(native.feed(this.#stream, chunk, isLast));
-      if (isLast) this.#startOver(true);
-      return output.subarray(skip);
+      let output = this.#piece(chunk);
+      while (this.#again > 0 && output.length > 0) {
+        const count = Math.min(this.#again, output.length);
+        this.#again -= count;
+        output = count < output.length ? output.subarray(count) : this.#piece(EMPTY);
+      }
+      this.#emitted += output.length;
+      this.hasMore = output.length > 0;
+      if (isLast && !this.hasMore) {
+        this.unread = native.feed(this.#stream, EMPTY, true);
+        this.#startOver(true);
+      }
+      return output;
     } catch (thrown) {
       if (typeof thrown !== \"string\") throw thrown;
-      const isTrailing = thrown === \"trailing\";
-      const code = isTrailing ? \"Z_DATA_ERROR\" : thrown;
-      const reason = isTrailing ? \"incorrect header check\" : reasons[code] ?? code;
-      this.onerror(reason, constants[code] ?? constants.Z_STREAM_ERROR, code);
+      this.hasMore = false;
+      if (this.#whole !== undefined && (this.#wasLast || this.#emitted < MANY)) {
+        // with all of the input we can say what's wrong exactly
+        this.#chunks = [this.#whole];
+        this.close();
+        return this.#read(isLast, 0);
+      }
+      this.#fail(thrown);
       return undefined;
+    }
+  }
+
+  #fail(why) {
+    if (why === \"trailing\" && this.#settings[3]) {
+      this.onerror(...junk);
+    } else if (why === \"trailing\") {
+      this.onerror(\"incorrect header check\", constants.Z_DATA_ERROR, \"Z_DATA_ERROR\");
+    } else {
+      this.onerror(reasons[why] ?? why, constants[why] ?? constants.Z_STREAM_ERROR, why);
     }
   }
 }
@@ -52369,11 +52488,7 @@ class ZstdDecompress extends Handle {
     // too little to say whether it's another frame
     const isJunkAtEnd = isEnd && this.#hasRead && left > 0 && left < 4;
     if (this.#rejects && (isJunk || isJunkAtEnd)) {
-      this.onerror(
-        \"Trailing junk found after the end of the compressed stream\",
-        1,
-        \"ERR_TRAILING_JUNK_AFTER_STREAM_END\",
-      );
+      this.onerror(...junk);
       return undefined;
     }
     if (isJunk) {
@@ -53622,10 +53737,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -61646,10 +61758,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -70233,10 +70342,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -74690,10 +74796,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -77586,7 +77689,6 @@ const gated = {
   \"stream/iter\": \"--experimental-stream-iter\",
   \"zlib/iter\": \"--experimental-stream-iter\",
 };
-const isOpen = (id) => gated[id] === undefined || getOptionValue(gated[id]);
 
 const bare = (name) => (name.startsWith(\"node:\") ? name.slice(5) : name);
 
@@ -77609,7 +77711,6 @@ class BuiltinModule {
     loop.modules
       .names()
       .filter((name) => name.startsWith(\"node:\"))
-      .filter((name) => isOpen(bare(name)))
       .map((name) => [bare(name), new BuiltinModule(bare(name))]),
   );
   constructor(id) {
@@ -77748,9 +77849,7 @@ const homes = {
 };
 
 internal.addLoader(
-  (id) => {
-    throw new Error(\"no module \" + id + \" here\");
-  },
+  () => undefined,
   (id) => {
     if (id !== \"internal/bootstrap/realm\") throw new Error(\"no module \" + id + \" here\");
     return { BuiltinModule, internalBinding: internal.internalBinding };
@@ -84999,8 +85098,14 @@ import.meta.done();
 const loader = load(\"internal/modules/cjs/loader\");
 const { Module } = loader;
 const { privateSymbols } = internal.internalBinding(\"util\");
-loader.initializeCJS();
-load(\"internal/modules/esm/utils\").initializeESM(false);
+const { initializeESM } = load(\"internal/modules/esm/utils\");
+loop.atStart(() => {
+  for (const id in gated) {
+    if (!getOptionValue(gated[id])) BuiltinModule.map.delete(id);
+  }
+  loader.initializeCJS();
+  initializeESM(false);
+});
 const { runEntryPointWithESMLoader } = load(\"internal/modules/run_main\");
 
 // runs a program whose source the embedder has already read
@@ -91764,9 +91869,9 @@ class HTTPParser extends AsyncWrap {
   }
 
   // `ours` is whether the buffer came from a handle, so nobody else can change
-  // it. Then what a callback leaves to process.nextTick runs before the next
-  // callback, except for the one that gets the headers, as in node. It gives
-  // undefined when it has to go on after that
+  // it. Then what a callback for more headers or a piece of the body leaves to
+  // process.nextTick runs before the next callback, as in node. It gives undefined
+  // when it has to go on after that
   read(buffer, at, ours) {
     const state = this[kState];
     if (state.paused) return parseError(at, \"HPE_PAUSED\", \"Paused\");
@@ -91791,7 +91896,7 @@ class HTTPParser extends AsyncWrap {
         if (wrong !== undefined) return wrong;
         // closed or started again by a callback
         if (state.parser !== state.told) return at;
-        if (ours && kind !== kHeadersEnded) {
+        if (ours && (kind === kBody || kind === kMoreHeaders)) {
           state.at = at;
           return undefined;
         }
@@ -106597,7 +106702,6 @@ pub fn constants() -> String {
 const { os, fs, crypto } = require(\"spark:internal\").internalBinding(\"constants\");
 
 module.exports = Object.freeze({
-  __proto__: null,
   ...os.dlopen,
   ...os.errno,
   ...os.priority,

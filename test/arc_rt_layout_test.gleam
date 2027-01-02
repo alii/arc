@@ -663,6 +663,7 @@ pub fn sobject_test() {
   assert tag_of(ModuleNamespace(dict.new())) == tag("MODULENS_TAG")
   assert tag_of(MapObj(ordered_entries.new())) == tag("MAPOBJ_TAG")
   assert tag_of(types.WeakMapObj(dict.new())) == tag("WEAKMAPOBJ_TAG")
+  assert tag_of(types.WeakRefObj(None)) == tag("WEAKREFOBJ_TAG")
   assert tag_of(types.WeakSetObj(dict.new())) == tag("WEAKSETOBJ_TAG")
   assert tag_of(types.DataViewObj(types.handle_at(1), 0, None))
     == tag("DATAVIEWOBJ_TAG")

@@ -688,6 +688,6 @@ dict_cell({St, Seen, Shapes}, Members) when tuple_size(St) =:= ?AGENT_SIZE ->
     case plain_props(lists:reverse(Members), element(?AGENT_PROP_SEQ, St), [], ?ELEMS_NONE) of
         {plain_props, Props, Els, Seq} ->
             {{?SOBJECT_TAG, ?ORDINARY, object_proto(St), Props, Els, true},
-             {setelement(?AGENT_PROP_SEQ, St, Seq), Seen, Shapes}};
+             {?SET_AGENT(?AGENT_PROP_SEQ, St, Seq), Seen, Shapes}};
         props_miss -> miss
     end.

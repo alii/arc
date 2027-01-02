@@ -2577,12 +2577,11 @@ pub type StoreMeta {
   )
 }
 
-/// Objects that a WeakRef was made for or gave out in this job, by id. They live
-/// until it ends, so that no job sees one of them go. `fresh` has those since the
-/// last gc
+/// Objects that a WeakRef was made for or gave out in this job. They live until it
+/// ends, so that no job sees one of them go. `fresh` has those since the last gc
 pub type HeldForJob {
   NothingHeld
-  HeldForJob(ids: Dict(Handle, Nil), fresh: List(Handle))
+  HeldForJob(ids: arena.Marks, fresh: List(Handle))
 }
 
 /// the functions that threaded code goes straight to, see arc_rt_callees_ffi

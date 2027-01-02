@@ -1,7 +1,7 @@
 -module(arc_rt_gc_ffi).
 -export([push_refs/2, push_props_refs/2,
          cell_refs/2, diff_cells/3, diff_refs/3, diffed/1, mark/4, mark_by_key/4,
-         is_marked/2, live_entries/3, between_calls/4]).
+         is_marked/2, with_mark/2, push_marked/2, live_entries/3, between_calls/4]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -155,11 +155,15 @@ summed(W, {Marks, N, Weak}) -> {Marks, N, Weak, max(W, past_highest(Marks))}.
 
 by_key([], Seen, _, _, {Marks, N, {by_key, []}}) -> {Marks, N, Seen};
 by_key(Before, Seen, Cells, W, {Marks, N, {by_key, Found}}) ->
-    Weak = Found ++ Before,
+    Weak = joined(Found, Before),
     {Ids, Cells1} = lists:foldl(
         fun(Id, Acc) -> weak_values(arc_rt_arena_ffi:probe(Id, Cells), W, Marks, Acc) end,
         {[], Cells}, Weak),
-    by_key([], Weak ++ Seen, Cells1, W, reach(Ids, Cells1, W, Marks, N, {by_key, []})).
+    by_key([], joined(Weak, Seen), Cells1, W, reach(Ids, Cells1, W, Marks, N, {by_key, []})).
+
+%% ++ copies its first list even if the second is empty
+joined(Ids, []) -> Ids;
+joined(Ids, More) -> Ids ++ More.
 
 %% a key that isn't marked yet gets what its values point at put next to its cell
 weak_values({?EPHEMERON, _, Cell}, W, Marks, Acc) -> weak_values(Cell, W, Marks, Acc);
@@ -252,6 +256,13 @@ visit(Id, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
         Cell -> visit_other(Id, Cell, Rest, Cells, W, Ix, Bits, Marks, N, Weak)
     end.
 
+visit_other(Id, {?SOBJECT_TAG, {?WEAKREFOBJ_TAG, _}, Proto, Props, ?ELEMS_NONE, _}, Rest, Cells, W,
+            Ix, Bits, Marks, N, Weak) ->
+    Weak1 = case Weak of
+        {by_key, Ids} -> {by_key, [Id | Ids]};
+        Ids -> [Id | Ids]
+    end,
+    mark(push_props_refs(Props, proto(Proto, W, Rest)), Cells, W, Ix, Bits, Marks, N + 1, Weak1);
 visit_other(Id, Cell, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
     {Strong, Weak1} = case 'arc@rt@gc':is_weak_cell(Cell) of
         false -> {Cell, Weak};
@@ -346,6 +357,21 @@ live_entries(Entries, W, Marks) ->
         true -> maps:filter(fun(Id, _) -> not is_dead(Id, W, Marks) end, Entries);
         false -> lists:foldl(fun maps:remove/2, Entries, Dead)
     end.
+
+with_mark(Id, Marks) ->
+    Ix = ?MARK_NO(Id),
+    Bit = 1 bsl (Id band ?MARK_MASK),
+    case Marks of
+        #{Ix := Bits} -> Marks#{Ix := Bits bor Bit};
+        _ -> Marks#{Ix => Bit}
+    end.
+
+push_marked(Marks, Acc) ->
+    maps:fold(fun(Ix, Bits, Ids) -> ids_from(?MARKS_FROM(Ix), Bits, Ids) end, Acc, Marks).
+
+ids_from(_, 0, Acc) -> Acc;
+ids_from(Id, Bits, Acc) when Bits band 1 =:= 1 -> ids_from(Id + 1, Bits bsr 1, [Id | Acc]);
+ids_from(Id, Bits, Acc) -> ids_from(Id + 1, Bits bsr 1, Acc).
 
 is_dead(Key, W, Marks) -> ?IS_HANDLE(Key) andalso Key >= W andalso not is_marked(Key, Marks).
 

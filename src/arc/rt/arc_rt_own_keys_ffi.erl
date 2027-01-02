@@ -8,9 +8,7 @@
 
 -compile({inline, [list/3]}).
 
-%% an index takes its place by this among names, which go by their seqs, and a list's
-%% length comes between them
--define(BEFORE_NAMES(Idx), ((Idx) - (1 bsl 33))).
+%% a list's length comes between its indices and the names
 -define(AFTER_INDICES, -1).
 
 %% Which is names, symbols or both

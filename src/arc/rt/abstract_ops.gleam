@@ -82,7 +82,10 @@ pub fn create_list_from_array_like(
         SObject(kind: ArrayObj(length:), ..) -> #(length, st)
         _ -> length_of_array_like(st, arr)
       }
-      collect_array_like(st, arr, 0, len, [])
+      case elements.of_typed_array(st, arr, len) {
+        Some(args) -> #(args, st)
+        None -> collect_array_like(st, arr, 0, len, [])
+      }
     }
     None, _ ->
       rt_val.throw_type_error(

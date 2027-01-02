@@ -333,6 +333,19 @@ pub fn what_a_host_function_captures_outlives_every_collection_test() {
   assert rt_gc.is_live(st, handle(captured))
 }
 
+pub fn what_a_replaced_host_function_captures_outlives_a_collection_test() {
+  let ctx: host.Context(Payload) = host.from_agent(agent(), brand())
+  let from = host.function_count(ctx)
+  let ctx =
+    host.define_fn(ctx, "peek", 0, fn(ctx, _, _) { #(Ok(mk_undefined()), ctx) })
+  let ctx = Context(..ctx, agent: rt_gc.collect(ctx.agent, []))
+  let #(captured, ctx) = host.object(ctx, [])
+  let peek = fn(ctx, _, _) { #(Ok(captured), ctx) }
+  let ctx = host.replace_functions(ctx, from:, with: [peek])
+  let st = rt_gc.collect_some(ctx.agent, []) |> rt_gc.collect([])
+  assert rt_gc.is_live(st, handle(captured))
+}
+
 pub fn a_later_import_hook_keeps_what_it_captures_test() {
   let st = rt_gc.collect(agent(), [])
   let ctx: host.Context(Payload) = host.from_agent(st, brand())
